@@ -48,6 +48,7 @@ struct OutState {
     Vec<u8> need_label;
     Vec<u8> used_label;             // blocks some emitted goto targets (structured pass)
     Vec<u32> pos_of;                // block -> index in `order`
+    u32 brk, cont;                  // innermost structured break / continue targets (blocks), NONE outside
     Vec<u32> order;                 // blocks in emission order
     u32 nparams;
     u32 param_var[32];
@@ -1238,6 +1239,11 @@ static void rhs(OutState* O, u32 var, u32 v) {
     if (vsz(O, v) > ov.size) {
         const PirOp* d = O->inl.data[v] || var_of(O, v) == NONE ? pir_def(f, v) : nullptr;
         if (d && (d->kind == P_ZEXT || d->kind == P_SEXT) && vsz(O, d->src[0]) == ov.size) { ex(O, d->src[0], PR_ASSIGN); return; }
+        if (d && (d->kind == P_ZEXT || d->kind == P_SEXT) && vsz(O, d->src[0]) < ov.size) {
+            cast_tok(O, ov.size, false, d->kind == P_ZEXT);         // one widening cast, not widen + narrow
+            ex(O, d->src[0], PR_UNARY, d->kind == P_ZEXT ? W_UNSIGNED : W_SIGNED);
+            return;
+        }
         if (d && d->kind == P_INSERT && d->aux2 == 0 && vsz(O, d->src[1]) == ov.size) { ex(O, d->src[1], PR_ASSIGN); return; }
         if (pir_is_int(f, v)) { ex(O, v, PR_ASSIGN); return; }
         cast_tok(O, ov.size, false, ov.uns);
@@ -1265,6 +1271,9 @@ static void label_tok(OutState* O, u32 b) {
 }
 
 static void gotoblk(OutState* O, u32 b) {
+    // inside structured loops / switches: the exit is `break`, the loop head `continue`
+    if (!O->il && b == O->brk) { tok(O, DTK_KEYWORD, "break"); tok(O, DTK_PUNCT, ";"); return; }
+    if (!O->il && b == O->cont) { tok(O, DTK_KEYWORD, "continue"); tok(O, DTK_PUNCT, ";"); return; }
     if (b < O->used_label.count) O->used_label.data[b] = 1;
     tok(O, DTK_KEYWORD, "goto");
     sp(O);
@@ -1396,6 +1405,10 @@ static void statement(OutState* O, u32 oi) {
     sp(O); tok(O, DTK_PUNCT, "="); sp(O);
     if (vsz(O, op.dst) > O->vars.data[var].size && !O->vars.data[var].isf) {
         if ((op.kind == P_ZEXT || op.kind == P_SEXT) && vsz(O, s[0]) == O->vars.data[var].size) ex(O, s[0], PR_ASSIGN);
+        else if ((op.kind == P_ZEXT || op.kind == P_SEXT) && vsz(O, s[0]) < O->vars.data[var].size) {
+            cast_tok(O, O->vars.data[var].size, false, op.kind == P_ZEXT);
+            ex(O, s[0], PR_UNARY, op.kind == P_ZEXT ? W_UNSIGNED : W_SIGNED);
+        }
         else if (op.kind == P_INSERT && op.aux2 == 0 && vsz(O, s[1]) == O->vars.data[var].size) ex(O, s[1], PR_ASSIGN);
         else {
             cast_tok(O, O->vars.data[var].size, false, O->vars.data[var].uns);
@@ -1709,6 +1722,8 @@ static bool in_range(const OutState* O, u32 b, u32 lo, u32 hi) {
 
 // order[lo, hi) is a region: entered only at order[lo] (from `entry`, or from anywhere with `any_entry`) and left only
 // towards `exit` or by returning.
+static constexpr u32 ANY_EXIT = 0xFFFFFFFEu;     // region_ok: leaving towards any block is fine
+
 static bool region_ok(OutState* O, u32 lo, u32 hi, u32 entry, u32 exit, bool any_entry) {
     const PirFunc* f = O->f;
     if (lo >= hi) return false;
@@ -1724,7 +1739,7 @@ static bool region_ok(OutState* O, u32 lo, u32 hi, u32 entry, u32 exit, bool any
         for (u32 k = 0; k < B.nsucc; ++k) {
             if (!succ_live(f, b, k)) continue;
             const u32 s = f->succs.data[B.succ + k];
-            if (!in_range(O, s, lo, hi) && s != exit) return false;
+            if (!in_range(O, s, lo, hi) && s != exit && exit != ANY_EXIT) return false;
         }
     }
     return true;
@@ -1759,119 +1774,388 @@ static void cond_tok(OutState* O, u32 term, bool negate) {
     ex(O, c, PR_ASSIGN);
 }
 
-static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo) {
+// Would the block print anything besides its terminator?
+static bool block_has_statements(OutState* O, u32 b) {
     PirFunc* f = O->f;
-    for (u32 i = lo; i < hi;) {
+    const PirBlock& B = f->blocks.data[b];
+    for (u32 k = 0; k < B.count; ++k) {
+        const u32 oi = f->order.data[B.first + k];
+        if (!live_op(f, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        switch (op.kind) {
+            case P_PHI: case P_UNDEF: case P_CALLOUT: case P_FLAGS: case P_NOP: continue;
+            case P_STORE: return true;
+            case P_CALL: {
+                const u32 co = O->callout.data[oi];
+                if (co == NONE || !O->inl.data[f->ops.data[co].dst]) return true;
+                continue;
+            }
+            default: break;
+        }
+        if (pir_is_terminator(op.kind)) continue;
+        if (op.kind == P_INTRIN && (op.flags & OPF_SIDE)) return true;
+        if (op.dst == NONE || !is_ssa(O, op.dst) || O->inl.data[op.dst] || is_mem(O, op.dst)) continue;
+        if (!f->vals.data[op.dst].uses && O->webn.data[find(O, op.dst)] <= 1) continue;
+        if (op.kind == P_COPY && var_of(O, op.src[0]) == var_of(O, op.dst)) continue;
+        return true;
+    }
+    return false;
+}
+
+static u32 live_preds(const PirFunc* f, const OutState* O, u32 b) {
+    const PirBlock& B = f->blocks.data[b];
+    u32 n = 0;
+    for (u32 k = 0; k < B.npred; ++k) {
+        const u32 p = f->preds.data[B.pred + k];
+        n += O->pos_of.data[p] != NONE && edge_live(f, p, b);
+    }
+    return n;
+}
+
+namespace {
+// A chain of conditional branches read as one condition: c1 || c2 || ... or c1 && c2 && ... (one connector).
+struct CondChain {
+    u32 term[8];
+    bool neg[8];
+    u32 n;
+    bool any_or;                    // connector: || (else &&)
+    u32 t, f;                       // targets when the condition is true / false
+    u32 consumed;                   // blocks after the first one that only test
+};
+}  // namespace
+
+static void cond_chain(OutState* O, u32 i, u32 hi, CondChain* c) {
+    PirFunc* f = O->f;
+    const u32 b = O->order.data[i];
+    const PirBlock& B = f->blocks.data[b];
+    c->term[0] = term_of(f, b);
+    c->neg[0] = false;
+    c->n = 1;
+    c->t = f->succs.data[B.succ];
+    c->f = f->succs.data[B.succ + 1];
+    c->consumed = 0;
+    c->any_or = false;
+    u32 last = b;
+    while (c->n < ARRAY_COUNT(c->term) && i + 1 + c->consumed < hi) {
+        const u32 nb = O->order.data[i + 1 + c->consumed];
+        const u32 nt = term_of(f, nb);
+        const PirBlock& N = f->blocks.data[nb];
+        if (nt == NONE || f->ops.data[nt].kind != P_CBRANCH || N.nsucc != 2 || const_branch(f, nb) >= 0) break;
+        if (live_preds(f, O, nb) != 1 || block_has_statements(O, nb)) break;
+        if (has_copies(O, last, nb) || has_copies(O, nb, f->succs.data[N.succ]) || has_copies(O, nb, f->succs.data[N.succ + 1])) break;
+        const u32 n0 = f->succs.data[N.succ], n1 = f->succs.data[N.succ + 1];
+        bool is_or, neg, ok = false;
+        if (c->f == nb) {               // false -> next test: c || d
+            is_or = true;
+            if (n0 == c->t) { neg = false; c->f = n1; ok = true; }
+            else if (n1 == c->t) { neg = true; c->f = n0; ok = true; }
+        } else if (c->t == nb) {        // true -> next test: c && d
+            is_or = false;
+            if (n1 == c->f) { neg = false; c->t = n0; ok = true; }
+            else if (n0 == c->f) { neg = true; c->t = n1; ok = true; }
+        }
+        if (!ok || (c->n > 1 && is_or != c->any_or)) break;
+        c->any_or = is_or;
+        c->term[c->n] = nt;
+        c->neg[c->n] = neg;
+        ++c->n;
+        ++c->consumed;
+        last = nb;
+    }
+}
+
+// Prints the chain (negated with De Morgan when `negate`).
+static void chain_tok(OutState* O, const CondChain* c, bool negate) {
+    const bool is_or = c->any_or != negate;
+    for (u32 k = 0; k < c->n; ++k) {
+        if (k) { sp(O); tok(O, DTK_PUNCT, is_or ? "||" : "&&"); sp(O); }
+        cond_tok(O, c->term[k], c->neg[k] != negate);
+    }
+}
+
+// order[lo, hi) is a switch body: every block is reached only from inside or from the switch block `sw`, and it is
+// left only towards `exit`.
+static bool switch_region_ok(OutState* O, u32 lo, u32 hi, u32 sw, u32 exit) {
+    const PirFunc* f = O->f;
+    for (u32 i = lo; i < hi; ++i) {
         const u32 b = O->order.data[i];
         const PirBlock& B = f->blocks.data[b];
-        const u32 next = i + 1 < hi ? O->order.data[i + 1] : follow;
-        // loop: b is the target of a back edge from a later block of this range
-        if (!(no_loop_at_lo && i == lo)) {
-            u32 j = NONE;
-            for (u32 k = hi; k-- > i;)
-                if (edge_live(f, O->order.data[k], b)) { j = k; break; }
-            if (j != NONE) {
-                const u32 latch = O->order.data[j];
-                const u32 exit = j + 1 < hi ? O->order.data[j + 1] : follow;
-                const u32 lt = term_of(f, latch);
-                const PirBlock& L = f->blocks.data[latch];
-                const u32* ls = f->succs.data + L.succ;
-                const bool dowhile = lt != NONE && f->ops.data[lt].kind == P_CBRANCH && L.nsucc == 2 && const_branch(f, latch) < 0 &&
-                                     ((ls[0] == b && ls[1] == exit) || (ls[1] == b && ls[0] == exit)) &&
-                                     !has_copies(O, latch, b) && !has_copies(O, latch, exit);
-                const bool forever = lt != NONE && f->ops.data[lt].kind == P_BRANCH && L.nsucc == 1 && ls[0] == b &&
-                                     !has_copies(O, latch, b);
-                if ((dowhile || forever) && region_ok(O, i, j + 1, NONE, exit, true)) {
-                    if (i != lo) nl(O);
-                    ind(O);
-                    if (dowhile) tok(O, DTK_KEYWORD, "do");
-                    else { tok(O, DTK_KEYWORD, "for"); sp(O); tok(O, DTK_PUNCT, "(;;)"); }
-                    sp(O);
-                    tok(O, DTK_PUNCT, "{");
-                    nl(O);
-                    ++O->indent;
-                    if (j > i) {
-                        emit_range(O, i, j, latch, true);
-                        label_line(O, latch, false);
-                    } else {
-                        label_line(O, b, true);
-                    }
-                    block_statements(O, latch);
-                    --O->indent;
-                    ind(O);
-                    tok(O, DTK_PUNCT, "}");
-                    if (dowhile) {
-                        sp(O);
-                        tok(O, DTK_KEYWORD, "while");
-                        sp(O);
-                        tok(O, DTK_PUNCT, "(");
-                        cond_tok(O, lt, ls[1] == b);
-                        tok(O, DTK_PUNCT, ");");
-                    }
-                    nl(O);
-                    i = j + 1;
-                    continue;
-                }
+        for (u32 k = 0; k < B.npred; ++k) {
+            const u32 p = f->preds.data[B.pred + k];
+            if (O->pos_of.data[p] == NONE || !edge_live(f, p, b) || in_range(O, p, lo, hi) || p == sw) continue;
+            return false;
+        }
+        for (u32 k = 0; k < B.nsucc; ++k) {
+            if (!succ_live(f, b, k)) continue;
+            const u32 s = f->succs.data[B.succ + k];
+            if (!in_range(O, s, lo, hi) && s != exit) return false;
+        }
+    }
+    return true;
+}
+
+static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo);
+
+// Emits order[lo, hi) with `brk` / `cont` as the break / continue targets.
+static void emit_scoped(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop, u32 brk, u32 cont) {
+    const u32 ob = O->brk, oc = O->cont;
+    O->brk = brk;
+    O->cont = cont;
+    emit_range(O, lo, hi, follow, no_loop);
+    O->brk = ob;
+    O->cont = oc;
+}
+
+static void open_brace(OutState* O) { sp(O); tok(O, DTK_PUNCT, "{"); nl(O); ++O->indent; }
+static void close_brace(OutState* O, bool newline) { --O->indent; ind(O); tok(O, DTK_PUNCT, "}"); if (newline) nl(O); }
+
+// Loop headed by order[i]: do-while, while or for (;;) with break / continue. Returns the index after the loop or NONE.
+static u32 emit_loop(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
+    PirFunc* f = O->f;
+    const u32 b = O->order.data[i];
+    u32 j = NONE;
+    for (u32 k = hi; k-- > i;)
+        if (edge_live(f, O->order.data[k], b)) { j = k; break; }
+    if (j == NONE) return NONE;
+    const u32 latch = O->order.data[j];
+    const u32 exit = j + 1 < hi ? O->order.data[j + 1] : follow;
+    if (!region_ok(O, i, j + 1, NONE, ANY_EXIT, true)) return NONE;     // other exits stay gotos
+    const u32 lt = term_of(f, latch);
+    const PirBlock& L = f->blocks.data[latch];
+    const u32* ls = f->succs.data + L.succ;
+    const bool dowhile = lt != NONE && f->ops.data[lt].kind == P_CBRANCH && L.nsucc == 2 && const_branch(f, latch) < 0 &&
+                         ((ls[0] == b && ls[1] == exit) || (ls[1] == b && ls[0] == exit)) && !has_copies(O, latch, b) &&
+                         !has_copies(O, latch, exit);
+    // while (c): the head only tests, one edge leaves the loop, the other enters the body that follows it
+    const u32 ht = term_of(f, b);
+    const PirBlock& H = f->blocks.data[b];
+    // (the head itself is not printed, so it may only be entered from inside or by falling in from the block before)
+    u32 outside = 0;
+    bool falls_in = false;
+    for (u32 k = 0; k < f->blocks.data[b].npred; ++k) {
+        const u32 p = f->preds.data[f->blocks.data[b].pred + k];
+        if (O->pos_of.data[p] == NONE || !edge_live(f, p, b) || in_range(O, p, i, j + 1)) continue;
+        ++outside;
+        falls_in |= i > 0 && O->pos_of.data[p] == i - 1;
+    }
+    const bool whilep = !dowhile && j > i && ht != NONE && f->ops.data[ht].kind == P_CBRANCH && H.nsucc == 2 &&
+                        const_branch(f, b) < 0 && !block_has_statements(O, b) && (outside == 0 || (outside == 1 && falls_in)) &&
+                        ((f->succs.data[H.succ] == exit && f->succs.data[H.succ + 1] == O->order.data[i + 1]) ||
+                         (f->succs.data[H.succ + 1] == exit && f->succs.data[H.succ] == O->order.data[i + 1])) &&
+                        !has_copies(O, b, f->succs.data[H.succ]) && !has_copies(O, b, f->succs.data[H.succ + 1]);
+    if (i != lo) nl(O);
+    ind(O);
+    if (dowhile) {
+        tok(O, DTK_KEYWORD, "do");
+        open_brace(O);
+        if (j > i) {
+            emit_scoped(O, i, j, latch, true, exit, NONE);
+            label_line(O, latch, false);
+        } else {
+            label_line(O, b, true);
+        }
+        const u32 ob = O->brk, oc = O->cont;
+        O->brk = exit;
+        O->cont = NONE;
+        block_statements(O, latch);
+        O->brk = ob;
+        O->cont = oc;
+        close_brace(O, false);
+        sp(O);
+        tok(O, DTK_KEYWORD, "while");
+        sp(O);
+        tok(O, DTK_PUNCT, "(");
+        cond_tok(O, lt, ls[1] == b);
+        tok(O, DTK_PUNCT, ");");
+        nl(O);
+    } else if (whilep) {
+        tok(O, DTK_KEYWORD, "while");
+        sp(O);
+        tok(O, DTK_PUNCT, "(");
+        cond_tok(O, ht, f->succs.data[H.succ] == exit);
+        tok(O, DTK_PUNCT, ")");
+        open_brace(O);
+        emit_scoped(O, i + 1, j + 1, b, false, exit, b);
+        close_brace(O, true);
+    } else {
+        tok(O, DTK_KEYWORD, "for");
+        sp(O);
+        tok(O, DTK_PUNCT, "(;;)");
+        open_brace(O);
+        emit_scoped(O, i, j + 1, b, true, exit, b);
+        close_brace(O, true);
+    }
+    return j + 1;
+}
+
+// switch with its case bodies inline. Returns the index after the switch or NONE.
+static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
+    PirFunc* f = O->f;
+    const u32 b = O->order.data[i];
+    const u32 t = term_of(f, b);
+    if (t == NONE || (f->ops.data[t].kind != P_SWITCH && f->ops.data[t].kind != P_JMPIND)) return NONE;
+    const PirIndirect* rec = nullptr;
+    for (u32 k = 0; k < f->indirect.count; ++k)
+        if (f->indirect.data[k].site == f->ops.data[t].addr && f->indirect.data[k].is_table && f->indirect.data[k].index != NONE)
+            rec = &f->indirect.data[k];
+    if (!rec || !rec->count) return NONE;
+    const PirBlock& B = f->blocks.data[b];
+    // case index -> block; all inside this range
+    u32 first = NONE, last = 0;
+    Vec<u32> cases = {};
+    for (u32 c = 0; c < rec->count; ++c) {
+        const Rva to = f->ind_targets.data[rec->first + c];
+        u32 tb = NONE;
+        for (u32 k = 0; k < B.nsucc; ++k)
+            if (f->blocks.data[f->succs.data[B.succ + k]].start == to) tb = f->succs.data[B.succ + k];
+        const u32 p = tb == NONE ? NONE : O->pos_of.data[tb];
+        if (p == NONE || p <= i || p >= hi) { vec_free(&cases); return NONE; }
+        vec_push(&cases, tb);
+        if (p < first) first = p;
+        if (p > last) last = p;
+    }
+    if (first != i + 1) { vec_free(&cases); return NONE; }
+    // the body ends where every case region leaves to one block
+    u32 end = NONE;
+    for (u32 k = last + 1; k <= hi && end == NONE; ++k) {
+        const u32 ex = k < hi ? O->order.data[k] : follow;
+        if (switch_region_ok(O, first, k, b, ex)) end = k;
+    }
+    if (end == NONE) { vec_free(&cases); return NONE; }
+    const u32 exit = end < hi ? O->order.data[end] : follow;
+    ind(O);
+    tok(O, DTK_KEYWORD, "switch");
+    sp(O);
+    tok(O, DTK_PUNCT, "(");
+    ex(O, rec->index, PR_ASSIGN);
+    tok(O, DTK_PUNCT, ")");
+    open_brace(O);
+    for (u32 p = first; p < end;) {
+        // next case start after p
+        u32 q = end;
+        for (u32 c = 0; c < cases.count; ++c) {
+            const u32 cp = O->pos_of.data[cases.data[c]];
+            if (cp > p && cp < q) q = cp;
+        }
+        const u32 head = O->order.data[p];
+        bool any = false;
+        for (u32 c = 0; c < cases.count; ++c) {
+            if (cases.data[c] != head) continue;
+            ind(O);
+            tok(O, DTK_KEYWORD, "case");
+            sp(O);
+            tokf(O, DTK_NUMBER, NONE, "%u", c);
+            tok(O, DTK_PUNCT, ":");
+            nl(O);
+            any = true;
+        }
+        if (!any) { ind(O); tok(O, DTK_COMMENT, "// (not a case target)"); nl(O); }
+        ++O->indent;
+        emit_scoped(O, p, q, q < end ? O->order.data[q] : exit, false, exit, O->cont);
+        --O->indent;
+        p = q;
+    }
+    close_brace(O, true);
+    vec_free(&cases);
+    return end;
+}
+
+// if / else over a condition chain. Returns the index after the construct or NONE.
+static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow) {
+    PirFunc* f = O->f;
+    const u32 b = O->order.data[i];
+    const u32 t = term_of(f, b);
+    const PirBlock& B = f->blocks.data[b];
+    if (t == NONE || f->ops.data[t].kind != P_CBRANCH || B.nsucc != 2 || const_branch(f, b) >= 0) return NONE;
+    for (u32 attempt = 0; attempt < 2; ++attempt) {
+        CondChain c;
+        cond_chain(O, i, hi, &c);
+        if (attempt == 1 || (c.consumed && (has_copies(O, b, c.t) || has_copies(O, b, c.f)))) {
+            if (attempt == 0) continue;
+            c.n = 1;
+            c.consumed = 0;
+            c.t = f->succs.data[B.succ];
+            c.f = f->succs.data[B.succ + 1];
+        }
+        const u32 start = i + 1 + c.consumed;
+        const u32 next = start < hi ? O->order.data[start] : follow;
+        const u32 from = c.consumed ? O->order.data[i + c.consumed] : b;     // block whose edges reach the targets
+        u32 fb = NONE, tb = NONE;
+        bool neg = false;
+        if (c.f == next && c.t != c.f) { fb = c.f; tb = c.t; neg = true; }
+        else if (c.t == next && c.t != c.f) { fb = c.t; tb = c.f; }
+        const u32 pt = tb == NONE ? NONE : tb == follow ? hi : in_range(O, tb, start + 1, hi) ? O->pos_of.data[tb] : NONE;
+        if (pt == NONE || pt <= start) continue;
+        u32 J = NONE, pJ = NONE;
+        const u32 last = O->order.data[pt - 1];
+        const u32 ltm = term_of(f, last);
+        if (pt < hi && ltm != NONE && f->ops.data[ltm].kind == P_BRANCH && f->blocks.data[last].nsucc == 1) {
+            J = f->succs.data[f->blocks.data[last].succ];
+            pJ = J == follow ? hi : in_range(O, J, pt + 1, hi) ? O->pos_of.data[J] : NONE;
+            if (pJ == NONE || has_copies(O, last, J) || !region_ok(O, start, pt, from, ANY_EXIT, false) || !region_ok(O, pt, pJ, from, ANY_EXIT, false))
+                J = NONE;
+        // single entry is what matters: other exits print as goto / break / return
+        }
+        if (J == NONE && !region_ok(O, start, pt, from, ANY_EXIT, false)) continue;
+        ind(O);
+        tok(O, DTK_KEYWORD, "if");
+        sp(O);
+        tok(O, DTK_PUNCT, "(");
+        chain_tok(O, &c, neg);
+        tok(O, DTK_PUNCT, ")");
+        // `if (c) break;` / `goto` / `return`: a then-block that only jumps
+        const u32 only = O->order.data[start];
+        const u32 ot = term_of(f, only);
+        if (J == NONE && pt == start + 1 && !has_copies(O, from, fb) && !has_copies(O, from, tb) && live_preds(f, O, only) == 1 &&
+            !block_has_statements(O, only) && ot != NONE) {
+            const PirOp& T = f->ops.data[ot];
+            const PirBlock& OB = f->blocks.data[only];
+            if (T.kind == P_BRANCH && OB.nsucc == 1 && f->succs.data[OB.succ] != tb && !has_copies(O, only, f->succs.data[OB.succ])) {
+                sp(O);
+                gotoblk(O, f->succs.data[OB.succ]);
+                nl(O);
+                return pt;
             }
+            if (T.kind == P_RET) {
+                sp(O);
+                tok(O, DTK_KEYWORD, "return");
+                if (T.nsrc && T.src[0] != NONE) { sp(O); ex(O, T.src[0], PR_ASSIGN); }
+                tok(O, DTK_PUNCT, ";");
+                nl(O);
+                return pt;
+            }
+        }
+        open_brace(O);
+        edge_copies(O, from, fb);
+        emit_range(O, start, pt, J != NONE ? J : tb, false);
+        close_brace(O, false);
+        if (J != NONE || has_copies(O, from, tb)) {
+            sp(O);
+            tok(O, DTK_KEYWORD, "else");
+            open_brace(O);
+            edge_copies(O, from, tb);
+            if (J != NONE) emit_range(O, pt, pJ, J, false);
+            close_brace(O, false);
+        }
+        nl(O);
+        return J != NONE ? pJ : pt;
+    }
+    return NONE;
+}
+
+static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo) {
+    for (u32 i = lo; i < hi;) {
+        const u32 b = O->order.data[i];
+        const u32 next = i + 1 < hi ? O->order.data[i + 1] : follow;
+        if (!(no_loop_at_lo && i == lo)) {
+            const u32 after = emit_loop(O, lo, i, hi, follow);
+            if (after != NONE) { i = after; continue; }
         }
         label_line(O, b, i == lo);
         block_statements(O, b);
-        // if / else: the branch falls into the next block and jumps further down this range
-        const u32 t = term_of(f, b);
-        if (t != NONE && f->ops.data[t].kind == P_CBRANCH && B.nsucc == 2 && const_branch(f, b) < 0) {
-            const u32 s0 = f->succs.data[B.succ], s1 = f->succs.data[B.succ + 1];
-            u32 fb = NONE, tb = NONE;
-            bool neg = false;
-            if (s1 == next && s0 != s1) { fb = s1; tb = s0; neg = true; }
-            else if (s0 == next && s0 != s1) { fb = s0; tb = s1; }
-            const u32 pt = tb == NONE ? NONE : tb == follow ? hi : in_range(O, tb, i + 2, hi) ? O->pos_of.data[tb] : NONE;
-            if (pt != NONE && pt > i + 1) {
-                // then-region exits: to tb only (if), or its last block jumps to J past an else-region [pt, pJ)
-                u32 J = NONE, pJ = NONE;
-                const u32 last = O->order.data[pt - 1];
-                const u32 ltm = term_of(f, last);
-                if (pt < hi && ltm != NONE && f->ops.data[ltm].kind == P_BRANCH && f->blocks.data[last].nsucc == 1) {
-                    J = f->succs.data[f->blocks.data[last].succ];
-                    pJ = J == follow ? hi : in_range(O, J, pt + 1, hi) ? O->pos_of.data[J] : NONE;
-                    if (pJ == NONE || has_copies(O, last, J) || !region_ok(O, i + 1, pt, b, J, false) ||
-                        !region_ok(O, pt, pJ, b, J, false))
-                        J = NONE;
-                }
-                if (J != NONE || region_ok(O, i + 1, pt, b, tb, false)) {
-                    ind(O);
-                    tok(O, DTK_KEYWORD, "if");
-                    sp(O);
-                    tok(O, DTK_PUNCT, "(");
-                    cond_tok(O, t, neg);
-                    tok(O, DTK_PUNCT, ")");
-                    sp(O);
-                    tok(O, DTK_PUNCT, "{");
-                    nl(O);
-                    ++O->indent;
-                    edge_copies(O, b, fb);
-                    emit_range(O, i + 1, pt, J != NONE ? J : tb, false);
-                    --O->indent;
-                    ind(O);
-                    tok(O, DTK_PUNCT, "}");
-                    if (J != NONE || has_copies(O, b, tb)) {
-                        sp(O);
-                        tok(O, DTK_KEYWORD, "else");
-                        sp(O);
-                        tok(O, DTK_PUNCT, "{");
-                        nl(O);
-                        ++O->indent;
-                        edge_copies(O, b, tb);
-                        if (J != NONE) emit_range(O, pt, pJ, J, false);
-                        --O->indent;
-                        ind(O);
-                        tok(O, DTK_PUNCT, "}");
-                    }
-                    nl(O);
-                    i = J != NONE ? pJ : pt;
-                    continue;
-                }
-            }
-        }
+        u32 after = emit_switch(O, i, hi, follow);
+        if (after == NONE) after = emit_if(O, i, hi, follow);
+        if (after != NONE) { i = after; continue; }
         terminator(O, b, next);
         ++i;
     }
@@ -1883,6 +2167,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     O->f = f;
     O->dc = d;
     O->il = il;
+    O->brk = O->cont = NONE;
     O->indent = 0;
     DecompOut tmp_out = {};
     O->out = il ? &tmp_out : out;

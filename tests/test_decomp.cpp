@@ -135,8 +135,15 @@ TEST(test_decomp_semantics, "decomp semantics") {
         }
         if (dc_text(&f, &d, "dc_sum", &out, &t)) {
             CHECKF(out.nparams == 2, "%s dc_sum: %u params", base, out.nparams);
-            CHECKF(has(t, "do {") || has(t, "for (;;)"), "%s dc_sum: no loop", base);
+            CHECKF(has(t, "do {") || has(t, "for (;;)") || has(t, "while ("), "%s dc_sum: no loop", base);
         }
+        // structured shapes (M8): loops with break, switch bodies, no leftover case gotos
+        if (dc_text(&f, &d, "dc_find", &out, &t)) {
+            CHECKF(has(t, "break;") && (has(t, "while (") || has(t, "do {") || has(t, "for (;;)")), "%s dc_find: loop / break", base);
+        }
+        if (dc_text(&f, &d, "dc_while", &out, &t)) CHECKF(has(t, "while (") || has(t, "for (;;)"), "%s dc_while: no loop", base);
+        if (dc_text(&f, &d, "dc_switch", &out, &t) && o2)
+            CHECKF(has(t, "case 3:\n") && !has(t, "case 3: goto"), "%s dc_switch: case bodies not inline", base);
         if (dc_text(&f, &d, "dc_branch", &out, &t) && o2) CHECKF(has(t, "else") && !has(t, "goto"), "%s dc_branch: not structured", base);
         if (dc_text(&f, &d, "dc_buffer", &out, &t)) {
             CHECKF(!has(t, "__debugbreak") && !has(t, "__report"), "%s dc_buffer: cookie check left", base);

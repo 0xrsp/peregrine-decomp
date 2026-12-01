@@ -1,38 +1,41 @@
 # peregrine-decomp
 
-A small, fast, native Windows reverse-engineering tool for x86 / x86-64 PE files: loader, Zydis-based
-disassembly, auto-analysis (functions, control flow, cross references, strings), an interactive GUI, and the same
-operations from a command line. The goal is relative feature parity with Ghidra / Binary Ninja for x86 code in
-native formats (PE, ELF, Mach-O, COFF / `.lib`, raw / firmware): MCP server for agents, decompiler, types, debug
-info, signatures, patching, diffing, scripting, emulator and debugger are on the roadmap
-([docs/PLAN.md](docs/PLAN.md) §1.1, §8).
+A small, fast, native Windows reverse-engineering tool for x86 code (16 / 32 / 64-bit) in native formats: loaders,
+Zydis-based disassembly, auto-analysis, a decompiler, types, debug info, library signatures, patching and diffing,
+with an interactive GUI, a command line and an MCP server for agents over one command table. The goal is relative
+feature parity with Ghidra / Binary Ninja for x86 code ([docs/PLAN.md](docs/PLAN.md) §1.1).
 
-**Status: M1 — analysis core.**
+**Status: milestones M0–M12 done** (2026-12-01; open items per milestone in [docs/PLAN.md](docs/PLAN.md) §8).
+Later (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
 
-- **Loader**: PE32 / PE32+ with imports (incl. delay-load), exports (incl. forwarders and ordinal-only),
-  base relocations, exception data (`.pdata`, chained unwind), TLS callbacks, load config (CFG targets, SafeSEH,
-  security cookie) and the CodeView debug record (PDB path / GUID). Every field is bounds-checked; malformed
-  files degrade with warnings (fuzzed with 10 000 mutated inputs).
-- **ELF / objects / archives** (M9): ELF32 / ELF64 executables, PIE, shared objects and relocatable objects
-  (incl. `.ko`): symbols, versions, dynamic relocations, `name@plt` stubs, imports per `DT_NEEDED` library,
-  `.eh_frame` / init-array seeds, build-id, `main` found through `__libc_start_main`, x86 PIC (`get_pc_thunk`).
-  COFF `.obj` (incl. `/bigobj`) and `ar` archives (`.a` GNU / BSD, `.lib` static and import libraries); pick a
-  member with `LoadOptions.member` (name, file name or `#index`), default: the first object.
-- **Mach-O** (x86 / x86-64): executables, dylibs, bundles, kexts and `.o` objects; fat files (x86-64 slice by
-  default, `member` = `i386` / `x86_64` picks one), dyld info and chained fixups (rebases → pointers, binds →
-  imports with their dylib), stubs named after their targets, exports trie, `LC_FUNCTION_STARTS`,
-  `__unwind_info`, data in code, initializers; objects get their relocations applied. ObjC metadata names
-  methods `-[Class sel]` (objc2 and the i386 objc1 runtime) and resolves `objc_msgSend` selectors. dSYM bundles
-  attach on a UUID match. dyld shared cache images (also split caches with their `.01` ... / `.symbols` files) open
-  by path, with stubs into other images named from their exports.
-- **Analysis**: recursive-descent disassembly from all known entry points, functions / basic blocks / CFG
-  edges, noreturn inference, tail calls, x86 jump tables, import thunks, cross references (code, data,
-  relocations) and ASCII / UTF-16 strings. ntdll.dll is fully analysed in ~120 ms.
-- **GUI**: a listing of every byte (instructions, labels, xrefs, strings, pointers, data and unexplored runs)
-  that scrolls in constant time for any file size, synced hex view, overview bar with entropy, triage summary,
-  click-to-highlight and hover previews, several listing views and several files at once, dockable panels with a
-  saved layout, themes, full keyboard control (below); analysis on background threads, 0 % CPU when idle.
-- **CLI**: `info`, `funcs`, `disasm`, `xrefs`, `strings`, `imports`, `exports`, `segments`.
+- **Formats**: PE32 / PE32+ (imports incl. delay-load, exports, relocations, `.pdata`, TLS, load config, resources,
+  Rich header, overlay, Authenticode, CLR header), TE; ELF32 / ELF64 executables, shared objects and relocatable
+  objects; COFF `.obj` / bigobj; `ar` archives (`.a`, `.lib`, import libraries); Mach-O executables / dylibs /
+  objects, fat files, chained fixups, ObjC metadata, dSYM, dyld shared cache images; raw images (flat, Intel HEX,
+  S-records, boot sectors, option ROMs, BIOS images) with x86-16 real mode; containers (zip, UEFI firmware volumes and
+  capsules). Every field is bounds-checked; malformed files degrade with warnings (mutation-fuzzed).
+- **Analysis**: recursive descent in rounds with noreturn inference, functions / blocks / CFG, switch tables (MSVC,
+  clang, GCC forms), tail calls, thunks, xrefs, strings, gap analysis, MSVC + Itanium RTTI / vtables, SEH / C++ EH
+  (FH3 / FH4 / LSDA) with funclets, stack frames, x86 PIC, ObjC sends, syscalls, crypto constants, overlapping
+  instructions, library signatures (bundled MSVC CRT / STL sets). ntdll.dll is analysed in ~0.14 s; a saved database
+  reopens with its cached analysis in ~15 ms (shell32: 42 ms).
+- **Debug info and names**: own PDB reader (symbols, types, lines, locals, inline sites), DWARF 2–5 (incl. split
+  DWARF, `.eh_frame`, separate debug files), Go pclntab, own MSVC / Itanium / Rust demanglers.
+- **Types**: type tables with per-ABI layout, own C preprocessor + declaration parser, bundled libraries (Win32 SDK,
+  UCRT, POSIX, UEFI, macOS libSystem subset), prototypes for imports, applied data types, equates.
+- **Decompiler**: PIR lifting + SSA + data-flow passes + value-set analysis, structured C output (if / loops /
+  switch / `&&` `||` / try regions), typed variables, C++ virtual calls, ObjC sends, IL views at three levels.
+- **Database**: user names, comments, bookmarks, tags, defines, function edits, types, patches, memory map edits —
+  all undoable with their source (GUI / CLI / agent) — in a `.pgdb` next to the binary, which also caches the
+  analysis; projects (`.pgproj`) with cross-program navigation through imports.
+- **Breadth**: search (byte patterns with masks, text, regex, scalars, instruction patterns), assembler + patching +
+  patched-file export, exports (listing, JSON, BinExport2, C header, pseudo-C), symbol-map import, function diffing
+  with annotation porting, a similarity corpus and op-log merge.
+- **GUI**: constant-time listing of every byte, graph / call graph, hex, decompiler, IL, types + struct editor,
+  stack frames, symbols tree, search, diff, project and members panels; several files and listings at once, docked
+  layout, themes, full keyboard control (below); analysis on background threads, 0 % CPU when idle.
+- **CLI / MCP**: every operation of the command table (below) as a CLI subcommand with text or `--json` output and as
+  an MCP tool; the GUI hosts the same MCP server on a named pipe (`peregrine-cli mcp --attach`).
 
 ## Requirements
 
@@ -157,57 +160,115 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
 ### CLI
 
 `peregrine-cli <command> <file> [arguments] [options]`. `<file>` is a binary, its `.pgdb` database or a `.pgproj`
-project. `peregrine-cli help [command]` prints the generated list (every command is a row of the command table,
-also exposed as an MCP tool).
+project; commands that work on a program take it first (`peregrine-cli funcs app.exe --limit 20`). Every command is
+a row of the command table and also an MCP tool (`peregrine-cli help <command>` shows its tool name and arguments).
+The list below is the output of `peregrine-cli help`:
 
 ```
-info      <file>                                   headers, directories, analysis summary, timings
-segments  <file>                                   segment (section) table
-bytes     <file> <address> [count]                 hex dump (default 64 bytes)
-funcs     <file> [filter]                          functions with size, blocks, instructions, flags
-imports   <file> [filter]                          imports with their IAT slots
-exports   <file> [filter]                          exports and forwarders
-strings   <file> [filter] [--min N]                string literals with reference counts
-crypto    <file> [filter]                          crypto tables (AES, DES, SHA, CRC, ...) and functions using constants
-names     <file> [query]                           ranked name search (functions, imports, labels, user names)
-annotations <file> [table] [--filter S]            user names, comments, bookmarks, tags, function edits, defines
-disasm    <file> [address] [--count N] [--func]    disassemble from an address (default: entry, 32), or a function
-func      <file> <address>                         function extent, flags, comment, callers, callees
-xrefs     <file> <address> [--direction to|from]   references to and from an address or function
-switches  <file> [filter]                          recovered jump tables (kind, entries, index table)
-classes   <file> [filter]                          C++ classes from MSVC RTTI with their base classes
-vtables   <file> [filter] [--slots]                vftables (and their virtual functions)
-eh        <file> <address>                         exception handling of a function: SEH scopes, try / catch, funclets
-frame     <file> <address>                         stack frame: allocation, saved registers, slots, security cookie
-cfg       <file> <address> [--insns] [--layout] [--format text|json|dot]   control-flow graph: blocks, successors
-callgraph <file> <address> [--depth N] [--up N] [--down N] [--max N] [--format ...]   call graph around a function
-callers / callees <file> <address> [--depth N]     caller / callee tree (recursion marked, imports included)
-proximity <file> <address> [--depth N] [--max N] [--format ...]   what references an item and what it references
-rename    <file> <address> [name]                  user name (empty: back to the automatic name)
-comment   <file> <address> [text] [--kind eol|pre|func|decomp]
-bookmark  <file> <address> [text] [--remove]
-tag       <file> <address> <tag> [--remove]
-define    <file> <address> code|data|string|undefine [--size N] [--elem 1|2|4|8]
-func-create <file> <address> [--end addr]          create a function (re-runs the analysis)
-func-delete <file> <address>                       delete a function (its code joins the previous one)
-func-end  <file> <address> <end>                   extend a function over following unowned code
-proto     <file> <address> [prototype]             function prototype (text until the type system)
-undo / redo <file>                                 undo / redo the last edit (from any source)
-history   <file> [--source gui|cli|agent]          the undo log with sources and times
-save      <file> [path]                            save the database
-project-new <project.pgproj>  |  project-list <project>  |  project-remove <project> <program>
-project-add <project> <binary> [--member M] [--deps]   add a program (--deps: the DLLs / .so / dylibs next to it too)
-programs  <project.pgproj | binary>                programs, their libraries and resolved imports
-resolve   <file> [import]                          where imports go: program, address, name, prototype of the export
-xrefs     <file> <address> --project               ... plus the export an import resolves to and callers in other programs
-mcp [file] [--attach [pid]]                        MCP server on stdio, or bridge to a running GUI
-members   <archive>                                members of a .a / .lib, fat Mach-O, zip or firmware container
-lines     <file> <address>                         source file:line of an address, or every line of a function
-pdb       <file>                                   the program's PDB: path, GUID / age match, contents, timings
-locals    <file> <function>                        PDB parameters + locals with their locations (frame / registers)
-inlines   <file> <function>                        calls inlined into a function (PDB inline sites + source lines)
-syscalls  <file> [filter]                          system call sites with numbers and names (Linux, Windows)
-overlaps  <file>                                   instructions of overlapping streams (anti-disassembly)
+Program:
+  bytes <address> [count]                              Hex dump of the image bytes at an address
+  demangle <names>... [--name_only]                    Demangle C++ (MSVC, Itanium) and Rust symbol names
+  info                                                 Headers, directories, analysis summary and timings
+  members <path> [--cursor N] [--limit N]              Members of an archive (.a / .lib), fat Mach-O, zip or firmware container
+  pdb                                                  The program's PDB: path, GUID / age match, contents, warnings, timings
+  segments                                             Segment (section) table
+  sigs <action> <inputs>... [--out S] [--name S] [--list] [--filter S] [--cursor N] [--limit N] Library signature sets: make one from object files / libraries, or show one
+
+Lists:
+  annotations [table] [--filter S] [--cursor N] [--limit N] User names, comments, bookmarks, tags, function edits, defines and prototypes
+  classes [filter] [--cursor N] [--limit N]            C++ classes from MSVC RTTI with their base classes
+  crypto [filter] [--cursor N] [--limit N]             Crypto tables (AES, DES, Blowfish, SHA / MD5, CRC, Base64, ...) and functions using crypto constants
+  equates <value> [--width N] [--cursor N] [--limit N] Named constants (enumerators, #defines) with a value, from the program's types and the bundled libraries
+  exports [filter] [--cursor N] [--limit N]            Exported functions (and forwarders)
+  funcs [filter] [--cursor N] [--limit N]              Functions found by the analysis (with user names)
+  imports [filter] [--cursor N] [--limit N]            Imported functions with their IAT slots
+  names [query] [--mangled] [--cursor N] [--limit N]   Search every name (functions, imports, exports, labels, user names)
+  overlaps [--cursor N] [--limit N]                    Instructions of overlapping streams (jumps into the middle of an instruction)
+  patches [--cursor N] [--limit N]                     Patched byte runs with their original bytes
+  strings [filter] [--min N] [--cursor N] [--limit N]  String literals with reference counts
+  switches [filter] [--cursor N] [--limit N]           Recovered jump tables (switch statements)
+  syscalls [filter] [--cursor N] [--limit N]           System call sites with numbers and names (Linux x86-64 / i386 tables, Windows ntdll / win32u)
+  types [filter] [--lib S] [--cursor N] [--limit N]    Named types (structs, unions, enums, typedefs) of the program's type table or a bundled library
+  vtables [filter] [--slots] [--cursor N] [--limit N]  Virtual function tables found through RTTI
+
+Code:
+  apply-sigs <file>                                    Re-run the analysis with an extra library signature set
+  asm <address> <text>...                              Assemble Intel-syntax code at an address (no change to the program)
+  callees <address> [--depth N]                        Callee tree of a function (what it calls, imports included)
+  callers <address> [--depth N]                        Caller tree of a function (who calls it, recursively to a depth)
+  callgraph <address> [--depth N] [--up N] [--down N] [--max N] [--format S] Call graph around a function: callers / callees up to a depth, imports as external nodes
+  cfg <address> [--format S] [--insns] [--layout]      Control-flow graph of a function: blocks, successor edges (taken / not_taken / jump / fall / case), optional disassembly and layout
+  data <address>                                       Typed data at an address: fields with types and values (applied or debug-info types)
+  decompile <address> [--il S]                         Decompile a function to C (goto-based with if / loop regions), or one IL level
+  disasm [address] [--count N] [--func] [--cursor N]   Disassemble from an address, or a whole function (--func)
+  eh <address>                                         Exception-handling metadata of a function (SEH scopes, C++ try / catch, funclets)
+  frame <address>                                      Stack frame of a function: allocation, saved registers, stack slots
+  func <address>                                       Function extent, flags, comment, callers and callees
+  il <address> [--level S]                             Intermediate language (PIR) of a function at one of three levels
+  inlines <address>                                    Calls inlined into a function (PDB inline sites) with their source lines
+  lines <address> [--cursor N] [--limit N]             Source file:line of an address, or every line of a function
+  locals <address>                                     PDB parameters and locals of a function with their locations (registers, frame slots, ranges)
+  proto <symbol>                                       Prototype of a function or import (user, debug info, then the bundled type libraries by name)
+  proximity <address> [--depth N] [--max N] [--format S] Cross-reference graph around an item: what references it and what it references (functions, imports, strings, data), to a depth
+  search-bytes <pattern>... [--from addr] [--to addr] [--scope S] [--cursor N] [--limit N] Find a byte pattern (wildcards, nibbles, bit masks)
+  search-insn <pattern>... [--from addr] [--to addr] [--scope S] [--cursor N] [--limit N] Find instructions (or sequences) by a text pattern
+  search-names <query> [--from addr] [--to addr] [--scope S] [--cursor N] [--limit N] Find names (user, symbols, functions, strings), ranked
+  search-regex <regex>... [--icase] [--from addr] [--to addr] [--scope S] [--cursor N] [--limit N] Find a regular expression in the image bytes
+  search-scalar <value> [--max S] [--signed] [--what S] [--from addr] [--to addr] [--scope S] [--cursor N] [--limit N] Find instructions whose immediates / displacements / addresses equal a value or fall in a range
+  search-strings <query>... [--regex] [--icase] [--from addr] [--to addr] [--scope S] [--cursor N] [--limit N] Find analysis strings by substring or regex (UTF-16 strings decoded)
+  search-text <text>... [--encoding S] [--icase] [--from addr] [--to addr] [--scope S] [--cursor N] [--limit N] Find text in the image bytes (ASCII / UTF-16LE)
+  type <name>...                                       Definition and layout (offsets, sizes, fields) of a type from the program's table or the bundled libraries
+  xrefs <address> [--direction S] [--cursor N] [--limit N] [--project] References to and from an address or function
+
+Edit:
+  apply_type <address> [type...]                       Apply a type to the data at an address (defines it as data); undoable
+  bookmark <address> [text] [--remove]                 Add, change or remove a bookmark; undoable
+  comment <address> [text] [--kind S]                  Set or remove a comment (eol / pre / func / decomp); undoable
+  define <address> <kind> [--size N] [--elem N]        Define code / data / string at an address, or undefine it; re-runs the analysis; undoable
+  define_type <declaration>...                         Add C type definitions to the program's types; undoable
+  func-create <address> [--end addr]                   Create a function at an address; re-runs the analysis; undoable
+  func-delete <address>                                Delete a function (the code stays); re-runs the analysis; undoable
+  func-end <address> <end>                             Extend a function over the following unowned code; re-runs the analysis; undoable
+  import-symbols <path> [--format S] [--no_rebase]     Apply a symbol map (.map, nm output, address-name list) as user names; one undo step
+  parse_header <file>                                  Add the types and prototypes of a C header to the program's types; undoable
+  patch <address> <data>... [--asm] [--no_pad]         Patch bytes (hex) or assembled code at an address; undoable
+  patch-always <address>                               Make a conditional branch unconditional (jmp); undoable
+  patch-invert <address>                               Invert a conditional branch (jz <-> jnz); undoable
+  patch-never <address>                                Make a conditional branch never taken (NOPs); undoable
+  patch-nop <address> [--count N] [--size N]           Replace instructions (or bytes) with NOPs; undoable
+  patch-revert <address> [--size N]                    Restore the original bytes of a patch; undoable
+  redo                                                 Redo the last undone edit
+  rename <address> [name]                              Rename an address (function, label, data); undoable
+  rename_var <address> <var> [name]                    Rename a decompiler variable (stored in the database)
+  set_equate <address> <operand> [name]                Show an instruction operand with an enum's (or a constant's) name; undoable
+  set_proto <address> [prototype]                      Set a function prototype (a C declaration or function type; names from the program's types and the bundled libraries); undoable
+  stack_var <address> <offset> [name] [--type S]       Name and type a stack frame slot of a function (offsets as get_frame shows them; empty name and type: remove); undoable
+  tag <address> <tag> [--remove]                       Add or remove a tag on an address; undoable
+  undo                                                 Undo the last edit (any source: GUI, CLI or agent)
+
+Database:
+  export-binexport <output>                            BinExport2 protobuf for BinDiff
+  export-c-header [--output S]                         C header of the program's user types (function prototypes)
+  export-json [--output S] [--max_strings N]           Project JSON: segments, functions (user names), imports, exports, strings, xref summary, comments
+  export-listing [--output S] [--function addr] [--from addr] [--to addr] [--no_bytes] [--no_xrefs] Listing text (whole program, a range or a function) with user names and comments
+  export-patched <output>                              Write the input file with the patches applied (PE checksum updated)
+  export-pseudo-c [function] [--output S]              Pseudo-C of one or all functions
+  history [--source S] [--cursor N] [--limit N]        The undo log: every edit with its source (gui / cli / agent)
+  oplog <action> <file> [--author S] [--out S] [--keep_local] Annotation op log: export this database's edits, import / merge another user's log (conflicts listed)
+  save [path]                                          Save the database (.pgdb: user edits + undo log)
+  typelib_export [lib] [--out S]                       A type table (the program's or a bundled library) as a C header
+
+Project:
+  corpus <action> <corpus> [--func S] [--top N] [--min_score N] [--min_insns N] [--label S] [--cursor N] [--limit N] Similarity corpus file: add this program's functions, query similar functions, or info
+  diff <other> [--show S] [--filter S] [--cursor N] [--limit N] Match the functions of this program against another version: changed / removed / added
+  diff-function <function> <other> [--func S] [--cursor N] [--limit N] Side-by-side block / instruction diff of a function and its match in another version
+  port-annotations <other> [--apply] [--overwrite] [--cursor N] [--limit N] Port user names, comments and prototypes from another version's database to this one
+  programs [project]                                   Programs of the project with their libraries and resolved imports (* = open)
+  project-add <project> <binary> [--member S] [--deps] Add a binary to a project
+  project-list <project>                               Programs of a project
+  project-new <project>                                Create an empty project file
+  project-remove <project> <program>                   Remove a program from a project
+  resolve [import] [--cursor N] [--limit N]            Where an import goes: the program, address, name and prototype of the export it binds to in the project
 ```
 
 Options for every command: `--json` (JSON output), `--no-db` (ignore `<file>.pgdb`), `--no-save` (don't save
@@ -219,7 +280,9 @@ path, local `_NT_SYMBOL_PATH` directories / symbol-store caches), `--no-pdb`, `-
 separate debug files; debug files are also searched under
 `%PEREGRINE_DEBUG_ROOT%/.build-id`). Lists take `--cursor N` / `--limit N`. Edits are saved to
 `<file>.pgdb` next to the binary; opening the binary again loads them (re-analysis honours created / deleted
-functions and defines). Every edit is undoable and logged with its source (`cli`, `gui`, `agent`).
+functions and defines). Every edit is undoable and logged with its source (`cli`, `gui`, `agent`). The `.pgdb` also
+caches the auto-analysis: reopening adopts it when the binary, the analysis code, debug info, signature sets and
+the user edits that steer analysis are unchanged (`PEREGRINE_NO_ANALYSIS_CACHE=1` disables it).
 
 Addresses are hex virtual addresses (`0x` optional) or names: exports, imports, `entry`, `j_<import>` thunks, user
 names, or the generated `sub_<va>` / `loc_<va>` / `data_<va>` labels. Exit code is non-zero on errors.
@@ -431,8 +494,9 @@ build\release\peregrine-tests.exe --fuzz 2000 [seed]   long mutation-fuzz run on
 The fixtures in `tests/fixtures/` (C and C++: switches, recursion, tail calls, noreturn, SEH, TLS, delay
 imports, vtables, exceptions, a DLL with ordinal exports) are compiled by the build for x64 and x86 at `/O2` and
 `/Od`. Function detection is scored against the procedure records of each fixture's PDB (dumped with
-`llvm-pdbutil`). Current numbers: x64 97–98 % recall, 99.6–100 % precision; x86 79–89 % recall, 94–96 %
-precision ([docs/PLAN.md](docs/PLAN.md) §14).
+`llvm-pdbutil`); ELF, Mach-O, raw, Go and DWARF fixtures are checked against `llvm-nm` / `llvm-dwarfdump`
+([docs/PLAN.md](docs/PLAN.md) §11, §14 for the numbers). Golden CLI outputs live in `tests/golden/`; after an
+intended output change, run the tests once with `PG_UPDATE_GOLDEN=1` and review the diff.
 
 Dev flags for testing the GUI without a keyboard (the run never reads or changes the clipboard, ignores the real
 mouse and keyboard, doesn't take the focus, never saves databases on close, and uses no settings file unless `--ini <file>` is given):
@@ -453,15 +517,31 @@ hover preview, timings, slowest frame) to `--state-out`. `--theme <id>` sets the
 ## Layout
 
 ```
-src/core/       types, arena, file mapping, growable arrays, radix sort, timer
-src/fmt/        PE / ELF / Mach-O / COFF / ar loaders -> Image
-src/arch/       Zydis decoding / formatting (x86.cpp is the only file that includes Zydis)
-src/analysis/   Program (file + image + symbols), Analysis (functions, blocks, xrefs, strings)
+src/core/       types, arena, file mapping, vectors, radix sort, timer, jobs, string pool, hash map, JSON, decompressors
+src/fmt/        PE / TE / ELF / Mach-O / COFF / ar / raw / UEFI loaders and containers -> Image
+src/arch/       Zydis decoding / formatting, operand-level decode, Intel-syntax assembler, ABI rows
+src/analysis/   Program (file + image + symbols), Analysis (discovery, CFG, xrefs, strings, switches, EH, RTTI,
+                frames, ObjC, syscalls, crypto, overlaps, signatures pass)
+src/dbg/        PDB (MSF) and DWARF / CFI readers, separate debug files
+src/demangle/   MSVC, Itanium, Rust demanglers
+src/types/      type tables, layout, preprocessor + C parser, type archives, bundled libraries
+src/sig/        library signature format, generator, matcher
+src/ir/         PIR: lifting, SSA, data-flow passes, value sets
+src/decomp/     structuring, variables, types, C token emitter
+src/graph/      layered graph layout, call / proximity graphs
+src/search/     byte / text / regex / scalar / instruction search
+src/export/     listing / JSON / BinExport2 / C exports, patch model, symbol-map import
+src/diff/       function matching, annotation porting, similarity corpus, op-log merge
+src/db/         database (user tables, undo log, .pgdb, analysis cache), types in the database, projects + workspaces
+src/api/        command table: every operation as one row (CLI, MCP, GUI palette)
+src/mcp/        MCP server (JSON-RPC over stdio) and the GUI's named-pipe host + bridge
 src/app/        GUI (main_gui shell, session = file + analysis worker, listing = line index, views = shell,
-                *_view = panels, theme, settings, hotkeys), CLI
-tests/          test runner, fixtures, map / PDB readers, fuzzer
+                *_view / *_ui = panels, theme, settings, hotkeys), CLI (main_cli.cpp)
+tools/          offline generators (type libraries, signature sets, syscall / GUID / crypto tables), dev tools
+data/           bundled signature sets and type libraries
+tests/          test runner, fixtures (compiled by the build), golden outputs, map / PDB / DWARF readers, fuzzer
 docs/PLAN.md    plan, architecture, decisions, measurements
-third_party/    Zydis, Dear ImGui, Inter (versions and update steps in third_party/README.md)
+third_party/    Zydis, Dear ImGui, Inter, LZMA SDK, zstd (versions and update steps in third_party/README.md)
 ```
 
 ## License

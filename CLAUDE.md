@@ -28,6 +28,15 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
   with a warning, never crashes or hangs.
 - New operations: one function + one row in the command table (`src/api/`, M3) — CLI, MCP and the GUI
   palette all come from it.
+- No central lists to edit: CMake picks up sources per directory by glob (`src/<area>/**` joins `peregrine_core`,
+  `src/app/*.cpp` the GUI, `tests/*.cpp` the test runner; extra build pieces in `cmake/*.cmake`, fixtures in
+  `tests/fixtures/*.cmake`), tests self-register with `TEST(fn, "label")` (`tests/test.h`) and commands with
+  `CMD_REGISTER(desc)` (`src/api/api.h`; `peregrine_core` links with `/WHOLEARCHIVE` so they are kept).
+- ODR: types local to one `.cpp` go in an anonymous namespace; header types are unique project-wide (area prefix
+  when a short name is taken: `DcTok`, `LsTok`, `PpTok`). Same-named types in two files silently share inline /
+  template code (`Vec<T>`) and corrupt memory. `tests/test_odr.cpp` checks src/, tools/ and tests/.
+- A new table or field in `Analysis` needs a row in `src/db/an_cache.cpp` (the `.pgdb` analysis cache; its
+  `static_assert`s fail until it is added).
 - Use Win32 APIs directly. No dependencies beyond Zydis, Dear ImGui, Inter, the LZMA SDK decoder and the zstd
   decoder (vendored) and the Windows SDK without discussing first.
 - Code should be clean and readable: short files per area, clear names, comments only where intent isn't obvious.

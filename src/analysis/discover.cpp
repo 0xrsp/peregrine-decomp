@@ -148,11 +148,17 @@ static bool run_worklist(Builder* b) {
             bool stop = false;
             switch (in.flow) {
                 case FLOW_CALL:
+                    if (t == rva + len) {       // call $+5; pop reg: i386 PIC base, not a call
+                        in.flow = FLOW_NONE;
+                        in.target = RVA_NONE;
+                        break;
+                    }
                     if (code_target) {
                         add_seed(b, t, FN_CALL);
                         push_work(b, t);
-                        if (is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
                     }
+                    // Also direct calls to import slots (relocated objects call their undefined symbols' slots).
+                    if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
                     break;
                 case FLOW_CALL_IND:     // through an IAT slot (or other memory): noreturn if the slot is
                     if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
@@ -224,8 +230,20 @@ static void seed_data_pointers(Builder* b) {
     }
 }
 
+// Data the file declares inside code (Mach-O LC_DATA_IN_CODE: jump tables): never decoded.
+static void mark_known_data(Builder* b) {
+    const Image* img = b->img;
+    for (u32 i = 0; i < img->data_range_count; ++i) {
+        const DataRange& d = img->data_ranges[i];
+        if (d.rva >= img->mem_size) continue;
+        const u32 n = d.size < img->mem_size - d.rva ? d.size : img->mem_size - d.rva;
+        for (u32 k = 0; k < n; ++k) b->bytes[d.rva + k] |= BF_DATA;
+    }
+}
+
 bool discover(Builder* b) {
     memset(b->bytes, 0, b->img->mem_size);
+    mark_known_data(b);
     b->insns.count = 0;
     b->seeds.count = b->fixed_seeds;
     b->work.count = 0;

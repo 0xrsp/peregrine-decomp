@@ -1,6 +1,7 @@
 // Analysis driver (rounds until the noreturn set is stable, then xrefs and strings), finalization into the
 // generation arena, and the read-only queries / naming used by CLI and GUI.
 #include "analysis/internal.h"
+#include "analysis/objc.h"
 #include "core/timer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -127,6 +128,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress) {
         a->stats.bad_paths = b.bad_paths;
     }
     free_builder(&b);
+    ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
     if (!ok) {
         analysis_free(a);
         return false;

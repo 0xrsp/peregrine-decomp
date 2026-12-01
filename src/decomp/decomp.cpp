@@ -73,26 +73,19 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     PirFunc* f = &d->f;
     f->escapes.count = 0;
     f64 t_lift = 0, t_ssa = 0, t_opt = 0;
-    const bool trace = getenv("PG_DECOMP_TRACE") != nullptr;
-    auto stage = [&](const char* s) { if (trace) fprintf(stderr, "  [%s]\n", s); };
     for (u32 relift = 0;; ++relift) {
         f64 t = timer_now();
-        stage("lift");
         if (!pir_lift(f, d, func)) return false;
         t_lift += timer_now() - t;
         if (flags & DF_IL_LIFTED) il_text(f, &out->il[0]);
         t = timer_now();
-        stage("ssa");
         pir_build_ssa(f);
         t_ssa += timer_now() - t;
         t = timer_now();
-        stage("opt");
         pir_optimize(f);
-        stage("calls");
         pir_prune_calls(f);
         pir_optimize(f);
         if (!d->opt.no_idioms) {
-            stage("idioms");
             pir_idioms(f);
             pir_optimize(f);
         }

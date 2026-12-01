@@ -3,7 +3,6 @@
 // in between could change their result; variables get names (params a1.., locals v1.., stack var_X) and C types by
 // size / float use / signedness votes. Output is goto-based C as a token stream.
 #include "decomp/internal.h"
-#include "core/timer.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1676,24 +1675,15 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     O->indent = 0;
     DecompOut tmp_out = {};
     O->out = il ? &tmp_out : out;
-    const bool tm = getenv("PG_EMIT_TIMING") != nullptr;
-    f64 t0 = timer_now();
-    auto stage = [&](const char* n) { if (tm) { const f64 t = timer_now(); fprintf(stderr, "  %s %.2f ms\n", n, (t - t0) * 1000); t0 = t; } };
     pir_count_uses(f);
     prepare(O);
-    stage("prepare");
     build_webs(O);
-    stage("webs");
     web_widths(O);
     decide_inline(O);
-    stage("inline");
     assign_vars(O);
-    stage("vars");
     collect_escaped(O);
-    stage("escaped");
     // emission order: blocks by index (address order), stubs last
     const u32 nb = f->blocks.count;
-    vresize(&O->need_label, nb, 0);
     O->order.count = 0;
     // reachability without the never-taken edges of constant branches (inlined cookie checks, folded conditions)
     {

@@ -653,6 +653,13 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   intrinsics), SSA, data-flow passes, value-set analysis (indirect jumps / calls), calls via the ABI table,
   goto-based C output, IL views (3 levels); later analysis passes on PIR (equates, syscalls, crypto constants,
   overlapping instructions); CLI / MCP `decompile`, `il`.
+  *Core done (2026-12-01, worktree branch)*: `arch/abi.*` (Win64 / vectorcall / cdecl / stdcall / fastcall /
+  thiscall / SysV i386 + x86-64 rows), `ir/` (lift, SSA, opt + CSE, idioms, call arguments, VSA, IL text),
+  `decomp/` (callee summaries, out of SSA + token emitter, driver; `DecompProto` callback for the type system),
+  `tools/decomp_dev.cpp` (`pg-decomp`), `tests/test_decomp.cpp` + `tests/fixtures/decomp.c`. Every function of all
+  fixtures and of System32 / SysWOW64 ntdll + kernel32 decompiles (numbers in §14). Not done: command-table rows
+  (`decompile`, `il`: coordinator), GUI views, structuring (M8), equates / syscalls / crypto / overlapping passes,
+  feeding VSA results back into the analysis.
 - **M8 — Decompiler II**: structuring, variables + coalescing, type propagation (interprocedural), struct
   recovery + auto-create struct, C++ virtual calls / `this`, EH regions, synced decompiler view with rename /
   retype in place, source line view from PDB.
@@ -733,6 +740,17 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+- Lifting order matters for flags: a flags producer must be emitted *before* the write of the destination register
+  (pre-SSA, `a = rd(rax)` names the location, so a later op would read the renamed value: `neg eax; cmovs` became
+  `a < 0 ? a : -a`).
+- clang inlines the /GS check (`cmp cookie, saved ^ rsp; jne fail`) instead of calling `__security_check_cookie`;
+  MSVC calls it. Both have to be recognized (decomp `drop_cookie`).
+- Variadic callees (printf) read only the fixed stack arguments and spill all four Win64 registers: a callee summary
+  under-counts stack arguments and over-counts register ones. Callers' stores since the previous call + `va_start`
+  detection (address of the argument area taken) fix both.
+- x86 clang realigns frames (`and esp, -8`) for doubles: track the stack pointer as if the entry were aligned;
+  locals are then addressed consistently.
+- Zydis lists `lea eax, [rdx + rcx]`'s rcx as the *index*: argument-width scans must look at base and index.
 
 ## 11. Testing
 
@@ -805,6 +823,32 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
+- 2026-12-01 — **PIR shape (M7)**: ops are 32-byte records `{kind, size, flags, dst, src[3] (or ext list), aux,
+  aux2, block, addr}` over values (constant / pre-SSA location / SSA); full registers only (sub-registers are
+  TRUNC / INSERT / ZEXT, x86-64 32-bit writes ZEXT), xmm..zmm as 64-byte locations (legacy 16-byte writes treated
+  as zero-extending), x87 as 8 physical slots addressed through a tracked TOP. Stack slots are locations at offsets
+  from the entry stack pointer (tracked per block, x86 callee pops from summaries / `add esp` / pushes); the stack
+  pointer itself is never lifted. Overlapping slot accesses are merged into groups; groups whose address escapes
+  become memory (found after SSA, then re-lifted, at most twice).
+- 2026-12-01 — **Lazy flags**: one flags location; a producer op `flags(kind, a, b, prev)` is emitted only when a
+  flag it writes is live (backward liveness on Zydis' flag masks); `cond(cc, flags)` folds into one comparison.
+- 2026-12-01 — **Idioms by evaluation**: magic division / modulo / pow2 division / abs are recognized by evaluating
+  the candidate expression on ~100 test inputs against `x / d`, `x % d`, `abs(x)` (divisor estimated from one large
+  input) — independent of the compiler's instruction sequence. No 128-bit division (no compiler-rt in the MSVC
+  link): 64-bit operands at most.
+- 2026-12-01 — **Calls**: unknown callees get every ABI argument register as a candidate; after SSA only the ones
+  defined since the previous call stay (positional for Win64). Local callees get a summary from their code
+  (registers live at entry, argument widths, stack arguments read, `ret N`, x87 return, `va_start`); a
+  `DecompProto` callback (type system, coordinator) overrides both. Call outputs are `callout` ops so the emitter
+  can print `v = f(...)` or inline the call.
+- 2026-12-01 — **Out of SSA**: phi webs unioned when their live ranges don't interfere (dominance-based check over
+  phi-candidate liveness); remaining phi arguments become copies on the CFG edge (`if (c) { v = x; goto L; }`, no
+  critical-edge splitting); single-use values are inlined when nothing between definition and use writes a variable
+  they read or (for loads / calls) has side effects. Web widths narrow `__int64` registers used only as 32-bit to
+  `int` variables.
+- 2026-12-01 — **Value-set analysis** = bounds from dominating conditional branches + evaluation of the target
+  expression per index (tables read from non-writable image memory, ≤ 1024 cases). Results are exported per
+  function (`DecompOut.indirect`), not yet fed back into the analysis.
 
 ## 13. Open questions
 
@@ -862,3 +906,22 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M7 decompiler (2026-12-01, release, single thread, warm cache)
+
+Every analysis function decompiled to C (`peregrine-tests "decomp system"`, `pg-decomp <file> --all`):
+
+| Binary | Functions | Failed | Total | Avg / function | Functions ≥ 1000 insns: avg | Worst |
+|---|---|---|---|---|---|---|
+| ntdll.dll x64 | 4 803 | 0 | 1.95 s | 0.41 ms | 18 × 13.8 ms | 88.9 ms (9 162 insns) |
+| kernel32.dll x64 | 2 700 | 0 | 0.68 s | 0.25 ms | 7 × 12.2 ms | 19.0 ms (4 014 insns) |
+| ntdll.dll x86 (SysWOW64) | 4 562 | 0 | 1.28 s | 0.28 ms | 15 × 11.0 ms | 59.9 ms (9 077 insns) |
+| kernel32.dll x86 | 2 790 | 0 | 0.63 s | 0.23 ms | 9 × 8.9 ms | 15.4 ms (4 155 insns) |
+| 15 fixtures (x64 / x86, /O2 / /Od) | 8 388 | 0 | 1.07 s | 0.08–0.16 ms | 4–10 ms | 9.8 ms (2 549 insns) |
+
+≈ 10 ms per 1 000 instructions for large functions (target < 50 ms). Debug builds are ~2–4× slower. The per-call
+summaries of callees are cached per `Decompiler`; an escaped stack address costs one re-lift. Semantic checks on
+`tests/fixtures/decomp.c` (all four builds): `(a * b + c) / 7`, `x / 10` (unsigned), `x % 5`, `x / 8`, `abs`, `max`,
+argument counts (3 / 5 / 6, a call with 5 arguments incl. one on the stack), doubles typed and returned (xmm0 / st0),
+`/GS` checks hidden (MSVC call and clang inline form), `__chkstk` frames, a 9-case jump table resolved by VSA on x64
+(where the analysis leaves it unresolved), no stack-pointer artifacts.

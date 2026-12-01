@@ -1,5 +1,6 @@
 #include "analysis/names.h"
 #include "core/sort.h"
+#include "sig/sig.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,7 +53,8 @@ void names_build(NameIndex* x, const Analysis* a) {
     for (u32 f = 0; f < a->func_count; ++f) {
         const Func& fn = a->funcs[f];
         if (program_symbol_at(p, fn.start)) continue;          // already listed as export / entry
-        add(x, fn.start, fn.name ? NAME_FUNC : NAME_SUB, an_func_name(a, f, buf, sizeof(buf)));
+        const SigHit* sig = (fn.flags & FN_SIG) ? an_sig_at(a, fn.start) : nullptr;     // library signature: raw name too
+        add(x, fn.start, fn.name ? NAME_FUNC : NAME_SUB, an_func_name(a, f, buf, sizeof(buf)), sig ? sig->name : nullptr);
     }
     for (u32 s = 0; s < p->img.seg_count; ++s) add(x, p->img.segs[s].rva, NAME_SEGMENT, p->img.segs[s].name);
     for (u32 s = 0; s < a->string_count; ++s) add(x, a->strings[s].rva, NAME_STRING, an_name_at(a, a->strings[s].rva, buf, sizeof(buf)));

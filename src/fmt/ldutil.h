@@ -69,3 +69,6 @@ u32 ld_eh_frame_starts(Image* img, Rva eh_frame, u64 size, Vec<Rva>* out);
 
 // Sorts and de-duplicates an RVA array in place; returns the new count.
 u32 ld_sort_unique(Rva* v, u32 n);
+
+// Sorts the collected object fixups by site and stores them in img->fixups (arena copy); frees the vector.
+void ld_set_fixups(Image* img, Arena* arena, Vec<ObjFixup>* fixups);

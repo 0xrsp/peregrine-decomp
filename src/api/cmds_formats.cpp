@@ -56,6 +56,10 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
         else { o->has_entry = true; o->entry = v; }
         return true;
     }
+    if (name_is(name, "sigs")) {
+        if (!ctx_add_sigs(ctx, value)) { snprintf(err, err_cap, "too many --sigs files"); return false; }
+        return true;
+    }
     if (name_is(name, "member")) {
         strncpy_s(ctx->load_member, value, _TRUNCATE);
         o->member = ctx->load_member;
@@ -66,7 +70,7 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
 }
 
 int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err_cap) {
-    static const char* const names[] = { "format", "arch", "base", "entry", "member" };
+    static const char* const names[] = { "format", "arch", "base", "entry", "member", "sigs" };
     int n = 0;
     for (int i = 0; i < argc; ++i) {
         const char* s = argv[i];

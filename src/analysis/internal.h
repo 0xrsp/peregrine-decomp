@@ -3,10 +3,17 @@
 // generation's arena when the run ends. Only the analysis/*.cpp passes include this.
 #include "analysis/analysis.h"
 #include "core/vec.h"
+#include "sig/sig.h"
 
 struct Seed {
     Rva rva;
     u32 flags;                        // FuncFlags (why this is a function start)
+};
+
+struct SigTry {                       // one signature lookup, kept for the next discovery round
+    Rva rva, end;
+    bool hit, ambiguous;
+    SigHit h;                         // the match when `hit`
 };
 
 struct SwitchCase {
@@ -37,6 +44,11 @@ struct Builder {
     Vec<Xref> xrefs;
     Vec<u32> xrefs_from;              // indices into xrefs sorted by (from, to)
     Vec<StrLit> strings;
+
+    const SigSet* sigs[32];           // signature sets for this image (bundled + AnalysisOptions.sig_files)
+    u32 sig_count;
+    Vec<SigHit> sig_hits;             // matches of the current round, sorted by rva
+    Vec<SigTry> sig_tries;            // every function start tried in the last round (reused when unchanged)
 };
 
 bool cancelled(const Builder* b);
@@ -52,3 +64,6 @@ void name_functions(Builder* b);              // cfg.cpp: export names, j_<impor
 bool build_xrefs(Builder* b);                 // xrefs.cpp
 bool add_imm_xrefs(Builder* b);               // immrefs.cpp: immediates that are addresses (no relocations)
 bool find_strings(Builder* b);                // strings.cpp
+void prepare_signatures(Builder* b);          // sigpass.cpp: the sets for this image
+void match_signatures(Builder* b);            // sigpass.cpp: after each round's CFG, before the noreturn set
+const SigHit* sig_hit_at(const Builder* b, Rva rva);

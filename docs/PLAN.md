@@ -773,6 +773,12 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `export/patch.*` (merged patch model, quick patches, rva → file offset apply, PE checksum, file writer),
   `export/` listing / JSON / BinExport2 / C-header + pseudo-C hooks, `export/symmap.*` (`.map`, `nm`, lists).
   Not wired yet: CLI / MCP commands (command table, M3), database storage of patches / imported names.
+  *Library signatures done 2026-12-01* (`src/sig/`, `analysis/sigpass.cpp`, §14): `.pgsig` format, generator from
+  COFF / ELF / Mach-O objects and archives (object loaders now list every applied relocation in
+  `Image.fixups`), matcher as an analysis pass in every discovery round (names + noreturn, never over export /
+  PDB / DWARF / file names, `FN_SIG` 'L'), bundled MSVC CRT + STL sets for x64 / x86 in `data/sigs`
+  (`tools/make_sigs.ps1`), `sigs make` / `sigs info` / `apply-sigs`, `--sigs <file|none>`. Not done: ELF / Mach-O
+  library sets (no static glibc / libstdc++ locally), CRT version hints, fuzzy (mnemonic) matching.
 - **M12 — Diffing**: function matching, diff views, annotation porting, local similarity corpus, op-log
   export / import / merge. *Core done 2026-12-01* (`src/diff/`): per-function features (exact / masked /
   mnemonic hashes, WL CFG hash, loops, degree + instruction-class histograms, string / import / constant refs,
@@ -1004,6 +1010,13 @@ the main commands; new rows can add a `GOLDEN[]` line.
   MSVC thunk adjustments are 32-bit (`vtordisp{-4, 0}`); `long double` literals use the 16-digit (MSVC host) form.
 - `__real@<hex>` / `__xmm@<hex>` constants look like stdcall decorations: only accept `@N` with N <= 4 digits and a
   multiple of 4.
+- Library signatures: the MSVC libs hold the same code many times (libcmt vs msvcrt startup objects, `wchar_t` vs
+  `unsigned short` STL twins, template instantiations with identical bodies): ~40 % of function symbols are
+  duplicates and ~17 % are identical bodies with different names and the same references (dropped: nothing tells
+  them apart). EH funclets (`fin$0`, `filt$0`, `dtor$1`) and functions with < 5 fixed bytes are left out: they
+  matched all over unrelated code (ntdll). Short signatures (< 32 bytes) must cover the analysed function.
+- clang-cl treats a `.lib` next to a source as another input ("cannot specify -Fo when compiling multiple source
+  files"): pass libraries after `/link`. The static CRT's `exit` gets noreturn only from a name (signature / PDB).
 
 ## 11. Testing
 
@@ -1296,6 +1309,17 @@ the main commands; new rows can add a `GOLDEN[]` line.
   patching. Diff (File > Diff with...) re-opens and re-analyses both files on its own worker, so a `DiffResult`
   never points into a session generation that re-analysis may free.
 - 2026-12-01 — Dev script runs never auto-save databases (they open fixtures next to the build); `Ctrl+S` still saves.
+- 2026-12-01 — **Library signatures** (`src/sig/`): per function the first 32 bytes as a masked pattern (key =
+  first 4 bytes, sorted; wildcard heads scanned), length, a hash of the whole body (first 64 KiB) with relocated
+  bytes zeroed — stronger than FLIRT's CRC of a prefix, and the relocation offsets are stored anyway — a mnemonic
+  hash (stored for fuzzy matching later), the display names of referenced symbols (tie-breaks between identical
+  bodies), raw + demangled name, noreturn (from the noreturn name list) / local flags and the source library. One
+  POD file, tables validated on open (the CRC is checked by `sigs info`, not on every load). The longest matching
+  signature wins; identical bodies with different names need the refs to decide (second pass, after the first
+  pass named the callees), otherwise nothing is named. Signatures never replace export / PDB / DWARF / file
+  symbol names and are skipped for functions that have one. Sets load once per process (cached, never unloaded):
+  bundled `data/sigs` by format family + arch, plus `AnalysisOptions.sig_files`. Lookups are reused across
+  discovery rounds when a function's extent didn't change.
 
 ## 13. Open questions
 
@@ -1558,3 +1582,29 @@ piece of the full output. Throughput, one thread: 1.4 M names/s (MSVC corpus), 2
 3.9 M names/s on PDB publics (a third aren't mangled). Fuzzing: 1 M mutated names (flips, splices, nesting and
 backreference bombs, random caps / flags) with 0 crashes, slowest input 1.6 ms; every test run does 40 000
 (`PG_DEMANGLE_FUZZ=N` for more).
+
+### M11 library signatures (2026-12-01, release)
+
+Bundled sets (`tools/make_sigs.ps1`, MSVC 14.52.37025 + UCRT 10.0.26100.0, release libs: libcmt, libvcruntime,
+libucrt, libcpmt, msvcrt, vcruntime, msvcprt): x64 7 561 signatures from 3 118 objects (29 474 function symbols:
+11 084 duplicates, 2 001 kept in ambiguous groups, 4 808 dropped collisions, 6 033 too short / funclets), 4.6 MB;
+x86 8 124 signatures, 4.5 MB. Generation takes a few seconds per arch.
+
+PE fixtures without their PDB (`peregrine-tests sigs`), names checked against the PDB:
+
+| Fixture | Functions | Named by signatures | Right | Wrong | exit noreturn (without sigs) |
+|---|---|---|---|---|---|
+| basic x64 /O2 | 533 | 378 | 377 | 1 | yes (no) |
+| basic x86 /O2 | 573 | 417 | 415 | 1 | yes (no) |
+| cpp x64 /O2 | 700 | 503 | 502 | 1 | yes (no) |
+| cpp x86 /O2 | 712 | 527 | 525 | 1 | yes (no) |
+| tls_seh x64 / x86 /O2 | 517 / 542 | 366 / 406 | 365 / 403 | 1 / 2 | yes (no) |
+| dll x64 / x86 /O2 | 394 / 397 | 283 / 300 | 282 / 298 | 1 / 1 | (no exit) |
+
+Total precision 99.7 % where the PDB names the function (the wrong ones are aliases such as `_alloca_probe` /
+`__chkstk`); "right" includes names the demangler and the PDB format differently. ~70 % of all functions in a
+small /MT program are CRT. Fixture library (siglib.c → .lib, sigmain.exe linked against it, no debug info): 9 / 9
+functions named, 0 wrong, x64 and x86; with the CRT sets the library's fatal wrapper becomes noreturn through
+`exit`. Matching cost: 1–3 ms per fixture, ~5 ms on ntdll (4 800 functions, 3 rounds; 9 CRT-like matches there).
+Function recall / precision against the PDBs is unchanged (the misses are not CRT noreturn cases). Reader fuzz:
+4 000 mutated sets (half with a fixed-up CRC), 0 crashes.

@@ -18,6 +18,7 @@ instructions 14290
 xrefs       4362
 strings     707
 switches    0 recovered, 36 indirect jumps unresolved, 0 bad paths
+signatures  0 functions named by 1 library signature sets
 database    0 user annotations, 0 undo steps
 
 Segments (8)

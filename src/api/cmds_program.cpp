@@ -91,6 +91,8 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
         jw_key(w, "switches"); jw_u64(w, s.switches);
         jw_key(w, "unresolved_indirect_jumps"); jw_u64(w, s.indirect_jumps);
         jw_key(w, "bad_paths"); jw_u64(w, s.bad_paths);
+        jw_key(w, "signature_functions"); jw_u64(w, s.sig_matches);
+        jw_key(w, "signature_sets"); jw_u64(w, s.sig_sets);
         jw_key(w, "user_annotations"); jw_u64(w, user);
         jw_key(w, "undo_steps"); jw_u64(w, db->undo_pos);
         if (db->warning[0]) { jw_key(w, "database_warning"); jw_str(w, db->warning); }
@@ -102,6 +104,7 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
             jw_key(w, "rounds"); jw_u64(w, s.rounds);
             jw_key(w, "xrefs"); jw_f64(w, s.ms_xrefs);
             jw_key(w, "strings"); jw_f64(w, s.ms_strings);
+            jw_key(w, "signatures"); jw_f64(w, s.ms_sigs);
             jw_key(w, "total"); jw_f64(w, p->load_ms + s.ms_total);
             jw_obj_end(w);
         }
@@ -135,10 +138,12 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
     out_text(o, "\nfunctions   %u (%u noreturn)\nblocks      %u\ninstructions %u\nxrefs       %u\nstrings     %u\n",
              a->func_count, s.noreturn_funcs, a->block_count, a->insn_count, a->xref_count, a->string_count);
     out_text(o, "switches    %u recovered, %u indirect jumps unresolved, %u bad paths\n", s.switches, s.indirect_jumps, s.bad_paths);
+    out_text(o, "signatures  %u functions named by %u library signature sets\n", s.sig_matches, s.sig_sets);
     out_text(o, "database    %u user annotations, %u undo steps%s%s\n", user, db->undo_pos, db->warning[0] ? "; " : "", db->warning);
     if (!ctx->deterministic)
-        out_text(o, "timing      load %.2f ms, discovery %.2f ms, cfg %.2f ms (%u rounds), xrefs %.2f ms, strings %.2f ms, total %.2f ms\n",
-                 p->load_ms, s.ms_discover, s.ms_cfg, s.rounds, s.ms_xrefs, s.ms_strings, p->load_ms + s.ms_total);
+        out_text(o, "timing      load %.2f ms, discovery %.2f ms, cfg %.2f ms (%u rounds), signatures %.2f ms, xrefs %.2f ms, "
+                    "strings %.2f ms, total %.2f ms\n",
+                 p->load_ms, s.ms_discover, s.ms_cfg, s.rounds, s.ms_sigs, s.ms_xrefs, s.ms_strings, p->load_ms + s.ms_total);
     write_segments(ctx, o);
     return true;
 }

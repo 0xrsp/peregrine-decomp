@@ -44,6 +44,7 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_DEBUG = 1 << 13,               // DWARF subprogram, Go pclntab function, Mach-O __eh_frame FDE
     FN_NORETURN = 1 << 16,
     FN_THUNK = 1 << 17,               // single jump to an import (or another function)
+    FN_SIG = 1 << 19,                 // named by a library signature (sig/sig.h)
 };
 
 enum XrefKind : u8 {                  // order matters: when one site has several, the lowest kind is kept
@@ -88,6 +89,7 @@ struct StrLit {
 };
 
 struct ObjcSend;
+struct SigHit;
 
 struct AnalysisStats {
     f64 ms_discover, ms_cfg, ms_xrefs, ms_strings, ms_total;
@@ -96,6 +98,9 @@ struct AnalysisStats {
     u32 indirect_jumps;               // unresolved (x64 switch recovery is M4)
     u32 switches;                     // recovered jump tables
     u32 bad_paths;                    // flows that ran into undecodable bytes / overlaps / non-code
+    u32 sig_sets;                     // signature sets used
+    u32 sig_matches;                  // functions named by signatures
+    f64 ms_sigs;
 };
 
 struct Analysis {
@@ -110,6 +115,7 @@ struct Analysis {
     u32* xrefs_by_from;               // indices into xrefs, sorted by (from, to)
     StrLit* strings; u32 string_count;   // sorted by rva
     ObjcSend* objc_sends; u32 objc_send_count;   // objc_msgSend sites with a known selector (objc.h), by call
+    SigHit* sig_hits; u32 sig_hit_count;         // library signature matches (sig/sig.h), sorted by rva
     AnalysisStats stats;
 };
 
@@ -138,6 +144,9 @@ struct AnalysisOptions {
     const Rva* code; u32 code_count;                    // define code: decoded, not a function start
     const AnalysisRange* data; u32 data_count;          // define data / string, undefine: never decoded
     const AnalysisRange* strings; u32 string_count;     // define string: a string literal starts here
+    // Library signatures: the bundled sets for the image's format / arch (data/sigs) plus these .pgsig files.
+    const char* const* sig_files; u32 sig_file_count;
+    bool no_default_sigs;
 };
 
 // Runs the full auto-analysis. `progress` and `opts` may be null. False when cancelled or out of memory (`a` is
@@ -153,6 +162,9 @@ u32 an_insn_lower_bound(const Analysis* a, Rva rva);    // first instruction wit
 u32 an_func_at(const Analysis* a, Rva rva);             // function starting exactly at rva, or NONE
 u32 an_func_containing(const Analysis* a, Rva rva);     // function owning the instruction at rva, or NONE
 u32 an_string_at(const Analysis* a, Rva rva);           // string starting exactly at rva, or NONE
+const SigHit* an_sig_at(const Analysis* a, Rva rva);    // signature match of the function at rva, or null
+// Names of library functions that never return (exit, abort, ExitProcess, __cxa_throw, ...): cfg.cpp.
+bool is_noreturn_name(const char* name);
 // Xrefs to `rva`: returns the count, *first = index of the first one in a->xrefs.
 u32 an_xrefs_to(const Analysis* a, Rva rva, u32* first);
 // Xrefs from `rva`: returns the count, *first = index of the first one in a->xrefs_by_from.

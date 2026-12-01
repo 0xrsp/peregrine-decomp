@@ -25,5 +25,5 @@ address               size  blocks   insns  flags   name
 0000000000401420       1C5      21     130  BR      __scrt_common_main_seh
 00000000004015F0         A       1       2  ER      mainCRTStartup
 0000000000401600        4C       3      32  CR      atexit
-25 of 663 functions  (flags: E entry, X export, P pdata, C called, T tls, G cfg, S seh, D data ptr, B tail-jump target, Y symbol, U user, O orphan, N noreturn, J thunk)
+25 of 663 functions  (flags: E entry, X export, P pdata, C called, T tls, G cfg, S seh, D data ptr, B tail-jump target, Y symbol, L library signature, U user, O orphan, N noreturn, J thunk)
 (truncated: more with --cursor 25)

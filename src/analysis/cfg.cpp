@@ -26,6 +26,8 @@ static bool is_noreturn_import(const char* name) {
     return false;
 }
 
+bool is_noreturn_name(const char* name) { return is_noreturn_import(name); }
+
 void collect_noreturn(Builder* b, Vec<Rva>* out) {
     out->count = 0;
     const Image* img = b->img;
@@ -45,6 +47,8 @@ void collect_noreturn(Builder* b, Vec<Rva>* out) {
         if (b->funcs.data[i].flags & FN_NORETURN) vec_push(out, b->funcs.data[i].start);
     for (u32 i = 0; i < b->prog->pdb_noreturn_count; ++i) vec_push(out, b->prog->pdb_noreturn[i]);
     for (u32 i = 0; i < b->prog->dbg_noreturn_count; ++i) vec_push(out, b->prog->dbg_noreturn[i]);
+    for (u32 i = 0; i < b->sig_hits.count; ++i)
+        if (b->sig_hits.data[i].flags & SF_NORETURN) vec_push(out, b->sig_hits.data[i].rva);
     if (out->count < 2) return;
     Rva* tmp = (Rva*)malloc((size_t)out->count * sizeof(Rva));
     if (tmp) radix_sort_u32(out->data, tmp, out->count);
@@ -374,6 +378,13 @@ void name_functions(Builder* b) {
         if (s && (s->kind == SYM_EXPORT || s->kind == SYM_FILE)) fn->name = s->display;    // file names beat j_ (name@plt)
         for (const Symbol* e = b->prog->syms + b->prog->sym_count; !fn->name && s && s < e && s->rva == fn->start; ++s)
             if (s->kind == SYM_PDB || s->kind == SYM_DEBUG) fn->name = s->display;  // debug-info name when there is no other
+        if (!fn->name) {                                    // library signature: never over a file / debug name
+            const SigHit* h = sig_hit_at(b, fn->start);
+            if (h) {
+                fn->name = h->display;
+                fn->flags |= FN_SIG;
+            }
+        }
         // One jump through an import slot, optionally behind endbr64 / endbr32 (IBT PLT stubs).
         const u32 first = b->blocks.data[fn->first_block].first_insn;
         const u8* code = b->img->mem + fn->start;

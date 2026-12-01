@@ -631,10 +631,19 @@ Order (decided 2026-12-01): make one format excellent end to end (PE: database, 
 decompiler) before widening to other formats, because every later format reuses that stack unchanged; formats
 land before breadth and diffing; scripting, emulator and debugger come after M12 (§1.3). Parity scope per area: §1.1.
 
-- **M2 — GUI core**: theme ported from ez-pc-bench, line-index listing with labels / xref headers / data items
-  / strings / unexplored bytes inline, hex view synced with the listing, overview bar (code / data /
-  unexplored + entropy), triage summary, highlight-all-uses, hover previews, tabs / split views / several open
-  files, saved layout, settings ini, recent files, drag & drop, status bar progress.
+- **M2 — GUI core** *(done 2026-12-01)*: theme ported from ez-pc-bench (`app/theme.*`: palette roles, the 12
+  schemes, Inter + Cascadia Mono, outlined controls, title bar colors, denser spacing, syntax colors derived from
+  the scheme), line-index listing (`app/listing.*`: segment headers, function rules, labels with up to 3 xref
+  lines, instructions, strings, pointers, import slots, `db` / `dup` / `dup(?)` runs; chunks of ~256 lines built
+  on the worker, a 16-chunk line cache; own virtual scrolling with a 64-bit scrollbar), token coloring +
+  click / `Left` / `Right` highlight of all uses (registers by family), hover previews (listing and lists), hex view
+  synced with the cursor, overview bar (byte classes + entropy, click / drag), Summary (triage) panel replacing
+  Info, several files (one Session per tab), up to 4 listing instances with own cursor + history, docking layout +
+  window placement + theme + options + recent files in one ini (ImGui settings handler), File > Recent, multi-file
+  open / drag & drop, status bar progress; dev script tokens for mouse / files / themes / PNG captures.
+  After the dev merge (2026-12-01): the M5 graph panels and the M3 database are wired into this structure (see M3
+  and M5). Not done: data typing beyond pointers / strings / user data arrays (structs: M6), hex editing (M11),
+  rebindable keys.
 - **M3 — Database, annotations, MCP**: string pool + user tables + undo / redo log, `.pgdb` save / load,
   rename / labels / comments / bookmarks / tags, define code / data / string / undefine / create / delete
   function, re-analysis that keeps user edits, symbol tree, command table + palette, JSON reader / writer,
@@ -647,9 +656,21 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   (`AnalysisOptions`); `api/` command table (30 rows) with dual text / JSON output, paging and size caps; CLI rewritten
   on it (edits auto-save to `<file>.pgdb`); MCP server (stdio, protocol 2025-11-25 negotiated down to 2024-11-05)
   and the named-pipe host + `mcp --attach` bridge; 18 golden CLI outputs (`PG_UPDATE_GOLDEN=1` rewrites).
-  Not done: GUI wiring (rename `N`, comments `;` / `:`, palette, undo / redo keys, `mcp_host_start` from the
-  session, views on `db_name_at` / `db_format_insn`), symbol tree, caching auto tables in the `.pgdb` (re-analysis
-  on open takes milliseconds on the fixtures), manual test with Claude Code as the MCP client.
+  *GUI wiring done (2026-12-01, M2 agent)*: each `Session` has a `Database` + `CmdCtx` (source GUI; `reanalyze`
+  restarts the worker with `db_analysis_options`); `<file>.pgdb` loads on open, saves on `Ctrl+S` / close (not in
+  dev script runs), `.pgdb` files open their binary; the listing line model takes `ListingIndex.db` (user labels,
+  pre / function comment lines, EOL comments, `db` / `dw` / `dd` / `dq` rows for data defines, names from
+  `db_name_at` / `db_func_name`) and re-counts its chunks when `db->version` changes; lists, Xrefs, status bar and Go
+  to (with `ctx_names` / `db_resolve`) use the user names; keys `N`, `;`, `:`, `Ctrl+D` (+ Bookmarks panel, `Alt+0`),
+  `Ctrl+Z` / `Ctrl+Y`, `C` / `D` (cycles byte / word / dword / qword) / `A` / `U`, `P` all run command lines through
+  `cmd_run_line`; command palette (`Ctrl+Shift+P`: `cmd_at(i)` ranked by name prefix, argument form with the cursor
+  as default address, output window); the GUI hosts the MCP pipe (`app/host_ui.cpp`: client threads queue jobs, the
+  UI thread runs them between frames with source AGENT; a waiting client takes back an unstarted job once
+  `mcp_host_stopping()`, so `mcp_host_stop` never deadlocks). Verified with `peregrine-cli mcp --attach` against the
+  debug GUI: an agent `rename` + `set_comment` show in the listing and Go to finds the new name.
+  Not done: symbol tree, caching auto tables in the `.pgdb` (re-analysis on open takes milliseconds on the
+  fixtures), manual test with Claude Code as the MCP client, graph panels on user names (they still print `an_*`
+  names), `open_binary` from an agent opening a GUI tab (it opens into a hidden context while no file is open).
 - **M4 — Windows analysis depth**: own MSF / PDB reader (symbols, types into a provisional table, line info)
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
@@ -676,6 +697,8 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   wiring into program symbols / Go-to / listing is open.*
 - **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
   caller / callee trees.
+  Re-hooked on the M2 GUI structure (2026-12-01): `PANEL_GRAPH` / `CALLGRAPH` / `CALLS` in `app/ui.h`, drawn from
+  `views_draw` with the active listing's cursor, `SCOPE_GRAPH` and the "listing, graph" scope in the hotkey table.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
   type libraries from `tools/`, prototypes for imports, calling conventions, data typing in the listing
   (structs / arrays / pointers), equates / enums on operands, type manager + struct editor + stack frame editor.
@@ -833,6 +856,15 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - A lone `int3` reached by flow is `__debugbreak()` (`DbgBreakPoint: int3; ret`) and continues; runs of `CC` are
   padding and stop the flow.
 - The K: drive is a ReFS Dev Drive VHD (ez-pc-bench PLAN §2): fine for builds, never use it for I/O timing.
+- ImGui scrolls in float pixels: past ~16 M pixels (≈ 1 M listing lines) positions lose whole lines, so a
+  clipper over the full listing jitters on big binaries. The listing and hex views keep their own `u32` top line and
+  use `ImGui::ScrollbarEx` (64-bit values) instead of window scrolling.
+- Dev key scripts: the real mouse / keyboard / focus messages reach the test window too (it opens under the user's
+  pointer), which made scripted clicks land elsewhere. Scripted runs now drop real input in `wnd_proc` and show the
+  window without activating it.
+- `PrintWindow(PW_RENDERFULLCONTENT)` leaves alpha undefined, and WIC's PNG encoder may change a requested
+  `32bppBGR` to another format: write `32bppBGRA` with alpha forced to 255 and check the format it accepted.
+- ImGui tables that start empty size their columns to the headers: give fixed columns an initial width.
 - ImGui 1.92.8 swapped `ImDrawList::AddRect`'s last two parameters (`rounding, thickness, flags`); the old order is
   a deleted overload, so `AddRect(a, b, col, r, 0, t)` no longer compiles.
 - ImGui focuses a window the first time it appears: panels added after the listing stole the keyboard focus (and the
@@ -1169,6 +1201,30 @@ the main commands; new rows can add a `GOLDEN[]` line.
   bigger), print / backreference steps, output cap. x86 C decorations demangle to the plain name in both modes;
   `__imp_` prefixes print as "import thunk for ..." (llvm-cxxfilt's wording).
 
+- 2026-12-01 — M2 GUI: one `Session` per open file (file tabs); the generation counter is global, so per-
+  generation caches (row filters, go-to index) work across files. The listing line index (`app/listing.*`, no
+  ImGui) is built on the analysis worker right after `analysis_run` and published with the generation; the tests
+  compile it through `cmake/app_listing.cmake` (`cmake_language(DEFER CALL target_sources ...)`).
+- 2026-12-01 — Listing / hex use their own virtual scrolling (u32 top line + `ScrollbarEx`), not
+  `ImGuiListClipper` over window scrolling (float precision, §10). Cursor = address; Up / Down move between items,
+  header lines (labels, xrefs) are shown but not stopped on (rename / comments on them come with M3).
+- 2026-12-01 — Settings live in ImGui's ini through a custom settings handler (`[Peregrine][Settings]`, `[Recent]`)
+  next to the docking layout: `peregrine.ini` beside the exe if present (portable), else `%APPDATA%\peregrine`.
+  Dev script runs use no ini unless `--ini` is given.
+- 2026-12-01 — The Info panel became **Summary** (triage, `Alt+8`); new keys: `Alt+9` Hex, `Ctrl+Shift+N` new
+  listing view, `Ctrl+PageDown` / `PageUp` file tabs, `Left` / `Right` token cursor (listing) / byte (hex),
+  `Ctrl+B` opcode bytes. Panels for other areas (graph, decompiler) use `app/ui.h`: `ui_ses()`, `ui_nav()->cursor`,
+  `ui_navigate()`, `ui_begin_panel()`, `ui_mono()`, `g_syn` colors.
+
+- 2026-12-01 — GUI commands (`hotkeys.h`: `UiCmdDesc`, `g_ui_cmds`, `UiCmdGroup`) are renamed so they don't clash
+  with the api/ command table (`CmdDesc`, `CmdGroup`); GUI edits are command lines through `cmd_run_line`, not direct
+  `db_*` calls, so validation, messages, undo groups and re-analysis are the same as in the CLI and MCP.
+- 2026-12-01 — The listing is counted without the database on the worker and re-counted on the UI thread with it
+  (on adoption and whenever `db->version` changes): a walk of all items (ntdll ~10 ms in release), no per-edit chunk
+  patching. Diff (File > Diff with...) re-opens and re-analyses both files on its own worker, so a `DiffResult`
+  never points into a session generation that re-analysis may free.
+- 2026-12-01 — Dev script runs never auto-save databases (they open fixtures next to the build); `Ctrl+S` still saves.
+
 ## 13. Open questions
 
 - License (ez-pc-bench is MIT)? No LICENSE file yet.
@@ -1226,6 +1282,21 @@ x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras:
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
 
+### M2 (2026-12-01, release, warm file cache)
+
+Listing line index, built on the worker after the analysis (lines include headers; items = instructions +
+data items):
+
+| Binary | Analysis | Index | Lines | Items | Chunks |
+|---|---|---|---|---|---|
+| ntdll.dll x64 | 170 ms | 13 ms | 583 167 | 438 301 | 2 282 |
+| kernelbase.dll x64 | 184 ms | 19 ms | 929 214 | 683 432 | 3 628 |
+| user32.dll x64 | 53 ms | 10 ms | 360 736 | 287 261 | 1 411 |
+| shell32.dll x64 | 870 ms | 42 ms | 2 259 269 | 1 743 982 | 8 814 |
+
+All panels together cost 0.4–0.7 ms of CPU per frame on shell32 while jumping (`Ctrl+End`, `Ctrl+Home`, go to,
+page keys, overview clicks), 3.9 ms once for the first frame (Functions filter rows). "Analysis" is `analysis_run`
+on the GUI's worker while the UI renders (the M1 table above is the CLI). Debug build: ntdll analysis + index ~435 ms.
 ### M12 diffing (2026-12-01, release, warm file cache)
 
 Function matching (`peregrine-tests`, `pg-diff`). Precision / recall against PDB procedure names (names unique

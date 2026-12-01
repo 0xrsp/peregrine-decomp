@@ -1,0 +1,32 @@
+#pragma once
+// GUI settings in one ini file together with ImGui's own window / docking layout: a custom ImGui settings handler
+// adds [Peregrine][Settings] (theme, view options, main window placement) and [Peregrine][Recent] (recent files).
+// File: peregrine.ini next to the exe when that file exists (portable), else %APPDATA%\peregrine\peregrine.ini.
+// Dev runs (--keys) use no file unless --ini <path> is given, so tests never touch the user's settings.
+#include "core/types.h"
+
+constexpr u32 RECENT_MAX = 10;
+
+struct Settings {
+    char theme[32];             // theme id ("system", "dark", ...)
+    bool show_bytes;            // opcode bytes column in the listing
+    f32 zoom;
+    bool has_placement;         // main window: normal rect (workspace coordinates) + maximized
+    i32 x, y, w, h;
+    bool maximized;
+    bool layout_saved;          // the ini held a layout: don't build the default one
+    u32 listings;               // bit i: listing instance i open
+    char recent[RECENT_MAX][1024];     // UTF-8 paths, most recent first
+    u32 recent_count;
+};
+extern Settings g_settings;
+
+// After ImGui::CreateContext: registers the handler and loads the file. `path` overrides the location (dev);
+// `disabled` = no file at all. Sets io.IniFilename so ImGui saves layout + settings (periodically and on exit).
+void settings_init(const wchar_t* path, bool disabled);
+const char* settings_path();                // UTF-8, empty when disabled
+void settings_add_recent(const char* path8);
+void settings_remove_recent(const char* path8);
+void settings_clear_recent();
+void settings_dirty();                      // something in g_settings changed: save soon
+void settings_save();                       // write now (on exit, before ImGui shuts down)

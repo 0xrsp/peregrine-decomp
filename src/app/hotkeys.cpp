@@ -3,27 +3,33 @@
 #include <stdio.h>
 #include <string.h>
 
-const CmdDesc g_cmds[CMD_COUNT] = {
-    { "Open a file", GROUP_FILE },
-    { "Close the file", GROUP_FILE },
+const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
+    { "Open files", GROUP_FILE },
+    { "Close the file (saves its database when changed)", GROUP_FILE },
     { "Reload the file and analyse it again", GROUP_FILE },
+    { "Save the database (<file>.pgdb)", GROUP_FILE },
+    { "Next file tab", GROUP_FILE },
+    { "Previous file tab", GROUP_FILE },
+    { "Diff with another file", GROUP_FILE },
 
     { "Go to an address or name", GROUP_NAVIGATE },
     { "Back", GROUP_NAVIGATE },
     { "Forward", GROUP_NAVIGATE },
     { "Go to the entry point", GROUP_NAVIGATE },
-    { "Follow: jump to the instruction's target / open the selected row", GROUP_NAVIGATE },
+    { "Follow: jump to the token's / instruction's target; hex: back to the listing; lists: open the row", GROUP_NAVIGATE },
 
-    { "Up one line", GROUP_MOVE },
-    { "Down one line", GROUP_MOVE },
+    { "Up one item (listing) / row (lists) / 16 bytes (hex)", GROUP_MOVE },
+    { "Down one item (listing) / row (lists) / 16 bytes (hex)", GROUP_MOVE },
     { "Up one page", GROUP_MOVE },
     { "Down one page", GROUP_MOVE },
     { "Start of the function (listing) / first row (lists)", GROUP_MOVE },
     { "End of the function (listing) / last row (lists)", GROUP_MOVE },
-    { "First instruction", GROUP_MOVE },
-    { "Last instruction", GROUP_MOVE },
+    { "First item / first byte", GROUP_MOVE },
+    { "Last item / last byte", GROUP_MOVE },
     { "Previous function", GROUP_MOVE },
     { "Next function", GROUP_MOVE },
+    { "Previous token on the line, highlights its uses (listing) / byte (hex)", GROUP_MOVE },
+    { "Next token on the line, highlights its uses (listing) / byte (hex)", GROUP_MOVE },
 
     { "Listing", GROUP_PANELS },
     { "Functions", GROUP_PANELS },
@@ -32,27 +38,42 @@ const CmdDesc g_cmds[CMD_COUNT] = {
     { "Imports", GROUP_PANELS },
     { "Exports", GROUP_PANELS },
     { "Segments", GROUP_PANELS },
-    { "Info", GROUP_PANELS },
-    { "Focus the filter box (from the listing: the Functions filter)", GROUP_PANELS },
-    { "Clear the filter", GROUP_PANELS },
-
-    { "Copy the line (listing) / row (lists)", GROUP_EDIT },
-    { "Copy the cursor address", GROUP_EDIT },
-
-    { "Zoom in", GROUP_VIEW },
-    { "Zoom out", GROUP_VIEW },
-    { "Reset zoom", GROUP_VIEW },
-    { "Reset the panel layout", GROUP_VIEW },
-    { "Keyboard shortcuts", GROUP_VIEW },
-
+    { "Summary (triage: format, sections, entropy, imports, counts, timings)", GROUP_PANELS },
+    { "Hex", GROUP_PANELS },
+    { "Bookmarks", GROUP_PANELS },
+    { "New listing view (own cursor and history)", GROUP_PANELS },
     { "Switch between the listing and the graph", GROUP_PANELS },
     { "Graph (control flow of the current function)", GROUP_PANELS },
     { "Call graph (callers / callees around the current function)", GROUP_PANELS },
     { "Calls (caller / callee trees)", GROUP_PANELS },
+    { "Command palette (every command of the CLI / MCP table)", GROUP_PANELS },
+    { "Focus the filter box (from the listing: the Functions filter)", GROUP_PANELS },
+    { "Clear the filter", GROUP_PANELS },
+
+    { "Copy the line (listing) / byte (hex) / row (lists)", GROUP_EDIT },
+    { "Copy the cursor address", GROUP_EDIT },
+    { "Rename the name under the token cursor, else the cursor's item", GROUP_EDIT },
+    { "Comment at the end of the line", GROUP_EDIT },
+    { "Comment line above the item", GROUP_EDIT },
+    { "Add / remove a bookmark at the cursor", GROUP_EDIT },
+    { "Undo (any source: GUI, CLI, agent)", GROUP_EDIT },
+    { "Redo", GROUP_EDIT },
+    { "Define code at the cursor", GROUP_EDIT },
+    { "Define data at the cursor (again: byte / word / dword / qword)", GROUP_EDIT },
+    { "Define a string at the cursor", GROUP_EDIT },
+    { "Undefine the item at the cursor", GROUP_EDIT },
+    { "Create a function at the cursor", GROUP_EDIT },
+
+    { "Zoom in", GROUP_VIEW },
+    { "Zoom out", GROUP_VIEW },
+    { "Reset zoom", GROUP_VIEW },
+    { "Show / hide opcode bytes in the listing", GROUP_VIEW },
     { "Graph: fit the whole graph", GROUP_VIEW },
     { "Graph: zoom in", GROUP_VIEW },
     { "Graph: zoom out", GROUP_VIEW },
     { "Graph: 100 %", GROUP_VIEW },
+    { "Reset the panel layout", GROUP_VIEW },
+    { "Keyboard shortcuts", GROUP_VIEW },
 };
 
 // Order matters only for display: the first key of a command is the one the menus show.
@@ -60,6 +81,9 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Ctrl | ImGuiKey_O, CMD_OPEN, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_W, CMD_CLOSE, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_R, CMD_RELOAD, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiKey_S, CMD_SAVE, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiKey_PageDown, CMD_NEXT_FILE, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiKey_PageUp, CMD_PREV_FILE, SCOPE_GLOBAL, HK_IN_TEXT },
 
     { ImGuiKey_G, CMD_GOTO, SCOPE_GLOBAL, 0 },
     { ImGuiMod_Ctrl | ImGuiKey_G, CMD_GOTO, SCOPE_GLOBAL, HK_IN_TEXT },
@@ -77,10 +101,12 @@ const Hotkey g_hotkeys[] = {
     { ImGuiKey_PageDown, CMD_PAGE_DOWN, SCOPE_NAV, HK_REPEAT },
     { ImGuiKey_Home, CMD_HOME, SCOPE_NAV, 0 },
     { ImGuiKey_End, CMD_END, SCOPE_NAV, 0 },
-    { ImGuiMod_Ctrl | ImGuiKey_Home, CMD_FIRST, SCOPE_LISTING, 0 },
-    { ImGuiMod_Ctrl | ImGuiKey_End, CMD_LAST, SCOPE_LISTING, 0 },
+    { ImGuiMod_Ctrl | ImGuiKey_Home, CMD_FIRST, SCOPE_CODE, 0 },
+    { ImGuiMod_Ctrl | ImGuiKey_End, CMD_LAST, SCOPE_CODE, 0 },
     { ImGuiMod_Ctrl | ImGuiKey_UpArrow, CMD_PREV_FUNC, SCOPE_LISTING, HK_REPEAT },
     { ImGuiMod_Ctrl | ImGuiKey_DownArrow, CMD_NEXT_FUNC, SCOPE_LISTING, HK_REPEAT },
+    { ImGuiKey_LeftArrow, CMD_LEFT, SCOPE_CODE, HK_REPEAT },
+    { ImGuiKey_RightArrow, CMD_RIGHT, SCOPE_CODE, HK_REPEAT },
 
     { ImGuiMod_Alt | ImGuiKey_1, CMD_SHOW_LISTING, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Alt | ImGuiKey_2, CMD_SHOW_FUNCTIONS, SCOPE_GLOBAL, HK_IN_TEXT },
@@ -94,12 +120,31 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Alt | ImGuiKey_6, CMD_SHOW_EXPORTS, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Alt | ImGuiKey_7, CMD_SHOW_SEGMENTS, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Shift | ImGuiKey_F7, CMD_SHOW_SEGMENTS, SCOPE_GLOBAL, HK_IN_TEXT },
-    { ImGuiMod_Alt | ImGuiKey_8, CMD_SHOW_INFO, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Alt | ImGuiKey_8, CMD_SHOW_SUMMARY, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Alt | ImGuiKey_9, CMD_SHOW_HEX, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Alt | ImGuiKey_0, CMD_SHOW_BOOKMARKS, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_N, CMD_NEW_LISTING, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiKey_Space, CMD_TOGGLE_GRAPH, SCOPE_LISTING, 0 },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_G, CMD_SHOW_CALLGRAPH, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_T, CMD_SHOW_CALLS, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P, CMD_PALETTE, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_F, CMD_FILTER, SCOPE_GLOBAL, 0 },
     { ImGuiKey_Escape, CMD_CLEAR_FILTER, SCOPE_LIST, 0 },
 
     { ImGuiMod_Ctrl | ImGuiKey_C, CMD_COPY, SCOPE_NAV, 0 },
     { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C, CMD_COPY_ADDRESS, SCOPE_GLOBAL, 0 },
+    { ImGuiKey_N, CMD_RENAME, SCOPE_LISTING, 0 },
+    { ImGuiKey_Semicolon, CMD_COMMENT, SCOPE_LISTING, 0 },
+    { ImGuiMod_Shift | ImGuiKey_Semicolon, CMD_COMMENT_PRE, SCOPE_LISTING, 0 },
+    { ImGuiMod_Ctrl | ImGuiKey_D, CMD_BOOKMARK, SCOPE_GLOBAL, 0 },
+    { ImGuiMod_Ctrl | ImGuiKey_Z, CMD_UNDO, SCOPE_GLOBAL, HK_REPEAT },
+    { ImGuiMod_Ctrl | ImGuiKey_Y, CMD_REDO, SCOPE_GLOBAL, HK_REPEAT },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, CMD_REDO, SCOPE_GLOBAL, HK_REPEAT },
+    { ImGuiKey_C, CMD_DEFINE_CODE, SCOPE_LISTING, 0 },
+    { ImGuiKey_D, CMD_DEFINE_DATA, SCOPE_LISTING, 0 },
+    { ImGuiKey_A, CMD_DEFINE_STRING, SCOPE_LISTING, 0 },
+    { ImGuiKey_U, CMD_UNDEFINE, SCOPE_LISTING, 0 },
+    { ImGuiKey_P, CMD_CREATE_FUNCTION, SCOPE_LISTING, 0 },
 
     { ImGuiMod_Ctrl | ImGuiKey_Equal, CMD_ZOOM_IN, SCOPE_GLOBAL, HK_IN_TEXT | HK_REPEAT },
     { ImGuiMod_Ctrl | ImGuiKey_KeypadAdd, CMD_ZOOM_IN, SCOPE_GLOBAL, HK_IN_TEXT | HK_REPEAT },
@@ -107,18 +152,14 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Ctrl | ImGuiKey_KeypadSubtract, CMD_ZOOM_OUT, SCOPE_GLOBAL, HK_IN_TEXT | HK_REPEAT },
     { ImGuiMod_Ctrl | ImGuiKey_0, CMD_ZOOM_RESET, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_Keypad0, CMD_ZOOM_RESET, SCOPE_GLOBAL, HK_IN_TEXT },
-    { ImGuiKey_F1, CMD_HELP, SCOPE_GLOBAL, HK_IN_TEXT },
-
-    // Graphs (M5)
-    { ImGuiKey_Space, CMD_TOGGLE_GRAPH, SCOPE_LISTING, 0 },
-    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_G, CMD_SHOW_CALLGRAPH, SCOPE_GLOBAL, HK_IN_TEXT },
-    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_T, CMD_SHOW_CALLS, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiKey_B, CMD_TOGGLE_BYTES, SCOPE_GLOBAL, 0 },
     { ImGuiKey_W, CMD_GRAPH_FIT, SCOPE_GRAPH, 0 },
     { ImGuiKey_Equal, CMD_GRAPH_ZOOM_IN, SCOPE_GRAPH, HK_REPEAT },
     { ImGuiKey_KeypadAdd, CMD_GRAPH_ZOOM_IN, SCOPE_GRAPH, HK_REPEAT },
     { ImGuiKey_Minus, CMD_GRAPH_ZOOM_OUT, SCOPE_GRAPH, HK_REPEAT },
     { ImGuiKey_KeypadSubtract, CMD_GRAPH_ZOOM_OUT, SCOPE_GRAPH, HK_REPEAT },
     { ImGuiKey_1, CMD_GRAPH_ZOOM_100, SCOPE_GRAPH, 0 },
+    { ImGuiKey_F1, CMD_HELP, SCOPE_GLOBAL, HK_IN_TEXT },
 };
 const u32 g_hotkey_count = ARRAY_COUNT(g_hotkeys);
 
@@ -128,7 +169,8 @@ const char* group_name(u8 group) {
 }
 
 const char* scope_name(u8 scope) {
-    static const char* const names[] = { "anywhere", "listing, graph", "lists", "listing, graph, lists", "graphs" };
+    static const char* const names[] = { "anywhere", "listing, graph", "lists", "listing, graph, hex, lists", "listing, hex",
+                                         "graphs" };
     return scope < ARRAY_COUNT(names) ? names[scope] : "?";
 }
 
@@ -146,6 +188,9 @@ static const char* key_name(ImGuiKey key) {
         case ImGuiKey_KeypadSubtract: return "Num-";
         case ImGuiKey_Keypad0: return "Num0";
         case ImGuiKey_KeypadEnter: return "NumEnter";
+        case ImGuiKey_PageUp: return "PageUp";
+        case ImGuiKey_PageDown: return "PageDown";
+        case ImGuiKey_Semicolon: return ";";
         default: return ImGui::GetKeyName(key);
     }
 }

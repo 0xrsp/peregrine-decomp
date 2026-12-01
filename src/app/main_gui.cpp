@@ -1,7 +1,10 @@
 // GUI entry: Win32 window + D3D11 swapchain + Dear ImGui (docking) loop, idle when there is no input.
-// Shell modeled on ez-pc-bench src/app/main_gui.cpp; panels are in views.cpp, the open program and its
-// analysis worker in session.cpp.
+// Shell modeled on ez-pc-bench src/app/main_gui.cpp (theme, title bar colors, DPI, frame pacing); the window
+// contents are in views.cpp, the open files and their analysis workers in session.cpp, settings in settings.cpp.
 #include "app/session.h"
+#include "app/settings.h"
+#include "app/theme.h"
+#include "app/ui.h"
 #include "app/views.h"
 #include "arch/x86.h"
 #include "core/file.h"
@@ -16,13 +19,15 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <dwmapi.h>
+#include <wincodec.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+#pragma comment(lib, "windowscodecs")   // dev screenshots (PNG)
+#pragma comment(lib, "ole32")
 
-static constexpr f32 FONT_SIZE = 15.0f;
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
 struct Gfx {
     ID3D11Device* device;
@@ -36,10 +41,14 @@ static Gfx s_gfx;
 static HWND s_hwnd;
 static f32 s_dpi_scale = 1.0f;
 static bool s_dpi_changed;
-static ImFont* s_font_ui;
-static ImFont* s_font_mono;
 
-static wchar_t s_pending_open[2048];    // set by drag & drop / command line, opened between frames
+// Files to open between frames (drag & drop, command line).
+static wchar_t s_pending[16][1024];
+static u32 s_pending_count;
+
+static void queue_open(const wchar_t* path) {
+    if (s_pending_count < ARRAY_COUNT(s_pending)) wcsncpy_s(s_pending[s_pending_count++], path, _TRUNCATE);
+}
 
 // ---- D3D11 -----------------------------------------------------------------------------------------
 
@@ -82,87 +91,139 @@ static void destroy_device() {
     s_gfx = {};
 }
 
-// ---- fonts & style ---------------------------------------------------------------------------------
+// ---- window ----------------------------------------------------------------------------------------
 
-static ImFont* load_resource_font(int id) {
-    HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));     // 10 = RT_RCDATA
-    if (!res) return nullptr;
-    HGLOBAL mem = LoadResource(nullptr, res);
-    void* data = mem ? LockResource(mem) : nullptr;
-    const DWORD size = SizeofResource(nullptr, res);
-    if (!data || !size) return nullptr;
-    ImFontConfig cfg;
-    cfg.FontDataOwnedByAtlas = false;   // resource memory, not ours to free
-    cfg.OversampleH = 1;
-    cfg.PixelSnapH = true;
-    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data, (int)size, 0.0f, &cfg);
+static COLORREF to_colorref(const f32 c[3]) {
+    return RGB((int)(c[0] * 255 + 0.5f), (int)(c[1] * 255 + 0.5f), (int)(c[2] * 255 + 0.5f));
 }
 
-static ImFont* load_system_font(const wchar_t* file) {
-    wchar_t path[MAX_PATH];
-    GetWindowsDirectoryW(path, MAX_PATH);
-    wcscat_s(path, L"\\Fonts\\");
-    wcscat_s(path, file);
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return nullptr;
-    char path8[MAX_PATH * 3];
-    utf8_from_wide(path8, sizeof(path8), path);
-    ImFontConfig cfg;
-    cfg.OversampleH = 1;
-    cfg.PixelSnapH = true;
-    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path8, 0.0f, &cfg);
+// Title bar matching the app background and mode (Windows 11; silently ignored elsewhere).
+static void style_title_bar(HWND hwnd) {
+    const BOOL dark = theme_is_dark();
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    f32 bg[3], fg[3];
+    theme_bg_rgb(bg);
+    theme_text_rgb(fg);
+    const COLORREF caption = to_colorref(bg), text = to_colorref(fg);
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, sizeof(text));
 }
-
-static void load_fonts() {
-    s_font_ui = load_resource_font(101);                // gui.rc: Inter-Regular.ttf
-    if (!s_font_ui) s_font_ui = load_system_font(L"segoeui.ttf");
-    s_font_mono = load_system_font(L"CascadiaMono.ttf");
-    if (!s_font_mono) s_font_mono = load_system_font(L"consola.ttf");
-    if (!s_font_mono) s_font_mono = s_font_ui;
-}
-
-// Plain dark style for M0; the ez-pc-bench theme (palette roles, light / dark / named schemes) comes in M2.
-static void apply_style(f32 scale) {
-    ImGuiStyle st;
-    ImGui::StyleColorsDark(&st);
-    st.WindowRounding = 0.0f;
-    st.FrameRounding = 3.0f;
-    st.TabRounding = 3.0f;
-    st.ScrollbarRounding = 3.0f;
-    st.WindowBorderSize = 1.0f;
-    st.CellPadding = ImVec2(6.0f, 1.0f);
-    st.ScaleAllSizes(scale);
-    st.FontSizeBase = FONT_SIZE;
-    st.FontScaleDpi = scale;
-    ImGui::GetStyle() = st;
-}
-
-// ---- window ----
 
 static void set_title() {
     wchar_t title[1200];
-    if (g_ses.loaded) {
-        wchar_t path[1024];
-        wide_from_utf8(path, 1024, g_ses.prog.path);
-        const wchar_t* slash = wcsrchr(path, L'\\');
-        swprintf(title, 1200, L"%s - Peregrine", slash ? slash + 1 : path);
+    if (const char* name = views_title()) {
+        wchar_t file[1024];
+        wide_from_utf8(file, 1024, name);
+        swprintf(title, 1200, L"%s - Peregrine", file);
     } else {
         wcscpy_s(title, L"Peregrine");
     }
     SetWindowTextW(s_hwnd, title);
 }
 
-static void run_open_dialog() {
-    wchar_t path[2048] = {};
+// File > Diff with...: one file, diffed against the current one.
+static void run_diff_dialog() {
+    wchar_t path[1024] = {};
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = s_hwnd;
+    ofn.lpstrTitle = L"Diff with";
     ofn.lpstrFilter = L"Executables (*.exe, *.dll, *.sys)\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr\0All files\0*.*\0";
     ofn.lpstrFile = path;
     ofn.nMaxFile = ARRAY_COUNT(path);
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) views_open(path);
+    if (GetOpenFileNameW(&ofn)) views_diff_with(path);
+}
+
+static void run_open_dialog() {
+    static wchar_t buf[32 * 1024];      // several files: directory, then names, double-NUL terminated
+    buf[0] = 0;
+    OPENFILENAMEW ofn = { sizeof(ofn) };
+    ofn.hwndOwner = s_hwnd;
+    ofn.lpstrFilter = L"Executables (*.exe, *.dll, *.sys)\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr\0All files\0*.*\0";
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = ARRAY_COUNT(buf);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) return;
+    const wchar_t* dir = buf;
+    const wchar_t* name = dir + wcslen(dir) + 1;
+    if (!*name) { views_open(dir); return; }       // one file: the full path
+    for (; *name; name += wcslen(name) + 1) {
+        wchar_t path[1024];
+        swprintf(path, 1024, L"%s\\%s", dir, name);
+        views_open(path);
+    }
+}
+
+// Saves the main window's normal rectangle + maximized state into the settings.
+static void save_placement() {
+    WINDOWPLACEMENT wp = { sizeof(wp) };
+    if (!GetWindowPlacement(s_hwnd, &wp)) return;
+    const RECT& r = wp.rcNormalPosition;
+    g_settings.has_placement = true;
+    g_settings.x = r.left;
+    g_settings.y = r.top;
+    g_settings.w = r.right - r.left;
+    g_settings.h = r.bottom - r.top;
+    g_settings.maximized = wp.showCmd == SW_SHOWMAXIMIZED || IsZoomed(s_hwnd);
+}
+
+// Dev: PNG of the app window only (PrintWindow, never the screen).
+static bool capture_window_png(HWND hwnd, const wchar_t* path) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    const int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return false;
+    HDC wdc = GetDC(hwnd);
+    HDC mdc = CreateCompatibleDC(wdc);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(wdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(mdc, bmp);
+    const BOOL ok = PrintWindow(hwnd, mdc, PW_CLIENTONLY | 2 /* PW_RENDERFULLCONTENT */);
+    SelectObject(mdc, old);
+    bool saved = false;
+    if (ok && bits) {
+        IWICImagingFactory* f = nullptr;
+        IWICStream* st = nullptr;
+        IWICBitmapEncoder* enc = nullptr;
+        IWICBitmapFrameEncode* frame = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) &&
+            SUCCEEDED(f->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(path, GENERIC_WRITE)) &&
+            SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && SUCCEEDED(enc->Initialize(st, WICBitmapEncoderNoCache)) &&
+            SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
+            SUCCEEDED(frame->SetSize((UINT)w, (UINT)h))) {
+            // PrintWindow leaves alpha undefined: make it opaque and write BGRA (PNG's native 32-bit format).
+            for (int i = 0; i < w * h; ++i) ((u8*)bits)[i * 4 + 3] = 0xFF;
+            WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+            saved = SUCCEEDED(frame->SetPixelFormat(&fmt)) && IsEqualGUID(fmt, GUID_WICPixelFormat32bppBGRA) &&
+                    SUCCEEDED(frame->WritePixels((UINT)h, (UINT)w * 4, (UINT)(w * h * 4), (BYTE*)bits)) && SUCCEEDED(frame->Commit()) &&
+                    SUCCEEDED(enc->Commit());
+        }
+        if (frame) frame->Release();
+        if (enc) enc->Release();
+        if (st) st->Release();
+        if (f) f->Release();
+    }
+    DeleteObject(bmp);
+    DeleteDC(mdc);
+    ReleaseDC(hwnd, wdc);
+    return saved;
+}
+
+static bool s_scripted;     // dev key script: the real mouse / keyboard / focus changes are ignored
+
+static bool is_user_input(UINT msg) {
+    return (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_MOUSELEAVE ||
+           msg == WM_NCMOUSEMOVE || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_INPUTLANGCHANGE;
 }
 
 static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (s_scripted && is_user_input(msg)) return DefWindowProcW(hwnd, msg, wp, lp);
     // Ctrl+Wheel zooms instead of scrolling (handled before ImGui sees the wheel).
     if (msg == WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) {
         views_zoom(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1);
@@ -180,14 +241,24 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
         }
+        case WM_SETTINGCHANGE:
+            if (lp && wcscmp((const wchar_t*)lp, L"ImmersiveColorSet") == 0) theme_system_changed();
+            break;
         case WM_DROPFILES: {
             const HDROP drop = (HDROP)wp;
-            if (DragQueryFileW(drop, 0, s_pending_open, ARRAY_COUNT(s_pending_open)) == 0) s_pending_open[0] = 0;
+            const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < n; ++i) {
+                wchar_t path[1024];
+                if (DragQueryFileW(drop, i, path, ARRAY_COUNT(path))) queue_open(path);
+            }
             DragFinish(drop);
             return 0;
         }
         case WM_SYSCOMMAND:
             if ((wp & 0xfff0) == SC_KEYMENU) return 0;
+            break;
+        case WM_CLOSE:
+            save_placement();
             break;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -196,59 +267,103 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// The saved placement, if it is still on a monitor; else a default size on the primary work area.
+static void initial_rect(RECT* r, bool* maximized) {
+    *maximized = false;
+    if (g_settings.has_placement) {
+        const RECT s = { g_settings.x, g_settings.y, g_settings.x + g_settings.w, g_settings.y + g_settings.h };
+        if (MonitorFromRect(&s, MONITOR_DEFAULTTONULL)) {
+            *r = s;
+            *maximized = g_settings.maximized;
+            return;
+        }
+    }
+    RECT work = {};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int w = (int)(1500 * s_dpi_scale), h = (int)(950 * s_dpi_scale);
+    if (w > (work.right - work.left) * 9 / 10) w = (work.right - work.left) * 9 / 10;
+    if (h > (work.bottom - work.top) * 9 / 10) h = (work.bottom - work.top) * 9 / 10;
+    r->left = work.left + (work.right - work.left - w) / 2;
+    r->top = work.top + (work.bottom - work.top - h) / 2;
+    r->right = r->left + w;
+    r->bottom = r->top + h;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_EnableDpiAwareness();
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     x86_init();
 
-    // Arguments: the file to open, plus dev flags for scripted hotkey tests (views.h):
-    //   --keys "<chords>"   --state-out <file>   --exit
+    // Arguments: files to open, plus dev flags (views.h): --keys "<tokens>" --state-out <file> --exit,
+    // --ini <file> (settings file; scripted runs use none otherwise), --theme <id> (this session only).
     int argc = 0;
-    char script_keys[4096] = {}, state_out[1024] = {};
+    char script_keys[16384] = {}, state_out[1024] = {}, theme_arg[64] = {};
+    wchar_t ini_arg[1024] = {};
     bool script_exit = false;
     if (wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
         for (int i = 1; i < argc; ++i) {
             if (!wcscmp(argv[i], L"--keys") && i + 1 < argc) utf8_from_wide(script_keys, sizeof(script_keys), argv[++i]);
             else if (!wcscmp(argv[i], L"--state-out") && i + 1 < argc) utf8_from_wide(state_out, sizeof(state_out), argv[++i]);
+            else if (!wcscmp(argv[i], L"--ini") && i + 1 < argc) wcsncpy_s(ini_arg, argv[++i], _TRUNCATE);
+            else if (!wcscmp(argv[i], L"--theme") && i + 1 < argc) utf8_from_wide(theme_arg, sizeof(theme_arg), argv[++i]);
             else if (!wcscmp(argv[i], L"--exit")) script_exit = true;
-            else if (wcsncmp(argv[i], L"--", 2) != 0 && !s_pending_open[0]) wcsncpy_s(s_pending_open, argv[i], _TRUNCATE);
+            else if (wcsncmp(argv[i], L"--", 2) != 0) queue_open(argv[i]);
         }
         LocalFree(argv);
     }
 
-    s_dpi_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
-    WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, wnd_proc, 0, 0, inst, nullptr, LoadCursorW(nullptr, IDC_ARROW),
-                       CreateSolidBrush(RGB(15, 15, 15)), nullptr, L"peregrine", nullptr };
-    RegisterClassExW(&wc);
-    RECT work = {};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int win_w = (int)(1400 * s_dpi_scale), win_h = (int)(900 * s_dpi_scale);
-    if (win_w > (work.right - work.left) * 9 / 10) win_w = (work.right - work.left) * 9 / 10;
-    if (win_h > (work.bottom - work.top) * 9 / 10) win_h = (work.bottom - work.top) * 9 / 10;
-    s_hwnd = CreateWindowW(wc.lpszClassName, L"Peregrine", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, win_w, win_h,
-                           nullptr, nullptr, inst, nullptr);
-    const BOOL dark = TRUE;
-    DwmSetWindowAttribute(s_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    DragAcceptFiles(s_hwnd, TRUE);
-    if (!create_device(s_hwnd)) {
-        MessageBoxW(nullptr, L"Failed to create a Direct3D 11 device.", L"Peregrine", MB_ICONERROR);
-        return 1;
-    }
-    ShowWindow(s_hwnd, SW_SHOWDEFAULT);
-    UpdateWindow(s_hwnd);
-
+    // ImGui first: the settings (theme, window placement) live in its ini file.
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     // No ImGui keyboard navigation: the listing and lists have their own cursor, and every key comes from the
     // hotkey table (app/hotkeys.cpp). Tab / Ctrl+Tab still work.
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    io.IniFilename = nullptr;
-    apply_style(s_dpi_scale);
+    settings_init(ini_arg[0] ? ini_arg : nullptr, script_keys[0] != 0);
+    ThemeMode theme = THEME_SYSTEM;
+    theme_find(g_settings.theme, &theme);
+    if (theme_arg[0]) theme_find(theme_arg, &theme);
+    theme_set_mode(theme);
+    theme_take_change();
+    views_init();
+
+    s_dpi_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
+    f32 bg[3];
+    theme_bg_rgb(bg);
+    WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, wnd_proc, 0, 0, inst, nullptr, LoadCursorW(nullptr, IDC_ARROW),
+                       CreateSolidBrush(to_colorref(bg)), nullptr, L"peregrine", nullptr };
+    RegisterClassExW(&wc);
+    RECT rect;
+    bool maximized;
+    initial_rect(&rect, &maximized);
+    s_hwnd = CreateWindowW(wc.lpszClassName, L"Peregrine", WS_OVERLAPPEDWINDOW, rect.left, rect.top, rect.right - rect.left,
+                           rect.bottom - rect.top, nullptr, nullptr, inst, nullptr);
+    if (g_settings.has_placement) {         // workspace coordinates, as saved
+        WINDOWPLACEMENT wp = { sizeof(wp) };
+        GetWindowPlacement(s_hwnd, &wp);
+        wp.rcNormalPosition = rect;
+        wp.showCmd = SW_HIDE;
+        SetWindowPlacement(s_hwnd, &wp);
+    }
+    s_dpi_scale = ImGui_ImplWin32_GetDpiScaleForHwnd(s_hwnd);
+    style_title_bar(s_hwnd);
+    DragAcceptFiles(s_hwnd, TRUE);
+    if (!create_device(s_hwnd)) {
+        MessageBoxW(nullptr, L"Failed to create a Direct3D 11 device.", L"Peregrine", MB_ICONERROR);
+        return 1;
+    }
+    // A scripted run doesn't take the focus from the user (and ignores the real input, see wnd_proc).
+    s_scripted = script_keys[0] != 0;
+    ShowWindow(s_hwnd, s_scripted ? SW_SHOWNOACTIVATE : maximized ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    UpdateWindow(s_hwnd);
+
+    theme_apply_style(s_dpi_scale);
     ImGui_ImplWin32_Init(s_hwnd);
     ImGui_ImplDX11_Init(s_gfx.device, s_gfx.ctx);
-    load_fonts();
-    views_set_fonts(s_font_ui, s_font_mono);
+    theme_load_fonts();
+    io.FontDefault = g_fonts.regular;
     session_init(s_hwnd);
+    host_ui_start();            // MCP named pipe: `peregrine-cli mcp --attach` works in this session
     if (script_keys[0]) views_script(script_keys, state_out[0] ? state_out : nullptr, script_exit);
 
     // Frame pacing: vsync while there is input (and for a second after it), otherwise sleep until a message.
@@ -263,24 +378,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             last_input = timer_now();
         }
         if (quit) break;
-        if (s_pending_open[0]) {
-            views_open(s_pending_open);
-            s_pending_open[0] = 0;
+        if (host_ui_run_jobs()) last_input = timer_now();      // MCP requests: run, then redraw what they changed
+        if (s_pending_count) {
+            for (u32 i = 0; i < s_pending_count; ++i) views_open(s_pending[i]);
+            s_pending_count = 0;
             last_input = timer_now();
         }
         const bool occluded = s_gfx.occluded && s_gfx.swapchain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED;
-        // While the analysis runs, redraw ~10 times a second for the progress (the worker also posts WM_NULL
-        // when it finishes). A dev key script runs at full frame rate.
+        // While an analysis runs, redraw ~10 times a second for the progress (the worker also posts WM_NULL when
+        // it finishes). A dev key script runs at full frame rate.
         const bool scripting = views_script_running();
-        const bool busy = session_busy();
+        const bool busy = views_busy() || diff_ui_busy();
         if (!scripting && (occluded || (timer_now() - last_input > 1.0 && !busy))) {
             MsgWaitForMultipleObjectsEx(0, nullptr, occluded ? 100 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
         }
         if (!scripting && busy && timer_now() - last_input > 1.0) MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         s_gfx.occluded = false;
-        if (s_dpi_changed) {
-            apply_style(s_dpi_scale);
+        if (s_dpi_changed || theme_take_change()) {
+            theme_apply_style(s_dpi_scale);
+            style_title_bar(s_hwnd);
             s_dpi_changed = false;
         }
         if (s_gfx.resize_w && s_gfx.resize_h) {
@@ -290,32 +407,43 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             create_rtv();
         }
 
-        if (session_poll()) views_on_generation();     // between frames: nothing holds the old generation
+        views_poll();       // between frames: nothing holds an old generation
         if (views_take_title_dirty()) set_title();
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
         views_draw(&quit);
         ImGui::Render();
-        const f32 clear[4] = { 0.06f, 0.06f, 0.06f, 1.0f };
+        f32 clear[4] = { 0, 0, 0, 1 };
+        theme_bg_rgb(clear);
         s_gfx.ctx->OMSetRenderTargets(1, &s_gfx.rtv, nullptr);
         s_gfx.ctx->ClearRenderTargetView(s_gfx.rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         s_gfx.occluded = s_gfx.swapchain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
+        if (const wchar_t* shot = views_take_shot()) capture_window_png(s_hwnd, shot);
 
         // Modal OS dialogs run outside the ImGui frame (they pump messages into wnd_proc).
         if (views_take_open_dialog()) {
             run_open_dialog();
             last_input = timer_now();
         }
+        if (views_take_diff_dialog()) {
+            run_diff_dialog();
+            last_input = timer_now();
+        }
     }
 
-    views_close();
+    if (IsWindow(s_hwnd)) save_placement();
+    views_save_settings();
+    settings_save();
+    host_ui_stop();             // before the sessions go: a client may be waiting for a job
+    views_close_all();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     destroy_device();
     DestroyWindow(s_hwnd);
     UnregisterClassW(wc.lpszClassName, inst);
+    CoUninitialize();
     return 0;
 }

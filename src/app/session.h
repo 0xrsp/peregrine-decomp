@@ -1,24 +1,50 @@
 #pragma once
-// The GUI's open program and its analysis generations (PLAN.md §6.4). Auto-analysis runs on a worker thread
-// into a fresh Analysis; the UI thread adopts it between frames (session_poll), so drawing never takes a lock.
-// With the UI as the only reader, the old generation can be freed at that point.
+// One open file in the GUI: its program, database (user edits, .pgdb) and analysis generations (PLAN.md §6.4).
+// Auto-analysis and the listing line index run on a worker thread into a fresh generation; the UI thread adopts it
+// between frames (session_poll), so drawing never takes a lock. With the UI as the only reader, the old generation
+// can be freed at that point. Several sessions can be open at once (one per file tab).
+//
+// Each session has a command context (api/api.h, source GUI) over its program + database: the palette, the edit
+// keys and MCP clients of the GUI's pipe all run commands through it on the UI thread. Edits that change functions
+// or defines restart the worker with the database's analysis options (ctx.reanalyze).
 #include "analysis/analysis.h"
+#include "api/api.h"
+#include "app/listing.h"
+
+struct Generation {                     // everything one analysis run produced
+    Analysis an;
+    ListingIndex lix;
+    f64 analysis_ms, index_ms;
+};
 
 struct Session {
     Program prog;
     bool loaded;
     Analysis* an;                       // current generation (UI thread only); null until the first one is ready
-    u32 generation;                     // bumped on every adoption (views cache per generation)
+    ListingIndex* lix;                  // its listing line index (lix->db = &db once adopted)
+    Generation* gen;
+    u32 generation;                     // unique over all sessions, bumped on every adoption (views cache by it)
+    Database db;                        // user edits
+    CmdCtx ctx;                         // command context over prog / an / db (source GUI)
+    DbAnalysisOpts opts;                // the running worker's analysis options (owned until it is done)
     AnalysisProgress progress;
-    std::atomic<Analysis*> ready;       // published by the worker
+    std::atomic<bool> indexing;         // the worker is building the listing index
+    std::atomic<Generation*> ready;     // published by the worker
     void* worker;                       // HANDLE
     f64 started;                        // timer_now() when the analysis started
-    f64 analysis_ms;                    // wall time of the last finished analysis
+    f64 analysis_ms;                    // wall time of the last finished analysis (incl. the index)
 };
-extern Session g_ses;
 
 void session_init(void* notify_hwnd);   // the worker posts WM_NULL to this window when it finishes
-bool session_open(const wchar_t* path, char* err, u32 err_cap);
-void session_close();
-bool session_poll();                    // between frames: adopts a finished generation; true when one was adopted
-bool session_busy();                    // analysis running
+void session_notify();                  // wakes the UI thread (WM_NULL)
+Session* session_create();              // zeroed, not loaded
+void session_destroy(Session* s);       // closes and frees (does not save)
+// Opens `path` (a binary) and its database: `db_path` when given, else <path>.pgdb when it exists.
+bool session_open(Session* s, const wchar_t* path, const char* db_path, char* err, u32 err_cap);
+void session_close(Session* s);
+bool session_reanalyze(Session* s);     // restart the worker with the database's analysis options
+bool session_save(Session* s, char* err, u32 err_cap);     // database to ctx.db_path
+bool session_poll(Session* s);          // between frames: adopts a finished generation; true when one was adopted
+bool session_busy(const Session* s);    // analysis running
+f32 session_progress(const Session* s); // 0..1 estimate for the status bar
+const char* session_phase(const Session* s);

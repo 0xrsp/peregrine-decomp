@@ -365,7 +365,7 @@ void theme_apply_style(f32 scale) {
     c[ImGuiCol_ScrollbarGrabHovered] = alpha(p.outline, 0.7f);
     c[ImGuiCol_ScrollbarGrabActive] = p.outline;
     c[ImGuiCol_CheckMark] = p.primary;
-    c[ImGuiCol_CheckboxSelectedBg] = p.primary;
+    c[ImGuiCol_CheckboxSelectedBg] = mix(p.container, p.primary, 0.18f);   // a tint: the check mark (primary) must show on it
     c[ImGuiCol_SliderGrab] = p.primary;
     c[ImGuiCol_SliderGrabActive] = mix(p.primary, p.on_surface, 0.25f);
     c[ImGuiCol_Button] = none;                         // outlined (frame border)

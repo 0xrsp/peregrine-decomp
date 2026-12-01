@@ -21,6 +21,7 @@ struct DbTypes {
     HashMap proto_cache;        // rva -> type id + 1 (name-based lookups; 1 = known to be unknown)
     HashMap text_cache;         // pool offset of an applied type text -> type id + 1
     bool protos_pending;        // table restored from the .pgdb: parse the UT_PROTO records on first use
+    bool from_cache;            // the table came from the .pgdb (db_types_load_blobs) and hasn't been rebuilt since
     char messages[1024];
 };
 
@@ -169,6 +170,7 @@ static void rebuild(Database* db, DbTypes* s) {
     }
     parse_protos(db, s);
     s->built_version = db->types_version;
+    s->from_cache = false;
 }
 
 static DbTypes* ready(Database* db) {
@@ -193,6 +195,11 @@ TypeTable* db_types(Database* db) {
 TypeLibSet* db_typelibs(Database* db) {
     DbTypes* s = ready(db);
     return s ? &s->libs : nullptr;
+}
+
+bool db_types_from_cache(Database* db) {
+    DbTypes* s = db->types;
+    return s && s->table_ok && s->from_cache;
 }
 
 const char* db_types_messages(Database* db) {
@@ -595,6 +602,7 @@ void db_types_load_blobs(Database* db, const u8* archive, u64 size, const DebugT
     s->abi = t.abi;
     s->built_version = db->types_version;
     s->protos_pending = true;
+    s->from_cache = true;
     debug_types_free(&s->debug);
     for (u64 i = 0; i < func_count && i < 0x10000000; ++i)
         if (funcs[i].type && funcs[i].type < t.types.count) vec_push(&s->debug.funcs, funcs[i]);

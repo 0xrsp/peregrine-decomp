@@ -47,7 +47,7 @@ static bool run_analysis(CmdCtx* ctx, Analysis* out, bool use_cache) {
     o.opts.sig_file_count = ctx->sig_file_count;
     o.opts.no_default_sigs = ctx->no_default_sigs;
     // Adopts the analysis cached in the database when it was made from the same inputs (db/an_cache.h).
-    const char* cache = use_cache && ctx->db_path[0] && file_exists(ctx->db_path) ? ctx->db_path : nullptr;
+    const char* cache = use_cache && ctx->db_path[0] ? ctx->db_path : nullptr;     // its <file>.pgcache
     const bool ok = analysis_run_cached(&ctx->own_prog, out, nullptr, &o.opts, cache);
     db_analysis_options_free(&o);
     if (ok) db_set_analysis(&ctx->own_db, &ctx->own_an);     // cached by the next save

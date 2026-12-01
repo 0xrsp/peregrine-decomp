@@ -3,6 +3,7 @@
 #include "test.h"
 #include "api/api.h"
 #include "db/an_cache.h"
+#include "db/db_types.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +17,18 @@ bool open_program(Program* p, const char* file) {
     const bool ok = program_open(p, w, err, sizeof(err));
     CHECKF(ok, "%s: %s", file, err);
     return ok;
+}
+
+u64 write_time(const char* path) {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &d)) return 0;
+    return ((u64)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+}
+
+u64 file_size(const char* path) {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &d)) return 0;
+    return ((u64)d.nFileSizeHigh << 32) | d.nFileSizeLow;
 }
 
 u64 xorshift(u64* x) {
@@ -122,6 +135,7 @@ TEST(test_an_cache_reopen, "analysis cache: reopen") {
     ctx_init(&ctx, SRC_CLI);
     CHECK(ctx_open(&ctx, bin, nullptr, true, err, sizeof(err)) && !ctx.an->from_cache);
     const u32 funcs = ctx.an->func_count, rtti = ctx.an->rtti.class_count;
+    const u32 ntypes = db_types(ctx.db)->types.count;     // builds the debug-info type table (cached in the .pgdb)
     CmdOut o;
     out_init(&o, false, 0);
     CHECK(cmd_run_line(&ctx, "rename entry my_entry", &o));
@@ -130,16 +144,28 @@ TEST(test_an_cache_reopen, "analysis cache: reopen") {
     CHECK(cmd_run_line(&ctx, "save", &o));
     out_free(&o);
     ctx_free(&ctx);
+    // The analysis lives in <file>.pgcache; the user's .pgdb stays small.
+    char dbp[MAX_PATH], cache[MAX_PATH];
+    snprintf(dbp, sizeof(dbp), "%s.pgdb", bin);
+    an_cache_path(dbp, cache, sizeof(cache));
+    CHECK(strstr(cache, ".exe.pgcache") != nullptr);
+    CHECK(file_size(cache) > 100000 && file_size(dbp) > 0);
+    const u64 t_cache = write_time(cache);
 
     ctx_init(&ctx, SRC_CLI);
     CHECK(ctx_open(&ctx, bin, nullptr, true, err, sizeof(err)));
     CHECK(ctx.an && ctx.an->from_cache && ctx.an->func_count == funcs && ctx.an->rtti.class_count == rtti);
     CHECK(db_resolve(ctx.db, ctx.an, "my_entry") == ctx.prog->img.entry);
+    CHECK(db_types_from_cache(ctx.db) && db_types(ctx.db)->types.count == ntypes);     // stamp matched
     // A define changes the inputs: analysed again; undoing it gets back to the saved inputs.
     out_init(&o, false, 0);
     cmd_run_line(&ctx, "undo", &o);         // undo the rename: names don't change the key
     out_free(&o);
     CHECK(ctx.an->from_cache);
+    out_init(&o, false, 0);
+    CHECK(cmd_run_line(&ctx, "save", &o));  // a save with an unchanged analysis doesn't rewrite the cache
+    out_free(&o);
+    CHECK(write_time(cache) == t_cache);
     out_init(&o, false, 0);
     CHECK(cmd_run_line(&ctx, "define 0x140001000 data --size 4", &o));
     out_free(&o);
@@ -157,13 +183,14 @@ TEST(test_an_cache_reopen, "analysis cache: reopen") {
     ctx_free(&ctx);
     SetEnvironmentVariableA("PEREGRINE_NO_ANALYSIS_CACHE", nullptr);
 
-    // Without the PDB the program's symbols differ: the cache doesn't match.
+    // Without the PDB the program's symbols and debug types differ: neither cache is used.
     DeleteFileA(pdb_dst);
     ctx_init(&ctx, SRC_CLI);
     CHECK(ctx_open(&ctx, bin, nullptr, true, err, sizeof(err)) && !ctx.an->from_cache);
+    CHECK(!db_types_from_cache(ctx.db));
+    CHECK(db_resolve(ctx.db, ctx.an, "my_entry") == RVA_NONE);     // (the rename was undone and saved)
     ctx_free(&ctx);
-    char dbp[MAX_PATH];
-    snprintf(dbp, sizeof(dbp), "%s.pgdb", bin);
     DeleteFileA(dbp);
+    DeleteFileA(cache);
     DeleteFileA(bin);
 }

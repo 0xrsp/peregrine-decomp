@@ -30,7 +30,7 @@ static DWORD WINAPI analysis_thread(void* param) {
     if (g) {
         const f64 t0 = timer_now();
         // The database's cached analysis is adopted when it was made from the same inputs (db/an_cache.h).
-        const char* cache = GetFileAttributesA(s->ctx.db_path) != INVALID_FILE_ATTRIBUTES ? s->ctx.db_path : nullptr;
+        const char* cache = s->ctx.db_path[0] ? s->ctx.db_path : nullptr;     // its <file>.pgcache
         if (analysis_run_cached(&s->prog, &g->an, &s->progress, &s->opts.opts, cache)) {
             const f64 t1 = timer_now();
             s->indexing.store(true, std::memory_order_relaxed);

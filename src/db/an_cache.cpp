@@ -505,6 +505,92 @@ void an_cache_rehash(u8* data, u64 size) {
     memcpy(data, &hdr, sizeof(hdr));
 }
 
+// ---- the .pgcache file ----
+
+void an_cache_path(const char* pgdb_path, char* out, u32 cap) {
+    const size_t n = strlen(pgdb_path);
+    if (n > 5 && !_stricmp(pgdb_path + n - 5, ".pgdb")) snprintf(out, cap, "%.*s.pgcache", (int)(n - 5), pgdb_path);
+    else snprintf(out, cap, "%s.pgcache", pgdb_path);
+}
+
+static bool map_cache(const char* pgdb_path, MappedFile* f) {
+    char path[1100];
+    an_cache_path(pgdb_path, path, sizeof(path));
+    wchar_t w[1100];
+    wide_from_utf8(w, ARRAY_COUNT(w), path);
+    return file_map(f, w);
+}
+
+bool an_cache_load(const char* pgdb_path, const Program* p, const u8 key[32], Analysis* out, char* err, u32 err_cap) {
+    *out = {};
+    MappedFile f;
+    if (!map_cache(pgdb_path, &f)) {
+        snprintf(err, err_cap, "no cached analysis");
+        return false;
+    }
+    const bool ok = an_cache_read(p, f.data, f.size, key, out, err, err_cap);
+    file_unmap(&f);
+    return ok;
+}
+
+bool an_cache_save(const char* pgdb_path, const Analysis* a, char* err, u32 err_cap) {
+    static const u8 zero[32] = {};
+    if (!a || !memcmp(a->input_key, zero, 32)) return true;        // not made by analysis_run_cached: nothing to cache
+    // Same inputs already cached (a CLI auto-save after a rename): nothing to write.
+    MappedFile f;
+    if (map_cache(pgdb_path, &f)) {
+        CacheHeader hdr = {};
+        if (f.size >= sizeof(hdr)) memcpy(&hdr, f.data, sizeof(hdr));
+        const bool same = f.size >= sizeof(hdr) && !memcmp(hdr.magic, CACHE_MAGIC, 8) && hdr.version == CACHE_VERSION &&
+                          hdr.schema == schema_hash() && hdr.total_size == f.size && !memcmp(hdr.key, a->input_key, 32);
+        file_unmap(&f);
+        if (same) return true;
+    }
+    Vec<u8> blob = {};
+    if (!an_cache_write(a, &blob)) {
+        snprintf(err, err_cap, "out of memory");
+        return false;
+    }
+    char path[1100];
+    an_cache_path(pgdb_path, path, sizeof(path));
+    wchar_t w[1100], wtmp[1120];
+    wide_from_utf8(w, ARRAY_COUNT(w), path);
+    _snwprintf_s(wtmp, ARRAY_COUNT(wtmp), _TRUNCATE, L"%s.tmp", w);
+    HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD written = 0;
+    bool ok = h != INVALID_HANDLE_VALUE && WriteFile(h, blob.data, blob.count, &written, nullptr) && written == blob.count;
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    ok = ok && MoveFileExW(wtmp, w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!ok) {
+        DeleteFileW(wtmp);
+        snprintf(err, err_cap, "can't write %s (error %lu)", path, GetLastError());
+    }
+    vec_free(&blob);
+    return ok;
+}
+
+const char* an_cache_build_id() {
+    return PG_ANALYSIS_BUILD_ID;
+}
+
+void an_cache_types_key(const Program* p, const u8 input_sha256[32], u8 out[32]) {
+    KeyBuf k;
+    k.add("PGTYKEY1", 8);
+    k.str(PG_ANALYSIS_BUILD_ID);
+    k.add(input_sha256, 32);
+    k.val(p->pdb != nullptr);
+    k.val(p->dwarf != nullptr);
+    k.val(p->go != nullptr);
+    k.val(p->img.debug.present);
+    k.add(p->img.debug.guid, 16);
+    k.val(p->img.debug.age);
+    k.str(p->debug_path);
+    k.val(p->img.abi);
+    k.val(p->img.arch);
+    if (!sha256(k.m.data, k.m.count, out)) memset(out, 0, 32);
+    vec_free(&k.m);
+}
+
 bool analysis_run_cached(const Program* p, Analysis* out, AnalysisProgress* progress, const AnalysisOptions* opts,
                          const char* pgdb_path) {
     const f64 t0 = timer_now();
@@ -514,7 +600,7 @@ bool analysis_run_cached(const Program* p, Analysis* out, AnalysisProgress* prog
     const bool disabled = GetEnvironmentVariableA("PEREGRINE_NO_ANALYSIS_CACHE", env, sizeof(env)) && env[0] == '1';
     if (pgdb_path && pgdb_path[0] && !disabled) {
         char err[200];
-        if (db_load_analysis(pgdb_path, p, key, out, err, sizeof(err))) {
+        if (an_cache_load(pgdb_path, p, key, out, err, sizeof(err))) {
             out->stats.ms_total = (timer_now() - t0) * 1000.0;     // time to adopt (the original timings are per pass)
             if (progress) progress->phase.store(AP_DONE, std::memory_order_relaxed);
             return true;

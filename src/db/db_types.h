@@ -92,6 +92,9 @@ u32 db_data_lines(Database* db, const Analysis* a, Rva rva, DataLine* out, u32 m
 
 // ---- .pgdb (pgdb.cpp) ----
 
+// The table was restored from the .pgdb (its stamp matched) and not rebuilt since (tests, diagnostics).
+bool db_types_from_cache(Database* db);
+
 // The built table and the debug-info maps; false when nothing was built.
 bool db_types_save_blobs(Database* db, Vec<u8>* archive, const DebugTyped** funcs, u32* func_count,
                          const DebugTyped** data, u32* data_count);

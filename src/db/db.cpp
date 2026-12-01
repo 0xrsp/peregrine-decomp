@@ -1,5 +1,6 @@
 // User tables, the undo log and the effective (user over auto) view.
 #include "db/db.h"
+#include "db/an_cache.h"
 #include "arch/x86.h"
 #include <windows.h>
 #include <stdio.h>
@@ -26,6 +27,7 @@ void db_bind(Database* db, const Program* p) {
     else strncpy_s(db->input_path, p->path, _TRUNCATE);
     db->input_size = p->file.size;
     if (!sha256(p->file.data, p->file.size, db->input_sha256)) memset(db->input_sha256, 0, sizeof(db->input_sha256));
+    an_cache_types_key(p, db->input_sha256, db->types_key);
     db_types_bind(db, p);
 }
 

@@ -52,7 +52,8 @@ enum PgdbTableId : u32 {
     TBL_TYPE_FUNCS = 6,     // DebugTyped: debug-info procedure types by rva
     TBL_TYPE_DATA = 7,      // DebugTyped: debug-info global variable types by rva
     TBL_USER = 16,          // TBL_USER + UserTableId: UserRec
-    TBL_ANALYSIS = 100,     // u8: cached auto-analysis blob (db/an_cache.cpp), adopted when its input key matches
+    TBL_TYPES_STAMP = 8,    // u8[32]: an_cache_types_key of the cached tables 5-7; they load only when it matches
+    // 100: cached auto-analysis of early builds (now in <file>.pgcache, db/an_cache.h); skipped like any unknown id.
 };
 
 struct PgdbMeta {
@@ -161,20 +162,9 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
         put_table(&w, TBL_TYPES, types.data, 1, types.count);
         put_table(&w, TBL_TYPE_FUNCS, tfuncs, sizeof(DebugTyped), tfunc_count);
         put_table(&w, TBL_TYPE_DATA, tdata, sizeof(DebugTyped), tdata_count);
+        put_table(&w, TBL_TYPES_STAMP, db->types_key, 1, sizeof(db->types_key));     // drops them on a mismatch
     }
     vec_free(&types);
-    // The analysis generation (db/an_cache.h), serialized straight into the file buffer.
-    static const u8 zero_key[32] = {};
-    const Analysis* an = db->cache_an;
-    if (an && memcmp(an->input_key, zero_key, 32) && !w.failed) {
-        align64(&w);
-        PgdbTable* t = &w.dir[w.count++];
-        t->id = TBL_ANALYSIS;
-        t->elem_size = 1;
-        t->offset = w.buf.count;
-        if (an_cache_write(an, &w.buf)) t->count = w.buf.count - t->offset;
-        else --w.count;                 // out of memory: save without the cache
-    }
     align64(&w);
     memcpy(hdr.magic, PGDB_MAGIC, sizeof(hdr.magic));
     hdr.version = PGDB_VERSION;
@@ -211,6 +201,11 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
         return false;
     }
     db->dirty = false;
+    // The analysis generation goes to <file>.pgcache, rewritten only when its inputs changed (db/an_cache.h). A
+    // failure there loses only the speed-up: the database itself is saved.
+    char cerr[256];
+    if (db->cache_an && !an_cache_save(path, db->cache_an, cerr, sizeof(cerr)))
+        snprintf(db->warning, sizeof(db->warning), "analysis cache not saved: %s", cerr);
     return true;
 }
 
@@ -289,24 +284,6 @@ bool db_peek_input(const char* path, char* input, u32 cap) {
     return ok;
 }
 
-bool db_load_analysis(const char* path, const Program* p, const u8 key[32], Analysis* out, char* err, u32 err_cap) {
-    *out = {};
-    wchar_t wpath[1024];
-    wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
-    MappedFile f;
-    if (!file_map(&f, wpath)) {
-        snprintf(err, err_cap, "no database");
-        return false;
-    }
-    Reader r = {};
-    bool ok = open_reader(&r, &f, err, err_cap);
-    const PgdbTable* t = ok ? find_table(&r, TBL_ANALYSIS, 1) : nullptr;
-    if (ok && !t) snprintf(err, err_cap, "no cached analysis");
-    ok = t && an_cache_read(p, r.data + t->offset, t->count, key, out, err, err_cap);
-    file_unmap(&f);
-    return ok;
-}
-
 bool db_load(Database* db, const Program* p, const char* path, char* err, u32 err_cap) {
     wchar_t wpath[1024];
     wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
@@ -326,6 +303,9 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
         snprintf(err, err_cap, "out of memory");
         return false;
     }
+    u8 cur_sha[32] = {}, want_types_key[32] = {};
+    const bool have_hash = p && sha256(p->file.data, p->file.size, cur_sha);
+    if (have_hash) an_cache_types_key(p, cur_sha, want_types_key);
     const PgdbTable* st = find_table(&r, TBL_STRINGS, 1);
     bool ok = st && st->count < 0xFFFFFFF0ull && strpool_assign(&tmp.pool, (const char*)r.data + st->offset, (u32)st->count);
     if (!ok) snprintf(err, err_cap, "corrupt .pgdb: string pool");
@@ -349,11 +329,14 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
         }
         tmp.input_size = r.hdr->input_size;
         memcpy(tmp.input_sha256, r.hdr->input_sha256, 32);
-        // The saved type table (validated by the archive loader; ignored when malformed).
+        // The saved type table (validated by the archive loader; ignored when malformed), only when it was built by
+        // the same converter code from the same input and debug info (stamp); else it is rebuilt on first use.
         const PgdbTable* tt = find_table(&r, TBL_TYPES, 1);
         const PgdbTable* tf = find_table(&r, TBL_TYPE_FUNCS, sizeof(DebugTyped));
         const PgdbTable* td = find_table(&r, TBL_TYPE_DATA, sizeof(DebugTyped));
-        if (tt && tf && td && tf->elem_size == sizeof(DebugTyped) && td->elem_size == sizeof(DebugTyped))
+        const PgdbTable* ts = find_table(&r, TBL_TYPES_STAMP, 1);
+        const bool stamp_ok = have_hash && ts && ts->count == 32 && !memcmp(want_types_key, r.data + ts->offset, 32);
+        if (stamp_ok && tt && tf && td && tf->elem_size == sizeof(DebugTyped) && td->elem_size == sizeof(DebugTyped))
             db_types_load_blobs(&tmp, r.data + tt->offset, tt->count, (const DebugTyped*)(r.data + tf->offset), tf->count,
                                 (const DebugTyped*)(r.data + td->offset), td->count);
     }
@@ -413,8 +396,7 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
     }
 
     if (p) {
-        u8 hash[32];
-        if (p->file.size != tmp.input_size || !sha256(p->file.data, p->file.size, hash) || memcmp(hash, tmp.input_sha256, 32))
+        if (p->file.size != tmp.input_size || !have_hash || memcmp(cur_sha, tmp.input_sha256, 32))
             add_warning(&tmp, "the input file changed since the database was saved");
     }
     tmp.xname = db->xname;
@@ -422,6 +404,7 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
     tmp.xuser = db->xuser;
     tmp.xprog = db->xprog;
     tmp.cache_an = db->cache_an;
+    memcpy(tmp.types_key, have_hash ? want_types_key : db->types_key, 32);     // stays bound to the same program
     db_free(db);
     *db = tmp;
     db->analysis_dirty = db->tables[UT_FUNC].count || db->tables[UT_DEFINE].count;

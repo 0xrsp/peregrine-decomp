@@ -1,10 +1,12 @@
 #pragma once
-// Cached auto-analysis in the .pgdb (PLAN.md §6.3, §7 "reopen < 200 ms"): every Analysis table is saved as a blob
-// with its strings in a pool; reopening maps the file and copies the tables into a fresh arena instead of running
-// the analysis. Adopted only when the key matches: the analysis build id (hash of the core sources), the cache
-// schema, the image bytes as analysed (patches / memory map edits included), image layout, program symbols and
-// debug-info seeds, the user edits that steer analysis (AnalysisOptions) and the signature sets in use.
-// The blob is bounds-checked, hashed and structurally validated before use; any mismatch falls back to analysis_run.
+// Cached auto-analysis (PLAN.md §6.3, §7 "reopen < 200 ms") in `<file>.pgcache` next to the program's `.pgdb`:
+// every Analysis table is saved as a blob with its strings in a pool; reopening maps the file and copies the tables
+// into a fresh arena instead of running the analysis. Adopted only when the key matches: the analysis build id (hash
+// of the core sources), the cache schema, the image bytes as analysed (patches / memory map edits included), image
+// layout, program symbols and debug-info seeds, the user edits that steer analysis (AnalysisOptions) and the
+// signature sets in use. The blob is bounds-checked, hashed and structurally validated before use; any mismatch
+// falls back to analysis_run. The user's `.pgdb` stays small: it only carries a stamp for its own cached tables
+// (debug-info types, an_cache_types_key).
 #include "analysis/analysis.h"
 #include "core/vec.h"
 
@@ -16,10 +18,24 @@ bool an_cache_write(const Analysis* a, Vec<u8>* out);
 // then empty.
 bool an_cache_read(const Program* p, const u8* data, u64 size, const u8 key[32], Analysis* out, char* err, u32 err_cap);
 
+// The cache file of a database: "<db without .pgdb>.pgcache" ("app.exe.pgdb" -> "app.exe.pgcache").
+void an_cache_path(const char* pgdb_path, char* out, u32 cap);
+// Writes `a` to the cache file of `pgdb_path` (atomic: .tmp + rename) unless that file already holds the same key.
+// False with a reason when writing failed.
+bool an_cache_save(const char* pgdb_path, const Analysis* a, char* err, u32 err_cap);
+// Adopts the analysis in the cache file of `pgdb_path` when its key equals `key`.
+bool an_cache_load(const char* pgdb_path, const Program* p, const u8 key[32], Analysis* out, char* err, u32 err_cap);
+
+// Stamp of the cached debug-info type tables in a .pgdb (ids 5-7): the core build id (the converters' code), the input
+// hash and the debug-info identity (PDB / DWARF presence, GUID / age, separate debug file). A mismatch drops them; they
+// are rebuilt from the debug info and the user's type records on first use.
+void an_cache_types_key(const Program* p, const u8 input_sha256[32], u8 out[32]);
+const char* an_cache_build_id();         // hash of the core sources (generated at build time)
+
 // Tests / fuzzing: recomputes a blob's payload hash after editing it, so the structural validation is what rejects it.
 void an_cache_rehash(u8* data, u64 size);
 
-// Adopts the analysis cached in `pgdb_path` (may be null) when it was made from the same inputs, else runs the
+// Adopts the analysis cached for `pgdb_path` (may be null) when it was made from the same inputs, else runs the
 // analysis. Sets out->input_key either way (from_cache tells which). Environment PEREGRINE_NO_ANALYSIS_CACHE=1
 // always runs the analysis.
 bool analysis_run_cached(const Program* p, Analysis* out, AnalysisProgress* progress, const AnalysisOptions* opts,

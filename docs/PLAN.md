@@ -480,7 +480,7 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 ## 13. Open questions
 
 - License (ez-pc-bench is MIT)? No LICENSE file yet.
-- GitHub remote: same account as ez-pc-bench, public or private? Same `dev` → `main` flow (assumed: yes).
+- GitHub remote: same account as ez-pc-bench, public or private? (All work stays on `dev`; `main` only on request.)
 - Priority of x86-32 and ELF relative to decompiler work (currently M8).
 - MCP "attach to the running GUI" (named pipe) — worth it in M3 or later?
 - PDB: own MSF/PDB reader (planned, M4) vs DbgHelp/DIA as a stopgap (tests use llvm-pdbutil meanwhile).

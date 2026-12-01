@@ -99,6 +99,24 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
 - **Agents**: the GUI hosts an MCP server on a named pipe; `peregrine-cli mcp --attach` connects an agent to the
   open session (its pipe is shown in the Summary). Agent commands run on the UI thread between frames against the
   current file, are marked as agent edits and can be undone with `Ctrl+Z`.
+- **Search** (`Alt+B` bytes, `Alt+T` text, `Alt+I` immediates; also regex, instruction patterns like
+  `mov *, [rsp+*]; call *`, names and strings): scope (everywhere / code / data) and case options, a results table
+  with function names and previews, 1000 hits per page (**More**), `F3` / `Ctrl+F3` step through them.
+- **Patching**: assemble (`Ctrl+Alt+A`), NOP (`Ctrl+Alt+N`), invert / always / never jump (right-click), hex
+  editing in the Hex view, revert (`Ctrl+Alt+R`); stored in the database, undoable, shown in red;
+  **File > Export > Patched file**.
+- **Import / export**: **File > Import symbols** (`.map`, `nm` output, `address name` lists → user names, one undo
+  step), **File > Export** listing text, project JSON, BinExport2 (BinDiff).
+- **Loading**: **File > Open as...** (also offered when a file doesn't open) picks format, architecture (x86-16 / x86 /
+  x86-64), base, entry and member, with the raw kind's defaults (MBR, option ROM, BIOS, Intel HEX, S-records) and
+  base-address guesses. The **Members** panel lists zip / UEFI volume / capsule / option ROM / archive entries and
+  fat Mach-O slices of the file; double-click opens one in a new tab. The **Memory map** panel renames segments,
+  changes permissions, splits at the cursor, removes, adds zero-filled or file-backed blocks and rebases (the
+  analysis re-runs).
+- **Symbols** (`Ctrl+Alt+S`): functions, C++ classes (demangled names grouped by class), imports by DLL, exports
+  and user labels, filterable. The Graph and call graph panels show user names too.
+- **Summary** adds PE extras: version info, Authenticode signer, overlay, Rich header, .NET header, resources by
+  type and the manifest.
 - **Diff** (**File > Diff with...**): the current file against another one in the background; the Diff window
   lists matched / changed / unmatched functions with an instruction diff, and clicking a match goes to it.
 - **Settings**: layout, window position, theme, view options and the recent files are saved in `peregrine.ini`
@@ -124,6 +142,11 @@ annotations <file> [table] [--filter S]            user names, comments, bookmar
 disasm    <file> [address] [--count N] [--func]    disassemble from an address (default: entry, 32), or a function
 func      <file> <address>                         function extent, flags, comment, callers, callees
 xrefs     <file> <address> [--direction to|from]   references to and from an address or function
+switches  <file> [filter]                          recovered jump tables (kind, entries, index table)
+classes   <file> [filter]                          C++ classes from MSVC RTTI with their base classes
+vtables   <file> [filter] [--slots]                vftables (and their virtual functions)
+eh        <file> <address>                         exception handling of a function: SEH scopes, try / catch, funclets
+frame     <file> <address>                         stack frame: allocation, saved registers, slots, security cookie
 rename    <file> <address> [name]                  user name (empty: back to the automatic name)
 comment   <file> <address> [text] [--kind eol|pre|func|decomp]
 bookmark  <file> <address> [text] [--remove]
@@ -155,7 +178,7 @@ names, or the generated `sub_<va>` / `loc_<va>` / `data_<va>` labels. Exit code 
 
 Function flags in `funcs`: **E** entry, **X** export, **P** `.pdata`, **C** called, **T** TLS callback,
 **G** CFG target, **S** SafeSEH handler, **D** pointer from data, **B** tail-jump target, **Y** file symbol / function-starts table, **U** user-created,
-**O** orphan code, **N** noreturn, **J** import thunk.
+**R** PDB, **A** gap analysis, **V** vftable slot, **H** EH funclet, **O** orphan code, **N** noreturn, **J** import thunk.
 
 ### MCP
 
@@ -213,6 +236,10 @@ Jumps go into the back / forward history; moves (next section) don't.
 | `Alt+Right`, `Ctrl+Enter` | Forward | anywhere |
 | `Ctrl+E` | Go to the entry point | anywhere |
 | `Enter`, `NumEnter` | Follow: jump to the target of the token under the token cursor, else the instruction's / pointer's target (listing); back to the listing (hex); open the selected row (lists) | listing, graph, hex, lists |
+| `Alt+B`, `Ctrl+Alt+B` | Search bytes (hex, `??` / `?` nibble wildcards) | anywhere |
+| `Alt+T` | Search text (ASCII / UTF-16) | anywhere |
+| `Alt+I` | Search an immediate / scalar value or range | anywhere |
+| `F3`, `Ctrl+F3` | Next / previous search result | anywhere |
 
 **Go to** (`G`) completes as you type: part of any name (exports, imports, functions, `sub_<va>`, string labels,
 segments; case-insensitive) or part of an address lists matches, best first: exact name, prefix, start of a
@@ -249,6 +276,7 @@ cancels. A full hex address inside the image goes to that exact address unless y
 | `Space` | Switch between the listing and the graph (control flow of the cursor's function) | listing, graph |
 | `Ctrl+Shift+G` | Call graph (callers / callees around the cursor's function) | anywhere |
 | `Ctrl+Shift+T` | Calls (caller / callee trees) | anywhere |
+| `Ctrl+Alt+S` | Symbols (functions, classes, imports by DLL, exports, labels) | anywhere |
 | `Ctrl+Shift+P` | Command palette: every command of the CLI / MCP table, with an argument form | anywhere |
 | `Ctrl+F` | Focus the filter box of the current list (from elsewhere: the Functions filter) | anywhere |
 | `Esc` | Clear the filter | lists |
@@ -278,6 +306,14 @@ In a filter box: `Enter` or `Down` keeps the filter and returns to the list, `Es
 | `A` | Define a string at the cursor | listing, graph |
 | `U` | Undefine the item at the cursor | listing, graph |
 | `P` | Create a function at the cursor | listing, graph |
+| `Ctrl+Alt+A` | Assemble at the cursor (patch; names resolve, shorter code is NOP-padded) | listing, graph |
+| `Ctrl+Alt+N` | NOP out the instruction at the cursor (patch) | listing, graph |
+| `Ctrl+Alt+R` | Revert the patch of the cursor's item | listing, hex |
+
+Patches are database edits too (undo with `Ctrl+Z`): the listing and hex view mark patched bytes in red, the
+analysis re-runs on the patched code, and **File > Export > Patched file** writes the binary (PE checksum
+recomputed). Right-click a listing line for the same menu plus invert / always / never jump; type hex digits in the
+Hex view to patch bytes.
 
 Edits go through the same command table as the CLI and MCP (`rename`, `comment`, `define`, ...): the result shows
 in the status bar, defines and function edits re-run the analysis in the background, and the tab shows `*` while
@@ -313,6 +349,9 @@ the database has unsaved changes.
 | `Shift+Wheel` | Scroll the listing sideways |
 | `Ctrl+Tab` | Switch between panels |
 | Drop files on the window | Open them (one tab each) |
+| Right-click a listing line | Rename / comment / bookmark, assemble, NOP, invert / always / never jump, revert, define |
+| Type hex digits (Hex view) | Patch the cursor byte (two digits each, then the next byte) |
+| Double-click a member (Members) | Open it in a new tab |
 | Drag (any button), `Wheel` | Graphs: pan / scroll (`Shift+Wheel` sideways); drag in the overview moves the view |
 | `Ctrl+Wheel` over a graph | Zoom the graph at the mouse |
 | Click / double-click in the Graph | Move the cursor to that line / follow the instruction's target |
@@ -320,7 +359,8 @@ the database has unsaved changes.
 
 While a text box has focus (Go to, filters) only these keep working: `Ctrl+O`, `Ctrl+W`, `Ctrl+R`, `Ctrl+S`,
 `Ctrl+PageUp` / `PageDown`, `Ctrl+G`, `Ctrl+E`, `Alt+Left`, `Alt+Right`, `Alt+0`..`Alt+9`, `Ctrl+Shift+N`,
-`Shift+F3` / `F7` / `F12`, `Ctrl+Shift+G`, `Ctrl+Shift+T`, `Ctrl+Shift+P`, the zoom keys and `F1`.
+`Shift+F3` / `F7` / `F12`, `Ctrl+Shift+G`, `Ctrl+Shift+T`, `Ctrl+Shift+P`, `Alt+B` / `Ctrl+Alt+B` / `Alt+T` /
+`Alt+I`, `Ctrl+Alt+S`, the zoom keys and `F1`.
 
 ## Tests
 
@@ -344,7 +384,10 @@ peregrine.exe file.exe --keys "G type:sub_140001050 Enter @ Alt+Left @ Ctrl+Shif
 ```
 
 `--keys` takes chords as written in the tables above, `type:<text>` types into the focused box, `wait` /
-`wait:<frames>` idles, `open:<path>` opens another file, `diff:<path>` diffs the current file with another, `mouse:<x>,<y>` / `click` / `dclick` / `wheel:<n>` drive
+`wait:<frames>` idles, `open:<path>` opens another file, `diff:<path>` diffs the current file with another,
+`search:<b|t|r|i|p|n|s>:<query>` searches (bytes, text, regex, immediate, instruction pattern, names, strings),
+`asm:<text>` assembles at the cursor, `file:<kind>:<path>` stands in for a file dialog (`openas`, `listing`, `json`,
+`binexport`, `patched`, `symbols`, `memmap`, `diff`); `%20` in a payload is a space; `mouse:<x>,<y>` / `click` / `dclick` / `wheel:<n>` drive
 the mouse (client pixels), `theme:<id>` switches the theme, `shot:<file.png>` saves a PrintWindow capture of the
 app window, and `@` writes a state line (file, cursor, line, focus, highlight, history, selections, last copy,
 hover preview, timings, slowest frame) to `--state-out`. `--theme <id>` sets the theme for one run.

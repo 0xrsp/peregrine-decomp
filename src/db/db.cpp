@@ -28,7 +28,7 @@ void db_bind(Database* db, const Program* p) {
 }
 
 const char* table_name(u8 table) {
-    static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype" };
+    static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype", "patch" };
     return table < UT_COUNT ? names[table] : "?";
 }
 
@@ -244,6 +244,45 @@ bool db_set_proto(Database* db, Rva func, const char* proto, u8 src) {
     if (!proto || !proto[0]) return record(db, group, UT_PROTO, func, 0, false, 0, 0, src);
     const u32 off = strpool_intern(&db->pool, proto);
     return off && record(db, group, UT_PROTO, func, 0, true, off, 0, src);
+}
+
+bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 len, u8 src) {
+    if (!len || (u64)rva + len > 0xFFFFFFFFull) return false;
+    const u32 group = begin_edit(db);
+    for (u32 i = 0; i < len; ++i) {
+        // An existing record keeps the first original byte seen (the file's), whatever `orig` says now.
+        const UserRec* old = db_find(db, UT_PATCH, rva + i);
+        const u8 o = old ? (u8)old->v1 : orig[i];
+        const bool keep = data[i] != o;
+        if (!record(db, group, UT_PATCH, rva + i, 0, keep, data[i], o, src)) return false;
+    }
+    return true;
+}
+
+bool db_revert_patch(Database* db, Rva rva, u32 len, u8 src) {
+    const u32 group = begin_edit(db);
+    const Vec<UserRec>& t = db->tables[UT_PATCH];
+    for (u32 i = db_lower_bound(db, UT_PATCH, rva); i < t.count && t.data[i].rva - rva < len;)
+        if (!record(db, group, UT_PATCH, t.data[i].rva, 0, false, 0, 0, src)) return false;
+    return true;
+}
+
+bool db_patch_original(const Database* db, Rva rva, u8* orig) {
+    const UserRec* r = db->tables[UT_PATCH].count ? db_find(db, UT_PATCH, rva) : nullptr;
+    if (r && orig) *orig = (u8)r->v1;
+    return r != nullptr;
+}
+
+u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 count, u8 src) {
+    const u32 group = begin_edit(db);
+    u32 n = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const char* name = names[i];
+        if (!name || !name[0] || !valid_text(name, false) || strlen(name) > 255) continue;
+        const u32 off = strpool_intern(&db->pool, name);
+        if (off && record(db, group, UT_NAME, rvas[i], 0, true, off, 0, src)) ++n;
+    }
+    return n;
 }
 
 u32 db_undo(Database* db) {

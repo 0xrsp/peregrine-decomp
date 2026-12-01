@@ -4,6 +4,7 @@
 #include "app/theme.h"
 #include "app/ui.h"
 #include "imgui.h"
+#include "fmt/pe_extra.h"
 #include "imgui_internal.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -70,6 +71,99 @@ static void entropy_cell(f32 bits) {
     else ImGui::Text("%.2f", bits);
 }
 
+// PE extras (resources, version info, Rich header, overlay, Authenticode, CLR), parsed once per opened file.
+struct PeExtraCache {
+    const void* file;
+    Arena arena;
+    bool arena_ok, ok;
+    PeExtra x;
+};
+static PeExtraCache s_pe;
+
+static const PeExtra* pe_extras(const Program* p) {
+    if (p->img.format != FMT_PE) return nullptr;
+    if (s_pe.file != p->file.data) {
+        s_pe.file = p->file.data;
+        if (s_pe.arena_ok) arena_reset(&s_pe.arena);
+        else s_pe.arena_ok = arena_init(&s_pe.arena, 1ull << 32);
+        s_pe.ok = s_pe.arena_ok && pe_extra_parse(&p->img, &s_pe.arena, &s_pe.x);
+    }
+    return s_pe.ok ? &s_pe.x : nullptr;
+}
+
+static void pe_extra_group(const Program* p) {
+    const PeExtra* x = pe_extras(p);
+    if (!x) return;
+    theme_group_begin("PE extras");
+    if (x->version.present) {
+        const PeVersionInfo& v = x->version;
+        kv("Version", "file %u.%u.%u.%u, product %u.%u.%u.%u", v.file_ms >> 16, v.file_ms & 0xFFFF, v.file_ls >> 16, v.file_ls & 0xFFFF,
+           v.product_ms >> 16, v.product_ms & 0xFFFF, v.product_ls >> 16, v.product_ls & 0xFFFF);
+        for (u32 i = 0; i < v.string_count; ++i) {
+            const char* k = v.strings[i].key ? v.strings[i].key : "";
+            if (!strcmp(k, "CompanyName") || !strcmp(k, "FileDescription") || !strcmp(k, "ProductName") || !strcmp(k, "OriginalFilename") ||
+                !strcmp(k, "LegalCopyright") || !strcmp(k, "InternalName"))
+                kv(k, "%s", v.strings[i].value ? v.strings[i].value : "");
+        }
+    }
+    if (x->cert_count) {
+        for (u32 i = 0; i < x->cert_count; ++i)
+            kv(i ? "" : "Signed by", "%s%s%s", x->certs[i].signer[0] ? x->certs[i].signer : "(no signer CN)",
+               x->certs[i].issuer[0] ? ", issued by " : "", x->certs[i].issuer);
+    } else {
+        kv("Signature", "none");
+    }
+    if (x->overlay_size) kv("Overlay", "0x%llX bytes at 0x%llX%s", (unsigned long long)x->overlay_size, (unsigned long long)x->overlay_offset,
+                             x->overlay_is_certs ? " (the certificate table)" : "");
+    if (x->clr) kv(".NET", "CLR %u.%u %s%s%s", x->clr_major, x->clr_minor, x->clr_version, x->clr_il_only ? ", IL only" : "",
+                    x->clr_mixed ? ", mixed mode (native code analysed)" : "");
+    if (x->rich_present) {
+        kv("Rich header", "%u entries, checksum %s", x->rich_count, x->rich_checksum_ok ? "ok" : "mismatch");
+        if (ImGui::TreeNode("Rich header entries")) {
+            for (u32 i = 0; i < x->rich_count; ++i)
+                ImGui::Text("%-22s build %5u  x%u", x->rich[i].tool ? x->rich[i].tool : "?", x->rich[i].build, x->rich[i].count);
+            ImGui::TreePop();
+        }
+    }
+    if (x->res_count) {
+        char label[64];
+        snprintf(label, sizeof(label), "Resources (%u)", x->res_count);
+        if (ImGui::TreeNode(label)) {
+            // Grouped by type: the tree is sorted type / name / language.
+            for (u32 i = 0; i < x->res_count;) {
+                u32 n = 1;
+                while (i + n < x->res_count && x->res[i + n].type_id == x->res[i].type_id &&
+                       !strcmp(x->res[i + n].type_name ? x->res[i + n].type_name : "", x->res[i].type_name ? x->res[i].type_name : ""))
+                    ++n;
+                const char* tn = x->res[i].type_name ? x->res[i].type_name : pe_res_type_name(x->res[i].type_id);
+                char tl[96];
+                if (tn) snprintf(tl, sizeof(tl), "%s (%u)##t%u", tn, n, i);
+                else snprintf(tl, sizeof(tl), "type %u (%u)##t%u", x->res[i].type_id, n, i);
+                if (ImGui::TreeNode(tl)) {
+                    for (u32 k = 0; k < n; ++k) {
+                        const PeResource& r = x->res[i + k];
+                        char rl[200];
+                        if (r.name) snprintf(rl, sizeof(rl), "%s  lang %04X  %u bytes##r%u", r.name, r.lang, r.size, i + k);
+                        else snprintf(rl, sizeof(rl), "#%u  lang %04X  %u bytes##r%u", r.name_id, r.lang, r.size, i + k);
+                        if (ImGui::Selectable(rl)) ui_navigate(r.rva);
+                    }
+                    ImGui::TreePop();
+                }
+                i += n;
+            }
+            ImGui::TreePop();
+        }
+    }
+    if (x->manifest && ImGui::TreeNode("Manifest")) {
+        ImGui::PushFont(ui_mono(), 0.0f);
+        ImGui::TextUnformatted(x->manifest);
+        ImGui::PopFont();
+        ImGui::TreePop();
+    }
+    if (x->warnings[0]) ImGui::TextColored(g_pal.warn, "%s", x->warnings);
+    theme_group_end();
+}
+
 void summary_view_draw() {
     if (!ui_begin_panel(PANEL_SUMMARY)) return;
     Session* s = ui_ses();
@@ -107,6 +201,8 @@ void summary_view_draw() {
     }
     if (img->debug.present) kv("PDB", "%s", img->debug.pdb_path);
     theme_group_end();
+
+    pe_extra_group(p);
 
     theme_group_begin("Sections");
     if (ImGui::BeginTable("##secs", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {

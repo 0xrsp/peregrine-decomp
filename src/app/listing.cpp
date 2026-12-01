@@ -760,17 +760,25 @@ static void put_insn_text(LineText* t, const Analysis* a, const char* s, const C
     }
 }
 
-static void put_addr(LineText* t, const ListingIndex* ix, Rva rva) {
-    putf(t, TK_ADDR, RVA_NONE, "%0*llX", (int)ix->addr_digits, (unsigned long long)(ix->an->prog->img.base + rva));
+// Any patched byte in [rva, rva + size) (database UT_PATCH records).
+static bool item_patched(const ListingIndex* ix, Rva rva, u32 size) {
+    if (!ix->db || !ix->db->tables[UT_PATCH].count) return false;
+    const Vec<UserRec>& t = ix->db->tables[UT_PATCH];
+    const u32 i = db_lower_bound(ix->db, UT_PATCH, rva);
+    return i < t.count && t.data[i].rva - rva < (size ? size : 1);
 }
 
-static void put_bytes(LineText* t, const Image* img, Rva rva, u32 size) {
+static void put_addr(LineText* t, const ListingIndex* ix, Rva rva, bool patched = false) {
+    putf(t, patched ? TK_PATCH : TK_ADDR, RVA_NONE, "%0*llX", (int)ix->addr_digits, (unsigned long long)(ix->an->prog->img.base + rva));
+}
+
+static void put_bytes(LineText* t, const Image* img, Rva rva, u32 size, bool patched) {
     char buf[32];
     u32 n = 0;
     const u32 shown = size < BYTES_SHOWN ? size : BYTES_SHOWN;
     for (u32 i = 0; i < shown && rva + i < img->mem_size; ++i) n += (u32)snprintf(buf + n, sizeof(buf) - n, i ? " %02X" : "%02X", img->mem[rva + i]);
     if (size > BYTES_SHOWN && n < sizeof(buf) - 1) buf[n++] = '+';
-    if (n) put(t, buf, n, TK_BYTES);
+    if (n) put(t, buf, n, patched ? TK_PATCH : TK_BYTES);
 }
 
 static const char* xref_word(u8 kind) {
@@ -826,7 +834,8 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
         put(t, "; ---------------------------------------------------------------", 65, TK_COMMENT);
         return;
     }
-    put_addr(t, ix, r);
+    const bool patched = lk_is_item(line->kind) && item_patched(ix, r, line->size);
+    put_addr(t, ix, r, patched);
     switch (line->kind) {
         case LK_SEGMENT: {
             const Segment* s = image_segment_at(img, r);
@@ -908,7 +917,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
     // Item lines.
     if (fmt->show_bytes && line->kind != LK_UNINIT) {
         pad_to(t, ix->addr_digits + 2);
-        put_bytes(t, img, r, line->size);
+        put_bytes(t, img, r, line->size, patched);
     }
     pad_to(t, item_col);
     const char* dx = ix->ptr_size == 8 ? "dq" : ix->ptr_size == 2 ? "dw" : "dd";

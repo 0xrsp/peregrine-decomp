@@ -19,11 +19,11 @@ address               size  blocks   insns  flags   name
 0000000140001330         8       1       2  CR      __local_stdio_printf_options
 0000000140001350        1E       5       8  PCR     __security_check_cookie
 0000000140001370         7       1       2  CBRN    __report_gsfailure
-0000000140001380        B5       9      47  PR      pre_c_initialization
-0000000140001440        10       1       5  PR      post_pgo_initialization
-0000000140001450        19       1       6  PR      pre_cpp_initialization
-0000000140001470       176      21      89  PBR     __scrt_common_main_seh
+0000000140001380        B5       9      47  PDR     pre_c_initialization
+0000000140001440        10       1       5  PDR     post_pgo_initialization
+0000000140001450        19       1       6  PDR     pre_cpp_initialization
+0000000140001470       17E      26      99  PBR     __scrt_common_main_seh
 00000001400015F0        12       1       4  EPR     mainCRTStartup
 0000000140001610        40       4      20  PCR     atexit
-25 of 544 functions  (flags: E entry, X export, P pdata, C called, T tls, G cfg, S seh, D data ptr, B tail-jump target, Y symbol, U user, O orphan, N noreturn, J thunk)
+25 of 544 functions  (flags: E entry, X export, P pdata, C called, T tls, G cfg, S seh, D data ptr, B tail-jump target, Y symbol, R pdb, U user, A gap, V vtable slot, H EH funclet, O orphan, N noreturn, J thunk)
 (truncated: more with --cursor 25)

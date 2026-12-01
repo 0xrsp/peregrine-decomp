@@ -302,6 +302,24 @@ u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 co
     return n;
 }
 
+u32 db_set_texts(Database* db, const TextEdit* edits, u32 count, u8 src) {
+    const u32 group = begin_edit(db);
+    u32 n = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const TextEdit& e = edits[i];
+        const bool name = e.table == UT_NAME;
+        if (!name && e.table != UT_COMMENT && e.table != UT_PROTO && e.table != UT_BOOKMARK) continue;
+        if (e.table == UT_COMMENT ? e.sub >= CMT_KIND_COUNT : e.sub != 0) continue;
+        const char* t = e.text;
+        const bool remove = !t || (!t[0] && e.table != UT_BOOKMARK);
+        if (!remove && (!valid_text(t, !name) || (name && strlen(t) > 255))) continue;
+        const u32 off = remove || !t[0] ? 0 : strpool_intern(&db->pool, t);
+        if (!remove && t[0] && !off) continue;
+        if (db_record(db, group, e.table, e.rva, e.sub, !remove, off, 0, src)) ++n;
+    }
+    return n;
+}
+
 u32 db_undo(Database* db) {
     if (!db->undo_pos) return 0;
     const u32 group = db->ops.data[db->undo_pos - 1].group;

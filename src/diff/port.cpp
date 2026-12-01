@@ -38,7 +38,7 @@ struct Porter {
     u32 cached_match;             // match index whose FuncDiff is in `fd`
     FuncDiff fd;
 };
-}  // namespace
+}   // namespace
 
 // Maps instruction address `ia` (an instruction start in A function fa) to the B instruction of its match.
 static Rva map_insn(Porter* p, u32 mi, Rva ia, u8* status) {

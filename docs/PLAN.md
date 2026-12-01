@@ -768,6 +768,14 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
 - **M8 — Decompiler II**: structuring, variables + coalescing, type propagation (interprocedural), struct
   recovery + auto-create struct, C++ virtual calls / `this`, EH regions, synced decompiler view with rename /
   retype in place, source line view from PDB.
+  *In progress (2026-12-01)*: structuring over the block order (`decomp/emit.cpp`): single-entry if / else,
+  `&&` / `||` chains (one connector), while / do-while / `for (;;)` with break / continue, switch with inline case
+  bodies, compact `if (c) break;`; other edges stay gotos. Prototype types on variables (`size_t v1 = strlen(...)`)
+  and parameter names from database / type-library prototypes; struct proposals from `[var + const]` accesses
+  (`struct struct_1 *a1`, `a1->field_8`, `DecompOut.structs`); C++ virtual calls `obj->__vftable[n](obj)`; ObjC
+  sends `[recv sel:arg]`; EH regions as comments (x64 SEH scopes, C++ try state ranges); variable renames through
+  `DecompOptions.var_name` (storage: GUI / db). Not done: mixed `&&` / `||`, irreducible-region handling beyond
+  gotos, interprocedural type propagation, real `try` / `__try` blocks, copy coalescing beyond phi webs.
 - **M9 — ELF + objects**: format-neutral `Image` (§6.1), ELF loader (32 / 64, EXEC / DYN / REL), DWARF reader
   + separate debug files + `.eh_frame` frames, SysV ABIs, Itanium demangler + RTTI + LSDA, GCC / clang switch
   forms, glibc / musl / POSIX type libraries, Linux syscalls; COFF `.obj` / `.lib`, ELF `.o`, `ar` archives
@@ -848,8 +856,13 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   callees / callers / call order, MinHash), matching in rounds with reason + score, block / instruction diff,
   annotation porting (function / code / data), MinHash-LSH corpus file, op-log merge; `src/app/diff_view.*`
   (tables + side-by-side diff, `diff_view_draw`, not hooked into the GUI yet); dev tool `pg-diff`. Numbers in §14.
-  Still to do: CLI / MCP rows (`diff`, `diff_function`, `port_annotations`, `corpus add / query`, `oplog merge`) once
-  the command table exists, GUI hook-up, graph / decompiler diffs, op-log export / import against the database.
+  Command rows (`src/api/cmds_diff.cpp`, CLI + MCP): `diff <other>` (summary + changed / removed / added /
+  matched rows, paged), `diff_function <func> <other> [--func X]`, `port_annotations <other> [--apply] [--overwrite]`
+  (the other's .pgdb names / comments / prototypes, one undo step via `db_set_texts`), `corpus add|query|info`,
+  `oplog export|import|merge` (JSON op log of the database's text annotations; import applies the merged state,
+  conflicts listed, later edit wins or `--keep-local`); goldens `tests/golden/diff_*`. The other program is cached
+  between calls while its files are unchanged. GUI: Diff window "Port annotations from B" hook
+  (`diff_view_take_port`). Still to do: graph / decompiler diffs.
 - **Later** (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
 
 Each milestone ends warning-free in both presets, with CLI golden tests passing and the fixture accuracy
@@ -1242,6 +1255,21 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - 2026-12-01 — Unbounded absolute jump tables in images without any relocations (non-PIE ELF, fixed-base PE) are
   validated by their targets alone (switch.cpp: `valid_target` + `plausible_case`) instead of requiring relocated
   entries.
+- 2026-12-01 — Syscall naming (`analysis/syscalls.cpp`, `lowlevel.h`, post-pass like crypto): trap instructions
+  (`syscall`, `sysenter`, `int 0x80` / `0x2e`, i386 `call gs:[0x10]`, WoW64 `call fs:[0xC0]`) with eax tracked back
+  through the block and single-predecessor blocks (`mov eax, imm` / `xor eax, eax`; a call in between = unknown).
+  Linux tables are committed (`syscalls_linux.inc`, hand-transcribed from the 6.10 `.tbl` files; `tools/gen_syscalls.py`
+  regenerates them offline). Windows: exported `Nt*` / `Zw*` stubs are named after themselves (x86 stubs without a
+  trap: the `mov eax, N` is the site, WoW64 high word masked); any other NT site uses a number -> name map built once
+  per process from the local System32 ntdll / win32u stubs (no network). Listing hook: `an_auto_comment` (disasm
+  prints it when there is no user EOL comment); `syscalls` command row.
+- 2026-12-01 — Overlapping instructions (`analysis/overlaps.cpp`): when a flow enters the middle of a decoded
+  instruction, or would decode one running into decoded code, the other stream is decoded into `Analysis.overlaps`
+  (bytes flagged `BF_OVERLAP`, the main instruction it shares bytes with recorded) instead of being dropped; it hands
+  back to normal decoding at unowned bytes and stops when it lands on a main-stream instruction start. The main
+  stream keeps owning the bytes (Insn table invariants unchanged); listings ask `an_overlaps_in` (disasm prints them
+  as `~` lines), `overlaps` command row. Mach-O objects in `ar` archives load through `archive_load` (test:
+  `libfxmacho.a`, darwin format).
 - 2026-12-01 — Analysis depth (M4): one public header `analysis/depth.h` for switch / EH / RTTI / frame / label
   tables (flat, sorted, ids) and one builder header `depth_internal.h`; passes run inside the discovery rounds
   (switches, EH seeds, vftable slots, data pointers, gaps until nothing new) and once after (EH tables, frames).

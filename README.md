@@ -170,6 +170,8 @@ project-new <project.pgproj>  |  project-add <project> <binary>  |  project-list
 mcp [file] [--attach [pid]]                        MCP server on stdio, or bridge to a running GUI
 members   <archive>                                members of a .a / .lib, fat Mach-O, zip or firmware container
 lines     <file> <address>                         source file:line of an address, or every line of a function
+syscalls  <file> [filter]                          system call sites with numbers and names (Linux, Windows)
+overlaps  <file>                                   instructions of overlapping streams (anti-disassembly)
 ```
 
 Options for every command: `--json` (JSON output), `--no-db` (ignore `<file>.pgdb`), `--no-save` (don't save

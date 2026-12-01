@@ -24,7 +24,7 @@ struct CorpusHeader {
     u32 names_size;
     u32 minhash;
 };
-}  // namespace
+}   // namespace
 
 static u32 add_name(Corpus* c, const char* s) {
     if (!s || !*s) return 0;

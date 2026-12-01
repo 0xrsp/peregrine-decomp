@@ -240,10 +240,108 @@ static bool cmp_to(PirFunc* f, u32 oi, u16 k, u32 a, u32 b) {
     return set2(f, oi, k, a, b);
 }
 
+// a and b are the same value: equal ids, or two reads of one register before CSE merged them.
+static bool same_value(PirFunc* f, u32 a, u32 b) {
+    a = resolve(f, a);
+    b = resolve(f, b);
+    if (a == b || (is_c(f, a) && is_c(f, b) && cv(f, a) == cv(f, b))) return true;
+    const PirOp* x = pir_def(f, a);
+    const PirOp* y = pir_def(f, b);
+    return x && y && x->kind == y->kind && (x->kind == P_TRUNC || x->kind == P_ZEXT || x->kind == P_SEXT) &&
+           x->src[0] == y->src[0] && x->aux2 == y->aux2 && x->size == y->size;
+}
+
+static u32 mk_cond(PirFunc* f, u32 anchor, u8 cc, u32 flags) {
+    const u32 v = mk(f, anchor, P_COND, 1, flags);
+    if (v != NONE) f->ops.data[f->vals.data[v].def].aux = cc;
+    return v;
+}
+
+static u32 mk_intrin(PirFunc* f, u32 anchor, const char* name, u8 size, u32 a, u32 b, u32 c = NONE) {
+    const u32 s[3] = { a, b, c };
+    const u32 v = pir_new_op_before(f, anchor, P_INTRIN, size, s, c == NONE ? 2 : 3);
+    if (v != NONE) f->ops.data[f->vals.data[v].def].aux2 = (u16)pir_name(f, name);
+    return v;
+}
+
+// The product a * b (size s) does not fit in s bytes (`fits`: does fit): unsigned (mul) or signed (imul). NONE when not
+// expressible.
+static u32 mul_overflow(PirFunc* f, u32 oi, bool sign, bool fits, u32 a, u32 b) {
+    const u32 s = vsz(f, a);
+    if (s > 8 || vsz(f, b) != s) return NONE;
+    if (is_c(f, a)) { const u32 t = a; a = b; b = t; }
+    const u64 m = pir_mask(s);
+    const u16 ne = fits ? P_EQ : P_NE;
+    if (is_c(f, b)) {
+        // multiplication by a constant k: a range check on a (C division truncates toward zero)
+        if (!sign) {
+            const u64 k = cv(f, b) & m;
+            if (k <= 1) return pir_const(f, fits, 1);
+            return mk(f, oi, fits ? P_ULE : P_UGT, 1, a, pir_const(f, m / k, (u8)s));
+        }
+        const i64 k = pir_sext(cv(f, b), s);
+        const i64 max = (i64)(m >> 1), min = -max - 1;
+        if (k == 0 || k == 1) return pir_const(f, fits, 1);
+        if (k == -1) return mk(f, oi, ne, 1, a, pir_const(f, (u64)min, (u8)s));
+        if (k > 1) {
+            const u32 hi = mk(f, oi, fits ? P_SLE : P_SGT, 1, a, pir_const(f, (u64)(max / k), (u8)s));
+            const u32 lo = mk(f, oi, fits ? P_SGE : P_SLT, 1, a, pir_const(f, (u64)(min / k), (u8)s));
+            return mk(f, oi, fits ? P_LAND : P_LOR, 1, hi, lo);
+        }
+    }
+    if (s == 8) {
+        // the high half of the 128-bit product: nonzero (unsigned), or not the sign of the low half (signed)
+        if (!sign) return mk(f, oi, ne, 1, mk_intrin(f, oi, "__umulh", 8, a, b), pir_const(f, 0, 8));
+        const u32 lo = mk(f, oi, P_SAR, 8, mk(f, oi, P_MUL, 8, a, b), pir_const(f, 63, 1));
+        return mk(f, oi, ne, 1, mk_intrin(f, oi, "__mulh", 8, a, b), lo);
+    }
+    // the double-width product against the range of s bytes
+    const u16 ext = sign ? P_SEXT : P_ZEXT;
+    const u32 w = 2 * s;
+    const u32 p = mk(f, oi, P_MUL, (u8)w, mk(f, oi, ext, (u8)w, a), mk(f, oi, ext, (u8)w, b));
+    if (!sign) return mk(f, oi, fits ? P_ULE : P_UGT, 1, p, pir_const(f, m, (u8)w));
+    return mk(f, oi, ne, 1, p, mk(f, oi, P_SEXT, (u8)w, mk(f, oi, P_TRUNC, (u8)s, p)));
+}
+
+// A condition on flags merged by a phi (the flags of several predecessors, e.g. a loop rotated around its test):
+// the condition in each predecessor instead, merged by a boolean phi. Only phis of flags producers (and itself).
+static bool fold_cond_phi(PirFunc* f, u32 oi, u32 flags) {
+    const u32 phi_op = f->vals.data[flags].def;
+    const PirOp* ph = op_at(f, phi_op);         // not kept across mk_cond (ops grow)
+    const PirBlock& B = f->blocks.data[ph->block];
+    const u32 n = ph->nsrc;
+    if (n < 2 || n != B.npred || n > 64) return false;
+    const u32* s = pir_srcs(f, ph);
+    for (u32 i = 0; i < n; ++i) {
+        if (s[i] == flags) continue;
+        const PirOp* d = pir_def(f, s[i]);
+        if (!d || d->kind != P_FLAGS) return false;
+        const PirBlock& P = f->blocks.data[f->preds.data[B.pred + i]];
+        if (!P.count || !pir_is_terminator(f->ops.data[f->order.data[P.first + P.count - 1]].kind)) return false;
+    }
+    const u8 cc = op_at(f, oi)->aux;
+    u32 args[64];
+    for (u32 i = 0; i < n; ++i) {
+        const u32 v = pir_srcs(f, &f->ops.data[phi_op])[i];
+        if (v == flags) { args[i] = NONE; continue; }
+        const PirBlock& P = f->blocks.data[f->preds.data[B.pred + i]];
+        args[i] = mk_cond(f, f->order.data[P.first + P.count - 1], cc, v);
+        if (args[i] == NONE) return false;
+    }
+    const u32 nb = pir_new_op_before(f, phi_op, P_PHI, 1, args, n);
+    if (nb == NONE) return false;
+    PirOp* np = &f->ops.data[f->vals.data[nb].def];
+    u32* ns = pir_srcs_mut(f, np);
+    for (u32 i = 0; i < n; ++i)
+        if (ns[i] == NONE) ns[i] = nb;
+    return to_copy(f, oi, nb);
+}
+
 static bool fold_cond(PirFunc* f, u32 oi) {
     PirOp* op = op_at(f, oi);
     const u8 cc = op->aux;
     const PirOp* fl = pir_def(f, op->src[0]);
+    if (fl && fl->kind == P_PHI) return fold_cond_phi(f, oi, op->src[0]);
     if (!fl || fl->kind != P_FLAGS) return false;
     const u8 kind = fl->aux;
     const u32 a = fl->src[0], b = fl->src[1], prev = fl->src[2];
@@ -371,6 +469,59 @@ static bool fold_cond(PirFunc* f, u32 oi) {
             if (cc == CC_B) return to_copy(f, oi, a);
             if (cc == CC_AE) return set2(f, oi, P_LNOT, a, NONE);
             return cf_cc ? false : retarget();
+        case FK_UMUL: case FK_SMUL: {
+            // CF = OF = the product does not fit; ZF / SF / PF are undefined
+            if (cc != CC_B && cc != CC_AE && cc != CC_O && cc != CC_NO) return false;
+            const u32 ov = b == NONE ? NONE : mul_overflow(f, oi, kind == FK_SMUL, cc == CC_AE || cc == CC_NO, a, b);
+            return ov != NONE && to_copy(f, oi, ov);
+        }
+        case FK_ADC: case FK_SBB: {
+            if (b == NONE || prev == NONE) return false;
+            const bool sbb = kind == FK_SBB;
+            const u32 s = vsz(f, a);
+            if (cc == CC_B || cc == CC_AE) {
+                if (sbb && same_value(f, a, b)) return retarget();  // sbb x, x: the borrow out is the borrow in
+                const u32 c = mk_cond(f, oi, CC_B, prev);
+                u32 v;
+                if (sbb) {
+                    // borrow: a < b, or a == b with a borrow in
+                    v = mk(f, oi, P_LOR, 1, mk(f, oi, P_ULT, 1, a, b), mk(f, oi, P_LAND, 1, mk(f, oi, P_EQ, 1, a, b), c));
+                } else {
+                    // carry: r = a + b + c wrapped below a, or r == a with a carry in
+                    const u32 r = mk(f, oi, P_ADD, (u8)s, mk(f, oi, P_ADD, (u8)s, a, b), s == 1 ? c : mk(f, oi, P_ZEXT, (u8)s, c));
+                    v = mk(f, oi, P_LOR, 1, mk(f, oi, P_ULT, 1, r, a), mk(f, oi, P_LAND, 1, c, mk(f, oi, P_EQ, 1, r, a)));
+                }
+                return cc == CC_B ? to_copy(f, oi, v) : set2(f, oi, P_LNOT, v, NONE);
+            }
+            if (cc != CC_E && cc != CC_NE && cc != CC_S && cc != CC_NS) return false;
+            const u32 c = mk_cond(f, oi, CC_B, prev);
+            const u32 cz = s == 1 ? c : mk(f, oi, P_ZEXT, (u8)s, c);
+            const u16 k = sbb ? P_SUB : P_ADD;
+            const u32 r = mk(f, oi, k, (u8)s, mk(f, oi, k, (u8)s, a, b), cz);
+            const u16 ck = cc == CC_E ? P_EQ : cc == CC_NE ? P_NE : cc == CC_S ? P_SLT : P_SGE;
+            return cmp_to(f, oi, ck, r, zero(a));
+        }
+        case FK_ZERO:
+            if (cc == CC_E) return cmp_to(f, oi, P_EQ, a, zero(a));
+            if (cc == CC_NE) return cmp_to(f, oi, P_NE, a, zero(a));
+            return false;
+        case FK_CMPSTR: {
+            // pcmpistri / pcmpistrm: CF = result nonzero, ZF / SF = a null in s1 / s0, OF = result bit 0
+            const char* nm = nullptr;
+            switch (cc) {
+                case CC_B: case CC_AE: nm = "_mm_cmpistrc"; break;
+                case CC_E: case CC_NE: nm = "_mm_cmpistrz"; break;
+                case CC_S: case CC_NS: nm = "_mm_cmpistrs"; break;
+                case CC_O: case CC_NO: nm = "_mm_cmpistro"; break;
+                case CC_A: case CC_BE: nm = "_mm_cmpistra"; break;          // CF = 0 and ZF = 0
+                default: return false;
+            }
+            if (b == NONE || prev == NONE) return false;
+            const u32 v = mk_intrin(f, oi, nm, 4, a, b, prev);          // int
+            if (v == NONE) return false;
+            const bool neg = cc == CC_AE || cc == CC_NE || cc == CC_NS || cc == CC_NO || cc == CC_BE;
+            return cmp_to(f, oi, neg ? P_EQ : P_NE, v, pir_const(f, 0, 4));
+        }
         default: return false;
     }
 }
@@ -785,6 +936,12 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
         }
         case P_LAND: case P_LOR:
             if (is_c(f, a) && is_c(f, b)) return to_const(f, oi, k == P_LAND ? (cv(f, a) && cv(f, b)) : (cv(f, a) || cv(f, b)));
+            if (is_c(f, a) != is_c(f, b) && is_bool(f, is_c(f, a) ? b : a)) {
+                // x && 1 = x, x || 0 = x; x && 0 = 0, x || 1 = 1 (x a truth value)
+                const bool one = cv(f, is_c(f, a) ? a : b) != 0;
+                if (one == (k == P_LAND)) return to_copy(f, oi, is_c(f, a) ? b : a);
+                return to_const(f, oi, one);
+            }
             return changed;
         case P_SELECT:
             if (is_c(f, a)) return to_copy(f, oi, cv(f, a) ? b : c);

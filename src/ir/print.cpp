@@ -106,12 +106,7 @@ void pir_print_op(const PirFunc* f, u32 oi, PirText* t) {
             args(f, op, 0, t);
             pir_textf(t, " @%u", op->aux2);
             break;
-        case P_FLAGS: {
-            static const char* const fk[] = { "sub", "add", "logic", "inc", "dec", "neg", "fcmp", "cf", "result", "unknown" };
-            pir_textf(t, "flags.%s ", op->aux < ARRAY_COUNT(fk) ? fk[op->aux] : "?");
-            args(f, op, 0, t);
-            break;
-        }
+        case P_FLAGS: pir_textf(t, "flags.%s ", pir_flag_name(op->aux)); args(f, op, 0, t); break;
         case P_COND: pir_textf(t, "cond.%s ", pir_cond_name(op->aux)); args(f, op, 0, t); break;
         case P_CALLOUT: pir_textf(t, "callout.%u ", op->aux); args(f, op, 0, t); break;
         case P_CALL:

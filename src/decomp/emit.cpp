@@ -125,6 +125,8 @@ static bool live_op(const PirFunc* f, u32 oi) {
     return !(op.flags & (OPF_DEAD | OPF_HIDE)) && op.block != NONE && f->blocks.data[op.block].rpo != NONE;
 }
 static bool is_mem(const OutState* O, u32 v) { return v != NONE && O->f->vals.data[v].loc == O->f->mem_loc && O->f->mem_loc != NONE; }
+// Source k of op is the address of an intrinsic's memory operand (_InterlockedOr(&p->field, ...)), op.aux bytes.
+static bool mem_arg(const PirOp& op, u32 k) { return k == 0 && op.kind == P_INTRIN && (op.flags & OPF_MEMARG) && op.aux; }
 
 static u32 find(OutState* O, u32 v) {
     u32 r = v;
@@ -578,7 +580,7 @@ static void decide_inline(OutState* O) {
                     if (!live_op(f, u)) continue;
                     const u32* us = pir_srcs(f, &uo);
                     for (u32 k = 0; k < uo.nsrc; ++k)
-                        if (us[k] == v && !((uo.kind == P_LOAD || uo.kind == P_STORE) && k == 0)) addr_only = false;
+                        if (us[k] == v && !((uo.kind == P_LOAD || uo.kind == P_STORE) && k == 0) && !mem_arg(uo, k)) addr_only = false;
                 }
                 if (addr_only) { O->inl.data[v] = 1; continue; }
             }
@@ -900,6 +902,12 @@ static u32 var_of(OutState* O, u32 v) {
     return O->rootvar.data[find(O, v)];
 }
 
+// The 16-byte value of a cpuid (ir/lift.cpp lift_cpuid): its variable is an `int v[4]` that `__cpuid(ex)` fills.
+static bool is_cpuid(const OutState* O, u32 v) {
+    const PirOp* d = is_ssa(O, v) ? pir_def(O->f, v) : nullptr;
+    return d && d->kind == P_INTRIN && d->size == 16 && d->aux2 < O->f->names.count && !strcmp(O->f->names.data[d->aux2], "__cpuidex");
+}
+
 // ---- token output ----
 
 // Tokens go to the statement tree's buffer (expression runs); the printer lays them out (ctree.cpp).
@@ -1145,12 +1153,13 @@ static void build_structs(OutState* O) {
     for (u32 oi = 0; oi < f->ops.count; ++oi) {
         if (!live_op(f, oi)) continue;
         const PirOp& op = f->ops.data[oi];
-        if ((op.kind != P_LOAD && op.kind != P_STORE) || op.aux) continue;
+        const bool intrin = mem_arg(op, 0);
+        if (((op.kind != P_LOAD && op.kind != P_STORE) || op.aux) && !intrin) continue;
         u32 var;
         i64 off;
         if (!base_offset(O, op.src[0], &var, &off) || off < 0 || off >= 0x10000) continue;
-        const u32 val = op.kind == P_LOAD ? op.dst : op.src[1];
-        const u32 size = op.kind == P_LOAD ? op.size : vsz(O, val);
+        const u32 val = intrin ? NONE : op.kind == P_LOAD ? op.dst : op.src[1];
+        const u32 size = intrin ? op.aux : op.kind == P_LOAD ? op.size : vsz(O, val);
         if (!size || size > 16) continue;
         vec_push(&acc, Acc{ var, (u32)off, size, (u8)(val < O->nvals && O->isf.data[val]), (u8)(val < O->nvals && O->sign.data[val] < 0) });
     }
@@ -1380,6 +1389,7 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf) {
     const i64 s = pir_sext(x.c, x.size);
     char buf[40];
     if (want != W_UNSIGNED && s < 0 && s > -4096) snprintf(buf, sizeof(buf), "%lld", (long long)s);
+    else if (want == W_SIGNED && s < 0) snprintf(buf, sizeof(buf), "-0x%llX", (unsigned long long)(0 - (u64)s));    // a signed compare
     else if (x.c < 4096) snprintf(buf, sizeof(buf), "%llu", (unsigned long long)x.c);
     else snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)x.c);
     tok(O, DTK_NUMBER, buf, x.var);     // ref: the instruction of an immediate operand (GUI equate picker), else NONE
@@ -1583,8 +1593,8 @@ static void elem_types(OutState* O) {
         for (u32 k = 0; k < op.nsrc; ++k) {
             if (s[k] == NONE || s[k] >= O->nvals) continue;
             u32& a = ause.data[s[k]];
-            if ((op.kind == P_LOAD || op.kind == P_STORE) && k == 0 && !op.aux) {
-                const u32 z = op.kind == P_LOAD ? op.size : vsz(O, s[1]);
+            if (((op.kind == P_LOAD || op.kind == P_STORE) && k == 0 && !op.aux) || mem_arg(op, k)) {
+                const u32 z = mem_arg(op, k) ? op.aux : op.kind == P_LOAD ? op.size : vsz(O, s[1]);
                 a = !a || a == z ? z : ~0u;
             } else {
                 a = ~0u;
@@ -1618,6 +1628,7 @@ static void elem_types(OutState* O) {
             if (O->inl.data[s[k]]) { bad.data[var] = 1; continue; }        // read at another width
             const bool addr_use = (op.kind == P_LOAD || op.kind == P_STORE) && k == 0 && !op.aux;
             if (addr_use) { access(var, op.kind == P_LOAD ? op.size : vsz(O, s[1]), op.kind == P_LOAD ? op.dst : s[1]); continue; }
+            if (mem_arg(op, k)) { access(var, op.aux, NONE); continue; }
             switch (op.kind) {
                 case P_PHI: case P_COPY: case P_CALL: case P_RET: case P_EQ: case P_NE: continue;
                 case P_STORE: if (k == 1) continue; break;
@@ -1726,6 +1737,24 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
     tok(O, DTK_PUNCT, "*");
     tok(O, DTK_PUNCT, "(");
     type_tok(O, size, isf, uns);
+    tok(O, DTK_PUNCT, " *)");
+    ex(O, addr, PR_UNARY);
+}
+
+// The address of an intrinsic's memory operand (mem_arg): &p->field, &global / &var, a `T *` variable, else (T *)addr.
+static void addr_arg(OutState* O, u32 addr, u32 size) {
+    PirFunc* f = O->f;
+    u32 bv;
+    i64 bo;
+    if (base_offset(O, addr, &bv, &bo) && struct_field(O, bv, bo, size)) {
+        tok(O, DTK_PUNCT, "&");
+        deref(O, addr, size, 0, false, false);
+        return;
+    }
+    const u32 var = var_of(O, addr);
+    if (pir_is_const(f, addr) || (var != NONE && var < O->elem.count && O->elem.data[var] == size)) { ex(O, addr, PR_ASSIGN); return; }
+    tok(O, DTK_PUNCT, "(");
+    type_tok(O, size, false, false);
     tok(O, DTK_PUNCT, " *)");
     ex(O, addr, PR_UNARY);
 }
@@ -1884,7 +1913,7 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
         // low part of a variable declared at that width: the variable itself
         if (d.kind == P_TRUNC && d.aux2 == 0) {
             const u32 sv = var_of(O, d.src[0]);
-            if (sv != NONE && O->vars.data[sv].size == d.size) { ex(O, d.src[0], ctx, want); return; }
+            if (sv != NONE && O->vars.data[sv].size == d.size && !is_cpuid(O, d.src[0])) { ex(O, d.src[0], ctx, want); return; }
         }
         // sign-sensitive use of an expression with the other signedness: cast
         if (want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != value_uns(O, v)) {
@@ -2002,6 +2031,21 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
         }
         case P_TRUNC: {
             const u32 var = var_of(O, a);
+            if (var != NONE && is_cpuid(O, a) && op.size <= 4 && op.aux2 % 4 + op.size <= 4) {
+                // bytes of one element: (T)v[k], (T)(v[k] >> n); an unsigned use inlined reads (unsigned int)v[k]
+                const u32 sh = op.aux2 % 4 * 8;
+                const bool uns = op.dst < O->nvals && O->sign.data[op.dst] < 0;
+                const bool cast = op.size < 4 || (uns && var_of(O, op.dst) == NONE);
+                const bool p = (cast ? PR_UNARY : PR_PRIMARY) > ctx;
+                open(O, p);
+                if (cast) cast_tok(O, op.size, false, uns);
+                if (sh) tok(O, DTK_PUNCT, "(");
+                var_tok(O, var);
+                tokf(O, DTK_PUNCT, NONE, "[%u]", op.aux2 / 4);
+                if (sh) { sp(O); tok(O, DTK_PUNCT, ">>"); sp(O); tokf(O, DTK_NUMBER, NONE, "%u", sh); tok(O, DTK_PUNCT, ")"); }
+                close(O, p);
+                return;
+            }
             if (var != NONE && op.aux2 == 0 && O->vars.data[var].size == op.size) { ex(O, a, ctx); return; }
             const bool p = PR_UNARY > ctx;
             open(O, p);
@@ -2081,8 +2125,7 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             tok(O, DTK_PUNCT, ")");
             return;
         case P_FLAGS: {
-            static const char* const fk[] = { "sub", "add", "logic", "inc", "dec", "neg", "fcmp", "cf", "result", "unknown" };
-            tokf(O, DTK_FUNC, NONE, "__flags_%s", op.aux < ARRAY_COUNT(fk) ? fk[op.aux] : "x");
+            tokf(O, DTK_FUNC, NONE, "__flags_%s", pir_flag_name(op.aux));
             tok(O, DTK_PUNCT, "(");
             bool first = true;
             for (u32 i = 0; i < op.nsrc; ++i) {
@@ -2102,7 +2145,8 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
                 if (s[i] == NONE || is_mem(O, s[i])) continue;
                 if (!first) { tok(O, DTK_PUNCT, ","); sp(O); }
                 first = false;
-                ex(O, s[i], PR_ASSIGN);
+                if (mem_arg(op, i)) addr_arg(O, s[i], op.aux);
+                else ex(O, s[i], PR_ASSIGN);
             }
             tok(O, DTK_PUNCT, ")");
             return;
@@ -2459,6 +2503,22 @@ static void statement(OutState* O, u32 oi) {
     const u32 var = var_of(O, op.dst);
     const u32 n = nbegin(O, CS_STMT);
     addr_prefix(O, oi, n);
+    if (op.kind == P_INTRIN && is_cpuid(O, op.dst)) {
+        // __cpuid(v, leaf) (MSVC's __cpuid clears ecx) / __cpuidex(v, leaf, subleaf)
+        run_of(O, n, 2, [&] {
+            const bool sub0 = pir_is_int(f, s[1]) && !(pir_cval(f, s[1]) & 0xFFFFFFFF);
+            tok(O, DTK_FUNC, sub0 ? "__cpuid" : "__cpuidex");
+            tok(O, DTK_PUNCT, "(");
+            var_tok(O, var);
+            tok(O, DTK_PUNCT, ","); sp(O);
+            ex(O, s[0], PR_ASSIGN);
+            if (!sub0) { tok(O, DTK_PUNCT, ","); sp(O); ex(O, s[1], PR_ASSIGN); }
+            tok(O, DTK_PUNCT, ")");
+        });
+        O->T.nodes.data[n].flags |= CSF_IMPURE;
+        nend(O, n);
+        return;
+    }
     if (vsz(O, op.dst) > O->vars.data[var].size && (!O->vars.data[var].isf || op.kind == P_ZEXT)) {
         if ((op.kind == P_ZEXT || op.kind == P_SEXT) && vsz(O, s[0]) == O->vars.data[var].size && compound_value(O, n, var, s[0])) {
             nend(O, n);
@@ -2751,6 +2811,18 @@ static void tree_vars(OutState* O) {
             tokf(O, DTK_COMMENT, NONE, "// [sp%c%Xh]", v.off < 0 ? '-' : '+', (u32)(v.off < 0 ? -v.off : v.off));
             T->vars.data[i].cmt = ct_run(T, m);
         }
+    }
+    for (u32 oi = 0; oi < f->ops.count; ++oi) {
+        const PirOp& op = f->ops.data[oi];
+        if (op.kind != P_INTRIN || !live_op(f, oi) || !is_cpuid(O, op.dst)) continue;
+        const u32 var = var_of(O, op.dst);
+        if (var == NONE || var >= T->vars.count) continue;
+        u32 m = ct_mark(T);
+        tok(O, DTK_TYPE, "int");
+        T->vars.data[var].type = ct_run(T, m);
+        m = ct_mark(T);
+        tok(O, DTK_PUNCT, "[4]");
+        T->vars.data[var].suffix = ct_run(T, m);
     }
     // (var, block) of every live phi, grouped per variable
     Vec<u32> pairs = {};

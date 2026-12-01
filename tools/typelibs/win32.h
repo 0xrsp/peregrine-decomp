@@ -39,6 +39,7 @@
 #include <lm.h>
 #include <sddl.h>
 #include <aclapi.h>
+#define _NTDEF_                 // UNICODE_STRING / STRING / NTSTATUS already come from winternl.h
 #include <ntsecapi.h>
 #include <security.h>
 #include <wincred.h>

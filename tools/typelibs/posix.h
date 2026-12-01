@@ -156,7 +156,11 @@ typedef struct {
     int __pad0;
 #endif
     union {
-        int _pad[(128 - 4 * sizeof(int)) / sizeof(int)];
+#ifdef __x86_64__
+        int _pad[28];
+#else
+        int _pad[29];
+#endif
         struct { pid_t si_pid; uid_t si_uid; } _kill;
         struct { int si_tid; int si_overrun; union sigval si_sigval; } _timer;
         struct { pid_t si_pid; uid_t si_uid; union sigval si_sigval; } _rt;

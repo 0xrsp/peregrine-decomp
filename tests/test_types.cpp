@@ -20,6 +20,12 @@ static char* read_text(const char* path, u32* len) {
     return buf;
 }
 
+static void tt_test_append(Vec<char>* v, const char* s, u32 n) {
+    if (!vec_reserve(v, v->count + n)) return;
+    memcpy(v->data + v->count, s, n);
+    v->count += n;
+}
+
 static const Member* member_named(const TypeTable* t, u32 rec, const char* name) {
     const Type* x = type_get(t, types_resolve(t, rec));
     const Member* ms = type_members(t, x);
@@ -626,4 +632,171 @@ TEST(test_types_windows_h, "types windows.h (own preprocessor)") {
         types_free(&t);
     }
     free(dirs_txt);
+}
+// ---- bundled libraries (data/typelibs) ----
+
+static u32 size_of(const TypeTable* t, const char* name) { return type_size(t, types_find(t, name)); }
+
+static u32 offset_of(const TypeTable* t, const char* type, const char* member) {
+    const Member* m = member_named(t, types_find(t, type), member);
+    return m ? m->offset : ~0u;
+}
+
+TEST(test_types_typelibs, "types bundled libraries") {
+    char dir[1024];
+    if (!typelib_dir(dir, sizeof(dir))) {
+        printf("  skipped: data/typelibs not found\n");
+        return;
+    }
+    TypeLibSet s;
+    const TypeTable* lib = nullptr;
+    char buf[512];
+
+    LARGE_INTEGER f, a, b;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&a);
+    CHECK(typelibs_open(&s, ABI_WIN64) == 2);
+    QueryPerformanceCounter(&b);
+    if (g_verbose) printf("  win64 libraries opened in %.1f ms\n", (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart);
+    u32 d = typelibs_find_proto(&s, "CreateFileW", &lib);
+    CHECK(d && lib == &s.libs[0]);
+    if (d) {
+        const u32 ft = lib->decls.data[d].type;
+        CHECK(type_get(lib, ft)->count == 7 && types_effective_cc(lib, ft) == CC_WIN64);
+        types_print(lib, ft, "CreateFileW", buf, sizeof(buf));
+        CHECKF(!strncmp(buf, "HANDLE __stdcall CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess", 70), "%s", buf);
+    }
+    d = typelibs_find_proto(&s, "__imp_NtQueryInformationProcess", &lib);
+    CHECK(d && lib == &s.libs[0]);
+    d = typelibs_find_proto(&s, "printf", &lib);
+    CHECK(d && lib == &s.libs[1] && (type_get(lib, lib->decls.data[d].type)->flags & TF_VARARGS));
+    const TypeTable* w = &s.libs[0];
+    CHECK(size_of(w, "CONTEXT") == 1232 && size_of(w, "IMAGE_NT_HEADERS64") == 264 && size_of(w, "IMAGE_DOS_HEADER") == 64);
+    CHECK(size_of(w, "IMAGE_SECTION_HEADER") == 40 && size_of(w, "SYSTEM_INFO") == 48 && size_of(w, "STARTUPINFOW") == 104);
+    CHECK(size_of(w, "PROCESS_INFORMATION") == 24 && size_of(w, "OVERLAPPED") == 32 && size_of(w, "WSADATA") == 408);
+    CHECK(size_of(w, "struct sockaddr_in") == 16 && size_of(w, "GUID") == 16 && size_of(w, "CRITICAL_SECTION") == 40);
+    CHECK(size_of(w, "PEB") > 0 && offset_of(w, "IMAGE_NT_HEADERS64", "OptionalHeader") == 24);
+    u32 hits[16];
+    u32 n = types_consts_by_value(&s.libs[0], 0xC0000022, 4, hits, 16);
+    bool found = false;
+    for (u32 i = 0; i < n && i < 16; ++i) found |= !strcmp(types_str(w, w->consts.data[hits[i]].name), "STATUS_ACCESS_DENIED");
+    CHECK(found);
+    const u32 gr = types_find_const(w, "GENERIC_READ");
+    CHECK(gr && w->consts.data[gr].value == 0x80000000ull && const_size(w->consts.data[gr]) == 4);
+    typelibs_close(&s);
+
+    CHECK(typelibs_open(&s, ABI_WIN32) == 2);
+    d = typelibs_find_proto(&s, "_CreateFileW@28", &lib);
+    CHECK(d && types_effective_cc(lib, lib->decls.data[d].type) == CC_STDCALL);
+    w = &s.libs[0];
+    CHECK(size_of(w, "CONTEXT") == 716 && size_of(w, "IMAGE_NT_HEADERS32") == 248 && size_of(w, "WSADATA") == 400);
+    CHECK(size_of(w, "SYSTEM_INFO") == 36 && size_of(w, "PROCESS_INFORMATION") == 16 && size_of(w, "CRITICAL_SECTION") == 24);
+    typelibs_close(&s);
+
+    static const struct { Abi abi; u32 stat, sigaction, dirent, jmpbuf, addrinfo, mutex; } k_posix[] = {
+        { ABI_SYSV64, 144, 152, 280, 200, 48, 40 }, { ABI_SYSV32, 88, 140, 268, 156, 32, 24 },
+    };
+    for (u32 i = 0; i < 2; ++i) {
+        CHECK(typelibs_open(&s, k_posix[i].abi) == 1);
+        const TypeTable* p = &s.libs[0];
+        CHECKF(size_of(p, "struct stat") == k_posix[i].stat && size_of(p, "struct sigaction") == k_posix[i].sigaction &&
+               size_of(p, "struct dirent") == k_posix[i].dirent && size_of(p, "jmp_buf") == k_posix[i].jmpbuf &&
+               size_of(p, "struct addrinfo") == k_posix[i].addrinfo && size_of(p, "pthread_mutex_t") == k_posix[i].mutex,
+               "posix %u: stat %u sigaction %u dirent %u jmp_buf %u addrinfo %u mutex %u", i, size_of(p, "struct stat"),
+               size_of(p, "struct sigaction"), size_of(p, "struct dirent"), size_of(p, "jmp_buf"), size_of(p, "struct addrinfo"),
+               size_of(p, "pthread_mutex_t"));
+        CHECK(size_of(p, "siginfo_t") == 128 && size_of(p, "struct epoll_event") == 12 && size_of(p, "struct sockaddr_storage") == 128);
+        CHECK(typelibs_find_proto(&s, "fopen@GLIBC_2.2.5", &lib) && typelibs_find_proto(&s, "__libc_start_main", &lib));
+        typelibs_close(&s);
+    }
+
+    CHECK(typelibs_open(&s, ABI_UEFI) == 1);
+    const TypeTable* u = &s.libs[0];
+    CHECK(offset_of(u, "EFI_SYSTEM_TABLE", "BootServices") == 0x60 && offset_of(u, "EFI_BOOT_SERVICES", "LocateProtocol") == 0x140);
+    CHECK(offset_of(u, "EFI_RUNTIME_SERVICES", "GetVariable") == 0x48 && size_of(u, "EFI_MEMORY_DESCRIPTOR") == 40);
+    char path[128];
+    u32 off = 0;
+    const u32 ft = types_field_at(u, types_find(u, "EFI_BOOT_SERVICES"), 0x140, 8, path, sizeof(path), &off);
+    CHECK(ft && !strcmp(path, "LocateProtocol") && !strcmp(type_name(u, ft), "EFI_LOCATE_PROTOCOL"));
+    const u32 le = types_find_const(u, "EFI_LOAD_ERROR");
+    CHECK(le && u->consts.data[le].value == 0x8000000000000001ull && const_size(u->consts.data[le]) == 8);
+    typelibs_close(&s);
+}
+TEST(test_types_typelib_roundtrip, "types bundled library round trip") {
+    TypeLibSet s;
+    if (!typelibs_open(&s, ABI_WIN64)) {
+        printf("  skipped: data/typelibs not found\n");
+        return;
+    }
+    // The whole Win32 library as a header, parsed back: every type, constant and prototype must survive.
+    Vec<char> text = {};
+    types_export_header(&s.libs[0], &text);
+    TypeTable b;
+    types_init(&b, ABI_WIN64);
+    ParseResult res;
+    types_parse(&b, text.data, text.count, nullptr, &res);
+    CHECKF(res.errors == 0, "%u errors\n%s", res.errors, res.messages);
+    const u32 before = g_failures;
+    compare_tables(&s.libs[0], &b, "win32-x64");
+    if (g_verbose) printf("  %u KB header, %u types re-parsed, %u new failures\n", text.count / 1024, b.types.count, g_failures - before);
+    vec_free(&text);
+    types_free(&b);
+    typelibs_close(&s);
+}
+// ---- parser robustness ----
+
+TEST(test_types_parse_fuzz, "types parser fuzz") {
+    char header[512];
+    u32 hlen = 0;
+    char* layout_h = read_text(fixture_path("types_layout.h", header, sizeof(header)), &hlen);
+    const char* seeds[2] = { k_src, layout_h ? layout_h : k_src };
+    const u32 seed_len[2] = { (u32)sizeof(k_src) - 1, layout_h ? hlen : (u32)sizeof(k_src) - 1 };
+    static const char* const k_snippets[] = { "(", ")", "{", "}", "[", "]", ";", ",", "*", "#define X X X\n", "#if 1\n",
+                                              "#endif\n", "struct ", "typedef ", "__declspec(", "__attribute__((", ":", "...",
+                                              "#include \"types_layout.h\"\n", "\\\n", "'", "\"", "/*", "#define F(a) F(a a)\n" };
+    u64 x = 0x243F6A8885A308D3ull;
+    auto rnd = [&]() { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    Vec<char> buf = {};
+    u32 parsed = 0;
+    for (u32 it = 0; it < 400; ++it) {
+        const u32 s = it & 1;
+        buf.count = 0;
+        tt_test_append(&buf, seeds[s], seed_len[s]);
+        const u32 edits = 1 + (u32)(rnd() % 6);
+        for (u32 e = 0; e < edits && buf.count; ++e) {
+            const u32 at = (u32)(rnd() % buf.count);
+            const u32 kind = (u32)(rnd() % 3);
+            if (kind == 0) {
+                const u32 n = 1 + (u32)(rnd() % 16);
+                const u32 end = at + n < buf.count ? at + n : buf.count;
+                memmove(buf.data + at, buf.data + end, buf.count - end);
+                buf.count -= end - at;
+            } else {
+                const char* sn = kind == 1 ? k_snippets[rnd() % ARRAY_COUNT(k_snippets)] : nullptr;
+                char one = (char)(rnd() % 96 + 32);
+                const u32 n = sn ? (u32)strlen(sn) : 1;
+                if (!vec_reserve(&buf, buf.count + n)) break;
+                memmove(buf.data + at + n, buf.data + at, buf.count - at);
+                memcpy(buf.data + at, sn ? sn : &one, n);
+                buf.count += n;
+            }
+        }
+        TypeTable t;
+        types_init(&t, it % 3 == 0 ? ABI_SYSV32 : ABI_WIN64);
+        ParseOptions o = {};
+        o.filename = header;
+        ParseResult res;
+        types_parse(&t, buf.data ? buf.data : "", buf.count, &o, &res);
+        Vec<char> text = {};
+        types_export_header(&t, &text);
+        DataField fields[32];
+        for (u32 id = T_BUILTIN_COUNT; id < t.types.count; id += 5) types_data_layout(&t, id, fields, 32, 4);
+        parsed += res.errors == 0;
+        vec_free(&text);
+        types_free(&t);
+    }
+    if (g_verbose) printf("  %u of 400 mutated inputs parsed without errors\n", parsed);
+    CHECK(true);
+    vec_free(&buf);
+    free(layout_h);
 }

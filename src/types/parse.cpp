@@ -219,9 +219,12 @@ static u8 annotation(const Parser* p, const Tok* t, u8* cc) {
             if (*cc == CC_WIN64 && types_pointer_size(p->abi) == 4) *cc = CC_CDECL;
             return k_annotations[i].ann;
         }
+    // Prefixes ending in '_' match any continuation; "__in" / "__out" ... only as a whole word or before '_'
+    // (__incgsbyte and __int2c are intrinsics).
     for (u32 i = 0; i < ARRAY_COUNT(k_sal_prefixes); ++i) {
-        const u32 n = (u32)strlen(k_sal_prefixes[i]);
-        if (t->len >= n && !memcmp(t->p, k_sal_prefixes[i], n)) return ANN_SAL;
+        const char* s = k_sal_prefixes[i];
+        const u32 n = (u32)strlen(s);
+        if (t->len >= n && !memcmp(t->p, s, n) && (s[n - 1] == '_' || t->len == n || t->p[n] == '_')) return ANN_SAL;
     }
     // WINBASEAPI, WINUSERAPI, NTSYSAPI ...: all-caps names ending in API, without underscores (HRESULT_FROM_SETUPAPI
     // is a function name).
@@ -908,6 +911,27 @@ static bool same_type(const TypeTable* t, u32 a, u32 b, u32 depth) {
     return false;
 }
 
+// Same type after looking through typedefs and qualifiers (also inside pointers / arrays / functions).
+static bool canon_equal(const TypeTable* t, u32 a, u32 b, u32 depth) {
+    a = types_resolve(t, a);
+    b = types_resolve(t, b);
+    if (a == b) return true;
+    if (depth > 16) return false;
+    const Type* x = type_get(t, a);
+    const Type* y = type_get(t, b);
+    if (x->kind != y->kind) return false;
+    switch (x->kind) {
+    case TK_POINTER: return canon_equal(t, x->base, y->base, depth + 1);
+    case TK_ARRAY: return x->count == y->count && canon_equal(t, x->base, y->base, depth + 1);
+    case TK_FUNC:
+        if (x->count != y->count || !canon_equal(t, x->base, y->base, depth + 1)) return false;
+        for (u32 i = 0; i < x->count; ++i)
+            if (!canon_equal(t, type_params(t, x)[i].type, type_params(t, y)[i].type, depth + 1)) return false;
+        return true;
+    default: return same_type(t, a, b, depth);
+    }
+}
+
 static void member_recover(Parser* p, u32 start) {
     p->err = false;
     u32 depth = 0;
@@ -1558,6 +1582,9 @@ static void parse_external(Parser* p) {
             if (!d.builtin_redef) {
                 const u32 al = d.attr.align > s.attr.align ? d.attr.align : s.attr.align;
                 const u32 vec = d.attr.vector ? d.attr.vector : s.attr.vector;
+                const u32 old = replace ? 0 : tt_find_typedef_n(p->t, d.name->p, d.name->len);
+                if (old && !canon_equal(p->t, old, ty, 0))
+                    warn(p, d.name, "conflicting typedef %s (the first one is kept)", name);
                 if (types_typedef(p->t, name, ty, vec > al ? vec : al, replace) && p->res) ++p->res->typedefs;
             }
         } else if (is_func(p->t, ty)) {

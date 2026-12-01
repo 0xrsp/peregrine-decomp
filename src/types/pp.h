@@ -99,6 +99,7 @@ struct PP {
     Vec<Tok> save_names;
     u32 pack;
     u32 out_count;          // tokens emitted so far (for PackMark positions)
+    u64 expanded;           // tokens produced by macro expansion (budget against exponential macros)
     Vec<PackMark>* packs;
 };
 

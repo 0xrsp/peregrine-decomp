@@ -597,6 +597,7 @@ static bool expand_macro(PP* pp, u32 mi, const Tok& name) {
         while (ranges.count < m.param_count) vec_push(&ranges, ArgRange{ args.count, 0 });
     }
     substitute(pp, m, args.data, ranges.data, &res, name);
+    if (pp->expanded != ~0ull) pp->expanded += res.count + 1;
     Tok end = {};
     end.kind = TOK_END_MACRO;
     end.line = mi;
@@ -1065,6 +1066,11 @@ static void pp_get(PP* pp, Tok* t) {
         if (!mi) return;
         if (pp->macros.data[mi].disabled) {
             t->flags |= TOKF_NOEXPAND;
+            return;
+        }
+        if (pp->expanded > 200000000ull) {                  // runaway expansion: stop expanding, keep going
+            if (pp->expanded != ~0ull) diag(pp, true, t->file, t->line, "macro expansion limit reached%s", "");
+            pp->expanded = ~0ull;
             return;
         }
         if (expand_macro(pp, mi, *t)) continue;

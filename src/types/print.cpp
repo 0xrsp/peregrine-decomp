@@ -418,11 +418,27 @@ void types_export_header(const TypeTable* t, Vec<char>* out) {
             tt_printf(out, "%s %s;\n", x.kind == TK_STRUCT ? "struct" : "union", types_str(t, x.name));
     }
     tt_puts(out, "\n");
+    // Anonymous enums nothing refers to (`enum { A = 1 };` declares only constants) are emitted on their own.
+    u8* used = (u8*)calloc(n ? n : 1, 1);
+    if (used) {
+        auto mark = [&](u32 id) { if (id < n) used[id] = 1; };
+        for (u32 id = 1; id < n; ++id) {
+            const Type& x = t->types.data[id];
+            if (x.kind == TK_TYPEDEF || x.kind == TK_POINTER || x.kind == TK_ARRAY || x.kind == TK_QUAL || x.kind == TK_FUNC) mark(x.base);
+            if (x.kind == TK_STRUCT || x.kind == TK_UNION)
+                for (u32 i = 0; i < x.count; ++i) mark(type_members(t, &x)[i].type);
+            if (x.kind == TK_FUNC)
+                for (u32 i = 0; i < x.count; ++i) mark(type_params(t, &x)[i].type);
+        }
+        for (u32 i = 1; i < t->decls.count; ++i) mark(t->decls.data[i].type);
+    }
     for (u32 id = T_BUILTIN_COUNT; id < n; ++id) {
         const Type& x = t->types.data[id];
         const bool named = (x.kind == TK_STRUCT || x.kind == TK_UNION || x.kind == TK_ENUM) && x.name;
-        if (named || x.kind == TK_TYPEDEF) emit(&e, id, 0);
+        const bool lone_enum = x.kind == TK_ENUM && !x.name && x.count && used && !used[id] && !(x.flags & TF_DELETED);
+        if (named || x.kind == TK_TYPEDEF || lone_enum) emit(&e, id, 0);
     }
+    free(used);
     tt_puts(out, "\n");
     for (u32 i = 1; i < t->consts.count; ++i) {
         const Const& c = t->consts.data[i];

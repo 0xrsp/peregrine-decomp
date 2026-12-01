@@ -112,6 +112,8 @@ struct FuncSummary {
     u8 int_width[6];                // widest read of each integer argument register (0 = not read directly)
     u8 variadic;                    // takes the address of its stack arguments (va_start)
     u8 va_fixed;                    // variadic: named arguments before that address (0 = unknown)
+    u8 stack_width[16];             // widest read of each stack argument slot (0 = not read; pointer size: whole or
+                                    // address taken / read at an offset inside the slot)
     u64 written;                    // registers (AbiReg 0..47) some path may write, callees included; volatile ones
                                     // outside it keep their value across a call (MSVC LTCG relies on that)
 };
@@ -176,19 +178,28 @@ struct Decompiler {
     DecompOptions opt;
     Arena arena;                    // per-function scratch (reset per function), nested summaries on top
     PirFunc f;
-    FuncSummary* sums;              // per analysis function
-    bool sums_borrowed;             // a nested decompiler (inlining, funclets) uses its parent's summaries
+    FuncSummary* sums;              // per analysis function (nested decompilers: their root's table)
     u32 depth;                      // summary recursion depth
-    bool sum_walk;                  // computing the callees of an outermost summary first (calls.cpp)
+    u32* sum_seen;                  // per function: generation of the callees-first walk that queued it (calls.cpp);
+                                    // [func_count] = the last generation
+    bool sum_walk;                  // inside a callees-first walk
+    bool sums_shared;               // sums / sum_seen belong to the root decompiler
     AbiCc cc;                    // default convention of the image
     Rva cookie_check;               // __security_check_cookie, RVA_NONE when not found
     OutState* out;                  // out-of-SSA / emitter scratch
     u32 nest;                       // nesting of interprocedural inference (callee / caller decompilations)
     struct DcInlineBody** inl;      // callees prepared for inlining when there is no DecompTypeCache (per function)
     bool no_structs;                // no struct proposals (a callee decompiled for inlining: its text goes elsewhere)
+    struct DcSumMemo* memo;         // prototype answers, shared with nested ones (calls.cpp)
+    bool memo_owned;
+    Decompiler* root;               // nested: the outermost decompiler (keeps resources for the next nested one)
+    struct DcSpare* spares;         // root: resources of freed nested decompilers (decomp.cpp)
+    struct DcCodeCache* codes;      // root: loaded functions (ir/x86_code.cpp)
 };
 
 bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt);
+// A decompiler nested in `parent` (callee / caller / funclet decompilations): one level deeper, shares its caches.
+bool decomp_init_nested(Decompiler* d, Decompiler* parent, const DecompOptions* opt);
 void decomp_free(Decompiler* d);
 // Decompiles analysis function `func`. False only on internal failure (out of memory); unknown instructions and
 // odd stack use degrade to intrinsics and warnings.
@@ -201,8 +212,6 @@ inline const char* decomp_tok_text(const DecompOut* o, const DcTok* t) { return 
 
 // Callee information used at call sites (calls.cpp). `target` is a function start or an import slot.
 const FuncSummary* decomp_summary(Decompiler* d, u32 func);
-// A nested decompiler (inlined callee, funclet) shares its parent's summaries instead of computing its own.
-void decomp_borrow_summaries(Decompiler* nested, Decompiler* parent);
 // Name of an address: the options' name callback, else the analysis name (null when nothing is known).
 const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap);
 

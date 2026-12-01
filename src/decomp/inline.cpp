@@ -200,10 +200,8 @@ const DcInlineBody* decomp_inline_body(Decompiler* d, u32 func) {
     DecompOptions opt = d->opt;
     opt.inline_mode = DINL_NONE;            // a callee's own calls stay calls
     opt.inline_choice = nullptr;
-    if (decomp_init(nd, a, &opt)) {
-        nd->nest = d->nest + 1;
+    if (decomp_init_nested(nd, d, &opt)) {
         nd->no_structs = true;
-        decomp_borrow_summaries(nd, d);
         if (decomp_function(nd, func, 0, &b->out)) classify(d, func, b);
     }
     decomp_free(nd);

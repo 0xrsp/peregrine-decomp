@@ -1,7 +1,7 @@
 # decomp_x86_o2.exe: decompile dc_switch
 int __cdecl dc_switch(int x, int y)
 {
-    if (x <= 8) {
+    if ((unsigned int)x <= 8) {
         switch (x) {
             case 0:
                 return y + 3;

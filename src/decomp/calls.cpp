@@ -1,6 +1,7 @@
 // Callee information for call sites: prototypes from the type system (callback) or a summary computed from the
 // callee's code — register arguments live at entry (callee liveness), stack arguments read, `ret N`, x87 returns.
 #include "ir/x86_code.h"
+#include "decomp/internal.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,21 +22,31 @@ const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap) {
     return an_name_at(d->an, rva, buf, cap);
 }
 
+static u32* proto_slot(Decompiler* d, Rva target);
+static void proto_store(Decompiler* d, u32* slot, Rva target, bool ok, const DecompProto* p);
+static bool proto_get(Decompiler* d, u32 slot, DecompProto* out);
+
+// Answers are cached per top-level decompile (decomp_calls_begin): the same call targets are asked for again and again
+// by summaries and nested decompilations, and a lookup (names, type libraries, type text) is not cheap.
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out) {
     memset(out, 0, sizeof(*out));
     out->nargs = 0xFF;
     out->stack_pop = 0xFFFF;
     if (!d->opt.proto || target == RVA_NONE) return false;
+    u32* slot = proto_slot(d, target);
+    if (slot && *slot != NONE) return proto_get(d, *slot, out);
     char buf[64];
     const char* name = target_name(d, target, buf, sizeof(buf));
+    bool ok = true;
     if (!d->opt.proto(d->opt.user, target, name, out)) {
         memset(out, 0, sizeof(*out));
         out->nargs = 0xFF;
         out->stack_pop = 0xFFFF;
-        return false;
+        ok = false;
     }
-    if (out->nargs > 16 && out->nargs != 0xFF) out->nargs = 16;
-    return true;
+    if (ok && out->nargs > 16 && out->nargs != 0xFF) out->nargs = 16;
+    if (slot) proto_store(d, slot, target, ok, out);
+    return ok;
 }
 
 // The result does not depend on the register's old value: `xor r, r`, `or r, -1`, `and r, 0`.
@@ -98,27 +109,21 @@ static u64 callee_writes(Decompiler* dc, u8 kind, u32 fn) {
     return cc->volatile_mask;
 }
 
-static void callee_widths(Decompiler* dc, const DInsn& d, u8 w[6]);
-
-// Registers an instruction reads (`use`) and writes whole (`def`; x64: 32 bits or more). `low` (optional): those of
-// `use` read only in their low byte (`shl r8b, 5`, a callee reading a byte argument), `def_low`: those whose low byte
-// is written (`xor r8b, r8b`, and all of `def`). Byte-lane liveness keeps such registers from looking like inputs.
-// (`self`: the function the instruction belongs to; a conditional jump to another function's start is a tail call)
-static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def, u64* low = nullptr, u64* def_low = nullptr,
-                    u32 self = NONE) {
+// Registers an instruction reads (`use`) and writes whole (`def`; x64: 32 bits or more). `self`: the function the
+// instruction belongs to (a conditional jump to another function's start is a tail call; NONE: not looked at).
+static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def, u32 self = NONE) {
     *use = *def = 0;
-    if (low) *low = 0;
-    if (def_low) *def_low = 0;
     if (!d.ok) return;
     const bool x64 = d.in.machine_mode == ZYDIS_MACHINE_MODE_LONG_64;
     // a call, or a tail jump to a function / import: the callee's arguments are read here
     const bool call = d.in.meta.category == ZYDIS_CATEGORY_CALL;
-    if (d.in.meta.category == ZYDIS_CATEGORY_COND_BR) {
+    const bool cond = d.in.meta.category == ZYDIS_CATEGORY_COND_BR;
+    if (cond) {
         u32 fn;
         const Import* imp;
         if (self == NONE || callee_of(dc, &d, &fn, &imp) != CALLEE_FUNC || fn == self) return;
     }
-    if (call || d.in.meta.category == ZYDIS_CATEGORY_UNCOND_BR || d.in.meta.category == ZYDIS_CATEGORY_COND_BR) {
+    if (call || cond || d.in.meta.category == ZYDIS_CATEGORY_UNCOND_BR) {
         u32 fn;
         const Import* imp;
         const u8 kind = callee_of(dc, &d, &fn, &imp);
@@ -128,7 +133,8 @@ static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def, u64* low
                 const CallConvDesc* cc = abi_cc(dc->cc);
                 const u8 fast[2] = { AR_CX, AR_DX };
                 // a variadic callee spills every register, but only its named arguments must come from here
-                const u32 na = s->variadic && s->int_args > (s->va_fixed ? s->va_fixed : 1u) ? (s->va_fixed ? s->va_fixed : 1u) : s->int_args;
+                const u32 named = s->va_fixed ? s->va_fixed : 1u;
+                const u32 na = s->variadic && s->int_args > named ? named : s->int_args;
                 for (u32 i = 0; i < na; ++i) *use |= 1ull << (cc->int_arg_count ? cc->int_args[i % 6] : fast[i & 1]);
                 for (u32 i = 0; i < 8; ++i)
                     if ((s->float_mask >> i) & 1 && i < cc->float_arg_count) *use |= 1ull << cc->float_args[i];
@@ -142,53 +148,34 @@ static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def, u64* low
             *use |= 1ull << AR_CX;              // the target checked; registers are preserved
             return;
         }
-        if (low && (kind == CALLEE_FUNC || kind == CALLEE_IMPORT)) {
-            const CallConvDesc* cc = abi_cc(dc->cc);
-            u8 cw[6];
-            callee_widths(dc, d, cw);
-            for (u32 r = 0; r < cc->int_arg_count && r < 6; ++r)
-                if (cw[r] == 1) *low |= *use & (1ull << cc->int_args[r]);
-        }
         if (call) {
             *def = callee_writes(dc, kind, fn) & abi_cc(dc->cc)->volatile_mask;
-            if (def_low) *def_low = *def;
             return;
         }
         if (kind == CALLEE_FUNC || kind == CALLEE_IMPORT) return;      // the tail jump ends the function
         *use = 0;
-        if (low) *low = 0;
-        if (d.in.meta.category == ZYDIS_CATEGORY_COND_BR) return;
+        if (cond) return;
     }
     if (d.in.mnemonic == ZYDIS_MNEMONIC_PUSH) return;        // register saves are not argument uses
     const bool zero = zero_idiom(d);
-    u64 whole = 0, lo = 0, dlo = 0;
     for (u32 i = 0; i < d.in.operand_count; ++i) {
         const ZydisDecodedOperand& o = d.op[i];
         if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
             const int b = reg_bit(o.mem.base), x = reg_bit(o.mem.index);
             if (b >= 0) *use |= 1ull << b;
             if (x >= 0) *use |= 1ull << x;
-            if (b >= 0) whole |= 1ull << b;
-            if (x >= 0) whole |= 1ull << x;
             continue;
         }
         if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
         const int bit = reg_bit(o.reg.value);
         if (bit < 0 || bit == AR_SP) continue;
-        u32 size = 0, off = 0;
-        const bool g = gpr_of(o.reg.value, &size, &off) >= 0;
-        if ((o.actions & (ZYDIS_OPERAND_ACTION_MASK_READ)) && !zero) {
-            *use |= 1ull << bit;
-            if (g && size == 1 && !off) lo |= 1ull << bit;
-            else whole |= 1ull << bit;
-        }
+        if ((o.actions & (ZYDIS_OPERAND_ACTION_MASK_READ)) && !zero) *use |= 1ull << bit;
         if (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) {
+            u32 size = 0, off = 0;
+            const bool g = gpr_of(o.reg.value, &size, &off) >= 0;
             if (!g || size >= 4 || (!x64 && size == 4)) *def |= 1ull << bit;
-            if (!g || !off) dlo |= 1ull << bit;
         }
     }
-    if (low) *low = lo & ~whole & *use;
-    if (def_low) *def_low = dlo | *def;
 }
 
 // Widths at which the callee of a call / tail jump reads its integer register arguments (prototype, else summary);
@@ -223,13 +210,14 @@ static void callee_widths(Decompiler* dc, const DInsn& d, u8 w[6]) {
 // Argument widths: how wide each argument register is read while it may still hold the value the caller passed (int
 // vs pointer parameters; a byte parameter lets the caller write only `r9b`). Reads after the function wrote the
 // register itself (`mov r9d, 0x10; cmp ebp, r9d`) don't count: a forward pass marks where the entry value can live.
-static void arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, FuncSummary* s) {
+// False when out of memory.
+static bool arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, FuncSummary* s) {
     const Analysis* a = dc->an;
     const CallConvDesc* cc = abi_cc(dc->cc);
     const u32 n = c->nblocks;
-    if (entry >= n) return;
+    if (entry >= n) return true;
     u64* held = arena_push_array<u64>(&dc->arena, n);
-    if (!held) return;
+    if (!held) return false;
     for (u32 b = 0; b < n; ++b) held[b] = 0;
     held[entry] = ~0ull;
     for (u32 iter = 0; iter < 64; ++iter) {
@@ -282,31 +270,44 @@ static void arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, F
             m &= ~id;
         }
     }
+    return true;
 }
 
-// Stack argument slots the callee of a tail jump reads (prototype, else summary); 0 when it is no tail jump.
-static u32 tail_stack_slots(Decompiler* dc, const DInsn& d, u32 self) {
-    if (!d.ok || (d.in.meta.category != ZYDIS_CATEGORY_UNCOND_BR && d.in.meta.category != ZYDIS_CATEGORY_COND_BR)) return 0;
+// A tail jump (also a conditional one) passes the stack arguments on in place: returns the slots its target reads
+// (prototype, else its summary; 0 = no tail jump to another function / an import). With `widths` (Win64, the frame
+// gone) the target's widths are this function's too, so `int` arguments of an import wrapper stay 4 bytes.
+static u32 tail_stack_args(Decompiler* dc, const DInsn& d, u32 self, FuncSummary* s, bool widths) {
+    if (d.in.meta.category != ZYDIS_CATEGORY_UNCOND_BR && d.in.meta.category != ZYDIS_CATEGORY_COND_BR) return 0;
     u32 fn;
     const Import* imp;
     const u8 kind = callee_of(dc, &d, &fn, &imp);
     if ((kind != CALLEE_FUNC || fn == self) && kind != CALLEE_IMPORT) return 0;
+    const CallConvDesc* cc = abi_cc(dc->cc);
     DecompProto p;
     if (decomp_proto(dc, kind == CALLEE_FUNC ? dc->an->funcs[fn].start : imp->iat, &p) && p.nargs != 0xFF) {
-        const CallConvDesc* cc = p.cc != ACC_DEFAULT ? abi_cc((AbiCc)p.cc) : abi_cc(dc->cc);
+        if (p.variadic) return 0;
+        const CallConvDesc* pcc = p.cc != ACC_DEFAULT ? abi_cc((AbiCc)p.cc) : cc;
         u32 ni = 0, nf = 0, slots = 0;
         for (u32 i = 0; i < p.nargs && i < 16; ++i) {
             const bool fl = p.arg_kind[i] == ARGK_FLOAT;
-            const u32 k = cc->positional ? i : fl ? nf++ : ni++;
-            if (fl ? k < cc->float_arg_count : k < cc->int_arg_count) continue;
-            const u32 sz = p.arg_size[i] ? p.arg_size[i] : cc->ptr_size;
-            slots += sz > cc->ptr_size && sz <= 8 ? sz / cc->ptr_size : 1;
+            const u32 k = pcc->positional ? i : fl ? nf++ : ni++;
+            if (fl ? k < pcc->float_arg_count : k < pcc->int_arg_count) continue;
+            const u32 sz = p.arg_size[i] ? p.arg_size[i] : pcc->ptr_size;
+            if (widths && pcc == cc && slots < 16) {
+                const u32 w = sz < cc->ptr_size ? sz : cc->ptr_size;
+                if (s->stack_width[slots] < w) s->stack_width[slots] = (u8)w;
+            }
+            slots += sz > pcc->ptr_size && sz <= 8 ? sz / pcc->ptr_size : 1;
         }
         return slots;
     }
     if (kind != CALLEE_FUNC) return 0;
-    const FuncSummary* s = decomp_summary(dc, fn);
-    return s && s->state == 2 ? s->stack_args : 0;
+    const FuncSummary* t = decomp_summary(dc, fn);
+    if (!t || t->state != 2) return 0;
+    if (widths)
+        for (u32 i = 0; i < 16; ++i)
+            if (s->stack_width[i] < t->stack_width[i]) s->stack_width[i] = t->stack_width[i];
+    return t->stack_args;
 }
 
 // Registers an instruction may write, any width; a call / tail jump (`blk`: flags of the block it ends): what the
@@ -334,7 +335,40 @@ static u64 insn_writes(Decompiler* dc, const FuncCode* c, const DInsn& d, u16 bl
     return m;
 }
 
-static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
+// What a call leaves in rax for the summary's return kind: 3 = the result of a callee that returns an int (passed on
+// when nothing reads it before the return: `return g(x)`), 2 = nothing (void / float / unknown callees), 0 = rax
+// untouched (CFG check, stack probe, cookie check).
+static u8 call_rax(Decompiler* dc, const DInsn& d) {
+    u32 fn;
+    const Import* imp;
+    const u8 kind = callee_of(dc, &d, &fn, &imp);
+    if (kind == CALLEE_GUARD_CHECK || kind == CALLEE_CHKSTK || kind == CALLEE_COOKIE) return 0;
+    if (kind != CALLEE_FUNC && kind != CALLEE_IMPORT) return 2;
+    DecompProto p;
+    if (decomp_proto(dc, kind == CALLEE_FUNC ? dc->an->funcs[fn].start : imp->iat, &p) && p.ret != RET_UNKNOWN)
+        return p.ret == RET_INT ? 3 : 2;
+    if (kind != CALLEE_FUNC) return 2;
+    const FuncSummary* t = decomp_summary(dc, fn);
+    if (t && t->state == 2 && !(t->written & 1)) return 0;           // never writes rax: it keeps its value
+    return t && t->state == 2 && t->ret == RET_INT ? 3 : 2;
+}
+
+// The instruction reads rax (as a value or an address).
+static bool reads_rax(const DInsn& d) {
+    for (u32 k = 0; d.ok && k < d.in.operand_count; ++k) {
+        const ZydisDecodedOperand& o = d.op[k];
+        u32 sz = 0, off = 0;
+        if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ) &&
+            gpr_of(o.reg.value, &sz, &off) == AR_AX)
+            return true;
+        if (o.type == ZYDIS_OPERAND_TYPE_MEMORY && (gpr_of(o.mem.base, &sz, &off) == AR_AX || gpr_of(o.mem.index, &sz, &off) == AR_AX))
+            return true;
+    }
+    return false;
+}
+
+// False when out of memory.
+static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     const Analysis* a = dc->an;
     const CallConvDesc* cc = abi_cc(dc->cc);
     const bool x64 = a->prog->img.arch == ARCH_X64;
@@ -342,12 +376,54 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     u64* live = arena_push_array<u64>(&dc->arena, n ? n : 1);
     u64* use = arena_push_array<u64>(&dc->arena, n ? n : 1);
     u64* def = arena_push_array<u64>(&dc->arena, n ? n : 1);
-    u64* live_hi = arena_push_array<u64>(&dc->arena, n ? n : 1);
-    u64* use_hi = arena_push_array<u64>(&dc->arena, n ? n : 1);
-    u64* def_lo = arena_push_array<u64>(&dc->arena, n ? n : 1);
-    if (!live || !use || !def || !live_hi || !use_hi || !def_lo) return;
+    // rax at the end of each block (1: computed here, 2: a call's, 0: not written there); blocks ending in ret
+    u8* rax_out = arena_push_array<u8>(&dc->arena, n ? n : 1);
+    u8* rax_ret = arena_push_array<u8>(&dc->arena, n ? n : 1);
+    // low bytes of each GPR every path has written at each block entry (a sub-register write defines them for later
+    // narrow reads: `mov r9b, [rax]` in one block, `test r9b, 2` in the next)
+    u8* low_in = arena_push_array<u8>(&dc->arena, (u64)(n ? n : 1) * 32);
+    if (!live || !use || !def || !rax_out || !rax_ret || !low_in) return false;
+    u8* wrote = low_in + (u64)n * 16;
+    for (u32 b = 0; b < n; ++b) {
+        u8* w = wrote + b * 16;
+        memset(w, 0, 16);
+        for (u32 i = c->blk_insn[b]; i < c->blk_insn[b + 1]; ++i) {
+            const DInsn& d = c->insns[i];
+            u64 iu, id;
+            use_def(dc, d, &iu, &id);
+            for (u32 k = 0; d.ok && k < d.in.operand_count; ++k) {
+                const ZydisDecodedOperand& o = d.op[k];
+                u32 sz = 0, off = 0;
+                const int g = o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)
+                                  ? gpr_of(o.reg.value, &sz, &off) : -1;
+                if (g >= 0 && g < 16 && !off && w[g] < sz) w[g] = (u8)sz;
+            }
+            for (u32 g = 0; g < 16; ++g)
+                if ((id >> g) & 1) w[g] = 8;
+        }
+    }
+    {
+        const u32 entry_b = a->funcs[c->func].entry_block - c->first_block;
+        memset(low_in, 8, (size_t)n * 16);
+        if (entry_b < n) memset(low_in + entry_b * 16, 0, 16);
+        for (u32 iter = 0; iter < 64; ++iter) {
+            bool changed = false;
+            for (u32 b = 0; b < n; ++b) {
+                const Block& blk = a->blocks[c->first_block + b];
+                for (u32 e = 0; e < blk.edge_count; ++e) {
+                    const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
+                    if (to >= n) continue;
+                    for (u32 g = 0; g < 16; ++g) {
+                        const u8 out = low_in[b * 16 + g] > wrote[b * 16 + g] ? low_in[b * 16 + g] : wrote[b * 16 + g];
+                        if (out < low_in[to * 16 + g]) { low_in[to * 16 + g] = out; changed = true; }
+                    }
+                }
+            }
+            if (!changed) break;
+        }
+    }
     u32 stack_args = 0;
-    bool writes_ax = false, x87_ret = false;
+    bool x87_ret = false;
     u64 written = 0;
     i64 va_slot = 1 << 20;                  // lowest argument slot whose address is taken
     u8 spilled = 0;                         // Win64 argument registers stored to their home slots
@@ -357,24 +433,70 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     for (u32 b = 0; b < n; ++b) {
         const Block& ab = a->blocks[c->first_block + b];
         if (ab.flags & BLK_INDIRECT) written = ~0ull;           // code not found: anything may be written
-        // two lanes per register: the low byte and the rest (a byte written, then read as a byte, is no input)
-        u64 bu = 0, bd = 0, bu_hi = 0, bd_lo = 0;
+        u64 bu = 0, bd = 0;
+        u8 rax = 0;
+        rax_ret[b] = 0;
+        u8 low[16];                                         // low bytes of each GPR written on every path so far
+        memcpy(low, low_in + b * 16, 16);
         Track t = c->entry[b];
         const u32 end = c->blk_insn[b + 1];
         for (u32 i = c->blk_insn[b]; i < end; ++i) {
             const DInsn& d = c->insns[i];
-            u64 iu, id, il, idl;
-            use_def(dc, d, &iu, &id, &il, &idl, c->func);
-            bu |= iu & ~bd_lo;
-            bu_hi |= iu & ~il & ~bd;
+            u64 iu, id;
+            use_def(dc, d, &iu, &id, c->func);
+            if (iu & ~bd & 0xFFFF) {
+                // a callee reading an argument register no wider than this block wrote it (`mov r9b, 1; call f`
+                // with f reading r9b) does not read the caller's entry value
+                u8 cw[6];
+                callee_widths(dc, d, cw);
+                const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
+                for (u32 r = 0; r < nr && r < 6; ++r) {
+                    const u8 reg = cc->int_arg_count ? cc->int_args[r] : (r ? AR_DX : AR_CX);
+                    if (cw[r] && low[reg] >= cw[r]) iu &= ~(1ull << reg);
+                }
+                // so does an instruction reading only the low bytes written here (`mov r9b, [rax]; test r9b, 1`)
+                if (d.ok && d.in.meta.category != ZYDIS_CATEGORY_CALL) {
+                    u8 need[16] = {};
+                    for (u32 k = 0; k < d.in.operand_count; ++k) {
+                        const ZydisDecodedOperand& o = d.op[k];
+                        u32 sz = 0, off = 0;
+                        if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) {
+                            const int g = gpr_of(o.reg.value, &sz, &off);
+                            if (g >= 0 && g < 16 && need[g] < sz + off) need[g] = (u8)(sz + off);
+                        } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                            const int gb = gpr_of(o.mem.base, &sz, &off), gx = gpr_of(o.mem.index, &sz, &off);
+                            if (gb >= 0 && gb < 16) need[gb] = 8;
+                            if (gx >= 0 && gx < 16) need[gx] = 8;
+                        }
+                    }
+                    for (u32 g = 0; g < 16; ++g)
+                        if (need[g] && low[g] >= need[g]) iu &= ~(1ull << g);
+                }
+            }
+            bu |= iu & ~bd;
             bd |= id;
-            bd_lo |= idl;
             if (!d.ok) {
                 written = ~0ull;
                 continue;
             }
             written |= insn_writes(dc, c, d, ab.flags);
-            if ((id & 1) && d.in.meta.category != ZYDIS_CATEGORY_CALL) writes_ax = true;
+            if (rax == 3 && d.in.meta.category != ZYDIS_CATEGORY_CALL && reads_rax(d)) rax = 2;   // used here, not passed on
+            for (u32 k = 0; k < d.in.operand_count; ++k) {
+                const ZydisDecodedOperand& o = d.op[k];
+                u32 sz = 0, off = 0;
+                const int g = o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)
+                                  ? gpr_of(o.reg.value, &sz, &off) : -1;
+                if (g >= 0 && g < 16 && !off && low[g] < sz) low[g] = (u8)sz;
+                if (g == AR_AX && d.in.meta.category != ZYDIS_CATEGORY_CALL) rax = 1;     // also `mov al, 1`
+            }
+            for (u32 g = 0; g < 16; ++g)
+                if ((id >> g) & 1) low[g] = 8;
+            if (d.in.meta.category == ZYDIS_CATEGORY_CALL) {
+                if (const u8 r = call_rax(dc, d)) rax = r;
+            } else if (id & 1) {
+                rax = 1;
+            }
+            if (d.in.mnemonic == ZYDIS_MNEMONIC_RET) rax_ret[b] = 1;
             for (u32 k = 0; k < d.in.operand_count; ++k) {
                 const ZydisDecodedOperand& o = d.op[k];
                 if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type != ZYDIS_MEMOP_TYPE_AGEN) continue;
@@ -382,6 +504,9 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                 const int g = gpr_of(o.mem.base, &sz, &off);
                 if (g < 0 || !t.valid || t.r[g].kind != AV_SP || t.r[g].v + o.mem.disp.value < (i64)cc->ptr_size) continue;
                 s->variadic = 1;                            // address of the argument area: va_start
+                // the slot whose address is taken is read whole (slots read through the pointer stay 0: not narrowed)
+                const i64 ao = t.r[g].v + o.mem.disp.value - (i64)cc->stack_arg_offset;
+                if (ao >= 0 && ao / cc->ptr_size < 16) s->stack_width[ao / cc->ptr_size] = (u8)cc->ptr_size;
                 // one slot per argument (Win64 home slots, x86 stack): the named ones come before it
                 const i64 slot = (t.r[g].v + o.mem.disp.value - (i64)cc->ptr_size) / (i64)cc->ptr_size;
                 if (slot >= 0 && slot < va_slot) va_slot = slot;
@@ -398,17 +523,23 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                 const int r = gpr_of(d.op[1].reg.value, &sz, &off);
                 if (g >= 0 && t.r[g].kind == AV_SP && d.op[0].mem.index == ZYDIS_REGISTER_NONE) {
                     const i64 so = t.r[g].v + d.op[0].mem.disp.value - (i64)cc->ptr_size;
-                    for (u32 a2 = 0; a2 < cc->int_arg_count && a2 < 8; ++a2)
-                        if (so == (i64)a2 * cc->ptr_size && r == cc->int_args[a2]) {
-                            spilled |= (u8)(1u << a2);
+                    for (u32 k = 0; k < cc->int_arg_count && k < 8; ++k)
+                        if (so == (i64)k * cc->ptr_size && r == cc->int_args[k]) {
+                            spilled |= (u8)(1u << k);
                             spill = true;
                         }
                 }
             }
             if (b == entry_b && !spill)
-                for (u32 a2 = 0; a2 < cc->int_arg_count && a2 < 8; ++a2)
-                    if (((iu >> cc->int_args[a2]) & 1) && !((entry_wr >> cc->int_args[a2]) & 1)) named_read |= (u8)(1u << a2);
-            if (b == entry_b) entry_wr |= idl;
+                for (u32 k = 0; k < cc->int_arg_count && k < 8; ++k)
+                    if (((iu >> cc->int_args[k]) & 1) && !((entry_wr >> cc->int_args[k]) & 1)) named_read |= (u8)(1u << k);
+            if (b == entry_b) entry_wr |= id;
+            // a tail jump passes the stack arguments on in place (`jmp [__imp_MultiByteToWideChar]`)
+            if (t.valid && t.r[AR_SP].kind == AV_SP && t.r[AR_SP].v >= 0 && t.r[AR_SP].v < 0x400) {
+                const u32 ts = tail_stack_args(dc, d, c->func, s, cc->positional && t.r[AR_SP].v == 0);
+                const u32 k2 = ts ? (u32)((t.r[AR_SP].v + (i64)ts * cc->ptr_size + cc->ptr_size - 1) / cc->ptr_size) : 0;
+                if (k2 > stack_args) stack_args = k2;
+            }
             if (d.in.mnemonic == ZYDIS_MNEMONIC_RET) {
                 if (d.in.operand_count_visible && d.op[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) s->ret_pop = (u16)d.op[0].imm.value.u;
                 if (!x64 && t.ftop == -1) x87_ret = true;
@@ -424,16 +555,15 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                     if (g < 0 || t.r[g].kind != AV_SP) continue;
                     const i64 so = t.r[g].v + o.mem.disp.value;
                     if (so >= cc->stack_arg_offset && so < 0x400) {
-                        const u32 top = (u32)(so - cc->stack_arg_offset) + (o.size / 8 ? o.size / 8 : 1);
-                        const u32 k2 = (top + cc->ptr_size - 1) / cc->ptr_size;
+                        const u32 rel = (u32)(so - cc->stack_arg_offset), w = o.size / 8 ? o.size / 8 : 1;
+                        const u32 k2 = (rel + w + cc->ptr_size - 1) / cc->ptr_size;
                         if (k2 > stack_args) stack_args = k2;
+                        // the width each slot is read at: only a read from the slot's start narrows it
+                        for (u32 sl = rel / cc->ptr_size; sl < k2 && sl < 16; ++sl) {
+                            const u32 sw = sl * cc->ptr_size == rel && w < cc->ptr_size ? w : cc->ptr_size;
+                            if (s->stack_width[sl] < sw) s->stack_width[sl] = (u8)sw;
+                        }
                     }
-                }
-                // a tail jump passes the stack arguments on in place (`jmp [__imp_MultiByteToWideChar]`)
-                if (t.r[AR_SP].kind == AV_SP && t.r[AR_SP].v >= 0 && t.r[AR_SP].v < 0x400) {
-                    const u32 ts = tail_stack_slots(dc, d, c->func);
-                    const u32 k2 = ts ? (u32)((t.r[AR_SP].v + (i64)ts * cc->ptr_size + cc->ptr_size - 1) / cc->ptr_size) : 0;
-                    if (k2 > stack_args) stack_args = k2;
                 }
             }
             track_insn(dc, c, &t, &d, i + 1 < end ? &c->insns[i + 1] : nullptr);
@@ -441,27 +571,25 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
         use[b] = bu;
         def[b] = bd;
         live[b] = bu;
-        use_hi[b] = bu_hi;
-        def_lo[b] = bd_lo;
-        live_hi[b] = bu_hi;
+        rax_out[b] = rax;
     }
     for (u32 iter = 0; iter < 64; ++iter) {
         bool changed = false;
         for (u32 b = n; b-- > 0;) {
             const Block& blk = a->blocks[c->first_block + b];
-            u64 out = 0, out_hi = 0;
+            u64 out = 0;
             for (u32 e = 0; e < blk.edge_count; ++e) {
                 const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
-                if (to < n) { out |= live[to]; out_hi |= live_hi[to]; }
+                if (to < n) out |= live[to];
             }
-            const u64 in = use[b] | (out & ~def_lo[b]), in_hi = use_hi[b] | (out_hi & ~def[b]);
-            if (in != live[b] || in_hi != live_hi[b]) { live[b] = in; live_hi[b] = in_hi; changed = true; }
+            const u64 in = use[b] | (out & ~def[b]);
+            if (in != live[b]) { live[b] = in; changed = true; }
         }
         if (!changed) break;
     }
     const u32 entry = a->funcs[c->func].entry_block - c->first_block;
-    arg_widths(dc, c, def, entry, s);
-    const u64 in = entry < n ? live[entry] | live_hi[entry] : 0;
+    if (!arg_widths(dc, c, def, entry, s)) return false;
+    const u64 in = entry < n ? live[entry] : 0;
     if (cc->int_arg_count) {
         for (u32 i = 0; i < cc->int_arg_count; ++i)
             if ((in >> cc->int_args[i]) & 1) s->int_args = (u8)(i + 1);
@@ -487,91 +615,181 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     }
     s->stack_args = (u8)(stack_args > 32 ? 32 : stack_args);
     s->written = written;
-    s->ret = x87_ret ? RET_X87 : writes_ax ? RET_INT : RET_UNKNOWN;
+    // An int result: some ret reached by a value this function computed in rax (a write followed by a call before
+    // the ret is no result: `mov eax, 1; ... call f; ret` in a void function).
+    bool ret_int = false;
+    {
+        u8* rin = arena_push_array<u8>(&dc->arena, n ? n : 1);
+        if (rin) {
+            for (u32 b = 0; b < n; ++b) rin[b] = 0;
+            if (entry < n) rin[entry] = 2;
+            for (u32 iter = 0; iter < 64; ++iter) {
+                bool changed = false;
+                for (u32 b = 0; b < n; ++b) {
+                    const u8 out = rax_out[b] ? rax_out[b] : rin[b];
+                    const Block& blk = a->blocks[c->first_block + b];
+                    for (u32 e = 0; e < blk.edge_count; ++e) {
+                        const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
+                        if (to < n && (rin[to] | out) != rin[to]) { rin[to] |= out; changed = true; }
+                    }
+                }
+                if (!changed) break;
+            }
+            for (u32 b = 0; b < n && !ret_int; ++b) {
+                if (rax_ret[b]) ret_int = ((rax_out[b] ? rax_out[b] : rin[b]) & 1) != 0;
+            }
+        } else {
+            ret_int = true;
+        }
+    }
+    s->ret = x87_ret ? RET_X87 : ret_int ? RET_INT : RET_UNKNOWN;
     s->noreturn = (a->funcs[c->func].flags & FN_NORETURN) ? 1 : 0;
+    return true;
 }
 
-// Xrefs from instructions in [lo, hi): returns the count, *first = index of the first in a->xrefs_by_from.
-static u32 xrefs_from_range(const Analysis* a, Rva lo, Rva hi, u32* first) {
-    u32 l = 0, h = a->xref_count;
-    while (l < h) {
-        const u32 mid = (l + h) / 2;
-        if (a->xrefs[a->xrefs_by_from[mid]].from < lo) l = mid + 1;
-        else h = mid;
+// ---- prototype cache ----
+// decomp_proto answers are cached per top-level decompile (decomp_calls_begin) in a cache shared with the nested
+// decompilers: the same call targets are asked for again and again by summaries and nested decompilations. Summaries
+// need no cache of their own: nested decompilers use their parent's table (decomp_init_nested), so each function is
+// summarized once per root decompiler.
+
+struct DcProtoEntry {
+    Rva target;
+    bool ok;
+    DecompProto p;
+};
+
+struct DcSumMemo {
+    Vec<DcProtoEntry> protos;       // decomp_proto answers of the current top-level decompile
+    u32* phash;                     // open addressing over protos (NONE = empty), pcap slots
+    u32 pcap;
+};
+
+static DcSumMemo* family_memo(Decompiler* d) {
+    if (!d->memo && (d->memo = (DcSumMemo*)calloc(1, sizeof(DcSumMemo)))) d->memo_owned = true;
+    return d->memo;
+}
+
+bool decomp_sums_init(Decompiler* d, Decompiler* parent) {
+    if (parent) {
+        d->memo = family_memo(parent);
+        d->memo_owned = false;
     }
-    u32 n = 0;
-    while (l + n < a->xref_count && a->xrefs[a->xrefs_by_from[l + n]].from < hi) ++n;
-    *first = l;
-    return n;
+    return true;
 }
 
-// Callees of `fn` from the xref table (calls and jumps to function starts) not visited yet and without a summary.
-static void push_callees(Decompiler* d, u32 fn, Vec<u32>* stack, const u8* seen) {
+void decomp_sums_free(Decompiler* d) {
+    if (d->memo && d->memo_owned) {
+        free(d->memo->phash);
+        vec_free(&d->memo->protos);
+        free(d->memo);
+    }
+    d->memo = nullptr;
+}
+
+void decomp_calls_begin(Decompiler* d) {
+    DcSumMemo* m = d->memo;
+    if (!m) return;
+    m->protos.count = 0;
+    if (m->phash) memset(m->phash, 0xFF, m->pcap * sizeof(u32));
+}
+
+static u32* proto_find(DcSumMemo* m, Rva target) {
+    u32 i = (target * 2654435761u) & (m->pcap - 1);
+    while (m->phash[i] != NONE && m->protos.data[m->phash[i]].target != target) i = (i + 1) & (m->pcap - 1);
+    return &m->phash[i];
+}
+
+// The cache slot of `target` (*slot != NONE: cached); null when there is no cache (out of memory).
+static u32* proto_slot(Decompiler* d, Rva target) {
+    DcSumMemo* m = family_memo(d);
+    if (!m) return nullptr;
+    if ((m->protos.count + 1) * 2 > m->pcap) {                     // grow: at most half full
+        const u32 cap = m->pcap ? m->pcap * 2 : 256;
+        u32* h = (u32*)malloc(cap * sizeof(u32));
+        if (!h) return nullptr;
+        memset(h, 0xFF, cap * sizeof(u32));
+        free(m->phash);
+        m->phash = h;
+        m->pcap = cap;
+        for (u32 k = 0; k < m->protos.count; ++k) *proto_find(m, m->protos.data[k].target) = k;
+    }
+    return proto_find(m, target);
+}
+
+static bool proto_get(Decompiler* d, u32 slot, DecompProto* out) {
+    const DcProtoEntry& e = d->memo->protos.data[slot];
+    *out = e.p;
+    return e.ok;
+}
+
+static void proto_store(Decompiler* d, u32* slot, Rva target, bool ok, const DecompProto* p) {
+    DcSumMemo* m = d->memo;
+    DcProtoEntry* e = vec_push(&m->protos);
+    if (!e) return;
+    e->target = target;
+    e->ok = ok;
+    e->p = *p;
+    *slot = m->protos.count - 1;
+}
+
+// Summaries of the functions `root` calls or tail-jumps to (transitively, direct targets, conditional tail jumps
+// included), callees first, so none recurses along a call chain or is computed with its callees cut off at the nesting
+// limit (a 4-level cut cached such summaries: jmp wrapper chains lost their arguments depending on which function was
+// decompiled first). An explicit stack, so no depth limit; at most SUM_WALK_MAX functions per walk (a first decompile
+// in a 75k-function DLL would summarize most of it). A callee still missing during the walk lies on a call cycle (or
+// past the budget) and counts as unknown, like one in progress: the result does not depend on the order of requests.
+enum : u32 { SUM_WALK_MAX = 2048 };
+
+static void summaries_callees_first(Decompiler* d, u32 root) {
     const Analysis* a = d->an;
-    const Func& F = a->funcs[fn];
-    for (u32 b = F.first_block; b < F.first_block + F.block_count && b < a->block_count; ++b) {
-        u32 first;
-        const u32 n = xrefs_from_range(a, a->blocks[b].start, a->blocks[b].start + a->blocks[b].size, &first);
-        for (u32 i = 0; i < n; ++i) {
-            const Xref& x = a->xrefs[a->xrefs_by_from[first + i]];
-            if (x.kind != XREF_CALL && x.kind != XREF_JUMP) continue;
-            const u32 g = an_func_at(a, x.to);
-            if (g == NONE || g == fn || seen[g] || d->sums[g].state) continue;
-            vec_push(stack, g);
+    const u32 nf = a->func_count;
+    if (!d->sum_seen) d->sum_seen = (u32*)calloc((size_t)nf + 1, sizeof(u32));
+    if (!d->sum_seen) return;
+    const u32 gen = ++d->sum_seen[nf];
+    struct Frame { u32 f, b, i; };
+    const u64 mark = d->arena.used;
+    Frame* st = arena_push_array<Frame>(&d->arena, nf ? nf : 1);
+    if (!st) return;
+    u32 n = 0, visited = 0;
+    st[n++] = Frame{ root, a->funcs[root].first_block, 0 };
+    d->sum_seen[root] = gen;
+    d->sum_walk = true;
+    while (n) {
+        Frame& fr = st[n - 1];
+        const Func& fn = a->funcs[fr.f];
+        u32 next = NONE;
+        while (fr.b < fn.first_block + fn.block_count && next == NONE) {
+            const Block& blk = a->blocks[fr.b];
+            if (fr.i >= blk.insn_count) { ++fr.b; fr.i = 0; continue; }
+            const Insn& in = a->insns[blk.first_insn + fr.i++];
+            if (in.target == RVA_NONE ||
+                (in.flow != FLOW_CALL && in.flow != FLOW_CALL_NORET && in.flow != FLOW_JMP && in.flow != FLOW_JCC))
+                continue;
+            const u32 g = an_func_at(a, in.target);
+            if (g == NONE || g == fr.f || d->sums[g].state || d->sum_seen[g] == gen) continue;
+            d->sum_seen[g] = gen;
+            next = g;
         }
-    }
-}
-
-// Before an outermost summary: the callees it reaches, deepest first (an explicit depth-first walk of the call graph),
-// so the nested computations find their callees done instead of recursing along long call chains. At most 2048 per
-// walk (the first decompilation in a 75k-function DLL would summarize most of it); those left out count as unknown.
-static void summarize_callees(Decompiler* d, u32 root) {
-    const u32 nf = d->an->func_count;
-    u8* seen = (u8*)calloc(nf ? nf : 1, 1);     // 1 = entered, 2 = its callees are done
-    if (!seen) return;
-    Vec<u32> stack = {}, order = {};
-    u32 entered = 0;
-    seen[root] = 1;
-    push_callees(d, root, &stack, seen);
-    while (stack.count) {
-        const u32 top = stack.data[stack.count - 1];
-        if (top & 0x80000000u) {            // back from its callees
-            --stack.count;
-            seen[top & 0x7FFFFFFFu] = 2;
-            vec_push(&order, top & 0x7FFFFFFFu);
+        if (next != NONE && visited < SUM_WALK_MAX && n < nf) {
+            ++visited;
+            st[n++] = Frame{ next, a->funcs[next].first_block, 0 };
             continue;
         }
-        if (seen[top] || entered >= 2048) {  // reached again through another caller, or over budget
-            --stack.count;
-            continue;
-        }
-        seen[top] = 1;
-        ++entered;
-        stack.data[stack.count - 1] = top | 0x80000000u;
-        push_callees(d, top, &stack, seen);
+        if (next != NONE) continue;
+        const u32 done = st[--n].f;
+        if (done != root) decomp_summary(d, done);
     }
-    for (u32 i = 0; i < order.count; ++i) decomp_summary(d, order.data[i]);
-    vec_free(&stack);
-    vec_free(&order);
-    free(seen);
+    d->sum_walk = false;
+    d->arena.used = mark;
 }
 
-// A summary needs its callees' (arguments passed on, stack arguments a tail jump reuses, registers they write). The
-// outermost request first computes every callee it reaches without one, deepest first, so no computation recurses
-// along a call chain (a 4-level limit used to cache summaries computed without their deeper callees: jmp wrapper
-// chains lost their arguments depending on which function was decompiled first). A callee still missing during that
-// walk lies on a call cycle and counts as unknown, like one in progress.
 const FuncSummary* decomp_summary(Decompiler* d, u32 func) {
     if (!d->sums || func >= d->an->func_count) return nullptr;
     FuncSummary* s = &d->sums[func];
     if (s->state) return s;
-    if ((d->sum_walk && d->depth > 0) || d->depth >= 32) return nullptr;
-    if (!d->depth && !d->sum_walk) {
-        d->sum_walk = true;
-        summarize_callees(d, func);
-        d->sum_walk = false;
-        if (s->state) return s;
-    }
+    if ((d->sum_walk && d->depth > 0) || d->depth >= 4) return nullptr;
+    if (!d->depth && !d->sum_walk) summaries_callees_first(d, func);
     s->state = 1;
     ++d->depth;
     const u64 mark = d->arena.used;

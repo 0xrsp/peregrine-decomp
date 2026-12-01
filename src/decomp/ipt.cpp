@@ -62,9 +62,7 @@ static void infer(Decompiler* d, u32 func) {
     if (d->an->funcs[func].insn_count > IPT_MAX_INSNS) return;
     c->f[func].state = 1;
     Decompiler* nd = (Decompiler*)calloc(1, sizeof(Decompiler));
-    if (nd && decomp_init(nd, d->an, &d->opt)) {
-        nd->nest = d->nest + 1;
-        decomp_borrow_summaries(nd, d);
+    if (nd && decomp_init_nested(nd, d, &d->opt)) {
         DecompOut out = {};
         decomp_function(nd, func, 0, &out);
         decomp_out_free(&out);

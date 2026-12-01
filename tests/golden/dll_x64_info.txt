@@ -12,7 +12,7 @@ cfg         0 targets
 safeseh     0 handlers
 cookie      000000018001A040
 
-functions   406 (6 noreturn)
+functions   406 (8 noreturn)
 blocks      3503
 instructions 15265
 xrefs       4919

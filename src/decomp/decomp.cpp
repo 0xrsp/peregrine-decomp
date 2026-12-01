@@ -1,26 +1,62 @@
 // Decompiler driver: runs the PIR pipeline for one function and produces C tokens + IL text.
 #include "decomp/internal.h"
+#include "ir/x86_code.h"
 #include "core/timer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt) {
+// Resources of a freed nested decompiler, kept by the root for the next one (callee / caller / inlining decompilations
+// come and go many times per function; a fresh arena, PIR and emitter state each time was a large part of their cost).
+struct DcSpare {
+    Arena arena;
+    PirFunc f;
+    OutState* out;
+    DcSpare* next;
+};
+
+static bool init(Decompiler* d, const Analysis* a, const DecompOptions* opt, Decompiler* parent) {
     memset(d, 0, sizeof(*d));
     d->an = a;
     if (opt) d->opt = *opt;
-    if (!arena_init(&d->arena, 16 * GiB)) return false;
-    d->sums = (FuncSummary*)calloc(a->func_count ? a->func_count : 1, sizeof(FuncSummary));
     d->cc = abi_default_cc(a->prog->img.abi, a->prog->img.arch);
     d->cookie_check = RVA_NONE;
-    d->out = out_new();
-    return d->sums && d->out;
+    const u32 n = a->func_count ? a->func_count : 1;
+    Decompiler* root = parent ? (parent->root ? parent->root : parent) : nullptr;
+    if (root && root->spares) {
+        DcSpare* sp = root->spares;
+        root->spares = sp->next;
+        d->arena = sp->arena;
+        arena_reset(&d->arena);
+        d->f = sp->f;
+        d->out = sp->out;
+        free(sp);
+    } else {
+        if (!arena_init(&d->arena, 16 * GiB)) return false;
+        d->out = out_new();
+    }
+    d->root = root;
+    if (root) {
+        // one summary table per root: a nested decompiler (inlining, funclets, interprocedural types) summarizes
+        // nothing its root already did, and sees the same cookie check
+        if (!root->sum_seen) root->sum_seen = (u32*)calloc((size_t)n + 1, sizeof(u32));
+        d->sums = root->sums;
+        d->sum_seen = root->sum_seen;
+        d->sums_shared = true;
+        d->cookie_check = parent->cookie_check;
+    } else {
+        d->sums = (FuncSummary*)calloc(n, sizeof(FuncSummary));
+        d->sum_seen = (u32*)calloc((size_t)n + 1, sizeof(u32));
+    }
+    return d->sums && d->sum_seen && d->out && decomp_sums_init(d, parent);
 }
 
-void decomp_borrow_summaries(Decompiler* nested, Decompiler* parent) {
-    if (!nested->sums_borrowed) free(nested->sums);
-    nested->sums = parent->sums;
-    nested->sums_borrowed = true;
+bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt) { return init(d, a, opt, nullptr); }
+
+bool decomp_init_nested(Decompiler* d, Decompiler* parent, const DecompOptions* opt) {
+    if (!init(d, parent->an, opt, parent)) return false;
+    d->nest = parent->nest + 1;
+    return true;
 }
 
 u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap) {
@@ -34,10 +70,32 @@ void decomp_free(Decompiler* d) {
         decomp_inline_free_all(d->inl, d->an->func_count);
         free(d->inl);
     }
-    pir_free(&d->f);
-    arena_free(&d->arena);
-    if (!d->sums_borrowed) free(d->sums);
-    out_free(d->out);
+    decomp_sums_free(d);
+    if (d->root && d->root->cookie_check == RVA_NONE) d->root->cookie_check = d->cookie_check;
+    if (!d->sums_shared) {
+        free(d->sums);
+        free(d->sum_seen);
+    }
+    DcSpare* sp = d->root && d->arena.base && d->out ? (DcSpare*)calloc(1, sizeof(DcSpare)) : nullptr;
+    if (sp) {                                   // back to the root's pool
+        sp->arena = d->arena;
+        sp->f = d->f;
+        sp->out = d->out;
+        sp->next = d->root->spares;
+        d->root->spares = sp;
+    } else {
+        pir_free(&d->f);
+        arena_free(&d->arena);
+        out_free(d->out);
+    }
+    code_cache_free(d->codes);
+    while (DcSpare* x = d->spares) {
+        d->spares = x->next;
+        pir_free(&x->f);
+        arena_free(&x->arena);
+        out_free(x->out);
+        free(x);
+    }
     memset(d, 0, sizeof(*d));
 }
 
@@ -139,6 +197,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     if (func >= a->func_count) return false;
     const f64 t0 = timer_now();
     arena_reset(&d->arena);
+    if (!d->root) decomp_calls_begin(d);
     decomp_types_begin(d, func);
     PirFunc* f = &d->f;
     f->escapes.count = 0;

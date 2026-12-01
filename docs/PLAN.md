@@ -432,8 +432,20 @@ character compares / stores; fewer gotos (one to where control goes anyway goes,
 switch to right after it is a `break`, one to the end of the loop body a `continue`; a goto to a short path end
 becomes that statement (`return x`, `f(); return x`); a single goto's tail moves to it, also when the tail falls into
 a label the jump then reaches by itself, and one short statement is copied when other jumps share it;
-`if (c) goto L; A; L:` becomes `if (!c) { A }`, `if (c) { B; goto L; } A; L:` an if / else; code after a jump no label
-reaches is dropped); `if (a) { if (b) X }` becomes `if (a && b) X`.
+`if (c) goto L; A; L:` becomes `if (!c) { A }`, `if (c) { B; goto L; } A; L:` an if / else (also with an else arm:
+A joins it); code after a jump no label reaches is dropped; falling out of a try / handler or into a try / block /
+do / `for (;;)` that starts with the label counts as reaching it); `if (a) { if (b) X }` becomes `if (a && b) X`;
+`if (c) { X; continue; } break;` (any jump pair ending a block, the shorter part first) becomes `if (!c) break; X;`, a
+`continue` at the end of an iteration goes, `for (;;) { ...; if (c) break; }` is a do-while and the count loop
+`for (;;) { ...; if (v == 1) break; v--; }` is `do { ... } while (--v != 0)` when nothing reads v after it. When no other
+pass applies, last resorts without copies run first: a constant default set after an if / loop whose jumps to the
+label behind it set the variable themselves goes before it (`v = 0; for (...) { if (c) { v = x; break; } }`), and the
+code after a `for (;;)` with one break that leads to the label its gotos target moves into that break; then bounded
+copies: return tails of up to four short statements (at most three jumps, two for longer ones) and up to three
+statements between an if and the label its gotos target sink into the if's falling arms (down through an arm ending
+in an if holding such gotos; an endless loop ending an arm needs none, its gotos become breaks). Copies come out of a
+per-function budget (12 + tree size / 8 statements). Jump-table switches group the indexes of one target into one case
+list; the target most indexes reach (at least a third, four or more) is `default:` with its values in a comment.
 Declarations are then placed (`ct_place_decls`): at the defining assignment when it is the first occurrence in the
 innermost scope holding every use (`int v1 = f(x);`, `for (int i = 0; ...)`), else just before the first statement
 of that scope that uses it; at the top for escaped / array variables, values carried around a loop whose header
@@ -458,7 +470,11 @@ Parity additions:
 - **ABIs** from `arch/abi.cpp`: Win64, cdecl / stdcall / fastcall / thiscall / vectorcall (x86), SysV i386 /
   x86-64 (incl. struct passing classes), Darwin, UEFI (= Win64); 16-bit near calls.
 - **Floating point / vectors**: x87 register stack tracked as stack slots, SSE / AVX scalar ops as C float
-  ops, vector ops emitted as compiler intrinsics (`_mm_add_ps`) when no scalar form exists.
+  ops, vector ops emitted as compiler intrinsics (`_mm_add_ps`) when no scalar form exists. Names come from one table
+  (`ir/intrin_names.cpp`: `_mm_` / `_mm256_` / `_mm512_` by operand width, `slli` forms for immediate shift counts,
+  BMI / CRC32 / system instructions with their MSVC names); scalar FMA is C's `fma` / `fmaf`, 32-bit shld / shrd a half
+  of the 64-bit pair shifted, 64-bit ones `__shiftleft128` / `__shiftright128`; vector constants / scalars passed to
+  intrinsics print as `_mm_setzero_si128()` / `_mm_cvtsi32_si128(x)`.
 - **Language idioms**: C++ virtual calls through recovered vtables (`obj->vfptr->method(obj)` →
   `obj->method()`), `this` typing, ObjC `objc_msgSend` → `[obj selector:arg]` (input: `an_objc_send_at(a, call_rva)`
   in `analysis/objc.h` returns the `ObjcSend` of a call / tail `jmp` — selector string, `__objc_selrefs` slot,
@@ -1752,18 +1768,116 @@ the main commands; new rows can add a `GOLDEN[]` line.
   All on `DFO_GOTO` (`--no-fold` keeps the address order). Fixed on the way: declaration placement could put a
   declaration between an if and its else (the printer then dropped the else and its code), and dropping code after a
   path end removed loops / blocks holding a targeted label.
+- 2026-12-01 — Types and expression printing (all exact, C semantics kept). Constants: a constant returned / assigned
+  to a narrower type prints at that width and signedness (`return -1;` of an `int` function was `0xFFFFFFFF`: the
+  value was the 64-bit rax); small negative returns vote for a signed return type; `x - 1 u<= -3` (a range check
+  leaving out one or two values) prints `x != 0 && x != -1`. Casts: a widening C does itself goes (`v = a` for a plain
+  variable, `(unsigned int)n` instead of `(unsigned __int64)(unsigned int)n`, an operand of arithmetic / a compare
+  whose other operand is a full-width variable or arithmetic on one); a narrowing under a mask that keeps the value
+  (`(char)v & 63` -> `v & 63`, only where the result is used as a number or wraps into another mask); the narrowing
+  of an extension narrows its source. Variables with an integer type text (prototypes) now take its signedness for
+  casts (an `int x` compared unsigned printed `x <= 8`; it is `(unsigned int)x <= 8`). Pointers: `&p->field_X`,
+  `p + n` / `p++` / `p += n` for element / struct pointers (C sizeof of the printed struct), `**(T **)p` for a load
+  through a loaded pointer, `v = *(struct struct_1 **)p` for pointer variables, `table[i]` / `dword_X[i]` for tables
+  in the image (an image address was taken as a constant index: `v4[5368892272]`), an interprocedurally inferred
+  `T *` that the accesses contradict gives way to a struct proposal (`OutVar.tyinf`), and `p + -c` on a typed pointer
+  no longer prints `p - c` (that scaled by the element size). Intrinsics: one name table (`ir/intrin_names.cpp`,
+  SSE..AVX-512 widths, BMI, CRC32, AES / CLMUL / SHA, system instructions), scalar FMA as `fma` / `fmaf`, shld /
+  shrd exact (32-bit: half of the 64-bit pair, 64-bit: `__shiftleft128` / `__shiftright128`), shlx / shrx / sarx /
+  rorx as shifts, movnti / movntpd as stores, movlps / movhps as half moves, `int 2Ch` as `__int2c`; vector constants
+  as `_mm_setzero_si128()` / `_mm_cvtsi32_si128(c)`. `!!x` in conditions is `x != 0`; sbb idioms of a truth value b
+  (`-b + 1 - b`, `-b | 1`) fold to `b ? -1 : 1` (also when each flags read got its own phi). deadlock.exe export:
+  `return 0xFFFFFFFF` 47 -> 35 (the rest are `unsigned int` functions), 64-bit `0xFFFF..FFxx` 14 -> 8, `(char *)p + n`
+  554 -> 377, `*(T *)*(__int64 *)` 33 -> 2, casts 2 678 -> 2 141, double casts 123 -> 44, `!!` 16 -> 0, generic
+  `__mnemonic` vector intrinsics 57 -> 0 (every `__name(` left is a real MSVC intrinsic or `__insert`), sbb tails
+  `? -1 : 1` 0 -> 6; struct proposals replacing contradicted inferred types add 61 `gap_` lines (755 -> 816). Export
+  time unchanged (1.5 s; `peregrine-tests "system dlls"` within noise). Fixture `exprs.c`, test
+  `test_decomp_exprs.cpp`.
+- 2026-12-01 — **Decompiler speed without output changes** (profiled with a stack-sampling harness on a /Z7 build;
+  exports of deadlock.exe, ntdll / kernel32 x64 and x86 byte-identical before / after). With type-library prototypes
+  and interprocedural types the export runs ~3 decompiles per function (the function, callees / callers for their
+  types, callees prepared for inlining), and every nested decompiler started with an empty callee-summary table: 69 %
+  of the ntdll export was recomputing summaries (decode + stack tracking + liveness of the callees, depth 4). Summaries
+  depend on the table's state (depth cut-off, reuse of entries computed at other depths, cycles), so they are not
+  shared directly: each computation is recorded as the tree of requests it made (`decomp/calls.cpp`, a memo shared
+  with nested decompilers through `decomp_init_nested`) and replayed when every request would find the table the same
+  way (same reused values, same entries missing); else its requests are asked again one by one and the recorded
+  result taken when every answer matches (a function's requests depend only on its code and the answers so far), which
+  skips loading it. Keyed by depth and the first cookie check (`callee_of` remembers it). x64 function loads
+  (decode + flag liveness + stack tracking) depend only on the analysis, so the root decompiler caches them compactly
+  (used operands only; 64 MiB, clock eviction; the cookie-check side effect recorded per entry). Also: prototype
+  answers cached per top-level decompile (the database may change between calls), nested decompilers reuse a freed
+  one's arena / PIR / emitter state, stack tracking re-simulates only blocks whose entry state changed, pass scratch
+  arrays come from the arena, no use recount at the start of every simplify sweep, `gpr_of` is a table. Not done:
+  the 9 162-insn ntdll function is still ~150 ms (opt ~80 ms: ~29 full sweeps over ~29k ops in 10 `pir_optimize`
+  calls, twice for the re-lift; a worklist would change rewrite order), and small functions in the export can take
+  50–150 ms the first time their callees / callers are decompiled for types (the cascade itself is output).
+- 2026-12-01 — Data-flow leftovers, round two (deadlock.exe export: `__insert(` 41 → 21, `in_<reg>` reads 20 → 11,
+  `var_X_2` slot splits 7 → 3, uninitialized local reads 105 → 47 by a structured checker, `void` functions 161 → 209):
+  - **Noreturn from caller evidence** (`analysis/cfg.cpp`): a direct call followed by int3 padding (`call f; int3; int3`,
+    `call f; [nop;] int3` reaching the next function) marks f noreturn even when its own code can return — MSVC's
+    `__scrt_fastfail` returns after `UnhandledExceptionFilter`, but callers are compiled with it `noreturn` and fall into
+    unrelated code (garbage `in_rbx` reads in `__scrt_common_main_seh`). One call followed by code only its return
+    reaches (same block, past a `nop` / lone int3) vetoes it: clang ends a failing `__security_check_cookie` with int3.
+    New on deadlock.exe: `__scrt_fastfail`, `_CxxThrowException`, `_exit`, `__report_rangecheckfailure`, ...
+  - **Summaries**: computed callees first (a bounded post-order walk over direct call / tail-jump targets, 16 deep, 512
+    per walk) instead of being cut at the recursion limit 4 (arguments passed on through several levels widened to full
+    registers); nested decompilers (inlining, funclets, interprocedural types) share their root's summary table and
+    cookie check (`decomp_init_nested`). Merged with the speed branch: its recorded / replayed summary memo is gone (one
+    table per root leaves nothing to replay, and its validity check assumed per-decompiler tables cut at depth 4); its
+    prototype cache, x64 load cache and nested-decompiler pool stay (pooled decompilers no longer carry a table). Liveness counts sub-register writes: `mov r9b, x`
+    followed by narrow reads of r9b (also in later blocks, a forward must-pass over the low bytes written) or by a call
+    reading it no wider is no argument. `stack_width[16]`: how wide each stack argument slot is read (direct reads from
+    the slot start; a taken address = whole slot; tail jumps with the frame gone pass the target's widths on), so
+    `mov dword ptr [rsp+20h], 4` on two paths before a join is an `int`, not `__insert(var, 4, 0)`. Return kind of a
+    summary: some `ret` reached by a value this function wrote to rax, or by an int callee's result nothing read before
+    the return (a write followed by a void call is no result).
+  - **Stack slot groups split where no read crosses** (`group_slots`): a 16-byte zeroing store over two 8-byte locals is
+    stored piecewise, so each half is its own variable. Escapes at a register save slot are the end address of the
+    object below (`lea rax, [rsp+buf+size]`): the save stays a dead slot (no `var_8 = in_rdi`), printed `&buf[size]`.
+  - **Phis of one block with equal arguments are one value** (a register and its spill slot merged at a loop exit:
+    `t1 = arg_10; t2 = arg_10_2; ...` swaps).
+  - **Return kinds** (`pir_fix_returns`): rax left as it came in on some path while every other path only leaves a value
+    used for something else there (loop pointer, index, the last iteration's call result) is a void function; a float
+    computed on every path beats an integer register some path leaves stale (`mov rax, rsp` as a save base).
+  - Idioms: `sbb r, r` is `-CF` without reading r (two reads of an undefined register printed `v1 - v2 - c`); MXCSR is
+    untracked: `stmxcsr` has no input, `ldmxcsr` stays a statement (it was dropped as a dead register write). An
+    inlined `__finally` funclet's trailing `return;` is not printed (it read as returning from the parent).
+  - Left: genuine 16-byte struct values assembled on the stack and read whole (`__insert(var_48, a2, 0)`), registers
+    partly written before an `int` argument (`memset(p, __insert(v, '0', 0), n)`), function fragments reached by
+    jumps (sub_140011B60 reads its parent's frame), `_alloca_probe` / CFG dispatch stubs (rax is their input),
+    `_ReturnAddress()` reads printed as `arg_0`, `and [slot], rcx` with rcx known 0 on that path, switches whose
+    default is handled before them. x86 kernel32: ~3000 `in_ebp` from `_SEH_prolog4` frames and stack arguments
+    from mis-sized callee pops (call-boundary work). Fixture `dataflow2.c`, test `test_decomp_dataflow2.cpp`.
+- 2026-12-01 — Structuring round two, all statement-tree passes (cpasses.cpp): the gotos left after the block order
+  were mostly joins (`{ v = x; goto L; }` out of nested ifs, a default set after them), search loops whose exits reach
+  different code and shared tails. Passes that move code without copying come first and copies are bounded (a
+  per-function statement budget, return tails only for up to two / three jumps): a constant default goes before the if /
+  loop whose jumps set the variable themselves, the code after a `for (;;)` moves into its only break, a few statements
+  sink into the falling arms of the if their gotos skip, longer return tails are copied, `if (c) { B; goto L; } else
+  { E } A; L:` puts A into the else, falling out of a try counts as reaching the label after it. These run only when
+  nothing else changes the tree (they enable the cheaper passes, which then run again), with the existing round
+  limit. Loops: the jump pair at the end of a body is reordered so the shorter part comes first (`if (!c) break; X;`),
+  trailing continues go, `for (;;) { ...; if (c) break; }` is a do-while, the count loop with its test before the
+  decrement a `do { } while (--v != 0)` when the tree shows no read of v after it. Rejected: a flag variable for
+  multi-exit loops (worse to read than the goto), unbounded tail copies (a 3-statement tail with 7 jumps). Fixed on the
+  way: a one-line `case k: stmt;` printed only the first statement of a case body (`case 67: X; break;` lost the break
+  and fell into the next case in the output).
 - 2026-12-01 — Call boundaries, round two (deadlock.exe: direct calls whose argument count differs from the callee's
   signature 172 -> 17, the rest variadic callees printed without `...` and one summary over-approximation; 10 indirect
   calls with guessed arguments fixed, 35 / 35 format-string calls match their conversions before and after).
   Summaries: the 4-level recursion limit cached summaries computed without their deeper callees, so jmp wrapper chains
-  lost their arguments depending on which function was decompiled first (export vs single decompile differed). Now the
-  outermost request first summarizes the callees it reaches deepest first (explicit walk over the call / jump xrefs,
-  at most 2048 per walk; a callee still missing then is on a call cycle = unknown), and nested decompilers (inlining,
-  funclets, interprocedural types) borrow their parent's summaries (`decomp_borrow_summaries`): export 1.65 -> 1.1 s,
-  a first decompile in mshtml.dll 2.5-4.1 -> 2.0-2.8 s. Summaries also count: stack arguments a tail jump passes on in
+  lost their arguments depending on which function was decompiled first (export vs single decompile differed). Merged
+  with the data-flow branch's callees-first walk (one walk): post-order over direct call / jump targets, conditional
+  tail jumps included, an explicit stack without a depth limit, at most 2048 functions per walk (a first decompile in
+  a 75k-function DLL would summarize most of it); a callee still missing during the walk (call cycle, budget) counts as
+  unknown instead of recursing to the depth-4 cut, so single decompile == export (test: every fixture function
+  decompiles the same forwards and backwards). Tables are shared per root (`decomp_init_nested`; this branch's own
+  `decomp_borrow_summaries` was dropped for it). Summaries also count: stack arguments a tail jump passes on in
   place (`jmp [__imp_MultiByteToWideChar]`: the stores before calls of the wrapper were dropped), conditional tail
   calls (`js _flsbuf` reads r8), byte lanes (`mov r8b, x` then a callee or instruction reading only the byte is no
-  input; `or r, -1` / `and r, 0` read nothing), and `written`: the registers any path may write, callees included
+  input: the data-flow branch's low-byte must-pass is the one mechanism; `or r, -1` / `and r, 0` read nothing), and
+  `written`: the registers any path may write, callees included
   (indirect / unknown callees: all volatile ones; unresolved jumps: all). Call sites keep volatile registers the callee
   never writes (MSVC LTCG: x86 edx across `_SEH_prolog4`, rax across `_NLG_Notify`; x86 kernel32 `(int)(v >> 32)`
   reads 210 -> 135); a return register that only survived such a call is no evidence of a return value (`P_RET.aux`).
@@ -1779,7 +1893,7 @@ the main commands; new rows can add a `GOLDEN[]` line.
   x86: a non-push store at or above the frame bottom (after the prologue) is no argument of a call whose arguments
   were pushed below it (callb_spill: 4 -> 2 arguments). Prototype returns: an int prototype leaves xmm0 clobbered (a
   `double` return came from an import's float output). ldmxcsr / stmxcsr are effects (`_mm_setcsr` was dropped as an
-  unused value). Fixture `callb2.c` (naked asm, x64 / x86), tests `test_decomp_callb2.cpp` (incl. decompiling every
+  unused value; names and MXCSR operands from the data-flow branch, one side-effect rule). Fixture `callb2.c` (naked asm, x64 / x86), tests `test_decomp_callb2.cpp` (incl. decompiling every
   function forwards and backwards gives the same text). Left: variadic signatures print the spilled registers as
   parameters instead of `...`; SysV x64 va_start (register save area) still defaults to one named argument; a callee
   reading a register only on paths its callers never take (summary over-approximation, the caller trims the undefined
@@ -1800,6 +1914,52 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
+
+`peregrine-cli export-pseudo-c <file> --output <f>` (analysis included, ~0.2 s for ntdll), process CPU seconds,
+base a381f43 vs after; every export byte-identical.
+
+| Binary | Before | After |
+|---|---|---|
+| deadlock.exe x64 (744 exported) | 1.69–1.77 s | 0.84–1.08 s |
+| ntdll.dll x64 (4 806 funcs) | 26.0–28.1 s | 7.3–8.6 s |
+| kernel32.dll x64 | 3.06–3.73 s | 1.78–2.20 s |
+| ntdll.dll x86 (wall, one run) | 19.0 s | 6.1 s |
+| kernel32.dll x86 (wall, one run) | 3.6 s | 2.0 s |
+
+Sampled shares of the ntdll x64 export, before → after: callee summaries 69 % → 35 % (≈18 s → ≈2.6 s; real summary
+computations 34 k → 11 k, the rest replayed; 2.26 M instructions decoded for 307 k distinct before the load cache),
+function loads 39 % → 15 %, prototype lookups 8 % → 5 %, inline-body preparation 7 % → 1.5 %, `pir_optimize`
+7 % (≈1.9 s) → 17 % (≈1.2 s). Summary recordings: 1.6 M nodes (40 B) for the ntdll export, dropped between top-level
+decompiles above 2 M. `peregrine-tests "system dlls"` (one decompiler, no type cache): ntdll x64 5.3–5.6 s → 4.0–4.4 s,
+kernel32 x64 1.28–1.55 s → 1.41–1.46 s, ntdll x86 3.5 s → 2.8–3.0 s, kernel32 x86 1.43–1.52 s → 1.19–1.22 s. Largest
+single functions (cold, `pg-decomp <file> <f> --stats`, lift / ssa / opt / emit) are unchanged within noise: ntdll
+sub_1801152C4 (9 162 insns) ~150 ms (30 / 4 / 80 / 40) on a quiet machine, 220–280 ms under load; sub_18010F59C 67–88 ms;
+sub_1800FDC70 43–53 ms; kernel32 sub_1800066C0 40–55 ms. `pg-decomp ... --repeat N` decompiles N times for profiling.
+
+### Structuring round two: joins, loop exits, tails, loop shapes (2026-12-01, release, shared machine)
+
+`peregrine-cli export-pseudo-c`, before (a381f43) / after; gotos = `goto label;` statements, `for (;;)` = loops without a
+header condition.
+
+| Binary | Gotos | Labels | Functions with gotos | `for (;;)` | `do` / `while` / `for (..)` | `case` lines | Lines |
+|---|---|---|---|---|---|---|---|
+| deadlock.exe x64 (761 funcs) | 642 → 513 | 414 → 300 | 150 → 106 | 237 → 182 | 300 / 26 / 4 → 351 / 30 / 4 | 242 → 242 | 35 954 → 35 420 |
+| ntdll.dll x64 (4 806 funcs) | 7 731 → 6 106 | 4 867 → 3 599 | 1 200 → 893 | 2 058 → 1 686 | 1 142 / 346 / 42 → 1 379 / 429 / 94 | 680 → 657 | 279 205 → 275 427 |
+
+deadlock.exe gotos left by shape: 290 forward skips out of nested ifs (mostly into joins whose skipped code is long or
+holds labels, and the `__crt_strtox` digit-range chains: a goto to the "not a digit" path the compiler threaded past
+the `!= -1` test), 80 multi-exit loop exits, 66 forward skips at the same level (compare chains on `x - k` values with
+a phi, as `sub ecx, 1; jz` switch lowerings), 32 shared return tails (more jumps than a copy is allowed), 19 switch
+case exits (before: hidden by the one-line case printer, which dropped every statement after the first), 15 into a
+block, 12 out of a try. Statement check (every statement of the old export in the new one): only the `v--` of the 44 /
+162 count loops now folded into `while (--v != 0)` (a script checks that none of those variables is mentioned after
+its loop). Timing: `pg-decomp ntdll --all` 5.3–8.2 s before / 5.5–7.9 s after on a machine shared with other builds (no
+difference above the noise); ntdll x64 sub_1801152C4 (9 162 insns) emit phase best of 5: 38 → 45 ms (statement-tree
+passes ~7 → ~12 ms: the last-resort passes add rounds). Checks: `peregrine-tests "tails, joins"`
+(tests/fixtures/structure2.c, x64 / x86 /O2: a shared cleanup tail, a join, an endless loop's exits, a count loop and a
+two-level byte-table switch in assembly).
 
 ### Decompiler sweep on a real binary: deadlock.exe (2026-12-01, release)
 

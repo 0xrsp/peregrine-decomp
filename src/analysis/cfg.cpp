@@ -338,9 +338,24 @@ static bool reorder(Builder* b, u32* owner) {
     return ok;
 }
 
+// Caller evidence: a direct call that is the last instruction before int3 padding (`call f; int3; int3`, optionally
+// `call f; nop; int3` with the padding reaching the next function). Compilers place nothing after a call to a
+// function declared noreturn, so f is noreturn as its callers were compiled, even when its own code has a path that
+// returns (MSVC's __scrt_fastfail after UnhandledExceptionFilter). A lone int3 followed by code is __debugbreak().
+static bool call_before_padding(const Builder* b, const Insn& in) {
+    const Image* img = b->img;
+    u64 p = (u64)in.rva + in.len;
+    if (p < img->mem_size && img->mem[p] == 0x90) ++p;      // `call f; nop` (x64: the return address stays inside)
+    u64 q = p;
+    while (q < img->mem_size && q - p < 64 && img->mem[q] == 0xCC) ++q;
+    if (q == p) return false;
+    if (q - p >= 2) return true;
+    return q < img->mem_size && func_at(b->funcs.data, b->funcs.count, (Rva)q) != NONE;
+}
+
 // A function returns if some exit returns: ret, an unresolved indirect jump (assumed), a tail call to a
 // function that returns or through a slot that isn't a noreturn import, or a path that just stops (bad code).
-// Monotone fixpoint over all functions.
+// Monotone fixpoint over all functions. Functions with caller evidence (call_before_padding) never return.
 static void infer_noreturn(Builder* b) {
     const u32 nf = b->funcs.count;
     Func* funcs = b->funcs.data;
@@ -348,6 +363,28 @@ static void infer_noreturn(Builder* b) {
     const Insn* insns = b->insns.data;
     u8* returns = (u8*)calloc(nf ? nf : 1, 1);
     if (!returns) return;
+    // forced: 1 = some call is followed by padding, 2 = some call is followed by code only its return reaches (the
+    // next instruction in the same block, past a `nop` / lone int3 MSVC puts after calls: clang ends a failing
+    // `__security_check_cookie` path with int3 too)
+    u8* forced = (u8*)calloc(nf ? nf : 1, 1);
+    if (!forced) { free(returns); return; }
+    for (u32 i = 0; i < b->insns.count; ++i) {
+        const Insn& in = insns[i];
+        if ((in.flow != FLOW_CALL && in.flow != FLOW_CALL_NORET) || in.target == RVA_NONE) continue;
+        const u32 g = func_at(funcs, nf, in.target);
+        if (g == NONE || forced[g] == 2) continue;
+        if (call_before_padding(b, in)) { forced[g] = 1; continue; }
+        if (in.flow != FLOW_CALL) continue;
+        u32 j = i + 1;
+        while (j < b->insns.count && j < i + 3 && insns[j].rva == insns[j - 1].rva + insns[j - 1].len &&
+               insns[j].len == 1 && insns[j].block == in.block &&
+               (b->img->mem[insns[j].rva] == 0x90 || b->img->mem[insns[j].rva] == 0xCC))
+            ++j;
+        if (j < b->insns.count && insns[j].rva == insns[j - 1].rva + insns[j - 1].len && insns[j].block == in.block &&
+            insns[j].flow != FLOW_TRAP)
+            forced[g] = 2;
+    }
+    for (u32 f = 0; f < nf; ++f) forced[f] = forced[f] == 1;
     // Is `rva` the start of one of function f's own blocks?
     auto own_block = [&](u32 f, Rva rva) {
         u32 lo = funcs[f].first_block, hi = lo + funcs[f].block_count;
@@ -367,7 +404,7 @@ static void infer_noreturn(Builder* b) {
     for (bool changed = true; changed;) {
         changed = false;
         for (u32 f = 0; f < nf; ++f) {
-            if (returns[f]) continue;
+            if (returns[f] || forced[f]) continue;
             bool r = false;
             for (u32 bi = funcs[f].first_block; bi < funcs[f].first_block + funcs[f].block_count && !r; ++bi) {
                 const Block& blk = blocks[bi];
@@ -391,6 +428,7 @@ static void infer_noreturn(Builder* b) {
     }
     for (u32 f = 0; f < nf; ++f)
         if (!returns[f]) funcs[f].flags |= FN_NORETURN;
+    free(forced);
     free(returns);
 }
 

@@ -18,6 +18,10 @@ struct DInsn {
     Rva target;                     // analysis target (branch / call / memory slot)
 };
 
+// Compiler intrinsic name (immintrin.h / intrin.h) of an instruction without a C form, nullptr if it has none
+// (intrin_names.cpp). The result is a static string or `buf`.
+const char* x86_intrin_name(const DInsn* d, char* buf, u32 cap);
+
 enum AbsKind : u8 { AV_UNK, AV_SP, AV_CONST };
 struct AbsVal {
     i64 v;                          // AV_SP: offset from the entry stack pointer; AV_CONST: value
@@ -46,6 +50,8 @@ struct FuncCode {
 
 // Decodes function `func` of the analysis into `c` (memory from dc->arena) and runs flag liveness + stack tracking.
 bool code_load(Decompiler* dc, u32 func, FuncCode* c);
+// The root decompiler's cache of loaded functions (decomp_free).
+void code_cache_free(struct DcCodeCache* cc);
 
 // Abstract interpretation of one instruction; `next` is the following instruction in the block (or null).
 void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, const DInsn* next);

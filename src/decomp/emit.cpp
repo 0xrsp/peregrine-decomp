@@ -655,9 +655,16 @@ static void assign_vars(OutState* O) {
     DecompProto proto;
     const bool has_proto = decomp_proto(O->dc, f->an->funcs[f->func].start, &proto) && proto.nargs != 0xFF;
     if (has_proto && proto.nargs <= 32 && proto.nargs > O->nparams) O->nparams = proto.nargs;
+    // Debug-info names (PDB): parameters in declaration order, locals by their stack slot.
+    DebugVar dv[64];
+    u32 ndv = decomp_debug_vars(O->dc, f->an->funcs[f->func].start, dv, 64);
+    if (ndv > 64) ndv = 64;
+    u32 ndv_params = 0;
+    while (ndv_params < ndv && (dv[ndv_params].flags & DV_PARAM)) ++ndv_params;
     char buf[64];
     for (u32 i = 0; i < O->nparams; ++i) {
         if (has_proto && i < 16 && proto.arg_names[i]) snprintf(buf, sizeof(buf), "%s", proto.arg_names[i]);
+        else if (i < ndv_params && dv[i].name[0]) snprintf(buf, sizeof(buf), "%s", dv[i].name);
         else snprintf(buf, sizeof(buf), "a%u", i + 1);
         const u32 size = pv[i] != NONE ? psize[i] : (has_proto && i < 16 && proto.arg_size[i] ? proto.arg_size[i] : f->ptr);
         const u32 var = new_var(O, buf, size, VK_PARAM);
@@ -676,7 +683,7 @@ static void assign_vars(OutState* O) {
         const u32 r = find(O, v);
         if (O->rootvar.data[r] != NONE) return;
         const PirVal& x = f->vals.data[r];
-        char nb[48];
+        char nb[128];
         u8 kind = VK_LOCAL;
         u32 loc = x.loc;
         // name stack webs after their slot, unexpected register inputs after the register
@@ -684,7 +691,13 @@ static void assign_vars(OutState* O) {
         if (loc != NONE && f->locs.data[loc].space == LS_STACK) {
             const i32 off = f->locs.data[loc].off;
             const u32 n = ++O->loc_names.data[loc];         // several webs of one slot: var_18, var_18_2, ...
-            if (n == 1) snprintf(nb, sizeof(nb), off < 0 ? "var_%X" : "arg_%X", (u32)(off < 0 ? -off : off));
+            const char* debug = nullptr;                     // the PDB's name for this slot
+            for (u32 k = 0; k < ndv && !debug; ++k)
+                if ((dv[k].flags & DV_STACK) && dv[k].frame_off == off && dv[k].name[0]) debug = dv[k].name;
+            if (debug) {
+                if (n == 1) snprintf(nb, sizeof(nb), "%s", debug);
+                else snprintf(nb, sizeof(nb), "%s_%u", debug, n);
+            } else if (n == 1) snprintf(nb, sizeof(nb), off < 0 ? "var_%X" : "arg_%X", (u32)(off < 0 ? -off : off));
             else snprintf(nb, sizeof(nb), off < 0 ? "var_%X_%u" : "arg_%X_%u", (u32)(off < 0 ? -off : off), n);
             kind = VK_STACK;
         } else if (x.def == NONE && loc != NONE) {

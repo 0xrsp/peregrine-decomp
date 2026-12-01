@@ -17,6 +17,12 @@ bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt) {
     return d->sums && d->out;
 }
 
+u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap) {
+    if (d->opt.no_debug_vars) return 0;
+    if (d->opt.vars) return d->opt.vars(d->opt.user, func, out, cap);
+    return program_debug_vars(d->an->prog, func, out, cap);
+}
+
 void decomp_free(Decompiler* d) {
     pir_free(&d->f);
     arena_free(&d->arena);

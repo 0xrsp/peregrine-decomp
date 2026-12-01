@@ -16,7 +16,7 @@ struct SuperBlock {
     u32 unknown;
     u32 block_map_addr;     // block holding the list of directory blocks
 };
-}  // namespace
+}
 
 bool msf_is_old_format(const u8* data, u64 size) {
     return size >= sizeof(MSF2_MAGIC) - 1 && !memcmp(data, MSF2_MAGIC, sizeof(MSF2_MAGIC) - 1);

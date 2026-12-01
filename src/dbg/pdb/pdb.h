@@ -393,6 +393,21 @@ inline u32 pdb_proc_locals(const Pdb* pdb, u32 proc, u32* first) {
 // Source lines of an inline site, decoded from its binary annotations: fills up to `cap` entries, returns the total.
 u32 pdb_inline_lines(const Pdb* pdb, u32 site, PdbLineInfo* out, u32 cap);
 
+// ---- frames and registers (pdb_regs.cpp, pdb_program.cpp) ---------------------------------------------------
+
+const char* pdb_reg_name(u16 cv_reg);          // "rcx", "ebp", "xmm1", "r8d", "vframe"; null when unknown
+u8 pdb_reg_abi(u16 cv_reg);                    // AbiReg (arch/abi.h) of the full register (ecx -> AR_CX), 0xFF if none
+// Frame offset (PLAN.md §6.6: from the stack pointer at entry, 0 = return-address slot) of [cv_reg + off] in
+// procedure `proc`. Known for x64 RSP (after the prologue: S_FRAMEPROC frame + saved-register bytes), x86 EBP
+// (standard frame) and x86 VFRAME (= the entry stack pointer); false otherwise (x64 RBP / R13 frames, x86 ESP).
+bool pdb_frame_offset(const Pdb* pdb, u32 proc, u16 cv_reg, i32 off, i32* out);
+// Same for S_DEFRANGE_FRAMEPOINTER_REL*, relative to the procedure's local (or, `param`, parameter) frame pointer
+// from S_FRAMEPROC.
+bool pdb_fp_frame_offset(const Pdb* pdb, u32 proc, bool param, i32 off, i32* out);
+// Register that holds the procedure's local / parameter frame pointer (CV id: RSP / RBP / R13 or VFRAME / EBP / EBX),
+// 0 when none.
+u16 pdb_frame_reg(const Pdb* pdb, u32 proc, bool param);
+
 // ---- types -------------------------------------------------------------------------------------------------
 
 inline const PdbType* pdb_type(const PdbTypeTable* t, u32 ti) {

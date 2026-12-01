@@ -157,7 +157,9 @@ static void parse_modules_symbols(PdbBuild* b) {
     }
 }
 
+namespace {
 struct RvaIdx { Rva rva; u32 idx; };
+}
 
 static void finish_tables(PdbBuild* b) {
     Pdb* pdb = b->pdb;

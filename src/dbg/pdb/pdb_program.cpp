@@ -13,7 +13,7 @@ struct Cand {
     u32 prio;          // lower wins per address: procedure, data, thunk, public
     const char* name;
 };
-}  // namespace
+}
 
 // x86 C decoration: "_name", "_name@8" (stdcall), "@name@8" (fastcall) -> "name". C++ ("?...") names stay decorated:
 // their display form comes from the demangler (program_demangle_symbols).
@@ -135,4 +135,130 @@ void program_detach_pdb(Program* p) {
     pdb_close(p->pdb);
     free(p->pdb);
     p->pdb = nullptr;
+}
+
+// ---- frames ---------------------------------------------------------------------------------------------------
+
+static constexpr u16 CV_EBP = 22, CV_EBX = 20, CV_RSP = 335, CV_RBP = 334, CV_R13 = 341, CV_VFRAME = 30006;
+
+u16 pdb_frame_reg(const Pdb* pdb, u32 proc, bool param) {
+    if (proc >= pdb->proc_count) return 0;
+    const u32 enc = (pdb->procs[proc].frame_flags >> (param ? 16 : 14)) & 3;    // 1 SP, 2 FP, 3 base pointer
+    const bool x64 = pdb->machine == 0x8664;
+    static const u16 x64_regs[] = { 0, CV_RSP, CV_RBP, CV_R13 };
+    static const u16 x86_regs[] = { 0, CV_VFRAME, CV_EBP, CV_EBX };
+    return x64 ? x64_regs[enc] : x86_regs[enc];
+}
+
+bool pdb_frame_offset(const Pdb* pdb, u32 proc, u16 cv_reg, i32 off, i32* out) {
+    if (proc >= pdb->proc_count) return false;
+    const PdbProc& p = pdb->procs[proc];
+    const bool x64 = pdb->machine == 0x8664;
+    if (x64 && cv_reg == CV_RSP) {                     // rsp after the prologue: pushes, then sub rsp, frame
+        *out = off - (i32)(p.frame_size + p.frame_saved_regs);
+        return true;
+    }
+    if (!x64 && cv_reg == CV_VFRAME) { *out = off; return true; }     // the entry stack pointer
+    if (!x64 && cv_reg == CV_EBP) { *out = off - 4; return true; }    // push ebp; mov ebp, esp
+    return false;
+}
+
+bool pdb_fp_frame_offset(const Pdb* pdb, u32 proc, bool param, i32 off, i32* out) {
+    const u16 reg = pdb_frame_reg(pdb, proc, param);
+    return reg && pdb_frame_offset(pdb, proc, reg, off, out);
+}
+
+// ---- debug variables for the decompiler -------------------------------------------------------------------------
+
+// Procedure starting exactly at `rva` (identical-code folding may put several there: any of them describes the code).
+static u32 proc_starting_at(const Pdb* pdb, Rva rva) {
+    const u32 id = pdb_proc_at(pdb, rva);
+    if (id != PDB_NONE && pdb->procs[id].rva == rva) return id;
+    for (u32 i = 0; i < pdb->proc_count; ++i)
+        if (pdb->procs[i].rva == rva) return i;
+    return PDB_NONE;
+}
+
+// Parameter count from the procedure's type (TPI function type, or the IPI func id of *_ID procedures).
+static u32 proc_param_count(const Pdb* pdb, const PdbProc& p) {
+    u32 ti = p.type;
+    if (p.kind == S_GPROC32_ID || p.kind == S_LPROC32_ID || p.kind == S_LPROC32_DPC_ID) {
+        const PdbType* id = pdb_type(&pdb->ipi, ti);
+        ti = id && (id->leaf == LF_FUNC_ID || id->leaf == LF_MFUNC_ID) ? id->ref : 0;
+    }
+    const PdbType* t = pdb_type(&pdb->tpi, ti);
+    return t && (t->leaf == LF_PROCEDURE || t->leaf == LF_MFUNCTION) ? t->count : 0;
+}
+
+u32 program_debug_vars(const Program* prog, Rva func, DebugVar* out, u32 cap) {
+    const Pdb* pdb = prog->pdb;
+    if (!pdb) return 0;
+    const u32 proc = proc_starting_at(pdb, func);
+    if (proc == PDB_NONE) return 0;
+    const PdbProc& p = pdb->procs[proc];
+    // S_REGREL32 / S_BPREL32 records carry no parameter flag: the first ones (declaration order) are the parameters,
+    // `this` included.
+    u32 untagged_params = proc_param_count(pdb, p);
+    for (u32 i = 0; i < p.local_count; ++i)
+        if (pdb->locals[p.first_local + i].flags & LOCAL_PARAM) untagged_params = 0;     // S_LOCAL says which
+    u32 n = 0;
+    for (u32 i = 0; i < p.local_count; ++i) {
+        const PdbLocal& l = pdb->locals[p.first_local + i];
+        if (l.block != PDB_NONE || l.inline_site != PDB_NONE || l.kind == PLOC_FILESTATIC) continue;
+        DebugVar v = {};
+        v.name = l.name;
+        v.type = l.type;
+        v.size = (u32)pdb_type_size(pdb, l.type);
+        v.reg = 0xFF;
+        bool param = (l.flags & LOCAL_PARAM) != 0;
+        i32 fo;
+        switch (l.kind) {
+            case PLOC_REGREL: case PLOC_BPREL:
+                if (!strcmp(l.name, "this") || (untagged_params && untagged_params--)) param = true;
+                if (l.kind == PLOC_BPREL ? pdb_frame_offset(pdb, proc, pdb->machine == 0x8664 ? CV_RBP : CV_EBP, l.offset, &fo)
+                                         : pdb_frame_offset(pdb, proc, l.reg, l.offset, &fo)) {
+                    v.frame_off = fo;
+                    v.flags |= DV_STACK;
+                }
+                break;
+            case PLOC_REGISTER:
+                v.reg = pdb_reg_abi(l.reg);
+                if (v.reg != 0xFF) v.flags |= DV_REG;
+                break;
+            case PLOC_LOCAL:
+                for (u32 k = 0; k < l.range_count; ++k) {
+                    const PdbDefRange& d = pdb->ranges[l.first_range + k];
+                    if (d.parent_offset) continue;                     // a piece of an aggregate
+                    if (!(v.flags & DV_STACK)) {
+                        bool ok = false;
+                        if (d.kind == S_DEFRANGE_FRAMEPOINTER_REL || d.kind == S_DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE)
+                            ok = pdb_fp_frame_offset(pdb, proc, param, d.offset, &fo);
+                        else if (d.kind == S_DEFRANGE_REGISTER_REL && !d.attr)
+                            ok = pdb_frame_offset(pdb, proc, d.reg, d.offset, &fo);
+                        if (ok) { v.frame_off = fo; v.flags |= DV_STACK; }
+                    }
+                    // Register: the one live at the function entry for parameters, else the first.
+                    if (d.kind == S_DEFRANGE_REGISTER && (!(v.flags & DV_REG) || (param && d.rva == p.rva))) {
+                        const u8 r = pdb_reg_abi(d.reg);
+                        if (r != 0xFF && (!param || !(v.flags & DV_REG) || d.rva == p.rva)) { v.reg = r; v.flags |= DV_REG; }
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        if (param) v.flags |= DV_PARAM;
+        if (n < cap) out[n] = v;
+        ++n;
+    }
+    // Parameters first, keeping declaration order (stable partition).
+    const u32 m = n < cap ? n : cap;
+    u32 w = 0;
+    for (u32 i = 0; i < m; ++i) {
+        if (!(out[i].flags & DV_PARAM)) continue;
+        const DebugVar t = out[i];
+        for (u32 k = i; k > w; --k) out[k] = out[k - 1];
+        out[w++] = t;
+    }
+    return n;
 }

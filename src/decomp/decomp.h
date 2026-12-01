@@ -37,12 +37,19 @@ typedef const char* (*DecompNameFn)(void* user, Rva rva, bool func, char* buf, u
 // automatic name ("v3", "a1", "var_18"); null keeps the automatic name.
 typedef const char* (*DecompVarNameFn)(void* user, Rva func, const char* auto_name);
 
+// Debug-info variables (names, stack slots, registers) of the function starting at `func`: parameters first, in
+// declaration order (analysis/program.h DebugVar). Fill up to `cap`, return the total.
+typedef u32 (*DecompVarsFn)(void* user, Rva func, DebugVar* out, u32 cap);
+
 struct DecompOptions {
     DecompProtoFn proto;
     DecompNameFn name;
     DecompVarNameFn var_name;
     void* user;                     // passed to proto / name
     bool no_idioms;                 // keep magic divisions / cookie checks (debugging)
+    // Variable names: null = program_debug_vars (the program's PDB); set to layer user names on top.
+    DecompVarsFn vars;
+    bool no_debug_vars;             // keep a1 / var_18 names
 };
 
 // What callers need to know about a function, computed from its code (callee liveness) when no prototype exists.
@@ -129,3 +136,5 @@ const FuncSummary* decomp_summary(Decompiler* d, u32 func);
 // Name of an address: the options' name callback, else the analysis name (null when nothing is known).
 const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap);
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out);
+// Debug-info variables of `func` through DecompOptions.vars (or the PDB): parameter names and stack-slot names.
+u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap);

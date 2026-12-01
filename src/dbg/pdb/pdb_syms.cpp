@@ -53,7 +53,9 @@ struct Scope {
     u8 kind;
     u32 id;
 };
+}
 
+namespace {
 struct ModParse {
     PdbBuild* b;
     u32 module;
@@ -63,7 +65,7 @@ struct ModParse {
     u32 proc;                  // innermost procedure
     u32 local;                 // S_LOCAL that following S_DEFRANGE_* records belong to
 };
-}  // namespace
+}
 
 static u32 innermost(const ModParse* m, u8 kind) {
     for (u32 i = m->depth; i-- > 0;) {

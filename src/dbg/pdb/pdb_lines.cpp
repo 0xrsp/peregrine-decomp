@@ -31,7 +31,9 @@ static u32 file_for_name(PdbBuild* b, u32 name_off, u8 kind, u8 cb, const u8* by
     return id;
 }
 
+namespace {
 struct Subsection { u32 type; const u8* p; u32 size; };
+}
 
 // Next subsection at *pos (4-aligned headers); false at the end or on a bad header.
 static bool next_subsection(const u8* data, u32 size, u32* pos, Subsection* s) {
@@ -208,12 +210,11 @@ u32 pdb_inline_lines(const Pdb* pdb, u32 site, PdbLineInfo* out, u32 cap) {
                 emit();
                 break;
             }
-            case 12: {                                       // ChangeCodeLengthAndCodeOffset
-                const u32 len = ba_uint(&r), delta = ba_uint(&r);
+            case 12: {                                       // ChangeCodeLengthAndCodeOffset (MSVC): one whole range;
+                const u32 len = ba_uint(&r), delta = ba_uint(&r);    // the offset base stays at its start
                 code += delta;
                 emit();
                 close(code + len);
-                code += len;
                 break;
             }
             case 13: ba_uint(&r); break;                     // ChangeColumnEnd

@@ -178,6 +178,9 @@ xrefs     <file> <address> --project               ... plus the export an import
 mcp [file] [--attach [pid]]                        MCP server on stdio, or bridge to a running GUI
 members   <archive>                                members of a .a / .lib, fat Mach-O, zip or firmware container
 lines     <file> <address>                         source file:line of an address, or every line of a function
+pdb       <file>                                   the program's PDB: path, GUID / age match, contents, timings
+locals    <file> <function>                        PDB parameters + locals with their locations (frame / registers)
+inlines   <file> <function>                        calls inlined into a function (PDB inline sites + source lines)
 syscalls  <file> [filter]                          system call sites with numbers and names (Linux, Windows)
 overlaps  <file>                                   instructions of overlapping streams (anti-disassembly)
 ```
@@ -186,7 +189,9 @@ Options for every command: `--json` (JSON output), `--no-db` (ignore `<file>.pgd
 edits), `--program P` (program of a project), `--project P.pgproj` (the project the binary belongs to, for
 `resolve` / `xrefs --project`; without one, the libraries next to the binary form an implicit project), and how the file is loaded: `--member M` (archive / container
 member or fat slice: name, path or `#index`), `--format F`, `--arch A`, `--base X`, `--entry X` (raw files,
-objects), `--no-debug-info` (no PDB / DWARF / separate debug files; debug files are also searched under
+objects), `--pdb P` (use this PDB instead of searching by the image's RSDS record: next to the binary, the embedded
+path, local `_NT_SYMBOL_PATH` directories / symbol-store caches), `--no-pdb`, `--no-debug-info` (no PDB / DWARF /
+separate debug files; debug files are also searched under
 `%PEREGRINE_DEBUG_ROOT%/.build-id`). Lists take `--cursor N` / `--limit N`. Edits are saved to
 `<file>.pgdb` next to the binary; opening the binary again loads them (re-analysis honours created / deleted
 functions and defines). Every edit is undoable and logged with its source (`cli`, `gui`, `agent`).

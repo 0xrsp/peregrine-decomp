@@ -29,6 +29,7 @@ static bool parse_u64(const char* s, u64* out) {
 bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err, u32 err_cap) {
     LoadOptions* o = &ctx->load;
     if (name_is(name, "no-debug-info")) { o->no_debug_info = true; return true; }
+    if (name_is(name, "no-pdb")) { o->no_pdb = true; return true; }
     if (!value) { snprintf(err, err_cap, "--%s needs a value", name); return false; }
     if (name_is(name, "format")) {
         static const struct { const char* n; Format f; } fmts[] = {
@@ -56,6 +57,11 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
         else { o->has_entry = true; o->entry = v; }
         return true;
     }
+    if (name_is(name, "pdb")) {
+        strncpy_s(ctx->load_pdb, value, _TRUNCATE);
+        o->pdb_path = ctx->load_pdb;
+        return true;
+    }
     if (name_is(name, "sigs")) {
         if (!ctx_add_sigs(ctx, value)) { snprintf(err, err_cap, "too many --sigs files"); return false; }
         return true;
@@ -70,11 +76,12 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
 }
 
 int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err_cap) {
-    static const char* const names[] = { "format", "arch", "base", "entry", "member", "sigs" };
+    static const char* const names[] = { "format", "arch", "base", "entry", "member", "pdb", "sigs" };
     int n = 0;
     for (int i = 0; i < argc; ++i) {
         const char* s = argv[i];
         if (!strcmp(s, "--no-debug-info")) { ctx->load.no_debug_info = true; continue; }
+        if (!strcmp(s, "--no-pdb")) { ctx->load.no_pdb = true; continue; }
         bool taken = false;
         for (const char* name : names) {
             const size_t len = strlen(name);

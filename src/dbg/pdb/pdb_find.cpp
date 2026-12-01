@@ -25,7 +25,7 @@ struct Search {
     wchar_t* out;
     u32 out_cap;
 };
-}  // namespace
+}
 
 // Candidate path (UTF-8): exists and matches GUID + age (info stream age, or the DBI age some linkers bump).
 static bool try_path(Search* s, const char* path) {

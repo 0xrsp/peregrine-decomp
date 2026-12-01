@@ -109,10 +109,12 @@ struct DbiHeader {
     u16 flags, machine;
     u32 padding;
 };
-}  // namespace
+}
 static_assert(sizeof(DbiHeader) == 64, "DBI header layout");
 
+namespace {
 struct Substream { const u8* p; u32 size; };
+}
 
 static void parse_sections(Pdb* pdb, u32 stream) {
     u32 size;

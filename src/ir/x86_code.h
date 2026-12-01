@@ -40,6 +40,8 @@ struct FuncCode {
     u32 conflicts;                  // joins with different stack deltas
     u32 bad_rets;                   // returns with a stack delta != 0
     bool unknown_pops_zero;         // x86: assume unknown callees pop nothing (second attempt)
+    Rva zone_site[SP_ZONE_MAX];     // dynamic stack allocation sites, zone i + 1 (address order)
+    u32 nzones;
 };
 
 // Decodes function `func` of the analysis into `c` (memory from dc->arena) and runs flag liveness + stack tracking.
@@ -47,6 +49,10 @@ bool code_load(Decompiler* dc, u32 func, FuncCode* c);
 
 // Abstract interpretation of one instruction; `next` is the following instruction in the block (or null).
 void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, const DInsn* next);
+
+// Zone (1..SP_ZONE_MAX) the instruction moves the stack pointer into when it is a dynamic stack allocation in state
+// `t`, else 0. The allocated size is then in operand 1 (`sub rsp, reg`) or eax (x86 `call __alloca_probe`).
+u32 track_dyn_alloc(Decompiler* dc, const FuncCode* c, const Track* t, const DInsn* d);
 
 // x86: bytes the callee of a call pops (stdcall); 0 on x64.
 i32 track_call_pop(Decompiler* dc, const FuncCode* c, const Track* t, const DInsn* d, const DInsn* next);

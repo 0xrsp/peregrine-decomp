@@ -193,8 +193,7 @@ static bool cmd_export_pseudo_c(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     }
     DecompJob* job = (DecompJob*)calloc(1, sizeof(DecompJob));
     if (!job) return out_error(o, "out of memory");
-    DecompOptions opt = {};
-    if (!decomp_init(&job->d, ctx->an, &opt)) {
+    if (!api_decomp_init(ctx, &job->d)) {      // same prototypes, names and types as `decompile`
         free(job);
         return out_error(o, "decompiler init failed (out of memory)");
     }

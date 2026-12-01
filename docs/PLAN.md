@@ -393,7 +393,8 @@ Data-oriented take on the classic pipeline (Ghidra p-code / Hex-Rays microcode /
 2. **SSA**: dominators (Cooper-Harvey-Kennedy), dominance frontiers, phi placement (Cytron), renaming.
    Registers and stack slots are SSA variables; memory is one versioned space at first.
 3. **Data-flow passes** (table-driven, iterate to fixpoint): constant / copy propagation, dead code
-   elimination, expression propagation (single-use inlining), flag folding, stack pointer normalization,
+   elimination, expression propagation (single-use inlining), flag folding, demanded bytes (sub-register writes
+   whose kept bytes nothing reads become zero extensions, `ir/demand.cpp`), stack pointer normalization,
    `__security_cookie` / `__chkstk` / `__GSHandlerCheck` idioms, division / modulo by magic constants,
    rotate / bswap / abs / min / max, inline `memset` / `memcpy` (`rep stos`, vector stores).
 4. **Calls**: arguments and return value from the callee prototype (known) or the Win64 convention
@@ -1693,6 +1694,40 @@ the main commands; new rows can add a `GOLDEN[]` line.
   check pointers (load config) are guard calls like the CFG ones. deadlock.exe export: `__callout` 83 -> 0,
   saved-register call arguments 16 -> 0. Left: x86 stack arguments stored with `mov` cannot be told from locals
   without a prototype; MSVC LTCG code relying on a callee preserving edx reads as the call's high half.
+- 2026-12-01 — Stack pointer / register inputs (deadlock.exe: `in_rsp` 43 → 0, `in_xmm0` 18 → 0, `in_xmm6` 6 → 0,
+  `in_r9` 2 → 0, callee-saved spills `var_38 = in_r15` mostly gone). Dynamic stack allocations (`sub rsp, reg`
+  after `__chkstk`, x86 `__alloca_probe` with an unknown eax) put the stack pointer into a per-site *zone*
+  (offset -z * 2 MiB, `sp_zone_*` in pir.h) instead of losing it: outgoing arguments below an alloca stay slots
+  (`out_28`), the allocation lifts as `p = _alloca(size)` and addresses taken below it (`lea rbx, [rsp+50h]`, the
+  first one is the block) derive from p; other registers pointing there are values, not slots. Joins of paths with
+  and without an alloca keep the first delta without a warning, and a known stack delta beats an unknown one.
+  x64 `__chkstk` clobbers only r10 / r11. Escape extents also stop at callee-saved stores of unmodified registers
+  anywhere (shrink-wrapped `mov [r11-38h], r15`, `movaps [rsp+20h], xmm6`), so those saves stay dead slots.
+  Return kind: another input moved into rax (`mov rax, rcx`) counts as computed (constructors return `this`, memcpy
+  its destination instead of a float in xmm0). Tail jumps read stack arguments above the reused return address.
+  Emitter: a block's phi group may contain dead / copy ops left by folded phis; scans stopped there, losing
+  coalescing and edge copies (uninitialized `v11` reads). Fixture `stackreg.c`, test `test_decomp_stackreg.cpp`.
+- 2026-12-01 — Flags every instruction that defines them, no `__flag*` left on deadlock.exe (96 → 0): new `FlagKind`s
+  `FK_UMUL` / `FK_SMUL` (CF = OF = the product does not fit: `n > MAX / k` for a constant, `__umulh` / `__mulh` or the
+  double-width product otherwise — MSVC's `operator new[]` size check), `FK_ADC` / `FK_SBB` (carry chains; `sbb x, x`
+  passes the borrow in through), `FK_ZERO` (bsf / bsr: the source is zero), `FK_CMPSTR` (pcmpistri / m:
+  `_mm_cmpistr{c,z,s,o,a}`); bts / btr / btc on registers are `|` / `& ~` / `^` with CF the old bit. A condition on a
+  phi of flags producers (loops rotated around their test) becomes the condition in each predecessor and a boolean
+  phi. Instructions with several outputs are one value each instead of `__name_out2` (whose shared name let CSE merge
+  cpuid's ebx / ecx / edx): cpuid is one 16-byte `__cpuidex` value printed as `int v[4]` that `__cpuid(v, leaf)` /
+  `__cpuidex` fills; xgetbv / rdtsc one 64-bit value; lock xadd / cmpxchg / cmpxchg8b / add / sub / and / or / xor /
+  inc / dec and bit-string or locked bt* are the MSVC `_Interlocked*` / `_bittest*` intrinsics on the operand's
+  address (`OPF_MEMARG`: printed `&p->field`, counted as an access for struct / pointer typing; a hidden op gives
+  memory a new version so no load forwards across). Signed compares print negative constants as `-0x...`.
+- 2026-12-01 — Partial register writes (`mov bl, al`, `mov al, 1`, `xor dil, dil`): a demanded-bytes pass
+  (`ir/demand.cpp`, run at the `pir_optimize` fixpoint once returns are fixed) turns an INSERT whose kept bytes
+  nothing reads into a ZEXT (no more `__insert(in_rbx, x, 0)` reads of callee-saved registers); constants written
+  this way into a phi stay a variable at the write (`OPF_KEEP`) instead of edge copies on every critical edge
+  (gotos). A return ending in a sub-4-byte write on any path makes the function return that width (bool functions
+  with a tail call). Callee summaries count only reads of the entry value (`mov r9d, 0x10; cmp ebp, r9d` no longer
+  widens a byte parameter) plus the widths callees / prototypes read for passed-on registers; stack arguments of
+  unknown callees take the width of their store. The emitter no longer prints only the low part of an INSERT whose
+  upper part is an inlined call (that dropped calls). deadlock.exe: `__insert(` 244 → 31, `in_r*` 218 → 185.
 
 ## 13. Open questions
 

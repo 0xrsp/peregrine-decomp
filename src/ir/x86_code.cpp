@@ -244,6 +244,34 @@ static AbsVal abs_of_operand(const Track* t, const ZydisDecodedOperand& o, u8 pt
     return r;
 }
 
+// `sub rsp, reg` (any size register; the stack pointer itself at full width).
+static bool is_sub_sp_reg(const DInsn* d) {
+    const ZydisDecodedInstruction& in = d->in;
+    if (in.mnemonic != ZYDIS_MNEMONIC_SUB || in.operand_count_visible < 2 || d->op[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+        d->op[1].type != ZYDIS_OPERAND_TYPE_REGISTER)
+        return false;
+    u32 s, off;
+    return gpr_of(d->op[0].reg.value, &s, &off) == AR_SP && s * 8 == in.stack_width;
+}
+
+u32 track_dyn_alloc(Decompiler* dc, const FuncCode* c, const Track* t, const DInsn* d) {
+    if (!d->ok || t->r[AR_SP].kind != AV_SP || !c->nzones) return 0;
+    if (is_sub_sp_reg(d)) {
+        u32 s, off;
+        const int g = gpr_of(d->op[1].reg.value, &s, &off);
+        if (g < 0 || t->r[g].kind != AV_UNK) return 0;     // a constant size is a fixed frame (__chkstk)
+    } else if (d->in.mnemonic == ZYDIS_MNEMONIC_CALL && d->in.machine_mode != ZYDIS_MACHINE_MODE_LONG_64) {
+        u32 fn;
+        const Import* imp;
+        if (t->r[AR_AX].kind == AV_CONST || callee_of(dc, d, &fn, &imp) != CALLEE_CHKSTK) return 0;
+    } else {
+        return 0;
+    }
+    for (u32 i = 0; i < c->nzones; ++i)
+        if (c->zone_site[i] == d->rva) return i + 1;
+    return 0;
+}
+
 void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, const DInsn* next) {
     if (!d->ok) return;
     const ZydisDecodedInstruction& in = d->in;
@@ -252,6 +280,13 @@ void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, con
     const u8 ptr = x64 ? 8 : 4;
     AbsVal& sp = t->r[AR_SP];
     const u32 w = in.operand_width / 8;
+    if (const u32 z = track_dyn_alloc(dc, c, t, d)) {
+        // alloca: the stack pointer continues in the site's zone (x86 __alloca_probe returns with eax clobbered)
+        sp = { sp_zone_base(z), AV_SP };
+        if (in.mnemonic == ZYDIS_MNEMONIC_CALL) t->r[AR_AX].kind = AV_UNK;
+        t->pushed = 0;
+        return;
+    }
 
     if (in.meta.isa_ext == ZYDIS_ISA_EXT_X87) {
         if (in.mnemonic == ZYDIS_MNEMONIC_FNINIT) t->ftop = 0;
@@ -293,7 +328,10 @@ void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, con
             if (kind == CALLEE_GUARD_CHECK) return;      // CFG target check: registers and stack unchanged
             const i32 pop = track_call_pop(dc, c, t, d, next);
             if (kind == CALLEE_CHKSTK && !x64 && t->r[AR_AX].kind == AV_CONST && sp.kind == AV_SP) sp.v -= t->r[AR_AX].v;
-            const u64 vol = dc->f.cc ? dc->f.cc->volatile_mask : abi_cc(dc->cc)->volatile_mask;
+            // x64 __chkstk only probes: it preserves every register but r10 / r11
+            const u64 vol = kind == CALLEE_CHKSTK && x64 ? (1ull << AR_R10) | (1ull << AR_R11)
+                            : dc->f.cc                   ? dc->f.cc->volatile_mask
+                                                         : abi_cc(dc->cc)->volatile_mask;
             for (u32 i = 0; i < 16; ++i)
                 if ((vol >> i) & 1 && !(kind == CALLEE_CHKSTK && i == AR_AX)) t->r[i].kind = AV_UNK;
             if (sp.kind == AV_SP) sp.v += pop;
@@ -351,8 +389,10 @@ void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, con
                 case ZYDIS_MNEMONIC_AND:
                     if (src.kind == AV_CONST && cur.kind == AV_CONST) nv = { cur.v & src.v, AV_CONST };
                     // stack realignment (and esp, -16): keep tracking as if the entry stack pointer were aligned;
-                    // locals below are then addressed consistently through the realigned pointer
-                    else if (src.kind == AV_CONST && cur.kind == AV_SP && g == AR_SP) nv = { cur.v & src.v, AV_SP };
+                    // locals below are then addressed consistently through the realigned pointer. Below an alloca
+                    // the realignment may go through another register (`mov edi, esp; and edi, -16; mov esp, edi`).
+                    else if (src.kind == AV_CONST && cur.kind == AV_SP && (g == AR_SP || sp_zone_of(cur.v)))
+                        nv = { cur.v & src.v, AV_SP };
                     break;
                 case ZYDIS_MNEMONIC_OR:
                     if (src.kind == AV_CONST && cur.kind == AV_CONST) nv = { cur.v | src.v, AV_CONST };
@@ -426,11 +466,18 @@ static void track_blocks(Decompiler* dc, FuncCode* c) {
                 Track& s = c->entry[to];
                 if (!s.valid) { s = t; s.valid = 1; changed = true; continue; }
                 for (u32 r = 0; r < 16; ++r) {
+                    if (r == AR_SP && s.r[r].kind == AV_UNK && t.r[r].kind == AV_SP) {
+                        s.r[r] = t.r[r];    // a known delta beats one lost on another path
+                        changed = true;
+                        continue;
+                    }
                     if (s.r[r].kind == AV_UNK) continue;
                     if (s.r[r].kind != t.r[r].kind || s.r[r].v != t.r[r].v) {
                         if (r == AR_SP) {
-                            if (iter == 0) ++c->conflicts;
-                            continue;       // keep the first delta seen
+                            // keep the first delta seen; a join of paths with and without an alloca is expected
+                            const bool dyn = t.r[r].kind == AV_SP && (sp_zone_of(s.r[r].v) || sp_zone_of(t.r[r].v));
+                            if (iter == 0 && !dyn) ++c->conflicts;
+                            continue;
                         }
                         s.r[r].kind = AV_UNK;
                         changed = true;
@@ -483,6 +530,16 @@ bool code_load(Decompiler* dc, u32 func, FuncCode* c) {
     }
     c->blk_insn[c->nblocks] = k;
     c->count = k;
+    // candidate dynamic stack allocation sites (zones); track_dyn_alloc decides per state
+    for (u32 i = 0; i < k && c->nzones < SP_ZONE_MAX; ++i) {
+        const DInsn& d = c->insns[i];
+        if (!d.ok) continue;
+        u32 fn;
+        const Import* imp;
+        if (is_sub_sp_reg(&d) || (img->arch != ARCH_X64 && d.in.mnemonic == ZYDIS_MNEMONIC_CALL &&
+                                  callee_of(dc, &d, &fn, &imp) == CALLEE_CHKSTK))
+            c->zone_site[c->nzones++] = d.rva;
+    }
     flag_liveness(dc, c, live_in);
     track_blocks(dc, c);
     if (img->arch != ARCH_X64 && (c->conflicts || c->bad_rets)) {

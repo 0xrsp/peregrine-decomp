@@ -21,6 +21,19 @@ enum PirReg : u16 {
 
 enum LocSpace : u8 { LS_REG, LS_STACK, LS_FLAGS, LS_MEM };
 
+// Stack offsets below a dynamic stack allocation (alloca: `sub rsp, reg`, x86 `__alloca_probe` with an unknown eax).
+// Each site gets its own zone: the stack pointer after site z is tracked as offset -z * SP_ZONE_GAP, so outgoing
+// arguments below an alloca stay stack slots instead of the stack pointer being lost.
+enum : u32 { SP_ZONE_MAX = 7 };
+constexpr i64 SP_ZONE_GAP = 0x200000;
+inline i64 sp_zone_base(u32 z) { return -(i64)z * SP_ZONE_GAP; }
+// Zone of a stack offset (0 = the fixed frame).
+inline u32 sp_zone_of(i64 off) {
+    if (off > -SP_ZONE_GAP / 2) return 0;
+    const i64 z = (-off + SP_ZONE_GAP / 2) / SP_ZONE_GAP;
+    return z <= SP_ZONE_MAX ? (u32)z : SP_ZONE_MAX + 1;
+}
+
 struct PirLoc {
     u8 space;                       // LocSpace
     u8 escaped;                     // stack: address taken, accessed as memory
@@ -92,6 +105,8 @@ enum PirOpFlags : u8 {
     OPF_NORET = 4,                  // call never returns
     OPF_TAIL = 8,                   // call is a tail call (jmp to another function)
     OPF_HIDE = 16,                  // idiom: not printed (security cookie check, __chkstk)
+    OPF_MEMARG = 32,                // P_INTRIN: s0 is the address of an aux-byte memory operand (_Interlocked*, _bittest*)
+    OPF_KEEP = 64,                  // ZEXT of a constant kept in place (`xor bl, bl` before a branch): not folded
 };
 
 enum FlagKind : u8 {
@@ -102,7 +117,11 @@ enum FlagKind : u8 {
     FK_NEG,                         // -s0
     FK_FCMP,                        // comisd / ucomisd / fcomi: s0 vs s1 (ZF PF CF)
     FK_CF,                          // only CF = s0 (bool); the others from s2 (bt, clc, stc, shifts)
-    FK_RESULT,                      // ZF / SF / PF from result s0, CF / OF unknown (shifts, imul, ...)
+    FK_RESULT,                      // ZF / SF / PF from result s0, CF / OF unknown (shifts, ...)
+    FK_UMUL, FK_SMUL,               // mul / imul of s0 * s1: CF = OF = the product does not fit (others undefined)
+    FK_ADC, FK_SBB,                 // s0 + s1 + CF / s0 - s1 - CF, the carry in from the flags s2
+    FK_ZERO,                        // only ZF = (s0 == 0) (bsf / bsr: source zero)
+    FK_CMPSTR,                      // pcmpistri / pcmpistrm of s0, s1, imm s2: _mm_cmpistr{c,z,s,o,a}
     FK_UNKNOWN,
 };
 
@@ -236,6 +255,7 @@ bool pir_is_terminator(u16 kind);
 bool pir_has_side_effects(const PirOp* op);     // never removed by DCE
 const char* pir_cond_name(u8 cc);
 u8 pir_cond_negate(u8 cc);
+const char* pir_flag_name(u8 kind);                         // FlagKind
 
 // ---- pipeline (ir/*.cpp) ----
 
@@ -246,6 +266,7 @@ bool pir_dominates(const PirFunc* f, u32 a, u32 b);          // block a dominate
 void pir_optimize(PirFunc* f);                               // opt.cpp: fixpoint of the data-flow passes
 void pir_count_uses(PirFunc* f);
 void pir_dce(PirFunc* f);
+bool pir_demand_narrow(PirFunc* f);                          // demand.cpp: sub-register writes nobody fully reads
 bool pir_simplify_all(PirFunc* f);                           // one sweep: copy / constant propagation + rules
 void pir_idioms(PirFunc* f);                                 // idioms.cpp: magic division, cookie, abs / min / max
 void pir_vsa(PirFunc* f);                                    // vsa.cpp: resolves indirect jumps / calls

@@ -36,3 +36,8 @@ const char* m11_name_at(void* user, Rva rva, char* buf, u32 cap);
 const char* m11_func_name(void* user, u32 func, char* buf, u32 cap);
 u32 m11_format_insn(void* user, Rva rva, char* buf, u32 cap);
 const char* m11_comment(void* user, Rva rva, u8 kind);
+
+// A decompiler set up like the `decompile` command (database / type-library prototypes, user names and variables,
+// interprocedural types, inlining choices; default output options). cmds_decomp.cpp. False when out of memory.
+struct Decompiler;
+bool api_decomp_init(CmdCtx* ctx, Decompiler* d);

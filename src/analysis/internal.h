@@ -3,6 +3,7 @@
 // generation's arena when the run ends. Only the analysis/*.cpp passes include this.
 #include "analysis/analysis.h"
 #include "analysis/depth_internal.h"
+#include "analysis/lowlevel.h"
 #include "core/vec.h"
 
 struct Seed {
@@ -40,6 +41,7 @@ struct Builder {
     Vec<Xref> xrefs;
     Vec<u32> xrefs_from;              // indices into xrefs sorted by (from, to)
     Vec<StrLit> strings;
+    Vec<OverlapInsn> overlaps;        // overlapping instruction streams (overlaps.cpp), per round, unsorted
 
     DepthState d;                     // switch tables, EH, RTTI, frames, labels (depth_internal.h)
 };
@@ -55,6 +57,7 @@ bool is_nop_padding(const u8* p, u32 avail);      // alignment NOP (90, 0F 1F /0
 void add_seed(Builder* b, Rva rva, u32 flags);
 void push_work(Builder* b, Rva rva, u32 cs = NO_CS);   // cs: x86-16 code segment base of the target (NO_CS = from the address)
 bool run_worklist(Builder* b);                // discover.cpp: decodes everything on the work stack
+void decode_overlap(Builder* b, Rva start);   // overlaps.cpp: second stream through bytes the main stream owns
 
 bool cancelled(const Builder* b);
 u32 seg_runs_cs(const SegRun* runs, u32 n, Rva rva);   // analysis.cpp: x86-16 code segment of rva, or NO_CS

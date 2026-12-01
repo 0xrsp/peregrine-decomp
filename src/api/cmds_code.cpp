@@ -1,5 +1,6 @@
 // Code commands: functions, disassembly, cross references, strings, names.
 #include "api/api.h"
+#include "analysis/lowlevel.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -233,12 +234,34 @@ static u32 write_insn(CmdCtx* ctx, Rva rva, CmdOut* o) {
             out_json_str(o, "string", str);
         }
     }
+    char auto_buf[160];
     if (const char* c = db_comment_at(db, rva, CMT_EOL)) {
         out_text(o, "  ; ");
         out_str(o, "comment", c);
+    } else if (const char* ac = an_auto_comment(a, rva, auto_buf, sizeof(auto_buf))) {     // syscall names, overlaps
+        out_text(o, "  ; ");
+        out_str(o, "auto_comment", ac);
     }
     if (i == NONE) out_bool(o, "code", false);
     out_text(o, "\n");
+    // Instructions of an overlapping stream that start inside this one (anti-disassembly).
+    u32 first_ov;
+    if (const u32 nov = an_overlaps_in(a, rva, rva + len, &first_ov)) {
+        out_list_begin(o, "overlaps");
+        for (u32 k = 0; k < nov; ++k) {
+            const OverlapInsn& ov = a->overlaps[first_ov + k];
+            char otext[256];
+            an_format_insn(a, ov.rva, otext, sizeof(otext));
+            out_obj_begin(o, nullptr);
+            out_text(o, "  ~ ");
+            out_hex(o, "address", ctx_va(ctx, ov.rva));
+            out_text(o, "  %-30s ", "(overlapping)");
+            out_str(o, "text", otext);
+            out_text(o, "\n");
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
     out_obj_end(o);
     return len;
 }

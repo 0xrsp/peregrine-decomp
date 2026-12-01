@@ -67,6 +67,7 @@ static void free_builder(Builder* b) {
     vec_free(&b->xrefs_from);
     vec_free(&b->strings);
     vec_free(&b->cases);
+    vec_free(&b->overlaps);
     depth_free(&b->d);
 }
 
@@ -160,6 +161,13 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->rtti = { copy_out(&a->arena, d.classes), d.classes.count, copy_out(&a->arena, d.bases), d.bases.count,
                     copy_out(&a->arena, d.vtables), d.vtables.count };
         a->frames = { copy_out(&a->arena, d.frames), copy_out(&a->arena, d.slots), d.slots.count };
+        if (b.overlaps.count > 1) {
+            OverlapInsn* tmp = (OverlapInsn*)malloc((size_t)b.overlaps.count * sizeof(OverlapInsn));
+            if (tmp) radix_sort(b.overlaps.data, tmp, b.overlaps.count, [](const OverlapInsn& x) { return x.rva; });
+            free(tmp);
+        }
+        a->overlaps = b.overlaps.count ? copy_out(&a->arena, b.overlaps) : nullptr;
+        a->overlap_count = a->overlaps ? b.overlaps.count : 0;
         a->labels = copy_out(&a->arena, d.labels);
         a->label_count = d.labels.count;
         ok = ok && a->switches && a->eh.funcs && a->eh.scopes && a->eh.tries && a->eh.catches && a->eh.unwinds && a->eh.ips &&
@@ -180,6 +188,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     free_builder(&b);
     ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
     ok = ok && crypto_scan(a);              // crypto tables and constants: labels like crc32_table
+    ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
     if (!ok) {
         analysis_free(a);
         return false;

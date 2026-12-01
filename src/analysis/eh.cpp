@@ -245,33 +245,45 @@ static void walk_fh3(Builder* b, const Fh3& fh, Rva anchor, EhSink* sink) {
 
 // ---- x86: scan new instructions for registrations ----
 
+// `mov eax, offset FuncInfo` within the first instructions at `t`: an __ehhandler$ stub.
+static bool ehhandler_stub(const Image* img, Rva t) {
+    for (u32 k = 0; k < 40 && (u64)t + k + 5 <= img->mem_size; ++k) {
+        if (img->mem[t + k] != 0xB8) continue;
+        const Rva fi = abs_ptr(img, t + k + 1);
+        Fh3 fh;
+        if (fi != RVA_NONE && rdata_at(img, fi, 20) && read_fh3(img, fi, &fh)) return true;
+    }
+    return false;
+}
+
 static u32 eh_seed_x86(Builder* b) {
     const Image* img = b->img;
     u32 added = 0;
     const u32 end = b->insns.count;
     for (u32 i = b->d.eh_scanned; i < end; ++i) {
         const Insn in = b->insns.data[i];
-        if (in.len != 5 || in.rva + 5 > img->mem_size) continue;
+        if (in.len < 5 || in.rva + in.len > img->mem_size) continue;
         const u8 op = img->mem[in.rva];
-        if (op != 0x68 && op != 0xB8) continue;
-        const Rva t = abs_ptr(img, in.rva + 1);
+        // Address immediates: push imm32, mov eax, imm32, mov r/m32, imm32 (clang stores the handler into the frame).
+        Rva site;
+        if ((op == 0x68 || op == 0xB8) && in.len == 5) site = in.rva + 1;
+        else if (op == 0xC7 && in.len >= 6) site = in.rva + in.len - 4;
+        else continue;
+        const Rva t = abs_ptr(img, site);
         if (t == RVA_NONE) continue;
-        if (op == 0x68) {
-            if (exec_at(img, t)) {
-                vec_push(&b->d.eh_pushes, ChunkLink{ t, in.rva });
-                // push -1; push offset __ehhandler$f: the C++ EH registration stub of this function.
-                if (in.rva >= 2 && img->mem[in.rva - 2] == 0x6A && img->mem[in.rva - 1] == 0xFF && (b->bytes[in.rva - 2] & BF_CODE) &&
-                    !(b->bytes[t] & (BF_CODE | BF_CODE_TAIL))) {
-                    add_seed(b, t, FN_EH);
-                    push_work(b, t);
-                    ++added;
-                }
-            } else {
-                const u32 before = b->work.count;
-                x86_scope_table(b, t, in.rva);
-                added += b->work.count - before;
+        if (op != 0xB8 && exec_at(img, t)) {
+            vec_push(&b->d.eh_pushes, ChunkLink{ t, in.rva });
+            // The C++ EH registration of this function: seed the __ehhandler$ stub to find its FuncInfo.
+            if (!(b->bytes[t] & (BF_CODE | BF_CODE_TAIL)) && ehhandler_stub(img, t)) {
+                add_seed(b, t, FN_EH);
+                push_work(b, t);
+                ++added;
             }
-        } else {                                                 // mov eax, offset FuncInfo (in __ehhandler$ stubs)
+        } else if (op == 0x68) {                                 // push offset scopetable
+            const u32 before = b->work.count;
+            x86_scope_table(b, t, in.rva);
+            added += b->work.count - before;
+        } else if (op == 0xB8) {                                 // mov eax, offset FuncInfo (in __ehhandler$ stubs)
             Fh3 fh;
             if (!rdata_at(img, t, 20) || !read_fh3(img, t, &fh)) continue;
             vec_push(&b->d.cxx_refs, CxxRef{ in.rva, t, RVA_NONE });

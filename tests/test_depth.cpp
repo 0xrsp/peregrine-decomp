@@ -93,3 +93,131 @@ TEST(test_switch_tables, "switch tables") {
     check_switch_fixture("switch_x86_o2.exe", false);
     check_switch_fixture("switch_x86_od.exe", false);
 }
+
+// ---- RTTI ----
+
+static u32 class_named(const Analysis* a, const char* name) {
+    for (u32 i = 0; i < a->rtti.class_count; ++i)
+        if (!strcmp(a->rtti.classes[i].name, name)) return i;
+    return NONE;
+}
+
+static void check_rtti_fixture(const char* file, bool x64) {
+    DepthFx fx;
+    if (!depth_open(&fx, file)) { depth_close(&fx); return; }
+    const Analysis* a = &fx.a;
+    const u32 circle = class_named(a, ".?AUFxCircle@@");
+    const u32 shape = class_named(a, ".?AUFxShape@@");
+    CHECKF(circle != NONE && shape != NONE, "%s: FxCircle / FxShape classes missing", file);
+    if (circle != NONE && shape != NONE) {
+        const RttiClass& k = a->rtti.classes[circle];
+        CHECKF(k.hierarchy != RVA_NONE && k.base_count == 2 && a->rtti.bases[k.first_base].cls == circle &&
+               a->rtti.bases[k.first_base + 1].cls == shape, "%s: FxCircle hierarchy (%u bases)", file, k.base_count);
+    }
+    const u32 rt = class_named(a, ".?AVruntime_error@std@@");
+    const u32 ex = class_named(a, ".?AVexception@std@@");
+    CHECKF(rt != NONE && ex != NONE, "%s: std::runtime_error / std::exception missing", file);
+    if (rt != NONE && ex != NONE) {
+        const RttiClass& k = a->rtti.classes[rt];
+        bool derives = false;
+        for (u32 i = 0; i < k.base_count; ++i) derives |= a->rtti.bases[k.first_base + i].cls == ex;
+        CHECKF(derives, "%s: runtime_error should derive from exception", file);
+    }
+    // FxCircle's vftable: { dtor, area, name } and its name / labels.
+    const Vtable* vt = nullptr;
+    for (u32 i = 0; i < a->rtti.vtable_count; ++i)
+        if (a->rtti.vtables[i].cls == circle) vt = &a->rtti.vtables[i];
+    CHECKF(vt && vt->slot_count == 3 && vt->offset == 0, "%s: FxCircle vftable (%u slots)", file, vt ? vt->slot_count : 0);
+    if (vt) {
+        CHECKF(vt->name && !strcmp(vt->name, "??_7FxCircle@@6B@"), "%s: vftable name %s", file, vt->name ? vt->name : "(null)");
+        CHECK(an_vtable_at(a, vt->rva) == vt);
+        const char* label = an_label_at(a, vt->rva);
+        CHECKF(label && !strcmp(label, "??_7FxCircle@@6B@"), "%s: vftable label", file);
+        char buf[64];
+        const char* n = an_name_at(a, vt->col, buf, sizeof(buf));
+        CHECKF(n && !strncmp(n, "??_R4FxCircle@@", 15), "%s: COL label %s", file, n ? n : "(null)");
+        u64 slot = 0;
+        image_read_ptr(&fx.p.img, vt->rva + (x64 ? 8 : 4), &slot);
+        const Rva area = map_find(&fx.map, "area@FxCircle");
+        CHECKF(area != RVA_NONE && image_rva(&fx.p.img, slot) == area, "%s: slot 1 should be FxCircle::area", file);
+        const u32 f = area != RVA_NONE ? an_func_at(a, area) : NONE;
+        CHECKF(f != NONE && (a->funcs[f].flags & FN_VTABLE), "%s: FxCircle::area should be a vtable-seeded function", file);
+    }
+    depth_close(&fx);
+}
+
+TEST(test_rtti, "rtti") {
+    check_rtti_fixture("cpp_x64_o2.exe", true);
+    check_rtti_fixture("cpp_x64_od.exe", true);
+    check_rtti_fixture("cpp_x86_o2.exe", false);
+}
+
+// ---- exception handling ----
+
+static void check_cxx_eh(const char* file) {
+    DepthFx fx;
+    if (!depth_open(&fx, file)) { depth_close(&fx); return; }
+    const Analysis* a = &fx.a;
+    const Rva catches = map_find(&fx.map, "?fx_catches@@");
+    const EhFunc* eh = catches != RVA_NONE ? an_eh_of(a, catches) : nullptr;
+    CHECKF(eh && eh->kind == EHK_CXX3 && eh->try_count == 1 && eh->max_state >= 1, "%s: fx_catches FuncInfo (kind %u, %u tries)",
+           file, eh ? eh->kind : 0, eh ? eh->try_count : 0);
+    if (eh && eh->try_count == 1) {
+        const EhTry& t = a->eh.tries[eh->first_try];
+        CHECKF(t.catch_count == 1, "%s: %u catch handlers", file, t.catch_count);
+        const EhCatch& c = a->eh.catches[t.first_catch];
+        const u32 ex = class_named(a, ".?AVexception@std@@");
+        CHECKF(ex != NONE && c.type_desc == a->rtti.classes[ex].type_desc, "%s: catch type should be std::exception", file);
+        const EhFunclet* fl = an_funclet_at(a, c.handler);
+        CHECKF(fl && fl->parent == catches && fl->kind == EHF_CATCH, "%s: catch funclet parent", file);
+        const u32 f = an_func_at(a, c.handler);
+        if (fx.p.img.arch == ARCH_X64) {
+            char buf[64];
+            CHECKF(f != NONE && (a->funcs[f].flags & FN_EH) && strstr(an_func_name(a, f, buf, sizeof(buf)), "$catch$0"),
+                   "%s: x64 catch funclet should be a named FN_EH function", file);
+        } else {
+            const u32 owner = an_func_containing(a, c.handler);
+            CHECKF(f == NONE && owner != NONE && a->funcs[owner].start == catches, "%s: x86 catch block should be code of its parent", file);
+        }
+    }
+    depth_close(&fx);
+}
+
+TEST(test_eh, "exception handling") {
+    check_cxx_eh("cpp_x64_o2.exe");
+    check_cxx_eh("cpp_x64_od.exe");
+    check_cxx_eh("cpp_x86_o2.exe");
+
+    // x64 SEH: __C_specific_handler scope table with a filter funclet.
+    DepthFx fx;
+    if (depth_open(&fx, "tls_seh_x64_o2.exe")) {
+        const Rva seh = map_find(&fx.map, "fx_seh");
+        const EhFunc* eh = seh != RVA_NONE ? an_eh_of(&fx.a, seh) : nullptr;
+        CHECKF(eh && eh->kind == EHK_CSPECIFIC && eh->scope_count == 1, "tls_seh_x64: fx_seh scope table");
+        if (eh && eh->scope_count == 1) {
+            const EhScope& s = fx.a.eh.scopes[eh->first_scope];
+            CHECK(s.kind == EHS_EXCEPT && s.begin < s.end && s.filter != RVA_NONE && s.handler != RVA_NONE);
+            const u32 f = an_func_at(&fx.a, s.filter);
+            CHECKF(f != NONE && (fx.a.funcs[f].flags & FN_EH), "tls_seh_x64: filter funclet");
+            const u32 body = an_func_containing(&fx.a, s.handler);
+            CHECKF(body != NONE && fx.a.funcs[body].start == seh, "tls_seh_x64: __except body belongs to fx_seh");
+        }
+    }
+    depth_close(&fx);
+
+    // x86 SEH: __SEH_prolog4 scope table of the CRT's __scrt_common_main_seh.
+    if (depth_open(&fx, "tls_seh_x86_o2.exe")) {
+        const Rva main_seh = map_find(&fx.map, "?__scrt_common_main_seh@@");
+        const EhFunc* eh = main_seh != RVA_NONE ? an_eh_of(&fx.a, main_seh) : nullptr;
+        CHECKF(eh && (eh->kind == EHK_SEH4 || eh->kind == EHK_SEH3) && eh->scope_count >= 1, "tls_seh_x86: __scrt_common_main_seh scope table");
+        if (eh && eh->scope_count >= 1) {
+            const EhScope& s = fx.a.eh.scopes[eh->first_scope];
+            CHECK(s.filter != RVA_NONE && s.enclosing == 0xFFFFFFFFu);
+            const u32 f = an_func_containing(&fx.a, s.filter);
+            CHECKF(f != NONE && fx.a.funcs[f].start == main_seh, "tls_seh_x86: filter is code of its parent");
+            const u32 h = an_func_containing(&fx.a, s.handler);
+            CHECKF(h != NONE && fx.a.funcs[h].start == main_seh, "tls_seh_x86: __except body is code of its parent");
+        }
+    }
+    depth_close(&fx);
+}

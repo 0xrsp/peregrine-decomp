@@ -42,6 +42,8 @@ struct FuncSummary {
     u16 ret_pop;                    // x86: `ret N`
     u8 ret;                         // RetKind
     u8 noreturn;
+    u8 int_width[6];                // widest read of each integer argument register (0 = not read directly)
+    u8 variadic;                    // takes the address of its stack arguments (va_start)
 };
 
 // ---- output ----

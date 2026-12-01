@@ -47,10 +47,35 @@ static bool eval(Eval* e, u32 v, u128* out, u32 depth) {
         case P_TRUNC: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = (a >> (d->aux2 * 8)) & m; return true;
         case P_NEG: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = (0 - a) & m; return true;
         case P_NOT: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = ~a & m; return true;
+        case P_LNOT: *out = (a & mask128(vsz(f, d->src[0]))) == 0; return true;
+        case P_SELECT: {
+            u128 r;
+            if (!eval(e, (a & 0xFF) ? d->src[1] : d->src[2], &r, depth + 1)) return false;
+            *out = r & m;
+            return true;
+        }
         default: break;
     }
     if (d->nsrc < 2 || !eval(e, d->src[1], &b, depth + 1)) return false;
     const u32 bits = size * 8;
+    if (pir_is_compare(d->kind) && d->kind < P_FEQ) {
+        const u32 os = vsz(f, d->src[0]);
+        const u128 om = mask128(os);
+        const u128 ua = a & om, ub = b & om;
+        const __int128 sa = sx(a, os), sb = sx(b, os);
+        switch (d->kind) {
+            case P_EQ: *out = ua == ub; return true;
+            case P_NE: *out = ua != ub; return true;
+            case P_ULT: *out = ua < ub; return true;
+            case P_ULE: *out = ua <= ub; return true;
+            case P_UGT: *out = ua > ub; return true;
+            case P_UGE: *out = ua >= ub; return true;
+            case P_SLT: *out = sa < sb; return true;
+            case P_SLE: *out = sa <= sb; return true;
+            case P_SGT: *out = sa > sb; return true;
+            default: *out = sa >= sb; return true;
+        }
+    }
     switch (d->kind) {
         case P_ADD: *out = (a + b) & m; return true;
         case P_SUB: *out = (a - b) & m; return true;
@@ -132,7 +157,8 @@ static void tree_values(PirFunc* f, u32 v, u32* out, u32* n, u32 cap, u32 depth)
     switch (d->kind) {
         case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: case P_SHL: case P_SHR: case P_SAR:
         case P_ZEXT: case P_SEXT: case P_TRUNC: case P_NEG: case P_NOT: case P_CONCAT: case P_COPY:
-        case P_UDIV: case P_SDIV: case P_UREM: case P_SREM:
+        case P_UDIV: case P_SDIV: case P_UREM: case P_SREM: case P_SELECT: case P_LNOT:
+        case P_EQ: case P_NE: case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_SLT: case P_SLE: case P_SGT: case P_SGE:
             for (u32 i = 0; i < d->nsrc; ++i) tree_values(f, d->src[i], out, n, cap, depth + 1);
             break;
         default: break;
@@ -163,7 +189,9 @@ static bool try_fold(PirFunc* f, u32 oi) {
     for (u32 i = 1; i < n; ++i) {
         const u32 x = vals[i];
         const u32 xs = vsz(f, x);
-        if (xs > 8 || xs != op->size) continue;
+        if (xs > 8 || xs > op->size) continue;
+        // x >> k, x & m themselves are not worth rewriting
+        if (x == op->src[0] && (op->kind == P_SHR || op->kind == P_SAR || op->kind == P_AND)) continue;
         Eval e = { f, x, 0, 0 };
         u128 r0;
         if (!eval(&e, root, &r0, 0)) continue;              // another variable leaf: not this x
@@ -187,26 +215,36 @@ static bool try_fold(PirFunc* f, u32 oi) {
             if (check(f, root, x, H_SREM, divs[k])) { kind = P_SREM; dv = divs[k]; }
             else if (check(f, root, x, H_UREM, divs[k])) { kind = P_UREM; dv = divs[k]; }
         }
-        if (!kind && (u64)q == big && check(f, root, x, H_ABS, 0)) {
-            op = &f->ops.data[oi];
-            op->kind = P_INTRIN;
-            op->nsrc = 1;
-            op->src[0] = x;
-            op->src[1] = op->src[2] = NONE;
-            op->aux2 = (u16)pir_name(f, xs == 8 ? "llabs" : "abs");
-            op->flags &= (u8)~OPF_SIDE;
-            return true;
-        }
+        bool is_abs = false;
+        if (!kind && (u64)q == big && check(f, root, x, H_ABS, 0)) { kind = P_INTRIN; is_abs = true; }
         if (!kind) continue;
-        const u32 c = pir_const(f, dv, (u8)xs);
+        const bool sgn = is_abs || kind == P_SDIV || kind == P_SREM;
+        // x narrower than the result (e.g. a 32-bit quotient returned in rax): compute at x's width, extend
+        u32 r = NONE;
+        if (xs < op->size) {
+            const u32 s2[2] = { x, pir_const(f, dv, (u8)xs) };
+            r = pir_new_op_before(f, oi, kind, (u8)xs, s2, is_abs ? 1 : 2);
+            if (r == NONE) return false;
+            if (is_abs) f->ops.data[f->vals.data[r].def].aux2 = (u16)pir_name(f, xs == 8 ? "llabs" : "abs");
+        }
         op = &f->ops.data[oi];
-        op->kind = kind;
-        op->nsrc = 2;
-        op->src[0] = x;
-        op->src[1] = c;
-        op->src[2] = NONE;
+        if (r != NONE) {
+            op->kind = sgn ? P_SEXT : P_ZEXT;
+            op->nsrc = 1;
+            op->src[0] = r;
+            op->src[1] = op->src[2] = NONE;
+        } else {
+            op->kind = kind;
+            op->nsrc = is_abs ? 1 : 2;
+            op->src[0] = x;
+            op->src[1] = is_abs ? NONE : pir_const(f, dv, (u8)xs);
+            op = &f->ops.data[oi];
+            op->src[2] = NONE;
+            if (is_abs) op->aux2 = (u16)pir_name(f, xs == 8 ? "llabs" : "abs");
+        }
         op->aux = 0;
-        op->aux2 = 0;
+        if (!is_abs || r != NONE) op->aux2 = 0;
+        op->flags &= (u8)~OPF_SIDE;
         return true;
     }
     return false;
@@ -272,7 +310,8 @@ static void fold_divisions(PirFunc* f) {
         const bool trig = is_magic_mul(f, op) ||
                           ((op.kind == P_UDIV || op.kind == P_SDIV) && pir_is_int(f, op.src[1])) ||
                           ((op.kind == P_SAR || op.kind == P_SHR || op.kind == P_SUB || op.kind == P_AND || op.kind == P_XOR) &&
-                           sign_extract(f, op.dst, 0));
+                           sign_extract(f, op.dst, 0)) ||
+                          op.kind == P_SELECT;
         if (!trig) continue;
         u32 nw = 0;
         work[nw++] = i;
@@ -300,12 +339,14 @@ static void fold_divisions(PirFunc* f) {
         if (op.flags & OPF_DEAD) continue;
         switch (op.kind) {
             case P_ADD: case P_SUB: case P_SHR: case P_SAR: case P_TRUNC: case P_MUL: case P_AND: case P_XOR: case P_SHL:
+            case P_SELECT: case P_ZEXT: case P_SEXT:
                 try_fold(f, oi);
                 break;
             default: break;
         }
     }
     free(first); free(list); free(fill); free(seen); free(work); free(cand);
+    pir_apply_inserts(f);
 }
 
 // min / max from select, rotates from shift pairs
@@ -371,6 +412,23 @@ static void drop_cookie(PirFunc* f) {
         op->src[1] = op->src[2] = NONE;
         op->nsrc = 1;
         op->size = 0;
+    }
+    // Inlined checks (clang): cookie == saved ^ sp always holds; the failure path becomes unreachable.
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        PirOp* op = &f->ops.data[i];
+        if (op->flags & OPF_DEAD || (op->kind != P_EQ && op->kind != P_NE)) continue;
+        bool hit = false;
+        for (u32 k = 0; k < 2; ++k) {
+            const PirOp* d = pir_def(f, op->src[k]);
+            hit |= d && d->kind == P_LOAD && pir_is_int(f, d->src[0]) && f->vals.data[d->src[0]].c == cookie;
+        }
+        if (!hit) continue;
+        const u32 c = pir_const(f, op->kind == P_EQ ? 1 : 0, 1);
+        op = &f->ops.data[i];
+        op->kind = P_COPY;
+        op->nsrc = 1;
+        op->src[0] = c;
+        op->src[1] = NONE;
     }
 }
 

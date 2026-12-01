@@ -32,6 +32,7 @@ struct Lift {
     u32 flags;                      // V_LOC value of the flags
     Vec<SlotKey> slots;             // provisional stack slots (off, size)
     i32 written[32];                // stack offsets written since the last call in this block
+    u8 wsize[32];                   // their store sizes
     u32 nwritten;
     Vec<PendingStub> stubs;
     i32 save_offs[16];              // callee-saved register pushes of the entry block (escape extents)
@@ -164,7 +165,9 @@ static void wr_reg(Lift* L, ZydisRegister r, u32 v) {
     if (vsize(L, v) == full) { emit(L, P_COPY, (u8)full, lv, 1, v); return; }
     const bool vex = L->d && (L->d->in.encoding == ZYDIS_INSTRUCTION_ENCODING_VEX ||
                               L->d->in.encoding == ZYDIS_INSTRUCTION_ENCODING_EVEX);
-    if (reg >= PR_VEC0 && reg < PR_ST0 && vex) { emit(L, P_ZEXT, (u8)full, lv, 1, v); return; }
+    // VEX zeroes the bits above the written width. Legacy SSE keeps bits 128.. of ymm / zmm; mixing that with AVX is
+    // rare (and slow), so full 16-byte legacy writes are treated as zero-extending too: xmm values stay 16 bytes.
+    if (reg >= PR_VEC0 && reg < PR_ST0 && (vex || vsize(L, v) >= 16)) { emit(L, P_ZEXT, (u8)full, lv, 1, v); return; }
     const u32 op = emit(L, P_INSERT, (u8)full, lv, 2, lv, v);
     f->ops.data[op].aux2 = 0;
 }
@@ -191,7 +194,7 @@ static void wr_stack(Lift* L, i64 off, u32 size, u32 v) {
     if (!slot_ok(off, size)) { emit(L, P_STORE, (u8)size, L->mem, 3, stack_const(L, off), v, L->mem); return; }
     const u32 loc = slot_loc(L, (i32)off, size);
     emit(L, P_COPY, (u8)size, L->f->locs.data[loc].val, 1, v);
-    if (L->nwritten < ARRAY_COUNT(L->written)) L->written[L->nwritten++] = (i32)off;
+    if (L->nwritten < ARRAY_COUNT(L->written)) { L->wsize[L->nwritten] = (u8)size; L->written[L->nwritten++] = (i32)off; }
 }
 
 // ---- memory operands ----
@@ -381,6 +384,14 @@ static void lift_generic(Lift* L, const char* name = nullptr) {
         }
         args[n++] = rd(L, i);
     }
+    // several outputs: later intrinsic ops must not see registers the earlier ones already wrote
+    u32 nwrites = 0;
+    for (u32 i = 0; i < d->in.operand_count; ++i)
+        nwrites += !skip_operand(d->op[i]) && (d->op[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) &&
+                   (d->op[i].type == ZYDIS_OPERAND_TYPE_REGISTER || d->op[i].type == ZYDIS_OPERAND_TYPE_MEMORY);
+    if (nwrites > 1)
+        for (u32 i = 0; i < n; ++i)
+            if (f->vals.data[args[i]].kind == V_LOC) args[i] = tmp(L, P_COPY, f->vals.data[args[i]].size, 1, args[i]);
     bool wrote = false;
     const bool side = side_effect_category(d->in);
     u32 out = 0;
@@ -451,6 +462,24 @@ static ZydisRegister gpr_reg(Lift* L, u32 g, u32 size) {
     return r8[g & 3];
 }
 
+// Stack arguments at a call: `min` slots (what the callee reads), extended over the slots stored since the previous
+// call when `extend`; a stored double / int64 covers two x86 slots and is read as one argument.
+static u32 call_stack_args(Lift* L, const CallConvDesc* cc, i64 sp, u32 min, bool extend, u32* args, u32* n) {
+    u32 added = 0;
+    for (u32 k = 0; k < 16 && *n < 44;) {
+        const i64 off = sp + cc->home_space + (i64)k * cc->ptr_size;
+        u32 wsz = 0;
+        for (u32 j = 0; j < L->nwritten; ++j)
+            if (L->written[j] == (i32)off && L->wsize[j] > wsz) wsz = L->wsize[j];
+        if (k >= min && !(extend && wsz)) break;
+        const u32 sz = wsz > cc->ptr_size && wsz <= 8 ? wsz : cc->ptr_size;
+        args[(*n)++] = rd_stack(L, off, sz);
+        ++added;
+        k += sz / cc->ptr_size;
+    }
+    return added;
+}
+
 // Call arguments: from the prototype, the callee summary, or every candidate register (pruned after SSA by
 // pir_prune_calls) plus the stack slots written since the previous call.
 static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
@@ -497,29 +526,20 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
         const u32 nr = sum->int_args < niregs ? sum->int_args : niregs;
         for (u32 i = 0; i < nr; ++i) {
             const bool fl = ccc->positional && ((sum->float_mask >> i) & 1);
-            args[n++] = fl ? trunc(L, loc_val(L, ccc->float_args[i]), 8) : loc_val(L, iregs[i]);
+            const u32 w = i < 6 && sum->int_width[i] && sum->int_width[i] < ccc->ptr_size ? sum->int_width[i] : ccc->ptr_size;
+            args[n++] = fl ? trunc(L, loc_val(L, ccc->float_args[i]), 8) : trunc(L, loc_val(L, iregs[i]), w);
         }
         if (!ccc->positional)
             for (u32 i = 0; i < ccc->float_arg_count && i < 8; ++i)
                 if ((sum->float_mask >> i) & 1) args[n++] = trunc(L, loc_val(L, ccc->float_args[i]), 8);
-        for (u32 i = 0; i < sum->stack_args && n < 44 && sp_ok; ++i)
-            args[n++] = rd_stack(L, sp + ccc->home_space + (i64)i * ccc->ptr_size, ccc->ptr_size);
-        nstack = sum->stack_args;
+        // variadic callees read fewer stack slots than the caller stores: take the slots written for this call too
+        if (sp_ok) nstack = call_stack_args(L, ccc, sp, sum->stack_args, sum->variadic != 0, args, &n);
     } else {
         // Unknown callee: all register candidates (pruned after SSA) + stack slots written since the last call.
         for (u32 i = 0; i < niregs; ++i) args[n++] = loc_val(L, iregs[i]);
         nreg = niregs;
         for (u32 i = 0; i < ccc->float_arg_count; ++i) args[n++] = loc_val(L, ccc->float_args[i]);
-        if (sp_ok) {
-            for (u32 k = 0; k < 16 && n < 44; ++k) {
-                const i64 off = sp + ccc->home_space + (i64)k * ccc->ptr_size;
-                bool w = false;
-                for (u32 j = 0; j < L->nwritten; ++j) w |= L->written[j] == (i32)off;
-                if (!w) break;
-                args[n++] = rd_stack(L, off, ccc->ptr_size);
-                ++nstack;
-            }
-        }
+        if (sp_ok) nstack = call_stack_args(L, ccc, sp, 0, true, args, &n);
     }
     const u32 op = place(L, pir_op(f, P_CALL, 0, L->mem, args, n));
     PirOp& o = f->ops.data[op];
@@ -806,7 +826,7 @@ static bool lift_sse(Lift* L) {
         case ZYDIS_MNEMONIC_VXORPD: case ZYDIS_MNEMONIC_VPXOR: case ZYDIS_MNEMONIC_VPXORD: case ZYDIS_MNEMONIC_VPXORQ:
             if (op[s1].type == ZYDIS_OPERAND_TYPE_REGISTER && op[s2].type == ZYDIS_OPERAND_TYPE_REGISTER &&
                 op[s1].reg.value == op[s2].reg.value && op[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
-                wr_reg(L, op[0].reg.value, cst(L, 0, opsize(op[0]) > 8 ? 8 : opsize(op[0])));
+                wr_reg(L, op[0].reg.value, cst(L, 0, opsize(op[0])));       // the whole register (xmm / ymm) is zero
                 return true;
             }
             return false;
@@ -1018,10 +1038,11 @@ static void lift_insn(Lift* L) {
                 case ZYDIS_MNEMONIC_ADC: r = bin(L, P_ADD, bin(L, P_ADD, a, b), zext(L, cond(L, CC_B), s)); fk = FK_UNKNOWN; break;
                 default: r = bin(L, P_SUB, bin(L, P_SUB, a, b), zext(L, cond(L, CC_B), s)); fk = FK_UNKNOWN; break;
             }
-            wr(L, 0, r);
+            // flags first: `a` may name the destination register itself, which the write below redefines
             if (fk == FK_LOGIC) set_flags(L, FK_LOGIC, r);
             else if (fk == FK_UNKNOWN) set_flags(L, FK_UNKNOWN, NONE);
             else set_flags(L, fk, a, b);
+            wr(L, 0, r);
             return;
         }
         case ZYDIS_MNEMONIC_CMP: {
@@ -1038,14 +1059,15 @@ static void lift_insn(Lift* L) {
         case ZYDIS_MNEMONIC_INC: case ZYDIS_MNEMONIC_DEC: {
             const u32 a = rd(L, 0);
             const u32 r = bin(L, m == ZYDIS_MNEMONIC_INC ? P_ADD : P_SUB, a, cst(L, 1, vsize(L, a)));
-            wr(L, 0, r);
             set_flags(L, m == ZYDIS_MNEMONIC_INC ? FK_INC : FK_DEC, a);
+            wr(L, 0, r);
             return;
         }
         case ZYDIS_MNEMONIC_NEG: {
             const u32 a = rd(L, 0);
-            wr(L, 0, tmp(L, P_NEG, (u8)vsize(L, a), 1, a));
+            const u32 r = tmp(L, P_NEG, (u8)vsize(L, a), 1, a);
             set_flags(L, FK_NEG, a);
+            wr(L, 0, r);
             return;
         }
         case ZYDIS_MNEMONIC_NOT: {

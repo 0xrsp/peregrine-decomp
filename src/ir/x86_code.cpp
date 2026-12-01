@@ -342,6 +342,9 @@ void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, con
                     break;
                 case ZYDIS_MNEMONIC_AND:
                     if (src.kind == AV_CONST && cur.kind == AV_CONST) nv = { cur.v & src.v, AV_CONST };
+                    // stack realignment (and esp, -16): keep tracking as if the entry stack pointer were aligned;
+                    // locals below are then addressed consistently through the realigned pointer
+                    else if (src.kind == AV_CONST && cur.kind == AV_SP && g == AR_SP) nv = { cur.v & src.v, AV_SP };
                     break;
                 case ZYDIS_MNEMONIC_OR:
                     if (src.kind == AV_CONST && cur.kind == AV_CONST) nv = { cur.v | src.v, AV_CONST };

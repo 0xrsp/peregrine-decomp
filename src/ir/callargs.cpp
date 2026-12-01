@@ -70,7 +70,7 @@ void pir_prune_calls(PirFunc* f) {
             const u32 total = op->nsrc < 48 ? op->nsrc : 48;
             const u32* s = pir_srcs(f, op);
             for (u32 i = 0; i < total; ++i) src[i] = s[i];
-            for (u32 i = 0; i < nr && 2 + i < total; ++i) src[2 + i] = scalar_arg(f, oi, src[2 + i], false);
+            for (u32 i = 2; i < total; ++i) src[i] = scalar_arg(f, oi, src[i], false);
             // variadic callees read every register: trailing registers still clobbered by an earlier call are no arguments
             u32 m = total;
             if (m == 2 + nr)
@@ -160,8 +160,16 @@ static u32 low_size(PirFunc* f, u32 v, u32 depth) {
     const PirOp* d = pir_def(f, v);
     if (!d) return 0;
     switch (d->kind) {
-        case P_ZEXT: case P_SEXT: return vsz(f, d->src[0]);
-        case P_INSERT: return d->aux2 == 0 ? vsz(f, d->src[1]) : vsz(f, v);
+        case P_ZEXT: case P_SEXT: {
+            // a 32-bit result zero-extended to rax is an int; a byte extended to eax is still an int
+            const u32 in = vsz(f, d->src[0]);
+            return in >= 4 ? in : (vsz(f, v) < 4 ? vsz(f, v) : 4);
+        }
+        case P_INSERT: {
+            if (d->aux2) return vsz(f, v);
+            const u32 in = depth < 8 ? low_size(f, d->src[1], depth + 1) : 0;
+            return in ? in : vsz(f, d->src[1]);
+        }
         case P_COPY: return depth < 8 ? low_size(f, d->src[0], depth + 1) : vsz(f, v);
         case P_UNDEF: return 0;
         case P_PHI: {

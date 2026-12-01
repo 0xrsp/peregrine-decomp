@@ -503,6 +503,11 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
                     if (bc && !y) return to_copy(f, oi, a);
                     if (bc && da && da->kind == P_ADD && is_c(f, da->src[1]))
                         return set2(f, oi, P_ADD, da->src[0], pir_const(f, cv(f, da->src[1]) + y, (u8)sz));
+                    // (&stack[k] + x) + c  ->  &stack[k + c] + x
+                    if (bc && da && da->kind == P_ADD && pir_is_stack_const(f, da->src[0])) {
+                        const u32 nb = pir_stack_const(f, (i64)cv(f, da->src[0]) + pir_sext(y, sz), (u8)sz);
+                        return set2(f, oi, P_ADD, nb, da->src[1]);
+                    }
                     if (const PirOp* db = pir_def(f, b))
                         if (db->kind == P_NEG) return set2(f, oi, P_SUB, a, db->src[0]);
                     if (!bc) {

@@ -137,11 +137,20 @@ static void prepare(OutState* O) {
             if (op.kind == P_SAR || op.kind == P_SDIV || op.kind == P_SREM || op.kind == P_SEXT) O->sign.data[op.dst] += 1;
         }
     }
+    // signedness of a low part counts for the whole register value (parameters are read through TRUNC)
+    for (u32 oi = no; oi-- > 0;) {
+        if (!live_op(f, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        if ((op.kind == P_TRUNC && op.aux2 == 0) || op.kind == P_COPY)
+            if (op.src[0] < nv && op.dst < nv) O->sign.data[op.src[0]] += O->sign.data[op.dst];
+    }
     // float through copies / phis / selects
     for (u32 iter = 0; iter < 3; ++iter)
         for (u32 oi = 0; oi < no; ++oi) {
             if (!live_op(f, oi)) continue;
             const PirOp& op = f->ops.data[oi];
+            // a float read from the low part of a vector register: the register (web) holds that float
+            if (op.kind == P_TRUNC && op.aux2 == 0 && O->isf.data[op.dst] && op.src[0] < nv) { O->isf.data[op.src[0]] = 1; continue; }
             if (op.kind != P_PHI && op.kind != P_COPY && op.kind != P_SELECT) continue;
             const u32* s = pir_srcs(f, &op);
             const u32 from = op.kind == P_SELECT ? 1 : 0;
@@ -557,10 +566,45 @@ static void assign_vars(OutState* O) {
     for (u32 v = 0; v < O->nvals; ++v) {
         const PirVal& x = f->vals.data[v];
         if (x.kind != V_SSA || x.def != NONE || x.loc == NONE || !x.uses) continue;
+        if (!f->cc->positional && f->locs.data[x.loc].space == LS_STACK) continue;     // below, by offset and width
         const int p = arg_position(O, f->locs.data[x.loc], nreg_x86);
         if (p < 0 || p >= 32) continue;
-        if (pv[p] == NONE) { pv[p] = v; psize[p] = web_width(O, v); }
+        // Win64 positions are shared by rcx.. and xmm0..: an integer register wins unless only the float one is read
+        const bool is_int = f->locs.data[x.loc].space != LS_REG || f->locs.data[x.loc].reg < 16;
+        if (pv[p] == NONE || (is_int && f->locs.data[f->vals.data[pv[p]].loc].space == LS_REG &&
+                              f->locs.data[f->vals.data[pv[p]].loc].reg >= 16)) {
+            pv[p] = v;
+            psize[p] = web_width(O, v);
+        }
         if ((u32)p + 1 > O->nparams) O->nparams = (u32)p + 1;
+    }
+    if (!f->cc->positional) {
+        // stack parameters in offset order; a double takes two slots, unused slots in between are unnamed params
+        struct SP { i32 off; u32 v; };
+        SP sps[32];
+        u32 ns = 0;
+        for (u32 v = 0; v < O->nvals && ns < 32; ++v) {
+            const PirVal& x = f->vals.data[v];
+            if (x.kind != V_SSA || x.def != NONE || x.loc == NONE || !x.uses) continue;
+            const PirLoc& l = f->locs.data[x.loc];
+            if (l.space != LS_STACK || l.off < f->cc->stack_arg_offset) continue;
+            u32 j = ns++;
+            while (j && sps[j - 1].off > l.off) { sps[j] = sps[j - 1]; --j; }
+            sps[j] = SP{ l.off, v };
+        }
+        u32 pos = f->cc->int_arg_count ? f->cc->int_arg_count : nreg_x86;
+        if (O->nparams > pos) pos = O->nparams;
+        i32 expect = f->cc->stack_arg_offset;
+        const i32 slot = f->cc->ptr_size;
+        for (u32 i = 0; i < ns && pos < 32; ++i) {
+            while (expect + slot <= sps[i].off && pos < 31) { ++pos; expect += slot; }
+            pv[pos] = sps[i].v;
+            psize[pos] = web_width(O, sps[i].v);
+            const u32 w = f->locs.data[f->vals.data[sps[i].v].loc].size;
+            expect = sps[i].off + (i32)((w + slot - 1) / slot) * slot;
+            ++pos;
+        }
+        if (pos > O->nparams && ns) O->nparams = pos;
     }
     DecompProto proto;
     const bool has_proto = decomp_proto(O->dc, f->an->funcs[f->func].start, &proto) && proto.nargs != 0xFF;
@@ -781,7 +825,7 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf) {
         // address of an escaped stack variable
         for (u32 i = 0; i < O->vars.count; ++i)
             if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) {
-                tok(O, TK_PUNCT, "&");
+                if (!O->vars.data[i].arr) tok(O, TK_PUNCT, "&");     // arrays decay to char *
                 tok(O, TK_VAR, var_name(O, i), i);
                 return;
             }
@@ -957,6 +1001,11 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
         if (d.kind == P_CALLOUT) {
             call_expr(O, f->vals.data[d.src[0]].def);
             return;
+        }
+        // low part of a variable declared at that width: the variable itself
+        if (d.kind == P_TRUNC && d.aux2 == 0) {
+            const u32 sv = var_of(O, d.src[0]);
+            if (sv != NONE && O->vars.data[sv].size == d.size) { ex(O, d.src[0], ctx, want); return; }
         }
         // sign-sensitive use of an expression with the other signedness: cast
         if (want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != value_uns(O, v)) {
@@ -1347,6 +1396,26 @@ static void statement(OutState* O, u32 oi) {
     nl(O);
 }
 
+// Terminator op of a block, or NONE.
+static u32 term_of(const PirFunc* f, u32 b) {
+    const PirBlock& B = f->blocks.data[b];
+    for (u32 k = B.count; k-- > 0;) {
+        const u32 oi = f->order.data[B.first + k];
+        if (f->ops.data[oi].flags & OPF_DEAD) continue;
+        return pir_is_terminator(f->ops.data[oi].kind) ? oi : NONE;
+    }
+    return NONE;
+}
+
+// Conditional branch on a constant: the successor index always taken, else -1.
+static int const_branch(const PirFunc* f, u32 b) {
+    const u32 t = term_of(f, b);
+    if (t == NONE || f->ops.data[t].kind != P_CBRANCH || f->blocks.data[b].nsucc < 2) return -1;
+    const u32 c = f->ops.data[t].src[0];
+    if (!pir_is_int(f, c)) return -1;
+    return f->vals.data[c].c ? 0 : 1;
+}
+
 static void terminator(OutState* O, u32 b, u32 next) {
     PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
@@ -1383,6 +1452,12 @@ static void terminator(OutState* O, u32 b, u32 next) {
             return;
         case P_CBRANCH: {
             if (B.nsucc < 2) return;
+            const int cb = const_branch(f, b);
+            if (cb >= 0) {
+                edge_copies(O, b, succ[cb]);
+                if (succ[cb] != next || O->il) { addr_prefix(O, term); ind(O); gotoblk(O, succ[cb]); nl(O); }
+                return;
+            }
             const u32 t = succ[0], fl = succ[1];
             const bool tc = has_copies(O, b, t);
             addr_prefix(O, term);
@@ -1531,7 +1606,14 @@ static void header(OutState* O) {
     const u8 rk = f->ret_kind;
     if (rk == RET_VOID || rk == RET_UNKNOWN) tok(O, TK_TYPE, "void");
     else if (rk == RET_FLOAT || rk == RET_X87) type_tok(O, f->ret_size ? f->ret_size : 8, true, false);
-    else type_tok(O, f->ret_size ? f->ret_size : f->ptr, false, false);
+    else {
+        int votes = 0;
+        for (u32 i = 0; i < f->ops.count; ++i) {
+            const PirOp& op = f->ops.data[i];
+            if (op.kind == P_RET && op.nsrc && op.src[0] != NONE && live_op(f, i)) votes += value_uns(O, op.src[0]) ? -1 : 1;
+        }
+        type_tok(O, f->ret_size ? f->ret_size : f->ptr, false, votes < 0);
+    }
     sp(O);
     if (f->cc->name[0]) { tok(O, TK_KEYWORD, f->cc->name); sp(O); }
     tok(O, TK_FUNC, name, f->an->funcs[f->func].start);
@@ -1613,17 +1695,39 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     const u32 nb = f->blocks.count;
     vresize(&O->need_label, nb, 0);
     O->order.count = 0;
+    // reachability without the never-taken edges of constant branches (inlined cookie checks, folded conditions)
+    {
+        Vec<u32> work = {};
+        vresize(&O->need_label, nb, 0);
+        O->need_label.data[f->entry] = 1;
+        vec_push(&work, f->entry);
+        while (work.count) {
+            const u32 b = work.data[--work.count];
+            const PirBlock& B = f->blocks.data[b];
+            const int cb = const_branch(f, b);
+            for (u32 k = 0; k < B.nsucc; ++k) {
+                const u32 s = f->succs.data[B.succ + k];
+                if ((cb >= 0 && (int)k != cb) || O->need_label.data[s]) continue;
+                O->need_label.data[s] = 1;
+                vec_push(&work, s);
+            }
+        }
+        vec_free(&work);
+    }
     for (u32 b = 0; b < nb; ++b)
-        if (f->blocks.data[b].rpo != NONE) vec_push(&O->order, b);
+        if (f->blocks.data[b].rpo != NONE && O->need_label.data[b]) vec_push(&O->order, b);
     // labels: blocks that are entered other than by falling through from the previous block in this order
+    memset(O->need_label.data, 0, nb);
     for (u32 i = 0; i < O->order.count; ++i) {
         const u32 b = O->order.data[i];
         const PirBlock& B = f->blocks.data[b];
         const u32 next = i + 1 < O->order.count ? O->order.data[i + 1] : NONE;
+        const int cb = const_branch(f, b);
         for (u32 k = 0; k < B.nsucc; ++k) {
             const u32 s = f->succs.data[B.succ + k];
+            if (cb >= 0 && (int)k != cb) continue;
             if (s != next || il || has_copies(O, b, s)) O->need_label.data[s] = 1;
-            if (k == 0 && B.nsucc == 2) O->need_label.data[s] = 1;   // taken edge of a conditional
+            if (k == 0 && B.nsucc == 2 && cb < 0) O->need_label.data[s] = 1;   // taken edge of a conditional
         }
     }
     if (!il) header(O);

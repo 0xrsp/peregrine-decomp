@@ -121,6 +121,31 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
             bd |= id;
             if (!d.ok) continue;
             if ((id & 1) && d.in.meta.category != ZYDIS_CATEGORY_CALL) writes_ax = true;
+            // argument widths: how wide each argument register is read (int vs pointer parameters)
+            if (d.in.mnemonic != ZYDIS_MNEMONIC_PUSH && !zero_idiom(d))
+                for (u32 k = 0; k < d.in.operand_count; ++k) {
+                    const ZydisDecodedOperand& o = d.op[k];
+                    u32 sz = 0, off = 0;
+                    int gs[2] = { -1, -1 };
+                    if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) {
+                        gs[0] = gpr_of(o.reg.value, &sz, &off);
+                    } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                        // a dereference needs the full pointer; lea only the destination's width
+                        gs[0] = gpr_of(o.mem.base, &sz, &off);
+                        gs[1] = gpr_of(o.mem.index, &sz, &off);
+                        sz = o.mem.type == ZYDIS_MEMOP_TYPE_AGEN ? d.op[0].size / 8 : cc->ptr_size;
+                        if (o.mem.type == ZYDIS_MEMOP_TYPE_AGEN && gs[0] >= 0 && t.valid && t.r[gs[0]].kind == AV_SP &&
+                            t.r[gs[0]].v + o.mem.disp.value >= (i64)cc->ptr_size)
+                            s->variadic = 1;                // address of the argument area: va_start
+                    }
+                    const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
+                    const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
+                    for (u32 q = 0; q < 2; ++q) {
+                        if (gs[q] < 0) continue;
+                        for (u32 r = 0; r < nr && r < 6; ++r)
+                            if ((regs ? regs[r] : (r ? AR_DX : AR_CX)) == (u8)gs[q] && s->int_width[r] < sz) s->int_width[r] = (u8)sz;
+                    }
+                }
             if (d.in.mnemonic == ZYDIS_MNEMONIC_RET) {
                 if (d.in.operand_count_visible && d.op[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) s->ret_pop = (u16)d.op[0].imm.value.u;
                 if (!x64 && t.ftop == -1) x87_ret = true;
@@ -136,7 +161,8 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                     if (g < 0 || t.r[g].kind != AV_SP) continue;
                     const i64 so = t.r[g].v + o.mem.disp.value;
                     if (so >= cc->stack_arg_offset && so < 0x400) {
-                        const u32 k2 = (u32)((so - cc->stack_arg_offset) / cc->ptr_size) + 1;
+                        const u32 top = (u32)(so - cc->stack_arg_offset) + (o.size / 8 ? o.size / 8 : 1);
+                        const u32 k2 = (top + cc->ptr_size - 1) / cc->ptr_size;
                         if (k2 > stack_args) stack_args = k2;
                     }
                 }

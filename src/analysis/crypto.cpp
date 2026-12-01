@@ -120,8 +120,7 @@ void free_patterns(CryptoPatternSet* ps) {
     free(ps->buckets);
 }
 
-bool scan_data(const Analysis* a, const CryptoPatternSet* ps, Vec<CryptoHit>* out) {
-    const Image* img = &a->prog->img;
+bool scan_data(const Image* img, const CryptoPatternSet* ps, Vec<CryptoHit>* out) {
     for (u32 s = 0; s < img->seg_count; ++s) {
         const Segment& seg = img->segs[s];
         const u64 lo = seg.rva;
@@ -193,8 +192,38 @@ int cmp_code(const void* x, const void* y) {
     return p->rva < q->rva ? -1 : p->rva > q->rva;
 }
 
+// Every value x86_imm_values can report (imm32 / imm64 / disp32, or its negation) has its low 32 bits as four
+// consecutive instruction bytes. A bitmap over the low 32 bits of the constants (and their negations) screens
+// instructions before the decode: no window hits -> no match is possible.
+struct ConstScreen {
+    u64 bits[1024];         // 64 Ki bits
+};
+
+u32 screen_slot(u32 w) { return (w * 0x9E3779B1u) >> 16; }
+
+void screen_build(ConstScreen* cs) {
+    memset(cs->bits, 0, sizeof(cs->bits));
+    for (u32 i = 0; i < ARRAY_COUNT(CONSTS); ++i) {
+        const u32 lo = (u32)CONSTS[i].value;
+        const u32 slots[2] = { screen_slot(lo), screen_slot(0u - lo) };
+        for (u32 k = 0; k < 2; ++k) cs->bits[slots[k] >> 6] |= 1ull << (slots[k] & 63);
+    }
+}
+
+bool screen_hit(const ConstScreen* cs, const u8* code, u32 len) {
+    for (u32 k = 0; k + 4 <= len; ++k) {
+        u32 w;
+        memcpy(&w, code + k, 4);
+        const u32 slot = screen_slot(w);
+        if (cs->bits[slot >> 6] & (1ull << (slot & 63))) return true;
+    }
+    return false;
+}
+
 bool scan_code(const Analysis* a, Vec<CryptoHit>* out) {
     const Image* img = &a->prog->img;
+    ConstScreen screen;
+    screen_build(&screen);
     // Groups by name (the generated table repeats the literals).
     const char* groups[64];
     u32 ngroups = 0;
@@ -216,6 +245,7 @@ bool scan_code(const Analysis* a, Vec<CryptoHit>* out) {
                 const Insn& in = a->insns[k];
                 if (in.len < 5) continue;                       // no room for a 32-bit immediate / displacement
                 const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
+                if (!screen_hit(&screen, img->mem + in.rva, in.len < avail ? in.len : avail)) continue;
                 u64 vals[4];
                 u32 nv = x86_imm_values(img->arch, img->mem + in.rva, avail, vals, 2);
                 for (u32 v = 0, n0 = nv; v < n0; ++v)          // `sub x, K` is often emitted as `add x, -K`
@@ -261,13 +291,28 @@ bool scan_code(const Analysis* a, Vec<CryptoHit>* out) {
 
 u32 crypto_signature_count() { return (u32)ARRAY_COUNT(SIGS); }
 
-bool crypto_scan(Analysis* a) {
+void crypto_scan_data(CryptoDataScan* s) {
+    CryptoPatternSet ps = {};
+    s->ok = build_patterns(&ps) && scan_data(s->img, &ps, &s->hits);
+    free_patterns(&ps);
+}
+
+bool crypto_scan(Analysis* a, CryptoDataScan* pre) {
     a->crypto = nullptr;
     a->crypto_count = 0;
-    CryptoPatternSet ps = {};
     Vec<CryptoHit> hits = {};
-    bool ok = build_patterns(&ps) && scan_data(a, &ps, &hits) && scan_code(a, &hits) && finish_data(&a->arena, &hits);
-    free_patterns(&ps);
+    bool ok;
+    if (pre) {
+        hits = pre->hits;
+        pre->hits = {};
+        ok = pre->ok;
+    } else {
+        CryptoDataScan s = { &a->prog->img, {}, false };
+        crypto_scan_data(&s);
+        hits = s.hits;
+        ok = s.ok;
+    }
+    ok = ok && scan_code(a, &hits) && finish_data(&a->arena, &hits);
     if (ok) {
         a->crypto = arena_push_array<CryptoHit>(&a->arena, hits.count ? hits.count : 1);
         ok = a->crypto != nullptr;

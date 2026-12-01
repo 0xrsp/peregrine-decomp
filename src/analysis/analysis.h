@@ -107,6 +107,29 @@ struct SegRun {
 };
 constexpr u32 NO_CS = 0xFFFFFFFFu;
 
+// Per-pass wall time (AnalysisStats.ms_pass): what `info` prints as the pass table.
+enum AnalysisPass : u8 {
+    PASS_PREPARE,       // fixed seeds, signature index, noreturn imports, RTTI scan
+    PASS_WORKLIST,      // recursive descent (incl. overlap decoding)
+    PASS_SWITCHES,      // jump-table slices
+    PASS_META_SEEDS,    // EH / vftable seeds
+    PASS_DATA_PTRS,     // pointers from data
+    PASS_GAPS,          // gap analysis
+    PASS_CFG,           // sort, blocks, functions
+    PASS_NORETURN,      // noreturn inference
+    PASS_SIGS,          // signature matching
+    PASS_XREFS,
+    PASS_STRINGS,
+    PASS_EH_TABLES,
+    PASS_FRAMES,
+    PASS_FINISH,        // labels, copies into the generation arena
+    PASS_OBJC,
+    PASS_CRYPTO,
+    PASS_SYSCALLS,
+    PASS_COUNT
+};
+const char* analysis_pass_name(u32 pass);
+
 struct AnalysisStats {
     f64 ms_discover, ms_cfg, ms_xrefs, ms_strings, ms_depth, ms_total;   // ms_depth: EH tables + RTTI + frames
     u32 rounds;                       // discovery rounds until the noreturn set was stable
@@ -118,6 +141,7 @@ struct AnalysisStats {
     u32 sig_sets;                     // signature sets used
     u32 sig_matches;                  // functions named by signatures
     f64 ms_sigs;
+    f64 ms_pass[PASS_COUNT];          // AnalysisPass
 };
 
 struct Analysis {

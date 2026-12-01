@@ -109,6 +109,9 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
             jw_key(w, "signatures"); jw_f64(w, s.ms_sigs);
             jw_key(w, "depth"); jw_f64(w, s.ms_depth);
             jw_key(w, "total"); jw_f64(w, p->load_ms + s.ms_total);
+            jw_key(w, "passes"); jw_obj_begin(w);
+            for (u32 i = 0; i < PASS_COUNT; ++i) { jw_key(w, analysis_pass_name(i)); jw_f64(w, s.ms_pass[i]); }
+            jw_obj_end(w);
             jw_obj_end(w);
         }
         jw_key(w, "symbols"); jw_u64(w, img->sym_count);
@@ -149,6 +152,10 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
         out_text(o, "timing      load %.2f ms, discovery %.2f ms, cfg %.2f ms (%u rounds), xrefs %.2f ms, strings %.2f ms, "
                     "depth %.2f ms, signatures %.2f ms, total %.2f ms\n",
                  p->load_ms, s.ms_discover, s.ms_cfg, s.rounds, s.ms_xrefs, s.ms_strings, s.ms_depth, s.ms_sigs, p->load_ms + s.ms_total);
+    if (!ctx->deterministic) {
+        out_text(o, "passes     ");
+        for (u32 i = 0; i < PASS_COUNT; ++i) out_text(o, " %s %.1f%s", analysis_pass_name(i), s.ms_pass[i], i + 1 < PASS_COUNT ? "," : "\n");
+    }
     write_segments(ctx, o);
     return true;
 }

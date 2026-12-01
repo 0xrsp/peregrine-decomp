@@ -1676,6 +1676,15 @@ the main commands; new rows can add a `GOLDEN[]` line.
   orthogonal connectors instead of re-running the router (cheap, predictable). The Proximity graph is a mode of the
   Call graph panel (no new panel id / hotkey): items are functions, imports, strings and data, edges keep the lowest
   xref kind per pair; jumps inside a function are dropped.
+- 2026-12-01 — **Pass timings + jobs** (performance pass after M4 / signatures / crypto / syscalls landed):
+  `AnalysisStats.ms_pass[PASS_COUNT]` times every pass (`info` prints a `passes` line, JSON `timing_ms.passes`).
+  `core/jobs.*` is a minimal fork / join (one Win32 thread per job, `PG_NO_JOBS=1` runs everything inline for A/B
+  and debugging): the crypto table scan (image bytes only) runs during discovery, stack frames run next to names /
+  xrefs / strings / EH tables and are themselves split over up to 8 threads by instruction count (per-range slot
+  lists concatenated in function order: identical output). Only the main thread touches the generation arena.
+  Discovery keeps a decode cache across rounds (raw `x86_decode` results by address over the executable span);
+  the crypto immediate scan screens instructions by a 64 Ki-bit filter over the constants' low 32 bits (and their
+  negations) before decoding.
 
 ## 13. Open questions
 
@@ -2080,3 +2089,33 @@ functions named, 0 wrong, x64 and x86; with the CRT sets the library's fatal wra
 `exit`. Matching cost: 1–3 ms per fixture, ~5 ms on ntdll (4 800 functions, 3 rounds; 9 CRT-like matches there).
 Function recall / precision against the PDBs is unchanged (the misses are not CRT noreturn cases). Reader fuzz:
 4 000 mutated sets (half with a fixed-up CRC), 0 crashes.
+
+### Analysis performance pass (2026-12-01, release, best of 10, machine shared with other builds)
+
+Per-pass wall time in ms (`info` → `passes`), with jobs / single-threaded (`PG_NO_JOBS=1`):
+
+| Pass | ntdll x64 | | kernelbase x64 | | shell32 x64 | |
+|---|---|---|---|---|---|---|
+| | jobs | single | jobs | single | jobs | single |
+| prepare (seeds, sig index, RTTI; single: + crypto data) | 0.7 | 7.3 | 2.7 | 13.7 | 1.6 | 23.3 |
+| worklist (3 / 3 / 2 rounds) | 47.6 | 44.6 | 63.0 | 56.2 | 149.0 | 149.7 |
+| switches | 4.2 | 4.3 | 10.8 | 8.4 | 9.0 | 8.5 |
+| gaps | 5.3 | 5.0 | 3.4 | 3.4 | 16.6 | 16.1 |
+| data ptrs + meta seeds | 0.4 | 0.4 | 5.1 | 5.1 | 4.2 | 4.1 |
+| cfg (+ noreturn) | 43.4 | 42.1 | 66.2 | 52.0 | 113.7 | 105.5 |
+| signatures | 6.0 | 5.4 | 9.8 | 8.6 | 62.0 | 57.8 |
+| xrefs + strings | 9.1 | 8.4 | 27.4 | 16.8 | 38.8 | 33.0 |
+| eh tables | 0.2 | 0.2 | 0.2 | 0.2 | 1.8 | 1.5 |
+| frames (job: overlaps the rows above) | 5.4 | 23.2 | 11.0 | 26.4 | 24.9 | 97.0 |
+| finish (copies) | 3.6 | 2.7 | 6.2 | 3.1 | 9.1 | 8.6 |
+| crypto (code part; data part on a job) | 2.3 | 2.2 | 2.9 | 2.5 | 9.4 | 10.1 |
+| syscalls | 3.2 | 3.3 | 1.3 | 2.6 | 4.7 | 4.5 |
+| **total incl. load** | **129** | **152** | **~180–205** | **203** | **430** | **531** |
+
+Before this pass (same machine state): ntdll ~185–200 ms, shell32 ~530–580 ms. Fixes: decode cache across rounds
+(worklist 70 → 45 ms on ntdll), crypto immediate screen + data scan on a job (crypto 14 → 2 ms on the critical
+path), frames screen (earlier) + parallel frames (23 → 5 ms), switch passes skipped without new code. Outputs are
+unchanged: fixture accuracy and goldens identical, `info --json` / `crypto` identical with and without jobs, frame
+tables hashed identical on ntdll / shell32 / SysWOW64 ntdll. Remaining big items: the 2–3 discovery rounds (each
+re-decodes and re-builds the CFG: worklist + cfg ≈ 70 % of ntdll), signature matching on shell32 (first round).
+No large ELF on this machine (Docker's kernel is a bzImage / PE stub); ELF timing not measured here.

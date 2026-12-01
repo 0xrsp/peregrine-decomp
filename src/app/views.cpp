@@ -1,5 +1,8 @@
 #include "app/views.h"
+#include "app/calltree_view.h"
 #include "app/goto_ui.h"
+#include "app/graph_canvas.h"
+#include "app/graph_view.h"
 #include "app/hotkeys.h"
 #include "app/session.h"
 #include "core/timer.h"
@@ -23,10 +26,11 @@ static f32 s_zoom = 1.0f;
 // Docked panels. The focused one decides which hotkeys apply (hotkeys.h scopes).
 enum Panel : u8 {
     PANEL_LISTING, PANEL_FUNCTIONS, PANEL_STRINGS, PANEL_XREFS, PANEL_IMPORTS, PANEL_EXPORTS, PANEL_SEGMENTS, PANEL_INFO,
+    PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS,      // M5 graphs (graph_view.cpp, calltree_view.cpp)
     PANEL_COUNT, PANEL_NONE = 0xFF
 };
 static const char* const PANEL_NAMES[PANEL_COUNT] = { "Listing", "Functions", "Strings", "Xrefs", "Imports", "Exports",
-                                                      "Segments", "Info" };
+                                                      "Segments", "Info", "Graph", "Call graph", "Calls" };
 static u8 s_focus = PANEL_NONE;         // focused panel during the last frame
 static u8 s_focus_next = PANEL_NONE;    // collected while drawing this frame
 
@@ -201,10 +205,16 @@ void views_on_generation() {
     s_nav.scroll = SCROLL_CENTER;       // the listing's rows changed: find the cursor again
 }
 
-void views_zoom(int dir) {
+static void zoom_ui(int dir) {
     s_zoom = dir == 0 ? 1.0f : s_zoom + 0.1f * (f32)dir;
     if (s_zoom < 0.5f) s_zoom = 0.5f;
     if (s_zoom > 3.0f) s_zoom = 3.0f;
+}
+
+// Ctrl+Wheel from the shell: zooms the graph under the mouse (M5), else the UI.
+void views_zoom(int dir) {
+    if (dir && graph_canvas_wheel_zoom(dir)) return;
+    zoom_ui(dir);
 }
 
 static void focus_panel(u8 p) {
@@ -407,9 +417,10 @@ static void listing_command(u8 cmd) {
 static bool scope_active(u8 scope) {
     switch (scope) {
         case SCOPE_GLOBAL: return true;
-        case SCOPE_LISTING: return s_focus == PANEL_LISTING;
+        case SCOPE_LISTING: return s_focus == PANEL_LISTING || s_focus == PANEL_GRAPH;
         case SCOPE_LIST: return is_list(s_focus);
-        case SCOPE_NAV: return s_focus == PANEL_LISTING || is_list(s_focus);
+        case SCOPE_NAV: return s_focus == PANEL_LISTING || s_focus == PANEL_GRAPH || is_list(s_focus);
+        case SCOPE_GRAPH: return s_focus == PANEL_GRAPH || s_focus == PANEL_CALLGRAPH;
         default: return false;
     }
 }
@@ -447,13 +458,22 @@ static void run_command(u8 cmd) {
                 copy_text(buf);
             }
             break;
-        case CMD_ZOOM_IN: views_zoom(1); break;
-        case CMD_ZOOM_OUT: views_zoom(-1); break;
-        case CMD_ZOOM_RESET: views_zoom(0); break;
+        case CMD_ZOOM_IN: zoom_ui(1); break;
+        case CMD_ZOOM_OUT: zoom_ui(-1); break;
+        case CMD_ZOOM_RESET: zoom_ui(0); break;
         case CMD_RESET_LAYOUT: s_layout_built = false; break;
         case CMD_HELP: s_show_help = !s_show_help; break;
-        default:        // movement / follow / copy: the focused listing or list
-            if (s_focus == PANEL_LISTING) listing_command(cmd);
+        // M5 graphs
+        case CMD_TOGGLE_GRAPH:
+            if (s_focus == PANEL_GRAPH) { focus_panel(PANEL_LISTING); s_nav.scroll = SCROLL_CENTER; }
+            else { focus_panel(PANEL_GRAPH); graph_view_reveal(); }
+            break;
+        case CMD_SHOW_GRAPH: focus_panel(PANEL_GRAPH); graph_view_reveal(); break;
+        case CMD_SHOW_CALLGRAPH: focus_panel(PANEL_CALLGRAPH); break;
+        case CMD_SHOW_CALLS: focus_panel(PANEL_CALLS); break;
+        case CMD_GRAPH_FIT: case CMD_GRAPH_ZOOM_IN: case CMD_GRAPH_ZOOM_OUT: case CMD_GRAPH_ZOOM_100: graph_canvas_command(cmd); break;
+        default:        // movement / follow / copy: the focused listing (or graph) or list
+            if (s_focus == PANEL_LISTING || s_focus == PANEL_GRAPH) listing_command(cmd);
             else if (is_list(s_focus)) list_command(s_focus, cmd);
             break;
     }
@@ -921,6 +941,21 @@ static void draw_listing() {
     ImGui::End();
 }
 
+// M5 graphs: Graph (CFG), Call graph, Calls. They read the cursor and report clicks (moves) and jumps.
+static void draw_graph_panels() {
+    static const u8 panels[] = { PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS };
+    for (u8 p : panels) {
+        GraphNav gn = { s_nav.cursor, RVA_NONE, RVA_NONE };
+        const char* title = PANEL_NAMES[p];
+        const bool focused = p == PANEL_GRAPH       ? graph_view_draw(title, g_ses.an, g_ses.generation, s_font_mono, &gn)
+                             : p == PANEL_CALLGRAPH ? callgraph_view_draw(title, g_ses.an, g_ses.generation, s_font_mono, &gn)
+                                                    : calltree_view_draw(title, g_ses.an, g_ses.generation, s_font_mono, &gn);
+        if (focused) s_focus_next = p;
+        if (gn.jump != RVA_NONE) navigate(gn.jump);
+        else if (gn.select != RVA_NONE) move_to(gn.select);
+    }
+}
+
 static void draw_status_bar() {
     const f32 h = ImGui::GetFrameHeight();
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
@@ -974,7 +1009,8 @@ static void draw_menu(bool* quit) {
     }
     if (ImGui::BeginMenu("View")) {
         static const u8 panel_cmds[PANEL_COUNT] = { CMD_SHOW_LISTING, CMD_SHOW_FUNCTIONS, CMD_SHOW_STRINGS, CMD_SHOW_XREFS,
-                                                    CMD_SHOW_IMPORTS, CMD_SHOW_EXPORTS, CMD_SHOW_SEGMENTS, CMD_SHOW_INFO };
+                                                    CMD_SHOW_IMPORTS, CMD_SHOW_EXPORTS, CMD_SHOW_SEGMENTS, CMD_SHOW_INFO,
+                                                    CMD_SHOW_GRAPH, CMD_SHOW_CALLGRAPH, CMD_SHOW_CALLS };
         for (u32 p = 0; p < PANEL_COUNT; ++p) menu_item(PANEL_NAMES[p], panel_cmds[p]);
         ImGui::Separator();
         menu_item("Zoom in", CMD_ZOOM_IN);
@@ -1033,6 +1069,9 @@ static void draw_help() {
                 { "Forward button", "Forward", "anywhere" },
                 { "Ctrl+Wheel", "Zoom", "anywhere" },
                 { "Ctrl+Tab", "Switch panels", "anywhere" },
+                { "Drag, Wheel", "Pan / scroll (Shift+Wheel: sideways)", "graphs" },
+                { "Ctrl+Wheel", "Zoom at the mouse", "graphs" },
+                { "Click, double-click", "Move the cursor to the line / follow its target (call graph: go to)", "graphs" },
             };
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -1085,6 +1124,9 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow("Exports", left_bottom);
     ImGui::DockBuilderDockWindow("Listing", main);
     ImGui::DockBuilderDockWindow("Xrefs", bottom);
+    ImGui::DockBuilderDockWindow("Graph", main);            // M5: tabs next to the listing / xrefs
+    ImGui::DockBuilderDockWindow("Call graph", main);
+    ImGui::DockBuilderDockWindow("Calls", bottom);
     ImGui::DockBuilderFinish(dock);
 }
 
@@ -1143,6 +1185,11 @@ static void script_state_line(u32 step) {
             s_nav.back_count, s_nav.fwd_count, s_lists[PANEL_FUNCTIONS].sel, s_lists[PANEL_STRINGS].sel,
             s_lists[PANEL_XREFS].sel, s_fn_filter.InputBuf, clip);
     if (goto_ui_is_open()) fprintf(s_script.out, "  goto: matches=%u highlighted=\"%s\"\n", goto_ui_match_count(), goto_ui_selected_name());
+    char graph[512];                    // M5
+    graph_view_state(graph, sizeof(graph));
+    fprintf(s_script.out, "  %s\n", graph);
+    callgraph_view_state(graph, sizeof(graph));
+    fprintf(s_script.out, "  %s\n", graph);
     fflush(s_script.out);
 }
 
@@ -1203,6 +1250,7 @@ void views_draw(bool* quit) {
     draw_xrefs();
     if (fresh_layout) ImGui::SetNextWindowFocus();  // keyboard focus starts in the listing
     draw_listing();
+    draw_graph_panels();
     draw_goto_popup(g_ses.an);
     draw_help();
     draw_about();

@@ -127,7 +127,9 @@ is saved when the session ends. Claude Code: `claude mcp add peregrine -- peregr
 ## Keyboard shortcuts
 
 The same list is in the app under **Help > Keyboard shortcuts** (`F1`). "Listing" and "lists" mean the key works
-while that panel has focus; the lists are Functions, Strings, Xrefs, Imports, Exports and Segments.
+while that panel has focus; the lists are Functions, Strings, Xrefs, Imports, Exports and Segments. The Graph
+panel is the listing's other face: every "listing" key also works there (moves go instruction by instruction and the
+graph follows the cursor). "Graphs" means the Graph and Call graph panels.
 
 ### File
 
@@ -179,6 +181,9 @@ cancels. A full hex address inside the image goes to that exact address unless y
 | `Alt+6` | Exports | anywhere |
 | `Alt+7`, `Shift+F7` | Segments | anywhere |
 | `Alt+8` | Info | anywhere |
+| `Space` | Switch between the listing and the graph (control flow of the cursor's function) | listing, graph |
+| `Ctrl+Shift+G` | Call graph (callers / callees around the cursor's function) | anywhere |
+| `Ctrl+Shift+T` | Calls (caller / callee trees) | anywhere |
 | `Ctrl+F` | Focus the filter box of the current list (from elsewhere: the Functions filter) | anywhere |
 | `Esc` | Clear the filter | lists |
 
@@ -205,6 +210,10 @@ In a filter box: `Enter` or `Down` keeps the filter and returns to the list, `Es
 | `Ctrl+-`, `Ctrl+Num-` | Zoom out | anywhere |
 | `Ctrl+0`, `Ctrl+Num0` | Reset zoom | anywhere |
 | `F1` | Keyboard shortcuts | anywhere |
+| `W` | Graph: fit the whole graph | graphs |
+| `=`, `Num+` | Graph: zoom in | graphs |
+| `-`, `Num-` | Graph: zoom out | graphs |
+| `1` | Graph: 100 % | graphs |
 | — | Reset the panel layout (**View > Reset layout**) | |
 
 ### Mouse and other
@@ -216,9 +225,14 @@ In a filter box: `Enter` or `Down` keeps the filter and returns to the list, `Es
 | Mouse Back / Forward buttons | Back / forward |
 | `Ctrl+Wheel` | Zoom |
 | `Ctrl+Tab` | Switch between panels |
+| Drag (any button), `Wheel` | Graphs: pan / scroll (`Shift+Wheel` sideways); drag in the overview moves the view |
+| `Ctrl+Wheel` over a graph | Zoom the graph at the mouse |
+| Click / double-click in the Graph | Move the cursor to that line / follow the instruction's target |
+| Double-click in the Call graph / Calls | Go to that function |
 
 While a text box has focus (Go to, filters) only these keep working: `Ctrl+O`, `Ctrl+W`, `Ctrl+R`, `Ctrl+G`,
-`Ctrl+E`, `Alt+Left`, `Alt+Right`, `Alt+1`..`Alt+8`, `Shift+F3` / `F7` / `F12`, the zoom keys and `F1`.
+`Ctrl+E`, `Alt+Left`, `Alt+Right`, `Alt+1`..`Alt+8`, `Shift+F3` / `F7` / `F12`, `Ctrl+Shift+G`, `Ctrl+Shift+T`, the
+zoom keys and `F1`.
 
 ## Tests
 

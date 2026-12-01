@@ -370,6 +370,48 @@ static void barycenter_layer(Ctx* c, u32 L, bool from_above, f32* key) {
     for (u32 i = 0; i < len; ++i) c->pos[nodes[i]] = i;
 }
 
+// Crossings among the edges of u and v (both directions) when u is left of v; NIL when too costly to count.
+static u32 pair_crossings(const Ctx* c, u32 u, u32 v) {
+    u32 n = 0;
+    for (u32 dir = 0; dir < 2; ++dir) {
+        const Csr& adj = dir ? c->down : c->up;
+        const u32* other = dir ? c->pe_down : c->pe_up;
+        const u32 ub = adj.first[u], ue = adj.first[u + 1], vb = adj.first[v], ve = adj.first[v + 1];
+        if ((u64)(ue - ub) * (ve - vb) > 4096) return NIL;
+        for (u32 i = ub; i < ue; ++i) {
+            const u32 pa = c->pos[other[adj.items[i]]];
+            for (u32 j = vb; j < ve; ++j) n += pa > c->pos[other[adj.items[j]]];
+        }
+    }
+    return n;
+}
+
+// Transposition: swap neighbors while that removes crossings (nodes with lane dummies beside them stay put).
+static void transpose(Ctx* c) {
+    auto pinned = [c](u32 v) { return c->attach[v] != NIL || (v < c->n && c->attached.first[v + 1] > c->attached.first[v]); };
+    for (u32 pass = 0; pass < 4; ++pass) {
+        bool improved = false;
+        for (u32 L = 0; L < c->K; ++L) {
+            u32* nodes = c->order + c->layer_first[L];
+            const u32 len = layer_len(c, L);
+            for (u32 i = 0; i + 1 < len; ++i) {
+                const u32 u = nodes[i], v = nodes[i + 1];
+                if (pinned(u) || pinned(v)) continue;
+                const u32 now = pair_crossings(c, u, v);
+                if (now == 0 || now == NIL) continue;
+                if (pair_crossings(c, v, u) < now) {
+                    nodes[i] = v;
+                    nodes[i + 1] = u;
+                    c->pos[v] = i;
+                    c->pos[u] = i + 1;
+                    improved = true;
+                }
+            }
+        }
+        if (!improved) break;
+    }
+}
+
 static bool order_nodes(Ctx* c) {
     const u32 n = c->n, vn = c->vn, K = c->K;
     c->layer_first = alloc<u32>(c->arena, (u64)K + 1);
@@ -427,6 +469,7 @@ static bool order_nodes(Ctx* c) {
     for (u32 it = 0; it < sweeps && best_cross > 0 && K > 1; ++it) {
         if ((it & 1) == 0) for (u32 L = 1; L < K; ++L) barycenter_layer(c, L, true, key);
         else for (u32 L = K - 1; L-- > 0;) barycenter_layer(c, L, false, key);
+        transpose(c);
         const u32 cross = count_crossings(c, seq, tree);
         if (cross < best_cross) {
             best_cross = cross;

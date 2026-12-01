@@ -168,6 +168,7 @@ static void block_sizes(const Analysis* a, const Func& f, LayoutSize* out) {
 
 struct LayoutRun {
     u32 funcs, failures, max_blocks;
+    u64 crossings;
     f64 total_ms, max_ms;
 };
 
@@ -188,6 +189,7 @@ static void layout_all(const Analysis* a, const char* what, u32 seg_limit, Layou
         const f64 ms = (timer_now() - t0) * 1000.0;
         run->funcs++;
         run->total_ms += ms;
+        if (ok) run->crossings += L.crossings;
         if (ms > run->max_ms) { run->max_ms = ms; run->max_blocks = g.block_count; }
         char buf[200];
         const char* problem = ok ? layout_problem(&L, sizes, g.block_count, g.edges, g.edge_count, g.block_count <= seg_limit,
@@ -202,6 +204,11 @@ static void layout_all(const Analysis* a, const char* what, u32 seg_limit, Layou
         }
     }
     arena_free(&arena);
+}
+
+static void print_run(const LayoutRun* run) {
+    printf("  %u functions, %.1f ms total, slowest %.2f ms (%u blocks), %llu crossings\n", run->funcs, run->total_ms, run->max_ms,
+           run->max_blocks, (unsigned long long)run->crossings);
 }
 
 static bool open_analyse(const char* path, Program* p, Analysis* a) {
@@ -230,7 +237,7 @@ TEST(test_layout_fixtures, "layout fixtures") {
         program_close(&p);
     }
     CHECK(run.funcs > 3000);
-    printf("  %u functions, %.1f ms total, slowest %.2f ms (%u blocks)\n", run.funcs, run.total_ms, run.max_ms, run.max_blocks);
+    print_run(&run);
 }
 
 TEST(test_layout_ntdll, "layout ntdll") {
@@ -241,7 +248,14 @@ TEST(test_layout_ntdll, "layout ntdll") {
     LayoutRun run = {};
     layout_all(&a, "ntdll", 120, &run);
     CHECK(run.funcs == a.func_count);
-    printf("  %u functions, %.1f ms total, slowest %.2f ms (%u blocks)\n", run.funcs, run.total_ms, run.max_ms, run.max_blocks);
+    print_run(&run);
+    Arena arena;
+    CHECK(arena_init(&arena, 1 * GiB));
+    CallGraph cg;
+    const f64 t0 = timer_now();
+    CHECK(callgraph_build(&cg, &a, &arena));
+    printf("  call graph: %u nodes, %u edges, %.2f ms\n", cg.node_count, cg.edge_count, (timer_now() - t0) * 1000.0);
+    arena_free(&arena);
     analysis_free(&a);
     program_close(&p);
 }

@@ -2,6 +2,7 @@
 //   pg-diff a.exe b.exe                  summary, timings, changed / unmatched functions
 //   pg-diff a.exe b.exe --func <va|name> side-by-side instruction diff of a function of A and its match
 //   pg-diff a.exe b.exe --all            also list every match
+//   --no-names: match without export / symbol names (the export truth line then measures accuracy); --quiet: no lists
 #include "diff/diff.h"
 #include "core/file.h"
 #include "core/timer.h"
@@ -45,6 +46,36 @@ static void print_func_diff(const DiffResult* r, u32 fa) {
     func_diff_free(&d);
 }
 
+// Exported functions present in both by name are the ground truth for real binaries (run with --no-names).
+static void export_truth(const DiffResult* r) {
+    const Image* ia = &r->a->prog->img;
+    const Image* ib = &r->b->prog->img;
+    u32 truth = 0, correct = 0, wrong = 0, unmatched = 0;
+    for (u32 i = 0; i < ia->export_count; ++i) {
+        const Export& ea = ia->exports[i];
+        if (!ea.name || ea.rva == RVA_NONE) continue;
+        const u32 fa = an_func_at(r->a, ea.rva);
+        if (fa == NONE) continue;
+        u32 fb = NONE;
+        for (u32 k = 0; k < ib->export_count && fb == NONE; ++k)
+            if (ib->exports[k].name && ib->exports[k].rva != RVA_NONE && !strcmp(ib->exports[k].name, ea.name))
+                fb = an_func_at(r->b, ib->exports[k].rva);
+        if (fb == NONE) continue;
+        ++truth;
+        const u32 p = diff_partner_of_a(r, fa);
+        if (p == fb) ++correct;
+        else if (p == NONE) { if (unmatched++ < 8) printf("  unmatched export %s (%u insns)\n", ea.name, r->a->funcs[fa].insn_count); }
+        else if (wrong++ < 8) {
+            char nb[256];
+            const DiffMatch& m = r->matches.data[r->a_to_b[fa]];
+            printf("  wrong export %s -> %s (%s %.2f, %u insns)\n", ea.name, an_func_name(r->b, p, nb, sizeof(nb)),
+                   match_round_name(m.round), m.score, r->a->funcs[fa].insn_count);
+        }
+    }
+    printf("export truth: %u exported functions in both, correct %u (%.1f%%), wrong %u, unmatched %u\n", truth, correct,
+           truth ? 100.0 * correct / truth : 0.0, wrong, unmatched);
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) { fprintf(stderr, "usage: pg-diff a.exe b.exe [--func va|name] [--all]\n"); return 2; }
     x86_init();
@@ -53,18 +84,22 @@ int main(int argc, char** argv) {
     const f64 t0 = timer_now();
     if (!open_analyse(&pa, &aa, argv[1]) || !open_analyse(&pb, &ab, argv[2])) return 1;
     const f64 t1 = timer_now();
+    DiffOptions opt = {};
+    for (int i = 3; i < argc; ++i) opt.ignore_names |= !strcmp(argv[i], "--no-names");
     DiffResult r;
-    if (!diff_run(&r, &aa, &ab, nullptr)) { fprintf(stderr, "diff failed\n"); return 1; }
+    if (!diff_run(&r, &aa, &ab, &opt)) { fprintf(stderr, "diff failed\n"); return 1; }
     printf("A %u functions, B %u functions; load + analysis %.1f ms, features %.1f ms, matching %.1f ms\n", aa.func_count,
            ab.func_count, (t1 - t0) * 1000.0, r.ms_features, r.ms_match);
     printf("matched %u (changed %u), unmatched A %u, unmatched B %u\nrounds:", r.matches.count, r.changed, r.unmatched_a.count,
            r.unmatched_b.count);
     for (u32 i = 0; i < MR_COUNT; ++i) if (r.per_round[i]) printf(" %s %u", match_round_name((u8)i), r.per_round[i]);
     printf("\n");
-    bool all = false;
+    export_truth(&r);
+    bool all = false, quiet = false;
     const char* func = nullptr;
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--all")) all = true;
+        else if (!strcmp(argv[i], "--quiet")) quiet = true;
         else if (!strcmp(argv[i], "--func") && i + 1 < argc) func = argv[++i];
     }
     char na[256], nb[256];
@@ -73,7 +108,7 @@ int main(int argc, char** argv) {
         const u32 fa = rva == RVA_NONE ? NONE : an_func_containing(&aa, rva);
         if (fa == NONE) fprintf(stderr, "%s: no function\n", func);
         else print_func_diff(&r, fa);
-    } else {
+    } else if (!quiet) {
         for (u32 i = 0; i < r.matches.count; ++i) {
             const DiffMatch& m = r.matches.data[i];
             if (m.identical && !all) continue;

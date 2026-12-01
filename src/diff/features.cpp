@@ -190,7 +190,9 @@ bool feat_build(FeatSet* fs, const Analysis* a) {
                     vec_push(&s.refs, tag_ref(REF_STRING, string_hash(a, str)));
                 } else if (imp != NONE) {
                     const Import& im = img->imports[imp];
-                    vec_push(&s.refs, tag_ref(REF_IMPORT, im.name ? name_hash(im.name) : mix64(0x0D00u + im.ordinal)));
+                    const u64 ref = tag_ref(REF_IMPORT, im.name ? name_hash(im.name) : mix64(0x0D00u + im.ordinal));
+                    vec_push(&s.refs, ref);
+                    if (f.flags & FN_THUNK) ff->h_thunk = hash_combine(ref, im.dll ? name_hash(im.dll) : 0) | 1;
                 } else {
                     const u32 callee = an_func_at(a, in.target);
                     if (callee != NONE && callee != fi) {

@@ -175,6 +175,20 @@ static u32 propagate(Matcher* m) {
 
 // Call sequences of matched pairs: between two consecutive call sites whose targets are already matched to each other,
 // a single unmatched target on each side is a match (BinDiff's call-sequence idea). Needs only a low score.
+// Distinct unmatched targets of seq[from..to) in first-call order (at most 8; false when there are more).
+static bool gap_targets(const u32* seq, u32 from, u32 to, const u32* map, u32* out, u32* n) {
+    *n = 0;
+    for (u32 q = from; q < to; ++q) {
+        if (map[seq[q]] != NONE) continue;
+        bool seen = false;
+        for (u32 k = 0; k < *n && !seen; ++k) seen = out[k] == seq[q];
+        if (seen) continue;
+        if (*n == 8) return false;
+        out[(*n)++] = seq[q];
+    }
+    return true;
+}
+
 static u32 call_sequence_round(Matcher* m) {
     DiffResult* r = m->r;
     u32 found = 0;
@@ -193,16 +207,16 @@ static u32 call_sequence_round(Matcher* m) {
                 while (j < y.call_count && sb[j] != p) ++j;
                 if (j == y.call_count) continue;            // partner not called later in B: not an anchor
             }
-            // Gap A = sa[i0..i), gap B = sb[j0..j): exactly one distinct unmatched function on each side?
-            u32 ga = NONE, gb = NONE;
-            bool one = true;
-            for (u32 q = i0; q < i && one; ++q)
-                if (m->fa2b[sa[q]] == NONE) { one = ga == NONE || ga == sa[q]; ga = sa[q]; }
-            for (u32 q = j0; q < j && one; ++q)
-                if (m->fb2a[sb[q]] == NONE) { one = gb == NONE || gb == sb[q]; gb = sb[q]; }
-            if (one && ga != NONE && gb != NONE) {
-                const f32 s = score_of(m, ga, gb);
-                if (s >= m->opt.callgraph_threshold * 0.75f) { add_match(m, ga, gb, MR_CALLGRAPH, s); ++found; }
+            // Gap A = sa[i0..i), gap B = sb[j0..j): the same number of distinct unmatched functions on both sides are
+            // paired in call order when every pair scores above a low threshold.
+            u32 ga[8], gb[8], na = 0, nb = 0;
+            const bool fit_a = gap_targets(sa, i0, i, m->fa2b, ga, &na);
+            const bool fit_b = gap_targets(sb, j0, j, m->fb2a, gb, &nb);
+            if (fit_a && fit_b && na && na == nb) {
+                f32 s[8];
+                bool all = true;
+                for (u32 q = 0; q < na && all; ++q) all = (s[q] = score_of(m, ga[q], gb[q])) >= m->opt.callgraph_threshold * 0.75f;
+                for (u32 q = 0; q < na && all; ++q) { add_match(m, ga[q], gb[q], MR_CALLGRAPH, s[q]); ++found; }
             }
             i0 = i + 1;
             j0 = j + 1;
@@ -288,7 +302,8 @@ static u64 exact_key(const FuncFeat& f) { return f.ext_addr ? 0 : f.h_exact | 1;
 static u32 hash_rounds(Matcher* m) {
     u32 found = 0;
     found += unique_round(m, exact_key, MR_EXACT, MR_COUNT, 0.0f);
-    found += unique_round(m, name_key, MR_NAME, MR_COUNT, 0.0f);
+    if (!m->opt.ignore_names) found += unique_round(m, name_key, MR_NAME, MR_COUNT, 0.0f);
+    found += unique_round(m, [](const FuncFeat& f) { return f.h_thunk; }, MR_IMPORTS, MR_COUNT, 0.0f);
     found += unique_round(m, [](const FuncFeat& f) { return f.h_strings; }, MR_STRINGS, MR_COUNT, 0.3f);
     found += unique_ref_round(m, REF_STRING, MR_STRINGS, 0.3f);
     found += unique_round(m, [](const FuncFeat& f) { return f.h_imports; }, MR_IMPORTS, MR_COUNT, 0.35f);
@@ -319,6 +334,11 @@ bool diff_run(DiffResult* r, const Analysis* a, const Analysis* b, const DiffOpt
     m.r = r;
     m.opt.fuzzy_threshold = opt && opt->fuzzy_threshold > 0 ? opt->fuzzy_threshold : 0.55f;
     m.opt.callgraph_threshold = opt && opt->callgraph_threshold > 0 ? opt->callgraph_threshold : 0.40f;
+    m.opt.ignore_names = opt && opt->ignore_names;
+    if (m.opt.ignore_names) {
+        for (u32 i = 0; i < r->fa.count; ++i) r->fa.f[i].name = nullptr;
+        for (u32 i = 0; i < r->fb.count; ++i) r->fb.f[i].name = nullptr;
+    }
     const u32 na = r->fa.count, nb = r->fb.count;
     r->a_to_b = arena_push_array<u32>(&r->fa.arena, na + 1);
     r->b_to_a = arena_push_array<u32>(&r->fb.arena, nb + 1);

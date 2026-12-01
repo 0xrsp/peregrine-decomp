@@ -26,6 +26,7 @@ struct FuncFeat {
     u64 h_mnem;                           // mnemonic sequence
     u64 h_cfg;                            // Weisfeiler-Lehman hash of the CFG (structure only)
     u64 h_strings, h_imports;             // hash of the referenced string / import sets (0 = none)
+    u64 h_thunk;                          // import a thunk jumps to (0 = not an import thunk)
     u8 deg[8];                            // blocks with out-degree 0,1,2,3+ then in-degree 0,1,2,3+ (saturating)
     u8 ext_addr;                          // has address operands outside the function (exact bytes depend on layout)
     u16 cls[DIFF_CLASSES];                // instruction classes (saturating)
@@ -86,6 +87,7 @@ struct DiffMatch {
 struct DiffOptions {
     f32 fuzzy_threshold;                  // default 0.55
     f32 callgraph_threshold;              // default 0.40
+    bool ignore_names;                    // no name round and no name term in the score (accuracy measurements)
 };
 
 struct DiffResult {

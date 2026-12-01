@@ -145,8 +145,8 @@ static void opt_pair(const char* fa, const char* fb, f32 min_precision, f32 min_
 }
 
 TEST(test_diff_opt_levels, "diff opt levels") {
-    opt_pair("basic_x64_o2.exe", "basic_x64_od.exe", 0.0f, 0.0f);
-    opt_pair("cpp_x64_o2.exe", "cpp_x64_od.exe", 0.0f, 0.0f);
+    opt_pair("basic_x64_o2.exe", "basic_x64_od.exe", 0.99f, 0.97f);
+    opt_pair("cpp_x64_o2.exe", "cpp_x64_od.exe", 0.99f, 0.98f);
 }
 
 // diff_a vs diff_b: exactly the edited functions are changed / removed / added; everything else is identical.
@@ -349,6 +349,75 @@ TEST(test_diff_patched_dll, "diff patched dll") {
     program_close(&pa);
     free(copy);
     file_unmap(&f);
+}
+
+struct ShortStr { char s[64]; };
+
+// "amd64_..._31bf3856ad364e35_10.0.26100.1591_none_..." -> "10.0.26100.1591"
+static ShortStr sxs_version(const wchar_t* dir_name) {
+    ShortStr v = {};
+    const wchar_t* p = wcsstr(dir_name, L"35_");
+    if (!p) return v;
+    p += 3;
+    for (u32 i = 0; p[i] && p[i] != L'_' && i < 63; ++i) v.s[i] = (char)p[i];
+    return v;
+}
+
+// Two real kernel32.dll versions from the component store (oldest and newest x64 copy), matched without names:
+// exported functions with the same name in both are the ground truth.
+TEST(test_diff_real_versions, "diff real versions") {
+    const wchar_t* dir = L"C:\\Windows\\WinSxS\\";
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(L"C:\\Windows\\WinSxS\\amd64_microsoft-windows-kernel32_31bf3856ad364e35_*", &fd);
+    wchar_t first[MAX_PATH] = L"", last[MAX_PATH] = L"";
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (!first[0] || wcscmp(fd.cFileName, first) < 0) wcscpy(first, fd.cFileName);
+            if (!last[0] || wcscmp(fd.cFileName, last) > 0) wcscpy(last, fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (!first[0] || !wcscmp(first, last)) { printf("  (fewer than two kernel32 versions in WinSxS, skipped)\n"); return; }
+    wchar_t pa_path[MAX_PATH * 2], pb_path[MAX_PATH * 2];
+    swprintf(pa_path, MAX_PATH * 2, L"%s%s\\kernel32.dll", dir, first);
+    swprintf(pb_path, MAX_PATH * 2, L"%s%s\\kernel32.dll", dir, last);
+    Program pa, pb;
+    Analysis aa, ab;
+    char err[256];
+    if (!program_open(&pa, pa_path, err, sizeof(err))) return;
+    if (!program_open(&pb, pb_path, err, sizeof(err))) { program_close(&pa); return; }
+    if (analysis_run(&pa, &aa, nullptr)) {
+        if (analysis_run(&pb, &ab, nullptr)) {
+            DiffOptions opt = {};
+            opt.ignore_names = true;
+            DiffResult r;
+            CHECK(diff_run(&r, &aa, &ab, &opt));
+            u32 truth = 0, correct = 0;
+            for (u32 i = 0; i < pa.img.export_count; ++i) {
+                const Export& ea = pa.img.exports[i];
+                const u32 fa = ea.name && ea.rva != RVA_NONE ? an_func_at(&aa, ea.rva) : NONE;
+                if (fa == NONE) continue;
+                u32 fb = NONE;
+                for (u32 k = 0; k < pb.img.export_count && fb == NONE; ++k)
+                    if (pb.img.exports[k].name && pb.img.exports[k].rva != RVA_NONE && !strcmp(pb.img.exports[k].name, ea.name))
+                        fb = an_func_at(&ab, pb.img.exports[k].rva);
+                if (fb == NONE) continue;
+                ++truth;
+                correct += diff_partner_of_a(&r, fa) == fb;
+            }
+            const f32 acc = truth ? (f32)correct / truth : 0.0f;
+            printf("  kernel32 %s vs %s: %u / %u functions, matched %u (changed %u), exports by name %u / %u correct (%.1f%%), %.1f ms\n",
+                   sxs_version(first).s, sxs_version(last).s, aa.func_count, ab.func_count, r.matches.count, r.changed, correct, truth,
+                   acc * 100.0f, r.ms_features + r.ms_match);
+            CHECKF(acc >= 0.99f, "kernel32 versions: export accuracy %.3f", acc);
+            diff_free(&r);
+            analysis_free(&ab);
+        }
+        analysis_free(&aa);
+    }
+    program_close(&pa);
+    program_close(&pb);
 }
 
 TEST(test_diff_corpus, "diff corpus") {

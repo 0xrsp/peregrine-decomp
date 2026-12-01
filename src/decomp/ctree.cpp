@@ -475,6 +475,8 @@ void ct_place_decls(CTree* t, bool top, bool keep_unused) {
                 continue;
             }
             at = child_towards(t, s, first.data[v]);
+            // an else / handler stays right after its if / try: the declaration goes before those
+            while (at != NONE && (t->nodes.data[at].kind == CS_ELSE || t->nodes.data[at].kind == CS_HANDLER)) at = ct_prev_live(t, at);
             if (at == NONE) { at_top = true; break; }
             const CNode& an = t->nodes.data[at];
             with_def = an.kind == CS_STMT && (an.flags & CSF_SET) && an.var == v && !(an.flags & CSF_DECL) &&

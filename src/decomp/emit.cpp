@@ -6,6 +6,7 @@
 // Calls of inlinable callees print the callee's text with the arguments substituted (inline.cpp prepares callees).
 #include "decomp/internal.h"
 #include "decomp/ctree.h"
+#include "decomp/order.h"
 #include "analysis/depth.h"
 #include "analysis/objc.h"
 #include <stdarg.h>
@@ -51,6 +52,8 @@ enum TryKind : u8 { TRY_EXCEPT, TRY_FINALLY, TRY_CXX, TRY_ITANIUM };
 
 struct TryReg {                     // guarded region from the EH metadata, printed as try / __try blocks
     Rva lo, hi;                     // address range (SEH scopes, Itanium call sites), or
+    Rva xlo[3], xhi[3];             // more ranges of the same SEH __try (cold code laid out apart: one scope each)
+    u8 nx;
     i32 state_lo, state_hi;         // C++ try state range (lo == RVA_NONE)
     Rva handler, filter;
     i32 filter_const;
@@ -94,6 +97,8 @@ struct OutState {
     Vec<u32> elem;                  // per variable: element size of a pointer variable (indexing), 0 = none
     Rva inl_note;                   // call site inlined into the statement being built (comment), RVA_NONE
     u32 inl_callee;
+    u32 cmp_work;                   // compare-tree analysis steps so far (bounded per function)
+    Vec<u8> swroot;                 // per block: roots a compare tree that prints as a switch (emit_cmp_switch)
 };
 
 OutState* out_new() { return (OutState*)calloc(1, sizeof(OutState)); }
@@ -105,7 +110,7 @@ void out_free(OutState* o) {
     vec_free(&o->callout); vec_free(&o->vars); vec_free(&o->names); vec_free(&o->copies); vec_free(&o->cand);
     vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->sfields); vec_free(&o->sprops); vec_free(&o->tries);
     vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->need_label); vec_free(&o->order);
-    vec_free(&o->pos_of); vec_free(&o->elem);
+    vec_free(&o->pos_of); vec_free(&o->elem); vec_free(&o->swroot);
     ct_free(&o->T);
     free(o);
 }
@@ -2734,6 +2739,10 @@ static void tree_vars(OutState* O) {
         cv->suffix = cv->cmt = NONE;
         cv->flags = v.kind == VK_PARAM ? CVF_PARAM : (v.kind == VK_ESC || v.arr) ? CVF_TOP : 0;
         if (v.predecl) cv->flags |= CVF_PREDECL;
+        if (v.kind == VK_STACK || v.kind == VK_ESC)
+            for (u32 j = 0; j < O->vars.count; ++j)
+                if (j != i && (O->vars.data[j].kind == VK_STACK || O->vars.data[j].kind == VK_ESC) && O->vars.data[j].off == v.off)
+                    cv->flags |= CVF_SLOT;
         u32 m = ct_mark(T);
         if (v.arr) tok(O, DTK_TYPE, "char");
         else var_type_tok(O, i);
@@ -2871,6 +2880,19 @@ static void collect_tries(OutState* O) {
     for (u32 k = 0; k < e->scope_count; ++k) {
         const EhScope& sc = a->eh.scopes[e->first_scope + k];
         if (sc.begin == RVA_NONE || sc.end <= sc.begin) continue;           // x86 try levels: no address range
+        // the same handler and filter: another piece of the same __try
+        const u8 kind = sc.kind == EHS_FINALLY ? TRY_FINALLY : TRY_EXCEPT;
+        bool merged = false;
+        for (u32 i = 0; i < O->tries.count && !merged; ++i) {
+            TryReg& q = O->tries.data[i];
+            if (q.kind != kind || q.handler != sc.handler || q.filter != sc.filter || q.filter_const != sc.filter_const ||
+                q.nx >= ARRAY_COUNT(q.xlo))
+                continue;
+            q.xlo[q.nx] = sc.begin;
+            q.xhi[q.nx++] = sc.end;
+            merged = true;
+        }
+        if (merged) continue;
         TryReg r = {};
         r.lo = sc.begin;
         r.hi = sc.end;
@@ -2938,7 +2960,11 @@ static bool in_try(const OutState* O, const TryReg& r, u32 b) {
     const Analysis* a = f->an;
     const Block& ab = a->blocks[a->funcs[f->func].first_block + b];
     const Rva end = ab.start + ab.size;
-    if (r.lo != RVA_NONE) return ab.start < r.hi && r.lo < end;
+    if (r.lo != RVA_NONE) {
+        for (u32 k = 0; k < r.nx; ++k)
+            if (ab.start < r.xhi[k] && r.xlo[k] < end) return true;
+        return ab.start < r.hi && r.lo < end;
+    }
     const i32 st = ip_state(O, B.start);
     if (st >= r.state_lo && st <= r.state_hi) return true;
     const EhFunc* e = an_eh_of(a, a->funcs[f->func].start);
@@ -3051,30 +3077,43 @@ static void handler_ref(OutState* O, Rva h) {
 
 static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo);
 
-// try / __try block for a region starting at order[i]. Returns the index after it, or NONE.
+static void handler_again(OutState* O) {
+    const u32 n = nbegin(O, CS_COMMENT);
+    run_of(O, n, 0, [&] { tok(O, DTK_COMMENT, "// the handler above (more code of the same guarded region)"); });
+    nend(O, n);
+}
+
+// try / __try block for a region starting at order[i]. Returns the index after it, or NONE. A region that is not one
+// single-entry run of blocks here (entered in the middle, or code of it laid out apart) prints as one try per run of
+// its blocks, the later ones with a note instead of the handler again: labels inside take the jumps from outside.
 static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
     if (O->il) return NONE;
     const Analysis* a = O->f->an;
-    // outermost (largest) region first so nested ones open inside it
+    // single-entry runs first, then the outermost (largest) region so nested ones open inside it
     u32 best = NONE, best_end = 0;
+    bool best_single = false;
     for (u32 r = 0; r < O->tries.count; ++r) {
         TryReg& t = O->tries.data[r];
         if (t.open || !in_try(O, t, O->order.data[i])) continue;
-        bool earlier = false;                       // the region began before this block: not structurable here
+        bool earlier = false;                       // the region began before this block (it could not open there)
         for (u32 k = lo; k < i && !earlier; ++k) earlier = in_try(O, t, O->order.data[k]);
-        if (earlier) continue;
         u32 j = i;
         while (j + 1 < hi && in_try(O, t, O->order.data[j + 1])) ++j;
-        if (!region_ok(O, i, j + 1, NONE, ANY_EXIT, true)) continue;
+        const bool single = !earlier && !t.done && region_ok(O, i, j + 1, NONE, ANY_EXIT, true);
         // a loop headed here that runs past the region comes first (the try then sits inside its body)
         bool loop_past = false;
         for (u32 k = j + 1; k < hi && !loop_past; ++k) loop_past = edge_live(O->f, O->order.data[k], O->order.data[i]);
         if (loop_past) continue;
-        if (best == NONE || j > best_end) { best = r; best_end = j; }
+        if (best == NONE || single > best_single || (single == best_single && j > best_end)) {
+            best = r;
+            best_end = j;
+            best_single = single;
+        }
     }
     if (best == NONE) return NONE;
     O->tries.data[best].open = 1;
     const TryReg t = O->tries.data[best];
+    const bool again = t.done != 0;                 // the handler printed with an earlier piece
     CTree* T = &O->T;
     const u32 tn = nbegin(O, CS_TRY);
     run_of(O, tn, 0, [&] { tok(O, DTK_KEYWORD, t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY ? "__try" : "try"); });
@@ -3101,7 +3140,8 @@ static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
         });
         nend(O, hn);
         ct_push(T, hn);
-        handler_ref(O, t.handler);
+        if (again) handler_again(O);
+        else handler_ref(O, t.handler);
         ct_pop(T);
     } else {
         for (u32 c = 0; c < t.catch_count; ++c) {
@@ -3118,7 +3158,8 @@ static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
             });
             nend(O, hn);
             ct_push(T, hn);
-            handler_ref(O, t.kind == TRY_ITANIUM ? t.handler : ct.handler);
+            if (again) handler_again(O);
+            else handler_ref(O, t.kind == TRY_ITANIUM ? t.handler : ct.handler);
             ct_pop(T);
         }
     }
@@ -3183,7 +3224,8 @@ struct CondChain {
 };
 }  // namespace
 
-static void cond_chain(OutState* O, u32 i, u32 hi, CondChain* c) {
+// At most `maxn` parts.
+static void cond_chain(OutState* O, u32 i, u32 hi, CondChain* c, u32 maxn) {
     PirFunc* f = O->f;
     const u32 b = O->order.data[i];
     const PirBlock& B = f->blocks.data[b];
@@ -3194,7 +3236,7 @@ static void cond_chain(OutState* O, u32 i, u32 hi, CondChain* c) {
     c->f = f->succs.data[B.succ + 1];
     c->consumed = 0;
     u32 last = b;
-    while (c->n < ARRAY_COUNT(c->term) && i + 1 + c->consumed < hi) {
+    while (c->n < ARRAY_COUNT(c->term) && c->n < maxn && i + 1 + c->consumed < hi) {
         const u32 nb = O->order.data[i + 1 + c->consumed];
         const u32 nt = term_of(f, nb);
         const PirBlock& N = f->blocks.data[nb];
@@ -3427,6 +3469,313 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
     return end;
 }
 
+// ---- switch from a compare tree ----
+
+namespace {
+struct CmpTest {
+    u16 kind;                       // P_EQ .. P_SGE
+    u32 x;                          // the value compared
+    u64 k;                          // the constant
+    bool k_left;                    // `K op x`
+};
+}  // namespace
+
+// A conditional branch on `x op K` (K an integer constant, x not) with the compare inlined into the branch.
+static bool const_test(OutState* O, u32 b, CmpTest* ct) {
+    PirFunc* f = O->f;
+    const u32 t = term_of(f, b);
+    if (t == NONE || f->ops.data[t].kind != P_CBRANCH || f->blocks.data[b].nsucc != 2 || const_branch(f, b) >= 0) return false;
+    const u32 c = f->ops.data[t].src[0];
+    if (!is_ssa(O, c) || !O->inl.data[c]) return false;
+    const PirOp* d = pir_def(f, c);
+    if (!d || d->kind < P_EQ || d->kind > P_SGE || d->nsrc < 2) return false;
+    const u32* s = pir_srcs(f, d);
+    const bool l = pir_is_int(f, s[0]), r = pir_is_int(f, s[1]);
+    if (l == r) return false;
+    ct->kind = d->kind;
+    ct->x = l ? s[1] : s[0];
+    ct->k = f->vals.data[l ? s[0] : s[1]].c;
+    ct->k_left = l;
+    return true;
+}
+
+static bool test_holds(const CmpTest& ct, u64 v, u32 size) {
+    const u64 mask = size >= 8 ? ~0ull : (1ull << (8 * size)) - 1;
+    const u64 a = (ct.k_left ? ct.k : v) & mask, b = (ct.k_left ? v : ct.k) & mask;
+    const i64 sa = pir_sext(a, size), sb = pir_sext(b, size);
+    switch (ct.kind) {
+        case P_EQ: return a == b;
+        case P_NE: return a != b;
+        case P_ULT: return a < b;
+        case P_ULE: return a <= b;
+        case P_UGT: return a > b;
+        case P_UGE: return a >= b;
+        case P_SLT: return sa < sb;
+        case P_SLE: return sa <= sb;
+        case P_SGT: return sa > sb;
+        default: return sa >= sb;
+    }
+}
+
+// order[lo, hi) holds case bodies: every block is reached only from inside or from the tree at order[tlo, thi), and
+// it is left only towards `exit`.
+static bool tree_region_ok(OutState* O, u32 lo, u32 hi, u32 tlo, u32 thi, u32 exit) {
+    const PirFunc* f = O->f;
+    for (u32 i = lo; i < hi; ++i) {
+        const u32 b = O->order.data[i];
+        const PirBlock& B = f->blocks.data[b];
+        for (u32 k = 0; k < B.npred; ++k) {
+            const u32 p = f->preds.data[B.pred + k];
+            if (O->pos_of.data[p] == NONE || !edge_live(f, p, b) || in_range(O, p, lo, hi) || in_range(O, p, tlo, thi)) continue;
+            return false;
+        }
+        for (u32 k = 0; k < B.nsucc; ++k) {
+            if (!succ_live(f, b, k)) continue;
+            const u32 s = f->succs.data[B.succ + k];
+            if (!in_range(O, s, lo, hi) && s != exit) return false;
+        }
+    }
+    return true;
+}
+
+static void case_tok(OutState* O, i64 v, bool chr) {
+    char buf[40];
+    if (chr && fold_on(O, DFO_CHAR) && v >= 0x20 && v < 0x7F) {
+        if (v == '\'' || v == '\\') snprintf(buf, sizeof(buf), "'\\%c'", (char)v);
+        else snprintf(buf, sizeof(buf), "'%c'", (char)v);
+    } else if (v > -4096 && v < 4096) {
+        snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    } else {
+        snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)v);
+    }
+    tok(O, DTK_KEYWORD, "case");
+    sp(O);
+    tok(O, DTK_NUMBER, buf);
+    tok(O, DTK_PUNCT, ":");
+}
+
+namespace {
+// A tree of compares of one value with constants (MSVC's binary-search switch lowering, if-chains on one value).
+struct CmpTree {
+    u32 block[64];                  // [0] = root; the others test the same value, print nothing, are entered only from the tree
+    CmpTest test[64];
+    u32 m;
+    u32 size;                       // bytes of the value
+    u32 dflt;                       // block reached by the values no case lists, NONE when there are none
+    Vec<i64> value;                 // case values (in the tests' signedness), ascending
+    Vec<u32> leaf;                  // per case value: the block it reaches
+    u32 leaves[64];                 // distinct leaf blocks (the default last)
+    u32 nleaves;
+};
+}  // namespace
+
+static u32 tree_index(const CmpTree* t, u32 b) {
+    for (u32 k = 0; k < t->m; ++k)
+        if (t->block[k] == b) return k;
+    return NONE;
+}
+
+// The tree rooted at block `root` and where each value goes; false when it is not worth a switch (fewer than three
+// tests / case values / leaves, mixed signedness, wide constant range, copies on its edges).
+static bool cmp_tree(OutState* O, u32 root, CmpTree* t) {
+    PirFunc* f = O->f;
+    t->leaf.count = t->value.count = 0;
+    if (!const_test(O, root, &t->test[0])) return false;
+    t->block[0] = root;
+    t->m = 1;
+    const u32 x = t->test[0].x;
+    for (bool grew = true; grew && t->m < ARRAY_COUNT(t->block);) {
+        grew = false;
+        for (u32 k = 0; k < t->m && t->m < ARRAY_COUNT(t->block); ++k) {
+            const PirBlock& K = f->blocks.data[t->block[k]];
+            for (u32 j = 0; j < K.nsucc && t->m < ARRAY_COUNT(t->block); ++j) {
+                const u32 s = f->succs.data[K.succ + j];
+                if (O->pos_of.data[s] == NONE || tree_index(t, s) != NONE) continue;
+                // a test of the same value, or a block that only jumps on (kind 0)
+                CmpTest ct = {};
+                const PirBlock& B = f->blocks.data[s];
+                const u32 st = term_of(f, s);
+                const bool pass = B.nsucc == 1 && (st == NONE || f->ops.data[st].kind == P_BRANCH) &&
+                                  !has_copies(O, s, f->succs.data[B.succ]);
+                if ((!pass && (!const_test(O, s, &ct) || ct.x != x)) || block_has_statements(O, s)) continue;
+                bool inside = true;
+                for (u32 q = 0; q < B.npred && inside; ++q) {
+                    const u32 p = f->preds.data[B.pred + q];
+                    if (O->pos_of.data[p] == NONE || !edge_live(f, p, s)) continue;
+                    inside = tree_index(t, p) != NONE;
+                }
+                if (!inside) continue;
+                t->block[t->m] = s;
+                t->test[t->m++] = ct;
+                grew = true;
+            }
+        }
+    }
+    if (t->m < 3) return false;
+    for (u32 k = 0; k < t->m; ++k) {
+        const PirBlock& B = f->blocks.data[t->block[k]];
+        for (u32 j = 0; j < B.nsucc; ++j)
+            if (has_copies(O, t->block[k], f->succs.data[B.succ + j])) return false;
+    }
+    // one signedness for the relational tests
+    t->size = vsz(O, x);
+    const u32 size = t->size;
+    if (size > 8 || !size) return false;
+    bool sgn = false, uns = false;
+    for (u32 k = 0; k < t->m; ++k) {
+        if (!t->test[k].kind) continue;
+        sgn |= t->test[k].kind >= P_SLT;
+        uns |= t->test[k].kind >= P_ULT && t->test[k].kind <= P_UGE;
+    }
+    if (sgn && uns) return false;
+    const u64 mask = size >= 8 ? ~0ull : (1ull << (8 * size)) - 1;
+    const i64 tmin = uns ? 0 : size >= 8 ? INT64_MIN : -(i64)(1ull << (8 * size - 1));
+    const i64 tmax = size >= 8 ? INT64_MAX : uns ? (i64)mask : (i64)((1ull << (8 * size - 1)) - 1);
+    // the constants, sorted: every value strictly between two neighbours compares like any other there
+    i64 cs[64];
+    u32 nc = 0;
+    for (u32 k = 0; k < t->m; ++k) {
+        if (!t->test[k].kind) continue;
+        if (uns && size >= 8 && (t->test[k].k >> 63)) return false;
+        const i64 c = uns ? (i64)(t->test[k].k & mask) : pir_sext(t->test[k].k, size);
+        u32 at = 0;
+        while (at < nc && cs[at] < c) ++at;
+        if (at < nc && cs[at] == c) continue;
+        for (u32 j = nc; j > at; --j) cs[j] = cs[j - 1];
+        cs[at] = c;
+        ++nc;
+    }
+    // bounded work per function: points x depth x tree size
+    if (O->cmp_work > 8u << 20) return false;
+    O->cmp_work += (2 * nc + 2) * t->m * t->m;
+    auto leaf_of = [&](i64 v) {
+        u32 at = 0;
+        for (u32 steps = 0; steps <= t->m; ++steps) {
+            const u32 s = f->succs.data[f->blocks.data[t->block[at]].succ + (t->test[at].kind && !test_holds(t->test[at], (u64)v, size))];
+            at = tree_index(t, s);
+            if (at == NONE) return s;
+        }
+        return (u32)NONE;
+    };
+    const u32 below = cs[0] > tmin ? leaf_of(cs[0] - 1) : NONE, above = cs[nc - 1] < tmax ? leaf_of(cs[nc - 1] + 1) : NONE;
+    if (below != NONE && above != NONE && below != above) return false;
+    t->dflt = below != NONE ? below : above;
+    t->nleaves = 0;
+    auto add = [&](i64 v, u32 l) {
+        if (l == NONE) return false;
+        if (l == t->dflt) return true;
+        vec_push(&t->value, v);
+        vec_push(&t->leaf, l);
+        for (u32 k = 0; k < t->nleaves; ++k)
+            if (t->leaves[k] == l) return true;
+        if (t->nleaves + 1 >= ARRAY_COUNT(t->leaves)) return false;
+        t->leaves[t->nleaves++] = l;
+        return true;
+    };
+    for (u32 j = 0; j < nc; ++j) {
+        if (!add(cs[j], leaf_of(cs[j]))) return false;
+        if (j + 1 == nc || (u64)cs[j + 1] - (u64)cs[j] < 2) continue;
+        // the values between two constants: the default, or a few values listed as cases
+        const u32 l = leaf_of(cs[j] + 1);
+        if (l == t->dflt) continue;
+        if ((u64)cs[j + 1] - (u64)cs[j] > 17) return false;
+        for (i64 v = cs[j] + 1; v < cs[j + 1]; ++v)
+            if (!add(v, l)) return false;
+    }
+    if (t->value.count > 256) return false;
+    if (t->dflt != NONE) t->leaves[t->nleaves++] = t->dflt;
+    return t->value.count >= 3 && t->nleaves >= 3;
+}
+
+// switch over the compare tree rooted at order[i]: the tree's blocks follow each other (the block order keeps them
+// together), the case bodies come right after it. Returns the index after the switch or NONE.
+static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow) {
+    if (O->il || !(O->fold & DFO_GOTO)) return NONE;
+    PirFunc* f = O->f;
+    const u32 root = O->order.data[i];
+    if (root >= O->swroot.count || !O->swroot.data[root]) return NONE;
+    CmpTree tr = {};
+    bool ok = cmp_tree(O, root, &tr);
+    for (u32 k = 0; ok && k < tr.m; ++k) ok = in_range(O, tr.block[k], i, i + tr.m) && i + tr.m <= hi;
+    const u32 first = i + tr.m;
+    bool starts = false;
+    for (u32 k = 0; ok && k < tr.nleaves; ++k) starts |= first < hi && tr.leaves[k] == O->order.data[first];
+    // case bodies: order[first, end), every leaf inside or the block after the switch (the default may be elsewhere:
+    // `default: goto L;`)
+    u32 end = NONE;
+    for (u32 k = first + 1, tries = 0; ok && starts && k <= hi && end == NONE && tries < 256; ++k) {
+        const u32 ex = k < hi ? O->order.data[k] : follow;
+        bool covered = true;
+        for (u32 l = 0; l < tr.nleaves && covered; ++l)
+            covered = tr.leaves[l] == ex || tr.leaves[l] == tr.dflt || in_range(O, tr.leaves[l], first, k);
+        if (!covered) continue;
+        ++tries;
+        if (tree_region_ok(O, first, k, i, i + tr.m, ex)) end = k;
+    }
+    if (end == NONE) {
+        vec_free(&tr.leaf);
+        vec_free(&tr.value);
+        return NONE;
+    }
+    const u32 exit = end < hi ? O->order.data[end] : follow;
+    const u32 dflt = tr.dflt;
+    const bool chr = charish(O, tr.test[0].x);
+    CTree* T = &O->T;
+    const u32 sw = nbegin(O, CS_SWITCH);
+    addr_prefix(O, term_of(f, root), sw);
+    run_of(O, sw, 0, [&] { ex(O, tr.test[0].x, PR_ASSIGN); });
+    nend(O, sw);
+    ct_push(T, sw);
+    auto labels_for = [&](u32 head) {
+        u32 last = NONE;
+        for (u32 k = 0; k < tr.value.count; ++k) {
+            if (tr.leaf.data[k] != head || head == dflt) continue;
+            last = nbegin(O, CS_CASE);
+            run_of(O, last, 0, [&] { case_tok(O, tr.value.data[k], chr); });
+            nend(O, last);
+        }
+        if (head == dflt) {
+            last = nbegin(O, CS_CASE);
+            run_of(O, last, 0, [&] { tok(O, DTK_KEYWORD, "default"); tok(O, DTK_PUNCT, ":"); });
+            nend(O, last);
+        }
+        return last;
+    };
+    // first the values that jump: out of the switch right away, the default elsewhere (the last case body falls out
+    // of the switch, nothing may follow it)
+    if (exit != dflt) {
+        const u32 cn = labels_for(exit);
+        if (cn != NONE) {
+            ct_push(T, cn);
+            const u32 bn = nbegin(O, CS_BREAK);
+            nend(O, bn);
+            ct_pop(T);
+        }
+    }
+    if (dflt != NONE && dflt != exit && !in_range(O, dflt, first, end)) {
+        const u32 cn = labels_for(dflt);
+        ct_push(T, cn);
+        gotoblk(O, dflt);
+        ct_pop(T);
+    }
+    for (u32 p = first; p < end;) {
+        u32 q = end;
+        for (u32 k = 0; k < tr.nleaves; ++k) {
+            const u32 lp = O->pos_of.data[tr.leaves[k]];
+            if (in_range(O, tr.leaves[k], first, end) && lp > p && lp < q) q = lp;
+        }
+        const u32 cn = labels_for(O->order.data[p]);
+        ct_push(T, cn);
+        emit_scoped(O, p, q, q < end ? O->order.data[q] : exit, false, exit, O->cont);
+        ct_pop(T);
+        p = q;
+    }
+    ct_pop(T);
+    vec_free(&tr.leaf);
+    vec_free(&tr.value);
+    return end;
+}
+
 // order[lo, hi) is a single-entry region whose first block is entered only from the condition chain at
 // order[ci .. ci + consumed]; it may be left anywhere (gotos / breaks / returns).
 static bool chain_region_ok(OutState* O, u32 lo, u32 hi, u32 ci, u32 consumed) {
@@ -3449,16 +3798,15 @@ static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow) {
     const u32 t = term_of(f, b);
     const PirBlock& B = f->blocks.data[b];
     if (t == NONE || f->ops.data[t].kind != P_CBRANCH || B.nsucc != 2 || const_branch(f, b) >= 0) return NONE;
-    for (u32 attempt = 0; attempt < 2; ++attempt) {
+    CondChain full;
+    cond_chain(O, i, hi, &full, ARRAY_COUNT(full.term));
+    // the whole chain as a region, the whole chain as a jump out (`if (a && b) break;`), then shorter chains
+    for (u32 attempt = 0; attempt <= full.n; ++attempt) {
+        const u32 len = attempt <= 1 ? full.n : full.n + 1 - attempt;
+        if (attempt == 1 && full.n == 1) continue;
         CondChain c;
-        cond_chain(O, i, hi, &c);
-        if (attempt == 1 || (c.consumed && (has_copies(O, b, c.t) || has_copies(O, b, c.f)))) {
-            if (attempt == 0) continue;
-            c.n = 1;
-            c.consumed = 0;
-            c.t = f->succs.data[B.succ];
-            c.f = f->succs.data[B.succ + 1];
-        }
+        cond_chain(O, i, hi, &c, len);
+        if (c.consumed && (has_copies(O, b, c.t) || has_copies(O, b, c.f))) continue;
         const u32 start = i + 1 + c.consumed;
         const u32 next = start < hi ? O->order.data[start] : follow;
         const u32 from = c.consumed ? O->order.data[i + c.consumed] : b;     // block whose edges reach the targets
@@ -3467,6 +3815,19 @@ static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow) {
         if (c.f == next && c.t != c.f) { fb = c.f; tb = c.t; neg = true; }
         else if (c.t == next && c.t != c.f) { fb = c.t; tb = c.f; }
         const u32 pt = tb == NONE ? NONE : tb == follow ? hi : in_range(O, tb, start + 1, hi) ? O->pos_of.data[tb] : NONE;
+        if (attempt == 1) {
+            // if (chain) goto X;  where X is no block of this range: a loop exit, a continue, a jump elsewhere
+            if (tb == NONE || pt != NONE || tb == next) continue;
+            CTree* T = &O->T;
+            const u32 n = nbegin(O, CS_IF);
+            run_of(O, n, 0, [&] { chain_tok(O, &c, !neg); });
+            run_of(O, n, 1, [&] { chain_tok(O, &c, neg); });
+            nend(O, n);
+            ct_push(T, n);
+            gotoblk(O, tb);
+            ct_pop(T);
+            return start;
+        }
         if (pt == NONE || pt <= start) continue;
         u32 J = NONE, pJ = NONE;
         const u32 last = O->order.data[pt - 1];
@@ -3539,6 +3900,7 @@ static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_
         eh_marker(O, b);
         block_statements(O, b);
         u32 after = emit_switch(O, i, hi, follow);
+        if (after == NONE) after = emit_cmp_switch(O, i, hi, follow);
         if (after == NONE) after = emit_if(O, i, hi, follow);
         if (after != NONE) { i = after; continue; }
         terminator(O, b, next);
@@ -3908,6 +4270,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     O->il = il;
     O->fold = DFO_ALL & ~d->opt.fold_off;
     O->brk = O->cont = NONE;
+    O->cmp_work = 0;
     O->line_lo = RVA_NONE;
     O->line_hi = 0;
     O->inl_note = RVA_NONE;
@@ -3950,6 +4313,49 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     }
     for (u32 b = 0; b < nb; ++b)
         if (f->blocks.data[b].rpo != NONE && O->need_label.data[b]) vec_push(&O->order, b);
+    vresize(&O->swroot, nb, 0);
+    // C: a loop-aware topological order instead (joins after their branches, loop bodies contiguous, EH regions together)
+    if (!il && (O->fold & DFO_GOTO) && O->order.count > 2 && O->order.data[0] == f->entry) {
+        Vec<u8> live = {};
+        Vec<u32> group = {}, key = {};
+        vresize(&live, f->succs.count, 0);
+        vresize(&group, nb, 0);
+        vresize(&key, nb, 0xFF);
+        vresize(&O->pos_of, nb, 0xFF);
+        for (u32 i = 0; i < O->order.count; ++i) O->pos_of.data[O->order.data[i]] = i;
+        // compare trees that will print as a switch: their blocks stay together (roots: tests not inside a larger tree)
+        CmpTree tr = {};
+        for (u32 i = 0; i < O->order.count; ++i) {
+            const u32 b = O->order.data[i];
+            CmpTest ct, pt;
+            if (key.data[b] != NONE || !const_test(O, b, &ct)) continue;
+            const PirBlock& B = f->blocks.data[b];
+            bool inner = !block_has_statements(O, b);
+            for (u32 k = 0; k < B.npred && inner; ++k) {
+                const u32 p = f->preds.data[B.pred + k];
+                inner = !(O->pos_of.data[p] == NONE || !edge_live(f, p, b) || !const_test(O, p, &pt) || pt.x != ct.x);
+            }
+            if (inner && B.npred) continue;
+            if (!cmp_tree(O, b, &tr)) continue;
+            O->swroot.data[b] = 1;
+            for (u32 k = 0; k < tr.m; ++k)
+                if (key.data[tr.block[k]] == NONE) key.data[tr.block[k]] = b;
+        }
+        vec_free(&tr.leaf);
+        vec_free(&tr.value);
+        O->cmp_work = 0;
+        for (u32 b = 0; b < nb; ++b) {
+            const PirBlock& B = f->blocks.data[b];
+            for (u32 k = 0; k < B.nsucc; ++k) live.data[B.succ + k] = succ_live(f, b, k);
+        }
+        for (u32 i = 0; i < O->order.count; ++i)
+            for (u32 r = 0; r < O->tries.count && r < 32; ++r)
+                if (in_try(O, O->tries.data[r], O->order.data[i])) group.data[O->order.data[i]] |= 1u << r;
+        dc_structure_order(f, live.data, O->tries.count ? group.data : nullptr, key.data, &O->order);
+        vec_free(&live);
+        vec_free(&group);
+        vec_free(&key);
+    }
     // labels: blocks that are entered other than by falling through from the previous block in this order (the
     // printer keeps the ones some goto still targets)
     memset(O->need_label.data, 0, nb);

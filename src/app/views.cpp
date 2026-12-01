@@ -1120,6 +1120,7 @@ static void script_frame(bool* quit) {
         sc.clicks_left = tok[0] == 'd' ? 1 : 0;
         return;
     }
+    if (!strcmp(tok, "mdown") || !strcmp(tok, "mup")) { io.AddMouseButtonEvent(0, tok[1] == 'd'); sc.wait = 1; return; }    // drags (M5)
     if (!strncmp(tok, "wheel:", 6)) { io.AddMouseWheelEvent(0.0f, (f32)atof(tok + 6)); sc.wait = 1; return; }
     if (!strncmp(tok, "theme:", 6)) {
         ThemeMode t;

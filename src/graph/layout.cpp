@@ -61,7 +61,9 @@ struct KeyIdx {
     u32 key;
     u32 idx;
 };
+}  // namespace
 
+namespace {
 struct Ctx {
     Arena* arena;
     LayoutParams p;

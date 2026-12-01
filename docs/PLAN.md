@@ -756,8 +756,14 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   colors by kind, back edges thicker, cursor block lit, zoom / pan / fit / overview minimap, click / double-click,
   cursor sync both ways, layout cache per function), Call graph + Calls (caller / callee trees) panels
   (`app/calltree_view.*`), shared canvas (`app/graph_canvas.*`); `Space`, `W`, `=` / `-`, `1`, `Ctrl+Shift+G` /
-  `T`. Numbers in §14. Not done: CLI / MCP output of graphs (with the command table, M3), per-function saved view
-  positions, node dragging / grouping, a Zydis token API for exact token colors (lexical coloring for now).
+  `T`. Numbers in §14. Re-hooked on the M2 GUI structure: `PANEL_GRAPH` / `CALLGRAPH` / `CALLS` in `app/ui.h`.
+  Follow-up (2026-12-01): commands (`src/api/cmds_graph.cpp`) `cfg [--insns] [--layout]`, `callgraph`, `callers` /
+  `callees`, `proximity` (MCP `get_cfg`, `get_callgraph`, `get_callers`, `get_callees`, `get_proximity`), text / JSON /
+  DOT (`--format`); graph blocks use the listing's tokens (`listing_format`), user names (incl. labels inside a
+  block), function / pre / EOL comments; node dragging (moved blocks' edges re-routed as simple connectors, "Reset
+  layout"); saved view (center + zoom) per function per session; proximity graph (`graph/proximity.*`: callers,
+  callees, imports, strings, data around an item, BFS to a depth) as the Call graph panel's "References" mode.
+  Not done: saving moved nodes / views in the database, node grouping.
   PDB reader done (2026-12-01, `src/dbg/pdb/`): MSF 7.00 (2.00 rejected), info / DBI / OMAP / section headers,
   publics + globals, module symbols (procs, frames, locals + def-ranges, blocks, inline sites, thunks, labels,
   data, UDTs, constants), C13 lines + inlinee lines, TPI / IPI into flat tables (`PdbType` / `PdbMember`, fields
@@ -769,10 +775,6 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   list with PKCS#7 signer / issuer CN, CLR header + metadata version), `fmt/te.cpp`. Not shown in the GUI yet.
   *Demanglers done early (2026-12-01, `src/demangle/`, §14): MSVC + x86 C decorations, Itanium, Rust legacy + v0;
   wiring into program symbols / Go-to / listing is open.*
-- **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
-  caller / callee trees.
-  Re-hooked on the M2 GUI structure (2026-12-01): `PANEL_GRAPH` / `CALLGRAPH` / `CALLS` in `app/ui.h`, drawn from
-  `views_draw` with the active listing's cursor, `SCOPE_GRAPH` and the "listing, graph" scope in the hotkey table.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
   type libraries from `tools/`, prototypes for imports, calling conventions, data typing in the listing
   (structs / arrays / pointers), equates / enums on operands, type manager + struct editor + stack frame editor.
@@ -1635,6 +1637,15 @@ the main commands; new rows can add a `GOLDEN[]` line.
   Perl, Ruby wrappers, plus runtime metadata for IL2CPP / NativeAOT / GraalVM (M13–M18, after M12); analysis and
   decompilation of bytecode Later. Bytecode keeps `u32` Rvas (real, flat-file or deterministic bundle layouts) and
   plugs in through a C-style ISA table; V8 bytecode is never decompiled.
+- 2026-12-01 — Graph commands share `--format` with the CLI's load option: `ctx_take_load_options` leaves
+  `--format text|json|dot` to the command (no loader format has those names). `--format json` switches the output to
+  JSON like `--json`; DOT goes out as one string (`"dot"` member in JSON). `cfg --layout` exports the GUI's layered
+  layout (8 units per text column, 16 per line) so external tools can draw the same picture.
+- 2026-12-01 — Graph view state stays in the session, not the database: per-function view (center + zoom, 64 LRU
+  entries) and moved blocks (per cached layout, lost on re-layout). Moved blocks' edges are re-routed as plain
+  orthogonal connectors instead of re-running the router (cheap, predictable). The Proximity graph is a mode of the
+  Call graph panel (no new panel id / hotkey): items are functions, imports, strings and data, edges keep the lowest
+  xref kind per pair; jumps inside a function are dropped.
 
 ## 13. Open questions
 

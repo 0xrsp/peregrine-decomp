@@ -36,7 +36,9 @@ struct CallKey {
     u64 key;                        // caller << 32 | callee
     u8 flags;
 };
+}  // namespace
 
+namespace {
 struct IatKey {
     u32 iat;
     u32 import;

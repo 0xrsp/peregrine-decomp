@@ -2,7 +2,9 @@
 // and calls, stop at returns, traps, indirect jumps and calls that don't return. Marks the byte map and
 // appends instructions (unsorted; cfg.cpp sorts them).
 #include "analysis/internal.h"
+#include "core/jobs.h"
 #include "core/timer.h"
+#include <stdlib.h>
 
 bool in_exec(const Image* img, ExecRange* cache, Rva rva) {
     if (rva >= cache->lo && rva < cache->hi) return true;
@@ -149,32 +151,136 @@ bool run_worklist(Builder* b) {
     return ok;
 }
 
+static void dc_init(Builder* b) {
+    const Image* img = b->img;
+    Rva lo = RVA_NONE, hi = 0;
+    for (u32 i = 0; i < img->seg_count; ++i) {
+        const Segment& s = img->segs[i];
+        if (!(s.flags & (SEG_EXEC | SEG_CODE))) continue;
+        const u64 end = (u64)s.rva + s.vsize > img->mem_size ? img->mem_size : (u64)s.rva + s.vsize;
+        if (s.rva < lo) lo = s.rva;
+        if (end > hi) hi = (Rva)end;
+    }
+    b->dc_hi = 1;                                       // tried (stays without a cache if allocation fails)
+    if (lo < hi) {
+        b->dc_index = (u32*)calloc((size_t)(hi - lo), sizeof(u32));
+        b->ins_pos = b->dc_index ? (u32*)calloc((size_t)(hi - lo), sizeof(u32)) : nullptr;
+        if (b->dc_index) { b->dc_lo = lo; b->dc_hi = hi; }
+    }
+}
+
+static constexpr u32 DC_INDEX_BITS = 27;
+
+static bool dc_store(Builder* b, u32 part, u32* slot, const Insn& in) {
+    Vec<Insn>* v = &b->dc_parts[part];
+    if (v->count >= (1u << DC_INDEX_BITS) - 1 || !vec_push(v, in)) return false;
+    *slot = ((part << DC_INDEX_BITS) | (v->count - 1)) + 1;
+    return true;
+}
+
 // Raw decode at `rva` through the cross-round cache (protected / long mode only: real mode depends on CS).
 static u32 decode_cached(Builder* b, Rva rva, u32 avail, Insn* in) {
     const Image* img = b->img;
-    if (!b->dc_index && b->dc_hi == 0) {                // first use: index over the executable span
-        Rva lo = RVA_NONE, hi = 0;
-        for (u32 i = 0; i < img->seg_count; ++i) {
-            const Segment& s = img->segs[i];
-            if (!(s.flags & (SEG_EXEC | SEG_CODE))) continue;
-            const u64 end = (u64)s.rva + s.vsize > img->mem_size ? img->mem_size : (u64)s.rva + s.vsize;
-            if (s.rva < lo) lo = s.rva;
-            if (end > hi) hi = (Rva)end;
-        }
-        b->dc_hi = 1;                                   // tried (stays without a cache if allocation fails)
-        if (lo < hi) {
-            b->dc_index = (u32*)calloc((size_t)(hi - lo), sizeof(u32));
-            if (b->dc_index) { b->dc_lo = lo; b->dc_hi = hi; }
-        }
-    }
+    if (!b->dc_index && b->dc_hi == 0) dc_init(b);
     u32* slot = b->dc_index && rva >= b->dc_lo && rva < b->dc_hi ? &b->dc_index[rva - b->dc_lo] : nullptr;
     if (slot && *slot) {
-        *in = b->dc_insns.data[*slot - 1];
+        const u32 v = *slot - 1;
+        *in = b->dc_parts[v >> DC_INDEX_BITS].data[v & ((1u << DC_INDEX_BITS) - 1)];
         return in->flow == FLOW_INVALID ? 0 : in->len;
     }
     const u32 len = x86_decode(img->arch, img->mem + rva, avail, img->base, rva, in);
-    if (slot && vec_push(&b->dc_insns, *in)) *slot = b->dc_insns.count;
+    if (slot) dc_store(b, 0, slot, *in);
     return len;
+}
+
+// ---- pre-decoding (.pdata ranges, jobs) ----
+//
+// The cache is a memo of x86_decode(rva): entries nobody asks for are harmless. Discovery decodes with
+// avail = min(15, end of the executable segment its range cache holds - rva); pre-decoding only fills addresses
+// with 15 bytes left in the one executable segment covering the range, where that is 15 as well.
+
+struct PredecodeRange {
+    Rva begin, end;
+};
+
+struct PredecodeJob {
+    Builder* b;
+    u32 part;
+    const PredecodeRange* ranges;
+    u32 count;
+};
+
+static void predecode_ranges(void* p) {
+    PredecodeJob* j = (PredecodeJob*)p;
+    Builder* b = j->b;
+    const Image* img = b->img;
+    for (u32 r = 0; r < j->count; ++r) {
+        const PredecodeRange& pr = j->ranges[r];
+        Rva rva = pr.begin;
+        while (rva < pr.end && rva >= b->dc_lo && rva < b->dc_hi) {
+            u32* slot = &b->dc_index[rva - b->dc_lo];
+            Insn in;
+            const u32 len = x86_decode(img->arch, img->mem + rva, 15, img->base, rva, &in);
+            if (!*slot && !dc_store(b, j->part, slot, in)) return;
+            rva += len ? len : 1;
+        }
+    }
+}
+
+void predecode(Builder* b) {
+    const Image* img = b->img;
+    if ((img->arch != ARCH_X64 && img->arch != ARCH_X86) || !img->rtfunc_count) return;
+    if (!b->dc_index && b->dc_hi == 0) dc_init(b);
+    if (!b->dc_index) return;
+    const u32 threads = job_threads(8);
+    if (threads < 2) return;                            // single-threaded: discovery decodes on demand anyway
+    // Ranges sorted by begin (rtfuncs are), clipped to the next range and to the one executable segment covering
+    // them with 15 bytes to spare: disjoint, so the jobs write disjoint cache slots.
+    Vec<PredecodeRange> ranges = {};
+    u64 total = 0;
+    for (u32 i = 0; i < img->rtfunc_count; ++i) {
+        const RtFunc& f = img->rtfuncs[i];
+        Rva end = f.end;
+        if (i + 1 < img->rtfunc_count && img->rtfuncs[i + 1].begin < end) end = img->rtfuncs[i + 1].begin;
+        if (f.begin >= end || f.begin < b->dc_lo || end > b->dc_hi) continue;
+        u32 covering = 0;
+        u64 seg_end = 0;
+        for (u32 s = 0; s < img->seg_count; ++s) {
+            const Segment& sg = img->segs[s];
+            if (!(sg.flags & (SEG_EXEC | SEG_CODE))) continue;
+            const u64 se = (u64)sg.rva + sg.vsize;
+            if (sg.rva < end && se > f.begin) {
+                ++covering;
+                seg_end = se < img->mem_size ? se : img->mem_size;
+                if (sg.rva > f.begin) covering = 2;     // starts inside the range: not the segment for all of it
+            }
+        }
+        if (covering != 1 || seg_end < 15) continue;
+        if ((u64)end + 15 > seg_end) end = (Rva)(seg_end - 15);    // last bytes: discovery decodes them itself
+        if (f.begin >= end) continue;
+        vec_push(&ranges, PredecodeRange{ f.begin, end });
+        total += end - f.begin;
+    }
+    PredecodeJob jobs[8];
+    Job handles[8] = {};
+    u32 n = 0, first = 0;
+    const u64 per = total / threads + 1;
+    for (u32 t = 0; t < threads && first < ranges.count; ++t) {
+        u64 bytes = 0;
+        u32 last = first;
+        while (last < ranges.count && (bytes < per || t == threads - 1)) bytes += ranges.data[last].end - ranges.data[last].begin, ++last;
+        jobs[n] = PredecodeJob{ b, 1 + n, ranges.data + first, last - first };
+        ++n;
+        first = last;
+    }
+    for (u32 i = 1; i < n; ++i) job_start(&handles[i], predecode_ranges, &jobs[i]);
+    if (n) predecode_ranges(&jobs[0]);
+    for (u32 i = 1; i < n; ++i) job_wait(&handles[i]);
+    vec_free(&ranges);
+}
+
+static void note_insn_pos(Builder* b, Rva rva) {
+    if (b->ins_pos && rva >= b->dc_lo && rva < b->dc_hi) b->ins_pos[rva - b->dc_lo] = b->insns.count;
 }
 
 static bool run_worklist_impl(Builder* b) {
@@ -278,6 +384,7 @@ static bool run_worklist_impl(Builder* b) {
                     break;
                 case FLOW_JMP_TABLE:
                     if (!vec_push(&b->insns, in)) return false;     // before the table walk: it looks at the guard
+                    note_insn_pos(b, rva);
                     if (!resolve_table_now(b, b->insns.count - 1)) recover_table(b, &ex, rva, t, cs);
                     goto next_work;
                 case FLOW_JMP_IND:
@@ -296,6 +403,7 @@ static bool run_worklist_impl(Builder* b) {
             }
             if (in.flow == FLOW_CALL_NORET) stop = true;
             if (!vec_push(&b->insns, in)) return false;
+            note_insn_pos(b, rva);
             if (stop) break;
             rva += len;
         }
@@ -420,6 +528,7 @@ bool discover(Builder* b) {
     mark_known_data(b);
     mark_user_data(b);
     b->insns.count = 0;
+    if (b->ins_pos) memset(b->ins_pos, 0, (size_t)(b->dc_hi - b->dc_lo) * sizeof(u32));
     b->seeds.count = b->fixed_seeds;
     b->work.count = 0;
     b->work_cs.count = 0;

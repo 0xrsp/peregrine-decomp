@@ -429,12 +429,31 @@ void name_functions(Builder* b) {
     }
 }
 
+// Instructions in address order. Every decoded address is unique; with the per-round position map (discover.cpp)
+// they are gathered by one scan of the map, else radix-sorted. Same order either way.
+static bool sort_insns(Builder* b) {
+    const u32 n = b->insns.count;
+    Insn* tmp = (Insn*)malloc((size_t)(n ? n : 1) * sizeof(Insn));
+    if (!tmp) return false;
+    u32 k = 0;
+    if (b->ins_pos) {
+        const u32 span = b->dc_hi - b->dc_lo;
+        for (u32 i = 0; i < span; ++i) {
+            const u32 p = b->ins_pos[i];
+            if (!p) continue;
+            if (k == n || p > n) { k = n + 1; break; }      // inconsistent map: sort instead
+            tmp[k++] = b->insns.data[p - 1];
+        }
+    }
+    if (b->ins_pos && k == n) memcpy(b->insns.data, tmp, (size_t)n * sizeof(Insn));
+    else radix_sort(b->insns.data, tmp, n, [](const Insn& in) { return in.rva; });
+    free(tmp);
+    return true;
+}
+
 bool build_cfg(Builder* b) {
     const f64 t_cfg = timer_now();
-    Insn* tmp = (Insn*)malloc((size_t)(b->insns.count ? b->insns.count : 1) * sizeof(Insn));
-    if (!tmp) return false;
-    radix_sort(b->insns.data, tmp, b->insns.count, [](const Insn& in) { return in.rva; });
-    free(tmp);
+    if (!sort_insns(b)) return false;
     resolve_pic(b);
     SwitchCase* ctmp = (SwitchCase*)malloc((size_t)(b->cases.count ? b->cases.count : 1) * sizeof(SwitchCase));
     if (!ctmp) return false;

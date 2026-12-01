@@ -1690,6 +1690,23 @@ the main commands; new rows can add a `GOLDEN[]` line.
   Discovery keeps a decode cache across rounds (raw `x86_decode` results by address over the executable span);
   the crypto immediate scan screens instructions by a 64 Ki-bit filter over the constants' low 32 bits (and their
   negations) before decoding.
+- 2026-12-01 — **Discovery rounds stay full re-runs, made cheaper; no incremental re-discovery.** A round's
+  tables depend on decode *order*, not only on what is reachable: the first stream to reach overlapping bytes
+  wins, switch tables found in some code mark bytes other paths must respect, gap analysis and x86 data pointers
+  look at what is already claimed, seeds and EH links follow discovery order. Re-splitting only after calls to
+  newly-noreturn functions would give a different (if similar) result, and the fixpoint itself can differ.
+  Bit-identical speedups instead: (1) a round is skipped when no decoded instruction targets an address whose
+  noreturn status changed (the round would replay the previous one decision for decision; counts as run);
+  (2) the cross-round decode cache is pre-filled from `.pdata` ranges on jobs (a memo of `x86_decode`, filled
+  only where discovery would decode with the same 15 available bytes); (3) instructions are gathered in address
+  order through a per-round position map instead of radix-sorted. Verified by hashing every table (bytes, insns,
+  blocks, edges, funcs + names, xrefs, strings, switches, frames, EH, labels, signatures, crypto, overlaps, stats)
+  on System32 x64 / SysWOW64 DLLs and all 112 fixtures, with and without jobs: identical to before.
+- 2026-12-01 — **Signature prefix index.** Each set gets, at open, groups of signatures by which of their first 12
+  bytes `pattern_ok` checks (mask clipped to the length), sorted by those masked bytes, with a 64 Ki-bit filter for
+  larger groups. A lookup visits only signatures whose checked prefix equals the code's, in index order (the
+  order of the former linear scan: candidate order decides ties), so results are identical. shell32: 24 M
+  candidate checks per round → a few hundred thousand.
 
 ## 13. Open questions
 
@@ -2124,3 +2141,20 @@ unchanged: fixture accuracy and goldens identical, `info --json` / `crypto` iden
 tables hashed identical on ntdll / shell32 / SysWOW64 ntdll. Remaining big items: the 2–3 discovery rounds (each
 re-decodes and re-builds the CFG: worklist + cfg ≈ 70 % of ntdll), signature matching on shell32 (first round).
 No large ELF on this machine (Docker's kernel is a bzImage / PE stub); ELF timing not measured here.
+
+### Cheaper discovery rounds + signature index (2026-12-01, release, best of 8–10, shared machine)
+
+Totals incl. load (jobs / `PG_NO_JOBS=1`), same machine state for each pair; tables bit-identical to before:
+
+| Binary | Before (jobs / single) | After (jobs / single) |
+|---|---|---|
+| ntdll x64 | 125–129 / 150–152 | **115** / ~150 |
+| kernelbase x64 | ~160–180 / ~190–200 | **~150** / ~190 |
+| shell32 x64 | 379–430 / 496–531 | **325** / ~490 |
+
+Per pass (ms) after, best runs: ntdll jobs — prepare (incl. parallel pre-decode) ~12, worklist ~36 (was ~47),
+cfg ~39–52 (noisy), signatures ~3; shell32 jobs — prepare ~33, worklist ~86 (was ~160), cfg ~90 (was 96–111),
+signatures ~17 (was 50–62, single-threaded as well). The round skip does not fire on ntdll / kernelbase / shell32
+(their last noreturn change is reached by code), so the remaining cost there is two to three full rounds of
+worklist + cfg (~60 % of single-threaded ntdll). Single-threaded totals barely move apart from signatures: the
+wins are the parallel pre-decode and the signature index.

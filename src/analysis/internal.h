@@ -50,10 +50,14 @@ struct Builder {
     Vec<StrLit> strings;
     Vec<OverlapInsn> overlaps;        // overlapping instruction streams (overlaps.cpp), per round, unsorted
     // Decode cache across discovery rounds (the bytes don't change, only what is reached): raw x86_decode results
-    // by address over the executable span [dc_lo, dc_hi); dc_index holds dc_insns index + 1, 0 = not decoded yet.
+    // by address over the executable span [dc_lo, dc_hi). dc_index holds (part << 27 | index) + 1 into
+    // dc_parts[part], 0 = not decoded yet. Part 0 is filled by discovery, parts 1.. by predecode() jobs.
     u32* dc_index;
     Rva dc_lo, dc_hi;
-    Vec<Insn> dc_insns;
+    Vec<Insn> dc_parts[9];
+    // Per round: insns index + 1 of the instruction decoded at each address of the same span (0 = none), so
+    // build_cfg gathers the instructions in address order instead of sorting them.
+    u32* ins_pos;
 
     DepthState d;                     // switch tables, EH, RTTI, frames, labels (depth_internal.h)
     const SigSet* sigs[32];           // signature sets for this image (bundled + AnalysisOptions.sig_files)
@@ -73,6 +77,7 @@ bool is_nop_padding(const u8* p, u32 avail);      // alignment NOP (90, 0F 1F /0
 void add_seed(Builder* b, Rva rva, u32 flags);
 void push_work(Builder* b, Rva rva, u32 cs = NO_CS);   // cs: x86-16 code segment base of the target (NO_CS = from the address)
 bool run_worklist(Builder* b);                // discover.cpp: decodes everything on the work stack
+void predecode(Builder* b);                   // discover.cpp: fills the decode cache from .pdata ranges on jobs
 void decode_overlap(Builder* b, Rva start);   // overlaps.cpp: second stream through bytes the main stream owns
 
 bool cancelled(const Builder* b);

@@ -15,6 +15,7 @@ enum ByteFlag : u8 {                  // one byte per image byte: O(1) "what is 
     BF_BLOCK_START = 16,
     BF_XREF_TO = 32,                  // something references this address
     BF_DATA = 64,                     // known data inside code (jump tables): never decoded
+    BF_OVERLAP = 128,                 // also covered by an instruction of an overlapping stream (lowlevel.h)
 };
 
 enum BlockFlags : u16 {
@@ -95,6 +96,8 @@ struct StrLit {
 struct ObjcSend;
 struct SigHit;
 struct CryptoHit;
+struct SyscallSite;
+struct OverlapInsn;
 
 // x86-16: a run of instructions decoded with one code segment (linear base of CS). Far jmp / call set the segment of
 // their target; near branches and fall-through keep it; seeds take the 64 KiB-aligned segment of their address.
@@ -132,6 +135,8 @@ struct Analysis {
     SigHit* sig_hits; u32 sig_hit_count;         // library signature matches (sig/sig.h), sorted by rva
     SegRun* seg_runs; u32 seg_run_count;         // x86-16 only, sorted by start
     CryptoHit* crypto; u32 crypto_count;         // crypto tables / constants (crypto.h), sorted by rva
+    SyscallSite* syscalls; u32 syscall_count;    // system call sites with their numbers / names (lowlevel.h), sorted
+    OverlapInsn* overlaps; u32 overlap_count;    // instructions of overlapping streams (lowlevel.h), sorted by rva
     // Analysis depth (depth.h)
     SwitchTable* switches; u32 switch_count;     // recovered jump tables, sorted by jmp
     EhTables eh;

@@ -1239,6 +1239,21 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - 2026-12-01 — Unbounded absolute jump tables in images without any relocations (non-PIE ELF, fixed-base PE) are
   validated by their targets alone (switch.cpp: `valid_target` + `plausible_case`) instead of requiring relocated
   entries.
+- 2026-12-01 — Syscall naming (`analysis/syscalls.cpp`, `lowlevel.h`, post-pass like crypto): trap instructions
+  (`syscall`, `sysenter`, `int 0x80` / `0x2e`, i386 `call gs:[0x10]`, WoW64 `call fs:[0xC0]`) with eax tracked back
+  through the block and single-predecessor blocks (`mov eax, imm` / `xor eax, eax`; a call in between = unknown).
+  Linux tables are committed (`syscalls_linux.inc`, hand-transcribed from the 6.10 `.tbl` files; `tools/gen_syscalls.py`
+  regenerates them offline). Windows: exported `Nt*` / `Zw*` stubs are named after themselves (x86 stubs without a
+  trap: the `mov eax, N` is the site, WoW64 high word masked); any other NT site uses a number -> name map built once
+  per process from the local System32 ntdll / win32u stubs (no network). Listing hook: `an_auto_comment` (disasm
+  prints it when there is no user EOL comment); `syscalls` command row.
+- 2026-12-01 — Overlapping instructions (`analysis/overlaps.cpp`): when a flow enters the middle of a decoded
+  instruction, or would decode one running into decoded code, the other stream is decoded into `Analysis.overlaps`
+  (bytes flagged `BF_OVERLAP`, the main instruction it shares bytes with recorded) instead of being dropped; it hands
+  back to normal decoding at unowned bytes and stops when it lands on a main-stream instruction start. The main
+  stream keeps owning the bytes (Insn table invariants unchanged); listings ask `an_overlaps_in` (disasm prints them
+  as `~` lines), `overlaps` command row. Mach-O objects in `ar` archives load through `archive_load` (test:
+  `libfxmacho.a`, darwin format).
 - 2026-12-01 — Analysis depth (M4): one public header `analysis/depth.h` for switch / EH / RTTI / frame / label
   tables (flat, sorted, ids) and one builder header `depth_internal.h`; passes run inside the discovery rounds
   (switches, EH seeds, vftable slots, data pointers, gaps until nothing new) and once after (EH tables, frames).

@@ -1,0 +1,492 @@
+// Container table (zip, UEFI firmware, PCI option ROMs; ar / fat rows are filled by their loaders) and the zip
+// reader: central directory (+ zip64), stored / deflate / LZMA / zstd members, CRC-32 checked on full extraction.
+#include "fmt/container.h"
+#include "fmt/uefi.h"
+#include "core/arena.h"
+#include "core/decompress.h"
+#include "core/vec.h"
+#include <stdio.h>
+#include <string.h>
+
+static u16 rd16(const u8* p) { u16 v; memcpy(&v, p, 2); return v; }
+static u32 rd32(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
+static u64 rd64(const u8* p) { u64 v; memcpy(&v, p, 8); return v; }
+
+static constexpr u32 MAX_ENTRIES = 1u << 20;
+static constexpr u64 PEEK = 64;         // bytes decoded to recognize a program image inside a member
+
+// Copies decoded bytes into the arena (container entries must outlive the decoder's heap buffer).
+static const u8* to_arena(Arena* arena, DecBuf* b) {
+    u8* p = (u8*)arena_push(arena, b->size ? b->size : 1, 16);
+    if (p && b->size) memcpy(p, b->data, b->size);
+    dec_free(b);
+    return p;
+}
+
+// ---- zip ----
+
+static bool zip_detect(const u8* d, u64 n) {
+    return n >= 22 && d[0] == 'P' && d[1] == 'K' && ((d[2] == 3 && d[3] == 4) || (d[2] == 5 && d[3] == 6));
+}
+
+struct ZipEocd {
+    u64 entries, cd_size, cd_off;
+};
+
+static bool find_eocd(const u8* d, u64 n, ZipEocd* e) {
+    if (n < 22) return false;
+    const u64 lowest = n > 65557 ? n - 65557 : 0;
+    for (u64 p = n - 22 + 1; p-- > lowest;) {
+        if (d[p] != 'P' || d[p + 1] != 'K' || d[p + 2] != 5 || d[p + 3] != 6) continue;
+        e->entries = rd16(d + p + 10);
+        e->cd_size = rd32(d + p + 12);
+        e->cd_off = rd32(d + p + 16);
+        // zip64: locator right before the EOCD points at the zip64 EOCD record.
+        if ((e->entries == 0xFFFF || e->cd_size == 0xFFFFFFFF || e->cd_off == 0xFFFFFFFF) && p >= 20 &&
+            !memcmp(d + p - 20, "PK\x06\x07", 4)) {
+            const u64 z = rd64(d + p - 20 + 8);
+            if (z <= n && n - z >= 56 && !memcmp(d + z, "PK\x06\x06", 4)) {
+                e->entries = rd64(d + z + 32);
+                e->cd_size = rd64(d + z + 40);
+                e->cd_off = rd64(d + z + 48);
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool looks_like_image(const u8* p, u64 n) {
+    return image_detect(p, n) != FMT_UNKNOWN || (n >= 2 && p[0] == 0x55 && p[1] == 0xAA);
+}
+
+static bool member_data(const ContainerList* list, const ContainerEntry* e, const u8** p, u64* n) {
+    const u8* d = list->src;
+    const u64 size = list->src_size;
+    const u64 lh = e->offset;
+    if (lh > size || size - lh < 30 || memcmp(d + lh, "PK\x03\x04", 4)) return false;
+    const u64 start = lh + 30 + rd16(d + lh + 26) + rd16(d + lh + 28);
+    if (start > size || e->packed > size - start) return false;
+    *p = d + start;
+    *n = e->packed;
+    return true;
+}
+
+static u8 zip_decode(const ContainerEntry* e, const u8* p, u64 n, u64 cap, DecBuf* out) {
+    switch (e->method) {
+        case 8: return inflate_raw(p, n, cap, out, nullptr);
+        case 14: {                                  // version (2) + props size (2) + props (5) + raw LZMA
+            if (n < 9 || rd16(p + 2) != 5) return DEC_BAD;
+            return lzma_raw_decode(p + 4, p + 9, n - 9, e->size ? e->size : ~0ull, cap, out);
+        }
+        case 93: return zstd_decode(p, n, cap, out);
+        default: return DEC_BAD;
+    }
+}
+
+bool zip_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {
+    *out = {};
+    out->kind = CT_ZIP;
+    out->src = d;
+    out->src_size = n;
+    ZipEocd eo;
+    if (!find_eocd(d, n, &eo)) {
+        snprintf(err, err_cap, "zip: no end of central directory record");
+        return false;
+    }
+    if (eo.cd_off > n || eo.cd_size > n - eo.cd_off) {
+        snprintf(err, err_cap, "zip: central directory outside the file");
+        return false;
+    }
+    u64 count = eo.entries;
+    if (count > MAX_ENTRIES) count = MAX_ENTRIES;
+    if (count > eo.cd_size / 46) count = eo.cd_size / 46;
+    out->entries = arena_push_array<ContainerEntry>(arena, count ? count : 1);
+    if (!out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
+    u64 p = eo.cd_off;
+    const u64 end = eo.cd_off + eo.cd_size;
+    for (u64 i = 0; i < count; ++i) {
+        if (end - p < 46 || memcmp(d + p, "PK\x01\x02", 4)) {
+            snprintf(out->warnings, sizeof(out->warnings), "central directory ends after %llu of %llu entries",
+                     (unsigned long long)i, (unsigned long long)eo.entries);
+            break;
+        }
+        const u8* c = d + p;
+        const u16 flags = rd16(c + 8), method = rd16(c + 10);
+        u64 csize = rd32(c + 20), usize = rd32(c + 24);
+        const u32 name_len = rd16(c + 28), extra_len = rd16(c + 30), comment_len = rd16(c + 32);
+        u64 local = rd32(c + 42);
+        if (end - p < 46ull + name_len + extra_len + comment_len) break;
+        // zip64 extended information: the 0xFFFFFFFF fields, in order.
+        for (u64 x = 0; x + 4 <= extra_len;) {
+            const u8* ex = c + 46 + name_len + x;
+            const u16 id = rd16(ex), len = rd16(ex + 2);
+            if (x + 4 + len > extra_len) break;
+            if (id == 1) {
+                u32 k = 0;
+                if (usize == 0xFFFFFFFF && k + 8 <= len) { usize = rd64(ex + 4 + k); k += 8; }
+                if (csize == 0xFFFFFFFF && k + 8 <= len) { csize = rd64(ex + 4 + k); k += 8; }
+                if (local == 0xFFFFFFFF && k + 8 <= len) { local = rd64(ex + 4 + k); k += 8; }
+            }
+            x += 4 + len;
+        }
+        ContainerEntry* e = &out->entries[out->count++];
+        u32 nl = 0;
+        while (nl < name_len && c[46 + nl]) ++nl;
+        e->path = arena_strdup(arena, (const char*)c + 46, nl);
+        e->size = usize;
+        e->packed = csize;
+        e->offset = local;
+        e->parent = CE_NONE;
+        e->method = method;
+        if (nl && c[46 + nl - 1] == '/') e->flags |= CE_DIR;
+        if (flags & 1) e->flags |= CE_ENCRYPTED;
+        if (method != 0 && method != 8 && method != 14 && method != 93) e->flags |= CE_UNSUPPORTED;
+        for (u32 k = 0; k < nl; ++k) if (c[46 + k] == '/') ++e->depth;
+        if (e->flags & CE_DIR && e->depth) --e->depth;
+        // Recognize program images from the first bytes of the member.
+        const u8* mp = nullptr;
+        u64 mn = 0;
+        if (!(e->flags & (CE_DIR | CE_ENCRYPTED | CE_UNSUPPORTED)) && member_data(out, e, &mp, &mn)) {
+            if (method == 0) {
+                if (looks_like_image(mp, mn < PEEK ? mn : PEEK)) e->flags |= CE_IMAGE;
+            } else {
+                DecBuf b = {};
+                const u8 st = zip_decode(e, mp, mn, PEEK, &b);
+                if ((st == DEC_OK || st == DEC_LIMIT) && looks_like_image(b.data, b.size)) e->flags |= CE_IMAGE;
+                dec_free(&b);
+            }
+        }
+        p += 46ull + name_len + extra_len + comment_len;
+    }
+    return true;
+}
+
+bool zip_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, const u8** out, u64* out_size, char* err,
+                 u32 err_cap) {
+    *out = nullptr;
+    *out_size = 0;
+    if (index >= list->count) { snprintf(err, err_cap, "no such entry"); return false; }
+    const ContainerEntry* e = &list->entries[index];
+    if (e->flags & CE_ENCRYPTED) { snprintf(err, err_cap, "%s is encrypted", e->path); return false; }
+    if (e->flags & CE_UNSUPPORTED) { snprintf(err, err_cap, "%s: compression method %u not supported", e->path, e->method); return false; }
+    const u8* p = nullptr;
+    u64 n = 0;
+    if (!member_data(list, e, &p, &n)) { snprintf(err, err_cap, "%s: local header / data outside the file", e->path); return false; }
+    if (e->method == 0) {
+        *out = p;
+        *out_size = n < cap ? n : cap;
+    } else {
+        DecBuf b = {};
+        const u8 st = zip_decode(e, p, n, cap, &b);
+        if (st != DEC_OK && st != DEC_LIMIT) {
+            dec_free(&b);
+            snprintf(err, err_cap, "%s: %s", e->path, dec_status_name(st));
+            return false;
+        }
+        *out_size = b.size;
+        *out = to_arena(arena, &b);
+        if (!*out) { snprintf(err, err_cap, "out of memory"); return false; }
+    }
+    // CRC-32 from the central directory, when the whole member was produced.
+    if (*out_size == e->size) {
+        const u8* c = nullptr;
+        // The CRC lives in the central directory; re-find this entry's record by its local offset.
+        ZipEocd eo;
+        if (find_eocd(list->src, list->src_size, &eo) && eo.cd_off <= list->src_size) {
+            const u8* d = list->src;
+            u64 q = eo.cd_off;
+            const u64 end = eo.cd_size <= list->src_size - eo.cd_off ? eo.cd_off + eo.cd_size : list->src_size;
+            for (u32 i = 0; i <= index && q + 46 <= end; ++i) {
+                if (memcmp(d + q, "PK\x01\x02", 4)) break;
+                if (i == index) c = d + q;
+                q += 46ull + rd16(d + q + 28) + rd16(d + q + 30) + rd16(d + q + 32);
+            }
+        }
+        if (c && crc32_ieee(0, *out, *out_size) != rd32(c + 16)) {
+            snprintf(err, err_cap, "%s: CRC-32 mismatch", e->path);
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---- UEFI firmware ----
+
+static bool uefi_detect(const u8* d, u64 n) {
+    if (uefi_is_volume(d, n) || uefi_is_capsule(d, n)) return true;
+    if (n > 64 * MiB) return false;
+    for (u64 p = 0; p + 0x48 <= n; p += 8)
+        if (d[p + 40] == '_' && uefi_is_volume(d + p, n - p)) return true;
+    return false;
+}
+
+static bool uefi_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {
+    *out = {};
+    out->kind = CT_UEFI;
+    out->src = d;
+    out->src_size = n;
+    UefiTree t;
+    if (!uefi_parse(d, n, arena, &t)) {
+        snprintf(err, err_cap, "no UEFI firmware volume or capsule found");
+        return false;
+    }
+    memcpy(out->warnings, t.warnings, sizeof(out->warnings) - 1);
+    out->entries = arena_push_array<ContainerEntry>(arena, t.count);
+    if (!out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
+    for (u32 i = 0; i < t.count; ++i) {
+        const UefiNode* nd = &t.nodes[i];
+        ContainerEntry* e = &out->entries[i];
+        char part[96];
+        char gtext[37];
+        uefi_guid_format(&nd->guid, gtext);
+        switch (nd->kind) {
+            case UN_CAPSULE: snprintf(part, sizeof(part), "capsule"); break;
+            case UN_VOLUME: snprintf(part, sizeof(part), "fv@%llX", (unsigned long long)nd->offset); break;
+            case UN_FILE: snprintf(part, sizeof(part), "%s", nd->name ? nd->name : gtext); break;
+            default: snprintf(part, sizeof(part), "%s@%llX", uefi_section_type_name(nd->type), (unsigned long long)nd->offset); break;
+        }
+        char path[512];
+        if (nd->parent != CE_NONE && nd->parent < i) snprintf(path, sizeof(path), "%s/%s", out->entries[nd->parent].path, part);
+        else snprintf(path, sizeof(path), "%s", part);
+        e->path = arena_strdup(arena, path, strlen(path));
+        if (nd->kind == UN_CAPSULE || nd->kind == UN_FILE || (nd->kind == UN_SECTION && nd->type == 0x02))
+            e->label = arena_strdup(arena, gtext, 36);
+        e->parent = nd->parent;
+        e->depth = nd->depth;
+        e->method = nd->type;
+        e->data = nd->body;
+        e->size = nd->body_size;
+        e->packed = nd->size;
+        e->offset = nd->data >= d && nd->data < d + n ? (u64)(nd->data - d) : 0;
+        if (nd->kind != UN_SECTION) e->flags |= CE_DIR;
+        if (nd->kind == UN_SECTION && (nd->type == 0x10 || nd->type == 0x11 || nd->type == 0x12)) e->flags |= CE_IMAGE;
+        if (nd->flags & (UF_DECODE_FAILED | UF_UNSUPPORTED)) e->flags |= CE_UNSUPPORTED;
+    }
+    out->count = t.count;
+    return true;
+}
+
+static bool data_extract(const ContainerList* list, u32 index, Arena*, u64 cap, const u8** out, u64* out_size, char* err,
+                         u32 err_cap) {
+    if (index >= list->count || !list->entries[index].data) {
+        snprintf(err, err_cap, "entry has no data");
+        return false;
+    }
+    *out = list->entries[index].data;
+    *out_size = list->entries[index].size < cap ? list->entries[index].size : cap;
+    return true;
+}
+
+// ---- PCI option ROMs (several images: legacy x86, EFI) ----
+
+struct RomImage {
+    u64 off, size;
+    u8 code_type;               // 0 x86 PC-AT, 3 EFI
+    bool last;
+};
+
+// Walks the image chain via the PCI data structures. Returns the number of images found.
+static u32 rom_images(const u8* d, u64 n, RomImage* out, u32 max) {
+    u32 count = 0;
+    u64 off = 0;
+    while (count < max && off + 0x1A <= n && d[off] == 0x55 && d[off + 1] == 0xAA) {
+        const u64 pcir = off + rd16(d + off + 0x18);
+        RomImage im = { off, (u64)d[off + 2] * 512, 0, true };
+        if (pcir + 0x18 <= n && !memcmp(d + pcir, "PCIR", 4)) {
+            const u64 len = (u64)rd16(d + pcir + 0x10) * 512;
+            if (len) im.size = len;
+            im.code_type = d[pcir + 0x14];
+            im.last = (d[pcir + 0x15] & 0x80) != 0;
+        }
+        if (!im.size || im.size > n - off) im.size = n - off;
+        out[count++] = im;
+        if (im.last) break;
+        off += im.size;
+    }
+    return count;
+}
+
+bool optrom_first_image_is_efi(const u8* d, u64 n) {
+    RomImage im[1];
+    return rom_images(d, n, im, 1) == 1 && im[0].code_type == 3;
+}
+
+static bool optrom_detect(const u8* d, u64 n) {
+    RomImage im[16];
+    const u32 count = rom_images(d, n, im, 16);
+    if (count > 1) return true;
+    return count == 1 && im[0].code_type == 3;
+}
+
+static bool optrom_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {
+    *out = {};
+    out->kind = CT_OPTION_ROM;
+    out->src = d;
+    out->src_size = n;
+    RomImage im[16];
+    const u32 count = rom_images(d, n, im, 16);
+    if (!count) { snprintf(err, err_cap, "not an option ROM"); return false; }
+    out->entries = arena_push_array<ContainerEntry>(arena, count);
+    if (!out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
+    for (u32 i = 0; i < count; ++i) {
+        ContainerEntry* e = &out->entries[out->count++];
+        const u8* p = d + im[i].off;
+        e->offset = im[i].off;
+        e->packed = im[i].size;
+        e->size = im[i].size;
+        e->data = p;
+        e->parent = CE_NONE;
+        e->method = im[i].code_type;
+        e->flags = CE_IMAGE;
+        char name[32];
+        if (im[i].code_type == 3 && im[i].size >= 0x18 && rd32(p + 4) == 0x0EF1) {
+            // EFI image: PE at EfiImageHeaderOffset, EFI-compressed when CompressionType == 1.
+            const u64 pe = rd16(p + 0x16);
+            const u64 init = (u64)rd16(p + 2) * 512;
+            const u64 end = init && init <= im[i].size ? init : im[i].size;
+            snprintf(name, sizeof(name), "image%u.efi", i);
+            if (pe >= end) { e->flags = CE_UNSUPPORTED; e->data = nullptr; }
+            else if (rd16(p + 0xC) == 1) {
+                DecBuf b = {};
+                u8 st = efi_decompress(p + pe, end - pe, false, DEC_DEFAULT_CAP, &b);
+                if (st != DEC_OK) { dec_free(&b); st = efi_decompress(p + pe, end - pe, true, DEC_DEFAULT_CAP, &b); }
+                if (st == DEC_OK) {
+                    e->size = b.size;
+                    e->data = to_arena(arena, &b);
+                } else {
+                    dec_free(&b);
+                    e->flags = CE_UNSUPPORTED;
+                    e->data = nullptr;
+                }
+            } else {
+                e->data = p + pe;
+                e->size = end - pe;
+            }
+        } else {
+            snprintf(name, sizeof(name), im[i].code_type == 0 ? "image%u.rom" : "image%u.bin", i);
+            if (im[i].code_type != 0) e->flags = 0;
+        }
+        e->path = arena_strdup(arena, name, strlen(name));
+    }
+    return true;
+}
+
+// ---- table ----
+
+struct ContainerFormat {
+    u8 kind;
+    const char* name;
+    bool (*detect)(const u8* d, u64 n);
+    bool (*list)(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap);
+    bool (*extract)(const ContainerList* list, u32 index, Arena* arena, u64 cap, const u8** out, u64* out_size,
+                    char* err, u32 err_cap);
+};
+
+static const ContainerFormat FORMATS[] = {
+    { CT_ZIP, "zip", zip_detect, zip_list, zip_extract },
+    { CT_UEFI, "UEFI firmware", uefi_detect, uefi_list, data_extract },
+    { CT_OPTION_ROM, "option ROM", optrom_detect, optrom_list, data_extract },
+    { CT_AR, "ar archive", nullptr, nullptr, nullptr },         // hook: fmt/ar.cpp (archive member browser, M9)
+    { CT_FAT, "fat Mach-O", nullptr, nullptr, nullptr },        // hook: fmt/macho.cpp (x86 slices, M10)
+};
+
+static const ContainerFormat* format_of(u8 kind) {
+    for (const ContainerFormat& f : FORMATS)
+        if (f.kind == kind) return &f;
+    return nullptr;
+}
+
+const char* container_kind_name(u8 kind) {
+    const ContainerFormat* f = format_of(kind);
+    return f ? f->name : "none";
+}
+
+u8 container_detect(const u8* d, u64 n) {
+    for (const ContainerFormat& f : FORMATS)
+        if (f.detect && f.list && f.detect(d, n)) return f.kind;
+    return CT_NONE;
+}
+
+bool container_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {
+    *out = {};
+    const ContainerFormat* f = format_of(container_detect(d, n));
+    if (!f) {
+        snprintf(err, err_cap, "not a container");
+        return false;
+    }
+    return f->list(d, n, arena, out, err, err_cap);
+}
+
+bool container_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, const u8** out, u64* out_size,
+                       char* err, u32 err_cap) {
+    const ContainerFormat* f = format_of(list->kind);
+    if (!f || !f->extract) {
+        snprintf(err, err_cap, "can't extract from this container");
+        return false;
+    }
+    return f->extract(list, index, arena, cap, out, out_size, err, err_cap);
+}
+
+static bool ieq(const char* a, const char* b) {
+    for (; *a && *b; ++a, ++b) {
+        char x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return *a == *b;
+}
+
+static const char* last_component(const char* path) {
+    const char* s = strrchr(path, '/');
+    return s && s[1] ? s + 1 : path;
+}
+
+// From a matching directory-like entry (a UEFI file), the first image below it.
+static u32 image_below(const ContainerList* list, u32 i) {
+    if (list->entries[i].flags & CE_IMAGE) return i;
+    for (u32 k = i + 1; k < list->count && list->entries[k].depth > list->entries[i].depth; ++k)
+        if (list->entries[k].flags & CE_IMAGE) return k;
+    return i;
+}
+
+u32 container_find(const ContainerList* list, const char* member) {
+    if (!member || !*member) return CE_NONE;
+    if (member[0] == '#') {
+        u32 v = 0;
+        const char* p = member + 1;
+        if (!*p) return CE_NONE;
+        for (; *p; ++p) {
+            if (*p < '0' || *p > '9' || v > 100000000) return CE_NONE;
+            v = v * 10 + (u32)(*p - '0');
+        }
+        return v < list->count ? v : CE_NONE;
+    }
+    for (u32 i = 0; i < list->count; ++i)
+        if (!strcmp(list->entries[i].path, member)) return image_below(list, i);
+    for (u32 i = 0; i < list->count; ++i)
+        if (ieq(list->entries[i].path, member)) return image_below(list, i);
+    for (u32 i = 0; i < list->count; ++i)
+        if (ieq(last_component(list->entries[i].path), member)) return image_below(list, i);
+    for (u32 i = 0; i < list->count; ++i)
+        if (list->entries[i].label && ieq(list->entries[i].label, member)) return image_below(list, i);
+    if (list->kind == CT_UEFI) {             // an EDK2 GUID name for a file GUID
+        UefiGuid g;
+        if (uefi_guid_lookup(member, &g)) {
+            char text[37];
+            uefi_guid_format(&g, text);
+            for (u32 i = 0; i < list->count; ++i)
+                if (list->entries[i].label && !strcmp(list->entries[i].label, text)) return image_below(list, i);
+        }
+    }
+    return CE_NONE;
+}
+
+u32 container_default_member(const ContainerList* list) {
+    for (u32 i = 0; i < list->count; ++i)
+        if (list->entries[i].flags & CE_IMAGE) return i;
+    for (u32 i = 0; i < list->count; ++i)
+        if (!(list->entries[i].flags & (CE_DIR | CE_UNSUPPORTED | CE_ENCRYPTED))) return i;
+    return CE_NONE;
+}

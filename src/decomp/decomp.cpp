@@ -34,7 +34,7 @@ void decomp_free(Decompiler* d) {
 void decomp_out_reset(DecompOut* o) {
     o->toks.count = o->pool.count = 0;
     for (u32 i = 0; i < 3; ++i) o->il[i].count = 0;
-    o->indirect.count = o->targets.count = o->structs.count = 0;
+    o->indirect.count = o->targets.count = o->structs.count = o->var_keys.count = 0;
     memset(&o->stats, 0, sizeof(o->stats));
     o->nparams = 0;
     o->ret = RET_UNKNOWN;
@@ -48,6 +48,7 @@ void decomp_out_free(DecompOut* o) {
     vec_free(&o->indirect);
     vec_free(&o->targets);
     vec_free(&o->structs);
+    vec_free(&o->var_keys);
 }
 
 void decomp_join(const DecompOut* o, Vec<char>* text) {

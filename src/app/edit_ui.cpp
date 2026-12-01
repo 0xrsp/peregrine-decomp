@@ -111,7 +111,7 @@ bool ui_run(const char* fmt, ...) {
 
 namespace {
 enum Popup : u8 { POP_NONE, POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_PALETTE, POP_COMMENT_DECOMP, POP_PROTO, POP_DATA_TYPE,
-                  POP_ARRAY, POP_STACK_VAR, POP_COUNT };
+                  POP_ARRAY, POP_VAR, POP_COUNT };
 const char* const POPUP_TITLES[POP_COUNT] = { "", "Rename", "Comment", "Comment above", "Command palette", "Comment (decompiler)",
                                               "Function type", "Data type", "Array", "Rename variable" };
 }  // namespace
@@ -170,7 +170,7 @@ static void open_text_popup(u8 kind, Rva target, const char* prefill = nullptr, 
 }
 
 void edit_ui_open_popup(u8 which, Rva target, const char* prefill, const char* aux) {
-    static const u8 map[EP_COUNT] = { POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_COMMENT_DECOMP, POP_PROTO, POP_DATA_TYPE, POP_ARRAY, POP_STACK_VAR };
+    static const u8 map[EP_COUNT] = { POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_COMMENT_DECOMP, POP_PROTO, POP_DATA_TYPE, POP_ARRAY, POP_VAR };
     if (which < EP_COUNT) open_text_popup(map[which], target, prefill, aux);
 }
 
@@ -227,7 +227,7 @@ void edit_ui_command(u8 cmd) {
 }
 
 const char* edit_ui_state() {
-    static const char* const names[] = { "-", "rename", "comment", "comment_pre", "palette", "comment_decomp", "proto", "data_type", "array", "stack_var" };
+    static const char* const names[] = { "-", "rename", "comment", "comment_pre", "palette", "comment_decomp", "proto", "data_type", "array", "var" };
     return names[s_e.open < ARRAY_COUNT(names) ? s_e.open : 0];
 }
 
@@ -240,7 +240,7 @@ static void draw_text_popup() {
     }
     Session* s = ui_ses();
     if (s_e.open == POP_ARRAY) ImGui::TextDisabled("%llX  %s[count]", (unsigned long long)va_of(s_e.target), s_e.aux);
-    else if (s_e.open == POP_STACK_VAR) ImGui::TextDisabled("%llX  stack slot %s", (unsigned long long)va_of(s_e.target), s_e.aux);
+    else if (s_e.open == POP_VAR) ImGui::TextDisabled("variable of %llX", (unsigned long long)va_of(s_e.target));
     else ImGui::TextDisabled("%llX", (unsigned long long)va_of(s_e.target));
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -251,7 +251,7 @@ static void draw_text_popup() {
                         : s_e.open == POP_PROTO ? "C prototype, e.g. int __fastcall f(char* s)  Enter: set (empty: remove)"
                         : s_e.open == POP_DATA_TYPE ? "C type, e.g. GUID, struct _IMAGE_DOS_HEADER, DWORD[4]  Enter: apply (empty: remove)"
                         : s_e.open == POP_ARRAY ? "Number of elements  Enter: apply  Esc: cancel"
-                        : s_e.open == POP_STACK_VAR ? "Stack variable name (listing, decompiler, Stack frame)  Enter: rename (empty: automatic)"
+                        : s_e.open == POP_VAR ? "Variable name (stack slots also show in the listing and Stack frame)  Enter: rename (empty: automatic)"
                                                 : "Enter: set (empty: remove)  Esc: cancel");
     bool apply = enter || theme_button_primary("OK");
     ImGui::SameLine();
@@ -262,14 +262,8 @@ static void draw_text_popup() {
         if (s_e.open == POP_RENAME) ui_run("rename 0x%llX %s", va_of(s_e.target), q);
         else if (s_e.open == POP_PROTO) ui_run("set_proto 0x%llX %s", va_of(s_e.target), q);
         else if (s_e.open == POP_DATA_TYPE) ui_run("apply_type 0x%llX %s", va_of(s_e.target), s_e.buf);
-        else if (s_e.open == POP_STACK_VAR && s) {
-            // Keeps the slot's type (set_stack_var replaces both).
-            const UserRec* sv = db_stack_var(&s->db, s_e.target, (i32)strtol(s_e.aux, nullptr, 10));
-            char func[24];
-            snprintf(func, sizeof(func), "0x%llX", (unsigned long long)va_of(s_e.target));
-            const char* type = sv && sv->v1 ? db_str(&s->db, sv->v1) : "";
-            const char* argv[5] = { func, s_e.aux, s_e.buf, "--type", type };
-            ui_run_args("set_stack_var", type[0] ? 5 : 3, argv);
+        else if (s_e.open == POP_VAR) {
+            if (g_decomp_rename_var) g_decomp_rename_var(s_e.target, (u32)strtoul(s_e.aux, nullptr, 10), s_e.buf);
         } else if (s_e.open == POP_ARRAY) {
             char* end = nullptr;
             const unsigned long n = strtoul(s_e.buf, &end, 0);

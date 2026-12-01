@@ -34,8 +34,8 @@ typedef bool (*DecompProtoFn)(void* user, Rva target, const char* name, DecompPr
 typedef const char* (*DecompNameFn)(void* user, Rva rva, bool func, char* buf, u32 cap);
 
 // User name of a decompiler variable (renamed in the GUI / by an agent), keyed by the function and the variable's
-// automatic name ("v3", "a1", "var_18"); null keeps the automatic name.
-typedef const char* (*DecompVarNameFn)(void* user, Rva func, const char* auto_name);
+// stable key (DecompOut.var_keys: "p0", "s-18", "r140001A2C.1", ...); null keeps the automatic name.
+typedef const char* (*DecompVarNameFn)(void* user, Rva func, const char* key);
 
 // Debug-info variables (names, stack slots, registers) of the function starting at `func`: parameters first, in
 // declaration order (analysis/program.h DebugVar). Fill up to `cap`, return the total.
@@ -100,6 +100,7 @@ struct DecompOut {
     Vec<DecompIndirect> indirect;   // indirect jumps / calls resolved by value-set analysis
     Vec<Rva> targets;
     Vec<char> structs;              // struct proposals from [base + const] accesses (C definitions)
+    Vec<u32> var_keys;              // per variable id (DTK_VAR / DTK_PARAM ref): pool offsets of its key and name
     DecompStats stats;
     u32 nparams;
     u8 ret;                         // RetKind of the function itself

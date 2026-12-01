@@ -129,40 +129,74 @@ static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
     return n;
 }
 
-// Frame offset of a decompiler variable shown as `name`: automatic stack names (var_18, arg_8, var_18_2), the user's
-// stack variables of the function, then the debug info's stack locals.
-static bool stack_slot_of_var(const Session* s, Rva func, const char* name, i32* off) {
-    char* end = nullptr;
-    if (!strncmp(name, "var_", 4) || !strncmp(name, "arg_", 4)) {
-        const unsigned long v = strtoul(name + 4, &end, 16);
-        if (end != name + 4 && (*end == 0 || *end == '_')) {
-            *off = name[0] == 'v' ? -(i32)v : (i32)v;
-            return true;
-        }
-    }
-    const Vec<UserRec>& t = s->db.tables[UT_STACKVAR];
-    for (u32 i = db_lower_bound(&s->db, UT_STACKVAR, func); i < t.count && t.data[i].rva == func; ++i)
-        if (t.data[i].v0 && !strcmp(db_str(&s->db, t.data[i].v0), name)) { *off = (i32)t.data[i].sub; return true; }
-    DebugVar dv[64];
-    u32 n = program_debug_vars(&s->prog, func, dv, 64);
-    if (n > 64) n = 64;
-    for (u32 i = 0; i < n; ++i)
-        if ((dv[i].flags & DV_STACK) && dv[i].name && !strcmp(dv[i].name, name)) { *off = dv[i].frame_off; return true; }
-    return false;
+// Worker: the user's name of a decompiler variable by its key (UT_VARNAME, rename_var). Copied out under the lock;
+// the decompiler copies it right away.
+static char s_var_name[256];
+
+static const char* worker_var_name(void* user, Rva func, const char* key) {
+    AcquireSRWLockExclusive(&s_db_lock);
+    const char* n = db_var_name((const Database*)user, func, key);
+    if (n) snprintf(s_var_name, sizeof(s_var_name), "%s", n);
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return n ? s_var_name : nullptr;
 }
 
-// Stack variables change the decompiler's output like type edits do: a fingerprint of the function-independent
-// UT_STACKVAR table joins the cache key.
+// Variable renames (UT_VARNAME) and stack variables (UT_STACKVAR) change the decompiler's output like type edits
+// do: a fingerprint of both tables joins the cache key.
 static u32 stackvar_key(const Database* db) {
     u32 h = db->types_version * 2654435761u;
-    const Vec<UserRec>& t = db->tables[UT_STACKVAR];
-    for (u32 i = 0; i < t.count; ++i) h = (h ^ t.data[i].rva ^ (t.data[i].sub << 7) ^ (t.data[i].v0 << 13)) * 16777619u;
+    static const u8 tables[] = { UT_STACKVAR, UT_VARNAME };
+    for (u8 tb : tables) {
+        const Vec<UserRec>& t = db->tables[tb];
+        for (u32 i = 0; i < t.count; ++i) h = (h ^ t.data[i].rva ^ (t.data[i].sub << 7) ^ (t.data[i].v0 << 13)) * 16777619u;
+        h ^= tb;
+    }
     return h;
+}
+
+// Renames decompiler variable `var` (token ref) of the shown result: a whole stack slot ("s-24") is a stack variable
+// (UT_STACKVAR: the listing and the Stack frame panel show it too, its type stays), anything else a variable rename
+// (UT_VARNAME through rename_var). Also the g_decomp_rename_var hook.
+static const DcResult* shown_result();
+
+static const char* var_key(const DcResult* r, u32 var) {
+    if (!r || (u64)var * 2 + 1 >= r->out.var_keys.count) return nullptr;
+    const u32 k = r->out.var_keys.data[var * 2];
+    return k != NONE && k < r->out.pool.count ? r->out.pool.data + k : nullptr;
+}
+
+static bool stack_key(const char* key, i32* off) {
+    if (key[0] != 's') return false;
+    char* end = nullptr;
+    const long v = strtol(key + 1, &end, 10);
+    if (end == key + 1 || *end) return false;       // "s-24.2": a second web of the slot, renamed by key
+    *off = (i32)v;
+    return true;
+}
+
+static bool rename_var(Rva func, u32 var, const char* name) {
+    Session* s = ui_ses();
+    const char* key = var_key(shown_result(), var);
+    if (!s || !key) return false;
+    char fva[24];
+    snprintf(fva, sizeof(fva), "0x%llX", (unsigned long long)ui_va(func));
+    i32 off;
+    if (stack_key(key, &off)) {
+        char offs[16];
+        snprintf(offs, sizeof(offs), "%d", off);
+        const UserRec* sv = db_stack_var(&s->db, func, off);
+        const char* type = sv && sv->v1 ? db_str(&s->db, sv->v1) : "";
+        const char* argv[5] = { fva, offs, name, "--type", type };
+        return ui_run_args("set_stack_var", type[0] ? 5 : 3, argv);
+    }
+    const char* argv[3] = { fva, key, name };
+    return ui_run_args("rename_var", name[0] ? 3 : 2, argv);
 }
 static DcWorker s_w;
 static DcResult* s_cache[CACHE];
 static u32 s_stamp;
 static DcView s_v = { -1, -1 };
+static const DcResult* shown_result() { return s_v.shown; }
 
 static void result_free(DcResult* r) {
     if (!r) return;
@@ -194,6 +228,7 @@ static DWORD WINAPI worker(void*) {
                 if (db) {
                     opt.proto = worker_proto;
                     opt.vars = worker_vars;
+                    opt.var_name = worker_var_name;
                     opt.user = db;
                 }
                 s_vars_prog = an->prog;
@@ -250,6 +285,7 @@ static void start() {
     s_w.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     s_w.thread = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
     s_w.started = s_w.wake && s_w.thread;
+    g_decomp_rename_var = rename_var;
     g_before_free_analysis = before_free;
 }
 
@@ -587,18 +623,11 @@ bool decomp_ui_command(u8 cmd) {
             const DcTok* t = cursor_tok(r);
             if (t && (t->kind == DTK_FUNC || t->kind == DTK_GLOBAL) && t->ref != NONE) edit_ui_open_popup(EP_RENAME, t->ref);
             else if (t && (t->kind == DTK_VAR || t->kind == DTK_PARAM)) {
-                char buf[256];
+                char buf[256], aux[16];
                 const char* text = tok_text(s, r, *t, buf, sizeof(buf));
-                i32 off;
-                const Rva func = r->an->funcs[r->func].start;
-                if (stack_slot_of_var(s, func, text, &off)) {
-                    char aux[24];
-                    snprintf(aux, sizeof(aux), "%d", off);
-                    const UserRec* sv = db_stack_var(&s->db, func, off);
-                    edit_ui_open_popup(EP_STACK_VAR, func, sv && sv->v0 ? db_str(&s->db, sv->v0) : text, aux);
-                } else if (!g_decomp_rename_var) {
-                    ui_status("Only stack variables can be renamed so far (register variables: with the decompiler's variable renames).");
-                }
+                if (!var_key(r, t->ref)) { ui_status("This variable has no key (temporary): it can't be renamed."); return true; }
+                snprintf(aux, sizeof(aux), "%u", t->ref);
+                edit_ui_open_popup(EP_VAR, r->an->funcs[r->func].start, text, aux);
             } else edit_ui_open_popup(EP_RENAME, r->an->funcs[r->func].start);
             return true;
         }

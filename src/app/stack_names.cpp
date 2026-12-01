@@ -89,13 +89,18 @@ static void build(const Analysis* a, u32 f) {
 }
 
 const char* stack_operand_name(const Database* db, const Analysis* a, Rva insn, u8 operand, char* buf, u32 cap) {
-    if (!db || !db->tables[UT_STACKVAR].count || !cap) return nullptr;
+    if (!db || !cap || (!db->tables[UT_STACKVAR].count && !db->tables[UT_VARNAME].count)) return nullptr;
     const u32 f = an_func_containing(a, insn);
     if (f == NONE) return nullptr;
     const Rva start = a->funcs[f].start;
-    // Quick out: no stack variable of this function.
-    const u32 lb = db_lower_bound(db, UT_STACKVAR, start);
-    if (lb >= db->tables[UT_STACKVAR].count || db->tables[UT_STACKVAR].data[lb].rva != start) return nullptr;
+    // Quick out: no stack variable or decompiler variable name in this function.
+    bool any = false;
+    static const u8 tables[] = { UT_STACKVAR, UT_VARNAME };
+    for (u8 tb : tables) {
+        const u32 lb = db_lower_bound(db, tb, start);
+        any |= lb < db->tables[tb].count && db->tables[tb].data[lb].rva == start;
+    }
+    if (!any) return nullptr;
     const Image* img = &a->prog->img;
     X86Ins in;
     if (!x86_decode_at(img, insn, &in) || operand >= in.visible) return nullptr;
@@ -135,8 +140,15 @@ const char* stack_operand_name(const Database* db, const Analysis* a, Rva insn, 
     }
     const i64 off = (i64)base + o.disp;
     if (off < INT32_MIN || off > INT32_MAX) return nullptr;
+    // The Stack frame panel's name, else the decompiler's rename of the whole slot (key "s<offset>").
     const UserRec* r = db_stack_var(db, start, (i32)off);
-    if (!r || !r->v0) return nullptr;
-    snprintf(buf, cap, "%s", db_str(db, r->v0));
+    const char* name = r && r->v0 ? db_str(db, r->v0) : nullptr;
+    if (!name) {
+        char key[24];
+        snprintf(key, sizeof(key), "s%d", (i32)off);
+        name = db_var_name(db, start, key);
+    }
+    if (!name) return nullptr;
+    snprintf(buf, cap, "%s", name);
     return buf;
 }

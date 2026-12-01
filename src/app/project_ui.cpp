@@ -267,7 +267,9 @@ void project_view_draw() {
     if (theme_button("Close project")) { project_ui_close(); ImGui::End(); return; }
     Session* cur = ui_ses();
     const u32 cur_id = program_of(cur);
-    const f32 tree_h = ImGui::GetContentRegionAvail().y * 0.55f;
+    // The tree takes what its rows need (at most half), the callers table the rest.
+    f32 tree_h = ImGui::GetFrameHeightWithSpacing() * (f32)(ws_count(ws) + 2);
+    if (tree_h > ImGui::GetContentRegionAvail().y * 0.5f) tree_h = ImGui::GetContentRegionAvail().y * 0.5f;
     if (ImGui::BeginChild("##progs", ImVec2(0.0f, tree_h), ImGuiChildFlags_Borders)) {
         u32 open_id = NONE;
         for (u32 id = 0; id < ws_count(ws); ++id) {

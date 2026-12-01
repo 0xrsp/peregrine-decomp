@@ -1,5 +1,5 @@
 # decomp_x64_o2.exe: decompile dc_branch
-int dc_branch(int a, int b)
+unsigned int dc_branch(int a, int b)
 {
     unsigned int v1;
 

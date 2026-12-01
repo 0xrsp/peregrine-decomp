@@ -149,6 +149,8 @@ static const GoldenCase GOLDEN[] = {
     { "decomp_x86_fma_final", "decomp_x86_o2.exe", "decompile dc_fma --il final" },
     { "decomp_x64_struct", "decomp_x64_o2.exe", "decompile dc_struct" },
     { "decomp_x64_find", "decomp_x64_o2.exe", "decompile dc_find" },
+    { "decomp_x64_rename_var", "decomp_x64_o2.exe", "rename_var dc_div7 a total" },      // stored in the database
+    { "decomp_x64_renamed", "decomp_x64_o2.exe", "decompile dc_div7" },
     { "decomp_cpp_x64_total", "cpp_x64_o2.exe", "decompile fx_total" },
     { "decomp_seh_x64_seh", "tls_seh_x64_o2.exe", "decompile fx_seh" },
     // search / assembler / patch / export rows (M11); the patch rows come last: they change the open program

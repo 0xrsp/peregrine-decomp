@@ -31,7 +31,7 @@ void db_bind(Database* db, const Program* p) {
 
 const char* table_name(u8 table) {
     static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype", "patch",
-                                                 "memmap", "type", "datatype", "equate", "stackvar" };
+                                                 "memmap", "type", "datatype", "equate", "varname", "stackvar" };
     return table < UT_COUNT ? names[table] : "?";
 }
 
@@ -385,6 +385,32 @@ const char* db_func_name(const Database* db, const Analysis* a, u32 func, char* 
 
 const char* db_comment_at(const Database* db, Rva rva, u8 kind) {
     const UserRec* r = db_find(db, UT_COMMENT, rva, kind);
+    return r ? db_str(db, r->v0) : nullptr;
+}
+
+// Decompiler variable names: the key is stored as an interned string in `sub`; like tags, offsets may differ after a
+// load, so keys are compared as text.
+static const UserRec* var_rec(const Database* db, Rva func, const char* key) {
+    const Vec<UserRec>& t = db->tables[UT_VARNAME];
+    for (u32 i = 0; i < t.count; ++i)
+        if (t.data[i].rva == func && !strcmp(db_str(db, t.data[i].sub), key)) return &t.data[i];
+    return nullptr;
+}
+
+bool db_set_var_name(Database* db, Rva func, const char* key, const char* name, u8 src) {
+    if (!key || !key[0] || strlen(key) > 64 || !valid_text(key, false)) return false;
+    if (name && (!valid_text(name, false) || strlen(name) > 255)) return false;
+    const u32 group = begin_edit(db);
+    const UserRec* old = var_rec(db, func, key);
+    const u32 sub = old ? old->sub : strpool_intern(&db->pool, key);
+    if (!sub) return false;
+    if (!name || !name[0]) return db_record(db, group, UT_VARNAME, func, sub, false, 0, 0, src);
+    const u32 off = strpool_intern(&db->pool, name);
+    return off && db_record(db, group, UT_VARNAME, func, sub, true, off, 0, src);
+}
+
+const char* db_var_name(const Database* db, Rva func, const char* key) {
+    const UserRec* r = key ? var_rec(db, func, key) : nullptr;
     return r ? db_str(db, r->v0) : nullptr;
 }
 

@@ -3,22 +3,20 @@ double fx_total(int n)
 {
     unsigned int v1;
     double v2;
-    int v3;
-    __int64 v4;
-    unsigned int v5;
+    __int64 v3;
+    unsigned int v4;
 
     if (n > 0) {
         v1 = 0;
         v2 = 0;
 
         do {
-            v3 = v1;
-            v4 = fx_make(v3);
-            v2 = v2 + v4->__vftable[1](v4);
-            v4->__vftable[0](v4, 1);
-            v5 = v3 + 1;
-            v1 = v5;
-        } while (n != v5);
+            v3 = fx_make(v1);
+            v2 = v2 + v3->__vftable[1](v3);
+            v3->__vftable[0](v3, 1);
+            v4 = v1 + 1;
+            v1 = v4;
+        } while (n != v4);
     } else {
         v2 = 0;
     }

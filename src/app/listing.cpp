@@ -774,7 +774,7 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
     const bool equates = db && !fmt->no_equates && db->tables[UT_EQUATE].count &&
                          db_lower_bound(db, UT_EQUATE, insn) < db->tables[UT_EQUATE].count &&
                          db->tables[UT_EQUATE].data[db_lower_bound(db, UT_EQUATE, insn)].rva == insn;
-    const bool stack_vars = db && !fmt->no_equates && db->tables[UT_STACKVAR].count;
+    const bool stack_vars = db && !fmt->no_equates && (db->tables[UT_STACKVAR].count || db->tables[UT_VARNAME].count);
     u8 operand = 0;
     int depth = 0;
     const Image* img = &a->prog->img;

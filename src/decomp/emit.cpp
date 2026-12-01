@@ -22,6 +22,7 @@ struct OutVar {
     u8 arr;                         // escaped address-only slot: declared as char[size]
     u32 tytext;                     // C type text from a prototype (offset into OutState.names), NONE = by size
     u32 strct;                      // struct proposal this variable points to, NONE
+    u32 key;                        // stable key (offset into OutState.names), NONE for temporaries
     i32 off;                        // stack offset (VK_STACK / VK_ESC)
 };
 
@@ -299,6 +300,24 @@ static void liveness(OutState* O) {
     free(df);
 }
 
+static void web_widths(OutState* O);
+
+// rd's member list appended to ra's; ra stays the root.
+static void link_webs(OutState* O, u32 ra, u32 rd) {
+    u32 t = ra;
+    while (O->next_member.data[t] != NONE) t = O->next_member.data[t];
+    O->next_member.data[t] = rd;
+    O->parent.data[rd] = ra;
+    O->webn.data[ra] += O->webn.data[rd];
+}
+
+// COPY of the same size, or TRUNC to the low part: the destination may share the source's variable.
+static bool coalesce_kind(const OutState* O, const PirOp& op) {
+    if (op.dst == NONE || op.nsrc < 1 || !is_ssa(O, op.dst) || !is_ssa(O, op.src[0]) || is_mem(O, op.dst)) return false;
+    if (op.kind == P_COPY) return vsz(O, op.dst) == vsz(O, op.src[0]);
+    return op.kind == P_TRUNC && op.aux2 == 0 && vsz(O, op.src[0]) <= 8;
+}
+
 static void build_webs(OutState* O) {
     PirFunc* f = O->f;
     const u32 nv = O->nvals;
@@ -322,6 +341,14 @@ static void build_webs(OutState* O) {
         const u32* s = pir_srcs(f, &op);
         for (u32 k = 0; k < op.nsrc; ++k) add_cand(s[k]);
     }
+    // copies and low-part reads are coalescing candidates too (variables merged beyond phi webs)
+    for (u32 oi = 0; oi < f->ops.count; ++oi) {
+        if (!live_op(f, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        if (!coalesce_kind(O, op)) continue;
+        add_cand(op.dst);
+        add_cand(op.src[0]);
+    }
     liveness(O);
     for (u32 r = 0; r < f->rpo.count; ++r) {
         const PirBlock& B = f->blocks.data[f->rpo.data[r]];
@@ -342,14 +369,25 @@ static void build_webs(OutState* O) {
                     for (u32 y = rd; y != NONE && !clash; y = O->next_member.data[y])
                         clash = interferes(O, x, y);
                 if (clash) continue;
-                // link: rd's list appended to ra's
-                u32 t = ra;
-                while (O->next_member.data[t] != NONE) t = O->next_member.data[t];
-                O->next_member.data[t] = rd;
-                O->parent.data[rd] = ra;
-                O->webn.data[ra] += O->webn.data[rd];
+                link_webs(O, ra, rd);
             }
         }
+    }
+    // Copy coalescing: `d = s` (or `d = low part of s` when s is only ever read at that width) puts d into s's
+    // variable when their live ranges don't interfere.
+    web_widths(O);
+    for (u32 oi = 0; oi < f->ops.count; ++oi) {
+        if (!live_op(f, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        if (!coalesce_kind(O, op)) continue;
+        const u32 ra = find(O, op.src[0]), rd = find(O, op.dst);
+        if (ra == rd || O->webn.data[ra] * O->webn.data[rd] > 400) continue;
+        if (op.kind == P_TRUNC && (O->width.data[ra] != op.size || O->width.data[rd] != op.size)) continue;
+        bool clash = false;
+        for (u32 x = ra; x != NONE && !clash; x = O->next_member.data[x])
+            for (u32 y = rd; y != NONE && !clash; y = O->next_member.data[y])
+                clash = interferes(O, x, y);
+        if (!clash) link_webs(O, ra, rd);
     }
     // Edge copies for phi arguments left outside their phi's web.
     O->copies.count = 0;
@@ -524,18 +562,21 @@ static u32 add_name(OutState* O, const char* s) {
 
 static const char* var_name(const OutState* O, u32 var) { return O->names.data + O->vars.data[var].name; }
 
-static u32 new_var(OutState* O, const char* name, u32 size, u8 kind) {
-    // user renames (stable automatic names are the key)
+// `key` identifies the variable across runs, with or without debug info (rename storage): "p<i>" parameter,
+// "s<offset>" stack slot, "r<def rva>.<reg>" register value, "in.<reg>" register input.
+static u32 new_var(OutState* O, const char* name, u32 size, u8 kind, const char* key = nullptr) {
     const DecompOptions& opt = O->dc->opt;
-    if (opt.var_name && kind != VK_TEMP)
-        if (const char* user = opt.var_name(opt.user, O->f->an->funcs[O->f->func].start, name))
+    if (opt.var_name && key)
+        if (const char* user = opt.var_name(opt.user, O->f->an->funcs[O->f->func].start, key))
             if (user[0]) name = user;
+    const u32 koff = key ? add_name(O, key) : NONE;
     OutVar* v = vec_push(&O->vars);
     if (!v) return 0;
     v->name = add_name(O, name);
     v->size = size;
     v->kind = kind;
     v->tytext = v->strct = NONE;
+    v->key = koff;
     return O->vars.count - 1;
 }
 
@@ -553,8 +594,10 @@ static void web_widths(OutState* O) {
             const u32 r = find(O, v);
             u32& w = O->width.data[r];
             if (op.kind == P_PHI && find(O, op.dst) == r) continue;
-            if (op.kind == P_TRUNC && op.aux2 == 0) w = w == 0 ? op.size : w == op.size ? w : 0xFFFF;
-            else w = 0xFFFF;
+            u32 use_w = 0xFFFF;
+            if (op.kind == P_TRUNC && op.aux2 == 0) use_w = op.size;
+            else if (vsz(O, v) < vsz(O, r)) use_w = vsz(O, v);      // a narrower member read whole (coalesced)
+            w = w == 0 ? use_w : w == use_w ? w : 0xFFFF;
         }
     }
     for (u32 v = 0; v < O->nvals; ++v) {
@@ -667,7 +710,9 @@ static void assign_vars(OutState* O) {
         else if (i < ndv_params && dv[i].name[0]) snprintf(buf, sizeof(buf), "%s", dv[i].name);
         else snprintf(buf, sizeof(buf), "a%u", i + 1);
         const u32 size = pv[i] != NONE ? psize[i] : (has_proto && i < 16 && proto.arg_size[i] ? proto.arg_size[i] : f->ptr);
-        const u32 var = new_var(O, buf, size, VK_PARAM);
+        char key[16];
+        snprintf(key, sizeof(key), "p%u", i);
+        const u32 var = new_var(O, buf, size, VK_PARAM, key);
         O->param_var[i] = var;
         if (pv[i] != NONE) {
             O->rootvar.data[find(O, pv[i])] = var;
@@ -683,7 +728,7 @@ static void assign_vars(OutState* O) {
         const u32 r = find(O, v);
         if (O->rootvar.data[r] != NONE) return;
         const PirVal& x = f->vals.data[r];
-        char nb[128];
+        char nb[128], key[48];
         u8 kind = VK_LOCAL;
         u32 loc = x.loc;
         // name stack webs after their slot, unexpected register inputs after the register
@@ -699,16 +744,27 @@ static void assign_vars(OutState* O) {
                 else snprintf(nb, sizeof(nb), "%s_%u", debug, n);
             } else if (n == 1) snprintf(nb, sizeof(nb), off < 0 ? "var_%X" : "arg_%X", (u32)(off < 0 ? -off : off));
             else snprintf(nb, sizeof(nb), off < 0 ? "var_%X_%u" : "arg_%X_%u", (u32)(off < 0 ? -off : off), n);
+            if (n == 1) snprintf(key, sizeof(key), "s%d", off);
+            else snprintf(key, sizeof(key), "s%d.%u", off, n);
             kind = VK_STACK;
         } else if (x.def == NONE && loc != NONE) {
             const PirLoc& l = f->locs.data[loc];
             if (l.space == LS_REG && l.reg < 48) snprintf(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
             else snprintf(nb, sizeof(nb), "in_%u", loc);
+            snprintf(key, sizeof(key), "in.%u", l.space == LS_REG ? l.reg : loc);
             kind = VK_INPUT;
         } else {
             snprintf(nb, sizeof(nb), "v%u", ++nlocal);
+            // the first definition of the web: instruction address + register (stable across PDB / no PDB)
+            Rva at = RVA_NONE;
+            for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
+                const PirVal& mv = f->vals.data[m];
+                if (mv.def != NONE && f->ops.data[mv.def].addr < at) at = f->ops.data[mv.def].addr;
+            }
+            const u32 reg = loc != NONE && f->locs.data[loc].space == LS_REG ? f->locs.data[loc].reg : 0xFFFF;
+            snprintf(key, sizeof(key), "r%X.%u", at, reg);
         }
-        const u32 var = new_var(O, nb, web_width(O, r), kind);
+        const u32 var = new_var(O, nb, web_width(O, r), kind, key);
         O->vars.data[var].isf = O->isf.data[r];
         O->vars.data[var].off = loc != NONE ? f->locs.data[loc].off : 0;
         i32 sg = 0;
@@ -1714,7 +1770,7 @@ static void statement(OutState* O, u32 oi) {
     if (!f->vals.data[op.dst].uses && O->webn.data[find(O, op.dst)] <= 1) return;
     const u32 var = var_of(O, op.dst);
     if (var == NONE) return;
-    if (op.kind == P_COPY && var_of(O, s[0]) == var) return;
+    if ((op.kind == P_COPY || (op.kind == P_TRUNC && op.aux2 == 0)) && var_of(O, s[0]) == var) return;     // coalesced
     addr_prefix(O, oi);
     ind(O);
     tok(O, DTK_VAR, var_name(O, var), var);
@@ -1932,7 +1988,9 @@ static void collect_escaped(OutState* O) {
             if (size == 0 || size > 0x10000) size = f->ptr;
             arr = true;
         }
-        const u32 var = new_var(O, nb, size, VK_ESC);
+        char key[24];
+        snprintf(key, sizeof(key), "s%d", off);
+        const u32 var = new_var(O, nb, size, VK_ESC, key);
         O->vars.data[var].off = off;
         O->vars.data[var].arr = arr || (size != 1 && size != 2 && size != 4 && size != 8 && size != 16);
         i = j;
@@ -2163,7 +2221,7 @@ static bool block_has_statements(OutState* O, u32 b) {
         if (op.kind == P_INTRIN && (op.flags & OPF_SIDE)) return true;
         if (op.dst == NONE || !is_ssa(O, op.dst) || O->inl.data[op.dst] || is_mem(O, op.dst)) continue;
         if (!f->vals.data[op.dst].uses && O->webn.data[find(O, op.dst)] <= 1) continue;
-        if (op.kind == P_COPY && var_of(O, op.src[0]) == var_of(O, op.dst)) continue;
+        if ((op.kind == P_COPY || (op.kind == P_TRUNC && op.aux2 == 0)) && var_of(O, op.src[0]) == var_of(O, op.dst)) continue;
         return true;
     }
     return false;
@@ -2180,12 +2238,12 @@ static u32 live_preds(const PirFunc* f, const OutState* O, u32 b) {
 }
 
 namespace {
-// A chain of conditional branches read as one condition: c1 || c2 || ... or c1 && c2 && ... (one connector).
+// A chain of conditional branches read as one condition, folded left: ((c1 || c2) && c3) || c4 ...
 struct CondChain {
     u32 term[8];
     bool neg[8];
+    bool is_or[8];                  // connector before part k (k >= 1): || (else &&)
     u32 n;
-    bool any_or;                    // connector: || (else &&)
     u32 t, f;                       // targets when the condition is true / false
     u32 consumed;                   // blocks after the first one that only test
 };
@@ -2201,14 +2259,22 @@ static void cond_chain(OutState* O, u32 i, u32 hi, CondChain* c) {
     c->t = f->succs.data[B.succ];
     c->f = f->succs.data[B.succ + 1];
     c->consumed = 0;
-    c->any_or = false;
     u32 last = b;
     while (c->n < ARRAY_COUNT(c->term) && i + 1 + c->consumed < hi) {
         const u32 nb = O->order.data[i + 1 + c->consumed];
         const u32 nt = term_of(f, nb);
         const PirBlock& N = f->blocks.data[nb];
         if (nt == NONE || f->ops.data[nt].kind != P_CBRANCH || N.nsucc != 2 || const_branch(f, nb) >= 0) break;
-        if (live_preds(f, O, nb) != 1 || block_has_statements(O, nb)) break;
+        if (block_has_statements(O, nb)) break;
+        // entered only from blocks of the chain (b, then the tests consumed so far)
+        bool inside = true;
+        for (u32 k = 0; k < N.npred && inside; ++k) {
+            const u32 p = f->preds.data[N.pred + k];
+            if (O->pos_of.data[p] == NONE || !edge_live(f, p, nb)) continue;
+            const u32 pp = O->pos_of.data[p];
+            inside = pp >= i && pp <= i + c->consumed;
+        }
+        if (!inside) break;
         if (has_copies(O, last, nb) || has_copies(O, nb, f->succs.data[N.succ]) || has_copies(O, nb, f->succs.data[N.succ + 1])) break;
         const u32 n0 = f->succs.data[N.succ], n1 = f->succs.data[N.succ + 1];
         bool is_or, neg, ok = false;
@@ -2221,8 +2287,8 @@ static void cond_chain(OutState* O, u32 i, u32 hi, CondChain* c) {
             if (n1 == c->f) { neg = false; c->t = n0; ok = true; }
             else if (n0 == c->f) { neg = true; c->t = n1; ok = true; }
         }
-        if (!ok || (c->n > 1 && is_or != c->any_or)) break;
-        c->any_or = is_or;
+        if (!ok) break;
+        c->is_or[c->n] = is_or;
         c->term[c->n] = nt;
         c->neg[c->n] = neg;
         ++c->n;
@@ -2231,11 +2297,18 @@ static void cond_chain(OutState* O, u32 i, u32 hi, CondChain* c) {
     }
 }
 
-// Prints the chain (negated with De Morgan when `negate`).
+// Prints the chain (negated with De Morgan when `negate`): parentheses close the left part where the connector
+// changes.
 static void chain_tok(OutState* O, const CondChain* c, bool negate) {
-    const bool is_or = c->any_or != negate;
+    for (u32 k = 2; k < c->n; ++k)
+        if (c->is_or[k] != c->is_or[k - 1]) tok(O, DTK_PUNCT, "(");
     for (u32 k = 0; k < c->n; ++k) {
-        if (k) { sp(O); tok(O, DTK_PUNCT, is_or ? "||" : "&&"); sp(O); }
+        if (k) {
+            if (k >= 2 && c->is_or[k] != c->is_or[k - 1]) tok(O, DTK_PUNCT, ")");
+            sp(O);
+            tok(O, DTK_PUNCT, c->is_or[k] != negate ? "||" : "&&");
+            sp(O);
+        }
         cond_tok(O, c->term[k], c->neg[k] != negate);
     }
 }
@@ -2427,6 +2500,21 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
     return end;
 }
 
+// order[lo, hi) is a single-entry region whose first block is entered only from the condition chain at
+// order[ci .. ci + consumed]; it may be left anywhere (gotos / breaks / returns).
+static bool chain_region_ok(OutState* O, u32 lo, u32 hi, u32 ci, u32 consumed) {
+    if (!region_ok(O, lo, hi, NONE, ANY_EXIT, true)) return false;
+    const PirFunc* f = O->f;
+    const u32 b = O->order.data[lo];
+    const PirBlock& B = f->blocks.data[b];
+    for (u32 k = 0; k < B.npred; ++k) {
+        const u32 p = f->preds.data[B.pred + k];
+        if (O->pos_of.data[p] == NONE || !edge_live(f, p, b) || in_range(O, p, lo, hi)) continue;
+        if (O->pos_of.data[p] < ci || O->pos_of.data[p] > ci + consumed) return false;
+    }
+    return true;
+}
+
 // if / else over a condition chain. Returns the index after the construct or NONE.
 static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow) {
     PirFunc* f = O->f;
@@ -2459,11 +2547,11 @@ static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow) {
         if (pt < hi && ltm != NONE && f->ops.data[ltm].kind == P_BRANCH && f->blocks.data[last].nsucc == 1) {
             J = f->succs.data[f->blocks.data[last].succ];
             pJ = J == follow ? hi : in_range(O, J, pt + 1, hi) ? O->pos_of.data[J] : NONE;
-            if (pJ == NONE || has_copies(O, last, J) || !region_ok(O, start, pt, from, ANY_EXIT, false) || !region_ok(O, pt, pJ, from, ANY_EXIT, false))
+            if (pJ == NONE || has_copies(O, last, J) || !chain_region_ok(O, start, pt, i, c.consumed) || !chain_region_ok(O, pt, pJ, i, c.consumed))
                 J = NONE;
         // single entry is what matters: other exits print as goto / break / return
         }
-        if (J == NONE && !region_ok(O, start, pt, from, ANY_EXIT, false)) continue;
+        if (J == NONE && !chain_region_ok(O, start, pt, i, c.consumed)) continue;
         ind(O);
         tok(O, DTK_KEYWORD, "if");
         sp(O);
@@ -2631,6 +2719,25 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     } else {
         decomp_join(&tmp_out, il_text);
         decomp_out_free(&tmp_out);
+    }
+    if (!il) {
+        // variable id -> (key, name) for renaming from the token stream
+        out->var_keys.count = 0;
+        for (u32 i = 0; i < O->vars.count; ++i) {
+            const OutVar& v = O->vars.data[i];
+            u32 k = NONE, n = NONE;
+            auto put = [&](const char* s) {
+                const u32 at = out->pool.count, len = (u32)strlen(s);
+                if (!vec_reserve(&out->pool, at + len + 1)) return NONE;
+                memcpy(out->pool.data + at, s, len + 1);
+                out->pool.count += len + 1;
+                return at;
+            };
+            if (v.key != NONE) k = put(O->names.data + v.key);
+            n = put(var_name(O, i));
+            vec_push(&out->var_keys, k);
+            vec_push(&out->var_keys, n);
+        }
     }
     out->nparams = O->nparams;
     out->ret = f->ret_kind;

@@ -834,8 +834,12 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   and parameter names from database / type-library prototypes; struct proposals from `[var + const]` accesses
   (`struct struct_1 *a1`, `a1->field_8`, `DecompOut.structs`); C++ virtual calls `obj->__vftable[n](obj)`; ObjC
   sends `[recv sel:arg]`; EH regions as comments (x64 SEH scopes, C++ try state ranges); variable renames through
-  `DecompOptions.var_name` (storage: GUI / db). Not done: mixed `&&` / `||`, irreducible-region handling beyond
-  gotos, interprocedural type propagation, real `try` / `__try` blocks, copy coalescing beyond phi webs.
+  `DecompOptions.var_name`: database table UT_VARNAME keyed by function + stable variable key (`p0`, `s-24`,
+  `r<def rva>.<reg>`, `in.<reg>` -- the same with or without a PDB), `rename_var <func> <var> <name>` command,
+  `DecompOut.var_keys` for the GUI hook. Mixed `&&` / `||` chains (left fold, parentheses where the connector
+  changes); copy coalescing beyond phi webs (copies and low-part reads join the source variable when live ranges
+  don't interfere). Not done: irreducible-region handling beyond
+  gotos, interprocedural type propagation, real `try` / `__try` blocks (EH regions are comments).
 - **M9 — ELF + objects**: format-neutral `Image` (§6.1), ELF loader (32 / 64, EXEC / DYN / REL), DWARF reader
   + separate debug files + `.eh_frame` frames, SysV ABIs, Itanium demangler + RTTI + LSDA, GCC / clang switch
   forms, glibc / musl / POSIX type libraries, Linux syscalls; COFF `.obj` / `.lib`, ELF `.o`, `ar` archives

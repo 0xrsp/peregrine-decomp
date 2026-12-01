@@ -78,6 +78,7 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
         g_settings.x = a; g_settings.y = b; g_settings.w = c; g_settings.h = d;
         g_settings.maximized = m != 0;
     } else if (key("Layout")) g_settings.layout_saved = atoi(v) != 0;
+    else if (key("LayoutVersion")) g_settings.layout_version = (u32)atoi(v);
     else if (key("Listings")) g_settings.listings = ((u32)atoi(v) & 0xF) | 1;
 }
 
@@ -89,6 +90,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     if (g_settings.has_placement)
         out->appendf("Window=%d,%d,%d,%d,%d\n", g_settings.x, g_settings.y, g_settings.w, g_settings.h, g_settings.maximized ? 1 : 0);
     out->appendf("Layout=1\n");
+    out->appendf("LayoutVersion=%u\n", LAYOUT_VERSION);
     out->appendf("Listings=%u\n", g_settings.listings);
     out->append("\n");
     out->appendf("[%s][Recent]\n", h->TypeName);

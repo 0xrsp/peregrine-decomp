@@ -128,6 +128,7 @@ static void run_file_dialog(u8 kind) {
     const FileDialogSpec* spec = views_file_dialog_spec(kind);
     if (!spec->title) return;
     wchar_t path[1024] = {};
+    views_file_dialog_initial(kind, path, ARRAY_COUNT(path));      // e.g. the project's default folder + name
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = s_hwnd;
     ofn.lpstrTitle = spec->title;

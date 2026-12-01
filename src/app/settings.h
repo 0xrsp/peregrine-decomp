@@ -6,6 +6,8 @@
 #include "core/types.h"
 
 constexpr u32 RECENT_MAX = 10;
+// Bumped when a layout saved by an older build must be repaired (panels it left floating get docked once).
+constexpr u32 LAYOUT_VERSION = 2;
 
 struct Settings {
     char theme[32];             // theme id ("system", "dark", ...)
@@ -15,6 +17,7 @@ struct Settings {
     i32 x, y, w, h;
     bool maximized;
     bool layout_saved;          // the ini held a layout: don't build the default one
+    u32 layout_version;         // LAYOUT_VERSION of the saved layout (older: floating panels are docked once)
     u32 listings;               // bit i: listing instance i open
     char recent[RECENT_MAX][1024];     // UTF-8 paths, most recent first
     u32 recent_count;

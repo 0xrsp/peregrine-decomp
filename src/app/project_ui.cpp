@@ -164,13 +164,67 @@ void project_ui_from_current() {
 }
 
 static void save_project() {
-    char err[300];
-    if (project_save(&s_pj.ws.project, err, sizeof(err))) {
-        s_pj.implicit = false;
-        ui_status("Saved %s", s_pj.ws.project.path);
-    } else {
-        ui_status("Can't save %s: %s", s_pj.ws.project.path, err);
+    if (s_pj.implicit) {        // never saved: ask where
+        ui_request_file_dialog(FD_SAVE_PROJECT);
+        return;
     }
+    char err[300];
+    if (project_save(&s_pj.ws.project, err, sizeof(err))) ui_status("Saved %s", s_pj.ws.project.path);
+    else ui_status("Can't save %s: %s", s_pj.ws.project.path, err);
+}
+
+bool project_ui_default_path(char* out, u32 cap) {
+    if (!s_pj.open || !cap) return false;
+    if (!s_pj.implicit) {
+        snprintf(out, cap, "%s", s_pj.ws.project.path);
+        return true;
+    }
+    if (!ws_count(&s_pj.ws)) return false;
+    char bin[1024], db[1100];
+    ws_paths(&s_pj.ws, 0, bin, sizeof(bin), db, sizeof(db));
+    // <folder>\<program without extension>.pgproj
+    const char* slash = strrchr(bin, '\\');
+    const char* name = slash ? slash + 1 : bin;
+    const char* dot = strrchr(name, '.');
+    const int stem = dot && dot > name ? (int)(dot - name) : (int)strlen(name);
+    snprintf(out, cap, "%.*s%.*s.pgproj", (int)(name - bin), bin, stem, name);
+    return true;
+}
+
+// Writes the project to `path8`: the programs' paths are re-made relative to the new folder (their databases stay
+// where they are), then the workspace keeps that path.
+bool project_ui_save_as(const char* path8) {
+    if (!s_pj.open) return false;
+    Project np;
+    if (!project_init(&np, path8)) return false;
+    const Project* op = &s_pj.ws.project;
+    bool ok = true;
+    for (u32 i = 0; i < op->programs.count && ok; ++i) {
+        char bin[1024], db[1100], def_db[1100];
+        project_program_path(op, i, bin, sizeof(bin));
+        project_db_path(op, i, db, sizeof(db));
+        const char* member = project_member(op, i);
+        u32 existing;
+        const u32 id = project_add(&np, bin, &existing, member);
+        ok = id == i;
+        if (!ok) break;
+        // A database somewhere else than next to the binary keeps its (absolute) path.
+        db_member_path(bin, member, def_db, sizeof(def_db));
+        if (_stricmp(def_db, db)) np.programs.data[id].db = strpool_add(&np.pool, db);
+    }
+    char err[300] = {};
+    if (ok) ok = project_save(&np, err, sizeof(err));
+    if (!ok) {
+        project_free(&np);
+        ui_status("Can't save the project as %s%s%s", path8, err[0] ? ": " : "", err);
+        return false;
+    }
+    project_free(&s_pj.ws.project);
+    s_pj.ws.project = np;
+    s_pj.implicit = false;
+    s_map_count = 0;            // paths compare by full path: same programs, but recheck
+    ui_status("Saved %s", path8);
+    return true;
 }
 
 bool project_ui_follow(Rva insn, Rva target) {
@@ -264,6 +318,8 @@ void project_view_draw() {
     ImGui::TextDisabled("%u programs%s", ws_count(ws), s_pj.implicit ? " (not saved)" : "");
     if (theme_button("Save project")) save_project();
     ImGui::SameLine();
+    if (theme_button("Save as...")) ui_request_file_dialog(FD_SAVE_PROJECT);
+    ImGui::SameLine();
     if (theme_button("Close project")) { project_ui_close(); ImGui::End(); return; }
     Session* cur = ui_ses();
     const u32 cur_id = program_of(cur);
@@ -314,7 +370,7 @@ const char* project_ui_state() {
     if (!s_pj.open) return "-";
     u32 attached = 0;
     for (u32 i = 0; i < PROJ_MAX_PROGS; ++i) attached += s_pj.attached_gen[i] != 0;
-    snprintf(buf, sizeof(buf), "programs=%u attached=%u current=%d callers=%d", ws_count(&s_pj.ws), attached,
-             (int)program_of(ui_ses()), s_pj.callers_valid ? (int)s_pj.caller_count : -1);
+    snprintf(buf, sizeof(buf), "programs=%u attached=%u current=%d callers=%d implicit=%d path=%s", ws_count(&s_pj.ws), attached,
+             (int)program_of(ui_ses()), s_pj.callers_valid ? (int)s_pj.caller_count : -1, s_pj.implicit, s_pj.ws.project.path);
     return buf;
 }

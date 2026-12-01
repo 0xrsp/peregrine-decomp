@@ -1505,6 +1505,24 @@ the main commands; new rows can add a `GOLDEN[]` line.
   cursor. Number tokens carry the instruction of their immediate operand (`PirVal.var`, emit.cpp) for every number,
   not only named ones; `M` picks the operand of that instruction by value (or the one with an equate when the text
   is already a name) and opens the equate picker.
+- 2026-12-01 — **Listing C mode** (`app/clisting_view.cpp`, Ctrl+F5 / the listing toolbar): per session a document of
+  every function in address order, 2 header lines + body lines each; bodies start as estimates (3 + insns / 3) and
+  become the real line count when the text arrives. Positions (cursor, top) are (function, line in it), so a changed
+  count above the view never moves it; the prefix of line starts is rebuilt when counts change (O(functions)). The
+  visible functions (+ the next) are requested from the Decompiler panel's worker (`decomp_ui_request`, a background
+  queue replaced every frame, behind the panel's own job, C only: no IL); results come back through `decomp_ui_take`
+  and the 384 most recently used texts are kept per session (an evicted function keeps its height). Results are
+  current while `decomp_ui_key` (types + stack variables + renames + equates) is unchanged; stale texts stay on
+  screen until replaced. `Nav.cursor` follows the C cursor (line `lo`, else the function start) and the C cursor
+  follows `Nav.cursor` when anything else moved it, so go to / back / forward / xrefs and switching modes keep the
+  position. shell32 (32 k functions, 651 k lines): toggling and paging stay at about 1 ms per frame.
+- 2026-12-01 — **Panels missing from a saved layout**: windows added after the user's layout was saved had no ini
+  entry, and ImGui opened them as tiny floating windows at (60, 60) over the menu / dock space (the "overlapping
+  Project panel" report). `ui_begin_panel` now docks a panel the layout doesn't know into its sibling's node
+  (`layout_sibling`), and a layout saved by an older build (`LayoutVersion` < 2) gets its floating panels docked once.
+- 2026-12-01 — **Saving projects**: an implicit project (never saved) asks for a path (Save As, default: the main
+  program's folder + `<program>.pgproj`), "Save as..." always does; the project is rebuilt at the new path (program
+  paths re-made relative to it, databases stay where they are) and keeps that path.
 - 2026-12-01 — **x86-16 CS tracking**: discovery work items carry the linear CS base; seeds take the 64 KiB-aligned
   window of their address (0000 for boot sectors, C000 for ROMs, F000 / FFFF0000 for the reset vector), far jmp / call
   set the target's CS from the instruction, `jmp / call far [slot]` from the seg:off in memory (resolved like a direct

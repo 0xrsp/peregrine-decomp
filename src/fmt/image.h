@@ -70,6 +70,13 @@ struct RtFunc {
     Rva root;
 };
 
+struct DataRange {
+    Rva rva;
+    u32 size;
+};
+
+struct MachoInfo;
+
 struct DebugInfo {                  // CodeView RSDS record (PDB identity)
     bool present;
     u8 guid[16];
@@ -102,6 +109,8 @@ struct Image {
 
     ImgSym* syms; u32 sym_count;            // file symbol tables (non-PE formats; PE COFF symbols if present)
     Rva* func_starts; u32 func_start_count; // known function starts (LC_FUNCTION_STARTS, .eh_frame FDEs, ...)
+    DataRange* data_ranges; u32 data_range_count;   // known data inside code (LC_DATA_IN_CODE): never decoded
+    MachoInfo* macho;                       // Mach-O side tables (fmt/macho.h), null for other formats
 
     char warnings[512];            // non-fatal problems found while loading ("; "-separated)
 };

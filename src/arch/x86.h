@@ -54,3 +54,17 @@ u8 x86_mem_access(Arch arch, const u8* code, u32 avail);
 bool x86_is_jump_above(u16 mnemonic);      // ja / jnbe: the unsigned bound check in front of a jump table
 // If the instruction is `cmp <reg>, imm`, stores the immediate (switch bound) and returns true.
 bool x86_cmp_imm(Arch arch, const u8* code, u32 avail, u64* imm);
+
+// Register effects of one instruction, for small data-flow matchers (ObjC selector tracking, ...). GPRs are
+// numbered 0..15 (rax / eax = 0 ... r15 = 15) whatever the width; 0xFF = none.
+struct X86RegOps {
+    u16 written;        // GPRs written (explicit and implicit operands)
+    u8 dst;             // destination GPR of mov / movzx / movsx / lea / pop, else 0xFF
+    u8 src;             // source GPR of `mov reg, reg`, else 0xFF
+    u8 call_reg;        // target GPR of `call reg` / `jmp reg`, else 0xFF
+    u8 store_src;       // `mov [mem], reg`: the stored GPR, else 0xFF
+    u8 mem_base;        // base GPR of the (first) memory operand, 0xFF if none / rip
+    u8 mem_index;       // index GPR of that operand, 0xFF if none
+    i64 mem_disp;
+};
+bool x86_reg_ops(Arch arch, const u8* code, u32 avail, X86RegOps* out);

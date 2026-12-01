@@ -105,7 +105,7 @@ function(pg_fixture name src arch opt ext)
     add_custom_command(OUTPUT ${out} ${map} ${pdb}
         COMMAND ${CMAKE_CXX_COMPILER} -nologo --target=${triple} /${opt} /MT /Z7 ${FX_CFLAGS}
                 -Fo${FIXTURE_DIR}/${name}.obj -Fe${out} ${CMAKE_SOURCE_DIR}/tests/fixtures/${src}
-                -fuse-ld=lld /link /DEBUG /PDB:${pdb} /OPT:REF /OPT:ICF /INCREMENTAL:NO /MAP:${map} ${FX_LFLAGS}
+                -fuse-ld=lld /link /DEBUG /PDB:${pdb} /PDBALTPATH:%_PDB% /OPT:REF /OPT:ICF /INCREMENTAL:NO /MAP:${map} ${FX_LFLAGS}
         DEPENDS ${CMAKE_SOURCE_DIR}/tests/fixtures/${src} VERBATIM)
     # PDB procedure records (S_GPROC32 / S_LPROC32): exact function starts, sizes and noreturn flags.
     add_custom_command(OUTPUT ${syms}

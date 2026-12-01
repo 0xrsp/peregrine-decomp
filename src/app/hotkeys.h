@@ -1,11 +1,12 @@
 #pragma once
-// Keyboard shortcuts: one static table maps key chords to commands. views.cpp dispatches it every frame; the
+// Keyboard shortcuts: one static table maps key chords to GUI commands. views.cpp dispatches it every frame; the
 // menus and the F1 window print their keys from it, and README.md lists the same table — keep them in sync.
+// (GUI commands are not the api/ command table rows: those run through the palette, Ctrl+Shift+P.)
 #include "core/types.h"
 
 enum Cmd : u8 {
     // File
-    CMD_OPEN, CMD_CLOSE, CMD_RELOAD, CMD_NEXT_FILE, CMD_PREV_FILE,
+    CMD_OPEN, CMD_CLOSE, CMD_RELOAD, CMD_SAVE, CMD_NEXT_FILE, CMD_PREV_FILE, CMD_DIFF,
     // Navigate (jumps: recorded in the back / forward history)
     CMD_GOTO, CMD_BACK, CMD_FORWARD, CMD_ENTRY, CMD_FOLLOW,
     // Move (no history)
@@ -13,28 +14,32 @@ enum Cmd : u8 {
     CMD_LEFT, CMD_RIGHT,
     // Panels
     CMD_SHOW_LISTING, CMD_SHOW_FUNCTIONS, CMD_SHOW_STRINGS, CMD_SHOW_XREFS, CMD_SHOW_IMPORTS, CMD_SHOW_EXPORTS,
-    CMD_SHOW_SEGMENTS, CMD_SHOW_SUMMARY, CMD_SHOW_HEX, CMD_NEW_LISTING, CMD_FILTER, CMD_CLEAR_FILTER,
+    CMD_SHOW_SEGMENTS, CMD_SHOW_SUMMARY, CMD_SHOW_HEX, CMD_SHOW_BOOKMARKS, CMD_NEW_LISTING,
+    CMD_TOGGLE_GRAPH, CMD_SHOW_GRAPH, CMD_SHOW_CALLGRAPH, CMD_SHOW_CALLS, CMD_PALETTE, CMD_FILTER, CMD_CLEAR_FILTER,
     // Edit
-    CMD_COPY, CMD_COPY_ADDRESS,
+    CMD_COPY, CMD_COPY_ADDRESS, CMD_RENAME, CMD_COMMENT, CMD_COMMENT_PRE, CMD_BOOKMARK, CMD_UNDO, CMD_REDO,
+    CMD_DEFINE_CODE, CMD_DEFINE_DATA, CMD_DEFINE_STRING, CMD_UNDEFINE, CMD_CREATE_FUNCTION,
     // View
-    CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, CMD_TOGGLE_BYTES, CMD_RESET_LAYOUT, CMD_HELP,
+    CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, CMD_TOGGLE_BYTES, CMD_GRAPH_FIT, CMD_GRAPH_ZOOM_IN, CMD_GRAPH_ZOOM_OUT,
+    CMD_GRAPH_ZOOM_100, CMD_RESET_LAYOUT, CMD_HELP,
     CMD_COUNT
 };
 
-enum CmdGroup : u8 { GROUP_FILE, GROUP_NAVIGATE, GROUP_MOVE, GROUP_PANELS, GROUP_EDIT, GROUP_VIEW, GROUP_COUNT };
+enum UiCmdGroup : u8 { GROUP_FILE, GROUP_NAVIGATE, GROUP_MOVE, GROUP_PANELS, GROUP_EDIT, GROUP_VIEW, GROUP_COUNT };
 
-// Where a hotkey works: anywhere, only with a listing focused, only in a list panel (Functions, Strings, Xrefs,
-// Imports, Exports, Segments), in a listing or the hex view, or in all of those.
-enum Scope : u8 { SCOPE_GLOBAL, SCOPE_LISTING, SCOPE_LIST, SCOPE_NAV, SCOPE_CODE };
+// Where a hotkey works: anywhere; with a listing (or the Graph, its other face) focused; in a list panel
+// (Functions, Strings, Xrefs, Imports, Exports, Segments, Bookmarks); in a listing / graph / hex / list; in a
+// listing or the hex view; in a graph (Graph, Call graph).
+enum Scope : u8 { SCOPE_GLOBAL, SCOPE_LISTING, SCOPE_LIST, SCOPE_NAV, SCOPE_CODE, SCOPE_GRAPH };
 
 enum HotkeyFlags : u8 {
     HK_REPEAT = 1,          // fires again while held
     HK_IN_TEXT = 2,         // also works while a text box has focus
 };
 
-struct CmdDesc {
+struct UiCmdDesc {
     const char* name;       // menu / help text
-    u8 group;               // CmdGroup
+    u8 group;               // UiCmdGroup
 };
 
 struct Hotkey {
@@ -44,7 +49,7 @@ struct Hotkey {
     u8 flags;               // HotkeyFlags
 };
 
-extern const CmdDesc g_cmds[CMD_COUNT];
+extern const UiCmdDesc g_ui_cmds[CMD_COUNT];
 extern const Hotkey g_hotkeys[];
 extern const u32 g_hotkey_count;
 

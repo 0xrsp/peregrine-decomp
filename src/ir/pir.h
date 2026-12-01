@@ -105,6 +105,7 @@ enum PirOpFlags : u8 {
     OPF_NORET = 4,                  // call never returns
     OPF_TAIL = 8,                   // call is a tail call (jmp to another function)
     OPF_HIDE = 16,                  // idiom: not printed (security cookie check, __chkstk)
+    OPF_MEMARG = 32,                // P_INTRIN: s0 is the address of an aux-byte memory operand (_Interlocked*, _bittest*)
 };
 
 enum FlagKind : u8 {
@@ -115,7 +116,11 @@ enum FlagKind : u8 {
     FK_NEG,                         // -s0
     FK_FCMP,                        // comisd / ucomisd / fcomi: s0 vs s1 (ZF PF CF)
     FK_CF,                          // only CF = s0 (bool); the others from s2 (bt, clc, stc, shifts)
-    FK_RESULT,                      // ZF / SF / PF from result s0, CF / OF unknown (shifts, imul, ...)
+    FK_RESULT,                      // ZF / SF / PF from result s0, CF / OF unknown (shifts, ...)
+    FK_UMUL, FK_SMUL,               // mul / imul of s0 * s1: CF = OF = the product does not fit (others undefined)
+    FK_ADC, FK_SBB,                 // s0 + s1 + CF / s0 - s1 - CF, the carry in from the flags s2
+    FK_ZERO,                        // only ZF = (s0 == 0) (bsf / bsr: source zero)
+    FK_CMPSTR,                      // pcmpistri / pcmpistrm of s0, s1, imm s2: _mm_cmpistr{c,z,s,o,a}
     FK_UNKNOWN,
 };
 
@@ -247,6 +252,7 @@ bool pir_is_terminator(u16 kind);
 bool pir_has_side_effects(const PirOp* op);     // never removed by DCE
 const char* pir_cond_name(u8 cc);
 u8 pir_cond_negate(u8 cc);
+const char* pir_flag_name(u8 kind);                         // FlagKind
 
 // ---- pipeline (ir/*.cpp) ----
 

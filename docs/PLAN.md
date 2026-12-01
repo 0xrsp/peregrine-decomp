@@ -1691,6 +1691,18 @@ the main commands; new rows can add a `GOLDEN[]` line.
   its destination instead of a float in xmm0). Tail jumps read stack arguments above the reused return address.
   Emitter: a block's phi group may contain dead / copy ops left by folded phis; scans stopped there, losing
   coalescing and edge copies (uninitialized `v11` reads). Fixture `stackreg.c`, test `test_decomp_stackreg.cpp`.
+- 2026-12-01 — Flags every instruction that defines them, no `__flag*` left on deadlock.exe (96 → 0): new `FlagKind`s
+  `FK_UMUL` / `FK_SMUL` (CF = OF = the product does not fit: `n > MAX / k` for a constant, `__umulh` / `__mulh` or the
+  double-width product otherwise — MSVC's `operator new[]` size check), `FK_ADC` / `FK_SBB` (carry chains; `sbb x, x`
+  passes the borrow in through), `FK_ZERO` (bsf / bsr: the source is zero), `FK_CMPSTR` (pcmpistri / m:
+  `_mm_cmpistr{c,z,s,o,a}`); bts / btr / btc on registers are `|` / `& ~` / `^` with CF the old bit. A condition on a
+  phi of flags producers (loops rotated around their test) becomes the condition in each predecessor and a boolean
+  phi. Instructions with several outputs are one value each instead of `__name_out2` (whose shared name let CSE merge
+  cpuid's ebx / ecx / edx): cpuid is one 16-byte `__cpuidex` value printed as `int v[4]` that `__cpuid(v, leaf)` /
+  `__cpuidex` fills; xgetbv / rdtsc one 64-bit value; lock xadd / cmpxchg / cmpxchg8b / add / sub / and / or / xor /
+  inc / dec and bit-string or locked bt* are the MSVC `_Interlocked*` / `_bittest*` intrinsics on the operand's
+  address (`OPF_MEMARG`: printed `&p->field`, counted as an access for struct / pointer typing; a hidden op gives
+  memory a new version so no load forwards across). Signed compares print negative constants as `-0x...`.
 
 ## 13. Open questions
 

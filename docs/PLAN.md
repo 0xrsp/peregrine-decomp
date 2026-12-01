@@ -412,6 +412,39 @@ Data-oriented take on the classic pipeline (Ghidra p-code / Hex-Rays microcode /
 Decompilation is per function and cached in the generation; invalidated by user edits that touch the
 function, its callees' prototypes or relevant types.
 
+**Output passes (`decomp/ctree.*`, `decomp/cpasses.cpp`, `ir/fold.cpp`).** Structuring builds a statement tree
+(`CTree`: nodes for statements / if / else / loops / switch / try, expressions as token runs with their
+instruction ranges), not text. Readability passes rewrite the tree, each a `DecompFold` bit (`DecompOptions.fold_off`,
+all on by default), all semantics-preserving: single-use temporaries inlined across single-predecessor blocks and
+past stores that provably write elsewhere (`pir_disjoint`, read-only data; never in functions with EH metadata, never
+through fs / gs reads); constant / comparison / boolean folds on PIR (`pir_fold_readable`) and `x != 0` of a truth
+value; `+=` / `++` for variables and `*p op= x` for stores; `for (i = a; c; i += k)` from a while loop with an
+induction step and no `continue`, `while (!c)` from `for (;;) { if (c) break; ... }`; ternaries for one-variable
+assignments and returns (short, never nested); guard clauses and else-after-jump removal; `else if` chains; dead
+stores (SSA: unused values without side effects; tree: assignments to variables nothing else reads) and unused
+variables; `p[i]` for pointers typed by prototypes or inferred from consistent element accesses (`T *`); `'c'` for
+character compares / stores; fewer gotos (a goto to a short path end becomes that statement, a single goto's tail
+moves to it, `if (c) goto L; A; L:` becomes `if (!c) { A }`, code after a jump no label reaches is dropped).
+Declarations are then placed (`ct_place_decls`): at the defining assignment when it is the first occurrence in the
+innermost scope holding every use (`int v1 = f(x);`, `for (int i = 0; ...)`), else just before the first statement
+of that scope that uses it; at the top for escaped / array variables, values carried around a loop whose header
+holds their phi (declared outside the loop), variables used in a try and its handler, and variables a goto from
+outside would enter with a live value. `--decls top` restores the old layout.
+
+**Inlining (`decomp/inline.cpp`, emit.cpp).** A callee is decompiled once per generation (cached in the
+`DecompTypeCache`, else in the `Decompiler`; keyed by `decomp_options_key`), without its own inlining and struct
+proposals, and classified: `return E;` (expression), one call statement, or single-exit statements ending in one
+`return`; recursive, varargs, EH-bearing, goto / label / multi-return bodies never inline. Tiers: `auto` (default)
+inlines thunks / jmp wrappers / forwarding wrappers and getters of a global or constant (callee <= 24 insns);
+`small` adds single-exit callees (<= 64 insns, 16 lines); a user record (`UT_INLINE`: `I` / `Shift+I` in the GUI,
+`set_inline`) forces one call or every call to a function (<= 400 insns) or forbids it. Arguments replace parameters
+when that keeps evaluation order and count, else they are bound to fresh variables (`T p = arg;`; always for
+parameters the callee assigns or takes the address of); callee locals get fresh caller names; the final `return E`
+becomes `v = E;` / stays a return / goes (no effects). Statement bodies go in a block after `// inlined from f()`
+(the marker token's `site` is the call, `ref` the callee); expression inlines get the marker as a trailing comment.
+Inlined lines keep the callee's instruction ranges in `DecompOut.lines`. Summaries now count the arguments a tail
+jump passes on and those of import prototypes, so jmp wrappers have parameters at their call sites.
+
 Parity additions:
 - **ABIs** from `arch/abi.cpp`: Win64, cdecl / stdcall / fastcall / thiscall / vectorcall (x86), SysV i386 /
   x86-64 (incl. struct passing classes), Darwin, UEFI (= Win64); 16-bit near calls.
@@ -741,6 +774,11 @@ Parity scope per area: §1.1. Numbers for every milestone: §14.
 - **M8 — Decompiler II** — *mostly done*. Structuring (if / else, `&&` / `||` chains, loops with break / continue,
   switch), prototype-typed variables, interprocedural parameter / return types, struct proposals, C++ virtual calls,
   ObjC sends, `try` / `__except` / `__finally` / `catch` regions from SEH / FuncInfo / LSDA, copy coalescing,
+  a statement tree with readability passes (declarations where used, `for` loops, ternaries, `else if`, guard
+  clauses, compound assignments, `p[i]`, `'c'`, fewer gotos, dead stores; each a `DecompFold` option) and function
+  inlining (auto: thunks / wrappers / getters; small; manual per call / function via `UT_INLINE`, `I` / `Shift+I`,
+  `set_inline`), options in the CLI / MCP (`decompile --decls --inline --fold --no-fold`) and the GUI (Options menu,
+  ini),
   variable renames (`rename_var`, UT_VARNAME, GUI hook), source lines from PDB / DWARF / Go, equate names per
   operand (`const_name`), a line map (`DecompOut.lines`: token run + instruction range per output line, JSON
   `"lines"`), MSVC x64 catch / `__finally` funclets (<= 400 instructions, one level) decompiled and inlined into
@@ -1603,6 +1641,21 @@ the main commands; new rows can add a `GOLDEN[]` line.
   tabs via `TabCloseButtonMinWidthUnselected = -1`); closed panels persist as `ClosedPanels` in the ini and reopen
   through `ui_focus_panel` (View menu / shortcut), focused at their next Begin. The C listing shows each statement's
   address (`DecompLine.lo`) in a gutter and anchors its scroll position inside the cursor's function.
+- 2026-12-01 — Decompiler output goes through a statement tree (`decomp/ctree.*`) instead of tokens written while
+  structuring: passes need structure (for / ternary / guard / goto rewrites, declaration scopes) and expressions stay
+  token runs, so the PIR-aware expression printer is unchanged. The label-finding second structuring pass is gone
+  (the printer drops labels no goto targets). `DcTok` gained `site` (the call instruction of a call name / inline
+  marker) for "inline this call".
+- 2026-12-01 — Readability passes are one bit each in `DecompOptions.fold_off` (zero-initialized options = all on,
+  declarations where used, automatic inlining), so every existing `DecompOptions opt = {}` caller gets the new
+  output; `--decls top --no-fold --inline none` reproduces the previous text exactly.
+- 2026-12-01 — Inlining is textual over the callee's own decompilation (cached per generation) rather than PIR
+  splicing: no cross-frame lifting, and the callee text already carries its line map. Only single-exit bodies inline
+  as statements; returns elsewhere would need gotos. `UT_INLINE` (appended to `UserTableId`, ids are persisted)
+  holds the user's choices: sub 0 = a call site, sub 1 = every call to a function; v0 1 = inline, 2 = never.
+- 2026-12-01 — Cross-block temporary inlining and goto-tail moves never cross EH regions (functions with EH metadata
+  keep values in their blocks; tree moves require the same innermost try / handler), so calls and faulting loads
+  stay inside their `try` / `__try`.
 
 ## 13. Open questions
 
@@ -1619,6 +1672,29 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Decompiler output passes + inlining (2026-12-01, release, single thread, warm cache)
+
+`pg-decomp <file> --all [--inline small]`, every function (no type cache: each callee prepared for inlining once per
+run). Default = declarations where used, every readability pass, automatic inlining.
+
+| Binary | Functions | Default: total / avg | >= 1000 insns: avg | Small inlining: total / avg | >= 1000 insns: avg | Old style (`--decls top --no-fold --inline none`) / before |
+|---|---|---|---|---|---|---|
+| ntdll.dll x64 | 4 806 | 2.42 s / 0.50 ms | 19 × 19.1 ms | 4.38 s / 0.91 ms | 19 × 27.7 ms | 1.71 s / 1.75 s |
+| kernel32.dll x64 | 2 700 | 0.56 s / 0.21 ms | 7 × 10.6 ms | 0.75 s / 0.28 ms | 7 × 11.8 ms | 0.46 s / 0.46 s |
+| ntdll.dll x86 | 4 573 | 1.54 s / 0.34 ms | 15 × 10.8 ms | 2.22 s / 0.49 ms | 15 × 11.8 ms | 0.89 s / 0.91 s |
+| kernel32.dll x86 | 2 739 | 0.52 s / 0.19 ms | 9 × 6.9 ms | 0.65 s / 0.24 ms | 9 × 6.8 ms | 0.39 s / 0.43 s |
+
+Functions of 1 000+ instructions stay far under the 50 ms target (§7); the slowest single function (ntdll x64,
+1 867 insns, ~75 ms) was as slow before (its emitter time is pre-existing). Automatic inlining costs ~30 % on ntdll
+x64 (one nested decompilation per distinct small callee); the tree passes themselves are a few percent. On
+`basic_x64_o2.exe` the default inlines 138 calls (CRT lock / invalid-parameter / guard-dispatch wrappers, getters).
+Checks (`peregrine-tests "decomp output passes"`, all four `decomp.c` builds): declarations at the definition and the
+old layout with `--decls top`, `else if` / guard clauses / no gotos, compound increments of a global, `'-'` / `'#'`,
+`p[i]`, `for (int i = 0; ...; i++)` and a step of 3 (/Od), no unused declarations in the purpose-written functions,
+the getter / wrapper / void wrapper inlined by default and not a small callee, the small callee inlined with
+`DINL_SMALL` (line map into the callee, marker with the call site), inline this call / always inline a function
+through `inline_choice`; every function of five fixtures with small inlining and with the old style.
 
 ### Analysis cache: reopening a saved database (2026-12-01, release, warm file cache)
 

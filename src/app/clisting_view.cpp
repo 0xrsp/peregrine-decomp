@@ -289,7 +289,8 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     if (d->dirty) d = doc_for(s);           // line counts changed: new starts (positions are per function)
     if (!d->count) { ImGui::TextDisabled("No functions."); return; }
 
-    decomp_options_button();                // output options of the decompiled text (shared with the Decompiler panel)
+    ImGui::SameLine();                      // on the toolbar row: the decompiler's output options
+    decomp_options_button();
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     const f32 sb_w = ImGui::GetStyle().ScrollbarSize, gap = floorf(4.0f * theme_scale());

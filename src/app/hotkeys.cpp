@@ -81,8 +81,8 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Set the type at the cursor (instruction: function prototype; data: apply a type)", GROUP_EDIT },
     { "Array of the cursor item's type (or element size)", GROUP_EDIT },
     { "Enum / constant for the operand under the token cursor (equate)", GROUP_EDIT },
-    { "Decompiler: inline the call under the token cursor (on an \"inlined from\" line: undo it)", GROUP_EDIT },
-    { "Decompiler: always inline the function under the token cursor (again: back to the default)", GROUP_EDIT },
+    { "Inline the call under the token cursor (decompiler, C listing) or at the cursor (disassembly); on an \"inlined from\" marker: never inline it", GROUP_EDIT },
+    { "Always inline the called function under the token cursor / at the cursor (again: back to the default)", GROUP_EDIT },
 
     { "Zoom in", GROUP_VIEW },
     { "Zoom out", GROUP_VIEW },

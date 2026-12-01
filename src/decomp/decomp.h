@@ -1,6 +1,7 @@
 #pragma once
-// Decompiler front door (PLAN.md §6.6): lift -> SSA -> data-flow passes -> calls -> out of SSA -> goto-based C as a
-// token stream, plus IL text for the three PIR levels. One Decompiler per thread; it caches callee summaries.
+// Decompiler front door (PLAN.md §6.6): lift -> SSA -> data-flow passes -> calls -> out of SSA -> structured C (a
+// statement tree, readability passes, inlining) as a token stream, plus IL text for the three PIR levels. One
+// Decompiler per thread; it caches callee summaries and callees prepared for inlining.
 #include "core/arena.h"
 #include "ir/pir.h"
 

@@ -380,11 +380,13 @@ static bool cmd_set_inline(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         return out_error(o, "%016llX is neither a function start nor a call to a function", (unsigned long long)ctx_va(ctx, rva));
     if (!db_set_inline(ctx->db, rva, func, choice, ctx->source)) return out_error(o, "edit failed");
     char nb[256];
-    if (func) out_text(o, "every call to %s: %s\n", db_func_name(ctx->db, a, an_func_at(a, rva), nb, sizeof(nb)), mode);
-    else out_text(o, "call at %016llX: %s\n", (unsigned long long)ctx_va(ctx, rva), mode);
     out_json_str(o, "scope", func ? "function" : "call");
+    if (func) out_text(o, "every call to %s at ", db_func_name(ctx->db, a, an_func_at(a, rva), nb, sizeof(nb)));
+    else out_text(o, "the call at ");
     out_hex(o, "address", ctx_va(ctx, rva));
-    out_json_str(o, "mode", mode);
+    out_text(o, ": ");
+    out_str(o, "mode", mode);
+    out_text(o, "\n");
     return true;
 }
 

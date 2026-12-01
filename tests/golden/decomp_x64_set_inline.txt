@@ -1,0 +1,2 @@
+# decomp_x64_o2.exe: set_inline dc_small on
+every call to dc_small at 0000000140001520: on

@@ -24,7 +24,10 @@ Later (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
 - **Types**: type tables with per-ABI layout, own C preprocessor + declaration parser, bundled libraries (Win32 SDK,
   UCRT, POSIX, UEFI, macOS libSystem subset), prototypes for imports, applied data types, equates.
 - **Decompiler**: PIR lifting + SSA + data-flow passes + value-set analysis, structured C output (if / loops /
-  switch / `&&` `||` / try regions), typed variables, C++ virtual calls, ObjC sends, IL views at three levels.
+  switch / `&&` `||` / try regions), typed variables, C++ virtual calls, ObjC sends, IL views at three levels;
+  readability passes (declarations where used, `for` loops, ternaries, `else if`, guard clauses, `+=` / `++`,
+  `p[i]`, `'c'`, fewer gotos, dead stores dropped) and function inlining (thunks / wrappers / getters by default,
+  small callees on request, any call by hand), each an option.
 - **Database**: user names, comments, bookmarks, tags, defines, function edits, types, patches, memory map edits —
   all undoable with their source (GUI / CLI / agent) — in a `.pgdb` next to the binary, with the analysis cached
   beside it in a `.pgcache`; projects (`.pgproj`) with cross-program navigation through imports.
@@ -129,6 +132,13 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   listing to its code, and the statement holding the listing's cursor is marked and scrolled to. Prototypes
   from the database (user, debug info, type libraries) shape calls and the signature. **IL** (`Ctrl+Shift+I`)
   shows the lifted, SSA and final PIR of the same function.
+  **Options** (the button above the text, also in the C listing; saved in the ini): declarations where used or all
+  at the top; inline nothing, thunks / wrappers / getters (default) or small functions too; each readability pass
+  on / off (single-use temporaries, constant folding, boolean simplification, compound assignments, `for` loops,
+  ternaries, `else if`, guard clauses, dead stores, `p[i]` indexing, character literals, fewer gotos). `I` on a call
+  inlines that call (on an `// inlined from f()` marker: never inline it), `Shift+I` on a function name always
+  inlines that function; both are undoable `set_inline` records in the `.pgdb`. Inlined lines keep the callee's
+  addresses, so listing sync works inside them.
 - **Types** (`Shift+F1`): the program's types (debug info, your definitions, library types in use) and the bundled
   type libraries (win32 + ucrt, posix, uefi) with each type's definition and layout. **New struct** / **Edit** open
   the struct editor: fields with live offsets and sizes, add / remove / move, resize by editing the field type
@@ -212,7 +222,7 @@ Code:
   callgraph <address> [--depth N] [--up N] [--down N] [--max N] [--format S] Call graph around a function: callers / callees up to a depth, imports as external nodes
   cfg <address> [--format S] [--insns] [--layout]      Control-flow graph of a function: blocks, successor edges (taken / not_taken / jump / fall / case), optional disassembly and layout
   data <address>                                       Typed data at an address: fields with types and values (applied or debug-info types)
-  decompile <address> [--il S]                         Decompile a function to C (goto-based with if / loop regions), or one IL level
+  decompile <address> [--il S] [--decls S] [--inline S] [--fold S] [--no_fold] Decompile a function to C (structured, readability passes, declarations where used, trivial callees inlined), or one IL level
   disasm [address] [--count N] [--func] [--cursor N]   Disassemble from an address, or a whole function (--func)
   eh <address>                                         Exception-handling metadata of a function (SEH scopes, C++ try / catch, funclets)
   frame <address>                                      Stack frame of a function: allocation, saved registers, stack slots
@@ -254,6 +264,7 @@ Edit:
   rename <address> [name]                              Rename an address (function, label, data); undoable
   rename_var <address> <var> [name]                    Rename a decompiler variable (stored in the database)
   set_equate <address> <operand> [name]                Show an instruction operand with an enum's (or a constant's) name; undoable
+  set_inline <address> <mode> [--site]                 Decompiler inlining: inline this call / every call to this function, never inline it, or back to the default (undoable)
   set_proto <address> [prototype]                      Set a function prototype (a C declaration or function type; names from the program's types and the bundled libraries); undoable
   stack_var <address> <offset> [name] [--type S]       Name and type a stack frame slot of a function (offsets as get_frame shows them; empty name and type: remove); undoable
   tag <address> <tag> [--remove]                       Add or remove a tag on an address; undoable
@@ -297,6 +308,13 @@ functions and defines). Every edit is undoable and logged with its source (`cli`
 caches the auto-analysis in `<file>.pgcache` (rewritten only when it changed): reopening adopts it when the
 binary, the analysis code, debug info, signature sets and the user edits that steer analysis are unchanged
 (`PEREGRINE_NO_ANALYSIS_CACHE=1` disables it).
+
+`decompile` output options: `--decls scope|top` (declarations where used, the default, or all at the top),
+`--inline auto|none|small` (thunks / forwarding wrappers / getters of a global or constant, the default; nothing;
+small single-exit callees too), `--fold <list>` (only these readability passes: `temps const compound for ternary
+elseif guard dead index char goto bool`, or `all` / `none`), `--no-fold` (none of them). `set_inline <call|function>
+on|off|default` stores an inlining choice (a call instruction: this call; a function start or name: every call to
+it; `--site` when a call sits at a function start); `decompile`, the GUI and MCP all honour it.
 
 Addresses are hex virtual addresses (`0x` optional) or names: exports, imports, `entry`, `j_<import>` thunks, user
 names, or the generated `sub_<va>` / `loc_<va>` / `data_<va>` labels. Exit code is non-zero on errors.
@@ -443,6 +461,8 @@ In a filter box: `Enter` or `Down` keeps the filter and returns to the list, `Es
 | `Y` | Set the type at the cursor: on an instruction the function prototype (prefilled from the database / type libraries), else the data type | listing, graph, decompiler |
 | `Shift+8` (`*`), `Num*` | Array of the cursor item's type (or element size), count prefilled up to the next reference | listing, graph, decompiler |
 | `M` | Enum / constant for the operand under the token cursor (else the line's last number): picker of every known constant with that value | listing, graph, decompiler |
+| `I` | Inline the call under the token cursor (decompiler, C listing) or at the cursor (disassembly); on an "inlined from" marker: never inline it | listing, graph, decompiler |
+| `Shift+I` | Always inline the called function under the token cursor / at the cursor (again: back to the default) | listing, graph, decompiler |
 
 Patches are database edits too (undo with `Ctrl+Z`): the listing and hex view mark patched bytes in red, the
 analysis re-runs on the patched code, and **File > Export > Patched file** writes the binary (PE checksum

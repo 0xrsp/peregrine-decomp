@@ -1,12 +1,16 @@
 // Readability passes over the statement tree (PLAN.md §6.6 "Output passes"). Each one only restructures what the
 // structurer produced; none reorders or drops side effects:
-//   gotos    - a goto to the next statement goes, a goto to `return x` (x without calls) becomes that return,
-//              `if (c) goto L; A; L:` becomes `if (!c) { A }` when nothing else jumps into A; code after a jump that
-//              no label makes reachable is dropped
+//   gotos    - a goto to the next statement goes; a goto to a short path end (`return x`, a call that does not
+//              return) becomes that statement; the only goto to code nothing falls into gets that code (a few
+//              statements ending the path); `if (c) goto L; A; L:` becomes `if (!c) { A }` when nothing else jumps
+//              into A; code after a jump that no label makes reachable is dropped. Never across a try boundary.
+//   temps    - v = x; return v;  ->  return x;
+//   dead     - assignments (without calls) to variables nothing else in the output reads
 //   loops    - for (;;) { if (c) break; ... } -> while (!c), `i = a; while (c) { ...; i += k; }` -> for (i = a; c; i += k)
 //              (no `continue` of that loop: in a for it would run the step)
 //   ternary  - if (c) v = a; else v = b;  ->  v = c ? a : b  (also returns), short and not nested
-//   guard    - if (c) { ...; return; } else { B }  ->  if (c) { ...; return; } B   (and the mirrored early exit)
+//   guard    - if (c) { ...; return; } else { B }  ->  if (c) { ...; return; } B; the mirrored early exit; and
+//              if (c) { BIG; return x; } return y;  ->  if (!c) return y; BIG; return x;
 //   else-if  - else { if ... } printed as `else if`
 #include "decomp/ctree.h"
 #include <string.h>
@@ -294,6 +298,17 @@ static bool has_own_continue(const CTree* t, u32 n) {
     return false;
 }
 
+// Numbers and operators only (no variables, names, calls or memory).
+static bool const_run(const CTree* t, u32 run) {
+    if (run == NONE) return false;
+    const CRun& r = t->runs.data[run];
+    for (u32 i = r.t0; i < r.t1; ++i) {
+        const u8 k = t->toks.data[i].kind;
+        if (k != DTK_NUMBER && k != DTK_PUNCT && k != DTK_SPACE && k != DTK_TYPE) return false;
+    }
+    return !ct_run_reads_memory(t, run);
+}
+
 static u32 cat_runs(CTree* t, const u32* runs, u32 n) {
     const u32 from = ct_mark(t);
     for (u32 i = 0; i < n; ++i) {
@@ -352,6 +367,8 @@ static bool loops(CTree* t, u32 parent) {
             if (init == NONE) continue;
             const CNode& in = N(t, init);
             if (in.kind != CS_STMT || !(in.flags & CSF_SET) || in.var != v || in.tail != NONE) continue;
+            // moved past other statements, the initializer must not depend on what they do: a constant only
+            if (ct_next_live(t, init) != c && !const_run(t, in.e[2])) continue;
             if (!ct_run_has_var(t, cn.e[0], v) || has_own_continue(t, c)) continue;
             const u32 before_step = ct_prev_live(t, step);
             if (before_step != NONE && N(t, before_step).kind == CS_LABEL) continue;

@@ -1,0 +1,20 @@
+# decomp_x64_o2.exe: decompile dc_use_inline
+int dc_use_inline(int x)
+{
+    char var_28[4]; // [sp-28h]
+    int var_24; // [sp-24h]
+
+    int v1 = dc_div7(x, 2, 3); // inlined from dc_wrap()
+    int v2 = g_dc_counter; // inlined from dc_get_counter()
+    puts("inline me"); // inlined from dc_vwrap()
+    int v3;
+    // inlined from dc_small()
+    {
+        int * p = var_28;
+        *p = x;
+        int v4 = dc_mod5(x);
+        p[1] = v4;
+        v3 = v4 + x;
+    }
+    return var_24 + (v1 + v2 + v3) + 0x1234;
+}

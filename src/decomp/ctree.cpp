@@ -195,15 +195,16 @@ bool ct_node_has_var(const CTree* t, u32 n, u32 var) {
 bool ct_run_has_call(const CTree* t, u32 run) {
     if (run == NONE) return false;
     const CRun& r = t->runs.data[run];
-    for (u32 i = r.t0; i < r.t1; ++i) {
+    for (u32 i = r.t0; i + 1 < r.t1; ++i) {
         const DcTok& k = t->toks.data[i];
-        if (k.kind == DTK_FUNC && i + 1 < r.t1 && !strcmp(tk_text(t, t->toks.data[i + 1]), "(")) return true;
-        if (k.kind == DTK_PUNCT && strchr(tk_text(t, k), '[') && strchr(tk_text(t, k), '(')) return true;     // [slot](
-        if (k.kind == DTK_PUNCT && (!strcmp(tk_text(t, k), ")(") )) return true;
+        if (strcmp(tk_text(t, t->toks.data[i + 1]), "(")) continue;
+        if (k.kind == DTK_FUNC) return true;
+        // (expr)(args), obj->__vftable[n](args): indirect calls; not a cast `(T)(x)` / `*(T *)(p + 4)`
+        const char* s = tk_text(t, k);
+        const size_t n = strlen(s);
+        const bool cast = (i > r.t0 && t->toks.data[i - 1].kind == DTK_TYPE) || !strcmp(s, " *)");
+        if (k.kind == DTK_PUNCT && n && (s[n - 1] == ')' || s[n - 1] == ']') && !cast) return true;
     }
-    // (expr)(args): an indirect call
-    for (u32 i = r.t0; i + 1 < r.t1; ++i)
-        if (!strcmp(tk_text(t, t->toks.data[i]), ")") && !strcmp(tk_text(t, t->toks.data[i + 1]), "(")) return true;
     return false;
 }
 

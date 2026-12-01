@@ -10,6 +10,7 @@
 #include "app/ui.h"
 #include "core/file.h"
 #include "core/timer.h"
+#include "decomp/decomp.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <windows.h>
@@ -626,6 +627,21 @@ static void run_command(u8 cmd) {
         case CMD_LISTING_C: listing_view_toggle_c(); break;
         case CMD_MAKE_ARRAY: types_ui_make_array(); break;
         case CMD_EQUATE: types_ui_equate(); break;
+        case CMD_INLINE_CALL: case CMD_INLINE_FUNC: {
+            // the disassembly: a call / tail jump to a function at the cursor, as if its name token were selected
+            DcTok t = { DTK_FUNC, 0, NONE, RVA_NONE };
+            const Nav* nv = ui_nav();
+            if (s && s->an && nv) {
+                u32 first;
+                const u32 n = an_xrefs_from(s->an, nv->cursor, &first);
+                for (u32 i = 0; i < n && t.ref == NONE; ++i) {
+                    const Xref& x = s->an->xrefs[s->an->xrefs_by_from[first + i]];
+                    if ((x.kind == XREF_CALL || x.kind == XREF_JUMP) && an_func_at(s->an, x.to) != NONE) { t.ref = x.to; t.site = nv->cursor; }
+                }
+            }
+            decomp_inline_token(s, t.ref != NONE ? &t : nullptr, cmd == CMD_INLINE_FUNC);
+            break;
+        }
         case CMD_SHOW_FRAME: ui_focus_panel(PANEL_FRAME); break;
         case CMD_ASSEMBLE: patch_ui_assemble(); break;
         case CMD_PATCH_NOP: patch_ui_quick(QP_NOP); break;

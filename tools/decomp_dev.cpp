@@ -84,8 +84,8 @@ int main(int argc, char** argv) {
             trace |= !strcmp(argv[i], "--trace");
             print |= !strcmp(argv[i], "--print");
         }
-        u32 n = 0, failed = 0, warned = 0, insns = 0;
-        f64 total = 0, worst = 0;
+        u32 n = 0, failed = 0, warned = 0, insns = 0, big = 0;
+        f64 total = 0, worst = 0, big_ms = 0;
         u32 worst_f = NONE;
         char nb[128];
         for (u32 fi = 0; fi < a.func_count; ++fi) {
@@ -108,11 +108,13 @@ int main(int argc, char** argv) {
             }
             if (out.warn[0]) ++warned;
             if (ms > worst) { worst = ms; worst_f = fi; }
+            if (a.funcs[fi].insn_count >= 1000) { ++big; big_ms += ms; }
             if (ms > slow_ms) printf("slow: %s %.2f ms (%u insns)\n", name, ms, a.funcs[fi].insn_count);
         }
         printf("%u functions, %u failed, %u with warnings, %.1f ms total, %.3f ms avg, %.2f us/insn\n", n, failed, warned,
                total, n ? total / n : 0.0, insns ? total * 1000.0 / insns : 0.0);
         if (worst_f != NONE) printf("slowest: %s %.2f ms (%u insns)\n", an_func_name(&a, worst_f, nb, sizeof(nb)), worst, a.funcs[worst_f].insn_count);
+        if (big) printf(">= 1000 insns: %u functions, %.1f ms avg\n", big, big_ms / big);
         return failed ? 1 : 0;
     }
     const Rva rva = an_resolve(&a, argv[2]);

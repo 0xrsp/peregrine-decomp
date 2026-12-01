@@ -663,6 +663,14 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   (`app/calltree_view.*`), shared canvas (`app/graph_canvas.*`); `Space`, `W`, `=` / `-`, `1`, `Ctrl+Shift+G` /
   `T`. Numbers in §14. Not done: CLI / MCP output of graphs (with the command table, M3), per-function saved view
   positions, node dragging / grouping, a Zydis token API for exact token colors (lexical coloring for now).
+  PDB reader done (2026-12-01, `src/dbg/pdb/`): MSF 7.00 (2.00 rejected), info / DBI / OMAP / section headers,
+  publics + globals, module symbols (procs, frames, locals + def-ranges, blocks, inline sites, thunks, labels,
+  data, UDTs, constants), C13 lines + inlinee lines, TPI / IPI into flat tables (`PdbType` / `PdbMember`, fields
+  per leaf in `pdb.h`; conversion into `types/` still to do), RSDS lookup (image dir, embedded path, local
+  `_NT_SYMBOL_PATH` dirs + symbol-store caches), program symbols (`SYM_PDB`) + seeds (`FN_PDB`) + PDB noreturn
+  procs. Cross-checked against `llvm-pdbutil` (§14). Still open: CLI / MCP commands for lines / locals / types.
+- **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
+  caller / callee trees.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
   type libraries from `tools/`, prototypes for imports, calling conventions, data typing in the listing
   (structs / arrays / pointers), equates / enums on operands, type manager + struct editor + stack frame editor.
@@ -888,6 +896,13 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - Go ≥ 1.26 keeps `moduledata` in `.go.module`, inserts fields after `types` and leaves `typelinks` empty (type
   names would need a walk of `.go.type`); its DWARF is zlib-compressed (`SHF_COMPRESSED`); assembly functions are
   `name.abi0` in the ELF / COFF symbol table but plain `name` in pclntab.
+- PDB: identical-code folding puts several `S_GPROC32` at one address (lookups must allow duplicates). Compiler
+  (type-server) PDBs of static libs have no DBI stream. Publics in section 0 are absolute (`__guard_flags`).
+  Line numbers 0xFEEFEE / 0xF00F00 are "always / never step into" (`ASI` / `NSI` in `llvm-pdbutil`). A C forward
+  reference (no unique name) must resolve to a C++ definition that has one. `S_FILESTATIC` carries def-ranges like
+  `S_LOCAL`; recent MSVC adds `S_REGREL32_INDIR`, `S_DEFRANGE_REGISTER_REL_INDIR` and the undocumented
+  `S_DEFRANGE_{CONSTVAL,GLOBALSYM}_ON_ENTRY` (0x117F / 0x1180). MSVC cuts type names > 4 KB and appends an MD5.
+  The authoritative CodeView constant list is in the LLVM install: `include/llvm/DebugInfo/CodeView/*.def`.
 
 ## 11. Testing
 
@@ -1077,6 +1092,13 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - 2026-12-01 — Compressed debug sections go through a hook (`dwarf_set_decompressor`) until inflate / zstd land.
 - 2026-12-01 — Go fixtures are built by the local Go toolchain when found (`GOTOOLCHAIN=local`, `CGO_ENABLED=0`);
   the tests skip them otherwise. Older pclntab layouts are covered by handcrafted tables.
+- 2026-12-01 — **PDB is parsed eagerly** into flat tables in the `Pdb`'s own arena (strings point into stream
+  bytes; consecutive-block streams are used straight from the mapping). `program_open` loads the matching PDB
+  unless `LoadOptions.no_debug_info` (`program_open_buffer` never does); the fixture accuracy table measures the
+  analysis alone, `tests/test_pdb.cpp` measures it with PDB seeds. Symbol names per address: procedure (undecorated)
+  > data > thunk > public (x86 C decoration stripped, C++ names stay decorated until the demangler exists). Seeds:
+  procedures + function publics (`FN_PDB`); never-returning procedures join the noreturn set. Inline-site lines are
+  decoded with clang's annotation semantics (MSVC separated-code ranges not verified).
 
 ## 13. Open questions
 
@@ -1240,3 +1262,21 @@ Mach-O object, stripped binary + `--only-keep-debug` file (debuglink + build-id 
 
 Parse time is dominated by the 64 GiB arena reservation on tiny inputs (~0.2 ms per open); pclntab: 0.14–0.19 ms for
 ~1 700 functions; CFI: < 0.05 ms per fixture. Not measured yet: a large (> 50 MB) DWARF binary (no local corpus).
+
+### M4 PDB reader (2026-12-01, release, warm cache)
+
+| PDB | Size | Load (all tables) | Breakdown | Contents |
+|---|---|---|---|---|
+| fixture `cpp_x86_o2.pdb` (lld) | 4.1 MB | 4.0 ms | modules 1.6, types 1.1, publics 0.8 | 254 modules, 839 procs, 12 852 lines, 11 672 types, 5 347 ids |
+| `obs64.pdb` (MSVC, local install) | 45 MB | 110 ms | modules 38, types 51, publics 16, DBI 5 | 417 modules, 23 181 procs, 113 k locals, 67 716 lines, 222 031 types, 54 269 ids |
+
+Single-threaded, eager; well inside the "< 2 s for a 50 MB binary" target, so no per-module parallelism yet.
+Cross-checked against `llvm-pdbutil dump` on 5 fixture PDBs (`tests/fixtures/pdb.cmake`) and on `obs64.pdb`
+(`PG_PDB_XCHECK`): identical counts of every symbol record kind, all procedures (address, size, name, noreturn),
+publics, globals, modules, every type / id record (leaf, UDT names, forward-ref targets, sizes, member counts,
+argument type names) and every line / inlinee-line entry. Function recall with PDB seeds: 100 % on all 11
+fixtures (vs 78.8–98 % without) and on obs64.exe (12 664 functions instead of 9 037; analysis 409 ms + 119 ms PDB
+load). Fuzzing: 55 000 mutated fixture PDBs (stream-targeted u32 / interesting values, superblock, random bytes,
+truncation; `PG_PDB_FUZZ=N`, `PG_PDB_FUZZ_SEED`, `PG_PDB_FUZZ_TRACE` for hangs), 0 crashes; one hang found and
+fixed (cyclic type graphs: type names have a step budget, field-list continuations must point backwards). System
+DLLs without local PDBs open and analyse as before.

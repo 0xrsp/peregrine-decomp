@@ -1,6 +1,9 @@
 # dll_x64_o2.dll: names fx
 0000000180001000  export    fx_exported_add
 0000000180001010  export    fx_exported_mul
+0000000180001020  function  fx_by_ordinal
+0000000180001000  function  fx_exported_add
+0000000180001010  function  fx_exported_mul
 0000000180017CFF  string    aFxExportedAdd
 0000000180017D0F  string    aFxExportedMul
-4 of 4 names
+7 of 7 names

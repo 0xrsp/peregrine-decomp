@@ -1,7 +1,7 @@
 # dll_x64_o2.dll: disasm --count 24
 
-; ---- entry  (3 blocks, 18 instructions, EP)
-entry:
+; ---- _DllMainCRTStartup  (3 blocks, 18 instructions, EPR)
+_DllMainCRTStartup:
   0000000180001390  48 89 5C 24 08                 mov [rsp+0x08], rbx
   0000000180001395  48 89 74 24 10                 mov [rsp+0x10], rsi
   000000018000139A  57                             push rdi
@@ -12,7 +12,7 @@ entry:
   00000001800013A7  83 FA 01                       cmp edx, 0x01
   00000001800013AA  75 05                          jnz loc_1800013B1
 loc_1800013AC:
-  00000001800013AC  E8 1F 00 00 00                 call sub_1800013D0
+  00000001800013AC  E8 1F 00 00 00                 call __security_init_cookie
 loc_1800013B1:
   00000001800013B1  4C 8B C7                       mov r8, rdi
   00000001800013B4  8B D3                          mov edx, ebx
@@ -21,13 +21,13 @@ loc_1800013B1:
   00000001800013BE  48 8B 74 24 38                 mov rsi, [rsp+0x38]
   00000001800013C3  48 83 C4 20                    add rsp, 0x20
   00000001800013C7  5F                             pop rdi
-  00000001800013C8  E9 93 FE FF FF                 jmp sub_180001260
+  00000001800013C8  E9 93 FE FF FF                 jmp dllmain_dispatch
   00000001800013CD  CC                             int3
   00000001800013CE  CC                             int3
   00000001800013CF  CC                             int3
 
-; ---- sub_1800013D0  (3 blocks, 37 instructions, PC)
-sub_1800013D0:
+; ---- __security_init_cookie  (3 blocks, 37 instructions, PCR)
+__security_init_cookie:
   00000001800013D0  40 53                          push rbx
   00000001800013D2  48 83 EC 30                    sub rsp, 0x30
-  00000001800013D6  48 8B 05 63 8C 01 00           mov rax, [data_18001A040]
+  00000001800013D6  48 8B 05 63 8C 01 00           mov rax, [__security_cookie]

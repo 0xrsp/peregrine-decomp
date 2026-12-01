@@ -1,6 +1,6 @@
 # dll_x64_o2.dll: disasm fx_exported_add --func
 
-; ---- fx_exported_add  (1 blocks, 2 instructions, X)
+; ---- fx_exported_add  (1 blocks, 2 instructions, XR)
 fx_exported_add:
   0000000180001000  8D 04 11                       lea eax, [rcx+rdx*1]
   0000000180001003  C3                             ret

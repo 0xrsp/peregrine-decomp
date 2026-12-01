@@ -28,6 +28,7 @@ void collect_noreturn(Builder* b, Vec<Rva>* out) {
         if (!img->imports[i].by_ordinal && is_noreturn_import(img->imports[i].name)) vec_push(out, img->imports[i].iat);
     for (u32 i = 0; i < b->funcs.count; ++i)
         if (b->funcs.data[i].flags & FN_NORETURN) vec_push(out, b->funcs.data[i].start);
+    for (u32 i = 0; i < b->prog->pdb_noreturn_count; ++i) vec_push(out, b->prog->pdb_noreturn[i]);
     if (out->count < 2) return;
     Rva* tmp = (Rva*)malloc((size_t)out->count * sizeof(Rva));
     if (tmp) radix_sort_u32(out->data, tmp, out->count);
@@ -354,6 +355,8 @@ void name_functions(Builder* b) {
         Func* fn = &b->funcs.data[f];
         const Symbol* s = program_symbol_at(b->prog, fn->start);
         if (s && s->kind == SYM_EXPORT) fn->name = s->name;
+        for (const Symbol* e = b->prog->syms + b->prog->sym_count; !fn->name && s && s < e && s->rva == fn->start; ++s)
+            if (s->kind == SYM_PDB) fn->name = s->name;     // PDB name when there is no export name
         if (fn->insn_count != 1) continue;
         const Insn& in = b->insns.data[b->blocks.data[fn->first_block].first_insn];
         if (in.flow != FLOW_JMP_IND || in.target == RVA_NONE) continue;

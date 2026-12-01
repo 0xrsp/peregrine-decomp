@@ -3,6 +3,6 @@ fx_exported_mul
   start    0000000180001010
   end      0000000180001016
   size     0x6, 1 blocks, 3 instructions
-  flags    X
+  flags    XR
 callers:
 callees:

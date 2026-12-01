@@ -50,6 +50,8 @@ void collect_fixed_seeds(Builder* b) {
         if (in_exec(img, &ex, o->funcs[i].start)) add_seed(b, o->funcs[i].start, FN_USER);
     for (u32 i = 0; i < o->code_count; ++i)
         if (in_exec(img, &ex, o->code[i])) vec_push(&b->code_seeds, o->code[i]);
+    for (u32 i = 0; i < b->prog->pdb_func_count; ++i)
+        if (in_exec(img, &ex, b->prog->pdb_funcs[i])) add_seed(b, b->prog->pdb_funcs[i], FN_PDB);
     b->fixed_seeds = b->seeds.count;
 }
 

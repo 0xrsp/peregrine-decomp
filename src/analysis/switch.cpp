@@ -1,0 +1,645 @@
+// Jump tables behind indirect jumps through a register or a non-absolute memory operand (PLAN.md §6.5 step 5):
+//   MSVC x64     lea rdx, [__ImageBase]; mov ecx, [rdx+rax*4+table_rva]; add rcx, rdx; jmp rcx
+//   clang / GCC  lea rcx, [table]; movsxd rax, [rcx+rax*4]; add rax, rcx; (notrack) jmp rax
+//   two-level    movzx eax, byte [rdx+rax+index_rva]; mov ecx, [rdx+rax*4+table_rva]; ...
+//   absolute     mov rax, [rdx+rax*8]; jmp rax / jmp [rdx+rax*8]
+// A short path of instructions leading to the jump (fall-through predecessors, else a conditional jump that targets
+// the path) is evaluated forward over a tiny abstract domain: constants, opaque values with an identity (copies
+// keep it), table loads and load + constant sums. The guard `cmp idx, N` + `ja` / `jae` (or `jbe` / `jb` taken)
+// bounds the index; `and idx, 2^k-1` bounds it too. Entries are validated (executable, inside the same .pdata
+// function on x64); unbounded tables run while entries stay valid.
+#include "analysis/internal.h"
+#include "arch/x86_ops.h"
+#include "core/sort.h"
+
+static constexpr u32 MAX_PATH = 40;
+static constexpr u32 MAX_UNBOUNDED = 512;
+static constexpr u32 MAX_BOUND = 4096;
+
+enum VKind : u8 {
+    VK_SYM,                 // opaque value with an identity
+    VK_CONST,
+    VK_LOAD,                // entry read from table[index]
+    VK_SUM,                 // entry + constant base
+    VK_PTR,                 // value loaded from a fixed address (function pointer variable): c = its VA
+};
+
+// Where an opaque value came from: jumps through values that never touched a table are dispatch / tail calls.
+enum VOrigin : u8 { ORG_OTHER, ORG_INIT, ORG_MEM, ORG_CALL };
+
+struct Val {
+    u8 kind;
+    u8 origin;              // VK_SYM: VOrigin
+    u8 rel;                 // VK_LOAD: `table` is an RVA whose base register is unknown yet (MSVC loads the table
+                            // entry before materializing __ImageBase in some functions)
+    u8 size;                // VK_LOAD / VK_SUM: entry size
+    u8 sext;                // entries are sign-extended
+    u32 id;                 // VK_SYM: identity; VK_LOAD / VK_SUM: identity of the index
+    u32 base_id;            // VK_LOAD / VK_SUM that was rel: identity of the base register assumed to be __ImageBase
+    u64 c;                  // VK_CONST: value; VK_SUM: what the entry is added to
+    u64 table;              // VK_LOAD / VK_SUM: VA of entry 0
+};
+
+struct IndexBound {         // what is known about an index identity
+    u32 id;
+    u32 count;              // valid values are [0, count)
+    u64 index_table;        // two-level: the byte / word table this index was read from (VA), 0 if none
+    u32 index_count;
+    u8 index_size;
+    u32 rel_base_id;        // the index table was read assuming this unknown base register holds __ImageBase
+};
+
+struct StackSlot {          // [rsp+X] / [rbp+X] spill slots (unoptimized code keeps the index there)
+    u8 base;
+    i64 disp;
+    Val v;
+};
+
+struct Slice {
+    const Builder* b;
+    Val regs[GPR_COUNT];
+    StackSlot slots[8];
+    u32 slot_count;
+    IndexBound bounds[16];
+    u32 bound_count;
+    u32 next_id;
+    bool cmp_valid;
+    u32 cmp_id;
+    u64 cmp_imm;
+};
+
+static Val fresh(Slice* s, u8 origin = ORG_OTHER) {
+    Val v = {};
+    v.kind = VK_SYM;
+    v.origin = origin;
+    v.id = ++s->next_id;
+    return v;
+}
+
+static Val constant(u64 c) {
+    Val v = {};
+    v.kind = VK_CONST;
+    v.c = c;
+    return v;
+}
+
+static IndexBound* bound_of(Slice* s, u32 id) {
+    for (u32 i = 0; i < s->bound_count; ++i)
+        if (s->bounds[i].id == id) return &s->bounds[i];
+    return nullptr;
+}
+
+static IndexBound* set_bound(Slice* s, u32 id, u32 count) {
+    IndexBound* ib = bound_of(s, id);
+    if (!ib) {
+        if (s->bound_count == ARRAY_COUNT(s->bounds)) return nullptr;
+        ib = &s->bounds[s->bound_count++];
+        *ib = {};
+        ib->id = id;
+        ib->count = count;
+    } else if (count < ib->count || !ib->count) {
+        ib->count = count;
+    }
+    return ib;
+}
+
+static bool read_entry(const Image* img, u64 va, u32 size, u64* out) {
+    if (va < img->base) return false;
+    const u64 rva = va - img->base;
+    if (rva + size > img->mem_size) return false;
+    const u8* p = img->mem + rva;
+    switch (size) {
+        case 1: *out = p[0]; return true;
+        case 2: { u16 v; memcpy(&v, p, 2); *out = v; return true; }
+        case 4: { u32 v; memcpy(&v, p, 4); *out = v; return true; }
+        case 8: { u64 v; memcpy(&v, p, 8); *out = v; return true; }
+        default: return false;
+    }
+}
+
+static StackSlot* slot_of(Slice* s, const X86Op& m, bool create) {
+    if (m.type != XOP_MEM || m.index != GPR_NONE || m.seg != XSEG_NONE || (m.base != GPR_SP && m.base != GPR_BP)) return nullptr;
+    for (u32 i = 0; i < s->slot_count; ++i)
+        if (s->slots[i].base == m.base && s->slots[i].disp == m.disp) return &s->slots[i];
+    if (!create) return nullptr;
+    StackSlot* sl = &s->slots[s->slot_count < ARRAY_COUNT(s->slots) ? s->slot_count++ : ARRAY_COUNT(s->slots) - 1];
+    sl->base = m.base;
+    sl->disp = m.disp;
+    sl->v = fresh(s, ORG_MEM);
+    return sl;
+}
+
+// Value loaded through memory operand `m` (`size` bytes, sign-extended or not).
+static Val load(Slice* s, const X86Op& m, u32 size, bool sext) {
+    if (StackSlot* sl = slot_of(s, m, true)) return sl->v;
+    if (m.seg != XSEG_NONE) return fresh(s, ORG_MEM);
+    if (m.index == GPR_NONE && (m.base == GPR_IP || m.base == GPR_NONE)) {     // [rip+X] / [abs]: pointer variable
+        Val v = {};
+        v.kind = VK_PTR;
+        v.c = (u64)m.disp;
+        return v;
+    }
+    if (m.index == GPR_NONE && m.base < GPR_COUNT && s->regs[m.base].kind == VK_CONST && size == (s->b->img->arch == ARCH_X64 ? 8u : 4u)) {
+        Val v = {};
+        v.kind = VK_PTR;
+        v.c = s->regs[m.base].c + (u64)m.disp;
+        return v;
+    }
+    // x86 byte index table: movzx eax, byte [eax + table] (the index is the base register, the table the disp).
+    const bool byte_table = m.index == GPR_NONE && size == 1 && m.base < GPR_COUNT && s->regs[m.base].kind == VK_SYM &&
+                            m.disp > 0 && s->b->img->arch != ARCH_X64;
+    if (!byte_table && (m.index == GPR_NONE || m.index >= GPR_COUNT)) return fresh(s, ORG_MEM);
+    Val base = byte_table ? constant(0) : m.base == GPR_NONE ? constant(0) : m.base < GPR_COUNT ? s->regs[m.base] : fresh(s);
+    Val index = s->regs[byte_table ? m.base : m.index];
+    const u32 scale = byte_table ? 1 : m.scale;
+    if (scale == 1 && base.kind == VK_SYM && index.kind == VK_CONST) {     // [idx + imagebase + X]
+        const Val t = base; base = index; index = t;
+    }
+    if (base.kind == VK_SYM && !m.disp) return fresh(s, ORG_MEM);       // [reg + reg]: no table constant anywhere
+    if (index.kind != VK_SYM || scale != size) return fresh(s);
+    bool rel = false;
+    if (base.kind != VK_CONST) {
+        // MSVC x64 may load the entry through a register that receives __ImageBase on another path; the disp is then
+        // the table's RVA. Resolved when the entry is added to the image base (add()).
+        const Image* img = s->b->img;
+        if (img->arch != ARCH_X64 || (size != 4 && size != 1 && size != 2) || m.disp <= 0 || (u64)m.disp >= img->mem_size ||
+            base.kind != VK_SYM)
+            return fresh(s);
+        rel = true;
+    }
+    // A rel byte / word index table is read right away assuming __ImageBase; the final table must use the same base.
+    const u64 table = (rel ? (size == 4 ? 0 : s->b->img->base) : base.c) + (u64)m.disp;
+    if (size == 1 || size == 2) {
+        // Two-level switch: the loaded byte / word is the index into the real table. Its bound is the largest entry.
+        IndexBound* ib = bound_of(s, index.id);
+        if (!ib || !ib->count || ib->count > MAX_BOUND) return fresh(s);
+        u64 max = 0;
+        for (u32 i = 0; i < ib->count; ++i) {
+            u64 e = 0;
+            if (!read_entry(s->b->img, table + (u64)i * size, size, &e)) return fresh(s);
+            if (e > max) max = e;
+        }
+        const Val v = fresh(s);
+        IndexBound* nb = set_bound(s, v.id, (u32)max + 1);
+        if (nb) {
+            nb->index_table = table;
+            nb->index_count = ib->count;
+            nb->index_size = (u8)size;
+            nb->rel_base_id = rel ? base.id : 0;
+        }
+        return v;
+    }
+    if (size != 4 && size != 8) return fresh(s);
+    Val v = {};
+    v.kind = VK_LOAD;
+    v.size = (u8)size;
+    v.sext = sext;
+    v.id = index.id;
+    v.table = table;
+    v.rel = rel;
+    v.base_id = rel ? base.id : 0;      // kept after the base is resolved (checked against two-level index tables)
+    return v;
+}
+
+static Val operand(Slice* s, const X86Op& o) {
+    switch (o.type) {
+        case XOP_REG: return o.reg < GPR_COUNT ? s->regs[o.reg] : fresh(s);
+        case XOP_IMM: return constant(o.imm);
+        case XOP_MEM: return load(s, o, o.size, false);
+        default: return fresh(s);
+    }
+}
+
+static Val add(Slice* s, Val x, Val y) {
+    if (x.kind == VK_CONST && y.kind == VK_CONST) return constant(x.c + y.c);
+    if (x.kind == VK_CONST && y.kind == VK_LOAD) { const Val t = x; x = y; y = t; }
+    if (x.kind == VK_LOAD && y.kind == VK_CONST) {
+        if (x.rel) {                    // entry + __ImageBase materialized after the load
+            if (y.c != s->b->img->base) return fresh(s);
+            x.table += y.c;
+            x.rel = 0;
+            x.base_id = 0;
+        }
+        x.kind = VK_SUM;
+        x.c = y.c;
+        return x;
+    }
+    if (x.kind == VK_SYM && y.kind == VK_LOAD) { const Val t = x; x = y; y = t; }
+    if (x.kind == VK_LOAD && x.rel && y.kind == VK_SYM && y.id == x.base_id) {
+        // [base + idx*4 + rva] + base, base unknown on this path: the MSVC image-relative form, base = __ImageBase.
+        const u64 ib = s->b->img->base;
+        x.table += ib;
+        x.rel = 0;
+        x.kind = VK_SUM;
+        x.c = ib;
+        return x;
+    }
+    return fresh(s);
+}
+
+static void set_reg(Slice* s, const X86Op& o, Val v) {
+    if (o.type == XOP_REG && o.reg < GPR_COUNT) s->regs[o.reg] = v;
+}
+
+static bool keeps_flags(u8 kind) {
+    switch (kind) {
+        case X86K_MOV: case X86K_MOVSX: case X86K_MOVZX: case X86K_LEA: case X86K_PUSH: case X86K_POP: case X86K_NOP:
+        case X86K_JCC: case X86K_CDQE:
+            return true;
+        default: return false;
+    }
+}
+
+// Abstract effect of one instruction on the slice state. `taken`: for a jcc, whether the path follows the branch.
+static void step(Slice* s, const X86Ins& in, bool taken) {
+    const X86Op& d = in.ops[0];
+    const X86Op& o = in.ops[1];
+    const bool two = in.visible >= 2;
+    switch (in.kind) {
+        case X86K_MOV:
+            if (!two) break;
+            if (d.type == XOP_REG) set_reg(s, d, operand(s, o));
+            else if (StackSlot* sl = slot_of(s, d, true)) sl->v = o.type == XOP_MEM ? fresh(s) : operand(s, o);
+            break;
+        case X86K_MOVSX:
+        case X86K_MOVZX:
+            if (two) set_reg(s, d, o.type == XOP_MEM ? load(s, o, o.size, in.kind == X86K_MOVSX) : operand(s, o));
+            break;
+        case X86K_LEA: {
+            if (!two || o.type != XOP_MEM) break;
+            Val v;
+            if (o.base == GPR_IP || (o.base == GPR_NONE && o.index == GPR_NONE)) {
+                v = constant((u64)o.disp);
+            } else if (o.base < GPR_COUNT && o.index == GPR_NONE) {
+                const Val bv = s->regs[o.base];
+                v = !o.disp ? bv : bv.kind == VK_CONST ? constant(bv.c + (u64)o.disp) : fresh(s);
+            } else if (o.base < GPR_COUNT && o.index < GPR_COUNT && o.scale == 1 && !o.disp) {
+                v = add(s, s->regs[o.base], s->regs[o.index]);
+            } else {
+                v = fresh(s);
+            }
+            set_reg(s, d, v);
+            break;
+        }
+        case X86K_ADD:
+            if (two && d.type == XOP_REG) set_reg(s, d, add(s, operand(s, d), operand(s, o)));
+            break;
+        case X86K_SUB:
+            if (!two || d.type != XOP_REG) break;
+            if (o.type == XOP_REG && o.reg == d.reg) {
+                set_reg(s, d, constant(0));
+            } else if (o.type == XOP_IMM && d.reg < GPR_COUNT && s->regs[d.reg].kind == VK_CONST) {
+                set_reg(s, d, constant(s->regs[d.reg].c - o.imm));
+            } else if (o.type == XOP_IMM && d.reg < GPR_COUNT && s->regs[d.reg].kind == VK_SYM) {
+                // `sub idx, N; ja default` compares the old value like `cmp idx, N` (unoptimized clang reloads the
+                // old value from its spill slot for the table load).
+                s->cmp_valid = true;
+                s->cmp_id = s->regs[d.reg].id;
+                s->cmp_imm = o.imm;
+                set_reg(s, d, fresh(s));
+                return;
+            } else {
+                set_reg(s, d, fresh(s));
+            }
+            break;
+        case X86K_XOR:
+            if (!two || d.type != XOP_REG) break;
+            set_reg(s, d, o.type == XOP_REG && o.reg == d.reg ? constant(0) : fresh(s));
+            break;
+        case X86K_AND:
+            if (!two || d.type != XOP_REG) break;
+            if (o.type == XOP_IMM && o.imm < MAX_BOUND && ((o.imm + 1) & o.imm) == 0) {
+                const Val v = fresh(s);
+                set_bound(s, v.id, (u32)o.imm + 1);
+                set_reg(s, d, v);
+            } else {
+                set_reg(s, d, fresh(s));
+            }
+            break;
+        case X86K_CMP: {
+            s->cmp_valid = false;
+            if (!two || o.type != XOP_IMM) break;
+            Val v;
+            if (d.type == XOP_REG && d.reg < GPR_COUNT) v = s->regs[d.reg];
+            else if (StackSlot* sl = slot_of(s, d, true)) v = sl->v;
+            else break;
+            if (v.kind != VK_SYM) break;
+            s->cmp_valid = true;
+            s->cmp_id = v.id;
+            s->cmp_imm = o.imm;
+            return;
+        }
+        case X86K_JCC:
+            if (s->cmp_valid && s->cmp_imm < MAX_BOUND) {
+                const u32 imm = (u32)s->cmp_imm;
+                u32 count = 0;
+                switch (in.cond) {          // which way the path goes decides whether it is the in-range side
+                    case XCC_A: case XCC_G: if (!taken) count = imm + 1; break;
+                    case XCC_AE: case XCC_GE: if (!taken) count = imm; break;
+                    case XCC_B: case XCC_L: if (taken) count = imm; break;
+                    case XCC_BE: case XCC_LE: if (taken) count = imm + 1; break;
+                    default: break;
+                }
+                if (count) set_bound(s, s->cmp_id, count);
+            }
+            return;
+        case X86K_CDQE:         // sign extension keeps the index identity
+            break;
+        case X86K_CALL: {
+            static const u8 vol64[] = { GPR_AX, GPR_CX, GPR_DX, GPR_R8, GPR_R9, GPR_R10, GPR_R11 };
+            const u32 n = s->b->img->arch == ARCH_X64 ? 7 : 3;
+            for (u32 i = 0; i < n; ++i) s->regs[vol64[i]] = fresh(s, ORG_CALL);
+            break;
+        }
+        default: {
+            const u8 origin = in.kind == X86K_POP ? (u8)ORG_MEM : (u8)ORG_OTHER;     // pop: a value from memory
+            for (u32 i = 0; i < in.op_count; ++i)
+                if (in.ops[i].type == XOP_REG && in.ops[i].reg < GPR_COUNT && in.ops[i].reg != GPR_SP &&
+                    (in.ops[i].access & XACC_WRITE))
+                    s->regs[in.ops[i].reg] = fresh(s, origin);
+            break;
+        }
+    }
+    if (!keeps_flags(in.kind)) s->cmp_valid = false;
+}
+
+struct JccRef {
+    Rva target, from;
+};
+
+// Instruction ending exactly at `cur` that falls through into it.
+static bool fall_pred(const Builder* b, Rva cur, Rva* prev) {
+    for (u32 k = 1; k <= 15 && k <= cur; ++k) {
+        const u8 f = b->bytes[cur - k];
+        if (f & BF_CODE) {
+            X86Ins in;
+            if (!x86_decode_at(b->img, cur - k, &in) || in.len != k) return false;
+            if (in.kind == X86K_JMP || in.kind == X86K_RET || in.kind == X86K_INT3) return false;
+            *prev = cur - k;
+            return true;
+        }
+        if (!(f & BF_CODE_TAIL)) return false;
+    }
+    return false;
+}
+
+// Branches to `cur`: returns how many, *prev = the first one.
+static u32 branch_preds(const JccRef* refs, u32 n, Rva cur, Rva* prev) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (refs[mid].target < cur) lo = mid + 1;
+        else hi = mid;
+    }
+    u32 k = 0;
+    while (lo + k < n && refs[lo + k].target == cur) ++k;
+    if (k) *prev = refs[lo].from;
+    return k;
+}
+
+// Unbounded tables (no guard found) run while entries are plausible case labels: near the jump and not a frame
+// prologue (the next table in .rdata is often a function-pointer table).
+static bool plausible_case(const Image* img, Rva jmp, Rva t) {
+    if ((t > jmp ? t - jmp : jmp - t) > 0x10000) return false;
+    if (t + 3 > img->mem_size) return false;
+    const u8* p = img->mem + t;
+    return !(p[0] == 0x55 && ((p[1] == 0x8B && p[2] == 0xEC) || (p[1] == 0x89 && p[2] == 0xE5)));
+}
+
+static bool valid_target(const Builder* b, ExecRange* ex, const RtFunc* jrt, Rva t) {
+    const Image* img = b->img;
+    if (t == RVA_NONE || !in_exec(img, ex, t) || (b->bytes[t] & (BF_CODE_TAIL | BF_DATA))) return false;
+    if (img->arch == ARCH_X64 && img->rtfunc_count) {
+        const RtFunc* trt = image_rtfunc_at(img, t);
+        if (jrt) return trt && trt->root == jrt->root;
+        return !trt;
+    }
+    return true;
+}
+
+static bool table_site_free(const Builder* b, u64 rva, u32 size) {
+    if (rva + size > b->img->mem_size) return false;
+    for (u32 k = 0; k < size; ++k)
+        if (b->bytes[rva + k] & (BF_CODE | BF_CODE_TAIL)) return false;
+    return true;
+}
+
+enum Resolution : u8 {
+    RES_NONE,               // not resolved (yet): stays pending
+    RES_SWITCH,             // jump table: cases pushed
+    RES_JUMP,               // constant target: now a direct jump
+    RES_POINTER,            // through a function pointer variable: a tail call like jmp [slot]
+    RES_COMPUTED,           // through a value from memory / a call: dispatch or tail call, not a table
+};
+
+// Tries to resolve the indirect jump insns[ii]. On success the cases are pushed as work.
+// Register `reg` reaches `from` unchanged from every entry within a few dozen instructions (all predecessors walked):
+// a dispatch stub jumping to a target passed in a register.
+static bool live_in_from_entries(const Builder* b, const JccRef* refs, u32 nrefs, Rva from, u8 reg) {
+    Rva stack[64], seen[128];
+    u32 sp = 0, ns = 0;
+    stack[sp++] = from;
+    while (sp) {
+        const Rva cur = stack[--sp];
+        bool dup = false;
+        for (u32 i = 0; i < ns; ++i) dup |= seen[i] == cur;
+        if (dup) continue;
+        if (ns == ARRAY_COUNT(seen)) return false;
+        seen[ns++] = cur;
+        X86Ins in;
+        if (cur != from) {
+            if (!x86_decode_at(b->img, cur, &in) || x86_writes_gpr(&in, reg) || in.kind == X86K_CALL) return false;
+        }
+        Rva p;
+        if (fall_pred(b, cur, &p)) {
+            if (sp == ARRAY_COUNT(stack)) return false;
+            stack[sp++] = p;
+        }
+        u32 lo = 0, hi = nrefs;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (refs[mid].target < cur) lo = mid + 1;
+            else hi = mid;
+        }
+        for (; lo < nrefs && refs[lo].target == cur; ++lo) {
+            if (sp == ARRAY_COUNT(stack)) return false;
+            stack[sp++] = refs[lo].from;
+        }
+    }
+    return true;
+}
+
+static u8 resolve_one(Builder* b, u32 ii, const JccRef* refs, u32 nrefs) {
+    const Image* img = b->img;
+    const Rva jmp = b->insns.data[ii].rva;
+    Rva path[MAX_PATH];
+    bool entry = false;         // the path starts where nothing flows in: a function / funclet entry
+    u32 n = 0;
+    path[n++] = jmp;
+    // Backwards along the only predecessor; a merge point (several ways in) ends the path there: facts from
+    // beyond it would belong to one incoming path only.
+    while (n < MAX_PATH) {
+        Rva p, q;
+        const bool fall = fall_pred(b, path[n - 1], &p);
+        const u32 branches = branch_preds(refs, nrefs, path[n - 1], &q);
+        if (fall + branches != 1) {
+            entry = fall + branches == 0;
+            break;
+        }
+        if (!fall) p = q;
+        bool seen = false;
+        for (u32 i = 0; i < n; ++i) seen |= path[i] == p;
+        if (seen) break;
+        path[n++] = p;
+    }
+
+    Slice s = {};
+    s.b = b;
+    for (u32 r = 0; r < GPR_COUNT; ++r) s.regs[r] = fresh(&s, ORG_INIT);
+    X86Ins in;
+    for (u32 i = n; i-- > 1;) {
+        if (!x86_decode_at(img, path[i], &in)) return RES_NONE;
+        bool taken = false;
+        if (in.kind == X86K_JCC && in.visible >= 1 && in.ops[0].type == XOP_IMM)
+            taken = image_rva(img, in.ops[0].imm) == path[i - 1] && path[i] + in.len != path[i - 1];
+        step(&s, in, taken);
+    }
+    if (!x86_decode_at(img, jmp, &in) || in.kind != X86K_JMP || !in.visible) return RES_NONE;
+    const u32 ptr = img->arch == ARCH_X64 ? 8 : 4;
+    const X86Op& op = in.ops[0];
+    Val v = op.type == XOP_REG && op.reg < GPR_COUNT ? s.regs[op.reg] : op.type == XOP_MEM ? load(&s, op, ptr, false) : fresh(&s);
+    Insn& ji = b->insns.data[ii];
+    ExecRange ex = {};
+    u8 kind;
+    switch (v.kind) {
+        case VK_SUM:
+            if (v.rel) return RES_NONE;
+            kind = v.c == img->base ? SWK_IMAGE_REL : v.c == v.table ? SWK_TABLE_REL : SWK_OTHER_REL;
+            break;
+        case VK_LOAD:
+            if (v.size != ptr || v.rel) return RES_NONE;
+            kind = SWK_ABS;
+            break;
+        case VK_CONST: {
+            const Rva t = image_rva(img, ptr == 4 ? (v.c & 0xFFFFFFFFull) : v.c);
+            if (t == RVA_NONE) return RES_COMPUTED;          // patched at run time (CFG dispatch placeholders)
+            if (!in_exec(img, &ex, t) || (b->bytes[t] & (BF_CODE_TAIL | BF_DATA))) return RES_NONE;
+            ji.flow = FLOW_JMP;
+            ji.target = t;
+            if (after_padding(img, t)) add_seed(b, t, FN_JUMP);
+            push_work(b, t);
+            return RES_JUMP;
+        }
+        case VK_PTR: {
+            const Rva slot = image_rva(img, ptr == 4 ? (v.c & 0xFFFFFFFFull) : v.c);
+            if (slot == RVA_NONE) return RES_COMPUTED;
+            ji.target = slot;
+            return RES_POINTER;
+        }
+        default:
+            // Values from memory / calls, or registers live into an entry (dispatch stubs taking the target
+            // in a register), never were table entries on this path.
+            if (v.origin == ORG_MEM || v.origin == ORG_CALL || (v.origin == ORG_INIT && entry)) return RES_COMPUTED;
+            if (v.origin == ORG_INIT && op.type == XOP_REG && live_in_from_entries(b, refs, nrefs, jmp, op.reg)) return RES_COMPUTED;
+            return RES_NONE;
+    }
+
+    const IndexBound* ib = bound_of(&s, v.id);
+    if (ib && ib->rel_base_id && ib->rel_base_id != v.base_id) return RES_NONE;
+    const u32 bound = ib ? ib->count : 0;
+    if (bound > MAX_BOUND) return RES_NONE;
+    const u32 max = bound ? bound : MAX_UNBOUNDED;
+    const u64 table_va = v.table;
+    if (table_va < img->base || table_va - img->base >= img->mem_size) return RES_NONE;
+    const Rva table = (Rva)(table_va - img->base);
+    const RtFunc* jrt = img->arch == ARCH_X64 ? image_rtfunc_at(img, jmp) : nullptr;
+    const u32 first_case = b->cases.count;
+    u32 count = 0;
+    for (; count < max; ++count) {
+        const u64 site = (u64)table + (u64)count * v.size;
+        if (!table_site_free(b, site, v.size)) break;
+        u64 e = 0;
+        if (!read_entry(img, table_va + (u64)count * v.size, v.size, &e)) break;
+        u64 tva;
+        if (kind == SWK_ABS) {
+            if (!bound && !has_reloc(img, (Rva)site)) break;
+            tva = ptr == 4 ? (e & 0xFFFFFFFFull) : e;
+        } else {
+            const u64 off = v.sext ? (u64)(i64)(i32)(u32)e : (e & 0xFFFFFFFFull);
+            tva = v.c + off;
+            if (ptr == 4) tva &= 0xFFFFFFFFull;
+        }
+        const Rva t = image_rva(img, tva);
+        if (!valid_target(b, &ex, jrt, t) || (!bound && !plausible_case(img, jmp, t))) {
+            if (bound && !e) continue;          // hole: MSVC leaves 0 for values handled before the table
+            break;
+        }
+        if (!vec_push(&b->cases, SwitchCase{ jmp, t })) return RES_NONE;
+    }
+    if (first_case == b->cases.count || (!bound && count < 2)) {
+        b->cases.count = first_case;
+        return RES_NONE;
+    }
+    for (u32 i = 0; i < count * v.size; ++i) b->bytes[table + i] |= BF_DATA;
+    Rva index_table = RVA_NONE;
+    if (ib && ib->index_table) {
+        index_table = image_rva(img, ib->index_table);
+        if (index_table != RVA_NONE && table_site_free(b, index_table, ib->index_count * ib->index_size))
+            for (u32 i = 0; i < ib->index_count * ib->index_size; ++i) b->bytes[index_table + i] |= BF_DATA;
+    }
+    for (u32 c = first_case; c < b->cases.count; ++c) push_work(b, b->cases.data[c].target);
+    ji.flow = FLOW_JMP_TABLE;
+    ji.target = table;
+    SwitchTable st = {};
+    st.jmp = jmp;
+    st.table = table;
+    st.index_table = index_table;
+    st.base = kind == SWK_ABS ? RVA_NONE : image_rva(img, v.c);
+    st.count = count;
+    st.index_count = index_table != RVA_NONE ? ib->index_count : 0;
+    st.kind = kind;
+    st.entry_size = v.size;
+    st.index_size = index_table != RVA_NONE ? ib->index_size : 0;
+    st.signed_entries = v.sext;
+    st.bounded = bound != 0;
+    vec_push(&b->d.switches, st);
+    return RES_SWITCH;
+}
+
+bool resolve_table_now(Builder* b, u32 ii) {
+    if (resolve_one(b, ii, nullptr, 0) != RES_SWITCH) return false;
+    ++b->switches;
+    return true;
+}
+
+u32 resolve_switches(Builder* b) {
+    Vec<u32>* pending = &b->d.ind_jumps;
+    if (!pending->count) return 0;
+    // Conditional jumps by target: the guard of a table block that is reached by `jbe` / `jb`.
+    Vec<JccRef> refs = {};
+    for (u32 i = 0; i < b->insns.count; ++i) {
+        const Insn& in = b->insns.data[i];
+        if ((in.flow == FLOW_JCC || in.flow == FLOW_JMP) && in.target != RVA_NONE) vec_push(&refs, JccRef{ in.target, in.rva });
+    }
+    if (refs.count > 1) {
+        JccRef* tmp = (JccRef*)malloc((size_t)refs.count * sizeof(JccRef));
+        if (tmp) radix_sort(refs.data, tmp, refs.count, [](const JccRef& r) { return r.target; });
+        free(tmp);
+    }
+    u32 resolved = 0, keep = 0;
+    for (u32 i = 0; i < pending->count; ++i) {
+        const u32 ii = pending->data[i];
+        const u8 r = ii < b->insns.count ? resolve_one(b, ii, refs.data, refs.count) : (u8)RES_COMPUTED;
+        if (r != RES_NONE) {
+            resolved += r == RES_SWITCH || r == RES_JUMP;
+            b->switches += r == RES_SWITCH;
+            b->d.computed_jumps += r == RES_COMPUTED || r == RES_POINTER;
+            if (b->indirect_jumps) --b->indirect_jumps;
+        } else {
+            pending->data[keep++] = ii;
+        }
+    }
+    pending->count = keep;
+    vec_free(&refs);
+    return resolved;
+}

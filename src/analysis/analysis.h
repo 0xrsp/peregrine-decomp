@@ -1,6 +1,7 @@
 #pragma once
 // Auto-analysis of a loaded Program: one immutable "generation" of tables (PLAN.md §6.2, §6.4).
 // analysis_run builds everything into the generation's own arena; afterwards readers on any thread only read.
+#include "analysis/depth.h"
 #include "analysis/program.h"
 #include <atomic>
 
@@ -39,6 +40,9 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_ORPHAN = 1 << 8,               // code not reachable from any known function start
     FN_JUMP = 1 << 9,                 // jump target that starts after inter-function padding (tail-called leaf)
     FN_SYMBOL = 1 << 10,              // file symbol table / function-starts table (non-PE formats)
+    FN_GAP = 1 << 13,                 // gap analysis: unclaimed code after padding with a plausible prologue
+    FN_VTABLE = 1 << 14,              // slot of an RTTI-described vftable
+    FN_EH = 1 << 15,                  // EH funclet (filter / finally / catch / unwind) from exception metadata
     FN_NORETURN = 1 << 16,
     FN_THUNK = 1 << 17,               // single jump to an import (or another function)
 };
@@ -85,10 +89,11 @@ struct StrLit {
 };
 
 struct AnalysisStats {
-    f64 ms_discover, ms_cfg, ms_xrefs, ms_strings, ms_total;
+    f64 ms_discover, ms_cfg, ms_xrefs, ms_strings, ms_depth, ms_total;   // ms_depth: EH tables + RTTI + frames
     u32 rounds;                       // discovery rounds until the noreturn set was stable
     u32 noreturn_funcs;
-    u32 indirect_jumps;               // unresolved (x64 switch recovery is M4)
+    u32 indirect_jumps;               // unresolved: neither a table, a constant, a pointer variable nor a loaded value
+    u32 computed_jumps;               // indirect jumps through function pointers / loaded values (dispatch, tail calls)
     u32 switches;                     // recovered jump tables
     u32 bad_paths;                    // flows that ran into undecodable bytes / overlaps / non-code
 };
@@ -104,6 +109,12 @@ struct Analysis {
     Xref* xrefs; u32 xref_count;      // sorted by (to, from)
     u32* xrefs_by_from;               // indices into xrefs, sorted by (from, to)
     StrLit* strings; u32 string_count;   // sorted by rva
+    // Analysis depth (depth.h)
+    SwitchTable* switches; u32 switch_count;     // recovered jump tables, sorted by jmp
+    EhTables eh;
+    RttiTables rtti;
+    FrameTables frames;
+    Label* labels; u32 label_count;              // metadata labels (vftables, RTTI / EH structures), sorted by rva
     AnalysisStats stats;
 };
 
@@ -143,8 +154,16 @@ u32 an_string_text(const Analysis* a, u32 str, char* buf, u32 cap);
 // Formats the instruction at `rva` with analysis names (SymbolizeFn with user = Analysis).
 u32 an_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap);
 const char* xref_kind_name(u8 kind);
+
+// Analysis depth queries (depth.cpp).
+const SwitchTable* an_switch_at(const Analysis* a, Rva jmp);     // jump table of the indirect jump at `jmp`
+const char* an_label_at(const Analysis* a, Rva rva);             // metadata label (vftable, RTTI, EH), or null
+const Frame* an_frame_of(const Analysis* a, u32 func);           // stack frame of a function id
+const EhFunc* an_eh_of(const Analysis* a, Rva func_start);       // EH metadata of the function starting there
+const EhFunclet* an_funclet_at(const Analysis* a, Rva start);    // funclet starting there (parent link)
+const Vtable* an_vtable_at(const Analysis* a, Rva rva);          // vftable whose first slot is at rva
 // Parses user input: hex VA (0x optional), sub_/loc_/data_<va>, or a symbol / function name. RVA_NONE if unknown.
 Rva an_resolve(const Analysis* a, const char* text);
 // Short letters for FuncFlags (E entry, X export, P pdata, C call, T tls, G cfg, S seh, D data ptr, B tail-jump
-// target, O orphan, N noreturn, J thunk) into buf.
+// target, Y file symbol, A gap, V vtable slot, H EH funclet, O orphan, N noreturn, J thunk) into buf.
 const char* func_flag_letters(u32 flags, char* buf, u32 cap);

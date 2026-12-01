@@ -2,6 +2,7 @@
 // Shared state of one analysis_run: growable tables under construction, freed or copied into the
 // generation's arena when the run ends. Only the analysis/*.cpp passes include this.
 #include "analysis/analysis.h"
+#include "analysis/depth_internal.h"
 #include "core/vec.h"
 
 struct Seed {
@@ -36,7 +37,21 @@ struct Builder {
     Vec<Xref> xrefs;
     Vec<u32> xrefs_from;              // indices into xrefs sorted by (from, to)
     Vec<StrLit> strings;
+
+    DepthState d;                     // switch tables, EH, RTTI, frames, labels (depth_internal.h)
 };
+
+// Remembers the executable segment of the last lookup: flows almost always stay inside one segment.
+struct ExecRange {
+    Rva lo, hi;
+};
+bool in_exec(const Image* img, ExecRange* cache, Rva rva);
+bool has_reloc(const Image* img, Rva site);
+bool after_padding(const Image* img, Rva t);
+bool is_nop_padding(const u8* p, u32 avail);      // alignment NOP (90, 0F 1F /0, 66 / 2E prefixed)
+void add_seed(Builder* b, Rva rva, u32 flags);
+void push_work(Builder* b, Rva rva);
+bool run_worklist(Builder* b);                // discover.cpp: decodes everything on the work stack
 
 bool cancelled(const Builder* b);
 bool is_noreturn_target(const Builder* b, Rva rva);

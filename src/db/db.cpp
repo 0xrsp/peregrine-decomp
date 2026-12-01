@@ -315,7 +315,7 @@ u32 db_set_texts(Database* db, const TextEdit* edits, u32 count, u8 src) {
         if (!remove && (!valid_text(t, !name) || (name && strlen(t) > 255))) continue;
         const u32 off = remove || !t[0] ? 0 : strpool_intern(&db->pool, t);
         if (!remove && t[0] && !off) continue;
-        if (record(db, group, e.table, e.rva, e.sub, !remove, off, 0, src)) ++n;
+        if (db_record(db, group, e.table, e.rva, e.sub, !remove, off, 0, src)) ++n;
     }
     return n;
 }
@@ -353,7 +353,14 @@ const char* db_user_name(const Database* db, Rva rva) {
 
 const char* db_name_at(const Database* db, const Analysis* a, Rva rva, char* buf, u32 cap) {
     if (const char* n = db_user_name(db, rva)) return n;
+    if (db->xname)
+        if (const char* n = db->xname(db->xuser, db->xprog, rva, buf, cap)) return n;
     return an_name_at(a, rva, buf, cap);
+}
+
+const char* db_proto_at(const Database* db, Rva rva) {
+    if (const UserRec* r = db_find(db, UT_PROTO, rva)) return db_str(db, r->v0);
+    return db->xproto ? db->xproto(db->xuser, db->xprog, rva) : nullptr;
 }
 
 const char* db_func_name(const Database* db, const Analysis* a, u32 func, char* buf, u32 cap) {

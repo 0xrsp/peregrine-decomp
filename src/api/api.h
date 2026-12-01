@@ -13,6 +13,7 @@
 #include "core/json.h"
 #include "db/db.h"
 #include "db/project.h"
+#include "db/workspace.h"
 
 // ---- arguments ----
 
@@ -110,8 +111,10 @@ struct CmdCtx {
     Program own_prog;
     Analysis own_an;
     Database own_db;
-    bool has_project;
-    Project project;
+    // Project (.pgproj or implicit: the binary + its dependencies next to it): other programs for cross-program
+    // navigation. ws_prog = the open program's id in it.
+    Workspace* ws;
+    u32 ws_prog;
     // How ctx_open loads binaries (CLI --format / --arch / --base / --entry / --member / --no-debug-info, MCP
     // open_binary arguments). Zero = detect everything.
     LoadOptions load;
@@ -140,6 +143,12 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
 void ctx_close(CmdCtx* ctx);
 void ctx_free(CmdCtx* ctx);
 bool ctx_reanalyze(CmdCtx* ctx);                        // owned contexts: analysis_run with the user edits
+// Attaches a project to the open program (CLI --project, MCP open_binary { project }): the program joins it (in
+// memory) if it isn't listed. Replaces an implicit workspace.
+bool ctx_attach_project(CmdCtx* ctx, const char* project_path, char* err, u32 err_cap);
+// The context's workspace; with `create`, an implicit one (the open program + its dependencies found next to it,
+// not saved) when no project is attached. Null without an open program.
+Workspace* ctx_workspace(CmdCtx* ctx, bool create);
 NameIndex* ctx_names(CmdCtx* ctx);
 
 // ---- commands ----

@@ -166,7 +166,11 @@ proto     <file> <address> [prototype]             function prototype (text unti
 undo / redo <file>                                 undo / redo the last edit (from any source)
 history   <file> [--source gui|cli|agent]          the undo log with sources and times
 save      <file> [path]                            save the database
-project-new <project.pgproj>  |  project-add <project> <binary>  |  project-list <project>  |  project-remove <project> <program>
+project-new <project.pgproj>  |  project-list <project>  |  project-remove <project> <program>
+project-add <project> <binary> [--member M] [--deps]   add a program (--deps: the DLLs / .so / dylibs next to it too)
+programs  <project.pgproj | binary>                programs, their libraries and resolved imports
+resolve   <file> [import]                          where imports go: program, address, name, prototype of the export
+xrefs     <file> <address> --project               ... plus the export an import resolves to and callers in other programs
 mcp [file] [--attach [pid]]                        MCP server on stdio, or bridge to a running GUI
 members   <archive>                                members of a .a / .lib, fat Mach-O, zip or firmware container
 lines     <file> <address>                         source file:line of an address, or every line of a function
@@ -175,7 +179,8 @@ overlaps  <file>                                   instructions of overlapping s
 ```
 
 Options for every command: `--json` (JSON output), `--no-db` (ignore `<file>.pgdb`), `--no-save` (don't save
-edits), `--program P` (program of a project), and how the file is loaded: `--member M` (archive / container
+edits), `--program P` (program of a project), `--project P.pgproj` (the project the binary belongs to, for
+`resolve` / `xrefs --project`; without one, the libraries next to the binary form an implicit project), and how the file is loaded: `--member M` (archive / container
 member or fat slice: name, path or `#index`), `--format F`, `--arch A`, `--base X`, `--entry X` (raw files,
 objects), `--no-debug-info` (no PDB / DWARF / separate debug files; debug files are also searched under
 `%PEREGRINE_DEBUG_ROOT%/.build-id`). Lists take `--cursor N` / `--limit N`. Edits are saved to

@@ -62,7 +62,7 @@ Decided 2026-12-01 (§12). Milestones in §8.
 
 - **Other architectures** (ARM / ARM64 / ARM64EC, MIPS, PPC, RISC-V, AVR, 8051, ...) and a processor-spec
   language (SLEIGH / arch plugins). Seams stay arch-neutral.
-- **Managed / bytecode formats**: .NET IL + metadata, Java / Dalvik / APK, WebAssembly, Python bytecode.
+- ~~Managed / bytecode formats~~: moved in scope 2026-12-01, planned in [MANAGED.md](MANAGED.md) (M13–M18).
 - **Other native formats**: DOS MZ (`.COM` works as raw), NE, LE / LX, OMF, a.out, XCOFF; memory dumps
   (minidump, ELF core): their sparse > 4 GiB address spans don't fit the `u32` `Rva` model.
 - **Cross-platform GUI** (macOS / Linux builds), installer, localization, accessibility work.
@@ -86,6 +86,9 @@ Designed (§6.16, §6.18, §6.19) but not part of the current push (M2–M12); p
 - **Debugger**: target model, Win32 backend, gdb-remote client, debugger panels, MCP debugger tools. Agents may
   use every debugger action through MCP without a GUI confirmation (decided 2026-12-01).
 - **Network symbol lookups**: Microsoft symbol server, debuginfod. Until then only local paths.
+- **Managed, bytecode and packaged formats** (M13–M18, own plan: [MANAGED.md](MANAGED.md)): .NET, Java,
+  Android, WebAssembly, Python, NSIS / Inno / MSI, Node, Perl, Ruby wrappers; IL2CPP, NativeAOT, GraalVM
+  metadata. Extraction, manifests and bytecode disassembly planned; analysis / decompilation Later.
 
 ## 2. Reference project
 
@@ -558,6 +561,46 @@ program keeps its own `.pgdb`. Imports resolve to exports of other programs in t
 exe, `DT_NEEDED`, `LC_LOAD_DYLIB`), so navigation and xrefs cross binaries and prototypes flow from library
 to caller. Addresses across programs are `(program id, Rva)` pairs at the API boundary.
 
+Done (2026-12-01): `db/project.*` (file: programs with `path`, optional container `member`, `db`; dependencies
+auto-added on request) and `db/workspace.*` (runtime: several programs at once, lazily loaded).
+
+- **Project file** `.pgproj` (JSON): `{ name, path (relative to the project), member, db }` per program; a member
+  (archive member, fat slice, UEFI module) is its own program with `<file>#<member>.pgdb` (`db_member_path`, same
+  rule in CLI, projects and GUI). `project_add_dependencies` adds the libraries a program needs (PE imports +
+  delay imports, ELF `DT_NEEDED`, Mach-O `LC_*_DYLIB`) found next to it, breadth first.
+- **Workspace**: program id = index in the project. Images + databases load on first use, analyses only for
+  callers. Library lookup by file name, ELF `DT_SONAME` or Mach-O install name (leaf, case-insensitive; `foo` also
+  matches `foo.dll` for forwarders). Links `XLink { from, slot, import, to, target, export, kind }` bind each import
+  slot to the final export (by name, by ordinal, ELF `name@VERSION`, through PE forwarders up to 8 deep; ELF imports
+  without a library try every `DT_NEEDED`), sorted by `(from, slot)` plus an index by `(to, target)`.
+- **Navigation**: `ws_resolve(prog, rva)` follows a slot, a `j_` thunk or a call / jump through either to the export
+  `ProgAddr`; `ws_callers(target)` lists sites in the other programs (through their slots and thunks) with their
+  functions; `ws_export_name` / `ws_export_proto` give the library's user name / prototype. `ws_install_hooks` makes
+  `db_name_at` / `db_proto_at` of the importer's slots show them (only user edits flow; auto names stay local).
+- **Contexts**: a `CmdCtx` opened through a `.pgproj`, or with `ctx_attach_project` (CLI `--project`, MCP
+  `open_binary { project }`), holds a workspace and lends it its live program (`ws_attach`); without one,
+  `ctx_workspace(ctx, true)` builds an implicit project (the binary + dependencies next to it, never saved).
+  Commands: `programs` / `list_programs`, `resolve` / `resolve_import`, `xrefs --project`, MCP `open_program`,
+  `project-add --deps --member`.
+
+**GUI API** (the GUI owns one `Workspace` per open project and one `Session` per tab):
+
+```cpp
+Workspace ws; ws_open(&ws, "app.pgproj", err, cap);            // or ws_init(&ws, path) + ws_add(...) for a new one
+ws_count(&ws); ws_name(&ws, id); ws_paths(&ws, id, bin, n, db, n); project_member(&ws.project, id);   // tree rows
+ws_dependencies(&ws, id, deps, max);       // children: { lib, prog (WS_NONE = not in the project), imports }
+ws_find_file(&ws, session_path, member);   // which program a tab shows
+ws_attach(&ws, id, &s->prog, s->an, &s->db);   // after open and after every adopted generation; ws_detach on close
+ws_install_hooks(&ws, id, &s->db);         // listing shows the library's names / prototypes at import slots
+// Go to across tabs (Enter / double click on an import or a call through one):
+ProgAddr t; if (ws_resolve(&ws, id, rva, &t)) { open or select the tab for ws_paths(t.prog), then go to t.rva; }
+// "Callers in other programs" panel for an export at rva:
+ProgCaller c[256]; u32 n = ws_callers(&ws, ProgAddr{ id, rva }, c, 256);   // c[i].site = { prog, rva }, c[i].func
+```
+
+Lent tables stay owned by the GUI; the workspace never frees or saves them (`ws_save_dirty` saves only the
+databases it loaded itself). Not thread-safe: call on the UI thread (the worker only builds generations).
+
 ### 6.16 Scripting and plugins (capi/) — Later
 
 - `peregrine_core.dll` exports a stable C API (opaque handles, `u64` addresses, caller-provided buffers, no
@@ -824,6 +867,11 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   search (bytes / text / regex / scalars / instruction patterns), assembler + patching + patched-file export,
   exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
   projects.
+  *Cross-program navigation done (2026-12-01, §6.15)*: workspaces over projects, import → export links (PE name /
+  ordinal / forwarders, ELF soname + versions, Mach-O install names), callers across programs, user names and
+  prototypes flowing from library to caller, project dependencies + members, `resolve`, `programs`,
+  `xrefs --project`, MCP `open_program` / `open_binary { project }`; fixtures `xprog_{x64,x86}_o2.exe` import the
+  dll fixture by name and by ordinal. GUI project tree / cross-tab jumps: API in §6.15, wiring pending.
   *Done (library + tests, 2026-12-01; signatures and cross-program navigation still open):* `search/` (byte
   patterns with `??` / nibble / `&mask` / bit wildcards on an AVX2 + scalar scanner, ASCII / UTF-16 text,
   Pike-VM regex over bytes and strings, scalars, instruction text patterns with `?` / `*` / globs and `;`
@@ -1545,6 +1593,20 @@ the main commands; new rows can add a `GOLDEN[]` line.
   hits need two distinct constants of an algorithm in one function or one distinctive constant (CRC polynomials, RC5
   P32, FNV-64 basis); negated immediates count (`sub x, K` is emitted as `add x, -K`). Data hits are labels
   (`crc32_table`, repeats `_2`) in `an_name_at`, `an_resolve` and the name index (NAME_CRYPTO).
+- 2026-12-01 — **Cross-program navigation** (§6.15): a `Workspace` (db/) loads a project's programs lazily and binds
+  import slots to exports once per project (links rebuilt only when a program's image changes); program ids are
+  project indices. Only user names / prototypes flow from a library into its callers (through `Database.xname` /
+  `xproto` hooks consulted by `db_name_at` / `db_proto_at` after the local user name), so analyses stay per program
+  and no edit is copied between databases. Without a `.pgproj` a context builds an implicit project (the binary +
+  libraries next to it), so `resolve` works on a lone exe; callers of a DLL's exports need a project that lists the
+  importers. Container members are programs of their own; their databases are `<file>#<member>.pgdb` everywhere
+  (the CLI used `<file>.<member>.pgdb` before). CLI `--project <file.pgproj>` is a global option only when followed
+  by a `.pgproj` path, so `xrefs --project` stays a flag.
+- 2026-12-01 — **Managed / bytecode / packaged formats in scope** (was §1.2), own plan in [MANAGED.md](MANAGED.md):
+  extraction, manifests and bytecode disassembly for .NET, Java, Android, Wasm, Python, NSIS / Inno / MSI, Node,
+  Perl, Ruby wrappers, plus runtime metadata for IL2CPP / NativeAOT / GraalVM (M13–M18, after M12); analysis and
+  decompilation of bytecode Later. Bytecode keeps `u32` Rvas (real, flat-file or deterministic bundle layouts) and
+  plugs in through a C-style ISA table; V8 bytecode is never decompiled.
 
 ## 13. Open questions
 

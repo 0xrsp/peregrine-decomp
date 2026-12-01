@@ -74,6 +74,18 @@ void db_default_path(const char* input, char* out, u32 cap) {
     snprintf(out, cap, "%s.pgdb", input);
 }
 
+void db_member_path(const char* input, const char* member, char* out, u32 cap) {
+    if (!member || !member[0]) {
+        db_default_path(input, out, cap);
+        return;
+    }
+    char base[1400];
+    snprintf(base, sizeof(base), "%s#%s", input, member);
+    for (char* p = base + strlen(input); *p; ++p)
+        if (strchr("/\\:*?\"<>|", *p)) *p = '_';
+    db_default_path(base, out, cap);
+}
+
 // ---- save ------------------------------------------------------------------------------------------
 
 struct Writer {
@@ -363,6 +375,10 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
         if (p->file.size != tmp.input_size || !sha256(p->file.data, p->file.size, hash) || memcmp(hash, tmp.input_sha256, 32))
             add_warning(&tmp, "the input file changed since the database was saved");
     }
+    tmp.xname = db->xname;
+    tmp.xproto = db->xproto;
+    tmp.xuser = db->xuser;
+    tmp.xprog = db->xprog;
     db_free(db);
     *db = tmp;
     db->analysis_dirty = db->tables[UT_FUNC].count || db->tables[UT_DEFINE].count;

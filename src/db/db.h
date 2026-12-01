@@ -69,6 +69,12 @@ struct Database {
     char warning[256];      // non-fatal problems from db_load (input changed, tables skipped)
     u32 types_version;      // bumped when UT_TYPE / UT_PROTO change (the type table is rebuilt from them)
     struct DbTypes* types;  // type table, libraries and caches of the program (db/db_types.cpp), null until used
+    // Names / prototypes from other programs of a project (db/workspace.h ws_install_hooks), consulted for addresses
+    // without a user name here (import slots). Kept across db_load.
+    const char* (*xname)(void* user, u32 prog, Rva rva, char* buf, u32 cap);
+    const char* (*xproto)(void* user, u32 prog, Rva rva);
+    void* xuser;
+    u32 xprog;
 };
 
 // db_types.cpp: binds the program whose debug info / ABI the type table uses; frees the type state.
@@ -148,6 +154,8 @@ const char* db_user_name(const Database* db, Rva rva);                     // nu
 const char* db_name_at(const Database* db, const Analysis* a, Rva rva, char* buf, u32 cap);
 const char* db_func_name(const Database* db, const Analysis* a, u32 func, char* buf, u32 cap);
 const char* db_comment_at(const Database* db, Rva rva, u8 kind);           // null if none
+// Prototype of a function (user) or of an import slot (from the library's database through the xproto hook).
+const char* db_proto_at(const Database* db, Rva rva);
 // Hex VA, user name, or anything an_resolve understands. RVA_NONE if unknown.
 Rva db_resolve(Database* db, const Analysis* a, const char* text);
 // Instruction text with user names for addresses.
@@ -173,4 +181,7 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
 bool db_peek_input(const char* path, char* input, u32 cap);
 // Default database path of an input file: "<input>.pgdb".
 void db_default_path(const char* input, char* out, u32 cap);
+// Database path of a container member: "<input>#<member>.pgdb" (path characters in the member replaced by '_'),
+// or db_default_path when `member` is null / empty. Used by the CLI, projects and the GUI alike.
+void db_member_path(const char* input, const char* member, char* out, u32 cap);
 bool sha256(const u8* data, u64 size, u8 out[32]);

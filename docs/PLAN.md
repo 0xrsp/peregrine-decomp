@@ -458,7 +458,11 @@ Parity additions:
 - **ABIs** from `arch/abi.cpp`: Win64, cdecl / stdcall / fastcall / thiscall / vectorcall (x86), SysV i386 /
   x86-64 (incl. struct passing classes), Darwin, UEFI (= Win64); 16-bit near calls.
 - **Floating point / vectors**: x87 register stack tracked as stack slots, SSE / AVX scalar ops as C float
-  ops, vector ops emitted as compiler intrinsics (`_mm_add_ps`) when no scalar form exists.
+  ops, vector ops emitted as compiler intrinsics (`_mm_add_ps`) when no scalar form exists. Names come from one table
+  (`ir/intrin_names.cpp`: `_mm_` / `_mm256_` / `_mm512_` by operand width, `slli` forms for immediate shift counts,
+  BMI / CRC32 / system instructions with their MSVC names); scalar FMA is C's `fma` / `fmaf`, 32-bit shld / shrd a half
+  of the 64-bit pair shifted, 64-bit ones `__shiftleft128` / `__shiftright128`; vector constants / scalars passed to
+  intrinsics print as `_mm_setzero_si128()` / `_mm_cvtsi32_si128(x)`.
 - **Language idioms**: C++ virtual calls through recovered vtables (`obj->vfptr->method(obj)` →
   `obj->method()`), `this` typing, ObjC `objc_msgSend` → `[obj selector:arg]` (input: `an_objc_send_at(a, call_rva)`
   in `analysis/objc.h` returns the `ObjcSend` of a call / tail `jmp` — selector string, `__objc_selrefs` slot,
@@ -1752,6 +1756,31 @@ the main commands; new rows can add a `GOLDEN[]` line.
   All on `DFO_GOTO` (`--no-fold` keeps the address order). Fixed on the way: declaration placement could put a
   declaration between an if and its else (the printer then dropped the else and its code), and dropping code after a
   path end removed loops / blocks holding a targeted label.
+- 2026-12-01 — Types and expression printing (all exact, C semantics kept). Constants: a constant returned / assigned
+  to a narrower type prints at that width and signedness (`return -1;` of an `int` function was `0xFFFFFFFF`: the
+  value was the 64-bit rax); small negative returns vote for a signed return type; `x - 1 u<= -3` (a range check
+  leaving out one or two values) prints `x != 0 && x != -1`. Casts: a widening C does itself goes (`v = a` for a plain
+  variable, `(unsigned int)n` instead of `(unsigned __int64)(unsigned int)n`, an operand of arithmetic / a compare
+  whose other operand is a full-width variable or arithmetic on one); a narrowing under a mask that keeps the value
+  (`(char)v & 63` -> `v & 63`, only where the result is used as a number or wraps into another mask); the narrowing
+  of an extension narrows its source. Variables with an integer type text (prototypes) now take its signedness for
+  casts (an `int x` compared unsigned printed `x <= 8`; it is `(unsigned int)x <= 8`). Pointers: `&p->field_X`,
+  `p + n` / `p++` / `p += n` for element / struct pointers (C sizeof of the printed struct), `**(T **)p` for a load
+  through a loaded pointer, `v = *(struct struct_1 **)p` for pointer variables, `table[i]` / `dword_X[i]` for tables
+  in the image (an image address was taken as a constant index: `v4[5368892272]`), an interprocedurally inferred
+  `T *` that the accesses contradict gives way to a struct proposal (`OutVar.tyinf`), and `p + -c` on a typed pointer
+  no longer prints `p - c` (that scaled by the element size). Intrinsics: one name table (`ir/intrin_names.cpp`,
+  SSE..AVX-512 widths, BMI, CRC32, AES / CLMUL / SHA, system instructions), scalar FMA as `fma` / `fmaf`, shld /
+  shrd exact (32-bit: half of the 64-bit pair, 64-bit: `__shiftleft128` / `__shiftright128`), shlx / shrx / sarx /
+  rorx as shifts, movnti / movntpd as stores, movlps / movhps as half moves, `int 2Ch` as `__int2c`; vector constants
+  as `_mm_setzero_si128()` / `_mm_cvtsi32_si128(c)`. `!!x` in conditions is `x != 0`; sbb idioms of a truth value b
+  (`-b + 1 - b`, `-b | 1`) fold to `b ? -1 : 1` (also when each flags read got its own phi). deadlock.exe export:
+  `return 0xFFFFFFFF` 47 -> 35 (the rest are `unsigned int` functions), 64-bit `0xFFFF..FFxx` 14 -> 8, `(char *)p + n`
+  554 -> 377, `*(T *)*(__int64 *)` 33 -> 2, casts 2 678 -> 2 141, double casts 123 -> 44, `!!` 16 -> 0, generic
+  `__mnemonic` vector intrinsics 57 -> 0 (every `__name(` left is a real MSVC intrinsic or `__insert`), sbb tails
+  `? -1 : 1` 0 -> 6; struct proposals replacing contradicted inferred types add 61 `gap_` lines (755 -> 816). Export
+  time unchanged (1.5 s; `peregrine-tests "system dlls"` within noise). Fixture `exprs.c`, test
+  `test_decomp_exprs.cpp`.
 
 ## 13. Open questions
 

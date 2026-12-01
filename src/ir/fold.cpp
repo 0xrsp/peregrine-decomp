@@ -5,6 +5,7 @@
 //   x * -1 -> -x, x ^ -1 -> ~x, x | -1 -> -1, (x ^ c1) ^ c2 -> x ^ (c1 ^ c2), (x | c1) | c2 -> x | (c1 | c2),
 //   x - -y -> x + y
 //   b && b -> b, b || b -> b, b && 1 / b || 0 -> b, b && 0 -> 0, b || 1 -> 1, c ? 1 : 0 -> c, c ? 0 : 1 -> !c
+//   -b + k - b -> b ? k - 2 : k, -b | 1 -> b ? -1 : 1 (sbb idioms of a truth value b)
 #include "ir/pir.h"
 
 static bool is_k(const PirFunc* f, u32 v) { return pir_is_int(f, v); }
@@ -29,11 +30,76 @@ static bool set(PirFunc* f, u32 oi, u16 kind, u32 a, u32 b) {
     return true;
 }
 
+static bool set_select(PirFunc* f, u32 oi, u32 c, u64 x, u64 y) {
+    PirOp& op = f->ops.data[oi];
+    const u8 sz = op.size;
+    set(f, oi, P_SELECT, c, pir_const(f, x & pir_mask(sz), sz));
+    op.src[2] = pir_const(f, y & pir_mask(sz), sz);
+    op.nsrc = 3;
+    return true;
+}
+
+// A truth value that is not a constant: a comparison / && / || / !, or a phi of such values.
+static bool truth_var(PirFunc* f, u32 v) {
+    if (is_k(f, v)) return false;
+    if (truth(f, v)) return true;
+    const PirOp* d = pir_def(f, v);
+    if (!d || d->kind != P_PHI || f->vals.data[v].size != 1) return false;
+    const u32* s = pir_srcs(f, d);
+    for (u32 i = 0; i < d->nsrc; ++i)
+        if (!truth(f, s[i])) return false;
+    return true;
+}
+
+// The truth value b of z = zext(b) (or z itself when it is one), NONE otherwise.
+static u32 bool_of(PirFunc* f, u32 z) {
+    if (truth_var(f, z)) return z;
+    const PirOp* d = pir_def(f, z);
+    return d && d->kind == P_ZEXT && truth_var(f, d->src[0]) ? d->src[0] : NONE;
+}
+
+// The same truth value: one value, or two phis of one block with the same inputs (each flags read of a rotated loop
+// test gets its own phi).
+static bool same_bool(PirFunc* f, u32 x, u32 y) {
+    if (x == y) return true;
+    const PirOp* dx = pir_def(f, x);
+    const PirOp* dy = pir_def(f, y);
+    if (!dx || !dy || dx->kind != P_PHI || dy->kind != P_PHI || dx->block != dy->block || dx->nsrc != dy->nsrc) return false;
+    const u32* sx = pir_srcs(f, dx);
+    const u32* sy = pir_srcs(f, dy);
+    for (u32 i = 0; i < dx->nsrc; ++i)
+        if (sx[i] != sy[i]) return false;
+    return true;
+}
+
+// sbb-style results of a truth value b (z = zext(b)): -z + k - z -> b ? k - 2 : k (memcmp's `sbb eax, eax;
+// sbb eax, -1`), -z | 1 -> b ? -1 : 1.
+static bool fold_sbb(PirFunc* f, u32 oi) {
+    const PirOp& op = f->ops.data[oi];
+    if (op.nsrc != 2 || op.size > 8) return false;
+    const u32 a = op.src[0], b = op.src[1];
+    const PirOp* da = pir_def(f, a);
+    if (op.kind == P_SUB && da && da->kind == P_ADD && da->nsrc == 2 && is_k(f, da->src[1])) {
+        const PirOp* dn = pir_def(f, da->src[0]);
+        const u32 c = bool_of(f, b);
+        if (c != NONE && dn && dn->kind == P_NEG && (dn->src[0] == b || (bool_of(f, dn->src[0]) != NONE && same_bool(f, bool_of(f, dn->src[0]), c)))) {
+            const u64 k = kv(f, da->src[1]);
+            return set_select(f, oi, c, k - 2, k);
+        }
+    }
+    if (op.kind == P_OR && is_k(f, b) && kv(f, b) == 1 && da && da->kind == P_NEG) {
+        const u32 c = bool_of(f, da->src[0]);
+        if (c != NONE) return set_select(f, oi, c, ~0ull, 1);
+    }
+    return false;
+}
+
 static bool fold_op(PirFunc* f, u32 oi, bool consts, bool bools) {
     const PirOp& op = f->ops.data[oi];
     if (op.nsrc > 3 || op.dst == NONE) return false;
     const u32 a = op.nsrc > 0 ? op.src[0] : NONE, b = op.nsrc > 1 ? op.src[1] : NONE;
     const u32 sz = op.size;
+    if (bools && fold_sbb(f, oi)) return true;
     if (consts && b != NONE && is_k(f, b) && !is_k(f, a)) {
         const u32 bs = f->vals.data[b].size;
         const u64 m = pir_mask(bs), y = kv(f, b) & m;

@@ -355,38 +355,11 @@ static const char* lower_name(Lift* L, const char* prefix, const char* s) {
     return arena_strdup(&L->dc->arena, buf, n);
 }
 
-namespace {
-struct IntrinName {
-    ZydisMnemonic m;
-    const char* name;
-};
-}  // namespace
-
-static const IntrinName s_intrin[] = {
-    { ZYDIS_MNEMONIC_ADDPS, "_mm_add_ps" }, { ZYDIS_MNEMONIC_ADDPD, "_mm_add_pd" }, { ZYDIS_MNEMONIC_SUBPS, "_mm_sub_ps" },
-    { ZYDIS_MNEMONIC_SUBPD, "_mm_sub_pd" }, { ZYDIS_MNEMONIC_MULPS, "_mm_mul_ps" }, { ZYDIS_MNEMONIC_MULPD, "_mm_mul_pd" },
-    { ZYDIS_MNEMONIC_DIVPS, "_mm_div_ps" }, { ZYDIS_MNEMONIC_DIVPD, "_mm_div_pd" }, { ZYDIS_MNEMONIC_ANDPS, "_mm_and_ps" },
-    { ZYDIS_MNEMONIC_ANDPD, "_mm_and_pd" }, { ZYDIS_MNEMONIC_ANDNPS, "_mm_andnot_ps" }, { ZYDIS_MNEMONIC_ORPS, "_mm_or_ps" },
-    { ZYDIS_MNEMONIC_XORPS, "_mm_xor_ps" }, { ZYDIS_MNEMONIC_XORPD, "_mm_xor_pd" }, { ZYDIS_MNEMONIC_PXOR, "_mm_xor_si128" },
-    { ZYDIS_MNEMONIC_PAND, "_mm_and_si128" }, { ZYDIS_MNEMONIC_POR, "_mm_or_si128" }, { ZYDIS_MNEMONIC_PADDD, "_mm_add_epi32" },
-    { ZYDIS_MNEMONIC_PADDQ, "_mm_add_epi64" }, { ZYDIS_MNEMONIC_PSUBD, "_mm_sub_epi32" }, { ZYDIS_MNEMONIC_PADDB, "_mm_add_epi8" },
-    { ZYDIS_MNEMONIC_PCMPEQB, "_mm_cmpeq_epi8" }, { ZYDIS_MNEMONIC_PCMPEQD, "_mm_cmpeq_epi32" },
-    { ZYDIS_MNEMONIC_PMOVMSKB, "_mm_movemask_epi8" }, { ZYDIS_MNEMONIC_MOVMSKPS, "_mm_movemask_ps" },
-    { ZYDIS_MNEMONIC_PSHUFD, "_mm_shuffle_epi32" }, { ZYDIS_MNEMONIC_SHUFPS, "_mm_shuffle_ps" },
-    { ZYDIS_MNEMONIC_UNPCKLPS, "_mm_unpacklo_ps" }, { ZYDIS_MNEMONIC_UNPCKLPD, "_mm_unpacklo_pd" },
-    { ZYDIS_MNEMONIC_PUNPCKLBW, "_mm_unpacklo_epi8" }, { ZYDIS_MNEMONIC_PUNPCKLQDQ, "_mm_unpacklo_epi64" },
-    { ZYDIS_MNEMONIC_CVTDQ2PS, "_mm_cvtepi32_ps" }, { ZYDIS_MNEMONIC_CVTTPS2DQ, "_mm_cvttps_epi32" },
-    { ZYDIS_MNEMONIC_PSLLDQ, "_mm_slli_si128" }, { ZYDIS_MNEMONIC_PSRLDQ, "_mm_srli_si128" },
-    { ZYDIS_MNEMONIC_PSHUFB, "_mm_shuffle_epi8" }, { ZYDIS_MNEMONIC_PMULLD, "_mm_mullo_epi32" },
-    { ZYDIS_MNEMONIC_RDTSC, "__rdtsc" }, { ZYDIS_MNEMONIC_CPUID, "__cpuid" }, { ZYDIS_MNEMONIC_POPCNT, "__popcnt" },
-    { ZYDIS_MNEMONIC_LZCNT, "__lzcnt" }, { ZYDIS_MNEMONIC_TZCNT, "_tzcnt" }, { ZYDIS_MNEMONIC_BSF, "_BitScanForward" },
-    { ZYDIS_MNEMONIC_BSR, "_BitScanReverse" }, { ZYDIS_MNEMONIC_PAUSE, "_mm_pause" }, { ZYDIS_MNEMONIC_XGETBV, "_xgetbv" },
-    { ZYDIS_MNEMONIC_SYSCALL, "__syscall" }, { ZYDIS_MNEMONIC_RDRAND, "_rdrand" },
-};
-
+// The intrinsic name of the instruction being lifted (intrin_names.cpp), else `__mnemonic`.
 static const char* intrin_name(Lift* L, ZydisMnemonic m) {
-    for (const IntrinName& n : s_intrin)
-        if (n.m == m) return n.name;
+    char buf[64];
+    if (L->d && L->d->in.mnemonic == m)
+        if (const char* n = x86_intrin_name(L->d, buf, sizeof(buf))) return n == buf ? arena_strdup(&L->dc->arena, buf, (u32)strlen(buf)) : n;
     return lower_name(L, "__", ZydisMnemonicGetString(m));
 }
 
@@ -836,6 +809,52 @@ static void wr_scalar(Lift* L, u32 v) {
     L->wmask |= 1ull << reg;
 }
 
+// FMA (vfmadd / vfmsub / vfnmadd / vfnmsub / vfmaddsub / vfmsubadd, forms 132 / 213 / 231). The form only decides
+// which operand is the addend: 132 = op0 * op2 + op1, 213 = op0 * op1 + op2, 231 = op1 * op2 + op0. Scalars become
+// C's fma / fmaf (negated operands for the sub / negated forms: exact), packed forms the _mm_fmadd_ps family.
+static bool lift_fma(Lift* L) {
+    const DInsn* d = L->d;
+    const char* s = ZydisMnemonicGetString(d->in.mnemonic);
+    if (!s || strncmp(s, "vf", 2) || d->in.operand_count_visible != 3 || d->op[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
+    s += 2;
+    const bool nmul = *s == 'n';
+    if (nmul) ++s;
+    char opn[12];
+    u32 n = 0;
+    while (*s >= 'a' && *s <= 'z' && n + 1 < sizeof(opn)) opn[n++] = *s++;
+    opn[n] = 0;
+    if (strcmp(opn, "madd") && strcmp(opn, "msub") && strcmp(opn, "maddsub") && strcmp(opn, "msubadd")) return false;
+    if ((s[0] != '1' && s[0] != '2') || !s[1] || !s[2]) return false;
+    const char form[4] = { s[0], s[1], s[2], 0 };
+    const char* ty = s + 3;
+    const bool scalar = !strcmp(ty, "ss") || !strcmp(ty, "sd");
+    if (!scalar && strcmp(ty, "ps") && strcmp(ty, "pd")) return false;
+    if (nmul && n > 4) return false;
+    u32 x, y, z;                                    // operand indexes: x * y + z
+    if (!strcmp(form, "132")) { x = 0; y = 2; z = 1; }
+    else if (!strcmp(form, "213")) { x = 0; y = 1; z = 2; }
+    else if (!strcmp(form, "231")) { x = 1; y = 2; z = 0; }
+    else return false;
+    PirFunc* f = L->f;
+    if (scalar) {
+        if (n != 4) return false;
+        const u32 fs = ty[1] == 's' ? 4 : 8;
+        u32 a = low(L, x, fs), b = low(L, y, fs), c = low(L, z, fs);
+        if (nmul) a = tmp(L, P_FNEG, (u8)fs, 1, a);
+        if (opn[1] == 's') c = tmp(L, P_FNEG, (u8)fs, 1, c);
+        const u16 nid = (u16)pir_name(f, fs == 4 ? "fmaf" : "fma");
+        wr_scalar(L, tmp_aux(L, P_INTRIN, (u8)fs, 0, nid, 3, a, b, c));
+        return true;
+    }
+    const u32 w = opsize(d->op[0]);
+    char name[40];
+    snprintf(name, sizeof(name), "%s_f%s%s_%s", w >= 64 ? "_mm512" : w >= 32 ? "_mm256" : "_mm", nmul ? "n" : "", opn, ty);
+    const u16 nid = (u16)pir_name(f, arena_strdup(&L->dc->arena, name, (u32)strlen(name)));
+    const u32 a = rd(L, x), b = rd(L, y), c = rd(L, z);
+    wr(L, 0, tmp_aux(L, P_INTRIN, (u8)(w > 255 ? 255 : w), 0, nid, 3, a, b, c));
+    return true;
+}
+
 static bool lift_sse(Lift* L) {
     const DInsn* d = L->d;
     const ZydisDecodedInstruction& in = d->in;
@@ -861,9 +880,30 @@ static bool lift_sse(Lift* L) {
         case ZYDIS_MNEMONIC_VMOVAPD: case ZYDIS_MNEMONIC_VMOVUPD: case ZYDIS_MNEMONIC_VMOVDQA: case ZYDIS_MNEMONIC_VMOVDQU:
         case ZYDIS_MNEMONIC_LDDQU: case ZYDIS_MNEMONIC_MOVNTDQ: case ZYDIS_MNEMONIC_MOVNTPS: case ZYDIS_MNEMONIC_VMOVNTDQ:
         case ZYDIS_MNEMONIC_VMOVDQU8: case ZYDIS_MNEMONIC_VMOVDQU64: case ZYDIS_MNEMONIC_VMOVDQU32:
+        case ZYDIS_MNEMONIC_MOVNTPD: case ZYDIS_MNEMONIC_VMOVNTPS: case ZYDIS_MNEMONIC_VMOVNTPD: case ZYDIS_MNEMONIC_MOVNTDQA:
+        case ZYDIS_MNEMONIC_VMOVNTDQA: case ZYDIS_MNEMONIC_MOVNTI: case ZYDIS_MNEMONIC_VLDDQU:
             if (nvis != 2) return false;
-            wr(L, 0, rd(L, 1));
+            if (op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                ZydisRegisterGetClass(op[1].reg.value) == ZYDIS_REGCLASS_MASK) return false;
+            wr(L, 0, rd(L, 1));                     // non-temporal hints change nothing the code can observe
             return true;
+        case ZYDIS_MNEMONIC_MOVLPS: case ZYDIS_MNEMONIC_MOVLPD: case ZYDIS_MNEMONIC_MOVHPS: case ZYDIS_MNEMONIC_MOVHPD:
+        case ZYDIS_MNEMONIC_VMOVLPS: case ZYDIS_MNEMONIC_VMOVLPD: case ZYDIS_MNEMONIC_VMOVHPS: case ZYDIS_MNEMONIC_VMOVHPD: {
+            // 8 bytes into / out of one half of an xmm register
+            const u32 half = in.mnemonic == ZYDIS_MNEMONIC_MOVHPS || in.mnemonic == ZYDIS_MNEMONIC_MOVHPD ||
+                             in.mnemonic == ZYDIS_MNEMONIC_VMOVHPS || in.mnemonic == ZYDIS_MNEMONIC_VMOVHPD ? 8 : 0;
+            if (op[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                if (op[s2].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
+                wr(L, 0, trunc(L, rd_reg(L, op[s2].reg.value), 8, half));
+                return true;
+            }
+            if (op[0].type != ZYDIS_OPERAND_TYPE_REGISTER || op[s2].type != ZYDIS_OPERAND_TYPE_MEMORY ||
+                op[s1].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
+            const u32 base = trunc(L, rd_reg(L, op[s1].reg.value), 16);
+            const u32 r = tmp_aux(L, P_INSERT, 16, 0, (u16)half, 2, base, rd_mem(L, op[s2], 8));
+            wr_reg(L, op[0].reg.value, r);
+            return true;
+        }
         case ZYDIS_MNEMONIC_MOVD: case ZYDIS_MNEMONIC_MOVQ: case ZYDIS_MNEMONIC_VMOVD: case ZYDIS_MNEMONIC_VMOVQ: {
             if (nvis != 2) return false;
             const u32 sz = opsize(op[0]) < opsize(op[1]) ? opsize(op[0]) : opsize(op[1]);
@@ -1478,7 +1518,47 @@ static void lift_insn(Lift* L) {
                 intrin_side(L, "__fastfail", 1, &a);
                 return;
             }
+            if (op[0].imm.value.u == 0x2C) { intrin_side(L, "__int2c", 0, nullptr); return; }
             break;
+        case ZYDIS_MNEMONIC_SHLD: case ZYDIS_MNEMONIC_SHRD: {
+            // double-width shifts: 32-bit = a half of the 64-bit (hi:lo) shifted (`(unsigned int)(((unsigned __int64)src
+            // << 32 | dst) >> n)`), 64-bit = __shiftleft128 / __shiftright128 (the count masked like the CPU does)
+            const u32 s = opsize(op[0]);
+            if (nvis != 3 || (s != 4 && s != 8)) break;
+            const u32 mask = s == 8 ? 63 : 31;
+            u32 n = rd(L, 2);
+            if (pir_is_const(f, n)) {
+                const u64 c = pir_cval(f, n) & mask;
+                if (!c) return;                     // no change, flags untouched
+                n = cst(L, c, 1);
+            } else {
+                n = bin(L, P_AND, n, cst(L, mask, vsize(L, n)));
+            }
+            const bool left = m == ZYDIS_MNEMONIC_SHLD;
+            const u32 dst = rd(L, 0), src = rd(L, 1);
+            u32 r;
+            if (s == 4) {
+                const u32 w = left ? tmp(L, P_CONCAT, 8, 2, dst, src) : tmp(L, P_CONCAT, 8, 2, src, dst);
+                r = trunc(L, tmp(L, left ? P_SHL : P_SHR, 8, 2, w, n), 4, left ? 4 : 0);
+            } else {
+                const u16 nid = (u16)pir_name(f, left ? "__shiftleft128" : "__shiftright128");
+                r = left ? tmp_aux(L, P_INTRIN, 8, 0, nid, 3, src, dst, n) : tmp_aux(L, P_INTRIN, 8, 0, nid, 3, dst, src, n);
+            }
+            wr(L, 0, r);
+            if (d->fl_write & d->live_after) set_flags(L, FK_UNKNOWN, NONE);
+            return;
+        }
+        case ZYDIS_MNEMONIC_SHLX: case ZYDIS_MNEMONIC_SHRX: case ZYDIS_MNEMONIC_SARX: case ZYDIS_MNEMONIC_RORX: {
+            // BMI2: no flags, the count is masked like the classic shifts'
+            if (nvis != 3) break;
+            const u32 s = opsize(op[0]);
+            const u32 mask = s == 8 ? 63 : 31;
+            u32 n = rd(L, 2);
+            n = pir_is_const(f, n) ? cst(L, pir_cval(f, n) & mask, 1) : bin(L, P_AND, n, cst(L, mask, vsize(L, n)));
+            const u16 k = m == ZYDIS_MNEMONIC_SHLX ? P_SHL : m == ZYDIS_MNEMONIC_SHRX ? P_SHR : m == ZYDIS_MNEMONIC_SARX ? P_SAR : P_ROR;
+            wr(L, 0, tmp(L, k, (u8)s, 2, rd(L, 1), n));
+            return;
+        }
         default: break;
     }
     const u8 cc = cc_of(m);
@@ -1492,7 +1572,7 @@ static void lift_insn(Lift* L) {
         if (in.meta.category == ZYDIS_CATEGORY_SETCC) { wr(L, 0, cond(L, cc)); return; }
         if (in.meta.category == ZYDIS_CATEGORY_COND_BR) return;    // lifted with the block terminator
     }
-    if (lift_sse(L)) return;
+    if (lift_sse(L) || lift_fma(L)) return;
     lift_generic(L);
 }
 

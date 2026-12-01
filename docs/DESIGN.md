@@ -14,8 +14,8 @@ Binary Ninja for x86 code** (16 / 32 / 64-bit) in native binary formats (§1.1):
   and decompile functions to readable C-like pseudocode.
 - Keep the user's work (renames, comments, types, function edits) in a project database that survives
   re-analysis and reopening; several binaries per project, linked through their imports.
-- Beyond static analysis: patching, diffing / version tracking. Later (§1.3): an IR emulator, a debugger
-  (local Win32, gdb-remote), a C API with plugins and Python bindings.
+- Beyond static analysis: patching, diffing / version tracking. Later (§1.3): an emulator sandbox (x64
+  Windows first), a debugger (local Win32, gdb-remote), a C API with plugins and Python bindings.
 - Three front ends over one core, all with the same capabilities:
   - **GUI** `peregrine.exe` — Win32 + D3D11 + Dear ImGui (docking), Ghidra CodeBrowser-style panels.
   - **CLI** `peregrine-cli.exe` — one subcommand per operation, text or `--json` output; scripting and CI.
@@ -55,14 +55,15 @@ Decided 2026-12-01 (§12). Milestones in §8.
 | **Scripting / plugins** | Java + Python, Binja Python / C++ / Rust APIs, headless | Stable C API (`peregrine_core.dll`), plugin DLLs (commands, passes, loaders, type libraries, views), Python package over the C API via `ctypes` (no embedded interpreter), headless batch through the CLI | Later |
 | **Agents** | (plugins / third-party MCP servers) | Built-in MCP server over the command table, agent edits undoable and reviewable | 3 |
 | **Diffing** | Version Tracking, Program Diff, BSim | Function matching (hash, CFG shape, call graph, names, strings), annotation porting between versions, diff views; local similarity corpus | 12 |
-| **Emulation** | P-code emulator | PIR emulator: run functions / ranges with a memory model, hooks for imports, used by scripts for decryption / unpacking | Later |
+| **Emulation** | P-code emulator | Own x86-64 CPU core on Zydis; function mode (run a function / range with hooks: decryption, unpacking stubs) and a sandbox that runs whole x64 Windows programs on the real system DLLs with emulated NT syscalls and a virtual file system / registry / network (§6.18) | Later |
 | **Debugging** | Debugger (dbgeng / gdb / lldb), Binja debugger | Local Win32 debugger (Debug API: x86 + x64 processes, breakpoints, stepping, registers, memory, modules, threads), gdb-remote client (Linux gdbserver, QEMU, Bochs / VMware for firmware), synced with the static views | Later |
 | **Collaboration** | Ghidra Server, Binja Enterprise | Export / import / merge of annotation op logs between users (no server) | 12 |
 
 ### 1.2 Left out (not planned)
 
 - **Other architectures** (ARM / ARM64 / ARM64EC, MIPS, PPC, RISC-V, AVR, 8051, ...) and a processor-spec
-  language (SLEIGH / arch plugins). Seams stay arch-neutral.
+  language (SLEIGH / arch plugins). Seams stay arch-neutral. The emulator keeps a CPU backend and OS personality
+  seam (§6.18) for other architectures / systems later; adding one is a scope decision of its own.
 - **Managed / bytecode formats**: .NET IL + metadata, Java / Dalvik / APK, WebAssembly, Python bytecode. A draft
   plan for them exists in [MANAGED.md](MANAGED.md); it is not part of the agreed scope (§13).
 - **Other native formats**: DOS MZ (`.COM` works as raw), NE, LE / LX, OMF, a.out, XCOFF; memory dumps
@@ -181,7 +182,8 @@ src/
   db/        Program database: auto tables + user tables, undo log, .pgdb save / load, projects (several programs)
   ir/        PIR: lifting, SSA, data-flow passes, value-set analysis
   decomp/    structuring, variables, types, C token emitter
-  emu/       PIR emulator (memory model, hooks)                                       [Later]
+  emu/       emulator: guest memory, CPU backends (x86 interpreter, WHPX), OS personalities
+             (win: process, syscalls, virtual FS / registry / network), function mode       [Later]
   debugger/  Win32 Debug API backend, gdb-remote client, common target model           [Later]
   diff/      function matching, annotation porting
   export/    listing / C / headers / JSON / BinExport2 writers, patched-file writers, symbol-map import
@@ -706,12 +708,73 @@ Listing follow / double-click tries `ws_resolve` (the token's target, then the i
 - Collaboration without a server: export / import of annotation op logs, merged by (rva, kind) with conflicts
   listed for the user.
 
-### 6.18 Emulator (emu/) — Later
+### 6.18 Emulator and sandbox (emu/) — Later
 
-Interprets PIR (all three levels share op semantics): sparse page-granular memory backed by the image, a
-stack, register file, configurable stop conditions, hooks for imports (stubs return values or call script
-callbacks), instruction / memory trace. Uses: string decryption, resolving computed jump targets, unpacking
-stubs, checking decompiler output on fixtures. No OS emulation beyond hooks.
+Runs code without executing anything on the host: a function or range with hooks (function mode), or a whole
+x64 Windows program in a virtual environment (sandbox). First target x64 Windows user mode; other architectures
+and systems only through the seams below. Decided 2026-12-01 (§12).
+
+**CPU: own interpreter on Zydis, not PIR.** PIR is built for decompiling and drops what an emulator needs (flags
+left unknown by `FK_RESULT`, SIMD as named intrinsics, the stack as offsets of one frame). The emulator needs
+exact semantics, self-modifying code and jumps into instructions, so it has its own core:
+
+- Decode each basic block once into a cached array of compact records (handler pointer + decoded operands);
+  writes to a page drop its cached blocks (self-modifying code, unpackers).
+- CPUID is under our control: start by reporting up to SSE4.2 without AVX so system DLLs and the CRT take their
+  SSE2 paths; AVX / x87 (80-bit) come later.
+- Differential tests against the host CPU: run each instruction natively (scratch page, random registers and
+  flags) and compare registers / flags / memory with the interpreter, in the fuzz harness. Undefined flags follow
+  the host.
+- Why not Unicorn / Qiling / Sogen: GPL (Peregrine is MIT; check Sogen's), large dependencies, and instruction
+  hooks, determinism and snapshots must be built in.
+- Optional later backend: **WHPX** (Windows Hypervisor Platform, `WinHvPlatform.h` from the Windows SDK, no new
+  dependency): guest code at native speed with our page tables and the syscall entry trapped. x64 host only, needs
+  the Hypervisor Platform feature, tracing is slow.
+
+**Guest model.** `u64` guest addresses everywhere (`Rva` stays a static-analysis concept); sparse page table
+with protections and copy-on-write pages; a CPU backend is a plain table of function pointers plus a register
+table (name, offset, size) so views stay generic; instruction / memory / time limits on every run; every guest
+pointer is untrusted.
+
+**Windows: real DLLs, emulated syscalls.** Stubbing Win32 APIs (Speakeasy / Qiling style) never ends and is
+easy to detect. Instead load the real `ntdll`, `kernel32`, `kernelbase` and CRT DLLs from a DLL folder (default:
+the host's System32, used locally, never shipped) and start at `LdrInitializeThunk`: the real loader, heap, TLS
+and exception dispatch run unchanged and only `Nt*` syscalls are implemented (~100–150 for console programs).
+
+- Process setup: PEB / TEB, `KUSER_SHARED_DATA`, ApiSet schema map, NLS tables, process parameters.
+- Syscall numbers change per Windows build: read them from the `ntdll` stubs (as `analysis/syscalls.cpp`).
+- Exceptions as the kernel delivers them: `EXCEPTION_RECORD` + `CONTEXT` on the guest stack, then
+  `KiUserExceptionDispatcher`.
+- Kernel interfaces too large for syscall level are stubbed at the DLL boundary instead: win32k (`user32` /
+  `win32u`, minimal GUI), AFD sockets (`ws2_32` / `wininet`), ALPC (`combase` / `rpcrt4`); the console is a fake
+  device answering kernelbase's console requests.
+
+**Sandbox environment.** Nothing reaches the host: an in-memory virtual file system (the sample, the DLLs, a fake
+user profile; writes recorded), a virtual registry hive, a fake network (DNS to a sinkhole, connections logged).
+Deterministic runs: the clock counts instructions and a scheduler switches threads every N instructions, so a
+run reproduces exactly; copy-on-write snapshots give cheap "go back", later fuzzing and run diffs.
+
+**In Peregrine.**
+
+- The emulator is a backend of the §6.19 target model (processes, threads, modules, breakpoints, registers,
+  memory): debugger panels, rebasing of the static views and MCP tools serve both.
+- Results feed static analysis: resolved indirect calls / jumps, a coverage overlay in listing and graph,
+  decrypted strings as annotations, unpacked memory dumped as a new program in the project.
+- API trace at export boundaries with arguments typed from the Win32 type libraries (§6.12).
+- Function mode (same core, no OS, hooks: stubs return values or call script callbacks) replaces the earlier
+  PIR-emulator plan: string decryption, computed jump targets, unpacking stubs, checking decompiler output.
+- Commands in `src/api/` (run, step, break, memory, trace, snapshot, dump), so CLI and MCP get them; agents may
+  drive it freely since nothing runs on the host.
+
+**Later seams.** 32-bit x86: load the SysWOW64 DLLs and trap `Wow64Transition` rather than emulating WoW64.
+Linux next (~100 syscalls; static ELF first, dynamic with `ld.so` from a sysroot), UEFI / bare metal by stubbing the
+boot services table, macOS last (dyld, Mach traps). Other architectures need a decoder + semantics per
+architecture or a dependency (Icicle): discuss then.
+
+**Order.** (1) CPU core (integer, control flow, string ops, SSE2) + differential tests, ship function mode;
+(2) target model shared with the debugger; (3) Windows process bring-up until a console hello world reaches
+`main`; (4) sandbox environment (VFS, registry, network, clock, threads, API trace); (5) app integration (panels,
+coverage, dump to project, CLI / MCP, snapshots); (6) WHPX, WoW64, Linux.
 
 ### 6.19 Debugger (debugger/) — Later
 
@@ -1888,6 +1951,10 @@ the main commands; new rows can add a `GOLDEN[]` line.
   trailing argument); positions a callee does not read are filled with whatever the register holds.
 - 2026-12-01 — License: MIT (`LICENSE`, same text and holder as ez-pc-bench). Vendored code in `third_party/` keeps
   its own licenses.
+- 2026-12-01 — Emulator becomes a sandbox (§6.18), replacing the PIR emulator with hooks only: own x86-64
+  interpreter on Zydis (PIR is lossy: flags, SIMD intrinsics, per-frame stack), x64 Windows first with the real
+  system DLLs and emulated NT syscalls, virtual FS / registry / network, deterministic clock, a backend of the
+  debugger's target model. No Unicorn / Qiling (GPL, size); WHPX as an optional fast backend later.
 
 ## 13. Open questions
 

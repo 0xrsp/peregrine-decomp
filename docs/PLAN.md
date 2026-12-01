@@ -10,7 +10,21 @@ Designed in DESIGN.md §6.16, §6.18, §6.19.
 
 - **Scripting + plugins**: `peregrine_core.dll` C API, plugin DLLs (commands, passes, loaders, type libraries,
   views), Python package over the C API via `ctypes`, `batch` mode. C API versioning decided then.
-- **Emulator**: PIR emulator with a memory model and import hooks (decryption / unpacking scripts).
+- **Emulator sandbox** (x64 Windows first; design in DESIGN.md §6.18), in this order:
+  1. CPU core: own x86-64 interpreter on Zydis with a decoded-block cache (integer, control flow, string ops,
+     SSE2; CPUID without AVX), differential tests against the host CPU in the fuzz harness; ship function mode
+     (run a function / range with hooks: string decryption, unpacking stubs).
+  2. Target model shared with the debugger (processes, threads, modules, breakpoints, registers, memory).
+  3. Windows process bring-up: real `ntdll` / `kernel32` / `kernelbase` from a DLL folder, PEB / TEB /
+     `KUSER_SHARED_DATA` / ApiSet / NLS, start at `LdrInitializeThunk`, the first `Nt*` syscalls (numbers read from
+     `ntdll`), exceptions through `KiUserExceptionDispatcher`, a fake console; done when a console hello world
+     reaches `main`.
+  4. Sandbox environment: virtual file system, registry hive, fake network (DNS sinkhole), instruction-count clock,
+     deterministic thread scheduler, API trace typed from the type libraries, DLL-boundary stubs for win32k / AFD /
+     ALPC.
+  5. App integration: debugger-style panels, coverage overlay, resolved indirect targets fed back to analysis,
+     dump unpacked memory as a new program, CLI / MCP commands, copy-on-write snapshots.
+  6. Later: WHPX backend, AVX / x87, 32-bit x86 (SysWOW64 DLLs, trap `Wow64Transition`), Linux ELF personality.
 - **Debugger**: target model, local Win32 backend, gdb-remote client, debugger panels synced with the static views,
   MCP debugger tools. Agents may use every debugger action through MCP without a GUI confirmation (decided
   2026-12-01).

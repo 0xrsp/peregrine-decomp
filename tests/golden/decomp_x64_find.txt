@@ -2,7 +2,7 @@
 int dc_find(const int * p, int n, int key)
 {
     if (n > 0) {
-        unsigned __int64 v1 = (unsigned __int64)(unsigned int)n;
+        unsigned __int64 v1 = (unsigned int)n;
         unsigned __int64 v2 = 0;
 
         do {

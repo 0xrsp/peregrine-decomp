@@ -96,8 +96,8 @@ TEST(test_decomp_dataflow2, "decomp data-flow leftovers (noreturn evidence, widt
         }
         // stmxcsr has no input; ldmxcsr is kept
         if (df2_text(&f, &d, "df_mxcsr", &out, &t)) {
-            CHECKF(df2_has(t, "__stmxcsr()"), "%s df_mxcsr: stmxcsr with an argument", base);
-            CHECKF(df2_has(t, "__ldmxcsr("), "%s df_mxcsr: ldmxcsr dropped", base);
+            CHECKF(df2_has(t, "_mm_getcsr()"), "%s df_mxcsr: stmxcsr with an argument", base);
+            CHECKF(df2_has(t, "_mm_setcsr("), "%s df_mxcsr: ldmxcsr dropped", base);
         }
         // rax at the returns: its entry value or values used for something else: void
         if (df2_text(&f, &d, "df_mark", &out, &t)) {

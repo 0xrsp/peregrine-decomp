@@ -1,6 +1,8 @@
 // Callee information for call sites: prototypes from the type system (callback) or a summary computed from the
 // callee's code — register arguments live at entry (callee liveness), stack arguments read, `ret N`, x87 returns.
 #include "ir/x86_code.h"
+#include "decomp/internal.h"
+#include <stdlib.h>
 #include <string.h>
 
 static const char* target_name(Decompiler* d, Rva target, char* buf, u32 cap) {
@@ -20,21 +22,31 @@ const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap) {
     return an_name_at(d->an, rva, buf, cap);
 }
 
+static u32* proto_slot(Decompiler* d, Rva target);
+static void proto_store(Decompiler* d, u32* slot, Rva target, bool ok, const DecompProto* p);
+static bool proto_get(Decompiler* d, u32 slot, DecompProto* out);
+
+// Answers are cached per top-level decompile (decomp_calls_begin): the same call targets are asked for again and again
+// by summaries and nested decompilations, and a lookup (names, type libraries, type text) is not cheap.
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out) {
     memset(out, 0, sizeof(*out));
     out->nargs = 0xFF;
     out->stack_pop = 0xFFFF;
     if (!d->opt.proto || target == RVA_NONE) return false;
+    u32* slot = proto_slot(d, target);
+    if (slot && *slot != NONE) return proto_get(d, *slot, out);
     char buf[64];
     const char* name = target_name(d, target, buf, sizeof(buf));
+    bool ok = true;
     if (!d->opt.proto(d->opt.user, target, name, out)) {
         memset(out, 0, sizeof(*out));
         out->nargs = 0xFF;
         out->stack_pop = 0xFFFF;
-        return false;
+        ok = false;
     }
-    if (out->nargs > 16 && out->nargs != 0xFF) out->nargs = 16;
-    return true;
+    if (ok && out->nargs > 16 && out->nargs != 0xFF) out->nargs = 16;
+    if (slot) proto_store(d, slot, target, ok, out);
+    return ok;
 }
 
 static bool zero_idiom(const DInsn& d) {
@@ -168,13 +180,14 @@ static void callee_widths(Decompiler* dc, const DInsn& d, u8 w[6]) {
 // Argument widths: how wide each argument register is read while it may still hold the value the caller passed (int
 // vs pointer parameters; a byte parameter lets the caller write only `r9b`). Reads after the function wrote the
 // register itself (`mov r9d, 0x10; cmp ebp, r9d`) don't count: a forward pass marks where the entry value can live.
-static void arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, FuncSummary* s) {
+// False when out of memory.
+static bool arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, FuncSummary* s) {
     const Analysis* a = dc->an;
     const CallConvDesc* cc = abi_cc(dc->cc);
     const u32 n = c->nblocks;
-    if (entry >= n) return;
+    if (entry >= n) return true;
     u64* held = arena_push_array<u64>(&dc->arena, n);
-    if (!held) return;
+    if (!held) return false;
     for (u32 b = 0; b < n; ++b) held[b] = 0;
     held[entry] = ~0ull;
     for (u32 iter = 0; iter < 64; ++iter) {
@@ -227,6 +240,7 @@ static void arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, F
             m &= ~id;
         }
     }
+    return true;
 }
 
 // A tail jump with the frame gone passes the stack arguments on in place (Win64): the target reads them at its own
@@ -285,7 +299,8 @@ static bool reads_rax(const DInsn& d) {
     return false;
 }
 
-static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
+// False when out of memory.
+static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     const Analysis* a = dc->an;
     const CallConvDesc* cc = abi_cc(dc->cc);
     const bool x64 = a->prog->img.arch == ARCH_X64;
@@ -299,7 +314,7 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     // low bytes of each GPR every path has written at each block entry (a sub-register write defines them for later
     // narrow reads: `mov r9b, [rax]` in one block, `test r9b, 2` in the next)
     u8* low_in = arena_push_array<u8>(&dc->arena, (u64)(n ? n : 1) * 32);
-    if (!live || !use || !def || !rax_out || !rax_ret || !low_in) return;
+    if (!live || !use || !def || !rax_out || !rax_ret || !low_in) return false;
     u8* wrote = low_in + (u64)n * 16;
     for (u32 b = 0; b < n; ++b) {
         u8* w = wrote + b * 16;
@@ -468,7 +483,7 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
         if (!changed) break;
     }
     const u32 entry = a->funcs[c->func].entry_block - c->first_block;
-    arg_widths(dc, c, def, entry, s);
+    if (!arg_widths(dc, c, def, entry, s)) return false;
     const u64 in = entry < n ? live[entry] : 0;
     if (cc->int_arg_count) {
         for (u32 i = 0; i < cc->int_arg_count; ++i)
@@ -515,6 +530,93 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     }
     s->ret = x87_ret ? RET_X87 : ret_int ? RET_INT : RET_UNKNOWN;
     s->noreturn = (a->funcs[c->func].flags & FN_NORETURN) ? 1 : 0;
+    return true;
+}
+
+// ---- prototype cache ----
+// decomp_proto answers are cached per top-level decompile (decomp_calls_begin) in a cache shared with the nested
+// decompilers: the same call targets are asked for again and again by summaries and nested decompilations. Summaries
+// need no cache of their own: nested decompilers use their parent's table (decomp_init_nested), so each function is
+// summarized once per root decompiler.
+
+struct DcProtoEntry {
+    Rva target;
+    bool ok;
+    DecompProto p;
+};
+
+struct DcSumMemo {
+    Vec<DcProtoEntry> protos;       // decomp_proto answers of the current top-level decompile
+    u32* phash;                     // open addressing over protos (NONE = empty), pcap slots
+    u32 pcap;
+};
+
+static DcSumMemo* family_memo(Decompiler* d) {
+    if (!d->memo && (d->memo = (DcSumMemo*)calloc(1, sizeof(DcSumMemo)))) d->memo_owned = true;
+    return d->memo;
+}
+
+bool decomp_sums_init(Decompiler* d, Decompiler* parent) {
+    if (parent) {
+        d->memo = family_memo(parent);
+        d->memo_owned = false;
+    }
+    return true;
+}
+
+void decomp_sums_free(Decompiler* d) {
+    if (d->memo && d->memo_owned) {
+        free(d->memo->phash);
+        vec_free(&d->memo->protos);
+        free(d->memo);
+    }
+    d->memo = nullptr;
+}
+
+void decomp_calls_begin(Decompiler* d) {
+    DcSumMemo* m = d->memo;
+    if (!m) return;
+    m->protos.count = 0;
+    if (m->phash) memset(m->phash, 0xFF, m->pcap * sizeof(u32));
+}
+
+static u32* proto_find(DcSumMemo* m, Rva target) {
+    u32 i = (target * 2654435761u) & (m->pcap - 1);
+    while (m->phash[i] != NONE && m->protos.data[m->phash[i]].target != target) i = (i + 1) & (m->pcap - 1);
+    return &m->phash[i];
+}
+
+// The cache slot of `target` (*slot != NONE: cached); null when there is no cache (out of memory).
+static u32* proto_slot(Decompiler* d, Rva target) {
+    DcSumMemo* m = family_memo(d);
+    if (!m) return nullptr;
+    if ((m->protos.count + 1) * 2 > m->pcap) {                     // grow: at most half full
+        const u32 cap = m->pcap ? m->pcap * 2 : 256;
+        u32* h = (u32*)malloc(cap * sizeof(u32));
+        if (!h) return nullptr;
+        memset(h, 0xFF, cap * sizeof(u32));
+        free(m->phash);
+        m->phash = h;
+        m->pcap = cap;
+        for (u32 k = 0; k < m->protos.count; ++k) *proto_find(m, m->protos.data[k].target) = k;
+    }
+    return proto_find(m, target);
+}
+
+static bool proto_get(Decompiler* d, u32 slot, DecompProto* out) {
+    const DcProtoEntry& e = d->memo->protos.data[slot];
+    *out = e.p;
+    return e.ok;
+}
+
+static void proto_store(Decompiler* d, u32* slot, Rva target, bool ok, const DecompProto* p) {
+    DcSumMemo* m = d->memo;
+    DcProtoEntry* e = vec_push(&m->protos);
+    if (!e) return;
+    e->target = target;
+    e->ok = ok;
+    e->p = *p;
+    *slot = m->protos.count - 1;
 }
 
 // Summaries of the functions `root` calls or tail-jumps to (transitively, direct targets), callees first, so none is

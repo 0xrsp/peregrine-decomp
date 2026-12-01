@@ -1,0 +1,71 @@
+#pragma once
+// Minimal test harness: a static table of test functions and CHECK macros that count and report failures.
+#include "analysis/analysis.h"
+
+struct TestDesc {
+    const char* name;
+    void (*fn)();
+};
+
+extern u32 g_checks, g_failures;
+extern bool g_verbose;
+
+void check_failed(const char* file, int line, const char* fmt, ...);
+
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        ++g_checks;                                                     \
+        if (!(cond)) check_failed(__FILE__, __LINE__, "%s", #cond);     \
+    } while (0)
+
+#define CHECKF(cond, ...)                                               \
+    do {                                                                \
+        ++g_checks;                                                     \
+        if (!(cond)) check_failed(__FILE__, __LINE__, __VA_ARGS__);     \
+    } while (0)
+
+// Tests defined in the other files.
+void test_fixtures();
+void test_fuzz_quick();
+// Mutation fuzzing of the loader + analysis over the fixtures. Returns the number of crashes.
+u32 run_fuzz(u32 iterations, u64 seed);
+
+// ---- lld /MAP files (tests/mapfile.cpp) ----
+
+struct MapSym {
+    Rva rva;
+    u32 name;               // offset into MapFile.names
+};
+
+struct MapFile {
+    MapSym* syms;
+    u32 count;
+    char* names;
+    u64 base;
+};
+
+bool map_load(MapFile* m, const char* path);
+void map_free(MapFile* m);
+// Finds a symbol: C names match with or without the leading '_' and an @N stdcall suffix; a `want` containing '@'
+// (a C++ decorated fragment) matches as a substring. RVA_NONE if missing.
+Rva map_find(const MapFile* m, const char* want);
+const char* map_name_at(const MapFile* m, Rva rva);     // first symbol at rva, or null
+
+// ---- PDB procedures via llvm-pdbutil (tests/pdbsyms.cpp) ----
+
+struct Proc {
+    Rva rva;
+    u32 size;
+    u32 name;               // offset into ProcFile.names (undecorated)
+    bool noreturn;
+};
+
+struct ProcFile {
+    Proc* procs;
+    u32 count;
+    char* names;
+};
+
+bool procs_load(ProcFile* pf, const char* path, const Image* img);
+void procs_free(ProcFile* pf);
+const Proc* procs_at(const ProcFile* pf, Rva rva);

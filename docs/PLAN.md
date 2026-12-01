@@ -346,22 +346,26 @@ The CLI is the primary verification tool during development (golden-output tests
 
 ## 8. Milestones
 
-- **M0 — Repo + toolchain** *(this commit)*: CMake / presets / vendored Zydis + ImGui docking + Inter;
+- **M0 — Repo + toolchain** *(done 2026-12-01)*: CMake / presets / vendored Zydis + ImGui docking + Inter;
   core types + arena + file mapping; PE headers / sections / imports / exports / entry; Zydis wrapper with
   import-name symbolization; `peregrine-cli info` and `disasm` (linear from an address); GUI shell with
   docking, File > Open, Segments / Imports / Exports panels and a virtualized linear listing.
-- **M1 — Analysis core**: full PE loader (relocs, `.pdata`, TLS, load config, debug dir, delay imports),
-  byte map, recursive descent, functions / blocks / edges, noreturn, xrefs, strings; CLI `funcs`, `xrefs`,
-  `strings`, `disasm --func`; worker thread + generations; `peregrine-tests` with the fixture corpus and the
-  PDB-based accuracy metric. Benchmarks on System32 DLLs recorded in §13.
+- **M1 — Analysis core** *(done 2026-12-01)*: full PE loader (relocs, `.pdata` + chained unwind, TLS, load
+  config: CFG targets / SafeSEH / cookie, CodeView RSDS, delay imports), byte map, recursive descent in rounds
+  until the noreturn set is stable, tail-jump targets, x86 absolute jump tables, functions / blocks / edges,
+  noreturn inference, thunks, xrefs (code, data, relocations), strings; CLI `funcs`, `xrefs`, `strings`,
+  `disasm --func`; GUI worker thread + generations, Functions / Strings / Xrefs panels; `peregrine-tests` with
+  11 fixture builds (x64 / x86, /O2 / /Od), PDB-based accuracy metric and mutation fuzzing. Numbers in §14.
+  Not done (moved): golden CLI outputs (M3, with `--json`), job-system parallelism (not needed yet, §14).
 - **M2 — GUI core**: theme ported from ez-pc-bench, line-index listing with labels / xref headers /
   navigation / history / go to, function / names / strings / imports / exports tables, hex view, xref
   window, status bar progress, drag & drop, recent files.
 - **M3 — Database, annotations, MCP**: string pool + user tables + undo log, `.pgdb` save / load, rename /
   comment everywhere, command table, JSON reader / writer, `--json`, MCP stdio server with the tool set
   above; test with an MCP client (Claude Code) against fixtures.
-- **M4 — Deeper analysis**: switch tables, tail calls / chunks, gap analysis, RTTI / vtables, MSF / PDB
-  reader (publics, procs, types, line info) with symbol-path lookup, stack frames, MSVC demangling.
+- **M4 — Deeper analysis**: x64 switch tables (register-based `lea` / `movsxd` / `add` / `jmp reg`),
+  x86 SEH funclets and scope tables, gap analysis, RTTI / vtables, MSF / PDB reader (publics, procs, types,
+  line info) with symbol-path lookup (replaces `llvm-pdbutil` in the tests), stack frames, MSVC demangling.
 - **M5 — Graph view**: layered layout + routing, interaction, sync with listing.
 - **M6 — Decompiler I**: PIR lifting for the common x86-64 integer + SSE scalar subset, SSA, data-flow
   passes, calls via Win64 convention, goto-based C output; CLI `decompile`, MCP `decompile`.
@@ -408,22 +412,41 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - Zydis: use `ZydisDecoderDecodeFull` (instruction + operands) only when needed; `ZydisDecoderDecodeInstruction`
   without operands is cheaper for the bulk sweep. `ZYDIS_ATTRIB_IS_RELATIVE` marks rip-relative / relative
   branch operands; `ZydisCalcAbsoluteAddress` resolves them.
+- `/DEBUG` makes lld default to `/OPT:NOREF`: unreferenced functions stay in the image (and the map). Build
+  fixtures with `/OPT:REF /OPT:ICF` like a release build. Even then, objects compiled without `/Gy` are linked
+  whole, so a few tiny CRT functions nothing references remain: only gap analysis finds those.
+- Linker maps list public *labels* of hand-written asm (memcpy's `MoveSmall0`...) and compiler labels (`$LN9`,
+  `$ehgcr_*`): not function starts. PDB `S_GPROC32` / `S_LPROC32` records are the real truth.
+- clang removes calls it can prove dead (after a `noreturn` call guarding `argc > 5`, `argc > 50` is dead):
+  fixture code must keep its paths reachable.
+- clang encodes `mov ebp, esp` as `89 E5`, MSVC as `8B EC`.
+- Clang turns small function-pointer tables into compare + tail jumps: leaf functions reached only by `jmp`
+  look like blocks of the caller. Inter-function `CC` padding before a 16-aligned target identifies them.
+- The static CRT's `exit` can't be proven noreturn from its code (`common_exit` also serves `_cexit`, which
+  returns): calls to it fall through into the next function. Needs names (PDB / signatures).
+- MSVC x86 SEH: `__finally` bodies are entered with a local `call` inside the parent; `__except` bodies are
+  reached only through the scope table (absolute pointers in `.rdata`). Both show up as fake / missing functions.
+- A lone `int3` reached by flow is `__debugbreak()` (`DbgBreakPoint: int3; ret`) and continues; runs of `CC` are
+  padding and stop the flow.
 - The K: drive is a ReFS Dev Drive VHD (ez-pc-bench PLAN §2): fine for builds, never use it for I/O timing.
 
 ## 11. Testing
 
 - `peregrine-tests.exe`: a table of test functions (no framework), run by the build in CI-like mode.
-- **Fixture corpus** `tests/fixtures/*.c|cpp`, compiled *by the build* with clang-cl (and MSVC `cl` when
-  present) into small exes / dlls with PDBs: switch tables (dense, sparse, two-level), recursion, tail
-  calls, noreturn paths, SEH (`__try`), C++ classes with vtables + RTTI, exceptions, function pointers,
-  strings (ASCII / UTF-16), TLS callbacks, delay imports. Built in Debug and Release so both code shapes are
-  covered. Ground truth comes from the PDB (function starts / sizes) and from the source.
-- **Golden outputs** `tests/golden/*.txt`: CLI output on fixtures, diffed by the test runner
+- **Fixture corpus** `tests/fixtures/*.c|cpp`, compiled *by the build* (custom commands calling clang-cl
+  directly, x64 and x86, `/O2` and `/Od`, `/Z7 /DEBUG /OPT:REF /OPT:ICF /MAP`): switch tables, recursion, tail
+  calls, noreturn paths, SEH, TLS callback, delay import, C++ vtables + RTTI + exceptions, function pointer
+  tables, ASCII / UTF-16 strings, DLL with named and ordinal-only exports (MSVC `cl` builds: later).
+  Ground truth: PDB procedure records dumped by `llvm-pdbutil dump --symbols` at build time (until our own
+  PDB reader, M4); the lld map gives decorated names for lookups. Map-only symbols count as "unknown".
+  Thresholds in `tests/test_fixtures.cpp` are regression guards at the measured level.
+- **Golden outputs** (M3, together with `--json`): CLI output on fixtures, diffed by the test runner
   (`--update-golden` rewrites them).
 - **Real binaries for scale**: `C:\Windows\System32\{ntdll,kernel32,kernelbase,user32,d3d12core}.dll` —
   never committed, referenced by path; timings and accuracy numbers recorded in §13.
-- **Robustness**: a mutation fuzz mode in the test runner (bit flips / truncation of fixture PEs → loader
-  + analysis must not crash or hang).
+- **Robustness**: `peregrine-tests --fuzz N [seed]` mutates fixture PEs (random bytes, header u32s, interesting
+  values, truncation) and runs load + analysis + formatting under SEH; crashes are saved for reproduction.
+  Every test run does a quick 60-per-file pass.
 - Decompiler (M6+): semantic checks on fixtures (expected variable / call counts, structured shapes);
   stretch: recompile-and-run equivalence for leaf functions.
 
@@ -440,6 +463,19 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-11-30 — Exe names `peregrine.exe` (GUI) and `peregrine-cli.exe` (CLI + `mcp`).
 - 2026-11-30 — One command table drives CLI, MCP and the GUI palette.
 - 2026-11-30 — IDA-compatible default keymap.
+- 2026-12-01 — `Program` (image + image symbols, immutable) and `Analysis` (one generation, own arena) are
+  separate. The GUI runs `analysis_run` on a worker and adopts the result between frames; with the UI thread as
+  the only reader, no epochs are needed yet (MCP in M3 adds a second reader).
+- 2026-12-01 — Discovery runs in rounds: decode → functions → noreturn set; repeat while the set changes
+  (2–3 rounds on real DLLs, max 4). Simpler than incremental re-splitting and fast enough (§14).
+- 2026-12-01 — Functions come from seeds (entry, exports, primary `.pdata`, TLS, CFG, SafeSEH, call targets,
+  data pointers, tail-jump targets after padding); blocks are claimed in address order without entering
+  other functions' starts; chained `.pdata` chunks go to their root; leftovers become orphan functions.
+- 2026-12-01 — x86 absolute jump tables (`jmp [idx*4+table]`) pulled forward from M4: bound from the
+  `cmp`/`ja` guard, else the run of relocated pointers; table bytes marked `BF_DATA`.
+- 2026-12-01 — Ground truth for analysis accuracy = PDB procedures via `llvm-pdbutil` (part of the LLVM
+  toolchain we already require), not linker maps.
+- 2026-12-01 — GUI split: `main_gui.cpp` (shell), `session.*` (program + worker), `views.*` (panels).
 
 ## 13. Open questions
 
@@ -447,7 +483,7 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - GitHub remote: same account as ez-pc-bench, public or private? Same `dev` → `main` flow (assumed: yes).
 - Priority of x86-32 and ELF relative to decompiler work (currently M8).
 - MCP "attach to the running GUI" (named pipe) — worth it in M3 or later?
-- PDB: own MSF/PDB reader (planned, M4) vs DbgHelp/DIA as a stopgap.
+- PDB: own MSF/PDB reader (planned, M4) vs DbgHelp/DIA as a stopgap (tests use llvm-pdbutil meanwhile).
 - Icon / branding (ez-pc-bench has `assets/icon.svg` + `tools/make_icon.ps1`).
 
 ## 14. Measured notes
@@ -466,3 +502,35 @@ budget for M1 is fine without threading. Exe sizes: GUI 2.85 MB (ImGui demo + 12
 CLI 720 KB. Zydis.c compiles in a few seconds in release.
 
 Not yet checked: per-monitor DPI change while running, files on network shares, very large (> 100 MB) inputs.
+
+### M1 (2026-12-01, release, warm file cache, best of 3)
+
+Full auto-analysis (load + all rounds + xrefs + strings), single-threaded:
+
+| Binary | Size | Total | Functions (.pdata) | Instructions | Xrefs | Strings | Switches / unresolved |
+|---|---|---|---|---|---|---|---|
+| ntdll.dll x64 | 2.5 MB | 120 ms | 4 803 (5 668) | 371 365 | 84 287 | 7 034 | 0 / 52 |
+| kernel32.dll x64 | 0.8 MB | 30 ms | 2 700 (1 529) | 126 895 | 31 223 | 4 582 | 0 / 11 |
+| kernelbase.dll x64 | 4.1 MB | 137 ms | 6 436 (6 493) | 404 553 | 221 079 | 31 113 | 0 / 87 |
+| user32.dll x64 | 1.9 MB | 43 ms | 3 285 (2 810) | 188 623 | 47 413 | 3 185 | 0 / 25 |
+| d3d12core.dll x64 | 3.4 MB | 169 ms | 10 898 (8 985) | 579 247 | 143 117 | 7 090 | 0 / 110 |
+| shell32.dll x64 | 7.8 MB | 606 ms | 32 316 (23 021) | 1 500 256 | 393 721 | 16 857 | 0 / 165 |
+| kernel32.dll x86 | 0.7 MB | 26 ms | 2 790 | 136 373 | 32 434 | 4 663 | 20 / 2 |
+| ntdll.dll x86 | 1.8 MB | 125 ms | 4 562 | 327 015 | 70 306 | 3 052 | 48 / 8 |
+
+(.pdata counts include chained chunks.) Every primary `.pdata` entry of ntdll becomes a function. x64
+"unresolved" = register-based jump tables (M4). Well inside the < 1 s / 2.5 MB target without threads.
+
+Fixture accuracy vs PDB procedures (`peregrine-tests`):
+
+| Fixture | PDB procs | Recall | Precision |
+|---|---|---|---|
+| x64 (basic, tls_seh, cpp, dll; /O2 and /Od) | 406–726 | 97.0–98.0 % | 99.6–100 % |
+| x86 basic /O2, /Od | 618 | 86.9 % | 95.4 % |
+| x86 tls_seh /O2 | 600 | 84.8 % | 95.7 % |
+| x86 cpp /O2 | 758 | 88.8 % | 96.3 % |
+| x86 dll /O2 | 462 | 78.8 % | 93.6 % |
+
+x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
+`__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
+(2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.

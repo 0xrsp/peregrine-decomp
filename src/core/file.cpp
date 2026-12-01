@@ -18,7 +18,7 @@ bool file_map(MappedFile* f, const wchar_t* path) {
 }
 
 void file_unmap(MappedFile* f) {
-    if (f->data) UnmapViewOfFile(f->data);
+    if (f->data && f->mapping) UnmapViewOfFile(f->data);     // buffers (program_open_buffer) aren't mapped
     if (f->mapping) CloseHandle(f->mapping);
     if (f->file) CloseHandle(f->file);
     *f = {};

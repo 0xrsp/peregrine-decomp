@@ -4,6 +4,8 @@
 #include "core/arena.h"
 #include <windows.h>
 #include <stdio.h>
+#include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 static constexpr u32 MAX_IMAGE_SIZE = 1u << 31;      // 2 GiB, far beyond any real PE
@@ -117,33 +119,59 @@ static u32 seg_flags(u32 ch) {
     return f;
 }
 
+// One DLL's import tables, from a normal or a delay-load descriptor.
+struct ImpDesc {
+    u64 name, lookup, iat;          // RVAs
+};
+
+// Reads descriptor `d` of the import (or delay-import) directory. False at the terminator / end of the image.
+static bool read_imp_desc(const Image* img, Rva dir, u32 d, bool delayed, ImpDesc* out) {
+    if (!delayed) {
+        IMAGE_IMPORT_DESCRIPTOR desc;
+        if (!rd(img, (u64)dir + (u64)d * sizeof(desc), &desc)) return false;
+        if (!desc.Name && !desc.FirstThunk) return false;
+        // The lookup table (INT) may be missing in bound / old images: the IAT holds the same thunks on disk.
+        *out = { desc.Name, desc.OriginalFirstThunk ? desc.OriginalFirstThunk : desc.FirstThunk, desc.FirstThunk };
+        return true;
+    }
+    IMAGE_DELAYLOAD_DESCRIPTOR desc;
+    if (!rd(img, (u64)dir + (u64)d * sizeof(desc), &desc)) return false;
+    if (!desc.DllNameRVA && !desc.ImportAddressTableRVA) return false;
+    *out = { desc.DllNameRVA, desc.ImportNameTableRVA, desc.ImportAddressTableRVA };
+    if (!(desc.Attributes.AllAttributes & 1)) {     // old VC6-style descriptors hold VAs, not RVAs
+        out->name -= img->base;
+        out->lookup -= img->base;
+        out->iat -= img->base;
+        out->name &= 0xFFFFFFFF; out->lookup &= 0xFFFFFFFF; out->iat &= 0xFFFFFFFF;
+    }
+    return true;
+}
+
 // Walks the import descriptors. With `out` null it only counts; the same walk then fills `out`.
-static u32 walk_imports(Image* img, Rva dir, bool pe64, Import* out) {
+static u32 walk_imports(Image* img, Rva dir, bool pe64, bool delayed, Import* out, u32 max) {
     const u32 tsz = pe64 ? 8 : 4;
     const u64 ord_flag = pe64 ? IMAGE_ORDINAL_FLAG64 : IMAGE_ORDINAL_FLAG32;
     u32 n = 0;
-    for (u32 d = 0; d < MAX_IMPORT_DLLS; ++d) {
-        IMAGE_IMPORT_DESCRIPTOR desc;
-        if (!rd(img, (u64)dir + (u64)d * sizeof(desc), &desc)) break;
-        if (!desc.Name && !desc.FirstThunk) break;      // terminator
-        const char* dll = mem_str(img, desc.Name);
+    ImpDesc desc;
+    for (u32 d = 0; d < MAX_IMPORT_DLLS && read_imp_desc(img, dir, d, delayed, &desc); ++d) {
+        const char* dll = mem_str(img, desc.name);
         if (!dll) dll = "?";
-        // The lookup table (INT) may be missing in bound / old images: the IAT holds the same thunks on disk.
-        const Rva lookup = desc.OriginalFirstThunk ? desc.OriginalFirstThunk : desc.FirstThunk;
-        for (u32 i = 0; n < MAX_IMPORTS; ++i) {
+        for (u32 i = 0; n < max; ++i) {
             u64 thunk = 0;
-            const u64 at = (u64)lookup + (u64)i * tsz;
+            const u64 at = desc.lookup + (u64)i * tsz;
             if (pe64 ? !rd(img, at, &thunk) : !rd(img, at, (u32*)&thunk)) break;
             if (!thunk) break;
             if (out) {
                 Import* im = &out[n];
-                im->iat = (Rva)((u64)desc.FirstThunk + (u64)i * tsz);
+                im->iat = (Rva)(desc.iat + (u64)i * tsz);
                 im->dll = dll;
+                im->delayed = delayed;
                 if (thunk & ord_flag) {
                     im->by_ordinal = 1;
                     im->ordinal = (u16)thunk;
                 } else {
-                    const u64 hint_name = thunk & 0x7FFFFFFF;
+                    u64 hint_name = thunk & 0x7FFFFFFF;
+                    if (delayed && hint_name >= img->base && hint_name - img->base < img->mem_size) hint_name -= img->base;
                     rd(img, hint_name, &im->ordinal);
                     im->name = mem_str(img, hint_name + 2, 1024);
                 }
@@ -154,14 +182,229 @@ static u32 walk_imports(Image* img, Rva dir, bool pe64, Import* out) {
     return n;
 }
 
-static void load_imports(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir, bool pe64) {
-    if (!dir.VirtualAddress) return;
-    if (!range_ok(img, dir.VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) { warn(img, "import directory outside the image"); return; }
-    const u32 n = walk_imports(img, dir.VirtualAddress, pe64, nullptr);
-    if (!n) return;
-    img->imports = arena_push_array<Import>(arena, n);
+static void load_imports(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir, const IMAGE_DATA_DIRECTORY& delay_dir, bool pe64) {
+    const Rva normal = dir.VirtualAddress, delayed = delay_dir.VirtualAddress;
+    if (normal && !range_ok(img, normal, sizeof(IMAGE_IMPORT_DESCRIPTOR))) warn(img, "import directory outside the image");
+    if (delayed && !range_ok(img, delayed, sizeof(IMAGE_DELAYLOAD_DESCRIPTOR))) warn(img, "delay-import directory outside the image");
+    const u32 n0 = normal ? walk_imports(img, normal, pe64, false, nullptr, MAX_IMPORTS) : 0;
+    const u32 n1 = delayed ? walk_imports(img, delayed, pe64, true, nullptr, MAX_IMPORTS - n0) : 0;
+    if (!n0 && !n1) return;
+    img->imports = arena_push_array<Import>(arena, n0 + n1);
     if (!img->imports) return;
-    img->import_count = walk_imports(img, dir.VirtualAddress, pe64, img->imports);
+    if (n0) img->import_count = walk_imports(img, normal, pe64, false, img->imports, n0);
+    if (n1) img->import_count += walk_imports(img, delayed, pe64, true, img->imports + img->import_count, n1);
+}
+
+static int cmp_rva(const void* a, const void* b) {
+    const Rva x = *(const Rva*)a, y = *(const Rva*)b;
+    return x < y ? -1 : x > y;
+}
+
+static void sort_rvas(Rva* v, u32 n) {
+    for (u32 i = 1; i < n; ++i)
+        if (v[i] < v[i - 1]) { qsort(v, n, sizeof(Rva), cmp_rva); return; }
+}
+
+// Base relocations: keep the sites of absolute pointers (DIR64 on x64, HIGHLOW on x86). They make pointer
+// detection in data and code reliable.
+static u32 walk_relocs(const Image* img, Rva dir, u32 size, Rva* out) {
+    u32 n = 0;
+    u64 at = dir;
+    const u64 end = (u64)dir + size;
+    while (at + 8 <= end) {
+        IMAGE_BASE_RELOCATION blk;
+        if (!rd(img, at, &blk) || blk.SizeOfBlock < 8 || at + blk.SizeOfBlock > end) break;
+        const u32 count = (blk.SizeOfBlock - 8) / 2;
+        for (u32 i = 0; i < count; ++i) {
+            u16 e = 0;
+            if (!rd(img, at + 8 + (u64)i * 2, &e)) break;
+            const u32 type = e >> 12;
+            if (type != IMAGE_REL_BASED_DIR64 && type != IMAGE_REL_BASED_HIGHLOW) continue;
+            const u64 site = (u64)blk.VirtualAddress + (e & 0xFFF);
+            if (site >= img->mem_size) continue;
+            if (out) out[n] = (Rva)site;
+            ++n;
+        }
+        at += (blk.SizeOfBlock + 3) & ~3u;
+    }
+    return n;
+}
+
+static void load_relocs(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir) {
+    if (!dir.VirtualAddress || !dir.Size) return;
+    if (!range_ok(img, dir.VirtualAddress, dir.Size)) { warn(img, "relocation directory outside the image"); return; }
+    const u32 n = walk_relocs(img, dir.VirtualAddress, dir.Size, nullptr);
+    if (!n) return;
+    img->relocs = arena_push_array<Rva>(arena, n);
+    if (!img->relocs) return;
+    img->reloc_count = walk_relocs(img, dir.VirtualAddress, dir.Size, img->relocs);
+    sort_rvas(img->relocs, img->reloc_count);
+}
+
+static int cmp_rtfunc(const void* a, const void* b) {
+    const RtFunc* x = (const RtFunc*)a;
+    const RtFunc* y = (const RtFunc*)b;
+    return x->begin < y->begin ? -1 : x->begin > y->begin;
+}
+
+// Follows UNW_FLAG_CHAININFO links (and the rare "unwind RVA with bit 0 set" indirection) to the primary entry.
+static Rva rtfunc_root(const Image* img, Rva begin, Rva unwind) {
+    Rva root = begin;
+    for (u32 depth = 0; depth < 32; ++depth) {
+        IMAGE_RUNTIME_FUNCTION_ENTRY parent;
+        if (unwind & 1) {
+            if (!rd(img, unwind & ~1u, &parent)) break;
+        } else {
+            u8 hdr[4];
+            if (!rd(img, unwind, &hdr)) break;
+            if (!((hdr[0] >> 3) & UNW_FLAG_CHAININFO)) break;
+            const u64 at = (u64)unwind + 4 + (u64)((hdr[2] + 1) & ~1) * 2;
+            if (!rd(img, at, &parent)) break;
+        }
+        root = parent.BeginAddress;
+        unwind = parent.UnwindData;
+    }
+    return root;
+}
+
+static void load_pdata(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir) {
+    if (img->arch != ARCH_X64 || !dir.VirtualAddress || !dir.Size) return;
+    if (!range_ok(img, dir.VirtualAddress, dir.Size)) { warn(img, "exception directory outside the image"); return; }
+    const u32 n = dir.Size / sizeof(IMAGE_RUNTIME_FUNCTION_ENTRY);
+    img->rtfuncs = arena_push_array<RtFunc>(arena, n ? n : 1);
+    if (!img->rtfuncs) return;
+    const IMAGE_RUNTIME_FUNCTION_ENTRY* src = (const IMAGE_RUNTIME_FUNCTION_ENTRY*)(img->mem + dir.VirtualAddress);
+    u32 bad = 0;
+    for (u32 i = 0; i < n; ++i) {
+        IMAGE_RUNTIME_FUNCTION_ENTRY e;
+        memcpy(&e, &src[i], sizeof(e));
+        if (e.BeginAddress >= e.EndAddress || e.EndAddress > img->mem_size) { ++bad; continue; }
+        RtFunc* f = &img->rtfuncs[img->rtfunc_count++];
+        f->begin = e.BeginAddress;
+        f->end = e.EndAddress;
+        f->unwind = e.UnwindData;
+        f->root = rtfunc_root(img, e.BeginAddress, e.UnwindData);
+    }
+    if (bad) warn(img, "%u invalid .pdata entries skipped", bad);
+    for (u32 i = 1; i < img->rtfunc_count; ++i)
+        if (img->rtfuncs[i].begin < img->rtfuncs[i - 1].begin) {
+            qsort(img->rtfuncs, img->rtfunc_count, sizeof(RtFunc), cmp_rtfunc);
+            break;
+        }
+}
+
+static void load_tls(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir, bool pe64) {
+    if (!dir.VirtualAddress) return;
+    u64 callbacks = 0;
+    if (pe64) {
+        IMAGE_TLS_DIRECTORY64 t;
+        if (!rd(img, dir.VirtualAddress, &t)) { warn(img, "TLS directory outside the image"); return; }
+        callbacks = t.AddressOfCallBacks;
+    } else {
+        IMAGE_TLS_DIRECTORY32 t;
+        if (!rd(img, dir.VirtualAddress, &t)) { warn(img, "TLS directory outside the image"); return; }
+        callbacks = t.AddressOfCallBacks;
+    }
+    const Rva list = image_rva(img, callbacks);
+    if (!callbacks || list == RVA_NONE) return;
+    constexpr u32 MAX_CALLBACKS = 256;
+    Rva tmp[MAX_CALLBACKS];
+    u32 n = 0;
+    for (u32 i = 0; i < MAX_CALLBACKS; ++i) {
+        u64 va = 0;
+        if (!image_read_ptr(img, list + i * (pe64 ? 8 : 4), &va) || !va) break;
+        const Rva r = image_rva(img, va);
+        if (r != RVA_NONE) tmp[n++] = r;
+    }
+    if (!n) return;
+    img->tls_callbacks = arena_push_array<Rva>(arena, n);
+    if (!img->tls_callbacks) return;
+    memcpy(img->tls_callbacks, tmp, n * sizeof(Rva));
+    img->tls_count = n;
+}
+
+// RVA table of `count` entries, `stride` bytes apart (the first 4 bytes of each are the RVA).
+static Rva* read_rva_table(Image* img, Arena* arena, u64 va, u64 count, u32 stride, u32* out_count) {
+    *out_count = 0;
+    const Rva at = image_rva(img, va);
+    if (!va || !count || at == RVA_NONE) return nullptr;
+    if (count > (1u << 22) || !range_ok(img, at, count * stride)) { warn(img, "load config table out of range"); return nullptr; }
+    Rva* out = arena_push_array<Rva>(arena, count);
+    if (!out) return nullptr;
+    u32 n = 0;
+    for (u64 i = 0; i < count; ++i) {
+        u32 r = 0;
+        memcpy(&r, img->mem + at + i * stride, 4);
+        if (r < img->mem_size) out[n++] = r;
+    }
+    sort_rvas(out, n);
+    *out_count = n;
+    return out;
+}
+
+static void load_config(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir, bool pe64) {
+    img->security_cookie = RVA_NONE;
+    if (!dir.VirtualAddress) return;
+    u32 size = 0;
+    if (!rd(img, dir.VirtualAddress, &size)) { warn(img, "load config outside the image"); return; }
+    u64 cookie = 0, guard_table = 0, guard_count = 0, seh_table = 0, seh_count = 0;
+    u32 guard_flags = 0;
+    // Older images have a smaller structure: copy only what `Size` says exists, the rest stays zero.
+    if (pe64) {
+        IMAGE_LOAD_CONFIG_DIRECTORY64 lc = {};
+        const u32 n = size < sizeof(lc) ? size : (u32)sizeof(lc);
+        if (!range_ok(img, dir.VirtualAddress, n)) return;
+        memcpy(&lc, img->mem + dir.VirtualAddress, n);
+        cookie = lc.SecurityCookie;
+        if (n >= offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, GuardFlags) + 4) {
+            guard_table = lc.GuardCFFunctionTable;
+            guard_count = lc.GuardCFFunctionCount;
+            guard_flags = lc.GuardFlags;
+        }
+    } else {
+        IMAGE_LOAD_CONFIG_DIRECTORY32 lc = {};
+        const u32 n = size < sizeof(lc) ? size : (u32)sizeof(lc);
+        if (!range_ok(img, dir.VirtualAddress, n)) return;
+        memcpy(&lc, img->mem + dir.VirtualAddress, n);
+        cookie = lc.SecurityCookie;
+        if (n >= offsetof(IMAGE_LOAD_CONFIG_DIRECTORY32, SEHandlerCount) + 4) {
+            seh_table = lc.SEHandlerTable;
+            seh_count = lc.SEHandlerCount;
+        }
+        if (n >= offsetof(IMAGE_LOAD_CONFIG_DIRECTORY32, GuardFlags) + 4) {
+            guard_table = lc.GuardCFFunctionTable;
+            guard_count = lc.GuardCFFunctionCount;
+            guard_flags = lc.GuardFlags;
+        }
+    }
+    img->security_cookie = image_rva(img, cookie);
+    const u32 stride = 4 + ((guard_flags & IMAGE_GUARD_CF_FUNCTION_TABLE_SIZE_MASK) >> IMAGE_GUARD_CF_FUNCTION_TABLE_SIZE_SHIFT);
+    img->guard_funcs = read_rva_table(img, arena, guard_table, guard_count, stride, &img->guard_count);
+    img->seh_handlers = read_rva_table(img, arena, seh_table, seh_count, 4, &img->seh_count);
+}
+
+static void load_debug(Image* img, const IMAGE_DATA_DIRECTORY& dir) {
+    if (!dir.VirtualAddress) return;
+    const u32 n = dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY);
+    for (u32 i = 0; i < n && i < 64; ++i) {
+        IMAGE_DEBUG_DIRECTORY dd;
+        if (!rd(img, (u64)dir.VirtualAddress + (u64)i * sizeof(dd), &dd)) break;
+        if (dd.Type != IMAGE_DEBUG_TYPE_CODEVIEW || dd.SizeOfData < 24) continue;
+        // The record is usually mapped (AddressOfRawData); otherwise read it from the file.
+        u8 rec[24 + 260] = {};
+        const u32 len = dd.SizeOfData < sizeof(rec) ? dd.SizeOfData : (u32)sizeof(rec);
+        bool ok = dd.AddressOfRawData && range_ok(img, dd.AddressOfRawData, len);
+        if (ok) memcpy(rec, img->mem + dd.AddressOfRawData, len);
+        else ok = file_read(img->file, img->file_size, dd.PointerToRawData, rec, len);
+        if (!ok || memcmp(rec, "RSDS", 4) != 0) continue;
+        img->debug.present = true;
+        memcpy(img->debug.guid, rec + 4, 16);
+        memcpy(&img->debug.age, rec + 20, 4);
+        const u32 path_len = len - 24 < sizeof(img->debug.pdb_path) - 1 ? len - 24 : (u32)sizeof(img->debug.pdb_path) - 1;
+        memcpy(img->debug.pdb_path, rec + 24, path_len);
+        img->debug.pdb_path[path_len] = 0;
+        return;
+    }
 }
 
 static void load_exports(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir) {
@@ -306,8 +549,13 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
         if (oh.entry < img->mem_size) img->entry = oh.entry;
         else warn(img, "entry point 0x%X outside the image", oh.entry);
     }
-    load_imports(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_IMPORT], pe64);
+    load_imports(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_IMPORT], oh.dirs[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT], pe64);
     load_exports(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_EXPORT]);
+    load_relocs(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_BASERELOC]);
+    load_pdata(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_EXCEPTION]);
+    load_tls(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_TLS], pe64);
+    load_config(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG], pe64);
+    load_debug(img, oh.dirs[IMAGE_DIRECTORY_ENTRY_DEBUG]);
     return true;
 }
 
@@ -330,4 +578,22 @@ const Segment* image_segment_at(const Image* img, Rva rva) {
         if (rva >= s->rva && rva - s->rva < s->vsize) return s;
     }
     return nullptr;
+}
+
+bool image_read_ptr(const Image* img, Rva rva, u64* out) {
+    *out = 0;
+    const u32 size = img->arch == ARCH_X64 ? 8 : 4;
+    if (rva >= img->mem_size || img->mem_size - rva < size) return false;
+    memcpy(out, img->mem + rva, size);
+    return true;
+}
+
+const RtFunc* image_rtfunc_at(const Image* img, Rva rva) {
+    u32 lo = 0, hi = img->rtfunc_count;      // first entry with begin > rva
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (img->rtfuncs[mid].begin <= rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo && rva < img->rtfuncs[lo - 1].end ? &img->rtfuncs[lo - 1] : nullptr;
 }

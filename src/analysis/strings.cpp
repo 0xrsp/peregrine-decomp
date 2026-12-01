@@ -1,0 +1,104 @@
+// String literals (PLAN.md §6.5 step 9): NUL-terminated ASCII and UTF-16LE runs in initialized, non-executable
+// data. Minimum 4 characters, or 2 when something references the start. Plain loops for now; an AVX2 scanner
+// comes when profiling says so.
+#include "analysis/internal.h"
+#include "core/sort.h"
+
+static constexpr u32 MIN_CHARS = 4;
+static constexpr u32 MIN_CHARS_REFERENCED = 2;
+static constexpr u32 MAX_CHARS = 1u << 16;
+
+static bool printable(u32 c) {
+    return (c >= 0x20 && c < 0x7F) || c == '\t' || c == '\n' || c == '\r';
+}
+
+// ASCII run starting at `rva`, ending in a NUL before `end`: returns the length in characters, or 0.
+static u32 ascii_len(const u8* mem, Rva rva, Rva end) {
+    u32 n = 0;
+    while (rva + n < end && n < MAX_CHARS && printable(mem[rva + n])) ++n;
+    return rva + n < end && mem[rva + n] == 0 ? n : 0;
+}
+
+static u32 utf16_len(const u8* mem, Rva rva, Rva end) {
+    u32 n = 0;
+    while (rva + n * 2 + 1 < end && n < MAX_CHARS && mem[rva + n * 2 + 1] == 0 && printable(mem[rva + n * 2])) ++n;
+    const Rva t = rva + n * 2;
+    return t + 1 < end && mem[t] == 0 && mem[t + 1] == 0 ? n : 0;
+}
+
+static bool add_string(Builder* b, Rva rva, u32 len, u8 enc) {
+    const u32 bytes = (len + 1) * (enc == STR_UTF16 ? 2 : 1);
+    for (u32 k = 0; k < bytes; ++k) b->bytes[rva + k] |= BF_STRING;
+    return vec_push(&b->strings, StrLit{ rva, len, enc });
+}
+
+static bool any_string(const u8* bytes, Rva rva, u32 n) {
+    for (u32 k = 0; k < n; ++k)
+        if (bytes[rva + k] & BF_STRING) return true;
+    return false;
+}
+
+bool find_strings(Builder* b) {
+    const Image* img = b->img;
+    const u8* mem = img->mem;
+    b->strings.count = 0;
+    for (u32 s = 0; s < img->seg_count; ++s) {
+        const Segment* seg = &img->segs[s];
+        if (seg->flags & (SEG_EXEC | SEG_CODE)) continue;
+        const Rva lo = seg->rva;
+        const Rva end = seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);   // zero tail: nothing
+        for (Rva r = lo; r < end;) {
+            const u32 n = printable(mem[r]) ? ascii_len(mem, r, end) : 0;
+            if (n >= MIN_CHARS) {
+                if (!add_string(b, r, n, STR_ASCII)) return false;
+                r += n + 1;
+            } else {
+                ++r;
+            }
+        }
+        if (cancelled(b)) return false;
+    }
+
+    // Short strings that code or data points at.
+    for (u32 i = 0; i < b->xrefs.count; ++i) {
+        const Rva r = b->xrefs.data[i].to;
+        if (i && b->xrefs.data[i - 1].to == r) continue;
+        if (b->bytes[r] & (BF_STRING | BF_CODE | BF_CODE_TAIL)) continue;
+        const Segment* seg = image_segment_at(img, r);
+        if (!seg || (seg->flags & (SEG_EXEC | SEG_CODE))) continue;
+        const Rva end = seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);
+        if (r >= end) continue;
+        u32 n = ascii_len(mem, r, end);
+        if (n >= MIN_CHARS_REFERENCED) {
+            if (!add_string(b, r, n, STR_ASCII)) return false;
+            continue;
+        }
+        n = (r & 1) ? 0 : utf16_len(mem, r, end);
+        if (n >= MIN_CHARS_REFERENCED && !any_string(b->bytes, r, (n + 1) * 2) && !add_string(b, r, n, STR_UTF16)) return false;
+    }
+
+    // UTF-16LE, after the referenced short strings. The first character must not be a control character:
+    // otherwise the newline ending a neighbouring ASCII string ("%d\n" then L"text") would start the run.
+    for (u32 s = 0; s < img->seg_count; ++s) {
+        const Segment* seg = &img->segs[s];
+        if (seg->flags & (SEG_EXEC | SEG_CODE)) continue;
+        const Rva lo = seg->rva;
+        const Rva end = seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);
+        for (Rva r = (lo + 1) & ~1u; r + 1 < end;) {
+            const u32 n = mem[r] >= 0x20 && mem[r] < 0x7F && mem[r + 1] == 0 ? utf16_len(mem, r, end) : 0;
+            if (n >= MIN_CHARS && !any_string(b->bytes, r, (n + 1) * 2)) {
+                if (!add_string(b, r, n, STR_UTF16)) return false;
+                r += (n + 1) * 2;
+            } else {
+                r += 2;
+            }
+        }
+        if (cancelled(b)) return false;
+    }
+
+    StrLit* tmp = (StrLit*)malloc((size_t)(b->strings.count ? b->strings.count : 1) * sizeof(StrLit));
+    if (!tmp) return false;
+    radix_sort(b->strings.data, tmp, b->strings.count, [](const StrLit& s) { return s.rva; });
+    free(tmp);
+    return true;
+}

@@ -1,0 +1,341 @@
+// Analysis driver (rounds until the noreturn set is stable, then xrefs and strings), finalization into the
+// generation arena, and the read-only queries / naming used by CLI and GUI.
+#include "analysis/internal.h"
+#include "core/timer.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static constexpr u64 ARENA_RESERVE = 64 * GiB;     // address space only
+static constexpr u32 MAX_ROUNDS = 4;
+
+bool cancelled(const Builder* b) {
+    return b->progress && b->progress->cancel.load(std::memory_order_relaxed);
+}
+
+bool is_noreturn_target(const Builder* b, Rva rva) {
+    u32 lo = 0, hi = b->noret.count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (b->noret.data[mid] < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < b->noret.count && b->noret.data[lo] == rva;
+}
+
+const char* analysis_phase_name(u32 phase) {
+    static const char* const names[AP_COUNT] = { "idle", "discovering code", "building functions", "cross references",
+                                                 "strings", "done" };
+    return phase < AP_COUNT ? names[phase] : "?";
+}
+
+static void set_phase(Builder* b, u32 phase) {
+    if (b->progress) b->progress->phase.store(phase, std::memory_order_relaxed);
+}
+
+template <class T> static T* copy_out(Arena* arena, const Vec<T>& v) {
+    T* p = arena_push_array<T>(arena, v.count ? v.count : 1);
+    if (p && v.count) memcpy(p, v.data, (size_t)v.count * sizeof(T));
+    return p;
+}
+
+static void free_builder(Builder* b) {
+    vec_free(&b->seeds);
+    vec_free(&b->code_seeds);
+    vec_free(&b->noret);
+    vec_free(&b->work);
+    vec_free(&b->insns);
+    vec_free(&b->blocks);
+    vec_free(&b->edges);
+    vec_free(&b->funcs);
+    vec_free(&b->xrefs);
+    vec_free(&b->xrefs_from);
+    vec_free(&b->strings);
+    vec_free(&b->cases);
+}
+
+static bool same(const Vec<Rva>& x, const Vec<Rva>& y) {
+    return x.count == y.count && (!x.count || !memcmp(x.data, y.data, (size_t)x.count * sizeof(Rva)));
+}
+
+bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress) {
+    *a = {};
+    a->prog = p;
+    const f64 t0 = timer_now();
+    if (!arena_init(&a->arena, ARENA_RESERVE)) return false;
+    a->bytes = arena_push_array<u8>(&a->arena, p->img.mem_size ? p->img.mem_size : 1);
+    if (!a->bytes) { analysis_free(a); return false; }
+
+    Builder b = {};
+    b.prog = p;
+    b.img = &p->img;
+    b.a = a;
+    b.progress = progress;
+    b.bytes = a->bytes;
+    collect_fixed_seeds(&b);
+    collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports
+
+    // Discovery depends on which calls return, and that is only known once functions exist: repeat until the
+    // set of noreturn targets stops changing (usually 2-3 rounds).
+    bool ok = true;
+    Vec<Rva> next = {};
+    for (u32 round = 0; ok && round < MAX_ROUNDS; ++round) {
+        if (progress) progress->round.store(round + 1, std::memory_order_relaxed);
+        set_phase(&b, AP_DISCOVER);
+        const f64 t1 = timer_now();
+        ok = discover(&b);
+        const f64 t2 = timer_now();
+        set_phase(&b, AP_CFG);
+        ok = ok && build_cfg(&b);
+        a->stats.ms_discover += (t2 - t1) * 1000.0;
+        a->stats.ms_cfg += (timer_now() - t2) * 1000.0;
+        a->stats.rounds = round + 1;
+        if (!ok) break;
+        collect_noreturn(&b, &next);
+        if (same(next, b.noret)) break;
+        Vec<Rva> t = b.noret; b.noret = next; next = t;
+    }
+    vec_free(&next);
+    if (ok) {
+        name_functions(&b);
+        set_phase(&b, AP_XREFS);
+        const f64 t3 = timer_now();
+        ok = build_xrefs(&b);
+        const f64 t4 = timer_now();
+        set_phase(&b, AP_STRINGS);
+        ok = ok && find_strings(&b);
+        a->stats.ms_xrefs = (t4 - t3) * 1000.0;
+        a->stats.ms_strings = (timer_now() - t4) * 1000.0;
+    }
+    if (ok) {
+        a->insns = copy_out(&a->arena, b.insns);
+        a->blocks = copy_out(&a->arena, b.blocks);
+        a->edges = copy_out(&a->arena, b.edges);
+        a->funcs = copy_out(&a->arena, b.funcs);
+        a->xrefs = copy_out(&a->arena, b.xrefs);
+        a->xrefs_by_from = copy_out(&a->arena, b.xrefs_from);
+        a->strings = copy_out(&a->arena, b.strings);
+        ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings;
+        a->insn_count = b.insns.count;
+        a->block_count = b.blocks.count;
+        a->edge_count = b.edges.count;
+        a->func_count = b.funcs.count;
+        a->xref_count = b.xrefs.count;
+        a->string_count = b.strings.count;
+        for (u32 f = 0; f < a->func_count; ++f) a->stats.noreturn_funcs += (a->funcs[f].flags & FN_NORETURN) != 0;
+        a->stats.indirect_jumps = b.indirect_jumps;
+        a->stats.switches = b.switches;
+        a->stats.bad_paths = b.bad_paths;
+    }
+    free_builder(&b);
+    if (!ok) {
+        analysis_free(a);
+        return false;
+    }
+    a->stats.ms_total = (timer_now() - t0) * 1000.0;
+    set_phase(&b, AP_DONE);
+    return true;
+}
+
+void analysis_free(Analysis* a) {
+    arena_free(&a->arena);
+    *a = {};
+}
+
+// ---- queries ---------------------------------------------------------------------------------------
+
+u32 an_insn_lower_bound(const Analysis* a, Rva rva) {
+    u32 lo = 0, hi = a->insn_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (a->insns[mid].rva < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+u32 an_insn_at(const Analysis* a, Rva rva) {
+    const u32 i = an_insn_lower_bound(a, rva);
+    return i < a->insn_count && a->insns[i].rva == rva ? i : NONE;
+}
+
+u32 an_insn_containing(const Analysis* a, Rva rva) {
+    const u32 mem = a->prog->img.mem_size;
+    if (rva >= mem || !(a->bytes[rva] & (BF_CODE | BF_CODE_TAIL))) return NONE;
+    for (u32 back = 0; back < 15 && back <= rva; ++back)
+        if (a->bytes[rva - back] & BF_CODE) return an_insn_at(a, rva - back);
+    return NONE;
+}
+
+u32 an_func_at(const Analysis* a, Rva rva) {
+    u32 lo = 0, hi = a->func_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (a->funcs[mid].start < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < a->func_count && a->funcs[lo].start == rva ? lo : NONE;
+}
+
+u32 an_func_containing(const Analysis* a, Rva rva) {
+    const u32 i = an_insn_containing(a, rva);
+    return i == NONE ? NONE : a->blocks[a->insns[i].block].func;
+}
+
+u32 an_string_at(const Analysis* a, Rva rva) {
+    u32 lo = 0, hi = a->string_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (a->strings[mid].rva < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < a->string_count && a->strings[lo].rva == rva ? lo : NONE;
+}
+
+u32 an_xrefs_to(const Analysis* a, Rva rva, u32* first) {
+    u32 lo = 0, hi = a->xref_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (a->xrefs[mid].to < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    u32 n = 0;
+    while (lo + n < a->xref_count && a->xrefs[lo + n].to == rva) ++n;
+    *first = lo;
+    return n;
+}
+
+u32 an_xrefs_from(const Analysis* a, Rva rva, u32* first) {
+    u32 lo = 0, hi = a->xref_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (a->xrefs[a->xrefs_by_from[mid]].from < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    u32 n = 0;
+    while (lo + n < a->xref_count && a->xrefs[a->xrefs_by_from[lo + n]].from == rva) ++n;
+    *first = lo;
+    return n;
+}
+
+const char* xref_kind_name(u8 kind) {
+    static const char* const names[] = { "call", "jump", "read", "write", "offset", "data" };
+    return kind < ARRAY_COUNT(names) ? names[kind] : "?";
+}
+
+// ---- names -----------------------------------------------------------------------------------------
+
+static u64 va_of(const Analysis* a, Rva rva) { return a->prog->img.base + rva; }
+
+const char* an_func_name(const Analysis* a, u32 func, char* buf, u32 cap) {
+    const Func& f = a->funcs[func];
+    if (f.name) return f.name;
+    if (const Symbol* s = program_symbol_at(a->prog, f.start)) return s->name;
+    snprintf(buf, cap, "sub_%llX", (unsigned long long)va_of(a, f.start));
+    return buf;
+}
+
+static u32 string_char(const Analysis* a, const StrLit& s, u32 i) {
+    const u8* p = a->prog->img.mem + s.rva;
+    return s.enc == STR_UTF16 ? p[i * 2] : p[i];
+}
+
+// IDA-style string label: "a" + the words capitalized ("Can't open %s" -> aCantOpenS).
+static const char* string_name(const Analysis* a, const StrLit& s, char* buf, u32 cap) {
+    u32 n = 0;
+    if (cap < 8) return nullptr;
+    buf[n++] = 'a';
+    bool word_start = true;
+    for (u32 i = 0; i < s.len && n + 1 < cap && n < 25; ++i) {
+        const u32 c = string_char(a, s, i);
+        const bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (!alnum) { word_start = true; continue; }
+        buf[n++] = (char)(word_start && c >= 'a' && c <= 'z' ? c - 32 : c);
+        word_start = false;
+    }
+    if (n == 1) snprintf(buf, cap, "str_%llX", (unsigned long long)va_of(a, s.rva));
+    else buf[n] = 0;
+    return buf;
+}
+
+const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
+    if (rva >= a->prog->img.mem_size) return nullptr;
+    const u32 f = an_func_at(a, rva);
+    if (f != NONE) return an_func_name(a, f, buf, cap);
+    if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->name;
+    const u8 flags = a->bytes[rva];
+    if ((flags & BF_CODE) && (flags & BF_BLOCK_START)) {
+        snprintf(buf, cap, "loc_%llX", (unsigned long long)va_of(a, rva));
+        return buf;
+    }
+    if (flags & BF_STRING) {
+        const u32 s = an_string_at(a, rva);
+        if (s != NONE) return string_name(a, a->strings[s], buf, cap);
+    }
+    if (flags & BF_XREF_TO) {
+        snprintf(buf, cap, "data_%llX", (unsigned long long)va_of(a, rva));
+        return buf;
+    }
+    return nullptr;
+}
+
+u32 an_string_text(const Analysis* a, u32 str, char* buf, u32 cap) {
+    const StrLit& s = a->strings[str];
+    u32 n = 0;
+    if (cap < 8) { if (cap) buf[0] = 0; return 0; }
+    for (u32 i = 0; i < s.len; ++i) {
+        const u32 c = string_char(a, s, i);
+        const char* esc = c == '\n' ? "\\n" : c == '\r' ? "\\r" : c == '\t' ? "\\t" : c == '"' ? "\\\"" : c == '\\' ? "\\\\" : nullptr;
+        const u32 need = esc ? 2 : 1;
+        if (n + need + 4 >= cap) { memcpy(buf + n, "...", 3); n += 3; break; }
+        if (esc) { buf[n++] = esc[0]; buf[n++] = esc[1]; }
+        else buf[n++] = (char)c;
+    }
+    buf[n] = 0;
+    return n;
+}
+
+// Formatter callback. The name has to outlive the call only until Zydis copies it, but one instruction can
+// print two addresses, so names rotate through a few per-thread buffers.
+static const char* an_symbolize(void* user, u64 va) {
+    const Analysis* a = (const Analysis*)user;
+    thread_local char bufs[4][256];
+    thread_local u32 next;
+    const Rva rva = image_rva(&a->prog->img, va);
+    if (rva == RVA_NONE) return nullptr;
+    char* buf = bufs[next++ & 3];
+    return an_name_at(a, rva, buf, sizeof(bufs[0]));
+}
+
+u32 an_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
+    const Image* img = &a->prog->img;
+    if (rva >= img->mem_size) { snprintf(buf, cap, "??"); return 0; }
+    const u32 left = img->mem_size - rva;
+    return x86_format(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, buf, cap, an_symbolize, (void*)a);
+}
+
+Rva an_resolve(const Analysis* a, const char* text) {
+    while (*text == ' ') ++text;
+    const char* hex = text;
+    if (!strncmp(text, "sub_", 4) || !strncmp(text, "loc_", 4)) hex = text + 4;
+    else if (!strncmp(text, "data_", 5)) hex = text + 5;
+    char* end = nullptr;
+    const u64 va = _strtoui64(hex, &end, 16);
+    if (end && end != hex && (!*end || *end == ' ')) return image_rva(&a->prog->img, va);
+    if (const Symbol* s = program_symbol_named(a->prog, text)) return s->rva;
+    char buf[64];
+    for (u32 f = 0; f < a->func_count; ++f)
+        if (a->funcs[f].name && !strcmp(an_func_name(a, f, buf, sizeof(buf)), text)) return a->funcs[f].start;
+    return RVA_NONE;
+}
+
+const char* func_flag_letters(u32 flags, char* buf, u32 cap) {
+    static const struct { u32 flag; char c; } letters[] = {
+        { FN_ENTRY, 'E' }, { FN_EXPORT, 'X' }, { FN_PDATA, 'P' }, { FN_CALL, 'C' }, { FN_TLS, 'T' }, { FN_GUARD, 'G' },
+        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_ORPHAN, 'O' }, { FN_NORETURN, 'N' }, { FN_THUNK, 'J' },
+    };
+    u32 n = 0;
+    for (u32 i = 0; i < ARRAY_COUNT(letters) && n + 1 < cap; ++i)
+        if (flags & letters[i].flag) buf[n++] = letters[i].c;
+    if (cap) buf[n] = 0;
+    return buf;
+}

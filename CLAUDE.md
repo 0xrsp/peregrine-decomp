@@ -39,9 +39,17 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
   `cmake --preset release` then `cmake --build --preset release -- -j 6` (or `debug`). Keep `-j 6` and never
   run two heavy builds at once.
 - Keep both presets warning-free.
-- Verify with the CLI: `build/release/peregrine-cli.exe info <file>`,
-  `build/release/peregrine-cli.exe disasm <file> [--at <va>] [--count N]`.
-- GUI: `build/release/peregrine.exe [file]`.
+- Tests: `build/release/peregrine-tests.exe` (unit checks, fixture accuracy vs PDB procedures, quick fuzz;
+  `-v` lists every missed / extra function, `--fuzz N [seed]` for a long fuzz run). Fixtures in
+  `tests/fixtures/` are compiled by the build (x64 / x86, /O2 / /Od) with maps and PDB symbol dumps
+  (`llvm-pdbutil`). When analysis accuracy changes, update the thresholds in `tests/test_fixtures.cpp` and the
+  numbers in PLAN.md §14. Must pass before merging to `main`.
+- Verify with the CLI: `peregrine-cli info <file>` (directories, analysis summary, timings), `funcs`,
+  `disasm <file> [--at <va|name>] [--count N | --func]`, `xrefs <file> <va|name>`, `strings`, `imports`,
+  `exports`, `segments` (`--filter S` on lists).
+- GUI: `build/release/peregrine.exe [file]`. Analysis runs on a worker thread (`app/session.*`), panels are in
+  `app/views.*`.
+- Screenshots of the GUI for checking: capture only the app window (PrintWindow), never the whole screen.
 - Don't rewrite source files through PowerShell `Get-Content`/`Set-Content` (garbles UTF-8). Use the Edit tool
   or `[IO.File]::ReadAllText/WriteAllText`.
 - Vendored code in `third_party/` is never edited by hand; update procedure in `third_party/README.md`.

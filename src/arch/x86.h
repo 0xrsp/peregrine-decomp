@@ -14,7 +14,13 @@ enum InsnFlow : u8 {
     FLOW_CALL_IND,      // indirect call (target = memory slot for [rip+X] / [abs])
     FLOW_TRAP,          // int3, ud0/1/2, hlt, int 0x29 (__fastfail): no fall-through
     FLOW_INVALID,       // undecodable byte (len 1)
+    FLOW_CALL_NORET,    // set by analysis: a call (direct or indirect) whose target never returns
+    FLOW_JMP_TABLE,     // jmp [index*ptrsize + table]: target = the table (absolute, x86 switch)
 };
+
+inline bool flow_ends_block(u8 flow) { return flow != FLOW_NONE && flow != FLOW_CALL && flow != FLOW_CALL_IND; }
+
+enum MemAccess : u8 { MEM_NONE, MEM_READ, MEM_WRITE, MEM_OFFSET /* lea / address taken */ };
 
 struct Insn {           // 16 bytes, tables sorted by rva
     Rva rva;
@@ -40,3 +46,11 @@ typedef const char* (*SymbolizeFn)(void* user, u64 va);
 u32 x86_format(Arch arch, const u8* code, u32 avail, u64 va, char* buf, u32 cap, SymbolizeFn sym, void* user);
 
 const char* x86_mnemonic_name(u16 mnemonic);
+
+// How the instruction uses its rip-relative / absolute memory operand (full decode; call only for
+// instructions whose Insn.target is a memory operand).
+u8 x86_mem_access(Arch arch, const u8* code, u32 avail);
+
+bool x86_is_jump_above(u16 mnemonic);      // ja / jnbe: the unsigned bound check in front of a jump table
+// If the instruction is `cmp <reg>, imm`, stores the immediate (switch bound) and returns true.
+bool x86_cmp_imm(Arch arch, const u8* code, u32 avail, u64* imm);

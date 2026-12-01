@@ -1,0 +1,149 @@
+#pragma once
+// Auto-analysis of a loaded Program: one immutable "generation" of tables (PLAN.md §6.2, §6.4).
+// analysis_run builds everything into the generation's own arena; afterwards readers on any thread only read.
+#include "analysis/program.h"
+#include <atomic>
+
+constexpr u32 NONE = 0xFFFFFFFFu;     // "no id" for u32 table indices
+
+enum ByteFlag : u8 {                  // one byte per image byte: O(1) "what is at X"
+    BF_CODE = 1,                      // first byte of an instruction
+    BF_CODE_TAIL = 2,                 // other bytes of an instruction
+    BF_STRING = 4,                    // part of a string literal
+    BF_FUNC_START = 8,
+    BF_BLOCK_START = 16,
+    BF_XREF_TO = 32,                  // something references this address
+    BF_DATA = 64,                     // known data inside code (jump tables): never decoded
+};
+
+enum BlockFlags : u16 {
+    BLK_RET = 1,                      // ends with ret
+    BLK_TAILCALL = 2,                 // ends with a jump to another function's start
+    BLK_NORETURN_CALL = 4,            // ends with a call that doesn't return
+    BLK_INDIRECT = 8,                 // ends with an unresolved indirect jump (switch tables: M4)
+    BLK_TRAP = 16,                    // ends with int3 / ud2 / hlt / __fastfail
+    BLK_SWITCH = 32,                  // ends with a jump table (successors are the cases)
+};
+
+enum EdgeKind : u8 { EDGE_FALL, EDGE_JUMP, EDGE_COND_TAKEN, EDGE_COND_FALL, EDGE_SWITCH };
+
+enum FuncFlags : u32 {                // why the function exists + properties
+    FN_ENTRY = 1 << 0,
+    FN_EXPORT = 1 << 1,
+    FN_PDATA = 1 << 2,                // primary .pdata entry
+    FN_CALL = 1 << 3,                 // direct call target
+    FN_TLS = 1 << 4,
+    FN_GUARD = 1 << 5,                // CFG valid call target
+    FN_SEH = 1 << 6,                  // SafeSEH handler
+    FN_DATA_PTR = 1 << 7,             // pointer from data (vtables, callback tables)
+    FN_ORPHAN = 1 << 8,               // code not reachable from any known function start
+    FN_JUMP = 1 << 9,                 // jump target that starts after inter-function padding (tail-called leaf)
+    FN_NORETURN = 1 << 16,
+    FN_THUNK = 1 << 17,               // single jump to an import (or another function)
+};
+
+enum XrefKind : u8 {                  // order matters: when one site has several, the lowest kind is kept
+    XREF_CALL, XREF_JUMP, XREF_READ, XREF_WRITE, XREF_OFFSET, XREF_DATA_PTR,
+};
+
+enum StrEnc : u8 { STR_ASCII, STR_UTF16 };
+
+struct Block {
+    Rva start;
+    u32 size;
+    u32 first_insn, insn_count;
+    u32 first_edge;                   // successors: edges[first_edge .. + edge_count), all inside the function
+    u16 edge_count;
+    u16 flags;                        // BlockFlags
+    u32 func;
+};
+
+struct Edge {
+    u32 from, to;                     // block ids
+    u8 kind;                          // EdgeKind
+};
+
+struct Func {
+    Rva start, end;                   // end = highest block end (chunks may lie before start)
+    u32 first_block, block_count;     // blocks of a function are contiguous, sorted by start
+    u32 entry_block;
+    u32 insn_count;
+    u32 flags;                        // FuncFlags
+    const char* name;                 // export / thunk name, or null (shown as sub_<va>)
+};
+
+struct Xref {
+    Rva from, to;                     // from: instruction start or data address
+    u8 kind;                          // XrefKind
+};
+
+struct StrLit {
+    Rva rva;
+    u32 len;                          // characters, without the terminator
+    u8 enc;                           // StrEnc
+};
+
+struct AnalysisStats {
+    f64 ms_discover, ms_cfg, ms_xrefs, ms_strings, ms_total;
+    u32 rounds;                       // discovery rounds until the noreturn set was stable
+    u32 noreturn_funcs;
+    u32 indirect_jumps;               // unresolved (x64 switch recovery is M4)
+    u32 switches;                     // recovered jump tables
+    u32 bad_paths;                    // flows that ran into undecodable bytes / overlaps / non-code
+};
+
+struct Analysis {
+    const Program* prog;
+    Arena arena;
+    u8* bytes;                        // ByteFlag per image byte
+    Insn* insns; u32 insn_count;      // decoded code only, sorted by rva
+    Block* blocks; u32 block_count;   // grouped by function, then by start
+    Edge* edges; u32 edge_count;
+    Func* funcs; u32 func_count;      // sorted by start
+    Xref* xrefs; u32 xref_count;      // sorted by (to, from)
+    u32* xrefs_by_from;               // indices into xrefs, sorted by (from, to)
+    StrLit* strings; u32 string_count;   // sorted by rva
+    AnalysisStats stats;
+};
+
+enum AnalysisPhase : u32 { AP_IDLE, AP_DISCOVER, AP_CFG, AP_XREFS, AP_STRINGS, AP_DONE, AP_COUNT };
+const char* analysis_phase_name(u32 phase);
+
+struct AnalysisProgress {             // written by the analysis thread, read by the UI
+    std::atomic<u32> phase;
+    std::atomic<u32> round;
+    std::atomic<u32> insns;           // instructions decoded so far in this round
+    std::atomic<bool> cancel;         // set by the UI to stop early
+};
+
+// Runs the full auto-analysis. `progress` may be null. False when cancelled or out of memory (`a` is then freed).
+bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress);
+void analysis_free(Analysis* a);
+
+// ---- queries (binary searches over the sorted tables) ----
+
+u32 an_insn_at(const Analysis* a, Rva rva);             // instruction starting exactly at rva, or NONE
+u32 an_insn_containing(const Analysis* a, Rva rva);     // instruction covering rva, or NONE
+u32 an_insn_lower_bound(const Analysis* a, Rva rva);    // first instruction with rva >= rva
+u32 an_func_at(const Analysis* a, Rva rva);             // function starting exactly at rva, or NONE
+u32 an_func_containing(const Analysis* a, Rva rva);     // function owning the instruction at rva, or NONE
+u32 an_string_at(const Analysis* a, Rva rva);           // string starting exactly at rva, or NONE
+// Xrefs to `rva`: returns the count, *first = index of the first one in a->xrefs.
+u32 an_xrefs_to(const Analysis* a, Rva rva, u32* first);
+// Xrefs from `rva`: returns the count, *first = index of the first one in a->xrefs_by_from.
+u32 an_xrefs_from(const Analysis* a, Rva rva, u32* first);
+
+// Display name of an address: export / import / function (sub_) / label (loc_) / string (a...) / data (data_),
+// or null when nothing is known there. The result points at a stable name or into `buf`.
+const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap);
+const char* an_func_name(const Analysis* a, u32 func, char* buf, u32 cap);
+// Printable (escaped, truncated) contents of a string literal.
+u32 an_string_text(const Analysis* a, u32 str, char* buf, u32 cap);
+// Formats the instruction at `rva` with analysis names (SymbolizeFn with user = Analysis).
+u32 an_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap);
+const char* xref_kind_name(u8 kind);
+// Parses user input: hex VA (0x optional), sub_/loc_/data_<va>, or a symbol / function name. RVA_NONE if unknown.
+Rva an_resolve(const Analysis* a, const char* text);
+// Short letters for FuncFlags (E entry, X export, P pdata, C call, T tls, G cfg, S seh, D data ptr, B tail-jump
+// target, O orphan, N noreturn, J thunk) into buf.
+const char* func_flag_letters(u32 flags, char* buf, u32 cap);

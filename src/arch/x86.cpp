@@ -91,6 +91,12 @@ u32 x86_decode(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, Insn* ou
     } else if ((in.attributes & ZYDIS_ATTRIB_HAS_MODRM) && in.raw.modrm.mod == 0 && in.raw.modrm.rm == 5) {
         target = x64 ? next + (u64)in.raw.disp.value : (u64)(u32)in.raw.disp.value;
         has_target = true;
+    } else if (out->flow == FLOW_JMP_IND && (in.attributes & ZYDIS_ATTRIB_HAS_SIB) && in.raw.modrm.mod == 0 &&
+               in.raw.sib.base == 5 && in.raw.sib.index != 4 && (1u << in.raw.sib.scale) == (x64 ? 8u : 4u)) {
+        // jmp [index*4 + disp32]: absolute jump table (the classic x86 switch)
+        target = (u64)(u32)in.raw.disp.value;
+        has_target = true;
+        out->flow = FLOW_JMP_TABLE;
     }
     if (!x64) target &= 0xFFFFFFFFull;
     if (has_target && target >= base && target - base < RVA_NONE) out->target = (Rva)(target - base);
@@ -109,6 +115,36 @@ u32 x86_format(Arch arch, const u8* code, u32 avail, u64 va, char* buf, u32 cap,
     if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&s_fmt, &in, ops, in.operand_count_visible, buf, cap, va, &u)))
         snprintf(buf, cap, "%s ?", ZydisMnemonicGetString(in.mnemonic));
     return in.length;
+}
+
+u8 x86_mem_access(Arch arch, const u8* code, u32 avail) {
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&s_dec[arch == ARCH_X64], code, avail, &in, ops))) return MEM_NONE;
+    for (u32 i = 0; i < in.operand_count; ++i) {
+        const ZydisDecodedOperand& op = ops[i];
+        if (op.type != ZYDIS_OPERAND_TYPE_MEMORY) continue;
+        const bool riprel = op.mem.base == ZYDIS_REGISTER_RIP || op.mem.base == ZYDIS_REGISTER_EIP;
+        const bool absolute = op.mem.base == ZYDIS_REGISTER_NONE && op.mem.index == ZYDIS_REGISTER_NONE;
+        if (!riprel && !absolute) continue;
+        if (op.mem.type == ZYDIS_MEMOP_TYPE_AGEN || in.mnemonic == ZYDIS_MNEMONIC_LEA) return MEM_OFFSET;
+        return (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) ? MEM_WRITE : MEM_READ;
+    }
+    return MEM_NONE;
+}
+
+bool x86_is_jump_above(u16 mnemonic) {
+    return mnemonic == ZYDIS_MNEMONIC_JNBE;
+}
+
+bool x86_cmp_imm(Arch arch, const u8* code, u32 avail, u64* imm) {
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&s_dec[arch == ARCH_X64], code, avail, &in, ops))) return false;
+    if (in.mnemonic != ZYDIS_MNEMONIC_CMP || in.operand_count_visible != 2) return false;
+    if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER || ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return false;
+    *imm = ops[1].imm.value.u;
+    return true;
 }
 
 const char* x86_mnemonic_name(u16 mnemonic) {

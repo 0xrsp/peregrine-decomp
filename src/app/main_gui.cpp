@@ -1,7 +1,8 @@
 // GUI entry: Win32 window + D3D11 swapchain + Dear ImGui (docking) loop, idle when there is no input.
-// M0: open a file (menu, drag & drop, command line) into docked Info / Segments / Imports / Exports / Listing
-// panels. Shell modeled on ez-pc-bench src/app/main_gui.cpp; views move to their own files in M2.
-#include "analysis/program.h"
+// Shell modeled on ez-pc-bench src/app/main_gui.cpp; panels are in views.cpp, the open program and its
+// analysis worker in session.cpp.
+#include "app/session.h"
+#include "app/views.h"
 #include "arch/x86.h"
 #include "core/file.h"
 #include "core/timer.h"
@@ -38,27 +39,7 @@ static bool s_dpi_changed;
 static ImFont* s_font_ui;
 static ImFont* s_font_mono;
 
-// The open program and the UI state around it.
-static Program s_prog;
-static bool s_loaded;
-static char s_error[512];
-static bool s_error_popup;
 static wchar_t s_pending_open[2048];    // set by drag & drop / command line, opened between frames
-static bool s_want_open_dialog;
-static bool s_layout_built;
-static bool s_show_demo;
-
-static constexpr u32 HISTORY_MAX = 256;
-struct ListingView {
-    u32 cursor;                 // selected instruction index
-    bool scroll_pending;        // bring the cursor into view this frame
-    Rva history[HISTORY_MAX];   // back stack
-    u32 history_count;
-    char goto_buf[256];
-    bool goto_open;
-};
-static ListingView s_lv;
-static ImGuiTextFilter s_imp_filter, s_exp_filter;
 
 // ---- D3D11 -----------------------------------------------------------------------------------------
 
@@ -155,46 +136,19 @@ static void apply_style(f32 scale) {
     ImGui::GetStyle() = st;
 }
 
-// ---- program ---------------------------------------------------------------------------------------
+// ---- window ----
 
 static void set_title() {
     wchar_t title[1200];
-    if (s_loaded) {
+    if (g_ses.loaded) {
         wchar_t path[1024];
-        wide_from_utf8(path, 1024, s_prog.path);
+        wide_from_utf8(path, 1024, g_ses.prog.path);
         const wchar_t* slash = wcsrchr(path, L'\\');
         swprintf(title, 1200, L"%s - Peregrine", slash ? slash + 1 : path);
     } else {
         wcscpy_s(title, L"Peregrine");
     }
     SetWindowTextW(s_hwnd, title);
-}
-
-static void open_program(const wchar_t* path) {
-    if (s_loaded) program_close(&s_prog);
-    s_loaded = false;
-    s_lv = {};
-    char err[256];
-    if (program_open(&s_prog, path, err, sizeof(err))) {
-        s_loaded = true;
-        if (s_prog.img.entry != RVA_NONE) {
-            s_lv.cursor = program_insn_lower_bound(&s_prog, s_prog.img.entry);
-            s_lv.scroll_pending = true;
-        }
-    } else {
-        char path8[1024];
-        utf8_from_wide(path8, sizeof(path8), path);
-        snprintf(s_error, sizeof(s_error), "%s\n\n%s", path8, err);
-        s_error_popup = true;
-    }
-    set_title();
-}
-
-static void close_program() {
-    if (s_loaded) program_close(&s_prog);
-    s_loaded = false;
-    s_lv = {};
-    set_title();
 }
 
 static void run_open_dialog() {
@@ -205,350 +159,11 @@ static void run_open_dialog() {
     ofn.lpstrFile = path;
     ofn.nMaxFile = ARRAY_COUNT(path);
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) open_program(path);
-}
-
-// Instruction index for `rva` (the instruction containing it, or the next one).
-static u32 insn_index_at(Rva rva) {
-    u32 i = program_insn_lower_bound(&s_prog, rva);
-    if (i > 0 && (i >= s_prog.insn_count || s_prog.insns[i].rva != rva)) {
-        const Insn& prev = s_prog.insns[i - 1];
-        if (prev.rva + prev.len > rva) --i;
-    }
-    return i;
-}
-
-static void navigate(Rva rva) {
-    if (!s_loaded || !s_prog.insn_count) return;
-    const u32 i = insn_index_at(rva);
-    if (i >= s_prog.insn_count) return;
-    if (s_lv.history_count == HISTORY_MAX) {
-        memmove(s_lv.history, s_lv.history + 1, (HISTORY_MAX - 1) * sizeof(Rva));
-        --s_lv.history_count;
-    }
-    s_lv.history[s_lv.history_count++] = s_prog.insns[s_lv.cursor].rva;
-    s_lv.cursor = i;
-    s_lv.scroll_pending = true;
-}
-
-static void navigate_back() {
-    if (!s_lv.history_count) return;
-    s_lv.cursor = insn_index_at(s_lv.history[--s_lv.history_count]);
-    s_lv.scroll_pending = true;
-}
-
-// Hex VA (with or without 0x) or a symbol name.
-static bool parse_address(const char* s, Rva* out) {
-    while (*s == ' ') ++s;
-    char* end = nullptr;
-    const u64 va = _strtoui64(s, &end, 16);
-    if (end && end != s && (!*end || *end == ' ')) {
-        *out = program_rva(&s_prog, va);
-        return *out != RVA_NONE;
-    }
-    for (u32 i = 0; i < s_prog.sym_count; ++i)
-        if (!strcmp(s_prog.syms[i].name, s)) { *out = s_prog.syms[i].rva; return true; }
-    return false;
-}
-
-// ---- views -----------------------------------------------------------------------------------------
-
-static void draw_info() {
-    if (!ImGui::Begin("Info")) { ImGui::End(); return; }
-    if (s_loaded) {
-        const Image* img = &s_prog.img;
-        ImGui::TextWrapped("%s", s_prog.path);
-        ImGui::Separator();
-        ImGui::Text("Format     %s%s, %s", img->arch == ARCH_X64 ? "PE32+" : "PE32", img->is_dll ? " DLL" : "", arch_name(img->arch));
-        ImGui::Text("Base       %016llX", (unsigned long long)img->base);
-        if (img->entry != RVA_NONE) ImGui::Text("Entry      %016llX", (unsigned long long)program_va(&s_prog, img->entry));
-        ImGui::Text("Image      0x%X bytes, file %llu bytes", img->mem_size, (unsigned long long)img->file_size);
-        ImGui::Text("Imports    %u, exports %u", img->import_count, img->export_count);
-        ImGui::Text("Analysis   load %.2f ms, sweep %.2f ms", s_prog.load_ms, s_prog.sweep_ms);
-        if (img->warnings[0]) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Warnings: %s", img->warnings);
-    } else {
-        ImGui::TextDisabled("No file open.");
-    }
-    ImGui::End();
-}
-
-static void draw_segments() {
-    if (!ImGui::Begin("Segments")) { ImGui::End(); return; }
-    if (s_loaded && ImGui::BeginTable("##segs", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("Name");
-        ImGui::TableSetupColumn("Start");
-        ImGui::TableSetupColumn("Size");
-        ImGui::TableSetupColumn("Flags");
-        ImGui::TableHeadersRow();
-        ImGui::PushFont(s_font_mono, 0.0f);
-        for (u32 i = 0; i < s_prog.img.seg_count; ++i) {
-            const Segment* s = &s_prog.img.segs[i];
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::PushID((int)i);
-            if (ImGui::Selectable(s->name, false, ImGuiSelectableFlags_SpanAllColumns)) navigate(s->rva);
-            ImGui::PopID();
-            ImGui::TableNextColumn();
-            ImGui::Text("%016llX", (unsigned long long)program_va(&s_prog, s->rva));
-            ImGui::TableNextColumn();
-            ImGui::Text("%X", s->vsize);
-            ImGui::TableNextColumn();
-            ImGui::Text("%c%c%c", (s->flags & SEG_READ) ? 'r' : '-', (s->flags & SEG_WRITE) ? 'w' : '-', (s->flags & SEG_EXEC) ? 'x' : '-');
-        }
-        ImGui::PopFont();
-        ImGui::EndTable();
-    }
-    ImGui::End();
-}
-
-static void draw_imports() {
-    if (!ImGui::Begin("Imports")) { ImGui::End(); return; }
-    if (s_loaded) {
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        s_imp_filter.Draw("##filter");
-        if (ImGui::BeginTable("##imps", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("IAT slot");
-            ImGui::TableSetupColumn("DLL");
-            ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableHeadersRow();
-            ImGui::PushFont(s_font_mono, 0.0f);
-            for (u32 i = 0; i < s_prog.img.import_count; ++i) {
-                const Import* im = &s_prog.img.imports[i];
-                const char* name = im->name ? im->name : "";
-                if (!s_imp_filter.PassFilter(name) && !s_imp_filter.PassFilter(im->dll)) continue;
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::Text("%016llX", (unsigned long long)program_va(&s_prog, im->iat));
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(im->dll);
-                ImGui::TableNextColumn();
-                if (im->by_ordinal || !im->name) ImGui::Text("#%u", im->ordinal);
-                else ImGui::TextUnformatted(name);
-            }
-            ImGui::PopFont();
-            ImGui::EndTable();
-        }
-    }
-    ImGui::End();
-}
-
-static void draw_exports() {
-    if (!ImGui::Begin("Exports")) { ImGui::End(); return; }
-    if (s_loaded) {
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        s_exp_filter.Draw("##filter");
-        if (ImGui::BeginTable("##exps", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("Address");
-            ImGui::TableSetupColumn("Ord");
-            ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableHeadersRow();
-            ImGui::PushFont(s_font_mono, 0.0f);
-            for (u32 i = 0; i < s_prog.img.export_count; ++i) {
-                const Export* e = &s_prog.img.exports[i];
-                const char* name = e->name ? e->name : "";
-                if (!s_exp_filter.PassFilter(name)) continue;
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                char addr[32];
-                if (e->forward) snprintf(addr, sizeof(addr), "forward");
-                else snprintf(addr, sizeof(addr), "%016llX", (unsigned long long)program_va(&s_prog, e->rva));
-                ImGui::PushID((int)i);
-                if (ImGui::Selectable(addr, false, ImGuiSelectableFlags_SpanAllColumns) && !e->forward) navigate(e->rva);
-                ImGui::PopID();
-                ImGui::TableNextColumn();
-                ImGui::Text("%u", e->ordinal);
-                ImGui::TableNextColumn();
-                if (e->forward) ImGui::Text("%s -> %s", name, e->forward);
-                else ImGui::TextUnformatted(name);
-            }
-            ImGui::PopFont();
-            ImGui::EndTable();
-        }
-    }
-    ImGui::End();
-}
-
-static ImVec4 flow_color(u8 flow) {
-    switch (flow) {
-        case FLOW_CALL: case FLOW_CALL_IND: return ImVec4(0.55f, 0.78f, 1.0f, 1.0f);
-        case FLOW_JMP: case FLOW_JCC: case FLOW_JMP_IND: return ImVec4(0.95f, 0.80f, 0.45f, 1.0f);
-        case FLOW_RET: return ImVec4(1.0f, 0.55f, 0.55f, 1.0f);
-        case FLOW_TRAP: case FLOW_INVALID: return ImVec4(0.55f, 0.55f, 0.55f, 1.0f);
-        default: return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    if (GetOpenFileNameW(&ofn)) {
+        views_open(path);
+        set_title();
     }
 }
-
-static void draw_listing() {
-    if (!ImGui::Begin("Listing")) { ImGui::End(); return; }
-    if (!s_loaded) {
-        ImGui::TextDisabled("Open a file: File > Open (Ctrl+O), drag & drop, or pass it on the command line.");
-        ImGui::End();
-        return;
-    }
-    // Keys while the listing (or its table) is focused: G go to, Esc / Alt+Left back, Enter follow target.
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !ImGui::GetIO().WantTextInput) {
-        if (ImGui::IsKeyPressed(ImGuiKey_G)) { s_lv.goto_open = true; s_lv.goto_buf[0] = 0; }
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape) || (ImGui::GetIO().KeyAlt && ImGui::IsKeyPressed(ImGuiKey_LeftArrow))) navigate_back();
-        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) && s_lv.cursor + 1 < s_prog.insn_count) { ++s_lv.cursor; s_lv.scroll_pending = true; }
-        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && s_lv.cursor > 0) { --s_lv.cursor; s_lv.scroll_pending = true; }
-        if (ImGui::IsKeyPressed(ImGuiKey_Enter) && s_lv.cursor < s_prog.insn_count && s_prog.insns[s_lv.cursor].target != RVA_NONE)
-            navigate(s_prog.insns[s_lv.cursor].target);
-    }
-
-    ImGui::PushFont(s_font_mono, 0.0f);
-    const ImGuiTableFlags flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
-                                  ImGuiTableFlags_SizingFixedFit;
-    if (ImGui::BeginTable("##listing", 4, flags)) {
-        ImGui::TableSetupColumn("Address");
-        ImGui::TableSetupColumn("Bytes");
-        ImGui::TableSetupColumn("Label");
-        ImGui::TableSetupColumn("Instruction", ImGuiTableColumnFlags_WidthStretch);
-        ImGuiListClipper clip;
-        clip.Begin((int)s_prog.insn_count);
-        if (s_lv.scroll_pending) clip.IncludeItemByIndex((int)s_lv.cursor);
-        char text[256], addr[24], bytes[32];
-        while (clip.Step()) {
-            for (int row = clip.DisplayStart; row < clip.DisplayEnd; ++row) {
-                const Insn& in = s_prog.insns[row];
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                snprintf(addr, sizeof(addr), "%016llX", (unsigned long long)program_va(&s_prog, in.rva));
-                ImGui::PushID(row);
-                if (ImGui::Selectable(addr, (u32)row == s_lv.cursor, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick)) {
-                    s_lv.cursor = (u32)row;
-                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && in.target != RVA_NONE) navigate(in.target);
-                }
-                ImGui::PopID();
-                if (s_lv.scroll_pending && (u32)row == s_lv.cursor) {
-                    ImGui::SetScrollHereY(0.25f);
-                    s_lv.scroll_pending = false;
-                }
-                ImGui::TableNextColumn();
-                u32 n = 0;
-                for (u32 b = 0; b < in.len && b < 8; ++b) n += (u32)snprintf(bytes + n, sizeof(bytes) - n, "%02X", s_prog.img.mem[in.rva + b]);
-                if (in.len > 8) snprintf(bytes + n, sizeof(bytes) - n, "+");
-                ImGui::TextDisabled("%s", bytes);
-                ImGui::TableNextColumn();
-                if (const Symbol* s = program_symbol_at(&s_prog, in.rva)) ImGui::TextColored(ImVec4(0.6f, 0.9f, 0.6f, 1.0f), "%s", s->name);
-                ImGui::TableNextColumn();
-                program_format_insn(&s_prog, in.rva, text, sizeof(text));
-                ImGui::TextColored(flow_color(in.flow), "%s", text);
-            }
-        }
-        ImGui::EndTable();
-    }
-    ImGui::PopFont();
-
-    if (s_lv.goto_open) {
-        ImGui::OpenPopup("Go to");
-        s_lv.goto_open = false;
-    }
-    if (ImGui::BeginPopupModal("Go to", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Address (hex) or name:");
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        const bool enter = ImGui::InputText("##goto", s_lv.goto_buf, sizeof(s_lv.goto_buf), ImGuiInputTextFlags_EnterReturnsTrue);
-        Rva rva = RVA_NONE;
-        const bool valid = parse_address(s_lv.goto_buf, &rva);
-        if (!valid && s_lv.goto_buf[0]) ImGui::TextDisabled("not found");
-        if ((enter || ImGui::Button("Go")) && valid) {
-            navigate(rva);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-    ImGui::End();
-}
-
-static void draw_status_bar() {
-    const f32 h = ImGui::GetFrameHeight();
-    if (ImGui::BeginViewportSideBar("##status", ImGui::GetMainViewport(), ImGuiDir_Down, h, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar)) {
-        if (ImGui::BeginMenuBar()) {
-            if (s_loaded && s_lv.cursor < s_prog.insn_count) {
-                const Insn& in = s_prog.insns[s_lv.cursor];
-                const Segment* seg = image_segment_at(&s_prog.img, in.rva);
-                ImGui::Text("%016llX  %s  |  %u instructions", (unsigned long long)program_va(&s_prog, in.rva), seg ? seg->name : "",
-                            s_prog.insn_count);
-            } else {
-                ImGui::TextDisabled("Ready");
-            }
-            ImGui::EndMenuBar();
-        }
-    }
-    ImGui::End();
-}
-
-static void draw_menu(bool* quit) {
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_O, ImGuiInputFlags_RouteGlobal)) s_want_open_dialog = true;
-    if (!ImGui::BeginMainMenuBar()) return;
-    if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("Open...", "Ctrl+O")) s_want_open_dialog = true;
-        if (ImGui::MenuItem("Close", nullptr, false, s_loaded)) close_program();
-        ImGui::Separator();
-        if (ImGui::MenuItem("Exit", "Alt+F4")) *quit = true;
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Navigate")) {
-        if (ImGui::MenuItem("Go to...", "G", false, s_loaded)) { s_lv.goto_open = true; s_lv.goto_buf[0] = 0; }
-        if (ImGui::MenuItem("Back", "Esc", false, s_lv.history_count > 0)) navigate_back();
-        if (ImGui::MenuItem("Entry point", nullptr, false, s_loaded && s_prog.img.entry != RVA_NONE)) navigate(s_prog.img.entry);
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("View")) {
-        if (ImGui::MenuItem("Reset layout")) s_layout_built = false;
-        ImGui::MenuItem("ImGui demo", nullptr, &s_show_demo);
-        ImGui::EndMenu();
-    }
-    ImGui::EndMainMenuBar();
-}
-
-// Default layout: tables on the left, listing in the center. Rebuilt on every start (no imgui.ini in M0).
-static void build_layout(ImGuiID dock) {
-    ImGui::DockBuilderRemoveNode(dock);
-    ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodeSize(dock, ImGui::GetMainViewport()->WorkSize);
-    ImGuiID left = 0, center = 0, left_top = 0, left_bottom = 0;
-    ImGui::DockBuilderSplitNode(dock, ImGuiDir_Left, 0.30f, &left, &center);
-    ImGui::DockBuilderSplitNode(left, ImGuiDir_Up, 0.35f, &left_top, &left_bottom);
-    ImGui::DockBuilderDockWindow("Info", left_top);
-    ImGui::DockBuilderDockWindow("Segments", left_top);
-    ImGui::DockBuilderDockWindow("Exports", left_bottom);
-    ImGui::DockBuilderDockWindow("Imports", left_bottom);
-    ImGui::DockBuilderDockWindow("Listing", center);
-    ImGui::DockBuilderFinish(dock);
-}
-
-static void draw_frame(bool* quit) {
-    draw_menu(quit);
-    draw_status_bar();
-    const ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
-    if (!s_layout_built) {
-        build_layout(dock);
-        s_layout_built = true;
-    }
-    draw_info();
-    draw_segments();
-    draw_imports();
-    draw_exports();
-    draw_listing();
-    if (s_show_demo) ImGui::ShowDemoWindow(&s_show_demo);
-
-    if (s_error_popup) {
-        ImGui::OpenPopup("Can't open file");
-        s_error_popup = false;
-    }
-    if (ImGui::BeginPopupModal("Can't open file", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(s_error);
-        if (ImGui::Button("OK") || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Enter)) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-}
-
-// ---- window ----------------------------------------------------------------------------------------
 
 static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return true;
@@ -621,6 +236,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_Init(s_hwnd);
     ImGui_ImplDX11_Init(s_gfx.device, s_gfx.ctx);
     load_fonts();
+    views_set_fonts(s_font_ui, s_font_mono);
+    session_init(s_hwnd);
 
     // Frame pacing: vsync while there is input (and for a second after it), otherwise sleep until a message.
     f64 last_input = timer_now();
@@ -635,15 +252,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
         if (quit) break;
         if (s_pending_open[0]) {
-            open_program(s_pending_open);
+            views_open(s_pending_open);
+            set_title();
             s_pending_open[0] = 0;
             last_input = timer_now();
         }
         const bool occluded = s_gfx.occluded && s_gfx.swapchain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED;
-        if (occluded || timer_now() - last_input > 1.0) {
+        // While the analysis runs, redraw ~10 times a second for the progress (the worker also posts WM_NULL
+        // when it finishes).
+        const bool busy = session_busy();
+        if (occluded || (timer_now() - last_input > 1.0 && !busy)) {
             MsgWaitForMultipleObjectsEx(0, nullptr, occluded ? 100 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
         }
+        if (busy && timer_now() - last_input > 1.0) MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         s_gfx.occluded = false;
         if (s_dpi_changed) {
             apply_style(s_dpi_scale);
@@ -656,10 +278,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             create_rtv();
         }
 
+        if (session_poll()) views_on_generation();     // between frames: nothing holds the old generation
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
-        draw_frame(&quit);
+        views_draw(&quit);
         ImGui::Render();
         const f32 clear[4] = { 0.06f, 0.06f, 0.06f, 1.0f };
         s_gfx.ctx->OMSetRenderTargets(1, &s_gfx.rtv, nullptr);
@@ -668,14 +291,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         s_gfx.occluded = s_gfx.swapchain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
 
         // Modal OS dialogs run outside the ImGui frame (they pump messages into wnd_proc).
-        if (s_want_open_dialog) {
-            s_want_open_dialog = false;
+        if (views_take_open_dialog()) {
             run_open_dialog();
             last_input = timer_now();
         }
     }
 
-    close_program();
+    views_close();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();

@@ -50,9 +50,15 @@ add_library(peregrine_core STATIC
     src/core/arena.cpp
     src/core/file.cpp
     src/core/timer.cpp
+    src/core/sort.cpp
     src/fmt/pe.cpp
     src/arch/x86.cpp
-    src/analysis/program.cpp)
+    src/analysis/program.cpp
+    src/analysis/analysis.cpp
+    src/analysis/discover.cpp
+    src/analysis/cfg.cpp
+    src/analysis/xrefs.cpp
+    src/analysis/strings.cpp)
 target_include_directories(peregrine_core PUBLIC src)
 target_link_libraries(peregrine_core PUBLIC pg_flags PRIVATE pg_warnings zydis)
 
@@ -63,6 +69,8 @@ set_source_files_properties(src/app/gui.rc PROPERTIES OBJECT_DEPENDS
 # GUI
 add_executable(peregrine WIN32
     src/app/main_gui.cpp
+    src/app/session.cpp
+    src/app/views.cpp
     src/app/gui.rc)
 target_link_libraries(peregrine PRIVATE peregrine_core imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO)
@@ -73,3 +81,59 @@ add_executable(peregrine-cli
     src/app/app.rc)
 target_link_libraries(peregrine-cli PRIVATE peregrine_core pg_flags pg_warnings)
 target_link_options(peregrine-cli PRIVATE /MANIFEST:NO)
+
+# ---- tests ------------------------------------------------------------------------------------------
+# Fixtures: small programs compiled with clang-cl directly (own flags; x64 and x86; /O2 and /Od), each with an
+# lld /MAP (decorated names) and a PDB whose procedure records are the ground truth for function starts.
+# /OPT:REF like a release build (/DEBUG would otherwise keep unreferenced functions no analysis can reach). peregrine-tests loads them (tests/test_main.cpp).
+set(FIXTURE_DIR ${CMAKE_BINARY_DIR}/fixtures)
+get_filename_component(LLVM_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
+find_program(LLVM_PDBUTIL llvm-pdbutil HINTS ${LLVM_BIN} REQUIRED)
+file(MAKE_DIRECTORY ${FIXTURE_DIR})
+set(FIXTURE_OUTPUTS "")
+function(pg_fixture name src arch opt ext)
+    cmake_parse_arguments(FX "" "" "CFLAGS;LFLAGS" ${ARGN})
+    if(arch STREQUAL "x86")
+        set(triple i686-pc-windows-msvc)
+    else()
+        set(triple x86_64-pc-windows-msvc)
+    endif()
+    set(out ${FIXTURE_DIR}/${name}.${ext})
+    set(map ${FIXTURE_DIR}/${name}.map)
+    set(pdb ${FIXTURE_DIR}/${name}.pdb)
+    set(syms ${FIXTURE_DIR}/${name}.syms.txt)
+    add_custom_command(OUTPUT ${out} ${map} ${pdb}
+        COMMAND ${CMAKE_CXX_COMPILER} -nologo --target=${triple} /${opt} /MT /Z7 ${FX_CFLAGS}
+                -Fo${FIXTURE_DIR}/${name}.obj -Fe${out} ${CMAKE_SOURCE_DIR}/tests/fixtures/${src}
+                -fuse-ld=lld /link /DEBUG /PDB:${pdb} /OPT:REF /OPT:ICF /INCREMENTAL:NO /MAP:${map} ${FX_LFLAGS}
+        DEPENDS ${CMAKE_SOURCE_DIR}/tests/fixtures/${src} VERBATIM)
+    # PDB procedure records (S_GPROC32 / S_LPROC32): exact function starts, sizes and noreturn flags.
+    add_custom_command(OUTPUT ${syms}
+        COMMAND ${LLVM_PDBUTIL} dump --symbols ${pdb} > ${syms}
+        DEPENDS ${pdb} VERBATIM)
+    set(FIXTURE_OUTPUTS ${FIXTURE_OUTPUTS} ${out} ${map} ${syms} PARENT_SCOPE)
+endfunction()
+
+pg_fixture(basic_x64_o2   basic.c   x64 O2 exe)
+pg_fixture(basic_x64_od   basic.c   x64 Od exe)
+pg_fixture(basic_x86_o2   basic.c   x86 O2 exe)
+pg_fixture(basic_x86_od   basic.c   x86 Od exe)
+pg_fixture(tls_seh_x64_o2 tls_seh.c x64 O2 exe LFLAGS /DELAYLOAD:user32.dll delayimp.lib user32.lib)
+pg_fixture(tls_seh_x86_o2 tls_seh.c x86 O2 exe LFLAGS /DELAYLOAD:user32.dll delayimp.lib user32.lib)
+pg_fixture(cpp_x64_o2     cpp.cpp   x64 O2 exe CFLAGS /EHsc /GR)
+pg_fixture(cpp_x64_od     cpp.cpp   x64 Od exe CFLAGS /EHsc /GR)
+pg_fixture(cpp_x86_o2     cpp.cpp   x86 O2 exe CFLAGS /EHsc /GR)
+pg_fixture(dll_x64_o2     dll.c     x64 O2 dll CFLAGS /LD LFLAGS /EXPORT:fx_by_ordinal,@7,NONAME)
+pg_fixture(dll_x86_o2     dll.c     x86 O2 dll CFLAGS /LD LFLAGS /EXPORT:fx_by_ordinal,@7,NONAME)
+add_custom_target(fixtures DEPENDS ${FIXTURE_OUTPUTS})
+
+add_executable(peregrine-tests
+    tests/test_main.cpp
+    tests/test_fixtures.cpp
+    tests/test_fuzz.cpp
+    tests/mapfile.cpp
+    tests/pdbsyms.cpp)
+target_include_directories(peregrine-tests PRIVATE tests)
+target_link_libraries(peregrine-tests PRIVATE peregrine_core pg_flags pg_warnings)
+target_compile_definitions(peregrine-tests PRIVATE PG_FIXTURE_DIR="${FIXTURE_DIR}")
+add_dependencies(peregrine-tests fixtures)

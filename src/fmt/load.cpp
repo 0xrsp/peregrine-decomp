@@ -1,5 +1,6 @@
 // Format detection and loader dispatch (PLAN.md §6.10).
 #include "fmt/image.h"
+#include "fmt/raw.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -28,6 +29,8 @@ Format image_detect(const u8* data, u64 size) {
         if (machine == 0x14C || machine == 0x8664) return FMT_COFF_OBJ;
         if (rd16(data) == 0 && rd16(data + 2) == 0xFFFF) return FMT_COFF_OBJ;  // bigobj / import object header
     }
+    // Intel HEX, S-records, boot sectors, option ROMs, flash images, zip, UEFI volumes / capsules (fmt/raw.cpp).
+    if (raw_detect(data, size) != RAW_FLAT) return FMT_RAW;
     return FMT_UNKNOWN;
 }
 

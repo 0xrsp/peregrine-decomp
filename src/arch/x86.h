@@ -38,6 +38,19 @@ void x86_init();        // once, before any other call; afterwards everything he
 // Returns its length, or 0 when the bytes don't decode (then `out` is a 1-byte FLOW_INVALID record).
 u32 x86_decode(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, Insn* out);
 
+// x86-16 (real mode, PLAN.md §5): addresses are linear (seg * 16 + off). With a known code segment (linear base
+// cs_base, from analysis that tracks CS after far transfers) near branch targets wrap inside its 64 KiB; with
+// X86_CS_UNKNOWN (what x86_decode passes) they are linear next + displacement, right unless code relies on IP
+// wrap-around. Absolute memory operands are DS offsets taken from the 64 KiB-aligned window of the instruction
+// (DS = CS in boot sectors 0000:7C00, option ROMs C000:0000, BIOS F000:xxxx). Far direct jmp / call targets are
+// absolute.
+// Other arches ignore cs_base.
+constexpr u64 X86_CS_UNKNOWN = ~0ull;
+u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 cs_base, Insn* out);
+u64 x86_rm_cs_base(u64 linear);
+// jmp / call ptr16:16: the new CS (seg) and IP (off); false for every other instruction.
+bool x86_far_target(Arch arch, const u8* code, u32 avail, u16* seg, u32* off);
+
 // Returns the name for an absolute address, or null to print the number.
 typedef const char* (*SymbolizeFn)(void* user, u64 va);
 

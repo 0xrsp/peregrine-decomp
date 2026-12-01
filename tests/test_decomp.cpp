@@ -147,6 +147,9 @@ TEST(test_decomp_semantics, "decomp semantics") {
             CHECKF(has(t, "break;") && (has(t, "while (") || has(t, "do {") || has(t, "for (;;)")), "%s dc_find: loop / break", base);
         }
         if (dc_text(&f, &d, "dc_while", &out, &t)) CHECKF(has(t, "while (") || has(t, "for (;;)"), "%s dc_while: no loop", base);
+        // mixed && / || chains merge into one condition (clang /Od keeps the branches)
+        if (dc_text(&f, &d, "dc_andor", &out, &t) && !o2)
+            CHECKF(has(t, " && ") && has(t, " || ") && has(t, "else") && !has(t, "goto"), "%s dc_andor: not merged", base);
         if (dc_text(&f, &d, "dc_switch", &out, &t) && o2)
             CHECKF(has(t, "case 3:\n") && !has(t, "case 3: goto"), "%s dc_switch: case bodies not inline", base);
         if (dc_text(&f, &d, "dc_branch", &out, &t) && o2) CHECKF(has(t, "else") && !has(t, "goto"), "%s dc_branch: not structured", base);

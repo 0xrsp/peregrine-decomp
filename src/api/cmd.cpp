@@ -458,6 +458,8 @@ bool cmd_invoke(CmdCtx* ctx, const CmdDesc* c, const CmdArgs* args, CmdOut* out)
     if (ok && !(c->flags & CMD_NO_PROGRAM) && (!ctx->prog || !ctx->an || !ctx->db))
         ok = out_error(out, "no program is open (use open_binary first)");
     if (ok) ok = c->fn(ctx, args, out);
+    // Patched bytes (a patch command, or undo / redo of one) are part of the image the analysis sees.
+    if (ok && !out->error && ctx_sync_patches(ctx) && ctx->db) ctx->db->analysis_dirty = true;
     if (ok && !out->error && ctx->db && ctx->db->analysis_dirty && ctx->prog) {
         const bool re = ctx->reanalyze ? ctx->reanalyze(ctx) : ctx_reanalyze(ctx);
         if (!re) ok = out_error(out, "re-analysis failed");

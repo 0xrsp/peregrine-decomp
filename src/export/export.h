@@ -57,7 +57,7 @@ typedef bool (*PseudoCFn)(void* user, const Analysis* a, u32 func, OutBuf* out, 
 bool export_c_header(const Analysis* a, CHeaderFn fn, void* user, OutBuf* out, char* err, u32 err_cap);
 // Banner + one block per function (funcs = null: all). Functions the hook fails on get an error comment.
 bool export_pseudo_c(const Analysis* a, const u32* funcs, u32 count, PseudoCFn fn, void* user, OutBuf* out,
-                     char* err, u32 err_cap);
+                     char* err, u32 err_cap, const ExportNames* names = nullptr);
 
 // ---- project JSON ----
 

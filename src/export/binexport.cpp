@@ -9,10 +9,12 @@
 
 // ---- protobuf wire format ----
 
+namespace {
 struct Pb {
     Vec<u8> b;
     bool failed;
 };
+}  // namespace
 
 static void pb_raw(Pb* p, const void* d, u32 n) {
     if (!n || p->failed) return;
@@ -52,19 +54,24 @@ static void pb_msg(Pb* p, u32 field, Pb* child) {
 
 // ---- de-duplicated tables ----
 
-enum ExprType : u8 { EX_SYMBOL = 1, EX_IMM_INT = 2, EX_IMM_FLOAT = 3, EX_OPERATOR = 4, EX_REGISTER = 5, EX_SIZE = 6, EX_DEREF = 7 };
+namespace { enum ExprType : u8 { EX_SYMBOL = 1, EX_IMM_INT = 2, EX_IMM_FLOAT = 3, EX_OPERATOR = 4, EX_REGISTER = 5, EX_SIZE = 6, EX_DEREF = 7 }; }
 
+namespace {
 struct Expr {
     const char* sym;    // static strings (Zydis register names, operator / size tables): compared by pointer
     u64 imm;
     i32 parent;
     u8 type;
 };
+}  // namespace
 
+namespace {
 struct OperandRec {
     u32 off, count;     // into BxState.opnd_exprs
 };
+}  // namespace
 
+namespace {
 struct BxState {
     Vec<Expr> exprs;
     Vec<u32> expr_hash;         // open addressing: expr index + 1, 0 = empty
@@ -73,6 +80,7 @@ struct BxState {
     Vec<u32> opnd_hash;
     bool failed;
 };
+}  // namespace
 
 static u64 mix(u64 h) {
     h ^= h >> 33; h *= 0xff51afd7ed558ccdull; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; h ^= h >> 33;

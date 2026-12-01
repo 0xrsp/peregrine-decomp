@@ -116,7 +116,7 @@ bool export_c_header(const Analysis* a, CHeaderFn fn, void* user, OutBuf* out, c
 }
 
 bool export_pseudo_c(const Analysis* a, const u32* funcs, u32 count, PseudoCFn fn, void* user, OutBuf* out,
-                     char* err, u32 err_cap) {
+                     char* err, u32 err_cap, const ExportNames* names) {
     if (!fn) { snprintf(err, err_cap, "no decompiler: pseudo-C export needs the decompiler module"); return false; }
     banner(a, out, "Pseudo-C");
     const u32 n = funcs ? count : a->func_count;
@@ -124,7 +124,7 @@ bool export_pseudo_c(const Analysis* a, const u32* funcs, u32 count, PseudoCFn f
     for (u32 i = 0; i < n; ++i) {
         const u32 f = funcs ? funcs[i] : i;
         if (f >= a->func_count) continue;
-        out_printf(out, "// %s @ 0x%llX\n", an_func_name(a, f, name, sizeof(name)),
+        out_printf(out, "// %s @ 0x%llX\n", ex_func_name(names, a, f, name, sizeof(name)),
                    (unsigned long long)(a->prog->img.base + a->funcs[f].start));
         ferr[0] = 0;
         if (!fn(user, a, f, out, ferr, sizeof(ferr))) out_printf(out, "// decompilation failed: %s\n", ferr);

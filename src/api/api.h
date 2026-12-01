@@ -116,6 +116,9 @@ struct CmdCtx {
     // open_binary arguments). Zero = detect everything.
     LoadOptions load;
     char load_member[512];
+    // Owned contexts: the UT_PATCH records written into the image (ctx_sync_patches restores / rewrites them).
+    Vec<UserRec> patched;
+    u32 patch_version;
 };
 
 // Sets one load option by its CLI name ("format", "arch", "base", "entry", "member", "no-debug-info"; '_' and '-'
@@ -133,6 +136,9 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
 void ctx_close(CmdCtx* ctx);
 void ctx_free(CmdCtx* ctx);
 bool ctx_reanalyze(CmdCtx* ctx);                        // owned contexts: analysis_run with the user edits
+// Owned contexts: after patch edits (or their undo / redo) writes the database's patched bytes into the image and
+// re-runs the analysis. Returns true when the image changed. cmd_invoke calls it after every command.
+bool ctx_sync_patches(CmdCtx* ctx);
 NameIndex* ctx_names(CmdCtx* ctx);
 
 // ---- commands ----

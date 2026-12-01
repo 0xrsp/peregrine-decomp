@@ -1,0 +1,2 @@
+# dll_x86_o2.dll: asm fx_exported_add "push ebp; mov ebp, esp; call fx_exported_mul; ret"
+0000000010001000  9 bytes, 4 statements: 55 89 E5 E8 08 00 00 00 C3

@@ -801,13 +801,24 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `decomp/` (callee summaries, out of SSA + token emitter, driver; `DecompProto` callback for the type system),
   `tools/decomp_dev.cpp` (`pg-decomp`), `tests/test_decomp.cpp` + `tests/fixtures/decomp.c`. Every function of all
   fixtures and of System32 / SysWOW64 ntdll + kernel32 decompiles (numbers in §14). Structuring started early:
-  single-entry if / else, do-while and `for (;;)` regions over the block order (`emit.cpp`), gotos elsewhere. Not
-  done: command-table rows (`decompile`, `il`: coordinator), GUI views, full region structuring (M8: switch bodies,
+  single-entry if / else, do-while and `for (;;)` regions over the block order (`emit.cpp`), gotos elsewhere.
+  Commands (`api/cmds_decomp.cpp`): `decompile <func> [--il lifted|ssa|final]`, `il <func> [--level L]` (MCP
+  `decompile`, `get_il`), database names, import prototypes from the bundled type libraries (`typelibs_find_proto`,
+  declared convention mapped to the ABI row; variadic ones only fix the return type). Not done: GUI views, full
+  region structuring (M8: switch bodies,
   break / continue, `&&` / `||`), equates / syscalls / crypto / overlapping passes, feeding VSA results back into
   the analysis.
 - **M8 — Decompiler II**: structuring, variables + coalescing, type propagation (interprocedural), struct
   recovery + auto-create struct, C++ virtual calls / `this`, EH regions, synced decompiler view with rename /
   retype in place, source line view from PDB.
+  *In progress (2026-12-01)*: structuring over the block order (`decomp/emit.cpp`): single-entry if / else,
+  `&&` / `||` chains (one connector), while / do-while / `for (;;)` with break / continue, switch with inline case
+  bodies, compact `if (c) break;`; other edges stay gotos. Prototype types on variables (`size_t v1 = strlen(...)`)
+  and parameter names from database / type-library prototypes; struct proposals from `[var + const]` accesses
+  (`struct struct_1 *a1`, `a1->field_8`, `DecompOut.structs`); C++ virtual calls `obj->__vftable[n](obj)`; ObjC
+  sends `[recv sel:arg]`; EH regions as comments (x64 SEH scopes, C++ try state ranges); variable renames through
+  `DecompOptions.var_name` (storage: GUI / db). Not done: mixed `&&` / `||`, irreducible-region handling beyond
+  gotos, interprocedural type propagation, real `try` / `__try` blocks, copy coalescing beyond phi webs.
 - **M9 — ELF + objects**: format-neutral `Image` (§6.1), ELF loader (32 / 64, EXEC / DYN / REL), DWARF reader
   + separate debug files + `.eh_frame` frames, SysV ABIs, Itanium demangler + RTTI + LSDA, GCC / clang switch
   forms, glibc / musl / POSIX type libraries, Linux syscalls; COFF `.obj` / `.lib`, ELF `.o`, `ar` archives
@@ -1566,6 +1577,11 @@ the main commands; new rows can add a `GOLDEN[]` line.
   critical-edge splitting); single-use values are inlined when nothing between definition and use writes a variable
   they read or (for loads / calls) has side effects. Web widths narrow `__int64` registers used only as 32-bit to
   `int` variables.
+- 2026-12-01 — **ODR rule**: types local to one .cpp live in `namespace { }`; header types are unique project-wide
+  and get an area prefix when a short name is taken (`DcTok` decompiler, `LsTok` listing, `PpTok` preprocessor,
+  `AbiCc` ABI rows vs `CallConv` declared conventions in types/, `PirOpFlags`, `ExportCallEdge`). Same-named types in
+  two files let the linker merge their inline / template code (garbled decompiler tokens after the first merge).
+  `tests/test_odr.cpp` scans src/, tools/, tests/ for namespace-scope duplicates.
 - 2026-12-01 — **Value-set analysis** = bounds from dominating conditional branches + evaluation of the target
   expression per index (tables read from non-writable image memory, ≤ 1024 cases). Results are exported per
   function (`DecompOut.indirect`), not yet fed back into the analysis.

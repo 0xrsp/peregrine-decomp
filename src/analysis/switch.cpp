@@ -16,6 +16,7 @@ static constexpr u32 MAX_PATH = 40;
 static constexpr u32 MAX_UNBOUNDED = 512;
 static constexpr u32 MAX_BOUND = 4096;
 
+namespace {
 enum VKind : u8 {
     VK_SYM,                 // opaque value with an identity
     VK_CONST,
@@ -23,10 +24,12 @@ enum VKind : u8 {
     VK_SUM,                 // entry + constant base
     VK_PTR,                 // value loaded from a fixed address (function pointer variable): c = its VA
 };
+}  // namespace
 
 // Where an opaque value came from: jumps through values that never touched a table are dispatch / tail calls.
 enum VOrigin : u8 { ORG_OTHER, ORG_INIT, ORG_MEM, ORG_CALL };
 
+namespace {
 struct Val {
     u8 kind;
     u8 origin;              // VK_SYM: VOrigin
@@ -48,6 +51,7 @@ struct IndexBound {         // what is known about an index identity
     u8 index_size;
     u32 rel_base_id;        // the index table was read assuming this unknown base register holds __ImageBase
 };
+}  // namespace
 
 struct StackSlot {          // [rsp+X] / [rbp+X] spill slots (unoptimized code keeps the index there)
     u8 base;
@@ -55,6 +59,7 @@ struct StackSlot {          // [rsp+X] / [rbp+X] spill slots (unoptimized code k
     Val v;
 };
 
+namespace {
 struct Slice {
     const Builder* b;
     Val regs[GPR_COUNT];
@@ -67,6 +72,7 @@ struct Slice {
     u32 cmp_id;
     u64 cmp_imm;
 };
+}  // namespace
 
 static Val fresh(Slice* s, u8 origin = ORG_OTHER) {
     Val v = {};
@@ -363,9 +369,11 @@ static void step(Slice* s, const X86Ins& in, bool taken) {
     if (!keeps_flags(in.kind)) s->cmp_valid = false;
 }
 
+namespace {
 struct JccRef {
     Rva target, from;
 };
+}  // namespace
 
 // Instruction ending exactly at `cur` that falls through into it.
 static bool fall_pred(const Builder* b, Rva cur, Rva* prev) {
@@ -425,6 +433,7 @@ static bool table_site_free(const Builder* b, u64 rva, u32 size) {
     return true;
 }
 
+namespace {
 enum Resolution : u8 {
     RES_NONE,               // not resolved (yet): stays pending
     RES_SWITCH,             // jump table: cases pushed
@@ -432,6 +441,7 @@ enum Resolution : u8 {
     RES_POINTER,            // through a function pointer variable: a tail call like jmp [slot]
     RES_COMPUTED,           // through a value from memory / a call: dispatch or tail call, not a table
 };
+}  // namespace
 
 // Tries to resolve the indirect jump insns[ii]. On success the cases are pushed as work.
 // Register `reg` reaches `from` unchanged from every entry within a few dozen instructions (all predecessors walked):

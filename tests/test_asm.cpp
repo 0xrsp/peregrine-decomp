@@ -5,9 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
 struct RoundTrip {
     u32 total, exact, semantic, failed;
 };
+}  // namespace
 
 // Distinct failure texts (mnemonic-level) are printed with -v.
 static void round_trip_fixture(const char* file, RoundTrip* rt) {
@@ -68,6 +70,7 @@ TEST(test_asm_round_trip, "asm: fixture round trip") {
     CHECKF(ok >= 99.0, "round trip %.2f%% (want >= 99%%)", ok);
 }
 
+namespace {
 struct AsmCase {
     Arch arch;
     u64 va;
@@ -75,6 +78,7 @@ struct AsmCase {
     u8 len;
     u8 bytes[15];
 };
+}  // namespace
 
 // Expected bytes from llvm-mc (-show-encoding).
 static const AsmCase s_asm_cases[] = {

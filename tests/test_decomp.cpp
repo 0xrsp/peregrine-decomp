@@ -8,12 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct DcFile {
     Program p;
     Analysis a;
     MapFile map;
     bool ok, has_map;
 };
+}  // namespace
 
 static bool dc_open(DcFile* d, const char* path, const char* map_path) {
     memset(d, 0, sizeof(*d));
@@ -133,8 +135,20 @@ TEST(test_decomp_semantics, "decomp semantics") {
         }
         if (dc_text(&f, &d, "dc_sum", &out, &t)) {
             CHECKF(out.nparams == 2, "%s dc_sum: %u params", base, out.nparams);
-            CHECKF(has(t, "do {") || has(t, "for (;;)"), "%s dc_sum: no loop", base);
+            CHECKF(has(t, "do {") || has(t, "for (;;)") || has(t, "while ("), "%s dc_sum: no loop", base);
         }
+        // struct recovery from [base + const] accesses
+        if (dc_text(&f, &d, "dc_struct", &out, &t)) {
+            CHECKF(has(t, "->field_0") && has(t, "->field_8") && has(t, "struct struct_1 *"), "%s dc_struct: no struct accesses", base);
+            CHECKF(out.structs.count && strstr(out.structs.data, "struct struct_1 {"), "%s dc_struct: no struct proposal", base);
+        }
+        // structured shapes (M8): loops with break, switch bodies, no leftover case gotos
+        if (dc_text(&f, &d, "dc_find", &out, &t)) {
+            CHECKF(has(t, "break;") && (has(t, "while (") || has(t, "do {") || has(t, "for (;;)")), "%s dc_find: loop / break", base);
+        }
+        if (dc_text(&f, &d, "dc_while", &out, &t)) CHECKF(has(t, "while (") || has(t, "for (;;)"), "%s dc_while: no loop", base);
+        if (dc_text(&f, &d, "dc_switch", &out, &t) && o2)
+            CHECKF(has(t, "case 3:\n") && !has(t, "case 3: goto"), "%s dc_switch: case bodies not inline", base);
         if (dc_text(&f, &d, "dc_branch", &out, &t) && o2) CHECKF(has(t, "else") && !has(t, "goto"), "%s dc_branch: not structured", base);
         if (dc_text(&f, &d, "dc_buffer", &out, &t)) {
             CHECKF(!has(t, "__debugbreak") && !has(t, "__report"), "%s dc_buffer: cookie check left", base);
@@ -170,6 +184,34 @@ TEST(test_decomp_semantics, "decomp semantics") {
     }
 }
 
+// C++ virtual calls through the vftable, C++ try / SEH __try regions from the EH metadata.
+TEST(test_decomp_cpp_eh, "decomp c++ / eh") {
+    struct Case { const char* file; const char* func; const char* want; };
+    static const Case cases[] = {
+        { "cpp_x64_o2", "?fx_total@@", "->__vftable[1](" },
+        { "cpp_x64_o2", "?fx_catches@@", "// try {" },
+        { "tls_seh_x64_o2", "fx_seh", "// __try {" },
+    };
+    for (const Case& c : cases) {
+        char exe[512], map[512], tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s.exe", c.file);
+        fixture_path(tmp, exe, sizeof(exe));
+        snprintf(tmp, sizeof(tmp), "%s.map", c.file);
+        fixture_path(tmp, map, sizeof(map));
+        DcFile f;
+        if (!dc_open(&f, exe, map) || !f.has_map) { CHECKF(false, "cannot open %s", exe); dc_close(&f); continue; }
+        Decompiler d;
+        CHECK(decomp_init(&d, &f.a, nullptr));
+        DecompOut out = {};
+        Vec<char> t = {};
+        if (dc_text(&f, &d, c.func, &out, &t)) CHECKF(has(t, c.want), "%s %s: no '%s'", c.file, c.func, c.want);
+        vec_free(&t);
+        decomp_out_free(&out);
+        decomp_free(&d);
+        dc_close(&f);
+    }
+}
+
 TEST(test_decomp_tokens, "decomp tokens") {
     char exe[512], map[512];
     fixture_path("decomp_x64_o2.exe", exe, sizeof(exe));
@@ -184,20 +226,20 @@ TEST(test_decomp_tokens, "decomp tokens") {
         const Rva callee = map_find(&f.map, "dc_args5");
         bool func_ref = false, param = false;
         for (u32 i = 0; i < out.toks.count; ++i) {
-            const Tok& k = out.toks.data[i];
-            func_ref |= k.kind == TK_FUNC && k.ref == callee;
-            param |= k.kind == TK_PARAM;
+            const DcTok& k = out.toks.data[i];
+            func_ref |= k.kind == DTK_FUNC && k.ref == callee;
+            param |= k.kind == DTK_PARAM;
         }
         CHECK(func_ref);
         CHECK(param);
     }
     // the ABI table
-    const CallConvDesc* w = abi_cc(CC_WIN64);
+    const CallConvDesc* w = abi_cc(ACC_WIN64);
     CHECK(w->int_arg_count == 4 && w->int_args[0] == AR_CX && w->stack_arg_offset == 0x28 && w->positional);
-    const CallConvDesc* s = abi_cc(CC_SYSV64);
+    const CallConvDesc* s = abi_cc(ACC_SYSV64);
     CHECK(s->int_arg_count == 6 && s->int_args[0] == AR_DI && !s->positional);
-    CHECK(abi_cc(CC_STDCALL)->callee_pops && !abi_cc(CC_CDECL)->callee_pops && abi_cc(CC_THISCALL)->int_args[0] == AR_CX);
-    CHECK(abi_default_cc(ABI_SYSV32, ARCH_X86) == CC_SYSV32 && abi_default_cc(ABI_NONE, ARCH_X64) == CC_WIN64);
+    CHECK(abi_cc(ACC_STDCALL)->callee_pops && !abi_cc(ACC_CDECL)->callee_pops && abi_cc(ACC_THISCALL)->int_args[0] == AR_CX);
+    CHECK(abi_default_cc(ABI_SYSV32, ARCH_X86) == ACC_SYSV32 && abi_default_cc(ABI_NONE, ARCH_X64) == ACC_WIN64);
     vec_free(&t);
     decomp_out_free(&out);
     decomp_free(&d);

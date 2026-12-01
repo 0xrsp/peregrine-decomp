@@ -37,6 +37,7 @@ bool dec_reserve(DecBuf* b, u64 want, u64 cap) {
 
 // ---- checksums ----
 
+namespace {
 struct Crc32Table {
     u32 t[256];
     constexpr Crc32Table() : t() {
@@ -47,6 +48,7 @@ struct Crc32Table {
         }
     }
 };
+}  // namespace
 static constexpr Crc32Table CRC32;
 
 u32 crc32_ieee(u32 crc, const u8* p, u64 n) {

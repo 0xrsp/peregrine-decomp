@@ -3,9 +3,11 @@
 #include "ir/x86_code.h"
 #include <string.h>
 
+namespace {
 struct Decoders {
     ZydisDecoder d32, d64;
 };
+}  // namespace
 
 static Decoders make_decoders() {
     Decoders d;
@@ -177,7 +179,7 @@ i32 track_call_pop(Decompiler* dc, const FuncCode* c, const Track* t, const DIns
     DecompProto p;
     if (target != RVA_NONE && decomp_proto(dc, target, &p)) {
         if (p.stack_pop != 0xFFFF) return p.stack_pop;
-        const CallConvDesc* cc = abi_cc(p.cc == CC_DEFAULT ? dc->cc : (CallConv)p.cc);
+        const CallConvDesc* cc = abi_cc(p.cc == ACC_DEFAULT ? dc->cc : (AbiCc)p.cc);
         if (!cc->callee_pops) return 0;
         if (p.nargs != 0xFF) {
             u32 bytes = 0;

@@ -15,7 +15,7 @@ TEST(test_types_decomp_proto, "types decompiler prototypes") {
     if (!db) return;
     DecompProto p;
     CHECK(db_decomp_proto(db, types_test_rva("CreateFileW"), "CreateFileW", &p));
-    CHECK(p.nargs == 7 && p.ret == RET_INT && p.ret_size == 0 && p.cc == CC_DEFAULT && p.arg_kind[0] == ARGK_INT);
+    CHECK(p.nargs == 7 && p.ret == RET_INT && p.ret_size == 0 && p.cc == ACC_DEFAULT && p.arg_kind[0] == ARGK_INT);
     CHECK(p.arg_names[0] && !strcmp(p.arg_names[0], "lpFileName"));
     CHECK(db_decomp_proto(db, types_test_rva("fx_exported_add"), nullptr, &p) && p.nargs == 2 && p.arg_size[0] == 4);
     CHECK(db_decomp_proto(db, RVA_NONE, "sqrt", &p) && p.nargs == 1 && p.arg_kind[0] == ARGK_FLOAT && p.ret == RET_FLOAT);

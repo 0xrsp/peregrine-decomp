@@ -124,9 +124,11 @@ bool pir_dominates(const PirFunc* f, u32 a, u32 b) {
     return A.dom_pre <= Bk.dom_pre && Bk.dom_post <= A.dom_post;
 }
 
+namespace {
 struct Pair {
     u32 a, b;
 };
+}  // namespace
 
 bool pir_build_ssa(PirFunc* f) {
     pir_build_cfg_info(f);

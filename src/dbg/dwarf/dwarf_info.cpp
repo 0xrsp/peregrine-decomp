@@ -274,6 +274,7 @@ static bool attr_addr(const Unit* u, const Attr* a, u64* v) {
 
 // ---- per-DIE attribute summary ----------------------------------------------------------------------------
 
+namespace {
 struct DieInfo {
     const Attr *name, *linkage, *type, *low, *high, *ranges, *location, *frame_base, *origin, *spec, *const_value,
         *member_loc, *lower, *upper, *count, *containing, *signature, *byte_size, *bit_size, *data_bit_offset,
@@ -281,6 +282,7 @@ struct DieInfo {
         *stmt_list, *comp_dir, *producer, *language, *dwo_name;
     bool external, declaration, artificial, noreturn, prototyped, main, enum_class;
 };
+}  // namespace
 
 static void die_info(const Attr* attrs, u32 n, DieInfo* di) {
     memset(di, 0, sizeof(*di));
@@ -428,6 +430,7 @@ static u64 member_location(const Attr* a) {
 
 enum Role : u8 { R_UNIT, R_FUNC, R_BLOCK, R_AGG, R_ENUM, R_FUNC_TYPE, R_ARRAY, R_SCOPE, R_OTHER };
 
+namespace {
 struct Ctx {
     u32 func, block, type;
     u16 tag;
@@ -441,6 +444,7 @@ struct Walk {
     Attr attrs[MAX_ATTRS];
     u32 attr_count;
 };
+}  // namespace
 
 static u32 new_func(Walk* w, const Ctx* parent, u16 tag, u64 key) {
     DwBuild* b = w->b;

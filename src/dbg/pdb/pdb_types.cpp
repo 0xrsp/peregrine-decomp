@@ -17,12 +17,14 @@ static bool is_intro(u16 attr) {
     return mprop == 4 || mprop == 6;
 }
 
+namespace {
 struct TypeBuild {
     Pdb* pdb;
     PdbTypeTable* t;
     Vec<PdbMember> members;
     Vec<u32> refs;
 };
+}  // namespace
 
 // One field-list entry; false when the leaf is unknown (its size can't be known: the rest of the list is dropped).
 static bool parse_member(TypeBuild* tb, Rd* r) {
@@ -209,11 +211,13 @@ static const char* unique_key(const PdbType* t) {
 }
 
 // Open-addressing index of full UDT / enum definitions by one string key (first definition wins).
+namespace {
 struct NameIndex {
     u32* slots;                // type offsets (ti - begin), 0xFFFFFFFF = empty
     u32 cap;
     bool unique;               // keyed by unique name (else by plain name)
 };
+}  // namespace
 
 static const char* index_key(const NameIndex* x, const PdbType* t) { return x->unique ? unique_key(t) : t->name; }
 
@@ -445,11 +449,13 @@ u64 pdb_type_size(const Pdb* pdb, u32 ti) { return type_size(pdb, ti, 0); }
 
 // ---- names (LLVM's TypeNameComputer spelling, so tests can compare with llvm-pdbutil) ----------------------
 
+namespace {
 struct NameOut {
     char* buf;
     u32 cap, len;
     u32 steps;         // recursion budget: cyclic or fan-out-heavy type graphs (malformed input) stay linear
 };
+}  // namespace
 
 static void put(NameOut* o, const char* s) {
     while (*s && o->len + 1 < o->cap) o->buf[o->len++] = *s++;

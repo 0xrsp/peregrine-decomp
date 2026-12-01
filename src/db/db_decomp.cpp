@@ -8,14 +8,14 @@ bool db_decomp_proto(void* db, Rva target, const char* name, DecompProto* out);
 
 static u8 to_abi_cc(u8 cc, bool x86) {
     switch (cc) {
-    case DBCC_CDECL: return x86 ? CC_CDECL : CC_DEFAULT;
-    case DBCC_STDCALL: return x86 ? CC_STDCALL : CC_DEFAULT;
-    case DBCC_FASTCALL: return x86 ? CC_FASTCALL : CC_DEFAULT;
-    case DBCC_THISCALL: return x86 ? CC_THISCALL : CC_DEFAULT;
-    case DBCC_VECTORCALL: return x86 ? CC_VECTORCALL32 : CC_VECTORCALL64;
-    case DBCC_WIN64: return CC_WIN64;
-    case DBCC_SYSV: return x86 ? CC_SYSV32 : CC_SYSV64;
-    default: return CC_DEFAULT;
+    case DBCC_CDECL: return x86 ? ACC_CDECL : ACC_DEFAULT;
+    case DBCC_STDCALL: return x86 ? ACC_STDCALL : ACC_DEFAULT;
+    case DBCC_FASTCALL: return x86 ? ACC_FASTCALL : ACC_DEFAULT;
+    case DBCC_THISCALL: return x86 ? ACC_THISCALL : ACC_DEFAULT;
+    case DBCC_VECTORCALL: return x86 ? ACC_VECTORCALL32 : ACC_VECTORCALL64;
+    case DBCC_WIN64: return ACC_WIN64;
+    case DBCC_SYSV: return x86 ? ACC_SYSV32 : ACC_SYSV64;
+    default: return ACC_DEFAULT;
     }
 }
 

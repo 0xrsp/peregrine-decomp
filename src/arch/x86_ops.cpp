@@ -4,9 +4,11 @@
 #include <Zydis.h>
 #include <string.h>
 
+namespace {
 struct OpsDecoders {
     ZydisDecoder dec[2];        // [0] = 32-bit, [1] = 64-bit
 };
+}  // namespace
 
 static const OpsDecoders* decoders() {
     static const OpsDecoders d = [] {

@@ -14,12 +14,14 @@ typedef unsigned __int128 u128;
 static u32 vsz(const PirFunc* f, u32 v) { return f->vals.data[v].size; }
 static u128 mask128(u32 size) { return size >= 16 ? ~(u128)0 : (((u128)1) << (size * 8)) - 1; }
 
+namespace {
 struct Eval {
     PirFunc* f;
     u32 x;
     u128 xv;
     u32 steps;
 };
+}  // namespace
 
 static bool eval(Eval* e, u32 v, u128* out, u32 depth) {
     PirFunc* f = e->f;

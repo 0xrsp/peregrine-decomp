@@ -65,12 +65,14 @@ static void write_out(FILE* f, const Vec<char>& buf) {
 }
 
 // Removes global options from argv (in place); returns the remaining count.
+namespace {
 struct Globals {
     bool json, no_db, no_save, attach;
     const char* program;
     const char* project;
     const char* attach_target;
 };
+}  // namespace
 
 static int take_globals(int argc, char** argv, Globals* g) {
     int n = 0;

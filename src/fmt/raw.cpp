@@ -67,6 +67,7 @@ static bool first_record(const u8* t, u64 n, u8 lead, u8* rec, u32* len) {
            *len == (u32)rec[0] + 1u;
 }
 
+namespace {
 struct Chunk {
     u64 addr;
     u64 off;            // into the byte pool
@@ -76,6 +77,7 @@ struct Chunk {
 struct Span {
     u64 start, end;
 };
+}  // namespace
 
 static int cmp_span(const void* a, const void* b) {
     const Span* x = (const Span*)a;
@@ -497,11 +499,13 @@ static bool prologue(const u8* p, u64 avail, Arch arch) {
     return false;
 }
 
+namespace {
 struct VoteMap {                    // open addressing: candidate base -> votes
     u64* keys;
     u32* votes;
     u32 mask, used;
 };
+}  // namespace
 
 static void vote(VoteMap* m, u64 key) {
     u32 h = (u32)((key * 0x9E3779B97F4A7C15ull) >> 40) & m->mask;

@@ -129,12 +129,14 @@ static bool glob(const char* pat, u32 pn, const char* s, u32 sn) {
     return pi == pn;
 }
 
+namespace {
 struct TokSeq {
     const char* base;
     const u16* off;
     const u8* len;
     u32 count;
 };
+}  // namespace
 
 static inline bool tok_is(const TokSeq& t, u32 i, const char* s) {
     const u32 n = (u32)strlen(s);
@@ -203,10 +205,12 @@ bool insn_pattern_match(const InsnPattern* p, u32 idx, const char* insn_text) {
 }
 
 // Private formatter: rip-relative memory stays relative ([rip+0x10]), branch targets print as analysis names.
+namespace {
 struct PatFmt {
     ZydisFormatter fmt;
     ZydisFormatterFunc print_abs;
 };
+}  // namespace
 static thread_local PatFmt* t_fmt;
 
 static ZyanStatus fmt_append(ZyanString* s, const char* text) {

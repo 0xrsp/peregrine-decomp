@@ -97,6 +97,7 @@ void pdb_parse_names(Pdb* pdb) {
 
 // ---- DBI ------------------------------------------------------------------------------------------------------
 
+namespace {
 struct DbiHeader {
     i32 version_signature;
     u32 version_header;
@@ -108,6 +109,7 @@ struct DbiHeader {
     u16 flags, machine;
     u32 padding;
 };
+}  // namespace
 static_assert(sizeof(DbiHeader) == 64, "DBI header layout");
 
 struct Substream { const u8* p; u32 size; };

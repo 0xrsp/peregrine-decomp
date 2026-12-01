@@ -11,12 +11,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct Loaded {
     Program p;
     Analysis a;
     ProcFile procs;
     bool ok;
 };
+}  // namespace
 
 static bool load_fixture(Loaded* l, const char* exe) {
     *l = {};

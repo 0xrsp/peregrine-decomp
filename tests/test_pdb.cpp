@@ -13,10 +13,12 @@
 
 // ---- dump file helpers ---------------------------------------------------------------------------------------
 
+namespace {
 struct Text {
     char* data;
     u32 size;
 };
+}  // namespace
 
 static bool text_load(Text* t, const char* file) {
     *t = {};
@@ -77,10 +79,12 @@ static bool record_kind(const char* line, const char* prefix, char* out, u32 cap
     return n > 0;
 }
 
+namespace {
 struct PdbFx {
     const char* name;
     bool dumps;               // has the extra pdb.cmake dumps
 };
+}  // namespace
 
 static const PdbFx s_pdb_fixtures[] = {
     { "basic_x64_o2", true }, { "basic_x86_o2", true }, { "cpp_x64_o2", true }, { "cpp_x86_o2", true },

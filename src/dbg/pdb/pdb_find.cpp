@@ -17,6 +17,7 @@ void pdb_guid_age_string(const u8 guid[16], u32 age, char* out, u32 cap) {
              guid[11], guid[12], guid[13], guid[14], guid[15], age);
 }
 
+namespace {
 struct Search {
     const DebugInfo* dbg;
     const char* name;           // PDB file name (no directory)
@@ -24,6 +25,7 @@ struct Search {
     wchar_t* out;
     u32 out_cap;
 };
+}  // namespace
 
 // Candidate path (UTF-8): exists and matches GUID + age (info stream age, or the DBI age some linkers bump).
 static bool try_path(Search* s, const char* path) {

@@ -1,0 +1,5 @@
+# decomp_x64_o2.exe: il dc_mod5 --level ssa
+block 0 @00001040
+  00001040  t3 = trunc.4 rcx_0 @0
+  0000105A  t24 = srem.4 t3, 5:4
+  0000105C  ret t24

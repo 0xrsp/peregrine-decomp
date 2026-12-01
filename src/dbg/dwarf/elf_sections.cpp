@@ -9,11 +9,13 @@ static DwDecompressFn s_decompress;
 void dwarf_set_decompressor(DwDecompressFn fn) { s_decompress = fn; }
 DwDecompressFn dwarf_get_decompressor() { return s_decompress; }
 
+namespace {
 struct SecName {
     u8 id;
     const char* elf;            // ELF / PE name (also matched with ".dwo" suffix and as ".zdebug_*")
     const char* macho;          // Mach-O section name (16 chars max), null = none
 };
+}  // namespace
 
 static const SecName SEC_NAMES[] = {
     { DWS_INFO, ".debug_info", "__debug_info" },
@@ -140,11 +142,13 @@ static bool elf_phdr(const u8* f, u64 size, bool is64, u64 phoff, u32 entsize, u
     return true;
 }
 
+namespace {
 struct ElfSecFile {
     bool is64;
     u64 shoff, phoff;
     u32 shentsize, shnum, shstrndx, phentsize, phnum;
 };
+}  // namespace
 
 static bool elf_header(const u8* f, u64 size, ElfSecFile* e) {
     if (size < 52 || memcmp(f, "\x7F" "ELF", 4) != 0) return false;

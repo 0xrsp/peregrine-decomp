@@ -31,10 +31,12 @@ template <class T> static T* alloc(Arena* a, u64 n) {
 }
 
 // Compressed adjacency: items[first[k] .. first[k + 1]) belong to key k, in input order.
+namespace {
 struct Csr {
     u32* first;
     u32* items;
 };
+}  // namespace
 
 static bool csr_build(Arena* a, Csr* c, u32 keys, u32 count, const u32* key_of, const u32* value_of) {
     c->first = alloc<u32>(a, keys + 1);
@@ -54,6 +56,7 @@ static u32 f32_key(f32 f) {             // order-preserving bits for any finite 
     return (u & 0x80000000u) ? ~u : u | 0x80000000u;
 }
 
+namespace {
 struct KeyIdx {
     u32 key;
     u32 idx;
@@ -92,6 +95,7 @@ struct Ctx {
     KeyIdx* sort_buf; KeyIdx* sort_tmp; // scratch for radix sorts (vn + pm entries)
     u32 crossings;
 };
+}  // namespace
 
 static bool is_dummy(const Ctx* c, u32 v) { return v >= c->n; }
 static u32 layer_len(const Ctx* c, u32 L) { return c->layer_first[L + 1] - c->layer_first[L]; }
@@ -503,11 +507,13 @@ static f32 sep(const Ctx* c, u32 a, u32 b) {     // min distance between the cen
     return c->vw[a] * 0.5f + half_gap(c, a) + c->vw[b] * 0.5f + half_gap(c, b);
 }
 
+namespace {
 struct BkScratch {
     u32* root; u32* align; u8* conflict;
     u32* edge_from; u32* edge_to; f32* edge_w;
     u32* indeg; u32* queue; f32* xs;
 };
+}  // namespace
 
 // One of the four alignments: vertical from the top (`down` false: align with upper neighbors) or from the bottom,
 // horizontal from the left or the right (`right`: mirrored positions, x negated at the end).
@@ -672,11 +678,13 @@ static bool assign_x(Ctx* c) {
 
 // ---- 6. ports, tracks, y, polylines --------------------------------------------------------------------
 
+namespace {
 struct Seg {
     f32 x1, x2;                         // entering / leaving x (x1 == x2: straight, no track)
     u32 chan;                           // channel c lies above layer c (channel K below the last layer)
     u32 track;
 };
+}  // namespace
 
 static bool route(Ctx* c, Layout* out) {
     const u32 n = c->n, m = c->m, K = c->K;

@@ -32,6 +32,7 @@ static u32 gv_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
 static constexpr u32 CACHE_SLOTS = 6;
 static constexpr u32 MAX_AUTO_BLOCKS = 10000;     // bigger functions wait for a click (layout may take a while)
 
+namespace {
 struct GLine {
     Rva rva;                    // instruction (or block start for the header)
     const char* text;
@@ -58,11 +59,13 @@ struct CfgLayout {
     f32 char_w, line_h, pad;
     f64 ms;                     // layout time
 };
+}  // namespace
 
 static CfgLayout s_cache[CACHE_SLOTS];
 static u64 s_stamp;
 
 // View state of the panel.
+namespace {
 struct GraphViewState {
     GraphCanvas canvas;
     const CfgLayout* shown;     // layout the canvas position belongs to (identity: generation, func, font, addresses)
@@ -75,6 +78,7 @@ struct GraphViewState {
     u32 force_func;             // user asked to lay out a huge function
     char state[256];
 };
+}  // namespace
 static GraphViewState s_gv = { { 0.0f, ImVec2(0, 0), true }, nullptr, 0, NONE, 0.0f, false, RVA_NONE, false, false, NONE, {} };
 
 static const ImU32 COL_NODE_BG = IM_COL32(32, 35, 41, 255);

@@ -80,11 +80,11 @@ bool export_binexport(const Analysis* a, OutBuf* out, char* err, u32 err_cap);
 
 // ---- shared helpers ----
 
-struct CallEdge {
+struct ExportCallEdge {
     u32 from_func;      // caller function id
     Rva to;             // callee: function start, or the import slot (IAT / GOT) for calls through it
 };
 // Direct and import calls, sorted by (from_func, to), de-duplicated.
-void export_call_edges(const Analysis* a, Vec<CallEdge>* out);
+void export_call_edges(const Analysis* a, Vec<ExportCallEdge>* out);
 // Import at an IAT slot rva, or null.
 const Import* export_import_at(const Image* img, Rva slot);

@@ -21,6 +21,8 @@ struct DecompProto {
     bool variadic;
     const char* name;               // display name (null = analysis name)
     const char* arg_names[16];      // optional
+    char arg_type[16][40];          // optional C type text per argument ("LPCWSTR", "struct _FOO *"), "" = by size
+    char ret_type[40];
 };
 
 // Asked for every call target (function start or import IAT slot) and for the function being decompiled.
@@ -85,6 +87,7 @@ struct DecompOut {
     Vec<char> il[3];                // IL text: lifted, SSA + optimized, final (when requested)
     Vec<DecompIndirect> indirect;   // indirect jumps / calls resolved by value-set analysis
     Vec<Rva> targets;
+    Vec<char> structs;              // struct proposals from [base + const] accesses (C definitions)
     DecompStats stats;
     u32 nparams;
     u8 ret;                         // RetKind of the function itself

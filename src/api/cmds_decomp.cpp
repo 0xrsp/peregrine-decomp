@@ -70,7 +70,9 @@ static bool proto_from_typelib(void* user, Rva target, const char* name, DecompP
         out->arg_kind[i] = fl ? ARGK_FLOAT : ARGK_INT;
         out->arg_size[i] = (u8)(size && size <= 8 ? size : ptr);    // aggregates larger than 8 go by reference
         out->arg_names[i] = p.name ? lib->pool.data + p.name : nullptr;
+        types_print(lib, p.type, nullptr, out->arg_type[i], sizeof(out->arg_type[i]));
     }
+    types_print(lib, t.base, nullptr, out->ret_type, sizeof(out->ret_type));
     const u32 rt = types_resolve(lib, t.base);
     const u8 rk = lib->types.data[rt].kind;
     out->ret = rk == TK_VOID || !rt ? RET_VOID : rk == TK_FLOAT ? (img.arch == ARCH_X64 ? RET_FLOAT : RET_X87) : RET_INT;
@@ -134,6 +136,8 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
         out_json_str(o, "returns", rets[dout.ret < 5 ? dout.ret : 0]);
         decomp_join(&dout, &text);
         out_str(o, "code", text.data ? text.data : "");
+        // struct proposals (also printed above the function in the code)
+        if (dout.structs.count) out_json_str(o, "structs", dout.structs.data);
     } else {
         out_json_str(o, "level", IL_NAMES[level]);
         const Vec<char>& il = dout.il[level];

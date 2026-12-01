@@ -31,9 +31,11 @@ static bool fresh(CallCtx* x, u32 v, u32 call) {
             if (s[i] != v && !real_def(f, s[i]) && !pir_is_const(f, s[i])) return false;
         return true;
     }
-    const u32 di = f->vals.data[v].def;
-    if (d->block == c.block) return x->prev_call[call] == NONE || x->pos[di] > x->prev_call[call];
-    return x->prev_call[call] == NONE;
+    // same block: the lifter's write mask already said no; earlier blocks count when no call came in between
+    if (d->block == c.block || x->prev_call[call] != NONE) return false;
+    // a call output forwarded from an earlier block (xmm0 = zext(callout)) is no argument set up for this call
+    if ((d->kind == P_ZEXT || d->kind == P_INSERT) && !real_def(f, d->src[d->kind == P_INSERT ? 1 : 0])) return false;
+    return true;
 }
 
 static u32 scalar_arg(PirFunc* f, u32 call, u32 v, bool flt) {
@@ -93,8 +95,13 @@ void pir_prune_calls(PirFunc* f) {
         const u32* s = pir_srcs(f, op);
         for (u32 i = 0; i < total; ++i) src[i] = s[i];
         bool fi[8] = {}, ff[8] = {};
-        for (u32 i = 0; i < nint && i < 8; ++i) fi[i] = fresh(&x, src[2 + i], oi);
-        for (u32 i = 0; i < nflt && i < 8; ++i) ff[i] = fresh(&x, src[2 + nint + i], oi);
+        // set up for this call: written in the block since the previous call (lifter mask; copy propagation would
+        // hide `mov rcx, rax`), else defined in an earlier block when this is the block's first call
+        u64 mask = 0;
+        for (u32 m = 0; m + 1 < f->call_masks.count; m += 2)
+            if (f->call_masks.data[m] == oi) mask = f->call_masks.data[m + 1];
+        for (u32 i = 0; i < nint && i < 8; ++i) fi[i] = ((mask >> cc->int_args[i]) & 1) || fresh(&x, src[2 + i], oi);
+        for (u32 i = 0; i < nflt && i < 8; ++i) ff[i] = ((mask >> cc->float_args[i]) & 1) || fresh(&x, src[2 + nint + i], oi);
         u32 m = 0;
         nargs[m++] = src[0];
         nargs[m++] = src[1];

@@ -172,6 +172,7 @@ struct PirFunc {
     Vec<i32> escapes;               // stack offsets whose address is taken (input to the next lift)
     Vec<i32> esc_ranges;            // [lo, hi) pairs of stack bytes the lifter treats as memory
     Vec<u32> pending;               // (anchor op, new op) pairs inserted by passes, applied by pir_apply_inserts
+    Vec<u64> call_masks;            // (call op, registers written since the previous call) pairs from the lifter
     u8 ret_kind;                    // RetKind of this function (pir_fix_returns)
     u8 ret_size;
 

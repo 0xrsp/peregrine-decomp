@@ -137,6 +137,11 @@ TEST(test_decomp_semantics, "decomp semantics") {
             CHECKF(out.nparams == 2, "%s dc_sum: %u params", base, out.nparams);
             CHECKF(has(t, "do {") || has(t, "for (;;)") || has(t, "while ("), "%s dc_sum: no loop", base);
         }
+        // struct recovery from [base + const] accesses
+        if (dc_text(&f, &d, "dc_struct", &out, &t)) {
+            CHECKF(has(t, "->field_0") && has(t, "->field_8") && has(t, "struct struct_1 *"), "%s dc_struct: no struct accesses", base);
+            CHECKF(out.structs.count && strstr(out.structs.data, "struct struct_1 {"), "%s dc_struct: no struct proposal", base);
+        }
         // structured shapes (M8): loops with break, switch bodies, no leftover case gotos
         if (dc_text(&f, &d, "dc_find", &out, &t)) {
             CHECKF(has(t, "break;") && (has(t, "while (") || has(t, "do {") || has(t, "for (;;)")), "%s dc_find: loop / break", base);
@@ -172,6 +177,34 @@ TEST(test_decomp_semantics, "decomp semantics") {
             for (const char* bad : STACK_ARTIFACTS) CHECKF(!has(t, bad), "%s %s: stack artifact '%s'", base, n, bad);
             CHECKF(!out.warn[0], "%s %s: warning %s", base, n, out.warn);
         }
+        vec_free(&t);
+        decomp_out_free(&out);
+        decomp_free(&d);
+        dc_close(&f);
+    }
+}
+
+// C++ virtual calls through the vftable, C++ try / SEH __try regions from the EH metadata.
+TEST(test_decomp_cpp_eh, "decomp c++ / eh") {
+    struct Case { const char* file; const char* func; const char* want; };
+    static const Case cases[] = {
+        { "cpp_x64_o2", "?fx_total@@", "->__vftable[1](" },
+        { "cpp_x64_o2", "?fx_catches@@", "// try {" },
+        { "tls_seh_x64_o2", "fx_seh", "// __try {" },
+    };
+    for (const Case& c : cases) {
+        char exe[512], map[512], tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s.exe", c.file);
+        fixture_path(tmp, exe, sizeof(exe));
+        snprintf(tmp, sizeof(tmp), "%s.map", c.file);
+        fixture_path(tmp, map, sizeof(map));
+        DcFile f;
+        if (!dc_open(&f, exe, map) || !f.has_map) { CHECKF(false, "cannot open %s", exe); dc_close(&f); continue; }
+        Decompiler d;
+        CHECK(decomp_init(&d, &f.a, nullptr));
+        DecompOut out = {};
+        Vec<char> t = {};
+        if (dc_text(&f, &d, c.func, &out, &t)) CHECKF(has(t, c.want), "%s %s: no '%s'", c.file, c.func, c.want);
         vec_free(&t);
         decomp_out_free(&out);
         decomp_free(&d);

@@ -41,10 +41,10 @@ bool is_not_func(const Builder* b, Rva rva) {
 
 // Sorted by rva; the first label at an address wins.
 void sort_labels(Builder* b) {
-    Vec<Label>* v = &b->d.labels;
+    Vec<MetaLabel>* v = &b->d.labels;
     if (v->count > 1) {
-        Label* tmp = (Label*)malloc((size_t)v->count * sizeof(Label));
-        if (tmp) radix_sort(v->data, tmp, v->count, [](const Label& l) { return l.rva; });
+        MetaLabel* tmp = (MetaLabel*)malloc((size_t)v->count * sizeof(MetaLabel));
+        if (tmp) radix_sort(v->data, tmp, v->count, [](const MetaLabel& l) { return l.rva; });
         free(tmp);
     }
     u32 n = 0;

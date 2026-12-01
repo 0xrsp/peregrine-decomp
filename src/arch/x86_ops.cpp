@@ -147,6 +147,75 @@ bool x86_writes_gpr(const X86Ins* in, u8 gpr) {
     return false;
 }
 
+// One-byte opcodes with a ModRM byte (bit per opcode).
+static bool modrm_1byte(u8 op) {
+    if (op < 0x40) return (op & 7) < 4;                         // ALU r/m forms
+    switch (op) {
+        case 0x62: case 0x63: case 0x69: case 0x6B: case 0xC0: case 0xC1: case 0xC4: case 0xC5: case 0xC6: case 0xC7:
+        case 0xD0: case 0xD1: case 0xD2: case 0xD3: case 0xF6: case 0xF7: case 0xFE: case 0xFF:
+            return true;
+        default:
+            return (op >= 0x80 && op <= 0x8F) || (op >= 0xD8 && op <= 0xDF);
+    }
+}
+
+// Byte-level screen (the bytes were decoded once already; this only walks prefixes / opcode / ModRM).
+bool x86_may_use_stack(Arch arch, const u8* code, u32 avail) {
+    const bool x64 = arch == ARCH_X64;
+    u32 i = 0;
+    while (i < avail && i < 14) {                               // legacy prefixes
+        const u8 c = code[i];
+        if (c == 0x66 || c == 0x67 || c == 0xF0 || c == 0xF2 || c == 0xF3 || c == 0x2E || c == 0x36 || c == 0x3E ||
+            c == 0x26 || c == 0x64 || c == 0x65) ++i;
+        else break;
+    }
+    if (x64 && i < avail && (code[i] & 0xF0) == 0x40) ++i;     // REX
+    if (i >= avail) return true;
+    const u8 op = code[i++];
+    bool modrm;
+    if (op == 0x0F) {
+        if (i >= avail) return true;
+        const u8 op2 = code[i++];
+        if (op2 == 0x38 || op2 == 0x3A) {
+            ++i;                                                // three-byte maps: always ModRM
+            modrm = true;
+        } else {
+            if (op2 == 0xA0 || op2 == 0xA1 || op2 == 0xA8 || op2 == 0xA9 || op2 == 0x34 || op2 == 0x35) return true;  // push / pop fs, gs; sysenter / sysexit
+            if (op2 >= 0xC8 && op2 <= 0xCF) return (op2 & 7) == 4 || (op2 & 7) == 5;      // bswap esp / ebp
+            modrm = !(op2 == 0x05 || op2 == 0x06 || op2 == 0x07 || op2 == 0x08 || op2 == 0x09 || op2 == 0x0B ||
+                      op2 == 0x0E || (op2 >= 0x30 && op2 <= 0x37) || op2 == 0x77 || (op2 >= 0x80 && op2 <= 0x8F) ||
+                      op2 == 0xA2 || op2 == 0xAA);
+        }
+    } else {
+        if ((op & 0xF0) == 0x50 || op == 0x60 || op == 0x61 || op == 0x68 || op == 0x6A || op == 0x8F || op == 0x9C ||
+            op == 0x9D || op == 0x9A || op == 0xC2 || op == 0xC3 || op == 0xCA || op == 0xCB || op == 0xC8 || op == 0xC9 ||
+            op == 0xE8 || op == 0xCF)
+            return true;                                        // push / pop / call / ret / iret / enter / leave
+        if (op == 0x62 || op == 0xC4 || op == 0xC5) return true;     // EVEX / VEX (or BOUND / LES / LDS): unsure
+        if ((op & 0xF8) == 0xB8 || (op >= 0xA0 && op <= 0xA3)) return true;     // mov reg, imm; mov eax, [moffs]
+        if ((op & 0xF8) == 0x90) return (op & 7) == 4 || (op & 7) == 5;         // xchg eax, esp / ebp
+        if (!x64 && (op & 0xF0) == 0x40) return (op & 7) == 4 || (op & 7) == 5;   // inc / dec esp / ebp
+        modrm = modrm_1byte(op);
+        if (op == 0xFF && i < avail) {
+            const u8 r = (code[i] >> 3) & 7;
+            if (r == 2 || r == 3 || r == 6) return true;        // call / call far / push r/m
+        }
+    }
+    if (!modrm) return false;
+    if (i >= avail) return true;
+    const u8 m = code[i];
+    const u8 mod = m >> 6, reg = (m >> 3) & 7, rm = m & 7;
+    if (reg == 4 || reg == 5) return true;                      // rsp / rbp (or r12 / r13, ah / ch: harmless)
+    if (mod == 3) return rm == 4 || rm == 5;
+    if (rm == 4) {
+        if (i + 1 >= avail) return true;
+        const u8 sib = code[i + 1];
+        const u8 base = sib & 7, index = (sib >> 3) & 7;
+        return base == 4 || base == 5 || index == 5;
+    }
+    return rm == 5 && mod != 0;                                 // [rbp + disp]; mod 0 rm 5 is rip-relative / absolute
+}
+
 bool x86_is_unusual(u16 mnemonic) {
     switch ((ZydisMnemonic)mnemonic) {
         case ZYDIS_MNEMONIC_IN: case ZYDIS_MNEMONIC_INSB: case ZYDIS_MNEMONIC_INSD: case ZYDIS_MNEMONIC_INSW:

@@ -1,5 +1,6 @@
 // Format detection and loader dispatch (PLAN.md §6.10).
 #include "fmt/image.h"
+#include "fmt/raw.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -19,7 +20,8 @@ Format image_detect(const u8* data, u64 size) {
             const u32 filetype = size >= 16 ? rd32(data + 12) : 0;
             return filetype == 1 ? FMT_MACHO_OBJ : FMT_MACHO;     // MH_OBJECT
         }
-        if (m == 0xBEBAFECA) return FMT_MACHO;                    // fat header (big-endian CAFEBABE)
+        if (m == 0xBEBAFECA || m == 0xBFBAFECA) return FMT_MACHO; // fat header (big-endian CAFEBABE / CAFEBABF)
+        if (size >= 16 && !memcmp(data, "dyld_v1", 7)) return FMT_MACHO;     // dyld shared cache
     }
     if (size >= 8 && !memcmp(data, "!<arch>\n", 8)) return FMT_COFF_OBJ;   // ar archive (.lib / .a): coff_load
     if (size >= 20) {
@@ -27,6 +29,8 @@ Format image_detect(const u8* data, u64 size) {
         if (machine == 0x14C || machine == 0x8664) return FMT_COFF_OBJ;
         if (rd16(data) == 0 && rd16(data + 2) == 0xFFFF) return FMT_COFF_OBJ;  // bigobj / import object header
     }
+    // Intel HEX, S-records, boot sectors, option ROMs, flash images, zip, UEFI volumes / capsules (fmt/raw.cpp).
+    if (raw_detect(data, size) != RAW_FLAT) return FMT_RAW;
     return FMT_UNKNOWN;
 }
 

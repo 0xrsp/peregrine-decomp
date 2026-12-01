@@ -40,6 +40,8 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_ORPHAN = 1 << 8,               // code not reachable from any known function start
     FN_JUMP = 1 << 9,                 // jump target that starts after inter-function padding (tail-called leaf)
     FN_SYMBOL = 1 << 10,              // file symbol table / function-starts table (non-PE formats)
+    FN_USER = 1 << 11,                // created by the user (database, PLAN.md §6.2)
+    FN_PDB = 1 << 12,                 // PDB procedure / function public
     FN_GAP = 1 << 13,                 // gap analysis: unclaimed code after padding with a plausible prologue
     FN_VTABLE = 1 << 14,              // slot of an RTTI-described vftable
     FN_EH = 1 << 15,                  // EH funclet (filter / finally / catch / unwind) from exception metadata
@@ -88,6 +90,8 @@ struct StrLit {
     u8 enc;                           // StrEnc
 };
 
+struct ObjcSend;
+
 struct AnalysisStats {
     f64 ms_discover, ms_cfg, ms_xrefs, ms_strings, ms_depth, ms_total;   // ms_depth: EH tables + RTTI + frames
     u32 rounds;                       // discovery rounds until the noreturn set was stable
@@ -109,12 +113,13 @@ struct Analysis {
     Xref* xrefs; u32 xref_count;      // sorted by (to, from)
     u32* xrefs_by_from;               // indices into xrefs, sorted by (from, to)
     StrLit* strings; u32 string_count;   // sorted by rva
+    ObjcSend* objc_sends; u32 objc_send_count;   // objc_msgSend sites with a known selector (objc.h), by call
     // Analysis depth (depth.h)
     SwitchTable* switches; u32 switch_count;     // recovered jump tables, sorted by jmp
     EhTables eh;
     RttiTables rtti;
     FrameTables frames;
-    Label* labels; u32 label_count;              // metadata labels (vftables, RTTI / EH structures), sorted by rva
+    MetaLabel* labels; u32 label_count;              // metadata labels (vftables, RTTI / EH structures), sorted by rva
     AnalysisStats stats;
 };
 
@@ -128,8 +133,26 @@ struct AnalysisProgress {             // written by the analysis thread, read by
     std::atomic<bool> cancel;         // set by the UI to stop early
 };
 
-// Runs the full auto-analysis. `progress` may be null. False when cancelled or out of memory (`a` is then freed).
-bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress);
+// User edits that steer re-analysis (built from the database user tables, db_analysis_options).
+struct AnalysisRange {
+    Rva rva;
+    u32 size;
+};
+struct UserFuncHint {
+    Rva start;
+    Rva end;                          // RVA_NONE: extent by flow; else unowned code up to `end` joins the function
+};
+struct AnalysisOptions {
+    const UserFuncHint* funcs; u32 func_count;          // create function (FN_USER seeds)
+    const Rva* deleted; u32 deleted_count;              // sorted: never a function start (code joins the previous function)
+    const Rva* code; u32 code_count;                    // define code: decoded, not a function start
+    const AnalysisRange* data; u32 data_count;          // define data / string, undefine: never decoded
+    const AnalysisRange* strings; u32 string_count;     // define string: a string literal starts here
+};
+
+// Runs the full auto-analysis. `progress` and `opts` may be null. False when cancelled or out of memory (`a` is
+// then freed).
+bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, const AnalysisOptions* opts = nullptr);
 void analysis_free(Analysis* a);
 
 // ---- queries (binary searches over the sorted tables) ----

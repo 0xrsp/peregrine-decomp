@@ -403,7 +403,8 @@ static bool plausible_case(const Image* img, Rva jmp, Rva t) {
     if ((t > jmp ? t - jmp : jmp - t) > 0x10000) return false;
     if (t + 3 > img->mem_size) return false;
     const u8* p = img->mem + t;
-    return !(p[0] == 0x55 && ((p[1] == 0x8B && p[2] == 0xEC) || (p[1] == 0x89 && p[2] == 0xE5)));
+    const u8* q = p[0] == 0x55 && p[1] == 0x48 && t + 4 <= img->mem_size ? p + 1 : p;     // x64: push rbp; REX.W mov
+    return !(p[0] == 0x55 && ((q[1] == 0x8B && q[2] == 0xEC) || (q[1] == 0x89 && q[2] == 0xE5)));
 }
 
 static bool valid_target(const Builder* b, ExecRange* ex, const RtFunc* jrt, Rva t) {
@@ -565,6 +566,7 @@ static u8 resolve_one(Builder* b, u32 ii, const JccRef* refs, u32 nrefs) {
             if (!bound && !has_reloc(img, (Rva)site)) break;
             tva = ptr == 4 ? (e & 0xFFFFFFFFull) : e;
         } else {
+            if (img->reloc_count && has_reloc(img, (Rva)site)) break;     // relative entries are never relocated
             const u64 off = v.sext ? (u64)(i64)(i32)(u32)e : (e & 0xFFFFFFFFull);
             tva = v.c + off;
             if (ptr == 4) tva &= 0xFFFFFFFFull;
@@ -614,7 +616,9 @@ bool resolve_table_now(Builder* b, u32 ii) {
 
 u32 resolve_switches(Builder* b) {
     Vec<u32>* pending = &b->d.ind_jumps;
-    if (!pending->count) return 0;
+    // Pending jumps failed with exactly this code: nothing to gain from another try until more is decoded.
+    if (!pending->count || b->insns.count == b->d.sw_tried_insns) return 0;
+    b->d.sw_tried_insns = b->insns.count;
     // Conditional jumps by target: the guard of a table block that is reached by `jbe` / `jb`.
     Vec<JccRef> refs = {};
     for (u32 i = 0; i < b->insns.count; ++i) {

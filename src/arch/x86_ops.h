@@ -66,6 +66,10 @@ bool x86_decode_at(const Image* img, Rva rva, X86Ins* out);
 // The operand writes this GPR (explicitly or as a hidden operand).
 bool x86_writes_gpr(const X86Ins* in, u8 gpr);
 
+// Cheap byte-level screen of a decoded instruction (`avail` = its length): false when the instruction certainly neither addresses memory through rsp / rbp
+// nor reads / writes rsp / rbp (or the stack implicitly) and isn't `mov reg, imm`. Conservative: true when unsure.
+bool x86_may_use_stack(Arch arch, const u8* code, u32 avail);
+
 // Instructions that practically never occur in compiled user-mode code (I/O, segment loads, BCD, far control
 // transfers, privileged ones): decoding them suggests data, not code (gap analysis).
 bool x86_is_unusual(u16 mnemonic);

@@ -32,7 +32,7 @@ void names_build(NameIndex* x, const Analysis* a) {
     const Program* p = a->prog;
     for (u32 i = 0; i < p->sym_count; ++i) {
         const Symbol& s = p->syms[i];
-        add(x, s.rva, s.kind == SYM_EXPORT ? NAME_EXPORT : s.kind == SYM_IMPORT ? NAME_IMPORT : NAME_ENTRY, s.name);
+        add(x, s.rva, s.kind == SYM_EXPORT ? NAME_EXPORT : s.kind == SYM_IMPORT ? NAME_IMPORT : s.kind == SYM_PDB ? NAME_FUNC : NAME_ENTRY, s.name);
     }
     char buf[256];
     for (u32 f = 0; f < a->func_count; ++f) {
@@ -44,6 +44,10 @@ void names_build(NameIndex* x, const Analysis* a) {
     for (u32 s = 0; s < a->string_count; ++s) add(x, a->strings[s].rva, NAME_STRING, an_name_at(a, a->strings[s].rva, buf, sizeof(buf)));
 }
 
+void names_add(NameIndex* x, Rva rva, u8 kind, const char* text) {
+    add(x, rva, kind, text);
+}
+
 void names_free(NameIndex* x) {
     vec_free(&x->entries);
     vec_free(&x->pool);
@@ -51,7 +55,7 @@ void names_free(NameIndex* x) {
 }
 
 const char* name_kind_label(u8 kind) {
-    static const char* const labels[NAME_KIND_COUNT] = { "entry", "export", "function", "import", "segment", "function", "string" };
+    static const char* const labels[NAME_KIND_COUNT] = { "entry", "export", "function", "import", "segment", "function", "string", "user" };
     return kind < NAME_KIND_COUNT ? labels[kind] : "?";
 }
 

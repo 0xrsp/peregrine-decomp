@@ -20,6 +20,7 @@ struct Builder {
     const Image* img;
     Analysis* a;
     AnalysisProgress* progress;
+    const AnalysisOptions* opts;      // never null inside a run (empty options when the caller passed none)
     u8* bytes;                        // a->bytes
 
     Vec<Seed> seeds;                  // function starts (fixed ones + discovered call targets / data pointers)
@@ -55,6 +56,7 @@ bool run_worklist(Builder* b);                // discover.cpp: decodes everythin
 
 bool cancelled(const Builder* b);
 bool is_noreturn_target(const Builder* b, Rva rva);
+bool is_user_deleted(const Builder* b, Rva rva);   // user deleted the function at rva
 
 void collect_fixed_seeds(Builder* b);         // discover.cpp: entry, exports, .pdata, TLS, CFG, SafeSEH
 bool discover(Builder* b);                    // discover.cpp: one recursive-descent round over all seeds

@@ -107,6 +107,7 @@ struct EhTables {
 struct RttiClass {                  // one TypeDescriptor; sorted by type_desc
     Rva type_desc;
     const char* name;               // decorated: ".?AVFxCircle@@"
+    const char* display;            // demangled: "FxCircle" (the decorated name when it doesn't demangle)
     Rva hierarchy;                  // ClassHierarchyDescriptor, RVA_NONE if never seen
     u32 attributes;                 // CHD attributes (multiple / virtual inheritance)
     u32 first_base, base_count;     // RttiBase (BaseClassArray order: the class itself first)
@@ -126,6 +127,7 @@ struct Vtable {                     // sorted by rva
     u32 offset;                     // COL offset of this vftable inside the complete object
     u32 slot_count;
     const char* name;               // decorated vftable name: "??_7FxCircle@@6B@"
+    const char* display;            // demangled: "FxCircle::`vftable'"
 };
 
 struct RttiTables {
@@ -173,7 +175,7 @@ struct FrameTables {
 
 // ---- labels for metadata (RTTI structures, vtables, EH tables) ----
 
-struct Label {                      // sorted by rva
+struct MetaLabel {                  // sorted by rva
     Rva rva;
-    const char* name;
+    const char* name;               // demangled when possible
 };

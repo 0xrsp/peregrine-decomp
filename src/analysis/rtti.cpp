@@ -1,11 +1,12 @@
 // MSVC RTTI (PLAN.md §6.5 step 10): every relocated pointer in data that points at a Complete Object Locator
 // (x64: signature 1 + self RVA; x86: signature 0 + relocated pointers) marks a vftable right after it. The COL
 // leads to the TypeDescriptor (decorated name ".?AVName@@") and the ClassHierarchyDescriptor (base class array
-// with PMD offsets). Vftable slots are seeded as functions every round. Names stay decorated until the demangler
-// lands: vftables "??_7Name@@6B@" (or "6BBase@@@" for secondary vftables), COLs "??_R4", type descriptors "??_R0",
-// hierarchies "??_R3", base class arrays "??_R2", base class descriptors "??_R1".
+// with PMD offsets). Vftable slots are seeded as functions every round. Raw names are decorated: vftables
+// "??_7Name@@6B@" (or "6BBase@@@" for secondary vftables), COLs "??_R4", type descriptors "??_R0", hierarchies
+// "??_R3", base class arrays "??_R2"; labels and `display` fields hold the demangled form ("Name::`vftable'").
 #include "analysis/internal.h"
 #include "core/sort.h"
+#include "demangle/demangle.h"
 #include <stdio.h>
 
 static constexpr u32 MAX_NAME = 1024;
@@ -93,12 +94,21 @@ static u32 class_of(RttiCtx* c, ClassIndex* ix, Rva td) {
     return d->classes.count - 1;
 }
 
-static void add_label(Builder* b, Rva rva, const char* fmt, const char* a, const char* x = "") {
+static const char* keep(Builder* b, const char* s) {
+    return arena_strdup(&b->a->arena, s, strlen(s));
+}
+
+// Demangled form of a decorated name (arena copy), or the decorated name itself when it doesn't demangle.
+static const char* pretty(Builder* b, const char* raw) {
+    char out[MAX_NAME + 64];
+    return demangle(raw, out, sizeof(out), DEM_NAME_ONLY) && out[0] ? keep(b, out) : keep(b, raw);
+}
+
+static void add_label(Builder* b, Rva rva, const char* fmt, const char* a) {
     char tmp[MAX_NAME + 64];
-    const int len = snprintf(tmp, sizeof(tmp), fmt, a, x);
-    if (len <= 0) return;
-    const char* s = arena_strdup(&b->a->arena, tmp, (u64)(len < (int)sizeof(tmp) ? len : (int)sizeof(tmp) - 1));
-    if (s) vec_push(&b->d.labels, Label{ rva, s });
+    const int len = snprintf(tmp, sizeof(tmp), fmt, a);
+    if (len <= 0 || len >= (int)sizeof(tmp)) return;
+    if (const char* s = pretty(b, tmp)) vec_push(&b->d.labels, MetaLabel{ rva, s });
 }
 
 // "Name@@" part of ".?AVName@@".
@@ -126,7 +136,6 @@ static void read_hierarchy(RttiCtx* c, ClassIndex* ix, u32 cls, Rva chd) {
         const u32 bc = class_of(c, ix, btd);
         if (bc == NONE) break;
         vec_push(&d->bases, RttiBase{ bc, w[0], (i32)w[1], (i32)w[2], (i32)w[3], w[4] });
-        add_label(b, bcd, "??_R1%s", bare(d->classes.data[bc].name));
     }
     RttiClass* k = &d->classes.data[cls];       // (re-fetch: class_of may have grown the vector)
     k->hierarchy = chd;
@@ -219,15 +228,30 @@ bool rtti_scan(Builder* b) {
         }
         char tmp[MAX_NAME + 64];
         int len = base ? snprintf(tmp, sizeof(tmp), "??_7%s6B%s@", bare(k.name), bare(base)) : snprintf(tmp, sizeof(tmp), "??_7%s6B@", bare(k.name));
-        v->name = len > 0 ? arena_strdup(&b->a->arena, tmp, (u64)(len < (int)sizeof(tmp) ? len : (int)sizeof(tmp) - 1)) : nullptr;
-        if (v->name) vec_push(&d->labels, Label{ v->rva, v->name });
+        if (len <= 0 || len >= (int)sizeof(tmp)) continue;
+        v->name = keep(b, tmp);
+        v->display = pretty(b, tmp);
+        if (v->display) vec_push(&d->labels, MetaLabel{ v->rva, v->display });
         len = base ? snprintf(tmp, sizeof(tmp), "??_R4%s6B%s@", bare(k.name), bare(base)) : snprintf(tmp, sizeof(tmp), "??_R4%s6B@", bare(k.name));
-        if (len > 0) {
-            const char* s = arena_strdup(&b->a->arena, tmp, (u64)(len < (int)sizeof(tmp) ? len : (int)sizeof(tmp) - 1));
-            if (s) vec_push(&d->labels, Label{ v->col, s });
-        }
+        if (len > 0 && len < (int)sizeof(tmp))
+            if (const char* s = pretty(b, tmp)) vec_push(&d->labels, MetaLabel{ v->col, s });
     }
-    for (u32 i = 0; i < d->classes.count; ++i) add_label(b, d->classes.data[i].type_desc, "??_R0%s@8", d->classes.data[i].name + 1);
+    for (u32 i = 0; i < d->classes.count; ++i) {
+        RttiClass& k = d->classes.data[i];
+        // ".?AUName@@" demangles to "struct Name `RTTI Type Descriptor Name'": keep just the qualified name.
+        char out[MAX_NAME + 64];
+        if (demangle(k.name, out, sizeof(out), DEM_NAME_ONLY) && out[0]) {
+            char* s = out;
+            static const char* const KEYWORDS[] = { "struct ", "class ", "union ", "enum " };
+            for (const char* kw : KEYWORDS)
+                if (!strncmp(s, kw, strlen(kw))) { s += strlen(kw); break; }
+            if (char* tail = strstr(s, " `RTTI")) *tail = 0;
+            k.display = keep(b, s);
+        } else {
+            k.display = keep(b, k.name);
+        }
+        add_label(b, k.type_desc, "??_R0%s@8", k.name + 1);
+    }
     vec_free(&meta);
     free(ix.slots);
 

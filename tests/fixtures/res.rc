@@ -1,0 +1,57 @@
+// Resource fixture for the PE extras (tests/fixtures/pe_extra.cmake, tests/test_pe_extra.cpp). No #include: llvm-rc
+// runs without the SDK headers, so styles are numeric.
+1 ICON "res.ico"
+
+100 DIALOGEX 0, 0, 200, 80
+STYLE 0x80C80048
+CAPTION "Peregrine Dialog"
+FONT 9, "Segoe UI"
+BEGIN
+    DEFPUSHBUTTON "OK", 1, 140, 60, 50, 14
+    LTEXT "Hello resources", 101, 10, 10, 150, 10
+    EDITTEXT 102, 10, 30, 150, 12
+END
+
+101 DIALOG 0, 0, 100, 50
+STYLE 0x80C80000
+CAPTION "Classic"
+BEGIN
+    PUSHBUTTON "Cancel", 2, 10, 10, 50, 14
+END
+
+STRINGTABLE
+BEGIN
+    1 "first string"
+    2 "second string"
+    17 "string seventeen"
+END
+
+1 24 "res.manifest"
+
+1 VERSIONINFO
+FILEVERSION 1, 2, 3, 4
+PRODUCTVERSION 5, 6, 7, 8
+FILEFLAGSMASK 0x3F
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Peregrine Test"
+            VALUE "FileDescription", "Resource fixture"
+            VALUE "FileVersion", "1.2.3.4"
+            VALUE "ProductName", "peregrine-decomp"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+MYDATA RCDATA
+BEGIN
+    "raw resource bytes\0"
+END

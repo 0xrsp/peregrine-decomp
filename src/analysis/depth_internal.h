@@ -31,6 +31,7 @@ struct DepthState {
     Vec<u32> ind_jumps;                 // insn indices of indirect jumps not resolved yet
     Vec<SwitchTable> switches;
     u32 computed_jumps;                 // indirect jumps through pointers / values that are not tables
+    u32 sw_tried_insns;                 // insns.count at the last resolve_switches pass (nothing new: skip)
     // eh.cpp
     Vec<ChunkLink> links;               // per round
     Vec<Rva> not_funcs;                 // per round, sorted after eh_seed: call targets that are funclet bodies
@@ -56,7 +57,7 @@ struct DepthState {
     Vec<Frame> frames;
     Vec<FrameSlot> slots;
     // labels from all passes
-    Vec<Label> labels;
+    Vec<MetaLabel> labels;
 };
 
 void depth_free(DepthState* d);

@@ -134,8 +134,11 @@ static void step(FrameCtx* c, Frame* fr, const X86Ins& in, SpState* st, i32* eax
         *cookie_gpr = d.reg;
         return;
     }
-    if (in.kind == X86K_MOV && two && d.type == XOP_REG && d.reg == GPR_AX && s.type == XOP_IMM) *eax_const = (i32)s.imm;
-    else if (x86_writes_gpr(&in, GPR_AX) && in.kind != X86K_CALL) *eax_const = UNKNOWN;
+    // __chkstk / _alloca_probe size: `mov eax, N` right before the call (x64: and through it to `sub rsp, rax`).
+    const i32 eax_in = *eax_const;
+    *eax_const = UNKNOWN;
+    if (in.kind == X86K_MOV && two && d.type == XOP_REG && d.reg == GPR_AX && s.type == XOP_IMM && s.imm >= 0x1000 && s.imm < 0x1000000)
+        *eax_const = (i32)s.imm;
 
     auto sp_add = [&](i64 v) { if (st->sp != UNKNOWN) st->sp = (i32)(st->sp + v); };
     switch (in.kind) {
@@ -152,7 +155,7 @@ static void step(FrameCtx* c, Frame* fr, const X86Ins& in, SpState* st, i32* eax
             if (two && is_sp(d)) {
                 const i64 sign = in.kind == X86K_ADD ? 1 : -1;
                 if (s.type == XOP_IMM) sp_add(sign * (i64)s.imm);
-                else if (s.type == XOP_REG && s.reg == GPR_AX && *eax_const != UNKNOWN) sp_add(sign * *eax_const);  // x64 __chkstk
+                else if (s.type == XOP_REG && s.reg == GPR_AX && eax_in != UNKNOWN) sp_add(sign * eax_in);  // x64 __chkstk
                 else { st->sp = UNKNOWN; fr->flags |= FRF_DYNAMIC; }
                 return;
             }
@@ -194,11 +197,11 @@ static void step(FrameCtx* c, Frame* fr, const X86Ins& in, SpState* st, i32* eax
                 return;
             }
             // x86 _chkstk / _alloca_probe move esp by eax themselves.
-            if (ptr == 4 && *eax_const != UNKNOWN && *eax_const >= 0x1000 && !(*eax_const & 3)) {
-                sp_add(-(i64)*eax_const);
-                fr->alloc += (u32)*eax_const;
+            if (ptr == 4 && eax_in != UNKNOWN && !(eax_in & 3)) {
+                sp_add(-(i64)eax_in);
+                fr->alloc += (u32)eax_in;
             }
-            *eax_const = UNKNOWN;
+            if (ptr == 8) *eax_const = eax_in;
             return;
         case X86K_RET:
             return;
@@ -264,6 +267,11 @@ static void frame_of(FrameCtx* c, u32 fi) {
             u8 cookie_gpr = GPR_NONE;
             for (u32 k = 0; k < blk.insn_count; ++k) {
                 const Insn& ci = b->insns.data[blk.first_insn + k];
+                // Most instructions never touch rsp / rbp: a cheap decode screens them out before the full one.
+                if (ci.target != img->security_cookie && !x86_may_use_stack(img->arch, img->mem + ci.rva, ci.len)) {
+                    eax_const = UNKNOWN;
+                    continue;
+                }
                 X86Ins in;
                 if (!x86_decode_at(img, ci.rva, &in)) break;
                 const bool seh = c->ptr == 4 && in.kind == X86K_CALL && seh_prolog_call(b, ci.rva);

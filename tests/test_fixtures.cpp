@@ -263,7 +263,9 @@ void test_fixtures() {
         wchar_t wpath[1024];
         wide_from_utf8(wpath, 1024, path);
         char err[256];
-        if (!program_open(&fx.p, wpath, err, sizeof(err))) {
+        LoadOptions opts = {};
+        opts.no_debug_info = true;          // the analysis on its own; with PDB seeds: tests/test_pdb.cpp
+        if (!program_open(&fx.p, wpath, err, sizeof(err), &opts)) {
             CHECKF(false, "%s: %s", d->file, err);
             continue;
         }

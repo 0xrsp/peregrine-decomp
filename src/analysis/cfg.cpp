@@ -28,6 +28,7 @@ void collect_noreturn(Builder* b, Vec<Rva>* out) {
         if (!img->imports[i].by_ordinal && is_noreturn_import(img->imports[i].name)) vec_push(out, img->imports[i].iat);
     for (u32 i = 0; i < b->funcs.count; ++i)
         if (b->funcs.data[i].flags & FN_NORETURN) vec_push(out, b->funcs.data[i].start);
+    for (u32 i = 0; i < b->prog->pdb_noreturn_count; ++i) vec_push(out, b->prog->pdb_noreturn[i]);
     if (out->count < 2) return;
     Rva* tmp = (Rva*)malloc((size_t)out->count * sizeof(Rva));
     if (tmp) radix_sort_u32(out->data, tmp, out->count);
@@ -161,6 +162,22 @@ static void claim(Builder* b, u32* owner, Vec<u32>* stack, u32 func, u32 entry) 
     }
 }
 
+// Owner the user asked for of an unclaimed block: the user function whose explicit end covers it, or for the
+// start of a deleted function, the function owning the block before it. NONE when the user said nothing.
+static u32 user_owner(Builder* b, const u32* owner, u32 bi, u32 nseeded) {
+    const AnalysisOptions* o = b->opts;
+    const Rva start = b->blocks.data[bi].start;
+    for (u32 i = 0; i < o->func_count; ++i) {
+        const UserFuncHint& h = o->funcs[i];
+        if (h.end != RVA_NONE && start > h.start && start < h.end) {
+            const u32 f = func_at(b->funcs.data, nseeded, h.start);
+            if (f != NONE) return f;
+        }
+    }
+    if (bi > 0 && is_user_deleted(b, start)) return owner[bi - 1];
+    return NONE;
+}
+
 struct SortKey {
     u64 key;
     u32 index;
@@ -190,7 +207,7 @@ static u32* assign_blocks(Builder* b) {
             continue;
         }
         const u32 bi = block_at(blocks, nb, s.rva);
-        if (bi == NONE) continue;
+        if (bi == NONE || is_user_deleted(b, s.rva)) continue;
         Func* f = vec_push(&b->funcs);
         if (!f) { free(seeds); free(owner); return nullptr; }
         f->start = s.rva;
@@ -217,7 +234,8 @@ static u32* assign_blocks(Builder* b) {
         // Unreached code inside a .pdata range (chained chunk, or an __except body inside its primary range) belongs
         // to the root function.
         const RtFunc* rt = image_rtfunc_at(b->img, blocks[bi].start);
-        const u32 root = rt ? func_at(b->funcs.data, nseeded, rt->root) : NONE;
+        u32 root = rt ? func_at(b->funcs.data, nseeded, rt->root) : NONE;
+        if (root == NONE) root = user_owner(b, owner, bi, nseeded);
         if (root != NONE) {
             claim(b, owner, &stack, root, bi);
             continue;
@@ -359,6 +377,8 @@ void name_functions(Builder* b) {
         Func* fn = &b->funcs.data[f];
         const Symbol* s = program_symbol_at(b->prog, fn->start);
         if (s && s->kind == SYM_EXPORT) fn->name = s->name;
+        for (const Symbol* e = b->prog->syms + b->prog->sym_count; !fn->name && s && s < e && s->rva == fn->start; ++s)
+            if (s->kind == SYM_PDB) fn->name = s->name;     // PDB name when there is no export name
         if (fn->insn_count != 1) continue;
         const Insn& in = b->insns.data[b->blocks.data[fn->first_block].first_insn];
         if (in.flow != FLOW_JMP_IND || in.target == RVA_NONE) continue;

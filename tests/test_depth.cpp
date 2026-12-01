@@ -1,5 +1,6 @@
 // Analysis depth (PLAN.md §8 M4): jump tables, gap analysis, EH metadata, RTTI, stack frames on the fixtures.
 #include "test.h"
+#include "api/api.h"
 #include "arch/x86_ops.h"
 #include <stdio.h>
 #include <string.h>
@@ -133,10 +134,12 @@ static void check_rtti_fixture(const char* file, bool x64) {
         CHECKF(vt->name && !strcmp(vt->name, "??_7FxCircle@@6B@"), "%s: vftable name %s", file, vt->name ? vt->name : "(null)");
         CHECK(an_vtable_at(a, vt->rva) == vt);
         const char* label = an_label_at(a, vt->rva);
-        CHECKF(label && !strcmp(label, "??_7FxCircle@@6B@"), "%s: vftable label", file);
-        char buf[64];
-        const char* n = an_name_at(a, vt->col, buf, sizeof(buf));
-        CHECKF(n && !strncmp(n, "??_R4FxCircle@@", 15), "%s: COL label %s", file, n ? n : "(null)");
+        CHECKF(label && vt->display && !strcmp(label, vt->display) && !strcmp(label, "FxCircle::`vftable'"), "%s: vftable label %s", file,
+               label ? label : "(null)");
+        const char* n = an_label_at(a, vt->col);
+        CHECKF(n && !strncmp(n, "FxCircle::`RTTI Complete Object Locator", 39), "%s: COL label %s", file, n ? n : "(null)");
+        const char* disp = a->rtti.classes[circle].display;
+        CHECKF(disp && disp[0] != '.' && strstr(disp, "FxCircle"), "%s: class display name %s", file, disp ? disp : "(null)");
         u64 slot = 0;
         image_read_ptr(&fx.p.img, vt->rva + (x64 ? 8 : 4), &slot);
         const Rva area = map_find(&fx.map, "area@FxCircle");
@@ -289,4 +292,46 @@ TEST(test_eh, "exception handling") {
         }
     }
     depth_close(&fx);
+}
+
+// ---- commands (src/api/cmds_depth.cpp) ----
+
+static bool depth_cmd(CmdCtx* ctx, const char* line, const char* want, bool json = false) {
+    CmdOut o;
+    out_init(&o, json, 0);
+    const bool ok = cmd_run_line(ctx, line, &o);
+    const bool found = ok && o.buf.data && strstr(o.buf.data, want);
+    CHECKF(found, "`%s` should print \"%s\"%s%s", line, want, ok ? "" : ": ", ok ? "" : o.err);
+    out_free(&o);
+    return found;
+}
+
+TEST(test_depth_commands, "depth commands") {
+    CmdCtx ctx;
+    ctx_init(&ctx, SRC_CLI);
+    ctx.deterministic = true;
+    char path[512], err[512];
+    if (ctx_open(&ctx, fixture_path("cpp_x64_o2.exe", path, sizeof(path)), nullptr, false, err, sizeof(err))) {
+        ctx.db_path[0] = 0;
+        depth_cmd(&ctx, "classes Fx", "FxCircle");
+        depth_cmd(&ctx, "classes Circle", ": FxShape  at +0");
+        depth_cmd(&ctx, "vtables FxCircle --slots", "FxCircle::area");
+        depth_cmd(&ctx, "vtables --json", "\"decorated\":\"??_7FxCircle@@6B@\"", true);
+        depth_cmd(&ctx, "eh fx_catches", "catch (std::exception)");
+        depth_cmd(&ctx, "frame fx_catches", "return address at 0");
+        depth_cmd(&ctx, "info", "computed");
+    } else {
+        CHECKF(false, "open cpp_x64_o2.exe: %s", err);
+    }
+    ctx_free(&ctx);
+    ctx_init(&ctx, SRC_CLI);
+    ctx.deterministic = true;
+    if (ctx_open(&ctx, fixture_path("switch_x64_o2.exe", path, sizeof(path)), nullptr, false, err, sizeof(err))) {
+        ctx.db_path[0] = 0;
+        depth_cmd(&ctx, "switches fx_sw", "fx_sw_two_level  index ");
+        depth_cmd(&ctx, "switches --json", "\"kind\":\"table-rel\"", true);
+    } else {
+        CHECKF(false, "open switch_x64_o2.exe: %s", err);
+    }
+    ctx_free(&ctx);
 }

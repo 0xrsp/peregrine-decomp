@@ -356,6 +356,9 @@ bool types_from_pdb(TypeTable* t, const Pdb* pdb, DebugTypes* out) {
     for (u32 i = 0; i < pdb->proc_count; ++i) {
         const PdbProc& pr = pdb->procs[i];
         if (pr.rva == RVA_NONE || !pr.name || !pr.name[0]) continue;
+        // Assembly procedures (CV_CFL_MASM modules: CRT strlen, memcpy, ...) carry a placeholder `void ()` type, not a
+        // prototype: leave them to the type libraries.
+        if (pr.module < pdb->module_count && pdb->modules[pr.module].language == 0x03) continue;
         const u32 f = proc_type(&c, pr);
         drain(&c);
         if (!f) continue;

@@ -1243,24 +1243,3 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
         }
     }
 }
-
-bool listing_operand_value(ListingIndex* ix, Rva insn, u8 operand, u64* value) {
-    const u32 line = listing_line_of(ix, insn);
-    const LsLine* l = line != NONE ? listing_line(ix, line) : nullptr;
-    if (!l || l->kind != LK_INSN || l->rva != insn) return false;
-    ListingFormat fmt = {};
-    fmt.no_equates = true;
-    static LsLineText t;
-    listing_format(ix, l, &fmt, &t);
-    for (u32 i = 0; i < t.tok_count; ++i) {
-        const LsTok& k = t.toks[i];
-        if (k.kind != LT_NUM || k.operand != operand) continue;
-        char num[40];
-        const u32 n = k.len < sizeof(num) - 1 ? k.len : (u32)sizeof(num) - 1;
-        memcpy(num, t.text + k.start, n);
-        num[n] = 0;
-        *value = _strtoui64(num, nullptr, 0);
-        return true;
-    }
-    return false;
-}

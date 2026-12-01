@@ -699,7 +699,8 @@ Parity scope per area: §1.1. Numbers for every milestone: §14.
   patching (assemble, NOP, branch inversion, hex editing, patched-file export), export / symbol import, Open as
   dialog, Members panel (containers, UEFI, fat slices), Memory map panel (edits saved as `UT_MEMMAP` ops), Symbols
   tree, Decompiler / IL / Types / Stack frame panels, Project panel (`app/project_ui.cpp`), Diff window.
-  *Open*: rebindable keys, search over the decompiler output, decompiler line → address mapping.
+  *Open*: rebindable keys, search over the decompiler output, decompiler view ↔ listing sync per line (the core
+  line map `DecompOut.lines` exists; the panel doesn't use it yet).
 - **M3 — Database, annotations, MCP** — *done*. String pool, hash map, JSON; user tables + grouped undo / redo log
   with source GUI / CLI / agent; `.pgdb` (header + directory + POD blobs, atomic save) including the cached
   auto-analysis (`db/an_cache.*`: reopen adopts it when the inputs match, §6.3, §14); names / labels / comments /
@@ -731,8 +732,12 @@ Parity scope per area: §1.1. Numbers for every milestone: §14.
 - **M8 — Decompiler II** — *mostly done*. Structuring (if / else, `&&` / `||` chains, loops with break / continue,
   switch), prototype-typed variables, interprocedural parameter / return types, struct proposals, C++ virtual calls,
   ObjC sends, `try` / `__except` / `__finally` / `catch` regions from SEH / FuncInfo / LSDA, copy coalescing,
-  variable renames (`rename_var`, UT_VARNAME, GUI hook), source lines from PDB / DWARF / Go. *Open*: irreducible
-  regions (still gotos), catch bodies inlined from funclets / landing pads, x86 SEH try levels as blocks.
+  variable renames (`rename_var`, UT_VARNAME, GUI hook), source lines from PDB / DWARF / Go, equate names per
+  operand (`const_name`), a line map (`DecompOut.lines`: token run + instruction range per output line, JSON
+  `"lines"`), MSVC x64 catch / `__finally` funclets (<= 400 instructions, one level) decompiled and inlined into
+  their handler blocks, a per-session type cache in the GUI. *Open*: irreducible regions (gotos, no node splitting),
+  `__except` handlers inside the function and Itanium landing pads inlined (still references), x86 SEH try levels
+  as blocks.
 - **M9 — ELF + objects** — *done*. ELF loader (`fmt/elf*.cpp`), COFF `.obj` / bigobj / import objects, `ar`
   archives (GNU / BSD / MSVC / thin) with the GUI Members panel, x86 PIC base tracking, immediate-address xrefs,
   DWARF 2–5 reader + CFI + separate debug files + Go pclntab wired into program symbols and seeds, Itanium RTTI and
@@ -1463,8 +1468,14 @@ the main commands; new rows can add a `GOLDEN[]` line.
   lines (`LISTING_ITEM_MAX_LINES` 224). Formatting caches the last item's `db_data_lines`.
 - 2026-12-01 — **Equates**: listing tokens carry their operand index (commas at bracket depth 0), numbers are
   replaced by `db_equate_for` names when the instruction has an `UT_EQUATE` record; `ListingFormat.no_equates`
-  gives the raw text (the picker reads values from it). Decompiler numbers have no instruction / operand, so a
-  number equal to an equated operand value of the same function (not 0 / 1) shows the same name.
+  gives the raw text (the picker reads values from it). The decompiler names immediates itself
+  (`DecompOptions.const_name = db_decomp_const_name`, per instruction operand; the GUI worker calls it under the
+  database lock and copies the text); the earlier by-value matching in the GUI is gone.
+- 2026-12-01 — **Decompiler type cache in the GUI**: each session owns a `DecompTypeCache` (decomp_types_new) for its
+  current analysis generation and `db.types_version`; a new generation or a type edit replaces it (freed while the
+  worker is idle, with the worker's Decompiler that points at it), `before_free` drops it with its generation. Only
+  the worker uses it (one decompile at a time). Cached results are keyed by analysis, function and a fingerprint of
+  types_version + stack variables + variable renames + equates.
 - 2026-12-01 — **Stack variables** are a user table (`UT_STACKVAR`, after `UT_VARNAME`; rva = function start, sub =
   entry-sp offset, v0 name, v1 C type) with the `set_stack_var` row; the Stack frame panel edits them in place. The
   listing names `[rsp+X]` / `[fp+X]` operands from them (sp before each instruction tracked over the function's CFG
@@ -1521,6 +1532,23 @@ the main commands; new rows can add a `GOLDEN[]` line.
   Discovery keeps a decode cache across rounds (raw `x86_decode` results by address over the executable span);
   the crypto immediate scan screens instructions by a 64 Ki-bit filter over the constants' low 32 bits (and their
   negations) before decoding.
+- 2026-12-01 — **Discovery rounds stay full re-runs, made cheaper; no incremental re-discovery.** A round's
+  tables depend on decode *order*, not only on what is reachable: the first stream to reach overlapping bytes
+  wins, switch tables found in some code mark bytes other paths must respect, gap analysis and x86 data pointers
+  look at what is already claimed, seeds and EH links follow discovery order. Re-splitting only after calls to
+  newly-noreturn functions would give a different (if similar) result, and the fixpoint itself can differ.
+  Bit-identical speedups instead: (1) a round is skipped when no decoded instruction targets an address whose
+  noreturn status changed (the round would replay the previous one decision for decision; counts as run);
+  (2) the cross-round decode cache is pre-filled from `.pdata` ranges on jobs (a memo of `x86_decode`, filled
+  only where discovery would decode with the same 15 available bytes); (3) instructions are gathered in address
+  order through a per-round position map instead of radix-sorted. Verified by hashing every table (bytes, insns,
+  blocks, edges, funcs + names, xrefs, strings, switches, frames, EH, labels, signatures, crypto, overlaps, stats)
+  on System32 x64 / SysWOW64 DLLs and all 112 fixtures, with and without jobs: identical to before.
+- 2026-12-01 — **Signature prefix index.** Each set gets, at open, groups of signatures by which of their first 12
+  bytes `pattern_ok` checks (mask clipped to the length), sorted by those masked bytes, with a 64 Ki-bit filter for
+  larger groups. A lookup visits only signatures whose checked prefix equals the code's, in index order (the
+  order of the former linear scan: candidate order decides ties), so results are identical. shell32: 24 M
+  candidate checks per round → a few hundred thousand.
 
 - 2026-12-01 — **Analysis cache in the `.pgdb`** (§6.3, §7 reopen target): the whole generation is cached, not
   selected tables, because every table is cheap to copy and partial caches would need per-pass invalidation. Strings
@@ -1562,6 +1590,23 @@ hashes of file and image + SHA-256 of the key material) and copying the tables. 
 Tests: exact round trips (write → read → write is byte-identical) on PE x64 / x86 + PDB, ELF, Mach-O and Go
 fixtures, 600 corrupted / re-hashed blobs per run, reopen through the CLI context (rename survives, a define
 misses the cache, its undo hits it again, no PDB → miss).
+
+### Cheaper discovery rounds + signature index (2026-12-01, release, best of 8–10, shared machine)
+
+Totals incl. load (jobs / `PG_NO_JOBS=1`), same machine state for each pair; tables bit-identical to before:
+
+| Binary | Before (jobs / single) | After (jobs / single) |
+|---|---|---|
+| ntdll x64 | 125–129 / 150–152 | **115** / ~150 |
+| kernelbase x64 | ~160–180 / ~190–200 | **~150** / ~190 |
+| shell32 x64 | 379–430 / 496–531 | **325** / ~490 |
+
+Per pass (ms) after, best runs: ntdll jobs — prepare (incl. parallel pre-decode) ~12, worklist ~36 (was ~47),
+cfg ~39–52 (noisy), signatures ~3; shell32 jobs — prepare ~33, worklist ~86 (was ~160), cfg ~90 (was 96–111),
+signatures ~17 (was 50–62, single-threaded as well). The round skip does not fire on ntdll / kernelbase / shell32
+(their last noreturn change is reached by code), so the remaining cost there is two to three full rounds of
+worklist + cfg (~60 % of single-threaded ntdll). Single-threaded totals barely move apart from signatures: the
+wins are the parallel pre-decode and the signature index.
 
 ### Analysis performance pass (2026-12-01, release, best of 10, machine shared with other builds)
 

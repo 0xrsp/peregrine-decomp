@@ -83,8 +83,36 @@ static void free_builder(Builder* b) {
     vec_free(&b->sig_tries);
     vec_free(&b->overlaps);
     free(b->dc_index);
-    vec_free(&b->dc_insns);
+    free(b->ins_pos);
+    for (u32 i = 0; i < ARRAY_COUNT(b->dc_parts); ++i) vec_free(&b->dc_parts[i]);
     depth_free(&b->d);
+}
+
+// Does any decoded instruction target an address whose noreturn status differs between the sorted sets x and y?
+// Discovery consults the set only at call / jmp [slot] targets (and noreturn inference at tail jumps through slots),
+// so when none does, a round with y would replay this round decision for decision: same tables, same next set.
+static bool noreturn_change_reached(const Builder* b, const Vec<Rva>& x, const Vec<Rva>& y) {
+    Vec<Rva> delta = {};
+    u32 i = 0, j = 0;
+    while (i < x.count || j < y.count) {
+        if (j == y.count || (i < x.count && x.data[i] < y.data[j])) vec_push(&delta, x.data[i++]);
+        else if (i == x.count || y.data[j] < x.data[i]) vec_push(&delta, y.data[j++]);
+        else { ++i; ++j; }
+    }
+    bool hit = false;
+    for (u32 k = 0; k < b->insns.count && !hit && delta.count; ++k) {
+        const Rva t = b->insns.data[k].target;
+        if (t == RVA_NONE) continue;
+        u32 lo = 0, hi = delta.count;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (delta.data[mid] < t) lo = mid + 1;
+            else hi = mid;
+        }
+        hit = lo < delta.count && delta.data[lo] == t;
+    }
+    vec_free(&delta);
+    return hit;
 }
 
 static bool same(const Vec<Rva>& x, const Vec<Rva>& y) {
@@ -112,6 +140,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     Job crypto_job;
     job_start(&crypto_job, [](void* s) { crypto_scan_data((CryptoDataScan*)s); }, &crypto_data);
     collect_fixed_seeds(&b);
+    predecode(&b);
     prepare_signatures(&b);
     collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports
     if (!rtti_scan(&b)) {
@@ -145,7 +174,14 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         pass_time(&b, PASS_SIGS, t5);
         collect_noreturn(&b, &next);
         if (same(next, b.noret)) break;
+        // The confirmation round would reproduce this one exactly: adopt its result without running it (it still
+        // counts as a round, as it would have run).
+        const bool replay = !noreturn_change_reached(&b, b.noret, next);
         Vec<Rva> t = b.noret; b.noret = next; next = t;
+        if (replay) {
+            if (round + 1 < MAX_ROUNDS) a->stats.rounds = round + 2;
+            break;
+        }
     }
     vec_free(&next);
     // Stack frames only read the finished functions / blocks / instructions: they run on a job next to names,

@@ -153,8 +153,6 @@ struct ListingFormat {
 };
 
 void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* fmt, LsLineText* out);
-// Value of the number in operand `operand` of the instruction at `insn` as the listing shows it (false: none).
-bool listing_operand_value(ListingIndex* ix, Rva insn, u8 operand, u64* value);
 // Register family of a register name (1..), or 0 when it isn't a general / vector register.
 u8 listing_reg_family(const char* s, u32 len);
 // Address -> name for previews / hover: same names the listing prints.

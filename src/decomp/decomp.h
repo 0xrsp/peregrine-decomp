@@ -101,7 +101,15 @@ struct DecompIndirect {
     u32 first;
 };
 
+// One output line of the C text: its tokens and the instruction range its statement / condition came from (for
+// comments on lines and listing sync per statement). lo == RVA_NONE: no code (declarations, braces, labels).
+struct DecompLine {
+    u32 first_tok, tok_count;       // DecompOut.toks[first_tok, first_tok + tok_count), ends with the newline token
+    Rva lo, hi;                     // [lo, hi): lowest instruction start .. end of the highest instruction used
+};
+
 struct DecompOut {
+    Vec<DecompLine> lines;          // C text line by line (line i = i-th DTK_NEWLINE-terminated run of tokens)
     Vec<DcTok> toks;                  // C, one token per lexical item
     Vec<char> pool;                 // token text
     Vec<char> il[3];                // IL text: lifted, SSA + optimized, final (when requested)

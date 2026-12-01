@@ -695,8 +695,13 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `fmt/coff.cpp` (`.obj` + bigobj, `.pdata` extents, import objects), `fmt/ar.cpp` (GNU / BSD / MSVC / thin,
   `archive_list` / `archive_find`, `LoadOptions.member`), analysis: x86 PIC base tracking (`analysis/pic.cpp`),
   immediate-address xrefs for images without relocations (`analysis/immrefs.cpp`), ELF noreturn names, endbr
-  thunks. Fixtures: `tests/fixtures/elf.cmake`, truth from `llvm-nm`. Not done: CLI / GUI member browser and
-  ELF-aware `info` output (front-end owners), DWARF, x64 non-PIC absolute jump tables without relocations.
+  thunks. Fixtures: `tests/fixtures/elf.cmake`, truth from `llvm-nm`. Integration after the merge with the DWARF /
+  Mach-O / raw branches: `.eh_frame` seeds through the shared CFI parser (`fmt/ld_cfi.cpp`), `program_attach_dwarf`
+  (`dbg/dwarf/dwarf_program.cpp`: DWARF names + seeds `W` + `DW_AT_noreturn`, separate debug files via
+  `debug_file_find`, Go pclntab names, Mach-O `__eh_frame` starts, `program_line_at` over PDB / DWARF / Go), zlib /
+  zstd hooks for compressed sections (`fmt/decompress_hooks.cpp`), CT_AR / CT_FAT container rows, CLI / MCP load
+  options (`--format / --arch / --base / --entry / --member / --no-debug-info`), format-aware `info`, `members`,
+  `lines`. Not done: GUI member browser, x64 non-PIC absolute jump tables without relocations.
   Debug-info part done (2026-12-01, `src/dbg/dwarf/`, `src/analysis/gopclntab.*`): standalone section lookup
   (ELF / Mach-O incl. fat / PE-MinGW, `SHF_COMPRESSED` / `.zdebug` through `dwarf_set_decompressor`), DWARF 2–5
   reader into flat tables (units incl. type units / v4 `.debug_types` / split `.dwo`, subprograms + inlined
@@ -1041,6 +1046,22 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - 2026-12-01 — `main` of stripped ELF executables comes from the `_start` stub (decoded, not pattern-scanned):
   rdi / last push before the call to `__libc_start_main` (import, `@plt` stub or symbol); for musl static
   binaries (`jmp` to an unnamed function) only when rcx and r8 (init / fini) also point at code.
+- 2026-12-01 — One FDE reader: the loaders' `.eh_frame` seeds use `cfi_parse` over the laid-out image
+  (`ld_eh_frame_starts`), so relocated objects work and there is no second CIE / FDE parser.
+- 2026-12-01 — DWARF / Go attach like the PDB: `program_attach_dwarf` adds `SYM_DEBUG` names (after every other
+  kind at an address) and seeds `FN_DEBUG` (`W`), `DW_AT_noreturn` joins the noreturn set. DWARF only for linked
+  images (objects keep unrelocated DWARF) and for PE only without a PDB (MinGW). Separate files: build-id tree under
+  `%PEREGRINE_DEBUG_ROOT%`, `.gnu_debuglink` next to the binary. `LoadOptions.no_debug_info` skips DWARF and debug
+  files; Go pclntab names (gated on a "Go build" marker so other files skip the magic scan) and Mach-O `__eh_frame`
+  starts are image data and always used.
+- 2026-12-01 — Load options live in `CmdCtx.load` (CLI globals, MCP `open_binary` arguments); a member gets its own
+  database `<file>.<member>.pgdb`. `info` keeps the PE text unchanged (golden) and prints ELF / Mach-O / member /
+  DWARF / Go lines for other formats. `members` goes through `container_list` (ar / fat rows filled by
+  `fmt/ar_container.cpp`), `lines` through `program_line_at`.
+- 2026-12-01 — Struct names are global in C++ even in one `.cpp`: `Cand`, `ElfInfo`, `ElfShdr` defined in two files
+  made the linker share `Vec<T>` / `arena_push_array<T>` instantiations of different sizes (heap corruption on Go
+  binaries). Renamed; file-local helper structs need distinct names (remaining duplicates: `Ctx`, `Parser`, `Span`,
+  `CallEdge`, `Cand` in pdb_program / diff — check before using them with templates).
 - 2026-12-01 — **Mach-O layout**: `Image.segs` are the mapped *sections* (`__text`, `__stubs`, `__cstring`, ...; flags
   from the section attributes, so only instruction sections are code), plus section-less segments except
   `__LINKEDIT`; full segment / section names and everything Mach-O-only live in `MachoInfo` (`fmt/macho.h`,

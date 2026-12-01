@@ -106,10 +106,15 @@ history   <file> [--source gui|cli|agent]          the undo log with sources and
 save      <file> [path]                            save the database
 project-new <project.pgproj>  |  project-add <project> <binary>  |  project-list <project>  |  project-remove <project> <program>
 mcp [file] [--attach [pid]]                        MCP server on stdio, or bridge to a running GUI
+members   <archive>                                members of a .a / .lib, fat Mach-O, zip or firmware container
+lines     <file> <address>                         source file:line of an address, or every line of a function
 ```
 
 Options for every command: `--json` (JSON output), `--no-db` (ignore `<file>.pgdb`), `--no-save` (don't save
-edits), `--program P` (program of a project). Lists take `--cursor N` / `--limit N`. Edits are saved to
+edits), `--program P` (program of a project), and how the file is loaded: `--member M` (archive / container
+member or fat slice: name, path or `#index`), `--format F`, `--arch A`, `--base X`, `--entry X` (raw files,
+objects), `--no-debug-info` (no PDB / DWARF / separate debug files; debug files are also searched under
+`%PEREGRINE_DEBUG_ROOT%/.build-id`). Lists take `--cursor N` / `--limit N`. Edits are saved to
 `<file>.pgdb` next to the binary; opening the binary again loads them (re-analysis honours created / deleted
 functions and defines). Every edit is undoable and logged with its source (`cli`, `gui`, `agent`).
 

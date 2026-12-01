@@ -1,0 +1,153 @@
+#include "app/settings.h"
+#include "core/file.h"
+#include "imgui.h"
+#include "imgui_internal.h"
+#include <windows.h>
+#include <shlobj.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#pragma comment(lib, "ole32")       // CoTaskMemFree (SHGetKnownFolderPath)
+
+Settings g_settings;
+static char s_path[MAX_PATH * 3];
+static bool s_disabled;
+
+static void defaults() {
+    g_settings = {};
+    strcpy_s(g_settings.theme, "system");
+    g_settings.show_bytes = true;
+    g_settings.zoom = 1.0f;
+    g_settings.listings = 1;
+}
+
+// Portable when peregrine.ini sits next to the exe, else the roaming app data folder.
+static void find_path(const wchar_t* override_path) {
+    wchar_t path[MAX_PATH];
+    if (override_path) {
+        wcsncpy_s(path, override_path, _TRUNCATE);
+    } else {
+        GetModuleFileNameW(nullptr, path, MAX_PATH);
+        wchar_t* slash = wcsrchr(path, L'\\');
+        if (slash) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"peregrine.ini");
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+            PWSTR appdata = nullptr;
+            path[0] = 0;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata))) {
+                swprintf(path, MAX_PATH, L"%s\\peregrine", appdata);
+                CreateDirectoryW(path, nullptr);
+                wcscat_s(path, L"\\peregrine.ini");
+            }
+            CoTaskMemFree(appdata);
+        }
+    }
+    utf8_from_wide(s_path, sizeof(s_path), path);
+}
+
+// ---- ImGui settings handler: [Peregrine][Settings], [Peregrine][Recent] ----
+
+static void* read_open(ImGuiContext*, ImGuiSettingsHandler*, const char* name) {
+    if (!strcmp(name, "Settings")) return (void*)1;
+    if (!strcmp(name, "Recent")) {
+        g_settings.recent_count = 0;
+        return (void*)2;
+    }
+    return nullptr;
+}
+
+static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line) {
+    const char* eq = strchr(line, '=');
+    if (!eq) return;
+    const size_t klen = (size_t)(eq - line);
+    const char* v = eq + 1;
+    auto key = [&](const char* k) { return strlen(k) == klen && !strncmp(line, k, klen); };
+    if (entry == (void*)2) {
+        if (key("File") && g_settings.recent_count < RECENT_MAX && *v)
+            strncpy_s(g_settings.recent[g_settings.recent_count++], v, _TRUNCATE);
+        return;
+    }
+    int a, b, c, d, m;
+    if (key("Theme")) strncpy_s(g_settings.theme, v, _TRUNCATE);
+    else if (key("ShowBytes")) g_settings.show_bytes = atoi(v) != 0;
+    else if (key("Zoom")) {
+        const f32 z = (f32)atof(v);
+        g_settings.zoom = z >= 0.5f && z <= 3.0f ? z : 1.0f;
+    } else if (key("Window") && sscanf(v, "%d,%d,%d,%d,%d", &a, &b, &c, &d, &m) == 5 && c > 100 && d > 100) {
+        g_settings.has_placement = true;
+        g_settings.x = a; g_settings.y = b; g_settings.w = c; g_settings.h = d;
+        g_settings.maximized = m != 0;
+    } else if (key("Layout")) g_settings.layout_saved = atoi(v) != 0;
+    else if (key("Listings")) g_settings.listings = ((u32)atoi(v) & 0xF) | 1;
+}
+
+static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
+    out->appendf("[%s][Settings]\n", h->TypeName);
+    out->appendf("Theme=%s\n", g_settings.theme);
+    out->appendf("ShowBytes=%d\n", g_settings.show_bytes ? 1 : 0);
+    out->appendf("Zoom=%.2f\n", g_settings.zoom);
+    if (g_settings.has_placement)
+        out->appendf("Window=%d,%d,%d,%d,%d\n", g_settings.x, g_settings.y, g_settings.w, g_settings.h, g_settings.maximized ? 1 : 0);
+    out->appendf("Layout=1\n");
+    out->appendf("Listings=%u\n", g_settings.listings);
+    out->append("\n");
+    out->appendf("[%s][Recent]\n", h->TypeName);
+    for (u32 i = 0; i < g_settings.recent_count; ++i) out->appendf("File=%s\n", g_settings.recent[i]);
+    out->append("\n");
+}
+
+void settings_init(const wchar_t* path, bool disabled) {
+    defaults();
+    s_disabled = disabled && !path;
+    ImGuiSettingsHandler h;
+    h.TypeName = "Peregrine";
+    h.TypeHash = ImHashStr("Peregrine");
+    h.ReadOpenFn = read_open;
+    h.ReadLineFn = read_line;
+    h.WriteAllFn = write_all;
+    ImGui::AddSettingsHandler(&h);
+    ImGuiIO& io = ImGui::GetIO();
+    if (s_disabled) {
+        s_path[0] = 0;
+        io.IniFilename = nullptr;
+        return;
+    }
+    find_path(path);
+    io.IniFilename = s_path[0] ? s_path : nullptr;
+    if (s_path[0]) ImGui::LoadIniSettingsFromDisk(s_path);
+}
+
+const char* settings_path() { return s_path; }
+
+void settings_dirty() {
+    if (ImGui::GetCurrentContext()) ImGui::MarkIniSettingsDirty();
+}
+
+void settings_save() {
+    if (!s_disabled && s_path[0]) ImGui::SaveIniSettingsToDisk(s_path);
+}
+
+void settings_remove_recent(const char* path8) {
+    u32 n = 0;
+    for (u32 i = 0; i < g_settings.recent_count; ++i)
+        if (_stricmp(g_settings.recent[i], path8) != 0) {
+            if (n != i) memcpy(g_settings.recent[n], g_settings.recent[i], sizeof(g_settings.recent[0]));
+            ++n;
+        }
+    g_settings.recent_count = n;
+    settings_dirty();
+}
+
+void settings_add_recent(const char* path8) {
+    settings_remove_recent(path8);
+    const u32 keep = g_settings.recent_count < RECENT_MAX ? g_settings.recent_count : RECENT_MAX - 1;
+    memmove(g_settings.recent[1], g_settings.recent[0], keep * sizeof(g_settings.recent[0]));
+    strncpy_s(g_settings.recent[0], path8, _TRUNCATE);
+    g_settings.recent_count = keep + 1;
+    settings_dirty();
+}
+
+void settings_clear_recent() {
+    g_settings.recent_count = 0;
+    settings_dirty();
+}

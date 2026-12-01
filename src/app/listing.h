@@ -1,0 +1,139 @@
+#pragma once
+// Listing line model (PLAN.md §6.7). The listing shows every byte of every segment as *items* — instructions,
+// strings, pointers, import slots, byte runs (`db` lines, `dup` runs, `dup(?)` for uninitialized memory) — and
+// header lines in front of them: segment headers, function separators, labels (sub_ / loc_ / names) and their
+// xrefs. No ImGui in here (the tests compile it).
+//
+// Line index: the address space is cut into chunks of ~LISTING_CHUNK_LINES lines (chunk = rva -> first line),
+// built once per analysis generation on the worker thread. The lines of a chunk are generated on demand into a
+// small cache (item generation is deterministic from any item start), so a lookup — line -> item, address ->
+// line — costs two binary searches plus at most one chunk walk, for any binary size.
+//
+// The same walk fills the overview bins (byte class + entropy per bin over all segments) and per-segment entropy.
+#include "analysis/analysis.h"
+#include <atomic>
+
+enum LineKind : u8 {
+    LK_SEGMENT,             // "; segment .text ..." (first item of a segment)
+    LK_BLANK,
+    LK_RULE,                // function separator (drawn as a rule)
+    LK_LABEL,               // "sub_xxx:" — the item's name
+    LK_XREF,                // one reference to the item (Line.sub = index among the item's xrefs)
+    LK_XREF_MORE,           // "; ... N more"
+    // Item lines: one per item, the line a cursor sits on.
+    LK_INSN, LK_STRING, LK_PTR, LK_IMPORT, LK_BYTES, LK_DUP, LK_UNINIT,
+    LK_COUNT
+};
+inline bool lk_is_item(u8 kind) { return kind >= LK_INSN; }
+
+struct Line {
+    Rva rva;                // the item's start
+    u32 size;               // the item's size in bytes
+    u8 kind;                // LineKind
+    u8 sub;                 // LK_XREF: xref index; others 0
+    u16 pad;
+};
+
+struct ListingRange {       // one segment's bytes, clipped to the image; sorted, never overlapping
+    Rva start, end;
+    Rva init_end;           // bytes from here on are not backed by the file (shown as dup(?))
+    u32 seg;                // index into Image.segs
+};
+
+struct ListingChunk {
+    Rva start;              // first item
+    u32 first_line;
+    u32 line_count;
+    u32 range;
+};
+
+constexpr u32 LISTING_CHUNK_LINES = 256;
+constexpr u32 LISTING_ITEM_MAX_LINES = 12;
+constexpr u32 LISTING_CHUNK_MAX = LISTING_CHUNK_LINES + LISTING_ITEM_MAX_LINES;
+constexpr u32 LISTING_CACHE = 16;
+constexpr u32 LISTING_XREF_LINES = 3;           // xref lines under a label before "... N more"
+constexpr u32 OV_BINS_MAX = 4096;
+
+enum ByteClass : u8 { BC_UNEXPLORED, BC_CODE, BC_DATA, BC_STRING, BC_UNINIT, BC_COUNT };
+struct OvBin {
+    u8 cls;                 // dominant ByteClass
+    u8 entropy;             // 0..255 = 0..1 of the maximum for the bin's size
+};
+
+struct ListingCacheEntry {
+    u32 chunk;              // NONE = empty
+    u32 stamp;
+    Line lines[LISTING_CHUNK_MAX];
+};
+
+struct ListingIndex {
+    const Analysis* an;
+    Arena arena;
+    ListingRange* ranges; u32 range_count;
+    ListingChunk* chunks; u32 chunk_count;
+    u32 line_count;
+    u32 ptr_size;
+    u32 addr_digits;        // 8 or 16 hex digits for addresses
+    u64* range_offset;      // range_count + 1 prefix sums of range sizes: the overview's axis
+    u64 byte_count;
+    OvBin* bins; u32 bin_count; u32 bin_bytes;
+    f32* seg_entropy;       // per Image segment, bits per byte over its file bytes; < 0 when it has none
+    u32 item_count;
+    u32 class_bytes[BC_COUNT];
+    // UI-thread cache of generated chunk lines (the rest is immutable after listing_build).
+    ListingCacheEntry* cache;
+    u32 stamp;
+};
+
+// Builds the index for analysis `a`. False when cancelled or out of memory (the index is then freed).
+bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>* cancel);
+void listing_free(ListingIndex* ix);
+
+const Line* listing_line(ListingIndex* ix, u32 line);      // null past the end
+// Item line of the item containing `rva` (or the next item when rva is outside every segment); NONE if empty.
+u32 listing_line_of(ListingIndex* ix, Rva rva);
+// Item line at or after (dir > 0) / at or before (dir < 0) `line`; NONE if none.
+u32 listing_item_line(ListingIndex* ix, u32 line, int dir);
+// The item containing `rva`: its start and size; false outside every segment.
+bool listing_item_at(ListingIndex* ix, Rva rva, Rva* start, u32* size);
+
+// ---- overview axis (all ranges back to back) ----
+u64 listing_offset_of(const ListingIndex* ix, Rva rva);    // position of rva on the axis (clamped)
+Rva listing_rva_of_offset(const ListingIndex* ix, u64 off);
+
+// ---- line text ----
+
+enum TokKind : u8 {
+    TK_ADDR, TK_BYTES, TK_MNEMONIC, TK_CALL, TK_JUMP, TK_RET, TK_TRAP, TK_REG, TK_NUM, TK_NAME, TK_FUNC, TK_LABEL,
+    TK_IMPORT, TK_STRING, TK_COMMENT, TK_KEYWORD, TK_PUNCT, TK_SEGMENT, TK_COUNT
+};
+
+struct Tok {
+    u16 start, len;         // in LineText.text
+    u8 kind;                // TokKind
+    u8 family;              // registers: same family = same register (rax / eax / ax / al); 0 = compare text
+    u16 pad;
+    Rva ref;                // address the token names (names, addresses, xref sources), RVA_NONE otherwise
+};
+
+constexpr u32 LINE_TEXT_MAX = 480;
+constexpr u32 LINE_TOKS_MAX = 64;
+
+struct LineText {
+    char text[LINE_TEXT_MAX];
+    u32 len;
+    Tok toks[LINE_TOKS_MAX];
+    u32 tok_count;
+    u32 body_col;           // column where the label / item text starts (after address and bytes)
+};
+
+struct ListingFormat {
+    bool show_bytes;        // opcode bytes column
+};
+
+void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt, LineText* out);
+// Register family of a register name (1..), or 0 when it isn't a general / vector register.
+u8 listing_reg_family(const char* s, u32 len);
+// Address -> name for previews / hover: same names the listing prints.
+const char* listing_name_at(const ListingIndex* ix, Rva rva, char* buf, u32 cap);
+const char* byte_class_name(u8 cls);

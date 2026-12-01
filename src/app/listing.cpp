@@ -1,0 +1,920 @@
+#include "app/listing.h"
+#include "core/vec.h"
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static constexpr u32 RUN_CAP = 1u << 20;        // longest dup / dup(?) item (bounds the scan for its end)
+static constexpr u32 BYTES_PER_LINE = 8;        // mixed `db` lines
+static constexpr u32 MIN_DUP = 4;               // same byte this many times: one `dup` line
+static constexpr u32 BYTES_SHOWN = 6;           // opcode bytes column ("+" when the item has more)
+
+// ---- item walk -------------------------------------------------------------------------------------
+// Items are generated from any item start by looking at the byte flags and four sorted tables (instructions,
+// strings, relocations, symbols). A walker keeps a cursor per table (first entry >= the walk position), so a
+// walk is linear; starting a walk anywhere costs four binary searches. The build pass and the chunk cache use
+// the same functions, which is what keeps the cached lines identical to the counted ones.
+
+struct Walker {
+    const ListingIndex* ix;
+    const Analysis* a;
+    const Program* p;
+    const Image* img;
+    u32 insn, str, reloc, sym;
+};
+
+struct Item {
+    u8 kind;
+    u32 size;
+};
+
+template <class T, class Key> static u32 lower_bound(const T* arr, u32 n, Rva rva, Key key) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (key(arr[mid]) < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static void walker_seek(Walker* w, const ListingIndex* ix, Rva r) {
+    w->ix = ix;
+    w->a = ix->an;
+    w->p = ix->an->prog;
+    w->img = &w->p->img;
+    w->insn = an_insn_lower_bound(w->a, r);
+    w->str = lower_bound(w->a->strings, w->a->string_count, r, [](const StrLit& s) { return s.rva; });
+    w->reloc = lower_bound(w->img->relocs, w->img->reloc_count, r, [](Rva x) { return x; });
+    w->sym = lower_bound(w->p->syms, w->p->sym_count, r, [](const Symbol& s) { return s.rva; });
+}
+
+static void walker_advance(Walker* w, Rva r) {
+    const Analysis* a = w->a;
+    while (w->insn < a->insn_count && a->insns[w->insn].rva < r) ++w->insn;
+    while (w->str < a->string_count && a->strings[w->str].rva < r) ++w->str;
+    while (w->reloc < w->img->reloc_count && w->img->relocs[w->reloc] < r) ++w->reloc;
+    while (w->sym < w->p->sym_count && w->p->syms[w->sym].rva < r) ++w->sym;
+}
+
+static bool import_slot_at(const Walker* w, Rva r) {
+    for (u32 i = w->sym; i < w->p->sym_count && w->p->syms[i].rva == r; ++i)
+        if (w->p->syms[i].kind == SYM_IMPORT) return true;
+    return false;
+}
+
+static Item next_item(Walker* w, const ListingRange* rg, Rva r) {
+    walker_advance(w, r);
+    const Analysis* a = w->a;
+    const u32 avail = rg->end - r;
+    if (w->insn < a->insn_count && a->insns[w->insn].rva == r) {
+        u32 len = a->insns[w->insn].len;
+        if (len == 0) len = 1;
+        return { LK_INSN, len < avail ? len : avail };
+    }
+    if (w->str < a->string_count && a->strings[w->str].rva == r) {
+        const StrLit& s = a->strings[w->str];
+        u64 bytes = ((u64)s.len + 1) * (s.enc == STR_UTF16 ? 2 : 1);
+        if (bytes > avail) bytes = avail;
+        return { LK_STRING, (u32)bytes };
+    }
+    const bool init = r < rg->init_end;
+    // The item ends before the next thing that starts an item of its own.
+    u64 limit = rg->end;
+    if (init && rg->init_end < limit) limit = rg->init_end;
+    if (w->insn < a->insn_count && a->insns[w->insn].rva < limit) limit = a->insns[w->insn].rva;
+    if (w->str < a->string_count && a->strings[w->str].rva < limit) limit = a->strings[w->str].rva;
+    u32 rl = w->reloc;
+    while (rl < w->img->reloc_count && w->img->relocs[rl] <= r) ++rl;
+    if (rl < w->img->reloc_count && w->img->relocs[rl] < limit) limit = w->img->relocs[rl];
+    u32 sy = w->sym;
+    while (sy < w->p->sym_count && w->p->syms[sy].rva <= r) ++sy;
+    if (sy < w->p->sym_count && w->p->syms[sy].rva < limit) limit = w->p->syms[sy].rva;
+    if (limit > (u64)r + RUN_CAP) limit = (u64)r + RUN_CAP;
+
+    const u32 ps = w->ix->ptr_size;
+    if (init && (u64)r + ps <= limit && !(a->bytes[r] & BF_CODE_TAIL)) {
+        if (import_slot_at(w, r)) return { LK_IMPORT, ps };
+        if (w->reloc < w->img->reloc_count && w->img->relocs[w->reloc] == r) return { LK_PTR, ps };
+    }
+    // Byte runs stop at the next referenced address (it gets a label) or instruction start.
+    const u8 STOP = BF_XREF_TO | BF_CODE;
+    const u8* mem = w->img->mem;
+    u64 s = (u64)r + 1;
+    if (!init) {
+        while (s < limit && !(a->bytes[s] & STOP)) ++s;
+        return { LK_UNINIT, (u32)(s - r) };
+    }
+    const u8 v = mem[r];
+    while (s < limit && mem[s] == v && !(a->bytes[s] & STOP)) ++s;
+    if (s - r >= MIN_DUP) return { LK_DUP, (u32)(s - r) };
+    // Mixed bytes: up to the next 8-byte boundary, or before a run that becomes a dup line.
+    u64 e = ((u64)r | (BYTES_PER_LINE - 1)) + 1;
+    if (e > limit) e = limit;
+    for (s = (u64)r + 1; s < e; ++s) {
+        if (a->bytes[s] & STOP) break;
+        if (s + MIN_DUP <= limit && mem[s] == mem[s + 1] && mem[s] == mem[s + 2] && mem[s] == mem[s + 3]) break;
+    }
+    return { LK_BYTES, (u32)(s - r) };
+}
+
+static bool ends_flow(u8 flow) {
+    return flow == FLOW_JMP || flow == FLOW_JMP_IND || flow == FLOW_JMP_TABLE || flow == FLOW_RET ||
+           flow == FLOW_CALL_NORET || flow == FLOW_TRAP;
+}
+
+// Lines of the item at `r` (in order); writes them to `out` when given. At most LISTING_ITEM_MAX_LINES.
+static u32 item_lines(const Walker* w, const ListingRange* rg, Rva r, Item it, Line* out) {
+    const Analysis* a = w->a;
+    u32 n = 0;
+    auto emit = [&](u8 kind, u8 sub) {
+        if (out) out[n] = { r, it.size, kind, sub, 0 };
+        ++n;
+    };
+    const u8 bf = a->bytes[r];
+    const bool seg_start = r == rg->start;
+    if (seg_start) { emit(LK_SEGMENT, 0); emit(LK_BLANK, 0); }
+    const bool func = it.kind == LK_INSN && (bf & BF_FUNC_START);
+    if (func) {
+        if (!seg_start) emit(LK_BLANK, 0);
+        emit(LK_RULE, 0);
+    }
+    const bool sym = w->sym < w->p->sym_count && w->p->syms[w->sym].rva == r;
+    if (func || (bf & BF_XREF_TO) || sym) {
+        emit(LK_LABEL, 0);
+        u32 first;
+        const u32 nx = an_xrefs_to(a, r, &first);
+        for (u32 i = 0; i < nx && i < LISTING_XREF_LINES; ++i) emit(LK_XREF, (u8)i);
+        if (nx > LISTING_XREF_LINES) emit(LK_XREF_MORE, 0);
+    }
+    emit(it.kind, 0);
+    if (it.kind == LK_INSN && ends_flow(a->insns[w->insn].flow)) emit(LK_BLANK, 1);
+    return n;
+}
+
+static u8 item_class(const Analysis* a, Rva r, u8 kind) {
+    switch (kind) {
+        case LK_INSN: return BC_CODE;
+        case LK_STRING: return BC_STRING;
+        case LK_PTR: case LK_IMPORT: return BC_DATA;
+        case LK_UNINIT: return BC_UNINIT;
+        default: return (a->bytes[r] & (BF_XREF_TO | BF_DATA)) ? BC_DATA : BC_UNEXPLORED;
+    }
+}
+
+// ---- build -----------------------------------------------------------------------------------------
+
+static bool build_ranges(ListingIndex* ix, const Image* img) {
+    ix->ranges = arena_push_array<ListingRange>(&ix->arena, img->seg_count ? img->seg_count : 1);
+    if (!ix->ranges) return false;
+    u32 n = 0;
+    for (u32 i = 0; i < img->seg_count; ++i) {
+        const Segment& s = img->segs[i];
+        if (s.rva >= img->mem_size || !s.vsize) continue;
+        const u64 end = (u64)s.rva + s.vsize < img->mem_size ? (u64)s.rva + s.vsize : img->mem_size;
+        const u64 init = (u64)s.rva + (s.file_size < s.vsize ? s.file_size : s.vsize);
+        ListingRange r = { s.rva, (Rva)end, (Rva)(init < end ? init : end), i };
+        // Insertion sort by start (segments are few, usually already sorted).
+        u32 at = n;
+        while (at > 0 && ix->ranges[at - 1].start > r.start) { ix->ranges[at] = ix->ranges[at - 1]; --at; }
+        ix->ranges[at] = r;
+        ++n;
+    }
+    // Overlapping segments: each byte is shown once, in the first segment that covers it.
+    u32 m = 0;
+    for (u32 i = 0; i < n; ++i) {
+        ListingRange r = ix->ranges[i];
+        if (m && r.start < ix->ranges[m - 1].end) r.start = ix->ranges[m - 1].end;
+        if (r.start >= r.end) continue;
+        if (r.init_end < r.start) r.init_end = r.start;
+        ix->ranges[m++] = r;
+    }
+    ix->range_count = m;
+    ix->range_offset = arena_push_array<u64>(&ix->arena, m + 1);
+    if (!ix->range_offset) return false;
+    u64 off = 0;
+    for (u32 i = 0; i < m; ++i) {
+        ix->range_offset[i] = off;
+        off += ix->ranges[i].end - ix->ranges[i].start;
+    }
+    ix->range_offset[m] = off;
+    ix->byte_count = off;
+    return true;
+}
+
+static void add_class(const ListingIndex* ix, u32* counts, u64 off, u64 size, u8 cls) {
+    while (size) {
+        const u64 b = off / ix->bin_bytes;
+        if (b >= ix->bin_count) break;
+        u64 take = (b + 1) * ix->bin_bytes - off;
+        if (take > size) take = size;
+        counts[b * BC_COUNT + cls] += (u32)take;
+        off += take;
+        size -= take;
+    }
+}
+
+static f32 entropy_bits(const u32* hist, u64 n) {
+    if (!n) return 0.0f;
+    f64 h = 0.0;
+    for (u32 i = 0; i < 256; ++i) {
+        if (!hist[i]) continue;
+        const f64 p = (f64)hist[i] / (f64)n;
+        h -= p * log2(p);
+    }
+    return (f32)h;
+}
+
+// Entropy per overview bin (normalized to the maximum a bin of that many bytes can have) and per segment.
+static void build_entropy(ListingIndex* ix, const Image* img) {
+    u32 bin_hist[256], seg_hist[256];
+    u64 bin_n = 0;
+    u32 cur_bin = 0;
+    memset(bin_hist, 0, sizeof(bin_hist));
+    auto finish_bin = [&]() {
+        if (cur_bin < ix->bin_count && bin_n) {
+            const f64 max = log2((f64)(bin_n < 256 ? bin_n : 256));
+            const f64 e = max > 0.0 ? entropy_bits(bin_hist, bin_n) / max : 0.0;
+            ix->bins[cur_bin].entropy = (u8)(e >= 1.0 ? 255 : e * 255.0);
+        }
+        memset(bin_hist, 0, sizeof(bin_hist));
+        bin_n = 0;
+    };
+    for (u32 ri = 0; ri < ix->range_count; ++ri) {
+        const ListingRange& rg = ix->ranges[ri];
+        memset(seg_hist, 0, sizeof(seg_hist));
+        u64 seg_n = 0;
+        Rva r = rg.start;
+        while (r < rg.init_end) {
+            const u64 off = ix->range_offset[ri] + (r - rg.start);
+            const u32 b = (u32)(off / ix->bin_bytes);
+            if (b != cur_bin) { finish_bin(); cur_bin = b; }
+            u64 span = (u64)(b + 1) * ix->bin_bytes - off;
+            if (span > rg.init_end - r) span = rg.init_end - r;
+            const u8* p = img->mem + r;
+            for (u64 i = 0; i < span; ++i) { ++bin_hist[p[i]]; ++seg_hist[p[i]]; }
+            bin_n += span;
+            seg_n += span;
+            r += (Rva)span;
+        }
+        if (seg_n) ix->seg_entropy[rg.seg] = entropy_bits(seg_hist, seg_n);
+    }
+    finish_bin();
+}
+
+bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>* cancel) {
+    *ix = {};
+    ix->an = a;
+    const Image* img = &a->prog->img;
+    if (!arena_init(&ix->arena, 4 * GiB)) return false;
+    ix->ptr_size = img->arch == ARCH_X64 ? 8 : img->arch == ARCH_X86_16 ? 2 : 4;
+    // As many hex digits as the highest address needs, at least 8.
+    ix->addr_digits = 8;
+    for (u64 top = img->base + (img->mem_size ? img->mem_size - 1 : 0); ix->addr_digits < 16 && (top >> (ix->addr_digits * 4));) ++ix->addr_digits;
+    if (!build_ranges(ix, img)) { listing_free(ix); return false; }
+
+    ix->bin_bytes = (u32)((ix->byte_count + OV_BINS_MAX - 1) / OV_BINS_MAX);
+    if (ix->bin_bytes < 64) ix->bin_bytes = 64;
+    ix->bin_count = (u32)((ix->byte_count + ix->bin_bytes - 1) / ix->bin_bytes);
+    ix->bins = arena_push_array<OvBin>(&ix->arena, ix->bin_count ? ix->bin_count : 1);
+    ix->seg_entropy = arena_push_array<f32>(&ix->arena, img->seg_count ? img->seg_count : 1);
+    ix->cache = arena_push_array<ListingCacheEntry>(&ix->arena, LISTING_CACHE);
+    u32* counts = (u32*)calloc((size_t)(ix->bin_count ? ix->bin_count : 1) * BC_COUNT, sizeof(u32));
+    if (!ix->bins || !ix->seg_entropy || !ix->cache || !counts) { free(counts); listing_free(ix); return false; }
+    for (u32 i = 0; i < img->seg_count; ++i) ix->seg_entropy[i] = -1.0f;
+    for (u32 i = 0; i < LISTING_CACHE; ++i) ix->cache[i].chunk = NONE;
+
+    Vec<ListingChunk> chunks = {};
+    u64 total = 0;
+    bool ok = true;
+    for (u32 ri = 0; ri < ix->range_count && ok; ++ri) {
+        const ListingRange& rg = ix->ranges[ri];
+        Walker w;
+        walker_seek(&w, ix, rg.start);
+        ListingChunk cur = { rg.start, (u32)total, 0, ri };
+        for (Rva r = rg.start; r < rg.end;) {
+            const Item it = next_item(&w, &rg, r);
+            const u32 n = item_lines(&w, &rg, r, it, nullptr);
+            if (cur.line_count >= LISTING_CHUNK_LINES) {
+                if (!vec_push(&chunks, cur)) { ok = false; break; }
+                cur = { r, (u32)total, 0, ri };
+            }
+            cur.line_count += n;
+            total += n;
+            ++ix->item_count;
+            const u8 cls = item_class(a, r, it.kind);
+            ix->class_bytes[cls] += it.size;
+            add_class(ix, counts, ix->range_offset[ri] + (r - rg.start), it.size, cls);
+            r += it.size;
+            if (total > 0xF0000000ull) { ok = false; break; }      // > 4 G lines: not a real binary
+        }
+        if (ok && cur.line_count && !vec_push(&chunks, cur)) ok = false;
+        if (cancel && cancel->load(std::memory_order_relaxed)) ok = false;
+    }
+    if (ok) {
+        ix->chunks = arena_push_array<ListingChunk>(&ix->arena, chunks.count ? chunks.count : 1);
+        if (!ix->chunks) ok = false;
+        else {
+            if (chunks.count) memcpy(ix->chunks, chunks.data, chunks.count * sizeof(ListingChunk));
+            ix->chunk_count = chunks.count;
+            ix->line_count = (u32)total;
+        }
+    }
+    vec_free(&chunks);
+    if (ok) {
+        // Dominant class per bin; ties go to the more specific class (code > string > data > unexplored).
+        static const u8 prio[BC_COUNT] = { BC_CODE, BC_STRING, BC_DATA, BC_UNEXPLORED, BC_UNINIT };
+        for (u32 b = 0; b < ix->bin_count; ++b) {
+            u8 best = BC_UNINIT;
+            u32 best_n = 0;
+            for (u32 k = 0; k < BC_COUNT; ++k) {
+                const u32 c = counts[b * BC_COUNT + prio[k]];
+                if (c > best_n) { best_n = c; best = prio[k]; }
+            }
+            ix->bins[b].cls = best;
+        }
+        build_entropy(ix, img);
+    }
+    free(counts);
+    if (!ok) listing_free(ix);
+    return ok;
+}
+
+void listing_free(ListingIndex* ix) {
+    arena_free(&ix->arena);
+    *ix = {};
+}
+
+// ---- lookups ---------------------------------------------------------------------------------------
+
+static ListingCacheEntry* chunk_lines(ListingIndex* ix, u32 c) {
+    ListingCacheEntry* victim = &ix->cache[0];
+    for (u32 i = 0; i < LISTING_CACHE; ++i) {
+        ListingCacheEntry* e = &ix->cache[i];
+        if (e->chunk == c) { e->stamp = ++ix->stamp; return e; }
+        if (victim->chunk != NONE && (e->chunk == NONE || e->stamp < victim->stamp)) victim = e;
+    }
+    const ListingChunk& ch = ix->chunks[c];
+    const ListingRange& rg = ix->ranges[ch.range];
+    Walker w;
+    walker_seek(&w, ix, ch.start);
+    u32 n = 0;
+    Line tmp[LISTING_ITEM_MAX_LINES];
+    for (Rva r = ch.start; n < ch.line_count && r < rg.end;) {
+        const Item it = next_item(&w, &rg, r);
+        const u32 k = item_lines(&w, &rg, r, it, tmp);
+        for (u32 i = 0; i < k && n < ch.line_count; ++i) victim->lines[n++] = tmp[i];
+        r += it.size;
+    }
+    while (n < ch.line_count) victim->lines[n++] = { ch.start, 0, LK_BLANK, 0, 0 };     // never: the walk is deterministic
+    victim->chunk = c;
+    victim->stamp = ++ix->stamp;
+    return victim;
+}
+
+static u32 chunk_of_line(const ListingIndex* ix, u32 line) {
+    u32 lo = 0, hi = ix->chunk_count;
+    while (hi - lo > 1) {
+        const u32 mid = (lo + hi) / 2;
+        if (ix->chunks[mid].first_line <= line) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+const Line* listing_line(ListingIndex* ix, u32 line) {
+    if (line >= ix->line_count) return nullptr;
+    const u32 c = chunk_of_line(ix, line);
+    return &chunk_lines(ix, c)->lines[line - ix->chunks[c].first_line];
+}
+
+u32 listing_item_line(ListingIndex* ix, u32 line, int dir) {
+    if (!ix->line_count) return NONE;
+    if (line >= ix->line_count) {
+        if (dir > 0) return NONE;
+        line = ix->line_count - 1;
+    }
+    for (;;) {
+        const Line* l = listing_line(ix, line);
+        if (l && lk_is_item(l->kind)) return line;
+        if (dir > 0) { if (++line >= ix->line_count) return NONE; }
+        else { if (line == 0) return NONE; --line; }
+    }
+}
+
+u32 listing_line_of(ListingIndex* ix, Rva rva) {
+    if (!ix->chunk_count) return NONE;
+    if (rva < ix->chunks[0].start) return listing_item_line(ix, 0, 1);
+    u32 lo = 0, hi = ix->chunk_count;
+    while (hi - lo > 1) {
+        const u32 mid = (lo + hi) / 2;
+        if (ix->chunks[mid].start <= rva) lo = mid;
+        else hi = mid;
+    }
+    const ListingChunk& ch = ix->chunks[lo];
+    if (rva >= ix->ranges[ch.range].end) {      // in a gap between segments: the next item
+        if (lo + 1 < ix->chunk_count) return listing_item_line(ix, ix->chunks[lo + 1].first_line, 1);
+        return listing_item_line(ix, ix->line_count - 1, -1);
+    }
+    const ListingCacheEntry* e = chunk_lines(ix, lo);
+    u32 best = NONE;
+    for (u32 i = 0; i < ch.line_count; ++i) {
+        const Line& l = e->lines[i];
+        if (l.rva > rva) break;
+        if (lk_is_item(l.kind)) best = i;
+    }
+    if (best == NONE) return listing_item_line(ix, ch.first_line, 1);
+    return ch.first_line + best;
+}
+
+bool listing_item_at(ListingIndex* ix, Rva rva, Rva* start, u32* size) {
+    const u32 line = listing_line_of(ix, rva);
+    const Line* l = line != NONE ? listing_line(ix, line) : nullptr;
+    if (!l || rva < l->rva || rva - l->rva >= (l->size ? l->size : 1)) return false;
+    *start = l->rva;
+    *size = l->size;
+    return true;
+}
+
+u64 listing_offset_of(const ListingIndex* ix, Rva rva) {
+    if (!ix->range_count) return 0;
+    u32 lo = 0, hi = ix->range_count;
+    while (hi - lo > 1) {
+        const u32 mid = (lo + hi) / 2;
+        if (ix->ranges[mid].start <= rva) lo = mid;
+        else hi = mid;
+    }
+    const ListingRange& r = ix->ranges[lo];
+    if (rva < r.start) return ix->range_offset[lo];
+    if (rva >= r.end) return ix->range_offset[lo + 1];
+    return ix->range_offset[lo] + (rva - r.start);
+}
+
+Rva listing_rva_of_offset(const ListingIndex* ix, u64 off) {
+    if (!ix->range_count) return RVA_NONE;
+    if (off >= ix->byte_count) off = ix->byte_count ? ix->byte_count - 1 : 0;
+    u32 lo = 0, hi = ix->range_count;
+    while (hi - lo > 1) {
+        const u32 mid = (lo + hi) / 2;
+        if (ix->range_offset[mid] <= off) lo = mid;
+        else hi = mid;
+    }
+    return ix->ranges[lo].start + (Rva)(off - ix->range_offset[lo]);
+}
+
+const char* byte_class_name(u8 cls) {
+    static const char* const names[BC_COUNT] = { "unexplored", "code", "data", "string", "uninitialized" };
+    return cls < BC_COUNT ? names[cls] : "?";
+}
+
+const char* listing_name_at(const ListingIndex* ix, Rva rva, char* buf, u32 cap) {
+    return an_name_at(ix->an, rva, buf, cap);
+}
+
+// ---- registers -------------------------------------------------------------------------------------
+
+static bool eq_lower(const char* s, u32 len, const char* lit) {
+    for (u32 i = 0; i < len; ++i) {
+        char c = s[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != lit[i] || !lit[i]) return false;
+    }
+    return lit[len] == 0;
+}
+
+static i32 parse_num(const char* s, u32 len) {
+    if (!len || len > 2) return -1;
+    i32 v = 0;
+    for (u32 i = 0; i < len; ++i) {
+        if (s[i] < '0' || s[i] > '9') return -1;
+        v = v * 10 + (s[i] - '0');
+    }
+    return v;
+}
+
+u8 listing_reg_family(const char* s, u32 len) {
+    // Legacy registers: families 1..8 (rax rcx rdx rbx rsp rbp rsi rdi), 17 = instruction pointer.
+    static const char* const gpr[8][5] = {
+        { "rax", "eax", "ax", "al", "ah" }, { "rcx", "ecx", "cx", "cl", "ch" }, { "rdx", "edx", "dx", "dl", "dh" },
+        { "rbx", "ebx", "bx", "bl", "bh" }, { "rsp", "esp", "sp", "spl", nullptr }, { "rbp", "ebp", "bp", "bpl", nullptr },
+        { "rsi", "esi", "si", "sil", nullptr }, { "rdi", "edi", "di", "dil", nullptr },
+    };
+    if (len < 2 || len > 6) return 0;
+    for (u32 f = 0; f < 8; ++f)
+        for (u32 k = 0; k < 5 && gpr[f][k]; ++k)
+            if (eq_lower(s, len, gpr[f][k])) return (u8)(1 + f);
+    if (eq_lower(s, len, "rip") || eq_lower(s, len, "eip") || eq_lower(s, len, "ip")) return 17;
+    const char c0 = (char)(s[0] | 0x20);
+    if (c0 == 'r') {        // r8..r15 with an optional d / w / b suffix
+        u32 n = len;
+        const char last = (char)(s[len - 1] | 0x20);
+        if (last == 'd' || last == 'w' || last == 'b') --n;
+        const i32 v = parse_num(s + 1, n - 1);
+        if (v >= 8 && v <= 15) return (u8)(9 + (v - 8));
+        return 0;
+    }
+    struct Bank { const char* prefix; u32 plen; i32 max; u8 base; };
+    static const Bank banks[] = {
+        { "xmm", 3, 31, 32 }, { "ymm", 3, 31, 32 }, { "zmm", 3, 31, 32 }, { "k", 1, 7, 64 }, { "st", 2, 7, 72 },
+        { "mm", 2, 7, 80 }, { "cr", 2, 15, 96 }, { "dr", 2, 15, 112 }, { "tmm", 3, 7, 128 },
+    };
+    for (const Bank& b : banks) {
+        if (len <= b.plen) continue;
+        bool pre = true;
+        for (u32 i = 0; i < b.plen; ++i)
+            if ((char)(s[i] | 0x20) != b.prefix[i]) { pre = false; break; }
+        if (!pre) continue;
+        const i32 v = parse_num(s + b.plen, len - b.plen);
+        if (v >= 0 && v <= b.max) return (u8)(b.base + v);
+    }
+    static const char* const segs[] = { "es", "cs", "ss", "ds", "fs", "gs" };
+    for (u32 i = 0; i < ARRAY_COUNT(segs); ++i)
+        if (eq_lower(s, len, segs[i])) return (u8)(88 + i);
+    return 0;
+}
+
+// ---- formatting ------------------------------------------------------------------------------------
+
+static void put(LineText* t, const char* s, u32 n, u8 kind, Rva ref = RVA_NONE, u8 family = 0) {
+    if (t->len + 1 >= LINE_TEXT_MAX) return;
+    if (n > LINE_TEXT_MAX - 1 - t->len) n = LINE_TEXT_MAX - 1 - t->len;
+    if (!n) return;
+    memcpy(t->text + t->len, s, n);
+    if (kind != 0xFF && t->tok_count < LINE_TOKS_MAX) t->toks[t->tok_count++] = { (u16)t->len, (u16)n, kind, family, 0, ref };
+    t->len += n;
+    t->text[t->len] = 0;
+}
+
+static void putf(LineText* t, u8 kind, Rva ref, const char* fmt, ...) {
+    char buf[300];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0) put(t, buf, (u32)n < sizeof(buf) ? (u32)n : (u32)sizeof(buf) - 1, kind, ref);
+}
+
+static void pad_to(LineText* t, u32 col) {
+    if (t->len >= col) col = t->len + 1;
+    while (t->len < col && t->len + 1 < LINE_TEXT_MAX) t->text[t->len++] = ' ';
+    t->text[t->len] = 0;
+}
+
+static constexpr u8 RAW = 0xFF;      // text without a token (spaces)
+
+struct Captured {               // names the formatter printed for addresses (one instruction prints few)
+    const Analysis* a;
+    const char* name[4];
+    Rva rva[4];
+    char buf[4][256];
+    u32 n;
+};
+
+static const char* capture_symbolize(void* user, u64 va) {
+    Captured* c = (Captured*)user;
+    const Rva rva = image_rva(&c->a->prog->img, va);
+    if (rva == RVA_NONE || c->n >= 4) return nullptr;
+    const char* name = an_name_at(c->a, rva, c->buf[c->n], sizeof(c->buf[0]));
+    if (!name) return nullptr;
+    c->name[c->n] = name;
+    c->rva[c->n] = rva;
+    ++c->n;
+    return name;
+}
+
+static bool ident_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '?' || c == '@' ||
+           c == '$' || c == '.';
+}
+
+static bool is_prefix_word(const char* s, u32 len) {
+    static const char* const prefixes[] = { "rep", "repe", "repz", "repne", "repnz", "lock", "bnd", "notrack", "xacquire", "xrelease" };
+    for (const char* p : prefixes)
+        if (eq_lower(s, len, p)) return true;
+    return false;
+}
+
+static bool is_keyword(const char* s, u32 len) {
+    static const char* const words[] = { "ptr", "byte", "word", "dword", "qword", "tbyte", "fword", "oword", "xmmword", "ymmword",
+                                         "zmmword", "far", "near", "short", "offset", "dup" };
+    for (const char* w : words)
+        if (eq_lower(s, len, w)) return true;
+    return false;
+}
+
+static u8 flow_token(u8 flow) {
+    switch (flow) {
+        case FLOW_CALL: case FLOW_CALL_IND: case FLOW_CALL_NORET: return TK_CALL;
+        case FLOW_JMP: case FLOW_JCC: case FLOW_JMP_IND: case FLOW_JMP_TABLE: return TK_JUMP;
+        case FLOW_RET: return TK_RET;
+        case FLOW_TRAP: case FLOW_INVALID: return TK_TRAP;
+        default: return TK_MNEMONIC;
+    }
+}
+
+// Name token kind for an address: functions, imports, other names.
+static u8 name_kind(const Analysis* a, Rva rva) {
+    if (rva < a->prog->img.mem_size && (a->bytes[rva] & BF_FUNC_START)) return TK_FUNC;
+    if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->kind == SYM_IMPORT ? TK_IMPORT : TK_FUNC;
+    if (rva < a->prog->img.mem_size && (a->bytes[rva] & BF_STRING)) return TK_STRING;
+    return TK_NAME;
+}
+
+// Tokenizes the formatter's Intel-syntax text into `t`, padding the mnemonic to 8 columns.
+static void put_insn_text(LineText* t, const Analysis* a, const char* s, const Captured* cap, u8 flow) {
+    const Image* img = &a->prog->img;
+    const u32 n = (u32)strlen(s);
+    u32 i = 0;
+    // Mnemonic, with prefixes ("rep stosb", "lock xadd").
+    while (i < n && s[i] != ' ') ++i;
+    u32 m = i;
+    if (is_prefix_word(s, m) && m < n) {
+        u32 j = m + 1;
+        while (j < n && s[j] != ' ') ++j;
+        m = j;
+    }
+    const u32 col = t->len;
+    put(t, s, m, flow_token(flow));
+    i = m;
+    while (i < n && s[i] == ' ') ++i;
+    if (i < n) pad_to(t, col + 8);
+    while (i < n) {
+        const char c = s[i];
+        if (c == ' ') { put(t, " ", 1, RAW); ++i; continue; }
+        // A name the formatter printed for an address (may contain any characters).
+        bool named = false;
+        for (u32 k = 0; k < cap->n && !named; ++k) {
+            const u32 len = (u32)strlen(cap->name[k]);
+            if (len && i + len <= n && !memcmp(s + i, cap->name[k], len) && (i + len == n || !ident_char(s[i + len]))) {
+                put(t, s + i, len, name_kind(a, cap->rva[k]), cap->rva[k]);
+                i += len;
+                named = true;
+            }
+        }
+        if (named) continue;
+        if (c >= '0' && c <= '9') {
+            u32 j = i;
+            while (j < n && ident_char(s[j]) && s[j] != '.') ++j;
+            char tmp[32];
+            const u32 len = j - i < 31 ? j - i : 31;
+            memcpy(tmp, s + i, len);
+            tmp[len] = 0;
+            const u64 v = _strtoui64(tmp, nullptr, 0);
+            Rva ref = image_rva(img, v);
+            if (ref != RVA_NONE && img->base == 0 && v < 0x100) ref = RVA_NONE;     // small constants in raw images
+            put(t, s + i, j - i, TK_NUM, ref);
+            i = j;
+            continue;
+        }
+        if (ident_char(c)) {
+            u32 j = i;
+            while (j < n && ident_char(s[j])) ++j;
+            const u8 fam = listing_reg_family(s + i, j - i);
+            put(t, s + i, j - i, fam ? TK_REG : is_keyword(s + i, j - i) ? TK_KEYWORD : TK_NAME, RVA_NONE, fam);
+            i = j;
+            continue;
+        }
+        put(t, s + i, 1, TK_PUNCT);
+        ++i;
+    }
+}
+
+static void put_addr(LineText* t, const ListingIndex* ix, Rva rva) {
+    putf(t, TK_ADDR, RVA_NONE, "%0*llX", (int)ix->addr_digits, (unsigned long long)(ix->an->prog->img.base + rva));
+}
+
+static void put_bytes(LineText* t, const Image* img, Rva rva, u32 size) {
+    char buf[32];
+    u32 n = 0;
+    const u32 shown = size < BYTES_SHOWN ? size : BYTES_SHOWN;
+    for (u32 i = 0; i < shown && rva + i < img->mem_size; ++i) n += (u32)snprintf(buf + n, sizeof(buf) - n, i ? " %02X" : "%02X", img->mem[rva + i]);
+    if (size > BYTES_SHOWN && n < sizeof(buf) - 1) buf[n++] = '+';
+    if (n) put(t, buf, n, TK_BYTES);
+}
+
+static const char* xref_word(u8 kind) {
+    switch (kind) {
+        case XREF_CALL: return "call";
+        case XREF_JUMP: return "jump";
+        case XREF_READ: return "read";
+        case XREF_WRITE: return "write";
+        case XREF_OFFSET: return "offset";
+        case XREF_DATA_PTR: return "ptr";
+        default: return "ref";
+    }
+}
+
+// "sub_140001000+1C" for an address inside a function, else the address's name or hex.
+static void put_location(LineText* t, const ListingIndex* ix, Rva rva) {
+    const Analysis* a = ix->an;
+    char name[256], text[300];
+    const u32 f = an_func_containing(a, rva);
+    if (f != NONE) {
+        const char* fn = an_func_name(a, f, name, sizeof(name));
+        const Rva start = a->funcs[f].start;
+        if (rva == start) snprintf(text, sizeof(text), "%s", fn);
+        else if (rva > start) snprintf(text, sizeof(text), "%s+%X", fn, rva - start);
+        else snprintf(text, sizeof(text), "%s-%X", fn, start - rva);
+        put(t, text, (u32)strlen(text), TK_NAME, rva);
+        return;
+    }
+    if (const char* n = an_name_at(a, rva, name, sizeof(name))) {
+        put(t, n, (u32)strlen(n), TK_NAME, rva);
+        return;
+    }
+    putf(t, TK_NUM, rva, "%llX", (unsigned long long)(a->prog->img.base + rva));
+}
+
+void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt, LineText* t) {
+    t->len = 0;
+    t->tok_count = 0;
+    t->text[0] = 0;
+    const Analysis* a = ix->an;
+    const Program* p = a->prog;
+    const Image* img = &p->img;
+    const Rva r = line->rva;
+    const u32 bytes_w = fmt->show_bytes ? BYTES_SHOWN * 3 + 2 : 0;
+    t->body_col = ix->addr_digits + 2 + bytes_w;
+    const u32 item_col = t->body_col + 4;
+    const u32 comment_col = item_col + 40;
+    char name[256], buf[512];
+
+    if (line->kind == LK_BLANK) return;
+    if (line->kind == LK_RULE) {     // drawn as a rule by the view; text for copies
+        pad_to(t, t->body_col);
+        put(t, "; ---------------------------------------------------------------", 65, TK_COMMENT);
+        return;
+    }
+    put_addr(t, ix, r);
+    switch (line->kind) {
+        case LK_SEGMENT: {
+            const Segment* s = image_segment_at(img, r);
+            pad_to(t, t->body_col);
+            put(t, "; segment ", 10, TK_COMMENT);
+            if (s) {
+                put(t, s->name, (u32)strnlen(s->name, sizeof(s->name)), TK_SEGMENT, r);
+                putf(t, TK_COMMENT, RVA_NONE, "  %llX-%llX  size 0x%X  %c%c%c%s", (unsigned long long)(img->base + s->rva),
+                     (unsigned long long)(img->base + s->rva + s->vsize), s->vsize, (s->flags & SEG_READ) ? 'r' : '-',
+                     (s->flags & SEG_WRITE) ? 'w' : '-', (s->flags & SEG_EXEC) ? 'x' : '-',
+                     s->file_size < s->vsize ? (s->file_size ? "  (partly uninitialized)" : "  (uninitialized)") : "");
+            }
+            return;
+        }
+        case LK_LABEL: {
+            pad_to(t, t->body_col);
+            const char* n = an_name_at(a, r, name, sizeof(name));
+            if (!n) { snprintf(name, sizeof(name), "loc_%llX", (unsigned long long)(img->base + r)); n = name; }
+            const bool func = (a->bytes[r] & BF_FUNC_START) != 0;
+            const Symbol* sym = program_symbol_at(p, r);
+            const u8 kind = func ? TK_FUNC : sym && sym->kind == SYM_IMPORT ? TK_IMPORT : sym ? TK_FUNC : TK_LABEL;
+            put(t, n, (u32)strlen(n), kind, r);
+            put(t, ":", 1, TK_PUNCT);
+            u32 first;
+            const u32 nx = an_xrefs_to(a, r, &first);
+            const u32 f = func ? an_func_at(a, r) : NONE;
+            const u32 label_comment = t->len + 4 > item_col + 20 ? t->len + 4 : item_col + 20;
+            if (f != NONE) {
+                pad_to(t, label_comment);
+                putf(t, TK_COMMENT, RVA_NONE, "; function, 0x%X bytes, %u xref%s%s%s", a->funcs[f].end - a->funcs[f].start, nx, nx == 1 ? "" : "s",
+                     (a->funcs[f].flags & FN_NORETURN) ? ", noreturn" : "", (a->funcs[f].flags & FN_THUNK) ? ", thunk" : "");
+            } else if (nx) {
+                pad_to(t, label_comment);
+                putf(t, TK_COMMENT, RVA_NONE, "; %u xref%s", nx, nx == 1 ? "" : "s");
+            }
+            return;
+        }
+        case LK_XREF: {
+            u32 first;
+            const u32 nx = an_xrefs_to(a, r, &first);
+            if (line->sub >= nx) return;
+            const Xref& x = a->xrefs[first + line->sub];
+            pad_to(t, item_col);
+            put(t, "; xref ", 7, TK_COMMENT);
+            putf(t, TK_KEYWORD, RVA_NONE, "%-6s ", xref_word(x.kind));
+            put_location(t, ix, x.from);
+            return;
+        }
+        case LK_XREF_MORE: {
+            u32 first;
+            const u32 nx = an_xrefs_to(a, r, &first);
+            pad_to(t, item_col);
+            putf(t, TK_COMMENT, RVA_NONE, "; ... %u more (Xrefs panel)", nx > LISTING_XREF_LINES ? nx - LISTING_XREF_LINES : 0);
+            return;
+        }
+        default: break;
+    }
+
+    // Item lines.
+    if (fmt->show_bytes && line->kind != LK_UNINIT) {
+        pad_to(t, ix->addr_digits + 2);
+        put_bytes(t, img, r, line->size);
+    }
+    pad_to(t, item_col);
+    const char* dx = ix->ptr_size == 8 ? "dq" : ix->ptr_size == 2 ? "dw" : "dd";
+    switch (line->kind) {
+        case LK_INSN: {
+            const u32 i = an_insn_at(a, r);
+            const u8 flow = i != NONE ? a->insns[i].flow : FLOW_NONE;
+            Captured cap;
+            cap.a = a;
+            cap.n = 0;
+            const u32 left = img->mem_size - r;
+            x86_format(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, buf, sizeof(buf), capture_symbolize, &cap);
+            put_insn_text(t, a, buf, &cap, flow);
+            const Rva target = i != NONE ? a->insns[i].target : RVA_NONE;
+            if (target != RVA_NONE) {
+                const u32 s = an_string_at(a, target);
+                if (s != NONE) {
+                    an_string_text(a, s, buf, 100);
+                    pad_to(t, comment_col);
+                    put(t, "; ", 2, TK_COMMENT);
+                    putf(t, TK_STRING, target, "%s\"%s\"", a->strings[s].enc == STR_UTF16 ? "L" : "", buf);
+                }
+            }
+            return;
+        }
+        case LK_STRING: {
+            const u32 s = an_string_at(a, r);
+            put(t, s != NONE && a->strings[s].enc == STR_UTF16 ? "du" : "db", 2, TK_KEYWORD);
+            put(t, " ", 1, RAW);
+            if (s != NONE) {
+                an_string_text(a, s, buf, 300);
+                putf(t, TK_STRING, RVA_NONE, "\"%s\"", buf);
+                put(t, ", ", 2, TK_PUNCT);
+                put(t, "0", 1, TK_NUM);
+            }
+            return;
+        }
+        case LK_PTR: {
+            u64 v = 0;
+            image_read_ptr(img, r, &v);
+            if (ix->ptr_size == 2) v &= 0xFFFF;
+            put(t, dx, 2, TK_KEYWORD);
+            put(t, " ", 1, RAW);
+            const Rva target = image_rva(img, v);
+            const char* n = target != RVA_NONE ? an_name_at(a, target, name, sizeof(name)) : nullptr;
+            if (n) {
+                put(t, "offset", 6, TK_KEYWORD);
+                put(t, " ", 1, RAW);
+                put(t, n, (u32)strlen(n), name_kind(a, target), target);
+            } else {
+                putf(t, TK_NUM, target, "0x%llX", (unsigned long long)v);
+            }
+            return;
+        }
+        case LK_IMPORT: {
+            put(t, dx, 2, TK_KEYWORD);
+            put(t, " ", 1, RAW);
+            put(t, "?", 1, TK_PUNCT);
+            for (u32 i = 0; i < img->import_count; ++i) {
+                const Import& im = img->imports[i];
+                if (im.iat != r) continue;
+                pad_to(t, comment_col);
+                put(t, "; import ", 9, TK_COMMENT);
+                if (im.name) putf(t, TK_IMPORT, r, "%s!%s", im.dll ? im.dll : "?", im.name);
+                else putf(t, TK_IMPORT, r, "%s#%u", im.dll ? im.dll : "?", im.ordinal);
+                if (im.delayed) put(t, " (delay-load)", 13, TK_COMMENT);
+                break;
+            }
+            return;
+        }
+        case LK_BYTES: {
+            put(t, "db", 2, TK_KEYWORD);
+            put(t, " ", 1, RAW);
+            char ascii[16];
+            u32 na = 0;
+            for (u32 i = 0; i < line->size && r + i < img->mem_size; ++i) {
+                const u8 b = img->mem[r + i];
+                if (i) put(t, ", ", 2, TK_PUNCT);
+                putf(t, TK_NUM, RVA_NONE, "0x%02X", b);
+                if (na < sizeof(ascii) - 1) ascii[na++] = b >= 0x20 && b < 0x7F ? (char)b : '.';
+            }
+            ascii[na] = 0;
+            pad_to(t, comment_col);
+            put(t, "; ", 2, TK_COMMENT);
+            put(t, ascii, na, TK_COMMENT);
+            return;
+        }
+        case LK_DUP:
+            put(t, "db", 2, TK_KEYWORD);
+            put(t, " ", 1, RAW);
+            putf(t, TK_NUM, RVA_NONE, "0x%X", line->size);
+            put(t, " ", 1, RAW);
+            put(t, "dup", 3, TK_KEYWORD);
+            put(t, "(", 1, TK_PUNCT);
+            putf(t, TK_NUM, RVA_NONE, "0x%02X", r < img->mem_size ? img->mem[r] : 0);
+            put(t, ")", 1, TK_PUNCT);
+            return;
+        case LK_UNINIT:
+            put(t, "db", 2, TK_KEYWORD);
+            put(t, " ", 1, RAW);
+            putf(t, TK_NUM, RVA_NONE, "0x%X", line->size);
+            put(t, " ", 1, RAW);
+            put(t, "dup", 3, TK_KEYWORD);
+            put(t, "(?)", 3, TK_PUNCT);
+            return;
+        default: return;
+    }
+}

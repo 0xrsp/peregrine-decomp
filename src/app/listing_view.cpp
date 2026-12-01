@@ -1,0 +1,538 @@
+// Listing panel: draws the visible lines of the listing line index (app/listing.h) with its own virtual scrolling
+// (a u32 top line + a 64-bit ImGui scrollbar: ImGui's float pixel scrolling loses lines past ~16 M pixels), so a
+// frame costs the same for any binary size. Tokens are colored by kind; clicking one (or Left / Right) highlights
+// every use of it, hovering a name / address previews its target, double-click / Enter follows it. The overview
+// bar on the right shows the whole address space (code / data / strings / unexplored + entropy) and navigates.
+#include "app/listing.h"
+#include "app/settings.h"
+#include "app/theme.h"
+#include "app/ui.h"
+#include "app/views.h"
+#include "core/timer.h"
+#include "imgui.h"
+#include "imgui_internal.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static ImU32 tok_color(u8 kind) {
+    switch (kind) {
+        case TK_ADDR: return g_syn.dim;
+        case TK_BYTES: return g_syn.faint;
+        case TK_MNEMONIC: return g_syn.mnemonic;
+        case TK_CALL: return g_syn.call;
+        case TK_JUMP: return g_syn.jump;
+        case TK_RET: return g_syn.ret;
+        case TK_TRAP: return g_syn.trap;
+        case TK_REG: return g_syn.reg;
+        case TK_NUM: return g_syn.num;
+        case TK_NAME: return g_syn.name;
+        case TK_FUNC: return g_syn.func;
+        case TK_LABEL: return g_syn.label;
+        case TK_IMPORT: return g_syn.import;
+        case TK_STRING: return g_syn.string;
+        case TK_COMMENT: return g_syn.comment;
+        case TK_KEYWORD: return g_syn.keyword;
+        case TK_PUNCT: return g_syn.faint;
+        case TK_SEGMENT: return g_syn.segment;
+        default: return g_syn.text;
+    }
+}
+
+// Tokens a click / the token cursor can land on (names, registers, numbers, mnemonics, ...).
+static bool tok_selectable(const Tok& k) {
+    return k.kind != TK_ADDR && k.kind != TK_BYTES && k.kind != TK_PUNCT && k.kind != TK_COMMENT;
+}
+
+static bool hl_match(const Highlight* hl, const LineText* t, const Tok& k) {
+    if (!hl->text[0] || !tok_selectable(k)) return false;
+    if (hl->family && k.family) return hl->family == k.family;
+    if (k.len != strlen(hl->text)) return false;
+    return _strnicmp(t->text + k.start, hl->text, k.len) == 0;
+}
+
+static void set_highlight(Nav* nv, const LineText* t, i32 tok) {
+    if (tok < 0 || (u32)tok >= t->tok_count || !tok_selectable(t->toks[tok])) {
+        nv->hl.text[0] = 0;
+        nv->hl.family = 0;
+        return;
+    }
+    const Tok& k = t->toks[tok];
+    const u32 n = k.len < sizeof(nv->hl.text) - 1 ? k.len : (u32)sizeof(nv->hl.text) - 1;
+    memcpy(nv->hl.text, t->text + k.start, n);
+    nv->hl.text[n] = 0;
+    nv->hl.family = k.family;
+}
+
+static ListingFormat format_opts() {
+    ListingFormat f = {};
+    f.show_bytes = g_ui.show_bytes;
+    return f;
+}
+
+struct Metrics {
+    f32 cw, lh, pad;            // char width, line height, text offset in the line
+};
+
+static Metrics metrics() {
+    Metrics m;
+    m.cw = ImGui::CalcTextSize("0").x;
+    m.lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
+    m.pad = floorf((m.lh - ImGui::GetFontSize()) * 0.5f);
+    return m;
+}
+
+// Draws one formatted line at `pos` (top-left of column 0). `right`: clip x.
+static void draw_line(ImDrawList* dl, ImVec2 pos, f32 right, const Metrics& m, const Line* ln, const LineText* t,
+                      const Highlight* hl, i32 token_cursor) {
+    if (ln->kind == LK_RULE) {
+        const f32 y = floorf(pos.y + m.lh * 0.5f) + 0.5f;
+        dl->AddLine(ImVec2(pos.x + t->body_col * m.cw, y), ImVec2(right, y), g_syn.rule, 1.0f);
+        return;
+    }
+    ImFont* font = ImGui::GetFont();
+    const f32 fs = ImGui::GetFontSize();
+    for (u32 i = 0; i < t->tok_count; ++i) {
+        const Tok& k = t->toks[i];
+        const f32 x = pos.x + k.start * m.cw;
+        if (x > right) break;
+        const f32 x1 = x + k.len * m.cw;
+        if ((i32)i == token_cursor) dl->AddRectFilled(ImVec2(x - 1, pos.y), ImVec2(x1 + 1, pos.y + m.lh), g_syn.token_bg, 2.0f);
+        else if (hl_match(hl, t, k)) dl->AddRectFilled(ImVec2(x - 1, pos.y), ImVec2(x1 + 1, pos.y + m.lh), g_syn.highlight_bg, 2.0f);
+        dl->AddText(font, fs, ImVec2(x, pos.y + m.pad), tok_color(k.kind), t->text + k.start, t->text + k.start + k.len);
+    }
+}
+
+// First line of the item that `item_line` belongs to (its header lines: segment, rule, label, xrefs).
+static u32 header_start(ListingIndex* ix, u32 item_line) {
+    const Line* it = listing_line(ix, item_line);
+    if (!it) return item_line;
+    u32 s = item_line;
+    while (s > 0) {
+        const Line* p = listing_line(ix, s - 1);
+        if (!p || p->rva != it->rva || lk_is_item(p->kind)) break;
+        --s;
+    }
+    return s;
+}
+
+// ---- hover preview ---------------------------------------------------------------------------------
+
+void listing_preview_tooltip(Rva rva) {
+    Session* s = ui_ses();
+    if (!s || !s->lix || rva == RVA_NONE) return;
+    ListingIndex* ix = s->lix;
+    const u32 item = listing_line_of(ix, rva);
+    if (item == NONE) return;
+    u32 start = header_start(ix, item);
+    while (start < item) {      // skip segment headers, blank lines and the rule
+        const u8 k = listing_line(ix, start)->kind;
+        if (k != LK_SEGMENT && k != LK_BLANK && k != LK_RULE) break;
+        ++start;
+    }
+    constexpr u32 PREVIEW_LINES = 14;
+    const ListingFormat fmt = {};
+    static LineText texts[PREVIEW_LINES];
+    static Line lines[PREVIEW_LINES];
+    u32 n = 0, cols = 20;
+    for (u32 l = start; l < ix->line_count && n < PREVIEW_LINES; ++l) {
+        lines[n] = *listing_line(ix, l);
+        listing_format(ix, &lines[n], &fmt, &texts[n]);
+        if (texts[n].len > cols) cols = texts[n].len;
+        ++n;
+    }
+    if (cols > 110) cols = 110;
+    char name[256];
+    const char* nm = listing_name_at(ix, rva, name, sizeof(name));
+    snprintf(g_ui.hover, sizeof(g_ui.hover), "%s @ %llX", nm ? nm : "?", (unsigned long long)ui_va(rva));
+    ImGui::BeginTooltip();
+    ImGui::PushFont(ui_mono(), 0.0f);
+    const Metrics m = metrics();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(cols * m.cw, n * m.lh));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const Highlight none = {};
+    for (u32 i = 0; i < n; ++i)
+        draw_line(dl, ImVec2(pos.x, pos.y + i * m.lh), pos.x + cols * m.cw, m, &lines[i], &texts[i], &none, -1);
+    ImGui::PopFont();
+    ImGui::EndTooltip();
+}
+
+// ---- overview bar ----------------------------------------------------------------------------------
+
+static ImU32 class_color(u8 cls) {
+    switch (cls) {
+        case BC_CODE: return g_syn.ov_code;
+        case BC_DATA: return g_syn.ov_data;
+        case BC_STRING: return g_syn.ov_string;
+        case BC_UNINIT: return g_syn.ov_uninit;
+        default: return g_syn.ov_unexplored;
+    }
+}
+
+static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top, u32 visible) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const f32 h = b.y - a.y, w = b.x - a.x;
+    if (!ix->bin_count || h < 4.0f || !ix->byte_count) return;
+    const f32 ew = floorf(w * 0.3f);            // entropy strip on the right
+    const f32 cx1 = b.x - ew - 1.0f;
+    const u32 rows = (u32)h;
+    u32 run_y = 0;
+    ImU32 run_c = 0, run_e = 0;
+    u32 run_ey = 0;
+    for (u32 y = 0; y <= rows; ++y) {
+        ImU32 c = 0, e = 0;
+        if (y < rows) {
+            const u32 b0 = (u32)((u64)y * ix->bin_count / rows);
+            u32 b1 = (u32)((u64)(y + 1) * ix->bin_count / rows);
+            if (b1 <= b0) b1 = b0 + 1;
+            u32 counts[BC_COUNT] = {};
+            u32 esum = 0;
+            for (u32 k = b0; k < b1 && k < ix->bin_count; ++k) {
+                ++counts[ix->bins[k].cls];
+                esum += ix->bins[k].entropy;
+            }
+            static const u8 prio[BC_COUNT] = { BC_CODE, BC_STRING, BC_DATA, BC_UNEXPLORED, BC_UNINIT };
+            u8 best = BC_UNINIT;
+            u32 best_n = 0;
+            for (u32 k = 0; k < BC_COUNT; ++k)
+                if (counts[prio[k]] > best_n) { best_n = counts[prio[k]]; best = prio[k]; }
+            c = class_color(best);
+            const f32 ent = (f32)esum / (f32)(b1 - b0) / 255.0f;
+            e = theme_heat(floorf(ent * 12.0f) / 12.0f);
+        }
+        if (y == rows || c != run_c) {
+            if (y > run_y && run_c) dl->AddRectFilled(ImVec2(a.x, a.y + run_y), ImVec2(cx1, a.y + y), run_c);
+            run_c = c;
+            run_y = y;
+        }
+        if (y == rows || e != run_e) {
+            if (y > run_ey && run_e) dl->AddRectFilled(ImVec2(b.x - ew, a.y + run_ey), ImVec2(b.x, a.y + y), run_e);
+            run_e = e;
+            run_ey = y;
+        }
+    }
+    // Visible part of the listing and the cursor.
+    auto y_of = [&](Rva rva) { return a.y + floorf((f32)((f64)listing_offset_of(ix, rva) / (f64)ix->byte_count * h)); };
+    const Line* lt = listing_line(ix, top);
+    const u32 last = top + visible < ix->line_count ? top + visible : ix->line_count - 1;
+    const Line* lb = listing_line(ix, last);
+    if (lt && lb) {
+        f32 y0 = y_of(lt->rva), y1 = y_of(lb->rva + lb->size);
+        if (y1 < y0 + 3.0f) y1 = y0 + 3.0f;
+        dl->AddRect(ImVec2(a.x, y0), ImVec2(b.x, y1), g_syn.ov_view, 0.0f, 1.5f);
+    }
+    const f32 yc = y_of(nv->cursor);
+    dl->AddRectFilled(ImVec2(a.x - 2.0f, yc - 1.0f), ImVec2(b.x, yc + 1.0f), g_syn.ov_cursor);
+
+    // Click / drag navigates: the click is a jump (history), dragging moves.
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##overview", ImVec2(w, h));
+    const f32 my = ImGui::GetIO().MousePos.y - a.y;
+    const u64 off = (u64)((my < 0 ? 0 : my > h ? h : my) / h * (f64)ix->byte_count);
+    const Rva rva = listing_rva_of_offset(ix, off);
+    if (ImGui::IsItemActivated() && rva != RVA_NONE) {
+        nav_jump(nv, rva);
+    } else if (ImGui::IsItemActive() && rva != RVA_NONE && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+        nv->cursor = rva;
+        nv->scroll = SCROLL_CENTER;
+    }
+    if (ImGui::IsItemHovered() && !ImGui::IsItemActive() && rva != RVA_NONE) {
+        const u32 bin = (u32)(off / ix->bin_bytes);
+        const OvBin bn = bin < ix->bin_count ? ix->bins[bin] : OvBin{};
+        const Segment* sg = image_segment_at(&ix->an->prog->img, rva);
+        ImGui::SetTooltip("%s  %llX\n%s, entropy %.0f%%", sg ? sg->name : "", (unsigned long long)ui_va(rva), byte_class_name(bn.cls),
+                          bn.entropy * 100.0f / 255.0f);
+    }
+}
+
+// ---- panel -----------------------------------------------------------------------------------------
+
+static void draw_welcome(bool recent) {
+    char keys[64];
+    ImGui::TextDisabled("Open a file: File > Open (%s), drag & drop, or pass it on the command line.", cmd_keys(CMD_OPEN, keys, sizeof(keys)));
+    ImGui::TextDisabled("%s: keyboard shortcuts.", cmd_keys(CMD_HELP, keys, sizeof(keys)));
+    if (!recent || !g_settings.recent_count) return;
+    ImGui::Spacing();
+    ImGui::PushFont(g_fonts.medium, 0.0f);
+    ImGui::TextUnformatted("Recent files");
+    ImGui::PopFont();
+    for (u32 i = 0; i < g_settings.recent_count; ++i) {
+        const char* path8 = g_settings.recent[i];
+        const char* slash = strrchr(path8, '\\');
+        ImGui::PushID((int)i);
+        const bool open = ImGui::Selectable(slash ? slash + 1 : path8, false, ImGuiSelectableFlags_None,
+                                            ImVec2(ImGui::GetFontSize() * 16.0f, 0.0f));
+        if (slash) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%.*s", (int)(slash - path8), path8);
+        }
+        ImGui::PopID();
+        if (open) {
+            wchar_t path[1024];
+            wide_from_utf8(path, 1024, path8);
+            views_open(path);
+            break;      // the list was reordered
+        }
+    }
+}
+
+struct HoverState {
+    u32 line;
+    i32 tok;
+    f64 since;
+};
+static HoverState s_hover = { NONE, -1, 0.0 };
+
+void listing_view_draw(u32 inst) {
+    if (inst >= MAX_LISTINGS) return;
+    const u8 panel = (u8)(PANEL_LISTING + inst);
+    bool* open = inst ? &g_ui.listing_open[inst] : nullptr;
+    if (open && !*open) return;
+    if (!ui_begin_panel(panel, open)) return;
+    Doc* d = ui_doc();
+    Session* s = d ? d->ses : nullptr;
+    if (!s || !s->loaded) { draw_welcome(inst == 0); ImGui::End(); return; }
+    if (!s->lix) { ui_waiting_text(); ImGui::End(); return; }
+    ListingIndex* ix = s->lix;
+    Nav* nv = &d->nav[inst];
+    const ListingFormat fmt = format_opts();
+
+    ImGui::PushFont(ui_mono(), 0.0f);
+    const Metrics m = metrics();
+    const f32 sc = theme_scale();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const f32 ov_w = floorf(18.0f * sc), sb_w = ImGui::GetStyle().ScrollbarSize, gap = floorf(4.0f * sc);
+    const f32 text_w = avail.x - ov_w - sb_w - gap * 2.0f;
+    if (text_w < 20.0f || avail.y < m.lh) { ImGui::PopFont(); ImGui::End(); return; }
+    const u32 visible = (u32)(avail.y / m.lh) ? (u32)(avail.y / m.lh) : 1;
+    nv->page = visible > 2 ? visible - 2 : 1;
+    const u32 total = ix->line_count;
+    const u32 cur_line = listing_line_of(ix, nv->cursor);
+
+    // Bring the cursor into view (its header lines too when scrolling up to it).
+    if (nv->scroll && cur_line != NONE) {
+        const u32 head = header_start(ix, cur_line);
+        if (nv->scroll == SCROLL_CENTER) {
+            nv->top = head > visible / 4 ? head - visible / 4 : 0;
+            if (cur_line >= nv->top + visible) nv->top = cur_line - visible + 1;
+        } else {
+            if (head < nv->top) nv->top = head;
+            else if (cur_line >= nv->top + visible) nv->top = cur_line - visible + 1;
+        }
+    }
+    nv->scroll = SCROLL_NONE;
+
+    // Mouse wheel (the window itself doesn't scroll).
+    ImGuiIO& io = ImGui::GetIO();
+    const bool hovered_win = ImGui::IsWindowHovered();
+    if (hovered_win && !io.KeyCtrl) {
+        const f32 wheel_y = io.KeyShift ? 0.0f : io.MouseWheel;
+        const f32 wheel_x = io.KeyShift ? io.MouseWheel : io.MouseWheelH;
+        if (wheel_y != 0.0f) {
+            const i64 t = (i64)nv->top - (i64)(wheel_y * 3.0f);
+            nv->top = t < 0 ? 0 : (u32)t;
+        }
+        if (wheel_x != 0.0f) nv->scroll_x -= wheel_x * m.cw * 8.0f;
+    }
+    const u32 max_top = total > visible ? total - visible + 1 : 0;
+    if (nv->top > max_top) nv->top = max_top;
+    if (nv->scroll_x < 0.0f) nv->scroll_x = 0.0f;
+
+    // Scrollbar (64-bit line positions).
+    {
+        const ImRect bb(ImVec2(p0.x + text_w + gap, p0.y), ImVec2(p0.x + text_w + gap + sb_w, p0.y + avail.y));
+        ImS64 v = nv->top;
+        ImGui::ScrollbarEx(bb, ImGui::GetID("##vscroll"), ImGuiAxis_Y, &v, visible, total ? total : 1, ImDrawFlags_RoundAll);
+        nv->top = (u32)(v < 0 ? 0 : v > max_top ? max_top : v);
+    }
+
+    // Lines.
+    ImGui::SetCursorScreenPos(p0);
+    ImGui::InvisibleButton("##lines", ImVec2(text_w, avail.y), ImGuiButtonFlags_MouseButtonLeft);
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const bool dclicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 clip0 = p0, clip1(p0.x + text_w, p0.y + avail.y);
+    dl->PushClipRect(clip0, clip1, true);
+    const f32 x0 = p0.x + 4.0f * sc - nv->scroll_x;
+    const u32 mouse_row = hovered ? (u32)((io.MousePos.y - p0.y) / m.lh) : NONE;
+    const f32 mouse_col = (io.MousePos.x - x0) / m.cw;
+    u32 hit_line = NONE;
+    i32 hit_tok = -1;
+    Rva hit_ref = RVA_NONE;
+    static LineText t;
+    u32 max_len = 0;
+    for (u32 i = 0; i <= visible; ++i) {
+        const u32 line = nv->top + i;
+        if (line >= total) break;
+        const Line* ln = listing_line(ix, line);
+        if (!ln) break;
+        listing_format(ix, ln, &fmt, &t);
+        if (t.len > max_len) max_len = t.len;
+        const f32 y = p0.y + i * m.lh;
+        const bool is_cur = line == cur_line;
+        if (is_cur) dl->AddRectFilled(ImVec2(p0.x, y), ImVec2(p0.x + text_w, y + m.lh), g_syn.cursor_bg);
+        if (i == mouse_row) {
+            hit_line = line;
+            for (u32 k = 0; k < t.tok_count; ++k) {
+                const Tok& tk = t.toks[k];
+                if (mouse_col >= tk.start && mouse_col < tk.start + tk.len && tok_selectable(tk)) {
+                    hit_tok = (i32)k;
+                    hit_ref = tk.ref;
+                    // A label's own name previews itself: skip.
+                    if (ln->kind == LK_LABEL && hit_ref == ln->rva) hit_ref = RVA_NONE;
+                }
+            }
+            if (clicked) {
+                // Click: the cursor goes to the line's item; the token under the mouse becomes the highlight.
+                nv->cursor = ln->rva;
+                nv->token = lk_is_item(ln->kind) ? hit_tok : -1;
+                set_highlight(nv, &t, hit_tok);
+            }
+        }
+        draw_line(dl, ImVec2(x0, y), clip1.x, m, ln, &t, &nv->hl, is_cur ? nv->token : -1);
+    }
+    dl->PopClipRect();
+    const f32 max_scroll = max_len * m.cw - text_w * 0.5f;
+    if (nv->scroll_x > max_scroll) nv->scroll_x = max_scroll > 0.0f ? max_scroll : 0.0f;
+
+    // Double-click: follow the token's target, else the instruction's.
+    if (dclicked && hit_line != NONE) {
+        const Line* ln = listing_line(ix, hit_line);
+        Rva target = hit_ref;
+        if (target == RVA_NONE && ln && ln->kind == LK_INSN) {
+            const u32 in = an_insn_at(ix->an, ln->rva);
+            if (in != NONE) target = ix->an->insns[in].target;
+        }
+        if (target != RVA_NONE) nav_jump(nv, target);
+    }
+    // Hover preview after a short rest on a token that names an address.
+    if (hit_ref != RVA_NONE && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (s_hover.line != hit_line || s_hover.tok != hit_tok) s_hover = { hit_line, hit_tok, timer_now() };
+        else if (timer_now() - s_hover.since > 0.3) listing_preview_tooltip(hit_ref);
+    } else if (hovered) {
+        s_hover = { NONE, -1, 0.0 };
+    }
+
+    draw_overview(nv, ix, ImVec2(p0.x + avail.x - ov_w, p0.y), ImVec2(p0.x + avail.x, p0.y + avail.y), nv->top, visible);
+    ImGui::PopFont();
+    ImGui::End();
+}
+
+// ---- commands --------------------------------------------------------------------------------------
+
+static Nav* active_nav(ListingIndex** ix) {
+    Session* s = ui_ses();
+    if (!s || !s->lix || !s->lix->line_count) return nullptr;
+    *ix = s->lix;
+    return ui_nav();
+}
+
+static void move_line(Nav* nv, ListingIndex* ix, u32 line) {
+    if (line == NONE) return;
+    const Line* l = listing_line(ix, line);
+    if (!l) return;
+    if (l->rva != nv->cursor) nv->token = -1;
+    nv->cursor = l->rva;
+    nv->scroll = SCROLL_KEEP_VISIBLE;
+}
+
+// Selectable tokens of the cursor line, for Left / Right.
+static void move_token(Nav* nv, ListingIndex* ix, int dir) {
+    const u32 line = listing_line_of(ix, nv->cursor);
+    if (line == NONE) return;
+    const ListingFormat fmt = format_opts();
+    static LineText t;
+    listing_format(ix, listing_line(ix, line), &fmt, &t);
+    i32 k = nv->token;
+    if (k >= (i32)t.tok_count) k = -1;
+    for (i32 i = k + dir; i >= 0 && i < (i32)t.tok_count; i += dir) {
+        if (!tok_selectable(t.toks[i])) continue;
+        nv->token = i;
+        set_highlight(nv, &t, i);
+        return;
+    }
+}
+
+void listing_view_command(u8 cmd) {
+    ListingIndex* ix = nullptr;
+    Nav* nv = active_nav(&ix);
+    if (!nv) return;
+    const Analysis* a = ix->an;
+    const u32 line = listing_line_of(ix, nv->cursor);
+    if (line == NONE) return;
+    const u32 page = nv->page ? nv->page : 20;
+    switch (cmd) {
+        case CMD_UP: if (line > 0) move_line(nv, ix, listing_item_line(ix, line - 1, -1)); break;
+        case CMD_DOWN: move_line(nv, ix, listing_item_line(ix, line + 1, 1)); break;
+        case CMD_PAGE_UP: move_line(nv, ix, listing_item_line(ix, line > page ? line - page : 0, line > page ? -1 : 1)); break;
+        case CMD_PAGE_DOWN: {
+            u32 l = listing_item_line(ix, line + page, -1);
+            if (l == NONE || l <= line) l = listing_item_line(ix, line + 1, 1);
+            move_line(nv, ix, l);
+            break;
+        }
+        case CMD_FIRST: move_line(nv, ix, listing_item_line(ix, 0, 1)); break;
+        case CMD_LAST: move_line(nv, ix, listing_item_line(ix, ix->line_count - 1, -1)); break;
+        case CMD_HOME:
+        case CMD_END: {
+            const u32 f = an_func_containing(a, nv->cursor);
+            if (f == NONE) break;
+            if (cmd == CMD_HOME) { nv->cursor = a->funcs[f].start; nv->scroll = SCROLL_KEEP_VISIBLE; break; }
+            const u32 last = an_insn_containing(a, a->funcs[f].end - 1);
+            if (last != NONE) { nv->cursor = a->insns[last].rva; nv->scroll = SCROLL_KEEP_VISIBLE; }
+            break;
+        }
+        case CMD_PREV_FUNC:
+        case CMD_NEXT_FUNC: {
+            if (!a->func_count) break;
+            u32 lo = 0, hi = a->func_count;     // first function starting after the cursor
+            while (lo < hi) {
+                const u32 mid = (lo + hi) / 2;
+                if (a->funcs[mid].start <= nv->cursor) lo = mid + 1;
+                else hi = mid;
+            }
+            Rva to = RVA_NONE;
+            if (cmd == CMD_NEXT_FUNC) { if (lo < a->func_count) to = a->funcs[lo].start; }
+            else if (lo > 0) {
+                const u32 at = lo - 1;
+                to = a->funcs[a->funcs[at].start == nv->cursor && at > 0 ? at - 1 : at].start;
+            }
+            if (to != RVA_NONE) { nv->cursor = to; nv->token = -1; nv->scroll = SCROLL_KEEP_VISIBLE; }
+            break;
+        }
+        case CMD_LEFT: move_token(nv, ix, -1); break;
+        case CMD_RIGHT: move_token(nv, ix, 1); break;
+        case CMD_FOLLOW: {
+            const Line* l = listing_line(ix, line);
+            Rva target = RVA_NONE;
+            if (nv->token >= 0) {
+                const ListingFormat fmt = format_opts();
+                static LineText t;
+                listing_format(ix, l, &fmt, &t);
+                if ((u32)nv->token < t.tok_count) target = t.toks[nv->token].ref;
+            }
+            if (target == RVA_NONE && l->kind == LK_INSN) {
+                const u32 in = an_insn_at(a, l->rva);
+                if (in != NONE) target = a->insns[in].target;
+            }
+            if (target == RVA_NONE && l->kind == LK_PTR) {
+                u64 v;
+                if (image_read_ptr(&a->prog->img, l->rva, &v)) target = image_rva(&a->prog->img, v);
+            }
+            if (target != RVA_NONE) { ui_navigate(target); nv->token = -1; }
+            break;
+        }
+        case CMD_COPY: {
+            const ListingFormat fmt = format_opts();
+            static LineText t;
+            listing_format(ix, listing_line(ix, line), &fmt, &t);
+            ui_copy_text(t.text);
+            break;
+        }
+        default: break;
+    }
+}

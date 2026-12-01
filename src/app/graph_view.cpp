@@ -1,43 +1,51 @@
-// CFG graph panel (graph_view.h): block text, layout cache, drawing with token colors, click / double-click,
-// cursor sync with the listing.
+// CFG graph panel (graph_view.h): block text (the listing's tokens, user names and comments), layout cache, node
+// dragging, saved view per function, drawing, click / double-click, cursor sync with the listing.
 #include "app/graph_view.h"
-#include "app/ui.h"
 #include "app/graph_canvas.h"
 #include "app/hotkeys.h"
+#include "app/listing.h"
+#include "app/theme.h"
+#include "app/ui.h"
 #include "core/arena.h"
 #include "core/timer.h"
+#include "core/vec.h"
 #include "graph/callgraph.h"
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>
 
-// Names with the user's renames when `a` is the current session's analysis (db_* overlay), else the analysis' own.
-static const Database* gv_db(const Analysis* a) {
-    const Session* s = ui_ses();
-    return s && s->an == a ? &s->db : nullptr;
-}
-static const char* gv_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
-    const Database* db = gv_db(a);
-    return db ? db_name_at(db, a, rva, buf, cap) : an_name_at(a, rva, buf, cap);
-}
-static const char* gv_func_name(const Analysis* a, u32 f, char* buf, u32 cap) {
-    const Database* db = gv_db(a);
-    return db ? db_func_name(db, a, f, buf, cap) : an_func_name(a, f, buf, cap);
-}
-static u32 gv_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
-    const Database* db = gv_db(a);
-    return db ? db_format_insn(db, a, rva, buf, cap) : an_format_insn(a, rva, buf, cap);
-}
-
 static constexpr u32 CACHE_SLOTS = 6;
 static constexpr u32 MAX_AUTO_BLOCKS = 10000;     // bigger functions wait for a click (layout may take a while)
+static constexpr u32 SAVED_VIEWS = 64;
+static constexpr u32 COMMENT_LINES = 4;           // lines shown of a multi-line comment
+static constexpr u32 LINE_MAX = 300;
+
+// The session whose analysis is `a` (names, comments, listing tokens come from it), or null.
+static Session* gv_session(const Analysis* a) {
+    Session* s = ui_ses();
+    return s && s->an == a ? s : nullptr;
+}
+
+static const char* gv_func_name(const Analysis* a, u32 f, char* buf, u32 cap) {
+    const Session* s = gv_session(a);
+    return s ? db_func_name(&s->db, a, f, buf, cap) : an_func_name(a, f, buf, cap);
+}
+
+enum LineKind : u8 { LN_HEADER, LN_COMMENT, LN_INSN };
+
+namespace {
+struct GTok {
+    u16 start, len;
+    u8 kind;                    // LsTokKind
+};
 
 struct GLine {
-    Rva rva;                    // instruction (or block start for the header)
+    Rva rva;                    // instruction (block start for the header, commented instruction for comments)
     const char* text;
     u16 len;
-    u8 header;                  // block label line
-    u8 flow;                    // InsnFlow (token colors)
+    u8 kind;                    // LineKind
+    u8 tok_count;
+    u32 first_tok;
 };
 
 // One laid-out function, owning its arena.
@@ -49,8 +57,15 @@ struct CfgLayout {
     bool addresses;
     u64 stamp;                  // last use (LRU)
     FlowGraph fg;
-    Layout L;
-    GLine* lines;
+    Layout L;                   // as laid out
+    Layout V;                   // as shown: nodes moved by the user and their edges re-routed (== L until something moves)
+    LayoutPoint* off;           // per node: the user's offset
+    LayoutRect* vnodes;         // V's own arrays once something moved
+    LayoutEdge* vedges;
+    LayoutPoint* vpoints;
+    bool moved, dirty;
+    GLine* lines; u32 line_count;
+    GTok* toks;
     u32* node_line;             // [block_count + 1]: first line of each block
     ImU32* edge_col;
     f32* edge_w;
@@ -59,28 +74,37 @@ struct CfgLayout {
     f64 ms;                     // layout time
 };
 
-static CfgLayout s_cache[CACHE_SLOTS];
-static u64 s_stamp;
+struct SavedView {              // where the user left a function's graph
+    const Session* ses;
+    Rva func;
+    ImVec2 center;              // layout coordinates at the canvas center
+    f32 scale;
+    u64 stamp;
+};
 
-// View state of the panel.
 struct GraphViewState {
     GraphCanvas canvas;
-    const CfgLayout* shown;     // layout the canvas position belongs to (identity: generation, func, font, addresses)
     u32 shown_gen, shown_func;
+    Rva shown_start;
+    const Session* shown_ses;
     f32 shown_px;
     bool shown_addr;
     Rva last_cursor;
     bool reveal;
     bool addresses;
     u32 force_func;             // user asked to lay out a huge function
-    char state[256];
+    u32 drag_node;              // node being dragged, NONE
+    bool restored;              // the last function switch restored a saved view
+    char state[320];
 };
-static GraphViewState s_gv = { { 0.0f, ImVec2(0, 0), true }, nullptr, 0, NONE, 0.0f, false, RVA_NONE, false, false, NONE, {} };
+}  // namespace
 
-static const ImU32 COL_NODE_BG = IM_COL32(32, 35, 41, 255);
-static const ImU32 COL_NODE_BORDER = IM_COL32(78, 84, 96, 255);
+static CfgLayout s_cache[CACHE_SLOTS];
+static u64 s_stamp;
+static SavedView s_views[SAVED_VIEWS];
+static GraphViewState s_gv = { { 0.0f, ImVec2(0, 0), true }, 0, NONE, RVA_NONE, nullptr, 0.0f, false, RVA_NONE, false, false, NONE, NONE, false, {} };
+
 static const ImU32 COL_NODE_CURRENT = IM_COL32(255, 196, 90, 255);
-static const ImU32 COL_CURSOR_LINE = IM_COL32(70, 90, 130, 150);
 static const ImU32 COL_EDGE_TRUE = IM_COL32(80, 190, 95, 255);
 static const ImU32 COL_EDGE_FALSE = IM_COL32(220, 85, 80, 255);
 static const ImU32 COL_EDGE_JUMP = IM_COL32(95, 140, 235, 255);
@@ -98,62 +122,180 @@ static ImU32 edge_color(u8 kind, bool lit) {
     return IM_COL32((r + 255) / 2, (g + 255) / 2, (b + 255) / 2, 255);
 }
 
-// ---- layout cache ------------------------------------------------------------------------------------
+// Same colors as the listing (listing_view.cpp).
+static ImU32 tok_color(u8 kind) {
+    switch (kind) {
+        case LT_ADDR: return g_syn.dim;
+        case LT_BYTES: case LT_PUNCT: return g_syn.faint;
+        case LT_MNEMONIC: return g_syn.mnemonic;
+        case LT_CALL: return g_syn.call;
+        case LT_JUMP: return g_syn.jump;
+        case LT_RET: return g_syn.ret;
+        case LT_TRAP: return g_syn.trap;
+        case LT_REG: return g_syn.reg;
+        case LT_NUM: return g_syn.num;
+        case LT_NAME: return g_syn.name;
+        case LT_FUNC: return g_syn.func;
+        case LT_LABEL: return g_syn.label;
+        case LT_IMPORT: return g_syn.import;
+        case LT_STRING: return g_syn.string;
+        case LT_COMMENT: return g_syn.comment;
+        case LT_KEYWORD: return g_syn.keyword;
+        case LT_SEGMENT: return g_syn.segment;
+        case LT_PATCH: return g_syn.patch;
+        default: return g_syn.text;
+    }
+}
 
-static u32 hex_digits(u64 v) {
-    u32 n = 1;
-    while (v >>= 4) ++n;
-    return n;
+// ---- block text --------------------------------------------------------------------------------------
+
+namespace {
+struct LineBuilder {
+    CfgLayout* e;
+    Vec<GLine> lines;
+    Vec<GTok> toks;
+    u32 max_chars;              // of the current block
+    bool oom;
+};
+}  // namespace
+
+static void add_line(LineBuilder* lb, Rva rva, u8 kind, const char* text, u32 len, const GTok* toks, u32 tok_count) {
+    if (len > LINE_MAX) len = LINE_MAX;
+    GLine ln = { rva, arena_strdup(&lb->e->arena, text, len), (u16)len, kind, 0, lb->toks.count };
+    if (!ln.text) { lb->oom = true; return; }
+    for (u32 i = 0; i < tok_count && i < 255; ++i) {
+        if (toks[i].start >= len) break;
+        GTok t = toks[i];
+        if (t.start + t.len > len) t.len = (u16)(len - t.start);
+        if (!vec_push(&lb->toks, t)) { lb->oom = true; return; }
+        ++ln.tok_count;
+    }
+    if (!vec_push(&lb->lines, ln)) lb->oom = true;
+    if (len > lb->max_chars) lb->max_chars = len;
+}
+
+// A user comment as up to COMMENT_LINES "; ..." lines.
+static void add_comment(LineBuilder* lb, Rva rva, const char* c) {
+    for (u32 n = 0; c && *c && n < COMMENT_LINES; ++n) {
+        const char* end = strchr(c, '\n');
+        const u32 len = end ? (u32)(end - c) : (u32)strlen(c);
+        char buf[LINE_MAX + 8];
+        const int w = snprintf(buf, sizeof(buf), "; %.*s%s", (int)(len < LINE_MAX ? len : LINE_MAX), c,
+                               n + 1 == COMMENT_LINES && end ? " ..." : "");
+        const u32 bl = w < 0 ? 0 : (u32)w >= sizeof(buf) ? (u32)sizeof(buf) - 1 : (u32)w;
+        const GTok t = { 0, (u16)bl, LT_COMMENT };
+        add_line(lb, rva, LN_COMMENT, buf, bl, &t, 1);
+        c = end ? end + 1 : nullptr;
+    }
+}
+
+// One instruction line from the listing's formatter: optional address, the instruction, an EOL comment (padding
+// before it squeezed to two spaces). Without a listing index: plain text.
+static void add_insn(LineBuilder* lb, Session* s, const Analysis* a, const Insn& in, bool addresses) {
+    char text[LINE_MAX + 8];
+    GTok toks[LINE_TOKS_MAX];
+    u32 n = 0, nt = 0;
+    if (s && s->lix && s->lix->an == a) {
+        static LsLineText t;            // UI thread only; large
+        const LsLine ln = { in.rva, in.len, LK_INSN, 0, 0 };
+        const ListingFormat fmt = { false };
+        listing_format(s->lix, &ln, &fmt, &t);
+        auto put = [&](const LsTok& k, const char* gap, u32 gap_len) {
+            if (n + gap_len + k.len >= LINE_MAX) return;
+            memcpy(text + n, gap, gap_len);
+            n += gap_len;
+            toks[nt++] = { (u16)n, k.len, k.kind };
+            memcpy(text + n, t.text + k.start, k.len);
+            n += k.len;
+        };
+        u32 prev_end = NONE;
+        for (u32 i = 0; i < t.tok_count && nt < LINE_TOKS_MAX; ++i) {
+            const LsTok& k = t.toks[i];
+            if (k.start < t.body_col) {
+                if (addresses && (k.kind == LT_ADDR || k.kind == LT_PATCH) && !n) put(k, "", 0);
+                continue;
+            }
+            if (prev_end == NONE) put(k, "  ", n ? 2 : 0);
+            else if (k.kind == LT_COMMENT) put(k, "  ", 2);
+            else put(k, t.text + prev_end, k.start > prev_end ? k.start - prev_end : 0);
+            prev_end = k.start + k.len;
+        }
+    } else {
+        char insn[256];
+        if (s) db_format_insn(&s->db, a, in.rva, insn, sizeof(insn));
+        else an_format_insn(a, in.rva, insn, sizeof(insn));
+        const int w = addresses ? snprintf(text, sizeof(text), "%llX  %s", (unsigned long long)program_va(a->prog, in.rva), insn)
+                                : snprintf(text, sizeof(text), "%s", insn);
+        n = w < 0 ? 0 : (u32)w >= sizeof(text) ? (u32)sizeof(text) - 1 : (u32)w;
+    }
+    text[n] = 0;
+    add_line(lb, in.rva, LN_INSN, text, n, toks, nt);
 }
 
 static bool build_layout(CfgLayout* e, const Analysis* a, u32 func, ImFont* font, f32 font_px, bool addresses) {
     if (!e->arena.base && !arena_init(&e->arena, 1 * GiB)) return false;
     arena_reset(&e->arena);
-    e->valid = false;
+    e->valid = e->moved = e->dirty = false;
+    e->vnodes = nullptr;
+    e->vedges = nullptr;
+    e->vpoints = nullptr;
     const f64 t0 = timer_now();
     const Func& fn = a->funcs[func];
-    const Image* img = &a->prog->img;
+    Session* s = gv_session(a);
+    const Database* db = s ? &s->db : nullptr;
     if (!flowgraph_build(&e->fg, a, func, &e->arena)) return false;
     const u32 nb = e->fg.block_count;
-
     e->char_w = font ? font->CalcTextSizeA(font_px, 1e9f, 0.0f, "M").x : font_px * 0.6f;
     e->line_h = font_px + 1.0f;
     e->pad = font_px * 0.45f;
-    u32 total_lines = 0;
-    for (u32 b = 0; b < nb; ++b) total_lines += 1 + a->blocks[fn.first_block + b].insn_count;
-    e->lines = arena_push_array<GLine>(&e->arena, total_lines + 1);
     e->node_line = arena_push_array<u32>(&e->arena, nb + 1);
     LayoutSize* sizes = arena_push_array<LayoutSize>(&e->arena, nb + 1);
-    if (!e->lines || !e->node_line || !sizes) return false;
+    if (!e->node_line || !sizes) return false;
 
-    const u32 digits = hex_digits(img->base + img->mem_size);
-    char text[320], insn[256], name[256];
-    u32 nl = 0;
-    for (u32 b = 0; b < nb; ++b) {
+    LineBuilder lb = { e, {}, {}, 0, false };
+    char name[256], text[LINE_MAX + 8];
+    for (u32 b = 0; b < nb && !lb.oom; ++b) {
         const Block& blk = a->blocks[fn.first_block + b];
-        e->node_line[b] = nl;
-        u32 max_chars = 0;
-        // Header: the function name on the entry block, loc_ labels elsewhere.
-        const char* label = gv_name_at(a, blk.start, name, sizeof(name));
-        int n = snprintf(text, sizeof(text), "%s:", label ? label : "?");
-        if (n < 0) n = 0;
-        if ((u32)n >= sizeof(text)) n = sizeof(text) - 1;
-        e->lines[nl++] = { blk.start, arena_strdup(&e->arena, text, (u64)n), (u16)n, 1, FLOW_NONE };
-        max_chars = (u32)n;
+        e->node_line[b] = lb.lines.count;
+        lb.max_chars = 0;
+        // Header: the (user) name of the block, then the function comment on the entry block.
+        const char* label = db ? db_name_at(db, a, blk.start, name, sizeof(name)) : an_name_at(a, blk.start, name, sizeof(name));
+        const int w = snprintf(text, sizeof(text), "%s:", label ? label : "?");
+        const u32 len = w < 0 ? 0 : (u32)w >= sizeof(text) ? (u32)sizeof(text) - 1 : (u32)w;
+        const GTok ht = { 0, (u16)(len ? len - 1 : 0), (u8)(blk.start == fn.start ? LT_FUNC : LT_LABEL) };
+        add_line(&lb, blk.start, LN_HEADER, text, len, &ht, 1);
+        if (db && blk.start == fn.start) add_comment(&lb, blk.start, db_comment_at(db, blk.start, CMT_FUNC));
         for (u32 i = 0; i < blk.insn_count; ++i) {
             const Insn& in = a->insns[blk.first_insn + i];
-            gv_format_insn(a, in.rva, insn, sizeof(insn));
-            if (addresses) n = snprintf(text, sizeof(text), "%0*llX  %s", (int)digits, (unsigned long long)(img->base + in.rva), insn);
-            else n = snprintf(text, sizeof(text), "%s", insn);
-            if (n < 0) n = 0;
-            if ((u32)n >= sizeof(text)) n = sizeof(text) - 1;
-            e->lines[nl++] = { in.rva, arena_strdup(&e->arena, text, (u64)n), (u16)n, 0, in.flow };
-            if ((u32)n > max_chars) max_chars = (u32)n;
+            if (db && i > 0) {             // a user label inside the block
+                if (const char* user = db_user_name(db, in.rva)) {
+                    const int uw = snprintf(text, sizeof(text), "%s:", user);
+                    const u32 ul = uw < 0 ? 0 : (u32)uw >= sizeof(text) ? (u32)sizeof(text) - 1 : (u32)uw;
+                    const GTok ut = { 0, (u16)(ul ? ul - 1 : 0), LT_LABEL };
+                    add_line(&lb, in.rva, LN_HEADER, text, ul, &ut, 1);
+                }
+            }
+            if (db) add_comment(&lb, in.rva, db_comment_at(db, in.rva, CMT_PRE));
+            add_insn(&lb, s, a, in, addresses);
         }
-        const u32 lines = nl - e->node_line[b];
-        sizes[b] = { (f32)max_chars * e->char_w + 2.0f * e->pad, (f32)lines * e->line_h + 2.0f * e->pad };
+        const u32 lines = lb.lines.count - e->node_line[b];
+        sizes[b] = { (f32)lb.max_chars * e->char_w + 2.0f * e->pad, (f32)lines * e->line_h + 2.0f * e->pad };
     }
-    e->node_line[nb] = nl;
+    bool ok = !lb.oom;
+    if (ok) {
+        e->node_line[nb] = lb.lines.count;
+        e->line_count = lb.lines.count;
+        e->lines = arena_push_array<GLine>(&e->arena, lb.lines.count + 1);
+        e->toks = arena_push_array<GTok>(&e->arena, lb.toks.count + 1);
+        ok = e->lines && e->toks;
+        if (ok) {
+            if (lb.lines.count) memcpy(e->lines, lb.lines.data, lb.lines.count * sizeof(GLine));
+            if (lb.toks.count) memcpy(e->toks, lb.toks.data, lb.toks.count * sizeof(GTok));
+        }
+    }
+    vec_free(&lb.lines);
+    vec_free(&lb.toks);
+    if (!ok) return false;
 
     LayoutParams p = layout_default_params();
     p.node_gap = e->char_w * 4.0f;
@@ -161,13 +303,13 @@ static bool build_layout(CfgLayout* e, const Analysis* a, u32 func, ImFont* font
     p.track_gap = e->line_h * 0.6f;
     p.margin = e->line_h * 2.0f;
     if (!layout_graph(&e->L, &e->arena, sizes, nb, e->fg.edges, e->fg.edge_count, e->fg.entry, &p)) return false;
-
+    e->V = e->L;
+    e->off = arena_push_array<LayoutPoint>(&e->arena, nb + 1);
     e->edge_col = arena_push_array<ImU32>(&e->arena, e->fg.edge_count + 1);
     e->edge_w = arena_push_array<f32>(&e->arena, e->fg.edge_count + 1);
     e->mini_col = arena_push_array<ImU32>(&e->arena, nb + 1);
-    if (!e->edge_col || !e->edge_w || !e->mini_col) return false;
+    if (!e->off || !e->edge_col || !e->edge_w || !e->mini_col) return false;
     e->ms = (timer_now() - t0) * 1000.0;
-    e->generation = 0;
     e->func = func;
     e->font_px = font_px;
     e->addresses = addresses;
@@ -200,90 +342,112 @@ static CfgLayout* get_layout(const Analysis* a, u32 generation, u32 func, ImFont
     return slot;
 }
 
+// ---- moved nodes -------------------------------------------------------------------------------------
+
+// Rebuilds the shown layout V: moved nodes at their offsets; edges touching a moved node re-routed as a simple
+// orthogonal connector (down, across, down; or around the right side when the target isn't below).
+static bool rebuild_view(CfgLayout* e) {
+    e->dirty = false;
+    if (!e->moved) { e->V = e->L; return true; }
+    const Layout& L = e->L;
+    Layout& V = e->V;
+    if (!e->vnodes) {                   // first move: own arrays for V
+        e->vnodes = arena_push_array<LayoutRect>(&e->arena, L.node_count + 1);
+        e->vedges = arena_push_array<LayoutEdge>(&e->arena, L.edge_count + 1);
+        e->vpoints = arena_push_array<LayoutPoint>(&e->arena, (u64)L.point_count + 6ull * L.edge_count + 1);
+        if (!e->vnodes || !e->vedges || !e->vpoints) { e->vnodes = nullptr; V = L; e->moved = false; return false; }
+    }
+    V = L;
+    V.nodes = e->vnodes;
+    V.edges = e->vedges;
+    V.points = e->vpoints;
+    f32 w = L.width, h = L.height;
+    for (u32 i = 0; i < L.node_count; ++i) {
+        V.nodes[i] = L.nodes[i];
+        V.nodes[i].x += e->off[i].x;
+        V.nodes[i].y += e->off[i].y;
+        if (V.nodes[i].x + V.nodes[i].w + e->line_h > w) w = V.nodes[i].x + V.nodes[i].w + e->line_h;
+        if (V.nodes[i].y + V.nodes[i].h + e->line_h > h) h = V.nodes[i].y + V.nodes[i].h + e->line_h;
+    }
+    V.width = w;
+    V.height = h;
+    u32 np = 0;
+    const f32 gap = e->line_h;
+    for (u32 k = 0; k < L.edge_count; ++k) {
+        const LayoutEdge& le = L.edges[k];
+        V.edges[k] = le;
+        V.edges[k].first_point = np;
+        const LayoutPoint* p = L.points + le.first_point;
+        const bool touched = le.point_count >= 2 && (e->off[le.from].x != 0.0f || e->off[le.from].y != 0.0f ||
+                                                     e->off[le.to].x != 0.0f || e->off[le.to].y != 0.0f);
+        if (!touched) {
+            for (u32 i = 0; i < le.point_count; ++i) V.points[np++] = p[i];
+        } else {
+            const LayoutRect& S = V.nodes[le.from];
+            const LayoutRect& D = V.nodes[le.to];
+            const f32 sx = p[0].x - L.nodes[le.from].x + S.x, tx = p[le.point_count - 1].x - L.nodes[le.to].x + D.x;
+            const f32 sb = S.y + S.h, dt = D.y;
+            V.points[np++] = { sx, sb };
+            if (dt - sb >= 2.0f * gap) {
+                const f32 ym = (sb + dt) * 0.5f;
+                if (sx != tx) { V.points[np++] = { sx, ym }; V.points[np++] = { tx, ym }; }
+            } else {
+                const f32 xr = (S.x + S.w > D.x + D.w ? S.x + S.w : D.x + D.w) + gap;
+                V.points[np++] = { sx, sb + gap };
+                V.points[np++] = { xr, sb + gap };
+                V.points[np++] = { xr, dt - gap };
+                V.points[np++] = { tx, dt - gap };
+            }
+            V.points[np++] = { tx, dt };
+        }
+        V.edges[k].point_count = np - V.edges[k].first_point;
+    }
+    V.point_count = np;
+    return true;
+}
+
+// ---- saved views -------------------------------------------------------------------------------------
+
+static void save_view(const Session* ses, Rva func, const GraphCanvas* c) {
+    if (func == RVA_NONE || c->scale <= 0.0f) return;
+    SavedView* slot = &s_views[0];
+    for (u32 i = 0; i < SAVED_VIEWS; ++i) {
+        if (s_views[i].ses == ses && s_views[i].func == func) { slot = &s_views[i]; break; }
+        if (s_views[i].stamp < slot->stamp) slot = &s_views[i];
+    }
+    slot->ses = ses;
+    slot->func = func;
+    slot->center = ImVec2(c->scroll.x + c->size.x * 0.5f / c->scale, c->scroll.y + c->size.y * 0.5f / c->scale);
+    slot->scale = c->scale;
+    slot->stamp = ++s_stamp;
+}
+
+static const SavedView* find_view(const Session* ses, Rva func) {
+    for (u32 i = 0; i < SAVED_VIEWS; ++i)
+        if (s_views[i].stamp && s_views[i].ses == ses && s_views[i].func == func) return &s_views[i];
+    return nullptr;
+}
+
 // ---- drawing -----------------------------------------------------------------------------------------
 
-static bool is_ident_char(char ch) {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '@' ||
-           ch == '$' || ch == '?' || ch == '.' || ch == '!';
-}
-
-static bool is_register(const char* s, u32 n) {
-    static const char* const regs[] = {
-        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip", "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp",
-        "eip", "ax", "bx", "cx", "dx", "si", "di", "bp", "sp", "al", "bl", "cl", "dl", "ah", "bh", "ch", "dh", "sil", "dil",
-        "bpl", "spl", "cs", "ds", "es", "fs", "gs", "ss", "st",
-    };
-    if (n >= 2 && n <= 5 && s[0] == 'r' && s[1] >= '0' && s[1] <= '9') return true;            // r8..r15[dwb]
-    if (n >= 4 && n <= 6 && (s[0] == 'x' || s[0] == 'y' || s[0] == 'z') && s[1] == 'm' && s[2] == 'm') return true;
-    if (n >= 3 && n <= 4 && (s[0] == 'k' || (s[0] == 'm' && s[1] == 'm') || (s[0] == 'c' && s[1] == 'r') || (s[0] == 'd' && s[1] == 'r')) &&
-        s[n - 1] >= '0' && s[n - 1] <= '9')
-        return true;
-    for (const char* r : regs)
-        if (strlen(r) == n && !memcmp(r, s, n)) return true;
-    return false;
-}
-
-static bool is_size_word(const char* s, u32 n) {
-    static const char* const words[] = { "byte", "word", "dword", "qword", "tbyte", "fword", "xmmword", "ymmword", "zmmword",
-                                         "ptr", "short", "near", "far", "rep", "repe", "repne", "lock", "bnd", "notrack" };
-    for (const char* w : words)
-        if (strlen(w) == n && !memcmp(w, s, n)) return true;
-    return false;
-}
-
-static ImU32 flow_col(u8 flow) {
-    switch (flow) {
-        case FLOW_CALL: case FLOW_CALL_IND: case FLOW_CALL_NORET: return IM_COL32(140, 199, 255, 255);
-        case FLOW_JMP: case FLOW_JCC: case FLOW_JMP_IND: case FLOW_JMP_TABLE: return IM_COL32(242, 204, 115, 255);
-        case FLOW_RET: return IM_COL32(255, 140, 140, 255);
-        case FLOW_TRAP: case FLOW_INVALID: return IM_COL32(140, 140, 140, 255);
-        default: return IM_COL32(225, 228, 232, 255);
-    }
-}
-
-// One text line with token colors: address (dim), mnemonic (by flow), registers, numbers, names, punctuation.
-static void draw_line(ImDrawList* dl, ImFont* font, f32 px, f32 adv, ImVec2 pos, const GLine& ln, bool addresses, bool func_header) {
-    const char* s = ln.text;
-    const u32 n = ln.len;
-    if (ln.header) {
-        dl->AddText(font, px, pos, func_header ? IM_COL32(255, 209, 115, 255) : IM_COL32(140, 217, 140, 255), s, s + n);
+static void draw_line(ImDrawList* dl, ImFont* font, f32 px, f32 adv, ImVec2 pos, const CfgLayout* e, const GLine& ln) {
+    if (!ln.tok_count) {
+        dl->AddText(font, px, pos, g_syn.text, ln.text, ln.text + ln.len);
         return;
     }
-    u32 i = 0;
-    if (addresses) {
-        while (i < n && s[i] != ' ') ++i;
-        dl->AddText(font, px, pos, IM_COL32(120, 126, 136, 255), s, s + i);
-        while (i < n && s[i] == ' ') ++i;
+    u32 at = 0;
+    for (u32 i = 0; i < ln.tok_count; ++i) {
+        const GTok& t = e->toks[ln.first_tok + i];
+        if (t.start > at) dl->AddText(font, px, ImVec2(pos.x + (f32)at * adv, pos.y), g_syn.faint, ln.text + at, ln.text + t.start);
+        dl->AddText(font, px, ImVec2(pos.x + (f32)t.start * adv, pos.y), tok_color(t.kind), ln.text + t.start, ln.text + t.start + t.len);
+        at = t.start + t.len;
     }
-    bool mnemonic = true;
-    while (i < n) {
-        const u32 start = i;
-        ImU32 col;
-        if (s[i] == ' ') {
-            while (i < n && s[i] == ' ') ++i;
-            continue;
-        }
-        if (is_ident_char(s[i])) {
-            while (i < n && is_ident_char(s[i])) ++i;
-            const u32 len = i - start;
-            if (mnemonic) {
-                col = flow_col(ln.flow);
-                if (!is_size_word(s + start, len)) mnemonic = false;      // prefixes (rep, lock) keep the color going
-            } else if (s[start] >= '0' && s[start] <= '9') col = IM_COL32(181, 206, 168, 255);
-            else if (is_register(s + start, len)) col = IM_COL32(156, 220, 254, 255);
-            else if (is_size_word(s + start, len)) col = IM_COL32(128, 134, 145, 255);
-            else col = IM_COL32(220, 170, 240, 255);
-        } else {
-            ++i;
-            col = IM_COL32(160, 165, 175, 255);
-        }
-        dl->AddText(font, px, ImVec2(pos.x + (f32)start * adv, pos.y), col, s + start, s + i);
-    }
+    if (at < ln.len) dl->AddText(font, px, ImVec2(pos.x + (f32)at * adv, pos.y), g_syn.faint, ln.text + at, ln.text + ln.len);
 }
 
 static u32 block_at(const CfgLayout* e, ImVec2 p) {
-    for (u32 i = 0; i < e->L.node_count; ++i) {
-        const LayoutRect& r = e->L.nodes[i];
+    for (u32 i = e->V.node_count; i-- > 0;) {      // topmost (last drawn) first
+        const LayoutRect& r = e->V.nodes[i];
         if (p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h) return i;
     }
     return NONE;
@@ -299,13 +463,13 @@ static u32 line_of(const CfgLayout* e, const Analysis* a, Rva rva, u32* block) {
     const u32 b = gb - fn.first_block;
     *block = b;
     const Rva at = a->insns[ii].rva;
-    for (u32 l = e->node_line[b] + 1; l < e->node_line[b + 1]; ++l)
-        if (e->lines[l].rva == at) return l;
+    for (u32 l = e->node_line[b]; l < e->node_line[b + 1]; ++l)
+        if (e->lines[l].kind == LN_INSN && e->lines[l].rva == at) return l;
     return NONE;
 }
 
 static void line_rect(const CfgLayout* e, u32 block, u32 line, f32* x, f32* y, f32* w, f32* h) {
-    const LayoutRect& r = e->L.nodes[block];
+    const LayoutRect& r = e->V.nodes[block];
     *x = r.x;
     *y = r.y + e->pad + (f32)(line - e->node_line[block]) * e->line_h;
     *w = r.w;
@@ -346,6 +510,7 @@ bool graph_view_draw(const char* title, const Analysis* a, u32 generation, ImFon
         ImGui::End();
         return focused;
     }
+    const Session* ses = gv_session(a);
 
     // Toolbar.
     ImGui::TextUnformatted(gv_func_name(a, f, name, sizeof(name)));
@@ -370,26 +535,50 @@ bool graph_view_draw(const char* title, const Analysis* a, u32 generation, ImFon
         ImGui::End();
         return focused;
     }
+    if (e->moved) {
+        ImGui::PopFont();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Reset layout")) {
+            memset(e->off, 0, (size_t)e->L.node_count * sizeof(LayoutPoint));
+            e->moved = false;
+            e->dirty = true;
+        }
+        ImGui::PushFont(mono, 0.0f);
+    }
+    if (e->dirty) rebuild_view(e);
+    const Layout& V = e->V;
     GraphCanvas& c = v.canvas;
-    canvas_begin(&c, "##cfg", e->L.width, e->L.height);
+    canvas_begin(&c, "##cfg", V.width, V.height);
 
-    // Cursor line, and where the view should go.
+    // Cursor line, and where the view should go. Leaving a function saves its view; coming back restores it.
     u32 cur_block = NONE;
-    const u32 cur_line = line_of(e, a, nav->cursor, &cur_block);
-    const bool new_layout = v.shown_gen != generation || v.shown_func != f || v.shown_px != font_px || v.shown_addr != v.addresses;
-    const bool new_func = v.shown_func != f || v.shown_gen != generation;
+    u32 cur_line = line_of(e, a, nav->cursor, &cur_block);
+    const bool new_func = v.shown_func != f || v.shown_gen != generation || v.shown_ses != ses;
+    const bool new_layout = new_func || v.shown_px != font_px || v.shown_addr != v.addresses;
+    if (new_func && v.shown_start != fn.start) {
+        if (v.shown_start != RVA_NONE) save_view(v.shown_ses, v.shown_start, &c);
+        v.restored = false;
+        if (const SavedView* sv = find_view(ses, fn.start)) {
+            c.scale = sv->scale;
+            canvas_center_on(&c, sv->center.x, sv->center.y);
+            v.restored = true;
+        }
+    }
     if (new_layout || nav->cursor != v.last_cursor || v.reveal) {
         f32 lx, ly, lw, lh;
-        if (new_func && nav->cursor == fn.start && e->fg.block_count) {
-            const LayoutRect& r = e->L.nodes[e->fg.entry];
+        const bool keep_restored = new_func && v.restored && v.shown_start != fn.start;
+        if (new_func && !keep_restored && nav->cursor == fn.start && e->fg.block_count) {
+            const LayoutRect& r = V.nodes[e->fg.entry];
             canvas_top_on(&c, r.x + r.w * 0.5f, r.y);
-        } else if (cur_line != NONE) {
+        } else if (cur_line != NONE && !(keep_restored && nav->cursor == fn.start)) {
             line_rect(e, cur_block, cur_line, &lx, &ly, &lw, &lh);
-            if (new_layout || !canvas_visible(&c, lx, ly, lw < c.size.x / c.scale ? lw : 1.0f, lh, true))
-                canvas_center_on(&c, lx + lw * 0.5f, ly + lh * 0.5f);
+            const bool visible = canvas_visible(&c, lx, ly, lw < c.size.x / c.scale ? lw : 1.0f, lh, true);
+            if ((new_layout && !keep_restored) || !visible) canvas_center_on(&c, lx + lw * 0.5f, ly + lh * 0.5f);
         }
         v.shown_gen = generation;
         v.shown_func = f;
+        v.shown_start = fn.start;
+        v.shown_ses = ses;
         v.shown_px = font_px;
         v.shown_addr = v.addresses;
         v.last_cursor = nav->cursor;
@@ -397,26 +586,28 @@ bool graph_view_draw(const char* title, const Analysis* a, u32 generation, ImFon
     }
 
     // Edges: colored by kind, back edges thicker, edges of the cursor's block lit.
-    for (u32 i = 0; i < e->L.edge_count; ++i) {
-        const LayoutEdge& le = e->L.edges[i];
+    for (u32 i = 0; i < V.edge_count; ++i) {
+        const LayoutEdge& le = V.edges[i];
         const bool lit = cur_block != NONE && (le.from == cur_block || le.to == cur_block);
         e->edge_col[i] = edge_color(e->fg.kinds[i], lit);
         e->edge_w[i] = (lit ? 2.5f : 1.2f) + ((le.flags & (LE_BACK | LE_SELF)) ? 1.0f : 0.0f);
     }
-    canvas_draw_edges(&c, &e->L, e->edge_col, e->edge_w);
+    canvas_draw_edges(&c, &V, e->edge_col, e->edge_w);
 
-    // Blocks.
+    // Blocks (theme colors: the text uses the listing palette).
+    const ImU32 node_bg = ImGui::ColorConvertFloat4ToU32(g_pal.container);
+    const ImU32 node_border = ImGui::ColorConvertFloat4ToU32(g_pal.outline_variant);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const f32 text_px = (f32)(int)(font_px * c.scale);
     const bool text = text_px >= 5.0f;
     const f32 adv = e->char_w * (text ? text_px / font_px : c.scale);
     const f32 lh = e->line_h * c.scale;
-    for (u32 b = 0; b < e->L.node_count; ++b) {
-        const LayoutRect& r = e->L.nodes[b];
+    for (u32 b = 0; b < V.node_count; ++b) {
+        const LayoutRect& r = V.nodes[b];
         e->mini_col[b] = b == cur_block ? COL_NODE_CURRENT : IM_COL32(150, 155, 165, 255);
         if (!canvas_visible(&c, r.x, r.y, r.w, r.h)) continue;
         const ImVec2 p0 = canvas_to_screen(&c, r.x, r.y), p1 = canvas_to_screen(&c, r.x + r.w, r.y + r.h);
-        dl->AddRectFilled(p0, p1, COL_NODE_BG, 2.0f);
+        dl->AddRectFilled(p0, p1, node_bg, 2.0f);
         const f32 x0 = p0.x + e->pad * c.scale;
         const u32 first = e->node_line[b], last = e->node_line[b + 1];
         // Only the lines inside the canvas.
@@ -427,39 +618,56 @@ bool graph_view_draw(const char* title, const Analysis* a, u32 generation, ImFon
         if (l1 > last) l1 = last;
         for (u32 l = l0; l < l1; ++l) {
             const f32 y = top + (f32)(l - first) * lh;
-            if (l == cur_line) dl->AddRectFilled(ImVec2(p0.x + 1, y), ImVec2(p1.x - 1, y + lh), COL_CURSOR_LINE);
+            const GLine& ln = e->lines[l];
+            if (l == cur_line) dl->AddRectFilled(ImVec2(p0.x + 1, y), ImVec2(p1.x - 1, y + lh), g_syn.cursor_bg);
             if (text) {
-                draw_line(dl, font, text_px, adv, ImVec2(x0, y), e->lines[l], v.addresses, b == e->fg.entry);
+                draw_line(dl, font, text_px, adv, ImVec2(x0, y), e, ln);
             } else if (lh >= 1.5f) {
-                const ImU32 col = e->lines[l].header ? IM_COL32(140, 200, 140, 160) : IM_COL32(170, 175, 185, 110);
-                dl->AddRectFilled(ImVec2(x0, y + lh * 0.25f), ImVec2(x0 + (f32)e->lines[l].len * adv, y + lh * 0.75f), col);
+                const ImU32 col = ln.kind == LN_HEADER ? IM_COL32(140, 200, 140, 160) : ln.kind == LN_COMMENT ? IM_COL32(120, 140, 160, 110)
+                                                                                                             : IM_COL32(170, 175, 185, 110);
+                dl->AddRectFilled(ImVec2(x0, y + lh * 0.25f), ImVec2(x0 + (f32)ln.len * adv, y + lh * 0.75f), col);
             }
         }
-        dl->AddRect(p0, p1, b == cur_block ? COL_NODE_CURRENT : COL_NODE_BORDER, 2.0f, b == cur_block ? 2.0f : 1.0f);
+        dl->AddRect(p0, p1, b == cur_block ? COL_NODE_CURRENT : node_border, 2.0f, b == cur_block ? 2.0f : 1.0f);
     }
 
-    // Click: move the cursor to the line; double-click: follow the instruction's target.
+    // Click: move the cursor to the line and grab the block (dragging moves it); double-click: follow the target.
     if (c.clicked) {
         const u32 b = block_at(e, c.click_at);
+        v.drag_node = b;
         if (b != NONE) {
-            const LayoutRect& r = e->L.nodes[b];
+            canvas_grab(&c);
+            const LayoutRect& r = V.nodes[b];
             const i32 row = (i32)((c.click_at.y - r.y - e->pad) / e->line_h);
             const u32 count = e->node_line[b + 1] - e->node_line[b];
             const u32 l = e->node_line[b] + (row < 0 ? 0 : (u32)row >= count ? count - 1 : (u32)row);
             const Rva rva = e->lines[l].rva;
             nav->select = rva;
             v.last_cursor = rva;
-            if (c.double_clicked && !e->lines[l].header) {
+            if (c.double_clicked && e->lines[l].kind == LN_INSN) {
                 const u32 ii = an_insn_at(a, rva);
                 if (ii != NONE && a->insns[ii].target != RVA_NONE) nav->jump = a->insns[ii].target;
             }
         }
     }
-    canvas_end(&c, &e->L, e->mini_col);
+    if (v.drag_node != NONE && v.drag_node < V.node_count && (c.grab_delta.x != 0.0f || c.grab_delta.y != 0.0f)) {
+        e->off[v.drag_node].x += c.grab_delta.x;
+        e->off[v.drag_node].y += c.grab_delta.y;
+        e->moved = e->dirty = true;
+    }
+    if (c.drag != 3) v.drag_node = NONE;
+    canvas_end(&c, &V, e->mini_col);
     ImGui::PopFont();
-    snprintf(v.state, sizeof(v.state), "graph_func=%s blocks=%u edges=%u layers=%u crossings=%u scale=%.2f layout_ms=%.2f cur_block=%d canvas=%.0fx%.0f scroll=%.0f,%.0f",
+    u32 comments = 0, toks = 0;
+    for (u32 l = 0; l < e->line_count; ++l) {
+        comments += e->lines[l].kind == LN_COMMENT;
+        toks += e->lines[l].tok_count;
+    }
+    snprintf(v.state, sizeof(v.state), "graph_func=%s blocks=%u edges=%u layers=%u crossings=%u scale=%.2f layout_ms=%.2f cur_block=%d "
+             "lines=%u comment_lines=%u tokens=%u moved=%d restored=%d canvas=%.0fx%.0f scroll=%.0f,%.0f",
              gv_func_name(a, f, name, sizeof(name)), e->fg.block_count, e->fg.edge_count, e->L.layer_count, e->L.crossings, c.scale,
-             e->ms, cur_block == NONE ? -1 : (int)cur_block, c.size.x, c.size.y, c.scroll.x, c.scroll.y);
+             e->ms, cur_block == NONE ? -1 : (int)cur_block, e->line_count, comments, toks, e->moved, v.restored, c.size.x, c.size.y,
+             c.scroll.x, c.scroll.y);
     ImGui::End();
     return focused;
 }

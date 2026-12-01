@@ -16,8 +16,9 @@ struct GraphCanvas {
     bool clicked;               // left button pressed on the canvas (not on the minimap)
     bool double_clicked;
     ImVec2 click_at;            // layout coordinates of the click
+    ImVec2 grab_delta;          // after canvas_grab: layout units the mouse moved this frame (node dragging)
     // internal
-    u8 drag;                    // 0 none, 1 panning, 2 minimap
+    u8 drag;                    // 0 none, 1 panning, 2 minimap, 3 grabbed by the owner
     u8 pending;                 // commands applied at the next canvas_begin
 };
 
@@ -32,6 +33,8 @@ void canvas_end(GraphCanvas* c, const Layout* L, const ImU32* node_colors);
 inline ImVec2 canvas_to_screen(const GraphCanvas* c, f32 x, f32 y) {
     return ImVec2(c->pos.x + (x - c->scroll.x) * c->scale, c->pos.y + (y - c->scroll.y) * c->scale);
 }
+// On the frame of `clicked`: the owner takes this drag (moves a node) instead of panning.
+inline void canvas_grab(GraphCanvas* c) { c->drag = 3; }
 // True when the layout rect intersects (fully: contains) the visible part of the canvas.
 bool canvas_visible(const GraphCanvas* c, f32 x, f32 y, f32 w, f32 h, bool fully = false);
 

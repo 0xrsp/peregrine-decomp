@@ -93,6 +93,7 @@ void canvas_begin(GraphCanvas* c, const char* id, f32 graph_w, f32 graph_h) {
     f32 ms;
     minimap_rect(c, &mm_min, &mm_max, &ms);
     c->clicked = c->double_clicked = false;
+    c->grab_delta = ImVec2(0, 0);
     if (ImGui::IsItemActivated()) {
         if (c->overview && inside(io.MousePos, mm_min, mm_max)) {
             c->drag = 2;
@@ -114,6 +115,8 @@ void canvas_begin(GraphCanvas* c, const char* id, f32 graph_w, f32 graph_h) {
             }
         } else if (c->drag == 2) {
             canvas_center_on(c, (io.MousePos.x - mm_min.x) / ms, (io.MousePos.y - mm_min.y) / ms);
+        } else if (c->drag == 3 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            c->grab_delta = ImVec2(io.MouseDelta.x / c->scale, io.MouseDelta.y / c->scale);
         }
     } else {
         c->drag = 0;

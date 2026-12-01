@@ -154,6 +154,10 @@ classes   <file> [filter]                          C++ classes from MSVC RTTI wi
 vtables   <file> [filter] [--slots]                vftables (and their virtual functions)
 eh        <file> <address>                         exception handling of a function: SEH scopes, try / catch, funclets
 frame     <file> <address>                         stack frame: allocation, saved registers, slots, security cookie
+cfg       <file> <address> [--insns] [--layout] [--format text|json|dot]   control-flow graph: blocks, successors
+callgraph <file> <address> [--depth N] [--up N] [--down N] [--max N] [--format ...]   call graph around a function
+callers / callees <file> <address> [--depth N]     caller / callee tree (recursion marked, imports included)
+proximity <file> <address> [--depth N] [--max N] [--format ...]   what references an item and what it references
 rename    <file> <address> [name]                  user name (empty: back to the automatic name)
 comment   <file> <address> [text] [--kind eol|pre|func|decomp]
 bookmark  <file> <address> [text] [--remove]
@@ -367,6 +371,8 @@ the database has unsaved changes.
 | Drag (any button), `Wheel` | Graphs: pan / scroll (`Shift+Wheel` sideways); drag in the overview moves the view |
 | `Ctrl+Wheel` over a graph | Zoom the graph at the mouse |
 | Click / double-click in the Graph | Move the cursor to that line / follow the instruction's target |
+| Drag a block in the Graph | Move it (its edges follow); **Reset layout** in the toolbar undoes the moves |
+| Call graph toolbar: Calls / References | Call graph, or the proximity graph (references to / from the item at the cursor) |
 | Double-click in the Call graph / Calls | Go to that function |
 
 While a text box has focus (Go to, filters) only these keep working: `Ctrl+O`, `Ctrl+W`, `Ctrl+R`, `Ctrl+S`,
@@ -399,7 +405,7 @@ peregrine.exe file.exe --keys "G type:sub_140001050 Enter @ Alt+Left @ Ctrl+Shif
 `wait:<frames>` idles, `open:<path>` opens another file, `diff:<path>` diffs the current file with another,
 `search:<b|t|r|i|p|n|s>:<query>` searches (bytes, text, regex, immediate, instruction pattern, names, strings),
 `asm:<text>` assembles at the cursor, `file:<kind>:<path>` stands in for a file dialog (`openas`, `listing`, `json`,
-`binexport`, `patched`, `symbols`, `memmap`, `diff`); `%20` in a payload is a space; `mouse:<x>,<y>` / `click` / `dclick` / `wheel:<n>` drive
+`binexport`, `patched`, `symbols`, `memmap`, `diff`); `%20` in a payload is a space; `mouse:<x>,<y>` / `click` / `dclick` / `mdown` / `mup` / `wheel:<n>` drive
 the mouse (client pixels), `theme:<id>` switches the theme, `shot:<file.png>` saves a PrintWindow capture of the
 app window, and `@` writes a state line (file, cursor, line, focus, highlight, history, selections, last copy,
 hover preview, timings, slowest frame) to `--state-out`. `--theme <id>` sets the theme for one run.

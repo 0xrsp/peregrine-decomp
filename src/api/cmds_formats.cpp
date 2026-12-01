@@ -79,6 +79,11 @@ int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err
             if (s[2 + len] == '=') v = s + 3 + len;
             else if (!s[2 + len]) v = i + 1 < argc ? argv[++i] : nullptr;
             else continue;
+            // Output formats of the graph commands (cfg / callgraph --format text|json|dot) stay with the command.
+            if (!strcmp(name, "format") && v && (!_stricmp(v, "text") || !_stricmp(v, "json") || !_stricmp(v, "dot"))) {
+                if (s[2 + len] != '=') --i;
+                break;
+            }
             if (!ctx_load_option(ctx, name, v, err, err_cap)) return -1;
             taken = true;
             break;

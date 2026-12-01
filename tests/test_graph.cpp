@@ -79,11 +79,13 @@ static const char* layout_problem(const Layout* L, const LayoutSize* sizes, u32 
     return nullptr;
 }
 
+namespace {
 struct Graph {
     LayoutSize sizes[64];
     LayoutInEdge edges[128];
     u32 n, m;
 };
+}  // namespace
 
 static void g_node(Graph* g, f32 w, f32 h) { g->sizes[g->n++] = { w, h }; }
 static void g_edge(Graph* g, u32 a, u32 b) { g->edges[g->m++] = { a, b }; }
@@ -166,11 +168,13 @@ static void block_sizes(const Analysis* a, const Func& f, LayoutSize* out) {
     }
 }
 
+namespace {
 struct LayoutRun {
     u32 funcs, failures, max_blocks;
     u64 crossings;
     f64 total_ms, max_ms;
 };
+}  // namespace
 
 // Lays out every function of `a`; checks all invariants (edge-through-node checks up to `seg_limit` blocks).
 static void layout_all(const Analysis* a, const char* what, u32 seg_limit, LayoutRun* run) {

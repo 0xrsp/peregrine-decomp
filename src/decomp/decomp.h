@@ -80,7 +80,7 @@ enum DcTokKind : u8 {
     DTK_COMMENT, DTK_NEWLINE, DTK_SPACE,
 };
 
-// ref: DTK_VAR / DTK_PARAM = variable id, DTK_FUNC / DTK_GLOBAL / DTK_LABEL = RVA, DTK_NUMBER = NONE.
+// ref: DTK_VAR / DTK_PARAM = variable id, DTK_FUNC / DTK_GLOBAL / DTK_LABEL = RVA, DTK_NUMBER = the instruction of an immediate operand it came from, else NONE.
 struct DcTok {
     u8 kind;
     u32 text;                       // offset into DecompOut.pool (NUL-terminated)

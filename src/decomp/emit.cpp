@@ -1287,7 +1287,7 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf) {
     if (want != W_UNSIGNED && s < 0 && s > -4096) snprintf(buf, sizeof(buf), "%lld", (long long)s);
     else if (x.c < 4096) snprintf(buf, sizeof(buf), "%llu", (unsigned long long)x.c);
     else snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)x.c);
-    tok(O, DTK_NUMBER, buf);
+    tok(O, DTK_NUMBER, buf, x.var);     // ref: the instruction of an immediate operand (GUI equate picker), else NONE
 }
 
 // *(T *)addr, a global, or an escaped stack variable

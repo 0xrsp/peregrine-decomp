@@ -7,8 +7,12 @@
 // Decompiler panel: Tab / F5 from the listing, C tokens colored by kind, click a token to highlight its uses
 // (variables by id, names by address), double-click / Enter follows names, N renames functions / globals (variables:
 // g_decomp_rename_var, M8), `;` adds a decompiler comment (shown as `// ...`), Up / Down / Left / Right move a line /
-// token cursor, Ctrl+C copies the line. A label token at the listing's cursor marks its line (sync both ways).
+// token cursor, Ctrl+C copies the line. Lines map to code (DecompOut.lines [lo, hi)): moving / clicking a line moves
+// the listing to its lo, and the line whose range holds the listing's cursor is marked (and scrolled to). Decompiler
+// comments are CMT_DECOMP at the line's lo (the function start for lines without code); `M` on a constant opens the
+// equate picker for the instruction operand it came from.
 #include "app/theme.h"
+#include "arch/x86_ops.h"
 #include "app/ui.h"
 #include "db/db_types.h"
 #include "decomp/decomp.h"
@@ -28,6 +32,7 @@ struct DcResult {
     bool ok;
     DecompOut out;
     Vec<u32> line_first;        // token index where each line starts (one extra entry = token count)
+    Vec<u8> comment_line;       // per line: 1 when it is the first line with its address (shows that comment)
     Vec<u32> il_lines[3];       // byte offset of each IL line
     u32 stamp;
 };
@@ -59,6 +64,9 @@ struct DcView {
     bool scroll;                // bring the cursor line into view
     const DcResult* shown;
     u8 il_level;
+    Rva synced;                 // listing cursor the view last scrolled to
+    const Analysis* shown_an;   // function of the last shown result (kept when `shown` is freed)
+    u32 shown_func;
 };
 }  // namespace
 
@@ -215,6 +223,7 @@ static void result_free(DcResult* r) {
     if (!r) return;
     decomp_out_free(&r->out);
     vec_free(&r->line_first);
+    vec_free(&r->comment_line);
     for (u32 i = 0; i < 3; ++i) vec_free(&r->il_lines[i]);
     free(r);
 }
@@ -366,12 +375,24 @@ void decomp_ui_shutdown() {
     s_w = {};
 }
 
+static Rva line_rva(const DcResult* r, u32 line);
+
 static void index_lines(DcResult* r) {
     const Vec<DcTok>& t = r->out.toks;
     vec_push(&r->line_first, 0u);
     for (u32 i = 0; i < t.count; ++i)
         if (t.data[i].kind == DTK_NEWLINE) vec_push(&r->line_first, i + 1);
     if (r->line_first.data[r->line_first.count - 1] != t.count) vec_push(&r->line_first, t.count);
+    // A comment shows once: at the first line keyed by its address (statements of one instruction range share it).
+    const u32 nl = r->line_first.count - 1;
+    Vec<Rva> keys = {};
+    for (u32 i = 0; i < nl; ++i) vec_push(&keys, line_rva(r, i));
+    for (u32 i = 0; i < nl && keys.count == nl; ++i) {
+        u8 first = 1;
+        for (u32 j = 0; j < i && first; ++j) first = keys.data[j] != keys.data[i];
+        vec_push(&r->comment_line, first);
+    }
+    vec_free(&keys);
     for (u32 l = 0; l < 3; ++l) {
         const Vec<char>& il = r->out.il[l];
         vec_push(&r->il_lines[l], 0u);
@@ -470,6 +491,36 @@ static const char* tok_text(const Session* s, const DcResult* r, const DcTok& t,
     return decomp_tok_text(&r->out, &t);
 }
 
+// The instruction operand a constant token came from (its ref is the instruction): the immediate whose value matches
+// the token's text; when the text is already an equate name, the operand with the equate (else the only immediate).
+static bool const_operand(const Session* s, const DcResult* r, const DcTok& t, u8* operand, u64* value) {
+    X86Ins in;
+    if (!x86_decode_at(&r->an->prog->img, t.ref, &in)) return false;
+    const char* text = decomp_tok_text(&r->out, &t);
+    const bool numeric = (text[0] >= '0' && text[0] <= '9') || (text[0] == '-' && text[1] >= '0' && text[1] <= '9');
+    i64 v = 0;
+    if (numeric) v = text[0] == '-' ? (i64)_strtoi64(text, nullptr, 0) : (i64)_strtoui64(text, nullptr, 0);
+    i32 only = -1, imms = 0;
+    for (u32 k = 0; k < in.visible; ++k) {
+        const X86Op& o = in.ops[k];
+        if (o.type != XOP_IMM) continue;
+        ++imms;
+        only = (i32)k;
+        const u32 bits = o.size ? o.size * 8u : 64u;
+        const u64 mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+        if (numeric && (o.imm & mask) == ((u64)v & mask)) { *operand = (u8)k; *value = o.imm & mask; return true; }
+        if (!numeric && db_find(&s->db, UT_EQUATE, t.ref, k)) { *operand = (u8)k; *value = o.imm & mask; return true; }
+    }
+    if (!numeric && imms == 1) {
+        const X86Op& o = in.ops[only];
+        const u32 bits = o.size ? o.size * 8u : 64u;
+        *operand = (u8)only;
+        *value = o.imm & (bits >= 64 ? ~0ull : (1ull << bits) - 1);
+        return true;
+    }
+    return false;
+}
+
 static bool hl_match(const DcResult* r, const DcTok& t, const char* text) {
     if (!s_v.hl_text[0]) return false;
     if (t.kind == DTK_VAR || t.kind == DTK_PARAM) return s_v.hl_kind == 1 && t.ref == s_v.hl_ref;
@@ -497,12 +548,31 @@ static const DcTok* cursor_tok(const DcResult* r) {
     return i < r->line_first.data[s_v.line + 1] ? &r->out.toks.data[i] : nullptr;
 }
 
-// The address a line stands for: its first name token (labels, calls), else the function start.
-static Rva line_rva(const DcResult* r, u32 line) {
+// The code address of a line (its lowest instruction, DecompOut.lines), else its label, else RVA_NONE.
+static Rva line_code(const DcResult* r, u32 line) {
+    if (line < r->out.lines.count && r->out.lines.data[line].lo != RVA_NONE) return r->out.lines.data[line].lo;
     if (line + 1 < r->line_first.count)
         for (u32 i = r->line_first.data[line]; i < r->line_first.data[line + 1]; ++i)
             if (r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref != NONE) return r->out.toks.data[i].ref;
-    return r->an->funcs[r->func].start;
+    return RVA_NONE;
+}
+
+// The address a line's comment is keyed by: its code, else the function start.
+static Rva line_rva(const DcResult* r, u32 line) {
+    const Rva c = line_code(r, line);
+    return c != RVA_NONE ? c : r->an->funcs[r->func].start;
+}
+
+// The line whose code range holds `rva` (the narrowest), or -1.
+static i32 line_of_rva(const DcResult* r, Rva rva) {
+    i32 best = -1;
+    u32 best_size = 0xFFFFFFFFu;
+    for (u32 i = 0; i < r->out.lines.count; ++i) {
+        const DecompLine& l = r->out.lines.data[i];
+        if (l.lo == RVA_NONE || rva < l.lo || rva >= l.hi) continue;
+        if (l.hi - l.lo < best_size) { best = (i32)i; best_size = l.hi - l.lo; }
+    }
+    return best;
 }
 
 // ---- panels ----
@@ -515,16 +585,30 @@ void decomp_view_draw() {
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
     const DcResult* r = result_for(s, f);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
-    if (r != s_v.shown) { s_v.shown = r; s_v.line = -1; s_v.tok = -1; }
+    if (r != s_v.shown) {       // a new result: keep the cursor line when it is the same function (an edit redid it)
+        if (s_v.shown_an != r->an || s_v.shown_func != r->func) { s_v.line = -1; s_v.tok = -1; }
+        const i32 lines = (i32)r->line_first.count - 1;
+        if (s_v.line >= lines) s_v.line = lines - 1;
+        s_v.tok = -1;
+        s_v.shown = r;
+        s_v.shown_an = r->an;
+        s_v.shown_func = r->func;
+    }
     if (!r->ok) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
     char name[256];
     ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out.stats.ms_total,
                         r->out.stats.insns, r->out.stats.vars, r->out.warn[0] ? "  " : "", r->out.warn);
-    if (const char* c = db_comment_at(&s->db, s->an->funcs[f].start, CMT_DECOMP))
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(g_syn.comment), "// %s", c);
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     const Nav* nv = ui_nav();
+    // The statement at the listing's cursor: marked, and scrolled to when the listing moved (not while the
+    // decompiler itself drives the cursor).
+    const i32 cur_line = line_of_rva(r, nv->cursor);
+    if (g_ui.focus == PANEL_DECOMP) s_v.synced = nv->cursor;
+    else if (nv->cursor != s_v.synced) {
+        s_v.synced = nv->cursor;
+        if (cur_line >= 0) { s_v.line = cur_line; s_v.tok = -1; s_v.scroll = true; }
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));     // lines back to back, like the listing
     const bool child = ImGui::BeginChild("##c", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
     ImGui::PopStyleVar();
@@ -541,8 +625,8 @@ void decomp_view_draw() {
             for (int ln = clip.DisplayStart; ln < clip.DisplayEnd; ++ln) {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 const u32 a = r->line_first.data[ln], b = r->line_first.data[ln + 1];
-                // The listing's cursor on this line's label: sync from the listing.
-                bool at_cursor = ln == s_v.line;
+                // The decompiler's cursor line, the statement holding the listing's cursor, or its label.
+                bool at_cursor = ln == s_v.line || ln == cur_line;
                 for (u32 i = a; i < b && !at_cursor; ++i)
                     at_cursor = r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref == nv->cursor;
                 const f32 w = ImGui::GetContentRegionAvail().x;
@@ -562,7 +646,7 @@ void decomp_view_draw() {
                     x += tw;
                 }
                 const Rva lr = line_rva(r, (u32)ln);
-                if (lr != s->an->funcs[f].start)
+                if ((u32)ln < r->comment_line.count && r->comment_line.data[ln])
                     if (const char* c = db_comment_at(&s->db, lr, CMT_DECOMP)) {
                         snprintf(buf, sizeof(buf), "  // %s", c);
                         dl->AddText(ImVec2(x, p.y + 1), g_syn.comment, buf);
@@ -570,12 +654,16 @@ void decomp_view_draw() {
                     }
                 ImGui::Dummy(ImVec2(x - p.x + cw, lh));
                 if (s_v.scroll && ln == s_v.line) { ImGui::SetScrollHereY(0.3f); s_v.scroll = false; }
-                if (hit >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                const bool line_hovered = ImGui::IsWindowHovered() && mouse.y >= p.y && mouse.y < p.y + lh;
+                if (line_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                     s_v.line = ln;
                     s_v.tok = hit;
-                    const DcTok& t = r->out.toks.data[a + hit];
-                    set_highlight(r, t, tok_text(s, r, t, buf, sizeof(buf)));
-                    if (t.kind == DTK_LABEL && t.ref != NONE) ui_select(t.ref);     // sync to the listing
+                    if (hit >= 0) {
+                        const DcTok& t = r->out.toks.data[a + hit];
+                        set_highlight(r, t, tok_text(s, r, t, buf, sizeof(buf)));
+                    }
+                    const Rva code = line_code(r, (u32)ln);
+                    if (code != RVA_NONE) { ui_select(code); s_v.synced = code; }     // sync the listing
                 }
                 if (hit >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                     const DcTok& t = r->out.toks.data[a + hit];
@@ -614,6 +702,8 @@ bool decomp_ui_command(u8 cmd) {
         s_v.line = to < 0 ? 0 : to >= lines ? lines - 1 : to;
         s_v.tok = -1;
         s_v.scroll = true;
+        const Rva code = line_code(r, (u32)s_v.line);
+        if (code != RVA_NONE) { ui_select(code); s_v.synced = code; }     // the listing follows the statement
     };
     switch (cmd) {
         case CMD_UP: move_line(s_v.line - 1); return true;
@@ -651,6 +741,21 @@ bool decomp_ui_command(u8 cmd) {
                 snprintf(aux, sizeof(aux), "%u", t->ref);
                 edit_ui_open_popup(EP_VAR, r->an->funcs[r->func].start, text, aux);
             } else edit_ui_open_popup(EP_RENAME, r->an->funcs[r->func].start);
+            return true;
+        }
+        case CMD_EQUATE: {
+            const DcTok* t = cursor_tok(r);
+            if (!t || t->kind != DTK_NUMBER || t->ref == NONE) {
+                ui_status("Enum / constant: put the token cursor on a constant (Left / Right or click).");
+                return true;
+            }
+            u8 operand;
+            u64 value;
+            if (!const_operand(s, r, *t, &operand, &value)) {
+                ui_status("Enum / constant: no immediate operand of %llX matches this constant.", (unsigned long long)ui_va(t->ref));
+                return true;
+            }
+            types_ui_equate_at(t->ref, operand, value);
             return true;
         }
         case CMD_COMMENT: case CMD_COMMENT_PRE:

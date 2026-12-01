@@ -132,7 +132,7 @@ laptop). When in doubt, do what ez-pc-bench does; its PLAN.md §3 has the measur
 | **Inter 4.1** (OFL) | UI font | Same as ez-pc-bench, embedded as RCDATA. Listing / hex / decompiler use Cascadia Mono → Consolas from the system. |
 | **LZMA SDK** (public domain) | LZMA / LZMA2 decoding: UEFI firmware volumes | Decoder sources only (`LzmaDec.c`, `Lzma2Dec.c`, headers) under `third_party/lzma/`, C, warnings off. Added in M10. |
 | **zstd** (BSD) | zstd decoding: `SHF_COMPRESSED` ELF sections | Decoder-only single-file build (`zstddeclib.c`) under `third_party/zstd/`, C, warnings off. Added in M9 / M10. |
-| Windows SDK | Win32, D3D11, DXGI, comdlg32, (own MSVC / Itanium / Rust demanglers in `src/demangle/`) | |
+| Windows SDK | Win32, D3D11, DXGI, comdlg32 (demangling is our own, `src/demangle/`) | |
 
 No other dependencies without discussing first. Things we write ourselves on purpose: PE / ELF / Mach-O / COFF /
 `ar` / Intel HEX / UEFI volume parsing, PDB / MSF and DWARF readers, JSON, MCP / JSON-RPC, graph layout, the IR,

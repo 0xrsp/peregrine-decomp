@@ -86,9 +86,10 @@ Designed (§6.16, §6.18, §6.19) but not part of the current push (M2–M12); p
 - **Debugger**: target model, Win32 backend, gdb-remote client, debugger panels, MCP debugger tools. Agents may
   use every debugger action through MCP without a GUI confirmation (decided 2026-12-01).
 - **Network symbol lookups**: Microsoft symbol server, debuginfod. Until then only local paths.
-- **Managed, bytecode and packaged formats** (M13–M18, own plan: [MANAGED.md](MANAGED.md)): .NET, Java,
-  Android, WebAssembly, Python, NSIS / Inno / MSI, Node, Perl, Ruby wrappers; IL2CPP, NativeAOT, GraalVM
-  metadata. Extraction, manifests and bytecode disassembly planned; analysis / decompilation Later.
+- **Managed, bytecode and packaged formats** (M13–M18, own plan: [MANAGED.md](MANAGED.md)): bytecode that
+  lifts into PIR (Wasm, CIL, Dalvik, JVM: extraction, metadata, disassembly; decompilation Later), native code
+  with runtime metadata (IL2CPP, NativeAOT, GraalVM, ReadyToRun, installer payloads), and extraction / manifests
+  for Python, NSIS / Inno / MSI, Node, Perl and Ruby wrappers (+ Python bytecode disassembly only).
 
 ## 2. Reference project
 
@@ -1633,10 +1634,12 @@ the main commands; new rows can add a `GOLDEN[]` line.
   (the CLI used `<file>.<member>.pgdb` before). CLI `--project <file.pgproj>` is a global option only when followed
   by a `.pgproj` path, so `xrefs --project` stays a flag.
 - 2026-12-01 — **Managed / bytecode / packaged formats in scope** (was §1.2), own plan in [MANAGED.md](MANAGED.md):
-  extraction, manifests and bytecode disassembly for .NET, Java, Android, Wasm, Python, NSIS / Inno / MSI, Node,
-  Perl, Ruby wrappers, plus runtime metadata for IL2CPP / NativeAOT / GraalVM (M13–M18, after M12); analysis and
-  decompilation of bytecode Later. Bytecode keeps `u32` Rvas (real, flat-file or deterministic bundle layouts) and
-  plugs in through a C-style ISA table; V8 bytecode is never decompiled.
+  only bytecode that lifts into PIR and reuses the decompiler back end (Wasm, CIL, Dalvik, JVM; decompilation
+  Later), native code with runtime metadata on the existing pipeline (IL2CPP, NativeAOT, GraalVM, ReadyToRun,
+  installer payloads), and cheap extras (wrapper / installer extraction + manifests, Python bytecode disassembly).
+  Nothing that needs its own decompiler: no Python / NSIS / Inno / Ruby / V8 decompilation, no IFPS or YARV
+  (M13–M18, after M12). Bytecode keeps `u32` Rvas (real, flat-file or deterministic bundle layouts) and plugs in
+  through a C-style ISA table.
 - 2026-12-01 — Graph commands share `--format` with the CLI's load option: `ctx_take_load_options` leaves
   `--format text|json|dot` to the command (no loader format has those names). `--format json` switches the output to
   JSON like `--json`; DOT goes out as one string (`"dot"` member in JSON). `cfg --layout` exports the GUI's layered

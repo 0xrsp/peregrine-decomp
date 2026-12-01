@@ -27,10 +27,17 @@ struct DecompProto {
 // `name` is the import / function name when known. Return false when nothing is known.
 typedef bool (*DecompProtoFn)(void* user, Rva target, const char* name, DecompProto* out);
 
+// Debug-info variables (names, stack slots, registers) of the function starting at `func`: parameters first, in
+// declaration order (analysis/program.h DebugVar). Fill up to `cap`, return the total.
+typedef u32 (*DecompVarsFn)(void* user, Rva func, DebugVar* out, u32 cap);
+
 struct DecompOptions {
     DecompProtoFn proto;
     void* user;
     bool no_idioms;                 // keep magic divisions / cookie checks (debugging)
+    // Variable names: null = program_debug_vars (the program's PDB); set to layer user names on top.
+    DecompVarsFn vars;
+    bool no_debug_vars;             // keep a1 / var_18 names
 };
 
 // What callers need to know about a function, computed from its code (callee liveness) when no prototype exists.
@@ -114,3 +121,5 @@ inline const char* decomp_tok_text(const DecompOut* o, const Tok* t) { return o-
 // Callee information used at call sites (calls.cpp). `target` is a function start or an import slot.
 const FuncSummary* decomp_summary(Decompiler* d, u32 func);
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out);
+// Debug-info variables of `func` through DecompOptions.vars (or the PDB): parameter names and stack-slot names.
+u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap);

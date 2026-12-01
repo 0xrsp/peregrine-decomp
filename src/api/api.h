@@ -116,13 +116,16 @@ struct CmdCtx {
     // open_binary arguments). Zero = detect everything.
     LoadOptions load;
     char load_member[512];
+    char load_pdb[1024];            // --pdb <path>
 };
 
-// Sets one load option by its CLI name ("format", "arch", "base", "entry", "member", "no-debug-info"; '_' and '-'
+// Sets one load option by its CLI name ("format", "arch", "base", "entry", "member", "pdb", "no-debug-info", "no-pdb"; '_' and '-'
 // are interchangeable) for the next ctx_open. False with a message for unknown names / bad values. cmds_formats.cpp.
 bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err, u32 err_cap);
 // Format-specific part of `info` (ELF / Mach-O side data, archive member, DWARF / Go): text lines or JSON members.
 void info_format_details(CmdCtx* ctx, CmdOut* o);
+// PDB line(s) of `info`: loaded file and match status (matched / mismatch / not found / disabled / none). cmds_pdb.cpp.
+void info_pdb_status(CmdCtx* ctx, CmdOut* o);
 // Takes the load options out of a CLI argv (in place); returns the remaining count, or -1 with a message.
 int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err_cap);
 

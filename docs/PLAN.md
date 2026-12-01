@@ -720,7 +720,8 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   data, UDTs, constants), C13 lines + inlinee lines, TPI / IPI into flat tables (`PdbType` / `PdbMember`, fields
   per leaf in `pdb.h`; conversion into `types/` still to do), RSDS lookup (image dir, embedded path, local
   `_NT_SYMBOL_PATH` dirs + symbol-store caches), program symbols (`SYM_PDB`) + seeds (`FN_PDB`) + PDB noreturn
-  procs. Cross-checked against `llvm-pdbutil` (§14). Still open: CLI / MCP commands for lines / locals / types.
+  procs. Cross-checked against `llvm-pdbutil` (§14). Commands (2026-12-01): `pdb`, `locals`, `inlines`, `info` PDB status,
+  `--pdb <path>` / `--no-pdb`; PDB parameter / local names feed the decompiler (`program_debug_vars`).
   PE extras + TE done early (2026-12-01, with M10b): `fmt/pe_extra.*` (resource tree, version / manifest / string
   table / icon (+ .ico export) / dialog decoders, Rich comp ids + VS tool names with checksum, overlay, WIN_CERTIFICATE
   list with PKCS#7 signer / issuer CN, CLR header + metadata version), `fmt/te.cpp`. Not shown in the GUI yet.
@@ -1045,6 +1046,12 @@ the main commands; new rows can add a `GOLDEN[]` line.
   `S_LOCAL`; recent MSVC adds `S_REGREL32_INDIR`, `S_DEFRANGE_REGISTER_REL_INDIR` and the undocumented
   `S_DEFRANGE_{CONSTVAL,GLOBALSYM}_ON_ENTRY` (0x117F / 0x1180). MSVC cuts type names > 4 KB and appends an MD5.
   The authoritative CodeView constant list is in the LLVM install: `include/llvm/DebugInfo/CodeView/*.def`.
+- PDB frames: x64 `RSP`-relative locals (and FRAMEPOINTER_REL with "local fp = RSP") are after the prologue: entry
+  offset = off - (S_FRAMEPROC frame size + saved-register bytes). x86 `VFRAME` (fp "SP" on x86) is the entry stack
+  pointer itself (first cdecl argument at +4); `EBP` is entry - 4. x64 RBP / R13 frames need the unwind data.
+- Inline-site annotations: clang emits ChangeCodeOffset (starts a range) + ChangeCodeLength (ends it, the offset base
+  moves to its end); MSVC emits ChangeCodeLengthAndCodeOffset for a whole range and the base stays at the range start
+  (following offsets are relative to it). Treating both alike put ~5 % of MSVC ranges outside their procedure.
 - Raw / firmware: llvm-objcopy `-O srec` writes the input path into the S0 header; `ld.lld --oformat binary -Ttext=X`
   needs `--image-base=0` (else "address smaller than image base"). `.code16` assembly through `clang
   --target=i386-unknown-none-elf -c` works for boot sectors / option ROMs.
@@ -1356,7 +1363,11 @@ the main commands; new rows can add a `GOLDEN[]` line.
   analysis alone, `tests/test_pdb.cpp` measures it with PDB seeds. Symbol names per address: procedure (undecorated)
   > data > thunk > public (x86 C decoration stripped, C++ names stay decorated until the demangler exists). Seeds:
   procedures + function publics (`FN_PDB`); never-returning procedures join the noreturn set. Inline-site lines are
-  decoded with clang's annotation semantics (MSVC separated-code ranges not verified).
+  decoded from the binary annotations (clang and MSVC forms, §10; MSVC separated code / `S_SEPCODE` not seen yet).
+- 2026-12-01 — **Debug variables reach the decompiler through `program_debug_vars`** (`analysis/program.h` `DebugVar`:
+  name, TPI type, size, `DV_PARAM` / `DV_STACK` frame offset (entry-SP based, the decompiler's convention) / `DV_REG`
+  AbiReg; parameters first in declaration order). `DecompOptions.vars` overrides the source (user names, DWARF later),
+  `no_debug_vars` turns it off; the emitter names parameters by position and stack webs by frame offset.
 - 2026-12-01 — **Raw / firmware loading (M10b)**: `image_detect` returns FMT_RAW for HEX / S-records / boot sectors /
   option ROMs / flash images / zip / UEFI volumes and capsules (`raw_detect`); explicit `--base` / `--arch` /
   `--entry` override the detected layout. Containers load through `raw_load`: `LoadOptions.member` picks an entry
@@ -1712,6 +1723,12 @@ load). Fuzzing: 55 000 mutated fixture PDBs (stream-targeted u32 / interesting v
 truncation; `PG_PDB_FUZZ=N`, `PG_PDB_FUZZ_SEED`, `PG_PDB_FUZZ_TRACE` for hangs), 0 crashes; one hang found and
 fixed (cyclic type graphs: type names have a step budget, field-list continuations must point backwards). System
 DLLs without local PDBs open and analyse as before.
+
+Inline-site lines (checked by `tests/test_pdb.cpp`): every decoded range starts inside its procedure for all 3 847
+sites of `cpp_x86_o2.pdb` (clang + MSVC CRT objects) and all 128 398 sites of `obs64.pdb` (MSVC); nested sites fall
+inside their parent's ranges and range ends line up with the parent procedure's own line-table boundaries (spot
+checks). Before the MSVC ChangeCodeLengthAndCodeOffset fix ~5 % of the fixture sites were off. `obs64.pdb` has no
+`S_SEPCODE` / ChangeCodeOffsetBase, so separated-code (PGO cold split) ranges are still unverified.
 
 ### M10b raw / firmware / containers (2026-12-01, release)
 

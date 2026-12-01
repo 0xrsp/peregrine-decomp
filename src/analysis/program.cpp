@@ -89,9 +89,13 @@ bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const
         return false;
     }
     build_symbols(p);
-    if (!opts || !opts->no_debug_info) {
+    if (!opts || (!opts->no_debug_info && !opts->no_pdb)) {
         char pdb_err[256];
-        program_attach_pdb(p, nullptr, pdb_err, sizeof(pdb_err));
+        wchar_t wpdb[1024];
+        const bool given = opts && opts->pdb_path && opts->pdb_path[0] && wide_from_utf8(wpdb, 1024, opts->pdb_path);
+        if (!program_attach_pdb(p, given ? wpdb : nullptr, pdb_err, sizeof(pdb_err)) && given)
+            snprintf(p->img.warnings + strlen(p->img.warnings), sizeof(p->img.warnings) - strlen(p->img.warnings),
+                     "%s--pdb: %s", p->img.warnings[0] ? "; " : "", pdb_err);
     }
     char dw_err[256];
     program_attach_dwarf(p, !opts || !opts->no_debug_info, true, dw_err, sizeof(dw_err));

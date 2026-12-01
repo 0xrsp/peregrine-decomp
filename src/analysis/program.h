@@ -55,6 +55,24 @@ bool program_line_at(const Program* p, Rva rva, const char** file, u32* line);
 bool program_attach_pdb(Program* p, const wchar_t* pdb_path, char* err, u32 err_cap);
 void program_detach_pdb(Program* p);
 
+// Debug-info variables of a function, in the decompiler's terms (decomp/decomp.h DecompOptions.vars).
+enum DebugVarFlags : u8 {
+    DV_PARAM = 1,                   // parameter (out[] lists parameters first, in declaration order)
+    DV_STACK = 2,                   // frame_off is valid
+    DV_REG = 4,                     // reg is valid
+};
+struct DebugVar {
+    const char* name;
+    u32 type;                       // PDB TPI type index, 0 = unknown
+    u32 size;                       // bytes, 0 = unknown
+    i32 frame_off;                  // DV_STACK: offset from the stack pointer at entry (0 = return-address slot)
+    u8 reg;                         // DV_REG: AbiReg (arch/abi.h) holding it (parameters: at entry)
+    u8 flags;                       // DebugVarFlags
+};
+// Parameters and top-level locals (not in nested blocks / inlined calls) of the function starting at `func`, from
+// the PDB. Fills up to `cap`, returns the total. dbg/pdb/pdb_program.cpp.
+u32 program_debug_vars(const Program* p, Rva func, DebugVar* out, u32 cap);
+
 bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const LoadOptions* opts = nullptr);
 // Opens an in-memory image (tests, fuzzing). `data` must outlive the program; `name` is shown as its path.
 bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name, char* err, u32 err_cap,

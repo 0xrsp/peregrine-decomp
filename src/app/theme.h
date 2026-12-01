@@ -69,6 +69,7 @@ f32 theme_swatch(ImDrawList* dl, ImVec2 pos, f32 h, ThemeMode t);
 
 f32 theme_font_size(f32 mult);              // base font size * mult, snapped to whole pixels
 f32 theme_scale();                          // DPI scale of the last theme_apply_style
+f32 theme_int_input_width(u32 digits);      // an InputInt with its - / + buttons that shows `digits` digits
 
 bool theme_button_primary(const char* label);   // filled primary
 bool theme_button(const char* label);           // outlined

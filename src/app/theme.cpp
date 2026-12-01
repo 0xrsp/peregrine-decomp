@@ -301,6 +301,13 @@ f32 theme_font_size(f32 mult) {
 
 f32 theme_scale() { return s_scale; }
 
+f32 theme_int_input_width(u32 digits) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const f32 text = ImGui::CalcTextSize("0").x * (f32)(digits ? digits : 1);
+    const f32 button = ImGui::GetFrameHeight();          // the - / + buttons are square
+    return ceilf(text + st.FramePadding.x * 2.0f + (button + st.ItemInnerSpacing.x) * 2.0f);
+}
+
 // ---- style -----------------------------------------------------------------------------
 
 void theme_apply_style(f32 scale) {

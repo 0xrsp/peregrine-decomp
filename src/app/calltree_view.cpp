@@ -3,6 +3,7 @@
 #include "app/ui.h"
 #include "app/graph_canvas.h"
 #include "app/hotkeys.h"
+#include "app/theme.h"
 #include "core/arena.h"
 #include "core/timer.h"
 #include "graph/callgraph.h"
@@ -242,13 +243,14 @@ bool callgraph_view_draw(const char* title, bool* p_open, const Analysis* a, u32
     ImGui::Combo("##mode", &v.mode, "Calls\0References\0");
     ImGui::SameLine();
     if (v.mode == CGM_CALLS) {
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+        const f32 w = theme_int_input_width(2);         // the field fits its digits next to the - / + buttons
+        ImGui::SetNextItemWidth(w);
         ImGui::InputInt("callers", &v.up);
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+        ImGui::SetNextItemWidth(w);
         ImGui::InputInt("callees", &v.down);
     } else {
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+        ImGui::SetNextItemWidth(theme_int_input_width(2));
         ImGui::InputInt("depth", &v.depth);
     }
     v.up = v.up < 0 ? 0 : v.up > 8 ? 8 : v.up;

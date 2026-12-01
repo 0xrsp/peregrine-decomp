@@ -230,6 +230,103 @@ static void parse_category(ObjcCtx* c, Rva cat) {
 }
 
 // Every pointer-sized slot of the sections named `sect`.
+// ---- objc1: the fragile i386 runtime (__OBJC segment; 32-bit structures, class names as strings) ----
+
+// objc_method_list { obsolete, count, { name, types, imp }[count] }
+static void method_list1(ObjcCtx* c, Rva list, u32 cls, bool is_class) {
+    MachoLoader* L = c->L;
+    if (list == RVA_NONE || !in_mem(L->img, list, 8)) return;
+    if (c->methods.count + c->ivars.count + c->props.count >= MAX_RECORDS) { ++c->bad; return; }
+    const u32 count = rd32(L->img->mem + list + 4);
+    if (count > MAX_LIST || !in_mem(L->img, list + 8, (u64)count * 12)) { ++c->bad; return; }
+    const char* cname = c->classes.data[cls].name;
+    for (u32 k = 0; k < count; ++k) {
+        const u8* e = L->img->mem + list + 8 + k * 12;
+        const char* sel = str_va(c, rd32(e));
+        if (!sel) { ++c->bad; continue; }
+        ObjcMethod* om = vec_push(&c->methods);
+        if (!om) return;
+        om->sel = sel;
+        om->types = str_va(c, rd32(e + 4));
+        om->imp = va_rva(L, rd32(e + 8));                // objects: address 0 is the first function
+        om->cls = cls;
+        om->is_class = is_class;
+        om->name = fmt_name(c, is_class ? "+[%s %s]" : "-[%s %s]", cname ? cname : "?", sel);
+        if (om->imp != RVA_NONE) add_sym(L, om->imp, om->name, ISYM_FUNC, 0, false);
+    }
+}
+
+// objc_ivar_list { count, { name, type, offset }[count] }
+static void ivar_list1(ObjcCtx* c, Rva list, u32 cls) {
+    MachoLoader* L = c->L;
+    if (list == RVA_NONE || !in_mem(L->img, list, 4)) return;
+    const u32 count = rd32(L->img->mem + list);
+    if (count > MAX_LIST || !in_mem(L->img, list + 4, (u64)count * 12)) { ++c->bad; return; }
+    for (u32 k = 0; k < count; ++k) {
+        const u8* e = L->img->mem + list + 4 + k * 12;
+        ObjcIvar* iv = vec_push(&c->ivars);
+        if (!iv) return;
+        iv->name = str_va(c, rd32(e));
+        iv->type = str_va(c, rd32(e + 4));
+        iv->offset = rd32(e + 8);
+        iv->cls = cls;
+    }
+}
+
+// objc_class { isa, super_class (name), name, version, info, instance_size, ivars, methods, cache, protocols };
+// isa of a class is its metaclass (class methods).
+static void parse_class1(ObjcCtx* c, Rva cls) {
+    if (!in_mem(c->L->img, cls, 40)) { ++c->bad; return; }
+    const u32 ci = new_class(c, str_va(c, ptr_at(c, cls + 8)), cls, 0);
+    if (ci == NONE_U32) return;
+    c->classes.data[ci].super_name = str_va(c, ptr_at(c, cls + 4));
+    method_list1(c, rva_at(c, cls + 28), ci, false);
+    const Rva meta = rva_at(c, cls);
+    if (meta != RVA_NONE && in_mem(c->L->img, meta, 40)) method_list1(c, rva_at(c, meta + 28), ci, true);
+    c->classes.data[ci].method_count = c->methods.count - c->classes.data[ci].first_method;
+    c->classes.data[ci].first_ivar = c->ivars.count;
+    ivar_list1(c, rva_at(c, cls + 24), ci);
+    c->classes.data[ci].ivar_count = c->ivars.count - c->classes.data[ci].first_ivar;
+    c->classes.data[ci].first_prop = c->props.count;
+}
+
+// objc_category { category_name, class_name, instance_methods, class_methods, protocols }
+static void parse_category1(ObjcCtx* c, Rva cat) {
+    if (!in_mem(c->L->img, cat, 20)) { ++c->bad; return; }
+    const char* name = str_va(c, ptr_at(c, cat));
+    const char* cls = str_va(c, ptr_at(c, cat + 4));
+    const u32 ci = new_class(c, fmt_name(c, "%s(%s)", cls ? cls : "?", name ? name : "?"), cat, OBJC_CATEGORY);
+    if (ci == NONE_U32) return;
+    method_list1(c, rva_at(c, cat + 8), ci, false);
+    method_list1(c, rva_at(c, cat + 12), ci, true);
+    c->classes.data[ci].method_count = c->methods.count - c->classes.data[ci].first_method;
+    c->classes.data[ci].first_ivar = c->ivars.count;
+    c->classes.data[ci].first_prop = c->props.count;
+}
+
+// __module_info: { version, size, name, symtab }[]; objc_symtab { sel_ref_cnt, refs, cls_def_cnt (u16),
+// cat_def_cnt (u16), defs[cls_def_cnt + cat_def_cnt] }.
+static void objc1(ObjcCtx* c) {
+    MachoLoader* L = c->L;
+    const MachoInfo* mi = L->mi;
+    for (u32 i = 0; i < mi->sect_count; ++i) {
+        const MachoSection* s = &mi->sects[i];
+        if (s->rva == RVA_NONE || strcmp(s->sectname, "__module_info") || strcmp(s->segname, "__OBJC")) continue;
+        for (u64 k = 0; k + 16 <= s->size; k += 16) {
+            const Rva st = rva_at(c, s->rva + (Rva)k + 12);
+            if (st == RVA_NONE || !in_mem(L->img, st, 12)) continue;
+            const u32 ncls = rd16(L->img->mem + st + 8), ncat = rd16(L->img->mem + st + 10);
+            if (!in_mem(L->img, st + 12, (u64)(ncls + ncat) * 4)) { ++c->bad; continue; }
+            for (u32 d = 0; d < ncls + ncat; ++d) {
+                const Rva def = rva_at(c, st + 12 + d * 4);
+                if (def == RVA_NONE) { ++c->bad; continue; }
+                if (d < ncls) parse_class1(c, def);
+                else parse_category1(c, def);
+            }
+        }
+    }
+}
+
 template <class F> static void each_slot(ObjcCtx* c, const char* sect, F fn) {
     const MachoInfo* mi = c->L->mi;
     const u32 p = c->L->ptr;
@@ -339,6 +436,11 @@ void macho_objc(MachoLoader* L) {
         const Rva cat = rva_at(&c, slot);
         if (cat != RVA_NONE) parse_category(&c, cat); else ++c.bad;
     });
+    if (!L->is64) {                                 // objc1: modules, selector and class-name references
+        objc1(&c);
+        each_slot(&c, "__message_refs", [&](Rva slot) { add_ref(&c, slot, str_va(&c, ptr_at(&c, slot)), OBJC_SELREF, "selRef_"); });
+        each_slot(&c, "__cls_refs", [&](Rva slot) { add_ref(&c, slot, str_va(&c, ptr_at(&c, slot)), OBJC_CLASSREF, "classRef_"); });
+    }
     each_slot(&c, "__objc_selrefs", [&](Rva slot) { add_ref(&c, slot, str_va(&c, ptr_at(&c, slot)), OBJC_SELREF, "selRef_"); });
     each_slot(&c, "__objc_classrefs", [&](Rva slot) { add_ref(&c, slot, class_name_at_slot(&c, slot), OBJC_CLASSREF, "classRef_"); });
     each_slot(&c, "__objc_superrefs", [&](Rva slot) { add_ref(&c, slot, class_name_at_slot(&c, slot), OBJC_SUPERREF, "superRef_"); });

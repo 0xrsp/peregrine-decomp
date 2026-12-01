@@ -41,6 +41,7 @@ pg_macho_obj(macho_basic_x64_bare macho_basic.c x86_64-apple-macos11 -O2 -fno-as
 pg_macho_obj(macho_basic_i386_o2 macho_basic.c i386-apple-macos10.13 -O2)
 pg_macho_obj(macho_dylib_x64 macho_dylib.c x86_64-apple-macos11 -O2)
 pg_macho_obj(macho_objc_x64 macho_objc.m x86_64-apple-macos11 -O2 -fobjc-runtime=macosx)
+pg_macho_obj(macho_objc_i386 macho_objc.m i386-apple-macos10.13 -O2 -fobjc-runtime=macosx-fragile)
 
 # dyld info (macOS 11 default) and chained fixups (-fixup_chains); one build without LC_FUNCTION_STARTS (compact
 # unwind finds the functions) and a bare one without function starts, unwind info and exports but `start`
@@ -60,3 +61,21 @@ add_custom_command(OUTPUT ${FIXTURE_DIR}/macho_fat.macho
             -output ${FIXTURE_DIR}/macho_fat.macho
     DEPENDS ${FIXTURE_DIR}/macho_basic_x64_o2.macho ${FIXTURE_DIR}/macho_basic_i386_o2.o VERBATIM)
 list(APPEND FIXTURE_OUTPUTS ${FIXTURE_DIR}/macho_fat.macho)
+
+# dSYM (dsymutil ships with LLVM): a -g build whose DWARF lives only in the dSYM bundle next to the stripped binary,
+# and a second link of the same object (other LC_UUID) given that same, now stale, dSYM: it must not attach.
+find_program(PG_DSYMUTIL dsymutil HINTS ${LLVM_BIN} REQUIRED)
+pg_macho_obj(macho_dsym_x64 macho_basic.c x86_64-apple-macos11 -O1 -g)
+pg_macho_link(macho_dsym_x64 macho_dsym_x64.o macho 11.0 -e _start)
+pg_macho_link(macho_dsym_x64_other macho_dsym_x64.o macho 11.0 -e _start -no_function_starts)
+set(PG_DSYM_GOOD ${FIXTURE_DIR}/macho_dsym_x64.stripped.dSYM/Contents/Resources/DWARF)
+set(PG_DSYM_BAD ${FIXTURE_DIR}/macho_dsym_x64_other.stripped.dSYM/Contents/Resources/DWARF)
+add_custom_command(OUTPUT ${PG_DSYM_GOOD}/macho_dsym_x64.stripped ${PG_DSYM_BAD}/macho_dsym_x64_other.stripped
+    COMMAND ${PG_DSYMUTIL} ${FIXTURE_DIR}/macho_dsym_x64.macho -o ${FIXTURE_DIR}/macho_dsym_x64.macho.dSYM
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${PG_DSYM_GOOD} ${PG_DSYM_BAD}
+    COMMAND ${CMAKE_COMMAND} -E copy ${FIXTURE_DIR}/macho_dsym_x64.macho.dSYM/Contents/Resources/DWARF/macho_dsym_x64.macho
+            ${PG_DSYM_GOOD}/macho_dsym_x64.stripped
+    COMMAND ${CMAKE_COMMAND} -E copy ${FIXTURE_DIR}/macho_dsym_x64.macho.dSYM/Contents/Resources/DWARF/macho_dsym_x64.macho
+            ${PG_DSYM_BAD}/macho_dsym_x64_other.stripped
+    DEPENDS ${FIXTURE_DIR}/macho_dsym_x64.macho ${FIXTURE_DIR}/macho_dsym_x64.o VERBATIM)
+list(APPEND FIXTURE_OUTPUTS ${PG_DSYM_GOOD}/macho_dsym_x64.stripped ${PG_DSYM_BAD}/macho_dsym_x64_other.stripped)

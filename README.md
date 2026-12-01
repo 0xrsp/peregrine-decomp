@@ -22,7 +22,9 @@ info, signatures, patching, diffing, scripting, emulator and debugger are on the
   default, `member` = `i386` / `x86_64` picks one), dyld info and chained fixups (rebases → pointers, binds →
   imports with their dylib), stubs named after their targets, exports trie, `LC_FUNCTION_STARTS`,
   `__unwind_info`, data in code, initializers; objects get their relocations applied. ObjC metadata names
-  methods `-[Class sel]` and resolves `objc_msgSend` selectors. dyld shared cache images open by path.
+  methods `-[Class sel]` (objc2 and the i386 objc1 runtime) and resolves `objc_msgSend` selectors. dSYM bundles
+  attach on a UUID match. dyld shared cache images (also split caches with their `.01` ... / `.symbols` files) open
+  by path, with stubs into other images named from their exports.
 - **Analysis**: recursive-descent disassembly from all known entry points, functions / basic blocks / CFG
   edges, noreturn inference, tail calls, x86 jump tables, import thunks, cross references (code, data,
   relocations) and ASCII / UTF-16 strings. ntdll.dll is fully analysed in ~120 ms.

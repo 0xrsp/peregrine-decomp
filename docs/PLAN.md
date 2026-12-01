@@ -399,7 +399,11 @@ Parity additions:
 - **Floating point / vectors**: x87 register stack tracked as stack slots, SSE / AVX scalar ops as C float
   ops, vector ops emitted as compiler intrinsics (`_mm_add_ps`) when no scalar form exists.
 - **Language idioms**: C++ virtual calls through recovered vtables (`obj->vfptr->method(obj)` →
-  `obj->method()`), `this` typing, ObjC `objc_msgSend` → `[obj selector:arg]`, MSVC / Itanium EH shown as
+  `obj->method()`), `this` typing, ObjC `objc_msgSend` → `[obj selector:arg]` (input: `an_objc_send_at(a, call_rva)`
+  in `analysis/objc.h` returns the `ObjcSend` of a call / tail `jmp` — selector string, `__objc_selrefs` slot,
+  flags `OBJC_SEND_TAIL` / `SUPER` (`objc_msgSendSuper*`: receiver is a `struct objc_super*`) / `STUB`
+  (`objc_msgSend$sel`, selector not in a register); receiver = 1st argument, selector = 2nd (rsi / `[esp+4]`), the
+  call's remaining arguments are the message arguments; null when the selector isn't known), MSVC / Itanium EH shown as
   `try` / `catch` regions where the metadata is complete, stack-cookie and CFG check calls hidden.
 - **IL views**: the three PIR levels (lifted, SSA + data-flow, structured) are first-class outputs like
   Binja's LLIL / MLIL / HLIL: viewable, searchable, and exposed to the C API for analysis plugins.
@@ -866,8 +870,12 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `MH_OBJECT` x86-64 + i386 relocations with synthetic `__extern` slots), `macho_objc.cpp` (classes, categories,
   pointer + relative method lists, ivars, properties, sel / class / super refs, `__cfstring`, lld selector stubs),
   `analysis/objc.cpp` (`objc_msgSend` call site → selector table), dyld shared cache images by path (single-file
-  caches). Not done: ObjC1 (i386 macOS fragile ABI), `__eh_frame` FDE starts (dbg/dwarf hook: `MachoInfo.eh_frame`),
-  split (sub-file) shared caches and cross-image stub resolution, `.a` archives (ar code), dSYM, libSystem types.
+  caches). *Second pass 2026-12-01*: dSYM bundles attached only on an `LC_UUID` match (fat dSYMs by slice), split
+  shared caches (sub-caches + `.symbols` matched by UUID, slide info v2, images extracted into a thin Mach-O,
+  pointers / stubs into other images named from their export tries, local symbols), ObjC1 (i386 fragile runtime:
+  modules, classes, metaclasses, categories, method / ivar lists, message / class refs; `push`-based i386 sends).
+  Not done: libSystem types, ObjC1 properties / protocols, slide info v1 / v3+ (not x86), cross-image *direct*
+  branches (x86-64 caches keep their stubs).
   - **M10b raw / firmware** *(core done 2026-12-01)*: decompressors (own inflate / zlib / gzip and EFI / Tiano;
     vendored LZMA / LZMA2 and zstd), x86-16 real mode in `arch/x86.cpp` (linear addresses, far jmp / call / retf /
     iret / BIOS int traps), `fmt/raw.*` (flat at a base, Intel HEX / S-records, MBR / VBR, option ROM, BIOS reset
@@ -1368,9 +1376,17 @@ the main commands; new rows can add a `GOLDEN[]` line.
   base) and registers holding `objc_msgSend`; result `Analysis.objc_sends` (call → selref + selector, tail / super /
   stub flags) for the listing and the decompiler. Selector stubs (`objc_msgSend$sel`) are named by decoding
   `__objc_stubs`.
-- 2026-12-01 — dyld shared cache: only single-file caches (macOS ≤ 11 layout); an image opens by path or leaf name
-  through `LoadOptions.member`, its `__LINKEDIT` stays unmapped (shared, huge) and linkedit data is read from the
-  cache file. Cross-image stub resolution and split caches (`.01` ... sub-files) wait for projects (M11).
+- 2026-12-01 — dyld shared cache: an image opens by path or leaf name through `LoadOptions.member`. It is
+  *extracted*: its segments (slide info v2 applied: the cache's rebases become `Image.relocs`) and the linkedit
+  ranges its load commands use are copied into a thin Mach-O in the program arena with every file offset rewritten
+  (linkedit offsets are relative to the image's `__LINKEDIT` fileoff → vmaddr → cache mapping), so the normal loader
+  reads it; `Image.file` is that copy. Split caches: `program_open` maps `<cache>.01` ... / `.symbols` (suffixes from
+  the sub-cache array, `macho_cache_subfile_suffixes`) and passes them as `LoadOptions.subfiles`; the loader matches
+  them by UUID. Pointer slots / stubs whose target lies in another image take that image's export name and leaf name.
+- 2026-12-01 — dSYM: `<bin>.dSYM/Contents/Resources/DWARF/<bin>` is attached only when one of its slices carries the
+  image's `LC_UUID` (a stale dSYM would map wrong addresses); Mach-O skips the ELF debug-link / build-id search.
+- 2026-12-01 — ObjC1 (i386 fragile runtime, `__OBJC` segment) is parsed into the same `MachoInfo.objc_*` tables;
+  i386 sends find the selector as the second-to-last `push` before the call (`X86RegOps.push`) or `[esp+4]`.
 
 - 2026-12-01 — **Diff matching** (M12): rounds over unmatched functions only — unique exact bytes (functions without
   outside address operands), names, import thunks, string / import sets and single-use strings / imports, masked
@@ -1804,7 +1820,11 @@ Function starts in `__text` vs `llvm-nm` of the unstripped build; the analysed f
 
 Bare misses: two leaves reached only by tail `jmp` after NOP padding and the unreferenced export (gap analysis,
 M4). The fixtures are tiny: load ≈ 0.5 ms, full analysis < 1 ms. ObjC fixture: 4 classes / categories,
-9 methods, all 9 `objc_msgSend` sites resolved (6 through a register holding `objc_msgSend`, 1 tail send). Fuzzing: 20 000
+9 methods, all 9 `objc_msgSend` sites resolved (6 through a register holding `objc_msgSend`, 1 tail send); the
+same source as an i386 objc1 object: 4 classes / categories, 11 methods (clang lists the synthesized accessors
+twice), all 9 sends resolved through the PIC base. dSYM: the stripped `-g` build gets its static functions and line
+info back from the bundle; a stale dSYM (other UUID) is ignored. Split cache (synthetic): libB's GOT slot and stub
+are named `a_func` / `libA.dylib`; 300 mutations of the three files per test run, 0 crashes. Fuzzing: 20 000
 mutated Mach-O inputs (2 500 per fixture: executables, chained fixups, dylib, ObjC, x86-64 / i386 objects, fat),
 0 crashes, ~3 ms each; every test run does 150 per file (`PG_MACHO_FUZZ=<n>` for long runs).
 

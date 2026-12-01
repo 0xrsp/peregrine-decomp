@@ -9,6 +9,9 @@ void depth_free(DepthState* d) {
     vec_free(&d->links);
     vec_free(&d->not_funcs);
     vec_free(&d->eh_sites);
+    vec_free(&d->seh_refs);
+    vec_free(&d->cxx_refs);
+    vec_free(&d->eh_pushes);
     vec_free(&d->eh_funcs);
     vec_free(&d->eh_scopes);
     vec_free(&d->eh_tries);

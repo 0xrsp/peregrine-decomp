@@ -13,6 +13,19 @@ struct ChunkLink {
     Rva anchor;
 };
 
+// x86 EH metadata found in code (per round; eh_build turns them into EhFunc records once functions exist).
+struct SehRef {                         // push offset scopetable
+    Rva anchor;                         // the push
+    Rva table;
+    Rva handler;                        // _except_handler3/4 pushed right after (inline registration), RVA_NONE
+    u8 kind;                            // EHK_SEH3 / EHK_SEH4
+};
+struct CxxRef {                         // __ehhandler$ stub: mov eax, offset FuncInfo; jmp __CxxFrameHandler3
+    Rva anchor;                         // the mov
+    Rva funcinfo;
+    Rva parent_anchor;                  // push offset <stub> in the parent's prologue, RVA_NONE if not found
+};
+
 struct DepthState {
     // switch.cpp (reset every discovery round)
     Vec<u32> ind_jumps;                 // insn indices of indirect jumps not resolved yet
@@ -23,6 +36,10 @@ struct DepthState {
     Vec<Rva> not_funcs;                 // per round, sorted after eh_seed: call targets that are funclet bodies
     Vec<Rva> eh_sites;                  // per round: data words consumed by EH metadata (not function pointers)
     u32 eh_scanned;                     // per round: insns[0 .. eh_scanned) were searched for scope-table pushes
+    bool eh_x64_seeded;                 // per round: x64 UNWIND_INFO handler data seeded
+    Vec<SehRef> seh_refs;               // per round (x86)
+    Vec<CxxRef> cxx_refs;               // per round (x86)
+    Vec<ChunkLink> eh_pushes;           // per round (x86): push offset <code> (chunk = target, anchor = push)
     Vec<EhFunc> eh_funcs;               // final tables (eh_build)
     Vec<EhScope> eh_scopes;
     Vec<EhTry> eh_tries;

@@ -211,16 +211,43 @@ static bool x86_prologue(const Image* img, Rva rva) {
     return (p[0] == 0x55 && ((p[1] == 0x8B && p[2] == 0xEC) || (p[1] == 0x89 && p[2] == 0xE5))) || (p[0] == 0x8B && p[1] == 0xFF);
 }
 
+static bool rd32_at(const Image* img, u64 rva, u32* out) {
+    if (rva + 4 > img->mem_size) return false;
+    memcpy(out, img->mem + rva, 4);
+    return true;
+}
+
+static bool reloc_to_exec(const Image* img, ExecRange* ex, Rva site) {
+    u32 v;
+    if (!has_reloc(img, site) || !rd32_at(img, site, &v)) return false;
+    const Rva t = image_rva(img, v);
+    return t != RVA_NONE && in_exec(img, ex, t);
+}
+
+// x86: the pointer at `site` has the shape of an SEH scope record field of a function nobody reached yet
+// ({ enclosing level, filter or 0, handler }): a code label, not a function pointer.
+static bool scope_record_shape(const Image* img, ExecRange* ex, Rva site) {
+    auto level = [&](u64 at) {
+        u32 v;
+        return rd32_at(img, at, &v) && (v == 0xFFFFFFFEu || v == 0xFFFFFFFFu || v < 64);
+    };
+    if (site >= 8 && level(site - 8)) {                             // handler: previous word is the filter
+        u32 filter;
+        if (rd32_at(img, site - 4, &filter) && (filter == 0 || reloc_to_exec(img, ex, site - 4))) return true;
+    }
+    return site >= 4 && level(site - 4) && reloc_to_exec(img, ex, site + 4);      // filter: handler follows
+}
+
 // Pointers in data (found through base relocations) to code nobody reached: vtables, callback tables.
 // x64: accepted unless they point into the middle of a .pdata function. x86 has no .pdata and code labels are
-// absolute pointers too (SEH scope tables, jump tables in .rdata), so only targets that start with a prologue
-// or right after inter-function padding count.
+// absolute pointers too: words of recovered jump / EH tables are BF_DATA by now, and pointers shaped like scope
+// records of functions not reached yet are skipped.
 static void seed_data_pointers(Builder* b) {
     const Image* img = b->img;
     ExecRange ex = {};
     for (u32 i = 0; i < img->reloc_count; ++i) {
         const Rva site = img->relocs[i];
-        if (in_exec(img, &ex, site)) continue;
+        if (in_exec(img, &ex, site) || (b->bytes[site] & BF_DATA)) continue;     // BF_DATA: jump / EH tables
         u64 va = 0;
         if (!image_read_ptr(img, site, &va)) continue;
         const Rva t = image_rva(img, va);
@@ -228,7 +255,7 @@ static void seed_data_pointers(Builder* b) {
         if (img->arch == ARCH_X64) {
             const RtFunc* rt = image_rtfunc_at(img, t);
             if (rt && rt->begin != t) continue;
-        } else if (!x86_prologue(img, t) && !after_padding(img, t)) {
+        } else if (!x86_prologue(img, t) && !after_padding(img, t) && scope_record_shape(img, &ex, site)) {
             continue;
         }
         add_seed(b, t, FN_DATA_PTR);
@@ -245,13 +272,14 @@ static bool drain_switches(Builder* b) {
     return true;
 }
 
-// Drops call-target seeds that are really funclet bodies of their caller (x86 __finally blocks), see eh.cpp.
+// Drops call / jump / data-pointer seeds that are really EH code of another function (x86 __finally blocks entered
+// with a local call, handlers whose table was found after the data-pointer pass), see eh.cpp.
 static void drop_funclet_seeds(Builder* b) {
     if (!b->d.not_funcs.count) return;
     u32 n = b->fixed_seeds;
     for (u32 i = b->fixed_seeds; i < b->seeds.count; ++i) {
         const Seed& s = b->seeds.data[i];
-        if ((s.flags & ~(u32)FN_CALL) == 0 && is_not_func(b, s.rva)) continue;
+        if ((s.flags & ~(u32)(FN_CALL | FN_DATA_PTR | FN_JUMP)) == 0 && is_not_func(b, s.rva)) continue;
         b->seeds.data[n++] = s;
     }
     b->seeds.count = n;
@@ -273,6 +301,10 @@ bool discover(Builder* b) {
     b->d.not_funcs.count = 0;
     b->d.eh_sites.count = 0;
     b->d.eh_scanned = 0;
+    b->d.eh_x64_seeded = false;
+    b->d.seh_refs.count = 0;
+    b->d.cxx_refs.count = 0;
+    b->d.eh_pushes.count = 0;
     // Pop order is LIFO: push in reverse so low addresses are decoded first (deterministic, cache friendly).
     for (u32 i = b->code_seeds.count; i-- > 0;) push_work(b, b->code_seeds.data[i]);
     for (u32 i = b->fixed_seeds; i-- > 0;) push_work(b, b->seeds.data[i].rva);

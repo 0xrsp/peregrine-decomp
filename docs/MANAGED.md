@@ -530,6 +530,20 @@ After M12 (PLAN.md §8), each with tests passing and §14 numbers before it is m
   makensis, Inno, WiX, PyInstaller, Node tools, GraalVM, Perl / Ruby packers) is built offline by
   `tools/gen_managed_fixtures.*`, committed (size cap per fixture, e.g. 256 KiB), and regenerated on demand. The
   build never depends on these toolchains.
+- **Toolchains** (set up 2026-12-01): portable, nothing installed, in the gitignored `.toolchains/` (~8.4 GB incl.
+  2.2 GB of archives in `_dl/`, deletable). Always run them through `tools/toolchains.ps1 [-Jdk N] [-Graal N]
+  [-Python 3.x] <cmd> ...`, which redirects every cache / AppData / home folder into `.toolchains/cache`.
+  Contents: .NET SDK 10.0.404 + `ilspycmd` 11.2 + WiX 5.0.2; Temurin JDK 8 / 17 / 21 / 25; GraalVM CE 21.0.2 /
+  25.0.5; Android build-tools 37.0.0 (`d8`, `dexdump`, `aapt2`, `apksigner`) + platform 36; uv-managed CPython
+  3.8–3.14 (no registry / PATH entries) + embeddable 3.5.4 / 3.6.8 / 3.7.9; venvs `py3.12` (PyInstaller 6.22,
+  cx_Freeze 8.7, Nuitka 4.4, py2exe 0.14) and `py3.10` (PyInstaller 5.13.2); PyOxidizer 0.24; NSIS 3.11 / 2.46;
+  Inno Setup 5.5.9 / 5.6.1 / 6.0.5 (unpacked with innoextract 1.9); Bun 1.4.5 + `postject`, `@yao-pkg/pkg`, `nexe`,
+  `@electron/asar` (installed with Bun into `node-tools/`; the system Node runs them); Deno 2.9.8; Strawberry Perl
+  5.42 (PAR::Packer 1.064 included); Ruby 4.0.10 + ocran 1.5.1; wabt 1.0.42. Gaps: Inno 6.7.4 (newer than
+  innoextract supports; its installer is kept in `_dl/`), Python 2.7 / 3.0–3.4, Unity.
+  Quirks: the agent sandbox blocks loopback sockets, so Android's `sdkmanager` can't run (packages were fetched
+  straight from `dl.google.com` and SHA-1-checked); the machine's nvm blocks `npm` (use Bun); Windows PowerShell
+  5.1 mangles arguments containing double quotes (pass files, not inline code).
 - Ground truth per format from the reference tool's own dump, generated with the fixture: `dis` (Python),
   `javap` (Java), `dexdump` (dex), `llvm-objdump` (wasm), `System.Reflection.Metadata` (.NET), the source
   `.nsi` / `.iss` (installer file lists and actions), the member list the packer wrote (containers).

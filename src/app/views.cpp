@@ -908,6 +908,7 @@ static void build_layout(ImGuiID dock) {
 // ---- dev: scripted input (--keys / --state-out / --exit) --------------------------------------------
 // Feeds key chords and mouse events into ImGui one at a time once the analysis is ready, so the GUI can be tested
 // without a real keyboard (posted window messages can't carry modifier state).
+namespace {
 struct Script {
     char tokens[160][260];
     u32 count, next;
@@ -919,6 +920,7 @@ struct Script {
     bool active, exit_when_done;
     wchar_t shot[1024];
 };
+}  // namespace
 static Script s_script;
 
 void views_script(const char* keys, const char* state_out, bool exit_when_done) {

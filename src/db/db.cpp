@@ -347,10 +347,12 @@ Rva db_resolve(Database* db, const Analysis* a, const char* text) {
     return an_resolve(a, text);
 }
 
+namespace {
 struct SymCtx {
     const Database* db;
     const Analysis* a;
 };
+}  // namespace
 
 static const char* db_symbolize(void* user, u64 va) {
     const SymCtx* c = (const SymCtx*)user;

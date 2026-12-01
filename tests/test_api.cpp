@@ -109,11 +109,13 @@ static void write_text(const char* path, const Vec<char>& text) {
     CloseHandle(h);
 }
 
+namespace {
 struct GoldenCase {
     const char* name;       // tests/golden/<name>.txt
     const char* fixture;
     const char* line;       // command line after the file
 };
+}  // namespace
 
 static const GoldenCase GOLDEN[] = {
     { "dll_x64_exports", "dll_x64_o2.dll", "exports" },
@@ -367,11 +369,13 @@ TEST(test_cmd_save_reopen, "commands: save + reopen") {
 
 // ---- MCP ----
 
+namespace {
 struct McpSession {
     McpServer server;
     Vec<char> reply;
     JsonDoc doc;
 };
+}  // namespace
 
 // Sends one line; parses the reply (if any) into s->doc. Returns the reply's root node or JSON_NONE.
 static u32 mcp_send(McpSession* s, const char* line) {

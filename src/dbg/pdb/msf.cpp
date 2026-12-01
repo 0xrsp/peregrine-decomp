@@ -6,6 +6,7 @@
 static const char MSF7_MAGIC[32] = "Microsoft C/C++ MSF 7.00\r\n\x1a" "DS\0\0";
 static const char MSF2_MAGIC[] = "Microsoft C/C++ program database 2.00\r\n\x1a" "JG";
 
+namespace {
 struct SuperBlock {
     char magic[32];
     u32 block_size;
@@ -15,6 +16,7 @@ struct SuperBlock {
     u32 unknown;
     u32 block_map_addr;     // block holding the list of directory blocks
 };
+}  // namespace
 
 bool msf_is_old_format(const u8* data, u64 size) {
     return size >= sizeof(MSF2_MAGIC) - 1 && !memcmp(data, MSF2_MAGIC, sizeof(MSF2_MAGIC) - 1);

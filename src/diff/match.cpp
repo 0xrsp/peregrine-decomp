@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct KeyEnt {
     u64 key;
     u32 id;
@@ -27,6 +28,7 @@ struct Matcher {
     Vec<Cand> cands, cands_tmp;
     Vec<u8> bad_a, bad_b;         // per function scratch flags (unique_ref_round)
 };
+}  // namespace
 
 static const char* s_round_names[MR_COUNT] = {
     "exact", "exact-order", "name", "strings", "imports", "masked", "masked-order", "mnemonic", "cfg", "callgraph", "fuzzy",

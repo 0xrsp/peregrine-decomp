@@ -122,10 +122,12 @@ enum : u16 {
     PTR_X86_64_KERNEL_CACHE = 11,
 };
 
+namespace {
 struct ChainedImport {
     const char* name;
     i32 ordinal;
 };
+}  // namespace
 
 // Decodes the fixup at `r`; writes the rebased pointer (or 0 for binds) and returns the stride count to the
 // next fixup (0 = end of chain).
@@ -374,12 +376,14 @@ void macho_classic_relocs(MachoLoader* L) {
 
 // ---- MH_OBJECT relocations ----
 
+namespace {
 struct Reloc {
     u32 addr;                    // offset in the section (r_address)
     u32 symnum;                  // symbol index (extern) or section ordinal
     u8 pcrel, length, ext, type;
     bool scattered;
 };
+}  // namespace
 
 static bool read_reloc(const MachoLoader* L, const MachoSection* s, u32 i, Reloc* out) {
     const u8* r = L->d + s->reloff + (u64)i * 8;

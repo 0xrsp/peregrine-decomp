@@ -29,6 +29,7 @@ static ImVec4 alpha(ImVec4 c, f32 a) { return ImVec4(c.x, c.y, c.z, a); }
 //   ok / warn / error                    series   accent hues; the listing's syntax colors come from them:
 //                                                 0 registers, 1 imports, 2 functions / labels, 3 returns,
 //                                                 4 strings, 5 names / calls, 6 numbers, 7 jumps, 8 neutral
+namespace {
 struct ThemeDef {
     const char* name;
     const char* id;
@@ -36,6 +37,7 @@ struct ThemeDef {
     u32 page, card, raised, line, border, text, dim, title, primary, secondary, ok, warn, error;
     u32 series[THEME_SERIES];
 };
+}  // namespace
 
 static const ThemeDef THEMES[] = {
     { "Light", "light", false,
@@ -489,9 +491,11 @@ void theme_table_headers() {
 
 // Group box: an auto-height child without its own border; the frame is drawn on the parent's draw list after
 // the child ends (its height is known then), with a gap in the top line where the title sits.
+namespace {
 struct GroupBox {
     ImVec2 title_min, title_max;    // gap in the top line (screen space)
 };
+}  // namespace
 static GroupBox s_groups[8];
 static u32 s_group_depth;
 

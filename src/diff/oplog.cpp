@@ -3,10 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct TaggedOp {
     AnnOp op;
     u32 side;                     // bit 0: in a, bit 1: in b
 };
+}  // namespace
 
 static int str_cmp(const char* x, const char* y) {
     if (x == y) return 0;
@@ -91,10 +93,12 @@ void oplog_merge_free(OpMerge* m) {
     *m = {};
 }
 
+namespace {
 struct OrderedOp {
     AnnOp op;
     u32 order;
 };
+}  // namespace
 
 static int qs_key_order(const void* x, const void* y) {
     const OrderedOp* p = (const OrderedOp*)x;

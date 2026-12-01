@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
 struct SlotKey {
     i32 off;
     u32 size;
@@ -38,6 +39,7 @@ struct Lift {
     i32 save_offs[16];              // callee-saved register pushes of the entry block (escape extents)
     u32 nsave;
 };
+}  // namespace
 
 // ---- emitting ----
 
@@ -316,10 +318,12 @@ static const char* lower_name(Lift* L, const char* prefix, const char* s) {
     return arena_strdup(&L->dc->arena, buf, n);
 }
 
+namespace {
 struct IntrinName {
     ZydisMnemonic m;
     const char* name;
 };
+}  // namespace
 
 static const IntrinName s_intrin[] = {
     { ZYDIS_MNEMONIC_ADDPS, "_mm_add_ps" }, { ZYDIS_MNEMONIC_ADDPD, "_mm_add_pd" }, { ZYDIS_MNEMONIC_SUBPS, "_mm_sub_ps" },
@@ -433,6 +437,7 @@ static void intrin_side(Lift* L, const char* name, u32 n, const u32* args) {
 
 // ---- calls / returns ----
 
+namespace {
 struct CallSite {
     u8 kind;                        // CalleeKind
     u32 func;
@@ -441,6 +446,7 @@ struct CallSite {
     u32 tval;                       // target value
     bool noreturn;
 };
+}  // namespace
 
 static void lift_ret(Lift* L);
 
@@ -490,7 +496,7 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     const bool has_proto = decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF;
     const FuncSummary* sum = cs.kind == CALLEE_FUNC ? decomp_summary(dc, cs.func) : nullptr;
     if (sum && sum->state != 2) sum = nullptr;
-    const CallConvDesc* ccc = has_proto && proto.cc != CC_DEFAULT ? abi_cc((CallConv)proto.cc) : cc;
+    const CallConvDesc* ccc = has_proto && proto.cc != ACC_DEFAULT ? abi_cc((AbiCc)proto.cc) : cc;
 
     u32 args[48];
     u32 n = 0;
@@ -1286,11 +1292,13 @@ static bool escaped_range(Lift* L, i64 lo, i64 hi) {
     return false;
 }
 
+namespace {
 struct Group {
     i32 lo, hi;
     u32 loc;
     bool escaped;
 };
+}  // namespace
 
 // Provisional (offset, size) slots -> disjoint groups; partial accesses become TRUNC / INSERT, escaped groups memory.
 static void group_slots(Lift* L) {

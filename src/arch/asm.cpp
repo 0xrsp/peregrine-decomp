@@ -10,6 +10,7 @@
 
 // ---- mnemonic / register name tables (sorted once, binary search) ----
 
+namespace {
 struct NameId {
     const char* name;
     u16 id;
@@ -21,6 +22,7 @@ struct NameTables {
     NameId reg[ZYDIS_REGISTER_MAX_VALUE + 1];
     u32 reg_count;
 };
+}  // namespace
 
 static int cmp_name(const void* a, const void* b) { return strcmp(((const NameId*)a)->name, ((const NameId*)b)->name); }
 
@@ -85,6 +87,7 @@ static ZydisRegister find_register(const char* lower) {
 
 // ---- lexer ----
 
+namespace {
 enum TokKind : u8 { TK_END, TK_ID, TK_NUM, TK_STR, TK_P, TK_DECOR };
 
 struct Tok {
@@ -93,9 +96,11 @@ struct Tok {
     u16 pos, len;       // in the statement text (TK_STR / TK_DECOR: contents without quotes / braces)
     u64 num;
 };
+}  // namespace
 
 constexpr u32 MAX_TOKS = 2048;     // long db / dq lists
 
+namespace {
 struct Label {
     char name[64];
     u64 va;
@@ -119,6 +124,7 @@ struct Asm {
     u32 n, i;
     u64 va;
 };
+}  // namespace
 
 static bool fail(Asm* a, const char* fmt, ...) {
     if (a->failed) return false;
@@ -328,6 +334,7 @@ static bool expr(Asm* a, u64* v) {
 
 enum OpndKind : u8 { OK_NONE, OK_REG, OK_MEM, OK_IMM, OK_PTR };
 
+namespace {
 struct Opnd {
     u8 kind;
     ZydisRegister reg;
@@ -347,6 +354,7 @@ struct Decor {
     bool zeroing, sae;
     ZydisRoundingMode rounding;
 };
+}  // namespace
 
 static const struct { const char* name; u16 size; } s_sizes[] = {
     { "byte", 1 }, { "word", 2 }, { "dword", 4 }, { "fword", 6 }, { "qword", 8 }, { "tbyte", 10 }, { "tword", 10 },
@@ -501,6 +509,7 @@ static i64 sext(u64 v, u32 bits) {
 // instructions in every mode), then 64-bit (push / call / jmp in 64-bit mode).
 static const u16 s_mem_sizes[] = { 0, 4, 8, 2, 1, 16, 32, 64, 10, 6, 14, 28, 94, 108, 512 };
 
+namespace {
 struct Candidates {
     int mem[2];                 // request operand index of the first two memory operands, -1 = none
     u16 size[2][24];            // memory size candidates (bytes)
@@ -513,6 +522,7 @@ struct Candidates {
     bool patch_disp;
     u32 disp;
 };
+}  // namespace
 
 constexpr u32 DISP_PLACEHOLDER = 0x5AA5C33Cu;
 

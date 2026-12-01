@@ -95,11 +95,13 @@ TEST(test_export_hooks, "export: C header / pseudo-C hooks") {
 
 // ---- minimal JSON syntax checker ----
 
+namespace {
 struct JsonChk {
     const char* s;
     const char* end;
     bool bad;
 };
+}  // namespace
 
 static void js_ws(JsonChk* j) { while (j->s < j->end && strchr(" \t\r\n", *j->s)) ++j->s; }
 
@@ -192,6 +194,7 @@ TEST(test_export_json, "export: project JSON") {
 
 // ---- minimal protobuf reader ----
 
+namespace {
 struct PbReader {
     const u8* p;
     const u8* end;
@@ -204,6 +207,7 @@ struct PbField {
     const u8* data;     // length-delimited payload
     u64 len;
 };
+}  // namespace
 
 static bool pb_varint_read(PbReader* r, u64* v) {
     u64 x = 0;

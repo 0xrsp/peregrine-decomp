@@ -7,11 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct Cand {
     Rva rva;
     u32 prio;          // lower wins per address: procedure, data, thunk, public
     const char* name;
 };
+}  // namespace
 
 // x86 C decoration: "_name", "_name@8" (stdcall), "@name@8" (fastcall) -> "name". C++ ("?...") names stay decorated:
 // their display form comes from the demangler (program_demangle_symbols).

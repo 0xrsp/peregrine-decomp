@@ -8,6 +8,7 @@ static constexpr u32 MAX_BITS = 15;
 static constexpr u32 FAST_BITS = 9;
 static constexpr u32 MAX_LCODES = 286, MAX_DCODES = 30;
 
+namespace {
 struct BitIn {
     const u8* src;
     u64 n, pos;          // next byte to load
@@ -15,6 +16,7 @@ struct BitIn {
     u32 cnt;             // valid bits in buf
     u32 over;            // zero bits supplied past the end of the input
 };
+}  // namespace
 
 static void refill(BitIn* s) {
     while (s->cnt <= 56) {
@@ -39,11 +41,13 @@ static bool overrun(const BitIn* s) {
     return s->over > s->cnt;
 }
 
+namespace {
 struct Huff {
     u16 count[MAX_BITS + 1];        // codes per length
     u16 symbol[288];                // symbols ordered by code (fixed literal set: 288)
     u16 fast[1 << FAST_BITS];       // (symbol << 4) | length for codes up to FAST_BITS bits, 0 = slow path
 };
+}  // namespace
 
 // Builds the decoding tables from code lengths. Returns < 0 for an over-subscribed set, 0 for a complete set,
 // > 0 for an incomplete one (allowed only for single-code distance sets, as in zlib).
@@ -101,11 +105,13 @@ static int decode(BitIn* s, const Huff* h) {
     return -1;
 }
 
+namespace {
 struct Out {
     DecBuf* b;
     u64 cap;
     bool limited;
 };
+}  // namespace
 
 static bool put(Out* o, u8 c) {
     DecBuf* b = o->b;

@@ -49,12 +49,14 @@ static u8 dec_efi(const u8* s, u64 n, u64 cap, DecBuf* o) { return efi_decompres
 static u8 dec_tiano(const u8* s, u64 n, u64 cap, DecBuf* o) { return efi_decompress(s, n, true, cap, o); }
 static u8 dec_lzma2(const u8* s, u64 n, u64 cap, DecBuf* o) { return lzma2_decode(16, s, n, cap, o); }
 
+namespace {
 struct Vector {
     const char* file;
     DecodeFn fn;
     u32 len, seed;              // expected plaintext: gen_text(len, seed) (+ second member for gz / zst)
     u32 len2, seed2;
 };
+}  // namespace
 
 static const Vector VECTORS[] = {
     { "vec_text.zlib", zlib_decode, 6000, 0x1234567, 0, 0 },

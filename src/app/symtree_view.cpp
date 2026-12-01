@@ -13,6 +13,7 @@
 enum SymCat : u8 { SC_FUNCTIONS, SC_CLASSES, SC_IMPORTS, SC_EXPORTS, SC_LABELS, SC_COUNT };
 static const char* const CAT_NAMES[SC_COUNT] = { "Functions", "Classes", "Imports", "Exports", "Labels" };
 
+namespace {
 struct SymItem {
     Rva rva;
     u32 name;               // pool offset (display name)
@@ -29,6 +30,7 @@ struct SymTree {
     char shown_filter[128];
     bool shown_valid;
 };
+}  // namespace
 static SymTree s_t;
 
 static u32 add_str(const char* s, u32 len) {

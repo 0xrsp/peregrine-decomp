@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct Side {
     const Analysis* an;
     const Func* f;
@@ -15,6 +16,7 @@ struct Side {
     Vec<u64> bh;                  // per block: masked hash of its instructions
     Vec<u32> match;               // per block: local block of the other side, or NONE
 };
+}  // namespace
 
 static bool side_build(Side* s, const Analysis* an, u32 func) {
     s->an = an;

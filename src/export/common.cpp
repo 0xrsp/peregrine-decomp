@@ -62,7 +62,7 @@ const Import* export_import_at(const Image* img, Rva slot) {
     return nullptr;
 }
 
-void export_call_edges(const Analysis* a, Vec<CallEdge>* out) {
+void export_call_edges(const Analysis* a, Vec<ExportCallEdge>* out) {
     out->count = 0;
     const Image* img = &a->prog->img;
     // Import slots, sorted, for calls through the IAT.
@@ -87,12 +87,12 @@ void export_call_edges(const Analysis* a, Vec<CallEdge>* out) {
         if (in.flow != FLOW_CALL && in.flow != FLOW_CALL_IND && in.flow != FLOW_CALL_NORET) continue;
         if (in.target == RVA_NONE || in.block >= a->block_count) continue;
         const bool ok = (in.flow != FLOW_CALL_IND && an_func_at(a, in.target) != NONE) || is_slot(in.target);
-        if (ok) vec_push(out, CallEdge{ a->blocks[in.block].func, in.target });
+        if (ok) vec_push(out, ExportCallEdge{ a->blocks[in.block].func, in.target });
     }
     vec_free(&slots);
-    Vec<CallEdge> tmp = {};
+    Vec<ExportCallEdge> tmp = {};
     if (out->count > 1 && vec_reserve(&tmp, out->count)) {
-        radix_sort(out->data, tmp.data, out->count, [](const CallEdge& e) { return (u64)e.from_func << 32 | e.to; });
+        radix_sort(out->data, tmp.data, out->count, [](const ExportCallEdge& e) { return (u64)e.from_func << 32 | e.to; });
         u32 n = 0;
         for (u32 i = 0; i < out->count; ++i)
             if (!n || out->data[n - 1].from_func != out->data[i].from_func || out->data[n - 1].to != out->data[i].to)

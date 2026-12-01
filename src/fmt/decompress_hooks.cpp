@@ -25,10 +25,12 @@ static bool dwarf_decompress(u32 kind, const u8* src, u64 n, u8* dst, u64 dst_si
     return decode_exact(kind == DWZ_ZSTD, src, n, dst, dst_size);
 }
 
+namespace {
 struct DecompressHooks {
     DecompressHooks() {
         g_elf_decompress = elf_decompress;
         dwarf_set_decompressor(dwarf_decompress);
     }
 };
+}  // namespace
 static DecompressHooks s_hooks;

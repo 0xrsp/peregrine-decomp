@@ -86,7 +86,7 @@ enum PirKind : u16 {
     P_KIND_COUNT
 };
 
-enum OpFlags : u8 {
+enum PirOpFlags : u8 {
     OPF_DEAD = 1,                   // removed
     OPF_SIDE = 2,                   // has side effects beyond dst (intrinsics, asm)
     OPF_NORET = 4,                  // call never returns
@@ -115,7 +115,7 @@ enum CallOut : u8 { CO_INT, CO_INT_HI, CO_FLOAT, CO_X87 };
 struct PirOp {
     u16 kind;                       // PirKind
     u8 size;                        // result size in bytes
-    u8 flags;                       // OpFlags
+    u8 flags;                       // PirOpFlags
     u32 dst;                        // value id or NONE
     u32 src[3];                     // value ids; when nsrc > 3, src[0] = first index into PirFunc.ext
     u8 nsrc;

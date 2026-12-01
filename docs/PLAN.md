@@ -1429,6 +1429,11 @@ the main commands; new rows can add a `GOLDEN[]` line.
   critical-edge splitting); single-use values are inlined when nothing between definition and use writes a variable
   they read or (for loads / calls) has side effects. Web widths narrow `__int64` registers used only as 32-bit to
   `int` variables.
+- 2026-12-01 — **ODR rule**: types local to one .cpp live in `namespace { }`; header types are unique project-wide
+  and get an area prefix when a short name is taken (`DcTok` decompiler, `LsTok` listing, `PpTok` preprocessor,
+  `AbiCc` ABI rows vs `CallConv` declared conventions in types/, `PirOpFlags`, `ExportCallEdge`). Same-named types in
+  two files let the linker merge their inline / template code (garbled decompiler tokens after the first merge).
+  `tests/test_odr.cpp` scans src/, tools/, tests/ for namespace-scope duplicates.
 - 2026-12-01 — **Value-set analysis** = bounds from dominating conditional branches + evaluation of the target
   expression per index (tables read from non-writable image memory, ≤ 1024 cases). Results are exported per
   function (`DecompOut.indirect`), not yet fed back into the analysis.

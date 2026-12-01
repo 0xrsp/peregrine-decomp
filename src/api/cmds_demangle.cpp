@@ -9,10 +9,12 @@ static const ArgDesc s_demangle_args[] = {
     { "name_only", ARG_BOOL, 0, "Only the qualified name: no parameters, return type, calling convention or access" },
 };
 
+namespace {
 struct DemangleRun {
     CmdOut* o;
     u32 flags;
 };
+}  // namespace
 
 static void demangle_one(void* user, const char* word, u32 len) {
     DemangleRun* r = (DemangleRun*)user;

@@ -68,9 +68,11 @@ static const struct { const char* s; u16 kw; } k_keywords[] = {
     { "__pragma", KW_PRAGMA }, { "_Pragma", KW_PRAGMA_OP }, { "__based", KW_BASED },
 };
 
+namespace {
 struct KwTable {
     u16 slot[1024];         // keyword table index + 1
 };
+}  // namespace
 
 static KwTable build_kw_table() {
     KwTable k = {};
@@ -98,8 +100,8 @@ u16 tt_keyword(const char* s, u32 len) {
 static bool ident_start(u8 c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 0x80; }
 static bool ident_char(u8 c) { return ident_start(c) || (c >= '0' && c <= '9'); }
 
-static bool tok_is(const Tok* t, u16 punct) { return t->kind == TOK_PUNCT && t->id == punct; }
-static bool tok_text(const Tok* t, const char* s) {
+static bool tok_is(const PpTok* t, u16 punct) { return t->kind == TOK_PUNCT && t->id == punct; }
+static bool tok_text(const PpTok* t, const char* s) {
     const u32 n = (u32)strlen(s);
     return t->len == n && !memcmp(t->p, s, n);
 }
@@ -113,7 +115,7 @@ static const struct { const char* s; u16 id; } k_puncts[] = {
 };
 
 // Lexes one token from `s`. Newlines come back as TOK_NEWLINE; the end as TOK_EOF.
-static void lex(PPSrc* s, Tok* t) {
+static void lex(PPSrc* s, PpTok* t) {
     bool space = false;
     const char* p = s->p;
     const char* end = s->end;
@@ -331,10 +333,10 @@ static void macro_set(PP* pp, const char* name, u32 len, u32 idx) {
 
 // ---- token reading ----
 
-static void read_line(PP* pp, Vec<Tok>* line) {
+static void read_line(PP* pp, Vec<PpTok>* line) {
     PPSrc* s = &pp->srcs.data[pp->srcs.count - 1];
     for (;;) {
-        Tok t;
+        PpTok t;
         lex(s, &t);
         if (t.kind == TOK_NEWLINE) return;
         if (t.kind == TOK_EOF) return;
@@ -345,7 +347,7 @@ static void read_line(PP* pp, Vec<Tok>* line) {
 static void skip_line(PP* pp) {
     PPSrc* s = &pp->srcs.data[pp->srcs.count - 1];
     for (;;) {
-        Tok t;
+        PpTok t;
         lex(s, &t);
         if (t.kind == TOK_NEWLINE || t.kind == TOK_EOF) return;
     }
@@ -353,7 +355,7 @@ static void skip_line(PP* pp) {
 
 static void directive(PP* pp);
 
-static void next_unexpanded(PP* pp, Tok* t) {
+static void next_unexpanded(PP* pp, PpTok* t) {
     for (;;) {
         if (pp->pend.count) {
             *t = pp->pend.data[--pp->pend.count];
@@ -383,10 +385,10 @@ static void next_unexpanded(PP* pp, Tok* t) {
     }
 }
 
-static void push_back(PP* pp, const Tok& t) { vec_push(&pp->pend, t); }
+static void push_back(PP* pp, const PpTok& t) { vec_push(&pp->pend, t); }
 
-static Tok make_tok(PP* pp, u8 kind, const char* text, u32 len, const Tok& at) {
-    Tok t = {};
+static PpTok make_tok(PP* pp, u8 kind, const char* text, u32 len, const PpTok& at) {
+    PpTok t = {};
     t.kind = kind;
     t.p = arena_strdup(&pp->arena, text, len);
     t.len = t.p ? len : 0;
@@ -398,9 +400,9 @@ static Tok make_tok(PP* pp, u8 kind, const char* text, u32 len, const Tok& at) {
 }
 
 // Lexes `text` as exactly one token (token pasting); falls back to an identifier.
-static Tok relex_one(PP* pp, const char* text, u32 len, const Tok& at) {
+static PpTok relex_one(PP* pp, const char* text, u32 len, const PpTok& at) {
     char* copy = arena_strdup(&pp->arena, text, len);
-    Tok t = {};
+    PpTok t = {};
     if (!copy) return make_tok(pp, TOK_IDENT, "", 0, at);
     PPSrc s = {};
     s.p = copy;
@@ -420,17 +422,17 @@ static Tok relex_one(PP* pp, const char* text, u32 len, const Tok& at) {
 
 // ---- macro expansion ----
 
-static void pp_get(PP* pp, Tok* t);
+static void pp_get(PP* pp, PpTok* t);
 
-void pp_expand_list(PP* pp, const Tok* toks, u32 n, Vec<Tok>* out) {
+void pp_expand_list(PP* pp, const PpTok* toks, u32 n, Vec<PpTok>* out) {
     const bool old = pp->expand;
     pp->expand = true;
-    Tok end = {};
+    PpTok end = {};
     end.kind = TOK_END_ARG;
     push_back(pp, end);
     for (u32 i = n; i-- > 0;) push_back(pp, toks[i]);
     for (;;) {
-        Tok t;
+        PpTok t;
         pp_get(pp, &t);
         if (t.kind == TOK_END_ARG || t.kind == TOK_EOF) break;
         vec_push(out, t);
@@ -438,20 +440,22 @@ void pp_expand_list(PP* pp, const Tok* toks, u32 n, Vec<Tok>* out) {
     pp->expand = old;
 }
 
+namespace {
 struct ArgRange {
     u32 first, count;
 };
+}  // namespace
 
-static i32 param_index(const PP* pp, const Macro& m, const Tok& t) {
+static i32 param_index(const PP* pp, const Macro& m, const PpTok& t) {
     if (t.kind != TOK_IDENT || !m.func) return -1;
     for (u32 i = 0; i < m.param_count; ++i) {
-        const Tok& p = pp->mtoks.data[m.params_first + i];
+        const PpTok& p = pp->mtoks.data[m.params_first + i];
         if (p.len == t.len && !memcmp(p.p, t.p, t.len)) return (i32)i;
     }
     return -1;
 }
 
-static Tok stringize(PP* pp, const Tok* a, u32 n, const Tok& at) {
+static PpTok stringize(PP* pp, const PpTok* a, u32 n, const PpTok& at) {
     Vec<char> s = {};
     vec_push(&s, '"');
     for (u32 i = 0; i < n; ++i) {
@@ -464,21 +468,21 @@ static Tok stringize(PP* pp, const Tok* a, u32 n, const Tok& at) {
         }
     }
     vec_push(&s, '"');
-    Tok t = make_tok(pp, TOK_STRING, s.data, s.count, at);
+    PpTok t = make_tok(pp, TOK_STRING, s.data, s.count, at);
     vec_free(&s);
     return t;
 }
 
-static void substitute(PP* pp, const Macro& m, const Tok* args, const ArgRange* ranges, Vec<Tok>* res, const Tok& at) {
-    const Tok* body = pp->mtoks.data + m.body_first;
+static void substitute(PP* pp, const Macro& m, const PpTok* args, const ArgRange* ranges, Vec<PpTok>* res, const PpTok& at) {
+    const PpTok* body = pp->mtoks.data + m.body_first;
     const u32 n = m.body_count;
-    Vec<Tok> expanded = {};
+    Vec<PpTok> expanded = {};
     for (u32 i = 0; i < n; ++i) {
-        const Tok& b = body[i];
+        const PpTok& b = body[i];
         if (m.func && tok_is(&b, '#') && i + 1 < n) {
             const i32 pi = param_index(pp, m, body[i + 1]);
             if (pi >= 0) {
-                Tok s = stringize(pp, args + ranges[pi].first, ranges[pi].count, at);
+                PpTok s = stringize(pp, args + ranges[pi].first, ranges[pi].count, at);
                 s.flags = b.flags & TOKF_SPACE;
                 vec_push(res, s);
                 ++i;
@@ -486,12 +490,12 @@ static void substitute(PP* pp, const Macro& m, const Tok* args, const ArgRange* 
             }
         }
         if (tok_is(&b, P_HASHHASH) && res->count && i + 1 < n) {
-            const Tok& next = body[i + 1];
+            const PpTok& next = body[i + 1];
             const i32 pi = param_index(pp, m, next);
-            const Tok* rhs = pi >= 0 ? args + ranges[pi].first : &next;
+            const PpTok* rhs = pi >= 0 ? args + ranges[pi].first : &next;
             const u32 rn = pi >= 0 ? ranges[pi].count : 1;
             ++i;
-            Tok& lhs = res->data[res->count - 1];
+            PpTok& lhs = res->data[res->count - 1];
             if (rn == 0) {
                 // GNU: `, ## __VA_ARGS__` drops the comma when the variadic argument is empty.
                 if (m.variadic && pi == (i32)m.param_count - 1 && tok_is(&lhs, ',')) --res->count;
@@ -508,7 +512,7 @@ static void substitute(PP* pp, const Macro& m, const Tok* args, const ArgRange* 
                 if (lhs.len + rhs[0].len < sizeof(buf)) {
                     memcpy(buf, lhs.p, lhs.len);
                     memcpy(buf + lhs.len, rhs[0].p, rhs[0].len);
-                    Tok r = relex_one(pp, buf, lhs.len + rhs[0].len, lhs);
+                    PpTok r = relex_one(pp, buf, lhs.len + rhs[0].len, lhs);
                     if (r.kind != TOK_IDENT || ident_start((u8)buf[0])) { lhs = r; pasted = true; }
                 }
                 if (!pasted) k = 0;                     // invalid paste: keep both tokens
@@ -523,7 +527,7 @@ static void substitute(PP* pp, const Macro& m, const Tok* args, const ArgRange* 
             const u32 start = res->count;
             if (raw) {
                 if (!r.count) {
-                    Tok pm = {};
+                    PpTok pm = {};
                     pm.kind = TOK_PLACEMARKER;
                     vec_push(res, pm);
                 }
@@ -542,14 +546,14 @@ static void substitute(PP* pp, const Macro& m, const Tok* args, const ArgRange* 
 }
 
 // Expands macro `mi` named by `name`. False (nothing consumed) when a function-like macro isn't followed by `(`.
-static bool expand_macro(PP* pp, u32 mi, const Tok& name) {
+static bool expand_macro(PP* pp, u32 mi, const PpTok& name) {
     const Macro m = pp->macros.data[mi];
-    Vec<Tok> args = {};
+    Vec<PpTok> args = {};
     Vec<ArgRange> ranges = {};
-    Vec<Tok> res = {};
+    Vec<PpTok> res = {};
     if (m.func) {
-        Vec<Tok> consumed = {};
-        Tok t;
+        Vec<PpTok> consumed = {};
+        PpTok t;
         for (;;) {
             next_unexpanded(pp, &t);
             if (t.kind != TOK_END_MACRO) break;
@@ -598,12 +602,12 @@ static bool expand_macro(PP* pp, u32 mi, const Tok& name) {
     }
     substitute(pp, m, args.data, ranges.data, &res, name);
     if (pp->expanded != ~0ull) pp->expanded += res.count + 1;
-    Tok end = {};
+    PpTok end = {};
     end.kind = TOK_END_MACRO;
     end.line = mi;
     push_back(pp, end);
     for (u32 i = res.count; i-- > 0;) {
-        Tok t = res.data[i];
+        PpTok t = res.data[i];
         t.file = name.file;
         t.line = name.line;
         if (i == 0) t.flags = (u8)((t.flags & ~(TOKF_SPACE | TOKF_BOL)) | (name.flags & (TOKF_SPACE | TOKF_BOL)));
@@ -629,7 +633,7 @@ static void set_pack(PP* pp, u32 pack) {
     }
 }
 
-static u32 tok_number(const Tok& t) {
+static u32 tok_number(const PpTok& t) {
     if (t.kind != TOK_NUMBER) return 0;
     char buf[32];
     const u32 n = t.len < 31 ? t.len : 31;
@@ -638,7 +642,7 @@ static u32 tok_number(const Tok& t) {
     return (u32)strtoul(buf, nullptr, 0);
 }
 
-static void pragma_tokens(PP* pp, const Tok* t, u32 n) {
+static void pragma_tokens(PP* pp, const PpTok* t, u32 n) {
     if (!n || t[0].kind != TOK_IDENT) return;
     if (tok_text(&t[0], "once")) {
         if (pp->srcs.count) pp->files.data[pp->srcs.data[pp->srcs.count - 1].file].once = 1;
@@ -673,7 +677,7 @@ static void pragma_tokens(PP* pp, const Tok* t, u32 n) {
             return;
         }
         for (u32 i = pp->save_names.count; i-- > 0;) {
-            const Tok& s = pp->save_names.data[i];
+            const PpTok& s = pp->save_names.data[i];
             if (s.len != t[2].len || memcmp(s.p, t[2].p, s.len)) continue;
             const u32 idx = pp->macro_saves.data[i];
             const u32 cur = macro_find(pp, name, len);
@@ -691,14 +695,14 @@ static void pragma_tokens(PP* pp, const Tok* t, u32 n) {
 }
 
 // __pragma(...) / _Pragma("...") in code. True if handled (tokens consumed).
-static bool pragma_operator(PP* pp, const Tok& kw) {
-    Tok t;
+static bool pragma_operator(PP* pp, const PpTok& kw) {
+    PpTok t;
     next_unexpanded(pp, &t);
     if (!tok_is(&t, '(')) {
         push_back(pp, t);
         return false;
     }
-    Vec<Tok> body = {};
+    Vec<PpTok> body = {};
     u32 depth = 0;
     for (;;) {
         next_unexpanded(pp, &t);
@@ -713,7 +717,7 @@ static bool pragma_operator(PP* pp, const Tok& kw) {
     }
     if (kw.id == KW_PRAGMA_OP && body.count == 1 && body.data[0].kind == TOK_STRING && body.data[0].len >= 2) {
         // Destringize and lex.
-        const Tok& s = body.data[0];
+        const PpTok& s = body.data[0];
         Vec<char> text = {};
         for (u32 i = 1; i + 1 < s.len; ++i) {
             if (s.p[i] == '\\' && i + 2 < s.len && (s.p[i + 1] == '"' || s.p[i + 1] == '\\')) ++i;
@@ -727,7 +731,7 @@ static bool pragma_operator(PP* pp, const Tok& kw) {
             src.p = copy;
             src.end = copy + strlen(copy);
             for (;;) {
-                Tok x;
+                PpTok x;
                 lex(&src, &x);
                 if (x.kind == TOK_EOF || x.kind == TOK_NEWLINE) break;
                 vec_push(&body, x);
@@ -741,11 +745,11 @@ static bool pragma_operator(PP* pp, const Tok& kw) {
 
 // ---- directives ----
 
-static bool eval_if(PP* pp, Vec<Tok>* line) {
+static bool eval_if(PP* pp, Vec<PpTok>* line) {
     // `defined X`, `defined(X)`, __has_include(...) and friends are resolved before expansion.
-    Vec<Tok> pre = {};
+    Vec<PpTok> pre = {};
     for (u32 i = 0; i < line->count; ++i) {
-        const Tok& t = line->data[i];
+        const PpTok& t = line->data[i];
         if (t.kind == TOK_IDENT && tok_text(&t, "defined")) {
             u32 j = i + 1;
             const bool paren = j < line->count && tok_is(&line->data[j], '(');
@@ -754,7 +758,7 @@ static bool eval_if(PP* pp, Vec<Tok>* line) {
             if (j < line->count && line->data[j].kind == TOK_IDENT) v = macro_find(pp, line->data[j].p, line->data[j].len) != 0;
             if (paren && j + 1 < line->count && tok_is(&line->data[j + 1], ')')) ++j;
             i = j;
-            Tok num = t;
+            PpTok num = t;
             num.kind = TOK_NUMBER;
             num.p = v ? "1" : "0";
             num.len = 1;
@@ -769,7 +773,7 @@ static bool eval_if(PP* pp, Vec<Tok>* line) {
             Vec<char> name = {};
             u32 depth = 0;
             for (; j < line->count; ++j) {
-                const Tok& a = line->data[j];
+                const PpTok& a = line->data[j];
                 if (tok_is(&a, '(')) ++depth;
                 if (tok_is(&a, ')') && depth-- == 0) break;
                 if (inc && a.kind == TOK_STRING && a.len >= 2) for (u32 k = 1; k + 1 < a.len; ++k) vec_push(&name, a.p[k]);
@@ -785,7 +789,7 @@ static bool eval_if(PP* pp, Vec<Tok>* line) {
             }
             vec_free(&name);
             i = j;
-            Tok num = t;
+            PpTok num = t;
             num.kind = TOK_NUMBER;
             num.p = v ? "1" : "0";
             num.len = 1;
@@ -794,12 +798,12 @@ static bool eval_if(PP* pp, Vec<Tok>* line) {
         }
         vec_push(&pre, t);
     }
-    Vec<Tok> exp = {};
+    Vec<PpTok> exp = {};
     pp_expand_list(pp, pre.data, pre.count, &exp);
     i64 v = 0;
     bool ok = tt_eval_pp(exp.data, exp.count, pp->abi, &v);
     if (!ok) {
-        const Tok& at = line->count ? line->data[0] : Tok{};
+        const PpTok& at = line->count ? line->data[0] : PpTok{};
         diag(pp, false, at.file, at.line, "can't evaluate #if expression%s", "");
     }
     vec_free(&pre);
@@ -807,7 +811,7 @@ static bool eval_if(PP* pp, Vec<Tok>* line) {
     return ok && v != 0;
 }
 
-static bool cond_value(PP* pp, const Tok& name, Vec<Tok>* line) {
+static bool cond_value(PP* pp, const PpTok& name, Vec<PpTok>* line) {
     if (tok_text(&name, "ifdef") || tok_text(&name, "elifdef"))
         return line->count && line->data[0].kind == TOK_IDENT && macro_find(pp, line->data[0].p, line->data[0].len);
     if (tok_text(&name, "ifndef") || tok_text(&name, "elifndef"))
@@ -818,15 +822,15 @@ static bool cond_value(PP* pp, const Tok& name, Vec<Tok>* line) {
 // Skips lines of an inactive group until a matching #elif / #else that becomes active, or #endif.
 static void skip_group(PP* pp) {
     u32 depth = 0;
-    Vec<Tok> line = {};
+    Vec<PpTok> line = {};
     for (;;) {
         if (!pp->srcs.count) break;
         PPSrc* s = &pp->srcs.data[pp->srcs.count - 1];
-        Tok t;
+        PpTok t;
         lex(s, &t);
         if (t.kind == TOK_EOF) break;
         if (!(tok_is(&t, '#') && (t.flags & TOKF_BOL))) continue;
-        Tok name;
+        PpTok name;
         lex(s, &name);
         if (name.kind == TOK_NEWLINE) continue;
         if (name.kind != TOK_IDENT) { skip_line(pp); continue; }
@@ -862,8 +866,8 @@ static void skip_group(PP* pp) {
     vec_free(&line);
 }
 
-static void do_define(PP* pp, PPSrc* s, const Tok& at) {
-    Tok name;
+static void do_define(PP* pp, PPSrc* s, const PpTok& at) {
+    PpTok name;
     lex(s, &name);
     if (name.kind != TOK_IDENT) {
         diag(pp, false, at.file, at.line, "bad #define%s", "");
@@ -879,7 +883,7 @@ static void do_define(PP* pp, PPSrc* s, const Tok& at) {
     m.builtin = !strcmp(f, "<built-in>") || !strcmp(f, "<command line>");
     if (s->p < s->end && *s->p == '(') {
         m.func = 1;
-        Tok t;
+        PpTok t;
         lex(s, &t);                                     // (
         m.params_first = pp->mtoks.count;
         for (;;) {
@@ -889,7 +893,7 @@ static void do_define(PP* pp, PPSrc* s, const Tok& at) {
             if (tok_is(&t, ',')) continue;
             if (tok_is(&t, P_ELLIPSIS)) {
                 m.variadic = 1;
-                Tok va = make_tok(pp, TOK_IDENT, "__VA_ARGS__", 11, t);
+                PpTok va = make_tok(pp, TOK_IDENT, "__VA_ARGS__", 11, t);
                 vec_push(&pp->mtoks, va);
                 ++m.param_count;
                 continue;
@@ -906,7 +910,7 @@ static void do_define(PP* pp, PPSrc* s, const Tok& at) {
     }
     m.body_first = pp->mtoks.count;
     for (;;) {
-        Tok t;
+        PpTok t;
         lex(s, &t);
         if (t.kind == TOK_NEWLINE || t.kind == TOK_EOF) break;
         if (pp->mtoks.count == m.body_first) t.flags &= (u8)~(TOKF_SPACE | TOKF_BOL);
@@ -918,12 +922,12 @@ static void do_define(PP* pp, PPSrc* s, const Tok& at) {
     macro_set(pp, m.name, m.name_len, pp->macros.count - 1);
 }
 
-static void do_include(PP* pp, Vec<Tok>* line, const Tok& at) {
+static void do_include(PP* pp, Vec<PpTok>* line, const PpTok& at) {
     char name[512];
     u32 n = 0;
     bool quoted = false;
     if (line->count && line->data[0].kind == TOK_IDENT) {
-        Vec<Tok> exp = {};
+        Vec<PpTok> exp = {};
         pp_expand_list(pp, line->data, line->count, &exp);
         line->count = 0;
         for (u32 i = 0; i < exp.count; ++i) vec_push(line, exp.data[i]);
@@ -935,7 +939,7 @@ static void do_include(PP* pp, Vec<Tok>* line, const Tok& at) {
         memcpy(name, line->data[0].p + 1, n);
     } else if (line->count && tok_is(&line->data[0], '<')) {
         for (u32 i = 1; i < line->count && !tok_is(&line->data[i], '>'); ++i) {
-            const Tok& t = line->data[i];
+            const PpTok& t = line->data[i];
             if (n + t.len + 1 >= sizeof(name)) break;
             memcpy(name + n, t.p, t.len);
             n += t.len;
@@ -976,10 +980,10 @@ static void do_include(PP* pp, Vec<Tok>* line, const Tok& at) {
 
 static void directive(PP* pp) {
     PPSrc* s = &pp->srcs.data[pp->srcs.count - 1];
-    Tok name;
+    PpTok name;
     lex(s, &name);
     if (name.kind == TOK_NEWLINE || name.kind == TOK_EOF) return;
-    Vec<Tok> line = {};
+    Vec<PpTok> line = {};
     if (name.kind == TOK_NUMBER || (name.kind == TOK_IDENT && tok_text(&name, "line"))) {
         if (name.kind == TOK_IDENT) lex(s, &name);
         read_line(pp, &line);
@@ -987,7 +991,7 @@ static void directive(PP* pp) {
         if (line.count && line.data[0].kind == TOK_STRING && line.data[0].len >= 2) {
             char buf[1024];
             u32 n = 0;
-            const Tok& f = line.data[0];
+            const PpTok& f = line.data[0];
             for (u32 i = 1; i + 1 < f.len && n + 1 < sizeof(buf); ++i) {
                 if (f.p[i] == '\\' && i + 2 < f.len && f.p[i + 1] == '\\') ++i;
                 buf[n++] = f.p[i];
@@ -1032,7 +1036,7 @@ static void directive(PP* pp) {
     } else if (tok_text(&name, "pragma")) {
         read_line(pp, &line);
         if (pp->expand && line.count && !tok_text(&line.data[0], "push_macro") && !tok_text(&line.data[0], "pop_macro")) {
-            Vec<Tok> exp = {};
+            Vec<PpTok> exp = {};
             pp_expand_list(pp, line.data, line.count, &exp);
             pragma_tokens(pp, exp.data, exp.count);
             vec_free(&exp);
@@ -1051,7 +1055,7 @@ static void directive(PP* pp) {
     vec_free(&line);
 }
 
-static void pp_get(PP* pp, Tok* t) {
+static void pp_get(PP* pp, PpTok* t) {
     for (;;) {
         next_unexpanded(pp, t);
         if (t->kind == TOK_END_MACRO) {
@@ -1110,10 +1114,10 @@ void pp_free(PP* pp) {
     *pp = {};
 }
 
-void pp_run(PP* pp, Vec<Tok>* out, Vec<PackMark>* packs) {
+void pp_run(PP* pp, Vec<PpTok>* out, Vec<PackMark>* packs) {
     pp->packs = packs;
     for (;;) {
-        Tok t;
+        PpTok t;
         pp_get(pp, &t);
         if (t.kind == TOK_END_ARG) continue;
         vec_push(out, t);

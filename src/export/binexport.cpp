@@ -9,10 +9,12 @@
 
 // ---- protobuf wire format ----
 
+namespace {
 struct Pb {
     Vec<u8> b;
     bool failed;
 };
+}  // namespace
 
 static void pb_raw(Pb* p, const void* d, u32 n) {
     if (!n || p->failed) return;
@@ -54,6 +56,7 @@ static void pb_msg(Pb* p, u32 field, Pb* child) {
 
 enum ExprType : u8 { EX_SYMBOL = 1, EX_IMM_INT = 2, EX_IMM_FLOAT = 3, EX_OPERATOR = 4, EX_REGISTER = 5, EX_SIZE = 6, EX_DEREF = 7 };
 
+namespace {
 struct Expr {
     const char* sym;    // static strings (Zydis register names, operator / size tables): compared by pointer
     u64 imm;
@@ -73,6 +76,7 @@ struct BxState {
     Vec<u32> opnd_hash;
     bool failed;
 };
+}  // namespace
 
 static u64 mix(u64 h) {
     h ^= h >> 33; h *= 0xff51afd7ed558ccdull; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; h ^= h >> 33;
@@ -387,7 +391,7 @@ bool export_binexport(const Analysis* a, OutBuf* out, char* err, u32 err_cap) {
         }
         pb_msg(&m, 1, &sub);
     }
-    Vec<CallEdge> edges = {};
+    Vec<ExportCallEdge> edges = {};
     if (ok) export_call_edges(a, &edges);
     for (u32 e = 0; e < edges.count && ok; ++e) {
         const i32 s = vertex_of(base + a->funcs[edges.data[e].from_func].start);

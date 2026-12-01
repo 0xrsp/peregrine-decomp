@@ -14,6 +14,7 @@ constexpr u32 CORPUS_VERSION = 1;
 constexpr u32 LSH_BANDS = 16, LSH_ROWS = DIFF_MINHASH / LSH_BANDS;
 constexpr u32 LSH_BUCKET_CAP = 1024;          // entries taken from one bucket (tiny functions collide a lot)
 
+namespace {
 struct CorpusHeader {
     char magic[8];
     u32 version;
@@ -23,6 +24,7 @@ struct CorpusHeader {
     u32 names_size;
     u32 minhash;
 };
+}  // namespace
 
 static u32 add_name(Corpus* c, const char* s) {
     if (!s || !*s) return 0;

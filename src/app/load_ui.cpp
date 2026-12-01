@@ -17,6 +17,7 @@ static f32 em_width(f32 chars) { return ImGui::GetFontSize() * 0.6f * chars; }
 
 // ---- Open as ---------------------------------------------------------------------------------------
 
+namespace {
 struct OpenAs {
     bool request, open;
     char path[1024];
@@ -29,6 +30,7 @@ struct OpenAs {
     u32 guess_count;
     char result[300];
 };
+}  // namespace
 static OpenAs s_oa;
 
 static void detect_defaults() {
@@ -154,6 +156,7 @@ void load_ui_draw() {
 
 // ---- Members ---------------------------------------------------------------------------------------
 
+namespace {
 struct Members {
     u32 generation;             // session generation the list was made for (0 = none)
     const void* src;            // file bytes it was made from
@@ -165,6 +168,7 @@ struct Members {
     u32 slice_count;
     char err[200];
 };
+}  // namespace
 static Members s_m;
 
 static void refresh_members(const Session* s) {
@@ -258,11 +262,13 @@ void members_view_draw() {
 
 // ---- Memory map ------------------------------------------------------------------------------------
 
+namespace {
 struct MemMapUi {
     char add_va[32], add_size[32], add_name[16];
     char rebase[32];
     char err[200];
 };
+}  // namespace
 static MemMapUi s_mm = { "", "0x1000", "blk", "", "" };
 
 static void after_edit(bool ok, const char* what) {

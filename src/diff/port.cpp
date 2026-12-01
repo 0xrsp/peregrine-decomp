@@ -32,11 +32,13 @@ static u32 insn_at_ordinal(const Analysis* a, u32 func, u32 ord) {
     return NONE;
 }
 
+namespace {
 struct Porter {
     const DiffResult* r;
     u32 cached_match;             // match index whose FuncDiff is in `fd`
     FuncDiff fd;
 };
+}  // namespace
 
 // Maps instruction address `ia` (an instruction start in A function fa) to the B instruction of its match.
 static Rva map_insn(Porter* p, u32 mi, Rva ia, u8* status) {

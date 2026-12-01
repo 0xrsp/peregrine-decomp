@@ -115,14 +115,14 @@ Rva listing_rva_of_offset(const ListingIndex* ix, u64 off);
 
 // ---- line text ----
 
-enum TokKind : u8 {
+enum LsTokKind : u8 {
     TK_ADDR, TK_BYTES, TK_MNEMONIC, TK_CALL, TK_JUMP, TK_RET, TK_TRAP, TK_REG, TK_NUM, TK_NAME, TK_FUNC, TK_LABEL,
     TK_IMPORT, TK_STRING, TK_COMMENT, TK_KEYWORD, TK_PUNCT, TK_SEGMENT, TK_PATCH /* patched item: address + bytes */, TK_COUNT
 };
 
-struct Tok {
+struct LsTok {
     u16 start, len;         // in LineText.text
-    u8 kind;                // TokKind
+    u8 kind;                // LsTokKind
     u8 family;              // registers: same family = same register (rax / eax / ax / al); 0 = compare text
     u16 pad;
     Rva ref;                // address the token names (names, addresses, xref sources), RVA_NONE otherwise
@@ -134,7 +134,7 @@ constexpr u32 LINE_TOKS_MAX = 64;
 struct LineText {
     char text[LINE_TEXT_MAX];
     u32 len;
-    Tok toks[LINE_TOKS_MAX];
+    LsTok toks[LINE_TOKS_MAX];
     u32 tok_count;
     u32 body_col;           // column where the label / item text starts (after address and bytes)
 };

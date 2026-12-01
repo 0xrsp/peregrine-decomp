@@ -59,6 +59,7 @@ static u32 align_up(u32 v, u32 a) {
 }
 
 // Normalized optional header (PE32 and PE32+ differ in field widths).
+namespace {
 struct OptHeader {
     u64 base;
     u32 entry, size_of_image, size_of_headers, sect_align, file_align;
@@ -66,6 +67,7 @@ struct OptHeader {
     u32 dir_count;
     IMAGE_DATA_DIRECTORY dirs[IMAGE_NUMBEROF_DIRECTORY_ENTRIES];
 };
+}  // namespace
 
 static bool read_opt_header(const u8* data, u64 size, u64 off, u32 opt_size, bool* pe64, OptHeader* oh) {
     u16 magic = 0;
@@ -120,9 +122,11 @@ static u32 seg_flags(u32 ch) {
 }
 
 // One DLL's import tables, from a normal or a delay-load descriptor.
+namespace {
 struct ImpDesc {
     u64 name, lookup, iat;          // RVAs
 };
+}  // namespace
 
 // Reads descriptor `d` of the import (or delay-import) directory. False at the terminator / end of the image.
 static bool read_imp_desc(const Image* img, Rva dir, u32 d, bool delayed, ImpDesc* out) {

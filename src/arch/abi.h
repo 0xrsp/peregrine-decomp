@@ -14,12 +14,12 @@ enum AbiReg : u8 {
     AR_NONE = 0xFF,
 };
 
-enum CallConv : u8 {
-    CC_DEFAULT,                     // the ABI's default for the architecture
-    CC_WIN64, CC_VECTORCALL64,
-    CC_CDECL, CC_STDCALL, CC_FASTCALL, CC_THISCALL, CC_VECTORCALL32,
-    CC_SYSV64, CC_SYSV32,
-    CC_COUNT
+enum AbiCc : u8 {
+    ACC_DEFAULT,                     // the ABI's default for the architecture
+    ACC_WIN64, ACC_VECTORCALL64,
+    ACC_CDECL, ACC_STDCALL, ACC_FASTCALL, ACC_THISCALL, ACC_VECTORCALL32,
+    ACC_SYSV64, ACC_SYSV32,
+    ACC_COUNT
 };
 
 struct CallConvDesc {
@@ -37,8 +37,8 @@ struct CallConvDesc {
     u64 volatile_mask;              // bit per AbiReg 0..47 clobbered by a call
 };
 
-const CallConvDesc* abi_cc(CallConv cc);
-CallConv abi_default_cc(Abi abi, Arch arch);
+const CallConvDesc* abi_cc(AbiCc cc);
+AbiCc abi_default_cc(Abi abi, Arch arch);
 const char* abi_reg_name(u8 reg, u8 size);     // "rcx", "ecx", "xmm0"; size 0 = full width of x64
 inline bool abi_is_volatile(const CallConvDesc* cc, u8 reg) { return reg < 64 && (cc->volatile_mask >> reg) & 1; }
 // Index of `reg` among the integer / float argument registers, or -1.

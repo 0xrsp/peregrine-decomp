@@ -10,7 +10,7 @@ enum ArgKind : u8 { ARGK_INT, ARGK_FLOAT };
 enum RetKind : u8 { RET_UNKNOWN, RET_VOID, RET_INT, RET_FLOAT /* sse */, RET_X87 };
 
 struct DecompProto {
-    u8 cc;                          // CallConv; CC_DEFAULT = the image's default
+    u8 cc;                          // AbiCc; ACC_DEFAULT = the image's default
     u8 nargs;                       // 0xFF = unknown
     u8 ret;                         // RetKind
     u8 ret_size;                    // bytes (0 = pointer size)
@@ -48,13 +48,13 @@ struct FuncSummary {
 
 // ---- output ----
 
-enum TokKind : u8 {
-    TK_PUNCT, TK_KEYWORD, TK_TYPE, TK_VAR, TK_PARAM, TK_FUNC, TK_GLOBAL, TK_NUMBER, TK_STRING, TK_LABEL,
-    TK_COMMENT, TK_NEWLINE, TK_SPACE,
+enum DcTokKind : u8 {
+    DTK_PUNCT, DTK_KEYWORD, DTK_TYPE, DTK_VAR, DTK_PARAM, DTK_FUNC, DTK_GLOBAL, DTK_NUMBER, DTK_STRING, DTK_LABEL,
+    DTK_COMMENT, DTK_NEWLINE, DTK_SPACE,
 };
 
-// ref: TK_VAR / TK_PARAM = variable id, TK_FUNC / TK_GLOBAL / TK_LABEL = RVA, TK_NUMBER = NONE.
-struct Tok {
+// ref: DTK_VAR / DTK_PARAM = variable id, DTK_FUNC / DTK_GLOBAL / DTK_LABEL = RVA, DTK_NUMBER = NONE.
+struct DcTok {
     u8 kind;
     u32 text;                       // offset into DecompOut.pool (NUL-terminated)
     u32 ref;
@@ -75,7 +75,7 @@ struct DecompIndirect {
 };
 
 struct DecompOut {
-    Vec<Tok> toks;                  // C, one token per lexical item
+    Vec<DcTok> toks;                  // C, one token per lexical item
     Vec<char> pool;                 // token text
     Vec<char> il[3];                // IL text: lifted, SSA + optimized, final (when requested)
     Vec<DecompIndirect> indirect;   // indirect jumps / calls resolved by value-set analysis
@@ -95,7 +95,7 @@ struct Decompiler {
     PirFunc f;
     FuncSummary* sums;              // per analysis function
     u32 depth;                      // summary recursion depth
-    CallConv cc;                    // default convention of the image
+    AbiCc cc;                    // default convention of the image
     Rva cookie_check;               // __security_check_cookie, RVA_NONE when not found
     OutState* out;                  // out-of-SSA / emitter scratch
 };
@@ -109,7 +109,7 @@ void decomp_out_reset(DecompOut* o);
 void decomp_out_free(DecompOut* o);
 // Joins the tokens into plain text (CLI / MCP).
 void decomp_join(const DecompOut* o, Vec<char>* text);
-inline const char* decomp_tok_text(const DecompOut* o, const Tok* t) { return o->pool.data + t->text; }
+inline const char* decomp_tok_text(const DecompOut* o, const DcTok* t) { return o->pool.data + t->text; }
 
 // Callee information used at call sites (calls.cpp). `target` is a function start or an import slot.
 const FuncSummary* decomp_summary(Decompiler* d, u32 func);

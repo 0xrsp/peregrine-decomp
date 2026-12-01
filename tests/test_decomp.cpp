@@ -8,12 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct DcFile {
     Program p;
     Analysis a;
     MapFile map;
     bool ok, has_map;
 };
+}  // namespace
 
 static bool dc_open(DcFile* d, const char* path, const char* map_path) {
     memset(d, 0, sizeof(*d));
@@ -184,20 +186,20 @@ TEST(test_decomp_tokens, "decomp tokens") {
         const Rva callee = map_find(&f.map, "dc_args5");
         bool func_ref = false, param = false;
         for (u32 i = 0; i < out.toks.count; ++i) {
-            const Tok& k = out.toks.data[i];
-            func_ref |= k.kind == TK_FUNC && k.ref == callee;
-            param |= k.kind == TK_PARAM;
+            const DcTok& k = out.toks.data[i];
+            func_ref |= k.kind == DTK_FUNC && k.ref == callee;
+            param |= k.kind == DTK_PARAM;
         }
         CHECK(func_ref);
         CHECK(param);
     }
     // the ABI table
-    const CallConvDesc* w = abi_cc(CC_WIN64);
+    const CallConvDesc* w = abi_cc(ACC_WIN64);
     CHECK(w->int_arg_count == 4 && w->int_args[0] == AR_CX && w->stack_arg_offset == 0x28 && w->positional);
-    const CallConvDesc* s = abi_cc(CC_SYSV64);
+    const CallConvDesc* s = abi_cc(ACC_SYSV64);
     CHECK(s->int_arg_count == 6 && s->int_args[0] == AR_DI && !s->positional);
-    CHECK(abi_cc(CC_STDCALL)->callee_pops && !abi_cc(CC_CDECL)->callee_pops && abi_cc(CC_THISCALL)->int_args[0] == AR_CX);
-    CHECK(abi_default_cc(ABI_SYSV32, ARCH_X86) == CC_SYSV32 && abi_default_cc(ABI_NONE, ARCH_X64) == CC_WIN64);
+    CHECK(abi_cc(ACC_STDCALL)->callee_pops && !abi_cc(ACC_CDECL)->callee_pops && abi_cc(ACC_THISCALL)->int_args[0] == AR_CX);
+    CHECK(abi_default_cc(ABI_SYSV32, ARCH_X86) == ACC_SYSV32 && abi_default_cc(ABI_NONE, ARCH_X64) == ACC_WIN64);
     vec_free(&t);
     decomp_out_free(&out);
     decomp_free(&d);

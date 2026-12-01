@@ -10,12 +10,14 @@
 
 static constexpr u32 MAX_CASES = 1024;
 
+namespace {
 struct VEval {
     PirFunc* f;
     u32 y;                          // the index variable
     u64 yv;
     u32 steps;
 };
+}  // namespace
 
 static bool read_image(const PirFunc* f, u64 va, u32 size, u64* out) {
     const Image* img = &f->prog->img;
@@ -75,10 +77,12 @@ static bool in_tree(PirFunc* f, u32 v, u32 y, u32 depth) {
     return false;
 }
 
+namespace {
 struct Bound {
     u32 v;
     u64 hi;                         // v <= hi (unsigned)
 };
+}  // namespace
 
 // Upper bounds implied by the conditional branches dominating block `b`.
 static u32 dominating_bounds(PirFunc* f, u32 b, Bound* out, u32 cap) {

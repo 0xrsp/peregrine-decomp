@@ -11,12 +11,14 @@ static const ZydisDecoder* decoder(Arch arch) {
     return &s_dec[arch == ARCH_X64 ? 1 : arch == ARCH_X86_16 ? 2 : 0];
 }
 
+namespace {
 struct FmtUser {
     SymbolizeFn fn;
     void* user;
     u64 cs_base;        // real mode: Zydis computes 16-bit offsets, symbols are looked up by linear address
     bool real_mode;
 };
+}  // namespace
 
 // Appends to a formatter string. The amalgamation doesn't contain Zycore's String.c (ZyanStringAppend), so this
 // writes the vector directly: the formatter's string is a fixed-capacity view of our output buffer whose

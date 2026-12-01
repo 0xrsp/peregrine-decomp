@@ -109,6 +109,7 @@ enum : u32 {
     SYM_WEAK_EXTERNAL = 105,
 };
 
+namespace {
 struct CoffSec {
     char name[64];
     u32 vaddr, raw_size, raw_ptr, reloc_ptr, nrelocs, ch;
@@ -135,6 +136,7 @@ struct CoffCtx {
     u64* sym_va;
     u8* sym_mapped;
 };
+}  // namespace
 
 static bool read_sym(const CoffCtx* c, u32 i, CoffSym* s) {
     const View r = view_sub(c->file, c->symptr + (u64)i * c->symsize, c->symsize);

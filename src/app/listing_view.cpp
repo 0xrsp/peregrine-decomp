@@ -41,11 +41,11 @@ static ImU32 tok_color(u8 kind) {
 }
 
 // Tokens a click / the token cursor can land on (names, registers, numbers, mnemonics, ...).
-static bool tok_selectable(const Tok& k) {
+static bool tok_selectable(const LsTok& k) {
     return k.kind != TK_ADDR && k.kind != TK_BYTES && k.kind != TK_PATCH && k.kind != TK_PUNCT && k.kind != TK_COMMENT;
 }
 
-static bool hl_match(const Highlight* hl, const LineText* t, const Tok& k) {
+static bool hl_match(const Highlight* hl, const LineText* t, const LsTok& k) {
     if (!hl->text[0] || !tok_selectable(k)) return false;
     if (hl->family && k.family) return hl->family == k.family;
     if (k.len != strlen(hl->text)) return false;
@@ -58,7 +58,7 @@ static void set_highlight(Nav* nv, const LineText* t, i32 tok) {
         nv->hl.family = 0;
         return;
     }
-    const Tok& k = t->toks[tok];
+    const LsTok& k = t->toks[tok];
     const u32 n = k.len < sizeof(nv->hl.text) - 1 ? k.len : (u32)sizeof(nv->hl.text) - 1;
     memcpy(nv->hl.text, t->text + k.start, n);
     nv->hl.text[n] = 0;
@@ -71,9 +71,11 @@ static ListingFormat format_opts() {
     return f;
 }
 
+namespace {
 struct Metrics {
     f32 cw, lh, pad;            // char width, line height, text offset in the line
 };
+}  // namespace
 
 static Metrics metrics() {
     Metrics m;
@@ -94,7 +96,7 @@ static void draw_line(ImDrawList* dl, ImVec2 pos, f32 right, const Metrics& m, c
     ImFont* font = ImGui::GetFont();
     const f32 fs = ImGui::GetFontSize();
     for (u32 i = 0; i < t->tok_count; ++i) {
-        const Tok& k = t->toks[i];
+        const LsTok& k = t->toks[i];
         const f32 x = pos.x + k.start * m.cw;
         if (x > right) break;
         const f32 x1 = x + k.len * m.cw;
@@ -278,11 +280,13 @@ static void draw_welcome(bool recent) {
     }
 }
 
+namespace {
 struct HoverState {
     u32 line;
     i32 tok;
     f64 since;
 };
+}  // namespace
 static HoverState s_hover = { NONE, -1, 0.0 };
 
 void listing_view_draw(u32 inst) {
@@ -380,7 +384,7 @@ void listing_view_draw(u32 inst) {
         if (i == mouse_row) {
             hit_line = line;
             for (u32 k = 0; k < t.tok_count; ++k) {
-                const Tok& tk = t.toks[k];
+                const LsTok& tk = t.toks[k];
                 if (mouse_col >= tk.start && mouse_col < tk.start + tk.len && tok_selectable(tk)) {
                     hit_tok = (i32)k;
                     hit_ref = tk.ref;

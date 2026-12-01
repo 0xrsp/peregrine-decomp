@@ -5,11 +5,13 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
 struct JsonW {
     OutBuf* out;
     u32 depth;
     bool first[64];     // no element written yet at this depth
 };
+}  // namespace
 
 static void jw_sep(JsonW* w) {
     if (w->depth && !w->first[w->depth]) out_str(w->out, ",");
@@ -172,7 +174,7 @@ bool export_json(const Analysis* a, const JsonExportOpts* o, OutBuf* out) {
 
     if (o->functions) {
         // callers / callees from the call edges
-        Vec<CallEdge> edges = {};
+        Vec<ExportCallEdge> edges = {};
         export_call_edges(a, &edges);
         Vec<u32> callers = {}, callees = {};
         if (vec_reserve(&callers, a->func_count) && vec_reserve(&callees, a->func_count)) {

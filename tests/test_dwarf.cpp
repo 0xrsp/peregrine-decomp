@@ -14,6 +14,7 @@ static const char* const DW_FIXTURES[] = {
     "dwarf_c_macho.o",
 };
 
+namespace {
 struct Loaded {
     u8* file;
     u64 size;
@@ -21,6 +22,7 @@ struct Loaded {
     Dwarf d;
     bool ok;
 };
+}  // namespace
 
 static bool load(Loaded* l, const char* name) {
     *l = {};

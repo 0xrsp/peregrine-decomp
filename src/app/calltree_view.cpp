@@ -47,6 +47,7 @@ static u32 cursor_node(const Analysis* a, Rva cursor) {
 
 // ---- call graph panel --------------------------------------------------------------------------------
 
+namespace {
 struct CgLayout {
     Arena arena;
     bool valid;
@@ -70,6 +71,7 @@ struct CgView {
     u32 sel;                    // selected node (call graph node id), NONE
     bool recenter;
 };
+}  // namespace
 static CgView s_cgv = { { 0.0f, ImVec2(0, 0), true }, {}, 2, 2, true, NONE, NONE, true };
 
 // Second line of a node: the DLL of an import, or the address and caller / callee counts of a function.
@@ -267,10 +269,12 @@ void callgraph_view_state(char* buf, u32 cap) {
 
 // ---- caller / callee trees ---------------------------------------------------------------------------
 
+namespace {
 struct TreeView {
     bool follow;
     u32 root;
 };
+}  // namespace
 static TreeView s_tree = { true, NONE };
 
 // Children of `node` (callers or callees) as tree nodes; expanded nodes recurse (ImGui only asks for open nodes, so

@@ -17,6 +17,7 @@ static constexpr u32 BYTES_SHOWN = 6;           // opcode bytes column ("+" when
 // walk is linear; starting a walk anywhere costs four binary searches. The build pass and the chunk cache use
 // the same functions, which is what keeps the cached lines identical to the counted ones.
 
+namespace {
 struct Walker {
     const ListingIndex* ix;
     const Database* db;
@@ -30,6 +31,7 @@ struct Item {
     u8 kind;
     u32 size;
 };
+}  // namespace
 
 template <class T, class Key> static u32 lower_bound(const T* arr, u32 n, Rva rva, Key key) {
     u32 lo = 0, hi = n;

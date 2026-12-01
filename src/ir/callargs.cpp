@@ -6,11 +6,13 @@
 
 static u32 vsz(const PirFunc* f, u32 v) { return f->vals.data[v].size; }
 
+namespace {
 struct CallCtx {
     PirFunc* f;
     u32* pos;                       // op -> index in its block
     u32* prev_call;                 // op -> index of the previous call in its block, NONE if none
 };
+}  // namespace
 
 static bool real_def(PirFunc* f, u32 v) {
     const PirOp* d = pir_def(f, v);

@@ -13,6 +13,7 @@
 
 // ---- llvm-nm dumps ("value [size] type name") ------------------------------------------------------------------
 
+namespace {
 struct NmSym {
     u64 value;
     char type;
@@ -23,6 +24,7 @@ struct NmFile {
     Vec<NmSym> syms;
     Vec<char> names;
 };
+}  // namespace
 
 static bool nm_load(NmFile* nm, const char* path) {
     *nm = {};
@@ -66,12 +68,14 @@ static bool nm_is_func(char t) { return t == 'T' || t == 't' || t == 'W' || t ==
 
 // ---- loading ------------------------------------------------------------------------------------------------
 
+namespace {
 struct Ex {
     const char* file;
     Program p;
     Analysis a;
     bool ok;
 };
+}  // namespace
 
 static bool ex_open(Ex* e, const char* file, const char* member = nullptr) {
     *e = {};
@@ -187,12 +191,14 @@ static void accuracy(Ex* e, const char* nm_file, bool by_name, f32 min_recall, f
 
 // ---- accuracy table ------------------------------------------------------------------------------------------
 
+namespace {
 struct ElfFixture {
     const char* file;
     const char* nm;             // truth (the unstripped build for stripped files)
     bool by_name;
     f32 min_recall, min_precision;
 };
+}  // namespace
 
 // Regression guards at the measured level (docs/PLAN.md §14). Stripped builds without unwind tables lose the
 // functions only reachable through data (fx_op_*: no relocations in a static executable) and the ifunc targets.

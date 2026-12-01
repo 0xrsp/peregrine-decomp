@@ -89,6 +89,7 @@ TEST(test_types_table, "types table") {
 
 // ---- layout vs clang ----
 
+namespace {
 struct ClangLine {
     u32 depth;
     u64 bit;
@@ -101,6 +102,7 @@ struct ClangRec {
     u32 size, align;
     u32 first, count;
 };
+}  // namespace
 
 static void parse_dump(const char* text, Vec<ClangRec>* recs, Vec<ClangLine>* lines) {
     const char* p = text;

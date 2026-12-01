@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
 struct DiffView {
     const DiffResult* r;
     u32 selected;                 // match index or NONE
@@ -13,6 +14,7 @@ struct DiffView {
     char filter[128];
     bool clicked;                 // a match was clicked (diff_view_take_click)
 };
+}  // namespace
 
 static DiffView s_dv = { nullptr, NONE, NONE };
 

@@ -57,12 +57,14 @@ static void qual_text(u8 q, Vec<char>* out) {
     if (q & Q_UNALIGNED) word("__unaligned");
 }
 
+namespace {
 struct Printer {
     const TypeTable* t;
     const u32* alias;       // anonymous record / enum -> typedef naming it (export only), may be null
     u32 defining;           // anonymous type printed inline even though it has an alias
     u32 indent;
 };
+}  // namespace
 
 static void put_indent(Vec<char>* out, u32 n) {
     for (u32 i = 0; i < n; ++i) tt_puts(out, "    ");
@@ -316,12 +318,14 @@ u32 types_print(const TypeTable* t, u32 type, const char* name, char* out, u32 c
 
 // ---- header export ----
 
+namespace {
 struct Exporter {
     Printer pr;
     u8* state;              // 0 = not emitted, 1 = in progress, 2 = emitted
     u32* alias;
     Vec<char>* out;
 };
+}  // namespace
 
 static void emit(Exporter* e, u32 id, u32 depth);
 

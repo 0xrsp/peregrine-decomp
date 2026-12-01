@@ -452,6 +452,49 @@ bool dwarf_sections_from_file(DwarfSections* out, const u8* file, u64 size, Aren
     return false;
 }
 
+bool dwarf_file_read_va(const u8* f, u64 size, u64 va, u8* out, u32 n) {
+    if (!f || !out) return false;
+    ElfInfo e;
+    if (elf_header(f, size, &e)) {
+        u64 off, avail;
+        if (elf_file_off_of_va(f, size, &e, va, &off, &avail)) {
+            if (avail < n) return false;
+            memcpy(out, f + off, n);
+            return true;
+        }
+        if (e.phnum) return false;
+        // Relocatable objects: section addresses.
+        for (u32 i = 1; i < e.shnum; ++i) {
+            ElfShdr sh;
+            if (!elf_shdr(f, size, e.is64, e.shoff, e.shentsize, i, &sh)) return false;
+            if (sh.type == 8 || !(sh.flags & 2) || va < sh.addr || va - sh.addr >= sh.size) continue;
+            if (sh.size - (va - sh.addr) < n || !in_file(size, sh.offset + (va - sh.addr), n)) return false;
+            memcpy(out, f + sh.offset + (va - sh.addr), n);
+            return true;
+        }
+        return false;
+    }
+    const u8* img;
+    u64 img_size;
+    bool found = false;
+    if (macho_slice(f, size, &img, &img_size) &&
+        macho_each_section(img, img_size, nullptr, nullptr, [&](const char*, const char*, u64 addr, u64 sz, u64 off, u32 type) {
+            if (found || macho_zerofill(type) || va < addr || va - addr >= sz || sz - (va - addr) < n) return;
+            if (!in_file(img_size, off + (va - addr), n)) return;
+            memcpy(out, img + off + (va - addr), n);
+            found = true;
+        }))
+        return found;
+    u8 asz = 0;
+    u64 base = 0;
+    pe_each_section(f, size, &asz, &base, [&](const char*, u32, u64 addr, u64 sz, u64 off) {
+        if (found || va < addr || va - addr >= sz || sz - (va - addr) < n || !in_file(size, off + (va - addr), n)) return;
+        memcpy(out, f + off + (va - addr), n);
+        found = true;
+    });
+    return found;
+}
+
 bool dwarf_find_section(const u8* f, u64 size, const char* name, DwSection* out) {
     *out = {};
     if (!f || !name || !*name) return false;

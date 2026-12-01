@@ -56,3 +56,7 @@ bool dwarf_sections_from_file(DwarfSections* out, const u8* file, u64 size, Aren
 bool dwarf_find_section(const u8* file, u64 size, const char* name, DwSection* out);
 
 const char* dwarf_section_name(u32 sec);       // ".debug_info", ...
+
+// Reads n bytes at virtual address `va` from the file image (ELF PT_LOAD / sections of objects, Mach-O segments,
+// PE sections). False when not backed by file bytes. Used for indirect pointer encodings (personality, typeinfo).
+bool dwarf_file_read_va(const u8* file, u64 size, u64 va, u8* out, u32 n);

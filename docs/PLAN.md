@@ -1554,6 +1554,16 @@ the main commands; new rows can add a `GOLDEN[]` line.
   screen until replaced. `Nav.cursor` follows the C cursor (line `lo`, else the function start) and the C cursor
   follows `Nav.cursor` when anything else moved it, so go to / back / forward / xrefs and switching modes keep the
   position. shell32 (32 k functions, 651 k lines): toggling and paging stay at about 1 ms per frame.
+- 2026-12-01 — **C mode is the listing with functions swapped for C** (replaces the estimates above): the listing is
+  cut into blocks — per function its header lines up to the next function (or its end), and the runs between
+  (padding, data) — re-cut when the listing is recounted. A function block shows its disassembly lines (drawn by the
+  listing's own code) until its text arrives, then the header + C; failed decompiles stay assembly. Positions are
+  (block, line); when the cursor's block switches between assembly and C it is remapped by address keeping its
+  screen row (the top line likewise), re-cuts remap both by address. Assembly-line edits (rename, comments,
+  equates, patches) fall through to the disassembly's commands on `Nav.cursor` / `Nav.token`. The background queue
+  is sent every frame as exactly the visible functions still missing; `decomp_ui_request` skips the one being
+  decompiled and results not yet taken, so nothing waits on the old 3 s retry. ntdll (9.5 k blocks): the jump to a
+  function shows assembly for a frame, then C.
 - 2026-12-01 — **Panels missing from a saved layout**: windows added after the user's layout was saved had no ini
   entry, and ImGui opened them as tiny floating windows at (60, 60) over the menu / dock space (the "overlapping
   Project panel" report). `ui_begin_panel` now docks a panel the layout doesn't know into its sibling's node

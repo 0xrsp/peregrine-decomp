@@ -152,12 +152,12 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   access kinds); name and type the slots in place (`set_stack_var`, undoable, saved in the `.pgdb`). Named slots
   show in listing operands (`[rsp+count]`) and as decompiler locals. `N` on a decompiler variable renames it: a
   whole stack slot becomes a stack variable, anything else a variable rename (`rename_var`).
-- **Listing as C** (`Ctrl+F5`, or the **Disassembly / C** toggle above a listing): the whole program as one
-  scrollable C document with each statement's address on the left, every function in address order under a
-  `// ---- name address ----` header, decompiled
-  in the background as it scrolls into view (placeholder lines until then; the view never jumps when they are
-  replaced). Moving, go to, back / forward, xrefs, `N` rename, `;` comments and `Enter` / double-click follow work
-  as in the disassembly; switching keeps the function and statement.
+- **Listing as C** (`Ctrl+F5`, or the **Disassembly / C** toggle above a listing): the disassembly listing with
+  every function replaced by its C (each statement's address on the left, a `// ---- name address ----` header)
+  once it is decompiled in the background as it scrolls into view. Until then — and for data, padding and
+  functions that fail to decompile — the lines are the disassembly's own; the view doesn't jump when a function
+  turns into C. Moving, go to, back / forward, xrefs, `N` rename, `;` comments, right-click and `Enter` /
+  double-click follow work on both kinds of lines; switching keeps the function and statement.
 - **Projects**: open a `.pgproj` (File > Open, drag & drop) or use **Project of this file + its libraries** in the
   **Project** panel (`Ctrl+Alt+P`). **Save project** asks where to save an unsaved project (default: the main
   program's folder, `<program>.pgproj`), **Save as...** writes it elsewhere; the project keeps that path. The

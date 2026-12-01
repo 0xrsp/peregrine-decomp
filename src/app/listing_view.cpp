@@ -122,6 +122,26 @@ static u32 header_start(ListingIndex* ix, u32 item_line) {
     return s;
 }
 
+// ---- disassembly lines for the C mode (clisting_view.cpp: code that is not decompiled yet) ----------
+
+u32 listing_header_start(ListingIndex* ix, u32 item_line) { return header_start(ix, item_line); }
+bool listing_tok_selectable(const LsTok* k) { return tok_selectable(*k); }
+
+const LsLineText* listing_format_line(ListingIndex* ix, u32 line) {
+    const LsLine* ln = listing_line(ix, line);
+    if (!ln) return nullptr;
+    static LsLineText t;
+    const ListingFormat fmt = format_opts();
+    listing_format(ix, ln, &fmt, &t);
+    return &t;
+}
+
+const LsLineText* listing_draw_asm_line(ListingIndex* ix, u32 line, f32 x, f32 y, f32 right, const Highlight* hl, i32 token_cursor) {
+    const LsLineText* t = listing_format_line(ix, line);
+    if (t) draw_line(ImGui::GetWindowDrawList(), ImVec2(x, y), right, metrics(), listing_line(ix, line), t, hl, token_cursor);
+    return t;
+}
+
 // ---- hover preview ---------------------------------------------------------------------------------
 
 void listing_preview_tooltip(Rva rva) {

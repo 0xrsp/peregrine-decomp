@@ -87,6 +87,8 @@ struct BgReq {
 }  // namespace
 static BgReq s_bg[48];
 static u32 s_bg_count;
+static const Analysis* s_bg_run_an;     // the background request being decompiled right now (null: none)
+static u32 s_bg_run_func;
 static struct DcResult* s_bg_done[64];
 static u32 s_bg_done_count;
 static SRWLOCK s_db_lock = SRWLOCK_INIT;
@@ -292,6 +294,8 @@ static DWORD WINAPI worker(void*) {
             types_version = q.key;
             opts = q.opts;
             types = q.types;
+            s_bg_run_an = an;
+            s_bg_run_func = func;
         }
         ReleaseSRWLockExclusive(&s_w.lock);
         if (quit) break;
@@ -334,6 +338,7 @@ static DWORD WINAPI worker(void*) {
                 memmove(&s_bg_done[0], &s_bg_done[1], (--s_bg_done_count) * sizeof(DcResult*));
             }
             if (r) s_bg_done[s_bg_done_count++] = r;
+            s_bg_run_an = nullptr;
         } else {
             result_free(s_w.done);              // never taken (the UI moved on)
             s_w.done = r;
@@ -445,6 +450,7 @@ void decomp_ui_shutdown() {
     for (u32 i = 0; i < CACHE; ++i) { result_free(s_cache[i]); s_cache[i] = nullptr; }
     for (u32 i = 0; i < s_bg_done_count; ++i) result_free(s_bg_done[i]);
     s_bg_done_count = s_bg_count = 0;
+    s_bg_run_an = nullptr;
     g_before_free_analysis = nullptr;
     s_w = {};
 }
@@ -977,12 +983,18 @@ void decomp_ui_request(Session* s, const u32* funcs, u32 count) {
     if (!s || !s->an) return;
     DecompTypeCache* types = types_for(s);
     const u32 key = stackvar_key(&s->db);
+    // The queue becomes exactly this list (what is on screen now), minus what is being decompiled or done already.
     AcquireSRWLockExclusive(&s_w.lock);
     s_bg_count = 0;
-    for (u32 i = 0; i < count && s_bg_count < ARRAY_COUNT(s_bg); ++i)
-        s_bg[s_bg_count++] = BgReq{ s->an, funcs[i], &s->db, key, pack_opts(), types };
+    for (u32 i = 0; i < count && s_bg_count < ARRAY_COUNT(s_bg); ++i) {
+        bool have = s_bg_run_an == s->an && s_bg_run_func == funcs[i];
+        for (u32 k = 0; k < s_bg_done_count && !have; ++k)
+            have = s_bg_done[k]->an == s->an && s_bg_done[k]->func == funcs[i] && s_bg_done[k]->types_version == key;
+        if (!have) s_bg[s_bg_count++] = BgReq{ s->an, funcs[i], &s->db, key, pack_opts(), types };
+    }
+    const bool any = s_bg_count != 0;
     ReleaseSRWLockExclusive(&s_w.lock);
-    if (count) SetEvent(s_w.wake);
+    if (any) SetEvent(s_w.wake);
 }
 
 u32 decomp_ui_take(DecompDoneFn fn, void* user) {

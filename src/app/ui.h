@@ -45,11 +45,11 @@ struct Nav {
     f32 scroll_x;                       // horizontal scroll in pixels
     i32 token;                          // token cursor on the cursor line (index into its tokens), -1 = none
     Highlight hl;
-    // C mode (clisting_view.cpp): the whole program decompiled. Positions are (function index, line in it) so lines
-    // that change height above them (estimates replaced by real text) don't move the view.
+    // C mode (clisting_view.cpp): the listing with decompiled functions shown as C. Positions are (block, line in it)
+    // so blocks above that change height (assembly replaced by C) don't move the view.
     bool c_mode;
-    u32 c_func, c_line;                 // cursor
-    u32 c_top_func, c_top_line;         // first visible line
+    u32 c_block, c_line;                // cursor
+    u32 c_top_block, c_top_line;        // first visible line
     i32 c_tok;                          // token cursor on the cursor line, -1 = none
     Rva c_synced;                       // `cursor` the C position was last derived from / written to
     f32 c_scroll_x;
@@ -249,6 +249,11 @@ void listing_view_draw(u32 instance);
 void listing_view_command(u8 cmd);      // movement / follow / copy in the focused listing
 void listing_view_toggle_c();           // the active listing: disassembly <-> C, same function and statement
 void listing_preview_tooltip(Rva rva);  // hover preview of a target: its first listing lines
+// Disassembly lines inside the C mode (code not decompiled yet), drawn and formatted like the disassembly listing.
+u32 listing_header_start(ListingIndex* ix, u32 item_line);     // first header line (rule, label, xrefs) of an item line
+bool listing_tok_selectable(const LsTok* k);
+const LsLineText* listing_format_line(ListingIndex* ix, u32 line);     // static buffer, null past the end
+const LsLineText* listing_draw_asm_line(ListingIndex* ix, u32 line, f32 x, f32 y, f32 right, const Highlight* hl, i32 token_cursor);
 // The overview bar / scrollbar of a listing (either mode) in the rectangle x0,y0 - x1,y1; [view_lo, view_hi) is what is
 // on screen (RVA_NONE: no thumb). Clicks jump and drags move the cursor; true while the thumb is dragged, with
 // *thumb_rva the address under its top edge for the caller to scroll to.

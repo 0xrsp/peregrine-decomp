@@ -875,7 +875,9 @@ void views_draw(bool* quit) {
     lists_draw();
     hex_view_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);
-    if (fresh_layout) ImGui::SetNextWindowFocus();  // keyboard focus starts in the listing
+    static bool s_started;
+    if (fresh_layout || !s_started) ImGui::SetNextWindowFocus();  // keyboard focus starts in the listing
+    s_started = true;
     listing_view_draw(0);
     const f64 panels_ms = (timer_now() - t0) * 1000.0;
     if (panels_ms > s_panels_ms_max) s_panels_ms_max = panels_ms;

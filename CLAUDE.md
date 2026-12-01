@@ -7,9 +7,8 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
 
 ## Git
 
-- Branches: day-to-day work happens on `dev`. `main` only receives finished work: merge `dev` into `main`
-  with `git merge --no-ff dev` once a milestone (or a self-contained feature) is complete, builds
-  warning-free and passes the CLI checks. Never commit directly to `main`.
+- Branches: all work happens and stays on `dev`. Don't merge into `main` (and never commit to it) unless
+  the user asks for it.
 - Do NOT add yourself as co-author: no `Co-Authored-By` trailer, no "Generated with Claude" lines.
 - Commit messages: short one-line subject. Omit the body unless genuinely needed; then keep it to a few lines.
 
@@ -43,7 +42,7 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
   `-v` lists every missed / extra function, `--fuzz N [seed]` for a long fuzz run). Fixtures in
   `tests/fixtures/` are compiled by the build (x64 / x86, /O2 / /Od) with maps and PDB symbol dumps
   (`llvm-pdbutil`). When analysis accuracy changes, update the thresholds in `tests/test_fixtures.cpp` and the
-  numbers in PLAN.md §14. Must pass before merging to `main`.
+  numbers in PLAN.md §14. Must pass before committing a finished milestone.
 - Verify with the CLI: `peregrine-cli info <file>` (directories, analysis summary, timings), `funcs`,
   `disasm <file> [--at <va|name>] [--count N | --func]`, `xrefs <file> <va|name>`, `strings`, `imports`,
   `exports`, `segments` (`--filter S` on lists).

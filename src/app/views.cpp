@@ -33,7 +33,7 @@ static f64 s_panels_ms_max;             // dev: slowest panel pass since the las
 
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Call graph", "Calls",
-    "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame",
+    "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame", "Project",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
 
@@ -190,6 +190,7 @@ static void save_doc(Doc* d, bool quiet) {
 static void close_doc(u32 i) {
     if (i >= g_ui.doc_count) return;
     if (!g_ui.scripted && g_ui.docs[i]->ses->loaded && g_ui.docs[i]->ses->db.dirty) save_doc(g_ui.docs[i], true);
+    project_ui_doc_closing(g_ui.docs[i]->ses);
     doc_destroy(g_ui.docs[i]);
     memmove(&g_ui.docs[i], &g_ui.docs[i + 1], (g_ui.doc_count - i - 1) * sizeof(Doc*));
     --g_ui.doc_count;
@@ -200,6 +201,7 @@ static void close_doc(u32 i) {
 
 void views_close_all() {
     diff_ui_close();
+    project_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);
     decomp_ui_shutdown();
     types_ui_shutdown();
@@ -223,6 +225,7 @@ static bool open_doc(const wchar_t* path, const LoadOptions* opts, bool offer_op
     if (!n || n >= ARRAY_COUNT(full)) wcsncpy_s(full, path, _TRUNCATE);
     char path8[1024];
     utf8_from_wide(path8, sizeof(path8), full);
+    if (is_project_file(path8)) return project_ui_open(path8);     // .pgproj: the project and its first program
     // A .pgdb opens its input binary with that database.
     char db8[1024] = {};
     const size_t plen = strlen(path8);
@@ -696,6 +699,7 @@ static void draw_menu(bool* quit) {
         if (ImGui::MenuItem(panel_name(PANEL_SEARCH))) ui_focus_panel(PANEL_SEARCH);
         if (ImGui::MenuItem(panel_name(PANEL_MEMBERS))) ui_focus_panel(PANEL_MEMBERS);
         if (ImGui::MenuItem(panel_name(PANEL_MEMMAP))) ui_focus_panel(PANEL_MEMMAP);
+        if (ImGui::MenuItem(panel_name(PANEL_PROJECT))) ui_focus_panel(PANEL_PROJECT);
         menu_item("New listing view", CMD_NEW_LISTING, !g_ui.listing_open[MAX_LISTINGS - 1]);
         ImGui::Separator();
         menu_item("Opcode bytes", CMD_TOGGLE_BYTES, true, g_ui.show_bytes);
@@ -915,6 +919,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_IL), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_TYPES), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_FRAME), bottom_right);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_PROJECT), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_XREFS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_BOOKMARKS), bottom_left);
@@ -1015,7 +1020,7 @@ static void script_state_line(u32 step) {
                 s && s->loaded ? s->db.undo_pos : 0, s && s->loaded ? s->db.tables[UT_BOOKMARK].count : 0, un ? un : "",
                 eol ? eol : "", pre ? pre : "", edit_ui_state(), ui_status_text(), host_ui_pipe()[0] ? host_ui_pipe() : "-",
                 host_ui_requests(), diff_ui_state());
-        fprintf(s_script.out, "  %s\n", decomp_ui_state());
+        fprintf(s_script.out, "  %s  project: %s\n", decomp_ui_state(), project_ui_state());
         // The cursor line's text and the next few (typed data fields, equates).
         fprintf(s_script.out, "  types: %s datatypes=%u equates=%u stackvars=%u expanded=%u\n", types_ui_state(),
                 s && s->loaded ? s->db.tables[UT_DATATYPE].count : 0, s && s->loaded ? s->db.tables[UT_EQUATE].count : 0,
@@ -1210,6 +1215,7 @@ void views_draw(bool* quit) {
             for (u32 k = 0; k < MAX_LISTINGS; ++k) g_ui.docs[i]->nav[k].scroll = SCROLL_KEEP_VISIBLE;
             g_ui.docs[i]->hex_seen = RVA_NONE;
         }
+    project_ui_sync();
     if (Session* cs = ui_ses())
         if (cs->lix && cs->lix->db_version != cs->db.version) listing_recount(cs->lix);
     const f64 t0 = timer_now();
@@ -1222,6 +1228,7 @@ void views_draw(bool* quit) {
     il_view_draw();
     types_panel_draw();
     frame_view_draw();
+    project_view_draw();
     members_view_draw();
     memmap_view_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);

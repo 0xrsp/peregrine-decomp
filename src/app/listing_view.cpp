@@ -416,7 +416,8 @@ void listing_view_draw(u32 inst) {
             const u32 in = an_insn_at(ix->an, ln->rva);
             if (in != NONE) target = ix->an->insns[in].target;
         }
-        if (target != RVA_NONE) nav_jump(nv, target);
+        if (project_ui_follow(ln && ln->kind == LK_INSN ? ln->rva : RVA_NONE, target)) {}
+        else if (target != RVA_NONE) nav_jump(nv, target);
         else if (ln && (ln->kind == LK_TYPED || ln->kind == LK_FIELD)) toggle_expanded(ln->rva);
     }
     // Hover preview after a short rest on a token that names an address.
@@ -599,6 +600,7 @@ void listing_view_command(u8 cmd) {
                 u64 v;
                 if (image_read_ptr(&a->prog->img, l->rva, &v)) target = image_rva(&a->prog->img, v);
             }
+            if (project_ui_follow(l->kind == LK_INSN ? l->rva : RVA_NONE, target)) break;      // into another program
             if (target != RVA_NONE) { ui_navigate(target); nv->token = -1; }
             else toggle_expanded(l->rva);
             break;

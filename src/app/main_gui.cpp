@@ -144,7 +144,7 @@ static void run_open_dialog() {
     buf[0] = 0;
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = s_hwnd;
-    ofn.lpstrFilter = L"Executables (*.exe, *.dll, *.sys)\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr\0All files\0*.*\0";
+    ofn.lpstrFilter = L"Executables (*.exe, *.dll, *.sys)\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr\0Projects (*.pgproj)\0*.pgproj\0All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = ARRAY_COUNT(buf);
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | OFN_EXPLORER;

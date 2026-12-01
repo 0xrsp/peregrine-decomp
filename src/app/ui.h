@@ -15,7 +15,7 @@ enum Panel : u8 {
     PANEL_FUNCTIONS, PANEL_STRINGS, PANEL_XREFS, PANEL_IMPORTS, PANEL_EXPORTS, PANEL_SEGMENTS, PANEL_BOOKMARKS,  // lists
     PANEL_SUMMARY, PANEL_HEX,
     PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS,      // M5: graph_view.cpp, calltree_view.cpp (they Begin their windows)
-    PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES, PANEL_FRAME,
+    PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES, PANEL_FRAME, PANEL_PROJECT,
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF
@@ -185,6 +185,18 @@ void types_ui_equate();                 // M: equate picker for the cursor's ope
 void types_ui_draw();                   // the equate picker popup
 const char* types_ui_state();           // dev: "equates=N" while the picker is open, else "-"
 void types_ui_shutdown();
+// ---- projects (project_ui.cpp): one Workspace (db/workspace.h) for an open .pgproj; tabs of its programs lend it
+// their live tables, following an import opens the library's tab at the export ----
+bool project_ui_open(const char* path8);       // opens a .pgproj (closing the previous project) and its first program
+void project_ui_from_current();                // implicit project: the current file + the libraries found next to it
+void project_ui_sync();                        // once per frame: ws_attach / ws_install_hooks for the open tabs
+void project_ui_doc_closing(Session* s);       // before a tab's session is destroyed
+void project_ui_close();
+// Go to across programs: `target` (an import slot / thunk) or the instruction at `insn` (a call / jump through
+// one) -> the export in the other program's tab (opened when needed). False when nothing resolves.
+bool project_ui_follow(Rva insn, Rva target);
+void project_view_draw();
+const char* project_ui_state();                // dev
 // ---- stack frame (frame_ui.cpp): slots of the cursor's function, named / typed as UT_STACKVAR records ----
 void frame_view_draw();
 

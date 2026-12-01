@@ -2,6 +2,7 @@
 // both programs (so the result never points into a session's generation, which re-analysis may replace) and runs
 // diff_run; the Diff window (diff_view.cpp) shows the result. Clicking a match moves the listing to function A.
 #include "app/diff_view.h"
+#include "diff/port_db.h"
 #include "app/ui.h"
 #include "core/file.h"
 #include "imgui.h"
@@ -90,6 +91,46 @@ const char* diff_ui_state() {
     return buf;
 }
 
+// "Port annotations from B": B's database (<B>.pgdb) mapped over the matches into the current tab's database (A),
+// one undo step. The result line goes back to the Diff window.
+static void port_from_b(bool overwrite) {
+    Session* s = ui_ses();
+    char a8[1024], b8[1024], dbp[1100], msg[300];
+    utf8_from_wide(a8, sizeof(a8), s_job->path_a);
+    utf8_from_wide(b8, sizeof(b8), s_job->path_b);
+    if (!s || !s->loaded || _stricmp(s->prog.path, a8)) {
+        diff_view_set_port_result("Switch to the tab of side A first.");
+        return;
+    }
+    db_default_path(b8, dbp, sizeof(dbp));
+    if (GetFileAttributesA(dbp) == INVALID_FILE_ATTRIBUTES) {
+        snprintf(msg, sizeof(msg), "B has no database (%s).", dbp);
+        diff_view_set_port_result(msg);
+        return;
+    }
+    Database bdb;
+    if (!db_init(&bdb)) return;
+    char err[256];
+    if (!db_load(&bdb, &s_job->pb, dbp, err, sizeof(err))) {
+        snprintf(msg, sizeof(msg), "Can't load %s: %s", dbp, err);
+        diff_view_set_port_result(msg);
+        db_free(&bdb);
+        return;
+    }
+    DbPort port = {};
+    if (diff_port_db(&s_job->res, true, &bdb, &s->db, true, overwrite, SRC_GUI, &port)) {
+        snprintf(msg, sizeof(msg), "%u ported, %u same, %u conflicts%s, %u names taken, %u unmapped", port.applied,
+                 port.counts[PA_SAME], port.counts[PA_CONFLICT], overwrite ? " (overwritten)" : "", port.counts[PA_NAME_TAKEN],
+                 port.counts[PA_UNMAPPED]);
+        ui_status("Ported %u annotations from %s (Ctrl+Z undoes them)", port.applied, dbp);
+    } else {
+        snprintf(msg, sizeof(msg), "Porting failed (out of memory?)");
+    }
+    diff_view_set_port_result(msg);
+    diff_port_db_free(&port);
+    db_free(&bdb);
+}
+
 void diff_ui_draw() {
     if (!s_job || !s_job->open) return;
     // A floating window: framed, centered, a usable size the first time.
@@ -125,6 +166,8 @@ void diff_ui_draw() {
         const u32 fa = s_job->res.matches.data[m].a;
         if (s && s->loaded && !_stricmp(s->prog.path, a8) && fa < s_job->aa.func_count) ui_navigate(s_job->aa.funcs[fa].start);
     }
+    bool overwrite;
+    if (diff_view_take_port(&overwrite)) port_from_b(overwrite);
     if (!s_job->open) free_job();
 }
 

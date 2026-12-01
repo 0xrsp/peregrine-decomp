@@ -1,5 +1,6 @@
 // Signature matching (one function start at a time) and the process-wide cache of opened sets.
 #include "sig/internal.h"
+#include "core/sort.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,6 +105,8 @@ bool sig_match(const SigSet* const* sets, u32 set_count, const Image* img, Rva r
     const u8* code = img->mem + rva;
     u32 key;
     memcpy(&key, code, 4);
+    u8 prefix[SIG_PREFIX] = {};
+    memcpy(prefix, code, avail < SIG_PREFIX ? avail : SIG_PREFIX);
     constexpr u32 MAX_CANDS = 32;
     SigMatchCand cands[MAX_CANDS];
     u32 nc = 0, best_len = 0;
@@ -133,14 +136,63 @@ bool sig_match(const SigSet* const* sets, u32 set_count, const Image* img, Rva r
     };
     for (u32 si = 0; si < set_count; ++si) {
         const SigSet* s = sets[si];
-        u32 lo = 0, hi = s->head_end;
-        while (lo < hi) {
-            const u32 mid = (lo + hi) / 2;
-            if (s->funcs[mid].key < key) lo = mid + 1;
-            else hi = mid;
+        if (!s->prefix) {                                   // no index (allocation failed): linear
+            u32 lo = 0, hi = s->head_end;
+            while (lo < hi) {
+                const u32 mid = (lo + hi) / 2;
+                if (s->funcs[mid].key < key) lo = mid + 1;
+                else hi = mid;
+            }
+            for (u32 i = lo; i < s->head_end && s->funcs[i].key == key; ++i) check(s, s->funcs[i]);
+            for (u32 i = s->head_end; i < s->func_count; ++i) check(s, s->funcs[i]);
+            continue;
         }
-        for (u32 i = lo; i < s->head_end && s->funcs[i].key == key; ++i) check(s, s->funcs[i]);
-        for (u32 i = s->head_end; i < s->func_count; ++i) check(s, s->funcs[i]);
+        // Only signatures whose checked prefix bytes equal the code's can pass pattern_ok; they are visited in index
+        // order, the order of the linear scan (head keys sorted, then the wild-head tail): candidates decide ties.
+        u64 code_lo;
+        u32 code_hi;
+        memcpy(&code_lo, prefix, 8);
+        memcpy(&code_hi, prefix + 8, 4);
+        constexpr u32 MAX_SURVIVORS = 1024;
+        u32 surv[MAX_SURVIVORS];
+        u32 ns = 0;
+        bool overflow = false;
+        for (u32 g = 0; g < s->prefix_group_count && !overflow; ++g) {
+            const SigPrefixGroup& pg = s->prefix_groups[g];
+            const u64 wlo = code_lo & pg.mask_lo;
+            const u32 whi = code_hi & pg.mask_hi;
+            if (pg.filter) {
+                const u32 slot = sig_prefix_slot(wlo, whi);
+                if (!(pg.filter[slot >> 6] >> (slot & 63) & 1)) continue;
+            }
+            const SigPrefixEntry* e = s->prefix + pg.first;
+            u32 a = 0, z = pg.count;
+            while (a < z) {
+                const u32 mid = (a + z) / 2;
+                if (e[mid].lo < wlo || (e[mid].lo == wlo && e[mid].hi < whi)) a = mid + 1;
+                else z = mid;
+            }
+            for (; a < pg.count && e[a].lo == wlo && e[a].hi == whi; ++a) {
+                if (ns == MAX_SURVIVORS) { overflow = true; break; }
+                surv[ns++] = e[a].func;
+            }
+        }
+        if (overflow) {
+            u32 lo = 0, hi = s->head_end;
+            while (lo < hi) {
+                const u32 mid = (lo + hi) / 2;
+                if (s->funcs[mid].key < key) lo = mid + 1;
+                else hi = mid;
+            }
+            for (u32 i = lo; i < s->head_end && s->funcs[i].key == key; ++i) check(s, s->funcs[i]);
+            for (u32 i = s->head_end; i < s->func_count; ++i) check(s, s->funcs[i]);
+            continue;
+        }
+        if (ns > 1) {
+            u32 tmp[MAX_SURVIVORS];
+            radix_sort(surv, tmp, ns, [](u32 v) { return v; });
+        }
+        for (u32 i = 0; i < ns; ++i) check(s, s->funcs[surv[i]]);
     }
     if (!nc) return false;
     // One name (several sets / duplicates agree), or the refs decide.

@@ -76,6 +76,26 @@ inline u32 sig_fix_width(u32 fix) { return fix & 15; }
 inline bool sig_fix_pcrel(u32 fix) { return (fix >> 4) & 1; }
 inline u32 sig_fix_make(u32 offset, u32 width, bool pcrel) { return offset << 5 | (pcrel ? 16u : 0u) | width; }
 
+// Prefix index over all signatures: grouped by which of their first 12 bytes pattern_ok checks (the mask clipped
+// to the length), each group sorted by those bytes, so a lookup visits only signatures whose fixed prefix bytes
+// equal the code's. Built at open; matching visits the survivors in index order, as the linear scan did.
+constexpr u32 SIG_PREFIX = 12;
+struct SigPrefixEntry {
+    u64 lo;                     // masked bytes 0..7
+    u32 hi;                     // masked bytes 8..11
+    u32 func;                   // index into funcs
+};
+struct SigPrefixGroup {
+    u64 mask_lo;                // 0xFF per checked byte 0..7
+    u32 mask_hi;                // 0xFF per checked byte 8..11
+    u32 first, count;           // entries in SigSet.prefix
+    u64* filter;                // larger groups: 64 Ki-bit membership filter over the masked bytes (null: none)
+};
+inline u32 sig_prefix_slot(u64 lo, u32 hi) {
+    const u64 h = (lo ^ ((u64)hi << 29) ^ (lo >> 31)) * 0x9E3779B97F4A7C15ull;
+    return (u32)(h >> 48);
+}
+
 // An opened set (read-only; points into the mapped file or a caller's buffer).
 struct SigSet {
     const u8* data; u64 size;
@@ -85,6 +105,9 @@ struct SigSet {
     const SigRef* refs; u32 ref_count;
     const char* str; u32 str_size;
     MappedFile file;            // when opened from a file
+    SigPrefixEntry* prefix;     // built at open (malloc), freed by sig_close; null: linear matching
+    SigPrefixGroup* prefix_groups;
+    u32 prefix_group_count;
 };
 
 // Validates and opens a set (every table bound; the checksum is left to sig_verify, opening stays cheap). `data`

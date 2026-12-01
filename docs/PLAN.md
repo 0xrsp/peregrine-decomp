@@ -1961,6 +1961,27 @@ passes ~7 → ~12 ms: the last-resort passes add rounds). Checks: `peregrine-tes
 (tests/fixtures/structure2.c, x64 / x86 /O2: a shared cleanup tail, a join, an endless loop's exits, a count loop and a
 two-level byte-table switch in assembly).
 
+### Decompiler sweep, round two: deadlock.exe (2026-12-01, release)
+
+The same export after the second round (types / expressions, speed, structuring round two, data-flow leftovers,
+call-boundary leftovers; dev 104a085). Export time 1.5 s → 0.40 s.
+
+| Marker | Start | Round 1 | Round 2 |
+|---|---|---|---|
+| lines | 35 474 | 33 676 | 33 305 |
+| `__insert(` | 233 | 38 | 18 |
+| `in_<reg>` reads | 235 | 18 | 10 |
+| `goto` / labels | 1 540 / 989 | 652 / 414 | 523 / 299 |
+| `for (;;)` / `while (1)` | 211 | 237 | 181 |
+| `return 0xFFFFFFFF` | 55 | 47 | 38 (functions whose return was voted unsigned) |
+| `(char *)x + n` / `*(T *)*(T *)` | 300 / 32 | 535 / 33 | 347 / 2 |
+| one stack slot split (`var_X_2`) | 45 | 28 | 11 |
+| calls whose arity differs from the callee's signature | — | 172 of 2 113 | 17 (16 variadic signatures without `...`) |
+
+Correctness bugs found in round two: a one-line `case` lost its `break` (false fall-through), an image address used
+as an array index, `p + -c` printed `p - c` on typed pointers, an `int` compared unsigned printed signed, `ldmxcsr`
+dropped as dead (an empty function), summaries depending on decompile order (export and single decompile differed).
+
 ### Decompiler sweep on a real binary: deadlock.exe (2026-12-01, release)
 
 Whole-program `export-pseudo-c` of deadlock.exe (x64 MSVC game launcher, /guard:cf, 744 functions exported), at

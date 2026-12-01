@@ -51,6 +51,11 @@ bool db_proto_info(Database* db, Rva rva, ProtoInfo* out);
 // DecompOptions.user = the Database*. Looks up `target` (function / import slot), then `name`.
 struct DecompProto;
 bool db_decomp_proto(void* db, Rva target, const char* name, DecompProto* out);
+// Constant naming for the decompiler / listing, shaped as a callback (decomp.h has no hook yet; proposed:
+//   typedef const char* (*DecompConstFn)(void* user, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap);
+// in DecompOptions, called for each immediate operand of an instruction at `insn`). Returns the name of the user's
+// enum / constant choice for that operand (db_equate_for) or null to print the number.
+const char* db_decomp_const_name(void* db, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap);
 
 // ---- equates ----
 

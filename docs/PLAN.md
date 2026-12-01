@@ -798,8 +798,9 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `datatype`, `equate`), prototypes for imports and functions by name from the bundled libraries per format / ABI,
   the decompiler's `DecompProtoFn` (`db_decomp_proto`), data lines for the listing (`db_data_lines`), commands
   `types`, `type`, `proto`, `set_proto`, `define_type`, `parse_header`, `apply_type`, `data`, `equates`,
-  `set_equate`, `typelib_export`. Still open: listing / decompiler use (other areas), struct editor, stack frame
-  editor, macOS libSystem subset.
+  `set_equate`, `typelib_export`; macOS libSystem subset (`darwin-x64`: Darwin libc, mach, dyld, dispatch, CoreFoundation,
+  objc runtime) for Mach-O; `db_decomp_const_name` for operand constants (no decompiler hook yet). Still open: listing
+  / decompiler use (other areas), struct editor, stack frame editor.
 - **M7 — IR + Decompiler I**: PIR lifting for x86-64 and x86-32 (integer, x87, SSE / AVX scalar; vectors as
   intrinsics), SSA, data-flow passes, value-set analysis (indirect jumps / calls), calls via the ABI table,
   goto-based C output, IL views (3 levels); later analysis passes on PIR (equates, syscalls, crypto constants,

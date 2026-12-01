@@ -1,5 +1,5 @@
 # decomp_x64_o2.exe: decompile dc_find
-int dc_find(__int64 p, int n, int key)
+int dc_find(const int * p, int n, int key)
 {
     unsigned __int64 v1;
     unsigned __int64 v2;

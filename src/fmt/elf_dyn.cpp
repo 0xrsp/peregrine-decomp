@@ -539,6 +539,11 @@ static bool is_start_main(const ElfCtx* c, Rva target, bool slot) {
     return sym_named_at(c, target, "__libc_start_main@plt") || sym_named_at(c, target, "__libc_start_main");
 }
 
+static bool exec_va(const Image* img, u64 va) {
+    const Rva r = image_rva(img, va);
+    return va && r != RVA_NONE && image_is_exec(img, r);
+}
+
 // glibc / musl _start passes main (and on old glibc __libc_csu_init / fini) to __libc_start_main: x86-64 in
 // rdi / rcx / r8 (lea reg, [rip+X] or mov reg, imm32), i386 as the last push before the call.
 void elf_find_main(ElfCtx* c) {
@@ -555,7 +560,7 @@ void elf_find_main(ElfCtx* c) {
     Insn in;
     for (u64 i = 0, len = 0; i < avail; i += len) {
         len = x86_decode(img->arch, m + i, (u32)(avail - i), img->base, (Rva)(img->entry + i), &in);
-        if (!len || in.flow == FLOW_RET || in.flow == FLOW_TRAP || in.flow == FLOW_JMP || in.flow == FLOW_JMP_IND) return;
+        if (!len || in.flow == FLOW_RET || in.flow == FLOW_TRAP || in.flow == FLOW_JMP_IND) return;
         if (i + 5 > avail) return;
         i32 d = 0;
         if (i + 7 <= avail) memcpy(&d, m + i + 3, 4);
@@ -588,12 +593,20 @@ void elf_find_main(ElfCtx* c) {
             memcpy(&disp, m + i + 2, 4);
             const u64 va = img->arch == ARCH_X64 ? va0 + i + 6 + (u64)(i64)disp : (u64)(u32)disp;
             call = true; slot = true; target = image_rva(img, va);
-        } else if (m[i] == 0xE8) {
+        } else if (m[i] == 0xE8 || m[i] == 0xE9) {
             i32 disp;
             memcpy(&disp, m + i + 1, 4);
             call = true; target = image_rva(img, va0 + i + 5 + (u64)(i64)disp);
         }
-        if (call && is_start_main(c, target, slot)) {
+        // Stripped static binaries (musl: mov rdi, main / mov rcx, _init / mov r8, _fini / jmp __libc_start_main):
+        // accepted without the callee's name when init and fini point at code too.
+        const bool confirmed = call && is_start_main(c, target, slot);
+        if (call && !confirmed && img->arch == ARCH_X64 && exec_va(img, rdi) && exec_va(img, rcx) && exec_va(img, r8)) {
+            elf_add_sym(c, image_rva(img, rdi), 0, "main", ISYM_FUNC, true);
+            return;
+        }
+        if (in.flow == FLOW_JMP && !confirmed) return;
+        if (confirmed) {
             const u64 main_va = img->arch == ARCH_X64 ? rdi : last_push;
             const Rva r = image_rva(img, main_va);
             if (r != RVA_NONE && image_is_exec(img, r)) {

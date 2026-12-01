@@ -6,7 +6,9 @@
 #include "core/file.h"
 #include "fmt/image.h"
 
-enum SymKind : u8 { SYM_EXPORT, SYM_IMPORT, SYM_ENTRY, SYM_FILE /* file symbol table */ };   // preference order
+enum SymKind : u8 { SYM_EXPORT, SYM_IMPORT, SYM_ENTRY, SYM_FILE /* file symbol table */, SYM_PDB };   // preference order
+
+struct Pdb;
 
 struct Symbol {
     Rva rva;
@@ -21,7 +23,15 @@ struct Program {
     char path[1024];    // UTF-8
     Symbol* syms; u32 sym_count;      // sorted by (rva, kind)
     f64 load_ms;
+    Pdb* pdb;                         // matching PDB (dbg/pdb/pdb.h), null when none was found
+    Rva* pdb_funcs; u32 pdb_func_count;           // PDB procedure / function-public starts (sorted): seeds
+    Rva* pdb_noreturn; u32 pdb_noreturn_count;    // PDB procedures flagged never-returning (sorted)
 };
+
+// Finds the image's PDB by its RSDS record (or opens `pdb_path` when given), loads it and adds its procedures,
+// publics and data as SYM_PDB symbols. Called by program_open unless LoadOptions.no_debug_info. dbg/pdb/pdb_program.cpp.
+bool program_attach_pdb(Program* p, const wchar_t* pdb_path, char* err, u32 err_cap);
+void program_detach_pdb(Program* p);
 
 bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const LoadOptions* opts = nullptr);
 // Opens an in-memory image (tests, fuzzing). `data` must outlive the program; `name` is shown as its path.

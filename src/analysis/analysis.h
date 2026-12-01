@@ -39,6 +39,7 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_ORPHAN = 1 << 8,               // code not reachable from any known function start
     FN_JUMP = 1 << 9,                 // jump target that starts after inter-function padding (tail-called leaf)
     FN_SYMBOL = 1 << 10,              // file symbol table / function-starts table (non-PE formats)
+    FN_PDB = 1 << 11,                 // PDB procedure / function public
     FN_NORETURN = 1 << 16,
     FN_THUNK = 1 << 17,               // single jump to an import (or another function)
 };

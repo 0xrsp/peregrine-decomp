@@ -32,7 +32,7 @@ void names_build(NameIndex* x, const Analysis* a) {
     const Program* p = a->prog;
     for (u32 i = 0; i < p->sym_count; ++i) {
         const Symbol& s = p->syms[i];
-        add(x, s.rva, s.kind == SYM_EXPORT ? NAME_EXPORT : s.kind == SYM_IMPORT ? NAME_IMPORT : s.kind == SYM_PDB ? NAME_FUNC : NAME_ENTRY, s.name);
+        add(x, s.rva, s.kind == SYM_EXPORT ? NAME_EXPORT : s.kind == SYM_IMPORT ? NAME_IMPORT : (s.kind == SYM_PDB || s.kind == SYM_DEBUG) ? NAME_FUNC : NAME_ENTRY, s.name);
     }
     char buf[256];
     for (u32 f = 0; f < a->func_count; ++f) {

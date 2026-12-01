@@ -47,6 +47,13 @@ u32 archive_find(const Archive* ar, const char* name);
 // without objects a synthetic image whose imports are all short import members.
 bool archive_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
 
+// Container-table rows (fmt/container.cpp, CT_AR / CT_FAT), in ar_container.cpp.
+struct ContainerList;
+bool ar_container_detect(const u8* d, u64 n);
+bool ar_container_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap);
+bool fat_container_detect(const u8* d, u64 n);
+bool fat_container_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap);
+
 // Short import object header ("Sig1 = 0, Sig2 = 0xFFFF, Version = 0"): fills the imp_* fields and machine.
 bool coff_parse_import(const u8* data, u64 size, ArMember* out);
 // COFF object (normal or bigobj) / short import object loaders behind coff_load.

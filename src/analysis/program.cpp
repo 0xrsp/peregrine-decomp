@@ -73,6 +73,8 @@ bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const
         char pdb_err[256];
         program_attach_pdb(p, nullptr, pdb_err, sizeof(pdb_err));
     }
+    char dw_err[256];
+    program_attach_dwarf(p, !opts || !opts->no_debug_info, true, dw_err, sizeof(dw_err));
     p->load_ms = (timer_now() - t0) * 1000.0;
     return true;
 }
@@ -93,11 +95,14 @@ bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name,
         return false;
     }
     build_symbols(p);
+    char dw_err[256];
+    program_attach_dwarf(p, !opts || !opts->no_debug_info, false, dw_err, sizeof(dw_err));
     p->load_ms = (timer_now() - t0) * 1000.0;
     return true;
 }
 
 void program_close(Program* p) {
+    program_detach_dwarf(p);
     program_detach_pdb(p);
     image_free(&p->img);
     file_unmap(&p->file);

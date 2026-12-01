@@ -349,7 +349,7 @@ static void load_relocs(ElfCtx* c, const Dyn* d, bool have_dyn) {
     }
     // No dynamic section (static executables): allocated relocation sections, e.g. .rela.plt with IRELATIVE.
     for (u32 i = 1; i < c->shnum; ++i) {
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         if ((s.type != SHT_RELA && s.type != SHT_REL) || !(s.flags & SHF_ALLOC)) continue;
         View syms = {}, strs = {};
         if (s.link && s.link < c->shnum) {
@@ -416,7 +416,7 @@ static void name_plt(ElfCtx* c) {
     if (c->imports.count > 1) qsort(c->imports.data, c->imports.count, sizeof(Import), cmp_import);
     bool any = false;
     for (u32 i = 1; i < c->shnum; ++i) {
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         if (!(s.flags & SHF_EXECINSTR) || s.type == SHT_NOBITS) continue;
         const char* n = elf_sec_name(c, i);
         if (strcmp(n, ".plt") && strcmp(n, ".plt.sec") && strcmp(n, ".plt.got") && strcmp(n, ".iplt") && strcmp(n, ".plt.bnd")) continue;
@@ -426,7 +426,7 @@ static void name_plt(ElfCtx* c) {
     }
     if (any || c->shnum > 1) return;
     for (u32 i = 0; i < c->phnum; ++i) {            // no section headers: every executable segment
-        const ElfPhdr& p = c->ph[i];
+        const ElfPh& p = c->ph[i];
         if (p.type != PT_LOAD || !(p.flags & PF_X) || !p.memsz) continue;
         const Rva r = image_rva(c->img, p.vaddr);
         if (r != RVA_NONE) scan_plt(c, r, p.memsz);
@@ -459,7 +459,7 @@ static void load_init_fini(ElfCtx* c, const Dyn* d) {
         if (r != RVA_NONE) add_ptr_array(c, r, d->v[a[1]]);
     }
     for (u32 i = 1; i < c->shnum; ++i) {
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         if (s.type != SHT_INIT_ARRAY && s.type != SHT_FINI_ARRAY && s.type != SHT_PREINIT_ARRAY) continue;
         const Rva r = image_rva(c->img, s.addr);
         if (r != RVA_NONE) add_ptr_array(c, r, s.size);

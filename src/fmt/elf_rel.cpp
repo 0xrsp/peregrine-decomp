@@ -41,7 +41,7 @@ static u32 sym_shndx(const RelLayout* L, u32 i, const ElfSym& s) {
 // Calls fn(rel_section_index, target_section_index, rela) for every relocation section of a laid-out section.
 template <class Fn> static void for_rel_sections(const ElfCtx* c, const RelLayout* L, Fn fn) {
     for (u32 i = 1; i < c->shnum; ++i) {
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         if (s.type != SHT_RELA && s.type != SHT_REL) continue;
         if (s.info >= c->shnum || L->sec_rva[s.info] == RVA_NONE || s.link != L->symtab_idx) continue;
         fn(i, s.info, s.type == SHT_RELA);
@@ -59,7 +59,7 @@ static bool layout(ElfCtx* c, RelLayout* L, char* err, u32 err_cap) {
     const u64 limit = ld_span_limit(c->file.n), max_size = limit < MAX_OBJ_SIZE ? limit : MAX_OBJ_SIZE;
     u32 dropped = 0;
     for (u32 i = 1; i < c->shnum; ++i) {
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         if (!(s.flags & SHF_ALLOC) || !s.size || s.type == SHT_NULL || s.type == SHT_GROUP) continue;
         const u64 at = ((cur + pow2_align(s.align) - 1) & ~(u64)(pow2_align(s.align) - 1));
         if (s.size > max_size || at + s.size > max_size) { ++dropped; continue; }
@@ -131,7 +131,7 @@ static bool layout(ElfCtx* c, RelLayout* L, char* err, u32 err_cap) {
     Vec<Segment> segs = {};
     for (u32 i = 1; i < c->shnum; ++i) {
         if (L->sec_rva[i] == RVA_NONE) continue;
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         const View d = elf_section_view(c, i);
         if (d.p) memcpy(img->mem + L->sec_rva[i], d.p, d.n);
         else if (s.type != SHT_NOBITS) img_warn(img, "section %s outside the file", elf_sec_name(c, i));
@@ -234,7 +234,7 @@ static void apply_relocs(ElfCtx* c, RelLayout* L) {
     for_rel_sections(c, L, [&](u32 r, u32 t, bool rela) {
         const View tab = elf_section_view(c, r);
         const u64 n = tab.n / elf_rel_size(c, rela);
-        const ElfShdr& ts = c->sh[t];
+        const ElfSh& ts = c->sh[t];
         for (u64 k = 0; k < n; ++k) {
             ElfRel rel;
             if (!elf_read_rel(c, tab, k, rela, &rel)) break;
@@ -349,7 +349,7 @@ bool elf_load_rel(ElfCtx* c, char* err, u32 err_cap) {
 
     for (u32 i = 1; i < c->shnum; ++i) {
         if (L.sec_rva[i] == RVA_NONE) continue;
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         if (!strcmp(elf_sec_name(c, i), ".eh_frame")) elf_eh_frame_starts(c, L.sec_rva[i], s.size);
         if (s.type == SHT_INIT_ARRAY || s.type == SHT_FINI_ARRAY || s.type == SHT_PREINIT_ARRAY) {
             for (u64 off = 0; off + c->ptr <= s.size && off < (1u << 20); off += c->ptr) {

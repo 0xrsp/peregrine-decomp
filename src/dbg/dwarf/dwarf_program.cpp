@@ -1,0 +1,198 @@
+// Program integration of the non-PDB debug sources (like dbg/pdb/pdb_program.cpp for PDBs): DWARF of the image or a
+// separate debug file, Go pclntab and Mach-O __eh_frame. Their functions become SYM_DEBUG names and analysis seeds
+// (FN_DEBUG), DW_AT_noreturn functions join the noreturn set, and program_line_at answers source-line queries.
+#include "analysis/program.h"
+#include "analysis/gopclntab.h"
+#include "core/sort.h"
+#include "core/vec.h"
+#include "dbg/dwarf/debugfile.h"
+#include "dbg/dwarf/dwarf.h"
+#include "dbg/pdb/pdb.h"
+#include "fmt/ldutil.h"
+#include "fmt/macho.h"
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct DbgName {
+    Rva rva;
+    const char* name;
+};
+
+static void sort_unique(Vec<Rva>* v) {
+    v->count = ld_sort_unique(v->data, v->count);
+}
+
+// Adds SYM_DEBUG symbols (first name per address wins) to the (rva, kind)-sorted program symbols.
+static void merge_symbols(Program* p, Vec<DbgName>* c) {
+    if (!c->count) return;
+    DbgName* tmp = (DbgName*)malloc((size_t)c->count * sizeof(DbgName));
+    if (!tmp) return;
+    radix_sort(c->data, tmp, c->count, [](const DbgName& x) { return x.rva; });      // stable: source order per address
+    free(tmp);
+    u32 unique = 0;
+    for (u32 i = 0; i < c->count; ++i)
+        if (!unique || c->data[unique - 1].rva != c->data[i].rva) c->data[unique++] = c->data[i];
+    Symbol* syms = arena_push_array<Symbol>(&p->arena, (u64)p->sym_count + unique + 1);
+    if (!syms) return;
+    u32 a = 0, b = 0, k = 0;
+    while (a < p->sym_count || b < unique) {        // SYM_DEBUG sorts after every other kind at one address
+        if (b == unique || (a < p->sym_count && p->syms[a].rva <= c->data[b].rva)) syms[k++] = p->syms[a++];
+        else { syms[k++] = { c->data[b].rva, SYM_DEBUG, c->data[b].name }; ++b; }
+    }
+    p->syms = syms;
+    p->sym_count = k;
+}
+
+static Rva* freeze(Program* p, Vec<Rva>* v, u32* count) {
+    sort_unique(v);
+    *count = 0;
+    Rva* out = v->count ? arena_push_array<Rva>(&p->arena, v->count) : nullptr;
+    if (out) {
+        memcpy(out, v->data, (size_t)v->count * sizeof(Rva));
+        *count = v->count;
+    }
+    vec_free(v);
+    return out;
+}
+
+static bool exec_rva(const Image* img, u64 va, Rva* out) {
+    *out = image_rva(img, va);
+    return va && *out != RVA_NONE && image_is_exec(img, *out);
+}
+
+// Formats whose debug info uses final addresses (objects keep section-relative, unrelocated DWARF).
+static bool linked_image(const Image* img) {
+    return img->format == FMT_ELF || img->format == FMT_MACHO || img->format == FMT_PE;
+}
+
+static bool load_sections(Program* p, const u8* data, u64 size) {
+    DwarfSections* secs = arena_push_array<DwarfSections>(&p->arena, 1);
+    if (!secs || !dwarf_sections_from_file(secs, data, size, &p->arena)) return false;
+    if (!secs->sec[DWS_INFO].data) return false;
+    p->dwarf_secs = secs;
+    return true;
+}
+
+static void attach_dwarf(Program* p, bool separate, Vec<DbgName>* names, Vec<Rva>* seeds, Vec<Rva>* noret) {
+    const Image* img = &p->img;
+    if (!linked_image(img) || (img->format == FMT_PE && p->pdb)) return;
+    bool ok = load_sections(p, img->file, img->file_size);
+    if (!ok && separate) {
+        char root[1024] = {};
+        GetEnvironmentVariableA("PEREGRINE_DEBUG_ROOT", root, sizeof(root));
+        char path[1024];
+        if (debug_file_find(p->path, img->file, img->file_size, root[0] ? root : nullptr, path, sizeof(path))) {
+            wchar_t w[1024];
+            wide_from_utf8(w, ARRAY_COUNT(w), path);
+            if (file_map(&p->debug_file, w)) {
+                ok = load_sections(p, p->debug_file.data, p->debug_file.size);
+                if (ok) strncpy_s(p->debug_path, path, _TRUNCATE);
+            }
+        }
+    }
+    if (!ok) return;
+    Dwarf* d = (Dwarf*)calloc(1, sizeof(Dwarf));
+    if (!d) return;
+    if (!dwarf_open(d, p->dwarf_secs)) { free(d); return; }
+    p->dwarf = d;
+    for (u32 i = 0; i < d->func_count; ++i) {
+        const DwFunc& f = d->funcs[i];
+        if (!(f.flags & DWF_HAS_PC) || (f.flags & (DWF_INLINED | DWF_DECLARATION))) continue;
+        Rva rva;
+        if (!exec_rva(img, f.low, &rva)) continue;
+        vec_push(seeds, rva);
+        if (f.flags & DWF_NORETURN) vec_push(noret, rva);
+        const char* name = dwarf_str(d, f.name);
+        if (!name[0]) name = dwarf_str(d, f.linkage);
+        if (name[0]) vec_push(names, DbgName{ rva, name });
+    }
+}
+
+// Go binaries only: the full-file magic scan of gopcln_open_file is skipped unless Go build info is present.
+static bool looks_like_go(const u8* d, u64 n) {
+    static const char k[] = "Go build";
+    for (const u8* p = d; n >= 8;) {
+        const u8* g = (const u8*)memchr(p, 'G', n - 7);
+        if (!g) return false;
+        if (!memcmp(g, k, 8)) return true;
+        n -= (u64)(g + 1 - p);
+        p = g + 1;
+    }
+    return false;
+}
+
+static void attach_go(Program* p, Vec<DbgName>* names, Vec<Rva>* seeds) {
+    const Image* img = &p->img;
+    if (img->format != FMT_ELF && img->format != FMT_MACHO && img->format != FMT_PE) return;
+    if (!looks_like_go(img->file, img->file_size)) return;
+    GoPcln* g = (GoPcln*)calloc(1, sizeof(GoPcln));
+    if (!g) return;
+    if (!gopcln_open_file(g, img->file, img->file_size)) { free(g); return; }
+    p->go = g;
+    for (u32 i = 0; i < g->func_count; ++i) {
+        Rva rva;
+        if (!exec_rva(img, g->funcs[i].entry, &rva)) continue;
+        vec_push(seeds, rva);
+        const char* name = gopcln_str(g, g->funcs[i].name);
+        if (name[0]) vec_push(names, DbgName{ rva, name });
+    }
+}
+
+bool program_attach_dwarf(Program* p, bool dwarf, bool separate_files, char* err, u32 err_cap) {
+    err[0] = 0;
+    Vec<DbgName> names = {};
+    Vec<Rva> seeds = {}, noret = {};
+    if (dwarf) attach_dwarf(p, separate_files, &names, &seeds, &noret);
+    attach_go(p, &names, &seeds);
+    const MachoInfo* mi = p->img.macho;
+    if (mi && mi->eh_frame != RVA_NONE && mi->eh_frame_size) ld_eh_frame_starts(&p->img, mi->eh_frame, mi->eh_frame_size, &seeds);
+    merge_symbols(p, &names);
+    vec_free(&names);
+    p->dbg_funcs = freeze(p, &seeds, &p->dbg_func_count);
+    p->dbg_noreturn = freeze(p, &noret, &p->dbg_noreturn_count);
+    if (!p->dwarf && !p->go && !p->dbg_func_count) {
+        snprintf(err, err_cap, "no DWARF / Go / unwind function data");
+        return false;
+    }
+    return true;
+}
+
+void program_detach_dwarf(Program* p) {
+    if (p->dwarf) { dwarf_free(p->dwarf); free(p->dwarf); }
+    if (p->go) { gopcln_free(p->go); free(p->go); }
+    file_unmap(&p->debug_file);
+    p->dwarf = nullptr;
+    p->go = nullptr;
+    p->dwarf_secs = nullptr;
+    p->debug_path[0] = 0;
+    p->dbg_funcs = nullptr;
+    p->dbg_func_count = 0;
+    p->dbg_noreturn = nullptr;
+    p->dbg_noreturn_count = 0;
+}
+
+bool program_line_at(const Program* p, Rva rva, const char** file, u32* line) {
+    *file = nullptr;
+    *line = 0;
+    if (p->pdb) {
+        PdbLineInfo li;
+        if (pdb_line_at(p->pdb, rva, &li)) {
+            *file = li.file_name ? li.file_name : "";
+            *line = li.line;
+            return true;
+        }
+    }
+    const u64 va = p->img.base + rva;
+    if (p->dwarf) {
+        DwLine l;
+        if (dwarf_line_at(p->dwarf, va, &l)) {
+            *file = l.file < p->dwarf->file_count ? dwarf_str(p->dwarf, p->dwarf->files[l.file].path) : "";
+            *line = l.line;
+            return true;
+        }
+    }
+    if (p->go) return gopcln_line_at(p->go, va, file, line);
+    return false;
+}

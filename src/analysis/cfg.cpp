@@ -44,6 +44,7 @@ void collect_noreturn(Builder* b, Vec<Rva>* out) {
     for (u32 i = 0; i < b->funcs.count; ++i)
         if (b->funcs.data[i].flags & FN_NORETURN) vec_push(out, b->funcs.data[i].start);
     for (u32 i = 0; i < b->prog->pdb_noreturn_count; ++i) vec_push(out, b->prog->pdb_noreturn[i]);
+    for (u32 i = 0; i < b->prog->dbg_noreturn_count; ++i) vec_push(out, b->prog->dbg_noreturn[i]);
     if (out->count < 2) return;
     Rva* tmp = (Rva*)malloc((size_t)out->count * sizeof(Rva));
     if (tmp) radix_sort_u32(out->data, tmp, out->count);
@@ -371,7 +372,7 @@ void name_functions(Builder* b) {
         const Symbol* s = program_symbol_at(b->prog, fn->start);
         if (s && (s->kind == SYM_EXPORT || s->kind == SYM_FILE)) fn->name = s->name;    // file names beat j_ (name@plt)
         for (const Symbol* e = b->prog->syms + b->prog->sym_count; !fn->name && s && s < e && s->rva == fn->start; ++s)
-            if (s->kind == SYM_PDB) fn->name = s->name;     // PDB name when there is no export name
+            if (s->kind == SYM_PDB || s->kind == SYM_DEBUG) fn->name = s->name;     // debug-info name when there is no other
         // One jump through an import slot, optionally behind endbr64 / endbr32 (IBT PLT stubs).
         const u32 first = b->blocks.data[fn->first_block].first_insn;
         const u8* code = b->img->mem + fn->start;

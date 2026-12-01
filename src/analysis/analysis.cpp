@@ -346,7 +346,7 @@ Rva an_resolve(const Analysis* a, const char* text) {
 const char* func_flag_letters(u32 flags, char* buf, u32 cap) {
     static const struct { u32 flag; char c; } letters[] = {
         { FN_ENTRY, 'E' }, { FN_EXPORT, 'X' }, { FN_PDATA, 'P' }, { FN_CALL, 'C' }, { FN_TLS, 'T' }, { FN_GUARD, 'G' },
-        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_SYMBOL, 'Y' }, { FN_PDB, 'R' }, { FN_USER, 'U' }, { FN_ORPHAN, 'O' }, { FN_NORETURN, 'N' }, { FN_THUNK, 'J' },
+        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_SYMBOL, 'Y' }, { FN_PDB, 'R' }, { FN_DEBUG, 'W' }, { FN_USER, 'U' }, { FN_ORPHAN, 'O' }, { FN_NORETURN, 'N' }, { FN_THUNK, 'J' },
     };
     u32 n = 0;
     for (u32 i = 0; i < ARRAY_COUNT(letters) && n + 1 < cap; ++i)

@@ -1,6 +1,7 @@
 // Container table (zip, UEFI firmware, PCI option ROMs; ar / fat rows are filled by their loaders) and the zip
 // reader: central directory (+ zip64), stored / deflate / LZMA / zstd members, CRC-32 checked on full extraction.
 #include "fmt/container.h"
+#include "fmt/archive.h"
 #include "fmt/uefi.h"
 #include "core/arena.h"
 #include "core/decompress.h"
@@ -387,8 +388,8 @@ static const ContainerFormat FORMATS[] = {
     { CT_ZIP, "zip", zip_detect, zip_list, zip_extract },
     { CT_UEFI, "UEFI firmware", uefi_detect, uefi_list, data_extract },
     { CT_OPTION_ROM, "option ROM", optrom_detect, optrom_list, data_extract },
-    { CT_AR, "ar archive", nullptr, nullptr, nullptr },         // hook: fmt/ar.cpp (archive member browser, M9)
-    { CT_FAT, "fat Mach-O", nullptr, nullptr, nullptr },        // hook: fmt/macho.cpp (x86 slices, M10)
+    { CT_AR, "ar archive", ar_container_detect, ar_container_list, data_extract },        // fmt/ar_container.cpp
+    { CT_FAT, "fat Mach-O", fat_container_detect, fat_container_list, data_extract },    // fmt/ar_container.cpp
 };
 
 static const ContainerFormat* format_of(u8 kind) {

@@ -22,8 +22,8 @@ enum : u32 {
     STT_GNU_IFUNC = 10,
 };
 
-struct ElfPhdr { u32 type, flags; u64 offset, vaddr, filesz, memsz, align; };
-struct ElfShdr { u32 name, type; u64 flags, addr, offset, size; u32 link, info; u64 align, entsize; };
+struct ElfPh { u32 type, flags; u64 offset, vaddr, filesz, memsz, align; };
+struct ElfSh { u32 name, type; u64 flags, addr, offset, size; u32 link, info; u64 align, entsize; };
 struct ElfSym { u32 name; u8 info, other; u32 shndx; u64 value, size; };
 struct ElfRel { u64 offset; u32 type, sym; i64 addend; };
 
@@ -35,8 +35,8 @@ struct ElfCtx {
     bool is64;
     u16 type, machine;
     u32 ptr;                        // pointer size (4 / 8)
-    ElfPhdr* ph; u32 phnum;
-    ElfShdr* sh; u32 shnum;
+    ElfPh* ph; u32 phnum;
+    ElfSh* sh; u32 shnum;
     View shstr;
     ElfInfo* info;
 

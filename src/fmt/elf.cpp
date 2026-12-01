@@ -52,7 +52,7 @@ bool elf_read_rel(const ElfCtx* c, View tab, u64 i, bool rela, ElfRel* out) {
     return true;
 }
 
-static bool read_phdr(const ElfCtx* c, View v, ElfPhdr* p) {
+static bool read_phdr(const ElfCtx* c, View v, ElfPh* p) {
     if (c->is64) {
         if (v.n < 56) return false;
         *p = { rd_u32(v, 0), rd_u32(v, 4), rd_u64(v, 8), rd_u64(v, 16), rd_u64(v, 32), rd_u64(v, 40), rd_u64(v, 48) };
@@ -63,7 +63,7 @@ static bool read_phdr(const ElfCtx* c, View v, ElfPhdr* p) {
     return true;
 }
 
-static bool read_shdr(const ElfCtx* c, View v, ElfShdr* s) {
+static bool read_shdr(const ElfCtx* c, View v, ElfSh* s) {
     if (c->is64) {
         if (v.n < 64) return false;
         *s = { rd_u32(v, 0), rd_u32(v, 4), rd_u64(v, 8), rd_u64(v, 16), rd_u64(v, 24), rd_u64(v, 32), rd_u32(v, 40),
@@ -148,7 +148,7 @@ static void parse_notes(ElfCtx* c, View v, u32 align) {
 static void load_notes(ElfCtx* c) {
     bool any = false;
     for (u32 i = 0; i < c->phnum; ++i) {
-        const ElfPhdr& p = c->ph[i];
+        const ElfPh& p = c->ph[i];
         if (p.type != PT_NOTE) continue;
         parse_notes(c, view_sub(c->file, p.offset, p.filesz), (u32)p.align);
         any = true;
@@ -167,7 +167,7 @@ static void build_section_table(ElfCtx* c) {
     if (!info->sections) return;
     info->section_count = c->shnum;
     for (u32 i = 0; i < c->shnum; ++i) {
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         ElfSection* o = &info->sections[i];
         o->name = elf_sec_name(c, i);
         o->type = s.type; o->flags = s.flags; o->addr = s.addr; o->offset = s.offset; o->size = s.size;
@@ -197,8 +197,8 @@ static void build_section_table(ElfCtx* c) {
             }
         }
     }
-    if (info->compressed_count)
-        img_warn(c->img, "%u compressed sections (zlib / zstd decompression not available yet)", info->compressed_count);
+    if (info->compressed_count && !g_elf_decompress)
+        img_warn(c->img, "%u compressed sections (no decompressor)", info->compressed_count);
 }
 
 const ElfSection* elf_find_section(const ElfInfo* elf, const char* name) {
@@ -253,7 +253,7 @@ static bool layout_exec(ElfCtx* c, char* err, u32 err_cap) {
     u64 hi = 0;
     u32 dropped = 0, clipped_tail = 0;
     for (u32 i = 0; i < c->phnum; ++i) {
-        ElfPhdr& p = c->ph[i];
+        ElfPh& p = c->ph[i];
         if (p.type != PT_LOAD || !p.memsz) continue;
         const u64 start = p.vaddr - base, end = p.vaddr + p.memsz;
         if (end < p.vaddr || start >= limit || (p.filesz < p.memsz ? p.filesz : p.memsz) > limit - start) {
@@ -276,7 +276,7 @@ static bool layout_exec(ElfCtx* c, char* err, u32 err_cap) {
     }
     u32 clipped = 0;
     for (u32 i = 0; i < c->phnum; ++i) {
-        const ElfPhdr& p = c->ph[i];
+        const ElfPh& p = c->ph[i];
         if (p.type != PT_LOAD || !p.memsz) continue;
         u64 n = p.filesz < p.memsz ? p.filesz : p.memsz;
         if (p.offset > c->file.n) n = 0;
@@ -289,7 +289,7 @@ static bool layout_exec(ElfCtx* c, char* err, u32 err_cap) {
     // segment's name and permissions.
     Vec<Segment> segs = {};
     for (u32 i = 1; i < c->shnum; ++i) {
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         if (!(s.flags & SHF_ALLOC) || !s.size || s.addr < base || s.addr - base >= img->mem_size ||
             s.size > img->mem_size - (s.addr - base))
             continue;
@@ -311,7 +311,7 @@ static bool layout_exec(ElfCtx* c, char* err, u32 err_cap) {
     if (nsec > 1) qsort(segs.data, nsec, sizeof(Segment), cmp_seg);
     u32 load_index = 0;
     for (u32 i = 0; i < c->phnum; ++i) {
-        const ElfPhdr& p = c->ph[i];
+        const ElfPh& p = c->ph[i];
         if (p.type != PT_LOAD || !p.memsz) continue;
         const u64 a = p.vaddr - base, b = a + p.memsz;
         u64 cur = a;
@@ -371,14 +371,14 @@ static bool layout_exec(ElfCtx* c, char* err, u32 err_cap) {
 
 static void load_eh_frame(ElfCtx* c) {
     for (u32 i = 1; i < c->shnum; ++i) {
-        const ElfShdr& s = c->sh[i];
+        const ElfSh& s = c->sh[i];
         if (s.type == SHT_NOBITS || !(s.flags & SHF_ALLOC) || strcmp(elf_sec_name(c, i), ".eh_frame")) continue;
         const Rva r = image_rva(c->img, s.addr);
         if (r != RVA_NONE) { elf_eh_frame_starts(c, r, s.size); return; }
     }
     // Stripped section headers: PT_GNU_EH_FRAME points at .eh_frame_hdr, which points at .eh_frame.
     for (u32 i = 0; i < c->phnum; ++i) {
-        const ElfPhdr& p = c->ph[i];
+        const ElfPh& p = c->ph[i];
         if (p.type != PT_GNU_EH_FRAME) continue;
         const Rva hdr = image_rva(c->img, p.vaddr);
         if (hdr == RVA_NONE) return;
@@ -479,14 +479,14 @@ bool elf_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
     // Section headers (extended counts live in section 0).
     const u32 sh_need = c.is64 ? 64 : 40;
     if (shoff && shentsize >= sh_need) {
-        ElfShdr s0 = {};
+        ElfSh s0 = {};
         if (read_shdr(&c, view_sub(file, shoff, shentsize), &s0)) {
             if (shnum == 0) shnum = s0.size > MAX_SECTIONS ? MAX_SECTIONS : (u32)s0.size;
             if (shstrndx == SHN_XINDEX) shstrndx = s0.link;
             if (phnum == 0xFFFF) phnum = s0.info;
         }
         if (shnum > MAX_SECTIONS) { img_warn(img, "%u sections, only %u read", shnum, MAX_SECTIONS); shnum = MAX_SECTIONS; }
-        c.sh = arena_push_array<ElfShdr>(arena, shnum ? shnum : 1);
+        c.sh = arena_push_array<ElfSh>(arena, shnum ? shnum : 1);
         for (u32 i = 0; c.sh && i < shnum; ++i) {
             if (!read_shdr(&c, view_sub(file, shoff + (u64)i * shentsize, shentsize), &c.sh[i])) {
                 img_warn(img, "section header table truncated after %u entries", i);
@@ -502,7 +502,7 @@ bool elf_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
     const u32 ph_need = c.is64 ? 56 : 32;
     if (phoff && phnum && phentsize >= ph_need) {
         if (phnum > MAX_PHDRS) { img_warn(img, "%u program headers, only %u read", phnum, MAX_PHDRS); phnum = MAX_PHDRS; }
-        c.ph = arena_push_array<ElfPhdr>(arena, phnum);
+        c.ph = arena_push_array<ElfPh>(arena, phnum);
         for (u32 i = 0; c.ph && i < phnum; ++i) {
             if (!read_phdr(&c, view_sub(file, phoff + (u64)i * phentsize, phentsize), &c.ph[i])) {
                 img_warn(img, "program header table truncated after %u entries", i);

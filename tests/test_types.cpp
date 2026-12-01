@@ -725,6 +725,23 @@ TEST(test_types_typelibs, "types bundled libraries") {
             types_free(&t);
         }
     }
+    // macOS: darwin-x64 (Darwin libc layouts, mach, dispatch, CoreFoundation, objc runtime); no posix fallback.
+    CHECK(typelibs_open(&s, ABI_DARWIN64) == 1 && !strcmp(s.libs[0].name, "darwin-x64"));
+    if (s.count) {
+        const TypeTable* m = &s.libs[0];
+        CHECK(size_of(m, "struct stat") == 144 && size_of(m, "struct dirent") == 1048 && size_of(m, "struct sigaction") == 16);
+        CHECK(size_of(m, "siginfo_t") == 104 && size_of(m, "struct sockaddr") == 16 && size_of(m, "struct sockaddr_in6") == 28);
+        CHECK(size_of(m, "struct addrinfo") == 48 && offset_of(m, "struct addrinfo", "ai_addr") == 32);
+        CHECK(size_of(m, "struct msghdr") == 48 && size_of(m, "struct passwd") == 72 && size_of(m, "jmp_buf") == 148);
+        CHECK(size_of(m, "pthread_mutex_t") == 64 && size_of(m, "struct utsname") == 1280 && size_of(m, "struct mach_header_64") == 32);
+        CHECK(size_of(m, "mach_msg_header_t") == 24 && size_of(m, "CFRange") == 16 && size_of(m, "struct objc_super") == 16);
+        CHECK(typelibs_find_proto(&s, "_stat$INODE64", &lib) && typelibs_find_proto(&s, "_dispatch_once", &lib));
+        const u32 ms = typelibs_find_proto(&s, "_objc_msgSend", &lib);
+        CHECK(ms && (type_get(lib, lib->decls.data[ms].type)->flags & TF_VARARGS));
+        const u32 ea = types_find_const(m, "EAGAIN");
+        CHECK(ea && m->consts.data[ea].value == 35 && types_find_const(m, "MAP_ANON") && !types_find_decl(m, "epoll_wait"));
+    }
+    typelibs_close(&s);
     if (!typelibs_open(&s, ABI_UEFI)) {
         CHECK(!"uefi-x64 missing");
         return;

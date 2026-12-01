@@ -126,6 +126,18 @@ TEST(test_types_db_elf, "types in the database (elf)") {
     ctx_free(&ctx);
 }
 
+TEST(test_types_db_macho, "types in the database (mach-o)") {
+    CmdCtx ctx;
+    if (!open_ctx(&ctx, "macho_objc_x64.macho")) return;
+    Database* db = ctx.db;
+    CHECK(db_typelibs(db)->count == 1 && !strcmp(db_typelibs(db)->libs[0].name, "darwin-x64"));
+    const Rva ms = import_slot(ctx.prog, "objc_msgSend");
+    ProtoInfo pi;
+    CHECK(ms != RVA_NONE && db_proto_info(db, ms, &pi) && pi.varargs && pi.param_count == 2 && pi.cc == CC_SYSV);
+    const Rva puts_ = import_slot(ctx.prog, "puts");
+    CHECK(puts_ != RVA_NONE && db_proto_info(db, puts_, &pi) && pi.param_count == 1);
+    ctx_free(&ctx);
+}
 TEST(test_types_cmds, "types commands") {
     CmdCtx ctx;
     if (!open_ctx(&ctx, "dll_x64_o2.dll")) return;
@@ -221,16 +233,3 @@ TEST(test_types_golden, "types golden outputs") {
         vec_free(&got);
     }
 }
-
-// For tests/test_types_decomp.cpp, which can't include db.h next to decomp.h: an opened fixture's Database*.
-static CmdCtx s_decomp_ctx;
-void* types_test_open_db(const char* fixture) {
-    if (!open_ctx(&s_decomp_ctx, fixture)) return nullptr;
-    return s_decomp_ctx.db;
-}
-u32 types_test_rva(const char* name) {
-    if (!s_decomp_ctx.prog) return RVA_NONE;
-    if (const Symbol* s = program_symbol_named(s_decomp_ctx.prog, name)) return s->rva;
-    return import_slot(s_decomp_ctx.prog, name);
-}
-void types_test_close_db() { ctx_free(&s_decomp_ctx); }

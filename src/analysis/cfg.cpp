@@ -1,6 +1,7 @@
 // Basic blocks, edges and functions from the discovered instructions (PLAN.md §6.5 steps 4, 6), plus noreturn
 // inference and thunk / export naming.
 #include "analysis/internal.h"
+#include "core/timer.h"
 #include "core/sort.h"
 #include <stdio.h>
 
@@ -429,6 +430,7 @@ void name_functions(Builder* b) {
 }
 
 bool build_cfg(Builder* b) {
+    const f64 t_cfg = timer_now();
     Insn* tmp = (Insn*)malloc((size_t)(b->insns.count ? b->insns.count : 1) * sizeof(Insn));
     if (!tmp) return false;
     radix_sort(b->insns.data, tmp, b->insns.count, [](const Insn& in) { return in.rva; });
@@ -443,7 +445,10 @@ bool build_cfg(Builder* b) {
     if (!owner) return false;
     const bool ok = reorder(b, owner);
     free(owner);
+    pass_time(b, PASS_CFG, t_cfg);
     if (!ok) return false;
+    const f64 t = timer_now();
     infer_noreturn(b);
+    pass_time(b, PASS_NORETURN, t);
     return true;
 }

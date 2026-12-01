@@ -49,6 +49,11 @@ struct Builder {
     Vec<u32> xrefs_from;              // indices into xrefs sorted by (from, to)
     Vec<StrLit> strings;
     Vec<OverlapInsn> overlaps;        // overlapping instruction streams (overlaps.cpp), per round, unsorted
+    // Decode cache across discovery rounds (the bytes don't change, only what is reached): raw x86_decode results
+    // by address over the executable span [dc_lo, dc_hi); dc_index holds dc_insns index + 1, 0 = not decoded yet.
+    u32* dc_index;
+    Rva dc_lo, dc_hi;
+    Vec<Insn> dc_insns;
 
     DepthState d;                     // switch tables, EH, RTTI, frames, labels (depth_internal.h)
     const SigSet* sigs[32];           // signature sets for this image (bundled + AnalysisOptions.sig_files)
@@ -71,6 +76,8 @@ bool run_worklist(Builder* b);                // discover.cpp: decodes everythin
 void decode_overlap(Builder* b, Rva start);   // overlaps.cpp: second stream through bytes the main stream owns
 
 bool cancelled(const Builder* b);
+// Adds the time since `t0` (timer_now()) to a pass of the stats.
+void pass_time(Builder* b, u32 pass, f64 t0);
 u32 seg_runs_cs(const SegRun* runs, u32 n, Rva rva);   // analysis.cpp: x86-16 code segment of rva, or NO_CS
 bool is_noreturn_target(const Builder* b, Rva rva);
 bool is_user_deleted(const Builder* b, Rva rva);   // user deleted the function at rva

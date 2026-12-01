@@ -1,5 +1,5 @@
 # tls_seh_x64_o2.exe: decompile fx_seh
-int fx_seh(__int64 p)
+int fx_seh(volatile int * p)
 {
     __try {
         return fx_load(p);

@@ -4,6 +4,7 @@
 #include "analysis/crypto.h"
 #include "analysis/objc.h"
 #include "core/sort.h"
+#include "core/jobs.h"
 #include "core/timer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,17 @@ bool is_user_deleted(const Builder* b, Rva rva) {
         else hi = mid;
     }
     return lo < o->deleted_count && o->deleted[lo] == rva;
+}
+
+const char* analysis_pass_name(u32 pass) {
+    static const char* const names[PASS_COUNT] = { "prepare", "worklist", "switches", "meta seeds", "data ptrs", "gaps", "cfg",
+                                                   "noreturn", "signatures", "xrefs", "strings", "eh tables", "frames", "finish",
+                                                   "objc", "crypto", "syscalls" };
+    return pass < PASS_COUNT ? names[pass] : "?";
+}
+
+void pass_time(Builder* b, u32 pass, f64 t0) {
+    b->a->stats.ms_pass[pass] += (timer_now() - t0) * 1000.0;
 }
 
 const char* analysis_phase_name(u32 phase) {
@@ -70,6 +82,8 @@ static void free_builder(Builder* b) {
     vec_free(&b->sig_hits);
     vec_free(&b->sig_tries);
     vec_free(&b->overlaps);
+    free(b->dc_index);
+    vec_free(&b->dc_insns);
     depth_free(&b->d);
 }
 
@@ -93,10 +107,21 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     b.progress = progress;
     b.opts = opts ? opts : &no_opts;
     b.bytes = a->bytes;
+    // Independent of discovery: the crypto table scan of the image bytes runs on a job meanwhile.
+    CryptoDataScan crypto_data = { &p->img, {}, false };
+    Job crypto_job;
+    job_start(&crypto_job, [](void* s) { crypto_scan_data((CryptoDataScan*)s); }, &crypto_data);
     collect_fixed_seeds(&b);
     prepare_signatures(&b);
     collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports
-    if (!rtti_scan(&b)) { free_builder(&b); analysis_free(a); return false; }
+    if (!rtti_scan(&b)) {
+        job_wait(&crypto_job);
+        vec_free(&crypto_data.hits);
+        free_builder(&b);
+        analysis_free(a);
+        return false;
+    }
+    pass_time(&b, PASS_PREPARE, t0);
 
     // Discovery depends on which calls return, and that is only known once functions exist: repeat until the
     // set of noreturn targets stops changing (usually 2-3 rounds).
@@ -117,11 +142,23 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         const f64 t5 = timer_now();
         match_signatures(&b);               // names + noreturn of library functions feed the next round
         a->stats.ms_sigs += (timer_now() - t5) * 1000.0;
+        pass_time(&b, PASS_SIGS, t5);
         collect_noreturn(&b, &next);
         if (same(next, b.noret)) break;
         Vec<Rva> t = b.noret; b.noret = next; next = t;
     }
     vec_free(&next);
+    // Stack frames only read the finished functions / blocks / instructions: they run on a job next to names,
+    // xrefs, strings and the EH tables (which write other fields / tables and alone use the generation arena).
+    Job frames_job = {};
+    bool frames_ok = true;
+    struct FramesArg { Builder* b; bool* ok; } frames_arg = { &b, &frames_ok };
+    if (ok) job_start(&frames_job, [](void* p) {
+            FramesArg* fa = (FramesArg*)p;
+            const f64 t = timer_now();
+            *fa->ok = build_frames(fa->b);
+            fa->b->a->stats.ms_pass[PASS_FRAMES] = (timer_now() - t) * 1000.0;
+        }, &frames_arg);
     if (ok) {
         name_functions(&b);
         set_phase(&b, AP_XREFS);
@@ -132,10 +169,13 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         ok = ok && find_strings(&b);
         a->stats.ms_xrefs = (t4 - t3) * 1000.0;
         a->stats.ms_strings = (timer_now() - t4) * 1000.0;
+        a->stats.ms_pass[PASS_XREFS] = a->stats.ms_xrefs;
+        a->stats.ms_pass[PASS_STRINGS] = a->stats.ms_strings;
     }
     if (ok) {
         const f64 t5 = timer_now();
-        ok = eh_build(&b) && build_frames(&b);
+        ok = eh_build(&b);
+        pass_time(&b, PASS_EH_TABLES, t5);
         sort_labels(&b);
         Vec<SwitchTable>* sw = &b.d.switches;
         if (sw->count > 1) {
@@ -145,6 +185,10 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         }
         a->stats.ms_depth = (timer_now() - t5) * 1000.0;
     }
+    job_wait(&frames_job);
+    ok = ok && frames_ok;
+    a->stats.ms_depth += a->stats.ms_pass[PASS_FRAMES];
+    const f64 t7 = timer_now();
     if (ok) {
         a->insns = copy_out(&a->arena, b.insns);
         a->blocks = copy_out(&a->arena, b.blocks);
@@ -196,9 +240,18 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.bad_paths = b.bad_paths;
     }
     free_builder(&b);
+    a->stats.ms_pass[PASS_FINISH] = (timer_now() - t7) * 1000.0;
+    f64 tp = timer_now();
     ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
-    ok = ok && crypto_scan(a);              // crypto tables and constants: labels like crc32_table
+    a->stats.ms_pass[PASS_OBJC] = (timer_now() - tp) * 1000.0;
+    tp = timer_now();
+    job_wait(&crypto_job);
+    ok = ok && crypto_scan(a, &crypto_data);    // crypto tables and constants: labels like crc32_table
+    vec_free(&crypto_data.hits);
+    a->stats.ms_pass[PASS_CRYPTO] = (timer_now() - tp) * 1000.0;
+    tp = timer_now();
     ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
+    a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
     if (!ok) {
         analysis_free(a);
         return false;

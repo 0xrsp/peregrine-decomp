@@ -2,6 +2,7 @@
 // and calls, stop at returns, traps, indirect jumps and calls that don't return. Marks the byte map and
 // appends instructions (unsorted; cfg.cpp sorts them).
 #include "analysis/internal.h"
+#include "core/timer.h"
 
 bool in_exec(const Image* img, ExecRange* cache, Rva rva) {
     if (rva >= cache->lo && rva < cache->hi) return true;
@@ -139,7 +140,44 @@ static void recover_table(Builder* b, ExecRange* ex, Rva jmp, Rva table, u32 cs)
     }
 }
 
+static bool run_worklist_impl(Builder* b);
+
 bool run_worklist(Builder* b) {
+    const f64 t = timer_now();
+    const bool ok = run_worklist_impl(b);
+    pass_time(b, PASS_WORKLIST, t);
+    return ok;
+}
+
+// Raw decode at `rva` through the cross-round cache (protected / long mode only: real mode depends on CS).
+static u32 decode_cached(Builder* b, Rva rva, u32 avail, Insn* in) {
+    const Image* img = b->img;
+    if (!b->dc_index && b->dc_hi == 0) {                // first use: index over the executable span
+        Rva lo = RVA_NONE, hi = 0;
+        for (u32 i = 0; i < img->seg_count; ++i) {
+            const Segment& s = img->segs[i];
+            if (!(s.flags & (SEG_EXEC | SEG_CODE))) continue;
+            const u64 end = (u64)s.rva + s.vsize > img->mem_size ? img->mem_size : (u64)s.rva + s.vsize;
+            if (s.rva < lo) lo = s.rva;
+            if (end > hi) hi = (Rva)end;
+        }
+        b->dc_hi = 1;                                   // tried (stays without a cache if allocation fails)
+        if (lo < hi) {
+            b->dc_index = (u32*)calloc((size_t)(hi - lo), sizeof(u32));
+            if (b->dc_index) { b->dc_lo = lo; b->dc_hi = hi; }
+        }
+    }
+    u32* slot = b->dc_index && rva >= b->dc_lo && rva < b->dc_hi ? &b->dc_index[rva - b->dc_lo] : nullptr;
+    if (slot && *slot) {
+        *in = b->dc_insns.data[*slot - 1];
+        return in->flow == FLOW_INVALID ? 0 : in->len;
+    }
+    const u32 len = x86_decode(img->arch, img->mem + rva, avail, img->base, rva, in);
+    if (slot && vec_push(&b->dc_insns, *in)) *slot = b->dc_insns.count;
+    return len;
+}
+
+static bool run_worklist_impl(Builder* b) {
     const Image* img = b->img;
     u8* bytes = b->bytes;
     ExecRange ex = {};
@@ -168,7 +206,7 @@ bool run_worklist(Builder* b) {
             Insn in;
             const u32 avail = ex.hi - rva < 15 ? ex.hi - rva : 15;
             const u32 len = rm ? x86_decode_cs(img->arch, img->mem + rva, avail, img->base, rva, cs, &in)
-                               : x86_decode(img->arch, img->mem + rva, avail, img->base, rva, &in);
+                               : decode_cached(b, rva, avail, &in);
             if (!len) { ++b->bad_paths; break; }
             bool overlap = false, data = false;
             for (u32 k = 1; k < len; ++k) {
@@ -333,7 +371,10 @@ static void seed_data_pointers(Builder* b) {
 // Resolves jump tables until no new ones appear (each resolution can uncover code with more switches).
 static bool drain_switches(Builder* b) {
     for (u32 i = 0; i < 16; ++i) {
-        if (!resolve_switches(b)) return true;
+        const f64 t = timer_now();
+        const u32 n = resolve_switches(b);
+        pass_time(b, PASS_SWITCHES, t);
+        if (!n) return true;
         if (!run_worklist(b)) return false;
     }
     return true;
@@ -406,14 +447,20 @@ bool discover(Builder* b) {
     if (!run_worklist(b) || !drain_switches(b)) return false;
     // Metadata that points at code: EH scope tables / FuncInfo, vftable slots. EH first: its data words are not
     // function pointers for the data-pointer seeding below.
+    f64 t = timer_now();
     eh_seed(b);
     rtti_seed(b);
+    pass_time(b, PASS_META_SEEDS, t);
     if (!run_worklist(b) || !drain_switches(b)) return false;
+    t = timer_now();
     seed_data_pointers(b);
+    pass_time(b, PASS_DATA_PTRS, t);
     if (!run_worklist(b) || !drain_switches(b)) return false;
     // Gap analysis last: everything reachable is claimed, jump tables are marked as data.
     for (u32 i = 0; i < 4; ++i) {
+        t = timer_now();
         const u32 added = eh_seed(b) + gap_seed(b);
+        pass_time(b, PASS_GAPS, t);
         if (!added) break;
         if (!run_worklist(b) || !drain_switches(b)) return false;
     }

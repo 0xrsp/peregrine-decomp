@@ -83,6 +83,7 @@ struct OutState {
     Vec<u8> used_label;             // blocks some emitted goto targets (structured pass)
     Vec<u32> pos_of;                // block -> index in `order`
     u32 brk, cont;                  // innermost structured break / continue targets (blocks), NONE outside
+    bool scratch;                   // first (label-finding) emission pass: output is discarded
     Vec<u32> order;                 // blocks in emission order
     u32 nparams;
     u32 param_var[32];
@@ -2391,8 +2392,80 @@ static void catch_type(const OutState* O, Rva td, char* out, u32 cap) {
     if (char* tail = strstr(out, " `RTTI")) *tail = 0;
 }
 
+// The body of a handler funclet (MSVC x64 catch / __finally / unwind funclets are functions of their own),
+// decompiled with a nested decompiler and spliced in. False when it is not a funclet or too large / too deep.
+static bool inline_funclet(OutState* O, Rva h) {
+    const Analysis* a = O->f->an;
+    const u32 fn = h != RVA_NONE ? an_func_at(a, h) : NONE;
+    if (fn == NONE || fn == O->f->func || O->dc->nest >= 2 || a->funcs[fn].insn_count > 400) return false;
+    if (O->scratch) return true;                    // label-finding pass: the body has no gotos into the parent
+    Decompiler* nd = (Decompiler*)calloc(1, sizeof(Decompiler));
+    if (!nd) return false;
+    bool ok = false;
+    DecompOut fo = {};
+    if (decomp_init(nd, a, &O->dc->opt)) {
+        nd->nest = O->dc->nest + 1;
+        ok = decomp_function(nd, fn, 0, &fo);
+    }
+    // body = the lines between the function's opening "{" line and its closing "}" line
+    auto only = [&](const DecompLine& ln, const char* s) {
+        u32 n = 0;
+        for (u32 k = 0; k < ln.tok_count; ++k) {
+            const DcTok& t = fo.toks.data[ln.first_tok + k];
+            if (t.kind == DTK_NEWLINE || t.kind == DTK_SPACE) continue;
+            if (strcmp(fo.pool.data + t.text, s)) return false;
+            ++n;
+        }
+        return n == 1;
+    };
+    u32 open = NONE, close = NONE;
+    for (u32 i = 0; ok && i < fo.lines.count; ++i) {
+        if (open == NONE && only(fo.lines.data[i], "{")) open = i;
+        if (only(fo.lines.data[i], "}")) close = i;
+    }
+    ok = ok && open != NONE && close != NONE && close > open + 1;
+    if (ok) {
+        char nb[160], buf[220];
+        snprintf(buf, sizeof(buf), "// %s (inlined; a1 = exception, a2 = the parent's frame)", decomp_name(O->dc, h, true, nb, sizeof(nb)));
+        ind(O);
+        tok(O, DTK_COMMENT, buf);
+        nl(O);
+        // a catch funclet ends returning the continuation address: that line is not part of the handler's code
+        u32 last = close;
+        {
+            const DecompLine& ln = fo.lines.data[close - 1];
+            u32 kinds = 0, nret = 0;
+            for (u32 k = 0; k < ln.tok_count; ++k) {
+                const DcTok& t = fo.toks.data[ln.first_tok + k];
+                if (t.kind == DTK_KEYWORD && !strcmp(fo.pool.data + t.text, "return")) ++nret;
+                else if (t.kind == DTK_NUMBER || t.kind == DTK_LABEL || t.kind == DTK_FUNC) ++kinds;
+                else if (t.kind != DTK_SPACE && t.kind != DTK_NEWLINE && strcmp(fo.pool.data + t.text, ";") && strcmp(fo.pool.data + t.text, "&")) kinds += 10;
+            }
+            if (nret == 1 && kinds == 1) last = close - 1;
+        }
+        for (u32 i = open + 1; i < last; ++i) {
+            const DecompLine& ln = fo.lines.data[i];
+            u32 k = 0;
+            if (ln.tok_count > 1 && fo.toks.data[ln.first_tok].kind == DTK_SPACE) ++k;     // the funclet's own indent
+            if (ln.tok_count > 1) ind(O);
+            for (; k < ln.tok_count; ++k) {
+                const DcTok& t = fo.toks.data[ln.first_tok + k];
+                if (t.kind == DTK_NEWLINE) { nl(O); continue; }
+                // variable ids belong to the funclet's own table: keep addresses, drop variable refs
+                const bool addr_ref = t.kind == DTK_FUNC || t.kind == DTK_GLOBAL || t.kind == DTK_LABEL || t.kind == DTK_STRING;
+                tok(O, t.kind, fo.pool.data + t.text, addr_ref ? t.ref : NONE);
+            }
+        }
+    }
+    decomp_out_free(&fo);
+    decomp_free(nd);
+    free(nd);
+    return ok;
+}
+
 // Handler reference inside a catch / __except / __finally body: funclet name or address.
 static void handler_ref(OutState* O, Rva h) {
+    if (inline_funclet(O, h)) return;
     char nb[160], buf[220];
     const u32 fn = h != RVA_NONE ? an_func_at(O->f->an, h) : NONE;
     if (fn != NONE) snprintf(buf, sizeof(buf), "// handler: %s", decomp_name(O->dc, h, true, nb, sizeof(nb)));
@@ -2992,7 +3065,9 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
         O->out = &scratch;
         O->indent = 1;
         for (u32 r = 0; r < O->tries.count; ++r) O->tries.data[r].open = O->tries.data[r].done = 0;
+        O->scratch = true;
         emit_range(O, 0, O->order.count, NONE, false);
+        O->scratch = false;
         decomp_out_free(&scratch);
         O->out = out;
         O->vars.count = nvars;

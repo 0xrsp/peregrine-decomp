@@ -194,6 +194,8 @@ TEST(test_decomp_cpp_eh, "decomp c++ / eh") {
         { "cpp_x64_o2", "?fx_total@@", "->__vftable[1](" },
         { "cpp_x64_o2", "?fx_catches@@", "try {" },
         { "cpp_x64_o2", "?fx_catches@@", "} catch (std::exception) {" },
+        { "cpp_x64_o2", "?fx_catches@@", "(inlined;" },         // the catch funclet's body
+        { "cpp_x64_o2", "?fx_catches@@", "puts(" },
         { "tls_seh_x64_o2", "fx_seh", "__try {" },
         { "tls_seh_x64_o2", "fx_seh", "} __except (" },
     };

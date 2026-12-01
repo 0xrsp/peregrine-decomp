@@ -855,7 +855,11 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   bounded nested decompilations (callees and up to three callers, depth 2, <= 600 instructions) passes parameter /
   return C types between callers and callees; prototypes always win. Constant names: `DecompOptions.const_name`
   (`db_decomp_const_name`, the user's equates) for immediates, which keep their instruction / operand through
-  lifting. Not done: irreducible regions (gotos), catch bodies inlined from funclets / landing pads.
+  lifting. Line map: `DecompOut.lines` (`DecompLine`: token run + `[lo, hi)` instruction range per output line,
+  `lo == RVA_NONE` for declarations / braces / labels), JSON `"lines"`. MSVC x64 catch / `__finally` funclets
+  (<= 400 instructions, one level) are decompiled and inlined into the handler block (`a1` = exception, `a2` = the
+  parent's frame); `__except` handlers inside the function and Itanium landing pads stay references. Not done:
+  irreducible regions (gotos, no node splitting).
 - **M9 — ELF + objects**: format-neutral `Image` (§6.1), ELF loader (32 / 64, EXEC / DYN / REL), DWARF reader
   + separate debug files + `.eh_frame` frames, SysV ABIs, Itanium demangler + RTTI + LSDA, GCC / clang switch
   forms, glibc / musl / POSIX type libraries, Linux syscalls; COFF `.obj` / `.lib`, ELF `.o`, `ar` archives

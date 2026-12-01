@@ -91,6 +91,12 @@ static bool proto_from_db(void* user, Rva target, const char* name, DecompProto*
     if (e->ctx->db && db_decomp_proto(e->ctx->db, target, name, out)) {
         DecompProto t;
         memset(&t, 0, sizeof(t));
+        // `void f(void)` from debug info without a type record (assembly CRT routines like strlen): the type
+        // library knows better
+        if (out->nargs == 0 && out->ret == RET_VOID && proto_from_typelib(user, target, name, &t) && (t.nargs || t.ret != RET_VOID)) {
+            *out = t;
+            return true;
+        }
         if (proto_from_typelib(user, target, name, &t) && t.nargs == out->nargs) {
             memcpy(out->arg_type, t.arg_type, sizeof(out->arg_type));
             memcpy(out->ret_type, t.ret_type, sizeof(out->ret_type));

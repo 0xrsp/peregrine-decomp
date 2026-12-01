@@ -45,6 +45,13 @@ void collect_fixed_seeds(Builder* b) {
         if (in_exec(img, &ex, img->func_starts[i])) add_seed(b, img->func_starts[i], FN_SYMBOL);
     for (u32 i = 0; i < img->sym_count; ++i)
         if (img->syms[i].kind == ISYM_FUNC && in_exec(img, &ex, img->syms[i].rva)) add_seed(b, img->syms[i].rva, FN_SYMBOL);
+    const AnalysisOptions* o = b->opts;         // user edits (database)
+    for (u32 i = 0; i < o->func_count; ++i)
+        if (in_exec(img, &ex, o->funcs[i].start)) add_seed(b, o->funcs[i].start, FN_USER);
+    for (u32 i = 0; i < o->code_count; ++i)
+        if (in_exec(img, &ex, o->code[i])) vec_push(&b->code_seeds, o->code[i]);
+    for (u32 i = 0; i < b->prog->pdb_func_count; ++i)
+        if (in_exec(img, &ex, b->prog->pdb_funcs[i])) add_seed(b, b->prog->pdb_funcs[i], FN_PDB);
     b->fixed_seeds = b->seeds.count;
 }
 
@@ -143,22 +150,22 @@ static bool run_worklist(Builder* b) {
             // padding between functions: stop there.
             if (in.flow == FLOW_TRAP && img->mem[rva] == 0xCC && len == 1 && rva + 1 < ex.hi && img->mem[rva + 1] != 0xCC)
                 in.flow = FLOW_NONE;
-            if (in.flow == FLOW_CALL && in.target == rva + len) {      // call $+5 (pop reg: x86 PIC base), not a call
-                in.flow = FLOW_NONE;
-                in.target = RVA_NONE;
-            }
             const Rva t = in.target;
             const bool code_target = t != RVA_NONE && in_exec(img, &ex, t);
             bool stop = false;
             switch (in.flow) {
                 case FLOW_CALL:
+                    if (t == rva + len) {       // call $+5; pop reg: i386 PIC base, not a call
+                        in.flow = FLOW_NONE;
+                        in.target = RVA_NONE;
+                        break;
+                    }
                     if (code_target) {
                         add_seed(b, t, FN_CALL);
                         push_work(b, t);
-                        if (is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
-                    } else if (t != RVA_NONE && is_noreturn_target(b, t)) {
-                        in.flow = FLOW_CALL_NORET;          // object files: call to an import's extern slot
                     }
+                    // Also direct calls to import slots (relocated objects call their undefined symbols' slots).
+                    if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
                     break;
                 case FLOW_CALL_IND:    // through an IAT slot (or other memory): noreturn if the slot is
                     if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
@@ -230,8 +237,32 @@ static void seed_data_pointers(Builder* b) {
     }
 }
 
+// Data the file declares inside code (Mach-O LC_DATA_IN_CODE: jump tables): never decoded.
+static void mark_known_data(Builder* b) {
+    const Image* img = b->img;
+    for (u32 i = 0; i < img->data_range_count; ++i) {
+        const DataRange& d = img->data_ranges[i];
+        if (d.rva >= img->mem_size) continue;
+        const u32 n = d.size < img->mem_size - d.rva ? d.size : img->mem_size - d.rva;
+        for (u32 k = 0; k < n; ++k) b->bytes[d.rva + k] |= BF_DATA;
+    }
+}
+
+// User-defined data, strings and undefined ranges are never decoded.
+static void mark_user_data(Builder* b) {
+    const u32 mem = b->img->mem_size;
+    auto mark = [&](const AnalysisRange* r, u32 n) {
+        for (u32 i = 0; i < n; ++i)
+            for (u64 k = r[i].rva; k < (u64)r[i].rva + r[i].size && k < mem; ++k) b->bytes[k] |= BF_DATA;
+    };
+    mark(b->opts->data, b->opts->data_count);
+    mark(b->opts->strings, b->opts->string_count);
+}
+
 bool discover(Builder* b) {
     memset(b->bytes, 0, b->img->mem_size);
+    mark_known_data(b);
+    mark_user_data(b);
     b->insns.count = 0;
     b->seeds.count = b->fixed_seeds;
     b->work.count = 0;

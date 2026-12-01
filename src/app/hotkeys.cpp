@@ -44,6 +44,15 @@ const CmdDesc g_cmds[CMD_COUNT] = {
     { "Reset zoom", GROUP_VIEW },
     { "Reset the panel layout", GROUP_VIEW },
     { "Keyboard shortcuts", GROUP_VIEW },
+
+    { "Switch between the listing and the graph", GROUP_PANELS },
+    { "Graph (control flow of the current function)", GROUP_PANELS },
+    { "Call graph (callers / callees around the current function)", GROUP_PANELS },
+    { "Calls (caller / callee trees)", GROUP_PANELS },
+    { "Graph: fit the whole graph", GROUP_VIEW },
+    { "Graph: zoom in", GROUP_VIEW },
+    { "Graph: zoom out", GROUP_VIEW },
+    { "Graph: 100 %", GROUP_VIEW },
 };
 
 // Order matters only for display: the first key of a command is the one the menus show.
@@ -99,6 +108,17 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Ctrl | ImGuiKey_0, CMD_ZOOM_RESET, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_Keypad0, CMD_ZOOM_RESET, SCOPE_GLOBAL, HK_IN_TEXT },
     { ImGuiKey_F1, CMD_HELP, SCOPE_GLOBAL, HK_IN_TEXT },
+
+    // Graphs (M5)
+    { ImGuiKey_Space, CMD_TOGGLE_GRAPH, SCOPE_LISTING, 0 },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_G, CMD_SHOW_CALLGRAPH, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_T, CMD_SHOW_CALLS, SCOPE_GLOBAL, HK_IN_TEXT },
+    { ImGuiKey_W, CMD_GRAPH_FIT, SCOPE_GRAPH, 0 },
+    { ImGuiKey_Equal, CMD_GRAPH_ZOOM_IN, SCOPE_GRAPH, HK_REPEAT },
+    { ImGuiKey_KeypadAdd, CMD_GRAPH_ZOOM_IN, SCOPE_GRAPH, HK_REPEAT },
+    { ImGuiKey_Minus, CMD_GRAPH_ZOOM_OUT, SCOPE_GRAPH, HK_REPEAT },
+    { ImGuiKey_KeypadSubtract, CMD_GRAPH_ZOOM_OUT, SCOPE_GRAPH, HK_REPEAT },
+    { ImGuiKey_1, CMD_GRAPH_ZOOM_100, SCOPE_GRAPH, 0 },
 };
 const u32 g_hotkey_count = ARRAY_COUNT(g_hotkeys);
 
@@ -108,7 +128,7 @@ const char* group_name(u8 group) {
 }
 
 const char* scope_name(u8 scope) {
-    static const char* const names[] = { "anywhere", "listing", "lists", "listing, lists" };
+    static const char* const names[] = { "anywhere", "listing, graph", "lists", "listing, graph, lists", "graphs" };
     return scope < ARRAY_COUNT(names) ? names[scope] : "?";
 }
 

@@ -1,0 +1,2 @@
+# dll_x64_o2.dll: disasm fx_exported_mul --func --json
+{"lines":[{"function":"fx_exported_mul","label":"fx_exported_mul","address":"0x180001010","bytes":"89C8","text":"mov eax, ecx"},{"address":"0x180001012","bytes":"0FAFC2","text":"imul eax, edx"},{"address":"0x180001015","bytes":"C3","text":"ret"}]}

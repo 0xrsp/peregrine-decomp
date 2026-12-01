@@ -1,0 +1,127 @@
+#pragma once
+// Program database: the user's work on one program (PLAN.md §6.2, §6.3). User tables are never touched by
+// re-analysis; the effective view is the user overlay over the auto-analysis (db_name_at, db_comment_at, ...).
+// Every edit is an Op in an undo log with its source (GUI / CLI / agent), so agent edits are reviewable and
+// undoable. Not thread-safe: the owner serializes access (the GUI runs MCP commands on its UI thread).
+#include "analysis/analysis.h"
+#include "core/strpool.h"
+#include "core/vec.h"
+
+enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_COUNT };
+enum CommentKind : u8 { CMT_EOL, CMT_PRE, CMT_FUNC, CMT_DECOMP, CMT_KIND_COUNT };
+enum OpSource : u8 { SRC_GUI, SRC_CLI, SRC_AGENT, SRC_COUNT };
+enum UserFuncOp : u8 { UF_CREATE = 1, UF_DELETE = 2 };
+enum DefineKind : u8 { DEF_CODE, DEF_DATA, DEF_STRING, DEF_UNDEFINE, DEF_KIND_COUNT };
+
+// One record shape for every user table, sorted by (rva, sub). Meaning per table:
+//   UT_NAME      sub 0                  v0 name
+//   UT_COMMENT   sub CommentKind        v0 text
+//   UT_BOOKMARK  sub 0                  v0 description (may be 0)
+//   UT_TAG       sub tag (interned)     -
+//   UT_FUNC      sub 0                  v0 UserFuncOp, v1 end (RVA_NONE: by flow)
+//   UT_DEFINE    sub 0                  v0 DefineKind | element size << 8, v1 size in bytes
+//   UT_PROTO     sub 0                  v0 prototype text (opaque until M6)
+// Strings are StrPool offsets.
+struct UserRec {
+    Rva rva;
+    u32 sub;
+    u32 v0, v1;
+};
+
+enum OpFlags : u8 { OP_HAD_OLD = 1, OP_HAS_NEW = 2 };
+
+struct Op {                 // 40 bytes, saved as is
+    u64 time;               // FILETIME (UTC)
+    u32 group;              // ops of one edit share a group and undo together
+    Rva rva;
+    u32 sub;
+    u32 old_v0, old_v1;
+    u32 new_v0, new_v1;
+    u8 table;               // UserTableId
+    u8 source;              // OpSource
+    u8 flags;               // OpFlags
+    u8 pad;
+};
+static_assert(sizeof(Op) == 40, "Op is a file format record");
+
+struct Database {
+    StrPool pool;
+    Vec<UserRec> tables[UT_COUNT];
+    Vec<Op> ops;
+    u32 undo_pos;           // ops[0 .. undo_pos) are applied; the rest can be redone
+    u32 next_group;
+    u32 version;            // bumped on every change (views cache on it)
+    bool dirty;             // changed since load / save
+    bool analysis_dirty;    // functions / defines changed: re-run the analysis with db_analysis_options
+    bool name_map_ok;
+    HashMap name_map;       // hash64(user name) -> rva
+    // Identity of the input binary (set by db_bind / db_load)
+    u8 input_sha256[32];
+    u64 input_size;
+    char input_path[1024];  // UTF-8
+    char warning[256];      // non-fatal problems from db_load (input changed, tables skipped)
+};
+
+bool db_init(Database* db);
+void db_free(Database* db);
+// Records the input's path, size and SHA-256 (for .pgdb identity checks).
+void db_bind(Database* db, const Program* p);
+
+const char* table_name(u8 table);
+const char* comment_kind_name(u8 kind);
+const char* source_name(u8 source);
+const char* define_kind_name(u8 kind);
+bool comment_kind_parse(const char* s, u8* kind);
+bool define_kind_parse(const char* s, u8* kind);
+
+// ---- raw table access ----
+u32 db_lower_bound(const Database* db, u8 table, Rva rva, u32 sub = 0);    // first record >= (rva, sub)
+const UserRec* db_find(const Database* db, u8 table, Rva rva, u32 sub = 0);
+inline const char* db_str(const Database* db, u32 off) { return strpool_get(&db->pool, off); }
+
+// ---- edits: each call is one undo step. False on invalid input or out of memory ----
+bool db_set_name(Database* db, Rva rva, const char* name, u8 src);         // empty / null: remove the user name
+bool db_set_comment(Database* db, Rva rva, u8 kind, const char* text, u8 src);   // empty: remove
+bool db_set_bookmark(Database* db, Rva rva, const char* text, u8 src);
+bool db_remove_bookmark(Database* db, Rva rva, u8 src);
+bool db_add_tag(Database* db, Rva rva, const char* tag, u8 src);
+bool db_remove_tag(Database* db, Rva rva, const char* tag, u8 src);
+bool db_create_function(Database* db, Rva start, Rva end, u8 src);        // end RVA_NONE: by flow
+bool db_delete_function(Database* db, Rva start, u8 src);
+bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src);   // replaces overlapping defines
+bool db_set_proto(Database* db, Rva func, const char* proto, u8 src);     // empty: remove
+// Undo / redo one group. Return the number of ops reverted / reapplied (0: nothing to do).
+u32 db_undo(Database* db);
+u32 db_redo(Database* db);
+
+// ---- effective view (user overlay over the auto-analysis) ----
+const char* db_user_name(const Database* db, Rva rva);                     // null if none
+const char* db_name_at(const Database* db, const Analysis* a, Rva rva, char* buf, u32 cap);
+const char* db_func_name(const Database* db, const Analysis* a, u32 func, char* buf, u32 cap);
+const char* db_comment_at(const Database* db, Rva rva, u8 kind);           // null if none
+// Hex VA, user name, or anything an_resolve understands. RVA_NONE if unknown.
+Rva db_resolve(Database* db, const Analysis* a, const char* text);
+// Instruction text with user names for addresses.
+u32 db_format_insn(const Database* db, const Analysis* a, Rva rva, char* buf, u32 cap);
+
+// ---- re-analysis input ----
+struct DbAnalysisOpts {
+    AnalysisOptions opts;   // points into the vectors below
+    Vec<UserFuncHint> funcs;
+    Vec<Rva> deleted, code;
+    Vec<AnalysisRange> data, strings;
+};
+void db_analysis_options(const Database* db, DbAnalysisOpts* out);
+void db_analysis_options_free(DbAnalysisOpts* o);
+
+// ---- .pgdb files (pgdb.cpp) ----
+// Atomic: writes <path>.tmp and renames it over <path>. Paths are UTF-8.
+bool db_save(Database* db, const char* path, char* err, u32 err_cap);
+// Replaces db's contents with the file's. `p` (may be null) is checked against the stored input hash; a mismatch
+// loads anyway with a warning in db->warning.
+bool db_load(Database* db, const Program* p, const char* path, char* err, u32 err_cap);
+// Reads only the input path stored in a .pgdb (to open the binary first).
+bool db_peek_input(const char* path, char* input, u32 cap);
+// Default database path of an input file: "<input>.pgdb".
+void db_default_path(const char* input, char* out, u32 cap);
+bool sha256(const u8* data, u64 size, u8 out[32]);

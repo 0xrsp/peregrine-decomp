@@ -17,14 +17,17 @@ enum Cmd : u8 {
     CMD_COPY, CMD_COPY_ADDRESS,
     // View
     CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, CMD_RESET_LAYOUT, CMD_HELP,
+    // Graphs (M5)
+    CMD_TOGGLE_GRAPH, CMD_SHOW_GRAPH, CMD_SHOW_CALLGRAPH, CMD_SHOW_CALLS,
+    CMD_GRAPH_FIT, CMD_GRAPH_ZOOM_IN, CMD_GRAPH_ZOOM_OUT, CMD_GRAPH_ZOOM_100,
     CMD_COUNT
 };
 
 enum CmdGroup : u8 { GROUP_FILE, GROUP_NAVIGATE, GROUP_MOVE, GROUP_PANELS, GROUP_EDIT, GROUP_VIEW, GROUP_COUNT };
 
-// Where a hotkey works: anywhere, only with the listing focused, only in a list panel (Functions, Strings,
-// Xrefs, Imports, Exports, Segments), or in the listing and the lists.
-enum Scope : u8 { SCOPE_GLOBAL, SCOPE_LISTING, SCOPE_LIST, SCOPE_NAV };
+// Where a hotkey works: anywhere, only with the listing (or the Graph, its other face) focused, only in a list panel
+// (Functions, Strings, Xrefs, Imports, Exports, Segments), in the listing and the lists, or in a graph (Graph, Call graph).
+enum Scope : u8 { SCOPE_GLOBAL, SCOPE_LISTING, SCOPE_LIST, SCOPE_NAV, SCOPE_GRAPH };
 
 enum HotkeyFlags : u8 {
     HK_REPEAT = 1,          // fires again while held

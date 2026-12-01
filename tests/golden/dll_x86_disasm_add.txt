@@ -1,0 +1,7 @@
+# dll_x86_o2.dll: disasm fx_exported_add --func
+
+; ---- fx_exported_add  (1 blocks, 3 instructions, XR)
+fx_exported_add:
+  0000000010001000  8B 44 24 08                    mov eax, [esp+0x08]
+  0000000010001004  03 44 24 04                    add eax, [esp+0x04]
+  0000000010001008  C3                             ret

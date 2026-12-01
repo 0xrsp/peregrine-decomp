@@ -640,10 +640,35 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   function, re-analysis that keeps user edits, symbol tree, command table + palette, JSON reader / writer,
   `--json`, golden CLI outputs, MCP stdio server (+ GUI named-pipe attach), project files holding several
   programs. Test with an MCP client (Claude Code) against fixtures.
+  *Core done (2026-12-01, branch of the M3 core agent)*: `core/strpool`, `core/hashmap`, `core/json`; `db/` (one
+  `UserRec` shape for all user tables, `Op` undo log with source + groups, effective view `db_name_at` /
+  `db_func_name` / `db_comment_at` / `db_resolve` / `db_format_insn`, `.pgdb` save / load, `.pgproj` projects);
+  re-analysis honours user function create / delete / set-end and define code / data / string / undefine
+  (`AnalysisOptions`); `api/` command table (30 rows) with dual text / JSON output, paging and size caps; CLI rewritten
+  on it (edits auto-save to `<file>.pgdb`); MCP server (stdio, protocol 2025-11-25 negotiated down to 2024-11-05)
+  and the named-pipe host + `mcp --attach` bridge; 18 golden CLI outputs (`PG_UPDATE_GOLDEN=1` rewrites).
+  Not done: GUI wiring (rename `N`, comments `;` / `:`, palette, undo / redo keys, `mcp_host_start` from the
+  session, views on `db_name_at` / `db_format_insn`), symbol tree, caching auto tables in the `.pgdb` (re-analysis
+  on open takes milliseconds on the fixtures), manual test with Claude Code as the MCP client.
 - **M4 — Windows analysis depth**: own MSF / PDB reader (symbols, types into a provisional table, line info)
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
   MSVC demangler, PE extras (resources, Rich header, overlay, Authenticode, TE, CLR flag).
+- **M5 — Graphs** *(done 2026-12-01)*: `graph/layout.*` generic layered layout (DFS cycle removal, longest path +
+  sinking, dummy nodes, barycenter + transposition, Brandes-Köpf x, orthogonal routing through channel tracks, back
+  edges in side lanes; deterministic POD output), `graph/callgraph.*` (CFG edges per function, call graph with
+  imports as external nodes, BFS neighbourhood); GUI Graph panel (`app/graph_view.*`: token-colored blocks, edge
+  colors by kind, back edges thicker, cursor block lit, zoom / pan / fit / overview minimap, click / double-click,
+  cursor sync both ways, layout cache per function), Call graph + Calls (caller / callee trees) panels
+  (`app/calltree_view.*`), shared canvas (`app/graph_canvas.*`); `Space`, `W`, `=` / `-`, `1`, `Ctrl+Shift+G` /
+  `T`. Numbers in §14. Not done: CLI / MCP output of graphs (with the command table, M3), per-function saved view
+  positions, node dragging / grouping, a Zydis token API for exact token colors (lexical coloring for now).
+  PDB reader done (2026-12-01, `src/dbg/pdb/`): MSF 7.00 (2.00 rejected), info / DBI / OMAP / section headers,
+  publics + globals, module symbols (procs, frames, locals + def-ranges, blocks, inline sites, thunks, labels,
+  data, UDTs, constants), C13 lines + inlinee lines, TPI / IPI into flat tables (`PdbType` / `PdbMember`, fields
+  per leaf in `pdb.h`; conversion into `types/` still to do), RSDS lookup (image dir, embedded path, local
+  `_NT_SYMBOL_PATH` dirs + symbol-store caches), program symbols (`SYM_PDB`) + seeds (`FN_PDB`) + PDB noreturn
+  procs. Cross-checked against `llvm-pdbutil` (§14). Still open: CLI / MCP commands for lines / locals / types.
 - **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
   caller / callee trees.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
@@ -669,17 +694,51 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   immediate-address xrefs for images without relocations (`analysis/immrefs.cpp`), ELF noreturn names, endbr
   thunks. Fixtures: `tests/fixtures/elf.cmake`, truth from `llvm-nm`. Not done: CLI / GUI member browser and
   ELF-aware `info` output (front-end owners), DWARF, x64 non-PIC absolute jump tables without relocations.
+  Debug-info part done (2026-12-01, `src/dbg/dwarf/`, `src/analysis/gopclntab.*`): standalone section lookup
+  (ELF / Mach-O incl. fat / PE-MinGW, `SHF_COMPRESSED` / `.zdebug` through `dwarf_set_decompressor`), DWARF 2–5
+  reader into flat tables (units incl. type units / v4 `.debug_types` / split `.dwo`, subprograms + inlined
+  instances, variables + locations / location lists, lexical blocks, all type kinds, line tables), `.eh_frame` /
+  `.debug_frame` / `.eh_frame_hdr` + CFA interpreter + LSDA tables, `.gnu_debuglink` / build-id / dSYM lookup, Go
+  pclntab (1.2 / 1.16 / 1.18 / 1.20+) + moduledata + typelinks names. Not yet wired into `Image` / analysis seeds
+  (waits for the ELF loader); `.dwp` packages, DWARF in relocatable `.o` (relocations not applied) and
+  debuginfod: later.
 - **M10 — Mach-O + raw / firmware**: Mach-O loader (fat, chained fixups, function starts, stubs, unwind info,
   ObjC metadata + `objc_msgSend`, dSYM), Mach-O `.o` / `.a`, Darwin ABI + libSystem subset types; raw loader
   with load dialog, x86-16 real-mode decoding + segment tracking, memory map editor, base-address detection,
   Intel HEX / S-record, MBR / option ROM, UEFI volumes / FFS / TE + GUID database + UEFI types, zip / fat
   containers; dyld shared cache (x86-64) last.
+  *M10a Mach-O done 2026-12-01*: `fmt/macho.cpp` (fat / fat64 slices, load commands, sections as segments, nlist
+  symbols with raw names, exports trie, entry from `LC_MAIN` / `LC_UNIXTHREAD`, `LC_FUNCTION_STARTS`,
+  `__unwind_info` starts + encodings, `LC_DATA_IN_CODE` → `Image.data_ranges`, init / term pointers and offsets,
+  dylibs / rpaths / UUID / code-signature listing; side tables in `MachoInfo`), `macho_fixups.cpp` (rebase / bind /
+  lazy / weak opcodes, chained fixups `PTR_64` / `64_OFFSET` / `32` / `32_FIRMWARE` / kernel cache formats with all
+  three import formats, indirect symbols → stub names + pointer imports, classic `LC_DYSYMTAB` relocations,
+  `MH_OBJECT` x86-64 + i386 relocations with synthetic `__extern` slots), `macho_objc.cpp` (classes, categories,
+  pointer + relative method lists, ivars, properties, sel / class / super refs, `__cfstring`, lld selector stubs),
+  `analysis/objc.cpp` (`objc_msgSend` call site → selector table), dyld shared cache images by path (single-file
+  caches). Not done: ObjC1 (i386 macOS fragile ABI), `__eh_frame` FDE starts (dbg/dwarf hook: `MachoInfo.eh_frame`),
+  split (sub-file) shared caches and cross-image stub resolution, `.a` archives (ar code), dSYM, libSystem types.
 - **M11 — Breadth**: signature format + generator + matcher with bundled CRT / libc / C++ runtime sets,
   search (bytes / text / regex / scalars / instruction patterns), assembler + patching + patched-file export,
   exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
   projects.
+  *Done (library + tests, 2026-12-01; signatures and cross-program navigation still open):* `search/` (byte
+  patterns with `??` / nibble / `&mask` / bit wildcards on an AVX2 + scalar scanner, ASCII / UTF-16 text,
+  Pike-VM regex over bytes and strings, scalars, instruction text patterns with `?` / `*` / globs and `;`
+  sequences, names; capped pages with a resume cursor), `arch/asm.*` (Intel-syntax assembler on the Zydis
+  encoder: all register classes, memory / rip-relative / segment / EVEX decorators, labels with branch
+  relaxation, `db`–`dq`, resolver callback for symbols; 100 % of fixture instructions round-trip),
+  `export/patch.*` (merged patch model, quick patches, rva → file offset apply, PE checksum, file writer),
+  `export/` listing / JSON / BinExport2 / C-header + pseudo-C hooks, `export/symmap.*` (`.map`, `nm`, lists).
+  Not wired yet: CLI / MCP commands (command table, M3), database storage of patches / imported names.
 - **M12 — Diffing**: function matching, diff views, annotation porting, local similarity corpus, op-log
-  export / import / merge.
+  export / import / merge. *Core done 2026-12-01* (`src/diff/`): per-function features (exact / masked /
+  mnemonic hashes, WL CFG hash, loops, degree + instruction-class histograms, string / import / constant refs,
+  callees / callers / call order, MinHash), matching in rounds with reason + score, block / instruction diff,
+  annotation porting (function / code / data), MinHash-LSH corpus file, op-log merge; `src/app/diff_view.*`
+  (tables + side-by-side diff, `diff_view_draw`, not hooked into the GUI yet); dev tool `pg-diff`. Numbers in §14.
+  Still to do: CLI / MCP rows (`diff`, `diff_function`, `port_annotations`, `corpus add / query`, `oplog merge`) once
+  the command table exists, GUI hook-up, graph / decompiler diffs, op-log export / import against the database.
 - **Later** (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
 
 Each milestone ends warning-free in both presets, with CLI golden tests passing and the fixture accuracy
@@ -688,23 +747,55 @@ thresholds (§11) at or above the previous level.
 ## 9. Command table (api/)
 
 ```cpp
-enum ArgType : u8 { ARG_ADDR, ARG_NAME_OR_ADDR, ARG_STRING, ARG_U32, ARG_BOOL };
-struct ArgDesc { const char* name; ArgType type; bool required; const char* help; };
-struct CmdOut;                                    // text + JSON writer, size-capped
-typedef bool (*CmdFn)(Program*, const CmdArgs*, CmdOut*);
+enum ArgType : u8 { ARG_ADDR /* VA or name */, ARG_STRING, ARG_U32, ARG_BOOL };
+enum ArgFlags : u8 { ARGF_REQUIRED = 1, ARGF_POSITIONAL = 2 };
+struct ArgDesc { const char* name; u8 type; u8 flags; const char* help; const char* alias; };
+struct CmdOut;                                    // text or JSON from one code path, size-capped
+struct CmdCtx;                                    // program + analysis + database + source (GUI / CLI / agent)
+typedef bool (*CmdFn)(CmdCtx*, const CmdArgs*, CmdOut*);
 struct CmdDesc {
-    const char* name;                             // "list_functions" (MCP) / "funcs" (CLI alias)
-    const char* cli;
+    const char* name;                             // "list_functions" (MCP tool)
+    const char* cli;                              // "funcs" (CLI subcommand)
     const char* help;
+    u8 group;                                     // CG_PROGRAM / LISTS / CODE / EDIT / DATABASE / PROJECT
     const ArgDesc* args; u32 arg_count;
-    u32 flags;                                    // CMD_MUTATES, CMD_NEEDS_PROGRAM, CMD_SLOW
+    u32 flags;                                    // CMD_MUTATES, CMD_NO_PROGRAM, CMD_SLOW, CMD_CLI_HIDDEN, CMD_MCP_HIDDEN, CMD_PAGED
     CmdFn fn;
 };
-extern const CmdDesc g_cmds[];
+CMD_REGISTER(desc);                               // self-registering row, any .cpp under src/
 ```
 
-CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs` and generates
-`inputSchema` from `ArgDesc`; the GUI palette lists `g_cmds` and opens a small argument form.
+CLI parses argv into `CmdArgs` (positional args in table order, `--name value`, `--name=value`, bool flags);
+MCP parses `tools/call` arguments into `CmdArgs` and generates `inputSchema` from `ArgDesc`; the GUI palette lists
+`cmd_at(0 .. cmd_count())` and opens a small argument form (or runs `cmd_run_line`). `cmd_invoke` checks required
+arguments and the open program, runs the row, re-runs the analysis when the edit touched functions / defines, and
+closes the output.
+
+**Adding a command** (no shared file to edit): in the area's own `.cpp` (e.g. `src/decomp/cmds.cpp`):
+
+```cpp
+static const ArgDesc s_args[] = {
+    { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Function (VA or name)" },
+    PAGING_ARGS,                                  // cursor + limit, for lists
+};
+static bool cmd_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    Rva rva;
+    if (!arg_addr(ctx, args, "address", &rva, o)) return false;     // error text already set
+    out_text(o, "...");                           // text only (labels, separators)
+    out_hex(o, "address", ctx_va(ctx, rva));      // field: text %016llX / JSON "0x..."
+    out_str(o, "name", "...", -20);               // field with text width (negative: left-aligned)
+    return true;                                  // or out_error(o, "...")
+}
+static const CmdDesc s_decompile = { "decompile", "decompile", "Pseudo-C of a function", CG_CODE,
+                                     CMD_ARGS(s_args), 0, cmd_decompile };
+CMD_REGISTER(s_decompile);
+```
+
+Lists use `Pager` (`pager_init` / `pager_take` per matching item / `pager_end`): `cursor`, `limit` and the output cap
+give `next_cursor`. Edits go through the `db_*` functions with `ctx->source`, so they are undoable and listed by
+`history`. Rows register at static init; `cmake/api.cmake` links `peregrine_core` with `/WHOLEARCHIVE` so rows in
+otherwise unreferenced objects are kept. Golden outputs (`tests/test_api.cpp`, `tests/golden/`) pin the text of
+the main commands; new rows can add a `GOLDEN[]` line.
 
 ## 10. Knowledge / pitfalls
 
@@ -737,6 +828,14 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - A lone `int3` reached by flow is `__debugbreak()` (`DbgBreakPoint: int3; ret`) and continues; runs of `CC` are
   padding and stop the flow.
 - The K: drive is a ReFS Dev Drive VHD (ez-pc-bench PLAN §2): fine for builds, never use it for I/O timing.
+- ImGui 1.92.8 swapped `ImDrawList::AddRect`'s last two parameters (`rounding, thickness, flags`); the old order is
+  a deleted overload, so `AddRect(a, b, col, r, 0, t)` no longer compiles.
+- ImGui focuses a window the first time it appears: panels added after the listing stole the keyboard focus (and the
+  selected dock tab) until they got `ImGuiWindowFlags_NoFocusOnAppearing`.
+- GUI screenshots from PowerShell: call `SetProcessDPIAware()` first, otherwise `GetWindowRect` is DPI-virtualized
+  and the PrintWindow capture is cropped (1382 instead of 1728 px wide at 125 %). Posted mouse clicks only land when
+  each `WM_LBUTTONDOWN` / `UP` is preceded by a `WM_MOUSEMOVE` posted back to back (the real cursor is elsewhere, so
+  the backend gets `WM_MOUSELEAVE` right after the move).
 - Freestanding cross-format fixtures: `clang --target=x86_64-linux-gnu -ffreestanding -c` + `ld.lld -e _start`
   works with no sysroot; Mach-O: `--target=x86_64-apple-macos11` + `ld64.lld -arch x86_64 -platform_version
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
@@ -757,6 +856,77 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   immediates of `mov` / `push` that land in a segment become offset xrefs (non-PE formats only).
 - `llvm-lib` stores full input paths as member names; import libraries also hold three long-format descriptor
   objects (`__IMPORT_DESCRIPTOR_*`, `__NULL_IMPORT_DESCRIPTOR`, `*_NULL_THUNK_DATA`) next to the short imports.
+- Mach-O fixtures: C `start` is the symbol `_start`, so `-e __start` binds the entry to an *undefined* `__start`
+  (LC_MAIN then points at a stub): link with `-e _start`. `-undefined dynamic_lookup` leaves library calls as
+  flat-namespace binds. `-ffreestanding` alone emits `__debug_frame` and no compact unwind: add
+  `-fasynchronous-unwind-tables` for `__unwind_info`. ld64.lld has no `-arch i386`: i386 only as `.o` (and in fat
+  files via `llvm-lipo`); i386 executables are synthesized in the tests. `-fixup_chains` with macOS 13 gives
+  `DYLD_CHAINED_PTR_64` (vmaddr targets), not `64_OFFSET`. ObjC without an SDK: `-fobjc-runtime=macosx` + an
+  `objc_root_class`; lld emits relative method lists (name offset → selref slot) even for macOS 11.
+- Mach-O analysis: clang Darwin puts x86-64 jump tables inside `__text` (marked by `LC_DATA_IN_CODE`) and pads
+  between functions with multi-byte NOPs, not `CC`: tail-jump targets aren't recognised by the padding rule, so
+  stripped binaries without function starts / unwind info lose tail-called leaves. i386 PIC code uses
+  `call $+5; pop reg` (not a call: discovery keeps it as a plain instruction) and `[reg + sym - pic]` operands
+  whose object relocations are `SECTDIFF` pairs already resolved in the bytes. `__stub_helper` entries are reached
+  only through lazy pointers and show up as small `D` functions.
+- Mach-O objects keep the section addresses the assembler assigned (base 0); only `extern` relocations need
+  patching (x86-64: the field holds the addend only; i386: the value relative to address 0). Undefined symbols and
+  x86-64 `GOT_LOAD` targets get synthetic pointer slots in an `__extern` segment after the sections.
+
+- Diffing: identical bytes don't mean the same function when they encode addresses. x86 `mov eax, offset X; ret`
+  getters match the *wrong* getter in the next version once data moved by one slot; only functions without
+  outside address operands may match on exact bytes (the rest go through masked hashes + address order).
+- Diffing: MSVC x64 indexes switch / lookup tables image-base-relative (`lea rbp, __ImageBase` then
+  `[rbp+rax*4+table_rva]`): the disp32 is an RVA, not an address, and has no relocation — mask it as one.
+- Diffing: ntdll syscall stubs differ only in the service number, which shifts when calls are added; without names
+  stub N of A matches stub N of B (a different call). Names (exports) fix it; keep the name round first.
+- Diffing: Windows component store keeps several versions of system DLLs
+  (`C:\Windows\WinSxS\amd64_microsoft-windows-kernel32_*\kernel32.dll`, ntdll, user32, shell32, d3d12core ...):
+  real version pairs for accuracy (exports by name = ground truth when matching runs with names off).
+- Static self-registration (`TEST()`, `CMD_REGISTER`) in a static library: the linker drops object files nothing
+  references, rows and all. `peregrine_core` is linked with `/WHOLEARCHIVE` (`cmake/api.cmake`).
+- Named pipes opened without `FILE_FLAG_OVERLAPPED` serialize I/O per handle: a blocking `ReadFile` on one thread
+  stalls a `WriteFile` on another. The `--attach` bridge uses overlapped I/O; the host reads then writes on one
+  thread. Between two pipe instances a connecting client sees `ERROR_FILE_NOT_FOUND` (retry), and
+  `CancelSynchronousIo` issued while the thread is not inside a read is lost (retry until the thread exits).
+- lld embeds the absolute PDB path in the RSDS record: `.rdata` sizes, string lists and the timestamp then differ
+  per checkout. Fixtures link with `/PDBALTPATH:%_PDB%` (file name only) so golden outputs match in every worktree;
+  the PDB GUID still differs per build directory (golden tests drop the `pdb` / `timestamp` / `size` lines).
+- Git checks text out with CRLF here (`core.autocrlf=true`): golden files are compared with `\r` removed.
+- MCP stdio: stdout carries only protocol lines (set to binary mode, no `\r\n` translation); diagnostics go to
+  stderr. A last request line without `\n` at EOF is still handled.
+- Zydis encoder: immediates are taken as 64-bit signed values, so `cmp eax, 0xFFFFFFFF` must be passed as -1
+  (the assembler retries with the value sign-extended from the operand width). It also picks the shortest form,
+  which means 16-bit addressing (`67` prefix) for small absolute addresses in 32-bit mode (`fs:[0]`) and
+  `67 A1 moffs32` for `gs:[0x30]` in 64-bit mode: the assembler encodes a 32-bit placeholder / rewrites to
+  `8B 04 25 disp32`. Exclude MVEX (Knights Corner) from `allowed_encodings`, or zmm requests can encode as MVEX.
+  EVEX requests list the mask register as an operand right after the destination (k0 when unmasked).
+- The Zydis Intel formatter omits memory sizes it considers implied (`mov rax, [x]`, `call [x]`, even
+  `dec [x]`): text compared after a round trip can hide a size change. Search formats with `FORCE_SIZE`; the
+  assembler tries dword before qword for open sizes and the stack width for call / jmp / push / pop.
+- MSVC emits `8B /r` (mov reg, r/m) where the Zydis encoder picks `89 /r`; both are valid, so byte-exact
+  round trips are ~81 % (x64) / ~88 % (x86) and the rest re-format to the same text.
+- DWARF producers: llvm-dwarfdump prints the *linkage* name for `DW_AT_abstract_origin` / `DW_AT_specification`
+  targets; C++ constructors / destructors have concrete `C2` / `D2` DIEs whose specification is the `C4` / `D4`
+  declaration. With `-fdebug-types-section` the declarations in type units carry only `DW_AT_signature` (no
+  name): resolve through the signature. clang -gsplit-dwarf writes the absolute `.dwo` path into `DW_AT_dwo_name`.
+- Linked executables mark discarded code with address 0 (lld) or -1 / -2 tombstones in DWARF, FDEs and line
+  sequences; relocatable objects legitimately start at 0 (the readers treat 0 as dead only when the file has a
+  non-zero image base). DWARF 2 / 3 `DW_AT_bit_offset` counts from the MSB of the storage unit.
+- MinGW (MS ABI) bitfields start a new unit when the declared type changes (`struct flags` is 16 bytes there, 8 with
+  SysV). Clang emits `.debug_frame` instead of `.eh_frame` for freestanding C unless `-funwind-tables`.
+- C++ EH fixtures without a runtime: define `__cxa_*` / `__gxx_personality_v0` / `_Unwind_Resume` as asm labels;
+  C definitions let clang prove `throw` nounwind and drop the try / catch (no `.gcc_except_table`).
+- Go ≥ 1.26 keeps `moduledata` in `.go.module`, inserts fields after `types` and leaves `typelinks` empty (type
+  names would need a walk of `.go.type`); its DWARF is zlib-compressed (`SHF_COMPRESSED`); assembly functions are
+  `name.abi0` in the ELF / COFF symbol table but plain `name` in pclntab.
+- PDB: identical-code folding puts several `S_GPROC32` at one address (lookups must allow duplicates). Compiler
+  (type-server) PDBs of static libs have no DBI stream. Publics in section 0 are absolute (`__guard_flags`).
+  Line numbers 0xFEEFEE / 0xF00F00 are "always / never step into" (`ASI` / `NSI` in `llvm-pdbutil`). A C forward
+  reference (no unique name) must resolve to a C++ definition that has one. `S_FILESTATIC` carries def-ranges like
+  `S_LOCAL`; recent MSVC adds `S_REGREL32_INDIR`, `S_DEFRANGE_REGISTER_REL_INDIR` and the undocumented
+  `S_DEFRANGE_{CONSTVAL,GLOBALSYM}_ON_ENTRY` (0x117F / 0x1180). MSVC cuts type names > 4 KB and appends an MD5.
+  The authoritative CodeView constant list is in the LLVM install: `include/llvm/DebugInfo/CodeView/*.def`.
 
 ## 11. Testing
 
@@ -849,6 +1019,130 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — `main` of stripped ELF executables comes from the `_start` stub (decoded, not pattern-scanned):
   rdi / last push before the call to `__libc_start_main` (import, `@plt` stub or symbol); for musl static
   binaries (`jmp` to an unnamed function) only when rcx and r8 (init / fini) also point at code.
+- 2026-12-01 — **Mach-O layout**: `Image.segs` are the mapped *sections* (`__text`, `__stubs`, `__cstring`, ...; flags
+  from the section attributes, so only instruction sections are code), plus section-less segments except
+  `__LINKEDIT`; full segment / section names and everything Mach-O-only live in `MachoInfo` (`fmt/macho.h`,
+  `Image.macho`). Base = lowest mapped vmaddr (`__PAGEZERO` skipped), span ≤ 4 GiB. Symbol names drop one leading
+  `_`; `MachoInfo.raw_names` keeps the file's spelling. Imports are per pointer slot (`Import.iat` = GOT / lazy
+  pointer / chained bind), `Import.dll` = dylib leaf name or `flat-namespace`; stubs are `ISYM_FUNC` symbols
+  named after their target (the analysis makes them `j_<name>` thunks).
+- 2026-12-01 — Image gains `data_ranges` (known data inside code, from `LC_DATA_IN_CODE`; discovery marks them
+  `BF_DATA`) and `macho`. Direct calls to an import slot count as noreturn calls (relocated objects call their
+  undefined symbols' slots); `call $+5` is not a call (i386 PIC base).
+- 2026-12-01 — ObjC: metadata is parsed at load time (`fmt/macho_objc.cpp`) so method IMPs are seeds named
+  `-[Class sel]` / `+[Class(Category) sel]` and ref slots are `selRef_` / `classRef_` / `superRef_` / `cfstr_`
+  symbols. Send resolution runs at the end of `analysis_run` (`analysis/objc.cpp`): a per-block register scan
+  (`x86_reg_ops` in `arch/x86.cpp`) tracks selref loads into `rsi` (x86-64) or `[esp+4]` (i386, with the PIC
+  base) and registers holding `objc_msgSend`; result `Analysis.objc_sends` (call → selref + selector, tail / super /
+  stub flags) for the listing and the decompiler. Selector stubs (`objc_msgSend$sel`) are named by decoding
+  `__objc_stubs`.
+- 2026-12-01 — dyld shared cache: only single-file caches (macOS ≤ 11 layout); an image opens by path or leaf name
+  through `LoadOptions.member`, its `__LINKEDIT` stays unmapped (shared, huge) and linkedit data is read from the
+  cache file. Cross-image stub resolution and split caches (`.01` ... sub-files) wait for projects (M11).
+
+- 2026-12-01 — **Diff matching** (M12): rounds over unmatched functions only — unique exact bytes (functions without
+  outside address operands), names, import thunks, string / import sets and single-use strings / imports, masked
+  bytes + CFG hash, mnemonic sequence, CFG shape + coarse histogram; then call-graph propagation (mutual best callee /
+  caller pairs, call-order gaps between matched call sites) to a fixpoint; equal-size duplicate groups paired in
+  address order; fuzzy remainder from MinHash LSH buckets, greedy by score >= 0.55. "Identical" = same masked bytes,
+  CFG hash and instruction count. Grouping by radix-sorted keys, no hash maps. Deterministic (ties by id).
+- 2026-12-01 — Diff features are computed per diff (≈ 13 ms per MB of code, release), not stored in the database;
+  the corpus stores its own POD records (`PGSIMC1`: header, programs, entries with 64 one-permutation MinHash slots,
+  names). The LSH index (16 bands × 4 slots) is rebuilt on load.
+- 2026-12-01 — Op-log merge without a base: ops present in both logs are shared history; a (rva, kind) changed by
+  both sides to different final values is a conflict, resolved last-writer-wins (time, then author) and listed.
+- 2026-12-01 — Annotation porting maps function annotations through the match, code annotations through the
+  instruction alignment (ordinal for identical functions, LCS for changed ones), data annotations through the
+  address operands of aligned instructions that reference them.
+- 2026-12-01 — **User tables share one record shape** `UserRec { Rva rva; u32 sub; u32 v0, v1; }` sorted by
+  (rva, sub), per table id (name, comment, bookmark, tag, function, define, prototype; meanings in `db/db.h`) instead
+  of one struct per table: one sorted-insert / binary-search implementation, one `Op` type for the undo log
+  (`old` / `new` value pairs + flags), one blob layout in the `.pgdb`. User strings are interned in the database's
+  string pool (never freed, so undo can restore old offsets).
+- 2026-12-01 — Undo / redo work on **groups** (one user action = one group, e.g. a define that replaces overlapping
+  defines); a new edit drops the redo tail; no-op edits aren't logged. Undo isn't itself an op. Each op stores its
+  source (gui / cli / agent) and a UTC time; `history` lists them so agent edits are reviewable.
+- 2026-12-01 — **Re-analysis with user edits**: `analysis_run(..., const AnalysisOptions*)` takes user function
+  starts (`FN_USER` seeds, optional explicit end: unowned code up to it joins the function), deleted starts (never a
+  function; unowned code joins the previous function), code seeds and data / string / undefined ranges (marked
+  `BF_DATA` before discovery so they are never decoded; strings forced in the strings pass). The whole analysis is
+  re-run (milliseconds on the fixtures); incremental re-analysis waits until it is needed.
+- 2026-12-01 — **`.pgdb` v1** = 128-byte header (magic, version, input size + SHA-256 via BCrypt, save time) + table
+  directory `{ id, elem_size, offset, count }` + 64-byte aligned blobs: input path, string pool, meta (undo position),
+  op log, one blob per user table. Loads copy the user tables out of the mapping (they are edited), re-sort / dedupe
+  them and drop ops naming unknown tables; an input hash mismatch loads with a warning. Auto tables are recomputed on
+  open (table ids >= 100 reserved for caching them later). Records may grow: readers copy the known prefix.
+- 2026-12-01 — Databases live next to the binary as `<file>.pgdb`; CLI edits save automatically (`--no-save`,
+  `--no-db`); the MCP stdio server saves a dirty database when stdin closes and before `open_binary` switches files.
+  Projects (`.pgproj`) are small JSON files listing programs (paths relative to the project) with their `.pgdb`.
+- 2026-12-01 — **Commands register themselves** (`CMD_REGISTER`), like tests, instead of one `g_cmds[]` array:
+  14 parallel agents add rows without touching a shared file. Order for help / tools/list / palette: group, then CLI
+  name. MCP tool names are the `name` field (`list_functions`); CLI aliases (`funcs`) aren't tool names.
+- 2026-12-01 — **Output**: commands write fields through `CmdOut` (`out_str` / `out_hex` / `out_u64` + `out_text`
+  for text-only decoration); the same code renders text (CLI, MCP default: compact, LLM-friendly) and JSON (`--json`,
+  MCP `json: true` + `structuredContent`). Addresses are JSON strings (`"0x140001000"`): 64-bit VAs exceed 2^53.
+  Lists page with `cursor` / `limit` and stop at the context's output cap with `next_cursor`. MCP defaults: limit 100,
+  cap 32 KiB per result (hard cut at 256 KiB for non-list text).
+- 2026-12-01 — **MCP protocol**: we implement 2025-11-25 (latest known) and accept 2025-06-18, 2025-03-26 and
+  2024-11-05: `initialize` echoes a supported requested version, else answers 2025-11-25. Capabilities: `tools`
+  only (`listChanged: false`). Tool input errors are tool results with `isError: true`; unknown tools are JSON-RPC
+  `-32602`; unknown methods `-32601`; JSON-RPC batches are answered (2025-03-26 clients). Tools carry
+  `annotations` (`readOnlyHint` false for edits) and accept `json: true`.
+- 2026-12-01 — **GUI attach** (answers the §13 question): the GUI hosts MCP on `\\.\pipe\peregrine-mcp-<pid>`
+  (DACL: current user only, remote clients rejected); `peregrine-cli mcp --attach [pid]` bridges stdio ↔ pipe and
+  ends after a private flush request is answered, so no reply is lost when stdin closes. Messages run through the
+  front end's `with_ctx` callback (GUI: on the UI thread between frames), one `McpServer` state per pipe client.
+
+- 2026-12-01 — **Graph layout (M5)**: own layered layout, no library. Layering = longest path + a sinking pass (a
+  node with more out- than in-edges moves down next to its highest successor) instead of network simplex: linear, and
+  CFGs (one source, mostly forward edges) gain little from the exact optimum. The root (entry block) is forced on top
+  by reversing edges into it. Back edges get a lane of dummies from the target's layer to the source's layer (end
+  dummies sit right of their nodes), so they leave the source downwards and enter the target from above like forward
+  edges (IDA style). X by Brandes-Köpf (median of 4 alignments keeps the separations); edges orthogonal, every
+  horizontal run packed into tracks per channel (first-fit by left end); channel height follows its track count.
+- 2026-12-01 — Graph GUI: Graph, Call graph and Calls are separate docked panels (tabs next to Listing / Xrefs);
+  `Space` switches keyboard focus between Listing and Graph and both follow one shared cursor. Layout units are
+  pixels of the mono font at the current UI zoom (cache key includes the font size); text is drawn at integer pixel
+  sizes below 100 % and as bars under 5 px. Ctrl+Wheel reaches the graph through `views_zoom` (the shell eats it before
+  ImGui); keyboard zoom stays UI zoom. The call graph includes imports as external nodes; tail jumps to another
+  function's start count as calls (flagged).
+- 2026-12-01 — Search results are flat `SearchHit { rva, len, aux, kind }` arrays sorted by address, capped per
+  page; the cursor is the address of the first unreported hit (names: the rank offset). Text search compiles to
+  a masked byte pattern (ASCII letters fold with mask 0xDF), so all byte-level search shares one scanner.
+- 2026-12-01 — Own regex engine is a Pike VM (leftmost-first, no backreferences / lookaround) with a first-byte
+  filter: linear time on untrusted data, no catastrophic backtracking. `.` excludes `\n`; `^` / `$` anchor the
+  subject (one string or one search range).
+- 2026-12-01 — Assembler: statements separated by newlines or `;`, comments `#` / `//`. A bare `[address]` is
+  rip-relative in 64-bit mode when reachable (as the disassembler prints it), except with `fs:` / `gs:`.
+  Labels are resolved by repeating passes until addresses are stable (max 16).
+- 2026-12-01 — Patch model keeps original + new bytes per merged range relative to the loaded image; undo
+  belongs to the database op log (M3), which records `patch_read` before / data after each `patch_write`.
+  Export maps rva → file offset through `Segment.file_off` (PE headers 1:1); zero-filled bytes are an error.
+- 2026-12-01 — BinExport2 written by hand (no protobuf dependency): unpacked repeated scalars as in the .proto,
+  addresses omitted for instructions that follow their predecessor, call graph = functions + IMPORTED vertices
+  at the import slots (with Library entries), operands as size-prefix → register / immediate / `[` + `*` trees.
+  Validated by our own wire-format reader in the tests (BinDiff itself not available here).
+- 2026-12-01 — `export/json.cpp` has a private JSON writer (escaping, invalid UTF-8 → U+FFFD); merge with the
+  `mcp/` JSON writer once both exist.
+- 2026-12-01 — **Debug readers take raw sections** (`DwarfSections`: byte ranges + load addresses), found by an own
+  bounds-checked ELF / Mach-O / PE section walker in `dbg/dwarf/elf_sections.cpp`, so DWARF / CFI / Go work
+  before and independent of the format loaders, and the same code serves ELF, dSYM, MinGW PE and `.dwo` files.
+- 2026-12-01 — DWARF output = flat POD tables in one arena (`dwarf.h`), ids not pointers, names in an own string
+  pool; DIE references (types, origins, specifications, signatures, static members) are collected as fix-ups during
+  one walk and resolved by binary search over sorted DIE keys. Type records stay DWARF-shaped (kind + target +
+  side tables for members / enumerators / params / dims) for a later conversion into `types/`.
+- 2026-12-01 — Split DWARF is opened in one pass with the `.dwo` sections passed in (`dwarf_open(d, main, dwos,
+  n)`): split units take the skeleton's `.debug_addr`, base address and line table. `.dwp`: later.
+- 2026-12-01 — Compressed debug sections go through a hook (`dwarf_set_decompressor`) until inflate / zstd land.
+- 2026-12-01 — Go fixtures are built by the local Go toolchain when found (`GOTOOLCHAIN=local`, `CGO_ENABLED=0`);
+  the tests skip them otherwise. Older pclntab layouts are covered by handcrafted tables.
+- 2026-12-01 — **PDB is parsed eagerly** into flat tables in the `Pdb`'s own arena (strings point into stream
+  bytes; consecutive-block streams are used straight from the mapping). `program_open` loads the matching PDB
+  unless `LoadOptions.no_debug_info` (`program_open_buffer` never does); the fixture accuracy table measures the
+  analysis alone, `tests/test_pdb.cpp` measures it with PDB seeds. Symbol names per address: procedure (undecorated)
+  > data > thunk > public (x86 C decoration stripped, C++ names stay decorated until the demangler exists). Seeds:
+  procedures + function publics (`FN_PDB`); never-returning procedures join the noreturn set. Inline-site lines are
+  decoded with clang's annotation semantics (MSVC separated-code ranges not verified).
 
 ## 13. Open questions
 
@@ -932,3 +1226,126 @@ non-PIE: no relocations). Real Linux binaries from the local WSL install (not co
 ELF load itself is 1–4 ms. Unresolved indirect jumps (932 in libd3d12core) are x64 PIC switch tables (M4 / switch
 agent). Fuzzing (`PG_FUZZ_ELF=N`, 12 ELF / COFF / ar fixtures): 84 000 mutated inputs, 0 crashes, ~0.3 ms each;
 every test run does 150 per file.
+### M12 diffing (2026-12-01, release, warm file cache)
+
+Function matching (`peregrine-tests`, `pg-diff`). Precision / recall against PDB procedure names (names unique
+in both PDBs); real DLLs with names off, exports by name as ground truth:
+
+| Pair | Functions A / B | Matched (changed) | Accuracy | Features + match |
+|---|---|---|---|---|
+| basic x64 /O2 vs itself | 533 / 533 | 533 (0), all identical | 100 % | 6 ms |
+| basic x64 /O2 vs /Od | 533 / 534 | 526 (11) | precision 100 %, recall 98.7 % (user `fx_`: 100 % / 56 %) | 6 ms |
+| cpp x64 /O2 vs /Od | 700 / 712 | 695 (16) | precision 100 %, recall 99.4 % (user: 100 % / 71 %) | 10 ms |
+| diff_a vs diff_b (x64, x86) | 533 / 533, 570 / 570 | 529 (4), 566 (4) | changed / removed / added exactly the edited ones | 6 ms |
+| kernel32 vs a 2-byte patched copy | 2 700 / 2 700 | 2 700 (2) | the 2 patched functions changed, rest identical | 32 ms |
+| kernel32 26100.1591 vs .9974 | 2 618 / 2 700 | 2 608 (156) | exports 1 472 / 1 473 (99.9 %) | 39 ms |
+| ntdll 26100.9711 vs .9974 | 4 774 / 4 803 | 4 767 (39) | exports 2 501 / 2 513 (99.5 %, syscall stubs); 100 % with names | 99 ms |
+| user32 26100.1591 vs .9818 | 2 890 / 3 285 | 2 798 (274) | exports 979 / 1 034 (94.7 %); 99.7 % with names | 51 ms |
+| shell32 26100.9711 vs .9974 (8 MB) | 32 467 / 32 316 | 31 661 (3 359) | exports 474 / 475 (99.8 %) | 640 ms |
+
+shell32 end to end (load + analysis of both + diff): 2.2 s, inside the < 5 s target for 10 MB without threads.
+/O2 vs /Od user functions are the hard case (inlining, reordered calls, switch / pointer-table code): unmatched
+rather than wrong. Corpus: 2 400 functions from 5 fixtures, every query of basic /O2 finds an identical function
+first (0.008 ms per query); /O2 user functions against an /Od-only corpus: right function top-1 2 / 15, top-5 6 / 15
+(no IR features yet).
+### M10a Mach-O (2026-12-01, release)
+
+Function starts in `__text` vs `llvm-nm` of the unstripped build; the analysed file is the `llvm-strip`'ed copy
+(objects: as compiled). `peregrine-tests "macho accuracy"`:
+
+| Fixture (x86-64 unless noted) | nm functions | Recall | Precision |
+|---|---|---|---|
+| basic /O2, /O0, chained fixups, no `LC_FUNCTION_STARTS` (unwind info only) | 18 | 100 % | 100 % |
+| basic /O2 bare (no function starts, no unwind info, only `start` exported) | 18 | 83.3 % | 100 % |
+| dylib (exports trie, constructor) | 4 | 100 % | 100 % |
+| ObjC (dyld info / chained fixups; method IMPs from metadata) | 10 | 100 % | 100 % |
+| basic `.o` x86-64 / i386 (relocations applied) | 18 | 100 % | 100 % |
+
+Bare misses: two leaves reached only by tail `jmp` after NOP padding and the unreferenced export (gap analysis,
+M4). The fixtures are tiny: load ≈ 0.5 ms, full analysis < 1 ms. ObjC fixture: 4 classes / categories,
+9 methods, all 9 `objc_msgSend` sites resolved (6 through a register holding `objc_msgSend`, 1 tail send). Fuzzing: 20 000
+mutated Mach-O inputs (2 500 per fixture: executables, chained fixups, dylib, ObjC, x86-64 / i386 objects, fat),
+0 crashes, ~3 ms each; every test run does 150 per file (`PG_MACHO_FUZZ=<n>` for long runs).
+
+### M3 core (2026-12-01, release, warm file cache)
+
+| Operation | ntdll.dll x64 (2.5 MB) | shell32.dll x64 (7.8 MB) |
+|---|---|---|
+| `peregrine-cli funcs --limit 1` (process start, load, analysis, no database) | 0.16–0.20 s | 0.70–0.84 s |
+| Same with a `.pgdb` of 300 ops (SHA-256 check + re-analysis with user edits) | 0.18–0.22 s | 0.80–0.81 s |
+| MCP stdio session: initialize + 200 `list_functions` pages (JSON) + 300 edits + save on exit | 0.28 s | 1.16 s |
+
+A tool call costs well under 1 ms after the open; the open is the analysis (§14 M1). `.pgdb` with 300 ops: 16 KB.
+Tests: 18 golden CLI outputs, scripted MCP sessions in-process / over the stdio executable / over the named-pipe
+host + bridge, 300 mutated `.pgdb` files per run (0 crashes).
+
+### M5 (2026-12-01, release, graph layout)
+
+| Input | Functions | Total | Slowest | Crossings (sum) |
+|---|---|---|---|---|
+| 11 fixtures, every function | 6 188 | 74 ms | 3.1 ms (540 blocks) | 7 101 |
+| ntdll.dll x64, every function | 4 803 | 123 ms | 10.9 ms (2 093 blocks) | 11 471 |
+| synthetic CFG, 500 blocks / 765 edges | 1 | 4.2 ms | (299 layers, 4 986 dummies) | 627 |
+
+Target was < 20 ms for a 500-block function. Transposition after each barycenter sweep cut crossings by 6–9 % (fixtures
+7 764 → 7 101, ntdll 12 176 → 11 471) for ~1.5× ordering time. Every layout is checked for overlapping nodes, edges
+starting on the source's bottom / ending on the target's top, orthogonal segments, and (up to 400 blocks) edges
+passing through nodes: 0 failures. Call graph of ntdll (84 k xrefs -> 12 783 call edges): ~10 ms, once per generation.
+
+### M11 search / assembler / patching / export (2026-12-01, release, warm cache)
+
+ntdll.dll x64 (2.4 MB mapped, `peregrine-tests benchmark`):
+
+| Operation | Hits / size | Time |
+|---|---|---|
+| Bytes `4C 8B D1 B8 ?? ?? 00 00 F6 04 25` (syscall stubs), AVX2 / scalar | 509 | 0.07 / 0.12 ms |
+| Text `ntdll`, ASCII + UTF-16, case-insensitive | 15 | 0.2–0.4 ms |
+| Regex `Rtl[A-Z][a-z]+Heap` over the image | 26 | 1–3 ms |
+| Instruction pattern `mov ?, qword ptr [rip+?]` (formats every `mov`) | 1 966 | 83 ms |
+| Scalar `0xC0000005` (full decode of every instruction) | 14 | 36–54 ms |
+| BinExport2 | 8.6 MB | ~100 ms |
+| Listing text | 30 MB | ~290 ms |
+| Project JSON | 1.5 MB | 9 ms |
+
+Assembler round trip (format every analysed instruction → assemble at the same address): 179 k instructions of
+six fixtures (x64 + x86), 100 % reproduce the same text, 81–89 % byte-exact (the rest are equivalent encodings:
+`89 /r` vs MSVC's `8B /r`, short vs near jumps, `66 90`). 44 handwritten cases match llvm-mc bytes. PE checksum
+matches the stored CheckSum of ntdll.dll.
+
+### M9 debug info: DWARF / CFI / Go (2026-12-01, release)
+
+Fixtures (`tests/fixtures/dwarf.cmake`): `dwarf_basic.c` / `dwarf_cpp.cpp` freestanding, x86-64 + i686 ELF
+(DWARF 2 / 3 / 4 / 5, 64-bit DWARF, `-O0` / `-O1` / `-O2`, `-fdebug-types-section` v4 + v5, `-gsplit-dwarf`), MinGW PE,
+Mach-O object, stripped binary + `--only-keep-debug` file (debuglink + build-id tree), zlib-compressed copy; Go
+1.27 hello world for linux/amd64, linux/386, windows/amd64.
+
+| Check (`peregrine-tests`) | Result |
+|---|---|
+| Subprograms / inlined instances, variables, types by DIE offset vs `llvm-dwarfdump --debug-info` (13 files + `.dwo`) | all equal: names, linkage names, low / high, counts of members / enumerators / dims / params |
+| Line rows vs `--debug-line` | identical sets (addr, line, column, end_sequence) |
+| FDE ranges and every CFA row vs `--eh-frame` (`.eh_frame` and `.debug_frame`, 9 files) | all equal; `.eh_frame_hdr` table matches |
+| LSDA of `guarded()` | landing pads inside the function, catch types = `_ZTIi` / `_ZTI5Error` (nm), personality resolved through `DW.ref` |
+| Go pclntab vs `llvm-nm` (3 binaries, ~1 600–1 750 funcs) | ≥ 99 % names + entries (asm functions as `name.abi0`), `main.fib` at go_hello.go:15 |
+| Go DWARF (gc compiler, decompressed copy): 51 units, 33 447 DIEs, 69 146 line rows | 8.4 ms; every subprogram matches a pclntab function |
+| Fuzz (section-targeted byte mutations + truncation, DWARF + CFI + Go) | 24 000 inputs (`PG_DWARF_FUZZ=3000`), 0 crashes; 1 790 per normal run, ~0.1 ms each |
+
+Parse time is dominated by the 64 GiB arena reservation on tiny inputs (~0.2 ms per open); pclntab: 0.14–0.19 ms for
+~1 700 functions; CFI: < 0.05 ms per fixture. Not measured yet: a large (> 50 MB) DWARF binary (no local corpus).
+
+### M4 PDB reader (2026-12-01, release, warm cache)
+
+| PDB | Size | Load (all tables) | Breakdown | Contents |
+|---|---|---|---|---|
+| fixture `cpp_x86_o2.pdb` (lld) | 4.1 MB | 4.0 ms | modules 1.6, types 1.1, publics 0.8 | 254 modules, 839 procs, 12 852 lines, 11 672 types, 5 347 ids |
+| `obs64.pdb` (MSVC, local install) | 45 MB | 110 ms | modules 38, types 51, publics 16, DBI 5 | 417 modules, 23 181 procs, 113 k locals, 67 716 lines, 222 031 types, 54 269 ids |
+
+Single-threaded, eager; well inside the "< 2 s for a 50 MB binary" target, so no per-module parallelism yet.
+Cross-checked against `llvm-pdbutil dump` on 5 fixture PDBs (`tests/fixtures/pdb.cmake`) and on `obs64.pdb`
+(`PG_PDB_XCHECK`): identical counts of every symbol record kind, all procedures (address, size, name, noreturn),
+publics, globals, modules, every type / id record (leaf, UDT names, forward-ref targets, sizes, member counts,
+argument type names) and every line / inlinee-line entry. Function recall with PDB seeds: 100 % on all 11
+fixtures (vs 78.8–98 % without) and on obs64.exe (12 664 functions instead of 9 037; analysis 409 ms + 119 ms PDB
+load). Fuzzing: 55 000 mutated fixture PDBs (stream-targeted u32 / interesting values, superblock, random bytes,
+truncation; `PG_PDB_FUZZ=N`, `PG_PDB_FUZZ_SEED`, `PG_PDB_FUZZ_TRACE` for hangs), 0 crashes; one hang found and
+fixed (cyclic type graphs: type names have a step budget, field-list continuations must point backwards). System
+DLLs without local PDBs open and analyse as before.

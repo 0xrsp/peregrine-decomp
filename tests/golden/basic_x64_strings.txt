@@ -1,0 +1,23 @@
+# basic_x64_o2.exe: strings --limit 20
+0000000140019002  ascii    0 refs  "%);=OSa"
+000000014001D1D4  ascii    0 refs  "#Ib?"
+000000014001DF0C  ascii    0 refs  "o ->"
+000000014001EFA4  ascii    1 refs  "||"
+000000014001EFAC  ascii    1 refs  "July"
+000000014001EFB4  ascii    1 refs  "Sunday"
+000000014001EFBC  ascii    1 refs  "Monday"
+000000014001EFC4  ascii    1 refs  "Friday"
+000000014001EFCC  ascii    2 refs  "May"
+000000014001EFD0  ascii    1 refs  " new"
+000000014001EFD8  ascii    1 refs  "Nov"
+000000014001EFDC  ascii    1 refs  "Thu"
+000000014001EFE0  ascii    1 refs  "August"
+000000014001EFE8  ascii    1 refs  "Oct"
+000000014001EFEC  ascii    1 refs  "Sat"
+000000014001EFF0  ascii    1 refs  "Apr"
+000000014001EFF4  ascii    1 refs  "Mar"
+000000014001EFF8  ascii    1 refs  "Sep"
+000000014001EFFC  ascii    1 refs  "Sun"
+000000014001F000  ascii    1 refs  "Jun"
+20 of 728 strings
+(truncated: more with --cursor 20)

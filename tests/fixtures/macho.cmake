@@ -41,6 +41,7 @@ pg_macho_obj(macho_basic_x64_bare macho_basic.c x86_64-apple-macos11 -O2 -fno-as
 pg_macho_obj(macho_basic_i386_o2 macho_basic.c i386-apple-macos10.13 -O2)
 pg_macho_obj(macho_dylib_x64 macho_dylib.c x86_64-apple-macos11 -O2)
 pg_macho_obj(macho_objc_x64 macho_objc.m x86_64-apple-macos11 -O2 -fobjc-runtime=macosx)
+pg_macho_obj(macho_objc_i386 macho_objc.m i386-apple-macos10.13 -O2 -fobjc-runtime=macosx-fragile)
 
 # dyld info (macOS 11 default) and chained fixups (-fixup_chains); one build without LC_FUNCTION_STARTS (compact
 # unwind finds the functions) and a bare one without function starts, unwind info and exports but `start`

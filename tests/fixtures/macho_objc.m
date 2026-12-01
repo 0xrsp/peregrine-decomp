@@ -1,5 +1,6 @@
-// Mach-O ObjC fixture (objc2 ABI, no SDK): a root class, a subclass with a property, a category and sends
-// through objc_msgSend. Built with clang -fobjc-runtime=macosx, linked by ld64.lld with dynamic lookups.
+// Mach-O ObjC fixture (no SDK): a root class, a subclass with a property, categories and sends through
+// objc_msgSend. Built for x86-64 with -fobjc-runtime=macosx (objc2, linked by ld64.lld with dynamic lookups) and
+// for i386 with -fobjc-runtime=macosx-fragile (objc1 __OBJC segment, object only): ivars stay explicit for it.
 int puts(const char* s);
 
 __attribute__((objc_root_class))
@@ -11,7 +12,9 @@ __attribute__((objc_root_class))
 - (int)count;
 @end
 
-@interface Counter : Base
+@interface Counter : Base {
+    int _step;
+}
 @property int step;
 - (void)bump:(int)by;
 @end
@@ -23,6 +26,7 @@ __attribute__((objc_root_class))
 @end
 
 @implementation Counter
+@synthesize step = _step;
 - (void)bump:(int)by { _count += by * self.step; }
 @end
 

@@ -342,12 +342,15 @@ static void check_objc(const char* file) {
     const ObjcClass* base = find_class(mi, "Base");
     const ObjcClass* counter = find_class(mi, "Counter");
     CHECKF(base && counter && find_class(mi, "Counter(Extra)") && find_class(mi, "Counter(Logging)"), "%s: classes", file);
-    CHECKF(mi->objc_class_count == 4 && mi->objc_method_count == 9, "%s: %u classes, %u methods", file,
+    // clang's fragile-ABI output lists the synthesized step / setStep: twice in Counter's method list.
+    const bool objc1 = m.p.img.arch == ARCH_X86;
+    CHECKF(mi->objc_class_count == 4 && mi->objc_method_count == (objc1 ? 11u : 9u), "%s: %u classes, %u methods", file,
            mi->objc_class_count, mi->objc_method_count);
     if (base && counter) {
         CHECK(base->method_count == 3 && base->ivar_count == 1 && !base->super_name);
         CHECK(counter->super_name && !strcmp(counter->super_name, "Base"));
-        CHECK(counter->method_count == 3 && counter->prop_count == 1 && counter->ivar_count == 1);
+        CHECK(counter->method_count == (objc1 ? 5u : 3u) && counter->ivar_count == 1);
+        CHECK(counter->prop_count == (m.p.img.arch == ARCH_X64 ? 1u : 0u));      // objc1 properties: not read
     }
     // Method implementations are named functions even in stripped builds.
     const char* methods[] = { "+[Base alloc]", "-[Base init]", "-[Counter bump:]", "-[Counter setStep:]",
@@ -379,6 +382,7 @@ TEST(test_macho_objc, "macho objc") {
     check_objc("macho_objc_x64.stripped");
     check_objc("macho_objc_x64_cf.stripped");
     check_objc("macho_objc_x64.o");
+    check_objc("macho_objc_i386.o");                    // objc1 (fragile runtime), i386 PIC sends
 }
 
 // i386 executables: ld64.lld can't link them, so build a minimal MH_EXECUTE by hand (__PAGEZERO, __TEXT with

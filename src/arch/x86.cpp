@@ -339,7 +339,7 @@ static u8 gpr_index(ZydisMachineMode mode, ZydisRegister r) {
 }
 
 bool x86_reg_ops(Arch arch, const u8* code, u32 avail, X86RegOps* out) {
-    *out = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    *out = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0xFF, 0xFF, 0 };
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     const ZydisDecoder* dec = decoder(arch);
@@ -374,6 +374,11 @@ bool x86_reg_ops(Arch arch, const u8* code, u32 avail, X86RegOps* out) {
             break;
         case ZYDIS_MNEMONIC_POP:
             if (reg0) out->dst = gpr_index(mode, ops[0].reg.value);
+            break;
+        case ZYDIS_MNEMONIC_PUSH:
+            if (nvis < 1) break;
+            if (reg0) { out->push = 1; out->src = gpr_index(mode, ops[0].reg.value); }
+            else out->push = ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? 2 : 3;
             break;
         case ZYDIS_MNEMONIC_CALL: case ZYDIS_MNEMONIC_JMP:
             if (reg0) out->call_reg = gpr_index(mode, ops[0].reg.value);

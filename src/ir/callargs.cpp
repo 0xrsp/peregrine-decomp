@@ -202,6 +202,24 @@ static u32 low_size(PirFunc* f, u32 v, u32 depth) {
     }
 }
 
+// Widest sub-register write narrower than 4 bytes (`mov al, 1`, `xor al, al`) a return value ends with, through
+// copies and phis; 0 = none. A compiler only writes al before returning when the function returns a byte: the
+// rest of rax is whatever was there, on every path.
+static u32 partial_size(PirFunc* f, u32 v, u32 depth) {
+    const PirOp* d = pir_def(f, v);
+    if (!d || depth > 6) return 0;
+    if (d->kind == P_INSERT && !d->aux2 && d->nsrc == 2 && vsz(f, d->src[1]) < 4) return vsz(f, d->src[1]);
+    if (d->kind == P_COPY) return partial_size(f, d->src[0], depth + 1);
+    if (d->kind != P_PHI) return 0;
+    u32 m = 0;
+    const u32* s = pir_srcs(f, d);
+    for (u32 i = 0; i < d->nsrc; ++i) {
+        const u32 x = s[i] == v ? 0 : partial_size(f, s[i], depth + 1);
+        if (x > m) m = x;
+    }
+    return m;
+}
+
 void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
     u8 kind = proto_ret;
     if (kind == RET_UNKNOWN) {
@@ -215,7 +233,7 @@ void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
         }
         kind = xc ? RET_X87 : ic ? RET_INT : fc ? RET_FLOAT : RET_VOID;
     }
-    u32 size = 0;
+    u32 size = 0, partial = 0;
     for (u32 pass = 0; pass < 2; ++pass) {
         for (u32 i = 0; i < f->ops.count; ++i) {
             PirOp* op = &f->ops.data[i];
@@ -231,8 +249,13 @@ void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
                 u32 ps = low_size(f, v, 0);
                 if (ps > lim) ps = lim;
                 if (ps > size) size = ps;
+                if (kind == RET_INT) {
+                    const u32 pw = partial_size(f, v, 0);
+                    if (pw > partial) partial = pw;
+                }
                 continue;
             }
+            if (partial && partial < size) size = partial;
             if (!size) size = kind == RET_INT ? 4 : 8;
             if (proto_size && kind == RET_INT) size = proto_size;
             const u32 p = pir_peel_low(f, v, size);

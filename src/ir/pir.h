@@ -92,6 +92,7 @@ enum PirOpFlags : u8 {
     OPF_NORET = 4,                  // call never returns
     OPF_TAIL = 8,                   // call is a tail call (jmp to another function)
     OPF_HIDE = 16,                  // idiom: not printed (security cookie check, __chkstk)
+    OPF_KEEP = 32,                  // ZEXT of a constant kept in place (`xor bl, bl` before a branch): not folded
 };
 
 enum FlagKind : u8 {
@@ -244,6 +245,7 @@ bool pir_dominates(const PirFunc* f, u32 a, u32 b);          // block a dominate
 void pir_optimize(PirFunc* f);                               // opt.cpp: fixpoint of the data-flow passes
 void pir_count_uses(PirFunc* f);
 void pir_dce(PirFunc* f);
+bool pir_demand_narrow(PirFunc* f);                          // demand.cpp: sub-register writes nobody fully reads
 bool pir_simplify_all(PirFunc* f);                           // one sweep: copy / constant propagation + rules
 void pir_idioms(PirFunc* f);                                 // idioms.cpp: magic division, cookie, abs / min / max
 void pir_vsa(PirFunc* f);                                    // vsa.cpp: resolves indirect jumps / calls

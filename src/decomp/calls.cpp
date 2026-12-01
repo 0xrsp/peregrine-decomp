@@ -138,6 +138,97 @@ static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def) {
     }
 }
 
+// Widths at which the callee of a call / tail jump reads its integer register arguments (prototype, else summary);
+// 0 = unknown or not read.
+static void callee_widths(Decompiler* dc, const DInsn& d, u8 w[6]) {
+    for (u32 i = 0; i < 6; ++i) w[i] = 0;
+    if (!d.ok || (d.in.meta.category != ZYDIS_CATEGORY_CALL && d.in.meta.category != ZYDIS_CATEGORY_UNCOND_BR)) return;
+    u32 fn;
+    const Import* imp;
+    const u8 kind = callee_of(dc, &d, &fn, &imp);
+    if (kind != CALLEE_FUNC && kind != CALLEE_IMPORT) return;
+    const CallConvDesc* cc = abi_cc(dc->cc);
+    DecompProto p;
+    if (decomp_proto(dc, kind == CALLEE_FUNC ? dc->an->funcs[fn].start : imp->iat, &p) && p.nargs != 0xFF) {
+        if (!cc->int_arg_count || (p.cc != ACC_DEFAULT && abi_cc((AbiCc)p.cc) != cc)) return;
+        u32 ni = 0;
+        for (u32 i = 0; i < p.nargs && i < 16; ++i) {
+            const bool fl = p.arg_kind[i] == ARGK_FLOAT;
+            const u32 k = cc->positional ? i : fl ? NONE : ni++;
+            if (!fl && k < 6 && k < cc->int_arg_count) w[k] = p.arg_size[i] ? p.arg_size[i] : (u8)cc->ptr_size;
+        }
+        return;
+    }
+    if (kind != CALLEE_FUNC) return;
+    const FuncSummary* s = decomp_summary(dc, fn);
+    if (s && s->state == 2)
+        for (u32 i = 0; i < 6; ++i) w[i] = s->int_width[i];
+}
+
+// Argument widths: how wide each argument register is read while it may still hold the value the caller passed (int
+// vs pointer parameters; a byte parameter lets the caller write only `r9b`). Reads after the function wrote the
+// register itself (`mov r9d, 0x10; cmp ebp, r9d`) don't count: a forward pass marks where the entry value can live.
+static void arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, FuncSummary* s) {
+    const Analysis* a = dc->an;
+    const CallConvDesc* cc = abi_cc(dc->cc);
+    const u32 n = c->nblocks;
+    if (entry >= n) return;
+    u64* held = arena_push_array<u64>(&dc->arena, n);
+    if (!held) return;
+    for (u32 b = 0; b < n; ++b) held[b] = 0;
+    held[entry] = ~0ull;
+    for (u32 iter = 0; iter < 64; ++iter) {
+        bool changed = false;
+        for (u32 b = 0; b < n; ++b) {
+            const u64 out = held[b] & ~def[b];
+            const Block& blk = a->blocks[c->first_block + b];
+            for (u32 e = 0; e < blk.edge_count; ++e) {
+                const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
+                if (to < n && (held[to] | out) != held[to]) { held[to] |= out; changed = true; }
+            }
+        }
+        if (!changed) break;
+    }
+    const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
+    const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
+    for (u32 b = 0; b < n; ++b) {
+        u64 m = held[b];
+        const u32 end = c->blk_insn[b + 1];
+        for (u32 i = c->blk_insn[b]; i < end && m; ++i) {
+            const DInsn& d = c->insns[i];
+            if (d.ok && d.in.mnemonic != ZYDIS_MNEMONIC_PUSH && !zero_idiom(d))
+                for (u32 k = 0; k < d.in.operand_count; ++k) {
+                    const ZydisDecodedOperand& o = d.op[k];
+                    u32 sz = 0, off = 0;
+                    int gs[2] = { -1, -1 };
+                    if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) {
+                        gs[0] = gpr_of(o.reg.value, &sz, &off);
+                    } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                        // a dereference needs the full pointer; lea only the destination's width
+                        gs[0] = gpr_of(o.mem.base, &sz, &off);
+                        gs[1] = gpr_of(o.mem.index, &sz, &off);
+                        sz = o.mem.type == ZYDIS_MEMOP_TYPE_AGEN ? d.op[0].size / 8 : cc->ptr_size;
+                    }
+                    for (u32 q = 0; q < 2; ++q) {
+                        if (gs[q] < 0 || !((m >> gs[q]) & 1)) continue;
+                        for (u32 r = 0; r < nr && r < 6; ++r)
+                            if ((regs ? regs[r] : (r ? AR_DX : AR_CX)) == (u8)gs[q] && s->int_width[r] < sz) s->int_width[r] = (u8)sz;
+                    }
+                }
+            // a call / tail jump passing an argument on: the callee's width
+            u8 cw[6];
+            callee_widths(dc, d, cw);
+            for (u32 r = 0; r < nr && r < 6; ++r) {
+                const u8 reg = regs ? regs[r] : (r ? AR_DX : AR_CX);
+                if (cw[r] && ((m >> reg) & 1) && s->int_width[r] < cw[r]) s->int_width[r] = cw[r];
+            }
+            u64 iu, id;
+            use_def(dc, d, &iu, &id);
+            m &= ~id;
+        }
+    }
+}
+
 static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     const Analysis* a = dc->an;
     const CallConvDesc* cc = abi_cc(dc->cc);
@@ -161,31 +252,14 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
             bd |= id;
             if (!d.ok) continue;
             if ((id & 1) && d.in.meta.category != ZYDIS_CATEGORY_CALL) writes_ax = true;
-            // argument widths: how wide each argument register is read (int vs pointer parameters)
-            if (d.in.mnemonic != ZYDIS_MNEMONIC_PUSH && !zero_idiom(d))
-                for (u32 k = 0; k < d.in.operand_count; ++k) {
-                    const ZydisDecodedOperand& o = d.op[k];
-                    u32 sz = 0, off = 0;
-                    int gs[2] = { -1, -1 };
-                    if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) {
-                        gs[0] = gpr_of(o.reg.value, &sz, &off);
-                    } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
-                        // a dereference needs the full pointer; lea only the destination's width
-                        gs[0] = gpr_of(o.mem.base, &sz, &off);
-                        gs[1] = gpr_of(o.mem.index, &sz, &off);
-                        sz = o.mem.type == ZYDIS_MEMOP_TYPE_AGEN ? d.op[0].size / 8 : cc->ptr_size;
-                        if (o.mem.type == ZYDIS_MEMOP_TYPE_AGEN && gs[0] >= 0 && t.valid && t.r[gs[0]].kind == AV_SP &&
-                            t.r[gs[0]].v + o.mem.disp.value >= (i64)cc->ptr_size)
-                            s->variadic = 1;                // address of the argument area: va_start
-                    }
-                    const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
-                    const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
-                    for (u32 q = 0; q < 2; ++q) {
-                        if (gs[q] < 0) continue;
-                        for (u32 r = 0; r < nr && r < 6; ++r)
-                            if ((regs ? regs[r] : (r ? AR_DX : AR_CX)) == (u8)gs[q] && s->int_width[r] < sz) s->int_width[r] = (u8)sz;
-                    }
-                }
+            for (u32 k = 0; k < d.in.operand_count; ++k) {
+                const ZydisDecodedOperand& o = d.op[k];
+                if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type != ZYDIS_MEMOP_TYPE_AGEN) continue;
+                u32 sz = 0, off = 0;
+                const int g = gpr_of(o.mem.base, &sz, &off);
+                if (g >= 0 && t.valid && t.r[g].kind == AV_SP && t.r[g].v + o.mem.disp.value >= (i64)cc->ptr_size)
+                    s->variadic = 1;                        // address of the argument area: va_start
+            }
             if (d.in.mnemonic == ZYDIS_MNEMONIC_RET) {
                 if (d.in.operand_count_visible && d.op[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) s->ret_pop = (u16)d.op[0].imm.value.u;
                 if (!x64 && t.ftop == -1) x87_ret = true;
@@ -228,6 +302,7 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
         if (!changed) break;
     }
     const u32 entry = a->funcs[c->func].entry_block - c->first_block;
+    arg_widths(dc, c, def, entry, s);
     const u64 in = entry < n ? live[entry] : 0;
     if (cc->int_arg_count) {
         for (u32 i = 0; i < cc->int_arg_count; ++i)

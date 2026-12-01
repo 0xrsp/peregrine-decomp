@@ -487,10 +487,11 @@ static u32 call_stack_args(Lift* L, const CallConvDesc* cc, i64 sp, u32 min, boo
         for (u32 j = 0; j < L->nwritten; ++j)
             if (L->written[j] == (i32)off && L->wsize[j] > wsz) wsz = L->wsize[j];
         if (k >= min && !(extend && wsz)) break;
-        const u32 sz = wsz > cc->ptr_size && wsz <= 8 ? wsz : cc->ptr_size;
+        // a narrower store (`mov dword ptr [rsp+0x28], 0x104`) passes that width: the rest of the slot is stale
+        const u32 sz = wsz > cc->ptr_size && wsz <= 8 ? wsz : wsz && wsz < cc->ptr_size ? wsz : cc->ptr_size;
         args[(*n)++] = rd_stack(L, off, sz);
         ++added;
-        k += sz / cc->ptr_size;
+        k += sz > cc->ptr_size ? sz / cc->ptr_size : 1;
     }
     return added;
 }

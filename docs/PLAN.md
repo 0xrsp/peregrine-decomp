@@ -393,7 +393,8 @@ Data-oriented take on the classic pipeline (Ghidra p-code / Hex-Rays microcode /
 2. **SSA**: dominators (Cooper-Harvey-Kennedy), dominance frontiers, phi placement (Cytron), renaming.
    Registers and stack slots are SSA variables; memory is one versioned space at first.
 3. **Data-flow passes** (table-driven, iterate to fixpoint): constant / copy propagation, dead code
-   elimination, expression propagation (single-use inlining), flag folding, stack pointer normalization,
+   elimination, expression propagation (single-use inlining), flag folding, demanded bytes (sub-register writes
+   whose kept bytes nothing reads become zero extensions, `ir/demand.cpp`), stack pointer normalization,
    `__security_cookie` / `__chkstk` / `__GSHandlerCheck` idioms, division / modulo by magic constants,
    rotate / bswap / abs / min / max, inline `memset` / `memcpy` (`rep stos`, vector stores).
 4. **Calls**: arguments and return value from the callee prototype (known) or the Win64 convention
@@ -1678,6 +1679,15 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - 2026-12-01 — Cross-block temporary inlining and goto-tail moves never cross EH regions (functions with EH metadata
   keep values in their blocks; tree moves require the same innermost try / handler), so calls and faulting loads
   stay inside their `try` / `__try`.
+- 2026-12-01 — Partial register writes (`mov bl, al`, `mov al, 1`, `xor dil, dil`): a demanded-bytes pass
+  (`ir/demand.cpp`, run at the `pir_optimize` fixpoint once returns are fixed) turns an INSERT whose kept bytes
+  nothing reads into a ZEXT (no more `__insert(in_rbx, x, 0)` reads of callee-saved registers); constants written
+  this way into a phi stay a variable at the write (`OPF_KEEP`) instead of edge copies on every critical edge
+  (gotos). A return ending in a sub-4-byte write on any path makes the function return that width (bool functions
+  with a tail call). Callee summaries count only reads of the entry value (`mov r9d, 0x10; cmp ebp, r9d` no longer
+  widens a byte parameter) plus the widths callees / prototypes read for passed-on registers; stack arguments of
+  unknown callees take the width of their store. The emitter no longer prints only the low part of an INSERT whose
+  upper part is an inlined call (that dropped calls). deadlock.exe: `__insert(` 244 → 31, `in_r*` 218 → 185.
 
 ## 13. Open questions
 

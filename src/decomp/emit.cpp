@@ -2122,6 +2122,13 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
     }
 }
 
+// `v` is an inlined expression holding a call: printing only another part of its user would drop the call.
+static bool has_call(OutState* O, u32 v) {
+    TreeInfo t = {};
+    tree_walk(O, v, &t, 0);
+    return t.side;
+}
+
 // Right-hand side for an assignment to variable `var` (narrowed webs drop the extension / truncate).
 static void rhs(OutState* O, u32 var, u32 v) {
     PirFunc* f = O->f;
@@ -2135,7 +2142,10 @@ static void rhs(OutState* O, u32 var, u32 v) {
             ex(O, d->src[0], PR_UNARY, d->kind == P_ZEXT ? W_UNSIGNED : W_SIGNED);
             return;
         }
-        if (d && d->kind == P_INSERT && d->aux2 == 0 && vsz(O, d->src[1]) == ov.size) { ex(O, d->src[1], PR_ASSIGN); return; }
+        if (d && d->kind == P_INSERT && d->aux2 == 0 && vsz(O, d->src[1]) == ov.size && !has_call(O, d->src[0])) {
+            ex(O, d->src[1], PR_ASSIGN);
+            return;
+        }
         if (pir_is_int(f, v)) { ex(O, v, PR_ASSIGN); return; }
         cast_tok(O, ov.size, false, ov.uns);
         ex(O, v, PR_UNARY);
@@ -2471,7 +2481,8 @@ static void statement(OutState* O, u32 oi) {
                 cast_tok(O, O->vars.data[var].size, false, op.kind == P_ZEXT);
                 ex(O, s[0], PR_UNARY, op.kind == P_ZEXT ? W_UNSIGNED : W_SIGNED);
             }
-            else if (op.kind == P_INSERT && op.aux2 == 0 && vsz(O, s[1]) == O->vars.data[var].size) ex(O, s[1], PR_ASSIGN);
+            else if (op.kind == P_INSERT && op.aux2 == 0 && vsz(O, s[1]) == O->vars.data[var].size && !has_call(O, s[0]))
+                ex(O, s[1], PR_ASSIGN);
             else {
                 cast_tok(O, O->vars.data[var].size, false, O->vars.data[var].uns);
                 op_expr(O, oi, PR_UNARY);

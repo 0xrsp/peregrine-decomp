@@ -839,6 +839,7 @@ static u64 mutate_pdb(u8* d, u64 size, u64* rng, const Msf* m) {
 static u32 run_pdb_fuzz(u32 iterations, u64 seed) {
     const char* files[] = { "dll_x86_o2.pdb", "cpp_x64_o2.pdb" };
     u32 crashes = 0, opened = 0;
+    const bool trace = GetEnvironmentVariableA("PG_PDB_FUZZ_TRACE", nullptr, 0) != 0;     // last line = a hanging input
     for (u32 fi = 0; fi < ARRAY_COUNT(files); ++fi) {
         char path[1024];
         fixture_path(files[fi], path, sizeof(path));
@@ -856,6 +857,10 @@ static u32 run_pdb_fuzz(u32 iterations, u64 seed) {
             memcpy(buf, orig, size);
             const u64 before = rng;
             const u64 len = mutate_pdb(buf, size, &rng, &m);
+            if (trace) {
+                fprintf(stderr, "%s %u (rng %llu)\n", files[fi], it, (unsigned long long)before);
+                fflush(stderr);
+            }
             if (!fuzz_one(buf, len, &opened)) {
                 ++crashes;
                 char out[1100];

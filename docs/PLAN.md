@@ -896,5 +896,7 @@ Cross-checked against `llvm-pdbutil dump` on 5 fixture PDBs (`tests/fixtures/pdb
 publics, globals, modules, every type / id record (leaf, UDT names, forward-ref targets, sizes, member counts,
 argument type names) and every line / inlinee-line entry. Function recall with PDB seeds: 100 % on all 11
 fixtures (vs 78.8–98 % without) and on obs64.exe (12 664 functions instead of 9 037; analysis 409 ms + 119 ms PDB
-load). Fuzzing: 25 000 mutated fixture PDBs (stream-targeted u32 / interesting values, superblock, random bytes,
-truncation), 0 crashes. System DLLs without local PDBs open and analyse as before.
+load). Fuzzing: 55 000 mutated fixture PDBs (stream-targeted u32 / interesting values, superblock, random bytes,
+truncation; `PG_PDB_FUZZ=N`, `PG_PDB_FUZZ_SEED`, `PG_PDB_FUZZ_TRACE` for hangs), 0 crashes; one hang found and
+fixed (cyclic type graphs: type names have a step budget, field-list continuations must point backwards). System
+DLLs without local PDBs open and analyse as before.

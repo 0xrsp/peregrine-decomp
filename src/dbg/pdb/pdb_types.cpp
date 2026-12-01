@@ -333,7 +333,7 @@ bool pdb_parse_types(Pdb* pdb, PdbTypeTable* t, u32 stream, bool ipi) {
 void pdb_members_begin(PdbMemberIter* it, const PdbTypeTable* t, u32 fieldlist) {
     it->t = t;
     it->cur = it->end = 0;
-    it->hops = 0;
+    it->list = fieldlist;
     const PdbType* ty = pdb_type(t, fieldlist);
     if (ty && ty->leaf == LF_FIELDLIST && ty->first + ty->count <= t->member_count) {
         it->cur = ty->first;
@@ -345,10 +345,8 @@ const PdbMember* pdb_members_next(PdbMemberIter* it) {
     while (it->cur < it->end) {
         const PdbMember* m = &it->t->members[it->cur++];
         if (m->leaf != LF_INDEX) return m;
-        const u32 hops = it->hops + 1;
-        if (hops > 4096) break;                      // cycle guard
+        if (m->type >= it->list) break;              // compilers emit continuations first; anything else may loop
         pdb_members_begin(it, it->t, m->type);
-        it->hops = hops;
     }
     return nullptr;
 }
@@ -450,6 +448,7 @@ u64 pdb_type_size(const Pdb* pdb, u32 ti) { return type_size(pdb, ti, 0); }
 struct NameOut {
     char* buf;
     u32 cap, len;
+    u32 steps;         // recursion budget: cyclic or fan-out-heavy type graphs (malformed input) stay linear
 };
 
 static void put(NameOut* o, const char* s) {
@@ -463,7 +462,7 @@ static void arg_list(const Pdb* pdb, u32 ti, NameOut* o, u32 depth) {
     put(o, "(");
     const PdbType* al = pdb_type(&pdb->tpi, ti);
     if (al && al->leaf == LF_ARGLIST && al->first + al->count <= pdb->tpi.ref_count)
-        for (u32 i = 0; i < al->count; ++i) {
+        for (u32 i = 0; i < al->count && o->steps; ++i) {
             if (i) put(o, ", ");
             type_name(pdb, &pdb->tpi, pdb->tpi.refs[al->first + i], o, depth + 1);
         }
@@ -471,7 +470,8 @@ static void arg_list(const Pdb* pdb, u32 ti, NameOut* o, u32 depth) {
 }
 
 static void type_name(const Pdb* pdb, const PdbTypeTable* t, u32 ti, NameOut* o, u32 depth) {
-    if (depth > 24) { put(o, "..."); return; }
+    if (depth > 24 || !o->steps || o->len + 1 >= o->cap) { put(o, "..."); return; }
+    --o->steps;
     if (ti < 0x1000) {
         if (ti == 0x0103) { put(o, "std::nullptr_t"); return; }      // T_NULLPTR (void, near-pointer mode)
         const char* n = simple_name(ti & 0xFF);
@@ -531,7 +531,7 @@ static void type_name(const Pdb* pdb, const PdbTypeTable* t, u32 ti, NameOut* o,
 
 u32 pdb_type_name(const Pdb* pdb, u32 ti, char* buf, u32 cap) {
     if (!cap) return 0;
-    NameOut o = { buf, cap, 0 };
+    NameOut o = { buf, cap, 0, 4096 };
     buf[0] = 0;
     type_name(pdb, &pdb->tpi, ti, &o, 0);
     return o.len;

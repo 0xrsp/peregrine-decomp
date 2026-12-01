@@ -410,7 +410,7 @@ u32 pdb_simple_type_size(u32 ti, bool x64);
 struct PdbMemberIter {
     const PdbTypeTable* t;
     u32 cur, end;
-    u32 hops;
+    u32 list;                      // field list being walked (continuations must have lower indices: no cycles)
 };
 void pdb_members_begin(PdbMemberIter* it, const PdbTypeTable* t, u32 fieldlist);
 const PdbMember* pdb_members_next(PdbMemberIter* it);            // null at the end

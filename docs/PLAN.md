@@ -657,9 +657,11 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   thiscall / SysV i386 + x86-64 rows), `ir/` (lift, SSA, opt + CSE, idioms, call arguments, VSA, IL text),
   `decomp/` (callee summaries, out of SSA + token emitter, driver; `DecompProto` callback for the type system),
   `tools/decomp_dev.cpp` (`pg-decomp`), `tests/test_decomp.cpp` + `tests/fixtures/decomp.c`. Every function of all
-  fixtures and of System32 / SysWOW64 ntdll + kernel32 decompiles (numbers in §14). Not done: command-table rows
-  (`decompile`, `il`: coordinator), GUI views, structuring (M8), equates / syscalls / crypto / overlapping passes,
-  feeding VSA results back into the analysis.
+  fixtures and of System32 / SysWOW64 ntdll + kernel32 decompiles (numbers in §14). Structuring started early:
+  single-entry if / else, do-while and `for (;;)` regions over the block order (`emit.cpp`), gotos elsewhere. Not
+  done: command-table rows (`decompile`, `il`: coordinator), GUI views, full region structuring (M8: switch bodies,
+  break / continue, `&&` / `||`), equates / syscalls / crypto / overlapping passes, feeding VSA results back into
+  the analysis.
 - **M8 — Decompiler II**: structuring, variables + coalescing, type propagation (interprocedural), struct
   recovery + auto-create struct, C++ virtual calls / `this`, EH regions, synced decompiler view with rename /
   retype in place, source line view from PDB.

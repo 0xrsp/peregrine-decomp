@@ -30,9 +30,11 @@ static bool zip_detect(const u8* d, u64 n) {
     return n >= 22 && d[0] == 'P' && d[1] == 'K' && ((d[2] == 3 && d[3] == 4) || (d[2] == 5 && d[3] == 6));
 }
 
+namespace {
 struct ZipEocd {
     u64 entries, cd_size, cd_off;
 };
+}  // namespace
 
 static bool find_eocd(const u8* d, u64 n, ZipEocd* e) {
     if (n < 22) return false;
@@ -281,11 +283,13 @@ static bool data_extract(const ContainerList* list, u32 index, Arena*, u64 cap, 
 
 // ---- PCI option ROMs (several images: legacy x86, EFI) ----
 
+namespace {
 struct RomImage {
     u64 off, size;
     u8 code_type;               // 0 x86 PC-AT, 3 EFI
     bool last;
 };
+}  // namespace
 
 // Walks the image chain via the PCI data structures. Returns the number of images found.
 static u32 rom_images(const u8* d, u64 n, RomImage* out, u32 max) {
@@ -375,6 +379,7 @@ static bool optrom_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
 
 // ---- table ----
 
+namespace {
 struct ContainerFormat {
     u8 kind;
     const char* name;
@@ -383,6 +388,7 @@ struct ContainerFormat {
     bool (*extract)(const ContainerList* list, u32 index, Arena* arena, u64 cap, const u8** out, u64* out_size,
                     char* err, u32 err_cap);
 };
+}  // namespace
 
 static const ContainerFormat FORMATS[] = {
     { CT_ZIP, "zip", zip_detect, zip_list, zip_extract },

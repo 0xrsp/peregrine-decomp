@@ -10,11 +10,13 @@
 
 u8* test_read_fixture(const char* name, u64* size);     // test_decompress.cpp
 
+namespace {
 struct NmSym {
     u64 addr;
     char type;
     char name[64];
 };
+}  // namespace
 
 // llvm-nm output: "00100040 t emit". Returns the symbol count.
 static u32 read_nm(const char* file, NmSym* out, u32 max) {

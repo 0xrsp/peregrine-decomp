@@ -7,7 +7,8 @@
 #include "core/strpool.h"
 #include "core/vec.h"
 
-enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_MEMMAP, UT_COUNT };
+enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_MEMMAP,
+                        UT_TYPE, UT_DATATYPE, UT_EQUATE, UT_COUNT };
 enum CommentKind : u8 { CMT_EOL, CMT_PRE, CMT_FUNC, CMT_DECOMP, CMT_KIND_COUNT };
 enum OpSource : u8 { SRC_GUI, SRC_CLI, SRC_AGENT, SRC_COUNT };
 enum UserFuncOp : u8 { UF_CREATE = 1, UF_DELETE = 2 };
@@ -20,9 +21,13 @@ enum DefineKind : u8 { DEF_CODE, DEF_DATA, DEF_STRING, DEF_UNDEFINE, DEF_KIND_CO
 //   UT_TAG       sub tag (interned)     -
 //   UT_FUNC      sub 0                  v0 UserFuncOp, v1 end (RVA_NONE: by flow)
 //   UT_DEFINE    sub 0                  v0 DefineKind | element size << 8, v1 size in bytes
-//   UT_PROTO     sub 0                  v0 prototype text (opaque until M6)
+//   UT_PROTO     sub 0                  v0 prototype: C declaration or function type text (db/db_types.h)
 //   UT_PATCH     sub 0                  v0 patched byte, v1 original byte (one record per patched byte)
 //   UT_MEMMAP    rva = sequence number  v0 edit text ("add <va> <size> <flags> <name>", "rebase <base>", ...)
+//   UT_TYPE      rva = sequence number  v0 C type definitions (declarations / a header's text), parsed in order;
+//                                       v1 the header's path (relative #includes) or 0
+//   UT_DATATYPE  sub 0                  v0 type text applied to the data at rva, v1 its size in bytes
+//   UT_EQUATE    sub operand index      v0 enum (or constant) name chosen for an instruction operand
 // Strings are StrPool offsets.
 struct UserRec {
     Rva rva;
@@ -62,7 +67,19 @@ struct Database {
     u64 input_size;
     char input_path[1024];  // UTF-8
     char warning[256];      // non-fatal problems from db_load (input changed, tables skipped)
+    u32 types_version;      // bumped when UT_TYPE / UT_PROTO change (the type table is rebuilt from them)
+    struct DbTypes* types;  // type table, libraries and caches of the program (db/db_types.cpp), null until used
+    // Names / prototypes from other programs of a project (db/workspace.h ws_install_hooks), consulted for addresses
+    // without a user name here (import slots). Kept across db_load.
+    const char* (*xname)(void* user, u32 prog, Rva rva, char* buf, u32 cap);
+    const char* (*xproto)(void* user, u32 prog, Rva rva);
+    void* xuser;
+    u32 xprog;
 };
+
+// db_types.cpp: binds the program whose debug info / ABI the type table uses; frees the type state.
+void db_types_bind(Database* db, const Program* p);
+void db_types_free(Database* db);
 
 bool db_init(Database* db);
 void db_free(Database* db);
@@ -92,6 +109,11 @@ bool db_create_function(Database* db, Rva start, Rva end, u8 src);        // end
 bool db_delete_function(Database* db, Rva start, u8 src);
 bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src);   // replaces overlapping defines
 bool db_set_proto(Database* db, Rva func, const char* proto, u8 src);     // empty: remove
+// Several edits as one undo step: take a group, then call the *_in variants / db_record with it.
+u32 db_begin_edit(Database* db);
+// Records and applies one change (no-op changes are not logged). False when out of memory.
+bool db_record(Database* db, u32 group, u8 table, Rva rva, u32 sub, bool has, u32 v0, u32 v1, u8 src);
+bool db_define_in(Database* db, u32 group, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src);
 // Byte patches (one undo step): data[i] goes to rva + i; `orig` are the file's original bytes there. Bytes equal to
 // their original drop their record. Front ends write the effective bytes into their image (export/patch.h exports).
 bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 len, u8 src);
@@ -113,6 +135,16 @@ u32 db_apply_image_edits(const Database* db, Program* p, char* warn, u32 warn_ca
 
 // Several names in one undo step (symbol-map import); skips invalid names. Returns how many were set.
 u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 count, u8 src);
+// Several text annotations in one undo step (annotation porting, op-log import). table: UT_NAME, UT_COMMENT
+// (sub = CommentKind), UT_PROTO, UT_BOOKMARK. text null removes; empty removes too except for bookmarks (= no
+// description). Invalid entries are skipped. Returns how many were applied.
+struct TextEdit {
+    Rva rva;
+    u8 table;
+    u8 sub;
+    const char* text;
+};
+u32 db_set_texts(Database* db, const TextEdit* edits, u32 count, u8 src);
 // Undo / redo one group. Return the number of ops reverted / reapplied (0: nothing to do).
 u32 db_undo(Database* db);
 u32 db_redo(Database* db);
@@ -122,6 +154,8 @@ const char* db_user_name(const Database* db, Rva rva);                     // nu
 const char* db_name_at(const Database* db, const Analysis* a, Rva rva, char* buf, u32 cap);
 const char* db_func_name(const Database* db, const Analysis* a, u32 func, char* buf, u32 cap);
 const char* db_comment_at(const Database* db, Rva rva, u8 kind);           // null if none
+// Prototype of a function (user) or of an import slot (from the library's database through the xproto hook).
+const char* db_proto_at(const Database* db, Rva rva);
 // Hex VA, user name, or anything an_resolve understands. RVA_NONE if unknown.
 Rva db_resolve(Database* db, const Analysis* a, const char* text);
 // Instruction text with user names for addresses.
@@ -147,4 +181,7 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
 bool db_peek_input(const char* path, char* input, u32 cap);
 // Default database path of an input file: "<input>.pgdb".
 void db_default_path(const char* input, char* out, u32 cap);
+// Database path of a container member: "<input>#<member>.pgdb" (path characters in the member replaced by '_'),
+// or db_default_path when `member` is null / empty. Used by the CLI, projects and the GUI alike.
+void db_member_path(const char* input, const char* member, char* out, u32 cap);
 bool sha256(const u8* data, u64 size, u8 out[32]);

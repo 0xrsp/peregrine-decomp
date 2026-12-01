@@ -375,11 +375,13 @@ void read_lines(void* handle, LineFn fn, void* user) {
     vec_free(&line);
 }
 
+namespace {
 struct StdioState {
     McpServer* server;
     HANDLE out;
     Vec<char> reply;
 };
+}  // namespace
 
 static void stdio_line(void* user, const char* line, u32 len) {
     StdioState* st = (StdioState*)user;

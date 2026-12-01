@@ -18,10 +18,12 @@ void symmap_free(SymMap* m) {
     *m = {};
 }
 
+namespace {
 struct Span {
     const char* s;
     u32 n;
 };
+}  // namespace
 
 // Splits a line into whitespace-separated tokens (up to cap). Returns the count.
 static u32 split(const char* s, u32 n, Span* out, u32 cap) {

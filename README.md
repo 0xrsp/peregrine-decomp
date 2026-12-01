@@ -154,6 +154,10 @@ classes   <file> [filter]                          C++ classes from MSVC RTTI wi
 vtables   <file> [filter] [--slots]                vftables (and their virtual functions)
 eh        <file> <address>                         exception handling of a function: SEH scopes, try / catch, funclets
 frame     <file> <address>                         stack frame: allocation, saved registers, slots, security cookie
+cfg       <file> <address> [--insns] [--layout] [--format text|json|dot]   control-flow graph: blocks, successors
+callgraph <file> <address> [--depth N] [--up N] [--down N] [--max N] [--format ...]   call graph around a function
+callers / callees <file> <address> [--depth N]     caller / callee tree (recursion marked, imports included)
+proximity <file> <address> [--depth N] [--max N] [--format ...]   what references an item and what it references
 rename    <file> <address> [name]                  user name (empty: back to the automatic name)
 comment   <file> <address> [text] [--kind eol|pre|func|decomp]
 bookmark  <file> <address> [text] [--remove]
@@ -166,17 +170,24 @@ proto     <file> <address> [prototype]             function prototype (text unti
 undo / redo <file>                                 undo / redo the last edit (from any source)
 history   <file> [--source gui|cli|agent]          the undo log with sources and times
 save      <file> [path]                            save the database
-project-new <project.pgproj>  |  project-add <project> <binary>  |  project-list <project>  |  project-remove <project> <program>
+project-new <project.pgproj>  |  project-list <project>  |  project-remove <project> <program>
+project-add <project> <binary> [--member M] [--deps]   add a program (--deps: the DLLs / .so / dylibs next to it too)
+programs  <project.pgproj | binary>                programs, their libraries and resolved imports
+resolve   <file> [import]                          where imports go: program, address, name, prototype of the export
+xrefs     <file> <address> --project               ... plus the export an import resolves to and callers in other programs
 mcp [file] [--attach [pid]]                        MCP server on stdio, or bridge to a running GUI
 members   <archive>                                members of a .a / .lib, fat Mach-O, zip or firmware container
 lines     <file> <address>                         source file:line of an address, or every line of a function
 pdb       <file>                                   the program's PDB: path, GUID / age match, contents, timings
 locals    <file> <function>                        PDB parameters + locals with their locations (frame / registers)
 inlines   <file> <function>                        calls inlined into a function (PDB inline sites + source lines)
+syscalls  <file> [filter]                          system call sites with numbers and names (Linux, Windows)
+overlaps  <file>                                   instructions of overlapping streams (anti-disassembly)
 ```
 
 Options for every command: `--json` (JSON output), `--no-db` (ignore `<file>.pgdb`), `--no-save` (don't save
-edits), `--program P` (program of a project), and how the file is loaded: `--member M` (archive / container
+edits), `--program P` (program of a project), `--project P.pgproj` (the project the binary belongs to, for
+`resolve` / `xrefs --project`; without one, the libraries next to the binary form an implicit project), and how the file is loaded: `--member M` (archive / container
 member or fat slice: name, path or `#index`), `--format F`, `--arch A`, `--base X`, `--entry X` (raw files,
 objects), `--pdb P` (use this PDB instead of searching by the image's RSDS record: next to the binary, the embedded
 path, local `_NT_SYMBOL_PATH` directories / symbol-store caches), `--no-pdb`, `--no-debug-info` (no PDB / DWARF /
@@ -372,6 +383,8 @@ the database has unsaved changes.
 | Drag (any button), `Wheel` | Graphs: pan / scroll (`Shift+Wheel` sideways); drag in the overview moves the view |
 | `Ctrl+Wheel` over a graph | Zoom the graph at the mouse |
 | Click / double-click in the Graph | Move the cursor to that line / follow the instruction's target |
+| Drag a block in the Graph | Move it (its edges follow); **Reset layout** in the toolbar undoes the moves |
+| Call graph toolbar: Calls / References | Call graph, or the proximity graph (references to / from the item at the cursor) |
 | Double-click in the Call graph / Calls | Go to that function |
 
 While a text box has focus (Go to, filters) only these keep working: `Ctrl+O`, `Ctrl+W`, `Ctrl+R`, `Ctrl+S`,
@@ -404,7 +417,7 @@ peregrine.exe file.exe --keys "G type:sub_140001050 Enter @ Alt+Left @ Ctrl+Shif
 `wait:<frames>` idles, `open:<path>` opens another file, `diff:<path>` diffs the current file with another,
 `search:<b|t|r|i|p|n|s>:<query>` searches (bytes, text, regex, immediate, instruction pattern, names, strings),
 `asm:<text>` assembles at the cursor, `file:<kind>:<path>` stands in for a file dialog (`openas`, `listing`, `json`,
-`binexport`, `patched`, `symbols`, `memmap`, `diff`); `%20` in a payload is a space; `mouse:<x>,<y>` / `click` / `dclick` / `wheel:<n>` drive
+`binexport`, `patched`, `symbols`, `memmap`, `diff`); `%20` in a payload is a space; `mouse:<x>,<y>` / `click` / `dclick` / `mdown` / `mup` / `wheel:<n>` drive
 the mouse (client pixels), `theme:<id>` switches the theme, `shot:<file.png>` saves a PrintWindow capture of the
 app window, and `@` writes a state line (file, cursor, line, focus, highlight, history, selections, last copy,
 hover preview, timings, slowest frame) to `--state-out`. `--theme <id>` sets the theme for one run.

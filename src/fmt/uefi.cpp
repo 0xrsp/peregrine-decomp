@@ -80,6 +80,7 @@ const char* uefi_section_type_name(u8 t) {
 
 // ---- parser ----
 
+namespace {
 struct Parser {
     Arena* arena;
     Vec<UefiNode> nodes;
@@ -88,6 +89,7 @@ struct Parser {
     u32 warn_cap;
     bool oom;
 };
+}  // namespace
 
 static void pwarn(Parser* P, const char* fmt, ...) {
     const size_t len = strlen(P->warn);

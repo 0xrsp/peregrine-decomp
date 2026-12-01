@@ -20,6 +20,7 @@ static constexpr u32 NT = CODE_BIT + 3;                          // 19
 static constexpr u32 NPT = NT > MAXNP ? NT : MAXNP;
 static constexpr u32 NODES = 2 * NC - 1;
 
+namespace {
 struct Tiano {
     const u8* src;
     u64 in_pos, in_end;
@@ -37,6 +38,7 @@ struct Tiano {
     u16 c_table[4096];
     u16 pt_table[256];
 };
+}  // namespace
 
 static void fill_buf(Tiano* t, u32 n) {
     t->bit_buf = n >= 32 ? 0 : t->bit_buf << n;

@@ -1,0 +1,3 @@
+# dll_x86_o2.dll: patches
+0000000010001000     2  CC 90  (was 8B 44)  in fx_exported_add
+1 of 1 patches

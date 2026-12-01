@@ -23,12 +23,14 @@ static u8* read_all(const char* file, u64* size) {
     return d;
 }
 
+namespace {
 struct Mo {
     u8* data; u64 size;
     Program p;
     Analysis a;
     bool loaded, analysed;
 };
+}  // namespace
 
 static bool mo_open(Mo* m, const char* file, const char* member = nullptr, bool analyse = true) {
     *m = {};

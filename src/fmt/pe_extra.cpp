@@ -87,6 +87,7 @@ const char* rich_product_name(u16 id) {
 
 // ---- headers ----
 
+namespace {
 struct PeHeaders {
     u64 nt_off;
     u32 nsec;
@@ -94,6 +95,7 @@ struct PeHeaders {
     u32 ndirs;
     u32 dir_rva[16], dir_size[16];
 };
+}  // namespace
 
 static bool read_headers(const Image* img, PeHeaders* h) {
     const u8* d = img->file;
@@ -176,10 +178,12 @@ static void parse_overlay(const Image* img, const PeHeaders* h, PeExtra* x) {
 }
 
 // Minimal DER reader for the PKCS#7 SignedData walk.
+namespace {
 struct Der {
     const u8* p;
     u64 n;
 };
+}  // namespace
 
 static bool der_next(Der* in, u8* tag, Der* val, Der* whole = nullptr) {
     if (in->n < 2) return false;
@@ -232,9 +236,11 @@ static void name_cn(Der name, char* out, u32 cap) {
     }
 }
 
+namespace {
 struct CertFields {
     Der serial, issuer, subject;
 };
+}  // namespace
 
 static bool cert_fields(Der cert, CertFields* f) {
     Der c, tbs;
@@ -346,6 +352,7 @@ static void parse_clr(const Image* img, const PeHeaders* h, PeExtra* x) {
 
 // ---- resources ----
 
+namespace {
 struct ResWalk {
     const Image* img;
     Arena* arena;
@@ -354,6 +361,7 @@ struct ResWalk {
     Vec<PeResource> out;
     u32 visits;
 };
+}  // namespace
 
 static const char* res_string(ResWalk* w, u32 off);
 
@@ -421,12 +429,14 @@ static void walk_dir(ResWalk* w, u32 off, u32 level, PeResource cur) {
 }
 
 // Version resource node: wLength, wValueLength, wType, szKey, padding, value, padding, children.
+namespace {
 struct VerNode {
     u32 length, value_len, type;
     const u8* key; u32 key_chars;
     const u8* value; u32 value_bytes;
     const u8* children; u32 children_size;
 };
+}  // namespace
 
 static bool ver_node(const u8* base, u64 at, u64 end, VerNode* n) {
     if (at + 6 > end) return false;

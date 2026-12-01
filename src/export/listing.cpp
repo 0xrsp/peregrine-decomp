@@ -104,12 +104,14 @@ bool export_listing(const Analysis* a, const ListingOpts* o, OutBuf* out) {
                 const u32 f = an_func_at(a, rva);
                 if (f != NONE) {
                     char flags[32];
-                    ex_func_name(o->names, a, f, name, sizeof(name));
-                    out_printf(out, "\n                                ; ==== function %s (%s) ====\n", name,
+                    // the result may be a stable name rather than `name`
+                    const char* fname = ex_func_name(o->names, a, f, name, sizeof(name));
+                    if (!fname) fname = "?";
+                    out_printf(out, "\n                                ; ==== function %s (%s) ====\n", fname,
                                func_flag_letters(a->funcs[f].flags, flags, sizeof(flags)));
                     comment_line(o, rva, EC_FUNC, out);
                     if (o->xrefs) xref_lines(a, rva, out);
-                    out_printf(out, "%016llX  %s:\n", (unsigned long long)va, name);
+                    out_printf(out, "%016llX  %s:\n", (unsigned long long)va, fname);
                 } else if (a->bytes[rva] & BF_XREF_TO) {
                     if (o->xrefs) xref_lines(a, rva, out);
                     if (const char* l = ex_name_at(o->names, a, rva, name, sizeof(name))) out_printf(out, "%016llX  %s:\n", (unsigned long long)va, l);

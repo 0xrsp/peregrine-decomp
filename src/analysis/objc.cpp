@@ -26,12 +26,14 @@ static u32 rd32_le(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 
 static bool is_super(const char* n) { return n && !strncmp(n, "objc_msgSendSuper", 17); }
 
+namespace {
 struct RegState {
     Rva sel[16];                    // selref slot held by the register, or RVA_NONE
     Rva msg[16];                    // objc_msgSend slot / stub held by the register, or RVA_NONE
     Rva pic[16];                    // i386: the register holds the address of this rva (call / pop), or RVA_NONE
     Rva stack_sel;                  // i386: selref stored to [esp+4]
 };
+}  // namespace
 
 static void clear_regs(RegState* st, u16 mask) {
     for (u32 r = 0; r < 16; ++r)

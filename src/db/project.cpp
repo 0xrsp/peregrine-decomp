@@ -1,6 +1,8 @@
 #include "db/project.h"
 #include "core/file.h"
 #include "core/json.h"
+#include "db/db.h"
+#include "db/workspace.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,8 +89,9 @@ u32 project_find(const Project* pr, const char* key) {
     return NOT_FOUND;
 }
 
-u32 project_add(Project* pr, const char* program_path, u32* existing) {
+u32 project_add(Project* pr, const char* program_path, u32* existing, const char* member) {
     char abs[1024], rel[1024], db[1100];
+    if (!member) member = "";
     full_path(program_path, abs, sizeof(abs));
     relativize(pr, abs, rel, sizeof(rel));
     for (u32 i = 0; i < pr->programs.count; ++i) {
@@ -96,18 +99,66 @@ u32 project_add(Project* pr, const char* program_path, u32* existing) {
         project_program_path(pr, i, other, sizeof(other));
         char other_abs[1024];
         full_path(other, other_abs, sizeof(other_abs));
-        if (!_stricmp(other_abs, abs)) {
+        if (!_stricmp(other_abs, abs) && !strcmp(project_member(pr, i), member)) {
             if (existing) *existing = i;
             return NOT_FOUND;
         }
     }
-    snprintf(db, sizeof(db), "%s.pgdb", rel);
+    db_member_path(rel, member, db, sizeof(db));
+    char name[1100];
+    if (member[0]) snprintf(name, sizeof(name), "%s(%s)", base_name(abs), member);
+    else snprintf(name, sizeof(name), "%s", base_name(abs));
     ProjectProgram* p = vec_push(&pr->programs);
     if (!p) return NOT_FOUND;
-    p->name = strpool_add(&pr->pool, base_name(abs));
+    p->name = strpool_add(&pr->pool, name);
     p->path = strpool_add(&pr->pool, rel);
     p->db = strpool_add(&pr->pool, db);
+    p->member = strpool_add(&pr->pool, member);
     return pr->programs.count - 1;
+}
+
+u32 project_add_dependencies(Project* pr, u32 index, u32 max, char* err, u32 err_cap) {
+    if (err_cap) err[0] = 0;
+    u32 added = 0;
+    // Breadth first: programs[index], then everything added after it.
+    Vec<u32> queue = {};
+    vec_push(&queue, index);
+    for (u32 q = 0; q < queue.count && added < max; ++q) {
+        const u32 pi = queue.data[q];
+        if (pi >= pr->programs.count) continue;
+        char path[1024];
+        project_program_path(pr, pi, path, sizeof(path));
+        wchar_t w[1024];
+        wide_from_utf8(w, ARRAY_COUNT(w), path);
+        LoadOptions lo = {};
+        lo.member = project_member(pr, pi)[0] ? project_member(pr, pi) : nullptr;
+        lo.no_debug_info = true;
+        Program p;
+        char perr[256];
+        if (!program_open(&p, w, perr, sizeof(perr), &lo)) {
+            if (err_cap && !err[0]) snprintf(err, err_cap, "%s: %s", path, perr);
+            continue;
+        }
+        const char* deps[256];
+        const u32 n = image_dependencies(&p.img, deps, ARRAY_COUNT(deps));
+        for (u32 d = 0; d < n && added < max; ++d) {
+            // Next to the binary, by the library's file name (install names / paths keep only the leaf).
+            char cand[1300];
+            snprintf(cand, sizeof(cand), "%.*s%s", (int)dir_len(path), path, base_name(deps[d]));
+            wchar_t wc[1300];
+            wide_from_utf8(wc, ARRAY_COUNT(wc), cand);
+            const DWORD attr = GetFileAttributesW(wc);
+            if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            u32 existing = NOT_FOUND;
+            const u32 k = project_add(pr, cand, &existing);
+            if (k == NOT_FOUND) continue;
+            ++added;
+            vec_push(&queue, k);
+        }
+        program_close(&p);
+    }
+    vec_free(&queue);
+    return added;
 }
 
 bool project_remove(Project* pr, u32 index) {
@@ -148,13 +199,15 @@ bool project_load(Project* pr, const char* path, char* err, u32 err_cap) {
         if (!ppath[0]) continue;
         const char* name = json_str(&d, json_get(&d, c, "name"));
         const char* db = json_str(&d, json_get(&d, c, "db"));
+        const char* member = json_str(&d, json_get(&d, c, "member"));
         char dbbuf[1100];
-        if (!db[0]) { snprintf(dbbuf, sizeof(dbbuf), "%s.pgdb", ppath); db = dbbuf; }
+        if (!db[0]) { db_member_path(ppath, member, dbbuf, sizeof(dbbuf)); db = dbbuf; }
         ProjectProgram* p = vec_push(&pr->programs);
         if (!p) break;
         p->name = strpool_add(&pr->pool, name[0] ? name : base_name(ppath));
         p->path = strpool_add(&pr->pool, ppath);
         p->db = strpool_add(&pr->pool, db);
+        p->member = strpool_add(&pr->pool, member);
     }
     json_free(&d);
     if (!ok) project_free(pr);
@@ -181,6 +234,10 @@ bool project_save(const Project* pr, char* err, u32 err_cap) {
         jw_str(&w, strpool_get(&pr->pool, p.path));
         jw_key(&w, "db");
         jw_str(&w, strpool_get(&pr->pool, p.db));
+        if (p.member) {
+            jw_key(&w, "member");
+            jw_str(&w, strpool_get(&pr->pool, p.member));
+        }
         jw_obj_end(&w);
     }
     jw_arr_end(&w);

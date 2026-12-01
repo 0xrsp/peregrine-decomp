@@ -1,0 +1,2 @@
+# dll_x86_o2.dll: search-bytes "55 8B EC" --limit 3 --json
+{"hits":[{"address":"0x10001050","kind":"bytes","length":3,"preview":"55 8B EC "},{"address":"0x100011A0","kind":"bytes","length":3,"preview":"55 8B EC "},{"address":"0x100012A0","kind":"bytes","length":3,"preview":"55 8B EC "}],"shown":3,"next_cursor":4880}

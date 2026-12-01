@@ -1,0 +1,11 @@
+# dll_x86_o2.dll: search-scalar 0x10 --limit 8
+0000000010001066  scalar    3  sub esp, 0x10                                ; dllmain_crt_process_attach
+00000000100011B6  scalar    3  sub esp, 0x10                                ; dllmain_crt_process_detach
+00000000100012B2  scalar    3  push [ebp+0x10]                              ; dllmain_crt_dispatch
+00000000100012C4  scalar    4  cmp dword ptr [ebp+0x10], 0x00               ; dllmain_crt_dispatch
+0000000010001326  scalar    3  push [ebp+0x10]                              ; dllmain_raw
+00000000100013A7  scalar    3  mov ebx, [ebp+0x10]                          ; dllmain_dispatch
+00000000100013AC  scalar    3  mov ebx, [ebp+0x10]                          ; dllmain_dispatch
+000000001000144A  scalar    3  push [ebp+0x10]                              ; dllmain_dispatch
+8 hits
+(truncated: more with --cursor 5262)

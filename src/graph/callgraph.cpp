@@ -31,15 +31,19 @@ bool flowgraph_build(FlowGraph* g, const Analysis* a, u32 func, Arena* arena) {
     return true;
 }
 
+namespace {
 struct CallKey {
     u64 key;                        // caller << 32 | callee
     u8 flags;
 };
+}  // namespace
 
+namespace {
 struct IatKey {
     u32 iat;
     u32 import;
 };
+}  // namespace
 
 bool callgraph_build(CallGraph* cg, const Analysis* a, Arena* arena) {
     *cg = {};

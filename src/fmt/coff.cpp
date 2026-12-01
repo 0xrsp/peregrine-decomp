@@ -209,6 +209,7 @@ static u32 relocs_count(const CoffCtx* c, const CoffSec& s, u64* first) {
 
 static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
     Image* img = c->img;
+    Vec<ObjFixup> fixups = {};
     const bool x64 = img->arch == ARCH_X64;
     u32 bad = 0, unsupported = 0;
     for (u32 si = 0; si < c->nsec; ++si) {
@@ -251,8 +252,12 @@ static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
             if (rva) v -= img->base;
             memcpy(img->mem + P, &v, width);
             if (ptr_site) vec_push(relocs, P);
+            const u64 S = c->sym_va[sym];
+            vec_push(&fixups, ObjFixup{ P, S >= img->base && S - img->base < img->mem_size ? (Rva)(S - img->base) : RVA_NONE,
+                                        (u8)width, (u8)pc });
         }
     }
+    ld_set_fixups(img, c->arena, &fixups);
     if (bad) img_warn(img, "%u malformed relocations", bad);
     if (unsupported) img_warn(img, "%u relocations of unsupported types", unsupported);
 }

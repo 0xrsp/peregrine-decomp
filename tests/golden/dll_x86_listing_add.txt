@@ -1,0 +1,13 @@
+# dll_x86_o2.dll: export-listing --function fx_exported_add
+; <fixtures>/dll_x86_o2.dll
+; PE x86, base 0x10000000, entry 0x10001480
+; 476 functions, 17399 instructions, 719 strings
+
+
+; ---- segment .text  10001000 - 1000D9AD  r-x ----
+
+                                ; ==== function fx_exported_add (XR) ====
+0000000010001000  fx_exported_add:
+0000000010001000  8B 44 24 08              mov eax, [esp+0x08]
+0000000010001004  03 44 24 04              add eax, [esp+0x04]
+0000000010001008  C3                       ret

@@ -117,11 +117,13 @@ static u64 file_off(const GoPcln* g, const GoFunc* f, i32 fileno) {
 
 // ---- parse ----------------------------------------------------------------------------------------------------
 
+namespace {
 struct Pool {
     Vec<char> s;
     u64* keys; u32* vals; u32 cap, count;           // table offset -> pool offset (file names repeat)
     bool oom;
 };
+}  // namespace
 
 static u32 pool_add(Pool* p, const char* s, u32 len) {
     if (!len) return 0;

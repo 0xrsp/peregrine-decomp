@@ -1,0 +1,44 @@
+# dll_x64_o2.dll: type IMAGE_DOS_HEADER
+typedef struct _IMAGE_DOS_HEADER IMAGE_DOS_HEADER;
+struct _IMAGE_DOS_HEADER {
+    unsigned short e_magic;
+    unsigned short e_cblp;
+    unsigned short e_cp;
+    unsigned short e_crlc;
+    unsigned short e_cparhdr;
+    unsigned short e_minalloc;
+    unsigned short e_maxalloc;
+    unsigned short e_ss;
+    unsigned short e_sp;
+    unsigned short e_csum;
+    unsigned short e_ip;
+    unsigned short e_cs;
+    unsigned short e_lfarlc;
+    unsigned short e_ovno;
+    unsigned short e_res[4];
+    unsigned short e_oemid;
+    unsigned short e_oeminfo;
+    unsigned short e_res2[10];
+    long e_lfanew;
+};
+// size 64, align 4, from program
+offset  size  field
+0000       2  e_magic  unsigned short
+0002       2  e_cblp  unsigned short
+0004       2  e_cp  unsigned short
+0006       2  e_crlc  unsigned short
+0008       2  e_cparhdr  unsigned short
+000A       2  e_minalloc  unsigned short
+000C       2  e_maxalloc  unsigned short
+000E       2  e_ss  unsigned short
+0010       2  e_sp  unsigned short
+0012       2  e_csum  unsigned short
+0014       2  e_ip  unsigned short
+0016       2  e_cs  unsigned short
+0018       2  e_lfarlc  unsigned short
+001A       2  e_ovno  unsigned short
+001C       8  e_res  unsigned short[4]
+0024       2  e_oemid  unsigned short
+0026       2  e_oeminfo  unsigned short
+0028      20  e_res2  unsigned short[10]
+003C       4  e_lfanew  long

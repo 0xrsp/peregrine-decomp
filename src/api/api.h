@@ -13,6 +13,7 @@
 #include "core/json.h"
 #include "db/db.h"
 #include "db/project.h"
+#include "db/workspace.h"
 
 // ---- arguments ----
 
@@ -110,17 +111,29 @@ struct CmdCtx {
     Program own_prog;
     Analysis own_an;
     Database own_db;
-    bool has_project;
-    Project project;
+    // Project (.pgproj or implicit: the binary + its dependencies next to it): other programs for cross-program
+    // navigation. ws_prog = the open program's id in it.
+    Workspace* ws;
+    u32 ws_prog;
     // How ctx_open loads binaries (CLI --format / --arch / --base / --entry / --member / --no-debug-info, MCP
     // open_binary arguments). Zero = detect everything.
     LoadOptions load;
     char load_member[512];
     char load_pdb[1024];            // --pdb <path>
+    // Library signatures for the analysis (CLI --sigs <file|none>, apply_sigs): extra .pgsig files on top of the
+    // bundled sets; no_default_sigs drops the bundled ones.
+    char sig_files[8][520];
+    u32 sig_file_count;
+    bool no_default_sigs;
+    // Owned contexts: the UT_PATCH records written into the image (ctx_sync_patches restores / rewrites them).
+    Vec<UserRec> patched;
+    u32 patch_version;
 };
+// Adds a .pgsig file for the following analyses ("none": no signatures at all). False when the list is full.
+bool ctx_add_sigs(CmdCtx* ctx, const char* path);
 
-// Sets one load option by its CLI name ("format", "arch", "base", "entry", "member", "pdb", "no-debug-info", "no-pdb"; '_' and '-'
-// are interchangeable) for the next ctx_open. False with a message for unknown names / bad values. cmds_formats.cpp.
+// Sets one load option by its CLI name ("format", "arch", "base", "entry", "member", "pdb", "no-debug-info", "no-pdb",
+// "sigs"; '_' and '-' are interchangeable) for the next ctx_open. False with a message for unknown names / bad values. cmds_formats.cpp.
 bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err, u32 err_cap);
 // Format-specific part of `info` (ELF / Mach-O side data, archive member, DWARF / Go): text lines or JSON members.
 void info_format_details(CmdCtx* ctx, CmdOut* o);
@@ -136,6 +149,15 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
 void ctx_close(CmdCtx* ctx);
 void ctx_free(CmdCtx* ctx);
 bool ctx_reanalyze(CmdCtx* ctx);                        // owned contexts: analysis_run with the user edits
+// Attaches a project to the open program (CLI --project, MCP open_binary { project }): the program joins it (in
+// memory) if it isn't listed. Replaces an implicit workspace.
+bool ctx_attach_project(CmdCtx* ctx, const char* project_path, char* err, u32 err_cap);
+// The context's workspace; with `create`, an implicit one (the open program + its dependencies found next to it,
+// not saved) when no project is attached. Null without an open program.
+Workspace* ctx_workspace(CmdCtx* ctx, bool create);
+// Owned contexts: after patch edits (or their undo / redo) writes the database's patched bytes into the image and
+// re-runs the analysis. Returns true when the image changed. cmd_invoke calls it after every command.
+bool ctx_sync_patches(CmdCtx* ctx);
 NameIndex* ctx_names(CmdCtx* ctx);
 
 // ---- commands ----
@@ -204,8 +226,8 @@ bool arg_has(const CmdArgs* a, const char* name);
 const char* arg_str(const CmdArgs* a, const char* name, const char* def = nullptr);
 u32 arg_u32(const CmdArgs* a, const char* name, u32 def);
 bool arg_bool(const CmdArgs* a, const char* name);
-// Words of a string argument: the argv words of an ARGF_REST argument, or one string (MCP / --name=value) split at
-// whitespace. Calls fn(word, len) for each; returns the number of words.
+// Words of a string argument: the argv words of an ARGF_REST argument as they are (paths may contain spaces), or
+// one string (MCP / --name=value) split at whitespace. Calls fn(word, len) for each; returns the number of words.
 u32 arg_words(const CmdArgs* a, const char* name, void (*fn)(void* user, const char* word, u32 len), void* user);
 // Resolves an address argument (VA or name) to an RVA; writes the error and returns false if it doesn't resolve.
 bool arg_addr(CmdCtx* ctx, const CmdArgs* a, const char* name, Rva* out_rva, CmdOut* o);

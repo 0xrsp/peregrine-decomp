@@ -1,0 +1,2 @@
+# decomp_x64_o2.exe: decompile dc_buffer --json
+{"function":"dc_buffer","address":"0x1400011C0","params":1,"returns":"int","code":"int dc_buffer(int x)\n{\n    int v1;\n    char var_50[80]; // [sp-50h]\n\n    snprintf(var_50, 64, \"value %d\", x);\n    strlen();\n    return v1;\n}\n"}

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
 struct SlotKey {
     i32 off;
     u32 size;
@@ -33,11 +34,13 @@ struct Lift {
     Vec<SlotKey> slots;             // provisional stack slots (off, size)
     i32 written[32];                // stack offsets written since the last call in this block
     u8 wsize[32];                   // their store sizes
+    u64 wmask;                      // registers (0..47) written since the last call in this block
     u32 nwritten;
     Vec<PendingStub> stubs;
     i32 save_offs[16];              // callee-saved register pushes of the entry block (escape extents)
     u32 nsave;
 };
+}  // namespace
 
 // ---- emitting ----
 
@@ -148,6 +151,7 @@ static void wr_reg(Lift* L, ZydisRegister r, u32 v) {
     if (g >= 0) {
         if (g == AR_SP) return;                     // the stack pointer is tracked, not lifted
         const u32 lv = loc_val(L, (u16)g);
+        L->wmask |= 1ull << g;
         v = size == vsize(L, v) ? v : zext(L, v, size);
         if (size == L->ptr && !off) emit(L, P_COPY, (u8)size, lv, 1, v);
         else if (L->x64 && size == 4) emit(L, P_ZEXT, 8, lv, 1, v);
@@ -160,6 +164,7 @@ static void wr_reg(Lift* L, ZydisRegister r, u32 v) {
     const u16 reg = other_reg(L, r, &size);
     if (reg == PR_NONE) return;
     const u32 lv = loc_val(L, reg);
+    if (reg < PR_ST0) L->wmask |= 1ull << reg;
     const u32 full = f->locs.data[pir_reg_loc(f, reg)].size;
     if (vsize(L, v) > full) v = trunc(L, v, full);
     if (vsize(L, v) == full) { emit(L, P_COPY, (u8)full, lv, 1, v); return; }
@@ -316,10 +321,12 @@ static const char* lower_name(Lift* L, const char* prefix, const char* s) {
     return arena_strdup(&L->dc->arena, buf, n);
 }
 
+namespace {
 struct IntrinName {
     ZydisMnemonic m;
     const char* name;
 };
+}  // namespace
 
 static const IntrinName s_intrin[] = {
     { ZYDIS_MNEMONIC_ADDPS, "_mm_add_ps" }, { ZYDIS_MNEMONIC_ADDPD, "_mm_add_pd" }, { ZYDIS_MNEMONIC_SUBPS, "_mm_sub_ps" },
@@ -433,6 +440,7 @@ static void intrin_side(Lift* L, const char* name, u32 n, const u32* args) {
 
 // ---- calls / returns ----
 
+namespace {
 struct CallSite {
     u8 kind;                        // CalleeKind
     u32 func;
@@ -441,6 +449,7 @@ struct CallSite {
     u32 tval;                       // target value
     bool noreturn;
 };
+}  // namespace
 
 static void lift_ret(Lift* L);
 
@@ -487,10 +496,11 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     Decompiler* dc = L->dc;
     const CallConvDesc* cc = f->cc;
     DecompProto proto;
-    const bool has_proto = decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF;
+    // variadic prototypes only fix the return type: arguments come from the stores before the call
+    const bool has_proto = decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF && !proto.variadic;
     const FuncSummary* sum = cs.kind == CALLEE_FUNC ? decomp_summary(dc, cs.func) : nullptr;
     if (sum && sum->state != 2) sum = nullptr;
-    const CallConvDesc* ccc = has_proto && proto.cc != CC_DEFAULT ? abi_cc((CallConv)proto.cc) : cc;
+    const CallConvDesc* ccc = has_proto && proto.cc != ACC_DEFAULT ? abi_cc((AbiCc)proto.cc) : cc;
 
     u32 args[48];
     u32 n = 0;
@@ -542,6 +552,9 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
         if (sp_ok) nstack = call_stack_args(L, ccc, sp, 0, true, args, &n);
     }
     const u32 op = place(L, pir_op(f, P_CALL, 0, L->mem, args, n));
+    vec_push(&f->call_masks, (u64)op);                 // which argument registers this call site set up
+    vec_push(&f->call_masks, L->wmask);
+    L->wmask = 0;
     PirOp& o = f->ops.data[op];
     // pruning info: 0x80 = exact (prototype), 0x81 = exact from a summary (aux2 = register arguments to narrow),
     // else the number of integer candidates (aux2 = float candidates | stack arguments << 8)
@@ -553,9 +566,19 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     if (cs.noreturn) return;
 
     // Outputs and clobbers.
+    // A prototype's return type sizes the int output (`int f()` leaves the upper half of rax undefined) or removes it.
+    const bool known_ret = (has_proto || (decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF)) && proto.ret != RET_UNKNOWN;
     const u32 ret = cc->ret_int;
-    u32 r = tmp_aux(L, P_CALLOUT, L->ptr, CO_INT, 0, 1, L->mem);
-    emit(L, P_COPY, L->ptr, loc_val(L, (u16)ret), 1, r);
+    u32 r;
+    if (known_ret && proto.ret != RET_INT) {
+        emit(L, P_UNDEF, L->ptr, loc_val(L, (u16)ret), 0);
+    } else if (known_ret && proto.ret_size && proto.ret_size < L->ptr) {
+        r = tmp_aux(L, P_CALLOUT, proto.ret_size, CO_INT, 0, 1, L->mem);
+        emit(L, P_ZEXT, L->ptr, loc_val(L, (u16)ret), 1, r);
+    } else {
+        r = tmp_aux(L, P_CALLOUT, L->ptr, CO_INT, 0, 1, L->mem);
+        emit(L, P_COPY, L->ptr, loc_val(L, (u16)ret), 1, r);
+    }
     if (!L->x64) {
         r = tmp_aux(L, P_CALLOUT, 4, CO_INT_HI, 0, 1, L->mem);
         emit(L, P_COPY, 4, loc_val(L, AR_DX), 1, r);
@@ -734,10 +757,13 @@ static void wr_scalar(Lift* L, u32 v) {
     const DInsn* d = L->d;
     const ZydisDecodedOperand& o = d->op[0];
     if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) { wr(L, 0, v); return; }
-    const u32 base = is_vex(d) && d->in.operand_count_visible >= 3 ? trunc(L, rd_reg(L, d->op[1].reg.value), 16)
-                                                                   : trunc(L, rd_reg(L, o.reg.value), 16);
-    const u32 m = tmp_aux(L, P_INSERT, 16, 0, 0, 2, base, v);
-    wr_reg(L, o.reg.value, m);
+    // The other lanes of a scalar result are treated as don't-care (zero): compilers never read them back for
+    // scalar code, and it keeps float variables plain `double`s instead of vector merges.
+    u32 size;
+    const u16 reg = other_reg(L, o.reg.value, &size);
+    if (reg == PR_NONE) return;
+    emit(L, P_ZEXT, 64, loc_val(L, reg), 1, v);
+    L->wmask |= 1ull << reg;
 }
 
 static bool lift_sse(Lift* L) {
@@ -1286,11 +1312,13 @@ static bool escaped_range(Lift* L, i64 lo, i64 hi) {
     return false;
 }
 
+namespace {
 struct Group {
     i32 lo, hi;
     u32 loc;
     bool escaped;
 };
+}  // namespace
 
 // Provisional (offset, size) slots -> disjoint groups; partial accesses become TRUNC / INSERT, escaped groups memory.
 static void group_slots(Lift* L) {
@@ -1421,6 +1449,7 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
         f->blocks.data[b].first = f->order.count;
         L.t = c->entry[b];
         L.nwritten = 0;
+        L.wmask = 0;
         if (!L.t.valid) {
             memset(&L.t, 0, sizeof(L.t));      // unreachable (or only through unresolved jumps): unknown stack
         }

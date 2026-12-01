@@ -4,7 +4,7 @@ static constexpr u64 VOL_WIN64 = 0x7ull | 0xF00ull | (0x3Full << 16);           
 static constexpr u64 VOL_SYSV64 = 0x7ull | 0xC0ull | 0xF00ull | (0xFFFFFFFFull << 16);  // + rsi rdi, all xmm
 static constexpr u64 VOL_X86 = 0x7ull | (0xFFull << 16);                                 // eax ecx edx, xmm0-7
 
-static const CallConvDesc s_cc[CC_COUNT] = {
+static const CallConvDesc s_cc[ACC_COUNT] = {
     // name, ptr, int args, n, float args, n, positional, stack off, home, pops, ret, ret hi, ret float, volatile
     { "", 8, { AR_CX, AR_DX, AR_R8, AR_R9 }, 4, { 16, 17, 18, 19 }, 4, true, 0x28, 0x20, false, AR_AX, AR_DX, 16, VOL_WIN64 },
     { "", 8, { AR_CX, AR_DX, AR_R8, AR_R9 }, 4, { 16, 17, 18, 19 }, 4, true, 0x28, 0x20, false, AR_AX, AR_DX, 16, VOL_WIN64 },
@@ -18,15 +18,15 @@ static const CallConvDesc s_cc[CC_COUNT] = {
     { "", 4, {}, 0, {}, 0, false, 4, 0, false, AR_AX, AR_DX, AR_ST0, VOL_X86 },
 };
 
-const CallConvDesc* abi_cc(CallConv cc) { return &s_cc[cc < CC_COUNT ? cc : CC_DEFAULT]; }
+const CallConvDesc* abi_cc(AbiCc cc) { return &s_cc[cc < ACC_COUNT ? cc : ACC_DEFAULT]; }
 
-CallConv abi_default_cc(Abi abi, Arch arch) {
+AbiCc abi_default_cc(Abi abi, Arch arch) {
     switch (abi) {
-        case ABI_SYSV64: case ABI_DARWIN64: return CC_SYSV64;
-        case ABI_SYSV32: case ABI_DARWIN32: return CC_SYSV32;
-        case ABI_WIN32: return CC_CDECL;
-        case ABI_WIN64: case ABI_UEFI: return CC_WIN64;
-        default: return arch == ARCH_X64 ? CC_WIN64 : CC_CDECL;
+        case ABI_SYSV64: case ABI_DARWIN64: return ACC_SYSV64;
+        case ABI_SYSV32: case ABI_DARWIN32: return ACC_SYSV32;
+        case ABI_WIN32: return ACC_CDECL;
+        case ABI_WIN64: case ABI_UEFI: return ACC_WIN64;
+        default: return arch == ARCH_X64 ? ACC_WIN64 : ACC_CDECL;
     }
 }
 

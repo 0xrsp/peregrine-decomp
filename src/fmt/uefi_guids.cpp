@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
 struct GuidName {
     u8 b[16];
     u8 kind;            // UefiGuidKind
     const char* name;
 };
+}  // namespace
 
 static const GuidName GUIDS[] = {
 #include "fmt/uefi_guids.inc"

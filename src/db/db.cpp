@@ -15,6 +15,7 @@ void db_free(Database* db) {
     for (u32 t = 0; t < UT_COUNT; ++t) vec_free(&db->tables[t]);
     vec_free(&db->ops);
     hm_free(&db->name_map);
+    db_types_free(db);
     *db = {};
 }
 
@@ -25,10 +26,12 @@ void db_bind(Database* db, const Program* p) {
     else strncpy_s(db->input_path, p->path, _TRUNCATE);
     db->input_size = p->file.size;
     if (!sha256(p->file.data, p->file.size, db->input_sha256)) memset(db->input_sha256, 0, sizeof(db->input_sha256));
+    db_types_bind(db, p);
 }
 
 const char* table_name(u8 table) {
-    static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype", "patch", "memmap" };
+    static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype", "patch",
+                                                 "memmap", "type", "datatype", "equate" };
     return table < UT_COUNT ? names[table] : "?";
 }
 
@@ -102,17 +105,20 @@ static bool apply(Database* db, u8 table, Rva rva, u32 sub, bool has, u32 v0, u3
     }
     if (table == UT_NAME) db->name_map_ok = false;
     if (table == UT_FUNC || table == UT_DEFINE) db->analysis_dirty = true;
+    if (table == UT_TYPE || table == UT_PROTO) ++db->types_version;
     db->dirty = true;
     ++db->version;
     return true;
 }
 
-static u32 begin_edit(Database* db) {
+u32 db_begin_edit(Database* db) {
     return ++db->next_group;
 }
 
+static u32 begin_edit(Database* db) { return db_begin_edit(db); }
+
 // Records and applies one change in `group`. No-op changes are not logged.
-static bool record(Database* db, u32 group, u8 table, Rva rva, u32 sub, bool has, u32 v0, u32 v1, u8 src) {
+bool db_record(Database* db, u32 group, u8 table, Rva rva, u32 sub, bool has, u32 v0, u32 v1, u8 src) {
     const UserRec* old = db_find(db, table, rva, sub);
     if (!old && !has) return true;
     if (old && has && old->v0 == v0 && old->v1 == v1) return true;
@@ -157,34 +163,34 @@ static bool valid_text(const char* s, bool multiline) {
 bool db_set_name(Database* db, Rva rva, const char* name, u8 src) {
     if (name && (!valid_text(name, false) || strlen(name) > 255)) return false;
     const u32 group = begin_edit(db);
-    if (!name || !name[0]) return record(db, group, UT_NAME, rva, 0, false, 0, 0, src);
+    if (!name || !name[0]) return db_record(db, group, UT_NAME, rva, 0, false, 0, 0, src);
     const u32 off = strpool_intern(&db->pool, name);
-    return off && record(db, group, UT_NAME, rva, 0, true, off, 0, src);
+    return off && db_record(db, group, UT_NAME, rva, 0, true, off, 0, src);
 }
 
 bool db_set_comment(Database* db, Rva rva, u8 kind, const char* text, u8 src) {
     if (kind >= CMT_KIND_COUNT || (text && !valid_text(text, true))) return false;
     const u32 group = begin_edit(db);
-    if (!text || !text[0]) return record(db, group, UT_COMMENT, rva, kind, false, 0, 0, src);
+    if (!text || !text[0]) return db_record(db, group, UT_COMMENT, rva, kind, false, 0, 0, src);
     const u32 off = strpool_intern(&db->pool, text);
-    return off && record(db, group, UT_COMMENT, rva, kind, true, off, 0, src);
+    return off && db_record(db, group, UT_COMMENT, rva, kind, true, off, 0, src);
 }
 
 bool db_set_bookmark(Database* db, Rva rva, const char* text, u8 src) {
     if (text && !valid_text(text, true)) return false;
     const u32 group = begin_edit(db);
     const u32 off = text && text[0] ? strpool_intern(&db->pool, text) : 0;
-    return record(db, group, UT_BOOKMARK, rva, 0, true, off, 0, src);
+    return db_record(db, group, UT_BOOKMARK, rva, 0, true, off, 0, src);
 }
 
 bool db_remove_bookmark(Database* db, Rva rva, u8 src) {
-    return record(db, begin_edit(db), UT_BOOKMARK, rva, 0, false, 0, 0, src);
+    return db_record(db, begin_edit(db), UT_BOOKMARK, rva, 0, false, 0, 0, src);
 }
 
 bool db_add_tag(Database* db, Rva rva, const char* tag, u8 src) {
     if (!tag || !tag[0] || !valid_text(tag, false) || strlen(tag) > 64) return false;
     const u32 off = strpool_intern(&db->pool, tag);
-    return off && record(db, begin_edit(db), UT_TAG, rva, off, true, 0, 0, src);
+    return off && db_record(db, begin_edit(db), UT_TAG, rva, off, true, 0, 0, src);
 }
 
 bool db_remove_tag(Database* db, Rva rva, const char* tag, u8 src) {
@@ -193,26 +199,29 @@ bool db_remove_tag(Database* db, Rva rva, const char* tag, u8 src) {
     // Tags may be stored under a different (non-interned) offset after a load: compare text.
     const Vec<UserRec>& t = db->tables[UT_TAG];
     for (u32 i = db_lower_bound(db, UT_TAG, rva, 0); i < t.count && t.data[i].rva == rva; ++i)
-        if (!strcmp(db_str(db, t.data[i].sub), tag)) return record(db, group, UT_TAG, rva, t.data[i].sub, false, 0, 0, src);
+        if (!strcmp(db_str(db, t.data[i].sub), tag)) return db_record(db, group, UT_TAG, rva, t.data[i].sub, false, 0, 0, src);
     return true;
 }
 
 bool db_create_function(Database* db, Rva start, Rva end, u8 src) {
     if (end != RVA_NONE && end <= start) return false;
-    return record(db, begin_edit(db), UT_FUNC, start, 0, true, UF_CREATE, end, src);
+    return db_record(db, begin_edit(db), UT_FUNC, start, 0, true, UF_CREATE, end, src);
 }
 
 bool db_delete_function(Database* db, Rva start, u8 src) {
     const u32 group = begin_edit(db);
     // Deleting a function the user created just drops the create.
     const UserRec* r = db_find(db, UT_FUNC, start);
-    if (r && r->v0 == UF_CREATE) return record(db, group, UT_FUNC, start, 0, false, 0, 0, src);
-    return record(db, group, UT_FUNC, start, 0, true, UF_DELETE, RVA_NONE, src);
+    if (r && r->v0 == UF_CREATE) return db_record(db, group, UT_FUNC, start, 0, false, 0, 0, src);
+    return db_record(db, group, UT_FUNC, start, 0, true, UF_DELETE, RVA_NONE, src);
 }
 
 bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src) {
+    return kind < DEF_KIND_COUNT && db_define_in(db, begin_edit(db), rva, size, kind, elem_size, src);
+}
+
+bool db_define_in(Database* db, u32 group, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src) {
     if (kind >= DEF_KIND_COUNT) return false;
-    const u32 group = begin_edit(db);
     const u64 end = (u64)rva + (size ? size : 1);
     // Drop overlapping defines (a removal shifts the table: stay at the same index).
     const Vec<UserRec>& t = db->tables[UT_DEFINE];
@@ -220,7 +229,7 @@ bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src) {
         const UserRec r = t.data[i];
         const u64 rend = (u64)r.rva + (r.v1 ? r.v1 : 1);
         if (r.rva < end && rend > rva) {
-            if (!record(db, group, UT_DEFINE, r.rva, 0, false, 0, 0, src)) return false;
+            if (!db_record(db, group, UT_DEFINE, r.rva, 0, false, 0, 0, src)) return false;
             continue;
         }
         ++i;
@@ -229,29 +238,29 @@ bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src) {
         const Vec<UserRec>& f = db->tables[UT_FUNC];
         for (u32 i = db_lower_bound(db, UT_FUNC, rva); i < f.count && f.data[i].rva < end;) {
             if (f.data[i].v0 == UF_CREATE) {
-                if (!record(db, group, UT_FUNC, f.data[i].rva, 0, false, 0, 0, src)) return false;
+                if (!db_record(db, group, UT_FUNC, f.data[i].rva, 0, false, 0, 0, src)) return false;
                 continue;
             }
             ++i;
         }
     }
-    return record(db, group, UT_DEFINE, rva, 0, true, (u32)kind | ((u32)elem_size << 8), size, src);
+    return db_record(db, group, UT_DEFINE, rva, 0, true, (u32)kind | ((u32)elem_size << 8), size, src);
 }
 
 bool db_set_proto(Database* db, Rva func, const char* proto, u8 src) {
     if (proto && !valid_text(proto, true)) return false;
     const u32 group = begin_edit(db);
-    if (!proto || !proto[0]) return record(db, group, UT_PROTO, func, 0, false, 0, 0, src);
+    if (!proto || !proto[0]) return db_record(db, group, UT_PROTO, func, 0, false, 0, 0, src);
     const u32 off = strpool_intern(&db->pool, proto);
-    return off && record(db, group, UT_PROTO, func, 0, true, off, 0, src);
+    return off && db_record(db, group, UT_PROTO, func, 0, true, off, 0, src);
 }
 
 bool db_set_record(Database* db, u8 table, Rva rva, u32 sub, const char* text, u8 src) {
     if (table >= UT_COUNT || (text && !valid_text(text, true))) return false;
     const u32 group = begin_edit(db);
-    if (!text || !text[0]) return record(db, group, table, rva, sub, false, 0, 0, src);
+    if (!text || !text[0]) return db_record(db, group, table, rva, sub, false, 0, 0, src);
     const u32 off = strpool_intern(&db->pool, text);
-    return off && record(db, group, table, rva, sub, true, off, 0, src);
+    return off && db_record(db, group, table, rva, sub, true, off, 0, src);
 }
 
 bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 len, u8 src) {
@@ -262,7 +271,7 @@ bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 l
         const UserRec* old = db_find(db, UT_PATCH, rva + i);
         const u8 o = old ? (u8)old->v1 : orig[i];
         const bool keep = data[i] != o;
-        if (!record(db, group, UT_PATCH, rva + i, 0, keep, data[i], o, src)) return false;
+        if (!db_record(db, group, UT_PATCH, rva + i, 0, keep, data[i], o, src)) return false;
     }
     return true;
 }
@@ -271,7 +280,7 @@ bool db_revert_patch(Database* db, Rva rva, u32 len, u8 src) {
     const u32 group = begin_edit(db);
     const Vec<UserRec>& t = db->tables[UT_PATCH];
     for (u32 i = db_lower_bound(db, UT_PATCH, rva); i < t.count && t.data[i].rva - rva < len;)
-        if (!record(db, group, UT_PATCH, t.data[i].rva, 0, false, 0, 0, src)) return false;
+        if (!db_record(db, group, UT_PATCH, t.data[i].rva, 0, false, 0, 0, src)) return false;
     return true;
 }
 
@@ -288,7 +297,25 @@ u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 co
         const char* name = names[i];
         if (!name || !name[0] || !valid_text(name, false) || strlen(name) > 255) continue;
         const u32 off = strpool_intern(&db->pool, name);
-        if (off && record(db, group, UT_NAME, rvas[i], 0, true, off, 0, src)) ++n;
+        if (off && db_record(db, group, UT_NAME, rvas[i], 0, true, off, 0, src)) ++n;
+    }
+    return n;
+}
+
+u32 db_set_texts(Database* db, const TextEdit* edits, u32 count, u8 src) {
+    const u32 group = begin_edit(db);
+    u32 n = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const TextEdit& e = edits[i];
+        const bool name = e.table == UT_NAME;
+        if (!name && e.table != UT_COMMENT && e.table != UT_PROTO && e.table != UT_BOOKMARK) continue;
+        if (e.table == UT_COMMENT ? e.sub >= CMT_KIND_COUNT : e.sub != 0) continue;
+        const char* t = e.text;
+        const bool remove = !t || (!t[0] && e.table != UT_BOOKMARK);
+        if (!remove && (!valid_text(t, !name) || (name && strlen(t) > 255))) continue;
+        const u32 off = remove || !t[0] ? 0 : strpool_intern(&db->pool, t);
+        if (!remove && t[0] && !off) continue;
+        if (db_record(db, group, e.table, e.rva, e.sub, !remove, off, 0, src)) ++n;
     }
     return n;
 }
@@ -326,7 +353,14 @@ const char* db_user_name(const Database* db, Rva rva) {
 
 const char* db_name_at(const Database* db, const Analysis* a, Rva rva, char* buf, u32 cap) {
     if (const char* n = db_user_name(db, rva)) return n;
+    if (db->xname)
+        if (const char* n = db->xname(db->xuser, db->xprog, rva, buf, cap)) return n;
     return an_name_at(a, rva, buf, cap);
+}
+
+const char* db_proto_at(const Database* db, Rva rva) {
+    if (const UserRec* r = db_find(db, UT_PROTO, rva)) return db_str(db, r->v0);
+    return db->xproto ? db->xproto(db->xuser, db->xprog, rva) : nullptr;
 }
 
 const char* db_func_name(const Database* db, const Analysis* a, u32 func, char* buf, u32 cap) {
@@ -355,10 +389,12 @@ Rva db_resolve(Database* db, const Analysis* a, const char* text) {
     return an_resolve(a, text);
 }
 
+namespace {
 struct SymCtx {
     const Database* db;
     const Analysis* a;
 };
+}  // namespace
 
 static const char* db_symbolize(void* user, u64 va) {
     const SymCtx* c = (const SymCtx*)user;

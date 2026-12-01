@@ -23,6 +23,7 @@ static void cfi_warn(Cfi* c, const char* fmt, ...) {
     snprintf(c->warnings + n, sizeof(c->warnings) - n, "%s%s", n ? "; " : "", msg);
 }
 
+namespace {
 struct EncCtx {
     const DwSection* sec;       // section the encoded value lives in (pcrel base)
     u64 data_base, func_base, text_base;
@@ -31,6 +32,7 @@ struct EncCtx {
     u8 addr_size;
     bool unread;                // an indirect pointer could not be read
 };
+}  // namespace
 
 static u32 enc_size(u8 enc, u8 addr_size) {
     switch (enc & 0x0F) {
@@ -88,11 +90,13 @@ static bool read_encoded(Cur* c, u8 enc, EncCtx* x, u64* out, bool raw = false) 
 
 // ---- entries ----------------------------------------------------------------------------------------------------
 
+namespace {
 struct Entry {
     u64 off, body, end;         // entry start, after the CIE id / pointer, end (section offsets)
     u64 cie_off;
     bool is_cie;
 };
+}  // namespace
 
 static bool next_entry(const DwSection* s, u64 off, bool eh, Entry* e) {
     if (off + 4 > s->size) return false;
@@ -121,6 +125,7 @@ static bool next_entry(const DwSection* s, u64 off, bool eh, Entry* e) {
 
 struct CieKey { u64 off; u32 id; u8 sec; };
 
+namespace {
 struct Build {
     Cfi* c;
     const DwarfSections* secs;
@@ -137,6 +142,7 @@ struct Build {
     u32 cie_first;              // first cie_keys entry of the section being parsed
     bool oom;
 };
+}  // namespace
 
 static EncCtx make_ctx(const Build* b, const DwSection* s, u8 addr_size) {
     EncCtx x = {};
@@ -504,6 +510,7 @@ enum : u8 {
     CFA_GNU_negative_offset_extended = 0x2F,
 };
 
+namespace {
 struct Interp {
     const DwSection* s;
     const CfiCie* cie;
@@ -513,6 +520,7 @@ struct Interp {
     u64 loc;
     bool stopped;
 };
+}  // namespace
 
 static constexpr u32 MAX_REMEMBER = 8;
 

@@ -1,0 +1,26 @@
+# dwarf_c_x64_o0_d4.elf: type struct node
+struct node {
+    struct node *next;
+    volatile int count;
+    const union value *val;
+    struct flags fl;
+    enum color col;
+    int matrix[3][4];
+    int (*callback)(int, const char *, ...);
+};
+// size 96, align 8, from program
+offset  size  field
+0000       8  next  struct node *
+0008       4  count  volatile int
+0010       8  val  const union value *
+0018       8  fl  struct flags
+0018.0     3    a  unsigned int
+0018.3     5    b  unsigned int
+0019.0     7    c  int
+0019.7    40    wide  unsigned long long
+0020       4  col  enum color
+0024      48  matrix  int[3][4]
+0024      16    [0]  int[4]
+0034      16    [1]  int[4]
+0044      16    [2]  int[4]
+0058       8  callback  int (*)(int, const char *, ...)

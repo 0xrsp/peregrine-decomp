@@ -996,7 +996,7 @@ static bool decompile_named(const char* fixture, const char* func, bool debug_va
             if (ok) decomp_join(&out, text);
             if (params) params[0] = 0;
             for (u32 i = 0; ok && params && i < out.toks.count; ++i) {
-                if (out.toks.data[i].kind != TK_PARAM) continue;
+                if (out.toks.data[i].kind != DTK_PARAM) continue;
                 char item[128];
                 snprintf(item, sizeof(item), "%s,", decomp_tok_text(&out, &out.toks.data[i]));
                 if (!strstr(params, item) && strlen(params) + strlen(item) < 256) strcat(params, item);

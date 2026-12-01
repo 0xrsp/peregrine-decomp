@@ -62,6 +62,10 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
         o->pdb_path = ctx->load_pdb;
         return true;
     }
+    if (name_is(name, "sigs")) {
+        if (!ctx_add_sigs(ctx, value)) { snprintf(err, err_cap, "too many --sigs files"); return false; }
+        return true;
+    }
     if (name_is(name, "member")) {
         strncpy_s(ctx->load_member, value, _TRUNCATE);
         o->member = ctx->load_member;
@@ -72,7 +76,7 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
 }
 
 int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err_cap) {
-    static const char* const names[] = { "format", "arch", "base", "entry", "member", "pdb" };
+    static const char* const names[] = { "format", "arch", "base", "entry", "member", "pdb", "sigs" };
     int n = 0;
     for (int i = 0; i < argc; ++i) {
         const char* s = argv[i];
@@ -86,6 +90,11 @@ int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err
             if (s[2 + len] == '=') v = s + 3 + len;
             else if (!s[2 + len]) v = i + 1 < argc ? argv[++i] : nullptr;
             else continue;
+            // Output formats of the graph commands (cfg / callgraph --format text|json|dot) stay with the command.
+            if (!strcmp(name, "format") && v && (!_stricmp(v, "text") || !_stricmp(v, "json") || !_stricmp(v, "dot"))) {
+                if (s[2 + len] != '=') --i;
+                break;
+            }
             if (!ctx_load_option(ctx, name, v, err, err_cap)) return -1;
             taken = true;
             break;

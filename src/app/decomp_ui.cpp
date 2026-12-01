@@ -150,10 +150,10 @@ void decomp_ui_shutdown() {
 }
 
 static void index_lines(DcResult* r) {
-    const Vec<Tok>& t = r->out.toks;
+    const Vec<DcTok>& t = r->out.toks;
     vec_push(&r->line_first, 0u);
     for (u32 i = 0; i < t.count; ++i)
-        if (t.data[i].kind == TK_NEWLINE) vec_push(&r->line_first, i + 1);
+        if (t.data[i].kind == DTK_NEWLINE) vec_push(&r->line_first, i + 1);
     if (r->line_first.data[r->line_first.count - 1] != t.count) vec_push(&r->line_first, t.count);
     for (u32 l = 0; l < 3; ++l) {
         const Vec<char>& il = r->out.il[l];
@@ -217,28 +217,28 @@ const char* decomp_ui_state() {
 
 // ---- tokens ----
 
-static bool names_address(const Tok& t) {
-    return (t.kind == TK_FUNC || t.kind == TK_GLOBAL || t.kind == TK_LABEL) && t.ref != NONE;
+static bool names_address(const DcTok& t) {
+    return (t.kind == DTK_FUNC || t.kind == DTK_GLOBAL || t.kind == DTK_LABEL) && t.ref != NONE;
 }
 
 static ImU32 color_of(u8 kind) {
     switch (kind) {
-        case TK_KEYWORD: return g_syn.keyword;
-        case TK_TYPE: return g_syn.reg;
-        case TK_VAR: return g_syn.text;
-        case TK_PARAM: return g_syn.label;
-        case TK_FUNC: return g_syn.func;
-        case TK_GLOBAL: return g_syn.name;
-        case TK_NUMBER: return g_syn.num;
-        case TK_STRING: return g_syn.string;
-        case TK_LABEL: return g_syn.label;
-        case TK_COMMENT: return g_syn.comment;
+        case DTK_KEYWORD: return g_syn.keyword;
+        case DTK_TYPE: return g_syn.reg;
+        case DTK_VAR: return g_syn.text;
+        case DTK_PARAM: return g_syn.label;
+        case DTK_FUNC: return g_syn.func;
+        case DTK_GLOBAL: return g_syn.name;
+        case DTK_NUMBER: return g_syn.num;
+        case DTK_STRING: return g_syn.string;
+        case DTK_LABEL: return g_syn.label;
+        case DTK_COMMENT: return g_syn.comment;
         default: return g_syn.faint;
     }
 }
 
 // Display text: user names for addresses (the decompiler prints the analysis names).
-static const char* tok_text(const Session* s, const DcResult* r, const Tok& t, char* buf, u32 cap) {
+static const char* tok_text(const Session* s, const DcResult* r, const DcTok& t, char* buf, u32 cap) {
     if (names_address(t) && s && s->an == r->an)
         if (const char* n = db_user_name(&s->db, t.ref)) return n;
     (void)buf;
@@ -246,28 +246,28 @@ static const char* tok_text(const Session* s, const DcResult* r, const Tok& t, c
     return decomp_tok_text(&r->out, &t);
 }
 
-static bool hl_match(const DcResult* r, const Tok& t, const char* text) {
+static bool hl_match(const DcResult* r, const DcTok& t, const char* text) {
     if (!s_v.hl_text[0]) return false;
-    if (t.kind == TK_VAR || t.kind == TK_PARAM) return s_v.hl_kind == 1 && t.ref == s_v.hl_ref;
+    if (t.kind == DTK_VAR || t.kind == DTK_PARAM) return s_v.hl_kind == 1 && t.ref == s_v.hl_ref;
     if (names_address(t)) return s_v.hl_kind == 2 && t.ref == s_v.hl_ref;
     (void)r;
-    return s_v.hl_kind == 0 && t.kind != TK_PUNCT && t.kind != TK_SPACE && !strcmp(text, s_v.hl_text);
+    return s_v.hl_kind == 0 && t.kind != DTK_PUNCT && t.kind != DTK_SPACE && !strcmp(text, s_v.hl_text);
 }
 
-static void set_highlight(const DcResult* r, const Tok& t, const char* text) {
-    if (t.kind == TK_PUNCT || t.kind == TK_SPACE || t.kind == TK_NEWLINE || t.kind == TK_COMMENT) { s_v.hl_text[0] = 0; return; }
-    s_v.hl_kind = (t.kind == TK_VAR || t.kind == TK_PARAM) ? 1 : names_address(t) ? 2 : 0;
+static void set_highlight(const DcResult* r, const DcTok& t, const char* text) {
+    if (t.kind == DTK_PUNCT || t.kind == DTK_SPACE || t.kind == DTK_NEWLINE || t.kind == DTK_COMMENT) { s_v.hl_text[0] = 0; return; }
+    s_v.hl_kind = (t.kind == DTK_VAR || t.kind == DTK_PARAM) ? 1 : names_address(t) ? 2 : 0;
     s_v.hl_ref = t.ref;
     strncpy_s(s_v.hl_text, text, _TRUNCATE);
     (void)r;
 }
 
 // The selectable tokens of a line (not spaces / punctuation / newlines).
-static bool selectable(const Tok& t) {
-    return t.kind != TK_SPACE && t.kind != TK_NEWLINE && t.kind != TK_PUNCT;
+static bool selectable(const DcTok& t) {
+    return t.kind != DTK_SPACE && t.kind != DTK_NEWLINE && t.kind != DTK_PUNCT;
 }
 
-static const Tok* cursor_tok(const DcResult* r) {
+static const DcTok* cursor_tok(const DcResult* r) {
     if (!r || s_v.line < 0 || (u32)s_v.line + 1 >= r->line_first.count || s_v.tok < 0) return nullptr;
     const u32 i = r->line_first.data[s_v.line] + (u32)s_v.tok;
     return i < r->line_first.data[s_v.line + 1] ? &r->out.toks.data[i] : nullptr;
@@ -277,7 +277,7 @@ static const Tok* cursor_tok(const DcResult* r) {
 static Rva line_rva(const DcResult* r, u32 line) {
     if (line + 1 < r->line_first.count)
         for (u32 i = r->line_first.data[line]; i < r->line_first.data[line + 1]; ++i)
-            if (r->out.toks.data[i].kind == TK_LABEL && r->out.toks.data[i].ref != NONE) return r->out.toks.data[i].ref;
+            if (r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref != NONE) return r->out.toks.data[i].ref;
     return r->an->funcs[r->func].start;
 }
 
@@ -320,15 +320,15 @@ void decomp_view_draw() {
                 // The listing's cursor on this line's label: sync from the listing.
                 bool at_cursor = ln == s_v.line;
                 for (u32 i = a; i < b && !at_cursor; ++i)
-                    at_cursor = r->out.toks.data[i].kind == TK_LABEL && r->out.toks.data[i].ref == nv->cursor;
+                    at_cursor = r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref == nv->cursor;
                 const f32 w = ImGui::GetContentRegionAvail().x;
                 if (at_cursor) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + lh), g_syn.cursor_bg);
                 f32 x = p.x;
                 i32 hit = -1;
                 u32 k = 0;
                 for (u32 i = a; i < b; ++i, ++k) {
-                    const Tok& t = r->out.toks.data[i];
-                    if (t.kind == TK_NEWLINE) break;
+                    const DcTok& t = r->out.toks.data[i];
+                    if (t.kind == DTK_NEWLINE) break;
                     const char* text = tok_text(s, r, t, buf, sizeof(buf));
                     const f32 tw = (f32)strlen(text) * cw;
                     if (selectable(t) && mouse.y >= p.y && mouse.y < p.y + lh && mouse.x >= x && mouse.x < x + tw && ImGui::IsWindowHovered()) hit = (i32)k;
@@ -349,16 +349,16 @@ void decomp_view_draw() {
                 if (hit >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                     s_v.line = ln;
                     s_v.tok = hit;
-                    const Tok& t = r->out.toks.data[a + hit];
+                    const DcTok& t = r->out.toks.data[a + hit];
                     set_highlight(r, t, tok_text(s, r, t, buf, sizeof(buf)));
-                    if (t.kind == TK_LABEL && t.ref != NONE) ui_select(t.ref);     // sync to the listing
+                    if (t.kind == DTK_LABEL && t.ref != NONE) ui_select(t.ref);     // sync to the listing
                 }
                 if (hit >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                    const Tok& t = r->out.toks.data[a + hit];
+                    const DcTok& t = r->out.toks.data[a + hit];
                     if (names_address(t)) ui_navigate(t.ref);
                 }
                 if (hit >= 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                    const Tok& t = r->out.toks.data[a + hit];
+                    const DcTok& t = r->out.toks.data[a + hit];
                     if (names_address(t)) listing_preview_tooltip(t.ref);
                 }
             }
@@ -403,7 +403,7 @@ bool decomp_ui_command(u8 cmd) {
             if (s_v.line < 0) move_line(0);
             const i32 dir = cmd == CMD_RIGHT ? 1 : -1;
             for (i32 k = s_v.tok + dir; k >= 0 && k < line_len(s_v.line); k += dir) {
-                const Tok& t = r->out.toks.data[r->line_first.data[s_v.line] + k];
+                const DcTok& t = r->out.toks.data[r->line_first.data[s_v.line] + k];
                 if (!selectable(t)) continue;
                 s_v.tok = k;
                 char buf[256];
@@ -413,14 +413,14 @@ bool decomp_ui_command(u8 cmd) {
             return true;
         }
         case CMD_FOLLOW: {
-            const Tok* t = cursor_tok(r);
+            const DcTok* t = cursor_tok(r);
             if (t && names_address(*t)) ui_navigate(t->ref);
             return true;
         }
         case CMD_RENAME: {
-            const Tok* t = cursor_tok(r);
-            if (t && (t->kind == TK_FUNC || t->kind == TK_GLOBAL) && t->ref != NONE) edit_ui_open_popup(EP_RENAME, t->ref);
-            else if (t && (t->kind == TK_VAR || t->kind == TK_PARAM)) {
+            const DcTok* t = cursor_tok(r);
+            if (t && (t->kind == DTK_FUNC || t->kind == DTK_GLOBAL) && t->ref != NONE) edit_ui_open_popup(EP_RENAME, t->ref);
+            else if (t && (t->kind == DTK_VAR || t->kind == DTK_PARAM)) {
                 if (!g_decomp_rename_var) ui_status("Variable names come with the decompiler's M8 (no storage yet).");
             } else edit_ui_open_popup(EP_RENAME, r->an->funcs[r->func].start);
             return true;
@@ -433,8 +433,8 @@ bool decomp_ui_command(u8 cmd) {
             char text[2048], buf[256];
             u32 n = 0;
             for (u32 i = r->line_first.data[s_v.line]; i < r->line_first.data[s_v.line + 1] && n + 1 < sizeof(text); ++i) {
-                const Tok& t = r->out.toks.data[i];
-                if (t.kind == TK_NEWLINE) break;
+                const DcTok& t = r->out.toks.data[i];
+                if (t.kind == DTK_NEWLINE) break;
                 n += (u32)snprintf(text + n, sizeof(text) - n, "%s", tok_text(s, r, t, buf, sizeof(buf)));
             }
             ui_copy_text(text);

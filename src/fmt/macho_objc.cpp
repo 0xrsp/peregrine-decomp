@@ -11,6 +11,7 @@ static constexpr u32 MAX_LIST = 1u << 16;          // entries per method / ivar 
 static constexpr u32 MAX_RECORDS = 1u << 20;       // methods + ivars + properties in total (hostile lists repeat)
 static constexpr u32 NONE_U32 = 0xFFFFFFFFu;
 
+namespace {
 struct ObjcCtx {
     MachoLoader* L;
     Vec<ObjcClass> classes;
@@ -21,6 +22,7 @@ struct ObjcCtx {
     u32* imp_by_slot;              // indices into L->imports sorted by slot
     u32 bad;
 };
+}  // namespace
 
 static const char* fmt_name(ObjcCtx* c, const char* fmt, const char* a, const char* b = "") {
     char buf[1024];

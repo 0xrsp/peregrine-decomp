@@ -18,6 +18,7 @@ enum TableId : u32 {
     TBL_TYPES = 1, TBL_MEMBERS, TBL_PARAMS, TBL_CONSTS, TBL_DECLS, TBL_POOL, TBL_COUNT
 };
 
+namespace {
 struct PgtHeader {                  // 96 B
     char magic[8];
     u32 version;
@@ -27,7 +28,9 @@ struct PgtHeader {                  // 96 B
     u64 file_size;
     char name[64];
 };
+}   // namespace
 
+namespace {
 struct PgtDir {                     // 32 B
     u32 id;
     u32 elem_size;
@@ -35,6 +38,7 @@ struct PgtDir {                     // 32 B
     u64 count;
     u64 reserved;
 };
+}   // namespace
 
 static void set_err(char* err, u32 cap, const char* msg) {
     if (err && cap) snprintf(err, cap, "%s", msg);
@@ -103,10 +107,12 @@ bool types_save(const TypeTable* t, const char* path, char* err, u32 err_cap) {
 
 // ---- reading ----
 
+namespace {
 struct Blob {
     const u8* data;
     u64 count;
 };
+}   // namespace
 
 // By-value containment (typedef / qualifier / array / enum base, struct / union members) must be acyclic.
 static bool acyclic(const Type* types, u32 n, const Member* members) {
@@ -297,12 +303,14 @@ bool types_load_buffer(TypeTable* t, const u8* data, u64 size, char* err, u32 er
 
 // ---- copying between tables ----
 
+namespace {
 struct CopyCtx {
     TypeTable* dst;
     const TypeTable* src;
     u32* memo;
     Vec<u32> queue;         // src records whose dst shells still need their definition
 };
+}   // namespace
 
 static u32 copy_type(CopyCtx* c, u32 id, bool complete, u32 depth);
 

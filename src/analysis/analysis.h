@@ -15,6 +15,7 @@ enum ByteFlag : u8 {                  // one byte per image byte: O(1) "what is 
     BF_BLOCK_START = 16,
     BF_XREF_TO = 32,                  // something references this address
     BF_DATA = 64,                     // known data inside code (jump tables): never decoded
+    BF_OVERLAP = 128,                 // also covered by an instruction of an overlapping stream (lowlevel.h)
 };
 
 enum BlockFlags : u16 {
@@ -48,6 +49,7 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_NORETURN = 1 << 16,
     FN_THUNK = 1 << 17,               // single jump to an import (or another function)
     FN_DEBUG = 1 << 18,               // DWARF subprogram, Go pclntab function, Mach-O __eh_frame FDE
+    FN_SIG = 1 << 19,                 // named by a library signature (sig/sig.h)
 };
 
 enum XrefKind : u8 {                  // order matters: when one site has several, the lowest kind is kept
@@ -92,7 +94,10 @@ struct StrLit {
 };
 
 struct ObjcSend;
+struct SigHit;
 struct CryptoHit;
+struct SyscallSite;
+struct OverlapInsn;
 
 // x86-16: a run of instructions decoded with one code segment (linear base of CS). Far jmp / call set the segment of
 // their target; near branches and fall-through keep it; seeds take the 64 KiB-aligned segment of their address.
@@ -110,6 +115,9 @@ struct AnalysisStats {
     u32 computed_jumps;               // indirect jumps through function pointers / loaded values (dispatch, tail calls)
     u32 switches;                     // recovered jump tables
     u32 bad_paths;                    // flows that ran into undecodable bytes / overlaps / non-code
+    u32 sig_sets;                     // signature sets used
+    u32 sig_matches;                  // functions named by signatures
+    f64 ms_sigs;
 };
 
 struct Analysis {
@@ -124,8 +132,11 @@ struct Analysis {
     u32* xrefs_by_from;               // indices into xrefs, sorted by (from, to)
     StrLit* strings; u32 string_count;   // sorted by rva
     ObjcSend* objc_sends; u32 objc_send_count;   // objc_msgSend sites with a known selector (objc.h), by call
+    SigHit* sig_hits; u32 sig_hit_count;         // library signature matches (sig/sig.h), sorted by rva
     SegRun* seg_runs; u32 seg_run_count;         // x86-16 only, sorted by start
     CryptoHit* crypto; u32 crypto_count;         // crypto tables / constants (crypto.h), sorted by rva
+    SyscallSite* syscalls; u32 syscall_count;    // system call sites with their numbers / names (lowlevel.h), sorted
+    OverlapInsn* overlaps; u32 overlap_count;    // instructions of overlapping streams (lowlevel.h), sorted by rva
     // Analysis depth (depth.h)
     SwitchTable* switches; u32 switch_count;     // recovered jump tables, sorted by jmp
     EhTables eh;
@@ -160,6 +171,9 @@ struct AnalysisOptions {
     const Rva* code; u32 code_count;                    // define code: decoded, not a function start
     const AnalysisRange* data; u32 data_count;          // define data / string, undefine: never decoded
     const AnalysisRange* strings; u32 string_count;     // define string: a string literal starts here
+    // Library signatures: the bundled sets for the image's format / arch (data/sigs) plus these .pgsig files.
+    const char* const* sig_files; u32 sig_file_count;
+    bool no_default_sigs;
 };
 
 // Runs the full auto-analysis. `progress` and `opts` may be null. False when cancelled or out of memory (`a` is
@@ -175,6 +189,9 @@ u32 an_insn_lower_bound(const Analysis* a, Rva rva);    // first instruction wit
 u32 an_func_at(const Analysis* a, Rva rva);             // function starting exactly at rva, or NONE
 u32 an_func_containing(const Analysis* a, Rva rva);     // function owning the instruction at rva, or NONE
 u32 an_string_at(const Analysis* a, Rva rva);           // string starting exactly at rva, or NONE
+const SigHit* an_sig_at(const Analysis* a, Rva rva);    // signature match of the function at rva, or null
+// Names of library functions that never return (exit, abort, ExitProcess, __cxa_throw, ...): cfg.cpp.
+bool is_noreturn_name(const char* name);
 // x86-16: linear base of the code segment the instruction at rva was decoded with; X86_CS_UNKNOWN elsewhere.
 u64 an_cs_base(const Analysis* a, Rva rva);
 // Xrefs to `rva`: returns the count, *first = index of the first one in a->xrefs.

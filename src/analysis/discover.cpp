@@ -160,15 +160,26 @@ bool run_worklist(Builder* b) {
             if (!in_exec(img, &ex, rva)) { ++b->bad_paths; break; }
             const u8 f = bytes[rva];
             if (f & BF_CODE) break;                                 // already decoded from here
-            if (f & (BF_CODE_TAIL | BF_DATA)) { ++b->bad_paths; break; }   // inside an instruction / jump table
+            if (f & (BF_CODE_TAIL | BF_DATA)) {                     // inside an instruction / jump table
+                ++b->bad_paths;
+                if (!(f & BF_DATA)) decode_overlap(b, rva);         // into the middle of an instruction: other stream
+                break;
+            }
             Insn in;
             const u32 avail = ex.hi - rva < 15 ? ex.hi - rva : 15;
             const u32 len = rm ? x86_decode_cs(img->arch, img->mem + rva, avail, img->base, rva, cs, &in)
                                : x86_decode(img->arch, img->mem + rva, avail, img->base, rva, &in);
             if (!len) { ++b->bad_paths; break; }
-            bool overlap = false;
-            for (u32 k = 1; k < len; ++k) overlap |= (bytes[rva + k] & (BF_CODE | BF_CODE_TAIL | BF_DATA)) != 0;
-            if (overlap) { ++b->bad_paths; break; }
+            bool overlap = false, data = false;
+            for (u32 k = 1; k < len; ++k) {
+                overlap |= (bytes[rva + k] & (BF_CODE | BF_CODE_TAIL | BF_DATA)) != 0;
+                data |= (bytes[rva + k] & BF_DATA) != 0;
+            }
+            if (overlap) {
+                ++b->bad_paths;
+                if (!data) decode_overlap(b, rva);              // runs into decoded code: keep it as the other stream
+                break;
+            }
             bytes[rva] |= BF_CODE;
             for (u32 k = 1; k < len; ++k) bytes[rva + k] |= BF_CODE_TAIL;
             run_end = rva + len;
@@ -388,6 +399,7 @@ bool discover(Builder* b) {
     b->d.seh_refs.count = 0;
     b->d.cxx_refs.count = 0;
     b->d.eh_pushes.count = 0;
+    b->overlaps.count = 0;
     // Pop order is LIFO: push in reverse so low addresses are decoded first (deterministic, cache friendly).
     for (u32 i = b->code_seeds.count; i-- > 0;) push_work(b, b->code_seeds.data[i]);
     for (u32 i = b->fixed_seeds; i-- > 0;) push_work(b, b->seeds.data[i].rva);

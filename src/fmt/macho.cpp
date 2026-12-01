@@ -262,6 +262,7 @@ static const char* path_leaf(const char* path) {
 
 // ---- load commands ----
 
+namespace {
 struct CmdTables {
     Vec<MachoLoadCmd> cmds;
     Vec<MachoSegment> segs;
@@ -269,6 +270,7 @@ struct CmdTables {
     Vec<MachoDylib> dylibs;
     Vec<const char*> rpaths;
 };
+}  // namespace
 
 static void parse_segment(MachoLoader* L, CmdTables* t, u32 off, u32 cmdsize, bool seg64) {
     const u32 hsz = seg64 ? 72 : 56, ssz = seg64 ? 80 : 68;

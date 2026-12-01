@@ -67,6 +67,9 @@ static void free_builder(Builder* b) {
     vec_free(&b->xrefs_from);
     vec_free(&b->strings);
     vec_free(&b->cases);
+    vec_free(&b->sig_hits);
+    vec_free(&b->sig_tries);
+    vec_free(&b->overlaps);
     depth_free(&b->d);
 }
 
@@ -91,6 +94,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     b.opts = opts ? opts : &no_opts;
     b.bytes = a->bytes;
     collect_fixed_seeds(&b);
+    prepare_signatures(&b);
     collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports
     if (!rtti_scan(&b)) { free_builder(&b); analysis_free(a); return false; }
 
@@ -110,6 +114,9 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.ms_cfg += (timer_now() - t2) * 1000.0;
         a->stats.rounds = round + 1;
         if (!ok) break;
+        const f64 t5 = timer_now();
+        match_signatures(&b);               // names + noreturn of library functions feed the next round
+        a->stats.ms_sigs += (timer_now() - t5) * 1000.0;
         collect_noreturn(&b, &next);
         if (same(next, b.noret)) break;
         Vec<Rva> t = b.noret; b.noret = next; next = t;
@@ -146,6 +153,10 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->xrefs = copy_out(&a->arena, b.xrefs);
         a->xrefs_by_from = copy_out(&a->arena, b.xrefs_from);
         a->strings = copy_out(&a->arena, b.strings);
+        a->sig_hits = copy_out(&a->arena, b.sig_hits);
+        a->sig_hit_count = b.sig_hits.count;
+        a->stats.sig_sets = b.sig_count;
+        a->stats.sig_matches = b.sig_hits.count;
         a->seg_runs = copy_out(&a->arena, b.seg_runs);
         a->seg_run_count = a->seg_runs ? b.seg_runs.count : 0;
         ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings;
@@ -160,6 +171,13 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->rtti = { copy_out(&a->arena, d.classes), d.classes.count, copy_out(&a->arena, d.bases), d.bases.count,
                     copy_out(&a->arena, d.vtables), d.vtables.count };
         a->frames = { copy_out(&a->arena, d.frames), copy_out(&a->arena, d.slots), d.slots.count };
+        if (b.overlaps.count > 1) {
+            OverlapInsn* tmp = (OverlapInsn*)malloc((size_t)b.overlaps.count * sizeof(OverlapInsn));
+            if (tmp) radix_sort(b.overlaps.data, tmp, b.overlaps.count, [](const OverlapInsn& x) { return x.rva; });
+            free(tmp);
+        }
+        a->overlaps = b.overlaps.count ? copy_out(&a->arena, b.overlaps) : nullptr;
+        a->overlap_count = a->overlaps ? b.overlaps.count : 0;
         a->labels = copy_out(&a->arena, d.labels);
         a->label_count = d.labels.count;
         ok = ok && a->switches && a->eh.funcs && a->eh.scopes && a->eh.tries && a->eh.catches && a->eh.unwinds && a->eh.ips &&
@@ -180,6 +198,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     free_builder(&b);
     ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
     ok = ok && crypto_scan(a);              // crypto tables and constants: labels like crc32_table
+    ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
     if (!ok) {
         analysis_free(a);
         return false;
@@ -204,6 +223,16 @@ u32 an_insn_lower_bound(const Analysis* a, Rva rva) {
         else hi = mid;
     }
     return lo;
+}
+
+const SigHit* an_sig_at(const Analysis* a, Rva rva) {
+    u32 lo = 0, hi = a->sig_hit_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (a->sig_hits[mid].rva < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < a->sig_hit_count && a->sig_hits[lo].rva == rva ? &a->sig_hits[lo] : nullptr;
 }
 
 u32 an_insn_at(const Analysis* a, Rva rva) {
@@ -403,7 +432,7 @@ Rva an_resolve(const Analysis* a, const char* text) {
 const char* func_flag_letters(u32 flags, char* buf, u32 cap) {
     static const struct { u32 flag; char c; } letters[] = {
         { FN_ENTRY, 'E' }, { FN_EXPORT, 'X' }, { FN_PDATA, 'P' }, { FN_CALL, 'C' }, { FN_TLS, 'T' }, { FN_GUARD, 'G' },
-        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_SYMBOL, 'Y' }, { FN_PDB, 'R' }, { FN_USER, 'U' }, { FN_DEBUG, 'W' },
+        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_SYMBOL, 'Y' }, { FN_PDB, 'R' }, { FN_USER, 'U' }, { FN_DEBUG, 'W' }, { FN_SIG, 'L' },
         { FN_GAP, 'A' }, { FN_VTABLE, 'V' }, { FN_EH, 'H' }, { FN_ORPHAN, 'O' }, { FN_NORETURN, 'N' }, { FN_THUNK, 'J' },
     };
     u32 n = 0;

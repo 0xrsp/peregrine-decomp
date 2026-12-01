@@ -163,3 +163,22 @@ foreach(arch x64 x86)
     pg_elf_strip(elf_cpp_${arch}_strip.elf elf_cpp_${arch}.elf --strip-all)
     pg_elf_ld(libfxcpp_${arch}.so INPUTS elf_cpp_${arch}_pic.o FLAGS -shared --eh-frame-hdr -soname libfxcpp.so)
 endforeach()
+
+# Low-level facts: syscalls (block / predecessor eax), overlapping instruction streams.
+foreach(arch x64 x86)
+    if(arch STREQUAL "x64")
+        set(t x86_64-linux-gnu)
+    else()
+        set(t i686-linux-gnu)
+    endif()
+    pg_elf_cc(elf_lowlevel_${arch}.o elf_lowlevel.c ${t} -O2 -fno-pic)
+    pg_elf_ld(elf_lowlevel_${arch}.elf INPUTS elf_lowlevel_${arch}.o FLAGS -e _start)
+endforeach()
+
+# Mach-O objects in a BSD / darwin ar archive (members go to macho_load through archive_load).
+add_custom_command(OUTPUT ${FIXTURE_DIR}/libfxmacho.a
+    COMMAND ${CMAKE_COMMAND} -E rm -f ${FIXTURE_DIR}/libfxmacho.a
+    COMMAND ${PG_LLVM_AR} --format=darwin rcs ${FIXTURE_DIR}/libfxmacho.a ${FIXTURE_DIR}/macho_basic_x64_o2.o
+            ${FIXTURE_DIR}/macho_dylib_x64.o
+    DEPENDS ${FIXTURE_DIR}/macho_basic_x64_o2.o ${FIXTURE_DIR}/macho_dylib_x64.o VERBATIM)
+list(APPEND FIXTURE_OUTPUTS ${FIXTURE_DIR}/libfxmacho.a)

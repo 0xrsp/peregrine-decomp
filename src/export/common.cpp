@@ -62,7 +62,7 @@ const Import* export_import_at(const Image* img, Rva slot) {
     return nullptr;
 }
 
-void export_call_edges(const Analysis* a, Vec<CallEdge>* out) {
+void export_call_edges(const Analysis* a, Vec<ExportCallEdge>* out) {
     out->count = 0;
     const Image* img = &a->prog->img;
     // Import slots, sorted, for calls through the IAT.
@@ -87,12 +87,12 @@ void export_call_edges(const Analysis* a, Vec<CallEdge>* out) {
         if (in.flow != FLOW_CALL && in.flow != FLOW_CALL_IND && in.flow != FLOW_CALL_NORET) continue;
         if (in.target == RVA_NONE || in.block >= a->block_count) continue;
         const bool ok = (in.flow != FLOW_CALL_IND && an_func_at(a, in.target) != NONE) || is_slot(in.target);
-        if (ok) vec_push(out, CallEdge{ a->blocks[in.block].func, in.target });
+        if (ok) vec_push(out, ExportCallEdge{ a->blocks[in.block].func, in.target });
     }
     vec_free(&slots);
-    Vec<CallEdge> tmp = {};
+    Vec<ExportCallEdge> tmp = {};
     if (out->count > 1 && vec_reserve(&tmp, out->count)) {
-        radix_sort(out->data, tmp.data, out->count, [](const CallEdge& e) { return (u64)e.from_func << 32 | e.to; });
+        radix_sort(out->data, tmp.data, out->count, [](const ExportCallEdge& e) { return (u64)e.from_func << 32 | e.to; });
         u32 n = 0;
         for (u32 i = 0; i < out->count; ++i)
             if (!n || out->data[n - 1].from_func != out->data[i].from_func || out->data[n - 1].to != out->data[i].to)
@@ -116,7 +116,7 @@ bool export_c_header(const Analysis* a, CHeaderFn fn, void* user, OutBuf* out, c
 }
 
 bool export_pseudo_c(const Analysis* a, const u32* funcs, u32 count, PseudoCFn fn, void* user, OutBuf* out,
-                     char* err, u32 err_cap) {
+                     char* err, u32 err_cap, const ExportNames* names) {
     if (!fn) { snprintf(err, err_cap, "no decompiler: pseudo-C export needs the decompiler module"); return false; }
     banner(a, out, "Pseudo-C");
     const u32 n = funcs ? count : a->func_count;
@@ -124,7 +124,7 @@ bool export_pseudo_c(const Analysis* a, const u32* funcs, u32 count, PseudoCFn f
     for (u32 i = 0; i < n; ++i) {
         const u32 f = funcs ? funcs[i] : i;
         if (f >= a->func_count) continue;
-        out_printf(out, "// %s @ 0x%llX\n", an_func_name(a, f, name, sizeof(name)),
+        out_printf(out, "// %s @ 0x%llX\n", ex_func_name(names, a, f, name, sizeof(name)),
                    (unsigned long long)(a->prog->img.base + a->funcs[f].start));
         ferr[0] = 0;
         if (!fn(user, a, f, out, ferr, sizeof(ferr))) out_printf(out, "// decompilation failed: %s\n", ferr);

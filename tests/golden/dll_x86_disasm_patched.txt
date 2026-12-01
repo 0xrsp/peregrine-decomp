@@ -1,0 +1,7 @@
+# dll_x86_o2.dll: disasm fx_exported_add --count 3
+
+; ---- fx_exported_add  (1 blocks, 1 instructions, XRN)
+fx_exported_add:
+  0000000010001000  CC                             int3
+  0000000010001001  90                             nop
+  0000000010001002  24 08                          and al, 0x08

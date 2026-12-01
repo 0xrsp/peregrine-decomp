@@ -6,6 +6,7 @@
 #include "core/arena.h"
 #include "core/timer.h"
 #include "graph/callgraph.h"
+#include "graph/proximity.h"
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>
@@ -46,13 +47,32 @@ static u32 cursor_node(const Analysis* a, Rva cursor) {
 }
 
 // ---- call graph panel --------------------------------------------------------------------------------
+// Two modes over one node model: Calls (callers / callees of the cursor's function) and References (the proximity
+// graph: what references the item at the cursor and what it references, graph/proximity.h).
 
+enum CgMode : int { CGM_CALLS, CGM_REFS };
+
+namespace {
+struct GNode {
+    Rva rva;                    // where a double-click goes
+    const char* name;
+    const char* info;           // second line
+    ImU32 fill, text;
+};
+
+namespace {
 struct CgLayout {
     Arena arena;
     bool valid;
-    u32 generation, center, up, down;
+    u32 generation;
+    int mode;
+    Rva center;
+    u32 up, down;
     f32 font_px;
-    CallSubgraph sg;
+    GNode* nodes; u32 node_count;
+    LayoutInEdge* edges; u32 edge_count;
+    ImU32* edge_base;           // edge color by kind (calls / tail calls / data references)
+    bool truncated;
     Layout L;
     ImU32* edge_col;
     f32* edge_w;
@@ -64,39 +84,127 @@ struct CgLayout {
 struct CgView {
     GraphCanvas canvas;
     CgLayout lay;
-    int up, down;
+    int mode;                   // CgMode
+    int up, down, depth;
     bool follow;
-    u32 center;                 // node in the middle (the cursor's function while following)
-    u32 sel;                    // selected node (call graph node id), NONE
+    Rva center;                 // the item in the middle (the cursor's while following)
+    Rva sel;                    // selected node, RVA_NONE
     bool recenter;
 };
-static CgView s_cgv = { { 0.0f, ImVec2(0, 0), true }, {}, 2, 2, true, NONE, NONE, true };
+}  // namespace
 
-// Second line of a node: the DLL of an import, or the address and caller / callee counts of a function.
-static const char* node_info(const CallGraph* cg, const Analysis* a, u32 node, char* buf, u32 cap) {
-    if (cg_is_import(cg, node)) snprintf(buf, cap, "%s", a->prog->img.imports[node - cg->func_count].dll);
-    else snprintf(buf, cap, "%llX  in %u out %u", (unsigned long long)program_va(a->prog, a->funcs[node].start),
-                  cg_caller_count(cg, node), cg_callee_count(cg, node));
-    return buf;
+static CgView s_cgv = { { 0.0f, ImVec2(0, 0), true }, {}, CGM_CALLS, 2, 2, 1, true, RVA_NONE, RVA_NONE, true };
+
+static const ImU32 COL_CENTER = IM_COL32(70, 58, 28, 255);
+static const ImU32 COL_CALLER = IM_COL32(28, 40, 62, 255);
+static const ImU32 COL_CALLEE = IM_COL32(28, 50, 36, 255);
+static const ImU32 COL_IMPORT = IM_COL32(48, 38, 56, 255);
+static const ImU32 COL_DATA = IM_COL32(52, 44, 30, 255);
+static const ImU32 TXT_FUNC = IM_COL32(255, 209, 115, 255);
+static const ImU32 TXT_IMPORT = IM_COL32(220, 170, 240, 255);
+static const ImU32 TXT_STRING = IM_COL32(150, 210, 140, 255);
+static const ImU32 TXT_DATA = IM_COL32(200, 200, 205, 255);
+
+static const char* dup(CgLayout* l, const char* s) {
+    return arena_strdup(&l->arena, s, strlen(s));
 }
 
-static bool build_cg_layout(CgLayout* l, const CallGraph* cg, const Analysis* a, u32 center, u32 up, u32 down, ImFont* font,
-                            f32 font_px) {
+// Calls mode: the call graph neighbourhood of the function starting at l->center.
+static bool fill_calls(CgLayout* l, const CallGraph* cg, const Analysis* a) {
+    const u32 f = an_func_at(a, l->center);
+    CallSubgraph sg;
+    if (f == NONE || !callgraph_neighbourhood(&sg, cg, f, l->up, l->down, MAX_GRAPH_NODES, &l->arena)) return false;
+    l->nodes = arena_push_array<GNode>(&l->arena, sg.node_count + 1);
+    l->edge_base = arena_push_array<ImU32>(&l->arena, sg.edge_count + 1);
+    if (!l->nodes || !l->edge_base) return false;
+    char name[256], info[96];
+    for (u32 i = 0; i < sg.node_count; ++i) {
+        const u32 node = sg.nodes[i];
+        const bool import = cg_is_import(cg, node);
+        if (import) snprintf(info, sizeof(info), "%s", a->prog->img.imports[node - cg->func_count].dll);
+        else snprintf(info, sizeof(info), "%llX  in %u out %u", (unsigned long long)program_va(a->prog, a->funcs[node].start),
+                      cg_caller_count(cg, node), cg_callee_count(cg, node));
+        GNode& g = l->nodes[i];
+        g.rva = cg_node_rva(cg, a, node);
+        g.name = dup(l, ct_node_name(cg, a, node, name, sizeof(name)));
+        g.info = dup(l, info);
+        g.fill = i == 0 ? COL_CENTER : import ? COL_IMPORT : (sg.dist_up[i] != 0xFF && sg.dist_down[i] == 0xFF) ? COL_CALLER : COL_CALLEE;
+        g.text = import ? TXT_IMPORT : TXT_FUNC;
+        if (!g.name || !g.info) return false;
+    }
+    for (u32 e = 0; e < sg.edge_count; ++e)
+        l->edge_base[e] = (sg.edge_flags[e] & CALL_DIRECT) ? IM_COL32(120, 150, 210, 255) : IM_COL32(200, 150, 90, 255);
+    l->node_count = sg.node_count;
+    l->edges = sg.edges;
+    l->edge_count = sg.edge_count;
+    l->truncated = sg.truncated;
+    return true;
+}
+
+// References mode: the proximity graph of the item at l->center.
+static bool fill_refs(CgLayout* l, const Analysis* a) {
+    ProxGraph g;
+    if (!proximity_build(&g, a, l->center, l->up, MAX_GRAPH_NODES, &l->arena)) return false;
+    l->nodes = arena_push_array<GNode>(&l->arena, g.node_count + 1);
+    l->edge_base = arena_push_array<ImU32>(&l->arena, g.edge_count + 1);
+    if (!l->nodes || !l->edge_base) return false;
+    const Session* s = ui_ses();
+    const Database* db = s && s->an == a ? &s->db : nullptr;
+    char name[256], info[160], text[96];
+    for (u32 i = 0; i < g.node_count; ++i) {
+        const ProxNode& n = g.nodes[i];
+        const char* nm = nullptr;
+        if (n.kind == PX_FUNC) nm = db ? db_func_name(db, a, n.id, name, sizeof(name)) : an_func_name(a, n.id, name, sizeof(name));
+        else if (n.kind == PX_IMPORT && a->prog->img.imports[n.id].name) nm = a->prog->img.imports[n.id].name;
+        else nm = db ? db_name_at(db, a, n.rva, name, sizeof(name)) : an_name_at(a, n.rva, name, sizeof(name));
+        if (!nm) { snprintf(name, sizeof(name), "data_%llX", (unsigned long long)program_va(a->prog, n.rva)); nm = name; }
+        if (n.kind == PX_STRING) {
+            an_string_text(a, n.id, text, 48);
+            snprintf(info, sizeof(info), "\"%s\"", text);
+        } else if (n.kind == PX_IMPORT) {
+            snprintf(info, sizeof(info), "%s", a->prog->img.imports[n.id].dll);
+        } else {
+            snprintf(info, sizeof(info), "%llX  %s", (unsigned long long)program_va(a->prog, n.rva), prox_kind_name(n.kind));
+        }
+        GNode& gn = l->nodes[i];
+        gn.rva = n.rva;
+        gn.name = dup(l, nm);
+        gn.info = dup(l, info);
+        gn.fill = i == 0 ? COL_CENTER : n.kind == PX_FUNC ? COL_CALLEE : n.kind == PX_IMPORT ? COL_IMPORT : COL_DATA;
+        gn.text = n.kind == PX_FUNC ? TXT_FUNC : n.kind == PX_IMPORT ? TXT_IMPORT : n.kind == PX_STRING ? TXT_STRING : TXT_DATA;
+        if (!gn.name || !gn.info) return false;
+    }
+    for (u32 e = 0; e < g.edge_count; ++e) {
+        const u8 k = g.edge_kind[e];
+        l->edge_base[e] = k == XREF_CALL ? IM_COL32(120, 150, 210, 255) : k == XREF_JUMP ? IM_COL32(200, 150, 90, 255)
+                        : k == XREF_WRITE ? IM_COL32(220, 110, 100, 255) : IM_COL32(140, 190, 130, 255);
+    }
+    l->node_count = g.node_count;
+    l->edges = g.edges;
+    l->edge_count = g.edge_count;
+    l->truncated = g.truncated;
+    return true;
+}
+
+static bool build_cg_layout(CgLayout* l, const CallGraph* cg, const Analysis* a, int mode, Rva center, u32 up, u32 down,
+                            ImFont* font, f32 font_px) {
     if (!l->arena.base && !arena_init(&l->arena, 1 * GiB)) return false;
     arena_reset(&l->arena);
     l->valid = false;
     const f64 t0 = timer_now();
-    if (!callgraph_neighbourhood(&l->sg, cg, center, up, down, MAX_GRAPH_NODES, &l->arena)) return false;
+    l->mode = mode;
+    l->center = center;
+    l->up = up;
+    l->down = down;
+    if (!(mode == CGM_CALLS ? fill_calls(l, cg, a) : fill_refs(l, a))) return false;
     l->char_w = font ? font->CalcTextSizeA(font_px, 1e9f, 0.0f, "M").x : font_px * 0.6f;
     l->line_h = font_px + 1.0f;
     l->pad = font_px * 0.5f;
-    const u32 n = l->sg.node_count;
+    const u32 n = l->node_count;
     LayoutSize* sizes = arena_push_array<LayoutSize>(&l->arena, n + 1);
     if (!sizes) return false;
-    char name[256], info[96];
     for (u32 i = 0; i < n; ++i) {
-        const u32 len = (u32)strlen(ct_node_name(cg, a, l->sg.nodes[i], name, sizeof(name)));
-        const u32 info_len = (u32)strlen(node_info(cg, a, l->sg.nodes[i], info, sizeof(info)));
+        const u32 len = (u32)strlen(l->nodes[i].name), info_len = (u32)strlen(l->nodes[i].info);
         const u32 chars = len > info_len ? len : info_len;
         sizes[i] = { (f32)chars * l->char_w + 2.0f * l->pad, 2.0f * l->line_h + 2.0f * l->pad };
     }
@@ -105,26 +213,16 @@ static bool build_cg_layout(CgLayout* l, const CallGraph* cg, const Analysis* a,
     p.layer_gap = l->line_h * 2.5f;
     p.track_gap = l->line_h * 0.5f;
     p.margin = l->line_h * 2.0f;
-    if (!layout_graph(&l->L, &l->arena, sizes, n, l->sg.edges, l->sg.edge_count, NONE, &p)) return false;
-    l->edge_col = arena_push_array<ImU32>(&l->arena, l->sg.edge_count + 1);
-    l->edge_w = arena_push_array<f32>(&l->arena, l->sg.edge_count + 1);
+    if (!layout_graph(&l->L, &l->arena, sizes, n, l->edges, l->edge_count, NONE, &p)) return false;
+    l->edge_col = arena_push_array<ImU32>(&l->arena, l->edge_count + 1);
+    l->edge_w = arena_push_array<f32>(&l->arena, l->edge_count + 1);
     l->mini_col = arena_push_array<ImU32>(&l->arena, n + 1);
     if (!l->edge_col || !l->edge_w || !l->mini_col) return false;
     l->generation = s_cg_gen;
-    l->center = center;
-    l->up = up;
-    l->down = down;
     l->font_px = font_px;
     l->ms = (timer_now() - t0) * 1000.0;
     l->valid = true;
     return true;
-}
-
-static ImU32 node_fill(const CgLayout* l, u32 i, bool import) {
-    if (i == 0) return IM_COL32(70, 58, 28, 255);
-    if (import) return IM_COL32(48, 38, 56, 255);
-    if (l->sg.dist_up[i] != 0xFF && l->sg.dist_down[i] == 0xFF) return IM_COL32(28, 40, 62, 255);     // caller side
-    return IM_COL32(28, 50, 36, 255);                                                                  // callee side
 }
 
 bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav) {
@@ -139,25 +237,24 @@ bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, I
         ImGui::End();
         return focused;
     }
-    if (v.follow) {
-        const u32 f = cursor_node(a, nav->cursor);
-        if (f != NONE && f != v.center) { v.center = f; v.sel = NONE; }
-    }
-    if (v.center >= cg->node_count) {
-        ImGui::TextDisabled("The cursor is not inside a function.");
-        ImGui::End();
-        return focused;
-    }
 
     // Toolbar.
-    char name[256];
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
-    ImGui::InputInt("callers", &v.up);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
+    ImGui::Combo("##mode", &v.mode, "Calls\0References\0");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
-    ImGui::InputInt("callees", &v.down);
+    if (v.mode == CGM_CALLS) {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+        ImGui::InputInt("callers", &v.up);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+        ImGui::InputInt("callees", &v.down);
+    } else {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.0f);
+        ImGui::InputInt("depth", &v.depth);
+    }
     v.up = v.up < 0 ? 0 : v.up > 8 ? 8 : v.up;
     v.down = v.down < 0 ? 0 : v.down > 8 ? 8 : v.down;
+    v.depth = v.depth < 1 ? 1 : v.depth > 4 ? 4 : v.depth;
     ImGui::SameLine();
     ImGui::Checkbox("Follow cursor", &v.follow);
     ImGui::SameLine();
@@ -165,23 +262,38 @@ bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, I
     ImGui::SameLine();
     ImGui::Checkbox("Overview", &v.canvas.overview);
 
+    // Center: the cursor's function (Calls), or its function / the item itself (References).
+    const u32 cf = cursor_node(a, nav->cursor);
+    if (v.follow || v.center == RVA_NONE) {
+        Rva want = cf != NONE ? a->funcs[cf].start : RVA_NONE;
+        if (v.mode == CGM_REFS && want == RVA_NONE && nav->cursor < a->prog->img.mem_size) want = nav->cursor;
+        if (want != RVA_NONE && want != v.center) { v.center = want; v.sel = RVA_NONE; }
+    }
+    if (v.center == RVA_NONE || (v.mode == CGM_CALLS && an_func_at(a, v.center) == NONE)) {
+        ImGui::TextDisabled(v.mode == CGM_CALLS ? "The cursor is not inside a function." : "Nothing at the cursor.");
+        ImGui::End();
+        return focused;
+    }
+
     ImGui::PushFont(mono, 0.0f);
     const f32 font_px = ImGui::GetFontSize();
     ImFont* font = ImGui::GetFont();
     CgLayout* l = &v.lay;
-    if (!l->valid || l->generation != generation || l->center != v.center || l->up != (u32)v.up || l->down != (u32)v.down ||
+    const u32 up = v.mode == CGM_CALLS ? (u32)v.up : (u32)v.depth, down = v.mode == CGM_CALLS ? (u32)v.down : 0;
+    if (!l->valid || l->generation != generation || l->mode != v.mode || l->center != v.center || l->up != up || l->down != down ||
         l->font_px != font_px) {
-        if (!build_cg_layout(l, cg, a, v.center, (u32)v.up, (u32)v.down, font, font_px)) {
+        if (!build_cg_layout(l, cg, a, v.mode, v.center, up, down, font, font_px)) {
+            l->valid = false;
             ImGui::PopFont();
-            ImGui::TextDisabled("Out of memory laying out the call graph.");
+            ImGui::TextDisabled("Nothing to show (or out of memory).");
             ImGui::End();
             return focused;
         }
         v.recenter = true;
     }
-    if (l->sg.truncated) {
+    if (l->truncated) {
         ImGui::PopFont();
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Showing the first %u functions; lower the depth for the rest.", MAX_GRAPH_NODES);
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Showing the first %u items; lower the depth for the rest.", MAX_GRAPH_NODES);
         ImGui::PushFont(mono, 0.0f);
     }
     GraphCanvas& c = v.canvas;
@@ -193,15 +305,14 @@ bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, I
         v.recenter = false;
     }
 
-    // Selected node's local index.
-    u32 sel_local = NONE;
-    for (u32 i = 0; i < l->sg.node_count && v.sel != NONE; ++i)
-        if (l->sg.nodes[i] == v.sel) sel_local = i;
+    // Selected node's index.
+    u32 sel = NONE;
+    for (u32 i = 0; i < l->node_count && v.sel != RVA_NONE; ++i)
+        if (l->nodes[i].rva == v.sel) sel = i;
     for (u32 i = 0; i < l->L.edge_count; ++i) {
         const LayoutEdge& le = l->L.edges[i];
-        const bool lit = sel_local != NONE && (le.from == sel_local || le.to == sel_local);
-        const bool tail = !(l->sg.edge_flags[i] & CALL_DIRECT);
-        l->edge_col[i] = lit ? IM_COL32(255, 220, 140, 255) : tail ? IM_COL32(200, 150, 90, 255) : IM_COL32(120, 150, 210, 255);
+        const bool lit = sel != NONE && (le.from == sel || le.to == sel);
+        l->edge_col[i] = lit ? IM_COL32(255, 220, 140, 255) : l->edge_base[i];
         l->edge_w[i] = lit ? 2.5f : 1.2f;
     }
     canvas_draw_edges(&c, &l->L, l->edge_col, l->edge_w);
@@ -211,20 +322,18 @@ bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, I
     const bool text = text_px >= 5.0f;
     for (u32 i = 0; i < l->L.node_count; ++i) {
         const LayoutRect& r = l->L.nodes[i];
-        const u32 node = l->sg.nodes[i];
-        const bool import = cg_is_import(cg, node);
+        const GNode& g = l->nodes[i];
         l->mini_col[i] = i == 0 ? IM_COL32(255, 196, 90, 255) : IM_COL32(150, 155, 165, 255);
         if (!canvas_visible(&c, r.x, r.y, r.w, r.h)) continue;
         const ImVec2 p0 = canvas_to_screen(&c, r.x, r.y), p1 = canvas_to_screen(&c, r.x + r.w, r.y + r.h);
-        dl->AddRectFilled(p0, p1, node_fill(l, i, import), 3.0f);
-        const bool hi = i == 0 || i == sel_local;
-        dl->AddRect(p0, p1, i == sel_local ? IM_COL32(255, 220, 140, 255) : i == 0 ? IM_COL32(255, 196, 90, 255) : IM_COL32(85, 92, 105, 255),
+        dl->AddRectFilled(p0, p1, g.fill, 3.0f);
+        const bool hi = i == 0 || i == sel;
+        dl->AddRect(p0, p1, i == sel ? IM_COL32(255, 220, 140, 255) : i == 0 ? IM_COL32(255, 196, 90, 255) : IM_COL32(85, 92, 105, 255),
                     3.0f, hi ? 2.0f : 1.0f);
         if (!text) continue;
         const ImVec2 t(p0.x + l->pad * c.scale, p0.y + l->pad * c.scale);
-        dl->AddText(font, text_px, t, import ? IM_COL32(220, 170, 240, 255) : IM_COL32(255, 209, 115, 255), ct_node_name(cg, a, node, name, sizeof(name)));
-        char info[96];
-        dl->AddText(font, text_px, ImVec2(t.x, t.y + l->line_h * c.scale), IM_COL32(130, 136, 148, 255), node_info(cg, a, node, info, sizeof(info)));
+        dl->AddText(font, text_px, t, g.text, g.name);
+        dl->AddText(font, text_px, ImVec2(t.x, t.y + l->line_h * c.scale), IM_COL32(130, 136, 148, 255), g.info);
     }
     if (c.hovered && !text) {
         // Tooltip with the full name for the node under the mouse.
@@ -233,20 +342,20 @@ bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, I
         for (u32 i = 0; i < l->L.node_count; ++i) {
             const LayoutRect& r = l->L.nodes[i];
             if (lp.x >= r.x && lp.x < r.x + r.w && lp.y >= r.y && lp.y < r.y + r.h) {
-                ImGui::SetTooltip("%s", ct_node_name(cg, a, l->sg.nodes[i], name, sizeof(name)));
+                ImGui::SetTooltip("%s\n%s", l->nodes[i].name, l->nodes[i].info);
                 break;
             }
         }
     }
     if (c.clicked) {
-        v.sel = NONE;
+        v.sel = RVA_NONE;
         for (u32 i = 0; i < l->L.node_count; ++i) {
             const LayoutRect& r = l->L.nodes[i];
             if (c.click_at.x >= r.x && c.click_at.x < r.x + r.w && c.click_at.y >= r.y && c.click_at.y < r.y + r.h) {
-                v.sel = l->sg.nodes[i];
+                v.sel = l->nodes[i].rva;
                 if (c.double_clicked) {
-                    nav->jump = cg_node_rva(cg, a, v.sel);
-                    if (!v.follow && v.sel < cg->func_count) v.center = v.sel;
+                    nav->jump = v.sel;
+                    if (!v.follow) v.center = v.sel;
                 }
                 break;
             }
@@ -260,17 +369,18 @@ bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, I
 
 void callgraph_view_state(char* buf, u32 cap) {
     const CgLayout* l = &s_cgv.lay;
-    snprintf(buf, cap, "callgraph_center=%d nodes=%u edges=%u layers=%u scale=%.2f layout_ms=%.2f", s_cgv.center == NONE ? -1 : (int)s_cgv.center,
-             l->valid ? l->sg.node_count : 0, l->valid ? l->sg.edge_count : 0, l->valid ? l->L.layer_count : 0, s_cgv.canvas.scale,
-             l->valid ? l->ms : 0.0);
+    snprintf(buf, cap, "callgraph_mode=%s center=0x%X nodes=%u edges=%u layers=%u scale=%.2f layout_ms=%.2f",
+             s_cgv.mode == CGM_CALLS ? "calls" : "refs", s_cgv.center, l->valid ? l->node_count : 0, l->valid ? l->edge_count : 0,
+             l->valid ? l->L.layer_count : 0, s_cgv.canvas.scale, l->valid ? l->ms : 0.0);
 }
-
 // ---- caller / callee trees ---------------------------------------------------------------------------
 
+namespace {
 struct TreeView {
     bool follow;
     u32 root;
 };
+}  // namespace
 static TreeView s_tree = { true, NONE };
 
 // Children of `node` (callers or callees) as tree nodes; expanded nodes recurse (ImGui only asks for open nodes, so

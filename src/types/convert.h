@@ -32,5 +32,6 @@ bool types_from_pdb(TypeTable* t, const Pdb* pdb, DebugTypes* out);
 // Same for DWARF. Addresses are VAs: `image_base` / `image_size` turn them into RVAs (out-of-image ones are dropped).
 bool types_from_dwarf(TypeTable* t, const Dwarf* d, u64 image_base, u32 image_size, DebugTypes* out);
 void debug_types_free(DebugTypes* dt);
+void debug_typed_sort(Vec<DebugTyped>* v);              // by rva, one entry per rva
 // Entry of a sorted DebugTyped list at exactly rva, or null.
 const DebugTyped* debug_typed_at(const Vec<DebugTyped>* v, Rva rva);

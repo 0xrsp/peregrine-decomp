@@ -37,6 +37,8 @@ void tt_sort_typed(Vec<DebugTyped>* v) {
     v->count = k;
 }
 
+void debug_typed_sort(Vec<DebugTyped>* v) { tt_sort_typed(v); }
+
 void debug_types_free(DebugTypes* dt) {
     vec_free(&dt->funcs);
     vec_free(&dt->data);

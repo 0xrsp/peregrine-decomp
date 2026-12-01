@@ -7,7 +7,8 @@
 #include "core/strpool.h"
 #include "core/vec.h"
 
-enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_COUNT };
+enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_TYPE, UT_DATATYPE, UT_EQUATE,
+                        UT_COUNT };
 enum CommentKind : u8 { CMT_EOL, CMT_PRE, CMT_FUNC, CMT_DECOMP, CMT_KIND_COUNT };
 enum OpSource : u8 { SRC_GUI, SRC_CLI, SRC_AGENT, SRC_COUNT };
 enum UserFuncOp : u8 { UF_CREATE = 1, UF_DELETE = 2 };
@@ -20,7 +21,10 @@ enum DefineKind : u8 { DEF_CODE, DEF_DATA, DEF_STRING, DEF_UNDEFINE, DEF_KIND_CO
 //   UT_TAG       sub tag (interned)     -
 //   UT_FUNC      sub 0                  v0 UserFuncOp, v1 end (RVA_NONE: by flow)
 //   UT_DEFINE    sub 0                  v0 DefineKind | element size << 8, v1 size in bytes
-//   UT_PROTO     sub 0                  v0 prototype text (opaque until M6)
+//   UT_PROTO     sub 0                  v0 prototype: C declaration or function type text (db/db_types.h)
+//   UT_TYPE      rva = sequence number  v0 C type definitions (declarations / a header's text), parsed in order
+//   UT_DATATYPE  sub 0                  v0 type text applied to the data at rva, v1 its size in bytes
+//   UT_EQUATE    sub operand index      v0 enum (or constant) name chosen for an instruction operand
 // Strings are StrPool offsets.
 struct UserRec {
     Rva rva;
@@ -60,7 +64,13 @@ struct Database {
     u64 input_size;
     char input_path[1024];  // UTF-8
     char warning[256];      // non-fatal problems from db_load (input changed, tables skipped)
+    u32 types_version;      // bumped when UT_TYPE / UT_PROTO change (the type table is rebuilt from them)
+    struct DbTypes* types;  // type table, libraries and caches of the program (db/db_types.cpp), null until used
 };
+
+// db_types.cpp: binds the program whose debug info / ABI the type table uses; frees the type state.
+void db_types_bind(Database* db, const Program* p);
+void db_types_free(Database* db);
 
 bool db_init(Database* db);
 void db_free(Database* db);
@@ -90,6 +100,11 @@ bool db_create_function(Database* db, Rva start, Rva end, u8 src);        // end
 bool db_delete_function(Database* db, Rva start, u8 src);
 bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src);   // replaces overlapping defines
 bool db_set_proto(Database* db, Rva func, const char* proto, u8 src);     // empty: remove
+// Several edits as one undo step: take a group, then call the *_in variants / db_record with it.
+u32 db_begin_edit(Database* db);
+// Records and applies one change (no-op changes are not logged). False when out of memory.
+bool db_record(Database* db, u32 group, u8 table, Rva rva, u32 sub, bool has, u32 v0, u32 v1, u8 src);
+bool db_define_in(Database* db, u32 group, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src);
 // Undo / redo one group. Return the number of ops reverted / reapplied (0: nothing to do).
 u32 db_undo(Database* db);
 u32 db_redo(Database* db);

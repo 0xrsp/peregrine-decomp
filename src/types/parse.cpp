@@ -1760,20 +1760,21 @@ bool types_parse_file(TypeTable* t, const char* path, const ParseOptions* opts, 
     return types_parse(t, inc, (u32)strlen(inc), &o, res);
 }
 
-u32 types_parse_type(TypeTable* t, const char* text, char* err, u32 err_cap) {
+u32 types_parse_type(TypeTable* t, const char* text, char* err, u32 err_cap, const ParseOptions* opts) {
     ParseResult res;
-    ParseOptions o = {};
-    o.flags = PARSE_NO_EQUATES;
+    ParseOptions o = opts ? *opts : ParseOptions{};
+    o.flags |= PARSE_NO_EQUATES;
     u32 ty = 0;
     parse_run(t, text, (u32)strlen(text), &o, &res, 1, &ty, nullptr, 0);
     if (err && err_cap) snprintf(err, err_cap, "%s", ty ? "" : res.messages);
     return ty;
 }
 
-u32 types_parse_decl(TypeTable* t, const char* text, char* name, u32 name_cap, char* err, u32 err_cap) {
+u32 types_parse_decl(TypeTable* t, const char* text, char* name, u32 name_cap, char* err, u32 err_cap,
+                     const ParseOptions* opts) {
     ParseResult res;
-    ParseOptions o = {};
-    o.flags = PARSE_NO_EQUATES | PARSE_REPLACE;
+    ParseOptions o = opts ? *opts : ParseOptions{};
+    o.flags |= PARSE_NO_EQUATES | PARSE_REPLACE;
     u32 ty = 0;
     parse_run(t, text, (u32)strlen(text), &o, &res, 2, &ty, name, name_cap);
     if (err && err_cap) snprintf(err, err_cap, "%s", ty ? "" : res.messages);

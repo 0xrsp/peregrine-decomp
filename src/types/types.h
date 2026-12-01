@@ -245,10 +245,12 @@ struct ParseResult {
 bool types_parse(TypeTable* t, const char* text, u32 len, const ParseOptions* opts, ParseResult* res);
 bool types_parse_file(TypeTable* t, const char* path, const ParseOptions* opts, ParseResult* res);
 // A type name ("struct _FOO *", "int (*)[3]", "DWORD"). Returns the type id or 0 (message in err).
-u32 types_parse_type(TypeTable* t, const char* text, char* err, u32 err_cap);
+// opts (may be null): libraries for names the table lacks, include dirs.
+u32 types_parse_type(TypeTable* t, const char* text, char* err, u32 err_cap, const ParseOptions* opts = nullptr);
 // One declaration ("int __stdcall f(int a)", "struct X { int a; } x"): adds it and returns the declared type id
 // (0 on error); `name` receives the declarator name ("" when there is none).
-u32 types_parse_decl(TypeTable* t, const char* text, char* name, u32 name_cap, char* err, u32 err_cap);
+u32 types_parse_decl(TypeTable* t, const char* text, char* name, u32 name_cap, char* err, u32 err_cap,
+                     const ParseOptions* opts = nullptr);
 
 // ---- printing (types/print.cpp) ----
 

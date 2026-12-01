@@ -334,7 +334,9 @@ void theme_apply_style(f32 scale) {
     s.PopupBorderSize = 1;
     s.FrameBorderSize = 1;
     s.TabBorderSize = 0;
-    s.TabCloseButtonMinWidthUnselected = -1.0f;     // every closable tab shows its x, not only the selected one
+    s.TabCloseButtonMinWidthSelected = 0.0f;        // a tab's x shows only while the tab is hovered
+    s.TabCloseButtonMinWidthUnselected = 0.0f;
+    s.DockingNodeHasCloseButton = false;            // no always-visible x at the right of a dock tab bar
     s.SeparatorTextBorderSize = 1;
     s.DockingSeparatorSize = 2;
     s.DisabledAlpha = 0.38f;

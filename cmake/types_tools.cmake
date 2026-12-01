@@ -8,7 +8,7 @@ target_link_libraries(pg-mktypelib PRIVATE peregrine_core pg_flags pg_warnings)
 get_filename_component(PG_TL_LLVM_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
 find_program(PG_TL_CLANG clang HINTS ${PG_TL_LLVM_BIN} REQUIRED)
 set(PG_TL_OUT ${CMAKE_SOURCE_DIR}/data/typelibs)
-set(PG_TL_TMP ${CMAKE_BINARY_DIR}/typelibs)
+set(PG_TL_TMP ${CMAKE_BINARY_DIR}/typelibs-gen)       # not "typelibs": that name next to the exe is the runtime lookup dir
 file(MAKE_DIRECTORY ${PG_TL_TMP})
 set(PG_TL_OUTPUTS "")
 

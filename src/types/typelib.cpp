@@ -6,14 +6,17 @@
 #include <stdio.h>
 #include <string.h>
 
+static const char* const k_lib_names[] = { "win32-x64", "win32-x86", "ucrt-x64", "ucrt-x86", "posix-x64", "posix-x86", "uefi-x64" };
+
+// A directory holds the bundled libraries when one of the known archives is there.
 static bool dir_has_libs(const wchar_t* dir) {
-    wchar_t pat[1100];
-    swprintf(pat, 1100, L"%ls\\*.pgtypes", dir);
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    FindClose(h);
-    return true;
+    for (u32 i = 0; i < ARRAY_COUNT(k_lib_names); ++i) {
+        wchar_t path[1200];
+        swprintf(path, 1200, L"%ls\\%hs.pgtypes", dir, k_lib_names[i]);
+        const DWORD a = GetFileAttributesW(path);
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) return true;
+    }
+    return false;
 }
 
 bool typelib_dir(char* out, u32 cap) {

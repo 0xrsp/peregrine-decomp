@@ -710,7 +710,21 @@ TEST(test_types_typelibs, "types bundled libraries") {
         typelibs_close(&s);
     }
 
-    CHECK(typelibs_open(&s, ABI_UEFI) == 1);
+    {
+        // Every bundled archive loads (with the reason when it doesn't).
+        static const char* const k_names[] = { "win32-x64", "win32-x86", "ucrt-x64", "ucrt-x86", "posix-x64", "posix-x86", "uefi-x64" };
+        for (u32 i = 0; i < ARRAY_COUNT(k_names); ++i) {
+            char path[1200], err[256];
+            snprintf(path, sizeof(path), "%s\\%s.pgtypes", dir, k_names[i]);
+            TypeTable t;
+            CHECKF(types_load(&t, path, err, sizeof(err)), "%s: %s", k_names[i], err);
+            types_free(&t);
+        }
+    }
+    if (!typelibs_open(&s, ABI_UEFI)) {
+        CHECK(!"uefi-x64 missing");
+        return;
+    }
     const TypeTable* u = &s.libs[0];
     CHECK(offset_of(u, "EFI_SYSTEM_TABLE", "BootServices") == 0x60 && offset_of(u, "EFI_BOOT_SERVICES", "LocateProtocol") == 0x140);
     CHECK(offset_of(u, "EFI_RUNTIME_SERVICES", "GetVariable") == 0x48 && size_of(u, "EFI_MEMORY_DESCRIPTOR") == 40);

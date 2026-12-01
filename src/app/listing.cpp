@@ -1,4 +1,5 @@
 #include "app/listing.h"
+#include "analysis/lowlevel.h"
 #include "app/stack_names.h"
 #include "db/db_types.h"
 #include "core/vec.h"
@@ -252,7 +253,16 @@ static u32 item_lines(const Walker* w, const ListingRange* rg, Rva r, Item it, L
         sub = d && (d->v0 >> 8) & 0xFF ? (u8)((d->v0 >> 8) & 0xFF) : 1;
     }
     emit(it.kind, sub);
-    if (it.kind == LK_INSN && ends_flow(a->insns[w->insn].flow)) emit(LK_BLANK, 1);
+    if (it.kind == LK_INSN) {
+        // Instructions of an overlapping stream starting inside this one (anti-disassembly): `~` lines.
+        u32 first;
+        const u32 nov = an_overlaps_in(a, r, r + it.size, &first);
+        for (u32 k = 0; k < nov && k < LISTING_OVERLAP_LINES; ++k) {
+            if (out) out[n] = { r, it.size, LK_OVERLAP, 0, (u16)k };
+            ++n;
+        }
+        if (ends_flow(a->insns[w->insn].flow)) emit(LK_BLANK, 1);
+    }
     if (it.kind == LK_TYPED && item_expanded(w->ix, r)) {      // its fields
         static DataLine one[1];
         const u32 nf = db_data_lines((Database*)db, a, r, one, 0);
@@ -269,6 +279,7 @@ static u8 item_class(const Analysis* a, Rva r, u8 kind) {
         case LK_INSN: return BC_CODE;
         case LK_STRING: return BC_STRING;
         case LK_PTR: case LK_IMPORT: case LK_DATA: case LK_TYPED: case LK_FIELD: return BC_DATA;
+        case LK_OVERLAP: return BC_CODE;
         case LK_UNINIT: return BC_UNINIT;
         default: return (a->bytes[r] & (BF_XREF_TO | BF_DATA)) ? BC_DATA : BC_UNEXPLORED;
     }
@@ -1000,6 +1011,34 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             }
             return;
         }
+        case LK_OVERLAP: {
+            u32 first;
+            const u32 nov = an_overlaps_in(a, r, r + line->size, &first);
+            if (line->field >= nov) return;
+            const OverlapInsn& ov = a->overlaps[first + line->field];
+            t->len = 0;
+            t->tok_count = 0;
+            put_addr(t, ix, ov.rva);
+            if (fmt->show_bytes) {
+                pad_to(t, ix->addr_digits + 2);
+                put_bytes(t, img, ov.rva, ov.len, false);
+            }
+            pad_to(t, t->body_col + 2);
+            put(t, "~", 1, LT_COMMENT);
+            pad_to(t, item_col);
+            an_format_insn(a, ov.rva, buf, sizeof(buf));
+            const char* sp = strchr(buf, ' ');
+            const u32 mn = sp ? (u32)(sp - buf) : (u32)strlen(buf);
+            put(t, buf, mn, LT_COMMENT);
+            if (sp) {
+                while (*sp == ' ') ++sp;
+                pad_to(t, item_col + 8);
+                put(t, sp, (u32)strlen(sp), LT_COMMENT, ov.target);
+            }
+            pad_to(t, comment_col);
+            putf(t, LT_COMMENT, RVA_NONE, "; overlapping, inside %llX", (unsigned long long)(img->base + ov.overlapped));
+            return;
+        }
         case LK_FIELD: {
             u32 nf = 0;
             const DataLine* fields = typed_lines(ix, r, &nf);
@@ -1188,13 +1227,20 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
         }
         default: break;
     }
-    // The user's end-of-line comment.
+    // The user's end-of-line comment, else the analysis' automatic one (syscall name / number, overlap note).
     if (const char* c = ix->db ? db_comment_at(ix->db, r, CMT_EOL) : nullptr) {
         pad_to(t, t->len < comment_col ? comment_col : t->len + 2);
         put(t, "; ", 2, LT_COMMENT);
         u32 len = (u32)strlen(c);
         if (const char* e = strchr(c, '\n')) len = (u32)(e - c);
         put(t, c, len, LT_COMMENT);
+    } else if (line->kind == LK_INSN) {
+        char ab[160];
+        if (const char* ac = an_auto_comment(a, r, ab, sizeof(ab))) {
+            pad_to(t, t->len < comment_col ? comment_col : t->len + 2);
+            put(t, "; ", 2, LT_COMMENT);
+            put(t, ac, (u32)strlen(ac), LT_COMMENT);
+        }
     }
 }
 

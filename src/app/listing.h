@@ -31,16 +31,18 @@ enum ListingLineKind : u8 {
     LK_DATA,                // user-defined data (sub: element size 1 / 2 / 4 / 8)
     LK_TYPED,               // data with an applied type (db_type_at): one line, its fields follow when expanded
     LK_FIELD,               // a field of the typed item above (LsLine.field = db_data_lines index), not an item line
+    LK_OVERLAP,             // `~` an instruction of an overlapping stream inside the one above (LsLine.field = index
+                            // among an_overlaps_in of the item), not an item line
     LK_COUNT
 };
-inline bool lk_is_item(u8 kind) { return kind >= LK_INSN && kind != LK_FIELD; }
+inline bool lk_is_item(u8 kind) { return kind >= LK_INSN && kind != LK_FIELD && kind != LK_OVERLAP; }
 
 struct LsLine {
     Rva rva;                // the item's start
     u32 size;               // the item's size in bytes
     u8 kind;                // ListingLineKind
     u8 sub;                 // LK_XREF: xref index; LK_COMMENT: line; LK_DATA: element size; others 0
-    u16 field;              // LK_FIELD: index into the item's db_data_lines
+    u16 field;              // LK_FIELD: index into the item's db_data_lines; LK_OVERLAP: overlap index
 };
 
 struct ListingRange {       // one segment's bytes, clipped to the image; sorted, never overlapping
@@ -58,7 +60,8 @@ struct ListingChunk {
 
 constexpr u32 LISTING_CHUNK_LINES = 256;
 constexpr u32 LISTING_FIELD_LINES = 200;          // fields shown of an expanded typed item
-constexpr u32 LISTING_ITEM_MAX_LINES = 24 + LISTING_FIELD_LINES;
+constexpr u32 LISTING_OVERLAP_LINES = 8;           // overlapping instructions shown under one instruction
+constexpr u32 LISTING_ITEM_MAX_LINES = 24 + LISTING_FIELD_LINES + LISTING_OVERLAP_LINES;
 constexpr u32 LISTING_COMMENT_LINES = 4;        // lines shown of a multi-line pre / function comment
 constexpr u32 LISTING_CHUNK_MAX = LISTING_CHUNK_LINES + LISTING_ITEM_MAX_LINES;
 constexpr u32 LISTING_CACHE = 16;

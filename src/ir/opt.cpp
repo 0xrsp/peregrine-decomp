@@ -736,7 +736,8 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
         }
         case P_ZEXT: case P_SEXT: {
             if (vsz(f, a) == sz) return to_copy(f, oi, a);
-            if (is_c(f, a)) return to_const(f, oi, k == P_ZEXT ? cv(f, a) : (u64)pir_sext(cv(f, a), vsz(f, a)));
+            if (is_c(f, a) && !(op->flags & OPF_KEEP))
+                return to_const(f, oi, k == P_ZEXT ? cv(f, a) : (u64)pir_sext(cv(f, a), vsz(f, a)));
             const PirOp* d = pir_def(f, a);
             if (d && (d->kind == k || (k == P_ZEXT && is_bool(f, a) && false))) return set2(f, oi, k, d->src[0], NONE);
             if (d && k == P_SEXT && d->kind == P_ZEXT) return set2(f, oi, P_ZEXT, d->src[0], NONE);
@@ -976,7 +977,7 @@ void pir_count_uses(PirFunc* f) {
 // ---- common subexpressions (value numbering over the dominator order) ----
 
 static bool cse_pure(const PirOp& op) {
-    if (op.nsrc > 3 || op.dst == NONE) return false;
+    if (op.nsrc > 3 || op.dst == NONE || (op.flags & OPF_KEEP)) return false;
     switch (op.kind) {
         case P_STORE: case P_CALL: case P_UNDEF: case P_PHI: case P_NOP: return false;
         case P_INTRIN: return !(op.flags & OPF_SIDE);
@@ -1101,7 +1102,10 @@ void pir_optimize(PirFunc* f) {
     for (u32 iter = 0; iter < 24; ++iter) {
         const bool changed = pir_simplify_all(f);
         pir_dce(f);
-        if (!changed) break;
+        if (changed) continue;
+        // at a fixpoint, once the returns are fixed (until then every return reads the whole of rax)
+        if (!f->ret_kind || !pir_demand_narrow(f)) break;
+        pir_dce(f);
     }
     pir_count_uses(f);
 }

@@ -18,9 +18,13 @@ __declspec(noinline) static int fx_filter(DWORD code) {
     return code == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
 }
 
+__declspec(noinline) static int fx_load(volatile int* p) {
+    return *p;
+}
+
 __declspec(noinline) int fx_seh(volatile int* p) {
     __try {
-        return *p;
+        return fx_load(p);          // a call: clang keeps the __try (a plain load can't raise for it without /EHa)
     } __except (fx_filter(GetExceptionCode())) {
         return -1;
     }

@@ -644,6 +644,17 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   After the dev merge (2026-12-01): the M5 graph panels and the M3 database are wired into this structure (see M3
   and M5). Not done: data typing beyond pointers / strings / user data arrays (structs: M6), hex editing (M11),
   rebindable keys.
+  GUI wave 3 (2026-12-01): Search panel (`app/search_ui.cpp` over `search/`: bytes / text / regex / immediates /
+  instruction patterns / names / strings, scope + case, 1000-hit pages, `Alt+B` / `Alt+T` / `Alt+I`, `F3` / `Ctrl+F3`);
+  patching (`app/patch_ui.cpp`: assemble `Ctrl+Alt+A`, NOP `Ctrl+Alt+N`, invert / always / never jump from the listing's
+  right-click menu, hex editing, revert `Ctrl+Alt+R`; bytes as `UT_PATCH` database records written into the image by
+  `session_sync_patches` + re-analysis; patched bytes red in listing and hex; File > Export > Patched file through
+  `patch_write_file`); File > Export listing / JSON / BinExport2 and Import symbols (`db_set_names`, one undo step);
+  Open as dialog (format / arch / base / entry / member, raw defaults, `raw_guess_base`), offered when a file doesn't
+  open; Members panel (containers, UEFI, fat slices; members open as tabs with `LoadOptions.member`, one `.pgdb` per
+  member); Memory map panel (`memmap_*`, re-analysis; not saved yet); Symbols tree (`Ctrl+Alt+S`; demangled classes);
+  Summary PE extras (`pe_extra_parse`); graph panels on user names. Not done: memory map edits in the database,
+  patches applied by the CLI / MCP side (they only read the `UT_PATCH` records), search over the decompiler output.
 - **M3 — Database, annotations, MCP**: string pool + user tables + undo / redo log, `.pgdb` save / load,
   rename / labels / comments / bookmarks / tags, define code / data / string / undefine / create / delete
   function, re-analysis that keeps user edits, symbol tree, command table + palette, JSON reader / writer,
@@ -675,6 +686,17 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
   MSVC demangler, PE extras (resources, Rich header, overlay, Authenticode, TE, CLR flag).
+  Analysis-depth part *(done 2026-12-01, `src/analysis/{switch,eh,rtti,gaps,frames,depth}.cpp`, tables in
+  `analysis/depth.h`)*: jump tables from an operand-level backward slice (MSVC image-relative, clang relative,
+  absolute, two-level byte index, guards through `sub` / `lea` / `and` / spill slots), indirect jumps classified
+  (table / constant / pointer variable / computed dispatch); x86 SEH3 / SEH4 scope tables + C++ FuncInfo (handler
+  code joins its parent, `__finally` local calls are not functions), x64 C scope tables, FH3 and FH4 FuncInfo
+  (tries, catches, unwind maps, ip-to-state), funclets flagged and named `<parent>$catch$N`; MSVC RTTI (COL →
+  TypeDescriptor → hierarchy, vftables named with decorated `??_7` / `??_R*` labels, slots seeded); conservative
+  gap analysis; per-function stack frames (unwind codes, sp / fp tracking, slots, security cookie). Numbers in §14.
+  Commands (`src/api/cmds_depth.cpp`): `switches`, `classes`, `vtables [--slots]`, `eh <func>`, `frame <func>`
+  (MCP `list_switches`, `list_classes`, `list_vtables`, `get_eh`, `get_frame`); `info` prints computed jumps and
+  the depth time. RTTI labels / display names are demangled (`FxCircle::`vftable'`), raw names stay decorated.
 - **M5 — Graphs** *(done 2026-12-01)*: `graph/layout.*` generic layered layout (DFS cycle removal, longest path +
   sinking, dummy nodes, barycenter + transposition, Brandes-Köpf x, orthogonal routing through channel tracks, back
   edges in side lanes; deterministic POD output), `graph/callgraph.*` (CFG edges per function, call graph with
@@ -702,10 +724,28 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
   type libraries from `tools/`, prototypes for imports, calling conventions, data typing in the listing
   (structs / arrays / pointers), equates / enums on operands, type manager + struct editor + stack frame editor.
+  Core done (2026-12-01, `src/types/`): flat type table (hash-consed structural types, named tags / typedefs,
+  qualifiers, calling conventions, varargs, noreturn, bitfields, `__ptr32` / `__ptr64`), layout for MSVC x86 / x64
+  / UEFI and SysV / Darwin i386 / x86-64 (`#pragma pack`, `packed`, `__declspec(align)`, bitfield rules, all checked
+  against clang record layouts), own preprocessor + C declaration parser (parses the real windows.h with 0 errors),
+  `.pgtypes` archives (mapped, validated, fuzzed), copy / merge between tables, C header export that round-trips,
+  equates by value + width, prototype lookup by import / symbol name (decorations stripped), data layouts / field
+  at offset for the listing and decompiler, bundled libraries (Win32 SDK, UCRT, POSIX, UEFI; §14) generated by
+  `tools/mktypelib`, a type manager panel (`app/types_view.*`, not wired yet). Still open: wiring into db / listing
+  / decompiler, CLI / MCP commands, struct editor, stack frame editor, macOS libSystem subset.
 - **M7 — IR + Decompiler I**: PIR lifting for x86-64 and x86-32 (integer, x87, SSE / AVX scalar; vectors as
   intrinsics), SSA, data-flow passes, value-set analysis (indirect jumps / calls), calls via the ABI table,
   goto-based C output, IL views (3 levels); later analysis passes on PIR (equates, syscalls, crypto constants,
   overlapping instructions); CLI / MCP `decompile`, `il`.
+  *Core done (2026-12-01, worktree branch)*: `arch/abi.*` (Win64 / vectorcall / cdecl / stdcall / fastcall /
+  thiscall / SysV i386 + x86-64 rows), `ir/` (lift, SSA, opt + CSE, idioms, call arguments, VSA, IL text),
+  `decomp/` (callee summaries, out of SSA + token emitter, driver; `DecompProto` callback for the type system),
+  `tools/decomp_dev.cpp` (`pg-decomp`), `tests/test_decomp.cpp` + `tests/fixtures/decomp.c`. Every function of all
+  fixtures and of System32 / SysWOW64 ntdll + kernel32 decompiles (numbers in §14). Structuring started early:
+  single-entry if / else, do-while and `for (;;)` regions over the block order (`emit.cpp`), gotos elsewhere. Not
+  done: command-table rows (`decompile`, `il`: coordinator), GUI views, full region structuring (M8: switch bodies,
+  break / continue, `&&` / `||`), equates / syscalls / crypto / overlapping passes, feeding VSA results back into
+  the analysis.
 - **M8 — Decompiler II**: structuring, variables + coalescing, type propagation (interprocedural), struct
   recovery + auto-create struct, C++ virtual calls / `this`, EH regions, synced decompiler view with rename /
   retype in place, source line view from PDB.
@@ -758,8 +798,10 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
     vector, `raw_guess_base`), `fmt/memmap.*` (add / split / rebase / permissions / remove), `fmt/uefi.*` (volumes,
     FFS v2 / v3, compressed + GUID-defined sections incl. LZMA+BCJ, CRC32, nested volumes, capsules, modules named from
     UI sections; 780-entry EDK2 GUID database), `fmt/container.*` (zip, UEFI, option ROM images; ar / fat hook rows).
-    Not done: load dialog + memory map editor + container tree in the GUI, CLI flags (M3 command table), per-block CS
-    tracking in the analysis (decoder API `x86_decode_cs` is ready), UEFI type libraries (M6), dyld shared cache.
+    Not done: load dialog + memory map editor + container tree in the GUI, UEFI type libraries (M6), dyld shared cache.
+    Follow-up (2026-12-01): per-run CS tracking in discovery (far jmp / call / `call far [slot]`, IP wrap-around,
+    16-bit near jump tables, 2-byte near / 4-byte far pointers); crypto constant pass `analysis/crypto.*` (41 table
+    signatures, 322 code constants, labels + `crypto` / `list_crypto` command), pulled forward from M7.
 - **M11 — Breadth**: signature format + generator + matcher with bundled CRT / libc / C++ runtime sets,
   search (bytes / text / regex / scalars / instruction patterns), assembler + patching + patched-file export,
   exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
@@ -913,6 +955,20 @@ the main commands; new rows can add a `GOLDEN[]` line.
   immediates of `mov` / `push` that land in a segment become offset xrefs (non-PE formats only).
 - `llvm-lib` stores full input paths as member names; import libraries also hold three long-format descriptor
   objects (`__IMPORT_DESCRIPTOR_*`, `__NULL_IMPORT_DESCRIPTOR`, `*_NULL_THUNK_DATA`) next to the short imports.
+- MSVC x64 jump tables can sit inside a chained `.pdata` chunk that starts with `int3` + NOP padding: decoding a
+  chunk seed through that `int3` (the "lone int3 = `__debugbreak`" rule) runs into the table. `int3` followed by
+  alignment NOPs is padding.
+- MSVC x64 may load the jump-table entry through a register that gets `__ImageBase` on another path (`mov ecx,
+  [rcx+rax*4+table_rva]; lea rax, [__ImageBase]; add rcx, rax`): the displacement is the table RVA. MSVC leaves 0 in
+  table slots of values handled before the table (holes).
+- Most "unresolved" x64 indirect jumps in System32 are not switches: delay-load / CFG dispatch thunks (`jmp rax`
+  after a helper call or with the target passed in `rax`), `jmp [rip+X]` pointer variables, `movabs r11,
+  0x123456789ABCDEF` CFG placeholders patched at run time.
+- clang drops `__try` around code that can't raise without `/EHa` (a plain load): the SEH fixture calls a function
+  inside the `__try`. clang x86 registers C++ EH with `mov [ebp-X], offset __ehhandler$f`, MSVC with
+  `push -1; push offset __ehhandler$f`.
+- x86 `__finally` blocks: the scope table points a few instructions before the address the normal path `call`s
+  (it first reloads saved registers); both are funclet code, not functions.
 - Mach-O fixtures: C `start` is the symbol `_start`, so `-e __start` binds the entry to an *undefined* `__start`
   (LC_MAIN then points at a stub): link with `-e _start`. `-undefined dynamic_lookup` leaves library calls as
   flat-namespace binds. `-ffreestanding` alone emits `__debug_frame` and no compact unwind: add
@@ -1017,6 +1073,28 @@ the main commands; new rows can add a `GOLDEN[]` line.
   matched all over unrelated code (ntdll). Short signatures (< 32 bytes) must cover the analysed function.
 - clang-cl treats a `.lib` next to a source as another input ("cannot specify -Fo when compiling multiple source
   files"): pass libraries after `/link`. The static CRT's `exit` gets noreturn only from a name (signature / PDB).
+- Types / layout: MSVC C gives an empty struct or union (e.g. a union of flexible arrays) size 4, not 0;
+  `__declspec(align)` is a "required" alignment that `#pragma pack` can't lower, while for SysV `#pragma pack`
+  caps even `aligned` types. SysV packed bitfields have a 1-*bit* alignment (never padded); unnamed bitfields don't
+  align the record. MSVC bitfields share a unit only with bitfields of the same declared size; `:0` only acts after a
+  bitfield; bitfields in a union don't raise its alignment. Clang ignores `__attribute__((packed))` written after the
+  closing brace of a C struct (GCC applies it): put it after `struct`.
+- Types / SDK headers: winternl.h and ntsecapi.h both define UNICODE_STRING / STRING (clang rejects the pair; `clang
+  -E` doesn't): `#define _NTDEF_` before ntsecapi.h. icmpapi.h needs ipexport.h first. `POINTER_32` (`__ptr32`)
+  pointers are 4 bytes in x64 structs. C_ASSERT / FIELD_OFFSET need `sizeof(((T*)0)->f)` and `&((T*)0)->f`.
+  `HRESULT_FROM_SETUPAPI` and `__incgsbyte` / `__int2c` look like annotations (`...API`, SAL `__in`) to a naive
+  stripper. `cmake file(WRITE)` writes CRLF on Windows.
+- Lifting order matters for flags: a flags producer must be emitted *before* the write of the destination register
+  (pre-SSA, `a = rd(rax)` names the location, so a later op would read the renamed value: `neg eax; cmovs` became
+  `a < 0 ? a : -a`).
+- clang inlines the /GS check (`cmp cookie, saved ^ rsp; jne fail`) instead of calling `__security_check_cookie`;
+  MSVC calls it. Both have to be recognized (decomp `drop_cookie`).
+- Variadic callees (printf) read only the fixed stack arguments and spill all four Win64 registers: a callee summary
+  under-counts stack arguments and over-counts register ones. Callers' stores since the previous call + `va_start`
+  detection (address of the argument area taken) fix both.
+- x86 clang realigns frames (`and esp, -8`) for doubles: track the stack pointer as if the entry were aligned;
+  locals are then addressed consistently.
+- Zydis lists `lea eax, [rdx + rcx]`'s rcx as the *index*: argument-width scans must look at base and index.
 
 ## 11. Testing
 
@@ -1125,6 +1203,25 @@ the main commands; new rows can add a `GOLDEN[]` line.
   made the linker share `Vec<T>` / `arena_push_array<T>` instantiations of different sizes (heap corruption on Go
   binaries). Renamed; file-local helper structs need distinct names (remaining duplicates: `Ctx`, `Parser`, `Span`,
   `CallEdge`, `Cand` in pdb_program / diff — check before using them with templates).
+- 2026-12-01 — Analysis depth (M4): one public header `analysis/depth.h` for switch / EH / RTTI / frame / label
+  tables (flat, sorted, ids) and one builder header `depth_internal.h`; passes run inside the discovery rounds
+  (switches, EH seeds, vftable slots, data pointers, gaps until nothing new) and once after (EH tables, frames).
+- 2026-12-01 — Operand-level decode for data-flow passes lives in `arch/x86_ops.*` (canonical GPR numbers,
+  `X86Kind`), own Zydis decoders; `x86.cpp` keeps the compact bulk decode.
+- 2026-12-01 — Switch slices evaluate a short path backwards (single predecessor only; merge points end it) over
+  constants / opaque identities / table loads; entries are validated (same `.pdata` root, x86 relocations, near the
+  jump, no prologue) so unbounded tables stay safe. Jumps through values from memory / calls / entry registers
+  are "computed" (stats.computed_jumps), not unresolved.
+- 2026-12-01 — EH code without its own `.pdata` (x86 filters, `__except` bodies, `__finally` blocks, catch blocks)
+  is linked to the function holding the registering instruction (`ChunkLink`); x64 funclets stay functions with
+  a parent link (`EhFunclet`, `FN_EH`, named `<parent>$<kind>$<n>`).
+- 2026-12-01 — RTTI raw names stay decorated (`Vtable.name` `??_7Name@@6B@`, `RttiClass.name` `.?AVName@@`); labels
+  (`??_7`, `??_R4`, `??_R0`, `??_R3`, `??_R2`) and `display` fields go through `demangle(..., DEM_NAME_ONLY)`
+  (`Name::`vftable'`, class names without `struct` / `class` and the `RTTI Type Descriptor Name` suffix).
+- 2026-12-01 — Public analysis structs must not share a name with any other struct in the program (`asm.cpp` has a
+  file-local `Label`; `Vec<Label>` instantiations collided silently, ODR): the metadata label is `MetaLabel`.
+- 2026-12-01 — x86 data pointers into code are seeded without a prologue when the target isn't a recovered jump /
+  EH table word, isn't shaped like a scope record and decodes cleanly to a terminator (+4–6 % x86 recall).
 - 2026-12-01 — **Mach-O layout**: `Image.segs` are the mapped *sections* (`__text`, `__stubs`, `__cstring`, ...; flags
   from the section attributes, so only instruction sections are code), plus section-less segments except
   `__LINKEDIT`; full segment / section names and everything Mach-O-only live in `MachoInfo` (`fmt/macho.h`,
@@ -1320,6 +1417,67 @@ the main commands; new rows can add a `GOLDEN[]` line.
   symbol names and are skipped for functions that have one. Sets load once per process (cached, never unloaded):
   bundled `data/sigs` by format family + arch, plus `AnalysisOptions.sig_files`. Lookups are reused across
   discovery rounds when a function's extent didn't change.
+- 2026-12-01 — **Types (M6)**: qualifiers are type nodes (`TK_QUAL`), not bits in the id; bitfields live in the
+  member record (offset + bit offset / width), not as a kind; forward declarations are a flag on the struct / union /
+  enum id (completed in place, so the id is stable). Enumerators and `#define` constants share one `Const` table
+  (an enum owns a contiguous slice), which is also the equate table (lookup by value + operand width). Each table has
+  one ABI; structs store the layout for it (`types_relayout` for another ABI).
+- 2026-12-01 — Types: one parser for both inputs. Bundled Windows libraries are built from `clang -E -dD` output
+  (macros kept as `#define` lines, code not re-expanded) because clang finds the MSVC / SDK setup on its own; the same
+  parser with the own preprocessor handles user headers in the product and parses windows.h + 40 headers itself with
+  0 errors and the same layouts (test). Every bundled library is verified against clang's `-fdump-record-layouts`.
+- 2026-12-01 — Types: `.pgtypes` stores only the tables (types, members, params, consts, decls, string pool); the
+  name hash indices and the by-value order are rebuilt on load (~11 ms for Win32 + UCRT in release) — this halved
+  the archives. Bundled set = Win32 (windows.h + RE-relevant APIs, COM-heavy headers left out for size) + UCRT for x86
+  / x64, POSIX (hand-written glibc subset) for SysV x86 / x64, UEFI x64 (hand-written core): 8.8 MB, committed.
+- 2026-12-01 — Types: when a parse needs a name the table lacks (typedef, tag, constant), `ParseOptions.libs` lets it
+  copy that type (with its closure) from bundled libraries into the project table on demand.
+- 2026-12-01 — **PIR shape (M7)**: ops are 32-byte records `{kind, size, flags, dst, src[3] (or ext list), aux,
+  aux2, block, addr}` over values (constant / pre-SSA location / SSA); full registers only (sub-registers are
+  TRUNC / INSERT / ZEXT, x86-64 32-bit writes ZEXT), xmm..zmm as 64-byte locations (legacy 16-byte writes treated
+  as zero-extending), x87 as 8 physical slots addressed through a tracked TOP. Stack slots are locations at offsets
+  from the entry stack pointer (tracked per block, x86 callee pops from summaries / `add esp` / pushes); the stack
+  pointer itself is never lifted. Overlapping slot accesses are merged into groups; groups whose address escapes
+  become memory (found after SSA, then re-lifted, at most twice).
+- 2026-12-01 — **Lazy flags**: one flags location; a producer op `flags(kind, a, b, prev)` is emitted only when a
+  flag it writes is live (backward liveness on Zydis' flag masks); `cond(cc, flags)` folds into one comparison.
+- 2026-12-01 — **Idioms by evaluation**: magic division / modulo / pow2 division / abs are recognized by evaluating
+  the candidate expression on ~100 test inputs against `x / d`, `x % d`, `abs(x)` (divisor estimated from one large
+  input) — independent of the compiler's instruction sequence. No 128-bit division (no compiler-rt in the MSVC
+  link): 64-bit operands at most.
+- 2026-12-01 — **Calls**: unknown callees get every ABI argument register as a candidate; after SSA only the ones
+  defined since the previous call stay (positional for Win64). Local callees get a summary from their code
+  (registers live at entry, argument widths, stack arguments read, `ret N`, x87 return, `va_start`); a
+  `DecompProto` callback (type system, coordinator) overrides both. Call outputs are `callout` ops so the emitter
+  can print `v = f(...)` or inline the call.
+- 2026-12-01 — **Out of SSA**: phi webs unioned when their live ranges don't interfere (dominance-based check over
+  phi-candidate liveness); remaining phi arguments become copies on the CFG edge (`if (c) { v = x; goto L; }`, no
+  critical-edge splitting); single-use values are inlined when nothing between definition and use writes a variable
+  they read or (for loads / calls) has side effects. Web widths narrow `__int64` registers used only as 32-bit to
+  `int` variables.
+- 2026-12-01 — **Value-set analysis** = bounds from dominating conditional branches + evaluation of the target
+  expression per index (tables read from non-writable image memory, ≤ 1024 cases). Results are exported per
+  function (`DecompOut.indirect`), not yet fed back into the analysis.
+
+- 2026-12-01 — Byte patches are a user table (`UT_PATCH`: one record per byte, v0 new, v1 the file's original;
+  `db_patch_bytes` / `db_revert_patch` are one undo step each). The GUI writes them into its image copy and re-runs
+  the analysis whenever the table changes (also after undo or an agent edit); exports build a `PatchSet` from the
+  records. `.pgdb` files without the table load as before; old readers skip it.
+- 2026-12-01 — GUI hotkey scopes are `KeyScope` / `KS_*` (search/ has `SearchScope` with `SCOPE_*`).
+
+- 2026-12-01 — **x86-16 CS tracking**: discovery work items carry the linear CS base; seeds take the 64 KiB-aligned
+  window of their address (0000 for boot sectors, C000 for ROMs, F000 / FFFF0000 for the reset vector), far jmp / call
+  set the target's CS from the instruction, `jmp / call far [slot]` from the seg:off in memory (resolved like a direct
+  transfer), near branches keep it and wrap the 16-bit IP. Results are `SegRun` ranges in the Analysis (`an_cs_base`)
+  used by the formatters (`x86_format_cs`) and 16-bit immediate xrefs. `image_read_ptr` reads 2-byte near offsets on
+  x86-16 (`image_read_far_ptr` for seg:off); `jmp [bx / si / di + table]` after `cmp / ja (/ shl)` is a near jump table.
+- 2026-12-01 — **Crypto constants** (`analysis/crypto.*`, runs at the end of `analysis_run`): table signatures are
+  computed offline from their definitions by `tools/gen_crypto_consts.py` and checked against known-answer vectors
+  (FIPS-197, the classic DES vector, hashlib MD5 / SHA-2, CRC check values, Keccak RC); each becomes byte patterns
+  (LE, BE, small values widened) indexed by an 8-byte anchor and found in one pass over the initialized bytes. Code
+  hits need two distinct constants of an algorithm in one function or one distinctive constant (CRC polynomials, RC5
+  P32, FNV-64 basis); negated immediates count (`sub x, K` is emitted as `add x, -K`). Data hits are labels
+  (`crc32_table`, repeats `_2`) in `an_name_at`, `an_resolve` and the name index (NAME_CRYPTO).
 
 ## 13. Open questions
 
@@ -1441,6 +1599,7 @@ shell32 end to end (load + analysis of both + diff): 2.2 s, inside the < 5 s tar
 rather than wrong. Corpus: 2 400 functions from 5 fixtures, every query of basic /O2 finds an identical function
 first (0.008 ms per query); /O2 user functions against an /Od-only corpus: right function top-1 2 / 15, top-5 6 / 15
 (no IR features yet).
+
 ### M10a Mach-O (2026-12-01, release)
 
 Function starts in `__text` vs `llvm-nm` of the unstripped build; the analysed file is the `llvm-strip`'ed copy
@@ -1582,6 +1741,99 @@ piece of the full output. Throughput, one thread: 1.4 M names/s (MSVC corpus), 2
 3.9 M names/s on PDB publics (a third aren't mangled). Fuzzing: 1 M mutated names (flips, splices, nesting and
 backreference bombs, random caps / flags) with 0 crashes, slowest input 1.6 ms; every test run does 40 000
 (`PG_DEMANGLE_FUZZ=N` for more).
+
+### M6 types (2026-12-01, release)
+
+Layout checked against clang `-fdump-record-layouts` (offsets, bit positions, sizes, alignments of every named record
+and its nested members):
+
+| Input | ABIs | Records | Differences |
+|---|---|---|---|
+| `tests/fixtures/types_layout.h` (bitfields, pack, aligned, packed, unions, flexible arrays, `__int128`) | MSVC x64 / x86, SysV x86-64 / i386, Darwin x86-64 / i386 | 37–38 each | 0 |
+| Win32 SDK set (`tools/typelibs/win32.h`) | Win64 / Win32 | 3 846 / 3 850 | 0 |
+| UCRT, POSIX, UEFI sets | per library | 46 / 43, 32 / 31, 6 | 0 |
+
+Parsing (single-threaded):
+
+| Input | Time |
+|---|---|
+| `clang -E -dD` output of the Win32 set (9 MB, 9 196 declarations, 33 275 constants) | 125 ms |
+| Same headers through the own preprocessor (windows.h + 40 SDK headers, 0 errors) | 325 ms |
+| windows.h (lean) + winternl.h, own preprocessor | 110 ms (x64), 93 ms (x86) |
+| Win32 library exported as C (3.9 MB) and parsed back: 0 errors, 144 k equality checks | ~1 s (debug) |
+
+Bundled libraries (`data/typelibs`, 8.8 MB in total): win32-x64 4.06 MB (41.5 k types, 22.6 k members, 56 k
+parameters, 37.7 k constants, 9.1 k prototypes, 1.6 MB strings), win32-x86 4.05 MB, ucrt-x64 / x86 415 / 402 KB,
+posix-x64 / x86 47 KB each, uefi-x64 31 KB. Opening Win32 + UCRT (map, validate every reference, rebuild the name
+indices): 11 ms. Archive storage was 10.4 MB per Win32 library with persisted hash indices (8-byte slots) and 24-byte
+constants; 4-byte slots, rebuilding the indices on load and 16-byte constants brought it to 4.06 MB.
+
+Robustness: every test run loads 1 500 mutated archives (rejected, or loaded and exercised) and parses 400 mutated
+headers; a one-off run of 20 000 mutated headers had 0 crashes or hangs. Macro expansion has a budget (200 M tokens).
+
+### M4 analysis depth (2026-12-01, release, warm file cache)
+
+Fixture accuracy vs PDB procedures (before → after):
+
+| Fixture | Recall | Precision |
+|---|---|---|
+| basic x64 /O2, /Od | 98.0 → 99.6 % | 100 → 100 % |
+| tls_seh x64 /O2 | 97.9 → 99.6 % | 99.6 → 99.6 % |
+| cpp x64 /O2, /Od | 97.8–97.9 → 99.6 % | 100 → 100 % |
+| dll x64 /O2 | 97.0 → 99.0 % | 100 → 100 % |
+| basic x86 /O2, /Od | 86.9 → 94.7 % | 95.4 → 99.5 % |
+| tls_seh x86 /O2 | 84.8 → 92.8 % | 95.7 → 99.3 % |
+| cpp x86 /O2 | 88.8 → 95.9 % | 96.3 → 99.3 % |
+| dll x86 /O2 | 78.8 → 93.3 % | 93.6 → 99.1 % |
+
+System32 (switches recovered / unresolved indirect jumps; total analysis incl. EH tables, RTTI and frames):
+
+| Binary | Switches before → after | Unresolved before → after | Functions | Total |
+|---|---|---|---|---|
+| ntdll.dll x64 | 0 / 52 → 20 / 0 | 52 → 0 | 4 806 | 178 ms |
+| kernel32.dll x64 | 0 / 11 → 7 / 0 | 11 → 0 | 2 700 | 46 ms |
+| kernelbase.dll x64 | 0 / 87 → 34 / 0 | 87 → 0 | 6 441 | 199 ms |
+| user32.dll x64 | 0 / 25 → 16 / 0 | 25 → 0 | 3 285 | 71 ms |
+| d3d12core.dll x64 | 0 / 110 → 36 / 0 | 110 → 0 | 11 409 | 261 ms |
+| shell32.dll x64 | 0 / 165 → 19 / 0 | 165 → 0 | 32 695 | 519 ms |
+| kernel32.dll x86 | 20 / 2 → 20 / 0 | 2 → 0 | 2 739 | 50 ms |
+| ntdll.dll x86 | 48 / 8 → 48 / 6 | 8 → 6 | 4 576 | 184 ms |
+
+The former x64 "unresolved" counts were mostly delay-load / CFG dispatch thunks and pointer-variable jumps (now
+`computed_jumps`); real tables are all recovered. ntdll x64: 120 → ~178 ms at first; after the merge with dev a
+byte-level screen skips the full operand decode for instructions that can't touch rsp / rbp (frames 36 → 21 ms,
+identical results on ntdll / kernelbase / shell32 / SysWOW64) and switch passes skip when no code was added:
+~145–155 ms total (discovery ~75, cfg ~40, depth ~21). New fixtures: `switch.c` (dense, offset with holes,
+sparse, two-level asm; x64 / x86, /O2 / /Od) and `frames.c` (cookie, arguments, `__chkstk`, alloca). Fuzzing: 33 000
+mutated inputs (3 000 per fixture, seed 7), 0 crashes after two bounds fixes (gap branch targets, string segment ends).
+
+### M7 decompiler (2026-12-01, release, single thread, warm cache)
+
+Every analysis function decompiled to C (`peregrine-tests "decomp system"`, `pg-decomp <file> --all`):
+
+| Binary | Functions | Failed | Total | Avg / function | Functions ≥ 1000 insns: avg | Worst |
+|---|---|---|---|---|---|---|
+| ntdll.dll x64 | 4 803 | 0 | 1.95 s | 0.41 ms | 18 × 13.8 ms | 88.9 ms (9 162 insns) |
+| kernel32.dll x64 | 2 700 | 0 | 0.68 s | 0.25 ms | 7 × 12.2 ms | 19.0 ms (4 014 insns) |
+| ntdll.dll x86 (SysWOW64) | 4 562 | 0 | 1.28 s | 0.28 ms | 15 × 11.0 ms | 59.9 ms (9 077 insns) |
+| kernel32.dll x86 | 2 790 | 0 | 0.63 s | 0.23 ms | 9 × 8.9 ms | 15.4 ms (4 155 insns) |
+| 15 fixtures (x64 / x86, /O2 / /Od) | 8 388 | 0 | 1.07 s | 0.08–0.16 ms | 4–10 ms | 9.8 ms (2 549 insns) |
+
+≈ 10 ms per 1 000 instructions for large functions (target < 50 ms). Debug builds are ~2–4× slower. The per-call
+summaries of callees are cached per `Decompiler`; an escaped stack address costs one re-lift. Semantic checks on
+`tests/fixtures/decomp.c` (all four builds): `(a * b + c) / 7`, `x / 10` (unsigned), `x % 5`, `x / 8`, `abs`, `max`,
+argument counts (3 / 5 / 6, a call with 5 arguments incl. one on the stack), doubles typed and returned (xmm0 / st0),
+`/GS` checks hidden (MSVC call and clang inline form), `__chkstk` frames, a 9-case jump table resolved by VSA on x64
+(where the analysis leaves it unresolved), no stack-pointer artifacts.
+
+### Crypto constants + x86-16 CS tracking (2026-12-01, release)
+
+- `crypto` on the fixtures: 13 / 13 tables (u8 / u16 / u32 / u64, one big-endian) and 4 code hits (CRC-32 bitwise
+  polynomial, TEA delta + sum, MD5 / SHA-1 IVs) on x64 and x86; 0 hits on basic / cpp / dll fixtures. ntdll.dll: CRC-32
+  table, SHA-1 / SHA-256 / MD5 constants and functions, Base64, deflate tables; bcryptprimitives.dll: AES T-tables,
+  SHA-2 / SHA-3 tables. Cost on ntdll ≈ 10 ms of ≈ 125 ms (code scan only decodes instructions of 5+ bytes, raw fields).
+- x86-16: handcrafted image with far calls into segments 1100 / 1200 (not 64 KiB aligned), a far call through a slot,
+  an IP wrap-around jump and a near jump table: all targets, functions and segments found.
 
 ### M11 library signatures (2026-12-01, release)
 

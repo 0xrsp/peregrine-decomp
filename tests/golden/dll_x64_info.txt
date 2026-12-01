@@ -13,11 +13,11 @@ safeseh     0 handlers
 cookie      000000018001A040
 
 functions   406 (6 noreturn)
-blocks      3155
-instructions 14290
-xrefs       4362
+blocks      3503
+instructions 15265
+xrefs       4919
 strings     707
-switches    0 recovered, 36 indirect jumps unresolved, 0 bad paths
+switches    30 recovered, 0 indirect jumps unresolved, 6 computed, 0 bad paths
 signatures  0 functions named by 1 library signature sets
 database    0 user annotations, 0 undo steps
 

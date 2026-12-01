@@ -1,0 +1,182 @@
+// Symbol tree: functions, classes (C++ names grouped by their class, demangled), imports by DLL, exports and user
+// labels, with one filter. Rebuilt when the analysis or the database changes; flat categories are clipped, so large
+// binaries stay cheap per frame.
+#include "app/listing.h"
+#include "app/theme.h"
+#include "app/ui.h"
+#include "demangle/demangle.h"
+#include "imgui.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum SymCat : u8 { SC_FUNCTIONS, SC_CLASSES, SC_IMPORTS, SC_EXPORTS, SC_LABELS, SC_COUNT };
+static const char* const CAT_NAMES[SC_COUNT] = { "Functions", "Classes", "Imports", "Exports", "Labels" };
+
+struct SymItem {
+    Rva rva;
+    u32 name;               // pool offset (display name)
+    u32 group;              // pool offset of the group (class / DLL), 0 = none
+};
+
+struct SymTree {
+    u32 key;                // generation * K + db version
+    const void* ses;
+    Vec<char> pool;
+    Vec<SymItem> items[SC_COUNT];   // grouped categories sorted by (group, name)
+    Vec<u32> shown[SC_COUNT];       // filtered indices
+    char filter[128];
+    char shown_filter[128];
+    bool shown_valid;
+};
+static SymTree s_t;
+
+static u32 add_str(const char* s, u32 len) {
+    const u32 off = s_t.pool.count;
+    for (u32 i = 0; i < len; ++i) vec_push(&s_t.pool, s[i]);
+    vec_push(&s_t.pool, '\0');
+    return off;
+}
+static u32 add_str(const char* s) { return add_str(s, (u32)strlen(s)); }
+static const char* str_at(u32 off) { return s_t.pool.data + off; }
+
+static int cmp_grouped(const void* x, const void* y) {
+    const SymItem* a = (const SymItem*)x;
+    const SymItem* b = (const SymItem*)y;
+    const int g = _stricmp(str_at(a->group), str_at(b->group));
+    return g ? g : _stricmp(str_at(a->name), str_at(b->name));
+}
+
+// Display name: demangled (qualified name only) when it is a mangled C++ / Rust name.
+static const char* pretty(const char* name, char* buf, u32 cap) {
+    if (demangle_kind(name) != DEM_NONE && demangle(name, buf, cap, DEM_NAME_ONLY | DEM_TRUNCATE) && buf[0]) return buf;
+    return name;
+}
+
+static void rebuild(const Session* s) {
+    s_t.pool.count = 0;
+    vec_push(&s_t.pool, '\0');          // offset 0 = ""
+    for (u32 c = 0; c < SC_COUNT; ++c) s_t.items[c].count = 0;
+    const Analysis* a = s->an;
+    const Image* img = &s->prog.img;
+    char name[256], dem[512];
+    for (u32 f = 0; f < a->func_count; ++f) {
+        const char* raw = db_func_name(&s->db, a, f, name, sizeof(name));
+        const char* n = pretty(raw, dem, sizeof(dem));
+        vec_push(&s_t.items[SC_FUNCTIONS], SymItem{ a->funcs[f].start, add_str(n), 0 });
+        // Class::method (outside template arguments): grouped under the class.
+        int depth = 0;
+        const char* last = nullptr;
+        for (const char* p = n; *p; ++p) {
+            if (*p == '<') ++depth;
+            else if (*p == '>') --depth;
+            else if (depth == 0 && p[0] == ':' && p[1] == ':') last = p;
+        }
+        if (last && last > n) {
+            const u32 cls = add_str(n, (u32)(last - n));
+            vec_push(&s_t.items[SC_CLASSES], SymItem{ a->funcs[f].start, add_str(last + 2), cls });
+        }
+    }
+    for (u32 i = 0; i < img->import_count; ++i) {
+        const Import& im = img->imports[i];
+        char ord[32];
+        snprintf(ord, sizeof(ord), "#%u", im.ordinal);
+        vec_push(&s_t.items[SC_IMPORTS], SymItem{ im.iat, add_str(im.name ? im.name : ord), add_str(im.dll ? im.dll : "?") });
+    }
+    for (u32 i = 0; i < img->export_count; ++i) {
+        const Export& e = img->exports[i];
+        if (e.rva == RVA_NONE) continue;
+        char ord[32];
+        snprintf(ord, sizeof(ord), "#%u", e.ordinal);
+        vec_push(&s_t.items[SC_EXPORTS], SymItem{ e.rva, add_str(e.name ? pretty(e.name, dem, sizeof(dem)) : ord), 0 });
+    }
+    const Vec<UserRec>& un = s->db.tables[UT_NAME];
+    for (u32 i = 0; i < un.count; ++i)
+        if (an_func_at(a, un.data[i].rva) == NONE) vec_push(&s_t.items[SC_LABELS], SymItem{ un.data[i].rva, add_str(db_str(&s->db, un.data[i].v0)), 0 });
+    if (s_t.items[SC_CLASSES].count) qsort(s_t.items[SC_CLASSES].data, s_t.items[SC_CLASSES].count, sizeof(SymItem), cmp_grouped);
+    s_t.shown_valid = false;
+}
+
+static void refilter() {
+    for (u32 c = 0; c < SC_COUNT; ++c) {
+        s_t.shown[c].count = 0;
+        for (u32 i = 0; i < s_t.items[c].count; ++i) {
+            const SymItem& it = s_t.items[c].data[i];
+            if (!s_t.filter[0] || text_matches(str_at(it.name), s_t.filter) || (it.group && text_matches(str_at(it.group), s_t.filter)))
+                vec_push(&s_t.shown[c], i);
+        }
+    }
+    strncpy_s(s_t.shown_filter, s_t.filter, _TRUNCATE);
+    s_t.shown_valid = true;
+}
+
+static void leaf(const SymItem& it, u32 id) {
+    ImGui::PushID((int)id);
+    char label[300];
+    snprintf(label, sizeof(label), "%s", str_at(it.name));
+    if (ImGui::Selectable(label)) ui_navigate(it.rva);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) listing_preview_tooltip(it.rva);
+    ImGui::PopID();
+}
+
+// Flat category: one clipped list.
+static void flat(u8 c) {
+    ImGuiListClipper clip;
+    clip.Begin((int)s_t.shown[c].count);
+    while (clip.Step())
+        for (int r = clip.DisplayStart; r < clip.DisplayEnd; ++r) leaf(s_t.items[c].data[s_t.shown[c].data[r]], (u32)r);
+}
+
+// Grouped category (sorted by group): one tree node per group.
+static void grouped(u8 c, bool open_all) {
+    const Vec<u32>& v = s_t.shown[c];
+    for (u32 i = 0; i < v.count;) {
+        const u32 g = s_t.items[c].data[v.data[i]].group;
+        u32 n = 1;
+        while (i + n < v.count && !strcmp(str_at(s_t.items[c].data[v.data[i + n]].group), str_at(g))) ++n;
+        if (open_all) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+        char label[300];
+        snprintf(label, sizeof(label), "%s (%u)###g%u", str_at(g), n, i);
+        if (ImGui::TreeNode(label)) {
+            for (u32 k = 0; k < n; ++k) leaf(s_t.items[c].data[v.data[i + k]], i + k);
+            ImGui::TreePop();
+        }
+        i += n;
+    }
+}
+
+void symtree_view_draw() {
+    if (!ui_begin_panel(PANEL_SYMBOLS)) return;
+    Session* s = ui_ses();
+    if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
+    const u32 key = s->generation * 2654435761u + s->db.version;
+    if (key != s_t.key || s != s_t.ses) {
+        s_t.key = key;
+        s_t.ses = s;
+        rebuild(s);
+    }
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##symfilter", "Filter symbols", s_t.filter, sizeof(s_t.filter));
+    if (!s_t.shown_valid || strcmp(s_t.filter, s_t.shown_filter)) refilter();
+    const bool filtering = s_t.filter[0] != 0;
+    if (ImGui::BeginChild("##symtree")) {
+        ImGui::PushFont(ui_mono(), 0.0f);
+        for (u8 c = 0; c < SC_COUNT; ++c) {
+            char label[64];
+            snprintf(label, sizeof(label), "%s (%u)###cat%u", CAT_NAMES[c], s_t.shown[c].count, c);
+            if (filtering && s_t.shown[c].count && s_t.shown[c].count < 200) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+            if (!ImGui::TreeNode(label)) continue;
+            if (c == SC_IMPORTS) {      // imports are in DLL order already
+                grouped(c, filtering && s_t.shown[c].count < 200);
+            } else if (c == SC_CLASSES) {
+                grouped(c, filtering && s_t.shown[c].count < 200);
+            } else {
+                flat(c);
+            }
+            ImGui::TreePop();
+        }
+        ImGui::PopFont();
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}

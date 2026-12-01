@@ -2,6 +2,7 @@
 // Shared state of one analysis_run: growable tables under construction, freed or copied into the
 // generation's arena when the run ends. Only the analysis/*.cpp passes include this.
 #include "analysis/analysis.h"
+#include "analysis/depth_internal.h"
 #include "core/vec.h"
 #include "sig/sig.h"
 
@@ -36,6 +37,8 @@ struct Builder {
     Vec<Rva> code_seeds;              // code that isn't a function start (chained .pdata chunks)
     Vec<Rva> noret;                   // sorted: call targets that don't return (import IAT slots, function starts)
     Vec<Rva> work;
+    Vec<u32> work_cs;                 // x86-16: code segment base (linear) of each work item, NO_CS = from the address
+    Vec<SegRun> seg_runs;             // x86-16: decoded runs with their code segment (unsorted until copied out)
 
     Vec<Insn> insns;
     Vec<Block> blocks;
@@ -45,13 +48,27 @@ struct Builder {
     Vec<u32> xrefs_from;              // indices into xrefs sorted by (from, to)
     Vec<StrLit> strings;
 
+    DepthState d;                     // switch tables, EH, RTTI, frames, labels (depth_internal.h)
     const SigSet* sigs[32];           // signature sets for this image (bundled + AnalysisOptions.sig_files)
     u32 sig_count;
     Vec<SigHit> sig_hits;             // matches of the current round, sorted by rva
     Vec<SigTry> sig_tries;            // every function start tried in the last round (reused when unchanged)
 };
 
+// Remembers the executable segment of the last lookup: flows almost always stay inside one segment.
+struct ExecRange {
+    Rva lo, hi;
+};
+bool in_exec(const Image* img, ExecRange* cache, Rva rva);
+bool has_reloc(const Image* img, Rva site);
+bool after_padding(const Image* img, Rva t);
+bool is_nop_padding(const u8* p, u32 avail);      // alignment NOP (90, 0F 1F /0, 66 / 2E prefixed)
+void add_seed(Builder* b, Rva rva, u32 flags);
+void push_work(Builder* b, Rva rva, u32 cs = NO_CS);   // cs: x86-16 code segment base of the target (NO_CS = from the address)
+bool run_worklist(Builder* b);                // discover.cpp: decodes everything on the work stack
+
 bool cancelled(const Builder* b);
+u32 seg_runs_cs(const SegRun* runs, u32 n, Rva rva);   // analysis.cpp: x86-16 code segment of rva, or NO_CS
 bool is_noreturn_target(const Builder* b, Rva rva);
 bool is_user_deleted(const Builder* b, Rva rva);   // user deleted the function at rva
 

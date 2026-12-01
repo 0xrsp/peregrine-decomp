@@ -1,0 +1,267 @@
+#pragma once
+// PIR: Peregrine's 3-address IR (PLAN.md §6.6). One function at a time; every table is a flat array indexed by u32
+// ids, reused across functions (counts reset, capacity kept). Ops read and write values; before SSA a value may
+// name a storage location (register / stack slot / flags / memory), after SSA every value has one definition.
+#include "analysis/analysis.h"
+#include "arch/abi.h"
+#include "core/vec.h"
+
+// ---- storage ----
+
+// Full registers. Sub-registers are TRUNC / INSERT / ZEXT of these. 0..47 follow AbiReg (GPRs, xmm/ymm/zmm).
+enum PirReg : u16 {
+    PR_VEC0 = 16,                   // 16..47: vector registers, 64 bytes (zmm)
+    PR_ST0 = 48,                    // 48..55: x87 physical slots (double)
+    PR_MM0 = 56,                    // 56..63: MMX
+    PR_K0 = 64,                     // 64..71: AVX-512 masks
+    PR_SEG = 72,                    // 72..77: es cs ss ds fs gs (selectors)
+    PR_COUNT = 78,
+    PR_NONE = 0xFFFF,
+};
+
+enum LocSpace : u8 { LS_REG, LS_STACK, LS_FLAGS, LS_MEM };
+
+struct PirLoc {
+    u8 space;                       // LocSpace
+    u8 escaped;                     // stack: address taken, accessed as memory
+    u16 reg;                        // LS_REG: PirReg
+    u32 size;                       // bytes
+    i32 off;                        // LS_STACK: frame offset (0 = return address slot)
+    u32 val;                        // V_LOC value naming this location (pre-SSA operand)
+};
+
+// ---- values ----
+
+enum ValKind : u8 { V_CONST, V_LOC, V_SSA };
+enum ValFlags : u8 { VF_STACK = 1 /* constant is a stack frame offset (address of a slot) */ };
+
+struct PirVal {
+    u64 c;                          // V_CONST: value (zero-extended to 64 bits); VF_STACK: frame offset
+    u32 loc;                        // V_LOC / V_SSA of a location; NONE for temporaries
+    u32 def;                        // V_SSA: defining op, NONE = function input (version 0)
+    u32 uses;                       // live uses (recomputed by passes)
+    u32 var;                        // output variable after out-of-SSA, NONE = inlined / constant
+    u16 ver;                        // SSA version per location (printing)
+    u8 kind;                        // ValKind
+    u8 size;                        // bytes
+    u8 vf;                          // ValFlags
+};
+
+// ---- ops ----
+
+enum PirKind : u16 {
+    P_NOP,
+    P_COPY,                         // dst = s0
+    P_LOAD,                         // dst = *(size *)s0; s1 = memory version (aux = segment: 0, 'f', 'g')
+    P_STORE,                        // *(s1.size *)s0 = s1; s2 = memory in; dst = memory out
+    P_ADD, P_SUB, P_MUL, P_UDIV, P_SDIV, P_UREM, P_SREM,
+    P_AND, P_OR, P_XOR, P_SHL, P_SHR, P_SAR, P_ROL, P_ROR,
+    P_NEG, P_NOT,
+    P_ZEXT, P_SEXT,                 // dst(size) = extend s0
+    P_TRUNC,                        // dst(size) = bytes [aux2, aux2 + size) of s0
+    P_INSERT,                       // dst = s0 with bytes [aux2, aux2 + s1.size) replaced by s1
+    P_CONCAT,                       // dst = s0 : s1 (s0 = high part)
+    P_EQ, P_NE, P_ULT, P_ULE, P_UGT, P_UGE, P_SLT, P_SLE, P_SGT, P_SGE,   // 1-byte booleans
+    P_LNOT, P_LAND, P_LOR,
+    P_SELECT,                       // s0 ? s1 : s2
+    P_FADD, P_FSUB, P_FMUL, P_FDIV, P_FNEG, P_FABS, P_FSQRT, P_FMIN, P_FMAX,
+    P_FEQ, P_FNE, P_FLT, P_FLE, P_FUNORD,
+    P_I2F,                          // signed integer s0 -> float (size)
+    P_F2I,                          // float s0 -> integer, truncating
+    P_F2IR,                         // float s0 -> integer, current rounding mode
+    P_F2F,                          // float s0 -> float of another size
+    P_FLAGS,                        // flags = producer aux (FlagKind) of s0, s1; s2 = previous flags (partial)
+    P_COND,                         // dst(1) = condition aux (CondCode) of flags s0
+    P_STACKADDR,                    // dst = address of the stack frame offset (i32)s0.c
+    P_PHI,                          // dst = phi(args...), arg i comes from predecessor i
+    P_CALL,                         // call s0; s1 = memory in; s2.. = arguments; dst = memory out
+    P_CALLOUT,                      // dst = output aux (CallOut) of the call whose memory out is s0
+    P_UNDEF,                        // dst = unknown value (clobbered by a call, undefined flags)
+    P_INTRIN,                       // dst = intrinsic aux2 (PirFunc.names) (args...); OPF_SIDE: memory in = last src
+    P_BRANCH,                       // goto succ 0
+    P_CBRANCH,                      // if (s0) goto succ 0 else succ 1
+    P_SWITCH,                       // jump table on s0 (successors from analysis / VSA)
+    P_JMPIND,                       // goto *s0
+    P_RET,                          // return [s0]
+    P_KIND_COUNT
+};
+
+enum OpFlags : u8 {
+    OPF_DEAD = 1,                   // removed
+    OPF_SIDE = 2,                   // has side effects beyond dst (intrinsics, asm)
+    OPF_NORET = 4,                  // call never returns
+    OPF_TAIL = 8,                   // call is a tail call (jmp to another function)
+    OPF_HIDE = 16,                  // idiom: not printed (security cookie check, __chkstk)
+};
+
+enum FlagKind : u8 {
+    FK_SUB,                         // cmp / sub: s0 - s1
+    FK_ADD,                         // add: s0 + s1
+    FK_LOGIC,                       // and / or / xor / test: result s0, CF = OF = 0
+    FK_INC, FK_DEC,                 // s0 +/- 1, CF from s2
+    FK_NEG,                         // -s0
+    FK_FCMP,                        // comisd / ucomisd / fcomi: s0 vs s1 (ZF PF CF)
+    FK_CF,                          // only CF = s0 (bool); the others from s2 (bt, clc, stc, shifts)
+    FK_RESULT,                      // ZF / SF / PF from result s0, CF / OF unknown (shifts, imul, ...)
+    FK_UNKNOWN,
+};
+
+enum CondCode : u8 {                // x86 condition encoding
+    CC_O, CC_NO, CC_B, CC_AE, CC_E, CC_NE, CC_BE, CC_A, CC_S, CC_NS, CC_P, CC_NP, CC_L, CC_GE, CC_LE, CC_G,
+};
+
+enum CallOut : u8 { CO_INT, CO_INT_HI, CO_FLOAT, CO_X87 };
+
+struct PirOp {
+    u16 kind;                       // PirKind
+    u8 size;                        // result size in bytes
+    u8 flags;                       // OpFlags
+    u32 dst;                        // value id or NONE
+    u32 src[3];                     // value ids; when nsrc > 3, src[0] = first index into PirFunc.ext
+    u8 nsrc;
+    u8 aux;                         // FlagKind / CondCode / CallOut / segment
+    u16 aux2;                       // TRUNC / INSERT byte offset, intrinsic name id
+    u32 block;
+    Rva addr;                       // instruction the op was lifted from
+};
+
+// ---- blocks / function ----
+
+enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub */, PB_UNREACHABLE = 2 };
+
+struct PirBlock {
+    Rva start;                      // RVA_NONE for synthetic blocks
+    u32 first, count;               // ops: PirFunc.order[first, first + count)
+    u32 succ, nsucc;                // PirFunc.succs[succ, succ + nsucc)
+    u32 pred, npred;                // PirFunc.preds[...]
+    u32 idom;                       // immediate dominator, NONE for the entry / unreachable blocks
+    u32 rpo;                        // index in reverse post order, NONE = unreachable
+    u32 dom_pre, dom_post;          // dominator tree DFS numbering (dominance test in O(1))
+    u16 flags;
+};
+
+// Resolved indirect jump / call (value-set analysis, §6.5 "later passes"): analysis may add these edges.
+struct PirIndirect {
+    Rva site;                       // the jmp / call instruction
+    u32 first, count;               // PirFunc.ind_targets[first, first + count)
+    u8 is_call;
+    u8 is_table;                    // targets come from a table indexed by `index`
+    u32 index;                      // value used as table index (switch), NONE otherwise
+};
+
+struct Decompiler;
+
+struct PirFunc {
+    const Analysis* an;
+    const Program* prog;
+    Decompiler* dc;
+    u32 func;
+    Arch arch;
+    u8 ptr;                         // pointer size
+    const CallConvDesc* cc;
+
+    Vec<PirBlock> blocks;
+    Vec<u32> succs, preds, order, rpo;
+    Vec<PirOp> ops;
+    Vec<PirVal> vals;
+    Vec<PirLoc> locs;
+    Vec<u32> ext;                   // operand lists of ops with more than 3 sources
+    Vec<const char*> names;         // intrinsic names (aux2 of P_INTRIN)
+    Vec<PirIndirect> indirect;
+    Vec<Rva> ind_targets;
+    Vec<i32> escapes;               // stack offsets whose address is taken (input to the next lift)
+    Vec<i32> esc_ranges;            // [lo, hi) pairs of stack bytes the lifter treats as memory
+    Vec<u32> pending;               // (anchor op, new op) pairs inserted by passes, applied by pir_apply_inserts
+    u8 ret_kind;                    // RetKind of this function (pir_fix_returns)
+    u8 ret_size;
+
+    u32 reg_loc[PR_COUNT];          // location of each register, NONE until used
+    u32 flags_loc, mem_loc;
+    u32 entry;                      // entry block
+    bool ssa;
+    u32 warnings;
+    char warn[256];
+};
+
+// ---- building ----
+
+void pir_reset(PirFunc* f);
+void pir_free(PirFunc* f);
+u32 pir_const(PirFunc* f, u64 c, u8 size);
+u32 pir_new_val(PirFunc* f, u8 kind, u8 size, u32 loc);
+u32 pir_loc(PirFunc* f, u8 space, u16 reg, u32 size, i32 off);     // new location (+ its V_LOC value)
+u32 pir_reg_loc(PirFunc* f, u16 reg);                               // location of a full register
+u32 pir_name(PirFunc* f, const char* name);                         // intrinsic name id (static strings)
+// Appends an op (not yet placed in a block's order). Returns the op id. nsrc > 3 copies `srcs` into ext.
+u32 pir_op(PirFunc* f, u16 kind, u8 size, u32 dst, const u32* srcs, u32 nsrc);
+const u32* pir_srcs(const PirFunc* f, const PirOp* op);
+u32* pir_srcs_mut(PirFunc* f, PirOp* op);
+void pir_set_srcs(PirFunc* f, u32 op, const u32* srcs, u32 nsrc);
+void pir_warn(PirFunc* f, const char* fmt, ...);
+
+inline bool pir_is_const(const PirFunc* f, u32 v) { return v != NONE && f->vals.data[v].kind == V_CONST; }
+// Integer constant (not a stack address).
+inline bool pir_is_int(const PirFunc* f, u32 v) {
+    return v != NONE && f->vals.data[v].kind == V_CONST && !(f->vals.data[v].vf & VF_STACK);
+}
+inline bool pir_is_stack_const(const PirFunc* f, u32 v) {
+    return v != NONE && f->vals.data[v].kind == V_CONST && (f->vals.data[v].vf & VF_STACK);
+}
+u32 pir_stack_const(PirFunc* f, i64 off, u8 size);
+inline u64 pir_cval(const PirFunc* f, u32 v) { return f->vals.data[v].c; }
+inline u64 pir_mask(u32 size) { return size >= 8 ? ~0ull : (1ull << (size * 8)) - 1; }
+inline i64 pir_sext(u64 c, u32 size) {
+    if (size >= 8) return (i64)c;
+    const u32 sh = 64 - size * 8;
+    return (i64)(c << sh) >> sh;
+}
+// Defining op of an SSA value, or null (inputs, constants, dead ops).
+inline PirOp* pir_def(PirFunc* f, u32 v) {
+    if (v == NONE) return nullptr;
+    const PirVal& x = f->vals.data[v];
+    if (x.kind != V_SSA || x.def == NONE) return nullptr;
+    PirOp* op = &f->ops.data[x.def];
+    return (op->flags & OPF_DEAD) ? nullptr : op;
+}
+
+// ---- op properties ----
+
+const char* pir_kind_name(u16 kind);
+bool pir_is_compare(u16 kind);
+bool pir_is_float_op(u16 kind);
+bool pir_is_terminator(u16 kind);
+bool pir_has_side_effects(const PirOp* op);     // never removed by DCE
+const char* pir_cond_name(u8 cc);
+u8 pir_cond_negate(u8 cc);
+
+// ---- pipeline (ir/*.cpp) ----
+
+bool pir_lift(PirFunc* f, Decompiler* dc, u32 func);       // lift.cpp: blocks + ops, pre-SSA
+void pir_build_cfg_info(PirFunc* f);                         // ssa.cpp: preds, RPO, dominators
+bool pir_build_ssa(PirFunc* f);                              // ssa.cpp
+bool pir_dominates(const PirFunc* f, u32 a, u32 b);          // block a dominates block b
+void pir_optimize(PirFunc* f);                               // opt.cpp: fixpoint of the data-flow passes
+void pir_count_uses(PirFunc* f);
+void pir_dce(PirFunc* f);
+bool pir_simplify_all(PirFunc* f);                           // one sweep: copy / constant propagation + rules
+void pir_idioms(PirFunc* f);                                 // idioms.cpp: magic division, cookie, abs / min / max
+void pir_vsa(PirFunc* f);                                    // vsa.cpp: resolves indirect jumps / calls
+u32 pir_find_escapes(PirFunc* f);                            // opt.cpp: new stack addresses that leave the frame
+void pir_prune_calls(PirFunc* f);                            // callargs.cpp: argument lists of unknown callees
+void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size); // callargs.cpp: what the function returns
+// New op placed before `anchor` (same block) once pir_apply_inserts runs; its dst value is usable right away.
+u32 pir_new_op_before(PirFunc* f, u32 anchor, u16 kind, u8 size, const u32* srcs, u32 nsrc);
+void pir_apply_inserts(PirFunc* f);
+// Scalar in the low bytes of a register value (peels ZEXT / INSERT at offset 0 / TRUNC), or `v` itself.
+u32 pir_peel_low(PirFunc* f, u32 v, u32 max_size);
+
+// ---- text (print.cpp) ----
+
+struct PirText {
+    Vec<char> buf;
+};
+void pir_text_reset(PirText* t);
+void pir_textf(PirText* t, const char* fmt, ...);
+void pir_print_val(const PirFunc* f, u32 v, PirText* t);
+void pir_print_op(const PirFunc* f, u32 op, PirText* t);
+void pir_print(const PirFunc* f, PirText* t);               // whole function, one op per line

@@ -77,6 +77,17 @@ static u32 func_at(const Func* funcs, u32 n, Rva rva) {
     return lo < n && funcs[lo].start == rva ? lo : NONE;
 }
 
+// Instruction starting exactly at `rva` (sorted instructions), or NONE.
+static u32 insn_index(const Builder* b, Rva rva) {
+    u32 lo = 0, hi = b->insns.count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (b->insns.data[mid].rva < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < b->insns.count && b->insns.data[lo].rva == rva ? lo : NONE;
+}
+
 // First recovered switch case of the jump at `jmp` (cases sorted by jmp).
 static u32 case_lower_bound(const Builder* b, Rva jmp) {
     u32 lo = 0, hi = b->cases.count;
@@ -229,10 +240,21 @@ static u32* assign_blocks(Builder* b) {
     Vec<u32> stack = {};
     const u32 nseeded = b->funcs.count;
     for (u32 fi = 0; fi < nseeded; ++fi) claim(b, owner, &stack, fi, b->funcs.data[fi].entry_block);
+    // Code reached only through EH metadata belongs to the function holding the anchor instruction (eh.cpp).
+    for (u32 i = 0; i < b->d.links.count * 2; ++i) {      // twice: a link may be anchored in another linked chunk
+        const ChunkLink& l = b->d.links.data[i % b->d.links.count];
+        const u32 bi = block_at(blocks, nb, l.chunk);
+        const u32 ai = insn_index(b, l.anchor);
+        if (bi == NONE || ai == NONE || owner[bi] != NONE) continue;
+        const u32 parent = owner[b->insns.data[ai].block];
+        if (parent != NONE) claim(b, owner, &stack, parent, bi);
+    }
     for (u32 bi = 0; bi < nb; ++bi) {
         if (owner[bi] != NONE) continue;
+        // Unreached code inside a .pdata range (chained chunk, or an __except body inside its primary range) belongs
+        // to the root function.
         const RtFunc* rt = image_rtfunc_at(b->img, blocks[bi].start);
-        u32 root = rt && rt->root != rt->begin ? func_at(b->funcs.data, nseeded, rt->root) : NONE;
+        u32 root = rt ? func_at(b->funcs.data, nseeded, rt->root) : NONE;
         if (root == NONE) root = user_owner(b, owner, bi, nseeded);
         if (root != NONE) {
             claim(b, owner, &stack, root, bi);

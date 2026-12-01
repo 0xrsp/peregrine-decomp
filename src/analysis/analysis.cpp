@@ -1,7 +1,9 @@
 // Analysis driver (rounds until the noreturn set is stable, then xrefs and strings), finalization into the
 // generation arena, and the read-only queries / naming used by CLI and GUI.
 #include "analysis/internal.h"
+#include "analysis/crypto.h"
 #include "analysis/objc.h"
+#include "core/sort.h"
 #include "core/timer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +57,8 @@ static void free_builder(Builder* b) {
     vec_free(&b->code_seeds);
     vec_free(&b->noret);
     vec_free(&b->work);
+    vec_free(&b->work_cs);
+    vec_free(&b->seg_runs);
     vec_free(&b->insns);
     vec_free(&b->blocks);
     vec_free(&b->edges);
@@ -65,6 +69,7 @@ static void free_builder(Builder* b) {
     vec_free(&b->cases);
     vec_free(&b->sig_hits);
     vec_free(&b->sig_tries);
+    depth_free(&b->d);
 }
 
 static bool same(const Vec<Rva>& x, const Vec<Rva>& y) {
@@ -90,6 +95,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     collect_fixed_seeds(&b);
     prepare_signatures(&b);
     collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports
+    if (!rtti_scan(&b)) { free_builder(&b); analysis_free(a); return false; }
 
     // Discovery depends on which calls return, and that is only known once functions exist: repeat until the
     // set of noreturn targets stops changing (usually 2-3 rounds).
@@ -127,6 +133,18 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.ms_strings = (timer_now() - t4) * 1000.0;
     }
     if (ok) {
+        const f64 t5 = timer_now();
+        ok = eh_build(&b) && build_frames(&b);
+        sort_labels(&b);
+        Vec<SwitchTable>* sw = &b.d.switches;
+        if (sw->count > 1) {
+            SwitchTable* tmp = (SwitchTable*)malloc((size_t)sw->count * sizeof(SwitchTable));
+            if (tmp) radix_sort(sw->data, tmp, sw->count, [](const SwitchTable& t) { return t.jmp; });
+            free(tmp);
+        }
+        a->stats.ms_depth = (timer_now() - t5) * 1000.0;
+    }
+    if (ok) {
         a->insns = copy_out(&a->arena, b.insns);
         a->blocks = copy_out(&a->arena, b.blocks);
         a->edges = copy_out(&a->arena, b.edges);
@@ -138,7 +156,24 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->sig_hit_count = b.sig_hits.count;
         a->stats.sig_sets = b.sig_count;
         a->stats.sig_matches = b.sig_hits.count;
+        a->seg_runs = copy_out(&a->arena, b.seg_runs);
+        a->seg_run_count = a->seg_runs ? b.seg_runs.count : 0;
         ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings;
+        const DepthState& d = b.d;
+        a->switches = copy_out(&a->arena, d.switches);
+        a->switch_count = d.switches.count;
+        a->eh = { copy_out(&a->arena, d.eh_funcs), d.eh_funcs.count, copy_out(&a->arena, d.eh_scopes), d.eh_scopes.count,
+                  copy_out(&a->arena, d.eh_tries), d.eh_tries.count, copy_out(&a->arena, d.eh_catches), d.eh_catches.count,
+                  copy_out(&a->arena, d.eh_unwinds), d.eh_unwinds.count, copy_out(&a->arena, d.eh_ips), d.eh_ips.count,
+                  copy_out(&a->arena, d.eh_funclets), d.eh_funclets.count };
+        a->rtti = { copy_out(&a->arena, d.classes), d.classes.count, copy_out(&a->arena, d.bases), d.bases.count,
+                    copy_out(&a->arena, d.vtables), d.vtables.count };
+        a->frames = { copy_out(&a->arena, d.frames), copy_out(&a->arena, d.slots), d.slots.count };
+        a->labels = copy_out(&a->arena, d.labels);
+        a->label_count = d.labels.count;
+        ok = ok && a->switches && a->eh.funcs && a->eh.scopes && a->eh.tries && a->eh.catches && a->eh.unwinds && a->eh.ips &&
+             a->eh.funclets && a->rtti.classes && a->rtti.bases && a->rtti.vtables && a->frames.frames && a->frames.slots &&
+             a->labels;
         a->insn_count = b.insns.count;
         a->block_count = b.blocks.count;
         a->edge_count = b.edges.count;
@@ -148,10 +183,12 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         for (u32 f = 0; f < a->func_count; ++f) a->stats.noreturn_funcs += (a->funcs[f].flags & FN_NORETURN) != 0;
         a->stats.indirect_jumps = b.indirect_jumps;
         a->stats.switches = b.switches;
+        a->stats.computed_jumps = b.d.computed_jumps;
         a->stats.bad_paths = b.bad_paths;
     }
     free_builder(&b);
     ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
+    ok = ok && crypto_scan(a);              // crypto tables and constants: labels like crc32_table
     if (!ok) {
         analysis_free(a);
         return false;
@@ -214,6 +251,21 @@ u32 an_func_at(const Analysis* a, Rva rva) {
 u32 an_func_containing(const Analysis* a, Rva rva) {
     const u32 i = an_insn_containing(a, rva);
     return i == NONE ? NONE : a->blocks[a->insns[i].block].func;
+}
+
+u32 seg_runs_cs(const SegRun* runs, u32 n, Rva rva) {
+    u32 lo = 0, hi = n;                 // last run starting at or before rva
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (runs[mid].start <= rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo && rva < runs[lo - 1].end ? runs[lo - 1].cs_base : NO_CS;
+}
+
+u64 an_cs_base(const Analysis* a, Rva rva) {
+    const u32 cs = seg_runs_cs(a->seg_runs, a->seg_run_count, rva);
+    return cs == NO_CS ? X86_CS_UNKNOWN : cs;
 }
 
 u32 an_string_at(const Analysis* a, Rva rva) {
@@ -297,6 +349,8 @@ const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
     const u32 f = an_func_at(a, rva);
     if (f != NONE) return an_func_name(a, f, buf, cap);
     if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->display;
+    if (const char* c = an_crypto_label(a, rva)) return c;
+    if (const char* label = an_label_at(a, rva)) return label;
     const u8 flags = a->bytes[rva];
     if ((flags & BF_CODE) && (flags & BF_BLOCK_START)) {
         snprintf(buf, cap, "loc_%llX", (unsigned long long)va_of(a, rva));
@@ -345,7 +399,8 @@ u32 an_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
     const Image* img = &a->prog->img;
     if (rva >= img->mem_size) { snprintf(buf, cap, "??"); return 0; }
     const u32 left = img->mem_size - rva;
-    return x86_format(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, buf, cap, an_symbolize, (void*)a);
+    return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, an_cs_base(a, rva), buf, cap,
+                         an_symbolize, (void*)a);
 }
 
 Rva an_resolve(const Analysis* a, const char* text) {
@@ -359,13 +414,16 @@ Rva an_resolve(const Analysis* a, const char* text) {
     if (const Symbol* s = program_symbol_named(a->prog, text)) return s->rva;
     for (u32 f = 0; f < a->func_count; ++f)
         if (a->funcs[f].name && !strcmp(a->funcs[f].name, text)) return a->funcs[f].start;
+    for (u32 c = 0; c < a->crypto_count; ++c)
+        if (a->crypto[c].kind == CRYPTO_DATA && !strcmp(a->crypto[c].name, text)) return a->crypto[c].rva;
     return RVA_NONE;
 }
 
 const char* func_flag_letters(u32 flags, char* buf, u32 cap) {
     static const struct { u32 flag; char c; } letters[] = {
         { FN_ENTRY, 'E' }, { FN_EXPORT, 'X' }, { FN_PDATA, 'P' }, { FN_CALL, 'C' }, { FN_TLS, 'T' }, { FN_GUARD, 'G' },
-        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_SYMBOL, 'Y' }, { FN_PDB, 'R' }, { FN_DEBUG, 'W' }, { FN_SIG, 'L' }, { FN_USER, 'U' }, { FN_ORPHAN, 'O' }, { FN_NORETURN, 'N' }, { FN_THUNK, 'J' },
+        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_SYMBOL, 'Y' }, { FN_PDB, 'R' }, { FN_USER, 'U' }, { FN_DEBUG, 'W' }, { FN_SIG, 'L' },
+        { FN_GAP, 'A' }, { FN_VTABLE, 'V' }, { FN_EH, 'H' }, { FN_ORPHAN, 'O' }, { FN_NORETURN, 'N' }, { FN_THUNK, 'J' },
     };
     u32 n = 0;
     for (u32 i = 0; i < ARRAY_COUNT(letters) && n + 1 < cap; ++i)

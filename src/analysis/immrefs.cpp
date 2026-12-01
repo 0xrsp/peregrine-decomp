@@ -23,6 +23,11 @@ bool add_imm_xrefs(Builder* b) {
         if (!imm_opcode(img->mem + in.rva, avail, x64)) continue;
         u64 v = 0;
         if (!x86_imm_operand(img->arch, img->mem + in.rva, avail, &v)) continue;
+        if (img->arch == ARCH_X86_16) {     // a 16-bit offset in the data segment, taken as the code segment
+            const u32 cs = seg_runs_cs(b->seg_runs.data, b->seg_runs.count, in.rva);
+            if (cs == NO_CS || v > 0xFFFF) continue;
+            v += cs;
+        }
         const Rva to = image_rva(img, v);
         if (to == RVA_NONE || !image_segment_at(img, to)) continue;
         if (!vec_push(&b->xrefs, Xref{ in.rva, to, XREF_OFFSET })) return false;

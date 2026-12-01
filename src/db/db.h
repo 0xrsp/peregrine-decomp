@@ -7,7 +7,7 @@
 #include "core/strpool.h"
 #include "core/vec.h"
 
-enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_COUNT };
+enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_COUNT };
 enum CommentKind : u8 { CMT_EOL, CMT_PRE, CMT_FUNC, CMT_DECOMP, CMT_KIND_COUNT };
 enum OpSource : u8 { SRC_GUI, SRC_CLI, SRC_AGENT, SRC_COUNT };
 enum UserFuncOp : u8 { UF_CREATE = 1, UF_DELETE = 2 };
@@ -21,6 +21,7 @@ enum DefineKind : u8 { DEF_CODE, DEF_DATA, DEF_STRING, DEF_UNDEFINE, DEF_KIND_CO
 //   UT_FUNC      sub 0                  v0 UserFuncOp, v1 end (RVA_NONE: by flow)
 //   UT_DEFINE    sub 0                  v0 DefineKind | element size << 8, v1 size in bytes
 //   UT_PROTO     sub 0                  v0 prototype text (opaque until M6)
+//   UT_PATCH     sub 0                  v0 patched byte, v1 original byte (one record per patched byte)
 // Strings are StrPool offsets.
 struct UserRec {
     Rva rva;
@@ -90,6 +91,14 @@ bool db_create_function(Database* db, Rva start, Rva end, u8 src);        // end
 bool db_delete_function(Database* db, Rva start, u8 src);
 bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src);   // replaces overlapping defines
 bool db_set_proto(Database* db, Rva func, const char* proto, u8 src);     // empty: remove
+// Byte patches (one undo step): data[i] goes to rva + i; `orig` are the file's original bytes there. Bytes equal to
+// their original drop their record. Front ends write the effective bytes into their image (export/patch.h exports).
+bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 len, u8 src);
+bool db_revert_patch(Database* db, Rva rva, u32 len, u8 src);              // back to the original bytes
+// Original byte at rva when it is patched (true), for the caller to tell patched bytes apart.
+bool db_patch_original(const Database* db, Rva rva, u8* orig);
+// Several names in one undo step (symbol-map import); skips invalid names. Returns how many were set.
+u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 count, u8 src);
 // Undo / redo one group. Return the number of ops reverted / reapplied (0: nothing to do).
 u32 db_undo(Database* db);
 u32 db_redo(Database* db);

@@ -1,0 +1,17 @@
+# diff_a_x64_o2.exe: diff-function fx_change_branch <fixtures>/diff_b_x64_o2.exe
+A 0000000140001460 fx_change_branch
+B 0000000140001460 fx_change_branch
+match: name, score 0.623, changed
+blocks 1, lines: same 5, changed 2, removed 0, added 3
+-- block A / B
+  0000000140001460  imul edx, ecx                            | 0000000140001460  imul edx, ecx
+~ 0000000140001463  lea eax, [rdx-0x3E8]                     | 0000000140001463  lea r8d, [rdx-0x3E8]
+  0000000140001469  cmp edx, 0x3E9                           | 000000014000146A  cmp edx, 0x3E9
+~ 000000014000146F  cmovl eax, edx                           | 0000000140001470  cmovl r8d, edx
++                                                            | 0000000140001474  lea eax, [r8+0xBB8]
++                                                            | 000000014000147B  cmp r8d, 0xFFFFFC18
++                                                            | 0000000140001482  cmovnl eax, r8d
+  0000000140001472  sar ecx, 0x02                            | 0000000140001486  sar ecx, 0x02
+  0000000140001475  add eax, ecx                             | 0000000140001489  add eax, ecx
+  0000000140001477  ret                                      | 000000014000148B  ret
+10 of 10 lines

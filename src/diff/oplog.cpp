@@ -3,10 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct TaggedOp {
     AnnOp op;
     u32 side;                     // bit 0: in a, bit 1: in b
 };
+}   // namespace
 
 static int str_cmp(const char* x, const char* y) {
     if (x == y) return 0;
@@ -91,10 +93,12 @@ void oplog_merge_free(OpMerge* m) {
     *m = {};
 }
 
+namespace {
 struct OrderedOp {
     AnnOp op;
     u32 order;
 };
+}   // namespace
 
 static int qs_key_order(const void* x, const void* y) {
     const OrderedOp* p = (const OrderedOp*)x;
@@ -104,7 +108,7 @@ static int qs_key_order(const void* x, const void* y) {
     return p->order < q->order ? -1 : p->order > q->order;
 }
 
-u32 oplog_final_state(const AnnOp* ops, u32 n, AnnOp* out) {
+u32 oplog_final_state(const AnnOp* ops, u32 n, AnnOp* out, bool keep_removed) {
     OrderedOp* t = (OrderedOp*)malloc(((size_t)n + 1) * sizeof(OrderedOp));
     if (!t) return 0;
     for (u32 i = 0; i < n; ++i) t[i] = { ops[i], i };
@@ -112,7 +116,7 @@ u32 oplog_final_state(const AnnOp* ops, u32 n, AnnOp* out) {
     u32 k = 0;
     for (u32 i = 0; i < n; ++i) {
         const bool last = i + 1 == n || t[i + 1].op.rva != t[i].op.rva || t[i + 1].op.kind != t[i].op.kind;
-        if (last && t[i].op.value) out[k++] = t[i].op;
+        if (last && (t[i].op.value || keep_removed)) out[k++] = t[i].op;
     }
     free(t);
     return k;

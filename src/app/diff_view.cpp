@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
 struct DiffView {
     const DiffResult* r;
     u32 selected;                 // match index or NONE
@@ -12,7 +13,11 @@ struct DiffView {
     bool only_changed;
     char filter[128];
     bool clicked;                 // a match was clicked (diff_view_take_click)
+    bool port_requested;          // "Port annotations" was clicked (diff_view_take_port)
+    bool port_overwrite;
+    char port_result[200];        // last result line (diff_view_set_port_result)
 };
+}   // namespace
 
 static DiffView s_dv = { nullptr, NONE, NONE };
 
@@ -163,6 +168,16 @@ void diff_view_draw(const DiffResult* r, ImFont* mono, bool* open) {
     ImGui::InputTextWithHint("##filter", "filter names", s_dv.filter, sizeof(s_dv.filter));
     ImGui::SameLine();
     ImGui::Checkbox("changed only", &s_dv.only_changed);
+    ImGui::SameLine();
+    if (ImGui::Button("Port annotations from B")) s_dv.port_requested = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Copy B's user names, comments and prototypes (its .pgdb) to the matching places here, one undo step");
+    ImGui::SameLine();
+    ImGui::Checkbox("overwrite", &s_dv.port_overwrite);
+    if (s_dv.port_result[0]) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", s_dv.port_result);
+    }
 
     const float left = ImGui::GetContentRegionAvail().x * 0.42f;
     if (ImGui::BeginChild("##tables", ImVec2(left, 0), ImGuiChildFlags_ResizeX)) {
@@ -190,9 +205,22 @@ bool diff_view_take_click(u32* match) {
     return true;
 }
 
+bool diff_view_take_port(bool* overwrite) {
+    if (!s_dv.port_requested) return false;
+    s_dv.port_requested = false;
+    if (overwrite) *overwrite = s_dv.port_overwrite;
+    return true;
+}
+
+void diff_view_set_port_result(const char* text) {
+    snprintf(s_dv.port_result, sizeof(s_dv.port_result), "%s", text ? text : "");
+}
+
 void diff_view_reset() {
     func_diff_free(&s_dv.fd);
     s_dv.r = nullptr;
     s_dv.selected = s_dv.diffed = NONE;
     s_dv.clicked = false;
+    s_dv.port_requested = false;
+    s_dv.port_result[0] = 0;
 }

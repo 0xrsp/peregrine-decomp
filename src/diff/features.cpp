@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct IatSlot { Rva iat; u32 import; };
 
 struct FeatScratch {
@@ -20,6 +21,7 @@ struct FeatScratch {
     Vec<u8> dfs_state;            // 0 new, 1 on stack, 2 done
     Vec<u32> dfs_edge;            // next edge to visit per block
 };
+}   // namespace
 
 static u32 find_iat(const IatSlot* s, u32 n, Rva rva) {
     u32 lo = 0, hi = n;

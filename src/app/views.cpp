@@ -33,7 +33,7 @@ static f64 s_panels_ms_max;             // dev: slowest panel pass since the las
 
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Call graph", "Calls",
-    "Search", "Symbols", "Members", "Memory map",
+    "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
 
@@ -201,6 +201,8 @@ static void close_doc(u32 i) {
 void views_close_all() {
     diff_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);
+    decomp_ui_shutdown();
+    types_ui_shutdown();
 }
 
 static void open_error(const char* path8, const char* err) {
@@ -447,10 +449,10 @@ static bool scope_active(u8 scope) {
     const u8 f = g_ui.focus;
     switch (scope) {
         case KS_GLOBAL: return true;
-        case KS_LISTING: return panel_is_listing(f) || f == PANEL_GRAPH;
+        case KS_LISTING: return panel_is_listing(f) || f == PANEL_GRAPH || f == PANEL_DECOMP;
         case KS_LIST: return panel_is_list(f);
-        case KS_NAV: return panel_is_listing(f) || f == PANEL_GRAPH || panel_is_list(f) || f == PANEL_HEX;
-        case KS_CODE: return panel_is_listing(f) || f == PANEL_HEX;
+        case KS_NAV: return panel_is_listing(f) || f == PANEL_GRAPH || f == PANEL_DECOMP || panel_is_list(f) || f == PANEL_HEX;
+        case KS_CODE: return panel_is_listing(f) || f == PANEL_DECOMP || f == PANEL_HEX;
         case KS_GRAPH: return panel_is_graph(f);
         default: return false;
     }
@@ -458,6 +460,7 @@ static bool scope_active(u8 scope) {
 
 static void run_command(u8 cmd) {
     Session* s = ui_ses();
+    if (g_ui.focus == PANEL_DECOMP && decomp_ui_command(cmd)) return;     // its own cursor, names and comments
     switch (cmd) {
         case CMD_OPEN: s_open_dialog = true; break;
         case CMD_CLOSE: if (g_ui.doc_count) close_doc(g_ui.cur); break;
@@ -524,6 +527,11 @@ static void run_command(u8 cmd) {
         case CMD_SEARCH_NEXT: search_ui_step(1); break;
         case CMD_SEARCH_PREV: search_ui_step(-1); break;
         case CMD_SHOW_SYMBOLS: ui_focus_panel(PANEL_SYMBOLS); break;
+        case CMD_SHOW_DECOMP: ui_focus_panel(PANEL_DECOMP); break;
+        case CMD_TOGGLE_DECOMP: ui_focus_panel(PANEL_DECOMP); break;     // from the decompiler: decomp_ui_command
+        case CMD_SHOW_IL: ui_focus_panel(PANEL_IL); break;
+        case CMD_SHOW_TYPES: ui_focus_panel(PANEL_TYPES); break;
+        case CMD_SET_TYPE: types_ui_set_type(); break;
         case CMD_ASSEMBLE: patch_ui_assemble(); break;
         case CMD_PATCH_NOP: patch_ui_quick(QP_NOP); break;
         case CMD_REVERT_PATCH: patch_ui_revert(); break;
@@ -658,6 +666,7 @@ static void draw_menu(bool* quit) {
         if (ImGui::MenuItem("Always jump", nullptr, false, ready)) patch_ui_quick(QP_ALWAYS);
         if (ImGui::MenuItem("Never jump", nullptr, false, ready)) patch_ui_quick(QP_NEVER);
         menu_item("Revert patch", CMD_REVERT_PATCH, ready);
+        menu_item("Set type...", CMD_SET_TYPE, ready);
         ImGui::Separator();
         menu_item("Search bytes...", CMD_SEARCH_BYTES, ready);
         menu_item("Search text...", CMD_SEARCH_TEXT, ready);
@@ -675,7 +684,8 @@ static void draw_menu(bool* quit) {
             { PANEL_XREFS, CMD_SHOW_XREFS }, { PANEL_IMPORTS, CMD_SHOW_IMPORTS }, { PANEL_EXPORTS, CMD_SHOW_EXPORTS },
             { PANEL_SEGMENTS, CMD_SHOW_SEGMENTS }, { PANEL_SUMMARY, CMD_SHOW_SUMMARY }, { PANEL_HEX, CMD_SHOW_HEX },
             { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLGRAPH, CMD_SHOW_CALLGRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
-            { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS },
+            { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS }, { PANEL_DECOMP, CMD_SHOW_DECOMP },
+            { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES },
         };
         for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1]);
         if (ImGui::MenuItem(panel_name(PANEL_SEARCH))) ui_focus_panel(PANEL_SEARCH);
@@ -896,6 +906,9 @@ static void build_layout(ImGuiID dock) {
     for (u32 i = 0; i < MAX_LISTINGS; ++i) ImGui::DockBuilderDockWindow(panel_name((u8)(PANEL_LISTING + i)), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_GRAPH), main);          // M5: tabs next to the listing
     ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLGRAPH), main);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_DECOMP), main);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_IL), main);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_TYPES), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_XREFS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_BOOKMARKS), bottom_left);
@@ -996,6 +1009,7 @@ static void script_state_line(u32 step) {
                 s && s->loaded ? s->db.undo_pos : 0, s && s->loaded ? s->db.tables[UT_BOOKMARK].count : 0, un ? un : "",
                 eol ? eol : "", pre ? pre : "", edit_ui_state(), ui_status_text(), host_ui_pipe()[0] ? host_ui_pipe() : "-",
                 host_ui_requests(), diff_ui_state());
+        fprintf(s_script.out, "  %s\n", decomp_ui_state());
         fprintf(s_script.out, "  search: %s  load: %s  patches=%u segs=%u base=%llX\n", search_ui_state(), load_ui_state(),
                 s && s->loaded ? s->db.tables[UT_PATCH].count : 0, s && s->loaded ? s->prog.img.seg_count : 0,
                 s && s->loaded ? (unsigned long long)s->prog.img.base : 0ull);
@@ -1185,6 +1199,9 @@ void views_draw(bool* quit) {
     hex_view_draw();
     search_view_draw();
     symtree_view_draw();
+    decomp_view_draw();
+    il_view_draw();
+    types_panel_draw();
     members_view_draw();
     memmap_view_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);

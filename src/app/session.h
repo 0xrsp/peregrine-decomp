@@ -40,6 +40,9 @@ struct Session {
     f64 analysis_ms;                    // wall time of the last finished analysis (incl. the index)
 };
 
+// Called on the UI thread right before a generation's Analysis is freed (other threads that read it must let go).
+extern void (*g_before_free_analysis)(const Analysis* a);
+
 void session_init(void* notify_hwnd);   // the worker posts WM_NULL to this window when it finishes
 void session_notify();                  // wakes the UI thread (WM_NULL)
 Session* session_create();              // zeroed, not loaded

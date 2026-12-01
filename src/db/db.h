@@ -30,7 +30,7 @@ struct UserRec {
     u32 v0, v1;
 };
 
-enum OpFlags : u8 { OP_HAD_OLD = 1, OP_HAS_NEW = 2 };
+enum DbOpFlags : u8 { OP_HAD_OLD = 1, OP_HAS_NEW = 2 };
 
 struct Op {                 // 40 bytes, saved as is
     u64 time;               // FILETIME (UTC)
@@ -41,7 +41,7 @@ struct Op {                 // 40 bytes, saved as is
     u32 new_v0, new_v1;
     u8 table;               // UserTableId
     u8 source;              // OpSource
-    u8 flags;               // OpFlags
+    u8 flags;               // DbOpFlags
     u8 pad;
 };
 static_assert(sizeof(Op) == 40, "Op is a file format record");

@@ -88,6 +88,10 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
     }
     db_bind(&ctx->own_db, &ctx->own_prog);
     ctx->db = &ctx->own_db;
+    // The database's memory map edits and byte patches are part of the image the analysis sees.
+    char warn[200];
+    if (db_apply_image_edits(&ctx->own_db, &ctx->own_prog, warn, sizeof(warn)) && !ctx->own_db.warning[0])
+        snprintf(ctx->own_db.warning, sizeof(ctx->own_db.warning), "%s", warn);
     strncpy_s(ctx->db_path, dbp, _TRUNCATE);
     if (!run_analysis(ctx, &ctx->own_an)) {
         snprintf(err, err_cap, "analysis failed (out of memory)");

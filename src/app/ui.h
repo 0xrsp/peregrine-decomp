@@ -15,7 +15,7 @@ enum Panel : u8 {
     PANEL_FUNCTIONS, PANEL_STRINGS, PANEL_XREFS, PANEL_IMPORTS, PANEL_EXPORTS, PANEL_SEGMENTS, PANEL_BOOKMARKS,  // lists
     PANEL_SUMMARY, PANEL_HEX,
     PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS,      // M5: graph_view.cpp, calltree_view.cpp (they Begin their windows)
-    PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP,
+    PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES,
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF
@@ -112,6 +112,8 @@ void ui_quote(const char* in, char* out, u32 cap);     // "..." with \" and \\ e
 void edit_ui_command(u8 cmd);           // rename / comments / bookmark / undo / redo / define / create function / palette
 void edit_ui_draw();                    // their popups, the palette and the command output window
 const char* edit_ui_state();            // dev: open popup ("rename", "comment", "palette", ...) or "-"
+enum EditPopup : u8 { EP_RENAME, EP_COMMENT_EOL, EP_COMMENT_PRE, EP_COMMENT_DECOMP, EP_PROTO, EP_COUNT };
+void edit_ui_open_popup(u8 which, Rva target, const char* prefill = nullptr);    // EditPopup at `target`
 // ---- MCP named-pipe host (host_ui.cpp): agents run commands in this GUI's session ----
 void host_ui_start();
 void host_ui_stop();
@@ -158,6 +160,19 @@ void symtree_view_draw();               // symbol tree
 bool ui_open_as(const wchar_t* path, const LoadOptions* opts);
 // Drops the current analysis and re-runs it after the image itself changed (memory map edits).
 void ui_image_changed();
+
+// ---- decompiler / IL (decomp_ui.cpp): a worker thread decompiles the cursor's function, cached per generation ----
+void decomp_view_draw();
+void il_view_draw();
+bool decomp_ui_command(u8 cmd);         // keys with the Decompiler focused; false = not handled there
+void decomp_ui_shutdown();
+const char* decomp_ui_state();          // dev
+// Hook for variable renaming (IR M8): null until the decompiler can store variable names.
+extern bool (*g_decomp_rename_var)(Rva func, u32 var, const char* name);
+// ---- types (types_ui.cpp) ----
+void types_panel_draw();
+void types_ui_set_type();               // Y: function prototype at the cursor (data types: with the types agent's apply)
+void types_ui_shutdown();
 
 // ---- panels (one file each) ----
 void listing_view_draw(u32 instance);

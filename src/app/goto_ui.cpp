@@ -9,6 +9,7 @@
 static constexpr u32 MAX_SHOWN = 200;
 static constexpr u32 VISIBLE_ROWS = 12;
 
+namespace {
 struct GotoUi {
     bool request_open;
     char buf[256];
@@ -23,6 +24,7 @@ struct GotoUi {
     bool scroll_to_sel;
     const char* complete_with;  // set before InputText: Tab replaces the text with this name
 };
+}  // namespace
 static GotoUi s_g;
 
 void goto_ui_open() {

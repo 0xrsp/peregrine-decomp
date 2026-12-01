@@ -9,6 +9,7 @@
 #include "fmt/memmap.h"
 #include "fmt/raw.h"
 #include "imgui.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@ static f32 em_width(f32 chars) { return ImGui::GetFontSize() * 0.6f * chars; }
 
 // ---- Open as ---------------------------------------------------------------------------------------
 
+namespace {
 struct OpenAs {
     bool request, open;
     char path[1024];
@@ -29,6 +31,7 @@ struct OpenAs {
     u32 guess_count;
     char result[300];
 };
+}  // namespace
 static OpenAs s_oa;
 
 static void detect_defaults() {
@@ -154,6 +157,7 @@ void load_ui_draw() {
 
 // ---- Members ---------------------------------------------------------------------------------------
 
+namespace {
 struct Members {
     u32 generation;             // session generation the list was made for (0 = none)
     const void* src;            // file bytes it was made from
@@ -165,6 +169,7 @@ struct Members {
     u32 slice_count;
     char err[200];
 };
+}  // namespace
 static Members s_m;
 
 static void refresh_members(const Session* s) {
@@ -257,29 +262,47 @@ void members_view_draw() {
 }
 
 // ---- Memory map ------------------------------------------------------------------------------------
+// Every edit is a database op (UT_MEMMAP, undoable, saved in the .pgdb); session_sync_image reloads the image, replays
+// the edits and re-runs the analysis. The CLI / MCP replay the same edits when they open the file.
 
+namespace {
 struct MemMapUi {
     char add_va[32], add_size[32], add_name[16];
     char rebase[32];
     char err[200];
 };
+}  // namespace
 static MemMapUi s_mm = { "", "0x1000", "blk", "", "" };
 
-static void after_edit(bool ok, const char* what) {
-    if (ok) {
-        ui_image_changed();
-        ui_status("%s: re-analysing", what);
-        s_mm.err[0] = 0;
-    }
+static bool edit(const char* fmt, ...) IM_FMTARGS(1);
+static bool edit(const char* fmt, ...) {
+    Session* s = ui_ses();
+    if (!s || !s->loaded) return false;
+    char spec[1100];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(spec, sizeof(spec), fmt, ap);
+    va_end(ap);
+    if (!db_add_memmap_edit(&s->db, spec, SRC_GUI)) { snprintf(s_mm.err, sizeof(s_mm.err), "invalid edit"); return false; }
+    s_mm.err[0] = 0;
+    ui_status("Memory map: %s (re-analysing)", spec);
+    return true;
+}
+
+// Segment names are single words in the edit text.
+static const char* word(const char* in, char* out, u32 cap) {
+    u32 n = 0;
+    for (const char* p = in; *p && n + 1 < cap; ++p) out[n++] = *p == ' ' ? '_' : *p;
+    out[n] = 0;
+    return n ? out : "-";
 }
 
 void memmap_ui_add_file(const wchar_t* path) {
-    Session* s = ui_ses();
     u64 va;
-    if (!s || !s->loaded || !parse_va(s_mm.add_va, &va)) { ui_status("Memory map: set the block address first."); return; }
-    session_stop_analysis(s);       // no worker may read the image while it changes (re-run in after_edit)
-    const bool ok = memmap_add_file(&s->prog.img, &s->prog.arena, va, path, 0, 0, SEG_READ | SEG_EXEC, s_mm.add_name, s_mm.err, sizeof(s_mm.err));
-    after_edit(ok, "Block added from the file");
+    if (!parse_va(s_mm.add_va, &va)) { ui_status("Memory map: set the block address first."); return; }
+    char path8[1024], nm[16];
+    utf8_from_wide(path8, sizeof(path8), path);
+    edit("file %llX %X %s %s", (unsigned long long)va, SEG_READ | SEG_EXEC, word(s_mm.add_name, nm, sizeof(nm)), path8);
 }
 
 void memmap_view_draw() {
@@ -288,9 +311,9 @@ void memmap_view_draw() {
     if (!s || !s->loaded) { ui_waiting_text(); ImGui::End(); return; }
     Image* img = &s->prog.img;
     const f32 em = ImGui::GetFontSize();
-    ImGui::TextDisabled("Base %llX, %u segments. Edits re-run the analysis (not saved in the database yet).", (unsigned long long)img->base,
-                        img->seg_count);
-    i32 remove = -1, split = -1;
+    ImGui::TextDisabled("Base %llX, %u segments, %u edits in the database (undoable).", (unsigned long long)img->base, img->seg_count,
+                        s->db.tables[UT_MEMMAP].count);
+    if (s->db.warning[0]) ImGui::TextColored(g_pal.warn, "%s", s->db.warning);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3.0f * theme_scale(), 1.0f * theme_scale()));
     if (ImGui::BeginTable("##memmap", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed, em * 6);
@@ -301,15 +324,15 @@ void memmap_view_draw() {
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
         theme_table_headers();
         for (u32 i = 0; i < img->seg_count; ++i) {
-            Segment& sg = img->segs[i];
+            const Segment& sg = img->segs[i];
             ImGui::TableNextRow();
             ImGui::PushID((int)i);
             ImGui::TableNextColumn();
-            char name[12];
+            char name[12], nm[16];
             memcpy(name, sg.name, sizeof(name));
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::InputText("##name", name, sizeof(name), ImGuiInputTextFlags_EnterReturnsTrue) && memmap_rename(img, i, name))
-                ui_status("Segment renamed.");
+            if (ImGui::InputText("##name", name, sizeof(name), ImGuiInputTextFlags_EnterReturnsTrue))
+                edit("rename %X %s", i, word(name, nm, sizeof(nm)));
             ImGui::TableNextColumn();
             if (ImGui::Selectable("##go", false, ImGuiSelectableFlags_AllowOverlap)) ui_navigate(sg.rva);
             ImGui::SameLine();
@@ -326,28 +349,19 @@ void memmap_view_draw() {
             ImGui::SameLine();
             changed |= ImGui::Checkbox("##x", &x);
             if (changed) {
-                session_stop_analysis(s);
                 const u32 flags = (sg.flags & ~(SEG_READ | SEG_WRITE | SEG_EXEC | SEG_CODE)) | (r ? SEG_READ : 0) | (w ? SEG_WRITE : 0) |
                                   (x ? SEG_EXEC | SEG_CODE : 0);
-                after_edit(memmap_set_flags(img, i, flags), "Permissions changed");
+                edit("flags %X %X", i, flags);
             }
             ImGui::TableNextColumn();
-            if (ImGui::SmallButton("split at cursor")) split = (i32)i;
+            if (ImGui::SmallButton("split at cursor")) edit("split %llX -", (unsigned long long)ui_va(ui_nav()->cursor));
             ImGui::SameLine();
-            if (ImGui::SmallButton("remove")) remove = (i32)i;
+            if (ImGui::SmallButton("remove")) edit("remove %X", i);
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
-    if (split >= 0) {
-        session_stop_analysis(s);
-        after_edit(memmap_split(img, &s->prog.arena, img->base + ui_nav()->cursor, nullptr, s_mm.err, sizeof(s_mm.err)), "Segment split");
-    }
-    if (remove >= 0) {
-        session_stop_analysis(s);
-        after_edit(memmap_remove(img, (u32)remove), "Segment removed");
-    }
     ImGui::Separator();
     ImGui::SetNextItemWidth(em * 9);
     ImGui::InputTextWithHint("##va", "address (hex)", s_mm.add_va, sizeof(s_mm.add_va));
@@ -360,26 +374,18 @@ void memmap_view_draw() {
     ImGui::SameLine();
     if (theme_button("Add zero block")) {
         u64 va, size;
-        if (parse_va(s_mm.add_va, &va) && parse_va(s_mm.add_size, &size) && size && size < 0x80000000ull) {
-            session_stop_analysis(s);
-            after_edit(memmap_add_block(img, &s->prog.arena, va, (u32)size, nullptr, 0, SEG_READ | SEG_WRITE, s_mm.add_name, s_mm.err,
-                                        sizeof(s_mm.err)), "Block added");
-        } else {
-            snprintf(s_mm.err, sizeof(s_mm.err), "address and size are hex numbers");
-        }
+        char nm[16];
+        if (parse_va(s_mm.add_va, &va) && parse_va(s_mm.add_size, &size) && size && size < 0x80000000ull)
+            edit("add %llX %llX %X %s", (unsigned long long)va, (unsigned long long)size, SEG_READ | SEG_WRITE, word(s_mm.add_name, nm, sizeof(nm)));
+        else snprintf(s_mm.err, sizeof(s_mm.err), "address and size are hex numbers");
     }
     ImGui::SameLine();
     if (theme_button("Add from file...")) ui_request_file_dialog(FD_MEMMAP_FILE);
     ImGui::SetNextItemWidth(em * 9);
     ImGui::InputTextWithHint("##rebase", "new base (hex)", s_mm.rebase, sizeof(s_mm.rebase));
     ImGui::SameLine();
-    if (theme_button("Rebase")) {
-        u64 base;
-        if (parse_va(s_mm.rebase, &base)) {
-            session_stop_analysis(s);
-            after_edit(memmap_rebase(img, base, s_mm.err, sizeof(s_mm.err)), "Rebased");
-        }
-    }
+    u64 base;
+    if (theme_button("Rebase") && parse_va(s_mm.rebase, &base)) edit("rebase %llX", (unsigned long long)base);
     if (s_mm.err[0]) ImGui::TextColored(g_pal.error, "%s", s_mm.err);
     ImGui::End();
 }

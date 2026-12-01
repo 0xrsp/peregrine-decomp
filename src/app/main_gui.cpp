@@ -29,6 +29,7 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
+namespace {
 struct Gfx {
     ID3D11Device* device;
     ID3D11DeviceContext* ctx;
@@ -37,6 +38,7 @@ struct Gfx {
     UINT resize_w, resize_h;
     bool occluded;
 };
+}  // namespace
 static Gfx s_gfx;
 static HWND s_hwnd;
 static f32 s_dpi_scale = 1.0f;

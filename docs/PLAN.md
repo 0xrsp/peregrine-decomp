@@ -655,6 +655,15 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   member); Memory map panel (`memmap_*`, re-analysis; not saved yet); Symbols tree (`Ctrl+Alt+S`; demangled classes);
   Summary PE extras (`pe_extra_parse`); graph panels on user names. Not done: memory map edits in the database,
   patches applied by the CLI / MCP side (they only read the `UT_PATCH` records), search over the decompiler output.
+  GUI wave 4 (2026-12-01): Decompiler panel (`app/decomp_ui.cpp`: one worker thread with its own `Decompiler`,
+  results cached per (analysis, function), `g_before_free_analysis` makes the UI wait for the worker before freeing a
+  generation; `F5` / `Tab`, token highlight, follow, `N` on functions / globals, `;` as `CMT_DECOMP` comments,
+  `g_decomp_rename_var` hook for M8), IL panel (three PIR levels), Types panel (`types_view_draw` over the bundled
+  libraries) and `Y` = function prototype through the `proto` row (data typing waits for an apply-type row);
+  memory map edits are `UT_MEMMAP` database ops replayed on every open (GUI: reload + replay on change; CLI / MCP:
+  `ctx_open` applies them and the patch records through `db_apply_image_edits`); exports take user names
+  (`ExportNames` hooks). Member databases now use the CLI's `<file>.<member>.pgdb`. Not done: decompiler line ->
+  address mapping (comments attach to the line's label or the function), variable renaming (M8).
 - **M3 — Database, annotations, MCP**: string pool + user tables + undo / redo log, `.pgdb` save / load,
   rename / labels / comments / bookmarks / tags, define code / data / string / undefine / create / delete
   function, re-analysis that keeps user edits, symbol tree, command table + palette, JSON reader / writer,
@@ -1455,6 +1464,10 @@ the main commands; new rows can add a `GOLDEN[]` line.
   the analysis whenever the table changes (also after undo or an agent edit); exports build a `PatchSet` from the
   records. `.pgdb` files without the table load as before; old readers skip it.
 - 2026-12-01 — GUI hotkey scopes are `KeyScope` / `KS_*` (search/ has `SearchScope` with `SCOPE_*`).
+- 2026-12-01 — ODR: the listing's header types are `LsTok` / `LsTokKind` (`LT_*`) / `LsLine` / `LsLineText`; GUI
+  .cpp-local types sit in anonymous namespaces; the database's op flags enum is `DbOpFlags` (ir/ has `OpFlags`).
+- 2026-12-01 — Memory map edits are a user table (`UT_MEMMAP`, one text record per edit in order:
+  `add / file / split / rebase / flags / rename / remove`), replayed onto the freshly loaded image before patches.
 
 - 2026-12-01 — **x86-16 CS tracking**: discovery work items carry the linear CS base; seeds take the 64 KiB-aligned
   window of their address (0000 for boot sectors, C000 for ROMs, F000 / FFFF0000 for the reset vector), far jmp / call

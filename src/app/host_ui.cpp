@@ -8,12 +8,14 @@
 #include <windows.h>
 #include <string.h>
 
+namespace {
 struct Job {
     McpCtxFn fn;
     void* arg;
     HANDLE done;
     Job* next;
 };
+}  // namespace
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static Job* s_head;                 // queued jobs (LIFO list, run in arrival order)

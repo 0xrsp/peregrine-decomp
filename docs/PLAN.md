@@ -132,7 +132,7 @@ laptop). When in doubt, do what ez-pc-bench does; its PLAN.md §3 has the measur
 | **Inter 4.1** (OFL) | UI font | Same as ez-pc-bench, embedded as RCDATA. Listing / hex / decompiler use Cascadia Mono → Consolas from the system. |
 | **LZMA SDK** (public domain) | LZMA / LZMA2 decoding: UEFI firmware volumes | Decoder sources only (`LzmaDec.c`, `Lzma2Dec.c`, headers) under `third_party/lzma/`, C, warnings off. Added in M10. |
 | **zstd** (BSD) | zstd decoding: `SHF_COMPRESSED` ELF sections | Decoder-only single-file build (`zstddeclib.c`) under `third_party/zstd/`, C, warnings off. Added in M9 / M10. |
-| Windows SDK | Win32, D3D11, DXGI, comdlg32, DbgHelp (`UnDecorateSymbolName` for MSVC names until an own demangler exists) | |
+| Windows SDK | Win32, D3D11, DXGI, comdlg32, (own MSVC / Itanium / Rust demanglers in `src/demangle/`) | |
 
 No other dependencies without discussing first. Things we write ourselves on purpose: PE / ELF / Mach-O / COFF /
 `ar` / Intel HEX / UEFI volume parsing, PDB / MSF and DWARF readers, JSON, MCP / JSON-RPC, graph layout, the IR,
@@ -672,6 +672,8 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   PE extras + TE done early (2026-12-01, with M10b): `fmt/pe_extra.*` (resource tree, version / manifest / string
   table / icon (+ .ico export) / dialog decoders, Rich comp ids + VS tool names with checksum, overlay, WIN_CERTIFICATE
   list with PKCS#7 signer / issuer CN, CLR header + metadata version), `fmt/te.cpp`. Not shown in the GUI yet.
+  *Demanglers done early (2026-12-01, `src/demangle/`, §14): MSVC + x86 C decorations, Itanium, Rust legacy + v0;
+  wiring into program symbols / Go-to / listing is open.*
 - **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
   caller / callee trees.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
@@ -696,6 +698,7 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   pclntab (1.2 / 1.16 / 1.18 / 1.20+) + moduledata + typelinks names. Not yet wired into `Image` / analysis seeds
   (waits for the ELF loader); `.dwp` packages, DWARF in relocatable `.o` (relocations not applied) and
   debuginfod: later.
+  *Itanium + Rust demanglers already done with M4's MSVC one (2026-12-01).*
 - **M10 — Mach-O + raw / firmware**: Mach-O loader (fat, chained fixups, function starts, stubs, unwind info,
   ObjC metadata + `objc_msgSend`, dSYM), Mach-O `.o` / `.a`, Darwin ABI + libSystem subset types; raw loader
   with load dialog, x86-16 real-mode decoding + segment tracking, memory map editor, base-address detection,
@@ -925,6 +928,21 @@ the main commands; new rows can add a `GOLDEN[]` line.
   (ip 0). TE: StrippedSize = offset of the PE section table; TE file offset = PE offset - StrippedSize + 40.
 - git with `core.autocrlf=true` treats binary vectors that happen to look like text (stored zlib) as text:
   `tests/data/.gitattributes` marks everything there binary.
+- Demangler ground truth: `llvm-undname` exits non-zero when any name of a list fails (wrap it, the failure is
+  expected); it doesn't handle x86 C decorations (`_f@8`), `.?AV` names come out fine. `llvm-cxxfilt --no-params`
+  fails on block invocations (`___Z..._block_invoke`).
+- Itanium names from real library code without a Linux sysroot: `--target=x86_64-unknown-windows-itanium` +
+  `-fms-compatibility` + the MSVC STL / UCRT include paths (taken from `clang-cl "-###"`). `clang-cl
+  -Xclang -fc++-abi=itanium` on the MSVC target ran for minutes on the same file: don't. `__float128` doesn't
+  exist on Mach-O x86-64, `__int128` not on i686.
+- CMake: `#` inside an unquoted argument starts a comment (`-###` must be quoted).
+- LLVM demangler quirks reproduced on purpose (so the corpus compares 1:1): Itanium `>` / `>>` are always
+  parenthesized in expressions (`decltype((a > b))`); template parameters of a local-name entity are not visible to
+  the enclosing encoding's return / parameter types (`_ZZ1fvENK3$_0clIiEEDaT_` fails); a
+  `<template-param-decl>`-qualified argument pack expands to `...`; `T_` inside a requires-clause prints as `T`;
+  MSVC thunk adjustments are 32-bit (`vtordisp{-4, 0}`); `long double` literals use the 16-digit (MSVC host) form.
+- `__real@<hex>` / `__xmm@<hex>` constants look like stdcall decorations: only accept `@N` with N <= 4 digits and a
+  multiple of 4.
 
 ## 11. Testing
 
@@ -1140,6 +1158,16 @@ the main commands; new rows can add a `GOLDEN[]` line.
   are generated offline by `tools/gen_test_vectors.py` (Python 3.14+: `compression.zstd`; includes a small EFI /
   Tiano compressor) and committed in `tests/data/` (< 40 KB); the raw / 16-bit / resource fixtures are built by
   `tests/fixtures/raw.cmake` and `pe_extra.cmake` with clang / ld.lld / llvm-objcopy / llvm-rc.
+- 2026-12-01 — **Demanglers** (`src/demangle/`): own MSVC, Itanium and Rust (legacy + v0) demanglers following the
+  structure and output format of LLVM's (`llvm-undname` / `llvm-cxxfilt` are the build-time ground truth, so the
+  formats are what users of LLVM tools expect). One entry point `demangle(name, out, cap, flags)` +
+  `demangle_kind()`; `DEM_NAME_ONLY` = qualified name only (no params / return / calling convention / access / Rust
+  hash; falls back to the full form where only that exists), `DEM_TRUNCATE` = "..." instead of failing on a small
+  buffer. Parse trees live in a per-thread scratch arena reset per call (+ a 128 KB workspace that isn't cleared),
+  so there is no heap traffic; `demangle_thread_release()` frees it. Bounded everywhere: input 64 KB, scratch
+  64 MB, recursion depth and stack bytes (128 KB, checked against the frame address because debug frames are much
+  bigger), print / backreference steps, output cap. x86 C decorations demangle to the plain name in both modes;
+  `__imp_` prefixes print as "import thunk for ..." (llvm-cxxfilt's wording).
 
 ## 13. Open questions
 
@@ -1338,3 +1366,26 @@ layouts, memory map, x86-16 decode rules, boot sector, option ROM, UEFI volume /
 containers, PE resources, system-binary Rich / Authenticode / CLR) and 5 mutation fuzzers (decompressors, raw,
 UEFI / zip, PE extras); a 10x fuzz run (≈ 30 000 inputs) had 0 crashes. Rich header / signer checked on
 `kernel32.dll` (embedded signature, checksum OK), CLR on .NET Framework `System.dll`.
+
+### Demanglers (2026-12-01, release)
+
+Match rate against llvm-undname / llvm-cxxfilt on the build-time corpora (names the tool itself demangles; exact
+string compare, no normalization needed):
+
+| Corpus | Names | Tool demangles | Match | `--no-params` |
+|---|---|---|---|---|
+| MSVC: corpus.cpp x64 / x86 objects | 560 / 569 | 542 / 546 | 100 % | — |
+| MSVC: cpp fixture PDB publics x64 / x86 (static CRT + STL) | 1 722 / 1 834 | 1 165 / 1 221 | 100 % | — |
+| MSVC: stl.cpp (MSVC STL instantiations) x64 | 2 228 | 1 816 | 100 % | — |
+| MSVC: hand-written forms (`msvc_extra.txt`) | 278 | 272 | 100 % | — |
+| Itanium: corpus.cpp x86-64 / i686 ELF, x86-64 Mach-O | 583 / 584 / 567 | 547 / 547 / 534 | 100 % | 100 % |
+| Itanium: stl.cpp (windows-itanium) | 1 673 | 1 490 | 100 % | 100 % |
+| Itanium: hand-written forms (`itanium_extra.txt`) | 416 | 397 | 100 % | 100 % |
+| Rust v0 (`rust_v0.txt`, RFC 2603 / rustc-demangle examples) | 102 | 83 | 100 % | — |
+
+Total 5 562 MSVC + 3 515 Itanium names. Beyond the tools: x86 C decorations (`_f@8`, `@f@8`, `f@@8`), `__imp_`
+prefixes, Rust legacy (hand-written cases in `tests/test_demangle.cpp`); MSVC name-only output is checked to be a
+piece of the full output. Throughput, one thread: 1.4 M names/s (MSVC corpus), 2.0 M names/s (Itanium corpus),
+3.9 M names/s on PDB publics (a third aren't mangled). Fuzzing: 1 M mutated names (flips, splices, nesting and
+backreference bombs, random caps / flags) with 0 crashes, slowest input 1.6 ms; every test run does 40 000
+(`PG_DEMANGLE_FUZZ=N` for more).

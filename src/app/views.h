@@ -21,6 +21,8 @@ struct FileDialogSpec {
 };
 u8 views_take_file_dialog();                // FileDialogKind (app/ui.h), 0 = none
 const FileDialogSpec* views_file_dialog_spec(u8 kind);
+// Initial file name / folder for a dialog (empty = the system's choice).
+void views_file_dialog_initial(u8 kind, wchar_t* path, u32 cap);
 void views_file_chosen(u8 kind, const wchar_t* path);
 bool views_take_title_dirty();              // true once after the current file changed (the shell sets the title)
 const char* views_title();                  // current file name (UTF-8), or null

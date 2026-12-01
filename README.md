@@ -139,8 +139,15 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   access kinds); name and type the slots in place (`set_stack_var`, undoable, saved in the `.pgdb`). Named slots
   show in listing operands (`[rsp+count]`) and as decompiler locals. `N` on a decompiler variable renames it: a
   whole stack slot becomes a stack variable, anything else a variable rename (`rename_var`).
+- **Listing as C** (`Ctrl+F5`, or the **Disassembly / C** toggle above a listing): the whole program as one
+  scrollable C document, every function in address order under a `// ---- name address ----` header, decompiled
+  in the background as it scrolls into view (placeholder lines until then; the view never jumps when they are
+  replaced). Moving, go to, back / forward, xrefs, `N` rename, `;` comments and `Enter` / double-click follow work
+  as in the disassembly; switching keeps the function and statement.
 - **Projects**: open a `.pgproj` (File > Open, drag & drop) or use **Project of this file + its libraries** in the
-  **Project** panel (View menu). The panel lists the programs (double-click opens one) with their dependencies and
+  **Project** panel (`Ctrl+Alt+P`). **Save project** asks where to save an unsaved project (default: the main
+  program's folder, `<program>.pgproj`), **Save as...** writes it elsewhere; the project keeps that path. The
+  panel lists the programs (double-click opens one) with their dependencies and
   finds the callers of the cursor's function in the other programs. Following an import, a thunk or a call
   through one (`Enter` / double-click) opens the library's tab at the export; import slots show the library's
   user names and prototypes.
@@ -396,6 +403,7 @@ cancels. A full hex address inside the image goes to that exact address unless y
 | `Ctrl+Shift+I` | IL (lifted, SSA + optimized and final PIR of the cursor's function) | anywhere |
 | `Shift+F1` | Types (program types with the struct editor, the bundled type libraries for the file's ABI) | anywhere |
 | `Ctrl+K` | Stack frame of the current function (name / type its slots) | listing, graph, decompiler |
+| `Ctrl+Alt+P` | Project (programs of a .pgproj, callers in the other programs) | anywhere |
 | `Ctrl+Shift+P` | Command palette: every command of the CLI / MCP table, with an argument form | anywhere |
 | `Ctrl+F` | Focus the filter box of the current list (from elsewhere: the Functions filter) | anywhere |
 | `Esc` | Clear the filter | lists |
@@ -449,6 +457,7 @@ the database has unsaved changes.
 | `Ctrl+-`, `Ctrl+Num-` | Zoom out | anywhere |
 | `Ctrl+0`, `Ctrl+Num0` | Reset zoom | anywhere |
 | `Ctrl+B` | Show / hide opcode bytes in the listing | anywhere |
+| `Ctrl+F5` | Listing: disassembly / C (the whole program decompiled, function after function) | listing, graph, decompiler |
 | `F1` | Keyboard shortcuts | anywhere |
 | `W` | Graph: fit the whole graph | graphs |
 | `=`, `Num+` | Graph: zoom in | graphs |
@@ -484,7 +493,7 @@ the database has unsaved changes.
 While a text box has focus (Go to, filters) only these keep working: `Ctrl+O`, `Ctrl+W`, `Ctrl+R`, `Ctrl+S`,
 `Ctrl+PageUp` / `PageDown`, `Ctrl+G`, `Ctrl+E`, `Alt+Left`, `Alt+Right`, `Alt+0`..`Alt+9`, `Ctrl+Shift+N`,
 `Shift+F3` / `F7` / `F12`, `Ctrl+Shift+G`, `Ctrl+Shift+T`, `Ctrl+Shift+P`, `Alt+B` / `Ctrl+Alt+B` / `Alt+T` /
-`Alt+I`, `Ctrl+Alt+S`, `F5`, `Ctrl+Shift+I`, `Shift+F1`, the zoom keys and `F1`.
+`Alt+I`, `Ctrl+Alt+S`, `Ctrl+Alt+P`, `F5`, `Ctrl+Shift+I`, `Shift+F1`, the zoom keys and `F1`.
 
 ## Tests
 

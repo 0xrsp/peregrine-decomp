@@ -71,6 +71,21 @@ struct DcView {
 }  // namespace
 
 static constexpr u32 CACHE = 8;
+
+// Background requests of the C listing (decomp_ui_request) and their results (decomp_ui_take), under s_w.lock.
+namespace {
+struct BgReq {
+    const Analysis* an;
+    u32 func;
+    Database* db;
+    u32 key;
+    DecompTypeCache* types;
+};
+}  // namespace
+static BgReq s_bg[48];
+static u32 s_bg_count;
+static struct DcResult* s_bg_done[64];
+static u32 s_bg_done_count;
 static SRWLOCK s_db_lock = SRWLOCK_INIT;
 static bool s_db_locked;                // the UI thread holds s_db_lock
 static char s_names[16384];             // parameter names copied out of the database for the current job
@@ -196,9 +211,13 @@ static bool stack_key(const char* key, i32* off) {
 }
 
 static bool rename_var(Rva func, u32 var, const char* name) {
-    Session* s = ui_ses();
     const char* key = var_key(shown_result(), var);
-    if (!s || !key) return false;
+    return key && decomp_rename_var_key(func, key, name);
+}
+
+bool decomp_rename_var_key(Rva func, const char* key, const char* name) {
+    Session* s = ui_ses();
+    if (!s || !key || !key[0]) return false;
     char fva[24];
     snprintf(fva, sizeof(fva), "0x%llX", (unsigned long long)ui_va(func));
     i32 off;
@@ -230,18 +249,28 @@ static void result_free(DcResult* r) {
 
 static DWORD WINAPI worker(void*) {
     for (;;) {
-        WaitForSingleObject(s_w.wake, INFINITE);
         AcquireSRWLockExclusive(&s_w.lock);
-        const bool quit = s_w.quit, has = s_w.has_job;
+        // The Decompiler panel's job first, then the C listing's requests (front = most wanted).
+        bool quit = s_w.quit, has = s_w.has_job, bg = false;
         const Analysis* an = s_w.job_an;
-        const u32 func = s_w.job_func;
+        u32 func = s_w.job_func;
         Database* db = s_w.job_db;
-        const u32 types_version = s_w.job_types_version;
+        u32 types_version = s_w.job_types_version;
         DecompTypeCache* types = s_w.job_types;
         s_w.has_job = false;
+        if (!has && s_bg_count) {
+            const BgReq q = s_bg[0];
+            memmove(&s_bg[0], &s_bg[1], (--s_bg_count) * sizeof(BgReq));
+            has = bg = true;
+            an = q.an;
+            func = q.func;
+            db = q.db;
+            types_version = q.key;
+            types = q.types;
+        }
         ReleaseSRWLockExclusive(&s_w.lock);
         if (quit) break;
-        if (!has) continue;
+        if (!has) { WaitForSingleObject(s_w.wake, INFINITE); continue; }
         AcquireSRWLockExclusive(&s_w.work);
         DcResult* r = (DcResult*)calloc(1, sizeof(DcResult));
         if (r && an) {
@@ -267,12 +296,20 @@ static DWORD WINAPI worker(void*) {
             r->an = an;
             r->func = func;
             r->types_version = types_version;
-            r->ok = s_w.dc_ok && decomp_function(&s_w.dc, func, DF_IL_LIFTED | DF_IL_SSA | DF_IL_FINAL, &r->out);
+            r->ok = s_w.dc_ok && decomp_function(&s_w.dc, func, bg ? 0u : (u32)(DF_IL_LIFTED | DF_IL_SSA | DF_IL_FINAL), &r->out);
         }
         ReleaseSRWLockExclusive(&s_w.work);
         AcquireSRWLockExclusive(&s_w.lock);
-        result_free(s_w.done);              // never taken (the UI moved on)
-        s_w.done = r;
+        if (bg) {
+            if (s_bg_done_count == ARRAY_COUNT(s_bg_done)) {       // nobody takes them: drop the oldest
+                result_free(s_bg_done[0]);
+                memmove(&s_bg_done[0], &s_bg_done[1], (--s_bg_done_count) * sizeof(DcResult*));
+            }
+            if (r) s_bg_done[s_bg_done_count++] = r;
+        } else {
+            result_free(s_w.done);              // never taken (the UI moved on)
+            s_w.done = r;
+        }
         ReleaseSRWLockExclusive(&s_w.lock);
         session_notify();
     }
@@ -339,6 +376,13 @@ static void before_free(const Analysis* a) {
     AcquireSRWLockExclusive(&s_w.lock);
     if (s_w.job_an == a) s_w.has_job = false;
     if (s_w.done && s_w.done->an == a) { result_free(s_w.done); s_w.done = nullptr; }
+    for (u32 i = s_bg_count; i-- > 0;)
+        if (s_bg[i].an == a) memmove(&s_bg[i], &s_bg[i + 1], (--s_bg_count - i) * sizeof(BgReq));
+    for (u32 i = s_bg_done_count; i-- > 0;)
+        if (s_bg_done[i]->an == a) {
+            result_free(s_bg_done[i]);
+            memmove(&s_bg_done[i], &s_bg_done[i + 1], (--s_bg_done_count - i) * sizeof(DcResult*));
+        }
     ReleaseSRWLockExclusive(&s_w.lock);
     for (u32 i = 0; i < CACHE; ++i)
         if (s_cache[i] && s_cache[i]->an == a) {
@@ -371,6 +415,8 @@ void decomp_ui_shutdown() {
     if (s_w.dc_ok) decomp_free(&s_w.dc);
     result_free(s_w.done);
     for (u32 i = 0; i < CACHE; ++i) { result_free(s_cache[i]); s_cache[i] = nullptr; }
+    for (u32 i = 0; i < s_bg_done_count; ++i) result_free(s_bg_done[i]);
+    s_bg_done_count = s_bg_count = 0;
     g_before_free_analysis = nullptr;
     s_w = {};
 }
@@ -735,11 +781,11 @@ bool decomp_ui_command(u8 cmd) {
             const DcTok* t = cursor_tok(r);
             if (t && (t->kind == DTK_FUNC || t->kind == DTK_GLOBAL) && t->ref != NONE) edit_ui_open_popup(EP_RENAME, t->ref);
             else if (t && (t->kind == DTK_VAR || t->kind == DTK_PARAM)) {
-                char buf[256], aux[16];
+                char buf[256];
                 const char* text = tok_text(s, r, *t, buf, sizeof(buf));
-                if (!var_key(r, t->ref)) { ui_status("This variable has no key (temporary): it can't be renamed."); return true; }
-                snprintf(aux, sizeof(aux), "%u", t->ref);
-                edit_ui_open_popup(EP_VAR, r->an->funcs[r->func].start, text, aux);
+                const char* key = var_key(r, t->ref);
+                if (!key) { ui_status("This variable has no key (temporary): it can't be renamed."); return true; }
+                edit_ui_open_popup(EP_VAR, r->an->funcs[r->func].start, text, key);
             } else edit_ui_open_popup(EP_RENAME, r->an->funcs[r->func].start);
             return true;
         }
@@ -806,3 +852,44 @@ void il_view_draw() {
     ImGui::PopFont();
     ImGui::End();
 }
+
+// ---- C listing support (clisting_view.cpp) ----------------------------------------------------------------
+
+u32 decomp_ui_key(const Session* s) { return stackvar_key(&s->db); }
+
+void decomp_ui_request(Session* s, const u32* funcs, u32 count) {
+    start();
+    if (!s || !s->an) return;
+    DecompTypeCache* types = types_for(s);
+    const u32 key = stackvar_key(&s->db);
+    AcquireSRWLockExclusive(&s_w.lock);
+    s_bg_count = 0;
+    for (u32 i = 0; i < count && s_bg_count < ARRAY_COUNT(s_bg); ++i)
+        s_bg[s_bg_count++] = BgReq{ s->an, funcs[i], &s->db, key, types };
+    ReleaseSRWLockExclusive(&s_w.lock);
+    if (count) SetEvent(s_w.wake);
+}
+
+u32 decomp_ui_take(DecompDoneFn fn, void* user) {
+    if (!s_w.started) return 0;
+    DcResult* got[64];
+    AcquireSRWLockExclusive(&s_w.lock);
+    const u32 n = s_bg_done_count;
+    memcpy(got, s_bg_done, n * sizeof(DcResult*));
+    s_bg_done_count = 0;
+    ReleaseSRWLockExclusive(&s_w.lock);
+    for (u32 i = 0; i < n; ++i) {
+        fn(user, got[i]->an, got[i]->func, got[i]->types_version, got[i]->ok, &got[i]->out);     // takes `out`
+        result_free(got[i]);
+    }
+    return n;
+}
+
+const char* decomp_ui_token_text(const Session* s, const DecompOut* o, const DcTok& t) {
+    if (s && names_address(t))
+        if (const char* n = db_user_name(&s->db, t.ref)) return n;
+    return decomp_tok_text(o, &t);
+}
+
+u32 decomp_ui_token_color(u8 kind) { return color_of(kind); }
+bool decomp_ui_token_names_address(const DcTok& t) { return names_address(t); }

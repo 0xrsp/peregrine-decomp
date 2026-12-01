@@ -122,7 +122,54 @@ void ui_focus_panel(u8 p) {
     ImGui::SetWindowFocus(panel_name(p));
 }
 
+// The panel whose dock node a panel joins when a saved layout doesn't place it: panels added after the layout was saved
+// have no entry in the ini, and ImGui would open them as small floating windows at (60, 60) over the dock space.
+static u8 layout_sibling(u8 panel) {
+    if (panel_is_listing(panel)) return PANEL_LISTING;
+    switch (panel) {
+        case PANEL_SUMMARY: case PANEL_SEGMENTS: case PANEL_MEMBERS: case PANEL_MEMMAP: case PANEL_TYPES: return PANEL_SUMMARY;
+        case PANEL_FUNCTIONS: case PANEL_SYMBOLS: case PANEL_STRINGS: case PANEL_IMPORTS: case PANEL_EXPORTS: case PANEL_PROJECT:
+            return PANEL_FUNCTIONS;
+        case PANEL_GRAPH: case PANEL_CALLGRAPH: case PANEL_DECOMP: case PANEL_IL: return PANEL_LISTING;
+        case PANEL_HEX: case PANEL_FRAME: return PANEL_HEX;
+        default: return PANEL_XREFS;        // Xrefs, Calls, Bookmarks, Search
+    }
+}
+
+static ImGuiID s_dockspace;             // the main dock space (views_draw)
+static bool s_placed[PANEL_COUNT];      // placement checked this session
+
+// The dock node of a window (live, else from the ini), or 0.
+static ImGuiID window_dock_id(const char* name) {
+    if (const ImGuiWindow* w = ImGui::FindWindowByName(name)) return w->DockId;
+    const ImGuiWindowSettings* ws = ImGui::FindWindowSettingsByID(ImHashStr(name));
+    return ws ? ws->DockId : 0;
+}
+
+// Docked somewhere inside the main dock space (not floating, not in a floating dock node)?
+static bool in_dockspace(ImGuiID dock_id) {
+    const ImGuiDockNode* n = dock_id ? ImGui::DockBuilderGetNode(dock_id) : nullptr;
+    while (n && n->ParentNode) n = n->ParentNode;
+    return n && n->ID == s_dockspace;
+}
+
+// Once per session, before a panel's first Begin: a panel the saved layout doesn't know (or, for a layout from an
+// older version, left floating) joins its sibling's dock node. Fresh layouts place everything in build_layout.
+static void place_panel(u8 panel) {
+    if (s_placed[panel] || !s_dockspace) return;
+    s_placed[panel] = true;
+    const char* name = panel_name(panel);
+    const bool known = ImGui::FindWindowByName(name) || ImGui::FindWindowSettingsByID(ImHashStr(name));
+    const bool repair = g_settings.layout_version < LAYOUT_VERSION && !in_dockspace(window_dock_id(name));
+    if (known && !repair) return;
+    const u8 sib = layout_sibling(panel);
+    if (sib == panel) return;
+    const ImGuiID target = window_dock_id(panel_name(sib));
+    if (target && in_dockspace(target)) ImGui::SetNextWindowDockID(target, ImGuiCond_Always);
+}
+
 bool ui_begin_panel(u8 panel, bool* open) {
+    place_panel(panel);
     ImGuiWindowFlags flags = 0;
     if (panel_is_listing(panel) || panel == PANEL_HEX) flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     const bool visible = ImGui::Begin(panel_name(panel), open, flags);
@@ -201,6 +248,7 @@ static void close_doc(u32 i) {
 
 void views_close_all() {
     diff_ui_close();
+    clisting_shutdown();
     project_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);
     decomp_ui_shutdown();
@@ -339,6 +387,12 @@ u8 views_take_file_dialog() {
     return k;
 }
 
+void views_file_dialog_initial(u8 kind, wchar_t* path, u32 cap) {
+    if (cap) path[0] = 0;
+    char p8[1024];
+    if (kind == FD_SAVE_PROJECT && project_ui_default_path(p8, sizeof(p8))) wide_from_utf8(path, cap, p8);
+}
+
 const FileDialogSpec* views_file_dialog_spec(u8 kind) {
     static const FileDialogSpec specs[FD_COUNT] = {
         {},
@@ -350,6 +404,7 @@ const FileDialogSpec* views_file_dialog_spec(u8 kind) {
         { L"Export patched file", L"All files\0*.*\0", nullptr, true },
         { L"Import symbols", L"Symbol maps (*.map, *.txt, *.sym)\0*.map;*.txt;*.sym\0All files\0*.*\0", nullptr, false },
         { L"Add a block from a file", L"All files\0*.*\0", nullptr, false },
+        { L"Save project as", L"Projects (*.pgproj)\0*.pgproj\0All files\0*.*\0", L"pgproj", true },
     };
     return kind < FD_COUNT ? &specs[kind] : &specs[0];
 }
@@ -364,6 +419,12 @@ void views_file_chosen(u8 kind, const wchar_t* path) {
             break;
         }
         case FD_MEMMAP_FILE: memmap_ui_add_file(path); break;
+        case FD_SAVE_PROJECT: {
+            char path8[1024];
+            utf8_from_wide(path8, sizeof(path8), path);
+            project_ui_save_as(path8);
+            break;
+        }
         case FD_EXPORT_LISTING: case FD_EXPORT_JSON: case FD_EXPORT_BINEXPORT: case FD_EXPORT_PATCHED: case FD_IMPORT_SYMBOLS:
             export_ui_save(kind, path);
             break;
@@ -464,6 +525,7 @@ static bool scope_active(u8 scope) {
 static void run_command(u8 cmd) {
     Session* s = ui_ses();
     if (g_ui.focus == PANEL_DECOMP && decomp_ui_command(cmd)) return;     // its own cursor, names and comments
+    if (panel_is_listing(g_ui.focus) && clisting_command(ui_nav(), cmd)) return;     // a listing in C mode
     switch (cmd) {
         case CMD_OPEN: s_open_dialog = true; break;
         case CMD_CLOSE: if (g_ui.doc_count) close_doc(g_ui.cur); break;
@@ -535,6 +597,8 @@ static void run_command(u8 cmd) {
         case CMD_SHOW_IL: ui_focus_panel(PANEL_IL); break;
         case CMD_SHOW_TYPES: ui_focus_panel(PANEL_TYPES); break;
         case CMD_SET_TYPE: types_ui_set_type(); break;
+        case CMD_SHOW_PROJECT: ui_focus_panel(PANEL_PROJECT); break;
+        case CMD_LISTING_C: listing_view_toggle_c(); break;
         case CMD_MAKE_ARRAY: types_ui_make_array(); break;
         case CMD_EQUATE: types_ui_equate(); break;
         case CMD_SHOW_FRAME: ui_focus_panel(PANEL_FRAME); break;
@@ -693,16 +757,17 @@ static void draw_menu(bool* quit) {
             { PANEL_SEGMENTS, CMD_SHOW_SEGMENTS }, { PANEL_SUMMARY, CMD_SHOW_SUMMARY }, { PANEL_HEX, CMD_SHOW_HEX },
             { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLGRAPH, CMD_SHOW_CALLGRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
             { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS }, { PANEL_DECOMP, CMD_SHOW_DECOMP },
-            { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES }, { PANEL_FRAME, CMD_SHOW_FRAME },
+            { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES }, { PANEL_FRAME, CMD_SHOW_FRAME }, { PANEL_PROJECT, CMD_SHOW_PROJECT },
         };
         for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1]);
         if (ImGui::MenuItem(panel_name(PANEL_SEARCH))) ui_focus_panel(PANEL_SEARCH);
         if (ImGui::MenuItem(panel_name(PANEL_MEMBERS))) ui_focus_panel(PANEL_MEMBERS);
         if (ImGui::MenuItem(panel_name(PANEL_MEMMAP))) ui_focus_panel(PANEL_MEMMAP);
-        if (ImGui::MenuItem(panel_name(PANEL_PROJECT))) ui_focus_panel(PANEL_PROJECT);
+
         menu_item("New listing view", CMD_NEW_LISTING, !g_ui.listing_open[MAX_LISTINGS - 1]);
         ImGui::Separator();
         menu_item("Opcode bytes", CMD_TOGGLE_BYTES, true, g_ui.show_bytes);
+        menu_item("Listing as C", CMD_LISTING_C, ui_nav() != nullptr, ui_nav() && ui_nav()->c_mode);
         theme_menu();
         menu_item("Zoom in", CMD_ZOOM_IN);
         menu_item("Zoom out", CMD_ZOOM_OUT);
@@ -919,7 +984,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_IL), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_TYPES), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_FRAME), bottom_right);
-    ImGui::DockBuilderDockWindow(panel_name(PANEL_PROJECT), left_top);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_PROJECT), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_XREFS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_BOOKMARKS), bottom_left);
@@ -1021,6 +1086,7 @@ static void script_state_line(u32 step) {
                 eol ? eol : "", pre ? pre : "", edit_ui_state(), ui_status_text(), host_ui_pipe()[0] ? host_ui_pipe() : "-",
                 host_ui_requests(), diff_ui_state());
         fprintf(s_script.out, "  %s  project: %s\n", decomp_ui_state(), project_ui_state());
+        fprintf(s_script.out, "  c: %s\n", clisting_state(nv));
         // The cursor line's text and the next few (typed data fields, equates).
         fprintf(s_script.out, "  types: %s datatypes=%u equates=%u stackvars=%u expanded=%u\n", types_ui_state(),
                 s && s->loaded ? s->db.tables[UT_DATATYPE].count : 0, s && s->loaded ? s->db.tables[UT_EQUATE].count : 0,
@@ -1112,7 +1178,7 @@ static void script_frame(bool* quit) {
         return;
     }
     if (!strncmp(tok, "file:", 5)) {               // file:<kind>:<path>, what a file dialog would pick
-        static const char* const kinds[FD_COUNT] = { "", "diff", "openas", "listing", "json", "binexport", "patched", "symbols", "memmap" };
+        static const char* const kinds[FD_COUNT] = { "", "diff", "openas", "listing", "json", "binexport", "patched", "symbols", "memmap", "project" };
         const char* colon = strchr(tok + 5, ':');
         for (u8 k = 1; colon && k < FD_COUNT; ++k)
             if (!strncmp(tok + 5, kinds[k], colon - (tok + 5)) && strlen(kinds[k]) == (size_t)(colon - (tok + 5))) {
@@ -1184,7 +1250,8 @@ static void draw_graph_panels() {
     for (u8 p : panels) {
         GraphNav gn = { nv ? nv->cursor : RVA_NONE, RVA_NONE, RVA_NONE };
         const char* title = panel_name(p);
-        const bool focused = p == PANEL_GRAPH       ? graph_view_draw(title, a, gen, ui_mono(), &gn)
+        place_panel(p);
+        const bool focused = p == PANEL_GRAPH      ? graph_view_draw(title, a, gen, ui_mono(), &gn)
                              : p == PANEL_CALLGRAPH ? callgraph_view_draw(title, a, gen, ui_mono(), &gn)
                                                     : calltree_view_draw(title, a, gen, ui_mono(), &gn);
         if (focused) g_ui.focus_next = p;
@@ -1202,6 +1269,7 @@ void views_draw(bool* quit) {
     draw_file_tabs();
     draw_status_bar();
     const ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
+    s_dockspace = dock;
     const bool fresh_layout = !s_layout_built;
     if (fresh_layout) {
         build_layout(dock);

@@ -66,6 +66,7 @@ static void set_highlight(Nav* nv, const LsLineText* t, i32 tok) {
 }
 
 static bool toggle_expanded(Rva r);
+static void toggle_c(Nav* nv);
 
 static ListingFormat format_opts() {
     ListingFormat f = {};
@@ -304,6 +305,20 @@ void listing_view_draw(u32 inst) {
     ListingIndex* ix = s->lix;
     Nav* nv = &d->nav[inst];
     const ListingFormat fmt = format_opts();
+    // Toolbar: disassembly / C.
+    {
+        char keys[48];
+        if (ImGui::RadioButton("Disassembly", !nv->c_mode) && nv->c_mode) toggle_c(nv);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("C", nv->c_mode) && !nv->c_mode) toggle_c(nv);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", cmd_keys(CMD_LISTING_C, keys, sizeof(keys)));
+    }
+    if (nv->c_mode) {
+        clisting_view_draw(nv, inst);
+        ImGui::End();
+        return;
+    }
 
     ImGui::PushFont(ui_mono(), 0.0f);
     const Metrics m = metrics();
@@ -510,6 +525,21 @@ bool listing_view_operand(Rva* insn, u8* operand, u64* value) {
     *operand = k.operand;
     *value = _strtoui64(num, nullptr, 0);
     return true;
+}
+
+// Disassembly <-> C keeping the position: the C view places its cursor on the statement holding the listing cursor
+// (it follows Nav.cursor), the disassembly centers the address the C cursor stood for.
+static void toggle_c(Nav* nv) {
+    nv->c_mode = !nv->c_mode;
+    if (nv->c_mode) nv->c_synced = nv->cursor + 1;      // not in sync: the C view looks the cursor up
+    else nv->scroll = SCROLL_CENTER;
+    nv->token = -1;
+}
+
+void listing_view_toggle_c() {
+    Doc* d = ui_doc();
+    if (!d) return;
+    toggle_c(&d->nav[d->active < MAX_LISTINGS ? d->active : 0]);
 }
 
 // Shows / hides the fields of the typed data item at r (Enter or double-click on it).

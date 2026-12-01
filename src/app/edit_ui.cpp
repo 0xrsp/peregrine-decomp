@@ -263,7 +263,7 @@ static void draw_text_popup() {
         else if (s_e.open == POP_PROTO) ui_run("set_proto 0x%llX %s", va_of(s_e.target), q);
         else if (s_e.open == POP_DATA_TYPE) ui_run("apply_type 0x%llX %s", va_of(s_e.target), s_e.buf);
         else if (s_e.open == POP_VAR) {
-            if (g_decomp_rename_var) g_decomp_rename_var(s_e.target, (u32)strtoul(s_e.aux, nullptr, 10), s_e.buf);
+            decomp_rename_var_key(s_e.target, s_e.aux, s_e.buf);
         } else if (s_e.open == POP_ARRAY) {
             char* end = nullptr;
             const unsigned long n = strtoul(s_e.buf, &end, 0);

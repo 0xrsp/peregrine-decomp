@@ -45,6 +45,14 @@ struct Nav {
     f32 scroll_x;                       // horizontal scroll in pixels
     i32 token;                          // token cursor on the cursor line (index into its tokens), -1 = none
     Highlight hl;
+    // C mode (clisting_view.cpp): the whole program decompiled. Positions are (function index, line in it) so lines
+    // that change height above them (estimates replaced by real text) don't move the view.
+    bool c_mode;
+    u32 c_func, c_line;                 // cursor
+    u32 c_top_func, c_top_line;         // first visible line
+    i32 c_tok;                          // token cursor on the cursor line, -1 = none
+    Rva c_synced;                       // `cursor` the C position was last derived from / written to
+    f32 c_scroll_x;
 };
 
 // Keyboard selection of a list panel (row index into what the panel shows).
@@ -116,7 +124,7 @@ void edit_ui_draw();                    // their popups, the palette and the com
 const char* edit_ui_state();            // dev: open popup ("rename", "comment", "palette", ...) or "-"
 enum EditPopup : u8 { EP_RENAME, EP_COMMENT_EOL, EP_COMMENT_PRE, EP_COMMENT_DECOMP, EP_PROTO, EP_DATA_TYPE, EP_ARRAY, EP_VAR, EP_COUNT };
 // EditPopup at `target`; EP_ARRAY: `prefill` = element count, `aux` = element type; EP_VAR: target = function
-// start, `aux` = decompiler variable id (decimal; applied through g_decomp_rename_var).
+// start, `aux` = the decompiler variable key (DecompOut.var_keys; applied with decomp_rename_var_key).
 void edit_ui_open_popup(u8 which, Rva target, const char* prefill = nullptr, const char* aux = nullptr);
 // ---- MCP named-pipe host (host_ui.cpp): agents run commands in this GUI's session ----
 void host_ui_start();
@@ -149,7 +157,7 @@ void listing_context_menu(Rva item);    // right-click menu of a listing line (p
 // ---- import / export (export_ui.cpp) and loading (load_ui.cpp) ----
 enum FileDialogKind : u8 {
     FD_NONE, FD_DIFF, FD_OPEN_AS, FD_EXPORT_LISTING, FD_EXPORT_JSON, FD_EXPORT_BINEXPORT, FD_EXPORT_PATCHED,
-    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_COUNT
+    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_SAVE_PROJECT, FD_COUNT
 };
 void ui_request_file_dialog(u8 kind);   // the shell runs the OS dialog between frames, then views_file_chosen
 bool export_ui_save(u8 kind, const wchar_t* path);      // FD_EXPORT_* / FD_IMPORT_SYMBOLS
@@ -170,6 +178,19 @@ void decomp_view_draw();
 void il_view_draw();
 bool decomp_ui_command(u8 cmd);         // keys with the Decompiler focused; false = not handled there
 void decomp_ui_shutdown();
+// C listing (clisting_view.cpp): background decompiles on the same worker, after the Decompiler panel's job.
+struct DecompOut;
+struct DcTok;
+u32 decomp_ui_key(const Session* s);           // results are current while this stays the same (types, renames)
+void decomp_ui_request(Session* s, const u32* funcs, u32 count);   // replaces the pending requests (front first)
+// Hands finished requests to fn (which may take over `out`: zero it then). Returns how many.
+typedef void (*DecompDoneFn)(void* user, const Analysis* an, u32 func, u32 key, bool ok, DecompOut* out);
+u32 decomp_ui_take(DecompDoneFn fn, void* user);
+const char* decomp_ui_token_text(const Session* s, const DecompOut* o, const DcTok& t);   // user names for addresses
+u32 decomp_ui_token_color(u8 kind);            // ImU32 of a DcTokKind
+bool decomp_ui_token_names_address(const DcTok& t);
+// Renames a decompiler variable by its key (DecompOut.var_keys): stack slot -> set_stack_var, else rename_var.
+bool decomp_rename_var_key(Rva func, const char* key, const char* name);
 // The database lock: the UI thread holds it while it runs (main loop), the decompiler worker takes it for prototype
 // lookups. Released around message waits and Present.
 void ui_db_lock();
@@ -198,12 +219,22 @@ void project_ui_close();
 bool project_ui_follow(Rva insn, Rva target);
 void project_view_draw();
 const char* project_ui_state();                // dev
+bool project_ui_save_as(const char* path8);    // FD_SAVE_PROJECT result: the project at that path, saved
+// Initial path for the Save project dialog: the main program's folder, "<program>.pgproj" (or the current path).
+bool project_ui_default_path(char* out, u32 cap);
 // ---- stack frame (frame_ui.cpp): slots of the cursor's function, named / typed as UT_STACKVAR records ----
 void frame_view_draw();
+
+// ---- listing C mode (clisting_view.cpp): the whole program decompiled, in a listing instance ----
+void clisting_view_draw(Nav* nv, u32 inst);    // inside the listing window, below its toolbar
+bool clisting_command(Nav* nv, u8 cmd);        // keys while that listing is in C mode; false = not handled there
+const char* clisting_state(const Nav* nv);     // dev
+void clisting_shutdown();
 
 // ---- panels (one file each) ----
 void listing_view_draw(u32 instance);
 void listing_view_command(u8 cmd);      // movement / follow / copy in the focused listing
+void listing_view_toggle_c();           // the active listing: disassembly <-> C, same function and statement
 void listing_preview_tooltip(Rva rva);  // hover preview of a target: its first listing lines
 // Library of a signature match ("C:\...\libcmt.lib(obj)" -> "libcmt.lib"): start and length in `lib`.
 inline const char* sig_lib_name(const char* lib, u32* len) {

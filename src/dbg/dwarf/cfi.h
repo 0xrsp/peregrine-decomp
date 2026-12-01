@@ -1,5 +1,5 @@
 #pragma once
-// Call frame information (PLAN.md §6.11): .eh_frame (+ .eh_frame_hdr) and .debug_frame CIEs / FDEs, the CFA rule
+// Call frame information (DESIGN.md §6.11): .eh_frame (+ .eh_frame_hdr) and .debug_frame CIEs / FDEs, the CFA rule
 // interpreter, and C++ exception tables (.gcc_except_table LSDAs). Input: raw sections (elf_sections.h).
 //   (a) function starts for analysis seeds: eh_frame_function_starts
 //   (b) CFA / saved-register rules at an address: cfi_row_at

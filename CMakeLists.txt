@@ -46,7 +46,7 @@ target_compile_options(imgui PRIVATE /W0)
 target_link_libraries(imgui PRIVATE pg_flags)
 
 # Core: everything that isn't UI (shared by GUI, CLI and tests). Each area is one directory under src/, picked up by
-# glob so parallel work on different areas never touches this file (PLAN.md §12).
+# glob so parallel work on different areas never touches this file (DESIGN.md §12).
 set(PG_CORE_DIRS core fmt arch analysis dbg demangle types sig db api mcp ir decomp graph diff export search)
 set(PG_CORE_GLOBS "")
 foreach(dir ${PG_CORE_DIRS})

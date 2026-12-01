@@ -1,6 +1,6 @@
 #pragma once
 // Format-neutral loaded image: what a loader (PE now, ELF later) produces. Read-only after load.
-// Names point into `mem` or the program arena (they become string-pool offsets with the database, PLAN.md §6.2).
+// Names point into `mem` or the program arena (they become string-pool offsets with the database, DESIGN.md §6.2).
 #include "core/types.h"
 
 struct Arena;

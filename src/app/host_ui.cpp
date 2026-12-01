@@ -1,4 +1,4 @@
-// MCP named-pipe host of the GUI (PLAN.md §6.9): `peregrine-cli mcp --attach` bridges an agent to this process.
+// MCP named-pipe host of the GUI (DESIGN.md §6.9): `peregrine-cli mcp --attach` bridges an agent to this process.
 // Each request arrives on a pipe-client thread, which queues a job and waits; the UI thread runs the queue between
 // frames with the current file's command context (source AGENT, so edits are marked and undoable), then wakes the
 // client. On shutdown the client stops waiting and takes back a job the UI never started, so mcp_host_stop (called

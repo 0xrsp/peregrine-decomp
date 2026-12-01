@@ -1,5 +1,5 @@
 #pragma once
-// PE extras for the Info / triage view (PLAN.md §6.10, M4): resource tree + decoders (version info, manifest, string
+// PE extras for the Info / triage view (DESIGN.md §6.10, M4): resource tree + decoders (version info, manifest, string
 // tables, icons / group icons, dialogs), Rich header (comp ids + tool names), overlay, Authenticode certificate table
 // (signer / issuer common names from the PKCS#7 blob) and the CLR header (managed / mixed-mode detection).
 // Everything is parsed on demand from a loaded PE Image; all strings are UTF-8 in the arena.

@@ -1,4 +1,4 @@
-// Format detection and loader dispatch (PLAN.md §6.10).
+// Format detection and loader dispatch (DESIGN.md §6.10).
 #include "fmt/image.h"
 #include "fmt/raw.h"
 #include <stdio.h>

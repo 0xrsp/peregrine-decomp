@@ -1,5 +1,5 @@
 #pragma once
-// Windows analysis depth (PLAN.md §6.5 passes 5, 6, 10, 12; M4): recovered jump tables, exception-handling metadata
+// Windows analysis depth (DESIGN.md §6.5 passes 5, 6, 10, 12; M4): recovered jump tables, exception-handling metadata
 // (x86 SEH scope tables, x64 C scope tables, MSVC C++ FuncInfo), MSVC RTTI classes / vtables, stack frames, and
 // auto labels for the metadata structures. Flat tables of one analysis generation; ids are indices.
 #include "core/types.h"

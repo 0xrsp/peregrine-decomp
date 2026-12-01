@@ -93,7 +93,7 @@ NOINLINE long long dc_struct(struct dc_rec* r, int add) {
 NOINLINE size_t dc_len(const char* s) { return strlen(s) * 2; }
 NOINLINE size_t dc_len2(const char* s) { return dc_len(s) + 1; }
 
-// Output passes and inlining (PLAN.md §6.6 "Output passes"): a getter of a global, a getter of a constant, a forwarding
+// Output passes and inlining (DESIGN.md §6.6 "Output passes"): a getter of a global, a getter of a constant, a forwarding
 // wrapper, a void wrapper, a small single-exit callee, and their user.
 static int g_dc_counter = 5;
 NOINLINE int dc_get_counter(void) { return g_dc_counter; }

@@ -1,4 +1,4 @@
-// x86 -> PIR (PLAN.md §6.6 step 1). Every instruction of the function is re-decoded with full operands and lifted
+// x86 -> PIR (DESIGN.md §6.6 step 1). Every instruction of the function is re-decoded with full operands and lifted
 // into ops over full registers (sub-registers become TRUNC / INSERT / ZEXT), stack slots (offsets from the entry
 // stack pointer, so the stack pointer itself never appears) and one memory space. Flags are only materialized when
 // a later instruction reads them, as one producer op that comparisons fold into. Unknown instructions become

@@ -1,5 +1,5 @@
 #pragma once
-// Call graph panels (PLAN.md §6.7): "Call graph" lays out the callers / callees of the function under the cursor up to
+// Call graph panels (DESIGN.md §6.7): "Call graph" lays out the callers / callees of the function under the cursor up to
 // a chosen depth; "Calls" shows the same as two expandable trees (callers, callees), expanded lazily. Both follow the
 // shared cursor (unless unpinned) and report navigation through GraphNav (graph_view.h).
 #include "app/graph_view.h"

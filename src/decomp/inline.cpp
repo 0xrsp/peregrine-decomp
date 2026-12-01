@@ -1,4 +1,4 @@
-// Function inlining, the callee side (PLAN.md §6.6 "Inlining"): a callee is decompiled once per generation (without
+// Function inlining, the callee side (DESIGN.md §6.6 "Inlining"): a callee is decompiled once per generation (without
 // inlining of its own) and its C is classified: a single `return E;`, a single call statement, or single-exit
 // statements ending in one `return`. emit.cpp substitutes the arguments into that text at a call site. Never inlinable:
 // recursive, varargs, EH-bearing callees, bodies with gotos / labels / several returns / struct proposals.

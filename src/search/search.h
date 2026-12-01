@@ -1,5 +1,5 @@
 #pragma once
-// Search over a program (PLAN.md §6.14): byte patterns with wildcards / masks, text (ASCII / UTF-16LE,
+// Search over a program (DESIGN.md §6.14): byte patterns with wildcards / masks, text (ASCII / UTF-16LE,
 // case-insensitive), regular expressions, scalars (operand values), instruction patterns, names and strings.
 // Every search returns a flat array of hits sorted by address (names: by rank), capped by SearchOpts.max_hits;
 // a capped search returns a cursor to continue with (paging for the CLI / MCP / GUI result tables).

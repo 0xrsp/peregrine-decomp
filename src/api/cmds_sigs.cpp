@@ -1,5 +1,5 @@
 // Library signatures: `sigs make` (object files / libraries -> .pgsig), `sigs info` and `apply_sigs` (re-run the
-// analysis with an extra set). PLAN.md §6.13.
+// analysis with an extra set). DESIGN.md §6.13.
 #include "api/api.h"
 #include "sig/sig.h"
 #include <stdio.h>

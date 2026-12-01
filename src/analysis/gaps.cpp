@@ -1,4 +1,4 @@
-// Conservative gap analysis (PLAN.md §6.5 step 7): executable bytes nothing claimed after recursive descent, jump
+// Conservative gap analysis (DESIGN.md §6.5 step 7): executable bytes nothing claimed after recursive descent, jump
 // tables, EH metadata and data pointers. A candidate start must
 //   - follow inter-function padding (int3 / nop / zero bytes) at a 16-byte boundary, or directly follow a flow
 //     terminator (ret / jmp) and start with a frame prologue (unpadded CRT objects put functions back to back;

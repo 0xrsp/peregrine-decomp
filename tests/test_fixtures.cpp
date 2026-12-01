@@ -151,7 +151,7 @@ static void check_dll(Fx* fx) {
     names_free(&idx);
 }
 
-// Thresholds are regression guards at the measured level (docs/PLAN.md section 14). x64 misses: a few tiny CRT
+// Thresholds are regression guards at the measured level (docs/DESIGN.md section 14). x64 misses: a few tiny CRT
 // functions nothing references that gap analysis can't prove (unaligned lambda invokers). x86 misses: x87 math
 // helpers reached through data tables, unpadded CRT functions without a prologue; x86 extras: local calls into
 // blocks of MSVC asm helpers.

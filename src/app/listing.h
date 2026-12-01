@@ -1,5 +1,5 @@
 #pragma once
-// Listing line model (PLAN.md §6.7). The listing shows every byte of every segment as *items* — instructions,
+// Listing line model (DESIGN.md §6.7). The listing shows every byte of every segment as *items* — instructions,
 // strings, pointers, import slots, byte runs (`db` lines, `dup` runs, `dup(?)` for uninitialized memory) — and
 // header lines in front of them: segment headers, function separators, labels (sub_ / loc_ / names) and their
 // xrefs. No ImGui in here (the tests compile it).

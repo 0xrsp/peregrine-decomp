@@ -193,7 +193,7 @@ TEST(test_sigs_bundled, "sigs bundled msvc sets on the pe fixtures") {
                 }
             }
         }
-        // exit: the static CRT's exit can't be proven noreturn from its code (PLAN.md §10); the signature knows.
+        // exit: the static CRT's exit can't be proven noreturn from its code (DESIGN.md §10); the signature knows.
         const Symbol* ex = program_symbol_named(&truth, "exit");
         const u32 fe = ex ? an_func_at(&a, ex->rva) : NONE;
         const u32 fe0 = ex ? an_func_at(&a0, ex->rva) : NONE;

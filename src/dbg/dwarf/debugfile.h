@@ -1,5 +1,5 @@
 #pragma once
-// Separate debug files (PLAN.md §6.11): .gnu_debuglink (name + CRC32), build-id trees
+// Separate debug files (DESIGN.md §6.11): .gnu_debuglink (name + CRC32), build-id trees
 // (<root>/.build-id/xx/yyyy.debug) and Mach-O dSYM bundles (X.dSYM/Contents/Resources/DWARF/X). Local paths only
 // (debuginfod: Later). Paths are UTF-8.
 #include "dbg/dwarf/elf_sections.h"

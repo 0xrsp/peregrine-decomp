@@ -1,5 +1,5 @@
 #pragma once
-// ar archives (PLAN.md §6.10): GNU / SysV and BSD `ar` (.a) and MSVC .lib (linker members, long names, short import
+// ar archives (DESIGN.md §6.10): GNU / SysV and BSD `ar` (.a) and MSVC .lib (linker members, long names, short import
 // objects). Members are listed for the member browser and opened one at a time through LoadOptions.member.
 #include "fmt/image.h"
 

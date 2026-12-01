@@ -1,5 +1,5 @@
 #pragma once
-// DWARF 2-5 reader (PLAN.md §6.11). Input: raw section byte ranges (elf_sections.h), so ELF, Mach-O dSYM, PE
+// DWARF 2-5 reader (DESIGN.md §6.11). Input: raw section byte ranges (elf_sections.h), so ELF, Mach-O dSYM, PE
 // (MinGW) and split .dwo files all go through the same code. Output: flat, POD tables in one arena, linked by
 // u32 ids (DW_NONE = none), names as offsets into one string pool (0 = ""). Nothing points into the input.
 //

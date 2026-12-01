@@ -1,4 +1,4 @@
-// Cross-program commands (PLAN.md §6.15): the programs of the context's project with their dependencies, import ->
+// Cross-program commands (DESIGN.md §6.15): the programs of the context's project with their dependencies, import ->
 // export resolution, switching to another program. `xrefs --project` (cmds_code.cpp) adds callers from other
 // programs. Without a .pgproj the context uses an implicit project: the binary + its dependencies next to it.
 #include "api/api.h"

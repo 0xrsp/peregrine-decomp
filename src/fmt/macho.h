@@ -1,5 +1,5 @@
 #pragma once
-// Mach-O side tables (PLAN.md §6.1, §6.10): what the format-neutral Image doesn't hold — load commands, the
+// Mach-O side tables (DESIGN.md §6.1, §6.10): what the format-neutral Image doesn't hold — load commands, the
 // segment / section layout, dylibs, compact unwind entries and the ObjC runtime metadata. Built by macho_load
 // into the program arena; `Image.macho` points at it (null for other formats).
 #include "fmt/image.h"

@@ -1,4 +1,4 @@
-// Projects in the GUI (PLAN.md §6.15): one Workspace for the open .pgproj (or an implicit project: the current file +
+// Projects in the GUI (DESIGN.md §6.15): one Workspace for the open .pgproj (or an implicit project: the current file +
 // the libraries next to it). Tabs showing a program of the project lend it their live program / analysis / database
 // (ws_attach + ws_install_hooks, refreshed every frame by project_ui_sync), so import slots show the library's names.
 // Following an import (or a call / thunk through one) opens the library's tab at the export; the Project panel lists

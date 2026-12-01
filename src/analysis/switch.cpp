@@ -1,4 +1,4 @@
-// Jump tables behind indirect jumps through a register or a non-absolute memory operand (PLAN.md §6.5 step 5):
+// Jump tables behind indirect jumps through a register or a non-absolute memory operand (DESIGN.md §6.5 step 5):
 //   MSVC x64     lea rdx, [__ImageBase]; mov ecx, [rdx+rax*4+table_rva]; add rcx, rdx; jmp rcx
 //   clang / GCC  lea rcx, [table]; movsxd rax, [rcx+rax*4]; add rax, rcx; (notrack) jmp rax
 //   two-level    movzx eax, byte [rdx+rax+index_rva]; mov ecx, [rdx+rax*4+table_rva]; ...

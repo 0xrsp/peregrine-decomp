@@ -1,5 +1,5 @@
 #pragma once
-// MCP over a named pipe, so an agent can work in the session the user is looking at (PLAN.md §6.9):
+// MCP over a named pipe, so an agent can work in the session the user is looking at (DESIGN.md §6.9):
 // the GUI calls mcp_host_start; `peregrine-cli mcp --attach [pid]` bridges the agent's stdio to the pipe.
 // Each pipe client gets its own McpServer state; every message runs through the front end's with_ctx callback,
 // which executes it with the front end's command context on the thread that owns it (the GUI: its UI thread

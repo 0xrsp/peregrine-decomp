@@ -1,5 +1,5 @@
 #pragma once
-// Program database: the user's work on one program (PLAN.md §6.2, §6.3). User tables are never touched by
+// Program database: the user's work on one program (DESIGN.md §6.2, §6.3). User tables are never touched by
 // re-analysis; the effective view is the user overlay over the auto-analysis (db_name_at, db_comment_at, ...).
 // Every edit is an Op in an undo log with its source (GUI / CLI / agent), so agent edits are reviewable and
 // undoable. Not thread-safe: the owner serializes access (the GUI runs MCP commands on its UI thread).

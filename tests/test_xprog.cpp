@@ -1,4 +1,4 @@
-// Cross-program navigation (PLAN.md §6.15): projects with dependencies, import -> export links across programs,
+// Cross-program navigation (DESIGN.md §6.15): projects with dependencies, import -> export links across programs,
 // callers from other programs, names / prototypes flowing from a library to its callers, the commands and MCP.
 #include "test.h"
 #include "api/api.h"

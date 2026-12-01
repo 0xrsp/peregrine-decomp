@@ -1,5 +1,5 @@
 #pragma once
-// One open file in the GUI: its program, database (user edits, .pgdb) and analysis generations (PLAN.md §6.4).
+// One open file in the GUI: its program, database (user edits, .pgdb) and analysis generations (DESIGN.md §6.4).
 // Auto-analysis and the listing line index run on a worker thread into a fresh generation; the UI thread adopts it
 // between frames (session_poll), so drawing never takes a lock. With the UI as the only reader, the old generation
 // can be freed at that point. Several sessions can be open at once (one per file tab).

@@ -1,5 +1,5 @@
 #pragma once
-// UEFI firmware (PLAN.md §6.10): firmware volumes (FFS v2 / v3 files and sections, compressed and GUID-defined
+// UEFI firmware (DESIGN.md §6.10): firmware volumes (FFS v2 / v3 files and sections, compressed and GUID-defined
 // sections decoded, nested volumes), capsules, TE images, and the GUID name database. Each PE / TE module found can
 // be opened as a program with program_open_buffer(module.data, module.size, ..., {format = module.format}); the bytes
 // live in the arena passed to uefi_parse.

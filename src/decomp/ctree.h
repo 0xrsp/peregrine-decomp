@@ -1,5 +1,5 @@
 #pragma once
-// Internal to decomp/: the statement tree between structuring and printing (PLAN.md §6.6 "Output passes").
+// Internal to decomp/: the statement tree between structuring and printing (DESIGN.md §6.6 "Output passes").
 // The structurer (emit.cpp) builds nodes whose expressions are token runs; the readability passes (cpasses.cpp)
 // rewrite the tree (for loops, ternaries, guard clauses, gotos, declaration placement); the printer (ctree.cpp) lays
 // it out as DecompOut tokens + lines (indentation, braces, else-if chains, the line map).

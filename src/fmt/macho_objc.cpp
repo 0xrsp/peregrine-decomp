@@ -1,4 +1,4 @@
-// ObjC runtime metadata (objc2 ABI, PLAN.md §6.10): classes and categories from __objc_classlist /
+// ObjC runtime metadata (objc2 ABI, DESIGN.md §6.10): classes and categories from __objc_classlist /
 // __objc_catlist, class_ro_t, method lists (pointer and relative forms), ivars, properties, selector / class
 // references, __cfstring literals and objc_msgSend selector stubs. Method implementations become function
 // symbols named "-[Class sel]" / "+[Class sel]" (analysis seeds); references get selRef_ / classRef_ names.

@@ -1,4 +1,4 @@
-// Block order for the structurer (PLAN.md §6.6 "Structuring"). The structurer turns contiguous ranges of this order
+// Block order for the structurer (DESIGN.md §6.6 "Structuring"). The structurer turns contiguous ranges of this order
 // into if / else, loop, switch and try statements and falls back to gotos; address order puts join blocks, shared
 // tails and cold paths wherever the compiler laid them out, so it is reordered into a loop-aware topological order.
 #include "decomp/order.h"

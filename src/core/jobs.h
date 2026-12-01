@@ -1,5 +1,5 @@
 #pragma once
-// Minimal fork / join for independent analysis passes (PLAN.md §6.4): one Win32 thread per job, started and joined
+// Minimal fork / join for independent analysis passes (DESIGN.md §6.4): one Win32 thread per job, started and joined
 // explicitly. A job only touches data no other running code writes; arenas are not shared between jobs.
 #include "core/types.h"
 

@@ -1,4 +1,4 @@
-// Overlapping instruction streams (anti-disassembly, PLAN.md §1.1 "overlapping-instruction handling"): when a flow
+// Overlapping instruction streams (anti-disassembly, DESIGN.md §1.1 "overlapping-instruction handling"): when a flow
 // reaches a byte inside an instruction the main stream already decoded (or would decode an instruction running into
 // one), the other stream is decoded here instead of being dropped. Its instructions go to Builder.overlaps (their
 // bytes get BF_OVERLAP); as soon as it reaches bytes nobody owns it rejoins normal decoding (push_work), and when it

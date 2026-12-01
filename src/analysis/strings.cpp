@@ -1,4 +1,4 @@
-// String literals (PLAN.md §6.5 step 9): NUL-terminated ASCII and UTF-16LE runs in initialized, non-executable
+// String literals (DESIGN.md §6.5 step 9): NUL-terminated ASCII and UTF-16LE runs in initialized, non-executable
 // data. Minimum 4 characters, or 2 when something references the start. Plain loops for now; an AVX2 scanner
 // comes when profiling says so.
 #include "analysis/internal.h"

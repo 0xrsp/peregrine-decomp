@@ -1,7 +1,7 @@
 # Managed, bytecode and packaged formats — plan
 
-Living doc, same rules as [PLAN.md](PLAN.md) (terse, decisions dated, measured numbers once they exist).
-Written 2026-12-01. It replaces the "Managed / bytecode formats" bullet of PLAN.md §1.2: the formats below are
+Living doc, same rules as [DESIGN.md](DESIGN.md) (terse, decisions dated, measured numbers once they exist).
+Written 2026-12-01. It replaces the "Managed / bytecode formats" bullet of DESIGN.md §1.2: the formats below are
 now in scope, scheduled after M12 as M13–M18 (§4).
 
 ## 1. Scope
@@ -45,7 +45,7 @@ Tiers used below:
 **Out of scope** (decided 2026-12-01, not planned at any tier): decompiling Python, NSIS or Inno Setup scripts;
 Inno Pascal Script (IFPS) bytecode; Ruby YARV bytecode; V8 bytecode / code cache; JS deobfuscation;
 deobfuscation of .NET / Java / Android obfuscators (detected and flagged only); ART `.oat` / `.vdex`; ARM code
-inside apks or IL2CPP Android builds (x86 only, PLAN.md §1.2). More candidates that were considered: §7.
+inside apks or IL2CPP Android builds (x86 only, DESIGN.md §1.2). More candidates that were considered: §7.
 
 ## 2. Design
 
@@ -182,7 +182,7 @@ struct MRes    { u32 name; Rva rva; u32 size; u8 kind; };                // embe
 ### 2.8 Lifting to PIR (T4, group A)
 
 Group A is chosen because each VM maps onto PIR with a new front end only; SSA, data-flow passes, structuring,
-variables and the token emitter (PLAN.md §6.6) are reused.
+variables and the token emitter (DESIGN.md §6.6) are reused.
 
 | VM | Lift | Types |
 |---|---|---|
@@ -225,7 +225,7 @@ Same rules as every loader (CLAUDE.md): every offset and size bounds-checked, wa
 Additional limits for these formats: one decompression budget per opened file (ratio and absolute cap, default
 4 GiB unpacked) against zip / LZMA bombs; container nesting depth 8; recursion depth cap for Python `marshal`,
 binary XML, custom-attribute blobs and generic signatures; cycle checks for metadata links (type `extends`
-chains, nested types, dex class hierarchy). The fuzzers (PLAN.md §11) get one mutation target per new parser.
+chains, nested types, dex class hierarchy). The fuzzers (DESIGN.md §11) get one mutation target per new parser.
 
 ## 3. Formats
 
@@ -239,7 +239,7 @@ Each section: **Detect**, then the tiers that apply, **Tests**, **Pitfalls**.
 - **T2**: sections (type, import, function, table, memory, global, export, start, element, code, data,
   datacount, tag), custom sections: `name` (module / function / local / label / type / global names), `producers`
   (toolchain: Emscripten / rustc / clang / Go / AssemblyScript), `target_features`, `sourceMappingURL`, DWARF
-  custom sections → the existing DWARF reader (PLAN.md §6.11).
+  custom sections → the existing DWARF reader (DESIGN.md §6.11).
 - **T3**: decoder for MVP + sign-extension, saturating conversions, multi-value, bulk memory, reference types,
   SIMD (`0xFD`), threads / atomics (`0xFE`), exceptions (`try_table` and legacy `try` / `catch`), tail calls,
   memory64, multi-memory; GC (`0xFB`) Later. Text-format-style listing, `br_table` as a switch, structured
@@ -501,7 +501,7 @@ custom actions open as native programs (group B).
 
 ## 4. Milestones
 
-After M12 (PLAN.md §8), each with tests passing and §14 numbers before it is marked done.
+After M12 (DESIGN.md §8), each with tests passing and §14 numbers before it is marked done.
 
 - **M13 — Foundations**: ISA table + `IsaRange` + `Func.isa`, x86 passes gated by ISA; module tables (§2.5) and
   their mapping into symbols / imports / classes / strings; bundle images with long segment names + layout
@@ -557,7 +557,7 @@ After M12 (PLAN.md §8), each with tests passing and §14 numbers before it is m
 
 ## 6. Open questions
 
-- Decompiler output for group A (T4): C-like pseudocode with managed call syntax (keeps PLAN.md §1.2 "C output
+- Decompiler output for group A (T4): C-like pseudocode with managed call syntax (keeps DESIGN.md §1.2 "C output
   only") or C# / Java printers? Decide before the first T4 work on CIL. Wasm stays C either way.
 - Brotli decoder for `pkg --compress Brotli` (own decoder ~1.5k lines with its static dictionary) or flag as
   unsupported?

@@ -1,6 +1,6 @@
 #pragma once
 // x86 / x86-64 decoding and formatting on top of Zydis. Zydis types stay inside x86.cpp: tables store the
-// compact Insn below and re-decode when they need operands or text (PLAN.md §5).
+// compact Insn below and re-decode when they need operands or text (DESIGN.md §5).
 #include "core/types.h"
 #include "fmt/image.h"
 
@@ -38,7 +38,7 @@ void x86_init();        // once, before any other call; afterwards everything he
 // Returns its length, or 0 when the bytes don't decode (then `out` is a 1-byte FLOW_INVALID record).
 u32 x86_decode(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, Insn* out);
 
-// x86-16 (real mode, PLAN.md §5): addresses are linear (seg * 16 + off). With a known code segment (linear base
+// x86-16 (real mode, DESIGN.md §5): addresses are linear (seg * 16 + off). With a known code segment (linear base
 // cs_base, from analysis that tracks CS after far transfers) near branch targets wrap inside its 64 KiB; with
 // X86_CS_UNKNOWN (what x86_decode passes) they are linear next + displacement, right unless code relies on IP
 // wrap-around. Absolute memory operands are DS offsets taken from the 64 KiB-aligned window of the instruction

@@ -1,5 +1,5 @@
 #pragma once
-// Raw / firmware images (PLAN.md §6.10): flat binaries, Intel HEX, S-records, MBR / VBR boot sectors, legacy option
+// Raw / firmware images (DESIGN.md §6.10): flat binaries, Intel HEX, S-records, MBR / VBR boot sectors, legacy option
 // ROMs, BIOS / flash images (reset vector), and containers opened through a member (zip, UEFI volumes / capsules).
 // raw_load (fmt/image.h) picks the kind from LoadOptions + raw_detect; the pieces are exposed for the load dialog,
 // the CLI and tests.

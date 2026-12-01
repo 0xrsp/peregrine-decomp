@@ -1,4 +1,4 @@
-# Cross-program fixtures (projects, PLAN.md §6.15): an exe importing the dll fixture's exports through its import
+# Cross-program fixtures (projects, DESIGN.md §6.15): an exe importing the dll fixture's exports through its import
 # library (lld writes dll_<arch>_o2.lib next to the dll). The link has to wait for the dll, so the dependency is
 # appended to pg_fixture's command.
 foreach(arch x64 x86)

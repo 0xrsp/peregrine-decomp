@@ -1,5 +1,5 @@
 #pragma once
-// Layered (Sugiyama) layout of a directed graph with sized nodes (PLAN.md §6.7 Graph): cycle removal by DFS back
+// Layered (Sugiyama) layout of a directed graph with sized nodes (DESIGN.md §6.7 Graph): cycle removal by DFS back
 // edges, longest-path layering with a sinking pass, dummy nodes for long edges, barycenter crossing reduction,
 // Brandes-Köpf x coordinates and orthogonal edge routing through horizontal tracks between the layers.
 // Used for CFGs (nodes = blocks) and call graphs (nodes = functions). Deterministic; plain arrays out.

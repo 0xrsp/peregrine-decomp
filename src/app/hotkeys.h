@@ -1,6 +1,6 @@
 #pragma once
 // Keyboard shortcuts: one static table maps key chords to GUI commands. views.cpp dispatches it every frame; the
-// menus and the F1 window print their keys from it, and README.md lists the same table — keep them in sync.
+// menus and the F1 window print their keys from it (README.md lists only a few main keys).
 // (GUI commands are not the api/ command table rows: those run through the palette, Ctrl+Shift+P.)
 #include "core/types.h"
 

@@ -1,4 +1,4 @@
-// Console front end over the command table (src/api/, PLAN.md §9): every registered row is a subcommand,
+// Console front end over the command table (src/api/, DESIGN.md §9): every registered row is a subcommand,
 // plus `mcp` (MCP server on stdio, or --attach to a running GUI) and `help`.
 #include "api/api.h"
 #include "mcp/host.h"

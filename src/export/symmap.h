@@ -1,5 +1,5 @@
 #pragma once
-// Symbol-map import (PLAN.md §6.14): MSVC / lld-link `.map` files, `nm` output (`addr T name`) and plain
+// Symbol-map import (DESIGN.md §6.14): MSVC / lld-link `.map` files, `nm` output (`addr T name`) and plain
 // `address name` lists → a flat (va, name) array the database applies as user names (M3).
 #include "core/vec.h"
 #include "fmt/image.h"

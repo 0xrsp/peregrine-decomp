@@ -1,4 +1,4 @@
-// Value-set analysis (bounded, intra-procedural) for indirect jumps and calls (PLAN.md §6.5 "later passes", §6.6).
+// Value-set analysis (bounded, intra-procedural) for indirect jumps and calls (DESIGN.md §6.5 "later passes", §6.6).
 //
 // The jump target is an expression over one bounded variable: the index of a table. Bounds come from the dominating
 // conditional branches (`if (idx > 8) goto default` makes idx <= 8 on the other edge); the target expression is then

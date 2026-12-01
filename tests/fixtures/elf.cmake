@@ -1,4 +1,4 @@
-# ELF / COFF object / archive fixtures (PLAN.md §11, M9). Freestanding sources (no libc) built with clang + ld.lld
+# ELF / COFF object / archive fixtures (DESIGN.md §11, M9). Freestanding sources (no libc) built with clang + ld.lld
 # for x86-64 and i386: static executables (with symbols, stripped, stripped without unwind tables), PIE, a shared
 # object with symbol versions, a dynamically linked PIE (PLT / GOT / IRELATIVE / init_array), relocatable objects
 # and ar archives; COFF objects (normal + bigobj) from clang-cl and .lib archives / an import library from llvm-lib.

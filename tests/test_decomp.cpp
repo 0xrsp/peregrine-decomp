@@ -200,7 +200,7 @@ TEST(test_decomp_semantics, "decomp semantics") {
     }
 }
 
-// ---- output passes and inlining (PLAN.md §6.6 "Output passes") ----
+// ---- output passes and inlining (DESIGN.md §6.6 "Output passes") ----
 
 namespace {
 struct InlEnv {

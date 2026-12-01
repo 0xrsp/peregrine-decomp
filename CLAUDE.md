@@ -2,8 +2,10 @@
 
 Native Windows reverse-engineering tool (disassembler + analysis + decompiler) with a GUI, a CLI and an MCP
 server for agents. C++ / CMake / clang-cl, Zydis for x86 decoding, Dear ImGui (docking) for the GUI.
-Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read it first and keep it updated
-(decision log, open questions, measured notes). Conventions follow `K:\source\ez-pc-bench`.
+Architecture and knowledge live in [docs/DESIGN.md](docs/DESIGN.md) — read it first and keep it updated
+(decision log §12, measured notes §14); source comments cite its sections. What is left to do (and the open
+questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them when they land. Conventions follow
+`K:\source\ez-pc-bench`.
 
 ## Git
 
@@ -43,7 +45,7 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
 
 ## Build
 
-- CMake + Ninja + clang-cl + lld (see PLAN.md §3), no vcvars needed:
+- CMake + Ninja + clang-cl + lld (see DESIGN.md §3), no vcvars needed:
   `cmake --preset release` then `cmake --build --preset release -- -j 6` (or `debug`). Keep `-j 6` and never
   run two heavy builds at once.
 - Keep both presets warning-free.
@@ -51,7 +53,7 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
   `-v` lists every missed / extra function, `--fuzz N [seed]` for a long fuzz run). Fixtures in
   `tests/fixtures/` are compiled by the build (x64 / x86, /O2 / /Od) with maps and PDB symbol dumps
   (`llvm-pdbutil`). When analysis accuracy changes, update the thresholds in `tests/test_fixtures.cpp` and the
-  numbers in PLAN.md §14. Must pass before committing a finished milestone.
+  numbers in DESIGN.md §14. Must pass before committing finished work.
 - Verify with the CLI: `peregrine-cli info <file>` (directories, analysis summary, timings), `funcs`,
   `disasm <file> [--at <va|name>] [--count N | --func]`, `xrefs <file> <va|name>`, `strings`, `imports`,
   `exports`, `segments` (`--filter S` on lists).
@@ -59,7 +61,7 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
   `app/views.*`.
 - Screenshots of the GUI for checking: capture only the app window (PrintWindow), never the whole screen.
 - Hotkeys: one table in `src/app/hotkeys.cpp` (commands, chords, scopes). The menus and the F1 window print
-  from it; README.md has the same tables — change both together.
+  from it; README.md lists only a few main keys — keep those in step when one of them changes.
 - Test GUI keys with the dev flags, not a real keyboard:
   `peregrine.exe <file> --keys "G type:<addr> Enter @ Alt+Left @" --state-out <file> --exit` (`@` = state line).
   Never read the user's clipboard (scripts capture copies internally) and never close a Peregrine window the

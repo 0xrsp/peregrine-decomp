@@ -1,5 +1,5 @@
 #pragma once
-// Exports (PLAN.md §6.14): listing text, C header / pseudo-C (hooks for the types and decompiler areas), project
+// Exports (DESIGN.md §6.14): listing text, C header / pseudo-C (hooks for the types and decompiler areas), project
 // JSON and BinExport2 (BinDiff). Everything is written into an OutBuf the caller saves or streams.
 #include "analysis/analysis.h"
 #include "core/vec.h"

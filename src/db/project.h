@@ -1,5 +1,5 @@
 #pragma once
-// Project files (PLAN.md §6.15): a small JSON file listing programs; each program keeps its own .pgdb.
+// Project files (DESIGN.md §6.15): a small JSON file listing programs; each program keeps its own .pgdb.
 //   { "format": "peregrine-project", "version": 1,
 //     "programs": [ { "name": "app.exe", "path": "app.exe", "db": "app.exe.pgdb" },
 //                   { "name": "libc.a(printf.o)", "path": "libc.a", "member": "printf.o", "db": "libc.a#printf.o.pgdb" } ] }

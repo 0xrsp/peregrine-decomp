@@ -1,4 +1,4 @@
-// Analysis depth (PLAN.md §8 M4): jump tables, gap analysis, EH metadata, RTTI, stack frames on the fixtures.
+// Analysis depth (DESIGN.md §8 M4): jump tables, gap analysis, EH metadata, RTTI, stack frames on the fixtures.
 #include "test.h"
 #include "api/api.h"
 #include "arch/x86_ops.h"

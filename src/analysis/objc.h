@@ -1,5 +1,5 @@
 #pragma once
-// objc_msgSend call sites with a known selector (PLAN.md §6.5 Mach-O, §6.6 ObjC sends): for the listing and the
+// objc_msgSend call sites with a known selector (DESIGN.md §6.5 Mach-O, §6.6 ObjC sends): for the listing and the
 // decompiler. Built at the end of analysis_run for Mach-O images with ObjC metadata.
 #include "analysis/analysis.h"
 

@@ -1,4 +1,4 @@
-// Function matching between two analyses in rounds (PLAN.md §6.17): unique hashes and names first, then
+// Function matching between two analyses in rounds (DESIGN.md §6.17): unique hashes and names first, then
 // call-graph propagation from matched pairs, then a fuzzy remainder over MinHash LSH candidates.
 // Every round only looks at functions that are still unmatched; ties are broken by function id (deterministic).
 #include "diff/internal.h"

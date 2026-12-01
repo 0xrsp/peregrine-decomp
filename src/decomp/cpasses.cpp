@@ -1,4 +1,4 @@
-// Readability passes over the statement tree (PLAN.md §6.6 "Output passes"). Each one only restructures what the
+// Readability passes over the statement tree (DESIGN.md §6.6 "Output passes"). Each one only restructures what the
 // structurer produced; none reorders or drops side effects:
 //   gotos    - a goto to where control goes anyway (through labels, out of if / else arms) goes; one that leaves the
 //              innermost loop / switch to right after it is a break, one to the end of the loop body a continue; a

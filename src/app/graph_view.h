@@ -1,5 +1,5 @@
 #pragma once
-// Graph panel: the control-flow graph of the function under the shared cursor (PLAN.md §6.7). Blocks are boxes with
+// Graph panel: the control-flow graph of the function under the shared cursor (DESIGN.md §6.7). Blocks are boxes with
 // their disassembly, edges are colored by kind (conditional taken green / not taken red, unconditional blue, back
 // edges thicker). Layouts are cached per (generation, function, font size). views.cpp owns the cursor and history;
 // this panel reports what the user did through GraphNav.

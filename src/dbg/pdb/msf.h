@@ -1,6 +1,6 @@
 #pragma once
 // MSF ("multi-stream file") container of PDB files, version 7.00: a superblock, a block map pointing at the stream
-// directory, and per stream a size + a list of blocks (PLAN.md §6.11). The old 2.00 format (VC++ 6 and older) is
+// directory, and per stream a size + a list of blocks (DESIGN.md §6.11). The old 2.00 format (VC++ 6 and older) is
 // detected and rejected with a message. Every block index and size read from the file is bounds-checked.
 #include "core/types.h"
 

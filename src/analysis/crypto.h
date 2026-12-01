@@ -1,5 +1,5 @@
 #pragma once
-// Crypto constant detection (FindCrypt-like, PLAN.md §1.1 "Analysis"): well-known tables in the image bytes (AES
+// Crypto constant detection (FindCrypt-like, DESIGN.md §1.1 "Analysis"): well-known tables in the image bytes (AES
 // S-boxes / T-tables, DES S-boxes, Blowfish, SHA / MD5 constants and IVs, Keccak, CRC tables, Base64 alphabets,
 // ChaCha sigma, deflate tables; little / big endian, small-value tables also widened) and constants used as
 // instruction immediates (two distinct constants of one algorithm in a function, or one distinctive constant such

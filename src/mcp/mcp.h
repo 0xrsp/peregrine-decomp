@@ -1,5 +1,5 @@
 #pragma once
-// MCP server (PLAN.md §6.9): JSON-RPC 2.0, newline-delimited UTF-8 messages. Lifecycle (initialize /
+// MCP server (DESIGN.md §6.9): JSON-RPC 2.0, newline-delimited UTF-8 messages. Lifecycle (initialize /
 // notifications/initialized), ping, tools/list and tools/call; the tools are the command table rows.
 // Transport-neutral core (mcp_handle) used by the stdio server, the GUI's named-pipe host (host.h) and tests.
 #include "api/api.h"

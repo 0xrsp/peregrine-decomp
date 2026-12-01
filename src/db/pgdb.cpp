@@ -1,4 +1,4 @@
-// .pgdb files (PLAN.md §6.3): header + table directory + raw little-endian POD blobs, 64-byte aligned.
+// .pgdb files (DESIGN.md §6.3): header + table directory + raw little-endian POD blobs, 64-byte aligned.
 // Loading maps the file and copies the user tables out (they are edited afterwards); every offset and size from
 // the file is checked. Saving writes <path>.tmp and renames it over the old file.
 #include "db/db.h"

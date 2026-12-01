@@ -1,5 +1,5 @@
 #pragma once
-// Containers (PLAN.md §6.10): files that hold other files — zip archives, UEFI firmware volumes / capsules, PCI
+// Containers (DESIGN.md §6.10): files that hold other files — zip archives, UEFI firmware volumes / capsules, PCI
 // option ROMs with several images; `ar` archives and fat Mach-O files plug into the same table (fmt/container.cpp).
 // One flat entry list per container (with parent links for trees); members open as programs through
 // program_open_buffer or LoadOptions.member.

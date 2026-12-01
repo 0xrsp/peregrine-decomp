@@ -1,6 +1,6 @@
 #pragma once
 // LSD radix sort on a u32 or u64 key extracted from each element. Stable, O(n), needs a scratch array of the same
-// size. Tables are built by appending and sorted once with this (PLAN.md §5).
+// size. Tables are built by appending and sorted once with this (DESIGN.md §5).
 #include "core/types.h"
 #include <string.h>
 

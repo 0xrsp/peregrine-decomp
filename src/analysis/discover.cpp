@@ -1,4 +1,4 @@
-// Recursive-descent code discovery (PLAN.md §6.5 steps 2-3): decode from every seed, follow direct branches
+// Recursive-descent code discovery (DESIGN.md §6.5 steps 2-3): decode from every seed, follow direct branches
 // and calls, stop at returns, traps, indirect jumps and calls that don't return. Marks the byte map and
 // appends instructions (unsorted; cfg.cpp sorts them).
 #include "analysis/internal.h"

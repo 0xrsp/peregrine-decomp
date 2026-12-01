@@ -1,5 +1,5 @@
 #pragma once
-// PIR: Peregrine's 3-address IR (PLAN.md §6.6). One function at a time; every table is a flat array indexed by u32
+// PIR: Peregrine's 3-address IR (DESIGN.md §6.6). One function at a time; every table is a flat array indexed by u32
 // ids, reused across functions (counts reset, capacity kept). Ops read and write values; before SSA a value may
 // name a storage location (register / stack slot / flags / memory), after SSA every value has one definition.
 #include "analysis/analysis.h"

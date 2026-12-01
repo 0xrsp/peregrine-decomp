@@ -1,4 +1,4 @@
-// Mach-O fixups (PLAN.md §6.10): dyld info rebase / bind opcode streams, LC_DYLD_CHAINED_FIXUPS chains, the
+// Mach-O fixups (DESIGN.md §6.10): dyld info rebase / bind opcode streams, LC_DYLD_CHAINED_FIXUPS chains, the
 // indirect symbol table (stubs, lazy / non-lazy pointers), classic LC_DYSYMTAB relocations and MH_OBJECT section
 // relocations. Rebases become Image.relocs pointer sites, binds become Import records (slot + dylib + name).
 #include "fmt/macho_internal.h"

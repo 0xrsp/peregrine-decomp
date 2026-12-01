@@ -1,5 +1,5 @@
 #pragma once
-// Program diffing (PLAN.md §6.17): per-function features, function matching in rounds, block / instruction diff of
+// Program diffing (DESIGN.md §6.17): per-function features, function matching in rounds, block / instruction diff of
 // a matched pair, and porting annotations from one version to the other.
 // Both analyses must stay alive (and unchanged) while a FeatSet / DiffResult refers to them.
 #include "analysis/analysis.h"

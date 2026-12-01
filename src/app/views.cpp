@@ -910,7 +910,7 @@ static void draw_status_bar() {
     ImGui::End();
 }
 
-// F1: every hotkey from the table, grouped, plus the mouse bindings. README.md has the same list.
+// F1: every hotkey from the table, grouped, plus the mouse bindings (the full list; README.md has only the main keys).
 static void draw_help() {
     if (!s_show_help) return;
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 48.0f, ImGui::GetFontSize() * 40.0f), ImGuiCond_FirstUseEver);

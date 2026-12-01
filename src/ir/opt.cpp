@@ -1,4 +1,4 @@
-// Data-flow passes on SSA (PLAN.md §6.6 step 3), iterated to a fixpoint: copy / constant propagation, constant
+// Data-flow passes on SSA (DESIGN.md §6.6 step 3), iterated to a fixpoint: copy / constant propagation, constant
 // folding and algebraic rules, sub-register narrowing (TRUNC / INSERT / ZEXT), flag folding (a flags producer +
 // condition become one comparison), store-to-load forwarding, loads from read-only data, dead code elimination.
 #include "ir/pir.h"

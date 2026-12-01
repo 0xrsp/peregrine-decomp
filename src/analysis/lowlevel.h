@@ -1,5 +1,5 @@
 #pragma once
-// Low-level code facts of one analysis generation (PLAN.md §6.5 "later passes"):
+// Low-level code facts of one analysis generation (DESIGN.md §6.5 "later passes"):
 //   system calls  — `syscall` / `sysenter` / `int 0x80` / `int 0x2e` / `call gs:[0x10]` (i386 vsyscall) / WoW64
 //                   `call fs:[0xC0]` sites with the number in eax (tracked back through the block and single-
 //                   predecessor blocks) and its name: Linux x86-64 / i386 tables (syscalls_linux.inc); Windows: the

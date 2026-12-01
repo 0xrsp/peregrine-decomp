@@ -1,4 +1,4 @@
-// Compiler idioms on SSA (PLAN.md §6.6 step 3): division / modulo by magic constants and by powers of two, abs,
+// Compiler idioms on SSA (DESIGN.md §6.6 step 3): division / modulo by magic constants and by powers of two, abs,
 // min / max, rotates, and the /GS security cookie.
 //
 // Division is recognized semantically instead of matching each compiler's instruction sequence: an expression whose

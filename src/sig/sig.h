@@ -1,5 +1,5 @@
 #pragma once
-// Library signatures (PLAN.md §6.13): recognise statically linked library functions (CRT, STL, libc) in stripped
+// Library signatures (DESIGN.md §6.13): recognise statically linked library functions (CRT, STL, libc) in stripped
 // binaries by their code. A signature set (.pgsig) is generated from object files / static libraries: per function
 // the first 32 bytes as a masked pattern (relocated operand bytes are wildcards), its length, a hash of the whole
 // body with the relocated bytes zeroed (stronger than FLIRT's CRC of a prefix), a mnemonic hash, the names it

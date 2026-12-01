@@ -1,4 +1,4 @@
-// Exception-handling metadata (PLAN.md §6.5 step 6, §8 M4).
+// Exception-handling metadata (DESIGN.md §6.5 step 6, §8 M4).
 //   x86 SEH:  `push offset scopetable` (inline registration or `push N; push scopetable; call __SEH_prolog4`):
 //             EH4 (16-byte cookie header, records with enclosing level -2) or EH3 records. Filters and __except
 //             bodies are code reached only through the table; __finally blocks are also entered with a local call.

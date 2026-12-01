@@ -1,5 +1,5 @@
 #pragma once
-// Cached auto-analysis (PLAN.md §6.3, §7 "reopen < 200 ms") in `<file>.pgcache` next to the program's `.pgdb`:
+// Cached auto-analysis (DESIGN.md §6.3, §7 "reopen < 200 ms") in `<file>.pgcache` next to the program's `.pgdb`:
 // every Analysis table is saved as a blob with its strings in a pool; reopening maps the file and copies the tables
 // into a fresh arena instead of running the analysis. Adopted only when the key matches: the analysis build id (hash
 // of the core sources), the cache schema, the image bytes as analysed (patches / memory map edits included), image

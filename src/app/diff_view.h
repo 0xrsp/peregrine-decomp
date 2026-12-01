@@ -1,5 +1,5 @@
 #pragma once
-// Diff window (PLAN.md §6.17, M12): matched / unmatched function tables and a side-by-side instruction diff of the
+// Diff window (DESIGN.md §6.17, M12): matched / unmatched function tables and a side-by-side instruction diff of the
 // selected match. The caller owns the DiffResult (and both analyses) and keeps them alive while the window shows.
 #include "diff/diff.h"
 

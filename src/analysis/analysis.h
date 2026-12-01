@@ -1,5 +1,5 @@
 #pragma once
-// Auto-analysis of a loaded Program: one immutable "generation" of tables (PLAN.md §6.2, §6.4).
+// Auto-analysis of a loaded Program: one immutable "generation" of tables (DESIGN.md §6.2, §6.4).
 // analysis_run builds everything into the generation's own arena; afterwards readers on any thread only read.
 #include "analysis/depth.h"
 #include "analysis/program.h"
@@ -41,7 +41,7 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_ORPHAN = 1 << 8,               // code not reachable from any known function start
     FN_JUMP = 1 << 9,                 // jump target that starts after inter-function padding (tail-called leaf)
     FN_SYMBOL = 1 << 10,              // file symbol table / function-starts table (non-PE formats)
-    FN_USER = 1 << 11,                // created by the user (database, PLAN.md §6.2)
+    FN_USER = 1 << 11,                // created by the user (database, DESIGN.md §6.2)
     FN_PDB = 1 << 12,                 // PDB procedure / function public
     FN_GAP = 1 << 13,                 // gap analysis: unclaimed code after padding with a plausible prologue
     FN_VTABLE = 1 << 14,              // slot of an RTTI-described vftable

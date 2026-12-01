@@ -1,5 +1,5 @@
 #pragma once
-// PDB reader (PLAN.md §6.11): MSF container, PDB info stream, DBI (modules, section contributions, section map,
+// PDB reader (DESIGN.md §6.11): MSF container, PDB info stream, DBI (modules, section contributions, section map,
 // optional debug headers incl. section headers + OMAP), publics + globals, per-module CodeView symbols (procedures,
 // frames, locals with def-ranges, blocks, inline sites, thunks, labels, data, UDTs, constants), C13 line info and the
 // TPI / IPI type records. Everything is parsed eagerly into flat tables (ids = indices) living in the Pdb's arena.
@@ -397,7 +397,7 @@ u32 pdb_inline_lines(const Pdb* pdb, u32 site, PdbLineInfo* out, u32 cap);
 
 const char* pdb_reg_name(u16 cv_reg);          // "rcx", "ebp", "xmm1", "r8d", "vframe"; null when unknown
 u8 pdb_reg_abi(u16 cv_reg);                    // AbiReg (arch/abi.h) of the full register (ecx -> AR_CX), 0xFF if none
-// Frame offset (PLAN.md §6.6: from the stack pointer at entry, 0 = return-address slot) of [cv_reg + off] in
+// Frame offset (DESIGN.md §6.6: from the stack pointer at entry, 0 = return-address slot) of [cv_reg + off] in
 // procedure `proc`. Known for x64 RSP (after the prologue: S_FRAMEPROC frame + saved-register bytes), x86 EBP
 // (standard frame) and x86 VFRAME (= the entry stack pointer); false otherwise (x64 RBP / R13 frames, x86 ESP).
 bool pdb_frame_offset(const Pdb* pdb, u32 proc, u16 cv_reg, i32 off, i32* out);

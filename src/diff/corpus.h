@@ -1,5 +1,5 @@
 #pragma once
-// Local similarity corpus (BSim-like, single user, PLAN.md §6.17): feature vectors (MinHash over masked n-grams,
+// Local similarity corpus (BSim-like, single user, DESIGN.md §6.17): feature vectors (MinHash over masked n-grams,
 // CFG shape, instruction classes) of functions from many programs in one file; nearest-neighbour queries through
 // LSH buckets over the MinHash bands.
 #include "diff/diff.h"

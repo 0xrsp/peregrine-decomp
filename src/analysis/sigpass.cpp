@@ -1,4 +1,4 @@
-// Library signatures as an analysis pass (PLAN.md §6.13): after each discovery round's CFG, every function start
+// Library signatures as an analysis pass (DESIGN.md §6.13): after each discovery round's CFG, every function start
 // without a name of its own is matched against the signature sets; matches name the function (name_functions) and
 // noreturn library functions (exit, abort, ...) join the noreturn set before the next round.
 #include "analysis/internal.h"

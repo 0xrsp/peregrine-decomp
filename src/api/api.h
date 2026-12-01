@@ -1,5 +1,5 @@
 #pragma once
-// Command table (PLAN.md §9): every operation is one function + one CmdDesc row. CLI subcommands, MCP tools
+// Command table (DESIGN.md §9): every operation is one function + one CmdDesc row. CLI subcommands, MCP tools
 // (with their JSON Schema) and the GUI command palette are all generated from the registered rows.
 //
 // Adding a command (any .cpp under src/, no other file to edit):

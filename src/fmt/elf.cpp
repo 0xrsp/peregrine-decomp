@@ -1,4 +1,4 @@
-// ELF loader (PLAN.md §6.10): ELF32 / ELF64 little-endian x86 / x86-64, ET_EXEC / ET_DYN / ET_REL. This file:
+// ELF loader (DESIGN.md §6.10): ELF32 / ELF64 little-endian x86 / x86-64, ET_EXEC / ET_DYN / ET_REL. This file:
 // headers, program / section headers, image layout from PT_LOAD, segments, notes, .eh_frame seeds, the section
 // table and the final copy into the arena. Every offset and size is untrusted: reads go through bounds-checked
 // views, malformed parts are skipped with a warning.

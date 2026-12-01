@@ -1,5 +1,5 @@
 #pragma once
-// Decompressors for containers and firmware (PLAN.md §4): inflate (raw deflate / zlib / gzip) and the EFI / Tiano
+// Decompressors for containers and firmware (DESIGN.md §4): inflate (raw deflate / zlib / gzip) and the EFI / Tiano
 // decompressor are our own (inflate.cpp, tiano.cpp); LZMA / LZMA2 and zstd wrap the vendored decoders
 // (decompress.cpp). Every input is untrusted: decoders never write more than `cap` bytes, never read past `n`, and
 // return DEC_BAD instead of crashing or looping on corrupt data.

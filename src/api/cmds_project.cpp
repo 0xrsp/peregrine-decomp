@@ -1,4 +1,4 @@
-// Project file commands (PLAN.md §6.15): create, add / remove programs, list. Opening a program of a project:
+// Project file commands (DESIGN.md §6.15): create, add / remove programs, list. Opening a program of a project:
 // `peregrine-cli <command> app.pgproj --program <name>` or MCP open_binary { path, program }.
 #include "api/api.h"
 #include <stdio.h>

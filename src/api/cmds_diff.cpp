@@ -1,4 +1,4 @@
-// Diffing commands (PLAN.md §6.17): diff against another file, block / instruction diff of one function, porting
+// Diffing commands (DESIGN.md §6.17): diff against another file, block / instruction diff of one function, porting
 // annotations from another file's database, the similarity corpus, and op-log export / import / merge.
 // The other program is opened (with its .pgdb) into a cached context that is reused while its files are unchanged.
 #include "api/api.h"

@@ -1,5 +1,5 @@
 #pragma once
-// Types of a program's database (PLAN.md §6.12, M6). The Database owns one type table per program:
+// Types of a program's database (DESIGN.md §6.12, M6). The Database owns one type table per program:
 //   1. debug info of the bound program (PDB, else DWARF) converted once (types/convert.h): auto types,
 //   2. the user's type definitions (UT_TYPE records, parsed in order, later ones replace earlier ones),
 //   3. types copied in from the bundled libraries when a name is used (prototypes, `apply_type DWORD ...`).

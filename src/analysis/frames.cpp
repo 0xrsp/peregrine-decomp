@@ -1,4 +1,4 @@
-// Stack frames (PLAN.md §6.5 step 12). Per function:
+// Stack frames (DESIGN.md §6.5 step 12). Per function:
 //   - x64 UNWIND_INFO codes give the pushed non-volatile registers, the allocation and the frame register;
 //   - a forward pass over the CFG tracks the stack pointer relative to its value at entry (push / pop, add / sub,
 //     lea, leave, mov rsp <-> rbp, __chkstk / _alloca_probe with a constant in eax, __SEH_prolog4) and the frame

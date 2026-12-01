@@ -1,4 +1,4 @@
-// Calls on SSA (PLAN.md §6.6 step 4): unknown callees were lifted with every ABI argument register as a candidate;
+// Calls on SSA (DESIGN.md §6.6 step 4): unknown callees were lifted with every ABI argument register as a candidate;
 // here the candidates that were really set up for the call (defined since the previous call) are kept. Also decides
 // what the function itself returns (rax / xmm0 / st0 or nothing).
 #include "decomp/decomp.h"

@@ -1,5 +1,5 @@
 #pragma once
-// Internal to decomp/: the block order the structurer walks (PLAN.md §6.6 "Structuring").
+// Internal to decomp/: the block order the structurer walks (DESIGN.md §6.6 "Structuring").
 #include "ir/pir.h"
 
 // Reorders `order` (the reachable blocks, entry first) for structuring: a topological order of the forward edges

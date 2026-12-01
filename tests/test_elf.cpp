@@ -202,7 +202,7 @@ struct ElfFixture {
 };
 }  // namespace
 
-// Regression guards at the measured level (docs/PLAN.md §14). Stripped builds without unwind tables lose the
+// Regression guards at the measured level (docs/DESIGN.md §14). Stripped builds without unwind tables lose the
 // functions only reachable through data (fx_op_*: no relocations in a static executable) and the ifunc targets.
 static const ElfFixture s_elf_fixtures[] = {
     { "elf_basic_x64.elf", "elf_basic_x64.elf.nm.txt", false, 1.0f, 1.0f },

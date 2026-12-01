@@ -1,4 +1,4 @@
-// dyld shared cache images (PLAN.md §6.10): single-file and split caches (.01 / .02 ... sub-caches matched by UUID,
+// dyld shared cache images (DESIGN.md §6.10): single-file and split caches (.01 / .02 ... sub-caches matched by UUID,
 // local symbols from .symbols). An image is extracted into a thin Mach-O in the arena: its segments (with the
 // cache's slide info applied to the data pointers) and the linkedit ranges its load commands use, with every file
 // offset rewritten, so the normal loader reads it like any dylib. After loading, pointers / stubs that lead into

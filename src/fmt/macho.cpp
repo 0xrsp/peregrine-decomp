@@ -1,4 +1,4 @@
-// Mach-O loader (PLAN.md §6.10): fat slices, load commands, segment / section layout, nlist symbols, entry,
+// Mach-O loader (DESIGN.md §6.10): fat slices, load commands, segment / section layout, nlist symbols, entry,
 // exports trie, function starts, compact unwind, data in code. Fixups and relocations: macho_fixups.cpp;
 // ObjC metadata: macho_objc.cpp. Every offset comes from the file and is checked before use.
 #include "fmt/macho_internal.h"

@@ -1,5 +1,5 @@
 #pragma once
-// Byte patches over a loaded image (PLAN.md §6.14). The model is a sorted list of non-overlapping ranges, each
+// Byte patches over a loaded image (DESIGN.md §6.14). The model is a sorted list of non-overlapping ranges, each
 // with the original and the new bytes; writes that overlap or touch existing patches are merged, writes that
 // restore the original bytes shrink or drop patches. The database / undo log (M3) stores each edit as an op
 // (rva, old, new) and replays it through patch_write; patch_read gives the "old" side for such an op.

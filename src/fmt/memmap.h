@@ -1,5 +1,5 @@
 #pragma once
-// Memory map editing on a loaded Image (PLAN.md §6.10, the GUI memory map editor and CLI options call these):
+// Memory map editing on a loaded Image (DESIGN.md §6.10, the GUI memory map editor and CLI options call these):
 // add a block (zero-filled or from file bytes), split a segment, rebase, change permissions / names, remove a block.
 // The image stays consistent: segments sorted by address, `mem` re-laid out when the mapped span grows, and every
 // Rva table of the Image shifted when a block is added below the current base. Analysis must be re-run afterwards.

@@ -1,4 +1,4 @@
-// MSVC RTTI (PLAN.md §6.5 step 10): every relocated pointer in data that points at a Complete Object Locator
+// MSVC RTTI (DESIGN.md §6.5 step 10): every relocated pointer in data that points at a Complete Object Locator
 // (x64: signature 1 + self RVA; x86: signature 0 + relocated pointers) marks a vftable right after it. The COL
 // leads to the TypeDescriptor (decorated name ".?AVName@@") and the ClassHierarchyDescriptor (base class array
 // with PMD offsets). Vftable slots are seeded as functions every round. Raw names are decorated: vftables

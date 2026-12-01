@@ -1,5 +1,5 @@
 #pragma once
-// Calling conventions (PLAN.md §6.6 "ABIs"): one static table row per convention. The decompiler takes argument /
+// Calling conventions (DESIGN.md §6.6 "ABIs"): one static table row per convention. The decompiler takes argument /
 // return registers, stack layout and register volatility from here, so new platforms (ELF / Mach-O) only pick a
 // different default row.
 #include "core/types.h"

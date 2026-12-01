@@ -1,5 +1,5 @@
 #pragma once
-// Intel-syntax x86 assembler (PLAN.md §6.14): own parser → ZydisEncoderRequest → bytes. 16 / 32 / 64-bit.
+// Intel-syntax x86 assembler (DESIGN.md §6.14): own parser → ZydisEncoderRequest → bytes. 16 / 32 / 64-bit.
 //
 // Text: statements separated by newlines or ';', comments start with '#' or '//'.
 //   label:                          defines a label at the current address (usable before its definition)

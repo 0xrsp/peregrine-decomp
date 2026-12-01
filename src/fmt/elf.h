@@ -1,5 +1,5 @@
 #pragma once
-// ELF side data (PLAN.md §6.10): what the Info view and the DWARF reader need beyond the format-neutral Image.
+// ELF side data (DESIGN.md §6.10): what the Info view and the DWARF reader need beyond the format-neutral Image.
 #include "fmt/image.h"
 
 enum ElfCompress : u8 { ELF_RAW, ELF_ZLIB /* SHF_COMPRESSED zlib */, ELF_ZSTD /* SHF_COMPRESSED zstd */, ELF_ZDEBUG /* .zdebug_* */ };

@@ -1,4 +1,4 @@
-# Generates src/fmt/uefi_guids.inc (the UEFI GUID name table, PLAN.md §6.10) from EDK2 package declaration files.
+# Generates src/fmt/uefi_guids.inc (the UEFI GUID name table, DESIGN.md §6.10) from EDK2 package declaration files.
 # One-off tooling, never run by the build. Usage (see third_party/README.md for the pinned EDK2 tag):
 #   python -I tools/gen_uefi_guids.py out.inc MdePkg.dec MdeModulePkg.dec UefiCpuPkg.dec SecurityPkg.dec NetworkPkg.dec
 import re

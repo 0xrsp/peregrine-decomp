@@ -45,7 +45,7 @@ what a library contains.
 ## make_sigs.ps1: library signatures (`data/sigs/*.pgsig`)
 
 The analysis names statically linked library functions in stripped binaries with the signature sets in `data/sigs`
-(PLAN.md §6.13). They are found next to the executable (`data/sigs`, `../data/sigs`, `../../data/sigs`, so a build
+(DESIGN.md §6.13). They are found next to the executable (`data/sigs`, `../data/sigs`, `../../data/sigs`, so a build
 under `build/<preset>/` uses the repository's copy) or in the directory named by `PEREGRINE_SIGS`; every set whose
 format family and arch match the image is used. `--sigs <file.pgsig>` (CLI load option) or `apply-sigs <file>`
 adds a set, `--sigs none` turns signatures off.

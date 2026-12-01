@@ -1,5 +1,5 @@
 #pragma once
-// Type system (PLAN.md §6.12): one flat table of types plus member / parameter / constant / declaration side
+// Type system (DESIGN.md §6.12): one flat table of types plus member / parameter / constant / declaration side
 // tables, names in an interned string pool, u32 ids that stay stable (index 0 of every table is "none").
 // Structural types (pointer, array, qualified, function) are hash-consed; struct / union / enum / typedef are keyed
 // by name. Sizes, alignments and member offsets are computed for the table's ABI (types/layout.cpp).

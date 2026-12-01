@@ -1,6 +1,6 @@
 // Finding an image's PDB from its CodeView RSDS record (GUID, age, PDB path): next to the image, the embedded path,
 // then the local directories of _NT_ALT_SYMBOL_PATH / _NT_SYMBOL_PATH. Symbol-server URLs are skipped (network
-// lookups are Later, PLAN.md §1.3); their local cache directories use the symbol-store layout.
+// lookups are Later, DESIGN.md §1.3); their local cache directories use the symbol-store layout.
 #include "dbg/pdb/pdb.h"
 #include "fmt/image.h"
 #include <windows.h>

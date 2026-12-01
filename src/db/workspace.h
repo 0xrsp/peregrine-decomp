@@ -1,5 +1,5 @@
 #pragma once
-// Several programs of a project at once (PLAN.md §6.15): imports resolved to exports across programs, callers of an
+// Several programs of a project at once (DESIGN.md §6.15): imports resolved to exports across programs, callers of an
 // export from every program, names and prototypes flowing from a library to its callers. Addresses across programs
 // are ProgAddr { program id, rva }; a program id is the program's index in the project.
 //

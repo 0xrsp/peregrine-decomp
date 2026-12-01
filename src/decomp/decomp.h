@@ -1,5 +1,5 @@
 #pragma once
-// Decompiler front door (PLAN.md §6.6): lift -> SSA -> data-flow passes -> calls -> out of SSA -> structured C (a
+// Decompiler front door (DESIGN.md §6.6): lift -> SSA -> data-flow passes -> calls -> out of SSA -> structured C (a
 // statement tree, readability passes, inlining) as a token stream, plus IL text for the three PIR levels. One
 // Decompiler per thread; it caches callee summaries and callees prepared for inlining.
 #include "core/arena.h"
@@ -52,7 +52,7 @@ typedef u32 (*DecompVarsFn)(void* user, Rva func, DebugVar* out, u32 cap);
 // database (UT_INLINE).
 typedef u8 (*DecompInlineFn)(void* user, Rva at, bool func);
 
-// Readability passes over the output (PLAN.md §6.6 "Output passes"); all semantics-preserving. DecompOptions.fold_off
+// Readability passes over the output (DESIGN.md §6.6 "Output passes"); all semantics-preserving. DecompOptions.fold_off
 // turns single ones off (zero = all on).
 enum DecompFold : u32 {
     DFO_TEMPS = 1 << 0,             // stronger single-use temporary inlining (across single-predecessor blocks, alias-aware)

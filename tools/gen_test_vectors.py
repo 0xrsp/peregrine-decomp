@@ -1,5 +1,5 @@
 # Generates the committed test vectors in tests/data/ (decompressors, zip, UEFI firmware volume + capsule).
-# One-off tooling, never run by the build (PLAN.md §11). Needs Python 3.14+ (compression.zstd, zipfile zstd) and the
+# One-off tooling, never run by the build (DESIGN.md §11). Needs Python 3.14+ (compression.zstd, zipfile zstd) and the
 # two UEFI fixture modules built from tests/fixtures/uefi_app.c (commands in that file):
 #   python -I tools/gen_test_vectors.py tests/data app64.efi app32.efi
 # The plaintext of every decompressor vector comes from gen_text(), mirrored by gen_text() in tests/test_decompress.cpp.

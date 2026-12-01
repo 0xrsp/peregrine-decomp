@@ -1,4 +1,4 @@
-// Interprocedural type propagation (PLAN.md §6.6 "Interprocedural"): parameter / return types flow between callers
+// Interprocedural type propagation (DESIGN.md §6.6 "Interprocedural"): parameter / return types flow between callers
 // and callees through a cache shared per analysis generation. Missing entries are filled by nested decompilations
 // of the callee (its own calls and returns fix its parameter / return types) and of a few callers (the types of the
 // arguments they pass); depth and size are bounded so one decompile stays fast, and the cache converges over calls.

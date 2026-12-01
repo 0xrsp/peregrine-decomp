@@ -1,4 +1,4 @@
-// Out of SSA and C emission (PLAN.md §6.6 steps 6 + 8). Phi webs are coalesced into variables where their live ranges
+// Out of SSA and C emission (DESIGN.md §6.6 steps 6 + 8). Phi webs are coalesced into variables where their live ranges
 // don't interfere (otherwise copies go on the CFG edges); single-use values are inlined into their user when nothing
 // in between could change their result; variables get names (params a1.., locals v1.., stack var_X) and C types by
 // size / float use / signedness votes. Structuring (if / else, loops, switch, try) builds a statement tree whose

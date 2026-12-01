@@ -1,4 +1,4 @@
-// Raw / firmware loader (PLAN.md §6.10): flat binaries, Intel HEX, S-records, boot sectors, option ROMs, BIOS / flash
+// Raw / firmware loader (DESIGN.md §6.10): flat binaries, Intel HEX, S-records, boot sectors, option ROMs, BIOS / flash
 // images and container members. Every offset comes from untrusted input; sparse formats keep their mapped span under
 // MAX_SPAN, malformed records become warnings.
 #include "fmt/raw.h"

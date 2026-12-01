@@ -1,4 +1,4 @@
-// Graph commands (PLAN.md §6.7, §9): a function's control-flow graph, the call graph around a function, and caller /
+// Graph commands (DESIGN.md §6.7, §9): a function's control-flow graph, the call graph around a function, and caller /
 // callee trees. Output as text, JSON (--json or --format json) or Graphviz DOT (--format dot), so agents can read
 // the structure and tools can draw it; `cfg --layout` adds the coordinates of the GUI's layered layout.
 #include "api/api.h"

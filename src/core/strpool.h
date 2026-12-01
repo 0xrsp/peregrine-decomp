@@ -1,5 +1,5 @@
 #pragma once
-// String pool: one growable buffer of NUL-terminated UTF-8 strings; entities store the u32 offset (PLAN.md §5).
+// String pool: one growable buffer of NUL-terminated UTF-8 strings; entities store the u32 offset (DESIGN.md §5).
 // Offset 0 is always the empty string. Strings are never freed individually, so an offset stays valid for the
 // pool's lifetime (the undo log keeps old values by offset). The buffer is saved as one blob in the database.
 #include "core/hashmap.h"

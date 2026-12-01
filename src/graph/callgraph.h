@@ -1,5 +1,5 @@
 #pragma once
-// Graph data derived from one analysis generation (PLAN.md §6.7): the CFG of a function as layout input, and the
+// Graph data derived from one analysis generation (DESIGN.md §6.7): the CFG of a function as layout input, and the
 // program's call graph (callers / callees per function, imports as external nodes) built from the call / jump xrefs.
 #include "analysis/analysis.h"
 #include "graph/layout.h"

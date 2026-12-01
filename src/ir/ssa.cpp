@@ -1,4 +1,4 @@
-// SSA construction (PLAN.md §6.6 step 2): predecessors, reverse post order, dominators (Cooper / Harvey / Kennedy,
+// SSA construction (DESIGN.md §6.6 step 2): predecessors, reverse post order, dominators (Cooper / Harvey / Kennedy,
 // "A Simple, Fast Dominance Algorithm"), dominance frontiers, semi-pruned phi placement (Cytron et al. with Briggs'
 // "global names") and renaming over the dominator tree. Registers, stack slots, flags and memory are all locations.
 #include "ir/pir.h"

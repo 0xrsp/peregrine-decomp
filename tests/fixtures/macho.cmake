@@ -1,4 +1,4 @@
-# Mach-O fixtures (PLAN.md §11): freestanding C / ObjC compiled by clang for x86_64-apple-macos (no SDK) and linked
+# Mach-O fixtures (DESIGN.md §11): freestanding C / ObjC compiled by clang for x86_64-apple-macos (no SDK) and linked
 # by ld64.lld with -undefined dynamic_lookup; i386 only as an object (ld64.lld has no i386). Ground truth for
 # function starts: llvm-nm of the unstripped build (*.nm.txt); the tests analyse llvm-strip'ed copies.
 find_program(PG_CLANG clang HINTS ${LLVM_BIN} REQUIRED)

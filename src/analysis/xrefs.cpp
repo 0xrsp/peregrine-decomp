@@ -1,4 +1,4 @@
-// Cross references (PLAN.md §6.5 step 8): code -> code from branch / call targets, code -> data from rip-relative
+// Cross references (DESIGN.md §6.5 step 8): code -> code from branch / call targets, code -> data from rip-relative
 // and absolute memory operands, and pointers found through base relocations (in code: address immediates; in
 // data: vtables, function pointer tables, pointer-to-string tables).
 #include "analysis/internal.h"

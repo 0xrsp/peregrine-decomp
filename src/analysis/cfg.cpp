@@ -1,4 +1,4 @@
-// Basic blocks, edges and functions from the discovered instructions (PLAN.md §6.5 steps 4, 6), plus noreturn
+// Basic blocks, edges and functions from the discovered instructions (DESIGN.md §6.5 steps 4, 6), plus noreturn
 // inference and thunk / export naming.
 #include "analysis/internal.h"
 #include "core/timer.h"

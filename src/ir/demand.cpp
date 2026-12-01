@@ -1,4 +1,4 @@
-// Demanded bytes (PLAN.md §6.6 step 3): which bytes of each SSA value are ever read, propagated backwards from the
+// Demanded bytes (DESIGN.md §6.6 step 3): which bytes of each SSA value are ever read, propagated backwards from the
 // ops with side effects through copies, phis, sub-register reads / writes, extensions and byte-wise logic. A
 // sub-register write (`mov al, x` = INSERT) whose kept bytes nobody reads only defines its low part: it becomes a zero
 // extension, so the old register value (often an uninitialized callee-saved register) is no longer read. A write

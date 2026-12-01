@@ -4,9 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
-enum ReOp : u8 { OP_CHAR, OP_CLASS, OP_ANY, OP_ANYNL, OP_SPLIT, OP_JMP, OP_MATCH, OP_BOL, OP_EOL, OP_WORDB, OP_NWORDB };
+namespace { enum ReOp : u8 { OP_CHAR, OP_CLASS, OP_ANY, OP_ANYNL, OP_SPLIT, OP_JMP, OP_MATCH, OP_BOL, OP_EOL, OP_WORDB, OP_NWORDB }; }
 
-enum NodeKind : u8 { N_EMPTY, N_CHAR, N_CLASS, N_ANY, N_CAT, N_ALT, N_REPEAT, N_BOL, N_EOL, N_WORDB, N_NWORDB };
+namespace { enum NodeKind : u8 { N_EMPTY, N_CHAR, N_CLASS, N_ANY, N_CAT, N_ALT, N_REPEAT, N_BOL, N_EOL, N_WORDB, N_NWORDB }; }
 
 constexpr u32 RE_INF = 0xFFFFFFFFu;
 constexpr u32 RE_MAX_PROG = 1u << 16;
@@ -22,7 +22,9 @@ struct Node {
     u32 first, last, next;      // children (CAT / ALT / REPEAT) as a sibling list
     u32 min, max;
 };
+}  // namespace
 
+namespace {
 struct Parser {
     const char* s;
     const char* start;

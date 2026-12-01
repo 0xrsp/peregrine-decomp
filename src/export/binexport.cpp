@@ -54,7 +54,7 @@ static void pb_msg(Pb* p, u32 field, Pb* child) {
 
 // ---- de-duplicated tables ----
 
-enum ExprType : u8 { EX_SYMBOL = 1, EX_IMM_INT = 2, EX_IMM_FLOAT = 3, EX_OPERATOR = 4, EX_REGISTER = 5, EX_SIZE = 6, EX_DEREF = 7 };
+namespace { enum ExprType : u8 { EX_SYMBOL = 1, EX_IMM_INT = 2, EX_IMM_FLOAT = 3, EX_OPERATOR = 4, EX_REGISTER = 5, EX_SIZE = 6, EX_DEREF = 7 }; }
 
 namespace {
 struct Expr {
@@ -63,11 +63,15 @@ struct Expr {
     i32 parent;
     u8 type;
 };
+}  // namespace
 
+namespace {
 struct OperandRec {
     u32 off, count;     // into BxState.opnd_exprs
 };
+}  // namespace
 
+namespace {
 struct BxState {
     Vec<Expr> exprs;
     Vec<u32> expr_hash;         // open addressing: expr index + 1, 0 = empty

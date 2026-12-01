@@ -124,6 +124,9 @@ struct CmdCtx {
     char sig_files[8][520];
     u32 sig_file_count;
     bool no_default_sigs;
+    // Owned contexts: the UT_PATCH records written into the image (ctx_sync_patches restores / rewrites them).
+    Vec<UserRec> patched;
+    u32 patch_version;
 };
 // Adds a .pgsig file for the following analyses ("none": no signatures at all). False when the list is full.
 bool ctx_add_sigs(CmdCtx* ctx, const char* path);
@@ -149,6 +152,9 @@ bool ctx_attach_project(CmdCtx* ctx, const char* project_path, char* err, u32 er
 // The context's workspace; with `create`, an implicit one (the open program + its dependencies found next to it,
 // not saved) when no project is attached. Null without an open program.
 Workspace* ctx_workspace(CmdCtx* ctx, bool create);
+// Owned contexts: after patch edits (or their undo / redo) writes the database's patched bytes into the image and
+// re-runs the analysis. Returns true when the image changed. cmd_invoke calls it after every command.
+bool ctx_sync_patches(CmdCtx* ctx);
 NameIndex* ctx_names(CmdCtx* ctx);
 
 // ---- commands ----

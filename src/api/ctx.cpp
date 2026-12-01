@@ -50,6 +50,33 @@ static bool run_analysis(CmdCtx* ctx, Analysis* out) {
     return ok;
 }
 
+// The patch records now in the image (db_apply_image_edits / ctx_sync_patches wrote them).
+static void remember_patches(CmdCtx* ctx) {
+    ctx->patched.count = 0;
+    const Vec<UserRec>& t = ctx->db->tables[UT_PATCH];
+    if (t.count && vec_reserve(&ctx->patched, t.count)) {
+        memcpy(ctx->patched.data, t.data, (size_t)t.count * sizeof(UserRec));
+        ctx->patched.count = t.count;
+    }
+    ctx->patch_version = ctx->db->version;
+}
+
+bool ctx_sync_patches(CmdCtx* ctx) {
+    if (!ctx->owned || !ctx->prog || !ctx->db || ctx->patch_version == ctx->db->version) return false;
+    ctx->patch_version = ctx->db->version;
+    const Vec<UserRec>& want = ctx->db->tables[UT_PATCH];
+    if (want.count == ctx->patched.count &&
+        (!want.count || !memcmp(want.data, ctx->patched.data, (size_t)want.count * sizeof(UserRec))))
+        return false;
+    Image* img = &ctx->prog->img;
+    for (u32 i = 0; i < ctx->patched.count; ++i)            // back to the original bytes
+        if (ctx->patched.data[i].rva < img->mem_size) img->mem[ctx->patched.data[i].rva] = (u8)ctx->patched.data[i].v1;
+    for (u32 i = 0; i < want.count; ++i)
+        if (want.data[i].rva < img->mem_size) img->mem[want.data[i].rva] = (u8)want.data[i].v0;
+    remember_patches(ctx);
+    return true;
+}
+
 bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, char* err, u32 err_cap) {
     ctx_close(ctx);
     char bin[1024], dbp[1100];
@@ -107,6 +134,7 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
     char warn[200];
     if (db_apply_image_edits(&ctx->own_db, &ctx->own_prog, warn, sizeof(warn)) && !ctx->own_db.warning[0])
         snprintf(ctx->own_db.warning, sizeof(ctx->own_db.warning), "%s", warn);
+    remember_patches(ctx);
     strncpy_s(ctx->db_path, dbp, _TRUNCATE);
     if (!run_analysis(ctx, &ctx->own_an)) {
         snprintf(err, err_cap, "analysis failed (out of memory)");
@@ -199,6 +227,8 @@ void ctx_close(CmdCtx* ctx) {
     ctx->db_path[0] = 0;
     names_free(&ctx->names);
     ctx->names_ok = false;
+    vec_free(&ctx->patched);
+    ctx->patch_version = 0;
 }
 
 void ctx_free(CmdCtx* ctx) {

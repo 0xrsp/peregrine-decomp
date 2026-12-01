@@ -15,7 +15,9 @@ struct NameId {
     const char* name;
     u16 id;
 };
+}  // namespace
 
+namespace {
 struct NameTables {
     NameId mn[ZYDIS_MNEMONIC_MAX_VALUE + 1];
     u32 mn_count;
@@ -87,9 +89,9 @@ static ZydisRegister find_register(const char* lower) {
 
 // ---- lexer ----
 
-namespace {
-enum TokKind : u8 { TK_END, TK_ID, TK_NUM, TK_STR, TK_P, TK_DECOR };
+namespace { enum TokKind : u8 { TK_END, TK_ID, TK_NUM, TK_STR, TK_P, TK_DECOR }; }
 
+namespace {
 struct Tok {
     u8 kind;
     char p;             // TK_P: the character
@@ -106,7 +108,9 @@ struct Label {
     u64 va;
     bool known;
 };
+}  // namespace
 
+namespace {
 struct Asm {
     const AsmOpts* o;
     ZydisMachineMode mode;
@@ -332,7 +336,7 @@ static bool expr(Asm* a, u64* v) {
 
 // ---- operands ----
 
-enum OpndKind : u8 { OK_NONE, OK_REG, OK_MEM, OK_IMM, OK_PTR };
+namespace { enum OpndKind : u8 { OK_NONE, OK_REG, OK_MEM, OK_IMM, OK_PTR }; }
 
 namespace {
 struct Opnd {
@@ -349,7 +353,9 @@ struct Opnd {
     u8 bcst;                // {1toN}
     ZydisRegister mask;     // {kN}
 };
+}  // namespace
 
+namespace {
 struct Decor {
     bool zeroing, sae;
     ZydisRoundingMode rounding;

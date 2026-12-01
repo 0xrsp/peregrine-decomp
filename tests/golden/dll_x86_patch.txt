@@ -1,0 +1,2 @@
+# dll_x86_o2.dll: patch fx_exported_add "CC 90"
+patched 2 bytes at 0000000010001000: 8B 44 -> CC 90

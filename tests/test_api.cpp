@@ -151,6 +151,16 @@ static const GoldenCase GOLDEN[] = {
     { "decomp_x64_find", "decomp_x64_o2.exe", "decompile dc_find" },
     { "decomp_cpp_x64_total", "cpp_x64_o2.exe", "decompile fx_total" },
     { "decomp_seh_x64_seh", "tls_seh_x64_o2.exe", "decompile fx_seh" },
+    // search / assembler / patch / export rows (M11); the patch rows come last: they change the open program
+    { "dll_x86_search_insn", "dll_x86_o2.dll", "search-insn \"push ebp; mov ebp, esp\" --limit 5" },
+    { "dll_x86_search_text", "dll_x86_o2.dll", "search-text fx_exported --encoding ascii --limit 10" },
+    { "dll_x86_search_scalar", "dll_x86_o2.dll", "search-scalar 0x10 --limit 8" },
+    { "dll_x86_search_bytes_json", "dll_x86_o2.dll", "search-bytes \"55 8B EC\" --limit 3 --json" },
+    { "dll_x86_asm", "dll_x86_o2.dll", "asm fx_exported_add \"push ebp; mov ebp, esp; call fx_exported_mul; ret\"" },
+    { "dll_x86_listing_add", "dll_x86_o2.dll", "export-listing --function fx_exported_add" },
+    { "dll_x86_patch", "dll_x86_o2.dll", "patch fx_exported_add \"CC 90\"" },
+    { "dll_x86_patches", "dll_x86_o2.dll", "patches" },
+    { "dll_x86_disasm_patched", "dll_x86_o2.dll", "disasm fx_exported_add --count 3" },
 };
 
 TEST(test_golden, "golden cli outputs") {

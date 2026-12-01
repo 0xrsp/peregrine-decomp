@@ -898,6 +898,10 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   PDB / DWARF / file names, `FN_SIG` 'L'), bundled MSVC CRT + STL sets for x64 / x86 in `data/sigs`
   (`tools/make_sigs.ps1`), `sigs make` / `sigs info` / `apply-sigs`, `--sigs <file|none>`. Not done: ELF / Mach-O
   library sets (no static glibc / libstdc++ locally), CRT version hints, fuzzy (mnemonic) matching.
+  Command rows: `search_bytes / text / regex / strings / scalar / insn / names`, `assemble`, `patch` (hex or
+  `--asm`), `patch_nop / invert / always / never / revert`, `list_patches`, `export_patched`, `export_listing /
+  json / binexport / c_header / pseudo_c` (user names + comments from the database), `import_symbols` (one undo
+  step); goldens `tests/golden/dll_x86_*`.
 - **M12 — Diffing**: function matching, diff views, annotation porting, local similarity corpus, op-log
   export / import / merge. *Core done 2026-12-01* (`src/diff/`): per-function features (exact / masked /
   mnemonic hashes, WL CFG hash, loops, degree + instruction-class histograms, string / import / constant refs,
@@ -1440,8 +1444,16 @@ the main commands; new rows can add a `GOLDEN[]` line.
   addresses omitted for instructions that follow their predecessor, call graph = functions + IMPORTED vertices
   at the import slots (with Library entries), operands as size-prefix → register / immediate / `[` + `*` trees.
   Validated by our own wire-format reader in the tests (BinDiff itself not available here).
-- 2026-12-01 — `export/json.cpp` has a private JSON writer (escaping, invalid UTF-8 → U+FFFD); merge with the
-  `mcp/` JSON writer once both exist.
+- 2026-12-01 — `export/json.cpp` writes through the core JSON writer (`core/json.h`; its private writer is gone).
+  Project JSON is compact (no indentation) like every other JSON output.
+- 2026-12-01 — M11 command rows (`api/cmds_search.cpp`, `cmds_patch.cpp`, `cmds_export.cpp`, `cmds_header.cpp`):
+  search cursors are the search's own resume value (an address, names: a rank), not an item index. Patches are
+  `db_patch_bytes` ops; owned contexts (CLI / MCP) keep the UT_PATCH records written into the image and
+  `cmd_invoke` resyncs them after every command (`ctx_sync_patches`: restore originals, write the current set,
+  re-analyse), so patch commands and undo / redo of them change what the analysis sees, as the GUI session does.
+  `export_c_header` prints the user prototypes (UT_PROTO) parsed into a fresh type table with the bundled type
+  libraries resolving names (no program type table exists yet). `types.h` and `decomp.h` can't be included in one
+  file (both define `CallConv` / `TK_FUNC`).
 - 2026-12-01 — **Debug readers take raw sections** (`DwarfSections`: byte ranges + load addresses), found by an own
   bounds-checked ELF / Mach-O / PE section walker in `dbg/dwarf/elf_sections.cpp`, so DWARF / CFI / Go work
   before and independent of the format loaders, and the same code serves ELF, dSYM, MinGW PE and `.dwo` files.

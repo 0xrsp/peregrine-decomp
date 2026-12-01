@@ -294,7 +294,61 @@ static const ArgDesc s_xrefs_args[] = {
     { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Address (VA) or name" },
     { "direction", ARG_STRING, 0, "to, from or both (default both)" },
     PAGING_ARGS,
+    { "project", ARG_BOOL, 0, "Also across the project: where an import goes, and callers of an export in other programs" },
 };
+
+// Cross-program part of xrefs: the export an import slot / thunk / call resolves to, and references to this
+// address from the other programs of the project (through their imports).
+static void xrefs_project(CmdCtx* ctx, Rva rva, CmdOut* o) {
+    Workspace* ws = ctx_workspace(ctx, true);
+    if (!ws) return;
+    char name[300];
+    out_text(o, "across the project (%u programs):\n", ws_count(ws));
+    out_obj_begin(o, "project");
+    ProgAddr t;
+    if (ws_resolve(ws, ctx->ws_prog, rva, &t)) {
+        const Program* tp = ws_program(ws, t.prog);
+        const char* n = ws_export_name(ws, t, name, sizeof(name));
+        out_text(o, "  resolves to ");
+        out_obj_begin(o, "resolves_to");
+        out_str(o, "program", ws_name(ws, t.prog));
+        out_json_u64(o, "program_id", t.prog);
+        out_text(o, " [%u] ", t.prog);
+        out_hex(o, "address", tp ? program_va(tp, t.rva) : t.rva);
+        out_text(o, "  ");
+        out_str(o, "name", n ? n : "");
+        out_obj_end(o);
+        out_text(o, "\n");
+    }
+    ProgCaller callers[256];
+    const u32 total = ws_callers(ws, ProgAddr{ ctx->ws_prog, rva }, callers, ARRAY_COUNT(callers));
+    out_list_begin(o, "callers");
+    for (u32 i = 0; i < total && i < ARRAY_COUNT(callers); ++i) {
+        const ProgCaller& c = callers[i];
+        const Program* cp = ws_program(ws, c.site.prog);
+        const Analysis* ca = ws_analysis(ws, c.site.prog);
+        const u32 f = ca && c.func != RVA_NONE ? an_func_at(ca, c.func) : NONE;
+        const char* fname = f != NONE ? db_func_name(ws_database(ws, c.site.prog), ca, f, name, sizeof(name)) : "";
+        out_obj_begin(o, nullptr);
+        out_text(o, "  ");
+        out_str(o, "kind", xref_kind_name(c.kind), -6);
+        out_text(o, " from ");
+        out_str(o, "program", ws_name(ws, c.site.prog));
+        out_json_u64(o, "program_id", c.site.prog);
+        out_text(o, " [%u] ", c.site.prog);
+        out_hex(o, "from", cp ? program_va(cp, c.site.rva) : c.site.rva);
+        out_text(o, "  ");
+        out_str(o, "function", fname);
+        if (c.via_thunk) out_text(o, "  (through a thunk)");
+        out_bool(o, "via_thunk", c.via_thunk);
+        out_text(o, "\n");
+        out_obj_end(o);
+    }
+    out_list_end(o);
+    out_json_u64(o, "callers_total", total);
+    out_text(o, "%u references from other programs\n", total);
+    out_obj_end(o);
+}
 
 static bool cmd_xrefs(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     Rva rva;
@@ -373,6 +427,7 @@ static bool cmd_xrefs(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         out_text(o, "(truncated: more with --cursor %u)\n", pg.next);
         out_json_u64(o, "next_cursor", pg.next);
     }
+    if (arg_bool(args, "project")) xrefs_project(ctx, rva, o);
     return true;
 }
 

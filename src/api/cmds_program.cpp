@@ -292,6 +292,8 @@ static const ArgDesc s_open_args[] = {
     { "base", ARG_STRING, 0, "Base address (hex) for raw files / objects" },
     { "entry", ARG_STRING, 0, "Entry point (hex VA) for raw files" },
     { "no_debug_info", ARG_BOOL, 0, "Don't load PDB / DWARF / separate debug files" },
+    { "project", ARG_STRING, 0, "Project (.pgproj) the binary belongs to, for cross-program navigation (resolve_import, "
+                                "xrefs project=true)" },
 };
 
 static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
@@ -307,6 +309,8 @@ static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     if (arg_bool(args, "no_debug_info")) ctx->load.no_debug_info = true;
     if (!ctx_open(ctx, arg_str(args, "path"), arg_str(args, "program"), !arg_bool(args, "no_db"), err, sizeof(err)))
         return out_error(o, "%s", err);
+    if (const char* proj = arg_str(args, "project"))
+        if (!ctx_attach_project(ctx, proj, err, sizeof(err))) return out_error(o, "%s", err);
     const Image* img = &ctx->prog->img;
     out_text(o, "opened %s: %s %s, %u functions, %u strings\n", ctx->prog->path, format_name(img->format), arch_name(img->arch),
              ctx->an->func_count, ctx->an->string_count);

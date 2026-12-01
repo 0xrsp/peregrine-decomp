@@ -45,36 +45,33 @@ target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 target_compile_options(imgui PRIVATE /W0)
 target_link_libraries(imgui PRIVATE pg_flags)
 
-# Core: loader, disassembly, analysis (shared by GUI and CLI)
-add_library(peregrine_core STATIC
-    src/core/arena.cpp
-    src/core/file.cpp
-    src/core/timer.cpp
-    src/core/sort.cpp
-    src/fmt/pe.cpp
-    src/arch/x86.cpp
-    src/analysis/program.cpp
-    src/analysis/analysis.cpp
-    src/analysis/discover.cpp
-    src/analysis/cfg.cpp
-    src/analysis/xrefs.cpp
-    src/analysis/strings.cpp
-    src/analysis/names.cpp)
+# Core: everything that isn't UI (shared by GUI, CLI and tests). Each area is one directory under src/, picked up by
+# glob so parallel work on different areas never touches this file (PLAN.md §12).
+set(PG_CORE_DIRS core fmt arch analysis dbg demangle types sig db api mcp ir decomp graph diff export search)
+set(PG_CORE_GLOBS "")
+foreach(dir ${PG_CORE_DIRS})
+    list(APPEND PG_CORE_GLOBS src/${dir}/*.cpp src/${dir}/*.c)
+endforeach()
+file(GLOB_RECURSE PG_CORE_SRC CONFIGURE_DEPENDS ${PG_CORE_GLOBS})
+add_library(peregrine_core STATIC ${PG_CORE_SRC})
 target_include_directories(peregrine_core PUBLIC src)
 target_link_libraries(peregrine_core PUBLIC pg_flags PRIVATE pg_warnings zydis)
+
+# Extra vendored libraries / per-area build pieces: one cmake/*.cmake each (e.g. a third_party decoder linked into
+# peregrine_core), so areas don't edit this file.
+file(GLOB PG_EXTRA_CMAKE CONFIGURE_DEPENDS cmake/*.cmake)
+foreach(f ${PG_EXTRA_CMAKE})
+    include(${f})
+endforeach()
 
 # .rc files aren't dependency-scanned: rebuild when the embedded fonts change.
 set_source_files_properties(src/app/gui.rc PROPERTIES OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf;${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Medium.ttf")
 
-# GUI
-add_executable(peregrine WIN32
-    src/app/main_gui.cpp
-    src/app/session.cpp
-    src/app/views.cpp
-    src/app/hotkeys.cpp
-    src/app/goto_ui.cpp
-    src/app/gui.rc)
+# GUI: every src/app/*.cpp except the CLI entry point.
+file(GLOB PG_GUI_SRC CONFIGURE_DEPENDS src/app/*.cpp)
+list(REMOVE_ITEM PG_GUI_SRC ${CMAKE_SOURCE_DIR}/src/app/main_cli.cpp)
+add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc)
 target_link_libraries(peregrine PRIVATE peregrine_core imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO)
 
@@ -128,14 +125,15 @@ pg_fixture(cpp_x64_od     cpp.cpp   x64 Od exe CFLAGS /EHsc /GR)
 pg_fixture(cpp_x86_o2     cpp.cpp   x86 O2 exe CFLAGS /EHsc /GR)
 pg_fixture(dll_x64_o2     dll.c     x64 O2 dll CFLAGS /LD LFLAGS /EXPORT:fx_by_ordinal,@7,NONAME)
 pg_fixture(dll_x86_o2     dll.c     x86 O2 dll CFLAGS /LD LFLAGS /EXPORT:fx_by_ordinal,@7,NONAME)
+# More fixture sets (ELF, Mach-O, objects, raw ...): one tests/fixtures/*.cmake per area, appending to FIXTURE_OUTPUTS.
+file(GLOB PG_FIXTURE_CMAKE CONFIGURE_DEPENDS tests/fixtures/*.cmake)
+foreach(f ${PG_FIXTURE_CMAKE})
+    include(${f})
+endforeach()
 add_custom_target(fixtures DEPENDS ${FIXTURE_OUTPUTS})
 
-add_executable(peregrine-tests
-    tests/test_main.cpp
-    tests/test_fixtures.cpp
-    tests/test_fuzz.cpp
-    tests/mapfile.cpp
-    tests/pdbsyms.cpp)
+file(GLOB PG_TEST_SRC CONFIGURE_DEPENDS tests/*.cpp)
+add_executable(peregrine-tests ${PG_TEST_SRC})
 target_include_directories(peregrine-tests PRIVATE tests)
 target_link_libraries(peregrine-tests PRIVATE peregrine_core pg_flags pg_warnings)
 target_compile_definitions(peregrine-tests PRIVATE PG_FIXTURE_DIR="${FIXTURE_DIR}")

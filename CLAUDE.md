@@ -28,8 +28,8 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
   with a warning, never crashes or hangs.
 - New operations: one function + one row in the command table (`src/api/`, M3) — CLI, MCP and the GUI
   palette all come from it.
-- Use Win32 APIs directly. No dependencies beyond Zydis, Dear ImGui, Inter (vendored) and the Windows SDK
-  without discussing first.
+- Use Win32 APIs directly. No dependencies beyond Zydis, Dear ImGui, Inter, the LZMA SDK decoder and the zstd
+  decoder (vendored) and the Windows SDK without discussing first.
 - Code should be clean and readable: short files per area, clear names, comments only where intent isn't obvious.
 
 ## Build

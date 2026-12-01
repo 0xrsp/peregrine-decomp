@@ -6,7 +6,7 @@
 #include "core/file.h"
 #include "fmt/image.h"
 
-enum SymKind : u8 { SYM_EXPORT, SYM_IMPORT, SYM_ENTRY };     // preference order at one address
+enum SymKind : u8 { SYM_EXPORT, SYM_IMPORT, SYM_ENTRY, SYM_FILE /* file symbol table */ };   // preference order
 
 struct Symbol {
     Rva rva;
@@ -23,9 +23,10 @@ struct Program {
     f64 load_ms;
 };
 
-bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap);
+bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const LoadOptions* opts = nullptr);
 // Opens an in-memory image (tests, fuzzing). `data` must outlive the program; `name` is shown as its path.
-bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name, char* err, u32 err_cap);
+bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name, char* err, u32 err_cap,
+                         const LoadOptions* opts = nullptr);
 void program_close(Program* p);
 
 inline u64 program_va(const Program* p, Rva rva) { return p->img.base + rva; }

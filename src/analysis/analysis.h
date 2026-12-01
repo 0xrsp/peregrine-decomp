@@ -38,6 +38,7 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_DATA_PTR = 1 << 7,             // pointer from data (vtables, callback tables)
     FN_ORPHAN = 1 << 8,               // code not reachable from any known function start
     FN_JUMP = 1 << 9,                 // jump target that starts after inter-function padding (tail-called leaf)
+    FN_SYMBOL = 1 << 10,              // file symbol table / function-starts table (non-PE formats)
     FN_NORETURN = 1 << 16,
     FN_THUNK = 1 << 17,               // single jump to an import (or another function)
 };

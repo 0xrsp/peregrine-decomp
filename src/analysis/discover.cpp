@@ -41,6 +41,10 @@ void collect_fixed_seeds(Builder* b) {
         if (in_exec(img, &ex, img->guard_funcs[i])) add_seed(b, img->guard_funcs[i], FN_GUARD);
     for (u32 i = 0; i < img->seh_count; ++i)
         if (in_exec(img, &ex, img->seh_handlers[i])) add_seed(b, img->seh_handlers[i], FN_SEH);
+    for (u32 i = 0; i < img->func_start_count; ++i)
+        if (in_exec(img, &ex, img->func_starts[i])) add_seed(b, img->func_starts[i], FN_SYMBOL);
+    for (u32 i = 0; i < img->sym_count; ++i)
+        if (img->syms[i].kind == ISYM_FUNC && in_exec(img, &ex, img->syms[i].rva)) add_seed(b, img->syms[i].rva, FN_SYMBOL);
     b->fixed_seeds = b->seeds.count;
 }
 

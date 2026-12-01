@@ -16,7 +16,7 @@ static int cmp_symbol(const void* a, const void* b) {
 
 static void build_symbols(Program* p) {
     const Image* img = &p->img;
-    const u32 cap = img->import_count + img->export_count + 1;
+    const u32 cap = img->import_count + img->export_count + img->sym_count + 1;
     p->syms = arena_push_array<Symbol>(&p->arena, cap);
     if (!p->syms) return;
     u32 n = 0;
@@ -42,11 +42,16 @@ static void build_symbols(Program* p) {
         }
         p->syms[n++] = { im->iat, SYM_IMPORT, name };
     }
+    for (u32 i = 0; i < img->sym_count; ++i) {
+        const ImgSym* s = &img->syms[i];
+        if (s->name && s->name[0] && s->rva != RVA_NONE)
+            p->syms[n++] = { s->rva, s->kind == ISYM_IMPORT ? (u8)SYM_IMPORT : (u8)SYM_FILE, s->name };
+    }
     qsort(p->syms, n, sizeof(Symbol), cmp_symbol);
     p->sym_count = n;
 }
 
-bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap) {
+bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const LoadOptions* opts) {
     *p = {};
     const f64 t0 = timer_now();
     utf8_from_wide(p->path, sizeof(p->path), path);
@@ -59,7 +64,7 @@ bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap) {
         program_close(p);
         return false;
     }
-    if (!pe_load(&p->img, &p->arena, p->file.data, p->file.size, err, err_cap)) {
+    if (!image_load(&p->img, &p->arena, p->file.data, p->file.size, opts, err, err_cap)) {
         program_close(p);
         return false;
     }
@@ -68,7 +73,8 @@ bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap) {
     return true;
 }
 
-bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name, char* err, u32 err_cap) {
+bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name, char* err, u32 err_cap,
+                         const LoadOptions* opts) {
     *p = {};
     const f64 t0 = timer_now();
     strncpy_s(p->path, name, _TRUNCATE);
@@ -78,7 +84,7 @@ bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name,
     }
     p->file.data = data;
     p->file.size = size;
-    if (!pe_load(&p->img, &p->arena, data, size, err, err_cap)) {
+    if (!image_load(&p->img, &p->arena, data, size, opts, err, err_cap)) {
         program_close(p);
         return false;
     }

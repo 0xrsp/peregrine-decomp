@@ -2,6 +2,7 @@
 //   peregrine-tests                 run all tests (with a short fuzz pass)
 //   peregrine-tests -v              also list every missed / extra function
 //   peregrine-tests --fuzz N [S]    only fuzz: N mutations per fixture, seed S
+//   peregrine-tests <substr>...     only run tests whose name contains one of the substrings
 #include "test.h"
 #include "core/arena.h"
 #include "core/sort.h"
@@ -74,6 +75,20 @@ static void test_loader_rejects() {
     CHECK(!program_open_buffer(&p, junk, 0, "empty", err, sizeof(err)));
 }
 
+static TestReg* s_reg_first;
+static TestReg* s_reg_last;
+
+void test_register(TestReg* r) {
+    if (s_reg_last) s_reg_last->next = r;
+    else s_reg_first = r;
+    s_reg_last = r;
+}
+
+const char* fixture_path(const char* file, char* buf, u32 cap) {
+    snprintf(buf, cap, "%s/%s", PG_FIXTURE_DIR, file);
+    return buf;
+}
+
 static const TestDesc s_tests[] = {
     { "radix sort", test_radix_sort },
     { "arena + vec", test_arena_vec },
@@ -94,12 +109,25 @@ int main(int argc, char** argv) {
             return crashes ? 1 : 0;
         }
     }
-    for (u32 i = 0; i < ARRAY_COUNT(s_tests); ++i) {
+    const char* filters[32];
+    u32 filter_count = 0;
+    for (int i = 1; i < argc; ++i)
+        if (argv[i][0] != '-' && filter_count < ARRAY_COUNT(filters)) filters[filter_count++] = argv[i];
+    auto selected = [&](const char* name) {
+        if (!filter_count) return true;
+        for (u32 f = 0; f < filter_count; ++f)
+            if (strstr(name, filters[f])) return true;
+        return false;
+    };
+    auto run = [&](const char* name, void (*fn)()) {
+        if (!selected(name)) return;
         const u32 before = g_failures;
-        printf("[%s]\n", s_tests[i].name);
-        s_tests[i].fn();
+        printf("[%s]\n", name);
+        fn();
         if (g_failures == before) printf("  ok\n");
-    }
+    };
+    for (u32 i = 0; i < ARRAY_COUNT(s_tests); ++i) run(s_tests[i].name, s_tests[i].fn);
+    for (TestReg* r = s_reg_first; r; r = r->next) run(r->name, r->fn);
     printf("\n%u checks, %u failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

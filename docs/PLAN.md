@@ -4,13 +4,17 @@ Living doc. Update it as decisions are made or facts are learned. Keep it terse.
 
 ## 1. Goal
 
-A small, fast, native Windows reverse-engineering tool in the spirit of Ghidra / IDA / Binary Ninja:
+A small, fast, native Windows reverse-engineering tool with **relative feature parity with Ghidra and
+Binary Ninja for x86 code** (16 / 32 / 64-bit) in native binary formats (§1.1):
 
-- Load an executable (PE32+ x86-64 first, PE32 x86 next), run auto-analysis (functions, basic blocks, CFG,
-  cross references, strings, imports / exports, switch tables, RTTI), show it in interactive views
-  (listing, graph, hex, decompiler, tables) and decompile functions to readable C-like pseudocode.
+- Load PE, ELF, Mach-O, COFF objects / `.lib` / `ar` archives and raw firmware images; run auto-analysis
+  (functions, basic blocks, CFG, cross references, strings, switch tables, exception data, RTTI, library
+  signatures, debug info); show it in interactive views (listing, graph, hex, IL, decompiler, types, tables)
+  and decompile functions to readable C-like pseudocode.
 - Keep the user's work (renames, comments, types, function edits) in a project database that survives
-  re-analysis and reopening.
+  re-analysis and reopening; several binaries per project, linked through their imports.
+- Beyond static analysis: patching, diffing / version tracking. Later (§1.3): an IR emulator, a debugger
+  (local Win32, gdb-remote), a C API with plugins and Python bindings.
 - Three front ends over one core, all with the same capabilities:
   - **GUI** `peregrine.exe` — Win32 + D3D11 + Dear ImGui (docking), Ghidra CodeBrowser-style panels.
   - **CLI** `peregrine-cli.exe` — one subcommand per operation, text or `--json` output; scripting and CI.
@@ -18,8 +22,70 @@ A small, fast, native Windows reverse-engineering tool in the spirit of Ghidra /
     binaries with the same operations (list functions, disassemble, decompile, xrefs, rename, comment, ...).
 - Fast: open + fully analyse ntdll.dll in well under a second, a 50 MB exe in seconds; the UI never blocks.
 
-Non-goals for now: debugger, emulator, non-x86 architectures, a built-in scripting language (the CLI / MCP
-command table *is* the scripting interface), collaboration server, cross-platform builds, installer.
+The core stays arch-neutral where it costs nothing (IR, types, database, views take an `Arch` / `Abi`), so a
+second architecture can be added later, but only x86 is planned.
+
+### 1.1 Parity scope (in)
+
+Decided 2026-12-01 (§12). Milestones in §8.
+
+| Area | Ghidra / Binary Ninja have | Planned here | M |
+|---|---|---|---|
+| **Architecture** | Many (SLEIGH / arch plugins) | x86-16 (real / protected), x86-32, x86-64 incl. AVX-512 / AMX via Zydis | 1, 10 |
+| **PE** | Full loader | + resources (version, manifest, icons, dialogs, strings), Rich header, overlay, Authenticode listing, TE (UEFI), .NET header detected (native part of mixed-mode analysed) | 4 |
+| **ELF** | Full loader | ET_EXEC / DYN / REL (incl. `.ko`), 32 / 64, PLT / GOT, dynamic, symbol versions, relocations, `init_array`, notes, build-id, `.eh_frame` | 9 |
+| **Mach-O** | Full loader | x86 / x86-64, fat (pick x86 slice), load commands, chained fixups + dyld info, `LC_FUNCTION_STARTS`, stubs, `__unwind_info`, ObjC metadata, code signature listing; dyld shared cache (x86-64) last | 10 |
+| **Objects / archives** | COFF, `.lib`, `.o`, `.a` | COFF `.obj` (incl. bigobj), `.lib` (static + import), ELF `.o` / `ar`, Mach-O `.o` / `.a`; member browser | 9 |
+| **Raw / firmware** | Raw binary, Intel HEX, firmware loaders | Base address + mode chosen by the user, base-address detection, memory map editor (add / split / rebase blocks), Intel HEX / S-record, MBR / VBR, option ROM, UEFI firmware volumes / FFS / capsules → extracted PE / TE modules, UEFI GUID + protocol naming | 10 |
+| **Containers** | Binja container browser | zip and fat / universal containers, `ar` archives, firmware volumes in one tree | 10 |
+| **Debug info** | PDB, DWARF, symbol servers | Own PDB (MSF) and DWARF 2–5 readers: symbols, types, locals, line info; local symbol paths, `.gnu_debuglink`, build-id paths, dSYM (network lookups: Later) | 4, 9 |
+| **Analysis** | Auto-analysis, analyzers / workflows | Recursive descent, gap analysis, x86 + x64 switch tables (MSVC, GCC, clang forms), noreturn, tail calls, thunks, SEH / C++ EH metadata (MSVC + Itanium LSDA), stack frames, value-set analysis for indirect jumps / calls, constant naming (equates), syscall naming, crypto constants, overlapping-instruction handling; configurable pass table | 4, 7 |
+| **Languages** | C++, ObjC, Go, Rust, Swift analyzers | MSVC + Itanium RTTI / vtables / class hierarchies, own MSVC + Itanium + Rust demanglers, ObjC classes / selectors / `objc_msgSend` resolution, Go `pclntab` names + types | 4, 9, 10 |
+| **Library identification** | Function ID / BSim, sigkit / WARP | Own signature format (masked bytes + CFG hash + call refs), generator from `.lib` / `.a` / `.obj`, bundled sets for MSVC CRT / libc / libstdc++ / libc++ built by `tools/` | 11 |
+| **Types** | Data type manager, archives, C parser | Structs / unions / enums / bitfields / function types / typedefs, per-ABI layout, own C declaration + header parser, type archives, type libraries (Win32 SDK, CRT, POSIX / libc, UEFI, a macOS subset) generated offline, struct editor, apply types to data / functions / variables | 6 |
+| **IL** | P-code; LLIL / MLIL / HLIL + SSA | PIR at three levels (lifted, SSA + data-flow, structured), viewable in the GUI and through CLI / MCP | 7 |
+| **Decompiler** | Ghidra decompiler, Binja pseudo-C | C output; Win64, cdecl / stdcall / fastcall / thiscall / vectorcall, SysV i386 / x86-64; integer, x87, SSE / AVX scalar, vectors as intrinsics; structuring, variables, type and struct recovery, C++ virtual calls, ObjC sends; interactive rename / retype / create struct | 7, 8 |
+| **Annotations** | Names, comments, bookmarks, tags, undo | Names, labels, comments (EOL / pre / function / decompiler), bookmarks, tags, define code / data / string / undefine / create function, function prototypes, undo / redo with source (GUI / CLI / agent) | 3 |
+| **Projects** | Multi-program projects, linked libraries | Several binaries per project, cross-binary navigation through imports / exports, shared type archives | 3, 11 |
+| **Views** | CodeBrowser, graphs, hex, types, symbols, memory map | Listing with data, graph (CFG), call graph + caller / callee trees, hex, IL, decompiler, types, symbol tree, memory map, bookmarks, search results, overview bar + entropy, triage summary, tabs / split views / several files, saved layouts, themes | 2, 5, 6, 8 |
+| **Search** | Memory / text / scalar / instruction search | Bytes with wildcards and masks, text (ASCII / UTF-16 / regex), immediates / scalars, instruction patterns, name / string search | 11 |
+| **Patching** | Patch instruction / bytes, export | Assembler (own Intel-syntax parser on the Zydis encoder), byte edits, quick patches (nop, invert / force branch), export patched PE / ELF / Mach-O / raw with checksum fix-ups | 11 |
+| **Export / interop** | XML / C / HTML / BinExport | Listing text, C headers, pseudo-C, project JSON, BinExport2 (hand-written protobuf, for BinDiff), import of symbol maps (`.map`, `nm` output, name lists) | 11 |
+| **Scripting / plugins** | Java + Python, Binja Python / C++ / Rust APIs, headless | Stable C API (`peregrine_core.dll`), plugin DLLs (commands, passes, loaders, type libraries, views), Python package over the C API via `ctypes` (no embedded interpreter), headless batch through the CLI | Later |
+| **Agents** | (plugins / third-party MCP servers) | Built-in MCP server over the command table, agent edits undoable and reviewable | 3 |
+| **Diffing** | Version Tracking, Program Diff, BSim | Function matching (hash, CFG shape, call graph, names, strings), annotation porting between versions, diff views; local similarity corpus | 12 |
+| **Emulation** | P-code emulator | PIR emulator: run functions / ranges with a memory model, hooks for imports, used by scripts for decryption / unpacking | Later |
+| **Debugging** | Debugger (dbgeng / gdb / lldb), Binja debugger | Local Win32 debugger (Debug API: x86 + x64 processes, breakpoints, stepping, registers, memory, modules, threads), gdb-remote client (Linux gdbserver, QEMU, Bochs / VMware for firmware), synced with the static views | Later |
+| **Collaboration** | Ghidra Server, Binja Enterprise | Export / import / merge of annotation op logs between users (no server) | 12 |
+
+### 1.2 Left out (not planned)
+
+- **Other architectures** (ARM / ARM64 / ARM64EC, MIPS, PPC, RISC-V, AVR, 8051, ...) and a processor-spec
+  language (SLEIGH / arch plugins). Seams stay arch-neutral.
+- **Managed / bytecode formats**: .NET IL + metadata, Java / Dalvik / APK, WebAssembly, Python bytecode.
+- **Other native formats**: DOS MZ (`.COM` works as raw), NE, LE / LX, OMF, a.out, XCOFF; memory dumps
+  (minidump, ELF core): their sparse > 4 GiB address spans don't fit the `u32` `Rva` model.
+- **Cross-platform GUI** (macOS / Linux builds), installer, localization, accessibility work.
+- **Embedded scripting REPL** inside the GUI (needs an embedded interpreter: a dependency) and a plugin
+  manager / online repository.
+- **Decompiler output languages** other than C (Binja's pseudo-Rust / pseudo-Python).
+- **Debugging**: kernel debugging (KD), time-travel traces, remote Windows debugging, native macOS debugging,
+  Ghidra-style trace database.
+- **Swift** demangling / metadata, deep Rust type recovery (names only), Delphi / VB specifics.
+- **Collaboration server**, live multi-user sync, server-scale BSim.
+- **Importing other tools' databases** (`.idb` / `.i64`, `.gzf`, `.bndb`), SARIF / XML / HTML export,
+  YARA (dependency), automatic unpackers, a shellcode compiler, processor-manual lookup.
+
+### 1.3 Later (in scope, not scheduled)
+
+Designed (§6.16, §6.18, §6.19) but not part of the current push (M2–M12); picked up after M12:
+
+- **Scripting + plugins**: `peregrine_core.dll` C API, plugin DLLs, Python `ctypes` package, `batch` mode.
+  C API versioning is not decided until then.
+- **Emulator**: PIR emulator with import hooks.
+- **Debugger**: target model, Win32 backend, gdb-remote client, debugger panels, MCP debugger tools. Agents may
+  use every debugger action through MCP without a GUI confirmation (decided 2026-12-01).
+- **Network symbol lookups**: Microsoft symbol server, debuginfod. Until then only local paths.
 
 ## 2. Reference project
 
@@ -37,6 +103,7 @@ laptop). When in doubt, do what ez-pc-bench does; its PLAN.md §3 has the measur
 | Ninja | 1.13.2 (winget, user PATH) |
 | MSVC STL / CRT + Windows SDK | VS 2026 Community (tools 14.52), Windows SDK 10.0.26100.0 — found by clang-cl on its own, no vcvars |
 | Python | used only for one-off tooling (e.g. regenerating the Zydis amalgamation), never by the build |
+| Cross-format fixtures | `clang --target=x86_64-linux-gnu` / `i686-linux-gnu` + `ld.lld`, `--target=x86_64-apple-macos11` + `ld64.lld`, `llvm-ar`, `llvm-lipo`, `llvm-dwarfdump`, `llvm-nm` — all in the same LLVM install. Freestanding ELF32 / ELF64 / Mach-O x86-64 links checked 2026-12-01 |
 
 ### Build approach
 
@@ -63,10 +130,16 @@ laptop). When in doubt, do what ez-pc-bench does; its PLAN.md §3 has the measur
 | **Zydis 4.1.1** (MIT) | x86/x86-64 decoder + formatter (+ encoder for patching later) | Vendored as the official single-file amalgamation (`Zydis.h` / `Zydis.c`, generated by `assets/amalgamate.py` at tag v4.1.1, Zycore 1.5.2 included). Compiled as C with `ZYDIS_STATIC_BUILD`/`ZYCORE_STATIC_BUILD`. |
 | **Dear ImGui 1.93.1-docking** (MIT) | GUI | Docking branch (not master like ez-pc-bench): a CodeBrowser-style tool needs dockable, tabbed, rearrangeable panels. Multi-viewport (panels torn out into OS windows) is off at first. |
 | **Inter 4.1** (OFL) | UI font | Same as ez-pc-bench, embedded as RCDATA. Listing / hex / decompiler use Cascadia Mono → Consolas from the system. |
+| **LZMA SDK** (public domain) | LZMA / LZMA2 decoding: UEFI firmware volumes | Decoder sources only (`LzmaDec.c`, `Lzma2Dec.c`, headers) under `third_party/lzma/`, C, warnings off. Added in M10. |
+| **zstd** (BSD) | zstd decoding: `SHF_COMPRESSED` ELF sections | Decoder-only single-file build (`zstddeclib.c`) under `third_party/zstd/`, C, warnings off. Added in M9 / M10. |
 | Windows SDK | Win32, D3D11, DXGI, comdlg32, DbgHelp (`UnDecorateSymbolName` for MSVC names until an own demangler exists) | |
 
-No other dependencies without discussing first. Things we write ourselves on purpose: PE / PDB / MSF parsing,
-JSON, MCP / JSON-RPC, graph layout, the IR and decompiler, demangling (later).
+No other dependencies without discussing first. Things we write ourselves on purpose: PE / ELF / Mach-O / COFF /
+`ar` / Intel HEX / UEFI volume parsing, PDB / MSF and DWARF readers, JSON, MCP / JSON-RPC, graph layout, the IR,
+decompiler and emulator, MSVC / Itanium / Rust demanglers, a C declaration parser, an Intel-syntax assembler
+front end (Zydis encoder underneath), inflate (zip, compressed ELF sections), a protobuf writer (BinExport2),
+gdb-remote protocol, the Tiano / EFI decompressor, the signature format. Vendored (§12): LZMA SDK and the zstd
+decoder (UEFI volumes, compressed ELF sections).
 
 ## 5. Code style (from ez-pc-bench, see CLAUDE.md)
 
@@ -78,7 +151,10 @@ iostreams / smart pointers, Win32 directly. Specific to this project:
   variable) is a `u32` index into a table. Tables are sorted by address where lookup is needed and searched
   with binary search; hash maps (open addressing, POD) only where binary search doesn't fit.
 - **Addresses.** API boundary uses `u64 va`. Internally an image-relative `Rva` (`u32`) — PE images are
-  < 4 GiB by spec — halves table sizes and keeps them POD and memcpy-able into the database file.
+  < 4 GiB by spec — halves table sizes and keeps them POD and memcpy-able into the database file. For ELF,
+  Mach-O, objects and raw images the base is the lowest mapped address (Mach-O `__PAGEZERO` is not mapped) and
+  the mapped span must fit in 4 GiB; segments outside it are dropped with a warning. x86-16 segmented code uses
+  linear addresses (`seg * 16 + off`) with the segment kept per block.
 - **Compact storage, re-decode on demand.** Tables store a compact instruction record (§6.2); the full
   `ZydisDecodedInstruction` is re-decoded when something needs operands (formatting, lifting). Decoding is
   tens of ns; storing it would be ~200 B per instruction.
@@ -92,19 +168,33 @@ iostreams / smart pointers, Win32 directly. Specific to this project:
 
 ```
 src/
-  core/      types.h, arena, file mapping, string pool, hash map, radix sort, job system, timer, log, utf8
-  fmt/       image.h (format-neutral loaded image), pe.cpp (PE32 / PE32+), later elf.cpp, raw.cpp
-  arch/      x86.cpp: Zydis decoders / formatter, compact Insn, flow classification, token formatting
+  core/      types.h, arena, file mapping, string pool, hash map, radix sort, job system, timer, log, utf8,
+             inflate (+ LZMA / zstd, §13)
+  fmt/       image.h (format-neutral loaded image), detect.cpp, pe.cpp, elf.cpp, macho.cpp, coff.cpp (obj / lib),
+             ar.cpp, raw.cpp (+ Intel HEX / S-record), uefi.cpp (volumes / FFS / TE), container.cpp (zip / fat)
+  arch/      x86.cpp: Zydis decoders (16 / 32 / 64) / formatter, compact Insn, flow classification, tokens;
+             asm.cpp: Intel-syntax parser → Zydis encoder; abi.cpp: calling conventions per platform
   analysis/  sweep / recursive descent, functions, blocks + CFG, xrefs, strings, switch tables, noreturn,
-             RTTI / vtables, stack frames, gap analysis; pass table + scheduler
-  db/        Program database: auto tables + user tables, undo log, .pgdb save / load
-  pdb/       MSF / PDB reader (symbols, types, line info)
-  ir/        PIR: lifted SSA IR + passes
+             EH metadata, RTTI / vtables (MSVC + Itanium), ObjC, Go, stack frames, gap analysis, value sets,
+             equates, crypto constants; pass table + scheduler
+  dbg/       debug info: pdb/ (MSF, TPI / IPI, DBI, symbols, lines), dwarf/ (info, abbrev, line, frame, loclists),
+             local symbol paths (symbol server / debuginfod download: Later)
+  demangle/  MSVC, Itanium, Rust (legacy + v0)
+  types/     type table, per-ABI layout, C declaration parser, type archives, bundled type libraries
+  sig/       signature format, generator (from obj / lib / a), matcher
+  db/        Program database: auto tables + user tables, undo log, .pgdb save / load, projects (several programs)
+  ir/        PIR: lifting, SSA, data-flow passes, value-set analysis
   decomp/    structuring, variables, types, C token emitter
-  api/       command table: every operation as fn(Program*, Args, Out) used by CLI, MCP and GUI
+  emu/       PIR emulator (memory model, hooks)                                       [Later]
+  debugger/  Win32 Debug API backend, gdb-remote client, common target model           [Later]
+  diff/      function matching, annotation porting
+  export/    listing / C / headers / JSON / BinExport2 writers, patched-file writers, symbol-map import
+  api/       command table: every operation as fn(Program*, Args, Out) used by CLI, MCP, GUI and the C API
+  capi/      exported C API (peregrine_core.dll), plugin loader; python/ package (ctypes)  [Later]
   mcp/       JSON reader / writer, JSON-RPC 2.0 over stdio, tool schema generation from the command table
-  app/       main_gui.cpp, main_cli.cpp, views (listing, graph, hex, decomp, tables), theme, settings, .rc
-tests/       test runner, fixture sources, golden outputs
+  app/       main_gui.cpp, main_cli.cpp, views (listing, graph, hex, IL, decomp, types, debugger, tables), .rc
+tools/       offline generators: type libraries from SDK headers, signature sets from CRT / libc archives
+tests/       test runner, fixture sources (PE / ELF / Mach-O / obj / raw), golden outputs
 ```
 
 ### 6.1 Loaded image (fmt/)
@@ -141,6 +231,15 @@ struct Image {
 The loader validates every offset / size against the file (fuzzed inputs, packers, overlapping sections,
 `SizeOfRawData > VirtualSize`, file alignment == section alignment, headers inside sections). A malformed
 field degrades the result with a warning, never a crash.
+
+Generalization for the other formats (M9): `Image` gains `Format` (PE / ELF / MACHO / COFF_OBJ / ELF_REL /
+MACHO_OBJ / RAW / TE), `Arch` gains `ARCH_X86_16`, an `Abi` (WIN64 / WIN32 / SYSV64 / SYSV32 / DARWIN64 /
+DARWIN32 / UEFI / NONE), a generic symbol table (`ImgSym { Rva rva; u32 name; u32 size; u8 kind; u8 bind;
+u8 source; }` filled from exports, ELF `symtab` / `dynsym`, Mach-O `nlist`, COFF symbols) and generic seed lists
+(`func_starts` from `.pdata`, `LC_FUNCTION_STARTS`, `.eh_frame` FDEs, `__unwind_info`). Relocatable objects are
+laid out by the loader (sections placed in order, aligned) and their relocations become both pointer sites and
+symbol references. Format-specific records (PE TLS / load config, ELF dynamic, Mach-O load commands) stay in
+per-format side structs shown in the Info view.
 
 ### 6.2 Program tables (db/)
 
@@ -243,10 +342,21 @@ Static pass table (`analysis/passes.cpp`), run in order; each pass is `fn(Progra
 12. **Stack frames**: x64 unwind codes give the prologue's stack allocation and saved registers; then track
     `rsp` deltas through each block to normalize `[rsp+X]` / `[rbp-X]` to frame offsets → stack variables.
 13. **Prototypes**: Win64 calling convention by default; import prototypes from a built-in type library
-    (generated offline from Windows SDK headers by a tool in `tools/`, embedded as a compact table, M8).
+    (generated offline from Windows SDK headers by a tool in `tools/`, embedded as a compact table, M6).
+
+Format-specific additions to the same pipeline: ELF seeds from `symtab` / `dynsym`, `.eh_frame` FDEs,
+`init_array` / `fini_array`, PLT entries named `name@plt` from the GOT relocations; Mach-O seeds from
+`LC_FUNCTION_STARTS`, `__unwind_info`, ObjC method lists, stubs named from lazy / chained bindings; objects from
+their symbols and relocations; raw images from user entry points plus the gap analysis, with the reset vector /
+`0x7C00` / option-ROM entry suggested. GCC / clang switch tables (relative `.rodata` tables, `notrack jmp`),
+Itanium RTTI (`_ZTI` / `_ZTV`) and LSDA landing pads extend passes 5, 10 and 6.
+
+Later passes (M7, on PIR): value-set analysis for indirect jumps / calls that the pattern matchers miss,
+constant → equate / enum naming, syscall numbers (Windows by build table, Linux by ABI), crypto constant tables,
+overlapping-instruction detection (one byte decoded by two instruction streams is flagged, both kept).
 
 Accuracy is measured, not guessed: the fixture corpus has PDBs, so function-start recall / precision and
-block counts vs the PDB are reported by `peregrine-tests` and tracked in §13.
+block counts vs the PDB are reported by `peregrine-tests` and tracked in §14 (ELF / Mach-O: DWARF and `nm`).
 
 ### 6.6 Decompiler
 
@@ -279,6 +389,19 @@ Data-oriented take on the classic pipeline (Ghidra p-code / Hex-Rays microcode /
 Decompilation is per function and cached in the generation; invalidated by user edits that touch the
 function, its callees' prototypes or relevant types.
 
+Parity additions:
+- **ABIs** from `arch/abi.cpp`: Win64, cdecl / stdcall / fastcall / thiscall / vectorcall (x86), SysV i386 /
+  x86-64 (incl. struct passing classes), Darwin, UEFI (= Win64); 16-bit near calls.
+- **Floating point / vectors**: x87 register stack tracked as stack slots, SSE / AVX scalar ops as C float
+  ops, vector ops emitted as compiler intrinsics (`_mm_add_ps`) when no scalar form exists.
+- **Language idioms**: C++ virtual calls through recovered vtables (`obj->vfptr->method(obj)` →
+  `obj->method()`), `this` typing, ObjC `objc_msgSend` → `[obj selector:arg]`, MSVC / Itanium EH shown as
+  `try` / `catch` regions where the metadata is complete, stack-cookie and CFG check calls hidden.
+- **IL views**: the three PIR levels (lifted, SSA + data-flow, structured) are first-class outputs like
+  Binja's LLIL / MLIL / HLIL: viewable, searchable, and exposed to the C API for analysis plugins.
+- **Interprocedural**: argument / return types and register-preservation propagate between callers and
+  callees to a fixpoint; user prototypes win.
+
 ### 6.7 GUI
 
 Same shell as ez-pc-bench (`main_gui.cpp`: Win32 window, D3D11 FLIP_DISCARD swapchain, PMv2 DPI with font
@@ -307,9 +430,16 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   reload, go to (`G`), back / forward (`Esc`, `Alt+Left/Right`, mouse buttons), entry, follow, line / page /
   function movement, panel focus (`Alt+1..8`, IDA's `Shift+F3/F7/F12`, `X`), filter focus, copy, zoom, help.
   IDA-compatible keys still to come with their features: `N` rename, `;` / `:` comment (M3), `Space` listing ↔
-  graph (M5), `Tab` listing ↔ decompiler (M6), `C` / `D` / `A` / `U` / `P` define code / data / string /
+  graph (M5), `Tab` listing ↔ decompiler (M7), `C` / `D` / `A` / `U` / `P` define code / data / string /
   undefine / create function, `Y` set type. Rebindable later (settings ini).
 - Open via File > Open, drag & drop, or command line; recent files in the settings ini.
+- Parity views (milestone in brackets): listing shows data items, strings, pointers, arrays, structs and
+  unexplored bytes inline (M2); overview bar coloured by code / data / unexplored + entropy strip, triage
+  summary (M2); tabs, split views, several open files, saved layouts, themes (M2); symbol tree, bookmarks /
+  tags (M3); call graph and caller / callee trees (M5); types manager + struct editor, stack frame editor
+  (M6); IL view, decompiler (M7–M8); memory map editor, container / archive browser (M9–M10); search results
+  (M11); diff views (M12); debugger panels: registers, stack, memory, breakpoints, modules, threads (Later).
+  Click a name / register / variable to highlight all uses, hover previews of targets everywhere (M2 / M8).
 
 ### 6.8 CLI
 
@@ -317,7 +447,10 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
 Commands come from the command table (§9): `info`, `segments`, `imports`, `exports`, `funcs`,
 `disasm <addr|name> [--count N | --func]`, `xrefs <addr|name>`, `strings [--min N] [--filter S]`,
 `decompile <func>`, `analyze --save out.pgdb`, `rename`, `comment`, `search`, `mcp`. Exit code ≠ 0 on error.
-The CLI is the primary verification tool during development (golden-output tests run it).
+The CLI is the primary verification tool during development (golden-output tests run it). Later rows:
+`il`, `types`, `apply-type`, `sigs make / apply`, `patch`, `export`, `diff`, `emulate`, `batch <script.txt>`
+(headless: run a list of commands over many files). Loading options for every format: `--format`, `--arch`,
+`--base`, `--entry`, `--member <name>` (archives / containers / fat slices).
 
 ### 6.9 MCP server
 
@@ -334,8 +467,136 @@ The CLI is the primary verification tool during development (golden-output tests
 - Responses are built for LLM context budgets: compact text, hex addresses, paging everywhere, hard caps on
   output size with a "truncated, use cursor X" note.
 - All mutations go through the same undo log with source = AGENT.
+- Grows with the command table: `get_il`, `list_types` / `get_type` / `define_type` / `apply_type`,
+  `search_*`, `patch_bytes` / `assemble`, `diff_functions`, `emulate_function`, debugger tools (attach, break,
+  step, read registers / memory) once the debugger exists (Later) — every command row becomes a tool unless flagged GUI-only.
 - Later (decision pending, §12): the GUI hosts the same server on a named pipe and
   `peregrine-cli mcp --attach` bridges stdio ↔ pipe, so an agent works in the session the user is looking at.
+
+### 6.10 Formats (fmt/)
+
+- **Detection** (`detect.cpp`): magic + sanity checks → format, arch, ABI; ambiguous or unknown input opens
+  as raw with a load dialog (format / arch / base / entry), same fields as the CLI `--format` options.
+- **ELF**: headers, program headers (mapping) over section headers (names, symbols); `PT_DYNAMIC` (needed
+  libs, `DT_INIT*`, relocation tables, `DT_GNU_HASH` / `DT_HASH` for symbol counts when sections are stripped);
+  `R_X86_64_*` / `R_386_*` relocations (RELATIVE → pointer sites, GLOB_DAT / JUMP_SLOT → import names, IRELATIVE →
+  ifunc resolvers); symbol versions; notes (build-id, ABI tag); `SHF_COMPRESSED` / `.zdebug` sections (inflate).
+- **Mach-O**: fat header → x86 slices (user picks if both); `LC_SEGMENT(_64)`, `LC_SYMTAB` / `LC_DYSYMTAB`,
+  `LC_DYLD_INFO(_ONLY)` bind / rebase opcodes and `LC_DYLD_CHAINED_FIXUPS`, `LC_FUNCTION_STARTS`, `LC_MAIN`,
+  `LC_LOAD_DYLIB`, `__stubs` / `__la_symbol_ptr` / `__got`, `__unwind_info` + `__eh_frame`, `__cstring` /
+  `__cfstring`, ObjC `__objc_classlist` / `__objc_selrefs` / method lists, `LC_CODE_SIGNATURE` listed.
+  dyld shared cache (x86-64): pick images out of the cache, resolve stubs across them (last item of M10).
+- **COFF `.obj` / `.lib`**: section table, symbol table (incl. aux records, COMDAT selection), relocations,
+  bigobj header; `.lib` = `ar` with the COFF linker members (first / second linker member index), short and
+  long import entries for import libraries. ELF `.o`, Mach-O `.o` and `ar` / BSD `ar` archives share
+  `ar.cpp`. Archive members open as separate programs in the project.
+- **Raw / firmware**: flat binary at a base, mode 16 / 32 / 64; Intel HEX and S-record build sparse segments;
+  memory map editor (add block from file / zero-filled, split, rebase, permissions); base-address detection
+  (string-pointer / pointer-table alignment scoring, as in Binja); MBR / VBR (`0x7C00`, real mode), legacy
+  option ROMs (`55 AA` header, init entry), UEFI firmware volumes / FFS files / sections (GUID-defined,
+  compressed with Tiano / LZMA) and capsules → PE32 / TE modules opened as programs of the project; UEFI GUID
+  database names protocols / GUIDs and types boot / runtime services tables.
+- **Containers**: zip (inflate), fat Mach-O, `ar`, firmware volumes: one tree in the GUI, `--member` in the CLI.
+- PE additions (M4): resources (tree + decoders for version info, manifest, string tables, icons, dialogs),
+  Rich header (tool ids), overlay, Authenticode certificate listing, TE images, CLR header (flag managed code).
+
+### 6.11 Debug info (dbg/)
+
+- **PDB**: MSF container, DBI stream (modules, section contributions), publics / globals, per-module symbols
+  (procs, locals, frame data, inline sites), TPI / IPI type records → `types/`, C13 line info. Found by RSDS GUID
+  + age next to the binary or in the local directories of `_NT_SYMBOL_PATH` (symbol server downloads:
+  Later). Replaces `llvm-pdbutil` in the tests (output cross-checked against it).
+- **DWARF 2–5**: `.debug_info` / `abbrev` / `str` / `line_str` / `addr` / `rnglists` / `loclists` / `line`,
+  split DWARF (`.dwo`) later; subprograms → functions, types → `types/`, variables + locations → decompiler
+  variables, line tables → source line view. `.eh_frame` / `.debug_frame` CFA rules feed stack frames.
+  Separate debug files via `.gnu_debuglink`, `/usr/lib/debug/.build-id/` layout, Mach-O dSYM bundles,
+  (debuginfod: Later).
+- **Source view**: line info maps addresses ↔ source lines; if the source file exists locally it is shown
+  next to the listing / decompiler.
+
+### 6.12 Types (types/)
+
+- One flat type table per project (`Type { u8 kind; u8 flags; u16 align; u32 size; u32 name; u32 first;
+  u32 count; }` + member / parameter / enumerator side tables), ids stable across saves; kinds: void, int (size,
+  sign), float, bool, char types, pointer, array, struct, union, enum, bitfield member, function, typedef,
+  forward decl. Layout computed per ABI (MSVC vs SysV packing, `#pragma pack`, bitfield rules).
+- **C parser** for declarations and headers (preprocessor subset: `#define` constants, `#if` on known macros,
+  `#include` within a chosen directory set): enough for SDK-style headers, not a full compiler front end.
+- **Type archives** (`.pgtypes`): same blob format as `.pgdb` tables; bundled libraries generated offline by
+  `tools/` from Windows SDK, CRT, glibc / musl and POSIX headers, UEFI (EDK2 headers), a macOS libSystem subset.
+  Function prototypes from a library name imports / symbols automatically.
+- Applying types: data items (struct instances, arrays, pointers), function prototypes, stack variables,
+  decompiler variables; struct editor with offsets, auto-create struct from decompiler accesses (M8).
+- Equates / enums on instruction operands and decompiler constants.
+
+### 6.13 Library identification (sig/)
+
+Own format, FLIRT / WARP-like: per function a masked byte pattern (relocated operands wildcarded), length,
+CFG hash and the names of referenced functions to break ties. Generator reads COFF / ELF / Mach-O objects and
+archives (`peregrine-cli sigs make crt.lib -o msvc-crt.pgsig`); matcher runs as an analysis pass after
+discovery, before noreturn (so `exit` gets its name and noreturn flag). Bundled sets for the MSVC CRT / STL,
+glibc, musl, libstdc++, libc++ and common static libraries (zlib, OpenSSL versions), generated by `tools/` and
+shipped pregenerated (§12).
+
+### 6.14 Search, patching, export (export/, arch/asm.cpp)
+
+- Search: byte patterns with `??` and bit masks (AVX2 scanner), text (ASCII / UTF-16 / regex over strings and
+  data), scalars / immediates (operand values), instruction patterns (mnemonic + operand wildcards over the
+  token stream), names; results in a table view and as MCP tool output.
+- Patching: assemble one or more Intel-syntax instructions at an address (own parser → `ZydisEncoderRequest`),
+  hex edits, quick patches (nop out, invert / force branch); patches are user-table ops (undoable). Export the
+  patched file per format (PE checksum recomputed, ELF / Mach-O offsets unchanged; Mach-O signature noted as
+  invalid); raw / HEX re-emitted.
+- Export: listing text, C header of the project types, pseudo-C of all / selected functions, project JSON
+  (names, comments, types, functions), BinExport2 for BinDiff; import of symbol maps (MSVC / lld `.map`, `nm`
+  output, `address name` lists).
+
+### 6.15 Projects (db/)
+
+A project file lists programs (binaries, archive members, firmware modules) and shared type archives; each
+program keeps its own `.pgdb`. Imports resolve to exports of other programs in the project (DLLs next to the
+exe, `DT_NEEDED`, `LC_LOAD_DYLIB`), so navigation and xrefs cross binaries and prototypes flow from library
+to caller. Addresses across programs are `(program id, Rva)` pairs at the API boundary.
+
+### 6.16 Scripting and plugins (capi/) — Later
+
+- `peregrine_core.dll` exports a stable C API (opaque handles, `u64` addresses, caller-provided buffers, no
+  C++ types across the boundary) covering every command-table row plus iteration over tables, IL and types.
+  `peregrine-cli`, the GUI and the plugins all go through the same core.
+- **Plugin DLLs** register commands, analysis passes (inserted into the pass table), loaders, type libraries
+  and simple views (the GUI passes its ImGui context and allocator functions to the plugin).
+- **Python**: a pure-Python package over the C API with `ctypes` (no embedded interpreter, no dependency);
+  works headless and against a running GUI through the MCP pipe (§6.9). An in-GUI Python console is out (§1.2).
+- Headless batch: `peregrine-cli batch` + the Python package cover Ghidra's headless analyzer use cases.
+
+### 6.17 Diffing and collaboration (diff/) — M12
+
+- Match functions between two programs in rounds: exact byte hash → names / exports / strings / imports used
+  → CFG shape + instruction-class histogram → call-graph neighbourhood propagation; score per match.
+- Views: matched / unmatched tables, side-by-side listing / graph / decompiler diffs; port names, comments,
+  types and prototypes from matched functions (Ghidra Version Tracking). Local similarity corpus: function
+  feature vectors from many programs in one file, nearest-neighbour search (BSim-like, single user).
+- Collaboration without a server: export / import of annotation op logs, merged by (rva, kind) with conflicts
+  listed for the user.
+
+### 6.18 Emulator (emu/) — Later
+
+Interprets PIR (all three levels share op semantics): sparse page-granular memory backed by the image, a
+stack, register file, configurable stop conditions, hooks for imports (stubs return values or call script
+callbacks), instruction / memory trace. Uses: string decryption, resolving computed jump targets, unpacking
+stubs, checking decompiler output on fixtures. No OS emulation beyond hooks.
+
+### 6.19 Debugger (debugger/) — Later
+
+- Common target model: processes, threads, modules, breakpoints (software / hardware), registers, memory,
+  events; the static program is rebased to the module's load address and views follow the instruction pointer.
+- **Win32 backend**: `CreateProcess(DEBUG_ONLY_THIS_PROCESS)` / `DebugActiveProcess`, `WaitForDebugEventEx`,
+  `Get/SetThreadContext` (Wow64 contexts for x86 targets), step / step over / run to cursor, module load events
+  map to project programs, exception handling choices.
+- **gdb-remote client**: Linux `gdbserver`, QEMU (`-s`, incl. 16-bit firmware), Bochs / VMware gdb stubs —
+  covers ELF targets and firmware without platform-specific code.
+- Debugger panels in the GUI; MCP tools so agents can drive a debugging session, every action allowed without
+  a GUI confirmation.
 
 ## 7. Performance targets (dev laptop: Ryzen 7 250, 8C/16T, NVMe)
 
@@ -346,6 +607,10 @@ The CLI is the primary verification tool during development (golden-output tests
 | Reopen a saved .pgdb | < 200 ms (map, no parse) |
 | Listing scroll / jump anywhere | one frame, independent of binary size |
 | Decompile a 1 000-instruction function | < 50 ms |
+| Load + analyse a 20 MB stripped ELF / Mach-O | < 3 s |
+| Load a full PDB / DWARF for a 50 MB binary | < 2 s (parallel over modules / CUs) |
+| Signature matching, 50 k functions × 100 k signatures | < 1 s |
+| Diff two versions of a 10 MB binary | < 5 s |
 | Memory for analysis tables | < 10 × input size |
 | Idle GUI | ~0 % CPU (sleeps until input / analysis progress) |
 
@@ -362,25 +627,54 @@ The CLI is the primary verification tool during development (golden-output tests
   `disasm --func`; GUI worker thread + generations, Functions / Strings / Xrefs panels; `peregrine-tests` with
   11 fixture builds (x64 / x86, /O2 / /Od), PDB-based accuracy metric and mutation fuzzing. Numbers in §14.
   Not done (moved): golden CLI outputs (M3, with `--json`), job-system parallelism (not needed yet, §14).
-- **M2 — GUI core**: theme ported from ez-pc-bench, line-index listing with labels / xref headers /
-  navigation / history / go to, function / names / strings / imports / exports tables, hex view, xref
-  window, status bar progress, drag & drop, recent files.
-- **M3 — Database, annotations, MCP**: string pool + user tables + undo log, `.pgdb` save / load, rename /
-  comment everywhere, command table, JSON reader / writer, `--json`, MCP stdio server with the tool set
-  above; test with an MCP client (Claude Code) against fixtures.
-- **M4 — Deeper analysis**: x64 switch tables (register-based `lea` / `movsxd` / `add` / `jmp reg`),
-  x86 SEH funclets and scope tables, gap analysis, RTTI / vtables, MSF / PDB reader (publics, procs, types,
-  line info) with symbol-path lookup (replaces `llvm-pdbutil` in the tests), stack frames, MSVC demangling.
-- **M5 — Graph view**: layered layout + routing, interaction, sync with listing.
-- **M6 — Decompiler I**: PIR lifting for the common x86-64 integer + SSE scalar subset, SSA, data-flow
-  passes, calls via Win64 convention, goto-based C output; CLI `decompile`, MCP `decompile`.
-- **M7 — Decompiler II**: structuring, variables + coalescing, type propagation, struct recovery, synced
-  decompiler view with rename / retype.
-- **M8 — Breadth**: Win32 type library + prototypes, static-library signatures (FLIRT-like, generated from
-  MSVC CRT `.lib`s), search (bytes / text / immediates / instruction patterns), patching through the Zydis
-  encoder + export patched file, x86-32 PE, then ELF.
+Order (decided 2026-12-01): make one format excellent end to end (PE: database, MCP, PDB, types,
+decompiler) before widening to other formats, because every later format reuses that stack unchanged; formats
+land before breadth and diffing; scripting, emulator and debugger come after M12 (§1.3). Parity scope per area: §1.1.
 
-Each milestone ends warning-free in both presets, with CLI golden tests passing.
+- **M2 — GUI core**: theme ported from ez-pc-bench, line-index listing with labels / xref headers / data items
+  / strings / unexplored bytes inline, hex view synced with the listing, overview bar (code / data /
+  unexplored + entropy), triage summary, highlight-all-uses, hover previews, tabs / split views / several open
+  files, saved layout, settings ini, recent files, drag & drop, status bar progress.
+- **M3 — Database, annotations, MCP**: string pool + user tables + undo / redo log, `.pgdb` save / load,
+  rename / labels / comments / bookmarks / tags, define code / data / string / undefine / create / delete
+  function, re-analysis that keeps user edits, symbol tree, command table + palette, JSON reader / writer,
+  `--json`, golden CLI outputs, MCP stdio server (+ GUI named-pipe attach), project files holding several
+  programs. Test with an MCP client (Claude Code) against fixtures.
+- **M4 — Windows analysis depth**: own MSF / PDB reader (symbols, types into a provisional table, line info)
+  + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
+  x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
+  MSVC demangler, PE extras (resources, Rich header, overlay, Authenticode, TE, CLR flag).
+- **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
+  caller / callee trees.
+- **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
+  type libraries from `tools/`, prototypes for imports, calling conventions, data typing in the listing
+  (structs / arrays / pointers), equates / enums on operands, type manager + struct editor + stack frame editor.
+- **M7 — IR + Decompiler I**: PIR lifting for x86-64 and x86-32 (integer, x87, SSE / AVX scalar; vectors as
+  intrinsics), SSA, data-flow passes, value-set analysis (indirect jumps / calls), calls via the ABI table,
+  goto-based C output, IL views (3 levels); later analysis passes on PIR (equates, syscalls, crypto constants,
+  overlapping instructions); CLI / MCP `decompile`, `il`.
+- **M8 — Decompiler II**: structuring, variables + coalescing, type propagation (interprocedural), struct
+  recovery + auto-create struct, C++ virtual calls / `this`, EH regions, synced decompiler view with rename /
+  retype in place, source line view from PDB.
+- **M9 — ELF + objects**: format-neutral `Image` (§6.1), ELF loader (32 / 64, EXEC / DYN / REL), DWARF reader
+  + separate debug files + `.eh_frame` frames, SysV ABIs, Itanium demangler + RTTI + LSDA, GCC / clang switch
+  forms, glibc / musl / POSIX type libraries, Linux syscalls; COFF `.obj` / `.lib`, ELF `.o`, `ar` archives
+  with a member browser; Rust demangler, Go `pclntab`; ELF fixtures + DWARF ground truth in the tests.
+- **M10 — Mach-O + raw / firmware**: Mach-O loader (fat, chained fixups, function starts, stubs, unwind info,
+  ObjC metadata + `objc_msgSend`, dSYM), Mach-O `.o` / `.a`, Darwin ABI + libSystem subset types; raw loader
+  with load dialog, x86-16 real-mode decoding + segment tracking, memory map editor, base-address detection,
+  Intel HEX / S-record, MBR / option ROM, UEFI volumes / FFS / TE + GUID database + UEFI types, zip / fat
+  containers; dyld shared cache (x86-64) last.
+- **M11 — Breadth**: signature format + generator + matcher with bundled CRT / libc / C++ runtime sets,
+  search (bytes / text / regex / scalars / instruction patterns), assembler + patching + patched-file export,
+  exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
+  projects.
+- **M12 — Diffing**: function matching, diff views, annotation porting, local similarity corpus, op-log
+  export / import / merge.
+- **Later** (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
+
+Each milestone ends warning-free in both presets, with CLI golden tests passing and the fixture accuracy
+thresholds (§11) at or above the previous level.
 
 ## 9. Command table (api/)
 
@@ -434,6 +728,11 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - A lone `int3` reached by flow is `__debugbreak()` (`DbgBreakPoint: int3; ret`) and continues; runs of `CC` are
   padding and stop the flow.
 - The K: drive is a ReFS Dev Drive VHD (ez-pc-bench PLAN §2): fine for builds, never use it for I/O timing.
+- Freestanding cross-format fixtures: `clang --target=x86_64-linux-gnu -ffreestanding -c` + `ld.lld -e _start`
+  works with no sysroot; Mach-O: `--target=x86_64-apple-macos11` + `ld64.lld -arch x86_64 -platform_version
+  macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
+  `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
+  have: real-world ELF / Mach-O samples come from a local corpus, never committed.
 
 ## 11. Testing
 
@@ -452,8 +751,15 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - **Robustness**: `peregrine-tests --fuzz N [seed]` mutates fixture PEs (random bytes, header u32s, interesting
   values, truncation) and runs load + analysis + formatting under SEH; crashes are saved for reproduction.
   Every test run does a quick 60-per-file pass.
-- Decompiler (M6+): semantic checks on fixtures (expected variable / call counts, structured shapes);
-  stretch: recompile-and-run equivalence for leaf functions.
+- Decompiler (M7+): semantic checks on fixtures (expected variable / call counts, structured shapes);
+  recompile-and-run equivalence for leaf functions, and emulator-vs-native checks once the emulator exists (Later).
+- Other formats (M9+): the same fixture sources built as ELF32 / ELF64 (`ld.lld`), Mach-O x86-64 (`ld64.lld`),
+  `.obj` / `.lib` / `.o` / `.a` (`llvm-ar`), fat binaries (`llvm-lipo`) and raw images (`llvm-objcopy -O binary`,
+  Intel HEX). Ground truth from DWARF (`llvm-dwarfdump`) and symbols (`llvm-nm`) until our own readers can be
+  cross-checked against them. All loaders join the fuzz run.
+- PDB / DWARF readers: cross-checked against `llvm-pdbutil` / `llvm-dwarfdump` output on the fixtures and on
+  system PDBs; diffing: /O2 vs /Od and two compiler
+  versions of the same fixture.
 
 ## 12. Decision log
 
@@ -485,13 +791,26 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   exports, imports, named / `sub_` functions, segments, string labels) with a lowercase copy; matching is a
   linear scan ranked by one radix sort (exact > prefix > word start > substring, then kind, length). Fast enough
   for ~50 k names per keystroke; the same index will serve name search in the CLI / MCP (M3).
+- 2026-12-01 — **Scope: relative feature parity with Ghidra / Binary Ninja, x86 only** (16 / 32 / 64), native
+  formats only: PE, ELF, Mach-O, COFF / `.lib` / `ar` objects, raw / firmware (§1.1, left-out list §1.2).
+  Diffing is in scope; managed formats, other architectures, cross-platform GUI and a collaboration server are
+  not. Milestones re-ordered: PE end to end first (M2–M8), then formats (M9–M10), then breadth (M11) and diffing
+  (M12). Scripting + plugins, emulator and debugger moved to "Later" (§1.3).
+- 2026-12-01 — **Decompressors are vendored**: LZMA SDK (public domain) and the zstd decoder (BSD) under
+  `third_party/`, compiled as C with warnings off; the Tiano / EFI decompressor and inflate are our own.
+- 2026-12-01 — **Signature sets ship pregenerated** (MSVC CRT / STL, glibc, musl, libstdc++, libc++ ...), built by
+  `tools/` and committed as data; users can still generate their own with `sigs make`.
+- 2026-12-01 — Network symbol lookups (symbol server, debuginfod) left out for now (Later). Debugger MCP tools
+  need no GUI confirmation (Later, with the debugger).
+- 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
+  `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
+  `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
 
 ## 13. Open questions
 
 - License (ez-pc-bench is MIT)? No LICENSE file yet.
 - GitHub remote: same account as ez-pc-bench, public or private? (All work stays on `dev`; `main` only on request.)
-- Priority of x86-32 and ELF relative to decompiler work (currently M8).
-- MCP "attach to the running GUI" (named pipe) — worth it in M3 or later?
+- MCP "attach to the running GUI" (named pipe): planned in M3; confirm.
 - PDB: own MSF/PDB reader (planned, M4) vs DbgHelp/DIA as a stopgap (tests use llvm-pdbutil meanwhile).
 - Icon / branding (ez-pc-bench has `assets/icon.svg` + `tools/make_icon.ps1`).
 

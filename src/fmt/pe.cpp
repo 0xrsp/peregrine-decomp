@@ -490,6 +490,9 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
     img->subsystem = oh.subsystem;
     img->timestamp = fh.TimeDateStamp;
     img->is_dll = (fh.Characteristics & IMAGE_FILE_DLL) != 0;
+    img->format = FMT_PE;
+    img->abi = img->arch == ARCH_X64 ? ABI_WIN64 : ABI_WIN32;
+    if (oh.subsystem >= 10 && oh.subsystem <= 13) img->abi = ABI_UEFI;       // EFI application / drivers / ROM
 
     img->mem_size = align_up(oh.size_of_image, 4096);
     img->mem = (u8*)VirtualAlloc(nullptr, img->mem_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -564,13 +567,6 @@ void image_free(Image* img) {
     *img = {};
 }
 
-const char* arch_name(Arch a) {
-    switch (a) {
-        case ARCH_X86: return "x86";
-        case ARCH_X64: return "x86-64";
-        default: return "unknown";
-    }
-}
 
 const Segment* image_segment_at(const Image* img, Rva rva) {
     for (u32 i = 0; i < img->seg_count; ++i) {

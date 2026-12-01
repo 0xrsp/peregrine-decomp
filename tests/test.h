@@ -24,6 +24,26 @@ void check_failed(const char* file, int line, const char* fmt, ...);
         if (!(cond)) check_failed(__FILE__, __LINE__, __VA_ARGS__);     \
     } while (0)
 
+// Self-registering tests: `TEST(test_pdb_publics, "pdb publics") { CHECK(...); }` anywhere in tests/*.cpp. They run
+// after the built-in table, in registration order (per file, in declaration order). New test files need no other edit.
+struct TestReg {
+    const char* name;
+    void (*fn)();
+    TestReg* next;
+};
+void test_register(TestReg* r);
+struct TestAutoReg {
+    TestAutoReg(TestReg* r) { test_register(r); }
+};
+#define TEST(fn_name, label)                                            \
+    static void fn_name();                                              \
+    static TestReg fn_name##_reg = { label, fn_name, nullptr };         \
+    static TestAutoReg fn_name##_auto(&fn_name##_reg);                  \
+    static void fn_name()
+
+// Fixture directory (built by CMake) and a helper to build paths inside it.
+const char* fixture_path(const char* file, char* buf, u32 cap);
+
 // Tests defined in the other files.
 void test_fixtures();
 void test_fuzz_quick();

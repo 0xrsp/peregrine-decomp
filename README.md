@@ -2,8 +2,10 @@
 
 A small, fast, native Windows reverse-engineering tool for x86 / x86-64 PE files: loader, Zydis-based
 disassembly, auto-analysis (functions, control flow, cross references, strings), an interactive GUI, and the same
-operations from a command line. An MCP server for agents and a decompiler are on the roadmap
-([docs/PLAN.md](docs/PLAN.md)).
+operations from a command line. The goal is relative feature parity with Ghidra / Binary Ninja for x86 code in
+native formats (PE, ELF, Mach-O, COFF / `.lib`, raw / firmware): MCP server for agents, decompiler, types, debug
+info, signatures, patching, diffing, scripting, emulator and debugger are on the roadmap
+([docs/PLAN.md](docs/PLAN.md) §1.1, §8).
 
 **Status: M1 — analysis core.**
 
@@ -79,7 +81,7 @@ Addresses are hex virtual addresses (`0x` optional). Names can be exports, impor
 thunks, or the generated `sub_<va>` / `loc_<va>` / `data_<va>` labels. Exit code is non-zero on errors.
 
 Function flags in `funcs`: **E** entry, **X** export, **P** `.pdata`, **C** called, **T** TLS callback,
-**G** CFG target, **S** SafeSEH handler, **D** pointer from data, **B** tail-jump target, **O** orphan code,
+**G** CFG target, **S** SafeSEH handler, **D** pointer from data, **B** tail-jump target, **Y** file symbol / function-starts table, **O** orphan code,
 **N** noreturn, **J** import thunk.
 
 ## Keyboard shortcuts

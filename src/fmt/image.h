@@ -5,7 +5,34 @@
 
 struct Arena;
 
-enum Arch : u8 { ARCH_NONE, ARCH_X86, ARCH_X64 };
+enum Arch : u8 { ARCH_NONE, ARCH_X86, ARCH_X64, ARCH_X86_16 };
+
+enum Format : u8 {
+    FMT_UNKNOWN, FMT_PE, FMT_TE, FMT_ELF, FMT_MACHO, FMT_COFF_OBJ, FMT_ELF_REL, FMT_MACHO_OBJ, FMT_RAW,
+    FMT_COUNT
+};
+
+enum Abi : u8 { ABI_NONE, ABI_WIN64, ABI_WIN32, ABI_SYSV64, ABI_SYSV32, ABI_DARWIN64, ABI_DARWIN32, ABI_UEFI };
+
+// Symbol provided by the file itself (ELF symtab / dynsym, Mach-O nlist, COFF symbol table, ...). PE exports and
+// imports keep their own tables; this one is for everything else.
+enum ImgSymKind : u8 { ISYM_FUNC, ISYM_DATA, ISYM_LABEL, ISYM_IMPORT /* rva = slot (GOT / stub / IAT) */ };
+struct ImgSym {
+    Rva rva;
+    u32 size;                       // 0 = unknown
+    const char* name;
+    u8 kind;                        // ImgSymKind
+    u8 global;                      // visible outside the object (else local / static)
+};
+
+// How to load a file. Zero-initialized = detect everything from the file.
+struct LoadOptions {
+    Format format;                  // FMT_UNKNOWN = detect
+    Arch arch;                      // ARCH_NONE = from the file (raw: required)
+    bool has_base; u64 base;        // override / raw base address
+    bool has_entry; u64 entry;      // raw entry point (VA)
+    const char* member;             // archive member / fat slice / container path, null = first / ask
+};
 
 enum SegFlags : u32 {
     SEG_READ = 1, SEG_WRITE = 2, SEG_EXEC = 4,
@@ -56,6 +83,8 @@ struct Image {
     u64 base;                       // preferred image base
     Rva entry;                      // RVA_NONE when there is none (e.g. resource DLL)
     Arch arch;
+    Format format;
+    Abi abi;
     bool is_dll;
     u16 subsystem;
     u32 timestamp;
@@ -71,14 +100,27 @@ struct Image {
     Rva security_cookie;                    // load config, RVA_NONE if absent
     DebugInfo debug;
 
-    char warnings[512];             // non-fatal problems found while loading ("; "-separated)
+    ImgSym* syms; u32 sym_count;            // file symbol tables (non-PE formats; PE COFF symbols if present)
+    Rva* func_starts; u32 func_start_count; // known function starts (LC_FUNCTION_STARTS, .eh_frame FDEs, ...)
+
+    char warnings[512];            // non-fatal problems found while loading ("; "-separated)
 };
 
-// Loads a PE32 / PE32+ file. Returns false with a message in `err` when it isn't a loadable PE.
+// Detects the format (or uses opts->format) and calls the matching loader (fmt/load.cpp). `opts` may be null.
+bool image_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
+Format image_detect(const u8* data, u64 size);
+
+// Per-format loaders. Each returns false with a message in `err` when the input isn't loadable as that format.
 bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 err_cap);
+bool elf_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
+bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
+bool coff_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
+bool raw_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
 void image_free(Image* img);       // releases `mem` (the rest lives in the arena)
 
 const char* arch_name(Arch a);
+const char* format_name(Format f);
+const char* abi_name(Abi a);
 const Segment* image_segment_at(const Image* img, Rva rva);    // null if outside every segment
 inline bool image_contains(const Image* img, Rva rva) { return rva < img->mem_size; }
 inline bool image_is_exec(const Image* img, Rva rva) {

@@ -58,6 +58,13 @@ inline u8 tt_log2(u32 x) {
 
 inline bool tt_is_msvc(Abi abi) { return abi == ABI_WIN32 || abi == ABI_WIN64 || abi == ABI_UEFI || abi == ABI_NONE; }
 
+// Debug info converters (conv_common.cpp): defines a record by the ABI rules and keeps the recorded layout when
+// they disagree; sorts / dedups an rva list.
+struct TypeConvStats;
+struct DebugTyped;
+void tt_define_checked(TypeTable* t, u32 id, const Member* given, u32 n, u32 size, TypeConvStats* st);
+void tt_sort_typed(Vec<DebugTyped>* v);
+
 // Text appending helpers (print.cpp, also used by the parser for messages).
 void tt_puts(Vec<char>* out, const char* s);
 void tt_putn(Vec<char>* out, const char* s, u32 n);

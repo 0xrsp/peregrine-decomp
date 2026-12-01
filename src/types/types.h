@@ -39,6 +39,7 @@ enum TypeFlags : u8 {
 constexpr u8 TF_FIXED = TF_UNSIZED;
 constexpr u8 TF_PTR32 = TF_UNSIZED;     // TK_POINTER: `__ptr32` (4 bytes on every ABI)
 constexpr u8 TF_PTR64 = TF_REQALIGN;    // TK_POINTER: `__ptr64` (8 bytes on every ABI)
+constexpr u8 TF_EXPLICIT = TF_NORETURN; // struct / union: member offsets and size given (debug info), not computed
 
 enum Qual : u8 { Q_CONST = 1, Q_VOLATILE = 2, Q_RESTRICT = 4, Q_UNALIGNED = 8 };
 
@@ -177,6 +178,9 @@ u32 types_new_record(TypeTable* t, u8 kind, u32 name);          // always new (a
 bool types_define_record(TypeTable* t, u32 id, const Member* m, u32 count, u32 pack, u32 align, u8 flags);
 // Sets the enumerators (Const.owner / size / flags are filled in). `underlying` 0 = chosen by the ABI.
 bool types_define_enum(TypeTable* t, u32 id, const Const* c, u32 count, u32 underlying);
+// Same with the member offsets (Member.offset / bit_offset) and the size / alignment taken as given: debug info whose
+// layout the ABI rules don't reproduce (C++ classes with bases, unknown #pragma pack). Never re-laid out.
+bool types_define_record_explicit(TypeTable* t, u32 id, const Member* m, u32 count, u32 size, u32 align);
 // Creates or finds a typedef. An existing typedef of the same name keeps its target unless `replace`.
 u32 types_typedef(TypeTable* t, const char* name, u32 base, u32 align = 0, bool replace = false);
 u32 types_add_decl(TypeTable* t, const char* name, u32 type, u8 kind, u8 flags, bool replace = false);
@@ -286,6 +290,37 @@ u32 typelibs_open(TypeLibSet* s, Abi abi);
 void typelibs_close(TypeLibSet* s);
 // Prototype of an import / symbol across the set: returns the decl index and its library (or 0).
 u32 typelibs_find_proto(const TypeLibSet* s, const char* symbol, const TypeTable** lib);
+
+// ---- prototypes for the decompiler (types/proto.cpp) ----
+
+// How a value travels in registers / memory: enough for the calling-convention code to place arguments and the
+// return value. Map this onto the decompiler's own prototype record (one switch).
+enum ValueClass : u8 {
+    VC_VOID, VC_INT /* integer, enum, bool, char */, VC_PTR, VC_FLOAT /* float / double / long double */,
+    VC_STRUCT /* struct / union / array by value */,
+};
+
+struct ProtoValue {
+    u32 type;               // table type id
+    u32 name;               // pool offset (parameters), 0 = unnamed
+    u32 size;               // bytes
+    u8 vclass;              // ValueClass
+    u8 is_signed;
+};
+
+constexpr u32 PROTO_MAX_PARAMS = 32;
+
+struct ProtoInfo {
+    u8 cc;                  // effective CallConv for the table's ABI (CC_WIN64 / CC_SYSV / CC_CDECL / CC_STDCALL ...)
+    bool varargs, noreturn;
+    ProtoValue ret;         // VC_VOID for void
+    u32 param_count;        // all parameters; params[] holds the first PROTO_MAX_PARAMS
+    ProtoValue params[PROTO_MAX_PARAMS];
+};
+
+ProtoValue types_value_info(const TypeTable* t, u32 type);
+// Fills `out` from a function type (or a typedef / pointer / qualifier around one). False if it isn't a function.
+bool types_proto_info(const TypeTable* t, u32 func_type, ProtoInfo* out);
 
 // ---- applying types to data (types/apply.cpp) ----
 

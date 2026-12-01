@@ -217,6 +217,54 @@ TEST(test_decomp_cpp_eh, "decomp c++ / eh") {
     }
 }
 
+// Interprocedural types: only strlen has a prototype; dc_len2 (which calls dc_len) gets `const char *` / `size_t`
+// through the shared type cache.
+namespace {
+struct IptEnv {
+    MapFile* map;
+};
+}  // namespace
+
+static bool ipt_proto(void* user, Rva target, const char*, DecompProto* out) {
+    const IptEnv* e = (const IptEnv*)user;
+    const char* n = map_name_at(e->map, target);
+    if (!n || (strcmp(n, "strlen") && strcmp(n, "_strlen"))) return false;
+    out->nargs = 1;
+    out->ret = RET_INT;
+    snprintf(out->arg_type[0], sizeof(out->arg_type[0]), "const char *");
+    snprintf(out->ret_type, sizeof(out->ret_type), "size_t");
+    return true;
+}
+
+TEST(test_decomp_ipt, "decomp interprocedural types") {
+    static const char* const files[] = { "decomp_x64_o2", "decomp_x86_o2" };
+    for (const char* base : files) {
+        char exe[512], map[512], tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s.exe", base);
+        fixture_path(tmp, exe, sizeof(exe));
+        snprintf(tmp, sizeof(tmp), "%s.map", base);
+        fixture_path(tmp, map, sizeof(map));
+        DcFile f;
+        if (!dc_open(&f, exe, map) || !f.has_map) { CHECKF(false, "cannot open %s", exe); dc_close(&f); continue; }
+        IptEnv env = { &f.map };
+        DecompOptions opt = {};
+        opt.proto = ipt_proto;
+        opt.user = &env;
+        opt.types = decomp_types_new(&f.a);
+        Decompiler d;
+        CHECK(decomp_init(&d, &f.a, &opt));
+        DecompOut out = {};
+        Vec<char> t = {};
+        if (dc_text(&f, &d, "dc_len2", &out, &t))
+            CHECKF(has(t, "const char *") && has(t, "size_t"), "%s dc_len2: types not propagated", base);
+        vec_free(&t);
+        decomp_out_free(&out);
+        decomp_free(&d);
+        decomp_types_free(opt.types);
+        dc_close(&f);
+    }
+}
+
 TEST(test_decomp_tokens, "decomp tokens") {
     char exe[512], map[512];
     fixture_path("decomp_x64_o2.exe", exe, sizeof(exe));

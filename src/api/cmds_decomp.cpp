@@ -120,6 +120,24 @@ static int il_level(const char* s) {
 
 static const char* const IL_NAMES[3] = { "lifted", "ssa", "final" };
 
+// Interprocedural type cache for the current analysis generation and database state (rebuilt when either changes).
+// Decompile commands run one at a time per process, so one cache is enough.
+static DecompTypeCache* s_types;
+static const Analysis* s_types_an;
+static u32 s_types_funcs, s_types_db_version;
+
+static DecompTypeCache* types_cache(CmdCtx* ctx) {
+    const u32 dbv = ctx->db ? ctx->db->version : 0;
+    if (!s_types || s_types_an != ctx->an || s_types_funcs != ctx->an->func_count || s_types_db_version != dbv) {
+        decomp_types_free(s_types);
+        s_types = decomp_types_new(ctx->an);
+        s_types_an = ctx->an;
+        s_types_funcs = ctx->an->func_count;
+        s_types_db_version = dbv;
+    }
+    return s_types;
+}
+
 static const char* var_name_from_db(void* user, Rva func, const char* key) {
     const DecompEnv* e = (const DecompEnv*)user;
     return e->ctx->db ? db_var_name(e->ctx->db, func, key) : nullptr;
@@ -137,6 +155,7 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
     opt.proto = proto_from_db;
     opt.name = name_from_db;
     opt.var_name = var_name_from_db;
+    opt.types = types_cache(ctx);
     opt.user = &env;
     Decompiler d;
     if (!decomp_init(&d, a, &opt)) return out_error(o, "out of memory");
@@ -234,6 +253,7 @@ static bool find_var_key(CmdCtx* ctx, u32 fi, const char* var, char* key, u32 ca
     opt.proto = proto_from_db;
     opt.name = name_from_db;
     opt.var_name = var_name_from_db;
+    opt.types = types_cache(ctx);
     opt.user = &env;
     Decompiler d;
     if (!decomp_init(&d, ctx->an, &opt)) return false;

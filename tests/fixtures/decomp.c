@@ -89,6 +89,10 @@ NOINLINE long long dc_struct(struct dc_rec* r, int add) {
     return r->total + r->id + r->kind + r->tag;
 }
 
+// Interprocedural types: dc_len's parameter / result come from strlen's prototype, dc_len2 gets them through dc_len.
+NOINLINE size_t dc_len(const char* s) { return strlen(s) * 2; }
+NOINLINE size_t dc_len2(const char* s) { return dc_len(s) + 1; }
+
 int main(int argc, char** argv) {
     volatile int v = argc;
     int arr[4] = { v, v + 1, v + 2, v + 3 };
@@ -96,7 +100,7 @@ int main(int argc, char** argv) {
     r += dc_args6(v, 1, 2, 3, 4, 5) + dc_call5(v) + dc_max(v, 3) + dc_abs(-v) + dc_sum(arr, 4) + dc_buffer(v);
     struct dc_rec rec = { v, 0, 3, 'x', 10 };
     r += dc_while(argv[0]) + dc_andor(v, r, 7) + dc_find(arr, 4, v + 2) + (int)dc_struct(&rec, v);
-    r += dc_switch(v, r) +dc_bigframe(v & 7) +(int)dc_rotl((unsigned)v) + dc_branch(v, 2) + dc_ftoi(dc_fma(v, 2.0)) + (int)dc_fdiv(1.0f, v);
+    r += (int)dc_len2(argv[0]) + dc_switch(v, r) +dc_bigframe(v & 7) +(int)dc_rotl((unsigned)v) + dc_branch(v, 2) + dc_ftoi(dc_fma(v, 2.0)) + (int)dc_fdiv(1.0f, v);
     printf("%d %s\n", r, argv[0]);
     return 0;
 }

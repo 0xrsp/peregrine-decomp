@@ -45,6 +45,7 @@ struct DecompOptions {
     DecompProtoFn proto;
     DecompNameFn name;
     DecompVarNameFn var_name;
+    struct DecompTypeCache* types;  // interprocedural types (decomp_types_new), null = per-function prototypes only
     void* user;                     // passed to proto / name
     bool no_idioms;                 // keep magic divisions / cookie checks (debugging)
     // Variable names: null = program_debug_vars (the program's PDB); set to layer user names on top.
@@ -119,6 +120,7 @@ struct Decompiler {
     AbiCc cc;                    // default convention of the image
     Rva cookie_check;               // __security_check_cookie, RVA_NONE when not found
     OutState* out;                  // out-of-SSA / emitter scratch
+    u32 nest;                       // nesting of interprocedural inference (callee / caller decompilations)
 };
 
 bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt);
@@ -136,6 +138,22 @@ inline const char* decomp_tok_text(const DecompOut* o, const DcTok* t) { return 
 const FuncSummary* decomp_summary(Decompiler* d, u32 func);
 // Name of an address: the options' name callback, else the analysis name (null when nothing is known).
 const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap);
+
+// ---- interprocedural types (ipt.cpp) ----
+// Parameter / return C types inferred per function and shared by the decompilers of one analysis generation: a
+// callee's parameters take the types its own callees / prototypes give them, a caller's arguments propagate into
+// callees without prototypes, returns propagate to call results. Filled on demand by bounded nested decompilations
+// (depth 2, small functions), so repeated decompiles converge towards the fixpoint. Prototypes (user, debug info,
+// type libraries) always win. Not thread-safe: one decompile at a time per cache.
+struct DecompTypeCache;
+DecompTypeCache* decomp_types_new(const Analysis* a);
+void decomp_types_free(DecompTypeCache* c);
+// Inferred C type text of parameter k / the return value of function `func` ("" when unknown).
+const char* decomp_inferred_param(Decompiler* d, u32 func, u32 k);
+const char* decomp_inferred_ret(Decompiler* d, u32 func);
+// Recorded by the emitter: the types it settled on for `func` / the argument types a caller passes to `callee`.
+void decomp_types_record(Decompiler* d, u32 func, u32 nparams, const char* const* ptypes, const char* rtype);
+void decomp_types_record_arg(Decompiler* d, u32 callee, u32 k, const char* type);
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out);
 // Debug-info variables of `func` through DecompOptions.vars (or the PDB): parameter names and stack-slot names.
 u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap);

@@ -918,15 +918,107 @@ static void proto_types(OutState* O) {
         if (pir_is_int(f, s[0])) target = image_rva(&f->prog->img, f->vals.data[s[0]].c);
         else if (const PirOp* d = pir_def(f, s[0]))
             if (d->kind == P_LOAD && pir_is_int(f, d->src[0])) target = image_rva(&f->prog->img, f->vals.data[d->src[0]].c);
-        if (target == RVA_NONE || !decomp_proto(O->dc, target, &p) || p.nargs == 0xFF) continue;
-        for (u32 k = 0; k + 2 < op.nsrc && k < p.nargs && k < 16; ++k) {
+        if (target == RVA_NONE) continue;
+        auto arg_var = [&](u32 k) {
             u32 v = s[2 + k];
             if (const PirOp* d = pir_def(f, v))                 // TRUNC alias of a narrower declared variable
                 if (d->kind == P_TRUNC && d->aux2 == 0 && O->inl.data[v]) v = d->src[0];
-            set_type_text(O, var_of(O, v), p.arg_type[k], p.arg_size[k] ? p.arg_size[k] : f->ptr);
-        }
+            return var_of(O, v);
+        };
         const u32 co = O->callout.data[oi];
-        if (co != NONE && p.ret == RET_INT) set_type_text(O, var_of(O, f->ops.data[co].dst), p.ret_type, 0);
+        if (decomp_proto(O->dc, target, &p) && p.nargs != 0xFF) {
+            for (u32 k = 0; k + 2 < op.nsrc && k < p.nargs && k < 16; ++k)
+                set_type_text(O, arg_var(k), p.arg_type[k], p.arg_size[k] ? p.arg_size[k] : f->ptr);
+            if (co != NONE && p.ret == RET_INT) set_type_text(O, var_of(O, f->ops.data[co].dst), p.ret_type, 0);
+            continue;
+        }
+        // no prototype: types the callee settled on itself (interprocedural cache)
+        const u32 fn = an_func_at(f->an, target);
+        if (fn == NONE || !O->dc->opt.types) continue;
+        for (u32 k = 0; k + 2 < op.nsrc && k < 8; ++k) {
+            const u32 var = arg_var(k);
+            const char* t = decomp_inferred_param(O->dc, fn, k);
+            if (var != NONE && t[0] && (!strchr(t, '*') || O->vars.data[var].size == f->ptr)) set_type_text(O, var, t, 0);
+        }
+        if (co != NONE) {
+            const u32 var = var_of(O, f->ops.data[co].dst);
+            const char* t = decomp_inferred_ret(O->dc, fn);
+            if (var != NONE && t[0] && (!strchr(t, '*') || O->vars.data[var].size == f->ptr)) set_type_text(O, var, t, 0);
+        }
+    }
+}
+
+// Interprocedural cache: own parameters typed by the callers' arguments; afterwards what this function settled on
+// (its parameter / return types, and the argument types it passes to each callee).
+static void infer_own_params(OutState* O) {
+    PirFunc* f = O->f;
+    if (!O->dc->opt.types) return;
+    for (u32 i = 0; i < O->nparams && i < 8; ++i) {
+        const u32 var = O->param_var[i];
+        if (O->vars.data[var].tytext != NONE) continue;
+        const char* t = decomp_inferred_param(O->dc, f->func, i);
+        if (t[0] && (!strchr(t, '*') || O->vars.data[var].size == f->ptr)) set_type_text(O, var, t, 0);
+    }
+}
+
+// C type text of a value: its variable's declared type, a call's (prototype / inferred) return type, or that of the
+// first operand of arithmetic with a constant (strlen(s) * 2 is a size_t). "" when unknown.
+static const char* value_type_text(OutState* O, u32 v, u32 depth) {
+    PirFunc* f = O->f;
+    if (v == NONE || depth > 4 || !is_ssa(O, v)) return "";
+    const u32 var = var_of(O, v);
+    if (var != NONE) return O->vars.data[var].tytext != NONE ? O->names.data + O->vars.data[var].tytext : "";
+    const PirOp* d = pir_def(f, v);
+    if (!d) return "";
+    if (d->kind == P_CALLOUT && d->aux == CO_INT) {
+        const PirOp* call = pir_def(f, d->src[0]);
+        if (!call || call->kind != P_CALL || !pir_is_int(f, pir_srcs(f, call)[0])) return "";
+        const Rva target = image_rva(&f->prog->img, f->vals.data[pir_srcs(f, call)[0]].c);
+        static DecompProto p;                       // the text must outlive this call
+        if (decomp_proto(O->dc, target, &p) && p.ret == RET_INT && p.ret_type[0]) return p.ret_type;
+        const u32 fn = an_func_at(f->an, target);
+        return fn != NONE && O->dc->opt.types ? decomp_inferred_ret(O->dc, fn) : "";
+    }
+    switch (d->kind) {
+        case P_ADD: case P_SUB: case P_MUL: case P_SHL: case P_AND: case P_OR: case P_ZEXT: case P_SEXT: case P_COPY:
+            if (d->nsrc > 1 && !pir_is_int(f, d->src[1])) return "";
+            return value_type_text(O, d->src[0], depth + 1);
+        default: return "";
+    }
+}
+
+static const char* ret_type_text(OutState* O) {
+    PirFunc* f = O->f;
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (op.kind != P_RET || !op.nsrc || op.src[0] == NONE || !live_op(f, i)) continue;
+        const char* t = value_type_text(O, op.src[0], 0);
+        if (t[0]) return t;
+    }
+    return "";
+}
+
+static void record_types(OutState* O) {
+    PirFunc* f = O->f;
+    if (!O->dc->opt.types) return;
+    const char* pt[8] = {};
+    for (u32 i = 0; i < O->nparams && i < 8; ++i) {
+        const OutVar& v = O->vars.data[O->param_var[i]];
+        pt[i] = v.tytext != NONE ? O->names.data + v.tytext : "";
+    }
+    const char* rt = ret_type_text(O);
+    decomp_types_record(O->dc, f->func, O->nparams < 8 ? O->nparams : 8, pt, rt);
+    for (u32 oi = 0; oi < f->ops.count; ++oi) {
+        if (!live_op(f, oi) || f->ops.data[oi].kind != P_CALL) continue;
+        const PirOp& op = f->ops.data[oi];
+        const u32* s = pir_srcs(f, &op);
+        if (!pir_is_int(f, s[0])) continue;
+        const u32 fn = an_func_at(f->an, image_rva(&f->prog->img, f->vals.data[s[0]].c));
+        if (fn == NONE) continue;
+        for (u32 k = 0; k + 2 < op.nsrc && k < 8; ++k) {
+            const u32 var = var_of(O, s[2 + k]);
+            if (var != NONE && O->vars.data[var].tytext != NONE) decomp_types_record_arg(O->dc, fn, k, O->names.data + O->vars.data[var].tytext);
+        }
     }
 }
 
@@ -2026,7 +2118,9 @@ static void header(OutState* O) {
             const PirOp& op = f->ops.data[i];
             if (op.kind == P_RET && op.nsrc && op.src[0] != NONE && live_op(f, i)) votes += value_uns(O, op.src[0]) ? -1 : 1;
         }
-        type_tok(O, f->ret_size ? f->ret_size : f->ptr, false, votes < 0);
+        const char* rt = ret_type_text(O);       // prototype / interprocedural type of what is returned
+        if (rt[0] && (!strchr(rt, '*') || (f->ret_size ? f->ret_size : f->ptr) == f->ptr)) tok(O, DTK_TYPE, rt);
+        else type_tok(O, f->ret_size ? f->ret_size : f->ptr, false, votes < 0);
     }
     sp(O);
     if (f->cc->name[0]) { tok(O, DTK_KEYWORD, f->cc->name); sp(O); }
@@ -2810,6 +2904,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     assign_vars(O);
     collect_escaped(O);
     proto_types(O);
+    infer_own_params(O);
     build_structs(O);
     collect_tries(O);
     // emission order: blocks by index (address order), stubs last
@@ -2899,6 +2994,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
         decomp_out_free(&tmp_out);
     }
     if (!il) {
+        record_types(O);
         // variable id -> (key, name) for renaming from the token stream
         out->var_keys.count = 0;
         for (u32 i = 0; i < O->vars.count; ++i) {

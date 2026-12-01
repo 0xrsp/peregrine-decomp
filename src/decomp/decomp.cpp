@@ -78,6 +78,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     if (func >= a->func_count) return false;
     const f64 t0 = timer_now();
     arena_reset(&d->arena);
+    decomp_types_begin(d, func);
     PirFunc* f = &d->f;
     f->escapes.count = 0;
     f64 t_lift = 0, t_ssa = 0, t_opt = 0;

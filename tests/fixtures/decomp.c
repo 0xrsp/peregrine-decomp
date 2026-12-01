@@ -46,12 +46,28 @@ NOINLINE int dc_branch(int a, int b) {
     return 4;
 }
 
+// A jump table on x64 (the analysis leaves it unresolved; value-set analysis finds the cases).
+NOINLINE int dc_switch(int x, int y) {
+    switch (x) {
+        case 0: return y + 3;
+        case 1: return y * 7 + 1;
+        case 2: return y - 11;
+        case 3: return y ^ 0x55;
+        case 4: return (y << 2) + 9;
+        case 5: return y / 3;
+        case 6: return dc_abs(y) + 4;
+        case 7: return y | 9;
+        case 8: return y & 0x1234;
+        default: return 0;
+    }
+}
+
 int main(int argc, char** argv) {
     volatile int v = argc;
     int arr[4] = { v, v + 1, v + 2, v + 3 };
     int r = dc_div7(v, v + 1, v + 2) + (int)dc_udiv10((unsigned)v) + dc_mod5(v) + dc_sdiv8(v) + (int)dc_urem16((unsigned)v);
     r += dc_args6(v, 1, 2, 3, 4, 5) + dc_call5(v) + dc_max(v, 3) + dc_abs(-v) + dc_sum(arr, 4) + dc_buffer(v);
-    r += dc_bigframe(v & 7) + (int)dc_rotl((unsigned)v) + dc_branch(v, 2) + dc_ftoi(dc_fma(v, 2.0)) + (int)dc_fdiv(1.0f, v);
+    r += dc_switch(v, r) + dc_bigframe(v & 7) +(int)dc_rotl((unsigned)v) + dc_branch(v, 2) + dc_ftoi(dc_fma(v, 2.0)) + (int)dc_fdiv(1.0f, v);
     printf("%d %s\n", r, argv[0]);
     return 0;
 }

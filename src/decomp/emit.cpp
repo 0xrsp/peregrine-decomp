@@ -1723,10 +1723,12 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
         const PirBlock& B = f->blocks.data[b];
         const u32 next = i + 1 < O->order.count ? O->order.data[i + 1] : NONE;
         const int cb = const_branch(f, b);
+        const u32 term = term_of(f, b);
+        const bool multi = term != NONE && (f->ops.data[term].kind == P_SWITCH || f->ops.data[term].kind == P_JMPIND);
         for (u32 k = 0; k < B.nsucc; ++k) {
             const u32 s = f->succs.data[B.succ + k];
             if (cb >= 0 && (int)k != cb) continue;
-            if (s != next || il || has_copies(O, b, s)) O->need_label.data[s] = 1;
+            if (s != next || il || multi || has_copies(O, b, s)) O->need_label.data[s] = 1;
             if (k == 0 && B.nsucc == 2 && cb < 0) O->need_label.data[s] = 1;   // taken edge of a conditional
         }
     }

@@ -138,6 +138,18 @@ TEST(test_decomp_semantics, "decomp semantics") {
         }
         if (dc_text(&f, &d, "dc_bigframe", &out, &t)) CHECKF(out.nparams == 1, "%s dc_bigframe: %u params", base, out.nparams);
         if (dc_text(&f, &d, "dc_rotl", &out, &t) && o2) CHECKF(has(t, "_rotl"), "%s dc_rotl", base);
+        if (dc_text(&f, &d, "dc_switch", &out, &t) && o2) {
+            // value-set analysis: 9 cases from the table behind `jmp` (x64: not resolved by the analysis itself)
+            CHECKF(out.indirect.count == 1 && out.indirect.data[0].count == 9 && !out.indirect.data[0].is_call,
+                   "%s dc_switch: %u indirect results", base, out.indirect.count);
+            CHECKF(has(t, "switch ("), "%s dc_switch: no switch", base);
+            for (u32 i = 0; i < out.indirect.count; ++i)
+                for (u32 k = 0; k < out.indirect.data[i].count; ++k) {
+                    const Rva to = out.targets.data[out.indirect.data[i].first + k];
+                    CHECKF(an_func_containing(&f.a, to) == NONE || an_func_containing(&f.a, to) == an_func_containing(&f.a, map_find(&f.map, "dc_switch")),
+                           "%s dc_switch: case target %X outside the function", base, to);
+                }
+        }
         // no stack pointer artifacts in any of the purpose-written functions
         static const char* const names[] = { "dc_div7", "dc_udiv10", "dc_mod5", "dc_sdiv8", "dc_urem16", "dc_args5", "dc_args6",
                                              "dc_call5", "dc_max", "dc_abs", "dc_fma", "dc_fdiv", "dc_ftoi", "dc_sum", "dc_buffer",

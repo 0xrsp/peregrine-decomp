@@ -90,6 +90,7 @@ bool dump_info(Dump* d, const char* path) {
         else if (strncmp(a, "DW_AT_linkage_name\t", 19) == 0) quoted(val, x->linkage, sizeof(x->linkage));
         else if ((strncmp(a, "DW_AT_abstract_origin\t", 22) == 0 || strncmp(a, "DW_AT_specification\t", 20) == 0) && !x->name[0])
             quoted(val, x->name, sizeof(x->name));
+        else if (strncmp(val, "(0x", 3) != 0) return;     // unresolved (e.g. addrx in a lone .dwo)
         else if (strncmp(a, "DW_AT_low_pc\t", 13) == 0) { x->low = strtoull(val + 1, nullptr, 16); x->has_low = true; }
         else if (strncmp(a, "DW_AT_high_pc\t", 14) == 0) { x->high = strtoull(val + 1, nullptr, 16); x->has_high = true; }
     });

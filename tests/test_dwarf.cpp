@@ -366,3 +366,48 @@ TEST(test_dwarf_cpp, "dwarf semantics (C++)") {
         unload(&l);
     }
 }
+
+// Split DWARF: skeleton unit in the executable, full unit in the .dwo next to it.
+TEST(test_dwarf_split, "dwarf split (.dwo)") {
+    Loaded l;
+    if (!load(&l, "dwarf_c_split.elf")) { CHECKF(false, "split: not loadable"); unload(&l); return; }
+    u32 skel = DW_NONE;
+    for (u32 i = 0; i < l.d.cu_count; ++i)
+        if (l.d.cus[i].dwo_id && l.d.cus[i].dwo_name) skel = i;
+    CHECKF(skel != DW_NONE && strstr(dwarf_str(&l.d, l.d.cus[skel].dwo_name), "dwarf_c_split.dwo"), "split: skeleton");
+    char path[512], dpath[600];
+    u64 dsize;
+    u8* dwo = slurp(fixture_path("dwarf_c_split.dwo", path, sizeof(path)), &dsize);
+    DwarfSections dsecs;
+    CHECKF(dwo && dwarf_sections_from_file(&dsecs, dwo, dsize, nullptr) && dsecs.dwo, "split: .dwo sections");
+    const DwarfSections* dwos[1] = { &dsecs };
+    Dwarf d;
+    CHECKF(dwo && dwarf_open(&d, &l.secs, dwos, 1), "split: open with .dwo");
+    if (dwo) {
+        Dump dp = {}, nm = {};
+        snprintf(dpath, sizeof(dpath), "%s.info.txt", path);
+        dump_info(&dp, dpath);
+        // .dwo DIE keys live in their own key space: bit 62 + file index (1) << 44.
+        CHECKF(l.d.func_count == 0, "split: skeleton has no functions");
+        compare_info(&d, &dp, "dwarf_c_split.dwo", 1ull << 62 | 1ull << 44, false);
+        snprintf(dpath, sizeof(dpath), "%s.nm.txt", fixture_path("dwarf_c_split.elf", path, sizeof(path)));
+        dump_nm(&nm, dpath);
+        u32 good = 0, total = 0;
+        for (u32 i = 0; i < nm.sym_count; ++i) {
+            if (nm.syms[i].type != 'T' && nm.syms[i].type != 't') continue;
+            ++total;
+            const u32 f = dwarf_func_at(&d, nm.syms[i].addr);
+            good += f != DW_NONE && d.funcs[f].low == nm.syms[i].addr && !strcmp(dwarf_str(&d, d.funcs[f].name), nm.syms[i].name);
+        }
+        CHECKF(total >= 7 && good == total, "split: %u of %u functions at their symbol address", good, total);
+        DwLine row;
+        CHECKF(nm.sym_count && dwarf_line_at(&d, dump_sym(&nm, "fx_fib") ? dump_sym(&nm, "fx_fib")->addr : 0, &row) &&
+               row.line == 59, "split: line table from the skeleton");
+        CHECKF(d.warnings[0] == 0, "split: warnings: %s", d.warnings);
+        dump_free(&dp);
+        dump_free(&nm);
+        dwarf_free(&d);
+    }
+    free(dwo);
+    unload(&l);
+}

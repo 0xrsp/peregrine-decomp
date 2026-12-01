@@ -81,6 +81,7 @@ add_custom_command(OUTPUT ${PG_SPLIT}.dwo.info.txt
     COMMAND ${PG_DWARFDUMP} --debug-info ${PG_SPLIT}.dwo > ${PG_SPLIT}.dwo.info.txt
     DEPENDS ${PG_SPLIT}.dwo VERBATIM)
 list(APPEND FIXTURE_OUTPUTS ${PG_SPLIT}.elf ${PG_SPLIT}.dwo ${PG_SPLIT}.dwo.info.txt)
+pg_dwarf_dumps(${PG_SPLIT}.elf)
 
 # PE with DWARF (MinGW: long section names through the COFF string table) and a Mach-O object (__DWARF segment).
 set(PG_DWARF_PE ${FIXTURE_DIR}/dwarf_c_pe64.exe)

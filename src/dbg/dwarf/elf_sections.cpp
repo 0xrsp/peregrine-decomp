@@ -7,6 +7,7 @@
 static DwDecompressFn s_decompress;
 
 void dwarf_set_decompressor(DwDecompressFn fn) { s_decompress = fn; }
+DwDecompressFn dwarf_get_decompressor() { return s_decompress; }
 
 struct SecName {
     u8 id;
@@ -139,13 +140,13 @@ static bool elf_phdr(const u8* f, u64 size, bool is64, u64 phoff, u32 entsize, u
     return true;
 }
 
-struct ElfInfo {
+struct ElfSecFile {
     bool is64;
     u64 shoff, phoff;
     u32 shentsize, shnum, shstrndx, phentsize, phnum;
 };
 
-static bool elf_header(const u8* f, u64 size, ElfInfo* e) {
+static bool elf_header(const u8* f, u64 size, ElfSecFile* e) {
     if (size < 52 || memcmp(f, "\x7F" "ELF", 4) != 0) return false;
     if (f[5] != 1) return false;                        // little-endian only (x86)
     e->is64 = f[4] == 2;
@@ -184,7 +185,7 @@ static const char* elf_name(const u8* f, const ElfShdr* strtab, u32 off, u32* le
     return (const char*)s;
 }
 
-static bool elf_file_off_of_va(const u8* f, u64 size, const ElfInfo* e, u64 va, u64* off, u64* avail) {
+static bool elf_file_off_of_va(const u8* f, u64 size, const ElfSecFile* e, u64 va, u64* off, u64* avail) {
     for (u32 i = 0; i < e->phnum && i < 4096; ++i) {
         ElfPhdr ph;
         if (!elf_phdr(f, size, e->is64, e->phoff, e->phentsize, i, &ph) || ph.type != 1) continue;
@@ -198,7 +199,7 @@ static bool elf_file_off_of_va(const u8* f, u64 size, const ElfInfo* e, u64 va, 
 }
 
 static bool sections_elf(DwarfSections* out, const u8* f, u64 size, Arena* arena) {
-    ElfInfo e;
+    ElfSecFile e;
     if (!elf_header(f, size, &e)) return false;
     out->container = DWC_ELF;
     out->addr_size = e.is64 ? 8 : 4;
@@ -454,7 +455,7 @@ bool dwarf_sections_from_file(DwarfSections* out, const u8* file, u64 size, Aren
 
 bool dwarf_file_read_va(const u8* f, u64 size, u64 va, u8* out, u32 n) {
     if (!f || !out) return false;
-    ElfInfo e;
+    ElfSecFile e;
     if (elf_header(f, size, &e)) {
         u64 off, avail;
         if (elf_file_off_of_va(f, size, &e, va, &off, &avail)) {
@@ -498,7 +499,7 @@ bool dwarf_file_read_va(const u8* f, u64 size, u64 va, u8* out, u32 n) {
 bool dwarf_find_section(const u8* f, u64 size, const char* name, DwSection* out) {
     *out = {};
     if (!f || !name || !*name) return false;
-    ElfInfo e;
+    ElfSecFile e;
     if (elf_header(f, size, &e)) {
         ElfShdr strtab = {};
         if (!e.shnum || e.shstrndx >= e.shnum || !elf_shdr(f, size, e.is64, e.shoff, e.shentsize, e.shstrndx, &strtab) ||

@@ -232,6 +232,57 @@ const char* x86_mnemonic_name(u16 mnemonic) {
     return s ? s : "?";
 }
 
+static u8 gpr_family(ZydisRegister r) {
+    const ZydisRegister big = ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LEGACY_32, r);
+    return big >= ZYDIS_REGISTER_EAX && big <= ZYDIS_REGISTER_EDI ? (u8)(big - ZYDIS_REGISTER_EAX) : 0xFF;
+}
+
+bool x86_reg_use(Arch arch, const u8* code, u32 avail, X86RegUse* out) {
+    *out = { 0, 0xFF, MEM_NONE, 0xFF, 0xFF, 0, 0 };
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (arch != ARCH_X86 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&s_dec[0], code, avail, &in, ops))) return false;
+    for (u32 i = 0; i < in.operand_count; ++i) {
+        const ZydisDecodedOperand& op = ops[i];
+        if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) {
+            const u8 f = gpr_family(op.reg.value);
+            if (f != 0xFF) out->written |= (u8)(1u << f);
+        } else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && i < in.operand_count_visible && op.mem.index == ZYDIS_REGISTER_NONE &&
+                   op.mem.base != ZYDIS_REGISTER_NONE && out->mem_base == 0xFF) {
+            out->mem_base = gpr_family(op.mem.base);
+            out->mem_disp = op.mem.disp.value;
+            out->mem_access = op.mem.type == ZYDIS_MEMOP_TYPE_AGEN || in.mnemonic == ZYDIS_MNEMONIC_LEA ? MEM_OFFSET
+                            : (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) ? MEM_WRITE : MEM_READ;
+        }
+    }
+    if (in.operand_count_visible == 2 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+        const u8 dst = gpr_family(ops[0].reg.value);
+        if (in.mnemonic == ZYDIS_MNEMONIC_ADD && ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            out->add_reg = dst;
+            out->add_imm = ops[1].imm.value.s;
+        } else if (in.mnemonic == ZYDIS_MNEMONIC_LEA && out->mem_base == dst) {
+            out->add_reg = dst;
+            out->add_imm = out->mem_disp;
+        }
+    }
+    if (in.mnemonic == ZYDIS_MNEMONIC_POP && in.operand_count_visible == 1 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER)
+        out->pop_reg = gpr_family(ops[0].reg.value);
+    return true;
+}
+
+bool x86_imm_operand(Arch arch, const u8* code, u32 avail, u64* imm) {
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&s_dec[arch == ARCH_X64], code, avail, &in, ops))) return false;
+    if (in.mnemonic != ZYDIS_MNEMONIC_MOV && in.mnemonic != ZYDIS_MNEMONIC_PUSH) return false;
+    for (u32 i = 0; i < in.operand_count_visible; ++i) {
+        const ZydisDecodedOperand& op = ops[i];
+        if (op.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || op.imm.is_relative || in.raw.imm[0].size < 32) continue;
+        *imm = arch == ARCH_X64 ? op.imm.value.u : op.imm.value.u & 0xFFFFFFFFull;
+        return true;
+    }
+    return false;
+}
 static u8 gpr_index(ZydisMachineMode mode, ZydisRegister r) {
     if (r == ZYDIS_REGISTER_NONE) return 0xFF;
     const ZydisRegister e = ZydisRegisterGetLargestEnclosing(mode, r);

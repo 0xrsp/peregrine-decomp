@@ -54,6 +54,7 @@ struct Import {
     u16 ordinal;                    // hint for named imports
     u8 by_ordinal;
     u8 delayed;                     // from the delay-load directory (the slot holds a stub until first call)
+    const char* version;            // ELF symbol version ("GLIBC_2.2.5"), null otherwise
 };
 
 struct Export {
@@ -112,6 +113,10 @@ struct Image {
     Rva* func_starts; u32 func_start_count; // known function starts (LC_FUNCTION_STARTS, .eh_frame FDEs, ...)
     DataRange* data_ranges; u32 data_range_count;   // known data inside code (LC_DATA_IN_CODE): never decoded
     MachoInfo* macho;                       // Mach-O side tables (fmt/macho.h), null for other formats
+
+    const struct ElfInfo* elf;              // ELF side data (fmt/elf.h), null for other formats
+    const char* member;                     // archive member this image was loaded from, or null
+    u8 build_id[32]; u32 build_id_len;      // GNU build-id note (ELF)
 
     char warnings[512];            // non-fatal problems found while loading ("; "-separated)
 };

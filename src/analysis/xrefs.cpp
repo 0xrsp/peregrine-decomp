@@ -46,6 +46,7 @@ bool build_xrefs(Builder* b) {
         if (!vec_push(&b->xrefs, Xref{ in.rva, in.target, code_xref_kind(img, in) })) return false;
         if ((i & 0xFFFF) == 0 && cancelled(b)) return false;
     }
+    if (!add_imm_xrefs(b)) return false;
     for (u32 i = 0; i < b->cases.count; ++i)
         if (!vec_push(&b->xrefs, Xref{ b->cases.data[i].jmp, b->cases.data[i].target, XREF_JUMP })) return false;
     for (u32 i = 0; i < img->reloc_count; ++i) {

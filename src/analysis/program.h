@@ -6,9 +6,13 @@
 #include "core/file.h"
 #include "fmt/image.h"
 
-enum SymKind : u8 { SYM_EXPORT, SYM_IMPORT, SYM_ENTRY, SYM_FILE /* file symbol table */, SYM_PDB };   // preference order
+enum SymKind : u8 { SYM_EXPORT, SYM_IMPORT, SYM_ENTRY, SYM_FILE /* file symbol table */, SYM_PDB,
+                    SYM_DEBUG /* DWARF subprograms, Go pclntab */ };   // preference order
 
 struct Pdb;
+struct Dwarf;
+struct DwarfSections;
+struct GoPcln;
 
 struct Symbol {
     Rva rva;
@@ -27,7 +31,24 @@ struct Program {
     Pdb* pdb;                         // matching PDB (dbg/pdb/pdb.h), null when none was found
     Rva* pdb_funcs; u32 pdb_func_count;           // PDB procedure / function-public starts (sorted): seeds
     Rva* pdb_noreturn; u32 pdb_noreturn_count;    // PDB procedures flagged never-returning (sorted)
+    // DWARF / Go / Mach-O unwind seeds (dbg/dwarf/dwarf_program.cpp)
+    Dwarf* dwarf;                                 // DWARF of the image or its separate debug file, null when none
+    DwarfSections* dwarf_secs;
+    GoPcln* go;                                   // Go pclntab, null for non-Go binaries
+    MappedFile debug_file;                        // separate debug file (.gnu_debuglink / build-id), if used
+    char debug_path[1024];                        // its path (UTF-8), "" when the image's own sections were used
+    Rva* dbg_funcs; u32 dbg_func_count;           // DWARF subprograms, Go functions, Mach-O __eh_frame (sorted): seeds
+    Rva* dbg_noreturn; u32 dbg_noreturn_count;    // DW_AT_noreturn functions (sorted)
 };
+
+// Attaches DWARF (`dwarf`: own sections, with `separate_files` also a debug file found by build-id / .gnu_debuglink
+// next to the binary or under %PEREGRINE_DEBUG_ROOT%; PE: MinGW builds without a PDB), Go pclntab names and Mach-O
+// __eh_frame starts: SYM_DEBUG names + seeds. program_open passes dwarf = !LoadOptions.no_debug_info (Go names and
+// unwind starts are image data and always attached).
+bool program_attach_dwarf(Program* p, bool dwarf, bool separate_files, char* err, u32 err_cap);
+void program_detach_dwarf(Program* p);
+// Source line of an address from the PDB, DWARF or Go tables; false when none covers it.
+bool program_line_at(const Program* p, Rva rva, const char** file, u32* line);
 
 // Finds the image's PDB by its RSDS record (or opens `pdb_path` when given), loads it and adds its procedures,
 // publics and data as SYM_PDB symbols. Called by program_open unless LoadOptions.no_debug_info. dbg/pdb/pdb_program.cpp.

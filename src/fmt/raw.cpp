@@ -17,17 +17,7 @@ static constexpr u64 MAX_SPAN = 512 * MiB;          // sparse formats: largest a
 static constexpr u64 MAX_FLAT = 0xFFFFF000ull;      // flat images must fit the u32 Rva space
 static constexpr u32 MAX_DEPTH = 4;                 // nested containers (zip in zip ...)
 
-void img_warn(Image* img, const char* fmt, ...) {
-    const size_t len = strlen(img->warnings);
-    if (len + 4 >= sizeof(img->warnings)) return;
-    char* p = img->warnings + len;
-    size_t cap = sizeof(img->warnings) - len;
-    if (len) { memcpy(p, "; ", 2); p += 2; cap -= 2; }
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(p, cap, fmt, ap);
-    va_end(ap);
-}
+// img_warn: fmt/ldutil.cpp (shared by all loaders)
 
 static u64 page_align(u64 v) { return (v + 0xFFF) & ~0xFFFull; }
 

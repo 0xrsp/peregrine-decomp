@@ -41,6 +41,7 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_SYMBOL = 1 << 10,              // file symbol table / function-starts table (non-PE formats)
     FN_USER = 1 << 11,                // created by the user (database, PLAN.md §6.2)
     FN_PDB = 1 << 12,                 // PDB procedure / function public
+    FN_DEBUG = 1 << 13,               // DWARF subprogram, Go pclntab function, Mach-O __eh_frame FDE
     FN_NORETURN = 1 << 16,
     FN_THUNK = 1 << 17,               // single jump to an import (or another function)
 };

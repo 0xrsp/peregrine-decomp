@@ -1,0 +1,7 @@
+FXLIB_1.0 {
+    global: fx_lib_add; fx_lib_counter; exit; __libc_start_main;
+    local: *;
+};
+FXLIB_2.0 {
+    global: fx_lib_mul;
+} FXLIB_1.0;

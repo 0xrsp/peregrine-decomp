@@ -52,6 +52,8 @@ void collect_fixed_seeds(Builder* b) {
         if (in_exec(img, &ex, o->code[i])) vec_push(&b->code_seeds, o->code[i]);
     for (u32 i = 0; i < b->prog->pdb_func_count; ++i)
         if (in_exec(img, &ex, b->prog->pdb_funcs[i])) add_seed(b, b->prog->pdb_funcs[i], FN_PDB);
+    for (u32 i = 0; i < b->prog->dbg_func_count; ++i)
+        if (in_exec(img, &ex, b->prog->dbg_funcs[i])) add_seed(b, b->prog->dbg_funcs[i], FN_DEBUG);
     b->fixed_seeds = b->seeds.count;
 }
 
@@ -167,7 +169,7 @@ static bool run_worklist(Builder* b) {
                     // Also direct calls to import slots (relocated objects call their undefined symbols' slots).
                     if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
                     break;
-                case FLOW_CALL_IND:     // through an IAT slot (or other memory): noreturn if the slot is
+                case FLOW_CALL_IND:    // through an IAT slot (or other memory): noreturn if the slot is
                     if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
                     break;
                 case FLOW_JCC:

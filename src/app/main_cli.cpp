@@ -15,7 +15,13 @@ static const char* GLOBAL_OPTIONS =
     "  --json          JSON output\n"
     "  --no-db         ignore <file>.pgdb (don't load or save the database)\n"
     "  --no-save       don't save edits to the database\n"
-    "  --program P     program of a .pgproj project (name, path or index)\n";
+    "  --program P     program of a .pgproj project (name, path or index)\n"
+    "  --member M      archive / container member or fat slice (name, path or #index; see `members`)\n"
+    "  --format F      force the format: pe, te, elf, macho, coff, raw\n"
+    "  --arch A        x86-16, x86 or x64 (raw files)\n"
+    "  --base X        base address, hex (raw files, objects)\n"
+    "  --entry X       entry point VA, hex (raw files)\n"
+    "  --no-debug-info don't load PDB / DWARF / separate debug files\n";
 
 static void print_usage(FILE* f) {
     fprintf(f, "Usage: peregrine-cli <command> <file> [arguments] [options]\n"
@@ -87,8 +93,13 @@ static int run_mcp(int argc, char** argv, const Globals& g) {
     ctx_init(&ctx, SRC_AGENT);
     ctx.default_limit = 100;
     ctx.out_cap = 32 * 1024;
+    char err[512];
+    argc = ctx_take_load_options(&ctx, argc, argv, err, sizeof(err));
+    if (argc < 0) {
+        fprintf(stderr, "peregrine: %s\n", err);
+        return 1;
+    }
     if (argc > 0) {
-        char err[512];
         if (!ctx_open(&ctx, argv[0], g.program, !g.no_db, err, sizeof(err))) {
             fprintf(stderr, "peregrine: %s\n", err);
             return 1;
@@ -133,6 +144,14 @@ int wmain(int argc, wchar_t** wargv) {
     CmdCtx ctx;
     ctx_init(&ctx, SRC_CLI);
     char** args = argv + 2;
+    {
+        char err[512];
+        rest = ctx_take_load_options(&ctx, rest, args, err, sizeof(err));
+        if (rest < 0) {
+            fprintf(stderr, "error: %s\n", err);
+            return 1;
+        }
+    }
     if (!(c->flags & CMD_NO_PROGRAM)) {
         if (rest < 1) {
             Vec<char> line = {};

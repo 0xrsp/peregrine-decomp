@@ -46,7 +46,9 @@ bool is_user_deleted(const Builder* b, Rva rva);   // user deleted the function 
 void collect_fixed_seeds(Builder* b);         // discover.cpp: entry, exports, .pdata, TLS, CFG, SafeSEH
 bool discover(Builder* b);                    // discover.cpp: one recursive-descent round over all seeds
 bool build_cfg(Builder* b);                   // cfg.cpp: sorted insns -> blocks, edges, functions, noreturn
+void resolve_pic(Builder* b);                 // pic.cpp: x86 PIC base registers -> absolute operand targets
 void collect_noreturn(Builder* b, Vec<Rva>* out);   // cfg.cpp: noreturn import slots + function starts, sorted
 void name_functions(Builder* b);              // cfg.cpp: export names, j_<import> thunks (final round only)
 bool build_xrefs(Builder* b);                 // xrefs.cpp
+bool add_imm_xrefs(Builder* b);               // immrefs.cpp: immediates that are addresses (no relocations)
 bool find_strings(Builder* b);                // strings.cpp

@@ -78,6 +78,7 @@ TEST(test_dwarf_compressed, "dwarf compressed sections") {
     DwarfSections secs;
     Arena a;
     arena_init(&a, 1 * GiB);
+    const DwDecompressFn installed = dwarf_get_decompressor();     // the real zlib / zstd hook: restored at the end
     dwarf_set_decompressor(nullptr);
     CHECK(dwarf_sections_from_file(&secs, z, zsize, &a));
     CHECKF((secs.sec[DWS_INFO].flags & DSF_UNAVAILABLE) && !secs.sec[DWS_INFO].data && strstr(secs.warnings, "compressed"),
@@ -93,7 +94,11 @@ TEST(test_dwarf_compressed, "dwarf compressed sections") {
            "decompressed DWARF matches: %u/%u funcs", d.func_count, ref.func_count);
     dwarf_free(&d);
     dwarf_free(&ref);
-    dwarf_set_decompressor(nullptr);
+    dwarf_set_decompressor(installed);
+    CHECK(installed != nullptr);
+    CHECK(dwarf_sections_from_file(&secs, z, zsize, &a) && secs.sec[DWS_INFO].data &&
+          secs.sec[DWS_INFO].size == s_plain.sec[DWS_INFO].size && !memcmp(secs.sec[DWS_INFO].data, s_plain.sec[DWS_INFO].data,
+          s_plain.sec[DWS_INFO].size));                    // real zlib decoder: identical bytes
     arena_free(&a);
     free(z);
     free(plain);

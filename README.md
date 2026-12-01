@@ -13,11 +13,17 @@ info, signatures, patching, diffing, scripting, emulator and debugger are on the
   base relocations, exception data (`.pdata`, chained unwind), TLS callbacks, load config (CFG targets, SafeSEH,
   security cookie) and the CodeView debug record (PDB path / GUID). Every field is bounds-checked; malformed
   files degrade with warnings (fuzzed with 10 000 mutated inputs).
+- **ELF / objects / archives** (M9): ELF32 / ELF64 executables, PIE, shared objects and relocatable objects
+  (incl. `.ko`): symbols, versions, dynamic relocations, `name@plt` stubs, imports per `DT_NEEDED` library,
+  `.eh_frame` / init-array seeds, build-id, `main` found through `__libc_start_main`, x86 PIC (`get_pc_thunk`).
+  COFF `.obj` (incl. `/bigobj`) and `ar` archives (`.a` GNU / BSD, `.lib` static and import libraries); pick a
+  member with `LoadOptions.member` (name, file name or `#index`), default: the first object.
 - **Mach-O** (x86 / x86-64): executables, dylibs, bundles, kexts and `.o` objects; fat files (x86-64 slice by
   default, `member` = `i386` / `x86_64` picks one), dyld info and chained fixups (rebases → pointers, binds →
   imports with their dylib), stubs named after their targets, exports trie, `LC_FUNCTION_STARTS`,
   `__unwind_info`, data in code, initializers; objects get their relocations applied. ObjC metadata names
-  methods `-[Class sel]` and resolves `objc_msgSend` selectors. dyld shared cache images open by path. recursive-descent disassembly from all known entry points, functions / basic blocks / CFG
+  methods `-[Class sel]` and resolves `objc_msgSend` selectors. dyld shared cache images open by path.
+- **Analysis**: recursive-descent disassembly from all known entry points, functions / basic blocks / CFG
   edges, noreturn inference, tail calls, x86 jump tables, import thunks, cross references (code, data,
   relocations) and ASCII / UTF-16 strings. ntdll.dll is fully analysed in ~120 ms.
 - **GUI**: a listing of every byte (instructions, labels, xrefs, strings, pointers, data and unexplored runs)
@@ -131,10 +137,15 @@ history   <file> [--source gui|cli|agent]          the undo log with sources and
 save      <file> [path]                            save the database
 project-new <project.pgproj>  |  project-add <project> <binary>  |  project-list <project>  |  project-remove <project> <program>
 mcp [file] [--attach [pid]]                        MCP server on stdio, or bridge to a running GUI
+members   <archive>                                members of a .a / .lib, fat Mach-O, zip or firmware container
+lines     <file> <address>                         source file:line of an address, or every line of a function
 ```
 
 Options for every command: `--json` (JSON output), `--no-db` (ignore `<file>.pgdb`), `--no-save` (don't save
-edits), `--program P` (program of a project). Lists take `--cursor N` / `--limit N`. Edits are saved to
+edits), `--program P` (program of a project), and how the file is loaded: `--member M` (archive / container
+member or fat slice: name, path or `#index`), `--format F`, `--arch A`, `--base X`, `--entry X` (raw files,
+objects), `--no-debug-info` (no PDB / DWARF / separate debug files; debug files are also searched under
+`%PEREGRINE_DEBUG_ROOT%/.build-id`). Lists take `--cursor N` / `--limit N`. Edits are saved to
 `<file>.pgdb` next to the binary; opening the binary again loads them (re-analysis honours created / deleted
 functions and defines). Every edit is undoable and logged with its source (`cli`, `gui`, `agent`).
 
@@ -341,7 +352,7 @@ hover preview, timings, slowest frame) to `--state-out`. `--theme <id>` sets the
 
 ```
 src/core/       types, arena, file mapping, growable arrays, radix sort, timer
-src/fmt/        PE / Mach-O loaders -> Image
+src/fmt/        PE / ELF / Mach-O / COFF / ar loaders -> Image
 src/arch/       Zydis decoding / formatting (x86.cpp is the only file that includes Zydis)
 src/analysis/   Program (file + image + symbols), Analysis (functions, blocks, xrefs, strings)
 src/app/        GUI (main_gui shell, session = file + analysis worker, listing = line index, views = shell,

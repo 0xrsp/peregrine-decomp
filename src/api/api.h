@@ -112,7 +112,19 @@ struct CmdCtx {
     Database own_db;
     bool has_project;
     Project project;
+    // How ctx_open loads binaries (CLI --format / --arch / --base / --entry / --member / --no-debug-info, MCP
+    // open_binary arguments). Zero = detect everything.
+    LoadOptions load;
+    char load_member[512];
 };
+
+// Sets one load option by its CLI name ("format", "arch", "base", "entry", "member", "no-debug-info"; '_' and '-'
+// are interchangeable) for the next ctx_open. False with a message for unknown names / bad values. cmds_formats.cpp.
+bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err, u32 err_cap);
+// Format-specific part of `info` (ELF / Mach-O side data, archive member, DWARF / Go): text lines or JSON members.
+void info_format_details(CmdCtx* ctx, CmdOut* o);
+// Takes the load options out of a CLI argv (in place); returns the remaining count, or -1 with a message.
+int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err_cap);
 
 void ctx_init(CmdCtx* ctx, u8 source);
 // Opens a binary, a .pgdb (its input binary + the database) or a .pgproj (`program` picks one: name / path / index,

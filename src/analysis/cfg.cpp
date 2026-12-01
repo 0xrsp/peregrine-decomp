@@ -12,6 +12,11 @@ static const char* const NORETURN_IMPORTS[] = {
     "_CxxThrowException", "__std_terminate", "terminate", "?terminate@@YAXXZ", "longjmp", "_longjmp",
     "__report_rangecheckfailure", "__report_gsfailure", "__fastfail", "_amsg_exit",
     "KeBugCheck", "KeBugCheckEx", "ExRaiseStatus", "ExRaiseAccessViolation", "ExRaiseDatatypeMisalignment",
+    // ELF: libc / libstdc++ / libgcc / kernel
+    "__libc_start_main", "__stack_chk_fail", "__stack_chk_fail_local", "__assert_fail", "__assert_perror_fail",
+    "__fortify_fail", "__chk_fail", "__longjmp_chk", "siglongjmp", "pthread_exit", "err", "errx", "verr", "verrx",
+    "__cxa_throw", "__cxa_rethrow", "__cxa_bad_cast", "__cxa_bad_typeid", "__cxa_pure_virtual", "__cxa_call_unexpected",
+    "_Unwind_Resume", "_ZSt9terminatev", "__ubsan_handle_builtin_unreachable", "panic", "do_exit",
 };
 
 static bool is_noreturn_import(const char* name) {
@@ -26,9 +31,20 @@ void collect_noreturn(Builder* b, Vec<Rva>* out) {
     const Image* img = b->img;
     for (u32 i = 0; i < img->import_count; ++i)
         if (!img->imports[i].by_ordinal && is_noreturn_import(img->imports[i].name)) vec_push(out, img->imports[i].iat);
+    // ELF PLT stubs ("exit@plt"): x86 PIC stubs jump through ebx, so the slot can't be followed.
+    for (u32 i = 0; i < img->sym_count; ++i) {
+        const ImgSym& s = img->syms[i];
+        const size_t len = s.kind == ISYM_FUNC && s.name ? strlen(s.name) : 0;
+        if (len <= 4 || len > 255 || strcmp(s.name + len - 4, "@plt")) continue;
+        char base[256];
+        memcpy(base, s.name, len - 4);
+        base[len - 4] = 0;
+        if (is_noreturn_import(base)) vec_push(out, s.rva);
+    }
     for (u32 i = 0; i < b->funcs.count; ++i)
         if (b->funcs.data[i].flags & FN_NORETURN) vec_push(out, b->funcs.data[i].start);
     for (u32 i = 0; i < b->prog->pdb_noreturn_count; ++i) vec_push(out, b->prog->pdb_noreturn[i]);
+    for (u32 i = 0; i < b->prog->dbg_noreturn_count; ++i) vec_push(out, b->prog->dbg_noreturn[i]);
     if (out->count < 2) return;
     Rva* tmp = (Rva*)malloc((size_t)out->count * sizeof(Rva));
     if (tmp) radix_sort_u32(out->data, tmp, out->count);
@@ -355,11 +371,17 @@ void name_functions(Builder* b) {
     for (u32 f = 0; f < b->funcs.count; ++f) {
         Func* fn = &b->funcs.data[f];
         const Symbol* s = program_symbol_at(b->prog, fn->start);
-        if (s && s->kind == SYM_EXPORT) fn->name = s->display;
+        if (s && (s->kind == SYM_EXPORT || s->kind == SYM_FILE)) fn->name = s->display;    // file names beat j_ (name@plt)
         for (const Symbol* e = b->prog->syms + b->prog->sym_count; !fn->name && s && s < e && s->rva == fn->start; ++s)
-            if (s->kind == SYM_PDB) fn->name = s->display;  // PDB name when there is no export name
-        if (fn->insn_count != 1) continue;
-        const Insn& in = b->insns.data[b->blocks.data[fn->first_block].first_insn];
+            if (s->kind == SYM_PDB || s->kind == SYM_DEBUG) fn->name = s->display;  // debug-info name when there is no other
+        // One jump through an import slot, optionally behind endbr64 / endbr32 (IBT PLT stubs).
+        const u32 first = b->blocks.data[fn->first_block].first_insn;
+        const u8* code = b->img->mem + fn->start;
+        const bool endbr = fn->insn_count == 2 && b->blocks.data[fn->first_block].insn_count == 2 &&
+                           b->img->mem_size - fn->start >= 4 && code[0] == 0xF3 && code[1] == 0x0F && code[2] == 0x1E &&
+                           (code[3] == 0xFA || code[3] == 0xFB);
+        if (fn->insn_count != 1 && !endbr) continue;
+        const Insn& in = b->insns.data[first + (endbr ? 1 : 0)];
         if (in.flow != FLOW_JMP_IND || in.target == RVA_NONE) continue;
         const Symbol* imp = program_symbol_at(b->prog, in.target);
         if (!imp || imp->kind != SYM_IMPORT) continue;
@@ -376,6 +398,7 @@ bool build_cfg(Builder* b) {
     if (!tmp) return false;
     radix_sort(b->insns.data, tmp, b->insns.count, [](const Insn& in) { return in.rva; });
     free(tmp);
+    resolve_pic(b);
     SwitchCase* ctmp = (SwitchCase*)malloc((size_t)(b->cases.count ? b->cases.count : 1) * sizeof(SwitchCase));
     if (!ctmp) return false;
     radix_sort(b->cases.data, ctmp, b->cases.count, [](const SwitchCase& c) { return c.jmp; });   // stable: table order

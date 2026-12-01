@@ -713,6 +713,20 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   + separate debug files + `.eh_frame` frames, SysV ABIs, Itanium demangler + RTTI + LSDA, GCC / clang switch
   forms, glibc / musl / POSIX type libraries, Linux syscalls; COFF `.obj` / `.lib`, ELF `.o`, `ar` archives
   with a member browser; Rust demangler, Go `pclntab`; ELF fixtures + DWARF ground truth in the tests.
+  *Loaders done (2026-12-01, branch of the M9 loader agent)*: `fmt/elf*.cpp` (ELF32 / 64 EXEC / DYN / REL: sections
+  over `PT_LOAD`, symtab / dynsym, versions, `DT_NEEDED`, dynamic + `RELR` relocations, `name@plt` for lazy / IBT /
+  `.plt.got` / x86 `[ebx]` stubs, IRELATIVE resolvers, init / fini arrays, `.eh_frame` FDE seeds, notes / build-id,
+  `.gnu_debuglink`, compressed sections detected with a decompressor hook, `main` via `__libc_start_main`),
+  `fmt/coff.cpp` (`.obj` + bigobj, `.pdata` extents, import objects), `fmt/ar.cpp` (GNU / BSD / MSVC / thin,
+  `archive_list` / `archive_find`, `LoadOptions.member`), analysis: x86 PIC base tracking (`analysis/pic.cpp`),
+  immediate-address xrefs for images without relocations (`analysis/immrefs.cpp`), ELF noreturn names, endbr
+  thunks. Fixtures: `tests/fixtures/elf.cmake`, truth from `llvm-nm`. Integration after the merge with the DWARF /
+  Mach-O / raw branches: `.eh_frame` seeds through the shared CFI parser (`fmt/ld_cfi.cpp`), `program_attach_dwarf`
+  (`dbg/dwarf/dwarf_program.cpp`: DWARF names + seeds `W` + `DW_AT_noreturn`, separate debug files via
+  `debug_file_find`, Go pclntab names, Mach-O `__eh_frame` starts, `program_line_at` over PDB / DWARF / Go), zlib /
+  zstd hooks for compressed sections (`fmt/decompress_hooks.cpp`), CT_AR / CT_FAT container rows, CLI / MCP load
+  options (`--format / --arch / --base / --entry / --member / --no-debug-info`), format-aware `info`, `members`,
+  `lines`. Not done: GUI member browser, x64 non-PIC absolute jump tables without relocations.
   Debug-info part done (2026-12-01, `src/dbg/dwarf/`, `src/analysis/gopclntab.*`): standalone section lookup
   (ELF / Mach-O incl. fat / PE-MinGW, `SHF_COMPRESSED` / `.zdebug` through `dwarf_set_decompressor`), DWARF 2–5
   reader into flat tables (units incl. type units / v4 `.debug_types` / split `.dwo`, subprograms + inlined
@@ -878,6 +892,21 @@ the main commands; new rows can add a `GOLDEN[]` line.
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+- ELF: lld puts headers and `.rodata` in an `r--` first `PT_LOAD`; sections give names, the uncovered rest of each
+  `PT_LOAD` becomes a `LOADn` segment. Zero-filled tails of executable segments are split off as data: a fuzzed
+  `p_memsz` otherwise decodes 30 M `add [rax], al` instructions. Spans are capped at max(64 MiB, 16 × file size)
+  (≤ 2 GiB) for the same reason (the analysis keeps a byte map of the whole span).
+- `.eh_frame` FDE `pc_begin` (pcrel / sdata4 via the CIE `zR` augmentation) is the best function-start source in
+  stripped ELF files: with it stripped fixtures reach 100 % recall; without unwind tables static executables lose
+  unreferenced functions and pointer-table targets (no relocations to find them).
+- clang `-fcf-protection` makes lld emit `.plt` + `.plt.sec` (endbr64 / bnd jmp): thunk detection skips a leading
+  `endbr`. i386 PIC PLT stubs are `jmp [ebx + slot]`: resolved with `DT_PLTGOT` (`_GLOBAL_OFFSET_TABLE_`).
+- clang folds a constructor that only stores a constant into the initializer (no `.init_array` entry): fixture
+  constructors need an `asm volatile("")`.
+- Non-PIE ELF / objects reference data with `mov reg, imm32` (`R_X86_64_32`): without relocations to mark them,
+  immediates of `mov` / `push` that land in a segment become offset xrefs (non-PE formats only).
+- `llvm-lib` stores full input paths as member names; import libraries also hold three long-format descriptor
+  objects (`__IMPORT_DESCRIPTOR_*`, `__NULL_IMPORT_DESCRIPTOR`, `*_NULL_THUNK_DATA`) next to the short imports.
 - Mach-O fixtures: C `start` is the symbol `_start`, so `-e __start` binds the entry to an *undefined* `__start`
   (LC_MAIN then points at a stub): link with `-e _start`. `-undefined dynamic_lookup` leaves library calls as
   flat-namespace binds. `-ffreestanding` alone emits `__debug_frame` and no compact unwind: add
@@ -1047,6 +1076,42 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
+- 2026-12-01 — ELF / object loaders: linked images keep their link addresses (base = lowest `PT_LOAD`, page aligned;
+  a base override is ignored with a warning); objects (ELF `.o`, COFF `.obj`) are laid out at 0x10000 (or
+  `LoadOptions.base`) in section order, then a synthetic `.got`, `COMMON` and an `extern` area with one pointer
+  slot per undefined symbol. Undefined symbols are `Import`s at their slots, so calls to them read like IAT calls
+  (noreturn imports work through `call rel32` to a non-code slot); GOT relocations to undefined symbols use the
+  extern slot as their GOT entry. Pointer-sized absolute relocations become `Image.relocs` (pointer sites).
+- 2026-12-01 — ELF names: imports keep the plain symbol name (noreturn / type-library matching) with the version in
+  `Import.version` and the library from `verneed` in `Import.dll`; exports use the plain name for the default
+  version and `name@VER` for hidden ones; PLT stubs are `name@plt` (`*ABS*+0x<resolver>@plt` for ifuncs, as
+  objdump). File-symbol names win over `j_` thunk names.
+- 2026-12-01 — ELF side data lives in `ElfInfo` (`fmt/elf.h`, `Image.elf`): section table, needed libraries,
+  interpreter, soname, GOT, debuglink, counts. `Image` gained `elf`, `member` and `build_id`; `Import` gained
+  `version`. Compressed sections are detected and exposed through `elf_section_data`, which calls the
+  `g_elf_decompress` hook (null until the inflate / zstd decoders land).
+- 2026-12-01 — Archives: `fmt/ar.cpp` lists members (`archive_list`) and loads one (`LoadOptions.member`: exact
+  name, name without directories or `#index`; default: the first object). An import library (short imports ≥
+  objects) opens as one synthetic image whose imports are all its entries.
+- 2026-12-01 — `main` of stripped ELF executables comes from the `_start` stub (decoded, not pattern-scanned):
+  rdi / last push before the call to `__libc_start_main` (import, `@plt` stub or symbol); for musl static
+  binaries (`jmp` to an unnamed function) only when rcx and r8 (init / fini) also point at code.
+- 2026-12-01 — One FDE reader: the loaders' `.eh_frame` seeds use `cfi_parse` over the laid-out image
+  (`ld_eh_frame_starts`), so relocated objects work and there is no second CIE / FDE parser.
+- 2026-12-01 — DWARF / Go attach like the PDB: `program_attach_dwarf` adds `SYM_DEBUG` names (after every other
+  kind at an address) and seeds `FN_DEBUG` (`W`), `DW_AT_noreturn` joins the noreturn set. DWARF only for linked
+  images (objects keep unrelocated DWARF) and for PE only without a PDB (MinGW). Separate files: build-id tree under
+  `%PEREGRINE_DEBUG_ROOT%`, `.gnu_debuglink` next to the binary. `LoadOptions.no_debug_info` skips DWARF and debug
+  files; Go pclntab names (gated on a "Go build" marker so other files skip the magic scan) and Mach-O `__eh_frame`
+  starts are image data and always used.
+- 2026-12-01 — Load options live in `CmdCtx.load` (CLI globals, MCP `open_binary` arguments); a member gets its own
+  database `<file>.<member>.pgdb`. `info` keeps the PE text unchanged (golden) and prints ELF / Mach-O / member /
+  DWARF / Go lines for other formats. `members` goes through `container_list` (ar / fat rows filled by
+  `fmt/ar_container.cpp`), `lines` through `program_line_at`.
+- 2026-12-01 — Struct names are global in C++ even in one `.cpp`: `Cand`, `ElfInfo`, `ElfShdr` defined in two files
+  made the linker share `Vec<T>` / `arena_push_array<T>` instantiations of different sizes (heap corruption on Go
+  binaries). Renamed; file-local helper structs need distinct names (remaining duplicates: `Ctx`, `Parser`, `Span`,
+  `CallEdge`, `Cand` in pdb_program / diff — check before using them with templates).
 - 2026-12-01 — **Mach-O layout**: `Image.segs` are the mapped *sections* (`__text`, `__stubs`, `__cstring`, ...; flags
   from the section attributes, so only instruction sections are code), plus section-less segments except
   `__LINKEDIT`; full segment / section names and everything Mach-O-only live in `MachoInfo` (`fmt/macho.h`,
@@ -1304,6 +1369,32 @@ data items):
 All panels together cost 0.4–0.7 ms of CPU per frame on shell32 while jumping (`Ctrl+End`, `Ctrl+Home`, go to,
 page keys, overview clicks), 3.9 ms once for the first frame (Functions filter rows). "Analysis" is `analysis_run`
 on the GUI's worker while the UI renders (the M1 table above is the CLI). Debug build: ntdll analysis + index ~435 ms.
+
+### M9 loaders: ELF / COFF objects / archives (2026-12-01, release, warm cache, best of 3)
+
+Fixture function starts vs `llvm-nm` of the unstripped build (`peregrine-tests "elf / object"`), x64 and x86:
+
+| Fixture | Recall | Precision |
+|---|---|---|
+| static exec with symbols, stripped (`.eh_frame` seeds), `-O0`, static PIE stripped | 100 % | 100 % |
+| static exec stripped without unwind tables (x64 / x86) | 78.3 % / 91.3 % | 100 % |
+| dynamic PIE (symbols, stripped, sections stripped), shared objects | 100 % | 100 % (PLT stubs unknown) |
+| ELF `.o`, COFF `.obj` / bigobj (by name) | 100 % | 100 % |
+
+Misses without unwind tables: `memcpy` / `memset` (unreferenced) and the `fx_op_*` pointer-table targets (static
+non-PIE: no relocations). Real Linux binaries from the local WSL install (not committed), full analysis:
+
+| Binary | Size | Total | Functions | Instructions | Xrefs |
+|---|---|---|---|---|---|
+| libd3d12core.so (x64, dynamic) | 6.9 MB | 321 ms | 17 113 | 776 909 | 209 515 |
+| init (WSL, x64 static) | 3.5 MB | 159 ms | 7 171 | 507 298 | 112 859 |
+| libgit2 (musl x64 .so, VS test runner) | 1.8 MB | 71 ms | 3 892 | 253 691 | 79 727 |
+| bsdtar (musl x64 static, `main` from `_start`) | 1.2 MB | 80 ms | 2 037 | 176 385 | 40 238 |
+| libdxcore.so | 0.9 MB | 43 ms | 2 408 | 111 795 | 33 000 |
+
+ELF load itself is 1–4 ms. Unresolved indirect jumps (932 in libd3d12core) are x64 PIC switch tables (M4 / switch
+agent). Fuzzing (`PG_FUZZ_ELF=N`, 12 ELF / COFF / ar fixtures): 84 000 mutated inputs, 0 crashes, ~0.3 ms each;
+every test run does 150 per file.
 ### M12 diffing (2026-12-01, release, warm file cache)
 
 Function matching (`peregrine-tests`, `pg-diff`). Precision / recall against PDB procedure names (names unique

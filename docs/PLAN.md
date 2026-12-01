@@ -1752,6 +1752,41 @@ the main commands; new rows can add a `GOLDEN[]` line.
   All on `DFO_GOTO` (`--no-fold` keeps the address order). Fixed on the way: declaration placement could put a
   declaration between an if and its else (the printer then dropped the else and its code), and dropping code after a
   path end removed loops / blocks holding a targeted label.
+- 2026-12-01 — Data-flow leftovers, round two (deadlock.exe export: `__insert(` 41 → 21, `in_<reg>` reads 20 → 11,
+  `var_X_2` slot splits 7 → 3, uninitialized local reads 105 → 47 by a structured checker, `void` functions 161 → 209):
+  - **Noreturn from caller evidence** (`analysis/cfg.cpp`): a direct call followed by int3 padding (`call f; int3; int3`,
+    `call f; [nop;] int3` reaching the next function) marks f noreturn even when its own code can return — MSVC's
+    `__scrt_fastfail` returns after `UnhandledExceptionFilter`, but callers are compiled with it `noreturn` and fall into
+    unrelated code (garbage `in_rbx` reads in `__scrt_common_main_seh`). One call followed by code only its return
+    reaches (same block, past a `nop` / lone int3) vetoes it: clang ends a failing `__security_check_cookie` with int3.
+    New on deadlock.exe: `__scrt_fastfail`, `_CxxThrowException`, `_exit`, `__report_rangecheckfailure`, ...
+  - **Summaries**: computed callees first (a bounded post-order walk over direct call / tail-jump targets, 16 deep, 512
+    per walk) instead of being cut at the recursion limit 4 (arguments passed on through several levels widened to full
+    registers); nested decompilers (inlining, funclets, interprocedural types) share their parent's summaries
+    (`decomp_share_summaries`; the system DLL sweep got faster). Liveness counts sub-register writes: `mov r9b, x`
+    followed by narrow reads of r9b (also in later blocks, a forward must-pass over the low bytes written) or by a call
+    reading it no wider is no argument. `stack_width[16]`: how wide each stack argument slot is read (direct reads from
+    the slot start; a taken address = whole slot; tail jumps with the frame gone pass the target's widths on), so
+    `mov dword ptr [rsp+20h], 4` on two paths before a join is an `int`, not `__insert(var, 4, 0)`. Return kind of a
+    summary: some `ret` reached by a value this function wrote to rax, or by an int callee's result nothing read before
+    the return (a write followed by a void call is no result).
+  - **Stack slot groups split where no read crosses** (`group_slots`): a 16-byte zeroing store over two 8-byte locals is
+    stored piecewise, so each half is its own variable. Escapes at a register save slot are the end address of the
+    object below (`lea rax, [rsp+buf+size]`): the save stays a dead slot (no `var_8 = in_rdi`), printed `&buf[size]`.
+  - **Phis of one block with equal arguments are one value** (a register and its spill slot merged at a loop exit:
+    `t1 = arg_10; t2 = arg_10_2; ...` swaps).
+  - **Return kinds** (`pir_fix_returns`): rax left as it came in on some path while every other path only leaves a value
+    used for something else there (loop pointer, index, the last iteration's call result) is a void function; a float
+    computed on every path beats an integer register some path leaves stale (`mov rax, rsp` as a save base).
+  - Idioms: `sbb r, r` is `-CF` without reading r (two reads of an undefined register printed `v1 - v2 - c`); MXCSR is
+    untracked: `stmxcsr` has no input, `ldmxcsr` stays a statement (it was dropped as a dead register write). An
+    inlined `__finally` funclet's trailing `return;` is not printed (it read as returning from the parent).
+  - Left: genuine 16-byte struct values assembled on the stack and read whole (`__insert(var_48, a2, 0)`), registers
+    partly written before an `int` argument (`memset(p, __insert(v, '0', 0), n)`), function fragments reached by
+    jumps (sub_140011B60 reads its parent's frame), `_alloca_probe` / CFG dispatch stubs (rax is their input),
+    `_ReturnAddress()` reads printed as `arg_0`, `and [slot], rcx` with rcx known 0 on that path, switches whose
+    default is handled before them. x86 kernel32: ~3000 `in_ebp` from `_SEH_prolog4` frames and stack arguments
+    from mis-sized callee pops (call-boundary work). Fixture `dataflow2.c`, test `test_decomp_dataflow2.cpp`.
 
 ## 13. Open questions
 

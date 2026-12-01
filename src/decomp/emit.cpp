@@ -1354,6 +1354,13 @@ static bool value_uns(OutState* O, u32 v) {
     return v < O->nvals && O->sign.data[v] < 0;
 }
 
+// A stack offset whose address is the end of the object below it (PirFunc.end_addrs).
+static bool is_end_addr(const PirFunc* f, i64 off) {
+    for (u32 i = 0; i < f->end_addrs.count; ++i)
+        if (f->end_addrs.data[i] == off) return true;
+    return false;
+}
+
 static void const_tok(OutState* O, u32 v, u8 want, bool isf) {
     const PirVal& x = O->f->vals.data[v];
     if (x.vf & VF_STACK) {
@@ -1365,6 +1372,20 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf) {
                 tok(O, DTK_VAR, var_name(O, i), i);
                 return;
             }
+        // one past the escaped array below (collect_escaped): `&a[n]`
+        u32 below = NONE;
+        for (u32 i = 0; i < O->vars.count && is_end_addr(O->f, off); ++i)
+            if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off < off &&
+                (below == NONE || O->vars.data[i].off > O->vars.data[below].off))
+                below = i;
+        if (below != NONE && O->vars.data[below].arr) {
+            tok(O, DTK_PUNCT, "&");
+            tok(O, DTK_VAR, var_name(O, below), below);
+            tok(O, DTK_PUNCT, "[");
+            tokf(O, DTK_NUMBER, NONE, "%lld", (long long)(off - O->vars.data[below].off));
+            tok(O, DTK_PUNCT, "]");
+            return;
+        }
         char nb[48];
         stack_slot_name(nb, sizeof(nb), off, 1);
         tokf(O, DTK_VAR, NONE, "&%s", nb);
@@ -2754,6 +2775,12 @@ static void collect_escaped(OutState* O) {
         u32 size = 0;
         u32 j = i;
         while (j < acc.count && acc.data[j].off == off) { if (acc.data[j].size > size) size = acc.data[j].size; ++j; }
+        // only the address of a register save slot: the end of the array below it (const_tok prints `&a[n]`)
+        if (!size && O->vars.count && O->vars.data[O->vars.count - 1].kind == VK_ESC && O->vars.data[O->vars.count - 1].arr &&
+            is_end_addr(f, off)) {
+            i = j;
+            continue;
+        }
         char nb[48];
         stack_slot_name(nb, sizeof(nb), off, 1);
         bool arr = false;
@@ -3105,6 +3132,7 @@ static bool inline_funclet(OutState* O, Rva h) {
     DecompOut fo = {};
     if (decomp_init(nd, a, &O->dc->opt)) {
         nd->nest = O->dc->nest + 1;
+        decomp_share_summaries(nd, O->dc);
         ok = decomp_function(nd, fn, 0, &fo);
     }
     // body = the lines between the function's opening "{" line and its closing "}" line
@@ -3130,7 +3158,8 @@ static bool inline_funclet(OutState* O, Rva h) {
         const u32 cn = nbegin(O, CS_COMMENT);
         run_of(O, cn, 0, [&] { tok(O, DTK_COMMENT, buf); });
         nend(O, cn);
-        // a catch funclet ends returning the continuation address: that line is not part of the handler's code
+        // a catch funclet ends returning the continuation address, a __finally / unwind funclet with a bare `return;`:
+        // that line is not part of the handler's code (in the parent it would read as returning from the function)
         u32 last = close;
         {
             const DecompLine& ln = fo.lines.data[close - 1];
@@ -3141,7 +3170,7 @@ static bool inline_funclet(OutState* O, Rva h) {
                 else if (t.kind == DTK_NUMBER || t.kind == DTK_LABEL || t.kind == DTK_FUNC) ++kinds;
                 else if (t.kind != DTK_SPACE && t.kind != DTK_NEWLINE && strcmp(fo.pool.data + t.text, ";") && strcmp(fo.pool.data + t.text, "&")) kinds += 10;
             }
-            if (nret == 1 && kinds == 1) last = close - 1;
+            if (nret == 1 && kinds <= 1) last = close - 1;
         }
         for (u32 i = open + 1; i < last; ++i) {
             const DecompLine& ln = fo.lines.data[i];

@@ -112,6 +112,8 @@ struct FuncSummary {
     u8 int_width[6];                // widest read of each integer argument register (0 = not read directly)
     u8 variadic;                    // takes the address of its stack arguments (va_start)
     u8 va_fixed;                    // variadic: named arguments before that address (0 = unknown)
+    u8 stack_width[16];             // widest read of each stack argument slot (0 = not read; pointer size: whole or
+                                    // address taken / read at an offset inside the slot)
 };
 
 // ---- output ----
@@ -176,6 +178,10 @@ struct Decompiler {
     PirFunc f;
     FuncSummary* sums;              // per analysis function
     u32 depth;                      // summary recursion depth
+    u32* sum_seen;                  // per function: generation of the callees-first walk that queued it (calls.cpp);
+                                    // [func_count] = the last generation
+    bool sum_walk;                  // inside a callees-first walk
+    bool sums_shared;               // sums / sum_seen belong to the decompiler this one is nested in
     AbiCc cc;                    // default convention of the image
     Rva cookie_check;               // __security_check_cookie, RVA_NONE when not found
     OutState* out;                  // out-of-SSA / emitter scratch
@@ -197,6 +203,9 @@ inline const char* decomp_tok_text(const DecompOut* o, const DcTok* t) { return 
 
 // Callee information used at call sites (calls.cpp). `target` is a function start or an import slot.
 const FuncSummary* decomp_summary(Decompiler* d, u32 func);
+// A nested decompiler (inlining, funclets, interprocedural types) uses the summaries of the one it runs in: same
+// analysis and prototypes, computed once.
+void decomp_share_summaries(Decompiler* nested, Decompiler* parent);
 // Name of an address: the options' name callback, else the analysis name (null when nothing is known).
 const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap);
 

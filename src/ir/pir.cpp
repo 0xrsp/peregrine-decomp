@@ -8,7 +8,7 @@ void pir_reset(PirFunc* f) {
     f->blocks.count = f->succs.count = f->preds.count = f->order.count = f->rpo.count = 0;
     f->ops.count = f->vals.count = f->locs.count = f->ext.count = f->names.count = 0;
     f->indirect.count = f->ind_targets.count = 0;
-    f->esc_ranges.count = f->pending.count = f->call_masks.count = f->blk_wmask.count = 0;
+    f->esc_ranges.count = f->end_addrs.count = f->pending.count = f->call_masks.count = f->blk_wmask.count = 0;
     f->ret_kind = 0;
     f->ret_size = 0;
     for (u32 i = 0; i < PR_COUNT; ++i) f->reg_loc[i] = NONE;
@@ -23,7 +23,7 @@ void pir_free(PirFunc* f) {
     vec_free(&f->blocks); vec_free(&f->succs); vec_free(&f->preds); vec_free(&f->order); vec_free(&f->rpo);
     vec_free(&f->ops); vec_free(&f->vals); vec_free(&f->locs); vec_free(&f->ext); vec_free(&f->names);
     vec_free(&f->indirect); vec_free(&f->ind_targets); vec_free(&f->escapes);
-    vec_free(&f->esc_ranges); vec_free(&f->pending); vec_free(&f->call_masks); vec_free(&f->blk_wmask);
+    vec_free(&f->esc_ranges); vec_free(&f->end_addrs); vec_free(&f->pending); vec_free(&f->call_masks); vec_free(&f->blk_wmask);
 }
 
 u32 pir_new_val(PirFunc* f, u8 kind, u8 size, u32 loc) {

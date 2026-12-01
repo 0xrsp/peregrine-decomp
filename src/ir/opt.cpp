@@ -1046,6 +1046,37 @@ static bool cse(PirFunc* f) {
     return changed;
 }
 
+// Phis of one block with the same arguments are one value (a register and the stack slot it was spilled to, both
+// merged at a loop exit): the later one becomes a copy, so out-of-SSA does not keep two variables in step.
+static bool phi_cse(PirFunc* f) {
+    bool changed = false;
+    for (u32 b = 0; b < f->blocks.count; ++b) {
+        const PirBlock& B = f->blocks.data[b];
+        if (B.rpo == NONE) continue;
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            const PirOp& op = f->ops.data[oi];
+            if ((op.flags & OPF_DEAD) || op.kind != P_PHI) continue;
+            const u32* s = pir_srcs(f, &op);
+            for (u32 j = 0; j < k; ++j) {
+                const u32 ei = f->order.data[B.first + j];
+                const PirOp& eo = f->ops.data[ei];
+                if ((eo.flags & OPF_DEAD) || eo.kind != P_PHI || eo.nsrc != op.nsrc || eo.size != op.size ||
+                    eo.dst == NONE || f->vals.data[eo.dst].size != f->vals.data[op.dst].size)
+                    continue;
+                const u32* es = pir_srcs(f, &eo);
+                bool same = true;
+                for (u32 i = 0; i < op.nsrc && same; ++i) same = same_val(f, s[i], es[i]);
+                if (!same) continue;
+                to_copy(f, oi, eo.dst);
+                changed = true;
+                break;
+            }
+        }
+    }
+    return changed;
+}
+
 bool pir_simplify_all(PirFunc* f) {
     pir_count_uses(f);
     u32* uses = (u32*)calloc(f->vals.count + 1, sizeof(u32));
@@ -1076,7 +1107,8 @@ bool pir_simplify_all(PirFunc* f) {
     }
     free(uses);
     pir_apply_inserts(f);
-    return cse(f) || changed;
+    const bool phis = phi_cse(f);
+    return cse(f) || phis || changed;
 }
 
 void pir_dce(PirFunc* f) {

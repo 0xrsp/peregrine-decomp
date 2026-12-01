@@ -404,6 +404,7 @@ static bool skip_operand(const ZydisDecodedOperand& o) {
     if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
     const ZydisRegisterClass cls = ZydisRegisterGetClass(o.reg.value);
     if (cls == ZYDIS_REGCLASS_FLAGS || cls == ZYDIS_REGCLASS_IP) return true;
+    if (o.reg.value == ZYDIS_REGISTER_MXCSR) return true;      // not tracked: stmxcsr has no input of its own
     u32 s, off;
     return gpr_of(o.reg.value, &s, &off) == AR_SP && o.visibility == ZYDIS_OPERAND_VISIBILITY_HIDDEN;
 }
@@ -434,7 +435,11 @@ static void lift_generic(Lift* L, const char* name = nullptr) {
         for (u32 i = 0; i < n; ++i)
             if (f->vals.data[args[i]].kind == V_LOC) args[i] = tmp(L, P_COPY, f->vals.data[args[i]].size, 1, args[i]);
     bool wrote = false;
-    const bool side = side_effect_category(d->in);
+    // MXCSR is not tracked: a read of it is ordered against ldmxcsr through memory (else two stmxcsr would merge)
+    bool csr = false;
+    for (u32 i = 0; i < d->in.operand_count; ++i)
+        csr |= d->op[i].type == ZYDIS_OPERAND_TYPE_REGISTER && d->op[i].reg.value == ZYDIS_REGISTER_MXCSR;
+    const bool side = side_effect_category(d->in) || csr;
     u32 out = 0;
     for (u32 i = 0; i < d->in.operand_count; ++i) {
         const ZydisDecodedOperand& o = d->op[i];
@@ -527,16 +532,19 @@ static bool escaped_range(Lift* L, i64 lo, i64 hi);
 // Stack arguments at a call: `min` slots (what the callee reads), extended over the slots stored since the previous
 // call when `extend`; a stored double / int64 covers two x86 slots and is read as one argument. The extension stops
 // at a local whose address is taken (the outgoing area doubles as locals when no call needs stack arguments:
-// `mov [rsp+20h], 0; lea r9, [rsp+20h]`).
-static u32 call_stack_args(Lift* L, const CallConvDesc* cc, i64 sp, u32 min, bool extend, u32* args, u32* n) {
+// `mov [rsp+20h], 0; lea r9, [rsp+20h]`). `widths`: how wide the callee reads each slot (summary), when known.
+static u32 call_stack_args(Lift* L, const CallConvDesc* cc, i64 sp, u32 min, bool extend, u32* args, u32* n,
+                           const u8* widths = nullptr) {
     u32 added = 0;
     for (u32 k = 0; k < 16 && *n < 44;) {
         const i64 off = sp + cc->home_space + (i64)k * cc->ptr_size;
         u32 wsz = 0;
         for (u32 j = 0; j < L->nwritten; ++j)
             if (L->written[j] == (i32)off && L->wsize[j] > wsz) wsz = L->wsize[j];
-        // a narrower store (`mov dword ptr [rsp+0x28], 0x104`) passes that width: the rest of the slot is stale
-        const u32 sz = wsz > cc->ptr_size && wsz <= 8 ? wsz : wsz && wsz < cc->ptr_size ? wsz : cc->ptr_size;
+        // a narrower store (`mov dword ptr [rsp+0x28], 0x104`) passes that width: the rest of the slot is stale; so
+        // does a callee reading only the low bytes (stores in another block: `mov dword ptr [rsp+0x20], 4` before a join)
+        u32 sz = wsz > cc->ptr_size && wsz <= 8 ? wsz : wsz && wsz < cc->ptr_size ? wsz : cc->ptr_size;
+        if (widths && widths[k] && widths[k] < sz && sz <= cc->ptr_size) sz = widths[k];
         if (k >= min && (!(extend && wsz) || escaped_range(L, off, off + sz))) break;
         args[(*n)++] = rd_stack(L, off, sz);
         ++added;
@@ -600,7 +608,7 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
             for (u32 i = 0; i < ccc->float_arg_count && i < 8; ++i)
                 if ((sum->float_mask >> i) & 1) args[n++] = trunc(L, loc_val(L, ccc->float_args[i]), 8);
         // variadic callees read fewer stack slots than the caller stores: take the slots written for this call too
-        if (sp_ok) nstack = call_stack_args(L, ccc, sp, sum->stack_args, sum->variadic != 0, args, &n);
+        if (sp_ok) nstack = call_stack_args(L, ccc, sp, sum->stack_args, sum->variadic != 0, args, &n, sum->stack_width);
     } else {
         // Unknown callee: all register candidates (pruned after SSA) + stack slots written since the last call.
         for (u32 i = 0; i < niregs; ++i) args[n++] = loc_val(L, iregs[i]);
@@ -1362,7 +1370,10 @@ static void lift_insn(Lift* L) {
                 return;
             }
             if ((in.attributes & ZYDIS_ATTRIB_HAS_LOCK) && m != ZYDIS_MNEMONIC_ADC && m != ZYDIS_MNEMONIC_SBB && lift_locked_op(L, m)) return;
-            const u32 a = rd(L, 0), b = rd_sized(L, 1, s);
+            // `sbb r, r` is -CF whatever r held (MSVC's `-(x != 0)` masks): not a read of r, which may be undefined
+            const bool sbb_self = m == ZYDIS_MNEMONIC_SBB && op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                                  op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && op[0].reg.value == op[1].reg.value;
+            const u32 a = sbb_self ? cst(L, 0, s) : rd(L, 0), b = sbb_self ? a : rd_sized(L, 1, s);
             u32 r;
             u8 fk = FK_LOGIC;
             switch (m) {
@@ -1729,6 +1740,10 @@ static void find_saves(Lift* L) {
 // End of the escape extent that starts at `x`: the next escaped offset, saved-register slot, or the return address.
 static i64 extent_end(Lift* L, i64 x) {
     if (x >= 0) return x + L->ptr;
+    // an address at a register save slot is the end of the object below it (`lea rax, [rsp+buf+size]`): code never
+    // takes the address of its own saves
+    for (u32 i = 0; i < L->nsave; ++i)
+        if (L->save_offs[i] == x) return x;
     i64 end = 0;
     if (const u32 z = sp_zone_of(x)) end = sp_zone_base(z) + SP_ZONE_GAP / 2;     // below an alloca
     for (u32 i = 0; i < L->f->escapes.count; ++i)
@@ -1754,18 +1769,52 @@ struct Group {
 };
 }  // namespace
 
+// One piece [lo, hi) of a value `v` stored at slot offset `voff` that straddles groups: `t = trunc(v)` written into
+// group `gr` (copy or insert), placed before op `anchor`. With `reuse`, op `anchor` itself becomes the write.
+static void write_piece(Lift* L, u32 anchor, u32 v, i32 voff, i32 lo, i32 hi, const Group& gr, bool reuse) {
+    PirFunc* f = L->f;
+    const u32 t = pir_new_op_before(f, anchor, P_TRUNC, (u8)(hi - lo), &v, 1);
+    if (t == NONE) return;
+    f->ops.data[f->vals.data[t].def].aux2 = (u16)(lo - voff);
+    const PirLoc gl = f->locs.data[gr.loc];
+    const bool whole = gl.off == lo && (i32)gl.size == hi - lo;
+    u32 w = anchor;
+    if (!reuse) {
+        const u32 srcs[2] = { gl.val, t };
+        const u32 d = whole ? pir_new_op_before(f, anchor, P_COPY, (u8)gl.size, &t, 1)
+                            : pir_new_op_before(f, anchor, P_INSERT, (u8)gl.size, srcs, 2);
+        if (d == NONE) return;
+        w = f->vals.data[d].def;
+    }
+    PirOp* op = &f->ops.data[w];
+    op->kind = whole ? P_COPY : P_INSERT;
+    op->nsrc = whole ? 1 : 2;
+    op->src[0] = whole ? t : gl.val;
+    op->src[1] = whole ? NONE : t;
+    op->aux2 = whole ? 0 : (u16)(lo - gl.off);
+    op->size = (u8)gl.size;
+    op->dst = gl.val;
+}
+
 // Provisional (offset, size) slots -> disjoint groups; partial accesses become TRUNC / INSERT, escaped groups memory.
+// A group is split where no read crosses: a wide store only there (`movdqu [rsp+30h], xmm0` zeroing two 8-byte
+// locals) is stored piecewise, so each part is its own variable instead of `__insert(var, x, 8)` updates.
 static void group_slots(Lift* L) {
     PirFunc* f = L->f;
+    for (u32 i = 0; i < f->escapes.count; ++i)
+        if (f->escapes.data[i] < 0 && extent_end(L, f->escapes.data[i]) == f->escapes.data[i]) vec_push(&f->end_addrs, f->escapes.data[i]);
     const u32 n = L->slots.count;
     if (!n) return;
     // sort slots by offset (insertion sort on a copy: slot counts are small)
     SlotKey* s = arena_push_array<SlotKey>(&L->dc->arena, n);
     u32* group_of = arena_push_array<u32>(&L->dc->arena, n);
     Group* g = arena_push_array<Group>(&L->dc->arena, n);
+    Group* g0 = arena_push_array<Group>(&L->dc->arena, n);
+    i32* pts = arena_push_array<i32>(&L->dc->arena, 2 * n);
     const u32 nprov = f->locs.count;
     u32* prov = arena_push_array<u32>(&L->dc->arena, nprov);
-    if (!s || !group_of || !g || !prov) return;
+    u8* rd = arena_push_array<u8>(&L->dc->arena, nprov);
+    if (!s || !group_of || !g || !g0 || !pts || !prov || !rd) return;
     memcpy(s, L->slots.data, n * sizeof(SlotKey));
     for (u32 i = 1; i < n; ++i) {
         const SlotKey k = s[i];
@@ -1773,20 +1822,66 @@ static void group_slots(Lift* L) {
         while (j > 0 && (s[j - 1].off > k.off || (s[j - 1].off == k.off && s[j - 1].size < k.size))) { s[j] = s[j - 1]; --j; }
         s[j] = k;
     }
-    u32 ng = 0;
+    // provisional slots something reads (a group is never split inside one)
+    memset(rd, 0, nprov);
+    for (u32 k = 0; k < f->ops.count; ++k) {
+        const PirOp* op = &f->ops.data[k];
+        const u32* src = pir_srcs(f, op);
+        for (u32 j = 0; j < op->nsrc; ++j)
+            if (src[j] != NONE && f->vals.data[src[j]].kind == V_LOC && f->vals.data[src[j]].loc < nprov)
+                rd[f->vals.data[src[j]].loc] = 1;
+    }
+    // overlapping slots -> groups; escaped groups stay whole
+    u32 ng0 = 0;
     for (u32 i = 0; i < n; ++i) {
         const i32 lo = s[i].off, hi = s[i].off + (i32)s[i].size;
-        if (ng && lo < g[ng - 1].hi) {
-            if (hi > g[ng - 1].hi) g[ng - 1].hi = hi;
+        if (ng0 && lo < g0[ng0 - 1].hi) {
+            if (hi > g0[ng0 - 1].hi) g0[ng0 - 1].hi = hi;
         } else {
-            g[ng++] = Group{ lo, hi, NONE, false };
+            g0[ng0++] = Group{ lo, hi, NONE, false };
         }
-        group_of[i] = ng - 1;
+    }
+    u32 ng = 0;
+    for (u32 i = 0, first = 0; i < ng0; ++i) {
+        u32 last = first;
+        while (last < n && s[last].off < g0[i].hi) ++last;
+        const bool esc = g0[i].hi - g0[i].lo > 64 || escaped_range(L, g0[i].lo, g0[i].hi);
+        // split points: slot bounds inside the group that no read slot crosses
+        u32 np = 0;
+        for (u32 j = first; j < last && !esc; ++j) {
+            const i32 b[2] = { s[j].off, s[j].off + (i32)s[j].size };
+            for (u32 q = 0; q < 2; ++q) {
+                const i32 p = b[q];
+                if (p <= g0[i].lo || p >= g0[i].hi) continue;
+                bool ok = true;
+                for (u32 r = first; r < last && ok; ++r)
+                    ok = !(rd[s[r].loc] && s[r].off < p && p < s[r].off + (i32)s[r].size);
+                for (u32 r = 0; r < np && ok; ++r) ok = pts[r] != p;
+                if (ok) pts[np++] = p;
+            }
+        }
+        for (u32 a = 1; a < np; ++a) {
+            const i32 x = pts[a];
+            u32 b = a;
+            while (b && pts[b - 1] > x) { pts[b] = pts[b - 1]; --b; }
+            pts[b] = x;
+        }
+        i32 lo = g0[i].lo;
+        for (u32 q = 0; q <= np; ++q) {
+            const i32 hi = q < np ? pts[q] : g0[i].hi;
+            g[ng++] = Group{ lo, hi, NONE, esc };
+            lo = hi;
+        }
+        for (u32 j = first; j < last; ++j) {          // the group holding each slot's start
+            u32 k = ng - 1;
+            while (g[k].lo > s[j].off) --k;
+            group_of[j] = k;
+        }
+        first = last;
     }
     for (u32 i = 0; i < nprov; ++i) prov[i] = NONE;
     for (u32 i = 0; i < n; ++i) prov[s[i].loc] = group_of[i];
     for (u32 i = 0; i < ng; ++i) {
-        g[i].escaped = g[i].hi - g[i].lo > 64 || escaped_range(L, g[i].lo, g[i].hi);
         if (!g[i].escaped) g[i].loc = pir_loc(f, LS_STACK, 0, (u32)(g[i].hi - g[i].lo), g[i].lo);
         else { vec_push(&f->esc_ranges, g[i].lo); vec_push(&f->esc_ranges, g[i].hi); }
     }
@@ -1818,7 +1913,9 @@ static void group_slots(Lift* L) {
             }
         } else if (dl != NONE && dl < nprov && prov[dl] != NONE) {
             const PirLoc pl = f->locs.data[dl];
-            const Group& gr = g[prov[dl]];
+            const u32 gi = prov[dl];
+            const Group gr = g[gi];
+            const i32 end = pl.off + (i32)pl.size;
             if (gr.escaped) {
                 const u32 a = stack_const(L, pl.off);
                 op = &f->ops.data[k];
@@ -1828,6 +1925,12 @@ static void group_slots(Lift* L) {
                 op->src[1] = op->src[0];
                 op->src[0] = a;
                 op->dst = L->mem;
+            } else if (end > gr.hi) {
+                // a store across groups: one piece each
+                const u32 v = op->src[0];
+                for (u32 gj = gi + 1; gj < ng && g[gj].lo < end; ++gj)
+                    write_piece(L, k, v, pl.off, g[gj].lo, end < g[gj].hi ? end : g[gj].hi, g[gj], false);
+                write_piece(L, k, v, pl.off, pl.off, gr.hi, gr, true);
             } else {
                 const PirLoc& gl = f->locs.data[gr.loc];
                 if (gl.size != pl.size || gl.off != pl.off) {
@@ -1842,6 +1945,7 @@ static void group_slots(Lift* L) {
             }
         }
     }
+    pir_apply_inserts(f);
 }
 
 bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {

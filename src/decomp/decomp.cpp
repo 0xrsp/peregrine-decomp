@@ -17,6 +17,19 @@ bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt) {
     return d->sums && d->out;
 }
 
+void decomp_share_summaries(Decompiler* nested, Decompiler* parent) {
+    if (!parent->sums || parent->an != nested->an) return;
+    if (!parent->sum_seen) parent->sum_seen = (u32*)calloc((size_t)parent->an->func_count + 1, sizeof(u32));
+    if (!parent->sum_seen) return;
+    if (!nested->sums_shared) {
+        free(nested->sums);
+        free(nested->sum_seen);
+    }
+    nested->sums = parent->sums;
+    nested->sum_seen = parent->sum_seen;
+    nested->sums_shared = true;
+}
+
 u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap) {
     if (d->opt.no_debug_vars) return 0;
     if (d->opt.vars) return d->opt.vars(d->opt.user, func, out, cap);
@@ -30,7 +43,10 @@ void decomp_free(Decompiler* d) {
     }
     pir_free(&d->f);
     arena_free(&d->arena);
-    free(d->sums);
+    if (!d->sums_shared) {
+        free(d->sums);
+        free(d->sum_seen);
+    }
     out_free(d->out);
     memset(d, 0, sizeof(*d));
 }

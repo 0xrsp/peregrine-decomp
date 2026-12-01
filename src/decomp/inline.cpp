@@ -203,6 +203,7 @@ const DcInlineBody* decomp_inline_body(Decompiler* d, u32 func) {
     if (decomp_init(nd, a, &opt)) {
         nd->nest = d->nest + 1;
         nd->no_structs = true;
+        decomp_share_summaries(nd, d);
         if (decomp_function(nd, func, 0, &b->out)) classify(d, func, b);
     }
     decomp_free(nd);

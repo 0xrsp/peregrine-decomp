@@ -191,6 +191,7 @@ struct PirFunc {
     Vec<Rva> ind_targets;
     Vec<i32> escapes;               // stack offsets whose address is taken (input to the next lift)
     Vec<i32> esc_ranges;            // [lo, hi) pairs of stack bytes the lifter treats as memory
+    Vec<i32> end_addrs;             // escaped stack offsets at register save slots: one past the object below
     Vec<u32> pending;               // (anchor op, new op) pairs inserted by passes, applied by pir_apply_inserts
     Vec<u64> call_masks;            // (call op, registers written since the previous call) pairs from the lifter
     Vec<u64> blk_wmask;             // per lifted block: registers written after its last call (PIR_BLK_CALL: has a call)

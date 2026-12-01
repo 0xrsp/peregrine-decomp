@@ -309,6 +309,60 @@ static bool computed(PirFunc* f, u32 v, u32 depth, u32 self_loc) {
     return true;
 }
 
+// A stack frame address (through copies).
+static bool frame_addr(PirFunc* f, u32 v) {
+    for (u32 depth = 0; v != NONE && depth < 8; ++depth) {
+        if (pir_is_stack_const(f, v)) return true;
+        const PirOp* d = pir_def(f, v);
+        if (!d || (d->kind != P_COPY && d->kind != P_ZEXT)) return false;
+        v = d->src[0];
+    }
+    return false;
+}
+
+// Computed on every path into the return (computed() needs only one): a frame address or stale value on some path
+// through a phi is not.
+static bool computed_all(PirFunc* f, u32 v, u32 depth, u32 self_loc) {
+    if (v == NONE || frame_addr(f, v)) return false;
+    const PirOp* d = pir_def(f, v);
+    if (d && (d->kind == P_COPY || d->kind == P_ZEXT) && depth < 8) return computed_all(f, d->src[0], depth + 1, self_loc);
+    if (!d || d->kind != P_PHI) return computed(f, v, 0, self_loc);
+    if (depth > 6) return false;
+    const u32* s = pir_srcs(f, d);
+    for (u32 i = 0; i < d->nsrc; ++i)
+        if (s[i] != v && !computed_all(f, s[i], depth + 1, self_loc)) return false;
+    return true;
+}
+
+// The values a return reads through copies / extensions / phis (each read only on the way to the return): `garbage`
+// when one is the register's entry value (nothing set it on that path), `made` when one was computed only to be
+// returned (a constant, a call result, an expression nothing else reads). A value the function also uses for
+// something else (a loop pointer, an index) or one carried around a loop (the last iteration's leftover) is neither:
+// it is just left in the register.
+static void ret_sources(PirFunc* f, u32 v, u32 depth, u32 self_loc, bool* garbage, bool* made, bool looped = false) {
+    if (v == NONE || depth > 8) { *made = true; return; }
+    if (pir_is_const(f, v)) { *made |= !looped; return; }
+    const PirVal& x = f->vals.data[v];
+    const PirOp* d = pir_def(f, v);
+    if (!d) {
+        if (x.kind == V_SSA && x.def == NONE && x.loc == self_loc) *garbage = true;
+        else *made |= !looped;
+        return;
+    }
+    if (d->kind == P_UNDEF) { *garbage = true; return; }
+    if (x.uses > 1) return;
+    if (d->kind == P_COPY || d->kind == P_ZEXT) { ret_sources(f, d->src[0], depth + 1, self_loc, garbage, made, looped); return; }
+    if (d->kind == P_CALLOUT) { *made |= !looped && computed(f, v, 0, self_loc); return; }    // a callee with a result
+    if (d->kind != P_PHI) { *made |= !looped; return; }
+    const u32* s = pir_srcs(f, d);
+    const PirBlock& B = f->blocks.data[d->block];
+    for (u32 i = 0; i < d->nsrc; ++i) {
+        if (s[i] == v) continue;
+        const bool back = i < B.npred && pir_dominates(f, d->block, f->preds.data[B.pred + i]);
+        ret_sources(f, s[i], depth + 1, self_loc, garbage, made, looped || back);
+    }
+}
+
 // Width of the meaningful low part of a register value (through extensions and phis); 0 = no information.
 static u32 low_size(PirFunc* f, u32 v, u32 depth) {
     if (v == NONE) return 0;
@@ -376,17 +430,34 @@ static u32 partial_size(PirFunc* f, u32 v, u32 depth) {
 void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
     u8 kind = proto_ret;
     if (kind == RET_UNKNOWN) {
-        bool ic = false, fc = false, xc = false;
+        bool ic = false, fc = false, xc = false, ic_frame = false, ic_all = true, fc_all = true;
         const u32 iloc = f->reg_loc[f->cc->ret_int];
         const u32 floc = f->cc->ret_float < PR_COUNT ? f->reg_loc[f->cc->ret_float] : NONE;
         for (u32 i = 0; i < f->ops.count; ++i) {
             const PirOp& op = f->ops.data[i];
             if (op.kind != P_RET || (op.flags & OPF_DEAD) || op.nsrc < 3) continue;
-            ic |= computed(f, op.src[0], 0, iloc);
-            fc |= op.src[1] != NONE && computed(f, op.src[1], 0, floc);
+            // the address of the own frame left in rax (`mov rax, rsp` as the base of register saves) is no result
+            const bool fa = frame_addr(f, op.src[0]);
+            const bool ci = !fa && computed(f, op.src[0], 0, iloc);
+            const bool cf = op.src[1] != NONE && computed(f, op.src[1], 0, floc);
+            ic_frame |= fa;
+            ic |= ci;
+            fc |= cf;
+            ic_all &= ci && computed_all(f, op.src[0], 0, iloc);
+            fc_all &= cf && computed_all(f, op.src[1], 0, floc);
             xc |= op.src[2] != NONE;
         }
-        kind = xc ? RET_X87 : ic ? RET_INT : fc ? RET_FLOAT : RET_VOID;
+        // a float computed on every path wins over an integer register some path leaves stale
+        kind = xc ? RET_X87 : fc && fc_all && !ic_all ? RET_FLOAT : ic ? RET_INT : fc ? RET_FLOAT : ic_frame ? RET_INT : RET_VOID;
+        if (kind == RET_INT && !ic_all) {
+            // a path returning rax as it came in, the others only what was left there: a void function
+            bool garbage = false, made = false;
+            for (u32 i = 0; i < f->ops.count && !made; ++i) {
+                const PirOp& op = f->ops.data[i];
+                if (op.kind == P_RET && !(op.flags & OPF_DEAD) && op.nsrc >= 3) ret_sources(f, op.src[0], 0, iloc, &garbage, &made);
+            }
+            if (garbage && !made) kind = fc ? RET_FLOAT : RET_VOID;
+        }
     }
     u32 size = 0, partial = 0;
     for (u32 pass = 0; pass < 2; ++pass) {

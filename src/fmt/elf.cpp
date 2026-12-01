@@ -100,133 +100,25 @@ bool elf_write(Image* img, u64 rva, u64 value, u32 size) {
 
 // ---- .eh_frame ----------------------------------------------------------------------------------------------
 
-static bool read_uleb(View v, u64* off, u64* out) {
-    u64 r = 0;
-    for (u32 shift = 0; shift < 64; shift += 7) {
-        if (*off >= v.n) return false;
-        const u8 b = v.p[(*off)++];
-        r |= (u64)(b & 0x7F) << shift;
-        if (!(b & 0x80)) { *out = r; return true; }
-    }
-    return false;
+// FDE starts through the shared CFI parser (fmt/ld_cfi.cpp -> dbg/dwarf/cfi.cpp).
+void elf_eh_frame_starts(ElfCtx* c, Rva start, u64 size) {
+    ld_eh_frame_starts(c->img, start, size, &c->starts);
 }
 
-static bool read_sleb(View v, u64* off, i64* out) {
-    u64 r = 0;
-    u32 shift = 0;
-    u8 b = 0;
-    do {
-        if (*off >= v.n || shift >= 64) return false;
-        b = v.p[(*off)++];
-        r |= (u64)(b & 0x7F) << shift;
-        shift += 7;
-    } while (b & 0x80);
-    if (shift < 64 && (b & 0x40)) r |= ~0ull << shift;
-    *out = (i64)r;
-    return true;
-}
-
-// DW_EH_PE-encoded pointer at `*off` of v (image view; `va0` = VA of v.p[0]). Advances *off.
-static bool read_encoded(View v, u64* off, u8 enc, u64 va0, u32 ptr, u64* out) {
-    if (enc == 0xFF) { *out = 0; return true; }      // DW_EH_PE_omit
-    const u64 field_va = va0 + *off;
-    u64 val = 0;
+// eh_frame_ptr of .eh_frame_hdr: absptr / udata4 / sdata4 / udata8, absolute or pc-relative (all linkers use 0x1B).
+static bool hdr_eh_frame_ptr(View v, u8 enc, u64 field_va, u32 ptr, u64* out) {
+    u64 val;
     switch (enc & 0x0F) {
-        case 0x00: val = ptr == 8 ? rd_u64(v, *off) : rd_u32(v, *off); if (!view_ok(v, *off, ptr)) return false; *off += ptr; break;
-        case 0x01: if (!read_uleb(v, off, &val)) return false; break;
-        case 0x02: if (!view_ok(v, *off, 2)) return false; val = rd_u16(v, *off); *off += 2; break;
-        case 0x03: if (!view_ok(v, *off, 4)) return false; val = rd_u32(v, *off); *off += 4; break;
-        case 0x04: if (!view_ok(v, *off, 8)) return false; val = rd_u64(v, *off); *off += 8; break;
-        case 0x09: { i64 s; if (!read_sleb(v, off, &s)) return false; val = (u64)s; break; }
-        case 0x0A: if (!view_ok(v, *off, 2)) return false; val = (u64)(i64)(i16)rd_u16(v, *off); *off += 2; break;
-        case 0x0B: if (!view_ok(v, *off, 4)) return false; val = (u64)(i64)(i32)rd_u32(v, *off); *off += 4; break;
-        case 0x0C: if (!view_ok(v, *off, 8)) return false; val = rd_u64(v, *off); *off += 8; break;
+        case 0x00: val = ptr == 8 ? rd_u64(v, 4) : rd_u32(v, 4); break;
+        case 0x03: val = rd_u32(v, 4); break;
+        case 0x0B: val = (u64)(i64)(i32)rd_u32(v, 4); break;
+        case 0x04: case 0x0C: val = rd_u64(v, 4); break;
         default: return false;
     }
-    switch (enc & 0x70) {
-        case 0x00: break;
-        case 0x10: val += field_va; break;           // pcrel
-        default: return false;                        // textrel / datarel / funcrel / aligned: not used in .eh_frame
-    }
-    if (ptr == 4) val &= 0xFFFFFFFFull;
-    *out = val;
+    if ((enc & 0x70) == 0x10) val += field_va;
+    else if (enc & 0x70) return false;
+    *out = ptr == 4 ? val & 0xFFFFFFFFull : val;
     return true;
-}
-
-// FDE pointer encoding of the CIE starting (length field) at `cie` in v, from its "zR" augmentation. 0xFF on error.
-static u8 cie_fde_encoding(View v, u64 cie, u64 va0, u32 ptr) {
-    u64 len = rd_u32(v, cie), off = cie + 4;
-    if (len == 0xFFFFFFFFu) { len = rd_u64(v, cie + 4); off = cie + 12; }
-    if (len > v.n || off > v.n - len || rd_u32(v, off) != 0) return 0xFF;
-    const View r = view_sub(v, 0, off + len);
-    off += 4;                                         // past the CIE id
-    const u8 version = rd_u8(r, off++);
-    const char* aug = view_str(r, off, 32);
-    if (!aug) return 0xFF;
-    off += strlen(aug) + 1;
-    if (aug[0] == 'e' && aug[1] == 'h') off += ptr;  // ancient GCC "eh" augmentation
-    if (version >= 4) off += 2;                       // address_size, segment_size
-    u64 tmp;
-    i64 stmp;
-    if (!read_uleb(r, &off, &tmp) || !read_sleb(r, &off, &stmp)) return 0xFF;
-    if (version == 1) ++off;
-    else if (!read_uleb(r, &off, &tmp)) return 0xFF;
-    if (aug[0] != 'z') return 0x00;                   // absptr
-    if (!read_uleb(r, &off, &tmp)) return 0xFF;
-    u8 fde_enc = 0x00;
-    for (const char* a = aug + 1; *a; ++a) {
-        if (*a == 'R') fde_enc = rd_u8(r, off++);
-        else if (*a == 'L') ++off;
-        else if (*a == 'P') {
-            const u8 enc = rd_u8(r, off++);
-            u64 dummy;
-            if (!read_encoded(r, &off, enc & 0x7F, va0, ptr, &dummy)) return 0xFF;
-        } else if (*a != 'S' && *a != 'B' && *a != 'G') {
-            break;                                    // unknown: the rest can't be parsed, R usually came first
-        }
-    }
-    return fde_enc;
-}
-
-void elf_eh_frame_starts(ElfCtx* c, Rva start, u64 size) {
-    Image* img = c->img;
-    if (start >= img->mem_size) return;
-    if (size > img->mem_size - start) size = img->mem_size - start;
-    const View v = { img->mem + start, size };
-    const u64 va0 = img->base + start;
-    struct CieCache { u64 off; u8 enc; } cache[16] = {};
-    u32 cached = 0, bad = 0;
-    u64 off = 0;
-    for (u32 guard = 0; off + 4 <= v.n && guard < (1u << 24); ++guard) {
-        u64 len = rd_u32(v, off);
-        u64 hdr = 4;
-        if (len == 0) break;                          // terminator
-        if (len == 0xFFFFFFFFu) { len = rd_u64(v, off + 4); hdr = 12; }
-        const u64 rec = off + hdr;
-        if (len > v.n || rec > v.n - len || len < 4) { ++bad; break; }
-        const u64 end = rec + len;
-        const u32 id = rd_u32(v, rec);
-        if (id != 0 && hdr == 4) {                    // FDE: id = distance back to its CIE
-            const u64 cie = (u64)id <= rec ? rec - id : ~0ull;
-            u8 enc = 0xFF;
-            for (u32 k = 0; k < cached; ++k)
-                if (cache[k].off == cie) enc = cache[k].enc;
-            if (enc == 0xFF && cie < rec) {
-                enc = cie_fde_encoding(v, cie, va0, c->ptr);
-                cache[cached < 16 ? cached++ : (cie & 15)] = { cie, enc };
-            }
-            u64 p = rec + 4, pc = 0, range = 0;
-            const View fv = view_sub(v, 0, end);
-            if (enc != 0xFF && read_encoded(fv, &p, enc, va0, c->ptr, &pc) && read_encoded(fv, &p, enc & 0x0F, va0, c->ptr, &range)) {
-                const Rva r = image_rva(img, pc);
-                if (range && r != RVA_NONE && image_is_exec(img, r)) vec_push(&c->starts, r);
-            } else {
-                ++bad;
-            }
-        }
-        off = end;
-    }
-    if (bad) img_warn(img, "%u malformed .eh_frame records", bad);
 }
 
 // ---- notes ------------------------------------------------------------------------------------------------
@@ -492,8 +384,8 @@ static void load_eh_frame(ElfCtx* c) {
         if (hdr == RVA_NONE) return;
         const View v = view_from(img_view(c->img), hdr);
         if (rd_u8(v, 0) != 1) return;
-        u64 off = 4, eh = 0;
-        if (!read_encoded(v, &off, rd_u8(v, 1), c->img->base + hdr, c->ptr, &eh)) return;
+        u64 eh = 0;
+        if (!hdr_eh_frame_ptr(v, rd_u8(v, 1), c->img->base + hdr + 4, c->ptr, &eh)) return;
         const Rva r = image_rva(c->img, eh);
         if (r != RVA_NONE) elf_eh_frame_starts(c, r, c->img->mem_size - r);
         return;

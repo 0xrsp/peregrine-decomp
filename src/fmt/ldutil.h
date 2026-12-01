@@ -62,5 +62,10 @@ inline u64 ld_span_limit(u64 file_size) {
     return l < 64 * MiB ? 64 * MiB : l;
 }
 
+// Function starts from an .eh_frame mapped at `eh_frame` (relocated objects included): the start of every live FDE
+// in an executable segment is appended to *out. Returns the count. Uses the dbg/dwarf CFI parser (ld_cfi.cpp).
+template <class T> struct Vec;
+u32 ld_eh_frame_starts(Image* img, Rva eh_frame, u64 size, Vec<Rva>* out);
+
 // Sorts and de-duplicates an RVA array in place; returns the new count.
 u32 ld_sort_unique(Rva* v, u32 n);

@@ -1,7 +1,7 @@
 # cpp_x64_o2.exe: decompile fx_total
 double fx_total(int n)
 {
-    unsigned int v1;
+    int v1;
     double v2;
     __int64 v3;
     unsigned int v4;

@@ -76,13 +76,11 @@ static void check_basic(Fx* fx) {
                             "fx_loop", "main" };
     for (const char* n : names) need_func(fx, n);
     if (fx->od) need_func(fx, "fx_static_helper");      // inlined at /O2
-    // Leaf functions only reachable through a pointer table: x64 finds them through relocated data pointers;
-    // x86 only when they have a frame-pointer prologue (/Od).
-    if (fx->x64 || fx->od) {
-        need_func(fx, "fx_op_add");
-        need_func(fx, "fx_op_mul");
-        need_func(fx, "fx_op_neg");
-    }
+    // Leaf functions only reachable through a pointer table (relocated data pointers; x86 /O2 has no prologue: the
+    // targets must decode cleanly and not look like EH scope records).
+    need_func(fx, "fx_op_add");
+    need_func(fx, "fx_op_mul");
+    need_func(fx, "fx_op_neg");
     const u32 s = find_string(fx, "peregrine fixture string");
     CHECKF(s != NONE, "%s: ASCII string missing", fx->name);
     const Rva strings_fn = map_find(&fx->map, "fx_strings");
@@ -149,22 +147,22 @@ static void check_dll(Fx* fx) {
     names_free(&idx);
 }
 
-// Thresholds are regression guards at the measured level (docs/PLAN.md section 14). x64: the misses are tiny CRT
-// functions nothing references (kept because their object was linked whole): only gap analysis (M4) finds them.
-// x86: no .pdata; SEH __finally bodies called locally, __except bodies reached only via scope tables, and
-// x64-style register jump tables are M4 work.
+// Thresholds are regression guards at the measured level (docs/PLAN.md section 14). x64 misses: a few tiny CRT
+// functions nothing references that gap analysis can't prove (unaligned lambda invokers). x86 misses: x87 math
+// helpers reached through data tables, unpadded CRT functions without a prologue; x86 extras: local calls into
+// blocks of MSVC asm helpers.
 static const FixtureDesc s_fixtures[] = {
-    { "basic_x64_o2.exe", 0.97f, 0.99f, check_basic },
-    { "basic_x64_od.exe", 0.97f, 0.99f, check_basic },
-    { "basic_x86_o2.exe", 0.84f, 0.94f, check_basic },
-    { "basic_x86_od.exe", 0.84f, 0.94f, check_basic },
-    { "tls_seh_x64_o2.exe", 0.97f, 0.99f, check_tls_seh },
-    { "tls_seh_x86_o2.exe", 0.82f, 0.94f, check_tls_seh },
-    { "cpp_x64_o2.exe", 0.97f, 0.99f, check_cpp },
-    { "cpp_x64_od.exe", 0.97f, 0.99f, check_cpp },
-    { "cpp_x86_o2.exe", 0.86f, 0.95f, check_cpp },
-    { "dll_x64_o2.dll", 0.96f, 0.99f, check_dll },
-    { "dll_x86_o2.dll", 0.76f, 0.92f, check_dll },
+    { "basic_x64_o2.exe", 0.99f, 0.995f, check_basic },
+    { "basic_x64_od.exe", 0.99f, 0.995f, check_basic },
+    { "basic_x86_o2.exe", 0.94f, 0.99f, check_basic },
+    { "basic_x86_od.exe", 0.94f, 0.99f, check_basic },
+    { "tls_seh_x64_o2.exe", 0.99f, 0.99f, check_tls_seh },
+    { "tls_seh_x86_o2.exe", 0.92f, 0.99f, check_tls_seh },
+    { "cpp_x64_o2.exe", 0.99f, 0.995f, check_cpp },
+    { "cpp_x64_od.exe", 0.99f, 0.995f, check_cpp },
+    { "cpp_x86_o2.exe", 0.95f, 0.99f, check_cpp },
+    { "dll_x64_o2.dll", 0.985f, 0.995f, check_dll },
+    { "dll_x86_o2.dll", 0.93f, 0.985f, check_dll },
 };
 
 static void sort_unique(Vec<Rva>* v) {

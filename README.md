@@ -123,6 +123,11 @@ annotations <file> [table] [--filter S]            user names, comments, bookmar
 disasm    <file> [address] [--count N] [--func]    disassemble from an address (default: entry, 32), or a function
 func      <file> <address>                         function extent, flags, comment, callers, callees
 xrefs     <file> <address> [--direction to|from]   references to and from an address or function
+switches  <file> [filter]                          recovered jump tables (kind, entries, index table)
+classes   <file> [filter]                          C++ classes from MSVC RTTI with their base classes
+vtables   <file> [filter] [--slots]                vftables (and their virtual functions)
+eh        <file> <address>                         exception handling of a function: SEH scopes, try / catch, funclets
+frame     <file> <address>                         stack frame: allocation, saved registers, slots, security cookie
 rename    <file> <address> [name]                  user name (empty: back to the automatic name)
 comment   <file> <address> [text] [--kind eol|pre|func|decomp]
 bookmark  <file> <address> [text] [--remove]
@@ -154,7 +159,7 @@ names, or the generated `sub_<va>` / `loc_<va>` / `data_<va>` labels. Exit code 
 
 Function flags in `funcs`: **E** entry, **X** export, **P** `.pdata`, **C** called, **T** TLS callback,
 **G** CFG target, **S** SafeSEH handler, **D** pointer from data, **B** tail-jump target, **Y** file symbol / function-starts table, **U** user-created,
-**O** orphan code, **N** noreturn, **J** import thunk.
+**R** PDB, **A** gap analysis, **V** vftable slot, **H** EH funclet, **O** orphan code, **N** noreturn, **J** import thunk.
 
 ### MCP
 

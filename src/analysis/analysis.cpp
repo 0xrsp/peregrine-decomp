@@ -2,6 +2,7 @@
 // generation arena, and the read-only queries / naming used by CLI and GUI.
 #include "analysis/internal.h"
 #include "analysis/objc.h"
+#include "core/sort.h"
 #include "core/timer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,7 @@ static void free_builder(Builder* b) {
     vec_free(&b->xrefs_from);
     vec_free(&b->strings);
     vec_free(&b->cases);
+    depth_free(&b->d);
 }
 
 static bool same(const Vec<Rva>& x, const Vec<Rva>& y) {
@@ -87,6 +89,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     b.bytes = a->bytes;
     collect_fixed_seeds(&b);
     collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports
+    if (!rtti_scan(&b)) { free_builder(&b); analysis_free(a); return false; }
 
     // Discovery depends on which calls return, and that is only known once functions exist: repeat until the
     // set of noreturn targets stops changing (usually 2-3 rounds).
@@ -121,6 +124,18 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.ms_strings = (timer_now() - t4) * 1000.0;
     }
     if (ok) {
+        const f64 t5 = timer_now();
+        ok = eh_build(&b) && build_frames(&b);
+        sort_labels(&b);
+        Vec<SwitchTable>* sw = &b.d.switches;
+        if (sw->count > 1) {
+            SwitchTable* tmp = (SwitchTable*)malloc((size_t)sw->count * sizeof(SwitchTable));
+            if (tmp) radix_sort(sw->data, tmp, sw->count, [](const SwitchTable& t) { return t.jmp; });
+            free(tmp);
+        }
+        a->stats.ms_depth = (timer_now() - t5) * 1000.0;
+    }
+    if (ok) {
         a->insns = copy_out(&a->arena, b.insns);
         a->blocks = copy_out(&a->arena, b.blocks);
         a->edges = copy_out(&a->arena, b.edges);
@@ -129,6 +144,21 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->xrefs_by_from = copy_out(&a->arena, b.xrefs_from);
         a->strings = copy_out(&a->arena, b.strings);
         ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings;
+        const DepthState& d = b.d;
+        a->switches = copy_out(&a->arena, d.switches);
+        a->switch_count = d.switches.count;
+        a->eh = { copy_out(&a->arena, d.eh_funcs), d.eh_funcs.count, copy_out(&a->arena, d.eh_scopes), d.eh_scopes.count,
+                  copy_out(&a->arena, d.eh_tries), d.eh_tries.count, copy_out(&a->arena, d.eh_catches), d.eh_catches.count,
+                  copy_out(&a->arena, d.eh_unwinds), d.eh_unwinds.count, copy_out(&a->arena, d.eh_ips), d.eh_ips.count,
+                  copy_out(&a->arena, d.eh_funclets), d.eh_funclets.count };
+        a->rtti = { copy_out(&a->arena, d.classes), d.classes.count, copy_out(&a->arena, d.bases), d.bases.count,
+                    copy_out(&a->arena, d.vtables), d.vtables.count };
+        a->frames = { copy_out(&a->arena, d.frames), copy_out(&a->arena, d.slots), d.slots.count };
+        a->labels = copy_out(&a->arena, d.labels);
+        a->label_count = d.labels.count;
+        ok = ok && a->switches && a->eh.funcs && a->eh.scopes && a->eh.tries && a->eh.catches && a->eh.unwinds && a->eh.ips &&
+             a->eh.funclets && a->rtti.classes && a->rtti.bases && a->rtti.vtables && a->frames.frames && a->frames.slots &&
+             a->labels;
         a->insn_count = b.insns.count;
         a->block_count = b.blocks.count;
         a->edge_count = b.edges.count;
@@ -138,6 +168,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         for (u32 f = 0; f < a->func_count; ++f) a->stats.noreturn_funcs += (a->funcs[f].flags & FN_NORETURN) != 0;
         a->stats.indirect_jumps = b.indirect_jumps;
         a->stats.switches = b.switches;
+        a->stats.computed_jumps = b.d.computed_jumps;
         a->stats.bad_paths = b.bad_paths;
     }
     free_builder(&b);
@@ -277,6 +308,7 @@ const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
     const u32 f = an_func_at(a, rva);
     if (f != NONE) return an_func_name(a, f, buf, cap);
     if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->display;
+    if (const char* label = an_label_at(a, rva)) return label;
     const u8 flags = a->bytes[rva];
     if ((flags & BF_CODE) && (flags & BF_BLOCK_START)) {
         snprintf(buf, cap, "loc_%llX", (unsigned long long)va_of(a, rva));
@@ -345,7 +377,8 @@ Rva an_resolve(const Analysis* a, const char* text) {
 const char* func_flag_letters(u32 flags, char* buf, u32 cap) {
     static const struct { u32 flag; char c; } letters[] = {
         { FN_ENTRY, 'E' }, { FN_EXPORT, 'X' }, { FN_PDATA, 'P' }, { FN_CALL, 'C' }, { FN_TLS, 'T' }, { FN_GUARD, 'G' },
-        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_SYMBOL, 'Y' }, { FN_PDB, 'R' }, { FN_DEBUG, 'W' }, { FN_USER, 'U' }, { FN_ORPHAN, 'O' }, { FN_NORETURN, 'N' }, { FN_THUNK, 'J' },
+        { FN_SEH, 'S' }, { FN_DATA_PTR, 'D' }, { FN_JUMP, 'B' }, { FN_SYMBOL, 'Y' }, { FN_PDB, 'R' }, { FN_USER, 'U' }, { FN_DEBUG, 'W' },
+        { FN_GAP, 'A' }, { FN_VTABLE, 'V' }, { FN_EH, 'H' }, { FN_ORPHAN, 'O' }, { FN_NORETURN, 'N' }, { FN_THUNK, 'J' },
     };
     u32 n = 0;
     for (u32 i = 0; i < ARRAY_COUNT(letters) && n + 1 < cap; ++i)

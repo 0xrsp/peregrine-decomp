@@ -1,6 +1,5 @@
 // The database's type table (db_types.h): debug info + user definitions + library types, rebuilt on type edits.
 #include "db/db_types.h"
-#include "db/db_proto.h"
 #include "core/hashmap.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -298,32 +297,6 @@ u32 db_proto_of(Database* db, Rva rva) {
 bool db_proto_info(Database* db, Rva rva, ProtoInfo* out) {
     const u32 f = db_proto_of(db, rva);
     return f && types_proto_info(db_types(db), f, out);
-}
-
-static_assert((u8)DBCC_WIN64 == (u8)CC_WIN64 && (u8)DBCC_SYSV == (u8)CC_SYSV && (u8)DBCC_VECTORCALL == (u8)CC_VECTORCALL,
-              "db_proto.h mirrors CallConv");
-static_assert((u8)DBVC_STRUCT == (u8)VC_STRUCT && (u8)DBVC_FLOAT == (u8)VC_FLOAT && (u8)DBVC_PTR == (u8)VC_PTR,
-              "db_proto.h mirrors ValueClass");
-
-bool db_proto_flat(void* user, Rva target, const char* name, DbProtoFlat* out) {
-    Database* db = (Database*)user;
-    if (!db) return false;
-    u32 f = target != RVA_NONE ? db_proto_of(db, target) : 0;
-    if (!f && name && name[0]) f = db_proto_by_name(db, name);
-    const TypeTable* t = db_types(db);
-    ProtoInfo pi;
-    if (!f || !types_proto_info(t, f, &pi)) return false;
-    memset(out, 0, sizeof(*out));
-    out->cc = type_get(t, types_resolve(t, f))->kind == TK_FUNC ? type_get(t, types_resolve(t, f))->extra : CC_DEFAULT;
-    out->ptr_size = (u8)types_pointer_size(t->abi);
-    out->sysv = t->abi == ABI_SYSV64 || t->abi == ABI_DARWIN64;
-    out->varargs = pi.varargs;
-    out->noreturn = pi.noreturn;
-    out->ret = { pi.ret.size, pi.ret.vclass, nullptr };
-    out->count = pi.param_count;
-    for (u32 i = 0; i < pi.param_count && i < 16; ++i)
-        out->args[i] = { pi.params[i].size, pi.params[i].vclass, pi.params[i].name ? types_str(t, pi.params[i].name) : nullptr };
-    return true;
 }
 
 // ---- edits ----

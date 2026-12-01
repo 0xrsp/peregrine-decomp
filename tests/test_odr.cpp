@@ -153,8 +153,10 @@ void scan_dir(const char* root, const char* rel, Vec<TypeDef>* defs) {
         char sub[256];
         snprintf(sub, sizeof(sub), "%s/%s", rel, fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            // fixtures / data are separate programs and inputs, never linked with the core
-            if (!strcmp(sub, "tests/fixtures") || !strcmp(sub, "tests/data") || !strcmp(sub, "tests/golden")) continue;
+            // fixtures / data are separate programs and inputs, never linked with the core; tools/typelibs are C headers
+            // read by the type-library generator (per-ABI variants of the same structs by design)
+            if (!strcmp(sub, "tests/fixtures") || !strcmp(sub, "tests/data") || !strcmp(sub, "tests/golden") ||
+                !strcmp(sub, "tools/typelibs")) continue;
             scan_dir(root, sub, defs);
             continue;
         }

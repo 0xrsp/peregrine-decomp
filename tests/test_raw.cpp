@@ -336,3 +336,27 @@ TEST(test_raw_fuzz, "raw fuzz") {
     }
     CHECKF(crashes == 0, "%u raw loader crashes", crashes);
 }
+
+TEST(test_x86_16_decode, "x86-16 decode rules") {
+    Insn in;
+    const u8 jmp_back[] = { 0xEB, 0xDE };                           // jmp short -0x22
+    CHECK(x86_decode(ARCH_X86_16, jmp_back, 2, 0, 0x10010, &in) == 2 && in.flow == FLOW_JMP && in.target == 0xFFF0);
+    CHECK(x86_decode_cs(ARCH_X86_16, jmp_back, 2, 0, 0x10010, 0x10000, &in) == 2 && in.target == 0x1FFF0);   // IP wraps
+    const u8 far_call[] = { 0x9A, 0x34, 0x12, 0x00, 0xF0 };        // call far F000:1234
+    CHECK(x86_decode(ARCH_X86_16, far_call, 5, 0, 0x100, &in) == 5 && in.flow == FLOW_CALL && in.target == 0xF1234);
+    u16 seg = 0;
+    u32 off = 0;
+    CHECK(x86_far_target(ARCH_X86_16, far_call, 5, &seg, &off) && seg == 0xF000 && off == 0x1234);
+    const u8 retf[] = { 0xCB }, iret[] = { 0xCF }, int19[] = { 0xCD, 0x19 }, int10[] = { 0xCD, 0x10 };
+    CHECK(x86_decode(ARCH_X86_16, retf, 1, 0, 0, &in) == 1 && in.flow == FLOW_RET);
+    CHECK(x86_decode(ARCH_X86_16, iret, 1, 0, 0, &in) == 1 && in.flow == FLOW_RET);
+    CHECK(x86_decode(ARCH_X86_16, int19, 2, 0, 0, &in) == 2 && in.flow == FLOW_TRAP);
+    CHECK(x86_decode(ARCH_X86_16, int10, 2, 0, 0, &in) == 2 && in.flow == FLOW_NONE);
+    CHECK(x86_decode(ARCH_X86, int19, 2, 0, 0, &in) == 2 && in.flow == FLOW_NONE);       // 32-bit: just an interrupt
+    const u8 mov_abs[] = { 0xA1, 0x00, 0x01 };                      // mov ax, [0x100] (DS = the 64 KiB window)
+    CHECK(x86_decode(ARCH_X86_16, mov_abs, 3, 0xC0000, 0x20, &in) == 3);
+    const u8 mov_modrm[] = { 0x8B, 0x1E, 0x00, 0x01 };              // mov bx, [0x100]: modrm rm=6 disp16
+    CHECK(x86_decode(ARCH_X86_16, mov_modrm, 4, 0xC0000, 0x20, &in) == 4 && in.target == 0x100);
+    char buf[64];
+    CHECK(x86_format(ARCH_X86_16, jmp_back, 2, 0x10010, buf, sizeof(buf), nullptr, nullptr) == 2 && strstr(buf, "0xFFF0"));
+}

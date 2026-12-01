@@ -15,6 +15,7 @@ struct FmtUser {
     SymbolizeFn fn;
     void* user;
     u64 cs_base;        // real mode: Zydis computes 16-bit offsets, symbols are looked up by linear address
+    bool real_mode;
 };
 
 // Appends to a formatter string. The amalgamation doesn't contain Zycore's String.c (ZyanStringAppend), so this
@@ -35,8 +36,17 @@ static ZyanStatus append(ZyanString* s, const char* text) {
 static ZyanStatus print_address_abs(const ZydisFormatter* f, ZydisFormatterBuffer* buf, ZydisFormatterContext* ctx) {
     const FmtUser* u = (const FmtUser*)ctx->user_data;
     ZyanU64 addr = 0;
-    if (u && ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(ctx->instruction, ctx->operand, ctx->runtime_address, &addr))) {
+    const bool branch = ctx->operand->type == ZYDIS_OPERAND_TYPE_IMMEDIATE && ctx->operand->imm.is_relative;
+    bool ok = false;
+    if (u && u->real_mode && branch) {
+        // Same rule as x86_decode: linear next + displacement (Zydis would truncate to the 16-bit IP).
+        addr = (u->cs_base + ctx->runtime_address + ctx->instruction->length + (u64)ctx->operand->imm.value.s) & 0xFFFFFFFFull;
+        ok = true;
+    } else if (u && ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(ctx->instruction, ctx->operand, ctx->runtime_address, &addr))) {
         addr += u->cs_base;
+        ok = true;
+    }
+    if (ok) {
         if (const char* name = u->fn ? u->fn(u->user, addr) : nullptr) {
             ZYAN_CHECK(ZydisFormatterBufferAppend(buf, ZYDIS_TOKEN_SYMBOL));
             ZyanString* s = nullptr;
@@ -44,7 +54,7 @@ static ZyanStatus print_address_abs(const ZydisFormatter* f, ZydisFormatterBuffe
             return append(s, name);
         }
         // Real-mode branch targets print as linear addresses, like the listing; memory offsets stay segment-relative.
-        if (u->cs_base && ctx->operand->type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+        if (u->real_mode && branch) {
             char text[24];
             snprintf(text, sizeof(text), "0x%llX", (unsigned long long)addr);
             ZYAN_CHECK(ZydisFormatterBufferAppend(buf, ZYDIS_TOKEN_ADDRESS_ABS));
@@ -105,7 +115,7 @@ u64 x86_rm_cs_base(u64 linear) {
 }
 
 u32 x86_decode(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, Insn* out) {
-    return x86_decode_cs(arch, code, avail, base, rva, arch == ARCH_X86_16 ? x86_rm_cs_base(base + rva) : 0, out);
+    return x86_decode_cs(arch, code, avail, base, rva, X86_CS_UNKNOWN, out);
 }
 
 bool x86_far_target(Arch arch, const u8* code, u32 avail, u16* seg, u32* off) {
@@ -133,19 +143,25 @@ u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 c
     u64 target = 0;
     bool has_target = false;
     if (arch == ARCH_X86_16) {
-        // Real mode: near targets are CS offsets (16-bit operand size wraps inside the 64 KiB segment), far ones
-        // are seg:off; absolute memory operands are DS offsets, taken as CS-relative (tiny model, boot code).
-        const u64 ip = next - cs_base;
+        // Real mode: near targets are CS offsets (a 16-bit IP wraps inside the 64 KiB segment when CS is known,
+        // else linear next + displacement), far ones are seg:off; absolute memory operands are DS offsets, taken
+        // from the 64 KiB-aligned window of the instruction (tiny model, boot code, ROMs).
+        const bool cs_known = cs_base != X86_CS_UNKNOWN;
+        const u64 data_base = cs_known ? cs_base : x86_rm_cs_base(base + rva);
         if (in.raw.imm[0].is_relative) {
-            const u64 off = ip + (u64)in.raw.imm[0].value.s;
-            target = cs_base + (in.operand_width == 16 ? off & 0xFFFF : off & 0xFFFFFFFF);
+            if (cs_known) {
+                const u64 off = next - cs_base + (u64)in.raw.imm[0].value.s;
+                target = cs_base + (in.operand_width == 16 ? off & 0xFFFF : off & 0xFFFFFFFF);
+            } else {
+                target = next + (u64)in.raw.imm[0].value.s;
+            }
             has_target = true;
         } else if (is_far_direct(in)) {
             target = ((u64)(u16)in.raw.imm[1].value.u << 4) + (u32)in.raw.imm[0].value.u;
             has_target = true;
         } else if ((in.attributes & ZYDIS_ATTRIB_HAS_MODRM) && in.raw.modrm.mod == 0 &&
                    in.raw.modrm.rm == (in.address_width == 16 ? 6 : 5) && !(in.attributes & ZYDIS_ATTRIB_HAS_SIB)) {
-            target = cs_base + (in.address_width == 16 ? (u64)(u16)in.raw.disp.value : (u64)(u32)in.raw.disp.value);
+            target = data_base + (in.address_width == 16 ? (u64)(u16)in.raw.disp.value : (u64)(u32)in.raw.disp.value);
             has_target = true;
         }
     } else if (in.raw.imm[0].is_relative) {
@@ -175,7 +191,7 @@ u32 x86_format(Arch arch, const u8* code, u32 avail, u64 va, char* buf, u32 cap,
         return 0;
     }
     const u64 cs_base = arch == ARCH_X86_16 ? x86_rm_cs_base(va) : 0;
-    FmtUser u = { sym, user, cs_base };
+    FmtUser u = { sym, user, cs_base, arch == ARCH_X86_16 };
     if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&s_fmt, &in, ops, in.operand_count_visible, buf, cap, va - cs_base, &u)))
         snprintf(buf, cap, "%s ?", ZydisMnemonicGetString(in.mnemonic));
     return in.length;

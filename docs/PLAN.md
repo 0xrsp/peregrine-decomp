@@ -758,8 +758,10 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
     vector, `raw_guess_base`), `fmt/memmap.*` (add / split / rebase / permissions / remove), `fmt/uefi.*` (volumes,
     FFS v2 / v3, compressed + GUID-defined sections incl. LZMA+BCJ, CRC32, nested volumes, capsules, modules named from
     UI sections; 780-entry EDK2 GUID database), `fmt/container.*` (zip, UEFI, option ROM images; ar / fat hook rows).
-    Not done: load dialog + memory map editor + container tree in the GUI, CLI flags (M3 command table), per-block CS
-    tracking in the analysis (decoder API `x86_decode_cs` is ready), UEFI type libraries (M6), dyld shared cache.
+    Not done: load dialog + memory map editor + container tree in the GUI, UEFI type libraries (M6), dyld shared cache.
+    Follow-up (2026-12-01): per-run CS tracking in discovery (far jmp / call / `call far [slot]`, IP wrap-around,
+    16-bit near jump tables, 2-byte near / 4-byte far pointers); crypto constant pass `analysis/crypto.*` (41 table
+    signatures, 322 code constants, labels + `crypto` / `list_crypto` command), pulled forward from M7.
 - **M11 — Breadth**: signature format + generator + matcher with bundled CRT / libc / C++ runtime sets,
   search (bytes / text / regex / scalars / instruction patterns), assembler + patching + patched-file export,
   exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
@@ -1297,6 +1299,20 @@ the main commands; new rows can add a `GOLDEN[]` line.
   never points into a session generation that re-analysis may free.
 - 2026-12-01 — Dev script runs never auto-save databases (they open fixtures next to the build); `Ctrl+S` still saves.
 
+- 2026-12-01 — **x86-16 CS tracking**: discovery work items carry the linear CS base; seeds take the 64 KiB-aligned
+  window of their address (0000 for boot sectors, C000 for ROMs, F000 / FFFF0000 for the reset vector), far jmp / call
+  set the target's CS from the instruction, `jmp / call far [slot]` from the seg:off in memory (resolved like a direct
+  transfer), near branches keep it and wrap the 16-bit IP. Results are `SegRun` ranges in the Analysis (`an_cs_base`)
+  used by the formatters (`x86_format_cs`) and 16-bit immediate xrefs. `image_read_ptr` reads 2-byte near offsets on
+  x86-16 (`image_read_far_ptr` for seg:off); `jmp [bx / si / di + table]` after `cmp / ja (/ shl)` is a near jump table.
+- 2026-12-01 — **Crypto constants** (`analysis/crypto.*`, runs at the end of `analysis_run`): table signatures are
+  computed offline from their definitions by `tools/gen_crypto_consts.py` and checked against known-answer vectors
+  (FIPS-197, the classic DES vector, hashlib MD5 / SHA-2, CRC check values, Keccak RC); each becomes byte patterns
+  (LE, BE, small values widened) indexed by an 8-byte anchor and found in one pass over the initialized bytes. Code
+  hits need two distinct constants of an algorithm in one function or one distinctive constant (CRC polynomials, RC5
+  P32, FNV-64 basis); negated immediates count (`sub x, K` is emitted as `add x, -K`). Data hits are labels
+  (`crc32_table`, repeats `_2`) in `an_name_at`, `an_resolve` and the name index (NAME_CRYPTO).
+
 ## 13. Open questions
 
 - License (ez-pc-bench is MIT)? No LICENSE file yet.
@@ -1558,3 +1574,12 @@ piece of the full output. Throughput, one thread: 1.4 M names/s (MSVC corpus), 2
 3.9 M names/s on PDB publics (a third aren't mangled). Fuzzing: 1 M mutated names (flips, splices, nesting and
 backreference bombs, random caps / flags) with 0 crashes, slowest input 1.6 ms; every test run does 40 000
 (`PG_DEMANGLE_FUZZ=N` for more).
+
+### Crypto constants + x86-16 CS tracking (2026-12-01, release)
+
+- `crypto` on the fixtures: 13 / 13 tables (u8 / u16 / u32 / u64, one big-endian) and 4 code hits (CRC-32 bitwise
+  polynomial, TEA delta + sum, MD5 / SHA-1 IVs) on x64 and x86; 0 hits on basic / cpp / dll fixtures. ntdll.dll: CRC-32
+  table, SHA-1 / SHA-256 / MD5 constants and functions, Base64, deflate tables; bcryptprimitives.dll: AES T-tables,
+  SHA-2 / SHA-3 tables. Cost on ntdll ≈ 10 ms of ≈ 125 ms (code scan only decodes instructions of 5+ bytes, raw fields).
+- x86-16: handcrafted image with far calls into segments 1100 / 1200 (not 64 KiB aligned), a far call through a slot,
+  an IP wrap-around jump and a near jump table: all targets, functions and segments found.

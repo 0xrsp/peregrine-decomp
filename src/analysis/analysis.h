@@ -88,6 +88,7 @@ struct StrLit {
 };
 
 struct ObjcSend;
+struct CryptoHit;
 
 // x86-16: a run of instructions decoded with one code segment (linear base of CS). Far jmp / call set the segment of
 // their target; near branches and fall-through keep it; seeds take the 64 KiB-aligned segment of their address.
@@ -119,6 +120,7 @@ struct Analysis {
     StrLit* strings; u32 string_count;   // sorted by rva
     ObjcSend* objc_sends; u32 objc_send_count;   // objc_msgSend sites with a known selector (objc.h), by call
     SegRun* seg_runs; u32 seg_run_count;         // x86-16 only, sorted by start
+    CryptoHit* crypto; u32 crypto_count;         // crypto tables / constants (crypto.h), sorted by rva
     AnalysisStats stats;
 };
 

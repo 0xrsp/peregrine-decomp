@@ -1,6 +1,7 @@
 // Analysis driver (rounds until the noreturn set is stable, then xrefs and strings), finalization into the
 // generation arena, and the read-only queries / naming used by CLI and GUI.
 #include "analysis/internal.h"
+#include "analysis/crypto.h"
 #include "analysis/objc.h"
 #include "core/timer.h"
 #include <stdio.h>
@@ -146,6 +147,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     }
     free_builder(&b);
     ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
+    ok = ok && crypto_scan(a);              // crypto tables and constants: labels like crc32_table
     if (!ok) {
         analysis_free(a);
         return false;
@@ -296,6 +298,7 @@ const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
     const u32 f = an_func_at(a, rva);
     if (f != NONE) return an_func_name(a, f, buf, cap);
     if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->display;
+    if (const char* c = an_crypto_label(a, rva)) return c;
     const u8 flags = a->bytes[rva];
     if ((flags & BF_CODE) && (flags & BF_BLOCK_START)) {
         snprintf(buf, cap, "loc_%llX", (unsigned long long)va_of(a, rva));
@@ -359,6 +362,8 @@ Rva an_resolve(const Analysis* a, const char* text) {
     if (const Symbol* s = program_symbol_named(a->prog, text)) return s->rva;
     for (u32 f = 0; f < a->func_count; ++f)
         if (a->funcs[f].name && !strcmp(a->funcs[f].name, text)) return a->funcs[f].start;
+    for (u32 c = 0; c < a->crypto_count; ++c)
+        if (a->crypto[c].kind == CRYPTO_DATA && !strcmp(a->crypto[c].name, text)) return a->crypto[c].rva;
     return RVA_NONE;
 }
 

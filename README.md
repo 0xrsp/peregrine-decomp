@@ -118,6 +118,7 @@ funcs     <file> [filter]                          functions with size, blocks, 
 imports   <file> [filter]                          imports with their IAT slots
 exports   <file> [filter]                          exports and forwarders
 strings   <file> [filter] [--min N]                string literals with reference counts
+crypto    <file> [filter]                          crypto tables (AES, DES, SHA, CRC, ...) and functions using constants
 names     <file> [query]                           ranked name search (functions, imports, labels, user names)
 annotations <file> [table] [--filter S]            user names, comments, bookmarks, tags, function edits, defines
 disasm    <file> [address] [--count N] [--func]    disassemble from an address (default: entry, 32), or a function

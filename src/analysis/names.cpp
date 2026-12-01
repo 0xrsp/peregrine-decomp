@@ -1,4 +1,5 @@
 #include "analysis/names.h"
+#include "analysis/crypto.h"
 #include "core/sort.h"
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +57,8 @@ void names_build(NameIndex* x, const Analysis* a) {
     }
     for (u32 s = 0; s < p->img.seg_count; ++s) add(x, p->img.segs[s].rva, NAME_SEGMENT, p->img.segs[s].name);
     for (u32 s = 0; s < a->string_count; ++s) add(x, a->strings[s].rva, NAME_STRING, an_name_at(a, a->strings[s].rva, buf, sizeof(buf)));
+    for (u32 c = 0; c < a->crypto_count; ++c)
+        if (a->crypto[c].kind == CRYPTO_DATA && !program_symbol_at(p, a->crypto[c].rva)) add(x, a->crypto[c].rva, NAME_CRYPTO, a->crypto[c].name);
 }
 
 void names_add(NameIndex* x, Rva rva, u8 kind, const char* text) {
@@ -69,7 +72,7 @@ void names_free(NameIndex* x) {
 }
 
 const char* name_kind_label(u8 kind) {
-    static const char* const labels[NAME_KIND_COUNT] = { "entry", "export", "function", "import", "segment", "function", "string", "user" };
+    static const char* const labels[NAME_KIND_COUNT] = { "entry", "export", "function", "import", "segment", "function", "string", "user", "crypto" };
     return kind < NAME_KIND_COUNT ? labels[kind] : "?";
 }
 

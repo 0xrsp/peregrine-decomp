@@ -301,17 +301,24 @@ bool x86_imm_operand(Arch arch, const u8* code, u32 avail, u64* imm) {
 }
 
 u32 x86_imm_values(Arch arch, const u8* code, u32 avail, u64* out, u32 max) {
+    // Raw fields only (no operand decode): this runs over every instruction of a binary.
+    ZydisDecoderContext ctx;
     ZydisDecodedInstruction in;
-    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder(arch), code, avail, &in, ops))) return 0;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(decoder(arch), &ctx, code, avail, &in))) return 0;
     u32 n = 0;
-    for (u32 i = 0; i < in.operand_count_visible && n < max; ++i) {
-        const ZydisDecodedOperand& op = ops[i];
-        if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !op.imm.is_relative && op.size >= 32)
-            out[n++] = op.size >= 64 ? op.imm.value.u : op.imm.value.u & 0xFFFFFFFFull;
-        else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.disp.has_displacement && op.mem.base != ZYDIS_REGISTER_RIP &&
-                 op.mem.base != ZYDIS_REGISTER_EIP && (op.mem.disp.value >= 0x10000 || op.mem.disp.value <= -0x10000))
-            out[n++] = (u64)op.mem.disp.value & 0xFFFFFFFFull;   // lea r, [r + K] adds a constant (MD5 / SHA rounds)
+    for (u32 i = 0; i < 2 && n < max; ++i) {
+        const auto& imm = in.raw.imm[i];
+        if (imm.size >= 32 && !imm.is_relative) {
+            const bool sext = imm.size == 32 && in.operand_width == 64;     // imm32 sign-extended to 64 bits
+            out[n++] = imm.size == 64 ? imm.value.u : sext ? (u64)(i64)(i32)(u32)imm.value.u : imm.value.u & 0xFFFFFFFFull;
+        }
+    }
+    // lea r, [r + K] / add with a large displacement adds a constant (MD5 / SHA rounds); not rip-relative or absolute.
+    const bool riprel = arch == ARCH_X64 && in.raw.modrm.mod == 0 && in.raw.modrm.rm == 5;
+    const bool absolute = in.raw.modrm.mod == 0 && (in.raw.modrm.rm == 5 || (in.raw.sib.base == 5 && (in.attributes & ZYDIS_ATTRIB_HAS_SIB)));
+    if (n < max && in.raw.disp.size == 32 && (in.attributes & ZYDIS_ATTRIB_HAS_MODRM) && !riprel && !absolute) {
+        const i64 d = in.raw.disp.value;
+        if (d >= 0x10000 || d <= -0x10000) out[n++] = (u64)d & 0xFFFFFFFFull;
     }
     return n;
 }

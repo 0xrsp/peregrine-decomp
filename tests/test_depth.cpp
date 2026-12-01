@@ -1,5 +1,6 @@
 // Analysis depth (PLAN.md §8 M4): jump tables, gap analysis, EH metadata, RTTI, stack frames on the fixtures.
 #include "test.h"
+#include "arch/x86_ops.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -150,6 +151,74 @@ TEST(test_rtti, "rtti") {
     check_rtti_fixture("cpp_x64_o2.exe", true);
     check_rtti_fixture("cpp_x64_od.exe", true);
     check_rtti_fixture("cpp_x86_o2.exe", false);
+}
+
+// ---- stack frames ----
+
+static const Frame* frame_named(DepthFx* fx, const char* name, u32* func) {
+    const Rva rva = map_find(&fx->map, name);
+    *func = rva != RVA_NONE ? an_func_at(&fx->a, rva) : NONE;
+    return *func != NONE ? an_frame_of(&fx->a, *func) : nullptr;
+}
+
+static void dump_frame(const DepthFx* fx, const char* what, const Frame* fr) {
+    if (!g_verbose || !fr) return;
+    printf("    %s: alloc %u saved %u regs %04X fp %u@%d flags %02X cookie %d min %d slots %u:", what, fr->alloc, fr->saved_size,
+           fr->saved_regs, fr->frame_reg, fr->frame_reg_offset, fr->flags, fr->cookie_offset, fr->min_offset, fr->slot_count);
+    for (u32 i = 0; i < fr->slot_count; ++i) {
+        const FrameSlot& s = fx->a.frames.slots[fr->first_slot + i];
+        printf(" %d/%u/%u/%u", s.offset, s.size, s.access, s.kind);
+    }
+    printf("\n");
+}
+
+static bool has_slot(const DepthFx* fx, const Frame* fr, u8 kind, i32 offset = 0x7FFFFFFF) {
+    for (u32 i = 0; i < fr->slot_count; ++i) {
+        const FrameSlot& s = fx->a.frames.slots[fr->first_slot + i];
+        if (s.kind == kind && (offset == 0x7FFFFFFF || s.offset == offset)) return true;
+    }
+    return false;
+}
+
+static void check_frames_fixture(const char* file, bool x64, bool od) {
+    DepthFx fx;
+    if (!depth_open(&fx, file)) { depth_close(&fx); return; }
+    CHECKF(fx.a.frames.frames != nullptr, "%s: no frame table", file);
+    u32 f;
+    const Frame* buf = frame_named(&fx, "fx_frame_buf", &f);
+    dump_frame(&fx, "fx_frame_buf", buf);
+    CHECKF(buf && (buf->flags & FRF_COOKIE) && has_slot(&fx, buf, SLK_COOKIE, buf->cookie_offset) && buf->cookie_offset < 0,
+           "%s: fx_frame_buf security cookie slot", file);
+    CHECKF(buf && -buf->min_offset >= 64, "%s: fx_frame_buf frame size %d", file, buf ? -buf->min_offset : 0);
+    if (x64) CHECKF(buf && (buf->flags & FRF_UNWIND) && buf->alloc >= 64, "%s: fx_frame_buf unwind allocation", file);
+    const Frame* args = frame_named(&fx, "fx_frame_args", &f);
+    dump_frame(&fx, "fx_frame_args", args);
+    if (args) {
+        // Two volatile locals; the fifth and sixth arguments are read from the caller's frame (x64: above the
+        // 32-byte home space).
+        u32 locals = 0;
+        for (u32 i = 0; i < args->slot_count; ++i) locals += fx.a.frames.slots[args->first_slot + i].kind == SLK_LOCAL;
+        CHECKF(locals >= 2, "%s: fx_frame_args has %u locals", file, locals);
+        CHECKF(has_slot(&fx, args, SLK_ARG, x64 ? 40 : 20), "%s: fx_frame_args fifth argument slot", file);
+        if (!x64 && od) CHECKF(args->frame_reg == GPR_BP && args->frame_reg_offset == -4 && (args->flags & FRF_FRAME_PTR),
+                               "%s: ebp frame", file);
+    } else {
+        CHECKF(false, "%s: fx_frame_args frame missing", file);
+    }
+    const Frame* big = frame_named(&fx, "fx_frame_big", &f);
+    dump_frame(&fx, "fx_frame_big", big);
+    CHECKF(big && big->alloc >= 20000, "%s: fx_frame_big allocation %u", file, big ? big->alloc : 0);
+    const Frame* al = frame_named(&fx, "fx_frame_alloca", &f);
+    dump_frame(&fx, "fx_frame_alloca", al);
+    CHECKF(al && (al->flags & FRF_DYNAMIC), "%s: fx_frame_alloca should be dynamic", file);
+    depth_close(&fx);
+}
+
+TEST(test_frames, "stack frames") {
+    check_frames_fixture("frames_x64_o2.exe", true, false);
+    check_frames_fixture("frames_x64_od.exe", true, true);
+    check_frames_fixture("frames_x86_o2.exe", false, false);
+    check_frames_fixture("frames_x86_od.exe", false, true);
 }
 
 // ---- exception handling ----

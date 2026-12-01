@@ -3,6 +3,7 @@
 // and objc_msgSend selectors, function-start accuracy of stripped builds vs llvm-nm, and mutation fuzzing.
 #include "test.h"
 #include "analysis/objc.h"
+#include "core/file.h"
 #include "fmt/macho.h"
 #include <windows.h>
 #include <stdio.h>
@@ -550,4 +551,32 @@ TEST(test_macho_fuzz, "macho fuzz") {
     const char* env = getenv("PG_MACHO_FUZZ");
     const u32 crashes = macho_fuzz(env ? (u32)strtoul(env, nullptr, 10) : 150, 20261201);
     CHECKF(crashes == 0, "%u Mach-O fuzz crashes", crashes);
+}
+
+// dSYM next to a stripped binary: attached when its LC_UUID matches (names of stripped static functions, line
+// info), ignored when it belongs to another build.
+TEST(test_macho_dsym, "macho dSYM") {
+    char path[1024];
+    wchar_t w[1024];
+    Program p;
+    char err[256];
+    wide_from_utf8(w, 1024, fixture_path("macho_dsym_x64.stripped", path, sizeof(path)));
+    if (!program_open(&p, w, err, sizeof(err))) { CHECKF(false, "dsym: %s", err); return; }
+    NmSym nm[256];
+    const u32 nn = nm_load("macho_dsym_x64.nm.txt", nm, 256);
+    CHECKF(p.dwarf && strstr(p.debug_path, ".dSYM"), "dSYM not attached (%s)", p.debug_path);
+    const NmSym* helper = nm_find(nm, nn, "_fx_static_helper");
+    const NmSym* loop = nm_find(nm, nn, "_fx_loop");
+    if (helper && loop) {
+        const Symbol* s = program_symbol_at(&p, image_rva(&p.img, helper->va));
+        CHECKF(s && !strcmp(s->name, "fx_static_helper"), "static function named from the dSYM (%s)", s ? s->name : "-");
+        const char* file = nullptr;
+        u32 line = 0;
+        CHECK(program_line_at(&p, image_rva(&p.img, loop->va), &file, &line) && file && strstr(file, "macho_basic.c") && line > 0);
+    }
+    program_close(&p);
+    wide_from_utf8(w, 1024, fixture_path("macho_dsym_x64_other.stripped", path, sizeof(path)));
+    if (!program_open(&p, w, err, sizeof(err))) { CHECKF(false, "dsym other: %s", err); return; }
+    CHECKF(!p.dwarf && !p.debug_path[0], "stale dSYM attached: %s", p.debug_path);
+    program_close(&p);
 }

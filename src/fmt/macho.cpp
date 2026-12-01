@@ -122,6 +122,35 @@ u32 macho_list_slices(const u8* data, u64 size, MachoSlice* out, u32 cap) {
     return count;
 }
 
+bool macho_thin_uuid(const u8* d, u64 size, u8 out[16]) {
+    if (size < 32) return false;
+    const u32 m = rd32(d);
+    if (m != 0xFEEDFACE && m != 0xFEEDFACF) return false;
+    u64 off = m == 0xFEEDFACF ? 32 : 28;
+    const u32 ncmds = rd32(d + 16);
+    for (u32 i = 0; i < ncmds && i < MAX_CMDS && off + 8 <= size; ++i) {
+        const u32 cmd = rd32(d + off), cmdsize = rd32(d + off + 4);
+        if (cmdsize < 8 || cmdsize > size - off) return false;
+        if (cmd == LC_UUID && cmdsize >= 24) { memcpy(out, d + off + 8, 16); return true; }
+        off += cmdsize;
+    }
+    return false;
+}
+
+bool macho_uuid_slice(const u8* data, u64 size, const u8 uuid[16], u64* off, u64* len) {
+    MachoSlice sl[MAX_FAT_ARCHS];
+    const u32 n = macho_list_slices(data, size, sl, MAX_FAT_ARCHS);
+    for (u32 i = 0; i < n && i < MAX_FAT_ARCHS; ++i) {
+        u8 u[16];
+        if (macho_thin_uuid(data + sl[i].offset, sl[i].size, u) && !memcmp(u, uuid, 16)) {
+            *off = sl[i].offset;
+            *len = sl[i].size;
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---- small helpers shared by the loader files ----
 
 u64 read_uleb(const u8** pp, const u8* end, bool* ok) {

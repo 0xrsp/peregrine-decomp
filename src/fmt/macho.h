@@ -13,6 +13,10 @@ struct MachoSlice {                 // one architecture of a fat / universal fil
 // Architectures of a fat file (or the single one of a thin file). Returns the total count, fills up to `cap`.
 u32 macho_list_slices(const u8* data, u64 size, MachoSlice* out, u32 cap);
 
+// LC_UUID of a thin Mach-O; the slice of a (fat or thin) file whose LC_UUID is `uuid` (dSYM matching).
+bool macho_thin_uuid(const u8* data, u64 size, u8 out[16]);
+bool macho_uuid_slice(const u8* data, u64 size, const u8 uuid[16], u64* off, u64* len);
+
 struct DyldCacheImage {             // one image of a dyld shared cache
     u64 address;                    // mach header address
     u64 file_offset;                // of the mach header, inside the cache file

@@ -131,7 +131,11 @@ TEST(test_decomp_semantics, "decomp semantics") {
             CHECKF(out.ret == RET_FLOAT || out.ret == RET_X87, "%s dc_fma: return kind %u", base, out.ret);
             CHECKF(out.nparams == 2, "%s dc_fma: %u params", base, out.nparams);
         }
-        if (dc_text(&f, &d, "dc_sum", &out, &t)) CHECKF(out.nparams == 2, "%s dc_sum: %u params", base, out.nparams);
+        if (dc_text(&f, &d, "dc_sum", &out, &t)) {
+            CHECKF(out.nparams == 2, "%s dc_sum: %u params", base, out.nparams);
+            CHECKF(has(t, "do {") || has(t, "for (;;)"), "%s dc_sum: no loop", base);
+        }
+        if (dc_text(&f, &d, "dc_branch", &out, &t) && o2) CHECKF(has(t, "else") && !has(t, "goto"), "%s dc_branch: not structured", base);
         if (dc_text(&f, &d, "dc_buffer", &out, &t)) {
             CHECKF(!has(t, "__debugbreak") && !has(t, "__report"), "%s dc_buffer: cookie check left", base);
             CHECKF(has(t, "\"value %d\""), "%s dc_buffer: string literal", base);

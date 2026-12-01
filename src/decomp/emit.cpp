@@ -44,6 +44,8 @@ struct OutState {
     Vec<u64> live_in, live_out;
     u32 words;
     Vec<u8> need_label;
+    Vec<u8> used_label;             // blocks some emitted goto targets (structured pass)
+    Vec<u32> pos_of;                // block -> index in `order`
     Vec<u32> order;                 // blocks in emission order
     u32 nparams;
     u32 param_var[32];
@@ -59,6 +61,7 @@ void out_free(OutState* o) {
     vec_free(&o->width); vec_free(&o->inl); vec_free(&o->isf); vec_free(&o->sign); vec_free(&o->pos);
     vec_free(&o->callout); vec_free(&o->vars); vec_free(&o->names); vec_free(&o->copies); vec_free(&o->cand);
     vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->need_label); vec_free(&o->order);
+    vec_free(&o->used_label); vec_free(&o->pos_of);
     free(o);
 }
 
@@ -1253,6 +1256,7 @@ static void label_tok(OutState* O, u32 b) {
 }
 
 static void gotoblk(OutState* O, u32 b) {
+    if (b < O->used_label.count) O->used_label.data[b] = 1;
     tok(O, TK_KEYWORD, "goto");
     sp(O);
     label_tok(O, b);
@@ -1666,6 +1670,203 @@ static void declarations(OutState* O, u32 from_tok) {
     free(tmp);
 }
 
+// ---- structuring (a first step towards M8): if / else and loop regions over the block order, gotos otherwise ----
+
+static void block_statements(OutState* O, u32 b) {
+    const PirBlock& B = O->f->blocks.data[b];
+    for (u32 k = 0; k < B.count; ++k) {
+        const u32 oi = O->f->order.data[B.first + k];
+        if (live_op(O->f, oi)) statement(O, oi);
+    }
+}
+
+static bool succ_live(const PirFunc* f, u32 b, u32 k) {
+    const int cb = const_branch(f, b);
+    return cb < 0 || (int)k == cb;
+}
+
+static bool edge_live(const PirFunc* f, u32 p, u32 b) {
+    const PirBlock& P = f->blocks.data[p];
+    for (u32 k = 0; k < P.nsucc; ++k)
+        if (f->succs.data[P.succ + k] == b && succ_live(f, p, k)) return true;
+    return false;
+}
+
+static bool in_range(const OutState* O, u32 b, u32 lo, u32 hi) {
+    const u32 p = O->pos_of.data[b];
+    return p != NONE && p >= lo && p < hi;
+}
+
+// order[lo, hi) is a region: entered only at order[lo] (from `entry`, or from anywhere with `any_entry`) and left only
+// towards `exit` or by returning.
+static bool region_ok(OutState* O, u32 lo, u32 hi, u32 entry, u32 exit, bool any_entry) {
+    const PirFunc* f = O->f;
+    if (lo >= hi) return false;
+    for (u32 i = lo; i < hi; ++i) {
+        const u32 b = O->order.data[i];
+        const PirBlock& B = f->blocks.data[b];
+        for (u32 k = 0; k < B.npred; ++k) {
+            const u32 p = f->preds.data[B.pred + k];
+            if (O->pos_of.data[p] == NONE || !edge_live(f, p, b) || in_range(O, p, lo, hi)) continue;
+            if (i == lo && (any_entry || p == entry)) continue;
+            return false;
+        }
+        for (u32 k = 0; k < B.nsucc; ++k) {
+            if (!succ_live(f, b, k)) continue;
+            const u32 s = f->succs.data[B.succ + k];
+            if (!in_range(O, s, lo, hi) && s != exit) return false;
+        }
+    }
+    return true;
+}
+
+static void label_line(OutState* O, u32 b, bool first) {
+    if (!O->need_label.data[b]) return;
+    if (!first) nl(O);
+    label_tok(O, b);
+    tok(O, TK_PUNCT, ":");
+    nl(O);
+}
+
+// Condition of a conditional branch, optionally negated (integer comparisons print the inverse operator).
+static void cond_tok(OutState* O, u32 term, bool negate) {
+    PirFunc* f = O->f;
+    const u32 c = f->ops.data[term].src[0];
+    PirOp* d = c < O->nvals && O->inl.data[c] ? pir_def(f, c) : nullptr;
+    if (negate && d && d->kind >= P_EQ && d->kind <= P_SGE) {
+        static const u16 inv[] = { P_NE, P_EQ, P_UGE, P_UGT, P_ULE, P_ULT, P_SGE, P_SGT, P_SLE, P_SLT };
+        const u16 k = d->kind;
+        d->kind = inv[k - P_EQ];
+        ex(O, c, PR_ASSIGN);
+        d->kind = k;
+        return;
+    }
+    if (negate) {
+        tok(O, TK_PUNCT, "!");
+        ex(O, c, PR_UNARY);
+        return;
+    }
+    ex(O, c, PR_ASSIGN);
+}
+
+static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo) {
+    PirFunc* f = O->f;
+    for (u32 i = lo; i < hi;) {
+        const u32 b = O->order.data[i];
+        const PirBlock& B = f->blocks.data[b];
+        const u32 next = i + 1 < hi ? O->order.data[i + 1] : follow;
+        // loop: b is the target of a back edge from a later block of this range
+        if (!(no_loop_at_lo && i == lo)) {
+            u32 j = NONE;
+            for (u32 k = hi; k-- > i;)
+                if (edge_live(f, O->order.data[k], b)) { j = k; break; }
+            if (j != NONE) {
+                const u32 latch = O->order.data[j];
+                const u32 exit = j + 1 < hi ? O->order.data[j + 1] : follow;
+                const u32 lt = term_of(f, latch);
+                const PirBlock& L = f->blocks.data[latch];
+                const u32* ls = f->succs.data + L.succ;
+                const bool dowhile = lt != NONE && f->ops.data[lt].kind == P_CBRANCH && L.nsucc == 2 && const_branch(f, latch) < 0 &&
+                                     ((ls[0] == b && ls[1] == exit) || (ls[1] == b && ls[0] == exit)) &&
+                                     !has_copies(O, latch, b) && !has_copies(O, latch, exit);
+                const bool forever = lt != NONE && f->ops.data[lt].kind == P_BRANCH && L.nsucc == 1 && ls[0] == b &&
+                                     !has_copies(O, latch, b);
+                if ((dowhile || forever) && region_ok(O, i, j + 1, NONE, exit, true)) {
+                    if (i != lo) nl(O);
+                    ind(O);
+                    if (dowhile) tok(O, TK_KEYWORD, "do");
+                    else { tok(O, TK_KEYWORD, "for"); sp(O); tok(O, TK_PUNCT, "(;;)"); }
+                    sp(O);
+                    tok(O, TK_PUNCT, "{");
+                    nl(O);
+                    ++O->indent;
+                    if (j > i) {
+                        emit_range(O, i, j, latch, true);
+                        label_line(O, latch, false);
+                    } else {
+                        label_line(O, b, true);
+                    }
+                    block_statements(O, latch);
+                    --O->indent;
+                    ind(O);
+                    tok(O, TK_PUNCT, "}");
+                    if (dowhile) {
+                        sp(O);
+                        tok(O, TK_KEYWORD, "while");
+                        sp(O);
+                        tok(O, TK_PUNCT, "(");
+                        cond_tok(O, lt, ls[1] == b);
+                        tok(O, TK_PUNCT, ");");
+                    }
+                    nl(O);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        label_line(O, b, i == lo);
+        block_statements(O, b);
+        // if / else: the branch falls into the next block and jumps further down this range
+        const u32 t = term_of(f, b);
+        if (t != NONE && f->ops.data[t].kind == P_CBRANCH && B.nsucc == 2 && const_branch(f, b) < 0) {
+            const u32 s0 = f->succs.data[B.succ], s1 = f->succs.data[B.succ + 1];
+            u32 fb = NONE, tb = NONE;
+            bool neg = false;
+            if (s1 == next && s0 != s1) { fb = s1; tb = s0; neg = true; }
+            else if (s0 == next && s0 != s1) { fb = s0; tb = s1; }
+            const u32 pt = tb == NONE ? NONE : tb == follow ? hi : in_range(O, tb, i + 2, hi) ? O->pos_of.data[tb] : NONE;
+            if (pt != NONE && pt > i + 1) {
+                // then-region exits: to tb only (if), or its last block jumps to J past an else-region [pt, pJ)
+                u32 J = NONE, pJ = NONE;
+                const u32 last = O->order.data[pt - 1];
+                const u32 ltm = term_of(f, last);
+                if (pt < hi && ltm != NONE && f->ops.data[ltm].kind == P_BRANCH && f->blocks.data[last].nsucc == 1) {
+                    J = f->succs.data[f->blocks.data[last].succ];
+                    pJ = J == follow ? hi : in_range(O, J, pt + 1, hi) ? O->pos_of.data[J] : NONE;
+                    if (pJ == NONE || has_copies(O, last, J) || !region_ok(O, i + 1, pt, b, J, false) ||
+                        !region_ok(O, pt, pJ, b, J, false))
+                        J = NONE;
+                }
+                if (J != NONE || region_ok(O, i + 1, pt, b, tb, false)) {
+                    ind(O);
+                    tok(O, TK_KEYWORD, "if");
+                    sp(O);
+                    tok(O, TK_PUNCT, "(");
+                    cond_tok(O, t, neg);
+                    tok(O, TK_PUNCT, ")");
+                    sp(O);
+                    tok(O, TK_PUNCT, "{");
+                    nl(O);
+                    ++O->indent;
+                    edge_copies(O, b, fb);
+                    emit_range(O, i + 1, pt, J != NONE ? J : tb, false);
+                    --O->indent;
+                    ind(O);
+                    tok(O, TK_PUNCT, "}");
+                    if (J != NONE || has_copies(O, b, tb)) {
+                        sp(O);
+                        tok(O, TK_KEYWORD, "else");
+                        sp(O);
+                        tok(O, TK_PUNCT, "{");
+                        nl(O);
+                        ++O->indent;
+                        edge_copies(O, b, tb);
+                        if (J != NONE) emit_range(O, pt, pJ, J, false);
+                        --O->indent;
+                        ind(O);
+                        tok(O, TK_PUNCT, "}");
+                    }
+                    nl(O);
+                    i = J != NONE ? pJ : pt;
+                    continue;
+                }
+            }
+        }
+        terminator(O, b, next);
+        ++i;
+    }
+}
+
 bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     OutState* O = d->out;
     PirFunc* f = &d->f;
@@ -1722,25 +1923,40 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
             if (k == 0 && B.nsucc == 2 && cb < 0) O->need_label.data[s] = 1;   // taken edge of a conditional
         }
     }
-    if (!il) header(O);
+    vresize(&O->pos_of, nb, 0xFF);
+    for (u32 i = 0; i < O->order.count; ++i) O->pos_of.data[O->order.data[i]] = i;
+    if (!il) {
+        // structured pass twice: the first one only finds out which labels the remaining gotos use
+        DecompOut scratch = {};
+        const u32 nvars = O->vars.count, ntemp = O->ntemp, names = O->names.count;
+        vresize(&O->used_label, nb, 0);
+        O->out = &scratch;
+        O->indent = 1;
+        emit_range(O, 0, O->order.count, NONE, false);
+        decomp_out_free(&scratch);
+        O->out = out;
+        O->vars.count = nvars;
+        O->ntemp = ntemp;
+        O->names.count = names;
+        memcpy(O->need_label.data, O->used_label.data, nb);
+        header(O);
+    }
     const u32 body_start = O->out->toks.count;
     O->indent = il ? 0 : 1;
-    for (u32 i = 0; i < O->order.count; ++i) {
-        const u32 b = O->order.data[i];
-        const PirBlock& B = f->blocks.data[b];
-        const u32 next = i + 1 < O->order.count ? O->order.data[i + 1] : NONE;
-        if (O->need_label.data[b] || (il && i)) {
-            if (!il && i) nl(O);
-            label_tok(O, b);
-            tok(O, TK_PUNCT, ":");
-            nl(O);
+    if (!il) {
+        emit_range(O, 0, O->order.count, NONE, false);
+    } else {
+        for (u32 i = 0; i < O->order.count; ++i) {
+            const u32 b = O->order.data[i];
+            const u32 next = i + 1 < O->order.count ? O->order.data[i + 1] : NONE;
+            if (i) {
+                label_tok(O, b);
+                tok(O, TK_PUNCT, ":");
+                nl(O);
+            }
+            block_statements(O, b);
+            terminator(O, b, next);
         }
-        for (u32 k = 0; k < B.count; ++k) {
-            const u32 oi = f->order.data[B.first + k];
-            if (!live_op(f, oi)) continue;
-            statement(O, oi);
-        }
-        terminator(O, b, next);
     }
     if (!il) {
         declarations(O, body_start);

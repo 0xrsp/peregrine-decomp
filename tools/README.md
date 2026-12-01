@@ -19,12 +19,13 @@ cmake --build --preset release --target typelibs
 | `ucrt-x64`, `ucrt-x86` | `tools/typelibs/ucrt.h`: the C runtime headers + vcruntime + intrin.h | same | Win64 / Win32 |
 | `posix-x64`, `posix-x86` | `tools/typelibs/posix.h`: hand-written glibc subset (no Linux sysroot here) | own preprocessor (`--source`) | SysV x86-64 / i386 |
 | `uefi-x64` | `tools/typelibs/uefi.h`: hand-written UEFI 2.10 core (no EDK2 here) | own preprocessor | UEFI (= MSVC x64 layout) |
+| `darwin-x64` | `tools/typelibs/darwin.h`: macOS libSystem subset: posix.h with `__APPLE__` (`darwin_libc.h`: Darwin libc layouts / constants) + mach, dyld, libdispatch, CoreFoundation basics, Objective-C runtime (no macOS SDK here) | own preprocessor | Darwin x86-64 |
 
 Inputs come from the Windows SDK and MSVC headers that clang finds on its own (the same ones the build uses; SDK
 10.0.26100.0 when last generated). Intermediate files (`*.i`, clang layout dumps, the exported headers `*.h`) go to
 `build/<preset>/typelibs-gen/`.
 
-Size budget: the committed archives stay under ~10 MB in total (8.8 MB when last generated: 4.0 MB per Win32
+Size budget: the committed archives stay under ~10 MB in total (8.9 MB when last generated: 4.0 MB per Win32
 library, 0.4 MB per UCRT library, < 50 KB for the others). Headers left out of `win32.h` for size, with their cost
 in the x64 library: shlobj (~1 MB, COM shell interfaces), iphlpapi (~0.4 MB), wlanapi (~0.35 MB), setupapi
 (~0.25 MB), wbemidl (~0.23 MB), taskschd (~0.19 MB), dwmapi / uxtheme / commctrl (~0.15 MB each), ETW (evntrace /

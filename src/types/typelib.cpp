@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char* const k_lib_names[] = { "win32-x64", "win32-x86", "ucrt-x64", "ucrt-x86", "posix-x64", "posix-x86", "uefi-x64" };
+static const char* const k_lib_names[] = { "win32-x64", "win32-x86", "ucrt-x64", "ucrt-x86", "posix-x64", "posix-x86", "uefi-x64", "darwin-x64" };
 
 // A directory holds the bundled libraries when one of the known archives is there.
 static bool dir_has_libs(const wchar_t* dir) {
@@ -49,11 +49,13 @@ u32 typelibs_open(TypeLibSet* s, Abi abi) {
     case ABI_WIN64: names[0] = "win32-x64"; names[1] = "ucrt-x64"; break;
     case ABI_WIN32: names[0] = "win32-x86"; names[1] = "ucrt-x86"; break;
     case ABI_UEFI: names[0] = "uefi-x64"; break;
-    case ABI_SYSV64: case ABI_DARWIN64: names[0] = "posix-x64"; break;
+    case ABI_SYSV64: names[0] = "posix-x64"; break;
+    case ABI_DARWIN64: names[0] = "darwin-x64"; names[1] = "posix-x64"; break;     // posix only if darwin is missing
     case ABI_SYSV32: case ABI_DARWIN32: names[0] = "posix-x86"; break;
     default: break;
     }
     for (u32 i = 0; i < 4 && names[i] && s->count < 8; ++i) {
+        if (abi == ABI_DARWIN64 && i == 1 && s->count) break;          // darwin-x64 found: no posix fallback
         char path[1200];
         snprintf(path, sizeof(path), "%s\\%s.pgtypes", dir, names[i]);
         if (!types_load(&s->libs[s->count], path, nullptr, 0)) continue;

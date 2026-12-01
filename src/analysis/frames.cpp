@@ -9,6 +9,7 @@
 // Offsets after an unknown stack adjustment (alloca, and rsp, -16) are not recorded through rsp (FRF_DYNAMIC).
 #include "analysis/internal.h"
 #include "arch/x86_ops.h"
+#include "core/jobs.h"
 #include "core/sort.h"
 
 static constexpr i32 UNKNOWN = 0x7FFFFFFF;
@@ -27,6 +28,8 @@ struct FrameCtx {
     Vec<FrameSlot> tmp;
     Vec<SpState> in;        // per block of the function (index - first_block)
     Vec<u32> work;
+    Vec<FrameSlot> out;     // slots of this context's functions (first_slot relative to it until merged)
+    u32 first, end;         // function range [first, end)
 };
 }  // namespace
 
@@ -330,12 +333,12 @@ static void frame_of(FrameCtx* c, u32 fi) {
         if (tmp) radix_sort(t.data, tmp, t.count, [](const FrameSlot& s) { return (u32)s.offset ^ 0x80000000u; });
         free(tmp);
     }
-    fr->first_slot = b->d.slots.count;
+    fr->first_slot = c->out.count;
     i32 min_off = -(i32)(fr->saved_size + fr->alloc);
     for (u32 i = 0; i < t.count; ++i) {
         FrameSlot s = t.data[i];
-        if (fr->slot_count && b->d.slots.data[b->d.slots.count - 1].offset == s.offset) {
-            FrameSlot& last = b->d.slots.data[b->d.slots.count - 1];
+        if (fr->slot_count && c->out.data[c->out.count - 1].offset == s.offset) {
+            FrameSlot& last = c->out.data[c->out.count - 1];
             if (s.size > last.size) last.size = s.size;
             last.access |= s.access;
             continue;
@@ -347,30 +350,63 @@ static void frame_of(FrameCtx* c, u32 fi) {
         else s.kind = SLK_LOCAL;
         if ((fr->flags & FRF_COOKIE) && s.offset == fr->cookie_offset) s.kind = SLK_COOKIE;
         if (s.offset < min_off) min_off = s.offset;
-        vec_push(&b->d.slots, s);
+        vec_push(&c->out, s);
         ++fr->slot_count;
     }
     fr->min_offset = min_off;
 }
 
+static void frames_range(void* p) {
+    FrameCtx* c = (FrameCtx*)p;
+    for (u32 f = c->first; f < c->end; ++f) {
+        frame_of(c, f);
+        if ((f & 1023) == 0 && cancelled(c->b)) break;
+    }
+}
+
+// Functions are independent: ranges with similar instruction counts run on jobs, each with its own slot list; the
+// lists are concatenated in function order afterwards (same result as one pass).
 bool build_frames(Builder* b) {
-    FrameCtx c = {};
-    c.b = b;
-    c.img = b->img;
-    c.ptr = b->img->arch == ARCH_X64 ? 8 : 4;
     b->d.frames.count = 0;
     b->d.slots.count = 0;
-    if (!vec_reserve(&b->d.frames, b->funcs.count + 1)) return false;
-    b->d.frames.count = b->funcs.count;
-    memset(b->d.frames.data, 0, (size_t)b->funcs.count * sizeof(Frame));
-    if (b->img->arch == ARCH_X64 || b->img->arch == ARCH_X86) {
-        for (u32 f = 0; f < b->funcs.count; ++f) {
-            frame_of(&c, f);
-            if ((f & 1023) == 0 && cancelled(b)) break;
-        }
+    const u32 nf = b->funcs.count;
+    if (!vec_reserve(&b->d.frames, nf + 1)) return false;
+    b->d.frames.count = nf;
+    memset(b->d.frames.data, 0, (size_t)nf * sizeof(Frame));
+    if (b->img->arch != ARCH_X64 && b->img->arch != ARCH_X86) return true;
+    u32 parts = job_threads(8);
+    if (b->insns.count < 50000) parts = 1;
+    FrameCtx ctx[8] = {};
+    Job jobs[8] = {};
+    const u64 per = ((u64)b->insns.count + parts - 1) / parts;
+    u32 f = 0;
+    for (u32 i = 0; i < parts; ++i) {
+        FrameCtx& c = ctx[i];
+        c.b = b;
+        c.img = b->img;
+        c.ptr = b->img->arch == ARCH_X64 ? 8 : 4;
+        c.first = f;
+        u64 insns = 0;
+        while (f < nf && (i == parts - 1 || insns < per)) insns += b->funcs.data[f++].insn_count;
+        c.end = f;
     }
-    vec_free(&c.tmp);
-    vec_free(&c.in);
-    vec_free(&c.work);
-    return true;
+    for (u32 i = 1; i < parts; ++i) job_start(&jobs[i], frames_range, &ctx[i]);
+    frames_range(&ctx[0]);
+    bool ok = true;
+    for (u32 i = 0; i < parts; ++i) {
+        job_wait(&jobs[i]);
+        FrameCtx& c = ctx[i];
+        const u32 base = b->d.slots.count;
+        if (!vec_reserve(&b->d.slots, base + c.out.count + 1)) ok = false;
+        if (ok) {
+            memcpy(b->d.slots.data + base, c.out.data, (size_t)c.out.count * sizeof(FrameSlot));
+            b->d.slots.count = base + c.out.count;
+            for (u32 k = c.first; k < c.end; ++k) b->d.frames.data[k].first_slot += base;
+        }
+        vec_free(&c.tmp);
+        vec_free(&c.in);
+        vec_free(&c.work);
+        vec_free(&c.out);
+    }
+    return ok;
 }

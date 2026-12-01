@@ -131,7 +131,17 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   with its value, `Enter` / double-click expands the fields (offsets, names, types, values). Equates show in the
   listing and, for the same values in that function, in the decompiler.
 - **Stack frame** (`Ctrl+K`): the cursor's function frame (size, saved registers, frame register, slots with
-  access kinds); name and type the slots in place (`set_stack_var`, undoable, saved in the `.pgdb`).
+  access kinds); name and type the slots in place (`set_stack_var`, undoable, saved in the `.pgdb`). Named slots
+  show in listing operands (`[rsp+count]`) and as decompiler locals. `N` on a decompiler variable renames it: a
+  whole stack slot becomes a stack variable, anything else a variable rename (`rename_var`).
+- **Projects**: open a `.pgproj` (File > Open, drag & drop) or use **Project of this file + its libraries** in the
+  **Project** panel (View menu). The panel lists the programs (double-click opens one) with their dependencies and
+  finds the callers of the cursor's function in the other programs. Following an import, a thunk or a call
+  through one (`Enter` / double-click) opens the library's tab at the export; import slots show the library's
+  user names and prototypes.
+- **Low-level**: system calls get an automatic comment (`; sys_write (1)`, NT names from the local ntdll /
+  win32u); instructions of an overlapping stream (a jump into the middle of an instruction) show as `~` lines
+  under the instruction they share bytes with.
 - **Symbols** (`Ctrl+Alt+S`): functions, C++ classes (demangled names grouped by class), library functions named
   by signatures (grouped by library, colored in every category), imports by DLL, exports and user labels,
   filterable. The Graph and call graph panels show user names too. The Summary lists the signature libraries used.
@@ -139,6 +149,8 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   type and the manifest.
 - **Diff** (**File > Diff with...**): the current file against another one in the background; the Diff window
   lists matched / changed / unmatched functions with an instruction diff, and clicking a match goes to it.
+  **Port annotations from B** copies the names, comments and prototypes of B's `.pgdb` into the current file's
+  database over the matches (one undo step; **overwrite** replaces differing user values).
 - **Settings**: layout, window position, theme, view options and the recent files are saved in `peregrine.ini`
   next to the exe when that file exists (portable), else in `%APPDATA%\peregrine\peregrine.ini`.
 

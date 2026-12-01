@@ -608,6 +608,12 @@ ProgCaller c[256]; u32 n = ws_callers(&ws, ProgAddr{ id, rva }, c, 256);   // c[
 Lent tables stay owned by the GUI; the workspace never frees or saves them (`ws_save_dirty` saves only the
 databases it loaded itself). Not thread-safe: call on the UI thread (the worker only builds generations).
 
+GUI (2026-12-01, `app/project_ui.cpp`): one Workspace for the open `.pgproj` (or an implicit one: the current file +
+its dependencies). `project_ui_sync` runs every frame and lends each tab's tables again when its generation changed
+(detach + attach, so links rebuild), closing a tab detaches it first. Project panel: programs with their
+dependencies, callers of the cursor's function in the other programs (on request: `ws_callers` analyses them).
+Listing follow / double-click tries `ws_resolve` (the token's target, then the instruction) before a local jump.
+
 ### 6.16 Scripting and plugins (capi/) — Later
 
 - `peregrine_core.dll` exports a stable C API (opaque handles, `u64` addresses, caller-provided buffers, no
@@ -800,15 +806,18 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `datatype`, `equate`), prototypes for imports and functions by name from the bundled libraries per format / ABI,
   the decompiler's `DecompProtoFn` (`db_decomp_proto`), data lines for the listing (`db_data_lines`), commands
   `types`, `type`, `proto`, `set_proto`, `define_type`, `parse_header`, `apply_type`, `data`, `equates`,
-  `set_equate`, `typelib_export`. GUI (2026-12-01): the listing renders applied / debug-info types (one `LK_TYPED`
+  `set_equate`, `typelib_export`; macOS libSystem subset (`darwin-x64`: Darwin libc, mach, dyld, dispatch,
+  CoreFoundation, objc runtime) for Mach-O; `db_decomp_const_name` for operand constants (no decompiler hook yet).
+  GUI (2026-12-01): the listing renders applied / debug-info types (one `LK_TYPED`
   line per item, `Enter` / double-click expands `LK_FIELD` lines from `db_data_lines`, at most 200), `Y` sets a
   prototype on code or a data type (`apply_type`), `*` makes an array, `M` opens the equate picker (`db_equates`,
   one row per enum / #define → `set_equate`); listing operands show equate names (tokens carry their operand
   index), the decompiler shows them for equal numbers in the same function; the decompiler worker passes
   `db_decomp_proto` (database lock, see §6.4 / §10); Types panel shows the program table + libraries with a struct
   editor (live layout from a scratch parse, regenerated declaration → `define_type`, "Edit as C"); Stack frame
-  panel (`Ctrl+K`) names / types `an_frame_of` slots as UT_STACKVAR records (`set_stack_var`). Still open: stack
-  variable names in listing operands and decompiler locals, macOS libSystem subset.
+  panel (`Ctrl+K`) names / types `an_frame_of` slots as UT_STACKVAR records (`set_stack_var`); stack slot names
+  show in listing operands (`[rsp+name]`, sp tracked over the CFG in `app/stack_names.cpp`) and as decompiler
+  locals (`DecompOptions.vars` layers them over the PDB's; `var_name` reads UT_VARNAME renames).
 - **M7 — IR + Decompiler I**: PIR lifting for x86-64 and x86-32 (integer, x87, SSE / AVX scalar; vectors as
   intrinsics), SSA, data-flow passes, value-set analysis (indirect jumps / calls), calls via the ABI table,
   goto-based C output, IL views (3 levels); later analysis passes on PIR (equates, syscalls, crypto constants,
@@ -1667,8 +1676,19 @@ the main commands; new rows can add a `GOLDEN[]` line.
   replaced by `db_equate_for` names when the instruction has an `UT_EQUATE` record; `ListingFormat.no_equates`
   gives the raw text (the picker reads values from it). Decompiler numbers have no instruction / operand, so a
   number equal to an equated operand value of the same function (not 0 / 1) shows the same name.
-- 2026-12-01 — **Stack variables** are a user table (`UT_STACKVAR`, rva = function start, sub = entry-sp offset,
-  v0 name, v1 C type) with the `set_stack_var` row; the Stack frame panel edits them in place.
+- 2026-12-01 — **Stack variables** are a user table (`UT_STACKVAR`, after `UT_VARNAME`; rva = function start, sub =
+  entry-sp offset, v0 name, v1 C type) with the `set_stack_var` row; the Stack frame panel edits them in place. The
+  listing names `[rsp+X]` / `[fp+X]` operands from them (sp before each instruction tracked over the function's CFG
+  in the GUI, `app/stack_names.cpp`; the frame register is entry sp + `Frame.frame_reg_offset`), falling back to a
+  decompiler rename of the whole slot (UT_VARNAME key `s<offset>`). Decompiler `N`: a whole-slot key (`s-24`)
+  writes the stack variable (shared with the listing / Stack frame), other keys (`p0`, `r<rva>.<reg>`, `s-24.2`)
+  go through `rename_var`; the worker's `vars` callback layers stack variables over the PDB's names and
+  `var_name` reads UT_VARNAME, both under the database lock.
+- 2026-12-01 — **Overlaps / syscalls in the listing**: `LK_OVERLAP` lines (not items, at most 8 per instruction)
+  after the instruction whose bytes an overlapping-stream instruction shares; instructions without a user
+  end-of-line comment get `an_auto_comment`.
+- 2026-12-01 — **Diff porting in the GUI**: "Port annotations from B" loads `<B>.pgdb` against the diff's own copy of
+  B and runs `diff_port_db` into the current tab's database (must be side A).
 
 - 2026-12-01 — **x86-16 CS tracking**: discovery work items carry the linear CS base; seeds take the 64 KiB-aligned
   window of their address (0000 for boot sectors, C000 for ROMs, F000 / FFFF0000 for the reset vector), far jmp / call
@@ -1708,6 +1728,15 @@ the main commands; new rows can add a `GOLDEN[]` line.
   orthogonal connectors instead of re-running the router (cheap, predictable). The Proximity graph is a mode of the
   Call graph panel (no new panel id / hotkey): items are functions, imports, strings and data, edges keep the lowest
   xref kind per pair; jumps inside a function are dropped.
+- 2026-12-01 — **Pass timings + jobs** (performance pass after M4 / signatures / crypto / syscalls landed):
+  `AnalysisStats.ms_pass[PASS_COUNT]` times every pass (`info` prints a `passes` line, JSON `timing_ms.passes`).
+  `core/jobs.*` is a minimal fork / join (one Win32 thread per job, `PG_NO_JOBS=1` runs everything inline for A/B
+  and debugging): the crypto table scan (image bytes only) runs during discovery, stack frames run next to names /
+  xrefs / strings / EH tables and are themselves split over up to 8 threads by instruction count (per-range slot
+  lists concatenated in function order: identical output). Only the main thread touches the generation arena.
+  Discovery keeps a decode cache across rounds (raw `x86_decode` results by address over the executable span);
+  the crypto immediate scan screens instructions by a 64 Ki-bit filter over the constants' low 32 bits (and their
+  negations) before decoding.
 
 ## 13. Open questions
 
@@ -2117,3 +2146,33 @@ functions named, 0 wrong, x64 and x86; with the CRT sets the library's fatal wra
 `exit`. Matching cost: 1–3 ms per fixture, ~5 ms on ntdll (4 800 functions, 3 rounds; 9 CRT-like matches there).
 Function recall / precision against the PDBs is unchanged (the misses are not CRT noreturn cases). Reader fuzz:
 4 000 mutated sets (half with a fixed-up CRC), 0 crashes.
+
+### Analysis performance pass (2026-12-01, release, best of 10, machine shared with other builds)
+
+Per-pass wall time in ms (`info` → `passes`), with jobs / single-threaded (`PG_NO_JOBS=1`):
+
+| Pass | ntdll x64 | | kernelbase x64 | | shell32 x64 | |
+|---|---|---|---|---|---|---|
+| | jobs | single | jobs | single | jobs | single |
+| prepare (seeds, sig index, RTTI; single: + crypto data) | 0.7 | 7.3 | 2.7 | 13.7 | 1.6 | 23.3 |
+| worklist (3 / 3 / 2 rounds) | 47.6 | 44.6 | 63.0 | 56.2 | 149.0 | 149.7 |
+| switches | 4.2 | 4.3 | 10.8 | 8.4 | 9.0 | 8.5 |
+| gaps | 5.3 | 5.0 | 3.4 | 3.4 | 16.6 | 16.1 |
+| data ptrs + meta seeds | 0.4 | 0.4 | 5.1 | 5.1 | 4.2 | 4.1 |
+| cfg (+ noreturn) | 43.4 | 42.1 | 66.2 | 52.0 | 113.7 | 105.5 |
+| signatures | 6.0 | 5.4 | 9.8 | 8.6 | 62.0 | 57.8 |
+| xrefs + strings | 9.1 | 8.4 | 27.4 | 16.8 | 38.8 | 33.0 |
+| eh tables | 0.2 | 0.2 | 0.2 | 0.2 | 1.8 | 1.5 |
+| frames (job: overlaps the rows above) | 5.4 | 23.2 | 11.0 | 26.4 | 24.9 | 97.0 |
+| finish (copies) | 3.6 | 2.7 | 6.2 | 3.1 | 9.1 | 8.6 |
+| crypto (code part; data part on a job) | 2.3 | 2.2 | 2.9 | 2.5 | 9.4 | 10.1 |
+| syscalls | 3.2 | 3.3 | 1.3 | 2.6 | 4.7 | 4.5 |
+| **total incl. load** | **129** | **152** | **~180–205** | **203** | **430** | **531** |
+
+Before this pass (same machine state): ntdll ~185–200 ms, shell32 ~530–580 ms. Fixes: decode cache across rounds
+(worklist 70 → 45 ms on ntdll), crypto immediate screen + data scan on a job (crypto 14 → 2 ms on the critical
+path), frames screen (earlier) + parallel frames (23 → 5 ms), switch passes skipped without new code. Outputs are
+unchanged: fixture accuracy and goldens identical, `info --json` / `crypto` identical with and without jobs, frame
+tables hashed identical on ntdll / shell32 / SysWOW64 ntdll. Remaining big items: the 2–3 discovery rounds (each
+re-decodes and re-builds the CFG: worklist + cfg ≈ 70 % of ntdll), signature matching on shell32 (first round).
+No large ELF on this machine (Docker's kernel is a bzImage / PE stub); ELF timing not measured here.

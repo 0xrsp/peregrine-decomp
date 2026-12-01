@@ -1,4 +1,5 @@
-// POSIX / glibc subset for the posix-x64 / posix-x86 type libraries (SysV x86-64 / i386). Hand-written from the
+// POSIX / glibc subset for the posix-x64 / posix-x86 type libraries (SysV x86-64 / i386); with __APPLE__ (darwin.h)
+// the macOS libc instead: darwin_libc.h replaces the glibc types / constants, Linux-only functions drop out. Hand-written from the
 // glibc x86 ABI because no Linux sysroot is available on the build machine; struct sizes are checked by
 // tests/test_types.cpp ("types bundled libraries"). Parsed directly by the own preprocessor (pg-mktypelib --source).
 
@@ -6,6 +7,9 @@
 typedef __WCHAR_TYPE__ wchar_t;     // for the layout check with clang (a keyword for pg-mktypelib)
 #endif
 
+#ifdef __APPLE__
+#include "darwin_libc.h"
+#else
 // ---- basic types ----
 typedef signed char int8_t;
 typedef short int16_t;
@@ -138,12 +142,20 @@ struct iovec { void* iov_base; size_t iov_len; };
 struct pollfd { int fd; short events; short revents; };
 typedef struct { long __fds_bits[1024 / (8 * sizeof(long))]; } fd_set;
 #ifdef __x86_64__
+#ifndef __APPLE__
 #define __EPOLL_PACKED __attribute__((__packed__))
+#endif
 #else
+#ifndef __APPLE__
 #define __EPOLL_PACKED
 #endif
+#endif
+#ifndef __APPLE__
 typedef union epoll_data { void* ptr; int fd; uint32_t u32; uint64_t u64; } epoll_data_t;
+#endif
+#ifndef __APPLE__
 struct __EPOLL_PACKED epoll_event { uint32_t events; epoll_data_t data; };
+#endif
 
 // ---- signals ----
 typedef struct { unsigned long __val[1024 / (8 * sizeof(unsigned long))]; } sigset_t;
@@ -259,10 +271,18 @@ typedef union { char __size[48]; long long __align; } pthread_cond_t;
 typedef union { char __size[4]; int __align; } pthread_condattr_t;
 typedef union { char __size[8]; long __align; } pthread_rwlockattr_t;
 
+#endif  // __APPLE__
+
 // ---- stdio ----
+#ifndef __APPLE__
 extern FILE* stdin;
+#endif
+#ifndef __APPLE__
 extern FILE* stdout;
+#endif
+#ifndef __APPLE__
 extern FILE* stderr;
+#endif
 int printf(const char* format, ...);
 int fprintf(FILE* stream, const char* format, ...);
 int dprintf(int fd, const char* format, ...);
@@ -277,9 +297,15 @@ int vasprintf(char** strp, const char* format, va_list ap);
 int scanf(const char* format, ...);
 int fscanf(FILE* stream, const char* format, ...);
 int sscanf(const char* str, const char* format, ...);
+#ifndef __APPLE__
 int __isoc99_scanf(const char* format, ...);
+#endif
+#ifndef __APPLE__
 int __isoc99_fscanf(FILE* stream, const char* format, ...);
+#endif
+#ifndef __APPLE__
 int __isoc99_sscanf(const char* str, const char* format, ...);
+#endif
 int __printf_chk(int flag, const char* format, ...);
 int __fprintf_chk(FILE* stream, int flag, const char* format, ...);
 int __sprintf_chk(char* str, int flag, size_t slen, const char* format, ...);
@@ -288,7 +314,9 @@ int __vprintf_chk(int flag, const char* format, va_list ap);
 int __vfprintf_chk(FILE* stream, int flag, const char* format, va_list ap);
 int __vsnprintf_chk(char* str, size_t maxlen, int flag, size_t slen, const char* format, va_list ap);
 FILE* fopen(const char* pathname, const char* mode);
+#ifndef __APPLE__
 FILE* fopen64(const char* pathname, const char* mode);
+#endif
 FILE* fdopen(int fd, const char* mode);
 FILE* freopen(const char* pathname, const char* mode, FILE* stream);
 FILE* popen(const char* command, const char* type);
@@ -340,7 +368,9 @@ _Noreturn void exit(int status);
 _Noreturn void _exit(int status);
 _Noreturn void _Exit(int status);
 int atexit(void (*function)(void));
+#ifndef __APPLE__
 int on_exit(void (*function)(int, void*), void* arg);
+#endif
 int atoi(const char* nptr);
 long atol(const char* nptr);
 long long atoll(const char* nptr);
@@ -352,11 +382,15 @@ unsigned long long strtoull(const char* nptr, char** endptr, int base);
 double strtod(const char* nptr, char** endptr);
 float strtof(const char* nptr, char** endptr);
 char* getenv(const char* name);
+#ifndef __APPLE__
 char* secure_getenv(const char* name);
+#endif
 int setenv(const char* name, const char* value, int overwrite);
 int unsetenv(const char* name);
 int putenv(char* string);
+#ifndef __APPLE__
 int clearenv(void);
+#endif
 int system(const char* command);
 void qsort(void* base, size_t nmemb, size_t size, int (*compar)(const void*, const void*));
 void* bsearch(const void* key, const void* base, size_t nmemb, size_t size, int (*compar)(const void*, const void*));
@@ -403,7 +437,9 @@ int strcasecmp(const char* s1, const char* s2);
 int strncasecmp(const char* s1, const char* s2, size_t n);
 char* strchr(const char* s, int c);
 char* strrchr(const char* s, int c);
+#ifndef __APPLE__
 char* strchrnul(const char* s, int c);
+#endif
 char* strstr(const char* haystack, const char* needle);
 char* strcasestr(const char* haystack, const char* needle);
 char* strdup(const char* s);
@@ -445,9 +481,15 @@ int iscntrl(int c);
 int isgraph(int c);
 int toupper(int c);
 int tolower(int c);
+#ifndef __APPLE__
 const unsigned short** __ctype_b_loc(void);
+#endif
+#ifndef __APPLE__
 const int32_t** __ctype_tolower_loc(void);
+#endif
+#ifndef __APPLE__
 const int32_t** __ctype_toupper_loc(void);
+#endif
 
 // ---- unistd / fcntl / sys/stat ----
 ssize_t read(int fd, void* buf, size_t count);
@@ -458,12 +500,18 @@ ssize_t readv(int fd, const struct iovec* iov, int iovcnt);
 ssize_t writev(int fd, const struct iovec* iov, int iovcnt);
 int close(int fd);
 off_t lseek(int fd, off_t offset, int whence);
+#ifndef __APPLE__
 off64_t lseek64(int fd, off64_t offset, int whence);
+#endif
 int pipe(int pipefd[2]);
+#ifndef __APPLE__
 int pipe2(int pipefd[2], int flags);
+#endif
 int dup(int oldfd);
 int dup2(int oldfd, int newfd);
+#ifndef __APPLE__
 int dup3(int oldfd, int newfd, int flags);
+#endif
 pid_t fork(void);
 pid_t vfork(void);
 int execve(const char* pathname, char* const argv[], char* const envp[]);
@@ -475,7 +523,9 @@ int execlp(const char* file, const char* arg, ...);
 int execle(const char* pathname, const char* arg, ...);
 pid_t getpid(void);
 pid_t getppid(void);
+#ifndef __APPLE__
 pid_t gettid(void);
+#endif
 uid_t getuid(void);
 uid_t geteuid(void);
 gid_t getgid(void);
@@ -535,7 +585,9 @@ int daemon(int nochdir, int noclose);
 int chroot(const char* path);
 char* getlogin(void);
 int open(const char* pathname, int flags, ...);
+#ifndef __APPLE__
 int open64(const char* pathname, int flags, ...);
+#endif
 int openat(int dirfd, const char* pathname, int flags, ...);
 int creat(const char* pathname, mode_t mode);
 int fcntl(int fd, int cmd, ...);
@@ -543,9 +595,15 @@ int stat(const char* pathname, struct stat* statbuf);
 int fstat(int fd, struct stat* statbuf);
 int lstat(const char* pathname, struct stat* statbuf);
 int fstatat(int dirfd, const char* pathname, struct stat* statbuf, int flags);
+#ifndef __APPLE__
 int __xstat(int ver, const char* pathname, struct stat* statbuf);
+#endif
+#ifndef __APPLE__
 int __fxstat(int ver, int fd, struct stat* statbuf);
+#endif
+#ifndef __APPLE__
 int __lxstat(int ver, const char* pathname, struct stat* statbuf);
+#endif
 int chmod(const char* pathname, mode_t mode);
 int fchmod(int fd, mode_t mode);
 int mkdir(const char* pathname, mode_t mode);
@@ -556,30 +614,52 @@ mode_t umask(mode_t mask);
 
 // ---- memory, I/O multiplexing ----
 void* mmap(void* addr, size_t length, int prot, int flags, int fd, off_t offset);
+#ifndef __APPLE__
 void* mmap64(void* addr, size_t length, int prot, int flags, int fd, off64_t offset);
+#endif
 int munmap(void* addr, size_t length);
 int mprotect(void* addr, size_t len, int prot);
 int msync(void* addr, size_t length, int flags);
 int madvise(void* addr, size_t length, int advice);
 int mlock(const void* addr, size_t len);
 int munlock(const void* addr, size_t len);
+#ifndef __APPLE__
 void* mremap(void* old_address, size_t old_size, size_t new_size, int flags, ...);
+#endif
 int shm_open(const char* name, int oflag, mode_t mode);
 int shm_unlink(const char* name);
+#ifndef __APPLE__
 int memfd_create(const char* name, unsigned int flags);
+#endif
 int ioctl(int fd, unsigned long request, ...);
 int select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds, struct timeval* timeout);
 int pselect(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds, const struct timespec* timeout, const sigset_t* sigmask);
 int poll(struct pollfd* fds, unsigned long nfds, int timeout);
 int ppoll(struct pollfd* fds, unsigned long nfds, const struct timespec* tmo_p, const sigset_t* sigmask);
+#ifndef __APPLE__
 int epoll_create(int size);
+#endif
+#ifndef __APPLE__
 int epoll_create1(int flags);
+#endif
+#ifndef __APPLE__
 int epoll_ctl(int epfd, int op, int fd, struct epoll_event* event);
+#endif
+#ifndef __APPLE__
 int epoll_wait(int epfd, struct epoll_event* events, int maxevents, int timeout);
+#endif
+#ifndef __APPLE__
 int inotify_init(void);
+#endif
+#ifndef __APPLE__
 int inotify_init1(int flags);
+#endif
+#ifndef __APPLE__
 int inotify_add_watch(int fd, const char* pathname, uint32_t mask);
+#endif
+#ifndef __APPLE__
 int eventfd(unsigned int initval, int flags);
+#endif
 
 // ---- sockets ----
 int socket(int domain, int type, int protocol);
@@ -587,7 +667,9 @@ int socketpair(int domain, int type, int protocol, int sv[2]);
 int bind(int sockfd, const struct sockaddr* addr, socklen_t addrlen);
 int listen(int sockfd, int backlog);
 int accept(int sockfd, struct sockaddr* addr, socklen_t* addrlen);
+#ifndef __APPLE__
 int accept4(int sockfd, struct sockaddr* addr, socklen_t* addrlen, int flags);
+#endif
 int connect(int sockfd, const struct sockaddr* addr, socklen_t addrlen);
 ssize_t send(int sockfd, const void* buf, size_t len, int flags);
 ssize_t recv(int sockfd, void* buf, size_t len, int flags);
@@ -639,9 +721,15 @@ int getrlimit(int resource, struct rlimit* rlim);
 int setrlimit(int resource, const struct rlimit* rlim);
 int getrusage(int who, struct rusage* usage);
 int uname(struct utsname* buf);
+#ifndef __APPLE__
 int prctl(int option, ...);
+#endif
+#ifndef __APPLE__
 long ptrace(int request, ...);
+#endif
+#ifndef __APPLE__
 unsigned long getauxval(unsigned long type);
+#endif
 int sched_yield(void);
 ssize_t getrandom(void* buf, size_t buflen, unsigned int flags);
 struct passwd* getpwnam(const char* name);
@@ -651,11 +739,17 @@ struct group* getgrgid(gid_t gid);
 void openlog(const char* ident, int option, int facility);
 void syslog(int priority, const char* format, ...);
 void closelog(void);
+#ifndef __APPLE__
 int* __errno_location(void);
+#endif
+#ifndef __APPLE__
 int __libc_start_main(int (*main)(int, char**, char**), int argc, char** argv, void (*init)(void), void (*fini)(void),
                       void (*rtld_fini)(void), void* stack_end);
+#endif
 int __cxa_atexit(void (*func)(void*), void* arg, void* dso_handle);
+#ifndef __APPLE__
 void __cxa_finalize(void* d);
+#endif
 _Noreturn void __stack_chk_fail(void);
 _Noreturn void __assert_fail(const char* assertion, const char* file, unsigned int line, const char* function);
 int setjmp(jmp_buf env);
@@ -713,7 +807,9 @@ _Noreturn void pthread_exit(void* retval);
 int pthread_cancel(pthread_t thread);
 int pthread_kill(pthread_t thread, int sig);
 int pthread_sigmask(int how, const sigset_t* set, sigset_t* oldset);
+#ifndef __APPLE__
 int pthread_setname_np(pthread_t thread, const char* name);
+#endif
 int pthread_attr_init(pthread_attr_t* attr);
 int pthread_attr_destroy(pthread_attr_t* attr);
 int pthread_attr_setdetachstate(pthread_attr_t* attr, int detachstate);
@@ -740,8 +836,12 @@ int pthread_key_delete(pthread_key_t key);
 void* pthread_getspecific(pthread_key_t key);
 int pthread_setspecific(pthread_key_t key, const void* value);
 int pthread_once(pthread_once_t* once_control, void (*init_routine)(void));
+#ifndef __APPLE__
 int pthread_spin_lock(pthread_spinlock_t* lock);
+#endif
+#ifndef __APPLE__
 int pthread_spin_unlock(pthread_spinlock_t* lock);
+#endif
 
 // ---- math ----
 double sin(double x);
@@ -759,6 +859,7 @@ double fabs(double x);
 double fmod(double x, double y);
 double round(double x);
 
+#ifndef __APPLE__
 // ---- constants (Linux x86) ----
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
@@ -1084,3 +1185,4 @@ double round(double x);
 #define EHOSTUNREACH 113
 #define EALREADY 114
 #define EINPROGRESS 115
+#endif  // !__APPLE__

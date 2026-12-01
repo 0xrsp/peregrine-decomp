@@ -1,5 +1,4 @@
-// export_c_header: the user's prototypes as a C header (types/; a file of its own because types.h and decomp.h
-// both define CallConv / TK_FUNC).
+// export_c_header: the user's prototypes as a C header (types/).
 #include "api/m11.h"
 #include "export/export.h"
 #include "types/types.h"

@@ -553,6 +553,12 @@ u32 types_find_proto(const TypeTable* t, const char* symbol) {
     };
     u32 d = try_name(buf);
     if (d) return d;
+    // Darwin symbol variants: _stat$INODE64, _fopen$DARWIN_EXTSN, _open$NOCANCEL.
+    if (char* dollar = strchr(buf + 1, '$')) {
+        *dollar = 0;
+        if ((d = try_name(buf))) return d;
+        if (buf[0] == '_' && (d = try_name(buf + 1))) return d;
+    }
     // ELF symbol versions: name@VER / name@@VER; stdcall / fastcall decoration: _name@N, @name@N.
     char* at = strchr(buf + 1, '@');
     if (at) {

@@ -72,12 +72,14 @@ static void entropy_cell(f32 bits) {
 }
 
 // PE extras (resources, version info, Rich header, overlay, Authenticode, CLR), parsed once per opened file.
+namespace {
 struct PeExtraCache {
     const void* file;
     Arena arena;
     bool arena_ok, ok;
     PeExtra x;
 };
+}  // namespace
 static PeExtraCache s_pe;
 
 static const PeExtra* pe_extras(const Program* p) {

@@ -23,7 +23,7 @@ static u32 check_coverage(ListingIndex* ix) {
     bool ok_cover = true, ok_sizes = true, ok_label = true;
     u32 last_label_rva = RVA_NONE;
     for (u32 i = 0; i < ix->line_count; ++i) {
-        const Line* l = listing_line(ix, i);
+        const LsLine* l = listing_line(ix, i);
         if (!l) { CHECKF(false, "line %u missing", i); return items; }
         if (l->kind == LK_LABEL) last_label_rva = l->rva;
         if (!lk_is_item(l->kind)) continue;
@@ -74,7 +74,7 @@ static void check_fixture(const char* name) {
     for (u32 i = 0; i < a->insn_count; i += 7) {
         const Insn& in = a->insns[i];
         const u32 line = listing_line_of(ix, in.rva);
-        const Line* l = line != NONE ? listing_line(ix, line) : nullptr;
+        const LsLine* l = line != NONE ? listing_line(ix, line) : nullptr;
         if (!l || l->kind != LK_INSN || l->rva != in.rva) {
             // Overlapping decodes: the instruction lies inside an earlier one.
             if (!(l && l->rva < in.rva && in.rva < l->rva + l->size)) ++bad;
@@ -94,19 +94,19 @@ static void check_fixture(const char* name) {
     for (u32 k = 0; k < 2000 && ix->line_count; ++k) {
         seed = seed * 6364136223846793005ull + 1442695040888963407ull;
         const u32 line = (u32)((seed >> 33) % ix->line_count);
-        const Line copy = *listing_line(ix, line);
+        const LsLine copy = *listing_line(ix, line);
         listing_line(ix, (line * 7919u) % ix->line_count);      // churn the cache
-        const Line* again = listing_line(ix, line);
-        if (memcmp(&copy, again, sizeof(Line)) != 0) same = false;
+        const LsLine* again = listing_line(ix, line);
+        if (memcmp(&copy, again, sizeof(LsLine)) != 0) same = false;
     }
     CHECK(same);
 
     // Text: the entry instruction formats with a mnemonic token; tokens stay inside the text.
     ListingFormat fmt = { true };
-    LineText t;
+    LsLineText t;
     bool toks_ok = true, saw_string = false, saw_func_label = false;
     for (u32 i = 0; i < ix->line_count; ++i) {
-        const Line* l = listing_line(ix, i);
+        const LsLine* l = listing_line(ix, i);
         listing_format(ix, l, &fmt, &t);
         for (u32 k = 0; k < t.tok_count; ++k)
             if (t.toks[k].start + t.toks[k].len > t.len) toks_ok = false;
@@ -120,7 +120,7 @@ static void check_fixture(const char* name) {
         const u32 line = listing_line_of(ix, p.img.entry);
         listing_format(ix, listing_line(ix, line), &fmt, &t);
         bool mnem = false;
-        for (u32 k = 0; k < t.tok_count; ++k) mnem |= t.toks[k].kind == TK_MNEMONIC || t.toks[k].kind == TK_CALL || t.toks[k].kind == TK_JUMP;
+        for (u32 k = 0; k < t.tok_count; ++k) mnem |= t.toks[k].kind == LT_MNEMONIC || t.toks[k].kind == LT_CALL || t.toks[k].kind == LT_JUMP;
         CHECKF(mnem, "%s: entry line '%s'", name, t.text);
     }
 
@@ -181,7 +181,7 @@ TEST(test_listing_user_edits, "listing with database edits") {
     CHECKF(ix->line_count >= before + 4, "%u lines before, %u after", before, ix->line_count);  // label + 2 comments + data row
     check_coverage(ix);
     const ListingFormat fmt = { false };
-    LineText t;
+    LsLineText t;
     const u32 line = listing_line_of(ix, code);
     listing_format(ix, listing_line(ix, line), &fmt, &t);
     CHECKF(strstr(t.text, "; end of line") != nullptr, "'%s'", t.text);
@@ -189,7 +189,7 @@ TEST(test_listing_user_edits, "listing with database edits") {
     CHECKF(strstr(t.text, "; second line") != nullptr, "'%s'", t.text);
     listing_format(ix, listing_line(ix, line - 3), &fmt, &t);
     CHECKF(strstr(t.text, "my_label:") != nullptr, "'%s'", t.text);
-    const Line* dl = listing_line(ix, listing_line_of(ix, data));
+    const LsLine* dl = listing_line(ix, listing_line_of(ix, data));
     CHECK(dl && dl->kind == LK_DATA && dl->rva == data && dl->size == 16 && dl->sub == 4);
     listing_format(ix, dl, &fmt, &t);
     CHECKF(strstr(t.text, "dd ") != nullptr, "'%s'", t.text);
@@ -228,7 +228,7 @@ static bool listing_one(const u8* d, u64 size) {
     if (a && analysis_run(&p, a, nullptr)) {
         if (listing_build(ix, a, nullptr)) {
             ListingFormat fmt = { true };
-            LineText t;
+            LsLineText t;
             for (u32 i = 0; i < ix->line_count; ++i) listing_format(ix, listing_line(ix, i), &fmt, &t);
             listing_line_of(ix, 0);
             listing_line_of(ix, RVA_NONE - 1);

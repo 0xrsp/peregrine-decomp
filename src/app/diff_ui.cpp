@@ -12,8 +12,11 @@
 #include <atomic>
 #include <new>
 
+namespace {
 enum DiffState : int { DS_IDLE, DS_RUNNING, DS_DONE, DS_FAILED };
+}  // namespace
 
+namespace {
 struct DiffJob {
     Program pa, pb;
     Analysis aa, ab;
@@ -26,6 +29,7 @@ struct DiffJob {
     bool open;
     bool announced;         // the result went to the status bar
 };
+}  // namespace
 static DiffJob* s_job;
 
 static DWORD WINAPI diff_thread(void* p) {

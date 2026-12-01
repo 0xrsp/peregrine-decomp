@@ -85,7 +85,10 @@ bool ui_run(const char* fmt, ...) {
 
 // ---- popups ----------------------------------------------------------------------------------------
 
+namespace {
 enum Popup : u8 { POP_NONE, POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_PALETTE };
+}  // namespace
+namespace {
 struct EditUi {
     u8 request;             // popup to open next frame
     u8 open;                // popup open now
@@ -100,6 +103,7 @@ struct EditUi {
     bool focus_form;
     u32 focus_arg;          // the form field that gets the keyboard first (the first empty one)
 };
+}  // namespace
 static EditUi s_e;
 
 static Rva cursor_item() {

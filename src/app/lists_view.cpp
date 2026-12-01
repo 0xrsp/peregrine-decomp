@@ -10,12 +10,14 @@
 #include <string.h>
 
 // Filtered row lists, rebuilt when the generation (unique over all documents) or the filter text changes.
+namespace {
 struct RowCache {
     u32 generation;
     char filter[256];
     bool valid;
     Vec<u32> rows;
 };
+}  // namespace
 static ImGuiTextFilter s_fn_filter, s_str_filter, s_imp_filter, s_exp_filter;
 static RowCache s_fn_rows, s_str_rows;
 static bool s_filter_focus[PANEL_COUNT];
@@ -90,12 +92,14 @@ static void list_end(ListNav* l) {
     l->scroll = l->moved = l->activate = l->copy = false;     // only the selected row consumes these
 }
 
+namespace {
 enum RowFlags : u32 {
     RF_CLICK = 1,           // clicked
     RF_SELECTED = 2,        // became selected (click or keys)
     RF_OPEN = 4,            // Enter or double-click
     RF_COPY = 8,            // Ctrl+C on this row
 };
+}  // namespace
 
 // One selectable row spanning the table; `label` is its first column.
 static u32 list_row(ListNav* l, u32 row, const char* label) {

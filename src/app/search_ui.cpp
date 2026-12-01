@@ -23,6 +23,7 @@ static const char* const MODE_HINTS[SM_COUNT] = {
     "part of a string literal",
 };
 
+namespace {
 struct SearchUi {
     u8 mode;
     char query[512];
@@ -40,6 +41,7 @@ struct SearchUi {
     char err[200];
     f64 ms;
 };
+}  // namespace
 static SearchUi s_s;
 
 static bool parse_u64(const char* s, u64* out, bool* neg) {

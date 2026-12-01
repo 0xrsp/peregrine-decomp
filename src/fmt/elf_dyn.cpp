@@ -19,12 +19,14 @@ enum : u64 {
 static constexpr u32 MAX_DYNSYMS = 1u << 24;
 static constexpr u32 MAX_NEEDED = 4096;
 
+namespace {
 struct Dyn {
     u64 v[DT_STD_COUNT];
     bool has[DT_STD_COUNT];
     u64 gnu_hash, versym, verdef, verdefnum, verneed, verneednum, flags_1;
     Vec<u64> needed;
 };
+}  // namespace
 
 static View mem_va(const ElfCtx* c, u64 va, u64 size) {
     const Rva r = image_rva(c->img, va);
@@ -204,7 +206,9 @@ static void load_dynsyms(ElfCtx* c, const Dyn* d) {
 
 // ---- relocations ------------------------------------------------------------------------------------------
 
+namespace {
 enum RelKind : u8 { RK_NONE, RK_ABS, RK_ABS32, RK_PC32, RK_RELATIVE, RK_GOT, RK_IRELATIVE, RK_COPY, RK_SKIP, RK_UNKNOWN };
+}  // namespace
 
 static u8 rel_kind(const ElfCtx* c, u32 type) {
     if (c->img->arch == ARCH_X64) {

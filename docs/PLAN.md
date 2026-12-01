@@ -766,7 +766,9 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `debug_file_find`, Go pclntab names, Mach-O `__eh_frame` starts, `program_line_at` over PDB / DWARF / Go), zlib /
   zstd hooks for compressed sections (`fmt/decompress_hooks.cpp`), CT_AR / CT_FAT container rows, CLI / MCP load
   options (`--format / --arch / --base / --entry / --member / --no-debug-info`), format-aware `info`, `members`,
-  `lines`. Not done: GUI member browser, x64 non-PIC absolute jump tables without relocations.
+  `lines`. Then Itanium RTTI / vtables (`analysis/rtti_itanium.cpp`) and LSDA exception tables with landing pads
+  (`analysis/eh_itanium.cpp`) into the shared depth tables, unbounded absolute jump tables without relocations.
+  Not done: GUI member browser.
   Debug-info part done (2026-12-01, `src/dbg/dwarf/`, `src/analysis/gopclntab.*`): standalone section lookup
   (ELF / Mach-O incl. fat / PE-MinGW, `SHF_COMPRESSED` / `.zdebug` through `dwarf_set_decompressor`), DWARF 2–5
   reader into flat tables (units incl. type units / v4 `.debug_types` / split `.dwo`, subprograms + inlined
@@ -1190,6 +1192,19 @@ the main commands; new rows can add a `GOLDEN[]` line.
   made the linker share `Vec<T>` / `arena_push_array<T>` instantiations of different sizes (heap corruption on Go
   binaries). Renamed; file-local helper structs need distinct names (remaining duplicates: `Ctx`, `Parser`, `Span`,
   `CallEdge`, `Cand` in pdb_program / diff — check before using them with templates).
+- 2026-12-01 — Itanium C++ ABI (ELF / Mach-O / objects) fills the MSVC RTTI / EH tables instead of new ones:
+  `rtti_scan` dispatches non-PE images to `rtti_itanium.cpp` (RttiClass = typeinfo object, name `_ZTI<type>`,
+  display demangled; bases = the class itself + si / vmi bases with offsets, virtual bases with pdisp = the
+  vbase-offset slot; Vtable = address point, col = typeinfo, offset = -offset-to-top, display `Class::vtable` /
+  `Class::vtable{for Base}`); typeinfos come from their name pointers (relocation sites, or every data word without
+  relocations), kinds from the cxxabi vtable symbol / import, else from the layout — so stripped binaries work.
+  Bases in other libraries are external classes keyed by their import slot. EH: `EHK_ITANIUM` EhFuncs with a new
+  `EhCallSite` table (try range, landing pad, cleanup, EhCatch with typeinfo / import slot); landing pads are seeded
+  each round as ChunkLinks of their FDE's function, so they are claimed by it (no orphans); the CFI parser reads
+  indirect type pointers through the image and keeps import slots unresolved (named after the import).
+- 2026-12-01 — Unbounded absolute jump tables in images without any relocations (non-PIE ELF, fixed-base PE) are
+  validated by their targets alone (switch.cpp: `valid_target` + `plausible_case`) instead of requiring relocated
+  entries.
 - 2026-12-01 — Analysis depth (M4): one public header `analysis/depth.h` for switch / EH / RTTI / frame / label
   tables (flat, sorted, ids) and one builder header `depth_internal.h`; passes run inside the discovery rounds
   (switches, EH seeds, vftable slots, data pointers, gaps until nothing new) and once after (EH tables, frames).
@@ -1553,6 +1568,13 @@ non-PIE: no relocations). Real Linux binaries from the local WSL install (not co
 ELF load itself is 1–4 ms. Unresolved indirect jumps (932 in libd3d12core) are x64 PIC switch tables (M4 / switch
 agent). Fuzzing (`PG_FUZZ_ELF=N`, 12 ELF / COFF / ar fixtures): 84 000 mutated inputs, 0 crashes, ~0.3 ms each;
 every test run does 150 per file.
+
+Itanium C++ (after the depth merge, release): freestanding C++ fixtures (static + stripped, x64 / x86 shared objects
+importing the C++ runtime) give all 6 classes, 4 vtables (incl. the secondary `FxBoth::vtable{for FxMixin}`),
+typed / `...` catches and cleanup pads; stripped static recall 97.1 % (one unreferenced stub), precision 100 % (landing
+pads stay inside their functions). WSL binaries without any `_ZTV` symbols: libd3d12core.so 1 711 classes / 1 560
+vtables (total 524 ms, 683 switch tables), init 619 / 474 (341 ms), libdxcore.so 255 / 213 (91 ms), libd3d12.so
+235 / 216 (73 ms).
 ### M12 diffing (2026-12-01, release, warm file cache)
 
 Function matching (`peregrine-tests`, `pg-diff`). Precision / recall against PDB procedure names (names unique

@@ -147,3 +147,19 @@ add_custom_command(OUTPUT ${FIXTURE_DIR}/elf_dwarf_x64.debug ${FIXTURE_DIR}/elf_
             ${FIXTURE_DIR}/elf_dwarf_x64_link.elf
     DEPENDS ${FIXTURE_DIR}/elf_dwarf_x64.elf WORKING_DIRECTORY ${FIXTURE_DIR} VERBATIM)
 list(APPEND FIXTURE_OUTPUTS ${FIXTURE_DIR}/elf_dwarf_x64.debug ${FIXTURE_DIR}/elf_dwarf_x64_link.elf)
+
+# Freestanding C++ (Itanium RTTI / EH): static executables with the ABI stubs of elf_cppabi.c (+ stripped) and a
+# shared object importing the C++ runtime like a libstdc++ user.
+foreach(arch x64 x86)
+    if(arch STREQUAL "x64")
+        set(t x86_64-linux-gnu)
+    else()
+        set(t i686-linux-gnu)
+    endif()
+    pg_elf_cc(elf_cpp_${arch}.o elf_cpp.cpp ${t} -O2 -fno-pic -fexceptions -frtti -fasynchronous-unwind-tables)
+    pg_elf_cc(elf_cppabi_${arch}.o elf_cppabi.c ${t} -O2 -fno-pic)
+    pg_elf_cc(elf_cpp_${arch}_pic.o elf_cpp.cpp ${t} -O2 -fPIC -fexceptions -frtti -fasynchronous-unwind-tables)
+    pg_elf_ld(elf_cpp_${arch}.elf INPUTS elf_cpp_${arch}.o elf_cppabi_${arch}.o FLAGS -e _start --eh-frame-hdr)
+    pg_elf_strip(elf_cpp_${arch}_strip.elf elf_cpp_${arch}.elf --strip-all)
+    pg_elf_ld(libfxcpp_${arch}.so INPUTS elf_cpp_${arch}_pic.o FLAGS -shared --eh-frame-hdr -soname libfxcpp.so)
+endforeach()

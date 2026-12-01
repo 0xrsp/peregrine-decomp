@@ -13,16 +13,20 @@
 
 // ---- llvm-nm dumps ("value [size] type name") ------------------------------------------------------------------
 
+namespace {
 struct NmSym {
     u64 value;
     char type;
     u32 name;                       // offset into NmFile.names
 };
+}  // namespace
 
+namespace {
 struct NmFile {
     Vec<NmSym> syms;
     Vec<char> names;
 };
+}  // namespace
 
 static bool nm_load(NmFile* nm, const char* path) {
     *nm = {};
@@ -66,12 +70,14 @@ static bool nm_is_func(char t) { return t == 'T' || t == 't' || t == 'W' || t ==
 
 // ---- loading ------------------------------------------------------------------------------------------------
 
+namespace {
 struct Ex {
     const char* file;
     Program p;
     Analysis a;
     bool ok;
 };
+}  // namespace
 
 static bool ex_open(Ex* e, const char* file, const char* member = nullptr) {
     *e = {};
@@ -187,12 +193,14 @@ static void accuracy(Ex* e, const char* nm_file, bool by_name, f32 min_recall, f
 
 // ---- accuracy table ------------------------------------------------------------------------------------------
 
+namespace {
 struct ElfFixture {
     const char* file;
     const char* nm;             // truth (the unstripped build for stripped files)
     bool by_name;
     f32 min_recall, min_precision;
 };
+}  // namespace
 
 // Regression guards at the measured level (docs/PLAN.md §14). Stripped builds without unwind tables lose the
 // functions only reachable through data (fx_op_*: no relocations in a static executable) and the ifunc targets.
@@ -214,6 +222,9 @@ static const ElfFixture s_elf_fixtures[] = {
     { "elf_dyn_x64_nosec.elf", "elf_dyn_x64.elf.nm.txt", false, 0.9f, 1.0f },
     { "libfx_x64.so", "libfx_x64.so.nm.txt", false, 1.0f, 1.0f },
     { "libfx_x86.so", "libfx_x86.so.nm.txt", false, 1.0f, 1.0f },
+    { "elf_cpp_x64_strip.elf", "elf_cpp_x64.elf.nm.txt", false, 0.97f, 1.0f },
+    { "elf_cpp_x86_strip.elf", "elf_cpp_x86.elf.nm.txt", false, 0.97f, 1.0f },
+    { "libfxcpp_x64.so", "libfxcpp_x64.so.nm.txt", false, 1.0f, 1.0f },
     { "elf_basic_x64_eh.o", "elf_basic_x64_eh.o.nm.txt", true, 1.0f, 1.0f },
     { "elf_basic_x86_eh.o", "elf_basic_x86_eh.o.nm.txt", true, 1.0f, 1.0f },
     { "coff_basic_x64.obj", "coff_basic_x64.obj.nm.txt", true, 1.0f, 1.0f },

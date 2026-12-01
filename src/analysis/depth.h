@@ -36,6 +36,7 @@ enum EhKind : u8 {
     EHK_CXX3,                       // MSVC FuncInfo (magic 0x1993052x): x86 __CxxFrameHandler3, x64 FH3
     EHK_CXX4,                       // x64 __CxxFrameHandler4 compressed FuncInfo4
     EHK_GS,                         // x64 __GSHandlerCheck only (no scopes)
+    EHK_ITANIUM,                    // Itanium C++ ABI LSDA (.gcc_except_table, ELF / Mach-O): call sites + catches
 };
 
 struct EhFunc {                     // one function with EH metadata; sorted by func
@@ -48,6 +49,7 @@ struct EhFunc {                     // one function with EH metadata; sorted by 
     u32 first_try, try_count;       // EhTry (C++)
     u32 first_unwind, unwind_count; // EhUnwind (C++)
     u32 first_ip, ip_count;         // EhIpState (C++ x64)
+    u32 first_site, site_count;     // EhCallSite (Itanium)
 };
 
 enum EhScopeKind : u8 { EHS_EXCEPT, EHS_FINALLY };
@@ -79,6 +81,14 @@ struct EhUnwind {
     Rva action;                     // unwind funclet (destructor call), RVA_NONE when none
 };
 
+struct EhCallSite {                 // Itanium LSDA call-site record (try range -> landing pad)
+    Rva begin, end;                 // [begin, end) of the covered calls
+    Rva landing_pad;                // RVA_NONE: no landing pad (unwinding continues)
+    u32 first_catch, catch_count;   // EhCatch: type_desc = typeinfo (or its import slot), RVA_NONE = catch (...);
+                                    // handler = the landing pad; catch_obj = the action's type filter
+    u8 cleanup;                     // the action chain has a cleanup (destructors) / no action
+};
+
 struct EhIpState {
     Rva ip;
     i32 state;
@@ -100,6 +110,7 @@ struct EhTables {
     EhUnwind* unwinds; u32 unwind_count;
     EhIpState* ips; u32 ip_count;
     EhFunclet* funclets; u32 funclet_count;
+    EhCallSite* sites; u32 site_count;
 };
 
 // ---- RTTI (rtti.cpp) ----

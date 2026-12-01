@@ -155,14 +155,15 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->eh = { copy_out(&a->arena, d.eh_funcs), d.eh_funcs.count, copy_out(&a->arena, d.eh_scopes), d.eh_scopes.count,
                   copy_out(&a->arena, d.eh_tries), d.eh_tries.count, copy_out(&a->arena, d.eh_catches), d.eh_catches.count,
                   copy_out(&a->arena, d.eh_unwinds), d.eh_unwinds.count, copy_out(&a->arena, d.eh_ips), d.eh_ips.count,
-                  copy_out(&a->arena, d.eh_funclets), d.eh_funclets.count };
+                  copy_out(&a->arena, d.eh_funclets), d.eh_funclets.count, copy_out(&a->arena, d.eh_sites_it),
+                  d.eh_sites_it.count };
         a->rtti = { copy_out(&a->arena, d.classes), d.classes.count, copy_out(&a->arena, d.bases), d.bases.count,
                     copy_out(&a->arena, d.vtables), d.vtables.count };
         a->frames = { copy_out(&a->arena, d.frames), copy_out(&a->arena, d.slots), d.slots.count };
         a->labels = copy_out(&a->arena, d.labels);
         a->label_count = d.labels.count;
         ok = ok && a->switches && a->eh.funcs && a->eh.scopes && a->eh.tries && a->eh.catches && a->eh.unwinds && a->eh.ips &&
-             a->eh.funclets && a->rtti.classes && a->rtti.bases && a->rtti.vtables && a->frames.frames && a->frames.slots &&
+             a->eh.funclets && a->eh.sites && a->rtti.classes && a->rtti.bases && a->rtti.vtables && a->frames.frames && a->frames.slots &&
              a->labels;
         a->insn_count = b.insns.count;
         a->block_count = b.blocks.count;

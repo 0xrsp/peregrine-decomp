@@ -15,10 +15,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct DbgName {
     Rva rva;
     const char* name;
 };
+}  // namespace
 
 static void sort_unique(Vec<Rva>* v) {
     v->count = ld_sort_unique(v->data, v->count);

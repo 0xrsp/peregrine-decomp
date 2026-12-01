@@ -665,6 +665,17 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   with load dialog, x86-16 real-mode decoding + segment tracking, memory map editor, base-address detection,
   Intel HEX / S-record, MBR / option ROM, UEFI volumes / FFS / TE + GUID database + UEFI types, zip / fat
   containers; dyld shared cache (x86-64) last.
+  *M10a Mach-O done 2026-12-01*: `fmt/macho.cpp` (fat / fat64 slices, load commands, sections as segments, nlist
+  symbols with raw names, exports trie, entry from `LC_MAIN` / `LC_UNIXTHREAD`, `LC_FUNCTION_STARTS`,
+  `__unwind_info` starts + encodings, `LC_DATA_IN_CODE` → `Image.data_ranges`, init / term pointers and offsets,
+  dylibs / rpaths / UUID / code-signature listing; side tables in `MachoInfo`), `macho_fixups.cpp` (rebase / bind /
+  lazy / weak opcodes, chained fixups `PTR_64` / `64_OFFSET` / `32` / `32_FIRMWARE` / kernel cache formats with all
+  three import formats, indirect symbols → stub names + pointer imports, classic `LC_DYSYMTAB` relocations,
+  `MH_OBJECT` x86-64 + i386 relocations with synthetic `__extern` slots), `macho_objc.cpp` (classes, categories,
+  pointer + relative method lists, ivars, properties, sel / class / super refs, `__cfstring`, lld selector stubs),
+  `analysis/objc.cpp` (`objc_msgSend` call site → selector table), dyld shared cache images by path (single-file
+  caches). Not done: ObjC1 (i386 macOS fragile ABI), `__eh_frame` FDE starts (dbg/dwarf hook: `MachoInfo.eh_frame`),
+  split (sub-file) shared caches and cross-image stub resolution, `.a` archives (ar code), dSYM, libSystem types.
 - **M11 — Breadth**: signature format + generator + matcher with bundled CRT / libc / C++ runtime sets,
   search (bytes / text / regex / scalars / instruction patterns), assembler + patching + patched-file export,
   exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
@@ -733,6 +744,22 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+- Mach-O fixtures: C `start` is the symbol `_start`, so `-e __start` binds the entry to an *undefined* `__start`
+  (LC_MAIN then points at a stub): link with `-e _start`. `-undefined dynamic_lookup` leaves library calls as
+  flat-namespace binds. `-ffreestanding` alone emits `__debug_frame` and no compact unwind: add
+  `-fasynchronous-unwind-tables` for `__unwind_info`. ld64.lld has no `-arch i386`: i386 only as `.o` (and in fat
+  files via `llvm-lipo`); i386 executables are synthesized in the tests. `-fixup_chains` with macOS 13 gives
+  `DYLD_CHAINED_PTR_64` (vmaddr targets), not `64_OFFSET`. ObjC without an SDK: `-fobjc-runtime=macosx` + an
+  `objc_root_class`; lld emits relative method lists (name offset → selref slot) even for macOS 11.
+- Mach-O analysis: clang Darwin puts x86-64 jump tables inside `__text` (marked by `LC_DATA_IN_CODE`) and pads
+  between functions with multi-byte NOPs, not `CC`: tail-jump targets aren't recognised by the padding rule, so
+  stripped binaries without function starts / unwind info lose tail-called leaves. i386 PIC code uses
+  `call $+5; pop reg` (not a call: discovery keeps it as a plain instruction) and `[reg + sym - pic]` operands
+  whose object relocations are `SECTDIFF` pairs already resolved in the bytes. `__stub_helper` entries are reached
+  only through lazy pointers and show up as small `D` functions.
+- Mach-O objects keep the section addresses the assembler assigned (base 0); only `extern` relocations need
+  patching (x86-64: the field holds the addend only; i386: the value relative to address 0). Undefined symbols and
+  x86-64 `GOT_LOAD` targets get synthetic pointer slots in an `__extern` segment after the sections.
 
 ## 11. Testing
 
@@ -805,6 +832,26 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
+- 2026-12-01 — **Mach-O layout**: `Image.segs` are the mapped *sections* (`__text`, `__stubs`, `__cstring`, ...; flags
+  from the section attributes, so only instruction sections are code), plus section-less segments except
+  `__LINKEDIT`; full segment / section names and everything Mach-O-only live in `MachoInfo` (`fmt/macho.h`,
+  `Image.macho`). Base = lowest mapped vmaddr (`__PAGEZERO` skipped), span ≤ 4 GiB. Symbol names drop one leading
+  `_`; `MachoInfo.raw_names` keeps the file's spelling. Imports are per pointer slot (`Import.iat` = GOT / lazy
+  pointer / chained bind), `Import.dll` = dylib leaf name or `flat-namespace`; stubs are `ISYM_FUNC` symbols
+  named after their target (the analysis makes them `j_<name>` thunks).
+- 2026-12-01 — Image gains `data_ranges` (known data inside code, from `LC_DATA_IN_CODE`; discovery marks them
+  `BF_DATA`) and `macho`. Direct calls to an import slot count as noreturn calls (relocated objects call their
+  undefined symbols' slots); `call $+5` is not a call (i386 PIC base).
+- 2026-12-01 — ObjC: metadata is parsed at load time (`fmt/macho_objc.cpp`) so method IMPs are seeds named
+  `-[Class sel]` / `+[Class(Category) sel]` and ref slots are `selRef_` / `classRef_` / `superRef_` / `cfstr_`
+  symbols. Send resolution runs at the end of `analysis_run` (`analysis/objc.cpp`): a per-block register scan
+  (`x86_reg_ops` in `arch/x86.cpp`) tracks selref loads into `rsi` (x86-64) or `[esp+4]` (i386, with the PIC
+  base) and registers holding `objc_msgSend`; result `Analysis.objc_sends` (call → selref + selector, tail / super /
+  stub flags) for the listing and the decompiler. Selector stubs (`objc_msgSend$sel`) are named by decoding
+  `__objc_stubs`.
+- 2026-12-01 — dyld shared cache: only single-file caches (macOS ≤ 11 layout); an image opens by path or leaf name
+  through `LoadOptions.member`, its `__LINKEDIT` stays unmapped (shared, huge) and linkedit data is read from the
+  cache file. Cross-image stub resolution and split caches (`.01` ... sub-files) wait for projects (M11).
 
 ## 13. Open questions
 
@@ -862,3 +909,22 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M10a Mach-O (2026-12-01, release)
+
+Function starts in `__text` vs `llvm-nm` of the unstripped build; the analysed file is the `llvm-strip`'ed copy
+(objects: as compiled). `peregrine-tests "macho accuracy"`:
+
+| Fixture (x86-64 unless noted) | nm functions | Recall | Precision |
+|---|---|---|---|
+| basic /O2, /O0, chained fixups, no `LC_FUNCTION_STARTS` (unwind info only) | 18 | 100 % | 100 % |
+| basic /O2 bare (no function starts, no unwind info, only `start` exported) | 18 | 83.3 % | 100 % |
+| dylib (exports trie, constructor) | 4 | 100 % | 100 % |
+| ObjC (dyld info / chained fixups; method IMPs from metadata) | 10 | 100 % | 100 % |
+| basic `.o` x86-64 / i386 (relocations applied) | 18 | 100 % | 100 % |
+
+Bare misses: two leaves reached only by tail `jmp` after NOP padding and the unreferenced export (gap analysis,
+M4). The fixtures are tiny: load ≈ 0.5 ms, full analysis < 1 ms. ObjC fixture: 4 classes / categories,
+9 methods, all 9 `objc_msgSend` sites resolved (6 through a register holding `objc_msgSend`, 1 tail send). Fuzzing: 20 000
+mutated Mach-O inputs (2 500 per fixture: executables, chained fixups, dylib, ObjC, x86-64 / i386 objects, fat),
+0 crashes, ~3 ms each; every test run does 150 per file (`PG_MACHO_FUZZ=<n>` for long runs).

@@ -341,6 +341,8 @@ static void check_objc(const char* file) {
     const ObjcClass* base = find_class(mi, "Base");
     const ObjcClass* counter = find_class(mi, "Counter");
     CHECKF(base && counter && find_class(mi, "Counter(Extra)") && find_class(mi, "Counter(Logging)"), "%s: classes", file);
+    CHECKF(mi->objc_class_count == 4 && mi->objc_method_count == 9, "%s: %u classes, %u methods", file,
+           mi->objc_class_count, mi->objc_method_count);
     if (base && counter) {
         CHECK(base->method_count == 3 && base->ivar_count == 1 && !base->super_name);
         CHECK(counter->super_name && !strcmp(counter->super_name, "Base"));
@@ -356,14 +358,14 @@ static void check_objc(const char* file) {
             for (u32 f = 0; f < m.a.func_count && !found; ++f) found = !strcmp(an_func_name(&m.a, f, buf, sizeof(buf)), n);
             CHECKF(found, "%s: function %s", file, n);
         }
-        // Sends in start: alloc, init, bump:, log:, twice (tail send through a register copy), version.
+        // Sends: alloc, init, bump:, log:, twice, version in start (through r14), step, count, bump: (tail) in methods.
         const char* sels[] = { "alloc", "init", "bump:", "log:", "twice", "version", "count", "step" };
         for (const char* s : sels) {
             bool found = false;
             for (u32 i = 0; i < m.a.objc_send_count && !found; ++i) found = !strcmp(m.a.objc_sends[i].sel, s);
             CHECKF(found, "%s: send of %s", file, s);
         }
-        CHECKF(m.a.objc_send_count >= 9, "%s: %u sends", file, m.a.objc_send_count);
+        CHECKF(m.a.objc_send_count == 9, "%s: %u sends", file, m.a.objc_send_count);
         if (m.a.objc_send_count) CHECK(an_objc_send_at(&m.a, m.a.objc_sends[0].call) == &m.a.objc_sends[0]);
     }
     u32 selrefs = 0;

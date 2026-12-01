@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 enum SymCat : u8 { SC_FUNCTIONS, SC_CLASSES, SC_IMPORTS, SC_EXPORTS, SC_LABELS, SC_COUNT };
+}  // namespace
 static const char* const CAT_NAMES[SC_COUNT] = { "Functions", "Classes", "Imports", "Exports", "Labels" };
 
 namespace {
@@ -19,7 +21,9 @@ struct SymItem {
     u32 name;               // pool offset (display name)
     u32 group;              // pool offset of the group (class / DLL), 0 = none
 };
+}  // namespace
 
+namespace {
 struct SymTree {
     u32 key;                // generation * K + db version
     const void* ses;

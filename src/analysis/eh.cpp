@@ -549,6 +549,7 @@ static void x64_func(Builder* b, const RtFunc* rt, EhSink* sink) {
 
 u32 eh_seed(Builder* b) {
     const Image* img = b->img;
+    if (!image_is_pe(img)) return itanium_eh_seed(b);   // ELF / Mach-O landing pads (eh_itanium.cpp)
     if (img->arch == ARCH_X86) return eh_seed_x86(b);
     if (img->arch != ARCH_X64 || b->d.eh_x64_seeded) return 0;
     b->d.eh_x64_seeded = true;
@@ -587,7 +588,9 @@ static const char* const FUNCLET_NAMES[] = { "filt", "except", "fin", "catch", "
 bool eh_build(Builder* b) {
     const Image* img = b->img;
     DepthState* d = &b->d;
-    if (img->arch == ARCH_X64) {
+    if (!image_is_pe(img)) {
+        if (!itanium_eh_build(b)) return false;         // ELF / Mach-O: LSDAs (eh_itanium.cpp)
+    } else if (img->arch == ARCH_X64) {
         for (u32 i = 0; i < img->rtfunc_count; ++i) {
             const RtFunc* rt = &img->rtfuncs[i];
             if (rt->root != rt->begin) continue;

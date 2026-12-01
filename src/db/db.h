@@ -7,7 +7,8 @@
 #include "core/strpool.h"
 #include "core/vec.h"
 
-enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_COUNT };
+enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_MEMMAP,
+                        UT_TYPE, UT_DATATYPE, UT_EQUATE, UT_COUNT };
 enum CommentKind : u8 { CMT_EOL, CMT_PRE, CMT_FUNC, CMT_DECOMP, CMT_KIND_COUNT };
 enum OpSource : u8 { SRC_GUI, SRC_CLI, SRC_AGENT, SRC_COUNT };
 enum UserFuncOp : u8 { UF_CREATE = 1, UF_DELETE = 2 };
@@ -20,8 +21,13 @@ enum DefineKind : u8 { DEF_CODE, DEF_DATA, DEF_STRING, DEF_UNDEFINE, DEF_KIND_CO
 //   UT_TAG       sub tag (interned)     -
 //   UT_FUNC      sub 0                  v0 UserFuncOp, v1 end (RVA_NONE: by flow)
 //   UT_DEFINE    sub 0                  v0 DefineKind | element size << 8, v1 size in bytes
-//   UT_PROTO     sub 0                  v0 prototype text (opaque until M6)
+//   UT_PROTO     sub 0                  v0 prototype: C declaration or function type text (db/db_types.h)
 //   UT_PATCH     sub 0                  v0 patched byte, v1 original byte (one record per patched byte)
+//   UT_MEMMAP    rva = sequence number  v0 edit text ("add <va> <size> <flags> <name>", "rebase <base>", ...)
+//   UT_TYPE      rva = sequence number  v0 C type definitions (declarations / a header's text), parsed in order;
+//                                       v1 the header's path (relative #includes) or 0
+//   UT_DATATYPE  sub 0                  v0 type text applied to the data at rva, v1 its size in bytes
+//   UT_EQUATE    sub operand index      v0 enum (or constant) name chosen for an instruction operand
 // Strings are StrPool offsets.
 struct UserRec {
     Rva rva;
@@ -29,7 +35,7 @@ struct UserRec {
     u32 v0, v1;
 };
 
-enum OpFlags : u8 { OP_HAD_OLD = 1, OP_HAS_NEW = 2 };
+enum DbOpFlags : u8 { OP_HAD_OLD = 1, OP_HAS_NEW = 2 };
 
 struct Op {                 // 40 bytes, saved as is
     u64 time;               // FILETIME (UTC)
@@ -40,7 +46,7 @@ struct Op {                 // 40 bytes, saved as is
     u32 new_v0, new_v1;
     u8 table;               // UserTableId
     u8 source;              // OpSource
-    u8 flags;               // OpFlags
+    u8 flags;               // DbOpFlags
     u8 pad;
 };
 static_assert(sizeof(Op) == 40, "Op is a file format record");
@@ -61,7 +67,13 @@ struct Database {
     u64 input_size;
     char input_path[1024];  // UTF-8
     char warning[256];      // non-fatal problems from db_load (input changed, tables skipped)
+    u32 types_version;      // bumped when UT_TYPE / UT_PROTO change (the type table is rebuilt from them)
+    struct DbTypes* types;  // type table, libraries and caches of the program (db/db_types.cpp), null until used
 };
+
+// db_types.cpp: binds the program whose debug info / ABI the type table uses; frees the type state.
+void db_types_bind(Database* db, const Program* p);
+void db_types_free(Database* db);
 
 bool db_init(Database* db);
 void db_free(Database* db);
@@ -91,12 +103,30 @@ bool db_create_function(Database* db, Rva start, Rva end, u8 src);        // end
 bool db_delete_function(Database* db, Rva start, u8 src);
 bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src);   // replaces overlapping defines
 bool db_set_proto(Database* db, Rva func, const char* proto, u8 src);     // empty: remove
+// Several edits as one undo step: take a group, then call the *_in variants / db_record with it.
+u32 db_begin_edit(Database* db);
+// Records and applies one change (no-op changes are not logged). False when out of memory.
+bool db_record(Database* db, u32 group, u8 table, Rva rva, u32 sub, bool has, u32 v0, u32 v1, u8 src);
+bool db_define_in(Database* db, u32 group, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src);
 // Byte patches (one undo step): data[i] goes to rva + i; `orig` are the file's original bytes there. Bytes equal to
 // their original drop their record. Front ends write the effective bytes into their image (export/patch.h exports).
 bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 len, u8 src);
 bool db_revert_patch(Database* db, Rva rva, u32 len, u8 src);              // back to the original bytes
 // Original byte at rva when it is patched (true), for the caller to tell patched bytes apart.
 bool db_patch_original(const Database* db, Rva rva, u8* orig);
+// A string-valued record (one undo step); empty text removes it.
+bool db_set_record(Database* db, u8 table, Rva rva, u32 sub, const char* text, u8 src);
+
+// ---- image edits (image_edits.cpp) ----
+// Memory map edits, replayed in order on every open (hex numbers):
+//   add <va> <size> <flags> <name> | file <va> <flags> <name> <path> | split <va> <name|-> | rebase <base> |
+//   flags <seg> <flags> | rename <seg> <name> | remove <seg>
+bool db_add_memmap_edit(Database* db, const char* spec, u8 src);
+bool db_apply_memmap_edit(Image* img, Arena* arena, const char* spec, char* err, u32 err_cap);
+// Replays the memory map edits and writes the patched bytes into the program's image (before the analysis).
+// Returns how many edits failed (first message in `warn`).
+u32 db_apply_image_edits(const Database* db, Program* p, char* warn, u32 warn_cap);
+
 // Several names in one undo step (symbol-map import); skips invalid names. Returns how many were set.
 u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 count, u8 src);
 // Undo / redo one group. Return the number of ops reverted / reapplied (0: nothing to do).

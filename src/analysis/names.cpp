@@ -1,5 +1,7 @@
 #include "analysis/names.h"
+#include "analysis/crypto.h"
 #include "core/sort.h"
+#include "sig/sig.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,10 +54,13 @@ void names_build(NameIndex* x, const Analysis* a) {
     for (u32 f = 0; f < a->func_count; ++f) {
         const Func& fn = a->funcs[f];
         if (program_symbol_at(p, fn.start)) continue;          // already listed as export / entry
-        add(x, fn.start, fn.name ? NAME_FUNC : NAME_SUB, an_func_name(a, f, buf, sizeof(buf)));
+        const SigHit* sig = (fn.flags & FN_SIG) ? an_sig_at(a, fn.start) : nullptr;     // library signature: raw name too
+        add(x, fn.start, fn.name ? NAME_FUNC : NAME_SUB, an_func_name(a, f, buf, sizeof(buf)), sig ? sig->name : nullptr);
     }
     for (u32 s = 0; s < p->img.seg_count; ++s) add(x, p->img.segs[s].rva, NAME_SEGMENT, p->img.segs[s].name);
     for (u32 s = 0; s < a->string_count; ++s) add(x, a->strings[s].rva, NAME_STRING, an_name_at(a, a->strings[s].rva, buf, sizeof(buf)));
+    for (u32 c = 0; c < a->crypto_count; ++c)
+        if (a->crypto[c].kind == CRYPTO_DATA && !program_symbol_at(p, a->crypto[c].rva)) add(x, a->crypto[c].rva, NAME_CRYPTO, a->crypto[c].name);
 }
 
 void names_add(NameIndex* x, Rva rva, u8 kind, const char* text) {
@@ -69,7 +74,7 @@ void names_free(NameIndex* x) {
 }
 
 const char* name_kind_label(u8 kind) {
-    static const char* const labels[NAME_KIND_COUNT] = { "entry", "export", "function", "import", "segment", "function", "string", "user" };
+    static const char* const labels[NAME_KIND_COUNT] = { "entry", "export", "function", "import", "segment", "function", "string", "user", "crypto" };
     return kind < NAME_KIND_COUNT ? labels[kind] : "?";
 }
 

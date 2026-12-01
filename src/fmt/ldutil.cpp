@@ -1,5 +1,7 @@
 #include "fmt/ldutil.h"
+#include "core/arena.h"
 #include "core/sort.h"
+#include "core/vec.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +16,21 @@ void img_warn(Image* img, const char* fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(p, cap, fmt, ap);
     va_end(ap);
+}
+
+void ld_set_fixups(Image* img, Arena* arena, Vec<ObjFixup>* fixups) {
+    const u32 n = fixups->count;
+    if (n) {
+        ObjFixup* tmp = (ObjFixup*)malloc((size_t)n * sizeof(ObjFixup));
+        if (tmp) radix_sort(fixups->data, tmp, n, [](const ObjFixup& f) { return f.site; });
+        free(tmp);
+        img->fixups = arena_push_array<ObjFixup>(arena, n);
+        if (img->fixups) {
+            memcpy(img->fixups, fixups->data, (size_t)n * sizeof(ObjFixup));
+            img->fixup_count = n;
+        }
+    }
+    vec_free(fixups);
 }
 
 u32 ld_sort_unique(Rva* v, u32 n) {

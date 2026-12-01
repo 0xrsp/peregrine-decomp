@@ -12,7 +12,7 @@ struct LayoutCtx {
     u32 n;
     u32 max_elems;
 };
-}  // namespace
+}   // namespace
 
 static void walk(LayoutCtx* c, u32 type, u32 off, u32 name, u32 index, u16 depth, u8 bo, u8 bw) {
     const TypeTable* t = c->t;

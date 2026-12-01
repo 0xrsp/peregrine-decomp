@@ -1,0 +1,475 @@
+// Decompiler and IL panels (M7, decomp/decomp.h). One worker thread owns a Decompiler (one per thread) and decompiles
+// the function under the active listing's cursor; results (C tokens + the three IL levels) are cached per
+// (analysis, function). Before the UI frees a generation, g_before_free_analysis waits for the worker to let go.
+//
+// Decompiler panel: Tab / F5 from the listing, C tokens colored by kind, click a token to highlight its uses
+// (variables by id, names by address), double-click / Enter follows names, N renames functions / globals (variables:
+// g_decomp_rename_var, M8), `;` adds a decompiler comment (shown as `// ...`), Up / Down / Left / Right move a line /
+// token cursor, Ctrl+C copies the line. A label token at the listing's cursor marks its line (sync both ways).
+#include "app/theme.h"
+#include "app/ui.h"
+#include "decomp/decomp.h"
+#include "imgui.h"
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+bool (*g_decomp_rename_var)(Rva func, u32 var, const char* name);
+
+namespace {
+struct DcResult {
+    const Analysis* an;
+    u32 func;
+    bool ok;
+    DecompOut out;
+    Vec<u32> line_first;        // token index where each line starts (one extra entry = token count)
+    Vec<u32> il_lines[3];       // byte offset of each IL line
+    u32 stamp;
+};
+
+struct DcWorker {
+    HANDLE thread, wake;
+    SRWLOCK lock;               // job / done slots
+    SRWLOCK work;               // held while decompiling (and while the UI drops an analysis)
+    bool started, quit;
+    bool has_job;
+    const Analysis* job_an;
+    u32 job_func;
+    DcResult* done;             // finished, not yet taken by the UI
+    Decompiler dc;
+    const Analysis* dc_an;      // what `dc` was initialized for
+    bool dc_ok;
+};
+
+struct DcView {
+    i32 line, tok;              // cursor: line / token index in the line (-1 = none)
+    u32 hl_kind;                // highlight: token class + ref, or text
+    u32 hl_ref;
+    char hl_text[64];
+    bool scroll;                // bring the cursor line into view
+    const DcResult* shown;
+    u8 il_level;
+};
+}  // namespace
+
+static constexpr u32 CACHE = 8;
+static DcWorker s_w;
+static DcResult* s_cache[CACHE];
+static u32 s_stamp;
+static DcView s_v = { -1, -1 };
+
+static void result_free(DcResult* r) {
+    if (!r) return;
+    decomp_out_free(&r->out);
+    vec_free(&r->line_first);
+    for (u32 i = 0; i < 3; ++i) vec_free(&r->il_lines[i]);
+    free(r);
+}
+
+static DWORD WINAPI worker(void*) {
+    for (;;) {
+        WaitForSingleObject(s_w.wake, INFINITE);
+        AcquireSRWLockExclusive(&s_w.lock);
+        const bool quit = s_w.quit, has = s_w.has_job;
+        const Analysis* an = s_w.job_an;
+        const u32 func = s_w.job_func;
+        s_w.has_job = false;
+        ReleaseSRWLockExclusive(&s_w.lock);
+        if (quit) break;
+        if (!has) continue;
+        AcquireSRWLockExclusive(&s_w.work);
+        DcResult* r = (DcResult*)calloc(1, sizeof(DcResult));
+        if (r && an) {
+            if (an != s_w.dc_an) {
+                if (s_w.dc_ok) decomp_free(&s_w.dc);
+                DecompOptions opt = {};
+                s_w.dc_ok = decomp_init(&s_w.dc, an, &opt);
+                s_w.dc_an = an;
+            }
+            r->an = an;
+            r->func = func;
+            r->ok = s_w.dc_ok && decomp_function(&s_w.dc, func, DF_IL_LIFTED | DF_IL_SSA | DF_IL_FINAL, &r->out);
+        }
+        ReleaseSRWLockExclusive(&s_w.work);
+        AcquireSRWLockExclusive(&s_w.lock);
+        result_free(s_w.done);              // never taken (the UI moved on)
+        s_w.done = r;
+        ReleaseSRWLockExclusive(&s_w.lock);
+        session_notify();
+    }
+    return 0;
+}
+
+// The UI is about to free `a`: wait for a running decompile, drop the Decompiler, jobs and results that use it.
+static void before_free(const Analysis* a) {
+    if (!s_w.started) return;
+    AcquireSRWLockExclusive(&s_w.work);
+    if (s_w.dc_an == a) {
+        if (s_w.dc_ok) decomp_free(&s_w.dc);
+        s_w.dc_ok = false;
+        s_w.dc_an = nullptr;
+    }
+    ReleaseSRWLockExclusive(&s_w.work);
+    AcquireSRWLockExclusive(&s_w.lock);
+    if (s_w.job_an == a) s_w.has_job = false;
+    if (s_w.done && s_w.done->an == a) { result_free(s_w.done); s_w.done = nullptr; }
+    ReleaseSRWLockExclusive(&s_w.lock);
+    for (u32 i = 0; i < CACHE; ++i)
+        if (s_cache[i] && s_cache[i]->an == a) {
+            if (s_v.shown == s_cache[i]) s_v.shown = nullptr;
+            result_free(s_cache[i]);
+            s_cache[i] = nullptr;
+        }
+}
+
+static void start() {
+    if (s_w.started) return;
+    s_w.lock = SRWLOCK_INIT;
+    s_w.work = SRWLOCK_INIT;
+    s_w.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    s_w.thread = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
+    s_w.started = s_w.wake && s_w.thread;
+    g_before_free_analysis = before_free;
+}
+
+void decomp_ui_shutdown() {
+    if (!s_w.started) return;
+    AcquireSRWLockExclusive(&s_w.lock);
+    s_w.quit = true;
+    ReleaseSRWLockExclusive(&s_w.lock);
+    SetEvent(s_w.wake);
+    WaitForSingleObject(s_w.thread, INFINITE);
+    CloseHandle(s_w.thread);
+    CloseHandle(s_w.wake);
+    if (s_w.dc_ok) decomp_free(&s_w.dc);
+    result_free(s_w.done);
+    for (u32 i = 0; i < CACHE; ++i) { result_free(s_cache[i]); s_cache[i] = nullptr; }
+    g_before_free_analysis = nullptr;
+    s_w = {};
+}
+
+static void index_lines(DcResult* r) {
+    const Vec<DcTok>& t = r->out.toks;
+    vec_push(&r->line_first, 0u);
+    for (u32 i = 0; i < t.count; ++i)
+        if (t.data[i].kind == DTK_NEWLINE) vec_push(&r->line_first, i + 1);
+    if (r->line_first.data[r->line_first.count - 1] != t.count) vec_push(&r->line_first, t.count);
+    for (u32 l = 0; l < 3; ++l) {
+        const Vec<char>& il = r->out.il[l];
+        vec_push(&r->il_lines[l], 0u);
+        for (u32 i = 0; i < il.count; ++i)
+            if (il.data[i] == '\n' && i + 1 < il.count) vec_push(&r->il_lines[l], i + 1);
+    }
+}
+
+// The cached result for (a, f), else queue it. Takes a finished result from the worker first.
+static const DcResult* result_for(const Analysis* a, u32 f) {
+    start();
+    AcquireSRWLockExclusive(&s_w.lock);
+    DcResult* done = s_w.done;
+    s_w.done = nullptr;
+    ReleaseSRWLockExclusive(&s_w.lock);
+    if (done) {
+        index_lines(done);
+        u32 slot = 0;
+        for (u32 i = 0; i < CACHE; ++i) {
+            if (!s_cache[i]) { slot = i; break; }
+            if (s_cache[i]->stamp < s_cache[slot]->stamp) slot = i;
+        }
+        if (s_cache[slot] == s_v.shown) s_v.shown = nullptr;
+        result_free(s_cache[slot]);
+        s_cache[slot] = done;
+        done->stamp = ++s_stamp;
+    }
+    for (u32 i = 0; i < CACHE; ++i)
+        if (s_cache[i] && s_cache[i]->an == a && s_cache[i]->func == f) {
+            s_cache[i]->stamp = ++s_stamp;
+            return s_cache[i];
+        }
+    AcquireSRWLockExclusive(&s_w.lock);
+    if (!(s_w.has_job && s_w.job_an == a && s_w.job_func == f)) {
+        s_w.has_job = true;
+        s_w.job_an = a;
+        s_w.job_func = f;
+        SetEvent(s_w.wake);
+    }
+    ReleaseSRWLockExclusive(&s_w.lock);
+    return nullptr;
+}
+
+// Function of the active listing's cursor, or NONE.
+static u32 current_func(Session** out) {
+    Session* s = ui_ses();
+    Nav* nv = ui_nav();
+    *out = s;
+    if (!s || !s->an || !nv) return NONE;
+    return an_func_containing(s->an, nv->cursor);
+}
+
+const char* decomp_ui_state() {
+    static char buf[200];
+    const DcResult* r = s_v.shown;
+    snprintf(buf, sizeof(buf), "decomp: func=%d tokens=%u lines=%u ok=%d line=%d tok=%d hl=\"%s\"", r ? (int)r->func : -1,
+             r ? r->out.toks.count : 0, r && r->line_first.count ? r->line_first.count - 1 : 0, r ? r->ok : 0, s_v.line, s_v.tok, s_v.hl_text);
+    return buf;
+}
+
+// ---- tokens ----
+
+static bool names_address(const DcTok& t) {
+    return (t.kind == DTK_FUNC || t.kind == DTK_GLOBAL || t.kind == DTK_LABEL) && t.ref != NONE;
+}
+
+static ImU32 color_of(u8 kind) {
+    switch (kind) {
+        case DTK_KEYWORD: return g_syn.keyword;
+        case DTK_TYPE: return g_syn.reg;
+        case DTK_VAR: return g_syn.text;
+        case DTK_PARAM: return g_syn.label;
+        case DTK_FUNC: return g_syn.func;
+        case DTK_GLOBAL: return g_syn.name;
+        case DTK_NUMBER: return g_syn.num;
+        case DTK_STRING: return g_syn.string;
+        case DTK_LABEL: return g_syn.label;
+        case DTK_COMMENT: return g_syn.comment;
+        default: return g_syn.faint;
+    }
+}
+
+// Display text: user names for addresses (the decompiler prints the analysis names).
+static const char* tok_text(const Session* s, const DcResult* r, const DcTok& t, char* buf, u32 cap) {
+    if (names_address(t) && s && s->an == r->an)
+        if (const char* n = db_user_name(&s->db, t.ref)) return n;
+    (void)buf;
+    (void)cap;
+    return decomp_tok_text(&r->out, &t);
+}
+
+static bool hl_match(const DcResult* r, const DcTok& t, const char* text) {
+    if (!s_v.hl_text[0]) return false;
+    if (t.kind == DTK_VAR || t.kind == DTK_PARAM) return s_v.hl_kind == 1 && t.ref == s_v.hl_ref;
+    if (names_address(t)) return s_v.hl_kind == 2 && t.ref == s_v.hl_ref;
+    (void)r;
+    return s_v.hl_kind == 0 && t.kind != DTK_PUNCT && t.kind != DTK_SPACE && !strcmp(text, s_v.hl_text);
+}
+
+static void set_highlight(const DcResult* r, const DcTok& t, const char* text) {
+    if (t.kind == DTK_PUNCT || t.kind == DTK_SPACE || t.kind == DTK_NEWLINE || t.kind == DTK_COMMENT) { s_v.hl_text[0] = 0; return; }
+    s_v.hl_kind = (t.kind == DTK_VAR || t.kind == DTK_PARAM) ? 1 : names_address(t) ? 2 : 0;
+    s_v.hl_ref = t.ref;
+    strncpy_s(s_v.hl_text, text, _TRUNCATE);
+    (void)r;
+}
+
+// The selectable tokens of a line (not spaces / punctuation / newlines).
+static bool selectable(const DcTok& t) {
+    return t.kind != DTK_SPACE && t.kind != DTK_NEWLINE && t.kind != DTK_PUNCT;
+}
+
+static const DcTok* cursor_tok(const DcResult* r) {
+    if (!r || s_v.line < 0 || (u32)s_v.line + 1 >= r->line_first.count || s_v.tok < 0) return nullptr;
+    const u32 i = r->line_first.data[s_v.line] + (u32)s_v.tok;
+    return i < r->line_first.data[s_v.line + 1] ? &r->out.toks.data[i] : nullptr;
+}
+
+// The address a line stands for: its first name token (labels, calls), else the function start.
+static Rva line_rva(const DcResult* r, u32 line) {
+    if (line + 1 < r->line_first.count)
+        for (u32 i = r->line_first.data[line]; i < r->line_first.data[line + 1]; ++i)
+            if (r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref != NONE) return r->out.toks.data[i].ref;
+    return r->an->funcs[r->func].start;
+}
+
+// ---- panels ----
+
+void decomp_view_draw() {
+    if (!ui_begin_panel(PANEL_DECOMP)) return;
+    Session* s;
+    const u32 f = current_func(&s);
+    if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
+    if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
+    const DcResult* r = result_for(s->an, f);
+    if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
+    if (r != s_v.shown) { s_v.shown = r; s_v.line = -1; s_v.tok = -1; }
+    if (!r->ok) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
+    char name[256];
+    ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out.stats.ms_total,
+                        r->out.stats.insns, r->out.stats.vars, r->out.warn[0] ? "  " : "", r->out.warn);
+    if (const char* c = db_comment_at(&s->db, s->an->funcs[f].start, CMT_DECOMP))
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(g_syn.comment), "// %s", c);
+    ImGui::PushFont(ui_mono(), 0.0f);
+    const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
+    const Nav* nv = ui_nav();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));     // lines back to back, like the listing
+    const bool child = ImGui::BeginChild("##c", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PopStyleVar();
+    if (child) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        const u32 lines = r->line_first.count ? r->line_first.count - 1 : 0;
+        ImGuiListClipper clip;
+        clip.Begin((int)lines, lh);
+        if (s_v.scroll && s_v.line >= 0) clip.IncludeItemByIndex(s_v.line);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        char buf[256];
+        while (clip.Step()) {
+            for (int ln = clip.DisplayStart; ln < clip.DisplayEnd; ++ln) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const u32 a = r->line_first.data[ln], b = r->line_first.data[ln + 1];
+                // The listing's cursor on this line's label: sync from the listing.
+                bool at_cursor = ln == s_v.line;
+                for (u32 i = a; i < b && !at_cursor; ++i)
+                    at_cursor = r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref == nv->cursor;
+                const f32 w = ImGui::GetContentRegionAvail().x;
+                if (at_cursor) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + lh), g_syn.cursor_bg);
+                f32 x = p.x;
+                i32 hit = -1;
+                u32 k = 0;
+                for (u32 i = a; i < b; ++i, ++k) {
+                    const DcTok& t = r->out.toks.data[i];
+                    if (t.kind == DTK_NEWLINE) break;
+                    const char* text = tok_text(s, r, t, buf, sizeof(buf));
+                    const f32 tw = (f32)strlen(text) * cw;
+                    if (selectable(t) && mouse.y >= p.y && mouse.y < p.y + lh && mouse.x >= x && mouse.x < x + tw && ImGui::IsWindowHovered()) hit = (i32)k;
+                    if (ln == s_v.line && (i32)k == s_v.tok) dl->AddRectFilled(ImVec2(x - 1, p.y), ImVec2(x + tw + 1, p.y + lh), g_syn.token_bg, 2.0f);
+                    else if (hl_match(r, t, text)) dl->AddRectFilled(ImVec2(x - 1, p.y), ImVec2(x + tw + 1, p.y + lh), g_syn.highlight_bg, 2.0f);
+                    dl->AddText(ImVec2(x, p.y + 1), color_of(t.kind), text);
+                    x += tw;
+                }
+                const Rva lr = line_rva(r, (u32)ln);
+                if (lr != s->an->funcs[f].start)
+                    if (const char* c = db_comment_at(&s->db, lr, CMT_DECOMP)) {
+                        snprintf(buf, sizeof(buf), "  // %s", c);
+                        dl->AddText(ImVec2(x, p.y + 1), g_syn.comment, buf);
+                        x += strlen(buf) * cw;
+                    }
+                ImGui::Dummy(ImVec2(x - p.x + cw, lh));
+                if (s_v.scroll && ln == s_v.line) { ImGui::SetScrollHereY(0.3f); s_v.scroll = false; }
+                if (hit >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    s_v.line = ln;
+                    s_v.tok = hit;
+                    const DcTok& t = r->out.toks.data[a + hit];
+                    set_highlight(r, t, tok_text(s, r, t, buf, sizeof(buf)));
+                    if (t.kind == DTK_LABEL && t.ref != NONE) ui_select(t.ref);     // sync to the listing
+                }
+                if (hit >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    const DcTok& t = r->out.toks.data[a + hit];
+                    if (names_address(t)) ui_navigate(t.ref);
+                }
+                if (hit >= 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+                    const DcTok& t = r->out.toks.data[a + hit];
+                    if (names_address(t)) listing_preview_tooltip(t.ref);
+                }
+            }
+        }
+        s_v.scroll = false;
+        ImGui::PopStyleVar();
+    }
+    ImGui::EndChild();
+    ImGui::PopFont();
+    ImGui::End();
+}
+
+bool decomp_ui_command(u8 cmd) {
+    const DcResult* r = s_v.shown;
+    Session* s = ui_ses();
+    switch (cmd) {
+        case CMD_TOGGLE_DECOMP: {
+            const Doc* d = ui_doc();
+            ui_focus_panel((u8)(PANEL_LISTING + (d ? d->active : 0)));
+            if (Nav* nv = ui_nav()) nv->scroll = SCROLL_CENTER;
+            return true;
+        }
+        default: break;
+    }
+    if (!r || !r->ok || !s || s->an != r->an) return false;
+    const i32 lines = (i32)r->line_first.count - 1;
+    auto line_len = [&](i32 l) { return (i32)(r->line_first.data[l + 1] - r->line_first.data[l]); };
+    auto move_line = [&](i32 to) {
+        s_v.line = to < 0 ? 0 : to >= lines ? lines - 1 : to;
+        s_v.tok = -1;
+        s_v.scroll = true;
+    };
+    switch (cmd) {
+        case CMD_UP: move_line(s_v.line - 1); return true;
+        case CMD_DOWN: move_line(s_v.line + 1); return true;
+        case CMD_PAGE_UP: move_line(s_v.line - 20); return true;
+        case CMD_PAGE_DOWN: move_line(s_v.line + 20); return true;
+        case CMD_HOME: case CMD_FIRST: move_line(0); return true;
+        case CMD_END: case CMD_LAST: move_line(lines - 1); return true;
+        case CMD_LEFT:
+        case CMD_RIGHT: {
+            if (s_v.line < 0) move_line(0);
+            const i32 dir = cmd == CMD_RIGHT ? 1 : -1;
+            for (i32 k = s_v.tok + dir; k >= 0 && k < line_len(s_v.line); k += dir) {
+                const DcTok& t = r->out.toks.data[r->line_first.data[s_v.line] + k];
+                if (!selectable(t)) continue;
+                s_v.tok = k;
+                char buf[256];
+                set_highlight(r, t, tok_text(s, r, t, buf, sizeof(buf)));
+                break;
+            }
+            return true;
+        }
+        case CMD_FOLLOW: {
+            const DcTok* t = cursor_tok(r);
+            if (t && names_address(*t)) ui_navigate(t->ref);
+            return true;
+        }
+        case CMD_RENAME: {
+            const DcTok* t = cursor_tok(r);
+            if (t && (t->kind == DTK_FUNC || t->kind == DTK_GLOBAL) && t->ref != NONE) edit_ui_open_popup(EP_RENAME, t->ref);
+            else if (t && (t->kind == DTK_VAR || t->kind == DTK_PARAM)) {
+                if (!g_decomp_rename_var) ui_status("Variable names come with the decompiler's M8 (no storage yet).");
+            } else edit_ui_open_popup(EP_RENAME, r->an->funcs[r->func].start);
+            return true;
+        }
+        case CMD_COMMENT: case CMD_COMMENT_PRE:
+            edit_ui_open_popup(EP_COMMENT_DECOMP, line_rva(r, s_v.line < 0 ? 0 : (u32)s_v.line));
+            return true;
+        case CMD_COPY: {
+            if (s_v.line < 0) return true;
+            char text[2048], buf[256];
+            u32 n = 0;
+            for (u32 i = r->line_first.data[s_v.line]; i < r->line_first.data[s_v.line + 1] && n + 1 < sizeof(text); ++i) {
+                const DcTok& t = r->out.toks.data[i];
+                if (t.kind == DTK_NEWLINE) break;
+                n += (u32)snprintf(text + n, sizeof(text) - n, "%s", tok_text(s, r, t, buf, sizeof(buf)));
+            }
+            ui_copy_text(text);
+            return true;
+        }
+        default: return false;
+    }
+}
+
+void il_view_draw() {
+    if (!ui_begin_panel(PANEL_IL)) return;
+    Session* s;
+    const u32 f = current_func(&s);
+    if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
+    if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
+    const DcResult* r = result_for(s->an, f);
+    if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
+    static const char* const levels[3] = { "Lifted", "SSA + optimized", "Final" };
+    for (u8 l = 0; l < 3; ++l) {
+        if (l) ImGui::SameLine();
+        if (ImGui::RadioButton(levels[l], s_v.il_level == l)) s_v.il_level = l;
+    }
+    const Vec<char>& il = r->out.il[s_v.il_level];
+    const Vec<u32>& lines = r->il_lines[s_v.il_level];
+    ImGui::PushFont(ui_mono(), 0.0f);
+    if (ImGui::BeginChild("##il", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar)) {
+        ImGuiListClipper clip;
+        clip.Begin(il.count ? (int)lines.count : 0);
+        while (clip.Step())
+            for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+                const u32 a = lines.data[i], b = (u32)i + 1 < lines.count ? lines.data[i + 1] - 1 : il.count;
+                ImGui::TextUnformatted(il.data + a, il.data + (b > a ? b : a));
+            }
+    }
+    ImGui::EndChild();
+    ImGui::PopFont();
+    ImGui::End();
+}

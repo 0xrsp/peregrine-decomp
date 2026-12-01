@@ -33,9 +33,14 @@ typedef bool (*DecompProtoFn)(void* user, Rva target, const char* name, DecompPr
 // to fall back to the analysis name.
 typedef const char* (*DecompNameFn)(void* user, Rva rva, bool func, char* buf, u32 cap);
 
+// User name of a decompiler variable (renamed in the GUI / by an agent), keyed by the function and the variable's
+// automatic name ("v3", "a1", "var_18"); null keeps the automatic name.
+typedef const char* (*DecompVarNameFn)(void* user, Rva func, const char* auto_name);
+
 struct DecompOptions {
     DecompProtoFn proto;
     DecompNameFn name;
+    DecompVarNameFn var_name;
     void* user;                     // passed to proto / name
     bool no_idioms;                 // keep magic divisions / cookie checks (debugging)
 };

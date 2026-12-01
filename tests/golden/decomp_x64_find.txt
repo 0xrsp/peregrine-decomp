@@ -1,17 +1,17 @@
 # decomp_x64_o2.exe: decompile dc_find
-int dc_find(__int64 a1, int a2, int a3)
+int dc_find(__int64 p, int n, int key)
 {
     unsigned __int64 v1;
     unsigned __int64 v2;
     int v3;
 
-    if (a2 > 0) {
-        v1 = (unsigned __int64)(unsigned int)a2;
+    if (n > 0) {
+        v1 = (unsigned __int64)(unsigned int)n;
         v2 = 0;
 
         do {
-            v3 = *(int *)(a1 + v2 * 4);
-            if (v3 == a3) goto loc_140001477;
+            v3 = *(int *)(p + v2 * 4);
+            if (v3 == key) goto loc_140001477;
             if (v3 < 0) break;
             v2 = v2 + 1;
         } while (v2 < v1);

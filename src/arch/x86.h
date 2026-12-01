@@ -50,6 +50,8 @@ u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 c
 u64 x86_rm_cs_base(u64 linear);
 // jmp / call ptr16:16: the new CS (seg) and IP (off); false for every other instruction.
 bool x86_far_target(Arch arch, const u8* code, u32 avail, u16* seg, u32* off);
+// jmp / call far [mem] (m16:16 / m16:32 operand): the slot holds offset + segment.
+bool x86_far_indirect(Arch arch, const u8* code, u32 avail);
 
 // Returns the name for an absolute address, or null to print the number.
 typedef const char* (*SymbolizeFn)(void* user, u64 va);
@@ -57,6 +59,8 @@ typedef const char* (*SymbolizeFn)(void* user, u64 va);
 // Intel-syntax text of the instruction at `va`; addresses are passed through `sym` (may be null).
 // Returns the length decoded (0: "db XX" was written instead).
 u32 x86_format(Arch arch, const u8* code, u32 avail, u64 va, char* buf, u32 cap, SymbolizeFn sym, void* user);
+// Same with the instruction's code segment base for x86-16 (an_cs_base; X86_CS_UNKNOWN = 64 KiB window rule).
+u32 x86_format_cs(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* buf, u32 cap, SymbolizeFn sym, void* user);
 
 const char* x86_mnemonic_name(u16 mnemonic);
 
@@ -83,6 +87,9 @@ bool x86_reg_use(Arch arch, const u8* code, u32 avail, X86RegUse* out);
 // If the instruction is `mov <reg / mem>, imm` or `push imm` with an immediate of at least 32 bits, stores it (an
 // address candidate in images without relocations) and returns true.
 bool x86_imm_operand(Arch arch, const u8* code, u32 avail, u64* imm);
+// Constants of any instruction (crypto constant scan): immediates of 32 / 64 bits and large memory displacements
+// (`lea r, [r + K]`). Returns how many were stored (at most max).
+u32 x86_imm_values(Arch arch, const u8* code, u32 avail, u64* out, u32 max);
 // Register effects of one instruction, for small data-flow matchers (ObjC selector tracking, ...). GPRs are
 // numbered 0..15 (rax / eax = 0 ... r15 = 15) whatever the width; 0xFF = none.
 struct X86RegOps {

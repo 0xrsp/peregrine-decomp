@@ -14,11 +14,11 @@ static const u32 k_version = 1;
 
 // Only the tables are stored; the name indices and the by-value order are rebuilt on load (a few ms for the
 // Win32 library), which keeps the bundled archives small.
-namespace {
 enum TableId : u32 {
     TBL_TYPES = 1, TBL_MEMBERS, TBL_PARAMS, TBL_CONSTS, TBL_DECLS, TBL_POOL, TBL_COUNT
 };
 
+namespace {
 struct PgtHeader {                  // 96 B
     char magic[8];
     u32 version;
@@ -28,7 +28,9 @@ struct PgtHeader {                  // 96 B
     u64 file_size;
     char name[64];
 };
+}   // namespace
 
+namespace {
 struct PgtDir {                     // 32 B
     u32 id;
     u32 elem_size;
@@ -36,7 +38,7 @@ struct PgtDir {                     // 32 B
     u64 count;
     u64 reserved;
 };
-}  // namespace
+}   // namespace
 
 static void set_err(char* err, u32 cap, const char* msg) {
     if (err && cap) snprintf(err, cap, "%s", msg);
@@ -110,7 +112,7 @@ struct Blob {
     const u8* data;
     u64 count;
 };
-}  // namespace
+}   // namespace
 
 // By-value containment (typedef / qualifier / array / enum base, struct / union members) must be acyclic.
 static bool acyclic(const Type* types, u32 n, const Member* members) {
@@ -308,7 +310,7 @@ struct CopyCtx {
     u32* memo;
     Vec<u32> queue;         // src records whose dst shells still need their definition
 };
-}  // namespace
+}   // namespace
 
 static u32 copy_type(CopyCtx* c, u32 id, bool complete, u32 depth);
 

@@ -192,7 +192,7 @@ bool export_json(const Analysis* a, const JsonExportOpts* o, OutBuf* out) {
             jw_open(&w, nullptr, '{');
             jw_hex(&w, "va", base + fn.start);
             jw_hex(&w, "end", base + fn.end);
-            jw_str(&w, "name", an_func_name(a, f, name, sizeof(name)));
+            jw_str(&w, "name", ex_func_name(o->names, a, f, name, sizeof(name)));
             jw_str(&w, "flags", func_flag_letters(fn.flags, buf, sizeof(buf)));
             jw_u64(&w, "blocks", fn.block_count);
             jw_u64(&w, "instructions", fn.insn_count);
@@ -284,7 +284,7 @@ bool export_json(const Analysis* a, const JsonExportOpts* o, OutBuf* out) {
         for (u32 i = 0; i < runs.count && i < o->top_referenced; ++i) {
             jw_open(&w, nullptr, '{');
             jw_hex(&w, "va", base + runs.data[i].to);
-            const char* nm = an_name_at(a, runs.data[i].to, name, sizeof(name));
+            const char* nm = ex_name_at(o->names, a, runs.data[i].to, name, sizeof(name));
             if (!nm) {
                 const Import* im = export_import_at(img, runs.data[i].to);
                 nm = im ? im->name : nullptr;

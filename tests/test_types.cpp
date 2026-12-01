@@ -96,13 +96,15 @@ struct ClangLine {
     u32 width;
     bool bitfield;
 };
+}   // namespace
 
+namespace {
 struct ClangRec {
     char name[64];
     u32 size, align;
     u32 first, count;
 };
-}  // namespace
+}   // namespace
 
 static void parse_dump(const char* text, Vec<ClangRec>* recs, Vec<ClangLine>* lines) {
     const char* p = text;

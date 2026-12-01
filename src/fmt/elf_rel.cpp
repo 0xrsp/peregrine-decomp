@@ -233,6 +233,7 @@ static void apply_relocs(ElfCtx* c, RelLayout* L) {
     const bool x64 = img->arch == ARCH_X64;
     const u64 GOT = img->base + L->got;
     u32 bad = 0;
+    Vec<ObjFixup> fixups = {};
     for_rel_sections(c, L, [&](u32 r, u32 t, bool rela) {
         const View tab = elf_section_view(c, r);
         const u64 n = tab.n / elf_rel_size(c, rela);
@@ -314,8 +315,12 @@ static void apply_relocs(ElfCtx* c, RelLayout* L) {
             if (pc) v -= img->base + P;
             write_sized(img, P, v, width);
             if (ptr_site && L->sym_mapped[rel.sym]) vec_push(&c->relocs, P);
+            const u64 T = L->sym_va[rel.sym];
+            vec_push(&fixups, ObjFixup{ P, what == 0 && L->sym_mapped[rel.sym] && T >= img->base && T - img->base < img->mem_size
+                                               ? (Rva)(T - img->base) : RVA_NONE, (u8)width, (u8)pc });
         }
     });
+    ld_set_fixups(img, c->arena, &fixups);
     if (bad) img_warn(img, "%u malformed relocations", bad);
     if (c->info->reloc_unsupported) img_warn(img, "%u relocations of unsupported types", c->info->reloc_unsupported);
 }

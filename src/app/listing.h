@@ -4,7 +4,7 @@
 // header lines in front of them: segment headers, function separators, labels (sub_ / loc_ / names) and their
 // xrefs. No ImGui in here (the tests compile it).
 //
-// Line index: the address space is cut into chunks of ~LISTING_CHUNK_LINES lines (chunk = rva -> first line),
+// LsLine index: the address space is cut into chunks of ~LISTING_CHUNK_LINES lines (chunk = rva -> first line),
 // built once per analysis generation on the worker thread. The lines of a chunk are generated on demand into a
 // small cache (item generation is deterministic from any item start), so a lookup — line -> item, address ->
 // line — costs two binary searches plus at most one chunk walk, for any binary size.
@@ -23,7 +23,7 @@ enum ListingLineKind : u8 {
     LK_BLANK,
     LK_RULE,                // function separator (drawn as a rule)
     LK_LABEL,               // "sub_xxx:" — the item's name
-    LK_XREF,                // one reference to the item (Line.sub = index among the item's xrefs)
+    LK_XREF,                // one reference to the item (LsLine.sub = index among the item's xrefs)
     LK_XREF_MORE,           // "; ... N more"
     LK_COMMENT,             // a user comment line above the item (sub: line index, | 0x80 = function comment)
     // Item lines: one per item, the line a cursor sits on.
@@ -33,7 +33,7 @@ enum ListingLineKind : u8 {
 };
 inline bool lk_is_item(u8 kind) { return kind >= LK_INSN; }
 
-struct Line {
+struct LsLine {
     Rva rva;                // the item's start
     u32 size;               // the item's size in bytes
     u8 kind;                // ListingLineKind
@@ -71,7 +71,7 @@ struct OvBin {
 struct ListingCacheEntry {
     u32 chunk;              // NONE = empty
     u32 stamp;
-    Line lines[LISTING_CHUNK_MAX];
+    LsLine lines[LISTING_CHUNK_MAX];
 };
 
 struct ListingIndex {
@@ -101,7 +101,7 @@ void listing_free(ListingIndex* ix);
 // Re-counts the lines with ix->db (after user edits); keeps the overview data. False when out of memory.
 bool listing_recount(ListingIndex* ix);
 
-const Line* listing_line(ListingIndex* ix, u32 line);      // null past the end
+const LsLine* listing_line(ListingIndex* ix, u32 line);      // null past the end
 // Item line of the item containing `rva` (or the next item when rva is outside every segment); NONE if empty.
 u32 listing_line_of(ListingIndex* ix, Rva rva);
 // Item line at or after (dir > 0) / at or before (dir < 0) `line`; NONE if none.
@@ -116,12 +116,12 @@ Rva listing_rva_of_offset(const ListingIndex* ix, u64 off);
 // ---- line text ----
 
 enum LsTokKind : u8 {
-    TK_ADDR, TK_BYTES, TK_MNEMONIC, TK_CALL, TK_JUMP, TK_RET, TK_TRAP, TK_REG, TK_NUM, TK_NAME, TK_FUNC, TK_LABEL,
-    TK_IMPORT, TK_STRING, TK_COMMENT, TK_KEYWORD, TK_PUNCT, TK_SEGMENT, TK_PATCH /* patched item: address + bytes */, TK_COUNT
+    LT_ADDR, LT_BYTES, LT_MNEMONIC, LT_CALL, LT_JUMP, LT_RET, LT_TRAP, LT_REG, LT_NUM, LT_NAME, LT_FUNC, LT_LABEL,
+    LT_IMPORT, LT_STRING, LT_COMMENT, LT_KEYWORD, LT_PUNCT, LT_SEGMENT, LT_PATCH /* patched item: address + bytes */, LT_COUNT
 };
 
 struct LsTok {
-    u16 start, len;         // in LineText.text
+    u16 start, len;         // in LsLineText.text
     u8 kind;                // LsTokKind
     u8 family;              // registers: same family = same register (rax / eax / ax / al); 0 = compare text
     u16 pad;
@@ -131,7 +131,7 @@ struct LsTok {
 constexpr u32 LINE_TEXT_MAX = 480;
 constexpr u32 LINE_TOKS_MAX = 64;
 
-struct LineText {
+struct LsLineText {
     char text[LINE_TEXT_MAX];
     u32 len;
     LsTok toks[LINE_TOKS_MAX];
@@ -143,7 +143,7 @@ struct ListingFormat {
     bool show_bytes;        // opcode bytes column
 };
 
-void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt, LineText* out);
+void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* fmt, LsLineText* out);
 // Register family of a register name (1..), or 0 when it isn't a general / vector register.
 u8 listing_reg_family(const char* s, u32 len);
 // Address -> name for previews / hover: same names the listing prints.

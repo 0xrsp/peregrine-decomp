@@ -2,6 +2,7 @@
 // indirect symbol table (stubs, lazy / non-lazy pointers), classic LC_DYSYMTAB relocations and MH_OBJECT section
 // relocations. Rebases become Image.relocs pointer sites, binds become Import records (slot + dylib + name).
 #include "fmt/macho_internal.h"
+#include "fmt/ldutil.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -476,6 +477,11 @@ void macho_object_relocs(MachoLoader* L) {
     const MachoInfo* mi = L->mi;
     Image* img = L->img;
     u32 bad = 0;
+    Vec<ObjFixup> fixups = {};
+    auto fix = [&](Rva site, u32 length, u64 target, bool pcrel) {
+        const Rva t = target >= img->base && target - img->base < img->mem_size ? (Rva)(target - img->base) : RVA_NONE;
+        vec_push(&fixups, ObjFixup{ site, t, (u8)(1u << length), (u8)pcrel });
+    };
     for (u32 si = 0; si < mi->sect_count; ++si) {
         const MachoSection* s = &mi->sects[si];
         if (!sect_relocs_ok(L, s)) continue;
@@ -494,10 +500,12 @@ void macho_object_relocs(MachoLoader* L) {
                     if (r.ext && !extern_target(L, r.symnum, false, &sb)) { ++bad; continue; }
                     if (a.ext && !extern_target(L, a.symnum, false, &sa)) { ++bad; continue; }
                     if (r.ext || a.ext) patch(L, site, r.length, field(L, site, r.length) + sa - sb);
+                    fix(site, r.length, 0, false);
                     continue;
                 }
                 if (!r.ext) {
                     if (r.type == X86_64_UNSIGNED && r.length == 3 && in_mem(img, site, 8)) vec_push(&L->relocs, site);
+                    fix(site, r.length, 0, r.pcrel);
                     continue;
                 }
                 const bool got = r.type == X86_64_GOT_LOAD || r.type == X86_64_GOT;
@@ -513,6 +521,7 @@ void macho_object_relocs(MachoLoader* L) {
                     }
                 }
                 const u64 A = field(L, site, r.length);
+                fix(site, r.length, got ? 0 : S, r.pcrel);
                 if (r.pcrel) patch(L, site, r.length, S + A - (P + (1u << r.length)));
                 else {
                     patch(L, site, r.length, S + A);
@@ -520,6 +529,7 @@ void macho_object_relocs(MachoLoader* L) {
                 }
             } else {
                 if (r.scattered) {
+                    fix(site, r.length, 0, r.pcrel);
                     if (r.type == GENERIC_SECTDIFF || r.type == GENERIC_LOCAL_SECTDIFF) ++i;   // skip the PAIR
                     else if (r.type == GENERIC_VANILLA && !r.pcrel && r.length == 2 && in_mem(img, site, 4)) vec_push(&L->relocs, site);
                     continue;
@@ -527,14 +537,17 @@ void macho_object_relocs(MachoLoader* L) {
                 if (r.type != GENERIC_VANILLA) continue;
                 if (!r.ext) {
                     if (!r.pcrel && r.length == 2 && in_mem(img, site, 4)) vec_push(&L->relocs, site);
+                    fix(site, r.length, 0, r.pcrel);
                     continue;
                 }
                 u64 S;
                 if (!extern_target(L, r.symnum, false, &S)) { ++bad; continue; }
+                fix(site, r.length, S, r.pcrel);
                 patch(L, site, r.length, field(L, site, r.length) + S);
                 if (!r.pcrel && r.length == 2) vec_push(&L->relocs, site);
             }
         }
     }
     if (bad) mwarn(img, "%u bad relocations", bad);
+    ld_set_fixups(img, L->arena, &fixups);
 }

@@ -582,9 +582,19 @@ const Segment* image_segment_at(const Image* img, Rva rva) {
 
 bool image_read_ptr(const Image* img, Rva rva, u64* out) {
     *out = 0;
-    const u32 size = img->arch == ARCH_X64 ? 8 : 4;
+    const u32 size = image_ptr_size(img);
     if (rva >= img->mem_size || img->mem_size - rva < size) return false;
     memcpy(out, img->mem + rva, size);
+    return true;
+}
+
+bool image_read_far_ptr(const Image* img, Rva rva, u64* linear) {
+    *linear = 0;
+    if (rva >= img->mem_size || img->mem_size - rva < 4) return false;
+    u16 off = 0, seg = 0;
+    memcpy(&off, img->mem + rva, 2);
+    memcpy(&seg, img->mem + rva + 2, 2);
+    *linear = ((u64)seg << 4) + off;
     return true;
 }
 

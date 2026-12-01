@@ -206,7 +206,9 @@ static void load_dynsyms(ElfCtx* c, const Dyn* d) {
 
 // ---- relocations ------------------------------------------------------------------------------------------
 
+namespace {
 enum RelKind : u8 { RK_NONE, RK_ABS, RK_ABS32, RK_PC32, RK_RELATIVE, RK_GOT, RK_IRELATIVE, RK_COPY, RK_SKIP, RK_UNKNOWN };
+}  // namespace
 
 static u8 rel_kind(const ElfCtx* c, u32 type) {
     if (c->img->arch == ARCH_X64) {

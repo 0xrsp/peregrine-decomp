@@ -362,3 +362,63 @@ TEST(test_x86_16_decode, "x86-16 decode rules") {
     char buf[64];
     CHECK(x86_format(ARCH_X86_16, jmp_back, 2, 0x10010, buf, sizeof(buf), nullptr, nullptr) == 2 && strstr(buf, "0xFFF0"));
 }
+
+// Handcrafted real-mode image at 1000:0000: far call into segment 1100 (not 64 KiB aligned), far call through a
+// seg:off slot into segment 1200, a near jump whose 16-bit IP wraps inside segment 1100, a near jump table.
+TEST(test_x86_16_segments, "x86-16 segment tracking") {
+    static u8 img[0x11000];
+    memset(img, 0x90, sizeof(img));
+    const u8 entry[] = {
+        0x9A, 0x10, 0x00, 0x00, 0x11,           // 00 call far 1100:0010 (linear 0x11010)
+        0x2E, 0xFF, 0x1E, 0x40, 0x00,           // 05 call far [cs:0x40] -> 1200:0020 (linear 0x12020)
+        0x83, 0xFB, 0x02,                       // 0A cmp bx, 2
+        0x77, 0x08,                             // 0D ja 0x17
+        0xD1, 0xE3,                             // 0F shl bx, 1
+        0x2E, 0xFF, 0xA7, 0x60, 0x00,           // 11 jmp [cs:bx+0x60]
+        0x90, 0xF4,                             // 16 nop / 17 hlt
+    };
+    memcpy(img, entry, sizeof(entry));
+    const u8 slot[] = { 0x20, 0x00, 0x00, 0x12 };                       // 0x40: far pointer 1200:0020
+    memcpy(img + 0x40, slot, sizeof(slot));
+    const u8 table[] = { 0x70, 0x00, 0x72, 0x00, 0x74, 0x00 };          // 0x60: case targets 0070 / 0072 / 0074
+    memcpy(img + 0x60, table, sizeof(table));
+    const u8 cases[] = { 0xF4, 0x90, 0xF4, 0x90, 0xF4 };
+    memcpy(img + 0x70, cases, sizeof(cases));
+    const u8 seg1100[] = {
+        0xE8, 0x1D, 0x00,                       // 1100:0010 call 0x0030
+        0xE9, 0xE0, 0xFF,                       // 1100:0013 jmp 0xFFF6 (IP wraps: linear 0x20FF6)
+    };
+    memcpy(img + 0x1010, seg1100, sizeof(seg1100));
+    img[0x1030] = 0xCB;                         // 1100:0030 retf
+    img[0x10FF6] = 0xCB;                        // 1100:FFF6 retf
+    const u8 seg1200[] = { 0xB8, 0x34, 0x12, 0xCB };                    // 1200:0020 mov ax, 0x1234 / retf
+    memcpy(img + 0x2020, seg1200, sizeof(seg1200));
+
+    LoadOptions o = {};
+    o.format = FMT_RAW;
+    o.arch = ARCH_X86_16;
+    o.has_base = true;
+    o.base = 0x10000;
+    Program p;
+    char err[256];
+    CHECK(program_open_buffer(&p, img, sizeof(img), "segs", err, sizeof(err), &o));
+    Analysis a;
+    CHECK(analysis_run(&p, &a, nullptr));
+    CHECK(an_func_at(&a, 0x1010) != NONE && an_func_at(&a, 0x2020) != NONE && an_func_at(&a, 0x1030) != NONE);
+    CHECK(an_cs_base(&a, 0) == 0x10000 && an_cs_base(&a, 0x1013) == 0x11000 && an_cs_base(&a, 0x2023) == 0x12000);
+    const u32 j = an_insn_at(&a, 0x1013);
+    CHECK(j != NONE && a.insns[j].target == 0x10FF6 && an_insn_at(&a, 0x10FF6) != NONE);
+    const u32 fc = an_insn_at(&a, 0x05);
+    CHECK(fc != NONE && a.insns[fc].flow == FLOW_CALL && a.insns[fc].target == 0x2020);
+    CHECK(a.stats.switches == 1 && an_insn_at(&a, 0x70) != NONE && an_insn_at(&a, 0x72) != NONE && an_insn_at(&a, 0x74) != NONE);
+    CHECK((a.bytes[0x60] & BF_DATA) && (a.bytes[0x65] & BF_DATA));
+    char buf[128];
+    an_format_insn(&a, 0x1013, buf, sizeof(buf));
+    CHECKF(strstr(buf, "20FF6") != nullptr, "%s", buf);
+    an_format_insn(&a, 0x1010, buf, sizeof(buf));
+    CHECKF(strstr(buf, "11030") != nullptr, "%s", buf);
+    u64 v = 0;
+    CHECK(image_read_ptr(&p.img, 0x60, &v) && v == 0x70 && image_read_far_ptr(&p.img, 0x40, &v) && v == 0x12020);
+    analysis_free(&a);
+    program_close(&p);
+}

@@ -1,6 +1,7 @@
 // Decompiler commands: `decompile` (C, or one IL level with --il) and `il`. Names come from the database (user
 // renames), import prototypes from the bundled type libraries of the image's ABI.
 #include "api/api.h"
+#include "db/db_types.h"
 #include "decomp/decomp.h"
 #include "types/types.h"
 #include <windows.h>
@@ -83,6 +84,22 @@ static bool proto_from_typelib(void* user, Rva target, const char* name, DecompP
     return true;
 }
 
+// Database prototypes first (user prototypes, then the type libraries: db_decomp_proto); the type library adds the
+// C type text of the arguments for variable declarations.
+static bool proto_from_db(void* user, Rva target, const char* name, DecompProto* out) {
+    const DecompEnv* e = (const DecompEnv*)user;
+    if (e->ctx->db && db_decomp_proto(e->ctx->db, target, name, out)) {
+        DecompProto t;
+        memset(&t, 0, sizeof(t));
+        if (proto_from_typelib(user, target, name, &t) && t.nargs == out->nargs) {
+            memcpy(out->arg_type, t.arg_type, sizeof(out->arg_type));
+            memcpy(out->ret_type, t.ret_type, sizeof(out->ret_type));
+        }
+        return true;
+    }
+    return proto_from_typelib(user, target, name, out);
+}
+
 static const char* name_from_db(void* user, Rva rva, bool func, char* buf, u32 cap) {
     const DecompEnv* e = (const DecompEnv*)user;
     const Analysis* a = e->ctx->an;
@@ -112,7 +129,7 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
     if (fi == NONE) return out_error(o, "no function at %016llX", (unsigned long long)ctx_va(ctx, rva));
     DecompEnv env = { ctx, typelibs_for(ctx->prog->img.abi) };
     DecompOptions opt = {};
-    opt.proto = proto_from_typelib;
+    opt.proto = proto_from_db;
     opt.name = name_from_db;
     opt.user = &env;
     Decompiler d;

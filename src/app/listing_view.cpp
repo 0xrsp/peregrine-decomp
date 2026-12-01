@@ -17,42 +17,42 @@
 
 static ImU32 tok_color(u8 kind) {
     switch (kind) {
-        case TK_ADDR: return g_syn.dim;
-        case TK_BYTES: return g_syn.faint;
-        case TK_MNEMONIC: return g_syn.mnemonic;
-        case TK_CALL: return g_syn.call;
-        case TK_JUMP: return g_syn.jump;
-        case TK_RET: return g_syn.ret;
-        case TK_TRAP: return g_syn.trap;
-        case TK_REG: return g_syn.reg;
-        case TK_NUM: return g_syn.num;
-        case TK_NAME: return g_syn.name;
-        case TK_FUNC: return g_syn.func;
-        case TK_LABEL: return g_syn.label;
-        case TK_IMPORT: return g_syn.import;
-        case TK_STRING: return g_syn.string;
-        case TK_COMMENT: return g_syn.comment;
-        case TK_KEYWORD: return g_syn.keyword;
-        case TK_PUNCT: return g_syn.faint;
-        case TK_SEGMENT: return g_syn.segment;
-        case TK_PATCH: return g_syn.patch;
+        case LT_ADDR: return g_syn.dim;
+        case LT_BYTES: return g_syn.faint;
+        case LT_MNEMONIC: return g_syn.mnemonic;
+        case LT_CALL: return g_syn.call;
+        case LT_JUMP: return g_syn.jump;
+        case LT_RET: return g_syn.ret;
+        case LT_TRAP: return g_syn.trap;
+        case LT_REG: return g_syn.reg;
+        case LT_NUM: return g_syn.num;
+        case LT_NAME: return g_syn.name;
+        case LT_FUNC: return g_syn.func;
+        case LT_LABEL: return g_syn.label;
+        case LT_IMPORT: return g_syn.import;
+        case LT_STRING: return g_syn.string;
+        case LT_COMMENT: return g_syn.comment;
+        case LT_KEYWORD: return g_syn.keyword;
+        case LT_PUNCT: return g_syn.faint;
+        case LT_SEGMENT: return g_syn.segment;
+        case LT_PATCH: return g_syn.patch;
         default: return g_syn.text;
     }
 }
 
 // Tokens a click / the token cursor can land on (names, registers, numbers, mnemonics, ...).
 static bool tok_selectable(const LsTok& k) {
-    return k.kind != TK_ADDR && k.kind != TK_BYTES && k.kind != TK_PATCH && k.kind != TK_PUNCT && k.kind != TK_COMMENT;
+    return k.kind != LT_ADDR && k.kind != LT_BYTES && k.kind != LT_PATCH && k.kind != LT_PUNCT && k.kind != LT_COMMENT;
 }
 
-static bool hl_match(const Highlight* hl, const LineText* t, const LsTok& k) {
+static bool hl_match(const Highlight* hl, const LsLineText* t, const LsTok& k) {
     if (!hl->text[0] || !tok_selectable(k)) return false;
     if (hl->family && k.family) return hl->family == k.family;
     if (k.len != strlen(hl->text)) return false;
     return _strnicmp(t->text + k.start, hl->text, k.len) == 0;
 }
 
-static void set_highlight(Nav* nv, const LineText* t, i32 tok) {
+static void set_highlight(Nav* nv, const LsLineText* t, i32 tok) {
     if (tok < 0 || (u32)tok >= t->tok_count || !tok_selectable(t->toks[tok])) {
         nv->hl.text[0] = 0;
         nv->hl.family = 0;
@@ -86,7 +86,7 @@ static Metrics metrics() {
 }
 
 // Draws one formatted line at `pos` (top-left of column 0). `right`: clip x.
-static void draw_line(ImDrawList* dl, ImVec2 pos, f32 right, const Metrics& m, const Line* ln, const LineText* t,
+static void draw_line(ImDrawList* dl, ImVec2 pos, f32 right, const Metrics& m, const LsLine* ln, const LsLineText* t,
                       const Highlight* hl, i32 token_cursor) {
     if (ln->kind == LK_RULE) {
         const f32 y = floorf(pos.y + m.lh * 0.5f) + 0.5f;
@@ -108,11 +108,11 @@ static void draw_line(ImDrawList* dl, ImVec2 pos, f32 right, const Metrics& m, c
 
 // First line of the item that `item_line` belongs to (its header lines: segment, rule, label, xrefs).
 static u32 header_start(ListingIndex* ix, u32 item_line) {
-    const Line* it = listing_line(ix, item_line);
+    const LsLine* it = listing_line(ix, item_line);
     if (!it) return item_line;
     u32 s = item_line;
     while (s > 0) {
-        const Line* p = listing_line(ix, s - 1);
+        const LsLine* p = listing_line(ix, s - 1);
         if (!p || p->rva != it->rva || lk_is_item(p->kind)) break;
         --s;
     }
@@ -135,8 +135,8 @@ void listing_preview_tooltip(Rva rva) {
     }
     constexpr u32 PREVIEW_LINES = 14;
     const ListingFormat fmt = {};
-    static LineText texts[PREVIEW_LINES];
-    static Line lines[PREVIEW_LINES];
+    static LsLineText texts[PREVIEW_LINES];
+    static LsLine lines[PREVIEW_LINES];
     u32 n = 0, cols = 20;
     for (u32 l = start; l < ix->line_count && n < PREVIEW_LINES; ++l) {
         lines[n] = *listing_line(ix, l);
@@ -217,9 +217,9 @@ static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top
     }
     // Visible part of the listing and the cursor.
     auto y_of = [&](Rva rva) { return a.y + floorf((f32)((f64)listing_offset_of(ix, rva) / (f64)ix->byte_count * h)); };
-    const Line* lt = listing_line(ix, top);
+    const LsLine* lt = listing_line(ix, top);
     const u32 last = top + visible < ix->line_count ? top + visible : ix->line_count - 1;
-    const Line* lb = listing_line(ix, last);
+    const LsLine* lb = listing_line(ix, last);
     if (lt && lb) {
         f32 y0 = y_of(lt->rva), y1 = y_of(lb->rva + lb->size);
         if (y1 < y0 + 3.0f) y1 = y0 + 3.0f;
@@ -369,12 +369,12 @@ void listing_view_draw(u32 inst) {
     u32 hit_line = NONE;
     i32 hit_tok = -1;
     Rva hit_ref = RVA_NONE;
-    static LineText t;
+    static LsLineText t;
     u32 max_len = 0;
     for (u32 i = 0; i <= visible; ++i) {
         const u32 line = nv->top + i;
         if (line >= total) break;
-        const Line* ln = listing_line(ix, line);
+        const LsLine* ln = listing_line(ix, line);
         if (!ln) break;
         listing_format(ix, ln, &fmt, &t);
         if (t.len > max_len) max_len = t.len;
@@ -408,7 +408,7 @@ void listing_view_draw(u32 inst) {
 
     // Double-click: follow the token's target, else the instruction's.
     if (dclicked && hit_line != NONE) {
-        const Line* ln = listing_line(ix, hit_line);
+        const LsLine* ln = listing_line(ix, hit_line);
         Rva target = hit_ref;
         if (target == RVA_NONE && ln && ln->kind == LK_INSN) {
             const u32 in = an_insn_at(ix->an, ln->rva);
@@ -444,7 +444,7 @@ static Nav* active_nav(ListingIndex** ix) {
 
 static void move_line(Nav* nv, ListingIndex* ix, u32 line) {
     if (line == NONE) return;
-    const Line* l = listing_line(ix, line);
+    const LsLine* l = listing_line(ix, line);
     if (!l) return;
     if (l->rva != nv->cursor) nv->token = -1;
     nv->cursor = l->rva;
@@ -456,7 +456,7 @@ static void move_token(Nav* nv, ListingIndex* ix, int dir) {
     const u32 line = listing_line_of(ix, nv->cursor);
     if (line == NONE) return;
     const ListingFormat fmt = format_opts();
-    static LineText t;
+    static LsLineText t;
     listing_format(ix, listing_line(ix, line), &fmt, &t);
     i32 k = nv->token;
     if (k >= (i32)t.tok_count) k = -1;
@@ -475,7 +475,7 @@ Rva listing_view_token_target() {
     const u32 line = listing_line_of(ix, nv->cursor);
     if (line == NONE) return RVA_NONE;
     const ListingFormat fmt = format_opts();
-    static LineText t;
+    static LsLineText t;
     listing_format(ix, listing_line(ix, line), &fmt, &t);
     return (u32)nv->token < t.tok_count ? t.toks[nv->token].ref : RVA_NONE;
 }
@@ -530,11 +530,11 @@ void listing_view_command(u8 cmd) {
         case CMD_LEFT: move_token(nv, ix, -1); break;
         case CMD_RIGHT: move_token(nv, ix, 1); break;
         case CMD_FOLLOW: {
-            const Line* l = listing_line(ix, line);
+            const LsLine* l = listing_line(ix, line);
             Rva target = RVA_NONE;
             if (nv->token >= 0) {
                 const ListingFormat fmt = format_opts();
-                static LineText t;
+                static LsLineText t;
                 listing_format(ix, l, &fmt, &t);
                 if ((u32)nv->token < t.tok_count) target = t.toks[nv->token].ref;
             }
@@ -551,7 +551,7 @@ void listing_view_command(u8 cmd) {
         }
         case CMD_COPY: {
             const ListingFormat fmt = format_opts();
-            static LineText t;
+            static LsLineText t;
             listing_format(ix, listing_line(ix, line), &fmt, &t);
             ui_copy_text(t.text);
             break;

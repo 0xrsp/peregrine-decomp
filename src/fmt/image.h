@@ -77,6 +77,15 @@ struct DataRange {
     u32 size;
 };
 
+// A relocation applied while laying out an object file (COFF .obj, ELF .o, Mach-O .o): the patched field and the
+// symbol it refers to. Signature generation (sig/) wildcards these bytes and uses the targets' names.
+struct ObjFixup {
+    Rva site;                       // first byte of the patched field
+    Rva target;                     // address of the referenced symbol (without addend), RVA_NONE if unknown
+    u8 width;                       // field size in bytes
+    u8 pcrel;
+};
+
 struct MachoInfo;
 
 struct DebugInfo {                  // CodeView RSDS record (PDB identity)
@@ -112,6 +121,7 @@ struct Image {
     ImgSym* syms; u32 sym_count;            // file symbol tables (non-PE formats; PE COFF symbols if present)
     Rva* func_starts; u32 func_start_count; // known function starts (LC_FUNCTION_STARTS, .eh_frame FDEs, ...)
     DataRange* data_ranges; u32 data_range_count;   // known data inside code (LC_DATA_IN_CODE): never decoded
+    ObjFixup* fixups; u32 fixup_count;      // object files only: every applied relocation, sorted by site
     MachoInfo* macho;                       // Mach-O side tables (fmt/macho.h), null for other formats
 
     const struct ElfInfo* elf;              // ELF side data (fmt/elf.h), null for other formats
@@ -142,8 +152,12 @@ inline bool image_is_exec(const Image* img, Rva rva) {
     const Segment* s = image_segment_at(img, rva);
     return s && (s->flags & (SEG_EXEC | SEG_CODE));
 }
-// Pointer-sized value stored at `rva` (8 bytes on x64, 4 on x86); false if it doesn't fit in the image.
+// Pointer-sized value stored at `rva` (8 bytes on x64, 4 on x86, 2 on x86-16: a near offset in its segment); false if
+// it doesn't fit in the image.
+inline u32 image_ptr_size(const Image* img) { return img->arch == ARCH_X64 ? 8 : img->arch == ARCH_X86_16 ? 2 : 4; }
 bool image_read_ptr(const Image* img, Rva rva, u64* out);
+// x86-16 far pointer (offset, segment) at `rva` as a linear address (seg * 16 + off).
+bool image_read_far_ptr(const Image* img, Rva rva, u64* linear);
 // RVA of a VA, or RVA_NONE outside the image.
 inline Rva image_rva(const Image* img, u64 va) {
     return va >= img->base && va - img->base < img->mem_size ? (Rva)(va - img->base) : RVA_NONE;

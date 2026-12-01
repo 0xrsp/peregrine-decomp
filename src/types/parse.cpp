@@ -18,7 +18,9 @@ struct CVal {
     u8 size;
     bool uns;
 };
+}   // namespace
 
+namespace {
 struct Attr {
     u32 align;
     u32 vector;             // vector_size(N)
@@ -26,9 +28,11 @@ struct Attr {
     u8 mode;                // mode(QI / HI / SI / DI / TI): size in bytes
     bool noreturn, packed, dllimport;
 };
+}   // namespace
 
 enum Storage : u8 { S_TYPEDEF = 1, S_EXTERN = 2, S_STATIC = 4, S_INLINE = 8 };
 
+namespace {
 struct Spec {
     u32 type;
     u8 n_void, n_bool, n_char, n_short, n_int, n_long, n_float, n_double, n_signed, n_unsigned, n_int128, n_f128;
@@ -37,13 +41,17 @@ struct Spec {
     u8 quals;
     Attr attr;
 };
+}   // namespace
 
+namespace {
 struct Dtor {
     const PpTok* name;
     Attr attr;
     bool builtin_redef;     // `typedef unsigned short wchar_t;`: a builtin keyword as typedef name
 };
+}   // namespace
 
+namespace {
 struct Parser {
     TypeTable* t;
     PP* pp;                 // null when evaluating a #if line
@@ -70,7 +78,7 @@ struct Parser {
     u32 last_type;          // types_parse_decl
     const PpTok* last_name;
 };
-}  // namespace
+}   // namespace
 
 // ---- tokens ----
 
@@ -425,13 +433,11 @@ static u32 find_member(const TypeTable* t, u32 rec, u32 name, u64* off, u32 dept
 }
 
 // Address-like expression over a constant pointer: ((T*)0)->a.b[2] (sizeof / & / FIELD_OFFSET in headers).
-namespace {
 struct LVal {
     u32 type;
     u64 addr;               // object address, or the pointer value when !obj
     bool obj;
 };
-}  // namespace
 
 static bool lvalue(Parser* p, LVal* out, u32 depth) {
     if (depth > 16 || !at(p, '(')) { error(p, "expected an address expression"); return false; }
@@ -1638,7 +1644,7 @@ static void harvest_macros(Parser* p, PP* pp) {
     Vec<PpTok> exp = {};
     for (u32 round = 0; round < 2; ++round) {
         for (u32 i = 1; i < pp->macros.count; ++i) {
-            const Macro m = pp->macros.data[i];
+            const PpMacro m = pp->macros.data[i];
             if ((round == 0) == (m.dead != 0)) continue;
             if (m.func || m.builtin || !m.body_count || m.name_len < 2) continue;
             if (m.name[0] == '_' && m.name[1] == '_') continue;
@@ -1764,20 +1770,21 @@ bool types_parse_file(TypeTable* t, const char* path, const ParseOptions* opts, 
     return types_parse(t, inc, (u32)strlen(inc), &o, res);
 }
 
-u32 types_parse_type(TypeTable* t, const char* text, char* err, u32 err_cap) {
+u32 types_parse_type(TypeTable* t, const char* text, char* err, u32 err_cap, const ParseOptions* opts) {
     ParseResult res;
-    ParseOptions o = {};
-    o.flags = PARSE_NO_EQUATES;
+    ParseOptions o = opts ? *opts : ParseOptions{};
+    o.flags |= PARSE_NO_EQUATES;
     u32 ty = 0;
     parse_run(t, text, (u32)strlen(text), &o, &res, 1, &ty, nullptr, 0);
     if (err && err_cap) snprintf(err, err_cap, "%s", ty ? "" : res.messages);
     return ty;
 }
 
-u32 types_parse_decl(TypeTable* t, const char* text, char* name, u32 name_cap, char* err, u32 err_cap) {
+u32 types_parse_decl(TypeTable* t, const char* text, char* name, u32 name_cap, char* err, u32 err_cap,
+                     const ParseOptions* opts) {
     ParseResult res;
-    ParseOptions o = {};
-    o.flags = PARSE_NO_EQUATES | PARSE_REPLACE;
+    ParseOptions o = opts ? *opts : ParseOptions{};
+    o.flags |= PARSE_NO_EQUATES | PARSE_REPLACE;
     u32 ty = 0;
     parse_run(t, text, (u32)strlen(text), &o, &res, 2, &ty, name, name_cap);
     if (err && err_cap) snprintf(err, err_cap, "%s", ty ? "" : res.messages);

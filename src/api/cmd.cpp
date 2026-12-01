@@ -141,6 +141,19 @@ bool cmd_parse_argv(const CmdDesc* c, int argc, char** argv, CmdArgs* args, char
             if (!set_value(d, &args->v[k], value, err, err_cap)) return false;
             continue;
         }
+        // "-x": a one-letter alias (sigs make ... -o out.pgsig).
+        if (s[0] == '-' && s[1] && s[1] != '-' && !s[2]) {
+            const char key[2] = { s[1], 0 };
+            const u32 k = arg_index(c, key);
+            if (k != NONE && c->args[k].type != ARG_BOOL) {
+                if (i + 1 >= argc) {
+                    snprintf(err, err_cap, "%s needs a value", s);
+                    return false;
+                }
+                if (!set_value(c->args[k], &args->v[k], argv[++i], err, err_cap)) return false;
+                continue;
+            }
+        }
         // Positional: the next positional argument not given by name yet (an ARGF_REST one keeps taking words).
         while (next_pos < c->arg_count && (!(c->args[next_pos].flags & ARGF_POSITIONAL) ||
                                            (args->v[next_pos].set && !(c->args[next_pos].flags & ARGF_REST))))
@@ -260,9 +273,8 @@ u32 arg_words(const CmdArgs* a, const char* name, void (*fn)(void* user, const c
     if (k == NONE || !a->v[k].set) return 0;
     const ArgVal& v = a->v[k];
     if (!v.list) return v.str ? split_words(v.str, fn, user) : 0;
-    u32 n = 0;
-    for (u32 i = 0; i < v.count; ++i) n += split_words(v.list[i], fn, user);
-    return n;
+    for (u32 i = 0; i < v.count; ++i) fn(user, v.list[i], (u32)strlen(v.list[i]));     // argv words stay whole
+    return v.count;
 }
 
 bool arg_addr(CmdCtx* ctx, const CmdArgs* a, const char* name, Rva* out_rva, CmdOut* o) {

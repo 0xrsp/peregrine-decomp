@@ -116,9 +116,16 @@ struct CmdCtx {
     // open_binary arguments). Zero = detect everything.
     LoadOptions load;
     char load_member[512];
+    // Library signatures for the analysis (CLI --sigs <file|none>, apply_sigs): extra .pgsig files on top of the
+    // bundled sets; no_default_sigs drops the bundled ones.
+    char sig_files[8][520];
+    u32 sig_file_count;
+    bool no_default_sigs;
 };
+// Adds a .pgsig file for the following analyses ("none": no signatures at all). False when the list is full.
+bool ctx_add_sigs(CmdCtx* ctx, const char* path);
 
-// Sets one load option by its CLI name ("format", "arch", "base", "entry", "member", "no-debug-info"; '_' and '-'
+// Sets one load option by its CLI name ("format", "arch", "base", "entry", "member", "no-debug-info", "sigs"; '_' and '-'
 // are interchangeable) for the next ctx_open. False with a message for unknown names / bad values. cmds_formats.cpp.
 bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err, u32 err_cap);
 // Format-specific part of `info` (ELF / Mach-O side data, archive member, DWARF / Go): text lines or JSON members.
@@ -201,8 +208,8 @@ bool arg_has(const CmdArgs* a, const char* name);
 const char* arg_str(const CmdArgs* a, const char* name, const char* def = nullptr);
 u32 arg_u32(const CmdArgs* a, const char* name, u32 def);
 bool arg_bool(const CmdArgs* a, const char* name);
-// Words of a string argument: the argv words of an ARGF_REST argument, or one string (MCP / --name=value) split at
-// whitespace. Calls fn(word, len) for each; returns the number of words.
+// Words of a string argument: the argv words of an ARGF_REST argument as they are (paths may contain spaces), or
+// one string (MCP / --name=value) split at whitespace. Calls fn(word, len) for each; returns the number of words.
 u32 arg_words(const CmdArgs* a, const char* name, void (*fn)(void* user, const char* word, u32 len), void* user);
 // Resolves an address argument (VA or name) to an RVA; writes the error and returns false if it doesn't resolve.
 bool arg_addr(CmdCtx* ctx, const CmdArgs* a, const char* name, Rva* out_rva, CmdOut* o);

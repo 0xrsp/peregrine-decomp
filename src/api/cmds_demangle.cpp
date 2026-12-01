@@ -10,14 +10,16 @@ static const ArgDesc s_demangle_args[] = {
 };
 
 namespace {
-struct DemangleRun {
+
+struct DemangleCmdRun {
     CmdOut* o;
     u32 flags;
 };
+
 }  // namespace
 
 static void demangle_one(void* user, const char* word, u32 len) {
-    DemangleRun* r = (DemangleRun*)user;
+    DemangleCmdRun* r = (DemangleCmdRun*)user;
     static thread_local char out[16384];
     const bool ok = demangle_n(word, len, out, sizeof(out), r->flags | DEM_TRUNCATE);
     char name[2048];
@@ -34,7 +36,7 @@ static void demangle_one(void* user, const char* word, u32 len) {
 }
 
 static bool cmd_demangle(CmdCtx*, const CmdArgs* args, CmdOut* o) {
-    DemangleRun r = { o, arg_bool(args, "name_only") ? (u32)DEM_NAME_ONLY : 0u };
+    DemangleCmdRun r = { o, arg_bool(args, "name_only") ? (u32)DEM_NAME_ONLY : 0u };
     out_list_begin(o, "names");
     const u32 n = arg_words(args, "names", demangle_one, &r);
     out_list_end(o);

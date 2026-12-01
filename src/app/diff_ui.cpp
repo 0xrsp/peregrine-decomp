@@ -12,7 +12,9 @@
 #include <atomic>
 #include <new>
 
+namespace {
 enum DiffState : int { DS_IDLE, DS_RUNNING, DS_DONE, DS_FAILED };
+}  // namespace
 
 namespace {
 struct DiffJob {

@@ -168,7 +168,8 @@ static bool vslot_ok(const RttiCtx* c, Rva site, Rva* target) {
 bool rtti_scan(Builder* b) {
     const Image* img = b->img;
     if (img->arch != ARCH_X64 && img->arch != ARCH_X86) return true;
-    RttiCtx c = { b, img, img->arch == ARCH_X64, img->arch == ARCH_X64 ? 8u : 4u };
+    if (!image_is_pe(img)) return itanium_rtti_scan(b);    // ELF / Mach-O: Itanium C++ ABI (rtti_itanium.cpp)
+    RttiCtx c ={ b, img, img->arch == ARCH_X64, img->arch == ARCH_X64 ? 8u : 4u };
     DepthState* d = &b->d;
     ClassIndex ix = {};
     ix.cap = 64;

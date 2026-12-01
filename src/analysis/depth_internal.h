@@ -2,6 +2,7 @@
 // Builder state and pass entry points of the analysis-depth passes (switch.cpp, eh.cpp, rtti.cpp, gaps.cpp,
 // frames.cpp). Included by internal.h; only analysis/*.cpp see it.
 #include "analysis/depth.h"
+#include "fmt/image.h"
 #include "core/vec.h"
 
 struct Builder;
@@ -48,6 +49,8 @@ struct DepthState {
     Vec<EhUnwind> eh_unwinds;
     Vec<EhIpState> eh_ips;
     Vec<EhFunclet> eh_funclets;
+    Vec<EhCallSite> eh_sites_it;        // Itanium call sites (eh_itanium.cpp)
+    struct ItaniumEh* itanium;          // parsed .eh_frame + LSDAs (ELF / Mach-O), built once; null otherwise
     // rtti.cpp (image-only: built once before the rounds)
     Vec<RttiClass> classes;
     Vec<RttiBase> bases;
@@ -86,3 +89,14 @@ bool build_frames(Builder* b);
 void sort_labels(Builder* b);
 
 bool is_not_func(const Builder* b, Rva rva);
+
+// Non-PE images (ELF / Mach-O / objects): Itanium C++ ABI metadata.
+// rtti_itanium.cpp: typeinfo objects (_ZTI / structural), class hierarchies, vtables (_ZTV / structural) into the
+// same classes / bases / vtables tables as the MSVC pass; slots become vslots. Called by rtti_scan.
+bool itanium_rtti_scan(Builder* b);
+// eh_itanium.cpp: LSDA landing pads seeded as code of their function (per round, from eh_seed) and the final
+// EhFunc / EhCallSite / EhCatch records (from eh_build).
+u32 itanium_eh_seed(Builder* b);
+bool itanium_eh_build(Builder* b);
+void itanium_eh_free(DepthState* d);
+inline bool image_is_pe(const Image* img) { return img->format == FMT_PE || img->format == FMT_TE; }

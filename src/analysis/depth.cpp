@@ -19,6 +19,8 @@ void depth_free(DepthState* d) {
     vec_free(&d->eh_unwinds);
     vec_free(&d->eh_ips);
     vec_free(&d->eh_funclets);
+    vec_free(&d->eh_sites_it);
+    itanium_eh_free(d);
     vec_free(&d->classes);
     vec_free(&d->bases);
     vec_free(&d->vtables);

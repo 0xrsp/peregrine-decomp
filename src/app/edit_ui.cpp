@@ -85,7 +85,9 @@ bool ui_run(const char* fmt, ...) {
 
 // ---- popups ----------------------------------------------------------------------------------------
 
-enum Popup : u8 { POP_NONE, POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_PALETTE };
+namespace {
+enum Popup : u8 { POP_NONE, POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_PALETTE, POP_COMMENT_DECOMP, POP_PROTO };
+}  // namespace
 namespace {
 struct EditUi {
     u8 request;             // popup to open next frame
@@ -114,20 +116,33 @@ static Rva cursor_item() {
     return nv->cursor;
 }
 
-static void open_text_popup(u8 kind, Rva target) {
+static u8 comment_kind_of(u8 popup) {
+    return popup == POP_COMMENT ? CMT_EOL : popup == POP_COMMENT_DECOMP ? CMT_DECOMP : CMT_PRE;
+}
+
+static void open_text_popup(u8 kind, Rva target, const char* prefill = nullptr) {
     Session* s = ui_ses();
     if (!s || !s->an || target == RVA_NONE) return;
     s_e.request = kind;
     s_e.target = target;
     s_e.buf[0] = 0;
     char name[256];
-    if (kind == POP_RENAME) {
+    if (prefill) {
+        strncpy_s(s_e.buf, prefill, _TRUNCATE);
+    } else if (kind == POP_RENAME) {
         const char* n = db_name_at(&s->db, s->an, target, name, sizeof(name));
         if (n) strncpy_s(s_e.buf, n, _TRUNCATE);
+    } else if (kind == POP_PROTO) {
+        if (const UserRec* r = db_find(&s->db, UT_PROTO, target)) strncpy_s(s_e.buf, db_str(&s->db, r->v0), _TRUNCATE);
     } else {
-        const char* c = db_comment_at(&s->db, target, kind == POP_COMMENT ? CMT_EOL : CMT_PRE);
+        const char* c = db_comment_at(&s->db, target, comment_kind_of(kind));
         if (c) strncpy_s(s_e.buf, c, _TRUNCATE);
     }
+}
+
+void edit_ui_open_popup(u8 which, Rva target, const char* prefill) {
+    static const u8 map[EP_COUNT] = { POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_COMMENT_DECOMP, POP_PROTO };
+    if (which < EP_COUNT) open_text_popup(map[which], target, prefill);
 }
 
 static u64 va_of(Rva rva) { return ui_va(rva); }
@@ -183,12 +198,13 @@ void edit_ui_command(u8 cmd) {
 }
 
 const char* edit_ui_state() {
-    static const char* const names[] = { "-", "rename", "comment", "comment_pre", "palette" };
+    static const char* const names[] = { "-", "rename", "comment", "comment_pre", "palette", "comment_decomp", "proto" };
     return names[s_e.open < ARRAY_COUNT(names) ? s_e.open : 0];
 }
 
 static void draw_text_popup() {
-    const char* title = s_e.open == POP_RENAME ? "Rename" : s_e.open == POP_COMMENT ? "Comment" : "Comment above";
+    const char* title = s_e.open == POP_RENAME ? "Rename" : s_e.open == POP_COMMENT ? "Comment" : s_e.open == POP_COMMENT_DECOMP ? "Comment (decompiler)"
+                        : s_e.open == POP_PROTO ? "Function type" : "Comment above";
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 32.0f, 0.0f));
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         s_e.open = POP_NONE;
@@ -202,7 +218,8 @@ static void draw_text_popup() {
     const bool enter = ImGui::InputText("##text", s_e.buf, sizeof(s_e.buf), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
     ImGui::PopFont();
     ImGui::TextDisabled(s_e.open == POP_RENAME ? "Enter: rename (empty: back to the automatic name)  Esc: cancel"
-                                               : "Enter: set (empty: remove)  Esc: cancel");
+                        : s_e.open == POP_PROTO ? "C prototype, e.g. int __fastcall f(char* s)  Enter: set (empty: remove)"
+                                                : "Enter: set (empty: remove)  Esc: cancel");
     bool apply = enter || theme_button_primary("OK");
     ImGui::SameLine();
     bool close = theme_button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape);
@@ -210,7 +227,8 @@ static void draw_text_popup() {
         char q[1200];
         ui_quote(s_e.buf, q, sizeof(q));
         if (s_e.open == POP_RENAME) ui_run("rename 0x%llX %s", va_of(s_e.target), q);
-        else ui_run("comment 0x%llX %s --kind %s", va_of(s_e.target), q, s_e.open == POP_COMMENT ? "eol" : "pre");
+        else if (s_e.open == POP_PROTO) ui_run("proto 0x%llX %s", va_of(s_e.target), q);
+        else ui_run("comment 0x%llX %s --kind %s", va_of(s_e.target), q, comment_kind_name(comment_kind_of(s_e.open)));
         close = true;
     }
     if (close) {
@@ -392,6 +410,8 @@ void edit_ui_draw() {
         s_e.request = POP_NONE;
         ImGui::OpenPopup(s_e.open == POP_RENAME ? "Rename" : s_e.open == POP_COMMENT ? "Comment"
                          : s_e.open == POP_COMMENT_PRE                               ? "Comment above"
+                         : s_e.open == POP_COMMENT_DECOMP                            ? "Comment (decompiler)"
+                         : s_e.open == POP_PROTO                                     ? "Function type"
                                                                                      : "Command palette");
     }
     if (s_e.open == POP_PALETTE) draw_palette();

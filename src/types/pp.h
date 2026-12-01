@@ -6,7 +6,7 @@
 #include "types/internal.h"
 #include "core/arena.h"
 
-enum PpTokKind : u8 {
+enum TokKind : u8 {
     TOK_EOF, TOK_IDENT, TOK_NUMBER, TOK_CHAR, TOK_STRING, TOK_PUNCT,
     TOK_NEWLINE,            // only inside the preprocessor
     TOK_END_MACRO,          // end of a macro expansion: re-enables macro `line`
@@ -39,7 +39,7 @@ enum Kw : u16 {
 struct PpTok {                // 24 B
     const char* p;
     u32 len;
-    u8 kind;                // PpTokKind
+    u8 kind;                // TokKind
     u8 flags;               // TokFlags
     u16 id;                 // TOK_PUNCT: char or Punct; TOK_IDENT: Kw
     u32 file;               // index into PP.files
@@ -51,7 +51,7 @@ struct PackMark {           // from token `at` on, #pragma pack is `pack` (bytes
     u32 pack;
 };
 
-struct Macro {
+struct PpMacro {
     const char* name;
     u32 name_len;
     u32 body_first, body_count;     // into PP.mtoks
@@ -90,7 +90,7 @@ struct PP {
     Vec<PPFile> files;
     Vec<PPSrc> srcs;
     Vec<PPCond> conds;
-    Vec<Macro> macros;
+    Vec<PpMacro> macros;
     Vec<PpTok> mtoks;         // macro bodies and parameter names
     HIdx macro_index;       // name hash -> macro index (latest definition)
     Vec<PpTok> pend;          // pushed-back tokens, read from the end
@@ -111,7 +111,7 @@ bool pp_push_file(PP* pp, const char* path);
 void pp_run(PP* pp, Vec<PpTok>* out, Vec<PackMark>* packs);
 // Fully macro-expands a token list in isolation (for #define constants after the parse).
 void pp_expand_list(PP* pp, const PpTok* toks, u32 n, Vec<PpTok>* out);
-inline const PpTok* pp_macro_body(const PP* pp, const Macro* m) { return pp->mtoks.data + m->body_first; }
+inline const PpTok* pp_macro_body(const PP* pp, const PpMacro* m) { return pp->mtoks.data + m->body_first; }
 const char* pp_file_name(const PP* pp, u32 file);
 
 // Diagnostics shared by the preprocessor and the parser.

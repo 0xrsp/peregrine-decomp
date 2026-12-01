@@ -1,0 +1,9 @@
+# dll_x64_o2.dll: equates 0x80000000 --limit 6
+CLSCTX_PS_DLL                             tagCLSCTX                 program
+sse_rc_up                                 __acrt_fenv_abstract_control  program
+std::_Floating_type_traits<float>::_Shifted_sign_mask  #define                   program
+DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL  enum                      win32-x64
+CLSCTX_PS_DLL                             tagCLSCTX                 win32-x64
+CO_MARSHALING_CONTEXT_ATTRIBUTE_RESERVED_1  CO_MARSHALING_CONTEXT_ATTRIBUTES  win32-x64
+6 of 166 constants
+(truncated: more with --cursor 6)

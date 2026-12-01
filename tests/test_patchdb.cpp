@@ -5,6 +5,36 @@
 #include <string.h>
 #include <windows.h>
 
+// Memory map edits + patches replayed into a freshly opened program (what the GUI, CLI and MCP do on open).
+TEST(test_db_image_edits, "database image edits replay") {
+    char path8[512];
+    wchar_t path[512];
+    fixture_path("basic_x64_o2.exe", path8, sizeof(path8));
+    for (u32 i = 0; i < 512; ++i) { path[i] = (wchar_t)(u8)path8[i]; if (!path8[i]) break; }
+    Program p;
+    char err[256];
+    if (!program_open(&p, path, err, sizeof(err))) { CHECK(false); return; }
+    Database db;
+    CHECK(db_init(&db));
+    const u32 segs = p.img.seg_count;
+    CHECK(db_add_memmap_edit(&db, "rebase 10000", SRC_CLI));
+    CHECK(db_add_memmap_edit(&db, "rename 0 code", SRC_CLI));
+    CHECK(db_add_memmap_edit(&db, "add 20000000 1000 3 extra", SRC_CLI));
+    CHECK(!db_add_memmap_edit(&db, "", SRC_CLI));
+    const u8 orig = p.img.mem[p.img.entry], nop = 0x90;
+    CHECK(db_patch_bytes(&db, p.img.entry, &nop, &orig, 1, SRC_CLI));
+    char warn[200];
+    CHECK(db_apply_image_edits(&db, &p, warn, sizeof(warn)) == 0);
+    CHECK(p.img.base == 0x10000);
+    CHECK(!strcmp(p.img.segs[0].name, "code"));
+    CHECK(p.img.seg_count == segs + 1);
+    CHECK(p.img.mem[p.img.entry] == 0x90);
+    CHECK(db.tables[UT_MEMMAP].count == 3 && db_undo(&db) == 1 && db.tables[UT_MEMMAP].count == 3);   // undid the patch
+    CHECK(db_undo(&db) == 1 && db.tables[UT_MEMMAP].count == 2);
+    db_free(&db);
+    program_close(&p);
+}
+
 TEST(test_db_patches, "database patches + batch names") {
     Database db;
     CHECK(db_init(&db));

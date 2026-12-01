@@ -1,2 +1,2 @@
 # decomp_x86_o2.exe: decompile dc_fma --il final
-00001126  return a1 * a2 + 1.5;
+00001126  return a * b + 1.5;

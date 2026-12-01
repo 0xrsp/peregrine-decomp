@@ -64,7 +64,7 @@ struct Printer {
     u32 defining;           // anonymous type printed inline even though it has an alias
     u32 indent;
 };
-}  // namespace
+}   // namespace
 
 static void put_indent(Vec<char>* out, u32 n) {
     for (u32 i = 0; i < n; ++i) tt_puts(out, "    ");
@@ -325,7 +325,7 @@ struct Exporter {
     u32* alias;
     Vec<char>* out;
 };
-}  // namespace
+}   // namespace
 
 static void emit(Exporter* e, u32 id, u32 depth);
 

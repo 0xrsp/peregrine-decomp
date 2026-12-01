@@ -1,4 +1,4 @@
-// C lexer + preprocessor subset (see pp.h). Macro expansion keeps a stack of pending tokens: an expansion is
+// C lexer + preprocessor subset (see pp.h). PpMacro expansion keeps a stack of pending tokens: an expansion is
 // pushed with a TOK_END_MACRO marker below it that re-enables the macro once its tokens are consumed, and an
 // identifier naming a disabled macro is painted TOKF_NOEXPAND for good (C99 6.10.3.4 in practice).
 #include "types/pp.h"
@@ -72,7 +72,7 @@ namespace {
 struct KwTable {
     u16 slot[1024];         // keyword table index + 1
 };
-}  // namespace
+}   // namespace
 
 static KwTable build_kw_table() {
     KwTable k = {};
@@ -298,13 +298,13 @@ bool pp_push_file(PP* pp, const char* path) {
 // ---- macro table ----
 
 static u32 macro_hash_of(const PP* pp, u32 idx) {
-    const Macro& m = pp->macros.data[idx];
+    const PpMacro& m = pp->macros.data[idx];
     return tt_hash_str(m.name, m.name_len);
 }
 
 static u32 macro_find(const PP* pp, const char* name, u32 len) {
     const u32 mi = tt_hidx_find(&pp->macro_index, tt_hash_str(name, len), [&](u32 e) {
-        const Macro& m = pp->macros.data[e];
+        const PpMacro& m = pp->macros.data[e];
         return m.name_len == len && !memcmp(m.name, name, len);
     });
     return mi == ~0u || pp->macros.data[mi].dead ? 0 : mi;
@@ -318,7 +318,7 @@ static void macro_set(PP* pp, const char* name, u32 len, u32 idx) {
         for (u32 j = hash & (h->cap - 1);; j = (j + 1) & (h->cap - 1)) {
             u32& s = h->slots[j];
             if (!s) break;
-            Macro& m = pp->macros.data[s - 1];
+            PpMacro& m = pp->macros.data[s - 1];
             if (m.name_len == len && !memcmp(m.name, name, len)) {
                 if (s - 1 != idx) m.dead = 1;
                 if (idx) {
@@ -440,13 +440,11 @@ void pp_expand_list(PP* pp, const PpTok* toks, u32 n, Vec<PpTok>* out) {
     pp->expand = old;
 }
 
-namespace {
 struct ArgRange {
     u32 first, count;
 };
-}  // namespace
 
-static i32 param_index(const PP* pp, const Macro& m, const PpTok& t) {
+static i32 param_index(const PP* pp, const PpMacro& m, const PpTok& t) {
     if (t.kind != TOK_IDENT || !m.func) return -1;
     for (u32 i = 0; i < m.param_count; ++i) {
         const PpTok& p = pp->mtoks.data[m.params_first + i];
@@ -473,7 +471,7 @@ static PpTok stringize(PP* pp, const PpTok* a, u32 n, const PpTok& at) {
     return t;
 }
 
-static void substitute(PP* pp, const Macro& m, const PpTok* args, const ArgRange* ranges, Vec<PpTok>* res, const PpTok& at) {
+static void substitute(PP* pp, const PpMacro& m, const PpTok* args, const ArgRange* ranges, Vec<PpTok>* res, const PpTok& at) {
     const PpTok* body = pp->mtoks.data + m.body_first;
     const u32 n = m.body_count;
     Vec<PpTok> expanded = {};
@@ -547,7 +545,7 @@ static void substitute(PP* pp, const Macro& m, const PpTok* args, const ArgRange
 
 // Expands macro `mi` named by `name`. False (nothing consumed) when a function-like macro isn't followed by `(`.
 static bool expand_macro(PP* pp, u32 mi, const PpTok& name) {
-    const Macro m = pp->macros.data[mi];
+    const PpMacro m = pp->macros.data[mi];
     Vec<PpTok> args = {};
     Vec<ArgRange> ranges = {};
     Vec<PpTok> res = {};
@@ -874,7 +872,7 @@ static void do_define(PP* pp, PPSrc* s, const PpTok& at) {
         if (name.kind != TOK_NEWLINE) skip_line(pp);
         return;
     }
-    Macro m = {};
+    PpMacro m = {};
     m.name = name.p;
     m.name_len = name.len;
     m.file = at.file;

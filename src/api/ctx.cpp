@@ -23,9 +23,27 @@ static bool ends_with(const char* s, const char* suffix) {
     return n >= m && !_stricmp(s + n - m, suffix);
 }
 
+bool ctx_add_sigs(CmdCtx* ctx, const char* path) {
+    if (!_stricmp(path, "none")) {
+        ctx->no_default_sigs = true;
+        ctx->sig_file_count = 0;
+        return true;
+    }
+    for (u32 i = 0; i < ctx->sig_file_count; ++i)
+        if (!_stricmp(ctx->sig_files[i], path)) return true;
+    if (ctx->sig_file_count >= ARRAY_COUNT(ctx->sig_files)) return false;
+    strncpy_s(ctx->sig_files[ctx->sig_file_count++], path, _TRUNCATE);
+    return true;
+}
+
 static bool run_analysis(CmdCtx* ctx, Analysis* out) {
     DbAnalysisOpts o = {};
     db_analysis_options(&ctx->own_db, &o);
+    const char* sig_files[ARRAY_COUNT(ctx->sig_files)];
+    for (u32 i = 0; i < ctx->sig_file_count; ++i) sig_files[i] = ctx->sig_files[i];
+    o.opts.sig_files = sig_files;
+    o.opts.sig_file_count = ctx->sig_file_count;
+    o.opts.no_default_sigs = ctx->no_default_sigs;
     const bool ok = analysis_run(&ctx->own_prog, out, nullptr, &o.opts);
     db_analysis_options_free(&o);
     return ok;
@@ -88,6 +106,10 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
     }
     db_bind(&ctx->own_db, &ctx->own_prog);
     ctx->db = &ctx->own_db;
+    // The database's memory map edits and byte patches are part of the image the analysis sees.
+    char warn[200];
+    if (db_apply_image_edits(&ctx->own_db, &ctx->own_prog, warn, sizeof(warn)) && !ctx->own_db.warning[0])
+        snprintf(ctx->own_db.warning, sizeof(ctx->own_db.warning), "%s", warn);
     strncpy_s(ctx->db_path, dbp, _TRUNCATE);
     if (!run_analysis(ctx, &ctx->own_an)) {
         snprintf(err, err_cap, "analysis failed (out of memory)");

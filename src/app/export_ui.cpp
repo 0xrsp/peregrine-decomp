@@ -13,6 +13,20 @@ static const char* comment_cb(void* user, Rva rva, u8 kind) {
     return db_comment_at(db, rva, kind == EC_EOL ? CMT_EOL : kind == EC_PRE ? CMT_PRE : CMT_FUNC);
 }
 
+// User names for the exports: the session's database over its analysis.
+static const char* ex_db_name(void* user, Rva rva, char* buf, u32 cap) {
+    const Session* s = (const Session*)user;
+    return db_name_at(&s->db, s->an, rva, buf, cap);
+}
+static const char* ex_db_func(void* user, u32 f, char* buf, u32 cap) {
+    const Session* s = (const Session*)user;
+    return db_func_name(&s->db, s->an, f, buf, cap);
+}
+static u32 ex_db_insn(void* user, Rva rva, char* buf, u32 cap) {
+    const Session* s = (const Session*)user;
+    return db_format_insn(&s->db, s->an, rva, buf, cap);
+}
+
 // The database's patch records as a PatchSet (runs of consecutive bytes), for patch_write_file.
 static bool patches_of(const Database* db, PatchSet* ps) {
     const Vec<UserRec>& t = db->tables[UT_PATCH];
@@ -73,15 +87,18 @@ bool export_ui_save(u8 kind, const wchar_t* path) {
         return ok;
     }
     OutBuf out = {};
+    const ExportNames names = { ex_db_name, ex_db_func, ex_db_insn, s };
     if (kind == FD_EXPORT_LISTING) {
         ListingOpts o;
         o.comment = comment_cb;
         o.user = &s->db;
+        o.names = &names;
         ok = export_listing(s->an, &o, &out);
     } else if (kind == FD_EXPORT_JSON) {
         JsonExportOpts o;
         o.comment = comment_cb;
         o.user = &s->db;
+        o.names = &names;
         ok = export_json(s->an, &o, &out);
     } else if (kind == FD_EXPORT_BINEXPORT) {
         ok = export_binexport(s->an, &out, err, sizeof(err));

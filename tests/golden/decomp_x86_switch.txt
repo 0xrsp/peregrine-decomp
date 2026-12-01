@@ -1,26 +1,26 @@
 # decomp_x86_o2.exe: decompile dc_switch
-int __cdecl dc_switch(unsigned int a1, int a2)
+int __cdecl dc_switch(unsigned int x, int y)
 {
-    if (a1 <= 8) {
-        switch (a1) {
+    if (x <= 8) {
+        switch (x) {
             case 0:
-                return a2 + 3;
+                return y + 3;
             case 4:
-                return a2 * 4 + 9;
+                return y * 4 + 9;
             case 2:
-                return a2 - 11;
+                return y - 11;
             case 3:
-                return a2 ^ 85;
+                return y ^ 85;
             case 7:
-                return a2 | 9;
+                return y | 9;
             case 1:
-                return a2 * 7 + 1;
+                return y * 7 + 1;
             case 5:
-                return a2 / 3;
+                return y / 3;
             case 6:
-                return dc_abs(a2) + 4;
+                return dc_abs(y) + 4;
             case 8:
-                return a2 & 0x1234;
+                return y & 0x1234;
         }
     }
     return 0;

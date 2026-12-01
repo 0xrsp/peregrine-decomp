@@ -573,7 +573,9 @@ static u8 resolve_one(Builder* b, u32 ii, const JccRef* refs, u32 nrefs) {
         if (!read_entry(img, table_va + (u64)count * v.size, v.size, &e)) break;
         u64 tva;
         if (kind == SWK_ABS) {
-            if (!bound && !has_reloc(img, (Rva)site)) break;
+            // Unbounded absolute tables run while entries are relocated; images without any relocations (non-PIE ELF,
+            // fixed-base executables) rely on the target checks below (valid_target + plausible_case) instead.
+            if (!bound && img->reloc_count && !has_reloc(img, (Rva)site)) break;
             tva = ptr == 4 ? (e & 0xFFFFFFFFull) : e;
         } else {
             if (img->reloc_count && has_reloc(img, (Rva)site)) break;     // relative entries are never relocated

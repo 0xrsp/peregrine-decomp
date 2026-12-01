@@ -19,7 +19,9 @@ struct NmSym {
     char type;
     u32 name;                       // offset into NmFile.names
 };
+}  // namespace
 
+namespace {
 struct NmFile {
     Vec<NmSym> syms;
     Vec<char> names;
@@ -220,6 +222,9 @@ static const ElfFixture s_elf_fixtures[] = {
     { "elf_dyn_x64_nosec.elf", "elf_dyn_x64.elf.nm.txt", false, 0.9f, 1.0f },
     { "libfx_x64.so", "libfx_x64.so.nm.txt", false, 1.0f, 1.0f },
     { "libfx_x86.so", "libfx_x86.so.nm.txt", false, 1.0f, 1.0f },
+    { "elf_cpp_x64_strip.elf", "elf_cpp_x64.elf.nm.txt", false, 0.97f, 1.0f },
+    { "elf_cpp_x86_strip.elf", "elf_cpp_x86.elf.nm.txt", false, 0.97f, 1.0f },
+    { "libfxcpp_x64.so", "libfxcpp_x64.so.nm.txt", false, 1.0f, 1.0f },
     { "elf_basic_x64_eh.o", "elf_basic_x64_eh.o.nm.txt", true, 1.0f, 1.0f },
     { "elf_basic_x86_eh.o", "elf_basic_x86_eh.o.nm.txt", true, 1.0f, 1.0f },
     { "coff_basic_x64.obj", "coff_basic_x64.obj.nm.txt", true, 1.0f, 1.0f },

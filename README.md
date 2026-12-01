@@ -111,8 +111,15 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   x86-64), base, entry and member, with the raw kind's defaults (MBR, option ROM, BIOS, Intel HEX, S-records) and
   base-address guesses. The **Members** panel lists zip / UEFI volume / capsule / option ROM / archive entries and
   fat Mach-O slices of the file; double-click opens one in a new tab. The **Memory map** panel renames segments,
-  changes permissions, splits at the cursor, removes, adds zero-filled or file-backed blocks and rebases (the
-  analysis re-runs).
+  changes permissions, splits at the cursor, removes, adds zero-filled or file-backed blocks and rebases; the edits
+  are database ops (undoable, saved in the `.pgdb`, replayed by the CLI and MCP too) and the analysis re-runs.
+- **Decompiler** (`F5`, `Tab` from the listing): C of the cursor's function, decompiled on a background thread and
+  cached; click a token to highlight its uses (variables by id, names by address), double-click / `Enter` follows a
+  name, `N` renames functions and globals, `;` adds a decompiler comment, `Up` / `Down` / `Left` / `Right` move
+  through lines and tokens. A label at the listing's cursor is marked, clicking one moves the listing. **IL**
+  (`Ctrl+Shift+I`) shows the lifted, SSA and final PIR of the same function.
+- **Types** (`Shift+F1`): the bundled type libraries (win32 + ucrt, posix, uefi) with each type's definition and
+  layout; `Y` sets a function prototype (stored in the database, used by the decompiler once the types area reads it).
 - **Symbols** (`Ctrl+Alt+S`): functions, C++ classes (demangled names grouped by class), imports by DLL, exports
   and user labels, filterable. The Graph and call graph panels show user names too.
 - **Summary** adds PE extras: version info, Authenticode signer, overlay, Rich header, .NET header, resources by
@@ -136,6 +143,7 @@ funcs     <file> [filter]                          functions with size, blocks, 
 imports   <file> [filter]                          imports with their IAT slots
 exports   <file> [filter]                          exports and forwarders
 strings   <file> [filter] [--min N]                string literals with reference counts
+crypto    <file> [filter]                          crypto tables (AES, DES, SHA, CRC, ...) and functions using constants
 names     <file> [query]                           ranked name search (functions, imports, labels, user names)
 annotations <file> [table] [--filter S]            user names, comments, bookmarks, tags, function edits, defines
 disasm    <file> [address] [--count N] [--func]    disassemble from an address (default: entry, 32), or a function
@@ -230,11 +238,11 @@ Jumps go into the back / forward history; moves (next section) don't.
 | Keys | Action | Where |
 |---|---|---|
 | `G`, `Ctrl+G` | Go to an address or name | anywhere |
-| `Esc` | Back | listing, graph |
+| `Esc` | Back | listing, graph, decompiler |
 | `Alt+Left` | Back | anywhere |
 | `Alt+Right`, `Ctrl+Enter` | Forward | anywhere |
 | `Ctrl+E` | Go to the entry point | anywhere |
-| `Enter`, `NumEnter` | Follow: jump to the target of the token under the token cursor, else the instruction's / pointer's target (listing); back to the listing (hex); open the selected row (lists) | listing, graph, hex, lists |
+| `Enter`, `NumEnter` | Follow: jump to the target of the token under the token cursor, else the instruction's / pointer's target (listing); back to the listing (hex); open the selected row (lists) | listing, graph, decompiler, hex, lists |
 | `Alt+B`, `Ctrl+Alt+B` | Search bytes (hex, `??` / `?` nibble wildcards) | anywhere |
 | `Alt+T` | Search text (ASCII / UTF-16) | anywhere |
 | `Alt+I` | Search an immediate / scalar value or range | anywhere |
@@ -250,12 +258,12 @@ cancels. A full hex address inside the image goes to that exact address unless y
 
 | Keys | Action | Where |
 |---|---|---|
-| `Up`, `Down` | Up / down one item (listing), row (lists), 16 bytes (hex) | listing, graph, hex, lists |
-| `PageUp`, `PageDown` | Up / down one page | listing, graph, hex, lists |
-| `Home`, `End` | Start / end of the function (listing), first / last row (lists), row start / end (hex) | listing, graph, hex, lists |
-| `Ctrl+Home`, `Ctrl+End` | First / last item (listing), first / last byte (hex) | listing, hex |
-| `Ctrl+Up`, `Ctrl+Down` | Previous / next function | listing, graph |
-| `Left`, `Right` | Previous / next token on the line, highlighting all its uses (listing); one byte (hex) | listing, hex |
+| `Up`, `Down` | Up / down one item (listing), row (lists), 16 bytes (hex) | listing, graph, decompiler, hex, lists |
+| `PageUp`, `PageDown` | Up / down one page | listing, graph, decompiler, hex, lists |
+| `Home`, `End` | Start / end of the function (listing), first / last row (lists), row start / end (hex) | listing, graph, decompiler, hex, lists |
+| `Ctrl+Home`, `Ctrl+End` | First / last item (listing), first / last byte (hex) | listing, decompiler, hex |
+| `Ctrl+Up`, `Ctrl+Down` | Previous / next function | listing, graph, decompiler |
+| `Left`, `Right` | Previous / next token on the line, highlighting all its uses (listing); one byte (hex) | listing, decompiler, hex |
 
 ### Panels
 
@@ -272,10 +280,14 @@ cancels. A full hex address inside the image goes to that exact address unless y
 | `Alt+9` | Hex | anywhere |
 | `Alt+0` | Bookmarks | anywhere |
 | `Ctrl+Shift+N` | New listing view (own cursor and history) | anywhere |
-| `Space` | Switch between the listing and the graph (control flow of the cursor's function) | listing, graph |
+| `Space` | Switch between the listing and the graph (control flow of the cursor's function) | listing, graph, decompiler |
 | `Ctrl+Shift+G` | Call graph (callers / callees around the cursor's function) | anywhere |
 | `Ctrl+Shift+T` | Calls (caller / callee trees) | anywhere |
 | `Ctrl+Alt+S` | Symbols (functions, classes, imports by DLL, exports, labels) | anywhere |
+| `F5` | Decompiler (C of the cursor's function) | anywhere |
+| `Tab` | Switch between the listing and the decompiler | listing, graph, decompiler |
+| `Ctrl+Shift+I` | IL (lifted, SSA + optimized and final PIR of the cursor's function) | anywhere |
+| `Shift+F1` | Types (the bundled type libraries for the file's ABI) | anywhere |
 | `Ctrl+Shift+P` | Command palette: every command of the CLI / MCP table, with an argument form | anywhere |
 | `Ctrl+F` | Focus the filter box of the current list (from elsewhere: the Functions filter) | anywhere |
 | `Esc` | Clear the filter | lists |
@@ -292,22 +304,23 @@ In a filter box: `Enter` or `Down` keeps the filter and returns to the list, `Es
 
 | Keys | Action | Where |
 |---|---|---|
-| `Ctrl+C` | Copy the line (listing: address, bytes, instruction / data, comment), the byte (hex) or the selected row (lists) | listing, graph, hex, lists |
+| `Ctrl+C` | Copy the line (listing: address, bytes, instruction / data, comment), the byte (hex) or the selected row (lists) | listing, graph, decompiler, hex, lists |
 | `Ctrl+Shift+C` | Copy the cursor address (`0x...`) | anywhere |
-| `N` | Rename the name under the token cursor, else the cursor's item (empty: back to the automatic name) | listing, graph |
-| `;` | Comment at the end of the line | listing, graph |
-| `Shift+;` (`:`) | Comment line above the item | listing, graph |
+| `N` | Rename the name under the token cursor, else the cursor's item (empty: back to the automatic name) | listing, graph, decompiler |
+| `;` | Comment at the end of the line | listing, graph, decompiler |
+| `Shift+;` (`:`) | Comment line above the item | listing, graph, decompiler |
 | `Ctrl+D` | Add / remove a bookmark at the cursor | anywhere |
 | `Ctrl+Z` | Undo (edits from the GUI, the CLI and agents share one undo log) | anywhere |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | Redo | anywhere |
-| `C` | Define code at the cursor | listing, graph |
-| `D` | Define data at the cursor; again: byte / word / dword / qword | listing, graph |
-| `A` | Define a string at the cursor | listing, graph |
-| `U` | Undefine the item at the cursor | listing, graph |
-| `P` | Create a function at the cursor | listing, graph |
-| `Ctrl+Alt+A` | Assemble at the cursor (patch; names resolve, shorter code is NOP-padded) | listing, graph |
-| `Ctrl+Alt+N` | NOP out the instruction at the cursor (patch) | listing, graph |
-| `Ctrl+Alt+R` | Revert the patch of the cursor's item | listing, hex |
+| `C` | Define code at the cursor | listing, graph, decompiler |
+| `D` | Define data at the cursor; again: byte / word / dword / qword | listing, graph, decompiler |
+| `A` | Define a string at the cursor | listing, graph, decompiler |
+| `U` | Undefine the item at the cursor | listing, graph, decompiler |
+| `P` | Create a function at the cursor | listing, graph, decompiler |
+| `Ctrl+Alt+A` | Assemble at the cursor (patch; names resolve, shorter code is NOP-padded) | listing, graph, decompiler |
+| `Ctrl+Alt+N` | NOP out the instruction at the cursor (patch) | listing, graph, decompiler |
+| `Ctrl+Alt+R` | Revert the patch of the cursor's item | listing, decompiler, hex |
+| `Y` | Set the type at the cursor: the function prototype (prefilled from the type libraries) | listing, graph, decompiler |
 
 Patches are database edits too (undo with `Ctrl+Z`): the listing and hex view mark patched bytes in red, the
 analysis re-runs on the patched code, and **File > Export > Patched file** writes the binary (PE checksum
@@ -359,7 +372,7 @@ the database has unsaved changes.
 While a text box has focus (Go to, filters) only these keep working: `Ctrl+O`, `Ctrl+W`, `Ctrl+R`, `Ctrl+S`,
 `Ctrl+PageUp` / `PageDown`, `Ctrl+G`, `Ctrl+E`, `Alt+Left`, `Alt+Right`, `Alt+0`..`Alt+9`, `Ctrl+Shift+N`,
 `Shift+F3` / `F7` / `F12`, `Ctrl+Shift+G`, `Ctrl+Shift+T`, `Ctrl+Shift+P`, `Alt+B` / `Ctrl+Alt+B` / `Alt+T` /
-`Alt+I`, `Ctrl+Alt+S`, the zoom keys and `F1`.
+`Alt+I`, `Ctrl+Alt+S`, `F5`, `Ctrl+Shift+I`, `Shift+F1`, the zoom keys and `F1`.
 
 ## Tests
 

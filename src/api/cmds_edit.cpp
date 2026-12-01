@@ -1,6 +1,7 @@
 // Annotation commands (all go through the database undo log with the context's source): rename, comments,
 // bookmarks, tags, define code / data / string / undefine, function create / delete / set end, prototypes,
 // undo / redo / history, listing annotations, save.
+#include "db/db_types.h"
 #include "api/api.h"
 #include <windows.h>
 #include <stdio.h>
@@ -260,6 +261,8 @@ static bool cmd_proto(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     if (f == NONE) return out_error(o, "no function contains %016llX", (unsigned long long)ctx_va(ctx, rva));
     const Rva start = ctx->an->funcs[f].start;
     const char* proto = arg_str(args, "prototype", "");
+    char perr[512];
+    if (!db_check_proto(ctx->db, proto, perr, sizeof(perr))) return out_error(o, "bad prototype: %s", perr);
     if (!db_set_proto(ctx->db, start, proto, ctx->source)) return edit_failed(o);
     char msg[128];
     snprintf(msg, sizeof(msg), "prototype %s for %016llX", proto[0] ? "set" : "removed", (unsigned long long)ctx_va(ctx, start));
@@ -267,8 +270,8 @@ static bool cmd_proto(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     return true;
 }
 
-static const CmdDesc s_proto = { "set_function_type", "proto", "Set a function prototype (stored as text until the type system, "
-                                 "M6); undoable", CG_EDIT, CMD_ARGS(s_proto_args), CMD_MUTATES, cmd_proto };
+static const CmdDesc s_proto = { "set_function_type", "set_proto", "Set a function prototype (a C declaration or function "
+                                 "type; names from the program's types and the bundled libraries); undoable", CG_EDIT, CMD_ARGS(s_proto_args), CMD_MUTATES, cmd_proto };
 CMD_REGISTER(s_proto);
 
 // ---- undo / redo / history ----
@@ -279,7 +282,8 @@ static void describe_op(CmdCtx* ctx, const Op& op, bool reverse, char* buf, u32 
     auto value = [&](bool has, u32 v0, u32 v1, char* out, u32 n) {
         if (!has) { snprintf(out, n, "(none)"); return; }
         switch (op.table) {
-            case UT_NAME: case UT_COMMENT: case UT_PROTO: snprintf(out, n, "\"%.120s\"", db_str(db, v0)); break;
+            case UT_NAME: case UT_COMMENT: case UT_PROTO: case UT_TYPE: case UT_DATATYPE: case UT_EQUATE:
+                snprintf(out, n, "\"%.120s\"", db_str(db, v0)); break;
             case UT_BOOKMARK: snprintf(out, n, "bookmark \"%.120s\"", db_str(db, v0)); break;
             case UT_TAG: snprintf(out, n, "tag %s", db_str(db, op.sub)); break;
             case UT_FUNC:
@@ -289,6 +293,7 @@ static void describe_op(CmdCtx* ctx, const Op& op, bool reverse, char* buf, u32 
                 break;
             case UT_DEFINE: snprintf(out, n, "%s, %u bytes", define_kind_name((u8)v0), v1); break;
             case UT_PATCH: snprintf(out, n, "%02X", v0 & 0xFF); break;
+            case UT_MEMMAP: snprintf(out, n, "\"%.120s\"", db_str(db, v0)); break;
             default: snprintf(out, n, "?"); break;
         }
     };
@@ -413,7 +418,8 @@ static bool cmd_annotations(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             const UserRec& r = tab.data[i];
             char text[300];
             switch (t) {
-                case UT_NAME: case UT_PROTO: case UT_BOOKMARK: snprintf(text, sizeof(text), "%s", db_str(db, r.v0)); break;
+                case UT_NAME: case UT_PROTO: case UT_BOOKMARK: case UT_TYPE: case UT_DATATYPE: case UT_EQUATE:
+                    snprintf(text, sizeof(text), "%s", db_str(db, r.v0)); break;
                 case UT_COMMENT: snprintf(text, sizeof(text), "[%s] %s", comment_kind_name((u8)r.sub), db_str(db, r.v0)); break;
                 case UT_TAG: snprintf(text, sizeof(text), "%s", db_str(db, r.sub)); break;
                 case UT_FUNC:
@@ -423,6 +429,7 @@ static bool cmd_annotations(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
                     break;
                 case UT_DEFINE: snprintf(text, sizeof(text), "%s, %u bytes", define_kind_name((u8)r.v0), r.v1); break;
                 case UT_PATCH: snprintf(text, sizeof(text), "%02X (was %02X)", r.v0 & 0xFF, r.v1 & 0xFF); break;
+                case UT_MEMMAP: snprintf(text, sizeof(text), "%s", db_str(db, r.v0)); break;
                 default: text[0] = 0; break;
             }
             if (!text_matches(text, filter)) continue;

@@ -2,6 +2,7 @@
 // Loading maps the file and copies the user tables out (they are edited afterwards); every offset and size from
 // the file is checked. Saving writes <path>.tmp and renames it over the old file.
 #include "db/db.h"
+#include "db/db_types.h"
 #include "core/file.h"
 #include <windows.h>
 #include <bcrypt.h>
@@ -46,6 +47,9 @@ enum PgdbTableId : u32 {
     TBL_STRINGS = 2,        // u8: string pool
     TBL_META = 3,           // PgdbMeta
     TBL_OPS = 4,            // Op
+    TBL_TYPES = 5,          // u8: the program's type table as a .pgtypes archive (db_types.h; rebuilt when missing)
+    TBL_TYPE_FUNCS = 6,     // DebugTyped: debug-info procedure types by rva
+    TBL_TYPE_DATA = 7,      // DebugTyped: debug-info global variable types by rva
     TBL_USER = 16,          // TBL_USER + UserTableId: UserRec
 };
 
@@ -136,6 +140,15 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
     put_table(&w, TBL_META, &meta, sizeof(meta), 1);
     put_table(&w, TBL_OPS, db->ops.data, sizeof(Op), db->ops.count);
     for (u32 t = 0; t < UT_COUNT; ++t) put_table(&w, TBL_USER + t, db->tables[t].data, sizeof(UserRec), db->tables[t].count);
+    Vec<u8> types = {};
+    const DebugTyped *tfuncs = nullptr, *tdata = nullptr;
+    u32 tfunc_count = 0, tdata_count = 0;
+    if (db_types_save_blobs(db, &types, &tfuncs, &tfunc_count, &tdata, &tdata_count)) {
+        put_table(&w, TBL_TYPES, types.data, 1, types.count);
+        put_table(&w, TBL_TYPE_FUNCS, tfuncs, sizeof(DebugTyped), tfunc_count);
+        put_table(&w, TBL_TYPE_DATA, tdata, sizeof(DebugTyped), tdata_count);
+    }
+    vec_free(&types);
     align64(&w);
     memcpy(hdr.magic, PGDB_MAGIC, sizeof(hdr.magic));
     hdr.version = PGDB_VERSION;
@@ -292,6 +305,13 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
         }
         tmp.input_size = r.hdr->input_size;
         memcpy(tmp.input_sha256, r.hdr->input_sha256, 32);
+        // The saved type table (validated by the archive loader; ignored when malformed).
+        const PgdbTable* tt = find_table(&r, TBL_TYPES, 1);
+        const PgdbTable* tf = find_table(&r, TBL_TYPE_FUNCS, sizeof(DebugTyped));
+        const PgdbTable* td = find_table(&r, TBL_TYPE_DATA, sizeof(DebugTyped));
+        if (tt && tf && td && tf->elem_size == sizeof(DebugTyped) && td->elem_size == sizeof(DebugTyped))
+            db_types_load_blobs(&tmp, r.data + tt->offset, tt->count, (const DebugTyped*)(r.data + tf->offset), tf->count,
+                                (const DebugTyped*)(r.data + td->offset), td->count);
     }
     file_unmap(&f);
     if (!ok) {

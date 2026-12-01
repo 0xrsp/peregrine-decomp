@@ -525,6 +525,11 @@ static u32 add_name(OutState* O, const char* s) {
 static const char* var_name(const OutState* O, u32 var) { return O->names.data + O->vars.data[var].name; }
 
 static u32 new_var(OutState* O, const char* name, u32 size, u8 kind) {
+    // user renames (stable automatic names are the key)
+    const DecompOptions& opt = O->dc->opt;
+    if (opt.var_name && kind != VK_TEMP)
+        if (const char* user = opt.var_name(opt.user, O->f->an->funcs[O->f->func].start, name))
+            if (user[0]) name = user;
     OutVar* v = vec_push(&O->vars);
     if (!v) return 0;
     v->name = add_name(O, name);

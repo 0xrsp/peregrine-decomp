@@ -104,7 +104,7 @@ bool export_listing(const Analysis* a, const ListingOpts* o, OutBuf* out) {
                 const u32 f = an_func_at(a, rva);
                 if (f != NONE) {
                     char flags[32];
-                    an_func_name(a, f, name, sizeof(name));
+                    ex_func_name(o->names, a, f, name, sizeof(name));
                     out_printf(out, "\n                                ; ==== function %s (%s) ====\n", name,
                                func_flag_letters(a->funcs[f].flags, flags, sizeof(flags)));
                     comment_line(o, rva, EC_FUNC, out);
@@ -112,10 +112,10 @@ bool export_listing(const Analysis* a, const ListingOpts* o, OutBuf* out) {
                     out_printf(out, "%016llX  %s:\n", (unsigned long long)va, name);
                 } else if (a->bytes[rva] & BF_XREF_TO) {
                     if (o->xrefs) xref_lines(a, rva, out);
-                    if (const char* l = an_name_at(a, rva, name, sizeof(name))) out_printf(out, "%016llX  %s:\n", (unsigned long long)va, l);
+                    if (const char* l = ex_name_at(o->names, a, rva, name, sizeof(name))) out_printf(out, "%016llX  %s:\n", (unsigned long long)va, l);
                 }
                 comment_line(o, rva, EC_PRE, out);
-                an_format_insn(a, rva, text, sizeof(text));
+                ex_format_insn(o->names, a, rva, text, sizeof(text));
                 char bytes[32] = "";
                 if (o->bytes) {
                     u32 n = 0;
@@ -131,7 +131,7 @@ bool export_listing(const Analysis* a, const ListingOpts* o, OutBuf* out) {
             }
             if (str < a->string_count && a->strings[str].rva == rva) {
                 const StrLit& sl = a->strings[str];
-                const char* label = (a->bytes[rva] & BF_XREF_TO) ? an_name_at(a, rva, name, sizeof(name)) : nullptr;
+                const char* label = (a->bytes[rva] & BF_XREF_TO) ? ex_name_at(o->names, a, rva, name, sizeof(name)) : nullptr;
                 if (label && o->xrefs) xref_lines(a, rva, out);
                 string_line(a, str, va, label, out);
                 const u64 size = ((u64)sl.len + 1) * (sl.enc == STR_UTF16 ? 2 : 1);
@@ -144,7 +144,7 @@ bool export_listing(const Analysis* a, const ListingOpts* o, OutBuf* out) {
             if (str < a->string_count && a->strings[str].rva < next) next = a->strings[str].rva;
             if (a->bytes[rva] & BF_XREF_TO) {
                 if (o->xrefs) xref_lines(a, rva, out);
-                if (const char* l = an_name_at(a, rva, name, sizeof(name))) out_printf(out, "%016llX  %s:\n", (unsigned long long)va, l);
+                if (const char* l = ex_name_at(o->names, a, rva, name, sizeof(name))) out_printf(out, "%016llX  %s:\n", (unsigned long long)va, l);
                 comment_line(o, rva, EC_PRE, out);
             }
             for (Rva k = rva + 1; k < next; ++k)

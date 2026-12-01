@@ -7,7 +7,7 @@
 
 enum NameKind : u8 {        // also the tie-break order: earlier kinds rank first
     NAME_ENTRY, NAME_EXPORT, NAME_FUNC /* named: thunks */, NAME_IMPORT, NAME_SEGMENT, NAME_SUB /* sub_<va> */,
-    NAME_STRING, NAME_USER /* database user name */, NAME_KIND_COUNT
+    NAME_STRING, NAME_USER /* database user name */, NAME_CRYPTO /* crypto table label */, NAME_KIND_COUNT
 };
 
 constexpr u32 NAME_NO_RAW = 0xFFFFFFFFu;

@@ -17,6 +17,7 @@ struct FmtUser {
     void* user;
     u64 cs_base;        // real mode: Zydis computes 16-bit offsets, symbols are looked up by linear address
     bool real_mode;
+    bool cs_known;      // real mode: CS tracked by the analysis (near branches wrap inside its 64 KiB)
 };
 }  // namespace
 
@@ -40,7 +41,7 @@ static ZyanStatus print_address_abs(const ZydisFormatter* f, ZydisFormatterBuffe
     ZyanU64 addr = 0;
     const bool branch = ctx->operand->type == ZYDIS_OPERAND_TYPE_IMMEDIATE && ctx->operand->imm.is_relative;
     bool ok = false;
-    if (u && u->real_mode && branch) {
+    if (u && u->real_mode && branch && !u->cs_known) {
         // Same rule as x86_decode: linear next + displacement (Zydis would truncate to the 16-bit IP).
         addr = (u->cs_base + ctx->runtime_address + ctx->instruction->length + (u64)ctx->operand->imm.value.s) & 0xFFFFFFFFull;
         ok = true;
@@ -165,6 +166,13 @@ u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 c
                    in.raw.modrm.rm == (in.address_width == 16 ? 6 : 5) && !(in.attributes & ZYDIS_ATTRIB_HAS_SIB)) {
             target = data_base + (in.address_width == 16 ? (u64)(u16)in.raw.disp.value : (u64)(u32)in.raw.disp.value);
             has_target = true;
+        } else if (out->flow == FLOW_JMP_IND && in.address_width == 16 && in.meta.branch_type == ZYDIS_BRANCH_TYPE_NEAR &&
+                   (in.attributes & ZYDIS_ATTRIB_HAS_MODRM) && in.raw.modrm.mod == 2 &&
+                   (in.raw.modrm.rm == 7 || in.raw.modrm.rm == 4 || in.raw.modrm.rm == 5)) {
+            // jmp [bx / si / di + table]: near jump table of 16-bit offsets (Turbo C / MSC switch)
+            target = data_base + (u64)(u16)in.raw.disp.value;
+            has_target = true;
+            out->flow = FLOW_JMP_TABLE;
         }
     } else if (in.raw.imm[0].is_relative) {
         target = next + (u64)in.raw.imm[0].value.s;
@@ -185,6 +193,10 @@ u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 c
 }
 
 u32 x86_format(Arch arch, const u8* code, u32 avail, u64 va, char* buf, u32 cap, SymbolizeFn sym, void* user) {
+    return x86_format_cs(arch, code, avail, va, X86_CS_UNKNOWN, buf, cap, sym, user);
+}
+
+u32 x86_format_cs(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* buf, u32 cap, SymbolizeFn sym, void* user) {
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     if (!avail || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder(arch), code, avail, &in, ops))) {
@@ -192,8 +204,10 @@ u32 x86_format(Arch arch, const u8* code, u32 avail, u64 va, char* buf, u32 cap,
         else snprintf(buf, cap, "??");
         return 0;
     }
-    const u64 cs_base = arch == ARCH_X86_16 ? x86_rm_cs_base(va) : 0;
-    FmtUser u = { sym, user, cs_base, arch == ARCH_X86_16 };
+    const bool real = arch == ARCH_X86_16;
+    const bool cs_known = real && cs != X86_CS_UNKNOWN && cs <= va && va - cs <= 0xFFFF;
+    const u64 cs_base = !real ? 0 : cs_known ? cs : x86_rm_cs_base(va);
+    FmtUser u = { sym, user, cs_base, real, cs_known };
     if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&s_fmt, &in, ops, in.operand_count_visible, buf, cap, va - cs_base, &u)))
         snprintf(buf, cap, "%s ?", ZydisMnemonicGetString(in.mnemonic));
     return in.length;
@@ -275,15 +289,47 @@ bool x86_reg_use(Arch arch, const u8* code, u32 avail, X86RegUse* out) {
 bool x86_imm_operand(Arch arch, const u8* code, u32 avail, u64* imm) {
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&s_dec[arch == ARCH_X64], code, avail, &in, ops))) return false;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder(arch), code, avail, &in, ops))) return false;
     if (in.mnemonic != ZYDIS_MNEMONIC_MOV && in.mnemonic != ZYDIS_MNEMONIC_PUSH) return false;
+    const u32 min_size = arch == ARCH_X86_16 ? 16 : 32;            // real mode: 16-bit offsets
     for (u32 i = 0; i < in.operand_count_visible; ++i) {
         const ZydisDecodedOperand& op = ops[i];
-        if (op.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || op.imm.is_relative || in.raw.imm[0].size < 32) continue;
-        *imm = arch == ARCH_X64 ? op.imm.value.u : op.imm.value.u & 0xFFFFFFFFull;
+        if (op.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || op.imm.is_relative || in.raw.imm[0].size < min_size) continue;
+        *imm = arch == ARCH_X64 ? op.imm.value.u
+             : arch == ARCH_X86_16 && in.raw.imm[0].size == 16 ? op.imm.value.u & 0xFFFF : op.imm.value.u & 0xFFFFFFFFull;
         return true;
     }
     return false;
+}
+
+u32 x86_imm_values(Arch arch, const u8* code, u32 avail, u64* out, u32 max) {
+    // Raw fields only (no operand decode): this runs over every instruction of a binary.
+    ZydisDecoderContext ctx;
+    ZydisDecodedInstruction in;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(decoder(arch), &ctx, code, avail, &in))) return 0;
+    u32 n = 0;
+    for (u32 i = 0; i < 2 && n < max; ++i) {
+        const auto& imm = in.raw.imm[i];
+        if (imm.size >= 32 && !imm.is_relative) {
+            const bool sext = imm.size == 32 && in.operand_width == 64;     // imm32 sign-extended to 64 bits
+            out[n++] = imm.size == 64 ? imm.value.u : sext ? (u64)(i64)(i32)(u32)imm.value.u : imm.value.u & 0xFFFFFFFFull;
+        }
+    }
+    // lea r, [r + K] / add with a large displacement adds a constant (MD5 / SHA rounds); not rip-relative or absolute.
+    const bool riprel = arch == ARCH_X64 && in.raw.modrm.mod == 0 && in.raw.modrm.rm == 5;
+    const bool absolute = in.raw.modrm.mod == 0 && (in.raw.modrm.rm == 5 || (in.raw.sib.base == 5 && (in.attributes & ZYDIS_ATTRIB_HAS_SIB)));
+    if (n < max && in.raw.disp.size == 32 && (in.attributes & ZYDIS_ATTRIB_HAS_MODRM) && !riprel && !absolute) {
+        const i64 d = in.raw.disp.value;
+        if (d >= 0x10000 || d <= -0x10000) out[n++] = (u64)d & 0xFFFFFFFFull;
+    }
+    return n;
+}
+
+bool x86_far_indirect(Arch arch, const u8* code, u32 avail) {
+    ZydisDecoderContext ctx;
+    ZydisDecodedInstruction in;
+    return ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(decoder(arch), &ctx, code, avail, &in)) &&
+           in.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR && !is_far_direct(in);
 }
 static u8 gpr_index(ZydisMachineMode mode, ZydisRegister r) {
     if (r == ZYDIS_REGISTER_NONE) return 0xFF;
@@ -298,7 +344,7 @@ bool x86_reg_ops(Arch arch, const u8* code, u32 avail, X86RegOps* out) {
     *out = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    const ZydisDecoder* dec = &s_dec[arch == ARCH_X64];
+    const ZydisDecoder* dec = decoder(arch);
     if (!avail || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(dec, code, avail, &in, ops))) return false;
     const ZydisMachineMode mode = dec->machine_mode;
     bool mem_seen = false;

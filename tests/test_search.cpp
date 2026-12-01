@@ -310,6 +310,13 @@ TEST(test_search_fixture_insns, "search: scalars + insn patterns + names on fixt
     CHECKF(r.hits.count == calls, "call * found %u, analysis has %u calls", r.hits.count, calls);
     CHECK(insn_pattern_compile(&ip, "mov ?, [rip+?]", err, sizeof(err)));
     CHECK(search_insn_pattern(a, &ip, &o, &r) && r.hits.count > 10);
+    const u32 any_size = r.hits.count;
+    CHECK(insn_pattern_compile(&ip, "mov ?, qword ptr [rip+?]", err, sizeof(err)));
+    CHECK(search_insn_pattern(a, &ip, &o, &r) && r.hits.count > 5 && r.hits.count < any_size);
+    if (g_verbose && r.hits.count) {
+        an_format_insn(a, r.hits.data[0].rva, text, sizeof(text));
+        printf("  first qword rip load: %s\n", text);
+    }
     CHECK(insn_pattern_compile(&ip, "sub rsp, ?; *", err, sizeof(err)));
     CHECK(search_insn_pattern(a, &ip, &o, &r) && r.hits.count > 10);
     for (u32 i = 0; i < r.hits.count && i < 50; ++i) CHECK(r.hits.data[i].len > 4);
@@ -402,6 +409,32 @@ TEST(test_search_bench_ntdll, "search: ntdll benchmark") {
     const f64 text_ms = (timer_now() - t0) * 1000.0;
     printf("  ntdll %.1f MB: syscall stubs %u hits, %s %.2f ms, scalar %.2f ms; text 'ntdll' (both, icase) %u hits %.2f ms\n",
            p.img.mem_size / 1048576.0, counts[0], search_have_avx2() ? "AVX2" : "(no AVX2)", best[0], best[1], r.hits.count, text_ms);
+    // Regex over the image bytes, then the instruction searches (need an analysis).
+    Regex re;
+    CHECK(regex_compile(&re, "Rtl[A-Z][a-z]+Heap", 0, err, sizeof(err)));
+    t0 = timer_now();
+    search_regex(&p, &re, &o, &r);
+    const f64 re_ms = (timer_now() - t0) * 1000.0;
+    const u32 re_hits = r.hits.count;
+    regex_free(&re);
+    Analysis a = {};
+    if (analysis_run(&p, &a, nullptr)) {
+        InsnPattern ip;
+        CHECK(insn_pattern_compile(&ip, "mov ?, qword ptr [rip+?]", err, sizeof(err)));
+        t0 = timer_now();
+        search_insn_pattern(&a, &ip, &o, &r);
+        const f64 ip_ms = (timer_now() - t0) * 1000.0;
+        const u32 ip_hits = r.hits.count;
+        ScalarQuery q;
+        q.lo = q.hi = 0xC0000005;
+        t0 = timer_now();
+        search_scalar(&a, &q, &o, &r);
+        const f64 sc_ms = (timer_now() - t0) * 1000.0;
+        printf("  ntdll: regex %u hits %.1f ms; insn pattern %u hits %.0f ms; scalar 0xC0000005 %u hits %.0f ms\n", re_hits, re_ms,
+               ip_hits, ip_ms, r.hits.count, sc_ms);
+        CHECK(ip_hits > 100 && r.hits.count > 10);
+        analysis_free(&a);
+    }
     search_result_free(&r);
     program_close(&p);
 }

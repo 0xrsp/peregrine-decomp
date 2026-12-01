@@ -669,6 +669,15 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   search (bytes / text / regex / scalars / instruction patterns), assembler + patching + patched-file export,
   exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
   projects.
+  *Done (library + tests, 2026-12-01; signatures and cross-program navigation still open):* `search/` (byte
+  patterns with `??` / nibble / `&mask` / bit wildcards on an AVX2 + scalar scanner, ASCII / UTF-16 text,
+  Pike-VM regex over bytes and strings, scalars, instruction text patterns with `?` / `*` / globs and `;`
+  sequences, names; capped pages with a resume cursor), `arch/asm.*` (Intel-syntax assembler on the Zydis
+  encoder: all register classes, memory / rip-relative / segment / EVEX decorators, labels with branch
+  relaxation, `db`–`dq`, resolver callback for symbols; 100 % of fixture instructions round-trip),
+  `export/patch.*` (merged patch model, quick patches, rva → file offset apply, PE checksum, file writer),
+  `export/` listing / JSON / BinExport2 / C-header + pseudo-C hooks, `export/symmap.*` (`.map`, `nm`, lists).
+  Not wired yet: CLI / MCP commands (command table, M3), database storage of patches / imported names.
 - **M12 — Diffing**: function matching, diff views, annotation porting, local similarity corpus, op-log
   export / import / merge.
 - **Later** (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
@@ -733,6 +742,17 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+- Zydis encoder: immediates are taken as 64-bit signed values, so `cmp eax, 0xFFFFFFFF` must be passed as -1
+  (the assembler retries with the value sign-extended from the operand width). It also picks the shortest form,
+  which means 16-bit addressing (`67` prefix) for small absolute addresses in 32-bit mode (`fs:[0]`) and
+  `67 A1 moffs32` for `gs:[0x30]` in 64-bit mode: the assembler encodes a 32-bit placeholder / rewrites to
+  `8B 04 25 disp32`. Exclude MVEX (Knights Corner) from `allowed_encodings`, or zmm requests can encode as MVEX.
+  EVEX requests list the mask register as an operand right after the destination (k0 when unmasked).
+- The Zydis Intel formatter omits memory sizes it considers implied (`mov rax, [x]`, `call [x]`, even
+  `dec [x]`): text compared after a round trip can hide a size change. Search formats with `FORCE_SIZE`; the
+  assembler tries dword before qword for open sizes and the stack width for call / jmp / push / pop.
+- MSVC emits `8B /r` (mov reg, r/m) where the Zydis encoder picks `89 /r`; both are valid, so byte-exact
+  round trips are ~81 % (x64) / ~88 % (x86) and the rest re-format to the same text.
 
 ## 11. Testing
 
@@ -805,6 +825,24 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
+- 2026-12-01 — Search results are flat `SearchHit { rva, len, aux, kind }` arrays sorted by address, capped per
+  page; the cursor is the address of the first unreported hit (names: the rank offset). Text search compiles to
+  a masked byte pattern (ASCII letters fold with mask 0xDF), so all byte-level search shares one scanner.
+- 2026-12-01 — Own regex engine is a Pike VM (leftmost-first, no backreferences / lookaround) with a first-byte
+  filter: linear time on untrusted data, no catastrophic backtracking. `.` excludes `\n`; `^` / `$` anchor the
+  subject (one string or one search range).
+- 2026-12-01 — Assembler: statements separated by newlines or `;`, comments `#` / `//`. A bare `[address]` is
+  rip-relative in 64-bit mode when reachable (as the disassembler prints it), except with `fs:` / `gs:`.
+  Labels are resolved by repeating passes until addresses are stable (max 16).
+- 2026-12-01 — Patch model keeps original + new bytes per merged range relative to the loaded image; undo
+  belongs to the database op log (M3), which records `patch_read` before / data after each `patch_write`.
+  Export maps rva → file offset through `Segment.file_off` (PE headers 1:1); zero-filled bytes are an error.
+- 2026-12-01 — BinExport2 written by hand (no protobuf dependency): unpacked repeated scalars as in the .proto,
+  addresses omitted for instructions that follow their predecessor, call graph = functions + IMPORTED vertices
+  at the import slots (with Library entries), operands as size-prefix → register / immediate / `[` + `*` trees.
+  Validated by our own wire-format reader in the tests (BinDiff itself not available here).
+- 2026-12-01 — `export/json.cpp` has a private JSON writer (escaping, invalid UTF-8 → U+FFFD); merge with the
+  `mcp/` JSON writer once both exist.
 
 ## 13. Open questions
 
@@ -862,3 +900,23 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M11 search / assembler / patching / export (2026-12-01, release, warm cache)
+
+ntdll.dll x64 (2.4 MB mapped, `peregrine-tests benchmark`):
+
+| Operation | Hits / size | Time |
+|---|---|---|
+| Bytes `4C 8B D1 B8 ?? ?? 00 00 F6 04 25` (syscall stubs), AVX2 / scalar | 509 | 0.07 / 0.12 ms |
+| Text `ntdll`, ASCII + UTF-16, case-insensitive | 15 | 0.2–0.4 ms |
+| Regex `Rtl[A-Z][a-z]+Heap` over the image | 26 | 1–3 ms |
+| Instruction pattern `mov ?, qword ptr [rip+?]` (formats every `mov`) | 1 966 | 83 ms |
+| Scalar `0xC0000005` (full decode of every instruction) | 14 | 36–54 ms |
+| BinExport2 | 8.6 MB | ~100 ms |
+| Listing text | 30 MB | ~290 ms |
+| Project JSON | 1.5 MB | 9 ms |
+
+Assembler round trip (format every analysed instruction → assemble at the same address): 179 k instructions of
+six fixtures (x64 + x86), 100 % reproduce the same text, 81–89 % byte-exact (the rest are equivalent encodings:
+`89 /r` vs MSVC's `8B /r`, short vs near jumps, `66 90`). 44 handwritten cases match llvm-mc bytes. PE checksum
+matches the stored CheckSum of ntdll.dll.

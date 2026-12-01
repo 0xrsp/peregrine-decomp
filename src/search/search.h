@@ -135,7 +135,7 @@ struct ScalarQuery {
 bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o, SearchResult* r);
 
 // Instruction text patterns, matched case-insensitively against the Intel-syntax text (rip-relative memory
-// printed as [rip+0x..], branch targets as names when known). Tokens: words, and , [ ] + - : { } ( ).
+// printed as [rip+0x..], memory sizes always printed, branch targets as names when known). Tokens: words, and , [ ] + - : { } ( ).
 //   ?        one operand unit: a word or a whole [...] group (with its "size ptr" prefix)
 //   *        any run of tokens (also empty); "call *" = any call
 //   j* cmov? glob inside a word (* = any chars, ? = one char)

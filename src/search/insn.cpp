@@ -243,6 +243,7 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
     PatFmt pf;
     ZydisFormatterInit(&pf.fmt, ZYDIS_FORMATTER_STYLE_INTEL);
     ZydisFormatterSetProperty(&pf.fmt, ZYDIS_FORMATTER_PROP_FORCE_RELATIVE_RIPREL, ZYAN_TRUE);
+    ZydisFormatterSetProperty(&pf.fmt, ZYDIS_FORMATTER_PROP_FORCE_SIZE, ZYAN_TRUE);    // "qword ptr" patterns can match
     pf.print_abs = (ZydisFormatterFunc)&print_abs;
     ZydisFormatterSetHook(&pf.fmt, ZYDIS_FORMATTER_FUNC_PRINT_ADDRESS_ABS, (const void**)&pf.print_abs);
     PatFmt* saved = t_fmt;
@@ -259,9 +260,22 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
         return ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&pf.fmt, &in, ops, in.operand_count_visible, text,
                                                             sizeof(text), img->base + ins.rva, (void*)a));
     };
+    // Literal first mnemonic (no glob, not a prefix): skip other instructions without formatting them.
+    char mn[32] = "";
+    {
+        const char* t = pat->text + pat->tok_off[pat->seq_first[0]];
+        const u32 n = pat->tok_len[pat->seq_first[0]];
+        static const char* const prefixes[] = { "lock", "rep", "repe", "repz", "repne", "repnz", "bnd", "notrack",
+                                                "xacquire", "xrelease" };
+        bool literal = n < sizeof(mn) && !memchr(t, '*', n) && !memchr(t, '?', n) && !is_punct(t[0]);
+        for (u32 k = 0; k < ARRAY_COUNT(prefixes) && literal; ++k)
+            literal = !(strlen(prefixes[k]) == n && !memcmp(prefixes[k], t, n));
+        if (literal) { memcpy(mn, t, n); mn[n] = 0; }
+    }
     for (u32 i = an_insn_lower_bound(a, search_start(o)); i < a->insn_count && !sink.full; ++i) {
         const Insn& first = a->insns[i];
         if (first.rva >= o->to) break;
+        if (mn[0] && strcmp(x86_mnemonic_name(first.mnemonic), mn)) continue;
         if (!search_scope_ok(img, first.rva, o->scope)) continue;
         u32 k = 0, len = 0;
         for (; k < pat->seq_len && i + k < a->insn_count; ++k) {

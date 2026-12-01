@@ -2,6 +2,7 @@
 // protobuf reader and checked against the analysis), symbol-map import.
 #include "export/export.h"
 #include "export/symmap.h"
+#include "core/timer.h"
 #include "test.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -348,6 +349,38 @@ TEST(test_export_binexport, "export: BinExport2") {
         analysis_free(&a);
         program_close(&p);
     }
+}
+
+TEST(test_export_bench_ntdll, "export: ntdll benchmark") {
+    Program p = {};
+    Analysis a = {};
+    char err[256];
+    if (!program_open(&p, L"C:\\Windows\\System32\\ntdll.dll", err, sizeof(err))) {
+        printf("  (ntdll.dll not available, skipped)\n");
+        return;
+    }
+    if (!analysis_run(&p, &a, nullptr)) { CHECK(false); program_close(&p); return; }
+    OutBuf out = {};
+    f64 t0 = timer_now();
+    CHECK(export_binexport(&a, &out, err, sizeof(err)));
+    const f64 bx = (timer_now() - t0) * 1000.0;
+    const u32 bx_size = out.v.count;
+    out_free(&out);
+    t0 = timer_now();
+    ListingOpts lo;
+    CHECK(export_listing(&a, &lo, &out));
+    const f64 li = (timer_now() - t0) * 1000.0;
+    const u32 li_size = out.v.count;
+    out_free(&out);
+    t0 = timer_now();
+    JsonExportOpts jo;
+    CHECK(export_json(&a, &jo, &out));
+    const f64 js = (timer_now() - t0) * 1000.0;
+    printf("  ntdll: BinExport2 %.1f MB in %.0f ms, listing %.1f MB in %.0f ms, JSON %.1f MB in %.0f ms\n", bx_size / 1048576.0, bx,
+           li_size / 1048576.0, li, out.v.count / 1048576.0, js);
+    out_free(&out);
+    analysis_free(&a);
+    program_close(&p);
 }
 
 TEST(test_export_symmap, "export: symbol-map import") {

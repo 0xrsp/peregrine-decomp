@@ -37,8 +37,12 @@ struct Lift {
     u64 wmask;                      // registers (0..47) written since the last call in this block
     u32 nwritten;
     Vec<PendingStub> stubs;
-    i32 save_offs[16];              // callee-saved register pushes of the entry block (escape extents)
+    i32 save_offs[32];              // callee-saved register save slots (escape extents)
     u32 nsave;
+    u32 dyn_val;                    // pointer returned by an alloca lifted in this block, NONE if none
+    u32 dyn_zone;                   // its stack zone (sp_zone_of, pir.h)
+    i64 dyn_off;                    // stack offset the pointer stands for (first address taken in the zone)
+    bool dyn_off_set;
 };
 }  // namespace
 
@@ -129,11 +133,25 @@ static u16 other_reg(Lift* L, ZydisRegister r, u32* size) {
     }
 }
 
+// Address `off` in the zone of the alloca lifted in this block: its pointer + delta. The first address taken there is
+// the allocated block (MSVC: `sub rsp, rax; lea rbx, [rsp+20h]`, the outgoing arguments stay below it).
+static bool dyn_usable(Lift* L, i64 off) {
+    const u32 z = sp_zone_of(off);
+    return z && L->dyn_val != NONE && z == L->dyn_zone;
+}
+
+static u32 dyn_addr(Lift* L, i64 off) {
+    if (!L->dyn_off_set) { L->dyn_off = off; L->dyn_off_set = true; }
+    return off == L->dyn_off ? L->dyn_val : bin(L, P_ADD, L->dyn_val, cst(L, (u64)(off - L->dyn_off), L->ptr));
+}
+
+static u32 sp_addr(Lift* L, i64 off) { return dyn_usable(L, off) ? dyn_addr(L, off) : stack_const(L, off); }
+
 static u32 rd_reg(Lift* L, ZydisRegister r) {
     u32 size, off;
     const int g = gpr_of(r, &size, &off);
     if (g >= 0) {
-        if (g == AR_SP && L->t.r[AR_SP].kind == AV_SP) return trunc(L, stack_const(L, L->t.r[AR_SP].v), size);
+        if (g == AR_SP && L->t.r[AR_SP].kind == AV_SP) return trunc(L, sp_addr(L, L->t.r[AR_SP].v), size);
         const u32 v = loc_val(L, (u16)g);
         return trunc(L, v, size, off);
     }
@@ -214,10 +232,17 @@ static u32 mem_addr(Lift* L, const ZydisDecodedOperand& o, bool* stack, i64* sof
     u32 sz, off;
     const int gb = m.base != ZYDIS_REGISTER_NONE ? gpr_of(m.base, &sz, &off) : -1;
     const int gi = m.index != ZYDIS_REGISTER_NONE ? gpr_of(m.index, &sz, &off) : -1;
-    if (gb >= 0 && L->t.r[gb].kind == AV_SP && (m.index == ZYDIS_REGISTER_NONE || (gi >= 0 && L->t.r[gi].kind == AV_CONST)) &&
-        m.type != ZYDIS_MEMOP_TYPE_VSIB) {
+    // Below an alloca only the stack pointer itself addresses stack slots (outgoing arguments); other registers hold
+    // pointers into the allocated block, lifted as values.
+    if (gb >= 0 && L->t.r[gb].kind == AV_SP && (gb == AR_SP || !sp_zone_of(L->t.r[gb].v)) &&
+        (m.index == ZYDIS_REGISTER_NONE || (gi >= 0 && L->t.r[gi].kind == AV_CONST)) && m.type != ZYDIS_MEMOP_TYPE_VSIB) {
         *stack = true;
         *soff = L->t.r[gb].v + m.disp.value + (gi >= 0 ? L->t.r[gi].v * m.scale : 0);
+        // below an alloca: addresses and accesses inside the allocated block go through its pointer
+        if (dyn_usable(L, *soff) && (m.type == ZYDIS_MEMOP_TYPE_AGEN || (L->dyn_off_set && *soff >= L->dyn_off))) {
+            *stack = false;
+            return dyn_addr(L, *soff);
+        }
         return stack_const(L, *soff);
     }
     u32 acc = NONE;
@@ -444,6 +469,20 @@ static void intrin_side(Lift* L, const char* name, u32 n, const u32* args) {
     L->f->ops.data[op].flags |= OPF_SIDE;
 }
 
+// Dynamic stack allocation into zone z: `p = _alloca(size)`; addresses below it then derive from p (dyn_addr).
+static void lift_alloca(Lift* L, u32 z, u32 size) {
+    PirFunc* f = L->f;
+    const u32 a[2] = { zext(L, size, L->ptr), L->mem };
+    const u32 dst = pir_new_val(f, V_SSA, L->ptr, NONE);
+    const u32 op = place(L, pir_op(f, P_INTRIN, L->ptr, dst, a, 2));
+    f->ops.data[op].aux2 = (u16)pir_name(f, "_alloca");
+    f->ops.data[op].flags |= OPF_SIDE;
+    L->dyn_val = dst;
+    L->dyn_zone = z;
+    L->dyn_off_set = false;
+    if (L->d->fl_write & L->d->live_after) set_flags(L, FK_UNKNOWN, NONE);
+}
+
 // ---- calls / returns ----
 
 namespace {
@@ -513,7 +552,8 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     args[n++] = cs.tval;
     args[n++] = L->mem;
     u32 nreg = 0, nstack = 0;
-    const i64 sp = L->t.r[AR_SP].kind == AV_SP ? L->t.r[AR_SP].v : 0;
+    // stack arguments start above the return address the call pushes; a tail jump reuses the caller's own one
+    const i64 sp = (L->t.r[AR_SP].kind == AV_SP ? L->t.r[AR_SP].v : 0) + (tail ? (i64)cc->ptr_size : 0);
     const bool sp_ok = L->t.r[AR_SP].kind == AV_SP;
     // Register argument list for this callee: the cc's, or ecx / edx for x86 thiscall / fastcall summaries.
     static const u8 fast[2] = { AR_CX, AR_DX };
@@ -615,7 +655,11 @@ static void lift_call(Lift* L, bool tail) {
     CallSite cs = {};
     cs.kind = callee_of(L->dc, d, &cs.func, &cs.imp);
     cs.target = RVA_NONE;
-    if (cs.kind == CALLEE_CHKSTK) return;
+    if (cs.kind == CALLEE_CHKSTK) {
+        // x86 __alloca_probe with a size only known at run time moves esp itself
+        if (const u32 z = track_dyn_alloc(L->dc, L->c, &L->t, d)) lift_alloca(L, z, loc_val(L, AR_AX));
+        return;
+    }
     if (cs.kind == CALLEE_COOKIE && !L->dc->opt.no_idioms) return;
     if (cs.kind == CALLEE_GUARD_CHECK) return;     // CFG target check: preserves the registers (x86 then calls ecx)
     const u64 base = L->dc->an->prog->img.base;
@@ -1061,6 +1105,11 @@ static void lift_insn(Lift* L) {
         case ZYDIS_MNEMONIC_ADD: case ZYDIS_MNEMONIC_SUB: case ZYDIS_MNEMONIC_AND: case ZYDIS_MNEMONIC_OR:
         case ZYDIS_MNEMONIC_XOR: case ZYDIS_MNEMONIC_ADC: case ZYDIS_MNEMONIC_SBB: {
             const u32 s = opsize(op[0]);
+            if (m == ZYDIS_MNEMONIC_SUB)
+                if (const u32 z = track_dyn_alloc(L->dc, L->c, &L->t, d)) {
+                    lift_alloca(L, z, rd_sized(L, 1, s));
+                    return;
+                }
             if ((m == ZYDIS_MNEMONIC_XOR || m == ZYDIS_MNEMONIC_SUB) && op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
                 op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && op[0].reg.value == op[1].reg.value) {
                 // Zeroing idiom: 0 without reading the register (its old value may be undefined, e.g. after a call,
@@ -1290,7 +1339,62 @@ static void lift_terminator(Lift* L, u32 lb, const DInsn* last) {
     if (fall != NONE) { emit(L, P_BRANCH, 0, NONE, 0); add_succ(L, fall); }
 }
 
-// Callee-saved register pushes in the entry block bound the escape extents of stack locals.
+static void add_save(Lift* L, i64 off) {
+    for (u32 i = 0; i < L->nsave; ++i)
+        if (L->save_offs[i] == off) return;
+    if (L->nsave < ARRAY_COUNT(L->save_offs)) L->save_offs[L->nsave++] = (i32)off;
+}
+
+// Registers (bits 0..47: GPRs, vector registers) the instruction writes.
+static u64 written_regs(const DInsn& d) {
+    u64 m = 0;
+    if (!d.ok) return 0;
+    for (u32 i = 0; i < d.in.operand_count; ++i) {
+        const ZydisDecodedOperand& o = d.op[i];
+        if (o.type != ZYDIS_OPERAND_TYPE_REGISTER || !(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) continue;
+        u32 s, off;
+        const int g = gpr_of(o.reg.value, &s, &off);
+        const ZydisRegisterClass cls = ZydisRegisterGetClass(o.reg.value);
+        const int id = ZydisRegisterGetId(o.reg.value);
+        if (g >= 0) m |= 1ull << g;
+        else if ((cls == ZYDIS_REGCLASS_XMM || cls == ZYDIS_REGCLASS_YMM || cls == ZYDIS_REGCLASS_ZMM) && id >= 0 && id < 32)
+            m |= 1ull << (AR_XMM0 + id);
+    }
+    return m;
+}
+
+// Frame offset a full-width callee-saved register (GPR or Win64 xmm6..15) still holding its entry value is stored to
+// by `d`, or 1 (none): `mov [r11-38h], r15` (shrink-wrapped saves after `mov r11, rsp`), `movaps [rsp+20h], xmm6`.
+static i64 saved_reg_slot(Lift* L, const Track& t, const DInsn& d, u64 modified) {
+    if (!d.ok || d.in.operand_count_visible != 2 || d.op[0].type != ZYDIS_OPERAND_TYPE_MEMORY ||
+        d.op[1].type != ZYDIS_OPERAND_TYPE_REGISTER || d.op[0].mem.index != ZYDIS_REGISTER_NONE || d.op[0].mem.segment == ZYDIS_REGISTER_FS ||
+        d.op[0].mem.segment == ZYDIS_REGISTER_GS)
+        return 1;
+    u32 s, off;
+    const int gb = gpr_of(d.op[0].mem.base, &s, &off);
+    if (gb < 0 || t.r[gb].kind != AV_SP) return 1;
+    const i64 slot = t.r[gb].v + d.op[0].mem.disp.value;
+    if (slot >= 0 || sp_zone_of(slot)) return 1;
+    const ZydisRegister r = d.op[1].reg.value;
+    switch (d.in.mnemonic) {
+        case ZYDIS_MNEMONIC_MOV: {
+            const int g = gpr_of(r, &s, &off);
+            return g >= 0 && g != AR_SP && s == L->ptr && !abi_is_volatile(L->f->cc, (u8)g) && !((modified >> g) & 1) ? slot : 1;
+        }
+        case ZYDIS_MNEMONIC_MOVAPS: case ZYDIS_MNEMONIC_MOVDQA: case ZYDIS_MNEMONIC_MOVUPS: case ZYDIS_MNEMONIC_MOVDQU:
+        case ZYDIS_MNEMONIC_VMOVAPS: case ZYDIS_MNEMONIC_VMOVDQA: {
+            const int id = ZydisRegisterGetId(r);
+            return ZydisRegisterGetClass(r) == ZYDIS_REGCLASS_XMM && id >= 0 && id < 32 &&
+                           !abi_is_volatile(L->f->cc, (u8)(AR_XMM0 + id)) && !((modified >> (AR_XMM0 + id)) & 1)
+                       ? slot
+                       : 1;
+        }
+        default: return 1;
+    }
+}
+
+// Callee-saved register saves bound the escape extents of stack locals: pushes in the entry block, and stores of
+// callee-saved registers no path has modified yet (save slots never lie inside another local).
 static void find_saves(Lift* L) {
     FuncCode* c = L->c;
     const u32 entry = L->dc->an->funcs[c->func].entry_block - c->first_block;
@@ -1300,14 +1404,43 @@ static void find_saves(Lift* L) {
     for (u32 i = c->blk_insn[entry]; i < c->blk_insn[entry + 1]; ++i) {
         const DInsn& d = c->insns[i];
         if (d.ok && d.in.mnemonic == ZYDIS_MNEMONIC_PUSH && d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-            t.r[AR_SP].kind == AV_SP && L->nsave < ARRAY_COUNT(L->save_offs)) {
+            t.r[AR_SP].kind == AV_SP) {
             u32 s, off;
             const int g = gpr_of(d.op[0].reg.value, &s, &off);
-            if (g == AR_BX || g == AR_BP || g == AR_SI || g == AR_DI || g >= AR_R12)
-                L->save_offs[L->nsave++] = (i32)(t.r[AR_SP].v - d.in.operand_width / 8);
+            if (g == AR_BX || g == AR_BP || g == AR_SI || g == AR_DI || g >= AR_R12) add_save(L, t.r[AR_SP].v - d.in.operand_width / 8);
         }
         if (d.ok && d.in.meta.category == ZYDIS_CATEGORY_CALL) break;
         track_insn(L->dc, c, &t, &d, nullptr);
+    }
+    // registers some path from the entry may have written at each block entry (forward, to a fixpoint)
+    const Analysis* a = L->dc->an;
+    u64* mod_in = arena_push_array<u64>(&L->dc->arena, c->nblocks);
+    if (!mod_in) return;
+    memset(mod_in, 0, c->nblocks * sizeof(u64));
+    for (u32 iter = 0; iter < 64; ++iter) {
+        bool changed = false;
+        for (u32 b = 0; b < c->nblocks; ++b) {
+            u64 m = mod_in[b];
+            for (u32 i = c->blk_insn[b]; i < c->blk_insn[b + 1]; ++i) m |= written_regs(c->insns[i]);
+            const Block& blk = a->blocks[c->first_block + b];
+            for (u32 e = 0; e < blk.edge_count; ++e) {
+                const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
+                if (to < c->nblocks && (mod_in[to] | m) != mod_in[to]) { mod_in[to] |= m; changed = true; }
+            }
+        }
+        if (!changed) break;
+    }
+    for (u32 b = 0; b < c->nblocks; ++b) {
+        if (!c->entry[b].valid) continue;
+        t = c->entry[b];
+        u64 m = mod_in[b];
+        for (u32 i = c->blk_insn[b]; i < c->blk_insn[b + 1]; ++i) {
+            const DInsn& d = c->insns[i];
+            const i64 slot = saved_reg_slot(L, t, d, m);
+            if (slot != 1) add_save(L, slot);
+            m |= written_regs(d);
+            track_insn(L->dc, c, &t, &d, i + 1 < c->blk_insn[b + 1] ? &c->insns[i + 1] : nullptr);
+        }
     }
 }
 
@@ -1315,6 +1448,7 @@ static void find_saves(Lift* L) {
 static i64 extent_end(Lift* L, i64 x) {
     if (x >= 0) return x + L->ptr;
     i64 end = 0;
+    if (const u32 z = sp_zone_of(x)) end = sp_zone_base(z) + SP_ZONE_GAP / 2;     // below an alloca
     for (u32 i = 0; i < L->f->escapes.count; ++i)
         if (L->f->escapes.data[i] > x && L->f->escapes.data[i] < end) end = L->f->escapes.data[i];
     for (u32 i = 0; i < L->nsave; ++i)
@@ -1468,6 +1602,7 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
         L.t = c->entry[b];
         L.nwritten = 0;
         L.wmask = 0;
+        L.dyn_val = NONE;
         if (!L.t.valid) {
             memset(&L.t, 0, sizeof(L.t));      // unreachable (or only through unresolved jumps): unknown stack
         }
@@ -1489,6 +1624,7 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
         const PendingStub ps = L.stubs.data[i];
         L.blk = ps.block;
         L.t = ps.t;
+        L.dyn_val = NONE;
         f->blocks.data[ps.block].first = f->order.count;
         f->blocks.data[ps.block].succ = f->succs.count;
         L.d = nullptr;

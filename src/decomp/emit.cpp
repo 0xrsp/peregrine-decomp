@@ -213,6 +213,10 @@ static void prepare(OutState* O) {
 
 // ---- phi webs ----
 
+// Ops of a block's leading phi group: phis, plus dead ops and copies the optimizer left in place of folded phis
+// (a phi after them still belongs to the group).
+static bool is_phi_prefix(const PirOp& op) { return op.kind == P_PHI || op.kind == P_COPY || (op.flags & OPF_DEAD); }
+
 namespace {
 struct DefPoint {
     u32 block;
@@ -306,8 +310,8 @@ static void liveness(OutState* O) {
                     if (f->preds.data[S.pred + p] != b) continue;
                     for (u32 k = 0; k < S.count; ++k) {
                         const PirOp& op = f->ops.data[f->order.data[S.first + k]];
-                        if (op.kind != P_PHI) break;
-                        if (op.flags & OPF_DEAD || p >= op.nsrc) continue;
+                        if (!is_phi_prefix(op)) break;
+                        if (op.kind != P_PHI || op.flags & OPF_DEAD || p >= op.nsrc) continue;
                         const u32 a = pir_srcs(f, &op)[p];
                         if (a != NONE && a < O->nvals && O->cand_of.data[a] != NONE) bit(O->live_out.data, b, O->cand_of.data[a]);
                     }
@@ -380,8 +384,8 @@ static void build_webs(OutState* O) {
         for (u32 k = 0; k < B.count; ++k) {
             const u32 oi = f->order.data[B.first + k];
             const PirOp& op = f->ops.data[oi];
-            if (op.kind != P_PHI) break;
-            if (!live_op(f, oi) || is_mem(O, op.dst)) continue;
+            if (!is_phi_prefix(op)) break;
+            if (op.kind != P_PHI || !live_op(f, oi) || is_mem(O, op.dst)) continue;
             const u32* s = pir_srcs(f, &op);
             for (u32 i = 0; i < op.nsrc; ++i) {
                 const u32 a = s[i];
@@ -422,8 +426,8 @@ static void build_webs(OutState* O) {
         for (u32 k = 0; k < B.count; ++k) {
             const u32 oi = f->order.data[B.first + k];
             const PirOp& op = f->ops.data[oi];
-            if (op.kind != P_PHI) break;
-            if (!live_op(f, oi) || is_mem(O, op.dst)) continue;
+            if (!is_phi_prefix(op)) break;
+            if (op.kind != P_PHI || !live_op(f, oi) || is_mem(O, op.dst)) continue;
             const u32* s = pir_srcs(f, &op);
             for (u32 p = 0; p < op.nsrc && p < B.npred; ++p) {
                 const u32 a = s[p];
@@ -656,6 +660,20 @@ static u32 add_name(OutState* O, const char* s) {
 
 static const char* var_name(const OutState* O, u32 var) { return O->names.data + O->vars.data[var].name; }
 
+// Default name of a stack slot: var_18 / arg_8; below an alloca (zone z, pir.h) out_28 / out2_28 from the stack pointer.
+static void stack_slot_name(char* nb, u32 cap, i64 off, u32 copy) {
+    char base[32];
+    if (const u32 z = sp_zone_of(off)) {
+        const i64 d = off - sp_zone_base(z);
+        if (z == 1) snprintf(base, sizeof(base), d < 0 ? "out_m%llX" : "out_%llX", (unsigned long long)(d < 0 ? -d : d));
+        else snprintf(base, sizeof(base), d < 0 ? "out%u_m%llX" : "out%u_%llX", z, (unsigned long long)(d < 0 ? -d : d));
+    } else {
+        snprintf(base, sizeof(base), off < 0 ? "var_%llX" : "arg_%llX", (unsigned long long)(off < 0 ? -off : off));
+    }
+    if (copy > 1) snprintf(nb, cap, "%s_%u", base, copy);
+    else snprintf(nb, cap, "%s", base);
+}
+
 // `key` identifies the variable across runs, with or without debug info (rename storage): "p<i>" parameter,
 // "s<offset>" stack slot, "r<def rva>.<reg>" register value, "in.<reg>" register input.
 static u32 new_var(OutState* O, const char* name, u32 size, u8 kind, const char* key = nullptr) {
@@ -836,8 +854,7 @@ static void assign_vars(OutState* O) {
             if (debug) {
                 if (n == 1) snprintf(nb, sizeof(nb), "%s", debug);
                 else snprintf(nb, sizeof(nb), "%s_%u", debug, n);
-            } else if (n == 1) snprintf(nb, sizeof(nb), off < 0 ? "var_%X" : "arg_%X", (u32)(off < 0 ? -off : off));
-            else snprintf(nb, sizeof(nb), off < 0 ? "var_%X_%u" : "arg_%X_%u", (u32)(off < 0 ? -off : off), n);
+            } else stack_slot_name(nb, sizeof(nb), off, n);
             if (n == 1) snprintf(key, sizeof(key), "s%d", off);
             else snprintf(key, sizeof(key), "s%d.%u", off, n);
             kind = VK_STACK;
@@ -1334,7 +1351,9 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf) {
                 tok(O, DTK_VAR, var_name(O, i), i);
                 return;
             }
-        tokf(O, DTK_VAR, NONE, off < 0 ? "&var_%llX" : "&arg_%llX", (unsigned long long)(off < 0 ? -off : off));
+        char nb[48];
+        stack_slot_name(nb, sizeof(nb), off, 1);
+        tokf(O, DTK_VAR, NONE, "&%s", nb);
         return;
     }
     if (isf && (x.size == 4 || x.size == 8)) {
@@ -2659,8 +2678,8 @@ static void collect_escaped(OutState* O) {
         u32 size = 0;
         u32 j = i;
         while (j < acc.count && acc.data[j].off == off) { if (acc.data[j].size > size) size = acc.data[j].size; ++j; }
-        char nb[32];
-        snprintf(nb, sizeof(nb), off < 0 ? "var_%X" : "arg_%X", (u32)(off < 0 ? -off : off));
+        char nb[48];
+        stack_slot_name(nb, sizeof(nb), off, 1);
         bool arr = false;
         if (!size) {
             const i32 next = j < acc.count ? acc.data[j].off : (off < 0 ? 0 : off + (i32)f->ptr);
@@ -2748,7 +2767,10 @@ static void tree_vars(OutState* O) {
         }
         if (v.kind == VK_STACK || v.kind == VK_ESC) {
             m = ct_mark(T);
-            tokf(O, DTK_COMMENT, NONE, "// [sp%c%Xh]", v.off < 0 ? '-' : '+', (u32)(v.off < 0 ? -v.off : v.off));
+            const u32 z = sp_zone_of(v.off);
+            const i64 d = z ? v.off - sp_zone_base(z) : v.off;
+            tokf(O, DTK_COMMENT, NONE, z ? "// [sp%c%llXh after _alloca]" : "// [sp%c%llXh]", d < 0 ? '-' : '+',
+                 (unsigned long long)(d < 0 ? -d : d));
             T->vars.data[i].cmt = ct_run(T, m);
         }
     }

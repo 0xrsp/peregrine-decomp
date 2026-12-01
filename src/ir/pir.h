@@ -21,6 +21,19 @@ enum PirReg : u16 {
 
 enum LocSpace : u8 { LS_REG, LS_STACK, LS_FLAGS, LS_MEM };
 
+// Stack offsets below a dynamic stack allocation (alloca: `sub rsp, reg`, x86 `__alloca_probe` with an unknown eax).
+// Each site gets its own zone: the stack pointer after site z is tracked as offset -z * SP_ZONE_GAP, so outgoing
+// arguments below an alloca stay stack slots instead of the stack pointer being lost.
+enum : u32 { SP_ZONE_MAX = 7 };
+constexpr i64 SP_ZONE_GAP = 0x200000;
+inline i64 sp_zone_base(u32 z) { return -(i64)z * SP_ZONE_GAP; }
+// Zone of a stack offset (0 = the fixed frame).
+inline u32 sp_zone_of(i64 off) {
+    if (off > -SP_ZONE_GAP / 2) return 0;
+    const i64 z = (-off + SP_ZONE_GAP / 2) / SP_ZONE_GAP;
+    return z <= SP_ZONE_MAX ? (u32)z : SP_ZONE_MAX + 1;
+}
+
 struct PirLoc {
     u8 space;                       // LocSpace
     u8 escaped;                     // stack: address taken, accessed as memory

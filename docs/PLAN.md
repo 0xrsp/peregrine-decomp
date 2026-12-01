@@ -1678,6 +1678,19 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - 2026-12-01 — Cross-block temporary inlining and goto-tail moves never cross EH regions (functions with EH metadata
   keep values in their blocks; tree moves require the same innermost try / handler), so calls and faulting loads
   stay inside their `try` / `__try`.
+- 2026-12-01 — Stack pointer / register inputs (deadlock.exe: `in_rsp` 43 → 0, `in_xmm0` 18 → 0, `in_xmm6` 6 → 0,
+  `in_r9` 2 → 0, callee-saved spills `var_38 = in_r15` mostly gone). Dynamic stack allocations (`sub rsp, reg`
+  after `__chkstk`, x86 `__alloca_probe` with an unknown eax) put the stack pointer into a per-site *zone*
+  (offset -z * 2 MiB, `sp_zone_*` in pir.h) instead of losing it: outgoing arguments below an alloca stay slots
+  (`out_28`), the allocation lifts as `p = _alloca(size)` and addresses taken below it (`lea rbx, [rsp+50h]`, the
+  first one is the block) derive from p; other registers pointing there are values, not slots. Joins of paths with
+  and without an alloca keep the first delta without a warning, and a known stack delta beats an unknown one.
+  x64 `__chkstk` clobbers only r10 / r11. Escape extents also stop at callee-saved stores of unmodified registers
+  anywhere (shrink-wrapped `mov [r11-38h], r15`, `movaps [rsp+20h], xmm6`), so those saves stay dead slots.
+  Return kind: another input moved into rax (`mov rax, rcx`) counts as computed (constructors return `this`, memcpy
+  its destination instead of a float in xmm0). Tail jumps read stack arguments above the reused return address.
+  Emitter: a block's phi group may contain dead / copy ops left by folded phis; scans stopped there, losing
+  coalescing and edge copies (uninitialized `v11` reads). Fixture `stackreg.c`, test `test_decomp_stackreg.cpp`.
 
 ## 13. Open questions
 

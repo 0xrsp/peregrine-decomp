@@ -1,4 +1,5 @@
 #include "app/views.h"
+#include "app/goto_ui.h"
 #include "app/hotkeys.h"
 #include "app/session.h"
 #include "core/timer.h"
@@ -43,8 +44,6 @@ struct Nav {
     Rva fwd[HISTORY_MAX];
     u32 fwd_count;
     u32 page;                   // listing rows per page (measured while drawing)
-    char goto_buf[256];
-    bool goto_open;
 };
 static Nav s_nav;
 
@@ -149,8 +148,7 @@ static void select_address(Rva rva) {        // move the cursor without a histor
 
 static void open_goto() {
     if (!g_ses.an) return;
-    s_nav.goto_open = true;
-    s_nav.goto_buf[0] = 0;
+    goto_ui_open();
 }
 
 bool views_open(const wchar_t* path) {
@@ -294,19 +292,13 @@ static void draw_filter(u8 panel) {
         s_filter_focus[panel] = false;
     }
     ImGui::SetNextItemWidth(-FLT_MIN);
-    if (f->Draw("##filter")) s_lists[panel].sel = 0;
+    char keys[64], hint[128];
+    snprintf(hint, sizeof(hint), "Filter (%s)    a,b = either    -x = exclude", cmd_keys(CMD_FILTER, keys, sizeof(keys)));
+    if (f->DrawWithHint("##filter", hint)) s_lists[panel].sel = 0;
     // Enter (ImGui) or Down: keep the filter and go back to the list. Esc undoes the edit.
     if (ImGui::IsItemActive() && (ImGui::IsKeyPressed(ImGuiKey_DownArrow) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
                                   ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)))
         ImGui::ClearActiveID();
-    if (!ImGui::IsItemActive() && !f->InputBuf[0]) {      // hint inside the empty box
-        const ImVec2 p = ImGui::GetItemRectMin();
-        char keys[64];
-        char hint[96];
-        snprintf(hint, sizeof(hint), "Filter (%s)", cmd_keys(CMD_FILTER, keys, sizeof(keys)));
-        ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + ImGui::GetStyle().FramePadding.x, p.y + ImGui::GetStyle().FramePadding.y),
-                                            ImGui::GetColorU32(ImGuiCol_TextDisabled), hint);
-    }
 }
 
 // Rebuilds `c` when the generation or filter changed. `keep(i)` decides whether row i passes.
@@ -842,25 +834,8 @@ static void draw_xrefs() {
 }
 
 static void draw_goto_popup(const Analysis* a) {
-    if (s_nav.goto_open) {
-        ImGui::OpenPopup("Go to");
-        s_nav.goto_open = false;
-    }
-    if (!ImGui::BeginPopupModal("Go to", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextUnformatted("Address (hex), sub_ / loc_ name, export or import:");
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24.0f);
-    const bool enter = ImGui::InputText("##goto", s_nav.goto_buf, sizeof(s_nav.goto_buf), ImGuiInputTextFlags_EnterReturnsTrue);
-    const Rva rva = s_nav.goto_buf[0] && a ? an_resolve(a, s_nav.goto_buf) : RVA_NONE;
-    if (rva == RVA_NONE && s_nav.goto_buf[0]) ImGui::TextDisabled("not found");
-    else ImGui::TextDisabled("Enter: go   Esc: cancel");
-    if ((enter || ImGui::Button("Go")) && rva != RVA_NONE) {
-        navigate(rva);
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    Rva target = RVA_NONE;
+    if (goto_ui_draw(a, g_ses.generation, s_font_mono, &target)) navigate(target);
 }
 
 static void draw_listing() {
@@ -1164,9 +1139,10 @@ static void script_state_line(u32 step) {
     fprintf(s_script.out, "step=%u loaded=%d typing=%d cursor=0x%llX func=%s focus=%s zoom=%.2f help=%d goto=%d back=%u fwd=%u "
             "fn_sel=%u str_sel=%u xref_sel=%u fn_filter=\"%s\" copied=\"%s\"\n",
             step, g_ses.loaded, ImGui::GetIO().WantTextInput, (unsigned long long)va(s_nav.cursor), f != NONE ? an_func_name(a, f, name, sizeof(name)) : "-",
-            s_focus < PANEL_COUNT ? PANEL_NAMES[s_focus] : "-", s_zoom, s_show_help, ImGui::IsPopupOpen("Go to"),
+            s_focus < PANEL_COUNT ? PANEL_NAMES[s_focus] : "-", s_zoom, s_show_help, goto_ui_is_open(),
             s_nav.back_count, s_nav.fwd_count, s_lists[PANEL_FUNCTIONS].sel, s_lists[PANEL_STRINGS].sel,
             s_lists[PANEL_XREFS].sel, s_fn_filter.InputBuf, clip);
+    if (goto_ui_is_open()) fprintf(s_script.out, "  goto: matches=%u highlighted=\"%s\"\n", goto_ui_match_count(), goto_ui_selected_name());
     fflush(s_script.out);
 }
 

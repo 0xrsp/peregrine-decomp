@@ -58,7 +58,8 @@ add_library(peregrine_core STATIC
     src/analysis/discover.cpp
     src/analysis/cfg.cpp
     src/analysis/xrefs.cpp
-    src/analysis/strings.cpp)
+    src/analysis/strings.cpp
+    src/analysis/names.cpp)
 target_include_directories(peregrine_core PUBLIC src)
 target_link_libraries(peregrine_core PUBLIC pg_flags PRIVATE pg_warnings zydis)
 
@@ -72,6 +73,7 @@ add_executable(peregrine WIN32
     src/app/session.cpp
     src/app/views.cpp
     src/app/hotkeys.cpp
+    src/app/goto_ui.cpp
     src/app/gui.rc)
 target_link_libraries(peregrine PRIVATE peregrine_core imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO)

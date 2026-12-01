@@ -1,6 +1,7 @@
 // Fixture checks: function-start accuracy against the linker map (recall / precision), plus specific facts per
 // fixture (noreturn, TLS callback, delay imports, strings, exports, functions reached only through data).
 #include "test.h"
+#include "analysis/names.h"
 #include "core/sort.h"
 #include "core/vec.h"
 #include <stdio.h>
@@ -125,6 +126,27 @@ static void check_dll(Fx* fx) {
         if (e.ordinal == 7 && !e.name && e.rva == map_find(&fx->map, "fx_by_ordinal")) ordinal = true;
     }
     CHECKF(ordinal, "%s: ordinal-only export #7 missing", fx->name);
+
+    // Go-to completion ranking (analysis/names.h).
+    NameIndex idx = {};
+    names_build(&idx, &fx->a);
+    u32 top[8];
+    u32 n = names_match(&idx, "fx_exported", top, 8);
+    CHECKF(n == 2 && !strcmp(names_text(&idx, top[0]), "fx_exported_add") && !strcmp(names_text(&idx, top[1]), "fx_exported_mul"),
+           "%s: names 'fx_exported' -> %u matches", fx->name, n);
+    n = names_match(&idx, "FX_EXPORTED_MUL", top, 8);
+    CHECKF(n >= 1 && !strcmp(names_text(&idx, top[0]), "fx_exported_mul"), "%s: exact name should rank first", fx->name);
+    n = names_match(&idx, "mul", top, 8);
+    bool word = false;
+    for (u32 i = 0; i < n && i < 8; ++i) word |= !strcmp(names_text(&idx, top[i]), "fx_exported_mul");
+    CHECKF(word, "%s: word-start match 'mul' missing", fx->name);
+    CHECK(names_match(&idx, "", top, 8) == 0);
+    char sub[32];
+    const Rva main_fn = map_find(&fx->map, "DllMain");
+    snprintf(sub, sizeof(sub), "0x%llX", (unsigned long long)program_va(&fx->p, main_fn));
+    n = names_match(&idx, sub, top, 8);
+    CHECKF(n >= 1 && idx.entries.data[top[0]].rva == main_fn, "%s: address text should find sub_<va>", fx->name);
+    names_free(&idx);
 }
 
 // Thresholds are regression guards at the measured level (docs/PLAN.md section 14). x64: the misses are tiny CRT

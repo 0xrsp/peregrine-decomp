@@ -109,6 +109,12 @@ Jumps go into the back / forward history; moves (next section) don't.
 | `Ctrl+E` | Go to the entry point | anywhere |
 | `Enter`, `NumEnter` | Follow: jump to the instruction's target (listing) / open the selected row (lists) | listing, lists |
 
+**Go to** (`G`) completes as you type: part of any name (exports, imports, functions, `sub_<va>`, string labels,
+segments; case-insensitive) or part of an address lists matches, best first: exact name, prefix, start of a
+word (`mul` finds `fx_exported_mul`, `file` finds `CreateFileW`), then anywhere in the name. In the dialog:
+`Up` / `Down` / `PageUp` / `PageDown` choose, `Tab` completes the text, `Enter` or a click goes there, `Esc`
+cancels. A full hex address inside the image goes to that exact address unless you pick a suggestion.
+
 ### Move
 
 | Keys | Action | Where |

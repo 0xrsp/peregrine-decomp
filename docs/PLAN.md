@@ -481,6 +481,10 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Ground truth for analysis accuracy = PDB procedures via `llvm-pdbutil` (part of the LLVM
   toolchain we already require), not linker maps.
 - 2026-12-01 — GUI split: `main_gui.cpp` (shell), `session.*` (program + worker), `views.*` (panels).
+- 2026-12-01 — Go-to completion: `analysis/names.*` builds one flat name table per generation (entry,
+  exports, imports, named / `sub_` functions, segments, string labels) with a lowercase copy; matching is a
+  linear scan ranked by one radix sort (exact > prefix > word start > substring, then kind, length). Fast enough
+  for ~50 k names per keystroke; the same index will serve name search in the CLI / MCP (M3).
 
 ## 13. Open questions
 

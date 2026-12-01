@@ -77,6 +77,8 @@ bool rtti_scan(Builder* b);
 u32 rtti_seed(Builder* b);
 // gaps.cpp: conservative gap analysis over unclaimed executable bytes. Returns seeds added.
 u32 gap_seed(Builder* b);
+// gaps.cpp: unclaimed code at `start` decodes linearly to a terminator without unusual instructions.
+bool plausible_code(const Builder* b, Rva start);
 // frames.cpp: per-function stack frames (after the final round).
 bool build_frames(Builder* b);
 // Labels sorted by rva (after all passes).

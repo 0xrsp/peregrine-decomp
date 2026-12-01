@@ -8,6 +8,12 @@ static constexpr u32 MIN_CHARS = 4;
 static constexpr u32 MIN_CHARS_REFERENCED = 2;
 static constexpr u32 MAX_CHARS = 1u << 16;
 
+// End of a segment's file-backed bytes, clipped to the image (malformed headers can describe more).
+static Rva seg_data_end(const Image* img, const Segment* seg) {
+    const u64 end = (u64)seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);
+    return end > img->mem_size ? img->mem_size : (Rva)end;
+}
+
 static bool printable(u32 c) {
     return (c >= 0x20 && c < 0x7F) || c == '\t' || c == '\n' || c == '\r';
 }
@@ -46,7 +52,7 @@ bool find_strings(Builder* b) {
         const Segment* seg = &img->segs[s];
         if (seg->flags & (SEG_EXEC | SEG_CODE)) continue;
         const Rva lo = seg->rva;
-        const Rva end = seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);   // zero tail: nothing
+        const Rva end = seg_data_end(img, seg);   // zero tail: nothing
         for (Rva r = lo; r < end;) {
             const u32 n = printable(mem[r]) ? ascii_len(mem, r, end) : 0;
             if (n >= MIN_CHARS) {
@@ -66,7 +72,7 @@ bool find_strings(Builder* b) {
         if (b->bytes[r] & (BF_STRING | BF_CODE | BF_CODE_TAIL)) continue;
         const Segment* seg = image_segment_at(img, r);
         if (!seg || (seg->flags & (SEG_EXEC | SEG_CODE))) continue;
-        const Rva end = seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);
+        const Rva end = seg_data_end(img, seg);
         if (r >= end) continue;
         u32 n = ascii_len(mem, r, end);
         if (n >= MIN_CHARS_REFERENCED) {
@@ -83,7 +89,7 @@ bool find_strings(Builder* b) {
         const Segment* seg = &img->segs[s];
         if (seg->flags & (SEG_EXEC | SEG_CODE)) continue;
         const Rva lo = seg->rva;
-        const Rva end = seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);
+        const Rva end = seg_data_end(img, seg);
         for (Rva r = (lo + 1) & ~1u; r + 1 < end;) {
             const u32 n = mem[r] >= 0x20 && mem[r] < 0x7F && mem[r + 1] == 0 ? utf16_len(mem, r, end) : 0;
             if (n >= MIN_CHARS && !any_string(b->bytes, r, (n + 1) * 2)) {

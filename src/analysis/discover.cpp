@@ -240,8 +240,8 @@ static bool scope_record_shape(const Image* img, ExecRange* ex, Rva site) {
 
 // Pointers in data (found through base relocations) to code nobody reached: vtables, callback tables.
 // x64: accepted unless they point into the middle of a .pdata function. x86 has no .pdata and code labels are
-// absolute pointers too: words of recovered jump / EH tables are BF_DATA by now, and pointers shaped like scope
-// records of functions not reached yet are skipped.
+// absolute pointers too: words of recovered jump / EH tables are BF_DATA by now; without a prologue a target must
+// not look like a scope record field and must decode cleanly to a terminator (gaps.cpp plausible_code).
 static void seed_data_pointers(Builder* b) {
     const Image* img = b->img;
     ExecRange ex = {};
@@ -255,7 +255,7 @@ static void seed_data_pointers(Builder* b) {
         if (img->arch == ARCH_X64) {
             const RtFunc* rt = image_rtfunc_at(img, t);
             if (rt && rt->begin != t) continue;
-        } else if (!x86_prologue(img, t) && !after_padding(img, t) && scope_record_shape(img, &ex, site)) {
+        } else if (!x86_prologue(img, t) && !after_padding(img, t) && (scope_record_shape(img, &ex, site) || !plausible_code(b, t))) {
             continue;
         }
         add_seed(b, t, FN_DATA_PTR);

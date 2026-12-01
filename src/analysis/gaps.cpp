@@ -85,7 +85,7 @@ static Rva check_region(const Builder* b, Rva start, Rva end) {
             if (in.flow == FLOW_JCC || in.flow == FLOW_TRAP || img->mem[at] == 0x00 || is_nop_padding(img->mem + at, left))
                 return 0;
         }
-        const Rva t = in.target;
+        const Rva t = in.target < img->mem_size ? in.target : RVA_NONE;
         switch (in.flow) {
             case FLOW_JCC:
                 if (t == RVA_NONE) return 0;
@@ -110,6 +110,15 @@ static Rva check_region(const Builder* b, Rva start, Rva end) {
         at += len;
     }
     return 0;
+}
+
+bool plausible_code(const Builder* b, Rva start) {
+    const Segment* seg = image_segment_at(b->img, start);
+    if (!seg || claimed(b, start)) return false;
+    const Rva hi = (u64)seg->rva + seg->vsize > b->img->mem_size ? b->img->mem_size : seg->rva + seg->vsize;
+    Rva end = start;
+    while (end < hi && !claimed(b, end) && end - start < MAX_REGION) ++end;
+    return check_region(b, start, end) != 0;
 }
 
 u32 gap_seed(Builder* b) {

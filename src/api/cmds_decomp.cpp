@@ -156,6 +156,8 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
     opt.name = name_from_db;
     opt.var_name = var_name_from_db;
     opt.types = types_cache(ctx);
+    opt.const_name = db_decomp_const_name;
+    opt.const_user = ctx->db;
     opt.user = &env;
     Decompiler d;
     if (!decomp_init(&d, a, &opt)) return out_error(o, "out of memory");
@@ -254,6 +256,8 @@ static bool find_var_key(CmdCtx* ctx, u32 fi, const char* var, char* key, u32 ca
     opt.name = name_from_db;
     opt.var_name = var_name_from_db;
     opt.types = types_cache(ctx);
+    opt.const_name = db_decomp_const_name;
+    opt.const_user = ctx->db;
     opt.user = &env;
     Decompiler d;
     if (!decomp_init(&d, ctx->an, &opt)) return false;

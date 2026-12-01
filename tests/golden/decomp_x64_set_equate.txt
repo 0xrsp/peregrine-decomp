@@ -1,0 +1,2 @@
+# decomp_x64_o2.exe: set_equate 0x14000148B 1 FILE_SHARE_DELETE
+equate set

@@ -1253,6 +1253,15 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf) {
             return;
         }
     }
+    // the user's equate for this instruction operand (enum / #define name)
+    const DecompOptions& opt = O->dc->opt;
+    if (opt.const_name && x.var != NONE) {
+        char nb[160];
+        if (const char* n = opt.const_name(opt.const_user, x.var, (u8)x.ver, x.c, x.size, nb, sizeof(nb))) {
+            tok(O, DTK_NUMBER, n, x.var);
+            return;
+        }
+    }
     const i64 s = pir_sext(x.c, x.size);
     char buf[40];
     if (want != W_UNSIGNED && s < 0 && s > -4096) snprintf(buf, sizeof(buf), "%lld", (long long)s);

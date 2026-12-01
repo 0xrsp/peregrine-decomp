@@ -40,7 +40,7 @@ struct PirVal {
     u32 loc;                        // V_LOC / V_SSA of a location; NONE for temporaries
     u32 def;                        // V_SSA: defining op, NONE = function input (version 0)
     u32 uses;                       // live uses (recomputed by passes)
-    u32 var;                        // output variable after out-of-SSA, NONE = inlined / constant
+    u32 var;                        // V_CONST from an immediate operand: its instruction (ver = operand index), else NONE
     u16 ver;                        // SSA version per location (printing)
     u8 kind;                        // ValKind
     u8 size;                        // bytes

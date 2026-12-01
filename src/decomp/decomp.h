@@ -33,6 +33,11 @@ typedef bool (*DecompProtoFn)(void* user, Rva target, const char* name, DecompPr
 // to fall back to the analysis name.
 typedef const char* (*DecompNameFn)(void* user, Rva rva, bool func, char* buf, u32 cap);
 
+// Name for an immediate operand: `operand` of the instruction at `insn` (the constant keeps that provenance through
+// lifting as long as it is used as is), its value and width in bytes. Null prints the number. db_decomp_const_name
+// (user = the Database*) answers from the user's equates.
+typedef const char* (*DecompConstFn)(void* user, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap);
+
 // User name of a decompiler variable (renamed in the GUI / by an agent), keyed by the function and the variable's
 // stable key (DecompOut.var_keys: "p0", "s-18", "r140001A2C.1", ...); null keeps the automatic name.
 typedef const char* (*DecompVarNameFn)(void* user, Rva func, const char* key);
@@ -45,6 +50,8 @@ struct DecompOptions {
     DecompProtoFn proto;
     DecompNameFn name;
     DecompVarNameFn var_name;
+    DecompConstFn const_name;       // names for immediates (user equates), called with const_user
+    void* const_user;
     struct DecompTypeCache* types;  // interprocedural types (decomp_types_new), null = per-function prototypes only
     void* user;                     // passed to proto / name
     bool no_idioms;                 // keep magic divisions / cookie checks (debugging)

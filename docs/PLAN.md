@@ -830,8 +830,15 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `r<def rva>.<reg>`, `in.<reg>` -- the same with or without a PDB), `rename_var <func> <var> <name>` command,
   `DecompOut.var_keys` for the GUI hook. Mixed `&&` / `||` chains (left fold, parentheses where the connector
   changes); copy coalescing beyond phi webs (copies and low-part reads join the source variable when live ranges
-  don't interfere). Not done: irreducible-region handling beyond
-  gotos, interprocedural type propagation, real `try` / `__try` blocks (EH regions are comments).
+  don't interfere). `try` / `__try` blocks with `catch (Type)` / `__except (filter)` / `__finally` from MSVC x64 SEH
+  scope tables, C++ FuncInfo try ranges (x64 ip-to-state map) and Itanium LSDA call sites (landing pad shared =
+  one try); block granularity (a range starting inside a block takes the whole block), handler bodies are references
+  to the funclet / landing pad; a comment marks regions that are not single-entry. x86 SEH (try levels) has no
+  address ranges: no blocks. Interprocedural types (`decomp/ipt.cpp`): a per-generation `DecompTypeCache` filled by
+  bounded nested decompilations (callees and up to three callers, depth 2, <= 600 instructions) passes parameter /
+  return C types between callers and callees; prototypes always win. Constant names: `DecompOptions.const_name`
+  (`db_decomp_const_name`, the user's equates) for immediates, which keep their instruction / operand through
+  lifting. Not done: irreducible regions (gotos), catch bodies inlined from funclets / landing pads.
 - **M9 — ELF + objects**: format-neutral `Image` (§6.1), ELF loader (32 / 64, EXEC / DYN / REL), DWARF reader
   + separate debug files + `.eh_frame` frames, SysV ABIs, Itanium demangler + RTTI + LSDA, GCC / clang switch
   forms, glibc / musl / POSIX type libraries, Linux syscalls; COFF `.obj` / `.lib`, ELF `.o`, `ar` archives

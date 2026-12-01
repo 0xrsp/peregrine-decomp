@@ -264,7 +264,13 @@ static u32 rd_sized(Lift* L, u32 i, u32 size) {
             return rd_mem(L, o, size);
         }
         case ZYDIS_OPERAND_TYPE_IMMEDIATE:
-            return cst(L, o.imm.is_signed ? (u64)o.imm.value.s : o.imm.value.u, size);
+        {
+            // the constant remembers its operand (decompiler constant naming: user equates)
+            const u32 c = cst(L, o.imm.is_signed ? (u64)o.imm.value.s : o.imm.value.u, size);
+            L->f->vals.data[c].var = L->d->rva;
+            L->f->vals.data[c].ver = (u16)i;
+            return c;
+        }
         default: return undef(L, size);
     }
 }

@@ -45,6 +45,7 @@ struct DwarfSections {
 enum DwCompression : u32 { DWZ_ZLIB = 1, DWZ_ZSTD = 2 };
 typedef bool (*DwDecompressFn)(u32 kind, const u8* src, u64 src_size, u8* dst, u64 dst_size);
 void dwarf_set_decompressor(DwDecompressFn fn);
+DwDecompressFn dwarf_get_decompressor();         // the installed hook (fmt/decompress_hooks.cpp: zlib + zstd)
 
 // Fills `out` from an ELF, Mach-O (fat: the x86-64 slice, else i386) or PE file. Decompressed sections are
 // allocated in `arena` (may be null: compressed sections then stay unavailable). False if the container is not

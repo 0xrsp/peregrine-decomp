@@ -105,20 +105,30 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
             jw_key(w, "total"); jw_f64(w, p->load_ms + s.ms_total);
             jw_obj_end(w);
         }
+        jw_key(w, "symbols"); jw_u64(w, img->sym_count);
+        jw_key(w, "function_starts"); jw_u64(w, img->func_start_count);
+        info_format_details(ctx, o);
         write_segments(ctx, o);
         return true;
     }
 
+    const bool pe = img->format == FMT_PE || img->format == FMT_TE;
     out_text(o, "file        %s\n", p->path);
-    out_text(o, "format      %s, %s, subsystem %u\n", fmt, arch_name(img->arch), img->subsystem);
+    if (pe) out_text(o, "format      %s, %s, subsystem %u\n", fmt, arch_name(img->arch), img->subsystem);
+    else out_text(o, "format      %s, %s, %s ABI\n", fmt, arch_name(img->arch), abi_name(img->abi));
     out_text(o, "base        %016llX\n", (unsigned long long)img->base);
     if (img->entry != RVA_NONE) out_text(o, "entry       %016llX\n", (unsigned long long)ctx_va(ctx, img->entry));
     else out_text(o, "entry       none\n");
     out_text(o, "size        0x%X in memory, %llu bytes on disk\n", img->mem_size, (unsigned long long)img->file_size);
-    out_text(o, "timestamp   0x%08X\n", img->timestamp);
+    if (pe) out_text(o, "timestamp   0x%08X\n", img->timestamp);
     out_text(o, "imports     %u (%u delay-loaded)\nexports     %u\n", img->import_count, delayed, img->export_count);
-    out_text(o, "pdata       %u entries\nrelocs      %u\ntls         %u callbacks\ncfg         %u targets\nsafeseh     %u handlers\n",
-             img->rtfunc_count, img->reloc_count, img->tls_count, img->guard_count, img->seh_count);
+    if (pe)
+        out_text(o, "pdata       %u entries\nrelocs      %u\ntls         %u callbacks\ncfg         %u targets\nsafeseh     %u handlers\n",
+                 img->rtfunc_count, img->reloc_count, img->tls_count, img->guard_count, img->seh_count);
+    else
+        out_text(o, "relocs      %u pointer sites\nsymbols     %u\nseeds       %u function starts, %u unwind entries\n",
+                 img->reloc_count, img->sym_count, img->func_start_count, img->rtfunc_count);
+    info_format_details(ctx, o);
     if (img->security_cookie != RVA_NONE) out_text(o, "cookie      %016llX\n", (unsigned long long)ctx_va(ctx, img->security_cookie));
     if (img->debug.present) out_text(o, "pdb         %s  %s age %u\n", img->debug.pdb_path, guid, img->debug.age);
     if (img->warnings[0]) out_text(o, "warnings    %s\n", img->warnings);
@@ -272,6 +282,12 @@ static const ArgDesc s_open_args[] = {
     { "path", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "Binary, .pgdb database or .pgproj project to open" },
     { "program", ARG_STRING, 0, "Program of a project to open (name, path or index; default: the first)" },
     { "no_db", ARG_BOOL, 0, "Don't load the database saved next to the binary" },
+    { "member", ARG_STRING, 0, "Archive / container member or fat slice to open (name, path or #index)" },
+    { "format", ARG_STRING, 0, "Force the format: pe, te, elf, macho, coff, raw" },
+    { "arch", ARG_STRING, 0, "Architecture for raw files: x86-16, x86, x64" },
+    { "base", ARG_STRING, 0, "Base address (hex) for raw files / objects" },
+    { "entry", ARG_STRING, 0, "Entry point (hex VA) for raw files" },
+    { "no_debug_info", ARG_BOOL, 0, "Don't load PDB / DWARF / separate debug files" },
 };
 
 static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
@@ -280,6 +296,11 @@ static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     // Edits are never dropped: the open program's database is saved before switching.
     if (ctx->db && ctx->db->dirty && ctx->db_path[0] && !db_save(ctx->db, ctx->db_path, err, sizeof(err)))
         return out_error(o, "%s", err);
+    ctx->load = {};                                     // load options apply to this open only
+    static const char* const load_args[] = { "member", "format", "arch", "base", "entry" };
+    for (const char* name : load_args)
+        if (arg_has(args, name) && !ctx_load_option(ctx, name, arg_str(args, name), err, sizeof(err))) return out_error(o, "%s", err);
+    if (arg_bool(args, "no_debug_info")) ctx->load.no_debug_info = true;
     if (!ctx_open(ctx, arg_str(args, "path"), arg_str(args, "program"), !arg_bool(args, "no_db"), err, sizeof(err)))
         return out_error(o, "%s", err);
     const Image* img = &ctx->prog->img;

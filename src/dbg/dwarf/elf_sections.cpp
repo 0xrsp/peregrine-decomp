@@ -7,6 +7,7 @@
 static DwDecompressFn s_decompress;
 
 void dwarf_set_decompressor(DwDecompressFn fn) { s_decompress = fn; }
+DwDecompressFn dwarf_get_decompressor() { return s_decompress; }
 
 struct SecName {
     u8 id;

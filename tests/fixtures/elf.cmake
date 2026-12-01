@@ -133,3 +133,17 @@ foreach(arch x64 x86)
         DEPENDS ${PG_FX_SRC}/fximp.def VERBATIM)
     list(APPEND FIXTURE_OUTPUTS ${FIXTURE_DIR}/fxcoff_${arch}.lib ${FIXTURE_DIR}/fximp_${arch}.lib)
 endforeach()
+
+# DWARF attach (program_attach_dwarf): -g build with symbols stripped (names only from DWARF), copies with
+# zlib / zstd compressed debug sections, and a separate debug file found through .gnu_debuglink.
+pg_elf_cc(elf_dwarf_x64.o elf_basic.c x86_64-linux-gnu -O2 -g -fno-pic -fno-asynchronous-unwind-tables)
+pg_elf_ld(elf_dwarf_x64.elf INPUTS elf_dwarf_x64.o FLAGS -e _start)
+pg_elf_strip(elf_dwarf_x64_nosym.elf elf_dwarf_x64.elf --strip-unneeded --keep-section=.debug_*)
+pg_elf_strip(elf_dwarf_x64_zlib.elf elf_dwarf_x64_nosym.elf --compress-debug-sections=zlib)
+pg_elf_strip(elf_dwarf_x64_zstd.elf elf_dwarf_x64_nosym.elf --compress-debug-sections=zstd)
+add_custom_command(OUTPUT ${FIXTURE_DIR}/elf_dwarf_x64.debug ${FIXTURE_DIR}/elf_dwarf_x64_link.elf
+    COMMAND ${PG_LLVM_OBJCOPY} --only-keep-debug ${FIXTURE_DIR}/elf_dwarf_x64.elf ${FIXTURE_DIR}/elf_dwarf_x64.debug
+    COMMAND ${PG_LLVM_OBJCOPY} --strip-all --add-gnu-debuglink=elf_dwarf_x64.debug ${FIXTURE_DIR}/elf_dwarf_x64.elf
+            ${FIXTURE_DIR}/elf_dwarf_x64_link.elf
+    DEPENDS ${FIXTURE_DIR}/elf_dwarf_x64.elf WORKING_DIRECTORY ${FIXTURE_DIR} VERBATIM)
+list(APPEND FIXTURE_OUTPUTS ${FIXTURE_DIR}/elf_dwarf_x64.debug ${FIXTURE_DIR}/elf_dwarf_x64_link.elf)

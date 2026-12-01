@@ -57,12 +57,23 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
     } else {
         strncpy_s(bin, path, _TRUNCATE);
         db_default_path(bin, dbp, sizeof(dbp));
+        // Archive / container members get their own database: <file>.<member>.pgdb
+        const size_t n = strlen(dbp);
+        if (ctx->load.member && ctx->load.member[0] && n > 5) {
+            char tail[300];
+            u32 k = 0;
+            for (const char* m = ctx->load.member; *m && k + 1 < sizeof(tail); ++m)
+                tail[k++] = (*m == '/' || *m == '\\' || *m == ':' || *m == '#' || *m == '*' || *m == '?') ? '_' : *m;
+            tail[k] = 0;
+            dbp[n - 5] = 0;
+            snprintf(dbp + n - 5, sizeof(dbp) - (n - 5), ".%s.pgdb", tail);
+        }
         load_db = use_db && file_exists(dbp);
     }
 
     wchar_t wbin[1024];
     wide_from_utf8(wbin, ARRAY_COUNT(wbin), bin);
-    if (!program_open(&ctx->own_prog, wbin, err, err_cap)) {
+    if (!program_open(&ctx->own_prog, wbin, err, err_cap, &ctx->load)) {
         char msg[300];
         snprintf(msg, sizeof(msg), "%s", err);
         snprintf(err, err_cap, "%s: %s", bin, msg);

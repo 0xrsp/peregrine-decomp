@@ -35,9 +35,11 @@ struct Lift {
     i32 written[32];                // stack offsets written since the last call in this block
     u8 wsize[32];                   // their store sizes
     u64 wmask;                      // registers (0..47) written since the last call in this block
+    bool blk_call;                  // this block has a call
     u32 nwritten;
     Vec<PendingStub> stubs;
     i32 save_offs[16];              // callee-saved register pushes of the entry block (escape extents)
+    Rva save_rva[16];               // their instructions: register saves, never argument stores
     u32 nsave;
 };
 }  // namespace
@@ -477,8 +479,12 @@ static ZydisRegister gpr_reg(Lift* L, u32 g, u32 size) {
     return r8[g & 3];
 }
 
+static bool escaped_range(Lift* L, i64 lo, i64 hi);
+
 // Stack arguments at a call: `min` slots (what the callee reads), extended over the slots stored since the previous
-// call when `extend`; a stored double / int64 covers two x86 slots and is read as one argument.
+// call when `extend`; a stored double / int64 covers two x86 slots and is read as one argument. The extension stops
+// at a local whose address is taken (the outgoing area doubles as locals when no call needs stack arguments:
+// `mov [rsp+20h], 0; lea r9, [rsp+20h]`).
 static u32 call_stack_args(Lift* L, const CallConvDesc* cc, i64 sp, u32 min, bool extend, u32* args, u32* n) {
     u32 added = 0;
     for (u32 k = 0; k < 16 && *n < 44;) {
@@ -486,8 +492,8 @@ static u32 call_stack_args(Lift* L, const CallConvDesc* cc, i64 sp, u32 min, boo
         u32 wsz = 0;
         for (u32 j = 0; j < L->nwritten; ++j)
             if (L->written[j] == (i32)off && L->wsize[j] > wsz) wsz = L->wsize[j];
-        if (k >= min && !(extend && wsz)) break;
         const u32 sz = wsz > cc->ptr_size && wsz <= 8 ? wsz : cc->ptr_size;
+        if (k >= min && (!(extend && wsz) || escaped_range(L, off, off + sz))) break;
         args[(*n)++] = rd_stack(L, off, sz);
         ++added;
         k += sz / cc->ptr_size;
@@ -561,6 +567,7 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     vec_push(&f->call_masks, (u64)op);                 // which argument registers this call site set up
     vec_push(&f->call_masks, L->wmask);
     L->wmask = 0;
+    L->blk_call = true;
     PirOp& o = f->ops.data[op];
     // pruning info: 0x80 = exact (prototype), 0x81 = exact from a summary (aux2 = register arguments to narrow),
     // else the number of integer candidates (aux2 = float candidates | stack arguments << 8)
@@ -575,8 +582,18 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     // A prototype's return type sizes the int output (`int f()` leaves the upper half of rax undefined) or removes it.
     const bool known_ret = (has_proto || (decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF)) && proto.ret != RET_UNKNOWN;
     const u32 ret = cc->ret_int;
+    // x86: does the call return in st0 (callee code or the caller popping it)?
+    bool x87 = false;
+    if (!L->x64 && L->d) {
+        const u32 rest = (u32)(L->c->insns + L->c->count - (L->d + 1));
+        u32 lim = 0;
+        while (lim < rest && lim < 32 && L->d[1 + lim].rva > L->d->rva) ++lim;
+        x87 = track_call_returns_x87(dc, L->d, L->d + 1, lim);
+    }
+    // a callee returning in st0 leaves eax undefined: reading it is no second result of the call
+    const bool x87_only = !known_ret && (x87 || (sum && sum->ret == RET_X87));
     u32 r;
-    if (known_ret && proto.ret != RET_INT) {
+    if ((known_ret && proto.ret != RET_INT) || x87_only) {
         emit(L, P_UNDEF, L->ptr, loc_val(L, (u16)ret), 0);
     } else if (known_ret && proto.ret_size && proto.ret_size < L->ptr) {
         r = tmp_aux(L, P_CALLOUT, proto.ret_size, CO_INT, 0, 1, L->mem);
@@ -598,14 +615,9 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
         const u32 lv = loc_val(L, (u16)i);
         emit(L, P_UNDEF, (u8)L->f->vals.data[lv].size, lv, 0);
     }
-    if (!L->x64 && L->d) {
-        const u32 rest = (u32)(L->c->insns + L->c->count - (L->d + 1));
-        u32 lim = 0;
-        while (lim < rest && lim < 32 && L->d[1 + lim].rva > L->d->rva) ++lim;
-        if (track_call_returns_x87(dc, L->d, L->d + 1, lim)) {
-            r = tmp_aux(L, P_CALLOUT, 8, CO_X87, 0, 1, L->mem);
-            emit(L, P_COPY, 8, loc_val(L, (u16)x87_reg(L, -1)), 1, r);
-        }
+    if (x87) {
+        r = tmp_aux(L, P_CALLOUT, 8, CO_X87, 0, 1, L->mem);
+        emit(L, P_COPY, 8, loc_val(L, (u16)x87_reg(L, -1)), 1, r);
     }
     if (tail) lift_ret(L);
 }
@@ -865,6 +877,19 @@ static bool lift_sse(Lift* L) {
                 return true;
             }
             return false;
+        case ZYDIS_MNEMONIC_PCMPEQB: case ZYDIS_MNEMONIC_PCMPEQW: case ZYDIS_MNEMONIC_PCMPEQD: case ZYDIS_MNEMONIC_PCMPEQQ:
+        case ZYDIS_MNEMONIC_VPCMPEQB: case ZYDIS_MNEMONIC_VPCMPEQW: case ZYDIS_MNEMONIC_VPCMPEQD: case ZYDIS_MNEMONIC_VPCMPEQQ:
+            // all-ones idiom: no read of the register (after a call it holds an unrelated output)
+            if (op[s1].type == ZYDIS_OPERAND_TYPE_REGISTER && op[s2].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                op[s1].reg.value == op[s2].reg.value && op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                (ZydisRegisterGetClass(op[0].reg.value) == ZYDIS_REGCLASS_XMM ||
+                 ZydisRegisterGetClass(op[0].reg.value) == ZYDIS_REGCLASS_YMM)) {
+                const u32 sz = opsize(op[0]);
+                const u16 nid = (u16)pir_name(L->f, sz > 16 ? "_mm256_set1_epi32" : "_mm_set1_epi32");
+                wr_reg(L, op[0].reg.value, tmp_aux(L, P_INTRIN, (u8)sz, 0, nid, 1, cst(L, 0xFFFFFFFF, 4)));
+                return true;
+            }
+            return false;
         default: return false;
     }
     const u32 a = low(L, s1, fs), b = low(L, s2, fs);
@@ -1040,7 +1065,14 @@ static void lift_insn(Lift* L) {
         case ZYDIS_MNEMONIC_PUSH: {
             const u32 w = in.operand_width / 8;
             const u32 v = rd_sized(L, 0, w);
-            if (L->t.r[AR_SP].kind == AV_SP) wr_stack(L, L->t.r[AR_SP].v - w, w, zext(L, v, w));
+            if (L->t.r[AR_SP].kind == AV_SP) {
+                const u32 nw = L->nwritten;
+                wr_stack(L, L->t.r[AR_SP].v - w, w, zext(L, v, w));
+                // a prologue register save can sit where the next call's first stack argument goes (frames without
+                // locals: push rsi; sub rsp, 20h): it is no argument store
+                for (u32 i = 0; i < L->nsave && L->nwritten > nw; ++i)
+                    if (L->save_rva[i] == L->d->rva) L->nwritten = nw;
+            }
             else emit(L, P_STORE, (u8)w, L->mem, 3, bin(L, P_SUB, loc_val(L, AR_SP), cst(L, w, L->ptr)), zext(L, v, w), L->mem);
             return;
         }
@@ -1290,25 +1322,45 @@ static void lift_terminator(Lift* L, u32 lb, const DInsn* last) {
     if (fall != NONE) { emit(L, P_BRANCH, 0, NONE, 0); add_succ(L, fall); }
 }
 
-// Callee-saved register pushes in the entry block bound the escape extents of stack locals.
+static bool top_of_frame(const Lift* L, i64 sp) {
+    if (sp == 0) return true;
+    for (u32 i = 0; i < L->nsave; ++i)
+        if (L->save_offs[i] == sp) return true;
+    return false;
+}
+
+// Callee-saved register pushes before the first call of block b; `top_only`: only those right below the return
+// address or an earlier save (a shrink-wrapped prologue after an early-out test; argument pushes go below the frame).
+static void scan_saves(Lift* L, u32 b, bool top_only) {
+    FuncCode* c = L->c;
+    Track t = c->entry[b];
+    if (!t.valid) return;
+    for (u32 i = c->blk_insn[b]; i < c->blk_insn[b + 1]; ++i) {
+        const DInsn& d = c->insns[i];
+        if (d.ok && d.in.mnemonic == ZYDIS_MNEMONIC_PUSH && d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            t.r[AR_SP].kind == AV_SP && L->nsave < ARRAY_COUNT(L->save_offs) && (!top_only || top_of_frame(L, t.r[AR_SP].v))) {
+            u32 s, off;
+            const int g = gpr_of(d.op[0].reg.value, &s, &off);
+            if (g == AR_BX || g == AR_BP || g == AR_SI || g == AR_DI || g >= AR_R12) {
+                L->save_rva[L->nsave] = d.rva;
+                L->save_offs[L->nsave++] = (i32)(t.r[AR_SP].v - d.in.operand_width / 8);
+            }
+        }
+        if (d.ok && d.in.meta.category == ZYDIS_CATEGORY_CALL) break;
+        track_insn(L->dc, c, &t, &d, nullptr);
+    }
+}
+
+// Callee-saved register pushes of the prologue: they bound the escape extents of stack locals and are no argument
+// stores.
 static void find_saves(Lift* L) {
     FuncCode* c = L->c;
     const u32 entry = L->dc->an->funcs[c->func].entry_block - c->first_block;
     L->nsave = 0;
     if (entry >= c->nblocks) return;
-    Track t = c->entry[entry];
-    for (u32 i = c->blk_insn[entry]; i < c->blk_insn[entry + 1]; ++i) {
-        const DInsn& d = c->insns[i];
-        if (d.ok && d.in.mnemonic == ZYDIS_MNEMONIC_PUSH && d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-            t.r[AR_SP].kind == AV_SP && L->nsave < ARRAY_COUNT(L->save_offs)) {
-            u32 s, off;
-            const int g = gpr_of(d.op[0].reg.value, &s, &off);
-            if (g == AR_BX || g == AR_BP || g == AR_SI || g == AR_DI || g >= AR_R12)
-                L->save_offs[L->nsave++] = (i32)(t.r[AR_SP].v - d.in.operand_width / 8);
-        }
-        if (d.ok && d.in.meta.category == ZYDIS_CATEGORY_CALL) break;
-        track_insn(L->dc, c, &t, &d, nullptr);
-    }
+    scan_saves(L, entry, false);
+    for (u32 b = 0; b < c->nblocks; ++b)
+        if (b != entry) scan_saves(L, b, true);
 }
 
 // End of the escape extent that starts at `x`: the next escaped offset, saved-register slot, or the return address.
@@ -1468,6 +1520,7 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
         L.t = c->entry[b];
         L.nwritten = 0;
         L.wmask = 0;
+        L.blk_call = false;
         if (!L.t.valid) {
             memset(&L.t, 0, sizeof(L.t));      // unreachable (or only through unresolved jumps): unknown stack
         }
@@ -1483,7 +1536,9 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
         }
         L.d = last;
         lift_terminator(&L, b, last);
+        vec_push(&f->blk_wmask, L.wmask | (L.blk_call ? PIR_BLK_CALL : 0));
     }
+    while (f->blk_wmask.count < f->blocks.count) vec_push(&f->blk_wmask, PIR_BLK_CALL);   // tail-call stubs
     // Tail-call stubs for conditional jumps to other functions.
     for (u32 i = 0; i < L.stubs.count; ++i) {
         const PendingStub ps = L.stubs.data[i];

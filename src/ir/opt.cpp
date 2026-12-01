@@ -890,9 +890,21 @@ static bool cse(PirFunc* f) {
 
 bool pir_simplify_all(PirFunc* f) {
     pir_count_uses(f);
-    u32* uses = (u32*)malloc(sizeof(u32) * (f->vals.count + 1));
+    u32* uses = (u32*)calloc(f->vals.count + 1, sizeof(u32));
     if (!uses) return false;
-    for (u32 v = 0; v < f->vals.count; ++v) uses[v] = f->vals.data[v].uses;
+    // Uses as simplify sees them: every source is resolved through same-size copies first, so a value read through
+    // a copy counts each reader of the copy (a call output copied to rax, then returned and truncated, has two uses;
+    // counting the copy once let `trunc` narrow into a second, orphaned call output).
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        const PirOp* op = &f->ops.data[i];
+        if (op->flags & OPF_DEAD) continue;
+        if (op->kind == P_COPY && op->src[0] != NONE && op->src[0] != op->dst && op->dst != NONE &&
+            vsz(f, op->src[0]) == vsz(f, op->dst))
+            continue;                                   // see-through: its readers count for the source
+        const u32* s = pir_srcs(f, op);
+        for (u32 k = 0; k < op->nsrc; ++k)
+            if (s[k] != NONE && s[k] < f->vals.count) ++uses[resolve(f, s[k])];
+    }
     const u32 nvals = f->vals.count;
     bool changed = false;
     for (u32 r = 0; r < f->rpo.count; ++r) {

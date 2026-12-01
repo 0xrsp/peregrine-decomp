@@ -124,6 +124,7 @@ struct Image {
     // Load config, Control Flow Guard: the pointer slots of __guard_check_icall_fptr (validates the target in ecx /
     // rcx) and __guard_dispatch_icall_fptr (x64: calls the target in rax). 0 = absent (rva 0 is the header).
     Rva guard_check_slot, guard_dispatch_slot;
+    Rva guard_xfg_check_slot, guard_xfg_dispatch_slot;     // the XFG variants (x64, type hash in r10)
     DebugInfo debug;
 
     ImgSym* syms; u32 sym_count;            // file symbol tables (non-PE formats; PE COFF symbols if present)

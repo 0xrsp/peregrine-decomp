@@ -129,7 +129,9 @@ u8 callee_of(Decompiler* dc, const DInsn* d, u32* func, const Import** imp) {
     if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
         const Image* img = &a->prog->img;
         if (img->guard_dispatch_slot && d->target == img->guard_dispatch_slot) return CALLEE_GUARD_DISPATCH;
+        if (img->guard_xfg_dispatch_slot && d->target == img->guard_xfg_dispatch_slot) return CALLEE_GUARD_DISPATCH;
         if (img->guard_check_slot && d->target == img->guard_check_slot) return CALLEE_GUARD_CHECK;
+        if (img->guard_xfg_check_slot && d->target == img->guard_xfg_check_slot) return CALLEE_GUARD_CHECK;
         *imp = import_at(a->prog, d->target);
         if (*imp) return CALLEE_IMPORT;
         // A pointer to a function in the image (x86 `call [abs]` through a function-pointer variable is left alone).

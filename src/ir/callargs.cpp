@@ -3,6 +3,7 @@
 // what the function itself returns (rax / xmm0 / st0 or nothing).
 #include "decomp/decomp.h"
 #include <stdlib.h>
+#include <string.h>
 
 static u32 vsz(const PirFunc* f, u32 v) { return f->vals.data[v].size; }
 
@@ -19,6 +20,11 @@ static bool real_def(PirFunc* f, u32 v) {
     return d && d->kind != P_CALLOUT && d->kind != P_UNDEF;
 }
 
+// A call output (or input) forwarded from an earlier block (xmm0 = zext(callout)): no argument set up for this call.
+static bool forwarded(PirFunc* f, const PirOp* d) {
+    return (d->kind == P_ZEXT || d->kind == P_INSERT) && !real_def(f, d->src[d->kind == P_INSERT ? 1 : 0]);
+}
+
 static bool fresh(CallCtx* x, u32 v, u32 call) {
     PirFunc* f = x->f;
     const PirOp* d = pir_def(f, v);
@@ -27,15 +33,94 @@ static bool fresh(CallCtx* x, u32 v, u32 call) {
     if (d->kind == P_PHI) {
         if (d->block == c.block && x->prev_call[call] != NONE) return false;
         const u32* s = pir_srcs(f, d);
-        for (u32 i = 0; i < d->nsrc; ++i)
-            if (s[i] != v && !real_def(f, s[i]) && !pir_is_const(f, s[i])) return false;
+        for (u32 i = 0; i < d->nsrc; ++i) {
+            if (s[i] == v || pir_is_const(f, s[i])) continue;
+            if (!real_def(f, s[i]) || forwarded(f, pir_def(f, s[i]))) return false;
+        }
         return true;
     }
     // same block: the lifter's write mask already said no; earlier blocks count when no call came in between
     if (d->block == c.block || x->prev_call[call] != NONE) return false;
-    // a call output forwarded from an earlier block (xmm0 = zext(callout)) is no argument set up for this call
-    if ((d->kind == P_ZEXT || d->kind == P_INSERT) && !real_def(f, d->src[d->kind == P_INSERT ? 1 : 0])) return false;
+    return !forwarded(f, d);
+}
+
+static Rva target_rva(PirFunc* f, u32 target) {
+    return f->dc && pir_is_int(f, target) ? image_rva(&f->prog->img, pir_cval(f, target)) : RVA_NONE;
+}
+
+static const FuncSummary* target_summary(PirFunc* f, u32 target) {
+    const Rva rva = target_rva(f, target);
+    const u32 fn = rva != RVA_NONE ? an_func_at(f->an, rva) : NONE;
+    const FuncSummary* s = fn != NONE ? decomp_summary(f->dc, fn) : nullptr;
+    return s && s->state == 2 ? s : nullptr;
+}
+
+// Undefined on some path: clobbered by a call (or a call output forwarded through an extension).
+static bool maybe_clobbered(PirFunc* f, u32 v, u32 depth) {
+    const PirOp* d = pir_def(f, v);
+    if (!d) return false;
+    if (d->kind == P_UNDEF || forwarded(f, d)) return true;
+    if (d->kind != P_PHI || depth >= 6) return false;
+    const u32* s = pir_srcs(f, d);
+    for (u32 i = 0; i < d->nsrc; ++i)
+        if (s[i] != v && maybe_clobbered(f, s[i], depth + 1)) return true;
+    return false;
+}
+
+// Variadic callee of a call (target = the call's first source): *fixed = its named arguments (prototype, else where
+// its va_start points, else 1).
+static bool variadic_callee(PirFunc* f, u32 target, u32* fixed) {
+    const Rva rva = target_rva(f, target);
+    if (rva == RVA_NONE) return false;
+    DecompProto p;
+    if (decomp_proto(f->dc, rva, &p) && p.nargs != 0xFF && p.variadic) { *fixed = p.nargs; return true; }
+    const FuncSummary* s = target_summary(f, target);
+    if (!s || !s->variadic) return false;
+    *fixed = s->va_fixed ? s->va_fixed : 1;
     return true;
+}
+
+// The function's own input of a callee-saved register (x64; x86 custom conventions may pass arguments in esi / edi).
+// Stored to the outgoing argument area it is a register save (`mov [rsp+20h], rdi` in a shrink-wrapped prologue), never
+// an argument.
+static bool saved_input(PirFunc* f, u32 v) {
+    if (f->arch != ARCH_X64 || v == NONE || v >= f->vals.count) return false;
+    const PirVal& x = f->vals.data[v];
+    if (x.kind != V_SSA || x.def != NONE || x.loc == NONE) return false;
+    const PirLoc& l = f->locs.data[x.loc];
+    return l.space == LS_REG && l.reg < 48 && l.reg != AR_SP && !abi_is_volatile(f->cc, (u8)l.reg);
+}
+
+// Stack arguments [first, first + n) past the `min` the callee reads: drop trailing register saves.
+static u32 trim_saved(PirFunc* f, const u32* src, u32 first, u32 n, u32 min) {
+    while (n > min && saved_input(f, src[first + n - 1])) --n;
+    return n;
+}
+
+// Arguments a printf-style format string literal at `v` consumes; NONE when `v` is no such literal or the count is
+// ambiguous (`*` means an extra argument for printf but none for scanf).
+static u32 format_args(PirFunc* f, u32 v) {
+    if (!pir_is_int(f, v) || vsz(f, v) != f->ptr) return NONE;
+    const Rva rva = image_rva(&f->prog->img, pir_cval(f, v));
+    const u32 str = rva != RVA_NONE ? an_string_at(f->an, rva) : NONE;
+    if (str == NONE || f->an->strings[str].len > 400) return NONE;
+    char buf[1024];
+    an_string_text(f->an, str, buf, sizeof(buf));
+    u32 n = 0;
+    for (const char* q = buf; *q; ++q) {
+        if (*q != '%') continue;
+        if (*++q == '%') continue;
+        while (*q && strchr("-+ #0'123456789.hlLqjztwI", *q)) ++q;
+        if (!*q || *q == '*') return NONE;
+        if (*q == '[') {
+            while (*q && *q != ']') ++q;
+            if (!*q) return NONE;
+        } else if (!strchr("diouxXeEfFgGaAcCsSpnZ", *q)) {
+            return NONE;
+        }
+        ++n;
+    }
+    return n;
 }
 
 static u32 scalar_arg(PirFunc* f, u32 call, u32 v, bool flt) {
@@ -63,26 +148,81 @@ void pir_prune_calls(PirFunc* f) {
         }
     }
     const CallConvDesc* cc = f->cc;
+    // Registers set up for each call: written in its block since the previous call (lifter), and for a block's first
+    // call also those written since the last call on a path into the block (`mov r9, rsi` in a predecessor; the
+    // other path may pass the register through untouched).
+    const u32 nb = f->blocks.count;
+    u64* blk_in = (u64*)calloc(nb + 1, sizeof(u64));
+    u64* call_mask = (u64*)calloc(n + 1, sizeof(u64));
+    if (!blk_in || !call_mask) { free(blk_in); free(call_mask); free(x.pos); free(x.prev_call); return; }
+    for (u32 k = 0; k + 1 < f->call_masks.count; k += 2)
+        if (f->call_masks.data[k] < n) call_mask[f->call_masks.data[k]] = f->call_masks.data[k + 1];
+    if (f->blk_wmask.count == nb) {
+        for (u32 iter = 0; iter < 32; ++iter) {
+            bool changed = false;
+            for (u32 r = 0; r < f->rpo.count; ++r) {
+                const u32 b = f->rpo.data[r];
+                if (b == f->entry || b >= nb) continue;
+                const PirBlock& B = f->blocks.data[b];
+                u64 m = 0;
+                for (u32 i = 0; i < B.npred; ++i) {
+                    const u32 p = f->preds.data[B.pred + i];
+                    if (p >= nb || f->blocks.data[p].rpo == NONE) continue;
+                    const u64 w = f->blk_wmask.data[p];
+                    m |= (w & PIR_BLK_CALL) ? w & ~PIR_BLK_CALL : blk_in[p] | w;
+                }
+                if (m != blk_in[b]) { blk_in[b] = m; changed = true; }
+            }
+            if (!changed) break;
+        }
+    }
     u32 nargs[48];
     for (u32 oi = 0; oi < n; ++oi) {
         PirOp* op = &f->ops.data[oi];
         if (op->kind != P_CALL || (op->flags & OPF_DEAD) || op->aux == 0x80) continue;
+        // set up for this call: written in its block since the previous call (copy propagation would hide
+        // `mov rcx, rax`), written on a path into the block while no path leaves it clobbered by a call (`mov r9, rsi`;
+        // not a constant: a base address loaded before a branch is a temporary as often as an argument), or defined
+        // in an earlier block when this is the block's first call
+        const u64 mask = call_mask[oi];
+        const u64 cross = x.prev_call[oi] == NONE && op->block < nb ? blk_in[op->block] : 0;
+        auto set_up = [&](u32 reg, u32 v) {
+            if ((mask >> reg) & 1) return true;
+            if (((cross >> reg) & 1) && !pir_is_const(f, v) && !maybe_clobbered(f, v, 0)) return true;
+            return fresh(&x, v, oi);
+        };
         if (op->aux == 0x81) {
             // argument count known from the callee's summary: only narrow the register arguments
             const u32 nr = op->aux2;
-            u32 src[48];
+            u32 src[48], orig[48];
             const u32 total = op->nsrc < 48 ? op->nsrc : 48;
             const u32* s = pir_srcs(f, op);
-            for (u32 i = 0; i < total; ++i) src[i] = s[i];
+            for (u32 i = 0; i < total; ++i) orig[i] = src[i] = s[i];
             for (u32 i = 2; i < total; ++i) src[i] = scalar_arg(f, oi, src[i], false);
-            // variadic callees read every register: trailing registers still clobbered by an earlier call are no arguments
             u32 m = total;
+            // stack slots stored for a variadic callee past those it reads: register saves are no arguments
+            if (cc->positional && m > 2 + nr) {
+                const FuncSummary* sum = target_summary(f, src[0]);
+                m = 2 + nr + trim_saved(f, orig, 2 + nr, m - 2 - nr, sum ? sum->stack_args : m);
+            }
+            // variadic callees read every register: trailing registers still clobbered by an earlier call are no arguments
             if (m == 2 + nr)
                 while (m > 2) {
                     const PirOp* d = pir_def(f, src[m - 1]);
                     if (!d || d->kind != P_UNDEF) break;
                     --m;
                 }
+            // ... and past the named arguments only registers set up for this call are (the function's own untouched
+            // inputs are not), unless a format string literal asks for them
+            u32 fixed;
+            if (m == 2 + nr && nr <= cc->int_arg_count && variadic_callee(f, src[0], &fixed) && 2 + fixed < m) {
+                u32 keep = 2 + fixed;
+                for (u32 i = keep; i < m; ++i)
+                    if (set_up(cc->int_args[i - 2], orig[i])) keep = i + 1;
+                const u32 need = fixed ? format_args(f, src[2 + fixed - 1]) : NONE;
+                if (need != NONE && 2 + fixed + need > keep) keep = 2 + fixed + need;
+                if (keep < m) m = keep;
+            }
             pir_set_srcs(f, oi, src, m);
             f->ops.data[oi].aux = 0x80;
             f->ops.data[oi].aux2 = 0;
@@ -95,13 +235,9 @@ void pir_prune_calls(PirFunc* f) {
         const u32* s = pir_srcs(f, op);
         for (u32 i = 0; i < total; ++i) src[i] = s[i];
         bool fi[8] = {}, ff[8] = {};
-        // set up for this call: written in the block since the previous call (lifter mask; copy propagation would
-        // hide `mov rcx, rax`), else defined in an earlier block when this is the block's first call
-        u64 mask = 0;
-        for (u32 m = 0; m + 1 < f->call_masks.count; m += 2)
-            if (f->call_masks.data[m] == oi) mask = f->call_masks.data[m + 1];
-        for (u32 i = 0; i < nint && i < 8; ++i) fi[i] = ((mask >> cc->int_args[i]) & 1) || fresh(&x, src[2 + i], oi);
-        for (u32 i = 0; i < nflt && i < 8; ++i) ff[i] = ((mask >> cc->float_args[i]) & 1) || fresh(&x, src[2 + nint + i], oi);
+        for (u32 i = 0; i < nint && i < 8; ++i) fi[i] = set_up(cc->int_args[i], src[2 + i]);
+        for (u32 i = 0; i < nflt && i < 8; ++i) ff[i] = set_up(cc->float_args[i], src[2 + nint + i]);
+        u32 kstk = trim_saved(f, src, 2 + nint + nflt, nstk, 0);
         u32 m = 0;
         nargs[m++] = src[0];
         nargs[m++] = src[1];
@@ -109,6 +245,12 @@ void pir_prune_calls(PirFunc* f) {
             u32 count = 0;
             for (u32 p = 0; p < 8; ++p)
                 if (fi[p] || ff[p]) count = p + 1;
+            // stack arguments follow every register argument: without the last one set up, the stored slots are
+            // locals in the outgoing area (an EH state, a spill), not arguments
+            if (kstk && nint && nint <= 8) {
+                if (count < nint) kstk = 0;
+                else count = nint;
+            }
             for (u32 p = 0; p < count; ++p) {
                 const bool flt = ff[p] && !fi[p] && p < nflt;
                 nargs[m++] = flt ? scalar_arg(f, oi, src[2 + nint + p], true)
@@ -123,11 +265,13 @@ void pir_prune_calls(PirFunc* f) {
             for (u32 p = 0; p < ci; ++p) nargs[m++] = scalar_arg(f, oi, src[2 + p], false);
             for (u32 p = 0; p < cf; ++p) nargs[m++] = scalar_arg(f, oi, src[2 + nint + p], true);
         }
-        for (u32 i = 0; i < nstk && m < 46; ++i) nargs[m++] = src[2 + nint + nflt + i];
+        for (u32 i = 0; i < kstk && m < 46; ++i) nargs[m++] = src[2 + nint + nflt + i];
         pir_set_srcs(f, oi, nargs, m);
         f->ops.data[oi].aux = 0x80;
         f->ops.data[oi].aux2 = 0;
     }
+    free(blk_in);
+    free(call_mask);
     free(x.pos);
     free(x.prev_call);
     pir_apply_inserts(f);
@@ -250,5 +394,43 @@ void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
     }
     f->ret_kind = kind;
     f->ret_size = (u8)size;
+    pir_apply_inserts(f);
+}
+
+// x86: a call whose edx output is read returns edx:eax (a 64-bit result). The call gets one 64-bit output and both
+// registers read its halves, so the output stays tied to its call statement (instead of a second, orphan output).
+void pir_join_call_outputs(PirFunc* f) {
+    if (f->ptr != 4) return;
+    pir_count_uses(f);
+    const u32 n = f->ops.count, nv = f->vals.count;
+    u32* lo_of = (u32*)malloc(sizeof(u32) * (nv + 1));         // call memory out -> its eax output op
+    if (!lo_of) return;
+    for (u32 v = 0; v < nv; ++v) lo_of[v] = NONE;
+    for (u32 i = 0; i < n; ++i) {
+        const PirOp& o = f->ops.data[i];
+        if (o.kind == P_CALLOUT && !(o.flags & OPF_DEAD) && o.aux == CO_INT && o.size <= 4 && o.src[0] < nv) lo_of[o.src[0]] = i;
+    }
+    for (u32 hi = 0; hi < n; ++hi) {
+        const PirOp h = f->ops.data[hi];
+        if (h.kind != P_CALLOUT || (h.flags & OPF_DEAD) || h.aux != CO_INT_HI || h.src[0] >= nv || !f->vals.data[h.dst].uses)
+            continue;
+        const u32 lo = lo_of[h.src[0]];
+        const u32 mem[1] = { h.src[0] };
+        const u32 w = pir_new_op_before(f, lo != NONE ? lo : hi, P_CALLOUT, 8, mem, 1);
+        if (w == NONE) break;
+        f->ops.data[f->vals.data[w].def].aux = CO_INT;
+        auto to_half = [&](u32 oi, u16 off) {
+            PirOp* o = &f->ops.data[oi];
+            o->kind = P_TRUNC;
+            o->nsrc = 1;
+            o->src[0] = w;
+            o->src[1] = o->src[2] = NONE;
+            o->aux = 0;
+            o->aux2 = off;
+        };
+        to_half(hi, 4);
+        if (lo != NONE) to_half(lo, 0);
+    }
+    free(lo_of);
     pir_apply_inserts(f);
 }

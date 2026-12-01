@@ -128,6 +128,7 @@ struct PirOp {
 // ---- blocks / function ----
 
 enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub */, PB_UNREACHABLE = 2 };
+constexpr u64 PIR_BLK_CALL = 1ull << 63;   // PirFunc.blk_wmask: the block contains a call
 
 struct PirBlock {
     Rva start;                      // RVA_NONE for synthetic blocks
@@ -173,6 +174,7 @@ struct PirFunc {
     Vec<i32> esc_ranges;            // [lo, hi) pairs of stack bytes the lifter treats as memory
     Vec<u32> pending;               // (anchor op, new op) pairs inserted by passes, applied by pir_apply_inserts
     Vec<u64> call_masks;            // (call op, registers written since the previous call) pairs from the lifter
+    Vec<u64> blk_wmask;             // per lifted block: registers written after its last call (PIR_BLK_CALL: has a call)
     u8 ret_kind;                    // RetKind of this function (pir_fix_returns)
     u8 ret_size;
 
@@ -250,6 +252,7 @@ void pir_vsa(PirFunc* f);                                    // vsa.cpp: resolve
 u32 pir_find_escapes(PirFunc* f);                            // opt.cpp: new stack addresses that leave the frame
 void pir_prune_calls(PirFunc* f);                            // callargs.cpp: argument lists of unknown callees
 void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size); // callargs.cpp: what the function returns
+void pir_join_call_outputs(PirFunc* f);                         // callargs.cpp: x86 edx:eax read -> one 64-bit output
 // New op placed before `anchor` (same block) once pir_apply_inserts runs; its dst value is usable right away.
 u32 pir_new_op_before(PirFunc* f, u32 anchor, u16 kind, u8 size, const u32* srcs, u32 nsrc);
 void pir_apply_inserts(PirFunc* f);

@@ -175,8 +175,14 @@ static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                         gs[1] = gpr_of(o.mem.index, &sz, &off);
                         sz = o.mem.type == ZYDIS_MEMOP_TYPE_AGEN ? d.op[0].size / 8 : cc->ptr_size;
                         if (o.mem.type == ZYDIS_MEMOP_TYPE_AGEN && gs[0] >= 0 && t.valid && t.r[gs[0]].kind == AV_SP &&
-                            t.r[gs[0]].v + o.mem.disp.value >= (i64)cc->ptr_size)
+                            t.r[gs[0]].v + o.mem.disp.value >= (i64)cc->ptr_size) {
                             s->variadic = 1;                // address of the argument area: va_start
+                            // one slot per argument (Win64 home slots, x86 stack): the named ones come before it
+                            const i64 slot = (t.r[gs[0]].v + o.mem.disp.value - (i64)cc->ptr_size) / (i64)cc->ptr_size;
+                            if ((cc->positional || !cc->int_arg_count) && slot > 0 && slot < 16 &&
+                                (!s->va_fixed || slot < s->va_fixed))
+                                s->va_fixed = (u8)slot;
+                        }
                     }
                     const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
                     const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;

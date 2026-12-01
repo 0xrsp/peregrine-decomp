@@ -162,6 +162,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     DecompProto proto;
     if (decomp_proto(d, a->funcs[func].start, &proto)) pir_fix_returns(f, proto.ret, proto.ret_size);
     else pir_fix_returns(f, RET_UNKNOWN, 0);
+    pir_join_call_outputs(f);
     pir_optimize(f);
     const u32 fold = DFO_ALL & ~d->opt.fold_off;
     if (pir_fold_readable(f, (fold & DFO_CONST) != 0, (fold & DFO_BOOL) != 0)) pir_optimize(f);

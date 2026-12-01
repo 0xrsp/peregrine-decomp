@@ -352,6 +352,7 @@ static void load_config(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& di
     u32 size = 0;
     if (!rd(img, dir.VirtualAddress, &size)) { warn(img, "load config outside the image"); return; }
     u64 cookie = 0, guard_table = 0, guard_count = 0, seh_table = 0, seh_count = 0, guard_check = 0, guard_dispatch = 0;
+    u64 xfg_check = 0, xfg_dispatch = 0;
     u32 guard_flags = 0;
     // Older images have a smaller structure: copy only what `Size` says exists, the rest stays zero.
     if (pe64) {
@@ -366,6 +367,8 @@ static void load_config(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& di
             guard_flags = lc.GuardFlags;
             guard_check = lc.GuardCFCheckFunctionPointer;
             guard_dispatch = lc.GuardCFDispatchFunctionPointer;
+            xfg_check = lc.GuardXFGCheckFunctionPointer;            // zero when `Size` ends before them
+            xfg_dispatch = lc.GuardXFGDispatchFunctionPointer;
         }
     } else {
         IMAGE_LOAD_CONFIG_DIRECTORY32 lc = {};
@@ -393,6 +396,8 @@ static void load_config(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& di
     };
     img->guard_check_slot = slot(guard_check);
     img->guard_dispatch_slot = slot(guard_dispatch);
+    img->guard_xfg_check_slot = slot(xfg_check);
+    img->guard_xfg_dispatch_slot = slot(xfg_dispatch);
     const u32 stride = 4 + ((guard_flags & IMAGE_GUARD_CF_FUNCTION_TABLE_SIZE_MASK) >> IMAGE_GUARD_CF_FUNCTION_TABLE_SIZE_SHIFT);
     img->guard_funcs = read_rva_table(img, arena, guard_table, guard_count, stride, &img->guard_count);
     img->seh_handlers = read_rva_table(img, arena, seh_table, seh_count, 4, &img->seh_count);

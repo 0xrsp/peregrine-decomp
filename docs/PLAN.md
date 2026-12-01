@@ -1678,6 +1678,21 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - 2026-12-01 — Cross-block temporary inlining and goto-tail moves never cross EH regions (functions with EH metadata
   keep values in their blocks; tree moves require the same innermost try / handler), so calls and faulting loads
   stay inside their `try` / `__try`.
+- 2026-12-01 — Call boundaries. A call output belongs to its call statement; a second read of it printed as an orphan
+  `__callout`. Causes: `pir_simplify_all` counted uses before resolving copies, so `trunc(rax)` of a returned call
+  output narrowed into a second callout (uses now count through same-size copies); xmm0 after calls reaching the next
+  call through a phi passed as a float argument; `pcmpeqd x, x` read the register (now `_mm_set1_epi32(-1)`); x86
+  edx reads (`pir_join_call_outputs`: edx:eax = one 64-bit output read as halves) and eax after a call returning in
+  st0 (undefined). Stack arguments: prologue register saves (`push` in the entry block or a shrink-wrapped block at
+  the top of the frame, x64 `mov [rsp+20h], r14` of a callee-saved input) are no argument stores; the extension over
+  stored slots stops at an escaped local, and unknown Win64 callees take stack slots only when the last register
+  argument is set up (then every register position). "Set up for this call" also flows across blocks
+  (`PirFunc.blk_wmask`: registers written since the last call on a path in, unless another path leaves them
+  clobbered, constants excluded). Variadic callees: registers past the named arguments (prototype, else the va_start
+  slot, `FuncSummary.va_fixed`) count only when set up, a printf-style format literal can ask for more. XFG dispatch /
+  check pointers (load config) are guard calls like the CFG ones. deadlock.exe export: `__callout` 83 -> 0,
+  saved-register call arguments 16 -> 0. Left: x86 stack arguments stored with `mov` cannot be told from locals
+  without a prototype; MSVC LTCG code relying on a callee preserving edx reads as the call's high half.
 
 ## 13. Open questions
 

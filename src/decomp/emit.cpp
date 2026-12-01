@@ -75,6 +75,8 @@ struct OutState {
     Vec<SField> sfields;            // struct proposals: fields, grouped per struct
     Vec<SProp> sprops;
     Vec<TryReg> tries;              // EH regions of the function (collect_tries)
+    Vec<Rva> line_rva;              // per printed line: instruction range (lo, hi), RVA_NONE = none
+    Rva line_lo, line_hi;           // range of the line being printed
     Vec<u64> live_in, live_out;
     u32 words;
     Vec<u8> need_label;
@@ -95,7 +97,7 @@ void out_free(OutState* o) {
     vec_free(&o->parent); vec_free(&o->next_member); vec_free(&o->webn); vec_free(&o->rootvar); vec_free(&o->user);
     vec_free(&o->width); vec_free(&o->inl); vec_free(&o->isf); vec_free(&o->sign); vec_free(&o->pos);
     vec_free(&o->callout); vec_free(&o->vars); vec_free(&o->names); vec_free(&o->copies); vec_free(&o->cand);
-    vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->sfields); vec_free(&o->sprops); vec_free(&o->tries); vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->need_label); vec_free(&o->order);
+    vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->sfields); vec_free(&o->sprops); vec_free(&o->tries); vec_free(&o->line_rva); vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->need_label); vec_free(&o->order);
     vec_free(&o->used_label); vec_free(&o->pos_of);
     free(o);
 }
@@ -842,7 +844,24 @@ static void tokf(OutState* O, u8 kind, u32 ref, const char* fmt, ...) {
 }
 
 static void sp(OutState* O) { tok(O, DTK_SPACE, " "); }
-static void nl(OutState* O) { tok(O, DTK_NEWLINE, "\n"); }
+// Line -> instruction range: everything printed on a line widens its range; the newline token's ref indexes
+// OutState.line_rva (lo, hi pairs), so the map survives the declaration splice (emit_function builds out->lines).
+static void note_addr(OutState* O, Rva a) {
+    if (a == RVA_NONE) return;
+    const u32 ii = an_insn_at(O->f->an, a);
+    const Rva end = ii != NONE ? a + O->f->an->insns[ii].len : a + 1;
+    if (O->line_lo == RVA_NONE || a < O->line_lo) O->line_lo = a;
+    if (end > O->line_hi) O->line_hi = end;
+}
+
+static void nl(OutState* O) {
+    const u32 idx = O->line_rva.count / 2;
+    vec_push(&O->line_rva, O->line_lo);
+    vec_push(&O->line_rva, O->line_lo == RVA_NONE ? RVA_NONE : O->line_hi);
+    tok(O, DTK_NEWLINE, "\n", idx);
+    O->line_lo = RVA_NONE;
+    O->line_hi = 0;
+}
 static void ind(OutState* O) {
     for (int i = 0; i < O->indent; ++i) tok(O, DTK_SPACE, "    ");
 }
@@ -1435,6 +1454,7 @@ static bool objc_expr(OutState* O, const PirOp& op) {
 
 static void call_expr(OutState* O, u32 call) {
     PirFunc* f = O->f;
+    note_addr(O, f->ops.data[call].addr);
     const PirOp& op = f->ops.data[call];
     const u32* s = pir_srcs(f, &op);
     const u32 t = s[0];
@@ -1537,6 +1557,7 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
 
 static void op_expr(OutState* O, u32 oi, int ctx) {
     PirFunc* f = O->f;
+    note_addr(O, f->ops.data[oi].addr);
     const PirOp& op = f->ops.data[oi];
     const u32* s = pir_srcs(f, &op);
     const u32 a = op.nsrc > 0 ? s[0] : NONE, b = op.nsrc > 1 ? s[1] : NONE;
@@ -1820,6 +1841,7 @@ static bool has_copies(OutState* O, u32 p, u32 s) {
 }
 
 static void addr_prefix(OutState* O, u32 oi) {
+    note_addr(O, O->f->ops.data[oi].addr);           // the line map (C) / the address column (IL)
     if (!O->il) return;
     const Rva a = O->f->ops.data[oi].addr;
     if (a != RVA_NONE) tokf(O, DTK_COMMENT, a, "%08X  ", a);
@@ -2246,6 +2268,7 @@ static void label_line(OutState* O, u32 b, bool first) {
 // Condition of a conditional branch, optionally negated (integer comparisons print the inverse operator).
 static void cond_tok(OutState* O, u32 term, bool negate) {
     PirFunc* f = O->f;
+    note_addr(O, f->ops.data[term].addr);
     const u32 c = f->ops.data[term].src[0];
     PirOp* d = c < O->nvals && O->inl.data[c] ? pir_def(f, c) : nullptr;
     if (negate && d && d->kind >= P_EQ && d->kind <= P_SGE) {
@@ -2902,6 +2925,9 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     O->dc = d;
     O->il = il;
     O->brk = O->cont = NONE;
+    O->line_rva.count = 0;
+    O->line_lo = RVA_NONE;
+    O->line_hi = 0;
     O->indent = 0;
     DecompOut tmp_out = {};
     O->out = il ? &tmp_out : out;
@@ -2973,6 +2999,9 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
         O->ntemp = ntemp;
         O->names.count = names;
         memcpy(O->need_label.data, O->used_label.data, nb);
+        O->line_rva.count = 0;                      // the line map of the real pass only
+        O->line_lo = RVA_NONE;
+        O->line_hi = 0;
         struct_defs(O, true);
         header(O);
     }
@@ -3004,6 +3033,23 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     }
     if (!il) {
         record_types(O);
+        // line table: one entry per newline-terminated token run (declarations were spliced in: use the refs)
+        out->lines.count = 0;
+        u32 start = 0;
+        for (u32 k = 0; k < out->toks.count; ++k) {
+            const DcTok& t = out->toks.data[k];
+            if (t.kind != DTK_NEWLINE) continue;
+            DecompLine* ln = vec_push(&out->lines);
+            if (!ln) break;
+            ln->first_tok = start;
+            ln->tok_count = k + 1 - start;
+            ln->lo = ln->hi = RVA_NONE;
+            if (t.ref != NONE && 2 * t.ref + 1 < O->line_rva.count) {
+                ln->lo = O->line_rva.data[2 * t.ref];
+                ln->hi = O->line_rva.data[2 * t.ref + 1];
+            }
+            start = k + 1;
+        }
         // variable id -> (key, name) for renaming from the token stream
         out->var_keys.count = 0;
         for (u32 i = 0; i < O->vars.count; ++i) {

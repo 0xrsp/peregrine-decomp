@@ -182,6 +182,20 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
         out_str(o, "code", text.data ? text.data : "");
         // struct proposals (also printed above the function in the code)
         if (dout.structs.count) out_json_str(o, "structs", dout.structs.data);
+        // line -> instruction range map (1-based lines of `code`; lines without code are left out)
+        if (o->json) {
+            out_list_begin(o, "lines");
+            for (u32 i = 0; i < dout.lines.count; ++i) {
+                const DecompLine& ln = dout.lines.data[i];
+                if (ln.lo == RVA_NONE) continue;
+                out_obj_begin(o, nullptr);
+                out_json_u64(o, "line", i + 1);
+                out_hex(o, "lo", ctx_va(ctx, ln.lo));
+                out_hex(o, "hi", ctx_va(ctx, ln.hi));
+                out_obj_end(o);
+            }
+            out_list_end(o);
+        }
     } else {
         out_json_str(o, "level", IL_NAMES[level]);
         const Vec<char>& il = dout.il[level];

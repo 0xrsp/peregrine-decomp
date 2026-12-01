@@ -1,0 +1,32 @@
+# cpp_x64_o2.exe: disasm fx_make --func
+
+; ---- fx_make  (3 blocks, 26 instructions, PCR)
+fx_make:
+  0000000140001000  56                             push rsi
+  0000000140001001  48 83 EC 20                    sub rsp, 0x20
+  0000000140001005  89 CE                          mov esi, ecx
+  0000000140001007  40 F6 C6 01                    test sil, 0x01
+  000000014000100B  75 33                          jnz loc_140001040
+loc_14000100D:
+  000000014000100D  B9 18 00 00 00                 mov ecx, 0x18
+  0000000140001012  E8 69 05 00 00                 call operator new
+  0000000140001017  48 8D 0D CA F0 02 00           lea rcx, [FxRect::`vftable']
+  000000014000101E  66 0F 6E C6                    movd xmm0, esi
+  0000000140001022  66 0F 70 C0 00                 pshufd xmm0, xmm0, 0x00
+  0000000140001027  66 0F EB 05 D1 EF 02 00        por xmm0, [__xmm@00000000000000000000000100000000]
+  000000014000102F  48 89 08                       mov [rax], rcx
+  0000000140001032  F3 0F E6 C0                    cvtdq2pd xmm0, xmm0
+  0000000140001036  0F 11 40 08                    movups [rax+0x08], xmm0
+  000000014000103A  48 83 C4 20                    add rsp, 0x20
+  000000014000103E  5E                             pop rsi
+  000000014000103F  C3                             ret
+loc_140001040:
+  0000000140001040  B9 10 00 00 00                 mov ecx, 0x10
+  0000000140001045  E8 36 05 00 00                 call operator new
+  000000014000104A  F2 0F 2A C6                    cvtsi2sd xmm0, esi
+  000000014000104E  48 8D 0D D3 EF 02 00           lea rcx, [FxCircle::`vftable']
+  0000000140001055  48 89 08                       mov [rax], rcx
+  0000000140001058  F2 0F 11 40 08                 movsd [rax+0x08], xmm0
+  000000014000105D  48 83 C4 20                    add rsp, 0x20
+  0000000140001061  5E                             pop rsi
+  0000000140001062  C3                             ret

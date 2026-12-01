@@ -13,7 +13,8 @@ struct Pdb;
 struct Symbol {
     Rva rva;
     u8 kind;            // SymKind
-    const char* name;
+    const char* name;   // as in the file (mangled): exact lookups, diffing, export
+    const char* display;    // short demangled form for labels (demangle.h DEM_NAME_ONLY); == name when not mangled
 };
 
 struct Program {
@@ -43,4 +44,8 @@ inline u64 program_va(const Program* p, Rva rva) { return p->img.base + rva; }
 inline Rva program_rva(const Program* p, u64 va) { return image_rva(&p->img, va); }
 
 const Symbol* program_symbol_at(const Program* p, Rva rva);    // preferred symbol exactly at rva, or null
-const Symbol* program_symbol_named(const Program* p, const char* name);    // linear search, or null
+// Linear search by raw name, then by display name; null if neither matches.
+const Symbol* program_symbol_named(const Program* p, const char* name);
+// Fills Symbol.display for every symbol that has none yet (demangled once at load; the strings live in the program
+// arena). Called after the symbol table is built or extended (PDB).
+void program_demangle_symbols(Program* p);

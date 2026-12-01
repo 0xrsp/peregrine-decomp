@@ -349,14 +349,15 @@ static void infer_noreturn(Builder* b) {
     free(returns);
 }
 
-// Export names, and "j_<import>" for functions that are a single jump through an import slot.
+// Export names (display form: demangled), and "j_<import>" for functions that are a single jump through an import
+// slot.
 void name_functions(Builder* b) {
     for (u32 f = 0; f < b->funcs.count; ++f) {
         Func* fn = &b->funcs.data[f];
         const Symbol* s = program_symbol_at(b->prog, fn->start);
-        if (s && s->kind == SYM_EXPORT) fn->name = s->name;
+        if (s && s->kind == SYM_EXPORT) fn->name = s->display;
         for (const Symbol* e = b->prog->syms + b->prog->sym_count; !fn->name && s && s < e && s->rva == fn->start; ++s)
-            if (s->kind == SYM_PDB) fn->name = s->name;     // PDB name when there is no export name
+            if (s->kind == SYM_PDB) fn->name = s->display;  // PDB name when there is no export name
         if (fn->insn_count != 1) continue;
         const Insn& in = b->insns.data[b->blocks.data[fn->first_block].first_insn];
         if (in.flow != FLOW_JMP_IND || in.target == RVA_NONE) continue;
@@ -365,7 +366,7 @@ void name_functions(Builder* b) {
         fn->flags |= FN_THUNK;
         if (fn->name) continue;
         char tmp[300];
-        const int len = snprintf(tmp, sizeof(tmp), "j_%s", imp->name);
+        const int len = snprintf(tmp, sizeof(tmp), "j_%s", imp->display);
         fn->name = arena_strdup(&b->a->arena, tmp, (u64)(len < (int)sizeof(tmp) ? len : (int)sizeof(tmp) - 1));
     }
 }

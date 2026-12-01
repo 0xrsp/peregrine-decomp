@@ -1168,6 +1168,13 @@ the main commands; new rows can add a `GOLDEN[]` line.
   64 MB, recursion depth and stack bytes (128 KB, checked against the frame address because debug frames are much
   bigger), print / backreference steps, output cap. x86 C decorations demangle to the plain name in both modes;
   `__imp_` prefixes print as "import thunk for ..." (llvm-cxxfilt's wording).
+- 2026-12-01 — **Demangled names in the core**: every program symbol keeps its raw `name` (exact lookups, diffing,
+  export) and gets a `display` name (DEM_NAME_ONLY, eagerly at load into the program arena: 1.5 k exports of
+  msvcp140 add well under a millisecond; x86 C decorations only for PE / COFF / TE). Function names, `an_name_at`,
+  disassembly operands and the database name helpers use the display form; `program_symbol_named` and `an_resolve`
+  accept raw or display names; the name index stores both per entry and matches either (`names --mangled` shows
+  the raw one, JSON always has it). CLI / MCP `demangle <names>...` needs no program (`ARGF_REST`: a positional
+  string argument that takes all remaining words).
 
 ## 13. Open questions
 

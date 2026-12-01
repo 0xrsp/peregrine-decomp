@@ -244,7 +244,7 @@ static u64 va_of(const Analysis* a, Rva rva) { return a->prog->img.base + rva; }
 const char* an_func_name(const Analysis* a, u32 func, char* buf, u32 cap) {
     const Func& f = a->funcs[func];
     if (f.name) return f.name;
-    if (const Symbol* s = program_symbol_at(a->prog, f.start)) return s->name;
+    if (const Symbol* s = program_symbol_at(a->prog, f.start)) return s->display;
     snprintf(buf, cap, "sub_%llX", (unsigned long long)va_of(a, f.start));
     return buf;
 }
@@ -276,7 +276,7 @@ const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
     if (rva >= a->prog->img.mem_size) return nullptr;
     const u32 f = an_func_at(a, rva);
     if (f != NONE) return an_func_name(a, f, buf, cap);
-    if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->name;
+    if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->display;
     const u8 flags = a->bytes[rva];
     if ((flags & BF_CODE) && (flags & BF_BLOCK_START)) {
         snprintf(buf, cap, "loc_%llX", (unsigned long long)va_of(a, rva));
@@ -337,9 +337,8 @@ Rva an_resolve(const Analysis* a, const char* text) {
     const u64 va = _strtoui64(hex, &end, 16);
     if (end && end != hex && (!*end || *end == ' ')) return image_rva(&a->prog->img, va);
     if (const Symbol* s = program_symbol_named(a->prog, text)) return s->rva;
-    char buf[64];
     for (u32 f = 0; f < a->func_count; ++f)
-        if (a->funcs[f].name && !strcmp(an_func_name(a, f, buf, sizeof(buf)), text)) return a->funcs[f].start;
+        if (a->funcs[f].name && !strcmp(a->funcs[f].name, text)) return a->funcs[f].start;
     return RVA_NONE;
 }
 

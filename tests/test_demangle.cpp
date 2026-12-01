@@ -2,6 +2,7 @@
 // llvm-cxxfilt are the ground truth; the match rate per corpus is printed and guarded by thresholds. Plus hand-written
 // Rust legacy / C decoration cases, a mutation fuzz pass (never crash or hang) and a throughput measurement.
 #include "test.h"
+#include "analysis/names.h"
 #include "core/timer.h"
 #include "demangle/demangle.h"
 #include <windows.h>
@@ -317,6 +318,59 @@ TEST(test_demangle_handwritten, "demangle rust legacy + c decorations") {
     CHECK(demangle("_Z1fv", out, 4) && !strcmp(out, "f()"));
     CHECK(!demangle("_Z1fv", out, 3));
     CHECK(!demangle("_Z1fv", out, 0));
+}
+
+// Program integration: symbols keep the raw name and get a demangled display name; lookups and the name index
+// accept either; function names and disassembly use the display form.
+TEST(test_demangle_program, "demangle program symbols") {
+    char path[1024];
+    fixture_path("cpp_x64_o2.exe", path, sizeof(path));
+    wchar_t w[1024];
+    wide_from_utf8(w, 1024, path);
+    Program p;
+    char err[256];
+    if (!program_open(&p, w, err, sizeof(err))) {
+        CHECKF(false, "%s: %s", path, err);
+        return;
+    }
+    const Symbol* vft = program_symbol_named(&p, "??_7FxCircle@@6B@");
+    CHECK(vft && !strcmp(vft->display, "FxCircle::`vftable'"));
+    CHECK(program_symbol_named(&p, "FxCircle::`vftable'") == vft);
+    u32 demangled = 0, mangled = 0;
+    for (u32 i = 0; i < p.sym_count; ++i) {
+        const Symbol& s = p.syms[i];
+        CHECK(s.display != nullptr);
+        mangled += s.name[0] == '?';
+        demangled += s.display != s.name;
+    }
+    CHECKF(mangled > 100 && demangled >= mangled, "%u mangled symbols, %u demangled", mangled, demangled);
+
+    Analysis a;
+    CHECK(analysis_run(&p, &a, nullptr));
+    const Rva make = an_resolve(&a, "fx_make");
+    CHECK(make != RVA_NONE);
+    u32 calls_new = 0;
+    char line[256];
+    if (make != RVA_NONE) {
+        Rva r = make;
+        for (u32 k = 0; k < 40; ++k) {
+            const u32 len = an_format_insn(&a, r, line, sizeof(line));
+            if (!len) break;
+            calls_new += strstr(line, "call operator new") != nullptr;
+            r += len;
+        }
+    }
+    CHECKF(calls_new > 0, "fx_make: no 'call operator new' in the disassembly");
+
+    NameIndex x = {};
+    names_build(&x, &a);
+    u32 out[8];
+    const u32 n = names_match(&x, "??_7FxCircle", out, 8);
+    CHECK(n >= 1 && n <= 8 && names_raw(&x, out[0]) && !strcmp(names_text(&x, out[0]), "FxCircle::`vftable'"));
+    CHECK(names_match(&x, "FxCircle::`vftable'", out, 8) >= 1 && !strcmp(names_raw(&x, out[0]), "??_7FxCircle@@6B@"));
+    names_free(&x);
+    analysis_free(&a);
+    program_close(&p);
 }
 
 // Mutates corpus names (byte flips, splices, duplication, truncation, deep nesting) and demangles each with

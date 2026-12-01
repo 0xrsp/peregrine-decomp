@@ -5,25 +5,38 @@
 
 static u32 lower_char(u32 c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
-static void add(NameIndex* x, Rva rva, u8 kind, const char* text) {
+// Appends text + NUL and a lowercase copy + NUL to the pool (space reserved by the caller).
+static void pool_put(NameIndex* x, const char* text, size_t len, u32* orig, u32* lower) {
+    *orig = x->pool.count;
+    memcpy(x->pool.data + x->pool.count, text, len);
+    x->pool.count += (u32)len;
+    x->pool.data[x->pool.count++] = 0;
+    *lower = x->pool.count;
+    for (size_t i = 0; i < len; ++i) x->pool.data[x->pool.count++] = (char)lower_char((u8)text[i]);
+    x->pool.data[x->pool.count++] = 0;
+}
+
+static void add(NameIndex* x, Rva rva, u8 kind, const char* text, const char* raw = nullptr) {
     if (!text || !text[0]) return;
-    size_t len = strlen(text);
+    if (raw && (!raw[0] || !strcmp(raw, text))) raw = nullptr;
+    size_t len = strlen(text), raw_len = raw ? strlen(raw) : 0;
     if (len > 0xFFFF) len = 0xFFFF;
+    if (raw_len > 0xFFFF) raw_len = 0xFFFF;
     NameEntry* e = vec_push(&x->entries);
-    if (!e || !vec_reserve(&x->pool, x->pool.count + (u32)len * 2 + 2)) {
+    if (!e || !vec_reserve(&x->pool, x->pool.count + (u32)(len + raw_len) * 2 + 4)) {
         if (e) --x->entries.count;
         return;
     }
     e->rva = rva;
     e->kind = kind;
     e->len = (u16)len;
-    e->text = x->pool.count;
-    memcpy(x->pool.data + x->pool.count, text, len);
-    x->pool.count += (u32)len;
-    x->pool.data[x->pool.count++] = 0;
-    e->lower = x->pool.count;
-    for (size_t i = 0; i < len; ++i) x->pool.data[x->pool.count++] = (char)lower_char((u8)text[i]);
-    x->pool.data[x->pool.count++] = 0;
+    pool_put(x, text, len, &e->text, &e->lower);
+    e->raw = e->raw_lower = NAME_NO_RAW;
+    e->raw_len = 0;
+    if (raw) {
+        e->raw_len = (u16)raw_len;
+        pool_put(x, raw, raw_len, &e->raw, &e->raw_lower);
+    }
 }
 
 void names_build(NameIndex* x, const Analysis* a) {
@@ -32,7 +45,8 @@ void names_build(NameIndex* x, const Analysis* a) {
     const Program* p = a->prog;
     for (u32 i = 0; i < p->sym_count; ++i) {
         const Symbol& s = p->syms[i];
-        add(x, s.rva, s.kind == SYM_EXPORT ? NAME_EXPORT : s.kind == SYM_IMPORT ? NAME_IMPORT : s.kind == SYM_PDB ? NAME_FUNC : NAME_ENTRY, s.name);
+        add(x, s.rva, s.kind == SYM_EXPORT ? NAME_EXPORT : s.kind == SYM_IMPORT ? NAME_IMPORT : s.kind == SYM_PDB ? NAME_FUNC : NAME_ENTRY,
+            s.display, s.name);
     }
     char buf[256];
     for (u32 f = 0; f < a->func_count; ++f) {
@@ -67,16 +81,26 @@ static bool word_start(const char* text, u32 pos) {
 }
 
 // 0 exact, 1 prefix, 2 word start, 3 substring, 4 no match.
-static u32 match_score(const NameIndex* x, const NameEntry& e, const char* q, u32 qlen) {
-    if (qlen > e.len) return 4;
-    const char* lower = x->pool.data + e.lower;
+static u32 text_score(const NameIndex* x, u32 text_off, u32 lower_off, u32 len, const char* q, u32 qlen) {
+    if (qlen > len) return 4;
+    const char* lower = x->pool.data + lower_off;
     const char* hit = strstr(lower, q);
     if (!hit) return 4;
-    if (hit == lower) return qlen == e.len ? 0 : 1;
-    const char* text = x->pool.data + e.text;
+    if (hit == lower) return qlen == len ? 0 : 1;
+    const char* text = x->pool.data + text_off;
     for (; hit; hit = strstr(hit + 1, q))
         if (word_start(text, (u32)(hit - lower))) return 2;
     return 3;
+}
+
+// Best of the display name and the raw (mangled) name.
+static u32 match_score(const NameIndex* x, const NameEntry& e, const char* q, u32 qlen) {
+    u32 s = text_score(x, e.text, e.lower, e.len, q, qlen);
+    if (s > 0 && e.raw != NAME_NO_RAW) {
+        const u32 r = text_score(x, e.raw, e.raw_lower, e.raw_len, q, qlen);
+        if (r < s) s = r;
+    }
+    return s;
 }
 
 u32 names_match(NameIndex* x, const char* query, u32* out, u32 max) {

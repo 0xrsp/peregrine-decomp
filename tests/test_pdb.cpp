@@ -566,8 +566,12 @@ TEST(test_pdb_program, "pdb program symbols + recall") {
             if (f == NONE) { if (g_verbose) printf("      missed %s\n", pr.name); continue; }
             ++found;
             char buf[64];
-            named += find_proc(pdb, pr.rva, an_func_name(&a, f, buf, sizeof(buf))) != PDB_NONE ||
-                     (a.funcs[f].flags & FN_EXPORT) || pr.rva == p.img.entry;
+            const char* fname = an_func_name(&a, f, buf, sizeof(buf));
+            bool ok = find_proc(pdb, pr.rva, fname) != PDB_NONE || (a.funcs[f].flags & FN_EXPORT) || pr.rva == p.img.entry;
+            // Function names are the demangled display form (`@f@8` -> `f`): compare the symbol's raw name then.
+            for (const Symbol* s = program_symbol_at(&p, pr.rva); !ok && s && s < p.syms + p.sym_count && s->rva == pr.rva; ++s)
+                ok = !strcmp(s->display, fname) && find_proc(pdb, pr.rva, s->name) != PDB_NONE;
+            named += ok;
         }
         const f32 recall = truth ? (f32)found / truth : 1.0f;
         printf("    %-14s pdb procs %4u  found %4u  recall %5.1f%%  named %u  (pdb load %.1f ms)\n", fx.name, truth, found,

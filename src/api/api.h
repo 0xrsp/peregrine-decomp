@@ -26,6 +26,7 @@ enum ArgType : u8 {
 enum ArgFlags : u8 {
     ARGF_REQUIRED = 1,
     ARGF_POSITIONAL = 2,    // CLI: may be given without --name, in table order
+    ARGF_REST = 4,          // CLI: a positional ARG_STRING that takes all following positional words (arg_list)
 };
 
 struct ArgDesc {
@@ -42,6 +43,8 @@ struct ArgVal {
     bool set;
     u64 num;                // ARG_U32 / ARG_BOOL
     const char* str;        // ARG_ADDR / ARG_STRING (owned by the caller of the parser)
+    char** list;            // ARGF_REST from argv: `count` words starting with str
+    u32 count;
 };
 
 struct CmdDesc;
@@ -186,6 +189,9 @@ bool arg_has(const CmdArgs* a, const char* name);
 const char* arg_str(const CmdArgs* a, const char* name, const char* def = nullptr);
 u32 arg_u32(const CmdArgs* a, const char* name, u32 def);
 bool arg_bool(const CmdArgs* a, const char* name);
+// Words of a string argument: the argv words of an ARGF_REST argument, or one string (MCP / --name=value) split at
+// whitespace. Calls fn(word, len) for each; returns the number of words.
+u32 arg_words(const CmdArgs* a, const char* name, void (*fn)(void* user, const char* word, u32 len), void* user);
 // Resolves an address argument (VA or name) to an RVA; writes the error and returns false if it doesn't resolve.
 bool arg_addr(CmdCtx* ctx, const CmdArgs* a, const char* name, Rva* out_rva, CmdOut* o);
 

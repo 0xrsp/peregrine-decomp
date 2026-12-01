@@ -1,0 +1,2 @@
+# dll_x64_o2.dll: demangle ??0?$Box@H@@QEAA@XZ _ZNK1A1fEv --name-only --json
+{"names":[{"mangled":"??0?$Box@H@@QEAA@XZ","kind":"msvc","ok":true,"demangled":"Box<int>::Box<int>"},{"mangled":"_ZNK1A1fEv","kind":"itanium","ok":true,"demangled":"A::f"}]}

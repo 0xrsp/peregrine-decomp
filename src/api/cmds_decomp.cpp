@@ -1,6 +1,7 @@
 // Decompiler commands: `decompile` (C, or one IL level with --il) and `il`. Names come from the database (user
 // renames), import prototypes from the bundled type libraries of the image's ABI.
 #include "api/api.h"
+#include "api/m11.h"
 #include "db/db_types.h"
 #include "decomp/decomp.h"
 #include "types/types.h"
@@ -173,6 +174,14 @@ static bool decomp_options(CmdCtx* ctx, DecompEnv* env, const CmdArgs* args, Dec
     }
     if (arg_bool(args, "no_fold")) opt->fold_off = DFO_ALL;
     return true;
+}
+
+bool api_decomp_init(CmdCtx* ctx, Decompiler* d) {
+    static DecompEnv env;               // the options point at it while `d` lives (commands run one at a time)
+    env = { ctx, typelibs_for(ctx->prog->img.abi) };
+    DecompOptions opt;
+    decomp_options(ctx, &env, nullptr, &opt, nullptr);
+    return decomp_init(d, ctx->an, &opt);
 }
 
 // A call (or a tail jump) from `rva` to a function.

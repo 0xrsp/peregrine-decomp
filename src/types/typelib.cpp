@@ -56,7 +56,10 @@ u32 typelibs_open(TypeLibSet* s, Abi abi) {
     for (u32 i = 0; i < 4 && names[i] && s->count < 8; ++i) {
         char path[1200];
         snprintf(path, sizeof(path), "%s\\%s.pgtypes", dir, names[i]);
-        if (types_load(&s->libs[s->count], path, nullptr, 0)) ++s->count;
+        if (!types_load(&s->libs[s->count], path, nullptr, 0)) continue;
+        u32 dummy;
+        types_consts_by_value(&s->libs[s->count], 0, 4, &dummy, 0);     // build the lazy order now: read-only after
+        ++s->count;
     }
     return s->count;
 }

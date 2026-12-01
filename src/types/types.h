@@ -194,7 +194,9 @@ u32 types_find_const(const TypeTable* t, const char* name);
 // stdcall `@N`, ELF `@VERSION`). Returns a decl index of kind DECL_FUNC, or 0.
 u32 types_find_proto(const TypeTable* t, const char* symbol);
 // Constants whose value matches `value` truncated to `size` bytes (1 / 2 / 4 / 8). Enumerators and #defines;
-// writes up to `max` const indices, returns the total number of matches.
+// writes up to `max` const indices, returns the total number of matches. The first call after constants changed
+// builds the sorted order (the only lookup that writes): call it once before sharing a table between threads
+// (typelibs_open does).
 u32 types_consts_by_value(TypeTable* t, u64 value, u8 size, u32* out, u32 max);
 
 u32 types_resolve(const TypeTable* t, u32 id);                  // strips typedefs and qualifiers

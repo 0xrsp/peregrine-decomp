@@ -151,3 +151,57 @@ const char* x86_mnemonic_name(u16 mnemonic) {
     const char* s = ZydisMnemonicGetString((ZydisMnemonic)mnemonic);
     return s ? s : "?";
 }
+
+static u8 gpr_index(ZydisMachineMode mode, ZydisRegister r) {
+    if (r == ZYDIS_REGISTER_NONE) return 0xFF;
+    const ZydisRegister e = ZydisRegisterGetLargestEnclosing(mode, r);
+    const ZydisRegisterClass c = ZydisRegisterGetClass(e);
+    if (c != ZYDIS_REGCLASS_GPR64 && c != ZYDIS_REGCLASS_GPR32) return 0xFF;
+    const ZyanI8 id = ZydisRegisterGetId(e);
+    return id >= 0 && id < 16 ? (u8)id : 0xFF;
+}
+
+bool x86_reg_ops(Arch arch, const u8* code, u32 avail, X86RegOps* out) {
+    *out = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    const ZydisDecoder* dec = &s_dec[arch == ARCH_X64];
+    if (!avail || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(dec, code, avail, &in, ops))) return false;
+    const ZydisMachineMode mode = dec->machine_mode;
+    bool mem_seen = false;
+    for (u32 i = 0; i < in.operand_count; ++i) {
+        const ZydisDecodedOperand& op = ops[i];
+        if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) {
+            const u8 g = gpr_index(mode, op.reg.value);
+            if (g != 0xFF) out->written |= (u16)(1u << g);
+        } else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && !mem_seen && op.visibility == ZYDIS_OPERAND_VISIBILITY_EXPLICIT) {
+            mem_seen = true;
+            out->mem_base = gpr_index(mode, op.mem.base);
+            out->mem_index = gpr_index(mode, op.mem.index);
+            out->mem_disp = op.mem.disp.value;
+        }
+    }
+    const u32 nvis = in.operand_count_visible;
+    const bool reg0 = nvis >= 1 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER;
+    switch (in.mnemonic) {
+        case ZYDIS_MNEMONIC_MOV: case ZYDIS_MNEMONIC_MOVZX: case ZYDIS_MNEMONIC_MOVSX: case ZYDIS_MNEMONIC_MOVSXD:
+        case ZYDIS_MNEMONIC_LEA:
+            if (nvis != 2) break;
+            if (reg0) {
+                out->dst = gpr_index(mode, ops[0].reg.value);
+                if (ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER && in.mnemonic == ZYDIS_MNEMONIC_MOV)
+                    out->src = gpr_index(mode, ops[1].reg.value);
+            } else if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY && ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                out->store_src = gpr_index(mode, ops[1].reg.value);
+            }
+            break;
+        case ZYDIS_MNEMONIC_POP:
+            if (reg0) out->dst = gpr_index(mode, ops[0].reg.value);
+            break;
+        case ZYDIS_MNEMONIC_CALL: case ZYDIS_MNEMONIC_JMP:
+            if (reg0) out->call_reg = gpr_index(mode, ops[0].reg.value);
+            break;
+        default: break;
+    }
+    return true;
+}

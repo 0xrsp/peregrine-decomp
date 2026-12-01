@@ -84,6 +84,8 @@ struct StrLit {
     u8 enc;                           // StrEnc
 };
 
+struct ObjcSend;
+
 struct AnalysisStats {
     f64 ms_discover, ms_cfg, ms_xrefs, ms_strings, ms_total;
     u32 rounds;                       // discovery rounds until the noreturn set was stable
@@ -104,6 +106,7 @@ struct Analysis {
     Xref* xrefs; u32 xref_count;      // sorted by (to, from)
     u32* xrefs_by_from;               // indices into xrefs, sorted by (from, to)
     StrLit* strings; u32 string_count;   // sorted by rva
+    ObjcSend* objc_sends; u32 objc_send_count;   // objc_msgSend sites with a known selector (objc.h), by call
     AnalysisStats stats;
 };
 

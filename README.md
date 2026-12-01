@@ -13,7 +13,11 @@ info, signatures, patching, diffing, scripting, emulator and debugger are on the
   base relocations, exception data (`.pdata`, chained unwind), TLS callbacks, load config (CFG targets, SafeSEH,
   security cookie) and the CodeView debug record (PDB path / GUID). Every field is bounds-checked; malformed
   files degrade with warnings (fuzzed with 10 000 mutated inputs).
-- **Analysis**: recursive-descent disassembly from all known entry points, functions / basic blocks / CFG
+- **Mach-O** (x86 / x86-64): executables, dylibs, bundles, kexts and `.o` objects; fat files (x86-64 slice by
+  default, `member` = `i386` / `x86_64` picks one), dyld info and chained fixups (rebases → pointers, binds →
+  imports with their dylib), stubs named after their targets, exports trie, `LC_FUNCTION_STARTS`,
+  `__unwind_info`, data in code, initializers; objects get their relocations applied. ObjC metadata names
+  methods `-[Class sel]` and resolves `objc_msgSend` selectors. dyld shared cache images open by path. recursive-descent disassembly from all known entry points, functions / basic blocks / CFG
   edges, noreturn inference, tail calls, x86 jump tables, import thunks, cross references (code, data,
   relocations) and ASCII / UTF-16 strings. ntdll.dll is fully analysed in ~120 ms.
 - **GUI**: docked Listing, Functions, Strings, Xrefs, Imports, Exports, Segments and Info panels; analysis on a
@@ -207,7 +211,7 @@ few frames, and `@` writes a state line (cursor, focus, zoom, history, selection
 
 ```
 src/core/       types, arena, file mapping, growable arrays, radix sort, timer
-src/fmt/        PE loader -> Image
+src/fmt/        PE / Mach-O loaders -> Image
 src/arch/       Zydis decoding / formatting (x86.cpp is the only file that includes Zydis)
 src/analysis/   Program (file + image + symbols), Analysis (functions, blocks, xrefs, strings)
 src/app/        GUI (main_gui shell, session = analysis worker, views = panels, hotkeys), CLI

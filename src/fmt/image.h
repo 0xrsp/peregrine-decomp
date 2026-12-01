@@ -53,6 +53,7 @@ struct Import {
     u16 ordinal;                    // hint for named imports
     u8 by_ordinal;
     u8 delayed;                     // from the delay-load directory (the slot holds a stub until first call)
+    const char* version;            // ELF symbol version ("GLIBC_2.2.5"), null otherwise
 };
 
 struct Export {
@@ -102,6 +103,10 @@ struct Image {
 
     ImgSym* syms; u32 sym_count;            // file symbol tables (non-PE formats; PE COFF symbols if present)
     Rva* func_starts; u32 func_start_count; // known function starts (LC_FUNCTION_STARTS, .eh_frame FDEs, ...)
+
+    const struct ElfInfo* elf;              // ELF side data (fmt/elf.h), null for other formats
+    const char* member;                     // archive member this image was loaded from, or null
+    u8 build_id[32]; u32 build_id_len;      // GNU build-id note (ELF)
 
     char warnings[512];            // non-fatal problems found while loading ("; "-separated)
 };

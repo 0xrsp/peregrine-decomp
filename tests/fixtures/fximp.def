@@ -1,0 +1,6 @@
+LIBRARY fxdll.dll
+EXPORTS
+    fx_import_first
+    fx_import_second @5
+    fx_import_hidden @7 NONAME
+    fx_import_data DATA

@@ -54,3 +54,19 @@ u8 x86_mem_access(Arch arch, const u8* code, u32 avail);
 bool x86_is_jump_above(u16 mnemonic);      // ja / jnbe: the unsigned bound check in front of a jump table
 // If the instruction is `cmp <reg>, imm`, stores the immediate (switch bound) and returns true.
 bool x86_cmp_imm(Arch arch, const u8* code, u32 avail, u64* imm);
+
+// Register use of one 32-bit instruction, for tracking PIC base registers (analysis/pic.cpp). Registers are GPR
+// families 0..7 (eax, ecx, edx, ebx, esp, ebp, esi, edi); 0xFF = none.
+struct X86RegUse {
+    u8 written;         // bitmask of register families the instruction writes
+    u8 mem_base;        // base register of a memory operand without index register, or 0xFF
+    u8 mem_access;      // MemAccess of that operand
+    u8 add_reg;         // `add reg, imm` or `lea reg, [reg+disp]`: the register, else 0xFF
+    u8 pop_reg;         // `pop reg`: the register, else 0xFF
+    i64 mem_disp;
+    i64 add_imm;
+};
+bool x86_reg_use(Arch arch, const u8* code, u32 avail, X86RegUse* out);
+// If the instruction is `mov <reg / mem>, imm` or `push imm` with an immediate of at least 32 bits, stores it (an
+// address candidate in images without relocations) and returns true.
+bool x86_imm_operand(Arch arch, const u8* code, u32 avail, u64* imm);

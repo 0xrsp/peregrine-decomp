@@ -13,6 +13,11 @@ info, signatures, patching, diffing, scripting, emulator and debugger are on the
   base relocations, exception data (`.pdata`, chained unwind), TLS callbacks, load config (CFG targets, SafeSEH,
   security cookie) and the CodeView debug record (PDB path / GUID). Every field is bounds-checked; malformed
   files degrade with warnings (fuzzed with 10 000 mutated inputs).
+- **ELF / objects / archives** (M9): ELF32 / ELF64 executables, PIE, shared objects and relocatable objects
+  (incl. `.ko`): symbols, versions, dynamic relocations, `name@plt` stubs, imports per `DT_NEEDED` library,
+  `.eh_frame` / init-array seeds, build-id, `main` found through `__libc_start_main`, x86 PIC (`get_pc_thunk`).
+  COFF `.obj` (incl. `/bigobj`) and `ar` archives (`.a` GNU / BSD, `.lib` static and import libraries); pick a
+  member with `LoadOptions.member` (name, file name or `#index`), default: the first object.
 - **Analysis**: recursive-descent disassembly from all known entry points, functions / basic blocks / CFG
   edges, noreturn inference, tail calls, x86 jump tables, import thunks, cross references (code, data,
   relocations) and ASCII / UTF-16 strings. ntdll.dll is fully analysed in ~120 ms.
@@ -207,7 +212,7 @@ few frames, and `@` writes a state line (cursor, focus, zoom, history, selection
 
 ```
 src/core/       types, arena, file mapping, growable arrays, radix sort, timer
-src/fmt/        PE loader -> Image
+src/fmt/        PE / ELF / COFF / ar loaders -> Image
 src/arch/       Zydis decoding / formatting (x86.cpp is the only file that includes Zydis)
 src/analysis/   Program (file + image + symbols), Analysis (functions, blocks, xrefs, strings)
 src/app/        GUI (main_gui shell, session = analysis worker, views = panels, hotkeys), CLI

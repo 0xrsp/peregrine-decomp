@@ -143,6 +143,10 @@ static bool run_worklist(Builder* b) {
             // padding between functions: stop there.
             if (in.flow == FLOW_TRAP && img->mem[rva] == 0xCC && len == 1 && rva + 1 < ex.hi && img->mem[rva + 1] != 0xCC)
                 in.flow = FLOW_NONE;
+            if (in.flow == FLOW_CALL && in.target == rva + len) {      // call $+5 (pop reg: x86 PIC base), not a call
+                in.flow = FLOW_NONE;
+                in.target = RVA_NONE;
+            }
             const Rva t = in.target;
             const bool code_target = t != RVA_NONE && in_exec(img, &ex, t);
             bool stop = false;
@@ -152,9 +156,11 @@ static bool run_worklist(Builder* b) {
                         add_seed(b, t, FN_CALL);
                         push_work(b, t);
                         if (is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
+                    } else if (t != RVA_NONE && is_noreturn_target(b, t)) {
+                        in.flow = FLOW_CALL_NORET;          // object files: call to an import's extern slot
                     }
                     break;
-                case FLOW_CALL_IND:     // through an IAT slot (or other memory): noreturn if the slot is
+                case FLOW_CALL_IND:    // through an IAT slot (or other memory): noreturn if the slot is
                     if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
                     break;
                 case FLOW_JCC:

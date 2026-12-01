@@ -742,8 +742,11 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `decomp/` (callee summaries, out of SSA + token emitter, driver; `DecompProto` callback for the type system),
   `tools/decomp_dev.cpp` (`pg-decomp`), `tests/test_decomp.cpp` + `tests/fixtures/decomp.c`. Every function of all
   fixtures and of System32 / SysWOW64 ntdll + kernel32 decompiles (numbers in §14). Structuring started early:
-  single-entry if / else, do-while and `for (;;)` regions over the block order (`emit.cpp`), gotos elsewhere. Not
-  done: command-table rows (`decompile`, `il`: coordinator), GUI views, full region structuring (M8: switch bodies,
+  single-entry if / else, do-while and `for (;;)` regions over the block order (`emit.cpp`), gotos elsewhere.
+  Commands (`api/cmds_decomp.cpp`): `decompile <func> [--il lifted|ssa|final]`, `il <func> [--level L]` (MCP
+  `decompile`, `get_il`), database names, import prototypes from the bundled type libraries (`typelibs_find_proto`,
+  declared convention mapped to the ABI row; variadic ones only fix the return type). Not done: GUI views, full
+  region structuring (M8: switch bodies,
   break / continue, `&&` / `||`), equates / syscalls / crypto / overlapping passes, feeding VSA results back into
   the analysis.
 - **M8 — Decompiler II**: structuring, variables + coalescing, type propagation (interprocedural), struct

@@ -770,7 +770,8 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
     if (rva == RVA_NONE) return false;
     const u32 fn = an_func_at(f->an, rva);
     if (fn != NONE) {
-        const char* n = an_func_name(f->an, fn, buf, cap);
+        const char* n = decomp_name(O->dc, rva, true, buf, cap);
+        if (!n) return false;
         if (n != buf) snprintf(buf, cap, "%s", n);
         *kind = DTK_FUNC;
         return true;
@@ -783,7 +784,7 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
         *kind = DTK_GLOBAL;
         return true;
     }
-    const char* n = an_name_at(f->an, rva, buf, cap);
+    const char* n = decomp_name(O->dc, rva, false, buf, cap);
     if (n) {
         if (n != buf) snprintf(buf, cap, "%s", n);
         *kind = DTK_GLOBAL;
@@ -1613,7 +1614,8 @@ static void collect_escaped(OutState* O) {
 static void header(OutState* O) {
     PirFunc* f = O->f;
     char buf[160];
-    const char* name = an_func_name(f->an, f->func, buf, sizeof(buf));
+    const char* name = decomp_name(O->dc, f->an->funcs[f->func].start, true, buf, sizeof(buf));
+    if (!name) name = "?";
     const u8 rk = f->ret_kind;
     if (rk == RET_VOID || rk == RET_UNKNOWN) tok(O, DTK_TYPE, "void");
     else if (rk == RET_FLOAT || rk == RET_X87) type_tok(O, f->ret_size ? f->ret_size : 8, true, false);

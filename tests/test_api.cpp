@@ -141,6 +141,12 @@ static const GoldenCase GOLDEN[] = {
     { "cpp_x64_names_mangled", "cpp_x64_o2.exe", "names FxCircle --mangled" },
     { "cpp_x64_names_json", "cpp_x64_o2.exe", "names fx_max --json" },
     { "cpp_x64_disasm_make", "cpp_x64_o2.exe", "disasm fx_make --func" },
+    { "decomp_x64_div7", "decomp_x64_o2.exe", "decompile dc_div7" },
+    { "decomp_x64_branch", "decomp_x64_o2.exe", "decompile dc_branch" },
+    { "decomp_x64_buffer_json", "decomp_x64_o2.exe", "decompile dc_buffer --json" },
+    { "decomp_x64_il_mod5", "decomp_x64_o2.exe", "il dc_mod5 --level ssa" },
+    { "decomp_x86_switch", "decomp_x86_o2.exe", "decompile dc_switch" },
+    { "decomp_x86_fma_final", "decomp_x86_o2.exe", "decompile dc_fma --il final" },
 };
 
 TEST(test_golden, "golden cli outputs") {

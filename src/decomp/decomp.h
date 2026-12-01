@@ -27,9 +27,14 @@ struct DecompProto {
 // `name` is the import / function name when known. Return false when nothing is known.
 typedef bool (*DecompProtoFn)(void* user, Rva target, const char* name, DecompProto* out);
 
+// Display name of an address (user names from the database); `func` = the address is a function start. Return null
+// to fall back to the analysis name.
+typedef const char* (*DecompNameFn)(void* user, Rva rva, bool func, char* buf, u32 cap);
+
 struct DecompOptions {
     DecompProtoFn proto;
-    void* user;
+    DecompNameFn name;
+    void* user;                     // passed to proto / name
     bool no_idioms;                 // keep magic divisions / cookie checks (debugging)
 };
 
@@ -113,4 +118,6 @@ inline const char* decomp_tok_text(const DecompOut* o, const DcTok* t) { return 
 
 // Callee information used at call sites (calls.cpp). `target` is a function start or an import slot.
 const FuncSummary* decomp_summary(Decompiler* d, u32 func);
+// Name of an address: the options' name callback, else the analysis name (null when nothing is known).
+const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap);
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out);

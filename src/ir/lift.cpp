@@ -493,7 +493,8 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     Decompiler* dc = L->dc;
     const CallConvDesc* cc = f->cc;
     DecompProto proto;
-    const bool has_proto = decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF;
+    // variadic prototypes only fix the return type: arguments come from the stores before the call
+    const bool has_proto = decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF && !proto.variadic;
     const FuncSummary* sum = cs.kind == CALLEE_FUNC ? decomp_summary(dc, cs.func) : nullptr;
     if (sum && sum->state != 2) sum = nullptr;
     const CallConvDesc* ccc = has_proto && proto.cc != ACC_DEFAULT ? abi_cc((AbiCc)proto.cc) : cc;
@@ -559,9 +560,19 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     if (cs.noreturn) return;
 
     // Outputs and clobbers.
+    // A prototype's return type sizes the int output (`int f()` leaves the upper half of rax undefined) or removes it.
+    const bool known_ret = (has_proto || (decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF)) && proto.ret != RET_UNKNOWN;
     const u32 ret = cc->ret_int;
-    u32 r = tmp_aux(L, P_CALLOUT, L->ptr, CO_INT, 0, 1, L->mem);
-    emit(L, P_COPY, L->ptr, loc_val(L, (u16)ret), 1, r);
+    u32 r;
+    if (known_ret && proto.ret != RET_INT) {
+        emit(L, P_UNDEF, L->ptr, loc_val(L, (u16)ret), 0);
+    } else if (known_ret && proto.ret_size && proto.ret_size < L->ptr) {
+        r = tmp_aux(L, P_CALLOUT, proto.ret_size, CO_INT, 0, 1, L->mem);
+        emit(L, P_ZEXT, L->ptr, loc_val(L, (u16)ret), 1, r);
+    } else {
+        r = tmp_aux(L, P_CALLOUT, L->ptr, CO_INT, 0, 1, L->mem);
+        emit(L, P_COPY, L->ptr, loc_val(L, (u16)ret), 1, r);
+    }
     if (!L->x64) {
         r = tmp_aux(L, P_CALLOUT, 4, CO_INT_HI, 0, 1, L->mem);
         emit(L, P_COPY, 4, loc_val(L, AR_DX), 1, r);

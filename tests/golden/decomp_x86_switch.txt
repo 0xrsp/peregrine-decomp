@@ -1,0 +1,46 @@
+# decomp_x86_o2.exe: decompile dc_switch
+int __cdecl dc_switch(unsigned int a1, int a2)
+{
+    if (a1 <= 8) {
+        switch (a1) {
+        case 0: goto loc_401364;
+        case 1: goto loc_40137C;
+        case 2: goto loc_401370;
+        case 3: goto loc_401374;
+        case 4: goto loc_401368;
+        case 5: goto loc_401389;
+        case 6: goto loc_401398;
+        case 7: goto loc_401378;
+        case 8: goto loc_4013A5;
+        }
+
+loc_401364:
+        return a2 + 3;
+
+loc_401368:
+        return a2 * 4 + 9;
+
+loc_401370:
+        return a2 - 11;
+
+loc_401374:
+        return a2 ^ 85;
+
+loc_401378:
+        return a2 | 9;
+
+loc_40137C:
+        return a2 * 7 + 1;
+
+loc_401389:
+        return a2 / 3;
+
+loc_401398:
+        return dc_abs(a2) + 4;
+
+loc_4013A5:
+        return a2 & 0x1234;
+    }
+    return 0;
+}
+// indirect jump at 000000000040135D: 0000000000401364 000000000040137C 0000000000401370 0000000000401374 0000000000401368 0000000000401389 0000000000401398 0000000000401378 00000000004013A5

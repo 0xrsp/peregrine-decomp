@@ -1,0 +1,201 @@
+// Decompiler commands: `decompile` (C, or one IL level with --il) and `il`. Names come from the database (user
+// renames), import prototypes from the bundled type libraries of the image's ABI.
+#include "api/api.h"
+#include "decomp/decomp.h"
+#include "types/types.h"
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace {
+struct TypeLibCache {
+    TypeLibSet set;
+    bool open;
+};
+
+struct DecompEnv {
+    CmdCtx* ctx;
+    const TypeLibSet* libs;
+};
+}  // namespace
+
+static SRWLOCK s_typelib_lock = SRWLOCK_INIT;
+static TypeLibCache s_typelibs[8];         // per Abi, opened on first use and kept for the process
+
+static const TypeLibSet* typelibs_for(Abi abi) {
+    if ((u32)abi >= ARRAY_COUNT(s_typelibs)) return nullptr;
+    AcquireSRWLockExclusive(&s_typelib_lock);
+    if (!s_typelibs[abi].open) {
+        typelibs_open(&s_typelibs[abi].set, abi);
+        s_typelibs[abi].open = true;
+    }
+    ReleaseSRWLockExclusive(&s_typelib_lock);
+    return s_typelibs[abi].set.count ? &s_typelibs[abi].set : nullptr;
+}
+
+// Declared calling convention (types/) -> ABI row (arch/abi.h).
+static u8 abi_cc_of(u8 cc, Arch arch, Abi abi) {
+    const bool x64 = arch == ARCH_X64;
+    switch (cc) {
+        case CC_CDECL: return x64 ? (u8)abi_default_cc(abi, arch) : ACC_CDECL;
+        case CC_STDCALL: return x64 ? (u8)abi_default_cc(abi, arch) : ACC_STDCALL;
+        case CC_FASTCALL: return x64 ? (u8)abi_default_cc(abi, arch) : ACC_FASTCALL;
+        case CC_THISCALL: return x64 ? (u8)abi_default_cc(abi, arch) : ACC_THISCALL;
+        case CC_VECTORCALL: return x64 ? ACC_VECTORCALL64 : ACC_VECTORCALL32;
+        case CC_WIN64: return ACC_WIN64;
+        case CC_SYSV: return x64 ? ACC_SYSV64 : ACC_SYSV32;
+        default: return ACC_DEFAULT;
+    }
+}
+
+static bool proto_from_typelib(void* user, Rva target, const char* name, DecompProto* out) {
+    (void)target;
+    const DecompEnv* e = (const DecompEnv*)user;
+    if (!name || !e->libs) return false;
+    const TypeTable* lib = nullptr;
+    const u32 di = typelibs_find_proto(e->libs, name, &lib);
+    if (!di || !lib) return false;
+    const u32 ft = types_resolve(lib, lib->decls.data[di].type);
+    const Type& t = lib->types.data[ft];
+    if (t.kind != TK_FUNC) return false;
+    const Image& img = e->ctx->prog->img;
+    const u32 ptr = img.arch == ARCH_X64 ? 8 : 4;
+    out->cc = abi_cc_of(types_effective_cc(lib, ft), img.arch, img.abi);
+    out->nargs = (u8)(t.count < 16 ? t.count : 16);
+    for (u32 i = 0; i < out->nargs; ++i) {
+        const Param& p = lib->params.data[t.first + i];
+        const u32 pt = types_resolve(lib, p.type);
+        const bool fl = lib->types.data[pt].kind == TK_FLOAT;
+        const u32 size = type_size(lib, pt);
+        out->arg_kind[i] = fl ? ARGK_FLOAT : ARGK_INT;
+        out->arg_size[i] = (u8)(size && size <= 8 ? size : ptr);    // aggregates larger than 8 go by reference
+        out->arg_names[i] = p.name ? lib->pool.data + p.name : nullptr;
+    }
+    const u32 rt = types_resolve(lib, t.base);
+    const u8 rk = lib->types.data[rt].kind;
+    out->ret = rk == TK_VOID || !rt ? RET_VOID : rk == TK_FLOAT ? (img.arch == ARCH_X64 ? RET_FLOAT : RET_X87) : RET_INT;
+    const u32 rs = type_size(lib, rt);
+    out->ret_size = (u8)(rs && rs <= 8 ? rs : 0);
+    out->noreturn = (t.flags & TF_NORETURN) != 0;
+    out->variadic = (t.flags & TF_VARARGS) != 0;
+    return true;
+}
+
+static const char* name_from_db(void* user, Rva rva, bool func, char* buf, u32 cap) {
+    const DecompEnv* e = (const DecompEnv*)user;
+    const Analysis* a = e->ctx->an;
+    if (func) {
+        const u32 f = an_func_at(a, rva);
+        if (f != NONE) return db_func_name(e->ctx->db, a, f, buf, cap);
+    }
+    return db_name_at(e->ctx->db, a, rva, buf, cap);
+}
+
+static int il_level(const char* s) {
+    if (!s) return -1;
+    if (!strcmp(s, "lifted")) return 0;
+    if (!strcmp(s, "ssa")) return 1;
+    if (!strcmp(s, "final")) return 2;
+    return -2;
+}
+
+static const char* const IL_NAMES[3] = { "lifted", "ssa", "final" };
+
+// Decompiles the function containing `address`; level -1 = C, else that IL level.
+static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level) {
+    Rva rva;
+    if (!arg_addr(ctx, args, "address", &rva, o)) return false;
+    const Analysis* a = ctx->an;
+    const u32 fi = an_func_containing(a, rva);
+    if (fi == NONE) return out_error(o, "no function at %016llX", (unsigned long long)ctx_va(ctx, rva));
+    DecompEnv env = { ctx, typelibs_for(ctx->prog->img.abi) };
+    DecompOptions opt = {};
+    opt.proto = proto_from_typelib;
+    opt.name = name_from_db;
+    opt.user = &env;
+    Decompiler d;
+    if (!decomp_init(&d, a, &opt)) return out_error(o, "out of memory");
+    DecompOut dout = {};
+    const u32 flags = level < 0 ? 0 : (DF_NO_C | (1u << level));
+    const bool ok = decomp_function(&d, fi, flags, &dout);
+    if (!ok) {
+        decomp_out_free(&dout);
+        decomp_free(&d);
+        return out_error(o, "decompilation failed");
+    }
+    char nb[256];
+    const Func& fn = a->funcs[fi];
+    out_json_str(o, "function", db_func_name(ctx->db, a, fi, nb, sizeof(nb)));
+    if (o->json) out_hex(o, "address", ctx_va(ctx, fn.start));
+    Vec<char> text = {};
+    if (level < 0) {
+        static const char* const rets[] = { "unknown", "void", "int", "float", "x87" };
+        out_json_u64(o, "params", dout.nparams);
+        out_json_str(o, "returns", rets[dout.ret < 5 ? dout.ret : 0]);
+        decomp_join(&dout, &text);
+        out_str(o, "code", text.data ? text.data : "");
+    } else {
+        out_json_str(o, "level", IL_NAMES[level]);
+        const Vec<char>& il = dout.il[level];
+        out_str(o, "il", il.count ? il.data : "");
+    }
+    if (dout.indirect.count) {
+        out_list_begin(o, "indirect");
+        for (u32 i = 0; i < dout.indirect.count; ++i) {
+            const DecompIndirect& r = dout.indirect.data[i];
+            out_obj_begin(o, nullptr);
+            out_text(o, "// %s at ", r.is_call ? "indirect call" : "indirect jump");
+            out_hex(o, "site", ctx_va(ctx, r.site));
+            out_text(o, ":");
+            out_list_begin(o, "targets");
+            for (u32 k = 0; k < r.count; ++k) {
+                out_text(o, " ");
+                out_hex(o, nullptr, ctx_va(ctx, dout.targets.data[r.first + k]));
+            }
+            out_list_end(o);
+            out_text(o, "\n");
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
+    if (dout.warn[0]) {
+        out_text(o, "// warnings: ");
+        out_str(o, "warnings", dout.warn);
+        out_text(o, "\n");
+    }
+    vec_free(&text);
+    decomp_out_free(&dout);
+    decomp_free(&d);
+    return true;
+}
+
+static const ArgDesc s_decompile_args[] = {
+    { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Function address or name (any address inside the function)" },
+    { "il", ARG_STRING, 0, "Print this IL level instead of C: lifted, ssa or final" },
+};
+
+static bool cmd_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    const int level = il_level(arg_str(args, "il"));
+    if (level == -2) return out_error(o, "--il must be lifted, ssa or final");
+    return run_decompile(ctx, args, o, level);
+}
+
+static const CmdDesc s_decompile = { "decompile", "decompile",
+                                     "Decompile a function to C (goto-based with if / loop regions), or one IL level", CG_CODE,
+                                     CMD_ARGS(s_decompile_args), CMD_SLOW, cmd_decompile };
+CMD_REGISTER(s_decompile);
+
+static const ArgDesc s_il_args[] = {
+    { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Function address or name (any address inside the function)" },
+    { "level", ARG_STRING, 0, "lifted (pre-SSA), ssa (SSA + data-flow passes, default) or final (variables, statements)" },
+};
+
+static bool cmd_il(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    const int level = il_level(arg_str(args, "level", "ssa"));
+    if (level < 0) return out_error(o, "--level must be lifted, ssa or final");
+    return run_decompile(ctx, args, o, level);
+}
+
+static const CmdDesc s_il = { "get_il", "il", "Intermediate language (PIR) of a function at one of three levels", CG_CODE,
+                              CMD_ARGS(s_il_args), CMD_SLOW, cmd_il };
+CMD_REGISTER(s_il);

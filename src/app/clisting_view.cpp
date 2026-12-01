@@ -293,10 +293,10 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     decomp_options_button();
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
-    const f32 sb_w = ImGui::GetStyle().ScrollbarSize, gap = floorf(4.0f * theme_scale());
+    const f32 ov_w = floorf(18.0f * theme_scale()), gap = floorf(4.0f * theme_scale());
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const f32 text_w = avail.x - sb_w - gap;
+    const f32 text_w = avail.x - ov_w - gap;        // the overview bar is the scrollbar, as in the disassembly
     if (text_w < 20.0f || avail.y < lh) { ImGui::PopFont(); return; }
     const u32 visible = (u32)(avail.y / lh) ? (u32)(avail.y / lh) : 1;
     nv->page = visible > 2 ? visible - 2 : 1;
@@ -319,7 +319,7 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         nv->scroll = SCROLL_NONE;
     }
 
-    // Wheel (whole lines), then the scrollbar over absolute lines.
+    // Wheel (whole lines); the overview bar scrolls after the lines are drawn.
     ImGuiIO& io = ImGui::GetIO();
     const u32 total = doc_lines(d);
     const u32 max_top = total > visible ? total - visible + 1 : 0;
@@ -334,12 +334,6 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     }
     if (top > max_top) top = max_top;
     if (nv->c_scroll_x < 0.0f) nv->c_scroll_x = 0.0f;
-    {
-        const ImRect bb(ImVec2(p0.x + text_w + gap, p0.y), ImVec2(p0.x + text_w + gap + sb_w, p0.y + avail.y));
-        ImS64 sv = top;
-        ImGui::ScrollbarEx(bb, ImGui::GetID("##cscroll"), ImGuiAxis_Y, &sv, visible, total ? total : 1, ImDrawFlags_RoundAll);
-        top = (u32)(sv < 0 ? 0 : sv > (ImS64)max_top ? max_top : sv);
-    }
     set_from_abs(d, top, &nv->c_top_func, &nv->c_top_line);
 
     // Lines.
@@ -362,6 +356,11 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     const f64 now = timer_now();
     const u32 key = decomp_ui_key(s);
     const u32 addr_digits = s->lix ? s->lix->addr_digits : 16;
+    Rva view_lo = RVA_NONE, view_hi = 0;           // addresses on screen: the overview's thumb
+    auto widen = [&](Rva lo, Rva hi) {
+        if (lo < view_lo) view_lo = lo;
+        if (hi > view_hi) view_hi = hi;
+    };
     auto want_func = [&](u32 fn) {
         const ClFunc& cf = d->funcs[fn];
         const bool current = cf.state != CLS_ESTIMATE && cf.key == key && (cf.state == CLS_FAILED || cf.text);
@@ -388,6 +387,10 @@ void clisting_view_draw(Nav* nv, u32 inst) {
                 dl->AddText(ImVec2(x, y + 1), g_syn.dim, buf);
             }
             x += (addr_digits + 2) * cw;
+            const Func& fn = d->an->funcs[f];
+            if (l < CL_HEAD) widen(fn.start, fn.start + 1);
+            else if (!t) widen(fn.start, fn.end > fn.start ? fn.end : fn.start + 1);      // estimate lines
+            else if (ar != RVA_NONE) widen(ar, t->out.lines.data[l - CL_HEAD].hi);
         }
         if (t && l >= CL_HEAD) d->texts[d->funcs[f].text - 1].stamp = ++d->stamp;       // recently used
         want_func(f);
@@ -453,6 +456,19 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     }
     if (dclicked && hit_ref != RVA_NONE) ui_navigate(hit_ref);
     else if (hovered && hit_ref != RVA_NONE && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) listing_preview_tooltip(hit_ref);
+
+    // Overview bar: clicks and drags move the listing cursor (follow_cursor brings the C cursor along next frame); the
+    // thumb scrolls to the statement at its top edge.
+    if (s->lix) {
+        if (view_lo == RVA_NONE) view_hi = RVA_NONE;
+        Rva trva = RVA_NONE;
+        if (listing_overview(nv, s->lix, p0.x + avail.x - ov_w, p0.y, p0.x + avail.x, p0.y + avail.y, view_lo, view_hi, &trva)) {
+            const u32 tf = func_near(d, trva);
+            const u32 tl = trva == d->an->funcs[tf].start ? 0 : line_in_func(d, tf, trva);
+            const u32 nt = abs_line(d, tf, tl);
+            set_from_abs(d, nt < max_top ? nt : max_top, &nv->c_top_func, &nv->c_top_line);
+        }
+    }
     ImGui::PopFont();
 }
 

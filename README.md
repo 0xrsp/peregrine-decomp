@@ -93,7 +93,7 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
 - **Overview bar** (right edge of each listing): the whole file by address, colored code / data / strings /
   unexplored / uninitialized, with an entropy strip; it is also the listing's scrollbar: the framed box is the
   visible part (drag it to scroll without moving the cursor), the red line is the cursor; click or drag elsewhere to
-  go there.
+  go there. The listing's C mode has the same bar: the box spans the addresses of the statements on screen.
 - **Panels** dock and tab freely; every tab has an `x` to close it. A closed panel stays closed across restarts
   until it is reopened from the **View** menu (a check marks open panels) or its shortcut.
 - **Hex** (`Alt+9`): the image as 16-byte rows; follows the listing's cursor and highlights the item under it;

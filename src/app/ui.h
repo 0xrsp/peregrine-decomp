@@ -249,6 +249,10 @@ void listing_view_draw(u32 instance);
 void listing_view_command(u8 cmd);      // movement / follow / copy in the focused listing
 void listing_view_toggle_c();           // the active listing: disassembly <-> C, same function and statement
 void listing_preview_tooltip(Rva rva);  // hover preview of a target: its first listing lines
+// The overview bar / scrollbar of a listing (either mode) in the rectangle x0,y0 - x1,y1; [view_lo, view_hi) is what is
+// on screen (RVA_NONE: no thumb). Clicks jump and drags move the cursor; true while the thumb is dragged, with
+// *thumb_rva the address under its top edge for the caller to scroll to.
+bool listing_overview(Nav* nv, ListingIndex* ix, f32 x0, f32 y0, f32 x1, f32 y1, Rva view_lo, Rva view_hi, Rva* thumb_rva);
 // Library of a signature match ("C:\...\libcmt.lib(obj)" -> "libcmt.lib"): start and length in `lib`.
 inline const char* sig_lib_name(const char* lib, u32* len) {
     if (!lib || !lib[0]) { *len = 1; return "?"; }

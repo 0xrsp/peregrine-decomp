@@ -176,13 +176,15 @@ static ImU32 class_color(u8 cls) {
     }
 }
 
-// The overview bar is also the listing's scrollbar: the framed box is the visible part (the thumb). Dragging the box
-// scrolls without moving the cursor; clicking elsewhere jumps there (history) and dragging from there moves the cursor.
+// The overview bar is also the listing's scrollbar (disassembly and C mode): the framed box is the visible part (the
+// thumb). Dragging the box scrolls without moving the cursor; clicking elsewhere jumps there (history) and dragging from
+// there moves the cursor.
 static f32 s_thumb_grab = -1.0f;        // mouse offset inside the thumb while it is dragged, < 0 when not
-static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top, u32 visible, u32 max_top) {
+bool listing_overview(Nav* nv, ListingIndex* ix, f32 x0, f32 y0_, f32 x1, f32 y1_, Rva view_lo, Rva view_hi, Rva* thumb_rva) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 a(x0, y0_), b(x1, y1_);
     const f32 h = b.y - a.y, w = b.x - a.x;
-    if (!ix->bin_count || h < 4.0f || !ix->byte_count) return;
+    if (!ix->bin_count || h < 4.0f || !ix->byte_count) return false;
     const f32 ew = floorf(w * 0.3f);            // entropy strip on the right
     const f32 cx1 = b.x - ew - 1.0f;
     const u32 rows = (u32)h;
@@ -223,13 +225,12 @@ static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top
     }
     // Visible part of the listing and the cursor.
     auto y_of = [&](Rva rva) { return a.y + floorf((f32)((f64)listing_offset_of(ix, rva) / (f64)ix->byte_count * h)); };
-    const LsLine* lt = listing_line(ix, top);
-    const u32 last = top + visible < ix->line_count ? top + visible : ix->line_count - 1;
-    const LsLine* lb = listing_line(ix, last);
+    const bool view = view_lo != RVA_NONE && view_hi != RVA_NONE;
     f32 y0 = a.y, y1 = a.y;
-    if (lt && lb) {
-        y0 = y_of(lt->rva);
-        y1 = y_of(lb->rva + lb->size);
+    if (view) {
+        y0 = y_of(view_lo);
+        y1 = y_of(view_hi);
+        if (y1 < y0) { const f32 t = y0; y0 = y1; y1 = t; }
         const f32 min_h = floorf(8.0f * theme_scale());     // stays grabbable on huge files
         if (y1 < y0 + min_h) y1 = y0 + min_h > b.y ? b.y : y0 + min_h;
     }
@@ -238,7 +239,7 @@ static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top
     const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
     const f32 mouse_y = ImGui::GetIO().MousePos.y;
     const bool over_thumb = mouse_y >= y0 && mouse_y < y1;
-    if (lt && lb) {
+    if (view) {
         const bool lit = s_thumb_grab >= 0.0f || (hot && over_thumb);
         dl->AddRectFilled(ImVec2(a.x, y0), ImVec2(b.x, y1), lit ? g_syn.ov_view & 0x50FFFFFF : g_syn.ov_view & 0x28FFFFFF);
         dl->AddRect(ImVec2(a.x, y0), ImVec2(b.x, y1), g_syn.ov_view, 0.0f, 1.5f);
@@ -249,15 +250,15 @@ static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top
     const f32 my = mouse_y - a.y;
     const u64 off = (u64)((my < 0 ? 0 : my > h ? h : my) / h * (f64)ix->byte_count);
     const Rva rva = listing_rva_of_offset(ix, off);
-    if (ImGui::IsItemActivated()) s_thumb_grab = over_thumb && lt ? mouse_y - y0 : -1.0f;
+    if (ImGui::IsItemActivated()) s_thumb_grab = over_thumb && view ? mouse_y - y0 : -1.0f;
     if (!ImGui::IsItemActive()) s_thumb_grab = -1.0f;
+    bool thumb = false;
     if (s_thumb_grab >= 0.0f) {
-        // Thumb drag: the box's top edge follows the mouse; the listing scrolls, the cursor stays.
+        // Thumb drag: the box's top edge follows the mouse; the caller scrolls, the cursor stays.
         const f32 ty = my - s_thumb_grab;
         const u64 toff = (u64)((ty < 0 ? 0 : ty > h ? h : ty) / h * (f64)ix->byte_count);
-        const Rva trva = listing_rva_of_offset(ix, toff);
-        const u32 line = trva != RVA_NONE ? listing_line_of(ix, trva) : NONE;
-        if (line != NONE) nv->top = line < max_top ? line : max_top;
+        *thumb_rva = listing_rva_of_offset(ix, toff);
+        thumb = *thumb_rva != RVA_NONE;
     } else if (ImGui::IsItemActivated() && rva != RVA_NONE) {
         nav_jump(nv, rva);
     } else if (ImGui::IsItemActive() && rva != RVA_NONE && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
@@ -271,6 +272,7 @@ static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top
         ImGui::SetTooltip("%s  %llX\n%s, entropy %.0f%%", sg ? sg->name : "", (unsigned long long)ui_va(rva), byte_class_name(bn.cls),
                           bn.entropy * 100.0f / 255.0f);
     }
+    return thumb;
 }
 
 // ---- panel -----------------------------------------------------------------------------------------
@@ -458,7 +460,16 @@ void listing_view_draw(u32 inst) {
         listing_context_menu(nv->cursor);
         ImGui::EndPopup();
     }
-    draw_overview(nv, ix, ImVec2(p0.x + avail.x - ov_w, p0.y), ImVec2(p0.x + avail.x, p0.y + avail.y), nv->top, visible, max_top);
+    {
+        const LsLine* lt = listing_line(ix, nv->top);
+        const LsLine* lb = listing_line(ix, nv->top + visible < total ? nv->top + visible : total - 1);
+        Rva trva = RVA_NONE;
+        if (listing_overview(nv, ix, p0.x + avail.x - ov_w, p0.y, p0.x + avail.x, p0.y + avail.y, lt && lb ? lt->rva : RVA_NONE,
+                             lt && lb ? lb->rva + lb->size : RVA_NONE, &trva)) {
+            const u32 line = listing_line_of(ix, trva);
+            if (line != NONE) nv->top = line < max_top ? line : max_top;
+        }
+    }
     ImGui::PopFont();
     ImGui::End();
 }

@@ -99,6 +99,16 @@ bool db_revert_patch(Database* db, Rva rva, u32 len, u8 src);              // ba
 bool db_patch_original(const Database* db, Rva rva, u8* orig);
 // Several names in one undo step (symbol-map import); skips invalid names. Returns how many were set.
 u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 count, u8 src);
+// Several text annotations in one undo step (annotation porting, op-log import). table: UT_NAME, UT_COMMENT
+// (sub = CommentKind), UT_PROTO, UT_BOOKMARK. text null removes; empty removes too except for bookmarks (= no
+// description). Invalid entries are skipped. Returns how many were applied.
+struct TextEdit {
+    Rva rva;
+    u8 table;
+    u8 sub;
+    const char* text;
+};
+u32 db_set_texts(Database* db, const TextEdit* edits, u32 count, u8 src);
 // Undo / redo one group. Return the number of ops reverted / reapplied (0: nothing to do).
 u32 db_undo(Database* db);
 u32 db_redo(Database* db);

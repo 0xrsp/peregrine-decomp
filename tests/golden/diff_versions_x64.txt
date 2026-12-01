@@ -1,0 +1,17 @@
+# diff_a_x64_o2.exe: diff <fixtures>/diff_b_x64_o2.exe
+A <fixtures>/diff_a_x64_o2.exe: 542 functions
+B <fixtures>/diff_b_x64_o2.exe: 542 functions
+matched 540 (identical 536, changed 4), only in A 2, only in B 2
+rounds: exact 62 name 470 strings 1 masked 5 callgraph 2
+changed:
+  0000000140001440 fx_change_const                  -> 0000000140001440 fx_change_const                  name         0.811
+  0000000140001460 fx_change_branch                 -> 0000000140001460 fx_change_branch                 name         0.623
+  0000000140001480 fx_change_loop                   -> 0000000140001490 fx_change_loop                   name         0.768
+  0000000140001640 main                             -> 00000001400016A0 main                             name         0.863
+removed (only in A):
+  0000000140001530 fx_old_crc                       (66 insns)
+  0000000140001620 fx_old_print                     (9 insns)
+added (only in B):
+                                                       0000000140001560 fx_new_sort                      (23 insns)
+                                                       00000001400015C0 fx_new_mean                      (54 insns)
+8 of 8 functions listed

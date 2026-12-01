@@ -823,8 +823,13 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   callees / callers / call order, MinHash), matching in rounds with reason + score, block / instruction diff,
   annotation porting (function / code / data), MinHash-LSH corpus file, op-log merge; `src/app/diff_view.*`
   (tables + side-by-side diff, `diff_view_draw`, not hooked into the GUI yet); dev tool `pg-diff`. Numbers in §14.
-  Still to do: CLI / MCP rows (`diff`, `diff_function`, `port_annotations`, `corpus add / query`, `oplog merge`) once
-  the command table exists, GUI hook-up, graph / decompiler diffs, op-log export / import against the database.
+  Command rows (`src/api/cmds_diff.cpp`, CLI + MCP): `diff <other>` (summary + changed / removed / added /
+  matched rows, paged), `diff_function <func> <other> [--func X]`, `port_annotations <other> [--apply] [--overwrite]`
+  (the other's .pgdb names / comments / prototypes, one undo step via `db_set_texts`), `corpus add|query|info`,
+  `oplog export|import|merge` (JSON op log of the database's text annotations; import applies the merged state,
+  conflicts listed, later edit wins or `--keep-local`); goldens `tests/golden/diff_*`. The other program is cached
+  between calls while its files are unchanged. GUI: Diff window "Port annotations from B" hook
+  (`diff_view_take_port`). Still to do: graph / decompiler diffs.
 - **Later** (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
 
 Each milestone ends warning-free in both presets, with CLI golden tests passing and the fixture accuracy

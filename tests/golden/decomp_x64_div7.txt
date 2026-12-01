@@ -1,0 +1,5 @@
+# decomp_x64_o2.exe: decompile dc_div7
+int dc_div7(int a, int b, int c)
+{
+    return (a * b + c) / 7;
+}

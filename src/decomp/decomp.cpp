@@ -17,6 +17,12 @@ bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt) {
     return d->sums && d->out;
 }
 
+u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap) {
+    if (d->opt.no_debug_vars) return 0;
+    if (d->opt.vars) return d->opt.vars(d->opt.user, func, out, cap);
+    return program_debug_vars(d->an->prog, func, out, cap);
+}
+
 void decomp_free(Decompiler* d) {
     pir_free(&d->f);
     arena_free(&d->arena);
@@ -28,7 +34,7 @@ void decomp_free(Decompiler* d) {
 void decomp_out_reset(DecompOut* o) {
     o->toks.count = o->pool.count = 0;
     for (u32 i = 0; i < 3; ++i) o->il[i].count = 0;
-    o->indirect.count = o->targets.count = 0;
+    o->indirect.count = o->targets.count = o->structs.count = 0;
     memset(&o->stats, 0, sizeof(o->stats));
     o->nparams = 0;
     o->ret = RET_UNKNOWN;
@@ -41,6 +47,7 @@ void decomp_out_free(DecompOut* o) {
     for (u32 i = 0; i < 3; ++i) vec_free(&o->il[i]);
     vec_free(&o->indirect);
     vec_free(&o->targets);
+    vec_free(&o->structs);
 }
 
 void decomp_join(const DecompOut* o, Vec<char>* text) {

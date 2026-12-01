@@ -5,6 +5,8 @@
 #include "core/timer.h"
 #include "core/vec.h"
 #include "dbg/pdb/pdb.h"
+#include "decomp/decomp.h"
+#include "api/api.h"
 #include <windows.h>
 #include <initializer_list>
 #include <stdio.h>
@@ -13,10 +15,12 @@
 
 // ---- dump file helpers ---------------------------------------------------------------------------------------
 
+namespace {
 struct Text {
     char* data;
     u32 size;
 };
+}
 
 static bool text_load(Text* t, const char* file) {
     *t = {};
@@ -77,10 +81,12 @@ static bool record_kind(const char* line, const char* prefix, char* out, u32 cap
     return n > 0;
 }
 
+namespace {
 struct PdbFx {
     const char* name;
     bool dumps;               // has the extra pdb.cmake dumps
 };
+}
 
 static const PdbFx s_pdb_fixtures[] = {
     { "basic_x64_o2", true }, { "basic_x86_o2", true }, { "cpp_x64_o2", true }, { "cpp_x86_o2", true },
@@ -152,7 +158,9 @@ TEST(test_pdb_open, "pdb open + identity") {
 
 // ---- module symbols vs llvm-pdbutil --symbols ----------------------------------------------------------------
 
+namespace {
 struct KindCount { char kind[48]; u32 n; };
+}
 
 static u32 kind_count(const Vec<KindCount>& v, const char* kind) {
     for (u32 i = 0; i < v.count; ++i)
@@ -599,7 +607,7 @@ TEST(test_pdb_program, "pdb program symbols + recall") {
         }
         // Inline sites decode to lines inside their procedure.
         u32 sites = 0, sites_ok = 0;
-        for (u32 i = 0; i < pdb->inline_count && sites < 200; ++i) {
+        for (u32 i = 0; i < pdb->inline_count; ++i) {
             PdbLineInfo out[64];
             const u32 n = pdb_inline_lines(pdb, i, out, 64);
             const PdbProc& pr = pdb->procs[pdb->inlines[i].proc];
@@ -613,7 +621,7 @@ TEST(test_pdb_program, "pdb program symbols + recall") {
                 printf("\n");
             }
         }
-        CHECKF(sites_ok >= sites * 90 / 100, "%s: inline site lines %u of %u", fx.name, sites_ok, sites);
+        CHECKF((u64)sites_ok * 1000 >= (u64)sites * 999, "%s: inline site lines %u of %u", fx.name, sites_ok, sites);
         analysis_free(&a);
         program_close(&p);
     }
@@ -746,6 +754,21 @@ TEST(test_pdb_timing, "pdb load timing") {
                pdb.line_count, pdb.tpi.end - pdb.tpi.begin, pdb.ipi.end - pdb.ipi.begin, pdb.warnings[0] ? ", warnings: " : "",
                pdb.warnings);
         CHECK(pdb.proc_count > 0 && pdb.public_count > 0);
+        // Inline-site lines (MSVC uses ChangeCodeLengthAndCodeOffset, clang ChangeCodeOffset / ChangeCodeLength):
+        // every decoded range must start inside its procedure.
+        u32 sites = 0, inside = 0, empty = 0;
+        for (u32 i = 0; i < pdb.inline_count; ++i) {
+            PdbLineInfo li[256];
+            const u32 n = pdb_inline_lines(&pdb, i, li, 256);
+            const PdbProc& pr = pdb.procs[pdb.inlines[i].proc];
+            ++sites;
+            empty += n == 0;
+            bool ok = true;
+            for (u32 k = 0; k < n && k < 256; ++k) ok &= li[k].rva - pr.rva < pr.size;
+            inside += ok;
+        }
+        printf("    inline sites: %u, ranges inside their procedure: %u, without code: %u\n", sites, inside, empty);
+        CHECKF((u64)inside * 1000 >= (u64)sites * 999, "%s: inline ranges outside procedures %u", c, sites - inside);
         pdb_close(&pdb);
     }
 
@@ -890,4 +913,135 @@ TEST(test_pdb_fuzz, "pdb fuzz") {
     if (GetEnvironmentVariableA("PG_PDB_FUZZ_SEED", env, sizeof(env))) seed = strtoull(env, nullptr, 10);
     const u32 crashes = run_pdb_fuzz(n, seed);
     CHECKF(crashes == 0, "%u PDB fuzz crashes", crashes);
+}
+
+// ---- command rows: pdb, locals, inlines, info, --pdb / --no-pdb ------------------------------------------------------
+
+static bool run_cmd(CmdCtx* ctx, const char* line, CmdOut* out, bool json = false) {
+    out_init(out, json, 0);
+    const bool ok = cmd_run_line(ctx, line, out);
+    if (vec_reserve(&out->buf, out->buf.count + 1)) out->buf.data[out->buf.count] = 0;
+    return ok;
+}
+
+static bool out_has(const CmdOut& o, const char* s) { return o.buf.data && strstr(o.buf.data, s); }
+
+static bool ctx_open_fixture(CmdCtx* ctx, const char* file, const char* opt, const char* value) {
+    ctx_init(ctx, SRC_CLI);
+    ctx->deterministic = true;
+    char path[1024], err[512];
+    if (opt && !ctx_load_option(ctx, opt, value, err, sizeof(err))) { CHECKF(false, "%s", err); return false; }
+    const bool ok = ctx_open(ctx, fixture_path(file, path, sizeof(path)), nullptr, false, err, sizeof(err));
+    CHECKF(ok, "open %s: %s", file, err);
+    ctx->db_path[0] = 0;
+    return ok;
+}
+
+TEST(test_pdb_commands, "pdb commands") {
+    CmdCtx ctx;
+    CmdOut o;
+    if (ctx_open_fixture(&ctx, "cpp_x64_o2.exe", nullptr, nullptr)) {
+        CHECK(run_cmd(&ctx, "pdb", &o) && out_has(o, "(matched)") && out_has(o, "793 procedures"));
+        out_free(&o);
+        CHECK(run_cmd(&ctx, "pdb", &o, true) && out_has(o, "\"pdb_status\":\"matched\"") && out_has(o, "\"procedures\":793"));
+        out_free(&o);
+        CHECK(run_cmd(&ctx, "info", &o) && out_has(o, "pdb file") && out_has(o, "(matched)"));
+        out_free(&o);
+        CHECK(run_cmd(&ctx, "locals std::runtime_error::runtime_error", &o) && out_has(o, "param  this") &&
+              out_has(o, "rcx  ") && out_has(o, "[rsp+0x28] (frame -0x20)") && out_has(o, "[inlined]"));
+        out_free(&o);
+        CHECK(run_cmd(&ctx, "locals std::runtime_error::runtime_error", &o, true) && out_has(o, "\"frame_offset\":-32"));
+        out_free(&o);
+        CHECK(run_cmd(&ctx, "inlines std::runtime_error::runtime_error", &o) && out_has(o, "std::exception::exception") &&
+              out_has(o, "vcruntime_exception.h:60"));
+        out_free(&o);
+        CHECK(!run_cmd(&ctx, "locals 0x1", &o));
+        out_free(&o);
+        ctx_free(&ctx);
+    }
+    if (ctx_open_fixture(&ctx, "cpp_x64_o2.exe", "no-pdb", nullptr)) {
+        CHECK(!ctx.prog->pdb && run_cmd(&ctx, "pdb", &o) && out_has(o, "disabled: --no-pdb"));
+        out_free(&o);
+        CHECKF(!run_cmd(&ctx, "locals entry", &o) && strstr(o.err, "no PDB"), "%s", o.err);
+        out_free(&o);
+        ctx_free(&ctx);
+    }
+    char other[1024];
+    fixture_path("basic_x64_o2.pdb", other, sizeof(other));
+    if (ctx_open_fixture(&ctx, "cpp_x64_o2.exe", "pdb", other)) {     // explicit, wrong PDB: loaded, flagged
+        CHECK(ctx.prog->pdb && run_cmd(&ctx, "pdb", &o) && out_has(o, "(mismatch"));
+        out_free(&o);
+        ctx_free(&ctx);
+    }
+}
+
+// ---- decompiler variable names -------------------------------------------------------------------------------------
+
+// C text of `func`; `params` gets the parameter token names in order of first use ("i,x,").
+static bool decompile_named(const char* fixture, const char* func, bool debug_vars, Vec<char>* text, char* params = nullptr) {
+    Program p;
+    if (!open_fixture_program(&p, fixture, true)) return false;
+    Analysis a;
+    bool ok = false;
+    if (analysis_run(&p, &a, nullptr)) {
+        const Symbol* s = program_symbol_named(&p, func);
+        const u32 f = s ? an_func_at(&a, s->rva) : NONE;
+        CHECKF(f != NONE, "%s: %s not found", fixture, func);
+        Decompiler d;
+        DecompOptions opt = {};
+        opt.no_debug_vars = !debug_vars;
+        if (f != NONE && decomp_init(&d, &a, &opt)) {
+            DecompOut out = {};
+            ok = decomp_function(&d, f, 0, &out);
+            if (ok) decomp_join(&out, text);
+            if (params) params[0] = 0;
+            for (u32 i = 0; ok && params && i < out.toks.count; ++i) {
+                if (out.toks.data[i].kind != DTK_PARAM) continue;
+                char item[128];
+                snprintf(item, sizeof(item), "%s,", decomp_tok_text(&out, &out.toks.data[i]));
+                if (!strstr(params, item) && strlen(params) + strlen(item) < 256) strcat(params, item);
+            }
+            if (ok && g_verbose) printf("---- %s %s\n%s\n", fixture, func, text->data);
+            decomp_out_free(&out);
+            decomp_free(&d);
+        }
+        analysis_free(&a);
+    }
+    program_close(&p);
+    return ok && text->count;
+}
+
+TEST(test_pdb_decomp_vars, "pdb variable names in the decompiler") {
+    // program_debug_vars: parameters first, frame offsets as the decompiler counts them.
+    Program p;
+    if (open_fixture_program(&p, "basic_x64_od", true)) {
+        const Symbol* m = program_symbol_named(&p, "main");
+        DebugVar v[16];
+        const u32 n = m ? program_debug_vars(&p, m->rva, v, 16) : 0;
+        CHECKF(n == 3 && !strcmp(v[0].name, "argc") && !strcmp(v[1].name, "argv") && !strcmp(v[2].name, "r"), "main vars %u", n);
+        if (n == 3) {
+            CHECK((v[0].flags & (DV_PARAM | DV_STACK)) == (DV_PARAM | DV_STACK) && v[0].frame_off == -0x14 && v[0].size == 4);
+            CHECK((v[2].flags & (DV_PARAM | DV_STACK)) == DV_STACK && v[2].frame_off == -0x18);
+        }
+        program_close(&p);
+    }
+    if (open_fixture_program(&p, "basic_x86_o2", true)) {
+        const Symbol* m = program_symbol_named(&p, "fx_apply");
+        DebugVar v[16];
+        const u32 n = m ? program_debug_vars(&p, m->rva, v, 16) : 0;
+        CHECKF(n == 2 && v[0].frame_off == 4 && v[1].frame_off == 8 && (v[1].flags & DV_PARAM), "fx_apply vars %u", n);
+        program_close(&p);
+    }
+    // The decompiler uses them for parameters and stack slots; no_debug_vars keeps the generated names.
+    Vec<char> t = {};
+    if (decompile_named("basic_x64_od", "main", true, &t)) {
+        CHECKF(strstr(t.data, "argc") && strstr(t.data, "argv"), "main without PDB names:\n%s", t.data);
+        CHECKF(!strstr(t.data, "var_14"), "argc's slot still named var_14");
+    }
+    t.count = 0;
+    if (decompile_named("basic_x64_od", "main", false, &t)) CHECK(!strstr(t.data, "argc") && strstr(t.data, "a1"));
+    t.count = 0;
+    char params[256];
+    if (decompile_named("basic_x86_o2", "fx_apply", true, &t, params)) CHECKF(!strcmp(params, "i,x,"), "fx_apply params %s", params);
+    vec_free(&t);
 }

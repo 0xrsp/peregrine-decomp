@@ -34,12 +34,14 @@ void buf_printf(Vec<char>* b, const char* fmt, ...) {
 
 // ---- reader ----
 
+namespace {
 struct Parser {
     JsonDoc* d;
     const char* begin;
     const char* p;
     const char* end;
 };
+}  // namespace
 
 static bool fail(Parser* ps, const char* msg) {
     if (!ps->d->err[0]) snprintf(ps->d->err, sizeof(ps->d->err), "%s at offset %u", msg, (u32)(ps->p - ps->begin));

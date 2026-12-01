@@ -62,12 +62,41 @@ NOINLINE int dc_switch(int x, int y) {
     }
 }
 
+// Structuring shapes (M8): while, && / ||, break out of a loop, a struct reached through a pointer.
+NOINLINE int dc_while(const char* s) {
+    int n = 0;
+    while (*s && *s != ',') { ++n; ++s; }
+    return n;
+}
+
+NOINLINE int dc_andor(int a, int b, int c) {
+    if ((a > 0 && b > 0) || c == 7) return a + b;
+    return c - 1;
+}
+
+NOINLINE int dc_find(const int* p, int n, int key) {
+    for (int i = 0; i < n; ++i) {
+        if (p[i] == key) return i;
+        if (p[i] < 0) break;
+    }
+    return -1;
+}
+
+struct dc_rec { int id; int flags; short kind; char tag; long long total; };
+NOINLINE long long dc_struct(struct dc_rec* r, int add) {
+    r->total += add;
+    r->flags |= 4;
+    return r->total + r->id + r->kind + r->tag;
+}
+
 int main(int argc, char** argv) {
     volatile int v = argc;
     int arr[4] = { v, v + 1, v + 2, v + 3 };
     int r = dc_div7(v, v + 1, v + 2) + (int)dc_udiv10((unsigned)v) + dc_mod5(v) + dc_sdiv8(v) + (int)dc_urem16((unsigned)v);
     r += dc_args6(v, 1, 2, 3, 4, 5) + dc_call5(v) + dc_max(v, 3) + dc_abs(-v) + dc_sum(arr, 4) + dc_buffer(v);
-    r += dc_switch(v, r) + dc_bigframe(v & 7) +(int)dc_rotl((unsigned)v) + dc_branch(v, 2) + dc_ftoi(dc_fma(v, 2.0)) + (int)dc_fdiv(1.0f, v);
+    struct dc_rec rec = { v, 0, 3, 'x', 10 };
+    r += dc_while(argv[0]) + dc_andor(v, r, 7) + dc_find(arr, 4, v + 2) + (int)dc_struct(&rec, v);
+    r += dc_switch(v, r) +dc_bigframe(v & 7) +(int)dc_rotl((unsigned)v) + dc_branch(v, 2) + dc_ftoi(dc_fma(v, 2.0)) + (int)dc_fdiv(1.0f, v);
     printf("%d %s\n", r, argv[0]);
     return 0;
 }

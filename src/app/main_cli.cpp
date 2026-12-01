@@ -16,6 +16,7 @@ static const char* GLOBAL_OPTIONS =
     "  --no-db         ignore <file>.pgdb (don't load or save the database)\n"
     "  --no-save       don't save edits to the database\n"
     "  --program P     program of a .pgproj project (name, path or index)\n"
+    "  --project P     project (.pgproj) the binary belongs to: resolve, xrefs --project across programs\n"
     "  --member M      archive / container member or fat slice (name, path or #index; see `members`)\n"
     "  --format F      force the format: pe, te, elf, macho, coff, raw\n"
     "  --arch A        x86-16, x86 or x64 (raw files)\n"
@@ -64,11 +65,14 @@ static void write_out(FILE* f, const Vec<char>& buf) {
 }
 
 // Removes global options from argv (in place); returns the remaining count.
+namespace {
 struct Globals {
     bool json, no_db, no_save, attach;
     const char* program;
+    const char* project;
     const char* attach_target;
 };
+}  // namespace
 
 static int take_globals(int argc, char** argv, Globals* g) {
     int n = 0;
@@ -78,6 +82,7 @@ static int take_globals(int argc, char** argv, Globals* g) {
         else if (!strcmp(s, "--no-db")) g->no_db = true;
         else if (!strcmp(s, "--no-save")) g->no_save = true;
         else if (!strcmp(s, "--program") && i + 1 < argc) g->program = argv[++i];
+        else if (!strcmp(s, "--project") && i + 1 < argc && is_project_file(argv[i + 1])) g->project = argv[++i];   // else xrefs --project
         else if (!strcmp(s, "--attach")) {
             g->attach = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') g->attach_target = argv[++i];
@@ -100,7 +105,8 @@ static int run_mcp(int argc, char** argv, const Globals& g) {
         return 1;
     }
     if (argc > 0) {
-        if (!ctx_open(&ctx, argv[0], g.program, !g.no_db, err, sizeof(err))) {
+        if (!ctx_open(&ctx, argv[0], g.program, !g.no_db, err, sizeof(err)) ||
+            (g.project && !ctx_attach_project(&ctx, g.project, err, sizeof(err)))) {
             fprintf(stderr, "peregrine: %s\n", err);
             return 1;
         }
@@ -161,12 +167,17 @@ int wmain(int argc, wchar_t** wargv) {
             return 1;
         }
         char err[512];
-        if (!ctx_open(&ctx, args[0], g.program, !g.no_db, err, sizeof(err))) {
+        if (!ctx_open(&ctx, args[0], g.program, !g.no_db, err, sizeof(err)) ||
+            (g.project && !ctx_attach_project(&ctx, g.project, err, sizeof(err)))) {
             fprintf(stderr, "error: %s\n", err);
+            ctx_free(&ctx);
             return 1;
         }
         ++args;
         --rest;
+    } else if (g.project) {     // project commands take --project as their own argument
+        args[rest++] = (char*)"--project";
+        args[rest++] = (char*)g.project;
     }
     CmdArgs cargs;
     char err[512];

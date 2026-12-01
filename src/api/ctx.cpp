@@ -4,6 +4,7 @@
 #include "core/file.h"
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void ctx_init(CmdCtx* ctx, u8 source) {
@@ -49,21 +50,55 @@ static bool run_analysis(CmdCtx* ctx, Analysis* out) {
     return ok;
 }
 
+// The patch records now in the image (db_apply_image_edits / ctx_sync_patches wrote them).
+static void remember_patches(CmdCtx* ctx) {
+    ctx->patched.count = 0;
+    const Vec<UserRec>& t = ctx->db->tables[UT_PATCH];
+    if (t.count && vec_reserve(&ctx->patched, t.count)) {
+        memcpy(ctx->patched.data, t.data, (size_t)t.count * sizeof(UserRec));
+        ctx->patched.count = t.count;
+    }
+    ctx->patch_version = ctx->db->version;
+}
+
+bool ctx_sync_patches(CmdCtx* ctx) {
+    if (!ctx->owned || !ctx->prog || !ctx->db || ctx->patch_version == ctx->db->version) return false;
+    ctx->patch_version = ctx->db->version;
+    const Vec<UserRec>& want = ctx->db->tables[UT_PATCH];
+    if (want.count == ctx->patched.count &&
+        (!want.count || !memcmp(want.data, ctx->patched.data, (size_t)want.count * sizeof(UserRec))))
+        return false;
+    Image* img = &ctx->prog->img;
+    for (u32 i = 0; i < ctx->patched.count; ++i)            // back to the original bytes
+        if (ctx->patched.data[i].rva < img->mem_size) img->mem[ctx->patched.data[i].rva] = (u8)ctx->patched.data[i].v1;
+    for (u32 i = 0; i < want.count; ++i)
+        if (want.data[i].rva < img->mem_size) img->mem[want.data[i].rva] = (u8)want.data[i].v0;
+    remember_patches(ctx);
+    return true;
+}
+
 bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, char* err, u32 err_cap) {
     ctx_close(ctx);
     char bin[1024], dbp[1100];
     bool load_db = false;
     if (is_project_file(path)) {
-        if (!project_load(&ctx->project, path, err, err_cap)) return false;
-        ctx->has_project = true;
-        const u32 idx = program ? project_find(&ctx->project, program) : 0;
-        if (idx >= ctx->project.programs.count) {
+        ctx->ws = (Workspace*)calloc(1, sizeof(Workspace));
+        if (!ctx->ws || !ws_open(ctx->ws, path, err, err_cap)) {
+            free(ctx->ws);
+            ctx->ws = nullptr;
+            return false;
+        }
+        const u32 idx = program ? ws_find(ctx->ws, program) : 0;
+        if (idx >= ws_count(ctx->ws)) {
             snprintf(err, err_cap, program ? "no program '%s' in the project" : "the project has no programs%s", program ? program : "");
             ctx_close(ctx);
             return false;
         }
-        project_program_path(&ctx->project, idx, bin, sizeof(bin));
-        project_db_path(&ctx->project, idx, dbp, sizeof(dbp));
+        ctx->ws_prog = idx;
+        ws_paths(ctx->ws, idx, bin, sizeof(bin), dbp, sizeof(dbp));
+        const char* member = project_member(&ctx->ws->project, idx);
+        strncpy_s(ctx->load_member, member, _TRUNCATE);
+        ctx->load.member = ctx->load_member[0] ? ctx->load_member : nullptr;
         load_db = use_db && file_exists(dbp);
     } else if (ends_with(path, ".pgdb")) {
         if (!db_peek_input(path, bin, sizeof(bin))) {
@@ -74,18 +109,7 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
         load_db = true;
     } else {
         strncpy_s(bin, path, _TRUNCATE);
-        db_default_path(bin, dbp, sizeof(dbp));
-        // Archive / container members get their own database: <file>.<member>.pgdb
-        const size_t n = strlen(dbp);
-        if (ctx->load.member && ctx->load.member[0] && n > 5) {
-            char tail[300];
-            u32 k = 0;
-            for (const char* m = ctx->load.member; *m && k + 1 < sizeof(tail); ++m)
-                tail[k++] = (*m == '/' || *m == '\\' || *m == ':' || *m == '#' || *m == '*' || *m == '?') ? '_' : *m;
-            tail[k] = 0;
-            dbp[n - 5] = 0;
-            snprintf(dbp + n - 5, sizeof(dbp) - (n - 5), ".%s.pgdb", tail);
-        }
+        db_member_path(bin, ctx->load.member, dbp, sizeof(dbp));     // members: <file>#<member>.pgdb
         load_db = use_db && file_exists(dbp);
     }
 
@@ -110,6 +134,7 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
     char warn[200];
     if (db_apply_image_edits(&ctx->own_db, &ctx->own_prog, warn, sizeof(warn)) && !ctx->own_db.warning[0])
         snprintf(ctx->own_db.warning, sizeof(ctx->own_db.warning), "%s", warn);
+    remember_patches(ctx);
     strncpy_s(ctx->db_path, dbp, _TRUNCATE);
     if (!run_analysis(ctx, &ctx->own_an)) {
         snprintf(err, err_cap, "analysis failed (out of memory)");
@@ -118,7 +143,62 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
     }
     ctx->an = &ctx->own_an;
     ctx->own_db.analysis_dirty = false;
+    if (ctx->ws) {
+        ws_attach(ctx->ws, ctx->ws_prog, ctx->prog, ctx->an, ctx->db);
+        ws_install_hooks(ctx->ws, ctx->ws_prog, ctx->db);
+    }
     return true;
+}
+
+static void drop_workspace(CmdCtx* ctx) {
+    if (!ctx->ws) return;
+    if (ctx->db && ctx->db->xuser == ctx->ws) {
+        ctx->db->xname = nullptr;
+        ctx->db->xproto = nullptr;
+        ctx->db->xuser = nullptr;
+    }
+    ws_free(ctx->ws);
+    free(ctx->ws);
+    ctx->ws = nullptr;
+}
+
+// Puts the open program into `ws` (adding it in memory when the project doesn't list it) and lends its tables.
+static void join_workspace(CmdCtx* ctx, Workspace* ws) {
+    u32 id = ws_find_file(ws, ctx->prog->path, ctx->load.member);
+    if (id == WS_NONE) id = ws_add(ws, ctx->prog->path, ctx->load.member);
+    ctx->ws = ws;
+    ctx->ws_prog = id;
+    ws_attach(ws, id, ctx->prog, ctx->an, ctx->db);
+    ws_install_hooks(ws, id, ctx->db);
+}
+
+bool ctx_attach_project(CmdCtx* ctx, const char* project_path, char* err, u32 err_cap) {
+    if (!ctx->prog || !ctx->db) {
+        snprintf(err, err_cap, "no program is open");
+        return false;
+    }
+    Workspace* ws = (Workspace*)calloc(1, sizeof(Workspace));
+    if (!ws || !ws_open(ws, project_path, err, err_cap)) {
+        free(ws);
+        return false;
+    }
+    drop_workspace(ctx);
+    join_workspace(ctx, ws);
+    return true;
+}
+
+Workspace* ctx_workspace(CmdCtx* ctx, bool create) {
+    if (ctx->ws || !create || !ctx->prog || !ctx->db) return ctx->ws;
+    Workspace* ws = (Workspace*)calloc(1, sizeof(Workspace));
+    char path[1100];
+    snprintf(path, sizeof(path), "%s.pgproj", ctx->prog->path);       // never saved
+    if (!ws || !ws_init(ws, path)) {
+        free(ws);
+        return nullptr;
+    }
+    join_workspace(ctx, ws);
+    ws_add_dependencies(ws, ctx->ws_prog, 64);
+    return ws;
 }
 
 bool ctx_reanalyze(CmdCtx* ctx) {
@@ -134,20 +214,21 @@ bool ctx_reanalyze(CmdCtx* ctx) {
 }
 
 void ctx_close(CmdCtx* ctx) {
+    drop_workspace(ctx);
     if (ctx->owned) {
         analysis_free(&ctx->own_an);
         db_free(&ctx->own_db);
         program_close(&ctx->own_prog);
         ctx->owned = false;
     }
-    if (ctx->has_project) project_free(&ctx->project);
-    ctx->has_project = false;
     ctx->prog = nullptr;
     ctx->an = nullptr;
     ctx->db = nullptr;
     ctx->db_path[0] = 0;
     names_free(&ctx->names);
     ctx->names_ok = false;
+    vec_free(&ctx->patched);
+    ctx->patch_version = 0;
 }
 
 void ctx_free(CmdCtx* ctx) {

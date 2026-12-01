@@ -4,15 +4,16 @@
 #include <stdio.h>
 #include <string.h>
 
-enum ReOp : u8 { OP_CHAR, OP_CLASS, OP_ANY, OP_ANYNL, OP_SPLIT, OP_JMP, OP_MATCH, OP_BOL, OP_EOL, OP_WORDB, OP_NWORDB };
+namespace { enum ReOp : u8 { OP_CHAR, OP_CLASS, OP_ANY, OP_ANYNL, OP_SPLIT, OP_JMP, OP_MATCH, OP_BOL, OP_EOL, OP_WORDB, OP_NWORDB }; }
 
-enum NodeKind : u8 { N_EMPTY, N_CHAR, N_CLASS, N_ANY, N_CAT, N_ALT, N_REPEAT, N_BOL, N_EOL, N_WORDB, N_NWORDB };
+namespace { enum NodeKind : u8 { N_EMPTY, N_CHAR, N_CLASS, N_ANY, N_CAT, N_ALT, N_REPEAT, N_BOL, N_EOL, N_WORDB, N_NWORDB }; }
 
 constexpr u32 RE_INF = 0xFFFFFFFFu;
 constexpr u32 RE_MAX_PROG = 1u << 16;
 constexpr u32 RE_MAX_REPEAT = 1000;
 constexpr u32 RE_MAX_DEPTH = 200;
 
+namespace {
 struct Node {
     u8 kind;
     u8 c;
@@ -21,7 +22,9 @@ struct Node {
     u32 first, last, next;      // children (CAT / ALT / REPEAT) as a sibling list
     u32 min, max;
 };
+}  // namespace
 
+namespace {
 struct Parser {
     const char* s;
     const char* start;
@@ -33,6 +36,7 @@ struct Parser {
     u32 err_cap;
     bool failed;
 };
+}  // namespace
 
 static bool fail(Parser* p, const char* msg) {
     if (!p->failed) snprintf(p->err, p->err_cap, "%s at offset %u", msg, (u32)(p->s - p->start));
@@ -291,11 +295,13 @@ static u32 parse_alt(Parser* p) {
 
 // ---- code generation ----
 
+namespace {
 struct Gen {
     Regex* re;
     const Node* nodes;
     bool failed;
 };
+}  // namespace
 
 static u32 emit(Gen* g, u8 op, u32 x = 0, u32 y = 0) {
     if (g->re->prog.count >= RE_MAX_PROG) { g->failed = true; return 0; }
@@ -457,12 +463,14 @@ void regex_scratch_free(RegexScratch* s) {
 
 // ---- Pike VM ----
 
+namespace {
 struct VmCtx {
     const Regex* re;
     RegexScratch* s;
     const u8* data;
     u64 size;
 };
+}  // namespace
 
 // Adds the epsilon closure of `pc0` to `list` as (pc, start) pairs, in priority order.
 static void add_thread(VmCtx* v, Vec<u32>* list, u32 pc0, u32 start, u64 pos) {

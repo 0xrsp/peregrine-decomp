@@ -14,6 +14,7 @@
 static const char PGDB_MAGIC[8] = { 'P', 'G', 'D', 'B', '\r', '\n', 0x1A, 0 };
 static constexpr u32 PGDB_VERSION = 1;
 
+namespace {
 struct PgdbHeader {         // 128 bytes
     char magic[8];
     u32 version;
@@ -26,17 +27,21 @@ struct PgdbHeader {         // 128 bytes
     u64 saved;              // FILETIME
     u8 reserved[48];
 };
+}  // namespace
 static_assert(sizeof(PgdbHeader) == 128, "file format");
 
+namespace {
 struct PgdbTable {          // 24 bytes
     u32 id;
     u32 elem_size;
     u64 offset;
     u64 count;
 };
+}  // namespace
 static_assert(sizeof(PgdbTable) == 24, "file format");
 
 // Table ids. New versions add ids; readers skip unknown ones. 100+ are reserved for cached auto tables.
+namespace {
 enum PgdbTableId : u32 {
     TBL_INPUT_PATH = 1,     // u8: UTF-8 path of the input binary
     TBL_STRINGS = 2,        // u8: string pool
@@ -53,6 +58,7 @@ struct PgdbMeta {
     u32 next_group;
     u32 reserved[6];
 };
+}  // namespace
 
 bool sha256(const u8* data, u64 size, u8 out[32]) {
     BCRYPT_ALG_HANDLE alg = nullptr;
@@ -74,14 +80,28 @@ void db_default_path(const char* input, char* out, u32 cap) {
     snprintf(out, cap, "%s.pgdb", input);
 }
 
+void db_member_path(const char* input, const char* member, char* out, u32 cap) {
+    if (!member || !member[0]) {
+        db_default_path(input, out, cap);
+        return;
+    }
+    char base[1400];
+    snprintf(base, sizeof(base), "%s#%s", input, member);
+    for (char* p = base + strlen(input); *p; ++p)
+        if (strchr("/\\:*?\"<>|", *p)) *p = '_';
+    db_default_path(base, out, cap);
+}
+
 // ---- save ------------------------------------------------------------------------------------------
 
+namespace {
 struct Writer {
     Vec<u8> buf;
     PgdbTable dir[32];
     u32 count;
     bool failed;            // out of memory: nothing is written
 };
+}  // namespace
 
 static void align64(Writer* w) {
     while (w->buf.count & 63)
@@ -182,12 +202,14 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
 
 // ---- load ------------------------------------------------------------------------------------------
 
+namespace {
 struct Reader {
     const u8* data;
     u64 size;
     const PgdbHeader* hdr;
     const PgdbTable* dir;
 };
+}  // namespace
 
 static bool open_reader(Reader* r, const MappedFile* f, char* err, u32 err_cap) {
     r->data = f->data;
@@ -363,6 +385,10 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
         if (p->file.size != tmp.input_size || !sha256(p->file.data, p->file.size, hash) || memcmp(hash, tmp.input_sha256, 32))
             add_warning(&tmp, "the input file changed since the database was saved");
     }
+    tmp.xname = db->xname;
+    tmp.xproto = db->xproto;
+    tmp.xuser = db->xuser;
+    tmp.xprog = db->xprog;
     db_free(db);
     *db = tmp;
     db->analysis_dirty = db->tables[UT_FUNC].count || db->tables[UT_DEFINE].count;

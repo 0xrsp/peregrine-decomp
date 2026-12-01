@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct Fx {
     const char* name;
     Program p;
@@ -16,15 +17,18 @@ struct Fx {
     ProcFile procs;
     bool x64, od;
 };
+}  // namespace
 
 typedef void (*FxCheck)(Fx* fx);
 
+namespace {
 struct FixtureDesc {
     const char* file;           // in PG_FIXTURE_DIR; the map is <name>.map
     f32 min_recall;             // fraction of map functions the analysis finds
     f32 min_precision;          // fraction of analysis functions the map confirms
     FxCheck check;
 };
+}  // namespace
 
 static Rva need_func(Fx* fx, const char* name) {
     const Rva rva = map_find(&fx->map, name);

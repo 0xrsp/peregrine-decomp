@@ -1,0 +1,8 @@
+# dll_x86_o2.dll: search-insn "push ebp; mov ebp, esp" --limit 5
+0000000010001050  insn      3  push ebp                                     ; dllmain_crt_process_attach
+00000000100011A0  insn      3  push ebp                                     ; dllmain_crt_process_detach
+00000000100012A0  insn      3  push ebp                                     ; dllmain_crt_dispatch
+0000000010001310  insn      3  push ebp                                     ; dllmain_raw
+0000000010001340  insn      3  push ebp                                     ; dllmain_dispatch
+5 hits
+(truncated: more with --cursor 5248)

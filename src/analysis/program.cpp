@@ -1,6 +1,7 @@
 #include "analysis/program.h"
 #include "core/timer.h"
 #include "demangle/demangle.h"
+#include "fmt/macho.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +72,31 @@ void program_demangle_symbols(Program* p) {
     demangle_thread_release();      // program loads run on short-lived worker threads
 }
 
+// Split dyld shared cache: maps the sub-caches / .symbols file next to the main file and hands them to the loader.
+static bool map_cache_subfiles(Program* p, const wchar_t* path, const LoadOptions* opts, LoadOptions* out) {
+    char suffix[64][32];
+    const u32 n = macho_cache_subfile_suffixes(p->file.data, p->file.size, suffix, 64);
+    if (!n) return false;
+    p->subfiles = arena_push_array<MappedFile>(&p->arena, n);
+    const u8** data = arena_push_array<const u8*>(&p->arena, n);
+    u64* sizes = arena_push_array<u64>(&p->arena, n);
+    if (!p->subfiles || !data || !sizes) return false;
+    for (u32 i = 0; i < n; ++i) {
+        wchar_t w[1100], ws[64];
+        wide_from_utf8(ws, ARRAY_COUNT(ws), suffix[i]);
+        swprintf(w, ARRAY_COUNT(w), L"%ls%ls", path, ws);
+        if (!file_map(&p->subfiles[p->subfile_count], w)) continue;
+        data[p->subfile_count] = p->subfiles[p->subfile_count].data;
+        sizes[p->subfile_count] = p->subfiles[p->subfile_count].size;
+        ++p->subfile_count;
+    }
+    if (opts) *out = *opts;
+    out->subfiles = data;
+    out->subfile_sizes = sizes;
+    out->subfile_count = p->subfile_count;
+    return true;
+}
+
 bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const LoadOptions* opts) {
     *p = {};
     const f64 t0 = timer_now();
@@ -84,14 +110,20 @@ bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const
         program_close(p);
         return false;
     }
+    LoadOptions sub = {};
+    if (map_cache_subfiles(p, path, opts, &sub)) opts = &sub;
     if (!image_load(&p->img, &p->arena, p->file.data, p->file.size, opts, err, err_cap)) {
         program_close(p);
         return false;
     }
     build_symbols(p);
-    if (!opts || !opts->no_debug_info) {
+    if (!opts || (!opts->no_debug_info && !opts->no_pdb)) {
         char pdb_err[256];
-        program_attach_pdb(p, nullptr, pdb_err, sizeof(pdb_err));
+        wchar_t wpdb[1024];
+        const bool given = opts && opts->pdb_path && opts->pdb_path[0] && wide_from_utf8(wpdb, 1024, opts->pdb_path);
+        if (!program_attach_pdb(p, given ? wpdb : nullptr, pdb_err, sizeof(pdb_err)) && given)
+            snprintf(p->img.warnings + strlen(p->img.warnings), sizeof(p->img.warnings) - strlen(p->img.warnings),
+                     "%s--pdb: %s", p->img.warnings[0] ? "; " : "", pdb_err);
     }
     char dw_err[256];
     program_attach_dwarf(p, !opts || !opts->no_debug_info, true, dw_err, sizeof(dw_err));
@@ -126,6 +158,7 @@ void program_close(Program* p) {
     program_detach_pdb(p);
     image_free(&p->img);
     file_unmap(&p->file);
+    for (u32 i = 0; i < p->subfile_count; ++i) file_unmap(&p->subfiles[i]);
     arena_free(&p->arena);
     *p = {};
 }

@@ -78,11 +78,32 @@ static bool load_sections(Program* p, const u8* data, u64 size) {
     return true;
 }
 
+// Mach-O: the dSYM bundle next to the binary (<bin>.dSYM/Contents/Resources/DWARF/<bin>), used only when one of its
+// slices has the image's LC_UUID (a stale dSYM from another build would attach wrong addresses).
+static bool attach_dsym(Program* p) {
+    const MachoInfo* mi = p->img.macho;
+    char path[1024];
+    if (!mi->has_uuid || !dsym_debug_path(p->path, path, sizeof(path))) return false;
+    wchar_t w[1024];
+    if (!wide_from_utf8(w, ARRAY_COUNT(w), path) || !file_map(&p->debug_file, w)) return false;
+    u64 off = 0, len = 0;
+    if (macho_uuid_slice(p->debug_file.data, p->debug_file.size, mi->uuid, &off, &len) &&
+        load_sections(p, p->debug_file.data + off, len)) {
+        strncpy_s(p->debug_path, path, _TRUNCATE);
+        return true;
+    }
+    file_unmap(&p->debug_file);
+    p->debug_file = {};
+    return false;
+}
+
 static void attach_dwarf(Program* p, bool separate, Vec<DbgName>* names, Vec<Rva>* seeds, Vec<Rva>* noret) {
     const Image* img = &p->img;
     if (!linked_image(img) || (img->format == FMT_PE && p->pdb)) return;
     bool ok = load_sections(p, img->file, img->file_size);
-    if (!ok && separate) {
+    if (!ok && separate && img->macho) {
+        ok = attach_dsym(p);
+    } else if (!ok && separate) {
         char root[1024] = {};
         GetEnvironmentVariableA("PEREGRINE_DEBUG_ROOT", root, sizeof(root));
         char path[1024];

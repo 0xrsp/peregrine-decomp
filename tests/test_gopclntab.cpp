@@ -8,10 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct W {
     u8 b[2048];
     u32 n;
 };
+}  // namespace
 static void put(W* w, const void* p, u32 len) { memcpy(w->b + w->n, p, len); w->n += len; }
 static void put8(W* w, u8 v) { put(w, &v, 1); }
 static void put32(W* w, u32 v) { put(w, &v, 4); }

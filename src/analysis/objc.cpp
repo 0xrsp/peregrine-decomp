@@ -26,12 +26,15 @@ static u32 rd32_le(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 
 static bool is_super(const char* n) { return n && !strncmp(n, "objc_msgSendSuper", 17); }
 
+namespace {
 struct RegState {
     Rva sel[16];                    // selref slot held by the register, or RVA_NONE
     Rva msg[16];                    // objc_msgSend slot / stub held by the register, or RVA_NONE
     Rva pic[16];                    // i386: the register holds the address of this rva (call / pop), or RVA_NONE
     Rva stack_sel;                  // i386: selref stored to [esp+4]
+    Rva pushed[8]; u32 npush;       // i386: selrefs (or RVA_NONE) of the arguments pushed since the last call
 };
+}  // namespace
 
 static void clear_regs(RegState* st, u16 mask) {
     for (u32 r = 0; r < 16; ++r)
@@ -55,6 +58,7 @@ bool objc_resolve_sends(Analysis* a) {
         RegState st;
         clear_regs(&st, 0xFFFF);
         st.stack_sel = RVA_NONE;
+        st.npush = 0;
         Rva call_next = RVA_NONE;                   // rva right after a `call $+5` (i386 PIC base)
         for (u32 k = 0; k < blk.insn_count; ++k) {
             const Insn& in = a->insns[blk.first_insn + k];
@@ -83,7 +87,8 @@ bool objc_resolve_sends(Analysis* a) {
                         s.sel = stub_sel;
                         s.flags |= OBJC_SEND_STUB;
                     } else {
-                        s.selref = x64 ? st.sel[6] : st.stack_sel;
+                        // i386: `push sel; push self; call` (cdecl, right to left) or `mov [esp+4], sel`
+                        s.selref = x64 ? st.sel[6] : st.npush >= 2 ? st.pushed[st.npush - 2] : st.stack_sel;
                         const ObjcRef* ref = s.selref != RVA_NONE ? macho_objc_ref_at(mi, s.selref) : nullptr;
                         s.sel = ref ? ref->name : nullptr;
                     }
@@ -91,16 +96,28 @@ bool objc_resolve_sends(Analysis* a) {
                     if (jump) s.flags |= OBJC_SEND_TAIL;
                     if (s.sel) vec_push(&out, s);
                 }
-                if (call) { clear_regs(&st, caller_saved | ops.written); st.stack_sel = RVA_NONE; }
+                if (call) { clear_regs(&st, caller_saved | ops.written); st.stack_sel = RVA_NONE; st.npush = 0; }
                 continue;
             }
             // Data flow of plain moves; everything else written is forgotten.
             Rva sel = RVA_NONE, msg = RVA_NONE, pic = RVA_NONE;
-            if (ops.dst != 0xFF) {
-                Rva slot = RVA_NONE;
-                if (in.target != RVA_NONE && ops.mem_base == 0xFF) slot = in.target;            // [rip + X] / [abs]
-                else if (ops.mem_base != 0xFF && ops.mem_index == 0xFF && st.pic[ops.mem_base] != RVA_NONE)
-                    slot = st.pic[ops.mem_base] + (Rva)(i32)ops.mem_disp;                      // [picbase + X]
+            Rva slot = RVA_NONE;                    // memory operand: [rip + X] / [abs] / [picbase + X]
+            if (in.target != RVA_NONE && ops.mem_base == 0xFF) slot = in.target;
+            else if (ops.mem_base != 0xFF && ops.mem_index == 0xFF && st.pic[ops.mem_base] != RVA_NONE)
+                slot = st.pic[ops.mem_base] + (Rva)(i32)ops.mem_disp;
+            if (ops.push) {
+                Rva v = RVA_NONE;
+                if (ops.push == 1 && ops.src != 0xFF) v = st.sel[ops.src];
+                else if (ops.push == 2 && slot != RVA_NONE) {
+                    const ObjcRef* ref = macho_objc_ref_at(mi, slot);
+                    if (ref && ref->kind == OBJC_SELREF) v = slot;
+                }
+                if (st.npush == ARRAY_COUNT(st.pushed)) {
+                    memmove(st.pushed, st.pushed + 1, sizeof(st.pushed) - sizeof(Rva));
+                    --st.npush;
+                }
+                st.pushed[st.npush++] = v;
+            } else if (ops.dst != 0xFF) {
                 if (ops.src != 0xFF) {
                     sel = st.sel[ops.src]; msg = st.msg[ops.src]; pic = st.pic[ops.src];
                 } else if (slot != RVA_NONE && x86_mnemonic_name(in.mnemonic)[0] == 'm') {   // a load (mov*, not lea)

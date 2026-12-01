@@ -13,12 +13,14 @@ static constexpr u32 MAX_NAME = 1024;
 static constexpr u32 MAX_BASES = 256;
 static constexpr u32 MAX_SLOTS = 4096;
 
+namespace {
 struct RttiCtx {
     Builder* b;
     const Image* img;
     bool x64;
     u32 ptr;
 };
+}  // namespace
 
 static bool rd32(const Image* img, u64 rva, u32* out) {
     if (rva + 4 > img->mem_size) return false;
@@ -68,10 +70,12 @@ static bool is_col(const RttiCtx* c, Rva col, Rva* td, Rva* chd, u32* offset) {
 }
 
 // Class id of a TypeDescriptor (classes kept unsorted while scanning; small linear index by hash bucket).
+namespace {
 struct ClassIndex {
     u32* slots;             // open addressing: class id + 1, 0 = empty
     u32 cap;
 };
+}  // namespace
 
 static u32 class_of(RttiCtx* c, ClassIndex* ix, Rva td) {
     DepthState* d = &c->b->d;

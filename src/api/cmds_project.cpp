@@ -28,6 +28,8 @@ CMD_REGISTER(s_project_new);
 static const ArgDesc s_add_args[] = {
     { "project", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "Project file (.pgproj)" },
     { "binary", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "Binary to add (its database is <binary>.pgdb)" },
+    { "member", ARG_STRING, 0, "Container member to add (archive member, fat slice, UEFI module)" },
+    { "deps", ARG_BOOL, 0, "Also add the libraries it depends on found next to it (DLLs, DT_NEEDED, dylibs), recursively" },
 };
 
 static bool cmd_project_add(CmdCtx*, const CmdArgs* args, CmdOut* o) {
@@ -35,16 +37,25 @@ static bool cmd_project_add(CmdCtx*, const CmdArgs* args, CmdOut* o) {
     char err[512];
     if (!project_load(&pr, arg_str(args, "project"), err, sizeof(err))) return out_error(o, "%s", err);
     u32 existing = NONE;
-    const u32 idx = project_add(&pr, arg_str(args, "binary"), &existing);
-    bool ok = idx != NONE || existing != NONE;
-    if (idx != NONE) ok = project_save(&pr, err, sizeof(err));
-    else if (existing == NONE) snprintf(err, sizeof(err), "out of memory");
+    const u32 idx = project_add(&pr, arg_str(args, "binary"), &existing, arg_str(args, "member"));
+    const u32 i = idx != NONE ? idx : existing;
+    bool ok = i != NONE;
+    if (!ok) snprintf(err, sizeof(err), "out of memory");
+    u32 deps = 0;
+    if (ok && arg_bool(args, "deps")) {
+        char derr[512];
+        deps = project_add_dependencies(&pr, i, 256, derr, sizeof(derr));
+        if (derr[0]) out_text(o, "warning: %s\n", derr);
+    }
+    if (ok && (idx != NONE || deps)) ok = project_save(&pr, err, sizeof(err));
     if (ok) {
-        const u32 i = idx != NONE ? idx : existing;
         out_text(o, "%s program %u: %s\n", idx != NONE ? "added" : "already listed as", i, strpool_get(&pr.pool, pr.programs.data[i].name));
+        for (u32 k = pr.programs.count - deps; k < pr.programs.count; ++k)
+            out_text(o, "added dependency %u: %s\n", k, strpool_get(&pr.pool, pr.programs.data[k].name));
         out_bool(o, "ok", true);
         out_json_u64(o, "index", i);
         out_json_str(o, "name", strpool_get(&pr.pool, pr.programs.data[i].name));
+        out_json_u64(o, "dependencies_added", deps);
     }
     project_free(&pr);
     return ok ? true : out_error(o, "%s", err);

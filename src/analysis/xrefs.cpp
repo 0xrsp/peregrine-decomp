@@ -32,10 +32,12 @@ static Rva insn_covering(const Builder* b, Rva rva) {
     return rva < in.rva + in.len ? in.rva : RVA_NONE;
 }
 
+namespace {
 struct XrefKey {
     u64 key;
     u32 index;
 };
+}  // namespace
 
 bool build_xrefs(Builder* b) {
     const Image* img = b->img;

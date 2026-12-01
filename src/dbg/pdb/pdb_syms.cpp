@@ -48,11 +48,14 @@ static bool is_ignored_kind(u16 kind) {
 
 enum ScopeKind : u8 { SC_PROC, SC_BLOCK, SC_INLINE, SC_OTHER };
 
+namespace {
 struct Scope {
     u8 kind;
     u32 id;
 };
+}
 
+namespace {
 struct ModParse {
     PdbBuild* b;
     u32 module;
@@ -62,6 +65,7 @@ struct ModParse {
     u32 proc;                  // innermost procedure
     u32 local;                 // S_LOCAL that following S_DEFRANGE_* records belong to
 };
+}
 
 static u32 innermost(const ModParse* m, u8 kind) {
     for (u32 i = m->depth; i-- > 0;) {

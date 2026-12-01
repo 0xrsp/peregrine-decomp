@@ -109,11 +109,13 @@ static void write_text(const char* path, const Vec<char>& text) {
     CloseHandle(h);
 }
 
+namespace {
 struct GoldenCase {
     const char* name;       // tests/golden/<name>.txt
     const char* fixture;
     const char* line;       // command line after the file
 };
+}  // namespace
 
 static const GoldenCase GOLDEN[] = {
     { "dll_x64_exports", "dll_x64_o2.dll", "exports" },
@@ -139,6 +141,26 @@ static const GoldenCase GOLDEN[] = {
     { "cpp_x64_names_mangled", "cpp_x64_o2.exe", "names FxCircle --mangled" },
     { "cpp_x64_names_json", "cpp_x64_o2.exe", "names fx_max --json" },
     { "cpp_x64_disasm_make", "cpp_x64_o2.exe", "disasm fx_make --func" },
+    { "decomp_x64_div7", "decomp_x64_o2.exe", "decompile dc_div7" },
+    { "decomp_x64_branch", "decomp_x64_o2.exe", "decompile dc_branch" },
+    { "decomp_x64_buffer_json", "decomp_x64_o2.exe", "decompile dc_buffer --json" },
+    { "decomp_x64_il_mod5", "decomp_x64_o2.exe", "il dc_mod5 --level ssa" },
+    { "decomp_x86_switch", "decomp_x86_o2.exe", "decompile dc_switch" },
+    { "decomp_x86_fma_final", "decomp_x86_o2.exe", "decompile dc_fma --il final" },
+    { "decomp_x64_struct", "decomp_x64_o2.exe", "decompile dc_struct" },
+    { "decomp_x64_find", "decomp_x64_o2.exe", "decompile dc_find" },
+    { "decomp_cpp_x64_total", "cpp_x64_o2.exe", "decompile fx_total" },
+    { "decomp_seh_x64_seh", "tls_seh_x64_o2.exe", "decompile fx_seh" },
+    // search / assembler / patch / export rows (M11); the patch rows come last: they change the open program
+    { "dll_x86_search_insn", "dll_x86_o2.dll", "search-insn \"push ebp; mov ebp, esp\" --limit 5" },
+    { "dll_x86_search_text", "dll_x86_o2.dll", "search-text fx_exported --encoding ascii --limit 10" },
+    { "dll_x86_search_scalar", "dll_x86_o2.dll", "search-scalar 0x10 --limit 8" },
+    { "dll_x86_search_bytes_json", "dll_x86_o2.dll", "search-bytes \"55 8B EC\" --limit 3 --json" },
+    { "dll_x86_asm", "dll_x86_o2.dll", "asm fx_exported_add \"push ebp; mov ebp, esp; call fx_exported_mul; ret\"" },
+    { "dll_x86_listing_add", "dll_x86_o2.dll", "export-listing --function fx_exported_add" },
+    { "dll_x86_patch", "dll_x86_o2.dll", "patch fx_exported_add \"CC 90\"" },
+    { "dll_x86_patches", "dll_x86_o2.dll", "patches" },
+    { "dll_x86_disasm_patched", "dll_x86_o2.dll", "disasm fx_exported_add --count 3" },
 };
 
 TEST(test_golden, "golden cli outputs") {
@@ -367,11 +389,13 @@ TEST(test_cmd_save_reopen, "commands: save + reopen") {
 
 // ---- MCP ----
 
+namespace {
 struct McpSession {
     McpServer server;
     Vec<char> reply;
     JsonDoc doc;
 };
+}  // namespace
 
 // Sends one line; parses the reply (if any) into s->doc. Returns the reply's root node or JSON_NONE.
 static u32 mcp_send(McpSession* s, const char* line) {

@@ -24,6 +24,7 @@ struct Symbol {
 struct Program {
     Arena arena;        // image tables, symbols, names
     MappedFile file;
+    MappedFile* subfiles; u32 subfile_count;      // companion files (split dyld shared cache), arena array
     Image img;
     char path[1024];    // UTF-8
     Symbol* syms; u32 sym_count;      // sorted by (rva, kind)
@@ -54,6 +55,24 @@ bool program_line_at(const Program* p, Rva rva, const char** file, u32* line);
 // publics and data as SYM_PDB symbols. Called by program_open unless LoadOptions.no_debug_info. dbg/pdb/pdb_program.cpp.
 bool program_attach_pdb(Program* p, const wchar_t* pdb_path, char* err, u32 err_cap);
 void program_detach_pdb(Program* p);
+
+// Debug-info variables of a function, in the decompiler's terms (decomp/decomp.h DecompOptions.vars).
+enum DebugVarFlags : u8 {
+    DV_PARAM = 1,                   // parameter (out[] lists parameters first, in declaration order)
+    DV_STACK = 2,                   // frame_off is valid
+    DV_REG = 4,                     // reg is valid
+};
+struct DebugVar {
+    const char* name;
+    u32 type;                       // PDB TPI type index, 0 = unknown
+    u32 size;                       // bytes, 0 = unknown
+    i32 frame_off;                  // DV_STACK: offset from the stack pointer at entry (0 = return-address slot)
+    u8 reg;                         // DV_REG: AbiReg (arch/abi.h) holding it (parameters: at entry)
+    u8 flags;                       // DebugVarFlags
+};
+// Parameters and top-level locals (not in nested blocks / inlined calls) of the function starting at `func`, from
+// the PDB. Fills up to `cap`, returns the total. dbg/pdb/pdb_program.cpp.
+u32 program_debug_vars(const Program* p, Rva func, DebugVar* out, u32 cap);
 
 bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const LoadOptions* opts = nullptr);
 // Opens an in-memory image (tests, fuzzing). `data` must outlive the program; `name` is shown as its path.

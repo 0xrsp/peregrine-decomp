@@ -12,10 +12,12 @@ static constexpr u32 MAX_CLIENTS = 16;
 static constexpr u32 PIPE_BUF = 64 * 1024;
 static const char* FLUSH_ID = "peregrine-bridge-flush";
 
+namespace {
 struct HostClient {
     HANDLE pipe;
     HANDLE thread;
 };
+}  // namespace
 
 static McpHostCallbacks s_cb;
 static HANDLE s_listener;
@@ -49,12 +51,14 @@ static bool make_security(SECURITY_ATTRIBUTES* sa) {
     return true;
 }
 
+namespace {
 struct HostJob {
     McpServer* server;
     const char* line;
     u32 len;
     Vec<char>* out;
 };
+}  // namespace
 
 static void run_job(CmdCtx* ctx, void* arg) {
     HostJob* j = (HostJob*)arg;
@@ -62,11 +66,13 @@ static void run_job(CmdCtx* ctx, void* arg) {
     mcp_handle(j->server, j->line, j->len, j->out);
 }
 
+namespace {
 struct ClientState {
     McpServer server;
     HANDLE pipe;
     Vec<char> reply;
 };
+}  // namespace
 
 static void client_line(void* user, const char* line, u32 len) {
     ClientState* st = (ClientState*)user;
@@ -199,6 +205,7 @@ static bool pipe_io(HANDLE pipe, void* buf, u32 len, bool write, HANDLE event, u
     return ok && (n || write);
 }
 
+namespace {
 struct Bridge {
     HANDLE pipe;
     HANDLE out;
@@ -207,6 +214,7 @@ struct Bridge {
     volatile LONG flushing;
     volatile LONG finished;
 };
+}  // namespace
 
 static DWORD WINAPI bridge_reader(void* arg) {
     Bridge* b = (Bridge*)arg;

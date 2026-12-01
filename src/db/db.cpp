@@ -317,6 +317,24 @@ u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 co
     return n;
 }
 
+u32 db_set_texts(Database* db, const TextEdit* edits, u32 count, u8 src) {
+    const u32 group = begin_edit(db);
+    u32 n = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const TextEdit& e = edits[i];
+        const bool name = e.table == UT_NAME;
+        if (!name && e.table != UT_COMMENT && e.table != UT_PROTO && e.table != UT_BOOKMARK) continue;
+        if (e.table == UT_COMMENT ? e.sub >= CMT_KIND_COUNT : e.sub != 0) continue;
+        const char* t = e.text;
+        const bool remove = !t || (!t[0] && e.table != UT_BOOKMARK);
+        if (!remove && (!valid_text(t, !name) || (name && strlen(t) > 255))) continue;
+        const u32 off = remove || !t[0] ? 0 : strpool_intern(&db->pool, t);
+        if (!remove && t[0] && !off) continue;
+        if (db_record(db, group, e.table, e.rva, e.sub, !remove, off, 0, src)) ++n;
+    }
+    return n;
+}
+
 u32 db_undo(Database* db) {
     if (!db->undo_pos) return 0;
     const u32 group = db->ops.data[db->undo_pos - 1].group;
@@ -350,7 +368,14 @@ const char* db_user_name(const Database* db, Rva rva) {
 
 const char* db_name_at(const Database* db, const Analysis* a, Rva rva, char* buf, u32 cap) {
     if (const char* n = db_user_name(db, rva)) return n;
+    if (db->xname)
+        if (const char* n = db->xname(db->xuser, db->xprog, rva, buf, cap)) return n;
     return an_name_at(a, rva, buf, cap);
+}
+
+const char* db_proto_at(const Database* db, Rva rva) {
+    if (const UserRec* r = db_find(db, UT_PROTO, rva)) return db_str(db, r->v0);
+    return db->xproto ? db->xproto(db->xuser, db->xprog, rva) : nullptr;
 }
 
 const char* db_func_name(const Database* db, const Analysis* a, u32 func, char* buf, u32 cap) {
@@ -379,10 +404,12 @@ Rva db_resolve(Database* db, const Analysis* a, const char* text) {
     return an_resolve(a, text);
 }
 
+namespace {
 struct SymCtx {
     const Database* db;
     const Analysis* a;
 };
+}  // namespace
 
 static const char* db_symbolize(void* user, u64 va) {
     const SymCtx* c = (const SymCtx*)user;

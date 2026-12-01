@@ -32,7 +32,12 @@ struct LoadOptions {
     bool has_base; u64 base;        // override / raw base address
     bool has_entry; u64 entry;      // raw entry point (VA)
     const char* member;             // archive member / fat slice / container path, null = first / ask
-    bool no_debug_info;             // don't look for / load separate debug info (PDB)
+    bool no_debug_info;             // don't look for / load separate debug info (PDB, DWARF files)
+    bool no_pdb;                    // don't look for / load a PDB (DWARF still loads)
+    const char* pdb_path;           // UTF-8: load this PDB instead of searching (even when its GUID / age differ)
+    // Companion files of a container, any order (split dyld shared cache: the .01 / .02 ... sub-caches and
+    // .symbols, matched by UUID). program_open maps them next to the main file (macho_cache_subfile_suffixes).
+    const u8* const* subfiles; const u64* subfile_sizes; u32 subfile_count;
 };
 
 enum SegFlags : u32 {

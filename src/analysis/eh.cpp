@@ -115,6 +115,7 @@ static void x86_scope_table(Builder* b, Rva table, Rva anchor) {
 
 // ---- MSVC FuncInfo (FH3): x86 absolute pointers, x64 RVAs ----
 
+namespace {
 struct Fh3 {
     u32 magic;
     i32 max_state;
@@ -124,6 +125,7 @@ struct Fh3 {
     u32 ip_count;
     Rva ip_map;
 };
+}  // namespace
 
 static bool read_fh3(const Image* img, Rva fi, Fh3* out) {
     const bool x64 = img->arch == ARCH_X64;
@@ -320,11 +322,13 @@ static u32 eh_seed_x86(Builder* b) {
 // ---- x64: UNWIND_INFO language-specific data ----
 
 // Reader for the FH4 compressed encoding (vcruntime ehdata4_export.h).
+namespace {
 struct Rd4 {
     const Image* img;
     u64 at;
     bool ok;
 };
+}  // namespace
 
 static u32 rd4_uns(Rd4* r) {
     static const u8 len_tab[16] = { 1, 2, 1, 3, 1, 2, 1, 4, 1, 2, 1, 3, 1, 2, 1, 5 };

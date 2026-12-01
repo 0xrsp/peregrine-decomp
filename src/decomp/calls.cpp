@@ -6,9 +6,18 @@
 static const char* target_name(Decompiler* d, Rva target, char* buf, u32 cap) {
     const Program* p = d->an->prog;
     if (const Import* imp = import_at(p, target)) return imp->name;
-    const u32 f = an_func_at(d->an, target);
-    if (f != NONE) return an_func_name(d->an, f, buf, cap);
+    if (an_func_at(d->an, target) != NONE) return decomp_name(d, target, true, buf, cap);
     return nullptr;
+}
+
+const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap) {
+    if (d->opt.name)
+        if (const char* n = d->opt.name(d->opt.user, rva, func, buf, cap)) return n;
+    if (func) {
+        const u32 f = an_func_at(d->an, rva);
+        if (f != NONE) return an_func_name(d->an, f, buf, cap);
+    }
+    return an_name_at(d->an, rva, buf, cap);
 }
 
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out) {

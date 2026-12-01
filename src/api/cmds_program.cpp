@@ -81,6 +81,7 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
             jw_key(w, "age"); jw_u64(w, img->debug.age);
             jw_obj_end(w);
         }
+        info_pdb_status(ctx, o);
         if (img->warnings[0]) { jw_key(w, "warnings"); jw_str(w, img->warnings); }
         jw_key(w, "functions"); jw_u64(w, a->func_count);
         jw_key(w, "noreturn_functions"); jw_u64(w, s.noreturn_funcs);
@@ -136,6 +137,7 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
     info_format_details(ctx, o);
     if (img->security_cookie != RVA_NONE) out_text(o, "cookie      %016llX\n", (unsigned long long)ctx_va(ctx, img->security_cookie));
     if (img->debug.present) out_text(o, "pdb         %s  %s age %u\n", img->debug.pdb_path, guid, img->debug.age);
+    if (pe) info_pdb_status(ctx, o);
     if (img->warnings[0]) out_text(o, "warnings    %s\n", img->warnings);
     out_text(o, "\nfunctions   %u (%u noreturn)\nblocks      %u\ninstructions %u\nxrefs       %u\nstrings     %u\n",
              a->func_count, s.noreturn_funcs, a->block_count, a->insn_count, a->xref_count, a->string_count);
@@ -296,6 +298,10 @@ static const ArgDesc s_open_args[] = {
     { "base", ARG_STRING, 0, "Base address (hex) for raw files / objects" },
     { "entry", ARG_STRING, 0, "Entry point (hex VA) for raw files" },
     { "no_debug_info", ARG_BOOL, 0, "Don't load PDB / DWARF / separate debug files" },
+    { "pdb", ARG_STRING, 0, "PDB file to load instead of searching by the image's RSDS record" },
+    { "no_pdb", ARG_BOOL, 0, "Don't load a PDB" },
+    { "project", ARG_STRING, 0, "Project (.pgproj) the binary belongs to, for cross-program navigation (resolve_import, "
+                                "xrefs project=true)" },
 };
 
 static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
@@ -305,12 +311,15 @@ static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     if (ctx->db && ctx->db->dirty && ctx->db_path[0] && !db_save(ctx->db, ctx->db_path, err, sizeof(err)))
         return out_error(o, "%s", err);
     ctx->load = {};                                     // load options apply to this open only
-    static const char* const load_args[] = { "member", "format", "arch", "base", "entry" };
+    static const char* const load_args[] = { "member", "format", "arch", "base", "entry", "pdb" };
     for (const char* name : load_args)
         if (arg_has(args, name) && !ctx_load_option(ctx, name, arg_str(args, name), err, sizeof(err))) return out_error(o, "%s", err);
     if (arg_bool(args, "no_debug_info")) ctx->load.no_debug_info = true;
+    if (arg_bool(args, "no_pdb")) ctx->load.no_pdb = true;
     if (!ctx_open(ctx, arg_str(args, "path"), arg_str(args, "program"), !arg_bool(args, "no_db"), err, sizeof(err)))
         return out_error(o, "%s", err);
+    if (const char* proj = arg_str(args, "project"))
+        if (!ctx_attach_project(ctx, proj, err, sizeof(err))) return out_error(o, "%s", err);
     const Image* img = &ctx->prog->img;
     out_text(o, "opened %s: %s %s, %u functions, %u strings\n", ctx->prog->path, format_name(img->format), arch_name(img->arch),
              ctx->an->func_count, ctx->an->string_count);

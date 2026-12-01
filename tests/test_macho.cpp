@@ -3,6 +3,7 @@
 // and objc_msgSend selectors, function-start accuracy of stripped builds vs llvm-nm, and mutation fuzzing.
 #include "test.h"
 #include "analysis/objc.h"
+#include "core/file.h"
 #include "fmt/macho.h"
 #include <windows.h>
 #include <stdio.h>
@@ -23,12 +24,14 @@ static u8* read_all(const char* file, u64* size) {
     return d;
 }
 
+namespace {
 struct Mo {
     u8* data; u64 size;
     Program p;
     Analysis a;
     bool loaded, analysed;
 };
+}  // namespace
 
 static bool mo_open(Mo* m, const char* file, const char* member = nullptr, bool analyse = true) {
     *m = {};
@@ -341,12 +344,15 @@ static void check_objc(const char* file) {
     const ObjcClass* base = find_class(mi, "Base");
     const ObjcClass* counter = find_class(mi, "Counter");
     CHECKF(base && counter && find_class(mi, "Counter(Extra)") && find_class(mi, "Counter(Logging)"), "%s: classes", file);
-    CHECKF(mi->objc_class_count == 4 && mi->objc_method_count == 9, "%s: %u classes, %u methods", file,
+    // clang's fragile-ABI output lists the synthesized step / setStep: twice in Counter's method list.
+    const bool objc1 = m.p.img.arch == ARCH_X86;
+    CHECKF(mi->objc_class_count == 4 && mi->objc_method_count == (objc1 ? 11u : 9u), "%s: %u classes, %u methods", file,
            mi->objc_class_count, mi->objc_method_count);
     if (base && counter) {
         CHECK(base->method_count == 3 && base->ivar_count == 1 && !base->super_name);
         CHECK(counter->super_name && !strcmp(counter->super_name, "Base"));
-        CHECK(counter->method_count == 3 && counter->prop_count == 1 && counter->ivar_count == 1);
+        CHECK(counter->method_count == (objc1 ? 5u : 3u) && counter->ivar_count == 1);
+        CHECK(counter->prop_count == (m.p.img.arch == ARCH_X64 ? 1u : 0u));      // objc1 properties: not read
     }
     // Method implementations are named functions even in stripped builds.
     const char* methods[] = { "+[Base alloc]", "-[Base init]", "-[Counter bump:]", "-[Counter setStep:]",
@@ -378,6 +384,7 @@ TEST(test_macho_objc, "macho objc") {
     check_objc("macho_objc_x64.stripped");
     check_objc("macho_objc_x64_cf.stripped");
     check_objc("macho_objc_x64.o");
+    check_objc("macho_objc_i386.o");                    // objc1 (fragile runtime), i386 PIC sends
 }
 
 // i386 executables: ld64.lld can't link them, so build a minimal MH_EXECUTE by hand (__PAGEZERO, __TEXT with
@@ -472,6 +479,218 @@ TEST(test_macho_dyld_cache, "macho dyld shared cache") {
     program_close(&p);
 }
 
+// Synthetic split cache: main file (libA / libB headers and text), sub-cache ".01" (libB's __DATA with slide info
+// v2, the shared __LINKEDIT with libA's exports trie) and ".symbols" (libB's local symbols). libB has no symbol
+// tables of its own: its GOT slot (a slid pointer to libA's a_func) and stub must be named from libA's exports.
+struct SplitCache { u8 main[0x4000], sub[0x3000], syms[0x800]; };
+
+static void build_split_cache(SplitCache* sc) {
+    memset(sc, 0, sizeof(*sc));
+    const u64 C = 0x7FF800000000ull;
+    u8 main_uuid[16], sub_uuid[16], sym_uuid[16];
+    for (u32 i = 0; i < 16; ++i) { main_uuid[i] = (u8)(0x10 + i); sub_uuid[i] = (u8)(0x40 + i); sym_uuid[i] = (u8)(0x80 + i); }
+    auto p32 = [](u8* b, u32 at, u32 v) { memcpy(b + at, &v, 4); };
+    auto p64 = [](u8* b, u32 at, u64 v) { memcpy(b + at, &v, 8); };
+    // main header
+    u8* m = sc->main;
+    memcpy(m, "dyld_v1  x86_64", 16);
+    p32(m, 0x10, 0x200); p32(m, 0x14, 1);                       // mappings
+    memcpy(m + 0x58, main_uuid, 16);
+    p32(m, 0x188, 0x300); p32(m, 0x18C, 1);                     // sub-caches (v2 entries: mappingOffset > 0x1C8)
+    memcpy(m + 0x190, sym_uuid, 16);                            // symbolFileUUID
+    p32(m, 0x1C0, 0x240); p32(m, 0x1C4, 2);                     // images
+    p64(m, 0x200, C); p64(m, 0x208, 0x4000); p64(m, 0x210, 0);
+    p64(m, 0x240, C + 0x1000); p32(m, 0x258, 0x280);
+    p64(m, 0x260, C + 0x2000); p32(m, 0x278, 0x2A0);
+    strcpy((char*)m + 0x280, "/usr/lib/libA.dylib");
+    strcpy((char*)m + 0x2A0, "/usr/lib/libB.dylib");
+    memcpy(m + 0x300, sub_uuid, 16); p64(m, 0x310, 0x10000); strcpy((char*)m + 0x318, ".01");
+    // Mach-O writer for the two images
+    u32 at = 0;
+    u8* buf = m;
+    auto w32 = [&](u32 v) { memcpy(buf + at, &v, 4); at += 4; };
+    auto w64 = [&](u64 v) { memcpy(buf + at, &v, 8); at += 8; };
+    auto name16 = [&](const char* s) { memcpy(buf + at, s, strlen(s)); at += 16; };
+    auto seg = [&](const char* n, u64 vm, u64 vs, u64 fo, u64 fs, u32 nsect) {
+        w32(0x19); w32(72 + 80 * nsect); name16(n); w64(vm); w64(vs); w64(fo); w64(fs); w32(7); w32(5); w32(nsect); w32(0);
+    };
+    auto sect = [&](const char* n, const char* sg, u64 addr, u64 size, u32 off, u32 flags, u32 r2) {
+        name16(n); name16(sg); w64(addr); w64(size); w32(off); w32(0); w32(0); w32(0); w32(flags); w32(0); w32(r2); w32(0);
+    };
+    // libA: __TEXT + __text (a_func), __LINKEDIT, LC_DYLD_EXPORTS_TRIE
+    at = 0x1000 + 32;
+    seg("__TEXT", C + 0x1000, 0x1000, 0x1000, 0x1000, 1);
+    sect("__text", "__TEXT", C + 0x1200, 0x10, 0x1200, 0x80000400, 0);
+    seg("__LINKEDIT", C + 0x20000, 0x1000, 0x5000, 0x1000, 0);
+    w32(0x80000033u); w32(16); w32(0x5000); w32(16);
+    const u32 a_hdr[8] = { 0xFEEDFACF, 0x01000007, 3, 6, 3, at - 0x1020, 0, 0 };
+    memcpy(m + 0x1000, a_hdr, 32);
+    static const u8 a_code[] = { 0x31, 0xC0, 0xC3 };
+    memcpy(m + 0x1200, a_code, sizeof(a_code));
+    // libB: __TEXT (__text, __stubs), __DATA (__got, in the sub-cache), __LINKEDIT
+    at = 0x2000 + 32;
+    seg("__TEXT", C + 0x2000, 0x1000, 0x2000, 0x1000, 2);
+    sect("__text", "__TEXT", C + 0x2400, 0x20, 0x2400, 0x80000400, 0);
+    sect("__stubs", "__TEXT", C + 0x2500, 6, 0x2500, 0x80000408, 6);
+    seg("__DATA", C + 0x10000, 0x1000, 0x1000, 0x1000, 1);
+    sect("__got", "__DATA", C + 0x10000, 0x10, 0x1000, 6, 0);
+    seg("__LINKEDIT", C + 0x20000, 0x1000, 0x5000, 0x1000, 0);
+    const u32 b_hdr[8] = { 0xFEEDFACF, 0x01000007, 3, 6, 3, at - 0x2020, 0, 0 };
+    memcpy(m + 0x2000, b_hdr, 32);
+    static const u8 b_code[] = { 0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,     // b_main: call stub
+                                 0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3 };                                // b_local
+    memcpy(m + 0x2400, b_code, sizeof(b_code));
+    static const u8 stub[] = { 0xFF, 0x25, 0xFA, 0xDA, 0x00, 0x00 };   // jmp [rip + 0xDAFA] = __got slot 0
+    memcpy(m + 0x2500, stub, sizeof(stub));
+    // sub-cache .01: mappings (data with slide info v2, linkedit)
+    u8* s = sc->sub;
+    memcpy(s, "dyld_v1  x86_64", 16);
+    p32(s, 0x10, 0x200); p32(s, 0x14, 2);
+    memcpy(s + 0x58, sub_uuid, 16);
+    p32(s, 0x138, 0x240); p32(s, 0x13C, 2);
+    p64(s, 0x200, C + 0x10000); p64(s, 0x208, 0x1000); p64(s, 0x210, 0x1000);
+    p64(s, 0x220, C + 0x20000); p64(s, 0x228, 0x1000); p64(s, 0x230, 0x2000);
+    p64(s, 0x240, C + 0x10000); p64(s, 0x248, 0x1000); p64(s, 0x250, 0x1000); p64(s, 0x258, 0x300); p64(s, 0x260, 0x100);
+    p64(s, 0x278, C + 0x20000); p64(s, 0x280, 0x1000); p64(s, 0x288, 0x2000);
+    p32(s, 0x300, 2); p32(s, 0x304, 0x1000); p32(s, 0x308, 40); p32(s, 0x30C, 1); p32(s, 0x310, 42); p32(s, 0x314, 0);
+    p64(s, 0x318, 0x00FFFF0000000000ull); p64(s, 0x320, C);   // delta mask, value add; page_starts[0] = 0
+    p64(s, 0x1000, 0x1200 | (2ull << 40));                     // -> libA a_func (C + 0x1200), next pointer 8 bytes on
+    p64(s, 0x1008, 0x2410);                                    // -> b_local, end of chain
+    static const u8 trie[] = { 0, 1, '_', 'a', '_', 'f', 'u', 'n', 'c', 0, 11, 3, 0, 0x80, 0x04, 0 };   // +0x200
+    memcpy(s + 0x2000, trie, sizeof(trie));
+    // .symbols: local symbols of libB (split-cache entries: u64 dylib VM offset, first, count)
+    u8* y = sc->syms;
+    memcpy(y, "dyld_v1  x86_64", 16);
+    p32(y, 0x10, 0x200);
+    p64(y, 0x48, 0x400); p64(y, 0x50, 0x200);
+    memcpy(y + 0x58, sym_uuid, 16);
+    p32(y, 0x400, 0x40); p32(y, 0x404, 2); p32(y, 0x408, 0x80); p32(y, 0x40C, 0x40); p32(y, 0x410, 0x20); p32(y, 0x414, 1);
+    p64(y, 0x420, 0x2000); p32(y, 0x428, 0); p32(y, 0x42C, 2);
+    p32(y, 0x440, 1); y[0x444] = 0x0E; y[0x445] = 1; p64(y, 0x448, C + 0x2400);
+    p32(y, 0x450, 9); y[0x454] = 0x0E; y[0x455] = 1; p64(y, 0x458, C + 0x2410);
+    memcpy(y + 0x481, "_b_main\0_b_local", 17);
+}
+
+static void check_split_libB(Program* p) {
+    const Image* img = &p->img;
+    CHECKF(img->warnings[0] == 0, "split cache warnings: %s", img->warnings);
+    CHECK(img->base == 0x7FF800002000ull && img->macho->cache_image && !strcmp(img->macho->cache_image, "/usr/lib/libB.dylib"));
+    const Import* im = find_import(img, "a_func");
+    CHECKF(im && im->iat == 0xE000 && !strcmp(im->dll, "libA.dylib"), "a_func import from libA");
+    u64 v = 0;
+    CHECK(image_read_ptr(img, 0xE000, &v) && v == 0x7FF800001200ull && image_read_ptr(img, 0xE008, &v) && v == 0x7FF800002410ull);
+    bool r0 = false, r1 = false, stub = false, local = false;
+    for (u32 i = 0; i < img->reloc_count; ++i) { r0 |= img->relocs[i] == 0xE000; r1 |= img->relocs[i] == 0xE008; }
+    for (u32 i = 0; i < img->sym_count; ++i) {
+        stub |= img->syms[i].rva == 0x500 && img->syms[i].kind == ISYM_FUNC && !strcmp(img->syms[i].name, "a_func");
+        local |= img->syms[i].rva == 0x410 && !strcmp(img->syms[i].name, "b_local");
+    }
+    CHECK(r0 && r1);
+    CHECKF(stub, "stub named after libA's export");
+    CHECKF(local, "local symbol from .symbols");
+}
+
+static u64 xorshift_rng(u64* s) {
+    *s ^= *s >> 12;
+    *s ^= *s << 25;
+    *s ^= *s >> 27;
+    return *s * 0x2545F4914F6CDD1Dull;
+}
+
+static bool fuzz_cache_one(const u8* d, u64 size, const LoadOptions* o) {
+    __try {
+        Program p;
+        char err[256];
+        if (program_open_buffer(&p, d, size, "fuzz", err, sizeof(err), o)) {
+            Analysis a;
+            if (analysis_run(&p, &a, nullptr)) analysis_free(&a);
+            program_close(&p);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Mutations of all three files (headers, mappings, slide info, image commands, local symbols).
+static u32 fuzz_split_cache(u32 iterations) {
+    static SplitCache orig, sc;
+    build_split_cache(&orig);
+    u64 rng = 0x5EED;
+    u32 crashes = 0;
+    for (u32 it = 0; it < iterations; ++it) {
+        sc = orig;
+        u8* files[3] = { sc.main, sc.sub, sc.syms };
+        const u64 sizes[3] = { sizeof(sc.main), sizeof(sc.sub), sizeof(sc.syms) };
+        for (u32 k = 0, n = 1 + (u32)(xorshift_rng(&rng) % 6); k < n; ++k) {
+            const u32 f = (u32)(xorshift_rng(&rng) % 3);
+            const u64 at = xorshift_rng(&rng) % (sizes[f] - 8);
+            if (xorshift_rng(&rng) & 1) files[f][at] = (u8)xorshift_rng(&rng);
+            else { const u32 v = (u32)xorshift_rng(&rng); memcpy(files[f] + at, &v, 4); }
+        }
+        const u8* subs[2] = { sc.sub, sc.syms };
+        const u64 ss[2] = { sizeof(sc.sub), sizeof(sc.syms) };
+        LoadOptions o = {};
+        o.member = "libB.dylib";
+        o.subfiles = subs;
+        o.subfile_sizes = ss;
+        o.subfile_count = 2;
+        if (!fuzz_cache_one(sc.main, sizeof(sc.main), &o)) { ++crashes; printf("  CRASH split cache iteration %u\n", it); }
+    }
+    return crashes;
+}
+
+TEST(test_macho_split_cache, "macho split dyld cache") {
+    static SplitCache sc;
+    build_split_cache(&sc);
+    char suffix[8][32];
+    CHECK(macho_cache_subfile_suffixes(sc.main, sizeof(sc.main), suffix, 8) == 2 && !strcmp(suffix[0], ".01") &&
+          !strcmp(suffix[1], ".symbols"));
+    // In memory, the companion files passed through LoadOptions (any order).
+    const u8* subs[2] = { sc.syms, sc.sub };
+    const u64 sizes[2] = { sizeof(sc.syms), sizeof(sc.sub) };
+    LoadOptions o = {};
+    o.member = "/usr/lib/libB.dylib";
+    o.subfiles = subs;
+    o.subfile_sizes = sizes;
+    o.subfile_count = 2;
+    Program p;
+    char err[256];
+    if (program_open_buffer(&p, sc.main, sizeof(sc.main), "cache", err, sizeof(err), &o)) {
+        check_split_libB(&p);
+        program_close(&p);
+    } else {
+        CHECKF(false, "split cache: %s", err);
+    }
+    // Without the sub-caches the image still loads, with a warning about its data segment.
+    o.subfile_count = 0;
+    if (program_open_buffer(&p, sc.main, sizeof(sc.main), "cache", err, sizeof(err), &o)) {
+        CHECK(strstr(p.img.warnings, "not in the cache files") != nullptr);
+        program_close(&p);
+    }
+    // From disk: program_open maps <cache>.01 and <cache>.symbols itself.
+    const char* names[3] = { "dyld_shared_cache_x86_64", "dyld_shared_cache_x86_64.01", "dyld_shared_cache_x86_64.symbols" };
+    const u8* datas[3] = { sc.main, sc.sub, sc.syms };
+    const size_t lens[3] = { sizeof(sc.main), sizeof(sc.sub), sizeof(sc.syms) };
+    char path[1024];
+    for (u32 i = 0; i < 3; ++i)
+        if (FILE* f = fopen(fixture_path(names[i], path, sizeof(path)), "wb")) { fwrite(datas[i], 1, lens[i], f); fclose(f); }
+    wchar_t w[1024];
+    wide_from_utf8(w, 1024, fixture_path(names[0], path, sizeof(path)));
+    LoadOptions o2 = {};
+    o2.member = "libB.dylib";
+    if (program_open(&p, w, err, sizeof(err), &o2)) {
+        CHECK(p.subfile_count == 2);
+        check_split_libB(&p);
+        program_close(&p);
+    } else {
+        CHECKF(false, "split cache from disk: %s", err);
+    }
+    const char* env = getenv("PG_MACHO_FUZZ");
+    const u32 crashes = fuzz_split_cache(env ? (u32)strtoul(env, nullptr, 10) : 300);
+    CHECKF(crashes == 0, "%u split cache fuzz crashes", crashes);
+}
+
 // ---- mutation fuzzing of the Mach-O fixtures ----
 
 static u64 xorshift(u64* s) {
@@ -550,4 +769,32 @@ TEST(test_macho_fuzz, "macho fuzz") {
     const char* env = getenv("PG_MACHO_FUZZ");
     const u32 crashes = macho_fuzz(env ? (u32)strtoul(env, nullptr, 10) : 150, 20261201);
     CHECKF(crashes == 0, "%u Mach-O fuzz crashes", crashes);
+}
+
+// dSYM next to a stripped binary: attached when its LC_UUID matches (names of stripped static functions, line
+// info), ignored when it belongs to another build.
+TEST(test_macho_dsym, "macho dSYM") {
+    char path[1024];
+    wchar_t w[1024];
+    Program p;
+    char err[256];
+    wide_from_utf8(w, 1024, fixture_path("macho_dsym_x64.stripped", path, sizeof(path)));
+    if (!program_open(&p, w, err, sizeof(err))) { CHECKF(false, "dsym: %s", err); return; }
+    NmSym nm[256];
+    const u32 nn = nm_load("macho_dsym_x64.nm.txt", nm, 256);
+    CHECKF(p.dwarf && strstr(p.debug_path, ".dSYM"), "dSYM not attached (%s)", p.debug_path);
+    const NmSym* helper = nm_find(nm, nn, "_fx_static_helper");
+    const NmSym* loop = nm_find(nm, nn, "_fx_loop");
+    if (helper && loop) {
+        const Symbol* s = program_symbol_at(&p, image_rva(&p.img, helper->va));
+        CHECKF(s && !strcmp(s->name, "fx_static_helper"), "static function named from the dSYM (%s)", s ? s->name : "-");
+        const char* file = nullptr;
+        u32 line = 0;
+        CHECK(program_line_at(&p, image_rva(&p.img, loop->va), &file, &line) && file && strstr(file, "macho_basic.c") && line > 0);
+    }
+    program_close(&p);
+    wide_from_utf8(w, 1024, fixture_path("macho_dsym_x64_other.stripped", path, sizeof(path)));
+    if (!program_open(&p, w, err, sizeof(err))) { CHECKF(false, "dsym other: %s", err); return; }
+    CHECKF(!p.dwarf && !p.debug_path[0], "stale dSYM attached: %s", p.debug_path);
+    program_close(&p);
 }

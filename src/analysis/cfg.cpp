@@ -198,10 +198,12 @@ static u32 user_owner(Builder* b, const u32* owner, u32 bi, u32 nseeded) {
     return NONE;
 }
 
+namespace {
 struct SortKey {
     u64 key;
     u32 index;
 };
+}  // namespace
 
 // Every block gets an owner: functions claim in address order, then .pdata chunks go to their root function and
 // whatever is left becomes an orphan function. Returns the owner per (start-sorted) block, indices into b->funcs.

@@ -13,6 +13,7 @@
 
 static constexpr i32 UNKNOWN = 0x7FFFFFFF;
 
+namespace {
 struct SpState {
     i32 sp;                 // stack pointer - entry sp, UNKNOWN if lost
     i32 fp;                 // frame register - entry sp, UNKNOWN if not established
@@ -27,6 +28,7 @@ struct FrameCtx {
     Vec<SpState> in;        // per block of the function (index - first_block)
     Vec<u32> work;
 };
+}  // namespace
 
 // x64 UNWIND_INFO: pushed registers, allocation, frame register / offset.
 static void unwind_frame(const Image* img, Rva unwind, Frame* fr, u8* frame_reg, i32* frame_off) {

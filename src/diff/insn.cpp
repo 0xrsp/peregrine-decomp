@@ -4,7 +4,9 @@
 #include <Zydis.h>
 #include <string.h>
 
+namespace {
 struct Decoders { ZydisDecoder d32, d64, d16; };
+}   // namespace
 
 static const Decoders& decoders() {
     static const Decoders s = [] {

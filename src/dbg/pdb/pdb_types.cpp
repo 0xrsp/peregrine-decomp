@@ -17,12 +17,14 @@ static bool is_intro(u16 attr) {
     return mprop == 4 || mprop == 6;
 }
 
+namespace {
 struct TypeBuild {
     Pdb* pdb;
     PdbTypeTable* t;
     Vec<PdbMember> members;
     Vec<u32> refs;
 };
+}
 
 // One field-list entry; false when the leaf is unknown (its size can't be known: the rest of the list is dropped).
 static bool parse_member(TypeBuild* tb, Rd* r) {
@@ -209,15 +211,17 @@ static const char* unique_key(const PdbType* t) {
 }
 
 // Open-addressing index of full UDT / enum definitions by one string key (first definition wins).
-struct NameIndex {
+namespace {
+struct UdtIndex {
     u32* slots;                // type offsets (ti - begin), 0xFFFFFFFF = empty
     u32 cap;
     bool unique;               // keyed by unique name (else by plain name)
 };
+}
 
-static const char* index_key(const NameIndex* x, const PdbType* t) { return x->unique ? unique_key(t) : t->name; }
+static const char* index_key(const UdtIndex* x, const PdbType* t) { return x->unique ? unique_key(t) : t->name; }
 
-static void index_put(NameIndex* x, const PdbTypeTable* t, u32 i) {
+static void index_put(UdtIndex* x, const PdbTypeTable* t, u32 i) {
     const PdbType* ty = &t->types[i];
     const char* key = index_key(x, ty);
     if (!key || !key[0]) return;
@@ -230,7 +234,7 @@ static void index_put(NameIndex* x, const PdbTypeTable* t, u32 i) {
     x->slots[h] = i;
 }
 
-static u32 index_get(const NameIndex* x, const PdbTypeTable* t, const char* key, bool is_enum) {
+static u32 index_get(const UdtIndex* x, const PdbTypeTable* t, const char* key, bool is_enum) {
     if (!key || !key[0]) return 0xFFFFFFFFu;
     u32 h = hash_str(key) & (x->cap - 1);
     while (x->slots[h] != 0xFFFFFFFFu) {
@@ -254,8 +258,8 @@ static void resolve_forward_refs(PdbTypeTable* t) {
     if (!defs) return;
     u32 cap = 64;
     while (cap < defs * 2) cap *= 2;
-    NameIndex by_unique = { (u32*)malloc((size_t)cap * 4), cap, true };
-    NameIndex by_name = { (u32*)malloc((size_t)cap * 4), cap, false };
+    UdtIndex by_unique = { (u32*)malloc((size_t)cap * 4), cap, true };
+    UdtIndex by_name = { (u32*)malloc((size_t)cap * 4), cap, false };
     if (by_unique.slots && by_name.slots) {
         memset(by_unique.slots, 0xFF, (size_t)cap * 4);
         memset(by_name.slots, 0xFF, (size_t)cap * 4);
@@ -445,11 +449,13 @@ u64 pdb_type_size(const Pdb* pdb, u32 ti) { return type_size(pdb, ti, 0); }
 
 // ---- names (LLVM's TypeNameComputer spelling, so tests can compare with llvm-pdbutil) ----------------------
 
+namespace {
 struct NameOut {
     char* buf;
     u32 cap, len;
     u32 steps;         // recursion budget: cyclic or fan-out-heavy type graphs (malformed input) stay linear
 };
+}
 
 static void put(NameOut* o, const char* s) {
     while (*s && o->len + 1 < o->cap) o->buf[o->len++] = *s++;

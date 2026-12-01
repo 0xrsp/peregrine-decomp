@@ -1,4 +1,5 @@
 #include "app/listing.h"
+#include "app/stack_names.h"
 #include "db/db_types.h"
 #include "core/vec.h"
 #include <math.h>
@@ -762,6 +763,7 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
     const bool equates = db && !fmt->no_equates && db->tables[UT_EQUATE].count &&
                          db_lower_bound(db, UT_EQUATE, insn) < db->tables[UT_EQUATE].count &&
                          db->tables[UT_EQUATE].data[db_lower_bound(db, UT_EQUATE, insn)].rva == insn;
+    const bool stack_vars = db && !fmt->no_equates && db->tables[UT_STACKVAR].count;
     u8 operand = 0;
     int depth = 0;
     const Image* img = &a->prog->img;
@@ -810,7 +812,12 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
             if (ref != RVA_NONE && img->base == 0 && v < 0x100) ref = RVA_NONE;     // small constants in raw images
             char eq[128];
             const char* name = equates ? db_equate_for(db, insn, operand, v, v > 0xFFFFFFFFull ? 8 : 4, eq, sizeof(eq)) : nullptr;
-            if (name) put(t, name, (u32)strlen(name), LT_NUM, RVA_NONE);
+            const char* slot = !name && depth > 0 && stack_vars ? stack_operand_name(db, a, insn, operand, eq, sizeof(eq)) : nullptr;
+            if (slot) {
+                // [rbp-0x10] -> [rbp+name]: the name stands for the whole displacement.
+                if (t->len && t->text[t->len - 1] == '-') t->text[t->len - 1] = '+';
+                put(t, slot, (u32)strlen(slot), LT_LABEL, RVA_NONE);
+            } else if (name) put(t, name, (u32)strlen(name), LT_NUM, RVA_NONE);
             else put(t, s + i, j - i, LT_NUM, ref);
             if (t->tok_count > tok_before) {
                 t->toks[t->tok_count - 1].operand = operand;

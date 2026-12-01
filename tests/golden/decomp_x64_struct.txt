@@ -1,0 +1,20 @@
+# decomp_x64_o2.exe: decompile dc_struct
+struct struct_1 {
+    int field_0;
+    char field_4;
+    char gap_5[3];
+    __int16 field_8;
+    char field_A;
+    char gap_B[5];
+    __int64 field_10;
+};
+
+__int64 dc_struct(struct struct_1 * r, int add)
+{
+    __int64 v1;
+
+    v1 = (__int64)add + r->field_10;
+    r->field_10 = v1;
+    r->field_4 = r->field_4 | 4;
+    return (__int64)r->field_A + ((__int64)r->field_8 + (__int64)r->field_0 + v1);
+}

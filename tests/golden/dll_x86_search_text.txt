@@ -1,0 +1,4 @@
+# dll_x86_o2.dll: search-text fx_exported --encoding ascii --limit 10
+0000000010012EAF  ascii    11  66 78 5F 65 78 70 6F 72 74 65 64  "fx_exported"
+0000000010012EBF  ascii    11  66 78 5F 65 78 70 6F 72 74 65 64  "fx_exported"
+2 hits

@@ -6,11 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct SearchFx {
     Program p;
     Analysis a;
     bool ok;
 };
+}  // namespace
 
 static bool search_fx_open(SearchFx* fx, const char* file) {
     *fx = {};
@@ -161,12 +163,14 @@ TEST(test_search_fixture_bytes_text, "search: bytes + text on fixture") {
     search_fx_close(&fx);
 }
 
+namespace {
 struct ReCase {
     const char* re;
     const char* text;
     int b, e;               // expected match, -1 = none
     u8 flags;
 };
+}  // namespace
 
 TEST(test_search_regex, "search: regex engine") {
     static const ReCase cases[] = {

@@ -5,12 +5,14 @@
 #include <stdio.h>
 #include <string.h>
 
+namespace {
 struct DepthFx {
     Program p;
     Analysis a;
     MapFile map;
     bool ok;
 };
+}  // namespace
 
 static bool depth_open(DepthFx* fx, const char* file) {
     *fx = {};

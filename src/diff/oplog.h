@@ -29,5 +29,5 @@ struct OpMerge {
 bool oplog_merge(const AnnOp* a, u32 na, const AnnOp* b, u32 nb, OpMerge* out);
 void oplog_merge_free(OpMerge* m);
 // Final value per (rva, kind) after replaying `ops` in order: the last op of each key, sorted by (rva, kind).
-// Removed annotations (value null) are dropped. Returns the count written to `out` (room for n).
-u32 oplog_final_state(const AnnOp* ops, u32 n, AnnOp* out);
+// Removed annotations (value null) are dropped unless keep_removed. Returns the count written to `out` (room for n).
+u32 oplog_final_state(const AnnOp* ops, u32 n, AnnOp* out, bool keep_removed = false);

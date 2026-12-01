@@ -11,12 +11,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct Loaded {
     Program p;
     Analysis a;
     ProcFile procs;
     bool ok;
 };
+}  // namespace
 
 static bool load_fixture(Loaded* l, const char* exe) {
     *l = {};
@@ -122,7 +124,9 @@ static void opt_pair(const char* fa, const char* fb, f32 min_precision, f32 min_
     if (!load_fixture(&la, fa)) return;
     if (!load_fixture(&lb, fb)) { unload(&la); return; }
     DiffResult r;
-    CHECK(diff_run(&r, &la.a, &lb.a, nullptr));
+    DiffOptions opt = {};
+    opt.ignore_names = true;      // PDB names would make this trivial: measure the structural matching
+    CHECK(diff_run(&r, &la.a, &lb.a, &opt));
     const MatchScore all = score_matches(&r, &la, &lb, false);
     const MatchScore user = score_matches(&r, &la, &lb, true);
     printf("  %-14s vs %-14s funcs %u / %u  matched %u (changed %u)  precision %5.1f%%  recall %5.1f%% (%u names)  "
@@ -155,7 +159,9 @@ static void version_pair(const char* fa, const char* fb) {
     if (!load_fixture(&la, fa)) return;
     if (!load_fixture(&lb, fb)) { unload(&la); return; }
     DiffResult r;
-    CHECK(diff_run(&r, &la.a, &lb.a, nullptr));
+    DiffOptions opt = {};
+    opt.ignore_names = true;
+    CHECK(diff_run(&r, &la.a, &lb.a, &opt));
     const char* changed[] = { "fx_change_const", "fx_change_branch", "fx_change_loop", "main" };
     const char* removed[] = { "fx_old_crc", "fx_old_print" };
     const char* added[] = { "fx_new_sort", "fx_new_mean" };

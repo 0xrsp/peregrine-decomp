@@ -115,4 +115,9 @@ if(PG_GO)
     pg_go_fixture(go_linux_amd64 linux amd64 elf)
     pg_go_fixture(go_linux_386 linux 386 elf)
     pg_go_fixture(go_windows_amd64 windows amd64 exe)
+    # Go's DWARF is zlib-compressed; an uncompressed copy exercises the DWARF reader on a real producer.
+    add_custom_command(OUTPUT ${FIXTURE_DIR}/go_linux_amd64_plain.elf
+        COMMAND ${PG_OBJCOPY} --decompress-debug-sections ${FIXTURE_DIR}/go_linux_amd64.elf ${FIXTURE_DIR}/go_linux_amd64_plain.elf
+        DEPENDS ${FIXTURE_DIR}/go_linux_amd64.elf VERBATIM)
+    list(APPEND FIXTURE_OUTPUTS ${FIXTURE_DIR}/go_linux_amd64_plain.elf)
 endif()

@@ -295,8 +295,8 @@ static void parse_lsda(Build* b, CfiFde* f) {
     const DwSection* s = &b->secs->sec[DWS_EXCEPT_TABLE];
     if (!s->data || f->lsda < s->addr || f->lsda - s->addr >= s->size) return;
     const u64 off = f->lsda - s->addr;
-    // Several FDEs (e.g. hot / cold parts) may share one LSDA.
-    for (u32 i = 0; i < b->lsdas.count; ++i)
+    // Neighbouring FDEs may share one LSDA (a duplicate further away is just parsed twice).
+    for (u32 i = b->lsdas.count > 8 ? b->lsdas.count - 8 : 0; i < b->lsdas.count; ++i)
         if (b->lsdas.data[i].addr == f->lsda) { f->lsda_id = i; return; }
     Cur c = cur_make(s->data + off, s->size - off);
     EncCtx x = make_ctx(b, s, b->cies.data[f->cie].addr_size);

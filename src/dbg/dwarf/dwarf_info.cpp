@@ -51,6 +51,25 @@ static bool strmap_grow(StrMap* m) {
     return true;
 }
 
+// Open-addressing u64 -> u32 map (strings, abbreviation sets, line tables share it with distinct key ranges).
+bool dw_map_get(DwBuild* b, u64 key, u32* val) {
+    const StrMap* m = &b->strmap;
+    if (!m->cap) return false;
+    for (u32 h = (u32)hash64(key + 1) & (m->cap - 1); m->keys[h]; h = (h + 1) & (m->cap - 1))
+        if (m->keys[h] == key + 1) { *val = m->vals[h]; return true; }
+    return false;
+}
+
+void dw_map_put(DwBuild* b, u64 key, u32 val) {
+    StrMap* m = &b->strmap;
+    if (m->count * 2 >= m->cap && !strmap_grow(m)) { b->oom = true; return; }
+    u32 h = (u32)hash64(key + 1) & (m->cap - 1);
+    while (m->keys[h] && m->keys[h] != key + 1) h = (h + 1) & (m->cap - 1);
+    if (!m->keys[h]) ++m->count;
+    m->keys[h] = key + 1;
+    m->vals[h] = val;
+}
+
 u32 dw_intern(DwBuild* b, const char* s, u32 len) {
     if (!len) return 0;
     if (!vec_reserve(&b->strs, b->strs.count + len + 1) || b->strs.count + (u64)len + 1 > 0xFFFFFFF0u) {
@@ -67,21 +86,14 @@ u32 dw_intern(DwBuild* b, const char* s, u32 len) {
 u32 dw_intern_sec(DwBuild* b, u8 sec, const DwarfSections* secs, u64 off) {
     const DwSection* s = &secs->sec[sec];
     if (!s->data || off >= s->size) return 0;
-    const u64 key = ((u64)(sec + 1) << 56 | (u64)(b->dwo_index & 0xFF) << 48 | (off & 0xFFFFFFFFFFFFull)) + 1;
-    StrMap* m = &b->strmap;
-    if (m->count * 2 >= m->cap && !strmap_grow(m)) { b->oom = true; return 0; }
-    u32 h = (u32)hash64(key) & (m->cap - 1);
-    while (m->keys[h]) {
-        if (m->keys[h] == key) return m->vals[h];
-        h = (h + 1) & (m->cap - 1);
-    }
+    const u64 key = (u64)(sec + 1) << 56 | (u64)(b->dwo_index & 0xFF) << 48 | (off & 0xFFFFFFFFFFFFull);
+    u32 v;
+    if (dw_map_get(b, key, &v)) return v;
     const u8* p = s->data + off;
     const u8* nul = (const u8*)memchr(p, 0, (size_t)(s->size - off));
     const u32 len = nul ? (u32)(nul - p) : 0;
-    const u32 v = dw_intern(b, (const char*)p, len);
-    m->keys[h] = key;
-    m->vals[h] = v;
-    ++m->count;
+    v = dw_intern(b, (const char*)p, len);
+    dw_map_put(b, key, v);
     return v;
 }
 
@@ -115,8 +127,9 @@ u32 dw_attr_str(DwBuild* b, const Unit* u, const Attr* a) {
 
 // Returns the AbbrevSet index for the table at `off`, parsing it on first use; DW_NONE if unreadable.
 static u32 abbrev_set(DwBuild* b, const DwarfSections* secs, u64 off) {
-    for (u32 i = b->abbrev_sets.count; i-- > 0;)
-        if (b->abbrev_sets.data[i].offset == off && b->abbrev_sets.data[i].secs == secs) return i;
+    const u64 key = DW_MAP_ABBREV | (u64)(b->dwo_index & 0xFF) << 48 | (off & 0xFFFFFFFFFFFFull);
+    u32 cached;
+    if (dw_map_get(b, key, &cached)) return cached;
     const DwSection* s = &secs->sec[DWS_ABBREV];
     if (!s->data || off >= s->size) return DW_NONE;
     Cur c = cur_make(s->data + off, s->size - off);
@@ -153,6 +166,7 @@ static u32 abbrev_set(DwBuild* b, const DwarfSections* secs, u64 off) {
         });
     }
     if (!vec_push(&b->abbrev_sets, set)) { b->oom = true; return DW_NONE; }
+    dw_map_put(b, key, b->abbrev_sets.count - 1);
     return b->abbrev_sets.count - 1;
 }
 

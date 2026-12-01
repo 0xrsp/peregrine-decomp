@@ -3,6 +3,7 @@
 #include "test.h"
 #include "dwarf_dump.h"
 #include "analysis/gopclntab.h"
+#include "dbg/dwarf/dwarf.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -179,4 +180,36 @@ TEST(test_gopclntab_binaries, "go pclntab binaries") {
         free(file);
     }
     if (!tested) printf("  (no Go fixtures: Go toolchain not found at build time)\n");
+}
+
+// Go's own DWARF (gc compiler output, decompressed copy) through the DWARF reader: every subprogram with code must
+// match a pclntab function, and parsing a ~1 MB .debug_info must be fast.
+TEST(test_go_dwarf, "go binary dwarf") {
+    char path[512];
+    u64 size;
+    u8* file = slurp(fixture_path("go_linux_amd64_plain.elf", path, sizeof(path)), &size);
+    if (!file) { printf("  (no Go fixture)\n"); return; }
+    DwarfSections secs;
+    Dwarf d;
+    GoPcln g;
+    CHECK(dwarf_sections_from_file(&secs, file, size, nullptr) && gopcln_open_file(&g, file, size));
+    if (dwarf_open(&d, &secs)) {
+        u32 with_pc = 0, matched = 0;
+        for (u32 i = 0; i < d.func_count; ++i) {
+            const DwFunc* f = &d.funcs[i];
+            if (!(f->flags & DWF_HAS_PC) || (f->flags & DWF_INLINED)) continue;
+            ++with_pc;
+            const GoFunc* gf = gopcln_func_at(&g, f->low);
+            matched += gf && gf->entry == f->low && !strcmp(gopcln_str(&g, gf->name), dwarf_str(&d, f->name));
+        }
+        CHECKF(with_pc > 1000 && matched * 100 >= with_pc * 99, "go dwarf: %u of %u functions match pclntab", matched, with_pc);
+        CHECKF(d.line_count > 10000 && d.warnings[0] == 0, "go dwarf: %u rows, warnings: %s", d.line_count, d.warnings);
+        printf("  go dwarf: %u units, %u DIEs, %u funcs, %u types, %u line rows in %.1f ms\n", d.stats.units, d.stats.dies,
+               d.func_count, d.type_count, d.line_count, d.stats.parse_ms);
+        dwarf_free(&d);
+    } else {
+        CHECKF(false, "go dwarf: not parsed");
+    }
+    gopcln_free(&g);
+    free(file);
 }

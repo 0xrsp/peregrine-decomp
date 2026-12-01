@@ -72,17 +72,23 @@ static bool read_formats(Cur* c, Fmt* fmts, u32* n) {
     return !c->bad;
 }
 
+static u64 cache_key(const DwBuild* b, u64 offset) {
+    return DW_MAP_LINE | (u64)(b->dwo_index & 0xFF) << 48 | (offset & 0xFFFFFFFFFFFFull);
+}
+
 static u32 cached(DwBuild* b, Unit* u, u64 offset) {
-    for (u32 i = b->line_cache.count; i-- > 0;) {
-        const LineCache* lc = &b->line_cache.data[i];
-        if (lc->offset == offset && lc->secs == u->secs) {
-            u->first_file = lc->first_file;
-            u->file_count = lc->file_count;
-            u->files_zero_based = lc->zero_based;
-            return i;
-        }
-    }
-    return DW_NONE;
+    u32 i;
+    if (!dw_map_get(b, cache_key(b, offset), &i) || i >= b->line_cache.count) return DW_NONE;
+    const LineCache* lc = &b->line_cache.data[i];
+    u->first_file = lc->first_file;
+    u->file_count = lc->file_count;
+    u->files_zero_based = lc->zero_based;
+    return i;
+}
+
+static void cache_put(DwBuild* b, const LineCache* lc) {
+    if (!vec_push(&b->line_cache, *lc)) { b->oom = true; return; }
+    dw_map_put(b, cache_key(b, lc->offset), b->line_cache.count - 1);
 }
 
 void dw_line_table(DwBuild* b, Unit* u, u64 offset, u32 comp_dir) {
@@ -177,7 +183,7 @@ void dw_line_table(DwBuild* b, Unit* u, u64 offset, u32 comp_dir) {
     if (c.bad) dw_warn(b->d, "bad line table file list at 0x%llx", (unsigned long long)offset);
     if (prog < c.p || prog > c.end || line_range == 0) {
         vec_free(&dirs);
-        vec_push(&b->line_cache, lc);
+        cache_put(b, &lc);
         return;
     }
 
@@ -269,7 +275,7 @@ void dw_line_table(DwBuild* b, Unit* u, u64 offset, u32 comp_dir) {
     b->lines.count = seq_start;                         // drop an unterminated sequence
     lc.file_count = u->file_count;
     vec_free(&dirs);
-    vec_push(&b->line_cache, lc);
+    cache_put(b, &lc);
 }
 
 // Orders sequences by start address; rows keep their program order inside each sequence.

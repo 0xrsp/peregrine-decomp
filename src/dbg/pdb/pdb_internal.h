@@ -97,6 +97,16 @@ template <class T> inline bool pdb_finish(Arena* a, Vec<T>* v, T** out, u32* cou
     return true;
 }
 
+constexpr u32 PDB_STREAM_INFO = 1, PDB_STREAM_TPI = 2, PDB_STREAM_DBI = 3, PDB_STREAM_IPI = 4;
+
+struct PdbDbiStreams { u16 global, publics, symrecs; };     // from the DBI header (0xFFFF = none)
+
+// Fixed streams (pdb_dbi.cpp).
+bool pdb_parse_info(Pdb* pdb, char* err, u32 err_cap);
+void pdb_parse_names(Pdb* pdb);
+bool pdb_parse_dbi(Pdb* pdb, PdbDbiStreams* out);           // a missing DBI only warns (type-server PDBs)
+void pdb_parse_publics_globals(PdbBuild* b, const PdbDbiStreams* s);
+
 // Per-module parsers (pdb_syms.cpp, pdb_lines.cpp) and the type streams (pdb_types.cpp).
 void pdb_parse_module_symbols(PdbBuild* b, u32 module, const u8* data, u32 size);
 void pdb_parse_module_lines(PdbBuild* b, u32 module, const u8* data, u32 size);

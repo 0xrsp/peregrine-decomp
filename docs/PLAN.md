@@ -644,6 +644,12 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
   MSVC demangler, PE extras (resources, Rich header, overlay, Authenticode, TE, CLR flag).
+  PDB reader done (2026-12-01, `src/dbg/pdb/`): MSF 7.00 (2.00 rejected), info / DBI / OMAP / section headers,
+  publics + globals, module symbols (procs, frames, locals + def-ranges, blocks, inline sites, thunks, labels,
+  data, UDTs, constants), C13 lines + inlinee lines, TPI / IPI into flat tables (`PdbType` / `PdbMember`, fields
+  per leaf in `pdb.h`; conversion into `types/` still to do), RSDS lookup (image dir, embedded path, local
+  `_NT_SYMBOL_PATH` dirs + symbol-store caches), program symbols (`SYM_PDB`) + seeds (`FN_PDB`) + PDB noreturn
+  procs. Cross-checked against `llvm-pdbutil` (§14). Still open: CLI / MCP commands for lines / locals / types.
 - **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
   caller / callee trees.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
@@ -733,6 +739,13 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+- PDB: identical-code folding puts several `S_GPROC32` at one address (lookups must allow duplicates). Compiler
+  (type-server) PDBs of static libs have no DBI stream. Publics in section 0 are absolute (`__guard_flags`).
+  Line numbers 0xFEEFEE / 0xF00F00 are "always / never step into" (`ASI` / `NSI` in `llvm-pdbutil`). A C forward
+  reference (no unique name) must resolve to a C++ definition that has one. `S_FILESTATIC` carries def-ranges like
+  `S_LOCAL`; recent MSVC adds `S_REGREL32_INDIR`, `S_DEFRANGE_REGISTER_REL_INDIR` and the undocumented
+  `S_DEFRANGE_{CONSTVAL,GLOBALSYM}_ON_ENTRY` (0x117F / 0x1180). MSVC cuts type names > 4 KB and appends an MD5.
+  The authoritative CodeView constant list is in the LLVM install: `include/llvm/DebugInfo/CodeView/*.def`.
 
 ## 11. Testing
 
@@ -805,6 +818,13 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
+- 2026-12-01 — **PDB is parsed eagerly** into flat tables in the `Pdb`'s own arena (strings point into stream
+  bytes; consecutive-block streams are used straight from the mapping). `program_open` loads the matching PDB
+  unless `LoadOptions.no_debug_info` (`program_open_buffer` never does); the fixture accuracy table measures the
+  analysis alone, `tests/test_pdb.cpp` measures it with PDB seeds. Symbol names per address: procedure (undecorated)
+  > data > thunk > public (x86 C decoration stripped, C++ names stay decorated until the demangler exists). Seeds:
+  procedures + function publics (`FN_PDB`); never-returning procedures join the noreturn set. Inline-site lines are
+  decoded with clang's annotation semantics (MSVC separated-code ranges not verified).
 
 ## 13. Open questions
 
@@ -862,3 +882,19 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M4 PDB reader (2026-12-01, release, warm cache)
+
+| PDB | Size | Load (all tables) | Breakdown | Contents |
+|---|---|---|---|---|
+| fixture `cpp_x86_o2.pdb` (lld) | 4.1 MB | 4.0 ms | modules 1.6, types 1.1, publics 0.8 | 254 modules, 839 procs, 12 852 lines, 11 672 types, 5 347 ids |
+| `obs64.pdb` (MSVC, local install) | 45 MB | 110 ms | modules 38, types 51, publics 16, DBI 5 | 417 modules, 23 181 procs, 113 k locals, 67 716 lines, 222 031 types, 54 269 ids |
+
+Single-threaded, eager; well inside the "< 2 s for a 50 MB binary" target, so no per-module parallelism yet.
+Cross-checked against `llvm-pdbutil dump` on 5 fixture PDBs (`tests/fixtures/pdb.cmake`) and on `obs64.pdb`
+(`PG_PDB_XCHECK`): identical counts of every symbol record kind, all procedures (address, size, name, noreturn),
+publics, globals, modules, every type / id record (leaf, UDT names, forward-ref targets, sizes, member counts,
+argument type names) and every line / inlinee-line entry. Function recall with PDB seeds: 100 % on all 11
+fixtures (vs 78.8–98 % without) and on obs64.exe (12 664 functions instead of 9 037; analysis 409 ms + 119 ms PDB
+load). Fuzzing: 25 000 mutated fixture PDBs (stream-targeted u32 / interesting values, superblock, random bytes,
+truncation), 0 crashes. System DLLs without local PDBs open and analyse as before.

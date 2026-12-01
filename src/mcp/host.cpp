@@ -1,0 +1,290 @@
+// Named-pipe MCP host (one thread per client, messages executed through the front end's with_ctx) and the
+// stdio <-> pipe bridge used by `peregrine-cli mcp --attach`.
+#include "mcp/host.h"
+#include <windows.h>
+#include <sddl.h>
+#include <stdio.h>
+#include <string.h>
+
+#pragma comment(lib, "advapi32.lib")
+
+static constexpr u32 MAX_CLIENTS = 16;
+static constexpr u32 PIPE_BUF = 64 * 1024;
+static const char* FLUSH_ID = "peregrine-bridge-flush";
+
+struct HostClient {
+    HANDLE pipe;
+    HANDLE thread;
+};
+
+static McpHostCallbacks s_cb;
+static HANDLE s_listener;
+static volatile LONG s_stop;
+static wchar_t s_pipe[128];
+static PSECURITY_DESCRIPTOR s_sd;
+static SRWLOCK s_lock = SRWLOCK_INIT;
+static HostClient s_clients[MAX_CLIENTS];
+static volatile LONG s_active;
+
+// Pipe access for the current user only (plus PIPE_REJECT_REMOTE_CLIENTS).
+static bool make_security(SECURITY_ATTRIBUTES* sa) {
+    if (!s_sd) {
+        HANDLE tok = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+        u8 buf[512];
+        DWORD n = 0;
+        const bool ok = GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &n);
+        CloseHandle(tok);
+        if (!ok) return false;
+        wchar_t* sid = nullptr;
+        if (!ConvertSidToStringSidW(((TOKEN_USER*)buf)->User.Sid, &sid)) return false;
+        wchar_t sddl[256];
+        _snwprintf_s(sddl, ARRAY_COUNT(sddl), _TRUNCATE, L"D:P(A;;GA;;;%s)", sid);
+        LocalFree(sid);
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &s_sd, nullptr)) return false;
+    }
+    sa->nLength = sizeof(*sa);
+    sa->lpSecurityDescriptor = s_sd;
+    sa->bInheritHandle = FALSE;
+    return true;
+}
+
+struct HostJob {
+    McpServer* server;
+    const char* line;
+    u32 len;
+    Vec<char>* out;
+};
+
+static void run_job(CmdCtx* ctx, void* arg) {
+    HostJob* j = (HostJob*)arg;
+    j->server->ctx = ctx;
+    mcp_handle(j->server, j->line, j->len, j->out);
+}
+
+struct ClientState {
+    McpServer server;
+    HANDLE pipe;
+    Vec<char> reply;
+};
+
+static void client_line(void* user, const char* line, u32 len) {
+    ClientState* st = (ClientState*)user;
+    st->reply.count = 0;
+    HostJob job = { &st->server, line, len, &st->reply };
+    s_cb.with_ctx(s_cb.user, run_job, &job);
+    if (st->reply.count) write_all(st->pipe, st->reply.data, st->reply.count);
+}
+
+static DWORD WINAPI client_thread(void* arg) {
+    HostClient* c = (HostClient*)arg;
+    ClientState st = {};
+    mcp_init(&st.server, nullptr);
+    st.pipe = c->pipe;
+    InterlockedIncrement(&s_active);
+    read_lines(c->pipe, client_line, &st);
+    vec_free(&st.reply);
+    FlushFileBuffers(c->pipe);
+    DisconnectNamedPipe(c->pipe);
+    AcquireSRWLockExclusive(&s_lock);
+    CloseHandle(c->pipe);
+    c->pipe = nullptr;
+    ReleaseSRWLockExclusive(&s_lock);
+    InterlockedDecrement(&s_active);
+    return 0;
+}
+
+static DWORD WINAPI listener_thread(void*) {
+    SECURITY_ATTRIBUTES sa;
+    const bool secure = make_security(&sa);
+    while (!s_stop) {
+        HANDLE p = CreateNamedPipeW(s_pipe, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                    PIPE_UNLIMITED_INSTANCES, PIPE_BUF, PIPE_BUF, 0, secure ? &sa : nullptr);
+        if (p == INVALID_HANDLE_VALUE) break;
+        const bool connected = ConnectNamedPipe(p, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
+        if (s_stop || !connected) {
+            CloseHandle(p);
+            continue;
+        }
+        HostClient* slot = nullptr;
+        AcquireSRWLockExclusive(&s_lock);
+        for (u32 i = 0; i < MAX_CLIENTS && !slot; ++i) {
+            HostClient* c = &s_clients[i];
+            if (c->thread && !c->pipe) {        // finished: reuse the slot
+                WaitForSingleObject(c->thread, INFINITE);
+                CloseHandle(c->thread);
+                c->thread = nullptr;
+            }
+            if (!c->thread) slot = c;
+        }
+        if (slot) {
+            slot->pipe = p;
+            slot->thread = CreateThread(nullptr, 0, client_thread, slot, 0, nullptr);
+            if (!slot->thread) {
+                slot->pipe = nullptr;
+                CloseHandle(p);
+            }
+        } else {
+            CloseHandle(p);                     // too many clients
+        }
+        ReleaseSRWLockExclusive(&s_lock);
+    }
+    return 0;
+}
+
+bool mcp_host_start(const McpHostCallbacks* cb, char* pipe_name, u32 cap) {
+    if (s_listener || !cb || !cb->with_ctx) return false;
+    s_cb = *cb;
+    s_stop = 0;
+    _snwprintf_s(s_pipe, ARRAY_COUNT(s_pipe), _TRUNCATE, L"\\\\.\\pipe\\peregrine-mcp-%lu", GetCurrentProcessId());
+    if (pipe_name) utf8_from_wide(pipe_name, cap, s_pipe);
+    s_listener = CreateThread(nullptr, 0, listener_thread, nullptr, 0, nullptr);
+    return s_listener != nullptr;
+}
+
+void mcp_host_stop() {
+    if (!s_listener) return;
+    InterlockedExchange(&s_stop, 1);
+    // Unblock ConnectNamedPipe with a throwaway connection.
+    HANDLE h = CreateFileW(s_pipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    WaitForSingleObject(s_listener, INFINITE);
+    CloseHandle(s_listener);
+    s_listener = nullptr;
+    for (u32 i = 0; i < MAX_CLIENTS; ++i) {
+        HostClient* c = &s_clients[i];
+        if (!c->thread) continue;
+        AcquireSRWLockExclusive(&s_lock);
+        if (c->pipe) CancelSynchronousIo(c->thread);
+        ReleaseSRWLockExclusive(&s_lock);
+        if (WaitForSingleObject(c->thread, 2000) != WAIT_OBJECT_0) {   // a request still running: retry once
+            CancelSynchronousIo(c->thread);
+            WaitForSingleObject(c->thread, INFINITE);
+        }
+        CloseHandle(c->thread);
+        c->thread = nullptr;
+    }
+}
+
+u32 mcp_host_clients() {
+    return (u32)s_active;
+}
+
+// ---- bridge ----------------------------------------------------------------------------------------
+
+// Overlapped I/O on the pipe: one thread reads replies while the other writes requests (synchronous handles
+// would serialize the two and deadlock).
+static bool pipe_io(HANDLE pipe, void* buf, u32 len, bool write, HANDLE event, u32* done) {
+    OVERLAPPED ov = {};
+    ov.hEvent = event;
+    DWORD n = 0;
+    BOOL ok = write ? WriteFile(pipe, buf, len, &n, &ov) : ReadFile(pipe, buf, len, &n, &ov);
+    if (!ok && GetLastError() == ERROR_IO_PENDING) ok = GetOverlappedResult(pipe, &ov, &n, TRUE);
+    *done = n;
+    return ok && (n || write);
+}
+
+struct Bridge {
+    HANDLE pipe;
+    HANDLE out;
+    HANDLE in_thread;           // to cancel the stdin read when the pipe closes
+    HANDLE write_event;
+    volatile LONG flushing;
+    volatile LONG finished;
+};
+
+static DWORD WINAPI bridge_reader(void* arg) {
+    Bridge* b = (Bridge*)arg;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    Vec<char> line = {};
+    char buf[PIPE_BUF];
+    bool flushed = false;
+    while (!flushed) {
+        u32 n = 0;
+        if (!pipe_io(b->pipe, buf, sizeof(buf), false, ev, &n)) break;
+        for (u32 i = 0; i < n && !flushed; ++i) {
+            vec_push(&line, buf[i]);
+            if (buf[i] != '\n' || !vec_reserve(&line, line.count + 1)) continue;
+            line.data[line.count] = 0;
+            if (strstr(line.data, FLUSH_ID)) flushed = true;
+            else write_all(b->out, line.data, line.count);
+            line.count = 0;
+        }
+    }
+    vec_free(&line);
+    CloseHandle(ev);
+    InterlockedExchange(&b->finished, 1);
+    if (!flushed && b->in_thread) CancelSynchronousIo(b->in_thread);    // host went away: stop reading stdin
+    return 0;
+}
+
+static void bridge_line(void* user, const char* line, u32 len) {
+    Bridge* b = (Bridge*)user;
+    if (b->finished) return;
+    u32 n;
+    if (len) pipe_io(b->pipe, (void*)line, len, true, b->write_event, &n);
+    pipe_io(b->pipe, (void*)"\n", 1, true, b->write_event, &n);
+}
+
+int mcp_bridge(void* in, void* out, const wchar_t* pipe_path) {
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    for (u32 tries = 0; tries < 20; ++tries) {
+        pipe = CreateFileW(pipe_path, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) break;
+        WaitNamedPipeW(pipe_path, 500);
+    }
+    if (pipe == INVALID_HANDLE_VALUE) {
+        fprintf(stderr, "peregrine: can't connect to %ls (error %lu): is the GUI running with the MCP host on?\n", pipe_path,
+                GetLastError());
+        return 1;
+    }
+    Bridge b = {};
+    b.pipe = pipe;
+    b.out = (HANDLE)out;
+    b.write_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &b.in_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    HANDLE reader = CreateThread(nullptr, 0, bridge_reader, &b, 0, nullptr);
+    read_lines(in, bridge_line, &b);
+    // stdin closed: ask the host for a reply that comes after every pending one, then stop at it.
+    if (!b.finished) {
+        char flush[160];
+        const int n = snprintf(flush, sizeof(flush), "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"method\":\"peregrine/flush\"}", FLUSH_ID);
+        bridge_line(&b, flush, (u32)n);
+    }
+    if (reader) {
+        WaitForSingleObject(reader, INFINITE);
+        CloseHandle(reader);
+    }
+    if (b.in_thread) CloseHandle(b.in_thread);
+    CloseHandle(b.write_event);
+    CloseHandle(pipe);
+    return 0;
+}
+
+int mcp_attach(const char* target) {
+    wchar_t path[300] = {};
+    if (!target || !target[0]) {
+        WIN32_FIND_DATAW fd;
+        HANDLE f = FindFirstFileW(L"\\\\.\\pipe\\*", &fd);
+        if (f != INVALID_HANDLE_VALUE) {
+            do {
+                if (!wcsncmp(fd.cFileName, L"peregrine-mcp-", 14)) {
+                    _snwprintf_s(path, ARRAY_COUNT(path), _TRUNCATE, L"\\\\.\\pipe\\%s", fd.cFileName);
+                    break;
+                }
+            } while (FindNextFileW(f, &fd));
+            FindClose(f);
+        }
+        if (!path[0]) {
+            fprintf(stderr, "peregrine: no running Peregrine GUI with an MCP host found\n");
+            return 1;
+        }
+    } else if (target[0] >= '0' && target[0] <= '9') {
+        wchar_t pid[32];
+        wide_from_utf8(pid, ARRAY_COUNT(pid), target);
+        _snwprintf_s(path, ARRAY_COUNT(path), _TRUNCATE, L"\\\\.\\pipe\\peregrine-mcp-%s", pid);
+    } else {
+        wide_from_utf8(path, ARRAY_COUNT(path), target);
+    }
+    return mcp_bridge(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), path);
+}

@@ -22,6 +22,17 @@ bool is_noreturn_target(const Builder* b, Rva rva) {
     return lo < b->noret.count && b->noret.data[lo] == rva;
 }
 
+bool is_user_deleted(const Builder* b, Rva rva) {
+    const AnalysisOptions* o = b->opts;
+    u32 lo = 0, hi = o->deleted_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (o->deleted[mid] < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < o->deleted_count && o->deleted[lo] == rva;
+}
+
 const char* analysis_phase_name(u32 phase) {
     static const char* const names[AP_COUNT] = { "idle", "discovering code", "building functions", "cross references",
                                                  "strings", "done" };
@@ -57,7 +68,8 @@ static bool same(const Vec<Rva>& x, const Vec<Rva>& y) {
     return x.count == y.count && (!x.count || !memcmp(x.data, y.data, (size_t)x.count * sizeof(Rva)));
 }
 
-bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress) {
+bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, const AnalysisOptions* opts) {
+    static const AnalysisOptions no_opts = {};
     *a = {};
     a->prog = p;
     const f64 t0 = timer_now();
@@ -70,6 +82,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress) {
     b.img = &p->img;
     b.a = a;
     b.progress = progress;
+    b.opts = opts ? opts : &no_opts;
     b.bytes = a->bytes;
     collect_fixed_seeds(&b);
     collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports

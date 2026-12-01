@@ -96,6 +96,22 @@ bool find_strings(Builder* b) {
         if (cancelled(b)) return false;
     }
 
+    // User-defined strings (any segment): UTF-16 when the second byte is 0, else ASCII; at least one character.
+    for (u32 i = 0; i < b->opts->string_count; ++i) {
+        const AnalysisRange& u = b->opts->strings[i];
+        const Rva r = u.rva;
+        if (r >= img->mem_size || (b->bytes[r] & BF_STRING)) continue;
+        const u64 lim = (u64)r + (u.size ? u.size : MAX_CHARS * 2);
+        const Rva end = (Rva)(lim < img->mem_size ? lim : img->mem_size);
+        const bool wide = r + 1 < end && mem[r] && !mem[r + 1];
+        u32 n = 0;
+        if (wide) while (r + n * 2 + 1 < end && n < MAX_CHARS && (mem[r + n * 2] | mem[r + n * 2 + 1])) ++n;
+        else while (r + n < end && n < MAX_CHARS && mem[r + n]) ++n;
+        const u32 bytes = (n + 1) * (wide ? 2 : 1);
+        if (n && r + bytes <= end && !any_string(b->bytes, r, bytes) && !add_string(b, r, n, wide ? STR_UTF16 : STR_ASCII))
+            return false;
+    }
+
     StrLit* tmp = (StrLit*)malloc((size_t)(b->strings.count ? b->strings.count : 1) * sizeof(StrLit));
     if (!tmp) return false;
     radix_sort(b->strings.data, tmp, b->strings.count, [](const StrLit& s) { return s.rva; });

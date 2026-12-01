@@ -660,6 +660,14 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   + separate debug files + `.eh_frame` frames, SysV ABIs, Itanium demangler + RTTI + LSDA, GCC / clang switch
   forms, glibc / musl / POSIX type libraries, Linux syscalls; COFF `.obj` / `.lib`, ELF `.o`, `ar` archives
   with a member browser; Rust demangler, Go `pclntab`; ELF fixtures + DWARF ground truth in the tests.
+  Debug-info part done (2026-12-01, `src/dbg/dwarf/`, `src/analysis/gopclntab.*`): standalone section lookup
+  (ELF / Mach-O incl. fat / PE-MinGW, `SHF_COMPRESSED` / `.zdebug` through `dwarf_set_decompressor`), DWARF 2–5
+  reader into flat tables (units incl. type units / v4 `.debug_types` / split `.dwo`, subprograms + inlined
+  instances, variables + locations / location lists, lexical blocks, all type kinds, line tables), `.eh_frame` /
+  `.debug_frame` / `.eh_frame_hdr` + CFA interpreter + LSDA tables, `.gnu_debuglink` / build-id / dSYM lookup, Go
+  pclntab (1.2 / 1.16 / 1.18 / 1.20+) + moduledata + typelinks names. Not yet wired into `Image` / analysis seeds
+  (waits for the ELF loader); `.dwp` packages, DWARF in relocatable `.o` (relocations not applied) and
+  debuginfod: later.
 - **M10 — Mach-O + raw / firmware**: Mach-O loader (fat, chained fixups, function starts, stubs, unwind info,
   ObjC metadata + `objc_msgSend`, dSYM), Mach-O `.o` / `.a`, Darwin ABI + libSystem subset types; raw loader
   with load dialog, x86-16 real-mode decoding + segment tracking, memory map editor, base-address detection,
@@ -733,6 +741,20 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+- DWARF producers: llvm-dwarfdump prints the *linkage* name for `DW_AT_abstract_origin` / `DW_AT_specification`
+  targets; C++ constructors / destructors have concrete `C2` / `D2` DIEs whose specification is the `C4` / `D4`
+  declaration. With `-fdebug-types-section` the declarations in type units carry only `DW_AT_signature` (no
+  name): resolve through the signature. clang -gsplit-dwarf writes the absolute `.dwo` path into `DW_AT_dwo_name`.
+- Linked executables mark discarded code with address 0 (lld) or -1 / -2 tombstones in DWARF, FDEs and line
+  sequences; relocatable objects legitimately start at 0 (the readers treat 0 as dead only when the file has a
+  non-zero image base). DWARF 2 / 3 `DW_AT_bit_offset` counts from the MSB of the storage unit.
+- MinGW (MS ABI) bitfields start a new unit when the declared type changes (`struct flags` is 16 bytes there, 8 with
+  SysV). Clang emits `.debug_frame` instead of `.eh_frame` for freestanding C unless `-funwind-tables`.
+- C++ EH fixtures without a runtime: define `__cxa_*` / `__gxx_personality_v0` / `_Unwind_Resume` as asm labels;
+  C definitions let clang prove `throw` nounwind and drop the try / catch (no `.gcc_except_table`).
+- Go ≥ 1.26 keeps `moduledata` in `.go.module`, inserts fields after `types` and leaves `typelinks` empty (type
+  names would need a walk of `.go.type`); its DWARF is zlib-compressed (`SHF_COMPRESSED`); assembly functions are
+  `name.abi0` in the ELF / COFF symbol table but plain `name` in pclntab.
 
 ## 11. Testing
 
@@ -805,6 +827,18 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
+- 2026-12-01 — **Debug readers take raw sections** (`DwarfSections`: byte ranges + load addresses), found by an own
+  bounds-checked ELF / Mach-O / PE section walker in `dbg/dwarf/elf_sections.cpp`, so DWARF / CFI / Go work
+  before and independent of the format loaders, and the same code serves ELF, dSYM, MinGW PE and `.dwo` files.
+- 2026-12-01 — DWARF output = flat POD tables in one arena (`dwarf.h`), ids not pointers, names in an own string
+  pool; DIE references (types, origins, specifications, signatures, static members) are collected as fix-ups during
+  one walk and resolved by binary search over sorted DIE keys. Type records stay DWARF-shaped (kind + target +
+  side tables for members / enumerators / params / dims) for a later conversion into `types/`.
+- 2026-12-01 — Split DWARF is opened in one pass with the `.dwo` sections passed in (`dwarf_open(d, main, dwos,
+  n)`): split units take the skeleton's `.debug_addr`, base address and line table. `.dwp`: later.
+- 2026-12-01 — Compressed debug sections go through a hook (`dwarf_set_decompressor`) until inflate / zstd land.
+- 2026-12-01 — Go fixtures are built by the local Go toolchain when found (`GOTOOLCHAIN=local`, `CGO_ENABLED=0`);
+  the tests skip them otherwise. Older pclntab layouts are covered by handcrafted tables.
 
 ## 13. Open questions
 
@@ -862,3 +896,23 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M9 debug info: DWARF / CFI / Go (2026-12-01, release)
+
+Fixtures (`tests/fixtures/dwarf.cmake`): `dwarf_basic.c` / `dwarf_cpp.cpp` freestanding, x86-64 + i686 ELF
+(DWARF 2 / 3 / 4 / 5, 64-bit DWARF, `-O0` / `-O1` / `-O2`, `-fdebug-types-section` v4 + v5, `-gsplit-dwarf`), MinGW PE,
+Mach-O object, stripped binary + `--only-keep-debug` file (debuglink + build-id tree), zlib-compressed copy; Go
+1.27 hello world for linux/amd64, linux/386, windows/amd64.
+
+| Check (`peregrine-tests`) | Result |
+|---|---|
+| Subprograms / inlined instances, variables, types by DIE offset vs `llvm-dwarfdump --debug-info` (13 files + `.dwo`) | all equal: names, linkage names, low / high, counts of members / enumerators / dims / params |
+| Line rows vs `--debug-line` | identical sets (addr, line, column, end_sequence) |
+| FDE ranges and every CFA row vs `--eh-frame` (`.eh_frame` and `.debug_frame`, 9 files) | all equal; `.eh_frame_hdr` table matches |
+| LSDA of `guarded()` | landing pads inside the function, catch types = `_ZTIi` / `_ZTI5Error` (nm), personality resolved through `DW.ref` |
+| Go pclntab vs `llvm-nm` (3 binaries, ~1 600–1 750 funcs) | ≥ 99 % names + entries (asm functions as `name.abi0`), `main.fib` at go_hello.go:15 |
+| Go DWARF (gc compiler, decompressed copy): 51 units, 33 447 DIEs, 69 146 line rows | 8.4 ms; every subprogram matches a pclntab function |
+| Fuzz (section-targeted byte mutations + truncation, DWARF + CFI + Go) | 24 000 inputs (`PG_DWARF_FUZZ=3000`), 0 crashes; 1 790 per normal run, ~0.1 ms each |
+
+Parse time is dominated by the 64 GiB arena reservation on tiny inputs (~0.2 ms per open); pclntab: 0.14–0.19 ms for
+~1 700 functions; CFI: < 0.05 ms per fixture. Not measured yet: a large (> 50 MB) DWARF binary (no local corpus).

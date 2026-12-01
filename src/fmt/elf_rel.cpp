@@ -11,6 +11,7 @@ static constexpr u64 DEFAULT_BASE = 0x10000;
 static constexpr u64 MAX_OBJ_SIZE = 1 * GiB;
 static constexpr u32 MAX_SYMS = 1u << 24;
 
+namespace {
 struct RelLayout {
     Rva* sec_rva;                   // per section, RVA_NONE when not laid out
     u64* sym_va;                    // per symbol
@@ -22,6 +23,7 @@ struct RelLayout {
     Rva got, common, ext;           // area starts
     u32 got_n, common_size, ext_n;
 };
+}  // namespace
 
 static bool is_got_reloc(Arch arch, u32 type) {
     if (arch == ARCH_X64) return type == 3 || type == 9 || type == 41 || type == 42 || type == 27 || type == 28;

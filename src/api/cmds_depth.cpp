@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const char* const SWITCH_KINDS[] = { "abs", "image-rel", "table-rel", "rel" };
-static const char* const EH_KINDS[] = { "seh3", "seh4", "c-specific", "cxx-fh3", "cxx-fh4", "gs" };
+static const char* const EH_KINDS[] = { "seh3", "seh4", "c-specific", "cxx-fh3", "cxx-fh4", "gs", "itanium-lsda" };
 static const char* const FUNCLET_KINDS[] = { "filter", "except", "finally", "catch", "unwind" };
 static const char* const SLOT_KINDS[] = { "local", "arg", "saved", "retaddr", "cookie", "home" };
 static const char* const GPR_NAMES[] = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
@@ -271,6 +271,45 @@ static bool cmd_eh(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         out_obj_end(o);
     }
     out_list_end(o);
+    if (e->kind == EHK_ITANIUM) {
+        out_list_begin(o, "call_sites");
+        for (u32 i = 0; i < e->site_count; ++i) {
+            const EhCallSite& cs = t.sites[e->first_site + i];
+            out_obj_begin(o, nullptr);
+            out_text(o, "site %u: ", i);
+            out_hex(o, "begin", ctx_va(ctx, cs.begin));
+            out_text(o, "..");
+            out_hex(o, "end", ctx_va(ctx, cs.end));
+            if (cs.landing_pad == RVA_NONE) {
+                out_text(o, "  no landing pad\n");
+                out_obj_end(o);
+                continue;
+            }
+            out_text(o, "  landing pad ");
+            write_addr_name(ctx, o, "landing_pad", cs.landing_pad);
+            if (cs.cleanup) out_text(o, "  cleanup");
+            out_bool(o, "cleanup", cs.cleanup != 0);
+            out_text(o, "\n");
+            out_list_begin(o, "catches");
+            for (u32 c = 0; c < cs.catch_count; ++c) {
+                const EhCatch& ca = t.catches[cs.first_catch + c];
+                char tbuf[256];
+                const char* type = "...";
+                if (ca.type_desc != RVA_NONE) {
+                    const RttiClass* k = class_at(a, ca.type_desc);
+                    type = k && k->display ? k->display : db_name_at(ctx->db, a, ca.type_desc, tbuf, sizeof(tbuf));
+                }
+                out_obj_begin(o, nullptr);
+                out_text(o, "  catch (");
+                out_str(o, "type", type ? type : "?");
+                out_text(o, ")\n");
+                out_obj_end(o);
+            }
+            out_list_end(o);
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
     if (e->kind == EHK_CXX3 || e->kind == EHK_CXX4) {
         out_text(o, "states   %u, %u unwind actions, %u ip-to-state entries\n", e->max_state, e->unwind_count, e->ip_count);
         out_json_u64(o, "max_state", e->max_state);

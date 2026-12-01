@@ -1,5 +1,6 @@
 // Call graph and caller / callee tree panels (calltree_view.h).
 #include "app/calltree_view.h"
+#include "app/ui.h"
 #include "app/graph_canvas.h"
 #include "app/hotkeys.h"
 #include "core/arena.h"
@@ -8,6 +9,13 @@
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>
+
+// Function nodes with the user's renames when `a` is the current session's analysis.
+static const char* ct_node_name(const CallGraph* cg, const Analysis* a, u32 node, char* buf, u32 cap) {
+    const Session* s = ui_ses();
+    if (node < cg->func_count && s && s->an == a) return db_func_name(&s->db, a, node, buf, cap);
+    return cg_node_name(cg, a, node, buf, cap);
+}
 
 static constexpr u32 MAX_GRAPH_NODES = 300;
 static constexpr u32 MAX_TREE_CHILDREN = 500;      // per expanded node; the rest is summarized
@@ -87,7 +95,7 @@ static bool build_cg_layout(CgLayout* l, const CallGraph* cg, const Analysis* a,
     if (!sizes) return false;
     char name[256], info[96];
     for (u32 i = 0; i < n; ++i) {
-        const u32 len = (u32)strlen(cg_node_name(cg, a, l->sg.nodes[i], name, sizeof(name)));
+        const u32 len = (u32)strlen(ct_node_name(cg, a, l->sg.nodes[i], name, sizeof(name)));
         const u32 info_len = (u32)strlen(node_info(cg, a, l->sg.nodes[i], info, sizeof(info)));
         const u32 chars = len > info_len ? len : info_len;
         sizes[i] = { (f32)chars * l->char_w + 2.0f * l->pad, 2.0f * l->line_h + 2.0f * l->pad };
@@ -214,7 +222,7 @@ bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, I
                     3.0f, hi ? 2.0f : 1.0f);
         if (!text) continue;
         const ImVec2 t(p0.x + l->pad * c.scale, p0.y + l->pad * c.scale);
-        dl->AddText(font, text_px, t, import ? IM_COL32(220, 170, 240, 255) : IM_COL32(255, 209, 115, 255), cg_node_name(cg, a, node, name, sizeof(name)));
+        dl->AddText(font, text_px, t, import ? IM_COL32(220, 170, 240, 255) : IM_COL32(255, 209, 115, 255), ct_node_name(cg, a, node, name, sizeof(name)));
         char info[96];
         dl->AddText(font, text_px, ImVec2(t.x, t.y + l->line_h * c.scale), IM_COL32(130, 136, 148, 255), node_info(cg, a, node, info, sizeof(info)));
     }
@@ -225,7 +233,7 @@ bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, I
         for (u32 i = 0; i < l->L.node_count; ++i) {
             const LayoutRect& r = l->L.nodes[i];
             if (lp.x >= r.x && lp.x < r.x + r.w && lp.y >= r.y && lp.y < r.y + r.h) {
-                ImGui::SetTooltip("%s", cg_node_name(cg, a, l->sg.nodes[i], name, sizeof(name)));
+                ImGui::SetTooltip("%s", ct_node_name(cg, a, l->sg.nodes[i], name, sizeof(name)));
                 break;
             }
         }
@@ -283,7 +291,7 @@ static void tree_children(const CallGraph* cg, const Analysis* a, u32 node, bool
         ImGui::PushID((int)i);
         const bool import = cg_is_import(cg, child);
         if (import) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.67f, 0.94f, 1.0f));
-        const bool open = ImGui::TreeNodeEx("##n", flags, "%s%s%s", cg_node_name(cg, a, child, name, sizeof(name)),
+        const bool open = ImGui::TreeNodeEx("##n", flags, "%s%s%s", ct_node_name(cg, a, child, name, sizeof(name)),
                                             recursive ? "  (recursive)" : "", (e->flags & CALL_DIRECT) ? "" : "  (tail)");
         if (import) ImGui::PopStyleColor();
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) nav->jump = cg_node_rva(cg, a, child);
@@ -340,7 +348,7 @@ bool calltree_view_draw(const char* title, const Analysis* a, u32 generation, Im
     char name[256];
     ImGui::Checkbox("Follow cursor", &s_tree.follow);
     ImGui::SameLine();
-    ImGui::TextUnformatted(cg_node_name(cg, a, s_tree.root, name, sizeof(name)));
+    ImGui::TextUnformatted(ct_node_name(cg, a, s_tree.root, name, sizeof(name)));
     ImGui::SameLine();
     ImGui::TextDisabled("(double-click a row to go there)");
     if (ImGui::BeginTable("##calltrees", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV, ImVec2(0, 0))) {

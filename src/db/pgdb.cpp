@@ -350,7 +350,7 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
         if (tmp.ops.data[i].group > tmp.next_group) tmp.next_group = tmp.ops.data[i].group;
     // Strings are interned: re-register the ones in use so equal edits reuse offsets (and no-op edits stay no-ops).
     for (u32 t = 0; t < UT_COUNT; ++t) {
-        if (t == UT_FUNC || t == UT_DEFINE) continue;
+        if (t == UT_FUNC || t == UT_DEFINE || t == UT_PATCH) continue;     // no strings in these
         const Vec<UserRec>& v = tmp.tables[t];
         for (u32 i = 0; i < v.count; ++i) {
             const u32 off = t == UT_TAG ? v.data[i].sub : v.data[i].v0;

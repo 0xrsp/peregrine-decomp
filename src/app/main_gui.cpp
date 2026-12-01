@@ -121,17 +121,20 @@ static void set_title() {
     SetWindowTextW(s_hwnd, title);
 }
 
-// File > Diff with...: one file, diffed against the current one.
-static void run_diff_dialog() {
+// The other file dialogs (Diff with, Open as, Export, Import symbols, ...): one file, opened or saved.
+static void run_file_dialog(u8 kind) {
+    const FileDialogSpec* spec = views_file_dialog_spec(kind);
+    if (!spec->title) return;
     wchar_t path[1024] = {};
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = s_hwnd;
-    ofn.lpstrTitle = L"Diff with";
-    ofn.lpstrFilter = L"Executables (*.exe, *.dll, *.sys)\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr\0All files\0*.*\0";
+    ofn.lpstrTitle = spec->title;
+    ofn.lpstrFilter = spec->filter;
+    ofn.lpstrDefExt = spec->ext;
     ofn.lpstrFile = path;
     ofn.nMaxFile = ARRAY_COUNT(path);
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) views_diff_with(path);
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (spec->save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    if (spec->save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn)) views_file_chosen(kind, path);
 }
 
 static void run_open_dialog() {
@@ -427,8 +430,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             run_open_dialog();
             last_input = timer_now();
         }
-        if (views_take_diff_dialog()) {
-            run_diff_dialog();
+        if (const u8 kind = views_take_file_dialog()) {
+            run_file_dialog(kind);
             last_input = timer_now();
         }
     }

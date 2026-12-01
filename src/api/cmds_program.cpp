@@ -90,6 +90,7 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
         jw_key(w, "strings"); jw_u64(w, a->string_count);
         jw_key(w, "switches"); jw_u64(w, s.switches);
         jw_key(w, "unresolved_indirect_jumps"); jw_u64(w, s.indirect_jumps);
+        jw_key(w, "computed_jumps"); jw_u64(w, s.computed_jumps);
         jw_key(w, "bad_paths"); jw_u64(w, s.bad_paths);
         jw_key(w, "user_annotations"); jw_u64(w, user);
         jw_key(w, "undo_steps"); jw_u64(w, db->undo_pos);
@@ -102,6 +103,7 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
             jw_key(w, "rounds"); jw_u64(w, s.rounds);
             jw_key(w, "xrefs"); jw_f64(w, s.ms_xrefs);
             jw_key(w, "strings"); jw_f64(w, s.ms_strings);
+            jw_key(w, "depth"); jw_f64(w, s.ms_depth);
             jw_key(w, "total"); jw_f64(w, p->load_ms + s.ms_total);
             jw_obj_end(w);
         }
@@ -134,11 +136,13 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
     if (img->warnings[0]) out_text(o, "warnings    %s\n", img->warnings);
     out_text(o, "\nfunctions   %u (%u noreturn)\nblocks      %u\ninstructions %u\nxrefs       %u\nstrings     %u\n",
              a->func_count, s.noreturn_funcs, a->block_count, a->insn_count, a->xref_count, a->string_count);
-    out_text(o, "switches    %u recovered, %u indirect jumps unresolved, %u bad paths\n", s.switches, s.indirect_jumps, s.bad_paths);
+    out_text(o, "switches    %u recovered, %u indirect jumps unresolved, %u computed, %u bad paths\n", s.switches, s.indirect_jumps,
+             s.computed_jumps, s.bad_paths);
     out_text(o, "database    %u user annotations, %u undo steps%s%s\n", user, db->undo_pos, db->warning[0] ? "; " : "", db->warning);
     if (!ctx->deterministic)
-        out_text(o, "timing      load %.2f ms, discovery %.2f ms, cfg %.2f ms (%u rounds), xrefs %.2f ms, strings %.2f ms, total %.2f ms\n",
-                 p->load_ms, s.ms_discover, s.ms_cfg, s.rounds, s.ms_xrefs, s.ms_strings, p->load_ms + s.ms_total);
+        out_text(o, "timing      load %.2f ms, discovery %.2f ms, cfg %.2f ms (%u rounds), xrefs %.2f ms, strings %.2f ms, "
+                    "depth %.2f ms, total %.2f ms\n",
+                 p->load_ms, s.ms_discover, s.ms_cfg, s.rounds, s.ms_xrefs, s.ms_strings, s.ms_depth, p->load_ms + s.ms_total);
     write_segments(ctx, o);
     return true;
 }

@@ -12,12 +12,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
 struct CVal {
     u64 v;                  // normalized to `size` (sign-extended when signed)
     u8 size;
     bool uns;
 };
+}   // namespace
 
+namespace {
 struct Attr {
     u32 align;
     u32 vector;             // vector_size(N)
@@ -25,9 +28,11 @@ struct Attr {
     u8 mode;                // mode(QI / HI / SI / DI / TI): size in bytes
     bool noreturn, packed, dllimport;
 };
+}   // namespace
 
 enum Storage : u8 { S_TYPEDEF = 1, S_EXTERN = 2, S_STATIC = 4, S_INLINE = 8 };
 
+namespace {
 struct Spec {
     u32 type;
     u8 n_void, n_bool, n_char, n_short, n_int, n_long, n_float, n_double, n_signed, n_unsigned, n_int128, n_f128;
@@ -36,17 +41,21 @@ struct Spec {
     u8 quals;
     Attr attr;
 };
+}   // namespace
 
+namespace {
 struct Dtor {
-    const Tok* name;
+    const PpTok* name;
     Attr attr;
     bool builtin_redef;     // `typedef unsigned short wchar_t;`: a builtin keyword as typedef name
 };
+}   // namespace
 
+namespace {
 struct Parser {
     TypeTable* t;
     PP* pp;                 // null when evaluating a #if line
-    const Tok* tk;
+    const PpTok* tk;
     u32 n;                  // tk[n - 1] is TOK_EOF
     u32 pos;
     const PackMark* packs;
@@ -67,24 +76,25 @@ struct Parser {
     u32 lib_count;
     u32* lib_memo[8];
     u32 last_type;          // types_parse_decl
-    const Tok* last_name;
+    const PpTok* last_name;
 };
+}   // namespace
 
 // ---- tokens ----
 
-static const Tok* peek(const Parser* p, u32 k = 0) {
+static const PpTok* peek(const Parser* p, u32 k = 0) {
     const u32 i = p->pos + k;
     return &p->tk[i < p->n ? i : p->n - 1];
 }
-static bool is_p(const Tok* t, u16 c) { return t->kind == TOK_PUNCT && t->id == c; }
+static bool is_p(const PpTok* t, u16 c) { return t->kind == TOK_PUNCT && t->id == c; }
 static bool at(const Parser* p, u16 c) { return is_p(peek(p), c); }
 static bool accept(Parser* p, u16 c) {
     if (!at(p, c)) return false;
     ++p->pos;
     return true;
 }
-static bool is_kw(const Tok* t, u16 kw) { return t->kind == TOK_IDENT && t->id == kw; }
-static bool tok_eq(const Tok* t, const char* s) {
+static bool is_kw(const PpTok* t, u16 kw) { return t->kind == TOK_IDENT && t->id == kw; }
+static bool tok_eq(const PpTok* t, const char* s) {
     const u32 n = (u32)strlen(s);
     return t->len == n && !memcmp(t->p, s, n);
 }
@@ -97,13 +107,13 @@ static void error(Parser* p, const char* fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    const Tok* t = peek(p);
+    const PpTok* t = peek(p);
     const char* file = p->pp ? pp_file_name(p->pp, t->file) : "?";
     if (t->kind == TOK_EOF) tt_diag(p->res, true, file, t->line, "%s (at the end)", buf);
     else tt_diag(p->res, true, file, t->line, "%s (at '%.*s')", buf, (int)(t->len < 40 ? t->len : 40), t->p);
 }
 
-static void warn(Parser* p, const Tok* t, const char* fmt, ...) {
+static void warn(Parser* p, const PpTok* t, const char* fmt, ...) {
     char buf[256];
     va_list ap;
     va_start(ap, fmt);
@@ -118,13 +128,13 @@ static bool expect(Parser* p, u16 c, const char* what) {
     return false;
 }
 
-static u32 intern_tok(Parser* p, const Tok* t) { return t ? types_intern(p->t, t->p, t->len) : 0; }
+static u32 intern_tok(Parser* p, const PpTok* t) { return t ? types_intern(p->t, t->p, t->len) : 0; }
 
 // Skips a balanced (...) / [...] / {...} group starting at the current token.
 static void skip_group(Parser* p) {
     u32 depth = 0;
     while (peek(p)->kind != TOK_EOF) {
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         ++p->pos;
         if (is_p(t, '(') || is_p(t, '[') || is_p(t, '{')) ++depth;
         else if ((is_p(t, ')') || is_p(t, ']') || is_p(t, '}')) && --depth == 0) return;
@@ -151,7 +161,7 @@ static u32 lib_copy(Parser* p, u32 lib, u32 id) {
     return types_copy(p->t, src, id, p->lib_memo[lib]);
 }
 
-static u32 find_typedef(Parser* p, const Tok* t) {
+static u32 find_typedef(Parser* p, const PpTok* t) {
     if (!p->t) return 0;
     const u32 id = tt_find_typedef_n(p->t, t->p, t->len);
     if (id) return id;
@@ -162,7 +172,7 @@ static u32 find_typedef(Parser* p, const Tok* t) {
     return 0;
 }
 
-static u32 find_tag(Parser* p, const Tok* t) {
+static u32 find_tag(Parser* p, const PpTok* t) {
     const u32 id = tt_find_tag_n(p->t, t->p, t->len);
     if (id) return id;
     for (u32 l = 0; l < p->lib_count; ++l) {
@@ -211,7 +221,7 @@ static const char* const k_sal_prefixes[] = {
     "__data_entrypoint", "__notnull", "__maybenull", "__readonly", "__exceptthat", "__override", "__typefix",
 };
 
-static u8 annotation(const Parser* p, const Tok* t, u8* cc) {
+static u8 annotation(const Parser* p, const PpTok* t, u8* cc) {
     if (t->kind != TOK_IDENT || t->id != KW_NONE || (p->flags & PARSE_PREPROCESSED)) return ANN_NONE;
     for (u32 i = 0; i < ARRAY_COUNT(k_annotations); ++i)
         if (tok_eq(t, k_annotations[i].s)) {
@@ -269,7 +279,7 @@ static void arith(CVal* a, CVal* b) {
 
 static u32 long_size(Abi abi) { return tt_is_msvc(abi) || types_pointer_size(abi) == 4 ? 4 : 8; }
 
-static bool parse_number(const Parser* p, const Tok* t, CVal* out) {
+static bool parse_number(const Parser* p, const PpTok* t, CVal* out) {
     char buf[96];
     u32 n = 0;
     for (u32 i = 0; i < t->len && n + 1 < sizeof(buf); ++i)
@@ -339,7 +349,7 @@ static bool parse_number(const Parser* p, const Tok* t, CVal* out) {
     return true;
 }
 
-static bool parse_char(const Parser* p, const Tok* t, CVal* out) {
+static bool parse_char(const Parser* p, const PpTok* t, CVal* out) {
     const char* s = t->p;
     const char* e = t->p + t->len;
     bool wide = false;
@@ -382,7 +392,7 @@ static u32 parse_type_name(Parser* p);
 static bool cond_expr(Parser* p, CVal* out);
 static bool unary_expr(Parser* p, CVal* out);
 
-static bool is_type_start(Parser* p, const Tok* t) {
+static bool is_type_start(Parser* p, const PpTok* t) {
     if (t->kind != TOK_IDENT) return false;
     const u16 kw = t->id;
     if ((kw >= KW_CONST && kw <= KW_ENUM) || kw == KW_DECLSPEC || kw == KW_ATTRIBUTE || kw == KW_TYPEOF) return true;
@@ -445,7 +455,7 @@ static bool lvalue(Parser* p, LVal* out, u32 depth) {
         const bool arrow = at(p, P_ARROW);
         if (arrow || at(p, '.')) {
             ++p->pos;
-            const Tok* n = peek(p);
+            const PpTok* n = peek(p);
             if (n->kind != TOK_IDENT) { error(p, "expected a member name"); return false; }
             ++p->pos;
             u32 rec = out->type;
@@ -483,7 +493,7 @@ static bool builtin_offsetof(Parser* p, CVal* out) {
     if (!ty || !expect(p, ',', "','")) return false;
     u64 off = 0;
     for (;;) {
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         if (t->kind == TOK_IDENT) {
             ++p->pos;
             const Type* r = type_get(p->t, types_resolve(p->t, ty));
@@ -513,7 +523,7 @@ static bool builtin_offsetof(Parser* p, CVal* out) {
 }
 
 static bool unary_expr(Parser* p, CVal* out) {
-    const Tok* t = peek(p);
+    const PpTok* t = peek(p);
     if (t->kind == TOK_PUNCT) {
         if (t->id == '&' && !p->pp_mode) {
             ++p->pos;
@@ -580,7 +590,7 @@ static bool unary_expr(Parser* p, CVal* out) {
             }
             // sizeof "literal" / sizeof("literal"): characters + NUL, times the character size.
             const bool paren = at(p, '(');
-            const Tok* s = peek(p, paren ? 1 : 0);
+            const PpTok* s = peek(p, paren ? 1 : 0);
             if (t->id == KW_SIZEOF && s->kind == TOK_STRING && (!paren || is_p(peek(p, 2), ')'))) {
                 p->pos += paren ? 3 : 1;
                 const char* q = s->p;
@@ -646,7 +656,7 @@ static bool unary_expr(Parser* p, CVal* out) {
     return false;
 }
 
-static int bin_prec(const Tok* t) {
+static int bin_prec(const PpTok* t) {
     if (t->kind != TOK_PUNCT) return 0;
     switch (t->id) {
     case '*': case '/': case '%': return 10;
@@ -666,7 +676,7 @@ static int bin_prec(const Tok* t) {
 static bool binary_expr(Parser* p, int min_prec, CVal* out) {
     if (!unary_expr(p, out)) return false;
     for (;;) {
-        const Tok* op = peek(p);
+        const PpTok* op = peek(p);
         const int prec = bin_prec(op);
         if (!prec || prec < min_prec) return true;
         ++p->pos;
@@ -731,10 +741,10 @@ static bool const_expr(Parser* p, CVal* out) {
     return true;
 }
 
-bool tt_eval_pp(const Tok* toks, u32 n, Abi abi, i64* out) {
-    Vec<Tok> v = {};
+bool tt_eval_pp(const PpTok* toks, u32 n, Abi abi, i64* out) {
+    Vec<PpTok> v = {};
     for (u32 i = 0; i < n; ++i) vec_push(&v, toks[i]);
-    Tok eof = {};
+    PpTok eof = {};
     eof.kind = TOK_EOF;
     vec_push(&v, eof);
     Parser p = {};
@@ -761,7 +771,7 @@ static void parse_declspec(Parser* p, Attr* a) {
     ++p->pos;                                           // __declspec
     if (!expect(p, '(', "'(' after __declspec")) return;
     while (!at(p, ')') && peek(p)->kind != TOK_EOF) {
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         ++p->pos;
         if (t->kind == TOK_IDENT && tok_eq(t, "align") && accept(p, '(')) {
             a->align = attr_number(p);
@@ -775,7 +785,7 @@ static void parse_declspec(Parser* p, Attr* a) {
     expect(p, ')', "')'");
 }
 
-static void attr_name(const Tok* t, char* buf, u32 cap) {
+static void attr_name(const PpTok* t, char* buf, u32 cap) {
     u32 b = 0, e = t->len;
     if (e > 4 && t->p[0] == '_' && t->p[1] == '_' && t->p[e - 1] == '_' && t->p[e - 2] == '_') { b = 2; e -= 2; }
     const u32 n = e - b < cap - 1 ? e - b : cap - 1;
@@ -788,7 +798,7 @@ static void parse_gnu_attr(Parser* p, Attr* a) {
     if (!expect(p, '(', "'(' after __attribute__") || !expect(p, '(', "'(('")) return;
     while (!at(p, ')') && peek(p)->kind != TOK_EOF) {
         if (accept(p, ',')) continue;
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         ++p->pos;
         char name[48];
         attr_name(t, name, sizeof(name));
@@ -834,7 +844,7 @@ static void parse_gnu_attr(Parser* p, Attr* a) {
 static void parse_c23_attr(Parser* p, Attr* a) {
     p->pos += 2;
     while (peek(p)->kind != TOK_EOF && !(at(p, ']') && is_p(peek(p, 1), ']'))) {
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         if (t->kind == TOK_IDENT && (tok_eq(t, "noreturn") || tok_eq(t, "_Noreturn"))) a->noreturn = true;
         if (is_p(t, '(')) { skip_group(p); continue; }
         ++p->pos;
@@ -844,7 +854,7 @@ static void parse_c23_attr(Parser* p, Attr* a) {
 
 // Attribute-like syntax at the current token; false if there is none.
 static bool parse_attr(Parser* p, Attr* a) {
-    const Tok* t = peek(p);
+    const PpTok* t = peek(p);
     if (is_kw(t, KW_DECLSPEC)) { parse_declspec(p, a); return true; }
     if (is_kw(t, KW_ATTRIBUTE)) { parse_gnu_attr(p, a); return true; }
     if (is_p(t, '[') && is_p(peek(p, 1), '[')) { parse_c23_attr(p, a); return true; }
@@ -936,7 +946,7 @@ static void member_recover(Parser* p, u32 start) {
     p->err = false;
     u32 depth = 0;
     for (u32 i = start; i + 1 < p->n; ++i) {
-        const Tok* t = &p->tk[i];
+        const PpTok* t = &p->tk[i];
         if (is_p(t, '(') || is_p(t, '[') || is_p(t, '{')) ++depth;
         else if (is_p(t, ')') || is_p(t, ']') || is_p(t, '}')) {
             if (depth == 0) { p->pos = i > start ? i : i + 1; return; }
@@ -1002,7 +1012,7 @@ static u32 parse_record(Parser* p, u8 kind, const Attr* outer) {
     Attr a = {};
     if (outer) { a.align = outer->align; a.packed = outer->packed; }
     while (parse_attr(p, &a)) {}
-    const Tok* tag = nullptr;
+    const PpTok* tag = nullptr;
     if (peek(p)->kind == TOK_IDENT && peek(p)->id == KW_NONE) {
         tag = peek(p);
         ++p->pos;
@@ -1055,7 +1065,7 @@ static u32 parse_enum(Parser* p) {
     ++p->pos;                                           // enum
     Attr a = {};
     while (parse_attr(p, &a)) {}
-    const Tok* tag = nullptr;
+    const PpTok* tag = nullptr;
     if (peek(p)->kind == TOK_IDENT && peek(p)->id == KW_NONE) {
         tag = peek(p);
         ++p->pos;
@@ -1092,7 +1102,7 @@ static u32 parse_enum(Parser* p) {
     const u32 start = p->cs.count;
     CVal next = cv_int(0);
     while (!at(p, '}') && peek(p)->kind != TOK_EOF) {
-        const Tok* name = peek(p);
+        const PpTok* name = peek(p);
         if (name->kind != TOK_IDENT) { error(p, "expected an enumerator"); break; }
         ++p->pos;
         Attr ea = {};
@@ -1146,7 +1156,7 @@ static bool spec_has_type(const Spec* s) {
 static bool parse_spec(Parser* p, Spec* s) {
     *s = {};
     for (;;) {
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         if (t->kind == TOK_PUNCT) {
             if (is_p(t, '[') && is_p(peek(p, 1), '[')) { parse_c23_attr(p, &s->attr); continue; }
             break;
@@ -1254,7 +1264,7 @@ static bool parse_spec(Parser* p, Spec* s) {
     }
     if (p->err) return false;
     if (!spec_has_type(s)) {
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         if (t->kind == TOK_IDENT && t->id == KW_NONE &&
             (peek(p, 1)->kind == TOK_IDENT || is_p(peek(p, 1), '*') || is_p(peek(p, 1), '&'))) {
             error(p, "unknown type name '%.*s'", (int)t->len, t->p);
@@ -1345,7 +1355,7 @@ static u32 suffixes(Parser* p, u32 ty, Dtor* d) {
 }
 
 static bool nested_declarator(Parser* p) {
-    const Tok* t = peek(p, 1);
+    const PpTok* t = peek(p, 1);
     if (is_p(t, '*') || is_p(t, '^') || is_p(t, '&') || is_p(t, '(')) return true;
     if (t->kind != TOK_IDENT) return false;
     if (cc_of(t->id) || t->id == KW_DECLSPEC || t->id == KW_ATTRIBUTE) return true;
@@ -1358,12 +1368,12 @@ static bool nested_declarator(Parser* p) {
 
 static u32 declarator(Parser* p, u32 ty, Dtor* d) {
     for (;;) {
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         if (is_p(t, '*') || is_p(t, '^') || is_p(t, '&') || is_p(t, P_ANDAND)) {
             ++p->pos;
             u8 q = 0, pflags = 0;
             for (;;) {
-                const Tok* u = peek(p);
+                const PpTok* u = peek(p);
                 if (u->kind == TOK_IDENT && qual_of(u->id)) { q |= qual_of(u->id); ++p->pos; continue; }
                 if (is_kw(u, KW_IGNORED_QUAL)) { ++p->pos; continue; }
                 if (is_kw(u, KW_PTR32)) { pflags = TF_PTR32; ++p->pos; continue; }
@@ -1425,7 +1435,7 @@ static u32 declarator(Parser* p, u32 ty, Dtor* d) {
         p->pos = end;
         return ty;
     }
-    const Tok* t = peek(p);
+    const PpTok* t = peek(p);
     if (t->kind == TOK_IDENT && t->id == KW_NONE) {
         d->name = t;
         ++p->pos;
@@ -1505,7 +1515,7 @@ static void recover(Parser* p, u32 start) {
     u32 depth = 0;
     bool body = false;                  // the outermost { } is a function body: the declaration ends with it
     for (u32 i = start; i + 1 < p->n; ++i) {
-        const Tok* t = &p->tk[i];
+        const PpTok* t = &p->tk[i];
         if (is_p(t, '(') || is_p(t, '[') || is_p(t, '{')) {
             if (depth == 0 && is_p(t, '{')) body = i > start && is_p(&p->tk[i - 1], ')');
             ++depth;
@@ -1513,7 +1523,7 @@ static void recover(Parser* p, u32 start) {
             if (depth == 0) { p->pos = i > start ? i : i + 1; return; }
             --depth;
             if (depth == 0 && is_p(t, '}')) {
-                const Tok* nx = &p->tk[i + 1];
+                const PpTok* nx = &p->tk[i + 1];
                 if (body || (!is_p(nx, ';') && !is_p(nx, ',') && !is_p(nx, '*') && nx->kind != TOK_IDENT)) { p->pos = i + 1; return; }
             }
         } else if (is_p(t, ';') && depth == 0) {
@@ -1527,7 +1537,7 @@ static void recover(Parser* p, u32 start) {
 static void skip_initializer(Parser* p) {
     u32 depth = 0;
     while (peek(p)->kind != TOK_EOF) {
-        const Tok* t = peek(p);
+        const PpTok* t = peek(p);
         if (depth == 0 && (is_p(t, ',') || is_p(t, ';'))) return;
         if (is_p(t, '(') || is_p(t, '[') || is_p(t, '{')) ++depth;
         else if ((is_p(t, ')') || is_p(t, ']') || is_p(t, '}')) && depth) --depth;
@@ -1537,7 +1547,7 @@ static void skip_initializer(Parser* p) {
 
 static void parse_external(Parser* p) {
     const u32 start = p->pos;
-    const Tok* t = peek(p);
+    const PpTok* t = peek(p);
     if (accept(p, ';')) return;
     if (p->extern_c && at(p, '}')) { ++p->pos; --p->extern_c; return; }
     if (is_kw(t, KW_STATIC_ASSERT)) {
@@ -1631,15 +1641,15 @@ static void predefines(Abi abi, Vec<char>* out) {
 }
 
 static void harvest_macros(Parser* p, PP* pp) {
-    Vec<Tok> exp = {};
+    Vec<PpTok> exp = {};
     for (u32 round = 0; round < 2; ++round) {
         for (u32 i = 1; i < pp->macros.count; ++i) {
-            const Macro m = pp->macros.data[i];
+            const PpMacro m = pp->macros.data[i];
             if ((round == 0) == (m.dead != 0)) continue;
             if (m.func || m.builtin || !m.body_count || m.name_len < 2) continue;
             if (m.name[0] == '_' && m.name[1] == '_') continue;
             if (tt_find_const_n(p->t, m.name, m.name_len)) continue;
-            const Tok* body = pp_macro_body(pp, &m);
+            const PpTok* body = pp_macro_body(pp, &m);
             if (body[0].kind == TOK_STRING) continue;
             bool hex = false;
             for (u32 k = 0; k < m.body_count; ++k)
@@ -1647,7 +1657,7 @@ static void harvest_macros(Parser* p, PP* pp) {
             exp.count = 0;
             pp_expand_list(pp, body, m.body_count, &exp);
             if (!exp.count) continue;
-            Tok eof = {};
+            PpTok eof = {};
             eof.kind = TOK_EOF;
             vec_push(&exp, eof);
             Parser sub = {};
@@ -1692,7 +1702,7 @@ static bool parse_run(TypeTable* t, const char* text, u32 len, const ParseOption
     }
     if (pre.count) pp_push_text(&pp, pre.data, pre.count, "<built-in>");
     vec_free(&pre);
-    Vec<Tok> toks = {};
+    Vec<PpTok> toks = {};
     Vec<PackMark> packs = {};
     pp_run(&pp, &toks, &packs);
     Parser p = {};

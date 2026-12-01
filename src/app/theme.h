@@ -41,6 +41,7 @@ struct Syntax {
     ImU32 highlight_bg;             // every use of the highlighted token
     ImU32 token_bg;                 // the token under the token cursor
     ImU32 rule;                     // function separators
+    ImU32 patch;                    // patched bytes (listing address / bytes, hex view)
     // Overview bar / hex byte classes.
     ImU32 ov_code, ov_data, ov_string, ov_unexplored, ov_uninit, ov_view, ov_cursor;
 };

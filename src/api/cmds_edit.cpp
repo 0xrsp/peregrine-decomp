@@ -292,6 +292,7 @@ static void describe_op(CmdCtx* ctx, const Op& op, bool reverse, char* buf, u32 
                 else snprintf(out, n, "created, end %llX", (unsigned long long)ctx_va(ctx, v1));
                 break;
             case UT_DEFINE: snprintf(out, n, "%s, %u bytes", define_kind_name((u8)v0), v1); break;
+            case UT_PATCH: snprintf(out, n, "%02X", v0 & 0xFF); break;
             default: snprintf(out, n, "?"); break;
         }
     };
@@ -426,6 +427,7 @@ static bool cmd_annotations(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
                     else snprintf(text, sizeof(text), "created, ends at %llX", (unsigned long long)ctx_va(ctx, r.v1));
                     break;
                 case UT_DEFINE: snprintf(text, sizeof(text), "%s, %u bytes", define_kind_name((u8)r.v0), r.v1); break;
+                case UT_PATCH: snprintf(text, sizeof(text), "%02X (was %02X)", r.v0 & 0xFF, r.v1 & 0xFF); break;
                 default: text[0] = 0; break;
             }
             if (!text_matches(text, filter)) continue;

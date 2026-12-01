@@ -36,7 +36,7 @@ enum Kw : u16 {
     KW_COUNT
 };
 
-struct Tok {                // 24 B
+struct PpTok {                // 24 B
     const char* p;
     u32 len;
     u8 kind;                // TokKind
@@ -51,7 +51,7 @@ struct PackMark {           // from token `at` on, #pragma pack is `pack` (bytes
     u32 pack;
 };
 
-struct Macro {
+struct PpMacro {
     const char* name;
     u32 name_len;
     u32 body_first, body_count;     // into PP.mtoks
@@ -90,13 +90,13 @@ struct PP {
     Vec<PPFile> files;
     Vec<PPSrc> srcs;
     Vec<PPCond> conds;
-    Vec<Macro> macros;
-    Vec<Tok> mtoks;         // macro bodies and parameter names
+    Vec<PpMacro> macros;
+    Vec<PpTok> mtoks;         // macro bodies and parameter names
     HIdx macro_index;       // name hash -> macro index (latest definition)
-    Vec<Tok> pend;          // pushed-back tokens, read from the end
+    Vec<PpTok> pend;          // pushed-back tokens, read from the end
     Vec<u32> pack_stack;    // #pragma pack(push) values
     Vec<u32> macro_saves;   // #pragma push_macro: macro index + 1 (0 = undefined), name in save_names
-    Vec<Tok> save_names;
+    Vec<PpTok> save_names;
     u32 pack;
     u32 out_count;          // tokens emitted so far (for PackMark positions)
     u64 expanded;           // tokens produced by macro expansion (budget against exponential macros)
@@ -108,16 +108,16 @@ void pp_free(PP* pp);
 bool pp_push_text(PP* pp, const char* text, u32 len, const char* name);     // copies the text
 bool pp_push_file(PP* pp, const char* path);
 // Runs the preprocessor to the end: all tokens (ending with TOK_EOF) and #pragma pack changes.
-void pp_run(PP* pp, Vec<Tok>* out, Vec<PackMark>* packs);
+void pp_run(PP* pp, Vec<PpTok>* out, Vec<PackMark>* packs);
 // Fully macro-expands a token list in isolation (for #define constants after the parse).
-void pp_expand_list(PP* pp, const Tok* toks, u32 n, Vec<Tok>* out);
-inline const Tok* pp_macro_body(const PP* pp, const Macro* m) { return pp->mtoks.data + m->body_first; }
+void pp_expand_list(PP* pp, const PpTok* toks, u32 n, Vec<PpTok>* out);
+inline const PpTok* pp_macro_body(const PP* pp, const PpMacro* m) { return pp->mtoks.data + m->body_first; }
 const char* pp_file_name(const PP* pp, u32 file);
 
 // Diagnostics shared by the preprocessor and the parser.
 void tt_diag(ParseResult* res, bool error, const char* file, u32 line, const char* fmt, ...);
 
 // parse.cpp: integer constant expression of a #if line (identifiers are 0). False on a malformed expression.
-bool tt_eval_pp(const Tok* toks, u32 n, Abi abi, i64* out);
+bool tt_eval_pp(const PpTok* toks, u32 n, Abi abi, i64* out);
 // Keyword id of an identifier (KW_NONE if it isn't one).
 u16 tt_keyword(const char* s, u32 len);

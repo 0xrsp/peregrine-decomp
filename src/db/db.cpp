@@ -328,7 +328,8 @@ u32 db_format_insn(const Database* db, const Analysis* a, Rva rva, char* buf, u3
     if (rva >= img->mem_size) { snprintf(buf, cap, "??"); return 0; }
     const u32 left = img->mem_size - rva;
     SymCtx c = { db, a };
-    return x86_format(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, buf, cap, db_symbolize, &c);
+    return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, an_cs_base(a, rva), buf, cap,
+                         db_symbolize, &c);
 }
 
 // ---- analysis options ------------------------------------------------------------------------------

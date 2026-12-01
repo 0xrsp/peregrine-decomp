@@ -57,9 +57,16 @@ void collect_fixed_seeds(Builder* b) {
     b->fixed_seeds = b->seeds.count;
 }
 
-static void push_work(Builder* b, Rva rva) {
+static void push_work(Builder* b, Rva rva, u32 cs = NO_CS) {
     b->bytes[rva] |= BF_BLOCK_START;
     vec_push(&b->work, rva);
+    vec_push(&b->work_cs, cs);
+}
+
+// x86-16 segment of the code that a near reference from `cs` reaches, or of a seed (cs unknown): the 64 KiB-aligned
+// window of the linear address, which is CS for boot sectors (0000), option ROMs (C000) and BIOS code (F000).
+static u32 seed_cs(const Image* img, Rva rva) {
+    return (u32)x86_rm_cs_base(img->base + rva);
 }
 
 // Starts right after inter-function padding: 16-byte aligned with int3 (CC) before it, or at the segment start.
@@ -87,18 +94,20 @@ static bool has_reloc(const Image* img, Rva site) {
 // jmp [index*4 + table] (x86 switch). The case count comes from the guard right before the jump
 // (cmp reg, N / ja default); without one, the table runs while its entries are relocated pointers into code.
 // The table bytes are marked as data so they are never decoded.
-static void recover_table(Builder* b, ExecRange* ex, Rva jmp, Rva table) {
+static void recover_table(Builder* b, ExecRange* ex, Rva jmp, Rva table, u32 cs) {
     const Image* img = b->img;
-    const u32 ptr = img->arch == ARCH_X64 ? 8 : 4;
+    const bool rm = img->arch == ARCH_X86_16;
+    const u32 ptr = image_ptr_size(img);
     u32 bound = 0;
     const u32 n = b->insns.count;       // insns[n - 1] is the jmp itself
-    if (n >= 3) {
-        const Insn& ja = b->insns.data[n - 2];
-        const Insn& cmp = b->insns.data[n - 3];
+    // Guard: cmp reg, N / ja default right before the jump; 16-bit code scales the index in between (shl bx, 1).
+    for (u32 gap = 0; gap <= (rm ? 2u : 0u) && n >= 3 + gap && !bound; ++gap) {
+        const Insn& ja = b->insns.data[n - 2 - gap];
+        const Insn& cmp = b->insns.data[n - 3 - gap];
         u64 imm = 0;
         const u32 avail = img->mem_size - cmp.rva < 15 ? img->mem_size - cmp.rva : 15;
-        if (ja.rva + ja.len == jmp && cmp.rva + cmp.len == ja.rva && ja.flow == FLOW_JCC && x86_is_jump_above(ja.mnemonic) &&
-            x86_cmp_imm(img->arch, img->mem + cmp.rva, avail, &imm) && imm < 4096)
+        if (cmp.rva + cmp.len == ja.rva && ja.flow == FLOW_JCC && x86_is_jump_above(ja.mnemonic) &&
+            (gap || ja.rva + ja.len == jmp) && x86_cmp_imm(img->arch, img->mem + cmp.rva, avail, &imm) && imm < 4096)
             bound = (u32)imm + 1;
     }
     const u32 max = bound ? bound : 1024;
@@ -110,11 +119,12 @@ static void recover_table(Builder* b, ExecRange* ex, Rva jmp, Rva table) {
         if (!bound && !has_reloc(img, (Rva)site)) break;
         u64 va = 0;
         image_read_ptr(img, (Rva)site, &va);
+        if (rm) va += cs;                                           // near offsets in the code segment
         const Rva t = image_rva(img, va);
         if (t == RVA_NONE || !in_exec(img, ex, t)) break;
         for (u32 k = 0; k < ptr; ++k) b->bytes[site + k] |= BF_DATA;
         vec_push(&b->cases, SwitchCase{ jmp, t });
-        push_work(b, t);
+        push_work(b, t, cs);
         ++added;
     }
     if (added) ++b->switches;
@@ -126,8 +136,13 @@ static bool run_worklist(Builder* b) {
     u8* bytes = b->bytes;
     ExecRange ex = {};
     u32 since_check = 0;
+    const bool rm = img->arch == ARCH_X86_16;
     while (b->work.count) {
         Rva rva = b->work.data[--b->work.count];
+        u32 cs = b->work_cs.data[--b->work_cs.count];
+        if (rm && cs == NO_CS) cs = seed_cs(img, rva);
+        const Rva run_start = rva;
+        Rva run_end = rva;
         for (;;) {
             if (++since_check >= 65536) {
                 since_check = 0;
@@ -140,13 +155,35 @@ static bool run_worklist(Builder* b) {
             if (f & (BF_CODE_TAIL | BF_DATA)) { ++b->bad_paths; break; }   // inside an instruction / jump table
             Insn in;
             const u32 avail = ex.hi - rva < 15 ? ex.hi - rva : 15;
-            const u32 len = x86_decode(img->arch, img->mem + rva, avail, img->base, rva, &in);
+            const u32 len = rm ? x86_decode_cs(img->arch, img->mem + rva, avail, img->base, rva, cs, &in)
+                               : x86_decode(img->arch, img->mem + rva, avail, img->base, rva, &in);
             if (!len) { ++b->bad_paths; break; }
             bool overlap = false;
             for (u32 k = 1; k < len; ++k) overlap |= (bytes[rva + k] & (BF_CODE | BF_CODE_TAIL | BF_DATA)) != 0;
             if (overlap) { ++b->bad_paths; break; }
             bytes[rva] |= BF_CODE;
             for (u32 k = 1; k < len; ++k) bytes[rva + k] |= BF_CODE_TAIL;
+            run_end = rva + len;
+            // Real mode: far jmp / call load CS from the instruction; far jmp / call [slot] from memory (seg:off).
+            u32 target_cs = cs;
+            if (rm && (in.flow == FLOW_JMP || in.flow == FLOW_CALL || in.flow == FLOW_JMP_IND || in.flow == FLOW_CALL_IND)) {
+                u16 seg = 0;
+                u32 off = 0;
+                u64 linear = 0;
+                if (x86_far_target(img->arch, img->mem + rva, avail, &seg, &off)) {
+                    target_cs = (u32)seg << 4;
+                } else if (in.target != RVA_NONE && x86_far_indirect(img->arch, img->mem + rva, avail) &&
+                           image_read_far_ptr(img, in.target, &linear)) {
+                    u16 slot_seg = 0;
+                    memcpy(&slot_seg, img->mem + in.target + 2, 2);
+                    const Rva t = image_rva(img, linear);
+                    if (t != RVA_NONE && in_exec(img, &ex, t)) {        // resolved: a direct far transfer
+                        in.target = t;
+                        in.flow = in.flow == FLOW_JMP_IND ? FLOW_JMP : FLOW_CALL;
+                        target_cs = (u32)slot_seg << 4;
+                    }
+                }
+            }
 
             // A lone int3 reached by flow is __debugbreak() and returns (DbgBreakPoint: int3; ret). Runs of CC are
             // padding between functions: stop there.
@@ -164,7 +201,7 @@ static bool run_worklist(Builder* b) {
                     }
                     if (code_target) {
                         add_seed(b, t, FN_CALL);
-                        push_work(b, t);
+                        push_work(b, t, target_cs);
                     }
                     // Also direct calls to import slots (relocated objects call their undefined symbols' slots).
                     if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
@@ -176,14 +213,14 @@ static bool run_worklist(Builder* b) {
                 case FLOW_JMP:
                     if (code_target) {
                         if (after_padding(img, t)) add_seed(b, t, FN_JUMP);
-                        push_work(b, t);
+                        push_work(b, t, target_cs);
                     }
                     if (in.flow == FLOW_JMP) stop = true;
                     else if (rva + len < ex.hi) bytes[rva + len] |= BF_BLOCK_START;
                     break;
                 case FLOW_JMP_TABLE:
                     if (!vec_push(&b->insns, in)) return false;     // before the table walk: it looks at the guard
-                    recover_table(b, &ex, rva, t);
+                    recover_table(b, &ex, rva, t, cs);
                     goto next_work;
                 case FLOW_JMP_IND:
                     if (t == RVA_NONE) ++b->indirect_jumps;     // jmp reg / [reg+...]: switch or computed
@@ -201,7 +238,8 @@ static bool run_worklist(Builder* b) {
             if (stop) break;
             rva += len;
         }
-    next_work:;
+    next_work:
+        if (rm && run_end > run_start && !vec_push(&b->seg_runs, SegRun{ run_start, run_end, cs })) return false;
     }
     return true;
 }
@@ -268,6 +306,8 @@ bool discover(Builder* b) {
     b->insns.count = 0;
     b->seeds.count = b->fixed_seeds;
     b->work.count = 0;
+    b->work_cs.count = 0;
+    b->seg_runs.count = 0;
     b->bad_paths = 0;
     b->indirect_jumps = 0;
     b->switches = 0;
@@ -277,5 +317,10 @@ bool discover(Builder* b) {
     for (u32 i = b->fixed_seeds; i-- > 0;) push_work(b, b->seeds.data[i].rva);
     if (!run_worklist(b)) return false;
     seed_data_pointers(b);
-    return run_worklist(b);
+    if (!run_worklist(b)) return false;
+    qsort(b->seg_runs.data, b->seg_runs.count, sizeof(SegRun), [](const void* x, const void* y) {
+        const Rva p = ((const SegRun*)x)->start, q = ((const SegRun*)y)->start;
+        return p < q ? -1 : p > q ? 1 : 0;
+    });
+    return true;
 }

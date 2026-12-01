@@ -921,7 +921,8 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
             cap.a = a;
             cap.n = 0;
             const u32 left = img->mem_size - r;
-            x86_format(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, buf, sizeof(buf), capture_symbolize, &cap);
+            x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, an_cs_base(a, r), buf, sizeof(buf),
+                          capture_symbolize, &cap);
             put_insn_text(t, a, buf, &cap, flow);
             const Rva target = i != NONE ? a->insns[i].target : RVA_NONE;
             if (target != RVA_NONE) {

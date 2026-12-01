@@ -142,8 +142,12 @@ inline bool image_is_exec(const Image* img, Rva rva) {
     const Segment* s = image_segment_at(img, rva);
     return s && (s->flags & (SEG_EXEC | SEG_CODE));
 }
-// Pointer-sized value stored at `rva` (8 bytes on x64, 4 on x86); false if it doesn't fit in the image.
+// Pointer-sized value stored at `rva` (8 bytes on x64, 4 on x86, 2 on x86-16: a near offset in its segment); false if
+// it doesn't fit in the image.
+inline u32 image_ptr_size(const Image* img) { return img->arch == ARCH_X64 ? 8 : img->arch == ARCH_X86_16 ? 2 : 4; }
 bool image_read_ptr(const Image* img, Rva rva, u64* out);
+// x86-16 far pointer (offset, segment) at `rva` as a linear address (seg * 16 + off).
+bool image_read_far_ptr(const Image* img, Rva rva, u64* linear);
 // RVA of a VA, or RVA_NONE outside the image.
 inline Rva image_rva(const Image* img, u64 va) {
     return va >= img->base && va - img->base < img->mem_size ? (Rva)(va - img->base) : RVA_NONE;

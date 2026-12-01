@@ -55,6 +55,8 @@ static void free_builder(Builder* b) {
     vec_free(&b->code_seeds);
     vec_free(&b->noret);
     vec_free(&b->work);
+    vec_free(&b->work_cs);
+    vec_free(&b->seg_runs);
     vec_free(&b->insns);
     vec_free(&b->blocks);
     vec_free(&b->edges);
@@ -128,6 +130,8 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->xrefs = copy_out(&a->arena, b.xrefs);
         a->xrefs_by_from = copy_out(&a->arena, b.xrefs_from);
         a->strings = copy_out(&a->arena, b.strings);
+        a->seg_runs = copy_out(&a->arena, b.seg_runs);
+        a->seg_run_count = a->seg_runs ? b.seg_runs.count : 0;
         ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings;
         a->insn_count = b.insns.count;
         a->block_count = b.blocks.count;
@@ -194,6 +198,21 @@ u32 an_func_at(const Analysis* a, Rva rva) {
 u32 an_func_containing(const Analysis* a, Rva rva) {
     const u32 i = an_insn_containing(a, rva);
     return i == NONE ? NONE : a->blocks[a->insns[i].block].func;
+}
+
+u32 seg_runs_cs(const SegRun* runs, u32 n, Rva rva) {
+    u32 lo = 0, hi = n;                 // last run starting at or before rva
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (runs[mid].start <= rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo && rva < runs[lo - 1].end ? runs[lo - 1].cs_base : NO_CS;
+}
+
+u64 an_cs_base(const Analysis* a, Rva rva) {
+    const u32 cs = seg_runs_cs(a->seg_runs, a->seg_run_count, rva);
+    return cs == NO_CS ? X86_CS_UNKNOWN : cs;
 }
 
 u32 an_string_at(const Analysis* a, Rva rva) {
@@ -325,7 +344,8 @@ u32 an_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
     const Image* img = &a->prog->img;
     if (rva >= img->mem_size) { snprintf(buf, cap, "??"); return 0; }
     const u32 left = img->mem_size - rva;
-    return x86_format(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, buf, cap, an_symbolize, (void*)a);
+    return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, an_cs_base(a, rva), buf, cap,
+                         an_symbolize, (void*)a);
 }
 
 Rva an_resolve(const Analysis* a, const char* text) {

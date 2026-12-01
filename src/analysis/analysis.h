@@ -89,6 +89,14 @@ struct StrLit {
 
 struct ObjcSend;
 
+// x86-16: a run of instructions decoded with one code segment (linear base of CS). Far jmp / call set the segment of
+// their target; near branches and fall-through keep it; seeds take the 64 KiB-aligned segment of their address.
+struct SegRun {
+    Rva start, end;                   // [start, end)
+    u32 cs_base;
+};
+constexpr u32 NO_CS = 0xFFFFFFFFu;
+
 struct AnalysisStats {
     f64 ms_discover, ms_cfg, ms_xrefs, ms_strings, ms_total;
     u32 rounds;                       // discovery rounds until the noreturn set was stable
@@ -110,6 +118,7 @@ struct Analysis {
     u32* xrefs_by_from;               // indices into xrefs, sorted by (from, to)
     StrLit* strings; u32 string_count;   // sorted by rva
     ObjcSend* objc_sends; u32 objc_send_count;   // objc_msgSend sites with a known selector (objc.h), by call
+    SegRun* seg_runs; u32 seg_run_count;         // x86-16 only, sorted by start
     AnalysisStats stats;
 };
 
@@ -153,6 +162,8 @@ u32 an_insn_lower_bound(const Analysis* a, Rva rva);    // first instruction wit
 u32 an_func_at(const Analysis* a, Rva rva);             // function starting exactly at rva, or NONE
 u32 an_func_containing(const Analysis* a, Rva rva);     // function owning the instruction at rva, or NONE
 u32 an_string_at(const Analysis* a, Rva rva);           // string starting exactly at rva, or NONE
+// x86-16: linear base of the code segment the instruction at rva was decoded with; X86_CS_UNKNOWN elsewhere.
+u64 an_cs_base(const Analysis* a, Rva rva);
 // Xrefs to `rva`: returns the count, *first = index of the first one in a->xrefs.
 u32 an_xrefs_to(const Analysis* a, Rva rva, u32* first);
 // Xrefs from `rva`: returns the count, *first = index of the first one in a->xrefs_by_from.

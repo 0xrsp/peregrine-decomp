@@ -29,6 +29,8 @@ struct Builder {
     Vec<Rva> code_seeds;              // code that isn't a function start (chained .pdata chunks)
     Vec<Rva> noret;                   // sorted: call targets that don't return (import IAT slots, function starts)
     Vec<Rva> work;
+    Vec<u32> work_cs;                 // x86-16: code segment base (linear) of each work item, NO_CS = from the address
+    Vec<SegRun> seg_runs;             // x86-16: decoded runs with their code segment (unsorted until copied out)
 
     Vec<Insn> insns;
     Vec<Block> blocks;
@@ -40,6 +42,7 @@ struct Builder {
 };
 
 bool cancelled(const Builder* b);
+u32 seg_runs_cs(const SegRun* runs, u32 n, Rva rva);   // analysis.cpp: x86-16 code segment of rva, or NO_CS
 bool is_noreturn_target(const Builder* b, Rva rva);
 bool is_user_deleted(const Builder* b, Rva rva);   // user deleted the function at rva
 

@@ -428,12 +428,14 @@ CMD_REGISTER(s_strings);
 
 static const ArgDesc s_names_args[] = {
     { "query", ARG_STRING, ARGF_POSITIONAL, "Ranked search: exact, prefix, word start, then substring (all names if empty)" },
+    { "mangled", ARG_BOOL, 0, "Text output: also show the raw (mangled) name of demangled symbols (JSON always has it)" },
     PAGING_ARGS,
 };
 
 static bool cmd_names(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     NameIndex* x = ctx_names(ctx);
     const char* query = arg_str(args, "query");
+    const bool mangled = arg_bool(args, "mangled");
     u32 total = x->entries.count;
     u32* order = nullptr;
     if (query && query[0]) {
@@ -454,6 +456,10 @@ static bool cmd_names(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         out_str(o, "kind", name_kind_label(n.kind), -8);
         out_text(o, "  ");
         out_str(o, "name", names_text(x, e));
+        if (const char* raw = names_raw(x, e)) {
+            out_json_str(o, "mangled", raw);
+            if (mangled) out_text(o, "  [%s]", raw);
+        }
         out_text(o, "\n");
         out_obj_end(o);
     }

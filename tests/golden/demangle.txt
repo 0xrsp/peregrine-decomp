@@ -1,0 +1,6 @@
+# dll_x64_o2.dll: demangle ?f@@YAXXZ _ZN1A1fEPKc _RNvCs1234_7mycrate3foo _f@8 plain
+void __cdecl f(void)
+A::f(char const*)
+mycrate::foo
+f
+plain

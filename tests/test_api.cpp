@@ -128,12 +128,17 @@ static const GoldenCase GOLDEN[] = {
     { "dll_x64_names", "dll_x64_o2.dll", "names fx" },
     { "dll_x64_exports_json", "dll_x64_o2.dll", "exports --json" },
     { "dll_x64_disasm_json", "dll_x64_o2.dll", "disasm fx_exported_mul --func --json" },
+    { "demangle", "dll_x64_o2.dll", "demangle ?f@@YAXXZ _ZN1A1fEPKc _RNvCs1234_7mycrate3foo _f@8 plain" },
+    { "demangle_name_only_json", "dll_x64_o2.dll", "demangle ??0?$Box@H@@QEAA@XZ _ZNK1A1fEv --name-only --json" },
     { "dll_x86_exports", "dll_x86_o2.dll", "exports" },
     { "dll_x86_disasm_add", "dll_x86_o2.dll", "disasm fx_exported_add --func" },
     { "basic_x64_funcs", "basic_x64_o2.exe", "funcs --limit 25" },
     { "basic_x64_strings", "basic_x64_o2.exe", "strings --limit 20" },
     { "basic_x64_strings_json", "basic_x64_o2.exe", "strings --limit 5 --json" },
     { "basic_x86_funcs", "basic_x86_o2.exe", "funcs --limit 25" },
+    { "cpp_x64_names_mangled", "cpp_x64_o2.exe", "names FxCircle --mangled" },
+    { "cpp_x64_names_json", "cpp_x64_o2.exe", "names fx_max --json" },
+    { "cpp_x64_disasm_make", "cpp_x64_o2.exe", "disasm fx_make --func" },
 };
 
 TEST(test_golden, "golden cli outputs") {

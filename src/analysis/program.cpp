@@ -1,5 +1,6 @@
 #include "analysis/program.h"
 #include "core/timer.h"
+#include "demangle/demangle.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,25 @@ static void build_symbols(Program* p) {
     }
     qsort(p->syms, n, sizeof(Symbol), cmp_symbol);
     p->sym_count = n;
+    program_demangle_symbols(p);
+}
+
+void program_demangle_symbols(Program* p) {
+    // x86 C decorations (_f@8) only mean something in Windows binaries; elsewhere '@' is a symbol version.
+    const Format f = p->img.format;
+    const bool windows = f == FMT_PE || f == FMT_COFF_OBJ || f == FMT_TE;
+    char buf[1024];
+    for (u32 i = 0; i < p->sym_count; ++i) {
+        Symbol* s = &p->syms[i];
+        if (s->display) continue;
+        s->display = s->name;
+        const DemangleKind k = demangle_kind(s->name);
+        if (k == DEM_NONE || (k == DEM_MSVC_C && !windows)) continue;
+        if (!demangle(s->name, buf, sizeof(buf), DEM_NAME_ONLY | DEM_TRUNCATE) || !buf[0]) continue;
+        if (!strcmp(buf, s->name)) continue;
+        if (const char* d = arena_strdup(&p->arena, buf, strlen(buf))) s->display = d;
+    }
+    demangle_thread_release();      // program loads run on short-lived worker threads
 }
 
 bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const LoadOptions* opts) {
@@ -118,5 +138,7 @@ const Symbol* program_symbol_at(const Program* p, Rva rva) {
 const Symbol* program_symbol_named(const Program* p, const char* name) {
     for (u32 i = 0; i < p->sym_count; ++i)
         if (!strcmp(p->syms[i].name, name)) return &p->syms[i];
+    for (u32 i = 0; i < p->sym_count; ++i)
+        if (p->syms[i].display != p->syms[i].name && !strcmp(p->syms[i].display, name)) return &p->syms[i];
     return nullptr;
 }

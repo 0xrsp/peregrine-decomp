@@ -1,0 +1,2 @@
+# cpp_x64_o2.exe: names fx_max --json
+{"names":[{"address":"0x140001450","kind":"function","name":"fx_max<int>"},{"address":"0x140001440","kind":"function","name":"fx_max<double>"}],"total":2,"shown":2}

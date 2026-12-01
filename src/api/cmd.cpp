@@ -141,13 +141,30 @@ bool cmd_parse_argv(const CmdDesc* c, int argc, char** argv, CmdArgs* args, char
             if (!set_value(d, &args->v[k], value, err, err_cap)) return false;
             continue;
         }
-        // Positional: the next positional argument not given by name yet.
-        while (next_pos < c->arg_count && (!(c->args[next_pos].flags & ARGF_POSITIONAL) || args->v[next_pos].set)) ++next_pos;
+        // Positional: the next positional argument not given by name yet (an ARGF_REST one keeps taking words).
+        while (next_pos < c->arg_count && (!(c->args[next_pos].flags & ARGF_POSITIONAL) ||
+                                           (args->v[next_pos].set && !(c->args[next_pos].flags & ARGF_REST))))
+            ++next_pos;
         if (next_pos >= c->arg_count || next_pos >= MAX_ARGS) {
             snprintf(err, err_cap, "unexpected argument '%s' for %s", s, cmd_cli_name(c));
             return false;
         }
-        if (!set_value(c->args[next_pos], &args->v[next_pos], s, err, err_cap)) return false;
+        ArgVal* v = &args->v[next_pos];
+        if (c->args[next_pos].flags & ARGF_REST) {
+            if (v->set && v->list && v->list + v->count == argv + i) {
+                ++v->count;
+                continue;
+            }
+            if (v->set) {
+                snprintf(err, err_cap, "the words of <%s> must follow each other", c->args[next_pos].name);
+                return false;
+            }
+            if (!set_value(c->args[next_pos], v, s, err, err_cap)) return false;
+            v->list = argv + i;
+            v->count = 1;
+            continue;
+        }
+        if (!set_value(c->args[next_pos], v, s, err, err_cap)) return false;
     }
     return true;
 }
@@ -222,6 +239,30 @@ u32 arg_u32(const CmdArgs* a, const char* name, u32 def) {
 bool arg_bool(const CmdArgs* a, const char* name) {
     const u32 k = arg_index(a->cmd, name);
     return k != NONE && a->v[k].set && a->v[k].num;
+}
+
+static u32 split_words(const char* s, void (*fn)(void*, const char*, u32), void* user) {
+    u32 n = 0;
+    while (*s) {
+        while (*s && (u8)*s <= ' ') ++s;
+        const char* w = s;
+        while ((u8)*s > ' ') ++s;
+        if (s > w) {
+            fn(user, w, (u32)(s - w));
+            ++n;
+        }
+    }
+    return n;
+}
+
+u32 arg_words(const CmdArgs* a, const char* name, void (*fn)(void* user, const char* word, u32 len), void* user) {
+    const u32 k = arg_index(a->cmd, name);
+    if (k == NONE || !a->v[k].set) return 0;
+    const ArgVal& v = a->v[k];
+    if (!v.list) return v.str ? split_words(v.str, fn, user) : 0;
+    u32 n = 0;
+    for (u32 i = 0; i < v.count; ++i) n += split_words(v.list[i], fn, user);
+    return n;
 }
 
 bool arg_addr(CmdCtx* ctx, const CmdArgs* a, const char* name, Rva* out_rva, CmdOut* o) {
@@ -487,7 +528,8 @@ void cmd_usage(const CmdDesc* c, Vec<char>* out) {
         const ArgDesc& a = c->args[i];
         const bool req = (a.flags & ARGF_REQUIRED) != 0;
         const char* meta = a.type == ARG_U32 ? "N" : a.type == ARG_ADDR ? "addr" : "S";
-        if (a.flags & ARGF_POSITIONAL) buf_printf(out, req ? " <%s>" : " [%s]", a.name);
+        if (a.flags & ARGF_REST) buf_printf(out, req ? " <%s>..." : " [%s...]", a.name);
+        else if (a.flags & ARGF_POSITIONAL) buf_printf(out, req ? " <%s>" : " [%s]", a.name);
         else if (a.type == ARG_BOOL) buf_printf(out, " [--%s]", a.name);
         else buf_printf(out, req ? " --%s <%s>" : " [--%s %s]", a.name, meta);
     }

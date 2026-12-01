@@ -1,0 +1,12 @@
+# cpp_x64_o2.exe: names FxCircle --mangled
+0000000140001460  function  FxCircle::area
+0000000140001480  function  FxCircle::name
+00000001400014A0  function  FxCircle::~FxCircle
+0000000140030028  function  FxCircle::`vftable'  [??_7FxCircle@@6B@]
+0000000140030068  function  FxCircle::`RTTI Base Class Array'  [??_R2FxCircle@@8]
+0000000140030040  function  FxCircle::`RTTI Complete Object Locator'  [??_R4FxCircle@@6B@]
+0000000140030058  function  FxCircle::`RTTI Class Hierarchy Descriptor'  [??_R3FxCircle@@8]
+0000000140030080  function  FxCircle::`RTTI Base Class Descriptor at (0, -1, 0, 64)'  [??_R1A@?0A@EA@FxCircle@@8]
+000000014003D060  function  struct FxCircle `RTTI Type Descriptor'  [??_R0?AUFxCircle@@@8]
+000000014003D070  string    aAUFxCircle
+10 of 10 names

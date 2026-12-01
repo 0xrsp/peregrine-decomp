@@ -13,8 +13,8 @@ struct Cand {
     const char* name;
 };
 
-// x86 C decoration: "_name", "_name@8" (stdcall), "@name@8" (fastcall) -> "name". C++ ("?...") names stay decorated
-// until the demangler exists.
+// x86 C decoration: "_name", "_name@8" (stdcall), "@name@8" (fastcall) -> "name". C++ ("?...") names stay decorated:
+// their display form comes from the demangler (program_demangle_symbols).
 static const char* undecorate_c(Arena* a, const char* name, bool x86) {
     if (!x86 || !name[0] || name[0] == '?') return name;
     if (name[0] != '_' && name[0] != '@') return name;
@@ -82,6 +82,7 @@ static void add_pdb_symbols(Program* p) {
     }
     p->syms = syms;
     p->sym_count = k;
+    program_demangle_symbols(p);
 
     // Seeds: procedure starts and function publics (asm routines without procedure records).
     p->pdb_funcs = arena_push_array<Rva>(&p->arena, (u64)pdb->proc_count + pdb->public_count + 1);

@@ -72,7 +72,7 @@ struct Func {
     u32 entry_block;
     u32 insn_count;
     u32 flags;                        // FuncFlags
-    const char* name;                 // export / thunk name, or null (shown as sub_<va>)
+    const char* name;                 // export / thunk name (demangled display form), or null (shown as sub_<va>)
 };
 
 struct Xref {

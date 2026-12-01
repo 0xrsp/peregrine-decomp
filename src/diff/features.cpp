@@ -246,6 +246,8 @@ bool feat_build(FeatSet* fs, const Analysis* a) {
             vec_push(&s.shingles, mix64(((u64)s.mnem.data[i] << 32) | ((u64)s.mnem.data[i + 1] << 16) | s.mnem.data[i + 2]));
         if (s.mnem.count < 3)
             for (u32 i = 0; i < s.mnem.count; ++i) vec_push(&s.shingles, mix64(0x7700000000ull + s.mnem.data[i]));
+        // Referenced strings / imports / constants survive optimization levels better than instruction sequences.
+        for (u32 i = 0; i < s.refs.count; ++i) vec_push(&s.shingles, mix64(s.refs.data[i] ^ 0x2222));
         minhash_build(s.shingles.data, s.shingles.count, fs->minhash + (u64)fi * DIFF_MINHASH);
     }
     free(iat);

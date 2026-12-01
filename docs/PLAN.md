@@ -670,7 +670,13 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
   projects.
 - **M12 — Diffing**: function matching, diff views, annotation porting, local similarity corpus, op-log
-  export / import / merge.
+  export / import / merge. *Core done 2026-12-01* (`src/diff/`): per-function features (exact / masked /
+  mnemonic hashes, WL CFG hash, loops, degree + instruction-class histograms, string / import / constant refs,
+  callees / callers / call order, MinHash), matching in rounds with reason + score, block / instruction diff,
+  annotation porting (function / code / data), MinHash-LSH corpus file, op-log merge; `src/app/diff_view.*`
+  (tables + side-by-side diff, `diff_view_draw`, not hooked into the GUI yet); dev tool `pg-diff`. Numbers in §14.
+  Still to do: CLI / MCP rows (`diff`, `diff_function`, `port_annotations`, `corpus add / query`, `oplog merge`) once
+  the command table exists, GUI hook-up, graph / decompiler diffs, op-log export / import against the database.
 - **Later** (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
 
 Each milestone ends warning-free in both presets, with CLI golden tests passing and the fixture accuracy
@@ -733,6 +739,17 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+
+- Diffing: identical bytes don't mean the same function when they encode addresses. x86 `mov eax, offset X; ret`
+  getters match the *wrong* getter in the next version once data moved by one slot; only functions without
+  outside address operands may match on exact bytes (the rest go through masked hashes + address order).
+- Diffing: MSVC x64 indexes switch / lookup tables image-base-relative (`lea rbp, __ImageBase` then
+  `[rbp+rax*4+table_rva]`): the disp32 is an RVA, not an address, and has no relocation — mask it as one.
+- Diffing: ntdll syscall stubs differ only in the service number, which shifts when calls are added; without names
+  stub N of A matches stub N of B (a different call). Names (exports) fix it; keep the name round first.
+- Diffing: Windows component store keeps several versions of system DLLs
+  (`C:\Windows\WinSxS\amd64_microsoft-windows-kernel32_*\kernel32.dll`, ntdll, user32, shell32, d3d12core ...):
+  real version pairs for accuracy (exports by name = ground truth when matching runs with names off).
 
 ## 11. Testing
 
@@ -806,6 +823,21 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
 
+- 2026-12-01 — **Diff matching** (M12): rounds over unmatched functions only — unique exact bytes (functions without
+  outside address operands), names, import thunks, string / import sets and single-use strings / imports, masked
+  bytes + CFG hash, mnemonic sequence, CFG shape + coarse histogram; then call-graph propagation (mutual best callee /
+  caller pairs, call-order gaps between matched call sites) to a fixpoint; equal-size duplicate groups paired in
+  address order; fuzzy remainder from MinHash LSH buckets, greedy by score >= 0.55. "Identical" = same masked bytes,
+  CFG hash and instruction count. Grouping by radix-sorted keys, no hash maps. Deterministic (ties by id).
+- 2026-12-01 — Diff features are computed per diff (≈ 13 ms per MB of code, release), not stored in the database;
+  the corpus stores its own POD records (`PGSIMC1`: header, programs, entries with 64 one-permutation MinHash slots,
+  names). The LSH index (16 bands × 4 slots) is rebuilt on load.
+- 2026-12-01 — Op-log merge without a base: ops present in both logs are shared history; a (rva, kind) changed by
+  both sides to different final values is a conflict, resolved last-writer-wins (time, then author) and listed.
+- 2026-12-01 — Annotation porting maps function annotations through the match, code annotations through the
+  instruction alignment (ordinal for identical functions, LCS for changed ones), data annotations through the
+  address operands of aligned instructions that reference them.
+
 ## 13. Open questions
 
 - License (ez-pc-bench is MIT)? No LICENSE file yet.
@@ -862,3 +894,26 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M12 diffing (2026-12-01, release, warm file cache)
+
+Function matching (`peregrine-tests`, `pg-diff`). Precision / recall against PDB procedure names (names unique
+in both PDBs); real DLLs with names off, exports by name as ground truth:
+
+| Pair | Functions A / B | Matched (changed) | Accuracy | Features + match |
+|---|---|---|---|---|
+| basic x64 /O2 vs itself | 533 / 533 | 533 (0), all identical | 100 % | 6 ms |
+| basic x64 /O2 vs /Od | 533 / 534 | 526 (11) | precision 100 %, recall 98.7 % (user `fx_`: 100 % / 56 %) | 6 ms |
+| cpp x64 /O2 vs /Od | 700 / 712 | 695 (16) | precision 100 %, recall 99.4 % (user: 100 % / 71 %) | 10 ms |
+| diff_a vs diff_b (x64, x86) | 533 / 533, 570 / 570 | 529 (4), 566 (4) | changed / removed / added exactly the edited ones | 6 ms |
+| kernel32 vs a 2-byte patched copy | 2 700 / 2 700 | 2 700 (2) | the 2 patched functions changed, rest identical | 32 ms |
+| kernel32 26100.1591 vs .9974 | 2 618 / 2 700 | 2 608 (156) | exports 1 472 / 1 473 (99.9 %) | 39 ms |
+| ntdll 26100.9711 vs .9974 | 4 774 / 4 803 | 4 767 (39) | exports 2 501 / 2 513 (99.5 %, syscall stubs); 100 % with names | 99 ms |
+| user32 26100.1591 vs .9818 | 2 890 / 3 285 | 2 798 (274) | exports 979 / 1 034 (94.7 %); 99.7 % with names | 51 ms |
+| shell32 26100.9711 vs .9974 (8 MB) | 32 467 / 32 316 | 31 661 (3 359) | exports 474 / 475 (99.8 %) | 640 ms |
+
+shell32 end to end (load + analysis of both + diff): 2.2 s, inside the < 5 s target for 10 MB without threads.
+/O2 vs /Od user functions are the hard case (inlining, reordered calls, switch / pointer-table code): unmatched
+rather than wrong. Corpus: 2 400 functions from 5 fixtures, every query of basic /O2 finds an identical function
+first (0.008 ms per query); /O2 user functions against an /Od-only corpus: right function top-1 2 / 15, top-5 6 / 15
+(no IR features yet).

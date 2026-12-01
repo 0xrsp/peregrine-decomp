@@ -117,8 +117,10 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   are database ops (undoable, saved in the `.pgdb`, replayed by the CLI and MCP too) and the analysis re-runs.
 - **Decompiler** (`F5`, `Tab` from the listing): C of the cursor's function, decompiled on a background thread and
   cached; click a token to highlight its uses (variables by id, names by address), double-click / `Enter` follows a
-  name, `N` renames functions and globals, `;` adds a decompiler comment, `Up` / `Down` / `Left` / `Right` move
-  through lines and tokens. A label at the listing's cursor is marked, clicking one moves the listing. Prototypes
+  name, `N` renames functions, globals and variables, `;` comments the statement (shown at its line), `M` on a
+  constant picks an enum / constant for the instruction operand it came from, `Up` / `Down` / `Left` / `Right` move
+  through lines and tokens. Statements and the listing follow each other: moving / clicking a line moves the
+  listing to its code, and the statement holding the listing's cursor is marked and scrolled to. Prototypes
   from the database (user, debug info, type libraries) shape calls and the signature. **IL** (`Ctrl+Shift+I`)
   shows the lifted, SSA and final PIR of the same function.
 - **Types** (`Shift+F1`): the program's types (debug info, your definitions, library types in use) and the bundled

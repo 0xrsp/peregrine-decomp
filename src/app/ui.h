@@ -182,6 +182,7 @@ void types_panel_draw();
 void types_ui_set_type();               // Y: function prototype on an instruction, else the data type (apply_type)
 void types_ui_make_array();             // *: array of the cursor item's type (or element size)
 void types_ui_equate();                 // M: equate picker for the cursor's operand (set_equate)
+void types_ui_equate_at(Rva insn, u8 operand, u64 value);   // the picker for that operand (decompiler constants)
 void types_ui_draw();                   // the equate picker popup
 const char* types_ui_state();           // dev: "equates=N" while the picker is open, else "-"
 void types_ui_shutdown();

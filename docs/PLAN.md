@@ -1706,6 +1706,13 @@ the main commands; new rows can add a `GOLDEN[]` line.
   end-of-line comment get `an_auto_comment`.
 - 2026-12-01 — **Diff porting in the GUI**: "Port annotations from B" loads `<B>.pgdb` against the diff's own copy of
   B and runs `diff_port_db` into the current tab's database (must be side A).
+- 2026-12-01 — **Decompiler statements in the GUI** (DecompOut.lines): a line's comment key is its `lo` (lines without
+  code: their label, else the function start; a comment shows once, at the first line with that key), moving or
+  clicking a line selects `lo` in the listing, and the narrowest `[lo, hi)` holding the listing's cursor is marked and
+  scrolled to while the decompiler isn't focused. A new result of the same function (after an edit) keeps the line
+  cursor. Number tokens carry the instruction of their immediate operand (`PirVal.var`, emit.cpp) for every number,
+  not only named ones; `M` picks the operand of that instruction by value (or the one with an equate when the text
+  is already a name) and opens the equate picker.
 
 - 2026-12-01 — **x86-16 CS tracking**: discovery work items carry the linear CS base; seeds take the 64 KiB-aligned
   window of their address (0000 for boot sectors, C000 for ROMs, F000 / FFFF0000 for the reset vector), far jmp / call

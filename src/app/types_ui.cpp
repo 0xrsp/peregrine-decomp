@@ -497,15 +497,23 @@ static const char* equate_arg(const DbEquate& q) {
 void types_ui_equate() {
     Session* s = ui_ses();
     if (!s || !s->an) return;
-    if (g_ui.focus == PANEL_DECOMP) {
-        ui_status("Enum / constant: choose it in the listing (the decompiler shows operands of the listing's choice).");
-        return;
-    }
-    EquatePick& p = s_ty.eq;
-    if (!listing_view_operand(&p.insn, &p.operand, &p.value)) {
+    Rva insn;
+    u8 operand;
+    u64 value;
+    if (!listing_view_operand(&insn, &operand, &value)) {
         ui_status("Enum / constant: put the cursor on an instruction with a number operand.");
         return;
     }
+    types_ui_equate_at(insn, operand, value);
+}
+
+void types_ui_equate_at(Rva insn, u8 operand, u64 value) {
+    Session* s = ui_ses();
+    if (!s || !s->an) return;
+    EquatePick& p = s_ty.eq;
+    p.insn = insn;
+    p.operand = operand;
+    p.value = value;
     p.width = p.value > 0xFFFFFFFFull ? 8 : 4;
     p.count = db_equates(&s->db, p.value, p.width, p.eq, EQUATES_MAX);
     if (p.count > EQUATES_MAX) p.count = EQUATES_MAX;

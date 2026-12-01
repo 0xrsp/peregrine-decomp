@@ -47,6 +47,10 @@ u32 db_proto_of(Database* db, Rva rva);
 u32 db_proto_by_name(Database* db, const char* name);
 // For the decompiler: the prototype at rva as a flat description (types.h ProtoInfo). False when unknown.
 bool db_proto_info(Database* db, Rva rva, ProtoInfo* out);
+// decomp.h DecompProtoFn backed by the database (db_decomp.cpp): set DecompOptions.proto = db_decomp_proto and
+// DecompOptions.user = the Database*. Looks up `target` (function / import slot), then `name`.
+struct DecompProto;
+bool db_decomp_proto(void* db, Rva target, const char* name, DecompProto* out);
 
 // ---- equates ----
 

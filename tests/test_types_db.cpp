@@ -221,3 +221,16 @@ TEST(test_types_golden, "types golden outputs") {
         vec_free(&got);
     }
 }
+
+// For tests/test_types_decomp.cpp, which can't include db.h next to decomp.h: an opened fixture's Database*.
+static CmdCtx s_decomp_ctx;
+void* types_test_open_db(const char* fixture) {
+    if (!open_ctx(&s_decomp_ctx, fixture)) return nullptr;
+    return s_decomp_ctx.db;
+}
+u32 types_test_rva(const char* name) {
+    if (!s_decomp_ctx.prog) return RVA_NONE;
+    if (const Symbol* s = program_symbol_named(s_decomp_ctx.prog, name)) return s->rva;
+    return import_slot(s_decomp_ctx.prog, name);
+}
+void types_test_close_db() { ctx_free(&s_decomp_ctx); }

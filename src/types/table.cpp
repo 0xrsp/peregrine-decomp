@@ -377,10 +377,28 @@ bool types_define_record(TypeTable* t, u32 id, const Member* m, u32 count, u32 p
     Type* ty = &t->types.data[id];
     ty->first = first;
     ty->count = count;
-    ty->flags = (u8)((ty->flags & ~(TF_FORWARD | TF_PACKED | TF_REQALIGN)) | (flags & TF_PACKED));
+    ty->flags = (u8)((ty->flags & ~(TF_FORWARD | TF_PACKED | TF_REQALIGN | TF_EXPLICIT)) | (flags & TF_PACKED));
     ty->extra = pack ? (u8)(tt_log2(pack) + 1) : 0;
     ty->base = align;
     return types_layout_record(t, id);
+}
+
+bool types_define_record_explicit(TypeTable* t, u32 id, const Member* m, u32 count, u32 size, u32 align) {
+    if (!valid_id(t, id) || !types_make_writable(t)) return false;
+    if (t->types.data[id].kind != TK_STRUCT && t->types.data[id].kind != TK_UNION) return false;
+    if (!vec_reserve(&t->members, t->members.count + count)) return false;
+    const u32 first = t->members.count;
+    if (count) memcpy(t->members.data + first, m, (size_t)count * sizeof(Member));
+    t->members.count += count;
+    Type* ty = &t->types.data[id];
+    ty->first = first;
+    ty->count = count;
+    ty->flags = (u8)((ty->flags & ~(TF_FORWARD | TF_PACKED | TF_REQALIGN)) | TF_EXPLICIT);
+    ty->extra = 0;
+    ty->base = 0;
+    ty->size = size;
+    ty->align_log2 = tt_log2(align ? align : 1);
+    return true;
 }
 
 static void enum_underlying(const TypeTable* t, const Const* c, u32 count, u32* out) {

@@ -69,3 +69,8 @@ const char* db_decomp_const_name(void* user, Rva insn, u8 operand, u64 value, u8
     Database* db = (Database*)user;
     return db ? db_equate_for(db, insn, operand, value, width, buf, cap) : nullptr;
 }
+
+u8 db_decomp_inline(void* user, Rva at, bool func) {
+    const Database* db = (const Database*)user;
+    return db ? db_inline_choice(db, at, func) : 0;
+}

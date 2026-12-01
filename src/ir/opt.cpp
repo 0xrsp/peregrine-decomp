@@ -396,6 +396,11 @@ static bool disjoint(PirFunc* f, u32 a1, u32 s1, u32 a2, u32 s2) {
     return false;
 }
 
+bool pir_disjoint(PirFunc* f, u32 a1, u32 s1, u32 a2, u32 s2) { return disjoint(f, a1, s1, a2, s2); }
+
+static bool readonly_addr(PirFunc* f, u64 va, u32 size);
+bool pir_readonly(PirFunc* f, u32 addr, u32 size) { return is_c(f, addr) && readonly_addr(f, cv(f, addr), size); }
+
 static bool same_addr(PirFunc* f, u32 a1, u32 a2) {
     if (a1 == a2) return true;
     if (pir_is_const(f, a1) && pir_is_const(f, a2))

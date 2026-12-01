@@ -1,5 +1,6 @@
 #include "app/settings.h"
 #include "core/file.h"
+#include "decomp/decomp.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <windows.h>
@@ -81,6 +82,12 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
     else if (key("LayoutVersion")) g_settings.layout_version = (u32)atoi(v);
     else if (key("Listings")) g_settings.listings = ((u32)atoi(v) & 0xF) | 1;
     else if (key("ClosedPanels")) g_settings.closed_panels = strtoull(v, nullptr, 10);
+    else if (key("DecompFoldOff")) g_settings.dc_fold_off = (u32)strtoul(v, nullptr, 10) & DFO_ALL;
+    else if (key("DecompDecls")) g_settings.dc_decls = atoi(v) == DDECL_TOP ? DDECL_TOP : DDECL_SCOPE;
+    else if (key("DecompInline")) {
+        const int m = atoi(v);
+        g_settings.dc_inline = m == DINL_NONE || m == DINL_SMALL ? (u8)m : DINL_AUTO;
+    }
 }
 
 static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
@@ -94,6 +101,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     out->appendf("LayoutVersion=%u\n", LAYOUT_VERSION);
     out->appendf("Listings=%u\n", g_settings.listings);
     out->appendf("ClosedPanels=%llu\n", (unsigned long long)g_settings.closed_panels);
+    out->appendf("DecompFoldOff=%u\nDecompDecls=%u\nDecompInline=%u\n", g_settings.dc_fold_off, g_settings.dc_decls, g_settings.dc_inline);
     out->append("\n");
     out->appendf("[%s][Recent]\n", h->TypeName);
     for (u32 i = 0; i < g_settings.recent_count; ++i) out->appendf("File=%s\n", g_settings.recent[i]);

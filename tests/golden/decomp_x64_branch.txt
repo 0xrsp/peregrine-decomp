@@ -4,11 +4,7 @@ unsigned int dc_branch(int a, int b)
     unsigned int v1;
 
     if (a != b) {
-        if (a >= b) {
-            v1 = 4 - ((unsigned int)b < (unsigned int)a);
-        } else {
-            v1 = 2;
-        }
+        v1 = a >= b ? 4 - ((unsigned int)b < (unsigned int)a) : 2;
     } else {
         v1 = 1;
     }

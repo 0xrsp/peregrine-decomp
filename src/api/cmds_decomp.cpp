@@ -143,6 +143,49 @@ static const char* var_name_from_db(void* user, Rva func, const char* key) {
     return e->ctx->db ? db_var_name(e->ctx->db, func, key) : nullptr;
 }
 
+static u8 inline_from_db(void* user, Rva at, bool func) {
+    const DecompEnv* e = (const DecompEnv*)user;
+    return db_decomp_inline(e->ctx->db, at, func);
+}
+
+// The decompiler options every command shares (database callbacks), then the output options of `args` when given.
+static bool decomp_options(CmdCtx* ctx, DecompEnv* env, const CmdArgs* args, DecompOptions* opt, CmdOut* o) {
+    memset(opt, 0, sizeof(*opt));
+    opt->proto = proto_from_db;
+    opt->name = name_from_db;
+    opt->var_name = var_name_from_db;
+    opt->types = types_cache(ctx);
+    opt->const_name = db_decomp_const_name;
+    opt->const_user = ctx->db;
+    opt->inline_choice = inline_from_db;
+    opt->stamp = ctx->db ? ctx->db->version : 0;
+    opt->user = env;
+    if (!args) return true;
+    if (const char* s = arg_str(args, "decls"))
+        if (!decomp_parse_decls(s, &opt->decls)) return out_error(o, "--decls must be top or scope");
+    if (const char* s = arg_str(args, "inline"))
+        if (!decomp_parse_inline(s, &opt->inline_mode)) return out_error(o, "--inline must be none, auto or small");
+    if (const char* s = arg_str(args, "fold")) {
+        u32 on;
+        if (!decomp_parse_fold(s, &on))
+            return out_error(o, "--fold: unknown pass in '%s' (temps const compound for ternary elseif guard dead index char goto bool, all, none)", s);
+        opt->fold_off = DFO_ALL & ~on;
+    }
+    if (arg_bool(args, "no_fold")) opt->fold_off = DFO_ALL;
+    return true;
+}
+
+// A call (or a tail jump) from `rva` to a function.
+static bool call_site(const Analysis* a, Rva rva) {
+    u32 first;
+    const u32 n = an_xrefs_from(a, rva, &first);
+    for (u32 i = 0; i < n; ++i) {
+        const Xref& x = a->xrefs[a->xrefs_by_from[first + i]];
+        if ((x.kind == XREF_CALL || x.kind == XREF_JUMP) && an_func_at(a, x.to) != NONE) return true;
+    }
+    return false;
+}
+
 // Decompiles the function containing `address`; level -1 = C, else that IL level.
 static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level) {
     Rva rva;
@@ -151,14 +194,8 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
     const u32 fi = an_func_containing(a, rva);
     if (fi == NONE) return out_error(o, "no function at %016llX", (unsigned long long)ctx_va(ctx, rva));
     DecompEnv env = { ctx, typelibs_for(ctx->prog->img.abi) };
-    DecompOptions opt = {};
-    opt.proto = proto_from_db;
-    opt.name = name_from_db;
-    opt.var_name = var_name_from_db;
-    opt.types = types_cache(ctx);
-    opt.const_name = db_decomp_const_name;
-    opt.const_user = ctx->db;
-    opt.user = &env;
+    DecompOptions opt;
+    if (!decomp_options(ctx, &env, args, &opt, o)) return false;
     Decompiler d;
     if (!decomp_init(&d, a, &opt)) return out_error(o, "out of memory");
     DecompOut dout = {};
@@ -178,6 +215,7 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
         static const char* const rets[] = { "unknown", "void", "int", "float", "x87" };
         out_json_u64(o, "params", dout.nparams);
         out_json_str(o, "returns", rets[dout.ret < 5 ? dout.ret : 0]);
+        if (dout.stats.inlined) out_json_u64(o, "inlined", dout.stats.inlined);
         decomp_join(&dout, &text);
         out_str(o, "code", text.data ? text.data : "");
         // struct proposals (also printed above the function in the code)
@@ -234,6 +272,11 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
 static const ArgDesc s_decompile_args[] = {
     { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Function address or name (any address inside the function)" },
     { "il", ARG_STRING, 0, "Print this IL level instead of C: lifted, ssa or final" },
+    { "decls", ARG_STRING, 0, "Variable declarations: scope (where used, default) or top (all at the top)" },
+    { "inline", ARG_STRING, 0, "Inline callees: auto (thunks / wrappers / getters, default), none, small (small callees too)" },
+    { "fold", ARG_STRING, 0, "Readability passes to run (comma list, default all): temps const compound for ternary elseif "
+                             "guard dead index char goto bool" },
+    { "no_fold", ARG_BOOL, 0, "No readability passes (structured output as built)" },
 };
 
 static bool cmd_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
@@ -243,7 +286,8 @@ static bool cmd_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
 }
 
 static const CmdDesc s_decompile = { "decompile", "decompile",
-                                     "Decompile a function to C (goto-based with if / loop regions), or one IL level", CG_CODE,
+                                     "Decompile a function to C (structured, readability passes, declarations where used, "
+                                     "trivial callees inlined), or one IL level", CG_CODE,
                                      CMD_ARGS(s_decompile_args), CMD_SLOW, cmd_decompile };
 CMD_REGISTER(s_decompile);
 
@@ -265,14 +309,8 @@ CMD_REGISTER(s_il);
 // Finds a variable of the decompiled function by its current name or by its key; writes its key into `key`.
 static bool find_var_key(CmdCtx* ctx, u32 fi, const char* var, char* key, u32 cap) {
     DecompEnv env = { ctx, typelibs_for(ctx->prog->img.abi) };
-    DecompOptions opt = {};
-    opt.proto = proto_from_db;
-    opt.name = name_from_db;
-    opt.var_name = var_name_from_db;
-    opt.types = types_cache(ctx);
-    opt.const_name = db_decomp_const_name;
-    opt.const_user = ctx->db;
-    opt.user = &env;
+    DecompOptions opt;
+    decomp_options(ctx, &env, nullptr, &opt, nullptr);
     Decompiler d;
     if (!decomp_init(&d, ctx->an, &opt)) return false;
     DecompOut dout = {};
@@ -318,3 +356,40 @@ static bool cmd_rename_var(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
 static const CmdDesc s_rename_var = { "rename_variable", "rename_var", "Rename a decompiler variable (stored in the database)",
                                       CG_EDIT, CMD_ARGS(s_rename_var_args), CMD_MUTATES | CMD_SLOW, cmd_rename_var };
 CMD_REGISTER(s_rename_var);
+
+// ---- inlining choices (UT_INLINE) ----
+
+static const ArgDesc s_set_inline_args[] = {
+    { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "A call instruction (this call) or a function start / name (every call to it)" },
+    { "mode", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "on (inline), off (never inline) or default (the --inline option decides)" },
+    { "site", ARG_BOOL, 0, "The address is a call instruction even though a function starts there" },
+};
+
+static bool cmd_set_inline(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    Rva rva;
+    if (!arg_addr(ctx, args, "address", &rva, o)) return false;
+    const char* mode = arg_str(args, "mode", "");
+    u8 choice;
+    if (!strcmp(mode, "on")) choice = INLC_ON;
+    else if (!strcmp(mode, "off")) choice = INLC_OFF;
+    else if (!strcmp(mode, "default")) choice = 0;
+    else return out_error(o, "mode must be on, off or default");
+    const Analysis* a = ctx->an;
+    const bool func = !arg_bool(args, "site") && an_func_at(a, rva) != NONE;
+    if (!func && !call_site(a, rva))
+        return out_error(o, "%016llX is neither a function start nor a call to a function", (unsigned long long)ctx_va(ctx, rva));
+    if (!db_set_inline(ctx->db, rva, func, choice, ctx->source)) return out_error(o, "edit failed");
+    char nb[256];
+    if (func) out_text(o, "every call to %s: %s\n", db_func_name(ctx->db, a, an_func_at(a, rva), nb, sizeof(nb)), mode);
+    else out_text(o, "call at %016llX: %s\n", (unsigned long long)ctx_va(ctx, rva), mode);
+    out_json_str(o, "scope", func ? "function" : "call");
+    out_hex(o, "address", ctx_va(ctx, rva));
+    out_json_str(o, "mode", mode);
+    return true;
+}
+
+static const CmdDesc s_set_inline = { "set_inline", "set_inline",
+                                      "Decompiler inlining: inline this call / every call to this function, never inline it, "
+                                      "or back to the default (undoable)", CG_EDIT, CMD_ARGS(s_set_inline_args), CMD_MUTATES,
+                                      cmd_set_inline };
+CMD_REGISTER(s_set_inline);

@@ -46,6 +46,31 @@ typedef const char* (*DecompVarNameFn)(void* user, Rva func, const char* key);
 // declaration order (analysis/program.h DebugVar). Fill up to `cap`, return the total.
 typedef u32 (*DecompVarsFn)(void* user, Rva func, DebugVar* out, u32 cap);
 
+// The user's inlining choice for a call site (`func` false: `at` is the call instruction) or a function (`func` true:
+// `at` is its start, "always inline"): 0 = no choice, 1 = inline, 2 = never inline. db_decomp_inline answers from the
+// database (UT_INLINE).
+typedef u8 (*DecompInlineFn)(void* user, Rva at, bool func);
+
+// Readability passes over the output (PLAN.md §6.6 "Output passes"); all semantics-preserving. DecompOptions.fold_off
+// turns single ones off (zero = all on).
+enum DecompFold : u32 {
+    DFO_TEMPS = 1 << 0,             // stronger single-use temporary inlining (across single-predecessor blocks, alias-aware)
+    DFO_CONST = 1 << 1,             // constant folding / algebraic simplification / comparison normalization
+    DFO_COMPOUND = 1 << 2,          // v = v + 1 -> v++, v = v + n -> v += n (and the other operators)
+    DFO_FOR = 1 << 3,               // for loops from while loops with an induction variable; for (;;) { if (c) break; } -> while
+    DFO_TERNARY = 1 << 4,           // if (c) v = a; else v = b;  ->  v = c ? a : b  (and returns)
+    DFO_ELSEIF = 1 << 5,            // else { if ... } -> else if chains
+    DFO_GUARD = 1 << 6,             // guard clauses: return early and drop the needless else
+    DFO_DEAD = 1 << 7,              // dead stores and unused variables removed
+    DFO_INDEX = 1 << 8,             // *(T *)(p + i * sizeof(T)) -> p[i]
+    DFO_CHAR = 1 << 9,              // 'c' where a value is compared to / stored into a char
+    DFO_GOTO = 1 << 10,             // fewer gotos: jumps to returns duplicated, gotos over code made ifs, dead code dropped
+    DFO_BOOL = 1 << 11,             // && / || / ! simplification
+    DFO_ALL = (1 << 12) - 1,
+};
+enum DecompDecls : u8 { DDECL_SCOPE, DDECL_TOP };            // declarations where used / all at the top
+enum DecompInlineMode : u8 { DINL_AUTO, DINL_NONE, DINL_SMALL };  // thunks / wrappers / getters; nothing; small callees too
+
 struct DecompOptions {
     DecompProtoFn proto;
     DecompNameFn name;
@@ -53,12 +78,26 @@ struct DecompOptions {
     DecompConstFn const_name;       // names for immediates (user equates), called with const_user
     void* const_user;
     struct DecompTypeCache* types;  // interprocedural types (decomp_types_new), null = per-function prototypes only
-    void* user;                     // passed to proto / name
+    void* user;                     // passed to proto / name / inline_choice
     bool no_idioms;                 // keep magic divisions / cookie checks (debugging)
     // Variable names: null = program_debug_vars (the program's PDB); set to layer user names on top.
     DecompVarsFn vars;
     bool no_debug_vars;             // keep a1 / var_18 names
+    u32 fold_off;                   // DecompFold bits turned off (0 = every readability pass on)
+    u8 decls;                       // DecompDecls
+    u8 inline_mode;                 // DecompInlineMode
+    DecompInlineFn inline_choice;   // user records (inline this call / always inline this function), null = none
+    u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
 };
+
+// Option text (CLI / MCP / settings): "--decls top|scope", "--inline none|auto|small", fold names
+// ("temps,const,compound,for,ternary,elseif,guard,dead,index,char,goto,bool"). False on an unknown word.
+bool decomp_parse_fold(const char* list, u32* bits);
+const char* decomp_fold_name(u32 bit);      // one DecompFold bit -> its name
+bool decomp_parse_decls(const char* s, u8* out);
+bool decomp_parse_inline(const char* s, u8* out);
+// Hash of the options that change the output (result caches key on it).
+u32 decomp_options_key(const DecompOptions* o);
 
 // What callers need to know about a function, computed from its code (callee liveness) when no prototype exists.
 struct FuncSummary {
@@ -81,15 +120,18 @@ enum DcTokKind : u8 {
 };
 
 // ref: DTK_VAR / DTK_PARAM = variable id, DTK_FUNC / DTK_GLOBAL / DTK_LABEL = RVA, DTK_NUMBER = the instruction of an immediate operand it came from, else NONE.
+// site: the call instruction of a called function's name and of an "inlined from" comment (inline this call), else RVA_NONE.
 struct DcTok {
     u8 kind;
     u32 text;                       // offset into DecompOut.pool (NUL-terminated)
     u32 ref;
+    Rva site;
 };
 
 struct DecompStats {
     f64 ms_lift, ms_ssa, ms_opt, ms_emit, ms_total;
     u32 insns, blocks, ops, values, vars, relifts;
+    u32 inlined;                    // calls replaced by their callee's body / expression
 };
 
 enum DecompFlags : u32 { DF_IL_LIFTED = 1, DF_IL_SSA = 2, DF_IL_FINAL = 4, DF_NO_C = 8 };
@@ -136,6 +178,8 @@ struct Decompiler {
     Rva cookie_check;               // __security_check_cookie, RVA_NONE when not found
     OutState* out;                  // out-of-SSA / emitter scratch
     u32 nest;                       // nesting of interprocedural inference (callee / caller decompilations)
+    struct DcInlineBody** inl;      // callees prepared for inlining when there is no DecompTypeCache (per function)
+    bool no_structs;                // no struct proposals (a callee decompiled for inlining: its text goes elsewhere)
 };
 
 bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt);

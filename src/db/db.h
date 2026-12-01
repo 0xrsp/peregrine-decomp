@@ -8,10 +8,11 @@
 #include "core/vec.h"
 
 enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_MEMMAP,
-                        UT_TYPE, UT_DATATYPE, UT_EQUATE, UT_VARNAME, UT_STACKVAR, UT_COUNT };
+                        UT_TYPE, UT_DATATYPE, UT_EQUATE, UT_VARNAME, UT_STACKVAR, UT_INLINE, UT_COUNT };
 enum CommentKind : u8 { CMT_EOL, CMT_PRE, CMT_FUNC, CMT_DECOMP, CMT_KIND_COUNT };
 enum OpSource : u8 { SRC_GUI, SRC_CLI, SRC_AGENT, SRC_COUNT };
 enum UserFuncOp : u8 { UF_CREATE = 1, UF_DELETE = 2 };
+enum InlineChoice : u8 { INLC_ON = 1, INLC_OFF = 2 };      // UT_INLINE v0 (decomp.h DecompInlineFn answers)
 enum DefineKind : u8 { DEF_CODE, DEF_DATA, DEF_STRING, DEF_UNDEFINE, DEF_KIND_COUNT };
 
 // One record shape for every user table, sorted by (rva, sub). Meaning per table:
@@ -31,6 +32,8 @@ enum DefineKind : u8 { DEF_CODE, DEF_DATA, DEF_STRING, DEF_UNDEFINE, DEF_KIND_CO
 //   UT_VARNAME   rva = function start, sub = decompiler variable key (string), v0 the user name of the variable
 //   UT_STACKVAR  rva function start, sub frame offset (i32, entry-sp relative)
 //                                       v0 variable name (may be 0), v1 C type text (may be 0)
+//   UT_INLINE    rva call instruction (sub 0) or function start (sub 1)
+//                                       v0 InlineChoice: decompiler inlining of that call / of every call to it
 // Strings are StrPool offsets.
 struct UserRec {
     Rva rva;
@@ -143,6 +146,10 @@ u32 db_apply_image_edits(const Database* db, Program* p, char* warn, u32 warn_ca
 // Name / type of a stack frame slot of the function starting at `func` (one undo step); both empty: remove.
 bool db_set_stack_var(Database* db, Rva func, i32 offset, const char* name, const char* type, u8 src);
 const UserRec* db_stack_var(const Database* db, Rva func, i32 offset);
+// Decompiler inlining of the call at `at` (func false) or of every call to the function starting at `at` (func true):
+// INLC_ON / INLC_OFF, 0 removes the choice (one undo step).
+bool db_set_inline(Database* db, Rva at, bool func, u8 choice, u8 src);
+u8 db_inline_choice(const Database* db, Rva at, bool func);
 
 // Several names in one undo step (symbol-map import); skips invalid names. Returns how many were set.
 u32 db_set_names(Database* db, const Rva* rvas, const char* const* names, u32 count, u8 src);

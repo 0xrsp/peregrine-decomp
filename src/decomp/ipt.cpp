@@ -26,6 +26,7 @@ struct DecompTypeCache {
     const Analysis* an;
     IptFunc* f;
     u32 count;
+    DcInlineBody** inl;                 // callees prepared for inlining (inline.cpp), per function
 };
 
 DecompTypeCache* decomp_types_new(const Analysis* a) {
@@ -34,15 +35,20 @@ DecompTypeCache* decomp_types_new(const Analysis* a) {
     c->an = a;
     c->count = a->func_count;
     c->f = (IptFunc*)calloc(c->count ? c->count : 1, sizeof(IptFunc));
-    if (!c->f) { free(c); return nullptr; }
+    c->inl = (DcInlineBody**)calloc(c->count ? c->count : 1, sizeof(DcInlineBody*));
+    if (!c->f || !c->inl) { free(c->f); free(c->inl); free(c); return nullptr; }
     return c;
 }
 
 void decomp_types_free(DecompTypeCache* c) {
     if (!c) return;
+    decomp_inline_free_all(c->inl, c->count);
+    free(c->inl);
     free(c->f);
     free(c);
 }
+
+DcInlineBody** decomp_types_inline_slots(DecompTypeCache* c) { return c ? c->inl : nullptr; }
 
 static void set_text(char* dst, const char* s) {
     if (!s || !s[0] || strlen(s) >= IPT_TEXT || dst[0]) return;     // first non-empty answer stays

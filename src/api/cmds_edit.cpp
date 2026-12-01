@@ -336,6 +336,7 @@ static void describe_op(CmdCtx* ctx, const Op& op, bool reverse, char* buf, u32 
             case UT_DEFINE: snprintf(out, n, "%s, %u bytes", define_kind_name((u8)v0), v1); break;
             case UT_PATCH: snprintf(out, n, "%02X", v0 & 0xFF); break;
             case UT_MEMMAP: snprintf(out, n, "\"%.120s\"", db_str(db, v0)); break;
+            case UT_INLINE: snprintf(out, n, "%s %s", op.sub ? "function" : "call", v0 == INLC_ON ? "inline" : "never inline"); break;
             default: snprintf(out, n, "?"); break;
         }
     };
@@ -475,6 +476,9 @@ static bool cmd_annotations(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
                 case UT_DEFINE: snprintf(text, sizeof(text), "%s, %u bytes", define_kind_name((u8)r.v0), r.v1); break;
                 case UT_PATCH: snprintf(text, sizeof(text), "%02X (was %02X)", r.v0 & 0xFF, r.v1 & 0xFF); break;
                 case UT_MEMMAP: snprintf(text, sizeof(text), "%s", db_str(db, r.v0)); break;
+                case UT_INLINE:
+                    snprintf(text, sizeof(text), "%s: %s", r.sub ? "every call" : "this call", r.v0 == INLC_ON ? "inline" : "never inline");
+                    break;
                 default: text[0] = 0; break;
             }
             if (!text_matches(text, filter)) continue;

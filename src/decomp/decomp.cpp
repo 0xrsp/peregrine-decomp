@@ -24,6 +24,10 @@ u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap) {
 }
 
 void decomp_free(Decompiler* d) {
+    if (d->inl) {
+        decomp_inline_free_all(d->inl, d->an->func_count);
+        free(d->inl);
+    }
     pir_free(&d->f);
     arena_free(&d->arena);
     free(d->sums);
@@ -62,6 +66,56 @@ void decomp_join(const DecompOut* o, Vec<char>* text) {
         text->count += n;
     }
     if (vec_reserve(text, text->count + 1)) text->data[text->count] = 0;
+}
+
+// ---- options ----
+
+static const char* const FOLD_NAMES[] = { "temps", "const", "compound", "for", "ternary", "elseif", "guard", "dead",
+                                          "index", "char", "goto", "bool" };
+static_assert(ARRAY_COUNT(FOLD_NAMES) == 12 && DFO_ALL == (1u << 12) - 1, "one name per DecompFold bit");
+
+const char* decomp_fold_name(u32 bit) {
+    for (u32 i = 0; i < ARRAY_COUNT(FOLD_NAMES); ++i)
+        if (bit == (1u << i)) return FOLD_NAMES[i];
+    return "?";
+}
+
+bool decomp_parse_fold(const char* list, u32* bits) {
+    *bits = 0;
+    if (!list) return true;
+    if (!strcmp(list, "all")) { *bits = DFO_ALL; return true; }
+    if (!strcmp(list, "none") || !list[0]) return true;
+    const char* p = list;
+    while (*p) {
+        const char* e = p;
+        while (*e && *e != ',') ++e;
+        bool found = false;
+        for (u32 i = 0; i < ARRAY_COUNT(FOLD_NAMES); ++i)
+            if (strlen(FOLD_NAMES[i]) == (size_t)(e - p) && !strncmp(p, FOLD_NAMES[i], e - p)) { *bits |= 1u << i; found = true; }
+        if (!found && e > p) return false;
+        p = *e ? e + 1 : e;
+    }
+    return true;
+}
+
+bool decomp_parse_decls(const char* s, u8* out) {
+    if (!strcmp(s, "scope")) { *out = DDECL_SCOPE; return true; }
+    if (!strcmp(s, "top")) { *out = DDECL_TOP; return true; }
+    return false;
+}
+
+bool decomp_parse_inline(const char* s, u8* out) {
+    if (!strcmp(s, "auto")) { *out = DINL_AUTO; return true; }
+    if (!strcmp(s, "none")) { *out = DINL_NONE; return true; }
+    if (!strcmp(s, "small")) { *out = DINL_SMALL; return true; }
+    return false;
+}
+
+u32 decomp_options_key(const DecompOptions* o) {
+    u32 h = 2166136261u;
+    const u32 parts[] = { o->fold_off, o->decls, o->inline_mode, o->stamp, o->no_idioms, o->no_debug_vars };
+    for (u32 p : parts) h = (h ^ p) * 16777619u;
+    return h;
 }
 
 static void il_text(const PirFunc* f, Vec<char>* dst) {
@@ -109,6 +163,8 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     if (decomp_proto(d, a->funcs[func].start, &proto)) pir_fix_returns(f, proto.ret, proto.ret_size);
     else pir_fix_returns(f, RET_UNKNOWN, 0);
     pir_optimize(f);
+    const u32 fold = DFO_ALL & ~d->opt.fold_off;
+    if (pir_fold_readable(f, (fold & DFO_CONST) != 0, (fold & DFO_BOOL) != 0)) pir_optimize(f);
     pir_vsa(f);
     t_opt += timer_now() - t;
     for (u32 i = 0; i < f->indirect.count; ++i) {

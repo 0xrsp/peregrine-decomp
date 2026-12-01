@@ -1110,7 +1110,7 @@ static void script_state_line(u32 step) {
                 s && s->loaded ? s->db.undo_pos : 0, s && s->loaded ? s->db.tables[UT_BOOKMARK].count : 0, un ? un : "",
                 eol ? eol : "", pre ? pre : "", edit_ui_state(), ui_status_text(), host_ui_pipe()[0] ? host_ui_pipe() : "-",
                 host_ui_requests(), diff_ui_state());
-        fprintf(s_script.out, "  %s  project: %s\n", decomp_ui_state(), project_ui_state());
+        fprintf(s_script.out, "  %s  %s  project: %s\n", decomp_ui_state(), decomp_options_state(), project_ui_state());
         fprintf(s_script.out, "  c: %s\n", clisting_state(nv));
         // The cursor line's text and the next few (typed data fields, equates).
         fprintf(s_script.out, "  types: %s datatypes=%u equates=%u stackvars=%u expanded=%u\n", types_ui_state(),

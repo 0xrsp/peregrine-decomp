@@ -65,14 +65,33 @@ static int reg_bit(ZydisRegister r) {
     return -1;
 }
 
+// Argument registers of a prototype (the callee reads them).
+static u64 proto_uses(Decompiler* dc, Rva target) {
+    DecompProto p;
+    if (target == RVA_NONE || !decomp_proto(dc, target, &p) || p.nargs == 0xFF) return 0;
+    const CallConvDesc* cc = abi_cc(dc->cc);
+    u64 u = 0;
+    u32 ni = 0, nf = 0;
+    for (u32 i = 0; i < p.nargs && i < 16; ++i) {
+        const bool fl = p.arg_kind[i] == ARGK_FLOAT;
+        const u32 k = cc->positional ? i : fl ? nf++ : ni++;
+        if (fl && k < cc->float_arg_count) u |= 1ull << cc->float_args[k];
+        else if (!fl && k < cc->int_arg_count) u |= 1ull << cc->int_args[k];
+    }
+    return u;
+}
+
 static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def) {
     *use = *def = 0;
     if (!d.ok) return;
     const bool x64 = d.in.machine_mode == ZYDIS_MACHINE_MODE_LONG_64;
-    if (d.in.meta.category == ZYDIS_CATEGORY_CALL) {
+    // a call, or a tail jump to a function / import: the callee's arguments are read here
+    const bool call = d.in.meta.category == ZYDIS_CATEGORY_CALL;
+    if (call || d.in.meta.category == ZYDIS_CATEGORY_UNCOND_BR) {
         u32 fn;
         const Import* imp;
-        if (callee_of(dc, &d, &fn, &imp) == CALLEE_FUNC) {
+        const u8 kind = callee_of(dc, &d, &fn, &imp);
+        if (kind == CALLEE_FUNC) {
             const FuncSummary* s = decomp_summary(dc, fn);
             if (s && s->state == 2) {
                 const CallConvDesc* cc = abi_cc(dc->cc);
@@ -81,9 +100,16 @@ static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def) {
                 for (u32 i = 0; i < 8; ++i)
                     if ((s->float_mask >> i) & 1 && i < cc->float_arg_count) *use |= 1ull << cc->float_args[i];
             }
+            *use |= proto_uses(dc, dc->an->funcs[fn].start);
+        } else if (kind == CALLEE_IMPORT) {
+            *use |= proto_uses(dc, imp->iat);
         }
-        *def = abi_cc(dc->cc)->volatile_mask;
-        return;
+        if (call) {
+            *def = abi_cc(dc->cc)->volatile_mask;
+            return;
+        }
+        if (kind == CALLEE_FUNC || kind == CALLEE_IMPORT) return;      // the tail jump ends the function
+        *use = 0;
     }
     if (d.in.mnemonic == ZYDIS_MNEMONIC_PUSH) return;        // register saves are not argument uses
     const bool zero = zero_idiom(d);

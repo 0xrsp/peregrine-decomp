@@ -1,6 +1,7 @@
 // pg-decomp: decompiler developer tool.
 //   pg-decomp <file> <va|name> [--il lifted|ssa|final|all] [--no-c] [--stats]
-//   pg-decomp <file> --all [--filter S] [--slow N]      decompile every function, report timings / crashes
+//   pg-decomp <file> --all [--filter S] [--slow N] [--print]   decompile every function, report timings / crashes
+//   options for both: --decls top|scope, --inline none|auto|small, --fold <list>, --no-fold
 #include "decomp/decomp.h"
 #include "core/timer.h"
 #include <windows.h>
@@ -41,8 +42,22 @@ int main(int argc, char** argv) {
     if (!program_open(&p, wpath, err, sizeof(err))) { fprintf(stderr, "%s\n", err); return 1; }
     Analysis a;
     if (!analysis_run(&p, &a, nullptr)) { fprintf(stderr, "analysis failed\n"); return 1; }
+    DecompOptions opt = {};
+    for (int i = 2; i + 1 < argc; ++i) {
+        bool ok = true;
+        if (!strcmp(argv[i], "--decls")) ok = decomp_parse_decls(argv[++i], &opt.decls);
+        else if (!strcmp(argv[i], "--inline")) ok = decomp_parse_inline(argv[++i], &opt.inline_mode);
+        else if (!strcmp(argv[i], "--fold")) {
+            u32 on;
+            ok = decomp_parse_fold(argv[++i], &on);
+            opt.fold_off = DFO_ALL & ~on;
+        }
+        if (!ok) { fprintf(stderr, "bad option value %s\n", argv[i]); return 2; }
+    }
+    for (int i = 2; i < argc; ++i)
+        if (!strcmp(argv[i], "--no-fold")) opt.fold_off = DFO_ALL;
     Decompiler d;
-    if (!decomp_init(&d, &a, nullptr)) { fprintf(stderr, "decompiler init failed\n"); return 1; }
+    if (!decomp_init(&d, &a, &opt)) { fprintf(stderr, "decompiler init failed\n"); return 1; }
     DecompOut out = {};
     u32 flags = 0;
     bool all = false, stats = false;
@@ -64,8 +79,11 @@ int main(int argc, char** argv) {
     }
     if (all) {
         setvbuf(stdout, nullptr, _IONBF, 0);
-        bool trace = false;
-        for (int i = 2; i < argc; ++i) trace |= !strcmp(argv[i], "--trace");
+        bool trace = false, print = false;
+        for (int i = 2; i < argc; ++i) {
+            trace |= !strcmp(argv[i], "--trace");
+            print |= !strcmp(argv[i], "--print");
+        }
         u32 n = 0, failed = 0, warned = 0, insns = 0;
         f64 total = 0, worst = 0;
         u32 worst_f = NONE;
@@ -81,6 +99,13 @@ int main(int argc, char** argv) {
             insns += a.funcs[fi].insn_count;
             total += ms;
             if (!ok) { ++failed; printf("FAILED %s\n", name); continue; }
+            if (print) {
+                Vec<char> text = {};
+                decomp_join(&out, &text);
+                printf("//// %s\n", name);
+                print_text(text);
+                vec_free(&text);
+            }
             if (out.warn[0]) ++warned;
             if (ms > worst) { worst = ms; worst_f = fi; }
             if (ms > slow_ms) printf("slow: %s %.2f ms (%u insns)\n", name, ms, a.funcs[fi].insn_count);

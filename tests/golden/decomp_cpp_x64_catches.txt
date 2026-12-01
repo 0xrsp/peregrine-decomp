@@ -6,10 +6,8 @@ int fx_catches(int x)
         return x;
     } catch (std::exception) {
         // fx_catches$catch$0 (inlined; a1 = exception, a2 = the parent's frame)
+        __int64 * v1 = a2->field_38;
         __int64 in_rbp;
-        __int64 v1;
-
-        v1 = a2->field_38;
         puts(v1->__vftable[1](v1, in_rbp));
         a2->field_2C = -1;
     }

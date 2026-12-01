@@ -289,6 +289,7 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     if (d->dirty) d = doc_for(s);           // line counts changed: new starts (positions are per function)
     if (!d->count) { ImGui::TextDisabled("No functions."); return; }
 
+    decomp_options_button();                // output options of the decompiled text (shared with the Decompiler panel)
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     const f32 sb_w = ImGui::GetStyle().ScrollbarSize, gap = floorf(4.0f * theme_scale());
@@ -534,6 +535,10 @@ bool clisting_command(Nav* nv, u8 cmd) {
         case CMD_COMMENT: case CMD_COMMENT_PRE:
             edit_ui_open_popup(EP_COMMENT_DECOMP, line_rva(d, nv->c_func, nv->c_line));
             return true;
+        case CMD_INLINE_CALL: case CMD_INLINE_FUNC: {
+            const DecompOut* o = nullptr;
+            return decomp_inline_token(s, cursor_token(d, nv, &o), cmd == CMD_INLINE_FUNC);
+        }
         case CMD_COPY: {
             char text[1024];
             line_text(s, d, nv->c_func, nv->c_line, text, sizeof(text));

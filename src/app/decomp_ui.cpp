@@ -11,6 +11,7 @@
 // the listing to its lo, and the line whose range holds the listing's cursor is marked (and scrolled to). Decompiler
 // comments are CMT_DECOMP at the line's lo (the function start for lines without code); `M` on a constant opens the
 // equate picker for the instruction operand it came from.
+#include "app/settings.h"
 #include "app/theme.h"
 #include "arch/x86_ops.h"
 #include "app/ui.h"
@@ -47,6 +48,7 @@ struct DcWorker {
     u32 job_func;
     Database* job_db;
     u32 job_types_version;
+    u32 job_opts;                   // output options (pack_opts) at request time
     DecompTypeCache* job_types;     // the session's interprocedural type cache
     DcResult* done;             // finished, not yet taken by the UI
     Decompiler dc;
@@ -79,6 +81,7 @@ struct BgReq {
     u32 func;
     Database* db;
     u32 key;
+    u32 opts;
     DecompTypeCache* types;
 };
 }  // namespace
@@ -165,6 +168,25 @@ static const char* worker_const_name(void* user, Rva insn, u8 operand, u64 value
     return n ? buf : nullptr;
 }
 
+// Worker: the user's inlining choices (UT_INLINE: `I` / Shift+I, set_inline) under the lock.
+static u8 worker_inline(void* user, Rva at, bool func) {
+    AcquireSRWLockExclusive(&s_db_lock);
+    const u8 c = db_decomp_inline(user, at, func);
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return c;
+}
+
+// Output options of the settings (Options menu) in one word: fold-off bits, declarations, inlining.
+static u32 pack_opts() {
+    return (g_settings.dc_fold_off & DFO_ALL) | (u32)g_settings.dc_decls << 16 | (u32)g_settings.dc_inline << 20;
+}
+
+static void unpack_opts(u32 v, DecompOptions* o) {
+    o->fold_off = v & DFO_ALL;
+    o->decls = (u8)((v >> 16) & 15);
+    o->inline_mode = (u8)((v >> 20) & 15);
+}
+
 // Worker: the user's name of a decompiler variable by its key (UT_VARNAME, rename_var). Copied out under the lock;
 // the decompiler copies it right away.
 static char s_var_name[256];
@@ -177,11 +199,12 @@ static const char* worker_var_name(void* user, Rva func, const char* key) {
     return n ? s_var_name : nullptr;
 }
 
-// Variable renames (UT_VARNAME), stack variables (UT_STACKVAR) and equates (UT_EQUATE) change the decompiler's
-// output like type edits do: a fingerprint of those tables joins the cache key.
+// Variable renames (UT_VARNAME), stack variables (UT_STACKVAR), equates (UT_EQUATE) and inlining choices (UT_INLINE)
+// change the decompiler's output like type edits do: a fingerprint of those tables and of the output options joins the
+// cache key.
 static u32 stackvar_key(const Database* db) {
-    u32 h = db->types_version * 2654435761u;
-    static const u8 tables[] = { UT_STACKVAR, UT_VARNAME, UT_EQUATE };
+    u32 h = (db->types_version * 2654435761u) ^ (pack_opts() * 40503u);
+    static const u8 tables[] = { UT_STACKVAR, UT_VARNAME, UT_EQUATE, UT_INLINE };
     for (u8 tb : tables) {
         const Vec<UserRec>& t = db->tables[tb];
         for (u32 i = 0; i < t.count; ++i) h = (h ^ t.data[i].rva ^ (t.data[i].sub << 7) ^ (t.data[i].v0 << 13)) * 16777619u;
@@ -256,6 +279,7 @@ static DWORD WINAPI worker(void*) {
         u32 func = s_w.job_func;
         Database* db = s_w.job_db;
         u32 types_version = s_w.job_types_version;
+        u32 opts = s_w.job_opts;
         DecompTypeCache* types = s_w.job_types;
         s_w.has_job = false;
         if (!has && s_bg_count) {
@@ -266,6 +290,7 @@ static DWORD WINAPI worker(void*) {
             func = q.func;
             db = q.db;
             types_version = q.key;
+            opts = q.opts;
             types = q.types;
         }
         ReleaseSRWLockExclusive(&s_w.lock);
@@ -278,12 +303,15 @@ static DWORD WINAPI worker(void*) {
                 if (s_w.dc_ok) decomp_free(&s_w.dc);
                 DecompOptions opt = {};
                 opt.types = types;
+                unpack_opts(opts, &opt);
+                opt.stamp = types_version;
                 if (db) {
                     opt.proto = worker_proto;
                     opt.vars = worker_vars;
                     opt.var_name = worker_var_name;
                     opt.const_name = worker_const_name;
                     opt.const_user = db;
+                    opt.inline_choice = worker_inline;
                     opt.user = db;
                 }
                 s_vars_prog = an->prog;
@@ -481,6 +509,7 @@ static const DcResult* result_for(Session* s, u32 f) {
         s_w.job_func = f;
         s_w.job_db = &s->db;
         s_w.job_types_version = tv;
+        s_w.job_opts = pack_opts();
         s_w.job_types = types;
         SetEvent(s_w.wake);
     }
@@ -500,8 +529,9 @@ static u32 current_func(Session** out) {
 const char* decomp_ui_state() {
     static char buf[200];
     const DcResult* r = s_v.shown;
-    snprintf(buf, sizeof(buf), "decomp: func=%d tokens=%u lines=%u ok=%d line=%d tok=%d hl=\"%s\"", r ? (int)r->func : -1,
-             r ? r->out.toks.count : 0, r && r->line_first.count ? r->line_first.count - 1 : 0, r ? r->ok : 0, s_v.line, s_v.tok, s_v.hl_text);
+    snprintf(buf, sizeof(buf), "decomp: func=%d tokens=%u lines=%u ok=%d line=%d tok=%d inlined=%u hl=\"%s\"", r ? (int)r->func : -1,
+             r ? r->out.toks.count : 0, r && r->line_first.count ? r->line_first.count - 1 : 0, r ? r->ok : 0, s_v.line, s_v.tok,
+             r ? r->out.stats.inlined : 0, s_v.hl_text);
     return buf;
 }
 
@@ -621,6 +651,87 @@ static i32 line_of_rva(const DcResult* r, Rva rva) {
     return best;
 }
 
+// ---- options ----
+
+// The Options button and its popup (Decompiler panel, C listing): output options, persisted in the ini. A change
+// changes the cache key, so the shown function is decompiled again.
+void decomp_options_button() {
+    if (ImGui::SmallButton("Options")) ImGui::OpenPopup("##dcopts");
+    if (!ImGui::BeginPopup("##dcopts")) return;
+    bool changed = false;
+    ImGui::TextDisabled("Declarations");
+    int decls = g_settings.dc_decls;
+    changed |= ImGui::RadioButton("Where used", &decls, DDECL_SCOPE);
+    ImGui::SameLine();
+    changed |= ImGui::RadioButton("All at the top", &decls, DDECL_TOP);
+    ImGui::TextDisabled("Inline callees");
+    int inl = g_settings.dc_inline;
+    changed |= ImGui::RadioButton("None", &inl, DINL_NONE);
+    ImGui::SameLine();
+    changed |= ImGui::RadioButton("Thunks, wrappers, getters", &inl, DINL_AUTO);
+    ImGui::SameLine();
+    changed |= ImGui::RadioButton("Small functions too", &inl, DINL_SMALL);
+    ImGui::Separator();
+    ImGui::TextDisabled("Readability passes");
+    static const struct { u32 bit; const char* text; } passes[] = {
+        { DFO_TEMPS, "Inline single-use temporaries (across blocks, alias-aware)" },
+        { DFO_CONST, "Constant folding / comparison normalization" },
+        { DFO_BOOL, "Boolean simplification (&&, ||, !, != 0)" },
+        { DFO_COMPOUND, "Compound assignments (+=, ++)" },
+        { DFO_FOR, "for loops" },
+        { DFO_TERNARY, "Ternaries (?:)" },
+        { DFO_ELSEIF, "else if chains" },
+        { DFO_GUARD, "Guard clauses / no else after return" },
+        { DFO_DEAD, "Drop dead stores and unused variables" },
+        { DFO_INDEX, "Array indexing p[i]" },
+        { DFO_CHAR, "Character literals 'c'" },
+        { DFO_GOTO, "Fewer gotos" },
+    };
+    for (const auto& p : passes) {
+        bool on = !(g_settings.dc_fold_off & p.bit);
+        if (ImGui::Checkbox(p.text, &on)) {
+            g_settings.dc_fold_off = on ? g_settings.dc_fold_off & ~p.bit : g_settings.dc_fold_off | p.bit;
+            changed = true;
+        }
+    }
+    if (ImGui::SmallButton("All on")) { g_settings.dc_fold_off = 0; changed = true; }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("All off")) { g_settings.dc_fold_off = DFO_ALL; changed = true; }
+    if (changed) {
+        g_settings.dc_decls = (u8)decls;
+        g_settings.dc_inline = (u8)inl;
+        settings_dirty();
+    }
+    ImGui::EndPopup();
+}
+
+const char* decomp_options_state() {
+    static char buf[64];
+    snprintf(buf, sizeof(buf), "dcopts fold_off=%X decls=%u inline=%u", g_settings.dc_fold_off, g_settings.dc_decls, g_settings.dc_inline);
+    return buf;
+}
+
+// `I` / Shift+I on a token: inline this call (its name, or its "inlined from" marker) / always inline this function.
+// Runs set_inline (an undoable UT_INLINE record).
+bool decomp_inline_token(const Session* s, const DcTok* t, bool func) {
+    if (!s || !t) { ui_status("Inline: put the token cursor on a call (or on an \"inlined from\" comment)."); return true; }
+    const bool marker = t->kind == DTK_COMMENT && t->site != RVA_NONE;
+    const bool call = t->kind == DTK_FUNC && t->site != RVA_NONE;
+    if (func ? !(marker || t->kind == DTK_FUNC) || t->ref == NONE : !(marker || call)) {
+        ui_status(func ? "Always inline: put the token cursor on a function name." : "Inline: put the token cursor on a call.");
+        return true;
+    }
+    const Rva at = func ? t->ref : t->site;
+    const u8 cur = db_inline_choice(&s->db, at, func);
+    const char* mode = cur == INLC_ON ? "default" : marker && !func ? "off" : "on";
+    char va[24];
+    snprintf(va, sizeof(va), "0x%llX", (unsigned long long)ui_va(at));
+    const char* argv[3] = { va, mode, "--site" };
+    ui_run_args("set_inline", func ? 2 : 3, argv);
+    ui_status(func ? "Every call to this function: %s." : "This call: %s.", !strcmp(mode, "on") ? "inline" : !strcmp(mode, "off") ? "never inline" : "default");
+    return true;
+}
+
 // ---- panels ----
 
 void decomp_view_draw() {
@@ -642,8 +753,11 @@ void decomp_view_draw() {
     }
     if (!r->ok) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
     char name[256];
-    ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out.stats.ms_total,
-                        r->out.stats.insns, r->out.stats.vars, r->out.warn[0] ? "  " : "", r->out.warn);
+    decomp_options_button();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out.stats.ms_total,
+                        r->out.stats.insns, r->out.stats.vars, r->out.stats.inlined ? ", calls inlined" : "", r->out.warn[0] ? "  " : "",
+                        r->out.warn);
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     const Nav* nv = ui_nav();
@@ -807,6 +921,7 @@ bool decomp_ui_command(u8 cmd) {
         case CMD_COMMENT: case CMD_COMMENT_PRE:
             edit_ui_open_popup(EP_COMMENT_DECOMP, line_rva(r, s_v.line < 0 ? 0 : (u32)s_v.line));
             return true;
+        case CMD_INLINE_CALL: case CMD_INLINE_FUNC: return decomp_inline_token(s, cursor_tok(r), cmd == CMD_INLINE_FUNC);
         case CMD_COPY: {
             if (s_v.line < 0) return true;
             char text[2048], buf[256];
@@ -865,7 +980,7 @@ void decomp_ui_request(Session* s, const u32* funcs, u32 count) {
     AcquireSRWLockExclusive(&s_w.lock);
     s_bg_count = 0;
     for (u32 i = 0; i < count && s_bg_count < ARRAY_COUNT(s_bg); ++i)
-        s_bg[s_bg_count++] = BgReq{ s->an, funcs[i], &s->db, key, types };
+        s_bg[s_bg_count++] = BgReq{ s->an, funcs[i], &s->db, key, pack_opts(), types };
     ReleaseSRWLockExclusive(&s_w.lock);
     if (count) SetEvent(s_w.wake);
 }

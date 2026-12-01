@@ -1,18 +1,16 @@
 # cpp_x64_o2.exe: decompile fx_total
 double fx_total(int n)
 {
-    int v1;
     double v2;
-    __int64 v3;
-    unsigned int v4;
 
     if (n > 0) {
-        v1 = 0;
+        int v1 = 0;
         v2 = 0;
 
+        unsigned int v4;
         do {
-            v3 = fx_make(v1);
-            v2 = v2 + v3->__vftable[1](v3);
+            __int64 * v3 = fx_make(v1);
+            v2 += v3->__vftable[1](v3);
             v3->__vftable[0](v3, 1);
             v4 = v1 + 1;
             v1 = v4;

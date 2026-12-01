@@ -18,7 +18,7 @@ int __cdecl dc_switch(int x, int y)
             case 5:
                 return y / 3;
             case 6:
-                return dc_abs(y) + 4;
+                return abs(y) + 4; // inlined from dc_abs()
             case 8:
                 return y & 0x1234;
         }

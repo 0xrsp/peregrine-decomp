@@ -2,7 +2,6 @@
 int guarded(int v)
 {
     int v1;
-    int v2;
 
     try {
         v1 = may_throw(v);
@@ -11,6 +10,5 @@ int guarded(int v)
     } catch (int) {
         // handler: loc_2014A2
     }
-    v2 = v1 << 1;
-    return v2;
+    return v1 << 1;
 }

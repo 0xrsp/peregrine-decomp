@@ -81,6 +81,8 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Set the type at the cursor (instruction: function prototype; data: apply a type)", GROUP_EDIT },
     { "Array of the cursor item's type (or element size)", GROUP_EDIT },
     { "Enum / constant for the operand under the token cursor (equate)", GROUP_EDIT },
+    { "Decompiler: inline the call under the token cursor (on an \"inlined from\" line: undo it)", GROUP_EDIT },
+    { "Decompiler: always inline the function under the token cursor (again: back to the default)", GROUP_EDIT },
 
     { "Zoom in", GROUP_VIEW },
     { "Zoom out", GROUP_VIEW },
@@ -184,6 +186,8 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Shift | ImGuiKey_8, CMD_MAKE_ARRAY, KS_LISTING, 0 },
     { ImGuiKey_KeypadMultiply, CMD_MAKE_ARRAY, KS_LISTING, 0 },
     { ImGuiKey_M, CMD_EQUATE, KS_LISTING, 0 },
+    { ImGuiKey_I, CMD_INLINE_CALL, KS_LISTING, 0 },
+    { ImGuiMod_Shift | ImGuiKey_I, CMD_INLINE_FUNC, KS_LISTING, 0 },
 
     { ImGuiMod_Ctrl | ImGuiKey_Equal, CMD_ZOOM_IN, KS_GLOBAL, HK_IN_TEXT | HK_REPEAT },
     { ImGuiMod_Ctrl | ImGuiKey_KeypadAdd, CMD_ZOOM_IN, KS_GLOBAL, HK_IN_TEXT | HK_REPEAT },

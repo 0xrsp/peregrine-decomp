@@ -93,6 +93,78 @@ NOINLINE long long dc_struct(struct dc_rec* r, int add) {
 NOINLINE size_t dc_len(const char* s) { return strlen(s) * 2; }
 NOINLINE size_t dc_len2(const char* s) { return dc_len(s) + 1; }
 
+// Output passes and inlining (PLAN.md §6.6 "Output passes"): a getter of a global, a getter of a constant, a forwarding
+// wrapper, a void wrapper, a small single-exit callee, and their user.
+static int g_dc_counter = 5;
+NOINLINE int dc_get_counter(void) { return g_dc_counter; }
+NOINLINE int dc_get_const(void) { return 0x1234; }
+NOINLINE int dc_wrap(int x) { return dc_div7(x, 2, 3); }
+NOINLINE void dc_vwrap(const char* s) { puts(s); }
+NOINLINE int dc_small(int* p, int n) {
+    p[0] = n;
+    p[1] = dc_mod5(n);
+    return p[0] + p[1];
+}
+NOINLINE int dc_use_inline(int x) {
+    int arr[2];
+    int r = dc_wrap(x) + dc_get_counter() + dc_get_const();
+    dc_vwrap("inline me");
+    r += dc_small(arr, x);
+    return r + arr[1];
+}
+
+// An induction loop with a step other than 1 (for recovery), compound assignments, a char compare, element indexing.
+NOINLINE int dc_for(int n) {
+    int s = 0;
+    for (int i = 0; i < n; i += 3) s += dc_mod5(i);
+    return s;
+}
+NOINLINE unsigned dc_compound(unsigned x, unsigned n) {
+    for (unsigned i = 0; i < n; ++i) {
+        x ^= (unsigned)dc_mod5((int)i);
+        x <<= 1;
+        x += 7;
+    }
+    return x;
+}
+NOINLINE int dc_chars(const char* s) {
+    int n = 0;
+    for (; *s; ++s) {
+        if (*s == '-') n += 100;
+        else if (*s == '#') n += dc_mod5(n);
+        else ++n;
+    }
+    return n;
+}
+NOINLINE void dc_fill(short* p, int n) {
+    for (int i = 0; i < n; ++i) p[i] = (short)dc_mod5(i);
+}
+
+// Ternary, guard clauses, else-if chains.
+NOINLINE int dc_ternary(int a, int b) {
+    int r;
+    if (a > b) r = dc_mod5(a);
+    else r = dc_sdiv8(b);
+    return r * 3;
+}
+NOINLINE int dc_guard(const int* p, int n) {
+    if (!p) return -1;
+    if (n <= 0) {
+        puts("empty");
+        return 0;
+    }
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += dc_mod5(p[i]);
+    return s;
+}
+NOINLINE void dc_elseif(int x) {
+    if (x < 0) puts("negative");
+    else if (x == 0) dc_vwrap("zero");
+    else if (x < 10) printf("small %d\n", x);
+    else putchar('L');
+    g_dc_counter++;
+}
+
 int main(int argc, char** argv) {
     volatile int v = argc;
     int arr[4] = { v, v + 1, v + 2, v + 3 };
@@ -101,6 +173,11 @@ int main(int argc, char** argv) {
     struct dc_rec rec = { v, 0, 3, 'x', 10 };
     r += dc_while(argv[0]) + dc_andor(v, r, 7) + dc_find(arr, 4, v + 2) + (int)dc_struct(&rec, v);
     r += (int)dc_len2(argv[0]) + dc_switch(v, r) +dc_bigframe(v & 7) +(int)dc_rotl((unsigned)v) + dc_branch(v, 2) + dc_ftoi(dc_fma(v, 2.0)) + (int)dc_fdiv(1.0f, v);
+    short sh[8];
+    dc_fill(sh, v & 7);
+    r += dc_use_inline(v) + dc_for(v) + (int)dc_compound((unsigned)v, 4) + dc_chars(argv[0]) + sh[1];
+    r += dc_ternary(v, r) + dc_guard(argc > 1 ? arr : 0, v);
+    dc_elseif(v);
     printf("%d %s\n", r, argv[0]);
     return 0;
 }

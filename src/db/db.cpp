@@ -33,7 +33,7 @@ void db_bind(Database* db, const Program* p) {
 
 const char* table_name(u8 table) {
     static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype", "patch",
-                                                 "memmap", "type", "datatype", "equate", "varname", "stackvar" };
+                                                 "memmap", "type", "datatype", "equate", "varname", "stackvar", "inline" };
     return table < UT_COUNT ? names[table] : "?";
 }
 
@@ -278,6 +278,18 @@ bool db_set_stack_var(Database* db, Rva func, i32 offset, const char* name, cons
 
 const UserRec* db_stack_var(const Database* db, Rva func, i32 offset) {
     return db->tables[UT_STACKVAR].count ? db_find(db, UT_STACKVAR, func, (u32)offset) : nullptr;
+}
+
+bool db_set_inline(Database* db, Rva at, bool func, u8 choice, u8 src) {
+    if (choice > INLC_OFF || at == RVA_NONE) return false;
+    const u32 group = begin_edit(db);
+    return db_record(db, group, UT_INLINE, at, func ? 1 : 0, choice != 0, choice, 0, src);
+}
+
+u8 db_inline_choice(const Database* db, Rva at, bool func) {
+    if (!db->tables[UT_INLINE].count) return 0;
+    const UserRec* r = db_find(db, UT_INLINE, at, func ? 1 : 0);
+    return r && (r->v0 == INLC_ON || r->v0 == INLC_OFF) ? (u8)r->v0 : 0;
 }
 
 bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 len, u8 src) {

@@ -22,6 +22,10 @@ struct Settings {
     u64 closed_panels;          // bit p: panel p (Panel enum, below PANEL_LISTING) closed with its tab's x
     char recent[RECENT_MAX][1024];     // UTF-8 paths, most recent first
     u32 recent_count;
+    // Decompiler output (decomp.h DecompOptions; the Options menu of the Decompiler panel and the C listing)
+    u32 dc_fold_off;            // DecompFold bits turned off
+    u8 dc_decls;                // DecompDecls
+    u8 dc_inline;               // DecompInlineMode
 };
 extern Settings g_settings;
 

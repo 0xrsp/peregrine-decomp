@@ -66,6 +66,12 @@ static bool dc_text(DcFile* f, Decompiler* d, const char* name, DecompOut* out, 
 
 static bool has(const Vec<char>& t, const char* s) { return t.count && strstr(t.data, s) != nullptr; }
 
+static u32 count(const Vec<char>& t, const char* s) {
+    u32 n = 0;
+    for (const char* p = t.count ? t.data : nullptr; p && (p = strstr(p, s)); p += strlen(s)) ++n;
+    return n;
+}
+
 // Number of arguments in the first call `callee(...)` in the text (top-level commas + 1), -1 if not found.
 static int call_args(const Vec<char>& t, const char* callee) {
     char pat[96];
@@ -135,7 +141,9 @@ TEST(test_decomp_semantics, "decomp semantics") {
         }
         if (dc_text(&f, &d, "dc_sum", &out, &t)) {
             CHECKF(out.nparams == 2, "%s dc_sum: %u params", base, out.nparams);
-            CHECKF(has(t, "do {") || has(t, "for (;;)") || has(t, "while ("), "%s dc_sum: no loop", base);
+            CHECKF(has(t, "do {") || has(t, "for (") || has(t, "while ("), "%s dc_sum: no loop", base);
+            // /Od: the counted loop is a for with its counter declared in it, the sum a compound assignment
+            if (!o2) CHECKF(has(t, "for (int ") && has(t, "++)") && has(t, " += p["), "%s dc_sum: no for (int i = 0; ...; i++)", base);
         }
         // struct recovery from [base + const] accesses
         if (dc_text(&f, &d, "dc_struct", &out, &t)) {
@@ -144,12 +152,17 @@ TEST(test_decomp_semantics, "decomp semantics") {
         }
         // structured shapes (M8): loops with break, switch bodies, no leftover case gotos
         if (dc_text(&f, &d, "dc_find", &out, &t)) {
-            CHECKF(has(t, "break;") && (has(t, "while (") || has(t, "do {") || has(t, "for (;;)")), "%s dc_find: loop / break", base);
+            CHECKF(has(t, "break;") && (has(t, "while (") || has(t, "do {") || has(t, "for (")), "%s dc_find: loop / break", base);
+            CHECKF(has(t, "p[") && !has(t, "goto"), "%s dc_find: no p[i] / a goto left", base);      // indexing, the return moved
         }
-        if (dc_text(&f, &d, "dc_while", &out, &t)) CHECKF(has(t, "while (") || has(t, "for (;;)"), "%s dc_while: no loop", base);
-        // mixed && / || chains merge into one condition (clang /Od keeps the branches)
+        if (dc_text(&f, &d, "dc_while", &out, &t)) {
+            CHECKF(has(t, "while (") || has(t, "for (;;)"), "%s dc_while: no loop", base);
+            CHECKF(has(t, "','"), "%s dc_while: no character literal", base);
+        }
+        // mixed && / || chains merge into one condition (clang /Od keeps the branches); the if / else of two values
+        // becomes a ternary
         if (dc_text(&f, &d, "dc_andor", &out, &t) && !o2)
-            CHECKF(has(t, " && ") && has(t, " || ") && has(t, "else") && !has(t, "goto"), "%s dc_andor: not merged", base);
+            CHECKF(has(t, " && ") && has(t, " || ") && (has(t, "else") || has(t, " ? ")) && !has(t, "goto"), "%s dc_andor: not merged", base);
         if (dc_text(&f, &d, "dc_switch", &out, &t) && o2)
             CHECKF(has(t, "case 3:\n") && !has(t, "case 3: goto"), "%s dc_switch: case bodies not inline", base);
         if (dc_text(&f, &d, "dc_branch", &out, &t) && o2) CHECKF(has(t, "else") && !has(t, "goto"), "%s dc_branch: not structured", base);
@@ -183,6 +196,179 @@ TEST(test_decomp_semantics, "decomp semantics") {
         vec_free(&t);
         decomp_out_free(&out);
         decomp_free(&d);
+        dc_close(&f);
+    }
+}
+
+// ---- output passes and inlining (PLAN.md §6.6 "Output passes") ----
+
+namespace {
+struct InlEnv {
+    Rva site;                       // the call the user chose to inline (inline this call)
+    Rva func;                       // the function the user chose to always inline
+};
+}  // namespace
+
+static u8 test_inline_choice(void* user, Rva at, bool func) {
+    const InlEnv* e = (const InlEnv*)user;
+    return (!func && at == e->site) || (func && at == e->func) ? 1 : 0;
+}
+
+// The call site of the first call to `callee` in the output (the name token's site), else RVA_NONE.
+static Rva call_site_of(const DecompOut& o, const char* callee) {
+    for (u32 i = 0; i < o.toks.count; ++i) {
+        const DcTok& k = o.toks.data[i];
+        if (k.kind == DTK_FUNC && k.site != RVA_NONE && !strcmp(decomp_tok_text(&o, &k), callee)) return k.site;
+    }
+    return RVA_NONE;
+}
+
+// Each declared local (a line `T name;` / `T name[N];`) occurs again in the output: no unused variables.
+static bool decls_used(const DecompOut& o) {
+    for (u32 l = 0; l < o.lines.count; ++l) {
+        const DecompLine& ln = o.lines.data[l];
+        u32 a = ln.first_tok, e = ln.first_tok + ln.tok_count;
+        while (a < e && o.toks.data[a].kind == DTK_SPACE) ++a;
+        if (a == e || o.toks.data[a].kind != DTK_TYPE) continue;
+        u32 var = NONE;
+        bool assign = false;
+        for (u32 k = a; k < e; ++k) {
+            const DcTok& t = o.toks.data[k];
+            if (t.kind == DTK_VAR && var == NONE) var = t.ref;
+            if (t.kind == DTK_PUNCT && strchr(decomp_tok_text(&o, &t), '=')) assign = true;
+        }
+        if (var == NONE || assign) continue;
+        u32 uses = 0;
+        for (u32 k = 0; k < o.toks.count; ++k) uses += o.toks.data[k].kind == DTK_VAR && o.toks.data[k].ref == var;
+        if (uses < 2) return false;
+    }
+    return true;
+}
+
+TEST(test_decomp_passes, "decomp output passes / inlining") {
+    static const char* const files[] = { "decomp_x64_o2", "decomp_x64_od", "decomp_x86_o2", "decomp_x86_od" };
+    for (const char* base : files) {
+        char exe[512], map[512], tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s.exe", base);
+        fixture_path(tmp, exe, sizeof(exe));
+        snprintf(tmp, sizeof(tmp), "%s.map", base);
+        fixture_path(tmp, map, sizeof(map));
+        DcFile f;
+        if (!dc_open(&f, exe, map) || !f.has_map) { CHECKF(false, "cannot open %s", exe); dc_close(&f); continue; }
+        const bool o2 = strstr(base, "o2") != nullptr, x64 = strstr(base, "x64") != nullptr;
+        DecompOut out = {};
+        Vec<char> t = {};
+        // defaults: declarations where used, every pass on, thunks / wrappers / getters inlined
+        Decompiler d;
+        CHECK(decomp_init(&d, &f.a, nullptr));
+        if (dc_text(&f, &d, "dc_struct", &out, &t))
+            CHECKF(has(t, "int v1 = ") || has(t, "int64 v1 = "), "%s dc_struct: v1 not declared at its definition", base);
+        if (dc_text(&f, &d, "dc_elseif", &out, &t)) {
+            CHECKF(!o2 ? has(t, "} else if (") : !has(t, "goto"), "%s dc_elseif: no else-if chain / gotos left", base);
+            CHECKF(has(t, "g_dc_counter++") || has(t, "g_dc_counter += 1") || !o2, "%s dc_elseif: no compound increment", base);
+        }
+        if (dc_text(&f, &d, "dc_guard", &out, &t))
+            CHECKF(!has(t, "goto") && !has(t, "} else {") && has(t, "if (p == 0) return"), "%s dc_guard: guard clauses", base);
+        if (dc_text(&f, &d, "dc_chars", &out, &t)) CHECKF(has(t, "'-'") && has(t, "'#'"), "%s dc_chars: character literals", base);
+        if (dc_text(&f, &d, "dc_fill", &out, &t)) CHECKF(has(t, "p["), "%s dc_fill: no p[i]", base);
+        if (dc_text(&f, &d, "dc_compound", &out, &t) && !o2) CHECKF(has(t, "++)") && has(t, "for (unsigned int "), "%s dc_compound: for loop", base);
+        if (dc_text(&f, &d, "dc_for", &out, &t) && !o2) CHECKF(has(t, " += 3)"), "%s dc_for: for loop with step 3", base);
+        if (dc_text(&f, &d, "dc_ternary", &out, &t) && !o2) CHECKF(has(t, " ? ") || has(t, "else"), "%s dc_ternary", base);
+        Rva small_site = RVA_NONE;
+        if (dc_text(&f, &d, "dc_use_inline", &out, &t)) {
+            CHECKF(has(t, "// inlined from dc_get_counter()") && has(t, "g_dc_counter"), "%s dc_use_inline: getter not inlined", base);
+            if (o2 && x64) {        // (x86: the tail jump passes stack arguments the summary doesn't see)
+                CHECKF(has(t, "// inlined from dc_wrap()") && has(t, "dc_div7("), "%s dc_use_inline: wrapper not inlined", base);
+                CHECKF(has(t, "puts(\"inline me\")"), "%s dc_use_inline: void wrapper not inlined", base);
+            }
+            CHECKF(!has(t, "inlined from dc_small()"), "%s dc_use_inline: small callee inlined by default", base);
+            small_site = call_site_of(out, "dc_small");
+            CHECKF(small_site != RVA_NONE, "%s dc_use_inline: no call site on the dc_small token", base);
+        }
+        // the purpose-written functions: no unused declarations
+        static const char* const names[] = { "dc_sum", "dc_find", "dc_while", "dc_switch", "dc_branch", "dc_struct", "dc_guard",
+                                             "dc_elseif", "dc_use_inline", "dc_for", "dc_compound", "main" };
+        for (const char* n : names)
+            if (dc_text(&f, &d, n, &out, &t)) CHECKF(decls_used(out), "%s %s: an unused declaration", base, n);
+        decomp_free(&d);
+
+        // the old style: all declarations at the top, no passes, no inlining
+        DecompOptions opt = {};
+        opt.decls = DDECL_TOP;
+        opt.fold_off = DFO_ALL;
+        opt.inline_mode = DINL_NONE;
+        CHECK(decomp_init(&d, &f.a, &opt));
+        if (dc_text(&f, &d, "dc_struct", &out, &t)) CHECKF(has(t, " v1;\n") && !has(t, "int v1 = ") && !has(t, "int64 v1 = ") && has(t, "\n    v1 = "),
+                                                               "%s dc_struct: --decls top", base);
+        if (dc_text(&f, &d, "dc_use_inline", &out, &t)) CHECKF(!has(t, "inlined from"), "%s dc_use_inline: inlined with --inline none", base);
+        decomp_free(&d);
+
+        // small callees inlined: the body with the argument bound, the line map pointing into the callee
+        opt = {};
+        opt.inline_mode = DINL_SMALL;
+        CHECK(decomp_init(&d, &f.a, &opt));
+        if (dc_text(&f, &d, "dc_use_inline", &out, &t)) {
+            CHECKF(has(t, "// inlined from dc_small()") && has(t, "dc_mod5("), "%s dc_use_inline: dc_small not inlined (small)", base);
+            const Rva s0 = map_find(&f.map, "dc_small");
+            const u32 sf = an_func_at(&f.a, s0);
+            bool callee_line = false;
+            for (u32 i = 0; i < out.lines.count && sf != NONE; ++i)
+                callee_line |= out.lines.data[i].lo != RVA_NONE && an_func_containing(&f.a, out.lines.data[i].lo) == sf;
+            CHECKF(callee_line, "%s dc_use_inline: no line maps into dc_small", base);
+            CHECKF(out.stats.inlined >= 2, "%s dc_use_inline: %u calls inlined", base, out.stats.inlined);
+            bool marker = false;
+            for (u32 i = 0; i < out.toks.count; ++i) marker |= out.toks.data[i].kind == DTK_COMMENT && out.toks.data[i].site == small_site;
+            CHECKF(marker, "%s dc_use_inline: the marker has no call site", base);
+        }
+        decomp_free(&d);
+
+        // inline this call (a user record): the same body at the default tier
+        InlEnv env = { small_site, RVA_NONE };
+        opt = {};
+        opt.inline_choice = test_inline_choice;
+        opt.user = &env;
+        CHECK(decomp_init(&d, &f.a, &opt));
+        if (dc_text(&f, &d, "dc_use_inline", &out, &t)) CHECKF(has(t, "// inlined from dc_small()"), "%s dc_use_inline: inline this call", base);
+        decomp_free(&d);
+        // always inline this function, and never inline: dc_mod5 everywhere / dc_get_counter kept as a call
+        env.site = RVA_NONE;
+        env.func = map_find(&f.map, "dc_mod5");
+        CHECK(decomp_init(&d, &f.a, &opt));
+        if (dc_text(&f, &d, "dc_for", &out, &t))
+            CHECKF(count(t, "// inlined from dc_mod5()") >= 1 && count(t, "dc_mod5(") == count(t, "// inlined from dc_mod5()"),
+                   "%s dc_for: always inline dc_mod5", base);
+        decomp_free(&d);
+        vec_free(&t);
+        decomp_out_free(&out);
+        dc_close(&f);
+    }
+}
+
+// Every function of a few fixtures with the other option sets (crash coverage of the inlining / declaration paths).
+TEST(test_decomp_options_all, "decomp all fixtures (options)") {
+    static const char* const files[] = { "basic_x64_o2.exe", "basic_x86_od.exe", "cpp_x64_o2.exe", "decomp_x64_o2.exe", "decomp_x86_od.exe" };
+    for (const char* file : files) {
+        char path[512];
+        fixture_path(file, path, sizeof(path));
+        DcFile f;
+        if (!dc_open(&f, path, nullptr)) { CHECKF(false, "cannot open %s", file); continue; }
+        for (u32 variant = 0; variant < 2; ++variant) {
+            DecompOptions opt = {};
+            if (variant == 0) opt.inline_mode = DINL_SMALL;
+            else { opt.decls = DDECL_TOP; opt.fold_off = DFO_ALL; opt.inline_mode = DINL_NONE; }
+            Decompiler d;
+            CHECK(decomp_init(&d, &f.a, &opt));
+            DecompOut out = {};
+            u32 failed = 0;
+            for (u32 fi = 0; fi < f.a.func_count; ++fi) {
+                bool crashed;
+                const bool ok = dc_run(&d, fi, 0, &out, &crashed);
+                if (!ok || crashed || !out.toks.count) ++failed;
+            }
+            CHECKF(!failed, "%s (options %u): %u functions failed", file, variant, failed);
+            decomp_out_free(&out);
+            decomp_free(&d);
+        }
         dc_close(&f);
     }
 }

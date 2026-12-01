@@ -255,6 +255,13 @@ u32 pir_new_op_before(PirFunc* f, u32 anchor, u16 kind, u8 size, const u32* srcs
 void pir_apply_inserts(PirFunc* f);
 // Scalar in the low bytes of a register value (peels ZEXT / INSERT at offset 0 / TRUNC), or `v` itself.
 u32 pir_peel_low(PirFunc* f, u32 v, u32 max_size);
+// Memory [a1, a1 + s1) and [a2, a2 + s2) provably don't overlap (stack vs global, constant ranges, one base + offsets).
+bool pir_disjoint(PirFunc* f, u32 a1, u32 s1, u32 a2, u32 s2);
+// A constant address in a read-only section (no stores or calls can change what it holds).
+bool pir_readonly(PirFunc* f, u32 addr, u32 size);
+// Readability folds on top of pir_optimize (DecompFold DFO_CONST / DFO_BOOL, fold.cpp): comparison normalization,
+// && / || / ! / select simplification, constant re-association. Returns true when anything changed.
+bool pir_fold_readable(PirFunc* f, bool consts, bool bools);
 
 // ---- text (print.cpp) ----
 

@@ -56,6 +56,8 @@ bool db_decomp_proto(void* db, Rva target, const char* name, DecompProto* out);
 // in DecompOptions, called for each immediate operand of an instruction at `insn`). Returns the name of the user's
 // enum / constant choice for that operand (db_equate_for) or null to print the number.
 const char* db_decomp_const_name(void* db, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap);
+// decomp.h DecompInlineFn backed by the database's UT_INLINE records (db = the Database*).
+u8 db_decomp_inline(void* db, Rva at, bool func);
 
 // ---- equates ----
 

@@ -203,6 +203,12 @@ bool decomp_rename_var_key(Rva func, const char* key, const char* name);
 void ui_db_lock();
 void ui_db_unlock();
 const char* decomp_ui_state();          // dev
+// Output options (declarations, inlining, readability passes; persisted in the ini): the Options button + popup of the
+// Decompiler panel and the C listing.
+void decomp_options_button();
+const char* decomp_options_state();     // dev
+// `I` / Shift+I on a decompiler token: inline this call / always inline this function (set_inline, UT_INLINE).
+bool decomp_inline_token(const Session* s, const DcTok* t, bool func);
 // Hook for variable renaming (IR M8): null until the decompiler can store variable names.
 extern bool (*g_decomp_rename_var)(Rva func, u32 var, const char* name);
 // ---- types (types_ui.cpp) ----

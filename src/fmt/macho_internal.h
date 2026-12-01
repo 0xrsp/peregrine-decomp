@@ -32,7 +32,9 @@ struct MachoLoader {
     Image* img;
     Arena* arena;
     MachoInfo* mi;
-    const u8* d; u64 size;          // the slice
+    const u8* d; u64 size;          // the slice (or the whole dyld shared cache): file offsets are relative to it
+    u64 hdr_off;                    // mach header offset inside d (0 except for dyld shared cache images)
+    bool in_cache;
     bool is64;
     u32 ptr;                        // pointer size
 

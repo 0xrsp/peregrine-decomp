@@ -13,6 +13,16 @@ struct MachoSlice {                 // one architecture of a fat / universal fil
 // Architectures of a fat file (or the single one of a thin file). Returns the total count, fills up to `cap`.
 u32 macho_list_slices(const u8* data, u64 size, MachoSlice* out, u32 cap);
 
+struct DyldCacheImage {             // one image of a dyld shared cache
+    u64 address;                    // mach header address
+    u64 file_offset;                // of the mach header, inside the cache file
+    const char* path;               // install name (points into the cache data)
+};
+
+// Images of a dyld shared cache ("dyld_v1" magic, x86-64 / i386). Returns the total count, fills up to `cap`;
+// 0 when the data isn't a cache. A cache image opens with LoadOptions.member = its path (or leaf name).
+u32 macho_list_cache_images(const u8* data, u64 size, DyldCacheImage* out, u32 cap);
+
 struct MachoLoadCmd {
     u32 cmd, size;
     u32 offset;                     // file offset (inside the slice)
@@ -99,6 +109,8 @@ struct MachoInfo {
     u32 cputype, cpusubtype, filetype, flags;
     bool is64;
     u64 slice_offset;               // offset of this architecture inside a fat file (0 for thin files)
+    u64 header_offset;              // file offset of the mach header (dyld shared cache images; else 0)
+    const char* cache_image;        // install name when loaded out of a dyld shared cache, else null
     u64 header_vmaddr;              // address of the mach header (segment with fileoff 0)
 
     MachoLoadCmd* cmds; u32 cmd_count;

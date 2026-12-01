@@ -337,10 +337,11 @@ static bool linkedit_ok(MachoLoader* L, const u8* p, u32* off, u32* size, const 
 }
 
 static void parse_commands(MachoLoader* L, CmdTables* t, u32 hdr_size, u32 ncmds, u32 sizeofcmds) {
-    u64 end = (u64)hdr_size + sizeofcmds;
+    u64 end = L->hdr_off + hdr_size + sizeofcmds;
     if (end > L->size) { mwarn(L->img, "load commands past the end of the file"); end = L->size; }
+    if (end > 0xFFFFFFFFull) end = 0xFFFFFFFFull;
     if (ncmds > MAX_CMDS) { mwarn(L->img, "%u load commands, only %u read", ncmds, MAX_CMDS); ncmds = MAX_CMDS; }
-    u32 off = hdr_size;
+    u32 off = (u32)(L->hdr_off + hdr_size);
     for (u32 i = 0; i < ncmds; ++i) {
         if (off + 8 > end) { mwarn(L->img, "load command %u past sizeofcmds", i); break; }
         const u8* p = L->d + off;
@@ -451,7 +452,8 @@ static bool layout(MachoLoader* L, u32 extra, char* err, u32 err_cap) {
     u64 lo = ~0ull;
     for (u32 i = 0; i < mi->seg_count; ++i) {
         MachoSegment* s = &mi->segs[i];
-        s->mapped = s->vmsize != 0 && !is_pagezero(s) && s->vmaddr + s->vmsize > s->vmaddr;
+        s->mapped = s->vmsize != 0 && !is_pagezero(s) && s->vmaddr + s->vmsize > s->vmaddr &&
+                    !(L->in_cache && !strcmp(s->name, "__LINKEDIT"));     // the cache's shared linkedit is huge
         if (s->mapped && s->vmaddr < lo) lo = s->vmaddr;
     }
     if (lo == ~0ull) { snprintf(err, err_cap, "Mach-O file has no mapped segments"); return false; }
@@ -479,7 +481,8 @@ static bool layout(MachoLoader* L, u32 extra, char* err, u32 err_cap) {
     mi->header_vmaddr = obj ? lo : ~0ull;
     for (u32 i = 0; i < mi->seg_count; ++i) {
         MachoSegment* s = &mi->segs[i];
-        if (s->fileoff == 0 && s->filesize && !is_pagezero(s) && mi->header_vmaddr == ~0ull) mi->header_vmaddr = s->vmaddr;
+        if (L->hdr_off >= s->fileoff && L->hdr_off - s->fileoff < s->filesize && !is_pagezero(s) && mi->header_vmaddr == ~0ull)
+            mi->header_vmaddr = s->vmaddr + (L->hdr_off - s->fileoff);
         if (!s->mapped || obj) continue;
         u64 n = s->filesize < s->vmsize ? s->filesize : s->vmsize;
         if (s->fileoff > L->size) n = 0;
@@ -902,22 +905,84 @@ static bool pick_slice(const u8* data, u64 size, const LoadOptions* opts, u64* o
     return true;
 }
 
+// ---- dyld shared cache ----
+
+// Image list of a cache: dyld_cache_header with the old (imagesOffsetOld @0x18) or new (@0x1C0) image table;
+// image paths are file offsets, image addresses map to the file through the mapping table.
+u32 macho_list_cache_images(const u8* data, u64 size, DyldCacheImage* out, u32 cap) {
+    if (size < 0x20 || memcmp(data, "dyld_v1", 7)) return 0;
+    const u32 map_off = rd32(data + 0x10), map_n = rd32(data + 0x14);
+    u32 img_off = rd32(data + 0x18), img_n = rd32(data + 0x1C);
+    if (map_off >= 0x1C8 && size >= 0x1C8 && img_n == 0) { img_off = rd32(data + 0x1C0); img_n = rd32(data + 0x1C4); }
+    if (map_n > 64 || (u64)map_off + (u64)map_n * 32 > size || (u64)img_off + (u64)img_n * 32 > size) return 0;
+    u32 count = 0;
+    for (u32 i = 0; i < img_n; ++i) {
+        const u8* e = data + img_off + (u64)i * 32;
+        const u64 addr = rd64(e);
+        const u32 path_off = rd32(e + 24);
+        u64 foff = ~0ull;
+        for (u32 m = 0; m < map_n; ++m) {
+            const u8* mp = data + map_off + (u64)m * 32;
+            const u64 maddr = rd64(mp), msize = rd64(mp + 8), mfile = rd64(mp + 16);
+            if (addr >= maddr && addr - maddr < msize) { foff = mfile + (addr - maddr); break; }
+        }
+        if (foff >= size || path_off >= size || !memchr(data + path_off, 0, size - path_off)) continue;
+        if (count < cap) out[count] = { addr, foff, (const char*)data + path_off };
+        ++count;
+    }
+    return count;
+}
+
+static bool pick_cache_image(const u8* data, u64 size, const LoadOptions* opts, u64* hdr, const char** path, char* err,
+                             u32 err_cap) {
+    const char* arch = (const char*)data + 7;
+    while (arch < (const char*)data + 16 && *arch == ' ') ++arch;
+    if (strncmp(arch, "x86_64", 6) && strncmp(arch, "i386", 4)) {
+        snprintf(err, err_cap, "dyld shared cache for %.9s is not supported (x86 / x86-64 only)", arch);
+        return false;
+    }
+    const u32 n = macho_list_cache_images(data, size, nullptr, 0);
+    if (!n) { snprintf(err, err_cap, "bad dyld shared cache header (or a split cache's sub-file)"); return false; }
+    if (!opts || !opts->member || !opts->member[0]) {
+        snprintf(err, err_cap, "dyld shared cache with %u images: choose one by path (--member)", n);
+        return false;
+    }
+    DyldCacheImage* imgs = (DyldCacheImage*)malloc((size_t)n * sizeof(DyldCacheImage));
+    if (!imgs) { snprintf(err, err_cap, "out of memory"); return false; }
+    macho_list_cache_images(data, size, imgs, n);
+    i32 pick = -1;
+    for (u32 i = 0; i < n && pick < 0; ++i)                     // full path, else the leaf name
+        if (!strcmp(imgs[i].path, opts->member)) pick = (i32)i;
+    for (u32 i = 0; i < n && pick < 0; ++i) {
+        const char* leaf = strrchr(imgs[i].path, '/');
+        if (leaf && !strcmp(leaf + 1, opts->member)) pick = (i32)i;
+    }
+    if (pick >= 0) { *hdr = imgs[pick].file_offset; *path = imgs[pick].path; }
+    else snprintf(err, err_cap, "no image %s in the dyld shared cache", opts->member);
+    free(imgs);
+    return pick >= 0;
+}
+
 bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
     img->file = data;
     img->file_size = size;
     img->entry = RVA_NONE;
     img->security_cookie = RVA_NONE;
     if (size < 28) { snprintf(err, err_cap, "file too small for a Mach-O header"); return false; }
-    u64 off = 0, len = size;
+    u64 off = 0, len = size, hdr = 0;
+    const char* cache_path = nullptr;
     const u32 bm = be32(data);
     if ((bm == 0xCAFEBABE || bm == 0xCAFEBABF) && !pick_slice(data, size, opts, &off, &len, err, err_cap)) return false;
-    const u8* d = data + off;
+    if (!memcmp(data, "dyld_v1", 7) && !pick_cache_image(data, size, opts, &hdr, &cache_path, err, err_cap)) return false;
+    if (hdr > len || len - hdr < 28) { snprintf(err, err_cap, "truncated Mach-O header"); return false; }
+    const u8* base = data + off;                       // file offsets in load commands are relative to this
+    const u8* d = base + hdr;                          // the mach header
     const u32 magic = rd32(d);
     if (magic == 0xCEFAEDFE || magic == 0xCFFAEDFE) { snprintf(err, err_cap, "big-endian Mach-O (PowerPC) is not supported"); return false; }
     if (magic != 0xFEEDFACE && magic != 0xFEEDFACF) { snprintf(err, err_cap, "not a Mach-O file"); return false; }
     const bool is64 = magic == 0xFEEDFACF;
     const u32 hdr_size = is64 ? 32 : 28;
-    if (len < hdr_size) { snprintf(err, err_cap, "truncated Mach-O header"); return false; }
+    if (len - hdr < hdr_size) { snprintf(err, err_cap, "truncated Mach-O header"); return false; }
     const u32 cputype = rd32(d + 4);
     if (cputype != CPU_TYPE_X86 && cputype != CPU_TYPE_X86_64) {
         snprintf(err, err_cap, "Mach-O for %s is not supported (x86 / x86-64 only)", macho_cpu_name(cputype, rd32(d + 8)));
@@ -933,6 +998,8 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
     mi->flags = rd32(d + 24);
     mi->is64 = is64;
     mi->slice_offset = off;
+    mi->header_offset = hdr;
+    mi->cache_image = cache_path;
     mi->eh_frame = RVA_NONE;
     img->arch = cputype == CPU_TYPE_X86_64 ? ARCH_X64 : ARCH_X86;
     if (is64 != (img->arch == ARCH_X64)) mwarn(img, "header size doesn't match the CPU type");
@@ -945,8 +1012,10 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
     L.img = img;
     L.arena = arena;
     L.mi = mi;
-    L.d = d;
+    L.d = base;
     L.size = len;
+    L.hdr_off = hdr;
+    L.in_cache = cache_path != nullptr;
     L.is64 = img->arch == ARCH_X64;
     L.ptr = L.is64 ? 8 : 4;
     CmdTables t = {};

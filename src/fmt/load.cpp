@@ -19,7 +19,8 @@ Format image_detect(const u8* data, u64 size) {
             const u32 filetype = size >= 16 ? rd32(data + 12) : 0;
             return filetype == 1 ? FMT_MACHO_OBJ : FMT_MACHO;     // MH_OBJECT
         }
-        if (m == 0xBEBAFECA) return FMT_MACHO;                    // fat header (big-endian CAFEBABE)
+        if (m == 0xBEBAFECA || m == 0xBFBAFECA) return FMT_MACHO; // fat header (big-endian CAFEBABE / CAFEBABF)
+        if (size >= 16 && !memcmp(data, "dyld_v1", 7)) return FMT_MACHO;     // dyld shared cache
     }
     if (size >= 8 && !memcmp(data, "!<arch>\n", 8)) return FMT_COFF_OBJ;   // ar archive (.lib / .a): coff_load
     if (size >= 20) {

@@ -414,6 +414,62 @@ TEST(test_macho_i386_exec, "macho i386 executable") {
     program_close(&p);
 }
 
+// No real dyld shared cache can be built here: a synthetic one with one mapping and two image entries, the
+// second a minimal x86-64 dylib (one segment, LC_FUNCTION_STARTS) whose file offsets are cache offsets.
+static u32 build_dyld_cache(u8* buf, u32 cap) {
+    memset(buf, 0, cap);
+    const u64 cache_va = 0x7FF800000000ull;
+    memcpy(buf, "dyld_v1  x86_64", 16);
+    const u32 hdr32[] = { 0x100, 1, 0x140, 2 };                     // mappings, images (old fields)
+    memcpy(buf + 0x10, hdr32, sizeof(hdr32));
+    const u64 mapping[] = { cache_va, cap, 0 };
+    memcpy(buf + 0x100, mapping, sizeof(mapping));
+    const u64 img0[] = { cache_va + 0x1000, 0, 0 }, img1[] = { cache_va + 0x2000, 0, 0 };
+    memcpy(buf + 0x140, img0, sizeof(img0)); const u32 p0 = 0x180; memcpy(buf + 0x158, &p0, 4);
+    memcpy(buf + 0x160, img1, sizeof(img1)); const u32 p1 = 0x1A0; memcpy(buf + 0x178, &p1, 4);
+    strcpy((char*)buf + 0x180, "/usr/lib/libfoo.dylib");
+    strcpy((char*)buf + 0x1A0, "/usr/lib/libbar.dylib");
+    u32 at = 0x2000 + 32;
+    auto w32 = [&](u32 v) { memcpy(buf + at, &v, 4); at += 4; };
+    auto w64 = [&](u64 v) { memcpy(buf + at, &v, 8); at += 8; };
+    auto name16 = [&](const char* s) { memcpy(buf + at, s, strlen(s)); at += 16; };
+    w32(0x19); w32(72 + 80); name16("__TEXT"); w64(cache_va + 0x2000); w64(0x1000); w64(0x2000); w64(0x1000);
+    w32(5); w32(5); w32(1); w32(0);
+    name16("__text"); name16("__TEXT"); w64(cache_va + 0x2100); w64(0x20); w32(0x2100); w32(4); w32(0); w32(0);
+    w32(0x80000400); w32(0); w32(0); w32(0);
+    w32(0x26); w32(16); w32(0x3000); w32(8);                        // LC_FUNCTION_STARTS
+    const u32 hdr[8] = { 0xFEEDFACF, 0x01000007, 3, 6, 2, at - 0x2020, 0, 0 };
+    memcpy(buf + 0x2000, hdr, sizeof(hdr));
+    static const u8 code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x31, 0xC0, 0xC3 };
+    memcpy(buf + 0x2100, code, sizeof(code));
+    static const u8 starts[] = { 0x80, 0x02, 0x10, 0 };             // +0x100, +0x10
+    memcpy(buf + 0x3000, starts, sizeof(starts));
+    return cap;
+}
+
+TEST(test_macho_dyld_cache, "macho dyld shared cache") {
+    static u8 buf[0x4000];
+    const u32 size = build_dyld_cache(buf, sizeof(buf));
+    DyldCacheImage imgs[4];
+    CHECK(macho_list_cache_images(buf, size, imgs, 4) == 2 && !strcmp(imgs[1].path, "/usr/lib/libbar.dylib") &&
+          imgs[1].file_offset == 0x2000);
+    CHECK(image_detect(buf, size) == FMT_MACHO);
+    Program p;
+    char err[256];
+    CHECK(!program_open_buffer(&p, buf, size, "cache", err, sizeof(err)) && strstr(err, "2 images"));
+    LoadOptions o = {};
+    o.member = "libbar.dylib";
+    if (!program_open_buffer(&p, buf, size, "cache", err, sizeof(err), &o)) { CHECKF(false, "cache: %s", err); return; }
+    CHECK(p.img.base == 0x7FF800002000ull && p.img.is_dll && p.img.macho->cache_image && p.img.func_start_count == 2);
+    CHECKF(p.img.warnings[0] == 0, "warnings: %s", p.img.warnings);
+    Analysis a;
+    if (analysis_run(&p, &a, nullptr)) {
+        CHECK(a.func_count == 2 && an_func_at(&a, 0x110) != NONE);
+        analysis_free(&a);
+    }
+    program_close(&p);
+}
+
 // ---- mutation fuzzing of the Mach-O fixtures ----
 
 static u64 xorshift(u64* s) {

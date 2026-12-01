@@ -644,8 +644,15 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
   MSVC demangler, PE extras (resources, Rich header, overlay, Authenticode, TE, CLR flag).
-- **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
-  caller / callee trees.
+- **M5 — Graphs** *(done 2026-12-01)*: `graph/layout.*` generic layered layout (DFS cycle removal, longest path +
+  sinking, dummy nodes, barycenter + transposition, Brandes-Köpf x, orthogonal routing through channel tracks, back
+  edges in side lanes; deterministic POD output), `graph/callgraph.*` (CFG edges per function, call graph with
+  imports as external nodes, BFS neighbourhood); GUI Graph panel (`app/graph_view.*`: token-colored blocks, edge
+  colors by kind, back edges thicker, cursor block lit, zoom / pan / fit / overview minimap, click / double-click,
+  cursor sync both ways, layout cache per function), Call graph + Calls (caller / callee trees) panels
+  (`app/calltree_view.*`), shared canvas (`app/graph_canvas.*`); `Space`, `W`, `=` / `-`, `1`, `Ctrl+Shift+G` /
+  `T`. Numbers in §14. Not done: CLI / MCP output of graphs (with the command table, M3), per-function saved view
+  positions, node dragging / grouping, a Zydis token API for exact token colors (lexical coloring for now).
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
   type libraries from `tools/`, prototypes for imports, calling conventions, data typing in the listing
   (structs / arrays / pointers), equates / enums on operands, type manager + struct editor + stack frame editor.
@@ -728,6 +735,14 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - A lone `int3` reached by flow is `__debugbreak()` (`DbgBreakPoint: int3; ret`) and continues; runs of `CC` are
   padding and stop the flow.
 - The K: drive is a ReFS Dev Drive VHD (ez-pc-bench PLAN §2): fine for builds, never use it for I/O timing.
+- ImGui 1.92.8 swapped `ImDrawList::AddRect`'s last two parameters (`rounding, thickness, flags`); the old order is
+  a deleted overload, so `AddRect(a, b, col, r, 0, t)` no longer compiles.
+- ImGui focuses a window the first time it appears: panels added after the listing stole the keyboard focus (and the
+  selected dock tab) until they got `ImGuiWindowFlags_NoFocusOnAppearing`.
+- GUI screenshots from PowerShell: call `SetProcessDPIAware()` first, otherwise `GetWindowRect` is DPI-virtualized
+  and the PrintWindow capture is cropped (1382 instead of 1728 px wide at 125 %). Posted mouse clicks only land when
+  each `WM_LBUTTONDOWN` / `UP` is preceded by a `WM_MOUSEMOVE` posted back to back (the real cursor is elsewhere, so
+  the backend gets `WM_MOUSELEAVE` right after the move).
 - Freestanding cross-format fixtures: `clang --target=x86_64-linux-gnu -ffreestanding -c` + `ld.lld -e _start`
   works with no sysroot; Mach-O: `--target=x86_64-apple-macos11` + `ld64.lld -arch x86_64 -platform_version
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
@@ -806,6 +821,20 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
 
+- 2026-12-01 — **Graph layout (M5)**: own layered layout, no library. Layering = longest path + a sinking pass (a
+  node with more out- than in-edges moves down next to its highest successor) instead of network simplex: linear, and
+  CFGs (one source, mostly forward edges) gain little from the exact optimum. The root (entry block) is forced on top
+  by reversing edges into it. Back edges get a lane of dummies from the target's layer to the source's layer (end
+  dummies sit right of their nodes), so they leave the source downwards and enter the target from above like forward
+  edges (IDA style). X by Brandes-Köpf (median of 4 alignments keeps the separations); edges orthogonal, every
+  horizontal run packed into tracks per channel (first-fit by left end); channel height follows its track count.
+- 2026-12-01 — Graph GUI: Graph, Call graph and Calls are separate docked panels (tabs next to Listing / Xrefs);
+  `Space` switches keyboard focus between Listing and Graph and both follow one shared cursor. Layout units are
+  pixels of the mono font at the current UI zoom (cache key includes the font size); text is drawn at integer pixel
+  sizes below 100 % and as bars under 5 px. Ctrl+Wheel reaches the graph through `views_zoom` (the shell eats it before
+  ImGui); keyboard zoom stays UI zoom. The call graph includes imports as external nodes; tail jumps to another
+  function's start count as calls (flagged).
+
 ## 13. Open questions
 
 - License (ez-pc-bench is MIT)? No LICENSE file yet.
@@ -862,3 +891,16 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M5 (2026-12-01, release, graph layout)
+
+| Input | Functions | Total | Slowest | Crossings (sum) |
+|---|---|---|---|---|
+| 11 fixtures, every function | 6 188 | 74 ms | 3.1 ms (540 blocks) | 7 101 |
+| ntdll.dll x64, every function | 4 803 | 123 ms | 10.9 ms (2 093 blocks) | 11 471 |
+| synthetic CFG, 500 blocks / 765 edges | 1 | 4.2 ms | (299 layers, 4 986 dummies) | 627 |
+
+Target was < 20 ms for a 500-block function. Transposition after each barycenter sweep cut crossings by 6–9 % (fixtures
+7 764 → 7 101, ntdll 12 176 → 11 471) for ~1.5× ordering time. Every layout is checked for overlapping nodes, edges
+starting on the source's bottom / ending on the target's top, orthogonal segments, and (up to 400 blocks) edges
+passing through nodes: 0 failures. Call graph of ntdll (84 k xrefs -> 12 783 call edges): ~10 ms, once per generation.

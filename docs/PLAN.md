@@ -432,8 +432,20 @@ character compares / stores; fewer gotos (one to where control goes anyway goes,
 switch to right after it is a `break`, one to the end of the loop body a `continue`; a goto to a short path end
 becomes that statement (`return x`, `f(); return x`); a single goto's tail moves to it, also when the tail falls into
 a label the jump then reaches by itself, and one short statement is copied when other jumps share it;
-`if (c) goto L; A; L:` becomes `if (!c) { A }`, `if (c) { B; goto L; } A; L:` an if / else; code after a jump no label
-reaches is dropped); `if (a) { if (b) X }` becomes `if (a && b) X`.
+`if (c) goto L; A; L:` becomes `if (!c) { A }`, `if (c) { B; goto L; } A; L:` an if / else (also with an else arm:
+A joins it); code after a jump no label reaches is dropped; falling out of a try / handler or into a try / block /
+do / `for (;;)` that starts with the label counts as reaching it); `if (a) { if (b) X }` becomes `if (a && b) X`;
+`if (c) { X; continue; } break;` (any jump pair ending a block, the shorter part first) becomes `if (!c) break; X;`, a
+`continue` at the end of an iteration goes, `for (;;) { ...; if (c) break; }` is a do-while and the count loop
+`for (;;) { ...; if (v == 1) break; v--; }` is `do { ... } while (--v != 0)` when nothing reads v after it. When no other
+pass applies, last resorts without copies run first: a constant default set after an if / loop whose jumps to the
+label behind it set the variable themselves goes before it (`v = 0; for (...) { if (c) { v = x; break; } }`), and the
+code after a `for (;;)` with one break that leads to the label its gotos target moves into that break; then bounded
+copies: return tails of up to four short statements (at most three jumps, two for longer ones) and up to three
+statements between an if and the label its gotos target sink into the if's falling arms (down through an arm ending
+in an if holding such gotos; an endless loop ending an arm needs none, its gotos become breaks). Copies come out of a
+per-function budget (12 + tree size / 8 statements). Jump-table switches group the indexes of one target into one case
+list; the target most indexes reach (at least a third, four or more) is `default:` with its values in a comment.
 Declarations are then placed (`ct_place_decls`): at the defining assignment when it is the first occurrence in the
 innermost scope holding every use (`int v1 = f(x);`, `for (int i = 0; ...)`), else just before the first statement
 of that scope that uses it; at the top for escaped / array variables, values carried around a loop whose header
@@ -1752,6 +1764,20 @@ the main commands; new rows can add a `GOLDEN[]` line.
   All on `DFO_GOTO` (`--no-fold` keeps the address order). Fixed on the way: declaration placement could put a
   declaration between an if and its else (the printer then dropped the else and its code), and dropping code after a
   path end removed loops / blocks holding a targeted label.
+- 2026-12-01 — Structuring round two, all statement-tree passes (cpasses.cpp): the gotos left after the block order
+  were mostly joins (`{ v = x; goto L; }` out of nested ifs, a default set after them), search loops whose exits reach
+  different code and shared tails. Passes that move code without copying come first and copies are bounded (a
+  per-function statement budget, return tails only for up to two / three jumps): a constant default goes before the if /
+  loop whose jumps set the variable themselves, the code after a `for (;;)` moves into its only break, a few statements
+  sink into the falling arms of the if their gotos skip, longer return tails are copied, `if (c) { B; goto L; } else
+  { E } A; L:` puts A into the else, falling out of a try counts as reaching the label after it. These run only when
+  nothing else changes the tree (they enable the cheaper passes, which then run again), with the existing round
+  limit. Loops: the jump pair at the end of a body is reordered so the shorter part comes first (`if (!c) break; X;`),
+  trailing continues go, `for (;;) { ...; if (c) break; }` is a do-while, the count loop with its test before the
+  decrement a `do { } while (--v != 0)` when the tree shows no read of v after it. Rejected: a flag variable for
+  multi-exit loops (worse to read than the goto), unbounded tail copies (a 3-statement tail with 7 jumps). Fixed on the
+  way: a one-line `case k: stmt;` printed only the first statement of a case body (`case 67: X; break;` lost the break
+  and fell into the next case in the output).
 
 ## 13. Open questions
 
@@ -1768,6 +1794,29 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Structuring round two: joins, loop exits, tails, loop shapes (2026-12-01, release, shared machine)
+
+`peregrine-cli export-pseudo-c`, before (a381f43) / after; gotos = `goto label;` statements, `for (;;)` = loops without a
+header condition.
+
+| Binary | Gotos | Labels | Functions with gotos | `for (;;)` | `do` / `while` / `for (..)` | `case` lines | Lines |
+|---|---|---|---|---|---|---|---|
+| deadlock.exe x64 (761 funcs) | 642 → 513 | 414 → 300 | 150 → 106 | 237 → 182 | 300 / 26 / 4 → 351 / 30 / 4 | 242 → 242 | 35 954 → 35 420 |
+| ntdll.dll x64 (4 806 funcs) | 7 731 → 6 106 | 4 867 → 3 599 | 1 200 → 893 | 2 058 → 1 686 | 1 142 / 346 / 42 → 1 379 / 429 / 94 | 680 → 657 | 279 205 → 275 427 |
+
+deadlock.exe gotos left by shape: 290 forward skips out of nested ifs (mostly into joins whose skipped code is long or
+holds labels, and the `__crt_strtox` digit-range chains: a goto to the "not a digit" path the compiler threaded past
+the `!= -1` test), 80 multi-exit loop exits, 66 forward skips at the same level (compare chains on `x - k` values with
+a phi, as `sub ecx, 1; jz` switch lowerings), 32 shared return tails (more jumps than a copy is allowed), 19 switch
+case exits (before: hidden by the one-line case printer, which dropped every statement after the first), 15 into a
+block, 12 out of a try. Statement check (every statement of the old export in the new one): only the `v--` of the 44 /
+162 count loops now folded into `while (--v != 0)` (a script checks that none of those variables is mentioned after
+its loop). Timing: `pg-decomp ntdll --all` 5.3–8.2 s before / 5.5–7.9 s after on a machine shared with other builds (no
+difference above the noise); ntdll x64 sub_1801152C4 (9 162 insns) emit phase best of 5: 38 → 45 ms (statement-tree
+passes ~7 → ~12 ms: the last-resort passes add rounds). Checks: `peregrine-tests "tails, joins"`
+(tests/fixtures/structure2.c, x64 / x86 /O2: a shared cleanup tail, a join, an endless loop's exits, a count loop and a
+two-level byte-table switch in assembly).
 
 ### Decompiler sweep on a real binary: deadlock.exe (2026-12-01, release)
 

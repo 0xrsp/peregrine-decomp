@@ -2602,6 +2602,59 @@ static int const_branch(const PirFunc* f, u32 b) {
     return f->vals.data[c].c ? 0 : 1;
 }
 
+static int cmp_u32(const void* a, const void* b) {
+    const u32 x = *(const u32*)a, y = *(const u32*)b;
+    return x < y ? -1 : x > y;
+}
+
+// The block that `default:` stands for in a jump-table switch (tgt[i] = block of index i, NONE: none): the one most
+// indexes reach when it clearly dominates (a dense table of a sparse switch). The bound check before the table keeps
+// every other value out, so the default only ever sees the indexes that would list it.
+static u32 table_default(const u32* tgt, u32 n) {
+    if (n < 6) return NONE;
+    Vec<u32> s = {};
+    if (!vec_reserve(&s, n)) return NONE;
+    memcpy(s.data, tgt, (size_t)n * sizeof(u32));
+    s.count = n;
+    qsort(s.data, n, sizeof(u32), cmp_u32);
+    u32 best = NONE, bc = 0, second = 0;
+    for (u32 i = 0; i < n;) {
+        u32 j = i;
+        while (j < n && s.data[j] == s.data[i]) ++j;
+        if (s.data[i] != NONE) {
+            if (j - i > bc) { second = bc; bc = j - i; best = s.data[i]; }
+            else if (j - i > second) second = j - i;
+        }
+        i = j;
+    }
+    vec_free(&s);
+    return bc >= 4 && bc * 3 >= n && bc > second ? best : NONE;
+}
+
+// `default: // 1..64, 68, 70..80` (the indexes going to `dflt`, shortened when long).
+static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt) {
+    tok(O, DTK_KEYWORD, "default");
+    tok(O, DTK_PUNCT, ":");
+    sp(O);
+    char buf[128];
+    u32 len = (u32)snprintf(buf, sizeof(buf), "//");
+    for (u32 i = 0; i < n;) {
+        if (tgt[i] != dflt) { ++i; continue; }
+        u32 j = i;
+        while (j + 1 < n && tgt[j + 1] == dflt) ++j;
+        if (len > 72) {
+            snprintf(buf + len, sizeof(buf) - len, " ...");
+            break;
+        }
+        const char* sep = len > 2 ? ", " : " ";
+        if (j == i) len += (u32)snprintf(buf + len, sizeof(buf) - len, "%s%u", sep, i);
+        else if (j == i + 1) len += (u32)snprintf(buf + len, sizeof(buf) - len, "%s%u, %u", sep, i, j);
+        else len += (u32)snprintf(buf + len, sizeof(buf) - len, "%s%u..%u", sep, i, j);
+        i = j + 1;
+    }
+    tok(O, DTK_COMMENT, buf);
+}
+
 static void terminator(OutState* O, u32 b, u32 next) {
     PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
@@ -2685,24 +2738,51 @@ static void terminator(OutState* O, u32 b, u32 next) {
                 run_of(O, sw, 0, [&] { ex(O, ind_rec->index, PR_ASSIGN); });
                 nend(O, sw);
                 ct_push(&O->T, sw);
+                // indexes going to one block share a case group (in the order of their first index), the block most
+                // of them reach is the default
+                Vec<u32> tgt = {};
                 for (u32 i = 0; i < ind_rec->count; ++i) {
                     const Rva to = f->ind_targets.data[ind_rec->first + i];
                     u32 tb = NONE;
                     for (u32 k = 0; k < B.nsucc; ++k)
                         if (f->blocks.data[succ[k]].start == to) tb = succ[k];
-                    const u32 cn = nbegin(O, CS_CASE);
+                    vec_push(&tgt, tb);
+                }
+                const u32 dflt = tgt.count == ind_rec->count ? table_default(tgt.data, tgt.count) : NONE;
+                for (u32 i = 0; i < tgt.count; ++i) {
+                    const u32 tb = tgt.data[i];
+                    if (tb == dflt && tb != NONE) continue;
+                    bool seen = false;
+                    for (u32 k = 0; k < i && !seen && tb != NONE; ++k) seen = tgt.data[k] == tb;
+                    if (seen) continue;
+                    u32 cn = NONE;
+                    for (u32 j = i; j < tgt.count; ++j) {
+                        if (j != i && (tb == NONE || tgt.data[j] != tb)) continue;
+                        cn = nbegin(O, CS_CASE);
+                        run_of(O, cn, 0, [&] { tok(O, DTK_KEYWORD, "case"); sp(O); tokf(O, DTK_NUMBER, NONE, "%u", j); tok(O, DTK_PUNCT, ":"); });
+                        nend(O, cn);
+                        if (tb == NONE) break;
+                    }
                     O->T.nodes.data[cn].flags |= CSF_ONELINE;
-                    run_of(O, cn, 0, [&] { tok(O, DTK_KEYWORD, "case"); sp(O); tokf(O, DTK_NUMBER, NONE, "%u", i); tok(O, DTK_PUNCT, ":"); });
-                    nend(O, cn);
                     ct_push(&O->T, cn);
                     if (tb != NONE) gotoblk(O, tb);
                     else {
+                        const Rva to = f->ind_targets.data[ind_rec->first + i];
                         const u32 g = nbegin(O, CS_GOTO);
                         run_of(O, g, 0, [&] { tokf(O, DTK_LABEL, to, "loc_%llX", (unsigned long long)(f->prog->img.base + to)); });
                         nend(O, g);
                     }
                     ct_pop(&O->T);
                 }
+                if (dflt != NONE) {
+                    const u32 cn = nbegin(O, CS_CASE);
+                    run_of(O, cn, 0, [&] { default_tok(O, tgt.data, tgt.count, dflt); });
+                    nend(O, cn);
+                    ct_push(&O->T, cn);
+                    gotoblk(O, dflt);
+                    ct_pop(&O->T);
+                }
+                vec_free(&tgt);
                 ct_pop(&O->T);
                 return;
             }
@@ -3539,6 +3619,7 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
     }
     if (end == NONE) { vec_free(&cases); return NONE; }
     const u32 exit = end < hi ? O->order.data[end] : follow;
+    const u32 dflt = table_default(cases.data, cases.count);
     CTree* T = &O->T;
     const u32 sw = nbegin(O, CS_SWITCH);
     run_of(O, sw, 0, [&] { ex(O, rec->index, PR_ASSIGN); });
@@ -3553,7 +3634,12 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
         }
         const u32 head = O->order.data[p];
         u32 last = NONE;
-        for (u32 c = 0; c < cases.count; ++c) {
+        if (head == dflt) {
+            last = nbegin(O, CS_CASE);
+            run_of(O, last, 0, [&] { default_tok(O, cases.data, cases.count, dflt); });
+            nend(O, last);
+        }
+        for (u32 c = 0; c < cases.count && head != dflt; ++c) {
             if (cases.data[c] != head) continue;
             last = nbegin(O, CS_CASE);
             run_of(O, last, 0, [&] { tok(O, DTK_KEYWORD, "case"); sp(O); tokf(O, DTK_NUMBER, NONE, "%u", c); tok(O, DTK_PUNCT, ":"); });

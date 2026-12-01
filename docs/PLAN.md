@@ -812,7 +812,7 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   line per item, `Enter` / double-click expands `LK_FIELD` lines from `db_data_lines`, at most 200), `Y` sets a
   prototype on code or a data type (`apply_type`), `*` makes an array, `M` opens the equate picker (`db_equates`,
   one row per enum / #define → `set_equate`); listing operands show equate names (tokens carry their operand
-  index), the decompiler shows them for equal numbers in the same function; the decompiler worker passes
+  index), the decompiler names them per operand (`const_name`); the decompiler worker passes
   `db_decomp_proto` (database lock, see §6.4 / §10); Types panel shows the program table + libraries with a struct
   editor (live layout from a scratch parse, regenerated declaration → `define_type`, "Edit as C"); Stack frame
   panel (`Ctrl+K`) names / types `an_frame_of` slots as UT_STACKVAR records (`set_stack_var`); stack slot names
@@ -1681,8 +1681,14 @@ the main commands; new rows can add a `GOLDEN[]` line.
   lines (`LISTING_ITEM_MAX_LINES` 224). Formatting caches the last item's `db_data_lines`.
 - 2026-12-01 — **Equates**: listing tokens carry their operand index (commas at bracket depth 0), numbers are
   replaced by `db_equate_for` names when the instruction has an `UT_EQUATE` record; `ListingFormat.no_equates`
-  gives the raw text (the picker reads values from it). Decompiler numbers have no instruction / operand, so a
-  number equal to an equated operand value of the same function (not 0 / 1) shows the same name.
+  gives the raw text (the picker reads values from it). The decompiler names immediates itself
+  (`DecompOptions.const_name = db_decomp_const_name`, per instruction operand; the GUI worker calls it under the
+  database lock and copies the text); the earlier by-value matching in the GUI is gone.
+- 2026-12-01 — **Decompiler type cache in the GUI**: each session owns a `DecompTypeCache` (decomp_types_new) for its
+  current analysis generation and `db.types_version`; a new generation or a type edit replaces it (freed while the
+  worker is idle, with the worker's Decompiler that points at it), `before_free` drops it with its generation. Only
+  the worker uses it (one decompile at a time). Cached results are keyed by analysis, function and a fingerprint of
+  types_version + stack variables + variable renames + equates.
 - 2026-12-01 — **Stack variables** are a user table (`UT_STACKVAR`, after `UT_VARNAME`; rva = function start, sub =
   entry-sp offset, v0 name, v1 C type) with the `set_stack_var` row; the Stack frame panel edits them in place. The
   listing names `[rsp+X]` / `[fp+X]` operands from them (sp before each instruction tracked over the function's CFG

@@ -15,6 +15,7 @@ static Rva s_nibble_at;
 
 static ImU32 byte_color(const Analysis* a, Rva rva, u8 v) {
     const u8 f = a->bytes[rva];
+    if (f & BF_OVERLAP) return g_syn.trap;      // shared by two instruction streams (anti-disassembly)
     if (f & (BF_CODE | BF_CODE_TAIL)) return g_syn.name;
     if (f & BF_STRING) return g_syn.string;
     if (f & (BF_DATA | BF_XREF_TO)) return g_syn.func;

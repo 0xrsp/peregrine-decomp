@@ -33,6 +33,11 @@ struct Session {
     Vec<UserRec> memmap_applied;        // memory map edits the image was built with
     u32 patch_version;                  // db.version the patches were synced at
     Vec<Rva> expanded;                  // typed data items whose fields the listing shows (lix->expanded)
+    // Decompiler interprocedural types (decomp_types_new) for `an` at db.types_version; created / freed by
+    // decomp_ui.cpp while its worker is idle, used only by the worker.
+    struct DecompTypeCache* dc_types;
+    const Analysis* dc_types_an;
+    u32 dc_types_version;
     AnalysisProgress progress;
     std::atomic<bool> indexing;         // the worker is building the listing index
     std::atomic<Generation*> ready;     // published by the worker

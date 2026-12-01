@@ -129,7 +129,7 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   the data type (`apply_type`); `*` makes an array of the item's type (count up to the next reference); `M` picks
   an enum / constant for the operand under the token cursor (`set_equate`). Typed data shows one line per item
   with its value, `Enter` / double-click expands the fields (offsets, names, types, values). Equates show in the
-  listing and, for the same values in that function, in the decompiler.
+  listing and in the decompiler (per instruction operand).
 - **Stack frame** (`Ctrl+K`): the cursor's function frame (size, saved registers, frame register, slots with
   access kinds); name and type the slots in place (`set_stack_var`, undoable, saved in the `.pgdb`). Named slots
   show in listing operands (`[rsp+count]`) and as decompiler locals. `N` on a decompiler variable renames it: a

@@ -644,6 +644,15 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
   MSVC demangler, PE extras (resources, Rich header, overlay, Authenticode, TE, CLR flag).
+  Analysis-depth part *(done 2026-12-01, `src/analysis/{switch,eh,rtti,gaps,frames,depth}.cpp`, tables in
+  `analysis/depth.h`)*: jump tables from an operand-level backward slice (MSVC image-relative, clang relative,
+  absolute, two-level byte index, guards through `sub` / `lea` / `and` / spill slots), indirect jumps classified
+  (table / constant / pointer variable / computed dispatch); x86 SEH3 / SEH4 scope tables + C++ FuncInfo (handler
+  code joins its parent, `__finally` local calls are not functions), x64 C scope tables, FH3 and FH4 FuncInfo
+  (tries, catches, unwind maps, ip-to-state), funclets flagged and named `<parent>$catch$N`; MSVC RTTI (COL →
+  TypeDescriptor → hierarchy, vftables named with decorated `??_7` / `??_R*` labels, slots seeded); conservative
+  gap analysis; per-function stack frames (unwind codes, sp / fp tracking, slots, security cookie). Numbers in §14.
+  Not done here: PDB reader, demangler, PE extras (other branches); CLI / MCP listing commands for the new tables.
 - **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
   caller / callee trees.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
@@ -733,6 +742,20 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+- MSVC x64 jump tables can sit inside a chained `.pdata` chunk that starts with `int3` + NOP padding: decoding a
+  chunk seed through that `int3` (the "lone int3 = `__debugbreak`" rule) runs into the table. `int3` followed by
+  alignment NOPs is padding.
+- MSVC x64 may load the jump-table entry through a register that gets `__ImageBase` on another path (`mov ecx,
+  [rcx+rax*4+table_rva]; lea rax, [__ImageBase]; add rcx, rax`): the displacement is the table RVA. MSVC leaves 0 in
+  table slots of values handled before the table (holes).
+- Most "unresolved" x64 indirect jumps in System32 are not switches: delay-load / CFG dispatch thunks (`jmp rax`
+  after a helper call or with the target passed in `rax`), `jmp [rip+X]` pointer variables, `movabs r11,
+  0x123456789ABCDEF` CFG placeholders patched at run time.
+- clang drops `__try` around code that can't raise without `/EHa` (a plain load): the SEH fixture calls a function
+  inside the `__try`. clang x86 registers C++ EH with `mov [ebp-X], offset __ehhandler$f`, MSVC with
+  `push -1; push offset __ehhandler$f`.
+- x86 `__finally` blocks: the scope table points a few instructions before the address the normal path `call`s
+  (it first reloads saved registers); both are funclet code, not functions.
 
 ## 11. Testing
 
@@ -805,6 +828,22 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
+- 2026-12-01 — Analysis depth (M4): one public header `analysis/depth.h` for switch / EH / RTTI / frame / label
+  tables (flat, sorted, ids) and one builder header `depth_internal.h`; passes run inside the discovery rounds
+  (switches, EH seeds, vftable slots, data pointers, gaps until nothing new) and once after (EH tables, frames).
+- 2026-12-01 — Operand-level decode for data-flow passes lives in `arch/x86_ops.*` (canonical GPR numbers,
+  `X86Kind`), own Zydis decoders; `x86.cpp` keeps the compact bulk decode.
+- 2026-12-01 — Switch slices evaluate a short path backwards (single predecessor only; merge points end it) over
+  constants / opaque identities / table loads; entries are validated (same `.pdata` root, x86 relocations, near the
+  jump, no prologue) so unbounded tables stay safe. Jumps through values from memory / calls / entry registers
+  are "computed" (stats.computed_jumps), not unresolved.
+- 2026-12-01 — EH code without its own `.pdata` (x86 filters, `__except` bodies, `__finally` blocks, catch blocks)
+  is linked to the function holding the registering instruction (`ChunkLink`); x64 funclets stay functions with
+  a parent link (`EhFunclet`, `FN_EH`, named `<parent>$<kind>$<n>`).
+- 2026-12-01 — RTTI names stay decorated (`??_7Name@@6B@`, `??_R4`, `??_R0`, `??_R3`, `??_R2`, `??_R1`) until the
+  demangler lands; shown through `an_label_at` / `an_name_at`.
+- 2026-12-01 — x86 data pointers into code are seeded without a prologue when the target isn't a recovered jump /
+  EH table word, isn't shaped like a scope record and decodes cleanly to a terminator (+4–6 % x86 recall).
 
 ## 13. Open questions
 
@@ -862,3 +901,37 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M4 analysis depth (2026-12-01, release, warm file cache)
+
+Fixture accuracy vs PDB procedures (before → after):
+
+| Fixture | Recall | Precision |
+|---|---|---|
+| basic x64 /O2, /Od | 98.0 → 99.6 % | 100 → 100 % |
+| tls_seh x64 /O2 | 97.9 → 99.6 % | 99.6 → 99.6 % |
+| cpp x64 /O2, /Od | 97.8–97.9 → 99.6 % | 100 → 100 % |
+| dll x64 /O2 | 97.0 → 99.0 % | 100 → 100 % |
+| basic x86 /O2, /Od | 86.9 → 94.7 % | 95.4 → 99.5 % |
+| tls_seh x86 /O2 | 84.8 → 92.8 % | 95.7 → 99.3 % |
+| cpp x86 /O2 | 88.8 → 95.9 % | 96.3 → 99.3 % |
+| dll x86 /O2 | 78.8 → 93.3 % | 93.6 → 99.1 % |
+
+System32 (switches recovered / unresolved indirect jumps; total analysis incl. EH tables, RTTI and frames):
+
+| Binary | Switches before → after | Unresolved before → after | Functions | Total |
+|---|---|---|---|---|
+| ntdll.dll x64 | 0 / 52 → 20 / 0 | 52 → 0 | 4 806 | 178 ms |
+| kernel32.dll x64 | 0 / 11 → 7 / 0 | 11 → 0 | 2 700 | 46 ms |
+| kernelbase.dll x64 | 0 / 87 → 34 / 0 | 87 → 0 | 6 441 | 199 ms |
+| user32.dll x64 | 0 / 25 → 16 / 0 | 25 → 0 | 3 285 | 71 ms |
+| d3d12core.dll x64 | 0 / 110 → 36 / 0 | 110 → 0 | 11 409 | 261 ms |
+| shell32.dll x64 | 0 / 165 → 19 / 0 | 165 → 0 | 32 695 | 519 ms |
+| kernel32.dll x86 | 20 / 2 → 20 / 0 | 2 → 0 | 2 739 | 50 ms |
+| ntdll.dll x86 | 48 / 8 → 48 / 6 | 8 → 6 | 4 576 | 184 ms |
+
+The former x64 "unresolved" counts were mostly delay-load / CFG dispatch thunks and pointer-variable jumps (now
+`computed_jumps`); real tables are all recovered. ntdll x64 grows from 120 to ~178 ms, mostly the frame pass (one
+full Zydis decode per instruction), still far below 1 s. New fixtures: `switch.c` (dense, offset with holes,
+sparse, two-level asm; x64 / x86, /O2 / /Od) and `frames.c` (cookie, arguments, `__chkstk`, alloca). Fuzzing: 33 000
+mutated inputs (3 000 per fixture, seed 7), 0 crashes after two bounds fixes (gap branch targets, string segment ends).

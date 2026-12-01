@@ -117,7 +117,7 @@ Rva listing_rva_of_offset(const ListingIndex* ix, u64 off);
 
 enum TokKind : u8 {
     TK_ADDR, TK_BYTES, TK_MNEMONIC, TK_CALL, TK_JUMP, TK_RET, TK_TRAP, TK_REG, TK_NUM, TK_NAME, TK_FUNC, TK_LABEL,
-    TK_IMPORT, TK_STRING, TK_COMMENT, TK_KEYWORD, TK_PUNCT, TK_SEGMENT, TK_COUNT
+    TK_IMPORT, TK_STRING, TK_COMMENT, TK_KEYWORD, TK_PUNCT, TK_SEGMENT, TK_PATCH /* patched item: address + bytes */, TK_COUNT
 };
 
 struct Tok {

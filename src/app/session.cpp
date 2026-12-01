@@ -81,13 +81,34 @@ static void start_worker(Session* s) {
     s->worker = CreateThread(nullptr, 0, analysis_thread, s, 0, nullptr);
 }
 
+// Restores the bytes of the patches written before, then writes the database's current ones. No worker may run.
+static void write_patches(Session* s) {
+    Image* img = &s->prog.img;
+    for (u32 i = 0; i < s->applied.count; ++i)
+        if (s->applied.data[i].rva < img->mem_size) img->mem[s->applied.data[i].rva] = (u8)s->applied.data[i].v1;
+    const Vec<UserRec>& want = s->db.tables[UT_PATCH];
+    s->applied.count = 0;
+    for (u32 i = 0; i < want.count; ++i) {
+        if (want.data[i].rva >= img->mem_size) continue;
+        img->mem[want.data[i].rva] = (u8)want.data[i].v0;
+        vec_push(&s->applied, want.data[i]);
+    }
+    s->patch_version = s->db.version;
+}
+
 static bool gui_reanalyze(CmdCtx* ctx) {
     return session_reanalyze((Session*)ctx->user);
 }
 
-bool session_open(Session* s, const wchar_t* path, const char* db_path, char* err, u32 err_cap) {
+bool session_open(Session* s, const wchar_t* path, const char* db_path, const LoadOptions* opts, char* err, u32 err_cap) {
+    LoadOptions lo = opts ? *opts : LoadOptions{};
+    char member[512] = {};
+    if (lo.member) strncpy_s(member, lo.member, _TRUNCATE);
     session_close(s);
-    if (!program_open(&s->prog, path, err, err_cap)) return false;
+    s->load = lo;
+    strncpy_s(s->member, member, _TRUNCATE);
+    s->load.member = s->member[0] ? s->member : nullptr;
+    if (!program_open(&s->prog, path, err, err_cap, &s->load)) return false;
     s->loaded = true;
     if (!db_init(&s->db)) {
         snprintf(err, err_cap, "out of memory");
@@ -102,7 +123,13 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, char* er
     s->ctx.user = s;
     s->ctx.default_limit = 200;
     if (db_path) strncpy_s(s->ctx.db_path, db_path, _TRUNCATE);
-    else db_default_path(s->prog.path, s->ctx.db_path, sizeof(s->ctx.db_path));
+    else if (s->member[0]) {        // one database per member: <file>#<member>.pgdb
+        char base[1100];
+        snprintf(base, sizeof(base), "%s#%s", s->prog.path, s->member);
+        for (char* p = base + strlen(s->prog.path); *p; ++p)
+            if (*p == '/' || *p == '\\' || *p == ':' || *p == '*' || *p == '?' || *p == '"' || *p == '<' || *p == '>' || *p == '|') *p = '_';
+        db_default_path(base, s->ctx.db_path, sizeof(s->ctx.db_path));
+    } else db_default_path(s->prog.path, s->ctx.db_path, sizeof(s->ctx.db_path));
     if (GetFileAttributesA(s->ctx.db_path) != INVALID_FILE_ATTRIBUTES) {
         char derr[256];
         if (!db_load(&s->db, &s->prog, s->ctx.db_path, derr, sizeof(derr))) {
@@ -111,8 +138,43 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, char* er
             return false;
         }
     }
+    write_patches(s);       // the database's patches are part of the bytes the analysis sees
     start_worker(s);
     return true;
+}
+
+bool session_sync_patches(Session* s) {
+    if (!s->loaded || s->patch_version == s->db.version) return false;
+    s->patch_version = s->db.version;
+    const Vec<UserRec>& want = s->db.tables[UT_PATCH];
+    if (want.count == s->applied.count && (!want.count || !memcmp(want.data, s->applied.data, want.count * sizeof(UserRec))))
+        return false;
+    stop_worker(s);         // the worker reads the image bytes
+    write_patches(s);
+    start_worker(s);
+    return true;
+}
+
+void session_stop_analysis(Session* s) {
+    stop_worker(s);
+    free_generation(s->gen);
+    s->gen = nullptr;
+    s->an = nullptr;
+    s->lix = nullptr;
+    s->ctx.an = nullptr;
+    s->ctx.names_ok = false;
+}
+
+void session_image_changed(Session* s) {
+    if (!s->loaded) return;
+    stop_worker(s);
+    free_generation(s->gen);
+    s->gen = nullptr;
+    s->an = nullptr;
+    s->lix = nullptr;
+    s->ctx.an = nullptr;
+    s->ctx.names_ok = false;
+    start_worker(s);
 }
 
 bool session_reanalyze(Session* s) {
@@ -133,6 +195,8 @@ void session_close(Session* s) {
     s->gen = nullptr;
     s->an = nullptr;
     s->lix = nullptr;
+    vec_free(&s->applied);
+    s->patch_version = 0;
     if (s->loaded) {
         ctx_free(&s->ctx);          // not owned: frees the name index only
         db_free(&s->db);

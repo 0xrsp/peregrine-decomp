@@ -15,6 +15,7 @@ enum Panel : u8 {
     PANEL_FUNCTIONS, PANEL_STRINGS, PANEL_XREFS, PANEL_IMPORTS, PANEL_EXPORTS, PANEL_SEGMENTS, PANEL_BOOKMARKS,  // lists
     PANEL_SUMMARY, PANEL_HEX,
     PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS,      // M5: graph_view.cpp, calltree_view.cpp (they Begin their windows)
+    PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP,
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF
@@ -123,6 +124,40 @@ void diff_ui_draw();
 bool diff_ui_busy();
 const char* diff_ui_state();            // dev: "matches=N ..." or "-"
 void diff_ui_close();                   // frees the diff (shutdown)
+
+// ---- search (search_ui.cpp) ----
+enum SearchMode : u8 { SM_BYTES, SM_TEXT, SM_REGEX, SM_IMMEDIATE, SM_INSN, SM_NAMES, SM_STRINGS, SM_COUNT };
+void search_ui_open(u8 mode);           // focus the Search panel in that mode, keyboard on the query
+void search_ui_step(int dir);           // next / previous result (F3 / Ctrl+F3)
+void search_view_draw();
+const char* search_ui_state();          // dev: "mode=... hits=N sel=K"
+bool search_ui_run(u8 mode, const char* query);     // dev scripts / tests: run a search now
+// ---- patching (patch_ui.cpp): bytes live in the database (UT_PATCH), sessions write them into the image ----
+void patch_ui_assemble();               // popup: assemble at the cursor
+bool patch_ui_quick(u8 kind);           // QuickPatch at the cursor's instruction
+void patch_ui_revert();                 // revert patches of the cursor's item
+bool patch_ui_write_byte(Rva rva, u8 value);       // hex editing
+bool patch_ui_assemble_text(Rva rva, const char* text);     // assemble + patch (dev scripts too)
+void patch_ui_draw();                   // the assemble popup
+void listing_context_menu(Rva item);    // right-click menu of a listing line (patches, edits)
+// ---- import / export (export_ui.cpp) and loading (load_ui.cpp) ----
+enum FileDialogKind : u8 {
+    FD_NONE, FD_DIFF, FD_OPEN_AS, FD_EXPORT_LISTING, FD_EXPORT_JSON, FD_EXPORT_BINEXPORT, FD_EXPORT_PATCHED,
+    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_COUNT
+};
+void ui_request_file_dialog(u8 kind);   // the shell runs the OS dialog between frames, then views_file_chosen
+bool export_ui_save(u8 kind, const wchar_t* path);      // FD_EXPORT_* / FD_IMPORT_SYMBOLS
+void load_ui_open(const char* path8, const char* err);  // "Open as" dialog (err: why the normal open failed, or null)
+void load_ui_draw();
+const char* load_ui_state();            // dev
+void members_view_draw();               // container / archive / fat / UEFI members of the current file
+void memmap_view_draw();                // memory map editor
+void memmap_ui_add_file(const wchar_t* path);       // FD_MEMMAP_FILE result
+void symtree_view_draw();               // symbol tree
+// Opens `path` with load options (container member, raw format / arch / base / entry) in a new tab.
+bool ui_open_as(const wchar_t* path, const LoadOptions* opts);
+// Drops the current analysis and re-runs it after the image itself changed (memory map edits).
+void ui_image_changed();
 
 // ---- panels (one file each) ----
 void listing_view_draw(u32 instance);

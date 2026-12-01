@@ -35,13 +35,14 @@ static ImU32 tok_color(u8 kind) {
         case TK_KEYWORD: return g_syn.keyword;
         case TK_PUNCT: return g_syn.faint;
         case TK_SEGMENT: return g_syn.segment;
+        case TK_PATCH: return g_syn.patch;
         default: return g_syn.text;
     }
 }
 
 // Tokens a click / the token cursor can land on (names, registers, numbers, mnemonics, ...).
 static bool tok_selectable(const Tok& k) {
-    return k.kind != TK_ADDR && k.kind != TK_BYTES && k.kind != TK_PUNCT && k.kind != TK_COMMENT;
+    return k.kind != TK_ADDR && k.kind != TK_BYTES && k.kind != TK_PATCH && k.kind != TK_PUNCT && k.kind != TK_COMMENT;
 }
 
 static bool hl_match(const Highlight* hl, const LineText* t, const Tok& k) {
@@ -351,7 +352,8 @@ void listing_view_draw(u32 inst) {
     // Lines.
     ImGui::SetCursorScreenPos(p0);
     ImGui::InvisibleButton("##lines", ImVec2(text_w, avail.y), ImGuiButtonFlags_MouseButtonLeft);
-    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const bool rclicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) || rclicked;
     const bool dclicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -391,6 +393,7 @@ void listing_view_draw(u32 inst) {
                 nv->cursor = ln->rva;
                 nv->token = lk_is_item(ln->kind) ? hit_tok : -1;
                 set_highlight(nv, &t, hit_tok);
+                if (rclicked) ImGui::OpenPopup("##listing_menu");
             }
         }
         draw_line(dl, ImVec2(x0, y), clip1.x, m, ln, &t, &nv->hl, is_cur ? nv->token : -1);
@@ -417,6 +420,10 @@ void listing_view_draw(u32 inst) {
         s_hover = { NONE, -1, 0.0 };
     }
 
+    if (ImGui::BeginPopup("##listing_menu")) {      // right-click: edits and patches for the clicked item
+        listing_context_menu(nv->cursor);
+        ImGui::EndPopup();
+    }
     draw_overview(nv, ix, ImVec2(p0.x + avail.x - ov_w, p0.y), ImVec2(p0.x + avail.x, p0.y + avail.y), nv->top, visible);
     ImGui::PopFont();
     ImGui::End();

@@ -10,6 +10,8 @@
 #include <stdio.h>
 
 static u32 s_page = 16;         // visible rows (measured while drawing)
+static int s_nibble = -1;       // hex editing: first digit typed at s_nibble_at, -1 = none
+static Rva s_nibble_at;
 
 static ImU32 byte_color(const Analysis* a, Rva rva, u8 v) {
     const u8 f = a->bytes[rva];
@@ -64,6 +66,20 @@ void hex_view_draw() {
         d->hex_top = (u32)(v < 0 ? 0 : v > max_top ? max_top : v);
     }
 
+    // Hex editing: typing hex digits with the panel focused patches the cursor byte (two digits, then the next byte).
+    if (g_ui.focus == PANEL_HEX && !io.WantTextInput) {
+        for (int i = 0; i < io.InputQueueCharacters.Size; ++i) {
+            const ImWchar c = io.InputQueueCharacters[i];
+            const int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (v < 0) continue;
+            if (s_nibble < 0) { s_nibble = v; s_nibble_at = nv->cursor; continue; }
+            if (s_nibble_at == nv->cursor && patch_ui_write_byte(nv->cursor, (u8)(s_nibble << 4 | v)) && nv->cursor + 1 < img->mem_size)
+                ui_move_to(nv->cursor + 1);
+            s_nibble = -1;
+        }
+    }
+    if (s_nibble >= 0 && s_nibble_at != nv->cursor) s_nibble = -1;     // moved away: drop the half byte
+
     Rva item_start = nv->cursor;
     u32 item_size = 1;
     if (!listing_item_at(s->lix, nv->cursor, &item_start, &item_size)) { item_start = nv->cursor; item_size = 1; }
@@ -99,8 +115,11 @@ void hex_view_draw() {
                 dl->AddRectFilled(ImVec2(xa, y), ImVec2(xa + cw, y + lh), bg);
             }
             const u8 v = img->mem[rva];
-            ImU32 col = uninit ? g_syn.faint : seg ? byte_color(a, rva, v) : g_syn.dim;
+            u8 orig;
+            const bool patched = db_patch_original(&s->db, rva, &orig);
+            ImU32 col = uninit ? g_syn.faint : patched ? g_syn.patch : seg ? byte_color(a, rva, v) : g_syn.dim;
             if (uninit) snprintf(buf, sizeof(buf), "??");
+            else if (rva == nv->cursor && s_nibble >= 0) snprintf(buf, sizeof(buf), "%X_", s_nibble);    // half-typed byte
             else snprintf(buf, sizeof(buf), "%02X", v);
             dl->AddText(font, fs, ImVec2(xh, y + pad), col, buf, buf + 2);
             const char ch = !uninit && v >= 0x20 && v < 0x7F ? (char)v : '.';

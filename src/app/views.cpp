@@ -1,5 +1,6 @@
 #include "app/views.h"
 #include "app/calltree_view.h"
+#include "export/patch.h"
 #include "mcp/host.h"
 #include "app/goto_ui.h"
 #include "app/graph_canvas.h"
@@ -21,7 +22,7 @@ Ui g_ui;
 static char s_error[700];
 static bool s_error_popup;
 static bool s_open_dialog;
-static bool s_diff_dialog;
+static u8 s_file_dialog;                // FileDialogKind requested for the shell
 static bool s_title_dirty;
 static bool s_layout_built;
 static bool s_show_demo;
@@ -32,6 +33,7 @@ static f64 s_panels_ms_max;             // dev: slowest panel pass since the las
 
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Call graph", "Calls",
+    "Search", "Symbols", "Members", "Memory map",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
 
@@ -206,7 +208,14 @@ static void open_error(const char* path8, const char* err) {
     s_error_popup = true;
 }
 
-bool views_open(const wchar_t* path) {
+static bool open_doc(const wchar_t* path, const LoadOptions* opts, bool offer_open_as);
+
+bool views_open(const wchar_t* path) { return open_doc(path, nullptr, true); }
+bool ui_open_as(const wchar_t* path, const LoadOptions* opts) { return open_doc(path, opts, false); }
+
+// Opens a file (a .pgdb: its binary with that database) in a new tab, or switches to it. When the normal open fails,
+// `offer_open_as` shows the Open as dialog (raw / firmware / forced format) instead of an error.
+static bool open_doc(const wchar_t* path, const LoadOptions* opts, bool offer_open_as) {
     wchar_t full[1024];
     const DWORD n = GetFullPathNameW(path, ARRAY_COUNT(full), full, nullptr);
     if (!n || n >= ARRAY_COUNT(full)) wcsncpy_s(full, path, _TRUNCATE);
@@ -223,9 +232,10 @@ bool views_open(const wchar_t* path) {
         }
         wide_from_utf8(full, ARRAY_COUNT(full), path8);
     }
-    // Already open: switch to it.
+    // Already open (same file and member): switch to it.
+    const char* member = opts && opts->member ? opts->member : "";
     for (u32 i = 0; i < g_ui.doc_count; ++i)
-        if (!_stricmp(g_ui.docs[i]->ses->prog.path, path8)) {
+        if (!_stricmp(g_ui.docs[i]->ses->prog.path, path8) && !strcmp(g_ui.docs[i]->ses->member, member)) {
             set_current(i);
             settings_add_recent(path8);
             return true;
@@ -243,20 +253,29 @@ bool views_open(const wchar_t* path) {
     }
     d->ses = s;
     char err[256];
-    if (!session_open(s, full, db8[0] ? db8 : nullptr, err, sizeof(err))) {
+    if (!session_open(s, full, db8[0] ? db8 : nullptr, opts, err, sizeof(err))) {
         doc_destroy(d);
-        open_error(path8, err);
-        settings_remove_recent(path8);
+        if (offer_open_as && GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) {
+            load_ui_open(path8, err);
+        } else {
+            open_error(path8, err);
+            settings_remove_recent(path8);
+        }
         return false;
     }
     d->id = s_next_doc_id++;
     const char* slash = strrchr(s->prog.path, '\\');
-    strncpy_s(d->name, slash ? slash + 1 : s->prog.path, _TRUNCATE);
+    if (s->member[0]) {     // "fw.bin: DxeCore" for a container member
+        const char* leaf = strrchr(s->member, '/');
+        snprintf(d->name, sizeof(d->name), "%s: %s", slash ? slash + 1 : s->prog.path, leaf ? leaf + 1 : s->member);
+    } else {
+        strncpy_s(d->name, slash ? slash + 1 : s->prog.path, _TRUNCATE);
+    }
     doc_reset_navs(d, start_address(&s->prog.img));
     g_ui.docs[g_ui.doc_count++] = d;
     set_current(g_ui.doc_count - 1);
     s_title_dirty = true;
-    settings_add_recent(s->prog.path);
+    if (!s->member[0]) settings_add_recent(s->prog.path);
     if (s->db.warning[0]) ui_status("%s", s->db.warning);
     else if (s->db.ops.count) ui_status("Loaded %s (%u edits)", s->ctx.db_path, s->db.ops.count);
     return true;
@@ -272,7 +291,8 @@ static void reload() {
     strncpy_s(db8, d->ses->ctx.db_path, _TRUNCATE);
     if (d->ses->db.dirty) save_doc(d, true);        // the edits come back with the database
     char err[256];
-    if (!session_open(d->ses, path, db8, err, sizeof(err))) {
+    const LoadOptions load = d->ses->load;     // session_open copies the member string first
+    if (!session_open(d->ses, path, db8, &load, err, sizeof(err))) {
         open_error(d->ses->prog.path[0] ? d->ses->prog.path : d->name, err);
         close_doc(g_ui.cur);
         return;
@@ -306,13 +326,53 @@ bool views_take_open_dialog() {
     return r;
 }
 
-bool views_take_diff_dialog() {
-    const bool r = s_diff_dialog;
-    s_diff_dialog = false;
-    return r;
+void ui_request_file_dialog(u8 kind) { s_file_dialog = kind; }
+
+u8 views_take_file_dialog() {
+    const u8 k = s_file_dialog;
+    s_file_dialog = FD_NONE;
+    return k;
 }
 
-void views_diff_with(const wchar_t* path) { diff_ui_start(path); }
+const FileDialogSpec* views_file_dialog_spec(u8 kind) {
+    static const FileDialogSpec specs[FD_COUNT] = {
+        {},
+        { L"Diff with", L"Executables\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.so;*.dylib;*.o;*.obj\0All files\0*.*\0", nullptr, false },
+        { L"Open as", L"All files\0*.*\0", nullptr, false },
+        { L"Export listing", L"Text\0*.txt\0All files\0*.*\0", L"txt", true },
+        { L"Export project JSON", L"JSON\0*.json\0All files\0*.*\0", L"json", true },
+        { L"Export BinExport2", L"BinExport\0*.BinExport\0All files\0*.*\0", L"BinExport", true },
+        { L"Export patched file", L"All files\0*.*\0", nullptr, true },
+        { L"Import symbols", L"Symbol maps (*.map, *.txt, *.sym)\0*.map;*.txt;*.sym\0All files\0*.*\0", nullptr, false },
+        { L"Add a block from a file", L"All files\0*.*\0", nullptr, false },
+    };
+    return kind < FD_COUNT ? &specs[kind] : &specs[0];
+}
+
+void views_file_chosen(u8 kind, const wchar_t* path) {
+    switch (kind) {
+        case FD_DIFF: diff_ui_start(path); break;
+        case FD_OPEN_AS: {
+            char path8[1024];
+            utf8_from_wide(path8, sizeof(path8), path);
+            load_ui_open(path8, nullptr);
+            break;
+        }
+        case FD_MEMMAP_FILE: memmap_ui_add_file(path); break;
+        case FD_EXPORT_LISTING: case FD_EXPORT_JSON: case FD_EXPORT_BINEXPORT: case FD_EXPORT_PATCHED: case FD_IMPORT_SYMBOLS:
+            export_ui_save(kind, path);
+            break;
+        default: break;
+    }
+}
+
+void ui_image_changed() {
+    Doc* d = ui_doc();
+    if (!d) return;
+    session_image_changed(d->ses);
+    for (u32 k = 0; k < MAX_LISTINGS; ++k) d->nav[k].scroll = SCROLL_CENTER;
+    d->hex_seen = RVA_NONE;
+}
 
 bool views_take_title_dirty() {
     const bool r = s_title_dirty;
@@ -386,12 +446,12 @@ static void new_listing() {
 static bool scope_active(u8 scope) {
     const u8 f = g_ui.focus;
     switch (scope) {
-        case SCOPE_GLOBAL: return true;
-        case SCOPE_LISTING: return panel_is_listing(f) || f == PANEL_GRAPH;
-        case SCOPE_LIST: return panel_is_list(f);
-        case SCOPE_NAV: return panel_is_listing(f) || f == PANEL_GRAPH || panel_is_list(f) || f == PANEL_HEX;
-        case SCOPE_CODE: return panel_is_listing(f) || f == PANEL_HEX;
-        case SCOPE_GRAPH: return panel_is_graph(f);
+        case KS_GLOBAL: return true;
+        case KS_LISTING: return panel_is_listing(f) || f == PANEL_GRAPH;
+        case KS_LIST: return panel_is_list(f);
+        case KS_NAV: return panel_is_listing(f) || f == PANEL_GRAPH || panel_is_list(f) || f == PANEL_HEX;
+        case KS_CODE: return panel_is_listing(f) || f == PANEL_HEX;
+        case KS_GRAPH: return panel_is_graph(f);
         default: return false;
     }
 }
@@ -457,7 +517,16 @@ static void run_command(u8 cmd) {
         case CMD_RESET_LAYOUT: s_layout_built = false; break;
         case CMD_HELP: s_show_help = !s_show_help; break;
         case CMD_SAVE: if (ui_doc() && s && s->loaded) save_doc(ui_doc(), false); break;
-        case CMD_DIFF: if (s && s->loaded) s_diff_dialog = true; break;
+        case CMD_DIFF: if (s && s->loaded) s_file_dialog = FD_DIFF; break;
+        case CMD_SEARCH_BYTES: search_ui_open(SM_BYTES); break;
+        case CMD_SEARCH_TEXT: search_ui_open(SM_TEXT); break;
+        case CMD_SEARCH_IMM: search_ui_open(SM_IMMEDIATE); break;
+        case CMD_SEARCH_NEXT: search_ui_step(1); break;
+        case CMD_SEARCH_PREV: search_ui_step(-1); break;
+        case CMD_SHOW_SYMBOLS: ui_focus_panel(PANEL_SYMBOLS); break;
+        case CMD_ASSEMBLE: patch_ui_assemble(); break;
+        case CMD_PATCH_NOP: patch_ui_quick(QP_NOP); break;
+        case CMD_REVERT_PATCH: patch_ui_revert(); break;
         case CMD_SHOW_BOOKMARKS: ui_focus_panel(PANEL_BOOKMARKS); break;
         case CMD_PALETTE: case CMD_RENAME: case CMD_COMMENT: case CMD_COMMENT_PRE: case CMD_BOOKMARK: case CMD_UNDO:
         case CMD_REDO: case CMD_DEFINE_CODE: case CMD_DEFINE_DATA: case CMD_DEFINE_STRING: case CMD_UNDEFINE:
@@ -539,6 +608,16 @@ static void draw_menu(bool* quit) {
         menu_item("Save database", CMD_SAVE, loaded);
         menu_item("Reload", CMD_RELOAD, loaded);
         menu_item("Diff with...", CMD_DIFF, loaded);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Open as...")) s_file_dialog = FD_OPEN_AS;
+        if (ImGui::MenuItem("Import symbols...", nullptr, false, ready)) s_file_dialog = FD_IMPORT_SYMBOLS;
+        if (ImGui::BeginMenu("Export", ready)) {
+            if (ImGui::MenuItem("Listing text...")) s_file_dialog = FD_EXPORT_LISTING;
+            if (ImGui::MenuItem("Project JSON...")) s_file_dialog = FD_EXPORT_JSON;
+            if (ImGui::MenuItem("BinExport2 (BinDiff)...")) s_file_dialog = FD_EXPORT_BINEXPORT;
+            if (ImGui::MenuItem("Patched file...", nullptr, false, s->db.tables[UT_PATCH].count > 0)) s_file_dialog = FD_EXPORT_PATCHED;
+            ImGui::EndMenu();
+        }
         menu_item("Close", CMD_CLOSE, g_ui.doc_count > 0);
         menu_item("Next file", CMD_NEXT_FILE, g_ui.doc_count > 1);
         menu_item("Previous file", CMD_PREV_FILE, g_ui.doc_count > 1);
@@ -573,6 +652,19 @@ static void draw_menu(bool* quit) {
         menu_item("Undefine", CMD_UNDEFINE, ready);
         menu_item("Create function", CMD_CREATE_FUNCTION, ready);
         ImGui::Separator();
+        menu_item("Assemble...", CMD_ASSEMBLE, ready);
+        menu_item("NOP out", CMD_PATCH_NOP, ready);
+        if (ImGui::MenuItem("Invert branch", nullptr, false, ready)) patch_ui_quick(QP_INVERT);
+        if (ImGui::MenuItem("Always jump", nullptr, false, ready)) patch_ui_quick(QP_ALWAYS);
+        if (ImGui::MenuItem("Never jump", nullptr, false, ready)) patch_ui_quick(QP_NEVER);
+        menu_item("Revert patch", CMD_REVERT_PATCH, ready);
+        ImGui::Separator();
+        menu_item("Search bytes...", CMD_SEARCH_BYTES, ready);
+        menu_item("Search text...", CMD_SEARCH_TEXT, ready);
+        menu_item("Search immediate...", CMD_SEARCH_IMM, ready);
+        menu_item("Next result", CMD_SEARCH_NEXT, ready);
+        menu_item("Previous result", CMD_SEARCH_PREV, ready);
+        ImGui::Separator();
         menu_item("Command palette...", CMD_PALETTE);
         menu_item("Copy cursor address", CMD_COPY_ADDRESS, loaded);
         ImGui::EndMenu();
@@ -583,9 +675,12 @@ static void draw_menu(bool* quit) {
             { PANEL_XREFS, CMD_SHOW_XREFS }, { PANEL_IMPORTS, CMD_SHOW_IMPORTS }, { PANEL_EXPORTS, CMD_SHOW_EXPORTS },
             { PANEL_SEGMENTS, CMD_SHOW_SEGMENTS }, { PANEL_SUMMARY, CMD_SHOW_SUMMARY }, { PANEL_HEX, CMD_SHOW_HEX },
             { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLGRAPH, CMD_SHOW_CALLGRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
-            { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS },
+            { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS },
         };
         for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1]);
+        if (ImGui::MenuItem(panel_name(PANEL_SEARCH))) ui_focus_panel(PANEL_SEARCH);
+        if (ImGui::MenuItem(panel_name(PANEL_MEMBERS))) ui_focus_panel(PANEL_MEMBERS);
+        if (ImGui::MenuItem(panel_name(PANEL_MEMMAP))) ui_focus_panel(PANEL_MEMMAP);
         menu_item("New listing view", CMD_NEW_LISTING, !g_ui.listing_open[MAX_LISTINGS - 1]);
         ImGui::Separator();
         menu_item("Opcode bytes", CMD_TOGGLE_BYTES, true, g_ui.show_bytes);
@@ -740,6 +835,9 @@ static void draw_help() {
                 { "Ctrl+Wheel", "Zoom at the mouse", "graphs" },
                 { "Click, double-click", "Move the cursor to the line / follow its target (call graph: go to)", "graphs" },
                 { "Drop files", "Open them (one tab each)", "anywhere" },
+                { "Right-click", "Edit / patch menu of the line (rename, comment, assemble, NOP, branches, revert)", "listing" },
+                { "Type hex digits", "Patch the byte at the cursor (two digits each)", "hex" },
+                { "Double-click", "Open the member in a new tab", "Members" },
             };
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -788,7 +886,10 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.42f, &bottom_left, &bottom_right);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_SUMMARY), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_SEGMENTS), left_top);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_MEMBERS), left_top);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_MEMMAP), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_FUNCTIONS), left_bottom);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_SYMBOLS), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_STRINGS), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_IMPORTS), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_EXPORTS), left_bottom);
@@ -798,6 +899,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_XREFS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_BOOKMARKS), bottom_left);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_SEARCH), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_HEX), bottom_right);
     ImGui::DockBuilderFinish(dock);
     for (u32 i = 1; i < MAX_LISTINGS; ++i) g_ui.listing_open[i] = false;
@@ -892,6 +994,9 @@ static void script_state_line(u32 step) {
                 s && s->loaded ? s->db.undo_pos : 0, s && s->loaded ? s->db.tables[UT_BOOKMARK].count : 0, un ? un : "",
                 eol ? eol : "", pre ? pre : "", edit_ui_state(), ui_status_text(), host_ui_pipe()[0] ? host_ui_pipe() : "-",
                 host_ui_requests(), diff_ui_state());
+        fprintf(s_script.out, "  search: %s  load: %s  patches=%u segs=%u base=%llX\n", search_ui_state(), load_ui_state(),
+                s && s->loaded ? s->db.tables[UT_PATCH].count : 0, s && s->loaded ? s->prog.img.seg_count : 0,
+                s && s->loaded ? (unsigned long long)s->prog.img.base : 0ull);
     }
     char graph[512];                    // M5
     graph_view_state(graph, sizeof(graph));
@@ -904,6 +1009,18 @@ static void script_state_line(u32 step) {
             s && s->gen ? s->gen->index_ms : 0.0, ix ? ix->item_count : 0, ix ? ix->chunk_count : 0, s_panels_ms_max);
     s_panels_ms_max = 0.0;
     fflush(s_script.out);
+}
+
+// Script payloads can't hold spaces (tokens split on them): "%20" stands for one.
+static const char* script_text(const char* in) {
+    static char buf[512];
+    u32 n = 0;
+    for (const char* p = in; *p && n + 1 < sizeof(buf); ++p) {
+        if (p[0] == '%' && p[1] == '2' && p[2] == '0') { buf[n++] = ' '; p += 2; }
+        else buf[n++] = *p;
+    }
+    buf[n] = 0;
+    return buf;
 }
 
 static void script_frame(bool* quit) {
@@ -941,7 +1058,32 @@ static void script_frame(bool* quit) {
     if (tok[0] == '@') { script_state_line(sc.next); return; }
     if (!strcmp(tok, "wait")) { sc.wait = 10; return; }
     if (!strncmp(tok, "wait:", 5)) { sc.wait = (u32)atoi(tok + 5); return; }
-    if (!strncmp(tok, "type:", 5)) { io.AddInputCharactersUTF8(tok + 5); sc.wait = 1; return; }
+    if (!strncmp(tok, "type:", 5)) { io.AddInputCharactersUTF8(script_text(tok + 5)); sc.wait = 1; return; }
+    if (!strncmp(tok, "search:", 7)) {             // search:<mode letter>:<query>  (b t r i p n s)
+        static const char modes[] = "btripns";
+        const char* m = strchr(modes, tok[7]);
+        if (m && tok[8] == ':') search_ui_run((u8)(m - modes), script_text(tok + 9));
+        sc.wait = 2;
+        return;
+    }
+    if (!strncmp(tok, "asm:", 4)) {                // asm:<instruction> at the cursor ("%20" = space)
+        Nav* nv = ui_nav();
+        if (nv) patch_ui_assemble_text(nv->cursor, script_text(tok + 4));
+        sc.wait = 2;
+        return;
+    }
+    if (!strncmp(tok, "file:", 5)) {               // file:<kind>:<path>, what a file dialog would pick
+        static const char* const kinds[FD_COUNT] = { "", "diff", "openas", "listing", "json", "binexport", "patched", "symbols", "memmap" };
+        const char* colon = strchr(tok + 5, ':');
+        for (u8 k = 1; colon && k < FD_COUNT; ++k)
+            if (!strncmp(tok + 5, kinds[k], colon - (tok + 5)) && strlen(kinds[k]) == (size_t)(colon - (tok + 5))) {
+                wchar_t path[1024];
+                wide_from_utf8(path, 1024, colon + 1);
+                views_file_chosen(k, path);
+            }
+        sc.wait = 2;
+        return;
+    }
     if (!strncmp(tok, "open:", 5)) {
         wchar_t path[1024];
         wide_from_utf8(path, 1024, tok + 5);
@@ -997,7 +1139,7 @@ static void draw_graph_panels() {
     static const u8 panels[] = { PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS };
     const Session* s = ui_ses();
     const Analysis* a = s ? s->an : nullptr;
-    const u32 gen = s ? s->generation : 0;
+    const u32 gen = s ? s->generation * 2654435761u + s->db.version : 0;      // renames re-layout the graphs
     Nav* nv = ui_nav();
     for (u8 p : panels) {
         GraphNav gn = { nv ? nv->cursor : RVA_NONE, RVA_NONE, RVA_NONE };
@@ -1028,12 +1170,17 @@ void views_draw(bool* quit) {
     // In a fresh layout the first window submitted to a dock node is its selected tab: Summary, Functions.
     g_ui.focus_next = PANEL_NONE;
     // User edits (keys, palette, MCP jobs) changed the database: the listing's lines follow.
+    for (u32 i = 0; i < g_ui.doc_count; ++i) session_sync_patches(g_ui.docs[i]->ses);    // patches -> image bytes
     if (Session* cs = ui_ses())
         if (cs->lix && cs->lix->db_version != cs->db.version) listing_recount(cs->lix);
     const f64 t0 = timer_now();
     summary_view_draw();
     lists_draw();
     hex_view_draw();
+    search_view_draw();
+    symtree_view_draw();
+    members_view_draw();
+    memmap_view_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);
     static bool s_started;
     if (fresh_layout || !s_started) ImGui::SetNextWindowFocus();  // keyboard focus starts in the listing
@@ -1047,6 +1194,8 @@ void views_draw(bool* quit) {
     if (goto_ui_draw(s ? s->an : nullptr, s ? s->generation : 0, ui_mono(), &target, s && s->loaded ? (CmdCtx*)&s->ctx : nullptr))
         ui_navigate(target);
     edit_ui_draw();
+    patch_ui_draw();
+    load_ui_draw();
     diff_ui_draw();
     draw_help();
     draw_about();

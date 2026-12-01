@@ -1,6 +1,7 @@
 // CFG graph panel (graph_view.h): block text, layout cache, drawing with token colors, click / double-click,
 // cursor sync with the listing.
 #include "app/graph_view.h"
+#include "app/ui.h"
 #include "app/graph_canvas.h"
 #include "app/hotkeys.h"
 #include "core/arena.h"
@@ -9,6 +10,24 @@
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>
+
+// Names with the user's renames when `a` is the current session's analysis (db_* overlay), else the analysis' own.
+static const Database* gv_db(const Analysis* a) {
+    const Session* s = ui_ses();
+    return s && s->an == a ? &s->db : nullptr;
+}
+static const char* gv_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
+    const Database* db = gv_db(a);
+    return db ? db_name_at(db, a, rva, buf, cap) : an_name_at(a, rva, buf, cap);
+}
+static const char* gv_func_name(const Analysis* a, u32 f, char* buf, u32 cap) {
+    const Database* db = gv_db(a);
+    return db ? db_func_name(db, a, f, buf, cap) : an_func_name(a, f, buf, cap);
+}
+static u32 gv_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
+    const Database* db = gv_db(a);
+    return db ? db_format_insn(db, a, rva, buf, cap) : an_format_insn(a, rva, buf, cap);
+}
 
 static constexpr u32 CACHE_SLOTS = 6;
 static constexpr u32 MAX_AUTO_BLOCKS = 10000;     // bigger functions wait for a click (layout may take a while)
@@ -115,7 +134,7 @@ static bool build_layout(CfgLayout* e, const Analysis* a, u32 func, ImFont* font
         e->node_line[b] = nl;
         u32 max_chars = 0;
         // Header: the function name on the entry block, loc_ labels elsewhere.
-        const char* label = an_name_at(a, blk.start, name, sizeof(name));
+        const char* label = gv_name_at(a, blk.start, name, sizeof(name));
         int n = snprintf(text, sizeof(text), "%s:", label ? label : "?");
         if (n < 0) n = 0;
         if ((u32)n >= sizeof(text)) n = sizeof(text) - 1;
@@ -123,7 +142,7 @@ static bool build_layout(CfgLayout* e, const Analysis* a, u32 func, ImFont* font
         max_chars = (u32)n;
         for (u32 i = 0; i < blk.insn_count; ++i) {
             const Insn& in = a->insns[blk.first_insn + i];
-            an_format_insn(a, in.rva, insn, sizeof(insn));
+            gv_format_insn(a, in.rva, insn, sizeof(insn));
             if (addresses) n = snprintf(text, sizeof(text), "%0*llX  %s", (int)digits, (unsigned long long)(img->base + in.rva), insn);
             else n = snprintf(text, sizeof(text), "%s", insn);
             if (n < 0) n = 0;
@@ -322,14 +341,14 @@ bool graph_view_draw(const char* title, const Analysis* a, u32 generation, ImFon
     char name[256];
     const Func& fn = a->funcs[f];
     if (fn.block_count > MAX_AUTO_BLOCKS && v.force_func != f) {
-        ImGui::Text("%s has %u blocks.", an_func_name(a, f, name, sizeof(name)), fn.block_count);
+        ImGui::Text("%s has %u blocks.", gv_func_name(a, f, name, sizeof(name)), fn.block_count);
         if (ImGui::Button("Lay out anyway")) v.force_func = f;
         ImGui::End();
         return focused;
     }
 
     // Toolbar.
-    ImGui::TextUnformatted(an_func_name(a, f, name, sizeof(name)));
+    ImGui::TextUnformatted(gv_func_name(a, f, name, sizeof(name)));
     ImGui::SameLine();
     ImGui::TextDisabled(v.canvas.scale < 0.1f ? "%u blocks  %.1f%%" : "%u blocks  %.0f%%", fn.block_count, v.canvas.scale * 100.0f);
     ImGui::SameLine();
@@ -439,7 +458,7 @@ bool graph_view_draw(const char* title, const Analysis* a, u32 generation, ImFon
     canvas_end(&c, &e->L, e->mini_col);
     ImGui::PopFont();
     snprintf(v.state, sizeof(v.state), "graph_func=%s blocks=%u edges=%u layers=%u crossings=%u scale=%.2f layout_ms=%.2f cur_block=%d canvas=%.0fx%.0f scroll=%.0f,%.0f",
-             an_func_name(a, f, name, sizeof(name)), e->fg.block_count, e->fg.edge_count, e->L.layer_count, e->L.crossings, c.scale,
+             gv_func_name(a, f, name, sizeof(name)), e->fg.block_count, e->fg.edge_count, e->L.layer_count, e->L.crossings, c.scale,
              e->ms, cur_block == NONE ? -1 : (int)cur_block, c.size.x, c.size.y, c.scroll.x, c.scroll.y);
     ImGui::End();
     return focused;

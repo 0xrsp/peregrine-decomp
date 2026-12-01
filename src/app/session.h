@@ -27,6 +27,10 @@ struct Session {
     Database db;                        // user edits
     CmdCtx ctx;                         // command context over prog / an / db (source GUI)
     DbAnalysisOpts opts;                // the running worker's analysis options (owned until it is done)
+    LoadOptions load;                   // how the file was loaded (Open as..., container member)
+    char member[512];                   // load.member points here ("" = none)
+    Vec<UserRec> applied;               // patch records currently written into prog.img.mem
+    u32 patch_version;                  // db.version the patches were synced at
     AnalysisProgress progress;
     std::atomic<bool> indexing;         // the worker is building the listing index
     std::atomic<Generation*> ready;     // published by the worker
@@ -39,8 +43,15 @@ void session_init(void* notify_hwnd);   // the worker posts WM_NULL to this wind
 void session_notify();                  // wakes the UI thread (WM_NULL)
 Session* session_create();              // zeroed, not loaded
 void session_destroy(Session* s);       // closes and frees (does not save)
-// Opens `path` (a binary) and its database: `db_path` when given, else <path>.pgdb when it exists.
-bool session_open(Session* s, const wchar_t* path, const char* db_path, char* err, u32 err_cap);
+// Opens `path` (a binary) and its database: `db_path` when given, else <path>.pgdb (a container member:
+// <path>#<member>.pgdb) when it exists. `opts` (may be null): format / arch / base / entry / member.
+bool session_open(Session* s, const wchar_t* path, const char* db_path, const LoadOptions* opts, char* err, u32 err_cap);
+// Writes the database's byte patches into the image (restoring removed ones) and re-runs the analysis when they
+// changed. Call when db.version changed (cheap otherwise). True when the bytes changed.
+bool session_sync_patches(Session* s);
+// The image itself changed (memory map edits): drops the current generation (its Rvas may be stale) and re-analyses.
+void session_image_changed(Session* s);
+void session_stop_analysis(Session* s);     // stops the worker and drops the generation (before editing the image)
 void session_close(Session* s);
 bool session_reanalyze(Session* s);     // restart the worker with the database's analysis options
 bool session_save(Session* s, char* err, u32 err_cap);     // database to ctx.db_path

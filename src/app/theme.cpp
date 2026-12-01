@@ -334,6 +334,7 @@ void theme_apply_style(f32 scale) {
     s.PopupBorderSize = 1;
     s.FrameBorderSize = 1;
     s.TabBorderSize = 0;
+    s.TabCloseButtonMinWidthUnselected = -1.0f;     // every closable tab shows its x, not only the selected one
     s.SeparatorTextBorderSize = 1;
     s.DockingSeparatorSize = 2;
     s.DisabledAlpha = 0.38f;

@@ -243,10 +243,11 @@ static void follow_cursor(Nav* nv, ClView* v, const CDoc* d, u32 visible) {
     nv->c_line = line_in_func(d, nv->c_func, rva);
     nv->c_tok = -1;
     v->pending = text_of(d, nv->c_func) ? RVA_NONE : rva;
-    // About a quarter from the top, like the disassembly's SCROLL_CENTER.
-    const u32 cur = abs_line(d, nv->c_func, nv->c_line);
+    // About a quarter from the top, like the disassembly's SCROLL_CENTER — but anchored inside the cursor's own
+    // function: functions above it may still change height when their text arrives, which would push it off screen.
     const u32 lead = visible / 4 > 1 ? visible / 4 : 1;
-    set_from_abs(d, cur > lead ? cur - lead : 0, &nv->c_top_func, &nv->c_top_line);
+    nv->c_top_func = nv->c_func;
+    nv->c_top_line = nv->c_line > lead ? nv->c_line - lead : 0;
 }
 
 // ---- drawing ------------------------------------------------------------------------------------------------
@@ -358,6 +359,7 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     char buf[512];
     const f64 now = timer_now();
     const u32 key = decomp_ui_key(s);
+    const u32 addr_digits = s->lix ? s->lix->addr_digits : 16;
     auto want_func = [&](u32 fn) {
         const ClFunc& cf = d->funcs[fn];
         const bool current = cf.state != CLS_ESTIMATE && cf.key == key && (cf.state == CLS_FAILED || cf.text);
@@ -374,6 +376,17 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         if (row_hovered) { hit_f = f; hit_l = l; }
         f32 x = p0.x + cw - nv->c_scroll_x;
         const ClText* t = text_of(d, f);
+        // Address gutter, like the disassembly: the statement's first instruction (the function start on its header).
+        {
+            Rva ar = RVA_NONE;
+            if (l == 1) ar = d->an->funcs[f].start;
+            else if (l >= CL_HEAD && t && l - CL_HEAD < t->out.lines.count) ar = t->out.lines.data[l - CL_HEAD].lo;
+            if (ar != RVA_NONE) {
+                snprintf(buf, sizeof(buf), "%0*llX", (int)addr_digits, (unsigned long long)ui_va(ar));
+                dl->AddText(ImVec2(x, y + 1), g_syn.dim, buf);
+            }
+            x += (addr_digits + 2) * cw;
+        }
         if (t && l >= CL_HEAD) d->texts[d->funcs[f].text - 1].stamp = ++d->stamp;       // recently used
         want_func(f);
         if (l == 1) {

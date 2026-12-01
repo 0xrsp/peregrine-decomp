@@ -486,9 +486,9 @@ void graph_view_state(char* buf, u32 cap) {
     snprintf(buf, cap, "%s", s_gv.state[0] ? s_gv.state : "graph=-");
 }
 
-bool graph_view_draw(const char* title, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav) {
+bool graph_view_draw(const char* title, bool* p_open, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav) {
     nav->select = nav->jump = RVA_NONE;
-    const bool open = ImGui::Begin(title, nullptr, ImGuiWindowFlags_NoFocusOnAppearing);
+    const bool open = ImGui::Begin(title, p_open, ImGuiWindowFlags_NoFocusOnAppearing);
     const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
     if (!open) { ImGui::End(); return focused; }
     GraphViewState& v = s_gv;

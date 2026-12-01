@@ -88,8 +88,11 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   (registers by family: `rax` = `eax` = `al`); hover a name or address to preview its target; double-click or
   `Enter` follows it. `Ctrl+B` hides the opcode bytes.
 - **Overview bar** (right edge of each listing): the whole file by address, colored code / data / strings /
-  unexplored / uninitialized, with an entropy strip; the frame marks the visible part, the red line the cursor;
-  click or drag to go there.
+  unexplored / uninitialized, with an entropy strip; it is also the listing's scrollbar: the framed box is the
+  visible part (drag it to scroll without moving the cursor), the red line is the cursor; click or drag elsewhere to
+  go there.
+- **Panels** dock and tab freely; every tab has an `x` to close it. A closed panel stays closed across restarts
+  until it is reopened from the **View** menu (a check marks open panels) or its shortcut.
 - **Hex** (`Alt+9`): the image as 16-byte rows; follows the listing's cursor and highlights the item under it;
   clicking a byte or moving with the keys moves the listing.
 - **Summary** (`Alt+8`): format, architecture / ABI, sections with entropy (high entropy flagged), a bar of
@@ -140,7 +143,8 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   show in listing operands (`[rsp+count]`) and as decompiler locals. `N` on a decompiler variable renames it: a
   whole stack slot becomes a stack variable, anything else a variable rename (`rename_var`).
 - **Listing as C** (`Ctrl+F5`, or the **Disassembly / C** toggle above a listing): the whole program as one
-  scrollable C document, every function in address order under a `// ---- name address ----` header, decompiled
+  scrollable C document with each statement's address on the left, every function in address order under a
+  `// ---- name address ----` header, decompiled
   in the background as it scrolls into view (placeholder lines until then; the view never jumps when they are
   replaced). Moving, go to, back / forward, xrefs, `N` rename, `;` comments and `Enter` / double-click follow work
   as in the disassembly; switching keeps the function and statement.
@@ -473,7 +477,7 @@ the database has unsaved changes.
 | Double-click a token / instruction | Follow its target (typed data: expand / collapse its fields) |
 | Hover a name / address (listing, lists) | Preview the target's first lines |
 | Click a function / export / segment / reference | Go there |
-| Click / drag the overview bar | Go to that part of the file |
+| Drag the overview bar's box / click or drag elsewhere on it | Scroll the listing / go to that part of the file |
 | Click a byte (hex) | Move the cursor there |
 | Mouse Back / Forward buttons | Back / forward |
 | `Ctrl+Wheel` | Zoom |

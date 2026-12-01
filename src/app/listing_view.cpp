@@ -176,7 +176,10 @@ static ImU32 class_color(u8 cls) {
     }
 }
 
-static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top, u32 visible) {
+// The overview bar is also the listing's scrollbar: the framed box is the visible part (the thumb). Dragging the box
+// scrolls without moving the cursor; clicking elsewhere jumps there (history) and dragging from there moves the cursor.
+static f32 s_thumb_grab = -1.0f;        // mouse offset inside the thumb while it is dragged, < 0 when not
+static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top, u32 visible, u32 max_top) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const f32 h = b.y - a.y, w = b.x - a.x;
     if (!ix->bin_count || h < 4.0f || !ix->byte_count) return;
@@ -223,27 +226,45 @@ static void draw_overview(Nav* nv, ListingIndex* ix, ImVec2 a, ImVec2 b, u32 top
     const LsLine* lt = listing_line(ix, top);
     const u32 last = top + visible < ix->line_count ? top + visible : ix->line_count - 1;
     const LsLine* lb = listing_line(ix, last);
+    f32 y0 = a.y, y1 = a.y;
     if (lt && lb) {
-        f32 y0 = y_of(lt->rva), y1 = y_of(lb->rva + lb->size);
-        if (y1 < y0 + 3.0f) y1 = y0 + 3.0f;
+        y0 = y_of(lt->rva);
+        y1 = y_of(lb->rva + lb->size);
+        const f32 min_h = floorf(8.0f * theme_scale());     // stays grabbable on huge files
+        if (y1 < y0 + min_h) y1 = y0 + min_h > b.y ? b.y : y0 + min_h;
+    }
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##overview", ImVec2(w, h));
+    const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+    const f32 mouse_y = ImGui::GetIO().MousePos.y;
+    const bool over_thumb = mouse_y >= y0 && mouse_y < y1;
+    if (lt && lb) {
+        const bool lit = s_thumb_grab >= 0.0f || (hot && over_thumb);
+        dl->AddRectFilled(ImVec2(a.x, y0), ImVec2(b.x, y1), lit ? g_syn.ov_view & 0x50FFFFFF : g_syn.ov_view & 0x28FFFFFF);
         dl->AddRect(ImVec2(a.x, y0), ImVec2(b.x, y1), g_syn.ov_view, 0.0f, 1.5f);
     }
     const f32 yc = y_of(nv->cursor);
     dl->AddRectFilled(ImVec2(a.x - 2.0f, yc - 1.0f), ImVec2(b.x, yc + 1.0f), g_syn.ov_cursor);
 
-    // Click / drag navigates: the click is a jump (history), dragging moves.
-    ImGui::SetCursorScreenPos(a);
-    ImGui::InvisibleButton("##overview", ImVec2(w, h));
-    const f32 my = ImGui::GetIO().MousePos.y - a.y;
+    const f32 my = mouse_y - a.y;
     const u64 off = (u64)((my < 0 ? 0 : my > h ? h : my) / h * (f64)ix->byte_count);
     const Rva rva = listing_rva_of_offset(ix, off);
-    if (ImGui::IsItemActivated() && rva != RVA_NONE) {
+    if (ImGui::IsItemActivated()) s_thumb_grab = over_thumb && lt ? mouse_y - y0 : -1.0f;
+    if (!ImGui::IsItemActive()) s_thumb_grab = -1.0f;
+    if (s_thumb_grab >= 0.0f) {
+        // Thumb drag: the box's top edge follows the mouse; the listing scrolls, the cursor stays.
+        const f32 ty = my - s_thumb_grab;
+        const u64 toff = (u64)((ty < 0 ? 0 : ty > h ? h : ty) / h * (f64)ix->byte_count);
+        const Rva trva = listing_rva_of_offset(ix, toff);
+        const u32 line = trva != RVA_NONE ? listing_line_of(ix, trva) : NONE;
+        if (line != NONE) nv->top = line < max_top ? line : max_top;
+    } else if (ImGui::IsItemActivated() && rva != RVA_NONE) {
         nav_jump(nv, rva);
     } else if (ImGui::IsItemActive() && rva != RVA_NONE && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
         nv->cursor = rva;
         nv->scroll = SCROLL_CENTER;
     }
-    if (ImGui::IsItemHovered() && !ImGui::IsItemActive() && rva != RVA_NONE) {
+    if (ImGui::IsItemHovered() && !ImGui::IsItemActive() && rva != RVA_NONE && !over_thumb) {
         const u32 bin = (u32)(off / ix->bin_bytes);
         const OvBin bn = bin < ix->bin_count ? ix->bins[bin] : OvBin{};
         const Segment* sg = image_segment_at(&ix->an->prog->img, rva);
@@ -295,9 +316,7 @@ static HoverState s_hover = { NONE, -1, 0.0 };
 void listing_view_draw(u32 inst) {
     if (inst >= MAX_LISTINGS) return;
     const u8 panel = (u8)(PANEL_LISTING + inst);
-    bool* open = inst ? &g_ui.listing_open[inst] : nullptr;
-    if (open && !*open) return;
-    if (!ui_begin_panel(panel, open)) return;
+    if (!ui_begin_panel(panel)) return;
     Doc* d = ui_doc();
     Session* s = d ? d->ses : nullptr;
     if (!s || !s->loaded) { draw_welcome(inst == 0); ImGui::End(); return; }
@@ -325,8 +344,8 @@ void listing_view_draw(u32 inst) {
     const f32 sc = theme_scale();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const f32 ov_w = floorf(18.0f * sc), sb_w = ImGui::GetStyle().ScrollbarSize, gap = floorf(4.0f * sc);
-    const f32 text_w = avail.x - ov_w - sb_w - gap * 2.0f;
+    const f32 ov_w = floorf(18.0f * sc), gap = floorf(4.0f * sc);
+    const f32 text_w = avail.x - ov_w - gap;        // the overview bar doubles as the scrollbar
     if (text_w < 20.0f || avail.y < m.lh) { ImGui::PopFont(); ImGui::End(); return; }
     const u32 visible = (u32)(avail.y / m.lh) ? (u32)(avail.y / m.lh) : 1;
     nv->page = visible > 2 ? visible - 2 : 1;
@@ -361,14 +380,6 @@ void listing_view_draw(u32 inst) {
     const u32 max_top = total > visible ? total - visible + 1 : 0;
     if (nv->top > max_top) nv->top = max_top;
     if (nv->scroll_x < 0.0f) nv->scroll_x = 0.0f;
-
-    // Scrollbar (64-bit line positions).
-    {
-        const ImRect bb(ImVec2(p0.x + text_w + gap, p0.y), ImVec2(p0.x + text_w + gap + sb_w, p0.y + avail.y));
-        ImS64 v = nv->top;
-        ImGui::ScrollbarEx(bb, ImGui::GetID("##vscroll"), ImGuiAxis_Y, &v, visible, total ? total : 1, ImDrawFlags_RoundAll);
-        nv->top = (u32)(v < 0 ? 0 : v > max_top ? max_top : v);
-    }
 
     // Lines.
     ImGui::SetCursorScreenPos(p0);
@@ -447,7 +458,7 @@ void listing_view_draw(u32 inst) {
         listing_context_menu(nv->cursor);
         ImGui::EndPopup();
     }
-    draw_overview(nv, ix, ImVec2(p0.x + avail.x - ov_w, p0.y), ImVec2(p0.x + avail.x, p0.y + avail.y), nv->top, visible);
+    draw_overview(nv, ix, ImVec2(p0.x + avail.x - ov_w, p0.y), ImVec2(p0.x + avail.x, p0.y + avail.y), nv->top, visible, max_top);
     ImGui::PopFont();
     ImGui::End();
 }

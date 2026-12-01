@@ -224,9 +224,9 @@ static bool build_cg_layout(CgLayout* l, const CallGraph* cg, const Analysis* a,
     return true;
 }
 
-bool callgraph_view_draw(const char* title, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav) {
+bool callgraph_view_draw(const char* title, bool* p_open, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav) {
     nav->select = nav->jump = RVA_NONE;
-    const bool open = ImGui::Begin(title, nullptr, ImGuiWindowFlags_NoFocusOnAppearing);
+    const bool open = ImGui::Begin(title, p_open, ImGuiWindowFlags_NoFocusOnAppearing);
     const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
     if (!open) { ImGui::End(); return focused; }
     CgView& v = s_cgv;
@@ -434,9 +434,9 @@ static void draw_tree(const char* id, const char* heading, const CallGraph* cg, 
     ImGui::EndChild();
 }
 
-bool calltree_view_draw(const char* title, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav) {
+bool calltree_view_draw(const char* title, bool* p_open, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav) {
     nav->select = nav->jump = RVA_NONE;
-    const bool open = ImGui::Begin(title, nullptr, ImGuiWindowFlags_NoFocusOnAppearing);
+    const bool open = ImGui::Begin(title, p_open, ImGuiWindowFlags_NoFocusOnAppearing);
     const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
     if (!open) { ImGui::End(); return focused; }
     const CallGraph* cg = a ? call_graph(a, generation) : nullptr;

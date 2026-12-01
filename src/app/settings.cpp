@@ -80,6 +80,7 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
     } else if (key("Layout")) g_settings.layout_saved = atoi(v) != 0;
     else if (key("LayoutVersion")) g_settings.layout_version = (u32)atoi(v);
     else if (key("Listings")) g_settings.listings = ((u32)atoi(v) & 0xF) | 1;
+    else if (key("ClosedPanels")) g_settings.closed_panels = strtoull(v, nullptr, 10);
 }
 
 static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
@@ -92,6 +93,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     out->appendf("Layout=1\n");
     out->appendf("LayoutVersion=%u\n", LAYOUT_VERSION);
     out->appendf("Listings=%u\n", g_settings.listings);
+    out->appendf("ClosedPanels=%llu\n", (unsigned long long)g_settings.closed_panels);
     out->append("\n");
     out->appendf("[%s][Recent]\n", h->TypeName);
     for (u32 i = 0; i < g_settings.recent_count; ++i) out->appendf("File=%s\n", g_settings.recent[i]);

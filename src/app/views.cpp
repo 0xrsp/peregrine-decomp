@@ -114,13 +114,23 @@ void ui_copy_text(const char* text) {
     else ImGui::SetClipboardText(text);
 }
 
+bool* ui_panel_open(u8 p) {
+    if (p >= PANEL_COUNT) return nullptr;
+    return panel_is_listing(p) ? &g_ui.listing_open[p - PANEL_LISTING] : &g_ui.panel_open[p];
+}
+
 void ui_focus_panel(u8 p) {
-    if (panel_is_listing(p)) {
-        const u32 inst = p - PANEL_LISTING;
-        g_ui.listing_open[inst] = true;
+    bool* open = ui_panel_open(p);
+    if (!open) return;
+    if (!*open) {
+        // Its window doesn't exist this frame: focus it right after its next Begin.
+        *open = true;
+        g_ui.focus_pending[p] = true;
+        return;
     }
     ImGui::SetWindowFocus(panel_name(p));
 }
+
 
 // The panel whose dock node a panel joins when a saved layout doesn't place it: panels added after the layout was saved
 // have no entry in the ini, and ImGui would open them as small floating windows at (60, 60) over the dock space.
@@ -168,11 +178,22 @@ static void place_panel(u8 panel) {
     if (target && in_dockspace(target)) ImGui::SetNextWindowDockID(target, ImGuiCond_Always);
 }
 
-bool ui_begin_panel(u8 panel, bool* open) {
-    place_panel(panel);
+bool ui_panel_prepare(u8 p) {
+    bool* open = ui_panel_open(p);
+    if (!open || !*open) return false;
+    place_panel(p);
+    if (g_ui.focus_pending[p]) {
+        g_ui.focus_pending[p] = false;
+        ImGui::SetNextWindowFocus();
+    }
+    return true;
+}
+
+bool ui_begin_panel(u8 panel) {
+    if (!ui_panel_prepare(panel)) return false;
     ImGuiWindowFlags flags = 0;
     if (panel_is_listing(panel) || panel == PANEL_HEX) flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    const bool visible = ImGui::Begin(panel_name(panel), open, flags);
+    const bool visible = ImGui::Begin(panel_name(panel), ui_panel_open(panel), flags);
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy)) {
         g_ui.focus_next = panel;
         Doc* d = ui_doc();
@@ -468,6 +489,7 @@ void views_init() {
     g_ui.zoom = g_settings.zoom;
     g_ui.show_bytes = g_settings.show_bytes;
     for (u32 i = 0; i < MAX_LISTINGS; ++i) g_ui.listing_open[i] = i == 0 || (g_settings.listings >> i) & 1;
+    for (u32 p = 0; p < PANEL_LISTING; ++p) g_ui.panel_open[p] = !((g_settings.closed_panels >> p) & 1);
     s_layout_built = g_settings.layout_saved;
     g_ui.focus = g_ui.focus_next = PANEL_NONE;
 }
@@ -478,6 +500,9 @@ void views_save_settings() {
     u32 mask = 1;
     for (u32 i = 1; i < MAX_LISTINGS; ++i) mask |= g_ui.listing_open[i] ? 1u << i : 0;
     g_settings.listings = mask;
+    u64 closed = 0;
+    for (u32 p = 0; p < PANEL_LISTING; ++p) closed |= g_ui.panel_open[p] ? 0 : 1ull << p;
+    g_settings.closed_panels = closed;
 }
 
 // A new listing instance starts where the active one is (own cursor and history from here on).
@@ -759,10 +784,10 @@ static void draw_menu(bool* quit) {
             { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS }, { PANEL_DECOMP, CMD_SHOW_DECOMP },
             { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES }, { PANEL_FRAME, CMD_SHOW_FRAME }, { PANEL_PROJECT, CMD_SHOW_PROJECT },
         };
-        for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1]);
-        if (ImGui::MenuItem(panel_name(PANEL_SEARCH))) ui_focus_panel(PANEL_SEARCH);
-        if (ImGui::MenuItem(panel_name(PANEL_MEMBERS))) ui_focus_panel(PANEL_MEMBERS);
-        if (ImGui::MenuItem(panel_name(PANEL_MEMMAP))) ui_focus_panel(PANEL_MEMMAP);
+        for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1], true, *ui_panel_open(pc[0]));     // ✓ = open
+        static const u8 extra[] = { PANEL_SEARCH, PANEL_MEMBERS, PANEL_MEMMAP };
+        for (u8 p : extra)
+            if (ImGui::MenuItem(panel_name(p), nullptr, *ui_panel_open(p))) ui_focus_panel(p);
 
         menu_item("New listing view", CMD_NEW_LISTING, !g_ui.listing_open[MAX_LISTINGS - 1]);
         ImGui::Separator();
@@ -1250,10 +1275,11 @@ static void draw_graph_panels() {
     for (u8 p : panels) {
         GraphNav gn = { nv ? nv->cursor : RVA_NONE, RVA_NONE, RVA_NONE };
         const char* title = panel_name(p);
-        place_panel(p);
-        const bool focused = p == PANEL_GRAPH      ? graph_view_draw(title, a, gen, ui_mono(), &gn)
-                             : p == PANEL_CALLGRAPH ? callgraph_view_draw(title, a, gen, ui_mono(), &gn)
-                                                    : calltree_view_draw(title, a, gen, ui_mono(), &gn);
+        if (!ui_panel_prepare(p)) continue;
+        bool* open = ui_panel_open(p);
+        const bool focused = p == PANEL_GRAPH      ? graph_view_draw(title, open, a, gen, ui_mono(), &gn)
+                             : p == PANEL_CALLGRAPH ? callgraph_view_draw(title, open, a, gen, ui_mono(), &gn)
+                                                    : calltree_view_draw(title, open, a, gen, ui_mono(), &gn);
         if (focused) g_ui.focus_next = p;
         if (gn.jump != RVA_NONE) ui_navigate(gn.jump);
         else if (gn.select != RVA_NONE) ui_move_to(gn.select);

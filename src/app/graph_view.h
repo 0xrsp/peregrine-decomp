@@ -14,7 +14,7 @@ struct GraphNav {
 };
 
 // Draws the panel window `title`; returns true when it has keyboard focus.
-bool graph_view_draw(const char* title, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav);
+bool graph_view_draw(const char* title, bool* p_open, const Analysis* a, u32 generation, ImFont* mono, GraphNav* nav);
 // Bring the cursor into view the next time the graph is drawn (after switching to it with Space).
 void graph_view_reveal();
 // Dev / tests: one line describing the graph state (function, blocks, zoom, layout time).

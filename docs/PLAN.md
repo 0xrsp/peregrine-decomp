@@ -1598,6 +1598,11 @@ the main commands; new rows can add a `GOLDEN[]` line.
   stamp too: the debug-info type tables in the `.pgdb` (ids 5–7) load only when their stamp (core build id + input
   + debug-info identity, id 8) matches, so a converter fix (e.g. MASM procedures' `void()` prototypes) reaches
   existing databases; otherwise they are rebuilt from the debug info and the user's type records.
+- 2026-12-01 — GUI: the listing's overview bar is its only scrollbar (the framed box is the thumb: dragging it scrolls
+  without moving the cursor; elsewhere a click jumps). Every panel is closable (`Ui.panel_open`, tab `x` on all
+  tabs via `TabCloseButtonMinWidthUnselected = -1`); closed panels persist as `ClosedPanels` in the ini and reopen
+  through `ui_focus_panel` (View menu / shortcut), focused at their next Begin. The C listing shows each statement's
+  address (`DecompLine.lo`) in a gutter and anchors its scroll position inside the cursor's function.
 
 ## 13. Open questions
 

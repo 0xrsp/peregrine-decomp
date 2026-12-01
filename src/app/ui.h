@@ -82,7 +82,9 @@ struct Ui {
     u32 cur;                            // current document (tab)
     bool select_tab;                    // select docs[cur]'s tab next frame
     bool listing_open[MAX_LISTINGS];
-    u8 focus;                           // panel focused during the last frame
+    bool panel_open[PANEL_COUNT];       // non-listing panels; closed with the tab's x, reopened by ui_focus_panel
+    bool focus_pending[PANEL_COUNT];    // reopened this frame: focus it once its window exists again
+    u8 focus;                          // panel focused during the last frame
     u8 focus_next;
     bool show_bytes;
     f32 zoom;
@@ -104,9 +106,14 @@ void ui_select(Rva rva);                // move without history or scrolling
 void ui_navigate_back();
 void ui_navigate_forward();
 void ui_copy_text(const char* text);
-void ui_focus_panel(u8 panel);
-// Begins a docked panel window (focus tracking). Returns false when collapsed (End already called).
-bool ui_begin_panel(u8 panel, bool* open = nullptr);
+void ui_focus_panel(u8 panel);         // opens the panel if it was closed, then focuses it
+bool* ui_panel_open(u8 panel);          // the panel's open flag (the tab's close button writes it)
+// Begins a docked panel window with a close button (focus tracking). Returns false when closed or collapsed (End
+// already called when it was begun).
+bool ui_begin_panel(u8 panel);
+// For panels that call ImGui::Begin themselves (graphs): false when closed; else places it and, when it was just
+// reopened, focuses it at its Begin. Pass ui_panel_open(panel) to Begin for the close button.
+bool ui_panel_prepare(u8 panel);
 void ui_waiting_text();
 ImFont* ui_mono();
 

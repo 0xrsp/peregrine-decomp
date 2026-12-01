@@ -19,6 +19,7 @@ struct Settings {
     bool layout_saved;          // the ini held a layout: don't build the default one
     u32 layout_version;         // LAYOUT_VERSION of the saved layout (older: floating panels are docked once)
     u32 listings;               // bit i: listing instance i open
+    u64 closed_panels;          // bit p: panel p (Panel enum, below PANEL_LISTING) closed with its tab's x
     char recent[RECENT_MAX][1024];     // UTF-8 paths, most recent first
     u32 recent_count;
 };

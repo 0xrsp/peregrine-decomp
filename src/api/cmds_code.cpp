@@ -5,7 +5,7 @@
 #include <string.h>
 
 static const char* FLAG_LEGEND = "(flags: E entry, X export, P pdata, C called, T tls, G cfg, S seh, D data ptr, "
-                                 "B tail-jump target, Y symbol, R pdb, U user, A gap, V vtable slot, H EH funclet, O orphan, N noreturn, J thunk)";
+                                 "B tail-jump target, Y symbol, R pdb, L library signature, U user, A gap, V vtable slot, H EH funclet, O orphan, N noreturn, J thunk)";
 
 static const char* flag_letters(u32 flags, char* buf, u32 cap) {
     func_flag_letters(flags, buf, cap);

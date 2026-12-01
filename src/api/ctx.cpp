@@ -23,9 +23,27 @@ static bool ends_with(const char* s, const char* suffix) {
     return n >= m && !_stricmp(s + n - m, suffix);
 }
 
+bool ctx_add_sigs(CmdCtx* ctx, const char* path) {
+    if (!_stricmp(path, "none")) {
+        ctx->no_default_sigs = true;
+        ctx->sig_file_count = 0;
+        return true;
+    }
+    for (u32 i = 0; i < ctx->sig_file_count; ++i)
+        if (!_stricmp(ctx->sig_files[i], path)) return true;
+    if (ctx->sig_file_count >= ARRAY_COUNT(ctx->sig_files)) return false;
+    strncpy_s(ctx->sig_files[ctx->sig_file_count++], path, _TRUNCATE);
+    return true;
+}
+
 static bool run_analysis(CmdCtx* ctx, Analysis* out) {
     DbAnalysisOpts o = {};
     db_analysis_options(&ctx->own_db, &o);
+    const char* sig_files[ARRAY_COUNT(ctx->sig_files)];
+    for (u32 i = 0; i < ctx->sig_file_count; ++i) sig_files[i] = ctx->sig_files[i];
+    o.opts.sig_files = sig_files;
+    o.opts.sig_file_count = ctx->sig_file_count;
+    o.opts.no_default_sigs = ctx->no_default_sigs;
     const bool ok = analysis_run(&ctx->own_prog, out, nullptr, &o.opts);
     db_analysis_options_free(&o);
     return ok;

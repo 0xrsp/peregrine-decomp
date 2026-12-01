@@ -65,6 +65,8 @@ static void set_highlight(Nav* nv, const LsLineText* t, i32 tok) {
     nv->hl.family = k.family;
 }
 
+static bool toggle_expanded(Rva r);
+
 static ListingFormat format_opts() {
     ListingFormat f = {};
     f.show_bytes = g_ui.show_bytes;
@@ -414,7 +416,9 @@ void listing_view_draw(u32 inst) {
             const u32 in = an_insn_at(ix->an, ln->rva);
             if (in != NONE) target = ix->an->insns[in].target;
         }
-        if (target != RVA_NONE) nav_jump(nv, target);
+        if (project_ui_follow(ln && ln->kind == LK_INSN ? ln->rva : RVA_NONE, target)) {}
+        else if (target != RVA_NONE) nav_jump(nv, target);
+        else if (ln && (ln->kind == LK_TYPED || ln->kind == LK_FIELD)) toggle_expanded(ln->rva);
     }
     // Hover preview after a short rest on a token that names an address.
     if (hit_ref != RVA_NONE && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -478,6 +482,56 @@ Rva listing_view_token_target() {
     static LsLineText t;
     listing_format(ix, listing_line(ix, line), &fmt, &t);
     return (u32)nv->token < t.tok_count ? t.toks[nv->token].ref : RVA_NONE;
+}
+
+bool listing_view_operand(Rva* insn, u8* operand, u64* value) {
+    ListingIndex* ix = nullptr;
+    Nav* nv = active_nav(&ix);
+    if (!nv) return false;
+    const u32 line = listing_line_of(ix, nv->cursor);
+    const LsLine* l = line != NONE ? listing_line(ix, line) : nullptr;
+    if (!l || l->kind != LK_INSN) return false;
+    ListingFormat fmt = format_opts();
+    fmt.no_equates = true;      // the numbers themselves (same token indices as with equates)
+    static LsLineText t;
+    listing_format(ix, l, &fmt, &t);
+    int pick = -1;
+    if (nv->token >= 0 && (u32)nv->token < t.tok_count && t.toks[nv->token].kind == LT_NUM && t.toks[nv->token].operand != 0xFF)
+        pick = nv->token;
+    for (int i = (int)t.tok_count - 1; pick < 0 && i >= 0; --i)        // else the last number (the immediate)
+        if (t.toks[i].kind == LT_NUM && t.toks[i].operand != 0xFF) pick = i;
+    if (pick < 0) return false;
+    char num[40];
+    const LsTok& k = t.toks[pick];
+    const u32 n = k.len < sizeof(num) - 1 ? k.len : (u32)sizeof(num) - 1;
+    memcpy(num, t.text + k.start, n);
+    num[n] = 0;
+    *insn = l->rva;
+    *operand = k.operand;
+    *value = _strtoui64(num, nullptr, 0);
+    return true;
+}
+
+// Shows / hides the fields of the typed data item at r (Enter or double-click on it).
+static bool toggle_expanded(Rva r) {
+    Session* s = ui_ses();
+    if (!s || !s->lix) return false;
+    Rva start = r;
+    u32 size;
+    if (listing_item_at(s->lix, r, &start, &size)) r = start;
+    const u32 line = listing_line_of(s->lix, r);
+    const LsLine* l = line != NONE ? listing_line(s->lix, line) : nullptr;
+    if (!l || l->kind != LK_TYPED) return false;
+    bool removed = false;
+    for (u32 i = 0; i < s->expanded.count; ++i)
+        if (s->expanded.data[i] == r) {
+            s->expanded.data[i] = s->expanded.data[--s->expanded.count];
+            removed = true;
+            break;
+        }
+    if (!removed && !vec_push(&s->expanded, r)) return false;
+    listing_recount(s->lix);
+    return true;
 }
 
 void listing_view_command(u8 cmd) {
@@ -546,7 +600,9 @@ void listing_view_command(u8 cmd) {
                 u64 v;
                 if (image_read_ptr(&a->prog->img, l->rva, &v)) target = image_rva(&a->prog->img, v);
             }
+            if (project_ui_follow(l->kind == LK_INSN ? l->rva : RVA_NONE, target)) break;      // into another program
             if (target != RVA_NONE) { ui_navigate(target); nv->token = -1; }
+            else toggle_expanded(l->rva);
             break;
         }
         case CMD_COPY: {

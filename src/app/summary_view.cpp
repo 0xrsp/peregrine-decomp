@@ -6,6 +6,7 @@
 #include "imgui.h"
 #include "fmt/pe_extra.h"
 #include "imgui_internal.h"
+#include "sig/sig.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -166,6 +167,39 @@ static void pe_extra_group(const Program* p) {
     theme_group_end();
 }
 
+// "libcmt.lib (120), libucrt.lib (14)": libraries of the signature matches, most matches first (at most 8).
+static void sig_libs(const Analysis* a, char* out, u32 cap) {
+    const char* libs[8];
+    u32 lens[8], counts[8], n = 0, other = 0;
+    for (u32 i = 0; i < a->sig_hit_count; ++i) {
+        u32 len;
+        const char* lib = sig_lib_name(a->sig_hits[i].lib, &len);
+        u32 k = 0;
+        while (k < n && (lens[k] != len || memcmp(libs[k], lib, len))) ++k;
+        if (k == n) {
+            if (n == 8) { ++other; continue; }
+            libs[n] = lib;
+            lens[n] = len;
+            counts[n++] = 0;
+        }
+        ++counts[k];
+    }
+    for (u32 i = 1; i < n; ++i)         // by count, descending
+        for (u32 j = i; j > 0 && counts[j] > counts[j - 1]; --j) {
+            const u32 c = counts[j]; counts[j] = counts[j - 1]; counts[j - 1] = c;
+            const char* l = libs[j]; libs[j] = libs[j - 1]; libs[j - 1] = l;
+            const u32 ln = lens[j]; lens[j] = lens[j - 1]; lens[j - 1] = ln;
+        }
+    u32 len = 0;
+    out[0] = 0;
+    for (u32 i = 0; i < n && len < cap; ++i) {
+        const int w = snprintf(out + len, cap - len, "%s%.*s (%u)", i ? ", " : "", (int)lens[i], libs[i], counts[i]);
+        if (w < 0) break;
+        len += (u32)w;
+    }
+    if (other && len < cap) snprintf(out + len, cap - len, ", %u more", other);
+}
+
 void summary_view_draw() {
     if (!ui_begin_panel(PANEL_SUMMARY)) return;
     Session* s = ui_ses();
@@ -277,6 +311,12 @@ void summary_view_draw() {
         kv("Xrefs", "%u", a->xref_count);
         kv("Strings", "%u", a->string_count);
         kv("Switches", "%u recovered, %u indirect jumps unresolved", a->stats.switches, a->stats.indirect_jumps);
+        if (a->stats.sig_sets || a->stats.sig_matches) {
+            char libs[512];
+            sig_libs(a, libs, sizeof(libs));
+            kv("Signatures", "%u functions named from %u set%s%s%s", a->stats.sig_matches, a->stats.sig_sets,
+               a->stats.sig_sets == 1 ? "" : "s", libs[0] ? ": " : "", libs);
+        }
         if (ix) kv("Listing", "%u lines, %u items, %u chunks", ix->line_count, ix->item_count, ix->chunk_count);
     } else {
         ui_waiting_text();
@@ -293,6 +333,8 @@ void summary_view_draw() {
            db->ops.count - db->undo_pos);
         kv("User data", "%u names, %u comments, %u bookmarks, %u defines, %u function edits", db->tables[UT_NAME].count,
            db->tables[UT_COMMENT].count, db->tables[UT_BOOKMARK].count, db->tables[UT_DEFINE].count, db->tables[UT_FUNC].count);
+        kv("Types", "%u definitions, %u prototypes, %u typed data, %u equates, %u stack variables", db->tables[UT_TYPE].count,
+           db->tables[UT_PROTO].count, db->tables[UT_DATATYPE].count, db->tables[UT_EQUATE].count, db->tables[UT_STACKVAR].count);
         if (db->warning[0]) kv("Warning", "%s", db->warning);
         if (host_ui_pipe()[0]) kv("MCP pipe", "%s  (peregrine-cli mcp --attach)", host_ui_pipe());
     }

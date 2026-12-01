@@ -1,4 +1,7 @@
 #include "app/listing.h"
+#include "analysis/lowlevel.h"
+#include "app/stack_names.h"
+#include "db/db_types.h"
 #include "core/vec.h"
 #include <math.h>
 #include <stdarg.h>
@@ -108,6 +111,17 @@ static Item next_item(Walker* w, const ListingRange* rg, Rva r) {
         if (bytes > avail) bytes = avail;
         return { LK_STRING, (u32)bytes };
     }
+    if (w->db) {        // data with an applied type (the user's, or the debug info's global variable type)
+        Database* db = (Database*)w->db;        // UI thread: db_types builds its table on demand
+        Rva st = RVA_NONE;
+        const u32 ty = db_type_at(db, r, &st);
+        if (ty && st == r) {
+            u64 size = type_size(db_types(db), ty);
+            if (!size) size = 1;
+            if (size > avail) size = avail;
+            return { LK_TYPED, (u32)size };
+        }
+    }
     if (const UserRec* d = data_define_at(w->db, r)) {         // rows of user-defined data
         const u32 elem = (d->v0 >> 8) & 0xFF ? (d->v0 >> 8) & 0xFF : 1;
         const u32 row = elem >= 8 ? 8 : 16;
@@ -131,7 +145,7 @@ static Item next_item(Walker* w, const ListingRange* rg, Rva r) {
     if (sy < w->p->sym_count && w->p->syms[sy].rva < limit) limit = w->p->syms[sy].rva;
     if (limit > (u64)r + RUN_CAP) limit = (u64)r + RUN_CAP;
     if (w->db) {        // user names, comments and defines start items of their own
-        static const u8 tables[] = { UT_NAME, UT_COMMENT, UT_DEFINE };
+        static const u8 tables[] = { UT_NAME, UT_COMMENT, UT_DEFINE, UT_DATATYPE };
         for (u8 t : tables) {
             const Rva n = next_user(w->db, t, r);
             if (n != RVA_NONE && n < limit) limit = n;
@@ -167,6 +181,33 @@ static Item next_item(Walker* w, const ListingRange* rg, Rva r) {
 static bool ends_flow(u8 flow) {
     return flow == FLOW_JMP || flow == FLOW_JMP_IND || flow == FLOW_JMP_TABLE || flow == FLOW_RET ||
            flow == FLOW_CALL_NORET || flow == FLOW_TRAP;
+}
+
+static bool item_expanded(const ListingIndex* ix, Rva r) {
+    if (!ix->expanded) return false;
+    for (u32 i = 0; i < ix->expanded->count; ++i)
+        if (ix->expanded->data[i] == r) return true;
+    return false;
+}
+
+// db_data_lines of the typed item at r, cached for the last item (formatting asks once per field line).
+static const DataLine* typed_lines(const ListingIndex* ix, Rva r, u32* count) {
+    static DataLine lines[LISTING_FIELD_LINES + 1];
+    static const Database* c_db;
+    static const Analysis* c_an;
+    static u32 c_ver, c_n;
+    static Rva c_rva = RVA_NONE;
+    if (!ix->db) { *count = 0; return lines; }
+    if (c_db != ix->db || c_an != ix->an || c_ver != ix->db->version || c_rva != r) {
+        const u32 n = db_data_lines((Database*)ix->db, ix->an, r, lines, LISTING_FIELD_LINES + 1);
+        c_n = n < LISTING_FIELD_LINES + 1 ? n : LISTING_FIELD_LINES + 1;
+        c_db = ix->db;
+        c_an = ix->an;
+        c_ver = ix->db->version;
+        c_rva = r;
+    }
+    *count = c_n;
+    return lines;
 }
 
 // Lines of the item at `r` (in order); writes them to `out` when given. At most LISTING_ITEM_MAX_LINES.
@@ -212,7 +253,24 @@ static u32 item_lines(const Walker* w, const ListingRange* rg, Rva r, Item it, L
         sub = d && (d->v0 >> 8) & 0xFF ? (u8)((d->v0 >> 8) & 0xFF) : 1;
     }
     emit(it.kind, sub);
-    if (it.kind == LK_INSN && ends_flow(a->insns[w->insn].flow)) emit(LK_BLANK, 1);
+    if (it.kind == LK_INSN) {
+        // Instructions of an overlapping stream starting inside this one (anti-disassembly): `~` lines.
+        u32 first;
+        const u32 nov = an_overlaps_in(a, r, r + it.size, &first);
+        for (u32 k = 0; k < nov && k < LISTING_OVERLAP_LINES; ++k) {
+            if (out) out[n] = { r, it.size, LK_OVERLAP, 0, (u16)k };
+            ++n;
+        }
+        if (ends_flow(a->insns[w->insn].flow)) emit(LK_BLANK, 1);
+    }
+    if (it.kind == LK_TYPED && item_expanded(w->ix, r)) {      // its fields
+        static DataLine one[1];
+        const u32 nf = db_data_lines((Database*)db, a, r, one, 0);
+        for (u32 i = 1; i < nf && i <= LISTING_FIELD_LINES; ++i) {
+            if (out) out[n] = { r, it.size, LK_FIELD, 0, (u16)i };
+            ++n;
+        }
+    }
     return n;
 }
 
@@ -220,7 +278,8 @@ static u8 item_class(const Analysis* a, Rva r, u8 kind) {
     switch (kind) {
         case LK_INSN: return BC_CODE;
         case LK_STRING: return BC_STRING;
-        case LK_PTR: case LK_IMPORT: case LK_DATA: return BC_DATA;
+        case LK_PTR: case LK_IMPORT: case LK_DATA: case LK_TYPED: case LK_FIELD: return BC_DATA;
+        case LK_OVERLAP: return BC_CODE;
         case LK_UNINIT: return BC_UNINIT;
         default: return (a->bytes[r] & (BF_XREF_TO | BF_DATA)) ? BC_DATA : BC_UNEXPLORED;
     }
@@ -620,7 +679,7 @@ static void put(LsLineText* t, const char* s, u32 n, u8 kind, Rva ref = RVA_NONE
     if (n > LINE_TEXT_MAX - 1 - t->len) n = LINE_TEXT_MAX - 1 - t->len;
     if (!n) return;
     memcpy(t->text + t->len, s, n);
-    if (kind != 0xFF && t->tok_count < LINE_TOKS_MAX) t->toks[t->tok_count++] = { (u16)t->len, (u16)n, kind, family, 0, ref };
+    if (kind != 0xFF && t->tok_count < LINE_TOKS_MAX) t->toks[t->tok_count++] = { (u16)t->len, (u16)n, kind, family, 0xFF, 0, ref };
     t->len += n;
     t->text[t->len] = 0;
 }
@@ -708,7 +767,16 @@ static u8 name_kind(const Analysis* a, Rva rva) {
 }
 
 // Tokenizes the formatter's Intel-syntax text into `t`, padding the mnemonic to 8 columns.
-static void put_insn_text(LsLineText* t, const Analysis* a, const char* s, const Captured* cap, u8 flow) {
+static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const ListingFormat* fmt, const char* s, const Captured* cap,
+                          u8 flow) {
+    const Analysis* a = ix->an;
+    Database* db = (Database*)ix->db;
+    const bool equates = db && !fmt->no_equates && db->tables[UT_EQUATE].count &&
+                         db_lower_bound(db, UT_EQUATE, insn) < db->tables[UT_EQUATE].count &&
+                         db->tables[UT_EQUATE].data[db_lower_bound(db, UT_EQUATE, insn)].rva == insn;
+    const bool stack_vars = db && !fmt->no_equates && (db->tables[UT_STACKVAR].count || db->tables[UT_VARNAME].count);
+    u8 operand = 0;
+    int depth = 0;
     const Image* img = &a->prog->img;
     const u32 n = (u32)strlen(s);
     u32 i = 0;
@@ -728,6 +796,10 @@ static void put_insn_text(LsLineText* t, const Analysis* a, const char* s, const
     while (i < n) {
         const char c = s[i];
         if (c == ' ') { put(t, " ", 1, RAW); ++i; continue; }
+        if (c == '[') ++depth;
+        else if (c == ']') --depth;
+        else if (c == ',' && depth == 0) ++operand;
+        const u32 tok_before = t->tok_count;
         // A name the formatter printed for an address (may contain any characters).
         bool named = false;
         for (u32 k = 0; k < cap->n && !named; ++k) {
@@ -749,7 +821,19 @@ static void put_insn_text(LsLineText* t, const Analysis* a, const char* s, const
             const u64 v = _strtoui64(tmp, nullptr, 0);
             Rva ref = image_rva(img, v);
             if (ref != RVA_NONE && img->base == 0 && v < 0x100) ref = RVA_NONE;     // small constants in raw images
-            put(t, s + i, j - i, LT_NUM, ref);
+            char eq[128];
+            const char* name = equates ? db_equate_for(db, insn, operand, v, v > 0xFFFFFFFFull ? 8 : 4, eq, sizeof(eq)) : nullptr;
+            const char* slot = !name && depth > 0 && stack_vars ? stack_operand_name(db, a, insn, operand, eq, sizeof(eq)) : nullptr;
+            if (slot) {
+                // [rbp-0x10] -> [rbp+name]: the name stands for the whole displacement.
+                if (t->len && t->text[t->len - 1] == '-') t->text[t->len - 1] = '+';
+                put(t, slot, (u32)strlen(slot), LT_LABEL, RVA_NONE);
+            } else if (name) put(t, name, (u32)strlen(name), LT_NUM, RVA_NONE);
+            else put(t, s + i, j - i, LT_NUM, ref);
+            if (t->tok_count > tok_before) {
+                t->toks[t->tok_count - 1].operand = operand;
+                t->toks[t->tok_count - 1].equate = name != nullptr;
+            }
             i = j;
             continue;
         }
@@ -758,6 +842,7 @@ static void put_insn_text(LsLineText* t, const Analysis* a, const char* s, const
             while (j < n && ident_char(s[j])) ++j;
             const u8 fam = listing_reg_family(s + i, j - i);
             put(t, s + i, j - i, fam ? LT_REG : is_keyword(s + i, j - i) ? LT_KEYWORD : LT_NAME, RVA_NONE, fam);
+            if (t->tok_count > tok_before) t->toks[t->tok_count - 1].operand = operand;
             i = j;
             continue;
         }
@@ -772,6 +857,22 @@ static bool item_patched(const ListingIndex* ix, Rva rva, u32 size) {
     const Vec<UserRec>& t = ix->db->tables[UT_PATCH];
     const u32 i = db_lower_bound(ix->db, UT_PATCH, rva);
     return i < t.count && t.data[i].rva - rva < (size ? size : 1);
+}
+
+// C type text on one line: an anonymous record prints its whole definition, so whitespace runs become one space and
+// long text is cut ("union { unsigned long long value; }").
+static void put_type(LsLineText* t, const char* s) {
+    char buf[96];
+    u32 n = 0;
+    bool space = false;
+    for (const char* p = s; *p && n < sizeof(buf) - 4; ++p) {
+        if (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') { space = n != 0; continue; }
+        if (space) buf[n++] = ' ';
+        space = false;
+        buf[n++] = *p;
+    }
+    if (n >= sizeof(buf) - 4) { memcpy(buf + n, "...", 3); n += 3; }
+    put(t, buf, n, LT_KEYWORD);
 }
 
 static void put_addr(LsLineText* t, const ListingIndex* ix, Rva rva, bool patched = false) {
@@ -910,6 +1011,57 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             }
             return;
         }
+        case LK_OVERLAP: {
+            u32 first;
+            const u32 nov = an_overlaps_in(a, r, r + line->size, &first);
+            if (line->field >= nov) return;
+            const OverlapInsn& ov = a->overlaps[first + line->field];
+            t->len = 0;
+            t->tok_count = 0;
+            put_addr(t, ix, ov.rva);
+            if (fmt->show_bytes) {
+                pad_to(t, ix->addr_digits + 2);
+                put_bytes(t, img, ov.rva, ov.len, false);
+            }
+            pad_to(t, t->body_col + 2);
+            put(t, "~", 1, LT_COMMENT);
+            pad_to(t, item_col);
+            an_format_insn(a, ov.rva, buf, sizeof(buf));
+            const char* sp = strchr(buf, ' ');
+            const u32 mn = sp ? (u32)(sp - buf) : (u32)strlen(buf);
+            put(t, buf, mn, LT_COMMENT);
+            if (sp) {
+                while (*sp == ' ') ++sp;
+                pad_to(t, item_col + 8);
+                put(t, sp, (u32)strlen(sp), LT_COMMENT, ov.target);
+            }
+            pad_to(t, comment_col);
+            putf(t, LT_COMMENT, RVA_NONE, "; overlapping, inside %llX", (unsigned long long)(img->base + ov.overlapped));
+            return;
+        }
+        case LK_FIELD: {
+            u32 nf = 0;
+            const DataLine* fields = typed_lines(ix, r, &nf);
+            if (line->field >= nf) return;
+            const DataLine& f = fields[line->field];
+            t->len = 0;
+            t->tok_count = 0;
+            put_addr(t, ix, f.rva);
+            if (fmt->show_bytes && f.value[0]) {
+                pad_to(t, ix->addr_digits + 2);
+                put_bytes(t, img, f.rva, f.size, false);
+            }
+            pad_to(t, item_col + 2 * f.depth);
+            if (f.name[0]) put(t, f.name, (u32)strlen(f.name), LT_LABEL);
+            pad_to(t, item_col + 24);
+            put_type(t, f.type);
+            if (f.value[0]) {
+                pad_to(t, comment_col);
+                put(t, "= ", 2, LT_PUNCT);
+                put(t, f.value, (u32)strlen(f.value), f.value[0] == '"' ? LT_STRING : LT_NUM);
+            }
+            return;
+        }
         case LK_XREF_MORE: {
             u32 first;
             const u32 nx = an_xrefs_to(a, r, &first);
@@ -938,7 +1090,7 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             const u32 left = img->mem_size - r;
             x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, an_cs_base(a, r), buf, sizeof(buf),
                           capture_symbolize, &cap);
-            put_insn_text(t, a, buf, &cap, flow);
+            put_insn_text(t, ix, r, fmt, buf, &cap, flow);
             const Rva target = i != NONE ? a->insns[i].target : RVA_NONE;
             if (target != RVA_NONE) {
                 const u32 s = an_string_at(a, target);
@@ -1031,6 +1183,27 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             put(t, "dup", 3, LT_KEYWORD);
             put(t, "(?)", 3, LT_PUNCT);
             break;
+        case LK_TYPED: {
+            static DataLine head;       // the item's own line (the fields are rendered only when expanded)
+            Database* db = (Database*)ix->db;
+            const u32 nl = db ? db_data_lines(db, a, r, &head, 1) : 0;
+            if (!nl) { put(t, "?", 1, LT_PUNCT); break; }
+            put_type(t, head.type);
+            put(t, " ", 1, RAW);
+            if (head.value[0]) {
+                put(t, head.value, (u32)strlen(head.value), head.value[0] == '"' ? LT_STRING : LT_NUM);
+                break;
+            }
+            const bool open = item_expanded(ix, r);
+            put(t, open ? "{" : "{...}", open ? 1 : 5, LT_PUNCT);
+            pad_to(t, comment_col);
+            const TypeTable* tt = db_types(db);
+            const Type* x = type_get(tt, types_resolve(tt, db_type_at(db, r, nullptr)));
+            const char* what = x->kind == TK_ARRAY ? "element" : "field";
+            putf(t, LT_COMMENT, RVA_NONE, "; %u %s%s, 0x%X bytes", x->count, what, x->count == 1 ? "" : "s", line->size);
+            if (open && nl > LISTING_FIELD_LINES + 1) putf(t, LT_COMMENT, RVA_NONE, " (first %u lines shown)", LISTING_FIELD_LINES);
+            break;
+        }
         case LK_DATA: {
             const u32 elem = line->sub == 2 || line->sub == 4 || line->sub == 8 ? line->sub : 1;
             static const char* const dir[9] = { "db", "db", "dw", "db", "dd", "db", "db", "db", "dq" };
@@ -1054,12 +1227,40 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
         }
         default: break;
     }
-    // The user's end-of-line comment.
+    // The user's end-of-line comment, else the analysis' automatic one (syscall name / number, overlap note).
     if (const char* c = ix->db ? db_comment_at(ix->db, r, CMT_EOL) : nullptr) {
         pad_to(t, t->len < comment_col ? comment_col : t->len + 2);
         put(t, "; ", 2, LT_COMMENT);
         u32 len = (u32)strlen(c);
         if (const char* e = strchr(c, '\n')) len = (u32)(e - c);
         put(t, c, len, LT_COMMENT);
+    } else if (line->kind == LK_INSN) {
+        char ab[160];
+        if (const char* ac = an_auto_comment(a, r, ab, sizeof(ab))) {
+            pad_to(t, t->len < comment_col ? comment_col : t->len + 2);
+            put(t, "; ", 2, LT_COMMENT);
+            put(t, ac, (u32)strlen(ac), LT_COMMENT);
+        }
     }
+}
+
+bool listing_operand_value(ListingIndex* ix, Rva insn, u8 operand, u64* value) {
+    const u32 line = listing_line_of(ix, insn);
+    const LsLine* l = line != NONE ? listing_line(ix, line) : nullptr;
+    if (!l || l->kind != LK_INSN || l->rva != insn) return false;
+    ListingFormat fmt = {};
+    fmt.no_equates = true;
+    static LsLineText t;
+    listing_format(ix, l, &fmt, &t);
+    for (u32 i = 0; i < t.tok_count; ++i) {
+        const LsTok& k = t.toks[i];
+        if (k.kind != LT_NUM || k.operand != operand) continue;
+        char num[40];
+        const u32 n = k.len < sizeof(num) - 1 ? k.len : (u32)sizeof(num) - 1;
+        memcpy(num, t.text + k.start, n);
+        num[n] = 0;
+        *value = _strtoui64(num, nullptr, 0);
+        return true;
+    }
+    return false;
 }

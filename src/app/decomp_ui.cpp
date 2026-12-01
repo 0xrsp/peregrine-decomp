@@ -1,6 +1,8 @@
 // Decompiler and IL panels (M7, decomp/decomp.h). One worker thread owns a Decompiler (one per thread) and decompiles
 // the function under the active listing's cursor; results (C tokens + the three IL levels) are cached per
-// (analysis, function). Before the UI frees a generation, g_before_free_analysis waits for the worker to let go.
+// (analysis, function, type edits). Before the UI frees a generation, g_before_free_analysis waits for the worker to
+// let go. Prototypes come from the session's database (db_decomp_proto): the UI thread holds the database lock
+// (ui_db_lock) except while it waits for messages / vsync, and the worker takes it for each prototype lookup.
 //
 // Decompiler panel: Tab / F5 from the listing, C tokens colored by kind, click a token to highlight its uses
 // (variables by id, names by address), double-click / Enter follows names, N renames functions / globals (variables:
@@ -8,6 +10,7 @@
 // token cursor, Ctrl+C copies the line. A label token at the listing's cursor marks its line (sync both ways).
 #include "app/theme.h"
 #include "app/ui.h"
+#include "db/db_types.h"
 #include "decomp/decomp.h"
 #include "imgui.h"
 #include <windows.h>
@@ -21,6 +24,7 @@ namespace {
 struct DcResult {
     const Analysis* an;
     u32 func;
+    u32 types_version;          // of the database when it was decompiled (prototype edits redo it)
     bool ok;
     DecompOut out;
     Vec<u32> line_first;        // token index where each line starts (one extra entry = token count)
@@ -36,9 +40,12 @@ struct DcWorker {
     bool has_job;
     const Analysis* job_an;
     u32 job_func;
+    Database* job_db;
+    u32 job_types_version;
     DcResult* done;             // finished, not yet taken by the UI
     Decompiler dc;
     const Analysis* dc_an;      // what `dc` was initialized for
+    u32 dc_types_version;
     bool dc_ok;
 };
 
@@ -54,10 +61,142 @@ struct DcView {
 }  // namespace
 
 static constexpr u32 CACHE = 8;
+static SRWLOCK s_db_lock = SRWLOCK_INIT;
+static bool s_db_locked;                // the UI thread holds s_db_lock
+static char s_names[16384];             // parameter names copied out of the database for the current job
+static u32 s_names_used;
+
+void ui_db_lock() {
+    AcquireSRWLockExclusive(&s_db_lock);
+    s_db_locked = true;
+}
+
+void ui_db_unlock() {
+    s_db_locked = false;
+    ReleaseSRWLockExclusive(&s_db_lock);
+}
+
+// Worker: db_decomp_proto under the database lock; names are copied (the database's are valid until a type edit).
+static bool worker_proto(void* db, Rva target, const char* name, DecompProto* out) {
+    AcquireSRWLockExclusive(&s_db_lock);
+    const bool ok = db_decomp_proto(db, target, name, out);
+    if (ok)
+        for (u32 i = 0; i < 16; ++i) {
+            const char* n = out->arg_names[i];
+            if (!n) continue;
+            const u32 len = (u32)strlen(n);
+            if (s_names_used + len + 1 > sizeof(s_names)) { out->arg_names[i] = nullptr; continue; }
+            memcpy(s_names + s_names_used, n, len + 1);
+            out->arg_names[i] = s_names + s_names_used;
+            s_names_used += len + 1;
+        }
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return ok;
+}
+
+// Worker: variable names of a function = the debug info's (PDB) with the user's stack variables (UT_STACKVAR) on
+// top, matched by frame offset. Names are copied (the decompiler reads them right away, before the next call).
+static const Program* s_vars_prog;
+static char s_var_names[8192];
+
+static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
+    u32 n = s_vars_prog ? program_debug_vars(s_vars_prog, func, out, cap) : 0;
+    if (n > cap) n = cap;
+    AcquireSRWLockExclusive(&s_db_lock);
+    const Database* db = (const Database*)user;
+    u32 used = 0;
+    const Vec<UserRec>& t = db->tables[UT_STACKVAR];
+    for (u32 i = db_lower_bound(db, UT_STACKVAR, func); i < t.count && t.data[i].rva == func; ++i) {
+        if (!t.data[i].v0) continue;
+        const char* name = db_str(db, t.data[i].v0);
+        const u32 len = (u32)strlen(name);
+        if (used + len + 1 > sizeof(s_var_names)) break;
+        char* copy = s_var_names + used;
+        memcpy(copy, name, len + 1);
+        used += len + 1;
+        const i32 off = (i32)t.data[i].sub;
+        u32 k = 0;
+        while (k < n && !((out[k].flags & DV_STACK) && out[k].frame_off == off)) ++k;
+        if (k == n) {
+            if (n == cap) continue;
+            out[n++] = DebugVar{};
+            out[k].frame_off = off;
+            out[k].flags = DV_STACK;
+        }
+        out[k].name = copy;
+    }
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return n;
+}
+
+// Worker: the user's name of a decompiler variable by its key (UT_VARNAME, rename_var). Copied out under the lock;
+// the decompiler copies it right away.
+static char s_var_name[256];
+
+static const char* worker_var_name(void* user, Rva func, const char* key) {
+    AcquireSRWLockExclusive(&s_db_lock);
+    const char* n = db_var_name((const Database*)user, func, key);
+    if (n) snprintf(s_var_name, sizeof(s_var_name), "%s", n);
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return n ? s_var_name : nullptr;
+}
+
+// Variable renames (UT_VARNAME) and stack variables (UT_STACKVAR) change the decompiler's output like type edits
+// do: a fingerprint of both tables joins the cache key.
+static u32 stackvar_key(const Database* db) {
+    u32 h = db->types_version * 2654435761u;
+    static const u8 tables[] = { UT_STACKVAR, UT_VARNAME };
+    for (u8 tb : tables) {
+        const Vec<UserRec>& t = db->tables[tb];
+        for (u32 i = 0; i < t.count; ++i) h = (h ^ t.data[i].rva ^ (t.data[i].sub << 7) ^ (t.data[i].v0 << 13)) * 16777619u;
+        h ^= tb;
+    }
+    return h;
+}
+
+// Renames decompiler variable `var` (token ref) of the shown result: a whole stack slot ("s-24") is a stack variable
+// (UT_STACKVAR: the listing and the Stack frame panel show it too, its type stays), anything else a variable rename
+// (UT_VARNAME through rename_var). Also the g_decomp_rename_var hook.
+static const DcResult* shown_result();
+
+static const char* var_key(const DcResult* r, u32 var) {
+    if (!r || (u64)var * 2 + 1 >= r->out.var_keys.count) return nullptr;
+    const u32 k = r->out.var_keys.data[var * 2];
+    return k != NONE && k < r->out.pool.count ? r->out.pool.data + k : nullptr;
+}
+
+static bool stack_key(const char* key, i32* off) {
+    if (key[0] != 's') return false;
+    char* end = nullptr;
+    const long v = strtol(key + 1, &end, 10);
+    if (end == key + 1 || *end) return false;       // "s-24.2": a second web of the slot, renamed by key
+    *off = (i32)v;
+    return true;
+}
+
+static bool rename_var(Rva func, u32 var, const char* name) {
+    Session* s = ui_ses();
+    const char* key = var_key(shown_result(), var);
+    if (!s || !key) return false;
+    char fva[24];
+    snprintf(fva, sizeof(fva), "0x%llX", (unsigned long long)ui_va(func));
+    i32 off;
+    if (stack_key(key, &off)) {
+        char offs[16];
+        snprintf(offs, sizeof(offs), "%d", off);
+        const UserRec* sv = db_stack_var(&s->db, func, off);
+        const char* type = sv && sv->v1 ? db_str(&s->db, sv->v1) : "";
+        const char* argv[5] = { fva, offs, name, "--type", type };
+        return ui_run_args("set_stack_var", type[0] ? 5 : 3, argv);
+    }
+    const char* argv[3] = { fva, key, name };
+    return ui_run_args("rename_var", name[0] ? 3 : 2, argv);
+}
 static DcWorker s_w;
 static DcResult* s_cache[CACHE];
 static u32 s_stamp;
 static DcView s_v = { -1, -1 };
+static const DcResult* shown_result() { return s_v.shown; }
 
 static void result_free(DcResult* r) {
     if (!r) return;
@@ -74,6 +213,8 @@ static DWORD WINAPI worker(void*) {
         const bool quit = s_w.quit, has = s_w.has_job;
         const Analysis* an = s_w.job_an;
         const u32 func = s_w.job_func;
+        Database* db = s_w.job_db;
+        const u32 types_version = s_w.job_types_version;
         s_w.has_job = false;
         ReleaseSRWLockExclusive(&s_w.lock);
         if (quit) break;
@@ -81,14 +222,24 @@ static DWORD WINAPI worker(void*) {
         AcquireSRWLockExclusive(&s_w.work);
         DcResult* r = (DcResult*)calloc(1, sizeof(DcResult));
         if (r && an) {
-            if (an != s_w.dc_an) {
+            if (an != s_w.dc_an || types_version != s_w.dc_types_version) {
                 if (s_w.dc_ok) decomp_free(&s_w.dc);
                 DecompOptions opt = {};
+                if (db) {
+                    opt.proto = worker_proto;
+                    opt.vars = worker_vars;
+                    opt.var_name = worker_var_name;
+                    opt.user = db;
+                }
+                s_vars_prog = an->prog;
+                s_names_used = 0;
                 s_w.dc_ok = decomp_init(&s_w.dc, an, &opt);
                 s_w.dc_an = an;
+                s_w.dc_types_version = types_version;
             }
             r->an = an;
             r->func = func;
+            r->types_version = types_version;
             r->ok = s_w.dc_ok && decomp_function(&s_w.dc, func, DF_IL_LIFTED | DF_IL_SSA | DF_IL_FINAL, &r->out);
         }
         ReleaseSRWLockExclusive(&s_w.work);
@@ -104,7 +255,11 @@ static DWORD WINAPI worker(void*) {
 // The UI is about to free `a`: wait for a running decompile, drop the Decompiler, jobs and results that use it.
 static void before_free(const Analysis* a) {
     if (!s_w.started) return;
+    // A running decompile may wait for the database lock: let go of it while waiting for the worker.
+    const bool had_db = s_db_locked;
+    if (had_db) ui_db_unlock();
     AcquireSRWLockExclusive(&s_w.work);
+    if (had_db) ui_db_lock();
     if (s_w.dc_an == a) {
         if (s_w.dc_ok) decomp_free(&s_w.dc);
         s_w.dc_ok = false;
@@ -130,6 +285,7 @@ static void start() {
     s_w.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     s_w.thread = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
     s_w.started = s_w.wake && s_w.thread;
+    g_decomp_rename_var = rename_var;
     g_before_free_analysis = before_free;
 }
 
@@ -164,7 +320,9 @@ static void index_lines(DcResult* r) {
 }
 
 // The cached result for (a, f), else queue it. Takes a finished result from the worker first.
-static const DcResult* result_for(const Analysis* a, u32 f) {
+static const DcResult* result_for(Session* s, u32 f) {
+    const Analysis* a = s->an;
+    const u32 tv = stackvar_key(&s->db);    // type edits and stack variables
     start();
     AcquireSRWLockExclusive(&s_w.lock);
     DcResult* done = s_w.done;
@@ -183,15 +341,17 @@ static const DcResult* result_for(const Analysis* a, u32 f) {
         done->stamp = ++s_stamp;
     }
     for (u32 i = 0; i < CACHE; ++i)
-        if (s_cache[i] && s_cache[i]->an == a && s_cache[i]->func == f) {
+        if (s_cache[i] && s_cache[i]->an == a && s_cache[i]->func == f && s_cache[i]->types_version == tv) {
             s_cache[i]->stamp = ++s_stamp;
             return s_cache[i];
         }
     AcquireSRWLockExclusive(&s_w.lock);
-    if (!(s_w.has_job && s_w.job_an == a && s_w.job_func == f)) {
+    if (!(s_w.has_job && s_w.job_an == a && s_w.job_func == f && s_w.job_types_version == tv)) {
         s_w.has_job = true;
         s_w.job_an = a;
         s_w.job_func = f;
+        s_w.job_db = &s->db;
+        s_w.job_types_version = tv;
         SetEvent(s_w.wake);
     }
     ReleaseSRWLockExclusive(&s_w.lock);
@@ -237,13 +397,55 @@ static ImU32 color_of(u8 kind) {
     }
 }
 
-// Display text: user names for addresses (the decompiler prints the analysis names).
+// Equates chosen in the listing for the function's instructions (set_equate), by value: the decompiler's numbers
+// carry no instruction / operand, so a number equal to an equated operand's value shows the same name. 0 and 1 are
+// left alone (counters, booleans).
+namespace {
+struct EqMap {
+    const Analysis* an;
+    u32 func, db_version, count;
+    u64 values[32];
+    char names[32][96];
+};
+}  // namespace
+static EqMap s_eq;
+
+static const EqMap* equates_of(const Session* s, const DcResult* r) {
+    if (s_eq.an == r->an && s_eq.func == r->func && s_eq.db_version == s->db.version) return &s_eq;
+    s_eq.an = r->an;
+    s_eq.func = r->func;
+    s_eq.db_version = s->db.version;
+    s_eq.count = 0;
+    Database* db = (Database*)&s->db;
+    const Vec<UserRec>& t = db->tables[UT_EQUATE];
+    if (!t.count || !s->lix) return &s_eq;
+    const Rva start = r->an->funcs[r->func].start, end = r->an->funcs[r->func].end;
+    for (u32 i = db_lower_bound(db, UT_EQUATE, start); i < t.count && t.data[i].rva < end && s_eq.count < 32; ++i) {
+        u64 v;
+        if (!t.data[i].v0 || !listing_operand_value(s->lix, t.data[i].rva, (u8)t.data[i].sub, &v) || v < 2) continue;
+        char* name = s_eq.names[s_eq.count];
+        if (!db_equate_for(db, t.data[i].rva, (u8)t.data[i].sub, v, v > 0xFFFFFFFFull ? 8 : 4, name, sizeof(s_eq.names[0]))) continue;
+        s_eq.values[s_eq.count++] = v;
+    }
+    return &s_eq;
+}
+
+// Display text: user names for addresses (the decompiler prints the analysis names), equate names for numbers.
 static const char* tok_text(const Session* s, const DcResult* r, const DcTok& t, char* buf, u32 cap) {
     if (names_address(t) && s && s->an == r->an)
         if (const char* n = db_user_name(&s->db, t.ref)) return n;
     (void)buf;
     (void)cap;
-    return decomp_tok_text(&r->out, &t);
+    const char* text = decomp_tok_text(&r->out, &t);
+    if (t.kind == DTK_NUMBER && s && s->an == r->an && s->db.tables[UT_EQUATE].count) {
+        const EqMap* m = equates_of(s, r);
+        if (m->count && (text[0] >= '0' && text[0] <= '9')) {
+            const u64 v = _strtoui64(text, nullptr, 0);
+            for (u32 i = 0; i < m->count; ++i)
+                if (m->values[i] == v || (m->values[i] & 0xFFFFFFFFull) == v) return m->names[i];
+        }
+    }
+    return text;
 }
 
 static bool hl_match(const DcResult* r, const DcTok& t, const char* text) {
@@ -289,7 +491,7 @@ void decomp_view_draw() {
     const u32 f = current_func(&s);
     if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
-    const DcResult* r = result_for(s->an, f);
+    const DcResult* r = result_for(s, f);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
     if (r != s_v.shown) { s_v.shown = r; s_v.line = -1; s_v.tok = -1; }
     if (!r->ok) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
@@ -421,7 +623,11 @@ bool decomp_ui_command(u8 cmd) {
             const DcTok* t = cursor_tok(r);
             if (t && (t->kind == DTK_FUNC || t->kind == DTK_GLOBAL) && t->ref != NONE) edit_ui_open_popup(EP_RENAME, t->ref);
             else if (t && (t->kind == DTK_VAR || t->kind == DTK_PARAM)) {
-                if (!g_decomp_rename_var) ui_status("Variable names come with the decompiler's M8 (no storage yet).");
+                char buf[256], aux[16];
+                const char* text = tok_text(s, r, *t, buf, sizeof(buf));
+                if (!var_key(r, t->ref)) { ui_status("This variable has no key (temporary): it can't be renamed."); return true; }
+                snprintf(aux, sizeof(aux), "%u", t->ref);
+                edit_ui_open_popup(EP_VAR, r->an->funcs[r->func].start, text, aux);
             } else edit_ui_open_popup(EP_RENAME, r->an->funcs[r->func].start);
             return true;
         }
@@ -450,7 +656,7 @@ void il_view_draw() {
     const u32 f = current_func(&s);
     if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
-    const DcResult* r = result_for(s->an, f);
+    const DcResult* r = result_for(s, f);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
     static const char* const levels[3] = { "Lifted", "SSA + optimized", "Final" };
     for (u8 l = 0; l < 3; ++l) {

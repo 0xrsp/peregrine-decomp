@@ -118,16 +118,39 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
 - **Decompiler** (`F5`, `Tab` from the listing): C of the cursor's function, decompiled on a background thread and
   cached; click a token to highlight its uses (variables by id, names by address), double-click / `Enter` follows a
   name, `N` renames functions and globals, `;` adds a decompiler comment, `Up` / `Down` / `Left` / `Right` move
-  through lines and tokens. A label at the listing's cursor is marked, clicking one moves the listing. **IL**
-  (`Ctrl+Shift+I`) shows the lifted, SSA and final PIR of the same function.
-- **Types** (`Shift+F1`): the bundled type libraries (win32 + ucrt, posix, uefi) with each type's definition and
-  layout; `Y` sets a function prototype (stored in the database, used by the decompiler once the types area reads it).
-- **Symbols** (`Ctrl+Alt+S`): functions, C++ classes (demangled names grouped by class), imports by DLL, exports
-  and user labels, filterable. The Graph and call graph panels show user names too.
+  through lines and tokens. A label at the listing's cursor is marked, clicking one moves the listing. Prototypes
+  from the database (user, debug info, type libraries) shape calls and the signature. **IL** (`Ctrl+Shift+I`)
+  shows the lifted, SSA and final PIR of the same function.
+- **Types** (`Shift+F1`): the program's types (debug info, your definitions, library types in use) and the bundled
+  type libraries (win32 + ucrt, posix, uefi) with each type's definition and layout. **New struct** / **Edit** open
+  the struct editor: fields with live offsets and sizes, add / remove / move, resize by editing the field type
+  (`char[32]`), bitfields; it regenerates the C declaration and applies it with `define_type` (**Edit as C** for
+  enums, typedefs and anything else). From the listing: `Y` sets the function prototype on an instruction, else
+  the data type (`apply_type`); `*` makes an array of the item's type (count up to the next reference); `M` picks
+  an enum / constant for the operand under the token cursor (`set_equate`). Typed data shows one line per item
+  with its value, `Enter` / double-click expands the fields (offsets, names, types, values). Equates show in the
+  listing and, for the same values in that function, in the decompiler.
+- **Stack frame** (`Ctrl+K`): the cursor's function frame (size, saved registers, frame register, slots with
+  access kinds); name and type the slots in place (`set_stack_var`, undoable, saved in the `.pgdb`). Named slots
+  show in listing operands (`[rsp+count]`) and as decompiler locals. `N` on a decompiler variable renames it: a
+  whole stack slot becomes a stack variable, anything else a variable rename (`rename_var`).
+- **Projects**: open a `.pgproj` (File > Open, drag & drop) or use **Project of this file + its libraries** in the
+  **Project** panel (View menu). The panel lists the programs (double-click opens one) with their dependencies and
+  finds the callers of the cursor's function in the other programs. Following an import, a thunk or a call
+  through one (`Enter` / double-click) opens the library's tab at the export; import slots show the library's
+  user names and prototypes.
+- **Low-level**: system calls get an automatic comment (`; sys_write (1)`, NT names from the local ntdll /
+  win32u); instructions of an overlapping stream (a jump into the middle of an instruction) show as `~` lines
+  under the instruction they share bytes with.
+- **Symbols** (`Ctrl+Alt+S`): functions, C++ classes (demangled names grouped by class), library functions named
+  by signatures (grouped by library, colored in every category), imports by DLL, exports and user labels,
+  filterable. The Graph and call graph panels show user names too. The Summary lists the signature libraries used.
 - **Summary** adds PE extras: version info, Authenticode signer, overlay, Rich header, .NET header, resources by
   type and the manifest.
 - **Diff** (**File > Diff with...**): the current file against another one in the background; the Diff window
   lists matched / changed / unmatched functions with an instruction diff, and clicking a match goes to it.
+  **Port annotations from B** copies the names, comments and prototypes of B's `.pgdb` into the current file's
+  database over the matches (one undo step; **overwrite** replaces differing user values).
 - **Settings**: layout, window position, theme, view options and the recent files are saved in `peregrine.ini`
   next to the exe when that file exists (portable), else in `%APPDATA%\peregrine\peregrine.ini`.
 
@@ -260,7 +283,7 @@ Jumps go into the back / forward history; moves (next section) don't.
 | `Alt+Left` | Back | anywhere |
 | `Alt+Right`, `Ctrl+Enter` | Forward | anywhere |
 | `Ctrl+E` | Go to the entry point | anywhere |
-| `Enter`, `NumEnter` | Follow: jump to the target of the token under the token cursor, else the instruction's / pointer's target (listing); back to the listing (hex); open the selected row (lists) | listing, graph, decompiler, hex, lists |
+| `Enter`, `NumEnter` | Follow: jump to the target of the token under the token cursor, else the instruction's / pointer's target, or expand / collapse typed data (listing); back to the listing (hex); open the selected row (lists) | listing, graph, decompiler, hex, lists |
 | `Alt+B`, `Ctrl+Alt+B` | Search bytes (hex, `??` / `?` nibble wildcards) | anywhere |
 | `Alt+T` | Search text (ASCII / UTF-16) | anywhere |
 | `Alt+I` | Search an immediate / scalar value or range | anywhere |
@@ -305,7 +328,8 @@ cancels. A full hex address inside the image goes to that exact address unless y
 | `F5` | Decompiler (C of the cursor's function) | anywhere |
 | `Tab` | Switch between the listing and the decompiler | listing, graph, decompiler |
 | `Ctrl+Shift+I` | IL (lifted, SSA + optimized and final PIR of the cursor's function) | anywhere |
-| `Shift+F1` | Types (the bundled type libraries for the file's ABI) | anywhere |
+| `Shift+F1` | Types (program types with the struct editor, the bundled type libraries for the file's ABI) | anywhere |
+| `Ctrl+K` | Stack frame of the current function (name / type its slots) | listing, graph, decompiler |
 | `Ctrl+Shift+P` | Command palette: every command of the CLI / MCP table, with an argument form | anywhere |
 | `Ctrl+F` | Focus the filter box of the current list (from elsewhere: the Functions filter) | anywhere |
 | `Esc` | Clear the filter | lists |
@@ -338,7 +362,9 @@ In a filter box: `Enter` or `Down` keeps the filter and returns to the list, `Es
 | `Ctrl+Alt+A` | Assemble at the cursor (patch; names resolve, shorter code is NOP-padded) | listing, graph, decompiler |
 | `Ctrl+Alt+N` | NOP out the instruction at the cursor (patch) | listing, graph, decompiler |
 | `Ctrl+Alt+R` | Revert the patch of the cursor's item | listing, decompiler, hex |
-| `Y` | Set the type at the cursor: the function prototype (prefilled from the type libraries) | listing, graph, decompiler |
+| `Y` | Set the type at the cursor: on an instruction the function prototype (prefilled from the database / type libraries), else the data type | listing, graph, decompiler |
+| `Shift+8` (`*`), `Num*` | Array of the cursor item's type (or element size), count prefilled up to the next reference | listing, graph, decompiler |
+| `M` | Enum / constant for the operand under the token cursor (else the line's last number): picker of every known constant with that value | listing, graph, decompiler |
 
 Patches are database edits too (undo with `Ctrl+Z`): the listing and hex view mark patched bytes in red, the
 analysis re-runs on the patched code, and **File > Export > Patched file** writes the binary (PE checksum
@@ -369,7 +395,7 @@ the database has unsaved changes.
 | Input | Action |
 |---|---|
 | Click a listing line | Cursor on its item; the token under the mouse highlights all its uses |
-| Double-click a token / instruction | Follow its target |
+| Double-click a token / instruction | Follow its target (typed data: expand / collapse its fields) |
 | Hover a name / address (listing, lists) | Preview the target's first lines |
 | Click a function / export / segment / reference | Go there |
 | Click / drag the overview bar | Go to that part of the file |

@@ -144,7 +144,7 @@ static void run_open_dialog() {
     buf[0] = 0;
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = s_hwnd;
-    ofn.lpstrFilter = L"Executables (*.exe, *.dll, *.sys)\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr\0All files\0*.*\0";
+    ofn.lpstrFilter = L"Executables (*.exe, *.dll, *.sys)\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr\0Projects (*.pgproj)\0*.pgproj\0All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = ARRAY_COUNT(buf);
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
@@ -375,6 +375,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     f64 last_input = timer_now();
     bool quit = false;
     while (!quit) {
+        ui_db_lock();       // released while waiting (the decompiler worker reads prototypes from the database)
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
@@ -382,7 +383,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             if (msg.message == WM_QUIT) quit = true;
             last_input = timer_now();
         }
-        if (quit) break;
+        if (quit) { ui_db_unlock(); break; }
         if (host_ui_run_jobs()) last_input = timer_now();      // MCP requests: run, then redraw what they changed
         if (s_pending_count) {
             for (u32 i = 0; i < s_pending_count; ++i) views_open(s_pending[i]);
@@ -395,10 +396,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         const bool scripting = views_script_running();
         const bool busy = views_busy() || diff_ui_busy();
         if (!scripting && (occluded || (timer_now() - last_input > 1.0 && !busy))) {
+            ui_db_unlock();
             MsgWaitForMultipleObjectsEx(0, nullptr, occluded ? 100 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
         }
-        if (!scripting && busy && timer_now() - last_input > 1.0) MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (!scripting && busy && timer_now() - last_input > 1.0) {
+            ui_db_unlock();
+            MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            ui_db_lock();
+        }
         s_gfx.occluded = false;
         if (s_dpi_changed || theme_take_change()) {
             theme_apply_style(s_dpi_scale);
@@ -424,7 +430,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         s_gfx.ctx->OMSetRenderTargets(1, &s_gfx.rtv, nullptr);
         s_gfx.ctx->ClearRenderTargetView(s_gfx.rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        ui_db_unlock();
         s_gfx.occluded = s_gfx.swapchain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
+        ui_db_lock();
         if (const wchar_t* shot = views_take_shot()) capture_window_png(s_hwnd, shot);
 
         // Modal OS dialogs run outside the ImGui frame (they pump messages into wnd_proc).
@@ -436,6 +444,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             run_file_dialog(kind);
             last_input = timer_now();
         }
+        ui_db_unlock();
     }
 
     if (IsWindow(s_hwnd)) save_placement();

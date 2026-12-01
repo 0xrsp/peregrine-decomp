@@ -32,6 +32,7 @@ struct Session {
     Vec<UserRec> applied;               // patch records currently written into prog.img.mem
     Vec<UserRec> memmap_applied;        // memory map edits the image was built with
     u32 patch_version;                  // db.version the patches were synced at
+    Vec<Rva> expanded;                  // typed data items whose fields the listing shows (lix->expanded)
     AnalysisProgress progress;
     std::atomic<bool> indexing;         // the worker is building the listing index
     std::atomic<Generation*> ready;     // published by the worker

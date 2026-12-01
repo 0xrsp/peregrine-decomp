@@ -1,4 +1,5 @@
-// Symbol tree: functions, classes (C++ names grouped by their class, demangled), imports by DLL, exports and user
+// Symbol tree: functions, classes (C++ names grouped by their class, demangled), library functions named by
+// signatures (FN_SIG, grouped by library, also colored in the other categories), imports by DLL, exports and user
 // labels, with one filter. Rebuilt when the analysis or the database changes; flat categories are clipped, so large
 // binaries stay cheap per frame.
 #include "app/listing.h"
@@ -6,20 +7,22 @@
 #include "app/ui.h"
 #include "demangle/demangle.h"
 #include "imgui.h"
+#include "sig/sig.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 namespace {
-enum SymCat : u8 { SC_FUNCTIONS, SC_CLASSES, SC_IMPORTS, SC_EXPORTS, SC_LABELS, SC_COUNT };
+enum SymCat : u8 { SC_FUNCTIONS, SC_CLASSES, SC_LIBRARY, SC_IMPORTS, SC_EXPORTS, SC_LABELS, SC_COUNT };
 }  // namespace
-static const char* const CAT_NAMES[SC_COUNT] = { "Functions", "Classes", "Imports", "Exports", "Labels" };
+static const char* const CAT_NAMES[SC_COUNT] = { "Functions", "Classes", "Library (signatures)", "Imports", "Exports", "Labels" };
 
 namespace {
 struct SymItem {
     Rva rva;
     u32 name;               // pool offset (display name)
-    u32 group;              // pool offset of the group (class / DLL), 0 = none
+    u32 group;              // pool offset of the group (class / DLL / library), 0 = none
+    bool lib;               // a function named by a library signature (FN_SIG)
 };
 }  // namespace
 
@@ -59,6 +62,17 @@ static const char* pretty(const char* name, char* buf, u32 cap) {
     return name;
 }
 
+// The signature match at a function start (sig_hits are sorted by rva), or null.
+static const SigHit* sig_hit_at(const Analysis* a, Rva rva) {
+    u32 lo = 0, hi = a->sig_hit_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (a->sig_hits[mid].rva < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < a->sig_hit_count && a->sig_hits[lo].rva == rva ? &a->sig_hits[lo] : nullptr;
+}
+
 static void rebuild(const Session* s) {
     s_t.pool.count = 0;
     vec_push(&s_t.pool, '\0');          // offset 0 = ""
@@ -69,7 +83,15 @@ static void rebuild(const Session* s) {
     for (u32 f = 0; f < a->func_count; ++f) {
         const char* raw = db_func_name(&s->db, a, f, name, sizeof(name));
         const char* n = pretty(raw, dem, sizeof(dem));
-        vec_push(&s_t.items[SC_FUNCTIONS], SymItem{ a->funcs[f].start, add_str(n), 0 });
+        const bool lib = (a->funcs[f].flags & FN_SIG) != 0;
+        const u32 name_off = add_str(n);
+        vec_push(&s_t.items[SC_FUNCTIONS], SymItem{ a->funcs[f].start, name_off, 0, lib });
+        if (lib) {
+            const SigHit* h = sig_hit_at(a, a->funcs[f].start);
+            u32 len;
+            const char* lib = sig_lib_name(h ? h->lib : nullptr, &len);
+            vec_push(&s_t.items[SC_LIBRARY], SymItem{ a->funcs[f].start, name_off, add_str(lib, len), true });
+        }
         // Class::method (outside template arguments): grouped under the class.
         int depth = 0;
         const char* last = nullptr;
@@ -80,26 +102,27 @@ static void rebuild(const Session* s) {
         }
         if (last && last > n) {
             const u32 cls = add_str(n, (u32)(last - n));
-            vec_push(&s_t.items[SC_CLASSES], SymItem{ a->funcs[f].start, add_str(last + 2), cls });
+            vec_push(&s_t.items[SC_CLASSES], SymItem{ a->funcs[f].start, add_str(last + 2), cls, lib });
         }
     }
     for (u32 i = 0; i < img->import_count; ++i) {
         const Import& im = img->imports[i];
         char ord[32];
         snprintf(ord, sizeof(ord), "#%u", im.ordinal);
-        vec_push(&s_t.items[SC_IMPORTS], SymItem{ im.iat, add_str(im.name ? im.name : ord), add_str(im.dll ? im.dll : "?") });
+        vec_push(&s_t.items[SC_IMPORTS], SymItem{ im.iat, add_str(im.name ? im.name : ord), add_str(im.dll ? im.dll : "?"), false });
     }
     for (u32 i = 0; i < img->export_count; ++i) {
         const Export& e = img->exports[i];
         if (e.rva == RVA_NONE) continue;
         char ord[32];
         snprintf(ord, sizeof(ord), "#%u", e.ordinal);
-        vec_push(&s_t.items[SC_EXPORTS], SymItem{ e.rva, add_str(e.name ? pretty(e.name, dem, sizeof(dem)) : ord), 0 });
+        vec_push(&s_t.items[SC_EXPORTS], SymItem{ e.rva, add_str(e.name ? pretty(e.name, dem, sizeof(dem)) : ord), 0, false });
     }
     const Vec<UserRec>& un = s->db.tables[UT_NAME];
     for (u32 i = 0; i < un.count; ++i)
-        if (an_func_at(a, un.data[i].rva) == NONE) vec_push(&s_t.items[SC_LABELS], SymItem{ un.data[i].rva, add_str(db_str(&s->db, un.data[i].v0)), 0 });
+        if (an_func_at(a, un.data[i].rva) == NONE) vec_push(&s_t.items[SC_LABELS], SymItem{ un.data[i].rva, add_str(db_str(&s->db, un.data[i].v0)), 0, false });
     if (s_t.items[SC_CLASSES].count) qsort(s_t.items[SC_CLASSES].data, s_t.items[SC_CLASSES].count, sizeof(SymItem), cmp_grouped);
+    if (s_t.items[SC_LIBRARY].count) qsort(s_t.items[SC_LIBRARY].data, s_t.items[SC_LIBRARY].count, sizeof(SymItem), cmp_grouped);
     s_t.shown_valid = false;
 }
 
@@ -120,7 +143,9 @@ static void leaf(const SymItem& it, u32 id) {
     ImGui::PushID((int)id);
     char label[300];
     snprintf(label, sizeof(label), "%s", str_at(it.name));
+    if (it.lib) ImGui::PushStyleColor(ImGuiCol_Text, g_syn.import);
     if (ImGui::Selectable(label)) ui_navigate(it.rva);
+    if (it.lib) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) listing_preview_tooltip(it.rva);
     ImGui::PopID();
 }
@@ -174,7 +199,7 @@ void symtree_view_draw() {
             if (!ImGui::TreeNode(label)) continue;
             if (c == SC_IMPORTS) {      // imports are in DLL order already
                 grouped(c, filtering && s_t.shown[c].count < 200);
-            } else if (c == SC_CLASSES) {
+            } else if (c == SC_CLASSES || c == SC_LIBRARY) {
                 grouped(c, filtering && s_t.shown[c].count < 200);
             } else {
                 flat(c);

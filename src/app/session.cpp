@@ -240,6 +240,7 @@ void session_close(Session* s) {
     s->lix = nullptr;
     vec_free(&s->applied);
     vec_free(&s->memmap_applied);
+    vec_free(&s->expanded);
     s->patch_version = 0;
     if (s->loaded) {
         ctx_free(&s->ctx);          // not owned: frees the name index only
@@ -270,6 +271,7 @@ bool session_poll(Session* s) {
     s->an = &g->an;
     s->lix = &g->lix;
     s->lix->db = &s->db;
+    s->lix->expanded = &s->expanded;
     listing_recount(s->lix);        // user labels / comments / defines (the worker counted without them)
     s->ctx.an = s->an;
     s->ctx.names_ok = false;

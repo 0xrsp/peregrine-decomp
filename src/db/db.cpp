@@ -31,7 +31,7 @@ void db_bind(Database* db, const Program* p) {
 
 const char* table_name(u8 table) {
     static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype", "patch",
-                                                 "memmap", "type", "datatype", "equate", "varname" };
+                                                 "memmap", "type", "datatype", "equate", "varname", "stackvar" };
     return table < UT_COUNT ? names[table] : "?";
 }
 
@@ -261,6 +261,21 @@ bool db_set_record(Database* db, u8 table, Rva rva, u32 sub, const char* text, u
     if (!text || !text[0]) return db_record(db, group, table, rva, sub, false, 0, 0, src);
     const u32 off = strpool_intern(&db->pool, text);
     return off && db_record(db, group, table, rva, sub, true, off, 0, src);
+}
+
+bool db_set_stack_var(Database* db, Rva func, i32 offset, const char* name, const char* type, u8 src) {
+    if ((name && name[0] && (!valid_text(name, false) || strlen(name) > 255)) || (type && !valid_text(type, false) && !valid_text(type, true)))
+        return false;
+    const u32 group = begin_edit(db);
+    const bool has = (name && name[0]) || (type && type[0]);
+    if (!has) return db_record(db, group, UT_STACKVAR, func, (u32)offset, false, 0, 0, src);
+    const u32 n = name && name[0] ? strpool_intern(&db->pool, name) : 0;
+    const u32 t = type && type[0] ? strpool_intern(&db->pool, type) : 0;
+    return db_record(db, group, UT_STACKVAR, func, (u32)offset, true, n, t, src);
+}
+
+const UserRec* db_stack_var(const Database* db, Rva func, i32 offset) {
+    return db->tables[UT_STACKVAR].count ? db_find(db, UT_STACKVAR, func, (u32)offset) : nullptr;
 }
 
 bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 len, u8 src) {

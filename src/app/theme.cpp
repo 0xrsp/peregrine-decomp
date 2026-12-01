@@ -146,6 +146,7 @@ static Syntax make_syntax(const Palette& p, bool dark) {
     y.highlight_bg = u(mix(p.card, p.warn, dark ? 0.32f : 0.30f));
     y.token_bg = u(mix(p.card, p.warn, dark ? 0.55f : 0.50f));
     y.rule = u(p.outline_variant);
+    y.patch = u(p.error);
     y.ov_code = u(mix(s(5), p.card, 0.15f));
     y.ov_data = u(mix(s(2), p.card, 0.15f));
     y.ov_string = u(mix(s(4), p.card, 0.15f));

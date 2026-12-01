@@ -11,8 +11,17 @@ void views_close_all();
 bool views_poll();                          // between frames: adopt finished analyses; true when one was adopted
 bool views_busy();                          // some file is being analyzed
 bool views_take_open_dialog();              // true once after File > Open (the shell runs the OS dialog)
-bool views_take_diff_dialog();              // true once after File > Diff with... (the shell asks for the other file)
-void views_diff_with(const wchar_t* path);  // diff the current file with `path`
+// Other file dialogs (Diff with, Open as, Export, Import symbols, ...): the shell asks views which one was requested,
+// runs it with this spec and hands back the path.
+struct FileDialogSpec {
+    const wchar_t* title;
+    const wchar_t* filter;      // OPENFILENAME filter (double-NUL terminated)
+    const wchar_t* ext;         // default extension for save dialogs, or null
+    bool save;
+};
+u8 views_take_file_dialog();                // FileDialogKind (app/ui.h), 0 = none
+const FileDialogSpec* views_file_dialog_spec(u8 kind);
+void views_file_chosen(u8 kind, const wchar_t* path);
 bool views_take_title_dirty();              // true once after the current file changed (the shell sets the title)
 const char* views_title();                  // current file name (UTF-8), or null
 void views_zoom(int dir);                   // +1 / -1 step, 0 = reset (also Ctrl+Wheel from the shell)
@@ -20,7 +29,8 @@ void views_save_settings();                 // copy view state into g_settings (
 
 // Dev: scripted input for testing (--keys "Ctrl+End @ G type:main Enter @", --state-out, --exit). Tokens: key
 // chords, "@" (state line), "wait" / "wait:N" (frames), "type:<text>", "open:<path>", "mouse:<x>,<y>", "click",
-// "dclick", "wheel:<n>", "theme:<id>", "diff:<path>", "shot:<file.png>" (PrintWindow capture of the app window).
+// "dclick", "wheel:<n>", "theme:<id>", "diff:<path>", "search:<b|t|r|i|p|n|s>:<query>", "asm:<text>", "file:<kind>:<path>",
+// "shot:<file.png>" (PrintWindow capture of the app window); "%20" in a payload is a space.
 void views_script(const char* keys, const char* state_out, bool exit_when_done);
 bool views_script_running();                // the shell keeps rendering frames while true
 const wchar_t* views_take_shot();           // a "shot:" token asks the shell for a capture after this frame

@@ -644,6 +644,17 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   After the dev merge (2026-12-01): the M5 graph panels and the M3 database are wired into this structure (see M3
   and M5). Not done: data typing beyond pointers / strings / user data arrays (structs: M6), hex editing (M11),
   rebindable keys.
+  GUI wave 3 (2026-12-01): Search panel (`app/search_ui.cpp` over `search/`: bytes / text / regex / immediates /
+  instruction patterns / names / strings, scope + case, 1000-hit pages, `Alt+B` / `Alt+T` / `Alt+I`, `F3` / `Ctrl+F3`);
+  patching (`app/patch_ui.cpp`: assemble `Ctrl+Alt+A`, NOP `Ctrl+Alt+N`, invert / always / never jump from the listing's
+  right-click menu, hex editing, revert `Ctrl+Alt+R`; bytes as `UT_PATCH` database records written into the image by
+  `session_sync_patches` + re-analysis; patched bytes red in listing and hex; File > Export > Patched file through
+  `patch_write_file`); File > Export listing / JSON / BinExport2 and Import symbols (`db_set_names`, one undo step);
+  Open as dialog (format / arch / base / entry / member, raw defaults, `raw_guess_base`), offered when a file doesn't
+  open; Members panel (containers, UEFI, fat slices; members open as tabs with `LoadOptions.member`, one `.pgdb` per
+  member); Memory map panel (`memmap_*`, re-analysis; not saved yet); Symbols tree (`Ctrl+Alt+S`; demangled classes);
+  Summary PE extras (`pe_extra_parse`); graph panels on user names. Not done: memory map edits in the database,
+  patches applied by the CLI / MCP side (they only read the `UT_PATCH` records), search over the decompiler output.
 - **M3 — Database, annotations, MCP**: string pool + user tables + undo / redo log, `.pgdb` save / load,
   rename / labels / comments / bookmarks / tags, define code / data / string / undefine / create / delete
   function, re-analysis that keeps user edits, symbol tree, command table + palette, JSON reader / writer,
@@ -1224,6 +1235,12 @@ the main commands; new rows can add a `GOLDEN[]` line.
   patching. Diff (File > Diff with...) re-opens and re-analyses both files on its own worker, so a `DiffResult`
   never points into a session generation that re-analysis may free.
 - 2026-12-01 — Dev script runs never auto-save databases (they open fixtures next to the build); `Ctrl+S` still saves.
+
+- 2026-12-01 — Byte patches are a user table (`UT_PATCH`: one record per byte, v0 new, v1 the file's original;
+  `db_patch_bytes` / `db_revert_patch` are one undo step each). The GUI writes them into its image copy and re-runs
+  the analysis whenever the table changes (also after undo or an agent edit); exports build a `PatchSet` from the
+  records. `.pgdb` files without the table load as before; old readers skip it.
+- 2026-12-01 — GUI hotkey scopes are `KeyScope` / `KS_*` (search/ has `SearchScope` with `SCOPE_*`).
 
 ## 13. Open questions
 

@@ -12,6 +12,7 @@ struct CallCtx {
     PirFunc* f;
     u32* pos;                       // op -> index in its block
     u32* prev_call;                 // op -> index of the previous call in its block, NONE if none
+    u32 nops;                       // ops when the pass began (ops added later have no position)
 };
 }  // namespace
 
@@ -25,6 +26,22 @@ static bool forwarded(PirFunc* f, const PirOp* d) {
     return (d->kind == P_ZEXT || d->kind == P_INSERT) && !real_def(f, d->src[d->kind == P_INSERT ? 1 : 0]);
 }
 
+// Every path defines `v` (a phi's sources through further phis): no function input, no value clobbered by a call.
+static bool defined_on_all_paths(PirFunc* f, u32 v, u32* seen, u32* nseen) {
+    if (pir_is_const(f, v)) return true;
+    const PirOp* d = pir_def(f, v);
+    if (!d || !real_def(f, v) || forwarded(f, d)) return false;
+    if (d->kind != P_PHI) return true;
+    for (u32 i = 0; i < *nseen; ++i)
+        if (seen[i] == v) return true;      // around a loop: the other sources decide
+    if (*nseen >= 16) return false;
+    seen[(*nseen)++] = v;
+    const u32* s = pir_srcs(f, d);
+    for (u32 i = 0; i < d->nsrc; ++i)
+        if (!defined_on_all_paths(f, s[i], seen, nseen)) return false;
+    return true;
+}
+
 static bool fresh(CallCtx* x, u32 v, u32 call) {
     PirFunc* f = x->f;
     const PirOp* d = pir_def(f, v);
@@ -32,16 +49,70 @@ static bool fresh(CallCtx* x, u32 v, u32 call) {
     const PirOp& c = f->ops.data[call];
     if (d->kind == P_PHI) {
         if (d->block == c.block && x->prev_call[call] != NONE) return false;
-        const u32* s = pir_srcs(f, d);
-        for (u32 i = 0; i < d->nsrc; ++i) {
-            if (s[i] == v || pir_is_const(f, s[i])) continue;
-            if (!real_def(f, s[i]) || forwarded(f, pir_def(f, s[i]))) return false;
-        }
-        return true;
+        u32 seen[16], nseen = 0;
+        return defined_on_all_paths(f, v, seen, &nseen);
     }
     // same block: the lifter's write mask already said no; earlier blocks count when no call came in between
     if (d->block == c.block || x->prev_call[call] != NONE) return false;
     return !forwarded(f, d);
+}
+
+// `v` (or its low part) is an operand of arithmetic in the call's block before the call: a shift count, a key.
+static bool consumed_before(CallCtx* x, u32 v, u32 call) {
+    PirFunc* f = x->f;
+    u32 set[8], n = 0;
+    set[n++] = v;
+    if (const PirOp* d = pir_def(f, v))
+        if (d->kind == P_ZEXT || d->kind == P_COPY) set[n++] = d->src[0];
+    const PirOp& c = f->ops.data[call];
+    const PirBlock& B = f->blocks.data[c.block];
+    for (u32 k = 0; k < x->pos[call]; ++k) {
+        const PirOp& o = f->ops.data[f->order.data[B.first + k]];
+        if (o.flags & OPF_DEAD) continue;
+        const u32* s = pir_srcs(f, &o);
+        bool uses = false;
+        for (u32 i = 0; i < o.nsrc && !uses; ++i)
+            for (u32 j = 0; j < n; ++j)
+                if (s[i] == set[j]) uses = true;
+        if (!uses) continue;
+        if (o.kind == P_TRUNC || o.kind == P_ZEXT || o.kind == P_COPY) {
+            if (n < 8 && o.dst != NONE) set[n++] = o.dst;
+        } else if (o.kind >= P_SUB && o.kind <= P_ROR) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// `v` or a phi source of it is computed in the call's block after the call (reaching the call around a loop).
+static bool defined_after(CallCtx* x, u32 v, u32 call, u32* seen, u32* nseen) {
+    PirFunc* f = x->f;
+    const u32 di = v < f->vals.count ? f->vals.data[v].def : NONE;
+    if (di == NONE || di >= x->nops) return false;
+    const PirOp& d = f->ops.data[di];
+    if (d.block == f->ops.data[call].block && x->pos[di] > x->pos[call]) return true;
+    if (d.kind != P_PHI) return false;
+    for (u32 i = 0; i < *nseen; ++i)
+        if (seen[i] == v) return false;
+    if (*nseen >= 16) return false;
+    seen[(*nseen)++] = v;
+    const u32* s = pir_srcs(f, &d);
+    for (u32 i = 0; i < d.nsrc; ++i)
+        if (defined_after(x, s[i], call, seen, nseen)) return true;
+    return false;
+}
+
+static u32 strip_copies(PirFunc* f, u32 v) {
+    for (u32 k = 0; k < 8; ++k) {
+        const PirOp* d = pir_def(f, v);
+        if (!d || !(d->kind == P_COPY || (d->kind == P_ZEXT && vsz(f, d->src[0]) == vsz(f, v)))) break;
+        v = d->src[0];
+    }
+    return v;
+}
+
+static bool same_value(PirFunc* f, u32 a, u32 b) {
+    return a != NONE && b != NONE && !pir_is_const(f, a) && strip_copies(f, a) == strip_copies(f, b);
 }
 
 static Rva target_rva(PirFunc* f, u32 target) {
@@ -134,7 +205,7 @@ static u32 scalar_arg(PirFunc* f, u32 call, u32 v, bool flt) {
 
 void pir_prune_calls(PirFunc* f) {
     const u32 n = f->ops.count;
-    CallCtx x = { f, (u32*)malloc(sizeof(u32) * (n + 1)), (u32*)malloc(sizeof(u32) * (n + 1)) };
+    CallCtx x = { f, (u32*)malloc(sizeof(u32) * (n + 1)), (u32*)malloc(sizeof(u32) * (n + 1)), n };
     if (!x.pos || !x.prev_call) { free(x.pos); free(x.prev_call); return; }
     for (u32 b = 0; b < f->blocks.count; ++b) {
         const PirBlock& B = f->blocks.data[b];
@@ -186,7 +257,18 @@ void pir_prune_calls(PirFunc* f) {
         // in an earlier block when this is the block's first call
         const u64 mask = call_mask[oi];
         const u64 cross = x.prev_call[oi] == NONE && op->block < nb ? blk_in[op->block] : 0;
-        auto set_up = [&](u32 reg, u32 v) {
+        // Unknown callees need more: a value from an earlier block that this block consumes before the call was computed
+        // for that (the rotate count and key of a CRT pointer decode in front of the indirect call), and one computed
+        // after this very call that reaches it again around a loop belongs to the code after the call.
+        // The call target itself (`call r8`) is no argument either.
+        auto other_use = [&](u32 reg, u32 v) {
+            if (same_value(f, v, pir_srcs(f, &f->ops.data[oi])[0])) return true;
+            if ((mask >> reg) & 1) return false;
+            u32 seen[16], nseen = 0;
+            return consumed_before(&x, v, oi) || defined_after(&x, v, oi, seen, &nseen);
+        };
+        auto set_up = [&](u32 reg, u32 v, bool unknown = false) {
+            if (unknown && other_use(reg, v)) return false;
             if ((mask >> reg) & 1) return true;
             if (((cross >> reg) & 1) && !pir_is_const(f, v) && !maybe_clobbered(f, v, 0)) return true;
             return fresh(&x, v, oi);
@@ -235,8 +317,18 @@ void pir_prune_calls(PirFunc* f) {
         const u32* s = pir_srcs(f, op);
         for (u32 i = 0; i < total; ++i) src[i] = s[i];
         bool fi[8] = {}, ff[8] = {};
-        for (u32 i = 0; i < nint && i < 8; ++i) fi[i] = set_up(cc->int_args[i], src[2 + i]);
+        for (u32 i = 0; i < nint && i < 8; ++i) fi[i] = set_up(cc->int_args[i], src[2 + i], true);
         for (u32 i = 0; i < nflt && i < 8; ++i) ff[i] = set_up(cc->float_args[i], src[2 + nint + i]);
+        // arguments are set up in order: a register shown to hold something else ends them (a later one set up is a
+        // temporary too, the gap would print the target or a shift count as an argument)
+        for (u32 i = 0; i < nint && i < 8; ++i) {
+            if (!other_use(cc->int_args[i], src[2 + i])) continue;
+            for (u32 k = i; k < 8; ++k) {
+                fi[k] = false;
+                if (cc->positional) ff[k] = false;
+            }
+            break;
+        }
         u32 kstk = trim_saved(f, src, 2 + nint + nflt, nstk, 0);
         u32 m = 0;
         nargs[m++] = src[0];
@@ -293,7 +385,9 @@ static bool computed(PirFunc* f, u32 v, u32 depth, u32 self_loc) {
         if (!pir_is_int(f, t) || !f->dc) return false;
         const Rva rva = image_rva(&f->prog->img, f->vals.data[t].c);
         DecompProto p;
-        if (decomp_proto(f->dc, rva, &p) && p.ret != RET_UNKNOWN) return p.ret != RET_VOID;
+        // the output of the register the prototype returns in (an int result leaves xmm0 clobbered)
+        if (decomp_proto(f->dc, rva, &p) && p.ret != RET_UNKNOWN)
+            return d->aux == CO_FLOAT ? p.ret == RET_FLOAT : d->aux == CO_X87 ? p.ret == RET_X87 : p.ret == RET_INT;
         const u32 fn = rva != RVA_NONE ? an_func_at(f->an, rva) : NONE;
         if (fn == NONE) return false;
         const FuncSummary* s = decomp_summary(f->dc, fn);
@@ -382,8 +476,9 @@ void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
         for (u32 i = 0; i < f->ops.count; ++i) {
             const PirOp& op = f->ops.data[i];
             if (op.kind != P_RET || (op.flags & OPF_DEAD) || op.nsrc < 3) continue;
-            ic |= computed(f, op.src[0], 0, iloc);
-            fc |= op.src[1] != NONE && computed(f, op.src[1], 0, floc);
+            // (aux: the register only kept its value through a call, see lift_ret)
+            ic |= !(op.aux & 1) && computed(f, op.src[0], 0, iloc);
+            fc |= !(op.aux & 2) && op.src[1] != NONE && computed(f, op.src[1], 0, floc);
             xc |= op.src[2] != NONE;
         }
         kind = xc ? RET_X87 : ic ? RET_INT : fc ? RET_FLOAT : RET_VOID;

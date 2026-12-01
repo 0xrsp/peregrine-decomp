@@ -64,6 +64,7 @@ static void infer(Decompiler* d, u32 func) {
     Decompiler* nd = (Decompiler*)calloc(1, sizeof(Decompiler));
     if (nd && decomp_init(nd, d->an, &d->opt)) {
         nd->nest = d->nest + 1;
+        decomp_borrow_summaries(nd, d);
         DecompOut out = {};
         decomp_function(nd, func, 0, &out);
         decomp_out_free(&out);

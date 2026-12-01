@@ -817,6 +817,14 @@ static void assign_vars(OutState* O) {
     DecompProto proto;
     const bool has_proto = decomp_proto(O->dc, f->an->funcs[f->func].start, &proto) && proto.nargs != 0xFF;
     if (has_proto && proto.nargs <= 32 && proto.nargs > O->nparams) O->nparams = proto.nargs;
+    // Win64: the registers the callers pass (the summary they use) are parameters even when only dead code reads them
+    // (`mov [rsp+10h], dl` read by a filter funclet, debugger notification stores), so call sites and the signature
+    // agree; variadic functions keep their own count.
+    const FuncSummary* sum = f->cc->positional && !has_proto ? decomp_summary(O->dc, f->func) : nullptr;
+    if (sum && sum->state == 2 && !sum->variadic) {
+        const u32 want = sum->stack_args ? f->cc->int_arg_count + sum->stack_args : sum->int_args;
+        if (want > O->nparams && want <= 32) O->nparams = want;
+    }
     // Debug-info names (PDB): parameters in declaration order, locals by their stack slot.
     DebugVar dv[64];
     u32 ndv = decomp_debug_vars(O->dc, f->an->funcs[f->func].start, dv, 64);
@@ -828,7 +836,10 @@ static void assign_vars(OutState* O) {
         if (has_proto && i < 16 && proto.arg_names[i]) snprintf(buf, sizeof(buf), "%s", proto.arg_names[i]);
         else if (i < ndv_params && dv[i].name[0]) snprintf(buf, sizeof(buf), "%s", dv[i].name);
         else snprintf(buf, sizeof(buf), "a%u", i + 1);
-        const u32 size = pv[i] != NONE ? psize[i] : (has_proto && i < 16 && proto.arg_size[i] ? proto.arg_size[i] : f->ptr);
+        const u32 size = pv[i] != NONE                                ? psize[i]
+                         : has_proto && i < 16 && proto.arg_size[i]  ? proto.arg_size[i]
+                         : sum && i < 6 && sum->int_width[i]         ? sum->int_width[i]
+                                                                     : f->ptr;
         char key[16];
         snprintf(key, sizeof(key), "p%u", i);
         const u32 var = new_var(O, buf, size, VK_PARAM, key);
@@ -3105,6 +3116,7 @@ static bool inline_funclet(OutState* O, Rva h) {
     DecompOut fo = {};
     if (decomp_init(nd, a, &O->dc->opt)) {
         nd->nest = O->dc->nest + 1;
+        decomp_borrow_summaries(nd, O->dc);
         ok = decomp_function(nd, fn, 0, &fo);
     }
     // body = the lines between the function's opening "{" line and its closing "}" line
@@ -4088,6 +4100,7 @@ static bool args_ok(OutState* O, const DcInlineBody* b, const u32* args, u32 n, 
             continue;
         }
         if (!uses) {
+            if (b->forward && k < b->nparams) return false;   // a wrapper ignoring what it is passed: keep the call
             if (!ti.side) continue;
             if (!stmt) return false;
             bind[k] = 2;

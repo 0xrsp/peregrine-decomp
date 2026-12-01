@@ -1752,6 +1752,38 @@ the main commands; new rows can add a `GOLDEN[]` line.
   All on `DFO_GOTO` (`--no-fold` keeps the address order). Fixed on the way: declaration placement could put a
   declaration between an if and its else (the printer then dropped the else and its code), and dropping code after a
   path end removed loops / blocks holding a targeted label.
+- 2026-12-01 — Call boundaries, round two (deadlock.exe: direct calls whose argument count differs from the callee's
+  signature 172 -> 17, the rest variadic callees printed without `...` and one summary over-approximation; 10 indirect
+  calls with guessed arguments fixed, 35 / 35 format-string calls match their conversions before and after).
+  Summaries: the 4-level recursion limit cached summaries computed without their deeper callees, so jmp wrapper chains
+  lost their arguments depending on which function was decompiled first (export vs single decompile differed). Now the
+  outermost request first summarizes the callees it reaches deepest first (explicit walk over the call / jump xrefs,
+  at most 2048 per walk; a callee still missing then is on a call cycle = unknown), and nested decompilers (inlining,
+  funclets, interprocedural types) borrow their parent's summaries (`decomp_borrow_summaries`): export 1.65 -> 1.1 s,
+  a first decompile in mshtml.dll 2.5-4.1 -> 2.0-2.8 s. Summaries also count: stack arguments a tail jump passes on in
+  place (`jmp [__imp_MultiByteToWideChar]`: the stores before calls of the wrapper were dropped), conditional tail
+  calls (`js _flsbuf` reads r8), byte lanes (`mov r8b, x` then a callee or instruction reading only the byte is no
+  input; `or r, -1` / `and r, 0` read nothing), and `written`: the registers any path may write, callees included
+  (indirect / unknown callees: all volatile ones; unresolved jumps: all). Call sites keep volatile registers the callee
+  never writes (MSVC LTCG: x86 edx across `_SEH_prolog4`, rax across `_NLG_Notify`; x86 kernel32 `(int)(v >> 32)`
+  reads 210 -> 135); a return register that only survived such a call is no evidence of a return value (`P_RET.aux`).
+  Win64 calls with summary stack arguments pass all four register positions first; a function's own signature takes
+  the summary's parameter count when only dead code reads a register (home-slot stores, filter funclets), so callers
+  and signature agree; a forwarding wrapper ignoring a parameter is no longer inlined (the arguments would vanish).
+  Variadic detection: the address of a home slot is va_start only past a named argument and when every register from
+  there on is stored to its home slot and read nowhere else (`&a4`, MSVC buffers in the home space were variadic);
+  callers of a variadic callee only need its named registers. Unknown (indirect) callees: a register consumed by
+  arithmetic in the call's block before the call (rotate count / key of a CRT pointer decode), computed after this
+  very call and reaching it around a loop, or holding the target itself is no argument and ends the argument list;
+  phi sources are checked through nested phis; `mov r8, [__guard_dispatch_icall_fptr]; call r8` is the CFG dispatch.
+  x86: a non-push store at or above the frame bottom (after the prologue) is no argument of a call whose arguments
+  were pushed below it (callb_spill: 4 -> 2 arguments). Prototype returns: an int prototype leaves xmm0 clobbered (a
+  `double` return came from an import's float output). ldmxcsr / stmxcsr are effects (`_mm_setcsr` was dropped as an
+  unused value). Fixture `callb2.c` (naked asm, x64 / x86), tests `test_decomp_callb2.cpp` (incl. decompiling every
+  function forwards and backwards gives the same text). Left: variadic signatures print the spilled registers as
+  parameters instead of `...`; SysV x64 va_start (register save area) still defaults to one named argument; a callee
+  reading a register only on paths its callers never take (summary over-approximation, the caller trims the undefined
+  trailing argument); positions a callee does not read are filled with whatever the register holds.
 
 ## 13. Open questions
 

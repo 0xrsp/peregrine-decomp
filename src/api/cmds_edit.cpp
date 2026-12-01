@@ -4,6 +4,8 @@
 #include "db/db_types.h"
 #include "api/api.h"
 #include <windows.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -274,6 +276,45 @@ static const CmdDesc s_proto = { "set_function_type", "set_proto", "Set a functi
                                  "type; names from the program's types and the bundled libraries); undoable", CG_EDIT, CMD_ARGS(s_proto_args), CMD_MUTATES, cmd_proto };
 CMD_REGISTER(s_proto);
 
+// ---- stack variables ----
+
+static const ArgDesc s_stack_var_args[] = {
+    { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Function (start, name or any address inside)" },
+    { "offset", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "Frame offset from the entry stack pointer (-0x28, 8, ...)" },
+    { "name", ARG_STRING, ARGF_POSITIONAL, "Variable name (empty: none)" },
+    { "type", ARG_STRING, 0, "C type text (int, char[16], struct _GUID *, ...)" },
+};
+
+static bool cmd_stack_var(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    Rva rva;
+    if (!arg_addr(ctx, args, "address", &rva, o)) return false;
+    u32 f = an_func_at(ctx->an, rva);
+    if (f == NONE) f = an_func_containing(ctx->an, rva);
+    if (f == NONE) return out_error(o, "no function contains %016llX", (unsigned long long)ctx_va(ctx, rva));
+    const char* off_text = arg_str(args, "offset", "");
+    char* end = nullptr;
+    const long long off = strtoll(off_text, &end, 0);
+    if (!off_text[0] || (end && *end) || off < INT32_MIN || off > INT32_MAX) return out_error(o, "bad offset '%s'", off_text);
+    const char* name = arg_str(args, "name", "");
+    const char* type = arg_str(args, "type", "");
+    if (type[0]) {
+        char terr[256];
+        if (!db_parse_type(ctx->db, type, terr, sizeof(terr))) return out_error(o, "bad type: %s", terr);
+    }
+    const Rva start = ctx->an->funcs[f].start;
+    if (!db_set_stack_var(ctx->db, start, (i32)off, name, type, ctx->source)) return edit_failed(o);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "stack variable %+lld of %016llX %s", off, (unsigned long long)ctx_va(ctx, start),
+             name[0] || type[0] ? "set" : "removed");
+    done(o, msg);
+    return true;
+}
+
+static const CmdDesc s_stack_var = { "set_stack_var", "stack_var", "Name and type a stack frame slot of a function (offsets as "
+                                     "get_frame shows them; empty name and type: remove); undoable", CG_EDIT,
+                                     CMD_ARGS(s_stack_var_args), CMD_MUTATES, cmd_stack_var };
+CMD_REGISTER(s_stack_var);
+
 // ---- undo / redo / history ----
 
 // "name at 0x...: old -> new" for one op.
@@ -282,6 +323,7 @@ static void describe_op(CmdCtx* ctx, const Op& op, bool reverse, char* buf, u32 
     auto value = [&](bool has, u32 v0, u32 v1, char* out, u32 n) {
         if (!has) { snprintf(out, n, "(none)"); return; }
         switch (op.table) {
+            case UT_STACKVAR: snprintf(out, n, "%s %s", v0 ? db_str(db, v0) : "", v1 ? db_str(db, v1) : ""); break;
             case UT_NAME: case UT_COMMENT: case UT_PROTO: case UT_TYPE: case UT_DATATYPE: case UT_EQUATE:
                 snprintf(out, n, "\"%.120s\"", db_str(db, v0)); break;
             case UT_BOOKMARK: snprintf(out, n, "bookmark \"%.120s\"", db_str(db, v0)); break;
@@ -418,6 +460,9 @@ static bool cmd_annotations(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             const UserRec& r = tab.data[i];
             char text[300];
             switch (t) {
+                case UT_STACKVAR:
+                    snprintf(text, sizeof(text), "%+d: %s %s", (i32)r.sub, r.v0 ? db_str(db, r.v0) : "", r.v1 ? db_str(db, r.v1) : "");
+                    break;
                 case UT_NAME: case UT_PROTO: case UT_BOOKMARK: case UT_TYPE: case UT_DATATYPE: case UT_EQUATE:
                     snprintf(text, sizeof(text), "%s", db_str(db, r.v0)); break;
                 case UT_COMMENT: snprintf(text, sizeof(text), "[%s] %s", comment_kind_name((u8)r.sub), db_str(db, r.v0)); break;

@@ -29,16 +29,18 @@ enum ListingLineKind : u8 {
     // Item lines: one per item, the line a cursor sits on.
     LK_INSN, LK_STRING, LK_PTR, LK_IMPORT, LK_BYTES, LK_DUP, LK_UNINIT,
     LK_DATA,                // user-defined data (sub: element size 1 / 2 / 4 / 8)
+    LK_TYPED,               // data with an applied type (db_type_at): one line, its fields follow when expanded
+    LK_FIELD,               // a field of the typed item above (LsLine.field = db_data_lines index), not an item line
     LK_COUNT
 };
-inline bool lk_is_item(u8 kind) { return kind >= LK_INSN; }
+inline bool lk_is_item(u8 kind) { return kind >= LK_INSN && kind != LK_FIELD; }
 
 struct LsLine {
     Rva rva;                // the item's start
     u32 size;               // the item's size in bytes
     u8 kind;                // ListingLineKind
     u8 sub;                 // LK_XREF: xref index; LK_COMMENT: line; LK_DATA: element size; others 0
-    u16 pad;
+    u16 field;              // LK_FIELD: index into the item's db_data_lines
 };
 
 struct ListingRange {       // one segment's bytes, clipped to the image; sorted, never overlapping
@@ -55,7 +57,8 @@ struct ListingChunk {
 };
 
 constexpr u32 LISTING_CHUNK_LINES = 256;
-constexpr u32 LISTING_ITEM_MAX_LINES = 24;
+constexpr u32 LISTING_FIELD_LINES = 200;          // fields shown of an expanded typed item
+constexpr u32 LISTING_ITEM_MAX_LINES = 24 + LISTING_FIELD_LINES;
 constexpr u32 LISTING_COMMENT_LINES = 4;        // lines shown of a multi-line pre / function comment
 constexpr u32 LISTING_CHUNK_MAX = LISTING_CHUNK_LINES + LISTING_ITEM_MAX_LINES;
 constexpr u32 LISTING_CACHE = 16;
@@ -77,6 +80,7 @@ struct ListingCacheEntry {
 struct ListingIndex {
     const Analysis* an;
     const Database* db;     // user edits (UI thread), null while building on the worker
+    const Vec<Rva>* expanded;   // typed items whose fields are shown (UI state), may be null
     u32 db_version;         // db->version the chunks were counted with
     Arena arena;
     ListingRange* ranges; u32 range_count;
@@ -124,7 +128,8 @@ struct LsTok {
     u16 start, len;         // in LsLineText.text
     u8 kind;                // LsTokKind
     u8 family;              // registers: same family = same register (rax / eax / ax / al); 0 = compare text
-    u16 pad;
+    u8 operand;             // instruction tokens: operand index (0 = first), 0xFF = mnemonic / not an operand
+    u8 equate;              // an LT_NUM shown with its equate name
     Rva ref;                // address the token names (names, addresses, xref sources), RVA_NONE otherwise
 };
 
@@ -141,9 +146,12 @@ struct LsLineText {
 
 struct ListingFormat {
     bool show_bytes;        // opcode bytes column
+    bool no_equates;        // numbers as numbers (the equate picker reads the values)
 };
 
 void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* fmt, LsLineText* out);
+// Value of the number in operand `operand` of the instruction at `insn` as the listing shows it (false: none).
+bool listing_operand_value(ListingIndex* ix, Rva insn, u8 operand, u64* value);
 // Register family of a register name (1..), or 0 when it isn't a general / vector register.
 u8 listing_reg_family(const char* s, u32 len);
 // Address -> name for previews / hover: same names the listing prints.

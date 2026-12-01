@@ -1,6 +1,8 @@
 // Decompiler and IL panels (M7, decomp/decomp.h). One worker thread owns a Decompiler (one per thread) and decompiles
 // the function under the active listing's cursor; results (C tokens + the three IL levels) are cached per
-// (analysis, function). Before the UI frees a generation, g_before_free_analysis waits for the worker to let go.
+// (analysis, function, type edits). Before the UI frees a generation, g_before_free_analysis waits for the worker to
+// let go. Prototypes come from the session's database (db_decomp_proto): the UI thread holds the database lock
+// (ui_db_lock) except while it waits for messages / vsync, and the worker takes it for each prototype lookup.
 //
 // Decompiler panel: Tab / F5 from the listing, C tokens colored by kind, click a token to highlight its uses
 // (variables by id, names by address), double-click / Enter follows names, N renames functions / globals (variables:
@@ -15,12 +17,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+// From db/db_types.h (not included: its type-system names clash with the decompiler's token kinds).
+bool db_decomp_proto(void* db, Rva target, const char* name, DecompProto* out);
+const char* db_equate_for(Database* db, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap);
+
 bool (*g_decomp_rename_var)(Rva func, u32 var, const char* name);
 
 namespace {
 struct DcResult {
     const Analysis* an;
     u32 func;
+    u32 types_version;          // of the database when it was decompiled (prototype edits redo it)
     bool ok;
     DecompOut out;
     Vec<u32> line_first;        // token index where each line starts (one extra entry = token count)
@@ -36,9 +43,12 @@ struct DcWorker {
     bool has_job;
     const Analysis* job_an;
     u32 job_func;
+    Database* job_db;
+    u32 job_types_version;
     DcResult* done;             // finished, not yet taken by the UI
     Decompiler dc;
     const Analysis* dc_an;      // what `dc` was initialized for
+    u32 dc_types_version;
     bool dc_ok;
 };
 
@@ -54,6 +64,38 @@ struct DcView {
 }  // namespace
 
 static constexpr u32 CACHE = 8;
+static SRWLOCK s_db_lock = SRWLOCK_INIT;
+static bool s_db_locked;                // the UI thread holds s_db_lock
+static char s_names[16384];             // parameter names copied out of the database for the current job
+static u32 s_names_used;
+
+void ui_db_lock() {
+    AcquireSRWLockExclusive(&s_db_lock);
+    s_db_locked = true;
+}
+
+void ui_db_unlock() {
+    s_db_locked = false;
+    ReleaseSRWLockExclusive(&s_db_lock);
+}
+
+// Worker: db_decomp_proto under the database lock; names are copied (the database's are valid until a type edit).
+static bool worker_proto(void* db, Rva target, const char* name, DecompProto* out) {
+    AcquireSRWLockExclusive(&s_db_lock);
+    const bool ok = db_decomp_proto(db, target, name, out);
+    if (ok)
+        for (u32 i = 0; i < 16; ++i) {
+            const char* n = out->arg_names[i];
+            if (!n) continue;
+            const u32 len = (u32)strlen(n);
+            if (s_names_used + len + 1 > sizeof(s_names)) { out->arg_names[i] = nullptr; continue; }
+            memcpy(s_names + s_names_used, n, len + 1);
+            out->arg_names[i] = s_names + s_names_used;
+            s_names_used += len + 1;
+        }
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return ok;
+}
 static DcWorker s_w;
 static DcResult* s_cache[CACHE];
 static u32 s_stamp;
@@ -74,6 +116,8 @@ static DWORD WINAPI worker(void*) {
         const bool quit = s_w.quit, has = s_w.has_job;
         const Analysis* an = s_w.job_an;
         const u32 func = s_w.job_func;
+        Database* db = s_w.job_db;
+        const u32 types_version = s_w.job_types_version;
         s_w.has_job = false;
         ReleaseSRWLockExclusive(&s_w.lock);
         if (quit) break;
@@ -81,14 +125,21 @@ static DWORD WINAPI worker(void*) {
         AcquireSRWLockExclusive(&s_w.work);
         DcResult* r = (DcResult*)calloc(1, sizeof(DcResult));
         if (r && an) {
-            if (an != s_w.dc_an) {
+            if (an != s_w.dc_an || types_version != s_w.dc_types_version) {
                 if (s_w.dc_ok) decomp_free(&s_w.dc);
                 DecompOptions opt = {};
+                if (db) {
+                    opt.proto = worker_proto;
+                    opt.user = db;
+                }
+                s_names_used = 0;
                 s_w.dc_ok = decomp_init(&s_w.dc, an, &opt);
                 s_w.dc_an = an;
+                s_w.dc_types_version = types_version;
             }
             r->an = an;
             r->func = func;
+            r->types_version = types_version;
             r->ok = s_w.dc_ok && decomp_function(&s_w.dc, func, DF_IL_LIFTED | DF_IL_SSA | DF_IL_FINAL, &r->out);
         }
         ReleaseSRWLockExclusive(&s_w.work);
@@ -104,7 +155,11 @@ static DWORD WINAPI worker(void*) {
 // The UI is about to free `a`: wait for a running decompile, drop the Decompiler, jobs and results that use it.
 static void before_free(const Analysis* a) {
     if (!s_w.started) return;
+    // A running decompile may wait for the database lock: let go of it while waiting for the worker.
+    const bool had_db = s_db_locked;
+    if (had_db) ui_db_unlock();
     AcquireSRWLockExclusive(&s_w.work);
+    if (had_db) ui_db_lock();
     if (s_w.dc_an == a) {
         if (s_w.dc_ok) decomp_free(&s_w.dc);
         s_w.dc_ok = false;
@@ -164,7 +219,9 @@ static void index_lines(DcResult* r) {
 }
 
 // The cached result for (a, f), else queue it. Takes a finished result from the worker first.
-static const DcResult* result_for(const Analysis* a, u32 f) {
+static const DcResult* result_for(Session* s, u32 f) {
+    const Analysis* a = s->an;
+    const u32 tv = s->db.types_version;
     start();
     AcquireSRWLockExclusive(&s_w.lock);
     DcResult* done = s_w.done;
@@ -183,15 +240,17 @@ static const DcResult* result_for(const Analysis* a, u32 f) {
         done->stamp = ++s_stamp;
     }
     for (u32 i = 0; i < CACHE; ++i)
-        if (s_cache[i] && s_cache[i]->an == a && s_cache[i]->func == f) {
+        if (s_cache[i] && s_cache[i]->an == a && s_cache[i]->func == f && s_cache[i]->types_version == tv) {
             s_cache[i]->stamp = ++s_stamp;
             return s_cache[i];
         }
     AcquireSRWLockExclusive(&s_w.lock);
-    if (!(s_w.has_job && s_w.job_an == a && s_w.job_func == f)) {
+    if (!(s_w.has_job && s_w.job_an == a && s_w.job_func == f && s_w.job_types_version == tv)) {
         s_w.has_job = true;
         s_w.job_an = a;
         s_w.job_func = f;
+        s_w.job_db = &s->db;
+        s_w.job_types_version = tv;
         SetEvent(s_w.wake);
     }
     ReleaseSRWLockExclusive(&s_w.lock);
@@ -237,13 +296,55 @@ static ImU32 color_of(u8 kind) {
     }
 }
 
-// Display text: user names for addresses (the decompiler prints the analysis names).
+// Equates chosen in the listing for the function's instructions (set_equate), by value: the decompiler's numbers
+// carry no instruction / operand, so a number equal to an equated operand's value shows the same name. 0 and 1 are
+// left alone (counters, booleans).
+namespace {
+struct EqMap {
+    const Analysis* an;
+    u32 func, db_version, count;
+    u64 values[32];
+    char names[32][96];
+};
+}  // namespace
+static EqMap s_eq;
+
+static const EqMap* equates_of(const Session* s, const DcResult* r) {
+    if (s_eq.an == r->an && s_eq.func == r->func && s_eq.db_version == s->db.version) return &s_eq;
+    s_eq.an = r->an;
+    s_eq.func = r->func;
+    s_eq.db_version = s->db.version;
+    s_eq.count = 0;
+    Database* db = (Database*)&s->db;
+    const Vec<UserRec>& t = db->tables[UT_EQUATE];
+    if (!t.count || !s->lix) return &s_eq;
+    const Rva start = r->an->funcs[r->func].start, end = r->an->funcs[r->func].end;
+    for (u32 i = db_lower_bound(db, UT_EQUATE, start); i < t.count && t.data[i].rva < end && s_eq.count < 32; ++i) {
+        u64 v;
+        if (!t.data[i].v0 || !listing_operand_value(s->lix, t.data[i].rva, (u8)t.data[i].sub, &v) || v < 2) continue;
+        char* name = s_eq.names[s_eq.count];
+        if (!db_equate_for(db, t.data[i].rva, (u8)t.data[i].sub, v, v > 0xFFFFFFFFull ? 8 : 4, name, sizeof(s_eq.names[0]))) continue;
+        s_eq.values[s_eq.count++] = v;
+    }
+    return &s_eq;
+}
+
+// Display text: user names for addresses (the decompiler prints the analysis names), equate names for numbers.
 static const char* tok_text(const Session* s, const DcResult* r, const Tok& t, char* buf, u32 cap) {
     if (names_address(t) && s && s->an == r->an)
         if (const char* n = db_user_name(&s->db, t.ref)) return n;
     (void)buf;
     (void)cap;
-    return decomp_tok_text(&r->out, &t);
+    const char* text = decomp_tok_text(&r->out, &t);
+    if (t.kind == TK_NUMBER && s && s->an == r->an && s->db.tables[UT_EQUATE].count) {
+        const EqMap* m = equates_of(s, r);
+        if (m->count && (text[0] >= '0' && text[0] <= '9')) {
+            const u64 v = _strtoui64(text, nullptr, 0);
+            for (u32 i = 0; i < m->count; ++i)
+                if (m->values[i] == v || (m->values[i] & 0xFFFFFFFFull) == v) return m->names[i];
+        }
+    }
+    return text;
 }
 
 static bool hl_match(const DcResult* r, const Tok& t, const char* text) {
@@ -289,7 +390,7 @@ void decomp_view_draw() {
     const u32 f = current_func(&s);
     if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
-    const DcResult* r = result_for(s->an, f);
+    const DcResult* r = result_for(s, f);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
     if (r != s_v.shown) { s_v.shown = r; s_v.line = -1; s_v.tok = -1; }
     if (!r->ok) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
@@ -450,7 +551,7 @@ void il_view_draw() {
     const u32 f = current_func(&s);
     if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
-    const DcResult* r = result_for(s->an, f);
+    const DcResult* r = result_for(s, f);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
     static const char* const levels[3] = { "Lifted", "SSA + optimized", "Final" };
     for (u8 l = 0; l < 3; ++l) {

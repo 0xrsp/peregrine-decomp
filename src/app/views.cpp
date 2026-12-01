@@ -33,7 +33,7 @@ static f64 s_panels_ms_max;             // dev: slowest panel pass since the las
 
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Call graph", "Calls",
-    "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types",
+    "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
 
@@ -532,6 +532,9 @@ static void run_command(u8 cmd) {
         case CMD_SHOW_IL: ui_focus_panel(PANEL_IL); break;
         case CMD_SHOW_TYPES: ui_focus_panel(PANEL_TYPES); break;
         case CMD_SET_TYPE: types_ui_set_type(); break;
+        case CMD_MAKE_ARRAY: types_ui_make_array(); break;
+        case CMD_EQUATE: types_ui_equate(); break;
+        case CMD_SHOW_FRAME: ui_focus_panel(PANEL_FRAME); break;
         case CMD_ASSEMBLE: patch_ui_assemble(); break;
         case CMD_PATCH_NOP: patch_ui_quick(QP_NOP); break;
         case CMD_REVERT_PATCH: patch_ui_revert(); break;
@@ -667,6 +670,8 @@ static void draw_menu(bool* quit) {
         if (ImGui::MenuItem("Never jump", nullptr, false, ready)) patch_ui_quick(QP_NEVER);
         menu_item("Revert patch", CMD_REVERT_PATCH, ready);
         menu_item("Set type...", CMD_SET_TYPE, ready);
+        menu_item("Array...", CMD_MAKE_ARRAY, ready);
+        menu_item("Enum / constant...", CMD_EQUATE, ready);
         ImGui::Separator();
         menu_item("Search bytes...", CMD_SEARCH_BYTES, ready);
         menu_item("Search text...", CMD_SEARCH_TEXT, ready);
@@ -685,7 +690,7 @@ static void draw_menu(bool* quit) {
             { PANEL_SEGMENTS, CMD_SHOW_SEGMENTS }, { PANEL_SUMMARY, CMD_SHOW_SUMMARY }, { PANEL_HEX, CMD_SHOW_HEX },
             { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLGRAPH, CMD_SHOW_CALLGRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
             { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS }, { PANEL_DECOMP, CMD_SHOW_DECOMP },
-            { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES },
+            { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES }, { PANEL_FRAME, CMD_SHOW_FRAME },
         };
         for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1]);
         if (ImGui::MenuItem(panel_name(PANEL_SEARCH))) ui_focus_panel(PANEL_SEARCH);
@@ -909,6 +914,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_DECOMP), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_IL), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_TYPES), left_top);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_FRAME), bottom_right);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_XREFS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_BOOKMARKS), bottom_left);
@@ -1010,6 +1016,18 @@ static void script_state_line(u32 step) {
                 eol ? eol : "", pre ? pre : "", edit_ui_state(), ui_status_text(), host_ui_pipe()[0] ? host_ui_pipe() : "-",
                 host_ui_requests(), diff_ui_state());
         fprintf(s_script.out, "  %s\n", decomp_ui_state());
+        // The cursor line's text and the next few (typed data fields, equates).
+        fprintf(s_script.out, "  types: %s datatypes=%u equates=%u stackvars=%u expanded=%u\n", types_ui_state(),
+                s && s->loaded ? s->db.tables[UT_DATATYPE].count : 0, s && s->loaded ? s->db.tables[UT_EQUATE].count : 0,
+                s && s->loaded ? s->db.tables[UT_STACKVAR].count : 0, s ? s->expanded.count : 0);
+        if (ix && line != NONE) {
+            ListingFormat fmt = {};
+            static LsLineText t;
+            for (u32 k = 0; k < 4 && line + k < ix->line_count; ++k) {
+                listing_format(ix, listing_line(ix, line + k), &fmt, &t);
+                fprintf(s_script.out, "  | %s\n", t.text);
+            }
+        }
         fprintf(s_script.out, "  search: %s  load: %s  patches=%u segs=%u base=%llX\n", search_ui_state(), load_ui_state(),
                 s && s->loaded ? s->db.tables[UT_PATCH].count : 0, s && s->loaded ? s->prog.img.seg_count : 0,
                 s && s->loaded ? (unsigned long long)s->prog.img.base : 0ull);
@@ -1202,6 +1220,7 @@ void views_draw(bool* quit) {
     decomp_view_draw();
     il_view_draw();
     types_panel_draw();
+    frame_view_draw();
     members_view_draw();
     memmap_view_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);
@@ -1218,6 +1237,7 @@ void views_draw(bool* quit) {
         ui_navigate(target);
     edit_ui_draw();
     patch_ui_draw();
+    types_ui_draw();
     load_ui_draw();
     diff_ui_draw();
     draw_help();

@@ -15,7 +15,7 @@ enum Panel : u8 {
     PANEL_FUNCTIONS, PANEL_STRINGS, PANEL_XREFS, PANEL_IMPORTS, PANEL_EXPORTS, PANEL_SEGMENTS, PANEL_BOOKMARKS,  // lists
     PANEL_SUMMARY, PANEL_HEX,
     PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS,      // M5: graph_view.cpp, calltree_view.cpp (they Begin their windows)
-    PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES,
+    PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES, PANEL_FRAME,
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF
@@ -106,14 +106,17 @@ ImFont* ui_mono();
 // Runs one command-table line ("rename 0x140001000 main") on the current session; the first output line (or the
 // error) goes to the status bar. False on error.
 bool ui_run(const char* fmt, ...);
+// Same with the arguments as words (no quoting, no length limit): ui_run_args("define_type", 1, &text).
+bool ui_run_args(const char* cmd, u32 argc, const char* const* argv);
 void ui_status(const char* fmt, ...);   // status bar message for a few seconds
 const char* ui_status_text();           // current message or ""
 void ui_quote(const char* in, char* out, u32 cap);     // "..." with \" and \\ escapes, for command lines
 void edit_ui_command(u8 cmd);           // rename / comments / bookmark / undo / redo / define / create function / palette
 void edit_ui_draw();                    // their popups, the palette and the command output window
 const char* edit_ui_state();            // dev: open popup ("rename", "comment", "palette", ...) or "-"
-enum EditPopup : u8 { EP_RENAME, EP_COMMENT_EOL, EP_COMMENT_PRE, EP_COMMENT_DECOMP, EP_PROTO, EP_COUNT };
-void edit_ui_open_popup(u8 which, Rva target, const char* prefill = nullptr);    // EditPopup at `target`
+enum EditPopup : u8 { EP_RENAME, EP_COMMENT_EOL, EP_COMMENT_PRE, EP_COMMENT_DECOMP, EP_PROTO, EP_DATA_TYPE, EP_ARRAY, EP_COUNT };
+// EditPopup at `target`; EP_ARRAY: `prefill` = element count, `aux` = element type.
+void edit_ui_open_popup(u8 which, Rva target, const char* prefill = nullptr, const char* aux = nullptr);
 // ---- MCP named-pipe host (host_ui.cpp): agents run commands in this GUI's session ----
 void host_ui_start();
 void host_ui_stop();
@@ -166,19 +169,48 @@ void decomp_view_draw();
 void il_view_draw();
 bool decomp_ui_command(u8 cmd);         // keys with the Decompiler focused; false = not handled there
 void decomp_ui_shutdown();
+// The database lock: the UI thread holds it while it runs (main loop), the decompiler worker takes it for prototype
+// lookups. Released around message waits and Present.
+void ui_db_lock();
+void ui_db_unlock();
 const char* decomp_ui_state();          // dev
 // Hook for variable renaming (IR M8): null until the decompiler can store variable names.
 extern bool (*g_decomp_rename_var)(Rva func, u32 var, const char* name);
 // ---- types (types_ui.cpp) ----
 void types_panel_draw();
-void types_ui_set_type();               // Y: function prototype at the cursor (data types: with the types agent's apply)
+void types_ui_set_type();               // Y: function prototype on an instruction, else the data type (apply_type)
+void types_ui_make_array();             // *: array of the cursor item's type (or element size)
+void types_ui_equate();                 // M: equate picker for the cursor's operand (set_equate)
+void types_ui_draw();                   // the equate picker popup
+const char* types_ui_state();           // dev: "equates=N" while the picker is open, else "-"
 void types_ui_shutdown();
+// ---- stack frame (frame_ui.cpp): slots of the cursor's function, named / typed as UT_STACKVAR records ----
+void frame_view_draw();
 
 // ---- panels (one file each) ----
 void listing_view_draw(u32 instance);
 void listing_view_command(u8 cmd);      // movement / follow / copy in the focused listing
 void listing_preview_tooltip(Rva rva);  // hover preview of a target: its first listing lines
+// Library of a signature match ("C:\...\libcmt.lib(obj)" -> "libcmt.lib"): start and length in `lib`.
+inline const char* sig_lib_name(const char* lib, u32* len) {
+    if (!lib || !lib[0]) { *len = 1; return "?"; }
+    u32 end = 0;
+    while (lib[end]) ++end;
+    if (lib[end - 1] == ')') {          // the trailing "(member)" (paths may contain parentheses too)
+        u32 k = end - 1;
+        while (k && lib[k] != '(') --k;
+        if (k) end = k;
+    }
+    u32 start = 0;
+    for (u32 i = 0; i < end; ++i)
+        if (lib[i] == '\\' || lib[i] == '/') start = i + 1;
+    if (start == end) start = 0;
+    *len = end - start;
+    return lib + start;
+}
 Rva listing_view_token_target();        // what the token under the active listing's token cursor names, or RVA_NONE
+// The number under the token cursor (else the line's last one) of the cursor's instruction: operand index and value.
+bool listing_view_operand(Rva* insn, u8* operand, u64* value);
 void hex_view_draw();
 void hex_view_command(u8 cmd);
 void summary_view_draw();

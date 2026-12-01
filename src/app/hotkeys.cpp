@@ -16,7 +16,7 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Back", GROUP_NAVIGATE },
     { "Forward", GROUP_NAVIGATE },
     { "Go to the entry point", GROUP_NAVIGATE },
-    { "Follow: jump to the token's / instruction's target; hex: back to the listing; lists: open the row", GROUP_NAVIGATE },
+    { "Follow: jump to the token's / instruction's target, expand / collapse typed data; hex: back to the listing; lists: open the row", GROUP_NAVIGATE },
     { "Search bytes (hex with ?? wildcards)", GROUP_NAVIGATE },
     { "Search text (ASCII / UTF-16)", GROUP_NAVIGATE },
     { "Search an immediate / scalar value", GROUP_NAVIGATE },
@@ -55,7 +55,8 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Decompiler (C of the cursor's function)", GROUP_PANELS },
     { "Switch between the listing and the decompiler", GROUP_PANELS },
     { "IL (lifted, SSA, final PIR of the cursor's function)", GROUP_PANELS },
-    { "Types (bundled type libraries)", GROUP_PANELS },
+    { "Types (program types: struct editor; bundled type libraries)", GROUP_PANELS },
+    { "Stack frame of the current function (name / type its slots)", GROUP_PANELS },
     { "Command palette (every command of the CLI / MCP table)", GROUP_PANELS },
     { "Focus the filter box (from the listing: the Functions filter)", GROUP_PANELS },
     { "Clear the filter", GROUP_PANELS },
@@ -76,7 +77,9 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Assemble at the cursor (patch)", GROUP_EDIT },
     { "NOP out the instruction at the cursor (patch)", GROUP_EDIT },
     { "Revert the patch at the cursor", GROUP_EDIT },
-    { "Set the type at the cursor (function prototype)", GROUP_EDIT },
+    { "Set the type at the cursor (instruction: function prototype; data: apply a type)", GROUP_EDIT },
+    { "Array of the cursor item's type (or element size)", GROUP_EDIT },
+    { "Enum / constant for the operand under the token cursor (equate)", GROUP_EDIT },
 
     { "Zoom in", GROUP_VIEW },
     { "Zoom out", GROUP_VIEW },
@@ -152,6 +155,7 @@ const Hotkey g_hotkeys[] = {
     { ImGuiKey_Tab, CMD_TOGGLE_DECOMP, KS_LISTING, 0 },
     { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_I, CMD_SHOW_IL, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Shift | ImGuiKey_F1, CMD_SHOW_TYPES, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiKey_K, CMD_SHOW_FRAME, KS_LISTING, 0 },
     { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P, CMD_PALETTE, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_F, CMD_FILTER, KS_GLOBAL, 0 },
     { ImGuiKey_Escape, CMD_CLEAR_FILTER, KS_LIST, 0 },
@@ -174,6 +178,9 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_N, CMD_PATCH_NOP, KS_LISTING, 0 },
     { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_R, CMD_REVERT_PATCH, KS_CODE, 0 },
     { ImGuiKey_Y, CMD_SET_TYPE, KS_LISTING, 0 },
+    { ImGuiMod_Shift | ImGuiKey_8, CMD_MAKE_ARRAY, KS_LISTING, 0 },
+    { ImGuiKey_KeypadMultiply, CMD_MAKE_ARRAY, KS_LISTING, 0 },
+    { ImGuiKey_M, CMD_EQUATE, KS_LISTING, 0 },
 
     { ImGuiMod_Ctrl | ImGuiKey_Equal, CMD_ZOOM_IN, KS_GLOBAL, HK_IN_TEXT | HK_REPEAT },
     { ImGuiMod_Ctrl | ImGuiKey_KeypadAdd, CMD_ZOOM_IN, KS_GLOBAL, HK_IN_TEXT | HK_REPEAT },
@@ -215,6 +222,7 @@ static const char* key_name(ImGuiKey key) {
         case ImGuiKey_Minus: return "-";
         case ImGuiKey_KeypadAdd: return "Num+";
         case ImGuiKey_KeypadSubtract: return "Num-";
+        case ImGuiKey_KeypadMultiply: return "Num*";
         case ImGuiKey_Keypad0: return "Num0";
         case ImGuiKey_KeypadEnter: return "NumEnter";
         case ImGuiKey_PageUp: return "PageUp";

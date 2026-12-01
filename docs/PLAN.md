@@ -301,6 +301,8 @@ table ids.
   is held while drawing.
 - **User edits** happen on the UI thread (or the MCP thread) under one small mutex on the user tables, then
   queue an incremental re-analysis of the affected functions (rename / comment need none).
+- GUI (as built): the UI thread owns the Database and holds the database lock (`ui_db_lock`) while it runs; the
+  decompiler worker takes it for each prototype lookup (§12, GUI database lock). MCP requests run on the UI thread.
 - Formatter / decoder: `ZydisDecoder` and `ZydisFormatter` are initialized once and only read afterwards,
   so they are shared by all threads.
 
@@ -747,8 +749,15 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   `datatype`, `equate`), prototypes for imports and functions by name from the bundled libraries per format / ABI,
   the decompiler's `DecompProtoFn` (`db_decomp_proto`), data lines for the listing (`db_data_lines`), commands
   `types`, `type`, `proto`, `set_proto`, `define_type`, `parse_header`, `apply_type`, `data`, `equates`,
-  `set_equate`, `typelib_export`. Still open: listing / decompiler use (other areas), struct editor, stack frame
-  editor, macOS libSystem subset.
+  `set_equate`, `typelib_export`. GUI (2026-12-01): the listing renders applied / debug-info types (one `LK_TYPED`
+  line per item, `Enter` / double-click expands `LK_FIELD` lines from `db_data_lines`, at most 200), `Y` sets a
+  prototype on code or a data type (`apply_type`), `*` makes an array, `M` opens the equate picker (`db_equates`,
+  one row per enum / #define → `set_equate`); listing operands show equate names (tokens carry their operand
+  index), the decompiler shows them for equal numbers in the same function; the decompiler worker passes
+  `db_decomp_proto` (database lock, see §6.4 / §10); Types panel shows the program table + libraries with a struct
+  editor (live layout from a scratch parse, regenerated declaration → `define_type`, "Edit as C"); Stack frame
+  panel (`Ctrl+K`) names / types `an_frame_of` slots as UT_STACKVAR records (`set_stack_var`). Still open: stack
+  variable names in listing operands and decompiler locals, macOS libSystem subset.
 - **M7 — IR + Decompiler I**: PIR lifting for x86-64 and x86-32 (integer, x87, SSE / AVX scalar; vectors as
   intrinsics), SSA, data-flow passes, value-set analysis (indirect jumps / calls), calls via the ABI table,
   goto-based C output, IL views (3 levels); later analysis passes on PIR (equates, syscalls, crypto constants,
@@ -1102,6 +1111,10 @@ the main commands; new rows can add a `GOLDEN[]` line.
   pointers are 4 bytes in x64 structs. C_ASSERT / FIELD_OFFSET need `sizeof(((T*)0)->f)` and `&((T*)0)->f`.
   `HRESULT_FROM_SETUPAPI` and `__incgsbyte` / `__int2c` look like annotations (`...API`, SAL `__in`) to a naive
   stripper. `cmake file(WRITE)` writes CRLF on Windows.
+- GUI types: `types_print` of an anonymous struct / union prints its whole multi-line definition; the listing folds
+  it onto one line. Signature hit `lib` strings are `path\libcmt.lib(object)` and paths may hold parentheses
+  (`Program Files (x86)`): the library is the basename before the *trailing* `(...)`. Panels that run a background
+  worker against the Database need the database lock (only the decompiler does now).
 - Name clashes between headers (2026-12-01): `CallConv` (types/types.h vs arch/abi.h), `OpFlags` (db/db.h vs
   ir/pir.h) and `TK_*` (types/types.h vs decomp/decomp.h) keep those headers out of one translation unit; the
   decompiler bridge goes through `db/db_proto.h` (plain data). Same-named structs in different .cpp files share Vec /
@@ -1511,6 +1524,21 @@ the main commands; new rows can add a `GOLDEN[]` line.
   .cpp-local types sit in anonymous namespaces; the database's op flags enum is `DbOpFlags` (ir/ has `OpFlags`).
 - 2026-12-01 — Memory map edits are a user table (`UT_MEMMAP`, one text record per edit in order:
   `add / file / split / rebase / flags / rename / remove`), replayed onto the freshly loaded image before patches.
+- 2026-12-01 — **GUI database lock**: the decompiler worker asks the database for prototypes (`db_decomp_proto`)
+  while the UI thread edits it, so the UI thread holds one SRW lock (`ui_db_lock`) for its whole loop iteration and
+  releases it only around message waits and `Present`; the worker takes it per prototype lookup and copies the
+  parameter names out (they live until the next type edit). Decompiler results are keyed by (analysis, function,
+  `types_version`). `before_free` drops the lock while it waits for the worker (the worker may be waiting for it).
+- 2026-12-01 — **Typed data in the listing**: an item with an applied type (user `UT_DATATYPE` or a debug-info
+  global) is one `LK_TYPED` line; its fields are `LK_FIELD` lines (not items, `LsLine.field` = data line index)
+  only while the item is in the session's expanded set, so the line index stays small. Fields are capped at 200
+  lines (`LISTING_ITEM_MAX_LINES` 224). Formatting caches the last item's `db_data_lines`.
+- 2026-12-01 — **Equates**: listing tokens carry their operand index (commas at bracket depth 0), numbers are
+  replaced by `db_equate_for` names when the instruction has an `UT_EQUATE` record; `ListingFormat.no_equates`
+  gives the raw text (the picker reads values from it). Decompiler numbers have no instruction / operand, so a
+  number equal to an equated operand value of the same function (not 0 / 1) shows the same name.
+- 2026-12-01 — **Stack variables** are a user table (`UT_STACKVAR`, rva = function start, sub = entry-sp offset,
+  v0 name, v1 C type) with the `set_stack_var` row; the Stack frame panel edits them in place.
 
 - 2026-12-01 — **x86-16 CS tracking**: discovery work items carry the linear CS base; seeds take the 64 KiB-aligned
   window of their address (0000 for boot sectors, C000 for ROMs, F000 / FFFF0000 for the reset vector), far jmp / call
@@ -1829,6 +1857,11 @@ Debug info -> types (fixtures, debug build): PDB cpp_x64 / cpp_x86 / basic_x64: 
 ~360 compared with llvm-pdbutil (sizes + member offsets): 0 differences; 157 / 142 / 157 keep the recorded layout (C++
 empty classes of size 1, anonymous structs the PDB flattens into their union). DWARF (5 ELF fixtures, C and C++, x86 /
 x64, DWARF 3-5): every named record matches llvm-dwarfdump.
+
+GUI (release): the listing walk checks each data item for an applied type; ntdll x64 (439 154 items, no PDB): index
+13 ms on the worker, first frame after adoption (incl. the recount with the database) 18 ms, then < 1 ms per frame.
+basic_x64_o2 with its PDB: debug-info globals render typed (`unsigned long long 0x...`, `union { ... } {...}`);
+`RUNTIME_FUNCTION[444]` over .pdata (`*` counts 444 to the segment end) expands to 200 field lines.
 
 ### M4 analysis depth (2026-12-01, release, warm file cache)
 

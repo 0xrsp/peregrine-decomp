@@ -7,7 +7,7 @@
 
 enum NameKind : u8 {        // also the tie-break order: earlier kinds rank first
     NAME_ENTRY, NAME_EXPORT, NAME_FUNC /* named: thunks */, NAME_IMPORT, NAME_SEGMENT, NAME_SUB /* sub_<va> */,
-    NAME_STRING, NAME_KIND_COUNT
+    NAME_STRING, NAME_USER /* database user name */, NAME_KIND_COUNT
 };
 
 struct NameEntry {
@@ -26,6 +26,7 @@ struct NameIndex {
 
 void names_build(NameIndex* x, const Analysis* a);
 void names_free(NameIndex* x);
+void names_add(NameIndex* x, Rva rva, u8 kind, const char* text);     // extra names (user names from the database)
 inline const char* names_text(const NameIndex* x, u32 entry) { return x->pool.data + x->entries.data[entry].text; }
 const char* name_kind_label(u8 kind);
 

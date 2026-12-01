@@ -640,6 +640,16 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   function, re-analysis that keeps user edits, symbol tree, command table + palette, JSON reader / writer,
   `--json`, golden CLI outputs, MCP stdio server (+ GUI named-pipe attach), project files holding several
   programs. Test with an MCP client (Claude Code) against fixtures.
+  *Core done (2026-12-01, branch of the M3 core agent)*: `core/strpool`, `core/hashmap`, `core/json`; `db/` (one
+  `UserRec` shape for all user tables, `Op` undo log with source + groups, effective view `db_name_at` /
+  `db_func_name` / `db_comment_at` / `db_resolve` / `db_format_insn`, `.pgdb` save / load, `.pgproj` projects);
+  re-analysis honours user function create / delete / set-end and define code / data / string / undefine
+  (`AnalysisOptions`); `api/` command table (30 rows) with dual text / JSON output, paging and size caps; CLI rewritten
+  on it (edits auto-save to `<file>.pgdb`); MCP server (stdio, protocol 2025-11-25 negotiated down to 2024-11-05)
+  and the named-pipe host + `mcp --attach` bridge; 18 golden CLI outputs (`PG_UPDATE_GOLDEN=1` rewrites).
+  Not done: GUI wiring (rename `N`, comments `;` / `:`, palette, undo / redo keys, `mcp_host_start` from the
+  session, views on `db_name_at` / `db_format_insn`), symbol tree, caching auto tables in the `.pgdb` (re-analysis
+  on open takes milliseconds on the fixtures), manual test with Claude Code as the MCP client.
 - **M4 — Windows analysis depth**: own MSF / PDB reader (symbols, types into a provisional table, line info)
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
@@ -696,23 +706,55 @@ thresholds (§11) at or above the previous level.
 ## 9. Command table (api/)
 
 ```cpp
-enum ArgType : u8 { ARG_ADDR, ARG_NAME_OR_ADDR, ARG_STRING, ARG_U32, ARG_BOOL };
-struct ArgDesc { const char* name; ArgType type; bool required; const char* help; };
-struct CmdOut;                                    // text + JSON writer, size-capped
-typedef bool (*CmdFn)(Program*, const CmdArgs*, CmdOut*);
+enum ArgType : u8 { ARG_ADDR /* VA or name */, ARG_STRING, ARG_U32, ARG_BOOL };
+enum ArgFlags : u8 { ARGF_REQUIRED = 1, ARGF_POSITIONAL = 2 };
+struct ArgDesc { const char* name; u8 type; u8 flags; const char* help; const char* alias; };
+struct CmdOut;                                    // text or JSON from one code path, size-capped
+struct CmdCtx;                                    // program + analysis + database + source (GUI / CLI / agent)
+typedef bool (*CmdFn)(CmdCtx*, const CmdArgs*, CmdOut*);
 struct CmdDesc {
-    const char* name;                             // "list_functions" (MCP) / "funcs" (CLI alias)
-    const char* cli;
+    const char* name;                             // "list_functions" (MCP tool)
+    const char* cli;                              // "funcs" (CLI subcommand)
     const char* help;
+    u8 group;                                     // CG_PROGRAM / LISTS / CODE / EDIT / DATABASE / PROJECT
     const ArgDesc* args; u32 arg_count;
-    u32 flags;                                    // CMD_MUTATES, CMD_NEEDS_PROGRAM, CMD_SLOW
+    u32 flags;                                    // CMD_MUTATES, CMD_NO_PROGRAM, CMD_SLOW, CMD_CLI_HIDDEN, CMD_MCP_HIDDEN, CMD_PAGED
     CmdFn fn;
 };
-extern const CmdDesc g_cmds[];
+CMD_REGISTER(desc);                               // self-registering row, any .cpp under src/
 ```
 
-CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs` and generates
-`inputSchema` from `ArgDesc`; the GUI palette lists `g_cmds` and opens a small argument form.
+CLI parses argv into `CmdArgs` (positional args in table order, `--name value`, `--name=value`, bool flags);
+MCP parses `tools/call` arguments into `CmdArgs` and generates `inputSchema` from `ArgDesc`; the GUI palette lists
+`cmd_at(0 .. cmd_count())` and opens a small argument form (or runs `cmd_run_line`). `cmd_invoke` checks required
+arguments and the open program, runs the row, re-runs the analysis when the edit touched functions / defines, and
+closes the output.
+
+**Adding a command** (no shared file to edit): in the area's own `.cpp` (e.g. `src/decomp/cmds.cpp`):
+
+```cpp
+static const ArgDesc s_args[] = {
+    { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Function (VA or name)" },
+    PAGING_ARGS,                                  // cursor + limit, for lists
+};
+static bool cmd_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    Rva rva;
+    if (!arg_addr(ctx, args, "address", &rva, o)) return false;     // error text already set
+    out_text(o, "...");                           // text only (labels, separators)
+    out_hex(o, "address", ctx_va(ctx, rva));      // field: text %016llX / JSON "0x..."
+    out_str(o, "name", "...", -20);               // field with text width (negative: left-aligned)
+    return true;                                  // or out_error(o, "...")
+}
+static const CmdDesc s_decompile = { "decompile", "decompile", "Pseudo-C of a function", CG_CODE,
+                                     CMD_ARGS(s_args), 0, cmd_decompile };
+CMD_REGISTER(s_decompile);
+```
+
+Lists use `Pager` (`pager_init` / `pager_take` per matching item / `pager_end`): `cursor`, `limit` and the output cap
+give `next_cursor`. Edits go through the `db_*` functions with `ctx->source`, so they are undoable and listed by
+`history`. Rows register at static init; `cmake/api.cmake` links `peregrine_core` with `/WHOLEARCHIVE` so rows in
+otherwise unreferenced objects are kept. Golden outputs (`tests/test_api.cpp`, `tests/golden/`) pin the text of
+the main commands; new rows can add a `GOLDEN[]` line.
 
 ## 10. Knowledge / pitfalls
 
@@ -777,6 +819,18 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - Diffing: Windows component store keeps several versions of system DLLs
   (`C:\Windows\WinSxS\amd64_microsoft-windows-kernel32_*\kernel32.dll`, ntdll, user32, shell32, d3d12core ...):
   real version pairs for accuracy (exports by name = ground truth when matching runs with names off).
+- Static self-registration (`TEST()`, `CMD_REGISTER`) in a static library: the linker drops object files nothing
+  references, rows and all. `peregrine_core` is linked with `/WHOLEARCHIVE` (`cmake/api.cmake`).
+- Named pipes opened without `FILE_FLAG_OVERLAPPED` serialize I/O per handle: a blocking `ReadFile` on one thread
+  stalls a `WriteFile` on another. The `--attach` bridge uses overlapped I/O; the host reads then writes on one
+  thread. Between two pipe instances a connecting client sees `ERROR_FILE_NOT_FOUND` (retry), and
+  `CancelSynchronousIo` issued while the thread is not inside a read is lost (retry until the thread exits).
+- lld embeds the absolute PDB path in the RSDS record: `.rdata` sizes, string lists and the timestamp then differ
+  per checkout. Fixtures link with `/PDBALTPATH:%_PDB%` (file name only) so golden outputs match in every worktree;
+  the PDB GUID still differs per build directory (golden tests drop the `pdb` / `timestamp` / `size` lines).
+- Git checks text out with CRLF here (`core.autocrlf=true`): golden files are compared with `\r` removed.
+- MCP stdio: stdout carries only protocol lines (set to binary mode, no `\r\n` translation); diagnostics go to
+  stderr. A last request line without `\n` at EOF is still handled.
 
 ## 11. Testing
 
@@ -884,6 +938,44 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Annotation porting maps function annotations through the match, code annotations through the
   instruction alignment (ordinal for identical functions, LCS for changed ones), data annotations through the
   address operands of aligned instructions that reference them.
+- 2026-12-01 — **User tables share one record shape** `UserRec { Rva rva; u32 sub; u32 v0, v1; }` sorted by
+  (rva, sub), per table id (name, comment, bookmark, tag, function, define, prototype; meanings in `db/db.h`) instead
+  of one struct per table: one sorted-insert / binary-search implementation, one `Op` type for the undo log
+  (`old` / `new` value pairs + flags), one blob layout in the `.pgdb`. User strings are interned in the database's
+  string pool (never freed, so undo can restore old offsets).
+- 2026-12-01 — Undo / redo work on **groups** (one user action = one group, e.g. a define that replaces overlapping
+  defines); a new edit drops the redo tail; no-op edits aren't logged. Undo isn't itself an op. Each op stores its
+  source (gui / cli / agent) and a UTC time; `history` lists them so agent edits are reviewable.
+- 2026-12-01 — **Re-analysis with user edits**: `analysis_run(..., const AnalysisOptions*)` takes user function
+  starts (`FN_USER` seeds, optional explicit end: unowned code up to it joins the function), deleted starts (never a
+  function; unowned code joins the previous function), code seeds and data / string / undefined ranges (marked
+  `BF_DATA` before discovery so they are never decoded; strings forced in the strings pass). The whole analysis is
+  re-run (milliseconds on the fixtures); incremental re-analysis waits until it is needed.
+- 2026-12-01 — **`.pgdb` v1** = 128-byte header (magic, version, input size + SHA-256 via BCrypt, save time) + table
+  directory `{ id, elem_size, offset, count }` + 64-byte aligned blobs: input path, string pool, meta (undo position),
+  op log, one blob per user table. Loads copy the user tables out of the mapping (they are edited), re-sort / dedupe
+  them and drop ops naming unknown tables; an input hash mismatch loads with a warning. Auto tables are recomputed on
+  open (table ids >= 100 reserved for caching them later). Records may grow: readers copy the known prefix.
+- 2026-12-01 — Databases live next to the binary as `<file>.pgdb`; CLI edits save automatically (`--no-save`,
+  `--no-db`); the MCP stdio server saves a dirty database when stdin closes and before `open_binary` switches files.
+  Projects (`.pgproj`) are small JSON files listing programs (paths relative to the project) with their `.pgdb`.
+- 2026-12-01 — **Commands register themselves** (`CMD_REGISTER`), like tests, instead of one `g_cmds[]` array:
+  14 parallel agents add rows without touching a shared file. Order for help / tools/list / palette: group, then CLI
+  name. MCP tool names are the `name` field (`list_functions`); CLI aliases (`funcs`) aren't tool names.
+- 2026-12-01 — **Output**: commands write fields through `CmdOut` (`out_str` / `out_hex` / `out_u64` + `out_text`
+  for text-only decoration); the same code renders text (CLI, MCP default: compact, LLM-friendly) and JSON (`--json`,
+  MCP `json: true` + `structuredContent`). Addresses are JSON strings (`"0x140001000"`): 64-bit VAs exceed 2^53.
+  Lists page with `cursor` / `limit` and stop at the context's output cap with `next_cursor`. MCP defaults: limit 100,
+  cap 32 KiB per result (hard cut at 256 KiB for non-list text).
+- 2026-12-01 — **MCP protocol**: we implement 2025-11-25 (latest known) and accept 2025-06-18, 2025-03-26 and
+  2024-11-05: `initialize` echoes a supported requested version, else answers 2025-11-25. Capabilities: `tools`
+  only (`listChanged: false`). Tool input errors are tool results with `isError: true`; unknown tools are JSON-RPC
+  `-32602`; unknown methods `-32601`; JSON-RPC batches are answered (2025-03-26 clients). Tools carry
+  `annotations` (`readOnlyHint` false for edits) and accept `json: true`.
+- 2026-12-01 — **GUI attach** (answers the §13 question): the GUI hosts MCP on `\\.\pipe\peregrine-mcp-<pid>`
+  (DACL: current user only, remote clients rejected); `peregrine-cli mcp --attach [pid]` bridges stdio ↔ pipe and
+  ends after a private flush request is answered, so no reply is lost when stdin closes. Messages run through the
+  front end's `with_ctx` callback (GUI: on the UI thread between frames), one `McpServer` state per pipe client.
 
 ## 13. Open questions
 
@@ -982,3 +1074,15 @@ M4). The fixtures are tiny: load ≈ 0.5 ms, full analysis < 1 ms. ObjC fixture:
 9 methods, all 9 `objc_msgSend` sites resolved (6 through a register holding `objc_msgSend`, 1 tail send). Fuzzing: 20 000
 mutated Mach-O inputs (2 500 per fixture: executables, chained fixups, dylib, ObjC, x86-64 / i386 objects, fat),
 0 crashes, ~3 ms each; every test run does 150 per file (`PG_MACHO_FUZZ=<n>` for long runs).
+
+### M3 core (2026-12-01, release, warm file cache)
+
+| Operation | ntdll.dll x64 (2.5 MB) | shell32.dll x64 (7.8 MB) |
+|---|---|---|
+| `peregrine-cli funcs --limit 1` (process start, load, analysis, no database) | 0.16–0.20 s | 0.70–0.84 s |
+| Same with a `.pgdb` of 300 ops (SHA-256 check + re-analysis with user edits) | 0.18–0.22 s | 0.80–0.81 s |
+| MCP stdio session: initialize + 200 `list_functions` pages (JSON) + 300 edits + save on exit | 0.28 s | 1.16 s |
+
+A tool call costs well under 1 ms after the open; the open is the analysis (§14 M1). `.pgdb` with 300 ops: 16 KB.
+Tests: 18 golden CLI outputs, scripted MCP sessions in-process / over the stdio executable / over the named-pipe
+host + bridge, 300 mutated `.pgdb` files per run (0 crashes).

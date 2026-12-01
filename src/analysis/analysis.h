@@ -39,6 +39,7 @@ enum FuncFlags : u32 {                // why the function exists + properties
     FN_ORPHAN = 1 << 8,               // code not reachable from any known function start
     FN_JUMP = 1 << 9,                 // jump target that starts after inter-function padding (tail-called leaf)
     FN_SYMBOL = 1 << 10,              // file symbol table / function-starts table (non-PE formats)
+    FN_USER = 1 << 11,                // created by the user (database, PLAN.md §6.2)
     FN_NORETURN = 1 << 16,
     FN_THUNK = 1 << 17,               // single jump to an import (or another function)
 };
@@ -120,8 +121,26 @@ struct AnalysisProgress {             // written by the analysis thread, read by
     std::atomic<bool> cancel;         // set by the UI to stop early
 };
 
-// Runs the full auto-analysis. `progress` may be null. False when cancelled or out of memory (`a` is then freed).
-bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress);
+// User edits that steer re-analysis (built from the database user tables, db_analysis_options).
+struct AnalysisRange {
+    Rva rva;
+    u32 size;
+};
+struct UserFuncHint {
+    Rva start;
+    Rva end;                          // RVA_NONE: extent by flow; else unowned code up to `end` joins the function
+};
+struct AnalysisOptions {
+    const UserFuncHint* funcs; u32 func_count;          // create function (FN_USER seeds)
+    const Rva* deleted; u32 deleted_count;              // sorted: never a function start (code joins the previous function)
+    const Rva* code; u32 code_count;                    // define code: decoded, not a function start
+    const AnalysisRange* data; u32 data_count;          // define data / string, undefine: never decoded
+    const AnalysisRange* strings; u32 string_count;     // define string: a string literal starts here
+};
+
+// Runs the full auto-analysis. `progress` and `opts` may be null. False when cancelled or out of memory (`a` is
+// then freed).
+bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, const AnalysisOptions* opts = nullptr);
 void analysis_free(Analysis* a);
 
 // ---- queries (binary searches over the sorted tables) ----

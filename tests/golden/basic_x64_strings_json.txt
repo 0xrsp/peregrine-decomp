@@ -1,0 +1,2 @@
+# basic_x64_o2.exe: strings --limit 5 --json
+{"strings":[{"address":"0x140019002","encoding":"ascii","refs":0,"text":"%);=OSa"},{"address":"0x14001D1D4","encoding":"ascii","refs":0,"text":"#Ib?"},{"address":"0x14001DF0C","encoding":"ascii","refs":0,"text":"o ->"},{"address":"0x14001EFA4","encoding":"ascii","refs":1,"text":"||"},{"address":"0x14001EFAC","encoding":"ascii","refs":1,"text":"July"}],"total":728,"shown":5,"next_cursor":5}

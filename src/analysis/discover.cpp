@@ -45,6 +45,11 @@ void collect_fixed_seeds(Builder* b) {
         if (in_exec(img, &ex, img->func_starts[i])) add_seed(b, img->func_starts[i], FN_SYMBOL);
     for (u32 i = 0; i < img->sym_count; ++i)
         if (img->syms[i].kind == ISYM_FUNC && in_exec(img, &ex, img->syms[i].rva)) add_seed(b, img->syms[i].rva, FN_SYMBOL);
+    const AnalysisOptions* o = b->opts;         // user edits (database)
+    for (u32 i = 0; i < o->func_count; ++i)
+        if (in_exec(img, &ex, o->funcs[i].start)) add_seed(b, o->funcs[i].start, FN_USER);
+    for (u32 i = 0; i < o->code_count; ++i)
+        if (in_exec(img, &ex, o->code[i])) vec_push(&b->code_seeds, o->code[i]);
     b->fixed_seeds = b->seeds.count;
 }
 
@@ -241,9 +246,21 @@ static void mark_known_data(Builder* b) {
     }
 }
 
+// User-defined data, strings and undefined ranges are never decoded.
+static void mark_user_data(Builder* b) {
+    const u32 mem = b->img->mem_size;
+    auto mark = [&](const AnalysisRange* r, u32 n) {
+        for (u32 i = 0; i < n; ++i)
+            for (u64 k = r[i].rva; k < (u64)r[i].rva + r[i].size && k < mem; ++k) b->bytes[k] |= BF_DATA;
+    };
+    mark(b->opts->data, b->opts->data_count);
+    mark(b->opts->strings, b->opts->string_count);
+}
+
 bool discover(Builder* b) {
     memset(b->bytes, 0, b->img->mem_size);
     mark_known_data(b);
+    mark_user_data(b);
     b->insns.count = 0;
     b->seeds.count = b->fixed_seeds;
     b->work.count = 0;

@@ -1,0 +1,2 @@
+# dll_x64_o2.dll: exports --json
+{"exports":[{"address":"0x180001020","ordinal":7,"name":""},{"address":"0x180001000","ordinal":8,"name":"fx_exported_add"},{"address":"0x180001010","ordinal":9,"name":"fx_exported_mul"}],"total":3,"shown":3}

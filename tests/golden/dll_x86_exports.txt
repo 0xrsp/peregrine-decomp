@@ -1,0 +1,5 @@
+# dll_x86_o2.dll: exports
+0000000010001020      7  
+0000000010001000      8  fx_exported_add
+0000000010001010      9  fx_exported_mul
+3 of 3 exports

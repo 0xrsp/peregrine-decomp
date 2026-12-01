@@ -33,7 +33,7 @@ info, signatures, patching, diffing, scripting, emulator and debugger are on the
 
 No Developer Command Prompt or `vcvars` is needed: clang-cl and lld-link find Visual Studio and the Windows SDK
 on their own. All other dependencies are vendored in `third_party/` (Zydis 4.1.1, Dear ImGui 1.93.1-docking,
-Inter 4.1).
+Inter 4.1, the LZMA SDK 26.06 and zstd 1.5.7 decoders).
 
 ## Build
 
@@ -83,6 +83,21 @@ thunks, or the generated `sub_<va>` / `loc_<va>` / `data_<va>` labels. Exit code
 Function flags in `funcs`: **E** entry, **X** export, **P** `.pdata`, **C** called, **T** TLS callback,
 **G** CFG target, **S** SafeSEH handler, **D** pointer from data, **B** tail-jump target, **Y** file symbol / function-starts table, **O** orphan code,
 **N** noreturn, **J** import thunk.
+
+### Raw images, firmware and containers
+
+Files that aren't PE / ELF / Mach-O load as raw images (core API `program_open_buffer` / `LoadOptions`; the CLI
+flags `--format raw --arch x86-16|x86|x64 --base --entry --member` come with the command table):
+
+- flat binaries at a base (`raw_guess_base` scores candidate bases from string / prologue pointers), Intel HEX and
+  S-records (sparse blocks), MBR / VBR boot sectors (real mode at `0x7C00`), legacy option ROMs (`C000:0003`),
+  BIOS / flash images (reset vector); x86-16 code is decoded in real mode with linear (`seg * 16 + off`) addresses;
+- containers: zip (stored / deflate / LZMA / zstd), UEFI firmware volumes and capsules (FFS v2 / v3, EFI / Tiano /
+  LZMA / LZMA+BCJ compressed and GUID-defined sections, nested volumes; modules named from UI sections and a GUID
+  database generated from EDK2), PCI option ROMs with EFI images. Without `--member` the first program image is
+  opened; TE images load directly;
+- a memory map API (add zero-filled / file blocks, split, rebase, permissions) and, for PE files, resource
+  decoders (version, manifest, strings, icons, dialogs), Rich header, overlay, Authenticode signer and CLR header.
 
 ## Keyboard shortcuts
 
@@ -218,4 +233,5 @@ third_party/    Zydis, Dear ImGui, Inter (versions and update steps in third_par
 
 ## License
 
-Not chosen yet. Third-party code keeps its own licenses (Zydis / Zycore MIT, Dear ImGui MIT, Inter OFL 1.1).
+Not chosen yet. Third-party code keeps its own licenses (Zydis / Zycore MIT, Dear ImGui MIT, Inter OFL 1.1, LZMA SDK
+public domain, zstd BSD).

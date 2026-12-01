@@ -644,6 +644,9 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
   MSVC demangler, PE extras (resources, Rich header, overlay, Authenticode, TE, CLR flag).
+  PE extras + TE done early (2026-12-01, with M10b): `fmt/pe_extra.*` (resource tree, version / manifest / string
+  table / icon (+ .ico export) / dialog decoders, Rich comp ids + VS tool names with checksum, overlay, WIN_CERTIFICATE
+  list with PKCS#7 signer / issuer CN, CLR header + metadata version), `fmt/te.cpp`. Not shown in the GUI yet.
 - **M5 — Graphs**: CFG graph view (layered layout + routing, zoom / pan, sync with listing), call graph,
   caller / callee trees.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
@@ -665,6 +668,14 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   with load dialog, x86-16 real-mode decoding + segment tracking, memory map editor, base-address detection,
   Intel HEX / S-record, MBR / option ROM, UEFI volumes / FFS / TE + GUID database + UEFI types, zip / fat
   containers; dyld shared cache (x86-64) last.
+  - **M10b raw / firmware** *(core done 2026-12-01)*: decompressors (own inflate / zlib / gzip and EFI / Tiano;
+    vendored LZMA / LZMA2 and zstd), x86-16 real mode in `arch/x86.cpp` (linear addresses, far jmp / call / retf /
+    iret / BIOS int traps), `fmt/raw.*` (flat at a base, Intel HEX / S-records, MBR / VBR, option ROM, BIOS reset
+    vector, `raw_guess_base`), `fmt/memmap.*` (add / split / rebase / permissions / remove), `fmt/uefi.*` (volumes,
+    FFS v2 / v3, compressed + GUID-defined sections incl. LZMA+BCJ, CRC32, nested volumes, capsules, modules named from
+    UI sections; 780-entry EDK2 GUID database), `fmt/container.*` (zip, UEFI, option ROM images; ar / fat hook rows).
+    Not done: load dialog + memory map editor + container tree in the GUI, CLI flags (M3 command table), per-block CS
+    tracking in the analysis (decoder API `x86_decode_cs` is ready), UEFI type libraries (M6), dyld shared cache.
 - **M11 — Breadth**: signature format + generator + matcher with bundled CRT / libc / C++ runtime sets,
   search (bytes / text / regex / scalars / instruction patterns), assembler + patching + patched-file export,
   exports (listing, C headers, pseudo-C, JSON, BinExport2), symbol-map import, cross-program navigation in
@@ -733,6 +744,17 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
   macos 11.0 11.0 -e __start` (ld64.lld warns that `-static` is unimplemented; drop it). Text starts at
   `0x1000002E0` behind `__PAGEZERO`. Hosted Linux / macOS binaries (libc, libSystem) need a sysroot we don't
   have: real-world ELF / Mach-O samples come from a local corpus, never committed.
+- Raw / firmware: llvm-objcopy `-O srec` writes the input path into the S0 header; `ld.lld --oformat binary -Ttext=X`
+  needs `--image-base=0` (else "address smaller than image base"). `.code16` assembly through `clang
+  --target=i386-unknown-none-elf -c` works for boot sectors / option ROMs.
+- Real mode: a near branch's target is CS-relative and only wraps at 64 KiB when CS is known; without CS tracking
+  linear next + displacement is right except for code that relies on IP wrap-around. Far jumps reset CS (`F000:E05B`
+  from the reset vector lands in the < 1 MiB alias of the flash, which is why images <= 1 MiB map below 1 MiB).
+- UEFI: "standard" compression sections (type 1) don't record EFI 1.1 vs Tiano; try one, keep the result whose size
+  matches the header. LZMA sections use the LZMA-alone header (props + u64 size); LZMA F86 adds the x86 BCJ filter
+  (ip 0). TE: StrippedSize = offset of the PE section table; TE file offset = PE offset - StrippedSize + 40.
+- git with `core.autocrlf=true` treats binary vectors that happen to look like text (stored zlib) as text:
+  `tests/data/.gitattributes` marks everything there binary.
 
 ## 11. Testing
 
@@ -805,6 +827,25 @@ CLI parses argv into `CmdArgs`; MCP parses `tools/call` arguments into `CmdArgs`
 - 2026-12-01 — Parallel development: work areas are built by separate agents on worktree branches merged into
   `dev`. Core / test sources are picked up per directory by CMake globs and tests self-register (`TEST()` in
   `tests/test.h`), so new areas don't collide in `CMakeLists.txt` or `test_main.cpp`.
+- 2026-12-01 — **Raw / firmware loading (M10b)**: `image_detect` returns FMT_RAW for HEX / S-records / boot sectors /
+  option ROMs / flash images / zip / UEFI volumes and capsules (`raw_detect`); explicit `--base` / `--arch` /
+  `--entry` override the detected layout. Containers load through `raw_load`: `LoadOptions.member` picks an entry
+  (path, `#index`, UEFI UI name, file GUID or EDK2 GUID name), else the first program image with a warning; decoded
+  member bytes live in the program arena. Sparse formats map at most 512 MiB of span; flat images must fit 4 GiB.
+- 2026-12-01 — x86-16 uses linear addresses with the third Zydis decoder (REAL_16). `x86_decode` doesn't know CS:
+  near targets are linear next + displacement, absolute memory operands use the 64 KiB-aligned window (DS = CS in
+  boot / ROM code); analysis that tracks CS after far transfers calls `x86_decode_cs`. `int 18h / 19h / 20h` end flow
+  in real mode; `iret` / `retf` are returns. The formatter prints real-mode branch targets as linear addresses.
+- 2026-12-01 — Vendored versions: LZMA SDK 26.06 (ip7z/7zip mirror, decoder files only), zstd 1.5.7 single-file
+  decoder (`zstddeclib.c` generated by the release's `combine.py`). The x86 BCJ decoder for LZMA F86 sections is a
+  20-line port in `fmt/uefi.cpp` rather than vendoring `Bra86.c`.
+- 2026-12-01 — UEFI GUID names are generated offline (`tools/gen_uefi_guids.py`) from EDK2 `.dec` files
+  (`edk2-stable202608`: MdePkg, MdeModulePkg, UefiCpuPkg, SecurityPkg, NetworkPkg; 780 GUIDs / protocols / PPIs)
+  into a sorted table with EDK2 names (`gEfiLoadedImageProtocolGuid`). Module names prefer the UI section.
+- 2026-12-01 — Test vectors that need encoders we don't have (LZMA, zstd, EFI / Tiano compression, a firmware volume)
+  are generated offline by `tools/gen_test_vectors.py` (Python 3.14+: `compression.zstd`; includes a small EFI /
+  Tiano compressor) and committed in `tests/data/` (< 40 KB); the raw / 16-bit / resource fixtures are built by
+  `tests/fixtures/raw.cmake` and `pe_extra.cmake` with clang / ld.lld / llvm-objcopy / llvm-rc.
 
 ## 13. Open questions
 
@@ -862,3 +903,20 @@ Fixture accuracy vs PDB procedures (`peregrine-tests`):
 x64 misses: tiny unreferenced CRT functions (gap analysis). x86 misses / extras: SEH `__finally` local calls,
 `__except` bodies, code reached only from data without prologue / padding. Fuzzing: 10 000 mutated inputs
 (2 000 per fixture), 0 crashes, ~7 ms each. GUI idle: 0 % CPU, 66 MB working set with ntdll analysed.
+
+### M10b raw / firmware / containers (2026-12-01, release)
+
+| Input | Result | Load + analysis |
+|---|---|---|
+| `raw32.hex` / `.srec` (flat i686 at 0x100000, 492 B) | 5 / 5 llvm-nm functions, entry from the start record | 0.2 ms |
+| `boot16.bin` (boot sector) | 0x7C00 real mode, far jump followed, `print` / `wait_key` found | 0.2 ms |
+| `optrom16.bin` (2 KiB ROM) | C000:0003, `retf` / `iret`, call targets found, checksum warning | 0.1 ms |
+| `uefi_test.fv` (8 KiB, 27 nodes) | 4 modules (LZMA, EFI-compressed TE, nested FFS3 + Tiano, LZMA+BCJ) | 0.4 ms |
+| `raw_guess_base(raw32.bin)` | 0x100000 first, 6+ string hits | < 1 ms |
+
+Decompressors on 16 MiB of word-salad text (2 MiB for EFI), best of 3: inflate 415 MB/s, LZMA 195 MB/s, zstd
+950 MB/s, Tiano 535 MB/s. Tests: 4 new test files / 18 tests (vectors, caps, truncation, HEX / S-record parsing,
+layouts, memory map, x86-16 decode rules, boot sector, option ROM, UEFI volume / capsule / GUIDs, TE, zip + firmware
+containers, PE resources, system-binary Rich / Authenticode / CLR) and 5 mutation fuzzers (decompressors, raw,
+UEFI / zip, PE extras); a 10x fuzz run (≈ 30 000 inputs) had 0 crashes. Rich header / signer checked on
+`kernel32.dll` (embedded signature, checksum OK), CLR on .NET Framework `System.dll`.

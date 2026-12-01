@@ -35,7 +35,7 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
 - ODR: types local to one `.cpp` go in an anonymous namespace; header types are unique project-wide (area prefix
   when a short name is taken: `DcTok`, `LsTok`, `PpTok`). Same-named types in two files silently share inline /
   template code (`Vec<T>`) and corrupt memory. `tests/test_odr.cpp` checks src/, tools/ and tests/.
-- A new table or field in `Analysis` needs a row in `src/db/an_cache.cpp` (the `.pgdb` analysis cache; its
+- A new table or field in `Analysis` needs a row in `src/db/an_cache.cpp` (the `.pgcache` analysis cache; its
   `static_assert`s fail until it is added).
 - Use Win32 APIs directly. No dependencies beyond Zydis, Dear ImGui, Inter, the LZMA SDK decoder and the zstd
   decoder (vendored) and the Windows SDK without discussing first.

@@ -1566,13 +1566,20 @@ the main commands; new rows can add a `GOLDEN[]` line.
   order of the former linear scan: candidate order decides ties), so results are identical. shell32: 24 M
   candidate checks per round → a few hundred thousand.
 
-- 2026-12-01 — **Analysis cache in the `.pgdb`** (§6.3, §7 reopen target): the whole generation is cached, not
-  selected tables, because every table is cheap to copy and partial caches would need per-pass invalidation. Strings
-  in records become pool offsets; everything else is copied as is. The key covers the *code* (a build id hashed from
-  the core sources at build time, so any analysis change invalidates caches without a manual version bump) and every
-  input; mismatches silently fall back to the analysis. Adopted tables are copied into a fresh arena (not used in
-  place from the mapping) so a generation's lifetime stays independent of the file. The blob is validated
-  structurally even when its hash matches, so a crafted `.pgdb` can't send readers out of bounds.
+- 2026-12-01 — **Analysis cache** (§6.3, §7 reopen target): the whole generation is cached, not selected tables,
+  because every table is cheap to copy and partial caches would need per-pass invalidation. Strings in records
+  become pool offsets; everything else is copied as is. The key covers the *code* (a build id hashed from the core
+  sources at build time, so any analysis change invalidates caches without a manual version bump) and every input;
+  mismatches silently fall back to the analysis. Adopted tables are copied into a fresh arena (not used in place from
+  the mapping) so a generation's lifetime stays independent of the file. The blob is validated structurally even
+  when its hash matches, so a crafted file can't send readers out of bounds.
+- 2026-12-01 — **The analysis cache is a separate `<file>.pgcache`**, not a `.pgdb` table: it is ~6 × the image size
+  and only a speed-up, while the `.pgdb` holds the user's work and should stay small and shareable (a few KB without
+  types). `db_save` rewrites the `.pgcache` only when its key changed (first save, function / define edits, a new
+  build); names, comments and other CLI auto-saves leave it alone. Every other cached table carries a version
+  stamp too: the debug-info type tables in the `.pgdb` (ids 5–7) load only when their stamp (core build id + input
+  + debug-info identity, id 8) matches, so a converter fix (e.g. MASM procedures' `void()` prototypes) reaches
+  existing databases; otherwise they are rebuilt from the debug info and the user's type records.
 
 ## 13. Open questions
 
@@ -1581,28 +1588,28 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - Icon / branding (ez-pc-bench has `assets/icon.svg` + `tools/make_icon.ps1`).
 - Managed / bytecode / packaged formats: [MANAGED.md](MANAGED.md) holds a draft plan (M13–M18) written by an agent; it
   is not part of the agreed scope (§1.2 lists these formats as left out). Adopt, trim or drop?
-- Analysis cache size: the `.pgdb` carries ~6 × the image size of cached tables (§6.3). Compress, or keep the cache
-  in a separate file (`<file>.pgcache`) so the user's database stays small and shareable?
 
 Closed: MCP attach to the running GUI (named pipe, done in M3, §12); PDB via an own MSF / PDB reader, not
-DbgHelp / DIA (done in M4, §6.11).
+DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §12).
 
 ## 14. Measured notes
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
 
-### Analysis cache: reopening a saved .pgdb (2026-12-01, release, warm file cache)
+### Analysis cache: reopening a saved database (2026-12-01, release, warm file cache)
 
-| Binary | Open + analysis (no cache) | Reopen with the cached analysis | In process (load + adopt) | `.pgdb` size | Save |
-|---|---|---|---|---|---|
-| ntdll.dll x64 (2.5 MB) | 0.17–0.24 s | 0.05–0.06 s | 14 ms | 14.2 MB | 0.26 s |
-| shell32.dll x64 (7.8 MB) | 0.49–0.53 s | 0.08–0.10 s | 42 ms (analysis: 423 ms) | 53.0 MB | 0.85 s |
-| cpp_x64_o2.exe + PDB (fixture) | 0.05–0.08 s | 0.04–0.06 s | 13 ms (PDB load 5.5 ms) | 1.9 MB | 0.06 s |
+| Binary | Open + analysis (no cache) | Reopen with the `.pgcache` | In process (load + adopt) | `.pgcache` | First save | Rename + auto-save |
+|---|---|---|---|---|---|---|
+| ntdll.dll x64 (2.5 MB) | 0.17–0.24 s | 0.05 s | 13 ms | 14.2 MB | 0.17 s | 0.08 s (cache untouched) |
+| shell32.dll x64 (7.8 MB) | 0.49–0.53 s | 0.09–0.11 s | 39 ms (analysis: 423 ms) | 53.0 MB | 0.67 s | — |
+| cpp_x64_o2.exe + PDB (fixture) | 0.05–0.08 s | 0.04–0.06 s | 13 ms (PDB load 5.5 ms) | 1.9 MB | 0.06 s | — |
+
+The `.pgdb` of these is under 1 KB (no types built).
 
 Wall times are whole `peregrine-cli funcs --limit 1` processes (start-up included); "in process" is `info`'s
 load + total. The reopen target (< 200 ms) holds with margin; what remains is the PDB / image load, the key (fast
-hashes of file and image + SHA-256 of the key material) and copying the tables. Saving now writes the cache too.
+hashes of file and image + SHA-256 of the key material) and copying the tables.
 Tests: exact round trips (write → read → write is byte-identical) on PE x64 / x86 + PDB, ELF, Mach-O and Go
 fixtures, 600 corrupted / re-hashed blobs per run, reopen through the CLI context (rename survives, a define
 misses the cache, its undo hits it again, no PDB → miss).

@@ -26,8 +26,8 @@ Later (§1.3): scripting + plugins, emulator, debugger, network symbol lookups.
 - **Decompiler**: PIR lifting + SSA + data-flow passes + value-set analysis, structured C output (if / loops /
   switch / `&&` `||` / try regions), typed variables, C++ virtual calls, ObjC sends, IL views at three levels.
 - **Database**: user names, comments, bookmarks, tags, defines, function edits, types, patches, memory map edits —
-  all undoable with their source (GUI / CLI / agent) — in a `.pgdb` next to the binary, which also caches the
-  analysis; projects (`.pgproj`) with cross-program navigation through imports.
+  all undoable with their source (GUI / CLI / agent) — in a `.pgdb` next to the binary, with the analysis cached
+  beside it in a `.pgcache`; projects (`.pgproj`) with cross-program navigation through imports.
 - **Breadth**: search (byte patterns with masks, text, regex, scalars, instruction patterns), assembler + patching +
   patched-file export, exports (listing, JSON, BinExport2, C header, pseudo-C), symbol-map import, function diffing
   with annotation porting, a similarity corpus and op-log merge.
@@ -282,9 +282,10 @@ path, local `_NT_SYMBOL_PATH` directories / symbol-store caches), `--no-pdb`, `-
 separate debug files; debug files are also searched under
 `%PEREGRINE_DEBUG_ROOT%/.build-id`). Lists take `--cursor N` / `--limit N`. Edits are saved to
 `<file>.pgdb` next to the binary; opening the binary again loads them (re-analysis honours created / deleted
-functions and defines). Every edit is undoable and logged with its source (`cli`, `gui`, `agent`). The `.pgdb` also
-caches the auto-analysis: reopening adopts it when the binary, the analysis code, debug info, signature sets and
-the user edits that steer analysis are unchanged (`PEREGRINE_NO_ANALYSIS_CACHE=1` disables it).
+functions and defines). Every edit is undoable and logged with its source (`cli`, `gui`, `agent`). Saving also
+caches the auto-analysis in `<file>.pgcache` (rewritten only when it changed): reopening adopts it when the
+binary, the analysis code, debug info, signature sets and the user edits that steer analysis are unchanged
+(`PEREGRINE_NO_ANALYSIS_CACHE=1` disables it).
 
 Addresses are hex virtual addresses (`0x` optional) or names: exports, imports, `entry`, `j_<import>` thunks, user
 names, or the generated `sub_<va>` / `loc_<va>` / `data_<va>` labels. Exit code is non-zero on errors.

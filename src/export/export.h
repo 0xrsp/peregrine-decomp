@@ -20,6 +20,16 @@ bool out_save(const OutBuf* o, const wchar_t* path, char* err, u32 err_cap);
 // User comments come from the database (M3) through this callback; null = none.
 enum ExportCommentKind : u8 { EC_EOL, EC_PRE, EC_FUNC };
 typedef const char* (*CommentFn)(void* user, Rva rva, u8 kind);
+// User names come from the database (M3) through these hooks; null hooks (or a null ExportNames) = analysis names.
+struct ExportNames {
+    const char* (*name_at)(void* user, Rva rva, char* buf, u32 cap);
+    const char* (*func_name)(void* user, u32 func, char* buf, u32 cap);
+    u32 (*format_insn)(void* user, Rva rva, char* buf, u32 cap);
+    void* user;
+};
+const char* ex_name_at(const ExportNames* n, const Analysis* a, Rva rva, char* buf, u32 cap);
+const char* ex_func_name(const ExportNames* n, const Analysis* a, u32 func, char* buf, u32 cap);
+u32 ex_format_insn(const ExportNames* n, const Analysis* a, Rva rva, char* buf, u32 cap);
 
 // ---- listing ----
 
@@ -29,6 +39,7 @@ struct ListingOpts {
     bool xrefs = true;              // "; XREF" lines above functions and labels (first few)
     CommentFn comment = nullptr;
     void* user = nullptr;
+    const ExportNames* names = nullptr;
 };
 
 // Segment headers, function banners, labels, instructions (with analysis names), strings and data bytes
@@ -56,6 +67,7 @@ struct JsonExportOpts {
     u32 top_referenced = 25;        // "most_referenced" list length in the xref summary
     CommentFn comment = nullptr;    // function comments (EC_FUNC) and instruction comments (EC_EOL / EC_PRE)
     void* user = nullptr;
+    const ExportNames* names = nullptr;
 };
 
 bool export_json(const Analysis* a, const JsonExportOpts* o, OutBuf* out);

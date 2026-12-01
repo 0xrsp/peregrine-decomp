@@ -81,6 +81,21 @@ static void start_worker(Session* s) {
     s->worker = CreateThread(nullptr, 0, analysis_thread, s, 0, nullptr);
 }
 
+// After (re)opening the program: replays the database's memory map edits and writes its patches. No worker may run.
+static void apply_image_edits(Session* s) {
+    char warn[200];
+    if (db_apply_image_edits(&s->db, &s->prog, warn, sizeof(warn)) && !s->db.warning[0])
+        snprintf(s->db.warning, sizeof(s->db.warning), "%s", warn);
+    s->memmap_applied.count = 0;
+    const Vec<UserRec>& mm = s->db.tables[UT_MEMMAP];
+    for (u32 i = 0; i < mm.count; ++i) vec_push(&s->memmap_applied, mm.data[i]);
+    s->applied.count = 0;
+    const Vec<UserRec>& pt = s->db.tables[UT_PATCH];
+    for (u32 i = 0; i < pt.count; ++i)
+        if (pt.data[i].rva < s->prog.img.mem_size) vec_push(&s->applied, pt.data[i]);
+    s->patch_version = s->db.version;
+}
+
 // Restores the bytes of the patches written before, then writes the database's current ones. No worker may run.
 static void write_patches(Session* s) {
     Image* img = &s->prog.img;
@@ -123,13 +138,17 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, const Lo
     s->ctx.user = s;
     s->ctx.default_limit = 200;
     if (db_path) strncpy_s(s->ctx.db_path, db_path, _TRUNCATE);
-    else if (s->member[0]) {        // one database per member: <file>#<member>.pgdb
-        char base[1100];
-        snprintf(base, sizeof(base), "%s#%s", s->prog.path, s->member);
-        for (char* p = base + strlen(s->prog.path); *p; ++p)
-            if (*p == '/' || *p == '\\' || *p == ':' || *p == '*' || *p == '?' || *p == '"' || *p == '<' || *p == '>' || *p == '|') *p = '_';
-        db_default_path(base, s->ctx.db_path, sizeof(s->ctx.db_path));
-    } else db_default_path(s->prog.path, s->ctx.db_path, sizeof(s->ctx.db_path));
+    else db_default_path(s->prog.path, s->ctx.db_path, sizeof(s->ctx.db_path));
+    const size_t n = strlen(s->ctx.db_path);
+    if (!db_path && s->member[0] && n > 5) {       // one database per member: <file>.<member>.pgdb, as the CLI does
+        char tail[300];
+        u32 k = 0;
+        for (const char* m = s->member; *m && k + 1 < sizeof(tail); ++m)
+            tail[k++] = (*m == '/' || *m == '\\' || *m == ':' || *m == '#' || *m == '*' || *m == '?') ? '_' : *m;
+        tail[k] = 0;
+        s->ctx.db_path[n - 5] = 0;
+        snprintf(s->ctx.db_path + n - 5, sizeof(s->ctx.db_path) - (n - 5), ".%s.pgdb", tail);
+    }
     if (GetFileAttributesA(s->ctx.db_path) != INVALID_FILE_ATTRIBUTES) {
         char derr[256];
         if (!db_load(&s->db, &s->prog, s->ctx.db_path, derr, sizeof(derr))) {
@@ -138,7 +157,28 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, const Lo
             return false;
         }
     }
-    write_patches(s);       // the database's patches are part of the bytes the analysis sees
+    apply_image_edits(s);   // memory map edits and patches are part of the image the analysis sees
+    start_worker(s);
+    return true;
+}
+
+bool session_sync_image(Session* s) {
+    if (!s->loaded || s->patch_version == s->db.version) return false;
+    const Vec<UserRec>& mm = s->db.tables[UT_MEMMAP];
+    if (mm.count == s->memmap_applied.count && (!mm.count || !memcmp(mm.data, s->memmap_applied.data, mm.count * sizeof(UserRec))))
+        return session_sync_patches(s);
+    // The memory map changed (an edit, its undo / redo): reload the image and replay everything.
+    session_stop_analysis(s);
+    wchar_t path[1024];
+    wide_from_utf8(path, 1024, s->prog.path);
+    char err[256];
+    program_close(&s->prog);
+    if (!program_open(&s->prog, path, err, sizeof(err), &s->load)) {
+        s->loaded = false;          // the file went away: the tab shows "No file open"
+        return true;
+    }
+    s->ctx.prog = &s->prog;
+    apply_image_edits(s);
     start_worker(s);
     return true;
 }
@@ -196,6 +236,7 @@ void session_close(Session* s) {
     s->an = nullptr;
     s->lix = nullptr;
     vec_free(&s->applied);
+    vec_free(&s->memmap_applied);
     s->patch_version = 0;
     if (s->loaded) {
         ctx_free(&s->ctx);          // not owned: frees the name index only

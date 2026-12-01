@@ -28,7 +28,7 @@ void db_bind(Database* db, const Program* p) {
 }
 
 const char* table_name(u8 table) {
-    static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype", "patch" };
+    static const char* const names[UT_COUNT] = { "name", "comment", "bookmark", "tag", "function", "define", "prototype", "patch", "memmap" };
     return table < UT_COUNT ? names[table] : "?";
 }
 
@@ -244,6 +244,14 @@ bool db_set_proto(Database* db, Rva func, const char* proto, u8 src) {
     if (!proto || !proto[0]) return record(db, group, UT_PROTO, func, 0, false, 0, 0, src);
     const u32 off = strpool_intern(&db->pool, proto);
     return off && record(db, group, UT_PROTO, func, 0, true, off, 0, src);
+}
+
+bool db_set_record(Database* db, u8 table, Rva rva, u32 sub, const char* text, u8 src) {
+    if (table >= UT_COUNT || (text && !valid_text(text, true))) return false;
+    const u32 group = begin_edit(db);
+    if (!text || !text[0]) return record(db, group, table, rva, sub, false, 0, 0, src);
+    const u32 off = strpool_intern(&db->pool, text);
+    return off && record(db, group, table, rva, sub, true, off, 0, src);
 }
 
 bool db_patch_bytes(Database* db, Rva rva, const u8* data, const u8* orig, u32 len, u8 src) {

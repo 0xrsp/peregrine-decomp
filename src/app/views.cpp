@@ -1172,7 +1172,11 @@ void views_draw(bool* quit) {
     // In a fresh layout the first window submitted to a dock node is its selected tab: Summary, Functions.
     g_ui.focus_next = PANEL_NONE;
     // User edits (keys, palette, MCP jobs) changed the database: the listing's lines follow.
-    for (u32 i = 0; i < g_ui.doc_count; ++i) session_sync_patches(g_ui.docs[i]->ses);    // patches -> image bytes
+    for (u32 i = 0; i < g_ui.doc_count; ++i)       // memory map edits / patches -> image (and re-analysis)
+        if (session_sync_image(g_ui.docs[i]->ses)) {
+            for (u32 k = 0; k < MAX_LISTINGS; ++k) g_ui.docs[i]->nav[k].scroll = SCROLL_KEEP_VISIBLE;
+            g_ui.docs[i]->hex_seen = RVA_NONE;
+        }
     if (Session* cs = ui_ses())
         if (cs->lix && cs->lix->db_version != cs->db.version) listing_recount(cs->lix);
     const f64 t0 = timer_now();

@@ -132,3 +132,15 @@ bool export_pseudo_c(const Analysis* a, const u32* funcs, u32 count, PseudoCFn f
     }
     return !out->failed;
 }
+
+const char* ex_name_at(const ExportNames* n, const Analysis* a, Rva rva, char* buf, u32 cap) {
+    return n && n->name_at ? n->name_at(n->user, rva, buf, cap) : an_name_at(a, rva, buf, cap);
+}
+
+const char* ex_func_name(const ExportNames* n, const Analysis* a, u32 func, char* buf, u32 cap) {
+    return n && n->func_name ? n->func_name(n->user, func, buf, cap) : an_func_name(a, func, buf, cap);
+}
+
+u32 ex_format_insn(const ExportNames* n, const Analysis* a, Rva rva, char* buf, u32 cap) {
+    return n && n->format_insn ? n->format_insn(n->user, rva, buf, cap) : an_format_insn(a, rva, buf, cap);
+}

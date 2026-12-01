@@ -30,6 +30,7 @@ struct Session {
     LoadOptions load;                   // how the file was loaded (Open as..., container member)
     char member[512];                   // load.member points here ("" = none)
     Vec<UserRec> applied;               // patch records currently written into prog.img.mem
+    Vec<UserRec> memmap_applied;        // memory map edits the image was built with
     u32 patch_version;                  // db.version the patches were synced at
     AnalysisProgress progress;
     std::atomic<bool> indexing;         // the worker is building the listing index
@@ -49,6 +50,9 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, const Lo
 // Writes the database's byte patches into the image (restoring removed ones) and re-runs the analysis when they
 // changed. Call when db.version changed (cheap otherwise). True when the bytes changed.
 bool session_sync_patches(Session* s);
+// Same for memory map edits (UT_MEMMAP): when they changed, the program is reopened and every edit replayed, then the
+// analysis re-runs. Includes session_sync_patches. Call every frame (cheap when db.version is unchanged).
+bool session_sync_image(Session* s);
 // The image itself changed (memory map edits): drops the current generation (its Rvas may be stale) and re-analyses.
 void session_image_changed(Session* s);
 void session_stop_analysis(Session* s);     // stops the worker and drops the generation (before editing the image)

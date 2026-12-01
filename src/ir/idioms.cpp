@@ -415,14 +415,20 @@ static void drop_cookie(PirFunc* f) {
         op->nsrc = 1;
         op->size = 0;
     }
-    // Inlined checks (clang): cookie == saved ^ sp always holds; the failure path becomes unreachable.
+    // Inlined checks (clang): cookie == saved ^ sp always holds; the failure path becomes unreachable. Only a compare
+    // of the cookie with an `x ^ stack pointer` value: the CRT also uses the cookie as its pointer-encoding key
+    // (`_rotr64(p ^ cookie, cookie & 63)`), and comparing a loaded value with the encoded null is a real test.
+    auto xor_sp = [&](u32 v) {
+        const PirOp* d = pir_def(f, v);
+        return d && d->kind == P_XOR && (pir_is_stack_const(f, d->src[0]) || pir_is_stack_const(f, d->src[1]));
+    };
     for (u32 i = 0; i < f->ops.count; ++i) {
         PirOp* op = &f->ops.data[i];
         if (op->flags & OPF_DEAD || (op->kind != P_EQ && op->kind != P_NE)) continue;
         bool hit = false;
         for (u32 k = 0; k < 2; ++k) {
             const PirOp* d = pir_def(f, op->src[k]);
-            hit |= d && d->kind == P_LOAD && pir_is_int(f, d->src[0]) && f->vals.data[d->src[0]].c == cookie;
+            hit |= d && d->kind == P_LOAD && pir_is_int(f, d->src[0]) && f->vals.data[d->src[0]].c == cookie && xor_sp(op->src[1 - k]);
         }
         if (!hit) continue;
         const u32 c = pir_const(f, op->kind == P_EQ ? 1 : 0, 1);

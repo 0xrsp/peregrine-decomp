@@ -416,6 +416,9 @@ TEST(test_decomp_cfg, "decomp cfg / zeroing / address getters") {
         { "cfg_x64_o2", "cfg_get_counter", "return &g_counter;", "0x" },
         { "cfg_x86_o2", "cfg_get_counter", "return &g_counter;", "0x" },
         { "cfg_x64_o2", "main", "*v1 += argc;", "guard" },
+        // a compare with __security_cookie that is no /GS check (CRT pointer encoding) stays a compare
+        { "cfg_x64_o2", "cfg_count_encoded_null", "] == ", "__undefined" },
+        { "cfg_x86_o2", "cfg_count_encoded_null", "] == ", "__undefined" },
     };
     for (const Case& c : cases) {
         char exe[512], map[512], tmp[256];

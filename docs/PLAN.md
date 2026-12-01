@@ -1575,8 +1575,12 @@ the main commands; new rows can add a `GOLDEN[]` line.
   - Return width: a constant that is an image address (or wider than 32 bits) needs the whole register, so
     `lea rax, [global]; ret` returns `&global`, not an `int` truncated to `0x40219E98`.
   - Fixture `cfg.c` (x64 / x86, /guard:cf) and the "decomp cfg / zeroing / address getters" test cover all three.
-  - Still open: a register saved by `push` in the prologue sits where the 5th argument would be when the frame has no
-    locals, so unknown / variadic callees get an extra `in_rsi` argument.
+  - (Fixed later the same day by the call-boundary work: prologue pushes are no argument stores.)
+- 2026-12-01 — **Inlined /GS check rule was too broad**: `drop_cookie` folded every `==` / `!=` with a
+  `__security_cookie` load to a constant, but the CRT also uses the cookie as its pointer-encoding key
+  (`_rotr64(p ^ cookie, cookie & 63)`), so `if (*p == encoded_null)` became always true and loop bodies vanished
+  (deadlock.exe sub_14001B750, the onexit table walk). Only a compare with an `x ^ stack pointer` value is a check now.
+  Fixture function `cfg_count_encoded_null`.
 - 2026-12-01 — **Panels missing from a saved layout**: windows added after the user's layout was saved had no ini
   entry, and ImGui opened them as tiny floating windows at (60, 60) over the menu / dock space (the "overlapping
   Project panel" report). `ui_begin_panel` now docks a panel the layout doesn't know into its sibling's node

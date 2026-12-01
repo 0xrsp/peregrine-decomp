@@ -143,6 +143,12 @@ void hex_view_command(u8 cmd) {
         case CMD_END: c |= 15; break;
         case CMD_FIRST: c = 0; break;
         case CMD_LAST: c = size - 1; break;
+        case CMD_FOLLOW: {      // back to the listing, at this byte's item
+            const Doc* d = ui_doc();
+            ui_focus_panel((u8)(PANEL_LISTING + (d ? d->active : 0)));
+            nv->scroll = SCROLL_KEEP_VISIBLE;
+            return;
+        }
         case CMD_COPY: {
             char buf[64];
             snprintf(buf, sizeof(buf), "%02X", s->prog.img.mem[c]);

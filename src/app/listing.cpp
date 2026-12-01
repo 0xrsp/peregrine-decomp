@@ -135,7 +135,11 @@ static u32 item_lines(const Walker* w, const ListingRange* rg, Rva r, Item it, L
     };
     const u8 bf = a->bytes[r];
     const bool seg_start = r == rg->start;
-    if (seg_start) { emit(LK_SEGMENT, 0); emit(LK_BLANK, 0); }
+    if (seg_start) {
+        if (w->ix->range_count && r != w->ix->ranges[0].start) emit(LK_BLANK, 0);
+        emit(LK_SEGMENT, 0);
+        emit(LK_BLANK, 0);
+    }
     const bool func = it.kind == LK_INSN && (bf & BF_FUNC_START);
     if (func) {
         if (!seg_start) emit(LK_BLANK, 0);

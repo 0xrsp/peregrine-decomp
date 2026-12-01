@@ -23,6 +23,7 @@ static bool s_show_demo;
 static bool s_show_help;
 static bool s_show_about;
 static u32 s_next_doc_id = 1;
+static f64 s_panels_ms_max;             // dev: slowest panel pass since the last state line
 
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Summary", "Hex",
@@ -297,7 +298,6 @@ void views_init() {
 void views_save_settings() {
     g_settings.zoom = g_ui.zoom;
     g_settings.show_bytes = g_ui.show_bytes;
-    strncpy_s(g_settings.theme, theme_id(theme_mode()), _TRUNCATE);
     u32 mask = 1;
     for (u32 i = 1; i < MAX_LISTINGS; ++i) mask |= g_ui.listing_open[i] ? 1u << i : 0;
     g_settings.listings = mask;
@@ -430,6 +430,7 @@ static void theme_menu() {
         snprintf(label, sizeof(label), "%*s%s", 7, "", theme_name(t));
         if (ImGui::MenuItem(label, nullptr, theme_mode() == t)) {
             theme_set_mode(t);
+            strncpy_s(g_settings.theme, theme_id(t), _TRUNCATE);       // --theme / scripts don't persist
             settings_dirty();
         }
         theme_swatch(ImGui::GetWindowDrawList(), ImVec2(pos.x, pos.y + 1.0f), h - 2.0f, t);
@@ -558,7 +559,7 @@ static void draw_status_bar() {
                 const Nav* nv = ui_nav();
                 const Segment* seg = image_segment_at(&s->prog.img, nv->cursor);
                 const u32 f = s->an ? an_func_containing(s->an, nv->cursor) : NONE;
-                ImGui::Text("%016llX  %s  %s", (unsigned long long)ui_va(nv->cursor), seg ? seg->name : "",
+                ImGui::Text("%0*llX  %s  %s", s->lix ? (int)s->lix->addr_digits : 16, (unsigned long long)ui_va(nv->cursor), seg ? seg->name : "",
                             f != NONE ? an_func_name(s->an, f, name, sizeof(name)) : "");
                 if (s->an) {
                     ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
@@ -767,8 +768,10 @@ static void script_state_line(u32 step) {
             list_filter_text(PANEL_FUNCTIONS), g_ui.captured_copy, g_ui.hover);
     if (goto_ui_is_open()) fprintf(s_script.out, "  goto: matches=%u highlighted=\"%s\"\n", goto_ui_match_count(), goto_ui_selected_name());
     const ImGuiContext& g = *GImGui;
-    fprintf(s_script.out, "  mouse=%.0f,%.0f hovered_window=\"%s\"\n", g.IO.MousePos.x, g.IO.MousePos.y,
-            g.HoveredWindow ? g.HoveredWindow->Name : "-");
+    fprintf(s_script.out, "  mouse=%.0f,%.0f hovered_window=\"%s\" analysis_ms=%.1f index_ms=%.1f items=%u chunks=%u panels_ms_max=%.2f\n", g.IO.MousePos.x,
+            g.IO.MousePos.y, g.HoveredWindow ? g.HoveredWindow->Name : "-", s && s->gen ? s->gen->analysis_ms : 0.0,
+            s && s->gen ? s->gen->index_ms : 0.0, ix ? ix->item_count : 0, ix ? ix->chunk_count : 0, s_panels_ms_max);
+    s_panels_ms_max = 0.0;
     fflush(s_script.out);
 }
 
@@ -867,12 +870,15 @@ void views_draw(bool* quit) {
     }
     // In a fresh layout the first window submitted to a dock node is its selected tab: Summary, Functions.
     g_ui.focus_next = PANEL_NONE;
+    const f64 t0 = timer_now();
     summary_view_draw();
     lists_draw();
     hex_view_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);
     if (fresh_layout) ImGui::SetNextWindowFocus();  // keyboard focus starts in the listing
     listing_view_draw(0);
+    const f64 panels_ms = (timer_now() - t0) * 1000.0;
+    if (panels_ms > s_panels_ms_max) s_panels_ms_max = panels_ms;
     Rva target = RVA_NONE;
     const Session* s = ui_ses();
     if (goto_ui_draw(s ? s->an : nullptr, s ? s->generation : 0, ui_mono(), &target)) ui_navigate(target);

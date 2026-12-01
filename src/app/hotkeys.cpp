@@ -14,7 +14,7 @@ const CmdDesc g_cmds[CMD_COUNT] = {
     { "Back", GROUP_NAVIGATE },
     { "Forward", GROUP_NAVIGATE },
     { "Go to the entry point", GROUP_NAVIGATE },
-    { "Follow: jump to the instruction's target / open the selected row", GROUP_NAVIGATE },
+    { "Follow: jump to the token's / instruction's target; hex: back to the listing; lists: open the row", GROUP_NAVIGATE },
 
     { "Up one item (listing) / row (lists) / 16 bytes (hex)", GROUP_MOVE },
     { "Down one item (listing) / row (lists) / 16 bytes (hex)", GROUP_MOVE },

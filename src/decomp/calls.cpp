@@ -1,0 +1,200 @@
+// Callee information for call sites: prototypes from the type system (callback) or a summary computed from the
+// callee's code — register arguments live at entry (callee liveness), stack arguments read, `ret N`, x87 returns.
+#include "ir/x86_code.h"
+#include <string.h>
+
+static const char* target_name(Decompiler* d, Rva target, char* buf, u32 cap) {
+    const Program* p = d->an->prog;
+    if (const Import* imp = import_at(p, target)) return imp->name;
+    const u32 f = an_func_at(d->an, target);
+    if (f != NONE) return an_func_name(d->an, f, buf, cap);
+    return nullptr;
+}
+
+bool decomp_proto(Decompiler* d, Rva target, DecompProto* out) {
+    memset(out, 0, sizeof(*out));
+    out->nargs = 0xFF;
+    out->stack_pop = 0xFFFF;
+    if (!d->opt.proto || target == RVA_NONE) return false;
+    char buf[64];
+    const char* name = target_name(d, target, buf, sizeof(buf));
+    if (!d->opt.proto(d->opt.user, target, name, out)) {
+        memset(out, 0, sizeof(*out));
+        out->nargs = 0xFF;
+        out->stack_pop = 0xFFFF;
+        return false;
+    }
+    if (out->nargs > 16 && out->nargs != 0xFF) out->nargs = 16;
+    return true;
+}
+
+static bool zero_idiom(const DInsn& d) {
+    switch (d.in.mnemonic) {
+        case ZYDIS_MNEMONIC_XOR: case ZYDIS_MNEMONIC_SUB: case ZYDIS_MNEMONIC_SBB: case ZYDIS_MNEMONIC_PXOR:
+        case ZYDIS_MNEMONIC_XORPS: case ZYDIS_MNEMONIC_XORPD: case ZYDIS_MNEMONIC_VPXOR: case ZYDIS_MNEMONIC_VXORPS:
+        case ZYDIS_MNEMONIC_VXORPD: case ZYDIS_MNEMONIC_PCMPEQD: case ZYDIS_MNEMONIC_PCMPEQB:
+            break;
+        default: return false;
+    }
+    const u32 n = d.in.operand_count_visible;
+    if (n < 2) return false;
+    const ZydisDecodedOperand& a = d.op[n - 2];
+    const ZydisDecodedOperand& b = d.op[n - 1];
+    return a.type == ZYDIS_OPERAND_TYPE_REGISTER && b.type == ZYDIS_OPERAND_TYPE_REGISTER && a.reg.value == b.reg.value;
+}
+
+// Bit for a register in the summary masks: GPR 0..15, vector 16..47; ~0 for anything else.
+static int reg_bit(ZydisRegister r) {
+    u32 size, off;
+    const int g = gpr_of(r, &size, &off);
+    if (g >= 0) return g;
+    const ZydisRegisterClass cls = ZydisRegisterGetClass(r);
+    if (cls == ZYDIS_REGCLASS_XMM || cls == ZYDIS_REGCLASS_YMM || cls == ZYDIS_REGCLASS_ZMM) {
+        const int id = ZydisRegisterGetId(r);
+        if (id >= 0 && id < 32) return 16 + id;
+    }
+    return -1;
+}
+
+static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def) {
+    *use = *def = 0;
+    if (!d.ok) return;
+    const bool x64 = d.in.machine_mode == ZYDIS_MACHINE_MODE_LONG_64;
+    if (d.in.meta.category == ZYDIS_CATEGORY_CALL) {
+        u32 fn;
+        const Import* imp;
+        if (callee_of(dc, &d, &fn, &imp) == CALLEE_FUNC) {
+            const FuncSummary* s = decomp_summary(dc, fn);
+            if (s && s->state == 2) {
+                const CallConvDesc* cc = abi_cc(dc->cc);
+                const u8 fast[2] = { AR_CX, AR_DX };
+                for (u32 i = 0; i < s->int_args; ++i) *use |= 1ull << (cc->int_arg_count ? cc->int_args[i % 6] : fast[i & 1]);
+                for (u32 i = 0; i < 8; ++i)
+                    if ((s->float_mask >> i) & 1 && i < cc->float_arg_count) *use |= 1ull << cc->float_args[i];
+            }
+        }
+        *def = abi_cc(dc->cc)->volatile_mask;
+        return;
+    }
+    if (d.in.mnemonic == ZYDIS_MNEMONIC_PUSH) return;        // register saves are not argument uses
+    const bool zero = zero_idiom(d);
+    for (u32 i = 0; i < d.in.operand_count; ++i) {
+        const ZydisDecodedOperand& o = d.op[i];
+        if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+            const int b = reg_bit(o.mem.base), x = reg_bit(o.mem.index);
+            if (b >= 0) *use |= 1ull << b;
+            if (x >= 0) *use |= 1ull << x;
+            continue;
+        }
+        if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
+        const int bit = reg_bit(o.reg.value);
+        if (bit < 0 || bit == AR_SP) continue;
+        if ((o.actions & (ZYDIS_OPERAND_ACTION_MASK_READ)) && !zero) *use |= 1ull << bit;
+        if (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) {
+            u32 size = 0, off = 0;
+            const bool g = gpr_of(o.reg.value, &size, &off) >= 0;
+            if (!g || size >= 4 || (!x64 && size == 4)) *def |= 1ull << bit;
+        }
+    }
+}
+
+static void compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
+    const Analysis* a = dc->an;
+    const CallConvDesc* cc = abi_cc(dc->cc);
+    const bool x64 = a->prog->img.arch == ARCH_X64;
+    const u32 n = c->nblocks;
+    u64* live = arena_push_array<u64>(&dc->arena, n ? n : 1);
+    u64* use = arena_push_array<u64>(&dc->arena, n ? n : 1);
+    u64* def = arena_push_array<u64>(&dc->arena, n ? n : 1);
+    if (!live || !use || !def) return;
+    u32 stack_args = 0;
+    bool writes_ax = false, x87_ret = false;
+    for (u32 b = 0; b < n; ++b) {
+        u64 bu = 0, bd = 0;
+        Track t = c->entry[b];
+        const u32 end = c->blk_insn[b + 1];
+        for (u32 i = c->blk_insn[b]; i < end; ++i) {
+            const DInsn& d = c->insns[i];
+            u64 iu, id;
+            use_def(dc, d, &iu, &id);
+            bu |= iu & ~bd;
+            bd |= id;
+            if (!d.ok) continue;
+            if ((id & 1) && d.in.meta.category != ZYDIS_CATEGORY_CALL) writes_ax = true;
+            if (d.in.mnemonic == ZYDIS_MNEMONIC_RET) {
+                if (d.in.operand_count_visible && d.op[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) s->ret_pop = (u16)d.op[0].imm.value.u;
+                if (!x64 && t.ftop == -1) x87_ret = true;
+            }
+            // Stack arguments: reads through a stack-relative register above the return address.
+            if (t.valid) {
+                for (u32 k = 0; k < d.in.operand_count; ++k) {
+                    const ZydisDecodedOperand& o = d.op[k];
+                    if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type == ZYDIS_MEMOP_TYPE_AGEN) continue;
+                    if (o.mem.index != ZYDIS_REGISTER_NONE) continue;
+                    u32 sz, off;
+                    const int g = gpr_of(o.mem.base, &sz, &off);
+                    if (g < 0 || t.r[g].kind != AV_SP) continue;
+                    const i64 so = t.r[g].v + o.mem.disp.value;
+                    if (so >= cc->stack_arg_offset && so < 0x400) {
+                        const u32 k2 = (u32)((so - cc->stack_arg_offset) / cc->ptr_size) + 1;
+                        if (k2 > stack_args) stack_args = k2;
+                    }
+                }
+            }
+            track_insn(dc, c, &t, &d, i + 1 < end ? &c->insns[i + 1] : nullptr);
+        }
+        use[b] = bu;
+        def[b] = bd;
+        live[b] = bu;
+    }
+    for (u32 iter = 0; iter < 64; ++iter) {
+        bool changed = false;
+        for (u32 b = n; b-- > 0;) {
+            const Block& blk = a->blocks[c->first_block + b];
+            u64 out = 0;
+            for (u32 e = 0; e < blk.edge_count; ++e) {
+                const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
+                if (to < n) out |= live[to];
+            }
+            const u64 in = use[b] | (out & ~def[b]);
+            if (in != live[b]) { live[b] = in; changed = true; }
+        }
+        if (!changed) break;
+    }
+    const u32 entry = a->funcs[c->func].entry_block - c->first_block;
+    const u64 in = entry < n ? live[entry] : 0;
+    if (cc->int_arg_count) {
+        for (u32 i = 0; i < cc->int_arg_count; ++i)
+            if ((in >> cc->int_args[i]) & 1) s->int_args = (u8)(i + 1);
+    } else {
+        // x86 without register arguments by default: ecx / edx live at entry means thiscall / fastcall.
+        if ((in >> AR_CX) & 1) s->int_args = 1;
+        if ((in >> AR_DX) & 1) s->int_args = 2;
+    }
+    for (u32 i = 0; i < cc->float_arg_count && i < 8; ++i)
+        if ((in >> cc->float_args[i]) & 1) s->float_mask |= (u8)(1u << i);
+    if (cc->positional) {
+        // Win64: float arguments take the same positions; the highest position used fixes the count.
+        for (u32 i = 0; i < 4; ++i)
+            if ((s->float_mask >> i) & 1 && s->int_args < i + 1) s->int_args = (u8)(i + 1);
+    }
+    s->stack_args = (u8)(stack_args > 32 ? 32 : stack_args);
+    s->ret = x87_ret ? RET_X87 : writes_ax ? RET_INT : RET_UNKNOWN;
+    s->noreturn = (a->funcs[c->func].flags & FN_NORETURN) ? 1 : 0;
+}
+
+const FuncSummary* decomp_summary(Decompiler* d, u32 func) {
+    if (!d->sums || func >= d->an->func_count) return nullptr;
+    FuncSummary* s = &d->sums[func];
+    if (s->state) return s;
+    if (d->depth >= 4) return nullptr;
+    s->state = 1;
+    ++d->depth;
+    const u64 mark = d->arena.used;
+    FuncCode c;
+    if (code_load(d, func, &c)) compute(d, &c, s);
+    d->arena.used = mark;
+    --d->depth;
+    s->state = 2;
+    return s;
+}

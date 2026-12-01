@@ -1,0 +1,383 @@
+// Compiler idioms on SSA (PLAN.md §6.6 step 3): division / modulo by magic constants and by powers of two, abs,
+// min / max, rotates, and the /GS security cookie.
+//
+// Division is recognized semantically instead of matching each compiler's instruction sequence: an expression whose
+// only variable leaf is `x` is evaluated on a set of test inputs and compared with x / d (or x % d, abs(x)) for
+// the divisor estimated from one large input. Any sequence that computes the same function (MSVC, clang, GCC,
+// 32-bit via 64-bit multiplies, shifts by 32 or high-half TRUNCs) folds the same way.
+#include "ir/pir.h"
+#include <stdlib.h>
+#include <string.h>
+
+typedef unsigned __int128 u128;
+
+static u32 vsz(const PirFunc* f, u32 v) { return f->vals.data[v].size; }
+static u128 mask128(u32 size) { return size >= 16 ? ~(u128)0 : (((u128)1) << (size * 8)) - 1; }
+
+struct Eval {
+    PirFunc* f;
+    u32 x;
+    u128 xv;
+    u32 steps;
+};
+
+static bool eval(Eval* e, u32 v, u128* out, u32 depth) {
+    PirFunc* f = e->f;
+    if (v == NONE) return false;
+    const u32 size = vsz(f, v);
+    if (v == e->x) { *out = e->xv & mask128(size); return true; }
+    if (pir_is_int(f, v)) { *out = f->vals.data[v].c; return true; }
+    const PirOp* d = pir_def(f, v);
+    if (!d || depth > 24 || ++e->steps > 400) return false;
+    u128 a = 0, b = 0;
+    if (d->nsrc > 3) return false;
+    if (d->nsrc >= 1 && d->kind != P_TRUNC && d->kind != P_ZEXT && d->kind != P_SEXT && d->kind != P_COPY && d->kind != P_NEG &&
+        d->kind != P_NOT && !eval(e, d->src[0], &a, depth + 1))
+        return false;
+    const u128 m = mask128(size);
+    auto sx = [&](u128 x, u32 s) -> __int128 {
+        if (s >= 16) return (__int128)x;
+        const u32 sh = 128 - s * 8;
+        return (__int128)(x << sh) >> sh;
+    };
+    switch (d->kind) {
+        case P_COPY: return eval(e, d->src[0], out, depth + 1);
+        case P_ZEXT: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = a & m; return true;
+        case P_SEXT: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = (u128)sx(a, vsz(f, d->src[0])) & m; return true;
+        case P_TRUNC: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = (a >> (d->aux2 * 8)) & m; return true;
+        case P_NEG: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = (0 - a) & m; return true;
+        case P_NOT: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = ~a & m; return true;
+        default: break;
+    }
+    if (d->nsrc < 2 || !eval(e, d->src[1], &b, depth + 1)) return false;
+    const u32 bits = size * 8;
+    switch (d->kind) {
+        case P_ADD: *out = (a + b) & m; return true;
+        case P_SUB: *out = (a - b) & m; return true;
+        case P_MUL: *out = (a * b) & m; return true;
+        case P_AND: *out = a & b & m; return true;
+        case P_OR: *out = (a | b) & m; return true;
+        case P_XOR: *out = (a ^ b) & m; return true;
+        case P_SHL: *out = b >= bits ? 0 : (a << (u32)b) & m; return true;
+        case P_SHR: *out = b >= bits ? 0 : (a & m) >> (u32)b; return true;
+        case P_SAR: { const u32 n = b >= bits ? bits - 1 : (u32)b; *out = (u128)(sx(a, size) >> n) & m; return true; }
+        case P_CONCAT: *out = ((a << (vsz(f, d->src[1]) * 8)) | b) & m; return true;
+        case P_UDIV: case P_UREM: {          // 64-bit at most (no 128-bit division helpers in the MSVC runtime)
+            if (size > 8) return false;
+            const u64 p = (u64)(a & m), q = (u64)(b & m);
+            if (!q) return false;
+            *out = d->kind == P_UDIV ? p / q : p % q;
+            return true;
+        }
+        case P_SDIV: case P_SREM: {
+            if (size > 8) return false;
+            const i64 p = pir_sext((u64)a, size), q = pir_sext((u64)b, size);
+            if (!q || (q == -1 && p == INT64_MIN)) return false;
+            *out = (u128)(u64)(d->kind == P_SDIV ? p / q : p % q) & m;
+            return true;
+        }
+        default: return false;
+    }
+}
+
+enum Hyp : u8 { H_UDIV, H_SDIV, H_UREM, H_SREM, H_ABS };
+
+static u64 rng_next(u64* s) {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    return *s;
+}
+
+// Does root(x) equal the hypothesis for every test input? x has size xs, the root has size rs.
+static bool check(PirFunc* f, u32 root, u32 x, u8 h, u64 d) {
+    const u32 xs = vsz(f, x), rs = vsz(f, root);
+    if (xs > 8 || rs > 8) return false;
+    const u64 xm = pir_mask(xs), rm = pir_mask(rs);
+    u64 tests[96];
+    u32 n = 0;
+    const u64 top = 1ull << (xs * 8 - 1);
+    const u64 fixed[] = { 0, 1, 2, 3, 5, 7, d - 1, d, d + 1, 2 * d - 1, 2 * d, 3 * d + 1, top - 1, top, top + 1, xm, xm - 1,
+                          xm - d, xm - d + 1, top - d, top + d, (u64)0 - d, (u64)0 - d - 1, 100, 1000, 0x7FFF, 0x8000 };
+    for (u64 t : fixed) tests[n++] = t & xm;
+    u64 seed = 0x243F6A8885A308D3ull ^ d;
+    while (n < ARRAY_COUNT(tests)) tests[n++] = rng_next(&seed) & xm;
+    for (u32 i = 0; i < n; ++i) {
+        const u64 xv = tests[i];
+        u64 want;
+        const i64 sxv = pir_sext(xv, xs), sd = (i64)d;
+        switch (h) {
+            case H_UDIV: want = xv / d; break;
+            case H_UREM: want = xv % d; break;
+            case H_SDIV: if (sxv == pir_sext(top, xs) && sd == -1) return false; want = (u64)(sxv / sd); break;
+            case H_SREM: want = (u64)(sxv % sd); break;
+            default: want = (u64)(sxv < 0 ? -sxv : sxv); break;
+        }
+        Eval e = { f, x, xv, 0 };
+        u128 got;
+        if (!eval(&e, root, &got, 0)) return false;
+        if (((u64)got & rm) != (want & rm)) return false;
+    }
+    return true;
+}
+
+// Values in root's expression tree (candidates for the variable leaf).
+static void tree_values(PirFunc* f, u32 v, u32* out, u32* n, u32 cap, u32 depth) {
+    if (v == NONE || pir_is_const(f, v) || depth > 24 || *n >= cap) return;
+    for (u32 i = 0; i < *n; ++i)
+        if (out[i] == v) return;
+    out[(*n)++] = v;
+    const PirOp* d = pir_def(f, v);
+    if (!d || d->nsrc > 3) return;
+    switch (d->kind) {
+        case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: case P_SHL: case P_SHR: case P_SAR:
+        case P_ZEXT: case P_SEXT: case P_TRUNC: case P_NEG: case P_NOT: case P_CONCAT: case P_COPY:
+        case P_UDIV: case P_SDIV: case P_UREM: case P_SREM:
+            for (u32 i = 0; i < d->nsrc; ++i) tree_values(f, d->src[i], out, n, cap, depth + 1);
+            break;
+        default: break;
+    }
+}
+
+// Tries to rewrite op `oi` (its value) as x / d, x % d or abs(x).
+static bool try_fold(PirFunc* f, u32 oi) {
+    PirOp* op = &f->ops.data[oi];
+    const u32 root = op->dst;
+    if (root == NONE || op->size > 8 || op->size < 1 || op->nsrc > 3) return false;
+    u32 vals[32];
+    u32 n = 0;
+    tree_values(f, root, vals, &n, ARRAY_COUNT(vals), 0);
+    u64 divs[8];
+    u32 nd = 0;
+    for (u32 i = 0; i < n && nd < 8; ++i) {
+        const PirOp* d = pir_def(f, vals[i]);
+        if (d && (d->kind == P_UDIV || d->kind == P_SDIV) && pir_is_int(f, d->src[1])) divs[nd++] = f->vals.data[d->src[1]].c;
+        // power-of-two remainders: x & (d - 1) or x & -d
+        if (d && d->kind == P_AND && pir_is_int(f, d->src[1])) {
+            const u64 m = pir_mask(d->size), c = f->vals.data[d->src[1]].c & m;
+            const u64 neg = (0 - c) & m;
+            if (c + 1 > 1 && ((c + 1) & c) == 0) divs[nd++] = c + 1;
+            else if (neg > 1 && (neg & (neg - 1)) == 0) divs[nd++] = neg;
+        }
+    }
+    for (u32 i = 1; i < n; ++i) {
+        const u32 x = vals[i];
+        const u32 xs = vsz(f, x);
+        if (xs > 8 || xs != op->size) continue;
+        Eval e = { f, x, 0, 0 };
+        u128 r0;
+        if (!eval(&e, root, &r0, 0)) continue;              // another variable leaf: not this x
+        // divisor estimate from one large positive input
+        const u64 big = 1ull << (xs * 8 - 2);
+        e = { f, x, big, 0 };
+        u128 q;
+        if (!eval(&e, root, &q, 0)) continue;
+        u16 kind = 0;
+        u64 dv = 0;
+        if ((u64)q) {
+            const u64 est = big / (u64)q;
+            for (u64 dd = est > 2 ? est - 1 : 2; dd <= est + 1 && !kind; ++dd) {
+                if (dd < 2) continue;
+                if (check(f, root, x, H_SDIV, dd)) { kind = P_SDIV; dv = dd; }
+                else if (check(f, root, x, H_UDIV, dd)) { kind = P_UDIV; dv = dd; }
+            }
+        }
+        for (u32 k = 0; k < nd && !kind; ++k) {
+            if (divs[k] < 2) continue;
+            if (check(f, root, x, H_SREM, divs[k])) { kind = P_SREM; dv = divs[k]; }
+            else if (check(f, root, x, H_UREM, divs[k])) { kind = P_UREM; dv = divs[k]; }
+        }
+        if (!kind && (u64)q == big && check(f, root, x, H_ABS, 0)) {
+            op = &f->ops.data[oi];
+            op->kind = P_INTRIN;
+            op->nsrc = 1;
+            op->src[0] = x;
+            op->src[1] = op->src[2] = NONE;
+            op->aux2 = (u16)pir_name(f, xs == 8 ? "llabs" : "abs");
+            op->flags &= (u8)~OPF_SIDE;
+            return true;
+        }
+        if (!kind) continue;
+        const u32 c = pir_const(f, dv, (u8)xs);
+        op = &f->ops.data[oi];
+        op->kind = kind;
+        op->nsrc = 2;
+        op->src[0] = x;
+        op->src[1] = c;
+        op->src[2] = NONE;
+        op->aux = 0;
+        op->aux2 = 0;
+        return true;
+    }
+    return false;
+}
+
+static bool is_magic_mul(PirFunc* f, const PirOp& op) {
+    if (op.kind != P_MUL || op.nsrc != 2) return false;
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 v = op.src[i];
+        if (pir_is_int(f, v) && f->vals.data[v].c >= 0x100 && f->vals.data[v].c != 0x100) return true;
+        // widening multiply of two extended values where one side is a (sign / zero extended) constant
+        if (const PirOp* d = pir_def(f, v))
+            if ((d->kind == P_ZEXT || d->kind == P_SEXT) && pir_is_int(f, d->src[0])) return true;
+    }
+    return false;
+}
+
+static bool sign_extract(PirFunc* f, u32 v, u32 depth) {
+    const PirOp* d = pir_def(f, v);
+    if (!d || depth > 6) return false;
+    if ((d->kind == P_SAR || d->kind == P_SHR) && pir_is_int(f, d->src[1]) && f->vals.data[d->src[1]].c == vsz(f, d->src[0]) * 8ull - 1)
+        return true;
+    if (d->kind == P_SAR && pir_is_int(f, d->src[1]) && f->vals.data[d->src[1]].c >= vsz(f, d->src[0]) * 8ull - 1) return true;
+    for (u32 i = 0; i < d->nsrc && i < 3; ++i)
+        if (sign_extract(f, d->src[i], depth + 1)) return true;
+    return false;
+}
+
+static void fold_divisions(PirFunc* f) {
+    pir_count_uses(f);
+    const u32 nv = f->vals.count, no = f->ops.count;
+    // users (CSR)
+    u32* first = (u32*)calloc(nv + 2, sizeof(u32));
+    u32* list = nullptr;
+    u8* seen = (u8*)calloc(no + 1, 1);
+    u32* work = (u32*)malloc(sizeof(u32) * (2 * no + 2));
+    u32* cand = (u32*)malloc(sizeof(u32) * (no + 1));
+    if (!first || !seen || !work || !cand) { free(first); free(seen); free(work); free(cand); return; }
+    for (u32 i = 0; i < no; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (op.flags & OPF_DEAD) continue;
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc; ++k)
+            if (s[k] != NONE && s[k] < nv) ++first[s[k] + 1];
+    }
+    for (u32 v = 0; v < nv; ++v) first[v + 1] += first[v];
+    list = (u32*)malloc(sizeof(u32) * (first[nv] + 1));
+    u32* fill = (u32*)malloc(sizeof(u32) * (nv + 1));
+    if (!list || !fill) { free(first); free(seen); free(work); free(cand); free(list); free(fill); return; }
+    memcpy(fill, first, sizeof(u32) * nv);
+    for (u32 i = 0; i < no; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (op.flags & OPF_DEAD) continue;
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc; ++k)
+            if (s[k] != NONE && s[k] < nv) list[fill[s[k]]++] = i;
+    }
+    // candidate roots: users (a few levels up) of magic multiplies, sign extractions and constant divisions
+    u32 nc = 0;
+    for (u32 i = 0; i < no; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (op.flags & OPF_DEAD) continue;
+        const bool trig = is_magic_mul(f, op) ||
+                          ((op.kind == P_UDIV || op.kind == P_SDIV) && pir_is_int(f, op.src[1])) ||
+                          ((op.kind == P_SAR || op.kind == P_SHR || op.kind == P_SUB || op.kind == P_AND || op.kind == P_XOR) &&
+                           sign_extract(f, op.dst, 0));
+        if (!trig) continue;
+        u32 nw = 0;
+        work[nw++] = i;
+        for (u32 level = 0; level < 7 && nw; ++level) {
+            u32 next = 0;
+            for (u32 w = 0; w < nw; ++w) {
+                const u32 oi = work[w];
+                if (!seen[oi]) { seen[oi] = 1; cand[nc++] = oi; }
+                const u32 v = f->ops.data[oi].dst;
+                if (v == NONE || v >= nv) continue;
+                for (u32 u = first[v]; u < first[v + 1] && next < no; ++u) {
+                    const PirOp& uo = f->ops.data[list[u]];
+                    if (uo.kind == P_PHI || uo.kind == P_CALL || uo.kind == P_STORE || pir_is_terminator(uo.kind) || pir_is_compare(uo.kind)) continue;
+                    work[nw + next++] = list[u];
+                }
+            }
+            memmove(work, work + nw, sizeof(u32) * next);
+            nw = next;
+        }
+    }
+    // largest expressions first: a later (outer) op that folds makes the inner partial results dead
+    for (u32 i = nc; i-- > 0;) {
+        const u32 oi = cand[i];
+        const PirOp& op = f->ops.data[oi];
+        if (op.flags & OPF_DEAD) continue;
+        switch (op.kind) {
+            case P_ADD: case P_SUB: case P_SHR: case P_SAR: case P_TRUNC: case P_MUL: case P_AND: case P_XOR: case P_SHL:
+                try_fold(f, oi);
+                break;
+            default: break;
+        }
+    }
+    free(first); free(list); free(fill); free(seen); free(work); free(cand);
+}
+
+// min / max from select, rotates from shift pairs
+static void fold_select_rot(PirFunc* f) {
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        PirOp* op = &f->ops.data[i];
+        if (op->flags & OPF_DEAD) continue;
+        if (op->kind == P_SELECT) {
+            const PirOp* c = pir_def(f, op->src[0]);
+            if (!c || !pir_is_compare(c->kind) || c->kind == P_EQ || c->kind == P_NE || c->kind >= P_FEQ) continue;
+            const u32 a = c->src[0], b = c->src[1], x = op->src[1], y = op->src[2];
+            const bool lt = c->kind == P_SLT || c->kind == P_SLE || c->kind == P_ULT || c->kind == P_ULE;
+            const bool uns = c->kind <= P_UGE;
+            const char* name = nullptr;
+            if (x == a && y == b) name = lt ? "min" : "max";
+            else if (x == b && y == a) name = lt ? "max" : "min";
+            if (!name || vsz(f, a) != op->size) continue;
+            if (uns) name = name[1] == 'i' ? "umin" : "umax";
+            op->kind = P_INTRIN;
+            op->nsrc = 2;
+            op->src[0] = a;
+            op->src[1] = b;
+            op->src[2] = NONE;
+            op->aux2 = (u16)pir_name(f, name);
+            continue;
+        }
+        if (op->kind == P_OR || op->kind == P_ADD) {
+            const PirOp* l = pir_def(f, op->src[0]);
+            const PirOp* r = pir_def(f, op->src[1]);
+            if (!l || !r) continue;
+            if (l->kind == P_SHR) { const PirOp* t = l; l = r; r = t; }
+            if (l->kind != P_SHL || r->kind != P_SHR || l->src[0] != r->src[0]) continue;
+            if (!pir_is_int(f, l->src[1]) || !pir_is_int(f, r->src[1])) continue;
+            const u64 bits = op->size * 8ull;
+            if (f->vals.data[l->src[1]].c + f->vals.data[r->src[1]].c != bits) continue;
+            const u32 x = l->src[0], n = l->src[1];
+            op->kind = P_ROL;
+            op->src[0] = x;
+            op->src[1] = n;
+        }
+    }
+}
+
+// /GS: the cookie stored in the prologue (cookie ^ stack pointer) is never read once the check call is gone.
+static void drop_cookie(PirFunc* f) {
+    const Image* img = &f->prog->img;
+    if (img->security_cookie == RVA_NONE) return;
+    const u64 cookie = img->base + img->security_cookie;
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        PirOp* op = &f->ops.data[i];
+        if (op->flags & OPF_DEAD || op->kind != P_STORE || !pir_is_stack_const(f, op->src[0])) continue;
+        u32 v = op->src[1];
+        const PirOp* d = pir_def(f, v);
+        if (d && d->kind == P_XOR) {
+            const bool s0 = pir_is_stack_const(f, d->src[0]), s1 = pir_is_stack_const(f, d->src[1]);
+            if (!s0 && !s1) continue;
+            v = s0 ? d->src[1] : d->src[0];
+            d = pir_def(f, v);
+        }
+        if (!d || d->kind != P_LOAD || !pir_is_int(f, d->src[0]) || f->vals.data[d->src[0]].c != cookie) continue;
+        op->kind = P_COPY;                                  // memory out = memory in
+        op->src[0] = op->src[2];
+        op->src[1] = op->src[2] = NONE;
+        op->nsrc = 1;
+        op->size = 0;
+    }
+}
+
+void pir_idioms(PirFunc* f) {
+    drop_cookie(f);
+    fold_divisions(f);
+    pir_optimize(f);
+    fold_divisions(f);                                      // remainders of the divisions found above
+    fold_select_rot(f);
+}

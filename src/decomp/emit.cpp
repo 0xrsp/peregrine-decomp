@@ -1,0 +1,1661 @@
+// Out of SSA and C emission (PLAN.md §6.6 steps 6 + 8). Phi webs are coalesced into variables where their live ranges
+// don't interfere (otherwise copies go on the CFG edges); single-use values are inlined into their user when nothing
+// in between could change their result; variables get names (params a1.., locals v1.., stack var_X) and C types by
+// size / float use / signedness votes. Output is goto-based C as a token stream.
+#include "decomp/internal.h"
+#include "core/timer.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum VarKind : u8 { VK_LOCAL, VK_PARAM, VK_STACK, VK_INPUT, VK_TEMP, VK_ESC };
+
+struct OutVar {
+    u32 name;                       // offset into OutState.names
+    u32 size;
+    u8 kind;                        // VarKind
+    u8 isf;
+    u8 uns;
+    u8 arr;                         // escaped address-only slot: declared as char[size]
+    i32 off;                        // stack offset (VK_STACK / VK_ESC)
+};
+
+struct EdgeCopy {
+    u32 pred, succ;
+    u32 dst_root;
+    u32 src;
+};
+
+struct OutState {
+    PirFunc* f;
+    Decompiler* dc;
+    DecompOut* out;
+    bool il;
+    u32 nvals;
+    Vec<u32> parent, next_member, webn, rootvar, user, width;
+    Vec<u8> inl, isf;
+    Vec<i32> sign;
+    Vec<u32> pos, callout;
+    Vec<OutVar> vars;
+    Vec<char> names;
+    Vec<EdgeCopy> copies;
+    Vec<u32> cand, cand_of;
+    Vec<u32> loc_names;             // webs named after each stack location so far
+    Vec<u64> live_in, live_out;
+    u32 words;
+    Vec<u8> need_label;
+    Vec<u32> order;                 // blocks in emission order
+    u32 nparams;
+    u32 param_var[32];
+    u32 ntemp;
+    int indent;
+};
+
+OutState* out_new() { return (OutState*)calloc(1, sizeof(OutState)); }
+
+void out_free(OutState* o) {
+    if (!o) return;
+    vec_free(&o->parent); vec_free(&o->next_member); vec_free(&o->webn); vec_free(&o->rootvar); vec_free(&o->user);
+    vec_free(&o->width); vec_free(&o->inl); vec_free(&o->isf); vec_free(&o->sign); vec_free(&o->pos);
+    vec_free(&o->callout); vec_free(&o->vars); vec_free(&o->names); vec_free(&o->copies); vec_free(&o->cand);
+    vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->need_label); vec_free(&o->order);
+    free(o);
+}
+
+template <class T> static bool vresize(Vec<T>* v, u32 n, u8 fill) {
+    if (!vec_reserve(v, n + 1)) return false;
+    v->count = n;
+    memset(v->data, fill, (size_t)n * sizeof(T));
+    return true;
+}
+
+// ---- small helpers ----
+
+static u32 vsz(const OutState* O, u32 v) { return O->f->vals.data[v].size; }
+static bool live_op(const PirFunc* f, u32 oi) {
+    const PirOp& op = f->ops.data[oi];
+    return !(op.flags & (OPF_DEAD | OPF_HIDE)) && op.block != NONE && f->blocks.data[op.block].rpo != NONE;
+}
+static bool is_mem(const OutState* O, u32 v) { return v != NONE && O->f->vals.data[v].loc == O->f->mem_loc && O->f->mem_loc != NONE; }
+
+static u32 find(OutState* O, u32 v) {
+    u32 r = v;
+    while (O->parent.data[r] != r) r = O->parent.data[r];
+    while (O->parent.data[v] != r) { const u32 n = O->parent.data[v]; O->parent.data[v] = r; v = n; }
+    return r;
+}
+
+static bool is_ssa(const OutState* O, u32 v) { return v != NONE && v < O->nvals && O->f->vals.data[v].kind == V_SSA; }
+
+// ---- preparation: positions, users, callouts, float / sign hints ----
+
+static bool float_producer(const PirOp& op) {
+    return (op.kind >= P_FADD && op.kind <= P_FMAX) || op.kind == P_I2F || op.kind == P_F2F ||
+           (op.kind == P_CALLOUT && (op.aux == CO_FLOAT || op.aux == CO_X87));
+}
+
+static void prepare(OutState* O) {
+    PirFunc* f = O->f;
+    const u32 nv = O->nvals = f->vals.count, no = f->ops.count;
+    vresize(&O->pos, no, 0xFF);
+    vresize(&O->callout, no, 0xFF);
+    vresize(&O->user, nv, 0xFF);
+    vresize(&O->isf, nv, 0);
+    vresize(&O->sign, nv, 0);
+    vresize(&O->inl, nv, 0);
+    for (u32 b = 0; b < f->blocks.count; ++b) {
+        const PirBlock& B = f->blocks.data[b];
+        for (u32 k = 0; k < B.count; ++k) O->pos.data[f->order.data[B.first + k]] = k;
+    }
+    for (u32 oi = 0; oi < no; ++oi) {
+        if (!live_op(f, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc; ++k)
+            if (s[k] != NONE && s[k] < nv) O->user.data[s[k]] = oi;
+        if (op.kind == P_CALLOUT && f->vals.data[op.dst].uses) {
+            const PirVal& m = f->vals.data[op.src[0]];
+            if (m.def != NONE && f->ops.data[m.def].kind == P_CALL && O->callout.data[m.def] == NONE) O->callout.data[m.def] = oi;
+        }
+        if (op.dst != NONE && float_producer(op)) O->isf.data[op.dst] = 1;
+        // float consumers
+        if ((op.kind >= P_FADD && op.kind <= P_FUNORD) || op.kind == P_F2I || op.kind == P_F2IR || op.kind == P_F2F)
+            for (u32 k = 0; k < op.nsrc && k < 2; ++k)
+                if (s[k] != NONE) O->isf.data[s[k]] = 1;
+        // signedness votes
+        auto vote = [&](u32 v, int d) { if (v != NONE && v < nv) O->sign.data[v] += d; };
+        switch (op.kind) {
+            case P_SLT: case P_SLE: case P_SGT: case P_SGE: case P_SDIV: case P_SREM: vote(s[0], 1); vote(s[1], 1); break;
+            case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_UDIV: case P_UREM: vote(s[0], -1); vote(s[1], -1); break;
+            case P_SAR: case P_SEXT: vote(s[0], 1); break;
+            case P_SHR: case P_ZEXT: vote(s[0], -1); break;
+            default: break;
+        }
+        if (op.dst != NONE && op.dst < nv) {
+            if (op.kind == P_SHR || op.kind == P_UDIV || op.kind == P_UREM || op.kind == P_ZEXT) O->sign.data[op.dst] -= 1;
+            if (op.kind == P_SAR || op.kind == P_SDIV || op.kind == P_SREM || op.kind == P_SEXT) O->sign.data[op.dst] += 1;
+        }
+    }
+    // float through copies / phis / selects
+    for (u32 iter = 0; iter < 3; ++iter)
+        for (u32 oi = 0; oi < no; ++oi) {
+            if (!live_op(f, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            if (op.kind != P_PHI && op.kind != P_COPY && op.kind != P_SELECT) continue;
+            const u32* s = pir_srcs(f, &op);
+            const u32 from = op.kind == P_SELECT ? 1 : 0;
+            bool any = O->isf.data[op.dst] != 0;
+            for (u32 k = from; k < op.nsrc; ++k) any |= s[k] != NONE && O->isf.data[s[k]];
+            if (!any) continue;
+            O->isf.data[op.dst] = 1;
+            for (u32 k = from; k < op.nsrc; ++k)
+                if (s[k] != NONE) O->isf.data[s[k]] = 1;
+        }
+}
+
+// ---- phi webs ----
+
+struct DefPoint {
+    u32 block;
+    i32 pos;                        // -2 = function input, -1 = phi (block start)
+};
+
+static DefPoint def_point(const OutState* O, u32 v) {
+    const PirVal& x = O->f->vals.data[v];
+    if (x.def == NONE) return DefPoint{ O->f->entry, -2 };
+    const PirOp& op = O->f->ops.data[x.def];
+    return DefPoint{ op.block, op.kind == P_PHI ? -1 : (i32)O->pos.data[x.def] };
+}
+
+static bool cand_live_out(const OutState* O, u32 v, u32 b) {
+    const u32 c = O->cand_of.data[v];
+    return c != NONE && (O->live_out.data[(size_t)b * O->words + c / 64] >> (c % 64)) & 1;
+}
+
+// Is `x` (defined at a point dominating `at`) live right after `at`?
+static bool live_after(const OutState* O, u32 x, DefPoint at) {
+    const PirFunc* f = O->f;
+    if (cand_live_out(O, x, at.block)) return true;
+    const PirBlock& B = f->blocks.data[at.block];
+    for (u32 k = (u32)(at.pos + 1 > 0 ? at.pos + 1 : 0); k < B.count; ++k) {
+        const u32 oi = f->order.data[B.first + k];
+        const PirOp& op = f->ops.data[oi];
+        if (op.kind == P_PHI || (op.flags & OPF_DEAD)) continue;
+        const u32* s = pir_srcs(f, &op);
+        for (u32 i = 0; i < op.nsrc; ++i)
+            if (s[i] == x) return true;
+    }
+    return false;
+}
+
+static bool interferes(const OutState* O, u32 a, u32 b) {
+    const DefPoint da = def_point(O, a), db = def_point(O, b);
+    bool a_first;
+    if (da.block == db.block) a_first = da.pos <= db.pos;
+    else if (pir_dominates(O->f, da.block, db.block)) a_first = true;
+    else if (pir_dominates(O->f, db.block, da.block)) a_first = false;
+    else return false;
+    return a_first ? live_after(O, a, db) : live_after(O, b, da);
+}
+
+static void liveness(OutState* O) {
+    PirFunc* f = O->f;
+    const u32 nb = f->blocks.count, nc = O->cand.count;
+    O->words = (nc + 63) / 64;
+    const size_t n = (size_t)nb * O->words;
+    vec_reserve(&O->live_in, (u32)n + 1);
+    vec_reserve(&O->live_out, (u32)n + 1);
+    O->live_in.count = O->live_out.count = (u32)n;
+    memset(O->live_in.data, 0, n * 8);
+    memset(O->live_out.data, 0, n * 8);
+    if (!nc) return;
+    u64* up = (u64*)calloc(n + 1, 8);
+    u64* df = (u64*)calloc(n + 1, 8);
+    if (!up || !df) { free(up); free(df); return; }
+    auto bit = [&](u64* set, u32 b, u32 c) { set[(size_t)b * O->words + c / 64] |= 1ull << (c % 64); };
+    auto has = [&](const u64* set, u32 b, u32 c) { return (set[(size_t)b * O->words + c / 64] >> (c % 64)) & 1; };
+    for (u32 b = 0; b < nb; ++b) {
+        const PirBlock& B = f->blocks.data[b];
+        if (B.rpo == NONE) continue;
+        for (u32 k = 0; k < B.count; ++k) {
+            const PirOp& op = f->ops.data[f->order.data[B.first + k]];
+            if (op.flags & OPF_DEAD) continue;
+            if (op.kind != P_PHI) {
+                const u32* s = pir_srcs(f, &op);
+                for (u32 i = 0; i < op.nsrc; ++i) {
+                    if (s[i] == NONE || s[i] >= O->nvals) continue;
+                    const u32 c = O->cand_of.data[s[i]];
+                    if (c != NONE && !has(df, b, c)) bit(up, b, c);
+                }
+            }
+            if (op.dst != NONE && op.dst < O->nvals && O->cand_of.data[op.dst] != NONE) bit(df, b, O->cand_of.data[op.dst]);
+        }
+    }
+    for (u32 iter = 0; iter < 100; ++iter) {
+        bool changed = false;
+        for (u32 r = f->rpo.count; r-- > 0;) {
+            const u32 b = f->rpo.data[r];
+            const PirBlock& B = f->blocks.data[b];
+            u64* out = O->live_out.data + (size_t)b * O->words;
+            for (u32 i = 0; i < B.nsucc; ++i) {
+                const u32 s = f->succs.data[B.succ + i];
+                const PirBlock& S = f->blocks.data[s];
+                const u64* in = O->live_in.data + (size_t)s * O->words;
+                for (u32 w = 0; w < O->words; ++w) out[w] |= in[w];
+                for (u32 p = 0; p < S.npred; ++p) {
+                    if (f->preds.data[S.pred + p] != b) continue;
+                    for (u32 k = 0; k < S.count; ++k) {
+                        const PirOp& op = f->ops.data[f->order.data[S.first + k]];
+                        if (op.kind != P_PHI) break;
+                        if (op.flags & OPF_DEAD || p >= op.nsrc) continue;
+                        const u32 a = pir_srcs(f, &op)[p];
+                        if (a != NONE && a < O->nvals && O->cand_of.data[a] != NONE) bit(O->live_out.data, b, O->cand_of.data[a]);
+                    }
+                }
+            }
+            u64* in = O->live_in.data + (size_t)b * O->words;
+            for (u32 w = 0; w < O->words; ++w) {
+                const u64 v = up[(size_t)b * O->words + w] | (out[w] & ~df[(size_t)b * O->words + w]);
+                if (v != in[w]) { in[w] = v; changed = true; }
+            }
+        }
+        if (!changed) break;
+    }
+    free(up);
+    free(df);
+}
+
+static void build_webs(OutState* O) {
+    PirFunc* f = O->f;
+    const u32 nv = O->nvals;
+    vec_reserve(&O->parent, nv + 1);
+    vec_reserve(&O->next_member, nv + 1);
+    vec_reserve(&O->webn, nv + 1);
+    O->parent.count = O->next_member.count = O->webn.count = nv;
+    for (u32 v = 0; v < nv; ++v) { O->parent.data[v] = v; O->next_member.data[v] = NONE; O->webn.data[v] = 1; }
+    vresize(&O->cand_of, nv, 0xFF);
+    O->cand.count = 0;
+    auto add_cand = [&](u32 v) {
+        if (!is_ssa(O, v) || O->cand_of.data[v] != NONE) return;
+        O->cand_of.data[v] = O->cand.count;
+        vec_push(&O->cand, v);
+    };
+    for (u32 oi = 0; oi < f->ops.count; ++oi) {
+        if (!live_op(f, oi) || f->ops.data[oi].kind != P_PHI) continue;
+        const PirOp& op = f->ops.data[oi];
+        if (is_mem(O, op.dst)) continue;
+        add_cand(op.dst);
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc; ++k) add_cand(s[k]);
+    }
+    liveness(O);
+    for (u32 r = 0; r < f->rpo.count; ++r) {
+        const PirBlock& B = f->blocks.data[f->rpo.data[r]];
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            const PirOp& op = f->ops.data[oi];
+            if (op.kind != P_PHI) break;
+            if (!live_op(f, oi) || is_mem(O, op.dst)) continue;
+            const u32* s = pir_srcs(f, &op);
+            for (u32 i = 0; i < op.nsrc; ++i) {
+                const u32 a = s[i];
+                if (!is_ssa(O, a) || a == op.dst || vsz(O, a) != vsz(O, op.dst)) continue;
+                const u32 ra = find(O, a), rd = find(O, op.dst);
+                if (ra == rd) continue;
+                if (O->webn.data[ra] * O->webn.data[rd] > 400) continue;
+                bool clash = false;
+                for (u32 x = ra; x != NONE && !clash; x = O->next_member.data[x])
+                    for (u32 y = rd; y != NONE && !clash; y = O->next_member.data[y])
+                        clash = interferes(O, x, y);
+                if (clash) continue;
+                // link: rd's list appended to ra's
+                u32 t = ra;
+                while (O->next_member.data[t] != NONE) t = O->next_member.data[t];
+                O->next_member.data[t] = rd;
+                O->parent.data[rd] = ra;
+                O->webn.data[ra] += O->webn.data[rd];
+            }
+        }
+    }
+    // Edge copies for phi arguments left outside their phi's web.
+    O->copies.count = 0;
+    for (u32 b = 0; b < f->blocks.count; ++b) {
+        const PirBlock& B = f->blocks.data[b];
+        if (B.rpo == NONE) continue;
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            const PirOp& op = f->ops.data[oi];
+            if (op.kind != P_PHI) break;
+            if (!live_op(f, oi) || is_mem(O, op.dst)) continue;
+            const u32* s = pir_srcs(f, &op);
+            for (u32 p = 0; p < op.nsrc && p < B.npred; ++p) {
+                const u32 a = s[p];
+                if (a == NONE || a == op.dst) continue;
+                if (is_ssa(O, a) && find(O, a) == find(O, op.dst)) continue;
+                vec_push(&O->copies, EdgeCopy{ f->preds.data[B.pred + p], b, find(O, op.dst), a });
+            }
+        }
+    }
+}
+
+// ---- inlining ----
+
+struct TreeInfo {
+    bool mem, side;
+    u32 nodes;
+    u32 vars[32];
+    u32 nvars;
+};
+
+static void tree_walk(OutState* O, u32 v, TreeInfo* t, u32 depth);
+
+static void tree_op(OutState* O, u32 oi, TreeInfo* t, u32 depth) {
+    const PirFunc* f = O->f;
+    const PirOp& op = f->ops.data[oi];
+    ++t->nodes;
+    if (op.kind == P_LOAD) t->mem = true;
+    if (op.kind == P_CALL) { t->side = true; t->mem = true; }
+    const u32* s = pir_srcs(f, &op);
+    for (u32 k = 0; k < op.nsrc; ++k) tree_walk(O, s[k], t, depth + 1);
+}
+
+static void tree_walk(OutState* O, u32 v, TreeInfo* t, u32 depth) {
+    if (v == NONE || depth > 40 || v >= O->nvals || is_mem(O, v)) return;
+    const PirVal& x = O->f->vals.data[v];
+    if (x.kind != V_SSA) return;
+    if (O->inl.data[v] && x.def != NONE) {
+        const PirOp& d = O->f->ops.data[x.def];
+        if (d.kind == P_CALLOUT) {
+            const u32 call = O->f->vals.data[d.src[0]].def;
+            if (call != NONE) tree_op(O, call, t, depth);
+            return;
+        }
+        tree_op(O, x.def, t, depth);
+        return;
+    }
+    ++t->nodes;
+    const u32 r = find(O, v);
+    for (u32 i = 0; i < t->nvars; ++i)
+        if (t->vars[i] == r) return;
+    if (t->nvars < ARRAY_COUNT(t->vars)) t->vars[t->nvars++] = r;
+    else t->side = true;            // too many to track: be conservative
+}
+
+static bool writes_var_in(OutState* O, const PirOp& x, const TreeInfo& t) {
+    if (x.dst == NONE || !is_ssa(O, x.dst)) return false;
+    const u32 r = find(O, x.dst);
+    for (u32 i = 0; i < t.nvars; ++i)
+        if (t.vars[i] == r) return true;
+    return false;
+}
+
+static bool inlinable_kind(const PirOp& op) {
+    switch (op.kind) {
+        case P_PHI: case P_CALL: case P_UNDEF: case P_STORE: case P_FLAGS: case P_NOP: return false;
+        case P_INTRIN: return !(op.flags & OPF_SIDE);
+        default: return !pir_is_terminator(op.kind);
+    }
+}
+
+static void decide_inline(OutState* O) {
+    PirFunc* f = O->f;
+    for (u32 b = 0; b < f->blocks.count; ++b) {
+        const PirBlock& B = f->blocks.data[b];
+        if (B.rpo == NONE) continue;
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            if (!live_op(f, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            u32 v = op.dst;
+            u32 d_op = oi;                                  // statement position of the definition
+            if (op.kind == P_CALLOUT) continue;             // decided with its call
+            if (op.kind == P_CALL) {
+                const u32 co = O->callout.data[oi];
+                if (co == NONE) continue;
+                v = f->ops.data[co].dst;
+            } else if (!inlinable_kind(op)) {
+                continue;
+            }
+            // TRUNC of a single-assignment variable declared at that width: the variable itself
+            if (op.kind == P_TRUNC && op.aux2 == 0 && is_ssa(O, op.src[0]) && !O->inl.data[op.src[0]] &&
+                O->webn.data[find(O, op.src[0])] == 1 && O->width.data[find(O, op.src[0])] == op.size && O->webn.data[find(O, v)] == 1) {
+                O->inl.data[v] = 1;
+                continue;
+            }
+            if (!is_ssa(O, v) || f->vals.data[v].uses != 1 || O->webn.data[find(O, v)] > 1) continue;
+            if (O->isf.data[v] && vsz(O, v) > 8) continue;
+            const u32 u = O->user.data[v];
+            if (u == NONE) continue;
+            const PirOp& U = f->ops.data[u];
+            u32 end;
+            if (U.kind == P_PHI) {
+                // the copy happens at the end of the predecessor this value comes from
+                const PirBlock& S = f->blocks.data[U.block];
+                const u32* s = pir_srcs(f, &U);
+                bool from_here = false;
+                for (u32 p = 0; p < U.nsrc && p < S.npred; ++p)
+                    if (s[p] == v && f->preds.data[S.pred + p] == b) from_here = true;
+                if (!from_here) continue;
+                end = B.count;
+            } else {
+                if (U.block != b || O->pos.data[u] <= O->pos.data[d_op]) continue;
+                end = O->pos.data[u];
+            }
+            TreeInfo t = {};
+            tree_op(O, d_op, &t, 0);
+            if (t.nodes > 28) continue;
+            bool ok = true;
+            for (u32 j = O->pos.data[d_op] + 1; j < end && ok; ++j) {
+                const u32 xi = f->order.data[B.first + j];
+                if (!live_op(f, xi)) continue;
+                const PirOp& x = f->ops.data[xi];
+                if (x.kind == P_CALLOUT && f->vals.data[x.src[0]].def == d_op) continue;
+                const bool x_side = pir_has_side_effects(&x) && !pir_is_terminator(x.kind);
+                if ((t.mem || t.side) && x_side) ok = false;
+                else if (t.side && x.kind == P_LOAD && !O->inl.data[x.dst]) ok = false;
+                else if (writes_var_in(O, x, t)) ok = false;
+                else if (x.kind == P_CALL && O->callout.data[xi] != NONE && writes_var_in(O, f->ops.data[O->callout.data[xi]], t)) ok = false;
+            }
+            if (ok) O->inl.data[v] = 1;
+        }
+    }
+}
+
+// ---- variables ----
+
+static u32 add_name(OutState* O, const char* s) {
+    const u32 at = O->names.count;
+    const u32 n = (u32)strlen(s);
+    if (!vec_reserve(&O->names, at + n + 1)) return 0;
+    memcpy(O->names.data + at, s, n + 1);
+    O->names.count += n + 1;
+    return at;
+}
+
+static const char* var_name(const OutState* O, u32 var) { return O->names.data + O->vars.data[var].name; }
+
+static u32 new_var(OutState* O, const char* name, u32 size, u8 kind) {
+    OutVar* v = vec_push(&O->vars);
+    if (!v) return 0;
+    v->name = add_name(O, name);
+    v->size = size;
+    v->kind = kind;
+    return O->vars.count - 1;
+}
+
+// Narrowed width of each web: every use is TRUNC(member, 0, w) with one w.
+static void web_widths(OutState* O) {
+    PirFunc* f = O->f;
+    vresize(&O->width, O->nvals, 0);
+    for (u32 oi = 0; oi < f->ops.count; ++oi) {
+        if (!live_op(f, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc; ++k) {
+            const u32 v = s[k];
+            if (!is_ssa(O, v)) continue;
+            const u32 r = find(O, v);
+            u32& w = O->width.data[r];
+            if (op.kind == P_PHI && find(O, op.dst) == r) continue;
+            if (op.kind == P_TRUNC && op.aux2 == 0) w = w == 0 ? op.size : w == op.size ? w : 0xFFFF;
+            else w = 0xFFFF;
+        }
+    }
+    for (u32 v = 0; v < O->nvals; ++v) {
+        if (O->parent.data[v] != v) continue;
+        u32& w = O->width.data[v];
+        const u32 full = vsz(O, v);
+        if (w == 0 || w >= full) w = full;
+    }
+}
+
+static u32 web_width(OutState* O, u32 v) { return O->width.data[find(O, v)]; }
+
+static int arg_position(const OutState* O, const PirLoc& l, u32 nreg_x86) {
+    const CallConvDesc* cc = O->f->cc;
+    if (l.space == LS_REG) {
+        const int i = abi_int_arg_index(cc, (u8)l.reg);
+        if (i >= 0) return i;
+        const int fi = abi_float_arg_index(cc, (u8)l.reg);
+        if (fi >= 0) return cc->positional ? fi : cc->int_arg_count + fi;
+        if (!cc->int_arg_count && (l.reg == AR_CX || l.reg == AR_DX)) return l.reg == AR_CX ? 0 : 1;   // thiscall / fastcall
+        return -1;
+    }
+    if (l.space == LS_STACK && l.off >= cc->stack_arg_offset) {
+        const u32 base = cc->positional ? cc->int_arg_count : (cc->int_arg_count ? cc->int_arg_count : nreg_x86);
+        return (int)(base + (u32)(l.off - cc->stack_arg_offset) / cc->ptr_size);
+    }
+    if (l.space == LS_STACK && cc->home_space && l.off >= (i32)cc->ptr_size && l.off < cc->stack_arg_offset)
+        return (l.off - (i32)cc->ptr_size) / (i32)cc->ptr_size;
+    return -1;
+}
+
+static void assign_vars(OutState* O) {
+    PirFunc* f = O->f;
+    O->vars.count = 0;
+    O->names.count = 0;
+    O->ntemp = 0;
+    vresize(&O->rootvar, O->nvals, 0xFF);
+    vresize(&O->loc_names, f->locs.count, 0);
+
+    // parameters: function inputs in argument locations
+    u32 nreg_x86 = 0;
+    if (!f->cc->int_arg_count) {
+        for (u32 v = 0; v < O->nvals; ++v) {
+            const PirVal& x = f->vals.data[v];
+            if (x.kind != V_SSA || x.def != NONE || x.loc == NONE || !x.uses) continue;
+            const PirLoc& l = f->locs.data[x.loc];
+            if (l.space == LS_REG && l.reg == AR_DX) nreg_x86 = 2;
+            else if (l.space == LS_REG && l.reg == AR_CX && nreg_x86 < 1) nreg_x86 = 1;
+        }
+    }
+    u32 pv[32];
+    u32 psize[32];
+    for (u32 i = 0; i < 32; ++i) { pv[i] = NONE; psize[i] = 0; }
+    O->nparams = 0;
+    for (u32 v = 0; v < O->nvals; ++v) {
+        const PirVal& x = f->vals.data[v];
+        if (x.kind != V_SSA || x.def != NONE || x.loc == NONE || !x.uses) continue;
+        const int p = arg_position(O, f->locs.data[x.loc], nreg_x86);
+        if (p < 0 || p >= 32) continue;
+        if (pv[p] == NONE) { pv[p] = v; psize[p] = web_width(O, v); }
+        if ((u32)p + 1 > O->nparams) O->nparams = (u32)p + 1;
+    }
+    DecompProto proto;
+    const bool has_proto = decomp_proto(O->dc, f->an->funcs[f->func].start, &proto) && proto.nargs != 0xFF;
+    if (has_proto && proto.nargs <= 32 && proto.nargs > O->nparams) O->nparams = proto.nargs;
+    char buf[64];
+    for (u32 i = 0; i < O->nparams; ++i) {
+        if (has_proto && i < 16 && proto.arg_names[i]) snprintf(buf, sizeof(buf), "%s", proto.arg_names[i]);
+        else snprintf(buf, sizeof(buf), "a%u", i + 1);
+        const u32 size = pv[i] != NONE ? psize[i] : (has_proto && i < 16 && proto.arg_size[i] ? proto.arg_size[i] : f->ptr);
+        const u32 var = new_var(O, buf, size, VK_PARAM);
+        O->param_var[i] = var;
+        if (pv[i] != NONE) {
+            O->rootvar.data[find(O, pv[i])] = var;
+            O->vars.data[var].isf = O->isf.data[pv[i]];
+            O->vars.data[var].uns = O->sign.data[pv[i]] < 0;
+        } else if (has_proto && i < 16 && proto.arg_kind[i] == ARGK_FLOAT) {
+            O->vars.data[var].isf = 1;
+        }
+    }
+    // everything else that is materialized, in block order
+    u32 nlocal = 0;
+    auto var_for = [&](u32 v) {
+        const u32 r = find(O, v);
+        if (O->rootvar.data[r] != NONE) return;
+        const PirVal& x = f->vals.data[r];
+        char nb[48];
+        u8 kind = VK_LOCAL;
+        u32 loc = x.loc;
+        // name stack webs after their slot, unexpected register inputs after the register
+        for (u32 m = r; m != NONE && loc == NONE; m = O->next_member.data[m]) loc = f->vals.data[m].loc;
+        if (loc != NONE && f->locs.data[loc].space == LS_STACK) {
+            const i32 off = f->locs.data[loc].off;
+            const u32 n = ++O->loc_names.data[loc];         // several webs of one slot: var_18, var_18_2, ...
+            if (n == 1) snprintf(nb, sizeof(nb), off < 0 ? "var_%X" : "arg_%X", (u32)(off < 0 ? -off : off));
+            else snprintf(nb, sizeof(nb), off < 0 ? "var_%X_%u" : "arg_%X_%u", (u32)(off < 0 ? -off : off), n);
+            kind = VK_STACK;
+        } else if (x.def == NONE && loc != NONE) {
+            const PirLoc& l = f->locs.data[loc];
+            if (l.space == LS_REG && l.reg < 48) snprintf(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
+            else snprintf(nb, sizeof(nb), "in_%u", loc);
+            kind = VK_INPUT;
+        } else {
+            snprintf(nb, sizeof(nb), "v%u", ++nlocal);
+        }
+        const u32 var = new_var(O, nb, web_width(O, r), kind);
+        O->vars.data[var].isf = O->isf.data[r];
+        O->vars.data[var].off = loc != NONE ? f->locs.data[loc].off : 0;
+        i32 sg = 0;
+        for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
+            sg += O->sign.data[m];
+            O->vars.data[var].isf |= O->isf.data[m];
+        }
+        O->vars.data[var].uns = sg < 0;
+        O->rootvar.data[r] = var;
+    };
+    for (u32 v = 0; v < O->nvals; ++v) {
+        const PirVal& x = f->vals.data[v];
+        if (x.kind == V_SSA && x.def == NONE && x.uses && !is_mem(O, v)) var_for(v);
+    }
+    for (u32 bi = 0; bi < f->blocks.count; ++bi) {
+        const PirBlock& B = f->blocks.data[bi];
+        if (B.rpo == NONE) continue;
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            if (!live_op(f, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            u32 v = op.dst;
+            if (op.kind == P_CALL) {
+                const u32 co = O->callout.data[oi];
+                if (co == NONE) continue;
+                v = f->ops.data[co].dst;
+            }
+            if (!is_ssa(O, v) || is_mem(O, v) || O->inl.data[v]) continue;
+            if (!f->vals.data[v].uses && O->webn.data[find(O, v)] <= 1) continue;
+            var_for(v);
+        }
+    }
+    for (u32 i = 0; i < O->copies.count; ++i) var_for(O->copies.data[i].dst_root);
+}
+
+static u32 var_of(OutState* O, u32 v) {
+    if (!is_ssa(O, v)) return NONE;
+    return O->rootvar.data[find(O, v)];
+}
+
+// ---- token output ----
+
+static void tok(OutState* O, u8 kind, const char* s, u32 ref = NONE) {
+    DecompOut* out = O->out;
+    const u32 n = (u32)strlen(s);
+    const u32 at = out->pool.count;
+    if (!vec_reserve(&out->pool, at + n + 1)) return;
+    memcpy(out->pool.data + at, s, n + 1);
+    out->pool.count += n + 1;
+    Tok* t = vec_push(&out->toks);
+    if (t) { t->kind = kind; t->text = at; t->ref = ref; }
+}
+
+static void tokf(OutState* O, u8 kind, u32 ref, const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    tok(O, kind, buf, ref);
+}
+
+static void sp(OutState* O) { tok(O, TK_SPACE, " "); }
+static void nl(OutState* O) { tok(O, TK_NEWLINE, "\n"); }
+static void ind(OutState* O) {
+    for (int i = 0; i < O->indent; ++i) tok(O, TK_SPACE, "    ");
+}
+
+static const char* int_type(u32 size, bool uns) {
+    switch (size) {
+        case 1: return uns ? "unsigned __int8" : "char";
+        case 2: return uns ? "unsigned __int16" : "__int16";
+        case 4: return uns ? "unsigned int" : "int";
+        case 8: return uns ? "unsigned __int64" : "__int64";
+        case 16: return uns ? "unsigned __int128" : "__int128";
+        default: return "_UNKNOWN";
+    }
+}
+
+static const char* type_name(u32 size, bool isf, bool uns) {
+    if (isf) {
+        if (size == 4) return "float";
+        if (size == 8) return "double";
+        if (size == 10) return "long double";
+    }
+    if (size == 16 && isf) return "__m128";
+    if (size == 32) return "__m256";
+    if (size == 64) return "__m512";
+    return int_type(size, uns);
+}
+
+static void type_tok(OutState* O, u32 size, bool isf, bool uns) {
+    const char* t = type_name(size, isf, uns);
+    if (!strcmp(t, "_UNKNOWN")) tokf(O, TK_TYPE, NONE, "_BYTE[%u]", size);
+    else tok(O, TK_TYPE, t);
+}
+
+static void cast_tok(OutState* O, u32 size, bool isf, bool uns) {
+    tok(O, TK_PUNCT, "(");
+    type_tok(O, size, isf, uns);
+    tok(O, TK_PUNCT, ")");
+}
+
+// ---- names of addresses ----
+
+static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* rva_out) {
+    const PirFunc* f = O->f;
+    const Rva rva = image_rva(&f->prog->img, va);
+    *rva_out = rva;
+    if (rva == RVA_NONE) return false;
+    const u32 fn = an_func_at(f->an, rva);
+    if (fn != NONE) {
+        const char* n = an_func_name(f->an, fn, buf, cap);
+        if (n != buf) snprintf(buf, cap, "%s", n);
+        *kind = TK_FUNC;
+        return true;
+    }
+    for (u32 i = 0; i < f->prog->img.import_count; ++i) {
+        const Import& imp = f->prog->img.imports[i];
+        if (imp.iat != rva) continue;
+        if (imp.name) snprintf(buf, cap, "__imp_%s", imp.name);
+        else snprintf(buf, cap, "__imp_%s_%u", imp.dll ? imp.dll : "ord", imp.ordinal);
+        *kind = TK_GLOBAL;
+        return true;
+    }
+    const char* n = an_name_at(f->an, rva, buf, cap);
+    if (n) {
+        if (n != buf) snprintf(buf, cap, "%s", n);
+        *kind = TK_GLOBAL;
+        return true;
+    }
+    return false;
+}
+
+static const char* import_name(OutState* O, u64 slot_va) {
+    const Rva rva = image_rva(&O->f->prog->img, slot_va);
+    if (rva == RVA_NONE) return nullptr;
+    for (u32 i = 0; i < O->f->prog->img.import_count; ++i)
+        if (O->f->prog->img.imports[i].iat == rva) return O->f->prog->img.imports[i].name;
+    return nullptr;
+}
+
+static const char* sized_prefix(u32 size) {
+    switch (size) {
+        case 1: return "byte";
+        case 2: return "word";
+        case 4: return "dword";
+        case 8: return "qword";
+        case 16: return "xmmword";
+        default: return "unk";
+    }
+}
+
+// ---- expressions ----
+
+enum Prec { PR_PRIMARY = 0, PR_UNARY = 2, PR_MUL = 3, PR_ADD = 4, PR_SHIFT = 5, PR_REL = 6, PR_EQ = 7, PR_BAND = 8,
+            PR_BXOR = 9, PR_BOR = 10, PR_LAND = 11, PR_LOR = 12, PR_COND = 13, PR_ASSIGN = 14 };
+
+enum Want : u8 { W_ANY, W_SIGNED, W_UNSIGNED };
+
+static void ex(OutState* O, u32 v, int ctx, u8 want = W_ANY);
+
+static bool value_uns(OutState* O, u32 v) {
+    const u32 var = var_of(O, v);
+    if (var != NONE) return O->vars.data[var].uns;
+    return v < O->nvals && O->sign.data[v] < 0;
+}
+
+static void const_tok(OutState* O, u32 v, u8 want, bool isf) {
+    const PirVal& x = O->f->vals.data[v];
+    if (x.vf & VF_STACK) {
+        const i64 off = (i64)x.c;
+        // address of an escaped stack variable
+        for (u32 i = 0; i < O->vars.count; ++i)
+            if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) {
+                tok(O, TK_PUNCT, "&");
+                tok(O, TK_VAR, var_name(O, i), i);
+                return;
+            }
+        tokf(O, TK_VAR, NONE, off < 0 ? "&var_%llX" : "&arg_%llX", (unsigned long long)(off < 0 ? -off : off));
+        return;
+    }
+    if (isf && (x.size == 4 || x.size == 8)) {
+        f64 d;
+        if (x.size == 4) { f32 s; u32 b = (u32)x.c; memcpy(&s, &b, 4); d = s; }
+        else memcpy(&d, &x.c, 8);
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.17g", d);
+        if (!strpbrk(buf, ".eEn")) strcat(buf, ".0");
+        if (x.size == 4) strcat(buf, "f");
+        tok(O, TK_NUMBER, buf);
+        return;
+    }
+    // address constants
+    if (x.size == O->f->ptr && x.c >= O->f->prog->img.base && x.c - O->f->prog->img.base < O->f->prog->img.mem_size) {
+        const Rva rva = (Rva)(x.c - O->f->prog->img.base);
+        const u32 s = an_string_at(O->f->an, rva);
+        if (s != NONE) {
+            char buf[400];
+            an_string_text(O->f->an, s, buf, sizeof(buf));
+            const bool wide = O->f->an->strings[s].enc == STR_UTF16;
+            tokf(O, TK_STRING, rva, "%s\"%s\"", wide ? "L" : "", buf);
+            return;
+        }
+        char buf[128];
+        u8 kind;
+        Rva r;
+        if (global_name(O, x.c, buf, sizeof(buf), &kind, &r)) {
+            if (kind != TK_FUNC) tok(O, TK_PUNCT, "&");
+            tok(O, kind, buf, r);
+            return;
+        }
+    }
+    const i64 s = pir_sext(x.c, x.size);
+    char buf[40];
+    if (want != W_UNSIGNED && s < 0 && s > -4096) snprintf(buf, sizeof(buf), "%lld", (long long)s);
+    else if (x.c < 4096) snprintf(buf, sizeof(buf), "%llu", (unsigned long long)x.c);
+    else snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)x.c);
+    tok(O, TK_NUMBER, buf);
+}
+
+// *(T *)addr, a global, or an escaped stack variable
+static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
+    const PirFunc* f = O->f;
+    if (seg) {
+        static const char* const sz[9] = { "", "byte", "word", "", "dword", "", "", "", "qword" };
+        tokf(O, TK_FUNC, NONE, "__read%s%s", seg == 'g' ? "gs" : "fs", size <= 8 ? sz[size] : "qword");
+        tok(O, TK_PUNCT, "(");
+        ex(O, addr, PR_ASSIGN);
+        tok(O, TK_PUNCT, ")");
+        return;
+    }
+    if (pir_is_stack_const(f, addr)) {
+        const i64 off = (i64)f->vals.data[addr].c;
+        for (u32 i = 0; i < O->vars.count; ++i) {
+            const OutVar& ov = O->vars.data[i];
+            if (ov.kind != VK_ESC || ov.off != off) continue;
+            if (ov.size == size && !ov.arr) { tok(O, TK_VAR, var_name(O, i), i); return; }
+            tok(O, TK_PUNCT, "*");
+            tok(O, TK_PUNCT, "(");
+            type_tok(O, size, isf, uns);
+            tok(O, TK_PUNCT, " *)&");
+            tok(O, TK_VAR, var_name(O, i), i);
+            return;
+        }
+    }
+    if (pir_is_int(f, addr)) {
+        char buf[128];
+        u8 kind;
+        Rva r;
+        if (global_name(O, f->vals.data[addr].c, buf, sizeof(buf), &kind, &r) && kind != TK_FUNC) {
+            tok(O, TK_GLOBAL, buf, r);
+            return;
+        }
+        const Rva rva = image_rva(&f->prog->img, f->vals.data[addr].c);
+        if (rva != RVA_NONE) {
+            tokf(O, TK_GLOBAL, rva, "%s_%llX", sized_prefix(size), (unsigned long long)f->vals.data[addr].c);
+            return;
+        }
+    }
+    tok(O, TK_PUNCT, "*");
+    tok(O, TK_PUNCT, "(");
+    type_tok(O, size, isf, uns);
+    tok(O, TK_PUNCT, " *)");
+    ex(O, addr, PR_UNARY);
+}
+
+static const char* bin_op(u16 k, int* prec) {
+    switch (k) {
+        case P_ADD: case P_FADD: *prec = PR_ADD; return "+";
+        case P_SUB: case P_FSUB: *prec = PR_ADD; return "-";
+        case P_MUL: case P_FMUL: *prec = PR_MUL; return "*";
+        case P_UDIV: case P_SDIV: case P_FDIV: *prec = PR_MUL; return "/";
+        case P_UREM: case P_SREM: *prec = PR_MUL; return "%";
+        case P_AND: *prec = PR_BAND; return "&";
+        case P_OR: *prec = PR_BOR; return "|";
+        case P_XOR: *prec = PR_BXOR; return "^";
+        case P_SHL: *prec = PR_SHIFT; return "<<";
+        case P_SHR: case P_SAR: *prec = PR_SHIFT; return ">>";
+        case P_EQ: case P_FEQ: *prec = PR_EQ; return "==";
+        case P_NE: case P_FNE: *prec = PR_EQ; return "!=";
+        case P_ULT: case P_SLT: case P_FLT: *prec = PR_REL; return "<";
+        case P_ULE: case P_SLE: case P_FLE: *prec = PR_REL; return "<=";
+        case P_UGT: case P_SGT: *prec = PR_REL; return ">";
+        case P_UGE: case P_SGE: *prec = PR_REL; return ">=";
+        case P_LAND: *prec = PR_LAND; return "&&";
+        case P_LOR: *prec = PR_LOR; return "||";
+        default: *prec = PR_PRIMARY; return nullptr;
+    }
+}
+
+static u8 want_of(u16 k, bool left) {
+    switch (k) {
+        case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_UDIV: case P_UREM: return W_UNSIGNED;
+        case P_SLT: case P_SLE: case P_SGT: case P_SGE: case P_SDIV: case P_SREM: return W_SIGNED;
+        case P_SHR: return left ? W_UNSIGNED : W_ANY;
+        case P_SAR: return left ? W_SIGNED : W_ANY;
+        default: return W_ANY;
+    }
+}
+
+static void open(OutState* O, bool p) { if (p) tok(O, TK_PUNCT, "("); }
+static void close(OutState* O, bool p) { if (p) tok(O, TK_PUNCT, ")"); }
+
+static void call_expr(OutState* O, u32 call) {
+    PirFunc* f = O->f;
+    const PirOp& op = f->ops.data[call];
+    const u32* s = pir_srcs(f, &op);
+    const u32 t = s[0];
+    bool named = false;
+    if (pir_is_int(f, t)) {
+        char buf[128];
+        u8 kind;
+        Rva r;
+        if (global_name(O, f->vals.data[t].c, buf, sizeof(buf), &kind, &r)) { tok(O, TK_FUNC, buf, r); named = true; }
+    } else if (const PirOp* d = pir_def(f, t)) {
+        if (d->kind == P_LOAD && pir_is_int(f, d->src[0]) && O->inl.data[t]) {
+            if (const char* n = import_name(O, f->vals.data[d->src[0]].c)) {
+                tok(O, TK_FUNC, n, image_rva(&f->prog->img, f->vals.data[d->src[0]].c));
+                named = true;
+            }
+        }
+    }
+    if (!named) {
+        tok(O, TK_PUNCT, "(");
+        ex(O, t, PR_UNARY);
+        tok(O, TK_PUNCT, ")");
+    }
+    tok(O, TK_PUNCT, "(");
+    bool first = true;
+    for (u32 i = 2; i < op.nsrc; ++i) {
+        if (s[i] == NONE || is_mem(O, s[i])) continue;
+        if (!first) { tok(O, TK_PUNCT, ","); sp(O); }
+        first = false;
+        ex(O, s[i], PR_ASSIGN);
+    }
+    tok(O, TK_PUNCT, ")");
+}
+
+static void op_expr(OutState* O, u32 oi, int ctx);
+
+static void ex(OutState* O, u32 v, int ctx, u8 want) {
+    PirFunc* f = O->f;
+    if (v == NONE) { tok(O, TK_PUNCT, "?"); return; }
+    const PirVal& x = f->vals.data[v];
+    if (x.kind == V_CONST) { const_tok(O, v, want, v < O->nvals && O->isf.data[v]); return; }
+    if (x.kind == V_SSA && x.def != NONE && v < O->nvals && O->inl.data[v]) {
+        const PirOp& d = f->ops.data[x.def];
+        if (d.kind == P_CALLOUT) {
+            call_expr(O, f->vals.data[d.src[0]].def);
+            return;
+        }
+        // sign-sensitive use of an expression with the other signedness: cast
+        if (want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != value_uns(O, v)) {
+            const bool p = ctx < PR_UNARY;
+            open(O, p);
+            cast_tok(O, x.size, false, want == W_UNSIGNED);
+            op_expr(O, x.def, PR_UNARY);
+            close(O, p);
+            return;
+        }
+        op_expr(O, x.def, ctx);
+        return;
+    }
+    const u32 var = var_of(O, v);
+    if (var == NONE) {
+        if (x.kind == V_SSA && x.loc != NONE) {
+            char nb[32];
+            const PirLoc& l = f->locs.data[x.loc];
+            if (l.space == LS_REG && l.reg < 48) snprintf(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
+            else snprintf(nb, sizeof(nb), "in_%u", x.loc);
+            tok(O, TK_VAR, nb);
+        } else {
+            tokf(O, TK_VAR, NONE, "t%u", v);
+        }
+        return;
+    }
+    const OutVar& ov = O->vars.data[var];
+    if (want != W_ANY && !ov.isf && (want == W_UNSIGNED) != (ov.uns != 0)) {
+        const bool p = ctx < PR_UNARY;
+        open(O, p);
+        cast_tok(O, ov.size, false, want == W_UNSIGNED);
+        tok(O, ov.kind == VK_PARAM ? TK_PARAM : TK_VAR, var_name(O, var), var);
+        close(O, p);
+        return;
+    }
+    tok(O, ov.kind == VK_PARAM ? TK_PARAM : TK_VAR, var_name(O, var), var);
+}
+
+static void op_expr(OutState* O, u32 oi, int ctx) {
+    PirFunc* f = O->f;
+    const PirOp& op = f->ops.data[oi];
+    const u32* s = pir_srcs(f, &op);
+    const u32 a = op.nsrc > 0 ? s[0] : NONE, b = op.nsrc > 1 ? s[1] : NONE;
+    const bool isf = op.dst != NONE && op.dst < O->nvals && O->isf.data[op.dst];
+    int prec;
+    if (const char* o = bin_op(op.kind, &prec)) {
+        // x + -c -> x - c
+        if (op.kind == P_ADD && pir_is_int(f, b) && pir_sext(f->vals.data[b].c, f->vals.data[b].size) < 0 &&
+            pir_sext(f->vals.data[b].c, f->vals.data[b].size) > -0x100000) {
+            const bool p = prec > ctx;
+            open(O, p);
+            ex(O, a, prec);
+            sp(O); tok(O, TK_PUNCT, "-"); sp(O);
+            tokf(O, TK_NUMBER, NONE, "%lld", (long long)-pir_sext(f->vals.data[b].c, f->vals.data[b].size));
+            close(O, p);
+            return;
+        }
+        const bool p = prec > ctx;
+        open(O, p);
+        ex(O, a, prec, want_of(op.kind, true));
+        sp(O);
+        tok(O, TK_PUNCT, o);
+        sp(O);
+        ex(O, b, prec - 1, want_of(op.kind, false));
+        close(O, p);
+        return;
+    }
+    switch (op.kind) {
+        case P_COPY: ex(O, a, ctx); return;
+        case P_LOAD: deref(O, a, op.size, op.aux, isf, op.dst < O->nvals && O->sign.data[op.dst] < 0); return;
+        case P_NEG: case P_NOT: case P_LNOT: case P_FNEG: {
+            const bool p = PR_UNARY > ctx;
+            open(O, p);
+            tok(O, TK_PUNCT, op.kind == P_NOT ? "~" : op.kind == P_LNOT ? "!" : "-");
+            ex(O, a, PR_UNARY);
+            close(O, p);
+            return;
+        }
+        case P_ZEXT: case P_SEXT: {
+            if (!isf && (op.kind == P_ZEXT && (f->vals.data[a].size == 1) && pir_def(f, a) &&
+                         (pir_is_compare(pir_def(f, a)->kind) || pir_def(f, a)->kind == P_COND))) {
+                ex(O, a, ctx);
+                return;
+            }
+            const bool p = PR_UNARY > ctx;
+            open(O, p);
+            cast_tok(O, op.size, false, op.kind == P_ZEXT);
+            ex(O, a, PR_UNARY, op.kind == P_ZEXT ? W_UNSIGNED : W_SIGNED);
+            close(O, p);
+            return;
+        }
+        case P_TRUNC: {
+            const u32 var = var_of(O, a);
+            if (var != NONE && op.aux2 == 0 && O->vars.data[var].size == op.size) { ex(O, a, ctx); return; }
+            const bool p = PR_UNARY > ctx;
+            open(O, p);
+            cast_tok(O, op.size, isf, op.dst < O->nvals && O->sign.data[op.dst] < 0);
+            if (op.aux2) {
+                tok(O, TK_PUNCT, "(");
+                ex(O, a, PR_SHIFT, W_UNSIGNED);
+                sp(O); tok(O, TK_PUNCT, ">>"); sp(O);
+                tokf(O, TK_NUMBER, NONE, "%u", op.aux2 * 8);
+                tok(O, TK_PUNCT, ")");
+            } else {
+                ex(O, a, PR_UNARY);
+            }
+            close(O, p);
+            return;
+        }
+        case P_INSERT:
+            tok(O, TK_FUNC, "__insert");
+            tok(O, TK_PUNCT, "(");
+            ex(O, a, PR_ASSIGN); tok(O, TK_PUNCT, ","); sp(O);
+            ex(O, b, PR_ASSIGN); tok(O, TK_PUNCT, ","); sp(O);
+            tokf(O, TK_NUMBER, NONE, "%u", op.aux2);
+            tok(O, TK_PUNCT, ")");
+            return;
+        case P_CONCAT: {
+            const bool p = PR_BOR > ctx;
+            open(O, p);
+            tok(O, TK_PUNCT, "(");
+            cast_tok(O, op.size, false, true);
+            ex(O, a, PR_UNARY);
+            sp(O); tok(O, TK_PUNCT, "<<"); sp(O);
+            tokf(O, TK_NUMBER, NONE, "%u", f->vals.data[b].size * 8);
+            tok(O, TK_PUNCT, ")");
+            sp(O); tok(O, TK_PUNCT, "|"); sp(O);
+            ex(O, b, PR_BOR - 1, W_UNSIGNED);
+            close(O, p);
+            return;
+        }
+        case P_SELECT: {
+            const bool p = PR_COND > ctx;
+            open(O, p);
+            ex(O, a, PR_COND - 1);
+            sp(O); tok(O, TK_PUNCT, "?"); sp(O);
+            ex(O, b, PR_COND - 1);
+            sp(O); tok(O, TK_PUNCT, ":"); sp(O);
+            ex(O, s[2], PR_COND);
+            close(O, p);
+            return;
+        }
+        case P_ROL: case P_ROR: case P_FABS: case P_FSQRT: case P_FMIN: case P_FMAX: case P_FUNORD: case P_F2IR: {
+            const char* n = op.kind == P_ROL ? (op.size == 8 ? "_rotl64" : op.size == 2 ? "_rotl16" : op.size == 1 ? "_rotl8" : "_rotl")
+                          : op.kind == P_ROR ? (op.size == 8 ? "_rotr64" : op.size == 2 ? "_rotr16" : op.size == 1 ? "_rotr8" : "_rotr")
+                          : op.kind == P_FABS ? (op.size == 4 ? "fabsf" : "fabs")
+                          : op.kind == P_FSQRT ? (op.size == 4 ? "sqrtf" : "sqrt")
+                          : op.kind == P_FMIN ? "fmin" : op.kind == P_FMAX ? "fmax" : op.kind == P_FUNORD ? "isunordered" : "lrint";
+            tok(O, TK_FUNC, n);
+            tok(O, TK_PUNCT, "(");
+            for (u32 i = 0; i < op.nsrc; ++i) {
+                if (i) { tok(O, TK_PUNCT, ","); sp(O); }
+                ex(O, s[i], PR_ASSIGN);
+            }
+            tok(O, TK_PUNCT, ")");
+            return;
+        }
+        case P_I2F: case P_F2I: case P_F2F: {
+            const bool p = PR_UNARY > ctx;
+            open(O, p);
+            cast_tok(O, op.size, op.kind != P_F2I, false);
+            ex(O, a, PR_UNARY, op.kind == P_I2F ? W_SIGNED : W_ANY);
+            close(O, p);
+            return;
+        }
+        case P_COND:
+            tokf(O, TK_FUNC, NONE, "__flag_%s", pir_cond_name(op.aux));
+            tok(O, TK_PUNCT, "(");
+            ex(O, a, PR_ASSIGN);
+            tok(O, TK_PUNCT, ")");
+            return;
+        case P_FLAGS: {
+            static const char* const fk[] = { "sub", "add", "logic", "inc", "dec", "neg", "fcmp", "cf", "result", "unknown" };
+            tokf(O, TK_FUNC, NONE, "__flags_%s", op.aux < ARRAY_COUNT(fk) ? fk[op.aux] : "x");
+            tok(O, TK_PUNCT, "(");
+            bool first = true;
+            for (u32 i = 0; i < op.nsrc; ++i) {
+                if (s[i] == NONE) continue;
+                if (!first) { tok(O, TK_PUNCT, ","); sp(O); }
+                first = false;
+                ex(O, s[i], PR_ASSIGN);
+            }
+            tok(O, TK_PUNCT, ")");
+            return;
+        }
+        case P_INTRIN: {
+            tok(O, TK_FUNC, op.aux2 < f->names.count ? f->names.data[op.aux2] : "__intrin");
+            tok(O, TK_PUNCT, "(");
+            bool first = true;
+            for (u32 i = 0; i < op.nsrc; ++i) {
+                if (s[i] == NONE || is_mem(O, s[i])) continue;
+                if (!first) { tok(O, TK_PUNCT, ","); sp(O); }
+                first = false;
+                ex(O, s[i], PR_ASSIGN);
+            }
+            tok(O, TK_PUNCT, ")");
+            return;
+        }
+        case P_CALL: call_expr(O, oi); return;
+        case P_CALLOUT: tokf(O, TK_FUNC, NONE, "__callout%u()", op.aux); return;
+        case P_UNDEF: tok(O, TK_VAR, "__undefined"); return;
+        default:
+            tokf(O, TK_FUNC, NONE, "__%s", pir_kind_name(op.kind));
+            tok(O, TK_PUNCT, "(");
+            for (u32 i = 0; i < op.nsrc; ++i) {
+                if (i) { tok(O, TK_PUNCT, ","); sp(O); }
+                ex(O, s[i], PR_ASSIGN);
+            }
+            tok(O, TK_PUNCT, ")");
+            return;
+    }
+}
+
+// Right-hand side for an assignment to variable `var` (narrowed webs drop the extension / truncate).
+static void rhs(OutState* O, u32 var, u32 v) {
+    PirFunc* f = O->f;
+    const OutVar& ov = O->vars.data[var];
+    if (vsz(O, v) == ov.size || ov.isf) { ex(O, v, PR_ASSIGN); return; }
+    if (vsz(O, v) > ov.size) {
+        const PirOp* d = O->inl.data[v] || var_of(O, v) == NONE ? pir_def(f, v) : nullptr;
+        if (d && (d->kind == P_ZEXT || d->kind == P_SEXT) && vsz(O, d->src[0]) == ov.size) { ex(O, d->src[0], PR_ASSIGN); return; }
+        if (d && d->kind == P_INSERT && d->aux2 == 0 && vsz(O, d->src[1]) == ov.size) { ex(O, d->src[1], PR_ASSIGN); return; }
+        if (pir_is_int(f, v)) { ex(O, v, PR_ASSIGN); return; }
+        cast_tok(O, ov.size, false, ov.uns);
+        ex(O, v, PR_UNARY);
+        return;
+    }
+    ex(O, v, PR_ASSIGN);
+}
+
+static void assign(OutState* O, u32 var, u32 v) {
+    ind(O);
+    tok(O, TK_VAR, var_name(O, var), var);
+    sp(O); tok(O, TK_PUNCT, "="); sp(O);
+    rhs(O, var, v);
+    tok(O, TK_PUNCT, ";");
+    nl(O);
+}
+
+// ---- statements ----
+
+static void label_tok(OutState* O, u32 b) {
+    const PirBlock& B = O->f->blocks.data[b];
+    if (B.start != RVA_NONE) tokf(O, TK_LABEL, B.start, "loc_%llX", (unsigned long long)(O->f->prog->img.base + B.start));
+    else tokf(O, TK_LABEL, NONE, "stub_%u", b);
+}
+
+static void gotoblk(OutState* O, u32 b) {
+    tok(O, TK_KEYWORD, "goto");
+    sp(O);
+    label_tok(O, b);
+    tok(O, TK_PUNCT, ";");
+}
+
+static void edge_copies(OutState* O, u32 p, u32 s) {
+    u32 idx[64];
+    u32 n = 0;
+    for (u32 i = 0; i < O->copies.count && n < 64; ++i)
+        if (O->copies.data[i].pred == p && O->copies.data[i].succ == s) idx[n++] = i;
+    if (!n) return;
+    // parallel copy: if a source reads a destination of another copy, go through temporaries
+    bool clash = false;
+    for (u32 i = 0; i < n && !clash; ++i) {
+        TreeInfo t = {};
+        tree_walk(O, O->copies.data[idx[i]].src, &t, 0);
+        for (u32 j = 0; j < n && !clash; ++j) {
+            if (i == j) continue;
+            const u32 dr = O->copies.data[idx[j]].dst_root;
+            for (u32 k = 0; k < t.nvars; ++k) clash |= t.vars[k] == dr;
+        }
+    }
+    u32 tmpv[64];
+    for (u32 i = 0; i < n; ++i) {
+        const EdgeCopy& c = O->copies.data[idx[i]];
+        const u32 dv = O->rootvar.data[c.dst_root];
+        if (dv == NONE) continue;
+        if (clash) {
+            char nb[16];
+            snprintf(nb, sizeof(nb), "t%u", ++O->ntemp);
+            tmpv[i] = new_var(O, nb, O->vars.data[dv].size, VK_TEMP);
+            O->vars.data[tmpv[i]].isf = O->vars.data[dv].isf;
+            assign(O, tmpv[i], c.src);
+        } else {
+            assign(O, dv, c.src);
+        }
+    }
+    if (clash)
+        for (u32 i = 0; i < n; ++i) {
+            const u32 dv = O->rootvar.data[O->copies.data[idx[i]].dst_root];
+            if (dv == NONE) continue;
+            ind(O);
+            tok(O, TK_VAR, var_name(O, dv), dv);
+            sp(O); tok(O, TK_PUNCT, "="); sp(O);
+            tok(O, TK_VAR, var_name(O, tmpv[i]), tmpv[i]);
+            tok(O, TK_PUNCT, ";");
+            nl(O);
+        }
+}
+
+static bool has_copies(OutState* O, u32 p, u32 s) {
+    for (u32 i = 0; i < O->copies.count; ++i)
+        if (O->copies.data[i].pred == p && O->copies.data[i].succ == s) return true;
+    return false;
+}
+
+static void addr_prefix(OutState* O, u32 oi) {
+    if (!O->il) return;
+    const Rva a = O->f->ops.data[oi].addr;
+    if (a != RVA_NONE) tokf(O, TK_COMMENT, a, "%08X  ", a);
+    else tok(O, TK_COMMENT, "          ");
+}
+
+static void statement(OutState* O, u32 oi) {
+    PirFunc* f = O->f;
+    const PirOp& op = f->ops.data[oi];
+    const u32* s = pir_srcs(f, &op);
+    switch (op.kind) {
+        case P_PHI: case P_UNDEF: case P_FLAGS: case P_NOP: case P_CALLOUT:
+            if (op.kind == P_CALLOUT && f->vals.data[op.dst].uses && O->callout.data[f->vals.data[op.src[0]].def] != oi) break;
+            if (op.kind == P_FLAGS && f->vals.data[op.dst].uses && !O->inl.data[op.dst]) break;
+            return;
+        default: break;
+    }
+    if (pir_is_terminator(op.kind)) return;
+    if (op.kind == P_STORE) {
+        addr_prefix(O, oi);
+        ind(O);
+        deref(O, s[0], op.size, op.aux, O->isf.data[s[1]], O->sign.data[s[1]] < 0);
+        sp(O); tok(O, TK_PUNCT, "="); sp(O);
+        ex(O, s[1], PR_ASSIGN);
+        tok(O, TK_PUNCT, ";");
+        nl(O);
+        return;
+    }
+    if (op.kind == P_CALL) {
+        const u32 co = O->callout.data[oi];
+        if (co != NONE && O->inl.data[f->ops.data[co].dst]) return;      // printed at its use
+        addr_prefix(O, oi);
+        if (co != NONE) {
+            const u32 var = var_of(O, f->ops.data[co].dst);
+            if (var != NONE) {
+                ind(O);
+                tok(O, TK_VAR, var_name(O, var), var);
+                sp(O); tok(O, TK_PUNCT, "="); sp(O);
+                if (vsz(O, f->ops.data[co].dst) > O->vars.data[var].size) cast_tok(O, O->vars.data[var].size, O->vars.data[var].isf, O->vars.data[var].uns);
+                call_expr(O, oi);
+                tok(O, TK_PUNCT, ";");
+                if (op.flags & OPF_NORET) { sp(O); tok(O, TK_COMMENT, "// does not return"); }
+                nl(O);
+                return;
+            }
+        }
+        ind(O);
+        call_expr(O, oi);
+        tok(O, TK_PUNCT, ";");
+        if (op.flags & OPF_NORET) { sp(O); tok(O, TK_COMMENT, "// does not return"); }
+        nl(O);
+        return;
+    }
+    if (op.kind == P_INTRIN && (op.flags & OPF_SIDE) && (op.dst == NONE || is_mem(O, op.dst) || !f->vals.data[op.dst].uses)) {
+        addr_prefix(O, oi);
+        ind(O);
+        op_expr(O, oi, PR_ASSIGN);
+        tok(O, TK_PUNCT, ";");
+        nl(O);
+        return;
+    }
+    if (op.dst == NONE || !is_ssa(O, op.dst) || O->inl.data[op.dst] || is_mem(O, op.dst)) return;
+    if (!f->vals.data[op.dst].uses && O->webn.data[find(O, op.dst)] <= 1) return;
+    const u32 var = var_of(O, op.dst);
+    if (var == NONE) return;
+    if (op.kind == P_COPY && var_of(O, s[0]) == var) return;
+    addr_prefix(O, oi);
+    ind(O);
+    tok(O, TK_VAR, var_name(O, var), var);
+    sp(O); tok(O, TK_PUNCT, "="); sp(O);
+    if (vsz(O, op.dst) > O->vars.data[var].size && !O->vars.data[var].isf) {
+        if ((op.kind == P_ZEXT || op.kind == P_SEXT) && vsz(O, s[0]) == O->vars.data[var].size) ex(O, s[0], PR_ASSIGN);
+        else if (op.kind == P_INSERT && op.aux2 == 0 && vsz(O, s[1]) == O->vars.data[var].size) ex(O, s[1], PR_ASSIGN);
+        else {
+            cast_tok(O, O->vars.data[var].size, false, O->vars.data[var].uns);
+            op_expr(O, oi, PR_UNARY);
+        }
+    } else {
+        op_expr(O, oi, PR_ASSIGN);
+    }
+    tok(O, TK_PUNCT, ";");
+    nl(O);
+}
+
+static void terminator(OutState* O, u32 b, u32 next) {
+    PirFunc* f = O->f;
+    const PirBlock& B = f->blocks.data[b];
+    u32 term = NONE;
+    for (u32 k = B.count; k-- > 0;) {
+        const u32 oi = f->order.data[B.first + k];
+        if (f->ops.data[oi].flags & OPF_DEAD) continue;
+        if (pir_is_terminator(f->ops.data[oi].kind)) term = oi;
+        break;
+    }
+    const u32* succ = f->succs.data + B.succ;
+    if (term == NONE) {
+        if (B.nsucc == 1) {
+            edge_copies(O, b, succ[0]);
+            if (succ[0] != next) { ind(O); gotoblk(O, succ[0]); nl(O); }
+        }
+        return;
+    }
+    const PirOp& op = f->ops.data[term];
+    const u32* s = pir_srcs(f, &op);
+    switch (op.kind) {
+        case P_RET:
+            addr_prefix(O, term);
+            ind(O);
+            tok(O, TK_KEYWORD, "return");
+            if (op.nsrc && s[0] != NONE) { sp(O); ex(O, s[0], PR_ASSIGN); }
+            tok(O, TK_PUNCT, ";");
+            nl(O);
+            return;
+        case P_BRANCH:
+            if (!B.nsucc) return;
+            edge_copies(O, b, succ[0]);
+            if (succ[0] != next || O->il) { addr_prefix(O, term); ind(O); gotoblk(O, succ[0]); nl(O); }
+            return;
+        case P_CBRANCH: {
+            if (B.nsucc < 2) return;
+            const u32 t = succ[0], fl = succ[1];
+            const bool tc = has_copies(O, b, t);
+            addr_prefix(O, term);
+            ind(O);
+            tok(O, TK_KEYWORD, "if");
+            sp(O);
+            tok(O, TK_PUNCT, "(");
+            if (t == next && !tc && !has_copies(O, b, fl) && !O->il) {
+                // fall into the taken block: branch on the negated condition
+                tok(O, TK_PUNCT, "!");
+                ex(O, s[0], PR_UNARY);
+                tok(O, TK_PUNCT, ")");
+                sp(O);
+                gotoblk(O, fl);
+                nl(O);
+                return;
+            }
+            ex(O, s[0], PR_ASSIGN);
+            tok(O, TK_PUNCT, ")");
+            sp(O);
+            if (tc) {
+                tok(O, TK_PUNCT, "{");
+                nl(O);
+                ++O->indent;
+                edge_copies(O, b, t);
+                ind(O);
+                gotoblk(O, t);
+                nl(O);
+                --O->indent;
+                ind(O);
+                tok(O, TK_PUNCT, "}");
+                nl(O);
+            } else {
+                gotoblk(O, t);
+                nl(O);
+            }
+            edge_copies(O, b, fl);
+            if (fl != next || O->il) { ind(O); gotoblk(O, fl); nl(O); }
+            return;
+        }
+        case P_SWITCH: case P_JMPIND: {
+            // resolved tables: switch on the index
+            const PirIndirect* ind_rec = nullptr;
+            for (u32 i = 0; i < f->indirect.count; ++i)
+                if (f->indirect.data[i].site == op.addr && f->indirect.data[i].is_table && f->indirect.data[i].index != NONE)
+                    ind_rec = &f->indirect.data[i];
+            addr_prefix(O, term);
+            ind(O);
+            if (ind_rec) {
+                tok(O, TK_KEYWORD, "switch");
+                sp(O);
+                tok(O, TK_PUNCT, "(");
+                ex(O, ind_rec->index, PR_ASSIGN);
+                tok(O, TK_PUNCT, ")");
+                sp(O);
+                tok(O, TK_PUNCT, "{");
+                nl(O);
+                for (u32 i = 0; i < ind_rec->count; ++i) {
+                    const Rva to = f->ind_targets.data[ind_rec->first + i];
+                    u32 tb = NONE;
+                    for (u32 k = 0; k < B.nsucc; ++k)
+                        if (f->blocks.data[succ[k]].start == to) tb = succ[k];
+                    ind(O);
+                    tok(O, TK_KEYWORD, "case");
+                    sp(O);
+                    tokf(O, TK_NUMBER, NONE, "%u", i);
+                    tok(O, TK_PUNCT, ":");
+                    sp(O);
+                    if (tb != NONE) gotoblk(O, tb);
+                    else { tok(O, TK_KEYWORD, "goto"); sp(O); tokf(O, TK_LABEL, to, "loc_%llX", (unsigned long long)(f->prog->img.base + to)); tok(O, TK_PUNCT, ";"); }
+                    nl(O);
+                }
+                ind(O);
+                tok(O, TK_PUNCT, "}");
+                nl(O);
+                return;
+            }
+            tok(O, TK_KEYWORD, "goto");
+            sp(O);
+            tok(O, TK_PUNCT, "*");
+            ex(O, s[0], PR_UNARY);
+            tok(O, TK_PUNCT, ";");
+            if (B.nsucc) {
+                sp(O);
+                tok(O, TK_COMMENT, "//");
+                for (u32 i = 0; i < B.nsucc; ++i) { sp(O); label_tok(O, succ[i]); }
+            }
+            nl(O);
+            return;
+        }
+        default: return;
+    }
+}
+
+// Escaped stack variables (accessed through memory): one per accessed / address-taken offset.
+static void collect_escaped(OutState* O) {
+    PirFunc* f = O->f;
+    struct Acc { i32 off; u32 size; };
+    Vec<Acc> acc = {};
+    for (u32 oi = 0; oi < f->ops.count; ++oi) {
+        if (!live_op(f, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc; ++k) {
+            if (!pir_is_stack_const(f, s[k])) continue;
+            const i64 off = (i64)f->vals.data[s[k]].c;
+            if (off < -0x1000000 || off > 0x1000000) continue;
+            u32 size = 0;
+            if ((op.kind == P_LOAD && k == 0) || (op.kind == P_STORE && k == 0)) size = op.kind == P_LOAD ? op.size : vsz(O, s[1]);
+            vec_push(&acc, Acc{ (i32)off, size });
+        }
+    }
+    // sort by offset (insertion sort; small)
+    for (u32 i = 1; i < acc.count; ++i) {
+        const Acc x = acc.data[i];
+        u32 j = i;
+        while (j && acc.data[j - 1].off > x.off) { acc.data[j] = acc.data[j - 1]; --j; }
+        acc.data[j] = x;
+    }
+    for (u32 i = 0; i < acc.count;) {
+        const i32 off = acc.data[i].off;
+        u32 size = 0;
+        u32 j = i;
+        while (j < acc.count && acc.data[j].off == off) { if (acc.data[j].size > size) size = acc.data[j].size; ++j; }
+        char nb[32];
+        snprintf(nb, sizeof(nb), off < 0 ? "var_%X" : "arg_%X", (u32)(off < 0 ? -off : off));
+        bool arr = false;
+        if (!size) {
+            const i32 next = j < acc.count ? acc.data[j].off : (off < 0 ? 0 : off + (i32)f->ptr);
+            size = (u32)(next - off);
+            if (size == 0 || size > 0x10000) size = f->ptr;
+            arr = true;
+        }
+        const u32 var = new_var(O, nb, size, VK_ESC);
+        O->vars.data[var].off = off;
+        O->vars.data[var].arr = arr || (size != 1 && size != 2 && size != 4 && size != 8 && size != 16);
+        i = j;
+    }
+    vec_free(&acc);
+}
+
+static void header(OutState* O) {
+    PirFunc* f = O->f;
+    char buf[160];
+    const char* name = an_func_name(f->an, f->func, buf, sizeof(buf));
+    const u8 rk = f->ret_kind;
+    if (rk == RET_VOID || rk == RET_UNKNOWN) tok(O, TK_TYPE, "void");
+    else if (rk == RET_FLOAT || rk == RET_X87) type_tok(O, f->ret_size ? f->ret_size : 8, true, false);
+    else type_tok(O, f->ret_size ? f->ret_size : f->ptr, false, false);
+    sp(O);
+    if (f->cc->name[0]) { tok(O, TK_KEYWORD, f->cc->name); sp(O); }
+    tok(O, TK_FUNC, name, f->an->funcs[f->func].start);
+    tok(O, TK_PUNCT, "(");
+    for (u32 i = 0; i < O->nparams; ++i) {
+        if (i) { tok(O, TK_PUNCT, ","); sp(O); }
+        const OutVar& v = O->vars.data[O->param_var[i]];
+        type_tok(O, v.size, v.isf, v.uns);
+        sp(O);
+        tok(O, TK_PARAM, var_name(O, O->param_var[i]), O->param_var[i]);
+    }
+    if (!O->nparams) tok(O, TK_TYPE, "void");
+    tok(O, TK_PUNCT, ")");
+    nl(O);
+    tok(O, TK_PUNCT, "{");
+    nl(O);
+}
+
+static void declarations(OutState* O, u32 from_tok) {
+    // declarations go before the body: build them into a separate token run and splice
+    DecompOut* out = O->out;
+    const u32 body = out->toks.count;
+    u32 n = 0;
+    for (u32 i = 0; i < O->vars.count; ++i) {
+        const OutVar& v = O->vars.data[i];
+        if (v.kind == VK_PARAM) continue;
+        tok(O, TK_SPACE, "    ");
+        if (v.arr) tok(O, TK_TYPE, "char");
+        else type_tok(O, v.size, v.isf, v.uns);
+        sp(O);
+        tok(O, TK_VAR, var_name(O, i), i);
+        if (v.arr) tokf(O, TK_PUNCT, NONE, "[%u]", v.size);
+        tok(O, TK_PUNCT, ";");
+        if (v.kind == VK_STACK || v.kind == VK_ESC) {
+            sp(O);
+            tokf(O, TK_COMMENT, NONE, "// [sp%c%Xh]", v.off < 0 ? '-' : '+', (u32)(v.off < 0 ? -v.off : v.off));
+        }
+        nl(O);
+        ++n;
+    }
+    if (n) nl(O);
+    // rotate [from_tok, body) and [body, end) so declarations come first
+    const u32 end = out->toks.count;
+    const u32 a = body - from_tok, bl = end - body;
+    if (!a || !bl) return;
+    Tok* tmp = (Tok*)malloc(sizeof(Tok) * a);
+    if (!tmp) return;
+    memcpy(tmp, out->toks.data + from_tok, sizeof(Tok) * a);
+    memmove(out->toks.data + from_tok, out->toks.data + body, sizeof(Tok) * bl);
+    memcpy(out->toks.data + from_tok + bl, tmp, sizeof(Tok) * a);
+    free(tmp);
+}
+
+bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
+    OutState* O = d->out;
+    PirFunc* f = &d->f;
+    O->f = f;
+    O->dc = d;
+    O->il = il;
+    O->indent = 0;
+    DecompOut tmp_out = {};
+    O->out = il ? &tmp_out : out;
+    const bool tm = getenv("PG_EMIT_TIMING") != nullptr;
+    f64 t0 = timer_now();
+    auto stage = [&](const char* n) { if (tm) { const f64 t = timer_now(); fprintf(stderr, "  %s %.2f ms\n", n, (t - t0) * 1000); t0 = t; } };
+    pir_count_uses(f);
+    prepare(O);
+    stage("prepare");
+    build_webs(O);
+    stage("webs");
+    web_widths(O);
+    decide_inline(O);
+    stage("inline");
+    assign_vars(O);
+    stage("vars");
+    collect_escaped(O);
+    stage("escaped");
+    // emission order: blocks by index (address order), stubs last
+    const u32 nb = f->blocks.count;
+    vresize(&O->need_label, nb, 0);
+    O->order.count = 0;
+    for (u32 b = 0; b < nb; ++b)
+        if (f->blocks.data[b].rpo != NONE) vec_push(&O->order, b);
+    // labels: blocks that are entered other than by falling through from the previous block in this order
+    for (u32 i = 0; i < O->order.count; ++i) {
+        const u32 b = O->order.data[i];
+        const PirBlock& B = f->blocks.data[b];
+        const u32 next = i + 1 < O->order.count ? O->order.data[i + 1] : NONE;
+        for (u32 k = 0; k < B.nsucc; ++k) {
+            const u32 s = f->succs.data[B.succ + k];
+            if (s != next || il || has_copies(O, b, s)) O->need_label.data[s] = 1;
+            if (k == 0 && B.nsucc == 2) O->need_label.data[s] = 1;   // taken edge of a conditional
+        }
+    }
+    if (!il) header(O);
+    const u32 body_start = O->out->toks.count;
+    O->indent = il ? 0 : 1;
+    for (u32 i = 0; i < O->order.count; ++i) {
+        const u32 b = O->order.data[i];
+        const PirBlock& B = f->blocks.data[b];
+        const u32 next = i + 1 < O->order.count ? O->order.data[i + 1] : NONE;
+        if (O->need_label.data[b] || (il && i)) {
+            if (!il && i) nl(O);
+            label_tok(O, b);
+            tok(O, TK_PUNCT, ":");
+            nl(O);
+        }
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            if (!live_op(f, oi)) continue;
+            statement(O, oi);
+        }
+        terminator(O, b, next);
+    }
+    if (!il) {
+        declarations(O, body_start);
+        tok(O, TK_PUNCT, "}");
+        nl(O);
+    } else {
+        decomp_join(&tmp_out, il_text);
+        decomp_out_free(&tmp_out);
+    }
+    out->nparams = O->nparams;
+    out->ret = f->ret_kind;
+    out->stats.vars = O->vars.count;
+    return true;
+}

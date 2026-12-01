@@ -578,7 +578,6 @@ u32 raw_guess_base(const u8* data, u64 size, Arch arch, BaseCandidate* out, u32 
     vm.votes = (u32*)calloc((size_t)vm.mask + 1, sizeof(u32));
     u32 n_out = 0;
     if (bucket_start && targets && vm.keys && vm.votes) {
-        const u32 ntargets = strs.count + code.count;
         for (u32 i = 0; i < strs.count; ++i) bucket_start[(strs.data[i] & (align - 1)) + 1]++;
         for (u32 i = 0; i < code.count; ++i) bucket_start[(code.data[i] & (align - 1)) + 1]++;
         for (u32 b = 0; b < nbuckets; ++b) bucket_start[b + 1] += bucket_start[b];
@@ -605,7 +604,6 @@ u32 raw_guess_base(const u8* data, u64 size, Arch arch, BaseCandidate* out, u32 
                     ++votes_cast;
                 }
             }
-            (void)ntargets;
         }
         // Rescore the most voted candidates exactly: distinct pointers hitting string starts / prologues.
         BaseCandidate top[64];

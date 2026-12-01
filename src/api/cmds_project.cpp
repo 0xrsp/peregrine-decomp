@@ -22,7 +22,7 @@ static bool cmd_project_new(CmdCtx*, const CmdArgs* args, CmdOut* o) {
 }
 
 static const CmdDesc s_project_new = { "project_create", "project-new", "Create an empty project file", CG_PROJECT,
-                                       CMD_ARGS(s_new_args), CMD_NO_PROGRAM, cmd_project_new };
+                                       CMD_ARGS(s_new_args), CMD_NO_PROGRAM | CMD_WRITES, cmd_project_new };
 CMD_REGISTER(s_project_new);
 
 static const ArgDesc s_add_args[] = {
@@ -51,7 +51,7 @@ static bool cmd_project_add(CmdCtx*, const CmdArgs* args, CmdOut* o) {
 }
 
 static const CmdDesc s_project_add = { "project_add", "project-add", "Add a binary to a project", CG_PROJECT,
-                                       CMD_ARGS(s_add_args), CMD_NO_PROGRAM, cmd_project_add };
+                                       CMD_ARGS(s_add_args), CMD_NO_PROGRAM | CMD_WRITES, cmd_project_add };
 CMD_REGISTER(s_project_add);
 
 static const ArgDesc s_remove_args[] = {
@@ -74,7 +74,7 @@ static bool cmd_project_remove(CmdCtx*, const CmdArgs* args, CmdOut* o) {
 }
 
 static const CmdDesc s_project_remove = { "project_remove", "project-remove", "Remove a program from a project", CG_PROJECT,
-                                          CMD_ARGS(s_remove_args), CMD_NO_PROGRAM, cmd_project_remove };
+                                          CMD_ARGS(s_remove_args), CMD_NO_PROGRAM | CMD_WRITES, cmd_project_remove };
 CMD_REGISTER(s_project_remove);
 
 static const ArgDesc s_list_args[] = {

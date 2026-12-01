@@ -118,7 +118,7 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
 void ctx_close(CmdCtx* ctx);
 void ctx_free(CmdCtx* ctx);
 bool ctx_reanalyze(CmdCtx* ctx);                        // owned contexts: analysis_run with the user edits
-const NameIndex* ctx_names(CmdCtx* ctx);
+NameIndex* ctx_names(CmdCtx* ctx);
 
 // ---- commands ----
 
@@ -131,6 +131,7 @@ enum CmdFlags : u32 {
     CMD_CLI_HIDDEN = 8,     // not a CLI subcommand (MCP / GUI only)
     CMD_MCP_HIDDEN = 16,    // not an MCP tool
     CMD_PAGED = 32,         // has cursor / limit arguments (PAGING_ARGS)
+    CMD_WRITES = 64,        // writes files or switches the open program (save, open, projects): not read-only
 };
 
 struct CmdDesc {

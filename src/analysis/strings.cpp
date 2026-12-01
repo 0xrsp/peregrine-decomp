@@ -38,10 +38,33 @@ static bool any_string(const u8* bytes, Rva rva, u32 n) {
     return false;
 }
 
+// User-defined strings (database, any segment) come first and win over the scans: UTF-16 when the second byte is 0,
+// else ASCII; up to the terminator or the given size.
+static bool add_user_strings(Builder* b) {
+    const Image* img = b->img;
+    const u8* mem = img->mem;
+    for (u32 i = 0; i < b->opts->string_count; ++i) {
+        const AnalysisRange& u = b->opts->strings[i];
+        const Rva r = u.rva;
+        if (r >= img->mem_size || (b->bytes[r] & BF_STRING)) continue;
+        const u64 lim = (u64)r + (u.size ? u.size : MAX_CHARS * 2);
+        const Rva end = (Rva)(lim < img->mem_size ? lim : img->mem_size);
+        const bool wide = r + 1 < end && mem[r] && !mem[r + 1];
+        u32 n = 0;
+        if (wide) while (r + n * 2 + 1 < end && n < MAX_CHARS && (mem[r + n * 2] | mem[r + n * 2 + 1])) ++n;
+        else while (r + n < end && n < MAX_CHARS && mem[r + n]) ++n;
+        u32 bytes = (n + 1) * (wide ? 2 : 1);
+        if (r + bytes > end) bytes = end - r;           // no terminator inside the given size
+        if (n && !any_string(b->bytes, r, bytes) && !add_string(b, r, n, wide ? STR_UTF16 : STR_ASCII)) return false;
+    }
+    return true;
+}
+
 bool find_strings(Builder* b) {
     const Image* img = b->img;
     const u8* mem = img->mem;
     b->strings.count = 0;
+    if (!add_user_strings(b)) return false;
     for (u32 s = 0; s < img->seg_count; ++s) {
         const Segment* seg = &img->segs[s];
         if (seg->flags & (SEG_EXEC | SEG_CODE)) continue;
@@ -49,7 +72,7 @@ bool find_strings(Builder* b) {
         const Rva end = seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);   // zero tail: nothing
         for (Rva r = lo; r < end;) {
             const u32 n = printable(mem[r]) ? ascii_len(mem, r, end) : 0;
-            if (n >= MIN_CHARS) {
+            if (n >= MIN_CHARS && (!b->opts->string_count || !any_string(b->bytes, r, n + 1))) {
                 if (!add_string(b, r, n, STR_ASCII)) return false;
                 r += n + 1;
             } else {
@@ -69,6 +92,7 @@ bool find_strings(Builder* b) {
         const Rva end = seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);
         if (r >= end) continue;
         u32 n = ascii_len(mem, r, end);
+        if (n >= MIN_CHARS_REFERENCED && b->opts->string_count && any_string(b->bytes, r, n + 1)) continue;   // user string
         if (n >= MIN_CHARS_REFERENCED) {
             if (!add_string(b, r, n, STR_ASCII)) return false;
             continue;
@@ -94,22 +118,6 @@ bool find_strings(Builder* b) {
             }
         }
         if (cancelled(b)) return false;
-    }
-
-    // User-defined strings (any segment): UTF-16 when the second byte is 0, else ASCII; at least one character.
-    for (u32 i = 0; i < b->opts->string_count; ++i) {
-        const AnalysisRange& u = b->opts->strings[i];
-        const Rva r = u.rva;
-        if (r >= img->mem_size || (b->bytes[r] & BF_STRING)) continue;
-        const u64 lim = (u64)r + (u.size ? u.size : MAX_CHARS * 2);
-        const Rva end = (Rva)(lim < img->mem_size ? lim : img->mem_size);
-        const bool wide = r + 1 < end && mem[r] && !mem[r + 1];
-        u32 n = 0;
-        if (wide) while (r + n * 2 + 1 < end && n < MAX_CHARS && (mem[r + n * 2] | mem[r + n * 2 + 1])) ++n;
-        else while (r + n < end && n < MAX_CHARS && mem[r + n]) ++n;
-        const u32 bytes = (n + 1) * (wide ? 2 : 1);
-        if (n && r + bytes <= end && !any_string(b->bytes, r, bytes) && !add_string(b, r, n, wide ? STR_UTF16 : STR_ASCII))
-            return false;
     }
 
     StrLit* tmp = (StrLit*)malloc((size_t)(b->strings.count ? b->strings.count : 1) * sizeof(StrLit));

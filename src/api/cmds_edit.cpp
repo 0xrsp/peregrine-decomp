@@ -463,5 +463,5 @@ static bool cmd_save(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
 }
 
 static const CmdDesc s_save = { "save", "save", "Save the database (.pgdb: user edits + undo log)", CG_DATABASE,
-                                CMD_ARGS(s_save_args), 0, cmd_save };
+                                CMD_ARGS(s_save_args), CMD_WRITES, cmd_save };
 CMD_REGISTER(s_save);

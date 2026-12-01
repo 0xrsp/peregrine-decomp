@@ -306,7 +306,21 @@ TEST(test_user_reanalysis, "reanalysis with user edits") {
     const u32 f = an_func_at(&a, second);
     CHECK(f != NONE && (a.funcs[f].flags & FN_USER));
     analysis_free(&a);
-    // Define string on bytes the scan doesn't pick (one character + NUL in .rdata is below the minimum).
+    // Define string in the middle of an automatic one: the user string wins.
+    db_undo(&db);
+    u32 s0 = 0;
+    while (s0 < base.string_count && (base.strings[s0].len < 8 || base.strings[s0].enc != STR_ASCII)) ++s0;
+    CHECK(s0 < base.string_count);
+    if (s0 < base.string_count) {
+        const Rva mid = base.strings[s0].rva + 3;
+        db_define(&db, mid, 0, DEF_STRING, 1, SRC_CLI);
+        db_analysis_options(&db, &o);
+        CHECK(analysis_run(&p, &a, nullptr, &o.opts));
+        const u32 s = an_string_at(&a, mid);
+        CHECK(s != NONE && a.strings[s].len == base.strings[s0].len - 3);
+        CHECK(an_string_at(&a, base.strings[s0].rva) == NONE);
+        analysis_free(&a);
+    }
     db_analysis_options_free(&o);
     db_free(&db);
     analysis_free(&base);

@@ -432,7 +432,7 @@ static const ArgDesc s_names_args[] = {
 };
 
 static bool cmd_names(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
-    NameIndex* x = (NameIndex*)ctx_names(ctx);
+    NameIndex* x = ctx_names(ctx);
     const char* query = arg_str(args, "query");
     u32 total = x->entries.count;
     u32* order = nullptr;

@@ -299,5 +299,5 @@ static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
 }
 
 static const CmdDesc s_open = { "open_binary", "open", "Open a binary (or .pgdb / .pgproj) for the following commands",
-                                CG_PROGRAM, CMD_ARGS(s_open_args), CMD_NO_PROGRAM | CMD_CLI_HIDDEN, cmd_open };
+                                CG_PROGRAM, CMD_ARGS(s_open_args), CMD_NO_PROGRAM | CMD_CLI_HIDDEN | CMD_WRITES, cmd_open };
 CMD_REGISTER(s_open);

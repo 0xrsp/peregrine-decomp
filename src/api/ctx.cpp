@@ -121,7 +121,7 @@ void ctx_free(CmdCtx* ctx) {
     ctx_close(ctx);
 }
 
-const NameIndex* ctx_names(CmdCtx* ctx) {
+NameIndex* ctx_names(CmdCtx* ctx) {
     if (!ctx->names_ok || ctx->names_an != ctx->an || ctx->names_version != ctx->db->version) {
         names_build(&ctx->names, ctx->an);
         const Vec<UserRec>& t = ctx->db->tables[UT_NAME];

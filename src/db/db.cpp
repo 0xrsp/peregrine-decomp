@@ -214,24 +214,26 @@ bool db_define(Database* db, Rva rva, u32 size, u8 kind, u8 elem_size, u8 src) {
     if (kind >= DEF_KIND_COUNT) return false;
     const u32 group = begin_edit(db);
     const u64 end = (u64)rva + (size ? size : 1);
-    // Drop overlapping defines (collect first: removal shifts the table).
-    Rva drop[256];
-    u32 ndrop = 0;
+    // Drop overlapping defines (a removal shifts the table: stay at the same index).
     const Vec<UserRec>& t = db->tables[UT_DEFINE];
-    for (u32 i = 0; i < t.count && ndrop < ARRAY_COUNT(drop); ++i) {
-        const UserRec& r = t.data[i];
+    for (u32 i = 0; i < t.count;) {
+        const UserRec r = t.data[i];
         const u64 rend = (u64)r.rva + (r.v1 ? r.v1 : 1);
-        if (r.rva < end && rend > rva) drop[ndrop++] = r.rva;
+        if (r.rva < end && rend > rva) {
+            if (!record(db, group, UT_DEFINE, r.rva, 0, false, 0, 0, src)) return false;
+            continue;
+        }
+        ++i;
     }
-    for (u32 i = 0; i < ndrop; ++i)
-        if (!record(db, group, UT_DEFINE, drop[i], 0, false, 0, 0, src)) return false;
     if (kind == DEF_UNDEFINE) {     // also drops functions the user created in the range
-        ndrop = 0;
         const Vec<UserRec>& f = db->tables[UT_FUNC];
-        for (u32 i = db_lower_bound(db, UT_FUNC, rva); i < f.count && f.data[i].rva < end && ndrop < ARRAY_COUNT(drop); ++i)
-            if (f.data[i].v0 == UF_CREATE) drop[ndrop++] = f.data[i].rva;
-        for (u32 i = 0; i < ndrop; ++i)
-            if (!record(db, group, UT_FUNC, drop[i], 0, false, 0, 0, src)) return false;
+        for (u32 i = db_lower_bound(db, UT_FUNC, rva); i < f.count && f.data[i].rva < end;) {
+            if (f.data[i].v0 == UF_CREATE) {
+                if (!record(db, group, UT_FUNC, f.data[i].rva, 0, false, 0, 0, src)) return false;
+                continue;
+            }
+            ++i;
+        }
     }
     return record(db, group, UT_DEFINE, rva, 0, true, (u32)kind | ((u32)elem_size << 8), size, src);
 }

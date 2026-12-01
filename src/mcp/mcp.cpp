@@ -134,7 +134,7 @@ void mcp_tools_json(Vec<char>* out) {
         jw_key(&w, "annotations");
         jw_obj_begin(&w);
         jw_key(&w, "readOnlyHint");
-        jw_bool(&w, !(c->flags & CMD_MUTATES) && c->fn != nullptr && strcmp(c->name, "save") != 0);
+        jw_bool(&w, !(c->flags & (CMD_MUTATES | CMD_WRITES)));
         jw_key(&w, "destructiveHint");
         jw_bool(&w, false);
         jw_key(&w, "idempotentHint");

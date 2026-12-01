@@ -42,10 +42,12 @@ struct DcWorker {
     u32 job_func;
     Database* job_db;
     u32 job_types_version;
+    DecompTypeCache* job_types;     // the session's interprocedural type cache
     DcResult* done;             // finished, not yet taken by the UI
     Decompiler dc;
     const Analysis* dc_an;      // what `dc` was initialized for
     u32 dc_types_version;
+    DecompTypeCache* dc_types;
     bool dc_ok;
 };
 
@@ -129,6 +131,17 @@ static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
     return n;
 }
 
+// Worker: names of immediates from the user's equates (db_decomp_const_name, per instruction operand) under the
+// lock; the text is copied into the decompiler's buffer.
+static const char* worker_const_name(void* user, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap) {
+    if (!cap) return nullptr;
+    AcquireSRWLockExclusive(&s_db_lock);
+    const char* n = db_decomp_const_name(user, insn, operand, value, width, buf, cap);
+    if (n && n != buf) snprintf(buf, cap, "%s", n);
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return n ? buf : nullptr;
+}
+
 // Worker: the user's name of a decompiler variable by its key (UT_VARNAME, rename_var). Copied out under the lock;
 // the decompiler copies it right away.
 static char s_var_name[256];
@@ -141,11 +154,11 @@ static const char* worker_var_name(void* user, Rva func, const char* key) {
     return n ? s_var_name : nullptr;
 }
 
-// Variable renames (UT_VARNAME) and stack variables (UT_STACKVAR) change the decompiler's output like type edits
-// do: a fingerprint of both tables joins the cache key.
+// Variable renames (UT_VARNAME), stack variables (UT_STACKVAR) and equates (UT_EQUATE) change the decompiler's
+// output like type edits do: a fingerprint of those tables joins the cache key.
 static u32 stackvar_key(const Database* db) {
     u32 h = db->types_version * 2654435761u;
-    static const u8 tables[] = { UT_STACKVAR, UT_VARNAME };
+    static const u8 tables[] = { UT_STACKVAR, UT_VARNAME, UT_EQUATE };
     for (u8 tb : tables) {
         const Vec<UserRec>& t = db->tables[tb];
         for (u32 i = 0; i < t.count; ++i) h = (h ^ t.data[i].rva ^ (t.data[i].sub << 7) ^ (t.data[i].v0 << 13)) * 16777619u;
@@ -215,6 +228,7 @@ static DWORD WINAPI worker(void*) {
         const u32 func = s_w.job_func;
         Database* db = s_w.job_db;
         const u32 types_version = s_w.job_types_version;
+        DecompTypeCache* types = s_w.job_types;
         s_w.has_job = false;
         ReleaseSRWLockExclusive(&s_w.lock);
         if (quit) break;
@@ -222,13 +236,16 @@ static DWORD WINAPI worker(void*) {
         AcquireSRWLockExclusive(&s_w.work);
         DcResult* r = (DcResult*)calloc(1, sizeof(DcResult));
         if (r && an) {
-            if (an != s_w.dc_an || types_version != s_w.dc_types_version) {
+            if (an != s_w.dc_an || types_version != s_w.dc_types_version || types != s_w.dc_types) {
                 if (s_w.dc_ok) decomp_free(&s_w.dc);
                 DecompOptions opt = {};
+                opt.types = types;
                 if (db) {
                     opt.proto = worker_proto;
                     opt.vars = worker_vars;
                     opt.var_name = worker_var_name;
+                    opt.const_name = worker_const_name;
+                    opt.const_user = db;
                     opt.user = db;
                 }
                 s_vars_prog = an->prog;
@@ -236,6 +253,7 @@ static DWORD WINAPI worker(void*) {
                 s_w.dc_ok = decomp_init(&s_w.dc, an, &opt);
                 s_w.dc_an = an;
                 s_w.dc_types_version = types_version;
+                s_w.dc_types = types;
             }
             r->an = an;
             r->func = func;
@@ -253,18 +271,61 @@ static DWORD WINAPI worker(void*) {
 }
 
 // The UI is about to free `a`: wait for a running decompile, drop the Decompiler, jobs and results that use it.
-static void before_free(const Analysis* a) {
-    if (!s_w.started) return;
-    // A running decompile may wait for the database lock: let go of it while waiting for the worker.
+// Waits until the worker is between jobs (it may wait for the database lock: let go of it meanwhile).
+static void acquire_work() {
     const bool had_db = s_db_locked;
     if (had_db) ui_db_unlock();
     AcquireSRWLockExclusive(&s_w.work);
     if (had_db) ui_db_lock();
+}
+
+// Sessions that own a DecompTypeCache (dropped with their analysis generation in before_free).
+static Session* s_type_owners[64];
+static u32 s_type_owner_count;
+
+// Frees a session's type cache; the worker must be idle (s_w.work held). The worker's Decompiler goes with it.
+static void drop_types(Session* s) {
+    if (!s->dc_types) return;
+    if (s_w.dc_types == s->dc_types) {
+        if (s_w.dc_ok) decomp_free(&s_w.dc);
+        s_w.dc_ok = false;
+        s_w.dc_an = nullptr;
+        s_w.dc_types = nullptr;
+    }
+    decomp_types_free(s->dc_types);
+    s->dc_types = nullptr;
+    s->dc_types_an = nullptr;
+    for (u32 i = 0; i < s_type_owner_count; ++i)
+        if (s_type_owners[i] == s) { s_type_owners[i] = s_type_owners[--s_type_owner_count]; break; }
+}
+
+// The session's type cache for its current generation and type edits (a new one when either changed).
+static DecompTypeCache* types_for(Session* s) {
+    if (s->dc_types && s->dc_types_an == s->an && s->dc_types_version == s->db.types_version) return s->dc_types;
+    if (s->dc_types) {
+        acquire_work();
+        drop_types(s);
+        ReleaseSRWLockExclusive(&s_w.work);
+    }
+    if (s_type_owner_count == ARRAY_COUNT(s_type_owners)) return nullptr;
+    s->dc_types = decomp_types_new(s->an);
+    if (!s->dc_types) return nullptr;
+    s->dc_types_an = s->an;
+    s->dc_types_version = s->db.types_version;
+    s_type_owners[s_type_owner_count++] = s;
+    return s->dc_types;
+}
+
+static void before_free(const Analysis* a) {
+    if (!s_w.started) return;
+    acquire_work();
     if (s_w.dc_an == a) {
         if (s_w.dc_ok) decomp_free(&s_w.dc);
         s_w.dc_ok = false;
         s_w.dc_an = nullptr;
     }
+    for (u32 i = s_type_owner_count; i-- > 0;)
+        if (s_type_owners[i]->dc_types_an == a) drop_types(s_type_owners[i]);
     ReleaseSRWLockExclusive(&s_w.work);
     AcquireSRWLockExclusive(&s_w.lock);
     if (s_w.job_an == a) s_w.has_job = false;
@@ -345,13 +406,15 @@ static const DcResult* result_for(Session* s, u32 f) {
             s_cache[i]->stamp = ++s_stamp;
             return s_cache[i];
         }
+    DecompTypeCache* types = types_for(s);
     AcquireSRWLockExclusive(&s_w.lock);
-    if (!(s_w.has_job && s_w.job_an == a && s_w.job_func == f && s_w.job_types_version == tv)) {
+    if (!(s_w.has_job && s_w.job_an == a && s_w.job_func == f && s_w.job_types_version == tv && s_w.job_types == types)) {
         s_w.has_job = true;
         s_w.job_an = a;
         s_w.job_func = f;
         s_w.job_db = &s->db;
         s_w.job_types_version = tv;
+        s_w.job_types = types;
         SetEvent(s_w.wake);
     }
     ReleaseSRWLockExclusive(&s_w.lock);
@@ -397,55 +460,14 @@ static ImU32 color_of(u8 kind) {
     }
 }
 
-// Equates chosen in the listing for the function's instructions (set_equate), by value: the decompiler's numbers
-// carry no instruction / operand, so a number equal to an equated operand's value shows the same name. 0 and 1 are
-// left alone (counters, booleans).
-namespace {
-struct EqMap {
-    const Analysis* an;
-    u32 func, db_version, count;
-    u64 values[32];
-    char names[32][96];
-};
-}  // namespace
-static EqMap s_eq;
-
-static const EqMap* equates_of(const Session* s, const DcResult* r) {
-    if (s_eq.an == r->an && s_eq.func == r->func && s_eq.db_version == s->db.version) return &s_eq;
-    s_eq.an = r->an;
-    s_eq.func = r->func;
-    s_eq.db_version = s->db.version;
-    s_eq.count = 0;
-    Database* db = (Database*)&s->db;
-    const Vec<UserRec>& t = db->tables[UT_EQUATE];
-    if (!t.count || !s->lix) return &s_eq;
-    const Rva start = r->an->funcs[r->func].start, end = r->an->funcs[r->func].end;
-    for (u32 i = db_lower_bound(db, UT_EQUATE, start); i < t.count && t.data[i].rva < end && s_eq.count < 32; ++i) {
-        u64 v;
-        if (!t.data[i].v0 || !listing_operand_value(s->lix, t.data[i].rva, (u8)t.data[i].sub, &v) || v < 2) continue;
-        char* name = s_eq.names[s_eq.count];
-        if (!db_equate_for(db, t.data[i].rva, (u8)t.data[i].sub, v, v > 0xFFFFFFFFull ? 8 : 4, name, sizeof(s_eq.names[0]))) continue;
-        s_eq.values[s_eq.count++] = v;
-    }
-    return &s_eq;
-}
-
-// Display text: user names for addresses (the decompiler prints the analysis names), equate names for numbers.
+// Display text: user names for addresses (the decompiler prints the analysis names). Equate names come from the
+// decompiler itself (DecompOptions.const_name, per instruction operand).
 static const char* tok_text(const Session* s, const DcResult* r, const DcTok& t, char* buf, u32 cap) {
     if (names_address(t) && s && s->an == r->an)
         if (const char* n = db_user_name(&s->db, t.ref)) return n;
     (void)buf;
     (void)cap;
-    const char* text = decomp_tok_text(&r->out, &t);
-    if (t.kind == DTK_NUMBER && s && s->an == r->an && s->db.tables[UT_EQUATE].count) {
-        const EqMap* m = equates_of(s, r);
-        if (m->count && (text[0] >= '0' && text[0] <= '9')) {
-            const u64 v = _strtoui64(text, nullptr, 0);
-            for (u32 i = 0; i < m->count; ++i)
-                if (m->values[i] == v || (m->values[i] & 0xFFFFFFFFull) == v) return m->names[i];
-        }
-    }
-    return text;
+    return decomp_tok_text(&r->out, &t);
 }
 
 static bool hl_match(const DcResult* r, const DcTok& t, const char* text) {

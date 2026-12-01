@@ -812,7 +812,7 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   line per item, `Enter` / double-click expands `LK_FIELD` lines from `db_data_lines`, at most 200), `Y` sets a
   prototype on code or a data type (`apply_type`), `*` makes an array, `M` opens the equate picker (`db_equates`,
   one row per enum / #define → `set_equate`); listing operands show equate names (tokens carry their operand
-  index), the decompiler shows them for equal numbers in the same function; the decompiler worker passes
+  index), the decompiler names them per operand (`const_name`); the decompiler worker passes
   `db_decomp_proto` (database lock, see §6.4 / §10); Types panel shows the program table + libraries with a struct
   editor (live layout from a scratch parse, regenerated declaration → `define_type`, "Edit as C"); Stack frame
   panel (`Ctrl+K`) names / types `an_frame_of` slots as UT_STACKVAR records (`set_stack_var`); stack slot names
@@ -1685,8 +1685,14 @@ the main commands; new rows can add a `GOLDEN[]` line.
   lines (`LISTING_ITEM_MAX_LINES` 224). Formatting caches the last item's `db_data_lines`.
 - 2026-12-01 — **Equates**: listing tokens carry their operand index (commas at bracket depth 0), numbers are
   replaced by `db_equate_for` names when the instruction has an `UT_EQUATE` record; `ListingFormat.no_equates`
-  gives the raw text (the picker reads values from it). Decompiler numbers have no instruction / operand, so a
-  number equal to an equated operand value of the same function (not 0 / 1) shows the same name.
+  gives the raw text (the picker reads values from it). The decompiler names immediates itself
+  (`DecompOptions.const_name = db_decomp_const_name`, per instruction operand; the GUI worker calls it under the
+  database lock and copies the text); the earlier by-value matching in the GUI is gone.
+- 2026-12-01 — **Decompiler type cache in the GUI**: each session owns a `DecompTypeCache` (decomp_types_new) for its
+  current analysis generation and `db.types_version`; a new generation or a type edit replaces it (freed while the
+  worker is idle, with the worker's Decompiler that points at it), `before_free` drops it with its generation. Only
+  the worker uses it (one decompile at a time). Cached results are keyed by analysis, function and a fingerprint of
+  types_version + stack variables + variable renames + equates.
 - 2026-12-01 — **Stack variables** are a user table (`UT_STACKVAR`, after `UT_VARNAME`; rva = function start, sub =
   entry-sp offset, v0 name, v1 C type) with the `set_stack_var` row; the Stack frame panel edits them in place. The
   listing names `[rsp+X]` / `[fp+X]` operands from them (sp before each instruction tracked over the function's CFG
@@ -1748,6 +1754,23 @@ the main commands; new rows can add a `GOLDEN[]` line.
   Discovery keeps a decode cache across rounds (raw `x86_decode` results by address over the executable span);
   the crypto immediate scan screens instructions by a 64 Ki-bit filter over the constants' low 32 bits (and their
   negations) before decoding.
+- 2026-12-01 — **Discovery rounds stay full re-runs, made cheaper; no incremental re-discovery.** A round's
+  tables depend on decode *order*, not only on what is reachable: the first stream to reach overlapping bytes
+  wins, switch tables found in some code mark bytes other paths must respect, gap analysis and x86 data pointers
+  look at what is already claimed, seeds and EH links follow discovery order. Re-splitting only after calls to
+  newly-noreturn functions would give a different (if similar) result, and the fixpoint itself can differ.
+  Bit-identical speedups instead: (1) a round is skipped when no decoded instruction targets an address whose
+  noreturn status changed (the round would replay the previous one decision for decision; counts as run);
+  (2) the cross-round decode cache is pre-filled from `.pdata` ranges on jobs (a memo of `x86_decode`, filled
+  only where discovery would decode with the same 15 available bytes); (3) instructions are gathered in address
+  order through a per-round position map instead of radix-sorted. Verified by hashing every table (bytes, insns,
+  blocks, edges, funcs + names, xrefs, strings, switches, frames, EH, labels, signatures, crypto, overlaps, stats)
+  on System32 x64 / SysWOW64 DLLs and all 112 fixtures, with and without jobs: identical to before.
+- 2026-12-01 — **Signature prefix index.** Each set gets, at open, groups of signatures by which of their first 12
+  bytes `pattern_ok` checks (mask clipped to the length), sorted by those masked bytes, with a 64 Ki-bit filter for
+  larger groups. A lookup visits only signatures whose checked prefix equals the code's, in index order (the
+  order of the former linear scan: candidate order decides ties), so results are identical. shell32: 24 M
+  candidate checks per round → a few hundred thousand.
 
 ## 13. Open questions
 
@@ -2187,3 +2210,20 @@ unchanged: fixture accuracy and goldens identical, `info --json` / `crypto` iden
 tables hashed identical on ntdll / shell32 / SysWOW64 ntdll. Remaining big items: the 2–3 discovery rounds (each
 re-decodes and re-builds the CFG: worklist + cfg ≈ 70 % of ntdll), signature matching on shell32 (first round).
 No large ELF on this machine (Docker's kernel is a bzImage / PE stub); ELF timing not measured here.
+
+### Cheaper discovery rounds + signature index (2026-12-01, release, best of 8–10, shared machine)
+
+Totals incl. load (jobs / `PG_NO_JOBS=1`), same machine state for each pair; tables bit-identical to before:
+
+| Binary | Before (jobs / single) | After (jobs / single) |
+|---|---|---|
+| ntdll x64 | 125–129 / 150–152 | **115** / ~150 |
+| kernelbase x64 | ~160–180 / ~190–200 | **~150** / ~190 |
+| shell32 x64 | 379–430 / 496–531 | **325** / ~490 |
+
+Per pass (ms) after, best runs: ntdll jobs — prepare (incl. parallel pre-decode) ~12, worklist ~36 (was ~47),
+cfg ~39–52 (noisy), signatures ~3; shell32 jobs — prepare ~33, worklist ~86 (was ~160), cfg ~90 (was 96–111),
+signatures ~17 (was 50–62, single-threaded as well). The round skip does not fire on ntdll / kernelbase / shell32
+(their last noreturn change is reached by code), so the remaining cost there is two to three full rounds of
+worklist + cfg (~60 % of single-threaded ntdll). Single-threaded totals barely move apart from signatures: the
+wins are the parallel pre-decode and the signature index.

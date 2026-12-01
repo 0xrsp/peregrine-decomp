@@ -583,5 +583,5 @@ third_party/    Zydis, Dear ImGui, Inter, LZMA SDK, zstd (versions and update st
 
 ## License
 
-Not chosen yet. Third-party code keeps its own licenses (Zydis / Zycore MIT, Dear ImGui MIT, Inter OFL 1.1, LZMA SDK
-public domain, zstd BSD).
+MIT, see [LICENSE](LICENSE). Third-party code in `third_party/` keeps its own licenses (Zydis / Zycore MIT, Dear
+ImGui MIT, Inter OFL 1.1, LZMA SDK public domain, zstd BSD).

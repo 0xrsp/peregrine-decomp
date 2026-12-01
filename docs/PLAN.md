@@ -1898,10 +1898,11 @@ the main commands; new rows can add a `GOLDEN[]` line.
   parameters instead of `...`; SysV x64 va_start (register save area) still defaults to one named argument; a callee
   reading a register only on paths its callers never take (summary over-approximation, the caller trims the undefined
   trailing argument); positions a callee does not read are filled with whatever the register holds.
+- 2026-12-01 — License: MIT (`LICENSE`, same text and holder as ez-pc-bench). Vendored code in `third_party/` keeps
+  its own licenses.
 
 ## 13. Open questions
 
-- License (ez-pc-bench is MIT)? No LICENSE file yet.
 - GitHub remote: same account as ez-pc-bench, public or private? (All work stays on `dev`; `main` only on request.)
 - Icon / branding (ez-pc-bench has `assets/icon.svg` + `tools/make_icon.ps1`).
 - Managed / bytecode / packaged formats: [MANAGED.md](MANAGED.md) holds a draft plan (M13–M18) written by an agent; it

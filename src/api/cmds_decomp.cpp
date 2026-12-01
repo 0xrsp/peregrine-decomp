@@ -120,6 +120,11 @@ static int il_level(const char* s) {
 
 static const char* const IL_NAMES[3] = { "lifted", "ssa", "final" };
 
+static const char* var_name_from_db(void* user, Rva func, const char* key) {
+    const DecompEnv* e = (const DecompEnv*)user;
+    return e->ctx->db ? db_var_name(e->ctx->db, func, key) : nullptr;
+}
+
 // Decompiles the function containing `address`; level -1 = C, else that IL level.
 static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level) {
     Rva rva;
@@ -131,6 +136,7 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
     DecompOptions opt = {};
     opt.proto = proto_from_db;
     opt.name = name_from_db;
+    opt.var_name = var_name_from_db;
     opt.user = &env;
     Decompiler d;
     if (!decomp_init(&d, a, &opt)) return out_error(o, "out of memory");
@@ -220,3 +226,57 @@ static bool cmd_il(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
 static const CmdDesc s_il = { "get_il", "il", "Intermediate language (PIR) of a function at one of three levels", CG_CODE,
                               CMD_ARGS(s_il_args), CMD_SLOW, cmd_il };
 CMD_REGISTER(s_il);
+
+// Finds a variable of the decompiled function by its current name or by its key; writes its key into `key`.
+static bool find_var_key(CmdCtx* ctx, u32 fi, const char* var, char* key, u32 cap) {
+    DecompEnv env = { ctx, typelibs_for(ctx->prog->img.abi) };
+    DecompOptions opt = {};
+    opt.proto = proto_from_db;
+    opt.name = name_from_db;
+    opt.var_name = var_name_from_db;
+    opt.user = &env;
+    Decompiler d;
+    if (!decomp_init(&d, ctx->an, &opt)) return false;
+    DecompOut dout = {};
+    bool found = false;
+    if (decomp_function(&d, fi, 0, &dout))
+        for (u32 i = 0; i + 1 < dout.var_keys.count && !found; i += 2) {
+            const u32 k = dout.var_keys.data[i], n = dout.var_keys.data[i + 1];
+            if (k == NONE) continue;
+            const char* ks = dout.pool.data + k;
+            if (!strcmp(ks, var) || (n != NONE && !strcmp(dout.pool.data + n, var))) {
+                snprintf(key, cap, "%s", ks);
+                found = true;
+            }
+        }
+    decomp_out_free(&dout);
+    decomp_free(&d);
+    return found;
+}
+
+static const ArgDesc s_rename_var_args[] = {
+    { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Function address or name" },
+    { "var", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "Variable: its current name (a1, v3, var_18, ...) or key (p0, s-24, ...)" },
+    { "name", ARG_STRING, ARGF_POSITIONAL, "New name; omit to restore the automatic name" },
+};
+
+static bool cmd_rename_var(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    Rva rva;
+    if (!arg_addr(ctx, args, "address", &rva, o)) return false;
+    const u32 fi = an_func_containing(ctx->an, rva);
+    if (fi == NONE) return out_error(o, "no function at %016llX", (unsigned long long)ctx_va(ctx, rva));
+    const char* var = arg_str(args, "var", "");
+    char key[80];
+    if (!find_var_key(ctx, fi, var, key, sizeof(key))) return out_error(o, "no variable '%s' in this function", var);
+    const char* name = arg_str(args, "name", "");
+    if (!db_set_var_name(ctx->db, ctx->an->funcs[fi].start, key, name, ctx->source))
+        return out_error(o, "invalid variable name '%s'", name);
+    out_text(o, "%s -> %s\n", var, name[0] ? name : "(automatic)");
+    out_json_str(o, "key", key);
+    out_json_str(o, "name", name);
+    return true;
+}
+
+static const CmdDesc s_rename_var = { "rename_variable", "rename_var", "Rename a decompiler variable (stored in the database)",
+                                      CG_EDIT, CMD_ARGS(s_rename_var_args), CMD_MUTATES | CMD_SLOW, cmd_rename_var };
+CMD_REGISTER(s_rename_var);

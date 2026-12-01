@@ -8,7 +8,7 @@
 #include "core/vec.h"
 
 enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_MEMMAP,
-                        UT_TYPE, UT_DATATYPE, UT_EQUATE, UT_COUNT };
+                        UT_TYPE, UT_DATATYPE, UT_EQUATE, UT_VARNAME, UT_COUNT };
 enum CommentKind : u8 { CMT_EOL, CMT_PRE, CMT_FUNC, CMT_DECOMP, CMT_KIND_COUNT };
 enum OpSource : u8 { SRC_GUI, SRC_CLI, SRC_AGENT, SRC_COUNT };
 enum UserFuncOp : u8 { UF_CREATE = 1, UF_DELETE = 2 };
@@ -28,6 +28,7 @@ enum DefineKind : u8 { DEF_CODE, DEF_DATA, DEF_STRING, DEF_UNDEFINE, DEF_KIND_CO
 //                                       v1 the header's path (relative #includes) or 0
 //   UT_DATATYPE  sub 0                  v0 type text applied to the data at rva, v1 its size in bytes
 //   UT_EQUATE    sub operand index      v0 enum (or constant) name chosen for an instruction operand
+//   UT_VARNAME   rva = function start, sub = decompiler variable key (string), v0 the user name of the variable
 // Strings are StrPool offsets.
 struct UserRec {
     Rva rva;
@@ -154,6 +155,10 @@ const char* db_user_name(const Database* db, Rva rva);                     // nu
 const char* db_name_at(const Database* db, const Analysis* a, Rva rva, char* buf, u32 cap);
 const char* db_func_name(const Database* db, const Analysis* a, u32 func, char* buf, u32 cap);
 const char* db_comment_at(const Database* db, Rva rva, u8 kind);           // null if none
+// Decompiler variable names, keyed by function start + the variable key the decompiler reports (DecompOut.var_keys:
+// "p0" parameter, "s-18" stack slot, "r<def rva>" register value; stable with or without debug info).
+bool db_set_var_name(Database* db, Rva func, const char* key, const char* name, u8 src);    // empty: remove
+const char* db_var_name(const Database* db, Rva func, const char* key);       // null if none
 // Prototype of a function (user) or of an import slot (from the library's database through the xproto hook).
 const char* db_proto_at(const Database* db, Rva rva);
 // Hex VA, user name, or anything an_resolve understands. RVA_NONE if unknown.

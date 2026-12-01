@@ -282,7 +282,7 @@ static void describe_op(CmdCtx* ctx, const Op& op, bool reverse, char* buf, u32 
     auto value = [&](bool has, u32 v0, u32 v1, char* out, u32 n) {
         if (!has) { snprintf(out, n, "(none)"); return; }
         switch (op.table) {
-            case UT_NAME: case UT_COMMENT: case UT_PROTO: case UT_TYPE: case UT_DATATYPE: case UT_EQUATE:
+            case UT_NAME: case UT_COMMENT: case UT_PROTO: case UT_TYPE: case UT_DATATYPE: case UT_EQUATE: case UT_VARNAME:
                 snprintf(out, n, "\"%.120s\"", db_str(db, v0)); break;
             case UT_BOOKMARK: snprintf(out, n, "bookmark \"%.120s\"", db_str(db, v0)); break;
             case UT_TAG: snprintf(out, n, "tag %s", db_str(db, op.sub)); break;

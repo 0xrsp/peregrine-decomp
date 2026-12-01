@@ -22,6 +22,7 @@ struct OutVar {
     u8 arr;                         // escaped address-only slot: declared as char[size]
     u32 tytext;                     // C type text from a prototype (offset into OutState.names), NONE = by size
     u32 strct;                      // struct proposal this variable points to, NONE
+    u32 key;                        // stable key (offset into OutState.names), NONE for temporaries
     i32 off;                        // stack offset (VK_STACK / VK_ESC)
 };
 
@@ -524,18 +525,21 @@ static u32 add_name(OutState* O, const char* s) {
 
 static const char* var_name(const OutState* O, u32 var) { return O->names.data + O->vars.data[var].name; }
 
-static u32 new_var(OutState* O, const char* name, u32 size, u8 kind) {
-    // user renames (stable automatic names are the key)
+// `key` identifies the variable across runs, with or without debug info (rename storage): "p<i>" parameter,
+// "s<offset>" stack slot, "r<def rva>.<reg>" register value, "in.<reg>" register input.
+static u32 new_var(OutState* O, const char* name, u32 size, u8 kind, const char* key = nullptr) {
     const DecompOptions& opt = O->dc->opt;
-    if (opt.var_name && kind != VK_TEMP)
-        if (const char* user = opt.var_name(opt.user, O->f->an->funcs[O->f->func].start, name))
+    if (opt.var_name && key)
+        if (const char* user = opt.var_name(opt.user, O->f->an->funcs[O->f->func].start, key))
             if (user[0]) name = user;
+    const u32 koff = key ? add_name(O, key) : NONE;
     OutVar* v = vec_push(&O->vars);
     if (!v) return 0;
     v->name = add_name(O, name);
     v->size = size;
     v->kind = kind;
     v->tytext = v->strct = NONE;
+    v->key = koff;
     return O->vars.count - 1;
 }
 
@@ -667,7 +671,9 @@ static void assign_vars(OutState* O) {
         else if (i < ndv_params && dv[i].name[0]) snprintf(buf, sizeof(buf), "%s", dv[i].name);
         else snprintf(buf, sizeof(buf), "a%u", i + 1);
         const u32 size = pv[i] != NONE ? psize[i] : (has_proto && i < 16 && proto.arg_size[i] ? proto.arg_size[i] : f->ptr);
-        const u32 var = new_var(O, buf, size, VK_PARAM);
+        char key[16];
+        snprintf(key, sizeof(key), "p%u", i);
+        const u32 var = new_var(O, buf, size, VK_PARAM, key);
         O->param_var[i] = var;
         if (pv[i] != NONE) {
             O->rootvar.data[find(O, pv[i])] = var;
@@ -683,7 +689,7 @@ static void assign_vars(OutState* O) {
         const u32 r = find(O, v);
         if (O->rootvar.data[r] != NONE) return;
         const PirVal& x = f->vals.data[r];
-        char nb[128];
+        char nb[128], key[48];
         u8 kind = VK_LOCAL;
         u32 loc = x.loc;
         // name stack webs after their slot, unexpected register inputs after the register
@@ -699,16 +705,27 @@ static void assign_vars(OutState* O) {
                 else snprintf(nb, sizeof(nb), "%s_%u", debug, n);
             } else if (n == 1) snprintf(nb, sizeof(nb), off < 0 ? "var_%X" : "arg_%X", (u32)(off < 0 ? -off : off));
             else snprintf(nb, sizeof(nb), off < 0 ? "var_%X_%u" : "arg_%X_%u", (u32)(off < 0 ? -off : off), n);
+            if (n == 1) snprintf(key, sizeof(key), "s%d", off);
+            else snprintf(key, sizeof(key), "s%d.%u", off, n);
             kind = VK_STACK;
         } else if (x.def == NONE && loc != NONE) {
             const PirLoc& l = f->locs.data[loc];
             if (l.space == LS_REG && l.reg < 48) snprintf(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
             else snprintf(nb, sizeof(nb), "in_%u", loc);
+            snprintf(key, sizeof(key), "in.%u", l.space == LS_REG ? l.reg : loc);
             kind = VK_INPUT;
         } else {
             snprintf(nb, sizeof(nb), "v%u", ++nlocal);
+            // the first definition of the web: instruction address + register (stable across PDB / no PDB)
+            Rva at = RVA_NONE;
+            for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
+                const PirVal& mv = f->vals.data[m];
+                if (mv.def != NONE && f->ops.data[mv.def].addr < at) at = f->ops.data[mv.def].addr;
+            }
+            const u32 reg = loc != NONE && f->locs.data[loc].space == LS_REG ? f->locs.data[loc].reg : 0xFFFF;
+            snprintf(key, sizeof(key), "r%X.%u", at, reg);
         }
-        const u32 var = new_var(O, nb, web_width(O, r), kind);
+        const u32 var = new_var(O, nb, web_width(O, r), kind, key);
         O->vars.data[var].isf = O->isf.data[r];
         O->vars.data[var].off = loc != NONE ? f->locs.data[loc].off : 0;
         i32 sg = 0;
@@ -1932,7 +1949,9 @@ static void collect_escaped(OutState* O) {
             if (size == 0 || size > 0x10000) size = f->ptr;
             arr = true;
         }
-        const u32 var = new_var(O, nb, size, VK_ESC);
+        char key[24];
+        snprintf(key, sizeof(key), "s%d", off);
+        const u32 var = new_var(O, nb, size, VK_ESC, key);
         O->vars.data[var].off = off;
         O->vars.data[var].arr = arr || (size != 1 && size != 2 && size != 4 && size != 8 && size != 16);
         i = j;
@@ -2631,6 +2650,25 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     } else {
         decomp_join(&tmp_out, il_text);
         decomp_out_free(&tmp_out);
+    }
+    if (!il) {
+        // variable id -> (key, name) for renaming from the token stream
+        out->var_keys.count = 0;
+        for (u32 i = 0; i < O->vars.count; ++i) {
+            const OutVar& v = O->vars.data[i];
+            u32 k = NONE, n = NONE;
+            auto put = [&](const char* s) {
+                const u32 at = out->pool.count, len = (u32)strlen(s);
+                if (!vec_reserve(&out->pool, at + len + 1)) return NONE;
+                memcpy(out->pool.data + at, s, len + 1);
+                out->pool.count += len + 1;
+                return at;
+            };
+            if (v.key != NONE) k = put(O->names.data + v.key);
+            n = put(var_name(O, i));
+            vec_push(&out->var_keys, k);
+            vec_push(&out->var_keys, n);
+        }
     }
     out->nparams = O->nparams;
     out->ret = f->ret_kind;

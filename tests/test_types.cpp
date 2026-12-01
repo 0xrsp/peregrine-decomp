@@ -575,3 +575,55 @@ TEST(test_types_apply, "types apply to data") {
     CHECK(types_field_at(&t, tbl, 40, 4, path, sizeof(path), &off) == 0);
     types_free(&t);
 }
+
+// ---- real SDK headers through the own preprocessor (no clang) ----
+
+TEST(test_types_windows_h, "types windows.h (own preprocessor)") {
+    char path[512];
+    u32 len = 0;
+    char* dirs_txt = read_text(fixture_path("types_sdk_dirs.txt", path, sizeof(path)), &len);
+    if (!dirs_txt || !len) {
+        printf("  skipped: no Windows SDK / MSVC headers found\n");
+        free(dirs_txt);
+        return;
+    }
+    const char* dirs[8];
+    u32 nd = 0;
+    for (char* p = dirs_txt; *p && nd < 8;) {
+        char* e = strchr(p, '\n');
+        if (e) *e = 0;
+        for (char* c = p; *c; ++c) {
+            if (*c == '/') *c = '\\';
+            if (*c == '\r') *c = 0;
+        }
+        if (*p) dirs[nd++] = p;
+        if (!e) break;
+        p = e + 1;
+    }
+    static const char src[] = "#define WIN32_LEAN_AND_MEAN\n#include <windows.h>\n#include <winternl.h>\n";
+    static const struct { Abi abi; u32 context; u8 cc; } k_cases[] = { { ABI_WIN64, 1232, CC_WIN64 }, { ABI_WIN32, 716, CC_STDCALL } };
+    for (u32 c = 0; c < ARRAY_COUNT(k_cases); ++c) {
+        TypeTable t;
+        types_init(&t, k_cases[c].abi);
+        ParseOptions o = {};
+        o.include_dirs = dirs;
+        o.include_dir_count = nd;
+        ParseResult res;
+        const u64 t0 = GetTickCount64();
+        types_parse(&t, src, sizeof(src) - 1, &o, &res);
+        CHECKF(res.errors == 0 && res.decls > 1000, "%s: %u errors\n%s", abi_name(k_cases[c].abi), res.errors, res.messages);
+        const u32 cf = types_find_decl(&t, "CreateFileW");
+        CHECK(cf && type_get(&t, t.decls.data[cf].type)->count == 7 && types_effective_cc(&t, t.decls.data[cf].type) == k_cases[c].cc);
+        CHECKF(type_size(&t, types_find(&t, "CONTEXT")) == k_cases[c].context, "CONTEXT is %u bytes", type_size(&t, types_find(&t, "CONTEXT")));
+        const u32 gr = types_find_const(&t, "GENERIC_READ");
+        CHECK(gr && t.consts.data[gr].value == 0x80000000ull);
+        const u32 mp = types_find_const(&t, "MAX_PATH");
+        CHECK(mp && t.consts.data[mp].value == 260);
+        CHECK(types_find(&t, "struct _PEB") && types_find_decl(&t, "NtQueryInformationProcess"));
+        if (g_verbose)
+            printf("  %s: %u decls, %u typedefs, %u records, %u constants, %u warnings, %llu ms\n", abi_name(k_cases[c].abi),
+                   res.decls, res.typedefs, res.records, res.consts, res.warnings, (unsigned long long)(GetTickCount64() - t0));
+        types_free(&t);
+    }
+    free(dirs_txt);
+}

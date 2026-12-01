@@ -223,11 +223,12 @@ static u8 annotation(const Parser* p, const Tok* t, u8* cc) {
         const u32 n = (u32)strlen(k_sal_prefixes[i]);
         if (t->len >= n && !memcmp(t->p, k_sal_prefixes[i], n)) return ANN_SAL;
     }
-    // WINBASEAPI, WINUSERAPI, NTSYSAPI ...: all-caps names ending in API.
+    // WINBASEAPI, WINUSERAPI, NTSYSAPI ...: all-caps names ending in API, without underscores (HRESULT_FROM_SETUPAPI
+    // is a function name).
     if (t->len > 4 && !memcmp(t->p + t->len - 3, "API", 3)) {
         bool caps = true;
-        for (u32 i = 0; i < t->len; ++i) caps &= (t->p[i] >= 'A' && t->p[i] <= 'Z') || t->p[i] == '_';
-        if (caps) return ANN_IGNORE;
+        for (u32 i = 0; i < t->len; ++i) caps &= t->p[i] >= 'A' && t->p[i] <= 'Z';
+        if (caps && !is_p(t + 1, '(')) return ANN_IGNORE;
     }
     return ANN_NONE;
 }
@@ -1478,16 +1479,18 @@ static u32 parse_type_name(Parser* p) {
 static void recover(Parser* p, u32 start) {
     p->err = false;
     u32 depth = 0;
+    bool body = false;                  // the outermost { } is a function body: the declaration ends with it
     for (u32 i = start; i + 1 < p->n; ++i) {
         const Tok* t = &p->tk[i];
         if (is_p(t, '(') || is_p(t, '[') || is_p(t, '{')) {
+            if (depth == 0 && is_p(t, '{')) body = i > start && is_p(&p->tk[i - 1], ')');
             ++depth;
         } else if (is_p(t, ')') || is_p(t, ']') || is_p(t, '}')) {
             if (depth == 0) { p->pos = i > start ? i : i + 1; return; }
             --depth;
             if (depth == 0 && is_p(t, '}')) {
                 const Tok* nx = &p->tk[i + 1];
-                if (!is_p(nx, ';') && !is_p(nx, ',') && !is_p(nx, '*') && nx->kind != TOK_IDENT) { p->pos = i + 1; return; }
+                if (body || (!is_p(nx, ';') && !is_p(nx, ',') && !is_p(nx, '*') && nx->kind != TOK_IDENT)) { p->pos = i + 1; return; }
             }
         } else if (is_p(t, ';') && depth == 0) {
             p->pos = i + 1;

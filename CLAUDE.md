@@ -49,6 +49,12 @@ Plan, architecture and knowledge live in [docs/PLAN.md](docs/PLAN.md) — read i
 - GUI: `build/release/peregrine.exe [file]`. Analysis runs on a worker thread (`app/session.*`), panels are in
   `app/views.*`.
 - Screenshots of the GUI for checking: capture only the app window (PrintWindow), never the whole screen.
+- Hotkeys: one table in `src/app/hotkeys.cpp` (commands, chords, scopes). The menus and the F1 window print
+  from it; README.md has the same tables — change both together.
+- Test GUI keys with the dev flags, not a real keyboard:
+  `peregrine.exe <file> --keys "G type:<addr> Enter @ Alt+Left @" --state-out <file> --exit` (`@` = state line).
+  Never read the user's clipboard (scripts capture copies internally) and never close a Peregrine window the
+  user has open — build/test with the other preset if the exe is locked.
 - Don't rewrite source files through PowerShell `Get-Content`/`Set-Content` (garbles UTF-8). Use the Edit tool
   or `[IO.File]::ReadAllText/WriteAllText`.
 - Vendored code in `third_party/` is never edited by hand; update procedure in `third_party/README.md`.

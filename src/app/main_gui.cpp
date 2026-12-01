@@ -159,13 +159,15 @@ static void run_open_dialog() {
     ofn.lpstrFile = path;
     ofn.nMaxFile = ARRAY_COUNT(path);
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) {
-        views_open(path);
-        set_title();
-    }
+    if (GetOpenFileNameW(&ofn)) views_open(path);
 }
 
 static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    // Ctrl+Wheel zooms instead of scrolling (handled before ImGui sees the wheel).
+    if (msg == WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) {
+        views_zoom(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1);
+        return 0;
+    }
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return true;
     switch (msg) {
         case WM_SIZE:
@@ -198,11 +200,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_EnableDpiAwareness();
     x86_init();
 
-    // First non-option argument: file to open.
+    // Arguments: the file to open, plus dev flags for scripted hotkey tests (views.h):
+    //   --keys "<chords>"   --state-out <file>   --exit
     int argc = 0;
+    char script_keys[4096] = {}, state_out[1024] = {};
+    bool script_exit = false;
     if (wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
-        for (int i = 1; i < argc; ++i)
-            if (wcsncmp(argv[i], L"--", 2) != 0) { wcsncpy_s(s_pending_open, argv[i], _TRUNCATE); break; }
+        for (int i = 1; i < argc; ++i) {
+            if (!wcscmp(argv[i], L"--keys") && i + 1 < argc) utf8_from_wide(script_keys, sizeof(script_keys), argv[++i]);
+            else if (!wcscmp(argv[i], L"--state-out") && i + 1 < argc) utf8_from_wide(state_out, sizeof(state_out), argv[++i]);
+            else if (!wcscmp(argv[i], L"--exit")) script_exit = true;
+            else if (wcsncmp(argv[i], L"--", 2) != 0 && !s_pending_open[0]) wcsncpy_s(s_pending_open, argv[i], _TRUNCATE);
+        }
         LocalFree(argv);
     }
 
@@ -230,7 +239,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
+    // No ImGui keyboard navigation: the listing and lists have their own cursor, and every key comes from the
+    // hotkey table (app/hotkeys.cpp). Tab / Ctrl+Tab still work.
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.IniFilename = nullptr;
     apply_style(s_dpi_scale);
     ImGui_ImplWin32_Init(s_hwnd);
@@ -238,6 +249,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     load_fonts();
     views_set_fonts(s_font_ui, s_font_mono);
     session_init(s_hwnd);
+    if (script_keys[0]) views_script(script_keys, state_out[0] ? state_out : nullptr, script_exit);
 
     // Frame pacing: vsync while there is input (and for a second after it), otherwise sleep until a message.
     f64 last_input = timer_now();
@@ -253,19 +265,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (quit) break;
         if (s_pending_open[0]) {
             views_open(s_pending_open);
-            set_title();
             s_pending_open[0] = 0;
             last_input = timer_now();
         }
         const bool occluded = s_gfx.occluded && s_gfx.swapchain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED;
         // While the analysis runs, redraw ~10 times a second for the progress (the worker also posts WM_NULL
-        // when it finishes).
+        // when it finishes). A dev key script runs at full frame rate.
+        const bool scripting = views_script_running();
         const bool busy = session_busy();
-        if (occluded || (timer_now() - last_input > 1.0 && !busy)) {
+        if (!scripting && (occluded || (timer_now() - last_input > 1.0 && !busy))) {
             MsgWaitForMultipleObjectsEx(0, nullptr, occluded ? 100 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
         }
-        if (busy && timer_now() - last_input > 1.0) MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (!scripting && busy && timer_now() - last_input > 1.0) MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         s_gfx.occluded = false;
         if (s_dpi_changed) {
             apply_style(s_dpi_scale);
@@ -279,6 +291,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
 
         if (session_poll()) views_on_generation();     // between frames: nothing holds the old generation
+        if (views_take_title_dirty()) set_title();
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();

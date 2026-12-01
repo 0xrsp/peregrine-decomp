@@ -301,9 +301,14 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
 - **Navigation**: back / forward history, Go to (address, name, expression), bookmarks.
 - **Command palette** (Ctrl+Shift+P) generated from the command table.
 - **Status bar**: analysis phase + progress, cursor address / segment / function.
-- Keymap: IDA-compatible defaults since that is what RE muscle memory expects — `G` go to, `N` rename,
-  `;` / `:` comment, `X` xrefs, `Space` listing ↔ graph, `Tab` listing ↔ decompiler, `Esc` back, `C` code,
-  `D` data, `A` string, `U` undefine, `P` create function, `Y` set type. Rebindable later (settings ini).
+- Keymap: one table (`app/hotkeys.cpp`: command, chord, scope = anywhere / listing / lists, repeat, works while
+  typing) dispatched every frame; menus, the F1 window and README.md list it. ImGui keyboard navigation is off
+  (it fought the listing's own cursor); lists have their own keyboard selection. Done (2026-12-01): open / close /
+  reload, go to (`G`), back / forward (`Esc`, `Alt+Left/Right`, mouse buttons), entry, follow, line / page /
+  function movement, panel focus (`Alt+1..8`, IDA's `Shift+F3/F7/F12`, `X`), filter focus, copy, zoom, help.
+  IDA-compatible keys still to come with their features: `N` rename, `;` / `:` comment (M3), `Space` listing ↔
+  graph (M5), `Tab` listing ↔ decompiler (M6), `C` / `D` / `A` / `U` / `P` define code / data / string /
+  undefine / create function, `Y` set type. Rebindable later (settings ini).
 - Open via File > Open, drag & drop, or command line; recent files in the settings ini.
 
 ### 6.8 CLI

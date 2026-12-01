@@ -71,6 +71,7 @@ add_executable(peregrine WIN32
     src/app/main_gui.cpp
     src/app/session.cpp
     src/app/views.cpp
+    src/app/hotkeys.cpp
     src/app/gui.rc)
 target_link_libraries(peregrine PRIVATE peregrine_core imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO)

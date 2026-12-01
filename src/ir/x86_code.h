@@ -46,6 +46,8 @@ struct FuncCode {
 
 // Decodes function `func` of the analysis into `c` (memory from dc->arena) and runs flag liveness + stack tracking.
 bool code_load(Decompiler* dc, u32 func, FuncCode* c);
+// The root decompiler's cache of loaded functions (decomp_free).
+void code_cache_free(struct DcCodeCache* cc);
 
 // Abstract interpretation of one instruction; `next` is the following instruction in the block (or null).
 void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, const DInsn* next);

@@ -9,6 +9,11 @@ void out_free(OutState* o);
 bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text);
 // Interprocedural types: marks the function being decompiled (ipt.cpp).
 void decomp_types_begin(Decompiler* d, u32 func);
+// Summary bookkeeping of one decompiler (calls.cpp); `parent` shares its memo (null: a memo of its own, made lazily).
+bool decomp_sums_init(Decompiler* d, Decompiler* parent);
+void decomp_sums_free(Decompiler* d);
+// Start of a top-level decompile: forgets the cached prototype answers (the database may have changed since).
+void decomp_calls_begin(Decompiler* d);
 
 // ---- function inlining (inline.cpp: callees prepared once per generation; emit.cpp substitutes them) ----
 

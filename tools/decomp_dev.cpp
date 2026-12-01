@@ -1,5 +1,6 @@
 // pg-decomp: decompiler developer tool.
-//   pg-decomp <file> <va|name> [--il lifted|ssa|final|all] [--no-c] [--stats]
+//   pg-decomp <file> <va|name> [--il lifted|ssa|final|all] [--no-c] [--stats] [--repeat N]
+//     --repeat N: decompile N times (warm caches after the first; --stats shows every run), for profiling
 //   pg-decomp <file> --all [--filter S] [--slow N] [--print]   decompile every function, report timings / crashes
 //   options for both: --decls top|scope, --inline none|auto|small, --fold <list>, --no-fold
 #include "decomp/decomp.h"
@@ -63,8 +64,10 @@ int main(int argc, char** argv) {
     bool all = false, stats = false;
     const char* filter = nullptr;
     f64 slow_ms = 50.0;
+    u32 repeat = 1;
     for (int i = 2; i < argc; ++i) {
         if (!strcmp(argv[i], "--all")) all = true;
+        else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = (u32)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--stats")) stats = true;
         else if (!strcmp(argv[i], "--no-c")) flags |= DF_NO_C;
         else if (!strcmp(argv[i], "--filter") && i + 1 < argc) filter = argv[++i];
@@ -120,6 +123,12 @@ int main(int argc, char** argv) {
     const Rva rva = an_resolve(&a, argv[2]);
     const u32 fi = rva == RVA_NONE ? NONE : an_func_containing(&a, rva);
     if (fi == NONE) { fprintf(stderr, "no function at %s\n", argv[2]); return 1; }
+    for (u32 r = 1; r < repeat; ++r) {
+        if (!run_one(&d, fi, flags, &out)) { fprintf(stderr, "decompilation failed\n"); return 1; }
+        if (stats)
+            printf("// run %u: lift %.2f ssa %.2f opt %.2f emit %.2f total %.2f ms\n", r, out.stats.ms_lift, out.stats.ms_ssa,
+                   out.stats.ms_opt, out.stats.ms_emit, out.stats.ms_total);
+    }
     if (!run_one(&d, fi, flags, &out)) { fprintf(stderr, "decompilation failed\n"); return 1; }
     static const char* const lv[3] = { "lifted", "ssa", "final" };
     for (u32 i = 0; i < 3; ++i)

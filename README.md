@@ -500,6 +500,7 @@ the database has unsaved changes.
 | Drag the overview bar's box / click or drag elsewhere on it | Scroll the listing / go to that part of the file |
 | Click a byte (hex) | Move the cursor there |
 | Mouse Back / Forward buttons | Back / forward |
+| `Wheel` | Scroll the listing; the cursor stays on screen (pushed to the top / bottom line) |
 | `Ctrl+Wheel` | Zoom |
 | `Shift+Wheel` | Scroll the listing sideways |
 | `Ctrl+Tab` | Switch between panels |

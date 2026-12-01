@@ -324,10 +324,12 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     const u32 total = doc_lines(d);
     const u32 max_top = total > visible ? total - visible + 1 : 0;
     u32 top = abs_line(d, nv->c_top_func, nv->c_top_line);
+    bool wheeled = false;
     if (ImGui::IsWindowHovered() && !io.KeyCtrl) {
         if (!io.KeyShift && io.MouseWheel != 0.0f) {
             const i64 t = (i64)top - (i64)(io.MouseWheel * 3.0f);
             top = t < 0 ? 0 : (u32)t;
+            wheeled = true;
         }
         const f32 wx = io.KeyShift ? io.MouseWheel : io.MouseWheelH;
         if (wx != 0.0f) nv->c_scroll_x -= wx * cw * 8.0f;
@@ -335,6 +337,15 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     if (top > max_top) top = max_top;
     if (nv->c_scroll_x < 0.0f) nv->c_scroll_x = 0.0f;
     set_from_abs(d, top, &nv->c_top_func, &nv->c_top_line);
+    if (wheeled) {          // the wheel keeps the cursor on screen (the listing cursor follows it)
+        const u32 cur = abs_line(d, nv->c_func, nv->c_line);
+        const u32 last = top + visible - 1 < total ? top + visible - 1 : total - 1;
+        if (cur < top || cur > last) {
+            set_from_abs(d, cur < top ? top : last, &nv->c_func, &nv->c_line);
+            v->pending = RVA_NONE;
+            cursor_moved(nv, d, visible);
+        }
+    }
 
     // Lines.
     ImGui::SetCursorScreenPos(p0);

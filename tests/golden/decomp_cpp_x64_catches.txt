@@ -1,0 +1,10 @@
+# cpp_x64_o2.exe: decompile fx_catches
+int fx_catches(int x)
+{
+    try {
+        fx_throws(x);
+        return x;
+    } catch (std::exception) {
+        // handler: fx_catches$catch$0
+    }
+}

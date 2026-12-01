@@ -42,6 +42,19 @@ struct SProp {                      // struct recovered from [var + const] acces
     u32 first, count;               // OutState.sfields
     u32 size;
 };
+
+enum TryKind : u8 { TRY_EXCEPT, TRY_FINALLY, TRY_CXX, TRY_ITANIUM };
+
+struct TryReg {                     // guarded region from the EH metadata, printed as try / __try blocks
+    Rva lo, hi;                     // address range (SEH scopes, Itanium call sites), or
+    i32 state_lo, state_hi;         // C++ try state range (lo == RVA_NONE)
+    Rva handler, filter;
+    i32 filter_const;
+    u32 first_catch, catch_count;   // a->eh.catches
+    u8 kind;                        // TryKind
+    u8 open;                        // being emitted (nested emit_range must not reopen it)
+    u8 done;                        // printed as a block: no comment marker
+};
 }  // namespace
 
 struct OutState {
@@ -61,6 +74,7 @@ struct OutState {
     Vec<u32> loc_names;             // webs named after each stack location so far
     Vec<SField> sfields;            // struct proposals: fields, grouped per struct
     Vec<SProp> sprops;
+    Vec<TryReg> tries;              // EH regions of the function (collect_tries)
     Vec<u64> live_in, live_out;
     u32 words;
     Vec<u8> need_label;
@@ -81,7 +95,7 @@ void out_free(OutState* o) {
     vec_free(&o->parent); vec_free(&o->next_member); vec_free(&o->webn); vec_free(&o->rootvar); vec_free(&o->user);
     vec_free(&o->width); vec_free(&o->inl); vec_free(&o->isf); vec_free(&o->sign); vec_free(&o->pos);
     vec_free(&o->callout); vec_free(&o->vars); vec_free(&o->names); vec_free(&o->copies); vec_free(&o->cand);
-    vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->sfields); vec_free(&o->sprops); vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->need_label); vec_free(&o->order);
+    vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->sfields); vec_free(&o->sprops); vec_free(&o->tries); vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->need_label); vec_free(&o->order);
     vec_free(&o->used_label); vec_free(&o->pos_of);
     free(o);
 }
@@ -2147,55 +2161,212 @@ static void cond_tok(OutState* O, u32 term, bool negate) {
     ex(O, c, PR_ASSIGN);
 }
 
-// Exception handling regions (x64 SEH scopes, C++ try states) as comments at the block where a guarded range starts.
-static void eh_marker(OutState* O, u32 b) {
+// ---- exception handling regions ----
+
+// Guarded regions of the function: x64 SEH scopes, C++ try state ranges (x64 ip-to-state map), Itanium call sites
+// with catch clauses (call sites sharing a landing pad form one try).
+static void collect_tries(OutState* O) {
     PirFunc* f = O->f;
     const Analysis* a = f->an;
-    const PirBlock& B = f->blocks.data[b];
-    if (O->il || B.start == RVA_NONE || B.flags & PB_SYNTH) return;
+    O->tries.count = 0;
     const EhFunc* e = an_eh_of(a, a->funcs[f->func].start);
     if (!e) return;
-    const Block& ab = a->blocks[a->funcs[f->func].first_block + b];
-    const Rva lo = ab.start, hi = ab.start + ab.size;
-    const u64 base = f->prog->img.base;
-    char buf[200];
     for (u32 k = 0; k < e->scope_count; ++k) {
         const EhScope& sc = a->eh.scopes[e->first_scope + k];
-        if (sc.begin == RVA_NONE || sc.begin < lo || sc.begin >= hi) continue;
-        if (sc.kind == EHS_FINALLY)
-            snprintf(buf, sizeof(buf), "// __try {  (to %llX)  __finally: loc_%llX", (unsigned long long)(base + sc.end),
-                     (unsigned long long)(base + sc.handler));
-        else if (sc.filter != RVA_NONE)
-            snprintf(buf, sizeof(buf), "// __try {  (to %llX)  __except (filter loc_%llX): loc_%llX", (unsigned long long)(base + sc.end),
-                     (unsigned long long)(base + sc.filter), (unsigned long long)(base + sc.handler));
-        else
-            snprintf(buf, sizeof(buf), "// __try {  (to %llX)  __except (%d): loc_%llX", (unsigned long long)(base + sc.end),
-                     sc.filter_const, (unsigned long long)(base + sc.handler));
-        ind(O);
-        tok(O, DTK_COMMENT, buf);
-        nl(O);
+        if (sc.begin == RVA_NONE || sc.end <= sc.begin) continue;           // x86 try levels: no address range
+        TryReg r = {};
+        r.lo = sc.begin;
+        r.hi = sc.end;
+        r.handler = sc.handler;
+        r.filter = sc.filter;
+        r.filter_const = sc.filter_const;
+        r.kind = sc.kind == EHS_FINALLY ? TRY_FINALLY : TRY_EXCEPT;
+        vec_push(&O->tries, r);
     }
-    // C++: the ip-to-state map enters a try's state range inside this block
-    for (u32 i = 0; i < e->ip_count; ++i) {
-        const EhIpState& ip = a->eh.ips[e->first_ip + i];
-        if (ip.ip < lo || ip.ip >= hi) continue;
-        const i32 prev = i ? a->eh.ips[e->first_ip + i - 1].state : -1;
+    if (e->ip_count)
         for (u32 t = 0; t < e->try_count; ++t) {
             const EhTry& tr = a->eh.tries[e->first_try + t];
-            const bool in = ip.state >= tr.try_low && ip.state <= tr.try_high;
-            const bool was = prev >= tr.try_low && prev <= tr.try_high;
-            if (!in || was) continue;
-            u32 n = (u32)snprintf(buf, sizeof(buf), "// try {  (states %d..%d)", tr.try_low, tr.try_high);
-            for (u32 c = 0; c < tr.catch_count && n < sizeof(buf) - 40; ++c) {
-                const EhCatch& ct = a->eh.catches[tr.first_catch + c];
-                char nb[64];
-                const char* tn = ct.type_desc != RVA_NONE ? an_name_at(a, ct.type_desc, nb, sizeof(nb)) : "...";
-                n += (u32)snprintf(buf + n, sizeof(buf) - n, "  catch (%s): loc_%llX", tn ? tn : "?", (unsigned long long)(base + ct.handler));
-            }
-            ind(O);
-            tok(O, DTK_COMMENT, buf);
-            nl(O);
+            TryReg r = {};
+            r.lo = RVA_NONE;
+            r.state_lo = tr.try_low;
+            r.state_hi = tr.try_high;
+            r.first_catch = tr.first_catch;
+            r.catch_count = tr.catch_count;
+            r.kind = TRY_CXX;
+            vec_push(&O->tries, r);
         }
+    for (u32 k = 0; k < e->site_count; ++k) {
+        const EhCallSite& cs = a->eh.sites[e->first_site + k];
+        if (cs.landing_pad == RVA_NONE || !cs.catch_count) continue;         // cleanups only: no try
+        bool merged = false;
+        for (u32 i = 0; i < O->tries.count && !merged; ++i) {
+            TryReg& r = O->tries.data[i];
+            if (r.kind != TRY_ITANIUM || r.handler != cs.landing_pad) continue;
+            if (cs.begin < r.lo) r.lo = cs.begin;
+            if (cs.end > r.hi) r.hi = cs.end;
+            merged = true;
+        }
+        if (merged) continue;
+        TryReg r = {};
+        r.lo = cs.begin;
+        r.hi = cs.end;
+        r.handler = cs.landing_pad;
+        r.first_catch = cs.first_catch;
+        r.catch_count = cs.catch_count;
+        r.kind = TRY_ITANIUM;
+        vec_push(&O->tries, r);
+    }
+}
+
+// C++ state at an address (x64 ip-to-state map), -1 outside every state.
+static i32 ip_state(const OutState* O, Rva at) {
+    const Analysis* a = O->f->an;
+    const EhFunc* e = an_eh_of(a, a->funcs[O->f->func].start);
+    i32 st = -1;
+    if (!e) return st;
+    for (u32 i = 0; i < e->ip_count; ++i) {
+        const EhIpState& ip = a->eh.ips[e->first_ip + i];
+        if (ip.ip > at) break;
+        st = ip.state;
+    }
+    return st;
+}
+
+// A block belongs to a region when its code overlaps the guarded range (ranges often start inside a block: the
+// prologue then shows inside the try, the closest block-level approximation).
+static bool in_try(const OutState* O, const TryReg& r, u32 b) {
+    const PirFunc* f = O->f;
+    const PirBlock& B = f->blocks.data[b];
+    if (B.start == RVA_NONE || (B.flags & PB_SYNTH)) return false;
+    const Analysis* a = f->an;
+    const Block& ab = a->blocks[a->funcs[f->func].first_block + b];
+    const Rva end = ab.start + ab.size;
+    if (r.lo != RVA_NONE) return ab.start < r.hi && r.lo < end;
+    const i32 st = ip_state(O, B.start);
+    if (st >= r.state_lo && st <= r.state_hi) return true;
+    const EhFunc* e = an_eh_of(a, a->funcs[f->func].start);
+    for (u32 i = 0; e && i < e->ip_count; ++i) {
+        const EhIpState& ip = a->eh.ips[e->first_ip + i];
+        if (ip.ip >= ab.start && ip.ip < end && ip.state >= r.state_lo && ip.state <= r.state_hi) return true;
+    }
+    return false;
+}
+
+// "std::exception" from "class std::exception `RTTI Type Descriptor'" / "typeinfo for std::exception".
+static void catch_type(const OutState* O, Rva td, char* out, u32 cap) {
+    if (td == RVA_NONE) { snprintf(out, cap, "..."); return; }
+    char nb[160];
+    const char* n = an_name_at(O->f->an, td, nb, sizeof(nb));
+    if (!n) { snprintf(out, cap, "type_%llX", (unsigned long long)(O->f->prog->img.base + td)); return; }
+    static const char* const prefixes[] = { "typeinfo for ", "class ", "struct " };
+    for (const char* pre : prefixes)
+        if (!strncmp(n, pre, strlen(pre))) n += strlen(pre);
+    snprintf(out, cap, "%s", n);
+    if (char* tail = strstr(out, " `RTTI")) *tail = 0;
+}
+
+// Handler reference inside a catch / __except / __finally body: funclet name or address.
+static void handler_ref(OutState* O, Rva h) {
+    char nb[160], buf[220];
+    const u32 fn = h != RVA_NONE ? an_func_at(O->f->an, h) : NONE;
+    if (fn != NONE) snprintf(buf, sizeof(buf), "// handler: %s", decomp_name(O->dc, h, true, nb, sizeof(nb)));
+    else snprintf(buf, sizeof(buf), "// handler: loc_%llX", (unsigned long long)(O->f->prog->img.base + h));
+    ind(O);
+    tok(O, DTK_COMMENT, buf);
+    nl(O);
+}
+
+static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo);
+static void open_brace(OutState* O);
+static void close_brace(OutState* O, bool newline);
+
+// try / __try block for a region starting at order[i]. Returns the index after it, or NONE.
+static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
+    if (O->il) return NONE;
+    const Analysis* a = O->f->an;
+    // outermost (largest) region first so nested ones open inside it
+    u32 best = NONE, best_end = 0;
+    for (u32 r = 0; r < O->tries.count; ++r) {
+        TryReg& t = O->tries.data[r];
+        if (t.open || !in_try(O, t, O->order.data[i])) continue;
+        bool earlier = false;                       // the region began before this block: not structurable here
+        for (u32 k = lo; k < i && !earlier; ++k) earlier = in_try(O, t, O->order.data[k]);
+        if (earlier) continue;
+        u32 j = i;
+        while (j + 1 < hi && in_try(O, t, O->order.data[j + 1])) ++j;
+        if (!region_ok(O, i, j + 1, NONE, ANY_EXIT, true)) continue;
+        // a loop headed here that runs past the region comes first (the try then sits inside its body)
+        bool loop_past = false;
+        for (u32 k = j + 1; k < hi && !loop_past; ++k) loop_past = edge_live(O->f, O->order.data[k], O->order.data[i]);
+        if (loop_past) continue;
+        if (best == NONE || j > best_end) { best = r; best_end = j; }
+    }
+    if (best == NONE) return NONE;
+    O->tries.data[best].open = 1;
+    const TryReg t = O->tries.data[best];
+    ind(O);
+    tok(O, DTK_KEYWORD, t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY ? "__try" : "try");
+    open_brace(O);
+    emit_range(O, i, best_end + 1, best_end + 1 < hi ? O->order.data[best_end + 1] : follow, false);
+    close_brace(O, false);
+    if (t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY) {
+        sp(O);
+        tok(O, DTK_KEYWORD, t.kind == TRY_FINALLY ? "__finally" : "__except");
+        if (t.kind == TRY_EXCEPT) {
+            sp(O);
+            tok(O, DTK_PUNCT, "(");
+            if (t.filter != RVA_NONE) {
+                char nb[160];
+                if (an_func_at(a, t.filter) != NONE) tok(O, DTK_FUNC, decomp_name(O->dc, t.filter, true, nb, sizeof(nb)), t.filter);
+                else tokf(O, DTK_LABEL, t.filter, "loc_%llX", (unsigned long long)(O->f->prog->img.base + t.filter));
+            } else {
+                tokf(O, DTK_NUMBER, NONE, "%d", t.filter_const);
+            }
+            tok(O, DTK_PUNCT, ")");
+        }
+        open_brace(O);
+        handler_ref(O, t.handler);
+        close_brace(O, true);
+    } else {
+        for (u32 c = 0; c < t.catch_count; ++c) {
+            const EhCatch& ct = a->eh.catches[t.first_catch + c];
+            char ty[160];
+            catch_type(O, ct.type_desc, ty, sizeof(ty));
+            sp(O);
+            tok(O, DTK_KEYWORD, "catch");
+            sp(O);
+            tok(O, DTK_PUNCT, "(");
+            tok(O, DTK_TYPE, ty);
+            tok(O, DTK_PUNCT, ")");
+            open_brace(O);
+            handler_ref(O, t.kind == TRY_ITANIUM ? t.handler : ct.handler);
+            close_brace(O, false);
+        }
+        nl(O);
+    }
+    O->tries.data[best].open = 0;
+    O->tries.data[best].done = 1;
+    return best_end + 1;
+}
+
+// Regions that could not be printed as blocks keep a comment where they start.
+static void eh_marker(OutState* O, u32 b) {
+    if (O->il) return;
+    const PirBlock& B = O->f->blocks.data[b];
+    for (u32 r = 0; r < O->tries.count; ++r) {
+        const TryReg& t = O->tries.data[r];
+        if (t.done || t.open || !in_try(O, t, b)) continue;
+        // first member block in address order
+        bool starts = true;
+        for (u32 k = 0; k < O->order.count && starts; ++k) {
+            const u32 ob = O->order.data[k];
+            starts = !(O->f->blocks.data[ob].start < B.start && in_try(O, t, ob));
+        }
+        if (!starts) continue;
+        ind(O);
+        tok(O, DTK_COMMENT, t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY ? "// __try {  (EH region; not a single-entry block here)"
+                                                                         : "// try {  (EH region; not a single-entry block here)");
+        nl(O);
     }
 }
 
@@ -2602,6 +2773,10 @@ static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_
     for (u32 i = lo; i < hi;) {
         const u32 b = O->order.data[i];
         const u32 next = i + 1 < hi ? O->order.data[i + 1] : follow;
+        {
+            const u32 after = emit_try(O, lo, i, hi, follow);
+            if (after != NONE) { i = after; continue; }
+        }
         if (!(no_loop_at_lo && i == lo)) {
             const u32 after = emit_loop(O, lo, i, hi, follow);
             if (after != NONE) { i = after; continue; }
@@ -2636,6 +2811,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     collect_escaped(O);
     proto_types(O);
     build_structs(O);
+    collect_tries(O);
     // emission order: blocks by index (address order), stubs last
     const u32 nb = f->blocks.count;
     O->order.count = 0;
@@ -2685,6 +2861,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
         vresize(&O->used_label, nb, 0);
         O->out = &scratch;
         O->indent = 1;
+        for (u32 r = 0; r < O->tries.count; ++r) O->tries.data[r].open = O->tries.data[r].done = 0;
         emit_range(O, 0, O->order.count, NONE, false);
         decomp_out_free(&scratch);
         O->out = out;
@@ -2698,6 +2875,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     const u32 body_start = O->out->toks.count;
     O->indent = il ? 0 : 1;
     if (!il) {
+        for (u32 r = 0; r < O->tries.count; ++r) O->tries.data[r].open = O->tries.data[r].done = 0;
         emit_range(O, 0, O->order.count, NONE, false);
     } else {
         for (u32 i = 0; i < O->order.count; ++i) {

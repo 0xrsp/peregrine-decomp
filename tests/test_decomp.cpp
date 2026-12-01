@@ -192,8 +192,10 @@ TEST(test_decomp_cpp_eh, "decomp c++ / eh") {
     struct Case { const char* file; const char* func; const char* want; };
     static const Case cases[] = {
         { "cpp_x64_o2", "?fx_total@@", "->__vftable[1](" },
-        { "cpp_x64_o2", "?fx_catches@@", "// try {" },
-        { "tls_seh_x64_o2", "fx_seh", "// __try {" },
+        { "cpp_x64_o2", "?fx_catches@@", "try {" },
+        { "cpp_x64_o2", "?fx_catches@@", "} catch (std::exception) {" },
+        { "tls_seh_x64_o2", "fx_seh", "__try {" },
+        { "tls_seh_x64_o2", "fx_seh", "} __except (" },
     };
     for (const Case& c : cases) {
         char exe[512], map[512], tmp[256];

@@ -152,6 +152,8 @@ static const GoldenCase GOLDEN[] = {
     { "decomp_x64_rename_var", "decomp_x64_o2.exe", "rename_var dc_div7 a total" },      // stored in the database
     { "decomp_x64_renamed", "decomp_x64_o2.exe", "decompile dc_div7" },
     { "decomp_cpp_x64_total", "cpp_x64_o2.exe", "decompile fx_total" },
+    { "decomp_cpp_x64_catches", "cpp_x64_o2.exe", "decompile fx_catches" },
+    { "decomp_elf_cpp_guarded", "dwarf_cpp_x64_o0_d4_tu.elf", "decompile guarded" },     // Itanium LSDA
     { "decomp_seh_x64_seh", "tls_seh_x64_o2.exe", "decompile fx_seh" },
     // search / assembler / patch / export rows (M11); the patch rows come last: they change the open program
     { "dll_x86_search_insn", "dll_x86_o2.dll", "search-insn \"push ebp; mov ebp, esp\" --limit 5" },

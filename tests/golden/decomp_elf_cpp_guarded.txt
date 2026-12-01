@@ -1,0 +1,16 @@
+# dwarf_cpp_x64_o0_d4_tu.elf: decompile guarded
+int guarded(int v)
+{
+    int v1;
+    int v2;
+
+    try {
+        v1 = may_throw(v);
+    } catch (Error) {
+        // handler: loc_2014A2
+    } catch (int) {
+        // handler: loc_2014A2
+    }
+    v2 = v1 << 1;
+    return v2;
+}

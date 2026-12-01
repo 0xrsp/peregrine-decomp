@@ -1,6 +1,9 @@
 # tls_seh_x64_o2.exe: decompile fx_seh
 int fx_seh(__int64 p)
 {
-    // __try {  (to 140001030)  __except (filter loc_140001050): loc_140001036
-    return fx_load(p);
+    __try {
+        return fx_load(p);
+    } __except (?filt$0@0@fx_seh@@) {
+        // handler: loc_140001036
+    }
 }

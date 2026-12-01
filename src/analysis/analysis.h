@@ -168,6 +168,10 @@ struct Analysis {
     FrameTables frames;
     MetaLabel* labels; u32 label_count;              // metadata labels (vftables, RTTI / EH structures), sorted by rva
     AnalysisStats stats;
+    // Set by analysis_run_cached (db/an_cache.h): hash of every input of this generation (0 = unknown, not cached)
+    // and whether the tables came from a .pgdb instead of a run. A new table here needs a row in db/an_cache.cpp.
+    u8 input_key[32];
+    bool from_cache;
 };
 
 enum AnalysisPhase : u32 { AP_IDLE, AP_DISCOVER, AP_CFG, AP_XREFS, AP_STRINGS, AP_DONE, AP_COUNT };

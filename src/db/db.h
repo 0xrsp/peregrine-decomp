@@ -78,6 +78,9 @@ struct Database {
     const char* (*xproto)(void* user, u32 prog, Rva rva);
     void* xuser;
     u32 xprog;
+    // The analysis generation db_save caches in the .pgdb (db/an_cache.h), null = none. Set by the owner after every
+    // analysis (db_set_analysis) and cleared before that generation is freed. Kept across db_load.
+    const Analysis* cache_an;
 };
 
 // db_types.cpp: binds the program whose debug info / ABI the type table uses; frees the type state.
@@ -188,6 +191,10 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap);
 // Replaces db's contents with the file's. `p` (may be null) is checked against the stored input hash; a mismatch
 // loads anyway with a warning in db->warning.
 bool db_load(Database* db, const Program* p, const char* path, char* err, u32 err_cap);
+// The analysis to cache on the next save (an Analysis with input_key set, i.e. from analysis_run_cached), or null.
+inline void db_set_analysis(Database* db, const Analysis* a) { db->cache_an = a; }
+// Adopts the analysis cached in a .pgdb when its key equals `key` (db/an_cache.h). False with a reason otherwise.
+bool db_load_analysis(const char* path, const Program* p, const u8 key[32], Analysis* out, char* err, u32 err_cap);
 // Reads only the input path stored in a .pgdb (to open the binary first).
 bool db_peek_input(const char* path, char* input, u32 cap);
 // Default database path of an input file: "<input>.pgdb".

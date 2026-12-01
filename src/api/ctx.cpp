@@ -1,6 +1,7 @@
 // Command context: the open program, its analysis generation and database, for front ends that own them
 // (CLI, MCP stdio server). The GUI fills the pointers with its session's instead and hooks `reanalyze`.
 #include "api/api.h"
+#include "db/an_cache.h"
 #include "core/file.h"
 #include <windows.h>
 #include <stdio.h>
@@ -37,7 +38,7 @@ bool ctx_add_sigs(CmdCtx* ctx, const char* path) {
     return true;
 }
 
-static bool run_analysis(CmdCtx* ctx, Analysis* out) {
+static bool run_analysis(CmdCtx* ctx, Analysis* out, bool use_cache) {
     DbAnalysisOpts o = {};
     db_analysis_options(&ctx->own_db, &o);
     const char* sig_files[ARRAY_COUNT(ctx->sig_files)];
@@ -45,8 +46,11 @@ static bool run_analysis(CmdCtx* ctx, Analysis* out) {
     o.opts.sig_files = sig_files;
     o.opts.sig_file_count = ctx->sig_file_count;
     o.opts.no_default_sigs = ctx->no_default_sigs;
-    const bool ok = analysis_run(&ctx->own_prog, out, nullptr, &o.opts);
+    // Adopts the analysis cached in the database when it was made from the same inputs (db/an_cache.h).
+    const char* cache = use_cache && ctx->db_path[0] && file_exists(ctx->db_path) ? ctx->db_path : nullptr;
+    const bool ok = analysis_run_cached(&ctx->own_prog, out, nullptr, &o.opts, cache);
     db_analysis_options_free(&o);
+    if (ok) db_set_analysis(&ctx->own_db, &ctx->own_an);     // cached by the next save
     return ok;
 }
 
@@ -136,7 +140,7 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
         snprintf(ctx->own_db.warning, sizeof(ctx->own_db.warning), "%s", warn);
     remember_patches(ctx);
     strncpy_s(ctx->db_path, dbp, _TRUNCATE);
-    if (!run_analysis(ctx, &ctx->own_an)) {
+    if (!run_analysis(ctx, &ctx->own_an, load_db)) {
         snprintf(err, err_cap, "analysis failed (out of memory)");
         ctx_close(ctx);
         return false;
@@ -204,7 +208,7 @@ Workspace* ctx_workspace(CmdCtx* ctx, bool create) {
 bool ctx_reanalyze(CmdCtx* ctx) {
     if (!ctx->owned || !ctx->prog) return false;
     Analysis fresh = {};
-    if (!run_analysis(ctx, &fresh)) return false;
+    if (!run_analysis(ctx, &fresh, true)) return false;   // undo back to the saved state hits the cache
     analysis_free(&ctx->own_an);
     ctx->own_an = fresh;
     ctx->an = &ctx->own_an;

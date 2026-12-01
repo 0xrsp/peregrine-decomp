@@ -1,4 +1,5 @@
 #include "app/session.h"
+#include "db/an_cache.h"
 #include "core/timer.h"
 #include <windows.h>
 #include <stdio.h>
@@ -28,7 +29,9 @@ static DWORD WINAPI analysis_thread(void* param) {
     bool ok = false;
     if (g) {
         const f64 t0 = timer_now();
-        if (analysis_run(&s->prog, &g->an, &s->progress, &s->opts.opts)) {
+        // The database's cached analysis is adopted when it was made from the same inputs (db/an_cache.h).
+        const char* cache = GetFileAttributesA(s->ctx.db_path) != INVALID_FILE_ATTRIBUTES ? s->ctx.db_path : nullptr;
+        if (analysis_run_cached(&s->prog, &g->an, &s->progress, &s->opts.opts, cache)) {
             const f64 t1 = timer_now();
             s->indexing.store(true, std::memory_order_relaxed);
             if (listing_build(&g->lix, &g->an, &s->progress.cancel)) ok = true;
@@ -141,17 +144,7 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, const Lo
     s->ctx.user = s;
     s->ctx.default_limit = 200;
     if (db_path) strncpy_s(s->ctx.db_path, db_path, _TRUNCATE);
-    else db_default_path(s->prog.path, s->ctx.db_path, sizeof(s->ctx.db_path));
-    const size_t n = strlen(s->ctx.db_path);
-    if (!db_path && s->member[0] && n > 5) {       // one database per member: <file>.<member>.pgdb, as the CLI does
-        char tail[300];
-        u32 k = 0;
-        for (const char* m = s->member; *m && k + 1 < sizeof(tail); ++m)
-            tail[k++] = (*m == '/' || *m == '\\' || *m == ':' || *m == '#' || *m == '*' || *m == '?') ? '_' : *m;
-        tail[k] = 0;
-        s->ctx.db_path[n - 5] = 0;
-        snprintf(s->ctx.db_path + n - 5, sizeof(s->ctx.db_path) - (n - 5), ".%s.pgdb", tail);
-    }
+    else db_member_path(s->prog.path, s->member, s->ctx.db_path, sizeof(s->ctx.db_path));   // members: <file>#<member>.pgdb
     if (GetFileAttributesA(s->ctx.db_path) != INVALID_FILE_ATTRIBUTES) {
         char derr[256];
         if (!db_load(&s->db, &s->prog, s->ctx.db_path, derr, sizeof(derr))) {
@@ -229,7 +222,10 @@ bool session_reanalyze(Session* s) {
 
 bool session_save(Session* s, char* err, u32 err_cap) {
     if (!s->loaded) return false;
-    return db_save(&s->db, s->ctx.db_path, err, err_cap);
+    db_set_analysis(&s->db, s->an);     // the current generation goes into the .pgdb's analysis cache
+    const bool ok = db_save(&s->db, s->ctx.db_path, err, err_cap);
+    db_set_analysis(&s->db, nullptr);
+    return ok;
 }
 
 void session_close(Session* s) {

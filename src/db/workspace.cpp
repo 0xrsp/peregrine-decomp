@@ -1,5 +1,6 @@
 // Cross-program navigation: lazily loaded programs of a project, import -> export links, callers across programs.
 #include "db/workspace.h"
+#include "db/an_cache.h"
 #include "core/file.h"
 #include "core/sort.h"
 #include "fmt/elf.h"
@@ -33,6 +34,7 @@ bool same_library(const char* a, const char* b) {
 
 void free_program(WsProgram* w) {
     if (w->owned) {
+        if (w->db) db_set_analysis(w->db, nullptr);
         if (w->an) { analysis_free(w->an); free(w->an); }
         if (w->db) { db_free(w->db); free(w->db); }
         if (w->prog) { program_close(w->prog); free(w->prog); }
@@ -186,7 +188,9 @@ const Analysis* ws_analysis(Workspace* ws, u32 id) {
     if (!a) return nullptr;
     DbAnalysisOpts o = {};
     db_analysis_options(w->db, &o);
-    const bool ok = analysis_run(w->prog, a, nullptr, &o.opts);
+    char dbp[1100];
+    ws_paths(ws, id, nullptr, 0, dbp, sizeof(dbp));
+    const bool ok = analysis_run_cached(w->prog, a, nullptr, &o.opts, dbp);     // the program's .pgdb cache
     db_analysis_options_free(&o);
     if (!ok) {
         free(a);
@@ -194,6 +198,7 @@ const Analysis* ws_analysis(Workspace* ws, u32 id) {
         return nullptr;
     }
     w->an = a;
+    if (w->owned) db_set_analysis(w->db, a);
     return a;
 }
 

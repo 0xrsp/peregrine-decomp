@@ -2,6 +2,7 @@
 // Loading maps the file and copies the user tables out (they are edited afterwards); every offset and size from
 // the file is checked. Saving writes <path>.tmp and renames it over the old file.
 #include "db/db.h"
+#include "db/an_cache.h"
 #include "db/db_types.h"
 #include "core/file.h"
 #include <windows.h>
@@ -51,6 +52,7 @@ enum PgdbTableId : u32 {
     TBL_TYPE_FUNCS = 6,     // DebugTyped: debug-info procedure types by rva
     TBL_TYPE_DATA = 7,      // DebugTyped: debug-info global variable types by rva
     TBL_USER = 16,          // TBL_USER + UserTableId: UserRec
+    TBL_ANALYSIS = 100,     // u8: cached auto-analysis blob (db/an_cache.cpp), adopted when its input key matches
 };
 
 struct PgdbMeta {
@@ -161,6 +163,18 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
         put_table(&w, TBL_TYPE_DATA, tdata, sizeof(DebugTyped), tdata_count);
     }
     vec_free(&types);
+    // The analysis generation (db/an_cache.h), serialized straight into the file buffer.
+    static const u8 zero_key[32] = {};
+    const Analysis* an = db->cache_an;
+    if (an && memcmp(an->input_key, zero_key, 32) && !w.failed) {
+        align64(&w);
+        PgdbTable* t = &w.dir[w.count++];
+        t->id = TBL_ANALYSIS;
+        t->elem_size = 1;
+        t->offset = w.buf.count;
+        if (an_cache_write(an, &w.buf)) t->count = w.buf.count - t->offset;
+        else --w.count;                 // out of memory: save without the cache
+    }
     align64(&w);
     memcpy(hdr.magic, PGDB_MAGIC, sizeof(hdr.magic));
     hdr.version = PGDB_VERSION;
@@ -271,6 +285,24 @@ bool db_peek_input(const char* path, char* input, u32 cap) {
         memcpy(input, r.data + t->offset, (size_t)t->count);
         input[t->count] = 0;
     }
+    file_unmap(&f);
+    return ok;
+}
+
+bool db_load_analysis(const char* path, const Program* p, const u8 key[32], Analysis* out, char* err, u32 err_cap) {
+    *out = {};
+    wchar_t wpath[1024];
+    wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
+    MappedFile f;
+    if (!file_map(&f, wpath)) {
+        snprintf(err, err_cap, "no database");
+        return false;
+    }
+    Reader r = {};
+    bool ok = open_reader(&r, &f, err, err_cap);
+    const PgdbTable* t = ok ? find_table(&r, TBL_ANALYSIS, 1) : nullptr;
+    if (ok && !t) snprintf(err, err_cap, "no cached analysis");
+    ok = t && an_cache_read(p, r.data + t->offset, t->count, key, out, err, err_cap);
     file_unmap(&f);
     return ok;
 }
@@ -389,6 +421,7 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
     tmp.xproto = db->xproto;
     tmp.xuser = db->xuser;
     tmp.xprog = db->xprog;
+    tmp.cache_an = db->cache_an;
     db_free(db);
     *db = tmp;
     db->analysis_dirty = db->tables[UT_FUNC].count || db->tables[UT_DEFINE].count;

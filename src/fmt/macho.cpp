@@ -633,20 +633,18 @@ static void read_symbols(MachoLoader* L) {
 
 // ---- exports trie ----
 
-static void export_trie(MachoLoader* L, u32 toff, u32 tsize) {
-    if (!tsize) return;
-    const u8* t = L->d + toff;
+u32 macho_trie_walk(const u8* t, u32 tsize, TrieFn fn, void* ctx) {
+    if (!tsize) return 0;
     const u8* end = t + tsize;
     struct Frame { u32 node; u16 parent_len; u16 edge_len; const char* edge; };
     static constexpr u32 MAX_DEPTH = 256;
     Frame stack[MAX_DEPTH];
     char name[1024];
-    u32 sp = 0, visits = 0;
-    bool overflow = false;
+    u32 sp = 0, visits = 0, status = 0;
     stack[sp++] = { 0, 0, 0, nullptr };
     while (sp) {
         const Frame f = stack[--sp];
-        if (++visits > tsize) { mwarn(L->img, "exports trie has a cycle"); break; }
+        if (++visits > tsize) { status |= TRIE_CYCLE; break; }
         if (f.node >= tsize) continue;
         if (f.edge_len) memcpy(name + f.parent_len, f.edge, f.edge_len);
         const u32 len = (u32)f.parent_len + f.edge_len;
@@ -658,24 +656,10 @@ static void export_trie(MachoLoader* L, u32 toff, u32 tsize) {
         const u8* children = p + term;
         if (term) {
             const u64 flags = read_uleb(&p, children, &ok);
-            const char* nm = arena_strdup(L->arena, display_name(name), strlen(display_name(name)));
-            Export e = {};
-            e.name = nm;
-            if (flags & 0x08) {                         // EXPORT_SYMBOL_FLAGS_REEXPORT
-                const u64 ord = read_uleb(&p, children, &ok);
-                const char* imp = (const char*)p;
-                const char* from = memchr(imp, 0, (size_t)(children - p)) && imp[0] ? display_name(imp) : nm;
-                char fwd[600];
-                const int n = snprintf(fwd, sizeof(fwd), "%s.%s", dylib_name(L, (i32)ord), from);
-                e.forward = arena_strdup(L->arena, fwd, (u64)(n < (int)sizeof(fwd) ? n : (int)sizeof(fwd) - 1));
-                e.rva = RVA_NONE;
-                if (ok) vec_push(&L->exports, e);
-            } else {
-                const u64 addr = read_uleb(&p, children, &ok);
-                const u32 kind = (u32)(flags & 3);
-                e.rva = hdr_rva(L, addr);
-                if (ok && kind != 2 && e.rva != RVA_NONE) vec_push(&L->exports, e);   // skip absolute symbols
-            }
+            const u64 v = read_uleb(&p, children, &ok);      // address, or the dylib ordinal of a re-export
+            const char* imp = nullptr;
+            if ((flags & 0x08) && p < children && memchr(p, 0, (size_t)(children - p))) imp = (const char*)p;
+            if (ok) fn(ctx, name, flags, v, imp);
         }
         p = children;
         if (p >= end) continue;
@@ -689,11 +673,34 @@ static void export_trie(MachoLoader* L, u32 toff, u32 tsize) {
             const u64 child = read_uleb(&p, end, &ok);
             if (!ok) break;
             if (len + elen >= sizeof(name) || child >= tsize) continue;
-            if (sp == MAX_DEPTH) { overflow = true; continue; }
+            if (sp == MAX_DEPTH) { status |= TRIE_TOO_DEEP; continue; }
             stack[sp++] = { (u32)child, (u16)len, (u16)elen, edge };
         }
     }
-    if (overflow) mwarn(L->img, "exports trie too deep, some exports skipped");
+    return status;
+}
+
+static void export_one(void* ctx, const char* name, u64 flags, u64 v, const char* imp) {
+    MachoLoader* L = (MachoLoader*)ctx;
+    const char* nm = arena_strdup(L->arena, display_name(name), strlen(display_name(name)));
+    Export e = {};
+    e.name = nm;
+    if (flags & 0x08) {                                 // EXPORT_SYMBOL_FLAGS_REEXPORT
+        char fwd[600];
+        const int n = snprintf(fwd, sizeof(fwd), "%s.%s", dylib_name(L, (i32)v), imp && imp[0] ? display_name(imp) : nm);
+        e.forward = arena_strdup(L->arena, fwd, (u64)(n < (int)sizeof(fwd) ? n : (int)sizeof(fwd) - 1));
+        e.rva = RVA_NONE;
+        vec_push(&L->exports, e);
+    } else {
+        e.rva = hdr_rva(L, v);
+        if ((flags & 3) != 2 && e.rva != RVA_NONE) vec_push(&L->exports, e);       // skip absolute symbols
+    }
+}
+
+static void export_trie(MachoLoader* L, u32 toff, u32 tsize) {
+    const u32 st = macho_trie_walk(L->d + toff, tsize, export_one, L);
+    if (st & TRIE_CYCLE) mwarn(L->img, "exports trie has a cycle");
+    if (st & TRIE_TOO_DEEP) mwarn(L->img, "exports trie too deep, some exports skipped");
 }
 
 // ---- function starts, unwind info, data in code, initializers ----
@@ -934,65 +941,8 @@ static bool pick_slice(const u8* data, u64 size, const LoadOptions* opts, u64* o
     return true;
 }
 
-// ---- dyld shared cache ----
-
-// Image list of a cache: dyld_cache_header with the old (imagesOffsetOld @0x18) or new (@0x1C0) image table;
-// image paths are file offsets, image addresses map to the file through the mapping table.
-u32 macho_list_cache_images(const u8* data, u64 size, DyldCacheImage* out, u32 cap) {
-    if (size < 0x20 || memcmp(data, "dyld_v1", 7)) return 0;
-    const u32 map_off = rd32(data + 0x10), map_n = rd32(data + 0x14);
-    u32 img_off = rd32(data + 0x18), img_n = rd32(data + 0x1C);
-    if (map_off >= 0x1C8 && size >= 0x1C8 && img_n == 0) { img_off = rd32(data + 0x1C0); img_n = rd32(data + 0x1C4); }
-    if (map_n > 64 || (u64)map_off + (u64)map_n * 32 > size || (u64)img_off + (u64)img_n * 32 > size) return 0;
-    u32 count = 0;
-    for (u32 i = 0; i < img_n; ++i) {
-        const u8* e = data + img_off + (u64)i * 32;
-        const u64 addr = rd64(e);
-        const u32 path_off = rd32(e + 24);
-        u64 foff = ~0ull;
-        for (u32 m = 0; m < map_n; ++m) {
-            const u8* mp = data + map_off + (u64)m * 32;
-            const u64 maddr = rd64(mp), msize = rd64(mp + 8), mfile = rd64(mp + 16);
-            if (addr >= maddr && addr - maddr < msize) { foff = mfile + (addr - maddr); break; }
-        }
-        if (foff >= size || path_off >= size || !memchr(data + path_off, 0, size - path_off)) continue;
-        if (count < cap) out[count] = { addr, foff, (const char*)data + path_off };
-        ++count;
-    }
-    return count;
-}
-
-static bool pick_cache_image(const u8* data, u64 size, const LoadOptions* opts, u64* hdr, const char** path, char* err,
-                             u32 err_cap) {
-    const char* arch = (const char*)data + 7;
-    while (arch < (const char*)data + 16 && *arch == ' ') ++arch;
-    if (strncmp(arch, "x86_64", 6) && strncmp(arch, "i386", 4)) {
-        snprintf(err, err_cap, "dyld shared cache for %.9s is not supported (x86 / x86-64 only)", arch);
-        return false;
-    }
-    const u32 n = macho_list_cache_images(data, size, nullptr, 0);
-    if (!n) { snprintf(err, err_cap, "bad dyld shared cache header (or a split cache's sub-file)"); return false; }
-    if (!opts || !opts->member || !opts->member[0]) {
-        snprintf(err, err_cap, "dyld shared cache with %u images: choose one by path (--member)", n);
-        return false;
-    }
-    DyldCacheImage* imgs = (DyldCacheImage*)malloc((size_t)n * sizeof(DyldCacheImage));
-    if (!imgs) { snprintf(err, err_cap, "out of memory"); return false; }
-    macho_list_cache_images(data, size, imgs, n);
-    i32 pick = -1;
-    for (u32 i = 0; i < n && pick < 0; ++i)                     // full path, else the leaf name
-        if (!strcmp(imgs[i].path, opts->member)) pick = (i32)i;
-    for (u32 i = 0; i < n && pick < 0; ++i) {
-        const char* leaf = strrchr(imgs[i].path, '/');
-        if (leaf && !strcmp(leaf + 1, opts->member)) pick = (i32)i;
-    }
-    if (pick >= 0) { *hdr = imgs[pick].file_offset; *path = imgs[pick].path; }
-    else snprintf(err, err_cap, "no image %s in the dyld shared cache", opts->member);
-    free(imgs);
-    return pick >= 0;
-}
-
 bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
+    if (err_cap) err[0] = 0;
     img->file = data;
     img->file_size = size;
     img->entry = RVA_NONE;
@@ -1002,24 +952,31 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
     const char* cache_path = nullptr;
     const u32 bm = be32(data);
     if ((bm == 0xCAFEBABE || bm == 0xCAFEBABF) && !pick_slice(data, size, opts, &off, &len, err, err_cap)) return false;
-    if (!memcmp(data, "dyld_v1", 7) && !pick_cache_image(data, size, opts, &hdr, &cache_path, err, err_cap)) return false;
-    if (hdr > len || len - hdr < 28) { snprintf(err, err_cap, "truncated Mach-O header"); return false; }
     const u8* base = data + off;                       // file offsets in load commands are relative to this
+    DyldCache* cache = nullptr;
+    if (!memcmp(data, "dyld_v1", 7)) {                 // a cache image, extracted into a thin Mach-O in the arena
+        cache = macho_cache_extract(data, size, opts, arena, &base, &len, &hdr, &cache_path, err, err_cap);
+        if (!cache) return false;
+        img->file = base;
+        img->file_size = len;
+    }
+    if (hdr > len || len - hdr < 28) { snprintf(err, err_cap, "truncated Mach-O header"); macho_cache_free(cache); return false; }
     const u8* d = base + hdr;                          // the mach header
     const u32 magic = rd32(d);
-    if (magic == 0xCEFAEDFE || magic == 0xCFFAEDFE) { snprintf(err, err_cap, "big-endian Mach-O (PowerPC) is not supported"); return false; }
-    if (magic != 0xFEEDFACE && magic != 0xFEEDFACF) { snprintf(err, err_cap, "not a Mach-O file"); return false; }
     const bool is64 = magic == 0xFEEDFACF;
     const u32 hdr_size = is64 ? 32 : 28;
-    if (len - hdr < hdr_size) { snprintf(err, err_cap, "truncated Mach-O header"); return false; }
     const u32 cputype = rd32(d + 4);
-    if (cputype != CPU_TYPE_X86 && cputype != CPU_TYPE_X86_64) {
+    if (magic == 0xCEFAEDFE || magic == 0xCFFAEDFE) snprintf(err, err_cap, "big-endian Mach-O (PowerPC) is not supported");
+    else if (magic != 0xFEEDFACE && magic != 0xFEEDFACF) snprintf(err, err_cap, "not a Mach-O file");
+    else if (len - hdr < hdr_size) snprintf(err, err_cap, "truncated Mach-O header");
+    else if (cputype != CPU_TYPE_X86 && cputype != CPU_TYPE_X86_64)
         snprintf(err, err_cap, "Mach-O for %s is not supported (x86 / x86-64 only)", macho_cpu_name(cputype, rd32(d + 8)));
+    MachoInfo* mi = err[0] ? nullptr : arena_push_array<MachoInfo>(arena, 1);
+    if (!mi) {
+        if (!err[0]) snprintf(err, err_cap, "out of memory");
+        macho_cache_free(cache);
         return false;
     }
-
-    MachoInfo* mi = arena_push_array<MachoInfo>(arena, 1);
-    if (!mi) { snprintf(err, err_cap, "out of memory"); return false; }
     img->macho = mi;
     mi->cputype = cputype;
     mi->cpusubtype = rd32(d + 8);
@@ -1067,6 +1024,7 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
     const u32 slots = macho_object_slots(&L);
     if (!layout(&L, slots * L.ptr, err, err_cap)) {
         free_loader(&L, &t);
+        macho_cache_free(cache);
         image_free(img);
         return false;
     }
@@ -1108,8 +1066,10 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
         mi->eh_frame = eh->rva;
         mi->eh_frame_size = (u32)eh->size;
     }
+    if (cache) macho_cache_resolve(&L, cache);       // slid pointers, cross-image stubs, .symbols locals
     macho_objc(&L);
     finish(&L);
     free_loader(&L, &t);
+    macho_cache_free(cache);
     return true;
 }

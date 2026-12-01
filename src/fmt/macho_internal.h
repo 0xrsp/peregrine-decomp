@@ -102,6 +102,12 @@ void add_import(MachoLoader* L, Rva slot, const char* raw, const char* dll);
 const MachoSection* section_named(const MachoInfo* mi, const char* sect, const char* seg = nullptr);
 
 u64 read_uleb(const u8** p, const u8* end, bool* ok);
+
+// Exports trie walk: fn(ctx, raw name, flags, address (offset from the mach header) or re-export ordinal,
+// re-exported name or null). Returns TRIE_* problems. Bounded (depth, visits) on hostile tries.
+enum : u32 { TRIE_CYCLE = 1, TRIE_TOO_DEEP = 2 };
+typedef void (*TrieFn)(void* ctx, const char* name, u64 flags, u64 value, const char* reexport);
+u32 macho_trie_walk(const u8* t, u32 tsize, TrieFn fn, void* ctx);
 i64 read_sleb(const u8** p, const u8* end, bool* ok);
 
 // macho_fixups.cpp
@@ -114,3 +120,13 @@ u32 macho_object_slots(MachoLoader* L);      // MH_OBJECT: assigns synthetic slo
 
 // macho_objc.cpp
 void macho_objc(MachoLoader* L);
+
+// macho_cache.cpp: dyld shared cache images. extract finds the image named by opts->member, copies its segments
+// (slide info applied) and the linkedit ranges its commands use into a thin Mach-O in `arena` (offsets rewritten)
+// and returns the cache context (null + err on failure); resolve runs after the fixups (pointer sites, stubs and
+// pointers into other images named from their exports, local symbols of the .symbols file).
+struct DyldCache;
+DyldCache* macho_cache_extract(const u8* data, u64 size, const LoadOptions* opts, Arena* arena, const u8** thin,
+                               u64* thin_size, u64* hdr_off, const char** path, char* err, u32 err_cap);
+void macho_cache_resolve(MachoLoader* L, DyldCache* c);
+void macho_cache_free(DyldCache* c);

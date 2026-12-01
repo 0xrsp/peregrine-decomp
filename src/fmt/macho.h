@@ -19,13 +19,16 @@ bool macho_uuid_slice(const u8* data, u64 size, const u8 uuid[16], u64* off, u64
 
 struct DyldCacheImage {             // one image of a dyld shared cache
     u64 address;                    // mach header address
-    u64 file_offset;                // of the mach header, inside the cache file
+    u64 file_offset;                // of the mach header inside the main cache file, ~0 when it is in a sub-cache
     const char* path;               // install name (points into the cache data)
 };
 
 // Images of a dyld shared cache ("dyld_v1" magic, x86-64 / i386). Returns the total count, fills up to `cap`;
 // 0 when the data isn't a cache. A cache image opens with LoadOptions.member = its path (or leaf name).
 u32 macho_list_cache_images(const u8* data, u64 size, DyldCacheImage* out, u32 cap);
+// File-name suffixes of a split cache's companion files (".01", ".02", ... or ".1", ".2" for older caches, then
+// ".symbols"), to open next to the main file and pass as LoadOptions.subfiles. Returns the count (0: not split).
+u32 macho_cache_subfile_suffixes(const u8* data, u64 size, char (*out)[32], u32 cap);
 
 struct MachoLoadCmd {
     u32 cmd, size;

@@ -24,6 +24,7 @@ struct Symbol {
 struct Program {
     Arena arena;        // image tables, symbols, names
     MappedFile file;
+    MappedFile* subfiles; u32 subfile_count;      // companion files (split dyld shared cache), arena array
     Image img;
     char path[1024];    // UTF-8
     Symbol* syms; u32 sym_count;      // sorted by (rva, kind)

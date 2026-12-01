@@ -56,7 +56,9 @@ bool track_call_returns_x87(Decompiler* dc, const DInsn* d, const DInsn* rest, u
 // GPR number (0..15) of a register operand, its size and byte offset (ah = offset 1); -1 when not a GPR.
 int gpr_of(ZydisRegister r, u32* size, u32* off);
 // Call target classification.
-enum CalleeKind : u8 { CALLEE_UNKNOWN, CALLEE_FUNC, CALLEE_IMPORT, CALLEE_CHKSTK, CALLEE_COOKIE };
+// CALLEE_GUARD_CHECK: `call [__guard_check_icall_fptr]` (CFG validates the target in ecx / rcx: no effect on the C);
+// CALLEE_GUARD_DISPATCH: `call [__guard_dispatch_icall_fptr]`, an indirect call of the target in rax.
+enum CalleeKind : u8 { CALLEE_UNKNOWN, CALLEE_FUNC, CALLEE_IMPORT, CALLEE_CHKSTK, CALLEE_COOKIE, CALLEE_GUARD_CHECK, CALLEE_GUARD_DISPATCH };
 u8 callee_of(Decompiler* dc, const DInsn* d, u32* func, const Import** imp);
 const Import* import_at(const Program* p, Rva slot);
 bool is_x87_push(ZydisMnemonic m);

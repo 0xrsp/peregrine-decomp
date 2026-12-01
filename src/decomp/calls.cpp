@@ -103,6 +103,11 @@ static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def) {
             *use |= proto_uses(dc, dc->an->funcs[fn].start);
         } else if (kind == CALLEE_IMPORT) {
             *use |= proto_uses(dc, imp->iat);
+        } else if (kind == CALLEE_GUARD_DISPATCH) {
+            *use |= 1ull << AR_AX;              // the CFG dispatch calls the target in rax
+        } else if (kind == CALLEE_GUARD_CHECK) {
+            *use |= 1ull << AR_CX;              // the target checked; registers are preserved
+            return;
         }
         if (call) {
             *def = abi_cc(dc->cc)->volatile_mask;

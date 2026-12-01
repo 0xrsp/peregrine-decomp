@@ -1564,6 +1564,18 @@ the main commands; new rows can add a `GOLDEN[]` line.
   is sent every frame as exactly the visible functions still missing; `decomp_ui_request` skips the one being
   decompiled and results not yet taken, so nothing waits on the old 3 s retry. ntdll (9.5 k blocks): the jump to a
   function shows assembly for a frame, then C.
+- 2026-12-01 — **Decompiler: CFG, zeroing idiom, address getters** (found on a /guard:cf game binary):
+  - The PE load config's `GuardCFCheckFunctionPointer` / `GuardCFDispatchFunctionPointer` give `Image.guard_check_slot`
+    / `guard_dispatch_slot` (0 = none). `callee_of` classifies `call [slot]`: the dispatch is an indirect call of rax
+    (`(*p)(0, 2, 0)` instead of a call of the `jmp rax` stub), the check is a no-op that preserves every register
+    (x86 code calls ecx right after it).
+  - `xor r, r` / `sub r, r` lift to the constant 0 without reading r: two reads of a sub-register that is undefined
+    after a call were two different values, printed as `v8 ^ v9`.
+  - Return width: a constant that is an image address (or wider than 32 bits) needs the whole register, so
+    `lea rax, [global]; ret` returns `&global`, not an `int` truncated to `0x40219E98`.
+  - Fixture `cfg.c` (x64 / x86, /guard:cf) and the "decomp cfg / zeroing / address getters" test cover all three.
+  - Still open: a register saved by `push` in the prologue sits where the 5th argument would be when the frame has no
+    locals, so unknown / variadic callees get an extra `in_rsi` argument.
 - 2026-12-01 — **Panels missing from a saved layout**: windows added after the user's layout was saved had no ini
   entry, and ImGui opened them as tiny floating windows at (60, 60) over the menu / dock space (the "overlapping
   Project panel" report). `ui_begin_panel` now docks a panel the layout doesn't know into its sibling's node

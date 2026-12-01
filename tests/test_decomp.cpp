@@ -405,6 +405,42 @@ TEST(test_decomp_cpp_eh, "decomp c++ / eh") {
     }
 }
 
+// Control Flow Guard (tests/fixtures/cfg.c): the guarded indirect call is a call of the target (no guard stub), its
+// zeroed arguments are 0 although the registers are undefined after the call before, and an address getter returns
+// the whole address.
+TEST(test_decomp_cfg, "decomp cfg / zeroing / address getters") {
+    struct Case { const char* file; const char* func; const char* want; const char* reject; };
+    static const Case cases[] = {
+        { "cfg_x64_o2", "cfg_call3", "(g_cb)(0, 2, 0);", "guard" },
+        { "cfg_x86_o2", "cfg_call3", "(g_cb)(0, 2, 0);", "guard" },
+        { "cfg_x64_o2", "cfg_get_counter", "return &g_counter;", "0x" },
+        { "cfg_x86_o2", "cfg_get_counter", "return &g_counter;", "0x" },
+        { "cfg_x64_o2", "main", "*v1 += argc;", "guard" },
+    };
+    for (const Case& c : cases) {
+        char exe[512], map[512], tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s.exe", c.file);
+        fixture_path(tmp, exe, sizeof(exe));
+        snprintf(tmp, sizeof(tmp), "%s.map", c.file);
+        fixture_path(tmp, map, sizeof(map));
+        DcFile f;
+        if (!dc_open(&f, exe, map) || !f.has_map) { CHECKF(false, "cannot open %s", exe); dc_close(&f); continue; }
+        CHECKF(f.p.img.guard_dispatch_slot || f.p.img.guard_check_slot, "%s: no CFG pointer slots", c.file);
+        Decompiler d;
+        CHECK(decomp_init(&d, &f.a, nullptr));
+        DecompOut out = {};
+        Vec<char> t = {};
+        if (dc_text(&f, &d, c.func, &out, &t)) {
+            CHECKF(has(t, c.want), "%s %s: no '%s'", c.file, c.func, c.want);
+            CHECKF(!has(t, c.reject), "%s %s: has '%s'", c.file, c.func, c.reject);
+        }
+        vec_free(&t);
+        decomp_out_free(&out);
+        decomp_free(&d);
+        dc_close(&f);
+    }
+}
+
 // Interprocedural types: only strlen has a prototype; dc_len2 (which calls dc_len) gets `const char *` / `size_t`
 // through the shared type cache.
 namespace {
@@ -526,7 +562,8 @@ TEST(test_decomp_all_fixtures, "decomp all fixtures") {
     static const char* const files[] = { "basic_x64_o2.exe", "basic_x64_od.exe", "basic_x86_o2.exe", "basic_x86_od.exe",
                                          "tls_seh_x64_o2.exe", "tls_seh_x86_o2.exe", "cpp_x64_o2.exe", "cpp_x64_od.exe",
                                          "cpp_x86_o2.exe", "dll_x64_o2.dll", "dll_x86_o2.dll", "decomp_x64_o2.exe",
-                                         "decomp_x64_od.exe", "decomp_x86_o2.exe", "decomp_x86_od.exe" };
+                                         "decomp_x64_od.exe", "decomp_x86_o2.exe", "decomp_x86_od.exe", "cfg_x64_o2.exe",
+                                         "cfg_x86_o2.exe" };
     for (const char* file : files) {
         char path[512];
         fixture_path(file, path, sizeof(path));

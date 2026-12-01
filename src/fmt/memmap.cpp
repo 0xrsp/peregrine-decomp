@@ -21,6 +21,8 @@ static void shift_all(Rva* v, u32 n, u32 delta) {
 static void shift_image(Image* img, u32 delta) {
     shift(&img->entry, delta);
     shift(&img->security_cookie, delta);
+    if (img->guard_check_slot) img->guard_check_slot += delta;
+    if (img->guard_dispatch_slot) img->guard_dispatch_slot += delta;
     for (u32 i = 0; i < img->seg_count; ++i) img->segs[i].rva += delta;
     for (u32 i = 0; i < img->import_count; ++i) shift(&img->imports[i].iat, delta);
     for (u32 i = 0; i < img->export_count; ++i) shift(&img->exports[i].rva, delta);

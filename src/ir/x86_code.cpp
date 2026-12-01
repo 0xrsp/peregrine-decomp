@@ -127,6 +127,9 @@ u8 callee_of(Decompiler* dc, const DInsn* d, u32* func, const Import** imp) {
         return *func != NONE ? CALLEE_FUNC : CALLEE_UNKNOWN;
     }
     if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+        const Image* img = &a->prog->img;
+        if (img->guard_dispatch_slot && d->target == img->guard_dispatch_slot) return CALLEE_GUARD_DISPATCH;
+        if (img->guard_check_slot && d->target == img->guard_check_slot) return CALLEE_GUARD_CHECK;
         *imp = import_at(a->prog, d->target);
         if (*imp) return CALLEE_IMPORT;
         // A pointer to a function in the image (x86 `call [abs]` through a function-pointer variable is left alone).
@@ -174,7 +177,7 @@ i32 track_call_pop(Decompiler* dc, const FuncCode* c, const Track* t, const DIns
     const Import* imp;
     const u8 kind = callee_of(dc, d, &fn, &imp);
     if (kind == CALLEE_CHKSTK) return 0;
-    if (kind == CALLEE_COOKIE) return 0;
+    if (kind == CALLEE_COOKIE || kind == CALLEE_GUARD_CHECK) return 0;     // the check is __fastcall (ecx)
     const Rva target = kind == CALLEE_FUNC ? a->funcs[fn].start : kind == CALLEE_IMPORT ? imp->iat : RVA_NONE;
     DecompProto p;
     if (target != RVA_NONE && decomp_proto(dc, target, &p)) {
@@ -285,6 +288,7 @@ void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, con
             u32 fn;
             const Import* imp;
             const u8 kind = callee_of(dc, d, &fn, &imp);
+            if (kind == CALLEE_GUARD_CHECK) return;      // CFG target check: registers and stack unchanged
             const i32 pop = track_call_pop(dc, c, t, d, next);
             if (kind == CALLEE_CHKSTK && !x64 && t->r[AR_AX].kind == AV_CONST && sp.kind == AV_SP) sp.v -= t->r[AR_AX].v;
             const u64 vol = dc->f.cc ? dc->f.cc->volatile_mask : abi_cc(dc->cc)->volatile_mask;

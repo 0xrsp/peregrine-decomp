@@ -121,6 +121,9 @@ struct Image {
     Rva* guard_funcs; u32 guard_count;      // load config: CFG valid call targets
     Rva* seh_handlers; u32 seh_count;       // load config (x86): SafeSEH handlers
     Rva security_cookie;                    // load config, RVA_NONE if absent
+    // Load config, Control Flow Guard: the pointer slots of __guard_check_icall_fptr (validates the target in ecx /
+    // rcx) and __guard_dispatch_icall_fptr (x64: calls the target in rax). 0 = absent (rva 0 is the header).
+    Rva guard_check_slot, guard_dispatch_slot;
     DebugInfo debug;
 
     ImgSym* syms; u32 sym_count;            // file symbol tables (non-PE formats; PE COFF symbols if present)

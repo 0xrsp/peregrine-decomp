@@ -617,8 +617,11 @@ static void lift_call(Lift* L, bool tail) {
     cs.target = RVA_NONE;
     if (cs.kind == CALLEE_CHKSTK) return;
     if (cs.kind == CALLEE_COOKIE && !L->dc->opt.no_idioms) return;
+    if (cs.kind == CALLEE_GUARD_CHECK) return;     // CFG target check: preserves the registers (x86 then calls ecx)
     const u64 base = L->dc->an->prog->img.base;
-    if (cs.kind == CALLEE_IMPORT) {
+    if (cs.kind == CALLEE_GUARD_DISPATCH) {
+        cs.tval = loc_val(L, AR_AX);            // CFG dispatch: the call goes to the target in rax
+    } else if (cs.kind == CALLEE_IMPORT) {
         cs.target = cs.imp->iat;
         cs.tval = tmp(L, P_LOAD, L->ptr, 2, addr_const(L, base + cs.target), L->mem);
     } else if (d->op[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && d->target != RVA_NONE) {
@@ -1058,6 +1061,15 @@ static void lift_insn(Lift* L) {
         case ZYDIS_MNEMONIC_ADD: case ZYDIS_MNEMONIC_SUB: case ZYDIS_MNEMONIC_AND: case ZYDIS_MNEMONIC_OR:
         case ZYDIS_MNEMONIC_XOR: case ZYDIS_MNEMONIC_ADC: case ZYDIS_MNEMONIC_SBB: {
             const u32 s = opsize(op[0]);
+            if ((m == ZYDIS_MNEMONIC_XOR || m == ZYDIS_MNEMONIC_SUB) && op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && op[0].reg.value == op[1].reg.value) {
+                // Zeroing idiom: 0 without reading the register (its old value may be undefined, e.g. after a call,
+                // where two reads of a sub-register would not be recognized as the same value).
+                const u32 z = cst(L, 0, s);
+                set_flags(L, FK_LOGIC, z);
+                wr(L, 0, z);
+                return;
+            }
             const u32 a = rd(L, 0), b = rd_sized(L, 1, s);
             u32 r;
             u8 fk = FK_LOGIC;

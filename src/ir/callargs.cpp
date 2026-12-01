@@ -165,7 +165,13 @@ static bool computed(PirFunc* f, u32 v, u32 depth) {
 
 // Width of the meaningful low part of a register value (through extensions and phis); 0 = no information.
 static u32 low_size(PirFunc* f, u32 v, u32 depth) {
-    if (v == NONE || pir_is_const(f, v)) return 0;
+    if (v == NONE) return 0;
+    if (pir_is_const(f, v)) {
+        // an address in the image (lea rax, [global]) or a constant wider than 32 bits needs the whole register
+        const u64 c = pir_cval(f, v);
+        if (vsz(f, v) > 4 && (c > 0xFFFFFFFFull || image_rva(&f->prog->img, c) != RVA_NONE)) return vsz(f, v);
+        return 0;
+    }
     const PirOp* d = pir_def(f, v);
     if (!d) return 0;
     switch (d->kind) {

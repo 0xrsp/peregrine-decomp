@@ -46,6 +46,7 @@ enum CsVarFlags : u8 {
     CVF_PARAM = 2,                  // declared in the header
     CVF_PREDECL = 4,                // declared by text spliced in (inlined callee bodies)
     CVF_USED = 8,                   // occurs in the output (declaration placement)
+    CVF_SLOT = 16,                  // a stack slot other variables name too (its stores are never dead)
 };
 
 struct CNode {

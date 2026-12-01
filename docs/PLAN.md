@@ -406,6 +406,10 @@ Data-oriented take on the classic pipeline (Ghidra p-code / Hex-Rays microcode /
 7. **Structuring**: region-based (dominators + post-dominators) → if / else, while / do-while / for, switch,
    break / continue, `&&` / `||` condition merging; goto only for irreducible remains. References:
    Yakdan et al., *No More Gotos* (NDSS 2015); Ghidra's block structure analysis.
+   Built (emit.cpp) over contiguous ranges of a block order (`decomp/order.cpp`): a loop-aware topological order
+   (joins after all their branches, loop bodies contiguous, a loop's exit right after its latch, compare trees and EH
+   regions kept together, else dominator-subtree first, then address order). Switches come from resolved jump tables
+   and from trees of compares of one value with constants (`switch` with shared cases, a default, fall-through).
 8. **Emit** a token stream, not a string: `Tok { u8 kind; u32 text; u32 ref; }` where `ref` points at a
    variable / function / address / PIR op. The GUI renders and hit-tests tokens (click-to-rename, highlight
    all uses, sync cursor with the listing); CLI / MCP join them to plain text.
@@ -424,8 +428,12 @@ induction step and no `continue`, `while (!c)` from `for (;;) { if (c) break; ..
 assignments and returns (short, never nested); guard clauses and else-after-jump removal; `else if` chains; dead
 stores (SSA: unused values without side effects; tree: assignments to variables nothing else reads) and unused
 variables; `p[i]` for pointers typed by prototypes or inferred from consistent element accesses (`T *`); `'c'` for
-character compares / stores; fewer gotos (a goto to a short path end becomes that statement, a single goto's tail
-moves to it, `if (c) goto L; A; L:` becomes `if (!c) { A }`, code after a jump no label reaches is dropped).
+character compares / stores; fewer gotos (one to where control goes anyway goes, one leaving the innermost loop /
+switch to right after it is a `break`, one to the end of the loop body a `continue`; a goto to a short path end
+becomes that statement (`return x`, `f(); return x`); a single goto's tail moves to it, also when the tail falls into
+a label the jump then reaches by itself, and one short statement is copied when other jumps share it;
+`if (c) goto L; A; L:` becomes `if (!c) { A }`, `if (c) { B; goto L; } A; L:` an if / else; code after a jump no label
+reaches is dropped); `if (a) { if (b) X }` becomes `if (a && b) X`.
 Declarations are then placed (`ct_place_decls`): at the defining assignment when it is the first occurrence in the
 innermost scope holding every use (`int v1 = f(x);`, `for (int i = 0; ...)`), else just before the first statement
 of that scope that uses it; at the top for escaped / array variables, values carried around a loop whose header
@@ -1732,6 +1740,18 @@ the main commands; new rows can add a `GOLDEN[]` line.
   widens a byte parameter) plus the widths callees / prototypes read for passed-on registers; stack arguments of
   unknown callees take the width of their store. The emitter no longer prints only the low part of an INSERT whose
   upper part is an inlined call (that dropped calls). deadlock.exe: `__insert(` 244 → 31, `in_r*` 218 → 185.
+- 2026-12-01 — Structuring walks a block order of its own instead of address order (`decomp/order.cpp`): most gotos
+  in real code (deadlock.exe: 1532, from 247 functions) were joins, shared tails and cold paths the compiler laid out
+  before / after their branches, not unstructurable flow. The order is topological over forward edges with loops kept
+  contiguous; ties go to the dominator subtree just entered, so the existing range-based if / loop / switch matching
+  finds single-entry regions. Compare trees of one value (MSVC's lowering of sparse switches) print as `switch`
+  (intervals between the constants decide the cases; ranges only as a few listed values). Statement-tree passes take
+  the remaining gotos: break / continue, fall-through, tail moves / short copies, if / else from `if (c) { B; goto L; }
+  A; L:`, nested ifs to `&&`. Split SEH scopes with the same handler are one `__try`; a region that is not one
+  single-entry run of blocks prints one `__try` per run (later ones "the handler above") instead of a comment marker.
+  All on `DFO_GOTO` (`--no-fold` keeps the address order). Fixed on the way: declaration placement could put a
+  declaration between an if and its else (the printer then dropped the else and its code), and dropping code after a
+  path end removed loops / blocks holding a targeted label.
 
 ## 13. Open questions
 
@@ -1748,6 +1768,28 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Structuring: block order, compare-tree switches, goto passes (2026-12-01, release, shared machine)
+
+`peregrine-cli export-pseudo-c` of every function, before (a5255fb) / after; gotos = `goto label;` statements.
+
+| Binary | Gotos | Labels | Functions with gotos | `switch` | EH "not a single-entry" markers |
+|---|---|---|---|---|---|
+| deadlock.exe x64 (761 funcs, MSVC, /guard:cf) | 1 532 → 632 | 989 → 407 | 245 → 147 | 5 → 33 | 3 → 0 |
+| ntdll.dll x64 (4 806 funcs) | 25 396 → 7 643 | 17 355 → 4 818 | 1 976 → 1 193 | 15 → 143 | 57 → 0 |
+
+deadlock.exe gotos before by shape: 863 forward skips to shared tails / joins (511 out of a nested block), 336
+backward jumps that were forward edges laid out backwards (no loop), 143 to shared return tails, 130 loop exits, 43 out
+of a `__try`, 11 into a block. After: 424 forward skips (mostly jumps out of nested ifs into a join that has several
+predecessors, e.g. `{ v = x; goto L; }` into a phi join, and range-check chains like `__crt_strtox` digit tables), 102
+multi-exit loop exits (search loops whose exits reach different code), 56 shared return tails longer than two
+statements, 19 out of a `__try`, 19 into a block, 8 backward. Every statement of the old output is still in the new one (a script
+comparing per-function statements; the differences are ternaries, merged duplicate arms and dead assignments the
+extra pass rounds remove). Whole-ntdll export time unchanged (4.8–5.1 s before, 4.5–5.1 s after, alternating runs);
+the largest function (ntdll x64 sub_1801152C4, 9 162 insns) emits in ~71–82 ms vs ~66–70 ms before (C + final IL;
+goto passes 8 ms vs 5 ms); `peregrine-tests "system dlls"` >= 1000 insns: ntdll x64 19 × 24.5 ms. Checks:
+`peregrine-tests structuring` (tests/fixtures/structure.c, x64 / x86 /O2: multi-exit loops, a short-circuit loop exit,
+a sparse switch, shared cleanup, nested conditions, mid-loop exits — no gotos, a `switch (c)` with its cases).
 
 ### Decompiler output passes + inlining (2026-12-01, release, single thread, warm cache)
 

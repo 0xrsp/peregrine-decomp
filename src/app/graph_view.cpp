@@ -31,7 +31,7 @@ static const char* gv_func_name(const Analysis* a, u32 f, char* buf, u32 cap) {
     return s ? db_func_name(&s->db, a, f, buf, cap) : an_func_name(a, f, buf, cap);
 }
 
-enum LineKind : u8 { LN_HEADER, LN_COMMENT, LN_INSN };
+enum GLineKind : u8 { LN_HEADER, LN_COMMENT, LN_INSN };
 
 namespace {
 struct GTok {
@@ -44,7 +44,7 @@ struct GLine {
     Rva rva;                    // instruction (block start for the header, commented instruction for comments)
     const char* text;
     u16 len;
-    u8 kind;                    // LineKind
+    u8 kind;                    // GLineKind
     u8 tok_count;
     u32 first_tok;
 };

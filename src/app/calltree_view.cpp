@@ -60,7 +60,6 @@ struct GNode {
     ImU32 fill, text;
 };
 
-namespace {
 struct CgLayout {
     Arena arena;
     bool valid;

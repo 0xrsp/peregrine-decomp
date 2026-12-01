@@ -182,7 +182,7 @@ TEST(test_cmds_export, "commands: exports + symbol import") {
     CHECK(m11_run(&ctx, line, &o) && has(o, "wrote BinExport2"));
     out_free(&o);
     DeleteFileA(path);
-    CHECK(m11_run(&ctx, "proto my_add \"int my_add(int a, int b)\"", &o));
+    CHECK(m11_run(&ctx, "set_proto my_add \"int my_add(int a, int b)\"", &o));
     out_free(&o);
     CHECK(m11_run(&ctx, "export-c-header", &o) && has(o, "#pragma once") && has(o, "my_add"));
     out_free(&o);

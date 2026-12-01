@@ -1781,6 +1781,25 @@ the main commands; new rows can add a `GOLDEN[]` line.
   `? -1 : 1` 0 -> 6; struct proposals replacing contradicted inferred types add 61 `gap_` lines (755 -> 816). Export
   time unchanged (1.5 s; `peregrine-tests "system dlls"` within noise). Fixture `exprs.c`, test
   `test_decomp_exprs.cpp`.
+- 2026-12-01 — **Decompiler speed without output changes** (profiled with a stack-sampling harness on a /Z7 build;
+  exports of deadlock.exe, ntdll / kernel32 x64 and x86 byte-identical before / after). With type-library prototypes
+  and interprocedural types the export runs ~3 decompiles per function (the function, callees / callers for their
+  types, callees prepared for inlining), and every nested decompiler started with an empty callee-summary table: 69 %
+  of the ntdll export was recomputing summaries (decode + stack tracking + liveness of the callees, depth 4). Summaries
+  depend on the table's state (depth cut-off, reuse of entries computed at other depths, cycles), so they are not
+  shared directly: each computation is recorded as the tree of requests it made (`decomp/calls.cpp`, a memo shared
+  with nested decompilers through `decomp_init_nested`) and replayed when every request would find the table the same
+  way (same reused values, same entries missing); else its requests are asked again one by one and the recorded
+  result taken when every answer matches (a function's requests depend only on its code and the answers so far), which
+  skips loading it. Keyed by depth and the first cookie check (`callee_of` remembers it). x64 function loads
+  (decode + flag liveness + stack tracking) depend only on the analysis, so the root decompiler caches them compactly
+  (used operands only; 64 MiB, clock eviction; the cookie-check side effect recorded per entry). Also: prototype
+  answers cached per top-level decompile (the database may change between calls), nested decompilers reuse a freed
+  one's arena / PIR / emitter state, stack tracking re-simulates only blocks whose entry state changed, pass scratch
+  arrays come from the arena, no use recount at the start of every simplify sweep, `gpr_of` is a table. Not done:
+  the 9 162-insn ntdll function is still ~150 ms (opt ~80 ms: ~29 full sweeps over ~29k ops in 10 `pir_optimize`
+  calls, twice for the re-lift; a worklist would change rewrite order), and small functions in the export can take
+  50–150 ms the first time their callees / callers are decompiled for types (the cascade itself is output).
 
 ## 13. Open questions
 
@@ -1797,6 +1816,29 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
+
+`peregrine-cli export-pseudo-c <file> --output <f>` (analysis included, ~0.2 s for ntdll), process CPU seconds,
+base a381f43 vs after; every export byte-identical.
+
+| Binary | Before | After |
+|---|---|---|
+| deadlock.exe x64 (744 exported) | 1.69–1.77 s | 0.84–1.08 s |
+| ntdll.dll x64 (4 806 funcs) | 26.0–28.1 s | 7.3–8.6 s |
+| kernel32.dll x64 | 3.06–3.73 s | 1.78–2.20 s |
+| ntdll.dll x86 (wall, one run) | 19.0 s | 6.1 s |
+| kernel32.dll x86 (wall, one run) | 3.6 s | 2.0 s |
+
+Sampled shares of the ntdll x64 export, before → after: callee summaries 69 % → 35 % (≈18 s → ≈2.6 s; real summary
+computations 34 k → 11 k, the rest replayed; 2.26 M instructions decoded for 307 k distinct before the load cache),
+function loads 39 % → 15 %, prototype lookups 8 % → 5 %, inline-body preparation 7 % → 1.5 %, `pir_optimize`
+7 % (≈1.9 s) → 17 % (≈1.2 s). Summary recordings: 1.6 M nodes (40 B) for the ntdll export, dropped between top-level
+decompiles above 2 M. `peregrine-tests "system dlls"` (one decompiler, no type cache): ntdll x64 5.3–5.6 s → 4.0–4.4 s,
+kernel32 x64 1.28–1.55 s → 1.41–1.46 s, ntdll x86 3.5 s → 2.8–3.0 s, kernel32 x86 1.43–1.52 s → 1.19–1.22 s. Largest
+single functions (cold, `pg-decomp <file> <f> --stats`, lift / ssa / opt / emit) are unchanged within noise: ntdll
+sub_1801152C4 (9 162 insns) ~150 ms (30 / 4 / 80 / 40) on a quiet machine, 220–280 ms under load; sub_18010F59C 67–88 ms;
+sub_1800FDC70 43–53 ms; kernel32 sub_1800066C0 40–55 ms. `pg-decomp ... --repeat N` decompiles N times for profiling.
 
 ### Decompiler sweep on a real binary: deadlock.exe (2026-12-01, release)
 

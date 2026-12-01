@@ -2,8 +2,13 @@
 // folding and algebraic rules, sub-register narrowing (TRUNC / INSERT / ZEXT), flag folding (a flags producer +
 // condition become one comparison), store-to-load forwarding, loads from read-only data, dead code elimination.
 #include "ir/pir.h"
+#include "decomp/decomp.h"
 #include <stdlib.h>
 #include <string.h>
+
+// Pass-local arrays come from the decompiler's arena (zeroed; dropped by restoring its mark when the pass ends): the
+// passes run many times per function, and heap allocations were a visible part of their cost.
+static Arena* scratch(PirFunc* f) { return &f->dc->arena; }
 
 // ---- inserting ops ----
 
@@ -23,10 +28,12 @@ void pir_apply_inserts(PirFunc* f) {
     if (!f->pending.count) return;
     const u32 nops = f->ops.count;
     const u32 npairs = f->pending.count / 2;
-    u32* head = (u32*)malloc(sizeof(u32) * nops);
-    u32* tail = (u32*)malloc(sizeof(u32) * nops);
-    u32* next = (u32*)malloc(sizeof(u32) * (npairs + 1));
-    if (!head || !tail || !next) { free(head); free(tail); free(next); return; }
+    Arena* A = scratch(f);
+    const u64 mark = A->used;
+    u32* head = arena_push_array<u32>(A, nops ? nops : 1);
+    u32* tail = arena_push_array<u32>(A, nops ? nops : 1);
+    u32* next = arena_push_array<u32>(A, npairs + 1);
+    if (!head || !tail || !next) { A->used = mark; return; }
     for (u32 i = 0; i < nops; ++i) head[i] = NONE;
     for (u32 p = 0; p < npairs; ++p) {
         const u32 anchor = f->pending.data[2 * p];
@@ -66,9 +73,7 @@ void pir_apply_inserts(PirFunc* f) {
     vec_free(&f->order);
     f->order = order;
     f->pending.count = 0;
-    free(head);
-    free(tail);
-    free(next);
+    A->used = mark;
 }
 
 // ---- helpers ----
@@ -1016,9 +1021,11 @@ static bool same_op(const PirFunc* f, const PirOp& a, const PirOp& b) {
 static bool cse(PirFunc* f) {
     u32 cap = 64;
     while (cap < f->ops.count * 2) cap *= 2;
-    u32* table = (u32*)malloc(sizeof(u32) * cap);
+    Arena* A = scratch(f);
+    const u64 mark = A->used;
+    u32* table = arena_push_array<u32>(A, cap);
     if (!table) return false;
-    for (u32 i = 0; i < cap; ++i) table[i] = NONE;
+    memset(table, 0xFF, sizeof(u32) * cap);
     bool changed = false;
     for (u32 r = 0; r < f->rpo.count; ++r) {
         const u32 b = f->rpo.data[r];
@@ -1042,13 +1049,15 @@ static bool cse(PirFunc* f) {
             }
         }
     }
-    free(table);
+    A->used = mark;
     return changed;
 }
 
+// PirVal.uses is not read by the rules (they get `uses` below); pir_optimize counts once at the end.
 bool pir_simplify_all(PirFunc* f) {
-    pir_count_uses(f);
-    u32* uses = (u32*)calloc(f->vals.count + 1, sizeof(u32));
+    Arena* A = scratch(f);
+    const u64 mark = A->used;
+    u32* uses = arena_push_array<u32>(A, f->vals.count + 1);
     if (!uses) return false;
     // Uses as simplify sees them: every source is resolved through same-size copies first, so a value read through
     // a copy counts each reader of the copy (a call output copied to rax, then returned and truncated, has two uses;
@@ -1074,16 +1083,18 @@ bool pir_simplify_all(PirFunc* f) {
             (void)nvals;
         }
     }
-    free(uses);
+    A->used = mark;
     pir_apply_inserts(f);
     return cse(f) || changed;
 }
 
 void pir_dce(PirFunc* f) {
     const u32 n = f->ops.count;
-    u8* live = (u8*)calloc(n + 1, 1);
-    u32* work = (u32*)malloc(sizeof(u32) * (n + 1));
-    if (!live || !work) { free(live); free(work); return; }
+    Arena* A = scratch(f);
+    const u64 mark = A->used;
+    u8* live = (u8*)arena_push(A, n + 1, 1);
+    u32* work = arena_push_array<u32>(A, n + 1);
+    if (!live || !work) { A->used = mark; return; }
     u32 nw = 0;
     for (u32 i = 0; i < n; ++i) {
         const PirOp* op = &f->ops.data[i];
@@ -1106,8 +1117,7 @@ void pir_dce(PirFunc* f) {
     }
     for (u32 i = 0; i < n; ++i)
         if (!live[i]) f->ops.data[i].flags |= OPF_DEAD;
-    free(live);
-    free(work);
+    A->used = mark;
 }
 
 void pir_optimize(PirFunc* f) {

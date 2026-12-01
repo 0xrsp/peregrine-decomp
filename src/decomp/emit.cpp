@@ -3568,8 +3568,7 @@ static bool inline_funclet(OutState* O, Rva h) {
     if (!nd) return false;
     bool ok = false;
     DecompOut fo = {};
-    if (decomp_init(nd, a, &O->dc->opt)) {
-        nd->nest = O->dc->nest + 1;
+    if (decomp_init_nested(nd, O->dc, &O->dc->opt)) {
         ok = decomp_function(nd, fn, 0, &fo);
     }
     // body = the lines between the function's opening "{" line and its closing "}" line

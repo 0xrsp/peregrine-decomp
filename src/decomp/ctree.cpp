@@ -853,7 +853,9 @@ static void p_node(Printer* p, u32 n, u32 depth, bool first) {
             p_ind(p, depth);
             p_run(p, c.e[0]);
             const u32 only = ct_first_live(t, n);
-            if ((c.flags & CSF_ONELINE) && only != NONE) {
+            const u8 ok = only != NONE ? t->nodes.data[only].kind : (u8)CS_ROOT;
+            const bool simple = ok == CS_STMT || ok == CS_RETURN || ok == CS_GOTO || ok == CS_BREAK || ok == CS_CONTINUE;
+            if ((c.flags & CSF_ONELINE) && simple && ct_next_live(t, only) == NONE) {
                 p_tok(p, DTK_SPACE, p->s_sp);
                 p_simple(p, only);
                 p_nl(p);

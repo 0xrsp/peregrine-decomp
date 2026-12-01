@@ -65,3 +65,7 @@ bool x86_decode_at(const Image* img, Rva rva, X86Ins* out);
 
 // The operand writes this GPR (explicitly or as a hidden operand).
 bool x86_writes_gpr(const X86Ins* in, u8 gpr);
+
+// Instructions that practically never occur in compiled user-mode code (I/O, segment loads, BCD, far control
+// transfers, privileged ones): decoding them suggests data, not code (gap analysis).
+bool x86_is_unusual(u16 mnemonic);

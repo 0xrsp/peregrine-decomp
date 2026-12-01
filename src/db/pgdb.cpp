@@ -328,9 +328,15 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
     }
     for (u32 i = 0; i < tmp.ops.count; ++i)
         if (tmp.ops.data[i].group > tmp.next_group) tmp.next_group = tmp.ops.data[i].group;
-    // Tags are interned: re-register their text so new tags reuse the same offsets.
-    const Vec<UserRec>& tags = tmp.tables[UT_TAG];
-    for (u32 i = 0; i < tags.count; ++i) hm_put(&tmp.pool.interned, hash64_str(db_str(&tmp, tags.data[i].sub)), tags.data[i].sub);
+    // Strings are interned: re-register the ones in use so equal edits reuse offsets (and no-op edits stay no-ops).
+    for (u32 t = 0; t < UT_COUNT; ++t) {
+        if (t == UT_FUNC || t == UT_DEFINE) continue;
+        const Vec<UserRec>& v = tmp.tables[t];
+        for (u32 i = 0; i < v.count; ++i) {
+            const u32 off = t == UT_TAG ? v.data[i].sub : v.data[i].v0;
+            if (off && off < tmp.pool.size) hm_put(&tmp.pool.interned, hash64_str(db_str(&tmp, off)), off);
+        }
+    }
 
     if (p) {
         u8 hash[32];

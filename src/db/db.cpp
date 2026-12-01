@@ -158,7 +158,7 @@ bool db_set_name(Database* db, Rva rva, const char* name, u8 src) {
     if (name && (!valid_text(name, false) || strlen(name) > 255)) return false;
     const u32 group = begin_edit(db);
     if (!name || !name[0]) return record(db, group, UT_NAME, rva, 0, false, 0, 0, src);
-    const u32 off = strpool_add(&db->pool, name);
+    const u32 off = strpool_intern(&db->pool, name);
     return off && record(db, group, UT_NAME, rva, 0, true, off, 0, src);
 }
 
@@ -166,14 +166,14 @@ bool db_set_comment(Database* db, Rva rva, u8 kind, const char* text, u8 src) {
     if (kind >= CMT_KIND_COUNT || (text && !valid_text(text, true))) return false;
     const u32 group = begin_edit(db);
     if (!text || !text[0]) return record(db, group, UT_COMMENT, rva, kind, false, 0, 0, src);
-    const u32 off = strpool_add(&db->pool, text);
+    const u32 off = strpool_intern(&db->pool, text);
     return off && record(db, group, UT_COMMENT, rva, kind, true, off, 0, src);
 }
 
 bool db_set_bookmark(Database* db, Rva rva, const char* text, u8 src) {
     if (text && !valid_text(text, true)) return false;
     const u32 group = begin_edit(db);
-    const u32 off = text && text[0] ? strpool_add(&db->pool, text) : 0;
+    const u32 off = text && text[0] ? strpool_intern(&db->pool, text) : 0;
     return record(db, group, UT_BOOKMARK, rva, 0, true, off, 0, src);
 }
 
@@ -240,7 +240,7 @@ bool db_set_proto(Database* db, Rva func, const char* proto, u8 src) {
     if (proto && !valid_text(proto, true)) return false;
     const u32 group = begin_edit(db);
     if (!proto || !proto[0]) return record(db, group, UT_PROTO, func, 0, false, 0, 0, src);
-    const u32 off = strpool_add(&db->pool, proto);
+    const u32 off = strpool_intern(&db->pool, proto);
     return off && record(db, group, UT_PROTO, func, 0, true, off, 0, src);
 }
 

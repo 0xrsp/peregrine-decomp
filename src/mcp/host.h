@@ -10,13 +10,18 @@ typedef void (*McpCtxFn)(CmdCtx* ctx, void* arg);
 
 struct McpHostCallbacks {
     void* user;
-    // Must call fn(ctx, arg) exactly once with the front end's context (any thread may call with_ctx).
+    // Calls fn(ctx, arg) once with the front end's context and returns when it is done (any thread may call
+    // with_ctx). May skip fn once mcp_host_stopping() is true (the client gets no reply).
     void (*with_ctx)(void* user, McpCtxFn fn, void* arg);
 };
 
 // Starts the listener thread. `pipe_name` (may be null) receives the UTF-8 pipe path. One host per process.
 bool mcp_host_start(const McpHostCallbacks* cb, char* pipe_name, u32 cap);
-void mcp_host_stop();                         // disconnects clients and joins the threads
+// Disconnects clients and joins the threads. A client thread may be inside with_ctx: with_ctx must not wait for
+// the thread that calls mcp_host_stop (the GUI: run queued jobs, or return without calling fn once
+// mcp_host_stopping() is true).
+void mcp_host_stop();
+bool mcp_host_stopping();
 u32 mcp_host_clients();                       // connected clients (status bar)
 
 // Bridges stdin / stdout to a host's pipe until stdin closes and every request sent was answered.

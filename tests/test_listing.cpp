@@ -154,6 +154,57 @@ TEST(test_listing_fixtures, "listing line index") {
     check_fixture("cpp_x86_o2.exe");
 }
 
+// User edits: names add labels, comments add lines, data defines become dd items; recount keeps coverage.
+TEST(test_listing_user_edits, "listing with database edits") {
+    Program p;
+    if (!open_fixture(&p, "basic_x64_o2.exe")) { CHECK(false); return; }
+    Analysis* a = (Analysis*)calloc(1, sizeof(Analysis));
+    ListingIndex* ix = (ListingIndex*)calloc(1, sizeof(ListingIndex));
+    Database db;
+    CHECK(db_init(&db));
+    CHECK(analysis_run(&p, a, nullptr) && listing_build(ix, a, nullptr));
+    const u32 before = ix->line_count;
+    // An instruction in the middle of the entry function (no label there), a data address in .rdata.
+    const Rva code = p.img.entry + 4;
+    const Segment* rdata = nullptr;
+    for (u32 i = 0; i < p.img.seg_count; ++i)
+        if (!strcmp(p.img.segs[i].name, ".rdata")) rdata = &p.img.segs[i];
+    CHECK(rdata != nullptr);
+    const Rva data = rdata ? rdata->rva + 0x40 : 0;
+    CHECK(db_set_name(&db, code, "my_label", SRC_GUI));
+    CHECK(db_set_comment(&db, code, CMT_PRE, "first line\nsecond line", SRC_GUI));
+    CHECK(db_set_comment(&db, code, CMT_EOL, "end of line", SRC_GUI));
+    CHECK(db_define(&db, data, 16, DEF_DATA, 4, SRC_GUI));
+    ix->db = &db;
+    CHECK(listing_recount(ix));
+    CHECK(ix->db_version == db.version);
+    CHECKF(ix->line_count >= before + 4, "%u lines before, %u after", before, ix->line_count);  // label + 2 comments + data row
+    check_coverage(ix);
+    const ListingFormat fmt = { false };
+    LineText t;
+    const u32 line = listing_line_of(ix, code);
+    listing_format(ix, listing_line(ix, line), &fmt, &t);
+    CHECKF(strstr(t.text, "; end of line") != nullptr, "'%s'", t.text);
+    listing_format(ix, listing_line(ix, line - 1), &fmt, &t);
+    CHECKF(strstr(t.text, "; second line") != nullptr, "'%s'", t.text);
+    listing_format(ix, listing_line(ix, line - 3), &fmt, &t);
+    CHECKF(strstr(t.text, "my_label:") != nullptr, "'%s'", t.text);
+    const Line* dl = listing_line(ix, listing_line_of(ix, data));
+    CHECK(dl && dl->kind == LK_DATA && dl->rva == data && dl->size == 16 && dl->sub == 4);
+    listing_format(ix, dl, &fmt, &t);
+    CHECKF(strstr(t.text, "dd ") != nullptr, "'%s'", t.text);
+    // Undo everything: back to the original count.
+    while (db_undo(&db)) {}
+    CHECK(listing_recount(ix));
+    CHECK(ix->line_count == before);
+    db_free(&db);
+    listing_free(ix);
+    free(ix);
+    analysis_free(a);
+    free(a);
+    program_close(&p);
+}
+
 TEST(test_listing_registers, "listing register families") {
     CHECK(listing_reg_family("rax", 3) == listing_reg_family("al", 2));
     CHECK(listing_reg_family("EAX", 3) == listing_reg_family("ax", 2));

@@ -4,6 +4,7 @@
 #include "app/session.h"
 #include "app/settings.h"
 #include "app/theme.h"
+#include "app/ui.h"
 #include "app/views.h"
 #include "arch/x86.h"
 #include "core/file.h"
@@ -118,6 +119,19 @@ static void set_title() {
         wcscpy_s(title, L"Peregrine");
     }
     SetWindowTextW(s_hwnd, title);
+}
+
+// File > Diff with...: one file, diffed against the current one.
+static void run_diff_dialog() {
+    wchar_t path[1024] = {};
+    OPENFILENAMEW ofn = { sizeof(ofn) };
+    ofn.hwndOwner = s_hwnd;
+    ofn.lpstrTitle = L"Diff with";
+    ofn.lpstrFilter = L"Executables (*.exe, *.dll, *.sys)\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr\0All files\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = ARRAY_COUNT(path);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&ofn)) views_diff_with(path);
 }
 
 static void run_open_dialog() {
@@ -349,6 +363,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     theme_load_fonts();
     io.FontDefault = g_fonts.regular;
     session_init(s_hwnd);
+    host_ui_start();            // MCP named pipe: `peregrine-cli mcp --attach` works in this session
     if (script_keys[0]) views_script(script_keys, state_out[0] ? state_out : nullptr, script_exit);
 
     // Frame pacing: vsync while there is input (and for a second after it), otherwise sleep until a message.
@@ -363,6 +378,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             last_input = timer_now();
         }
         if (quit) break;
+        if (host_ui_run_jobs()) last_input = timer_now();      // MCP requests: run, then redraw what they changed
         if (s_pending_count) {
             for (u32 i = 0; i < s_pending_count; ++i) views_open(s_pending[i]);
             s_pending_count = 0;
@@ -372,7 +388,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         // While an analysis runs, redraw ~10 times a second for the progress (the worker also posts WM_NULL when
         // it finishes). A dev key script runs at full frame rate.
         const bool scripting = views_script_running();
-        const bool busy = views_busy();
+        const bool busy = views_busy() || diff_ui_busy();
         if (!scripting && (occluded || (timer_now() - last_input > 1.0 && !busy))) {
             MsgWaitForMultipleObjectsEx(0, nullptr, occluded ? 100 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
@@ -411,11 +427,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             run_open_dialog();
             last_input = timer_now();
         }
+        if (views_take_diff_dialog()) {
+            run_diff_dialog();
+            last_input = timer_now();
+        }
     }
 
     if (IsWindow(s_hwnd)) save_placement();
     views_save_settings();
     settings_save();
+    host_ui_stop();             // before the sessions go: a client may be waiting for a job
     views_close_all();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();

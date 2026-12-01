@@ -641,8 +641,9 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   Info, several files (one Session per tab), up to 4 listing instances with own cursor + history, docking layout +
   window placement + theme + options + recent files in one ini (ImGui settings handler), File > Recent, multi-file
   open / drag & drop, status bar progress; dev script tokens for mouse / files / themes / PNG captures.
-  Not done: undo-able listing edits and comments (M3), data typing beyond pointers / strings (structs, arrays: M6),
-  hex editing (M11), rebindable keys.
+  After the dev merge (2026-12-01): the M5 graph panels and the M3 database are wired into this structure (see M3
+  and M5). Not done: data typing beyond pointers / strings / user data arrays (structs: M6), hex editing (M11),
+  rebindable keys.
 - **M3 — Database, annotations, MCP**: string pool + user tables + undo / redo log, `.pgdb` save / load,
   rename / labels / comments / bookmarks / tags, define code / data / string / undefine / create / delete
   function, re-analysis that keeps user edits, symbol tree, command table + palette, JSON reader / writer,
@@ -655,9 +656,21 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   (`AnalysisOptions`); `api/` command table (30 rows) with dual text / JSON output, paging and size caps; CLI rewritten
   on it (edits auto-save to `<file>.pgdb`); MCP server (stdio, protocol 2025-11-25 negotiated down to 2024-11-05)
   and the named-pipe host + `mcp --attach` bridge; 18 golden CLI outputs (`PG_UPDATE_GOLDEN=1` rewrites).
-  Not done: GUI wiring (rename `N`, comments `;` / `:`, palette, undo / redo keys, `mcp_host_start` from the
-  session, views on `db_name_at` / `db_format_insn`), symbol tree, caching auto tables in the `.pgdb` (re-analysis
-  on open takes milliseconds on the fixtures), manual test with Claude Code as the MCP client.
+  *GUI wiring done (2026-12-01, M2 agent)*: each `Session` has a `Database` + `CmdCtx` (source GUI; `reanalyze`
+  restarts the worker with `db_analysis_options`); `<file>.pgdb` loads on open, saves on `Ctrl+S` / close (not in
+  dev script runs), `.pgdb` files open their binary; the listing line model takes `ListingIndex.db` (user labels,
+  pre / function comment lines, EOL comments, `db` / `dw` / `dd` / `dq` rows for data defines, names from
+  `db_name_at` / `db_func_name`) and re-counts its chunks when `db->version` changes; lists, Xrefs, status bar and Go
+  to (with `ctx_names` / `db_resolve`) use the user names; keys `N`, `;`, `:`, `Ctrl+D` (+ Bookmarks panel, `Alt+0`),
+  `Ctrl+Z` / `Ctrl+Y`, `C` / `D` (cycles byte / word / dword / qword) / `A` / `U`, `P` all run command lines through
+  `cmd_run_line`; command palette (`Ctrl+Shift+P`: `cmd_at(i)` ranked by name prefix, argument form with the cursor
+  as default address, output window); the GUI hosts the MCP pipe (`app/host_ui.cpp`: client threads queue jobs, the
+  UI thread runs them between frames with source AGENT; a waiting client takes back an unstarted job once
+  `mcp_host_stopping()`, so `mcp_host_stop` never deadlocks). Verified with `peregrine-cli mcp --attach` against the
+  debug GUI: an agent `rename` + `set_comment` show in the listing and Go to finds the new name.
+  Not done: symbol tree, caching auto tables in the `.pgdb` (re-analysis on open takes milliseconds on the
+  fixtures), manual test with Claude Code as the MCP client, graph panels on user names (they still print `an_*`
+  names), `open_binary` from an agent opening a GUI tab (it opens into a hidden context while no file is open).
 - **M4 — Windows analysis depth**: own MSF / PDB reader (symbols, types into a provisional table, line info)
   + symbol path / server, x64 switch tables, gap analysis, MSVC RTTI / vtables / class hierarchy, x86 SEH +
   x64 C++ EH metadata (funclets, scope / catch tables), stack frames from unwind data + `rsp` tracking, own
@@ -671,6 +684,8 @@ land before breadth and diffing; scripting, emulator and debugger come after M12
   (`app/calltree_view.*`), shared canvas (`app/graph_canvas.*`); `Space`, `W`, `=` / `-`, `1`, `Ctrl+Shift+G` /
   `T`. Numbers in §14. Not done: CLI / MCP output of graphs (with the command table, M3), per-function saved view
   positions, node dragging / grouping, a Zydis token API for exact token colors (lexical coloring for now).
+  Re-hooked on the M2 GUI structure (2026-12-01): `PANEL_GRAPH` / `CALLGRAPH` / `CALLS` in `app/ui.h`, drawn from
+  `views_draw` with the active listing's cursor, `SCOPE_GRAPH` and the "listing, graph" scope in the hotkey table.
 - **M6 — Types**: type tables + per-ABI layout, C declaration / header parser, type archives, Win32 SDK + CRT
   type libraries from `tools/`, prototypes for imports, calling conventions, data typing in the listing
   (structs / arrays / pointers), equates / enums on operands, type manager + struct editor + stack frame editor.
@@ -1075,6 +1090,15 @@ the main commands; new rows can add a `GOLDEN[]` line.
   listing view, `Ctrl+PageDown` / `PageUp` file tabs, `Left` / `Right` token cursor (listing) / byte (hex),
   `Ctrl+B` opcode bytes. Panels for other areas (graph, decompiler) use `app/ui.h`: `ui_ses()`, `ui_nav()->cursor`,
   `ui_navigate()`, `ui_begin_panel()`, `ui_mono()`, `g_syn` colors.
+
+- 2026-12-01 — GUI commands (`hotkeys.h`: `UiCmdDesc`, `g_ui_cmds`, `UiCmdGroup`) are renamed so they don't clash
+  with the api/ command table (`CmdDesc`, `CmdGroup`); GUI edits are command lines through `cmd_run_line`, not direct
+  `db_*` calls, so validation, messages, undo groups and re-analysis are the same as in the CLI and MCP.
+- 2026-12-01 — The listing is counted without the database on the worker and re-counted on the UI thread with it
+  (on adoption and whenever `db->version` changes): a walk of all items (ntdll ~10 ms in release), no per-edit chunk
+  patching. Diff (File > Diff with...) re-opens and re-analyses both files on its own worker, so a `DiffResult`
+  never points into a session generation that re-analysis may free.
+- 2026-12-01 — Dev script runs never auto-save databases (they open fixtures next to the build); `Ctrl+S` still saves.
 
 ## 13. Open questions
 

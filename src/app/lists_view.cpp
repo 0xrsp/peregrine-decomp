@@ -316,8 +316,9 @@ static void draw_functions(Doc* d) {
     ListNav* l = &d->lists[PANEL_FUNCTIONS];
     draw_filter(PANEL_FUNCTIONS, l);
     char name[256], flags[16];
-    refresh_rows(&s_fn_rows, s_fn_filter, s->generation, a->func_count, [&](u32 f) {
-        return s_fn_filter.PassFilter(an_func_name(a, f, name, sizeof(name)));
+    // Keyed by generation and database version: renames change what the filter matches.
+    refresh_rows(&s_fn_rows, s_fn_filter, s->generation * 2654435761u + s->db.version, a->func_count, [&](u32 f) {
+        return s_fn_filter.PassFilter(db_func_name(&s->db, a, f, name, sizeof(name)));
     });
     // Follow the cursor: when it enters another function, select that one (unless the user is in this list).
     const u32 cur = an_func_containing(a, ui_nav()->cursor);
@@ -340,7 +341,7 @@ static void draw_functions(Doc* d) {
                 const Func& fn = a->funcs[f];
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                const char* fname = an_func_name(a, f, name, sizeof(name));
+                const char* fname = db_func_name(&s->db, a, f, name, sizeof(name));
                 const u32 ev = list_row(l, (u32)r, fname);
                 row_preview(fn.start);
                 if (ev & (RF_CLICK | RF_OPEN)) { ui_navigate(fn.start); d->synced_func = f; }
@@ -432,7 +433,7 @@ static void draw_xrefs(Doc* d) {
     const u32 n_to = an_xrefs_to(a, cur, &first_to);
     const u32 n_fn = fstart != RVA_NONE ? an_xrefs_to(a, fstart, &first_fn) : 0;
     const u32 n_from = an_xrefs_from(a, cur, &first_from);
-    const char* label = an_name_at(a, cur, name, sizeof(name));
+    const char* label = db_name_at(&s->db, a, cur, name, sizeof(name));
     ImGui::TextDisabled("%0*llX %s: %u to here, %u to the function, %u from here", addr_digits(s), (unsigned long long)ui_va(cur),
                         label ? label : "", n_to, n_fn, n_from);
     ListNav* l = &d->lists[PANEL_XREFS];
@@ -455,12 +456,12 @@ static void draw_xrefs(Doc* d) {
                     dir = to_fn ? "to function" : "to here";
                     addr = x->from;
                     const u32 ff = an_func_containing(a, x->from);
-                    where = ff != NONE ? an_func_name(a, ff, fname, sizeof(fname)) : "";
+                    where = ff != NONE ? db_func_name(&s->db, a, ff, fname, sizeof(fname)) : "";
                 } else {
                     x = &a->xrefs[a->xrefs_by_from[first_from + (r - n_to - n_fn)]];
                     dir = "from here";
                     addr = x->to;
-                    where = an_name_at(a, x->to, fname, sizeof(fname));
+                    where = db_name_at(&s->db, a, x->to, fname, sizeof(fname));
                     if (!where) where = "";
                 }
                 ImGui::TableNextRow();
@@ -488,6 +489,50 @@ static void draw_xrefs(Doc* d) {
     ImGui::End();
 }
 
+// Bookmarks of the database (Ctrl+D toggles one at the cursor): click / Enter goes there.
+static void draw_bookmarks(Doc* d) {
+    if (!ui_begin_panel(PANEL_BOOKMARKS)) return;
+    const Session* s = d ? d->ses : nullptr;
+    const Analysis* a = s ? s->an : nullptr;
+    if (!a) { ui_waiting_text(); ImGui::End(); return; }
+    const Vec<UserRec>& bm = s->db.tables[UT_BOOKMARK];
+    char keys[64];
+    ImGui::TextDisabled("%u bookmark%s    %s: add / remove at the cursor", bm.count, bm.count == 1 ? "" : "s",
+                        cmd_keys(CMD_BOOKMARK, keys, sizeof(keys)));
+    ListNav* l = &d->lists[PANEL_BOOKMARKS];
+    if (ImGui::BeginTable("##bookmarks", 3, LIST_TABLE)) {
+        static const char* const cols[] = { "Address", "Name", "Description" };
+        const u8 w[] = { (u8)(addr_digits(s) + 1), 24, 0 };
+        table_setup(cols, w, 3, 2);
+        ImGui::PushFont(ui_mono(), 0.0f);
+        ImGuiListClipper clip;
+        list_begin(l, bm.count, &clip);
+        char addr[24], name[256];
+        while (clip.Step()) {
+            for (int r = clip.DisplayStart; r < clip.DisplayEnd; ++r) {
+                const UserRec& b = bm.data[r];
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                snprintf(addr, sizeof(addr), "%0*llX", addr_digits(s), (unsigned long long)ui_va(b.rva));
+                const u32 ev = list_row(l, (u32)r, addr);
+                row_preview(b.rva);
+                if (ev & (RF_CLICK | RF_OPEN)) ui_navigate(b.rva);
+                const char* text = b.v0 ? db_str(&s->db, b.v0) : "";
+                if (ev & RF_COPY) ui_copy_text(addr);
+                ImGui::TableNextColumn();
+                const char* n = db_name_at(&s->db, a, b.rva, name, sizeof(name));
+                ImGui::TextUnformatted(n ? n : "");
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(text ? text : "");
+            }
+        }
+        list_end(l);
+        ImGui::PopFont();
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
 void lists_draw() {
     Doc* d = ui_doc();
     draw_segments(d);
@@ -496,4 +541,5 @@ void lists_draw() {
     draw_imports(d);
     draw_exports(d);
     draw_xrefs(d);
+    draw_bookmarks(d);
 }

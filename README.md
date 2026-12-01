@@ -87,6 +87,14 @@ is analysed in the background; the status bar shows the progress. Press `F1` for
   the one used last. Panels dock anywhere (drag their tabs); **View > Reset layout** restores the default.
 - **Themes** (**View > Theme**): Follow Windows, Light, Dark and the named schemes from ez-pc-bench (Solarized,
   Monokai, Dracula, Nord, Gruvbox, One Dark, Catppuccin, GitHub Light).
+- **Database**: renames, comments, bookmarks, defines and function edits (keys below, **Edit** menu, command
+  palette) are saved to `<file>.pgdb` on `Ctrl+S` and when the file is closed, and loaded with the file. Opening a
+  `.pgdb` opens its binary. The **Bookmarks** panel (`Alt+0`) lists the bookmarks.
+- **Agents**: the GUI hosts an MCP server on a named pipe; `peregrine-cli mcp --attach` connects an agent to the
+  open session (its pipe is shown in the Summary). Agent commands run on the UI thread between frames against the
+  current file, are marked as agent edits and can be undone with `Ctrl+Z`.
+- **Diff** (**File > Diff with...**): the current file against another one in the background; the Diff window
+  lists matched / changed / unmatched functions with an instruction diff, and clicking a match goes to it.
 - **Settings**: layout, window position, theme, view options and the recent files are saved in `peregrine.ini`
   next to the exe when that file exists (portable), else in `%APPDATA%\peregrine\peregrine.ini`.
 
@@ -150,7 +158,7 @@ is saved when the session ends. Claude Code: `claude mcp add peregrine -- peregr
 ## Keyboard shortcuts
 
 The same list is in the app under **Help > Keyboard shortcuts** (`F1`). "Listing" and "lists" mean the key works
-while that panel has focus; the lists are Functions, Strings, Xrefs, Imports, Exports and Segments. The Graph
+while that panel has focus; the lists are Functions, Strings, Xrefs, Imports, Exports, Segments and Bookmarks. The Graph
 panel is the listing's other face: every "listing" key also works there (moves go instruction by instruction and the
 graph follows the cursor). "Graphs" means the Graph and Call graph panels.
 
@@ -158,10 +166,12 @@ graph follows the cursor). "Graphs" means the Graph and Call graph panels.
 
 | Keys | Action | Where |
 |---|---|---|
-| `Ctrl+O` | Open a file | anywhere |
-| `Ctrl+W` | Close the file | anywhere |
+| `Ctrl+O` | Open files (a `.pgdb` opens its binary with that database) | anywhere |
+| `Ctrl+W` | Close the file (saves its database when changed) | anywhere |
 | `Ctrl+R` | Reload the file and analyse it again (keeps the cursor and history) | anywhere |
+| `Ctrl+S` | Save the database (`<file>.pgdb`; loaded again on open) | anywhere |
 | `Ctrl+PageDown`, `Ctrl+PageUp` | Next / previous file tab | anywhere |
+| — | Diff with another file (**File > Diff with...**) | |
 | `Alt+F4` | Exit | anywhere |
 
 ### Navigate
@@ -171,11 +181,11 @@ Jumps go into the back / forward history; moves (next section) don't.
 | Keys | Action | Where |
 |---|---|---|
 | `G`, `Ctrl+G` | Go to an address or name | anywhere |
-| `Esc` | Back | listing |
+| `Esc` | Back | listing, graph |
 | `Alt+Left` | Back | anywhere |
 | `Alt+Right`, `Ctrl+Enter` | Forward | anywhere |
 | `Ctrl+E` | Go to the entry point | anywhere |
-| `Enter`, `NumEnter` | Follow: jump to the target of the token under the token cursor, else the instruction's / pointer's target (listing); back to the listing (hex); open the selected row (lists) | listing, hex, lists |
+| `Enter`, `NumEnter` | Follow: jump to the target of the token under the token cursor, else the instruction's / pointer's target (listing); back to the listing (hex); open the selected row (lists) | listing, graph, hex, lists |
 
 **Go to** (`G`) completes as you type: part of any name (exports, imports, functions, `sub_<va>`, string labels,
 segments; case-insensitive) or part of an address lists matches, best first: exact name, prefix, start of a
@@ -187,11 +197,11 @@ cancels. A full hex address inside the image goes to that exact address unless y
 
 | Keys | Action | Where |
 |---|---|---|
-| `Up`, `Down` | Up / down one item (listing), row (lists), 16 bytes (hex) | listing, hex, lists |
-| `PageUp`, `PageDown` | Up / down one page | listing, hex, lists |
-| `Home`, `End` | Start / end of the function (listing), first / last row (lists), row start / end (hex) | listing, hex, lists |
+| `Up`, `Down` | Up / down one item (listing), row (lists), 16 bytes (hex) | listing, graph, hex, lists |
+| `PageUp`, `PageDown` | Up / down one page | listing, graph, hex, lists |
+| `Home`, `End` | Start / end of the function (listing), first / last row (lists), row start / end (hex) | listing, graph, hex, lists |
 | `Ctrl+Home`, `Ctrl+End` | First / last item (listing), first / last byte (hex) | listing, hex |
-| `Ctrl+Up`, `Ctrl+Down` | Previous / next function | listing |
+| `Ctrl+Up`, `Ctrl+Down` | Previous / next function | listing, graph |
 | `Left`, `Right` | Previous / next token on the line, highlighting all its uses (listing); one byte (hex) | listing, hex |
 
 ### Panels
@@ -207,10 +217,12 @@ cancels. A full hex address inside the image goes to that exact address unless y
 | `Alt+7`, `Shift+F7` | Segments | anywhere |
 | `Alt+8` | Summary (triage: format, sections, entropy, imports, counts, timings) | anywhere |
 | `Alt+9` | Hex | anywhere |
+| `Alt+0` | Bookmarks | anywhere |
 | `Ctrl+Shift+N` | New listing view (own cursor and history) | anywhere |
 | `Space` | Switch between the listing and the graph (control flow of the cursor's function) | listing, graph |
 | `Ctrl+Shift+G` | Call graph (callers / callees around the cursor's function) | anywhere |
 | `Ctrl+Shift+T` | Calls (caller / callee trees) | anywhere |
+| `Ctrl+Shift+P` | Command palette: every command of the CLI / MCP table, with an argument form | anywhere |
 | `Ctrl+F` | Focus the filter box of the current list (from elsewhere: the Functions filter) | anywhere |
 | `Esc` | Clear the filter | lists |
 
@@ -226,8 +238,23 @@ In a filter box: `Enter` or `Down` keeps the filter and returns to the list, `Es
 
 | Keys | Action | Where |
 |---|---|---|
-| `Ctrl+C` | Copy the line (listing: address, bytes, instruction / data, comment), the byte (hex) or the selected row (lists) | listing, hex, lists |
+| `Ctrl+C` | Copy the line (listing: address, bytes, instruction / data, comment), the byte (hex) or the selected row (lists) | listing, graph, hex, lists |
 | `Ctrl+Shift+C` | Copy the cursor address (`0x...`) | anywhere |
+| `N` | Rename the name under the token cursor, else the cursor's item (empty: back to the automatic name) | listing, graph |
+| `;` | Comment at the end of the line | listing, graph |
+| `Shift+;` (`:`) | Comment line above the item | listing, graph |
+| `Ctrl+D` | Add / remove a bookmark at the cursor | anywhere |
+| `Ctrl+Z` | Undo (edits from the GUI, the CLI and agents share one undo log) | anywhere |
+| `Ctrl+Y`, `Ctrl+Shift+Z` | Redo | anywhere |
+| `C` | Define code at the cursor | listing, graph |
+| `D` | Define data at the cursor; again: byte / word / dword / qword | listing, graph |
+| `A` | Define a string at the cursor | listing, graph |
+| `U` | Undefine the item at the cursor | listing, graph |
+| `P` | Create a function at the cursor | listing, graph |
+
+Edits go through the same command table as the CLI and MCP (`rename`, `comment`, `define`, ...): the result shows
+in the status bar, defines and function edits re-run the analysis in the background, and the tab shows `*` while
+the database has unsaved changes.
 
 ### View
 
@@ -264,9 +291,9 @@ In a filter box: `Enter` or `Down` keeps the filter and returns to the list, `Es
 | Click / double-click in the Graph | Move the cursor to that line / follow the instruction's target |
 | Double-click in the Call graph / Calls | Go to that function |
 
-While a text box has focus (Go to, filters) only these keep working: `Ctrl+O`, `Ctrl+W`, `Ctrl+R`,
-`Ctrl+PageUp` / `PageDown`, `Ctrl+G`, `Ctrl+E`, `Alt+Left`, `Alt+Right`, `Alt+1`..`Alt+9`, `Ctrl+Shift+N`,
-`Shift+F3` / `F7` / `F12`, `Ctrl+Shift+G`, `Ctrl+Shift+T`, the zoom keys and `F1`.
+While a text box has focus (Go to, filters) only these keep working: `Ctrl+O`, `Ctrl+W`, `Ctrl+R`, `Ctrl+S`,
+`Ctrl+PageUp` / `PageDown`, `Ctrl+G`, `Ctrl+E`, `Alt+Left`, `Alt+Right`, `Alt+0`..`Alt+9`, `Ctrl+Shift+N`,
+`Shift+F3` / `F7` / `F12`, `Ctrl+Shift+G`, `Ctrl+Shift+T`, `Ctrl+Shift+P`, the zoom keys and `F1`.
 
 ## Tests
 
@@ -283,14 +310,14 @@ imports, vtables, exceptions, a DLL with ordinal exports) are compiled by the bu
 precision ([docs/PLAN.md](docs/PLAN.md) §14).
 
 Dev flags for testing the GUI without a keyboard (the run never reads or changes the clipboard, ignores the real
-mouse and keyboard, doesn't take the focus, and uses no settings file unless `--ini <file>` is given):
+mouse and keyboard, doesn't take the focus, never saves databases on close, and uses no settings file unless `--ini <file>` is given):
 
 ```
 peregrine.exe file.exe --keys "G type:sub_140001050 Enter @ Alt+Left @ Ctrl+Shift+C @" --state-out state.txt --exit
 ```
 
 `--keys` takes chords as written in the tables above, `type:<text>` types into the focused box, `wait` /
-`wait:<frames>` idles, `open:<path>` opens another file, `mouse:<x>,<y>` / `click` / `dclick` / `wheel:<n>` drive
+`wait:<frames>` idles, `open:<path>` opens another file, `diff:<path>` diffs the current file with another, `mouse:<x>,<y>` / `click` / `dclick` / `wheel:<n>` drive
 the mouse (client pixels), `theme:<id>` switches the theme, `shot:<file.png>` saves a PrintWindow capture of the
 app window, and `@` writes a state line (file, cursor, line, focus, highlight, history, selections, last copy,
 hover preview, timings, slowest frame) to `--state-out`. `--theme <id>` sets the theme for one run.

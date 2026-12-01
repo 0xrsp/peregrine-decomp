@@ -457,6 +457,18 @@ static void move_token(Nav* nv, ListingIndex* ix, int dir) {
     }
 }
 
+Rva listing_view_token_target() {
+    ListingIndex* ix = nullptr;
+    Nav* nv = active_nav(&ix);
+    if (!nv || nv->token < 0) return RVA_NONE;
+    const u32 line = listing_line_of(ix, nv->cursor);
+    if (line == NONE) return RVA_NONE;
+    const ListingFormat fmt = format_opts();
+    static LineText t;
+    listing_format(ix, listing_line(ix, line), &fmt, &t);
+    return (u32)nv->token < t.tok_count ? t.toks[nv->token].ref : RVA_NONE;
+}
+
 void listing_view_command(u8 cmd) {
     ListingIndex* ix = nullptr;
     Nav* nv = active_nav(&ix);

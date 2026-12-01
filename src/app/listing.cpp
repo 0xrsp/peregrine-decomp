@@ -19,6 +19,7 @@ static constexpr u32 BYTES_SHOWN = 6;           // opcode bytes column ("+" when
 
 struct Walker {
     const ListingIndex* ix;
+    const Database* db;
     const Analysis* a;
     const Program* p;
     const Image* img;
@@ -42,6 +43,7 @@ template <class T, class Key> static u32 lower_bound(const T* arr, u32 n, Rva rv
 
 static void walker_seek(Walker* w, const ListingIndex* ix, Rva r) {
     w->ix = ix;
+    w->db = ix->db;
     w->a = ix->an;
     w->p = ix->an->prog;
     w->img = &w->p->img;
@@ -65,6 +67,28 @@ static bool import_slot_at(const Walker* w, Rva r) {
     return false;
 }
 
+// User-defined data containing r (defines never overlap), or null.
+static const UserRec* data_define_at(const Database* db, Rva r) {
+    if (!db || !db->tables[UT_DEFINE].count) return nullptr;
+    const u32 i = db_lower_bound(db, UT_DEFINE, r + 1);
+    if (i == 0) return nullptr;
+    const UserRec& d = db->tables[UT_DEFINE].data[i - 1];
+    return (d.v0 & 0xFF) == DEF_DATA && r - d.rva < d.v1 ? &d : nullptr;
+}
+
+// First record of a user table starting after r (RVA_NONE if none).
+static Rva next_user(const Database* db, u8 table, Rva r) {
+    const u32 i = db_lower_bound(db, table, r + 1);
+    return i < db->tables[table].count ? db->tables[table].data[i].rva : RVA_NONE;
+}
+
+static u32 comment_lines(const char* text) {
+    if (!text || !text[0]) return 0;
+    u32 n = 1;
+    for (const char* p = text; *p && n < LISTING_COMMENT_LINES; ++p) n += *p == '\n' && p[1];
+    return n;
+}
+
 static Item next_item(Walker* w, const ListingRange* rg, Rva r) {
     walker_advance(w, r);
     const Analysis* a = w->a;
@@ -80,6 +104,15 @@ static Item next_item(Walker* w, const ListingRange* rg, Rva r) {
         if (bytes > avail) bytes = avail;
         return { LK_STRING, (u32)bytes };
     }
+    if (const UserRec* d = data_define_at(w->db, r)) {         // rows of user-defined data
+        const u32 elem = (d->v0 >> 8) & 0xFF ? (d->v0 >> 8) & 0xFF : 1;
+        const u32 row = elem >= 8 ? 8 : 16;
+        u64 size = (u64)d->rva + d->v1 - r;
+        const u32 in_row = row - (r - d->rva) % row;
+        if (size > in_row) size = in_row;
+        if (size > avail) size = avail;
+        return { LK_DATA, (u32)(size ? size : 1) };
+    }
     const bool init = r < rg->init_end;
     // The item ends before the next thing that starts an item of its own.
     u64 limit = rg->end;
@@ -93,6 +126,13 @@ static Item next_item(Walker* w, const ListingRange* rg, Rva r) {
     while (sy < w->p->sym_count && w->p->syms[sy].rva <= r) ++sy;
     if (sy < w->p->sym_count && w->p->syms[sy].rva < limit) limit = w->p->syms[sy].rva;
     if (limit > (u64)r + RUN_CAP) limit = (u64)r + RUN_CAP;
+    if (w->db) {        // user names, comments and defines start items of their own
+        static const u8 tables[] = { UT_NAME, UT_COMMENT, UT_DEFINE };
+        for (u8 t : tables) {
+            const Rva n = next_user(w->db, t, r);
+            if (n != RVA_NONE && n < limit) limit = n;
+        }
+    }
 
     const u32 ps = w->ix->ptr_size;
     if (init && (u64)r + ps <= limit && !(a->bytes[r] & BF_CODE_TAIL)) {
@@ -145,15 +185,29 @@ static u32 item_lines(const Walker* w, const ListingRange* rg, Rva r, Item it, L
         if (!seg_start) emit(LK_BLANK, 0);
         emit(LK_RULE, 0);
     }
+    const Database* db = w->db;
+    if (func && db) {
+        const u32 k = comment_lines(db_comment_at(db, r, CMT_FUNC));
+        for (u32 i = 0; i < k; ++i) emit(LK_COMMENT, (u8)(0x80 | i));
+    }
     const bool sym = w->sym < w->p->sym_count && w->p->syms[w->sym].rva == r;
-    if (func || (bf & BF_XREF_TO) || sym) {
+    if (func || (bf & BF_XREF_TO) || sym || (db && db_user_name(db, r))) {
         emit(LK_LABEL, 0);
         u32 first;
         const u32 nx = an_xrefs_to(a, r, &first);
         for (u32 i = 0; i < nx && i < LISTING_XREF_LINES; ++i) emit(LK_XREF, (u8)i);
         if (nx > LISTING_XREF_LINES) emit(LK_XREF_MORE, 0);
     }
-    emit(it.kind, 0);
+    if (db) {
+        const u32 k = comment_lines(db_comment_at(db, r, CMT_PRE));
+        for (u32 i = 0; i < k; ++i) emit(LK_COMMENT, (u8)i);
+    }
+    u8 sub = 0;
+    if (it.kind == LK_DATA) {
+        const UserRec* d = data_define_at(db, r);
+        sub = d && (d->v0 >> 8) & 0xFF ? (u8)((d->v0 >> 8) & 0xFF) : 1;
+    }
+    emit(it.kind, sub);
     if (it.kind == LK_INSN && ends_flow(a->insns[w->insn].flow)) emit(LK_BLANK, 1);
     return n;
 }
@@ -162,7 +216,7 @@ static u8 item_class(const Analysis* a, Rva r, u8 kind) {
     switch (kind) {
         case LK_INSN: return BC_CODE;
         case LK_STRING: return BC_STRING;
-        case LK_PTR: case LK_IMPORT: return BC_DATA;
+        case LK_PTR: case LK_IMPORT: case LK_DATA: return BC_DATA;
         case LK_UNINIT: return BC_UNINIT;
         default: return (a->bytes[r] & (BF_XREF_TO | BF_DATA)) ? BC_DATA : BC_UNEXPLORED;
     }
@@ -268,6 +322,51 @@ static void build_entropy(ListingIndex* ix, const Image* img) {
     finish_bin();
 }
 
+// Walks every item of every range: chunks (~LISTING_CHUNK_LINES lines each), line and item counts, and with
+// `counts` the byte classes per overview bin. Replaces ix->chunks.
+static bool walk_chunks(ListingIndex* ix, u32* counts, const std::atomic<bool>* cancel) {
+    const Analysis* a = ix->an;
+    Vec<ListingChunk> chunks = {};
+    u64 total = 0;
+    u32 items = 0;
+    bool ok = true;
+    if (counts) memset(ix->class_bytes, 0, sizeof(ix->class_bytes));
+    for (u32 ri = 0; ri < ix->range_count && ok; ++ri) {
+        const ListingRange& rg = ix->ranges[ri];
+        Walker w;
+        walker_seek(&w, ix, rg.start);
+        ListingChunk cur = { rg.start, (u32)total, 0, ri };
+        for (Rva r = rg.start; r < rg.end;) {
+            const Item it = next_item(&w, &rg, r);
+            const u32 n = item_lines(&w, &rg, r, it, nullptr);
+            if (cur.line_count >= LISTING_CHUNK_LINES) {
+                if (!vec_push(&chunks, cur)) { ok = false; break; }
+                cur = { r, (u32)total, 0, ri };
+            }
+            cur.line_count += n;
+            total += n;
+            ++items;
+            if (counts) {
+                const u8 cls = item_class(a, r, it.kind);
+                ix->class_bytes[cls] += it.size;
+                add_class(ix, counts, ix->range_offset[ri] + (r - rg.start), it.size, cls);
+            }
+            r += it.size;
+            if (total > 0xF0000000ull) { ok = false; break; }      // > 4 G lines: not a real binary
+        }
+        if (ok && cur.line_count && !vec_push(&chunks, cur)) ok = false;
+        if (cancel && cancel->load(std::memory_order_relaxed)) ok = false;
+    }
+    if (!ok) { vec_free(&chunks); return false; }
+    free(ix->chunks);
+    ix->chunks = chunks.data;
+    ix->chunk_count = chunks.count;
+    ix->line_count = (u32)total;
+    ix->item_count = items;
+    for (u32 i = 0; i < LISTING_CACHE; ++i) ix->cache[i].chunk = NONE;
+    return true;
+}
+
 bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>* cancel) {
     *ix = {};
     ix->an = a;
@@ -290,43 +389,7 @@ bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>*
     for (u32 i = 0; i < img->seg_count; ++i) ix->seg_entropy[i] = -1.0f;
     for (u32 i = 0; i < LISTING_CACHE; ++i) ix->cache[i].chunk = NONE;
 
-    Vec<ListingChunk> chunks = {};
-    u64 total = 0;
-    bool ok = true;
-    for (u32 ri = 0; ri < ix->range_count && ok; ++ri) {
-        const ListingRange& rg = ix->ranges[ri];
-        Walker w;
-        walker_seek(&w, ix, rg.start);
-        ListingChunk cur = { rg.start, (u32)total, 0, ri };
-        for (Rva r = rg.start; r < rg.end;) {
-            const Item it = next_item(&w, &rg, r);
-            const u32 n = item_lines(&w, &rg, r, it, nullptr);
-            if (cur.line_count >= LISTING_CHUNK_LINES) {
-                if (!vec_push(&chunks, cur)) { ok = false; break; }
-                cur = { r, (u32)total, 0, ri };
-            }
-            cur.line_count += n;
-            total += n;
-            ++ix->item_count;
-            const u8 cls = item_class(a, r, it.kind);
-            ix->class_bytes[cls] += it.size;
-            add_class(ix, counts, ix->range_offset[ri] + (r - rg.start), it.size, cls);
-            r += it.size;
-            if (total > 0xF0000000ull) { ok = false; break; }      // > 4 G lines: not a real binary
-        }
-        if (ok && cur.line_count && !vec_push(&chunks, cur)) ok = false;
-        if (cancel && cancel->load(std::memory_order_relaxed)) ok = false;
-    }
-    if (ok) {
-        ix->chunks = arena_push_array<ListingChunk>(&ix->arena, chunks.count ? chunks.count : 1);
-        if (!ix->chunks) ok = false;
-        else {
-            if (chunks.count) memcpy(ix->chunks, chunks.data, chunks.count * sizeof(ListingChunk));
-            ix->chunk_count = chunks.count;
-            ix->line_count = (u32)total;
-        }
-    }
-    vec_free(&chunks);
+    bool ok = walk_chunks(ix, counts, cancel);
     if (ok) {
         // Dominant class per bin; ties go to the more specific class (code > string > data > unexplored).
         static const u8 prio[BC_COUNT] = { BC_CODE, BC_STRING, BC_DATA, BC_UNEXPLORED, BC_UNINIT };
@@ -347,8 +410,15 @@ bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>*
 }
 
 void listing_free(ListingIndex* ix) {
+    free(ix->chunks);
     arena_free(&ix->arena);
     *ix = {};
+}
+
+bool listing_recount(ListingIndex* ix) {
+    if (!ix->an || !ix->cache) return false;
+    ix->db_version = ix->db ? ix->db->version : 0;
+    return walk_chunks(ix, nullptr, nullptr);
 }
 
 // ---- lookups ---------------------------------------------------------------------------------------
@@ -474,7 +544,7 @@ const char* byte_class_name(u8 cls) {
 }
 
 const char* listing_name_at(const ListingIndex* ix, Rva rva, char* buf, u32 cap) {
-    return an_name_at(ix->an, rva, buf, cap);
+    return ix->db ? db_name_at(ix->db, ix->an, rva, buf, cap) : an_name_at(ix->an, rva, buf, cap);
 }
 
 // ---- registers -------------------------------------------------------------------------------------
@@ -568,7 +638,12 @@ static void pad_to(LineText* t, u32 col) {
 
 static constexpr u8 RAW = 0xFF;      // text without a token (spaces)
 
+static const char* func_name_of(const ListingIndex* ix, u32 f, char* buf, u32 cap) {
+    return ix->db ? db_func_name(ix->db, ix->an, f, buf, cap) : an_func_name(ix->an, f, buf, cap);
+}
+
 struct Captured {               // names the formatter printed for addresses (one instruction prints few)
+    const ListingIndex* ix;
     const Analysis* a;
     const char* name[4];
     Rva rva[4];
@@ -580,7 +655,7 @@ static const char* capture_symbolize(void* user, u64 va) {
     Captured* c = (Captured*)user;
     const Rva rva = image_rva(&c->a->prog->img, va);
     if (rva == RVA_NONE || c->n >= 4) return nullptr;
-    const char* name = an_name_at(c->a, rva, c->buf[c->n], sizeof(c->buf[0]));
+    const char* name = listing_name_at(c->ix, rva, c->buf[c->n], sizeof(c->buf[0]));
     if (!name) return nullptr;
     c->name[c->n] = name;
     c->rva[c->n] = rva;
@@ -716,7 +791,7 @@ static void put_location(LineText* t, const ListingIndex* ix, Rva rva) {
     char name[256], text[300];
     const u32 f = an_func_containing(a, rva);
     if (f != NONE) {
-        const char* fn = an_func_name(a, f, name, sizeof(name));
+        const char* fn = func_name_of(ix, f, name, sizeof(name));
         const Rva start = a->funcs[f].start;
         if (rva == start) snprintf(text, sizeof(text), "%s", fn);
         else if (rva > start) snprintf(text, sizeof(text), "%s+%X", fn, rva - start);
@@ -724,7 +799,7 @@ static void put_location(LineText* t, const ListingIndex* ix, Rva rva) {
         put(t, text, (u32)strlen(text), TK_NAME, rva);
         return;
     }
-    if (const char* n = an_name_at(a, rva, name, sizeof(name))) {
+    if (const char* n = listing_name_at(ix, rva, name, sizeof(name))) {
         put(t, n, (u32)strlen(n), TK_NAME, rva);
         return;
     }
@@ -768,11 +843,12 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
         }
         case LK_LABEL: {
             pad_to(t, t->body_col);
-            const char* n = an_name_at(a, r, name, sizeof(name));
+            const char* n = listing_name_at(ix, r, name, sizeof(name));
             if (!n) { snprintf(name, sizeof(name), "loc_%llX", (unsigned long long)(img->base + r)); n = name; }
             const bool func = (a->bytes[r] & BF_FUNC_START) != 0;
             const Symbol* sym = program_symbol_at(p, r);
-            const u8 kind = func ? TK_FUNC : sym && sym->kind == SYM_IMPORT ? TK_IMPORT : sym ? TK_FUNC : TK_LABEL;
+            const u8 kind = func ? TK_FUNC : sym && sym->kind == SYM_IMPORT ? TK_IMPORT : sym ? TK_FUNC
+                          : ix->db && db_user_name(ix->db, r) ? TK_FUNC : TK_LABEL;
             put(t, n, (u32)strlen(n), kind, r);
             put(t, ":", 1, TK_PUNCT);
             u32 first;
@@ -800,6 +876,25 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
             put_location(t, ix, x.from);
             return;
         }
+        case LK_COMMENT: {
+            const char* c = ix->db ? db_comment_at(ix->db, r, (line->sub & 0x80) ? CMT_FUNC : CMT_PRE) : nullptr;
+            const u32 want = line->sub & 0x7F;
+            for (u32 i = 0; c && i < want; ++i) {       // the line-th line of the comment
+                c = strchr(c, '\n');
+                if (c) ++c;
+            }
+            if (!c) return;
+            const char* e = strchr(c, '\n');
+            u32 len = e ? (u32)(e - c) : (u32)strlen(c);
+            if (want + 1 == LISTING_COMMENT_LINES && e && e[1]) len = (u32)strlen(c);     // the rest on the last line
+            pad_to(t, (line->sub & 0x80) ? t->body_col : item_col);
+            put(t, "; ", 2, TK_COMMENT);
+            for (u32 i = 0; i < len && t->len + 2 < LINE_TEXT_MAX; ++i) {      // newlines folded into the last line
+                const char ch = c[i] == '\n' || c[i] == '\r' ? ' ' : c[i];
+                put(t, &ch, 1, TK_COMMENT);
+            }
+            return;
+        }
         case LK_XREF_MORE: {
             u32 first;
             const u32 nx = an_xrefs_to(a, r, &first);
@@ -822,6 +917,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
             const u32 i = an_insn_at(a, r);
             const u8 flow = i != NONE ? a->insns[i].flow : FLOW_NONE;
             Captured cap;
+            cap.ix = ix;
             cap.a = a;
             cap.n = 0;
             const u32 left = img->mem_size - r;
@@ -837,7 +933,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
                     putf(t, TK_STRING, target, "%s\"%s\"", a->strings[s].enc == STR_UTF16 ? "L" : "", buf);
                 }
             }
-            return;
+            break;
         }
         case LK_STRING: {
             const u32 s = an_string_at(a, r);
@@ -849,7 +945,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
                 put(t, ", ", 2, TK_PUNCT);
                 put(t, "0", 1, TK_NUM);
             }
-            return;
+            break;
         }
         case LK_PTR: {
             u64 v = 0;
@@ -858,7 +954,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
             put(t, dx, 2, TK_KEYWORD);
             put(t, " ", 1, RAW);
             const Rva target = image_rva(img, v);
-            const char* n = target != RVA_NONE ? an_name_at(a, target, name, sizeof(name)) : nullptr;
+            const char* n = target != RVA_NONE ? listing_name_at(ix, target, name, sizeof(name)) : nullptr;
             if (n) {
                 put(t, "offset", 6, TK_KEYWORD);
                 put(t, " ", 1, RAW);
@@ -866,7 +962,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
             } else {
                 putf(t, TK_NUM, target, "0x%llX", (unsigned long long)v);
             }
-            return;
+            break;
         }
         case LK_IMPORT: {
             put(t, dx, 2, TK_KEYWORD);
@@ -882,7 +978,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
                 if (im.delayed) put(t, " (delay-load)", 13, TK_COMMENT);
                 break;
             }
-            return;
+            break;
         }
         case LK_BYTES: {
             put(t, "db", 2, TK_KEYWORD);
@@ -899,7 +995,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
             pad_to(t, comment_col);
             put(t, "; ", 2, TK_COMMENT);
             put(t, ascii, na, TK_COMMENT);
-            return;
+            break;
         }
         case LK_DUP:
             put(t, "db", 2, TK_KEYWORD);
@@ -910,7 +1006,7 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
             put(t, "(", 1, TK_PUNCT);
             putf(t, TK_NUM, RVA_NONE, "0x%02X", r < img->mem_size ? img->mem[r] : 0);
             put(t, ")", 1, TK_PUNCT);
-            return;
+            break;
         case LK_UNINIT:
             put(t, "db", 2, TK_KEYWORD);
             put(t, " ", 1, RAW);
@@ -918,7 +1014,36 @@ void listing_format(ListingIndex* ix, const Line* line, const ListingFormat* fmt
             put(t, " ", 1, RAW);
             put(t, "dup", 3, TK_KEYWORD);
             put(t, "(?)", 3, TK_PUNCT);
-            return;
-        default: return;
+            break;
+        case LK_DATA: {
+            const u32 elem = line->sub == 2 || line->sub == 4 || line->sub == 8 ? line->sub : 1;
+            static const char* const dir[9] = { "db", "db", "dw", "db", "dd", "db", "db", "db", "dq" };
+            put(t, dir[elem], 2, TK_KEYWORD);
+            put(t, " ", 1, RAW);
+            for (u32 off = 0; off + elem <= line->size && r + off + elem <= img->mem_size; off += elem) {
+                u64 v = 0;
+                memcpy(&v, img->mem + r + off, elem);
+                if (off) put(t, ", ", 2, TK_PUNCT);
+                const Rva target = elem == ix->ptr_size ? image_rva(img, v) : RVA_NONE;
+                const char* n = target != RVA_NONE ? listing_name_at(ix, target, name, sizeof(name)) : nullptr;
+                if (n) {
+                    put(t, "offset", 6, TK_KEYWORD);
+                    put(t, " ", 1, RAW);
+                    put(t, n, (u32)strlen(n), name_kind(a, target), target);
+                } else {
+                    putf(t, TK_NUM, RVA_NONE, "0x%0*llX", (int)elem * 2, (unsigned long long)v);
+                }
+            }
+            break;
+        }
+        default: break;
+    }
+    // The user's end-of-line comment.
+    if (const char* c = ix->db ? db_comment_at(ix->db, r, CMT_EOL) : nullptr) {
+        pad_to(t, t->len < comment_col ? comment_col : t->len + 2);
+        put(t, "; ", 2, TK_COMMENT);
+        u32 len = (u32)strlen(c);
+        if (const char* e = strchr(c, '\n')) len = (u32)(e - c);
+        put(t, c, len, TK_COMMENT);
     }
 }

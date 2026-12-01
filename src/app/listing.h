@@ -10,18 +10,25 @@
 // line — costs two binary searches plus at most one chunk walk, for any binary size.
 //
 // The same walk fills the overview bins (byte class + entropy per bin over all segments) and per-segment entropy.
+//
+// User edits (db/db.h): with ListingIndex.db set, user names add labels, pre / function comments add comment lines,
+// data defines become `db` / `dw` / `dd` / `dq` items, and names come from the database. The worker builds without
+// the database; the UI thread then calls listing_recount whenever db->version changed (a walk, no bins).
 #include "analysis/analysis.h"
+#include "db/db.h"
 #include <atomic>
 
-enum LineKind : u8 {
+enum ListingLineKind : u8 {
     LK_SEGMENT,             // "; segment .text ..." (first item of a segment)
     LK_BLANK,
     LK_RULE,                // function separator (drawn as a rule)
     LK_LABEL,               // "sub_xxx:" — the item's name
     LK_XREF,                // one reference to the item (Line.sub = index among the item's xrefs)
     LK_XREF_MORE,           // "; ... N more"
+    LK_COMMENT,             // a user comment line above the item (sub: line index, | 0x80 = function comment)
     // Item lines: one per item, the line a cursor sits on.
     LK_INSN, LK_STRING, LK_PTR, LK_IMPORT, LK_BYTES, LK_DUP, LK_UNINIT,
+    LK_DATA,                // user-defined data (sub: element size 1 / 2 / 4 / 8)
     LK_COUNT
 };
 inline bool lk_is_item(u8 kind) { return kind >= LK_INSN; }
@@ -29,8 +36,8 @@ inline bool lk_is_item(u8 kind) { return kind >= LK_INSN; }
 struct Line {
     Rva rva;                // the item's start
     u32 size;               // the item's size in bytes
-    u8 kind;                // LineKind
-    u8 sub;                 // LK_XREF: xref index; others 0
+    u8 kind;                // ListingLineKind
+    u8 sub;                 // LK_XREF: xref index; LK_COMMENT: line; LK_DATA: element size; others 0
     u16 pad;
 };
 
@@ -48,7 +55,8 @@ struct ListingChunk {
 };
 
 constexpr u32 LISTING_CHUNK_LINES = 256;
-constexpr u32 LISTING_ITEM_MAX_LINES = 12;
+constexpr u32 LISTING_ITEM_MAX_LINES = 24;
+constexpr u32 LISTING_COMMENT_LINES = 4;        // lines shown of a multi-line pre / function comment
 constexpr u32 LISTING_CHUNK_MAX = LISTING_CHUNK_LINES + LISTING_ITEM_MAX_LINES;
 constexpr u32 LISTING_CACHE = 16;
 constexpr u32 LISTING_XREF_LINES = 3;           // xref lines under a label before "... N more"
@@ -68,9 +76,11 @@ struct ListingCacheEntry {
 
 struct ListingIndex {
     const Analysis* an;
+    const Database* db;     // user edits (UI thread), null while building on the worker
+    u32 db_version;         // db->version the chunks were counted with
     Arena arena;
     ListingRange* ranges; u32 range_count;
-    ListingChunk* chunks; u32 chunk_count;
+    ListingChunk* chunks; u32 chunk_count;      // malloc'd (recounts replace it)
     u32 line_count;
     u32 ptr_size;
     u32 addr_digits;        // 8 or 16 hex digits for addresses
@@ -88,6 +98,8 @@ struct ListingIndex {
 // Builds the index for analysis `a`. False when cancelled or out of memory (the index is then freed).
 bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>* cancel);
 void listing_free(ListingIndex* ix);
+// Re-counts the lines with ix->db (after user edits); keeps the overview data. False when out of memory.
+bool listing_recount(ListingIndex* ix);
 
 const Line* listing_line(ListingIndex* ix, u32 line);      // null past the end
 // Item line of the item containing `rva` (or the next item when rva is outside every segment); NONE if empty.

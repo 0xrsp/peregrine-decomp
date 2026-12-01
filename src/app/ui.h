@@ -80,6 +80,7 @@ struct Ui {
     bool capture_copies;                // dev scripts: copies go to `captured_copy`, never the clipboard
     char captured_copy[512];
     char hover[160];                    // dev: what the last hover preview showed
+    bool scripted;                      // dev key script run: no automatic saves of databases
 };
 extern Ui g_ui;
 
@@ -100,10 +101,34 @@ bool ui_begin_panel(u8 panel, bool* open = nullptr);
 void ui_waiting_text();
 ImFont* ui_mono();
 
+// ---- edits and commands (edit_ui.cpp) ----
+// Runs one command-table line ("rename 0x140001000 main") on the current session; the first output line (or the
+// error) goes to the status bar. False on error.
+bool ui_run(const char* fmt, ...);
+void ui_status(const char* fmt, ...);   // status bar message for a few seconds
+const char* ui_status_text();           // current message or ""
+void ui_quote(const char* in, char* out, u32 cap);     // "..." with \" and \\ escapes, for command lines
+void edit_ui_command(u8 cmd);           // rename / comments / bookmark / undo / redo / define / create function / palette
+void edit_ui_draw();                    // their popups, the palette and the command output window
+const char* edit_ui_state();            // dev: open popup ("rename", "comment", "palette", ...) or "-"
+// ---- MCP named-pipe host (host_ui.cpp): agents run commands in this GUI's session ----
+void host_ui_start();
+void host_ui_stop();
+u32 host_ui_run_jobs();                 // between frames: runs queued MCP requests on the UI thread (returns how many)
+const char* host_ui_pipe();             // pipe path or ""
+u32 host_ui_requests();                 // requests run so far
+// ---- diff (diff_ui.cpp) ----
+void diff_ui_start(const wchar_t* other_path);     // diff the current file with another one (worker), show the panel
+void diff_ui_draw();
+bool diff_ui_busy();
+const char* diff_ui_state();            // dev: "matches=N ..." or "-"
+void diff_ui_close();                   // frees the diff (shutdown)
+
 // ---- panels (one file each) ----
 void listing_view_draw(u32 instance);
 void listing_view_command(u8 cmd);      // movement / follow / copy in the focused listing
 void listing_preview_tooltip(Rva rva);  // hover preview of a target: its first listing lines
+Rva listing_view_token_target();        // what the token under the active listing's token cursor names, or RVA_NONE
 void hex_view_draw();
 void hex_view_command(u8 cmd);
 void summary_view_draw();

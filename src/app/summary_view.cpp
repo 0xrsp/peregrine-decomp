@@ -185,6 +185,21 @@ void summary_view_draw() {
     }
     theme_group_end();
 
+    theme_group_begin("Database");
+    {
+        const Database* db = &s->db;
+        u32 per_src[SRC_COUNT] = {};
+        for (u32 i = 0; i < db->undo_pos; ++i) ++per_src[db->ops.data[i].source < SRC_COUNT ? db->ops.data[i].source : 0];
+        kv("File", "%s%s", s->ctx.db_path, db->dirty ? "  (unsaved changes)" : "");
+        kv("Edits", "%u (GUI %u, CLI %u, agents %u), %u to redo", db->undo_pos, per_src[SRC_GUI], per_src[SRC_CLI], per_src[SRC_AGENT],
+           db->ops.count - db->undo_pos);
+        kv("User data", "%u names, %u comments, %u bookmarks, %u defines, %u function edits", db->tables[UT_NAME].count,
+           db->tables[UT_COMMENT].count, db->tables[UT_BOOKMARK].count, db->tables[UT_DEFINE].count, db->tables[UT_FUNC].count);
+        if (db->warning[0]) kv("Warning", "%s", db->warning);
+        if (host_ui_pipe()[0]) kv("MCP pipe", "%s  (peregrine-cli mcp --attach)", host_ui_pipe());
+    }
+    theme_group_end();
+
     theme_group_begin("Timings");
     kv("Load", "%.1f ms", p->load_ms);
     if (a && s->gen) {

@@ -11,6 +11,7 @@ struct DiffView {
     FuncDiff fd;
     bool only_changed;
     char filter[128];
+    bool clicked;                 // a match was clicked (diff_view_take_click)
 };
 
 static DiffView s_dv = { nullptr, NONE, NONE };
@@ -61,7 +62,7 @@ static void draw_matches(const DiffResult* r) {
             ImGui::TableNextColumn();
             char label[300];
             snprintf(label, sizeof(label), "%s##m%u", an_func_name(r->a, m.a, na, sizeof(na)), i);
-            if (ImGui::Selectable(label, s_dv.selected == i, ImGuiSelectableFlags_SpanAllColumns)) s_dv.selected = i;
+            if (ImGui::Selectable(label, s_dv.selected == i, ImGuiSelectableFlags_SpanAllColumns)) { s_dv.selected = i; s_dv.clicked = true; }
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(an_func_name(r->b, m.b, nb, sizeof(nb)));
             ImGui::TableNextColumn();
@@ -180,4 +181,18 @@ void diff_view_draw(const DiffResult* r, ImFont* mono, bool* open) {
     if (ImGui::BeginChild("##funcdiff")) draw_func_diff(r, mono);
     ImGui::EndChild();
     ImGui::End();
+}
+
+bool diff_view_take_click(u32* match) {
+    if (!s_dv.clicked || s_dv.selected == NONE) return false;
+    s_dv.clicked = false;
+    *match = s_dv.selected;
+    return true;
+}
+
+void diff_view_reset() {
+    func_diff_free(&s_dv.fd);
+    s_dv.r = nullptr;
+    s_dv.selected = s_dv.diffed = NONE;
+    s_dv.clicked = false;
 }

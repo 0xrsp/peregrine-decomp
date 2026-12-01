@@ -1,5 +1,6 @@
 #include "app/views.h"
 #include "app/calltree_view.h"
+#include "mcp/host.h"
 #include "app/goto_ui.h"
 #include "app/graph_canvas.h"
 #include "app/graph_view.h"
@@ -20,6 +21,7 @@ Ui g_ui;
 static char s_error[700];
 static bool s_error_popup;
 static bool s_open_dialog;
+static bool s_diff_dialog;
 static bool s_title_dirty;
 static bool s_layout_built;
 static bool s_show_demo;
@@ -171,8 +173,21 @@ static void set_current(u32 i) {
     g_ui.select_tab = true;
 }
 
+// Saves a changed database next to its file (not in dev script runs, which must not leave files behind).
+static void save_doc(Doc* d, bool quiet) {
+    Session* s = d->ses;
+    if (!s->loaded) return;
+    char err[300];
+    if (session_save(s, err, sizeof(err))) {
+        if (!quiet) ui_status("Saved %s", s->ctx.db_path);
+    } else {
+        ui_status("Can't save %s: %s", s->ctx.db_path, err);
+    }
+}
+
 static void close_doc(u32 i) {
     if (i >= g_ui.doc_count) return;
+    if (!g_ui.scripted && g_ui.docs[i]->ses->loaded && g_ui.docs[i]->ses->db.dirty) save_doc(g_ui.docs[i], true);
     doc_destroy(g_ui.docs[i]);
     memmove(&g_ui.docs[i], &g_ui.docs[i + 1], (g_ui.doc_count - i - 1) * sizeof(Doc*));
     --g_ui.doc_count;
@@ -182,6 +197,7 @@ static void close_doc(u32 i) {
 }
 
 void views_close_all() {
+    diff_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);
 }
 
@@ -196,6 +212,17 @@ bool views_open(const wchar_t* path) {
     if (!n || n >= ARRAY_COUNT(full)) wcsncpy_s(full, path, _TRUNCATE);
     char path8[1024];
     utf8_from_wide(path8, sizeof(path8), full);
+    // A .pgdb opens its input binary with that database.
+    char db8[1024] = {};
+    const size_t plen = strlen(path8);
+    if (plen > 5 && !_stricmp(path8 + plen - 5, ".pgdb")) {
+        strncpy_s(db8, path8, _TRUNCATE);
+        if (!db_peek_input(db8, path8, sizeof(path8))) {
+            open_error(db8, "Not a readable .pgdb file.");
+            return false;
+        }
+        wide_from_utf8(full, ARRAY_COUNT(full), path8);
+    }
     // Already open: switch to it.
     for (u32 i = 0; i < g_ui.doc_count; ++i)
         if (!_stricmp(g_ui.docs[i]->ses->prog.path, path8)) {
@@ -216,7 +243,7 @@ bool views_open(const wchar_t* path) {
     }
     d->ses = s;
     char err[256];
-    if (!session_open(s, full, err, sizeof(err))) {
+    if (!session_open(s, full, db8[0] ? db8 : nullptr, err, sizeof(err))) {
         doc_destroy(d);
         open_error(path8, err);
         settings_remove_recent(path8);
@@ -230,6 +257,8 @@ bool views_open(const wchar_t* path) {
     set_current(g_ui.doc_count - 1);
     s_title_dirty = true;
     settings_add_recent(s->prog.path);
+    if (s->db.warning[0]) ui_status("%s", s->db.warning);
+    else if (s->db.ops.count) ui_status("Loaded %s (%u edits)", s->ctx.db_path, s->db.ops.count);
     return true;
 }
 
@@ -239,8 +268,11 @@ static void reload() {
     if (!d) return;
     wchar_t path[1024];
     wide_from_utf8(path, 1024, d->ses->prog.path);
+    char db8[1024];
+    strncpy_s(db8, d->ses->ctx.db_path, _TRUNCATE);
+    if (d->ses->db.dirty) save_doc(d, true);        // the edits come back with the database
     char err[256];
-    if (!session_open(d->ses, path, err, sizeof(err))) {
+    if (!session_open(d->ses, path, db8, err, sizeof(err))) {
         open_error(d->ses->prog.path[0] ? d->ses->prog.path : d->name, err);
         close_doc(g_ui.cur);
         return;
@@ -252,9 +284,11 @@ bool views_poll() {
     bool any = false;
     for (u32 i = 0; i < g_ui.doc_count; ++i) {
         Doc* d = g_ui.docs[i];
+        const bool first = d->ses->an == nullptr;
         if (!session_poll(d->ses)) continue;
         any = true;
-        for (u32 k = 0; k < MAX_LISTINGS; ++k) d->nav[k].scroll = SCROLL_CENTER;     // the lines changed: find the cursor
+        for (u32 k = 0; k < MAX_LISTINGS; ++k)      // the lines changed: find the cursor (re-analysis: keep the view)
+            d->nav[k].scroll = first ? SCROLL_CENTER : SCROLL_KEEP_VISIBLE;
         d->hex_seen = RVA_NONE;
     }
     return any;
@@ -271,6 +305,14 @@ bool views_take_open_dialog() {
     s_open_dialog = false;
     return r;
 }
+
+bool views_take_diff_dialog() {
+    const bool r = s_diff_dialog;
+    s_diff_dialog = false;
+    return r;
+}
+
+void views_diff_with(const wchar_t* path) { diff_ui_start(path); }
 
 bool views_take_title_dirty() {
     const bool r = s_title_dirty;
@@ -414,6 +456,14 @@ static void run_command(u8 cmd) {
         case CMD_TOGGLE_BYTES: g_ui.show_bytes = !g_ui.show_bytes; settings_dirty(); break;
         case CMD_RESET_LAYOUT: s_layout_built = false; break;
         case CMD_HELP: s_show_help = !s_show_help; break;
+        case CMD_SAVE: if (ui_doc() && s && s->loaded) save_doc(ui_doc(), false); break;
+        case CMD_DIFF: if (s && s->loaded) s_diff_dialog = true; break;
+        case CMD_SHOW_BOOKMARKS: ui_focus_panel(PANEL_BOOKMARKS); break;
+        case CMD_PALETTE: case CMD_RENAME: case CMD_COMMENT: case CMD_COMMENT_PRE: case CMD_BOOKMARK: case CMD_UNDO:
+        case CMD_REDO: case CMD_DEFINE_CODE: case CMD_DEFINE_DATA: case CMD_DEFINE_STRING: case CMD_UNDEFINE:
+        case CMD_CREATE_FUNCTION:
+            edit_ui_command(cmd);
+            break;
         default:        // movement / follow / copy: the focused listing, hex view or list
             if (panel_is_listing(g_ui.focus) || g_ui.focus == PANEL_GRAPH) listing_view_command(cmd);
             else if (g_ui.focus == PANEL_HEX) hex_view_command(cmd);
@@ -486,7 +536,9 @@ static void draw_menu(bool* quit) {
             if (ImGui::MenuItem("Clear recent files")) settings_clear_recent();
             ImGui::EndMenu();
         }
+        menu_item("Save database", CMD_SAVE, loaded);
         menu_item("Reload", CMD_RELOAD, loaded);
+        menu_item("Diff with...", CMD_DIFF, loaded);
         menu_item("Close", CMD_CLOSE, g_ui.doc_count > 0);
         menu_item("Next file", CMD_NEXT_FILE, g_ui.doc_count > 1);
         menu_item("Previous file", CMD_PREV_FILE, g_ui.doc_count > 1);
@@ -506,12 +558,32 @@ static void draw_menu(bool* quit) {
         menu_item("Copy cursor address", CMD_COPY_ADDRESS, loaded);
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Edit")) {
+        menu_item("Undo", CMD_UNDO, ready && s->db.undo_pos > 0);
+        menu_item("Redo", CMD_REDO, ready && s->db.undo_pos < s->db.ops.count);
+        ImGui::Separator();
+        menu_item("Rename...", CMD_RENAME, ready);
+        menu_item("Comment...", CMD_COMMENT, ready);
+        menu_item("Comment above...", CMD_COMMENT_PRE, ready);
+        menu_item("Bookmark", CMD_BOOKMARK, ready);
+        ImGui::Separator();
+        menu_item("Define code", CMD_DEFINE_CODE, ready);
+        menu_item("Define data", CMD_DEFINE_DATA, ready);
+        menu_item("Define string", CMD_DEFINE_STRING, ready);
+        menu_item("Undefine", CMD_UNDEFINE, ready);
+        menu_item("Create function", CMD_CREATE_FUNCTION, ready);
+        ImGui::Separator();
+        menu_item("Command palette...", CMD_PALETTE);
+        menu_item("Copy cursor address", CMD_COPY_ADDRESS, loaded);
+        ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("View")) {
         static const u8 panel_cmds[][2] = {
             { PANEL_LISTING, CMD_SHOW_LISTING }, { PANEL_FUNCTIONS, CMD_SHOW_FUNCTIONS }, { PANEL_STRINGS, CMD_SHOW_STRINGS },
             { PANEL_XREFS, CMD_SHOW_XREFS }, { PANEL_IMPORTS, CMD_SHOW_IMPORTS }, { PANEL_EXPORTS, CMD_SHOW_EXPORTS },
             { PANEL_SEGMENTS, CMD_SHOW_SEGMENTS }, { PANEL_SUMMARY, CMD_SHOW_SUMMARY }, { PANEL_HEX, CMD_SHOW_HEX },
             { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLGRAPH, CMD_SHOW_CALLGRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
+            { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS },
         };
         for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1]);
         menu_item("New listing view", CMD_NEW_LISTING, !g_ui.listing_open[MAX_LISTINGS - 1]);
@@ -547,7 +619,8 @@ static void draw_file_tabs() {
             for (u32 i = 0; i < g_ui.doc_count; ++i) {
                 Doc* d = g_ui.docs[i];
                 char label[300];
-                snprintf(label, sizeof(label), "%s%s###doc%u", d->name, session_busy(d->ses) ? " ..." : "", d->id);
+                snprintf(label, sizeof(label), "%s%s%s###doc%u", d->name, d->ses->loaded && d->ses->db.dirty ? " *" : "",
+                         session_busy(d->ses) ? " ..." : "", d->id);
                 bool open = true;
                 const ImGuiTabItemFlags tf = g_ui.select_tab && i == g_ui.cur ? ImGuiTabItemFlags_SetSelected : 0;
                 if (ImGui::BeginTabItem(label, &open, tf)) {
@@ -585,13 +658,21 @@ static void draw_status_bar() {
                 const Segment* seg = image_segment_at(&s->prog.img, nv->cursor);
                 const u32 f = s->an ? an_func_containing(s->an, nv->cursor) : NONE;
                 ImGui::Text("%0*llX  %s  %s", s->lix ? (int)s->lix->addr_digits : 16, (unsigned long long)ui_va(nv->cursor), seg ? seg->name : "",
-                            f != NONE ? an_func_name(s->an, f, name, sizeof(name)) : "");
+                            f != NONE ? db_func_name(&s->db, s->an, f, name, sizeof(name)) : "");
                 if (s->an) {
                     ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
                     ImGui::TextDisabled("%u functions, analysed in %.0f ms", s->an->func_count, s->analysis_ms);
                 }
             } else {
                 ImGui::TextDisabled("Ready");
+            }
+            if (const char* msg = ui_status_text(); msg[0]) {
+                ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
+                ImGui::TextColored(g_pal.primary, "%s", msg);
+            }
+            if (mcp_host_clients()) {
+                ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
+                ImGui::TextDisabled("MCP: %u agent%s", mcp_host_clients(), mcp_host_clients() == 1 ? "" : "s");
             }
             u32 others = 0;
             for (u32 i = 0; i < g_ui.doc_count; ++i) others += i != g_ui.cur && session_busy(g_ui.docs[i]->ses);
@@ -752,6 +833,7 @@ void views_script(const char* keys, const char* state_out, bool exit_when_done) 
     s_script.active = true;
     s_script.wait = 3;          // let the layout settle
     g_ui.capture_copies = true; // for the rest of the session: never touch the user's clipboard
+    g_ui.scripted = true;       // and never save databases on close
 }
 
 bool views_script_running() {
@@ -792,13 +874,25 @@ static void script_state_line(u32 step) {
             "top=%u lines=%u token=%d hl=\"%s\" hex_top=%u zoom=%.2f bytes=%d theme=%s help=%d goto=%d back=%u fwd=%u "
             "fn_sel=%u str_sel=%u xref_sel=%u fn_filter=\"%s\" copied=\"%s\" hover=\"%s\"\n",
             step, g_ui.doc_count, g_ui.cur, d ? d->name : "-", s && s->loaded, ImGui::GetIO().WantTextInput,
-            (unsigned long long)ui_va(cursor), f != NONE ? an_func_name(a, f, name, sizeof(name)) : "-",
+            (unsigned long long)ui_va(cursor), f != NONE ? db_func_name(&s->db, a, f, name, sizeof(name)) : "-",
             g_ui.focus < PANEL_COUNT ? panel_name(g_ui.focus) : "-", d ? d->active : 0, open_mask, line == NONE ? -1 : (int)line,
             nv ? nv->top : 0, ix ? ix->line_count : 0, nv ? nv->token : -1, nv ? nv->hl.text : "", d ? d->hex_top : 0, g_ui.zoom,
             g_ui.show_bytes, theme_id(theme_mode()), s_show_help, goto_ui_is_open(), nv ? nv->back_count : 0, nv ? nv->fwd_count : 0,
             d ? d->lists[PANEL_FUNCTIONS].sel : 0, d ? d->lists[PANEL_STRINGS].sel : 0, d ? d->lists[PANEL_XREFS].sel : 0,
             list_filter_text(PANEL_FUNCTIONS), g_ui.captured_copy, g_ui.hover);
     if (goto_ui_is_open()) fprintf(s_script.out, "  goto: matches=%u highlighted=\"%s\"\n", goto_ui_match_count(), goto_ui_selected_name());
+    {
+        char name[256];
+        const char* un = s && s->an ? db_name_at(&s->db, s->an, cursor, name, sizeof(name)) : nullptr;
+        const char* eol = s && s->loaded ? db_comment_at(&s->db, cursor, CMT_EOL) : nullptr;
+        const char* pre = s && s->loaded ? db_comment_at(&s->db, cursor, CMT_PRE) : nullptr;
+        fprintf(s_script.out, "  db: version=%u dirty=%d ops=%u undo=%u bookmarks=%u name=\"%s\" eol=\"%s\" pre=\"%s\" popup=%s "
+                "status=\"%s\" pipe=%s mcp_requests=%u diff=%s\n",
+                s && s->loaded ? s->db.version : 0, s && s->loaded && s->db.dirty, s && s->loaded ? s->db.ops.count : 0,
+                s && s->loaded ? s->db.undo_pos : 0, s && s->loaded ? s->db.tables[UT_BOOKMARK].count : 0, un ? un : "",
+                eol ? eol : "", pre ? pre : "", edit_ui_state(), ui_status_text(), host_ui_pipe()[0] ? host_ui_pipe() : "-",
+                host_ui_requests(), diff_ui_state());
+    }
     char graph[512];                    // M5
     graph_view_state(graph, sizeof(graph));
     fprintf(s_script.out, "  %s\n", graph);
@@ -875,6 +969,13 @@ static void script_frame(bool* quit) {
         sc.wait = 2;
         return;
     }
+    if (!strncmp(tok, "diff:", 5)) {
+        wchar_t path[1024];
+        wide_from_utf8(path, 1024, tok + 5);
+        diff_ui_start(path);
+        sc.wait = 2;
+        return;
+    }
     if (!strncmp(tok, "shot:", 5)) {
         wide_from_utf8(sc.shot, ARRAY_COUNT(sc.shot), tok + 5);
         sc.wait = 1;
@@ -926,6 +1027,9 @@ void views_draw(bool* quit) {
     }
     // In a fresh layout the first window submitted to a dock node is its selected tab: Summary, Functions.
     g_ui.focus_next = PANEL_NONE;
+    // User edits (keys, palette, MCP jobs) changed the database: the listing's lines follow.
+    if (Session* cs = ui_ses())
+        if (cs->lix && cs->lix->db_version != cs->db.version) listing_recount(cs->lix);
     const f64 t0 = timer_now();
     summary_view_draw();
     lists_draw();
@@ -940,7 +1044,10 @@ void views_draw(bool* quit) {
     if (panels_ms > s_panels_ms_max) s_panels_ms_max = panels_ms;
     Rva target = RVA_NONE;
     const Session* s = ui_ses();
-    if (goto_ui_draw(s ? s->an : nullptr, s ? s->generation : 0, ui_mono(), &target)) ui_navigate(target);
+    if (goto_ui_draw(s ? s->an : nullptr, s ? s->generation : 0, ui_mono(), &target, s && s->loaded ? (CmdCtx*)&s->ctx : nullptr))
+        ui_navigate(target);
+    edit_ui_draw();
+    diff_ui_draw();
     draw_help();
     draw_about();
     if (s_show_demo) ImGui::ShowDemoWindow(&s_show_demo);

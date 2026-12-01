@@ -225,6 +225,7 @@ def guid(s):
 FFS2 = guid("8C8CE578-8A3D-4F1C-9935-896185C32DD3")
 FFS3 = guid("5473C07A-3DCB-4DCA-BD6F-1E9689E7349A")
 LZMA_GUID = guid("EE4E5898-3914-4259-9D6E-DC7BD79403CF")
+LZMA_F86_GUID = guid("D42AE6BD-1352-4BFB-909A-CA72A6EAE889")
 TIANO_GUID = guid("A31280AD-481E-41B6-95E8-127F4C984779")
 CRC32_GUID = guid("FC1BCDB0-7D31-49AA-936A-A4600D9DD083")
 CAPSULE_GUID = guid("3B6686BD-0D76-4030-B70E-B5519E2FC5A0")
@@ -381,7 +382,13 @@ def main():
     fvfile = ffs_file(guid("66666666-7777-8888-9999-AAAAAAAAAAAA"), 0x0B, section(0x17, nested))
     big = ffs_file(guid("77777777-8888-9999-AAAA-BBBBBBBBBBBB"), 0x01, b"large-file-body" * 4, large=True)
     pad = ffs_file(b"\xFF" * 16, 0xF0, b"\xFF" * 40)
-    fv = volume(FFS3, [dxe, pei, fvfile, big, pad], guid("88888888-9999-AAAA-BBBB-CCCCCCCCCCCC"))
+    # LZMA + x86 BCJ (EDK2 LzmaF86Compress): BCJ-filtered raw LZMA behind an LZMA-alone header with the real size.
+    inner_f86 = sections(section(0x10, app64), ui("PeregrineF86"))
+    raw = lzma.compress(inner_f86, format=lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_X86},
+                        {"id": lzma.FILTER_LZMA1, "dict_size": 1 << 16, "lc": 3, "lp": 0, "pb": 2}])
+    f86 = ffs_file(guid("99999999-AAAA-BBBB-CCCC-DDDDDDDDDDDD"), 0x07,
+                   guided(LZMA_F86_GUID, bytes([0x5D]) + struct.pack("<IQ", 1 << 16, len(inner_f86)) + raw))
+    fv = volume(FFS3, [dxe, pei, fvfile, big, f86, pad], guid("88888888-9999-AAAA-BBBB-CCCCCCCCCCCC"))
     w("uefi_test.fv", fv)
     cap = CAPSULE_GUID + struct.pack("<III", 28, 0x00010000, 28 + len(fv)) + fv
     w("uefi_test.cap", cap)

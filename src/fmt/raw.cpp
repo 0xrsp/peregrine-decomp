@@ -413,7 +413,7 @@ static bool load_member(Image* img, Arena* arena, const u8* data, u64 size, cons
     if (!container_extract(&list, idx, arena, DEC_DEFAULT_CAP, &m, &msize, err, err_cap)) return false;
     LoadOptions sub = *opts;
     sub.member = nullptr;
-    sub.format = FMT_UNKNOWN;
+    sub.format = image_detect(m, msize) == FMT_UNKNOWN ? FMT_RAW : FMT_UNKNOWN;     // unknown bytes: flat binary
     ++t_depth;
     const bool ok = image_load(img, arena, m, msize, &sub, err, err_cap);
     --t_depth;
@@ -426,7 +426,8 @@ static bool load_member(Image* img, Arena* arena, const u8* data, u64 size, cons
 bool raw_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
     LoadOptions none = {};
     if (!opts) opts = &none;
-    if (opts->format == FMT_TE) return te_load(img, arena, data, size, opts, err, err_cap);
+    const bool te = size >= 2 && data[0] == 'V' && data[1] == 'Z';
+    if (opts->format == FMT_TE || (opts->format == FMT_UNKNOWN && te)) return te_load(img, arena, data, size, opts, err, err_cap);
     RawKind kind = raw_detect(data, size);
     if (opts->member || kind == RAW_ZIP || kind == RAW_UEFI ||
         (kind == RAW_OPTION_ROM && optrom_first_image_is_efi(data, size))) {

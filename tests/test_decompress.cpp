@@ -8,7 +8,7 @@
 #include <string.h>
 
 // Mirrors gen_text() in tools/gen_test_vectors.py.
-static u32 gen_text(u8* out, u32 n, u32 seed) {
+u32 test_gen_text(u8* out, u32 n, u32 seed) {
     static const char* const WORDS[16] = { "peregrine", "falcon", "firmware", "volume", "section", "deflate", "inflate",
                                            "huffman", "window", "match", "literal", "x86", "segment", "vector", "reset",
                                            "0123456789" };
@@ -77,7 +77,7 @@ TEST(test_decompress_vectors, "decompress vectors") {
         u8* src = test_read_fixture(v.file, &n);
         CHECKF(src != nullptr, "missing vector %s", v.file);
         if (!src) continue;
-        const u32 total = gen_text(want, v.len, v.seed) + (v.len2 ? gen_text(want + v.len, v.len2, v.seed2) : 0);
+        const u32 total = test_gen_text(want, v.len, v.seed) + (v.len2 ? test_gen_text(want + v.len, v.len2, v.seed2) : 0);
         DecBuf out = {};
         const u8 st = v.fn(src, n, DEC_DEFAULT_CAP, &out);
         CHECKF(st == DEC_OK, "%s: %s", v.file, dec_status_name(st));

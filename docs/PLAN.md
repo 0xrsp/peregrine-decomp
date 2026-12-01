@@ -1769,6 +1769,30 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
 
+### Decompiler sweep on a real binary: deadlock.exe (2026-12-01, release)
+
+Whole-program `export-pseudo-c` of deadlock.exe (x64 MSVC game launcher, /guard:cf, 744 functions exported), at
+a99c431 (before: the export had no type-library prototypes yet) and after the five fix branches (stack-pointer /
+register inputs, flags / multi-output intrinsics, partial register writes, call boundaries, structuring), the
+export using `decompile`'s options and the /GS-compare fix (d15ce01). Export time 0.26 s → 1.5 s (prototypes,
+interprocedural types, the new passes).
+
+| Marker | Before | After |
+|---|---|---|
+| lines | 35 474 | 33 676 |
+| `__insert(` (partial register merges) | 233 | 38 |
+| `in_<reg>` reads | 235 | 18 |
+| `in_rsp` | 43 | 0 |
+| `__callout` (orphan call outputs) | 83 | 0 |
+| `__flag*` / `__name_outN` intrinsics | 95 / 28 | 0 / 0 |
+| `goto` / labels | 1 540 / 989 | 652 / 414 |
+| EH "not a single-entry" markers | 3 | 0 |
+| `switch` | 5 | 34 |
+
+Correctness bugs found on the way (not just noise): cpuid outputs merged by CSE, `lock xadd` / `cmpxchg` lifted
+non-atomic, calls dropped under `INSERT(call(), c, 0)`, edge copies lost by the emitter (uninitialized locals), an
+else branch dropped after a placed declaration, pointer-encoding compares folded as /GS checks (loop bodies gone).
+
 ### Structuring: block order, compare-tree switches, goto passes (2026-12-01, release, shared machine)
 
 `peregrine-cli export-pseudo-c` of every function, before (a5255fb) / after; gotos = `goto label;` statements.

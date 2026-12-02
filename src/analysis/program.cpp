@@ -17,10 +17,13 @@ static int cmp_symbol(const void* a, const void* b) {
     return (int)x->kind - (int)y->kind;
 }
 
-// Containers of the opened bytes (whole-file container, else payloads of a native program).
-static void find_payloads(Program* p) {
-    const u8* d = p->img.file ? p->img.file : p->file.data;
-    const u64 n = p->img.file ? p->img.file_size : p->file.size;
+// Containers of the opened bytes (whole-file container, else payloads of a native program). A whole-file container
+// opened without --member (a zip / MSIX showing its first program) keeps the container as its payload.
+static void find_payloads(Program* p, const LoadOptions* opts) {
+    const bool outer = !(opts && opts->member && opts->member[0]) && p->file.data &&
+                       container_detect(p->file.data, p->file.size) != CT_NONE;
+    const u8* d = p->img.file && !outer ? p->img.file : p->file.data;
+    const u64 n = p->img.file && !outer ? p->img.file_size : p->file.size;
     if (!d || !n) return;
     ContainerList tmp[8];
     char err[160];
@@ -135,7 +138,7 @@ bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const
         return false;
     }
     build_symbols(p);
-    find_payloads(p);
+    find_payloads(p, opts);
     if (!opts || (!opts->no_debug_info && !opts->no_pdb)) {
         char pdb_err[256];
         wchar_t wpdb[1024];
@@ -166,7 +169,7 @@ bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name,
         return false;
     }
     build_symbols(p);
-    find_payloads(p);
+    find_payloads(p, opts);
     char dw_err[256];
     program_attach_dwarf(p, !opts || !opts->no_debug_info, false, dw_err, sizeof(dw_err));
     p->load_ms = (timer_now() - t0) * 1000.0;

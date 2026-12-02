@@ -61,3 +61,56 @@ Copy-Item (Join-Path $src "PatchProduct.wxs") (Join-Path $Out "PatchProduct.wxs"
     -Out (Join-Path $Out "pg_patch.tables.txt")
 if ($LASTEXITCODE) { throw "patch dump failed" }
 Write-Host "wrote $msp ($((Get-Item $msp).Length) bytes)"
+
+# ---- IExpress package (in-box iexpress.exe: wextract stub + RCDATA "CABINET") ----
+$ie = Join-Path $Work "iexpress"
+New-Item -ItemType Directory -Force $ie | Out-Null
+[IO.File]::WriteAllText((Join-Path $ie "readme.txt"), "PG_IEXPRESS_MARKER_77b0`r`n")
+[IO.File]::WriteAllText((Join-Path $ie "setup.cmd"), "@echo off`r`ntype readme.txt`r`n")
+$iexe = Join-Path $Out "pg_iexpress.exe"
+$sed = @"
+[Version]
+Class=IEXPRESS
+SEDVersion=3
+[Options]
+PackagePurpose=InstallApp
+ShowInstallProgramWindow=0
+HideExtractAnimation=1
+UseLongFileName=1
+InsideCompressed=0
+CAB_FixedSize=0
+CAB_ResvCodeSigning=0
+RebootMode=N
+InstallPrompt=%InstallPrompt%
+DisplayLicense=%DisplayLicense%
+FinishMessage=%FinishMessage%
+TargetName=%TargetName%
+FriendlyName=%FriendlyName%
+AppLaunched=%AppLaunched%
+PostInstallCmd=%PostInstallCmd%
+AdminQuietInstCmd=%AdminQuietInstCmd%
+UserQuietInstCmd=%UserQuietInstCmd%
+SourceFiles=SourceFiles
+[Strings]
+InstallPrompt=
+DisplayLicense=
+FinishMessage=
+TargetName=$iexe
+FriendlyName=Peregrine IExpress fixture
+AppLaunched=cmd /c setup.cmd
+PostInstallCmd=<None>
+AdminQuietInstCmd=
+UserQuietInstCmd=
+FILE0="readme.txt"
+FILE1="setup.cmd"
+[SourceFiles]
+SourceFiles0=$ie\
+[SourceFiles0]
+%FILE0%=
+%FILE1%=
+"@
+$sedPath = Join-Path $ie "pg.sed"
+[IO.File]::WriteAllText($sedPath, $sed)
+$p = Start-Process -FilePath "$env:WINDIR\System32\iexpress.exe" -ArgumentList @("/N", "/Q", $sedPath) -Wait -PassThru -WindowStyle Hidden
+if (!(Test-Path $iexe)) { throw "iexpress failed ($($p.ExitCode))" }
+Write-Host "wrote $iexe ($((Get-Item $iexe).Length) bytes)"

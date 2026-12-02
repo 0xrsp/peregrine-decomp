@@ -152,6 +152,25 @@ TEST(test_cab_sfx_probe, "cab: cabinet appended to a PE (SFX) is a payload") {
     free(pe);
 }
 
+TEST(test_cab_iexpress, "cab: IExpress package (RCDATA CABINET) is a payload") {
+    char path[1024];
+    if (!mfb_fixture_path("msi_mg/pg_iexpress.exe", path, sizeof(path))) return;
+    u64 n = 0;
+    u8* f = tm_read_file(path, &n);
+    if (!f) return;
+    Arena a;
+    arena_init(&a, 1 * GiB);
+    ContainerList lists[4];
+    const u32 nl = ct_lists_of(f, n, &a, lists, 4);
+    CHECK(nl == 1 && lists[0].kind == CT_CAB && lists[0].count == 2);
+    const u8* m = nullptr;
+    u64 mn = 0;
+    char err[160];
+    CHECK(ct_open_member(f, n, "readme.txt", &a, &m, &mn, err, sizeof(err)) && mn == 25 && !memcmp(m, "PG_IEXPRESS_MARKER_77b0", 23));
+    arena_free(&a);
+    free(f);
+}
+
 static u8* seed_cab(u64* size) {
     char path[1024];
     if (!mfb_fixture_path("cab/cab_folders.cab", path, sizeof(path))) return nullptr;

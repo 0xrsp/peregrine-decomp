@@ -149,7 +149,8 @@ struct PyLine { Rva rva; i32 line; };
 struct PyImp { Rva rva; u32 ref; };              // IMPORT_NAME / IMPORT_FROM at rva -> VmRef id
 
 struct PyFile {
-    PyMarshal m;                // offsets relative to the member's first byte
+    PyMarshal m;                // offsets relative to the member's first byte; m.data is stale after the load
+                                // (vm_module_finish reallocates Image.mem): use py_file_marshal
     u32 ver;                    // 0x030C
     u16 magic;
     bool exact;                 // magic is a final release of a supported version
@@ -170,6 +171,9 @@ struct PyModuleInfo {
     PyFile** files;
     u32 file_count, file_cap;
 };
+
+// The file's marshal tables with `data` pointing at the member inside the image as it is now.
+PyMarshal py_file_marshal(const PyFile* f, const Image* img);
 
 // The file and code index of a module method (null when the module isn't Python).
 const PyFile* py_file_of_method(const VmModule* mod, u32 method, u32* code_index);

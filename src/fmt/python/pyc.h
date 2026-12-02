@@ -27,6 +27,6 @@ u32 py_pyc_header_from_magic(const u8 magic[4], u8* out, u32 cap);
 // Strict check of a pyc header + the first marshal byte (a code object): accepts a prefix (>= 17 bytes).
 bool py_pyc_detect(const u8* d, u64 n);
 
-// Exact CPython `dis.Bytecode(code).dis()` text (3.13+: show_offsets=True) of code object `code` (0 = the module) of
-// the pyc whose module method `method` belongs to. Returns the length written (NUL-terminated, truncated to cap).
-u32 py_dis_text(const VmModule* mod, u32 method, char* out, u32 cap);
+// Exact CPython `dis.Bytecode(code).dis()` text (3.13+: show_offsets=True) of the code object behind module method
+// `method` of a loaded pyc image. Returns the length written (NUL-terminated, truncated to cap; 0 = not Python).
+u32 py_dis_text(const Image* img, u32 method, char* out, u32 cap);

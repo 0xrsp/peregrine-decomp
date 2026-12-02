@@ -200,6 +200,41 @@ template <class T> void sort_by_rva(T* a, u32 n) {
     });
 }
 
+// 3.11+ exception table entries -> EH clauses (handlers become block starts; depth / lasti stay in the table).
+void add_handlers(VmLoadCtx* c, const PyMarshal* m, const PyCode* pc, Rva code, u32 code_size, VmMethod* x) {
+    const u32 n = py_exc_table(m, pc, nullptr, 0);
+    if (!n) return;
+    PyExcEntry* e = (PyExcEntry*)malloc((size_t)n * sizeof(PyExcEntry));
+    if (!e) return;
+    py_exc_table(m, pc, e, n);
+    x->first_eh = c->mod->eh_count;
+    for (u32 i = 0; i < n && x->eh_count < 0xFFFF; ++i) {
+        if (e[i].start >= e[i].end || e[i].end > code_size || e[i].target >= code_size) continue;
+        VmEh h = {};
+        h.try_start = code + e[i].start;
+        h.try_end = code + e[i].end;
+        h.handler = code + e[i].target;
+        h.filter = RVA_NONE;
+        h.kind = VEH_CATCH;
+        if (vm_add_eh(c->mod, h) != VM_NONE) ++x->eh_count;
+    }
+    free(e);
+}
+
+// Display names: methods and refs as written ("pkg.mod:f.<locals>.g", "collections.OrderedDict"); a relative import
+// scope ending in '.' ("..") is not followed by another dot.
+u32 py_display(const VmModule* m, u8 what, u32 id, char* buf, u32 cap) {
+    const char* scope = "";
+    const char* name = "";
+    if (what == 0 && id < m->method_count) name = vm_str(m, m->methods[id].name);
+    else if (what == 1 && id < m->type_count) name = vm_str(m, m->types[id].name);
+    else if (what == 2 && id < m->ref_count) { scope = vm_str(m, m->refs[id].scope); name = vm_str(m, m->refs[id].name); }
+    const size_t sl = strlen(scope);
+    const char* sep = sl && name[0] && scope[sl - 1] != '.' ? "." : "";
+    const int n = snprintf(buf, cap, "%s%s%s", scope, sep, name);
+    return n < 0 ? 0 : (u32)n < cap ? (u32)n : cap - 1;
+}
+
 bool pyc_detect(const u8* d, u64 n) { return py_pyc_detect(d, n); }
 
 bool pyc_member(const char* path) {
@@ -238,6 +273,7 @@ bool pyc_load(VmLoadCtx* c, Rva base, u32 size) {
     if (!root || root->kind != PYT_CODE || !f->m.code_count) { vm_warn(c, "pyc: the top object is not a code object"); return false; }
     VmModule* mod = c->mod;
     if (!mod->version) mod->version = ver;
+    mod->display = py_display;
     const PyMarshal* m = &f->m;
     f->module = module_name(c, m, &m->codes[0]);
     f->first_method = mod->method_count;
@@ -270,6 +306,7 @@ bool pyc_load(VmLoadCtx* c, Rva base, u32 size) {
             x.parent = f->method_of[pc.parent];
             x.parent_valid = 1;
         }
+        if (x.code != RVA_NONE && ver >= 0x030B) add_handlers(c, m, &pc, x.code, x.code_size, &x);
         f->method_of[i] = vm_add_method(mod, x);
         add_strings(c, f, pc.consts, seen, 0);
     }
@@ -332,11 +369,18 @@ const PyFile* py_file_of_method(const VmModule* mod, u32 method, u32* code_index
     return f;
 }
 
-u32 py_dis_text(const VmModule* mod, u32 method, char* out, u32 cap) {
+PyMarshal py_file_marshal(const PyFile* f, const Image* img) {
+    PyMarshal m = f->m;
+    m.data = img->mem + f->base;
+    return m;
+}
+
+u32 py_dis_text(const Image* img, u32 method, char* out, u32 cap) {
     u32 ci;
-    const PyFile* f = py_file_of_method(mod, method, &ci);
+    const PyFile* f = py_file_of_method(img->vm, method, &ci);
     PyOut o = py_out(out, cap);
     if (!f) return 0;
-    py_dis_code(&o, &f->m, ci, f->ver);
+    const PyMarshal m = py_file_marshal(f, img);
+    py_dis_code(&o, &m, ci, f->ver);
     return o.len;
 }

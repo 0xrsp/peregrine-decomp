@@ -14,6 +14,7 @@ u16 op_id(const PyOpTable* t, u8 op) { return (u16)(py_op_table_index(t) << 8 | 
 
 struct Where {
     const PyFile* f;
+    PyMarshal m;                // f->m with data in the current image
     const PyCode* code;
     u32 ci;
     Rva start;                  // first byte of co_code
@@ -28,7 +29,7 @@ bool where(const IsaCtx* c, Rva rva, Where* w) {
     if (method == 0xFFFFFFFFu && c->mod) method = vm_method_at(c->mod, rva);
     if (method != 0xFFFFFFFFu && c->mod && method < c->mod->method_count) {
         w->f = py_file_of_method(c->mod, method, &w->ci);
-        if (w->f) w->code = &w->f->m.codes[w->ci];
+        if (w->f) { w->code = &w->f->m.codes[w->ci]; w->m = py_file_marshal(w->f, c->img); }
         w->start = c->mod->methods[method].code;
         w->size = c->mod->methods[method].code_size;
     }
@@ -82,7 +83,7 @@ bool pyc_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* out) {
     }
     out->flow = flow;
     if (!w.f || !w.code || !in.has_arg) return true;
-    const PyMarshal* m = &w.f->m;
+    const PyMarshal* m = &w.m;
     if (r->kind == PYK_CONST && in.arg >= 0 && in.arg < 0x7FFFFFFF) {
         const PyObj* o = py_obj(m, py_item(m, w.code->consts, (u32)in.arg));
         if (o && o->kind == PYT_CODE && o->at < m->code_count) {
@@ -132,7 +133,7 @@ u32 pyc_format(const IsaCtx* c, const VmInsn* in, VmTokBuf* t) {
     } else if (w.f && w.code) {
         char buf[600];
         PyOut o = py_out(buf, 400);
-        py_argrepr(&o, w.t, w.ver, &w.f->m, w.code, &pi, nullptr, nullptr);
+        py_argrepr(&o, w.t, w.ver, &w.m, w.code, &pi, nullptr, nullptr);
         if (o.full) py_puts(&o, "...");
         if (o.len) {
             vt_put(t, VT_TEXT, " (");

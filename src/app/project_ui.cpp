@@ -73,6 +73,7 @@ void project_ui_sync() {
     for (u32 id = 0; id < n; ++id) {
         Session* s = session_of_program(id);
         const u32 gen = s && s->an ? s->generation + 1 : 0;
+        if (gen) s->db.xcount = n;              // a program joined: decompiled C may get names from it
         if (gen == s_pj.attached_gen[id]) continue;
         if (s_pj.attached_gen[id]) ws_detach(&s_pj.ws, id);     // a new generation: rebuild links against it
         if (gen) {
@@ -92,6 +93,7 @@ void project_ui_doc_closing(Session* s) {
     s_pj.attached_gen[id] = 0;
     s->db.xname = nullptr;
     s->db.xproto = nullptr;
+    s->db.xtable = nullptr;
     s_pj.callers_valid = false;
 }
 
@@ -104,6 +106,7 @@ void project_ui_close() {
         if (id < PROJ_MAX_PROGS && s_pj.attached_gen[id]) ws_detach(&s_pj.ws, id);
         s->db.xname = nullptr;
         s->db.xproto = nullptr;
+        s->db.xtable = nullptr;
     }
     if (!g_ui.scripted) {       // dev script runs never leave files behind
         char err[200];

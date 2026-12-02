@@ -96,3 +96,8 @@ u8 db_decomp_inline(void* user, Rva at, bool func) {
     const Database* db = (const Database*)user;
     return db ? db_inline_choice(db, at, func) : 0;
 }
+
+bool db_decomp_table(void* user, Rva target, u32 off, char* name, u32 cap) {
+    const Database* db = (const Database*)user;
+    return db && db->xtable && db->xtable(db->xuser, db->xprog, target, off, name, cap);
+}

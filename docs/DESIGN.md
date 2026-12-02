@@ -428,9 +428,17 @@ How values are found:
   without spaces or path characters count, to keep wrong guesses out.
 - Looked-up resolvers: a record whose own name is a resolver (`Plat_GetModuleProcAddress`, a hashed `GetProcAddress`)
   makes its global, its first use and its result resolvers, and the calls are swept again (≤ 3 passes, 64 pointers).
+- Pointer tables (`DI_TABLE`): a call of a function named `*GetProcAddresses` (Source 2: `Plat_GetProcAddresses`). Its
+  arguments are told apart by what they are: a library name, a count, an array of exactly that many export names, a
+  writable table. One record for the table, then one per entry, each named in the listing. A function whose every `ret`
+  gives that table or null "returns it" (`use`, `an_table_member`). Arguments and returns follow all definitions that
+  reach a register, over joins and `cmov`.
 
 Consumers:
 
+- The decompiler names calls and struct fields through a returned table (`v1->SDL_Init`, `SDL_SetHint(...)`), also when
+  another program of the project returns it (`DecompTableFn` → `db_decomp_table` → the workspace hook; only programs
+  with a `*GetProcAddresses` are analysed for it). CLI: `decompile <f> --project`.
 - The Imports panel and the Symbol tree list them after the import table, marked `(run time)`, at the pointer's
   global (else the call through it, else the lookup).
 - Listing names and auto comments (`resolves user32.dll!MessageBoxA`, `calls ... (resolved at run time)`,
@@ -2579,6 +2587,9 @@ supersede earlier timings of the same thing.
 - **Find bar** (2026-12-02, release, 16 threads): formatting a listing line 1.0 µs, matching it 0.1 µs; shell32's
   32 695 functions decompiled and searched in ~15 s, 41 MB of text, 1.2 GB working set meanwhile, 250 MB after;
   deadlock.exe's 761 functions in ~1 s. Panels take 0.6–4 ms per frame while typing.
+- Pointer tables (2026-12-02): tier0.dll has SDL3 (155 functions), ole32 (8, two sites) and oleaut32 (11): 170 lookups
+  before, 356 with them. engine2's SDL start-up function reads as SDL calls; `--project` takes 2.6 s, tier0's analysis
+  included.
 - Stack slots and built paths (2026-12-02): shell32 pass 16 ms (2 of 3 runs, 23 ms once). The libraries found in 14
   System32 and 8 game DLLs, read by eye, are all real module names.
 - **deadlock.exe**: every lookup with a constant name has its library (`tier0.dll`, `mscoree.dll`) but `Source2Main`.

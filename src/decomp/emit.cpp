@@ -44,6 +44,7 @@ struct EdgeCopy {
 struct SField {                     // field of a struct proposal
     u32 off, size;
     u8 isf, uns;
+    u32 name;                       // names offset (a table's function), NONE: field_<off>
 };
 
 struct SProp {                      // struct recovered from [var + const] accesses
@@ -1277,6 +1278,75 @@ static void record_types(OutState* O) {
 
 static u32 pointee_size(const char* ty, u32 ptr);
 
+// Function or import slot whose call result `v` is (copies and joins with null allowed), RVA_NONE.
+static Rva result_of(OutState* O, u32 v, u32 depth = 0) {
+    PirFunc* f = O->f;
+    const PirOp* d = pir_def(f, v);
+    if (!d || depth > 4) return RVA_NONE;
+    if (d->kind == P_COPY) return result_of(O, d->src[0], depth + 1);
+    if (d->kind == P_PHI) {
+        const u32* s = pir_srcs(f, d);
+        Rva r = RVA_NONE;
+        for (u32 i = 0; i < d->nsrc; ++i) {
+            if (pir_is_int(f, s[i]) && !f->vals.data[s[i]].c) continue;
+            const Rva k = result_of(O, s[i], depth + 1);
+            if (k == RVA_NONE || (r != RVA_NONE && r != k)) return RVA_NONE;
+            r = k;
+        }
+        return r;
+    }
+    if (d->kind != P_CALLOUT || d->aux != CO_INT) return RVA_NONE;
+    const PirOp* call = pir_def(f, d->src[0]);
+    if (!call || !pir_is_call(call->kind) || call->kind == P_MCALL || call->kind == P_NEW || !call->nsrc) return RVA_NONE;
+    const u32 t = pir_srcs(f, call)[0];
+    if (pir_is_int(f, t)) return image_rva(&f->prog->img, f->vals.data[t].c);
+    const PirOp* l = pir_def(f, t);             // call [import slot]
+    return l && l->kind == P_LOAD && !l->aux && pir_is_int(f, l->src[0]) ? image_rva(&f->prog->img, f->vals.data[l->src[0]].c) : RVA_NONE;
+}
+
+// Name of the function pointer at [result of `target` + off].
+static bool table_member(OutState* O, Rva target, u64 off, char* buf, u32 cap) {
+    if (target == RVA_NONE || off >= 0x10000) return false;
+    if (const DynImport* m = an_table_member(O->f->an, target, (u32)off)) {
+        snprintf(buf, cap, "%s", m->name);
+        return true;
+    }
+    const DecompOptions& o = O->dc->opt;
+    return o.table && o.table(o.user, target, (u32)off, buf, cap);
+}
+
+// Fields of structs that are run-time import tables: named after the functions they point to.
+static void name_table_fields(OutState* O) {
+    PirFunc* f = O->f;
+    for (u32 si = 0; si < O->sprops.count; ++si) {
+        const SProp p = O->sprops.data[si];
+        Rva t = RVA_NONE;
+        bool ok = true;
+        for (u32 oi = 0; oi < f->ops.count && ok; ++oi) {
+            const PirOp& op = f->ops.data[oi];
+            if (!live_op(f, oi) || !is_ssa(O, op.dst) || var_of(O, op.dst) != p.var) continue;
+            const Rva k = result_of(O, op.dst);
+            ok = k != RVA_NONE && (t == RVA_NONE || t == k);
+            t = k;
+        }
+        if (!ok || t == RVA_NONE) continue;
+        for (u32 k = 0; k < p.count; ++k) {
+            char name[200];
+            SField& fl = O->sfields.data[p.first + k];
+            if (fl.size == f->ptr && table_member(O, t, fl.off, name, sizeof(name))) {
+                const u32 n = add_name(O, name);
+                O->sfields.data[p.first + k].name = n;
+            }
+        }
+    }
+}
+
+static const char* field_name(const OutState* O, const SField& fl, char* buf, u32 cap) {
+    if (fl.name != NONE) return O->names.data + fl.name;
+    snprintf(buf, cap, "field_%X", fl.off);
+    return buf;
+}
+
 // Struct proposals: a pointer variable dereferenced at two or more constant offsets.
 static void build_structs(OutState* O) {
     PirFunc* f = O->f;
@@ -1323,7 +1393,7 @@ static void build_structs(OutState* O) {
                 (pos < O->sfields.count && a.off + a.size > O->sfields.data[pos].off)) { bad = true; continue; }
             vec_push(&O->sfields);
             memmove(O->sfields.data + pos + 1, O->sfields.data + pos, (O->sfields.count - 1 - pos) * sizeof(SField));
-            O->sfields.data[pos] = SField{ a.off, a.size, a.isf, a.uns };
+            O->sfields.data[pos] = SField{ a.off, a.size, a.isf, a.uns, NONE };
         }
         const u32 count = O->sfields.count - first;
         if (bad || count < 2) { O->sfields.count = first; O->vars.data[var].strct = NONE - 1; continue; }
@@ -1335,6 +1405,7 @@ static void build_structs(OutState* O) {
     for (u32 v = 0; v < O->vars.count; ++v)
         if (O->vars.data[v].strct == NONE - 1) O->vars.data[v].strct = NONE;
     vec_free(&acc);
+    name_table_fields(O);
 }
 
 // sizeof the printed definition of struct proposal s (its size rounded up to the largest field alignment), 0 when a
@@ -1401,12 +1472,13 @@ static void struct_defs(OutState* O) {
                 });
             }
             const char* ty = type_name(fl.size, fl.isf, fl.uns);
-            snprintf(buf, sizeof(buf), "    %s field_%X;\n", ty, fl.off);
+            char nb[32];
+            snprintf(buf, sizeof(buf), "    %s %s;\n", ty, field_name(O, fl, nb, sizeof(nb)));
             line(buf);
             raw(1, [&] {
                 tok(O, DTK_TYPE, ty);
                 sp(O);
-                tokf(O, DTK_VAR, NONE, "field_%X", fl.off);
+                tok(O, DTK_VAR, field_name(O, fl, nb, sizeof(nb)));
                 tok(O, DTK_PUNCT, ";");
             });
             at = fl.off + fl.size;
@@ -1958,7 +2030,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
             if (const SField* fl = struct_field(O, bv, bo, size)) {
                 tok(O, O->vars.data[bv].kind == VK_PARAM ? DTK_PARAM : DTK_VAR, var_name(O, bv), bv);
                 tok(O, DTK_PUNCT, "->");
-                tokf(O, DTK_VAR, NONE, "field_%X", fl->off);
+                tok(O, DTK_VAR, field_name(O, *fl, path, sizeof(path)));
                 return;
             }
     }
@@ -2161,6 +2233,18 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
         tok(O, DTK_VAR, "__vftable");
         tokf(O, DTK_PUNCT, NONE, "[%u]", slot);
         named = true;
+    }
+    if (const PirOp* d = named ? nullptr : pir_def(f, t); d && d->kind == P_LOAD && !d->aux) {
+        // through a table of run-time imports another function returned: Plat_LoadSDL()->SDL_Init(...)
+        u32 base = d->src[0];
+        u64 off = 0;
+        const PirOp* a = pir_def(f, base);
+        if (a && a->kind == P_ADD && pir_is_int(f, a->src[1])) { off = f->vals.data[a->src[1]].c; base = a->src[0]; }
+        char name[200];
+        if (table_member(O, result_of(O, base), off, name, sizeof(name))) {
+            tok(O, DTK_FUNC, name);
+            named = true;
+        }
     }
     if (!named && op.addr != RVA_NONE && f->an->dynimport_count)
         if (const DynImport* di = an_dynimport_use(f->an, op.addr)) {   // call rax right after GetProcAddress
@@ -2677,7 +2761,8 @@ static bool ptr_offset(OutState* O, const PirOp& op, int ctx) {
             tok(O, DTK_PUNCT, "&");
             var_tok(O, var);
             tok(O, DTK_PUNCT, "->");
-            tokf(O, DTK_VAR, NONE, "field_%X", fl->off);
+            char nb[32];
+            tok(O, DTK_VAR, field_name(O, *fl, nb, sizeof(nb)));
             close(O, p);
             return true;
         }

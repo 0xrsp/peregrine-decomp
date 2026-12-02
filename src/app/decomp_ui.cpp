@@ -132,6 +132,14 @@ static bool worker_field(void* db, const char* ptr_type, u32 off, u32 size, char
     return ok;
 }
 
+// Worker: tables of other programs (may analyse one of them, once), under the database lock.
+static bool worker_table(void* db, Rva target, u32 off, char* name, u32 cap) {
+    AcquireSRWLockExclusive(&s_db_lock);
+    const bool ok = db_decomp_table(db, target, off, name, cap);
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return ok;
+}
+
 // Worker: db_decomp_proto under the database lock; names are copied (the database's are valid until a type edit).
 static bool worker_proto(void* db, Rva target, const char* name, DecompProto* out) {
     AcquireSRWLockExclusive(&s_db_lock);
@@ -229,7 +237,7 @@ static const char* worker_var_name(void* user, Rva func, const char* key) {
 // change the decompiler's output like type edits do: a fingerprint of those tables and of the output options joins the
 // cache key.
 static u32 stackvar_key(const Database* db) {
-    u32 h = (db->types_version * 2654435761u) ^ (pack_opts() * 40503u);
+    u32 h = (db->types_version * 2654435761u) ^ (pack_opts() * 40503u) ^ (db->xtable ? db->xcount * 2246822519u : 0);
     static const u8 tables[] = { UT_STACKVAR, UT_VARNAME, UT_EQUATE, UT_INLINE };
     for (u8 tb : tables) {
         const Vec<UserRec>& t = db->tables[tb];
@@ -310,6 +318,7 @@ bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompType
         opt.const_user = db;
         opt.inline_choice = worker_inline;
         opt.field = worker_field;
+        opt.table = worker_table;
         opt.user = db;
     }
     s_vars_prog = an->prog;

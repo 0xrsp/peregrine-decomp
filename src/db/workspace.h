@@ -25,6 +25,7 @@ struct WsProgram {
     bool an_tried;
     HashMap exports;        // hash64(export name) -> export index, built on first lookup
     bool exports_ok;
+    u8 tables;              // fills pointer tables (dynimport_table_loader): 0 not checked, 1 no, 2 yes
     char err[200];          // why loading failed
 };
 

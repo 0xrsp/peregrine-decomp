@@ -158,6 +158,50 @@ TEST(test_dynimport_sites, "dynimports: sites") {
     }
 }
 
+// tabdll.c fills a table with one call and returns it; calls through it have names in the dll and in another program.
+TEST(test_dynimport_table, "dynimports: pointer tables") {
+    const char* archs[] = { "x64", "x86" };
+    for (const char* arch : archs) {
+        char dll[64], exe[64];
+        snprintf(dll, sizeof(dll), "tabdll_%s_o2.dll", arch);
+        snprintf(exe, sizeof(exe), "tabuse_%s_o2.exe", arch);
+        const u32 ps = !strcmp(arch, "x64") ? 8 : 4;
+        CmdCtx ctx;
+        CmdOut o;
+        char buf[256];
+        if (open_dyn(&ctx, dll, true)) {
+            const Analysis* a = ctx.an;
+            const DynImport* t = find_dyn(a, DI_TABLE, nullptr);
+            const Rva load = export_rva(ctx.prog, "fx_load_table"), other = export_rva(ctx.prog, "fx_other_pointer");
+            CHECKF(t && t->hash == 3 && t->lib && strstr(t->lib, "dll_x") && t->slot != RVA_NONE, "%s: table record", dll);
+            CHECKF(t && t->use == load, "%s: returned by fx_load_table", dll);
+            const char* names[] = { "fx_exported_add", "fx_exported_mul", "fx_table_third" };
+            for (u32 i = 0; i < 3 && t; ++i) {
+                const DynImport* m = an_table_member(a, load, i * ps);
+                CHECKF(m && m->name && !strcmp(m->name, names[i]) && m->slot == t->slot + i * ps && (m->flags & DIF_TABLE), "%s: entry %u", dll, i);
+                const char* n = an_name_at(a, t->slot + i * ps, buf, sizeof(buf));
+                CHECKF(n && !strncmp(n, "dyn_", 4) && !strcmp(n + 4, names[i]), "%s: entry %u named %s", dll, i, n ? n : "-");
+            }
+            CHECK(!an_table_member(a, load, 3 * ps) && !an_table_member(a, load, 1) && !an_table_member(a, other, 0));
+            CHECK(t && an_dynimport_at(a, t->site) == t);       // before its entries
+            const char* c = t ? an_auto_comment(a, t->site, buf, sizeof(buf)) : nullptr;
+            CHECKF(c && strstr(c, "3 functions of"), "%s: comment %s", dll, c ? c : "-");
+            CHECK(run_line(&ctx, "decompile fx_use_table", &o) && strstr(o.buf.data, "fx_exported_mul("));
+            out_free(&o);
+            ctx_free(&ctx);
+        }
+        if (!open_dyn(&ctx, exe, false)) continue;
+        CHECK(run_line(&ctx, "decompile use_table", &o) && !strstr(o.buf.data, "fx_exported_add"));     // no project: unknown
+        out_free(&o);
+        CHECKF(run_line(&ctx, "decompile use_table --project", &o) && strstr(o.buf.data, "fx_exported_add(") && strstr(o.buf.data, "fx_exported_mul(") &&
+                   strstr(o.buf.data, "fx_table_third"), "%s: names through the dll's table\n%s", exe, o.buf.data);
+        out_free(&o);
+        CHECK(run_line(&ctx, "decompile use_other --project", &o) && !strstr(o.buf.data, "fx_exported"));
+        out_free(&o);
+        ctx_free(&ctx);
+    }
+}
+
 // The implicit project of dynimp.exe holds the dll it LoadLibrary's (no import of it at all); its lookups link to the
 // dll's exports, the uncracked hash cracks against them, and the dll's exports have callers in the exe.
 TEST(test_dynimport_links, "dynimports: cross-program links") {

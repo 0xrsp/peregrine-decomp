@@ -149,6 +149,10 @@ static bool field_from_db(void* user, const char* ptr_type, u32 off, u32 size, c
     return db_decomp_field(e->ctx->db, ptr_type, off, size, path, cap);
 }
 
+static bool table_from_db(void* user, Rva target, u32 off, char* name, u32 cap) {
+    return db_decomp_table(((const DecompEnv*)user)->ctx->db, target, off, name, cap);
+}
+
 static u8 inline_from_db(void* user, Rva at, bool func) {
     const DecompEnv* e = (const DecompEnv*)user;
     return db_decomp_inline(e->ctx->db, at, func);
@@ -165,6 +169,7 @@ static bool decomp_options(CmdCtx* ctx, DecompEnv* env, const CmdArgs* args, Dec
     opt->const_user = ctx->db;
     opt->inline_choice = inline_from_db;
     opt->field = field_from_db;
+    opt->table = table_from_db;
     opt->stamp = ctx->db ? ctx->db->version : 0;
     opt->user = env;
     if (!args) return true;
@@ -294,9 +299,11 @@ static const ArgDesc s_decompile_args[] = {
     { "fold", ARG_STRING, 0, "Readability passes to run (comma list, default all): temps const compound for ternary elseif "
                              "guard dead index char goto bool" },
     { "no_fold", ARG_BOOL, 0, "No readability passes (structured output as built)" },
+    { "project", ARG_BOOL, 0, "With names from the other programs of the project (implicit: the libraries next to the binary)" },
 };
 
 static bool cmd_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    if (arg_bool(args, "project") && !ctx_workspace(ctx, true)) return out_error(o, "no project for %s", ctx->prog->path);
     const int level = il_level(arg_str(args, "il"));
     if (level == -2) return out_error(o, "--il must be lifted, ssa or final");
     return run_decompile(ctx, args, o, level);

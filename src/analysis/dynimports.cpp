@@ -25,6 +25,9 @@ constexpr u32 MAX_NAME = 256;
 constexpr u32 MAX_POINTERS = 64;        // looked-up pointers that are resolvers themselves
 constexpr u32 MAX_STACK_INSNS = 256;    // how far back a stack slot's store / a path buffer's writer is searched
 constexpr u32 MAX_PATH_CALLS = 20000;   // calls examined for built library paths, per image
+constexpr u32 MAX_TABLE = 4096;         // entries of one pointer table, and of all of them
+constexpr u32 MAX_TABLE_ALL = 65536;
+constexpr u32 MAX_SOURCES = 4096;       // instructions looked at for the sources of one register
 constexpr u32 MAX_PTR_PASSES = 3;       // pointers found through pointers
 
 enum ResolverKind : u8 {
@@ -32,6 +35,7 @@ enum ResolverKind : u8 {
     RK_GETTER,                          // a library's own lookup function: (module / instance, name)
     RK_GETTER1,                         // the same, the name is the only argument (wglGetProcAddress)
     RK_MODEX_A, RK_MODEX_W,             // GetModuleHandleEx(flags, name, &handle)
+    RK_TABLE,                           // fills a table: (library, count, names, size, table, ...)
 };
 enum ModMode : u8 { MOD_NONE, MOD_ARG /* handle argument */, MOD_LIB_A, MOD_LIB_W /* library-name argument */, MOD_FIXED };
 
@@ -86,6 +90,7 @@ struct Scan {
     u32* preds;                         // single predecessor per block, NONE
     Vec<Target> targets;                // import slots / stubs / thunks of the resolvers, globals holding one
     Vec<Target> ptr_sites;              // by instruction: calls returning a resolver, calls through a looked-up one
+    u32 table_entries;                  // recorded so far (MAX_TABLE_ALL)
     u32 path_calls;                     // calls examined for built paths (MAX_PATH_CALLS)
     u8* seen;                           // per instruction: recorded already (pointer passes only)
     Vec<ModGlobal> mods;                // handle globals (sorted once filled)
@@ -441,6 +446,12 @@ u8 getter_of_name(const char* raw) {
     return RK_GETTER;
 }
 
+// What a function of this name does, by its name alone (imports and looked-up pointers).
+u8 kind_of_name(const char* n) {
+    if (const u8 k = resolver_of_name(n)) return k;
+    return dynimport_table_loader(n) ? (u8)RK_TABLE : getter_of_name(n);
+}
+
 bool is_proc_kind(u8 k) { return k == RK_GETPROC || k == RK_DLSYM || k == RK_GETTER || k == RK_GETTER1; }
 bool is_lib_kind(u8 k) { return k == RK_LOADLIB_A || k == RK_LOADLIB_W || k == RK_DLOPEN; }
 bool is_modex_kind(u8 k) { return k == RK_MODEX_A || k == RK_MODEX_W; }
@@ -483,14 +494,14 @@ void build_targets(Scan* S) {
     const Program* p = a->prog;
     for (u32 i = 0; i < p->sym_count; ++i)
         if (p->syms[i].kind == SYM_IMPORT) {
-            u8 k = resolver_of_name(p->syms[i].name);
-            if (!k) k = getter_of_name(p->syms[i].name);
+            const u8 k = kind_of_name(p->syms[i].name);
             if (k) vec_push(&S->targets, Target{ p->syms[i].rva, k });
         }
     const u32 nslots = S->targets.count;
     for (u32 f = 0; f < a->func_count; ++f) {
         const Func& fn = a->funcs[f];
         u8 k = fn.name ? resolver_of_name(fn.name) : (u8)RK_NONE;
+        if (!k && fn.name && dynimport_table_loader(fn.name)) k = RK_TABLE;
         if (!k && fn.insn_count == 1 && fn.block_count) {
             const Insn& t = a->insns[a->blocks[fn.first_block].first_insn];
             for (u32 s = 0; s < nslots && !k; ++s)
@@ -846,6 +857,213 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
     vec_push(&S->out, d);
 }
 
+// ---- pointer tables --------------------------------------------------------------------------------------
+
+struct Sources {                        // what a register can hold: one address and / or null
+    Rva addr;
+    bool bad;
+    u32 left;                           // MAX_SOURCES budget
+};
+
+void add_source(const Scan* S, Sources* r, const Val& v) {
+    if (v.kind == V_CONST && !v.c) return;
+    const Rva p = val_ptr(S, v, false);
+    if (p == RVA_NONE || (r->addr != RVA_NONE && r->addr != p)) r->bad = true;
+    else r->addr = p;
+}
+
+// `test r, r; cmovz x, r` (moves between them don't touch the flags): what is moved is null.
+bool moves_null(const Scan* S, u32 j, const Dec& cmov, u8 reg) {
+    if (cmov.in.mnemonic != ZYDIS_MNEMONIC_CMOVZ) return false;
+    const Analysis* a = S->a;
+    for (const u32 first = a->blocks[a->insns[j].block].first_insn; j > first;) {
+        --j;
+        Dec d;
+        if (!decode(S, a->insns[j].rva, &d)) return false;
+        if (d.in.mnemonic == ZYDIS_MNEMONIC_TEST)
+            return d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                   d.op[0].reg.value == d.op[1].reg.value && gpr_of(S, d.op[0].reg.value) == reg &&
+                   d.op[0].size == (S->x64 ? 64 : 32);
+        if (d.in.mnemonic != ZYDIS_MNEMONIC_MOV && d.in.mnemonic != ZYDIS_MNEMONIC_LEA) return false;
+        X86RegOps ops;
+        if (!reg_ops(S, a->insns[j], &ops) || (ops.written & (1u << reg))) return false;
+    }
+    return false;
+}
+
+// All definitions of `reg` reaching instruction `ii`, through every predecessor and conditional moves.
+void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
+    const Analysis* a = S->a;
+    const u32 f = func_of(a, ii);
+    if (depth > MAX_DEPTH || reg >= 16 || f >= a->func_count) { r->bad = true; return; }
+    const Func& fn = a->funcs[f];
+    struct Item { u32 blk, end; };
+    Item work[64];
+    u32 seen[64];
+    u32 nwork = 0, nseen = 0;
+    work[nwork++] = Item{ a->insns[ii].block, ii };
+    while (nwork && !r->bad) {
+        const Item it = work[--nwork];
+        const Block& b = a->blocks[it.blk];
+        bool found = false;
+        for (u32 j = it.end; j > b.first_insn && !found && !r->bad;) {
+            --j;
+            if (!r->left--) { r->left = 0; r->bad = true; break; }
+            const Insn& in = a->insns[j];
+            if (is_call(in.flow)) {
+                if (caller_saved(S) & (1u << reg)) r->bad = true;
+                continue;
+            }
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops)) { r->bad = true; break; }
+            if (!(ops.written & (1u << reg))) continue;
+            Dec d;
+            if (!decode(S, in.rva, &d)) { r->bad = true; break; }
+            const bool cmov = d.in.meta.category == ZYDIS_CATEGORY_CMOV;
+            const bool from_reg = d.in.operand_count_visible == 2 && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER;
+            if (cmov && from_reg && moves_null(S, j, d, gpr_of(S, d.op[1].reg.value))) continue;
+            if (from_reg && (cmov || d.in.mnemonic == ZYDIS_MNEMONIC_MOV)) sources(S, j, gpr_of(S, d.op[1].reg.value), depth + 1, r);
+            else if (cmov) r->bad = true;
+            else add_source(S, r, written_value(S, j, reg, depth));
+            found = !cmov;                  // a conditional move may also leave the value there was
+        }
+        if (found || r->bad) continue;
+        bool any = false;
+        for (u32 p = fn.first_block; p < fn.first_block + fn.block_count; ++p)
+            for (u32 e = 0; e < a->blocks[p].edge_count; ++e) {
+                if (a->edges[a->blocks[p].first_edge + e].to != it.blk) continue;
+                any = true;
+                bool dup = false;
+                for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
+                if (dup) continue;
+                if (nseen == ARRAY_COUNT(seen) || nwork == ARRAY_COUNT(work)) { r->bad = true; continue; }
+                seen[nseen++] = p;
+                work[nwork++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
+            }
+        if (!any || b.start == fn.start) r->bad = true;        // an argument
+    }
+}
+
+// Address argument k of the call at insn i, RVA_NONE when it isn't one.
+Rva addr_arg(const Scan* S, u32 i, u32 k) {
+    const Val v = call_arg(S, i, k);
+    if (v.kind != V_UNK || !S->x64) return val_ptr(S, v, false);
+    Sources r = { RVA_NONE, false, MAX_SOURCES };
+    const u8 reg = arg_reg(S, k);
+    if (reg != 0xFF) {
+        sources(S, i, reg, 0, &r);
+        return r.bad ? RVA_NONE : r.addr;
+    }
+    if (S->sysv) return RVA_NONE;
+    const Analysis* a = S->a;               // a stack argument stored in front of the call
+    for (u32 j = i; j > a->blocks[a->insns[i].block].first_insn;) {
+        --j;
+        X86RegOps ops;
+        if (is_call(a->insns[j].flow) || !reg_ops(S, a->insns[j], &ops)) return RVA_NONE;
+        if (ops.store_src == 0xFF || ops.mem_base != 4 || ops.mem_index != 0xFF || ops.mem_disp != 0x20 + 8 * (i64)(k - 4)) continue;
+        sources(S, j, ops.store_src, 0, &r);
+        return r.bad ? RVA_NONE : r.addr;
+    }
+    return RVA_NONE;
+}
+
+// Entry i of an array of string pointers: an export name.
+bool name_entry(const Scan* S, Rva names, u32 i, char* buf, u32 cap) {
+    u64 v = 0;
+    if (!image_read_ptr(S->img, names + i * (S->x64 ? 8 : 4), &v) || !v) return false;
+    if (!read_str(S, image_rva(S->img, v), false, buf, cap)) return false;
+    for (const char* p = buf; *p; ++p)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || strchr("_@?$.", *p))) return false;
+    return true;
+}
+
+// A function that returns `table` (or null) and nothing else, RVA_NONE.
+Rva table_getter(const Scan* S, Rva table) {
+    const Analysis* a = S->a;
+    u32 first;
+    const u32 n = an_xrefs_to(a, table, &first);
+    u32 last = NONE;
+    for (u32 x = 0; x < n && x < 16; ++x) {
+        const u32 f = an_func_containing(a, a->xrefs[first + x].from);
+        if (f == NONE || f == last) continue;
+        last = f;
+        const Func& fn = a->funcs[f];
+        bool ok = fn.insn_count <= 512, some = false;
+        for (u32 b = fn.first_block; b < fn.first_block + fn.block_count && ok; ++b) {
+            const Block& k = a->blocks[b];
+            if (!k.insn_count || a->insns[k.first_insn + k.insn_count - 1].flow != FLOW_RET) continue;
+            Sources r = { RVA_NONE, false, MAX_SOURCES };
+            sources(S, k.first_insn + k.insn_count - 1, 0, 0, &r);
+            ok = !r.bad && (r.addr == RVA_NONE || r.addr == table);
+            some |= r.addr == table;
+        }
+        if (ok && some) return fn.start;
+    }
+    return RVA_NONE;
+}
+
+// XGetProcAddresses("SDL3.dll", 155, names, 1240, table, ...): the arguments are told apart by what they are, the count
+// by the array of names being that long.
+void add_table_site(Scan* S, u32 i) {
+    if (!take_site(S, i)) return;
+    const Image* img = S->img;
+    const u32 ps = S->x64 ? 8 : 4;
+    Rva addr[8];
+    u32 count[8];
+    for (u32 k = 0; k < 8; ++k) {
+        const Val v = call_arg(S, i, k);
+        count[k] = v.kind == V_CONST && v.c && v.c <= MAX_TABLE ? (u32)v.c : 0;
+        addr[k] = count[k] ? RVA_NONE : addr_arg(S, i, k);
+    }
+    char s[MAX_NAME];
+    const char* lib = nullptr;
+    Rva names = RVA_NONE, table = RVA_NONE;
+    u32 n = 0;
+    for (u32 k = 0; k < 8 && !lib; ++k)
+        if (addr[k] != RVA_NONE && (read_str(S, addr[k], true, s, sizeof(s)) || read_str(S, addr[k], false, s, sizeof(s))) &&
+            strlen(s) > 2 && symbol_like(s)) {
+            lib = keep(S, s);
+            addr[k] = RVA_NONE;
+        }
+    for (u32 c = 0; c < 8 && !n; ++c)
+        for (u32 k = 0; k < 8 && !n && count[c]; ++k) {
+            if (addr[k] == RVA_NONE || (u64)addr[k] + (u64)count[c] * ps > img->mem_size) continue;
+            u32 e = 0;
+            while (e < count[c] && name_entry(S, addr[k], e, s, sizeof(s))) ++e;
+            if (e != count[c]) continue;
+            n = e;
+            names = addr[k];
+            addr[k] = RVA_NONE;
+        }
+    for (u32 k = 0; k < 8 && n && table == RVA_NONE; ++k) {
+        if (addr[k] == RVA_NONE || (u64)addr[k] + (u64)n * ps > img->mem_size) continue;
+        const Segment* sg = image_segment_at(img, addr[k]);
+        if (sg && (sg->flags & SEG_WRITE)) table = addr[k];
+    }
+    if (!lib || table == RVA_NONE || S->table_entries + n > MAX_TABLE_ALL) return;
+    S->table_entries += n;
+    DynImport d = {};
+    d.site = S->a->insns[i].rva;
+    d.func = func_of(S->a, i);
+    d.lib = lib;
+    d.kind = DI_TABLE;
+    d.slot = table;
+    d.hash = n;
+    d.use = table_getter(S, table);
+    vec_push(&S->out, d);
+    d.kind = DI_PROC;
+    d.flags = DIF_TABLE;
+    d.hash = 0;
+    d.use = RVA_NONE;
+    for (u32 e = 0; e < n; ++e) {
+        name_entry(S, names, e, s, sizeof(s));
+        d.name = keep(S, s);
+        d.slot = table + e * ps;
+        S->a->bytes[d.slot] |= BF_XREF_TO;      // an item of its own in the listing, with its name
+        vec_push(&S->out, d);
+    }
+}
+
 // ---- FNV-1a export hashes --------------------------------------------------------------------------------
 
 struct DictName {
@@ -1155,6 +1373,8 @@ void process_sites(Scan* S, const Vec<DynSite>& sites, const Vec<u32>& direct) {
         free(tmp);
     }
     for (u32 s = 0; s < sites.count; ++s)
+        if (sites.data[s].kind == RK_TABLE) add_table_site(S, sites.data[s].insn);
+    for (u32 s = 0; s < sites.count; ++s)
         if (is_proc_kind(sites.data[s].kind)) add_proc_site(S, sites.data[s].insn, sites.data[s].kind, nullptr, 0);
     for (u32 round = 1; round < MAX_ROUNDS && S->resolvers.count; ++round) {
         bool any = false;
@@ -1177,11 +1397,10 @@ bool add_pointer_resolvers(Scan* S, u32 from) {
     for (u32 i = from; i < S->out.count && S->ptr_sites.count < MAX_POINTERS; ++i) {
         const DynImport& d = S->out.data[i];
         if (d.kind == DI_MODULE || !d.name) continue;
-        u8 k = resolver_of_name(d.name);
-        if (!k) k = getter_of_name(d.name);
+        const u8 k = kind_of_name(d.name);
         if (!k) continue;
         if (d.slot != RVA_NONE && !target_kind(S, d.slot)) vec_push(&S->targets, Target{ d.slot, k });
-        if (d.kind == DI_PROC) vec_push(&S->ptr_sites, Target{ d.site, k });       // `site` returns the pointer
+        if (d.kind == DI_PROC && !(d.flags & DIF_TABLE)) vec_push(&S->ptr_sites, Target{ d.site, k });       // `site` returns the pointer
         if (d.use != RVA_NONE) vec_push(&S->ptr_sites, Target{ d.use, k });
         any = true;
     }
@@ -1245,14 +1464,18 @@ bool dynimport_scan(Analysis* a) {
     vec_free(&S.resolvers);
     vec_free(&S.targets);
     if (S.out.count > 1) {
-        // site order, one record per site (a lookup is a call, a hash site a cmp: they don't share sites)
+        // site order, one record per site (a lookup is a call, a hash site a cmp: they don't share sites), except a
+        // table's entries behind it
         qsort(S.out.data, S.out.count, sizeof(DynImport), [](const void* x, const void* y) {
-            const Rva p = ((const DynImport*)x)->site, q = ((const DynImport*)y)->site;
-            return p < q ? -1 : p > q;
+            const DynImport &p = *(const DynImport*)x, &q = *(const DynImport*)y;
+            if (p.site != q.site) return p.site < q.site ? -1 : 1;
+            const int tp = (p.flags & DIF_TABLE) != 0, tq = (q.flags & DIF_TABLE) != 0;
+            if (tp != tq) return tp - tq;
+            return p.slot < q.slot ? -1 : p.slot > q.slot;
         });
         u32 n = 0;
         for (u32 i = 0; i < S.out.count; ++i)
-            if (!n || S.out.data[n - 1].site != S.out.data[i].site) S.out.data[n++] = S.out.data[i];
+            if (!n || S.out.data[n - 1].site != S.out.data[i].site || (S.out.data[i].flags & DIF_TABLE)) S.out.data[n++] = S.out.data[i];
         S.out.count = n;
     }
     if (S.out.count) {
@@ -1291,8 +1514,21 @@ const DynImport* an_dynimport_use(const Analysis* a, Rva use) {
     return nullptr;
 }
 
+const DynImport* an_table_member(const Analysis* a, Rva func, u32 off) {
+    if (func == RVA_NONE) return nullptr;
+    for (u32 i = 0; i < a->dynimport_count; ++i) {
+        const DynImport& t = a->dynimports[i];
+        if (t.kind != DI_TABLE || t.use != func) continue;
+        for (u32 k = i + 1; k < a->dynimport_count && a->dynimports[k].site == t.site; ++k)
+            if (a->dynimports[k].slot == t.slot + off) return &a->dynimports[k];
+    }
+    return nullptr;
+}
+
+bool dynimport_table_loader(const char* name) { return name && strstr(name, "GetProcAddresses"); }
+
 const char* dynimport_kind_name(u8 kind) {
-    static const char* const names[] = { "module", "proc", "hash" };
+    static const char* const names[] = { "module", "proc", "hash", "table" };
     return kind < ARRAY_COUNT(names) ? names[kind] : "?";
 }
 
@@ -1300,6 +1536,7 @@ const char* dynimport_text(const DynImport* d, char* buf, u32 cap) {
     const char* lib = d->lib ? d->lib : "";
     const char* bang = d->lib ? "!" : "";
     if (d->kind == DI_MODULE || (d->flags & DIF_MODULE_HASH)) snprintf(buf, cap, "%s", lib[0] ? lib : "?");
+    else if (d->kind == DI_TABLE) snprintf(buf, cap, "%s (%u functions)", lib, d->hash);
     else if (d->name) snprintf(buf, cap, "%s%s%s", lib, bang, d->name);
     else if (d->flags & DIF_ORDINAL) snprintf(buf, cap, "%s%s#%u", lib, bang, d->ordinal);
     else if (d->kind == DI_HASH) snprintf(buf, cap, "hash 0x%08X", d->hash);

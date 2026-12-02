@@ -54,7 +54,7 @@ static_assert(sizeof(AnalysisStats) == 232, "AnalysisStats changed: update the t
 
 namespace {
 
-constexpr u32 CACHE_VERSION = 4;          // 2: Func.isa (docs/MANAGED.md); 3, 4: more run-time imports / libraries
+constexpr u32 CACHE_VERSION = 5;          // 2: Func.isa (docs/MANAGED.md); 3-5: more run-time imports / libraries
 constexpr u64 ARENA_RESERVE = 64 * GiB;
 const char CACHE_MAGIC[8] = { 'P', 'G', 'A', 'N', 'C', '\r', '\n', 0x1A };
 

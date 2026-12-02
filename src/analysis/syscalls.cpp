@@ -290,6 +290,7 @@ const char* an_auto_comment(const Analysis* a, Rva rva, char* buf, u32 cap) {
             if (d->kind == DI_HASH && !d->name && !d->lib) return nullptr;      // an uncracked candidate: no noise
             dynimport_text(d, t, sizeof(t));
             if (d->kind == DI_MODULE) snprintf(buf, cap, "loads %s", t);
+            else if (d->kind == DI_TABLE) snprintf(buf, cap, "fills a table with %u functions of %s", d->hash, d->lib);
             else if (d->kind == DI_HASH)
                 snprintf(buf, cap, "FNV-1a hash of %s%s (basis 0x%08X)", (d->flags & DIF_MODULE_HASH) ? "module " : "", t, d->basis);
             else snprintf(buf, cap, "resolves %s%s", t, (d->flags & DIF_WRAPPER) ? " (wrapper)" : "");

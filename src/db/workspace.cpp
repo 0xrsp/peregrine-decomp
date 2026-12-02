@@ -687,9 +687,35 @@ static const char* hook_proto(void* user, u32 prog, Rva rva) {
     return l && l->via != XV_CALL && l->via != XV_SITE ? ws_export_proto(ws, ProgAddr{ l->to, l->target }) : nullptr;
 }
 
+// Only programs with a table-filling function are analysed for this.
+static bool fills_tables(Workspace* ws, u32 id) {
+    const Program* p = ws_program(ws, id);
+    if (!p) return false;
+    WsProgram& w = ws->progs.data[id];
+    if (w.tables) return w.tables == 2;
+    w.tables = 1;
+    for (u32 i = 0; i < p->img.export_count && w.tables == 1; ++i)
+        if (dynimport_table_loader(p->img.exports[i].name)) w.tables = 2;
+    for (u32 i = 0; i < p->img.import_count && w.tables == 1; ++i)
+        if (dynimport_table_loader(p->img.imports[i].name)) w.tables = 2;
+    return w.tables == 2;
+}
+
+static bool hook_table(void* user, u32 prog, Rva target, u32 off, char* name, u32 cap) {
+    Workspace* ws = (Workspace*)user;
+    ProgAddr t;
+    if (!ws_resolve(ws, prog, target, &t) || t.prog == prog || !fills_tables(ws, t.prog)) return false;
+    const Analysis* a = ws_analysis(ws, t.prog);
+    const DynImport* m = a ? an_table_member(a, t.rva, off) : nullptr;
+    if (m) snprintf(name, cap, "%s", m->name);
+    return m != nullptr;
+}
+
 void ws_install_hooks(Workspace* ws, u32 id, Database* db) {
+    db->xtable = hook_table;
     db->xname = hook_name;
     db->xproto = hook_proto;
     db->xuser = ws;
     db->xprog = id;
+    db->xcount = ws->progs.count;
 }

@@ -57,6 +57,11 @@ typedef u8 (*DecompInlineFn)(void* user, Rva at, bool func);
 // there with that size. db_decomp_field (user = the Database*) answers from the program's type table.
 typedef bool (*DecompFieldFn)(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap);
 
+// Name of the function pointer at byte offset `off` of the table that the function behind `target` (a function start or
+// an import slot) returns: run-time import tables of other programs (db_decomp_table). Tables of the program itself are
+// known from its analysis.
+typedef bool (*DecompTableFn)(void* user, Rva target, u32 off, char* name, u32 cap);
+
 // Readability passes over the output (DESIGN.md §6.6 "Output passes"); all semantics-preserving. DecompOptions.fold_off
 // turns single ones off (zero = all on).
 enum DecompFold : u32 {
@@ -93,6 +98,7 @@ struct DecompOptions {
     u8 decls;                       // DecompDecls
     u8 inline_mode;                 // DecompInlineMode
     DecompInlineFn inline_choice;   // user records (inline this call / always inline this function), null = none
+    DecompTableFn table;            // members of tables imported functions return, called with `user`; null = none
     DecompFieldFn field;            // members of typed struct pointers (`p->fields.hp`), called with `user`; null = none
     u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
 };

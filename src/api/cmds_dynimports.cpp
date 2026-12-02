@@ -10,7 +10,7 @@ namespace {
 
 const ArgDesc s_args[] = {
     { "filter", ARG_STRING, ARGF_POSITIONAL, "Only lookups whose library / name contains this text" },
-    { "kind", ARG_STRING, 0, "Only this kind: module, proc or hash" },
+    { "kind", ARG_STRING, 0, "Only this kind: module, proc, hash or table" },
     { "all", ARG_BOOL, 0, "Also list export-hash candidates that were not cracked" },
     { "project", ARG_BOOL, 0, "Resolve each lookup to the export of a program in the project (implicit: the libraries "
                               "next to the binary)" },
@@ -88,7 +88,7 @@ bool cmd_dynimports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             out_hex(o, "address", tp ? program_va(tp, link->target) : link->target);
             out_text(o, "  ");
             out_str(o, "export", n ? n : "?");
-        } else if (ws && d.kind != DI_MODULE) {
+        } else if (ws && d.kind != DI_MODULE && d.kind != DI_TABLE) {
             out_text(o, "\n      -> (not in the project)");
         }
         out_text(o, "\n");

@@ -40,6 +40,7 @@ struct Builder {
     Vec<Rva> code_seeds;              // code that isn't a function start (chained .pdata chunks)
     Vec<Rva> noret;                   // sorted: call targets that don't return (import IAT slots, function starts)
     Vec<Rva> work;
+    Vec<Rva> call_work;               // x86/x64: deferred call targets drained in address order for locality
     Vec<u32> work_cs;                 // x86-16: code segment base (linear) of each work item, NO_CS = from the address
     Vec<SegRun> seg_runs;             // x86-16: decoded runs with their code segment (unsorted until copied out)
 
@@ -57,14 +58,22 @@ struct Builder {
     u32* dc_index;
     Rva dc_lo, dc_hi;
     Vec<Insn> dc_parts[1 + PREDECODE_JOBS];
-    // Per round: insns index + 1 of the instruction decoded at each address of the same span (0 = none), so
-    // build_cfg gathers the instructions in address order instead of sorting them. Once they are sorted
-    // (pos_sorted) it holds the sorted index + 1: insn_index_of() is a lookup.
-    u32* ins_pos;
-    bool pos_sorted;
+    // Compact L2/L3-resident page directories built in b->scratch during build_cfg (replaces 68 MB ins_pos):
+    //   blk_page[(rva - dc_lo) >> 6] -> index into blk_starts[] (block_at in ~2-3 comparisons on one cache line)
+    //   fn_page[(rva - dc_lo) >> 8]  -> index into fn_starts[]  (func_start_at in ~1-2 comparisons in L2)
+    u32* blk_page;
+    Rva* blk_starts;
+    u32 blk_page_count;
+    u32* fn_page;
+    Rva* fn_starts;
+    u32 fn_page_count;
     Vec<Insn> insns_spare;            // build_cfg: the other buffer of the instruction sort
+    Vec<Insn> slice_insns[8];         // discover: persistent per-slice buffers (reused across rounds)
+    Vec<Insn> slice_tmp[8];           // discover: per-slice L2 sort scratch
+    u32 insns_sorted_prefix;          // discover: insns[0 .. insns_sorted_prefix) are already sorted by rva
     Vec<Block> blocks_spare;          // build_cfg: the other buffers of the block reordering
     Vec<Edge> edges_spare;
+    Vec<Block> block_parts[8];        // build_cfg: blocks of each job's instruction range
     Vec<Edge> edge_parts[8];          // build_cfg: edges of each job's block range
     Arena scratch;                    // build_cfg: per-round temporaries (reset every round, pages kept)
 

@@ -35,19 +35,29 @@ void ct_free(CTree* t) {
 
 // ---- building ----
 
-static u32 pool_add(CTree* t, const char* s, u32 n) {
-    const u32 at = t->pool->count;
-    if (!vec_reserve(t->pool, at + n + 1)) return 0;
-    memcpy(t->pool->data + at, s, n);
-    t->pool->data[at + n] = 0;
-    t->pool->count += n + 1;
+static inline u32 pool_add(CTree* t, const char* s, u32 n) {
+    Vec<char>* p = t->pool;
+    const u32 at = p->count;
+    if (at + n + 1 > p->cap && !vec_reserve(p, at + n + 1)) return 0;
+    memcpy(p->data + at, s, n);
+    p->data[at + n] = 0;
+    p->count = at + n + 1;
     return at;
 }
 
 u32 ct_text_n(CTree* t, const char* s, u32 n) {
     if (n > 7) return pool_add(t, s, n);
     u64 key = 0;
-    for (u32 i = 0; i < n; ++i) key |= (u64)(u8)s[i] << (8 * i);
+    switch (n) {
+        case 7: key |= (u64)(u8)s[6] << 48; [[fallthrough]];
+        case 6: key |= (u64)(u8)s[5] << 40; [[fallthrough]];
+        case 5: key |= (u64)(u8)s[4] << 32; [[fallthrough]];
+        case 4: key |= (u64)(u8)s[3] << 24; [[fallthrough]];
+        case 3: key |= (u64)(u8)s[2] << 16; [[fallthrough]];
+        case 2: key |= (u64)(u8)s[1] << 8;  [[fallthrough]];
+        case 1: key |= (u64)(u8)s[0];       break;
+        default: break;
+    }
     CtIntern& e = t->intern[(key * 0x9E3779B97F4A7C15ull) >> 56];
     if (e.gen == t->gen && e.key == key) return e.off;
     const u32 at = pool_add(t, s, n);
@@ -197,15 +207,19 @@ bool ct_node_has_var(const CTree* t, u32 n, u32 var) {
 bool ct_run_has_call(const CTree* t, u32 run) {
     if (run == NONE) return false;
     const CRun& r = t->runs.data[run];
+    const DcTok* toks = t->toks.data;
+    const char* pool = t->pool->data;
     for (u32 i = r.t0; i + 1 < r.t1; ++i) {
-        const DcTok& k = t->toks.data[i];
-        if (strcmp(tk_text(t, t->toks.data[i + 1]), "(")) continue;
+        const char* nx = pool + toks[i + 1].text;
+        if (nx[0] != '(' || nx[1] != 0) continue;
+        const DcTok& k = toks[i];
         if (k.kind == DTK_FUNC) return true;
         // (expr)(args), obj->__vftable[n](args): indirect calls; not a cast `(T)(x)` / `*(T *)(p + 4)`
-        const char* s = tk_text(t, k);
+        if (k.kind != DTK_PUNCT) continue;
+        const char* s = pool + k.text;
         const size_t n = strlen(s);
-        const bool cast = (i > r.t0 && t->toks.data[i - 1].kind == DTK_TYPE) || !strcmp(s, " *)");
-        if (k.kind == DTK_PUNCT && n && (s[n - 1] == ')' || s[n - 1] == ']') && !cast) return true;
+        const bool cast = (i > r.t0 && toks[i - 1].kind == DTK_TYPE) || (n == 3 && s[0] == ' ' && s[1] == '*' && s[2] == ')');
+        if (n && (s[n - 1] == ')' || s[n - 1] == ']') && !cast) return true;
     }
     return false;
 }
@@ -214,13 +228,15 @@ bool ct_run_has_call(const CTree* t, u32 run) {
 bool ct_run_reads_memory(const CTree* t, u32 run) {
     if (run == NONE) return false;
     const CRun& r = t->runs.data[run];
+    const DcTok* toks = t->toks.data;
+    const char* pool = t->pool->data;
     for (u32 i = r.t0; i < r.t1; ++i) {
-        const DcTok& k = t->toks.data[i];
+        const DcTok& k = toks[i];
         if (k.kind == DTK_GLOBAL) return true;
         if (k.kind != DTK_PUNCT) continue;
-        const char* s = tk_text(t, k);
-        if (!strcmp(s, "->") || strchr(s, '[')) return true;
-        if (!strcmp(s, "*") && (i == r.t0 || t->toks.data[i - 1].kind != DTK_SPACE)) return true;
+        const char* s = pool + k.text;
+        if ((s[0] == '-' && s[1] == '>' && s[2] == 0) || strchr(s, '[')) return true;
+        if (s[0] == '*' && s[1] == 0 && (i == r.t0 || toks[i - 1].kind != DTK_SPACE)) return true;
     }
     return false;
 }
@@ -229,11 +245,15 @@ bool ct_runs_equal(const CTree* t, u32 a, u32 b) {
     if (a == NONE || b == NONE) return a == b;
     const CRun& x = t->runs.data[a];
     const CRun& y = t->runs.data[b];
-    if (x.t1 - x.t0 != y.t1 - y.t0) return false;
-    for (u32 i = 0; i < x.t1 - x.t0; ++i) {
-        const DcTok& p = t->toks.data[x.t0 + i];
-        const DcTok& q = t->toks.data[y.t0 + i];
-        if (p.kind != q.kind || strcmp(tk_text(t, p), tk_text(t, q))) return false;
+    const u32 n = x.t1 - x.t0;
+    if (n != y.t1 - y.t0) return false;
+    const DcTok* toks = t->toks.data;
+    const char* pool = t->pool->data;
+    for (u32 i = 0; i < n; ++i) {
+        const DcTok& p = toks[x.t0 + i];
+        const DcTok& q = toks[y.t0 + i];
+        if (p.kind != q.kind) return false;
+        if (p.text != q.text && strcmp(pool + p.text, pool + q.text)) return false;
         if ((p.kind == DTK_VAR || p.kind == DTK_PARAM) && p.ref != q.ref) return false;
     }
     return true;

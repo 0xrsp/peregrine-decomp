@@ -177,7 +177,11 @@ struct Analysis {
     // and whether the tables came from a .pgdb instead of a run. A new table here needs a row in db/an_cache.cpp.
     u8 input_key[32];
     bool from_cache;
+    // Derived in-arena lookup directory (not serialized; rebuilt by an_build_lookup after analysis / cache load / vm_analyze).
+    struct AnLookup* lookup;
 };
+
+void an_build_lookup(Analysis* a);
 
 enum AnalysisPhase : u32 { AP_IDLE, AP_DISCOVER, AP_CFG, AP_XREFS, AP_STRINGS, AP_LATE, AP_DONE, AP_COUNT };
 const char* analysis_phase_name(u32 phase);

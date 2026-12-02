@@ -73,14 +73,17 @@ DecompTypeCache* decomp_types_view_new(DecompTypeCache* base, DecompTypeCache* s
 
 // The main thread's cache: entry `func` is written now (decomp_types_track).
 static void wrote(DecompTypeCache* c, u32 func) {
-    if (c->wtick) __atomic_store_n(&c->wtick[func], c->tick, __ATOMIC_RELAXED);
+    if (c->wtick) __atomic_store_n(&c->wtick[func], c->tick, __ATOMIC_RELEASE);
 }
 
 // First non-empty answer stays. Published with its first byte last: a view copies a text once that byte is set.
-static void set_text(char* dst, const char* s) {
-    if (!s || !s[0] || strlen(s) >= IPT_TEXT || dst[0]) return;
-    memcpy(dst + 1, s + 1, strlen(s));
+static bool set_text(char* dst, const char* s) {
+    if (dst[0] || !s || !s[0]) return false;
+    const size_t len = strlen(s);
+    if (len >= IPT_TEXT) return false;
+    memcpy(dst + 1, s + 1, len);
     dc_publish(&dst[0], s[0]);
+    return true;
 }
 
 bool decomp_types_track(DecompTypeCache* c, u32 tick) {
@@ -112,7 +115,7 @@ static u64 entry_hash(const IptFunc* b) {
 bool decomp_types_view_stale(const DecompTypeCache* base, const DcTypeRead* reads, u32 n, u32 since) {
     if (!base->wtick) return false;
     for (u32 i = 0; i < n; ++i)
-        if (__atomic_load_n(&base->wtick[reads[i].func], __ATOMIC_RELAXED) >= since &&
+        if (__atomic_load_n(&base->wtick[reads[i].func], __ATOMIC_ACQUIRE) >= since &&
             entry_hash(&base->f[reads[i].func]) != reads[i].hash)
             return true;
     return false;
@@ -222,18 +225,16 @@ static void infer(Decompiler* d, u32 func) {
     if (d->an->funcs[func].insn_count > IPT_MAX_INSNS) return;
     IptFunc* e = ent(c, func);
     dc_publish(&e->state, (u8)1);
-    wrote(c, func);
-    Decompiler* nd = (Decompiler*)calloc(1, sizeof(Decompiler));
-    if (nd && decomp_init_nested(nd, d, &d->opt)) {
-        nd->tr_kind = DRK_INFER;
-        DecompOut out = {};
-        decomp_function(nd, func, DF_TYPES_ONLY, &out);
-        decomp_out_free(&out);
-        decomp_free(nd);
+    Decompiler nd;
+    if (decomp_init_nested(&nd, d, &d->opt)) {
+        nd.tr_kind = DRK_INFER;
+        decomp_function(&nd, func, DF_TYPES_ONLY, nd.tmp_out);
+        decomp_free(&nd);
     }
-    free(nd);
-    dc_publish(&e->state, (u8)2);
-    wrote(c, func);
+    if (e->state != 2) {
+        dc_publish(&e->state, (u8)2);
+        wrote(c, func);
+    }
 }
 
 // A few direct callers: the argument types they pass.
@@ -258,10 +259,8 @@ static void infer_callers(Decompiler* d, u32 func) {
 
 void decomp_types_begin(Decompiler* d, u32 func) {
     DecompTypeCache* c = d->opt.types;
-    if (c && func < c->count && !ent(c, func)->state) {         // no nested decompile of itself
+    if (c && func < c->count && !ent(c, func)->state)          // no nested decompile of itself
         dc_publish(&ent(c, func)->state, (u8)1);
-        wrote(c, func);
-    }
 }
 
 static const char* inferred_param(Decompiler* d, u32 func, u32 k) {
@@ -297,22 +296,25 @@ void decomp_types_record(Decompiler* d, u32 func, u32 nparams, const char* const
     DecompTypeCache* c = d->opt.types;
     if (!c || func >= c->count) return;
     IptFunc& e = *ent(c, func);
-    wrote(c, func);
+    bool changed = false;
     for (u32 k = 0; k < nparams && k < IPT_PARAMS; ++k) {
-        set_text(e.ptype[k], ptypes[k]);
+        if (set_text(e.ptype[k], ptypes[k])) changed = true;
         if (d->tr && ptypes[k] && ptypes[k][0]) dc_trace_text(d, DEV_REC_PARAM, func, k, ptypes[k]);
     }
-    set_text(e.rtype, rtype);
+    if (set_text(e.rtype, rtype)) changed = true;
     if (d->tr && rtype && rtype[0]) dc_trace_text(d, DEV_REC_RET, func, 0, rtype);
-    dc_publish(&e.state, (u8)2);
+    if (e.state != 2) {
+        dc_publish(&e.state, (u8)2);
+        changed = true;
+    }
+    if (changed) wrote(c, func);
     if (d->tr) dc_trace_text(d, DEV_REC_DONE, func, 0, "");
 }
 
 void decomp_types_record_arg(Decompiler* d, u32 callee, u32 k, const char* type) {
     DecompTypeCache* c = d->opt.types;
     if (!c || callee >= c->count || k >= IPT_PARAMS) return;
-    set_text(ent(c, callee)->arg_from_callers[k], type);
-    wrote(c, callee);
+    if (set_text(ent(c, callee)->arg_from_callers[k], type)) wrote(c, callee);
     if (d->tr && type && type[0]) dc_trace_text(d, DEV_REC_ARG, callee, k, type);
 }
 
@@ -321,12 +323,15 @@ void dc_types_apply(Decompiler* d, const DcEvent* e, const char* text) {
     DecompTypeCache* c = d->opt.types;
     if (!c || e->func >= c->count || e->k >= IPT_PARAMS) return;
     IptFunc& f = *ent(c, e->func);
-    wrote(c, e->func);
+    bool changed = false;
     switch (e->kind) {
-        case DEV_REC_PARAM: set_text(f.ptype[e->k], text); break;
-        case DEV_REC_RET: set_text(f.rtype, text); break;
-        case DEV_REC_DONE: dc_publish(&f.state, (u8)2); break;
-        case DEV_REC_ARG: set_text(f.arg_from_callers[e->k], text); break;
+        case DEV_REC_PARAM: changed = set_text(f.ptype[e->k], text); break;
+        case DEV_REC_RET: changed = set_text(f.rtype, text); break;
+        case DEV_REC_DONE:
+            if (f.state != 2) { dc_publish(&f.state, (u8)2); changed = true; }
+            break;
+        case DEV_REC_ARG: changed = set_text(f.arg_from_callers[e->k], text); break;
         default: break;
     }
+    if (changed) wrote(c, e->func);
 }

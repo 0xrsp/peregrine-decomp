@@ -124,19 +124,27 @@ i32 track_call_pop(Decompiler* dc, const FuncCode* c, const Track* t, const DIns
 // Call returns its value on the x87 stack (looks at the following instructions of the block).
 bool track_call_returns_x87(Decompiler* dc, const DInsn* d, const DInsn* rest, u32 rest_count);
 
-// GPR number (0..15) of a register operand, its size and byte offset (ah = offset 1); -1 when not a GPR.
+// GPR number (0..15) of a register operand, its size, byte offset (ah = offset 1), and summary reg_bit packed into
+// one 4-byte record per ZydisRegister (single cache line instead of 4 separate arrays).
+struct GprInfoEntry {
+    i8 id;
+    u8 size;
+    u8 off;
+    i8 rbit;
+};
 struct GprInfo {
-    i8 id[ZYDIS_REGISTER_MAX_VALUE + 1];
-    u8 size[ZYDIS_REGISTER_MAX_VALUE + 1], off[ZYDIS_REGISTER_MAX_VALUE + 1];
+    GprInfoEntry e[ZYDIS_REGISTER_MAX_VALUE + 1];
 };
 extern const GprInfo g_gpr_info;
 inline int gpr_of(ZydisRegister r, u32* size, u32* off) {
     if ((u32)r > ZYDIS_REGISTER_MAX_VALUE) { *off = 0; return -1; }
-    const int id = g_gpr_info.id[r];
-    *off = g_gpr_info.off[r];
-    if (id >= 0) *size = g_gpr_info.size[r];
-    return id;
+    const GprInfoEntry e = g_gpr_info.e[r];
+    *off = e.off;
+    if (e.id >= 0) *size = e.size;
+    return e.id;
 }
+// Bit for a register in the summary masks: GPR 0..15, vector 16..47; -1 for anything else.
+inline int reg_bit(ZydisRegister r) { return (u32)r <= ZYDIS_REGISTER_MAX_VALUE ? g_gpr_info.e[r].rbit : -1; }
 // Call target classification.
 // CALLEE_GUARD_CHECK: `call [__guard_check_icall_fptr]` (CFG validates the target in ecx / rcx: no effect on the C);
 // CALLEE_GUARD_DISPATCH: `call [__guard_dispatch_icall_fptr]`, an indirect call of the target in rax.
@@ -147,10 +155,10 @@ u8 callee_of(Decompiler* dc, const DInsn* d, u32* func, const Import** imp);
 u32 code_cookie_candidates(const Analysis* a);
 // The result does not depend on the register's old value: `xor r, r`, `or r, -1`, `and r, 0`.
 bool zero_idiom(const DInsn& d);
-// Bit for a register in the summary masks: GPR 0..15, vector 16..47; -1 for anything else.
-int reg_bit(ZydisRegister r);
 // The import whose IAT slot is `slot` (first one), null if none.
 const Import* import_at(Decompiler* dc, Rva slot);
+// True when [rva, rva + size) overlaps any 8-byte import IAT slot (O(1) outside the IAT span, binary search inside).
+bool import_overlaps(Decompiler* dc, Rva rva, u32 size);
 bool is_x87_push(ZydisMnemonic m);
 int x87_pops(ZydisMnemonic m);
 const ZydisDecoder* decoder_for(Arch arch);

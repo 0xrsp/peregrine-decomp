@@ -3,6 +3,7 @@
 // main thread replays them in function order and is the only one that writes the shared state and the output.
 #include "decomp/trace.h"
 #include "core/jobs.h"
+#include "core/profile.h"
 #include "core/timer.h"
 #include "ir/x86_code.h"
 #include <windows.h>
@@ -12,7 +13,7 @@
 namespace {
 constexpr u32 PAR_MIN_FUNCS = 64;           // fewer: not worth the threads
 constexpr u32 PAR_SLOTS_PER_WORKER = 16;    // functions in flight ahead of the main thread, per worker
-constexpr u32 PAR_MAX_REDO = 1;             // a function is speculated again at most this often (out of date)
+constexpr u32 PAR_MAX_REDO = 1;             // a function is speculated again at most this often (fast PIR-reuse redo)
 constexpr u32 PAR_REDO_FROM = 2;            // ... when the main thread is still this far away
 constexpr u64 PAR_WORKER_CODE = 16ull << 20;    // loaded code kept per worker (the main thread keeps the default)
 
@@ -47,6 +48,8 @@ struct DecompPar {
     u8* state;
     u8* redoing;                            // per slot: a worker speculates it again (into its spare trace)
     bool stop;
+    bool main_waiting;
+    u32 workers_waiting;
     DWORD main_thread;
     ParWorker* w;
     u32 nw;
@@ -55,10 +58,13 @@ struct DecompPar {
     Arena arena;                            // the main thread's shared summary results
     DecompTypeCache* guess;                 // inlining bodies the workers made
     DecompParStats st;
+    f64 ms_adopt, ms_ref;
+    u64 redos;
 };
 
-// Speculates function `i` into `t` (`since`: the main thread's head when it starts; `redone`: times before).
-static void run(ParWorker* w, u32 i, DcTrace* t, u32 since, u32 redone) {
+// Speculates function `i` into `t` (`since`: the main thread's head when it starts; `redone`: times before;
+// `prev`: immutable prior trace of `i` on a redo whose saved PIR may be reused).
+static void run(ParWorker* w, u32 i, DcTrace* t, u32 since, u32 redone, const DcTrace* prev = nullptr) {
     dc_trace_clear(t);
     t->redone = redone;
     t->since = since + 1;
@@ -68,7 +74,9 @@ static void run(ParWorker* w, u32 i, DcTrace* t, u32 since, u32 redone) {
     w->d.tr = t;
     w->d.tr_mode = DTM_RECORD;
     w->d.tr_kind = DRK_TOP;
+    w->d.tr_redo_pir = prev;
     const bool ok = decomp_function(&w->d, i, 0, &w->out);
+    w->d.tr_redo_pir = nullptr;
     if (!ok || t->bad) t->bad = true;
     else decomp_join(&w->out, &t->text);
     u32 nr;
@@ -99,19 +107,26 @@ static void worker_main(void* arg) {
                     i = j;
             }
             redo = i != NONE;
-            if (i == NONE && p->next < p->count && p->next < p->head + p->window) i = p->next++;
+            if (i == NONE && p->next < p->count && p->next < p->head + p->window && !p->redoing[p->next % p->window]) i = p->next++;
             if (i == NONE && p->next >= p->count) break;
-            if (i == NONE) SleepConditionVariableSRW(&p->more, &p->lock, INFINITE, 0);
+            if (i == NONE) {
+                ++p->workers_waiting;
+                SleepConditionVariableSRW(&p->more, &p->lock, INFINITE, 0);
+                --p->workers_waiting;
+            }
         }
         if (i == NONE) break;
         const u32 s = i % p->window;
         const u32 since = p->head;
         if (redo) {
-            // into the worker's spare trace: the main thread may take the old one meanwhile instead of waiting
+            // into the worker's spare trace: the main thread may take the old one meanwhile instead of waiting.
+            // Because p->redoing[s] prevents slot s from being reused by a later p->next, p->slot[s].pir stays immutable.
             p->redoing[s] = 1;
+            ++p->redos;
             const u32 redone = p->slot[s].redone + 1;
+            const DcTrace* prev = &p->slot[s];
             ReleaseSRWLockExclusive(&p->lock);
-            run(w, i, &w->spare, since, redone);
+            run(w, i, &w->spare, since, redone, prev);
             AcquireSRWLockExclusive(&p->lock);
             p->redoing[s] = 0;
             if (p->state[s] == SLOT_DONE && p->slot[s].func == i) {
@@ -119,6 +134,7 @@ static void worker_main(void* arg) {
                 p->slot[s] = w->spare;
                 w->spare = old;
             }
+            if (p->workers_waiting) WakeConditionVariable(&p->more);
             continue;
         }
         p->state[s] = SLOT_BUSY;
@@ -126,7 +142,7 @@ static void worker_main(void* arg) {
         run(w, i, &p->slot[s], since, 0);
         AcquireSRWLockExclusive(&p->lock);
         p->state[s] = SLOT_DONE;
-        WakeAllConditionVariable(&p->done);
+        if (p->main_waiting && i == p->head) WakeConditionVariable(&p->done);
     }
     ReleaseSRWLockExclusive(&p->lock);
     // its own resources go here, in parallel with the others (nothing else refers to them)
@@ -203,7 +219,11 @@ static DcTrace* take(DecompPar* p, u32 i) {
     DcTrace* t = nullptr;
     const u32 s = i % p->window;
     if (p->state[s] != SLOT_FREE) {
-        while (p->state[s] != SLOT_DONE) SleepConditionVariableSRW(&p->done, &p->lock, INFINITE, 0);
+        if (p->state[s] != SLOT_DONE) {
+            p->main_waiting = true;
+            while (p->state[s] != SLOT_DONE) SleepConditionVariableSRW(&p->done, &p->lock, INFINITE, 0);
+            p->main_waiting = false;
+        }
         p->state[s] = SLOT_TAKEN;
         t = &p->slot[s];
     }
@@ -216,7 +236,7 @@ static void release(DecompPar* p, u32 i) {
     AcquireSRWLockExclusive(&p->lock);
     p->state[i % p->window] = SLOT_FREE;
     p->head = i + 1;
-    WakeAllConditionVariable(&p->more);     // one more slot, guesses out of date
+    if (p->workers_waiting) WakeConditionVariable(&p->more);
     ReleaseSRWLockExclusive(&p->lock);
 }
 
@@ -249,7 +269,10 @@ bool decomp_par_text(DecompPar* p, u32 func, DecompOut* out, Vec<char>* text) {
     d->tr_mode = DTM_OFF;
     release(p, func);
     p->st.ms_wait += (t1 - t0) * 1000.0;
-    p->st.ms_work += (timer_now() - t1) * 1000.0;
+    const f64 work_ms = (timer_now() - t1) * 1000.0;
+    p->st.ms_work += work_ms;
+    if (d->tr_adopted) p->ms_adopt += work_ms;
+    else p->ms_ref += work_ms;
     return ok;
 }
 
@@ -277,6 +300,17 @@ void decomp_par_stop(DecompPar* p, DecompParStats* stats) {
     dc_memo_free_all(&p->spec);
     dc_trace_free(&p->none);
     arena_free(&p->arena);
+    prof_count("par:funcs", p->st.funcs);
+    prof_count("par:adopted", p->st.adopted);
+    prof_count("par:refed", p->st.refed);
+    prof_count("par:live", p->st.live);
+    prof_count("par:nested", p->st.nested);
+    prof_count("par:memos", p->st.memos);
+    prof_count("par:ms_wait_x10", (u64)(p->st.ms_wait * 10.0 + 0.5));
+    prof_count("par:ms_work_x10", (u64)(p->st.ms_work * 10.0 + 0.5));
+    prof_count("par:ms_adopt_x10", (u64)(p->ms_adopt * 10.0 + 0.5));
+    prof_count("par:ms_ref_x10", (u64)(p->ms_ref * 10.0 + 0.5));
+    prof_count("par:redos", p->redos);
     if (stats) *stats = p->st;
     free(p->w);
     free(p->slot);

@@ -189,8 +189,17 @@ bool sig_match(const SigSet* const* sets, u32 set_count, const Image* img, Rva r
             continue;
         }
         if (ns > 1) {
-            u32 tmp[MAX_SURVIVORS];
-            radix_sort(surv, tmp, ns, [](u32 v) { return v; });
+            if (ns <= 32) {
+                for (u32 i = 1; i < ns; ++i) {
+                    const u32 v = surv[i];
+                    u32 j = i;
+                    while (j > 0 && surv[j - 1] > v) { surv[j] = surv[j - 1]; --j; }
+                    surv[j] = v;
+                }
+            } else {
+                u32 tmp[MAX_SURVIVORS];
+                radix_sort(surv, tmp, ns, [](u32 v) { return v; });
+            }
         }
         for (u32 i = 0; i < ns; ++i) check(s, s->funcs[surv[i]]);
     }

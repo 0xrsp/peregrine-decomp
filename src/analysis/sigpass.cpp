@@ -3,6 +3,7 @@
 // noreturn library functions (exit, abort, ...) join the noreturn set before the next round.
 #include "analysis/aot.h"
 #include "analysis/internal.h"
+#include "core/jobs.h"
 #include "core/sort.h"
 #include <stdlib.h>
 
@@ -58,16 +59,21 @@ static const SigTry* find_try(const Vec<SigTry>& v, Rva rva) {
     return lo < v.count && v.data[lo].rva == rva ? &v.data[lo] : nullptr;
 }
 
-void match_signatures(Builder* b) {
-    if (!b->sig_count) return;
-    // Most functions are unchanged from the previous round: reuse those lookups (the bodies are the same bytes).
-    Vec<SigTry> prev = b->sig_tries;
-    b->sig_tries = {};
-    b->sig_hits.count = 0;
-    // Two passes: bodies shared by several library functions are told apart by what they reference, which is often
-    // a function only the first pass names.
-    Vec<u32> retry = {};
-    for (u32 f = 0; f < b->funcs.count; ++f) {
+namespace {
+struct SigWork {
+    const Builder* b;
+    const Vec<SigTry>* prev;
+    SigTry* out;
+    u8* valid;
+    u32 lo, hi;
+};
+}  // namespace
+
+static void sig_worker(void* arg) {
+    SigWork* w = (SigWork*)arg;
+    const Builder* b = w->b;
+    const Vec<SigTry>& prev = *w->prev;
+    for (u32 f = w->lo; f < w->hi; ++f) {
         const Func& fn = b->funcs.data[f];
         if (has_own_name(b->prog, fn.start) || is_user_deleted(b, fn.start)) continue;
         SigHit h;
@@ -78,11 +84,76 @@ void match_signatures(Builder* b) {
             h = t->h;
             ambiguous = t->ambiguous;
         } else {
-            hit = sig_match(b->sigs, b->sig_count, b->img, fn.start, fn.end, nullptr, b, &h, &ambiguous);
+            hit = sig_match(b->sigs, b->sig_count, b->img, fn.start, fn.end, nullptr, (void*)b, &h, &ambiguous);
         }
-        vec_push(&b->sig_tries, SigTry{ fn.start, fn.end, hit, ambiguous, hit ? h : SigHit{} });
-        if (hit) vec_push(&b->sig_hits, h);                     // funcs are sorted: hits stay sorted
-        else if (ambiguous) vec_push(&retry, f);
+        w->out[f] = SigTry{ fn.start, fn.end, hit, ambiguous, hit ? h : SigHit{} };
+        w->valid[f] = 1;
+    }
+}
+
+void match_signatures(Builder* b) {
+    if (!b->sig_count) return;
+    // Most functions are unchanged from the previous round: reuse those lookups (the bodies are the same bytes).
+    Vec<SigTry> prev = b->sig_tries;
+    b->sig_tries = {};
+    b->sig_hits.count = 0;
+    const u32 nf = b->funcs.count;
+    // Two passes: bodies shared by several library functions are told apart by what they reference, which is often
+    // a function only the first pass names.
+    Vec<u32> retry = {};
+    const u32 nt = nf >= 256 ? job_threads(8) : 1;
+    if (nt > 1) {
+        SigTry* out = (SigTry*)malloc((size_t)nf * sizeof(SigTry));
+        u8* valid = (u8*)calloc(nf, 1);
+        if (out && valid) {
+            SigWork work[8];
+            Job jobs[8];
+            const u32 chunk = (nf + nt - 1) / nt;
+            u32 launched = 0;
+            for (u32 t = 0; t < nt; ++t) {
+                const u32 lo = t * chunk;
+                const u32 hi = lo + chunk < nf ? lo + chunk : nf;
+                if (lo >= hi) break;
+                work[launched] = SigWork{ b, &prev, out, valid, lo, hi };
+                ++launched;
+            }
+            for (u32 t = 1; t < launched; ++t) job_start(&jobs[t], sig_worker, &work[t]);
+            if (launched) sig_worker(&work[0]);
+            for (u32 t = 1; t < launched; ++t) job_wait(&jobs[t]);
+            vec_reserve(&b->sig_tries, nf);
+            for (u32 f = 0; f < nf; ++f) {
+                if (!valid[f]) continue;
+                const SigTry& st = out[f];
+                vec_push(&b->sig_tries, st);
+                if (st.hit) vec_push(&b->sig_hits, st.h);
+                else if (st.ambiguous) vec_push(&retry, f);
+            }
+            free(out);
+            free(valid);
+        } else {
+            free(out);
+            free(valid);
+            goto serial;
+        }
+    } else {
+    serial:
+        for (u32 f = 0; f < nf; ++f) {
+            const Func& fn = b->funcs.data[f];
+            if (has_own_name(b->prog, fn.start) || is_user_deleted(b, fn.start)) continue;
+            SigHit h;
+            bool ambiguous = false, hit;
+            const SigTry* t = find_try(prev, fn.start);
+            if (t && t->end == fn.end) {
+                hit = t->hit;
+                h = t->h;
+                ambiguous = t->ambiguous;
+            } else {
+                hit = sig_match(b->sigs, b->sig_count, b->img, fn.start, fn.end, nullptr, b, &h, &ambiguous);
+            }
+            vec_push(&b->sig_tries, SigTry{ fn.start, fn.end, hit, ambiguous, hit ? h : SigHit{} });
+            if (hit) vec_push(&b->sig_hits, h);                     // funcs are sorted: hits stay sorted
+            else if (ambiguous) vec_push(&retry, f);
+        }
     }
     vec_free(&prev);
     if (retry.count) {

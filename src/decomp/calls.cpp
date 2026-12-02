@@ -13,14 +13,14 @@ constexpr u32 PROTO_KEEP = 16384;
 }  // namespace
 
 struct DcProtoEntry {
-    Rva target;
     const DecompProto* p;           // null: nothing known
+    Rva target;                     // RVA_NONE = empty slot
 };
 
 struct DcSumMemo {
-    Vec<DcProtoEntry> protos;       // decomp_proto answers
-    u32* phash;                     // open addressing over protos (NONE = empty), pcap slots
+    DcProtoEntry* phash;            // inline open addressing (target == RVA_NONE = empty), pcap slots
     u32 pcap;
+    u32 pcount;                     // occupied slots
     u32 npos;                       // prototypes in the arena
     Arena arena;
 };
@@ -50,8 +50,7 @@ static void proto_reset(DecompProto* p) {
 }
 
 static DcSumMemo* family_memo(Decompiler* d);
-static u32* proto_slot(DcSumMemo* m, Rva target);
-static void proto_store(DcSumMemo* m, u32* slot, Rva target, const DecompProto* p);
+static DcProtoEntry* proto_slot(DcSumMemo* m, Rva target);
 
 // Answers are cached per top-level decompile (decomp_calls_begin; with DecompOptions.frozen for the decompiler's life):
 // the same call targets are asked for again and again by summaries and nested decompilations, and a lookup (names,
@@ -61,9 +60,9 @@ const DecompProto* decomp_proto_ref(Decompiler* d, Rva target) {
     const bool vm = d->an->prog->img.vm != nullptr;
     if (!d->opt.proto && !vm) return nullptr;
     DcSumMemo* m = family_memo(d);
-    u32* slot = m ? proto_slot(m, target) : nullptr;
+    DcProtoEntry* slot = m ? proto_slot(m, target) : nullptr;
     if (!slot) return nullptr;
-    if (*slot != NONE) return m->protos.data[*slot].p;
+    if (slot->target == target) return slot->p;
     DecompProto* out = arena_push_array<DecompProto>(&m->arena, 1);
     if (!out) return nullptr;
     proto_reset(out);
@@ -85,7 +84,9 @@ const DecompProto* decomp_proto_ref(Decompiler* d, Rva target) {
     }
     if (!ok) m->arena.used -= sizeof(DecompProto);      // the last allocation: no proto is the shared answer
     else ++m->npos;
-    proto_store(m, slot, target, ok ? out : nullptr);
+    slot->target = target;
+    slot->p = ok ? out : nullptr;
+    ++m->pcount;
     return ok ? out : nullptr;
 }
 
@@ -666,7 +667,6 @@ bool decomp_sums_init(Decompiler* d, Decompiler* parent) {
 void decomp_sums_free(Decompiler* d) {
     if (d->memo && d->memo_owned) {
         free(d->memo->phash);
-        vec_free(&d->memo->protos);
         arena_free(&d->memo->arena);
         free(d->memo);
     }
@@ -676,39 +676,36 @@ void decomp_sums_free(Decompiler* d) {
 void decomp_calls_begin(Decompiler* d) {
     DcSumMemo* m = d->memo;
     if (!m || (d->opt.frozen && m->npos < PROTO_KEEP)) return;
-    m->protos.count = 0;
+    m->pcount = 0;
     m->npos = 0;
     arena_reset(&m->arena);
-    if (m->phash) memset(m->phash, 0xFF, m->pcap * sizeof(u32));
+    if (m->phash) memset(m->phash, 0xFF, m->pcap * sizeof(DcProtoEntry));
 }
 
-static u32* proto_find(DcSumMemo* m, Rva target) {
-    u32 i = (u32)(((u64)target * 0x9E3779B97F4A7C15ull) >> 32) & (m->pcap - 1);     // high bits: RVAs are aligned
-    while (m->phash[i] != NONE && m->protos.data[m->phash[i]].target != target) i = (i + 1) & (m->pcap - 1);
-    return &m->phash[i];
+static DcProtoEntry* proto_find(DcProtoEntry* h, u32 mask, Rva target) {
+    u32 i = (u32)(((u64)target * 0x9E3779B97F4A7C15ull) >> 32) & mask;     // high bits: RVAs are aligned
+    while (h[i].target != RVA_NONE && h[i].target != target) i = (i + 1) & mask;
+    return &h[i];
 }
 
-// The cache slot of `target` (*slot != NONE: cached); null when out of memory.
-static u32* proto_slot(DcSumMemo* m, Rva target) {
-    if ((m->protos.count + 1) * 2 > m->pcap) {                     // grow: at most half full
-        const u32 cap = m->pcap ? m->pcap * 2 : 256;
-        u32* h = (u32*)malloc(cap * sizeof(u32));
+// The cache slot of `target` (slot->target == target: cached); null when out of memory.
+static DcProtoEntry* proto_slot(DcSumMemo* m, Rva target) {
+    if ((m->pcount + 1) * 2 > m->pcap) {                     // grow: at most half full
+        const u32 old_cap = m->pcap;
+        const u32 cap = old_cap ? old_cap * 2 : 256;
+        DcProtoEntry* h = (DcProtoEntry*)malloc(cap * sizeof(DcProtoEntry));
         if (!h) return nullptr;
-        memset(h, 0xFF, cap * sizeof(u32));
-        free(m->phash);
+        memset(h, 0xFF, cap * sizeof(DcProtoEntry));
+        const u32 mask = cap - 1;
+        DcProtoEntry* old = m->phash;
+        for (u32 k = 0; k < old_cap; ++k) {
+            if (old[k].target != RVA_NONE) *proto_find(h, mask, old[k].target) = old[k];
+        }
+        free(old);
         m->phash = h;
         m->pcap = cap;
-        for (u32 k = 0; k < m->protos.count; ++k) *proto_find(m, m->protos.data[k].target) = k;
     }
-    return proto_find(m, target);
-}
-
-static void proto_store(DcSumMemo* m, u32* slot, Rva target, const DecompProto* p) {
-    DcProtoEntry* e = vec_push(&m->protos);
-    if (!e) return;
-    e->target = target;
-    e->p = p;
-    *slot = m->protos.count - 1;
+    return proto_find(m->phash, m->pcap - 1, target);
 }
 
 // Summaries of the functions `root` calls or tail-jumps to (transitively, direct targets, conditional tail jumps

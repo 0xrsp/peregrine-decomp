@@ -1281,8 +1281,13 @@ dependency (Icicle): discuss then.
 - **Build with the `profile` preset** (`cmake --preset profile`): Release code generation plus `/Z7` and a PDB.
 - **Formats**: TOON by default, folded stacks (flamegraph.pl, speedscope) for `F` ending in `.folded`. TOON
   (Token-Oriented Object Notation, github.com/toon-format/spec) is indented `key: value` text with `key[N]{fields}:`
-  tables: compact, diffable and easy for an agent to read. Tables: `phases`, `functions` (top 100 by self time per
-  phase), `inclusive` (top 100 by total, recursion counted once), `callers` (hot function + direct caller), `lines`, and
+  tables: compact, diffable and easy for an agent to read. Top-level metrics include `wall_ms`, `cpu_ms`, `active_ms`,
+  `wait_ms`, `page_faults`, and `peak_ws_mib`. Tables: `phases` (wall ms, CPU ms, active vs wait ms, effective
+  concurrency, samples, OS page faults, working-set delta KiB, and distinct 4 KiB code pages `code_kb` for I-cache
+  footprint; sub-phases pushed via `ProfScope`), `categories` (`compute`, `mem_bulk`, `heap_alloc`, `sync_wait`,
+  `decode` per phase), `counters` (up to 64 named diagnostic counters via `prof_count`), `threads_top` (per-TID active
+  vs wait ms), `files` (per-phase top 25 source files), `functions` (top 100 by self time per phase), `inclusive` (top
+  100 by total, recursion counted once), `callers` (hot function + direct caller), `lines` (per-phase top 60), and
   `tree`, the flame graph in preorder (`depth,total_ms,self_ms,name`; nodes under 0.2 % left out).
 - **`bench <files>`** opens each binary without its database, runs `--ops "cmd;cmd"` (default: the pseudo-C, listing and
   JSON exports) and prints wall and CPU ms per operation, best of `--repeat`. `--output F` writes a TOON result with a
@@ -2754,6 +2759,28 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   every function including inlined ones, and the output is a text file an agent can read. `dbghelp.dll` (a Windows
   component) is loaded at run time only to write a report; our own PDB reader has no inline-site queries. TOON writer /
   reader ported from ez-pc-bench.
+- 2026-12-02 — **Cache-locality & temporality pass (`perf-locality`)**, guided by the expanded sampling profiler (§6.20,
+  numbers in §14), 100% bit-identical `analysis-digest` and `export-pseudo-c` hashes with and without `PG_NO_JOBS=1`:
+  - **Profiler expansion** (`core/profile*`): added `ProfScope` sub-phases (`an:prepare`..`an:late`), `prof_count`
+    diagnostic counters (`par:*` adopt/ref/redo/PIR-reuse breakdown), per-phase active vs wait CPU, concurrency, OS page
+    faults, working-set delta, `code_kb` I-cache footprint, `categories`, `threads_top`, `files`, and per-phase `lines`.
+  - **Analysis locality & parallelism**: removed the 68 MB `ins_pos` array in favor of L2-resident page directories
+    (`blk_page`, `fn_page`, and derived `AnLookup` for `an_func_at` / `an_insn_lower_bound`, cutting `block_at` 44x and
+    `an_func_at` 3.5x); sequential L1 cursor in `decode_cached`, branchless 64-bit overlap check, deduplicated worklist
+    with deferred `call_work`, 64-byte-aligned parallel slice discovery with in-L2 per-slice radix sort and persistent
+    slice buffers (`slice_insns[8]`), 1-pass `split_blocks` into pre-reserved `block_parts[8]`, fast-path `code_xref_kind`
+    and `frames.cpp` scratch reuse, parallel `match_signatures` (`sigpass.cpp`) with insertion sort for small survivor
+    sets (`sig_match.cpp`), and parallel non-printable-boundary `find_strings` with 256B LUT.
+  - **Decompiler locality & temporality**: packed `PirVal` 32 → 24 bytes (unioning `c` with `{ loc, def }`), packed
+    `GprInfo` + `reg_bit` into a single 4B/reg AoS table (`x86_code.*`), inline `{ p, target }` in `DcSumMemo::phash`
+    (`calls.cpp`), range-guarded `import_overlaps` for `readonly_addr`, 1-pass counting sorts + `LocRename` + pre-reserved
+    `vals` + in-place `order` in `ssa.cpp`, bulk-snapshot no-op fast-path + fused `dce_full` + bulk-init `grow` in
+    `opt.cpp` (reverted an AoS `PirOptOp` experiment after the profiler proved packing per-pass arrays into 32B structs
+    regressed `dce_full`/`cse`/`link_srcs` spatial locality), arena scratch + fast-skips in `idioms.cpp` & `callargs.cpp`,
+    L1 open-addressed `vnhash` in `emit.cpp` `new_var` + `words == 1` `liveness` + fused `build_webs`, unrolled `ct_text_n`
+    and fast `decomp_join`, pooled `DcSpare` + `DecompOut` (no per-call `calloc`/`free` in `ipt.cpp:infer`), eliminating
+    false `wtick` bumps under `p->lock` (`ipt.cpp`), and worker PIR-reuse on stale-trace redos (`par.cpp` / `trace.cpp`,
+    99.9% hit rate).
 - 2026-12-02 — **Speed pass guided by the profiler** (§6.20, numbers in §14), every export byte-identical on 16 system
   DLLs, with and without `PG_NO_JOBS`:
   - **Parallel whole-program decompile** (`decomp/par.cpp`, `trace.*`; only `export-pseudo-c` of all functions, images
@@ -2914,6 +2941,28 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Cache-locality & temporality pass (2026-12-02, `perf-locality`, profile preset, System32 DLLs, `PEREGRINE_NO_ANALYSIS_CACHE=1`)
+
+`peregrine-cli bench` (`--repeat 2` for full analysis + `export-pseudo-c`, `--repeat 3` for analysis-only including `mshtml.dll`),
+100% bit-identical hashes vs `dev` (`dd84d61`), verified with and without `PG_NO_JOBS=1`:
+
+| Binary | Operation | Before (ms / cpu ms) | After (ms / cpu ms) | Speedup (wall / cpu) |
+|---|---|---:|---:|---:|
+| `shell32.dll` | `open` | 274.4 / 851.0 | 197.0 / 921.3 | **1.39x** |
+| `windows.storage.dll` | `open` | 597.6 / 1687.7 | 289.5 / 1244.2 | **2.06x** |
+| `combase.dll` | `open` | 175.0 / 472.0 | 138.8 / 495.4 | **1.26x** |
+| **3-DLL total** | **`open`** | **1047.0 / 3010.7** | **625.3 / 2660.8** | **1.67x** |
+| `mshtml.dll` (analysis-only, ×3) | `open` | 956.4 / 2889.8 | 667.9 / 2815.2 | **1.43x** |
+| `shell32.dll` | `export-pseudo-c` | 2226.5 / 22460.2 | 2060.3 / 19191.2 | **1.08x / 1.17x** |
+| `windows.storage.dll` | `export-pseudo-c` | 2233.0 / 25677.7 | 1655.6 / 20827.9 | **1.35x / 1.23x** |
+| `combase.dll` | `export-pseudo-c` | 1131.7 / 12882.3 | 994.1 / 10753.8 | **1.14x / 1.20x** |
+| **3-DLL total** | **`export-pseudo-c`** | **5591.2 / 61020.1** | **4710.0 / 50772.9** | **1.19x / 1.20x** |
+
+- Key profiler deltas across the 3-DLL `export-pseudo-c` suite: `pir_optimize` 34.4 → 25.4 s, `pir_build_ssa` 8.4 → 5.3 s,
+  `assign_vars` 6.8 → 4.1 s (`new_var` 3.2 s → eliminated), `pir_prune_calls` 2.9 → 1.5 s, `an_func_at` 1.4 → 0.4 s,
+  `readonly_addr` 1.1 s → eliminated, `RtlSizeHeap` 2.0 → 0.8 s, worker redo PIR reuse 48 912 / 48 961 (99.9%).
+- Analysis phase deltas (`an:discover` ~1.93x faster, `an:sigs` 3.1x faster, `an:strings` 2.0x faster, `block_at` 44x faster).
 
 ### Emulator ISA completion & lockstep (2026-12-02, release, AMD Zen 4 host, Windows 11 26300 with 10.0.26100.9974 DLLs)
 

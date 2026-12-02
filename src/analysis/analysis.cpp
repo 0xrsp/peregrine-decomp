@@ -7,6 +7,7 @@
 #include "analysis/objc.h"
 #include "core/sort.h"
 #include "core/jobs.h"
+#include "core/profile.h"
 #include "core/timer.h"
 #include "fmt/vm/isa.h"
 #include <stdio.h>
@@ -119,12 +120,18 @@ static void free_builder(Builder* b) {
     vec_free(&b->code_seeds);
     vec_free(&b->noret);
     vec_free(&b->work);
+    vec_free(&b->call_work);
     vec_free(&b->work_cs);
     vec_free(&b->seg_runs);
     vec_free(&b->insns);
     vec_free(&b->insns_spare);
+    for (u32 i = 0; i < ARRAY_COUNT(b->slice_insns); ++i) {
+        vec_free(&b->slice_insns[i]);
+        vec_free(&b->slice_tmp[i]);
+    }
     vec_free(&b->blocks_spare);
     vec_free(&b->edges_spare);
+    for (u32 i = 0; i < ARRAY_COUNT(b->block_parts); ++i) vec_free(&b->block_parts[i]);
     for (u32 i = 0; i < ARRAY_COUNT(b->edge_parts); ++i) vec_free(&b->edge_parts[i]);
     arena_free(&b->scratch);
     vec_free(&b->blocks);
@@ -138,7 +145,6 @@ static void free_builder(Builder* b) {
     vec_free(&b->sig_tries);
     vec_free(&b->overlaps);
     free(b->dc_index);
-    free(b->ins_pos);
     for (u32 i = 0; i < ARRAY_COUNT(b->dc_parts); ++i) vec_free(&b->dc_parts[i]);
     depth_free(&b->d);
 }
@@ -369,19 +375,22 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     // Independent of discovery: the crypto table scan of the image bytes runs on a job meanwhile.
     CryptoDataScan crypto_data = { &p->img, {}, false };
     Job crypto_job;
-    job_start(&crypto_job, [](void* s) { crypto_scan_data((CryptoDataScan*)s); }, &crypto_data);
-    collect_fixed_seeds(&b);
-    predecode(&b);
-    prepare_signatures(&b);
-    collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports
-    if (!rtti_scan(&b)) {
-        job_wait(&crypto_job);
-        vec_free(&crypto_data.hits);
-        free_builder(&b);
-        analysis_free(a);
-        return false;
+    {
+        ProfScope ps("an:prepare");
+        job_start(&crypto_job, [](void* s) { crypto_scan_data((CryptoDataScan*)s); }, &crypto_data);
+        collect_fixed_seeds(&b);
+        predecode(&b);
+        prepare_signatures(&b);
+        collect_noreturn(&b, &b.noret);         // no functions yet: the noreturn imports
+        if (!rtti_scan(&b)) {
+            job_wait(&crypto_job);
+            vec_free(&crypto_data.hits);
+            free_builder(&b);
+            analysis_free(a);
+            return false;
+        }
+        pass_time(&b, PASS_PREPARE, t0);
     }
-    pass_time(&b, PASS_PREPARE, t0);
 
     // Discovery depends on which calls return, and that is only known once functions exist: repeat until the
     // set of noreturn targets stops changing (usually 2-3 rounds).
@@ -392,16 +401,25 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         if (progress) progress->round.store(round + 1, std::memory_order_relaxed);
         set_phase(&b, AP_DISCOVER);
         const f64 t1 = timer_now();
-        ok = discover(&b);
+        {
+            ProfScope ps("an:discover");
+            ok = discover(&b);
+        }
         const f64 t2 = timer_now();
         set_phase(&b, AP_CFG);
-        ok = ok && build_cfg(&b);
+        {
+            ProfScope ps("an:cfg");
+            ok = ok && build_cfg(&b);
+        }
         a->stats.ms_discover += (t2 - t1) * 1000.0;
         a->stats.ms_cfg += (timer_now() - t2) * 1000.0;
         a->stats.rounds = round + 1;
         if (!ok) break;
         const f64 t5 = timer_now();
-        match_signatures(&b);               // names + noreturn of library functions feed the next round
+        {
+            ProfScope ps("an:sigs");
+            match_signatures(&b);               // names + noreturn of library functions feed the next round
+        }
         a->stats.ms_sigs += (timer_now() - t5) * 1000.0;
         pass_time(&b, PASS_SIGS, t5);
         collect_noreturn(&b, &next);
@@ -440,18 +458,25 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         name_functions(&b);
         set_phase(&b, AP_XREFS);
         const f64 t3 = timer_now();
-        ok = build_xrefs(&b);
+        {
+            ProfScope ps("an:xrefs");
+            ok = build_xrefs(&b);
+        }
         const f64 t4 = timer_now();
         set_phase(&b, AP_STRINGS);
-        ok = ok && find_strings(&b);
-        ok = ok && aot_add_strings(&b);     // runtime string literals with exact lengths (aot.h)
-        if (ok) aot_add_labels(&b);
+        {
+            ProfScope ps("an:strings");
+            ok = ok && find_strings(&b);
+            ok = ok && aot_add_strings(&b);     // runtime string literals with exact lengths (aot.h)
+            if (ok) aot_add_labels(&b);
+        }
         a->stats.ms_xrefs = (t4 - t3) * 1000.0;
         a->stats.ms_strings = (timer_now() - t4) * 1000.0;
         a->stats.ms_pass[PASS_XREFS] = a->stats.ms_xrefs;
         a->stats.ms_pass[PASS_STRINGS] = a->stats.ms_strings;
     }
     if (ok) {
+        ProfScope ps("an:eh");
         const f64 t5 = timer_now();
         ok = eh_build(&b);
         pass_time(&b, PASS_EH_TABLES, t5);
@@ -464,12 +489,16 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         }
         a->stats.ms_depth = (timer_now() - t5) * 1000.0;
     }
-    job_wait(&frames_job);
+    {
+        ProfScope ps("an:frames_wait");
+        job_wait(&frames_job);
+    }
     ok = ok && frames_ok;
     a->stats.ms_depth += a->stats.ms_pass[PASS_FRAMES];
     const f64 t7 = timer_now();
     CopyPlan plan = { &a->arena, {}, 0, {} };
     if (ok) {
+        ProfScope ps("an:finish");
         a->insns = copy_out(&plan, b.insns);
         a->blocks = copy_out(&plan, b.blocks);
         a->edges = copy_out(&plan, b.edges);
@@ -519,6 +548,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.switches = b.switches;
         a->stats.computed_jumps = b.d.computed_jumps;
         a->stats.bad_paths = b.bad_paths;
+        an_build_lookup(a);
     }
     // The builder's tables are freed meanwhile: nothing below uses them.
     Job free_job;
@@ -533,51 +563,54 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         if (cancelled(&b)) ok = false;
     }
     set_phase(&b, AP_LATE);
-    f64 tp = timer_now();
-    ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
-    a->stats.ms_pass[PASS_OBJC] = (timer_now() - tp) * 1000.0;
-    job_wait(&crypto_job);
-    if (ok && !p->img.vm) {
-        // Crypto constants in code and system calls only read the finished tables: they run on jobs next to the dynamic
-        // imports and store their results afterwards (bytecode images change the tables in vm_analyze: in order there).
-        struct CodeArg { const Analysis* a; CryptoDataScan* s; } code_arg = { a, &crypto_data };
-        SyscallScan sys = { a, {}, false };
-        Job code_job, sys_job;
-        job_start(&code_job, [](void* p) {
-                const f64 t = timer_now();
-                CodeArg* c = (CodeArg*)p;
-                crypto_scan_code(c->a, c->s);
-                ((Analysis*)c->a)->stats.ms_pass[PASS_CRYPTO] = (timer_now() - t) * 1000.0;
-            }, &code_arg);
-        job_start(&sys_job, [](void* p) {
-                const f64 t = timer_now();
-                SyscallScan* s = (SyscallScan*)p;
-                syscall_collect(s);
-                ((Analysis*)s->a)->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - t) * 1000.0;
-            }, &sys);
-        ok = vm_analyze(a);
-        tp = timer_now();
-        ok = ok && dynimport_scan(a);
-        a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
-        job_wait(&code_job);
-        job_wait(&sys_job);
-        ok = crypto_scan(a, &crypto_data) && ok;
-        ok = syscall_commit(a, &sys) && ok;
-    } else {
-        tp = timer_now();
-        ok = ok && crypto_scan(a, &crypto_data);    // crypto tables and constants: labels like crc32_table
-        a->stats.ms_pass[PASS_CRYPTO] = (timer_now() - tp) * 1000.0;
-        tp = timer_now();
-        ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
-        a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
-        ok = ok && vm_analyze(a);               // bytecode methods of mixed images (.NET IL next to x86), Func.isa
-        tp = timer_now();
-        ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API hashes (dynimport.h); keeps func ids: after vm
-        a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
+    {
+        ProfScope ps("an:late");
+        f64 tp = timer_now();
+        ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
+        a->stats.ms_pass[PASS_OBJC] = (timer_now() - tp) * 1000.0;
+        job_wait(&crypto_job);
+        if (ok && !p->img.vm) {
+            // Crypto constants in code and system calls only read the finished tables: they run on jobs next to the dynamic
+            // imports and store their results afterwards (bytecode images change the tables in vm_analyze: in order there).
+            struct CodeArg { const Analysis* a; CryptoDataScan* s; } code_arg = { a, &crypto_data };
+            SyscallScan sys = { a, {}, false };
+            Job code_job, sys_job;
+            job_start(&code_job, [](void* p) {
+                    const f64 t = timer_now();
+                    CodeArg* c = (CodeArg*)p;
+                    crypto_scan_code(c->a, c->s);
+                    ((Analysis*)c->a)->stats.ms_pass[PASS_CRYPTO] = (timer_now() - t) * 1000.0;
+                }, &code_arg);
+            job_start(&sys_job, [](void* p) {
+                    const f64 t = timer_now();
+                    SyscallScan* s = (SyscallScan*)p;
+                    syscall_collect(s);
+                    ((Analysis*)s->a)->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - t) * 1000.0;
+                }, &sys);
+            ok = vm_analyze(a);
+            tp = timer_now();
+            ok = ok && dynimport_scan(a);
+            a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
+            job_wait(&code_job);
+            job_wait(&sys_job);
+            ok = crypto_scan(a, &crypto_data) && ok;
+            ok = syscall_commit(a, &sys) && ok;
+        } else {
+            tp = timer_now();
+            ok = ok && crypto_scan(a, &crypto_data);    // crypto tables and constants: labels like crc32_table
+            a->stats.ms_pass[PASS_CRYPTO] = (timer_now() - tp) * 1000.0;
+            tp = timer_now();
+            ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
+            a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
+            ok = ok && vm_analyze(a);               // bytecode methods of mixed images (.NET IL next to x86), Func.isa
+            tp = timer_now();
+            ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API hashes (dynimport.h); keeps func ids: after vm
+            a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
+        }
+        vec_free(&crypto_data.hits);
+        job_wait(&free_job);
+        if (ok) name_entry_main(a);
     }
-    vec_free(&crypto_data.hits);
-    job_wait(&free_job);
-    if (ok) name_entry_main(a);
     if (!ok) {
         analysis_free(a);
         return false;
@@ -594,11 +627,85 @@ void analysis_free(Analysis* a) {
 
 // ---- queries ---------------------------------------------------------------------------------------
 
+struct AnLookup {
+    const Rva* fn_starts;       // compact func_count start RVAs (4B vs 40B Func)
+    const u32* fn_page;         // fn_page_count + 1 entries (256B pages: rva >> 8)
+    u32 fn_page_count;
+    const u32* insn_page;       // insn_page_count + 1 entries (1024B pages: rva >> 10)
+    u32 insn_page_count;
+};
+
+void an_build_lookup(Analysis* a) {
+    a->lookup = nullptr;
+    if (!a->func_count && !a->insn_count) return;
+    AnLookup* L = arena_push_array<AnLookup>(&a->arena, 1);
+    if (!L) return;
+    const u32 nf = a->func_count;
+    if (nf) {
+        const u32 max_pg = (a->funcs[nf - 1].start >> 8) + 1;
+        if (max_pg <= (1u << 20)) {
+            Rva* starts = arena_push_array<Rva>(&a->arena, nf);
+            u32* fpage = arena_push_array<u32>(&a->arena, max_pg + 1);
+            if (starts && fpage) {
+                u32 p = 0;
+                const Func* F = a->funcs;
+                for (u32 i = 0; i < nf; ++i) {
+                    const Rva s = F[i].start;
+                    starts[i] = s;
+                    const u32 pg = s >> 8;
+                    while (p <= pg) fpage[p++] = i;
+                }
+                while (p <= max_pg) fpage[p++] = nf;
+                L->fn_starts = starts;
+                L->fn_page = fpage;
+                L->fn_page_count = max_pg;
+            }
+        }
+    }
+    const u32 ni = a->insn_count;
+    if (ni) {
+        const u32 max_pg = (a->insns[ni - 1].rva >> 10) + 1;
+        if (max_pg <= (1u << 20)) {
+            u32* ipage = arena_push_array<u32>(&a->arena, max_pg + 1);
+            if (ipage) {
+                const Insn* ins = a->insns;
+                u32 cur = 0;
+                for (u32 pg = 0; pg < max_pg; ++pg) {
+                    const Rva target = pg << 10;
+                    if (cur < ni && ins[cur].rva < target) {
+                        u32 lo = cur;
+                        u32 hi = cur + 1024 < ni ? cur + 1024 : ni;
+                        if (ins[hi - 1].rva < target) hi = ni;
+                        while (lo < hi) {
+                            const u32 mid = (lo + hi) >> 1;
+                            if (ins[mid].rva < target) lo = mid + 1;
+                            else hi = mid;
+                        }
+                        cur = lo;
+                    }
+                    ipage[pg] = cur;
+                }
+                ipage[max_pg] = ni;
+                L->insn_page = ipage;
+                L->insn_page_count = max_pg;
+            }
+        }
+    }
+    a->lookup = L;
+}
+
 u32 an_insn_lower_bound(const Analysis* a, Rva rva) {
     u32 lo = 0, hi = a->insn_count;
+    if (const AnLookup* L = a->lookup; L && L->insn_page) {
+        const u32 pg = rva >> 10;
+        if (pg >= L->insn_page_count) return hi;
+        lo = L->insn_page[pg];
+        hi = L->insn_page[pg + 1];
+    }
+    const Insn* ins = a->insns;
     while (lo < hi) {
-        const u32 mid = (lo + hi) / 2;
-        if (a->insns[mid].rva < rva) lo = mid + 1;
+        const u32 mid = (lo + hi) >> 1;
+        if (ins[mid].rva < rva) lo = mid + 1;
         else hi = mid;
     }
     return lo;
@@ -628,6 +735,19 @@ u32 an_insn_containing(const Analysis* a, Rva rva) {
 }
 
 u32 an_func_at(const Analysis* a, Rva rva) {
+    if (const AnLookup* L = a->lookup; L && L->fn_page) {
+        const u32 pg = rva >> 8;
+        if (pg >= L->fn_page_count) return NONE;
+        u32 lo = L->fn_page[pg];
+        const u32 hi = L->fn_page[pg + 1];
+        const Rva* s = L->fn_starts;
+        while (lo < hi) {
+            const Rva v = s[lo];
+            if (v >= rva) return v == rva ? lo : NONE;
+            ++lo;
+        }
+        return NONE;
+    }
     u32 lo = 0, hi = a->func_count;
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;

@@ -22,7 +22,7 @@
 
 // Adding a table or a field to Analysis (or changing a record) must update the rows below: these asserts fail
 // until it is done. Bump CACHE_VERSION when the meaning of a stored field changes without its size changing.
-static_assert(sizeof(Analysis) == 776, "Analysis changed: update the table rows in db/an_cache.cpp");
+static_assert(sizeof(Analysis) == 784, "Analysis changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Insn) == 16, "Insn changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Block) == 28, "Block changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Edge) == 12, "Edge changed: update the table rows in db/an_cache.cpp");
@@ -534,6 +534,7 @@ bool an_cache_read(const Program* p, const u8* data, u64 size, const u8 key[32],
         field<void*>(out, r.arr_off) = dst;
     }
     if (!out->bytes || !validate(out, p->img.mem_size)) return fail("cached analysis failed validation");
+    an_build_lookup(out);
     memcpy(out->input_key, key, 32);
     out->from_cache = true;
     return true;

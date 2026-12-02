@@ -48,9 +48,16 @@ static GprInfo make_gpr_info() {
     GprInfo t;
     for (u32 r = 0; r <= ZYDIS_REGISTER_MAX_VALUE; ++r) {
         u32 size = 0, off = 0;
-        t.id[r] = (i8)gpr_slow((ZydisRegister)r, &size, &off);
-        t.size[r] = t.id[r] >= 0 ? (u8)size : 0;
-        t.off[r] = t.id[r] >= 0 ? (u8)off : 0;
+        const int g = gpr_slow((ZydisRegister)r, &size, &off);
+        int rb = g;
+        if (rb < 0) {
+            const ZydisRegisterClass cls = ZydisRegisterGetClass((ZydisRegister)r);
+            if (cls == ZYDIS_REGCLASS_XMM || cls == ZYDIS_REGCLASS_YMM || cls == ZYDIS_REGCLASS_ZMM) {
+                const int id = ZydisRegisterGetId((ZydisRegister)r);
+                if (id >= 0 && id < 32) rb = 16 + id;
+            }
+        }
+        t.e[r] = GprInfoEntry{ (i8)g, g >= 0 ? (u8)size : (u8)0, g >= 0 ? (u8)off : (u8)0, (i8)rb };
     }
     return t;
 }
@@ -102,34 +109,6 @@ bool zero_idiom(const DInsn& d) {
     return a.type == ZYDIS_OPERAND_TYPE_REGISTER && b.type == ZYDIS_OPERAND_TYPE_REGISTER && a.reg.value == b.reg.value;
 }
 
-static int reg_bit_slow(ZydisRegister r) {
-    u32 size, off;
-    const int g = gpr_of(r, &size, &off);
-    if (g >= 0) return g;
-    const ZydisRegisterClass cls = ZydisRegisterGetClass(r);
-    if (cls == ZYDIS_REGCLASS_XMM || cls == ZYDIS_REGCLASS_YMM || cls == ZYDIS_REGCLASS_ZMM) {
-        const int id = ZydisRegisterGetId(r);
-        if (id >= 0 && id < 32) return 16 + id;
-    }
-    return -1;
-}
-
-namespace {
-struct RegBits {
-    i8 bit[ZYDIS_REGISTER_MAX_VALUE + 1];
-};
-}  // namespace
-
-static RegBits make_reg_bits() {
-    RegBits t;
-    for (u32 r = 0; r <= ZYDIS_REGISTER_MAX_VALUE; ++r) t.bit[r] = (i8)reg_bit_slow((ZydisRegister)r);
-    return t;
-}
-
-static const RegBits s_reg_bits = make_reg_bits();     // after g_gpr_info (same file: initialized in order)
-
-int reg_bit(ZydisRegister r) { return (u32)r <= ZYDIS_REGISTER_MAX_VALUE ? s_reg_bits.bit[r] : -1; }
-
 // ---- code cache ----
 // The same functions are loaded over and over: by callee summaries (every nested decompiler starts with an empty
 // summary table) and by the lifter of nested callee / caller / inlining decompilations. The root decompiler keeps each
@@ -167,6 +146,8 @@ struct DcCodeCache {
     u32 head, n;
     u64 bytes;
     HashMap imports;                // IAT slot -> import index + 1 (the first import of a slot)
+    Vec<Rva> iat_sorted;            // sorted unique IAT slot RVAs for O(1)/O(log N) readonly_addr checks
+    Rva iat_lo, iat_hi;             // [iat_lo, iat_hi): half-open byte range covering all 8-byte IAT slots
     bool imports_ok;
     Vec<DInsn> dscratch;            // a function being decoded
     Vec<XOp> oscratch;
@@ -186,6 +167,7 @@ void code_cache_free(DcCodeCache* cc) {
     free(cc->ref);
     free(cc->ring);
     hm_free(&cc->imports);
+    vec_free(&cc->iat_sorted);
     vec_free(&cc->dscratch);
     vec_free(&cc->oscratch);
     vec_free(&cc->ofirst);
@@ -213,21 +195,80 @@ static DcCodeCache* code_cache(Decompiler* dc) {
     return cc;
 }
 
+static int cmp_rva(const void* a, const void* b) {
+    const Rva x = *(const Rva*)a, y = *(const Rva*)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static void init_imports(DcCodeCache* cc, const Image* img) {
+    hm_clear(&cc->imports);
+    cc->iat_sorted.count = 0;
+    Rva lo = RVA_NONE, hi = 0;
+    if (img->import_count && vec_reserve(&cc->iat_sorted, img->import_count)) {
+        for (u32 i = img->import_count; i-- > 0;) {
+            const Rva iat = img->imports[i].iat;
+            hm_put(&cc->imports, iat, i + 1);    // first one wins
+            cc->iat_sorted.data[cc->iat_sorted.count++] = iat;
+            if (iat < lo) lo = iat;
+            if (iat + 8 > hi) hi = iat + 8;
+        }
+        qsort(cc->iat_sorted.data, cc->iat_sorted.count, sizeof(Rva), cmp_rva);
+        u32 n = 0;
+        for (u32 i = 0; i < cc->iat_sorted.count; ++i)
+            if (!n || cc->iat_sorted.data[n - 1] != cc->iat_sorted.data[i]) cc->iat_sorted.data[n++] = cc->iat_sorted.data[i];
+        cc->iat_sorted.count = n;
+    } else {
+        for (u32 i = img->import_count; i-- > 0;) {
+            const Rva iat = img->imports[i].iat;
+            hm_put(&cc->imports, iat, i + 1);
+            if (iat < lo) lo = iat;
+            if (iat + 8 > hi) hi = iat + 8;
+        }
+    }
+    cc->iat_lo = lo;
+    cc->iat_hi = hi;
+    cc->imports_ok = true;
+}
+
 const Import* import_at(Decompiler* dc, Rva slot) {
     const Image* img = &dc->an->prog->img;
+    if (!img->import_count) return nullptr;
     DcCodeCache* cc = code_cache(dc);
-    if (cc && !cc->imports_ok) {
-        hm_clear(&cc->imports);
-        for (u32 i = img->import_count; i-- > 0;) hm_put(&cc->imports, img->imports[i].iat, i + 1);    // first one wins
-        cc->imports_ok = true;
-    }
+    if (cc && !cc->imports_ok) init_imports(cc, img);
     if (cc) {
+        if (slot < cc->iat_lo || slot >= cc->iat_hi) return nullptr;
         u32 v;
         return hm_get(&cc->imports, slot, &v) && v - 1 < img->import_count ? &img->imports[v - 1] : nullptr;
     }
     for (u32 i = 0; i < img->import_count; ++i)
         if (img->imports[i].iat == slot) return &img->imports[i];
     return nullptr;
+}
+
+bool import_overlaps(Decompiler* dc, Rva rva, u32 size) {
+    const Image* img = &dc->an->prog->img;
+    if (!img->import_count) return false;
+    DcCodeCache* cc = dc ? code_cache(dc) : nullptr;
+    if (cc && !cc->imports_ok) init_imports(cc, img);
+    if (cc && cc->iat_sorted.count) {
+        if (rva + size <= cc->iat_lo || rva >= cc->iat_hi) return false;
+        // Find first IAT slot with iat + 8 > rva (i.e. iat > rva - 8).
+        const Rva* a = cc->iat_sorted.data;
+        const u32 n = cc->iat_sorted.count;
+        const Rva min_iat = rva > 7 ? rva - 7 : 0;
+        u32 lo = 0, hi = n;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (a[mid] < min_iat) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo < n && a[lo] < rva + size;
+    }
+    for (u32 i = 0; i < img->import_count; ++i) {
+        const Rva iat = img->imports[i].iat;
+        if (rva < iat + 8 && iat < rva + size) return true;
+    }
+    return false;
 }
 
 static bool bytes_at(const Image* img, Rva rva, const u8* pat, u32 n) {

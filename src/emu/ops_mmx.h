@@ -4,11 +4,10 @@
 
 // An unmasked x87 exception is pending: MMX instructions (and the SSE ones that touch mm state) raise #MF before
 // doing anything (decided as ops_x87.cpp does for waiting x87 instructions).
-inline bool emu_x87_pending(const EmuCpu* c) { return (c->fsw & ~c->fcw & 0x3F) != 0; }
-
-#define MMX_START()                                                                 \
-    do {                                                                            \
-        if (emu_x87_pending(&e->cpu)) return emu_raise(e, EMU_EXC_MF);              \
+#define MMX_START()                                                                                               \
+    do {                                                                                                          \
+        if (emu_x87_pending(&e->cpu))                                                                             \
+            return emu_raise(e, EMU_EXC_MF, (e->cpu.fsw & ~e->cpu.fcw & 0x3F) | (e->cpu.fsw & 0x40));            \
     } while (0)
 
 // Enters MMX state (TOP = 0, all tags valid) and writes mm `reg` (exponent / sign bytes 0xFFFF).

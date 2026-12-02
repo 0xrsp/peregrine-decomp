@@ -16,7 +16,7 @@ bool avx512(const Emu* e, u32 feat, bool vl) {
 // Whether the model reports the ISA set (true for sets not gated here).
 bool isa_reported(const Emu* e, ZydisISASet set) {
     switch (set) {
-        case ZYDIS_ISA_SET_SSE3: return emu_cpu_has(e, EMU_FEAT_SSE3);
+        case ZYDIS_ISA_SET_SSE3: case ZYDIS_ISA_SET_SSE3X87: return emu_cpu_has(e, EMU_FEAT_SSE3);
         case ZYDIS_ISA_SET_SSSE3: case ZYDIS_ISA_SET_SSSE3MMX: return emu_cpu_has(e, EMU_FEAT_SSSE3);
         case ZYDIS_ISA_SET_SSE4: return emu_cpu_has(e, EMU_FEAT_SSE41);
         case ZYDIS_ISA_SET_SSE42: return emu_cpu_has(e, EMU_FEAT_SSE42);

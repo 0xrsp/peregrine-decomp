@@ -83,8 +83,9 @@ struct EmuCpu {
                                         // word (TOP in bits 11..13)
     u8 ftw;                             // abridged tag word (fxsave format: bit i = physical register i valid)
     u8 pad1;
-    u16 fop;
+    u16 fop;                            // last non-control x87 instruction: opcode bits (11), address, memory operand
     u64 fip, fdp;
+    u16 fcs, fds;                       // ... and their selectors (fnstenv / fnsave / 32-bit fxsave; ops_x87.cpp)
     alignas(16) u8 st[8][16];           // ST0-7 / MM0-7 slots of the fxsave area (80 bits + 6 reserved bytes)
     // AVX / AVX-512 state in the XSAVE components' shape: zmm i (i < 16) = xmm[i] | ymmh[i] | zmmh[i] (bits 0..127,
     // 128..255, 256..511); zmm16-31 whole in hi16. Legacy SSE writes touch only xmm[] (upper bits kept), VEX / EVEX

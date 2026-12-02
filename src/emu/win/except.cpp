@@ -56,6 +56,17 @@ u32 float_status(u32 flags) {
     return WIN_EXC_FLOAT_INEXACT;
 }
 
+// x87 #MF (unmasked flags | SF in the exception code): as measured on Windows 11, invalid (stack check with SF) before
+// zero divide before denormal (reported as invalid) before overflow, underflow, inexact.
+u32 x87_status(u32 flags) {
+    if (flags & 0x01) return (flags & 0x40) ? WIN_EXC_FLOAT_STACK_CHECK : WIN_EXC_FLOAT_INVALID;
+    if (flags & 0x04) return WIN_EXC_FLOAT_DIVIDE_BY_ZERO;
+    if (flags & 0x02) return WIN_EXC_FLOAT_INVALID;
+    if (flags & 0x08) return WIN_EXC_FLOAT_OVERFLOW;
+    if (flags & 0x10) return WIN_EXC_FLOAT_UNDERFLOW;
+    return WIN_EXC_FLOAT_INEXACT;
+}
+
 u64 av_kind(u8 access) { return (access & EMU_ACC_EXEC) ? 8 : (access & EMU_ACC_WRITE) ? 1 : 0; }
 
 bool die(WinProcess* p, Emu* e, u32 code, const char* fmt, unsigned long long a, unsigned long long b) {
@@ -132,6 +143,7 @@ void win_cpu_from_context(EmuCpu* c, const u8* ctx) {
         memcpy(&c->fcw, f + 0x00, 2);
         memcpy(&c->fsw, f + 0x02, 2);
         c->ftw = f[0x04];
+        emu_x87_sync_es(c);
         memcpy(&c->fop, f + 0x06, 2);
         c->fip = win_get64(f, 0x08);
         c->fdp = win_get64(f, 0x10);
@@ -248,6 +260,10 @@ u32 win_exception_hook(Emu* e, EmuException* x, void* user) {
             r.address = state.rip;
             break;
         case EMU_EXC_AC: r.code = WIN_EXC_DATATYPE_MISALIGNMENT; break;
+        case EMU_EXC_MF:
+            r.code = x87_status(x->code);
+            r.nparams = 1;              // parameter 0 is 0 (measured)
+            break;
         case EMU_EXC_XM:
             r.code = float_status(x->code);
             r.nparams = 2;

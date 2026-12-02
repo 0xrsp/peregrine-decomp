@@ -145,7 +145,8 @@ u32 op_stmxcsr(Emu* e, const EmuInsn* in) {
 // emms: #MF while an unmasked x87 exception is pending (it waits like other x87 instructions; measured on Zen 4),
 // else TOP = 0 (the MMX transition) and every register tagged empty.
 u32 op_emms(Emu* e, const EmuInsn*) {
-    if (e->cpu.fsw & ~e->cpu.fcw & 0x3F) return emu_raise(e, EMU_EXC_MF);
+    if (emu_x87_pending(&e->cpu))
+        return emu_raise(e, EMU_EXC_MF, (e->cpu.fsw & ~e->cpu.fcw & 0x3F) | (e->cpu.fsw & 0x40));
     emu_mmx_enter(&e->cpu);
     e->cpu.ftw = 0;
     return EMU_EX_NEXT;
@@ -169,16 +170,19 @@ u32 op_fxsave(Emu* e, const EmuInsn* in) {
     memcpy(a + 0, &c->fcw, 2);
     memcpy(a + 2, &c->fsw, 2);
     a[4] = c->ftw;
-    memcpy(a + 6, &c->fop, 2);
+    // the x87 pointers as the vendor stores them (AMD: only while an x87 exception is pending)
+    EmuX87Ptrs ptr;
+    emu_x87_fx_ptrs(e, &ptr);
+    memcpy(a + 6, &ptr.fop, 2);
     if (in->aux) {
-        memcpy(a + 8, &c->fip, 8);
-        memcpy(a + 16, &c->fdp, 8);
+        memcpy(a + 8, &ptr.fip, 8);
+        memcpy(a + 16, &ptr.fdp, 8);
     } else {
-        // FCS / FDS (bytes 12 / 20) stay 0: current CPUs deprecate them (Intel CPUID.7.0:EBX[13]) and AMD keeps the
-        // x87 pointers only while an x87 exception is pending (lockstep on the AMD host: ntdll's fxsave stores zeros)
-        const u32 ip = (u32)c->fip, dp = (u32)c->fdp;
+        const u32 ip = (u32)ptr.fip, dp = (u32)ptr.fdp;
         memcpy(a + 8, &ip, 4);
+        memcpy(a + 12, &ptr.fcs, 2);
         memcpy(a + 16, &dp, 4);
+        memcpy(a + 20, &ptr.fds, 2);
     }
     const u32 mask = EMU_MXCSR_WRITABLE;
     memcpy(a + 24, &c->mxcsr, 4);
@@ -202,13 +206,18 @@ u32 op_fxrstor(Emu* e, const EmuInsn* in) {
     memcpy(&c->fsw, a + 2, 2);
     c->ftw = a[4];
     memcpy(&c->fop, a + 6, 2);
+    c->fop &= 0x7FF;
+    emu_x87_sync_es(c);                         // ES / B follow the flags and masks (measured)
     if (in->aux) {
         memcpy(&c->fip, a + 8, 8);
         memcpy(&c->fdp, a + 16, 8);
+        c->fcs = c->fds = 0;                    // the 64-bit format has no selectors: they read 0 afterwards
     } else {
         u32 ip, dp;
         memcpy(&ip, a + 8, 4);
+        memcpy(&c->fcs, a + 12, 2);
         memcpy(&dp, a + 16, 4);
+        memcpy(&c->fds, a + 20, 2);
         c->fip = ip;
         c->fdp = dp;
     }

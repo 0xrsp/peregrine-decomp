@@ -44,7 +44,7 @@ u64 poll_waits(WinProcess* p) {
             continue;
         }
         if (t->wake_at && now >= t->wake_at) {
-            t->ctx.gpr[EMU_RAX] = WIN_STATUS_TIMEOUT;
+            t->ctx.gpr[EMU_RAX] = tb ? tb->timeout_status : WIN_STATUS_TIMEOUT;
             t->state = WIN_THREAD_READY;
             t->wake_at = 0;
             if (tb) tb->wait_fn = nullptr;
@@ -90,7 +90,8 @@ u32 boot_syscall(Emu* e, void* user) {
         return EMU_HOOK_STOP;
     }
     WinThread* t = thread_at(p, p->cur);
-    if (t && (t->state == WIN_THREAD_WAITING || t->state == WIN_THREAD_TERMINATED || !runnable(p, p->cur))) {
+    if (b->switch_pending ||
+        (t && (t->state == WIN_THREAD_WAITING || t->state == WIN_THREAD_TERMINATED || !runnable(p, p->cur)))) {
         b->switch_pending = true;
         emu_stop_set(e, EMU_STOP_HOOK, "thread switch");
         return EMU_HOOK_STOP;
@@ -189,6 +190,7 @@ u32 win_thread_create(WinProcess* p, u64 start, u64 arg, u64 reserve, u64 commit
     t->ctx.gpr[EMU_RSP] = ctx_va - 8;
     tb->suspend = suspended ? 1 : 0;
     tb->stack_reserve_lo = lo;
+    tb->timeout_status = WIN_STATUS_TIMEOUT;
     b->next_tid += 4;
     return p->threads.count - 1;
 }
@@ -202,7 +204,7 @@ void win_thread_exit(WinProcess* p, u32 i, u32 code) {
     if (tb) tb->wait_fn = nullptr;
 }
 
-void win_wait_begin(WinSyscall* sc, u64 deadline, WinWaitFn fn, const u64* data, u32 count) {
+void win_wait_begin(WinSyscall* sc, u64 deadline, WinWaitFn fn, const u64* data, u32 count, u32 timeout_status) {
     WinProcess* p = sc->proc;
     WinThread* t = thread_at(p, p->cur);
     WinThreadBoot* tb = win_thread_boot(p, p->cur);
@@ -210,9 +212,24 @@ void win_wait_begin(WinSyscall* sc, u64 deadline, WinWaitFn fn, const u64* data,
     t->state = WIN_THREAD_WAITING;
     t->wake_at = deadline;
     tb->wait_fn = fn;
+    tb->timeout_status = timeout_status;
     memset(tb->wait_data, 0, sizeof(tb->wait_data));
     if (data) memcpy(tb->wait_data, data, 8ull * (count < 6 ? count : 6));
     sc->block = true;
+}
+
+void win_thread_wake(WinProcess* p, u32 i, u32 status) {
+    WinThread* t = thread_at(p, i);
+    if (!t || t->state != WIN_THREAD_WAITING) return;
+    t->ctx.gpr[EMU_RAX] = status;
+    t->state = WIN_THREAD_READY;
+    t->wake_at = 0;
+    WinThreadBoot* tb = win_thread_boot(p, i);
+    if (tb) tb->wait_fn = nullptr;
+}
+
+void win_yield(WinSyscall* sc) {
+    if (sc->proc->boot) sc->proc->boot->switch_pending = true;
 }
 
 // ---- run ----

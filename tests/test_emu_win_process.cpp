@@ -484,6 +484,39 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     CHECK(win_process_run(p, &ro) == EMU_STOP_INSN_LIMIT);
     CHECK(e->icount - ic0 == 3000 && win_system_time(p) >= sys0 + 10000000ull);
     CHECK(p->threads.data[0].ctx.gpr[EMU_RAX] == WIN_STATUS_TIMEOUT && p->threads.data[2].state == WIN_THREAD_WAITING);
+    // A wait with a condition: polled at slice boundaries, the condition writes the result.
+    static bool s_go;
+    s_go = false;
+    for (u32 i = 0; i < 3; ++i) {
+        p->threads.data[i].state = WIN_THREAD_READY;
+        p->threads.data[i].wake_at = 0;
+    }
+    WinSyscall sc = {};
+    sc.proc = p;
+    sc.e = e;
+    p->cur = 1;
+    const u64 data[1] = { 0x77 };
+    win_wait_begin(&sc, 0, [](WinProcess*, WinThread* th, const u64* d) {
+        if (!s_go) return false;
+        th->ctx.gpr[EMU_RAX] = d[0];
+        return true;
+    }, data, 1);
+    CHECK(sc.block && p->threads.data[1].state == WIN_THREAD_WAITING);
+    const u64 rbx1 = p->threads.data[1].ctx.gpr[EMU_RBX];
+    ro.max_insns = 4000;
+    CHECK(win_process_run(p, &ro) == EMU_STOP_INSN_LIMIT && p->threads.data[1].ctx.gpr[EMU_RBX] == rbx1);
+    s_go = true;
+    CHECK(win_process_run(p, &ro) == EMU_STOP_INSN_LIMIT && p->threads.data[1].ctx.gpr[EMU_RAX] == 0x77);
+    CHECK(p->threads.data[1].ctx.gpr[EMU_RBX] > rbx1);
+    // Waking from outside; a delay-style wait ends with STATUS_SUCCESS at its deadline.
+    p->cur = 2;
+    win_wait_begin(&sc, 0, nullptr, nullptr, 0);
+    win_thread_wake(p, 2, 0x55);
+    CHECK(p->threads.data[2].state == WIN_THREAD_READY && p->threads.data[2].ctx.gpr[EMU_RAX] == 0x55);
+    p->cur = 0;
+    win_wait_begin(&sc, win_now(p) + 10, nullptr, nullptr, 0, WIN_STATUS_SUCCESS);
+    p->threads.data[0].ctx.gpr[EMU_RAX] = 1;
+    CHECK(win_process_run(p, &ro) == EMU_STOP_INSN_LIMIT && p->threads.data[0].ctx.gpr[EMU_RAX] == WIN_STATUS_SUCCESS);
     // Nobody can run and nobody has a timeout: deadlock is reported, not spun on.
     for (u32 i = 0; i < 3; ++i) {
         p->threads.data[i].state = WIN_THREAD_WAITING;

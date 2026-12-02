@@ -212,6 +212,7 @@ typedef bool (*WinWaitFn)(WinProcess* p, WinThread* t, const u64* data);
 struct WinThreadBoot {              // per-thread bring-up / scheduler state (same index as WinProcess.threads)
     WinWaitFn wait_fn;
     u64 wait_data[6];
+    u32 timeout_status;             // rax when the deadline ends the wait
     u32 suspend;                    // suspend count (NtSuspendThread / CREATE_SUSPENDED)
     bool alerted;
     u64 stack_reserve_lo;           // DeallocationStack: bottom of the stack reservation
@@ -284,7 +285,14 @@ u8 win_process_run(WinProcess* p, const WinRunOpts* o);
 u32 win_thread_create(WinProcess* p, u64 start, u64 arg, u64 stack_reserve, u64 stack_commit, bool suspended);
 WinThreadBoot* win_thread_boot(WinProcess* p, u32 index);
 void win_thread_exit(WinProcess* p, u32 index, u32 code);        // marks it terminated (frees nothing guest-side)
-void win_wait_begin(WinSyscall* sc, u64 deadline, WinWaitFn fn, const u64* data, u32 count);
+// Blocks the calling thread (sets sc->block): woken by `fn` returning true, by win_thread_wake, or at `deadline`
+// with rax = timeout_status (STATUS_TIMEOUT for waits; NtDelayExecution passes STATUS_SUCCESS).
+void win_wait_begin(WinSyscall* sc, u64 deadline, WinWaitFn fn, const u64* data, u32 count,
+                    u32 timeout_status = WIN_STATUS_TIMEOUT);
+// Ends thread i's wait from outside (another thread signalled the object): rax = status, runnable again.
+void win_thread_wake(WinProcess* p, u32 i, u32 status);
+// Ends the caller's time slice after this system call (NtYieldExecution, Sleep(0)).
+void win_yield(WinSyscall* sc);
 // Clock: instructions retired plus idle time skipped (1 instruction = 1 ns: 100 instructions per 100 ns tick).
 u64 win_now(const WinProcess* p);
 u64 win_interrupt_time(const WinProcess* p);        // 100 ns units since boot

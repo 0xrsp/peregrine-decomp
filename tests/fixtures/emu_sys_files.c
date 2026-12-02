@@ -22,7 +22,7 @@ int main(void) {
         return 1;
     }
     char path[512];
-    snprintf(path, sizeof(path), "%s\\emu_files_1.txt", tmp);
+    snprintf(path, sizeof(path), "%s\\emu_sys_files_1.txt", tmp);
     FILE* f = fopen(path, "w");
     if (!f) {
         puts("fopen failed");
@@ -41,7 +41,7 @@ int main(void) {
     fputs(buf, stdout);
 
     wchar_t pat[512];
-    swprintf(pat, 512, L"%hs\\emu_files_*.txt", tmp);
+    swprintf(pat, 512, L"%hs\\emu_sys_files_*.txt", tmp);
     struct _wfinddata64i32_t fd;
     intptr_t h = _wfindfirst(pat, &fd);
     int found = 0;

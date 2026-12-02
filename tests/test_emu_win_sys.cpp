@@ -734,7 +734,7 @@ TEST(test_emu_win_info, "emu: win process / system / token info") {
     sys_teardown(&t);
 }
 
-// The dummy programs exist, are x64, emu_nocrt imports nothing but kernel32 / advapi32, and each maps through the
+// The dummy programs exist, are x64, emu_sys_nocrt imports nothing but kernel32 / advapi32, and each maps through the
 // sandbox's image mapper (relocated: the exes are ASLR images).
 TEST(test_emu_win_dummies, "emu: win dummy programs") {
     SysT t;
@@ -753,7 +753,7 @@ TEST(test_emu_win_dummies, "emu: win dummy programs") {
         char err[256];
         CHECK(image_load(&img, &arena, mf.data, mf.size, nullptr, err, sizeof(err)));
         CHECK(img.arch == ARCH_X64 && !img.is_dll);
-        if (!strcmp(x.exe, "emu_nocrt.exe"))
+        if (!strcmp(x.exe, "emu_sys_nocrt.exe"))
             for (u32 i = 0; i < img.import_count; ++i)
                 CHECKF(!_stricmp(img.imports[i].dll, "kernel32.dll") || !_stricmp(img.imports[i].dll, "advapi32.dll"), "%s",
                        img.imports[i].dll);

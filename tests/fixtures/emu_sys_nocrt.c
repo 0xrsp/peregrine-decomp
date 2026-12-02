@@ -1,4 +1,4 @@
-// Emulator sandbox dummy program without a C runtime (tests/fixtures/emu_win.cmake, expected output in
+// Emulator sandbox dummy program without a C runtime (tests/fixtures/emu_sys.cmake, expected output in
 // tests/emu_win_expect.h): only kernel32 / advapi32 calls, so a run exercises the loader, the std handles, files,
 // directory listing, the environment, virtual memory and the registry, then ExitProcess(42).
 #include <windows.h>
@@ -57,7 +57,7 @@ void start(void) {
     if (!n || n >= MAX_PATH) ExitProcess(1);
     path[0] = 0;
     wcat(path, dir);
-    wcat(path, L"emu_nocrt_1.txt");
+    wcat(path, L"emu_sys_nocrt_1.txt");
     HANDLE f = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (f == INVALID_HANDLE_VALUE) ExitProcess(2);
     DWORD put = 0, got = 0;
@@ -76,7 +76,7 @@ void start(void) {
 
     pat[0] = 0;
     wcat(pat, dir);
-    wcat(pat, L"emu_nocrt_*.txt");
+    wcat(pat, L"emu_sys_nocrt_*.txt");
     WIN32_FIND_DATAW fd;
     HANDLE fh = FindFirstFileW(pat, &fd);
     DWORD found = 0;

@@ -3,7 +3,7 @@
 #include <stdio.h>
 
 int main(int argc, char** argv) {
-    printf("hello from emu_hello\n");
+    printf("hello from emu_sys_hello\n");
     printf("%d %s %.2f %x\n", 42, "str", 3.25, 0xBEEFu);
     printf("argc %d\n", argc > 0);
     (void)argv;

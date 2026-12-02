@@ -91,6 +91,7 @@ struct Ui {
     u8 focus;                          // panel focused during the last frame
     u8 focus_next;
     bool show_bytes;
+    bool region_colors;                 // listing rows tinted by region (listing_region)
     f32 zoom;
     bool capture_copies;                // dev scripts: copies go to `captured_copy`, never the clipboard
     char captured_copy[512];

@@ -124,6 +124,36 @@ static void check_fixture(const char* name) {
         CHECKF(mnem, "%s: entry line '%s'", name, t.text);
     }
 
+    // Regions: functions alternate, padding / data / imports show up, a label line takes its item's region.
+    u32 seen[LR_COUNT] = {};
+    bool label_ok = true, alternate = true;
+    u32 prev_func = NONE;
+    u8 prev_reg = LR_NONE;
+    for (u32 i = 0; i < ix->line_count; ++i) {
+        const u8 r = listing_region(ix, i);
+        if (r >= LR_COUNT) { CHECKF(false, "%s: region %u", name, r); break; }
+        ++seen[r];
+        const LsLine* l = listing_line(ix, i);
+        if (l->kind == LK_LABEL) {
+            const u32 item = listing_item_line(ix, i, 1);
+            if (item != NONE && listing_region(ix, item) != r) label_ok = false;
+        }
+        if (l->kind == LK_INSN && (a->bytes[l->rva] & BF_FUNC_START)) {
+            const u32 f = an_func_at(a, l->rva);
+            // Back-to-back functions (no padding between): different tints.
+            if (f != NONE && prev_func != NONE && f == prev_func + 1 && prev_reg != LR_NONE && prev_reg == r) alternate = false;
+            prev_func = f;
+        }
+        if (lk_is_item(l->kind)) prev_reg = r;
+    }
+    CHECK(label_ok);
+    CHECK(alternate);
+    CHECKF(seen[LR_FUNC_A] && seen[LR_FUNC_B], "%s: function regions %u / %u", name, seen[LR_FUNC_A], seen[LR_FUNC_B]);
+    CHECKF(seen[LR_PAD] > 0, "%s: no padding lines", name);
+    CHECKF(seen[LR_DATA] > 0, "%s: no data lines", name);
+    CHECKF(seen[LR_IMPORT] > 0, "%s: no import slots", name);
+    CHECK(seen[LR_NONE] > 0);
+
     // Overview axis and classes.
     u64 classed = 0;
     for (u32 c = 0; c < BC_COUNT; ++c) classed += ix->class_bytes[c];

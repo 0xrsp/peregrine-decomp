@@ -651,6 +651,10 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   count for labels, comments, xref headers, instruction / data lines), built lazily so scrolling is constant
   time for any binary size. Tokens colored by kind (Zydis `ZydisFormatterTokenizeInstruction`: mnemonic,
   register, immediate, address, symbol). Click operand → navigate; hover → preview tooltip.
+  Row backgrounds by region (`listing_region`, View > Region backgrounds): functions alternate two tints of the
+  code hue (by function index, so neighbours differ), padding is neutral, data / strings / imports / .bss /
+  unexplored code bytes / code outside functions each get a faint hue; header lines take their item's region, and
+  the C mode tints a function's C text with its function's tint.
 - **Graph**: CFG of the current function. Layered layout (Sugiyama: cycle removal by DFS back edges, layer
   assignment by longest path then network-simplex refinement, crossing reduction by barycenter sweeps,
   Brandes-Köpf x coordinates), orthogonal edge routing; cached per function; ImDrawList with zoom / pan.
@@ -2746,6 +2750,9 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   - Not done (PLAN.md): data-only hashes (donut's Maru-hashed instance), SysWhispers 1's per-build SSN tables,
     plain-string PEB walkers (peb_lookup, FreshyCalls, BananaPhone), naming Hell's Gate's `HellDescent` calls, and
     algorithms outside the catalog (the emulator could run a walker against a fake PEB holding the real DLLs).
+- 2026-12-02 — Listing region backgrounds are computed per visible line from the analysis tables (no stored region
+  table): a function lookup per line is a binary search, padding is an unreferenced byte run in an executable
+  segment made only of int3 / nop / zero / multi-byte-nop bytes (a heuristic: never decoded, so no Zydis pass).
 
 ## 13. Open questions
 

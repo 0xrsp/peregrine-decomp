@@ -521,6 +521,7 @@ void views_zoom(int dir) {
 void views_init() {
     g_ui.zoom = g_settings.zoom;
     g_ui.show_bytes = g_settings.show_bytes;
+    g_ui.region_colors = g_settings.region_colors;
     for (u32 i = 0; i < MAX_LISTINGS; ++i) g_ui.listing_open[i] = i == 0 || (g_settings.listings >> i) & 1;
     for (u32 p = 0; p < PANEL_LISTING; ++p) g_ui.panel_open[p] = !((g_settings.closed_panels >> p) & 1);
     s_layout_built = g_settings.layout_saved;
@@ -530,6 +531,7 @@ void views_init() {
 void views_save_settings() {
     g_settings.zoom = g_ui.zoom;
     g_settings.show_bytes = g_ui.show_bytes;
+    g_settings.region_colors = g_ui.region_colors;
     u32 mask = 1;
     for (u32 i = 1; i < MAX_LISTINGS; ++i) mask |= g_ui.listing_open[i] ? 1u << i : 0;
     g_settings.listings = mask;
@@ -645,6 +647,7 @@ static void run_command(u8 cmd) {
         case CMD_SHOW_CALLS: ui_focus_panel(PANEL_CALLS); break;
         case CMD_GRAPH_FIT: case CMD_GRAPH_ZOOM_IN: case CMD_GRAPH_ZOOM_OUT: case CMD_GRAPH_ZOOM_100: graph_canvas_command(cmd); break;
         case CMD_TOGGLE_BYTES: g_ui.show_bytes = !g_ui.show_bytes; settings_dirty(); break;
+        case CMD_TOGGLE_REGIONS: g_ui.region_colors = !g_ui.region_colors; settings_dirty(); break;
         case CMD_RESET_LAYOUT: s_layout_built = false; break;
         case CMD_HELP: s_show_help = !s_show_help; break;
         case CMD_SAVE: if (ui_doc() && s && s->loaded) save_doc(ui_doc(), false); break;
@@ -856,6 +859,7 @@ static void draw_menu(bool* quit) {
         menu_item("New listing view", CMD_NEW_LISTING, !g_ui.listing_open[MAX_LISTINGS - 1]);
         ImGui::Separator();
         menu_item("Opcode bytes", CMD_TOGGLE_BYTES, true, g_ui.show_bytes);
+        menu_item("Region backgrounds", CMD_TOGGLE_REGIONS, true, g_ui.region_colors);
         menu_item("Listing as C", CMD_LISTING_C, ui_nav() != nullptr, ui_nav() && ui_nav()->c_mode);
         theme_menu();
         menu_item("Zoom in", CMD_ZOOM_IN);

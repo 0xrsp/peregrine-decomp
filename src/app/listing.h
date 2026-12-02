@@ -116,6 +116,25 @@ u32 listing_item_line(ListingIndex* ix, u32 line, int dir);
 // The item containing `rva`: its start and size; false outside every segment.
 bool listing_item_at(ListingIndex* ix, Rva rva, Rva* start, u32* size);
 
+// ---- regions: what a line's item is part of (the view tints row backgrounds by it) ----
+
+enum ListingRegion : u8 {
+    LR_NONE,                // segment headers and the blank lines between items
+    LR_FUNC_A, LR_FUNC_B,   // instructions of a function; functions alternate by index so neighbours differ
+    LR_CODE,                // instructions outside every function
+    LR_PAD,                 // alignment padding in executable segments: int3 / nop / zero bytes nothing references
+    LR_DATA,                // pointers, defined / typed data, bytes of non-executable segments (globals)
+    LR_STRING,
+    LR_IMPORT,              // import address slots
+    LR_UNINIT,              // not backed by the file (.bss)
+    LR_UNEXPLORED,          // bytes nothing claims in an executable segment
+    LR_COUNT
+};
+// Region of line `line`; header lines (rule, label, xrefs, comments) take their item's.
+u8 listing_region(ListingIndex* ix, u32 line);
+inline u8 listing_func_region(u32 func) { return func & 1 ? LR_FUNC_B : LR_FUNC_A; }     // function index -> tint
+const char* listing_region_name(u8 region);
+
 // ---- overview axis (all ranges back to back) ----
 u64 listing_offset_of(const ListingIndex* ix, Rva rva);    // position of rva on the axis (clamped)
 Rva listing_rva_of_offset(const ListingIndex* ix, u64 off);

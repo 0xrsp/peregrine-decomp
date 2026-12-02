@@ -29,9 +29,6 @@ bool win_params_init(WinProcess* p, const WinProcessOpts* o, char* err, u32 err_
 // TEB for a thread with the given stack; `initial` sets SameTebFlags.InitialThread. 0 on failure.
 u64 win_teb_create(WinProcess* p, u32 tid, u64 stack_base, u64 stack_limit, u64 dealloc, bool initial);
 
-// except.cpp: grows thread `ti`'s stack when va hit its guard region (false: va is not in that stack).
-bool win_stack_grow(WinProcess* p, u32 ti, u64 va, bool* overflow);
-
 // sched.cpp: the Emu syscall hook of a bring-up process (clock, statistics, dispatch, thread switches).
 u32 win_boot_syscall_entry(Emu* e, void* user);
 

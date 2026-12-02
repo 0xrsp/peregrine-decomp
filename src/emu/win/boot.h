@@ -256,6 +256,7 @@ struct WinBoot {
     u64 idle_insns;                 // clock skipped while every thread waited (win_now = icount + idle_insns)
     u32 quantum;
     u64 slices, switches;
+    u32 last_run;                   // thread index of the last slice
     // console: handles the console implementation registered (else placeholders) and captured output
     u64 console_handle, std_handle[3];
     Vec<char> con_out[2];           // stdout / stderr bytes written to the console
@@ -311,6 +312,10 @@ void win_cpu_from_context(EmuCpu* c, const u8* ctx);    // uses the record's Con
 bool win_exception_deliver(WinProcess* p, const WinExceptionRecord* r, const EmuCpu* state);
 // Emu exception hook (installed by win_process_create): hardware exception -> NTSTATUS record -> delivery.
 u32 win_exception_hook(Emu* e, EmuException* x, void* user);
+// Grows thread `ti`'s stack when `va` hit its guard region (as the kernel does on a guard-page fault in a stack):
+// pages down to va become read / write, three guard pages go below, TEB.StackLimit follows. False when va is not in
+// that thread's stack reservation; *overflow when the guard region no longer fits (STATUS_STACK_OVERFLOW).
+bool win_stack_grow(WinProcess* p, u32 ti, u64 va, bool* overflow);
 
 // ---- console capture ----
 

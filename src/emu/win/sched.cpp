@@ -259,7 +259,8 @@ u8 win_process_run(WinProcess* p, const WinRunOpts* o) {
             snprintf(b->stop_msg, sizeof(b->stop_msg), "time limit (%u ms)", ms);
             return EMU_STOP_TIME_LIMIT;
         }
-        if (next != p->cur) ++b->switches;
+        if (next != b->last_run) ++b->switches;
+        b->last_run = next;
         p->cur = next;
         WinThread* t = &p->threads.data[next];
         t->state = WIN_THREAD_RUNNING;

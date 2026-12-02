@@ -6,6 +6,7 @@
 #include "core/sort.h"
 #include "core/jobs.h"
 #include "core/timer.h"
+#include "fmt/vm/isa.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -127,6 +128,15 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     if (!arena_init(&a->arena, ARENA_RESERVE)) return false;
     a->bytes = arena_push_array<u8>(&a->arena, p->img.mem_size ? p->img.mem_size : 1);
     if (!a->bytes) { analysis_free(a); return false; }
+    if (!isa_is_x86(p->img.isa)) {          // bytecode only (class / dex / wasm / pyc / bundles): no x86 pipeline
+        if (progress) progress->phase.store(AP_CFG, std::memory_order_relaxed);
+        bool vm_ok = vm_empty_tables(a) && crypto_scan(a, nullptr) && vm_analyze(a);
+        if (!vm_ok) { analysis_free(a); return false; }
+        a->stats.rounds = 1;
+        a->stats.ms_total = (timer_now() - t0) * 1000.0;
+        if (progress) progress->phase.store(AP_DONE, std::memory_order_relaxed);
+        return true;
+    }
 
     Builder b = {};
     b.prog = p;
@@ -288,6 +298,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     tp = timer_now();
     ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
     a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
+    ok = ok && vm_analyze(a);               // bytecode methods of mixed images (.NET IL next to x86), Func.isa
     if (!ok) {
         analysis_free(a);
         return false;
@@ -497,6 +508,11 @@ static const char* an_symbolize(void* user, u64 va) {
 u32 an_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
     const Image* img = &a->prog->img;
     if (rva >= img->mem_size) { snprintf(buf, cap, "??"); return 0; }
+    if (an_is_vm_code(a, rva)) {            // bytecode: the ISA table (fmt/vm/isa.h)
+        IsaCtx c;
+        const u8 isa = isa_ctx_at(img, rva, &c);
+        return isa_format_text(&c, isa, rva, buf, cap, an_symbolize, (void*)a);
+    }
     const u32 left = img->mem_size - rva;
     return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, an_cs_base(a, rva), buf, cap,
                          an_symbolize, (void*)a);

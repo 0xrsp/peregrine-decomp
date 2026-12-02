@@ -43,6 +43,39 @@ struct TestAutoReg {
 
 // Fixture directory (built by CMake) and a helper to build paths inside it.
 const char* fixture_path(const char* file, char* buf, u32 cap);
+// Large generated fixtures live in the uncommitted corpus (%PEREGRINE_CORPUS%, e.g. K:\...\.corpus): the path of
+// `rel` inside it, or null when the variable isn't set or the file is missing (tests then skip with a printed note).
+const char* corpus_path(const char* rel, char* buf, u32 cap);
+
+// Mutation-fuzz targets (one per parser, docs/MANAGED.md §5): `seed` returns a malloc'd valid input; `run` parses a
+// mutated copy (null = the default: program_open_buffer + analysis + formatting every instruction + manifest /
+// metadata / resources). `peregrine-tests --fuzz N` and the quick fuzz pass run every registered target.
+//     static u8* my_seed(u64* size) { ... }
+//     FUZZ_TARGET(fuzz_dex, "dex", my_seed, nullptr);
+struct FuzzTarget {
+    const char* name;
+    u8* (*seed)(u64* size);
+    void (*run)(const u8* data, u64 size);
+    FuzzTarget* next;
+};
+void fuzz_register(FuzzTarget* t);
+FuzzTarget* fuzz_targets();
+struct FuzzAutoReg {
+    FuzzAutoReg(FuzzTarget* t) { fuzz_register(t); }
+};
+#define FUZZ_TARGET(var, label, seed_fn, run_fn)                       \
+    static FuzzTarget var = { label, seed_fn, run_fn, nullptr };       \
+    static FuzzAutoReg var##_auto(&var)
+// The default fuzz body (also usable from a custom `run`): open + analyse + format + providers. Never crashes.
+void fuzz_default_run(const u8* data, u64 size);
+
+// Stored (uncompressed) zip built in memory (tests/test_util_zip.cpp); free() the result.
+struct TestZipEntry {
+    const char* name;
+    const u8* data;
+    u64 size;
+};
+u8* test_zip_build(const TestZipEntry* entries, u32 count, u64* size);
 
 // Tests defined in the other files.
 void test_fixtures();

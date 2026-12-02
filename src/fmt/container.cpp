@@ -2,6 +2,8 @@
 // reader: central directory (+ zip64), stored / deflate / LZMA / zstd members, CRC-32 checked on full extraction.
 #include "fmt/container.h"
 #include "fmt/archive.h"
+#include "fmt/ct.h"
+#include "fmt/vm/vm_format.h"
 #include "fmt/uefi.h"
 #include "core/arena.h"
 #include "core/decompress.h"
@@ -14,7 +16,7 @@ static u32 rd32(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 static u64 rd64(const u8* p) { u64 v; memcpy(&v, p, 8); return v; }
 
 static constexpr u32 MAX_ENTRIES = 1u << 20;
-static constexpr u64 PEEK = 64;         // bytes decoded to recognize a program image inside a member
+static constexpr u64 PEEK = 256;        // bytes decoded to recognize a member (image, bytecode, nested container)
 
 // Copies decoded bytes into the arena (container entries must outlive the decoder's heap buffer).
 static const u8* to_arena(Arena* arena, DecBuf* b) {
@@ -61,6 +63,13 @@ static bool find_eocd(const u8* d, u64 n, ZipEocd* e) {
 
 static bool looks_like_image(const u8* p, u64 n) {
     return image_detect(p, n) != FMT_UNKNOWN || (n >= 2 && p[0] == 0x55 && p[1] == 0xAA);
+}
+
+// What a member is, from its first bytes (PEEK): bytecode module, nested zip, or a program image.
+static u8 classify_member(const u8* p, u64 n) {
+    if (vm_format_detect(p, n)) return CE_VM;
+    if (n >= 4 && p[0] == 'P' && p[1] == 'K' && p[2] == 3 && p[3] == 4) return CE_CONTAINER;
+    return looks_like_image(p, n) ? CE_IMAGE : 0;
 }
 
 static bool member_data(const ContainerList* list, const ContainerEntry* e, const u8** p, u64* n) {
@@ -152,11 +161,11 @@ bool zip_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
         u64 mn = 0;
         if (!(e->flags & (CE_DIR | CE_ENCRYPTED | CE_UNSUPPORTED)) && member_data(out, e, &mp, &mn)) {
             if (method == 0) {
-                if (looks_like_image(mp, mn < PEEK ? mn : PEEK)) e->flags |= CE_IMAGE;
+                e->flags |= classify_member(mp, mn < PEEK ? mn : PEEK);
             } else {
                 DecBuf b = {};
                 const u8 st = zip_decode(e, mp, mn, PEEK, &b);
-                if ((st == DEC_OK || st == DEC_LIMIT) && looks_like_image(b.data, b.size)) e->flags |= CE_IMAGE;
+                if (st == DEC_OK || st == DEC_LIMIT) e->flags |= classify_member(b.data, b.size);
                 dec_free(&b);
             }
         }
@@ -377,62 +386,158 @@ static bool optrom_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
     return true;
 }
 
-// ---- table ----
+// ---- zip subkinds and zips appended to native programs ----
 
-namespace {
-struct ContainerFormat {
-    u8 kind;
-    const char* name;
-    bool (*detect)(const u8* d, u64 n);
-    bool (*list)(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap);
-    bool (*extract)(const ContainerList* list, u32 index, Arena* arena, u64 cap, const u8** out, u64* out_size,
-                    char* err, u32 err_cap);
-};
-}  // namespace
-
-static const ContainerFormat FORMATS[] = {
-    { CT_ZIP, "zip", zip_detect, zip_list, zip_extract },
-    { CT_UEFI, "UEFI firmware", uefi_detect, uefi_list, data_extract },
-    { CT_OPTION_ROM, "option ROM", optrom_detect, optrom_list, data_extract },
-    { CT_AR, "ar archive", ar_container_detect, ar_container_list, data_extract },        // fmt/ar_container.cpp
-    { CT_FAT, "fat Mach-O", fat_container_detect, fat_container_list, data_extract },    // fmt/ar_container.cpp
-};
-
-static const ContainerFormat* format_of(u8 kind) {
-    for (const ContainerFormat& f : FORMATS)
-        if (f.kind == kind) return &f;
-    return nullptr;
+static bool ends_with(const char* s, const char* suffix) {
+    const size_t n = strlen(s), k = strlen(suffix);
+    return n >= k && !_stricmp(s + n - k, suffix);
 }
 
+// What a zip holds, from its entry names (jar / apk / xapk / msix / zipapp ...).
+static u8 zip_subkind(const ContainerList* l) {
+    bool manifest = false, classes = false, axml = false, dex = false, appx = false, main_py = false, apks = false;
+    bool nuspec = false, web_inf = false, ear = false, boot = false, aar = false;
+    for (u32 i = 0; i < l->count; ++i) {
+        const char* p = l->entries[i].path;
+        if (!p) continue;
+        if (!strcmp(p, "META-INF/MANIFEST.MF")) manifest = true;
+        else if (!strcmp(p, "AndroidManifest.xml")) axml = true;
+        else if (!strcmp(p, "AppxManifest.xml") || !strcmp(p, "AppxMetadata/AppxBundleManifest.xml")) appx = true;
+        else if (!strcmp(p, "__main__.py") || !strcmp(p, "__main__.pyc")) main_py = true;
+        else if (!strncmp(p, "WEB-INF/", 8)) web_inf = true;
+        else if (!strcmp(p, "META-INF/application.xml")) ear = true;
+        else if (!strncmp(p, "BOOT-INF/", 9)) boot = true;
+        else if (!strcmp(p, "classes.jar") || !strcmp(p, "R.txt")) aar = true;
+        if (!strchr(p, '/') && ends_with(p, ".dex")) dex = true;
+        if (ends_with(p, ".class")) classes = true;
+        if (ends_with(p, ".apk")) apks = true;
+        if (!strchr(p, '/') && ends_with(p, ".nuspec")) nuspec = true;
+    }
+    if (axml && dex) return CTS_APK;
+    if (axml && aar) return CTS_AAR;
+    if (apks) {
+        for (u32 i = 0; i < l->count; ++i)
+            if (l->entries[i].path && !strcmp(l->entries[i].path, "manifest.json")) return CTS_XAPK;
+        return CTS_APKS;
+    }
+    if (appx) return CTS_MSIX;
+    if (nuspec) return CTS_NUPKG;
+    if (boot) return CTS_SPRING_BOOT;
+    if (ear) return CTS_EAR;
+    if (web_inf) return CTS_WAR;
+    if (manifest || classes) return CTS_JAR;
+    if (main_py) return CTS_PYZ;
+    return CTS_NONE;
+}
+
+const char* container_subkind_name(u8 subkind) {
+    static const char* const names[CTS_COUNT] = { "", "jar", "war", "ear", "apk", "apks", "xapk", "aar", "msix",
+                                                  "zipapp", "nupkg", "Spring Boot jar", "", "" };
+    return subkind < CTS_COUNT ? names[subkind] : "";
+}
+
+static bool zip_list_any(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {
+    if (!zip_list(d, n, arena, out, err, err_cap)) return false;
+    out->subkind = zip_subkind(out);
+    return true;
+}
+
+// A zip appended to a native program (self-extractors, cx_Freeze / py2exe library.zip, jar exe wrappers): the end of
+// central directory record at the end of the file, offsets relative to the file start or to the zip's own start.
+static bool zip_overlay_probe(CtProbeIn* in, CtSpan* out) {
+    const u8* ov;
+    u64 ov_size;
+    if (!ct_overlay(in, &ov, &ov_size)) return false;
+    ZipEocd eo;
+    if (!find_eocd(ov, ov_size, &eo)) return false;
+    // Locate the EOCD (find_eocd scans from the end) to compute where offset 0 of the zip is.
+    u64 eocd = ov_size;
+    const u64 lowest = ov_size > 65557 ? ov_size - 65557 : 0;
+    for (u64 p = ov_size >= 22 ? ov_size - 22 + 1 : 0; p-- > lowest;)
+        if (ov[p] == 'P' && ov[p + 1] == 'K' && ov[p + 2] == 5 && ov[p + 3] == 6) { eocd = p; break; }
+    if (eocd == ov_size || eo.cd_size > eocd) return false;
+    const u64 cd_file = in->overlay_off + eocd - eo.cd_size;     // where the central directory really is
+    if (eo.cd_off > cd_file) return false;
+    const u64 base = cd_file - eo.cd_off;               // file offset of the zip's offset 0
+    out->data = in->file + base;
+    out->size = in->size - base;
+    return out->size >= 22;
+}
+
+// ---- table ----
+
+static const CtFormatDesc s_ct_zip = { CT_ZIP, "zip", CTW_FILE, false, zip_detect, nullptr, zip_list_any, zip_extract };
+static const CtFormatDesc s_ct_zip_overlay = { CT_ZIP, "zip", CTW_OVERLAY, true, nullptr, zip_overlay_probe, zip_list_any,
+                                               zip_extract };
+static const CtFormatDesc s_ct_uefi = { CT_UEFI, "UEFI firmware", CTW_FILE, false, uefi_detect, nullptr, uefi_list, data_extract };
+static const CtFormatDesc s_ct_optrom = { CT_OPTION_ROM, "option ROM", CTW_FILE, false, optrom_detect, nullptr, optrom_list,
+                                          data_extract };
+static const CtFormatDesc s_ct_ar = { CT_AR, "ar archive", CTW_FILE, false, ar_container_detect, nullptr, ar_container_list,
+                                      data_extract };       // fmt/ar_container.cpp
+static const CtFormatDesc s_ct_fat = { CT_FAT, "fat Mach-O", CTW_FILE, false, fat_container_detect, nullptr,
+                                       fat_container_list, data_extract };
+CT_REGISTER(s_ct_zip);
+CT_REGISTER(s_ct_zip_overlay);
+CT_REGISTER(s_ct_uefi);
+CT_REGISTER(s_ct_optrom);
+CT_REGISTER(s_ct_ar);
+CT_REGISTER(s_ct_fat);
+
 const char* container_kind_name(u8 kind) {
-    const ContainerFormat* f = format_of(kind);
+    const CtFormatDesc* f = ct_format_of(kind);
     return f ? f->name : "none";
 }
 
 u8 container_detect(const u8* d, u64 n) {
-    for (const ContainerFormat& f : FORMATS)
-        if (f.detect && f.list && f.detect(d, n)) return f.kind;
+    for (u32 i = 0; i < ct_format_count(); ++i) {
+        const CtFormatDesc* f = ct_format_at(i);
+        if (f->detect && f->list && f->detect(d, n)) return f->kind;
+    }
     return CT_NONE;
 }
 
 bool container_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {
     *out = {};
-    const ContainerFormat* f = format_of(container_detect(d, n));
-    if (!f) {
-        snprintf(err, err_cap, "not a container");
-        return false;
+    for (u32 i = 0; i < ct_format_count(); ++i) {
+        const CtFormatDesc* f = ct_format_at(i);
+        if (!f->detect || !f->list || !f->detect(d, n)) continue;
+        if (!f->list(d, n, arena, out, err, err_cap)) return false;
+        out->kind = f->kind;
+        return true;
     }
-    return f->list(d, n, arena, out, err, err_cap);
+    snprintf(err, err_cap, "not a container");
+    return false;
 }
 
 bool container_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, const u8** out, u64* out_size,
                        char* err, u32 err_cap) {
-    const ContainerFormat* f = format_of(list->kind);
-    if (!f || !f->extract) {
-        snprintf(err, err_cap, "can't extract from this container");
+    *out = nullptr;
+    *out_size = 0;
+    if (index >= list->count) { snprintf(err, err_cap, "no such entry"); return false; }
+    const ContainerEntry* e = &list->entries[index];
+    if (e->flags & CE_DIR && !e->data) { snprintf(err, err_cap, "%s is a directory", e->path ? e->path : "entry"); return false; }
+    const CtFormatDesc* f = nullptr;
+    for (u32 i = 0; i < ct_format_count() && !f; ++i) {        // a row of this kind with an extractor (or the first)
+        const CtFormatDesc* r = ct_format_at(i);
+        if (r->kind == list->kind && r->list && (r->extract || !f)) f = r;
+    }
+    const u64 limit = ct_budget_cap(cap);
+    bool ok;
+    if (f && f->extract) ok = f->extract(list, index, arena, limit, out, out_size, err, err_cap);
+    else ok = data_extract(list, index, arena, limit, out, out_size, err, err_cap);
+    if (!ok) return false;
+    if (e->size > *out_size && *out_size == limit && limit < cap) {
+        snprintf(err, err_cap, "%s: decompression budget exceeded", e->path ? e->path : "entry");
         return false;
     }
-    return f->extract(list, index, arena, cap, out, out_size, err, err_cap);
+    // Stored members (bytes inside the container) cost nothing; decoded ones count against the budget.
+    const bool inside = *out >= list->src && *out < list->src + list->src_size;
+    if (!inside && !ct_budget_charge(*out_size, e->packed ? e->packed : list->src_size)) {
+        snprintf(err, err_cap, "%s: decompression budget exceeded (%llu bytes so far)", e->path ? e->path : "entry",
+                 (unsigned long long)(ct_budget_current() ? ct_budget_current()->used : *out_size));
+        return false;
+    }
+    return true;
 }
 
 static bool ieq(const char* a, const char* b) {

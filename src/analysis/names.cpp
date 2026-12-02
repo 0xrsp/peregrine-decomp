@@ -57,7 +57,7 @@ void names_build(NameIndex* x, const Analysis* a) {
         const SigHit* sig = (fn.flags & FN_SIG) ? an_sig_at(a, fn.start) : nullptr;     // library signature: raw name too
         add(x, fn.start, fn.name ? NAME_FUNC : NAME_SUB, an_func_name(a, f, buf, sizeof(buf)), sig ? sig->name : nullptr);
     }
-    for (u32 s = 0; s < p->img.seg_count; ++s) add(x, p->img.segs[s].rva, NAME_SEGMENT, p->img.segs[s].name);
+    for (u32 s = 0; s < p->img.seg_count; ++s) add(x, p->img.segs[s].rva, NAME_SEGMENT, seg_display_name(&p->img.segs[s]));
     for (u32 s = 0; s < a->string_count; ++s) add(x, a->strings[s].rva, NAME_STRING, an_name_at(a, a->strings[s].rva, buf, sizeof(buf)));
     for (u32 c = 0; c < a->crypto_count; ++c)
         if (a->crypto[c].kind == CRYPTO_DATA && !program_symbol_at(p, a->crypto[c].rva)) add(x, a->crypto[c].rva, NAME_CRYPTO, a->crypto[c].name);

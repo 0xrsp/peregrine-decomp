@@ -85,7 +85,7 @@ bool export_listing(const Analysis* a, const ListingOpts* o, OutBuf* out) {
         if (end64 > o->to) end64 = o->to;
         const Rva end = (Rva)end64;
         if (rva >= end) continue;
-        out_printf(out, "\n; ---- segment %s  %llX - %llX  %c%c%c ----\n", s.name, (unsigned long long)(img->base + s.rva),
+        out_printf(out, "\n; ---- segment %s  %llX - %llX  %c%c%c ----\n", seg_display_name(&s),(unsigned long long)(img->base + s.rva),
                    (unsigned long long)(img->base + s.rva + s.vsize), s.flags & SEG_READ ? 'r' : '-',
                    s.flags & SEG_WRITE ? 'w' : '-', s.flags & (SEG_EXEC | SEG_CODE) ? 'x' : '-');
         u32 ii = an_insn_lower_bound(a, rva);

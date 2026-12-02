@@ -49,7 +49,7 @@ static_assert(sizeof(AnalysisStats) == 224, "AnalysisStats changed: update the t
 
 namespace {
 
-constexpr u32 CACHE_VERSION = 1;
+constexpr u32 CACHE_VERSION = 2;          // 2: Func.isa (bytecode functions, docs/MANAGED.md)
 constexpr u64 ARENA_RESERVE = 64 * GiB;
 const char CACHE_MAGIC[8] = { 'P', 'G', 'A', 'N', 'C', '\r', '\n', 0x1A };
 
@@ -254,7 +254,7 @@ bool validate(const Analysis* a, u32 mem) {
         if (a->edges[i].from >= a->block_count || a->edges[i].to >= a->block_count) return false;
     for (u32 i = 0; i < a->func_count; ++i) {
         const Func& f = a->funcs[i];
-        if ((u64)f.first_block + f.block_count > a->block_count || f.start >= mem || f.end > mem) return false;
+        if ((u64)f.first_block + f.block_count > a->block_count || f.start >= mem || f.end > mem || f.isa >= ISA_COUNT) return false;
         if (f.block_count && f.entry_block >= a->block_count) return false;
     }
     for (u32 i = 0; i < a->xref_count; ++i)

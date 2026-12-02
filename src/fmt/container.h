@@ -1,11 +1,47 @@
 #pragma once
-// Containers (DESIGN.md §6.10): files that hold other files — zip archives, UEFI firmware volumes / capsules, PCI
-// option ROMs with several images; `ar` archives and fat Mach-O files plug into the same table (fmt/container.cpp).
-// One flat entry list per container (with parent links for trees); members open as programs through
-// program_open_buffer or LoadOptions.member.
+// Containers (DESIGN.md §6.10, docs/MANAGED.md §2.2): files that hold other files — zip archives, UEFI firmware
+// volumes / capsules, PCI option ROMs with several images; `ar` archives and fat Mach-O files plug into the same table
+// (fmt/container.cpp). Wrappers / installers / packers (PyInstaller, NSIS, Inno, MSI ...) are rows added with
+// CT_REGISTER from their own files (fmt/ct.h: registry, payload probing in PE / ELF / Mach-O files, '!' member paths,
+// the decompression budget, path sanitizing). One flat entry list per container (with parent links for trees);
+// members open as programs through program_open_buffer or LoadOptions.member ("a.xapk!base.apk!classes.dex").
 #include "fmt/image.h"
 
-enum ContainerKind : u8 { CT_NONE, CT_ZIP, CT_UEFI, CT_OPTION_ROM, CT_AR, CT_FAT, CT_COUNT };
+// Every kind the managed / packaged formats need is reserved here, so format code only adds files.
+enum ContainerKind : u8 {
+    CT_NONE, CT_ZIP, CT_UEFI, CT_OPTION_ROM, CT_AR, CT_FAT,
+    CT_DOTNET_BUNDLE,           // .NET single-file bundle (apphost + bundle manifest)
+    CT_DOTNET_RESOURCES,        // .resources file (ResourceReader) / embedded manifest resources
+    CT_PYINSTALLER,             // CArchive (MEI cookie)
+    CT_PYZ,                     // PyInstaller PYZ archive (zlib'd marshal TOC)
+    CT_PY2EXE,
+    CT_CX_FREEZE,
+    CT_NUITKA,                  // Nuitka onefile payload
+    CT_PYOXIDIZER,
+    CT_NSIS,
+    CT_INNO,
+    CT_CFB,                     // compound file (MSI, MSM, MSP, MST)
+    CT_CAB,
+    CT_ASAR,                    // Electron
+    CT_NODE_SEA,
+    CT_PKG,                     // vercel / yao-pkg
+    CT_NEXE,
+    CT_BUN,
+    CT_DENO,
+    CT_PAR,                     // Perl PAR::Packer
+    CT_OCRA,                    // Ruby OCRA / OCRAN
+    CT_JAR_EXE,                 // jar in an exe overlay / resource (Launch4j, exe4j, JSmooth, WinRun4J)
+    CT_JS_EMBED,                // modules embedded in JS / HTML (base64 / Uint8Array wasm)
+    CT_RESERVED1, CT_RESERVED2, CT_RESERVED3, CT_RESERVED4,
+    CT_COUNT
+};
+
+// What a CT_ZIP holds (ContainerList.subkind): tells the manifest code what to look for.
+enum ContainerSubkind : u8 {
+    CTS_NONE, CTS_JAR, CTS_WAR, CTS_EAR, CTS_APK, CTS_APKS, CTS_XAPK, CTS_AAR, CTS_MSIX, CTS_PYZ /* zipapp */,
+    CTS_NUPKG, CTS_SPRING_BOOT, CTS_RESERVED1, CTS_RESERVED2, CTS_COUNT
+};
+const char* container_subkind_name(u8 subkind);
 
 constexpr u32 CE_NONE = 0xFFFFFFFFu;    // "no entry" for entry indices / parent links
 
@@ -14,6 +50,8 @@ enum ContainerEntryFlags : u8 {
     CE_ENCRYPTED = 2,
     CE_UNSUPPORTED = 4,         // stored with a method we can't decode
     CE_IMAGE = 8,               // a program image (PE, TE, ELF, Mach-O, raw option ROM code): openable
+    CE_CONTAINER = 16,          // itself a container (nested: open its members with "outer!inner")
+    CE_VM = 32,                 // a bytecode module (class, dex, wasm, pyc): openable
 };
 
 struct ContainerEntry {
@@ -31,8 +69,12 @@ struct ContainerEntry {
 
 struct ContainerList {
     u8 kind;                    // ContainerKind
+    u8 subkind;                 // ContainerSubkind (CT_ZIP)
     const u8* src; u64 src_size;
     ContainerEntry* entries; u32 count;
+    char version[48];           // "6.x (Python 3.12)" for the Summary "Contains:" line, or ""
+    u64 offset;                 // where src starts in the outer file (embedded payloads), 0 for whole files
+    void* user;                 // format data for extract (arena), set by the list function
     char warnings[256];
 };
 

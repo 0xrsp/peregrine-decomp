@@ -16,6 +16,7 @@ bool in_exec(const Image* img, ExecRange* cache, Rva rva) {
 }
 
 void add_seed(Builder* b, Rva rva, u32 flags) {
+    if (b->img->isa_range_count && !isa_is_x86(image_isa_at(b->img, rva))) return;     // bytecode: vm_pass.cpp
     vec_push(&b->seeds, Seed{ rva, flags });
 }
 
@@ -509,6 +510,13 @@ static void mark_known_data(Builder* b) {
         if (d.rva >= img->mem_size) continue;
         const u32 n = d.size < img->mem_size - d.rva ? d.size : img->mem_size - d.rva;
         for (u32 k = 0; k < n; ++k) b->bytes[d.rva + k] |= BF_DATA;
+    }
+    // Bytecode inside the image (IL bodies of mixed .NET images): data to the x86 passes.
+    for (u32 i = 0; i < img->isa_range_count; ++i) {
+        const IsaRange& r = img->isa_ranges[i];
+        if (isa_is_x86(r.isa) || r.rva >= img->mem_size) continue;
+        const u32 n = r.size < img->mem_size - r.rva ? r.size : img->mem_size - r.rva;
+        for (u32 k = 0; k < n; ++k) b->bytes[r.rva + k] |= BF_DATA;
     }
 }
 

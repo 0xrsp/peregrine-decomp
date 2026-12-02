@@ -19,7 +19,7 @@ static void write_segments(CmdCtx* ctx, CmdOut* o) {
         segment_flags(s, flags, sizeof(flags));
         out_obj_begin(o, nullptr);
         out_text(o, "  ");
-        out_str(o, "name", s->name, -8);
+        out_str(o, "name", seg_display_name(s), -8);
         out_text(o, "  ");
         out_hex(o, "va", ctx_va(ctx, s->rva));
         out_text(o, "  0x%08X  0x%08X  0x%08X  ", s->vsize, s->file_off, s->file_size);

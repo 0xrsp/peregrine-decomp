@@ -2136,6 +2136,7 @@ static void group_slots(Lift* L) {
 
 bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const Analysis* a = dc->an;
+    if (func < a->func_count && !isa_is_x86(a->funcs[func].isa)) return false;     // bytecode: no lifter yet (MANAGED.md T4)
     pir_reset(f);
     f->an = a;
     f->prog = a->prog;

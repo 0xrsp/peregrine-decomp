@@ -195,6 +195,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     decomp_out_reset(out);
     const Analysis* a = d->an;
     if (func >= a->func_count) return false;
+    if (!isa_is_x86(a->funcs[func].isa)) return false;     // bytecode: no lifter yet (MANAGED.md §2.8, T4)
     const f64 t0 = timer_now();
     arena_reset(&d->arena);
     if (!d->root) decomp_calls_begin(d);

@@ -2,6 +2,7 @@
 #include "db/db.h"
 #include "db/an_cache.h"
 #include "arch/x86.h"
+#include "fmt/vm/isa.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +27,7 @@ void db_bind(Database* db, const Program* p) {
     if (GetFullPathNameW(w, ARRAY_COUNT(full), full, nullptr)) utf8_from_wide(db->input_path, sizeof(db->input_path), full);
     else strncpy_s(db->input_path, p->path, _TRUNCATE);
     db->input_size = p->file.size;
+    db->layout_stamp = db_layout_stamp(&p->img);
     if (!sha256(p->file.data, p->file.size, db->input_sha256)) memset(db->input_sha256, 0, sizeof(db->input_sha256));
     an_cache_types_key(p, db->input_sha256, db->types_key);
     db_types_bind(db, p);
@@ -466,6 +468,11 @@ u32 db_format_insn(const Database* db, const Analysis* a, Rva rva, char* buf, u3
     if (rva >= img->mem_size) { snprintf(buf, cap, "??"); return 0; }
     const u32 left = img->mem_size - rva;
     SymCtx c = { db, a };
+    if (an_is_vm_code(a, rva)) {            // bytecode: the ISA table (fmt/vm/isa.h)
+        IsaCtx ic;
+        const u8 isa = isa_ctx_at(img, rva, &ic);
+        return isa_format_text(&ic, isa, rva, buf, cap, db_symbolize, &c);
+    }
     return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, an_cs_base(a, rva), buf, cap,
                          db_symbolize, &c);
 }

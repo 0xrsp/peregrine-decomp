@@ -549,6 +549,32 @@ void format_indy(const IsaCtx* c, const Cp& cp, const VmInsn* in, VmTokBuf* t, b
         if (!any) vt_put(t, VT_STRING, "\"\"");
         return;
     }
+    if (!strcmp(owner, "java/lang/runtime/SwitchBootstraps")) {
+        // Pattern / enum switch: the case labels (classes without their package, strings, ints, enum constants).
+        vt_put(t, VT_TEXT, "%s { ", nm);
+        for (u32 i = 0; i < nargs && !t->full; ++i) {
+            bsm_arg_text(cp, jvm_be16(cp.d + args + i * 2), tmp, sizeof(tmp));
+            const char* label = tmp;
+            if (const char* cls = strstr(tmp, ".class")) {
+                const char* dot = nullptr;
+                for (const char* q = tmp; q < cls; ++q) if (*q == '.') dot = q;
+                if (dot) label = dot + 1;
+            }
+            vt_put(t, VT_NAME, "%s%s", i ? ", " : "", label);
+        }
+        vt_put(t, VT_TEXT, " }");
+        return;
+    }
+    if (!strcmp(owner, "java/lang/runtime/ObjectMethods") && nargs >= 2) {
+        // Record toString / equals / hashCode: the component names ("left;right").
+        u32 len;
+        const u8* names = jvm_cp_utf8(&cp.ci->cf, cp.d, jvm_cp_name_index(&cp.ci->cf, cp.d, jvm_be16(cp.d + args + 2)), &len);
+        char esc[400] = "";
+        if (names) jvm_escape(names, len, esc, sizeof(esc), 200);
+        for (char* q = esc; *q; ++q) if (*q == ';') *q = ',';
+        vt_put(t, VT_TEXT, "record %s (%s)", nm, esc);
+        return;
+    }
     // Generic: name + call-site type, bootstrap method and its static arguments.
     char sig[512];
     if (!condy && jvm_params_text(ds, sig, sizeof(sig))) vt_put(t, VT_TEXT, "%s(%s)", nm, sig);

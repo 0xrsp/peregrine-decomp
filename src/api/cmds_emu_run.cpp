@@ -1,0 +1,204 @@
+// emu_run: runs an x64 Windows executable in the emulator sandbox (DESIGN.md §6.18 step 3, src/emu/win/boot.h): the
+// real DLLs of a DLL folder, emulated NT system calls, nothing executed on the host. Prints the captured console
+// output, exit status, stop reason and (optionally) the system call trace.
+#include "api/api.h"
+#include "emu/win/boot.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+const ArgDesc s_emu_run_args[] = {
+    { "path", ARG_STRING, ARGF_POSITIONAL, "Executable to run (default: the open program's file)" },
+    { "dlls", ARG_STRING, 0, "Folder with the real system DLLs, only read (default: the host's System32)" },
+    { "max_insns", ARG_STRING, 0, "Instruction limit for the whole run (default 100000000)" },
+    { "time_ms", ARG_U32, 0, "Wall-clock limit in milliseconds (default 30000)" },
+    { "trace", ARG_STRING, 0, "syscalls: list every system call; api: same (DLL-boundary API trace comes later)" },
+    { "trace_limit", ARG_U32, 0, "Maximum trace lines (default 2000)" },
+    { "args", ARG_STRING, 0, "Command-line arguments after the program name" },
+    { "stop_on_unknown", ARG_BOOL, 0, "Stop at the first system call that has no implementation" },
+};
+
+struct EmuRunTraceRec {
+    u32 nr, tid, status;
+    u64 args[4];
+    u64 ret;            // return address of the stub (rcx after syscall)
+};
+
+struct EmuRunTrace {
+    Vec<EmuRunTraceRec> recs;
+    u32 limit;
+    u64 total;
+};
+
+void on_syscall(WinProcess* p, const WinSyscall* sc, u32 status) {
+    EmuRunTrace* t = (EmuRunTrace*)p->trace_user;
+    ++t->total;
+    if (t->recs.count >= t->limit) return;
+    EmuRunTraceRec* r = vec_push(&t->recs);
+    if (!r) return;
+    r->nr = sc->nr;
+    r->tid = sc->thread ? sc->thread->tid : 0;
+    r->status = sc->no_result || sc->block ? ~0u : status;
+    WinSyscall copy = *sc;
+    for (u32 i = 0; i < 4; ++i) r->args[i] = win_sys_arg(&copy, i);
+    r->ret = sc->e->cpu.gpr[EMU_RCX];
+}
+
+// "module+0x1234" for an address (or the bare hex).
+void where(WinProcess* p, u64 va, char* buf, u32 cap) {
+    const WinModule* m = win_module_at(p, va);
+    if (m) snprintf(buf, cap, "%ls+0x%llX", m->name, (unsigned long long)(va - m->base));
+    else snprintf(buf, cap, "0x%llX", (unsigned long long)va);
+}
+
+void out_console(CmdOut* o, const char* key, const Vec<char>& v) {
+    char* s = (char*)malloc(v.count + 1);
+    if (!s) return;
+    if (v.count) memcpy(s, v.data, v.count);
+    s[v.count] = 0;
+    out_json_str(o, key, s);
+    if (v.count) out_text(o, "---- %s (%u bytes) ----\n%s%s", key, v.count, s, s[v.count - 1] == '\n' ? "" : "\n");
+    free(s);
+}
+
+bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    const char* path = arg_str(args, "path", ctx->prog ? ctx->prog->path : nullptr);
+    if (!path || !*path) return out_error(o, "no executable given");
+    wchar_t wpath[1024], wdlls[520], wargs[1024], cmdline[2048], name[260];
+    if (!wide_from_utf8(wpath, ARRAY_COUNT(wpath), path)) return out_error(o, "bad path");
+    MappedFile f;
+    if (!file_map(&f, wpath)) return out_error(o, "can't read %s", path);
+    const char* dlls = arg_str(args, "dlls");
+    if (dlls && !wide_from_utf8(wdlls, ARRAY_COUNT(wdlls), dlls)) return out_error(o, "bad --dlls path");
+    const char* maxs = arg_str(args, "max_insns");
+    const u64 max_insns = maxs ? strtoull(maxs, nullptr, 0) : 100000000ull;
+    const char* trace = arg_str(args, "trace");
+    const bool tracing = trace && (!strcmp(trace, "syscalls") || !strcmp(trace, "api"));
+    if (trace && !tracing) return out_error(o, "--trace takes syscalls or api");
+
+    const wchar_t* slash = wcsrchr(wpath, L'\\');
+    const wchar_t* fslash = wcsrchr(wpath, L'/');
+    if (fslash > slash) slash = fslash;
+    wcsncpy_s(name, ARRAY_COUNT(name), slash ? slash + 1 : wpath, _TRUNCATE);
+    WinProcessOpts po = {};
+    po.dll_dir = dlls ? wdlls : nullptr;
+    po.stop_on_unknown_syscall = arg_bool(args, "stop_on_unknown");
+    const char* a = arg_str(args, "args");
+    if (a) {
+        if (!wide_from_utf8(wargs, ARRAY_COUNT(wargs), a)) return out_error(o, "bad --args");
+        _snwprintf_s(cmdline, ARRAY_COUNT(cmdline), _TRUNCATE, L"\"C:\\Users\\User\\Desktop\\%s\" %s", name, wargs);
+        po.command_line = cmdline;
+    }
+
+    Emu e;
+    if (!emu_init(&e, nullptr)) {
+        file_unmap(&f);
+        return out_error(o, "out of memory");
+    }
+    WinProcess p = {};
+    EmuRunTrace tr = {};
+    tr.limit = arg_u32(args, "trace_limit", 2000);
+    if (tracing) {
+        p.on_syscall = on_syscall;
+        p.trace_user = &tr;
+    }
+    char err[300];
+    bool ok = win_process_create(&p, &e, f.data, f.size, name, &po, err, sizeof(err));
+    if (!ok) {
+        win_process_free(&p);
+        emu_free(&e);
+        file_unmap(&f);
+        return out_error(o, "%s", err);
+    }
+    WinBoot* b = p.boot;
+    char w[160];
+    out_text(o, "image    ");
+    out_hex(o, "image_base", b->image_base);
+    out_text(o, "  entry ");
+    out_hex(o, "entry", b->image_entry);
+    out_text(o, "\nntdll    ");
+    out_hex(o, "ntdll_base", b->ntdll_base);
+    out_text(o, "  version %u.%u.%u.%u\npeb      ", b->version[0], b->version[1], b->version[2], b->version[3]);
+    out_hex(o, "peb", p.peb);
+    out_text(o, "\n");
+    out_json_u64(o, "os_build", b->version[2]);
+
+    WinRunOpts ro = {};
+    ro.max_insns = max_insns;
+    ro.time_ms = arg_u32(args, "time_ms", 30000);
+    const u8 why = win_process_run(&p, &ro);
+
+    out_text(o, "stop     ");
+    out_str(o, "stop", p.exited ? "exited" : emu_stop_name(why));
+    out_text(o, ": ");
+    out_str(o, "message", b->stop_msg);
+    out_text(o, "\nrip      ");
+    where(&p, e.cpu.rip, w, sizeof(w));
+    out_str(o, "rip", w);
+    out_text(o, "\ninsns    ");
+    out_u64(o, "instructions", e.icount);
+    out_text(o, "  threads %u  exceptions %llu\n", p.threads.count, (unsigned long long)b->exceptions);
+    out_json_u64(o, "exceptions", b->exceptions);
+    if (p.exited) {
+        out_text(o, "exit     ");
+        out_u64(o, "exit_code", p.exit_code);
+        out_text(o, " (0x%X)\n", p.exit_code);
+    }
+    if (b->exceptions) {
+        where(&p, b->last_exception_address, w, sizeof(w));
+        out_text(o, "last exception 0x%08X at %s\n", b->last_exception_code, w);
+    }
+    out_console(o, "stdout", b->con_out[0]);
+    out_console(o, "stderr", b->con_out[1]);
+
+    if (tracing) {
+        out_text(o, "---- system calls (%llu, %u shown) ----\n", (unsigned long long)tr.total, tr.recs.count);
+        out_list_begin(o, "syscalls");
+        for (u32 i = 0; i < tr.recs.count; ++i) {
+            const EmuRunTraceRec& r = tr.recs.data[i];
+            const char* n = r.nr < p.sys_count && p.sys_name[r.nr] ? p.sys_name[r.nr] : "?";
+            where(&p, r.ret, w, sizeof(w));
+            out_obj_begin(o, nullptr);
+            out_text(o, "%5u ", r.tid);
+            out_json_u64(o, "tid", r.tid);
+            out_str(o, "name", n, -32);
+            out_text(o, "(%llX, %llX, %llX, %llX)", (unsigned long long)r.args[0], (unsigned long long)r.args[1],
+                     (unsigned long long)r.args[2], (unsigned long long)r.args[3]);
+            if (r.status == ~0u) out_text(o, " -> (continued)");
+            else out_text(o, " -> %08X", r.status);
+            out_json_u64(o, "status", r.status);
+            out_text(o, "  from %s\n", w);
+            out_json_str(o, "from", w);
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
+    if (b->unimplemented.count) {
+        out_text(o, "---- system calls without an implementation ----\n");
+        out_list_begin(o, "unimplemented");
+        for (u32 i = 0; i < b->unimplemented.count; ++i) {
+            const WinSysStat& s = b->unimplemented.data[i];
+            out_obj_begin(o, nullptr);
+            out_str(o, "name", s.name, -40);
+            out_text(o, " 0x%04X  ", s.nr);
+            out_u64(o, "calls", s.calls);
+            out_text(o, " calls\n");
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
+    vec_free(&tr.recs);
+    win_process_free(&p);
+    emu_free(&e);
+    file_unmap(&f);
+    return true;
+}
+
+const CmdDesc s_emu_run = { "emu_run", "emu_run",
+                            "Run an x64 Windows executable in the emulator sandbox (real DLLs, emulated system calls)",
+                            CG_CODE, CMD_ARGS(s_emu_run_args), CMD_NO_PROGRAM | CMD_SLOW, cmd_emu_run };
+CMD_REGISTER(s_emu_run);
+
+}  // namespace

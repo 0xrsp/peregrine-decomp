@@ -299,6 +299,9 @@ u8 win_process_run(WinProcess* p, const WinRunOpts* o) {
         WinThread* t = &p->threads.data[next];
         t->state = WIN_THREAD_RUNNING;
         e->cpu = t->ctx;
+        // KUSER time before the slice: after an idle jump (every thread slept) the clock moved without a system call,
+        // and GetTickCount64 / QueryInterruptTime read KUSER directly (emu_threads: Sleep(50) measured 0 ms)
+        win_clock_update(p);
         EmuRunOpts ro = {};
         ro.max_insns = end - e->icount < b->quantum ? end - e->icount : b->quantum;
         ro.time_ms = (u32)(wall_end - now_ms);

@@ -43,6 +43,13 @@ const BuProgram s_programs[] = {
       L"emu_hello.txt", WIN_VFS_CREATED | WIN_VFS_WRITTEN, true, "sandbox", 0, 1000000, 40000000 },
     { "emu_sys_files.exe", nullptr, 3, g_emu_win_expect[2].out, g_emu_win_expect[2].out_len, L"emu_sys_files_1.txt",
       WIN_VFS_CREATED | WIN_VFS_DELETED, false, nullptr, 2, 1000000, 40000000 },
+    { "emu_threads_x64.exe", nullptr, 5,
+      BU_TEXT("wait 0 atomic 4000 locked 4000\r\nthread codes 410 main tls 100\r\nslept ok\r\n"), nullptr, 0, false,
+      nullptr, 0, 1000000, 40000000 },
+    { "emu_cppeh_x64.exe", nullptr, 9, BU_TEXT("static ctor\r\ncaught deep error\r\nint 42\r\ndestructors 6\r\n"), nullptr,
+      0, false, nullptr, 0, 1000000, 40000000 },
+    { "emu_hello_md_x64.exe", L"first second", 7, BU_TEXT("hello, world (3 args, first)\r\nread back: sandbox\r\n"),
+      L"emu_hello.txt", WIN_VFS_CREATED | WIN_VFS_WRITTEN, true, "sandbox", 0, 1000000, 40000000 },
 };
 
 struct BuResult {
@@ -116,8 +123,8 @@ BuResult run_program(const BuProgram& x) {
         for (u32 i = 0; p.vfs && i < win_vfs_changed_count(p.vfs); ++i) {
             WinVfsReport r;
             if (!win_vfs_report_at(p.vfs, i, &r)) continue;
-            const size_t pl = wcslen(r.path), fl = wcslen(x.file);
-            if (pl < fl || _wcsicmp(r.path + pl - fl, x.file)) {
+            const size_t pl = wcslen(r.path), fl = x.file ? wcslen(x.file) : 0;
+            if (!x.file || pl < fl || _wcsicmp(r.path + pl - fl, x.file)) {
                 CHECKF(false, "%s: unexpected VFS change %ls (0x%X)", x.exe, r.path, r.change);
                 continue;
             }
@@ -130,7 +137,7 @@ BuResult run_program(const BuProgram& x) {
                        "%s: %ls size %llu", x.exe, r.path, (unsigned long long)r.size);
             }
         }
-        CHECKF(seen, "%s: %ls not in the VFS report", x.exe, x.file);
+        CHECKF(seen || !x.file, "%s: %ls not in the VFS report", x.exe, x.file);
     }
     win_process_free(&p);
     emu_free(&e);

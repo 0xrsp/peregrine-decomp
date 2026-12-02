@@ -287,11 +287,32 @@ CT_REGISTER(s_ct_nuitka);
 
 // ---- manifest ----
 
+static bool find_bytes(const u8* d, u64 n, const char* s) {
+    const u64 k = strlen(s);
+    for (u64 i = 0; i + k <= n; ++i)
+        if (d[i] == (u8)s[0] && !memcmp(d + i, s, k)) return true;
+    return false;
+}
+
+// A Nuitka-compiled program (standalone build, or the program inside a onefile payload): native code, no bytecode.
+static bool man_nuitka_compiled(const MfSource* s, MfDoc* doc) {
+    const Image* img = s->img;
+    if (!img || !img->file || (img->format != FMT_PE && img->format != FMT_ELF && img->format != FMT_MACHO)) return false;
+    const u64 n = img->file_size < 64 * MiB ? img->file_size : 64 * MiB;
+    if (!find_bytes(img->file, n, "nuitka_module_loader") || !find_bytes(img->file, n, "__nuitka_version__")) return false;
+    const u32 sec = mf_section_get(doc, MF_ROOT, "Python");
+    mf_kv(doc, sec, "compiler", "Nuitka (Python compiled to C: native code, no bytecode to disassemble)");
+    PyiVer v = {};
+    char vt[16];
+    if (pyi_ver_of_imports(img, &v) || pyi_scan_libname(img->file, n, &v)) mf_kv(doc, sec, "Python version", pyi_ver_text(v, vt, sizeof(vt)));
+    return true;
+}
+
 static bool man_nuitka(const MfSource* s, MfDoc* doc) {
     const ContainerList* l = nullptr;
     for (u32 i = 0; i < s->payload_count && !l; ++i)
         if (s->payloads[i].kind == CT_NUITKA && s->payloads[i].user) l = &s->payloads[i];
-    if (!l) return false;
+    if (!l) return man_nuitka_compiled(s, doc);
     const NkState* st = (const NkState*)l->user;
     const u32 sec = mf_section_get(doc, MF_ROOT, "Python");
     char v[16];

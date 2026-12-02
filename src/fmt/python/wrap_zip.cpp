@@ -173,7 +173,9 @@ static bool man_zip_python(const MfSource* s, MfDoc* doc) {
     for (u32 i = 0; i < s->payload_count; ++i) {
         const ContainerList& l = s->payloads[i];
         const PyiWrapInfo* w = (const PyiWrapInfo*)l.user;
-        if (l.kind == CT_ZIP && l.subkind == CTS_PYZ) {
+        // A zip with __main__ inside a native program is a library zip (py2exe), not a zipapp.
+        const bool native = s->img && (s->img->format == FMT_PE || s->img->format == FMT_ELF || s->img->format == FMT_MACHO);
+        if (l.kind == CT_ZIP && l.subkind == CTS_PYZ && ((w && w->wrap == PYW_ZIPAPP) || !native)) {
             const u32 sec = mf_section_get(doc, MF_ROOT, "Python");
             mf_kv(doc, sec, "packer", "zipapp");
             if (w && w->wrap == PYW_ZIPAPP) mf_kv(doc, sec, "interpreter", ((const ZipappState*)w)->shebang);

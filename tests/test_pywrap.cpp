@@ -762,6 +762,45 @@ TEST(test_pywrap_zipapp, "pywrap: zipapp (shebang + zip)") {
     free(b.p);
 }
 
+TEST(test_pywrap_cxfreeze, "pywrap: cx_Freeze library zip appended to the exe") {
+    char path[600];
+    if (!mfb_fixture_path("pyinstaller/pyi6_synthetic.exe", path, sizeof(path))) return;
+    u64 sn;
+    u8* stub = pw_read(path, &sn);
+    if (!stub) return;
+    const u8 pyc[] = { 0xcb, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xe3 };
+    TestZipEntry e[3] = { { "__startup__.pyc", pyc, sizeof(pyc) }, { "BUILD_CONSTANTS.pyc", pyc, sizeof(pyc) },
+                          { "__main__myapp.pyc", pyc, sizeof(pyc) } };
+    u64 zn;
+    u8* z = test_zip_build(e, 3, &zn);
+    PwBuf b = {};
+    pwb_put(&b, stub, 2048);
+    pwb_put(&b, z, zn);
+    PwArena A;
+    ContainerList l[4];
+    const u32 nl = ct_lists_of(b.p, b.n, &A.a, l, 4);
+    CHECK(nl == 1 && l[0].kind == CT_CX_FREEZE && l[0].count == 3 && strstr(l[0].version, "3.12"));   // generic zip dropped
+    const u8* m;
+    u64 mn;
+    char err[200];
+    CHECK(ct_open_member(b.p, b.n, "__main__myapp.pyc", &A.a, &m, &mn, err, sizeof(err)) && mn == sizeof(pyc));
+    if (nl == 1) {
+        Image dummy = {};
+        dummy.format = FMT_PE;
+        MfSource src = { &dummy, l, 1, "crafted", &A.a };
+        MfDoc doc;
+        mf_init(&doc, &A.a);
+        mf_build_manifest(&src, &doc);
+        const u32 py = mf_find(&doc, MF_ROOT, "Python");
+        const u32 es = py != MF_NONE ? mf_find(&doc, py, "entry script") : MF_NONE;
+        CHECK(es != MF_NONE && !strcmp(doc.nodes.data[es].value, "myapp"));
+        mf_free(&doc);
+    }
+    free(z);
+    free(b.p);
+    free(stub);
+}
+
 TEST(test_pywrap_nuitka, "pywrap: Nuitka onefile payload (stored + zstd)") {
     for (bool comp : { false, true }) {
         PwArena A;

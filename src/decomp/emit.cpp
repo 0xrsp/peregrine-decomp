@@ -1778,8 +1778,30 @@ static void char_const(OutState* O, u32 v) {
 }
 
 // A value stored to memory: a character constant for a 1-byte store.
-static void store_value(OutState* O, u32 v, u32 size) {
+static bool var_float(OutState* O, u32 var);
+static bool value_float(OutState* O, u32 v);
+
+// The escaped stack variable a store to `addr` of `size` bytes prints as (deref: `var_4 = ...`), NONE.
+static u32 esc_store_var(OutState* O, u32 addr, u32 size) {
+    const PirFunc* f = O->f;
+    if (!pir_is_stack_const(f, addr)) return NONE;
+    const i64 off = (i64)f->vals.data[addr].c;
+    for (u32 i = 0; i < O->vars.count; ++i)
+        if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) return O->vars.data[i].size == size && !O->vars.data[i].arr ? i : NONE;
+    return NONE;
+}
+
+static void store_value(OutState* O, u32 v, u32 size, u32 addr = NONE) {
     if (size == 1 && char_lit(O, v)) return;
+    // a float's bits stored into an integer stack variable (type punning through memory): C would convert the value
+    const u32 esc = addr != NONE && (size == 4 || size == 8) ? esc_store_var(O, addr, size) : NONE;
+    if (esc != NONE && !var_float(O, esc) && value_float(O, v) && !pir_is_const(O->f, v)) {
+        tok(O, DTK_FUNC, size == 4 ? "__float_as_int" : "__double_as_longlong");
+        tok(O, DTK_PUNCT, "(");
+        ex(O, v, PR_ASSIGN);
+        tok(O, DTK_PUNCT, ")");
+        return;
+    }
     ex(O, v, PR_ASSIGN);
 }
 
@@ -2901,6 +2923,42 @@ static bool excluded_values(OutState* O, const PirOp& op, int ctx) {
     return true;
 }
 
+// A variable that prints as float / double: typed so by use, or by its prototype (a `float a1` parameter whose bits are
+// used by integer code is still a float in the text).
+static bool var_float(OutState* O, u32 var) {
+    const OutVar& ov = O->vars.data[var];
+    if (ov.isf) return true;
+    if (ov.tytext == NONE) return false;
+    const char* t = O->names.data + ov.tytext;
+    return !strcmp(t, "float") || !strcmp(t, "double");
+}
+
+// A value that prints as a float: a float-typed variable, or an inlined float expression.
+static bool value_float(OutState* O, u32 v) {
+    if (v == NONE || v >= O->nvals) return false;
+    const u32 var = var_of(O, v);
+    if (var != NONE) return var_float(O, var);
+    return O->isf.data[v] != 0;
+}
+
+// A float-typed value used by an integer operation (a float's bits reloaded through memory, movd): the operation reads
+// its bits, so it prints as __float_as_int(x) / __double_as_longlong(x) instead of the float itself. True when printed.
+static bool float_bits_operand(OutState* O, const PirOp& op, u32 v, u8 want) {
+    if (v == NONE || v >= O->nvals || pir_is_const(O->f, v) || !value_float(O, v)) return false;
+    if (op.kind < P_ADD || op.kind > P_SGE || op.kind == P_ZEXT || op.kind == P_SEXT || op.kind == P_TRUNC || op.kind == P_INSERT ||
+        op.kind == P_CONCAT)
+        return false;
+    if (op.dst != NONE && op.dst < O->nvals && O->isf.data[op.dst]) return false;   // a float op on SSE registers (andps)
+    const u32 sz = vsz(O, v);
+    if (sz != 4 && sz != 8) return false;
+    if (want == W_UNSIGNED) cast_tok(O, sz, false, true);      // the bits as an unsigned (>> logical, unsigned compares)
+    tok(O, DTK_FUNC, sz == 4 ? "__float_as_int" : "__double_as_longlong");
+    tok(O, DTK_PUNCT, "(");
+    ex(O, v, PR_ASSIGN);
+    tok(O, DTK_PUNCT, ")");
+    return true;
+}
+
 static void op_expr(OutState* O, u32 oi, int ctx) {
     PirFunc* f = O->f;
     note_addr(O, f->ops.data[oi].addr);
@@ -2952,13 +3010,13 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             tok(O, DTK_TYPE, "char");
             tok(O, DTK_PUNCT, " *)");
         }
-        ex(O, a, prec, want_of(op.kind, true));
+        if (!float_bits_operand(O, op, a, want_of(op.kind, true))) ex(O, a, prec, want_of(op.kind, true));
         sp(O);
         tok(O, DTK_PUNCT, o);
         sp(O);
         // a character compared with a constant: 'c'
         if (pir_is_compare(op.kind) && pir_is_int(f, b) && charish(O, a) && char_lit(O, b)) { close(O, p); return; }
-        ex(O, b, prec - 1, want_of(op.kind, false));
+        if (!float_bits_operand(O, op, b, want_of(op.kind, false))) ex(O, b, prec - 1, want_of(op.kind, false));
         close(O, p);
         return;
     }
@@ -3154,6 +3212,14 @@ static bool has_call(OutState* O, u32 v) {
 static void rhs(OutState* O, u32 var, u32 v) {
     PirFunc* f = O->f;
     const OutVar& ov = O->vars.data[var];
+    // a float's bits into an integer variable (a stack slot written as float, read as int): C would convert the value
+    if (!var_float(O, var) && (ov.size == 4 || ov.size == 8) && vsz(O, v) == ov.size && value_float(O, v) && !pir_is_const(f, v)) {
+        tok(O, DTK_FUNC, ov.size == 4 ? "__float_as_int" : "__double_as_longlong");
+        tok(O, DTK_PUNCT, "(");
+        ex(O, v, PR_ASSIGN);
+        tok(O, DTK_PUNCT, ")");
+        return;
+    }
     if (vsz(O, v) == ov.size && is_ssa(O, v) && O->inl.data[v]) {
         const PirOp* d = pir_def(f, v);
         if (d && (d->kind == P_ZEXT || d->kind == P_SEXT) && widening_assign(O, var, d->src[0], d->kind == P_ZEXT)) return;
@@ -3473,7 +3539,7 @@ static void statement(OutState* O, u32 oi) {
         run_of(O, n, 0, [&] { deref(O, s[0], op.size, op.aux, O->isf.data[s[1]], O->sign.data[s[1]] < 0); });
         if (!store_compound(O, n, op)) {
             run_of(O, n, 1, [&] { sp(O); tok(O, DTK_PUNCT, "="); sp(O); });
-            run_of(O, n, 2, [&] { store_value(O, s[1], op.size); });
+            run_of(O, n, 2, [&] { store_value(O, s[1], op.size, s[0]); });
         }
         nend(O, n);
         return;
@@ -3876,6 +3942,17 @@ static void collect_escaped(OutState* O) {
         const u32 var = new_var(O, nb, size, VK_ESC, key);
         O->vars.data[var].off = off;
         O->vars.data[var].arr = arr || (size != 1 && size != 2 && size != 4 && size != 8 && size != 16);
+        // signedness from how its loads are used (a byte read zero-extended is an unsigned char, not a char)
+        if (!O->vars.data[var].arr && size <= 8) {
+            int vote = 0;
+            for (u32 oi = 0; oi < f->ops.count; ++oi) {
+                const PirOp& op = f->ops.data[oi];
+                if (op.kind != P_LOAD || (op.flags & OPF_DEAD) || op.size != size || op.dst == NONE || op.dst >= O->nvals) continue;
+                const u32 a = pir_srcs(f, &op)[0];
+                if (pir_is_stack_const(f, a) && (i64)f->vals.data[a].c == off) vote += O->sign.data[op.dst];
+            }
+            if (vote < 0) O->vars.data[var].uns = 1;
+        }
         if (vmk >= 0) {
             O->vars.data[var].arr = 0;
             const char* ty = f->vm->types ? f->vm->types[vmk] : nullptr;

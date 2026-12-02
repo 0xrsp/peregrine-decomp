@@ -2554,6 +2554,29 @@ static bool vec_arg(OutState* O, u32 v) {
     return true;
 }
 
+static bool low_bits_use(OutState* O, u32 v, u32 size, u32 depth);
+
+// Operations whose C result (computed in int) can leave the range of a narrower operand type.
+static bool promoting_op(u16 k) { return k == P_ADD || k == P_SUB || k == P_MUL || k == P_SHL || k == P_NEG || k == P_NOT; }
+
+// The inlined narrow value v (`size` < 4 bytes) only matters through its low `size` bytes at its use: a narrowing, a
+// store / argument / return of that width (C converts), or more wrapping arithmetic of that width.
+static bool narrow_use_ok(OutState* O, u32 v, u32 size) {
+    const u32 u = O->user.data[v];
+    if (u == NONE) return true;
+    const PirOp& p = O->f->ops.data[u];
+    const u32* s = pir_srcs(O->f, &p);
+    switch (p.kind) {
+        case P_TRUNC: return p.aux2 == 0 && p.size <= size;
+        case P_STORE: return p.nsrc > 1 && s[1] == v && s[0] != v;
+        case P_ASTORE: case P_FSTORE: return p.nsrc > 2 && s[2] == v && s[0] != v && s[1] != v;
+        case P_RET: case P_CALL: case P_MCALL: case P_NEW: return true;
+        case P_ADD: case P_SUB: case P_MUL: case P_NEG: case P_NOT: case P_AND: case P_OR: case P_XOR: return p.size <= size;
+        case P_SHL: return s[0] == v && p.size <= size;
+        default: return low_bits_use(O, v, size, 0);
+    }
+}
+
 static void ex(OutState* O, u32 v, int ctx, u8 want) {
     PirFunc* f = O->f;
     if (v == NONE) { tok(O, DTK_PUNCT, "?"); return; }
@@ -2575,6 +2598,15 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
             const bool p = ctx < PR_UNARY;
             open(O, p);
             cast_tok(O, x.size, false, want == W_UNSIGNED);
+            op_expr(O, x.def, PR_UNARY);
+            close(O, p);
+            return;
+        }
+        // 8 / 16-bit wrapping arithmetic: C computes it in int, a use that needs the narrow value gets the cast
+        if (!O->isf.data[v] && x.size < 4 && promoting_op(d.kind) && !narrow_use_ok(O, v, x.size)) {
+            const bool p = ctx < PR_UNARY;
+            open(O, p);
+            cast_tok(O, x.size, false, want == W_UNSIGNED || (want == W_ANY && value_uns(O, v)));
             op_expr(O, x.def, PR_UNARY);
             close(O, p);
             return;

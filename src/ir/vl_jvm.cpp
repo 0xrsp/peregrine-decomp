@@ -816,7 +816,22 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
         for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
         if (!dup) vec_push(&eh, EhEdge{ tb, hb });
     }
-    reach(&L, f->entry);
+    const u32 entry = f->entry;
+    reach(&L, entry);
+    auto prologue = [&] {                           // parameters into their slots
+        u32 s = 0;
+        for (u32 p = 0; p < L.nparams && s < L.nlocals; ++p) {
+            const bool w = L.param_wide[p] != 0;
+            const u32 loc = local_loc(&L, s, w);
+            if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
+            s += w ? 2 : 1;
+        }
+    };
+    const u32 pro = vl_prologue_begin(&L.b, a, func, entry);
+    if (pro != NONE) {
+        prologue();
+        vl_prologue_end(&L.b, pro, entry);
+    }
     for (u32 i = 0; i < eh.count; ++i) {
         const u32 hb = eh.data[i].to;
         if (L.bin[hb].seen) continue;
@@ -835,15 +850,7 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
             vb_begin_block(&L.b, b);
             L.b.at = blk.start;
             L.alloc_slot_val = NONE;
-            if (b == f->entry) {                    // parameters into their slots
-                u32 s = 0;
-                for (u32 p = 0; p < L.nparams && s < L.nlocals; ++p) {
-                    const bool w = L.param_wide[p] != 0;
-                    const u32 loc = local_loc(&L, s, w);
-                    if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
-                    s += w ? 2 : 1;
-                }
-            }
+            if (b == entry && pro == NONE) prologue();
             L.stk.count = 0;
             bool handler = false;
             for (u32 i = 0; i < eh.count && !handler; ++i) handler = eh.data[i].to == b;

@@ -232,6 +232,33 @@ void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt) {
     vec_push(&f->indirect, r);
 }
 
+u32 vl_prologue_begin(VlBuild* b, const Analysis* a, u32 func, u32 entry) {
+    const Func& fn = a->funcs[func];
+    bool target = false;
+    for (u32 i = 0; i < fn.block_count && !target; ++i) {
+        const Block& blk = a->blocks[fn.first_block + i];
+        for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count && !target; ++e)
+            target = a->edges[e].to == fn.first_block + entry;
+    }
+    if (!target) return NONE;
+    PirFunc* f = b->f;
+    PirBlock* pb = vec_push(&f->blocks);
+    if (!pb) return NONE;
+    pb->start = RVA_NONE;
+    pb->flags = PB_SYNTH;
+    const u32 pro = f->blocks.count - 1;
+    vb_begin_block(b, pro);
+    b->at = fn.start;
+    return pro;
+}
+
+void vl_prologue_end(VlBuild* b, u32 pro, u32 entry) {
+    if (pro == NONE) return;
+    vb_branch(b);
+    vb_succs(b, pro, &entry, 1);
+    b->f->entry = pro;
+}
+
 u32 vb_cmp3(VlBuild* b, u32 x, u32 y, bool fl, bool nan_greater) {
     u32 gt, lt;
     if (!fl) {

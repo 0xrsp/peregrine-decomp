@@ -704,8 +704,23 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             r += L.param_wide[p] ? 2 : 1;
         }
     }
-    seed(f->entry);
+    const u32 entry = f->entry;
+    seed(entry);
     for (u32 i = 0; i < eh.count; ++i) seed(eh.data[i].to);
+    auto prologue = [&] {                               // parameters into their registers
+        u32 r = L.nregs - L.ins;
+        for (u32 p = 0; p < L.nparams && r < L.nregs; ++p) {
+            const bool w = L.param_wide[p] != 0;
+            const u32 loc = reg_loc(&L, r, w);
+            if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
+            r += w ? 2 : 1;
+        }
+    };
+    const u32 pro = vl_prologue_begin(&L.b, a, func, entry);
+    if (pro != NONE) {
+        prologue();
+        vl_prologue_end(&L.b, pro, entry);
+    }
     for (u32 pass = 0; pass < 2 && L.ok; ++pass) {
         for (u32 wi = 0; wi < L.work.count && L.ok; ++wi) {
             const u32 b = L.work.data[wi];
@@ -717,15 +732,7 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             const Block& blk = a->blocks[L.fn->first_block + b];
             vb_begin_block(&L.b, b);
             L.b.at = blk.start;
-            if (b == f->entry) {                        // parameters into their registers
-                u32 r = L.nregs - L.ins;
-                for (u32 p = 0; p < L.nparams && r < L.nregs; ++p) {
-                    const bool w = L.param_wide[p] != 0;
-                    const u32 loc = reg_loc(&L, r, w);
-                    if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
-                    r += w ? 2 : 1;
-                }
-            }
+            if (b == entry && pro == NONE) prologue();
             u32 extra[4];
             u32 n_extra = 0;
             for (u32 k = 0; k < blk.insn_count && L.ok; ++k) {

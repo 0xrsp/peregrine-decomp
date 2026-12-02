@@ -441,9 +441,9 @@ TEST(test_emu_sse_misc, "emu: SSE unit checks") {
     CHECK(sse_step_asm(&e, "movaps xmm0, [rbx]") == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_GP);
     e.cpu.gpr[EMU_RBX] = 0x7000000;
     CHECK(sse_step_asm(&e, "movaps xmm0, [rbx]") == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_PF);
-    // MMX register forms are not modeled: unimplemented, not misexecuted
-    CHECK(sse_step_asm(&e, "paddb mm0, mm1") == EMU_STOP_UNIMPLEMENTED);
-    // emms exists (no MMX state to clear but the tag word)
+    // MMX register forms run on their own rows (ops_mmx.cpp), not the xmm handler
+    CHECK(sse_step_asm(&e, "paddb mm0, mm1") == EMU_STOP_INSN_LIMIT && e.cpu.ftw == 0xFF);
+    // emms empties the tag word
     CHECK(sse_step_asm(&e, "emms") == EMU_STOP_INSN_LIMIT);
     emu_free(&e);
 }

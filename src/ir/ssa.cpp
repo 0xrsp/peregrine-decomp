@@ -130,7 +130,36 @@ struct Pair {
 };
 }  // namespace
 
+// An entry block that is also a jump target (a loop at the very first instruction: a wasm `loop` opening the body, x86
+// tail recursion turned into a jump to the start) has an implicit edge from the caller that SSA can't see: without a
+// block in front of it, the loop header gets no phis and the values the loop carries back look dead.
+static void split_entry(PirFunc* f) {
+    if (f->entry >= f->blocks.count) return;
+    bool pred = false;
+    for (u32 b = 0; b < f->blocks.count && !pred; ++b)
+        for (u32 i = 0; i < f->blocks.data[b].nsucc; ++i)
+            pred |= f->succs.data[f->blocks.data[b].succ + i] == f->entry;
+    if (!pred) return;
+    const Rva start = f->blocks.data[f->entry].start;
+    PirBlock* nb = vec_push(&f->blocks);
+    if (!nb) return;
+    const u32 n = f->blocks.count - 1;
+    nb->start = RVA_NONE;
+    nb->flags = PB_SYNTH;
+    nb->succ = f->succs.count;
+    nb->nsucc = 1;
+    vec_push(&f->succs, f->entry);
+    const u32 op = pir_op(f, P_BRANCH, 0, NONE, nullptr, 0);
+    f->ops.data[op].block = n;
+    f->ops.data[op].addr = start;
+    f->blocks.data[n].first = f->order.count;
+    f->blocks.data[n].count = 1;
+    vec_push(&f->order, op);
+    f->entry = n;
+}
+
 bool pir_build_ssa(PirFunc* f) {
+    split_entry(f);
     pir_build_cfg_info(f);
     const u32 nb = f->blocks.count;
     const u32 nl = f->locs.count;

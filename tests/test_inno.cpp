@@ -614,7 +614,10 @@ namespace {
 // Every member with a file location decodes to the SHA-1 the installer stores for it (call filter included).
 void check_sha1(const char* rel) {
     char path[1024];
-    if (!corpus_path(rel, path, sizeof(path))) { printf("  [skip] %s not in %%PEREGRINE_CORPUS%%\n", rel); return; }
+    if (!(strncmp(rel, "inno/real/", 10) ? mfb_fixture_path(rel, path, sizeof(path)) : corpus_path(rel, path, sizeof(path)))) {
+        if (!strncmp(rel, "inno/real/", 10)) printf("  [skip] %s not in %%PEREGRINE_CORPUS%% (third-party installer, not committed)\n", rel);
+        return;
+    }
     u64 n = 0;
     u8* d = in_read(path, &n);
     if (!d) return;
@@ -624,7 +627,9 @@ void check_sha1(const char* rel) {
         char err[160];
         const bool ok = inno_parse(d, n, &a, &s, err, sizeof(err));
         CHECKF(ok, "%s: %s", rel, err);
-        u32 checked = 0;
+        u32 checked = 0, filtered = 0;
+        for (u32 i = 0; ok && i < s.loc_count; ++i) filtered += (s.locs[i].flags & ILF_CALL_OPT) != 0;
+        CHECKF(!strstr(rel, "callfilter") || filtered == 1, "%s: %u call-filtered locations", rel, filtered);
         for (u32 i = 0; ok && i < s.file_count; ++i) {
             if (s.files[i].location >= s.loc_count) continue;
             const u8* b;
@@ -645,15 +650,14 @@ void check_sha1(const char* rel) {
 
 }  // namespace
 
-TEST(test_inno_fixtures, "Inno Setup: ISCC 5.5.9 / 5.6.1 / 6.0.5 fixtures vs demo.iss (corpus)") {
+TEST(test_inno_fixtures, "Inno Setup: ISCC 5.5.9 / 5.6.1 / 6.0.5 fixtures vs demo.iss") {
     static const char* f[] = { "inno559_lzma2_solid", "inno559_zip", "inno561_bzip", "inno561_lzma2_solid", "inno561_zip",
                                "inno605_lzma", "inno605_lzma2_solid", "inno605_zip" };
     for (const char* x : f) {
         check_fixture(x);
         char rel[128];
         snprintf(rel, sizeof(rel), "inno/%s.exe", x);
-        char p[1024];
-        if (corpus_path(rel, p, sizeof(p))) check_sha1(rel);
+        check_sha1(rel);
     }
     // Calls straddling 64 KiB boundaries (tools/installers/gen_inno_callfilter.ps1).
     check_sha1("inno/inno605_callfilter.exe");

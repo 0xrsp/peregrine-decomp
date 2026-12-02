@@ -1,8 +1,8 @@
 # Builds the NativeAOT and GraalVM native-image fixtures (docs/MANAGED.md §3.6 / §3.7) into the uncommitted corpus:
 #   .corpus\aot\nao_net{8,9,10}_{st,nost}.exe      .NET NativeAOT, with / without stack-trace metadata (StackTraceSupport)
 #   .corpus\graal\gvm{21,25}_{plain,g}.exe (+ .pdb) GraalVM CE native-image, without / with -g
-# The images are 0.8-15 MB (over the 256 KiB commit cap); tests find them through %PEREGRINE_CORPUS% and skip
-# when absent.
+# The images are 0.8-15 MB: tools/slim_fixtures.py then commits nao_* as they are and gvm25_g (+ .pdb) /
+# gvm21_plain zstd-compressed under tests/fixtures/managed/aot, graal (tests: tests/test_aot.cpp).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\gen_aot_fixtures.ps1 [-Only nao|graal|sigs] [-Out <corpus>]
 #       [-Toolchains <checkout>\tools\toolchains.ps1]   (a git worktree has no .toolchains: point at the main checkout)
@@ -23,8 +23,11 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $tc = if ($TcArg) { $TcArg } else { Join-Path $PSScriptRoot "toolchains.ps1" }
 $tcRoot = [IO.Path]::GetFullPath((Join-Path (Split-Path $tc) ".."))
 if (-not $Out) { $Out = Join-Path $root ".corpus" }
-$work = Join-Path ([IO.Path]::GetTempPath()) "peregrine-aot-fixtures"
-New-Item -ItemType Directory -Force $work, (Join-Path $Out "aot"), (Join-Path $Out "graal") | Out-Null
+# Work and temporary directories under the toolchains, not the user's profile: the linker writes them into the
+# images and PDBs (PDB path, /OUT, native-image's SVM-<n> temp dir).
+$work = Join-Path $tcRoot ".toolchains\cache\fx\aot"
+$env:TEMP = Join-Path $tcRoot ".toolchains\cache\fx\tmp"; $env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force $work, $env:TEMP, (Join-Path $Out "aot"), (Join-Path $Out "graal") | Out-Null
 
 $vsInstaller = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer"
 if (Test-Path $vsInstaller) { $env:PATH = "$vsInstaller;$env:PATH" }

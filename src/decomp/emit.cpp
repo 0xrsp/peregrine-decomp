@@ -818,13 +818,17 @@ static const PirVmScope* vm_scope_of(const OutState* O, u32 r, u32 idx) {
         if (f->ops.data[d].addr < first) first = f->ops.data[d].addr;
     }
     if (first == RVA_NONE) return nullptr;
-    const PirVmScope* best = nullptr;
+    // a scope the store lies in (the innermost: latest start), else one starting right after it (dex: up to 5 code
+    // units of the storing instruction)
+    const PirVmScope* in = nullptr;
+    const PirVmScope* next = nullptr;
     for (u32 i = 0; i < f->vm->nscopes; ++i) {
         const PirVmScope& s = f->vm->scopes[i];
-        if (s.var != idx || first >= s.hi || first + 10 < s.lo) continue;         // (dex: up to 5 code units)
-        if (!best || s.lo > best->lo) best = &s;
+        if (s.var != idx || first >= s.hi) continue;
+        if (s.lo <= first) { if (!in || s.lo > in->lo) in = &s; }
+        else if (s.lo - first <= 10 && (!next || s.lo < next->lo)) next = &s;
     }
-    return best;
+    return in ? in : next;
 }
 
 static void assign_vars(OutState* O) {
@@ -1173,6 +1177,8 @@ static void set_type_text(OutState* O, u32 var, const char* text, u32 size, bool
 }
 
 // Variables passed to (or returned by / declared in) a known prototype take its parameter types.
+static bool const_va(const OutState* O, u32 v, u64* va);
+
 static void proto_types(OutState* O) {
     PirFunc* f = O->f;
     DecompProto p;
@@ -1201,6 +1207,22 @@ static void proto_types(OutState* O) {
             if (var == NONE || O->vars.data[var].tytext != NONE) continue;
             char tb[64];
             if (f->vm->insn_name(f, f->ops.data[src_op].addr, VIN_VTYPE, tb, sizeof(tb))) set_type_text(O, var, tb, O->vars.data[var].size);
+        }
+    // managed code: a variable merging string literals (phi arguments, no typed producer): String
+    if (f->vm && f->vm->managed)
+        for (u32 oi = 0; oi < f->ops.count; ++oi) {
+            const PirOp& op = f->ops.data[oi];
+            if (!live_op(f, oi) || op.kind != P_PHI) continue;
+            const u32 var = var_of(O, op.dst);
+            if (var == NONE || O->vars.data[var].tytext != NONE || O->vars.data[var].isf) continue;
+            const u32* s = pir_srcs(f, &op);
+            bool lit = false;
+            for (u32 k = 0; k < op.nsrc && !lit; ++k) {
+                u64 va = 0;
+                lit = s[k] != NONE && pir_is_int(f, s[k]) && (f->vals.data[s[k]].vf & VF_RVA) && const_va(O, s[k], &va) &&
+                      va >= f->prog->img.base && an_string_at(f->an, (Rva)(va - f->prog->img.base)) != NONE;
+            }
+            if (lit) set_type_text(O, var, f->vm->isa == ISA_CIL ? "string" : "String", O->vars.data[var].size);
         }
     if (decomp_proto(O->dc, f->an->funcs[f->func].start, &p) && p.nargs != 0xFF)
         for (u32 i = 0; i < O->nparams && i < 16 && i < p.nargs; ++i)

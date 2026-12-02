@@ -52,7 +52,7 @@ DESIGN.md §11 (fuzzing), §12 (decisions) and §14 (numbers) by the integrator.
 | `fmt/installer/inno.cpp` | fuzz (Inno synthetic, seed 32) | `read_block`: a compressed block shorter than 5 bytes left `DecBuf b` uninitialized → garbage size / pointer → heap corruption | `DecBuf b = {}` |
 | `fmt/container.cpp` (zip) | bomb tests | (1) a member decoded up to the 256 MiB cap whatever its declared size; (2) members failing their CRC / decode after unpacking were never charged to the budget, and their bytes stayed in the arena (a jar of bad-CRC bombs: 1.5 GiB); (3) the CRC lookup walked the central directory from the start for every member: O(n²) for extract-all | decode capped at the central-directory size; failed members charged; CRC checked before the arena copy; central-directory record found from a per-thread hint (validated by the local-header offset) |
 | `fmt/pe_extra.cpp` | Hd corpus PyInstaller 6 | resource directory moved onto `.pdata`: 64 K leaves × (string tables, icon groups of ~30 K entries, dialogs of 4 K controls) → **16.7 GiB** commit, 3 s, for a 8 MB file | name strings cached by offset + 16 MiB budget; string / icon / control / dialog items capped at 2^18 in all (warning) |
-| `fmt/pe.cpp` | Hd PyInstaller synthetic | SizeOfImage 1.2 GiB with sections ending at 0x3000: 2.4 GiB commit (image + analysis byte map) | SizeOfImage > 16 MiB past the last section end is clamped to it (warning) |
+| `fmt/pe.cpp` | Hd PyInstaller synthetic, Hd .NET R2R | SizeOfImage 1.2 GiB with sections ending at 0x3000: 2.4 GiB commit (image + analysis byte map); then the same with a garbage SectionAlignment (0x3ADD8405) defeating the bound | SizeOfImage > 16 MiB past the last section end (page-aligned) is clamped to it (warning) |
 | `analysis/discover.cpp`, `analysis/gaps.cpp` | Hd IExpress | an exec section with VirtualSize 887 MiB: the decode cache took 8 bytes per byte of its span (**8.9 GiB**) and the gap scan walked the zero fill (3.2 s) | both stop a page past the bytes the file supplies (`file_size`); instructions outside the cached span were already handled (radix sort fallback). Fixture accuracy unchanged |
 | `core/inflate.cpp`, `core/decompress.cpp` | profile of `big.apk` | match copy one `put()` per byte; byte-wise CRC-32 | matches copied at once (memcpy when not overlapping); slicing-by-8 CRC (same values) |
 
@@ -96,7 +96,8 @@ runs (±15 %).
 |---|---|---|---|
 | format agents' targets, seed 12 | 47 | 940 000 | 0 crashes, 0 hangs |
 | format agents' targets, seed 32 | 47 | 940 000 | 1 heap corruption (Inno, fixed), then 0 |
-| Hd targets, seeds 11 / 21 / 31 | 19 + 19 + 46 | ~1.2 M | 4 excessive allocations (dex annotations, PE SizeOfImage, IExpress VirtualSize, Launch4j VirtualSize → decision 6), 0 crashes |
+| Hd targets, seeds 11 / 21 / 31 | 19 + 19 + 46 | 1.68 M | 5 excessive allocations (dex annotations, PE SizeOfImage ×2, IExpress VirtualSize: fixed; Launch4j VirtualSize: decision 6), 0 crashes |
+| ASan build (`-fsanitize=address -O1`), seed 41, every non-corpus target | 93 | 27 900 | clean (no out-of-bounds read / write, no use-after-free) |
 | Hd corpus targets, seeds 13 / 23 / 33 | 9 | 54 000 | 1 × 16.7 GiB (PE resources, fixed), 1 × 4.1 GiB (VirtualSize, fixed by the discover change), 0 crashes |
 
 After the fixes every saved failure replays clean. Slowest remaining inputs (bounded, native x86 analysis of mutated
@@ -131,8 +132,13 @@ crypto scan of the 33 MB image is ~85 ms of it. Formatting is per visible line i
   report ALLOC at the 1 GiB long-run threshold). Fix = lazily committed `Image.mem` + sparse analysis byte map.
 - Native x86 analysis of mutated stubs with garbage executable sections can take ~0.5–1 s (bounded); not a managed
   parser issue.
-- No ASan build: heap corruption is caught only when the CRT notices (`C0000374`). A `-fsanitize=address` preset
-  would find more (needs the clang ASan runtime DLL next to the exe).
+- ASan is not a preset: one short run (300 inputs per target) was clean. To repeat (separate build dir, Git Bash):
+  `MSYS_NO_PATHCONV=1 cmake -S . -B build/asan -G Ninja <compilers as for build/prof> -DCMAKE_BUILD_TYPE=RelWithDebInfo
+  "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -Z7 -DNDEBUG -fsanitize=address" (same for C)
+  "-DCMAKE_EXE_LINKER_FLAGS=-libpath:<llvm>/lib/clang/23/lib/windows clang_rt.asan_dynamic-x86_64.lib
+  clang_rt.asan_static_runtime_thunk-x86_64.lib"`, build `peregrine-tests`, copy `clang_rt.asan_dynamic-x86_64.dll`
+  next to the exe, run `--fuzz N S --only "-.exe,-.dll,-Hd corpus" --keep-current --mem-mib 0 --alloc-mib 0`. Longer
+  ASan runs are the best next robustness step (they see reads past a buffer that the release build survives).
 - Bomb tests cover zip / LZMA / bzip2 / nesting; NSIS / Inno / CAB bombs rely on their own budget calls (fuzzed, not
   bomb-tested with synthetic streams).
 - `extract --member "#5" --out dir/` writes the file as `dir/#5` instead of the member's name (cmds_managed, not changed).

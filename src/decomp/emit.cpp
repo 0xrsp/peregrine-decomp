@@ -2614,6 +2614,12 @@ static void vm_obj_expr(OutState* O, u32 oi, int ctx) {
             if (op.kind == P_BOX) tok(O, DTK_TYPE, "object");
             else vm_ident(O, op, VIN_TYPE, DTK_TYPE);
             tok(O, DTK_PUNCT, ")");
+            // a boxed constant keeps its value type ((object)(__int64)7 is a boxed long, (object)7 a boxed int)
+            if (op.kind == P_BOX && pir_is_const(O->f, s[1]) && !O->isf.data[s[1]]) {
+                tok(O, DTK_PUNCT, "(");
+                vm_ident(O, op, VIN_TYPE, DTK_TYPE);
+                tok(O, DTK_PUNCT, ")");
+            }
             ex(O, s[1], PR_UNARY);
             close(O, p);
             return;

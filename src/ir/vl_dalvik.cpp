@@ -587,7 +587,7 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     if (!L.df || !L.df->method_map) { pir_warn(f, "no dex file"); return false; }
     L.nregs = mi.registers;
     L.ins = mi.ins;
-    if (!L.nregs || L.nregs > MAX_REGS || L.ins > L.nregs) { pir_warn(f, "bad register counts"); return false; }
+    if (L.nregs > MAX_REGS || L.ins > L.nregs) { pir_warn(f, "bad register counts"); return false; }
     const VmMethod& vmeth = L.mod->methods[L.vmm];
     L.is_static = (vmeth.flags & 0x8) != 0;
     // parameters from the proto

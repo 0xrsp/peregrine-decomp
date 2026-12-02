@@ -201,6 +201,23 @@ void short_type_name(char* buf, u32 cap, const char* name) {
 
 void type_tok_name(const CliMeta* m, u32 tok, char* buf, u32 cap, u32 depth);
 
+// Generic context for !N / !!N names (the type / method whose code is being lifted or named); thread-local because
+// decompilations may run on several threads.
+thread_local u32 t_gen_type, t_gen_method;
+
+// Name of generic parameter `number` of a TypeDef / MethodDef token (GenericParam rows, sorted by owner), null.
+const char* generic_name(const CliMeta* m, u32 owner_tok, u32 number) {
+    const u32 coded = cli_coded_value(CLC_TYPEORMETHODDEF, owner_tok);
+    if (coded == 0xFFFFFFFFu) return nullptr;
+    const u32 rows = cli_rows(m, CLT_GENERICPARAM);
+    for (u32 r = cli_find_first(m, CLT_GENERICPARAM, 2, coded); r && r <= rows && cli_cell(m, CLT_GENERICPARAM, r, 2) == coded; ++r)
+        if (cli_cell(m, CLT_GENERICPARAM, r, 0) == number) {
+            const char* s = cli_string(m, cli_cell(m, CLT_GENERICPARAM, r, 3));
+            return s[0] ? s : nullptr;
+        }
+    return nullptr;
+}
+
 // Display text of the type at *p (advanced): C spellings for primitives, short managed names otherwise.
 bool type_text(const CliMeta* m, const u8** p, const u8* end, CliOut* o, u32 depth) {
     if (depth > MAX_SIG_DEPTH || *p >= end) return false;
@@ -227,10 +244,15 @@ bool type_text(const CliMeta* m, const u8** p, const u8* end, CliOut* o, u32 dep
             cli_put(o, nb);
             return true;
         }
-        case 0x13: case 0x1E:
+        case 0x13: case 0x1E: {
             if (!cli_uncompress(p, end, &x)) return false;
-            cli_putf(o, "%s%u", e == 0x13 ? "T" : "M", x);
+            // the generic parameter's name in the current context (the method being decompiled / named), else T0 / M0
+            const u32 owner = e == 0x13 ? (t_gen_type ? cli_tok(CLT_TYPEDEF, t_gen_type) : 0) : (t_gen_method ? cli_tok(CLT_METHODDEF, t_gen_method) : 0);
+            const char* gn = owner ? generic_name(m, owner, x) : nullptr;
+            if (gn) cli_put(o, gn);
+            else cli_putf(o, "%s%u", e == 0x13 ? "T" : "M", x);
             return true;
+        }
         case 0x14: {
             const u8* q = *p;
             if (!type_text(m, &q, end, o, depth + 1)) return false;
@@ -993,6 +1015,8 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
 // ---- setup ----
 
 bool setup_vars(CL* L, Arena* ar) {
+    t_gen_method = L->rid;
+    t_gen_type = L->c->method_type[L->rid - 1];
     const CliMeta* m = L->m;
     const u32 sigb = cli_cell(m, CLT_METHODDEF, L->rid, 4);
     const u8* p;
@@ -1113,7 +1137,7 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     if (!setup_vars(&L, &dc->arena)) { pir_warn(f, "bad signature / locals"); return false; }
     find_escapes(&L);
     for (u32 i = 0; i < L.nargs + L.nlocals; ++i)
-        if (!L.vars[i].esc) L.vars[i].loc = pir_loc(f, LS_VAR, 0, kind_size(&L, L.vars[i].k), (i32)i);
+        if (!L.vars[i].esc || i < L.nargs) L.vars[i].loc = pir_loc(f, LS_VAR, 0, kind_size(&L, L.vars[i].k), (i32)i);
     const u32 nv = L.nargs + L.nlocals;
     // PirVmInfo
     PirVmInfo* vm = arena_push_array<PirVmInfo>(&dc->arena, 1);
@@ -1209,6 +1233,9 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
             if (b == f->entry)
                 for (u32 i = L.nargs; i < nv; ++i)          // locals start zeroed (.locals init); escaped ones are left
                     if (!L.vars[i].esc) var_write(&L, i, vb_const(&L.b, 0, kind_size(&L, L.vars[i].k)));
+            if (b == f->entry)
+                for (u32 i = 0; i < L.nargs; ++i)          // an argument whose address is taken: into its frame slot
+                    if (L.vars[i].esc) var_write(&L, i, vb_read(&L.b, L.vars[i].loc));
             // incoming stack: from the slots; a catch / filter block: the exception object
             L.stk.count = 0;
             const BlkIn bi = L.bin[b];
@@ -1309,6 +1336,12 @@ static u32 vl_cil_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     const Image* img = &f->prog->img;
     const CliModule* c = cli_module_of(img);
     if (!c || insn >= img->mem_size) return 0;
+    {   // generic names in the context of the function being decompiled
+        const u32 vmm = vm_method_at(img->vm, insn);
+        const u32 rid = vmm != VM_NONE && vmm < img->vm->method_count ? c->vm_method_rid[vmm] : 0;
+        t_gen_method = rid && rid <= cli_rows(&c->meta, CLT_METHODDEF) ? rid : 0;
+        t_gen_type = t_gen_method ? c->method_type[rid - 1] : 0;
+    }
     CilIns in;
     if (!cil_decode(img->mem + insn, img->mem_size - insn, &in) || !in.tok) return 0;
     const CliMeta* m = &c->meta;
@@ -1365,6 +1398,9 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
     u32 tok = 0;
     const u32 vmm = vm_method_starting(img->vm, target);
     if (vmm != VM_NONE && vmm < img->vm->method_count && c->vm_method_rid[vmm]) tok = cli_tok(CLT_METHODDEF, c->vm_method_rid[vmm]);
+    // generic names: those of a local method's own declaration; none for references (their !N belong to the instance)
+    t_gen_method = tok ? cli_tok_rid(tok) : 0;
+    t_gen_type = tok ? c->method_type[cli_tok_rid(tok) - 1] : 0;
     if (!tok)
         for (u32 r = 0; r < img->vm->ref_count && !tok; ++r)
             if (img->vm->refs[r].slot == target && c->ref_tok[r] && cli_tok_table(c->ref_tok[r]) != CLT_TYPEREF) tok = c->ref_tok[r];

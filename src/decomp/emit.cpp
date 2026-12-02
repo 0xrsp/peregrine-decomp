@@ -3672,6 +3672,7 @@ static void collect_escaped(OutState* O) {
         if (f->vm && f->vm->esc_stride && off < 0 && (-off) % f->vm->esc_stride == 0) {
             vmk = -off / f->vm->esc_stride - 1;
             if ((u32)vmk >= f->vm->nvars) vmk = -1;
+            else if (f->vm->names && f->vm->names[vmk] && (u32)vmk < f->vm->nparams) snprintf(nb, sizeof(nb), "%s_local", f->vm->names[vmk]);   // a parameter's copy in memory
             else if (f->vm->names && f->vm->names[vmk]) snprintf(nb, sizeof(nb), "%s", f->vm->names[vmk]);
             else snprintf(nb, sizeof(nb), "l%d", vmk);
             if (vmk >= 0 && !size) size = f->ptr;

@@ -15,6 +15,7 @@ bool emu_ui_command(u8 cmd);            // CMD_EMU_* (hotkeys.h); false for othe
 bool emu_ui_poll();                     // between frames: adopts a finished run (true: redraw)
 bool emu_ui_running();                  // a run is in progress (the shell keeps rendering)
 void emu_ui_doc_closing(Session* s);    // before a tab's session is destroyed: stops a run, closes the emulator
+void emu_ui_layout_reset();             // after the main dock space is rebuilt: re-dock open emulator panels
 void emu_ui_shutdown();
 const char* emu_ui_state();             // dev: one line for the --state-out script
 

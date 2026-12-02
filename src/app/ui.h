@@ -113,6 +113,7 @@ void ui_navigate_forward();
 void ui_copy_text(const char* text);
 void ui_focus_panel(u8 panel);         // opens the panel if it was closed, then focuses it
 bool* ui_panel_open(u8 panel);          // the panel's open flag (the tab's close button writes it)
+u32 ui_dockspace();                     // main ImGui dock space id (0 before the first frame)
 // Begins a docked panel window with a close button (focus tracking). Returns false when closed or collapsed (End
 // already called when it was begun).
 bool ui_begin_panel(u8 panel);

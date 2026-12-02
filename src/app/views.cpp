@@ -155,6 +155,8 @@ static u8 layout_sibling(u8 panel) {
 static ImGuiID s_dockspace;             // the main dock space (views_draw)
 static bool s_placed[PANEL_COUNT];      // placement checked this session
 
+u32 ui_dockspace() { return s_dockspace; }
+
 // The dock node of a window (live, else from the ini), or 0.
 static ImGuiID window_dock_id(const char* name) {
     if (const ImGuiWindow* w = ImGui::FindWindowByName(name)) return w->DockId;
@@ -1138,6 +1140,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_SEARCH), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_HEX), bottom_right);
     ImGui::DockBuilderFinish(dock);
+    emu_ui_layout_reset();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) g_ui.listing_open[i] = false;
 }
 

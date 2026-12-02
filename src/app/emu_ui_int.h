@@ -18,6 +18,8 @@ struct EmuUiState {
     bool focus[EMP_COUNT];
     bool placed[EMP_COUNT];
     bool layout_pending;                // place the panels (DockBuilder) before the next frame
+    bool migrated;                      // one-time LAYOUT_VERSION < 3 consolidation applied
+    u32 dock_id;                        // right-pane dock node hosting the emulator tabs
     // worker (one run at a time over every tab)
     void* worker;                       // HANDLE
     std::atomic<bool> done;

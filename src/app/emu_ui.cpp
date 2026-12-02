@@ -1,6 +1,7 @@
 // Emulator in the GUI (emu_ui.h): state, the worker thread, hotkey commands, the Emulator menu, the Emulate popup,
 // following pc in the listing and the listing / graph overlay. Panels: emu_panels.cpp, emu_mem_view.cpp.
 #include "app/emu_ui_int.h"
+#include "app/settings.h"
 #include "app/theme.h"
 #include "app/views.h"
 #include "core/file.h"
@@ -22,14 +23,41 @@ namespace {
 constexpr u64 GUI_MAX_INSNS = 100000000ull;     // per run from the GUI (Break stops it earlier)
 constexpr u32 GUI_TIME_MS = 120000;
 
-// Where a panel docks the first time it opens without a saved place: next to the Summary (left), the Xrefs (bottom
-// left) or the Hex view (bottom right).
-u8 dock_sibling(u8 p) {
-    switch (p) {
-        case EMP_MAIN: case EMP_REGS: return PANEL_SUMMARY;
-        case EMP_MEM: case EMP_TRACE: case EMP_CONSOLE: return PANEL_HEX;
-        default: return PANEL_XREFS;
-    }
+// The dock node id of a window (live, else saved ini settings), or 0.
+ImGuiID win_dock_id(const char* name) {
+    if (const ImGuiWindow* w = ImGui::FindWindowByName(name)) return w->DockId;
+    const ImGuiWindowSettings* ws = ImGui::FindWindowSettingsByID(ImHashStr(name));
+    return ws ? ws->DockId : 0;
+}
+
+// A live leaf dock node inside the main dock space (not floating, not pruned, not a split container).
+bool valid_dock(ImGuiID id) {
+    const ImGuiID ds = ui_dockspace();
+    if (!id || !ds) return false;
+    const ImGuiDockNode* n = ImGui::DockBuilderGetNode(id);
+    if (!n || n->IsSplitNode()) return false;
+    while (n->ParentNode) n = n->ParentNode;
+    return n->ID == ds;
+}
+
+// The right-pane dock node currently hosting the emulator tabs (Emulator / Registers, or the node we created), or 0.
+ImGuiID emu_right_dock() {
+    static const u8 anchors[] = { EMP_MAIN, EMP_REGS };
+    for (u8 p : anchors)
+        if (const ImGuiID id = win_dock_id(g_emu_panel_names[p]); valid_dock(id)) return id;
+    return valid_dock(g_emu_ui.dock_id) ? g_emu_ui.dock_id : 0;
+}
+
+// Older saved layouts (LAYOUT_VERSION < 3) split the emulator panels across several panes or left them floating:
+// consolidate their saved DockIds onto the right pane once on startup (or clear them so place_panels creates one).
+void migrate_layout() {
+    if (g_emu_ui.migrated || !ui_dockspace()) return;
+    g_emu_ui.migrated = true;
+    if (g_settings.layout_version >= LAYOUT_VERSION) return;
+    const ImGuiID target = emu_right_dock();
+    for (u8 p = 0; p < EMP_COUNT; ++p)
+        if (ImGuiWindowSettings* ws = ImGui::FindWindowSettingsByID(ImHashStr(g_emu_panel_names[p]))) ws->DockId = target;
+    if (target) g_emu_ui.dock_id = target;
 }
 
 DWORD WINAPI worker_main(void*) {
@@ -118,6 +146,7 @@ void start_from_popup(bool restart) {
             emu_ui_open(EMP_CONSOLE, false);
             emu_ui_open(EMP_THREADS, false);
         }
+        emu_ui_open(EMP_MAIN, true);
     }
     follow_pc(s);
 }
@@ -305,9 +334,12 @@ void emu_ui_show(u64 va, bool mem) {
 
 void emu_ui_open(u8 p, bool focus) {
     if (p >= EMP_COUNT) return;
-    const char* name = g_emu_panel_names[EMP_MAIN];
-    if (!g_emu_ui.placed[p] && !ImGui::FindWindowByName(name) && !ImGui::FindWindowSettingsByID(ImHashStr(name)))
+    if (!emu_right_dock()) {
         g_emu_ui.layout_pending = true;
+        for (u8 i = 0; i < EMP_COUNT; ++i) g_emu_ui.placed[i] = false;
+    } else if (!g_emu_ui.open[p]) {
+        g_emu_ui.placed[p] = false;
+    }
     g_emu_ui.open[p] = true;
     if (focus) g_emu_ui.focus[p] = true;
 }
@@ -318,48 +350,66 @@ bool emu_panel_begin(u8 p) {
     const char* name = g_emu_panel_names[p];
     if (!u.placed[p]) {
         u.placed[p] = true;
-        const bool known = ImGui::FindWindowByName(name) || ImGui::FindWindowSettingsByID(ImHashStr(name));
-        if (!known)
-            if (const ImGuiWindow* sib = ImGui::FindWindowByName(panel_name(dock_sibling(p))))
-                if (sib->DockId) ImGui::SetNextWindowDockID(sib->DockId, ImGuiCond_Always);
+        const ImGuiID cur = win_dock_id(name);
+        const ImGuiID target = emu_right_dock();
+        if (target && (!valid_dock(cur) || g_settings.layout_version < LAYOUT_VERSION))
+            ImGui::SetNextWindowDockID(target, ImGuiCond_Always);
     }
     if (u.focus[p]) {
-        u.focus[p] = false;
         ImGui::SetNextWindowFocus();
     }
     if (!ImGui::Begin(name, &u.open[p])) {
         ImGui::End();
         return false;
     }
+    if (const ImGuiID id = ImGui::GetWindowDockID(); valid_dock(id) && (p == EMP_MAIN || p == EMP_REGS || !valid_dock(u.dock_id)))
+        u.dock_id = id;
     return true;
 }
 
 // ---- public ----
 
-// The first time the emulator panels open without a saved place: a column right of the listing (Emulator and
-// Registers above, Call stack / Breakpoints / Snapshots / Emu threads below), memory / trace / console with the Hex
-// view. DockBuilder runs between frames, before the windows are submitted.
+// Places all emulator panels together as tabs in one right-hand pane next to the listing. DockBuilder runs between
+// frames, before the windows are submitted, so no panel ever flashes or pops out as a floating window.
 void place_panels() {
     EmuUiState& u = g_emu_ui;
+    if (!ui_dockspace()) return;
     u.layout_pending = false;
-    const ImGuiWindow* lw = ImGui::FindWindowByName(panel_name(PANEL_LISTING));
-    ImGuiDockNode* node = lw && lw->DockId ? ImGui::DockBuilderGetNode(lw->DockId) : nullptr;
-    if (!node) return;              // not docked: emu_panel_begin docks each panel next to a sibling
-    ImGuiDockNode* root = node;
-    while (root->ParentNode) root = root->ParentNode;
-    ImGuiID right = 0, rest = 0, top = 0, bottom = 0;
-    ImGui::DockBuilderSplitNode(node->ID, ImGuiDir_Right, 0.36f, &right, &rest);
-    ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.5f, &bottom, &top);
-    static const u8 tops[] = { EMP_MAIN, EMP_REGS }, bottoms[] = { EMP_STACK, EMP_BPS, EMP_SNAPS, EMP_THREADS };
-    for (u8 p : tops) ImGui::DockBuilderDockWindow(g_emu_panel_names[p], top);
-    for (u8 p : bottoms) ImGui::DockBuilderDockWindow(g_emu_panel_names[p], bottom);
-    if (const ImGuiWindow* hex = ImGui::FindWindowByName(panel_name(PANEL_HEX)))
-        if (hex->DockId) {
-            static const u8 low[] = { EMP_MEM, EMP_TRACE, EMP_CONSOLE };
-            for (u8 p : low) ImGui::DockBuilderDockWindow(g_emu_panel_names[p], hex->DockId);
-        }
-    ImGui::DockBuilderFinish(root->ID);
+    ImGuiID target = emu_right_dock();
+    if (!target) {
+        ImGuiID base = 0;
+        static const u8 centers[] = { PANEL_LISTING, PANEL_DECOMP, PANEL_GRAPH, PANEL_IL, PANEL_METADATA };
+        for (u8 p : centers)
+            if (const ImGuiID id = win_dock_id(panel_name(p)); valid_dock(id)) { base = id; break; }
+        if (!base) base = ui_dockspace();
+        ImGuiDockNode* node = ImGui::DockBuilderGetNode(base);
+        if (!node) return;
+        ImGuiDockNode* root = node;
+        while (root->ParentNode) root = root->ParentNode;
+        ImGuiID right = 0, rest = 0;
+        ImGui::DockBuilderSplitNode(node->ID, ImGuiDir_Right, 0.40f, &right, &rest);
+        for (u8 p = 0; p < EMP_COUNT; ++p) ImGui::DockBuilderDockWindow(g_emu_panel_names[p], right);
+        ImGui::DockBuilderFinish(root->ID);
+        target = right;
+    } else {
+        ImGuiDockNode* root = ImGui::DockBuilderGetNode(target);
+        while (root && root->ParentNode) root = root->ParentNode;
+        for (u8 p = 0; p < EMP_COUNT; ++p) ImGui::DockBuilderDockWindow(g_emu_panel_names[p], target);
+        if (root) ImGui::DockBuilderFinish(root->ID);
+    }
+    u.dock_id = target;
     for (u8 p = 0; p < EMP_COUNT; ++p) u.placed[p] = true;
+}
+
+void emu_ui_layout_reset() {
+    EmuUiState& u = g_emu_ui;
+    u.dock_id = 0;
+    bool any_open = false;
+    for (u8 p = 0; p < EMP_COUNT; ++p) {
+        u.placed[p] = false;
+        any_open |= u.open[p];
+    }
+    if (any_open) u.layout_pending = true;
 }
 
 bool emu_ui_poll() {
@@ -475,6 +525,7 @@ void watch_session() {
             emu_ui_open(EMP_CONSOLE, false);
             emu_ui_open(EMP_THREADS, false);
         }
+        emu_ui_open(EMP_MAIN, true);
         if (!u.last_event[0] || u.prev_sess != s) snprintf(u.last_event, sizeof(u.last_event), "%s", s->t.last.msg);
         follow_pc(s);
     } else if (s->runs != u.seen_runs) {
@@ -484,10 +535,17 @@ void watch_session() {
 }
 
 void emu_ui_draw() {
+    migrate_layout();
     watch_session();
     draw_popup();
     emu_panels_draw();
-    emu_mem_view_draw();
+    if (!g_emu_ui.layout_pending) {
+        for (u8 p = 0; p < EMP_COUNT; ++p) {
+            if (!g_emu_ui.focus[p]) continue;
+            g_emu_ui.focus[p] = false;
+            ImGui::SetWindowFocus(g_emu_panel_names[p]);
+        }
+    }
 }
 
 // ---- overlay ----

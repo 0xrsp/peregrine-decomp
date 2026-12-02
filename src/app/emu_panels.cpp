@@ -729,6 +729,7 @@ void console_panel() {
 void emu_panels_draw() {
     main_panel();
     regs_panel();
+    emu_mem_view_draw();
     stack_panel();
     bps_panel();
     trace_panel();

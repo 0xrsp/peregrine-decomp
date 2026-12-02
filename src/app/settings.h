@@ -6,8 +6,8 @@
 #include "core/types.h"
 
 constexpr u32 RECENT_MAX = 10;
-// Bumped when a layout saved by an older build must be repaired (panels it left floating get docked once).
-constexpr u32 LAYOUT_VERSION = 2;
+// Bumped when a layout saved by an older build must be repaired (panels it left floating / scattered get re-docked once).
+constexpr u32 LAYOUT_VERSION = 3;
 
 struct Settings {
     char theme[32];             // theme id ("system", "dark", ...)

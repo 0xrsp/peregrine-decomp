@@ -12,12 +12,14 @@
 #   wasm     .wat sources assembled by wat2wasm (SIMD, atomics, bulk memory, ...) + wasm-objdump / llvm-objdump dumps
 #   dotnet   System.Reflection.Metadata dumps of the build-built csc / ilasm fixtures, the .resources file they
 #            embed, and SDK-built single-file bundles, ReadyToRun and NativeAOT (the latter two need NuGet access)
+#   sem_java semantic fixtures: javac 8 / 17 / 21 / 25 jars + d8 / R8 dex of the same functions, truth files written
+#            by the functions running on each JDK (tests/vl_eval.h)
 # Run from a git worktree: pass -Toolchains K:\path\to\main\checkout\tools\toolchains.ps1 (.toolchains/ lives there).
 param([string[]]$Only = @(), [string]$Toolchains = "", [string]$Corpus = "")
 $ErrorActionPreference = "Stop"
 if ($Toolchains) { $env:PG_TOOLCHAINS_PS1 = [IO.Path]::GetFullPath($Toolchains) }
 if ($Corpus) { $env:PEREGRINE_CORPUS = [IO.Path]::GetFullPath($Corpus) }
-$all = @("python", "java", "android", "wasm", "dotnet")
+$all = @("python", "java", "android", "wasm", "dotnet", "sem_java")
 $run = if ($Only.Count) { @($Only | ForEach-Object { $_ -split "," } | Where-Object { $_ }) } else { $all }
 $failed = @()
 foreach ($fmt in $run) {

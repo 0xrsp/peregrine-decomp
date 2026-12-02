@@ -313,7 +313,7 @@ void lift_invoke(JL* L, const JIns& in) {
                 jvm_cp_text(&L->ci->cf, L->d, handle, t, sizeof(t));
                 if (strstr(t, "StringConcatFactory")) nm = "__concat";
                 else if (strstr(t, "LambdaMetafactory")) nm = "__lambda";
-                else if (strstr(t, "SwitchBootstraps")) nm = "__type_switch";
+                else if (strstr(t, "SwitchBootstraps")) nm = strstr(t, "enumSwitch") ? "__enum_switch" : "__type_switch";
                 else if (strstr(t, "ObjectMethods")) {
                     // a record's equals / hashCode / toString: __record_<method>("a;b", this[, other]) with the
                     // component names (bootstrap argument 1) first
@@ -1193,6 +1193,33 @@ static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
             if (n + 2 < cap) { buf[n] = '['; buf[n + 1] = ']'; buf[n + 2] = 0; }
         }
         return (u32)strlen(buf);
+    }
+    if (what == VIN_LABELS) {                               // invokedynamic: the bootstrap's static arguments
+        u16 bsm, nat, handle, nargs;
+        u32 args_off;
+        if (in.op != 0xBA || !jvm_cp_pair(cf, d, in.idx, &bsm, &nat) || !jvm_bootstrap(cf, d, bsm, &handle, &nargs, &args_off)) return 0;
+        u32 n = 0;
+        buf[0] = 0;
+        for (u32 i = 0; i < nargs && (u64)args_off + 2 * i + 2 <= cf->size && n + 2 < cap; ++i) {
+            const u16 a = jvm_be16(d + args_off + 2 * i);
+            const u8 tag = jvm_cp_tag(cf, a);
+            char one[160];
+            if (tag == JCP_CLASS) {
+                jvm_cp_str(cf, d, jvm_cp_name_index(cf, d, a), t, sizeof(t));
+                type_text(t, one, sizeof(one), t[0] != '[');
+            } else if (tag == JCP_STRING) {
+                u32 len = 0;
+                const u8* s = jvm_cp_utf8(cf, d, jvm_cp_name_index(cf, d, a), &len);
+                snprintf(one, sizeof(one), "@%u", s ? (u32)(s - img->mem) : 0u);
+            } else if (tag == JCP_INTEGER) {
+                snprintf(one, sizeof(one), "#%d", (i32)jvm_cp_u32(cf, d, a));
+            } else {
+                snprintf(one, sizeof(one), "?");
+            }
+            n += (u32)snprintf(buf + n, cap - n, "%s%s", n ? ";" : "", one);
+            if (n >= cap) { buf[cap - 1] = 0; return 0; }
+        }
+        return n;
     }
     u16 cls, nm, ds;
     if (!jvm_cp_member(cf, d, in.idx, &cls, &nm, &ds)) return 0;

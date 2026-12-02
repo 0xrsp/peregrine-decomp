@@ -243,6 +243,8 @@ enum VmInsnName : u8 {
     VIN_VTYPE,                      // type of the value the instruction produces (field / return / cast type)
     VIN_PARAMS,                     // a call's declared parameters, one JVM descriptor letter each (`this` left out):
                                     // "CZI", "L" for any reference (char / boolean arguments print typed)
+    VIN_LABELS,                     // a pattern switch's case labels (JVM SwitchBootstraps arguments), ';'-separated:
+                                    // a type name, @<rva> a string literal, #<n> an integer
 };
 
 struct Decompiler;

@@ -3397,6 +3397,24 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
                     typed_vm_arg(O, x, vsz(O, x) == 2 ? 'C' : 'Z');     // char / boolean pieces (vl_jvm.cpp narrows them)
                 else if (!vec_arg(O, x)) ex(O, x, PR_ASSIGN);
             }
+            // a pattern switch's case labels after its operands: types, string literals, integers
+            char lb[512];
+            if (f->vm && f->vm->insn_name && (!strcmp(name, "__type_switch") || !strcmp(name, "__enum_switch")) &&
+                f->vm->insn_name(f, op.addr, VIN_LABELS, lb, sizeof(lb))) {
+                for (char* save = nullptr, *l = strtok_s(lb, ";", &save); l; l = strtok_s(nullptr, ";", &save)) {
+                    if (!first) { tok(O, DTK_PUNCT, ","); sp(O); }
+                    first = false;
+                    if (l[0] == '#') tok(O, DTK_NUMBER, l + 1);
+                    else if (l[0] == '@') {
+                        const Rva at = (Rva)strtoul(l + 1, nullptr, 10);
+                        const u32 si = an_string_at(f->an, at);
+                        char sb[300];
+                        if (si != NONE) an_string_text(f->an, si, sb, sizeof(sb));
+                        else snprintf(sb, sizeof(sb), "?");
+                        tokf(O, DTK_STRING, at, "\"%s\"", sb);
+                    } else tok(O, DTK_TYPE, l);
+                }
+            }
             tok(O, DTK_PUNCT, ")");
             return;
         }

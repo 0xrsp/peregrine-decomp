@@ -974,14 +974,20 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
 
 void pir_opt_reset(PirFunc* f) {
     PirOptState& S = f->opt;
-    S.snap.count = S.snap_ext.count = S.mark.count = S.uhead.count = S.unode.count = 0;
-    S.seq.count = S.seq_blk.count = S.alive.count = 0;
-    S.alive_ops = 0;
+    S.snap.count = S.snap_ext.count = S.mark.count = S.uhead.count = S.unode.count = S.pos.count = 0;
+    S.ckey.count = S.logep.count = S.clog.count = 0;
+    S.seq.count = S.seq_blk.count = 0;
+    S.rcop.count = S.rcval.count = S.susp.count = S.copies.count = S.dvis.count = S.dstack.count = S.dmet.count = 0;
+    S.in_copies.count = 0;
+    S.rc_ok = false;
+    S.note_op = NONE;
     S.sweep = 1;
+    S.cse_ep = 1;
+    S.cur = NONE;
     S.nchg = S.nkill = 0;
     ++S.order_ver;
     S.seq_ver = S.order_ver - 1;
-    S.cse_clean = S.phi_clean = S.demand_clean = S.dce_chg = S.count_chg = S.count_kill = NONE;
+    S.demand_clean = S.dce_chg = S.count_chg = S.count_kill = NONE;
     S.valid = false;
     S.has_trunc = false;
 }
@@ -1009,57 +1015,190 @@ static void link_srcs(PirFunc* f, u32 oi) {
     }
 }
 
+// ---- reference counts: DCE and use counts without full passes ----
+
+static bool is_root(const PirOp& op) {
+    return !(op.flags & OPF_DEAD) && op.block != NONE && pir_has_side_effects(&op) && !(op.flags & OPF_HIDE);
+}
+
+static bool see_through(const PirFunc* f, const PirOp& op) {
+    return op.kind == P_COPY && op.src[0] != NONE && op.src[0] != op.dst && op.dst != NONE && vsz(f, op.src[0]) == vsz(f, op.dst);
+}
+
+static void add_copy(PirOptState& S, u32 oi, const PirOp& op) {
+    if (op.kind != P_COPY || S.in_copies.data[oi]) return;
+    S.in_copies.data[oi] = 1;
+    vec_push(&S.copies, oi);
+}
+
+// The sources s[0, n) of a live op gain (add) or lose a reader: rcval per value, rcop per defining op (the DCE
+// edges). An op that lost a reader may be dead now (S.susp).
+static void rc_srcs(PirFunc* f, const u32* s, u32 n, bool add) {
+    PirOptState& S = f->opt;
+    if (S.rcval.count < f->vals.count) {
+        const u32 old = S.rcval.count;
+        if (!vec_reserve(&S.rcval, f->vals.count)) { S.rc_ok = false; return; }
+        memset(S.rcval.data + old, 0, (f->vals.count - old) * sizeof(u32));
+        S.rcval.count = f->vals.count;
+    }
+    for (u32 k = 0; k < n; ++k) {
+        const u32 v = s[k];
+        if (v == NONE || v >= f->vals.count) continue;
+        const PirVal& x = f->vals.data[v];
+        const u32 d = x.kind == V_SSA && x.def < S.rcop.count ? x.def : NONE;
+        if (add) {
+            ++S.rcval.data[v];
+            if (d != NONE) ++S.rcop.data[d];
+        } else {
+            if (S.rcval.data[v]) --S.rcval.data[v];
+            if (d == NONE) continue;
+            if (S.rcop.data[d]) --S.rcop.data[d];
+            vec_push(&S.susp, d);
+        }
+    }
+}
+
+// Counts from scratch (after a full DCE).
+static void rc_rebuild(PirFunc* f) {
+    PirOptState& S = f->opt;
+    S.rc_ok = false;
+    S.susp.count = S.copies.count = 0;
+    S.note_op = NONE;
+    const u32 n = f->ops.count;
+    if (S.rcop.count != n || S.in_copies.count != n || !vec_reserve(&S.rcval, f->vals.count + 1)) return;
+    memset(S.rcop.data, 0, n * sizeof(u32));
+    memset(S.in_copies.data, 0, n);
+    memset(S.rcval.data, 0, f->vals.count * sizeof(u32));
+    S.rcval.count = f->vals.count;
+    S.rc_ok = true;
+    for (u32 i = 0; i < n; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (op.flags & OPF_DEAD) continue;
+        rc_srcs(f, pir_srcs(f, &op), op.nsrc, true);
+        add_copy(S, i, op);
+    }
+}
+
+static void mark_changed(PirFunc* f, u32 oi);
+
+// Changed since the last common-subexpression run (phi_cse and cse look only at what these ops can affect).
+static void log_change(PirOptState& S, u32 oi) {
+    if (S.logep.data[oi] == S.cse_ep) return;
+    if (!vec_reserve(&S.clog, S.clog.count + 1)) { S.logep.data[oi] = 0; return; }
+    S.logep.data[oi] = S.cse_ep;
+    S.clog.data[S.clog.count++] = oi;
+}
+
 // Ops appended since the last call are new: changed now.
-static void grow(PirFunc* f) {
+static bool grow(PirFunc* f) {
     PirOptState& S = f->opt;
     const u32 n = f->ops.count, old = S.mark.count;
-    if (old >= n) return;
-    if (!vec_reserve(&S.mark, n) || !vec_reserve(&S.uhead, n)) return;     // ops past mark.count are always revisited
+    if (old >= n) return true;
+    if (!vec_reserve(&S.mark, n) || !vec_reserve(&S.uhead, n) || !vec_reserve(&S.pos, n) || !vec_reserve(&S.ckey, n) ||
+        !vec_reserve(&S.logep, n) || !vec_reserve(&S.rcop, n) || !vec_reserve(&S.dvis, n) || !vec_reserve(&S.in_copies, n))
+        return false;
     for (u32 i = old; i < n; ++i) {
-        S.mark.data[i] = always_kind(f->ops.data[i].kind) ? NONE : S.sweep;
-        S.uhead.data[i] = NONE;
+        const PirOp& op = f->ops.data[i];
+        S.mark.data[i] = always_kind(op.kind) ? NONE : S.sweep;
+        S.uhead.data[i] = S.pos.data[i] = NONE;
+        S.ckey.data[i] = 0;
+        S.logep.data[i] = S.rcop.data[i] = S.dvis.data[i] = 0;
+        S.in_copies.data[i] = 0;
+        S.has_trunc |= op.kind == P_TRUNC;
     }
-    S.mark.count = S.uhead.count = n;
-    for (u32 i = old; i < n; ++i)
-        if (!(f->ops.data[i].flags & OPF_DEAD)) link_srcs(f, i);
+    S.mark.count = S.uhead.count = S.pos.count = S.ckey.count = S.logep.count = S.rcop.count = S.dvis.count = n;
+    S.in_copies.count = n;
+    for (u32 i = old; i < n; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (op.flags & OPF_DEAD) continue;
+        link_srcs(f, i);
+        log_change(S, i);
+        if (!S.rc_ok) continue;
+        rc_srcs(f, pir_srcs(f, &op), op.nsrc, true);
+        add_copy(S, i, op);
+        vec_push(&S.susp, i);                           // nothing may read it
+    }
     S.nchg += n - old;
+    return true;
 }
 
+void pir_opt_note(PirFunc* f, u32 oi) {
+    PirOptState& S = f->opt;
+    S.note_op = NONE;
+    if (!S.rc_ok || oi >= f->ops.count) return;
+    const PirOp& op = f->ops.data[oi];
+    if (!vec_reserve(&S.note_srcs, op.nsrc + 1)) return;
+    memcpy(S.note_srcs.data, pir_srcs(f, &op), op.nsrc * sizeof(u32));
+    S.note_n = op.nsrc;
+    S.note_live = !(op.flags & OPF_DEAD);
+    S.note_root = is_root(op);
+    S.note_op = oi;
+}
+
+// Reference counts after `oi` changed from sources old[0, nold) (a live op: old_live; a DCE root: old_root).
+static void rc_change(PirFunc* f, u32 oi, const u32* old, u32 nold, bool old_live, bool old_root) {
+    PirOptState& S = f->opt;
+    if (!grow(f)) { S.rc_ok = false; return; }          // (the ops it now reads may be new)
+    const PirOp& op = f->ops.data[oi];
+    if (old_live) rc_srcs(f, old, nold, false);
+    if (op.flags & OPF_DEAD) return;
+    if (!old_live) { S.rc_ok = false; return; }         // revived: the next DCE counts again
+    rc_srcs(f, pir_srcs(f, &op), op.nsrc, true);
+    if (old_root && !is_root(op)) vec_push(&S.susp, oi);
+    add_copy(S, oi, op);
+}
+
+// `oi` changed (pir_opt_note saved its sources before): its reference counts follow.
 void pir_opt_touch(PirFunc* f, u32 oi) {
     PirOptState& S = f->opt;
-    grow(f);                                            // ops it now reads may be new
-    ++S.nchg;
-    if (oi >= S.mark.count) return;
-    S.mark.data[oi] = always_kind(f->ops.data[oi].kind) ? NONE : S.sweep;
-    for (u32 nd = S.uhead.data[oi]; nd != NONE; nd = S.unode.data[2 * nd + 1]) {
-        u32& m = S.mark.data[S.unode.data[2 * nd]];
-        if (m != NONE) m = S.sweep;
+    if (S.rc_ok) {
+        if (S.note_op == oi) rc_change(f, oi, S.note_srcs.data, S.note_n, S.note_live, S.note_root);
+        else S.rc_ok = false;                           // sources unknown: the next DCE counts again
     }
-    link_srcs(f, oi);
+    S.note_op = NONE;
+    mark_changed(f, oi);
 }
 
-// The i-th op that may be alive: the list from the last DCE, then every op appended since.
-static u32 alive_total(const PirFunc* f) { return f->opt.alive.count + (f->ops.count - f->opt.alive_ops); }
-static u32 alive_at(const PirFunc* f, u32 j) {
-    const PirOptState& S = f->opt;
-    return j < S.alive.count ? S.alive.data[j] : S.alive_ops + (j - S.alive.count);
+// `oi` changed: simplify it and the ops reading its value again. A reader further on in the sweep under way sees the
+// change in this sweep; the others (and the op itself: one rule per visit) in the next one.
+static void mark_changed(PirFunc* f, u32 oi) {
+    PirOptState& S = f->opt;
+    ++S.nchg;
+    if (!grow(f) || oi >= S.mark.count) return;         // (grow: the ops it now reads may be new)
+    const u16 kind = f->ops.data[oi].kind;
+    S.has_trunc |= kind == P_TRUNC;
+    S.mark.data[oi] = always_kind(kind) ? NONE : S.sweep;
+    const u32 here = S.cur;
+    for (u32 nd = S.uhead.data[oi]; nd != NONE; nd = S.unode.data[2 * nd + 1]) {
+        const u32 u = S.unode.data[2 * nd];
+        u32& m = S.mark.data[u];
+        if (m == NONE) continue;
+        if (here != NONE && S.pos.data[u] != NONE && S.pos.data[u] > here) { if (m < S.sweep - 1) m = S.sweep - 1; }
+        else m = S.sweep;
+    }
+    link_srcs(f, oi);
+    log_change(S, oi);
 }
+
 
 // Start of pir_optimize: what changed since the previous call ended (other passes rewrote, added or removed ops).
 static void opt_begin(PirFunc* f) {
     PirOptState& S = f->opt;
     const u32 n = f->ops.count;
-    if (S.mark.count > n || S.alive_ops > n) pir_opt_reset(f);              // op table rebuilt without a reset
+    if (S.mark.count > n) pir_opt_reset(f);                                  // op table rebuilt without a reset
     ++S.sweep;
+    S.cur = NONE;
     if (!S.valid) {
         // no snapshot: every op counts as changed
-        S.mark.count = S.uhead.count = S.unode.count = 0;
+        S.mark.count = S.uhead.count = S.unode.count = S.pos.count = S.ckey.count = S.logep.count = S.clog.count = 0;
+        S.rcop.count = S.dvis.count = S.in_copies.count = 0;
+        S.rc_ok = false;
+        S.seq_ver = S.order_ver - 1;
         grow(f);
         ++S.nchg;
         return;
     }
     const u32 m = S.snap.count < S.mark.count ? S.snap.count : S.mark.count;
-    bool revived = false;
     for (u32 i = 0; i < m; ++i) {
         const PirOp& a = f->ops.data[i];
         const PirOp& b = S.snap.data[i];
@@ -1070,11 +1209,17 @@ static void opt_begin(PirFunc* f) {
                    memcmp(f->ext.data + first, S.snap_ext.data + first, a.nsrc * sizeof(u32)) != 0;
         }
         if (!diff) continue;
-        revived |= (b.flags & OPF_DEAD) && !(a.flags & OPF_DEAD);
-        pir_opt_touch(f, i);
+        if (S.rc_ok) {
+            const u32* old = b.nsrc <= 3 ? b.src : b.src[0] + b.nsrc <= S.snap_ext.count ? S.snap_ext.data + b.src[0] : nullptr;
+            if (old) rc_change(f, i, old, b.nsrc, !(b.flags & OPF_DEAD), is_root(b));
+            else S.rc_ok = false;
+        }
+        mark_changed(f, i);
     }
-    for (u32 i = m; i < S.mark.count; ++i) pir_opt_touch(f, i);
-    if (revived) S.alive.count = S.alive_ops = 0;
+    for (u32 i = m; i < S.mark.count; ++i) {
+        S.rc_ok = false;
+        mark_changed(f, i);
+    }
     grow(f);
 }
 
@@ -1089,14 +1234,17 @@ static void opt_end(PirFunc* f) {
     S.snap_ext.count = f->ext.count;
 }
 
-// seq: the live ops in sweep order, rebuilt from PirFunc.order when that changed, else filtered.
+// seq: the live ops in sweep order, rebuilt from PirFunc.order when that changed, else filtered after removals.
+// pos: each op's index in seq (NONE: not in it).
 static void build_seq(PirFunc* f) {
     PirOptState& S = f->opt;
-    if (S.seq_ver == S.order_ver && S.seq_chg == S.nchg && S.seq_kill == S.nkill) return;
+    if (S.seq_ver == S.order_ver && S.seq_kill == S.nkill) return;
     const u32 nr = f->rpo.count;
     S.has_trunc = false;
     if (S.seq_ver != S.order_ver) {
         if (!vec_reserve(&S.seq, f->order.count + 1) || !vec_reserve(&S.seq_blk, nr + 1)) return;
+        for (u32 j = 0; j < S.seq.count; ++j)
+            if (S.seq.data[j] < S.pos.count) S.pos.data[S.seq.data[j]] = NONE;
         u32 w = 0;
         for (u32 r = 0; r < nr; ++r) {
             const PirBlock& B = f->blocks.data[f->rpo.data[r]];
@@ -1106,6 +1254,7 @@ static void build_seq(PirFunc* f) {
                 const PirOp& op = f->ops.data[oi];
                 if (op.flags & OPF_DEAD) continue;
                 S.has_trunc |= op.kind == P_TRUNC;
+                if (oi < S.pos.count) S.pos.data[oi] = w;
                 S.seq.data[w++] = oi;
             }
         }
@@ -1120,8 +1269,12 @@ static void build_seq(PirFunc* f) {
             for (u32 j = from; j < to; ++j) {
                 const u32 oi = S.seq.data[j];
                 const PirOp& op = f->ops.data[oi];
-                if (op.flags & OPF_DEAD) continue;
+                if (op.flags & OPF_DEAD) {
+                    if (oi < S.pos.count) S.pos.data[oi] = NONE;
+                    continue;
+                }
                 S.has_trunc |= op.kind == P_TRUNC;
+                if (oi < S.pos.count) S.pos.data[oi] = w;
                 S.seq.data[w++] = oi;
             }
             from = to;
@@ -1130,15 +1283,13 @@ static void build_seq(PirFunc* f) {
         S.seq.count = w;
     }
     S.seq_ver = S.order_ver;
-    S.seq_chg = S.nchg;
     S.seq_kill = S.nkill;
 }
 
 void pir_count_uses(PirFunc* f) {
     for (u32 v = 0; v < f->vals.count; ++v) f->vals.data[v].uses = 0;
-    const u32 na = alive_total(f);
-    for (u32 j = 0; j < na; ++j) {
-        const PirOp* op = &f->ops.data[alive_at(f, j)];
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        const PirOp* op = &f->ops.data[i];
         if (op->flags & OPF_DEAD) continue;
         const u32* s = pir_srcs(f, op);
         for (u32 k = 0; k < op->nsrc; ++k)
@@ -1188,50 +1339,34 @@ static bool same_op(const PirFunc* f, const PirOp& a, const PirOp& b) {
     return true;
 }
 
-// Equal ops share a key, so the probe sequence meets them in insertion order whatever the table size: each op
-// becomes a copy of the first earlier equal op that dominates it.
-static bool cse(PirFunc* f) {
-    PirOptState& S = f->opt;
-    if (S.cse_clean == S.nchg) return false;            // nothing rewritten since it last found nothing
-    u32 cap = 64;
-    while (cap < S.seq.count * 2) cap *= 2;
-    if (!vec_reserve(&S.tmp, cap)) return false;
-    u32* table = S.tmp.data;
-    memset(table, 0xFF, sizeof(u32) * cap);
-    bool changed = false;
-    for (u32 r = 0; r < f->rpo.count; ++r) {
-        const u32 b = f->rpo.data[r];
-        for (u32 j = S.seq_blk.data[r]; j < S.seq_blk.data[r + 1]; ++j) {
-            const u32 oi = S.seq.data[j];
-            const PirOp& op = f->ops.data[oi];
-            if ((op.flags & OPF_DEAD) || !cse_pure(op)) continue;
-            u32 slot = (u32)op_key(f, op) & (cap - 1);
-            for (;;) {
-                const u32 e = table[slot];
-                if (e == NONE) { table[slot] = oi; break; }
-                const PirOp& eo = f->ops.data[e];
-                if (!(eo.flags & OPF_DEAD) && same_op(f, eo, op) && f->vals.data[eo.dst].size == f->vals.data[op.dst].size &&
-                    pir_dominates(f, eo.block, b)) {
-                    to_copy(f, oi, eo.dst);
-                    pir_opt_touch(f, oi);
-                    changed = true;
-                    break;
-                }
-                slot = (slot + 1) & (cap - 1);
-            }
-        }
-    }
-    if (!changed) S.cse_clean = S.nchg;
-    return changed;
-}
-
 // Phis of one block with the same arguments are one value (a register and the stack slot it was spilled to, both
-// merged at a loop exit): the later one becomes a copy, so out-of-SSA does not keep two variables in step.
+// merged at a loop exit): the later one becomes a copy, so out-of-SSA does not keep two variables in step. Only blocks
+// with a phi changed since the last run can have a new pair (a phi that stopped being one frees none).
 static bool phi_cse(PirFunc* f) {
     PirOptState& S = f->opt;
-    if (S.phi_clean == S.nchg) return false;
+    const u32 nr = f->rpo.count;
+    if (!vec_reserve(&S.flag, nr + 1)) return false;
+    u8* todo = S.flag.data;
+    memset(todo, 0, nr);
+    bool any = false;
+    for (u32 i = 0; i < S.clog.count; ++i) {
+        const u32 oi = S.clog.data[i];
+        const PirOp& op = f->ops.data[oi];
+        if ((op.flags & OPF_DEAD) || op.kind != P_PHI || S.pos.data[oi] == NONE) continue;
+        // its block: the seq range holding it
+        const u32 at = S.pos.data[oi];
+        u32 lo = 0, hi = nr;
+        while (hi - lo > 1) {
+            const u32 mid = (lo + hi) / 2;
+            if (S.seq_blk.data[mid] <= at) lo = mid; else hi = mid;
+        }
+        todo[lo] = 1;
+        any = true;
+    }
+    if (!any) return false;
     bool changed = false;
-    for (u32 r = 0; r < f->rpo.count; ++r) {
+    for (u32 r = 0; r < nr; ++r) {
+        if (!todo[r]) continue;
         u32 nphi = 0;                                   // the block's phis so far, in S.tmp
         for (u32 j = S.seq_blk.data[r]; j < S.seq_blk.data[r + 1]; ++j) {
             const u32 oi = S.seq.data[j];
@@ -1247,6 +1382,7 @@ static bool phi_cse(PirFunc* f) {
                 bool same = true;
                 for (u32 a = 0; a < op.nsrc && same; ++a) same = same_val(f, s[a], es[a]);
                 if (!same) continue;
+                pir_opt_note(f, oi);
                 to_copy(f, oi, eo.dst);
                 pir_opt_touch(f, oi);
                 changed = merged = true;
@@ -1256,14 +1392,90 @@ static bool phi_cse(PirFunc* f) {
             S.tmp.data[nphi++] = oi;
         }
     }
-    if (!changed) S.phi_clean = S.nchg;
+    return changed;
+}
+
+// Each op becomes a copy of the first earlier equal op that dominates it. Equal ops share a key; a group of equal
+// ops none of which changed since the last run has nothing new (removed ops free nothing either), so only the groups
+// of the changed ops' keys are numbered. Keys are kept per op (S.ckey) and recomputed when the op changes.
+static bool cse(PirFunc* f) {
+    PirOptState& S = f->opt;
+    const u32 nlog = S.clog.count;
+    ++S.cse_ep;                                         // changes from here on go to the next run
+    u32 cap = 16;
+    while (cap < nlog * 2) cap *= 2;
+    if (!vec_reserve(&S.kset, cap) || !vec_reserve(&S.tmp, 2 * S.seq.count + 2)) { S.clog.count = 0; return false; }
+    u64* keys = S.kset.data;                            // the changed ops' keys (0 = empty slot)
+    memset(keys, 0, sizeof(u64) * cap);
+    bool has_zero = false, any = false;
+    for (u32 i = 0; i < nlog; ++i) {
+        const u32 c = S.clog.data[i];
+        const PirOp& op = f->ops.data[c];
+        if ((op.flags & OPF_DEAD) || !cse_pure(op)) continue;
+        const u64 k = op_key(f, op);
+        S.ckey.data[c] = k;
+        any = true;
+        if (!k) { has_zero = true; continue; }
+        u32 slot = (u32)(k ^ (k >> 32)) & (cap - 1);
+        while (keys[slot] && keys[slot] != k) slot = (slot + 1) & (cap - 1);
+        keys[slot] = k;
+    }
+    // ops logged during this run (copies made below) start the next log
+    S.clog.count = 0;
+    if (!any) return false;
+    auto in_set = [&](u64 k) {
+        if (!k) return has_zero;
+        u32 slot = (u32)(k ^ (k >> 32)) & (cap - 1);
+        while (keys[slot]) {
+            if (keys[slot] == k) return true;
+            slot = (slot + 1) & (cap - 1);
+        }
+        return false;
+    };
+    // members of those groups in sweep order, with their blocks
+    u32* cand = S.tmp.data;
+    u32 nc = 0;
+    for (u32 r = 0; r < f->rpo.count; ++r)
+        for (u32 j = S.seq_blk.data[r]; j < S.seq_blk.data[r + 1]; ++j) {
+            const u32 oi = S.seq.data[j];
+            if (!in_set(S.ckey.data[oi])) continue;
+            cand[2 * nc] = oi;
+            cand[2 * nc + 1] = f->rpo.data[r];
+            ++nc;
+        }
+    u32 tcap = 16;
+    while (tcap < nc * 2) tcap *= 2;
+    if (!vec_reserve(&S.flag, tcap * 4)) return false;
+    u32* table = (u32*)(void*)S.flag.data;
+    memset(table, 0xFF, sizeof(u32) * tcap);
+    bool changed = false;
+    for (u32 i = 0; i < nc; ++i) {
+        const u32 oi = cand[2 * i], b = cand[2 * i + 1];
+        const PirOp& op = f->ops.data[oi];
+        if ((op.flags & OPF_DEAD) || !cse_pure(op)) continue;
+        u32 slot = (u32)S.ckey.data[oi] & (tcap - 1);
+        for (;;) {
+            const u32 e = table[slot];
+            if (e == NONE) { table[slot] = oi; break; }
+            const PirOp& eo = f->ops.data[e];
+            if (!(eo.flags & OPF_DEAD) && same_op(f, eo, op) && f->vals.data[eo.dst].size == f->vals.data[op.dst].size &&
+                pir_dominates(f, eo.block, b)) {
+                pir_opt_note(f, oi);
+                to_copy(f, oi, eo.dst);
+                pir_opt_touch(f, oi);
+                changed = true;
+                break;
+            }
+            slot = (slot + 1) & (tcap - 1);
+        }
+    }
     return changed;
 }
 
 // One sweep over the live ops in reverse post order. An op is simplified again only when it or the defining op of one
-// of its sources changed in this sweep or the previous one (pir_opt_touch marks the readers; the rules of the other
-// kinds look no deeper, see always_kind). Any other op would find nothing to do, exactly as when it was last
-// simplified: no rewrite, no new value.
+// of its sources changed since it was last simplified (pir_opt_touch marks the readers; the rules of the other kinds
+// look no deeper, see always_kind). Any other op would find nothing to do, exactly as when it was last simplified: no
+// rewrite, no new value.
 bool pir_simplify_all(PirFunc* f) {
     PirOptState& S = f->opt;
     grow(f);
@@ -1279,28 +1491,57 @@ bool pir_simplify_all(PirFunc* f) {
         // uses; counting the copy once let `trunc` narrow into a second, orphaned call output).
         uses = arena_push_array<u32>(A, nvals + 1);
         if (!uses) return false;
-        const u32 na = alive_total(f);
-        for (u32 j = 0; j < na; ++j) {
-            const PirOp* op = &f->ops.data[alive_at(f, j)];
-            if (op->flags & OPF_DEAD) continue;
-            if (op->kind == P_COPY && op->src[0] != NONE && op->src[0] != op->dst && op->dst != NONE &&
-                vsz(f, op->src[0]) == vsz(f, op->dst))
-                continue;                               // see-through: its readers count for the source
-            const u32* s = pir_srcs(f, op);
-            for (u32 k = 0; k < op->nsrc; ++k)
-                if (s[k] != NONE && s[k] < nvals) ++uses[resolve(f, s[k])];
+        if (S.rc_ok && S.rcval.count <= nvals) {
+            // from the reference counts: the see-through copies' readers move to their sources
+            memcpy(uses, S.rcval.data, S.rcval.count * sizeof(u32));
+            u32 nc = 0;
+            for (u32 i = 0; i < S.copies.count; ++i) {
+                const u32 c = S.copies.data[i];
+                const PirOp& op = f->ops.data[c];
+                if ((op.flags & OPF_DEAD) || op.kind != P_COPY) { S.in_copies.data[c] = 0; continue; }
+                S.copies.data[nc++] = c;
+            }
+            S.copies.count = nc;
+            u32* moved = arena_push_array<u32>(A, nc + 1);
+            if (!moved) return false;
+            for (u32 i = 0; i < nc; ++i) {
+                const PirOp& op = f->ops.data[S.copies.data[i]];
+                if (see_through(f, op) && op.src[0] < nvals) --uses[op.src[0]];
+            }
+            for (u32 i = 0; i < nc; ++i) {
+                const PirOp& op = f->ops.data[S.copies.data[i]];
+                moved[i] = see_through(f, op) && op.dst < nvals ? uses[op.dst] : 0;
+            }
+            for (u32 i = 0; i < nc; ++i) {
+                const PirOp& op = f->ops.data[S.copies.data[i]];
+                if (!moved[i]) continue;
+                uses[resolve(f, op.dst)] += moved[i];
+                uses[op.dst] -= moved[i];
+            }
+        } else {
+            for (u32 i = 0; i < f->ops.count; ++i) {
+                const PirOp* op = &f->ops.data[i];
+                if (op->flags & OPF_DEAD) continue;
+                if (see_through(f, *op)) continue;      // its readers count for the source
+                const u32* s = pir_srcs(f, op);
+                for (u32 k = 0; k < op->nsrc; ++k)
+                    if (s[k] != NONE && s[k] < nvals) ++uses[resolve(f, s[k])];
+            }
         }
     }
     bool changed = false;
     for (u32 j = 0; j < S.seq.count; ++j) {
         const u32 oi = S.seq.data[j];
         if (oi < S.mark.count && S.mark.data[oi] < recent) continue;
+        S.cur = j;
+        pir_opt_note(f, oi);
         // values created during this sweep have no use count yet: treat as multi-use
         if (simplify(f, oi, uses, uses ? nvals : 0)) {
             changed = true;
             pir_opt_touch(f, oi);
         }
     }
+    S.cur = NONE;
     A->used = mark;
     pir_apply_inserts(f);
     grow(f);
@@ -1309,21 +1550,18 @@ bool pir_simplify_all(PirFunc* f) {
     return cse(f) || phis || changed;
 }
 
-void pir_dce(PirFunc* f) {
+// Full mark from the roots (no reference counts yet), then the counts.
+static void dce_full(PirFunc* f) {
     PirOptState& S = f->opt;
-    grow(f);
-    if (S.dce_chg == S.nchg) return;                    // nothing rewritten since the last run
     const u32 n = f->ops.count;
-    if (!vec_reserve(&S.flag, n + 1) || !vec_reserve(&S.tmp, n + 1) || !vec_reserve(&S.alive, n + 1)) return;
+    if (!vec_reserve(&S.flag, n + 1) || !vec_reserve(&S.tmp, n + 1)) return;
     u8* live = S.flag.data;
     u32* work = S.tmp.data;
     memset(live, 0, n);
-    const u32 na = alive_total(f);
     u32 nw = 0;
-    for (u32 j = 0; j < na; ++j) {
-        const u32 i = alive_at(f, j);
-        const PirOp* op = &f->ops.data[i];
-        if (!(op->flags & OPF_DEAD) && op->block != NONE && pir_has_side_effects(op) && !(op->flags & OPF_HIDE)) {
+    for (u32 i = 0; i < n; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (is_root(op)) {
             live[i] = 1;
             work[nw++] = i;
         }
@@ -1340,19 +1578,97 @@ void pir_dce(PirFunc* f) {
             work[nw++] = v.def;
         }
     }
-    // remove the rest; the survivors (ascending: the old list, then the ops appended since) are the new list
-    u32 w = 0;
-    for (u32 j = 0; j < na; ++j) {
-        const u32 i = alive_at(f, j);
+    for (u32 i = 0; i < n; ++i) {
         PirOp& op = f->ops.data[i];
-        if (op.flags & OPF_DEAD) continue;
-        if (live[i]) { S.alive.data[w++] = i; continue; }
+        if (live[i] || (op.flags & OPF_DEAD)) continue;
         op.flags |= OPF_DEAD;
         ++S.nkill;
     }
-    S.alive.count = w;
-    S.alive_ops = n;
-    S.dce_chg = S.nchg;
+    rc_rebuild(f);
+}
+
+static void kill(PirFunc* f, u32 oi) {
+    PirOp& op = f->ops.data[oi];
+    op.flags |= OPF_DEAD;
+    ++f->opt.nkill;
+    rc_srcs(f, pir_srcs(f, &op), op.nsrc, false);
+}
+
+// `u` (live) reads the value of op `d`.
+static bool reads(const PirFunc* f, u32 u, u32 d) {
+    const PirOp& op = f->ops.data[u];
+    const u32* s = pir_srcs(f, &op);
+    for (u32 k = 0; k < op.nsrc; ++k) {
+        const u32 v = s[k];
+        if (v != NONE && v < f->vals.count && f->vals.data[v].kind == V_SSA && f->vals.data[v].def == d) return true;
+    }
+    return false;
+}
+
+// Is op `d` (live, read, no root) still read on a path to a root? Searches its readers; without a root the ops met
+// read only each other (a dead loop of phis) and are removed.
+static void dce_check(PirFunc* f, u32 d, u32 live_ep) {
+    PirOptState& S = f->opt;
+    const u32 sid = ++S.dvis_ep;
+    const u32 base = S.dstack.count;
+    if (!vec_reserve(&S.dstack, base + 2)) { S.rc_ok = false; return; }
+    S.dstack.data[S.dstack.count++] = d;                 // (op, next reader node) pairs
+    S.dstack.data[S.dstack.count++] = S.uhead.data[d];
+    S.dvis.data[d] = sid;
+    const u32 mbase = S.dmet.count;
+    vec_push(&S.dmet, d);
+    while (S.dstack.count > base) {
+        const u32 x = S.dstack.data[S.dstack.count - 2];
+        u32& nd = S.dstack.data[S.dstack.count - 1];
+        if (nd == NONE) { S.dstack.count -= 2; continue; }
+        const u32 u = S.unode.data[2 * nd];
+        nd = S.unode.data[2 * nd + 1];
+        const PirOp& uo = f->ops.data[u];
+        if ((uo.flags & OPF_DEAD) || S.dvis.data[u] == sid || !reads(f, u, x)) continue;
+        if (is_root(uo) || S.dvis.data[u] == live_ep) {
+            // a path to a root: every op on the stack is live
+            for (u32 k = base; k < S.dstack.count; k += 2) S.dvis.data[S.dstack.data[k]] = live_ep;
+            S.dstack.count = base;
+            S.dmet.count = mbase;
+            return;
+        }
+        S.dvis.data[u] = sid;
+        vec_push(&S.dmet, u);
+        if (!vec_reserve(&S.dstack, S.dstack.count + 2)) { S.rc_ok = false; S.dstack.count = base; S.dmet.count = mbase; return; }
+        S.dstack.data[S.dstack.count++] = u;
+        S.dstack.data[S.dstack.count++] = S.uhead.data[u];
+    }
+    for (u32 k = mbase; k < S.dmet.count; ++k)
+        if (!(f->ops.data[S.dmet.data[k]].flags & OPF_DEAD)) kill(f, S.dmet.data[k]);
+    S.dmet.count = mbase;
+}
+
+// Dead code: ops no root reads, directly or through other ops. With reference counts only the ops that lost a reader
+// since the last run are looked at (S.susp); an op nothing reads is removed, one still read is checked for a path to
+// a root. Removing an op makes its sources' ops suspects in turn. Same result as marking from the roots.
+void pir_dce(PirFunc* f) {
+    PirOptState& S = f->opt;
+    if (!grow(f)) S.rc_ok = false;
+    if (!S.rc_ok) {
+        if (S.dce_chg == S.nchg) return;                // nothing rewritten since the last full run
+        dce_full(f);
+        S.dce_chg = S.nchg;
+        return;
+    }
+    if (!S.susp.count) return;
+    const u32 live_ep = ++S.dvis_ep;                    // ops found live in this run
+    while (S.susp.count && S.rc_ok) {
+        const u32 d = S.susp.data[--S.susp.count];
+        if (d >= f->ops.count) continue;
+        const PirOp& op = f->ops.data[d];
+        if ((op.flags & OPF_DEAD) || is_root(op) || S.dvis.data[d] == live_ep) continue;
+        if (!S.rcop.data[d]) kill(f, d);
+        else dce_check(f, d, live_ep);
+    }
+    if (!S.rc_ok) {                                     // out of memory on the way: mark from the roots
+        dce_full(f);
+        S.dce_chg = S.nchg;
+    }
 }
 
 bool pir_optimize(PirFunc* f) {
@@ -1368,10 +1684,20 @@ bool pir_optimize(PirFunc* f) {
         if (!pir_demand_narrow(f)) { S.demand_clean = S.nchg; break; }
         pir_dce(f);
     }
-    if (S.count_chg != S.nchg || S.count_kill != S.nkill) pir_count_uses(f);
+    if (S.count_chg != S.nchg || S.count_kill != S.nkill) {
+        if (S.rc_ok && S.rcval.count <= f->vals.count) {
+            for (u32 v = 0; v < f->vals.count; ++v) f->vals.data[v].uses = v < S.rcval.count ? S.rcval.data[v] : 0;
+            S.count_chg = S.nchg;
+            S.count_kill = S.nkill;
+        } else {
+            pir_count_uses(f);
+        }
+    }
     opt_end(f);
     return S.nchg != chg0 || S.nkill != kill0;
 }
+
+
 
 u32 pir_find_escapes(PirFunc* f) {
     u32 added = 0;

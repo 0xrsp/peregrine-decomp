@@ -275,16 +275,30 @@ static bool sign_extract(PirFunc* f, u32 v, u32 depth) {
     return false;
 }
 
-static void fold_divisions(PirFunc* f) {
-    pir_count_uses(f);
+// Returns true when anything was rewritten.
+static bool fold_divisions(PirFunc* f) {
     const u32 nv = f->vals.count, no = f->ops.count;
+    // trigger ops: magic multiplies, sign extractions, constant divisions, selects (none: nothing to fold)
+    u32* trig = (u32*)malloc(sizeof(u32) * (no + 1));
+    if (!trig) return false;
+    u32 nt = 0;
+    for (u32 i = 0; i < no; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (op.flags & OPF_DEAD) continue;
+        if (is_magic_mul(f, op) || ((op.kind == P_UDIV || op.kind == P_SDIV) && pir_is_int(f, op.src[1])) ||
+            ((op.kind == P_SAR || op.kind == P_SHR || op.kind == P_SUB || op.kind == P_AND || op.kind == P_XOR) &&
+             sign_extract(f, op.dst, 0)) ||
+            op.kind == P_SELECT)
+            trig[nt++] = i;
+    }
+    if (!nt) { free(trig); return false; }
     // users (CSR)
     u32* first = (u32*)calloc(nv + 2, sizeof(u32));
     u32* list = nullptr;
     u8* seen = (u8*)calloc(no + 1, 1);
     u32* work = (u32*)malloc(sizeof(u32) * (2 * no + 2));
     u32* cand = (u32*)malloc(sizeof(u32) * (no + 1));
-    if (!first || !seen || !work || !cand) { free(first); free(seen); free(work); free(cand); return; }
+    if (!first || !seen || !work || !cand) { free(trig); free(first); free(seen); free(work); free(cand); return false; }
     for (u32 i = 0; i < no; ++i) {
         const PirOp& op = f->ops.data[i];
         if (op.flags & OPF_DEAD) continue;
@@ -295,7 +309,7 @@ static void fold_divisions(PirFunc* f) {
     for (u32 v = 0; v < nv; ++v) first[v + 1] += first[v];
     list = (u32*)malloc(sizeof(u32) * (first[nv] + 1));
     u32* fill = (u32*)malloc(sizeof(u32) * (nv + 1));
-    if (!list || !fill) { free(first); free(seen); free(work); free(cand); free(list); free(fill); return; }
+    if (!list || !fill) { free(trig); free(first); free(seen); free(work); free(cand); free(list); free(fill); return false; }
     memcpy(fill, first, sizeof(u32) * nv);
     for (u32 i = 0; i < no; ++i) {
         const PirOp& op = f->ops.data[i];
@@ -304,19 +318,11 @@ static void fold_divisions(PirFunc* f) {
         for (u32 k = 0; k < op.nsrc; ++k)
             if (s[k] != NONE && s[k] < nv) list[fill[s[k]]++] = i;
     }
-    // candidate roots: users (a few levels up) of magic multiplies, sign extractions and constant divisions
+    // candidate roots: users (a few levels up) of the triggers
     u32 nc = 0;
-    for (u32 i = 0; i < no; ++i) {
-        const PirOp& op = f->ops.data[i];
-        if (op.flags & OPF_DEAD) continue;
-        const bool trig = is_magic_mul(f, op) ||
-                          ((op.kind == P_UDIV || op.kind == P_SDIV) && pir_is_int(f, op.src[1])) ||
-                          ((op.kind == P_SAR || op.kind == P_SHR || op.kind == P_SUB || op.kind == P_AND || op.kind == P_XOR) &&
-                           sign_extract(f, op.dst, 0)) ||
-                          op.kind == P_SELECT;
-        if (!trig) continue;
+    for (u32 t = 0; t < nt; ++t) {
         u32 nw = 0;
-        work[nw++] = i;
+        work[nw++] = trig[t];
         for (u32 level = 0; level < 7 && nw; ++level) {
             u32 next = 0;
             for (u32 w = 0; w < nw; ++w) {
@@ -335,6 +341,7 @@ static void fold_divisions(PirFunc* f) {
         }
     }
     // largest expressions first: a later (outer) op that folds makes the inner partial results dead
+    bool any = false;
     for (u32 i = nc; i-- > 0;) {
         const u32 oi = cand[i];
         const PirOp& op = f->ops.data[oi];
@@ -342,13 +349,14 @@ static void fold_divisions(PirFunc* f) {
         switch (op.kind) {
             case P_ADD: case P_SUB: case P_SHR: case P_SAR: case P_TRUNC: case P_MUL: case P_AND: case P_XOR: case P_SHL:
             case P_SELECT: case P_ZEXT: case P_SEXT:
-                try_fold(f, oi);
+                any |= try_fold(f, oi);
                 break;
             default: break;
         }
     }
-    free(first); free(list); free(fill); free(seen); free(work); free(cand);
+    free(trig); free(first); free(list); free(fill); free(seen); free(work); free(cand);
     pir_apply_inserts(f);
+    return any;
 }
 
 // min / max from select, rotates from shift pairs
@@ -442,8 +450,9 @@ static void drop_cookie(PirFunc* f) {
 
 void pir_idioms(PirFunc* f) {
     drop_cookie(f);
-    fold_divisions(f);
-    pir_optimize(f);
-    fold_divisions(f);                                      // remainders of the divisions found above
+    const bool folded = fold_divisions(f);
+    const bool optimized = pir_optimize(f);
+    // remainders of the divisions found above (nothing changed: it would find nothing again)
+    if (folded || optimized) fold_divisions(f);
     fold_select_rot(f);
 }

@@ -503,6 +503,33 @@ Per format: **Built** (files), **Tests**, **Measured**, **Left** (also in PLAN.m
   readers, innoextract, the Windows Installer API, `expand`, the packers' input trees. Comparisons are exact.
 - Corpus (`%PEREGRINE_CORPUS%`, ~1.1 GB: SDK bundles, NativeAOT / GraalVM images, Inno, big runtimes, Python stdlib
   ground truth, perf samples): tests skip with a note without it. `--corpus` mode: 1 139 files, 0 crashes, 77.5 s.
+- **Corpus fixtures committed** (2026-12-02): every test that needed the corpus runs on a clean clone. Our own builds
+  up to 6 MiB are committed as they are (set B cap raised from 256 KiB); larger ones as `<rel>.zst` made by
+  `tools/slim_fixtures.py` (Python 3.14 `compression.zstd`, deterministic, listed in
+  `tests/fixtures/managed/slim.tsv`): `copy`, `zst` (whole file) or `slim` (outer-PE sections outside a keep list
+  zero-filled, optionally the code of uncompressed PEs inside the payload; headers, kept sections and overlay
+  byte-identical, sizes and offsets unchanged). `mfb_fixture_path` prefers the committed file, else inflates the
+  `.zst` once into `build/<preset>/fixtures/mfz/` (per-pid temp + rename: parallel tests don't race), else the corpus.
+  ~53 MB in git. PyInstaller onefile / PyOxidizer were rebuilt without unused stdlib parts (8.4 → 5.5 MB, 39 → 13 MB),
+  cx_Freeze without the user's temp path; `inno605_callfilter` installs a generated x86-like file instead of
+  Windows' notepad. Third-party binaries (`inno/real`, CoreLib, d8's own dex, rt.jar, the Python stdlib) stay
+  corpus-only extras. `tests/test_reverse_fixtures.cpp` decompiles methods of these programs (NativeAOT .NET 8 / 9 /
+  10, GraalVM 21 / 25, ReadyToRun, .NET bundle members, PyInstaller / PyOxidizer / py2exe / cx_Freeze pycs, jar-exe
+  classes) and checks calls, literals and constants from their sources.
+- **Semantic fixtures** (2026-12-02, `tests/fixtures/managed/sem/`, DESIGN.md §12): programs whose every function is a
+  test case, built by the real toolchains, with a truth file the same program wrote on its own runtime
+  (`<function>|<args>|<result>`, format in `tests/vl_eval.h`). `tests/vl_eval.cpp` decompiles each function, runs the C
+  token stream (VM semantics: masked shifts, saturating float-to-int, the VM's exceptions; wasm linear memory, frame
+  slots, SIMD) and compares. Callees are decompiled and run the same way; the runtime library is a builtin table.
+  `PG_VE_ONLY=<function>` runs one function's cases, `PG_VE_TRACE=1` prints every assignment.
+  - wasm (`gen_sem_wasm.ps1`): `sem_wasm.c`, 85 functions, 3 882 cases, built by clang for wasm32 at -O0 / -O1 /
+    -O2 / -O3 / -Os / -Oz / -O2 -g / -mcpu=mvp / -O3 -msimd128 and wasm64 -O2; truth from the same source compiled
+    natively at -O0 and -O2 (the runs must agree: no undefined behaviour).
+  - .NET (`gen_sem_dotnet.ps1`): C# 5 (`sem5.cs`, ~230 functions) by in-box csc and SDK Roslyn, Release / Debug;
+    C# 13; VB (in-box vbc, SDK vbc); F# (fsc, optimized / debug); ilasm (filters, fault, unsigned branches, ovf
+    ops, tail calls, localloc / cpblk); ReadyToRun of the C# 5 build. Truth per runtime: .NET Framework and .NET 10
+    differ only in float-to-int conversions (Framework x64: INT_MIN out of range; .NET 9+: saturating).
+  - Also hand-written truth for the older JVM / Dalvik / wasm fixtures (`sem/smoke_*.truth.txt`).
 - Fuzzing: ~3.6 M inputs over all targets + 214 K under ASan after the hardening pass; every saved failure replays
   clean.
 - Final integration (2026-12-02, `int/managed`, `PEREGRINE_CORPUS` set): `peregrine-tests` 462 469 checks, 0 failed

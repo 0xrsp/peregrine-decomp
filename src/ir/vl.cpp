@@ -25,6 +25,28 @@ const CallConvDesc* vl_cc(u8 ptr_size) {
     return ptr_size == 8 ? &cc8 : &cc4;
 }
 
+// A branch back to the first instruction (a loop at the function start, a tail call turned into a jump): SSA takes
+// the entry block's variables as the incoming values, so the entry must have no predecessors. A synthetic block that
+// branches to the old entry becomes the entry.
+static void split_entry(PirFunc* f) {
+    const u32 nb = f->blocks.count, old = f->entry;
+    bool pred = false;
+    for (u32 b = 0; b < nb && !pred; ++b)
+        for (u32 k = 0; k < f->blocks.data[b].nsucc; ++k) pred |= f->succs.data[f->blocks.data[b].succ + k] == old;
+    if (!pred || old >= nb) return;
+    PirBlock* nbk = vec_push(&f->blocks);
+    if (!nbk) return;
+    *nbk = {};
+    nbk->start = RVA_NONE;
+    VlBuild b = {};
+    b.f = f;
+    b.at = f->blocks.data[old].start;
+    vb_begin_block(&b, nb);
+    vb_branch(&b);
+    vb_succs(&b, nb, &old, 1);
+    f->entry = nb;
+}
+
 bool vl_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const Analysis* a = dc->an;
     if (func >= a->func_count) return false;
@@ -42,6 +64,7 @@ bool vl_lift(PirFunc* f, Decompiler* dc, u32 func) {
         return false;
     }
     if (!row->lift(f, dc, func)) return false;
+    split_entry(f);
     for (u32 b = 0; b < f->blocks.count; ++b) vec_push(&f->blk_wmask, PIR_BLK_CALL);
     return true;
 }

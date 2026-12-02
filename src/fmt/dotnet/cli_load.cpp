@@ -565,6 +565,14 @@ bool clr_load(VmLoadCtx* c) {
         x.scope = vm_intern(mod, scope_name(md, parent));
         x.name = vm_intern(mod, cli_string(md, cli_cell(md, CLT_MEMBERREF, r, 1)));
         x.kind = field ? VREF_FIELD : VREF_METHOD;
+        CliMethodSig s;
+        if (!field && cli_blob(md, cli_cell(md, CLT_MEMBERREF, r, 2), &sp, &sn) && cli_method_sig(sp, sn, &s)) {
+            char pb[512];                           // parameter types, the overload: "(char)"
+            CliOut o = cli_out(pb, sizeof(pb));
+            const CliGenCtx g = { 0, 0 };
+            cli_sig_params(&o, md, &s, &g);
+            x.sig = vm_intern(mod, pb, o.n);
+        }
         m->memberref_ref[r - 1] = add_ref(x, cli_tok(CLT_MEMBERREF, r), CRO_MEMBERREF);
     }
 
@@ -704,7 +712,7 @@ bool clr_load(VmLoadCtx* c) {
             u32 len;
             if (!cli_uncompress(&q, p + n, &len) || len > (u64)(p + n - q)) { vm_warn(c, ".NET: #US heap malformed at 0x%X", off); break; }
             const u32 hlen = (u32)(q - (p + off));
-            if (len >= 2) vm_add_string(mod, VmString{ m->us_rva + off + hlen, len / 2, VSE_UTF16 });
+            if (len >= 1) vm_add_string(mod, VmString{ m->us_rva + off + hlen, len / 2, VSE_UTF16 });    // "" too (ldstr "")
             off += hlen + len;
         }
     }

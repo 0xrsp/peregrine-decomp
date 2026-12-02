@@ -637,7 +637,21 @@ static bool simplify_load(PirFunc* f, u32 oi) {
         if (!d) return false;
         if (d->kind == P_STORE) {
             const u32 sa = d->src[0], sv = d->src[1];
-            if (same_addr(f, sa, addr) && vsz(f, sv) == size && !d->aux) return to_copy(f, oi, sv);
+            if (same_addr(f, sa, addr) && vsz(f, sv) == size && !d->aux) {
+                // CIL: a float stored and read back as an integer (or the reverse) is a reinterpretation (wasm: its own ops)
+                auto isf = [&](u32 v) {                     // flagged by the front end, or a version of a float variable
+                    const PirVal& x = f->vals.data[v];
+                    return (x.vf & VF_FLOAT) || (x.loc != NONE && (f->vals.data[f->locs.data[x.loc].val].vf & VF_FLOAT));
+                };
+                const bool fs = isf(sv), fl = op->dst != NONE && isf(op->dst);
+                if (f->vm && f->an->funcs[f->func].isa == ISA_CIL && fs != fl && (size == 4 || size == 8)) {
+                    static const char* const RI[2][2] = { { "__int_as_float", "__float_as_int" }, { "__longlong_as_double", "__double_as_longlong" } };
+                    const u16 nm = (u16)pir_name(f, RI[size == 8][fs]);
+                    set2(f, oi, P_INTRIN, sv, NONE, nm);
+                    return true;
+                }
+                return to_copy(f, oi, sv);
+            }
             if (!disjoint(f, sa, vsz(f, sv), addr, size)) return false;
             m = d->src[2];
             continue;

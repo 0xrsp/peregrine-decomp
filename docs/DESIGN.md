@@ -398,13 +398,27 @@ The pass runs last, after the bytecode pass (it keeps function ids), and scans x
   and the global the handle is stored in (named `hmod_<lib>`).
 - `DI_PROC`: `GetProcAddress` / `dlsym` with a constant name or ordinal. The module comes from the handle argument: a
   `LoadLibrary` / `GetModuleHandle` result in a register, a handle global, or a wrapper's argument.
-- `DI_HASH`: FNV-1a export hashing (lazy_importer and similar PEB walkers). A function multiplying by `0x01000193`
-  is a hash function. Each of its `cmp reg32, imm32` (imm outside ±0xFFFF) is a candidate. Bases are its 32-bit
-  `mov` / `xor` immediates plus the standard `0x811C9DC5`, because lazy_importer randomizes the basis per call site
-  (`LAZY_IMPORTER_KHASH` over `__TIME__ __DATE__ __LINE__ __COUNTER__`). Candidates are cracked against the export
-  names of ~40 local System32 DLLs: one pass over the dictionary per distinct basis, case-sensitive then folded
-  (`LAZY_IMPORTER_CASE_INSENSITIVE`), plus module-name hashes for `LI_MODULE` / `forwarded()`. The rest are cracked
-  by the workspace against the project's exports.
+- `DI_HASH` (`analysis/dynhash.cpp`): FNV-1a export hashing (lazy_importer and similar PEB walkers), in the shapes
+  MSVC, clang and gcc give it at every optimization level (2026-12-02):
+  - Hash functions: a function multiplying by `0x01000193`, plus two levels of callers of small ones (unoptimised
+    builds keep `hash()` apart and compare in `get()`); only functions that walk exports (`e_lfanew`, the export
+    directory entry) or modules (the PEB), themselves or through their callees.
+  - Constants: in the hash loop's function every 32-bit immediate is a candidate (`cmp reg, imm`, `cmp mem, imm`, a
+    constant moved into a register and compared later); elsewhere compares and offset:hash pairs (both halves of a
+    64-bit immediate, `push basis; push hash`). 64-bit pairs whose high half repeats one byte / nibble (division
+    constants such as `0xCCCC…CCCD`) are skipped.
+  - Bases: the function's moved immediates (also through stack slots) plus the standard `0x811C9DC5`, because
+    lazy_importer randomizes the basis per call site (`LAZY_IMPORTER_KHASH` over `__TIME__ __DATE__ __LINE__
+    __COUNTER__`).
+  - Cracking: against the export names of ~40 local System32 DLLs (export tables only, deduplicated by a hash table:
+    ~7 ms once per process), four bases at a time (SSE4.1), case-sensitive then folded
+    (`LAZY_IMPORTER_CASE_INSENSITIVE`), plus module-name hashes for `LI_MODULE` / `forwarded()`. A constant H is a
+    hit for FNV-1a(name) == H and also == H * prime (gcc compares `x == H * prime⁻¹`). The rest are cracked by the
+    workspace against the project's exports. A `cmp` against a constant is a record even uncracked; other constants
+    only when cracked.
+  - Where the export goes: the path taken when the hash matches computes the export's address from its ordinal; that
+    value is followed through registers, stack slots, globals and pointers held in stack slots, back into callers and
+    into tail jumps, to the first indirect call (`use`) and the first global it is stored in (`slot`).
 
 How values are found:
 
@@ -2557,6 +2571,25 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   through its address when that block switches between assembly and C. One copy is capped at 64 MB.
 - 2026-12-02 — Parallel tests are processes, not threads: tests share counters, environment variables and the fuzz
   watchdog, and a crash then costs one test instead of the run. No ctest: the runner already filters and reports.
+- 2026-12-02 — Bytecode decompilation is tested by running the output: `tests/vl_eval.cpp` interprets the C token
+  stream (token kinds tell types / variables / functions apart) with the module's VM semantics and compares with a
+  truth file the fixture program wrote on its own runtime (MANAGED.md §5). Text checks only showed that output looked
+  plausible; the interpreter found lost switch defaults, wrong signedness, dropped handlers and dead loop updates.
+  It reads the text as C (literal types, integer promotions, struct padding, `var_<off>` frame slots laid out by
+  offset), so anything C reads differently from what the code does is a decompiler bug, not an evaluator quirk.
+- 2026-12-02 — Printed expressions take the signedness C gives them from their operands (`printed_uns`), not the
+  variable-typing votes: a logical shift / unsigned division of an `int` expression gets its `(unsigned int)` cast.
+  Escaped stack variables take their loads' signedness. Float bits read as integers print as `__float_as_int(x)` /
+  `__double_as_longlong(x)` (CUDA's names; wasm reinterprets lift to them too). Auto-named globals (`data_X`, a
+  segment start) print by access size (`byte_X[i]`) because the name says nothing about the width. Float constants
+  print in their shortest round-trip form.
+- 2026-12-02 — An entry block with predecessors (a loop at the first instruction) gets a synthetic block in front of
+  it in SSA construction (and in the bytecode lifters): otherwise the loop header has no phis and the loop's updates
+  are dropped as dead.
+- 2026-12-02 — Large fixtures are committed: our own builds up to 6 MiB as they are; bigger ones as "slim" zstd copies
+  (`tools/slim_fixtures.py`: the runtime's own sections zero-filled, headers / payload / overlay byte-identical) that
+  the tests inflate once into the fixture directory. Third-party binaries (Inno's own installers, CoreLib, rt.jar,
+  the Python stdlib) stay corpus-only extras.
 
 ## 13. Open questions
 
@@ -2603,6 +2636,17 @@ supersede earlier timings of the same thing.
   - The implicit project picks up the LoadLibrary'd dll: 6 lookups resolved into it, and `xrefs fx_exported_mul
     --project` on the dll lists the GetProcAddress use, the hashed call and xprog's static import.
   - The CRT's own lookups show up too: `CorExitProcess`, and `try_get_function_slow`, whose name comes from a table.
+- **Real compilers** (2026-12-02, `tests/fixtures/lazyimp/`, `tools/gen_lazyimp_fixtures.ps1`): our own lazy_importer-
+  shaped header (every variant: get / safe / cached / forwarded / in / nt, case-insensitive, hardened module checks)
+  in 25 site functions (67 rows, 52 exports of ntdll / kernel32 / user32 / advapi32 / ws2_32), and a GetProcAddress
+  program (15 rows), built by MSVC 14.52 (x64 / x86, /O1 /O2 /Ox /Od), clang-cl 23 (x64 / x86, /O1 /O2), clang 23 -Os
+  and mingw gcc 13.2 (x64, -O1 -O2 -O3 -Os): 36 no-CRT exes, 4.6–39 KB. The truth is what each program resolved when
+  run (checked against a by-name export walk). Every row of every exe resolves with the right dll!export, function,
+  slot and call; no extra records; the decompiled calls are named (ordinal lookups excepted).
+  - Before: the x86 builds had no site functions at all (`push offset fn` never made a function start), gcc's
+    `x == H * prime⁻¹` compares and `cmp mem, imm` were never cracked, and one `use` named the wrong export.
+  - Cost: the System32 name dictionary 100 → ~7 ms (once per process); cracking 206 → 60 ms on the lazyimp exe;
+    the pass on kernelbase ~15 ms (mostly the dictionary), shell32 ~24 ms, mshtml 50–60 ms, ntdll 1.5 ms.
 ### Managed formats M13–M18 + T4 (2026-12-01 / 02, release, 16-thread machine shared with ~15 agents)
 
 Per-format detail: [MANAGED.md](MANAGED.md) §3 / §5.

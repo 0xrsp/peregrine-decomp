@@ -9,10 +9,12 @@
 //               So are other libraries' lookup functions, known by name (*ProcAddr*, *LoadFunction*), imported or
 //               looked up themselves: Plat_GetModuleProcAddress, vkGetInstanceProcAddr, wglGetProcAddress.
 //   DI_HASH     Export lookups by FNV-1a hash (lazy_importer and similar PEB walkers: `(h ^ c) * 0x01000193` over export
-//               names, compared against a constant). Every `cmp reg, imm32` of such a function is a candidate; the
-//               basis is one of the function's constants (lazy_importer randomizes it per call site) or the standard
-//               0x811C9DC5. Names are cracked against the export names of the local System32 DLLs here, and against
-//               the export names of a project's programs by the workspace (db/workspace.cpp).
+//               names, compared against a constant; dynhash.cpp). The constants of the hash loop's function (and of
+//               its callers when unoptimised builds keep the loop in a helper) are cracked with the function's moved
+//               constants as bases (lazy_importer randomizes the basis per call site) or the standard 0x811C9DC5, also
+//               in gcc's `x == H * prime^-1` form. Names are cracked against the export names of the local System32
+//               DLLs here, and against the export names of a project's programs by the workspace (db/workspace.cpp).
+//               `use` / `slot` follow the export's address from the path where the hash matched.
 //   DI_TABLE    A whole table of pointers filled by one call (a function named *GetProcAddresses: library, count, array
 //               of names, array of pointers): the table, followed by a DI_PROC record (DIF_TABLE) per entry. `use` is a
 //               function that returns the table, so calls through its result have names too (an_table_member).
@@ -72,6 +74,6 @@ const char* dynimport_text(const DynImport* d, char* buf, u32 cap);
 u32 dyn_fnv1a(const char* s, u32 basis, bool nocase);
 constexpr u32 FNV1A_BASIS = 0x811C9DC5u;
 constexpr u32 FNV1A_PRIME = 0x01000193u;
-// Basis candidates of the hash function containing `func` (32-bit constants of `mov reg, imm` / `xor reg, imm`, plus
+// Basis candidates of the hash function `func` (its moved 32-bit constants, the high halves of offset:hash pairs, plus
 // the standard basis). Returns how many were stored.
 u32 dyn_hash_bases(const Analysis* a, u32 func, u32* out, u32 max);

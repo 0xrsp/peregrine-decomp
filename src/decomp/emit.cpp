@@ -212,10 +212,12 @@ static void prepare(OutState* O) {
             case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_UDIV: case P_UREM: vote(s[0], -1); vote(s[1], -1); break;
             case P_SAR: case P_SEXT: vote(s[0], 1); break;
             case P_SHR: case P_ZEXT: vote(s[0], -1); break;
+            case P_I2F: if (op.aux & PIR_CVT_UNSIGNED) vote(s[0], -1); break;
             default: break;
         }
         if (op.dst != NONE && op.dst < nv) {
             if (op.kind == P_SHR || op.kind == P_UDIV || op.kind == P_UREM || op.kind == P_ZEXT) O->sign.data[op.dst] -= 1;
+            if (op.kind == P_F2I && (op.aux & PIR_CVT_UNSIGNED)) O->sign.data[op.dst] -= 1;
             if (op.kind == P_SAR || op.kind == P_SDIV || op.kind == P_SREM || op.kind == P_SEXT) O->sign.data[op.dst] += 1;
         }
     }
@@ -763,9 +765,20 @@ static void stack_slot_name(char* nb, u32 cap, i64 off, u32 copy) {
 // "s<offset>" stack slot, "r<def rva>.<reg>" register value, "in.<reg>" register input.
 static u32 new_var(OutState* O, const char* name, u32 size, u8 kind, const char* key = nullptr) {
     const DecompOptions& opt = O->dc->opt;
+    bool user_named = false;
     if (opt.var_name && key)
         if (const char* user = opt.var_name(opt.user, O->f->an->funcs[O->f->func].start, key))
-            if (user[0]) name = user;
+            if (user[0]) { name = user; user_named = true; }
+    // a generated name another variable already has (a parameter called v1): the next free suffix
+    char base[128], uniq[160];
+    snprintf(base, sizeof(base), "%s", name);
+    for (u32 n = 2; !user_named && n < 1000; ++n) {
+        bool taken = false;
+        for (u32 i = 0; i < O->vars.count && !taken; ++i) taken = !strcmp(O->names.data + O->vars.data[i].name, name);
+        if (!taken) break;
+        snprintf(uniq, sizeof(uniq), "%s_%u", base, n);
+        name = uniq;
+    }
     const u32 koff = key ? add_name(O, key) : NONE;
     OutVar* v = vec_push(&O->vars);
     if (!v) return 0;
@@ -1834,6 +1847,21 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
             tok(O, DTK_PUNCT, "]");
             return;
         }
+        // inside a bytecode variable whose address is taken (collect_escaped): ((char *)&x + n)
+        const auto* vmi = O->f->vm;
+        if (vmi && vmi->esc_stride && off < 0)
+            for (u32 i = 0; i < O->vars.count; ++i) {
+                const OutVar& ev = O->vars.data[i];
+                if (ev.kind != VK_ESC || off <= ev.off || off >= ev.off + (i64)vmi->esc_stride) continue;
+                tok(O, DTK_PUNCT, "((");
+                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_PUNCT, " *)&");
+                tok(O, DTK_VAR, var_name(O, i), i);
+                sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
+                tokf(O, DTK_NUMBER, NONE, "%lld", (long long)(off - ev.off));
+                tok(O, DTK_PUNCT, ")");
+                return;
+            }
         char nb[48];
         stack_slot_name(nb, sizeof(nb), off, 1);
         tokf(O, DTK_VAR, NONE, "&%s", nb);
@@ -1868,6 +1896,10 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
             tokf(O, DTK_STRING, rva, "%s\"%s\"", wide && !(O->f->vm && O->f->vm->managed) ? "L" : "", buf);
             return;
         }
+        // an empty literal of the module's pool (string analysis keeps no empty strings): ""
+        const VmModule* vm = O->f->vm ? O->f->prog->img.vm : nullptr;
+        const u32 si = vm ? vm_string_at(vm, rva) : VM_NONE;
+        if (si != VM_NONE && si < vm->string_count && !vm->strings[si].len) { tok(O, DTK_STRING, "\"\"", rva); return; }
         char buf[128];
         u8 kind;
         Rva r;
@@ -2498,7 +2530,10 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
         Rva r;
         if (global_name(O, tva, buf, sizeof(buf), &kind, &r)) { tok(O, DTK_FUNC, buf, r, op.addr); named = true; }
     } else if (const PirOp* d = pir_def(f, t)) {
-        if (d->kind == P_LOAD && pir_is_int(f, d->src[0]) && O->inl.data[t]) {
+        // A copy of a run-time import's global kept in a variable (unoptimised code) still calls that function.
+        const bool dyn_copy = d->kind == P_LOAD && pir_is_int(f, d->src[0]) && !O->inl.data[t] && f->an->dynimport_count &&
+                              an_dynimport_slot(f->an, image_rva(&f->prog->img, f->vals.data[d->src[0]].c));
+        if (d->kind == P_LOAD && pir_is_int(f, d->src[0]) && (O->inl.data[t] || dyn_copy)) {
             if (const char* n = import_name(O, f->vals.data[d->src[0]].c)) {
                 tok(O, DTK_FUNC, n, image_rva(&f->prog->img, f->vals.data[d->src[0]].c), op.addr);
                 named = true;
@@ -2672,7 +2707,8 @@ static void vm_call_expr(OutState* O, u32 call, int ctx) {
     const bool assign = acc >= 2;
     const bool p = assign && ctx < PR_ASSIGN;
     open(O, p);
-    if (inst && op.aux == VCK_SPECIAL) tok(O, DTK_KEYWORD, "super");    // Dalvik invoke-super
+    if (inst && op.aux == VCK_SPECIAL)                                  // Dalvik invoke-super, CIL `call` of a virtual on this
+        tok(O, DTK_KEYWORD, O->f->an->funcs[O->f->func].isa == ISA_CIL ? "base" : "super");
     else if (inst) vm_receiver(O, s[2]);
     else vm_ident(O, op, VIN_OWNER, DTK_TYPE);
     if (!acc) {
@@ -2751,6 +2787,12 @@ static void vm_obj_expr(OutState* O, u32 oi, int ctx) {
             if (op.kind == P_BOX) tok(O, DTK_TYPE, "object");
             else vm_ident(O, op, VIN_TYPE, DTK_TYPE);
             tok(O, DTK_PUNCT, ")");
+            // a boxed constant keeps its value type ((object)(__int64)7 is a boxed long, (object)7 a boxed int)
+            if (op.kind == P_BOX && pir_is_const(O->f, s[1]) && !O->isf.data[s[1]]) {
+                tok(O, DTK_PUNCT, "(");
+                vm_ident(O, op, VIN_TYPE, DTK_TYPE);
+                tok(O, DTK_PUNCT, ")");
+            }
             ex(O, s[1], PR_UNARY);
             close(O, p);
             return;
@@ -2844,30 +2886,26 @@ static bool vec_arg(OutState* O, u32 v) {
     return true;
 }
 
-// v (inlined) is integer arithmetic narrower than int that can leave its width (C computes it in int: (char)(c + 1)
-// differs from c + 1) and its user takes more than the low bytes: an extension, a compare, a division, a right
-// shift, an argument. Users that only keep the low bytes (same-width wrapping arithmetic, a narrowing, a store of
-// that width) need no cast.
-static bool narrow_wrap_cast(OutState* O, u32 v) {
-    PirFunc* f = O->f;
-    const PirVal& x = f->vals.data[v];
-    if (x.size >= 4 || O->isf.data[v] || x.def == NONE) return false;
-    const PirOp& d = f->ops.data[x.def];
-    switch (d.kind) {
-        case P_ADD: case P_SUB: case P_MUL: case P_SHL: case P_NEG: break;
-        default: return false;
-    }
+static bool low_bits_use(OutState* O, u32 v, u32 size, u32 depth);
+
+// Operations whose C result (computed in int) can leave the range of a narrower operand type.
+static bool promoting_op(u16 k) { return k == P_ADD || k == P_SUB || k == P_MUL || k == P_SHL || k == P_NEG || k == P_NOT; }
+
+// The inlined narrow value v (`size` < 4 bytes) only matters through its low `size` bytes at its use: a narrowing, a
+// store / argument / return of that width (C converts), or more wrapping arithmetic of that width.
+static bool narrow_use_ok(OutState* O, u32 v, u32 size) {
     const u32 u = O->user.data[v];
-    if (u == NONE) return false;
-    const PirOp& p = f->ops.data[u];
-    const u32* s = pir_srcs(f, &p);
+    if (u == NONE) return true;
+    const PirOp& p = O->f->ops.data[u];
+    const u32* s = pir_srcs(O->f, &p);
     switch (p.kind) {
-        case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: case P_NEG: case P_NOT: case P_COPY:
-            return p.size > x.size;
-        case P_SHL: return p.size > x.size || s[0] != v;
-        case P_TRUNC: return p.aux2 != 0;
-        case P_STORE: case P_ASTORE: case P_FSTORE: return p.size > x.size || s[p.kind == P_STORE ? 1 : 2] != v;
-        default: return true;
+        case P_TRUNC: return p.aux2 == 0 && p.size <= size;
+        case P_STORE: return p.nsrc > 1 && s[1] == v && s[0] != v;
+        case P_ASTORE: case P_FSTORE: return p.nsrc > 2 && s[2] == v && s[0] != v && s[1] != v;
+        case P_RET: case P_CALL: case P_MCALL: case P_NEW: return true;
+        case P_ADD: case P_SUB: case P_MUL: case P_NEG: case P_NOT: case P_AND: case P_OR: case P_XOR: return p.size <= size;
+        case P_SHL: return s[0] == v && p.size <= size;
+        default: return low_bits_use(O, v, size, 0);
     }
 }
 
@@ -2924,11 +2962,19 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
         }
         // sign-sensitive use of an expression with the other signedness, or narrow arithmetic (C computes it in int)
         // whose user needs the wrapped value: cast
-        if ((want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != expr_uns(O, v, 0)) || narrow_wrap_cast(O, v)) {
-            if (want == W_ANY) want = value_uns(O, v) ? W_UNSIGNED : W_SIGNED;
+        if ((want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != expr_uns(O, v, 0))) {
             const bool p = ctx < PR_UNARY;
             open(O, p);
             cast_tok(O, x.size, false, want == W_UNSIGNED);
+            op_expr(O, x.def, PR_UNARY);
+            close(O, p);
+            return;
+        }
+        // 8 / 16-bit wrapping arithmetic: C computes it in int, a use that needs the narrow value gets the cast
+        if (!O->isf.data[v] && x.size < 4 && promoting_op(d.kind) && !narrow_use_ok(O, v, x.size)) {
+            const bool p = ctx < PR_UNARY;
+            open(O, p);
+            cast_tok(O, x.size, false, want == W_UNSIGNED || (want == W_ANY && value_uns(O, v)));
             op_expr(O, x.def, PR_UNARY);
             close(O, p);
             return;
@@ -3400,8 +3446,9 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
         case P_I2F: case P_F2I: case P_F2F: {
             const bool p = PR_UNARY > ctx;
             open(O, p);
-            cast_tok(O, op.size, op.kind != P_F2I, false);
-            ex(O, a, PR_UNARY, op.kind == P_I2F ? W_SIGNED : W_ANY);
+            const bool uns = (op.aux & PIR_CVT_UNSIGNED) != 0;
+            cast_tok(O, op.size, op.kind != P_F2I, op.kind == P_F2I && uns);
+            ex(O, a, PR_UNARY, op.kind == P_I2F ? (uns ? W_UNSIGNED : W_SIGNED) : W_ANY);
             close(O, p);
             return;
         }
@@ -3814,6 +3861,7 @@ static bool stmt_visible(OutState* O, u32 oi) {
         return co == NONE || !O->inl.data[f->ops.data[co].dst];          // else printed at its use
     }
     if (op.kind == P_INTRIN && (op.flags & OPF_SIDE) && (op.dst == NONE || is_mem(O, op.dst) || !f->vals.data[op.dst].uses)) return true;
+    if (pir_has_side_effects(&op) && op.dst != NONE && !f->vals.data[op.dst].uses) return true;    // bytecode: an unused a / b still throws
     if (op.dst == NONE || !is_ssa(O, op.dst) || O->inl.data[op.dst] || is_mem(O, op.dst)) return false;
     if (!f->vals.data[op.dst].uses) {
         if (O->webn.data[find(O, op.dst)] <= 1) return false;
@@ -3880,7 +3928,8 @@ static void statement(OutState* O, u32 oi) {
         if (op.flags & OPF_NORET) noret_tail(O, n);
         return;
     }
-    if (op.kind == P_INTRIN && (op.flags & OPF_SIDE) && (op.dst == NONE || is_mem(O, op.dst) || !f->vals.data[op.dst].uses)) {
+    if ((op.kind == P_INTRIN && (op.flags & OPF_SIDE) && (op.dst == NONE || is_mem(O, op.dst) || !f->vals.data[op.dst].uses)) ||
+        (pir_has_side_effects(&op) && op.dst != NONE && !f->vals.data[op.dst].uses)) {
         const u32 n = nbegin(O, CS_STMT);
         addr_prefix(O, oi, n);
         run_of(O, n, 2, [&] { op_expr(O, oi, PR_ASSIGN); });
@@ -4029,7 +4078,8 @@ static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt) {
 }
 
 static bool switch_copies(OutState* O, u32 b, bool emit);
-static void eh_copies(OutState* O, u32 b);
+static u32 throw_term(OutState* O, u32 b);
+static void exc_edge_copies(OutState* O, u32 b);
 
 static void terminator(OutState* O, u32 b, u32 next) {
     PirFunc* f = O->f;
@@ -4042,9 +4092,9 @@ static void terminator(OutState* O, u32 b, u32 next) {
         break;
     }
     const u32* succ = f->succs.data + B.succ;
+    if (B.neh && throw_term(O, b) == NONE) exc_edge_copies(O, b);       // a throw printed them before itself
     if (term == NONE) {
         if (B.nsucc >= 1 && B.nsucc == 1u + B.neh) {
-            eh_copies(O, b);
             edge_copies(O, b, succ[0]);
             if (succ[0] != next) gotoblk(O, succ[0]);
         }
@@ -4067,7 +4117,6 @@ static void terminator(OutState* O, u32 b, u32 next) {
         }
         case P_BRANCH:
             if (!B.nsucc) return;
-            eh_copies(O, b);
             edge_copies(O, b, succ[0]);
             if (succ[0] != next || O->il) gotoblk(O, succ[0], term);
             return;
@@ -4139,6 +4188,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                         if (f->blocks.data[succ[k]].start == ind_rec->dflt) dflt = succ[k];
                     dflt_case = dflt != next || (!hoisted && has_copies(O, b, dflt));     // leaving: no `default:`
                 }
+                if (dflt != NONE && has_copies(O, b, dflt)) dflt_case = true;
                 for (u32 i = 0; i < tgt.count; ++i) {
                     const u32 tb = tgt.data[i];
                     if (tb == dflt && tb != NONE) continue;
@@ -4232,6 +4282,13 @@ static void collect_escaped(OutState* O) {
             is_end_addr(f, off)) {
             i = j;
             continue;
+        }
+        // bytecode: bytes inside the slot of a variable whose address is taken (`*((byte *)&x + 1)`) belong to it
+        if (f->vm && f->vm->esc_stride && off < 0 && (-off) % f->vm->esc_stride) {
+            const i32 st = (i32)f->vm->esc_stride, base = -(((-off) + st - 1) / st) * st;
+            bool has_base = false;
+            for (u32 k = 0; k < O->vars.count && !has_base; ++k) has_base = O->vars.data[k].kind == VK_ESC && O->vars.data[k].off == base;
+            if (has_base) { i = j; continue; }
         }
         char nb[48];
         stack_slot_name(nb, sizeof(nb), off, 1);
@@ -4417,10 +4474,32 @@ static void tree_vars(OutState* O) {
 
 // ---- structuring (a first step towards M8): if / else and loop regions over the block order, gotos otherwise ----
 
+static void edge_copies(OutState* O, u32 p, u32 s);
+
+// The live op that ends block b when it is a throw (its exception-edge copies go before it), else NONE.
+static u32 throw_term(OutState* O, u32 b) {
+    const PirBlock& B = O->f->blocks.data[b];
+    for (u32 k = B.count; k-- > 0;) {
+        const u32 oi = O->f->order.data[B.first + k];
+        if (!live_op(O->f, oi)) continue;
+        return O->f->ops.data[oi].kind == P_THROW ? oi : NONE;
+    }
+    return NONE;
+}
+
+// Bytecode exception edges (try block -> handler): the handler's phi arguments as this block leaves them, so the
+// handler sees the values of the last try block that ran.
+static void eh_copies(OutState* O, u32 b);
+
+// (the copies whose variable no other successor needs: eh_copies)
+static void exc_edge_copies(OutState* O, u32 b) { eh_copies(O, b); }
+
 static void block_statements(OutState* O, u32 b) {
     const PirBlock& B = O->f->blocks.data[b];
+    const u32 thr = B.neh ? throw_term(O, b) : NONE;
     for (u32 k = 0; k < B.count; ++k) {
         const u32 oi = O->f->order.data[B.first + k];
+        if (oi == thr) exc_edge_copies(O, b);
         if (live_op(O->f, oi)) statement(O, oi);
     }
 }
@@ -6066,9 +6145,15 @@ static u32 call_target_func(OutState* O, u32 call) {
 static u8 inline_tier(OutState* O, u32 call, u32 fn) {
     Decompiler* d = O->dc;
     if (O->il || d->nest || fn == NONE || fn == O->f->func) return INL_NO;
-    // a virtual / interface call runs the receiver's override: the body found at the named method is only one of them
+    // a virtual call names the declared method, an override may run instead (CIL: MethodDef virtual, not final;
+    // JVM / Dalvik: any virtual / interface call)
     const PirOp& cop = O->f->ops.data[call];
-    if (cop.kind == P_MCALL && (cop.aux == VCK_VIRTUAL || cop.aux == VCK_INTERFACE)) return INL_NO;
+    if (cop.kind == P_MCALL && (cop.aux == VCK_VIRTUAL || cop.aux == VCK_INTERFACE)) {
+        if (O->f->an->funcs[fn].isa != ISA_CIL) return INL_NO;
+        const VmModule* vm = O->f->prog->img.vm;
+        const u32 m = vm ? vm_method_starting(vm, O->f->an->funcs[fn].start) : VM_NONE;
+        if (m != VM_NONE && m < vm->method_count && (vm->methods[m].flags & 0x40) && !(vm->methods[m].flags & 0x20)) return INL_NO;
+    }
     const DecompOptions& opt = d->opt;
     u8 tier = opt.inline_mode == DINL_NONE ? INL_NO : opt.inline_mode == DINL_SMALL ? INL_SMALL : INL_AUTO;
     if (opt.inline_choice) {
@@ -6463,6 +6548,13 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     }
     for (u32 b = 0; b < nb; ++b)
         if (f->blocks.data[b].rpo != NONE && O->need_label.data[b]) vec_push(&O->order, b);
+    // a synthetic entry (bytecode: the block before a loop at the first instruction) comes first all the same
+    for (u32 i = 1; i < O->order.count; ++i)
+        if (O->order.data[i] == f->entry) {
+            memmove(O->order.data + 1, O->order.data, i * sizeof(u32));
+            O->order.data[0] = f->entry;
+            break;
+        }
     vresize(&O->swroot, nb, 0);
     // C: a loop-aware topological order instead (joins after their branches, loop bodies contiguous, EH regions together)
     if (!il && (O->fold & DFO_GOTO) && O->order.count > 2 && O->order.data[0] == f->entry) {

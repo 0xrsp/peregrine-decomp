@@ -57,3 +57,4 @@ Register-FxFiles "dotnet" "build"
 
 . (Join-Path $PSScriptRoot "gen_dotnet_sdk.ps1") -MdumpDll $mdump
 Write-PlacedList "dotnet"
+& (Join-Path $PSScriptRoot "gen_sem_dotnet.ps1")

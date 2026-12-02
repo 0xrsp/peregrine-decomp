@@ -1,13 +1,18 @@
 #pragma once
 // Differential testing of the emulator against the host CPU (DESIGN.md §6.18).
 //
-// One instruction (Intel syntax, assembled by arch/asm.cpp; "db 0x.." for raw bytes) runs natively in a scratch RWX
-// stub that loads every GPR, RFLAGS, XMM0-15 and MXCSR from a state block and stores them back, and as one step in
-// the emulator, from the same random state. Memory operands point into a scratch buffer (two pages + a no-access
-// guard page, mapped at the same addresses in the emulator) or the stack window; buffers are compared too. Faults
-// are compared as faults (kind + address), caught natively with a vectored exception handler.
+// One instruction (Intel syntax, assembled by arch/asm.cpp, VEX / EVEX with {k} {z} {1toN} {rn-sae} included; "db 0x.."
+// for raw bytes) runs natively in a scratch RWX stub that loads every GPR, RFLAGS, MXCSR, the vector registers as
+// wide as the host has them (zmm0-31 + k0-7 with AVX-512, else ymm0-15, else xmm0-15) and the x87 / MMX state
+// (fxrstor64) from a state block and stores them back, and as one step in the emulator, from the same random state.
+// The emulator gates instructions by the host's CPUID / XCR0 (emu_test_host_model), so a form the host lacks is #UD
+// on both sides (noted, not compared). Memory operands point into a scratch buffer (two pages + a no-access guard
+// page, mapped at the same addresses in the emulator) or the stack window; VSIB operands get a base inside the buffer
+// and small index elements; buffers are compared too. Faults are compared as faults (kind + address), caught natively
+// with a vectored exception handler.
 // Compared: the 16 GPRs, OF SF ZF AF PF CF DF (minus the instruction's undefined flags from Zydis' tables and the
-// form's `undef`), XMM0-15, MXCSR, the data buffer, the stack window, and rip for the emulator.
+// form's `undef`), the vector registers (host width), k0-7, MXCSR, x87 fcw / fsw / abridged ftw / st0-7 (80 bits; not
+// FOP / FIP / FDP), the data buffer, the stack window, and rip for the emulator.
 // Not supported (refused with a failure): branches, syscall / int n, fs / gs / 32-bit-address forms, cpuid / rdtsc
 // style instructions whose results differ by design — test those with unit tests, or branches with emu_diff_snippet.
 // The emulator runs until the instruction's end (a rep string op is several steps of the run loop).
@@ -37,6 +42,10 @@ enum EdFlags : u32 {
     ED_CROSS = 256,         // memory operands straddle a page boundary in half the iterations: the guard page
                             // (fault) or the boundary between the two data pages (split access)
     ED_RWX = 512,           // snippets: the code page is writable in the emulator too (self-modifying code)
+    ED_X87 = 1024,          // random x87 / MMX state: control word (precision, rounding, sometimes unmasked
+                            // exceptions), TOP, condition codes, masked sticky flags, tags, register contents incl.
+                            // special values; default: the Windows thread state (fcw 0x27F, empty stack)
+    ED_ALIGN = 2048,        // memory operands aligned to their size in 7 of 8 iterations (vmovaps ymm / zmm ...)
 };
 
 struct EdForm {
@@ -72,8 +81,13 @@ bool emu_diff_supported(const u8* code, u32 len);
 // rdi = somewhere in its middle (0x800..0xC00), rcx in [0, 32] with ED_SMALL_RCX. The snippet must terminate for
 // every input (it runs natively). Compared like single forms (faults included); flags: ED_DF, ED_SMALL_RCX, ED_MXCSR.
 u32 emu_diff_snippet(const char* text, u32 iterations, u32 flags = 0, u64 undef = 0, u64 seed = 0);
-// Every registered form `iterations` times (the long mode). Returns the number of failing forms.
-u32 run_emu_diff(u32 iterations, u64 seed);
+// Every registered form `iterations` times (the long mode); `filter`: only forms whose text or registering file name
+// contains it. Returns the number of failing forms.
+u32 run_emu_diff(u32 iterations, u64 seed, const char* filter = nullptr);
+// A CPUID model with the host's feature leaves (1, 7.0, 7.1, 0xD.0-9, 0x80000001) and XCR0: the emulator then gates
+// exactly what the host can run (differential and lockstep harnesses).
+struct EmuCpuidModel;
+const EmuCpuidModel* emu_test_host_model();
 u32 emu_diff_form_count();
 // tests/test_emu_verify.cpp: generated forms (random registers, addressing, prefixes) `forms` times, and the system
 // DLL mnemonic coverage report. Return the number of failing forms / unimplemented mnemonics.

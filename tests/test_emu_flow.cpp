@@ -196,14 +196,17 @@ TEST(test_emu_cpuid, "emu: cpuid model") {
     memcpy(vendor, &r[1], 4);
     memcpy(vendor + 4, &r[3], 4);
     memcpy(vendor + 8, &r[2], 4);
-    CHECK(!strcmp(vendor, "GenuineIntel") && r[0] == 0xB);
+    CHECK(!strcmp(vendor, "GenuineIntel") && r[0] == 0xD);
     emu_cpuid(nullptr, 1, 0, r);
     CHECK(((r[0] >> 8) & 15) == 6 && ((r[1] >> 8) & 0xFF) == 8 && ((r[1] >> 16) & 0xFF) == 4);
     CHECK((r[2] & (1u << 20)) && (r[2] & (1u << 23)) && (r[2] & (1u << 19)) && (r[2] & (1u << 9)) && (r[2] & 1));
-    CHECK(!(r[2] & ((1u << 26) | (1u << 27) | (1u << 28) | (1u << 30) | (1u << 31))));     // no XSAVE / AVX / RDRAND / VMM
+    CHECK((r[2] & ((1u << 26) | (1u << 27) | (1u << 28))) == ((1u << 26) | (1u << 27) | (1u << 28)));     // XSAVE / OSXSAVE / AVX
+    CHECK(!(r[2] & ((1u << 30) | (1u << 31))));     // no RDRAND / VMM
     CHECK((r[3] & (1u << 26)) && (r[3] & (1u << 25)) && (r[3] & (1u << 4)));
     emu_cpuid(nullptr, 7, 0, r);
-    CHECK(!(r[1] & ((1u << 5) | (1u << 3) | (1u << 8) | (1u << 18))) && (r[1] & (1u << 9)));
+    CHECK((r[1] & ((1u << 5) | (1u << 3) | (1u << 8) | (1u << 9) | (1u << 29))) ==
+          ((1u << 5) | (1u << 3) | (1u << 8) | (1u << 9) | (1u << 29)));     // AVX2 / BMI1 / BMI2 / ERMS / SHA
+    CHECK(!(r[1] & ((1u << 16) | (1u << 18))));     // no AVX-512F / RDSEED
     emu_cpuid(nullptr, 0x80000000, 0, r);
     CHECK(r[0] == 0x80000008);
     char brand[49] = {};
@@ -221,9 +224,10 @@ TEST(test_emu_cpuid, "emu: cpuid model") {
     CHECK(types == ((((1u * 4 + 2) * 4 + 3) * 4 + 3) * 4 + 0));
     emu_cpuid(nullptr, 4, 3, r);
     CHECK(((r[1] >> 22) + 1) * ((r[1] & 0xFFF) + 1) * (r[2] + 1) == 8u * 1024 * 1024);
-    // topology, out-of-range leaves (Intel: the highest basic leaf), hypervisor range
+    // topology, out-of-range leaves (Intel: the highest basic leaf = 0xD), hypervisor range
     emu_cpuid(nullptr, 0xB, 1, r);
     CHECK(r[1] == 4 && ((r[2] >> 8) & 0xFF) == 2 && (r[2] & 0xFF) == 1);
+    emu_cpuid(nullptr, 0xD, 1, r);
     u32 q[4];
     emu_cpuid(nullptr, 0x40000000, 1, q);
     CHECK(!memcmp(q, r, sizeof(q)));
@@ -233,14 +237,18 @@ TEST(test_emu_cpuid, "emu: cpuid model") {
     CHECK(!r[0] && !r[1] && !r[2] && !r[3]);
     CHECK(emu_cpu_has(nullptr, EMU_FEAT_SSE42) && emu_cpu_has(nullptr, EMU_FEAT_POPCNT) && emu_cpu_has(nullptr, EMU_FEAT_CX16) &&
           emu_cpu_has(nullptr, EMU_FEAT_LZCNT) && emu_cpu_has(nullptr, EMU_FEAT_RDTSCP) && emu_cpu_has(nullptr, EMU_FEAT_LAHF64));
-    CHECK(!emu_cpu_has(nullptr, EMU_FEAT_AVX) && !emu_cpu_has(nullptr, EMU_FEAT_OSXSAVE) && !emu_cpu_has(nullptr, EMU_FEAT_RDRAND) &&
-          !emu_cpu_has(nullptr, EMU_FEAT_HYPERVISOR) && !emu_cpu_has(nullptr, EMU_FEAT_AVX2) && !emu_cpu_has(nullptr, EMU_FEAT_BMI1));
+    CHECK(emu_cpu_has(nullptr, EMU_FEAT_AVX) && emu_cpu_has(nullptr, EMU_FEAT_AVX2) && emu_cpu_has(nullptr, EMU_FEAT_OSXSAVE) &&
+          emu_cpu_has(nullptr, EMU_FEAT_FMA) && emu_cpu_has(nullptr, EMU_FEAT_F16C) && emu_cpu_has(nullptr, EMU_FEAT_BMI1) &&
+          emu_cpu_has(nullptr, EMU_FEAT_BMI2) && emu_cpu_has(nullptr, EMU_FEAT_AES) && emu_cpu_has(nullptr, EMU_FEAT_PCLMULQDQ) &&
+          emu_cpu_has(nullptr, EMU_FEAT_SHA));
+    CHECK(!emu_cpu_has(nullptr, EMU_FEAT_RDRAND) && !emu_cpu_has(nullptr, EMU_FEAT_HYPERVISOR) &&
+          !emu_cpu_has(nullptr, EMU_FEAT_AVX512F));
 
     // the instruction: 32-bit results zero-extend
     Emu e;
     if (!fl_setup(&e, "mov rax, -1\nmov rcx, -1\nmov rbx, -1\nmov rdx, -1\nxor eax, eax\ncpuid\nint3")) return;
     if (fl_run_to(&e, EMU_EXC_BP))
-        CHECK(e.cpu.gpr[EMU_RAX] == 0xB && e.cpu.gpr[EMU_RBX] == 0x756E6547 && e.cpu.gpr[EMU_RCX] == 0x6C65746E &&
+        CHECK(e.cpu.gpr[EMU_RAX] == 0xD && e.cpu.gpr[EMU_RBX] == 0x756E6547 && e.cpu.gpr[EMU_RCX] == 0x6C65746E &&
               e.cpu.gpr[EMU_RDX] == 0x49656E69);
     emu_free(&e);
 }
@@ -257,8 +265,8 @@ TEST(test_emu_time_rand, "emu: rdtsc / rdtscp / xgetbv / rdrand") {
     }
     emu_free(&e);
 
-    // not reported by the default model: #UD
-    const char* const ud[] = { "xgetbv", "rdrand rax", "rdseed ecx", "db 0xF3, 0x0F, 0xC7, 0xF8", "db 0x0F, 0xAE, 0x23", "db 0x0F, 0x01, 0xC8", "db 0xF3, 0x48, 0x0F, 0xAE, 0xC0" };
+    // not reported by the default (v3) model: #UD
+    const char* const ud[] = { "rdrand rax", "rdseed ecx", "db 0xF3, 0x0F, 0xC7, 0xF8", "db 0x0F, 0x01, 0xC8", "db 0xF3, 0x48, 0x0F, 0xAE, 0xC0" };
     for (u32 i = 0; i < ARRAY_COUNT(ud); ++i) {
         char prog[64];
         snprintf(prog, sizeof(prog), "mov ebx, 0x20000\n%s", ud[i]);
@@ -267,8 +275,19 @@ TEST(test_emu_time_rand, "emu: rdtsc / rdtscp / xgetbv / rdrand") {
         CHECKF(why == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_UD && e.cpu.rip == FL_CODE + 5, "%s: %s", ud[i], e.stop.msg);
         emu_free(&e);
     }
+    // not reported by the sse42 model: #UD
+    const char* const ud_sse42[] = { "xgetbv", "db 0x0F, 0xAE, 0x23" };
+    for (u32 i = 0; i < ARRAY_COUNT(ud_sse42); ++i) {
+        char prog[64];
+        snprintf(prog, sizeof(prog), "mov ebx, 0x20000\n%s", ud_sse42[i]);
+        if (!fl_setup(&e, prog)) continue;
+        e.cpuid = emu_cpuid_sse42();
+        const u8 why = emu_run(&e, nullptr);
+        CHECKF(why == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_UD && e.cpu.rip == FL_CODE + 5, "sse42 %s: %s", ud_sse42[i], e.stop.msg);
+        emu_free(&e);
+    }
 
-    // a model reporting RDRAND / RDSEED / OSXSAVE: deterministic values, CF = 1, XCR0 = x87 | SSE
+    // a model reporting RDRAND / RDSEED / OSXSAVE: deterministic values, CF = 1, XCR0 = x87 | SSE | AVX (v3)
     const EmuCpuidModel* d = emu_cpuid_default();
     EmuCpuidLeaf leaves[64];
     if (d->count > ARRAY_COUNT(leaves)) return;
@@ -285,7 +304,7 @@ TEST(test_emu_time_rand, "emu: rdtsc / rdtscp / xgetbv / rdrand") {
         e.cpuid = &m;
         if (fl_run_to(&e, EMU_EXC_BP)) {
             CHECK(e.cpu.gpr[EMU_R8] != e.cpu.gpr[EMU_R10] && e.cpu.gpr[EMU_R9] <= 0xFFFFFFFFull);
-            CHECK(e.cpu.gpr[EMU_RAX] == 3 && e.cpu.gpr[EMU_RDX] == 0);
+            CHECK(e.cpu.gpr[EMU_RAX] == 7 && e.cpu.gpr[EMU_RDX] == 0);
             if (run == 0) {
                 first[0] = e.cpu.gpr[EMU_R8];
                 first[1] = e.cpu.gpr[EMU_R9];

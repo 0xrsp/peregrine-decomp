@@ -372,14 +372,20 @@ TEST(test_emu_sse_fxsave, "emu: fxsave / fxrstor") {
     CHECK(e.cpu.xmm[5].b[0] == 0x55 && e.cpu.xmm[5].b[1] == 0x51 && e.cpu.xmm[15].b[15] == 0xFF);
     CHECK(e.cpu.st[3][9] == 0xC9);
 
-    // 32-bit format: FIP / FDP as 32-bit offsets with the selectors beside them
+    // 32-bit format: FIP / FDP as 32-bit offsets; the FCS / FDS selectors beside them are 0 (deprecated; found by
+    // the lockstep harness: the host stores zeros where the emulator stored cs = 0x33 / ds = 0x2B)
     e.cpu.fip = 0x1122334455667788ull;
+    e.cpu.fdp = 0x99AABBCCull;
     CHECK(sse_step_asm(&e, "fxsave [rbx]") == EMU_STOP_INSN_LIMIT);
     emu_mem_peek(&e.mem, DATA + 0x100, a, 32);
     memcpy(&d, a + 8, 4);
     CHECK(d == 0x55667788);
     memcpy(&w, a + 12, 2);
-    CHECK(w == e.cpu.seg[EMU_CS]);
+    CHECK(w == 0);
+    memcpy(&d, a + 16, 4);
+    CHECK(d == 0x99AABBCC);
+    memcpy(&w, a + 20, 2);
+    CHECK(w == 0);
 
     // misaligned: #GP, nothing written
     e.cpu.gpr[EMU_RBX] = DATA + 0x408;
@@ -435,9 +441,9 @@ TEST(test_emu_sse_misc, "emu: SSE unit checks") {
     CHECK(sse_step_asm(&e, "movaps xmm0, [rbx]") == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_GP);
     e.cpu.gpr[EMU_RBX] = 0x7000000;
     CHECK(sse_step_asm(&e, "movaps xmm0, [rbx]") == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_PF);
-    // MMX register forms are not modeled: unimplemented, not misexecuted
-    CHECK(sse_step_asm(&e, "paddb mm0, mm1") == EMU_STOP_UNIMPLEMENTED);
-    // emms exists (no MMX state to clear but the tag word)
+    // MMX register forms run on their own rows (ops_mmx.cpp), not the xmm handler
+    CHECK(sse_step_asm(&e, "paddb mm0, mm1") == EMU_STOP_INSN_LIMIT && e.cpu.ftw == 0xFF);
+    // emms empties the tag word
     CHECK(sse_step_asm(&e, "emms") == EMU_STOP_INSN_LIMIT);
     emu_free(&e);
 }

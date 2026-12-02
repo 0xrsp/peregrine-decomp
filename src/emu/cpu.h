@@ -6,6 +6,7 @@
 // with the helpers in emu_ops.h. Handlers read and write flags only through those helpers, so a lazy scheme can
 // replace this later without touching handlers (DESIGN.md §6.18).
 #include "core/types.h"
+#include <string.h>
 
 // GPR numbers follow the x86 encoding: rax rcx rdx rbx rsp rbp rsi rdi r8 .. r15.
 enum EmuGpr : u8 {
@@ -51,6 +52,23 @@ union EmuXmm {
 };
 static_assert(sizeof(EmuXmm) == 16, "EmuXmm is 16 bytes");
 
+// A whole vector register (zmm; ymm / xmm are its low 32 / 16 bytes). Register storage is split as XSAVE lays it out
+// (see EmuCpu): read / write whole registers with emu_vreg_get / emu_vreg_put.
+union EmuZmm {
+    u8 b[64];
+    u16 w[32];
+    u32 d[16];
+    u64 q[8];
+    i8 sb[64];
+    i16 sw[32];
+    i32 sd[16];
+    i64 sq[8];
+    f32 f[16];
+    f64 g[8];
+    EmuXmm x[4];
+};
+static_assert(sizeof(EmuZmm) == 64, "EmuZmm is 64 bytes");
+
 struct EmuCpu {
     u64 gpr[EMU_GPR_COUNT];
     u64 rip;
@@ -60,22 +78,47 @@ struct EmuCpu {
     u32 mxcsr;
     u64 fs_base, gs_base;
     alignas(16) EmuXmm xmm[16];
-    // x87 / MMX state as fxsave lays it out: fxsave / fxrstor (CONTEXT.FltSave) round-trip it; ops_x87.cpp has the
-    // loads / stores / fprem subset (no x87 arithmetic yet, no MMX). AVX state: later.
+    // x87 / MMX state as fxsave lays it out: fxsave / fxrstor (CONTEXT.FltSave) round-trip it.
     u16 fcw, fsw;                       // control word (reset 0x027F as Windows x64 threads; fninit 0x037F) / status
                                         // word (TOP in bits 11..13)
     u8 ftw;                             // abridged tag word (fxsave format: bit i = physical register i valid)
     u8 pad1;
-    u16 fop;
+    u16 fop;                            // last non-control x87 instruction: opcode bits (11), address, memory operand
     u64 fip, fdp;
+    u16 fcs, fds;                       // ... and their selectors (fnstenv / fnsave / 32-bit fxsave; ops_x87.cpp)
     alignas(16) u8 st[8][16];           // ST0-7 / MM0-7 slots of the fxsave area (80 bits + 6 reserved bytes)
+    // AVX / AVX-512 state in the XSAVE components' shape: zmm i (i < 16) = xmm[i] | ymmh[i] | zmmh[i] (bits 0..127,
+    // 128..255, 256..511); zmm16-31 whole in hi16. Legacy SSE writes touch only xmm[] (upper bits kept), VEX / EVEX
+    // writes zero everything above the written width (emu_vreg_put).
+    alignas(16) EmuXmm ymmh[16];        // component 2 (YMM_Hi128)
+    alignas(16) u8 zmmh[16][32];        // component 6 (ZMM_Hi256)
+    alignas(16) EmuZmm hi16[16];        // component 7 (Hi16_ZMM)
+    u64 k[8];                           // component 5: opmask registers k0-7
 };
+
+// Whole vector register r (0..31) / write the low `bytes` (16 / 32 / 64) of v and zero the rest (VEX / EVEX rule).
+inline void emu_vreg_get(const EmuCpu* c, u32 r, EmuZmm* v) {
+    if (r >= 16) { *v = c->hi16[r & 15]; return; }
+    v->x[0] = c->xmm[r];
+    v->x[1] = c->ymmh[r];
+    memcpy(&v->x[2], c->zmmh[r], 32);
+}
+inline void emu_vreg_put(EmuCpu* c, u32 r, const EmuZmm* v, u32 bytes) {
+    EmuZmm t = {};
+    memcpy(&t, v, bytes < 64 ? bytes : 64);
+    if (r >= 16) { c->hi16[r & 15] = t; return; }
+    c->xmm[r] = t.x[0];
+    c->ymmh[r] = t.x[1];
+    memcpy(c->zmmh[r], &t.x[2], 32);
+}
 
 void emu_cpu_reset(EmuCpu* c);          // zero registers, rflags = 0x202, mxcsr = 0x1F80, Windows user selectors
 
 // ---- register table: generic register views (target model, debugger panels, CLI) ----
 
-enum EmuRegKind : u8 { EMU_REGK_GPR, EMU_REGK_IP, EMU_REGK_FLAGS, EMU_REGK_SEG, EMU_REGK_BASE, EMU_REGK_VEC, EMU_REGK_CTRL };
+// VEC: xmm0-31 (16 bytes; ymm / zmm upper parts are not in the table: emu_vreg_get), MASK: k0-7.
+enum EmuRegKind : u8 { EMU_REGK_GPR, EMU_REGK_IP, EMU_REGK_FLAGS, EMU_REGK_SEG, EMU_REGK_BASE, EMU_REGK_VEC, EMU_REGK_CTRL,
+                       EMU_REGK_MASK };
 
 struct EmuRegDesc {
     const char* name;                   // lower case ("rax", "fs_base", "xmm0")

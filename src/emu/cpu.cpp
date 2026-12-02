@@ -7,6 +7,8 @@ namespace {
 
 #define GPR(n, i) { n, (u16)(offsetof(EmuCpu, gpr) + (i) * 8), 8, EMU_REGK_GPR }
 #define XMM(n, i) { n, (u16)(offsetof(EmuCpu, xmm) + (i) * 16), 16, EMU_REGK_VEC }
+#define XMMH(n, i) { n, (u16)(offsetof(EmuCpu, hi16) + (i) * 64), 16, EMU_REGK_VEC }
+#define KREG(n, i) { n, (u16)(offsetof(EmuCpu, k) + (i) * 8), 8, EMU_REGK_MASK }
 #define SEG(n, i) { n, (u16)(offsetof(EmuCpu, seg) + (i) * 2), 2, EMU_REGK_SEG }
 
 const EmuRegDesc s_regs[] = {
@@ -24,6 +26,11 @@ const EmuRegDesc s_regs[] = {
     XMM("xmm0", 0), XMM("xmm1", 1), XMM("xmm2", 2), XMM("xmm3", 3), XMM("xmm4", 4), XMM("xmm5", 5), XMM("xmm6", 6),
     XMM("xmm7", 7), XMM("xmm8", 8), XMM("xmm9", 9), XMM("xmm10", 10), XMM("xmm11", 11), XMM("xmm12", 12),
     XMM("xmm13", 13), XMM("xmm14", 14), XMM("xmm15", 15),
+    XMMH("xmm16", 0), XMMH("xmm17", 1), XMMH("xmm18", 2), XMMH("xmm19", 3), XMMH("xmm20", 4), XMMH("xmm21", 5),
+    XMMH("xmm22", 6), XMMH("xmm23", 7), XMMH("xmm24", 8), XMMH("xmm25", 9), XMMH("xmm26", 10), XMMH("xmm27", 11),
+    XMMH("xmm28", 12), XMMH("xmm29", 13), XMMH("xmm30", 14), XMMH("xmm31", 15),
+    KREG("k0", 0), KREG("k1", 1), KREG("k2", 2), KREG("k3", 3), KREG("k4", 4), KREG("k5", 5), KREG("k6", 6),
+    KREG("k7", 7),
 };
 
 // Sub-registers: found by name, not enumerated.

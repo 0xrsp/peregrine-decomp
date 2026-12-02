@@ -1,9 +1,10 @@
 // System-ish instructions (DESIGN.md §6.18): cpuid from the model in cpuid.h, rdtsc / rdtscp from the
 // instruction counter, xgetbv / rdrand / rdseed gated on what cpuid reports, int n with the Windows IDT's user-callable
-// vectors, privileged instructions as #GP and unreported features as #UD, fences / prefetches / cache flushes, and the
-// x87 control ops CRT startup uses (fninit fnstcw fldcw fnstsw fnclex fwait; full x87 later).
+// vectors, privileged instructions as #GP and unreported features as #UD, fences / prefetches / cache flushes
+// (the x87 control ops are in ops_x87.cpp).
 #include "emu/cpuid.h"
 #include "emu/emu_ops.h"
+#include "emu/ops_xsave.h"
 
 namespace {
 
@@ -34,12 +35,17 @@ u32 op_rdtscp(Emu* e, const EmuInsn* in) {
     return EMU_EX_NEXT;
 }
 
-// xgetbv needs CR4.OSXSAVE, which the OS sets only when cpuid reports XSAVE (the default model doesn't: #UD).
+// xgetbv needs CR4.OSXSAVE, which the OS sets only when cpuid reports XSAVE. ecx 0: XCR0 (emu_xcr0); ecx 1: XINUSE
+// (ops_xsave.h, by content; bit 1 also for MXCSR != 0x1F80 as the host reports it) when the model has XGETBV1; other
+// ecx #GP. xsetbv (CPL 0) and the xsave family: ops_xsave.cpp.
 u32 op_xgetbv(Emu* e, const EmuInsn*) {
     if (!emu_cpu_has(e, EMU_FEAT_OSXSAVE)) return emu_raise(e, EMU_EXC_UD);
-    if ((u32)e->cpu.gpr[EMU_RCX] != 0) return emu_raise(e, EMU_EXC_GP);
-    e->cpu.gpr[EMU_RAX] = 3;                // XCR0: x87 | SSE
-    e->cpu.gpr[EMU_RDX] = 0;
+    const u32 n = (u32)e->cpu.gpr[EMU_RCX];
+    u64 xcr0 = emu_xcr0(e);
+    if (n == 1 && emu_cpu_has(e, EMU_FEAT_XGETBV1)) xcr0 = emu_xinuse(&e->cpu, xcr0, true);
+    else if (n != 0) return emu_raise(e, EMU_EXC_GP);
+    e->cpu.gpr[EMU_RAX] = (u32)xcr0;
+    e->cpu.gpr[EMU_RDX] = xcr0 >> 32;
     return EMU_EX_NEXT;
 }
 
@@ -115,43 +121,6 @@ bool cr_dr_operand(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand*
     return false;
 }
 
-// ---- x87 control (status word: exception flags 0-5, SF 6, ES 7, B 15) ----
-
-u32 op_fninit(Emu* e, const EmuInsn*) {
-    e->cpu.fcw = 0x37F;
-    e->cpu.fsw = 0;
-    e->cpu.ftw = 0;                         // every register empty (ops_x87.cpp)
-    return EMU_EX_NEXT;
-}
-
-u32 op_fnstcw(Emu* e, const EmuInsn* in) {
-    EMU_WR(&in->op[0], e->cpu.fcw);
-    return EMU_EX_NEXT;
-}
-
-u32 op_fldcw(Emu* e, const EmuInsn* in) {
-    u64 v;
-    EMU_RD(&in->op[0], v);
-    e->cpu.fcw = (u16)((v & 0x1F3F) | 0x40);  // reserved: bit 6 reads 1, bits 7 and 13-15 read 0 (as the host shows)
-    return EMU_EX_NEXT;
-}
-
-u32 op_fnstsw(Emu* e, const EmuInsn* in) {
-    EMU_WR(&in->op[0], e->cpu.fsw);
-    return EMU_EX_NEXT;
-}
-
-u32 op_fnclex(Emu* e, const EmuInsn*) {
-    e->cpu.fsw &= (u16)~0x80FFu;
-    return EMU_EX_NEXT;
-}
-
-// fwait: #MF when an unmasked x87 exception is pending (nothing sets one until the x87 arithmetic exists).
-u32 op_fwait(Emu* e, const EmuInsn*) {
-    if (e->cpu.fsw & ~e->cpu.fcw & 0x3F) return emu_raise(e, EMU_EXC_MF);
-    return EMU_EX_NEXT;
-}
-
 const EmuOpRow s_system_rows[] = {
     { ZYDIS_MNEMONIC_CPUID, op_cpuid },
     { ZYDIS_MNEMONIC_RDTSC, op_rdtsc },
@@ -191,23 +160,11 @@ const EmuOpRow s_system_rows[] = {
     { ZYDIS_MNEMONIC_INVPCID, op_gp }, { ZYDIS_MNEMONIC_RDMSR, op_gp }, { ZYDIS_MNEMONIC_WRMSR, op_gp },
     { ZYDIS_MNEMONIC_RDPMC, op_gp }, { ZYDIS_MNEMONIC_SWAPGS, op_gp }, { ZYDIS_MNEMONIC_SYSRET, op_gp },
     { ZYDIS_MNEMONIC_SYSEXIT, op_gp }, { ZYDIS_MNEMONIC_SYSENTER, op_gp },
-    // features the default model doesn't report (CR4.FSGSBASE / OSXSAVE clear, no MONITOR / WAITPKG / RDPID ...)
+    // features the default model doesn't report (CR4.FSGSBASE clear, no MONITOR / WAITPKG / RDPID ...)
     { ZYDIS_MNEMONIC_MONITOR, op_ud }, { ZYDIS_MNEMONIC_MWAIT, op_ud }, { ZYDIS_MNEMONIC_UMONITOR, op_ud },
     { ZYDIS_MNEMONIC_UMWAIT, op_ud }, { ZYDIS_MNEMONIC_TPAUSE, op_ud }, { ZYDIS_MNEMONIC_SERIALIZE, op_ud },
     { ZYDIS_MNEMONIC_RDPID, op_ud }, { ZYDIS_MNEMONIC_RDFSBASE, op_ud }, { ZYDIS_MNEMONIC_RDGSBASE, op_ud },
     { ZYDIS_MNEMONIC_WRFSBASE, op_ud }, { ZYDIS_MNEMONIC_WRGSBASE, op_ud },
-    { ZYDIS_MNEMONIC_XSAVE, op_ud }, { ZYDIS_MNEMONIC_XSAVE64, op_ud }, { ZYDIS_MNEMONIC_XSAVEC, op_ud },
-    { ZYDIS_MNEMONIC_XSAVEC64, op_ud }, { ZYDIS_MNEMONIC_XSAVEOPT, op_ud }, { ZYDIS_MNEMONIC_XSAVEOPT64, op_ud },
-    { ZYDIS_MNEMONIC_XSAVES, op_ud }, { ZYDIS_MNEMONIC_XSAVES64, op_ud }, { ZYDIS_MNEMONIC_XRSTOR, op_ud },
-    { ZYDIS_MNEMONIC_XRSTOR64, op_ud }, { ZYDIS_MNEMONIC_XRSTORS, op_ud }, { ZYDIS_MNEMONIC_XRSTORS64, op_ud },
-    // x87 control
-    { ZYDIS_MNEMONIC_FNINIT, op_fninit },
-    { ZYDIS_MNEMONIC_FNSTCW, op_fnstcw },
-    { ZYDIS_MNEMONIC_FLDCW, op_fldcw },
-    { ZYDIS_MNEMONIC_FNSTSW, op_fnstsw },
-    { ZYDIS_MNEMONIC_FNCLEX, op_fnclex },
-    { ZYDIS_MNEMONIC_FWAIT, op_fwait },
-    { ZYDIS_MNEMONIC_FNOP, op_nop },
 };
 
 }  // namespace

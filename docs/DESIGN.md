@@ -924,8 +924,8 @@ snapshots must be built in anyway. Optional later backend: **WHPX** (`WinHvPlatf
 | Area | Files |
 |---|---|
 | Core API / authoring | `emu/emu.h` (no Zydis: `Emu`, records, hooks, stops, snapshots), `emu_ops.h` (handler API: rows, operand / flag helpers), `ops_table.cpp` (row registry) |
-| Core | `cpu.*` (`EmuCpu` + register table), `cpuid.*` (CPUID model), `mem.*` (guest memory), `block.cpp` (decoder + block cache), `run.cpp` (interpreter backend, hooks, exceptions, snapshots) |
-| Instructions | `ops_core` (mov / ALU basics / push / pop / near branches / jcc setcc cmovcc), `ops_alu`, `ops_alu_bits`, `ops_alu_bmi`, `ops_flow`, `ops_string`, `ops_system`, `ops_sse.h` + `ops_sse_{mov,int,fp,str}`, `ops_x87`, `ops_misc` (CET, monitorx, lsl / lar), `ops_fast` (fixed-form handlers) |
+| Core | `cpu.*` (`EmuCpu` + register table), `cpuid.*` (CPUID models), `isa_gate.cpp` (decode-time ISA gating), `mem.*` (guest memory), `block.cpp` (decoder + block cache), `run.cpp` (interpreter backend, hooks, exceptions, snapshots) |
+| Instructions | `ops_core` (mov / ALU basics / push / pop / near branches / jcc setcc cmovcc), `ops_alu`, `ops_alu_bits`, `ops_alu_bmi`, `ops_flow`, `ops_string`, `ops_system`, `ops_xsave.*` (XSAVE family), `ops_x87` (complete x87 FPU), `ops_mmx.h` + `ops_mmx{,_cvt}`, `ops_sse.h` + `ops_sse_{mov,int,fp,str}`, `ops_vec.*` + `ops_avx_mov{,_lane,_mask}`, `ops_kmask`, `ops_gather`, `ops_avx_int`, `ops_avx_perm{,_cvt}`, `ops_vfp.h` + `ops_avx_fp{,_cvt,_fma,_512,_soft}`, `ops_crypto{,_sha}`, `ops_sse4a`, `ops_misc` (CET, monitorx, lsl / lar), `ops_fast` (fixed-form handlers) |
 | Function mode | `func.*`; target backend `emu_backend.cpp` + recorder `emu_backend_rec.cpp` |
 | Windows interface | `emu/win/win.h` (`WinProcess` / `WinThread` / handles, `WIN_SYSCALL`), `syscall.cpp` (registry, number binding, dispatch, handle table, guest-memory helpers) |
 | Bring-up | `boot.h` (public API), `process_int.h`, `process.cpp`, `loader.cpp`, `peb.cpp`, `peb_nls.cpp`, `peb_tls.cpp`, `except.cpp`, `sched.cpp` |
@@ -938,20 +938,24 @@ snapshots must be built in anyway. Optional later backend: **WHPX** (`WinHvPlatf
 
 **CPU core.** An interpreter over decoded blocks, no JIT.
 
-- `EmuCpu`: 16 GPRs, rip, rflags, selectors, fs / gs base, xmm0–15, mxcsr, and the x87 / MMX state as fxsave stores it
-  (fcw fsw ftw fop fip fdp st[8]; fcw resets to 0x27F, the Windows x64 thread value). A register table (name, offset,
-  size, kind; sub-registers by name with the x86 write rules) serves views, the target model and the debugger.
+- `EmuCpu`: 16 GPRs, rip, rflags, selectors, fs / gs base, full vector and opmask state (`xmm[16]`, `ymmh[16]`,
+  `zmmh[16]`, `hi16[16]` = `zmm0–31`, `k[8]` = `k0–7`), `mxcsr`, and the x87 / MMX state as fxsave stores it
+  (`fcw fsw ftw fop fcs fds fip fdp st[8]`; `fcw` resets to `0x27F`, the Windows x64 thread value). A register table
+  (name, offset, size, kind; sub-registers by name with the x86 write rules) serves views, the target model and the
+  debugger.
 - Blocks are decoded once with Zydis into `EmuInsn` records (handler pointer + aux, operands with the memory form
-  precomputed, relative targets and rip-relative addresses resolved). A block ends at any instruction writing rip,
-  `syscall` / `int` / `hlt` / `ud`, an unimplemented instruction, 64 instructions or the first page boundary (so it
-  touches at most two pages). Records live in a 64 MiB arena reset when full; lookup = 4 096-entry direct-mapped jump
-  cache in front of a hash map by start address. No block chaining.
+  precomputed, relative targets and rip-relative addresses resolved, VEX / EVEX encoding, vector length, broadcast,
+  VSIB, opmask / `{z}` / rounding / `{sae}` decoded). Decode-time ISA gating (`isa_gate.cpp`, by Zydis `isa_set`
+  against `e->cpuid` and `XCR0`) turns unreported features directly into `#UD`. A block ends at any instruction writing
+  rip, `syscall` / `int` / `hlt` / `ud`, an unimplemented instruction, 64 instructions or the first page boundary (so
+  it touches at most two pages). Records live in a 64 MiB arena reset when full; lookup = 4 096-entry direct-mapped
+  jump cache in front of a hash map by start address. No block chaining.
 - Self-modifying code per page: a write to a page holding decoded code (or losing execute) drops its blocks; the
   running block is left after the writing instruction.
 - Handlers self-register: `EMU_OPS_REGISTER(rows)` maps a mnemonic (+ optional operand-form predicate, + decode-time
-  setup) to a handler; two catch-all rows for one mnemonic fail the "register table" test. Catch-all rows never see
-  unmodeled register classes (cr, dr, ymm, mmx ...): those forms stop as "unimplemented instruction X at 0x..." (or #UD
-  with `ud_on_unimplemented`).
+  setup) to a handler; predicate rows are tried before catch-all rows, and two catch-all rows for one mnemonic fail the
+  "register table" test. Catch-all rows never see unmodeled register classes (cr, dr, ...): those forms stop as
+  "unimplemented instruction X at 0x..." (or `#UD` with `ud_on_unimplemented`).
 - Flags are eager, computed through helpers (`emu_flags_add/sub/logic/inc/dec/shl/shr/sar`, `emu_cond`); handlers never
   touch rflags bits, so lazy flags stay possible later. Undefined flags are our own fixed choice (AF = 0 after logic,
   SDM masks in the tests); undefined *results* follow the dev host (AMD Zen): bswap r16 clears, bsf / bsr with a zero
@@ -969,31 +973,60 @@ snapshots must be built in anyway. Optional later backend: **WHPX** (`WinHvPlatf
   again). Bulk paths (`memcpy` / `memset` / `memchr` per page piece) only for DF = 0, 64-bit addressing, no forward
   overlap, one page per side; anything else and any fault go element by element.
 
-**Instruction set.** All general-purpose integer instructions incl. BMI1 / BMI2 / ADX / movbe / crc32 / cmpxchg16b
-(lock trivially atomic: guest threads never run concurrently; an illegal lock is #UD from Zydis); every control
-transfer within the code segment (a far transfer to another segment, e.g. 0x23 "heaven's gate", stops with
-"mode switch"); string ops with rep / repe / repne, DF, 0x67 and fs / gs; legacy SSE through SSE4.2 + pclmulqdq,
-ldmxcsr / stmxcsr, fxsave / fxrstor(64); x87 control (fninit fnstcw fldcw fnstsw fnclex fwait), loads / stores of every
-format, fxch, ffree, fincstp / fdecstp, fchs, fabs, constants, fprem / fprem1 (what ucrtbase's fmod / remainder use);
-CET as on a CPU without shadow stacks (rdssp NOP, the rest #UD); lsl / lar from the measured Windows x64 GDT
-(selector 0x53 = processor 0 of group 0). Not implemented: x87 arithmetic / compares / transcendentals, MMX register
-forms, AVX / VEX (except BMI), AES-NI, SHA, SSE4a.
+**Instruction set.** Complete user-mode x86-64:
+- General-purpose integer incl. BMI1 / BMI2 / ADX / movbe / crc32 / cmpxchg16b (lock trivially atomic: guest threads
+  never run concurrently; illegal lock is `#UD` from Zydis); every control transfer within the code segment (far
+  transfers to another segment, e.g. `0x23` "heaven's gate", stop with "mode switch"); string ops with `rep` / `repe` /
+  `repne`, `DF`, `0x67` and `fs` / `gs`.
+- **x87 FPU** (all 92 mnemonics: `X87` + `FCMOV` + `FCOMI` + `fisttp`, 16/32-bit `fnstenv`/`fldenv`/`fnsave`/`frstor`,
+  undocumented register aliases, `#MF` delivery, vendor-policy `FIP`/`FDP`/`FOP`/`FCS`/`FDS` tracking): executed on the
+  host x87 unit via a compiled-in 580-stub table (`peregrine_x87_stubs`) inside one `fxsave64`/`fxrstor64` wrapper so
+  results, 80-bit precision, condition codes, stack faults, and transcendentals are bit-exact with the host.
+- **MMX** (all 87 mm-operand mnemonics across MMX / SSE-MMX / SSE2 / SSSE3, `cvtpi2*` / `cvt*2pi`, `emms`): shares
+  the physical x87 register file (`TOP = 0`, `ftw = 0xFF`, `0xFFFF` exponent bytes on write, `#MF` on pending unmasked
+  x87 exception; `emms` raises `#MF` if pending, sets `TOP = 0` and empties `ftw`).
+- **SSE through SSE4.2 + SSE4a + Crypto**: legacy SSE / SSE2 / SSE3 / SSSE3 / SSE4.1 / SSE4.2, SSE4a (`extrq` /
+  `insertq` / `movntss` / `movntsd`), AES-NI + VAES, PCLMULQDQ + VPCLMULQDQ, SHA, GFNI (legacy / VEX / EVEX), all
+  crypto implemented in portable `constexpr`-table software.
+- **AVX / AVX2 / FMA3 / F16C / AVX-512** (every VEX.128/256 and EVEX.128/256/512 encoding with `{k}` merge / `{z}`,
+  `{1toN}` broadcast, `{sae}` / static rounding, `xmm16–31`, `k0–7`):
+  - Moves, opmasks, broadcasts, insert / extract, compress / expand, restartable gathers / scatters (`vgather*` /
+    `vscatter*`), `vzeroupper` / `vzeroall`, `vldmxcsr` / `vstmxcsr` (182 mnemonics).
+  - Packed integer, logic, shifts / rotates, compares, `vpcmpXstrX`, VNNI (EVEX + VEX AVX-VNNI), IFMA, VBMI / VBMI2,
+    BITALG, VPOPCNTDQ (167 mnemonics).
+  - Permutes, shuffles, blends, aligns, packs / unpacks, zero / sign extension, down-conversions (94 mnemonics).
+  - Floating-point arithmetic, min / max, sqrt, rcp / rsqrt (`+14`), round / rndscale / reduce / range / getexp /
+    getmant / scalef / fixupimm / fpclass, compares (all 32 predicates), horizontal / addsub / dot product, all
+    int↔float conversions, FMA3, F16C, and BF16 (`vcvtne*ps2bf16`, `vdpbf16ps`) (197 mnemonics).
+- **XSAVE family** (14 mnemonics): `xsave` / `xsaveopt` / `xsavec` / `xrstor` (32/64-bit, standard & compacted formats,
+  layout driven by CPUID leaf `0xD`, content-based deterministic `XINUSE`), `xsaves` / `xrstors` / `xsetbv` (`#GP` at
+  CPL 3), `xgetbv` (`ecx = 0` XCR0, `ecx = 1` XINUSE when `XGETBV1`).
+- **Misc**: CET as on a CPU without shadow stacks (`rdssp` NOP, rest `#UD`); `lsl` / `lar` from the measured Windows
+  x64 GDT (`0x53` = processor 0 of group 0).
+- Not modeled (`#UD` under models): 3DNow!, AVX-512 FP16, AMX, FMA4 / XOP / TBM.
 
-- Floating point runs on the host's SSE / x87 unit: the same fixed host instruction, register to register, inside one
-  asm statement that loads the guest MXCSR / control word, runs it and stores the flags back. Results, flags, NaN rules,
-  DAZ / FTZ are bit-exact by construction; rcpps / rsqrtps are vendor-specific (Intel and AMD tables differ). Unmasked
-  exceptions run the host instruction under SEH and become guest #XM with the destination unchanged. No guest code
-  ever runs on the host.
-- Legacy 16-byte SSE memory operands must be aligned (#GP before any page fault) except the unaligned forms.
+- Floating point runs on the host's SSE / AVX / AVX-512 / x87 unit: the same fixed host instruction, register to
+  register, inside one asm statement that loads the guest MXCSR / control word (or static rounding / `{sae}`), runs it
+  and stores the flags back. Results, flags, NaN rules, DAZ / FTZ are bit-exact by construction; `rcpps` / `rsqrtps`
+  are vendor-specific. Unmasked exceptions run the host instruction under SEH and become guest `#XM` with the
+  destination unchanged. FMA3, F16C, and BF16 have bit-exact software fallbacks behind runtime host-feature checks
+  (`ops_avx_fp_soft.cpp`). No guest code ever runs on the host.
+- Legacy 16-byte SSE and aligned VEX / EVEX memory operands check alignment (`#GP` before any `#PF`; aligned EVEX
+  moves with all-zero `{k}` do not `#GP` on misalignment, measured on Zen 4). EVEX masked memory fault suppression
+  follows measured host behavior (`VEC_RDM` for element-wise instructions vs `VEC_RD` for full-read NF instructions).
 - `int n` follows the Windows x64 IDT: 3, 4, 0x29, 0x2C, 0x2D trap with their vector, 0x2E goes to the syscall hook,
-  others #GP(n*8+2). Privileged instructions #GP (sgdt / sidt / sldt / str / smsw as with UMIP on); unreported
-  features #UD; fences / prefetch / fnop no-ops; rdtsc(p) from the clock; rdrand / rdseed deterministic when a model
+  others `#GP(n*8+2)`. Privileged instructions `#GP` (sgdt / sidt / sldt / str / smsw as with UMIP on); unreported
+  features `#UD`; fences / prefetch / fnop no-ops; rdtsc(p) from the clock; rdrand / rdseed deterministic when a model
   reports them.
-- CPUID model (`cpuid.h`, `e->cpuid` overrides per machine): GenuineIntel family 6 model 0x2C (Westmere-like): SSE3,
-  SSSE3, SSE4.1, SSE4.2, POPCNT, CX16, LAHF64, LZCNT, PREFETCHW, RDTSCP, ERMS (MSVC memcpy / memset then use
-  `rep movsb / stosb`, which the bulk path makes fast); no AVX / XSAVE / OSXSAVE / AES / PCLMULQDQ / MOVBE / BMI /
-  RDRAND, hypervisor bit clear, brand "Peregrine Emulated x86-64 CPU", 4 logical processors in leaves 1 / 4 / 0xB
-  (the OS layer reports 1: PLAN.md). Out-of-range leaves return the highest basic leaf (Intel behaviour).
+- CPUID models (`cpuid.h`, `e->cpuid` overrides per machine; all `GenuineIntel` family 6, brand "Peregrine Emulated
+  x86-64 CPU", 4 logical processors in leaves 1 / 4 / 0xB, hypervisor bit clear, no RDRAND / RDSEED, out-of-range
+  leaves return the highest basic leaf):
+  - **`v3` (default)**: x86-64-v3 (`SSE3`..`SSE4.2`, `POPCNT`, `CX16`, `LAHF64`, `LZCNT`, `PREFETCHW`, `RDTSCP`,
+    `ERMS`, `BMI1`, `BMI2`, `MOVBE`, `AVX`, `AVX2`, `FMA`, `F16C`, `XSAVE`, `OSXSAVE`, `XSAVEOPT`, `XSAVEC`, `XGETBV1`,
+    `XSAVES`, leaf `0xD` Intel layout `XCR0 = 0x7`, max basic leaf `0xD`) + `AES-NI`, `PCLMULQDQ`, `SHA`.
+  - **`sse42`**: pre-AVX Westmere-like baseline (no AVX / XSAVE / BMI / AES / SHA, max basic leaf `0xB`).
+  - **`full` (opt-in)**: `v3` + AVX-512 (`F`, `CD`, `BW`, `DQ`, `VL`, `IFMA`, `VBMI`, `VBMI2`, `VNNI`, `BITALG`,
+    `VPOPCNTDQ`, `BF16`), `VAES`, `VPCLMULQDQ`, `GFNI`, `AVX-VNNI`, `SSE4a`, leaf `0xD` Intel layout `XCR0 = 0xE7`.
 
 **Guest memory.** A 3-level sparse page table over the 47-bit user half, 4 KiB pages with R / W / X / guard,
 allocations with base / initial protection / type in the `NtAllocate / Protect / QueryVirtualMemory` model
@@ -1032,9 +1065,10 @@ instruction, from the real DLLs of a DLL folder (default the host's System32, on
    system call numbers are bound from the `mov r10, rcx; mov eax, N` stubs of ntdll and win32u (dispatch table
    indexed by number below 0x3000; unbound numbers STATUS_INVALID_SYSTEM_SERVICE, bound but unimplemented
    STATUS_NOT_IMPLEMENTED or a stop with `stop_on_unknown_syscall`).
-2. KUSER_SHARED_DATA at 0x7FFE0000: versions, `C:\Windows`, processor features matching the CPUID model (no RDRAND:
-   ntdll executes `rdrand` when the flag is set), XState off, QPC through the system call (bypass off), time fields
-   from the clock, rewritten before every slice.
+2. KUSER_SHARED_DATA at 0x7FFE0000: versions, `C:\Windows`, `ProcessorFeatures[]` and `XState` (`XSTATE_CONFIGURATION`
+   at `0x3D8`, offsets / sizes / compaction derived dynamically from `e->cpuid` and leaf `0xD`: off under `sse42`,
+   populated under `v3` / `full` / host), QPC through the system call (bypass off), time fields from the clock,
+   rewritten before every slice.
 3. The sample at its preferred base (static addresses stay valid), ntdll and later DLLs top-down from 0x7FFF00000000;
    SEC_IMAGE mapping relocates at map time and updates the mapped ImageBase (ntdll never relocates twice).
 4. `ntdll!LdrSystemDllInitBlock` (size per build, NativeRelocation, no mitigations, CfgBitMap 0 = CFG off, SCP fields
@@ -1046,14 +1080,16 @@ instruction, from the real DLLs of a DLL folder (default the host's System32, on
 6. Main thread: image-sized stack with 3 guard pages, TEB, CONTEXT { rip = RtlUserThreadStart, rcx = entry, rdx = PEB,
    rsp = StackBase - 0x158 } below the initial rsp; rip = LdrInitializeThunk entered like a called function.
 
-- Exceptions as `KiDispatchException` delivers them: machine frame, EXCEPTION_RECORD, CONTEXT + CONTEXT_EX on the
-  guest stack, rip = `KiUserExceptionDispatcher`. Vectors map to NTSTATUS like Windows (#PF access violation with
-  read / write / execute and address, guard pages outside stacks GUARD_PAGE_VIOLATION, #GP access violation at -1,
-  #UD ILLEGAL_INSTRUCTION, #DE divide vs overflow, int3 BREAKPOINT, #DB SINGLE_STEP with TF cleared in the dispatched
-  context, #XM the FLOAT_* code of the highest unmasked flag, int 0x2C ASSERTION_FAILURE, int 0x2D BREAKPOINT past
-  it, int 0x29 ends the process with STACK_BUFFER_OVERRUN). `NtContinue(Ex)`, `NtRaiseException` (second chance ends
-  the process), CONTEXT.FltSave round-trips the x87 / SSE state. Stacks grow through the guard pages like the kernel
-  (STATUS_STACK_OVERFLOW once at the end).
+- Exceptions as `KiDispatchException` delivers them: machine frame, EXCEPTION_RECORD, CONTEXT + CONTEXT_EX (+ 64-byte
+  aligned XState area at `ctx + 0x5C0` when `XCR0 & ~3 != 0`) on the guest stack, rip = `KiUserExceptionDispatcher`.
+  Vectors map to NTSTATUS like Windows (#PF access violation with read / write / execute and address, guard pages
+  outside stacks GUARD_PAGE_VIOLATION, #GP access violation at -1, #UD ILLEGAL_INSTRUCTION, #DE divide vs overflow,
+  int3 BREAKPOINT, #DB SINGLE_STEP with TF cleared in the dispatched context, #XM the FLOAT_* code of the highest
+  unmasked flag, #MF the FLOAT_* code by Windows priority incl. `IE+SF` -> `STATUS_FLOAT_STACK_CHECK`, int 0x2C
+  ASSERTION_FAILURE, int 0x2D BREAKPOINT past it, int 0x29 ends the process with STACK_BUFFER_OVERRUN). `NtContinue(Ex)`,
+  `NtRaiseException`, `NtGetContextThread`, and `NtSetContextThread` round-trip `CONTEXT.FltSave` and `CONTEXT_XSTATE`
+  (compacted and standard layouts, partial masks) so x87 / SSE / AVX / AVX-512 state survives exceptions. Stacks grow
+  through the guard pages like the kernel (STATUS_STACK_OVERFLOW once at the end).
 - Scheduler: round robin, quantum 100 000 instructions (`--quantum`), waits polled at slice boundaries, idle time
   skipped to the earliest deadline, deadlock detection. Clock: 100 instructions per 100 ns tick (a 1 GHz guest),
   boot at instruction 0, start 2026-01-01 UTC.
@@ -1182,8 +1218,8 @@ fc, find, choice, expand, help, cipher, compact, klist, clip, takeown, forfiles,
 mode), sc create; COM / WMI / RPC tools, child-process starters and GUI tools stop by design (PLAN.md).
 
 **Order** (source comments cite the steps): (1) CPU core + differential tests + function mode; (2) target model;
-(3) Windows process bring-up; (4) sandbox environment; (5) app integration — all built; (6) WHPX, AVX / x87
-arithmetic, WoW64, Linux — later.
+(3) Windows process bring-up; (4) sandbox environment; (5) app integration; full x64 ISA (x87, MMX, AVX/AVX2/FMA3/F16C,
+AVX-512, AES/VAES/SHA/GFNI/SSE4a, XSAVE/XState) — all built; (6) WHPX, WoW64, Linux — later.
 
 **Later seams.** 32-bit x86: load the SysWOW64 DLLs and trap `Wow64Transition` rather than emulating WoW64. Linux
 next (~100 syscalls; static ELF first, dynamic with `ld.so` from a sysroot), UEFI / bare metal by stubbing the boot
@@ -1705,16 +1741,35 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 - Decompiler (M7+): semantic checks on fixtures (expected variable / call counts, structured shapes);
   recompile-and-run equivalence for leaf functions, and emulator-vs-native checks of decompiled code (not yet).
 - **Emulator differential tests** (`tests/emu_diff.*`): each registered form (`EMU_DIFF_REGISTER` tables in
-  `test_emu_{diff,alu,flow,sse}.cpp`, 1 037 forms) runs natively in an RWX stub and in the emulator from the same random
-  state (GPRs with edge values, RFLAGS, XMM with float specials, MXCSR masks / rounding), memory operands aimed into
-  two data pages before a guard page (sometimes straddling them); registers, flags (minus the form's undefined mask),
-  memory and fault kind / address are compared. Flags: `ED_SMALL_RCX`, `ED_DF`, `ED_FLOAT`, `ED_MXCSR(_EXC)`,
-  `ED_ALIGN16`, `ED_OWN_UNDEF`, `ED_CROSS`, `ED_RWX`. `emu_diff_snippet` compares multi-instruction snippets with
-  labels and branches. Every run does 64 states per form; long modes `--emu-diff N [seed]` (registered forms),
-  `--emu-fuzz N [seed]` (~190 generated templates with random registers, addressing forms, immediates and prefix
-  mutations, filtered so the host never touches its own memory) and `--emu-coverage [dir]` (unhandled mnemonics in the
-  analysed System32 DLLs). `PG_EMU_REPLAY=N` replays every distinct encoding the real DLLs executed against the host.
-  Fixed-form handlers are compared with the generic ones on random programs (`Emu.no_fast_paths`).
+  `test_emu_{diff,alu,flow,sse,mmx,x87,crypto,state,avx_mov,avx_int,avx_perm,avx_fp*}.cpp`, 3 915 forms) runs natively
+  in an RWX stub and in the emulator from the same random state (GPRs with edge values, RFLAGS, full host-width
+  `xmm`/`ymm`/`zmm` 0–31 with float specials, `k0–7`, MXCSR masks / rounding, x87 state when `ED_X87`), memory
+  operands aimed into two data pages before a guard page (sometimes straddling them, plus VSIB gather/scatter indices);
+  registers, vector/opmask state (including on fault paths via `OFF_FSTORE` for restartable gathers/scatters), flags
+  (minus the form's undefined mask), memory and fault kind / address are compared. Flags: `ED_SMALL_RCX`, `ED_DF`,
+  `ED_FLOAT`, `ED_MXCSR(_EXC)`, `ED_ALIGN` / `ED_ALIGN16`, `ED_X87`, `ED_OWN_UNDEF`, `ED_CROSS`, `ED_RWX`,
+  `ED_NO_FAULTS`. `emu_diff_snippet` compares multi-instruction snippets with labels and branches. Every run does 64
+  states per form; long modes `--emu-diff N [seed] [filter]` (registered forms), `--emu-fuzz N [seed]` (~190 generated
+  templates with random registers, addressing forms, immediates and prefix mutations, filtered so the host never
+  touches its own memory) and `--emu-coverage [dir]` (unhandled mnemonics in the analysed System32 DLLs).
+  `PG_EMU_REPLAY=N` replays every distinct encoding the real DLLs executed against the host. Fixed-form handlers are
+  compared with the generic ones on random programs (`Emu.no_fast_paths`).
+- **Emulator lockstep** (`tests/emu_lockstep*`, contract in `emu_lockstep.h`): a real process is single-stepped
+  (TF) on its main thread by a small Win32 debugger; before every host step the emulator's raw core gets the host's
+  registers (including `CONTEXT_XSTATE` for `ymm`/`zmm`/`k0–7` via `InitializeContext2`) and runs the same instruction
+  (one rep iteration = one step on both sides), memory being a cache of the live process (pages fetched on first use
+  with the host's protection, the instruction's bytes and every operand byte refreshed before each step, XSAVE size
+  derived from leaf `0xD`, other threads suspended for steps touching non-stack memory). Compared: GPRs, rip, RFLAGS
+  minus TF / RF / the instruction's undefined flags, full host-width `xmm`/`ymm`/`zmm` 0–31, `k0–7`, MXCSR, x87
+  control / status / tags / ST, the memory written (emulator write hook + operand ranges), faults (kind + address) and
+  traps. Sync points take the host's results: syscall, cpuid / xgetbv (rewritten to the emulator's CPUID model so
+  programs take its code paths; `--host-cpuid` keeps the host's), rdtsc / rdrand family, KUSER_SHARED_DATA clock reads,
+  the TEB lock-owner slots, exception dispatch.
+  `free_run` carries the emulator's own registers between steps. Tests run the emulator fixtures in bounded
+  segments with **0 mismatches and 0 unimplemented instructions** required, plus planted GPR / memory / flags / XState
+  differences that must be reported;
+  `peregrine-tests --emu-lockstep <exe|fixture> [args] [--count N] [--from initbp|entry|<va>] [--free]
+  [--host-cpuid]` for long runs (§14).
 - **Emulator fixtures**: `emu_func.c` (function mode, x64 `/O2` + `/Od`, `/GS-`: decryption, jump table, function
   pointers, CRC-32, recursion, imports); dummy Windows programs run from `LdrInitializeThunk` to exit with exact
   expected stdout / exit code / VFS effects: `emu_nocrt`, `emu_hello` (+ `/MD`), `emu_sys_{nocrt,hello,files}`
@@ -2805,6 +2860,39 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   values and syswhispers module schemes 2 by chance, the decoy matched them). Every hashimp / lazyimp / dynimp crack
   is kept; hashimp's two `dbghelp.dll!dh` "cracks" were inline_syscall's skip leaving an empty name (the FNV basis)
   and are gone. System DLLs, client.dll and v8.dll unchanged.
+- 2026-12-02 — Emulator lockstep against real processes (§11): per-instruction comparison from the host's exact
+  pre-state (no cascades) rather than a free-running emulator; the emulator's memory is a cache refreshed per
+  instruction from the live process instead of a snapshot (other threads and the kernel never make it stale), and
+  steps touching non-stack memory suspend the other threads. Not compared, by decision: undefined flags (Zydis
+  tables; `free_run` adopts the host's), x87 FIP / FDP / FOP (the emulator doesn't model them; the AMD host keeps them
+  only with a pending x87 exception, Intel keeps the last x87 instruction), fxsave's MXCSR_MASK (vendor value).
+  Host artifacts found and documented in `tests/emu_lockstep.h`: the kernel flips bit 63 of the TEB lock-owner slots
+  on its own (accesses to them are sync points, like KUSER_SHARED_DATA clock reads), closing an invalid handle raises
+  0xC0000008 only under a debugger (continued as handled, else sort.exe dies of it), CONTEXT EFlags without bit 1,
+  the kernel's selectors in the CONTEXT FltSave. Emulator fixes
+  it found: `emu_step` reported the next block's fetch fault after retiring the last instruction (the run loop now
+  stops at the instruction limit before fetching), legacy `fxsave` stored CS / DS as FCS / FDS (now 0, as
+  current CPUs store them).
+- 2026-12-02 — Complete user-mode x64 ISA & XState (§6.18):
+  - Default CPUID model flipped from `sse42` to **`v3`** (x86-64-v3 + AES-NI + PCLMULQDQ + SHA + XSAVE/OSXSAVE/XSAVEC,
+    `XCR0 = 0x7`); AVX-512 / VAES / VPCLMULQDQ / GFNI / AVX-VNNI / SSE4a are implemented and tested behind opt-in
+    `emu_cpuid_full()` (`XCR0 = 0xE7`); `sse42` stays available. Decode-time ISA gating (`isa_gate.cpp`) turns
+    unreported forms into `#UD`.
+  - x87 executes all 92 mnemonics on the host x87 unit through a 580-stub table (`peregrine_x87_stubs`) inside one
+    `fxsave64`/`fxrstor64` wrapper. `FIP`/`FDP`/`FOP`/`FCS`/`FDS` follow vendor policy (`emu_x87_fx_ptrs`: AMD saves
+    them in `fxsave`/`xsave` only while `FSW.ES == 1`, Intel always; `fnstenv`/`fnsave` always). `emms` raises `#MF` on
+    pending unmasked x87 exceptions and clears `TOP = 0` as well as `ftw = 0` (measured on Zen 4).
+  - EVEX masked memory fault suppression is chosen per mnemonic from Zen 4 `ED_CROSS` differential measurements rather
+    than assumed from SDM exception classes (`VEC_RDM` for element-wise ops vs `VEC_RD` for full-read NF ops such as
+    `vperm*`, `vpshuf*`, `vpmadd*`, `vdbpsadbw`, `vpconflict*`, `vpmultishiftqb`, `vmov*dup`, `vinsert*`, `vcvtne2ps2bf16`,
+    `vgf2p8affine*`; notably `vpshufbitqmb` suppresses per byte on Zen 4, and `vextract*` masked memory stores probe
+    the full chunk). Aligned EVEX moves with all-zero `{k}` do not `#GP` on misalignment.
+  - Crypto (AES-NI / VAES / VPCLMULQDQ / SHA / GFNI) is pure `constexpr`-table software (no host crypto instructions
+    required); FMA3, F16C, and BF16 have bit-exact software fallbacks behind runtime host-feature checks.
+  - XSAVE / XINUSE uses a deterministic content-based rule (`emu_xinuse`: SSE `MXCSR != 0x1F80` counts as in-use for
+    `xgetbv 1` and `xsavec`, not `xsave`/`xsaveopt`, matching Zen 4) and drives `KUSER_SHARED_DATA.ProcessorFeatures[]`,
+    `KUSER_SHARED_DATA.XState`, and `CONTEXT_XSTATE` in `KiUserExceptionDispatcher` / `NtContinue` / `NtGet/SetContextThread`
+    dynamically from `e->cpuid`.
 
 ## 13. Open questions
 
@@ -2818,6 +2906,30 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Emulator ISA completion & lockstep (2026-12-02, release, AMD Zen 4 host, Windows 11 26300 with 10.0.26100.9974 DLLs)
+
+All 8 ISA groups merged into the emulator (default CPUID model `v3`, opt-in `full`):
+
+| Group | Mnemonics | Diff forms | Notes |
+|---|---:|---:|---|
+| MMX (`ops_mmx*.cpp`) | 87 | 350 (+ 16 snippets) | shared x87 register file, `#MF` + `#PF` state verified |
+| x87 (`ops_x87.cpp`) | 92 | 171 (+ 19 snippets) | 580-stub host x87 table, 16/32-bit env, vendor FIP/FDP/FOP |
+| AVX moves / k / gather (`ops_avx_mov*`, `ops_kmask`, `ops_gather`) | 182 | 429 | `avx2 copy+scan`: 109 M insns/s; restartable gather/scatter faults |
+| AVX integer (`ops_avx_int.cpp`, `ops_sse_str.cpp`) | 167 | 746 | VEX/EVEX int, VNNI, IFMA, VBMI/VBMI2, BITALG, `vpcmpXstrX` |
+| AVX permutes (`ops_avx_perm*.cpp`) | 94 | 415 | blends, permutes, shuffles, packs/unpacks, down-conversions |
+| AVX FP / FMA3 / F16C / BF16 (`ops_avx_fp*.cpp`) | 197 | 593 | bit-exact software fallbacks for FMA3, F16C, BF16 (4 902 checks) |
+| Crypto + SSE4a (`ops_crypto*.cpp`, `ops_sse4a.cpp`) | 30 | 169 (+ 6 unit) | pure software tables; crypto mix: 44 M insns/s |
+| XSAVE / XState (`ops_xsave.cpp`, `win/peb.cpp`, `win/except.cpp`) | 14 | 5 (+ 3 407 checks) | byte-exact `KUSER_SHARED_DATA.XState`, real `ntdll` XState APIs |
+
+- **Registered differential suite (`--emu-diff`)**: **3 915 forms** × 64 iterations in the suite (and 2 000 iterations
+  per group on each branch), **0 failing** (12 VEX AVX-VNNI / AVX-IFMA forms + `ud2` `#UD`-noted on both sides on Zen 4
+  and covered by unit tests).
+- **Lockstep (`--emu-lockstep`, now comparing full `zmm0–31` and `k0–7`)**: **0 mismatched, 0 unimplemented
+  (100.0000% accuracy)** across all 10 fixture runs (incl. `emu_nocrt` full + free run, `emu_hello` loader/main/`/MD`,
+  `emu_cppeh`, `emu_behave`, `emu_threads`, `emu_sys_hello`, `emu_sys_files`; `max_unimplemented` thresholds lowered to
+  `0`) and across System32 console tools (`findstr /?`, `sort`, `where notepad.exe`, `cmd /c echo hi`), 200k steps from
+  `initbp` and 250k steps from `entry`, both default (`v3`) and `--host-cpuid` (~60–72k steps/s).
 
 ### Big-binary loading, second pass (2026-12-02, release, 16 logical processors, machine shared with other work)
 
@@ -3069,6 +3181,31 @@ Verification:
 - Parallel test runs (2026-12-02, 16 logical processors, 943 419 checks): release 60 s at `-j 1`, 13.5–17 s at the
   default `-j 8`, 12.7 s at `-j 16` (bounded by `fuzz (quick)` and the bring-up replay); debug 54 s at `-j 8`. Peak
   commit is almost all one process: ~8 GB release at `-j 8`, ~16 GB debug at `-j 8` and `-j 1` alike.
+
+### Emulator lockstep (2026-12-02, release, AMD Zen host, Windows 11 26300 with 10.0.26100 DLLs)
+
+`peregrine-tests --emu-lockstep <exe>` per instruction from the initial breakpoint (§11): every run 0 mismatches.
+~40–60 k steps/s (debugger and debuggee pinned to one logical processor). Synced: syscalls, cpuid, clock reads,
+TEB lock-slot accesses (~0.3 %); unimplemented (~0.4 %): only the VEX code ntdll takes because KUSER_SHARED_DATA
+reports AVX (vmovaps, vmovups, vpcmpeqw, vpmovmskb, vzeroupper, vinsertf128, vpxor), which the cpuid rewrite can't hide.
+
+| Program | Steps | Matched | Unimplemented | Synced | Exit |
+|---|---|---|---|---|---|
+| emu_nocrt | 86 173 | 85 321 | 206 | 645 | 42 |
+| emu_hello | 1 954 521 | 1 941 613 | 7 641 | 5 266 | 7 |
+| emu_hello_md | 2 029 086 | 2 014 253 | 8 484 | 6 348 | 7 |
+| emu_cppeh | 2 008 521 | 1 995 431 | 7 756 | 5 333 | 9 |
+| emu_behave | 2 579 887 | 2 558 838 | 10 765 | 10 283 | 11 |
+| emu_threads (main thread) | 1 897 230 | 1 884 492 | 7 779 | 4 958 | 5 |
+| emu_tpool (main thread) | 1 900 415 | 1 887 536 | 7 661 | 5 217 | 13 |
+| emu_sys_nocrt / hello / files | 0.64 / 1.78 / 2.88 M | all compared | 1 876 / 7 574 / 10 603 | 2 641 / 4 861 / 9 182 | 42 / 7 / 3 |
+| sort.exe (stdin NUL) | 1 230 595 | 1 222 194 | 3 569 | 4 831 | 0 |
+| findstr /?, where notepad.exe, cmd /c echo hi | 3 M each (budget) | 2.97–2.98 M | 10 796 / 14 451 / 13 529 | 8–16 k | — |
+
+`--host-cpuid` adds only the CRT's own AVX paths (emu_hello: +49 — vmovdqu, vmovdqa, vpcmpeqb; findstr: +9). `--free`
+on emu_cppeh: 0 mismatches with the host's undefined flags adopted; they differ from the emulator's in ~1.4 % of the
+matched steps (sort.exe) (AF after shifts, flags after div / imul / bsr: the AMD host's choices). The test segments (250 k
+steps, sys 2 x 120 k) take 6–9 s each, ~11 s for all ten at `-j 8`.
 
 ### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
 

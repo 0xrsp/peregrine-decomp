@@ -96,6 +96,9 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
         if (e->stop_request.load(std::memory_order_relaxed) && e->stop_request.exchange(0, std::memory_order_relaxed))
             return finish(e, EMU_STOP_REQUESTED);           // (a plain load first: no locked exchange per block)
         if ((++blocks & 255) == 0 && GetTickCount64() >= deadline) return finish(e, EMU_STOP_TIME_LIMIT);
+        // the limit reached at the end of a block: stop before fetching the next one (its fetch fault belongs to the
+        // next run; a step must not report it after retiring a branch or the last instruction of a page)
+        if (e->icount >= limit) return finish(e, EMU_STOP_INSN_LIMIT);
         e->resume_va = EMU_NO_ADDR;
         const EmuBlock* b = emu_block_get(e, e->cpu.rip);
         if (!b) {

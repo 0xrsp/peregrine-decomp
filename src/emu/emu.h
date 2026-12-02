@@ -31,9 +31,12 @@ enum EmuOpKind : u8 {
     EMU_OPK_MEM,            // effective address: [seg: base + index * scale + disp], size = access size
     EMU_OPK_IMM,            // val = immediate, sign- or zero-extended to 64 bits as the instruction defines;
                             // relative branch targets are resolved to the absolute address
-    EMU_OPK_XMM,            // reg = 0..15
+    EMU_OPK_XMM,            // vector register: reg = 0..31, size 16 / 32 / 64 (xmm / ymm / zmm)
     EMU_OPK_SEG,            // reg = EmuSeg
-    EMU_OPK_OTHER,          // any other register class (x87, mmx, ymm, cr, dr, k ...): val = ZydisRegister
+    EMU_OPK_OTHER,          // any other register class (x87, cr, dr, bnd ...): val = ZydisRegister
+    EMU_OPK_KMASK,          // opmask register k0-7 as an operand (kmov, vpcmp destinations ...): reg = 0..7
+    EMU_OPK_MMX,            // MMX register mm0-7: reg = 0..7, size 8 (catch-all rows never see it: MMX rows use a
+                            // predicate, emu_has_mmx)
 };
 
 enum EmuOpFlags : u8 {
@@ -43,6 +46,9 @@ enum EmuOpFlags : u8 {
     EMU_OPF_IMM_SIGNED = 8, // immediate: the encoding was sign-extended
     EMU_OPF_RMW = 16,       // memory: read and written by the instruction (emu_rd checks write access: a fault is a
                             // write fault, as on hardware)
+    EMU_OPF_BCST = 32,      // memory: EVEX embedded broadcast {1toN}: size = one element, replicated (emu_vrd)
+    EMU_OPF_VSIB = 64,      // memory: vector index (gather / scatter): index = vector register 0..31, size = one data
+                            // element; addresses per element through emu_ea_vsib
 };
 
 struct EmuOp {
@@ -94,12 +100,27 @@ struct EmuInsn {
     u8 prefix;              // EmuPrefix
     u8 flags;               // EmuInsnFlags
     u8 seg;                 // segment override (EMU_FS / EMU_GS) for implicit memory operands (string ops)
-    u8 pad[3];
+    u8 enc;                 // EmuEncoding
+    u8 vl;                  // vector length in bytes / 16: 1 (xmm, also every legacy SSE form), 2 (ymm), 4 (zmm)
+    u8 evex;                // EVEX decorations (EmuEvexBits); 0 for other encodings
     u32 aux;                // row data (EmuOpRow.aux: condition code, ALU kind ...) or set by the row's setup
     EmuOp op[4];
 };
 
 inline u64 emu_next(const EmuInsn* in) { return in->va + in->len; }
+
+enum EmuEncoding : u8 { EMU_ENC_LEGACY, EMU_ENC_VEX, EMU_ENC_EVEX, EMU_ENC_OTHER /* XOP, 3DNow!, MVEX */ };
+
+// EmuInsn.evex: the opmask (bits 0..2; k0 = no masking, the {k} operand is not in op[]), {z}, and static rounding /
+// {sae} (rounding implies SAE).
+enum EmuEvexBits : u8 {
+    EMU_EVEX_MASK = 7,
+    EMU_EVEX_ZERO = 8,
+    EMU_EVEX_RC_SHIFT = 4,  // bits 4..5: rounding control as MXCSR.RC (0 RN, 1 RD, 2 RU, 3 RZ) when EMU_EVEX_RC
+    EMU_EVEX_RC = 0x40,     // static rounding {rn-sae} ...: use bits 4..5 instead of MXCSR.RC
+    EMU_EVEX_SAE = 0x80,    // exceptions suppressed (no MXCSR flags, no #XM): {sae} or static rounding
+};
+inline u32 emu_vlen(const EmuInsn* in) { return in->vl * 16u; }
 
 // ---- exceptions and stops ----
 
@@ -331,6 +352,10 @@ struct EmuMemOpInfo {
     u8 access;              // EmuAccess bits (0 for address-only operands: lea)
     u8 riprel, addr32;
     u8 hidden;              // implicit operand (push / pop stack slot, string op rsi / rdi)
+    u8 vsib;                // index is a vector register (gather / scatter): index = its number 0..31, vsib_bytes =
+                            // index element size (4 / 8), size = one data element
+    u8 vsib_bytes;
+    u8 bcst;                // EVEX embedded broadcast: size = one element
     i64 disp;
 };
 struct EmuInsnInfo {
@@ -339,6 +364,8 @@ struct EmuInsnInfo {
     u8 mem_count;
     bool writes_rip;        // any branch, call, ret, syscall, int
     bool vex;               // not a legacy encoding (VEX / EVEX / XOP / 3DNow!)
+    u8 enc;                 // EmuEncoding
+    u16 isa_set;            // ZydisISASet (what the instruction needs: emu_isa_allowed)
     bool handled;           // the emulator has a handler for this operand form
     u32 flags_tested, flags_modified, flags_undefined;     // RFLAGS bits (Zydis tables)
     EmuMemOpInfo mem[4];

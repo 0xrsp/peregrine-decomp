@@ -1,30 +1,9 @@
 // SSE packed integer, logical, shuffle / unpack / blend, insert / extract, sign / zero extension (SSE2 .. SSE4.2 on
 // xmm registers; DESIGN.md §6.18). Bit-exact software: no MXCSR involvement.
 #include "emu/ops_sse.h"
+#include "emu/ops_sse_int.h"
 
 namespace {
-
-// Operation kinds of op_vec (aux). Every one computes r = f(a = destination, b = source, imm).
-enum : u32 {
-    V_AND, V_ANDN, V_OR, V_XOR,
-    V_PADDB, V_PADDW, V_PADDD, V_PADDQ, V_PSUBB, V_PSUBW, V_PSUBD, V_PSUBQ,
-    V_PADDSB, V_PADDSW, V_PADDUSB, V_PADDUSW, V_PSUBSB, V_PSUBSW, V_PSUBUSB, V_PSUBUSW,
-    V_PCMPEQB, V_PCMPEQW, V_PCMPEQD, V_PCMPEQQ, V_PCMPGTB, V_PCMPGTW, V_PCMPGTD, V_PCMPGTQ,
-    V_PMULLW, V_PMULHW, V_PMULHUW, V_PMULUDQ, V_PMULLD, V_PMULDQ, V_PMADDWD, V_PMADDUBSW, V_PMULHRSW,
-    V_PSADBW, V_PAVGB, V_PAVGW,
-    V_PMINUB, V_PMAXUB, V_PMINSW, V_PMAXSW, V_PMINSB, V_PMAXSB, V_PMINUW, V_PMAXUW, V_PMINSD, V_PMAXSD,
-    V_PMINUD, V_PMAXUD,
-    V_PABSB, V_PABSW, V_PABSD, V_PSIGNB, V_PSIGNW, V_PSIGND,
-    V_PHADDW, V_PHADDD, V_PHADDSW, V_PHSUBW, V_PHSUBD, V_PHSUBSW,
-    V_PSLLW, V_PSLLD, V_PSLLQ, V_PSRLW, V_PSRLD, V_PSRLQ, V_PSRAW, V_PSRAD, V_PSLLDQ, V_PSRLDQ,
-    V_PACKSSWB, V_PACKSSDW, V_PACKUSWB, V_PACKUSDW,
-    V_UNPCKLBW, V_UNPCKLWD, V_UNPCKLDQ, V_UNPCKLQDQ, V_UNPCKHBW, V_UNPCKHWD, V_UNPCKHDQ, V_UNPCKHQDQ,
-    V_PSHUFD, V_PSHUFHW, V_PSHUFLW, V_PSHUFB, V_PALIGNR, V_SHUFPS, V_SHUFPD,
-    V_BLENDPS, V_BLENDPD, V_PBLENDW, V_BLENDVPS, V_BLENDVPD, V_PBLENDVB,
-    V_PMOVSXBW, V_PMOVSXBD, V_PMOVSXBQ, V_PMOVSXWD, V_PMOVSXWQ, V_PMOVSXDQ,
-    V_PMOVZXBW, V_PMOVZXBD, V_PMOVZXBQ, V_PMOVZXWD, V_PMOVZXWQ, V_PMOVZXDQ,
-    V_PHMINPOSUW, V_MPSADBW, V_PCLMULQDQ, V_INSERTPS,
-};
 
 inline i32 clamp(i32 v, i32 lo, i32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 inline u8 sat_i8(i32 v) { return (u8)(i8)clamp(v, -128, 127); }
@@ -47,165 +26,167 @@ void clmul(u64 x, u64 y, u64* lo, u64* hi) {
 
 #define LANES(n, stmt) for (u32 i = 0; i < (n); ++i) { stmt; }
 
-void compute(u32 kind, const EmuXmm& a, const EmuXmm& b, u32 imm, const EmuXmm& x0, bool src_mem, EmuXmm& r) {
+}  // namespace
+
+void emu_sse_int_lane(u32 kind, const EmuXmm& a, const EmuXmm& b, u32 imm, const EmuXmm& x0, bool src_mem, EmuXmm& r) {
     switch (kind) {
-        case V_AND: LANES(2, r.q[i] = a.q[i] & b.q[i]); break;
-        case V_ANDN: LANES(2, r.q[i] = ~a.q[i] & b.q[i]); break;
-        case V_OR: LANES(2, r.q[i] = a.q[i] | b.q[i]); break;
-        case V_XOR: LANES(2, r.q[i] = a.q[i] ^ b.q[i]); break;
+        case SI_AND: LANES(2, r.q[i] = a.q[i] & b.q[i]); break;
+        case SI_ANDN: LANES(2, r.q[i] = ~a.q[i] & b.q[i]); break;
+        case SI_OR: LANES(2, r.q[i] = a.q[i] | b.q[i]); break;
+        case SI_XOR: LANES(2, r.q[i] = a.q[i] ^ b.q[i]); break;
 
-        case V_PADDB: LANES(16, r.b[i] = (u8)(a.b[i] + b.b[i])); break;
-        case V_PADDW: LANES(8, r.w[i] = (u16)(a.w[i] + b.w[i])); break;
-        case V_PADDD: LANES(4, r.d[i] = a.d[i] + b.d[i]); break;
-        case V_PADDQ: LANES(2, r.q[i] = a.q[i] + b.q[i]); break;
-        case V_PSUBB: LANES(16, r.b[i] = (u8)(a.b[i] - b.b[i])); break;
-        case V_PSUBW: LANES(8, r.w[i] = (u16)(a.w[i] - b.w[i])); break;
-        case V_PSUBD: LANES(4, r.d[i] = a.d[i] - b.d[i]); break;
-        case V_PSUBQ: LANES(2, r.q[i] = a.q[i] - b.q[i]); break;
-        case V_PADDSB: LANES(16, r.b[i] = sat_i8(a.sb[i] + b.sb[i])); break;
-        case V_PADDSW: LANES(8, r.w[i] = sat_i16(a.sw[i] + b.sw[i])); break;
-        case V_PADDUSB: LANES(16, r.b[i] = sat_u8(a.b[i] + b.b[i])); break;
-        case V_PADDUSW: LANES(8, r.w[i] = sat_u16(a.w[i] + b.w[i])); break;
-        case V_PSUBSB: LANES(16, r.b[i] = sat_i8(a.sb[i] - b.sb[i])); break;
-        case V_PSUBSW: LANES(8, r.w[i] = sat_i16(a.sw[i] - b.sw[i])); break;
-        case V_PSUBUSB: LANES(16, r.b[i] = sat_u8(a.b[i] - b.b[i])); break;
-        case V_PSUBUSW: LANES(8, r.w[i] = sat_u16(a.w[i] - b.w[i])); break;
+        case SI_PADDB: LANES(16, r.b[i] = (u8)(a.b[i] + b.b[i])); break;
+        case SI_PADDW: LANES(8, r.w[i] = (u16)(a.w[i] + b.w[i])); break;
+        case SI_PADDD: LANES(4, r.d[i] = a.d[i] + b.d[i]); break;
+        case SI_PADDQ: LANES(2, r.q[i] = a.q[i] + b.q[i]); break;
+        case SI_PSUBB: LANES(16, r.b[i] = (u8)(a.b[i] - b.b[i])); break;
+        case SI_PSUBW: LANES(8, r.w[i] = (u16)(a.w[i] - b.w[i])); break;
+        case SI_PSUBD: LANES(4, r.d[i] = a.d[i] - b.d[i]); break;
+        case SI_PSUBQ: LANES(2, r.q[i] = a.q[i] - b.q[i]); break;
+        case SI_PADDSB: LANES(16, r.b[i] = sat_i8(a.sb[i] + b.sb[i])); break;
+        case SI_PADDSW: LANES(8, r.w[i] = sat_i16(a.sw[i] + b.sw[i])); break;
+        case SI_PADDUSB: LANES(16, r.b[i] = sat_u8(a.b[i] + b.b[i])); break;
+        case SI_PADDUSW: LANES(8, r.w[i] = sat_u16(a.w[i] + b.w[i])); break;
+        case SI_PSUBSB: LANES(16, r.b[i] = sat_i8(a.sb[i] - b.sb[i])); break;
+        case SI_PSUBSW: LANES(8, r.w[i] = sat_i16(a.sw[i] - b.sw[i])); break;
+        case SI_PSUBUSB: LANES(16, r.b[i] = sat_u8(a.b[i] - b.b[i])); break;
+        case SI_PSUBUSW: LANES(8, r.w[i] = sat_u16(a.w[i] - b.w[i])); break;
 
-        case V_PCMPEQB: LANES(16, r.b[i] = a.b[i] == b.b[i] ? 0xFF : 0); break;
-        case V_PCMPEQW: LANES(8, r.w[i] = a.w[i] == b.w[i] ? 0xFFFF : 0); break;
-        case V_PCMPEQD: LANES(4, r.d[i] = a.d[i] == b.d[i] ? ~0u : 0); break;
-        case V_PCMPEQQ: LANES(2, r.q[i] = a.q[i] == b.q[i] ? ~0ull : 0); break;
-        case V_PCMPGTB: LANES(16, r.b[i] = a.sb[i] > b.sb[i] ? 0xFF : 0); break;
-        case V_PCMPGTW: LANES(8, r.w[i] = a.sw[i] > b.sw[i] ? 0xFFFF : 0); break;
-        case V_PCMPGTD: LANES(4, r.d[i] = a.sd[i] > b.sd[i] ? ~0u : 0); break;
-        case V_PCMPGTQ: LANES(2, r.q[i] = a.sq[i] > b.sq[i] ? ~0ull : 0); break;
+        case SI_PCMPEQB: LANES(16, r.b[i] = a.b[i] == b.b[i] ? 0xFF : 0); break;
+        case SI_PCMPEQW: LANES(8, r.w[i] = a.w[i] == b.w[i] ? 0xFFFF : 0); break;
+        case SI_PCMPEQD: LANES(4, r.d[i] = a.d[i] == b.d[i] ? ~0u : 0); break;
+        case SI_PCMPEQQ: LANES(2, r.q[i] = a.q[i] == b.q[i] ? ~0ull : 0); break;
+        case SI_PCMPGTB: LANES(16, r.b[i] = a.sb[i] > b.sb[i] ? 0xFF : 0); break;
+        case SI_PCMPGTW: LANES(8, r.w[i] = a.sw[i] > b.sw[i] ? 0xFFFF : 0); break;
+        case SI_PCMPGTD: LANES(4, r.d[i] = a.sd[i] > b.sd[i] ? ~0u : 0); break;
+        case SI_PCMPGTQ: LANES(2, r.q[i] = a.sq[i] > b.sq[i] ? ~0ull : 0); break;
 
-        case V_PMULLW: LANES(8, r.w[i] = (u16)(a.sw[i] * b.sw[i])); break;
-        case V_PMULHW: LANES(8, r.w[i] = (u16)((a.sw[i] * b.sw[i]) >> 16)); break;
-        case V_PMULHUW: LANES(8, r.w[i] = (u16)(((u32)a.w[i] * b.w[i]) >> 16)); break;
-        case V_PMULUDQ: LANES(2, r.q[i] = (u64)a.d[i * 2] * b.d[i * 2]); break;
-        case V_PMULLD: LANES(4, r.d[i] = a.d[i] * b.d[i]); break;
-        case V_PMULDQ: LANES(2, r.sq[i] = (i64)a.sd[i * 2] * b.sd[i * 2]); break;
-        case V_PMADDWD:
+        case SI_PMULLW: LANES(8, r.w[i] = (u16)(a.sw[i] * b.sw[i])); break;
+        case SI_PMULHW: LANES(8, r.w[i] = (u16)((a.sw[i] * b.sw[i]) >> 16)); break;
+        case SI_PMULHUW: LANES(8, r.w[i] = (u16)(((u32)a.w[i] * b.w[i]) >> 16)); break;
+        case SI_PMULUDQ: LANES(2, r.q[i] = (u64)a.d[i * 2] * b.d[i * 2]); break;
+        case SI_PMULLD: LANES(4, r.d[i] = a.d[i] * b.d[i]); break;
+        case SI_PMULDQ: LANES(2, r.sq[i] = (i64)a.sd[i * 2] * b.sd[i * 2]); break;
+        case SI_PMADDWD:
             LANES(4, r.d[i] = (u32)((i64)a.sw[2 * i] * b.sw[2 * i] + (i64)a.sw[2 * i + 1] * b.sw[2 * i + 1]));
             break;
-        case V_PMADDUBSW:       // destination bytes unsigned, source bytes signed
+        case SI_PMADDUBSW:       // destination bytes unsigned, source bytes signed
             LANES(8, r.w[i] = sat_i16(a.b[2 * i] * b.sb[2 * i] + a.b[2 * i + 1] * b.sb[2 * i + 1]));
             break;
-        case V_PMULHRSW: LANES(8, r.w[i] = (u16)((((a.sw[i] * b.sw[i]) >> 14) + 1) >> 1)); break;
+        case SI_PMULHRSW: LANES(8, r.w[i] = (u16)((((a.sw[i] * b.sw[i]) >> 14) + 1) >> 1)); break;
 
-        case V_PSADBW:
+        case SI_PSADBW:
             for (u32 h = 0; h < 2; ++h) {
                 u32 s = 0;
                 for (u32 k = 0; k < 8; ++k) s += (u32)iabs((i32)a.b[h * 8 + k] - (i32)b.b[h * 8 + k]);
                 r.q[h] = s;
             }
             break;
-        case V_PAVGB: LANES(16, r.b[i] = (u8)((a.b[i] + b.b[i] + 1) >> 1)); break;
-        case V_PAVGW: LANES(8, r.w[i] = (u16)((a.w[i] + b.w[i] + 1) >> 1)); break;
+        case SI_PAVGB: LANES(16, r.b[i] = (u8)((a.b[i] + b.b[i] + 1) >> 1)); break;
+        case SI_PAVGW: LANES(8, r.w[i] = (u16)((a.w[i] + b.w[i] + 1) >> 1)); break;
 
-        case V_PMINUB: LANES(16, r.b[i] = a.b[i] < b.b[i] ? a.b[i] : b.b[i]); break;
-        case V_PMAXUB: LANES(16, r.b[i] = a.b[i] > b.b[i] ? a.b[i] : b.b[i]); break;
-        case V_PMINSW: LANES(8, r.sw[i] = a.sw[i] < b.sw[i] ? a.sw[i] : b.sw[i]); break;
-        case V_PMAXSW: LANES(8, r.sw[i] = a.sw[i] > b.sw[i] ? a.sw[i] : b.sw[i]); break;
-        case V_PMINSB: LANES(16, r.sb[i] = a.sb[i] < b.sb[i] ? a.sb[i] : b.sb[i]); break;
-        case V_PMAXSB: LANES(16, r.sb[i] = a.sb[i] > b.sb[i] ? a.sb[i] : b.sb[i]); break;
-        case V_PMINUW: LANES(8, r.w[i] = a.w[i] < b.w[i] ? a.w[i] : b.w[i]); break;
-        case V_PMAXUW: LANES(8, r.w[i] = a.w[i] > b.w[i] ? a.w[i] : b.w[i]); break;
-        case V_PMINSD: LANES(4, r.sd[i] = a.sd[i] < b.sd[i] ? a.sd[i] : b.sd[i]); break;
-        case V_PMAXSD: LANES(4, r.sd[i] = a.sd[i] > b.sd[i] ? a.sd[i] : b.sd[i]); break;
-        case V_PMINUD: LANES(4, r.d[i] = a.d[i] < b.d[i] ? a.d[i] : b.d[i]); break;
-        case V_PMAXUD: LANES(4, r.d[i] = a.d[i] > b.d[i] ? a.d[i] : b.d[i]); break;
+        case SI_PMINUB: LANES(16, r.b[i] = a.b[i] < b.b[i] ? a.b[i] : b.b[i]); break;
+        case SI_PMAXUB: LANES(16, r.b[i] = a.b[i] > b.b[i] ? a.b[i] : b.b[i]); break;
+        case SI_PMINSW: LANES(8, r.sw[i] = a.sw[i] < b.sw[i] ? a.sw[i] : b.sw[i]); break;
+        case SI_PMAXSW: LANES(8, r.sw[i] = a.sw[i] > b.sw[i] ? a.sw[i] : b.sw[i]); break;
+        case SI_PMINSB: LANES(16, r.sb[i] = a.sb[i] < b.sb[i] ? a.sb[i] : b.sb[i]); break;
+        case SI_PMAXSB: LANES(16, r.sb[i] = a.sb[i] > b.sb[i] ? a.sb[i] : b.sb[i]); break;
+        case SI_PMINUW: LANES(8, r.w[i] = a.w[i] < b.w[i] ? a.w[i] : b.w[i]); break;
+        case SI_PMAXUW: LANES(8, r.w[i] = a.w[i] > b.w[i] ? a.w[i] : b.w[i]); break;
+        case SI_PMINSD: LANES(4, r.sd[i] = a.sd[i] < b.sd[i] ? a.sd[i] : b.sd[i]); break;
+        case SI_PMAXSD: LANES(4, r.sd[i] = a.sd[i] > b.sd[i] ? a.sd[i] : b.sd[i]); break;
+        case SI_PMINUD: LANES(4, r.d[i] = a.d[i] < b.d[i] ? a.d[i] : b.d[i]); break;
+        case SI_PMAXUD: LANES(4, r.d[i] = a.d[i] > b.d[i] ? a.d[i] : b.d[i]); break;
 
-        case V_PABSB: LANES(16, r.b[i] = (u8)iabs(b.sb[i])); break;
-        case V_PABSW: LANES(8, r.w[i] = (u16)iabs(b.sw[i])); break;
-        case V_PABSD: LANES(4, r.d[i] = b.sd[i] < 0 ? 0u - b.d[i] : b.d[i]); break;
-        case V_PSIGNB: LANES(16, r.b[i] = b.sb[i] < 0 ? (u8)(0 - a.b[i]) : b.sb[i] ? a.b[i] : 0); break;
-        case V_PSIGNW: LANES(8, r.w[i] = b.sw[i] < 0 ? (u16)(0 - a.w[i]) : b.sw[i] ? a.w[i] : 0); break;
-        case V_PSIGND: LANES(4, r.d[i] = b.sd[i] < 0 ? 0u - a.d[i] : b.sd[i] ? a.d[i] : 0); break;
+        case SI_PABSB: LANES(16, r.b[i] = (u8)iabs(b.sb[i])); break;
+        case SI_PABSW: LANES(8, r.w[i] = (u16)iabs(b.sw[i])); break;
+        case SI_PABSD: LANES(4, r.d[i] = b.sd[i] < 0 ? 0u - b.d[i] : b.d[i]); break;
+        case SI_PSIGNB: LANES(16, r.b[i] = b.sb[i] < 0 ? (u8)(0 - a.b[i]) : b.sb[i] ? a.b[i] : 0); break;
+        case SI_PSIGNW: LANES(8, r.w[i] = b.sw[i] < 0 ? (u16)(0 - a.w[i]) : b.sw[i] ? a.w[i] : 0); break;
+        case SI_PSIGND: LANES(4, r.d[i] = b.sd[i] < 0 ? 0u - a.d[i] : b.sd[i] ? a.d[i] : 0); break;
 
-        case V_PHADDW: LANES(4, { r.w[i] = (u16)(a.w[2 * i] + a.w[2 * i + 1]); r.w[4 + i] = (u16)(b.w[2 * i] + b.w[2 * i + 1]); }); break;
-        case V_PHADDD: LANES(2, { r.d[i] = a.d[2 * i] + a.d[2 * i + 1]; r.d[2 + i] = b.d[2 * i] + b.d[2 * i + 1]; }); break;
-        case V_PHADDSW:
+        case SI_PHADDW: LANES(4, { r.w[i] = (u16)(a.w[2 * i] + a.w[2 * i + 1]); r.w[4 + i] = (u16)(b.w[2 * i] + b.w[2 * i + 1]); }); break;
+        case SI_PHADDD: LANES(2, { r.d[i] = a.d[2 * i] + a.d[2 * i + 1]; r.d[2 + i] = b.d[2 * i] + b.d[2 * i + 1]; }); break;
+        case SI_PHADDSW:
             LANES(4, { r.w[i] = sat_i16(a.sw[2 * i] + a.sw[2 * i + 1]); r.w[4 + i] = sat_i16(b.sw[2 * i] + b.sw[2 * i + 1]); });
             break;
-        case V_PHSUBW: LANES(4, { r.w[i] = (u16)(a.w[2 * i] - a.w[2 * i + 1]); r.w[4 + i] = (u16)(b.w[2 * i] - b.w[2 * i + 1]); }); break;
-        case V_PHSUBD: LANES(2, { r.d[i] = a.d[2 * i] - a.d[2 * i + 1]; r.d[2 + i] = b.d[2 * i] - b.d[2 * i + 1]; }); break;
-        case V_PHSUBSW:
+        case SI_PHSUBW: LANES(4, { r.w[i] = (u16)(a.w[2 * i] - a.w[2 * i + 1]); r.w[4 + i] = (u16)(b.w[2 * i] - b.w[2 * i + 1]); }); break;
+        case SI_PHSUBD: LANES(2, { r.d[i] = a.d[2 * i] - a.d[2 * i + 1]; r.d[2 + i] = b.d[2 * i] - b.d[2 * i + 1]; }); break;
+        case SI_PHSUBSW:
             LANES(4, { r.w[i] = sat_i16(a.sw[2 * i] - a.sw[2 * i + 1]); r.w[4 + i] = sat_i16(b.sw[2 * i] - b.sw[2 * i + 1]); });
             break;
 
         // shifts: the count is the source's low quadword (xmm / m128) or the imm8 (placed in b.q[0] by the caller)
-        case V_PSLLW: LANES(8, r.w[i] = b.q[0] > 15 ? 0 : (u16)(a.w[i] << b.q[0])); break;
-        case V_PSLLD: LANES(4, r.d[i] = b.q[0] > 31 ? 0 : a.d[i] << b.q[0]); break;
-        case V_PSLLQ: LANES(2, r.q[i] = b.q[0] > 63 ? 0 : a.q[i] << b.q[0]); break;
-        case V_PSRLW: LANES(8, r.w[i] = b.q[0] > 15 ? 0 : (u16)(a.w[i] >> b.q[0])); break;
-        case V_PSRLD: LANES(4, r.d[i] = b.q[0] > 31 ? 0 : a.d[i] >> b.q[0]); break;
-        case V_PSRLQ: LANES(2, r.q[i] = b.q[0] > 63 ? 0 : a.q[i] >> b.q[0]); break;
-        case V_PSRAW: LANES(8, r.sw[i] = (i16)(a.sw[i] >> (b.q[0] > 15 ? 15 : b.q[0]))); break;
-        case V_PSRAD: LANES(4, r.sd[i] = a.sd[i] >> (b.q[0] > 31 ? 31 : b.q[0])); break;
-        case V_PSLLDQ: LANES(16, r.b[i] = (b.q[0] <= i) ? a.b[i - b.q[0]] : 0); break;
-        case V_PSRLDQ: LANES(16, r.b[i] = (b.q[0] < 16 && i + b.q[0] < 16) ? a.b[i + b.q[0]] : 0); break;
+        case SI_PSLLW: LANES(8, r.w[i] = b.q[0] > 15 ? 0 : (u16)(a.w[i] << b.q[0])); break;
+        case SI_PSLLD: LANES(4, r.d[i] = b.q[0] > 31 ? 0 : a.d[i] << b.q[0]); break;
+        case SI_PSLLQ: LANES(2, r.q[i] = b.q[0] > 63 ? 0 : a.q[i] << b.q[0]); break;
+        case SI_PSRLW: LANES(8, r.w[i] = b.q[0] > 15 ? 0 : (u16)(a.w[i] >> b.q[0])); break;
+        case SI_PSRLD: LANES(4, r.d[i] = b.q[0] > 31 ? 0 : a.d[i] >> b.q[0]); break;
+        case SI_PSRLQ: LANES(2, r.q[i] = b.q[0] > 63 ? 0 : a.q[i] >> b.q[0]); break;
+        case SI_PSRAW: LANES(8, r.sw[i] = (i16)(a.sw[i] >> (b.q[0] > 15 ? 15 : b.q[0]))); break;
+        case SI_PSRAD: LANES(4, r.sd[i] = a.sd[i] >> (b.q[0] > 31 ? 31 : b.q[0])); break;
+        case SI_PSLLDQ: LANES(16, r.b[i] = (b.q[0] <= i) ? a.b[i - b.q[0]] : 0); break;
+        case SI_PSRLDQ: LANES(16, r.b[i] = (b.q[0] < 16 && i + b.q[0] < 16) ? a.b[i + b.q[0]] : 0); break;
 
-        case V_PACKSSWB: LANES(8, { r.b[i] = sat_i8(a.sw[i]); r.b[8 + i] = sat_i8(b.sw[i]); }); break;
-        case V_PACKSSDW: LANES(4, { r.w[i] = sat_i16(a.sd[i]); r.w[4 + i] = sat_i16(b.sd[i]); }); break;
-        case V_PACKUSWB: LANES(8, { r.b[i] = sat_u8(a.sw[i]); r.b[8 + i] = sat_u8(b.sw[i]); }); break;
-        case V_PACKUSDW:
+        case SI_PACKSSWB: LANES(8, { r.b[i] = sat_i8(a.sw[i]); r.b[8 + i] = sat_i8(b.sw[i]); }); break;
+        case SI_PACKSSDW: LANES(4, { r.w[i] = sat_i16(a.sd[i]); r.w[4 + i] = sat_i16(b.sd[i]); }); break;
+        case SI_PACKUSWB: LANES(8, { r.b[i] = sat_u8(a.sw[i]); r.b[8 + i] = sat_u8(b.sw[i]); }); break;
+        case SI_PACKUSDW:
             LANES(4, {
                 r.w[i] = (u16)(a.sd[i] < 0 ? 0 : a.sd[i] > 65535 ? 65535 : a.sd[i]);
                 r.w[4 + i] = (u16)(b.sd[i] < 0 ? 0 : b.sd[i] > 65535 ? 65535 : b.sd[i]);
             });
             break;
 
-        case V_UNPCKLBW: LANES(8, { r.b[2 * i] = a.b[i]; r.b[2 * i + 1] = b.b[i]; }); break;
-        case V_UNPCKLWD: LANES(4, { r.w[2 * i] = a.w[i]; r.w[2 * i + 1] = b.w[i]; }); break;
-        case V_UNPCKLDQ: LANES(2, { r.d[2 * i] = a.d[i]; r.d[2 * i + 1] = b.d[i]; }); break;
-        case V_UNPCKLQDQ: r.q[0] = a.q[0]; r.q[1] = b.q[0]; break;
-        case V_UNPCKHBW: LANES(8, { r.b[2 * i] = a.b[8 + i]; r.b[2 * i + 1] = b.b[8 + i]; }); break;
-        case V_UNPCKHWD: LANES(4, { r.w[2 * i] = a.w[4 + i]; r.w[2 * i + 1] = b.w[4 + i]; }); break;
-        case V_UNPCKHDQ: LANES(2, { r.d[2 * i] = a.d[2 + i]; r.d[2 * i + 1] = b.d[2 + i]; }); break;
-        case V_UNPCKHQDQ: r.q[0] = a.q[1]; r.q[1] = b.q[1]; break;
+        case SI_UNPCKLBW: LANES(8, { r.b[2 * i] = a.b[i]; r.b[2 * i + 1] = b.b[i]; }); break;
+        case SI_UNPCKLWD: LANES(4, { r.w[2 * i] = a.w[i]; r.w[2 * i + 1] = b.w[i]; }); break;
+        case SI_UNPCKLDQ: LANES(2, { r.d[2 * i] = a.d[i]; r.d[2 * i + 1] = b.d[i]; }); break;
+        case SI_UNPCKLQDQ: r.q[0] = a.q[0]; r.q[1] = b.q[0]; break;
+        case SI_UNPCKHBW: LANES(8, { r.b[2 * i] = a.b[8 + i]; r.b[2 * i + 1] = b.b[8 + i]; }); break;
+        case SI_UNPCKHWD: LANES(4, { r.w[2 * i] = a.w[4 + i]; r.w[2 * i + 1] = b.w[4 + i]; }); break;
+        case SI_UNPCKHDQ: LANES(2, { r.d[2 * i] = a.d[2 + i]; r.d[2 * i + 1] = b.d[2 + i]; }); break;
+        case SI_UNPCKHQDQ: r.q[0] = a.q[1]; r.q[1] = b.q[1]; break;
 
-        case V_PSHUFD: LANES(4, r.d[i] = b.d[(imm >> (2 * i)) & 3]); break;
-        case V_PSHUFHW: r.q[0] = b.q[0]; LANES(4, r.w[4 + i] = b.w[4 + ((imm >> (2 * i)) & 3)]); break;
-        case V_PSHUFLW: r.q[1] = b.q[1]; LANES(4, r.w[i] = b.w[(imm >> (2 * i)) & 3]); break;
-        case V_PSHUFB: LANES(16, r.b[i] = (b.b[i] & 0x80) ? 0 : a.b[b.b[i] & 15]); break;
-        case V_PALIGNR: {
+        case SI_PSHUFD: LANES(4, r.d[i] = b.d[(imm >> (2 * i)) & 3]); break;
+        case SI_PSHUFHW: r.q[0] = b.q[0]; LANES(4, r.w[4 + i] = b.w[4 + ((imm >> (2 * i)) & 3)]); break;
+        case SI_PSHUFLW: r.q[1] = b.q[1]; LANES(4, r.w[i] = b.w[(imm >> (2 * i)) & 3]); break;
+        case SI_PSHUFB: LANES(16, r.b[i] = (b.b[i] & 0x80) ? 0 : a.b[b.b[i] & 15]); break;
+        case SI_PALIGNR: {
             u8 t[32];
             memcpy(t, b.b, 16);
             memcpy(t + 16, a.b, 16);
             LANES(16, r.b[i] = i + imm < 32 ? t[i + imm] : 0);
             break;
         }
-        case V_SHUFPS:
+        case SI_SHUFPS:
             r.d[0] = a.d[imm & 3];
             r.d[1] = a.d[(imm >> 2) & 3];
             r.d[2] = b.d[(imm >> 4) & 3];
             r.d[3] = b.d[(imm >> 6) & 3];
             break;
-        case V_SHUFPD: r.q[0] = a.q[imm & 1]; r.q[1] = b.q[(imm >> 1) & 1]; break;
+        case SI_SHUFPD: r.q[0] = a.q[imm & 1]; r.q[1] = b.q[(imm >> 1) & 1]; break;
 
-        case V_BLENDPS: LANES(4, r.d[i] = ((imm >> i) & 1) ? b.d[i] : a.d[i]); break;
-        case V_BLENDPD: LANES(2, r.q[i] = ((imm >> i) & 1) ? b.q[i] : a.q[i]); break;
-        case V_PBLENDW: LANES(8, r.w[i] = ((imm >> i) & 1) ? b.w[i] : a.w[i]); break;
-        case V_BLENDVPS: LANES(4, r.d[i] = (x0.d[i] >> 31) ? b.d[i] : a.d[i]); break;
-        case V_BLENDVPD: LANES(2, r.q[i] = (x0.q[i] >> 63) ? b.q[i] : a.q[i]); break;
-        case V_PBLENDVB: LANES(16, r.b[i] = (x0.b[i] & 0x80) ? b.b[i] : a.b[i]); break;
+        case SI_BLENDPS: LANES(4, r.d[i] = ((imm >> i) & 1) ? b.d[i] : a.d[i]); break;
+        case SI_BLENDPD: LANES(2, r.q[i] = ((imm >> i) & 1) ? b.q[i] : a.q[i]); break;
+        case SI_PBLENDW: LANES(8, r.w[i] = ((imm >> i) & 1) ? b.w[i] : a.w[i]); break;
+        case SI_BLENDVPS: LANES(4, r.d[i] = (x0.d[i] >> 31) ? b.d[i] : a.d[i]); break;
+        case SI_BLENDVPD: LANES(2, r.q[i] = (x0.q[i] >> 63) ? b.q[i] : a.q[i]); break;
+        case SI_PBLENDVB: LANES(16, r.b[i] = (x0.b[i] & 0x80) ? b.b[i] : a.b[i]); break;
 
-        case V_PMOVSXBW: LANES(8, r.sw[i] = b.sb[i]); break;
-        case V_PMOVSXBD: LANES(4, r.sd[i] = b.sb[i]); break;
-        case V_PMOVSXBQ: LANES(2, r.sq[i] = b.sb[i]); break;
-        case V_PMOVSXWD: LANES(4, r.sd[i] = b.sw[i]); break;
-        case V_PMOVSXWQ: LANES(2, r.sq[i] = b.sw[i]); break;
-        case V_PMOVSXDQ: LANES(2, r.sq[i] = b.sd[i]); break;
-        case V_PMOVZXBW: LANES(8, r.w[i] = b.b[i]); break;
-        case V_PMOVZXBD: LANES(4, r.d[i] = b.b[i]); break;
-        case V_PMOVZXBQ: LANES(2, r.q[i] = b.b[i]); break;
-        case V_PMOVZXWD: LANES(4, r.d[i] = b.w[i]); break;
-        case V_PMOVZXWQ: LANES(2, r.q[i] = b.w[i]); break;
-        case V_PMOVZXDQ: LANES(2, r.q[i] = b.d[i]); break;
+        case SI_PMOVSXBW: LANES(8, r.sw[i] = b.sb[i]); break;
+        case SI_PMOVSXBD: LANES(4, r.sd[i] = b.sb[i]); break;
+        case SI_PMOVSXBQ: LANES(2, r.sq[i] = b.sb[i]); break;
+        case SI_PMOVSXWD: LANES(4, r.sd[i] = b.sw[i]); break;
+        case SI_PMOVSXWQ: LANES(2, r.sq[i] = b.sw[i]); break;
+        case SI_PMOVSXDQ: LANES(2, r.sq[i] = b.sd[i]); break;
+        case SI_PMOVZXBW: LANES(8, r.w[i] = b.b[i]); break;
+        case SI_PMOVZXBD: LANES(4, r.d[i] = b.b[i]); break;
+        case SI_PMOVZXBQ: LANES(2, r.q[i] = b.b[i]); break;
+        case SI_PMOVZXWD: LANES(4, r.d[i] = b.w[i]); break;
+        case SI_PMOVZXWQ: LANES(2, r.q[i] = b.w[i]); break;
+        case SI_PMOVZXDQ: LANES(2, r.q[i] = b.d[i]); break;
 
-        case V_PHMINPOSUW: {
+        case SI_PHMINPOSUW: {
             u32 m = 0;
             for (u32 i = 1; i < 8; ++i)
                 if (b.w[i] < b.w[m]) m = i;
@@ -214,7 +195,7 @@ void compute(u32 kind, const EmuXmm& a, const EmuXmm& b, u32 imm, const EmuXmm& 
             r.w[1] = (u16)m;
             break;
         }
-        case V_MPSADBW: {
+        case SI_MPSADBW: {
             const u32 so = (imm & 3) * 4, d0 = ((imm >> 2) & 1) * 4;
             LANES(8, {
                 u32 s = 0;
@@ -223,8 +204,8 @@ void compute(u32 kind, const EmuXmm& a, const EmuXmm& b, u32 imm, const EmuXmm& 
             });
             break;
         }
-        case V_PCLMULQDQ: clmul(a.q[imm & 1], b.q[(imm >> 4) & 1], &r.q[0], &r.q[1]); break;
-        case V_INSERTPS: {
+        case SI_PCLMULQDQ: clmul(a.q[imm & 1], b.q[(imm >> 4) & 1], &r.q[0], &r.q[1]); break;
+        case SI_INSERTPS: {
             r = a;
             r.d[(imm >> 4) & 3] = src_mem ? b.d[0] : b.d[(imm >> 6) & 3];
             LANES(4, if ((imm >> i) & 1) r.d[i] = 0);
@@ -233,6 +214,8 @@ void compute(u32 kind, const EmuXmm& a, const EmuXmm& b, u32 imm, const EmuXmm& 
         default: r = a; break;
     }
 }
+
+namespace {
 
 // dst (xmm) = f(dst, src [, imm]); shifts by imm8 take the count from the immediate.
 u32 op_vec(Emu* e, const EmuInsn* in) {
@@ -246,7 +229,7 @@ u32 op_vec(Emu* e, const EmuInsn* in) {
         SSE_RD(s, b);
     }
     const EmuXmm x0 = e->cpu.xmm[0];
-    compute(in->aux, *d, b, emu_sse_imm(in), x0, s->kind == EMU_OPK_MEM, r);
+    emu_sse_int_lane(in->aux, *d, b, emu_sse_imm(in), x0, s->kind == EMU_OPK_MEM, r);
     *d = r;
     return EMU_EX_NEXT;
 }
@@ -288,7 +271,7 @@ u32 op_pextr(Emu* e, const EmuInsn* in) {
     return EMU_EX_NEXT;
 }
 
-#define VROW(mn, kind) { ZYDIS_MNEMONIC_##mn, op_vec, V_##kind }
+#define VROW(mn, kind) { ZYDIS_MNEMONIC_##mn, op_vec, SI_##kind }
 
 const EmuOpRow s_sse_int_rows[] = {
     VROW(PAND, AND), VROW(PANDN, ANDN), VROW(POR, OR), VROW(PXOR, XOR),

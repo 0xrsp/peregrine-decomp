@@ -133,16 +133,17 @@ TEST(test_emu_win_boot_vs_host, "emu: win bring-up structures vs the host kernel
     CHECK(gv<u32>(e, k + WIN_KUSD_RESERVED3) == hv<u32>(hk, WIN_KUSD_RESERVED3));
     CHECK(gv<u32>(e, k + WIN_KUSD_SYSTEM_CALL) == hv<u32>(hk, WIN_KUSD_SYSTEM_CALL));
     CHECK(gv<u32>(e, k + WIN_KUSD_ACTIVE_PROCESSORS) == 1 && gv<u8>(e, k + WIN_KUSD_ACTIVE_GROUPS) == 1);
-    CHECK(gv<u64>(e, k + WIN_KUSD_XSTATE) == 0);                                 // XState disabled
+    CHECK(gv<u64>(e, k + WIN_KUSD_XSTATE) == 7);                                 // default v3 model: x87 | SSE | AVX
     wchar_t root[16] = {};
     emu_mem_peek(&e->mem, k + WIN_KUSD_NT_SYSTEM_ROOT, root, sizeof(root) - 2);
     CHECK(!wcscmp(root, L"C:\\Windows"));
     // KUSER_SHARED_DATA is read-only for the guest.
     u32 v = 0;
     CHECK(!emu_mem_access_slow(&e->mem, k, &v, 4, EMU_ACC_WRITE) && emu_mem_access_slow(&e->mem, k, &v, 4, EMU_ACC_READ));
-    // Feature flags we report are a subset of what we emulate: no AVX / XSAVE.
-    CHECK(gv<u8>(e, k + WIN_KUSD_PROCESSOR_FEATURES + 10) == 1 && gv<u8>(e, k + WIN_KUSD_PROCESSOR_FEATURES + 17) == 0);
-    CHECK(gv<u8>(e, k + WIN_KUSD_PROCESSOR_FEATURES + 39) == 0);
+    // Feature flags match the default v3 model: XSAVE, AVX, AVX2 enabled; AVX-512F off.
+    CHECK(gv<u8>(e, k + WIN_KUSD_PROCESSOR_FEATURES + 10) == 1 && gv<u8>(e, k + WIN_KUSD_PROCESSOR_FEATURES + 17) == 1);
+    CHECK(gv<u8>(e, k + WIN_KUSD_PROCESSOR_FEATURES + 39) == 1 && gv<u8>(e, k + WIN_KUSD_PROCESSOR_FEATURES + 40) == 1);
+    CHECK(gv<u8>(e, k + WIN_KUSD_PROCESSOR_FEATURES + 41) == 0);
 
     // PEB: constants the kernel writes for every process.
     const u8* hp = host_peb();
@@ -335,8 +336,9 @@ TEST(test_emu_win_exceptions, "emu: win exception delivery + NtContinue + stack 
     CHECK(ud2 > CODE && ud2 < CODE + 20 && gv<u16>(e, ud2) == 0x0B0F);
     CHECK(gv<u64>(e, rsp + WIN_CTX_RIP) == ud2 && gv<u64>(e, rsp + WIN_CTX_RAX + 8 * EMU_RBX) == 0x1122334455667788ull);
     CHECK(gv<u64>(e, rsp + WIN_CTX_RAX + 8 * EMU_RSP) == rsp0);
-    CHECK(gv<u32>(e, rsp + WIN_CTX_FLAGS) == (WIN_CONTEXT_FULL | WIN_CONTEXT_SEGMENTS));
-    CHECK(gv<i32>(e, rsp + WIN_CTX_SIZE) == -(i32)WIN_CTX_SIZE && gv<u32>(e, rsp + WIN_CTX_SIZE + 4) == 0x4F0);
+    CHECK(gv<u32>(e, rsp + WIN_CTX_FLAGS) == (WIN_CONTEXT_FULL | WIN_CONTEXT_SEGMENTS | WIN_CONTEXT_XSTATE));
+    CHECK(gv<i32>(e, rsp + WIN_CTX_SIZE) == -(i32)WIN_CTX_SIZE && gv<u32>(e, rsp + WIN_CTX_SIZE + 4) == 0x700);
+    CHECK(gv<i32>(e, rsp + WIN_CTX_SIZE + 16) == 0xF0 && gv<u32>(e, rsp + WIN_CTX_SIZE + 20) == 0x140);
     CHECK(gv<u64>(e, rsp + 0x590) == ud2 && gv<u64>(e, rsp + 0x590 + 0x18) == rsp0);
     CHECK(b->exceptions == 1 && b->last_exception_code == WIN_EXC_ILLEGAL_INSTRUCTION);
 

@@ -3,7 +3,10 @@
 // unmasked exceptions as #XM records).
 #include "emu_diff.h"
 #include "test.h"
+#include "arch/asm.h"
 #include "emu/emu.h"
+#include <nmmintrin.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace {
@@ -163,6 +166,277 @@ const EdForm s_sse_forms[] = {
     { "db 0x66, 0x48, 0x0F, 0x3A, 0x60, 0xCA, 0x45" },     // pcmpestrm, REX.W
 };
 
+// ---- machine for unit tests ----
+
+constexpr u64 CODE = 0x10000, DATA = 0x20000;
+
+bool sse_machine(Emu* e) {
+    if (!emu_init(e, nullptr)) return false;
+    if (emu_mem_map(&e->mem, CODE, 0x1000, EMU_PROT_RX) != EMU_MEM_OK) return false;
+    return emu_mem_map(&e->mem, DATA, 0x2000, EMU_PROT_RW) == EMU_MEM_OK;
+}
+
+// Places one instruction at CODE and executes it.
+u8 sse_step(Emu* e, const u8* code, u32 len) {
+    emu_mem_poke(&e->mem, CODE, code, len);
+    e->cpu.rip = CODE;
+    return emu_step(e);
+}
+
+u8 sse_step_asm(Emu* e, const char* text) {
+    u8 buf[16];
+    char err[128];
+    const u32 n = asm_one(ARCH_X64, CODE, text, buf, sizeof(buf), err, sizeof(err));
+    if (!n) {
+        printf("  asm '%s': %s\n", text, err);
+        return EMU_STOP_ERROR;
+    }
+    return sse_step(e, buf, n);
+}
+
+// ---- pcmpXstrX against the host with structured strings (random xmm data rarely holds zeros or matches) ----
+
+struct StrRes {
+    u32 istri, estri;
+    u32 iflags, eflags;     // C Z S O as EMU_CF EMU_ZF EMU_SF EMU_OF
+    __m128i istrm, estrm;
+};
+
+template <int I>
+void host_str(__m128i a, __m128i b, int la, int lb, StrRes* r) {
+    r->istri = (u32)_mm_cmpistri(a, b, I);
+    r->iflags = (_mm_cmpistrc(a, b, I) ? (u32)EMU_CF : 0) | (_mm_cmpistrz(a, b, I) ? (u32)EMU_ZF : 0) |
+                (_mm_cmpistrs(a, b, I) ? (u32)EMU_SF : 0) | (_mm_cmpistro(a, b, I) ? (u32)EMU_OF : 0);
+    r->istrm = _mm_cmpistrm(a, b, I);
+    r->estri = (u32)_mm_cmpestri(a, la, b, lb, I);
+    r->eflags = (_mm_cmpestrc(a, la, b, lb, I) ? (u32)EMU_CF : 0) | (_mm_cmpestrz(a, la, b, lb, I) ? (u32)EMU_ZF : 0) |
+                (_mm_cmpestrs(a, la, b, lb, I) ? (u32)EMU_SF : 0) | (_mm_cmpestro(a, la, b, lb, I) ? (u32)EMU_OF : 0);
+    r->estrm = _mm_cmpestrm(a, la, b, lb, I);
+}
+
+typedef void (*HostStrFn)(__m128i, __m128i, int, int, StrRes*);
+#define HS4(n) host_str<n>, host_str<n + 1>, host_str<n + 2>, host_str<n + 3>
+#define HS16(n) HS4(n), HS4(n + 4), HS4(n + 8), HS4(n + 12)
+const HostStrFn s_host_str[128] = { HS16(0), HS16(16), HS16(32), HS16(48), HS16(64), HS16(80), HS16(96), HS16(112) };
+
+struct StrRng {
+    u64 s;
+    u32 next() {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        return (u32)(s >> 16);
+    }
+};
+
+// Elements from a small alphabet (zeros, letters, sign boundaries), sometimes with a's prefix copied into b.
+void str_inputs(StrRng* r, bool words, EmuXmm* a, EmuXmm* b) {
+    static const u8 bytes[] = { 0, 1, 'a', 'b', 'c', 'z', 0x7F, 0x80, 0xFF, 'a', 'b' };
+    static const u16 wordv[] = { 0, 1, 'a', 'b', 0x7FFF, 0x8000, 0xFFFF, 0x161, 'a', 'b' };
+    EmuXmm* v[2] = { a, b };
+    for (u32 k = 0; k < 2; ++k) {
+        const u32 zero_odds = 4 + r->next() % 28;
+        for (u32 i = 0; i < (words ? 8u : 16u); ++i) {
+            const u32 x = r->next();
+            if (words) v[k]->w[i] = (x % zero_odds == 0) ? 0 : wordv[1 + x / 64 % (ARRAY_COUNT(wordv) - 1)];
+            else v[k]->b[i] = (x % zero_odds == 0) ? 0 : bytes[1 + x / 64 % (ARRAY_COUNT(bytes) - 1)];
+        }
+    }
+    if (r->next() % 3 == 0) {
+        const u32 off = r->next() % 16, len = 1 + r->next() % 6;
+        for (u32 i = 0; i < len && off + i < 16; ++i) b->b[off + i] = a->b[i];
+    }
+}
+
+int str_len(StrRng* r) {
+    const u32 x = r->next();
+    switch (x % 8) {
+        case 0: return (int)(x >> 8);                   // large: saturates
+        case 1: return -(int)(r->next() % 24);
+        case 2: return (int)0x80000000u;
+        default: return (int)(r->next() % 20);
+    }
+}
+
+u64 xmm_lo(__m128i v) {
+    u64 q[2];
+    memcpy(q, &v, 16);
+    return q[0];
+}
+
 }  // namespace
 
 EMU_DIFF_REGISTER(s_sse_forms);
+
+TEST(test_emu_sse_pcmpstr, "emu: pcmpXstrX vs host (all imm8 modes, structured strings)") {
+    Emu e;
+    CHECK(sse_machine(&e));
+    StrRng rng = { 0x5EED1234ABCDull };
+    u32 bad = 0;
+    for (u32 imm = 0; imm < 128; ++imm) {
+        // pcmpistri / pcmpistrm / pcmpestri / pcmpestrm xmm1, xmm2, imm
+        const u8 ops[4] = { 0x63, 0x62, 0x61, 0x60 };
+        for (u32 it = 0; it < 150; ++it) {
+            EmuXmm a = {}, b = {};
+            str_inputs(&rng, (imm & 1) != 0, &a, &b);
+            const int la = str_len(&rng), lb = str_len(&rng);
+            __m128i ha, hb;
+            memcpy(&ha, &a, 16);
+            memcpy(&hb, &b, 16);
+            StrRes want;
+            s_host_str[imm](ha, hb, la, lb, &want);
+            for (u32 k = 0; k < 4; ++k) {
+                const u8 code[6] = { 0x66, 0x0F, 0x3A, ops[k], 0xCA, (u8)imm };
+                emu_cpu_reset(&e.cpu);
+                e.cpu.xmm[1] = a;
+                e.cpu.xmm[2] = b;
+                e.cpu.gpr[EMU_RAX] = (u64)(i64)la;              // 32-bit forms read eax / edx only
+                e.cpu.gpr[EMU_RDX] = (u64)(u32)lb | 0xDEAD00000000ull;
+                e.cpu.gpr[EMU_RCX] = ~0ull;
+                if (sse_step(&e, code, sizeof(code)) != EMU_STOP_INSN_LIMIT) {
+                    CHECKF(false, "pcmpstr %02X imm %02X: %s", ops[k], imm, e.stop.msg);
+                    ++bad;
+                    continue;
+                }
+                const bool expl = k >= 2, mask = (k & 1) != 0;
+                const u32 flags = (u32)(e.cpu.rflags & (EMU_CF | EMU_ZF | EMU_SF | EMU_OF | EMU_AF | EMU_PF));
+                const u32 wflags = expl ? want.eflags : want.iflags;
+                bool ok = flags == wflags;
+                if (mask) {
+                    const __m128i wm = expl ? want.estrm : want.istrm;
+                    ok = ok && !memcmp(&wm, &e.cpu.xmm[0], 16);
+                } else {
+                    ok = ok && e.cpu.gpr[EMU_RCX] == (expl ? want.estri : want.istri);
+                }
+                if (!ok && bad < 8) {
+                    const __m128i wm = expl ? want.estrm : want.istrm;
+                    CHECKF(false,
+                           "pcmpstr %02X imm %02X la %d lb %d a %016llX%016llX b %016llX%016llX: rcx %llX flags %X xmm0 %llX, "
+                           "host idx %X flags %X mask %llX",
+                           ops[k], imm, la, lb, (unsigned long long)a.q[1], (unsigned long long)a.q[0],
+                           (unsigned long long)b.q[1], (unsigned long long)b.q[0], (unsigned long long)e.cpu.gpr[EMU_RCX],
+                           flags, (unsigned long long)e.cpu.xmm[0].q[0], expl ? want.estri : want.istri, wflags,
+                           (unsigned long long)xmm_lo(wm));
+                }
+                if (!ok) ++bad;
+            }
+        }
+    }
+    CHECKF(bad == 0, "pcmpstr: %u mismatches", bad);
+    emu_free(&e);
+}
+
+TEST(test_emu_sse_fxsave, "emu: fxsave / fxrstor") {
+    Emu e;
+    CHECK(sse_machine(&e));
+    u8 fill[0x2000];
+    memset(fill, 0xAB, sizeof(fill));
+    emu_mem_poke(&e.mem, DATA, fill, sizeof(fill));
+    for (u32 i = 0; i < 16; ++i)
+        for (u32 j = 0; j < 16; ++j) e.cpu.xmm[i].b[j] = (u8)(i * 16 + j);
+    e.cpu.mxcsr = 0x3F80 | 0x21;
+    e.cpu.fcw = 0x027F;
+    e.cpu.fsw = 0x1234;
+    e.cpu.ftw = 0x81;
+    for (u32 j = 0; j < 10; ++j) e.cpu.st[3][j] = (u8)(0xC0 + j);
+    e.cpu.gpr[EMU_RBX] = DATA + 0x100;
+    CHECK(sse_step_asm(&e, "fxsave64 [rbx]") == EMU_STOP_INSN_LIMIT);
+    u8 a[512];
+    emu_mem_peek(&e.mem, DATA + 0x100, a, sizeof(a));
+    u16 w;
+    u32 d;
+    memcpy(&w, a + 0, 2);
+    CHECK(w == 0x027F);
+    memcpy(&w, a + 2, 2);
+    CHECK(w == 0x1234);
+    CHECK(a[4] == 0x81);
+    memcpy(&d, a + 24, 4);
+    CHECK(d == 0x3FA1);
+    memcpy(&d, a + 28, 4);
+    CHECK(d == 0xFFFF);                                 // MXCSR_MASK
+    CHECK(a[32 + 3 * 16] == 0xC0 && a[32 + 3 * 16 + 9] == 0xC9 && a[32 + 3 * 16 + 10] == 0);
+    CHECK(!memcmp(a + 160, e.cpu.xmm, 256));
+    CHECK(a[416] == 0xAB && a[511] == 0xAB);           // reserved / software area untouched
+
+    // restore a modified image
+    a[160 + 5 * 16] = 0x55;
+    d = 0x1F80 | 0x6000;
+    memcpy(a + 24, &d, 4);
+    w = 0x037F;
+    memcpy(a + 0, &w, 2);
+    emu_mem_poke(&e.mem, DATA + 0x100, a, sizeof(a));
+    memset(e.cpu.xmm, 0, sizeof(e.cpu.xmm));
+    CHECK(sse_step_asm(&e, "fxrstor64 [rbx]") == EMU_STOP_INSN_LIMIT);
+    CHECK(e.cpu.mxcsr == 0x7F80 && e.cpu.fcw == 0x037F && e.cpu.ftw == 0x81);
+    CHECK(e.cpu.xmm[5].b[0] == 0x55 && e.cpu.xmm[5].b[1] == 0x51 && e.cpu.xmm[15].b[15] == 0xFF);
+    CHECK(e.cpu.st[3][9] == 0xC9);
+
+    // 32-bit format: FIP / FDP as 32-bit offsets with the selectors beside them
+    e.cpu.fip = 0x1122334455667788ull;
+    CHECK(sse_step_asm(&e, "fxsave [rbx]") == EMU_STOP_INSN_LIMIT);
+    emu_mem_peek(&e.mem, DATA + 0x100, a, 32);
+    memcpy(&d, a + 8, 4);
+    CHECK(d == 0x55667788);
+    memcpy(&w, a + 12, 2);
+    CHECK(w == e.cpu.seg[EMU_CS]);
+
+    // misaligned: #GP, nothing written
+    e.cpu.gpr[EMU_RBX] = DATA + 0x408;
+    CHECK(sse_step_asm(&e, "fxsave64 [rbx]") == EMU_STOP_EXCEPTION);
+    CHECK(e.stop.exc.vector == EMU_EXC_GP && e.cpu.rip == CODE);
+    CHECK(sse_step_asm(&e, "fxrstor64 [rbx]") == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_GP);
+
+    // reserved MXCSR bits in the image: #GP, state unchanged
+    e.cpu.gpr[EMU_RBX] = DATA + 0x100;
+    d = 0x10000;
+    emu_mem_poke(&e.mem, DATA + 0x100 + 24, &d, 4);
+    const u32 mx = e.cpu.mxcsr;
+    CHECK(sse_step_asm(&e, "fxrstor64 [rbx]") == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_GP);
+    CHECK(e.cpu.mxcsr == mx && e.cpu.xmm[5].b[0] == 0x55);
+
+    // area running into an unmapped page: #PF (write), nothing written to the mapped part
+    e.cpu.gpr[EMU_RBX] = DATA + 0x2000 - 0x100;
+    memset(a, 0xAB, sizeof(a));
+    emu_mem_poke(&e.mem, DATA + 0x2000 - 0x100, a, 0x100);
+    CHECK(sse_step_asm(&e, "fxsave64 [rbx]") == EMU_STOP_EXCEPTION);
+    CHECK(e.stop.exc.vector == EMU_EXC_PF && e.stop.exc.access == EMU_ACC_WRITE && e.stop.exc.va == DATA + 0x2000);
+    emu_mem_peek(&e.mem, DATA + 0x2000 - 0x100, a, 0x100);
+    CHECK(a[0] == 0xAB && a[0xFF] == 0xAB);
+    emu_free(&e);
+}
+
+TEST(test_emu_sse_misc, "emu: SSE unit checks") {
+    Emu e;
+    CHECK(sse_machine(&e));
+    const u32 host_csr = _mm_getcsr();
+    // unmasked exception: #XM with the flags, destination unchanged (divide by zero, masks cleared for ZE)
+    e.cpu.mxcsr = 0x1F80 & ~0x200u;
+    e.cpu.xmm[1].f[0] = 1.0f;
+    e.cpu.xmm[2].f[0] = 0.0f;
+    CHECK(sse_step_asm(&e, "divss xmm1, xmm2") == EMU_STOP_EXCEPTION);
+    CHECK(e.stop.exc.vector == EMU_EXC_XM && (e.stop.exc.code & 0x04) && (e.cpu.mxcsr & 0x04));
+    CHECK(e.cpu.xmm[1].f[0] == 1.0f && e.cpu.rip == CODE);
+    // the host MXCSR survives guest rounding modes / unmasked faults
+    CHECK(_mm_getcsr() == host_csr);
+    // masked: inf, ZE flag
+    e.cpu.mxcsr = 0x1F80;
+    CHECK(sse_step_asm(&e, "divss xmm1, xmm2") == EMU_STOP_INSN_LIMIT);
+    CHECK(e.cpu.xmm[1].d[0] == 0x7F800000u && e.cpu.mxcsr == 0x1F84);
+    // round toward zero through the guest MXCSR
+    e.cpu.mxcsr = 0x7F80;
+    e.cpu.xmm[1].f[0] = 1.0f;
+    e.cpu.xmm[2].f[0] = 3.0f;
+    CHECK(sse_step_asm(&e, "divss xmm1, xmm2") == EMU_STOP_INSN_LIMIT);
+    CHECK(e.cpu.xmm[1].d[0] == 0x3EAAAAAAu && (e.cpu.mxcsr & 0x20));
+    CHECK(_mm_getcsr() == host_csr);
+    // movaps from a misaligned address: #GP before the page fault
+    e.cpu.gpr[EMU_RBX] = 0x7000008;
+    CHECK(sse_step_asm(&e, "movaps xmm0, [rbx]") == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_GP);
+    e.cpu.gpr[EMU_RBX] = 0x7000000;
+    CHECK(sse_step_asm(&e, "movaps xmm0, [rbx]") == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_PF);
+    // MMX register forms are not modeled: unimplemented, not misexecuted
+    CHECK(sse_step_asm(&e, "paddb mm0, mm1") == EMU_STOP_UNIMPLEMENTED);
+    // emms exists (no MMX state to clear but the tag word)
+    CHECK(sse_step_asm(&e, "emms") == EMU_STOP_INSN_LIMIT);
+    emu_free(&e);
+}

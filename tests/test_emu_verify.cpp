@@ -989,3 +989,92 @@ u32 run_emu_coverage(const char* dll_dir) {
     if (g_verbose) cov_print(vex_rows, 2048, false);
     return n;
 }
+
+// ---- interpreter speed on compiled code (function mode) ----
+
+namespace {
+
+struct SpeedRow {
+    const char* fn;
+    u32 argc;
+    u64 args[3];            // args[0] = 0: a buffer of args[1] bytes
+};
+
+// Calls fn of the fixture `exe` `reps` times and prints M instructions/s. Returns the rate (0 on failure).
+f64 speed_run(const char* exe, const SpeedRow* row, u32 reps, u64 want) {
+    char path[512], map_path[512], err[256] = "";
+    fixture_path(exe, path, sizeof(path));
+    snprintf(map_path, sizeof(map_path), "%s", path);
+    char* dot = strrchr(map_path, '.');
+    if (dot) snprintf(dot, 5, ".map");
+    MapFile mf = {};
+    if (!map_load(&mf, map_path)) {
+        CHECKF(false, "%s: no map", map_path);
+        return 0;
+    }
+    const Rva rva = map_find(&mf, row->fn);
+    map_free(&mf);
+    wchar_t wpath[1024];
+    wide_from_utf8(wpath, 1024, path);
+    LoadOptions lo = {};
+    lo.no_debug_info = true;
+    Program p = {};
+    if (rva == RVA_NONE || !program_open(&p, wpath, err, sizeof(err), &lo)) {
+        CHECKF(false, "%s %s: %s", exe, row->fn, err);
+        return 0;
+    }
+    Emu e;
+    EmuConfig cfg = {};
+    cfg.max_insns = 2000000000ull;
+    cfg.time_ms = 60000;
+    f64 rate = 0;
+    EmuFunc f;
+    if (emu_init(&e, &cfg) && emu_func_init(&f, &e, &p.img, 0, err, sizeof(err))) {
+        EmuCallArgs a = {};
+        a.argc = row->argc;
+        memcpy(a.args, row->args, sizeof(row->args));
+        if (!row->args[0]) {
+            a.args[0] = emu_func_alloc(&f, row->args[1], EMU_PROT_RW);
+            for (u64 i = 0; i < row->args[1]; i += 8) {
+                const u64 v = i * 0x9E3779B97F4A7C15ull;
+                emu_mem_poke(&e.mem, a.args[0] + i, &v, 8);
+            }
+        }
+        LARGE_INTEGER fq, t0, t1;
+        QueryPerformanceFrequency(&fq);
+        u64 insns = 0;
+        EmuCallResult r = {};
+        QueryPerformanceCounter(&t0);
+        for (u32 i = 0; i < reps; ++i) {
+            emu_func_call(&f, f.base + rva, &a, &r);
+            insns += r.insns;
+            if (r.stop != EMU_STOP_RETURNED) break;
+        }
+        QueryPerformanceCounter(&t1);
+        CHECKF(r.stop == EMU_STOP_RETURNED && (want == ~0ull || (u32)r.ret == (u32)want), "%s %s: stop %s ret %llX (%s)", exe,
+               row->fn, emu_stop_name(r.stop), (unsigned long long)r.ret, e.stop.msg);
+        const f64 s = (f64)(t1.QuadPart - t0.QuadPart) / (f64)fq.QuadPart;
+        rate = (f64)insns / s / 1e6;
+        printf("  %-20s %-10s %10llu instructions in %5.0f ms: %5.0f M instructions/s\n", exe, row->fn,
+               (unsigned long long)insns, s * 1000, rate);
+        emu_func_free(&f);
+    } else {
+        CHECKF(false, "emu_func_init: %s", err);
+    }
+    emu_free(&e);
+    program_close(&p);
+    return rate;
+}
+
+}  // namespace
+
+TEST(test_emu_verify_speed, "emu-verify: interpreter speed on compiled code") {
+    const SpeedRow crc = { "crc32_buf", 2, { 0, 256 * 1024, 0 } };
+    const SpeedRow fib = { "fib", 1, { 24, 0, 0 } };
+    const SpeedRow xr = { "xor_buf", 3, { 0, 1024 * 1024, 0x5A } };
+    speed_run("emu_func_x64_o2.exe", &crc, 4, ~0ull);
+    speed_run("emu_func_x64_od.exe", &crc, 2, ~0ull);
+    speed_run("emu_func_x64_o2.exe", &fib, 4, 46368);
+    speed_run("emu_func_x64_od.exe", &fib, 2, 46368);
+    speed_run("emu_func_x64_o2.exe", &xr, 4, ~0ull);
+}

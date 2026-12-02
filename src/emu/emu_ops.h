@@ -58,6 +58,8 @@ struct EmuOpAutoReg {
 
 // The row for a decoded instruction, or null (unimplemented).
 const EmuOpRow* emu_ops_lookup(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand* zo);
+// A handler specialized for the decoded operand form of a catch-all row (ops_fast.cpp), or null: same semantics.
+EmuOpFn emu_fast_pick(const EmuInsn* in);
 
 // ---- values ----
 

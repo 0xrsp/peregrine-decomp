@@ -89,10 +89,12 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
     e->stop_pending = 0;
     e->run_limit = limit;
     u32 blocks = 0;
+    u64 branch_sp = 0, branch_cx = 0;
     for (;;) {
         if (skip == e->cpu.rip) e->resume_va = skip;    // stopping mid rep op / after a hook: don't re-fire on resume
         if (e->stop_pending) return finish(e, e->stop.reason);
-        if (e->stop_request.exchange(0, std::memory_order_relaxed)) return finish(e, EMU_STOP_REQUESTED);
+        if (e->stop_request.load(std::memory_order_relaxed) && e->stop_request.exchange(0, std::memory_order_relaxed))
+            return finish(e, EMU_STOP_REQUESTED);           // (a plain load first: no locked exchange per block)
         if ((++blocks & 255) == 0 && GetTickCount64() >= deadline) return finish(e, EMU_STOP_TIME_LIMIT);
         e->resume_va = EMU_NO_ADDR;
         const EmuBlock* b = emu_block_get(e, e->cpu.rip);
@@ -105,24 +107,34 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
         e->attention = 0;
         const EmuInsn* in = b->insns;
         const EmuInsn* end = in + b->count;
+        // Instructions before `checked` need no limit / until / hook / resume checks: the common case is a whole block
+        // (no hooks in it, `until` outside it, the instruction limit not reached inside it).
+        const EmuInsn* checked = in;
+        if (!b->hooks && skip == EMU_NO_ADDR && (until < b->va || until >= b->end) && e->icount < limit)
+            checked = limit - e->icount >= b->count ? end : in + (limit - e->icount);
         for (; in < end; ++in) {
             e->cpu.rip = in->va;
-            if (e->icount >= limit) return finish(e, EMU_STOP_INSN_LIMIT);
-            if (in->va == until && in->va != skip) {
-                e->resume_va = in->va;
-                return finish(e, EMU_STOP_UNTIL);
-            }
-            if ((in->flags & EMU_IF_HOOK) && in->va != skip) {
-                const u32 r = run_code_hooks(e, in->va);
-                if (r == EMU_HOOK_STOP) {
-                    e->resume_va = e->cpu.rip;
-                    return finish(e, EMU_STOP_HOOK);
+            if (in >= checked) {
+                if (e->icount >= limit) return finish(e, EMU_STOP_INSN_LIMIT);
+                if (in->va == until && in->va != skip) {
+                    e->resume_va = in->va;
+                    return finish(e, EMU_STOP_UNTIL);
                 }
-                if (r == EMU_HOOK_JUMP) { skip = EMU_NO_ADDR; break; }
-                if (e->attention) { skip = in->va; break; }    // a hook changed code / hooks: re-decode, don't re-fire
+                if ((in->flags & EMU_IF_HOOK) && in->va != skip) {
+                    const u32 r = run_code_hooks(e, in->va);
+                    if (r == EMU_HOOK_STOP) {
+                        e->resume_va = e->cpu.rip;
+                        return finish(e, EMU_STOP_HOOK);
+                    }
+                    if (r == EMU_HOOK_JUMP) { skip = EMU_NO_ADDR; break; }
+                    if (e->attention) { skip = in->va; break; }    // a hook changed code / hooks: re-decode, don't re-fire
+                }
+                skip = EMU_NO_ADDR;
             }
-            skip = EMU_NO_ADDR;
-            const u64 sp = e->cpu.gpr[EMU_RSP], cx = e->cpu.gpr[EMU_RCX];
+            if (in + 1 == end) {                // branches end blocks: what a faulting branch must restore
+                branch_sp = e->cpu.gpr[EMU_RSP];
+                branch_cx = e->cpu.gpr[EMU_RCX];
+            }
             const u32 r = in->fn(e, in);
             if (r == EMU_EX_NEXT) {
                 e->cpu.rip = in->va + in->len;
@@ -135,8 +147,8 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
                     // a branch to a non-canonical address faults on the branch itself (#GP, nothing retired, as the
                     // host shows); undo what the branch changed (call / ret: rsp, loop: rcx)
                     const u64 target = e->cpu.rip;
-                    e->cpu.gpr[EMU_RSP] = sp;
-                    e->cpu.gpr[EMU_RCX] = cx;
+                    e->cpu.gpr[EMU_RSP] = branch_sp;
+                    e->cpu.gpr[EMU_RCX] = branch_cx;
                     e->cpu.rip = in->va;
                     emu_raise(e, EMU_EXC_GP);
                     e->exc.va = target;
@@ -205,10 +217,14 @@ bool emu_init(Emu* e, const EmuConfig* cfg) {
     e->stop_request.store(0);
     const u64 mem_limit = cfg && cfg->mem_limit ? cfg->mem_limit : 1 * GiB;
     if (!emu_mem_init(&e->mem, mem_limit)) return false;
-    if (!arena_init(&e->bc.arena, 64 * MiB)) {         // ~690 k decoded instructions between flushes
+    e->bc.jc = (EmuJcEntry*)VirtualAlloc(nullptr, EMU_JC_SIZE * sizeof(EmuJcEntry), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!e->bc.jc || !arena_init(&e->bc.arena, 64 * MiB)) {    // ~690 k decoded instructions between flushes
+        if (e->bc.jc) VirtualFree(e->bc.jc, 0, MEM_RELEASE);
+        e->bc.jc = nullptr;
         emu_mem_free(&e->mem);
         return false;
     }
+    for (u32 i = 0; i < EMU_JC_SIZE; ++i) e->bc.jc[i].va = EMU_NO_ADDR;
     e->mem.on_code_write = on_code_write;
     e->mem.code_user = e;
     e->default_max_insns = cfg && cfg->max_insns ? cfg->max_insns : 100000000ull;
@@ -224,6 +240,8 @@ bool emu_init(Emu* e, const EmuConfig* cfg) {
 void emu_free(Emu* e) {
     emu_mem_free(&e->mem);
     arena_free(&e->bc.arena);
+    if (e->bc.jc) VirtualFree(e->bc.jc, 0, MEM_RELEASE);
+    e->bc.jc = nullptr;
     vec_free(&e->bc.blocks);
     hm_free(&e->bc.by_va);
     hm_free(&e->bc.by_page);

@@ -173,6 +173,7 @@ void emu_blocks_flush(Emu* e) {
     hm_clear(&bc->by_va);
     hm_clear(&bc->by_page);
     bc->flush_pending = false;
+    for (u32 i = 0; i < EMU_JC_SIZE; ++i) bc->jc[i].va = EMU_NO_ADDR;
     ++bc->flushes;
     e->attention = 1;
 }
@@ -201,8 +202,14 @@ const EmuInsn* emu_block_insns(const Emu*, const EmuBlock* b) { return b->insns;
 const EmuBlock* emu_block_get(Emu* e, u64 va) {
     EmuBlockCache* bc = &e->bc;
     if (bc->flush_pending) emu_blocks_flush(e);
+    EmuJcEntry* j = &bc->jc[(va ^ (va >> 12)) & (EMU_JC_SIZE - 1)];
+    if (j->va == va && !bc->blocks.data[j->id].dead) return &bc->blocks.data[j->id];
     u32 id;
-    if (hm_get(&bc->by_va, va, &id)) return &bc->blocks.data[id];
+    if (hm_get(&bc->by_va, va, &id)) {
+        j->va = va;
+        j->id = id;
+        return &bc->blocks.data[id];
+    }
 
     ZydisDecoder dec;
     ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
@@ -255,6 +262,8 @@ const EmuBlock* emu_block_get(Emu* e, u64 va) {
             in->fn = row->fn;
             in->aux = row->aux;
             if (row->setup) row->setup(in, &zi, zo);
+            if (!row->match && !e->no_fast_paths)
+                if (const EmuOpFn f = emu_fast_pick(in)) in->fn = f;      // ops_fast.cpp: fixed-form handlers
         } else {
             in->fn = op_unimplemented;
         }
@@ -287,6 +296,7 @@ const EmuBlock* emu_block_get(Emu* e, u64 va) {
     b->end = cur;
     b->insns = store;
     b->count = (u16)n;
+    for (u32 i = 0; i < n; ++i) b->hooks |= store[i].flags & EMU_IF_HOOK;
     page_link(bc, id, 0, va >> 12);
     emu_mem_mark_code(&e->mem, va);
     if (((cur - 1) >> 12) != (va >> 12)) {
@@ -294,6 +304,8 @@ const EmuBlock* emu_block_get(Emu* e, u64 va) {
         emu_mem_mark_code(&e->mem, cur - 1);
     }
     ++bc->decoded;
+    j->va = va;
+    j->id = id;
     return &bc->blocks.data[id];
 }
 

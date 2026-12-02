@@ -12,6 +12,7 @@ constexpr u32 LAYOUT_VERSION = 2;
 struct Settings {
     char theme[32];             // theme id ("system", "dark", ...)
     bool show_bytes;            // opcode bytes column in the listing
+    bool region_colors;         // listing row backgrounds by region (function, padding, data, ...)
     bool listing_c;             // listings open as C (the C mode, Ctrl+F5), else as disassembly
     bool central_store;         // databases / caches in the user folders, not next to the binary (db/store.h)
     f32 zoom;

@@ -42,6 +42,7 @@ static ImU32 tok_color(u8 kind) {
 }
 
 u32 listing_tok_color(u8 kind) { return tok_color(kind); }
+static_assert(ARRAY_COUNT(Syntax{}.region_bg) == LR_COUNT, "one region background per ListingRegion");
 
 // Tokens a click / the token cursor can land on (names, registers, numbers, mnemonics, ...).
 static bool tok_selectable(const LsTok& k) {
@@ -480,6 +481,8 @@ void listing_view_draw(u32 inst) {
         if (t.len > max_len) max_len = t.len;
         const f32 y = p0.y + i * m.lh;
         const bool is_cur = line == cur_line;
+        if (g_ui.region_colors && !is_cur)
+            if (const ImU32 bg = g_syn.region_bg[listing_region(ix, line)]) dl->AddRectFilled(ImVec2(p0.x, y), ImVec2(p0.x + text_w, y + m.lh), bg);
         if (is_cur) dl->AddRectFilled(ImVec2(p0.x, y), ImVec2(p0.x + text_w, y + m.lh), g_syn.cursor_bg);
         if (ln->kind == LK_INSN)        // emulator: pc, breakpoints, executed instructions
             if (const u8 mk = emu_ui_mark(ln->rva)) emu_ui_draw_marks(dl, p0.x, y, p0.x + text_w, m.lh, mk);

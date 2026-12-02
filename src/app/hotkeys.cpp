@@ -92,6 +92,7 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Zoom out", GROUP_VIEW },
     { "Reset zoom", GROUP_VIEW },
     { "Show / hide opcode bytes in the listing", GROUP_VIEW },
+    { "Listing backgrounds by region (functions, padding, data, strings, imports, unexplored)", GROUP_VIEW },
     { "Listing: disassembly / C (the whole program decompiled, function after function)", GROUP_VIEW },
     { "Graph: fit the whole graph", GROUP_VIEW },
     { "Graph: zoom in", GROUP_VIEW },

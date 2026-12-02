@@ -1727,7 +1727,12 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
         if (x.size == 4) { f32 s; u32 b = (u32)x.c; memcpy(&s, &b, 4); d = s; }
         else memcpy(&d, &x.c, 8);
         char buf[64];
-        snprintf(buf, sizeof(buf), "%.17g", d);
+        // the shortest text that reads back as the same value (3.14159, not 3.1415899999999999; floats at float precision)
+        for (int prec = 1; prec <= 17; ++prec) {
+            snprintf(buf, sizeof(buf), "%.*g", prec, d);
+            const f64 back = strtod(buf, nullptr);
+            if (x.size == 4 ? (f32)back == (f32)d : back == d) break;
+        }
         if (!strpbrk(buf, ".eEn")) strcat(buf, ".0");
         if (x.size == 4) strcat(buf, "f");
         tok(O, DTK_NUMBER, buf);

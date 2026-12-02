@@ -108,8 +108,8 @@ TEST(test_reverse_nativeaot, "reverse: NativeAOT fixtures decompile to their sou
         { "PeregrineFixture.Program::Fail", nullptr,
           { "RhpNewFast(&System.InvalidOperationException::MethodTable)", "System.InvalidOperationException::.ctor",
             "&aPeregrineFixtureFailure", "System.String::Concat", "RhpThrowEx" } },
-        // 3.14159 * r * r (printed with 17 digits: 3.1415899999999999)
-        { "PeregrineFixture.Circle::Area", nullptr, { "3.14158999", "double PeregrineFixture.Circle::Area" } },
+        // 3.14159 * r * r
+        { "PeregrineFixture.Circle::Area", nullptr, { "* 3.14159", "double PeregrineFixture.Circle::Area" } },
         { "PeregrineFixture.Rect::Area", nullptr, { "double PeregrineFixture.Rect::Area", " * " } },
         { "PeregrineFixture.Rect::get_Name", nullptr, { "return &aRectangle;" } },
         { "PeregrineFixture.Shape::ToString", nullptr, { "&aWithArea", "System.String::Concat" } },

@@ -1,5 +1,6 @@
 // Summary panel (triage): format / arch / ABI, sections with entropy, what the bytes are (code / data / strings /
 // unexplored), imports per DLL, export and analysis counts, timings and loader warnings.
+#include "analysis/aot.h"
 #include "app/listing.h"
 #include "app/theme.h"
 #include "app/ui.h"
@@ -236,6 +237,8 @@ void summary_view_draw() {
         kv("Symbols", "%u, function starts %u", img->sym_count, img->func_start_count);
     }
     if (img->debug.present) kv("PDB", "%s", img->debug.pdb_path);
+    char rt[256];
+    if (aot_summary(p, rt, sizeof(rt))) kv("Runtime", "%s", rt);      // NativeAOT / GraalVM native-image
     theme_group_end();
 
     pe_extra_group(p);

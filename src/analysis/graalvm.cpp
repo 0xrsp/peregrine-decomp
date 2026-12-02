@@ -61,9 +61,12 @@ bool read_string(const Heap& h, const Layout& l, Rva s, GvmString* out) {
 bool derive_layout(const Heap& h, Layout* out, char* why, u32 why_cap) {
     static const char key[] = "java.lang.String";
     const i32 key_hash = gvm_java_hash((const u8*)key, 16, false);
-    // Candidate arrays: the 16 bytes preceded by a 32-bit length 16.
-    for (Rva d = h.lo + 8; d + 16 <= h.hi; ++d) {
+    // Candidate arrays: the 16 bytes preceded by a 32-bit length 16. Crafted heaps can repeat the anchor and pass
+    // the hub checks often: the anchors and the heap scans they cost are capped.
+    u32 anchors = 0, scans = 0;
+    for (Rva d = h.lo + 8; d + 16 <= h.hi && anchors < 16 && scans < 64; ++d) {
         if (h.mem[d] != 'j' || memcmp(h.mem + d, key, 16) || rd32(h, d - 4) != 16) continue;
+        ++anchors;
         static const u32 ALOS[] = { 4, 12 }, HUB_SHIFTS[] = { 3, 5 }, REF_SHIFTS[] = { 0, 3 };
         for (u32 alo : ALOS) {
             if (d < h.lo + alo + 4) continue;
@@ -93,6 +96,7 @@ bool derive_layout(const Heap& h, Layout* out, char* why, u32 why_cap) {
                         if (delta <= 0 || (delta & ((1 << rs) - 1)) || (delta >> rs) > 0xFFFFFFFFll) continue;
                         const u32 want = (u32)(delta >> rs);
                         l.ref_shift = rs;
+                        if (++scans > 64) break;
                         for (Rva p = (h.lo + 3) & ~3u; p + 4 <= h.hi; p += 4) {
                             if (rd32(h, p) != want) continue;
                             for (u32 vo = 4; vo <= 24; vo += 4) {

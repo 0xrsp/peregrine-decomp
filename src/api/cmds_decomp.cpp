@@ -144,6 +144,11 @@ static const char* var_name_from_db(void* user, Rva func, const char* key) {
     return e->ctx->db ? db_var_name(e->ctx->db, func, key) : nullptr;
 }
 
+static bool field_from_db(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
+    const DecompEnv* e = (const DecompEnv*)user;
+    return db_decomp_field(e->ctx->db, ptr_type, off, size, path, cap);
+}
+
 static u8 inline_from_db(void* user, Rva at, bool func) {
     const DecompEnv* e = (const DecompEnv*)user;
     return db_decomp_inline(e->ctx->db, at, func);
@@ -159,6 +164,7 @@ static bool decomp_options(CmdCtx* ctx, DecompEnv* env, const CmdArgs* args, Dec
     opt->const_name = db_decomp_const_name;
     opt->const_user = ctx->db;
     opt->inline_choice = inline_from_db;
+    opt->field = field_from_db;
     opt->stamp = ctx->db ? ctx->db->version : 0;
     opt->user = env;
     if (!args) return true;

@@ -52,6 +52,11 @@ typedef u32 (*DecompVarsFn)(void* user, Rva func, DebugVar* out, u32 cap);
 // database (UT_INLINE).
 typedef u8 (*DecompInlineFn)(void* user, Rva at, bool func);
 
+// Member path of the bytes [p + off, p + off + size) for a variable declared as `T *` with T a struct / union (the
+// prototype's C type text, "struct Game_Player_o *"): writes "fields.hp" and returns true, false when no member starts
+// there with that size. db_decomp_field (user = the Database*) answers from the program's type table.
+typedef bool (*DecompFieldFn)(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap);
+
 // Readability passes over the output (DESIGN.md §6.6 "Output passes"); all semantics-preserving. DecompOptions.fold_off
 // turns single ones off (zero = all on).
 enum DecompFold : u32 {
@@ -88,6 +93,7 @@ struct DecompOptions {
     u8 decls;                       // DecompDecls
     u8 inline_mode;                 // DecompInlineMode
     DecompInlineFn inline_choice;   // user records (inline this call / always inline this function), null = none
+    DecompFieldFn field;            // members of typed struct pointers (`p->fields.hp`), called with `user`; null = none
     u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
 };
 

@@ -194,6 +194,11 @@ TypeTable* db_types(Database* db) {
     return &s->table;
 }
 
+const Program* db_types_program(Database* db) {
+    DbTypes* s = state(db);
+    return s ? s->prog : nullptr;
+}
+
 TypeLibSet* db_typelibs(Database* db) {
     DbTypes* s = ready(db);
     return s ? &s->libs : nullptr;

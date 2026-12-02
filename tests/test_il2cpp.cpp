@@ -352,6 +352,48 @@ TEST(test_il2cpp_versions, "il2cpp metadata versions + registrations") {
     check_version(290, "x86");
 }
 
+namespace {
+bool run_has(CmdCtx* ctx, const char* line, const char* want) {
+    CmdOut o;
+    out_init(&o, false, 0);
+    const bool ok = cmd_run_line(ctx, line, &o);
+    vec_push(&o.buf, '\0');
+    const bool has = ok && o.buf.data && strstr(o.buf.data, want);
+    if (!has) printf("  `%s` output:\n%s\n", line, o.buf.data ? o.buf.data : o.err);
+    out_free(&o);
+    return has;
+}
+}  // namespace
+
+// Commands and the decompiler on a laid-out game folder: typed `__this` members, literal / usage names.
+TEST(test_il2cpp_commands, "il2cpp commands + decompiler members") {
+    static const char* const names[] = { "il2fx_v290_x64", "il2fx_v290_x86" };
+    for (const char* n : names) {
+        char path[1100], err[512], dll[64];
+        snprintf(dll, sizeof(dll), "%s.dll", n);
+        Vec<u8> meta = {};
+        build_meta(290, &meta);
+        const bool made = make_game_dir(n, dll, meta, path, sizeof(path));
+        vec_free(&meta);
+        if (!made) { CHECKF(false, "%s: game folder", n); continue; }
+        CmdCtx ctx;
+        ctx_init(&ctx, SRC_CLI);
+        ctx.load.no_pdb = true;
+        ctx.deterministic = true;
+        if (!ctx_open(&ctx, path, nullptr, false, err, sizeof(err))) { CHECKF(false, "%s: %s", n, err); ctx_free(&ctx); continue; }
+        ctx.db_path[0] = 0;
+        CHECKF(run_has(&ctx, "info", "il2cpp      metadata 29"), "%s: info", n);
+        CHECKF(run_has(&ctx, "il2cpp methods --filter TakeDamage", "Game.Boss$$TakeDamage  void TakeDamage(int dmg)"), "%s: methods", n);
+        CHECKF(run_has(&ctx, "il2cpp strings", "\"RAAAGH!\""), "%s: strings", n);
+        CHECKF(run_has(&ctx, "il2cpp classes", "struct    Game.Vec2"), "%s: classes", n);
+        CHECKF(run_has(&ctx, "decompile Game.Player$$TakeDamage", "__this->fields.hp"), "%s: decompiled member", n);
+        CHECKF(run_has(&ctx, "decompile Game.Player$$Greet", "StringLiteral_0, __this->fields.name"), "%s: decompiled literal", n);
+        CHECKF(run_has(&ctx, "decompile Game.Vec2$$Length", "__this->fields.y"), "%s: value type members", n);
+        CHECKF(run_has(&ctx, "xrefs StringLiteral_1", "Game.Boss$$Enrage"), "%s: literal xrefs", n);
+        ctx_free(&ctx);
+    }
+}
+
 TEST(test_il2cpp_bad_metadata, "il2cpp encrypted / unsupported metadata") {
     Vec<u8> meta = {};
     build_meta(290, &meta);

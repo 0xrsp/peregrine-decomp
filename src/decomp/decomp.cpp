@@ -182,7 +182,7 @@ u32 decomp_options_key(const DecompOptions* o) {
     return h;
 }
 
-static void il_text(const PirFunc* f, Vec<char>* dst) {
+void decomp_il_text(const PirFunc* f, Vec<char>* dst) {
     PirText t;
     t.buf = *dst;
     t.buf.count = 0;
@@ -195,7 +195,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     decomp_out_reset(out);
     const Analysis* a = d->an;
     if (func >= a->func_count) return false;
-    if (!isa_is_x86(a->funcs[func].isa)) return false;     // bytecode: no lifter yet (MANAGED.md §2.8, T4)
+    if (!isa_is_x86(a->funcs[func].isa)) return decomp_function_vm(d, func, flags, out);   // MANAGED.md §2.8 (vl_decomp.cpp)
     const f64 t0 = timer_now();
     arena_reset(&d->arena);
     if (!d->root) decomp_calls_begin(d);
@@ -207,7 +207,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
         f64 t = timer_now();
         if (!pir_lift(f, d, func)) return false;
         t_lift += timer_now() - t;
-        if (flags & DF_IL_LIFTED) il_text(f, &out->il[0]);
+        if (flags & DF_IL_LIFTED) decomp_il_text(f, &out->il[0]);
         t = timer_now();
         pir_build_ssa(f);
         t_ssa += timer_now() - t;
@@ -244,7 +244,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
         o->count = r.count;
         for (u32 k = 0; k < r.count; ++k) vec_push(&out->targets, f->ind_targets.data[r.first + k]);
     }
-    if (flags & DF_IL_SSA) il_text(f, &out->il[1]);
+    if (flags & DF_IL_SSA) decomp_il_text(f, &out->il[1]);
     t = timer_now();
     if (flags & DF_IL_FINAL) emit_function(d, out, true, &out->il[2]);
     if (!(flags & DF_NO_C)) emit_function(d, out, false, nullptr);

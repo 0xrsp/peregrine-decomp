@@ -27,7 +27,8 @@ enum BlockFlags : u16 {
     BLK_SWITCH = 32,                  // ends with a jump table (successors are the cases)
 };
 
-enum EdgeKind : u8 { EDGE_FALL, EDGE_JUMP, EDGE_COND_TAKEN, EDGE_COND_FALL, EDGE_SWITCH };
+enum EdgeKind : u8 { EDGE_FALL, EDGE_JUMP, EDGE_COND_TAKEN, EDGE_COND_FALL, EDGE_SWITCH,
+                     EDGE_EH /* try region -> handler: only in graph/callgraph.h FlowGraph (bytecode), never in Analysis.edges */ };
 
 enum FuncFlags : u32 {                // why the function exists + properties
     FN_ENTRY = 1 << 0,

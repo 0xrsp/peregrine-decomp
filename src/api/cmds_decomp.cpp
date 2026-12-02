@@ -217,9 +217,11 @@ static bool run_decompile(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, int level
     const u32 flags = level < 0 ? 0 : (DF_NO_C | (1u << level));
     const bool ok = decomp_function(&d, fi, flags, &dout);
     if (!ok) {
+        char why[256];
+        snprintf(why, sizeof(why), "%s", dout.warn);        // bytecode front ends say why (unsupported instruction ...)
         decomp_out_free(&dout);
         decomp_free(&d);
-        return out_error(o, "decompilation failed");
+        return why[0] ? out_error(o, "decompilation failed: %s", why) : out_error(o, "decompilation failed");
     }
     char nb[256];
     const Func& fn = a->funcs[fi];

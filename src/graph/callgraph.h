@@ -6,15 +6,27 @@
 
 // ---- CFG of one function --------------------------------------------------------------------------------
 
+// Exception clause of a bytecode function (fmt/vm/module.h VmEh) as graph regions: the guarded range and its handler.
+struct FlowEh {
+    Rva try_start, try_end;         // [try_start, try_end)
+    u32 try_block;                  // local block holding try_start, NONE
+    u32 last_block;                 // last local block starting inside the range, NONE
+    u32 handler, filter;            // local blocks, NONE
+    u8 kind;                        // VmEhKind
+    const char* type;               // caught type as written ("" = any / finally)
+};
+
 struct FlowGraph {
     u32 func;
     u32 block_count;                // node i = block func.first_block + i
     u32 entry;                      // local index of the entry block
     LayoutInEdge* edges; u32 edge_count;
-    u8* kinds;                      // EdgeKind per edge
+    u8* kinds;                      // EdgeKind per edge (EDGE_EH: try block -> handler / filter, bytecode only)
+    FlowEh* ehs; u32 eh_count;      // bytecode exception clauses (MANAGED.md §2.8), empty for native code
 };
 
-// Block-local successor edges of `func`. False when out of memory.
+// Block-local successor edges of `func`, plus one EDGE_EH edge per exception clause of a bytecode function (try block
+// -> handler, and -> filter) so handlers are not disconnected. False when out of memory.
 bool flowgraph_build(FlowGraph* g, const Analysis* a, u32 func, Arena* arena);
 
 // ---- call graph -----------------------------------------------------------------------------------------

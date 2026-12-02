@@ -1,0 +1,1052 @@
+// JVM front end of the decompiler (docs/MANAGED.md §2.8 / §3.4 T4, notes docs/notes/mg-t4.md). A stack machine like
+// CIL (vl_cil.cpp): blocks lifted in worklist order from the entry and the handlers (every JVM handler starts with the
+// exception on the stack), the operand stack crossing a block boundary through LS_VAR slots per (depth, kind). Local
+// variable slots are LS_VAR locations per (slot, width) like Dalvik registers (long / double take two slots), the
+// parameters (this first) LS_VAR [0, nparams) copied into their slots at entry; names from the LocalVariableTable.
+// Category-2 values are one stack entry, so pop2 / dup2 / dup_x2 / dup2_x* look at the kinds. lookupswitch becomes a
+// compare chain, tableswitch a switch on (v - low); invokedynamic: `__concat(...)` (StringConcatFactory), `__lambda(...)`
+// (LambdaMetafactory), `__indy(...)` otherwise. jsr / ret (pre-Java-6 finally subroutines) are not supported.
+#include "ir/vl.h"
+#include "fmt/java/jvm_module.h"
+#include <stdio.h>
+#include <string.h>
+
+static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 cap);
+
+namespace {
+
+enum JKind : u8 { JK_INT, JK_LONG, JK_FLOAT, JK_DOUBLE, JK_REF, JK_COUNT };
+
+constexpr u32 MAX_LOCALS = 65536, MAX_STACK = 4096;
+
+struct Ent {
+    u32 v;
+    u8 k;
+};
+
+struct BlkIn {
+    u8 seen, lifted;
+    u32 first, count;           // JL.kpool: incoming stack kinds
+};
+
+struct JL {
+    VlBuild b;
+    PirFunc* f;
+    const Analysis* a;
+    const Image* img;
+    const VmModule* mod;
+    const JvmClassInfo* ci;
+    const u8* d;                // class bytes (img->mem + ci->base)
+    const JvmMember* jm;
+    const Func* fn;
+    u32 func, vmm;
+    u32 nlocals, nparams;
+    bool is_static, ok;
+    u32* loc;                   // slot * 2 + wide -> location
+    u32* param_loc;
+    u8* param_wide;
+    Vec<Ent> stk;
+    Vec<u32> slots;             // stack slot locations: depth * JK_COUNT + kind
+    BlkIn* bin;
+    Vec<u8> kpool;
+    Vec<u32> work;
+    u32 nblocks;
+    u32 alloc_slot_val;         // the value of the last `new` (for <init>), NONE
+};
+
+bool kwide(u8 k) { return k == JK_LONG || k == JK_DOUBLE; }
+bool kfloat(u8 k) { return k == JK_FLOAT || k == JK_DOUBLE; }
+u8 ksize(u8 k) { return kwide(k) ? 8 : 4; }
+
+u8 desc_kind(char c) {
+    switch (c) {
+        case 'J': return JK_LONG;
+        case 'D': return JK_DOUBLE;
+        case 'F': return JK_FLOAT;
+        case 'L': case '[': return JK_REF;
+        default: return JK_INT;
+    }
+}
+
+// "(ILjava/lang/String;J)V" -> parameter kinds; *ret = kind or 0xFF for void. Returns the count (capped).
+u32 parse_desc(const char* d, u8* kinds, u32 cap, u8* ret) {
+    *ret = 0xFF;
+    if (*d != '(') return 0;
+    ++d;
+    u32 n = 0;
+    while (*d && *d != ')') {
+        const char* s = d;
+        while (*d == '[') ++d;
+        if (*d == 'L') { while (*d && *d != ';') ++d; if (*d) ++d; }
+        else if (*d) ++d;
+        if (n < cap) kinds[n] = *s == '[' ? JK_REF : desc_kind(*s);
+        ++n;
+    }
+    if (*d == ')' && d[1] && d[1] != 'V') *ret = d[1] == '[' ? JK_REF : desc_kind(d[1]);
+    return n < cap ? n : cap;
+}
+
+// Display text of a descriptor or an internal class name: C spellings for primitives, simple class names, T[].
+void type_text(const char* d, char* buf, u32 cap, bool internal_name) {
+    if (internal_name && d[0] != '[') {             // "java/lang/String" (Class entries)
+        const char* last = d;
+        for (const char* q = d; *q; ++q)
+            if (*q == '/') last = q + 1;
+        snprintf(buf, cap, "%s", last);
+        return;
+    }
+    u32 dims = 0;
+    while (*d == '[') { ++dims; ++d; }
+    const char* prim = nullptr;
+    switch (*d) {
+        case 'Z': prim = "bool"; break;
+        case 'B': prim = "signed char"; break;
+        case 'S': prim = "short"; break;
+        case 'C': prim = "wchar_t"; break;
+        case 'I': prim = "int"; break;
+        case 'J': prim = "__int64"; break;
+        case 'F': prim = "float"; break;
+        case 'D': prim = "double"; break;
+        case 'V': prim = "void"; break;
+        default: break;
+    }
+    u32 n;
+    if (prim) n = (u32)snprintf(buf, cap, "%s", prim);
+    else if (*d == 'L') {
+        const char* s = d + 1;
+        const char* e = s;
+        while (*e && *e != ';') ++e;
+        const char* last = s;
+        for (const char* q = s; q < e; ++q)
+            if (*q == '/') last = q + 1;
+        n = (u32)snprintf(buf, cap, "%.*s", (int)(e - last), last);
+    } else {
+        n = (u32)snprintf(buf, cap, "%s", d);
+    }
+    if (n >= cap) n = cap ? cap - 1 : 0;
+    for (u32 i = 0; i < dims && n + 3 < cap; ++i) { buf[n++] = '['; buf[n++] = ']'; buf[n] = 0; }
+}
+
+// ---- stack / locals ----
+
+void push(JL* L, u32 v, u8 k) {
+    if (L->stk.count >= MAX_STACK) { L->ok = false; return; }
+    if (kfloat(k) && v != NONE) L->f->vals.data[v].vf |= VF_FLOAT;
+    vec_push(&L->stk, Ent{ v, k });
+}
+
+Ent pop_ent(JL* L) {
+    if (L->stk.count) return L->stk.data[--L->stk.count];
+    return Ent{ vb_const(&L->b, 0, 4), JK_INT };
+}
+u32 pop(JL* L) { return pop_ent(L).v; }
+
+u32 slot_loc(JL* L, u32 depth, u8 k) {
+    const u32 key = depth * JK_COUNT + k;
+    while (L->slots.count <= key) vec_push(&L->slots, NONE);
+    if (L->slots.data[key] == NONE)
+        L->slots.data[key] = pir_loc(L->f, LS_VAR, 0, ksize(k), (i32)(L->nparams + L->nlocals * 2 + key));
+    return L->slots.data[key];
+}
+
+void spill_all(JL* L) {
+    for (u32 i = 0; i < L->stk.count; ++i) {
+        const Ent e = L->stk.data[i];
+        vb_copy_to(&L->b, L->f->locs.data[slot_loc(L, i, e.k)].val, vb_resize(&L->b, e.v, ksize(e.k), false));
+    }
+}
+
+u32 local_loc(JL* L, u32 slot, bool wide) {
+    if (slot >= L->nlocals) { pir_warn(L->f, "bad local %u", slot); L->ok = false; return NONE; }
+    const u32 k = slot * 2 + (wide ? 1 : 0);
+    if (L->loc[k] == NONE) L->loc[k] = pir_loc(L->f, LS_VAR, 0, wide ? 8 : 4, (i32)(L->nparams + k));
+    return L->loc[k];
+}
+
+void load_local(JL* L, u32 slot, u8 k) {
+    const u32 loc = local_loc(L, slot, kwide(k));
+    push(L, loc != NONE ? vb_read(&L->b, loc) : vb_const(&L->b, 0, ksize(k)), k);
+}
+
+void store_local(JL* L, u32 slot, u8 k) {
+    const Ent e = pop_ent(L);
+    const u32 loc = local_loc(L, slot, kwide(k));
+    if (loc != NONE) vb_copy_to(&L->b, L->f->locs.data[loc].val, vb_resize(&L->b, e.v, ksize(k), false));
+}
+
+// ---- operand decoding ----
+
+struct JIns {
+    u16 op;                     // opcode (wide: 0x100 | op)
+    u32 len;
+    u32 idx;                    // cp index / local index
+    i32 imm;                    // bipush / sipush / iinc constant / newarray type
+    i32 br;                     // branch offset
+};
+
+bool jdecode(const u8* code, u32 code_len, u32 pc, JIns* in) {
+    *in = {};
+    if (pc >= code_len) return false;
+    const u8* p = code + pc;
+    const u32 avail = code_len - pc;
+    const u8 op = p[0];
+    in->op = op;
+    auto need = [&](u32 n) { return n <= avail; };
+    if (op == 0xC4) {                                       // wide
+        if (!need(4)) return false;
+        in->op = (u16)(0x100 | p[1]);
+        in->idx = jvm_be16(p + 2);
+        if (p[1] == 0x84) {
+            if (!need(6)) return false;
+            in->imm = (i16)jvm_be16(p + 4);
+            in->len = 6;
+        } else {
+            in->len = 4;
+        }
+        return true;
+    }
+    if (op == 0xAA || op == 0xAB) {                         // tableswitch / lookupswitch
+        const u32 pad = (4 - ((pc + 1) & 3)) & 3;
+        u32 at = 1 + pad;
+        if (!need(at + 12)) return false;
+        if (op == 0xAA) {
+            const i32 lo = (i32)jvm_be32(p + at + 4), hi = (i32)jvm_be32(p + at + 8);
+            if (hi < lo || (i64)hi - lo > 65535) return false;
+            const u32 n = (u32)(hi - lo + 1);
+            if (!need(at + 12 + 4 * n)) return false;
+            in->len = at + 12 + 4 * n;
+        } else {
+            const u32 n = jvm_be32(p + at + 4);
+            if (n > 65536 || !need(at + 8 + 8 * n)) return false;
+            in->len = at + 8 + 8 * n;
+        }
+        in->idx = pad;
+        return true;
+    }
+    u32 len = 1;
+    if (op == 0x10 || op == 0x12 || (op >= 0x15 && op <= 0x19) || (op >= 0x36 && op <= 0x3A) || op == 0xA9 || op == 0xBC) len = 2;
+    else if (op == 0x11 || op == 0x13 || op == 0x14 || op == 0x84 || (op >= 0x99 && op <= 0xA8) || (op >= 0xB2 && op <= 0xB8) ||
+             op == 0xBB || op == 0xBD || op == 0xC0 || op == 0xC1 || op == 0xC6 || op == 0xC7) len = 3;
+    else if (op == 0xC5) len = 4;
+    else if (op == 0xB9 || op == 0xBA || op == 0xC8 || op == 0xC9) len = 5;
+    if (!need(len)) return false;
+    in->len = len;
+    switch (op) {
+        case 0x10: in->imm = (i8)p[1]; break;
+        case 0x11: in->imm = (i16)jvm_be16(p + 1); break;
+        case 0x12: in->idx = p[1]; break;
+        case 0x15: case 0x16: case 0x17: case 0x18: case 0x19: case 0x36: case 0x37: case 0x38: case 0x39: case 0x3A: case 0xA9:
+            in->idx = p[1];
+            break;
+        case 0x84: in->idx = p[1]; in->imm = (i8)p[2]; break;
+        case 0xBC: in->imm = p[1]; break;
+        case 0xC8: case 0xC9: in->br = (i32)jvm_be32(p + 1); break;
+        default:
+            if ((op >= 0x99 && op <= 0xA8) || op == 0xC6 || op == 0xC7) in->br = (i16)jvm_be16(p + 1);
+            else if (len >= 3) in->idx = jvm_be16(p + 1);
+            if (op == 0xC5) in->imm = p[3];
+            break;
+    }
+    return true;
+}
+
+// ---- members ----
+
+// VF_RVA address of a constant-pool member / class (in-module code / field record / class, or import slot), else a
+// unique constant.
+u32 cp_const(JL* L, u32 idx) {
+    Rva a = RVA_NONE;
+    if (L->ci->res && idx < L->ci->cf.cp_count) {
+        const JvmRes& r = L->ci->res[idx];
+        switch (r.kind) {
+            case JR_METHOD: if (r.id < L->mod->method_count) a = L->mod->methods[r.id].code; break;
+            case JR_REF: if (r.id < L->mod->ref_count) a = L->mod->refs[r.id].slot; break;
+            default: break;
+        }
+    }
+    if (a != RVA_NONE) return vb_const_flag(&L->b, L->img->base + a, 4, VF_RVA);
+    return vb_const(&L->b, 0x40000000u | idx, 4);
+}
+
+void member_desc(JL* L, u32 idx, char* name, u32 ncap, char* desc, u32 dcap) {
+    u16 cls, nm, ds;
+    name[0] = desc[0] = 0;
+    if (!jvm_cp_member(&L->ci->cf, L->d, idx, &cls, &nm, &ds)) return;
+    jvm_cp_str(&L->ci->cf, L->d, nm, name, ncap);
+    jvm_cp_str(&L->ci->cf, L->d, ds, desc, dcap);
+}
+
+void lift_invoke(JL* L, const JIns& in) {
+    char name[96], desc[512];
+    member_desc(L, in.idx, name, sizeof(name), desc, sizeof(desc));
+    u8 pk[64], rk;
+    const u32 np = parse_desc(desc, pk, 60, &rk);
+    if (desc[0] != '(') { pir_warn(L->f, "bad method reference"); L->ok = false; return; }
+    PirFunc* f = L->f;
+    const u16 op = in.op;
+    if (op == 0xBA) {                                       // invokedynamic
+        u32 args[64];
+        u32 first = 0;
+        for (u32 i = np; i-- > 0;) args[1 + i] = vb_resize(&L->b, pop(L), ksize(pk[i]), false);
+        // which bootstrap: the first static argument's / handle's text names the factory
+        const char* nm = "__indy";
+        u16 bsm, nat;
+        if (jvm_cp_pair(&L->ci->cf, L->d, in.idx, &bsm, &nat)) {
+            u16 handle, nargs;
+            u32 args_off;
+            if (jvm_bootstrap(&L->ci->cf, L->d, bsm, &handle, &nargs, &args_off)) {
+                char t[256];
+                jvm_cp_text(&L->ci->cf, L->d, handle, t, sizeof(t));
+                if (strstr(t, "StringConcatFactory")) nm = "__concat";
+                else if (strstr(t, "LambdaMetafactory")) nm = "__lambda";
+                else if (strstr(t, "SwitchBootstraps")) nm = "__type_switch";
+                else if (strstr(t, "ObjectMethods")) nm = "__record_method";
+                // a lambda: its implementation method (bootstrap argument 1, a MethodHandle) as the first argument
+                u16 kind, ref;
+                if (!strcmp(nm, "__lambda") && nargs >= 2 && (u64)args_off + 4 <= L->ci->cf.size &&
+                    jvm_cp_pair(&L->ci->cf, L->d, jvm_be16(L->d + args_off + 2), &kind, &ref)) {
+                    args[0] = cp_const(L, ref);
+                    first = 1;
+                }
+            }
+        }
+        const u32 cnt = (np < 14 ? np : 14) + first;
+        const u32 r = vb_intrin(&L->b, nm, rk == 0xFF ? 4 : ksize(rk), args + 1 - first, cnt, true);
+        if (rk != 0xFF) push(L, r, rk);
+        return;
+    }
+    const bool stat = op == 0xB8;
+    u32 args[66];
+    u32 na = 0;
+    u32 tmp[64];
+    for (u32 i = np; i-- > 0;) tmp[i] = vb_resize(&L->b, pop(L), ksize(pk[i]), false);
+    const u32 recv = stat ? NONE : pop(L);
+    // new T; dup; <args>; invokespecial <init> -> new T(args): the receiver is the `new` value
+    if (op == 0xB7 && !strcmp(name, "<init>") && recv != NONE && recv == L->alloc_slot_val) {
+        args[na++] = cp_const(L, in.idx);
+        args[na++] = L->b.mem;
+        for (u32 i = 0; i < np; ++i) args[na++] = tmp[i];
+        const u32 call = vb_place(&L->b, pir_op(f, P_NEW, 0, L->b.mem, args, na));
+        if (call == NONE) { L->ok = false; return; }
+        f->ops.data[call].aux = VNEW_OBJECT;
+        const u32 obj = vb_tmp_aux(&L->b, P_CALLOUT, 4, CO_INT, 0, 1, L->b.mem);
+        for (u32 i = 0; i < L->stk.count; ++i)              // the dup'ed reference on the stack is the new object
+            if (L->stk.data[i].v == recv) L->stk.data[i].v = obj;
+        L->alloc_slot_val = NONE;
+        return;
+    }
+    args[na++] = cp_const(L, in.idx);
+    args[na++] = L->b.mem;
+    if (!stat) args[na++] = recv;
+    for (u32 i = 0; i < np; ++i) args[na++] = tmp[i];
+    const u32 call = vb_place(&L->b, pir_op(f, P_MCALL, 0, L->b.mem, args, na));
+    if (call == NONE) { L->ok = false; return; }
+    const bool super_call = op == 0xB7 && strcmp(name, "<init>") && recv != NONE;
+    f->ops.data[call].aux = stat ? (u8)VCK_STATIC : op == 0xB6 ? (u8)VCK_VIRTUAL : op == 0xB9 ? (u8)VCK_INTERFACE
+                                  : super_call ? (u8)VCK_INSTANCE : (u8)VCK_INSTANCE;
+    if (rk != 0xFF) push(L, vb_tmp_aux(&L->b, P_CALLOUT, ksize(rk), kfloat(rk) ? CO_FLOAT : CO_INT, 0, 1, L->b.mem), rk);
+}
+
+void lift_field(JL* L, const JIns& in) {
+    char name[96], desc[256];
+    member_desc(L, in.idx, name, sizeof(name), desc, sizeof(desc));
+    const u8 k = desc[0] == '[' ? JK_REF : desc_kind(desc[0]);
+    const u8 size = desc[0] == 'Z' || desc[0] == 'B' ? 1 : desc[0] == 'S' || desc[0] == 'C' ? 2 : ksize(k);
+    const bool sign = desc[0] == 'B' || desc[0] == 'S';
+    const bool stat = in.op == 0xB2 || in.op == 0xB3;
+    PirFunc* f = L->f;
+    const u32 id = cp_const(L, in.idx);
+    if (in.op == 0xB3 || in.op == 0xB5) {
+        const u32 v = vb_resize(&L->b, pop(L), size, false);
+        const u32 obj = stat ? NONE : pop(L);
+        const u32 s[4] = { id, obj, v, L->b.mem };
+        const u32 o = vb_place(&L->b, pir_op(f, P_FSTORE, size, L->b.mem, s, 4));
+        if (o != NONE) f->ops.data[o].aux = stat ? VFA_STATIC : VFA_INSTANCE;
+        return;
+    }
+    const u32 obj = stat ? NONE : pop(L);
+    u32 r = vb_tmp_aux(&L->b, P_FLOAD, size, stat ? VFA_STATIC : VFA_INSTANCE, 0, 3, id, obj, L->b.mem);
+    if (size < ksize(k)) r = vb_resize(&L->b, r, ksize(k), sign);
+    push(L, r, k);
+}
+
+void binop(JL* L, u16 kind, u8 k) {
+    const u32 y = pop(L), x = pop(L);
+    if (kfloat(k) && kind == P_SREM) {
+        const u32 a[2] = { x, y };
+        push(L, vb_intrin(&L->b, k == JK_FLOAT ? "fmodf" : "fmod", ksize(k), a, 2, false), k);
+        return;
+    }
+    push(L, vb_tmp(&L->b, kind, ksize(k), 2, vb_resize(&L->b, x, ksize(k), false), vb_resize(&L->b, y, ksize(k), false)), k);
+}
+
+void conv(JL* L, u16 kind, u8 size, u8 k) {
+    const u32 x = pop(L);
+    push(L, vb_tmp(&L->b, kind, size, 1, x), k);
+}
+
+u32 new_synth_block(JL* L) {
+    PirBlock* pb = vec_push(&L->f->blocks);
+    if (!pb) return NONE;
+    pb->start = RVA_NONE;
+    pb->flags = PB_SYNTH;
+    return L->f->blocks.count - 1;
+}
+
+// One instruction (pc relative to the code start). `term`: last of its block. extra_succ: lookupswitch chains.
+void lift_insn(JL* L, u32 pc, bool term, u32 blk, u32* extra, u32* nextra) {
+    const u8* code = L->d + L->jm->code_off;
+    JIns in;
+    if (!jdecode(code, L->jm->code_len, pc, &in)) { pir_warn(L->f, "undecodable JVM bytecode at %u", pc); L->ok = false; return; }
+    const Rva rva = L->ci->base + L->jm->code_off + pc;
+    L->b.at = rva;
+    PirFunc* f = L->f;
+    const JvmClassFile* cf = &L->ci->cf;
+    const u16 op = in.op;
+    auto cbr = [&](u32 cond) { if (term) spill_all(L); vb_cbranch(&L->b, cond); };
+    auto cmp0 = [&](u16 k) { const Ent e = pop_ent(L); cbr(vb_tmp(&L->b, k, 1, 2, e.v, vb_const_flag(&L->b, 0, 4, e.k == JK_REF ? VF_NULL : 0))); };
+    auto cmp2 = [&](u16 k) { const u32 y = pop(L), x = pop(L); cbr(vb_tmp(&L->b, k, 1, 2, x, y)); };
+    if (op >= 0x1A && op <= 0x2D) { const u32 n = (op - 0x1A) % 4; static const u8 kk[5] = { JK_INT, JK_LONG, JK_FLOAT, JK_DOUBLE, JK_REF }; load_local(L, n, kk[(op - 0x1A) / 4]); goto done; }
+    if (op >= 0x3B && op <= 0x4E) { const u32 n = (op - 0x3B) % 4; static const u8 kk[5] = { JK_INT, JK_LONG, JK_FLOAT, JK_DOUBLE, JK_REF }; store_local(L, n, kk[(op - 0x3B) / 4]); goto done; }
+    switch (op) {
+        case 0x00: break;
+        case 0x01: push(L, vb_const_flag(&L->b, 0, 4, VF_NULL), JK_REF); break;
+        case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08:
+            push(L, vb_const(&L->b, (u64)(i64)(op - 0x03), 4), JK_INT);
+            break;
+        case 0x09: case 0x0A: push(L, vb_const(&L->b, op - 0x09, 8), JK_LONG); break;
+        case 0x0B: case 0x0C: case 0x0D: {
+            const f32 v = (f32)(op - 0x0B);
+            u32 bits;
+            memcpy(&bits, &v, 4);
+            push(L, vb_const(&L->b, bits, 4), JK_FLOAT);
+            break;
+        }
+        case 0x0E: case 0x0F: {
+            const f64 v = (f64)(op - 0x0E);
+            u64 bits;
+            memcpy(&bits, &v, 8);
+            push(L, vb_const(&L->b, bits, 8), JK_DOUBLE);
+            break;
+        }
+        case 0x10: case 0x11: push(L, vb_const(&L->b, (u64)(i64)in.imm, 4), JK_INT); break;
+        case 0x12: case 0x13: case 0x14: {                  // ldc / ldc_w / ldc2_w
+            const u8 tag = jvm_cp_tag(cf, in.idx);
+            switch (tag) {
+                case JCP_INTEGER: push(L, vb_const(&L->b, jvm_cp_u32(cf, L->d, in.idx), 4), JK_INT); break;
+                case JCP_FLOAT: push(L, vb_const(&L->b, jvm_cp_u32(cf, L->d, in.idx), 4), JK_FLOAT); break;
+                case JCP_LONG: push(L, vb_const(&L->b, jvm_cp_u64(cf, L->d, in.idx), 8), JK_LONG); break;
+                case JCP_DOUBLE: push(L, vb_const(&L->b, jvm_cp_u64(cf, L->d, in.idx), 8), JK_DOUBLE); break;
+                case JCP_STRING: {
+                    // the literal: the string's MUTF-8 bytes in the class (a module literal at that address)
+                    u32 len = 0;
+                    const u8* s = jvm_cp_utf8(cf, L->d, jvm_cp_name_index(cf, L->d, in.idx), &len);
+                    const Rva at = s ? (Rva)(s - L->img->mem) : RVA_NONE;
+                    push(L, at != RVA_NONE ? vb_const_flag(&L->b, L->img->base + at, 4, VF_RVA) : vb_const(&L->b, 0, 4), JK_REF);
+                    break;
+                }
+                default: {                                  // Class / MethodType / MethodHandle / Dynamic
+                    const u32 a[1] = { cp_const(L, in.idx) };
+                    push(L, vb_intrin(&L->b, tag == JCP_CLASS ? "__class" : "__ldc", 4, a, 1, false), tag == JCP_DYNAMIC ? JK_INT : JK_REF);
+                    break;
+                }
+            }
+            break;
+        }
+        case 0x15: case 0x109: load_local(L, in.idx, JK_INT); break;
+        case 0x16: case 0x10A: load_local(L, in.idx, JK_LONG); break;
+        case 0x17: case 0x10B: load_local(L, in.idx, JK_FLOAT); break;
+        case 0x18: case 0x10C: load_local(L, in.idx, JK_DOUBLE); break;
+        case 0x19: case 0x10D: load_local(L, in.idx, JK_REF); break;
+        case 0x36: case 0x136: store_local(L, in.idx, JK_INT); break;
+        case 0x37: case 0x137: store_local(L, in.idx, JK_LONG); break;
+        case 0x38: case 0x138: store_local(L, in.idx, JK_FLOAT); break;
+        case 0x39: case 0x139: store_local(L, in.idx, JK_DOUBLE); break;
+        case 0x3A: case 0x13A: store_local(L, in.idx, JK_REF); break;
+        case 0x2E: case 0x2F: case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: {   // xaload
+            static const u8 sz[8] = { 4, 8, 4, 8, 4, 1, 2, 2 }, kk[8] = { JK_INT, JK_LONG, JK_FLOAT, JK_DOUBLE, JK_REF, JK_INT, JK_INT, JK_INT };
+            static const u8 sg[8] = { 1, 1, 0, 0, 0, 1, 0, 1 };
+            const u32 i = op - 0x2E;
+            const u32 idx = pop(L), arr = pop(L);
+            u32 r = vb_tmp(&L->b, P_ALOAD, sz[i], 3, arr, idx, L->b.mem);
+            if (sz[i] < 4) r = vb_resize(&L->b, r, 4, sg[i] != 0);
+            push(L, r, kk[i]);
+            break;
+        }
+        case 0x4F: case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: {   // xastore
+            static const u8 sz[8] = { 4, 8, 4, 8, 4, 1, 2, 2 };
+            const u32 i = op - 0x4F;
+            const u32 v = pop(L), idx = pop(L), arr = pop(L);
+            const u32 s[4] = { arr, idx, vb_resize(&L->b, v, sz[i], false), L->b.mem };
+            vb_place(&L->b, pir_op(f, P_ASTORE, sz[i], L->b.mem, s, 4));
+            break;
+        }
+        case 0x57: pop(L); break;
+        case 0x58: { const Ent e = pop_ent(L); if (!kwide(e.k)) pop(L); break; }
+        case 0x59: { const Ent e = pop_ent(L); push(L, e.v, e.k); push(L, e.v, e.k); break; }
+        case 0x5A: { const Ent a = pop_ent(L), b = pop_ent(L); push(L, a.v, a.k); push(L, b.v, b.k); push(L, a.v, a.k); break; }
+        case 0x5B: {                                        // dup_x2
+            const Ent a = pop_ent(L), b = pop_ent(L);
+            if (kwide(b.k)) { push(L, a.v, a.k); push(L, b.v, b.k); push(L, a.v, a.k); break; }
+            const Ent c = pop_ent(L);
+            push(L, a.v, a.k); push(L, c.v, c.k); push(L, b.v, b.k); push(L, a.v, a.k);
+            break;
+        }
+        case 0x5C: {                                        // dup2
+            const Ent a = pop_ent(L);
+            if (kwide(a.k)) { push(L, a.v, a.k); push(L, a.v, a.k); break; }
+            const Ent b = pop_ent(L);
+            push(L, b.v, b.k); push(L, a.v, a.k); push(L, b.v, b.k); push(L, a.v, a.k);
+            break;
+        }
+        case 0x5D: {                                        // dup2_x1
+            const Ent a = pop_ent(L);
+            if (kwide(a.k)) { const Ent b = pop_ent(L); push(L, a.v, a.k); push(L, b.v, b.k); push(L, a.v, a.k); break; }
+            const Ent b = pop_ent(L), c = pop_ent(L);
+            push(L, b.v, b.k); push(L, a.v, a.k); push(L, c.v, c.k); push(L, b.v, b.k); push(L, a.v, a.k);
+            break;
+        }
+        case 0x5E: {                                        // dup2_x2 (form by categories)
+            const Ent a = pop_ent(L);
+            if (kwide(a.k)) {
+                const Ent b = pop_ent(L);
+                if (kwide(b.k)) { push(L, a.v, a.k); push(L, b.v, b.k); push(L, a.v, a.k); break; }
+                const Ent c = pop_ent(L);
+                push(L, a.v, a.k); push(L, c.v, c.k); push(L, b.v, b.k); push(L, a.v, a.k);
+                break;
+            }
+            const Ent b = pop_ent(L), c = pop_ent(L);
+            if (kwide(c.k)) { push(L, b.v, b.k); push(L, a.v, a.k); push(L, c.v, c.k); push(L, b.v, b.k); push(L, a.v, a.k); break; }
+            const Ent dd = pop_ent(L);
+            push(L, b.v, b.k); push(L, a.v, a.k); push(L, dd.v, dd.k); push(L, c.v, c.k); push(L, b.v, b.k); push(L, a.v, a.k);
+            break;
+        }
+        case 0x5F: { const Ent a = pop_ent(L), b = pop_ent(L); push(L, a.v, a.k); push(L, b.v, b.k); break; }
+        default: break;
+    }
+    if (op >= 0x60 && op <= 0x83) {                         // arithmetic: four kinds per operation
+        static const u8 kk[4] = { JK_INT, JK_LONG, JK_FLOAT, JK_DOUBLE };
+        if (op <= 0x77) {
+            const u32 g = (op - 0x60) / 4, kind = (op - 0x60) % 4;
+            static const u16 ik[6] = { P_ADD, P_SUB, P_MUL, P_SDIV, P_SREM, P_NEG };
+            static const u16 fk[6] = { P_FADD, P_FSUB, P_FMUL, P_FDIV, P_SREM, P_FNEG };
+            const u8 k = kk[kind];
+            if (g == 5) { const u32 x = pop(L); push(L, vb_tmp(&L->b, kfloat(k) ? P_FNEG : P_NEG, ksize(k), 1, x), k); }
+            else binop(L, kfloat(k) ? fk[g] : ik[g], k);
+        } else {                                            // shifts / logic: int and long pairs
+            const u32 g = (op - 0x78) / 2;
+            const u8 k = (op - 0x78) % 2 ? JK_LONG : JK_INT;
+            static const u16 lk[6] = { P_SHL, P_SAR, P_SHR, P_AND, P_OR, P_XOR };
+            if (g < 3) {
+                const u32 cnt = pop(L), x = pop(L);
+                push(L, vb_tmp(&L->b, lk[g], ksize(k), 2, x, vb_resize(&L->b, cnt, ksize(k), false)), k);
+            } else {
+                binop(L, lk[g], k);
+            }
+        }
+        goto done;
+    }
+    switch (op) {
+        case 0x84: case 0x184: {                            // iinc
+            const u32 loc = local_loc(L, in.idx, false);
+            if (loc == NONE) break;
+            const u32 v = vb_read(&L->b, loc);
+            vb_copy_to(&L->b, f->locs.data[loc].val, vb_tmp(&L->b, P_ADD, 4, 2, v, vb_const(&L->b, (u64)(i64)in.imm, 4)));
+            break;
+        }
+        case 0x85: conv(L, P_SEXT, 8, JK_LONG); break;
+        case 0x86: conv(L, P_I2F, 4, JK_FLOAT); break;
+        case 0x87: conv(L, P_I2F, 8, JK_DOUBLE); break;
+        case 0x88: conv(L, P_TRUNC, 4, JK_INT); break;
+        case 0x89: conv(L, P_I2F, 4, JK_FLOAT); break;
+        case 0x8A: conv(L, P_I2F, 8, JK_DOUBLE); break;
+        case 0x8B: conv(L, P_F2I, 4, JK_INT); break;
+        case 0x8C: conv(L, P_F2I, 8, JK_LONG); break;
+        case 0x8D: conv(L, P_F2F, 8, JK_DOUBLE); break;
+        case 0x8E: conv(L, P_F2I, 4, JK_INT); break;
+        case 0x8F: conv(L, P_F2I, 8, JK_LONG); break;
+        case 0x90: conv(L, P_F2F, 4, JK_FLOAT); break;
+        case 0x91: push(L, vb_tmp(&L->b, P_SEXT, 4, 1, vb_tmp(&L->b, P_TRUNC, 1, 1, pop(L))), JK_INT); break;
+        case 0x92: push(L, vb_tmp(&L->b, P_ZEXT, 4, 1, vb_tmp(&L->b, P_TRUNC, 2, 1, pop(L))), JK_INT); break;
+        case 0x93: push(L, vb_tmp(&L->b, P_SEXT, 4, 1, vb_tmp(&L->b, P_TRUNC, 2, 1, pop(L))), JK_INT); break;
+        case 0x94: case 0x95: case 0x96: case 0x97: case 0x98: {       // lcmp / fcmpl / fcmpg / dcmpl / dcmpg
+            const u32 y = pop(L), x = pop(L);
+            const bool fl = op != 0x94;
+            const u32 gt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, y, x) : vb_tmp(&L->b, P_SGT, 1, 2, x, y);
+            const u32 lt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, x, y) : vb_tmp(&L->b, P_SLT, 1, 2, x, y);
+            push(L, vb_tmp(&L->b, P_SUB, 4, 2, vb_tmp(&L->b, P_ZEXT, 4, 1, gt), vb_tmp(&L->b, P_ZEXT, 4, 1, lt)), JK_INT);
+            break;
+        }
+        case 0x99: cmp0(P_EQ); break;
+        case 0x9A: cmp0(P_NE); break;
+        case 0x9B: cmp0(P_SLT); break;
+        case 0x9C: cmp0(P_SGE); break;
+        case 0x9D: cmp0(P_SGT); break;
+        case 0x9E: cmp0(P_SLE); break;
+        case 0x9F: case 0xA5: cmp2(P_EQ); break;
+        case 0xA0: case 0xA6: cmp2(P_NE); break;
+        case 0xA1: cmp2(P_SLT); break;
+        case 0xA2: cmp2(P_SGE); break;
+        case 0xA3: cmp2(P_SGT); break;
+        case 0xA4: cmp2(P_SLE); break;
+        case 0xC6: cmp0(P_EQ); break;
+        case 0xC7: cmp0(P_NE); break;
+        case 0xA7: case 0xC8: if (term) spill_all(L); vb_branch(&L->b); break;
+        case 0xA8: case 0xA9: case 0xC9: case 0x1A9:
+            pir_warn(f, "jsr / ret subroutines are not supported");
+            L->ok = false;
+            break;
+        case 0xAA: {                                        // tableswitch
+            const u8* p = code + pc + 1 + in.idx;
+            const i32 dflt = (i32)jvm_be32(p), lo = (i32)jvm_be32(p + 4), hi = (i32)jvm_be32(p + 8);
+            const u32 n = (u32)(hi - lo + 1);
+            Rva* t = arena_push_array<Rva>(&f->dc->arena, n + 1);
+            if (!t) { L->ok = false; break; }
+            for (u32 i = 0; i < n; ++i) t[i] = (Rva)((i64)rva + (i32)jvm_be32(p + 12 + 4 * i));
+            u32 idx = pop(L);
+            if (lo) idx = vb_tmp(&L->b, P_SUB, 4, 2, idx, vb_const(&L->b, (u64)(i64)lo, 4));
+            if (term) spill_all(L);
+            vb_switch(&L->b, idx, t, n, (Rva)((i64)rva + dflt));
+            break;
+        }
+        case 0xAB: {                                        // lookupswitch: compare chain
+            const u8* p = code + pc + 1 + in.idx;
+            const i32 dflt = (i32)jvm_be32(p);
+            const u32 n = jvm_be32(p + 4);
+            const u32 v = pop(L);
+            if (term) spill_all(L);
+            const u32 dflt_b = vl_block_at(L->a, L->func, (Rva)((i64)rva + dflt));
+            vb_branch(&L->b);
+            if (!n) { extra[(*nextra)++] = dflt_b; break; }
+            u32 cur = new_synth_block(L);
+            if (cur == NONE) { L->ok = false; break; }
+            extra[(*nextra)++] = cur;
+            for (u32 i = 0; i < n && L->ok; ++i) {
+                const i32 key = (i32)jvm_be32(p + 8 + 8 * i), off = (i32)jvm_be32(p + 12 + 8 * i);
+                const u32 tb = vl_block_at(L->a, L->func, (Rva)((i64)rva + off));
+                const u32 nx = i + 1 < n ? new_synth_block(L) : dflt_b;
+                vb_begin_block(&L->b, cur);
+                vb_cbranch(&L->b, vb_tmp(&L->b, P_EQ, 1, 2, v, vb_const(&L->b, (u64)(i64)key, 4)));
+                const u32 s[2] = { tb, nx };
+                vb_succs(&L->b, cur, s, 2);
+                cur = nx;
+            }
+            L->b.blk = blk;
+            break;
+        }
+        case 0xAC: case 0xAD: case 0xAE: case 0xAF: case 0xB0: {
+            const u32 v = pop(L);
+            vb_ret(&L->b, vb_resize(&L->b, v, f->ret_size ? f->ret_size : 4, false));
+            L->stk.count = 0;
+            break;
+        }
+        case 0xB1: vb_ret(&L->b, NONE); L->stk.count = 0; break;
+        case 0xB2: case 0xB3: case 0xB4: case 0xB5: lift_field(L, in); break;
+        case 0xB6: case 0xB7: case 0xB8: case 0xB9: case 0xBA: lift_invoke(L, in); break;
+        case 0xBB: {                                        // new: constructed by the <init> call
+            const u32 a[1] = { cp_const(L, in.idx) };
+            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 1, false);
+            L->alloc_slot_val = v;
+            push(L, v, JK_REF);
+            break;
+        }
+        case 0xBC: case 0xBD: {                             // newarray / anewarray
+            const u32 n = pop(L);
+            const u32 a[3] = { op == 0xBC ? vb_const(&L->b, 0x50000000u | (u32)in.imm, 4) : cp_const(L, in.idx), L->b.mem, n };
+            const u32 o = vb_place(&L->b, pir_op(f, P_NEW, 0, L->b.mem, a, 3));
+            if (o != NONE) f->ops.data[o].aux = VNEW_ARRAY;
+            push(L, vb_tmp_aux(&L->b, P_CALLOUT, 4, CO_INT, 0, 1, L->b.mem), JK_REF);
+            break;
+        }
+        case 0xC5: {                                        // multianewarray
+            u32 a[16];
+            u32 n = (u32)in.imm < 14 ? (u32)in.imm : 14;
+            for (u32 i = n; i-- > 0;) a[i + 1] = pop(L);
+            a[0] = cp_const(L, in.idx);
+            push(L, vb_intrin(&L->b, "__new_multiarray", 4, a, n + 1, true), JK_REF);
+            break;
+        }
+        case 0xBE: push(L, vb_tmp(&L->b, P_ALEN, 4, 1, pop(L)), JK_INT); break;
+        case 0xBF: {
+            const u32 s[2] = { pop(L), L->b.mem };
+            vb_place(&L->b, pir_op(f, P_THROW, 0, NONE, s, 2));
+            L->stk.count = 0;
+            break;
+        }
+        case 0xC0: { const u32 x = pop(L); push(L, vb_tmp(&L->b, P_CAST, 4, 2, cp_const(L, in.idx), x), JK_REF); break; }
+        case 0xC1: { const u32 x = pop(L); push(L, vb_tmp_aux(&L->b, P_INSTOF, 4, 1, 0, 2, cp_const(L, in.idx), x), JK_INT); break; }
+        case 0xC2: case 0xC3: {
+            const u32 s[2] = { pop(L), L->b.mem };
+            const u32 o = vb_place(&L->b, pir_op(f, P_MONITOR, 0, L->b.mem, s, 2));
+            if (o != NONE) f->ops.data[o].aux = op == 0xC3 ? 1 : 0;
+            break;
+        }
+        default:
+            if (op <= 0x5F || (op >= 0x1A && op <= 0x4E) || (op >= 0x60 && op <= 0x83)) break;
+            if (op == 0xCA || op >= 0xFE) { break; }
+            pir_warn(f, "unsupported JVM opcode %X at %llX", op, (unsigned long long)(L->img->base + rva));
+            L->ok = false;
+            break;
+    }
+done:
+    if (term) {
+        const bool branches = (op >= 0x99 && op <= 0xA7) || op == 0xC6 || op == 0xC7 || op == 0xC8 || op == 0xAA || op == 0xAB ||
+                              (op >= 0xAC && op <= 0xB1) || op == 0xBF;
+        if (!branches) spill_all(L);
+    }
+}
+
+void reach(JL* L, u32 s) {
+    if (s >= L->nblocks || L->bin[s].seen) return;
+    BlkIn& bi = L->bin[s];
+    bi.seen = 1;
+    bi.first = L->kpool.count;
+    bi.count = L->stk.count;
+    for (u32 i = 0; i < L->stk.count; ++i) vec_push(&L->kpool, L->stk.data[i].k);
+    vec_push(&L->work, s);
+}
+
+bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
+    const Analysis* a = dc->an;
+    JL L = {};
+    L.f = f;
+    L.a = a;
+    L.img = &a->prog->img;
+    L.mod = L.img->vm;
+    L.fn = &a->funcs[func];
+    L.func = func;
+    L.ok = true;
+    L.alloc_slot_val = NONE;
+    if (!jvm_state(L.mod)) { pir_warn(f, "no JVM module"); return false; }
+    L.vmm = vm_method_starting(L.mod, L.fn->start);
+    if (L.vmm == VM_NONE) { pir_warn(f, "no method"); return false; }
+    L.ci = jvm_class_of_method(L.mod, L.vmm);
+    if (!L.ci) { pir_warn(f, "no class"); return false; }
+    const u32 mi = jvm_method_index(L.ci, L.vmm);
+    if (mi >= L.ci->cf.method_count) { pir_warn(f, "no method record"); return false; }
+    L.jm = &L.ci->cf.methods[mi];
+    if (!L.jm->code_len || L.ci->base + L.jm->code_off != L.fn->start) { pir_warn(f, "code mismatch"); return false; }
+    L.d = L.img->mem + L.ci->base;
+    L.nlocals = L.jm->max_locals;
+    L.is_static = (L.jm->flags & JACC_STATIC) != 0;
+    char desc[512];
+    jvm_cp_str(&L.ci->cf, L.d, L.jm->desc, desc, sizeof(desc));
+    u8 pk[256], rk;
+    const u32 np = parse_desc(desc, pk, 250, &rk);
+    L.nparams = np + (L.is_static ? 0 : 1);
+    if (L.nlocals > MAX_LOCALS || L.nparams > 255) return false;
+    Arena* ar = &dc->arena;
+    L.loc = arena_push_array<u32>(ar, L.nlocals * 2 + 2);
+    L.param_loc = arena_push_array<u32>(ar, L.nparams + 1);
+    L.param_wide = arena_push_array<u8>(ar, L.nparams + 1);
+    if (!L.loc || !L.param_loc || !L.param_wide) return false;
+    for (u32 i = 0; i < L.nlocals * 2 + 2; ++i) L.loc[i] = NONE;
+    vb_init(&L.b, f);
+    for (u32 i = 0; i < L.nparams; ++i) {
+        const u8 k = !L.is_static && i == 0 ? (u8)JK_REF : pk[i - (L.is_static ? 0 : 1)];
+        L.param_wide[i] = kwide(k);
+        L.param_loc[i] = pir_loc(f, LS_VAR, 0, ksize(k), (i32)i);
+    }
+    f->ret_kind = rk == 0xFF ? RET_VOID : kfloat(rk) ? RET_FLOAT : RET_INT;
+    f->ret_size = rk == 0xFF ? 0 : ksize(rk);
+
+    // names / types from the LocalVariableTable
+    const u32 nvars = L.nparams + L.nlocals * 2;
+    PirVmInfo* vm = arena_push_array<PirVmInfo>(ar, 1);
+    const char** names = arena_push_array<const char*>(ar, nvars + 1);
+    const char** types = arena_push_array<const char*>(ar, nvars + 1);
+    if (!vm || !names || !types) return false;
+    memset(vm, 0, sizeof(*vm));
+    memset(names, 0, sizeof(const char*) * (nvars + 1));
+    memset(types, 0, sizeof(const char*) * (nvars + 1));
+    if (const JvmAttr* lvt = jvm_attr_find(&L.ci->cf, L.jm->code_attr_first, L.jm->code_attr_count, JATTR_LOCAL_VARIABLE_TABLE)) {
+        if (lvt->len >= 2 && lvt->off + lvt->len <= L.ci->cf.size) {
+            const u32 n = jvm_be16(L.d + lvt->off);
+            for (u32 i = 0; i < n && 2 + (i + 1) * 10 <= lvt->len; ++i) {
+                const u8* e = L.d + lvt->off + 2 + i * 10;
+                const u16 start = jvm_be16(e), name = jvm_be16(e + 4), dsc = jvm_be16(e + 6), slot = jvm_be16(e + 8);
+                if (slot >= L.nlocals) continue;
+                char nb[96], db[128], tb[64];
+                jvm_cp_str(&L.ci->cf, L.d, name, nb, sizeof(nb));
+                jvm_cp_str(&L.ci->cf, L.d, dsc, db, sizeof(db));
+                if (!nb[0]) continue;
+                type_text(db, tb, sizeof(tb), false);
+                const char* nm = arena_strdup(ar, nb, (u32)strlen(nb));
+                const char* ty = arena_strdup(ar, tb, (u32)strlen(tb));
+                const u32 base = L.nparams + slot * 2;
+                if (!names[base]) { names[base] = names[base + 1] = nm; types[base] = types[base + 1] = ty; }
+                if (start == 0) {
+                    u32 s = 0;
+                    for (u32 p = 0; p < L.nparams; ++p) {
+                        if (s == slot && !names[p]) { names[p] = nm; types[p] = ty; }
+                        s += L.param_wide[p] ? 2 : 1;
+                    }
+                }
+            }
+        }
+    }
+    if (!L.is_static && !names[0]) names[0] = "this";
+    vm->nparams = L.nparams;
+    vm->nvars = nvars;
+    vm->names = names;
+    vm->types = types;
+    vm->isa = ISA_JVM;
+    vm->managed = 1;
+    vm->insn_name = vl_jvm_insn_name;
+    f->vm = vm;
+
+    // blocks
+    const u32 nb = L.fn->block_count;
+    L.nblocks = nb;
+    if (!nb || !vec_reserve(&f->blocks, nb + 16)) return false;
+    for (u32 b = 0; b < nb; ++b) {
+        PirBlock* pb = vec_push(&f->blocks);
+        pb->start = a->blocks[L.fn->first_block + b].start;
+    }
+    f->entry = L.fn->entry_block - L.fn->first_block < nb ? L.fn->entry_block - L.fn->first_block : 0;
+    L.bin = arena_push_array<BlkIn>(ar, nb + 1);
+    if (!L.bin) return false;
+    memset(L.bin, 0, sizeof(BlkIn) * (nb + 1));
+    const VmMethod& vmeth = L.mod->methods[L.vmm];
+    struct EhEdge { u32 from, to; };
+    Vec<EhEdge> eh = {};
+    for (u32 e = vmeth.first_eh; e < (u32)vmeth.first_eh + vmeth.eh_count && e < L.mod->eh_count; ++e) {
+        const VmEh& h = L.mod->ehs[e];
+        const u32 tb = h.try_start != RVA_NONE ? vl_block_at(a, func, h.try_start) : NONE;
+        const u32 hb = h.handler != RVA_NONE ? vl_block_at(a, func, h.handler) : NONE;
+        if (tb == NONE || hb == NONE) continue;
+        bool dup = false;
+        for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
+        if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+    }
+    reach(&L, f->entry);
+    for (u32 i = 0; i < eh.count; ++i) {
+        const u32 hb = eh.data[i].to;
+        if (L.bin[hb].seen) continue;
+        L.bin[hb].seen = 1;
+        L.bin[hb].first = L.kpool.count;
+        L.bin[hb].count = 1;                    // the exception
+        vec_push(&L.kpool, (u8)JK_REF);
+        vec_push(&L.work, hb);
+    }
+    for (u32 pass = 0; pass < 2 && L.ok; ++pass) {
+        for (u32 wi = 0; wi < L.work.count && L.ok; ++wi) {
+            const u32 b = L.work.data[wi];
+            if (L.bin[b].lifted) continue;
+            L.bin[b].lifted = 1;
+            const Block& blk = a->blocks[L.fn->first_block + b];
+            vb_begin_block(&L.b, b);
+            L.b.at = blk.start;
+            L.alloc_slot_val = NONE;
+            if (b == f->entry) {                    // parameters into their slots
+                u32 s = 0;
+                for (u32 p = 0; p < L.nparams && s < L.nlocals; ++p) {
+                    const bool w = L.param_wide[p] != 0;
+                    const u32 loc = local_loc(&L, s, w);
+                    if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
+                    s += w ? 2 : 1;
+                }
+            }
+            L.stk.count = 0;
+            bool handler = false;
+            for (u32 i = 0; i < eh.count && !handler; ++i) handler = eh.data[i].to == b;
+            const BlkIn bi = L.bin[b];
+            for (u32 i = 0; i < bi.count; ++i) {
+                const u8 k = L.kpool.data[bi.first + i];
+                if (handler && i == 0) {
+                    const u32 aa[1] = { vb_const(&L.b, blk.start, 4) };
+                    push(&L, vb_intrin(&L.b, "__exception", 4, aa, 1, false), JK_REF);
+                    continue;
+                }
+                push(&L, vb_read(&L.b, slot_loc(&L, i, k)), k);
+            }
+            u32 extra[4];
+            u32 nextra = 0;
+            for (u32 k = 0; k < blk.insn_count && L.ok; ++k) {
+                const Insn& ins = a->insns[blk.first_insn + k];
+                lift_insn(&L, ins.rva - (L.ci->base + L.jm->code_off), k + 1 == blk.insn_count, b, extra, &nextra);
+            }
+            u32 succ[600];
+            u32 ns = 0;
+            if (nextra) {
+                for (u32 i = 0; i < nextra; ++i) if (extra[i] != NONE) succ[ns++] = extra[i];
+            } else {
+                for (u32 ps = 0; ps < 2; ++ps)
+                    for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count && ns < 512; ++e) {
+                        const Edge& ed = a->edges[e];
+                        if ((ps == 0) != (ed.kind == EDGE_COND_TAKEN)) continue;
+                        if (ed.to < L.fn->first_block || ed.to - L.fn->first_block >= nb) continue;
+                        succ[ns++] = ed.to - L.fn->first_block;
+                    }
+            }
+            const u32 normal = ns;
+            for (u32 i = 0; i < eh.count && ns < 600; ++i)
+                if (eh.data[i].from == b) succ[ns++] = eh.data[i].to;
+            if (ns > normal) {
+                const PirBlock& pb = f->blocks.data[b];
+                const bool has_term = pb.count && pir_is_terminator(f->ops.data[f->order.data[pb.first + pb.count - 1]].kind);
+                if (!has_term && normal == 1) vb_branch(&L.b);
+            }
+            vb_succs(&L.b, b, succ, ns);
+            f->blocks.data[b].neh = (u16)(ns - normal);
+            for (u32 i = 0; i < normal; ++i) reach(&L, succ[i]);
+            for (u32 sb = nb; sb < f->blocks.count; ++sb)
+                for (u32 k = 0; k < f->blocks.data[sb].nsucc; ++k) reach(&L, f->succs.data[f->blocks.data[sb].succ + k]);
+        }
+        L.stk.count = 0;
+        for (u32 b = 0; b < nb; ++b)
+            if (!L.bin[b].seen) reach(&L, b);
+    }
+    vec_free(&eh);
+    vec_free(&L.stk);
+    vec_free(&L.slots);
+    vec_free(&L.kpool);
+    vec_free(&L.work);
+    return L.ok;
+}
+
+bool jvm_proto(const Analysis* a, Rva target, DecompProto* out) {
+    const VmModule* mod = a->prog->img.vm;
+    if (!jvm_state(mod)) return false;
+    const u32 m = vm_method_starting(mod, target);
+    const char* desc = nullptr;
+    bool is_static = true;
+    const char* owner = nullptr;
+    char ob[128];
+    const JvmClassInfo* ci = nullptr;
+    const JvmMember* jm = nullptr;
+    if (m != VM_NONE && m < mod->method_count) {
+        desc = vm_str(mod, mod->methods[m].sig);
+        is_static = (mod->methods[m].flags & JACC_STATIC) != 0;
+        ci = jvm_class_of_method(mod, m);
+        if (ci && jvm_method_index(ci, m) < ci->cf.method_count) jm = &ci->cf.methods[jvm_method_index(ci, m)];
+        if (mod->methods[m].type < mod->type_count) {
+            vm_type_display(mod, mod->methods[m].type, ob, sizeof(ob));
+            const char* last = strrchr(ob, '.');
+            owner = last ? last + 1 : ob;
+        }
+    } else {
+        // imports: only the return type (the call's own argument list decides)
+        for (u32 r = 0; r < mod->ref_count && !desc; ++r)
+            if (mod->refs[r].slot == target && mod->refs[r].kind == VREF_METHOD) desc = vm_str(mod, mod->refs[r].sig);
+        if (!desc || desc[0] != '(') return false;
+        u8 pk[64], rk;
+        parse_desc(desc, pk, 60, &rk);
+        memset(out, 0, sizeof(*out));
+        out->stack_pop = 0xFFFF;
+        out->nargs = 0xFF;
+        out->ret = rk == 0xFF ? RET_VOID : kfloat(rk) ? RET_FLOAT : RET_INT;
+        out->ret_size = rk == 0xFF ? 0 : ksize(rk);
+        const char* r = strchr(desc, ')');
+        if (r && r[1] && r[1] != 'V') type_text(r + 1, out->ret_type, sizeof(out->ret_type), false);
+        return true;
+    }
+    if (!desc || desc[0] != '(') return false;
+    u8 pk[64], rk;
+    const u32 np = parse_desc(desc, pk, 60, &rk);
+    memset(out, 0, sizeof(*out));
+    out->stack_pop = 0xFFFF;
+    const u32 n = np + (is_static ? 0 : 1);
+    out->nargs = (u8)(n < 16 ? n : 16);
+    u32 i = 0;
+    if (!is_static && i < out->nargs) {
+        out->arg_kind[i] = ARGK_INT;
+        out->arg_size[i] = 4;
+        out->arg_names[i] = "this";
+        if (owner) snprintf(out->arg_type[i], sizeof(out->arg_type[i]), "%s", owner);
+        ++i;
+    }
+    const char* d = desc + 1;
+    for (; i < out->nargs && *d && *d != ')'; ++i) {
+        const char* s = d;
+        while (*d == '[') ++d;
+        if (*d == 'L') { while (*d && *d != ';') ++d; if (*d) ++d; }
+        else if (*d) ++d;
+        char one[128];
+        const u32 len = (u32)(d - s) < sizeof(one) - 1 ? (u32)(d - s) : (u32)sizeof(one) - 1;
+        memcpy(one, s, len);
+        one[len] = 0;
+        const u8 k = *s == '[' ? JK_REF : desc_kind(*s);
+        out->arg_kind[i] = kfloat(k) ? ARGK_FLOAT : ARGK_INT;
+        out->arg_size[i] = ksize(k);
+        type_text(one, out->arg_type[i], sizeof(out->arg_type[i]), false);
+    }
+    (void)jm;
+    out->ret = rk == 0xFF ? RET_VOID : kfloat(rk) ? RET_FLOAT : RET_INT;
+    out->ret_size = rk == 0xFF ? 0 : ksize(rk);
+    const char* r = strchr(desc, ')');
+    if (r && r[1] && r[1] != 'V') type_text(r + 1, out->ret_type, sizeof(out->ret_type), false);
+    return true;
+}
+
+const VlLifterDesc s_vl_jvm = { ISA_JVM, "jvm", jvm_lift, jvm_proto, nullptr, true };
+VL_LIFTER_REGISTER(s_vl_jvm);
+
+}  // namespace
+
+// ---- names for the emitter: re-decode the instruction's constant-pool operand ----
+
+static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 cap) {
+    if (!cap) return 0;
+    buf[0] = 0;
+    const Image* img = &f->prog->img;
+    const VmModule* mod = img->vm;
+    const u32 m = vm_method_at(mod, insn);
+    const JvmClassInfo* ci = m != VM_NONE ? jvm_class_of_method(mod, m) : nullptr;
+    if (!ci || insn < ci->base || insn >= img->mem_size) return 0;
+    const u32 mi = jvm_method_index(ci, m);
+    if (mi >= ci->cf.method_count) return 0;
+    const JvmMember& jm = ci->cf.methods[mi];
+    const u8* d = img->mem + ci->base;
+    JIns in;
+    if (!jdecode(d + jm.code_off, jm.code_len, insn - ci->base - jm.code_off, &in)) return 0;
+    const JvmClassFile* cf = &ci->cf;
+    char t[256];
+    if (in.op == 0xBC) {                                    // newarray: primitive element type
+        static const char* const prim[12] = { nullptr, nullptr, nullptr, nullptr, "bool", "wchar_t", "float", "double",
+                                              "signed char", "short", "int", "__int64" };
+        const char* e = in.imm >= 4 && in.imm < 12 ? prim[in.imm] : "?";
+        return (u32)snprintf(buf, cap, what == VIN_VTYPE ? "%s[]" : "%s", e) < cap ? (u32)strlen(buf) : 0;
+    }
+    const u8 tag = jvm_cp_tag(cf, in.idx);
+    if (what == VIN_VTYPE && (in.op == 0x12 || in.op == 0x13)) {   // ldc of a class / method type / handle
+        if (tag == JCP_STRING) return (u32)snprintf(buf, cap, "String");
+        return tag == JCP_CLASS ? (u32)snprintf(buf, cap, "Class") : 0;
+    }
+    if (what == VIN_VTYPE && in.op == 0xC1) return (u32)snprintf(buf, cap, "bool");     // instanceof
+    if (tag == JCP_CLASS) {                                 // new / anewarray / checkcast / instanceof / multianewarray
+        jvm_cp_str(cf, d, jvm_cp_name_index(cf, d, in.idx), t, sizeof(t));
+        if (t[0] == '[') type_text(t, buf, cap, false);
+        else type_text(t, buf, cap, true);
+        if (what == VIN_VTYPE && in.op == 0xBD) {
+            const u32 n = (u32)strlen(buf);
+            if (n + 2 < cap) { buf[n] = '['; buf[n + 1] = ']'; buf[n + 2] = 0; }
+        }
+        return (u32)strlen(buf);
+    }
+    u16 cls, nm, ds;
+    if (!jvm_cp_member(cf, d, in.idx, &cls, &nm, &ds)) return 0;
+    char name[96];
+    jvm_cp_str(cf, d, nm, name, sizeof(name));
+    if (what == VIN_MEMBER) {
+        const char* s = name;
+        if (s[0] == '<') {                                  // <init> / <clinit>
+            snprintf(buf, cap, "%.*s", (int)strlen(s) - 2, s + 1);
+            return (u32)strlen(buf);
+        }
+        return (u32)snprintf(buf, cap, "%s", s) < cap ? (u32)strlen(buf) : 0;
+    }
+    if (what == VIN_OWNER || what == VIN_TYPE || (what == VIN_VTYPE && !strcmp(name, "<init>"))) {
+        jvm_cp_str(cf, d, cls, t, sizeof(t));
+        if (!t[0]) return 0;
+        type_text(t, buf, cap, true);
+        return (u32)strlen(buf);
+    }
+    // VIN_VTYPE: field type / method return type
+    jvm_cp_str(cf, d, ds, t, sizeof(t));
+    const char* r = t[0] == '(' ? strchr(t, ')') : nullptr;
+    const char* ty = t[0] == '(' ? (r ? r + 1 : "") : t;
+    if (!ty[0] || ty[0] == 'V') return 0;
+    type_text(ty, buf, cap, false);
+    return (u32)strlen(buf);
+}

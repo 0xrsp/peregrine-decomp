@@ -44,10 +44,10 @@ C, (3) object-model PIR ops + CIL lifter, (4) Dalvik, then JVM lifters. All four
 
 | ISA | File | Model |
 |---|---|---|
-| Wasm | `vl_wasm.cpp` | Validation-style linear pass (operand + control stacks); locals → `LS_VAR` (declared ones zeroed); values carried to labels through `LS_VAR` slots per (depth, type); linear memory = `LS_MEM` chain with raw addresses, decoder-flagged data addresses `VF_MEM`; globals = loads / stores of their `.globals` / `.extern` slots; calls from the type section; `call_indirect` through `__table_get(t, i)`; `br_table` = switch with its own default; bulk memory → `memmove` / `memset`; atomics; multi-memory `__memory_load(mem, a)`; SIMD as intrinsics named after the instruction (`i32x4.add(a, b)`), operand types from the name |
-| CIL | `vl_cil.cpp` | Blocks lifted in worklist order (entry, then handlers with the exception object); stack across blocks through `LS_VAR` slots per (depth, kind); args / locals `LS_VAR` (names: `this`, Param rows, portable-PDB locals; types: C spellings for primitives, short managed names for classes / generics / arrays); `ldloca` / `ldarga` variables → escaped frame slots (memory at `-16 (k + 1)`), so `&v` / `out` arguments keep their meaning; every opcode handled; `Monitor.Enter / Exit` → `P_MONITOR`; exception edges try → handler and `endfinally` → the try's `leave` targets |
+| Wasm | `vl_wasm.cpp` | Validation-style linear pass (operand + control stacks); locals → `LS_VAR` (declared ones zeroed); values carried to labels through `LS_VAR` slots per (depth, type); linear memory = `LS_MEM` chain with raw addresses, decoder-flagged data addresses `VF_MEM`; globals = loads / stores of their `.globals` / `.extern` slots; calls from the type section; `call_indirect` through `__table_get(t, i)`; `br_table` = switch with its own default; bulk memory → `memmove` / `memset`; atomics; multi-memory `__memory_load(mem, a)`; SIMD as intrinsics named after the instruction (`i32x4.add(a, b)`, `v128_t`), operand types from the name; **shadow stack**: the `__stack_pointer` global is tracked as a frame offset (prologue / epilogue adjustments vanish), frame pointers set once at function level become frame offsets, and frame slots whose address never escapes become `LS_STACK` variables (clang `-O0` output reads like the source) |
+| CIL | `vl_cil.cpp` | Blocks lifted in worklist order (entry, then handlers with the exception object); stack across blocks through `LS_VAR` slots per (depth, kind); args / locals `LS_VAR` (names: `this`, Param rows, portable-PDB locals; types: C spellings for primitives, short managed names for classes / generics / arrays); `ldloca` / `ldarga` variables → escaped frame slots (memory at `-16 (k + 1)`), so `&v` / `out` arguments keep their meaning; every opcode handled; `Monitor.Enter / Exit` → `P_MONITOR`; exception edges try → handler and `endfinally` → the try's `leave` targets; generic parameters by name (`T`, `TOut`, `TChar`: GenericParam rows of the method / its type) |
 | Dalvik | `vl_dalvik.cpp` | Registers → `LS_VAR` per (register, width); parameters (the last `ins` registers) copied in at entry; per-register kind (int / long / float / double / ref) along the worklist for float typing and `null`; `new-instance` + `invoke-direct <init>` → `new T(args)`; `filled-new-array` → new + stores; `packed-switch` → switch on `v - first_key`; `sparse-switch` → compare chain in synthetic blocks (the emitter's compare-tree pass turns it back into a switch); `invoke-super` → `super.m()`; names / types from the debug info |
-| JVM | `vl_jvm.cpp` | Like CIL for the operand stack (category-2 values are one entry: `pop2` / `dup2` / `dup_x2` / `dup2_x*` look at the kinds), local slots like Dalvik registers; `new` + `dup` + `invokespecial <init>` → `new T(args)`; `tableswitch` → switch on `v - low`, `lookupswitch` → compare chain; `invokedynamic` → `__concat(...)` / `__lambda(...)` / `__type_switch(...)` / `__record_method(...)` / `__indy(...)` by bootstrap; names / types from the LocalVariableTable; `any` handlers print as `catch (Throwable ...)` |
+| JVM | `vl_jvm.cpp` | Like CIL for the operand stack (category-2 values are one entry: `pop2` / `dup2` / `dup_x2` / `dup2_x*` look at the kinds), local slots like Dalvik registers; `new` + `dup` + `invokespecial <init>` → `new T(args)`; `tableswitch` → switch on `v - low`, `lookupswitch` → compare chain; `invokedynamic` → `__concat(...)` / `__lambda(impl, captured...)` (the implementation method named, the functional interface as the type) / `__type_switch(...)` / `__record_method(...)` / `__indy(...)` by bootstrap; names / types from the LocalVariableTable; `any` handlers print as `catch (Throwable ...)` |
 
 ### 1.4 Emitter (`decomp/emit.cpp`, everything guarded by `f->vm`)
 
@@ -76,7 +76,8 @@ C, (3) object-model PIR ops + CIL lifter, (4) Dalvik, then JVM lifters. All four
 | `src/decomp/calls.cpp`, `decomp.cpp`, `internal.h` | Prototype fallback / precedence (`vl_proto`, `proto_first`), dispatch, `decomp_il_text`, summaries skip bytecode |
 | `src/graph/callgraph.h/.cpp`, `src/api/cmds_graph.cpp`, `src/app/graph_view.cpp`, `src/analysis/analysis.h` | EH edges / regions in the flow graph |
 | `src/api/cmds_decomp.cpp` | `decompile` prints the front end's reason when it fails |
-| `tests/test_vl.h`, `test_vl_cfg.cpp`, `test_vl_wasm.cpp`, `test_vl_cil.cpp`, `test_vl_dalvik.cpp`, `test_vl_jvm.cpp` | Tests + 4 fuzz targets (`wasm decompile`, `CIL decompile`, `Dalvik decompile`, `JVM decompile`) |
+| `tests/test_vl.h`, `test_vl_cfg.cpp`, `test_vl_wasm.cpp`, `test_vl_cil.cpp`, `test_vl_dalvik.cpp`, `test_vl_jvm.cpp` | Tests + 5 fuzz targets (`wasm decompile`, `wasm decompile (SIMD)`, `CIL decompile`, `Dalvik decompile`, `JVM decompile`) |
+| `tests/test_vl_corpus.cpp` | Sampled decompilation of large corpus modules (skipped without `%PEREGRINE_CORPUS%`) |
 
 Shared files touched (small, local edits): `analysis/analysis.h` (one enum value), `ir/pir.h` (enum values, fields,
 `PirVmInfo`), `ir/pir.cpp`, `ir/print.cpp`, `ir/opt.cpp` (2 lines), `decomp/emit.cpp` (the bulk, all `f->vm` paths),
@@ -134,6 +135,14 @@ Shared files touched (small, local edits): `analysis/analysis.h` (one enum value
 16. **sparse-switch / lookupswitch become compare chains** in synthetic blocks instead of a new switch op with case
     values: the emitter's existing compare-tree pass prints them as `switch` with the real case values.
 17. **JVM `jsr` / `ret`** (pre-Java-6 `finally` subroutines) fail with a warning — javac 6+ never emits them.
+18. **Wasm shadow stack as frame offsets**: `__stack_pointer` (by name) reads / writes are tracked while the value is a
+    known offset (no stores printed); a local is a frame pointer only when set exactly once at function level (that
+    set dominates every later instruction). Frame slots become variables only when no frame address escapes anywhere
+    in the function (an escaping array's extent is unknown) — otherwise they stay named memory (`var_10`, `&var_10`).
+19. **CIL arguments whose address is taken** are copied into their frame slot at entry and named `<name>_local` there
+    (the parameter keeps its name in the header).
+20. **Generic parameter names** use a thread-local context (the method being lifted / named): decompilations may run
+    on several threads; a callee's own `!!N` in a value type is printed with the caller's context (approximation).
 
 ## 5. Measured (2026-12-01, release build, shared machine with ~15 agents)
 
@@ -144,19 +153,27 @@ Shared files touched (small, local edits): `analysis/analysis.h` (one enum value
 - CIL: every method of `dotnet_cs_basic(.exe|_debug.exe)` and `dotnet_il_opcodes(64).dll` decompiles (58 + 58 + 14 +
   14). Dalvik: every method of the 6 dex fixtures (136 / 134 / 134 / 131 / 43 / 92). JVM: every method of the JDK 8 /
   17 / 21 / 25 class fixtures and `app.jar`.
-- `peregrine-tests` (release): 461 250 checks, 0 failed (dev baseline of this worktree: 460 730 before the work);
-  `--fuzz 600 99` and `--fuzz 500 31337` (all targets incl. the four new decompile targets): 0 crashes. One crash
-  found by the quick fuzz during the work (an unchecked MethodDef rid from a mutated token in the CIL name callback)
-  was fixed.
+- Semantic check repeated after the shadow-stack work: `fib` / `sum_matrix` of `wasm_basic_o0.wasm` (now plain C
+  without memory accesses), `wasm_basic_g.wasm` and `wasm_basic_o2.wasm`: identical on all inputs.
+- Corpus (`tests/test_vl_corpus.cpp`, `%PEREGRINE_CORPUS%`, every n-th method): `perf/System.Private.CoreLib.dll`
+  5 727 / 5 727 decompiled in 224 ms (slowest 1.7 ms, `System.Number::NumberToStringFormat`);
+  `android/d8-dex/classes.dex` 4 425 / 4 425 in 174 ms (slowest 2.6 ms); `perf/rt.jar` 6 728 / 6 731 in 369 ms
+  (slowest 2.8 ms; the 3 failures are `jsr` / `ret` methods of RMI stubs compiled by an old javac).
+- `peregrine-tests` (release): 461 273 checks, 0 failed (dev baseline of this worktree: 460 730 before the work);
+  debug build warning-free and the new tests pass there too; `--fuzz 600 99`, `--fuzz 500 31337`, `--fuzz 400 4711`
+  (all targets incl. the five new decompile targets): 0 crashes. One crash found by the quick fuzz during the work (an
+  unchecked MethodDef rid from a mutated token in the CIL name callback) was fixed.
 
 ## 6. Known gaps / left
 
-- Wasm: exception handlers; `call_indirect` targets not resolved; the `-O0` shadow stack (`__stack_pointer` frame)
-  is shown as memory, not as local variables; SIMD is intrinsic calls only (no vector types / folding).
-- CIL: generic method return types print as `M0` (the MethodSpec instantiation is not substituted); `lock` / `using`
+- Wasm: exception handlers; `call_indirect` targets not resolved; frames with an escaping address stay memory
+  (`var_10`); SIMD is intrinsic calls only (no folding); `__stack_pointer` is found by name only (stripped modules:
+  the first mutable i32 global is not assumed).
+- CIL: generic instantiations of called members are not substituted (`List<T>` of the callee's declaration); `lock` / `using`
   / `foreach` not reconstructed (shown as their try / finally); filters spanning several blocks print below
   `catch when (/* filter below */)`; `stobj` / `cpobj` / `initobj` / value-type `ldobj` are intrinsics.
-- Dalvik / JVM: lambdas / string concatenation stay intrinsics (`__lambda()`, `__concat(...)`), javac / d8 idioms
+- Dalvik / JVM: string concatenation stays an intrinsic (`__concat(a, b)`: the recipe constants are not shown), lambdas
+  are `__lambda(impl, captured)` rather than `() -> ...`; javac / d8 idioms
   (duplicated `finally`, string / enum switches, synthetic accessors, try-with-resources) are not folded back;
   `synchronized` regions whose ranges start mid-block print as code with `// try {` markers; `StackMapTable` and
   Kotlin metadata are not used for types.

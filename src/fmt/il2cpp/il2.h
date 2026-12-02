@@ -1,5 +1,5 @@
 #pragma once
-// Unity IL2CPP (docs/MANAGED.md §3.5, M18): global-metadata.dat reader (metadata versions 24.0 - 31, table-driven
+// Unity IL2CPP (docs/MANAGED.md §3.5, M18): global-metadata.dat reader (metadata versions 24.0 - 39, table-driven
 // record layouts), g_CodeRegistration / g_MetadataRegistration located in the native image, and what they give the
 // existing x86 pipeline: method bodies named `Namespace.Class$$Method`, metadata-usage globals (`StringLiteral_N`,
 // `Class_TypeInfo`, `Method$...`), field offsets and prototypes for the type table (il2_types.cpp).
@@ -66,7 +66,10 @@ struct Il2GenericParam { i32 owner; u32 name; i16 cstart, ccount; u16 num, flags
 struct Il2Meta {
     const u8* data; u64 size;
     u32 raw_version;                // as stored (24, 27, 29, 31)
-    u16 ver;                        // layout chosen by validation, version * 10 (240, 241, 242, 244, 270, 290, 310)
+    u16 ver;                        // layout chosen by validation, version * 10 (240, 241, 242, 244, 270, 290, 310, 350,
+                                    // 380, 390)
+    u8 isz[4];                      // 38+: byte widths of TypeIndex, TypeDefinitionIndex, GenericContainerIndex,
+                                    // ParameterIndex fields (4 before 38)
     u32 sec_off[IL2S_COUNT], sec_size[IL2S_COUNT];  // 0 / 0 when absent in this version
     Il2TypeDef* types; u32 type_count;
     Il2Method* methods; u32 method_count;
@@ -132,6 +135,7 @@ struct Il2Info {
     char path[1024];                // metadata file (UTF-8), "" for a buffer
     char unity_version[32];         // from <Game>_Data/globalgamemanagers / UnityPlayer.dll, "" = unknown
     u16 ver;                        // refined version * 10 (binary side: 24.2 vs 24.5, 27.0 vs 27.2, 29 vs 29.1)
+    u16 code_reg_layout;            // CodeRegistration layout used (311 = 31 with the 29.1 unresolved-call fields)
     u64 code_reg, meta_reg;         // VAs of g_CodeRegistration / g_MetadataRegistration (0 = not found)
     u64 code_modules;               // VA of the codeGenModules array (24.2+)
     // MetadataRegistration tables (VAs, counts)

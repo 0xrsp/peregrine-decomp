@@ -1079,7 +1079,7 @@ static void var_type_tok(OutState* O, u32 var) {
 static bool base_offset(OutState* O, u32 addr, u32* var, i64* off);
 
 static void set_type_text(OutState* O, u32 var, const char* text, u32 size, bool inferred = false) {
-    if (var == NONE || !text || !text[0] || strlen(text) >= 39) return;     // truncated / missing
+    if (var == NONE || !text || !text[0] || strlen(text) >= sizeof(DecompProto::ret_type) - 1) return;     // truncated / missing
     OutVar& v = O->vars.data[var];
     if (v.tytext != NONE || v.kind == VK_ESC || v.kind == VK_TEMP || (size && size != v.size)) return;
     const u32 t = add_name(O, text);

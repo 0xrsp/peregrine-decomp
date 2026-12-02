@@ -22,8 +22,8 @@ struct DecompProto {
     bool variadic;
     const char* name;               // display name (null = analysis name)
     const char* arg_names[16];      // optional
-    char arg_type[16][40];          // optional C type text per argument ("LPCWSTR", "struct _FOO *"), "" = by size
-    char ret_type[40];
+    char arg_type[16][96];          // optional C type text per argument ("LPCWSTR", "struct _FOO *"), "" = by size
+    char ret_type[96];              // (96: IL2CPP class names such as "struct Models_References_Battle_X_o *")
 };
 
 // Asked for every call target (function start or import IAT slot) and for the function being decompiled.

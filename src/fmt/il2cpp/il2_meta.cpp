@@ -1,8 +1,11 @@
-// global-metadata.dat reader (il2.h). The file is a header of (offset, size) section pairs followed by flat record
-// arrays. The stored version (24, 27, 29, 31) does not tell every layout apart (24.0 / 24.1 / 24.2 / 24.4 differ in
-// record fields), so each version maps to candidate layouts and the first one whose header size, section sizes and
-// cross-references all validate is used. Field lists are tables keyed by layout version (version * 10), from the
-// libil2cpp headers of each Unity release: no per-version branches in the decoder.
+// global-metadata.dat reader (il2.h). The file is a header of section descriptors followed by flat record arrays:
+// (offset, size) pairs up to version 35, (offset, size, count) triples from 38. The stored version does not tell every
+// layout apart (24.0 / 24.1 / 24.2 / 24.4 differ in record fields), so each version maps to candidate layouts and the
+// first one whose header size, section sizes and cross-references all validate is used. From 38 on, some index fields
+// are 1, 2 or 4 bytes wide depending on the size of the table they index (TypeIndex, TypeDefinitionIndex,
+// GenericContainerIndex; ParameterIndex from 39); a narrow index stores -1 as all ones.
+// Field lists are tables keyed by layout version (version * 10), from the libil2cpp headers of each Unity release and
+// the published descriptions of the 35+ layouts: no per-version branches in the decoder.
 #include "fmt/il2cpp/il2.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -12,6 +15,9 @@ namespace {
 
 constexpr u16 ANY = 0xFFFF;
 constexpr u16 SKIP = 0xFFFF;
+
+// Variable-width index fields (38+): the size comes from Il2Meta.isz.
+enum : u8 { SZ_TI = 0xF0, SZ_TDI = 0xF1, SZ_GCI = 0xF2, SZ_PI = 0xF3 };
 
 struct SecSpec { u16 min, max; };
 
@@ -33,7 +39,7 @@ const SecSpec k_secs[IL2S_COUNT] = {
 
 struct FieldSpec {
     u16 out;                    // offsetof in the decoded record, SKIP = not kept
-    u8 size;                    // 2 or 4 (8 for the public key token)
+    u8 size;                    // 2, 4, 8, or SZ_* (a variable index, decoded into an i32)
     u16 min, max;               // layout versions that have the field
 };
 
@@ -42,11 +48,12 @@ struct FieldSpec {
 const FieldSpec k_typedef[] = {
     { F(Il2TypeDef, name), 4, 0, ANY }, { F(Il2TypeDef, ns), 4, 0, ANY },
     { SKIP, 4, 0, 240 },                            // customAttributeIndex
-    { F(Il2TypeDef, byval_type), 4, 0, ANY },
-    { SKIP, 4, 0, 245 },                            // byrefTypeIndex
-    { F(Il2TypeDef, declaring), 4, 0, ANY }, { F(Il2TypeDef, parent), 4, 0, ANY }, { F(Il2TypeDef, element), 4, 0, ANY },
+    { F(Il2TypeDef, byval_type), SZ_TI, 0, ANY },
+    { SKIP, SZ_TI, 0, 245 },                        // byrefTypeIndex
+    { F(Il2TypeDef, declaring), SZ_TI, 0, ANY }, { F(Il2TypeDef, parent), SZ_TI, 0, ANY },
+    { F(Il2TypeDef, element), SZ_TI, 0, 310 },
     { SKIP, 4, 0, 241 }, { SKIP, 4, 0, 241 },       // rgctxStartIndex, rgctxCount
-    { F(Il2TypeDef, generic_container), 4, 0, ANY }, { F(Il2TypeDef, flags), 4, 0, ANY },
+    { F(Il2TypeDef, generic_container), SZ_GCI, 0, ANY }, { F(Il2TypeDef, flags), 4, 0, ANY },
     { F(Il2TypeDef, field_start), 4, 0, ANY }, { F(Il2TypeDef, method_start), 4, 0, ANY },
     { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY },       // eventStart, propertyStart
     { F(Il2TypeDef, nested_start), 4, 0, ANY },
@@ -59,11 +66,11 @@ const FieldSpec k_typedef[] = {
 };
 
 const FieldSpec k_method[] = {
-    { F(Il2Method, name), 4, 0, ANY }, { F(Il2Method, declaring), 4, 0, ANY }, { F(Il2Method, ret_type), 4, 0, ANY },
+    { F(Il2Method, name), 4, 0, ANY }, { F(Il2Method, declaring), SZ_TDI, 0, ANY }, { F(Il2Method, ret_type), SZ_TI, 0, ANY },
     { SKIP, 4, 310, ANY },                          // returnParameterToken
-    { F(Il2Method, param_start), 4, 0, ANY },
+    { F(Il2Method, param_start), SZ_PI, 0, ANY },
     { SKIP, 4, 0, 240 },                            // customAttributeIndex
-    { F(Il2Method, generic_container), 4, 0, ANY },
+    { F(Il2Method, generic_container), SZ_GCI, 0, ANY },
     { F(Il2Method, method_index), 4, 0, 241 },
     { SKIP, 4, 0, 241 }, { SKIP, 4, 0, 241 }, { SKIP, 4, 0, 241 }, { SKIP, 4, 0, 241 },  // invoker, delegateWrapper, rgctx
     { F(Il2Method, token), 4, 0, ANY },
@@ -72,16 +79,16 @@ const FieldSpec k_method[] = {
 };
 
 const FieldSpec k_param[] = {
-    { F(Il2Param, name), 4, 0, ANY }, { F(Il2Param, token), 4, 0, ANY }, { SKIP, 4, 0, 240 }, { F(Il2Param, type), 4, 0, ANY },
+    { F(Il2Param, name), 4, 0, ANY }, { F(Il2Param, token), 4, 0, ANY }, { SKIP, 4, 0, 240 }, { F(Il2Param, type), SZ_TI, 0, ANY },
 };
 
 const FieldSpec k_field[] = {
-    { F(Il2Field, name), 4, 0, ANY }, { F(Il2Field, type), 4, 0, ANY }, { SKIP, 4, 0, 240 }, { F(Il2Field, token), 4, 0, ANY },
+    { F(Il2Field, name), 4, 0, ANY }, { F(Il2Field, type), SZ_TI, 0, ANY }, { SKIP, 4, 0, 240 }, { F(Il2Field, token), 4, 0, ANY },
 };
 
 const FieldSpec k_image[] = {
-    { F(Il2ImageDef, name), 4, 0, ANY }, { F(Il2ImageDef, assembly), 4, 0, ANY }, { F(Il2ImageDef, type_start), 4, 0, ANY },
-    { F(Il2ImageDef, type_count), 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY },   // exported types
+    { F(Il2ImageDef, name), 4, 0, ANY }, { F(Il2ImageDef, assembly), 4, 0, ANY }, { F(Il2ImageDef, type_start), SZ_TDI, 0, ANY },
+    { F(Il2ImageDef, type_count), 4, 0, ANY }, { SKIP, SZ_TDI, 0, ANY }, { SKIP, 4, 0, ANY },   // exported types
     { F(Il2ImageDef, entry_point), 4, 0, ANY }, { F(Il2ImageDef, token), 4, 0, ANY },
     { SKIP, 4, 241, ANY }, { SKIP, 4, 241, ANY },   // customAttributeStart / Count
 };
@@ -89,6 +96,7 @@ const FieldSpec k_image[] = {
 struct AsmDef { i32 image; };
 const FieldSpec k_assembly[] = {
     { F(AsmDef, image), 4, 0, ANY }, { SKIP, 4, 0, ANY },               // token (24.1+) / customAttributeIndex (24.0)
+    { SKIP, 4, 380, ANY },                                              // moduleToken
     { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY },                           // referencedAssemblyStart / Count
     { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, 243 },      // aname: name, culture, hashValueIndex
     { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY },  // publicKey, hash_alg / len, flags
@@ -96,115 +104,145 @@ const FieldSpec k_assembly[] = {
     { SKIP, 8, 0, ANY },                                                // public_key_token
 };
 
-const FieldSpec k_strlit[] = { { F(Il2StrLit, len), 4, 0, ANY }, { F(Il2StrLit, data), 4, 0, ANY } };
-const FieldSpec k_field_ref[] = { { F(Il2FieldRef, type), 4, 0, ANY }, { F(Il2FieldRef, field), 4, 0, ANY } };
+// 35+: no length; a literal ends where the next one starts (the table has one extra end entry).
+const FieldSpec k_strlit[] = { { F(Il2StrLit, len), 4, 0, 310 }, { F(Il2StrLit, data), 4, 0, ANY } };
+const FieldSpec k_field_ref[] = { { F(Il2FieldRef, type), SZ_TI, 0, ANY }, { F(Il2FieldRef, field), 4, 0, ANY } };
 const FieldSpec k_usage_pair[] = { { F(Il2UsagePair, dest), 4, 0, ANY }, { F(Il2UsagePair, src), 4, 0, ANY } };
 const FieldSpec k_usage_list[] = { { F(Il2UsageList, start), 4, 0, ANY }, { F(Il2UsageList, count), 4, 0, ANY } };
 const FieldSpec k_gparam[] = {
-    { F(Il2GenericParam, owner), 4, 0, ANY }, { F(Il2GenericParam, name), 4, 0, ANY }, { F(Il2GenericParam, cstart), 2, 0, ANY },
+    { F(Il2GenericParam, owner), SZ_GCI, 0, ANY }, { F(Il2GenericParam, name), 4, 0, ANY }, { F(Il2GenericParam, cstart), 2, 0, ANY },
     { F(Il2GenericParam, ccount), 2, 0, ANY }, { F(Il2GenericParam, num), 2, 0, ANY }, { F(Il2GenericParam, flags), 2, 0, ANY },
 };
 #undef F
 
 inline bool has(u16 ver, u16 min, u16 max) { return ver >= min && ver <= max; }
 
-u32 rec_size(const FieldSpec* s, u32 n, u16 ver) {
+struct Layout {
+    u16 ver;
+    u8 isz[4];                  // TypeIndex, TypeDefinitionIndex, GenericContainerIndex, ParameterIndex widths
+    u32 off[IL2S_COUNT], size[IL2S_COUNT], count[IL2S_COUNT];
+    u32 header;
+};
+
+inline u32 fsize(const FieldSpec& f, const Layout& l) { return f.size >= SZ_TI ? l.isz[f.size - SZ_TI] : f.size; }
+
+u32 rec_size(const FieldSpec* s, u32 n, const Layout& l) {
     u32 size = 0;
     for (u32 i = 0; i < n; ++i)
-        if (has(ver, s[i].min, s[i].max)) size += s[i].size;
+        if (has(l.ver, s[i].min, s[i].max)) size += fsize(s[i], l);
     return size;
 }
 
-// Decodes `count` records of section `sec` into `out` (records of `out_size` bytes, initialized to `init` first so
-// absent signed fields read -1 where the init record says so).
-bool decode(const Il2Meta* m, u32 sec, const FieldSpec* s, u32 n, u16 ver, void* out, u32 out_size, u32 count, const void* init) {
-    const u32 rs = rec_size(s, n, ver);
-    const u8* p = m->data + m->sec_off[sec];
+// Decodes `count` records starting at `p` into `out` (records of `out_size` bytes, initialized from `init` so absent
+// fields keep their defaults). Variable indices become i32 (all ones = -1).
+void decode(const u8* p, const FieldSpec* s, u32 n, const Layout& l, void* out, u32 out_size, u32 count, const void* init) {
+    const u32 rs = rec_size(s, n, l);
     for (u32 r = 0; r < count; ++r, p += rs) {
         u8* o = (u8*)out + (u64)r * out_size;
         memcpy(o, init, out_size);
         const u8* q = p;
         for (u32 i = 0; i < n; ++i) {
-            if (!has(ver, s[i].min, s[i].max)) continue;
-            if (s[i].out != SKIP) memcpy(o + s[i].out, q, s[i].size);
-            q += s[i].size;
+            if (!has(l.ver, s[i].min, s[i].max)) continue;
+            const u32 sz = fsize(s[i], l);
+            if (s[i].out != SKIP) {
+                if (s[i].size >= SZ_TI) {
+                    u32 v = 0;
+                    memcpy(&v, q, sz);
+                    const i32 x = sz < 4 && v == (1u << (8 * sz)) - 1 ? -1 : (i32)v;
+                    memcpy(o + s[i].out, &x, 4);
+                } else {
+                    memcpy(o + s[i].out, q, sz);
+                }
+            }
+            q += sz;
         }
     }
-    return true;
 }
 
 u32 rd32(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 
-// Candidate layouts per stored version, most likely first is not required: the first that validates wins, and the
-// candidates differ in sizes the validation sees.
 u32 candidates(u32 raw, u16* out) {
     switch (raw) {
     case 24: out[0] = 240; out[1] = 241; out[2] = 242; out[3] = 244; return 4;
     case 27: out[0] = 270; return 1;
     case 29: out[0] = 290; return 1;
     case 31: out[0] = 310; return 1;
+    case 35: out[0] = 350; return 1;
+    case 38: out[0] = 380; return 1;
+    case 39: out[0] = 390; return 1;
     default: return 0;
     }
 }
 
-struct Layout {
-    u32 off[IL2S_COUNT], size[IL2S_COUNT];
-    u32 header;
-};
+u8 index_size(u32 count) { return count <= 0xFF ? 1 : count <= 0xFFFF ? 2 : 4; }
 
-bool read_header(const u8* d, u64 size, u16 ver, Layout* l) {
+bool read_header(const u8* d, u64 size, Layout* l) {
+    const u32 desc = l->ver >= 380 ? 12 : 8;
     u32 pos = 8;
     for (u32 s = 0; s < IL2S_COUNT; ++s) {
-        l->off[s] = l->size[s] = 0;
-        if (!has(ver, k_secs[s].min, k_secs[s].max)) continue;
-        if (pos + 8 > size) return false;
+        l->off[s] = l->size[s] = l->count[s] = 0;
+        if (!has(l->ver, k_secs[s].min, k_secs[s].max)) continue;
+        if (pos + desc > size) return false;
         l->off[s] = rd32(d + pos);
         l->size[s] = rd32(d + pos + 4);
-        pos += 8;
+        if (desc == 12) l->count[s] = rd32(d + pos + 8);
+        pos += desc;
     }
     l->header = pos;
+    l->isz[0] = l->isz[1] = l->isz[2] = l->isz[3] = 4;
+    if (l->ver < 380) return true;
+    // 38+: widths from the table sizes; TypeIndex's from the parameter records (name, token, TypeIndex), else the
+    // interface-offset pairs (TypeIndex, offset).
+    l->isz[1] = index_size(l->count[IL2S_TYPEDEFS]);
+    l->isz[2] = index_size(l->count[IL2S_GENERIC_CONTAINERS]);
+    if (l->ver >= 390) l->isz[3] = index_size(l->count[IL2S_PARAMS]);
+    u32 ti = 0;
+    if (l->count[IL2S_PARAMS] && l->size[IL2S_PARAMS] % l->count[IL2S_PARAMS] == 0) ti = l->size[IL2S_PARAMS] / l->count[IL2S_PARAMS] - 8;
+    else if (l->count[IL2S_IFACE_OFFSETS] && l->size[IL2S_IFACE_OFFSETS] % l->count[IL2S_IFACE_OFFSETS] == 0)
+        ti = l->size[IL2S_IFACE_OFFSETS] / l->count[IL2S_IFACE_OFFSETS] - 4;
+    else if (!l->count[IL2S_PARAMS] && !l->count[IL2S_IFACE_OFFSETS]) ti = 4;
+    if (ti != 1 && ti != 2 && ti != 4) return false;
+    l->isz[0] = (u8)ti;
     return true;
 }
 
 struct Counts { u32 types, methods, params, fields, images, assemblies; };
 
-// Does the layout for `ver` describe this file? Header size, sections inside the file, record sizes dividing the
-// section sizes, one assembly per image, and image / type ranges inside their tables.
-bool validate(const u8* d, u64 size, u16 ver, Layout* l, Counts* c) {
-    if (!read_header(d, size, ver, l)) return false;
+// Does the layout describe this file? Header size, sections inside the file, record sizes dividing the section
+// sizes (and matching the header's counts from 38 on), one assembly per image, image / type ranges inside their tables.
+bool validate(const u8* d, u64 size, Layout* l, Counts* c) {
+    if (!read_header(d, size, l)) return false;
     if (l->off[IL2S_STRLIT] != l->header) return false;     // data starts right after the header
     for (u32 s = 0; s < IL2S_COUNT; ++s)
         if (l->size[s] && ((u64)l->off[s] + l->size[s] > size || (i32)l->size[s] < 0)) return false;
     struct Rec { u32 sec; u32 rs; u32* count; } recs[] = {
-        { IL2S_TYPEDEFS, rec_size(k_typedef, ARRAY_COUNT(k_typedef), ver), &c->types },
-        { IL2S_METHODS, rec_size(k_method, ARRAY_COUNT(k_method), ver), &c->methods },
-        { IL2S_PARAMS, rec_size(k_param, ARRAY_COUNT(k_param), ver), &c->params },
-        { IL2S_FIELDS, rec_size(k_field, ARRAY_COUNT(k_field), ver), &c->fields },
-        { IL2S_IMAGES, rec_size(k_image, ARRAY_COUNT(k_image), ver), &c->images },
-        { IL2S_ASSEMBLIES, rec_size(k_assembly, ARRAY_COUNT(k_assembly), ver), &c->assemblies },
+        { IL2S_TYPEDEFS, rec_size(k_typedef, ARRAY_COUNT(k_typedef), *l), &c->types },
+        { IL2S_METHODS, rec_size(k_method, ARRAY_COUNT(k_method), *l), &c->methods },
+        { IL2S_PARAMS, rec_size(k_param, ARRAY_COUNT(k_param), *l), &c->params },
+        { IL2S_FIELDS, rec_size(k_field, ARRAY_COUNT(k_field), *l), &c->fields },
+        { IL2S_IMAGES, rec_size(k_image, ARRAY_COUNT(k_image), *l), &c->images },
+        { IL2S_ASSEMBLIES, rec_size(k_assembly, ARRAY_COUNT(k_assembly), *l), &c->assemblies },
     };
     for (const Rec& r : recs) {
         if (l->size[r.sec] % r.rs) return false;
         *r.count = l->size[r.sec] / r.rs;
+        if (l->ver >= 380 && *r.count != l->count[r.sec]) return false;
     }
     if (!c->images || c->images != c->assemblies) return false;
-    // image type ranges and typedef member ranges (sampled: the first / last records and a stride through the rest)
-    const u32 irs = rec_size(k_image, ARRAY_COUNT(k_image), ver);
+    static const Il2ImageDef i_init = {};
+    const u32 irs = recs[4].rs;
     for (u32 i = 0; i < c->images; ++i) {
-        const u8* p = d + l->off[IL2S_IMAGES] + (u64)i * irs;
-        const i32 start = (i32)rd32(p + 8);
-        const u32 count = rd32(p + 12);
-        if (start < 0 || (u64)(u32)start + count > c->types) return false;
+        Il2ImageDef im;
+        decode(d + l->off[IL2S_IMAGES] + (u64)i * irs, k_image, ARRAY_COUNT(k_image), *l, &im, sizeof(im), 1, &i_init);
+        if (im.type_start < 0 || (u64)(u32)im.type_start + im.type_count > c->types) return false;
     }
-    const u32 trs = rec_size(k_typedef, ARRAY_COUNT(k_typedef), ver);
-    Il2TypeDef td;
+    // typedef member ranges (sampled: a stride through the table)
+    static const Il2TypeDef td_init = {};
+    const u32 trs = recs[0].rs;
     const u32 step = c->types > 256 ? c->types / 256 : 1;
     for (u32 i = 0; i < c->types; i += step) {
-        static const Il2TypeDef init = {};
-        Il2Meta tmp = {};
-        tmp.data = d;
-        tmp.sec_off[IL2S_TYPEDEFS] = l->off[IL2S_TYPEDEFS] + i * trs;
-        decode(&tmp, IL2S_TYPEDEFS, k_typedef, ARRAY_COUNT(k_typedef), ver, &td, sizeof(td), 1, &init);
+        Il2TypeDef td;
+        decode(d + l->off[IL2S_TYPEDEFS] + (u64)i * trs, k_typedef, ARRAY_COUNT(k_typedef), *l, &td, sizeof(td), 1, &td_init);
         if (td.method_count && (td.method_start < 0 || (u64)(u32)td.method_start + td.method_count > c->methods)) return false;
         if (td.field_count && (td.field_start < 0 || (u64)(u32)td.field_start + td.field_count > c->fields)) return false;
         if (l->size[IL2S_STRING] && td.name >= l->size[IL2S_STRING]) return false;
@@ -212,13 +250,13 @@ bool validate(const u8* d, u64 size, u16 ver, Layout* l, Counts* c) {
     return true;
 }
 
-template <class T> T* table(Il2Meta* m, Arena* a, u32 sec, const FieldSpec* s, u32 n, u16 ver, u32* count, const T& init) {
-    const u32 rs = rec_size(s, n, ver);
+template <class T> T* table(Il2Meta* m, Arena* a, u32 sec, const FieldSpec* s, u32 n, const Layout& l, u32* count, const T& init) {
+    const u32 rs = rec_size(s, n, l);
     *count = rs ? m->sec_size[sec] / rs : 0;
     if (!*count) return nullptr;
     T* out = arena_push_array<T>(a, *count);
     if (!out) { *count = 0; return nullptr; }
-    decode(m, sec, s, n, ver, out, sizeof(T), *count, &init);
+    decode(m->data + m->sec_off[sec], s, n, l, out, sizeof(T), *count, &init);
     return out;
 }
 
@@ -250,20 +288,24 @@ bool il2_meta_parse(Il2Meta* m, Arena* arena, const u8* data, u64 size, char* er
     u16 cand[8];
     const u32 nc = candidates(m->raw_version, cand);
     if (!nc) {
-        snprintf(err, err_cap, "unsupported IL2CPP metadata version %d (supported: 24, 27, 29, 31)", (i32)m->raw_version);
+        snprintf(err, err_cap, "unsupported IL2CPP metadata version %d (supported: 24, 27, 29, 31, 35, 38, 39)", (i32)m->raw_version);
         return false;
     }
     Layout l = {};
     Counts c = {};
-    u16 ver = 0;
-    for (u32 i = 0; i < nc && !ver; ++i)
-        if (validate(data, size, cand[i], &l, &c)) ver = cand[i];
-    if (!ver) {
+    bool ok = false;
+    for (u32 i = 0; i < nc && !ok; ++i) {
+        l.ver = cand[i];
+        ok = validate(data, size, &l, &c);
+    }
+    if (!ok) {
         snprintf(err, err_cap, "IL2CPP metadata version %u: no known layout matches (scrambled header or record fields?)",
                  m->raw_version);
         return false;
     }
+    const u16 ver = l.ver;
     m->ver = ver;
+    memcpy(m->isz, l.isz, sizeof(l.isz));
     memcpy(m->sec_off, l.off, sizeof(l.off));
     memcpy(m->sec_size, l.size, sizeof(l.size));
 
@@ -277,16 +319,16 @@ bool il2_meta_parse(Il2Meta* m, Arena* arena, const u8* data, u64 size, char* er
     static const Il2UsagePair up_init = {};
     static const Il2UsageList ul_init = {};
     static const Il2GenericParam g_init = { -1, 0, 0, 0, 0, 0 };
-    m->types = table(m, arena, IL2S_TYPEDEFS, k_typedef, ARRAY_COUNT(k_typedef), ver, &m->type_count, td_init);
-    m->methods = table(m, arena, IL2S_METHODS, k_method, ARRAY_COUNT(k_method), ver, &m->method_count, m_init);
-    m->params = table(m, arena, IL2S_PARAMS, k_param, ARRAY_COUNT(k_param), ver, &m->param_count, p_init);
-    m->fields = table(m, arena, IL2S_FIELDS, k_field, ARRAY_COUNT(k_field), ver, &m->field_count, f_init);
-    m->images = table(m, arena, IL2S_IMAGES, k_image, ARRAY_COUNT(k_image), ver, &m->image_count, i_init);
-    m->strlits = table(m, arena, IL2S_STRLIT, k_strlit, ARRAY_COUNT(k_strlit), ver, &m->strlit_count, s_init);
-    m->field_refs = table(m, arena, IL2S_FIELD_REFS, k_field_ref, ARRAY_COUNT(k_field_ref), ver, &m->field_ref_count, r_init);
-    m->usage_pairs = table(m, arena, IL2S_USAGE_PAIRS, k_usage_pair, ARRAY_COUNT(k_usage_pair), ver, &m->usage_pair_count, up_init);
-    m->usage_lists = table(m, arena, IL2S_USAGE_LISTS, k_usage_list, ARRAY_COUNT(k_usage_list), ver, &m->usage_list_count, ul_init);
-    m->gparams = table(m, arena, IL2S_GENERIC_PARAMS, k_gparam, ARRAY_COUNT(k_gparam), ver, &m->gparam_count, g_init);
+    m->types = table(m, arena, IL2S_TYPEDEFS, k_typedef, ARRAY_COUNT(k_typedef), l, &m->type_count, td_init);
+    m->methods = table(m, arena, IL2S_METHODS, k_method, ARRAY_COUNT(k_method), l, &m->method_count, m_init);
+    m->params = table(m, arena, IL2S_PARAMS, k_param, ARRAY_COUNT(k_param), l, &m->param_count, p_init);
+    m->fields = table(m, arena, IL2S_FIELDS, k_field, ARRAY_COUNT(k_field), l, &m->field_count, f_init);
+    m->images = table(m, arena, IL2S_IMAGES, k_image, ARRAY_COUNT(k_image), l, &m->image_count, i_init);
+    m->strlits = table(m, arena, IL2S_STRLIT, k_strlit, ARRAY_COUNT(k_strlit), l, &m->strlit_count, s_init);
+    m->field_refs = table(m, arena, IL2S_FIELD_REFS, k_field_ref, ARRAY_COUNT(k_field_ref), l, &m->field_ref_count, r_init);
+    m->usage_pairs = table(m, arena, IL2S_USAGE_PAIRS, k_usage_pair, ARRAY_COUNT(k_usage_pair), l, &m->usage_pair_count, up_init);
+    m->usage_lists = table(m, arena, IL2S_USAGE_LISTS, k_usage_list, ARRAY_COUNT(k_usage_list), l, &m->usage_list_count, ul_init);
+    m->gparams = table(m, arena, IL2S_GENERIC_PARAMS, k_gparam, ARRAY_COUNT(k_gparam), l, &m->gparam_count, g_init);
     m->nested_count = m->sec_size[IL2S_NESTED] / 4;
     if (m->nested_count) {
         m->nested = arena_push_array<i32>(arena, m->nested_count);
@@ -296,6 +338,14 @@ bool il2_meta_parse(Il2Meta* m, Arena* arena, const u8* data, u64 size, char* er
     if ((m->type_count && !m->types) || (m->method_count && !m->methods)) {
         snprintf(err, err_cap, "out of memory reading the IL2CPP metadata");
         return false;
+    }
+    // 35+: literal lengths from the next entry's start (the last entry only ends the data).
+    if (ver >= 350 && m->strlit_count) {
+        for (u32 i = 0; i + 1 < m->strlit_count; ++i) {
+            const i64 len = (i64)m->strlits[i + 1].data - m->strlits[i].data;
+            m->strlits[i].len = len > 0 && len < 0x7FFFFFFF ? (u32)len : 0;
+        }
+        --m->strlit_count;
     }
     // Owning image of each type, declaring type of nested types.
     u32 bad = 0;

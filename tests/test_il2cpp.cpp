@@ -25,6 +25,11 @@ void put(Vec<u8>* v, const void* p, u32 n) {
 }
 void p32(Vec<u8>* v, u32 x) { put(v, &x, 4); }
 void p16(Vec<u8>* v, u16 x) { put(v, &x, 2); }
+// A 38+ variable-width index (1 / 2 / 4 bytes; -1 = all ones).
+void pidx(Vec<u8>* v, i32 x, u32 w) {
+    const u32 u = x < 0 ? (w == 4 ? ~0u : (1u << (8 * w)) - 1) : (u32)x;
+    put(v, &u, w);
+}
 
 struct StrTab {
     Vec<u8> b;
@@ -74,7 +79,7 @@ const char* const k_literals[] = { "Hello, I am a player", "RAAAGH!", "Player" }
 const u32 k_usages[IL2FX_USAGE_COUNT][2] = { IL2FX_USAGES(USAGE_ROW) };
 
 // Layout version of the metadata file for a fixture version (the file can't tell sub-versions with the same layout).
-u16 layout_of(u16 v) { return v >= 310 ? 310 : v >= 290 ? 290 : v >= 270 ? 270 : v >= 244 ? 244 : v >= 242 ? 242 : v; }
+u16 layout_of(u16 v) { return v >= 350 ? v : v >= 310 ? 310 : v >= 290 ? 290 : v >= 270 ? 270 : v >= 244 ? 244 : v >= 242 ? 242 : v; }
 
 // Writes global-metadata.dat for layout `lv`, independently of the reader's tables (field lists spelled out here).
 void build_meta(u16 lv, Vec<u8>* out) {
@@ -82,20 +87,26 @@ void build_meta(u16 lv, Vec<u8>* out) {
     sadd(&str, "");
     Vec<u8> sec[40] = {};
     enum { LIT, LITDATA, STR, METHODS, PARAMS, FIELDS, NESTED, TYPEDEFS, IMAGES, ASMS, ULISTS, UPAIRS, FREFS };
-    // literals
+    // 38+: narrow indices (this model's tables all fit in one byte); 39 also narrows ParameterIndex
+    const u32 ti = lv >= 380 ? 1 : 4, tdi = ti, gci = ti, pi = lv >= 390 ? 1 : 4;
+    u32 counts_of[40] = {};
+    // literals (35+: no length, one extra entry marking the end of the data)
     for (u32 i = 0; i < ARRAY_COUNT(k_literals); ++i) {
-        p32(&sec[LIT], (u32)strlen(k_literals[i]));
+        if (lv <= 310) p32(&sec[LIT], (u32)strlen(k_literals[i]));
         p32(&sec[LIT], sec[LITDATA].count);
         put(&sec[LITDATA], k_literals[i], (u32)strlen(k_literals[i]));
     }
+    counts_of[LIT] = ARRAY_COUNT(k_literals);
+    if (lv >= 350) { p32(&sec[LIT], sec[LITDATA].count); ++counts_of[LIT]; }
+    counts_of[LITDATA] = sec[LITDATA].count;
     // methods
     for (const MRow& m : k_methods) {
         Vec<u8>* v = &sec[METHODS];
-        p32(v, sadd(&str, m.name)); p32(v, (u32)m.decl); p32(v, (u32)m.ret);
+        p32(v, sadd(&str, m.name)); pidx(v, m.decl, tdi); pidx(v, m.ret, ti);
         if (lv >= 310) p32(v, 0x08000000);                 // returnParameterToken
-        p32(v, (u32)m.ps);
+        pidx(v, m.ps, pi);
         if (lv == 240) p32(v, ~0u);                         // customAttributeIndex
-        p32(v, ~0u);                                        // genericContainerIndex
+        pidx(v, -1, gci);                                   // genericContainerIndex
         if (lv <= 241) { p32(v, (u32)m.index); p32(v, ~0u); p32(v, ~0u); p32(v, ~0u); p32(v, 0); }
         p32(v, m.token); p16(v, m.flags); p16(v, 0); p16(v, 0xFFFF); p16(v, (u16)m.pc);
     }
@@ -103,11 +114,11 @@ void build_meta(u16 lv, Vec<u8>* out) {
     for (const NRow& p : k_params) {
         p32(&sec[PARAMS], sadd(&str, p.name)); p32(&sec[PARAMS], tok++);
         if (lv == 240) p32(&sec[PARAMS], ~0u);
-        p32(&sec[PARAMS], (u32)p.type);
+        pidx(&sec[PARAMS], p.type, ti);
     }
     tok = 0x04000001;
     for (const NRow& f : k_fields) {
-        p32(&sec[FIELDS], sadd(&str, f.name)); p32(&sec[FIELDS], (u32)f.type);
+        p32(&sec[FIELDS], sadd(&str, f.name)); pidx(&sec[FIELDS], f.type, ti);
         if (lv == 240) p32(&sec[FIELDS], ~0u);
         p32(&sec[FIELDS], tok++);
     }
@@ -117,11 +128,12 @@ void build_meta(u16 lv, Vec<u8>* out) {
         Vec<u8>* v = &sec[TYPEDEFS];
         p32(v, sadd(&str, t.name)); p32(v, t.ns[0] ? sadd(&str, t.ns) : 0);
         if (lv == 240) p32(v, ~0u);
-        p32(v, (u32)t.byval);
+        pidx(v, t.byval, ti);
         if (lv < 270) p32(v, (u32)t.byval);                 // byrefTypeIndex
-        p32(v, (u32)t.declaring); p32(v, (u32)t.parent); p32(v, ~0u);
+        pidx(v, t.declaring, ti); pidx(v, t.parent, ti);
+        if (lv <= 310) p32(v, ~0u);                         // elementTypeIndex
         if (lv <= 241) { p32(v, ~0u); p32(v, 0); }
-        p32(v, ~0u); p32(v, t.flags);
+        pidx(v, -1, gci); p32(v, t.flags);
         p32(v, t.fc ? (u32)t.fs : ~0u); p32(v, t.mc ? (u32)t.ms : ~0u); p32(v, ~0u); p32(v, ~0u);
         p32(v, t.nc ? (u32)t.ns_start : ~0u); p32(v, ~0u); p32(v, ~0u); p32(v, ~0u);
         p16(v, (u16)t.mc); p16(v, 0); p16(v, (u16)t.fc); p16(v, 0); p16(v, (u16)t.nc); p16(v, 0); p16(v, 0); p16(v, 0);
@@ -131,10 +143,13 @@ void build_meta(u16 lv, Vec<u8>* out) {
     const u32 starts[2] = { 0, 7 }, counts[2] = { 7, 5 };
     for (u32 i = 0; i < 2; ++i) {
         Vec<u8>* v = &sec[IMAGES];
-        p32(v, sadd(&str, images[i])); p32(v, i); p32(v, starts[i]); p32(v, counts[i]); p32(v, ~0u); p32(v, 0); p32(v, ~0u); p32(v, 1);
+        p32(v, sadd(&str, images[i])); p32(v, i); pidx(v, (i32)starts[i], tdi); p32(v, counts[i]); pidx(v, -1, tdi); p32(v, 0);
+        p32(v, ~0u); p32(v, 1);
         if (lv >= 241) { p32(v, 0); p32(v, 0); }
         Vec<u8>* a = &sec[ASMS];
-        p32(a, i); p32(a, 0x20000001); p32(a, ~0u); p32(a, 0);
+        p32(a, i); p32(a, 0x20000001);
+        if (lv >= 380) p32(a, 0x00000001);                  // moduleToken
+        p32(a, ~0u); p32(a, 0);
         p32(a, sadd(&str, i ? "Assembly-CSharp" : "mscorlib")); p32(a, 0);
         if (lv <= 242) p32(a, 0);                           // hashValueIndex (<= 24.3)
         p32(a, 0); p32(a, 0); p32(a, 0); p32(a, 0); p32(a, 4); p32(a, 0); p32(a, 0); p32(a, 0);
@@ -144,7 +159,9 @@ void build_meta(u16 lv, Vec<u8>* out) {
         p32(&sec[ULISTS], 0); p32(&sec[ULISTS], IL2FX_USAGE_COUNT);
         for (u32 i = 0; i < IL2FX_USAGE_COUNT; ++i) { p32(&sec[UPAIRS], i); p32(&sec[UPAIRS], k_usages[i][0] << 29 | k_usages[i][1]); }
     }
-    p32(&sec[FREFS], 6); p32(&sec[FREFS], 0);              // Player.hp
+    pidx(&sec[FREFS], 6, ti); p32(&sec[FREFS], 0);        // Player.hp
+    counts_of[METHODS] = IL2FX_METHODS; counts_of[PARAMS] = ARRAY_COUNT(k_params); counts_of[FIELDS] = ARRAY_COUNT(k_fields);
+    counts_of[NESTED] = 1; counts_of[TYPEDEFS] = IL2FX_TYPEDEFS; counts_of[IMAGES] = 2; counts_of[ASMS] = 2; counts_of[FREFS] = 1;
     // Header: the sections in file order, each one either one of ours or empty.
     struct H { int idx; bool present; };
     const H order[] = {
@@ -156,7 +173,8 @@ void build_meta(u16 lv, Vec<u8>* out) {
     };
     u32 nsec = 0;
     for (const H& h : order) nsec += h.present;
-    const u32 header = 8 + 8 * nsec;
+    const u32 desc = lv >= 380 ? 12 : 8;
+    const u32 header = 8 + desc * nsec;
     out->count = 0;
     p32(out, IL2_SANITY);
     p32(out, lv / 10);
@@ -166,6 +184,7 @@ void build_meta(u16 lv, Vec<u8>* out) {
         const Vec<u8>* s = h.idx == STR ? &str.b : h.idx >= 0 ? &sec[h.idx] : nullptr;
         const u32 n = s ? s->count : 0;
         p32(out, pos); p32(out, n);
+        if (desc == 12) p32(out, h.idx == STR ? n : h.idx >= 0 ? counts_of[h.idx] : 0);
         pos += (n + 3) & ~3u;
     }
     for (const H& h : order) {
@@ -346,10 +365,11 @@ void check_version(u16 v, const char* arch) {
 }  // namespace
 
 TEST(test_il2cpp_versions, "il2cpp metadata versions + registrations") {
-    static const u16 x64[] = { 240, 242, 245, 271, 272, 290, 291, 310 };
+    static const u16 x64[] = { 240, 242, 245, 271, 272, 290, 291, 310, 350, 380, 390 };
     for (u16 v : x64) check_version(v, "x64");
     check_version(242, "x86");
     check_version(290, "x86");
+    check_version(390, "x86");
 }
 
 namespace {
@@ -486,7 +506,7 @@ TEST(test_il2cpp_fuzz, "il2cpp metadata + registration fuzz") {
     char env[16] = {};
     if (GetEnvironmentVariableA("PEREGRINE_IL2_FUZZ", env, sizeof(env))) iters = (u32)atoi(env);
     u32 crashes = 0;
-    static const u16 lvs[] = { 240, 242, 244, 270, 290, 310 };
+    static const u16 lvs[] = { 240, 242, 244, 270, 290, 310, 350, 380, 390 };
     for (u16 lv : lvs) {
         Vec<u8> meta = {};
         build_meta(lv, &meta);

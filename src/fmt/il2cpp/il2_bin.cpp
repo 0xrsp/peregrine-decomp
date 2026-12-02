@@ -132,7 +132,7 @@ const CrSpec k_code_reg[] = {
     { CR_INV_COUNT, true, 0, 0xFFFF, 1, 0 }, { CR_INV, false, 0, 0xFFFF, 1, 0 },
     { CR_CA_COUNT, true, 0, 245, 1, 0 }, { CR_CA, false, 0, 245, 1, 0 },
     { CR_UVC_COUNT, true, 0, 0xFFFF, 1, 0 }, { CR_UVC, false, 0, 0xFFFF, 1, 0 },
-    { CR_UIC, false, 291, 0xFFFF, 1, 0 }, { CR_USC, false, 291, 0xFFFF, 1, 0 },
+    { CR_UIC, false, 291, 299, 311, 0xFFFF }, { CR_USC, false, 291, 299, 311, 0xFFFF },
     { CR_INTEROP_COUNT, true, 0, 0xFFFF, 1, 0 }, { CR_INTEROP, false, 0, 0xFFFF, 1, 0 },
     { CR_WINRT_COUNT, true, 243, 0xFFFF, 1, 0 }, { CR_WINRT, false, 243, 0xFFFF, 1, 0 },
     { CR_CGM_COUNT, true, 242, 0xFFFF, 1, 0 }, { CR_CGM, false, 242, 0xFFFF, 1, 0 },
@@ -195,12 +195,21 @@ u32 find_modules(Il2Info* info, const Bin& b, u64* mod_va) {
     }
     // Pass 1: image-name strings in the data segments -> their VAs (string VA -> image index). A string can follow
     // other bytes directly (packed / 4-byte aligned data), so every string end is matched against each name length.
-    u32 lens[64], nlens = 0;
+    // Prefilter: the last 3 bytes of every name ("dll" nearly always), so only string ends that can match get hashed.
+    u32 lens[64], nlens = 0, tails[16], ntails = 0;
+    bool any_tail = false;
     for (u32 i = 0; i < m.image_count; ++i) {
-        const u32 l = (u32)strlen(il2_meta_str(&m, m.images[i].name));
+        const char* nm = il2_meta_str(&m, m.images[i].name);
+        const u32 l = (u32)strlen(nm);
         bool known = l < 3 || l >= 256;
         for (u32 k = 0; k < nlens && !known; ++k) known = lens[k] == l;
         if (!known && nlens < ARRAY_COUNT(lens)) lens[nlens++] = l;
+        if (l < 3 || l >= 256) continue;
+        const u32 t = (u32)(u8)nm[l - 3] | (u32)(u8)nm[l - 2] << 8 | (u32)(u8)nm[l - 1] << 16;
+        bool seen = false;
+        for (u32 k = 0; k < ntails && !seen; ++k) seen = tails[k] == t;
+        if (!seen && ntails < ARRAY_COUNT(tails)) tails[ntails++] = t;
+        else if (!seen) any_tail = true;                // too many different endings: no prefilter
     }
     HashMap str_va = {};
     const Image* img = b.img;
@@ -211,7 +220,13 @@ u32 find_modules(Il2Info* info, const Bin& b, u64* mod_va) {
         const u64 n = sg.vsize;
         if ((u64)sg.rva + n > img->mem_size) continue;
         for (u64 i = 1; i < n; ++i) {
-            if (p[i] || !p[i - 1] || p[i - 1] < 0x20) continue;
+            if (p[i] || !p[i - 1] || p[i - 1] < 0x20 || i < 3) continue;
+            if (!any_tail) {
+                const u32 t = (u32)p[i - 3] | (u32)p[i - 2] << 8 | (u32)p[i - 1] << 16;
+                bool hit = false;
+                for (u32 k = 0; k < ntails && !hit; ++k) hit = tails[k] == t;
+                if (!hit) continue;
+            }
             for (u32 k = 0; k < nlens; ++k) {
                 const u32 len = lens[k];
                 if (len > i) continue;
@@ -282,17 +297,20 @@ void find_code_reg_modules(Il2Info* info, const Bin& b, const u64* mod_va) {
         return true;
     });
     if (!cgm_count_va) return;
-    // Candidates: the metadata's layout first (kept on ties), then the sub-versions with the same file layout.
+    // Candidates: the metadata's layout first (kept on ties), then the sub-versions with the same file layout. 311 is
+    // version 31 with 29.1's unresolved instance / static call arrays (Unity 2022.3 / 6), reported as 31.
     static const u16 by_layout[][5] = { { 242, 243, 244, 245, 0 }, { 244, 245, 242, 243, 0 }, { 270, 271, 272, 0, 0 },
-                                        { 290, 291, 0, 0, 0 }, { 310, 0, 0, 0, 0 } };
+                                        { 290, 291, 0, 0, 0 }, { 311, 310, 0, 0, 0 }, { 0, 0, 0, 0, 0 } };
     const u16 base = info->meta.ver;
-    const u32 row = base == 242 ? 0 : base == 244 ? 1 : base < 290 ? 2 : base < 310 ? 3 : 4;
+    const u32 row = base == 242 ? 0 : base == 244 ? 1 : base < 290 ? 2 : base < 310 ? 3 : base == 310 ? 4 : 5;
+    u16 list[5] = { base, 0, 0, 0, 0 };                 // 35+: one layout
+    if (row < 5) memcpy(list, by_layout[row], sizeof(list));
     int best_score = -1;
-    for (u32 i = 0; i < 5 && by_layout[row][i]; ++i) {
-        const u16 v = by_layout[row][i];
+    for (u32 i = 0; i < 5 && list[i]; ++i) {
+        const u16 v = list[i];
         u64 start;
         const int s = score_code_reg(info, b, v, cgm_count_va, &start);
-        if (s > best_score) { best_score = s; info->code_reg = start; info->ver = v; }
+        if (s > best_score) { best_score = s; info->code_reg = start; info->code_reg_layout = v; info->ver = v == 311 ? 310 : v; }
     }
 }
 
@@ -524,7 +542,7 @@ bool il2_locate(Il2Info* info, const Image* img) {
             }
             if (info->code_reg) {
                 u32 idx[CR_COUNT];
-                cr_layout(info->ver, idx);
+                cr_layout(info->code_reg_layout, idx);
                 u64 gc = 0, gp = 0;
                 rd_ptr(b, info->code_reg + (u64)idx[CR_GMP_COUNT] * b.ps, &gc);
                 rd_ptr(b, info->code_reg + (u64)idx[CR_GMP] * b.ps, &gp);

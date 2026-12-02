@@ -593,6 +593,14 @@ TEST(test_emu_verify_cet, "emu-verify: CET and monitorx without support") {
     }
 }
 
+// The legacy mnemonics `--emu-coverage` found in Windows 11 26300's ntdll / kernelbase / ucrtbase / vcruntime140 that
+// no group had implemented: they must stay registered (the report itself depends on the host's Windows build).
+TEST(test_emu_verify_dll_mnemonics, "emu-verify: mnemonics the system DLLs need are registered") {
+    const char* const need[] = { "fld", "fstp", "fprem", "fprem1", "lsl", "rdsspq", "rdsspd", "rstorssp", "saveprevssp",
+                                 "monitorx", "mwaitx", "fnstsw", "fnclex", "fldcw", "fnstcw", "fxsave", "fxrstor" };
+    for (u32 i = 0; i < ARRAY_COUNT(need); ++i) CHECKF(emu_ops_has(emu_mnemonic_find(need[i])), "%s has no handler", need[i]);
+}
+
 // ---- snippets vs the host: self-modifying code, overlapping instructions, x87 ----
 
 namespace {
@@ -715,9 +723,12 @@ __declspec(noinline) void read_at(u64 va) {
     __asm__ volatile("movq (%1), %0" : "=r"(v) : "r"(va) : "memory");
 }
 
+// A call rather than a jmp: when the fault is at the target, [rsp] is a return address into this function, so the
+// unwinder (which treats the faulting rip as a leaf) finds a frame with unwind data in every build mode.
 volatile u64 g_jmp_at;
 __declspec(noinline) void jump_to(u64 target) {
-    __asm__ volatile("leaq 0f(%%rip), %%rax\n\tmovq %%rax, %0\n0:\n\tjmp *%1" : "=m"(g_jmp_at) : "r"(target) : "rax", "memory");
+    __asm__ volatile("leaq 0f(%%rip), %%rax\n\tmovq %%rax, %0\n0:\n\tcall *%1" : "=m"(g_jmp_at) : "r"(target)
+                     : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory");
 }
 
 __declspec(noinline) NativeFault native_read(u64 va) {
@@ -729,7 +740,7 @@ __declspec(noinline) NativeFault native_read(u64 va) {
     return g_nf;
 }
 
-// jmp to `target`; `*jmp_at` gets the jump's own address.
+// call to `target`; `*jmp_at` gets the call's own address.
 __declspec(noinline) NativeFault native_jump(u64 target, u64* jmp_at) {
     g_nf = {};
     __try {
@@ -768,18 +779,18 @@ TEST(test_emu_verify_canonical, "emu-verify: kernel-half and non-canonical addre
 
         u64 jmp_at = 0;
         const NativeFault j = native_jump(addrs[i], &jmp_at);
-        if (!vm_setup(&e, "jmp rcx")) return;
+        if (!vm_setup(&e, "call rcx")) return;
         e.cpu.gpr[EMU_RCX] = addrs[i];
         emu_run(&e, nullptr);
         const bool host_at_jmp = j.at == jmp_at;
         if (g_verbose)
-            printf("  jmp %016llX: host code %X at %s info %llX %llX; emulator vector %u rip %llX va %llX\n",
-                   (unsigned long long)addrs[i], j.code, host_at_jmp ? "the jmp" : "the target", (unsigned long long)j.info0,
+            printf("  call %016llX: host code %X at %s info %llX %llX; emulator vector %u rip %llX va %llX\n",
+                   (unsigned long long)addrs[i], j.code, host_at_jmp ? "the call" : "the target", (unsigned long long)j.info0,
                    (unsigned long long)j.info1, x.vector, (unsigned long long)e.cpu.rip, (unsigned long long)x.va);
         const u64 einfo1 = x.vector == EMU_EXC_GP ? ~0ull : x.va;
         CHECKF(j.code == EXCEPTION_ACCESS_VIOLATION && (e.cpu.rip == CODE) == host_at_jmp && einfo1 == j.info1,
-               "jmp to %llX: host fault at %s info1 %llX; emulator vector %u rip %llX va %llX", (unsigned long long)addrs[i],
-               host_at_jmp ? "the jmp" : "the target", (unsigned long long)j.info1, x.vector, (unsigned long long)e.cpu.rip,
+               "call to %llX: host fault at %s info1 %llX; emulator vector %u rip %llX va %llX", (unsigned long long)addrs[i],
+               host_at_jmp ? "the call" : "the target", (unsigned long long)j.info1, x.vector, (unsigned long long)e.cpu.rip,
                (unsigned long long)x.va);
         emu_free(&e);
     }

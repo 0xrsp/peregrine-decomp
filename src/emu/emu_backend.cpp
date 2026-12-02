@@ -42,7 +42,14 @@ bool op_query(TgTarget* t, u64 va, TgRegion* out) {
     out->type = mi.type == EMU_MEM_IMAGE ? TG_MEMT_IMAGE : mi.type == EMU_MEM_MAPPED ? TG_MEMT_MAPPED : TG_MEMT_PRIVATE;
     if (out->state != TG_MEM_FREE) {
         const u32 m = tg_module_at(t, mi.base);
-        snprintf(out->label, sizeof(out->label), "%s", m != TG_NONE ? t->modules.data[m].name : label_of(b, mi.base));
+        if (m == TG_NONE) {
+            snprintf(out->label, sizeof(out->label), "%s", label_of(b, mi.base));
+        } else {
+            // "file.exe .text": the section holding the run's first page (headers have none)
+            const TgModule& mod = t->modules.data[m];
+            const Segment* s = m == 0 ? image_segment_at(b->img, (Rva)(mi.base - mod.base)) : nullptr;
+            snprintf(out->label, sizeof(out->label), "%s%s%.12s", mod.name, s && s->name[0] ? " " : "", s ? s->name : "");
+        }
     }
     return true;
 }
@@ -104,7 +111,14 @@ bool op_resume(TgTarget* t, const TgResume* r, TgEvent* ev) {
     o.until = r->until ? r->until : EMU_NO_ADDR;
     o.time_ms = r->time_ms;
     const u64 start = e->icount;
-    const u8 stop = emu_run(e, &o);
+    u8 stop = emu_run(e, &o);
+    // A step (or run-to / interrupt) that lands on the sentinel: the function returned.
+    if ((stop == EMU_STOP_INSN_LIMIT || stop == EMU_STOP_UNTIL || stop == EMU_STOP_REQUESTED || stop == EMU_STOP_TIME_LIMIT) &&
+        e->cpu.rip == b->f.sentinel) {
+        stop = EMU_STOP_RETURNED;
+        e->stop.reason = stop;
+        snprintf(e->stop.msg, sizeof(e->stop.msg), "returned 0x%llX", (unsigned long long)e->cpu.gpr[EMU_RAX]);
+    }
     b->last_stop = stop;
     tg_emu_rec_finish(b);
     sync_thread(t);

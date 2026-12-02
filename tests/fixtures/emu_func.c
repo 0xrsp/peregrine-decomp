@@ -91,7 +91,7 @@ NOINLINE int ackermann(int m, int n) {
 
 // More than four arguments: e and f arrive on the stack (Win64).
 NOINLINE long long sum6(long long a, long long b, long long c, long long d, long long e, long long f) {
-    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f;
+    return ((((a - b) ^ c) - d) ^ e) - f;      // order-sensitive, no multiply (core instructions at /Od)
 }
 
 // Imports: answered by stubs in function mode.

@@ -33,7 +33,7 @@ struct JvmModState {
     u32 type_count;
     u32 module_info;            // classes index of module-info, VM_NONE
     u16 min_major, max_major;
-    const char* main_class;     // entry class name as written (manifest Main-Class / Start-Class), or null
+    u32 main_class;             // string id of the manifest main class as written (Start-Class / Main-Class), 0 = none
 };
 
 // The state of a JVM module (null for other modules).

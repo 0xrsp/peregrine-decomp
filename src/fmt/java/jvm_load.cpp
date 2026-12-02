@@ -434,7 +434,7 @@ void pick_entry(VmLoadCtx* c, JvmModState* s) {
     VmModule* m = c->mod;
     u32 want[2];
     const u32 nwant = manifest_mains(c, want);
-    if (nwant) s->main_class = vm_str(m, want[0]);
+    if (nwant) s->main_class = want[0];
     const u32 main_name = vm_intern(m, "main");
     const u32 main_sig = vm_intern(m, "([Ljava/lang/String;)V");
     const u32 void_sig = vm_intern(m, "()V");

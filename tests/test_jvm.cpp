@@ -315,7 +315,7 @@ TEST(test_jvm_jars, "jvm: jars as bundle images") {
             CHECK(j.p.img.format == FMT_BUNDLE && j.p.img.isa == ISA_JVM && m);
             const JvmModState* s = jvm_state(m);
             CHECK(s && s->class_count == 19 && m->type_count == 19);
-            CHECK(s && s->main_class && !strcmp(s->main_class, "com/peregrine/fx/Main"));
+            CHECK(s && s->main_class && !strcmp(vm_str(m, s->main_class), "com/peregrine/fx/Main"));
             const u32 main = method_named(m, "com.peregrine.fx.Main.main(java.lang.String[])");
             CHECK(main != VM_NONE && m->entry_method == main && j.p.img.entry == m->methods[main].code);
             // Calls between classes of the jar go to the callee's code, library calls to import slots.
@@ -370,7 +370,7 @@ TEST(test_jvm_jars, "jvm: jars as bundle images") {
             const u32 main = method_named(m, "org.springframework.boot.loader.launch.JarLauncher.main(java.lang.String[])");
             CHECK(main != VM_NONE && m->entry_method == main);
             const JvmModState* s = jvm_state(m);
-            CHECK(s && s->main_class && !strcmp(s->main_class, "com/peregrine/fx17/Modern17"));
+            CHECK(s && s->main_class && !strcmp(vm_str(m, s->main_class), "com/peregrine/fx17/Modern17"));
         }
         jar_close(&j);
         JarOpen n;

@@ -96,6 +96,77 @@ u32 allocate(WinSyscall* sc, AllocReq* r) {
     return WIN_STATUS_SUCCESS;
 }
 
+// The reservation containing `va`: [*base, *end).
+bool alloc_extent(const EmuMem* m, u64 va, u64* base, u64* end) {
+    const EmuPte* e = emu_mem_pte(m, va);
+    if (!e || !e->alloc || e->alloc > m->allocs.count) return false;
+    const EmuAlloc& a = m->allocs.data[e->alloc - 1];
+    *base = a.base;
+    *end = a.base + a.size;
+    return true;
+}
+
+// MEM_RELEASE of part of a private reservation (the kernel splits the region; ntdll trims aligned reservations this
+// way): the kept parts become reservations of their own with the same pages, protections and contents.
+u32 release_part(EmuMem* m, u64 alloc_base, u64 alloc_end, u64 start, u64 end) {
+    struct Run { u64 va, size; u8 state, prot; u8* data; };
+    Vec<Run> runs = {};
+    EmuMemInfo first;
+    emu_mem_query(m, alloc_base, &first);
+    const u8 alloc_prot = first.alloc_prot;
+    const u32 tag = first.alloc_tag;
+    u64 saved = 0;
+    bool ok = true;
+    const u64 keep[2][2] = { { alloc_base, start }, { end, alloc_end } };
+    for (u32 k = 0; k < 2 && ok; ++k) {
+        for (u64 va = keep[k][0]; va < keep[k][1] && ok;) {
+            EmuMemInfo q;
+            if (!emu_mem_query(m, va, &q)) {
+                ok = false;
+                break;
+            }
+            u64 n = q.size < keep[k][1] - va ? q.size : keep[k][1] - va;
+            Run r = { va, n, q.state, q.prot, nullptr };
+            if (q.state == EMU_PAGE_COMMITTED) {
+                saved += n;
+                r.data = saved <= (256ull << 20) ? (u8*)malloc((size_t)n) : nullptr;
+                if (!r.data) ok = false;
+                else emu_mem_peek(m, va, r.data, n);
+            }
+            if (!vec_push(&runs, r)) {
+                free(r.data);
+                ok = false;
+            }
+            va += n;
+        }
+    }
+    u32 st = WIN_STATUS_SUCCESS;
+    if (!ok) {
+        st = WIN_STATUS_NO_MEMORY;
+    } else if (emu_mem_release(m, alloc_base) != EMU_MEM_OK) {
+        st = WIN_STATUS_UNABLE_TO_FREE_VM;
+    } else {
+        for (u32 k = 0; k < 2; ++k)
+            if (keep[k][1] > keep[k][0]) emu_mem_reserve(m, keep[k][0], keep[k][1] - keep[k][0], alloc_prot, EMU_MEM_PRIVATE, tag);
+        for (u32 i = 0; i < runs.count; ++i) {
+            const Run& r = runs.data[i];
+            if (r.state != EMU_PAGE_COMMITTED) continue;
+            emu_mem_commit(m, r.va, r.size, EMU_PROT_RW);
+            // all-zero pages stay demand-zero
+            for (u64 off = 0; off < r.size; off += EMU_PAGE) {
+                const u8* pg = r.data + off;
+                bool zero = true;
+                for (u32 b = 0; b < EMU_PAGE && zero; ++b) zero = pg[b] == 0;
+                if (!zero) emu_mem_poke(m, r.va + off, pg, EMU_PAGE);
+            }
+            emu_mem_protect(m, r.va, r.size, r.prot, nullptr);
+        }
+    }
+    for (u32 i = 0; i < runs.count; ++i) free(runs.data[i].data);
+    vec_free(&runs);
+    return st;
+}
+
 }  // namespace
 
 // NtAllocateVirtualMemory(ProcessHandle, *BaseAddress, ZeroBits, *RegionSize, AllocationType, Protect)
@@ -157,22 +228,21 @@ WIN_SYSCALL(NtFreeVirtualMemory) {
         return WIN_STATUS_INVALID_PARAMETER;
     EmuMemInfo mi;
     if (base >= USER_HI || !emu_mem_query(m, base, &mi) || mi.state == EMU_PAGE_FREE) return WIN_STATUS_MEMORY_NOT_ALLOCATED;
-    // the allocation's extent
-    EmuMemInfo ai;
-    emu_mem_query(m, mi.alloc_base, &ai);
-    u64 alloc_end = mi.alloc_base;
-    for (u32 guard = 0; guard < 1u << 20; ++guard) {
-        EmuMemInfo q;
-        if (!emu_mem_query(m, alloc_end, &q) || q.state == EMU_PAGE_FREE || q.alloc_base != mi.alloc_base) break;
-        alloc_end = q.base + q.size;
-    }
+    u64 alloc_base, alloc_end;
+    if (!alloc_extent(m, base, &alloc_base, &alloc_end)) return WIN_STATUS_MEMORY_NOT_ALLOCATED;
     if (type & MEM_RELEASE) {
         if (mi.type != EMU_MEM_PRIVATE) return 0xC000001B;     // STATUS_UNABLE_TO_DELETE_SECTION
-        if (emu_page_down(base) != mi.alloc_base) return WIN_STATUS_FREE_VM_NOT_AT_BASE;
-        if (size && emu_page_up(base + size) != alloc_end) return WIN_STATUS_FREE_VM_NOT_AT_BASE;
-        if (const u32 st = mem_status(emu_mem_release(m, mi.alloc_base))) return st;
-        base = mi.alloc_base;
-        size = alloc_end - mi.alloc_base;
+        const u64 start = emu_page_down(base);
+        if (!size && start != alloc_base) return WIN_STATUS_FREE_VM_NOT_AT_BASE;
+        const u64 end = size ? emu_page_up(base + size) : alloc_end;
+        if (end > alloc_end) return WIN_STATUS_UNABLE_TO_FREE_VM;
+        if (start == alloc_base && end == alloc_end) {
+            if (const u32 st = mem_status(emu_mem_release(m, alloc_base))) return st;
+        } else if (const u32 st = release_part(m, alloc_base, alloc_end, start, end)) {
+            return st;
+        }
+        base = start;
+        size = end - start;
     } else {
         const u64 start = emu_page_down(base);
         const u64 end = size ? emu_page_up(base + size) : alloc_end;
@@ -325,6 +395,7 @@ WIN_SYSCALL(NtQueryVirtualMemory) {
             return win_sys_put_info(sc, buf, len, ret, &b, sizeof(b));
         }
     }
+    if (cls == 14) return WIN_STATUS_NOT_SUPPORTED;    // MemoryImageExtensionInformation: none (ntdll checks for this)
     win_sys_note(p, "NtQueryVirtualMemory class %u", cls);
     return WIN_STATUS_INVALID_INFO_CLASS;
 }

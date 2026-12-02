@@ -749,7 +749,7 @@ TEST(test_emu_win_info, "emu: win process / system / token info") {
     CHECK(sys(&t, "NtQuerySystemInformation", 35, b, 2, rl) == 0 && (gu32(&t, b) & 0xFFFF) == 0x0100);
     CHECK(sys(&t, "NtQuerySystemInformation", 5, b, 4096, rl) == 0 && gu32(&t, b) != 0);
     const u32 rel = 0xFFFF;
-    CHECK(sys(&t, "NtQuerySystemInformationEx", 107, gput(&t, &rel, 4), 4, b, 4096, rl) == 0 && gu32(&t, rl) == 0x30 * 3 + 0x50);
+    CHECK(sys(&t, "NtQuerySystemInformationEx", 107, gput(&t, &rel, 4), 4, b, 4096, rl) == 0 && gu32(&t, rl) == 0x30 * 3 + 0x38 * 3 + 0x50);
     // thread / time
     CHECK(sys(&t, "NtQueryInformationThread", WIN_CURRENT_THREAD, 0, b, 0x30, 0) == 0 && gu64(&t, b + 0x18) == 0x1A8);
     const u64 c = galloc(&t, 8), f = galloc(&t, 8);
@@ -811,6 +811,61 @@ TEST(test_emu_win_dummies, "emu: win dummy programs") {
         file_unmap(&mf);
     }
     sys_teardown(&t);
+}
+
+// The dummy programs run in the sandbox from LdrInitializeThunk to exit on the host's real DLLs: exit code, exact
+// standard output, the temp file created and deleted again. Skipped (not failed) while the instruction set of this
+// build can't get there yet (EMU_STOP_UNIMPLEMENTED), so the test is meaningful once every emulator part is merged.
+TEST(test_emu_win_programs, "emu: win sandbox runs the dummy programs") {
+    for (const EmuWinExpect& x : g_emu_win_expect) {
+        char path[512];
+        wchar_t wpath[512], wname[64];
+        fixture_path(x.exe, path, sizeof(path));
+        wide_from_utf8(wpath, 512, path);
+        wide_from_utf8(wname, 64, x.exe);
+        MappedFile mf = {};
+        if (!file_map(&mf, wpath)) {
+            CHECKF(false, "%s missing", path);
+            continue;
+        }
+        Emu e;
+        WinProcess p = {};
+        char err[300];
+        CHECK(emu_init(&e, nullptr));
+        const bool ok = win_process_create(&p, &e, mf.data, mf.size, wname, nullptr, err, sizeof(err));
+        CHECKF(ok, "%s: %s", x.exe, err);
+        if (ok) {
+            CHECK(p.sys && p.vfs && p.reg);
+            CHECK(win_sys_set_sample(&p, mf.data, mf.size));
+            WinRunOpts ro = {};
+            ro.max_insns = 200000000;
+            ro.time_ms = 60000;
+            const u8 why = win_process_run(&p, &ro);
+            if (why == EMU_STOP_UNIMPLEMENTED) {
+                printf("  %s: skipped, %s\n", x.exe, p.boot->stop_msg);
+            } else {
+                CHECKF(p.exited && p.exit_code == x.exit_code, "%s: %s, exit %u", x.exe, p.boot->stop_msg, p.exit_code);
+                u32 n;
+                const u8* out = win_console_output(p.sys->con, WIN_CON_STDOUT, &n);
+                CHECKF(n == x.out_len && out && !memcmp(out, x.out, n), "%s: stdout %u bytes: %.*s", x.exe, n, (int)n,
+                       out ? (const char*)out : "");
+                if (x.temp_file) {
+                    bool gone = false;
+                    for (u32 i = 0; i < win_vfs_changed_count(p.vfs); ++i) {
+                        WinVfsReport r;
+                        win_vfs_report_at(p.vfs, i, &r);
+                        if (wcsstr(r.path, x.temp_file))
+                            gone = (r.change & WIN_VFS_CREATED) && (r.change & WIN_VFS_DELETED) && !r.exists;
+                    }
+                    CHECKF(gone, "%s: %ls not created + deleted", x.exe, x.temp_file);
+                }
+                if (g_verbose) printf("  %s: %llu instructions\n", x.exe, (unsigned long long)e.icount);
+            }
+        }
+        win_process_free(&p);
+        emu_free(&e);
+        file_unmap(&mf);
+    }
 }
 
 // How much of the host ntdll's system-call surface has a handler (informational; the bring-up part runs programs).

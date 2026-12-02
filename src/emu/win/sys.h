@@ -133,6 +133,8 @@ struct WinSysSection {
     WinImageInfo img;       // SEC_IMAGE: parsed headers (win_image_parse)
     u32 views;              // mapped views (keeps the record alive)
     u32 obj_refs;           // section objects referring to it (0 + no views: free)
+    u8* init;               // pagefile-backed: initial contents (heap, `size` bytes; the CSR shared section), or null
+    u64 prefer_base;        // map views here when free (0 = anywhere)
 };
 
 struct WinSysView {         // a mapped view of a section
@@ -163,6 +165,7 @@ enum WinSysOtherKind : u16 {
     WIN_OTHER_DEBUG,
     WIN_OTHER_WAIT_COMPLETION,
     WIN_OTHER_PARTITION,
+    WIN_OTHER_PORT,         // LPC / ALPC port (CSR: data = 1)
 };
 
 // Fake identity of the guest user (token, registry hive, profile), consistent with the bring-up's environment
@@ -238,7 +241,16 @@ u8 win_prot_to_emu(u32 page_prot, bool* ok);        // PAGE_* -> EmuProt
 u32 win_prot_from_emu(u8 prot, u8 type);            // EmuProt -> PAGE_*
 bool win_sys_is_self(WinProcess* p, u64 process_handle);
 
+// ---- CSR (sys_csr.cpp): the client side of csrss that kernelbase's initialization needs ----
+// NtOpenSection of \Sessions\<n>\Windows\SharedSection: creates the read-only shared section (static server data
+// for basesrv). Returns NTSTATUS, or WIN_STATUS_OBJECT_NAME_NOT_FOUND for other names.
+u32 win_sys_csr_open_section(WinSyscall* sc, const WinObjAttr* oa, u32 access, u64 out_handle);
+
 // ---- sections (sys_section.cpp) ----
+WinSysSection* win_sys_section(WinProcess* p, u64 handle, u32* index);  // section of a section handle
+// Maps a view of section `index`: *base 0 = anywhere (or the section's preferred base); data views: offset / size
+// (size 0 = to the end). NTSTATUS.
+u32 win_sys_map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size, u32 win_prot, u32 alloc_type);
 u32 win_sys_view_node(WinProcess* p, u64 alloc_base);                 // VFS node behind a mapped view, 0 = none
 void win_sys_image_info(u8* out_0x40, const WinImageInfo& info, u64 base);  // SECTION_IMAGE_INFORMATION
 

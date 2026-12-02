@@ -137,6 +137,7 @@ void win_sys_free(WinProcess* p) {
     if (s) {
         for (u32 i = 0; i < s->names.count; ++i) free(s->names.data[i].name);
         for (u32 i = 0; i < s->files.count; ++i) free(s->files.data[i].pattern);
+        for (u32 i = 0; i < s->sections.count; ++i) free(s->sections.data[i].init);
         for (u32 i = 0; i < s->iocps.count; ++i) vec_free(&s->iocps.data[i].q);
         vec_free(&s->threads);
         vec_free(&s->names);
@@ -177,6 +178,9 @@ void win_sys_note(WinProcess* p, const char* fmt, ...) {
         if (!strcmp(s->notes.data + off, buf)) return;
         off += (u32)strlen(s->notes.data + off) + 1;
     }
+    // PG_EMU_SYS_NOTES=1 in the host environment prints notes as they happen (diagnostics while bringing up programs)
+    static const bool echo = GetEnvironmentVariableA("PG_EMU_SYS_NOTES", nullptr, 0) != 0;
+    if (echo) fprintf(stderr, "[emu sys] %s\n", buf);
     const u32 n = (u32)strlen(buf) + 1;
     if (!vec_reserve(&s->notes, s->notes.count + n)) return;
     memcpy(s->notes.data + s->notes.count, buf, n);

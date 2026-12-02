@@ -4,6 +4,7 @@
 // the program) and the memory view.
 #include "app/emu_ui_int.h"
 #include "app/theme.h"
+#include "emu/win/apitrace.h"
 #include "target/tg_sandbox.h"
 #include "imgui.h"
 #include <stdio.h>
@@ -371,6 +372,38 @@ void syscalls_table(EmuAppSess* s) {
     ImGui::EndTable();
 }
 
+// Sandbox: the typed DLL-boundary API trace (clock, thread, call with arguments and result, caller).
+void api_table(EmuAppSess* s, const WinApiTrace* t) {
+    const u32 n = t->calls.count;
+    ImGui::TextDisabled("%llu API calls%s", (unsigned long long)t->total, t->total > n ? " (the first ones are listed)" : "");
+    if (!begin_table("##api", 3)) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Clock", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.5f);
+    ImGui::TableSetupColumn("Call", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 12.0f);
+    ImGui::TableHeadersRow();
+    ImGuiListClipper clip;
+    clip.Begin((int)n);
+    while (clip.Step()) {
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            const WinApiCall& c = t->calls.data[i];
+            char line[512], w[200];
+            win_api_call_format(t, &c, line, sizeof(line));
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%llu", (unsigned long long)c.icount);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(line);
+            ImGui::TableNextColumn();
+            emu_app_where(s, c.ret, w, sizeof(w));
+            if (ImGui::Selectable(w[0] ? w : "?", false, ImGuiSelectableFlags_SpanAllColumns)) emu_ui_show(c.ret, false);
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndTable();
+}
+
 void trace_panel() {
     if (!emu_panel_begin(EMP_TRACE)) return;
     if (no_session_text()) {
@@ -383,6 +416,11 @@ void trace_panel() {
     const TgIndirect* ind = emu_app_indirect(s, &nind);
     if (ImGui::BeginTabBar("##tr")) {
         char label[64];
+        const WinApiTrace* api = s->mode == EMU_APP_SANDBOX ? tg_sandbox_api(&s->t) : nullptr;
+        if (api && ImGui::BeginTabItem("API calls###api")) {
+            api_table(s, api);
+            ImGui::EndTabItem();
+        }
         if (s->mode == EMU_APP_SANDBOX && ImGui::BeginTabItem("System calls###sys")) {
             syscalls_table(s);
             ImGui::EndTabItem();

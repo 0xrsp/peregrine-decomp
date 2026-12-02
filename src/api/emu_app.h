@@ -45,6 +45,7 @@ struct EmuAppProcStart {    // the program as a Windows process in the sandbox (
     const char* dll_dir;    // folder with the real system DLLs (only read); null = the host's System32
     u64 max_insns;          // per run (0: 100 M)
     u32 time_ms;            // per run (0: 30 s, capped at 120 s)
+    u8 api_trace;           // DLL-boundary API trace, WinApiTraceMode (emu/win/sandbox.h): 0 off, 1 the sample, 2 all
 };
 
 struct EmuAppSnap {

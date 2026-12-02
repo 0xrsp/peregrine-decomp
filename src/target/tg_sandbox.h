@@ -25,6 +25,7 @@ struct TgSandboxOpts {
     u64 max_insns;              // per run when the caller passes 0; 0: 100 M
     u32 time_ms;                // per run when the caller passes 0; 0: 30 s
     u64 mem_limit;              // guest memory; 0: 1 GiB
+    u8 api_trace;               // DLL-boundary API trace (WinApiTraceMode, emu/win/sandbox.h); 0 = off
 };
 
 struct TgSyscallRec {           // one system call of the trace
@@ -40,6 +41,7 @@ struct TgSyscallRec {           // one system call of the trace
 struct Emu;
 struct WinProcess;
 struct TgIndirect;
+struct WinApiTrace;
 
 bool tg_sandbox_open(TgTarget* t, const TgSandboxOpts* o, char* err, u32 err_cap);
 bool tg_is_sandbox(const TgTarget* t);
@@ -49,6 +51,8 @@ WinProcess* tg_sandbox_process(TgTarget* t);
 const u8* tg_sandbox_console(TgTarget* t, u32 stream, u32* size);
 // System call trace (the first `limit` calls, default 20 000) and the total count.
 const TgSyscallRec* tg_sandbox_syscalls(TgTarget* t, u32* count, u64* total);
+// Typed DLL-boundary API trace (TgSandboxOpts.api_trace), null when off; win_api_call_format prints a call.
+const WinApiTrace* tg_sandbox_api(TgTarget* t);
 // Indirect call / jump targets resolved in the sample's own code (module 0): a code hook over its range evaluates each
 // indirect branch's target right before it executes (targets anywhere: the sample, DLL exports, heap). Always on;
 // the hook costs only on the sample's instructions (the DLLs run at full speed).

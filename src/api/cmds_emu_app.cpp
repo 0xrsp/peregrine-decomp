@@ -7,6 +7,7 @@
 #include "api/api.h"
 #include "api/emu_app.h"
 #include "core/file.h"
+#include "emu/win/apitrace.h"
 #include "target/tg_dump.h"
 #include "target/tg_sandbox.h"
 #include <stdio.h>
@@ -189,6 +190,10 @@ bool cmd_emu_start_process(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     st.stdin_text = arg_str(args, "stdin");
     st.console = arg_bool(args, "console");
     st.dll_dir = arg_str(args, "dlls");
+    const char* api = arg_str(args, "api", "sample");
+    if (!strcmp(api, "sample")) st.api_trace = 1;
+    else if (!strcmp(api, "all")) st.api_trace = 2;
+    else if (strcmp(api, "off")) return out_error(o, "api: sample, all or off");
     st.max_insns = arg_u32(args, "max_insns", 0);
     st.time_ms = arg_u32(args, "time_ms", 0);
     EmuAppSess* s = emu_app_start_process(ctx, &st, o);
@@ -603,11 +608,40 @@ void print_syscalls(EmuAppSess* s, CmdOut* o, u32 limit) {
     out_list_end(o);
 }
 
+// Sandbox: the typed DLL-boundary API trace (emu_start_process --api), the most recent `limit` calls.
+void print_api_calls(EmuAppSess* s, CmdOut* o, u32 limit) {
+    const WinApiTrace* t = tg_sandbox_api(&s->t);
+    if (!t) return;
+    const u32 n = t->calls.count;
+    out_text(o, "API calls: %llu%s\n", (unsigned long long)t->total, t->total > n ? " (the first ones recorded)" : "");
+    out_json_u64(o, "api_total", t->total);
+    out_list_begin(o, "api");
+    const u32 first = n > limit ? n - limit : 0;
+    if (first) out_text(o, "  ... %u earlier\n", first);
+    for (u32 i = first; i < n; ++i) {
+        const WinApiCall& c = t->calls.data[i];
+        char line[1024];
+        win_api_call_format(t, &c, line, sizeof(line));
+        out_obj_begin(o, nullptr);
+        out_text(o, "  %10llu  tid %u  ", (unsigned long long)c.icount, c.tid);
+        out_json_u64(o, "icount", c.icount);
+        out_str(o, "call", line);
+        out_text(o, "  from ");
+        print_where(s, o, "from", c.ret);
+        out_text(o, "\n");
+        out_obj_end(o);
+    }
+    out_list_end(o);
+}
+
 bool cmd_emu_calls(CmdCtx* ctx, const CmdArgs* a, CmdOut* o) {
     EmuAppSess* s = need_sess(ctx, o);
     if (!s) return false;
     const u32 limit = arg_u32(a, "limit", 200);
-    if (s->mode == EMU_APP_SANDBOX) print_syscalls(s, o, limit);
+    if (s->mode == EMU_APP_SANDBOX) {
+        print_api_calls(s, o, limit);
+        print_syscalls(s, o, limit);
+    }
     const TgEmuRec* rec = tg_emu_rec(&s->t);
     if (s->mode == EMU_APP_FUNC) out_text(o, "imports called: %u\n", rec ? rec->calls.count : 0);
     out_list_begin(o, "imports");
@@ -690,6 +724,7 @@ const ArgDesc s_process_args[] = {
     { "stdin", ARG_STRING, 0, "Text served as standard input" },
     { "console", ARG_BOOL, 0, "Standard handles are a console (ConDrv) instead of pipes" },
     { "dlls", ARG_STRING, 0, "Folder with the real system DLLs, only read (default: the host's System32)" },
+    { "api", ARG_STRING, 0, "Typed DLL-boundary API trace: sample (default: the program's calls), all or off" },
     RUN_LIMIT_ARGS,
 };
 const ArgDesc s_run_args[] = { RUN_LIMIT_ARGS };
@@ -787,7 +822,7 @@ const CmdDesc s_emu_coverage = { "emu_coverage", "emu-coverage", "Emulator sessi
                                  CG_CODE, CMD_ARGS(s_cov_args), CMD_CLI_HIDDEN, cmd_emu_coverage };
 const CmdDesc s_emu_calls = { "emu_calls", "emu-calls",
                               "Emulator session: imports called (arguments, results) and indirect targets resolved; sandbox: "
-                              "the system calls (latest --limit)",
+                              "the typed API calls and the system calls (latest --limit)",
                               CG_CODE, CMD_ARGS(s_calls_args), CMD_CLI_HIDDEN, cmd_emu_calls };
 const CmdDesc s_emu_close = { "emu_close", "emu-close", "Close the emulator session", CG_CODE, CMD_NO_ARGS, CMD_CLI_HIDDEN,
                               cmd_emu_close };

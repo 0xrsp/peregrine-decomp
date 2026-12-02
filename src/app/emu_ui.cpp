@@ -87,6 +87,7 @@ void start_from_popup(bool restart) {
         ps.args = u.cmdline;
         ps.stdin_text = u.stdin_text;
         ps.console = u.console;
+        ps.api_trace = 1;   // the sample's API calls (Emu trace panel)
         ps.max_insns = u.max_insns;
         s = emu_app_start_process(&ses->ctx, &ps, &o);
     } else {

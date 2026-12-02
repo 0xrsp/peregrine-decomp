@@ -8,6 +8,7 @@
 #include "target/tg_emu.h"
 #include "emu/win/boot.h"
 #include "emu/win/console.h"
+#include "emu/win/sandbox.h"
 #include "emu/win/sys.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,7 @@ struct TgSandbox {
     wchar_t cmdline[2048];
     wchar_t host_path[1024];
     char* stdin_copy;
+    WinSandboxConfig sbcfg;     // API trace mode (copied by win_process_create)
     // run state
     u32 hit_bp;
     u64 hit_addr;
@@ -447,6 +449,11 @@ const TgSyscallRec* tg_sandbox_syscalls(TgTarget* t, u32* count, u64* total) {
     return sb(t)->calls.data;
 }
 
+const WinApiTrace* tg_sandbox_api(TgTarget* t) {
+    const WinSandbox* s = win_sandbox(tg_sandbox_process(t));
+    return s ? s->trace : nullptr;
+}
+
 const TgIndirect* tg_sandbox_indirect(TgTarget* t, u32* count) {
     *count = tg_is_sandbox(t) ? sb(t)->indirect.count : 0;
     return *count ? sb(t)->indirect.data : nullptr;
@@ -482,6 +489,10 @@ bool tg_sandbox_open(TgTarget* t, const TgSandboxOpts* o, char* err, u32 err_cap
     po.dll_dir = o->dll_dir;
     if (o->path && wide_from_utf8(b->host_path, ARRAY_COUNT(b->host_path), o->path)) po.image_host = b->host_path;
     po.console_mode = o->console;
+    if (o->api_trace) {
+        b->sbcfg.api_trace = o->api_trace;
+        po.sandbox = &b->sbcfg;
+    }
     if (o->stdin_text && o->stdin_text[0]) {
         const u32 n = (u32)strlen(o->stdin_text);
         b->stdin_copy = (char*)malloc(n + 1);

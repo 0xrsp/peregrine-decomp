@@ -237,6 +237,7 @@ EmuAppSess* emu_app_start_process(CmdCtx* ctx, const EmuAppProcStart* st, CmdOut
     so.args = st->args;
     so.stdin_text = st->stdin_text;
     so.console = st->console;
+    so.api_trace = st->api_trace;
     so.max_insns = st->max_insns ? st->max_insns : 100000000ull;
     so.time_ms = st->time_ms ? (st->time_ms > MAX_TIME_MS ? MAX_TIME_MS : st->time_ms) : 30000;
     if (st->dll_dir && st->dll_dir[0]) {

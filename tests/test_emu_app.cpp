@@ -4,6 +4,7 @@
 #include "test.h"
 #include "api/api.h"
 #include "api/emu_app.h"
+#include "emu/win/apitrace.h"
 #include "target/tg_dump.h"
 #include "target/tg_names.h"
 #include "target/tg_sandbox.h"
@@ -503,6 +504,7 @@ TEST(test_emu_app_sandbox, "emu app: sandbox sessions") {
     }
     EmuAppProcStart st = {};
     st.args = "one";
+    st.api_trace = 1;
     CmdOut o;
     out_init(&o, false, 0);
     EmuAppSess* s = emu_app_start_process(&fx.ctx, &st, &o);
@@ -551,6 +553,12 @@ TEST(test_emu_app_sandbox, "emu app: sandbox sessions") {
     u64 total;
     CHECK(tg_sandbox_syscalls(&s->t, &calls, &total) && calls > 50 && total >= calls);
     CHECK(s->cov_insns > 100 && emu_app_covered(s, fx_rva(&fx, "main")));
+    // The typed API trace: the sample's own calls into kernel32 / kernelbase (static CRT).
+    const WinApiTrace* api = tg_sandbox_api(&s->t);
+    u32 k32calls = 0;
+    for (u32 i = 0; api && i < api->calls.count; ++i) k32calls += !_strnicmp(api->calls.data[i].name, "kernel", 6);
+    CHECKF(api && api->calls.count > 5 && k32calls > 0, "sandbox API trace: %u calls, %u to kernel32 / kernelbase",
+           api ? api->calls.count : 0, k32calls);
     // Indirect branches of the sample: calls through the IAT reach DLL exports (named from their export tables).
     u32 nind = 0;
     const TgIndirect* ind = emu_app_indirect(s, &nind);
@@ -571,6 +579,7 @@ TEST(test_emu_app_sandbox, "emu app: sandbox sessions") {
     static const Line lines[] = {
         { "emu_console", "hello, world" },
         { "emu_calls --limit 5", "system calls:" },
+        { "emu_calls --limit 5", "API calls:" },
         { "emu_calls --limit 500", "indirect targets:" },
         { "emu_state", "process exit" },
         { "emu_start_process --args two", "created, stopped at ntdll" },

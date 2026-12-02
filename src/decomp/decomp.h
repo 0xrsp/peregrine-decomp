@@ -146,7 +146,10 @@ struct DecompStats {
     u32 inlined;                    // calls replaced by their callee's body / expression
 };
 
-enum DecompFlags : u32 { DF_IL_LIFTED = 1, DF_IL_SSA = 2, DF_IL_FINAL = 4, DF_NO_C = 8 };
+enum DecompFlags : u32 {
+    DF_IL_LIFTED = 1, DF_IL_SSA = 2, DF_IL_FINAL = 4, DF_NO_C = 8,
+    DF_TYPES_ONLY = 16,             // only what the type cache records (ipt.cpp): no text, DecompOut stays empty
+};
 
 struct DecompIndirect {
     Rva site;

@@ -1,10 +1,43 @@
 #include "core/jobs.h"
 #include <windows.h>
 
-static DWORD WINAPI job_thread(void* p) {
-    Job* j = (Job*)p;
-    j->fn(j->arg);
-    return 0;
+// Workers are kept once started: a job is handed to an idle one (or a new one when all are busy, e.g. jobs that start
+// jobs), so short parallel passes don't pay thread creation and the loader's per-thread attach / detach.
+namespace {
+struct JobWorker {
+    HANDLE go, done;                    // auto-reset: a job was handed over / the job finished
+    Job* job;
+    JobWorker* next_idle;
+};
+}  // namespace
+
+static SRWLOCK s_lock = SRWLOCK_INIT;
+static JobWorker* s_idle;
+
+static DWORD WINAPI worker_main(void* p) {
+    JobWorker* w = (JobWorker*)p;
+    for (;;) {
+        WaitForSingleObject(w->go, INFINITE);
+        Job* j = w->job;
+        j->fn(j->arg);
+        SetEvent(w->done);
+    }
+}
+
+static JobWorker* new_worker() {
+    JobWorker* w = (JobWorker*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(JobWorker));
+    if (!w) return nullptr;
+    w->go = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    w->done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE t = w->go && w->done ? CreateThread(nullptr, 0, worker_main, w, 0, nullptr) : nullptr;
+    if (!t) {
+        if (w->go) CloseHandle(w->go);
+        if (w->done) CloseHandle(w->done);
+        HeapFree(GetProcessHeap(), 0, w);
+        return nullptr;
+    }
+    CloseHandle(t);                     // the worker lives until the process ends
+    return w;
 }
 
 static bool jobs_enabled() {
@@ -15,8 +48,17 @@ static bool jobs_enabled() {
 void job_start(Job* j, void (*fn)(void* arg), void* arg) {
     j->fn = fn;
     j->arg = arg;
-    j->thread = jobs_enabled() ? CreateThread(nullptr, 0, job_thread, j, 0, nullptr) : nullptr;
-    if (!j->thread) fn(arg);
+    j->thread = nullptr;
+    if (!jobs_enabled()) { fn(arg); return; }
+    AcquireSRWLockExclusive(&s_lock);
+    JobWorker* w = s_idle;
+    if (w) s_idle = w->next_idle;
+    ReleaseSRWLockExclusive(&s_lock);
+    if (!w) w = new_worker();
+    if (!w) { fn(arg); return; }
+    w->job = j;
+    j->thread = w;
+    SetEvent(w->go);
 }
 
 u32 job_threads(u32 cap) {
@@ -29,7 +71,11 @@ u32 job_threads(u32 cap) {
 
 void job_wait(Job* j) {
     if (!j->thread) return;
-    WaitForSingleObject((HANDLE)j->thread, INFINITE);
-    CloseHandle((HANDLE)j->thread);
+    JobWorker* w = (JobWorker*)j->thread;
+    WaitForSingleObject(w->done, INFINITE);
     j->thread = nullptr;
+    AcquireSRWLockExclusive(&s_lock);
+    w->next_idle = s_idle;
+    s_idle = w;
+    ReleaseSRWLockExclusive(&s_lock);
 }

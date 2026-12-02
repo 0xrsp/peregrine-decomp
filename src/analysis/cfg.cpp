@@ -1,6 +1,7 @@
 // Basic blocks, edges and functions from the discovered instructions (DESIGN.md §6.5 steps 4, 6), plus noreturn
 // inference and thunk / export naming.
 #include "analysis/internal.h"
+#include "core/jobs.h"
 #include "core/timer.h"
 #include "core/sort.h"
 #include <stdio.h>
@@ -59,15 +60,28 @@ void collect_noreturn(Builder* b, Vec<Rva>* out) {
     vec_unique(out);
 }
 
-// Block starting exactly at `rva` in start-sorted blocks, or NONE.
-static u32 block_at(const Block* blocks, u32 n, Rva rva) {
-    u32 lo = 0, hi = n;
+// Instruction starting exactly at `rva` (sorted instructions), or NONE.
+u32 insn_index_of(const Builder* b, Rva rva) {
+    if (b->pos_sorted && rva >= b->dc_lo && rva < b->dc_hi) {
+        const u32 p = b->ins_pos[rva - b->dc_lo];
+        return p ? p - 1 : NONE;
+    }
+    u32 lo = 0, hi = b->insns.count;
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
-        if (blocks[mid].start < rva) lo = mid + 1;
+        if (b->insns.data[mid].rva < rva) lo = mid + 1;
         else hi = mid;
     }
-    return lo < n && blocks[lo].start == rva ? lo : NONE;
+    return lo < b->insns.count && b->insns.data[lo].rva == rva ? lo : NONE;
+}
+
+// Block starting exactly at `rva`, or NONE: the block of the instruction there, if it starts with it. Valid while
+// insns[].block indexes b->blocks.
+static u32 block_at(const Builder* b, Rva rva) {
+    const u32 i = insn_index_of(b, rva);
+    if (i == NONE) return NONE;
+    const u32 bi = b->insns.data[i].block;
+    return bi < b->blocks.count && b->blocks.data[bi].start == rva ? bi : NONE;
 }
 
 static u32 func_at(const Func* funcs, u32 n, Rva rva) {
@@ -80,15 +94,17 @@ static u32 func_at(const Func* funcs, u32 n, Rva rva) {
     return lo < n && funcs[lo].start == rva ? lo : NONE;
 }
 
-// Instruction starting exactly at `rva` (sorted instructions), or NONE.
-static u32 insn_index(const Builder* b, Rva rva) {
-    u32 lo = 0, hi = b->insns.count;
-    while (lo < hi) {
-        const u32 mid = (lo + hi) / 2;
-        if (b->insns.data[mid].rva < rva) lo = mid + 1;
-        else hi = mid;
+// func_at over all functions once blocks are reordered: every function start carries BF_FUNC_START (assign_blocks),
+// and the function of the block starting there is almost always the one (else the search decides).
+static u32 func_start_at(const Builder* b, Rva rva) {
+    if (rva < b->img->mem_size && !(b->bytes[rva] & BF_FUNC_START)) return NONE;
+    const u32 i = insn_index_of(b, rva);
+    if (i != NONE) {
+        const u32 bi = b->insns.data[i].block;
+        const u32 f = bi < b->blocks.count ? b->blocks.data[bi].func : NONE;
+        if (f < b->funcs.count && b->funcs.data[f].start == rva) return f;
     }
-    return lo < b->insns.count && b->insns.data[lo].rva == rva ? lo : NONE;
+    return func_at(b->funcs.data, b->funcs.count, rva);
 }
 
 // First recovered switch case of the jump at `jmp` (cases sorted by jmp).
@@ -102,50 +118,47 @@ static u32 case_lower_bound(const Builder* b, Rva jmp) {
     return lo;
 }
 
-// Splits the sorted instructions into blocks and links them (blocks sorted by start at this point).
-static bool split_blocks(Builder* b) {
-    b->blocks.count = 0;
-    b->edges.count = 0;
-    Insn* insns = b->insns.data;
-    for (u32 i = 0; i < b->insns.count; ++i) {
-        const Insn& in = insns[i];
-        bool start = i == 0 || (b->bytes[in.rva] & BF_BLOCK_START);
-        if (!start) {
-            const Insn& prev = insns[i - 1];
-            start = prev.rva + prev.len != in.rva || flow_ends_block(prev.flow);
-        }
-        if (start) {
-            Block* blk = vec_push(&b->blocks);
-            if (!blk) return false;
-            blk->start = in.rva;
-            blk->first_insn = i;
-            blk->func = NONE;
-        }
-        Block* blk = &b->blocks.data[b->blocks.count - 1];
-        ++blk->insn_count;
-        blk->size = in.rva + in.len - blk->start;
-        insns[i].block = b->blocks.count - 1;
-    }
+static bool block_starts(const Builder* b, u32 i) {
+    const Insn* insns = b->insns.data;
+    if (i == 0 || (b->bytes[insns[i].rva] & BF_BLOCK_START)) return true;
+    const Insn& prev = insns[i - 1];
+    return prev.rva + prev.len != insns[i].rva || flow_ends_block(prev.flow);
+}
 
+namespace {
+struct SplitJob {
+    Builder* b;
+    u32 lo, hi;                         // instructions, then blocks
+    u32 base;                           // count pass: blocks starting in the range; fill pass: id of the first one
+    u32 head;                           // first instruction of the range that starts a block (hi if none)
+    u8 pass;                            // 0 count, 1 fill blocks, 2 edges
+    Vec<Edge>* edges;                   // edge pass: this range's edges (first_edge relative to them)
+};
+}  // namespace
+
+// Successor edges and end flags of blocks [lo, hi); every insns[].block is set.
+static void block_edges(Builder* b, u32 lo, u32 hi, Vec<Edge>* edges) {
+    const Insn* insns = b->insns.data;
     Block* blocks = b->blocks.data;
     const u32 nb = b->blocks.count;
-    for (u32 bi = 0; bi < nb; ++bi) {
+    edges->count = 0;
+    for (u32 bi = lo; bi < hi; ++bi) {
         Block* blk = &blocks[bi];
         const Insn& last = insns[blk->first_insn + blk->insn_count - 1];
         const Rva end = blk->start + blk->size;
         const u32 next = bi + 1 < nb && blocks[bi + 1].start == end ? bi + 1 : NONE;
-        blk->first_edge = b->edges.count;
+        blk->first_edge = edges->count;
         auto edge = [&](u32 to, u8 kind) {
-            if (to != NONE) vec_push(&b->edges, Edge{ bi, to, kind });
+            if (to != NONE) vec_push(edges, Edge{ bi, to, kind });
         };
         switch (last.flow) {
             case FLOW_NONE: case FLOW_CALL: case FLOW_CALL_IND: edge(next, EDGE_FALL); break;
             case FLOW_JCC:
-                if (last.target != RVA_NONE) edge(block_at(blocks, nb, last.target), EDGE_COND_TAKEN);
+                if (last.target != RVA_NONE) edge(block_at(b, last.target), EDGE_COND_TAKEN);
                 edge(next, EDGE_COND_FALL);
                 break;
             case FLOW_JMP:
-                if (last.target != RVA_NONE) edge(block_at(blocks, nb, last.target), EDGE_JUMP);
+                if (last.target != RVA_NONE) edge(block_at(b, last.target), EDGE_JUMP);
                 break;
             case FLOW_RET: blk->flags |= BLK_RET; break;
             case FLOW_TRAP: blk->flags |= BLK_TRAP; break;
@@ -156,16 +169,101 @@ static bool split_blocks(Builder* b) {
                 if (c == b->cases.count || b->cases.data[c].jmp != last.rva) { blk->flags |= BLK_INDIRECT; break; }
                 blk->flags |= BLK_SWITCH;
                 for (; c < b->cases.count && b->cases.data[c].jmp == last.rva; ++c) {
-                    const u32 to = block_at(blocks, nb, b->cases.data[c].target);
+                    const u32 to = block_at(b, b->cases.data[c].target);
                     bool dup = false;
-                    for (u32 e = blk->first_edge; e < b->edges.count; ++e) dup |= b->edges.data[e].to == to;
+                    for (u32 e = blk->first_edge; e < edges->count; ++e) dup |= edges->data[e].to == to;
                     if (!dup) edge(to, EDGE_SWITCH);
                 }
                 break;
             }
             default: break;
         }
-        blk->edge_count = (u16)(b->edges.count - blk->first_edge);
+        blk->edge_count = (u16)(edges->count - blk->first_edge);
+    }
+}
+
+static void split_range(void* p) {
+    SplitJob* j = (SplitJob*)p;
+    Builder* b = j->b;
+    Insn* insns = b->insns.data;
+    if (j->pass == 0) {
+        u32 count = 0;
+        j->head = j->hi;
+        for (u32 i = j->lo; i < j->hi; ++i)
+            if (block_starts(b, i)) {
+                if (!count) j->head = i;
+                ++count;
+            }
+        j->base = count;
+        return;
+    }
+    if (j->pass == 2) {
+        block_edges(b, j->lo, j->hi, j->edges);
+        return;
+    }
+    // Instructions before `head` continue the block of the range before (split_blocks finishes that block).
+    u32 bi = j->base - 1;
+    for (u32 i = j->lo; i < j->hi; ++i) {
+        const Insn& in = insns[i];
+        if (i >= j->head && block_starts(b, i)) b->blocks.data[++bi] = Block{ in.rva, 0, i, 0, 0, 0, 0, NONE };
+        if (i >= j->head) {
+            Block* blk = &b->blocks.data[bi];
+            ++blk->insn_count;
+            blk->size = in.rva + in.len - blk->start;
+        }
+        insns[i].block = bi;
+    }
+}
+
+// Splits the sorted instructions into blocks and links them (blocks sorted by start at this point). Large programs
+// run it on jobs over instruction ranges (count, fill, edges per block range), with the result of one pass.
+static bool split_blocks(Builder* b) {
+    const u32 n = b->insns.count;
+    b->blocks.count = 0;
+    b->edges.count = 0;
+    const u32 parts = n < 100000 ? 1 : job_threads(8);
+    SplitJob jobs[8];
+    Job handles[8] = {};
+    auto run = [&](u8 pass) {
+        for (u32 i = 0; i < parts; ++i) jobs[i].pass = pass;
+        for (u32 i = 1; i < parts; ++i) job_start(&handles[i], split_range, &jobs[i]);
+        split_range(&jobs[0]);
+        for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
+    };
+    for (u32 i = 0; i < parts; ++i)
+        jobs[i] = { b, (u32)((u64)n * i / parts), (u32)((u64)n * (i + 1) / parts), 0, 0, 0, &b->edge_parts[i] };
+    run(0);
+    u32 nb = 0;
+    for (u32 i = 0; i < parts; ++i) {
+        const u32 c = jobs[i].base;
+        jobs[i].base = nb;
+        nb += c;
+    }
+    if (!vec_reserve(&b->blocks, nb + 1)) return false;
+    b->blocks.count = nb;
+    run(1);
+    for (u32 i = 1; i < parts; ++i) {           // instructions continuing the block before the range
+        const SplitJob& j = jobs[i];
+        if (j.head == j.lo || !j.base) continue;
+        Block* blk = &b->blocks.data[j.base - 1];
+        const Insn& last = b->insns.data[j.head - 1];
+        blk->insn_count += j.head - j.lo;
+        blk->size = last.rva + last.len - blk->start;
+    }
+    // Edges by block ranges, joined in block order.
+    for (u32 i = 0; i < parts; ++i) {
+        jobs[i].lo = (u32)((u64)nb * i / parts);
+        jobs[i].hi = (u32)((u64)nb * (i + 1) / parts);
+    }
+    run(2);
+    u32 ne = 0;
+    for (u32 i = 0; i < parts; ++i) ne += b->edge_parts[i].count;
+    if (!vec_reserve(&b->edges, ne + 1)) return false;
+    for (u32 i = 0; i < parts; ++i) {
+        const Vec<Edge>& part = b->edge_parts[i];
+        for (u32 bi = jobs[i].lo; bi < jobs[i].hi; ++bi) b->blocks.data[bi].first_edge += b->edges.count;
+        if (part.count) memcpy(b->edges.data + b->edges.count, part.data, (size_t)part.count * sizeof(Edge));
+        b->edges.count += part.count;
     }
     return true;
 }
@@ -206,6 +304,10 @@ struct SortKey {
     u64 key;
     u32 index;
 };
+struct CallRef {
+    Rva target;
+    u32 insn;
+};
 }  // namespace
 
 // Every block gets an owner: functions claim in address order, then .pdata chunks go to their root function and
@@ -213,15 +315,15 @@ struct SortKey {
 static u32* assign_blocks(Builder* b) {
     const u32 nb = b->blocks.count;
     const Block* blocks = b->blocks.data;
-    u32* owner = (u32*)malloc((size_t)(nb ? nb : 1) * sizeof(u32));
+    u32* owner = arena_push_array_raw<u32>(&b->scratch, nb ? nb : 1);
     if (!owner) return nullptr;
     memset(owner, 0xFF, (size_t)nb * sizeof(u32));
 
     // Seeds sorted by address with their reasons merged; only those that decoded become functions. Sorted as a
     // copy: b->seeds keeps the fixed seeds first for the next discovery round.
     const u32 ns = b->seeds.count;
-    Seed* seeds = (Seed*)malloc((size_t)(ns ? ns : 1) * sizeof(Seed) * 2);
-    if (!seeds) { free(owner); return nullptr; }
+    Seed* seeds = arena_push_array_raw<Seed>(&b->scratch, (u64)(ns ? ns : 1) * 2);
+    if (!seeds) return nullptr;
     memcpy(seeds, b->seeds.data, (size_t)ns * sizeof(Seed));
     radix_sort(seeds, seeds + ns, ns, [](const Seed& s) { return s.rva; });
     b->funcs.count = 0;
@@ -231,25 +333,24 @@ static u32* assign_blocks(Builder* b) {
             b->funcs.data[b->funcs.count - 1].flags |= s.flags;
             continue;
         }
-        const u32 bi = block_at(blocks, nb, s.rva);
+        const u32 bi = block_at(b, s.rva);
         if (bi == NONE || is_user_deleted(b, s.rva)) continue;
         Func* f = vec_push(&b->funcs);
-        if (!f) { free(seeds); free(owner); return nullptr; }
+        if (!f) return nullptr;
         f->start = s.rva;
         f->flags = s.flags;
         f->entry_block = bi;
         b->bytes[s.rva] |= BF_FUNC_START;
     }
 
-    free(seeds);
     Vec<u32> stack = {};
     const u32 nseeded = b->funcs.count;
     for (u32 fi = 0; fi < nseeded; ++fi) claim(b, owner, &stack, fi, b->funcs.data[fi].entry_block);
     // Code reached only through EH metadata belongs to the function holding the anchor instruction (eh.cpp).
     for (u32 i = 0; i < b->d.links.count * 2; ++i) {      // twice: a link may be anchored in another linked chunk
         const ChunkLink& l = b->d.links.data[i % b->d.links.count];
-        const u32 bi = block_at(blocks, nb, l.chunk);
-        const u32 ai = insn_index(b, l.anchor);
+        const u32 bi = block_at(b, l.chunk);
+        const u32 ai = insn_index_of(b, l.anchor);
         if (bi == NONE || ai == NONE || owner[bi] != NONE) continue;
         const u32 parent = owner[b->insns.data[ai].block];
         if (parent != NONE) claim(b, owner, &stack, parent, bi);
@@ -278,66 +379,75 @@ static u32* assign_blocks(Builder* b) {
 }
 
 // Reorders functions by start and blocks by (function, start); drops cross-function edges (tail calls).
-static bool reorder(Builder* b, u32* owner) {
+static bool reorder(Builder* b, const u32* owner) {
     const u32 nf = b->funcs.count, nb = b->blocks.count;
+    Arena* sa = &b->scratch;
+    SortKey* keys = arena_push_array_raw<SortKey>(sa, (u64)(nf ? nf : 1) * 2);
+    u32* fmap = arena_push_array_raw<u32>(sa, nf ? nf : 1);
+    u32* bmap = arena_push_array_raw<u32>(sa, nb ? nb : 1);
+    u32* order = arena_push_array_raw<u32>(sa, nb ? nb : 1);
+    u32* at = arena_push_array<u32>(sa, (u64)nf + 1);
+    Func* funcs = arena_push_array_raw<Func>(sa, nf ? nf : 1);
+    if (!keys || !fmap || !bmap || !order || !at || !funcs || !vec_reserve(&b->blocks_spare, nb + 1) ||
+        !vec_reserve(&b->edges_spare, b->edges.count + 1))
+        return false;
     // Functions: orphans were appended out of order.
-    SortKey* keys = (SortKey*)malloc((size_t)(nf > nb ? nf : nb) * sizeof(SortKey) * 2 + 16);
-    u32* fmap = (u32*)malloc((size_t)(nf ? nf : 1) * sizeof(u32));
-    u32* bmap = (u32*)malloc((size_t)(nb ? nb : 1) * sizeof(u32));
-    Func* funcs = (Func*)malloc((size_t)(nf ? nf : 1) * sizeof(Func));
-    Block* blocks = (Block*)malloc((size_t)(nb ? nb : 1) * sizeof(Block));
-    Vec<Edge> edges = {};
-    bool ok = keys && fmap && bmap && funcs && blocks && vec_reserve(&edges, b->edges.count + 1);
-    if (ok) {
-        SortKey* tmp = keys + (nf > nb ? nf : nb);
-        for (u32 i = 0; i < nf; ++i) keys[i] = { b->funcs.data[i].start, i };
-        radix_sort(keys, tmp, nf, [](const SortKey& k) { return (u32)k.key; });
-        for (u32 i = 0; i < nf; ++i) {
-            fmap[keys[i].index] = i;
-            funcs[i] = b->funcs.data[keys[i].index];
-        }
-        for (u32 i = 0; i < nb; ++i) keys[i] = { ((u64)fmap[owner[i]] << 32) | b->blocks.data[i].start, i };
-        radix_sort(keys, tmp, nb, [](const SortKey& k) { return k.key; });
-        for (u32 i = 0; i < nb; ++i) bmap[keys[i].index] = i;
-
-        for (u32 f = 0; f < nf; ++f) funcs[f].block_count = 0;
-        for (u32 nbi = 0; nbi < nb; ++nbi) {
-            const u32 obi = keys[nbi].index;
-            Block blk = b->blocks.data[obi];
-            blk.func = fmap[owner[obi]];
-            const u32 first = blk.first_edge, count = blk.edge_count;
-            blk.first_edge = edges.count;
-            for (u32 e = 0; e < count; ++e) {
-                const Edge& oe = b->edges.data[first + e];
-                if (owner[oe.to] == owner[obi]) {
-                    vec_push(&edges, Edge{ nbi, bmap[oe.to], oe.kind });
-                } else {
-                    blk.flags |= BLK_TAILCALL;
-                }
-            }
-            blk.edge_count = (u16)(edges.count - blk.first_edge);
-            for (u32 k = 0; k < blk.insn_count; ++k) b->insns.data[blk.first_insn + k].block = nbi;
-            Func& fn = funcs[blk.func];
-            if (fn.block_count == 0) fn.first_block = nbi;
-            ++fn.block_count;
-            fn.insn_count += blk.insn_count;
-            if (blk.start + blk.size > fn.end) fn.end = blk.start + blk.size;
-            blocks[nbi] = blk;
-        }
-        for (u32 f = 0; f < nf; ++f) funcs[f].entry_block = bmap[funcs[f].entry_block];
-        memcpy(b->funcs.data, funcs, (size_t)nf * sizeof(Func));
-        memcpy(b->blocks.data, blocks, (size_t)nb * sizeof(Block));
-        vec_free(&b->edges);
-        b->edges = edges;
-        edges = {};
+    for (u32 i = 0; i < nf; ++i) keys[i] = { b->funcs.data[i].start, i };
+    radix_sort(keys, keys + nf, nf, [](const SortKey& k) { return (u32)k.key; });
+    for (u32 i = 0; i < nf; ++i) {
+        fmap[keys[i].index] = i;
+        funcs[i] = b->funcs.data[keys[i].index];
     }
-    vec_free(&edges);
-    free(keys);
-    free(fmap);
-    free(bmap);
-    free(funcs);
-    free(blocks);
-    return ok;
+    // Blocks are in start order: grouping them by function (stable) gives (function, start).
+    for (u32 i = 0; i < nb; ++i) {
+        if (owner[i] >= nf) return false;
+        ++at[fmap[owner[i]] + 1];
+    }
+    for (u32 f = 0; f < nf; ++f) at[f + 1] += at[f];
+    for (u32 i = 0; i < nb; ++i) {
+        bmap[i] = at[fmap[owner[i]]]++;
+        order[bmap[i]] = i;
+    }
+
+    Block* blocks = b->blocks_spare.data;
+    Vec<Edge>* edges = &b->edges_spare;
+    edges->count = 0;
+    for (u32 f = 0; f < nf; ++f) funcs[f].block_count = 0;
+    for (u32 nbi = 0; nbi < nb; ++nbi) {
+        const u32 obi = order[nbi];
+        Block blk = b->blocks.data[obi];
+        blk.func = fmap[owner[obi]];
+        const u32 first = blk.first_edge, count = blk.edge_count;
+        blk.first_edge = edges->count;
+        for (u32 e = 0; e < count; ++e) {
+            const Edge& oe = b->edges.data[first + e];
+            if (owner[oe.to] == owner[obi]) {
+                vec_push(edges, Edge{ nbi, bmap[oe.to], oe.kind });
+            } else {
+                blk.flags |= BLK_TAILCALL;
+            }
+        }
+        blk.edge_count = (u16)(edges->count - blk.first_edge);
+        for (u32 k = 0; k < blk.insn_count; ++k) b->insns.data[blk.first_insn + k].block = nbi;
+        Func& fn = funcs[blk.func];
+        if (fn.block_count == 0) fn.first_block = nbi;
+        ++fn.block_count;
+        fn.insn_count += blk.insn_count;
+        if (blk.start + blk.size > fn.end) fn.end = blk.start + blk.size;
+        blocks[nbi] = blk;
+    }
+    for (u32 f = 0; f < nf; ++f) funcs[f].entry_block = bmap[funcs[f].entry_block];
+    memcpy(b->funcs.data, funcs, (size_t)nf * sizeof(Func));
+    const Vec<Block> tb = b->blocks_spare;     // the reordered tables become the live ones
+    b->blocks_spare = b->blocks;
+    b->blocks = tb;
+    b->blocks.count = nb;
+    b->blocks_spare.count = 0;
+    const Vec<Edge> te = b->edges_spare;
+    b->edges_spare = b->edges;
+    b->edges = te;
+    b->edges_spare.count = 0;
+    return true;
 }
 
 // Caller evidence: a direct call that is the last instruction before int3 padding (`call f; int3; int3`, optionally
@@ -352,7 +462,7 @@ static bool call_before_padding(const Builder* b, const Insn& in) {
     while (q < img->mem_size && q - p < 64 && img->mem[q] == 0xCC) ++q;
     if (q == p) return false;
     if (q - p >= 2) return true;
-    return q < img->mem_size && func_at(b->funcs.data, b->funcs.count, (Rva)q) != NONE;
+    return q < img->mem_size && func_start_at(b, (Rva)q) != NONE;
 }
 
 // A function returns if some exit returns: ret, an unresolved indirect jump (assumed), a tail call to a
@@ -370,13 +480,12 @@ static void infer_noreturn(Builder* b) {
     // `__security_check_cookie` path with int3 too)
     u8* forced = (u8*)calloc(nf ? nf : 1, 1);
     if (!forced) { free(returns); return; }
-    for (u32 i = 0; i < b->insns.count; ++i) {
+    auto is_call = [](const Insn& in) { return (in.flow == FLOW_CALL || in.flow == FLOW_CALL_NORET) && in.target != RVA_NONE; };
+    auto visit = [&](u32 i, u32 g) {        // the call insns[i] to function g
         const Insn& in = insns[i];
-        if ((in.flow != FLOW_CALL && in.flow != FLOW_CALL_NORET) || in.target == RVA_NONE) continue;
-        const u32 g = func_at(funcs, nf, in.target);
-        if (g == NONE || forced[g] == 2) continue;
-        if (call_before_padding(b, in)) { forced[g] = 1; continue; }
-        if (in.flow != FLOW_CALL) continue;
+        if (g == NONE || forced[g] == 2) return;
+        if (call_before_padding(b, in)) { forced[g] = 1; return; }
+        if (in.flow != FLOW_CALL) return;
         u32 j = i + 1;
         while (j < b->insns.count && j < i + 3 && insns[j].rva == insns[j - 1].rva + insns[j - 1].len &&
                insns[j].len == 1 && insns[j].block == in.block &&
@@ -385,6 +494,26 @@ static void infer_noreturn(Builder* b) {
         if (j < b->insns.count && insns[j].rva == insns[j - 1].rva + insns[j - 1].len && insns[j].block == in.block &&
             insns[j].flow != FLOW_TRAP)
             forced[g] = 2;
+    };
+    // Only the order of the calls to one callee matters (its first decisive call): grouped by target, in instruction
+    // order inside a group, the callees are found by walking the sorted functions alongside.
+    u32 nc = 0;
+    for (u32 i = 0; i < b->insns.count; ++i) nc += is_call(insns[i]);
+    CallRef* calls = arena_push_array_raw<CallRef>(&b->scratch, (u64)nc * 2 + 2);
+    if (calls) {
+        nc = 0;
+        for (u32 i = 0; i < b->insns.count; ++i)
+            if (is_call(insns[i])) calls[nc++] = { insns[i].target, i };
+        radix_sort(calls, calls + nc, nc, [](const CallRef& c) { return c.target; });
+        u32 f = 0;
+        for (u32 k = 0; k < nc; ++k) {
+            const Rva t = calls[k].target;
+            while (f < nf && funcs[f].start < t) ++f;
+            visit(calls[k].insn, f < nf && funcs[f].start == t ? f : NONE);
+        }
+    } else {
+        for (u32 i = 0; i < b->insns.count; ++i)
+            if (is_call(insns[i])) visit(i, func_start_at(b, insns[i].target));
     }
     for (u32 f = 0; f < nf; ++f) forced[f] = forced[f] == 1;
     // Is `rva` the start of one of function f's own blocks?
@@ -400,7 +529,7 @@ static void infer_noreturn(Builder* b) {
     // Control leaves f for `rva`: returns if that function returns (unknown places count as returning).
     auto leaves_returning = [&](u32 f, Rva rva) {
         if (rva == RVA_NONE || own_block(f, rva)) return false;
-        const u32 g = func_at(funcs, nf, rva);
+        const u32 g = func_start_at(b, rva);
         return g == NONE || returns[g] != 0;
     };
     for (bool changed = true; changed;) {
@@ -469,30 +598,93 @@ void name_functions(Builder* b) {
     }
 }
 
+namespace {
+struct GatherJob {
+    Builder* b;
+    Insn* out;
+    u32 lo, hi;                         // map slice
+    u32 at;                             // count: entries in the slice; gather: their first sorted index
+    bool fill, bad;
+};
+}  // namespace
+
+// Map slice: counts its entries, or gathers their instructions and stores the sorted positions.
+static void gather_slice(void* p) {
+    GatherJob* j = (GatherJob*)p;
+    u32* pos = j->b->ins_pos;
+    const Insn* insns = j->b->insns.data;
+    const u32 n = j->b->insns.count;
+    if (!j->fill) {
+        u32 count = 0;
+        for (u32 i = j->lo; i < j->hi; ++i) {
+            const u32 v = pos[i];
+            if (!v) continue;
+            j->bad |= v > n;
+            ++count;
+        }
+        j->at = count;
+        return;
+    }
+    u32 k = j->at;
+    for (u32 i = j->lo; i < j->hi; ++i) {
+        const u32 v = pos[i];
+        if (!v) continue;
+        j->out[k++] = insns[v - 1];
+        pos[i] = k;
+    }
+}
+
+// Gathers the instructions through the map on jobs (slices of the span: count, then copy). False when the map doesn't
+// hold exactly the n instructions.
+static bool gather_insns(Builder* b, Insn* out) {
+    const u32 span = b->dc_hi - b->dc_lo, n = b->insns.count;
+    const u32 parts = n < 100000 ? 1 : job_threads(8);
+    GatherJob jobs[8];
+    Job handles[8] = {};
+    for (u32 i = 0; i < parts; ++i)
+        jobs[i] = { b, out, (u32)((u64)span * i / parts), (u32)((u64)span * (i + 1) / parts), 0, false, false };
+    for (u32 pass = 0; pass < 2; ++pass) {
+        for (u32 i = 1; i < parts; ++i) job_start(&handles[i], gather_slice, &jobs[i]);
+        gather_slice(&jobs[0]);
+        for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
+        if (pass) break;
+        u64 total = 0;
+        for (u32 i = 0; i < parts; ++i) {
+            if (jobs[i].bad) return false;
+            const u32 c = jobs[i].at;
+            jobs[i].at = (u32)total;
+            jobs[i].fill = true;
+            total += c;
+        }
+        if (total != n) return false;
+    }
+    return true;
+}
+
 // Instructions in address order. Every decoded address is unique; with the per-round position map (discover.cpp)
-// they are gathered by one scan of the map, else radix-sorted. Same order either way.
+// they are gathered by one scan of the map, else radix-sorted. Same order either way. The map then holds the
+// sorted positions; the other buffer is kept for the next round.
 static bool sort_insns(Builder* b) {
     const u32 n = b->insns.count;
-    Insn* tmp = (Insn*)malloc((size_t)(n ? n : 1) * sizeof(Insn));
-    if (!tmp) return false;
-    u32 k = 0;
-    if (b->ins_pos) {
-        const u32 span = b->dc_hi - b->dc_lo;
-        for (u32 i = 0; i < span; ++i) {
-            const u32 p = b->ins_pos[i];
-            if (!p) continue;
-            if (k == n || p > n) { k = n + 1; break; }      // inconsistent map: sort instead
-            tmp[k++] = b->insns.data[p - 1];
-        }
+    if (!vec_reserve(&b->insns_spare, n ? n : 1)) return false;
+    Insn* tmp = b->insns_spare.data;
+    b->pos_sorted = b->ins_pos && gather_insns(b, tmp);
+    if (b->pos_sorted) {
+        const Vec<Insn> sorted = b->insns_spare;
+        b->insns_spare = b->insns;
+        b->insns = sorted;
+        b->insns.count = n;
+        b->insns_spare.count = 0;
+    } else {
+        radix_sort(b->insns.data, tmp, n, [](const Insn& in) { return in.rva; });
     }
-    if (b->ins_pos && k == n) memcpy(b->insns.data, tmp, (size_t)n * sizeof(Insn));
-    else radix_sort(b->insns.data, tmp, n, [](const Insn& in) { return in.rva; });
-    free(tmp);
     return true;
 }
 
 bool build_cfg(Builder* b) {
     const f64 t_cfg = timer_now();
+    if (!b->scratch.base && !arena_init(&b->scratch, 64 * GiB)) return false;
+    arena_reset(&b->scratch);           // per-round tables of the passes below
     if (!sort_insns(b)) return false;
     resolve_pic(b);
     SwitchCase* ctmp = (SwitchCase*)malloc((size_t)(b->cases.count ? b->cases.count : 1) * sizeof(SwitchCase));
@@ -503,7 +695,6 @@ bool build_cfg(Builder* b) {
     u32* owner = assign_blocks(b);
     if (!owner) return false;
     const bool ok = reorder(b, owner);
-    free(owner);
     pass_time(b, PASS_CFG, t_cfg);
     if (!ok) return false;
     const f64 t = timer_now();

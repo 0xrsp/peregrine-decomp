@@ -382,7 +382,14 @@ void jw_str_n(JsonWriter* w, const char* s, u32 len) {
 }
 
 void jw_str(JsonWriter* w, const char* s) { jw_str_n(w, s ? s : "", s ? (u32)strlen(s) : 0); }
-void jw_u64(JsonWriter* w, u64 v) { before_value(w); buf_printf(w->out, "%llu", (unsigned long long)v); }
+// Numbers are the bulk of large exports: formatted by hand (same text as %llu / "0x%llX").
+void jw_u64(JsonWriter* w, u64 v) {
+    before_value(w);
+    char t[24];
+    u32 n = sizeof(t);
+    do { t[--n] = (char)('0' + v % 10); v /= 10; } while (v);
+    buf_append(w->out, t + n, (u32)sizeof(t) - n);
+}
 void jw_i64(JsonWriter* w, i64 v) { before_value(w); buf_printf(w->out, "%lld", (long long)v); }
 void jw_f64(JsonWriter* w, f64 v) {
     before_value(w);
@@ -391,5 +398,15 @@ void jw_f64(JsonWriter* w, f64 v) {
 }
 void jw_bool(JsonWriter* w, bool v) { before_value(w); buf_append(w->out, v ? "true" : "false", v ? 4 : 5); }
 void jw_null(JsonWriter* w) { before_value(w); buf_append(w->out, "null", 4); }
-void jw_hex(JsonWriter* w, u64 v) { before_value(w); buf_printf(w->out, "\"0x%llX\"", (unsigned long long)v); }
+void jw_hex(JsonWriter* w, u64 v) {
+    before_value(w);
+    char t[24];
+    u32 n = sizeof(t);
+    t[--n] = '"';
+    do { t[--n] = "0123456789ABCDEF"[v & 15]; v >>= 4; } while (v);
+    t[--n] = 'x';
+    t[--n] = '0';
+    t[--n] = '"';
+    buf_append(w->out, t + n, (u32)sizeof(t) - n);
+}
 void jw_raw(JsonWriter* w, const char* json, u32 len) { before_value(w); buf_append(w->out, json, len); }

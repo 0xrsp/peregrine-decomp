@@ -21,7 +21,7 @@ void arena_reset(Arena* a) {
     a->used = 0;
 }
 
-void* arena_push(Arena* a, u64 size, u64 align) {
+void* arena_push_raw(Arena* a, u64 size, u64 align) {
     const u64 start = (a->used + align - 1) & ~(align - 1);
     const u64 end = start + size;
     if (end > a->reserved || end < start) return nullptr;
@@ -31,12 +31,17 @@ void* arena_push(Arena* a, u64 size, u64 align) {
         if (!VirtualAlloc(a->base + a->committed, want - a->committed, MEM_COMMIT, PAGE_READWRITE)) return nullptr;
         a->committed = want;
     }
-    // Pages past the high-water mark are fresh from VirtualAlloc (zero); only memory reused after a reset
-    // needs clearing.
-    u8* p = a->base + start;
-    if (start < a->high) memset(p, 0, (end < a->high ? end : a->high) - start);
     a->used = end;
     if (end > a->high) a->high = end;
+    return a->base + start;
+}
+
+void* arena_push(Arena* a, u64 size, u64 align) {
+    const u64 high = a->high;
+    u8* p = (u8*)arena_push_raw(a, size, align);
+    // Pages past the high-water mark are fresh from VirtualAlloc (zero); only memory reused after a reset
+    // needs clearing.
+    if (p && p < a->base + high) memset(p, 0, (p + size < a->base + high ? p + size : a->base + high) - p);
     return p;
 }
 

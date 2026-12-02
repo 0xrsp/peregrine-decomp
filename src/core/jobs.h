@@ -1,15 +1,16 @@
 #pragma once
-// Minimal fork / join for independent analysis passes (DESIGN.md §6.4): one Win32 thread per job, started and joined
-// explicitly. A job only touches data no other running code writes; arenas are not shared between jobs.
+// Minimal fork / join for independent analysis passes (DESIGN.md §6.4): each job runs on a worker thread of its own,
+// started and joined explicitly (workers are reused, so thread_local state outlives a job). A job only touches data
+// no other running code writes; arenas are not shared between jobs. Every started job must be waited for.
 #include "core/types.h"
 
 struct Job {
     void (*fn)(void* arg);
     void* arg;
-    void* thread;           // HANDLE; null when the job ran inline (thread creation failed or jobs are off)
+    void* thread;           // its worker; null when the job ran inline (no thread could be started or jobs are off)
 };
 
-// Starts `fn(arg)` on a new thread (inline when that fails or PG_NO_JOBS is set in the environment).
+// Starts `fn(arg)` on a worker (inline when none can be started or PG_NO_JOBS is set in the environment).
 void job_start(Job* j, void (*fn)(void* arg), void* arg);
 // Waits for the job to finish (no-op for an inline job).
 void job_wait(Job* j);

@@ -40,6 +40,9 @@ struct ListingOpts {
     CommentFn comment = nullptr;
     void* user = nullptr;
     const ExportNames* names = nullptr;
+    // `comment` and `names` may be called from several threads at once: pieces of a large range are formatted on
+    // jobs. Without callbacks that is always the case.
+    bool parallel = false;
 };
 
 // Segment headers, function banners, labels, instructions (with analysis names), strings and data bytes

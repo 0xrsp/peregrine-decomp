@@ -9,7 +9,7 @@
 
 void out_write(OutBuf* o, const void* data, u32 len) {
     if (o->failed || !len) return;
-    if (!vec_reserve(&o->v, o->v.count + len + 1)) { o->failed = true; return; }
+    if (len >= 0xFFFFFFFFu - o->v.count || !vec_reserve(&o->v, o->v.count + len + 1)) { o->failed = true; return; }
     memcpy(o->v.data + o->v.count, data, len);
     o->v.count += len;
     o->v.data[o->v.count] = 0;          // keeps text output NUL-terminated

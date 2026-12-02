@@ -201,6 +201,19 @@ struct Decompiler {
     Decompiler* root;               // nested: the outermost decompiler (keeps resources for the next nested one)
     struct DcSpare* spares;         // root: resources of freed nested decompilers (decomp.cpp)
     struct DcCodeCache* codes;      // root: loaded functions (ir/x86_code.cpp)
+    u64 code_budget;                // root: bytes of `codes` (0 = the default)
+    // speculative parallel decompilation (trace.h): shared with the nested decompilers
+    Decompiler* parent;             // nested: the decompiler that started this one
+    struct DcTrace* tr;             // the trace this decompiler records (worker) or replays (main thread), null = none
+    struct DcSumSpec* spec;         // summaries shared with the workers (calls.cpp), null = none
+    u8 tr_mode;                     // DcTraceMode
+    u8 tr_kind;                     // DcRunKind of the next decomp_function (set by whoever starts it)
+    u8 tr_adopted;                  // replay: the last decomp_function took a speculated run
+    u32 tr_node, tr_feed, tr_stop;  // the run's trace node; replay re-run: next event to feed, the last one fed
+    u32 tr_hint;                    // replay: node of the nested run started next
+    const struct DcTrace* tr_src;   // re-run: the trace whose node feeds it (the current one or a memo)
+    const char* tr_live;            // re-run: the live answer at tr_stop
+    struct DcSumRec* sum_rec;       // root: callee answers of the summary computations in progress (calls.cpp)
 };
 
 bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt);
@@ -237,5 +250,25 @@ const char* decomp_inferred_ret(Decompiler* d, u32 func);
 void decomp_types_record(Decompiler* d, u32 func, u32 nparams, const char* const* ptypes, const char* rtype);
 void decomp_types_record_arg(Decompiler* d, u32 callee, u32 k, const char* type);
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out);
+
+// ---- parallel whole-program decompilation (par.cpp, trace.h) ----
+// Worker threads decompile the functions ahead of `d` speculatively; decomp_par_text gives each function's C exactly
+// as decomp_function on `d` alone would, asked in order 0, 1, 2, ... (another order: decompiled on `d` alone).
+// decomp_par_start returns null when it is not worth it or not possible (one thread, bytecode, no type cache).
+struct DecompPar;
+struct DecompParStats {
+    u32 funcs;                      // functions asked for
+    u32 adopted;                    // speculated runs taken as they were
+    u32 refed;                      // ... decompiled again on the main thread with the answers up to a difference
+    u32 live;                       // no speculated run (not ready in time, failed)
+    u32 nested;                     // nested runs of the main thread taken from traces
+    u32 memos;                      // ... from memos (type inference runs of earlier functions)
+    f64 ms_wait;                    // main thread: waiting for a speculated run
+    f64 ms_work;                    // ... replaying and decompiling
+};
+DecompPar* decomp_par_start(Decompiler* d, u32 threads);
+// False only on internal failure, like decomp_function; `text` = the C text (decomp_join), `out` its scratch.
+bool decomp_par_text(DecompPar* p, u32 func, DecompOut* out, Vec<char>* text);
+void decomp_par_stop(DecompPar* p, DecompParStats* stats);
 // Debug-info variables of `func` through DecompOptions.vars (or the PDB): parameter names and stack-slot names.
 u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap);

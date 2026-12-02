@@ -144,6 +144,17 @@ static bool is_cookie_check(const Analysis* a, Rva rva) {
     return p[len] == 0x75 || (p[len] == 0xF2 && p[len + 1] == 0x75);
 }
 
+u32 code_cookie_candidates(const Analysis* a) {
+    Rva first = RVA_NONE;
+    for (u32 i = 0; i < a->insn_count; ++i) {
+        const Rva t = a->insns[i].target;
+        if (t == RVA_NONE || t == first || !is_cookie_check(a, t)) continue;
+        if (first != RVA_NONE) return 2;
+        first = t;
+    }
+    return first != RVA_NONE;
+}
+
 u8 callee_of(Decompiler* dc, const DInsn* d, u32* func, const Import** imp) {
     *func = NONE;
     *imp = nullptr;
@@ -629,6 +640,7 @@ struct DcCodeCache {
     u32* ring;                      // cached functions in insertion order (head, n)
     u32 head, n;
     u64 bytes;
+    u64 budget;                     // Decompiler.code_budget (0 = CODE_CACHE_BUDGET)
 };
 
 void code_cache_free(DcCodeCache* cc) {
@@ -653,6 +665,7 @@ static DcCodeCache* code_cache(Decompiler* dc) {
         code_cache_free(cc);
         return nullptr;
     }
+    cc->budget = r->code_budget;
     r->codes = cc;
     return cc;
 }
@@ -703,8 +716,9 @@ static void cache_put(DcCodeCache* cc, u32 func, const FuncCode* c, Rva ck_befor
     u64 size = align8(sizeof(CodeHdr)) + align8((c->nblocks + 1) * sizeof(u32)) + align8(c->nblocks * sizeof(Track));
     for (u32 i = 0; i < c->count; ++i)
         size += 8 + align8(sizeof(c->insns[i].in)) + align8(rec_ops(c->insns[i]) * sizeof(c->insns[i].op[0])) + align8(TAIL);
-    if (size > CODE_CACHE_BUDGET / 8) return;
-    while (cc->bytes + size > CODE_CACHE_BUDGET && cc->n) {
+    const u64 budget = cc->budget ? cc->budget : CODE_CACHE_BUDGET;
+    if (size > budget / 8) return;
+    while (cc->bytes + size > budget && cc->n) {
         const u32 f = cc->ring[cc->head];
         cc->head = (cc->head + 1) % cc->count;
         --cc->n;

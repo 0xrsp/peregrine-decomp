@@ -72,6 +72,9 @@ int gpr_of(ZydisRegister r, u32* size, u32* off);
 // CALLEE_GUARD_DISPATCH: `call [__guard_dispatch_icall_fptr]`, an indirect call of the target in rax.
 enum CalleeKind : u8 { CALLEE_UNKNOWN, CALLEE_FUNC, CALLEE_IMPORT, CALLEE_CHKSTK, CALLEE_COOKIE, CALLEE_GUARD_CHECK, CALLEE_GUARD_DISPATCH };
 u8 callee_of(Decompiler* dc, const DInsn* d, u32* func, const Import** imp);
+// Distinct branch / call targets that look like __security_check_cookie, at most 2. callee_of takes the first one it
+// meets as the cookie check: with one candidate, which function is decompiled first doesn't matter.
+u32 code_cookie_candidates(const Analysis* a);
 const Import* import_at(const Program* p, Rva slot);
 bool is_x87_push(ZydisMnemonic m);
 int x87_pops(ZydisMnemonic m);

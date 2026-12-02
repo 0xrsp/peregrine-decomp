@@ -13,7 +13,7 @@ constexpr u32 F1_EBX = 0x00040800;
 // hypervisor).
 constexpr u32 F1_ECX = (1u << 0) | (1u << 9) | (1u << 13) | (1u << 19) | (1u << 20) | (1u << 23);
 // FPU VME DE PSE TSC MSR PAE MCE CX8 APIC SEP MTRR PGE MCA CMOV PAT PSE36 CLFSH MMX FXSR SSE SSE2 HTT: the x86-64
-// baseline (MMX / x87 are reported because every x64 CPU has them; the emulator implements only their control ops).
+// baseline (x87 and MMX are implemented).
 constexpr u32 F1_EDX = 0x178BFBFF;
 // Leaf 7.0 EBX: ERMS (rep movsb / stosb are fast here too: page-sized bulk copies).
 constexpr u32 F7_EBX = 1u << 9;
@@ -100,7 +100,7 @@ const EmuCpuidModel s_v3 = { "GenuineIntel family 6, x86-64-v3 + AES PCLMULQDQ S
                              ARRAY_COUNT(s_v3_leaves), 4, 0x5045524547524E45ull, 0 };
 const EmuCpuidModel s_full = { "GenuineIntel family 6, x86-64-v4 + VAES VPCLMULQDQ GFNI VNNI BITALG BF16 SSE4a",
                                s_full_leaves, ARRAY_COUNT(s_full_leaves), 4, 0x5045524547524E45ull, 0 };
-const EmuCpuidModel& s_default = s_sse42;
+const EmuCpuidModel& s_default = s_v3;
 
 const EmuCpuidLeaf* find(const EmuCpuidModel* m, u32 leaf, u32 sub) {
     for (u32 i = 0; i < m->count; ++i) {

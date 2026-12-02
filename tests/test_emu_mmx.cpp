@@ -95,7 +95,10 @@ const MmxSnippet s_snippets[] = {
     // fxsave image after MMX state (abridged tag word, TOP, register slots)
     // (MXCSR_MASK cleared afterwards: Zen 4 stores 0x2FFFF, the emulator's fxsave 0xFFFF; not an MMX matter)
     { "pxor mm5, mm6\nfxsave64 [r15 + 0x200]\nmov dword ptr [r15 + 0x21C], 0", X },
-    // pending unmasked x87 exception: every mm form raises #MF first (cvtpi2pd / cvtpi2ps from m64 do not)
+    { "fld1\nemms\nfxsave64 [r15 + 0x200]\nmov dword ptr [r15 + 0x21C], 0", X },
+    // pending unmasked x87 exception: every mm form and emms raise #MF first (cvtpi2pd / cvtpi2ps from m64 do not)
+    { "mov word ptr [r15], 0x37E\nfldcw word ptr [r15]\nmov dword ptr [r15 + 4], 0x7F800001\nfld dword ptr [r15 + 4]\n"
+      "emms" },
     { "mov word ptr [r15], 0x37E\nfldcw word ptr [r15]\nmov dword ptr [r15 + 4], 0x7F800001\nfld dword ptr [r15 + 4]\n"
       "paddb mm0, mm1" },
     { "mov word ptr [r15], 0x37E\nfldcw word ptr [r15]\nmov dword ptr [r15 + 4], 0x7F800001\nfld dword ptr [r15 + 4]\n"

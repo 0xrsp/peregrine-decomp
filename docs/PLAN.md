@@ -17,29 +17,22 @@ Designed in DESIGN.md §6.16, §6.18, §6.19.
 - **Emulator step 6**: WHPX backend, 32-bit x86 (SysWOW64 DLLs, trap `Wow64Transition`), Linux ELF personality.
 - **Network symbol lookups**: Microsoft symbol server, debuginfod (today only local paths).
 
-## Emulator lockstep harness leftovers (branch `emu-tests`)
+## Emulator lockstep harness leftovers
 
-Tracer, comparer and tests are built (DESIGN.md §11, §14; contract `tests/emu_lockstep.h`). Left:
+Tracer, comparer and tests are built (DESIGN.md §11, §14; contract `tests/emu_lockstep.h`), with full XState (`ymm` / `zmm` / `k0–7`) comparison and 0 unimplemented instructions on all fixtures and System32 console tools (with and without `--host-cpuid`). Left:
 
-- **AVX in ntdll**: ~0.4 % of the steps of every program are unimplemented VEX instructions (vmovups, vzeroupper,
-  vpcmpeqw, vpmovmskb, ...) that ntdll takes because KUSER_SHARED_DATA reports AVX / XState; the cpuid rewrite
-  can't hide them. Gone once AVX lands (emulator leftovers below), or by patching the shared page in the debuggee.
-- **An Intel host run**: undefined-flag behaviour, x87 FIP / FDP and rcpps / rsqrtps differ by vendor; only one AMD
-  Zen host has been traced.
+- **An Intel host run**: undefined-flag behaviour, `emms` TOP clearing, SHA `m128` alignment, x87 FIP / FDP and `rcpps` / `rsqrtps` differ by vendor; only one AMD Zen 4 host has been traced.
 - **Other threads**: only the main thread is stepped (worker threads run natively).
 
 ## Emulator sandbox leftovers
 
-Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen host with the 26100 DLLs only.
+Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen 4 host with the 26100 DLLs only.
 
-- **CPU**: x87 arithmetic / compares / transcendentals, fnstenv / fldenv / fnsave / frstor, FIP / FDP / FOP; MMX
-  register forms; AVX / VEX (then report it in CPUID), AES-NI, SHA, SSE4a; register table rows for ftw / st0–7; #AC
-  alignment checks; TF traps once per rep chunk, not per iteration; `mov gs, ax` / `pop fs` don't reload the base;
-  rcpps / rsqrtps differ between vendors (table model of one vendor if replays must match across hosts).
+- **CPU**: register table rows for `ftw` / `st0–7` / `ymm` / `zmm` / `k0–7`; `#AC` alignment checks; TF traps once per rep chunk, not per iteration; `mov gs, ax` / `pop fs` don't reload the base; `rcpps` / `rsqrtps` differ between vendors and AVX-512-only FP ops without software fallbacks (`vrcp14*`, `vrsqrt14*`, `vgetexp*`, `vgetmant*`, `vrndscale*`, `vreduce*`, `vrange*`, `vscalef*`, AVX-512 int↔float) require host AVX-512; 3DNow! / AVX-512 FP16 / AMX / FMA4 / XOP / TBM not modeled.
 - **CPU speed**: more fixed-form handlers (cmovcc, setcc, movsxd, call / ret, imul r, r/m, movdqa / movdqu / pxor; 8 /
   16-bit forms); block chaining or lazy flags; bulk rep paths for DF = 1, lods, 0x67; a per-address code-hook index
   in the core (the API trace costs ~3–4x because the hook list is walked per hooked instruction).
-- **Intel host run** of all sweeps (undefined results, enter's stack probe, far jmp / call m16:64).
+- **Intel host run** of all sweeps (undefined results, `emms` TOP=0, SHA `m128` alignment, enter's stack probe, far jmp / call m16:64).
 - **Windows**: APC delivery (NtQueueApcThread, alertable waits, timer / I/O APCs); asynchronous file / socket / HTTP
   I/O completes synchronously with no completion-port packets; `QueueUserWorkItem` items never run (ntdll's
   idle-worker accounting needs more of the worker factory); CSR calls that return data (process creation, SxS, NLS

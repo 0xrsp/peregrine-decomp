@@ -291,8 +291,7 @@ TEST(test_emu_lockstep_native, "emu-lockstep: native tracer") {
 // ---- the comparer on the emulator fixtures ----
 //
 // Each run is bounded (~50 000 steps/s on the dev host: whole programs where they are short, else a step budget
-// from a point that reaches the interesting code). 0 mismatches required. The unimplemented counts are the AVX code
-// ntdll runs because KUSER_SHARED_DATA reports AVX (the cpuid rewrite can't hide it); the bounds are ~1.5x measured.
+// from a point that reaches the interesting code). 0 mismatches and 0 unimplemented instructions required.
 
 namespace {
 
@@ -352,41 +351,41 @@ void lk_case(const LkCase& c) {
 }  // namespace
 
 TEST(test_emu_lockstep_nocrt, "emu-lockstep: emu_nocrt whole program, also free run") {
-    lk_case({ "emu_nocrt_x64.exe", nullptr, LK_FROM_INITBP, nullptr, nullptr, 0, 400, false, 42 });
-    lk_case({ "emu_nocrt_x64.exe", nullptr, LK_FROM_INITBP, nullptr, nullptr, 0, 400, true, 42 });
+    lk_case({ "emu_nocrt_x64.exe", nullptr, LK_FROM_INITBP, nullptr, nullptr, 0, 0, false, 42 });
+    lk_case({ "emu_nocrt_x64.exe", nullptr, LK_FROM_INITBP, nullptr, nullptr, 0, 0, true, 42 });
 }
 
 TEST(test_emu_lockstep_hello_init, "emu-lockstep: emu_hello loader + CRT start") {
-    lk_case({ "emu_hello_x64.exe", "first second", LK_FROM_INITBP, nullptr, nullptr, 250000, 3200, false, -1 });
+    lk_case({ "emu_hello_x64.exe", "first second", LK_FROM_INITBP, nullptr, nullptr, 250000, 0, false, -1 });
 }
 
 TEST(test_emu_lockstep_hello_main, "emu-lockstep: emu_hello main") {
-    lk_case({ "emu_hello_x64.exe", "first second", LK_FROM_ENTRY_REL, "emu_hello_x64.map", "main", 250000, 3200,
+    lk_case({ "emu_hello_x64.exe", "first second", LK_FROM_ENTRY_REL, "emu_hello_x64.map", "main", 250000, 0,
               false, -1 });
 }
 
 TEST(test_emu_lockstep_hello_md, "emu-lockstep: emu_hello_md (/MD) from the entry") {
-    lk_case({ "emu_hello_md_x64.exe", "first second", LK_FROM_ENTRY, nullptr, nullptr, 250000, 3200, false, -1 });
+    lk_case({ "emu_hello_md_x64.exe", "first second", LK_FROM_ENTRY, nullptr, nullptr, 250000, 0, false, -1 });
 }
 
 TEST(test_emu_lockstep_cppeh, "emu-lockstep: emu_cppeh throw and unwind") {
-    lk_case({ "emu_cppeh_x64.exe", nullptr, LK_FROM_ENTRY_REL, "emu_cppeh_x64.map", "?thrower@@YAXH@Z", 250000, 3200,
+    lk_case({ "emu_cppeh_x64.exe", nullptr, LK_FROM_ENTRY_REL, "emu_cppeh_x64.map", "?thrower@@YAXH@Z", 250000, 0,
               false, -1 });
 }
 
 TEST(test_emu_lockstep_behave, "emu-lockstep: emu_behave exceptions (int3, guard page, trap flag)") {
-    lk_case({ "emu_behave_x64.exe", nullptr, LK_FROM_ENTRY_REL, "emu_behave_x64.map", "main", 250000, 3200, false,
+    lk_case({ "emu_behave_x64.exe", nullptr, LK_FROM_ENTRY_REL, "emu_behave_x64.map", "main", 250000, 0, false,
               -1 });
 }
 
 TEST(test_emu_lockstep_threads, "emu-lockstep: emu_threads main thread") {
-    lk_case({ "emu_threads_x64.exe", nullptr, LK_FROM_ENTRY_REL, "emu_threads_x64.map", "main", 250000, 3200, false,
+    lk_case({ "emu_threads_x64.exe", nullptr, LK_FROM_ENTRY_REL, "emu_threads_x64.map", "main", 250000, 0, false,
               -1 });
 }
 
 TEST(test_emu_lockstep_sys, "emu-lockstep: emu_sys_hello / emu_sys_files main") {
-    lk_case({ "emu_sys_hello.exe", nullptr, LK_FROM_ENTRY_REL, "emu_sys_hello.map", "main", 120000, 1500, false, -1 });
-    lk_case({ "emu_sys_files.exe", nullptr, LK_FROM_ENTRY_REL, "emu_sys_files.map", "main", 120000, 1500, false, -1 });
+    lk_case({ "emu_sys_hello.exe", nullptr, LK_FROM_ENTRY_REL, "emu_sys_hello.map", "main", 120000, 0, false, -1 });
+    lk_case({ "emu_sys_files.exe", nullptr, LK_FROM_ENTRY_REL, "emu_sys_files.map", "main", 120000, 0, false, -1 });
 }
 
 // The harness must not pass silently: differences planted into the emulator's results are reported, field by field.

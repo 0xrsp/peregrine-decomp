@@ -217,7 +217,10 @@ bool host_init() {
     host_cpu_detect();
     g_host.stub = (u8*)VirtualAlloc(nullptr, STUB_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     g_host.data = (u8*)VirtualAlloc(nullptr, DATA_SIZE + 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    g_host.stack = (u8*)VirtualAlloc(nullptr, STACK_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    // Keep 64 KiB reserved (uncommitted) below the stack so large downward probes (e.g. enter 0xFFFF, 0) never land on
+    // an unrelated host allocation.
+    u8* stack_res = (u8*)VirtualAlloc(nullptr, STACK_SIZE + 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+    g_host.stack = stack_res ? (u8*)VirtualAlloc(stack_res + 0x10000, STACK_SIZE, MEM_COMMIT, PAGE_READWRITE) : nullptr;
     if (!g_host.stub || !g_host.data || !g_host.stack) return false;
     DWORD old;
     if (!VirtualProtect(g_host.data + DATA_SIZE, 0x1000, PAGE_NOACCESS, &old)) return false;

@@ -1627,7 +1627,7 @@ static int printed_uns(OutState* O, u32 v, u32 depth) {
         }
         case P_LOAD: {
             // p[i] / *p through a typed pointer variable prints with the pointee's type (`int *` -> int)
-            if (d.aux || d.size < 4) return -1;
+            if (d.aux || d.size > 8) return -1;
             u32 pv = plain_var(O, s[0]);
             if (pv == NONE && is_ssa(O, s[0]) && O->inl.data[s[0]]) {
                 const PirOp* ad = pir_def(f, s[0]);

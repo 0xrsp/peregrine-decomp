@@ -455,24 +455,43 @@ const char* short_name(const char* s) {
 }
 
 // VmType id of a class by its (short or full) name, VM_NONE.
+// The class part of a type name without its package / descriptor wrapping: "com.x.Fn$Tri", "Lcom/x/Fn$Tri;" ->
+// "Fn$Tri" (nested classes keep their outer class: `Tri` and `Fn$Tri` are different types).
+void class_tail(const char* s, char* buf, u32 cap) {
+    const char* r = s;
+    for (const char* p = s; *p; ++p)
+        if (*p == '.' || *p == '/') r = p + 1;
+    snprintf(buf, cap, "%s", r);
+    const u32 n = (u32)strlen(buf);
+    if (n && buf[n - 1] == ';') buf[n - 1] = 0;
+}
+
 u32 vm_type_by_name(VeCtx* X, const char* name) {
     if (!X->m) return VM_NONE;
     const char* sn = name;
+    char want[128], have[128];
+    class_tail(sn, want, sizeof(want));
+    u32 loose = VM_NONE;
     for (u32 i = 0; i < X->m->type_count; ++i) {
         const char* tn = vm_str(X->m, X->m->types[i].name);
-        if (!strcmp(tn, sn) || !strcmp(short_name(tn), short_name(sn))) return i;
+        if (!strcmp(tn, sn)) return i;
+        class_tail(tn, have, sizeof(have));
+        if (!strcmp(have, want)) return i;
+        if (loose == VM_NONE && !strcmp(short_name(tn), short_name(sn))) loose = i;
     }
-    return VM_NONE;
+    return loose;
 }
 
 // Is class `cls` (simple name) `base` or derived from it?
 bool class_is(VeCtx* X, const char* cls, const char* base) {
-    char cur[96];
-    snprintf(cur, sizeof(cur), "%s", short_name(cls));
-    const char* want = short_name(base);
+    char cur[96], wantb[96];
+    class_tail(cls, cur, sizeof(cur));                           // (Shade$1, not 1)
+    class_tail(base, wantb, sizeof(wantb));
+    const char* want = wantb;
     if (!strcmp(want, "Object") || !strcmp(want, "object")) return true;
     for (u32 guard = 0; guard < 32 && cur[0]; ++guard) {
         if (!strcmp(cur, want)) return true;
+        if (!strchr(cur, '$') && !strchr(want, '$') && !strcmp(short_name(cur), short_name(want))) return true;   // (.NET A+B)
         if (!strcmp(want, "ArithmeticException") && !strcmp(cur, "ArithmeticException_NET")) return true;
         if (!strcmp(want, "Throwable") && !strcmp(cur, "Exception")) return true;
         const char* next = nullptr;
@@ -480,10 +499,10 @@ bool class_is(VeCtx* X, const char* cls, const char* base) {
             if (!strcmp(e[0], cur)) { next = e[1]; break; }
         if (!next) {
             const u32 t = vm_type_by_name(X, cur);
-            if (t != VM_NONE && X->m->types[t].base) next = short_name(vm_str(X->m, X->m->types[t].base));
+            if (t != VM_NONE && X->m->types[t].base) next = vm_str(X->m, X->m->types[t].base);
         }
         if (!next) return false;
-        snprintf(cur, sizeof(cur), "%s", next);
+        class_tail(next, cur, sizeof(cur));
     }
     return false;
 }
@@ -2665,7 +2684,7 @@ u32 find_method(VeCtx* X, const char* cls, const char* name, u32 nargs, bool own
         const u32 t = vm_type_by_name(X, cur);
         if (t == VM_NONE) return NONE;
         const VmType& ty = X->m->types[t];
-        u32 hit = NONE, hits = 0;
+        u32 hit = NONE, hits = 0, exact = NONE;
         for (u32 i = 0; i < ty.method_count; ++i) {
             const VmMethod& m = X->m->methods[ty.first_method + i];
             if (strcmp(vm_str(X->m, m.name), name) || m.code == RVA_NONE) continue;
@@ -2673,8 +2692,19 @@ u32 find_method(VeCtx* X, const char* cls, const char* name, u32 nargs, bool own
             if (f == NONE) continue;
             ++hits;
             hit = f;
+            // overloads (javac's synthetic constructors with an extra access parameter): the one taking nargs
+            const char* sig = vm_str(X->m, m.sig);
+            if (sig && sig[0] == '(' && nargs != NONE) {
+                u32 np = 0;
+                for (const char* d = sig + 1; *d && *d != ')'; ++np) {
+                    while (*d == '[') ++d;
+                    if (*d == 'L') { while (*d && *d != ';') ++d; if (*d) ++d; }
+                    else if (*d) ++d;
+                }
+                if (np == nargs && exact == NONE) exact = f;
+            }
         }
-        (void)nargs;
+        if (hits > 1 && exact != NONE) return exact;
         if (hits >= 1) return hit;
         if (!ty.base) return NONE;
         snprintf(cur, sizeof(cur), "%s", vm_str(X->m, ty.base));
@@ -2691,7 +2721,9 @@ const VmRef* extern_ref(VeCtx* X, Rva rva) {
 }
 
 void static_init(VeCtx* X, const char* cls) {
-    const char* sn = short_name(cls);
+    char snb[128];
+    class_tail(cls, snb, sizeof(snb));                           // (nested classes keep their outer: Shade$1)
+    const char* sn = snb;
     for (u32 i = 0; i < X->inited.count; ++i)
         if (!strcmp(X->inited.data[i].name, sn)) return;
     VeSlot s = {};
@@ -2785,7 +2817,9 @@ VeVal do_call(VeCtx* X, u32 n) {
     // JVM: __alloc(T) (an object whose constructor call follows as obj.init(...)), __class(T)
     if ((!strcmp(c.name, "__alloc") || !strcmp(c.name, "__class")) && e.first != NONE && N(X, e.first).kind == E_TYPE) {
         const char* tn = type_text(X, N(X, e.first).type);
-        const char* sn = short_name(tn);
+        char snb[128];
+        class_tail(tn, snb, sizeof(snb));
+        const char* sn = snb;
         if (c.name[2] == 'c') return vref(heap_new(X, OB_CLASS, sn));
         static_init(X, tn);
         CHK(X);
@@ -2861,6 +2895,7 @@ VeVal invoke(VeCtx* X, VeArgs& c, Rva target, bool is_static, bool is_super) {
     if (!is_static && !is_super) {
         VeObj* ro = obj(X, c.recv);
         if (!ro && c.recv.k == VK_REF) return throw_new(X, "NullPointerException"), VeVal{};
+        if (!ro && java_vm(X) && c.recv.k == VK_INT && !c.recv.i) return throw_new(X, "NullPointerException"), VeVal{};    // null as 0
         if (ro && ro->kind == OB_OBJ && strcmp(c.name, "init") && strcmp(c.name, "ctor")) {
             const u32 v = find_method(X, ro->cls, c.name, c.n);          // virtual: the object's class first
             if (v != NONE) f = v;
@@ -2881,7 +2916,8 @@ VeVal invoke(VeCtx* X, VeArgs& c, Rva target, bool is_static, bool is_super) {
     }
     VeVal r;
     if (builtin(X, c, &r)) return r;
-    abortf(X, "unknown call %s%s%s (%u args)", c.owner, c.owner[0] ? "." : "", c.name, c.n);
+    VeObj* ro = obj(X, c.recv);
+    abortf(X, "unknown call %s%s%s (%u args)%s%s", c.owner, c.owner[0] ? "." : "", c.name, c.n, ro ? " on a " : "", ro ? ro->cls : "");
     return {};
 }
 
@@ -2931,7 +2967,9 @@ VeVal do_new(VeCtx* X, u32 n) {
         c.a[c.n++] = copy_value(X, eval(X, a));
         CHK(X);
     }
-    const char* sn = short_name(cls);
+    char snb[128];
+    class_tail(cls, snb, sizeof(snb));                           // (nested classes keep their outer: Shade$1)
+    const char* sn = snb;
     u8 kind = OB_OBJ;
     if (!strcmp(sn, "StringBuilder") || !strcmp(sn, "StringBuffer")) kind = OB_SB;
     if (!strcmp(sn, "String")) kind = OB_STR;
@@ -2960,8 +2998,21 @@ bool instance_of(VeCtx* X, VeVal v, u32 t) {
     if (!o) return false;
     const char* tn = type_text(X, t);
     if (o->kind == OB_ARR) return !strcmp(o->cls, tn) || !strcmp(tn, "Object") || !strcmp(tn, "object");
-    if (o->kind == OB_STR) return !strcmp(short_name(tn), "String") || !strcmp(tn, "string") || !strcmp(short_name(tn), "Object") || !strcmp(tn, "object") || !strcmp(short_name(tn), "CharSequence");
-    return class_is(X, o->cls, tn) || (o->kind == OB_BOX && !strcmp(o->cls, short_name(tn)));
+    const char* sn = short_name(tn);
+    if (o->kind == OB_STR)
+        return !strcmp(sn, "String") || !strcmp(tn, "string") || !strcmp(sn, "Object") || !strcmp(tn, "object") ||
+               !strcmp(sn, "CharSequence") || !strcmp(sn, "Comparable") || !strcmp(sn, "Serializable");
+    if (o->kind == OB_BOX && (!strcmp(sn, "Comparable") || !strcmp(sn, "Serializable") ||
+                              (!strcmp(sn, "Number") && strcmp(o->cls, "Character") && strcmp(o->cls, "Boolean"))))
+        return true;
+    return class_is(X, o->cls, tn) || (o->kind == OB_BOX && !strcmp(o->cls, sn));
+}
+
+// A runtime value class (String, the boxes, StringBuilder): a cast to another one of them fails.
+bool value_class(const char* n) {
+    static const char* const V[] = { "String", "Integer", "Long", "Short", "Byte", "Character", "Boolean", "Float", "Double", "StringBuilder" };
+    for (const char* v : V) if (!strcmp(short_name(n), v)) return true;
+    return false;
 }
 
 VeVal eval(VeCtx* X, u32 n) {
@@ -3174,6 +3225,8 @@ VeVal eval(VeCtx* X, u32 n) {
                     VeObj* o = obj(X, v);
                     // unboxing / casts to interfaces or classes we can't see: let them through
                     if (o && o->kind == OB_OBJ && vm_type_by_name(X, ct.name) != VM_NONE) return throw_new(X, "ClassCastException"), VeVal{};
+                    if (o && java_vm(X) && (o->kind == OB_STR || o->kind == OB_BOX || o->kind == OB_SB) && value_class(ct.name))
+                        return throw_new(X, "ClassCastException"), VeVal{};
                 }
                 return v;
             }

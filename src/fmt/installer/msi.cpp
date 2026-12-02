@@ -195,6 +195,76 @@ const u8* cell_ptr(const MsiTable* t, u32 row, u32 col) {
     return off + c.width <= t->data_size ? t->data + off : nullptr;
 }
 
+// ---- lookup indexes (built once at open): string -> id hash, string-keyed rows sorted by id, streams by name ----
+
+u32 fnv(const char* s) {
+    u32 h = 2166136261u;
+    for (; *s; ++s) h = (h ^ (u8)*s) * 16777619u;
+    return h;
+}
+
+u32 string_id(const MsiDb* db, const char* s) {
+    if (!db->str_hash || !s) return 0;
+    for (u32 h = fnv(s) & db->str_hash_mask, n = 0; n <= db->str_hash_mask; h = (h + 1) & db->str_hash_mask, ++n) {
+        const u32 id = db->str_hash[h];
+        if (!id) return 0;
+        if (!strcmp(db->strings[id], s)) return id;
+    }
+    return 0;
+}
+
+u32 key_id(const MsiDb* db, const MsiTable* t, u32 row) {
+    const u8* p = cell_ptr(t, row, 0);
+    return !p ? 0 : db->ref_size == 3 ? (u32)(p[0] | p[1] << 8 | p[2] << 16) : rd16(p);
+}
+
+thread_local const MsiDb* t_sort_db;
+thread_local const MsiTable* t_sort_table;
+
+int key_cmp(const void* a, const void* b) {
+    const u32 x = key_id(t_sort_db, t_sort_table, *(const u32*)a), y = key_id(t_sort_db, t_sort_table, *(const u32*)b);
+    return x < y ? -1 : x > y ? 1 : (*(const u32*)a < *(const u32*)b ? -1 : 1);
+}
+
+int stream_cmp(const void* a, const void* b) { return strcmp(t_sort_db->names[*(const u32*)a], t_sort_db->names[*(const u32*)b]); }
+
+void build_indexes(MsiDb* db, Arena* arena) {
+    u32 cap = 16;
+    while (cap < db->string_count * 2 && cap < (1u << 26)) cap <<= 1;
+    db->str_hash = arena_push_array<u32>(arena, cap);
+    db->str_hash_mask = cap - 1;
+    if (db->str_hash)
+        for (u32 id = 1; id < db->string_count; ++id) {
+            if (!db->strings[id]) continue;
+            u32 h = fnv(db->strings[id]) & db->str_hash_mask;
+            bool dup = false;
+            for (u32 n = 0; db->str_hash[h] && n <= db->str_hash_mask && !dup; ++n, h = (h + 1) & db->str_hash_mask)
+                dup = !strcmp(db->strings[db->str_hash[h]], db->strings[id]);
+            if (!dup && !db->str_hash[h]) db->str_hash[h] = id;
+        }
+    t_sort_db = db;
+    for (u32 i = 0; i < db->table_count; ++i) {
+        MsiTable* t = &db->tables[i];
+        if (!t->rows || !t->col_count || t->cols[0].kind != MSIC_STRING) continue;
+        t->key_rows = arena_push_array<u32>(arena, t->rows);
+        if (!t->key_rows) continue;
+        for (u32 r = 0; r < t->rows; ++r) t->key_rows[r] = r;
+        t_sort_table = t;
+        qsort(t->key_rows, t->rows, sizeof(u32), key_cmp);
+    }
+    const CfbFile& f = db->cfb;
+    db->streams_sorted = arena_push_array<u32>(arena, (u64)f.order_count + 1);
+    if (db->streams_sorted) {
+        for (u32 i = 0; i < f.order_count; ++i) {
+            const u32 e = f.order[i];
+            if (f.entries[e].parent == 0 && f.entries[e].type == CFB_STREAM && !db->is_table[e]) db->streams_sorted[db->stream_count++] = e;
+        }
+        qsort(db->streams_sorted, db->stream_count, sizeof(u32), stream_cmp);
+    }
+    t_sort_db = nullptr;
+    t_sort_table = nullptr;
+}
+
 }  // namespace
 
 const char* msi_kind_name(u8 kind) {
@@ -274,6 +344,7 @@ bool msi_open(const u8* d, u64 n, Arena* arena, MsiDb* db, char* err, u32 err_ca
     }
     load_strings(db, arena);
     load_tables(db, arena);
+    build_indexes(db, arena);
     // Merge modules have a ModuleSignature and no ProductCode (packages keep ModuleSignature rows of merged modules).
     if (db->kind == MSIK_PACKAGE && msi_table(db, "ModuleSignature") && msi_find_row(db, msi_table(db, "Property"), "ProductCode") == NO_ROW)
         db->kind = MSIK_MERGE_MODULE;
@@ -353,22 +424,28 @@ const char* msi_cell_text(const MsiDb* db, const MsiTable* t, u32 row, u32 col, 
 }
 
 u32 msi_find_stream(const MsiDb* db, const char* name) {
-    const CfbFile& f = db->cfb;
-    for (u32 i = 0; i < f.order_count; ++i) {
-        const u32 e = f.order[i];
-        if (f.entries[e].parent == 0 && f.entries[e].type == CFB_STREAM && !db->is_table[e] && !strcmp(db->names[e], name))
-            return e;
+    u32 lo = 0, hi = db->stream_count;
+    while (lo < hi) {
+        const u32 mid = lo + (hi - lo) / 2;
+        const int c = strcmp(db->names[db->streams_sorted[mid]], name);
+        if (!c) return db->streams_sorted[mid];
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
     }
     return CFB_NONE;
 }
 
 u32 msi_find_row(const MsiDb* db, const MsiTable* t, const char* key) {
     if (!t || !t->col_count || t->cols[0].kind != MSIC_STRING || !key) return NO_ROW;
-    for (u32 r = 0; r < t->rows; ++r) {
-        const char* s = msi_str(db, t, r, 0);
-        if (s && !strcmp(s, key)) return r;
+    const u32 id = string_id(db, key);
+    if (!id || !t->key_rows) return NO_ROW;
+    u32 lo = 0, hi = t->rows;
+    while (lo < hi) {
+        const u32 mid = lo + (hi - lo) / 2;
+        if (key_id(db, t, t->key_rows[mid]) < id) lo = mid + 1;
+        else hi = mid;
     }
-    return NO_ROW;
+    return lo < t->rows && key_id(db, t, t->key_rows[lo]) == id ? t->key_rows[lo] : NO_ROW;
 }
 
 const char* msi_type_text(u16 type, char* buf, u32 cap) {

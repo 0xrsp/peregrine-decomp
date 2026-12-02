@@ -33,6 +33,7 @@ struct MsiTable {
     u32 row_size;
     const u8* data; u64 data_size;   // the table stream ("!<name>"), null when the table is empty
     u32 stream;                 // CFB entry of the table stream, CFB_NONE
+    u32* key_rows;              // rows sorted by the first column's string id (string-keyed tables), for msi_find_row
 };
 
 struct MsiDb {
@@ -44,6 +45,8 @@ struct MsiDb {
     MsiTable* tables; u32 table_count;
     const char** names;         // per CFB entry: decoded name (UTF-8; tables without the '!' marker)
     u8* is_table;               // per CFB entry: the 0x4840 table marker was present
+    u32* str_hash; u32 str_hash_mask;   // string -> id (open addressing, 0 = empty)
+    u32* streams_sorted; u32 stream_count;  // root streams (not tables) sorted by decoded name
     char warnings[256];
 };
 

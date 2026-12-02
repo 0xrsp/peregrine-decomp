@@ -225,9 +225,14 @@ bool cab_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
         LzxBlockRef* blocks = arena_push_array<LzxBlockRef>(arena, (u64)fo.blocks + 1);
         if (!blocks) { snprintf(err, err_cap, "out of memory"); return false; }
         u32 nb = folder_blocks(s, fo, blocks, fo.blocks);
+        // Decode at least twice what is cached (and 16 MiB): extracting a big folder file by file re-decodes O(size)
+        // in total instead of O(size^2) (folders restart at their first block; the decoder state is not kept).
+        u64 target = s->cached[f.folder] * 2;
+        if (target < need) target = need;
+        if (target < 16 * MiB) target = 16 * MiB;
         u64 sum = 0, packed = 0;
         u32 use = 0;
-        while (use < nb && sum < need) { sum += blocks[use].out_size; packed += blocks[use].size; ++use; }
+        while (use < nb && sum < target) { sum += blocks[use].out_size; packed += blocks[use].size; ++use; }
         const u64 allowed = ct_budget_cap(sum);
         if (allowed < need) { snprintf(err, err_cap, "decompression budget exceeded"); return false; }
         DecBuf b = {};

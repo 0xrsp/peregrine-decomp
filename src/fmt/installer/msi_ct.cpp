@@ -12,6 +12,7 @@
 #include "fmt/ct.h"
 #include "core/arena.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -24,6 +25,7 @@ enum MsiCtEntryKind : u8 { MCE_STREAM, MCE_STORAGE, MCE_TABLE, MCE_FILE };
 struct MsiCtCab {
     u32 stream;                 // CFB entry
     ContainerList list;
+    u32* by_name;               // entry indices sorted by path (File keys), for extracting many files
     bool tried, ok;
 };
 
@@ -34,7 +36,13 @@ struct MsiCtState {             // ContainerList.user
     u32* refs;                  // CFB entry (streams / tables) or File row
     MsiCtCab cabs[MAX_CABS];
     u32 cab_count;
+    bool compressed;            // summary WordCount bit 1: files are compressed unless File.Attributes says otherwise
 };
+
+thread_local const ContainerList* t_sort_list;
+int path_cmp(const void* a, const void* b) {
+    return strcmp(t_sort_list->entries[*(const u32*)a].path, t_sort_list->entries[*(const u32*)b].path);
+}
 
 MsiCtState* state_of(const ContainerList* l) {
     return l && l->user && ((MsiCtState*)l->user)->magic == STATE_MAGIC ? (MsiCtState*)l->user : nullptr;
@@ -72,7 +80,7 @@ bool compressed_by_default(const MsiDb* db, Arena* arena) {
     return !p || (p->num & 2) != 0;
 }
 
-const ContainerList* cab_of(MsiCtState* s, Arena* arena, const char* cabinet, char* err, u32 err_cap) {
+const MsiCtCab* cab_of(MsiCtState* s, Arena* arena, const char* cabinet, char* err, u32 err_cap) {
     if (!cabinet || cabinet[0] != '#') {
         snprintf(err, err_cap, cabinet ? "in the external cabinet %s" : "not compressed (source tree next to the package)",
                  cabinet);
@@ -97,10 +105,17 @@ const ContainerList* cab_of(MsiCtState* s, Arena* arena, const char* cabinet, ch
         if (cfb_stream(&s->db.cfb, stream, arena, ~0ull, &d, &n, nullptr) && cab_list(d, n, arena, &c->list, e2, sizeof(e2))) {
             c->list.kind = CT_CAB;
             c->ok = true;
+            c->by_name = arena_push_array<u32>(arena, (u64)c->list.count + 1);
+            if (c->by_name) {
+                for (u32 i = 0; i < c->list.count; ++i) c->by_name[i] = i;
+                t_sort_list = &c->list;
+                qsort(c->by_name, c->list.count, sizeof(u32), path_cmp);
+                t_sort_list = nullptr;
+            }
         }
     }
     if (!c->ok) { snprintf(err, err_cap, "embedded cabinet %s is not readable", cabinet + 1); return nullptr; }
-    return &c->list;
+    return c;
 }
 
 // "[ProgramFiles64Folder]\App\x.exe" -> "files/ProgramFiles64Folder/App/x.exe"
@@ -174,7 +189,8 @@ static bool msi_ct_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
         }
         // Installed files go between the streams and the raw tables.
         if (pass == 0 && ft && db.kind != MSIK_TRANSFORM) {
-            const bool comp = compressed_by_default(&db, arena);
+            s->compressed = compressed_by_default(&db, arena);
+            const bool comp = s->compressed;
             const i32 ck = 0, cs = msi_col(ft, "FileSize");
             for (u32 r = 0; r < ft->rows; ++r) {
                 char ip[800];
@@ -236,12 +252,19 @@ static bool msi_ct_extract(const ContainerList* list, u32 index, Arena* arena, u
     // An installed file: find its cabinet, then the cabinet member named by the File key.
     const MsiDb* db = &s->db;
     const char* key = list->entries[index].label;
-    const char* cab = cabinet_of(db, ref, compressed_by_default(db, arena));
+    const char* cab = cabinet_of(db, ref, s->compressed);
     char why[200];
-    const ContainerList* cl = cab_of(s, arena, cab, why, sizeof(why));
-    if (!cl) { snprintf(err, err_cap, "%s: %s", list->entries[index].path, why); return false; }
-    for (u32 i = 0; key && i < cl->count; ++i)
-        if (!strcmp(cl->entries[i].path, key)) return cab_extract(cl, i, arena, cap, out, out_size, err, err_cap);
+    const MsiCtCab* cc = cab_of(s, arena, cab, why, sizeof(why));
+    if (!cc) { snprintf(err, err_cap, "%s: %s", list->entries[index].path, why); return false; }
+    const ContainerList* cl = &cc->list;
+    u32 lo = 0, hi = cc->by_name && key ? cl->count : 0;
+    while (lo < hi) {                       // binary search by File key
+        const u32 mid = lo + (hi - lo) / 2;
+        const int c = strcmp(cl->entries[cc->by_name[mid]].path, key);
+        if (!c) return cab_extract(cl, cc->by_name[mid], arena, cap, out, out_size, err, err_cap);
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
     snprintf(err, err_cap, "%s: '%s' is not in cabinet %s", list->entries[index].path, key ? key : "?", cab + 1);
     return false;
 }

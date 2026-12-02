@@ -1381,9 +1381,18 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
             if (hb == NONE) continue;
             // every block of the try may throw: the handler sees the variables as any of them leaves them (a finally
             // also as the try's `leave`s leave them), not only as they were when the try was entered
+            // (a filtered handler is entered from its filter's endfilter, with the filter's side effects)
+            const bool after_filter = r == h.handler && h.filter != RVA_NONE;
             if (tb != NONE)
                 for (u32 b = 0; b < nb; ++b) {
-                    const Rva s = a->blocks[L.fn->first_block + b].start;
+                    const Block& blk = a->blocks[L.fn->first_block + b];
+                    const Rva s = blk.start;
+                    if (after_filter) {
+                        if (s < h.filter || s >= h.handler || !blk.insn_count) continue;
+                        const Rva last = a->insns[blk.first_insn + blk.insn_count - 1].rva;
+                        if (last + 1 < L.img->mem_size && L.img->mem[last] == 0xFE && L.img->mem[last + 1] == 0x11) vec_push(&eh_edges, EhEdge{ b, hb });
+                        continue;
+                    }
                     if (b == tb || (s >= h.try_start && s < h.try_end)) vec_push(&eh_edges, EhEdge{ b, hb });
                 }
             if (!L.bin[hb].seen) {

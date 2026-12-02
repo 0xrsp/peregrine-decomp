@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tiny product built twice (Ver 1.0.0.0 / 1.0.1.0, different a.txt) as the baseline / update of the patch fixture
+     (tools/gen_msi_extra.ps1). Never installed. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Pg patch product" Manufacturer="Peregrine fixtures" Version="$(var.Ver)" Language="1033"
+           UpgradeCode="7B1E2C3D-4F50-4A61-8B72-9C0D1E2F3A4B" ProductCode="1F2E3D4C-5B6A-4978-8695-A4B3C2D1E0F9"
+           Scope="perMachine" Compressed="yes">
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="PgPatchFixture" />
+    </StandardDirectory>
+    <Feature Id="Main">
+      <Component Id="MainComp" Directory="INSTALLFOLDER" Guid="2A3B4C5D-6E7F-4081-92A3-B4C5D6E7F809">
+        <File Id="ATxt" Source="$(var.Src)" Name="a.txt" KeyPath="yes" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

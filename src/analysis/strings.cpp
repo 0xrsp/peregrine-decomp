@@ -81,6 +81,13 @@ bool find_strings(Builder* b) {
             if (n >= MIN_CHARS && (!b->opts->string_count || !any_string(b->bytes, r, n + 1))) {
                 if (!add_string(b, r, n, STR_ASCII)) return false;
                 r += n + 1;
+            } else if (!n && printable(mem[r])) {
+                // A run that ends in neither a NUL nor the length cap: every suffix ends the same way, skip it
+                // (unterminated text such as an MSI string pool would otherwise be rescanned from every byte).
+                // Runs over the cap: skip to the first start whose remainder is under it (where a string may begin).
+                u32 m = 0;
+                while (r + m < end && printable(mem[r + m])) ++m;
+                r += m < MAX_CHARS ? m : m - (MAX_CHARS - 1);
             } else {
                 ++r;
             }
@@ -119,6 +126,11 @@ bool find_strings(Builder* b) {
             if (n >= MIN_CHARS && !any_string(b->bytes, r, (n + 1) * 2)) {
                 if (!add_string(b, r, n, STR_UTF16)) return false;
                 r += (n + 1) * 2;
+            } else if (!n && mem[r] >= 0x20 && mem[r] < 0x7F && mem[r + 1] == 0) {
+                // Unterminated run: every later start inside it fails the same way (see the ASCII scan).
+                u32 m = 0;
+                while (r + m * 2 + 1 < end && mem[r + m * 2 + 1] == 0 && printable(mem[r + m * 2])) ++m;
+                r += m < MAX_CHARS ? m * 2 : (m - (MAX_CHARS - 1)) * 2;
             } else {
                 r += 2;
             }

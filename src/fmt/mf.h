@@ -92,11 +92,19 @@ struct MfTableDesc {
 };
 #define MF_COLS(c) c, (u32)ARRAY_COUNT(c)
 
+// A table whose schema comes from the file (MSI: _Tables / _Columns): its own state for `rows` / `cell`.
+struct MfDynTable {
+    MfTableDesc desc;           // name / cols in src->arena
+    void* state;
+};
+
 struct MfTableProvider {
     const char* name;           // ".NET metadata", "MSI"
     bool (*applies)(const MfSource* src);
     void* (*open)(const MfSource* src);         // parsed state in src->arena (null allowed when not needed)
     const MfTableDesc* tables; u32 table_count;
+    // Optional: tables known only after `open` (listed after the static ones). Returns the count, `*out` in src->arena.
+    u32 (*dyn_tables)(const MfSource* src, void* state, const MfDynTable** out);
 };
 
 // ---- resources ----

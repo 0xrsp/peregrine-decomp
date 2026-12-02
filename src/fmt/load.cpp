@@ -5,6 +5,7 @@
 #include "fmt/raw.h"
 #include "fmt/vm/vm_format.h"
 #include "core/arena.h"
+#include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -49,8 +50,10 @@ static thread_local u32 t_depth;        // nested image_load calls (members of m
 // (ar members, fat slices, zip / UEFI members by name keep their loaders): '!' paths, and payloads of native programs.
 static bool member_via_ct(const u8* data, u64 size, const char* member) {
     if (strchr(member, '!')) return true;
+    // Registry rows (fmt/ct.h) have no member loader of their own, and neither do whole-file containers no loader
+    // opens (MSI, cabinet ...); zip / UEFI / ar / fat keep theirs.
     const u8 kind = container_detect(data, size);
-    if (kind != CT_NONE) return kind > CT_FAT;      // registry rows (fmt/ct.h) have no member loader of their own
+    if (kind != CT_NONE) return kind > CT_FAT || image_detect(data, size) == FMT_UNKNOWN;
     if (size >= 16 && !memcmp(data, "dyld_v1", 7)) return false;          // dyld shared cache images: macho_load
     const Format f = image_detect(data, size);
     if (f == FMT_MACHO && size >= 4 && (rd32(data) == 0xBEBAFECA || rd32(data) == 0xBFBAFECA)) return false;
@@ -66,6 +69,41 @@ static bool load_member_path(Image* img, Arena* arena, const u8* data, u64 size,
     sub.format = image_detect(m, msize) == FMT_UNKNOWN && container_detect(m, msize) == CT_NONE ? FMT_RAW : FMT_UNKNOWN;
     if (!image_load(img, arena, m, msize, &sub, err, err_cap)) return false;
     img->member = arena_strdup(arena, opts->member, strlen(opts->member));
+    return true;
+}
+
+// A whole-file container that is not a program and has no loader of its own (MSI / compound file, cabinet ...): one
+// read-only data segment over the file (hex view, strings), no entry point; its members are the program's payloads
+// (members / extract / manifest) and open with --member.
+static bool load_container_data(Image* img, const u8* data, u64 size, Arena* arena, char* err, u32 err_cap) {
+    constexpr u64 MAX_MAP = 1 * GiB;
+    const u64 map = size < MAX_MAP ? size : MAX_MAP;
+    *img = {};
+    img->file = data;
+    img->file_size = size;
+    img->entry = RVA_NONE;
+    img->security_cookie = RVA_NONE;
+    img->format = FMT_RAW;
+    img->arch = ARCH_X86;
+    img->abi = ABI_NONE;
+    img->mem_size = (u32)((map + 0xFFF) & ~0xFFFull);
+    img->mem = (u8*)VirtualAlloc(nullptr, img->mem_size ? img->mem_size : 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    img->segs = arena_push_array<Segment>(arena, 1);
+    if (!img->mem || !img->segs) {
+        image_free(img);
+        snprintf(err, err_cap, "out of memory");
+        return false;
+    }
+    memcpy(img->mem, data, (size_t)map);
+    Segment* s = &img->segs[0];
+    s->vsize = s->file_size = (u32)map;
+    s->flags = SEG_READ | SEG_IDATA;
+    strncpy_s(s->name, "file", _TRUNCATE);
+    img->seg_count = 1;
+    char what[64];
+    snprintf(what, sizeof(what), "%s", container_kind_name(container_detect(data, size)));
+    snprintf(img->warnings, sizeof(img->warnings), "%s opened as data: list its members with `members`, open one with --member%s",
+             what, size > map ? " (only the first 1 GiB is mapped)" : "");
     return true;
 }
 
@@ -107,6 +145,10 @@ static bool load_dispatch(Image* img, Arena* arena, const u8* data, u64 size, co
         case FMT_COFF_OBJ: ok = coff_load(img, arena, data, size, opts, err, err_cap); break;
         case FMT_TE: case FMT_RAW: ok = raw_load(img, arena, data, size, opts, err, err_cap); break;
         default:
+            if (f == FMT_UNKNOWN && container_detect(data, size) != CT_NONE) {
+                ok = load_container_data(img, data, size, arena, err, err_cap);
+                break;
+            }
             snprintf(err, err_cap, "unknown file format (load it as raw with --format raw --arch <x86-16|x86|x64>)");
             return false;
     }

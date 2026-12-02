@@ -284,14 +284,24 @@ static bool cmd_metadata(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     for (u32 pi = 0; pi < mf_tables_count() && !found; ++pi) {
         const MfTableProvider* p = mf_tables_at(pi);
         if (p->applies && !p->applies(&src)) continue;
-        void* state = nullptr;
+        void* pstate = nullptr;
         bool opened = false;
-        for (u32 ti = 0; ti < p->table_count && !found; ++ti) {
-            const MfTableDesc* t = &p->tables[ti];
+        const MfDynTable* dyn = nullptr;       // tables whose schema comes from the file (after `open`)
+        u32 ndyn = 0;
+        for (u32 ti = 0; !found; ++ti) {
+            const bool is_dyn = ti >= p->table_count;
+            if (is_dyn && !p->dyn_tables) break;
+            if (is_dyn && ti == p->table_count) {
+                if (!opened) { pstate = p->open ? p->open(&src) : nullptr; opened = true; }
+                ndyn = p->dyn_tables(&src, pstate, &dyn);
+            }
+            if (is_dyn && ti - p->table_count >= ndyn) break;
+            const MfTableDesc* t = is_dyn ? &dyn[ti - p->table_count].desc : &p->tables[ti];
             char qual[160];
             snprintf(qual, sizeof(qual), "%s.%s", p->name, t->name);
             if (want && _stricmp(want, t->name) && _stricmp(want, qual)) continue;
-            if (!opened) { state = p->open ? p->open(&src) : nullptr; opened = true; }
+            if (!opened) { pstate = p->open ? p->open(&src) : nullptr; opened = true; }
+            void* state = is_dyn ? dyn[ti - p->table_count].state : pstate;
             const u32 rows = t->rows ? t->rows(&src, state) : 0;
             if (!want) {
                 out_obj_begin(o, nullptr);

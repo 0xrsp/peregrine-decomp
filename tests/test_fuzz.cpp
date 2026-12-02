@@ -77,14 +77,17 @@ void fuzz_default_run(const u8* d, u64 size) {
             const MfTableProvider* tp = mf_tables_at(t);
             if (tp->applies && !tp->applies(&src)) continue;
             void* st = tp->open ? tp->open(&src) : nullptr;
-            for (u32 k = 0; k < tp->table_count; ++k) {
-                const MfTableDesc& td = tp->tables[k];
-                const u32 rows = td.rows(&src, st);
+            const MfDynTable* dyn = nullptr;
+            const u32 ndyn = tp->dyn_tables ? tp->dyn_tables(&src, st, &dyn) : 0;
+            for (u32 k = 0; k < tp->table_count + ndyn; ++k) {
+                const MfTableDesc& td = k < tp->table_count ? tp->tables[k] : dyn[k - tp->table_count].desc;
+                void* ts = k < tp->table_count ? st : dyn[k - tp->table_count].state;
+                const u32 rows = td.rows(&src, ts);
                 for (u32 r = 0; r < rows && r < 2000; ++r)
                     for (u32 c = 0; c < td.col_count; ++c) {
                         MfCell cell = {};
                         char cb[256];
-                        td.cell(&src, st, r, c, &cell, cb, sizeof(cb));
+                        td.cell(&src, ts, r, c, &cell, cb, sizeof(cb));
                     }
             }
         }

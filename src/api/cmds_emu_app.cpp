@@ -66,7 +66,7 @@ void print_event(EmuAppSess* s, CmdOut* o, const TgEvent* ev) {
     print_where(s, o, "pc", tg_pc(&s->t));
     out_text(o, "\n");
     if (ev->kind == TG_EV_RETURNED) {
-        out_text(o, "  returned ");
+        out_text(o, "  rax = ");
         out_hex(o, "value", ev->value);
         out_text(o, " (%lld)\n", (long long)ev->value);
     }
@@ -136,7 +136,7 @@ void print_state(EmuAppSess* s, CmdOut* o, const TgEvent* ev, bool full) {
         print_regs(s, o);
         print_stack(s, o, 16);
     }
-    print_code(s, o, full ? 8 : 4);
+    if (ev->kind != TG_EV_RETURNED) print_code(s, o, full ? 8 : 4);     // (after a return pc is the sentinel)
 }
 
 u64 run_max(const CmdArgs* a) { return arg_u32(a, "max_insns", 0); }

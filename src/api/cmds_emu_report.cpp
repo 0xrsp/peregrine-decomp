@@ -329,6 +329,8 @@ void emu_report_out(CmdOut* o, WinProcess* p, u8 why) {
 
     static const u8 k_proc[] = { WIN_SB_PROCESS };
     events_out(o, p, s, "processes started", "processes", k_proc, 1);
+    static const u8 k_svc[] = { WIN_SB_SERVICE };
+    events_out(o, p, s, "services", "services", k_svc, 1);
     static const u8 k_thr[] = { WIN_SB_THREAD };
     events_out(o, p, s, "threads created", "threads_created", k_thr, 1);
     out_text(o, "-- threads (%u) --\n", p->threads.count);

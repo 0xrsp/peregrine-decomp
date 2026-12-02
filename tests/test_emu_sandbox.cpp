@@ -157,7 +157,7 @@ const char k_net_out[] = "wsastartup 0 version 2.2\r\nresolve 0 c2.example.com 1
                          "connect 0 sent 54 received 84: HTTP/1.1 200 OK\r\nfile 84 bytes\r\n"
                          "registry read 0 Windows 10 Pro write 0\r\nthread 21\r\n"
                          "messagebox 1 coinit 0x0 cocreate 0x80040154\r\nwindow failed (class registered)\r\n"
-                         "process refused\r\n";
+                         "process refused\r\nservice created started\r\n";
 
 }  // namespace
 
@@ -189,6 +189,8 @@ TEST(test_emu_sandbox_net, "emu: sandbox network, stubs and run report (emu_net)
             CHECK(udp && udp->proto == WIN_SB_UDP && udp->port == 53 && udp->bytes == 4);
             // processes, threads, UI, COM
             CHECK(find_event(s, WIN_SB_PROCESS, "cmd.exe /c whoami") != nullptr);
+            CHECK(find_event(s, WIN_SB_SERVICE, "create \"EmuNetSvc\": C:\\Users\\User\\AppData\\Local\\Temp\\emu_net.exe (auto start, service)"));
+            CHECK(find_event(s, WIN_SB_SERVICE, "start \"EmuNetSvc\""));
             const WinSbEvent* th = find_event(s, WIN_SB_THREAD, "emu_net_x64.exe+0x");
             CHECK(th && th->value > p->boot->image_base && th->value < p->boot->image_base + p->boot->image_info.size);
             const WinSbEvent* mb = find_event(s, WIN_SB_MSGBOX, "Updater: Installing update");
@@ -406,7 +408,7 @@ TEST(test_emu_sandbox_reply_parse, "emu: --net-reply parser") {
 
 // Real System32 network tools against the fake network (stable facts only: they change with Windows updates). A tool
 // missing from the host is skipped.
-TEST(test_emu_sandbox_tools, "emu: sandbox System32 network tools (curl, ping, nslookup, hostname)") {
+TEST(test_emu_sandbox_tools, "emu: sandbox System32 tools (curl, ping, nslookup, hostname, sc)") {
     if (!host_dlls()) return;
     struct Tool {
         const wchar_t* exe;
@@ -421,6 +423,8 @@ TEST(test_emu_sandbox_tools, "emu: sandbox System32 network tools (curl, ping, n
         { L"ping.exe", L"-n 1 example.com", 0, "Reply from 192.0.2.1: bytes=32 time=1ms TTL=128", WIN_SB_DNS, "example.com" },
         { L"nslookup.exe", L"example.com", 0, "Name:    example.com\r\nAddress:  192.0.2.1", WIN_SB_DNS, "example.com" },
         { L"hostname.exe", nullptr, 0, "DESKTOP-PG01", WIN_SB_KIND_COUNT, nullptr },
+        { L"sc.exe", L"create EvilSvc binPath= C:\\evil.exe start= auto", 0, "[SC] CreateService SUCCESS", WIN_SB_SERVICE,
+          "create \"EvilSvc\": C:\\evil.exe (auto start, service)" },
     };
     wchar_t dir[MAX_PATH];
     if (!GetSystemDirectoryW(dir, MAX_PATH)) return;

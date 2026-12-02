@@ -55,6 +55,7 @@ enum WinSbEventKind : u8 {
     WIN_SB_WINDOW,              // text = class / title; value = 0 (creation fails)
     WIN_SB_MSGBOX,              // text = "caption: text", value = button returned
     WIN_SB_HOOK,                // text = "SetWindowsHookEx id N"
+    WIN_SB_SERVICE,             // text = "create NAME: binary path" / "start NAME" / "delete NAME" ...
     WIN_SB_KIND_COUNT
 };
 
@@ -96,6 +97,7 @@ struct WinSandbox {
     u64 uuid_counter;
     u32 next_atom;              // window classes registered (stubs_win32k.cpp)
     u32 hooks;                  // SetWindowsHookEx handles given out
+    Vec<u32> services;          // services created by the guest (name text offsets; handle = index, stubs_svc.cpp)
 };
 
 WinSandbox* win_sandbox(const WinProcess* p);       // null without the bring-up

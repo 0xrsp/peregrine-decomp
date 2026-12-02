@@ -121,6 +121,16 @@ int main(void) {
     printf("process %s\n", cp ? "started" : "refused");
     ok &= !cp;
 
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
+    SC_HANDLE svc = scm ? CreateServiceW(scm, L"EmuNetSvc", L"Emu Net Updater", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+                                         SERVICE_AUTO_START, SERVICE_ERROR_IGNORE, run, NULL, NULL, NULL, NULL, NULL)
+                        : NULL;
+    const BOOL started = svc && StartServiceW(svc, 0, NULL);
+    if (svc) CloseServiceHandle(svc);
+    if (scm) CloseServiceHandle(scm);
+    printf("service %s %s\n", svc ? "created" : "failed", started ? "started" : "not started");
+    ok &= svc && started;
+
     WSACleanup();
     return ok ? 17 : 1;
 }

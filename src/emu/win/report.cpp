@@ -18,7 +18,7 @@ constexpr u32 MAX_BLOCKS = 16384;
 constexpr u32 MAX_REPLY_BYTES = 16u << 20;
 
 const char* const s_kind_names[WIN_SB_KIND_COUNT] = { "dns", "connect", "listen", "send", "recv", "http", "process",
-                                                      "thread", "exception", "com", "window", "messagebox", "hook" };
+                                                      "thread", "exception", "com", "window", "messagebox", "hook", "service" };
 
 bool setup_sandbox(WinProcess* p, char* err, u32 err_cap) {
     (void)err;
@@ -87,6 +87,7 @@ void free_sandbox(WinProcess* p) {
     vec_free(&s->texts);
     vec_free(&s->blocks);
     vec_free(&s->com);
+    vec_free(&s->services);
     free(s);
     p->boot->sandbox = nullptr;
 }

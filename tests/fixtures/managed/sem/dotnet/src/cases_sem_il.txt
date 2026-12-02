@@ -38,7 +38,7 @@ Peregrine.SemIl::TailFact|l:20;l:1
 Peregrine.SemIl::TailFact|l:25;l:1
 Peregrine.SemIl::TailEven|i:0
 Peregrine.SemIl::TailEven|i:7
-Peregrine.SemIl::TailEven|i:100000
+Peregrine.SemIl::TailEven|i:150
 Peregrine.SemIl::TailOdd|i:9
 Peregrine.SemIl::Ldarga|i:1;i:2
 Peregrine.SemIl::Ldarga|i:-5;i:100

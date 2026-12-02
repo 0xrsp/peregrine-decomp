@@ -7,7 +7,9 @@
 #                          conversions); every build of one source on one runtime must agree
 #   sem5_r2r.dll           ReadyToRun (crossgen2) of sem5_rs.dll: x64 bodies next to the IL, no truth of its own
 # Builds: in-box csc (C# 5) /optimize+ and /optimize-, in-box vbc, in-box ilasm; SDK 10 Roslyn csc / vbc and fsc against
-# the net10.0 reference pack, Release and Debug codegen. Called by gen_dotnet.ps1 (tools/gen_managed_fixtures.ps1 -Only dotnet).
+# the net10.0 reference pack, Release and Debug codegen. Called by gen_dotnet.ps1 (tools/gen_managed_fixtures.ps1 -Only dotnet);
+# -Only sem_il,sem5_rs rebuilds just the builds whose names start with those (and their truth).
+param([string[]]$Only = @())
 . (Join-Path $PSScriptRoot "common.ps1")
 
 $fx = Join-Path $script:FxRoot "sem\dotnet"
@@ -79,8 +81,12 @@ Invoke-Tool -Exe dotnet -ArgList @("exec", (Join-Path $sdk "Roslyn\bincore\csc.d
 $rtVer = (Get-ChildItem (Join-Path $dn "shared\Microsoft.NETCore.App") -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
 Write-TextLf (Join-Path $work "semrun.runtimeconfig.json") ('{ "runtimeOptions": { "tfm": "net10.0", "framework": { "name": "Microsoft.NETCore.App", "version": "' + $rtVer + '" } } }' + "`n")
 
+$Only = @($Only | ForEach-Object { $_ -split "," } | Where-Object { $_ })
+if ($Only.Count) { $builds = @($builds | Where-Object { $n = $_.Name; @($Only | Where-Object { $n -like "$_*" }).Count }) }
 New-Dir $fx | Out-Null
-Get-ChildItem $fx -File | Remove-Item
+if ($Only.Count) {                    # the truth of the sources being rebuilt goes; other builds stay
+    foreach ($b in $builds) { Get-ChildItem $fx -File -Filter (($b.Cases -replace '^cases_', '' -replace '\.txt$', '') + ".$($b.Rt).truth.txt") | Remove-Item }
+} else { Get-ChildItem $fx -File | Remove-Item }
 foreach ($b in $builds) {
     Write-Step "sem dotnet: $($b.Name)"
     $dir = New-Dir (Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($b.Name)))
@@ -103,6 +109,7 @@ foreach ($b in $builds) {
 
 Write-Step "sem dotnet: ReadyToRun"
 try {
+    if ($Only.Count -and -not @($builds | Where-Object { $_.Name -eq "sem5_rs.dll" }).Count) { throw "sem5_rs.dll not rebuilt" }
     $cg = Get-ChildItem (Join-Path $envh["NUGET_PACKAGES"] "microsoft.netcore.app.crossgen2.win-x64") -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1
     $cgExe = Join-Path $cg.FullName "tools\crossgen2.exe"
     $shared = Join-Path $dn "shared\Microsoft.NETCore.App\$rtVer"

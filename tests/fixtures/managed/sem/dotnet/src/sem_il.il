@@ -118,7 +118,7 @@
 
     .method public hidebysig static int32 UnsignedBranches(int32 a, int32 b) cil managed
     {
-        .maxstack 2
+        .maxstack 8
         .locals init (int32 r)
         ldarg.0
         ldarg.1
@@ -385,7 +385,7 @@
 
     .method public hidebysig static int32 UnsignedArith32(int32 a, int32 b) cil managed
     {
-        .maxstack 3
+        .maxstack 8
         ldarg.0
         ldarg.1
         div.un
@@ -909,7 +909,7 @@
 
     .method public hidebysig static int32 ArrLen(int32[] a) cil managed
     {
-        .maxstack 2
+        .maxstack 8
         ldarg.0
         ldlen
         conv.i4
@@ -925,7 +925,7 @@
 
     .method public hidebysig static int32 ShiftWide(int32 a, int32 s) cil managed
     {
-        .maxstack 3
+        .maxstack 8
         ldarg.0
         ldarg.1
         ldc.i4.s 31

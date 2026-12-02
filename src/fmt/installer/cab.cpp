@@ -264,11 +264,14 @@ static bool cab_probe(CtProbeIn* in, CtSpan* out) {
         snprintf(out->version, sizeof(out->version), "IExpress");
         return true;
     }
-    if (ct_overlay(in, &d, &n) && cab_detect(d, n)) {
-        const u32 size = rd32(d + 8);
-        out->data = d;
-        out->size = size <= n ? size : n;
-        snprintf(out->version, sizeof(out->version), "SFX");
+    if (!ct_overlay(in, &d, &n)) return false;
+    // The overlay may start with section padding or a signature block: look for the header in its first 64 KiB.
+    const u64 lim = n < 65536 ? n : 65536;
+    for (u64 i = 0; i + 36 <= lim; ++i) {
+        if (d[i] != 'M' || !cab_detect(d + i, n - i)) continue;
+        const u32 size = rd32(d + i + 8);
+        out->data = d + i;
+        out->size = size <= n - i ? size : n - i;
         return true;
     }
     return false;

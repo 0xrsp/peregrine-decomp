@@ -796,6 +796,9 @@ WIN_SYSCALL(NtQueryInformationToken) {
         case 30: o.u32_(0, 0); o.zero(8); break;        // TokenCapabilities: none
         case 31: o.u64_(0, 0); break;                   // TokenAppContainerSid: null
         case 32: o.u32_(0, 0); break;                   // TokenAppContainerNumber
+        // TokenUserClaimAttributes / TokenDeviceClaimAttributes / TokenSecurityAttributes: version 1, no entries
+        // ({ u16 Version, u16 Reserved, u32 AttributeCount, pointer }); whoami queries the user claims
+        case 33: case 34: case 39: o.u32_(0, 1); o.u32_(4, 0); o.u64_(8, 0); break;
         case 40: o.u32_(0, 0); break;                   // TokenIsRestricted
         case 41: o.u64_(0, 0); break;                   // TokenProcessTrustLevel: none
         case 42: o.u32_(0, 0); break;                   // TokenPrivateNameSpace

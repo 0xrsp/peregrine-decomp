@@ -5954,6 +5954,13 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
     }
     for (u32 b = 0; b < nb; ++b)
         if (f->blocks.data[b].rpo != NONE && O->need_label.data[b]) vec_push(&O->order, b);
+    // a synthetic entry (bytecode: the block before a loop at the first instruction) comes first all the same
+    for (u32 i = 1; i < O->order.count; ++i)
+        if (O->order.data[i] == f->entry) {
+            memmove(O->order.data + 1, O->order.data, i * sizeof(u32));
+            O->order.data[0] = f->entry;
+            break;
+        }
     vresize(&O->swroot, nb, 0);
     // C: a loop-aware topological order instead (joins after their branches, loop bodies contiguous, EH regions together)
     if (!il && (O->fold & DFO_GOTO) && O->order.count > 2 && O->order.data[0] == f->entry) {

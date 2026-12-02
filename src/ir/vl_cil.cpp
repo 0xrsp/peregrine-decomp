@@ -1293,6 +1293,15 @@ void reach(CL* L, u32 s, bool from_stack) {
     vec_push(&L->work, s);
 }
 
+// Function entry: locals start zeroed (.locals init; escaped ones are left), an argument whose address is taken goes
+// into its frame slot.
+void entry_inits(CL* L, u32 nv) {
+    for (u32 i = L->nargs; i < nv; ++i)
+        if (!L->vars[i].esc) var_write(L, i, vb_const(&L->b, 0, kind_size(L, L->vars[i].k)));
+    for (u32 i = 0; i < L->nargs; ++i)
+        if (L->vars[i].esc) var_write(L, i, vb_read(&L->b, L->vars[i].loc));
+}
+
 bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const Analysis* a = dc->an;
     CL L = {};
@@ -1350,6 +1359,13 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     L.bin = arena_push_array<BlkIn>(&dc->arena, nb + 1);
     if (!L.bin) return false;
     memset(L.bin, 0, sizeof(BlkIn) * (nb + 1));
+    // a branch back to the first instruction (a loop there): the zeroed locals go in a block before it, run once
+    bool pre_entry = false;
+    for (u32 b = 0; b < nb && !pre_entry; ++b) {
+        const Block& blk = a->blocks[L.fn->first_block + b];
+        for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count; ++e)
+            if (a->edges[e].to == L.fn->first_block + f->entry) pre_entry = true;
+    }
     // EH: handler / filter blocks (entered with the exception object), extra successors of the try's first block
     const VmMethod& vmeth = L.mod->methods[L.vmm];
     struct EhEdge { u32 from, to; };
@@ -1417,12 +1433,7 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
             const Block& blk = a->blocks[L.fn->first_block + b];
             vb_begin_block(&L.b, b);
             L.b.at = blk.start;
-            if (b == f->entry)
-                for (u32 i = L.nargs; i < nv; ++i)          // locals start zeroed (.locals init); escaped ones are left
-                    if (!L.vars[i].esc) var_write(&L, i, vb_const(&L.b, 0, kind_size(&L, L.vars[i].k)));
-            if (b == f->entry)
-                for (u32 i = 0; i < L.nargs; ++i)          // an argument whose address is taken: into its frame slot
-                    if (L.vars[i].esc) var_write(&L, i, vb_read(&L.b, L.vars[i].loc));
+            if (b == f->entry && !pre_entry) entry_inits(&L, nv);
             // incoming stack: from the slots; a catch / filter block: the exception object
             L.stk.count = 0;
             const BlkIn bi = L.bin[b];
@@ -1466,6 +1477,19 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
         // blocks nothing reaches (dead code): lifted with an empty stack, dropped by SSA
         for (u32 b = 0; b < nb; ++b)
             if (!L.bin[b].lifted && !L.bin[b].seen) { L.bin[b].seen = 1; vec_push(&L.work, b); }
+    }
+    if (pre_entry && L.ok) {                            // the block before the loop at the entry: the inits, then the loop
+        PirBlock* pb = vec_push(&f->blocks);
+        if (!pb) return false;
+        memset(pb, 0, sizeof(*pb));
+        pb->start = RVA_NONE;
+        const u32 old = f->entry;
+        vb_begin_block(&L.b, nb);
+        L.b.at = f->blocks.data[old].start;
+        entry_inits(&L, nv);
+        vb_branch(&L.b);
+        vb_succs(&L.b, nb, &old, 1);
+        f->entry = nb;
     }
     vec_free(&eh_edges);
     vec_free(&L.stk);

@@ -204,6 +204,10 @@ TEST(test_emu_win_vfs, "emu: win VFS") {
     CHECK(win_vfs_open(v, L"C:\\New", 6, WIN_FILE_CREATE, WIN_FILE_DIRECTORY_FILE, &node, &action) == 0);
     CHECK(win_vfs_query(v, node, &info) == 0 && info.is_dir);
     CHECK(win_vfs_open(v, L"D:\\x", 4, WIN_FILE_CREATE, 0, &node, &action) == WIN_STATUS_OBJECT_PATH_NOT_FOUND);
+    // created through a rewritten prefix (the name lives in a temporary buffer while the path is walked)
+    const wchar_t* dev = L"\\Device\\HarddiskVolume3\\Users\\user\\Desktop\\dev.txt";
+    CHECK(win_vfs_open(v, dev, (u32)wcslen(dev), WIN_FILE_CREATE, 0, &node, &action) == 0);
+    CHECK(win_vfs_path(v, node, path, 260) && !wcscmp(path, L"C:\\Users\\user\\Desktop\\dev.txt"));
 
     // change log: b.txt created + written + renamed + deleted (original a.txt replaced -> deleted), C:\New created
     CHECK(win_vfs_changed_count(v) >= 3);

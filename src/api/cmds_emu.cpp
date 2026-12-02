@@ -467,6 +467,28 @@ void print_indirect(EmuRun* r, CmdOut* o, Namer* nm) {
         out_obj_end(o);
     }
     out_list_end(o);
+    // The same inside the program, at its static addresses: what analysis takes as hints (jump targets: code,
+    // call targets: function starts; tg_resolved_options).
+    Vec<TgResolved> res = {};
+    tg_resolved_targets(&r->t, rec->indirect.data, rec->indirect.count, 0, &res);
+    if (res.count) {
+        const u64 sb = r->t.modules.data[0].static_base;
+        out_text(o, "for analysis (static addresses):\n");
+        out_list_begin(o, "resolved");
+        for (u32 i = 0; i < res.count; ++i) {
+            out_obj_begin(o, nullptr);
+            out_text(o, "  ");
+            out_hex(o, "site", sb + res.data[i].site);
+            out_text(o, " -> ");
+            out_hex(o, "target", sb + res.data[i].target);
+            out_text(o, "  ");
+            out_str(o, "use", res.data[i].kind == TG_IND_CALL ? "function start" : "code");
+            out_text(o, "\n");
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
+    vec_free(&res);
 }
 
 void print_buffers(EmuRun* r, CmdOut* o) {

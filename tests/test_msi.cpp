@@ -517,13 +517,16 @@ TEST(test_msi_patch_transform, "msi: patch (.msp) and transform (.mst) kinds, st
             CHECK(!strcmp(l.version, "patch"));
             const u32 cab = container_find(&l, "RTM.cab");
             const u32 st = container_find(&l, "RTM.1");     // "#..." names are index syntax for container_find
-            const u32 inner = container_find(&l, "RTM.1/MsiFileHash");
             CHECK(cab != CE_NONE && (l.entries[cab].flags & CE_CONTAINER));
-            CHECK(st != CE_NONE && (l.entries[st].flags & CE_DIR));
-            CHECK(inner != CE_NONE);
-            // The patched file inside the patch's cabinet.
+            CHECK(st != CE_NONE && (l.entries[st].flags & CE_CONTAINER));
+            // An embedded transform extracts as a standalone compound file (.mst) and opens as one.
             const u8* m = nullptr;
             u64 mn = 0;
+            CHECK(st != CE_NONE && container_extract(&l, st, &a, ~0ull, &m, &mn, err, sizeof(err)));
+            MsiDb t;
+            CHECK(m && msi_open(m, mn, &a, &t, err, sizeof(err)) && t.kind == MSIK_TRANSFORM && !t.cfb.warnings[0]);
+            CHECK(ct_open_member(f, n, "RTM.1!tables/MsiFileHash", &a, &m, &mn, err, sizeof(err)) && mn == 20);
+            // The patched file inside the patch's cabinet.
             CHECK(ct_open_member(f, n, "RTM.cab!ATxt", &a, &m, &mn, err, sizeof(err)) && mn >= 20 &&
                   memmem_find(m, mn, "PG_MSP_PAYLOAD_MARKER_41c7"));
         }

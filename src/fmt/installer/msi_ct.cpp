@@ -1,7 +1,8 @@
 // CT_CFB container row: compound files (MSI / MSM / MSP / MST, any CFB) as members (docs/MANAGED.md §3.11):
 //   <stream>                 root streams by decoded name (Binary.CaDll, cab1.cab, SummaryInformation); PE custom-action
 //                            DLLs / EXEs are CE_IMAGE, embedded cabinets CE_CONTAINER ("x.msi!cab1.cab!AppExe")
-//   <storage>/<stream>       nested storages (embedded transforms / sub-installs)
+//   <storage>                nested storages (embedded transforms / sub-installs) as standalone compound files
+//                            ("x.msp!RTM.1" is a transform; "x.msi!1031!tables/Property")
 //   files/<dir>/<name>       files the package installs, at their install path (label = File key), extracted from the
 //                            embedded cabinet that holds them (Media table '#name', MergeModule.CABinet for MSMs);
 //                            files in external cabinets or a source tree are listed as unsupported
@@ -162,7 +163,7 @@ static bool msi_ct_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
             const u32 ce = f.order[i];
             const CfbEntry& e = f.entries[ce];
             const bool table = db.is_table[ce] && e.parent == 0;
-            if (table != (pass == 1)) continue;
+            if (table != (pass == 1) || e.parent != 0) continue;     // nested entries: open their storage
             char path[600];
             if (table) snprintf(path, sizeof(path), "tables/%s", db.names[ce]);
             else if (e.parent && e.parent < f.entry_count && paths[e.parent]) snprintf(path, sizeof(path), "%s/%s", paths[e.parent], db.names[ce]);
@@ -174,7 +175,14 @@ static bool msi_ct_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
             x->parent = CE_NONE;
             x->depth = 0;
             if (e.type == CFB_STORAGE) {
-                x->flags = CE_DIR;
+                // A storage (embedded transform / database) extracts as a compound file of its own.
+                x->flags = CE_CONTAINER;
+                for (u32 k = 0; k < f.order_count; ++k)
+                    if (f.entries[f.order[k]].depth > e.depth && f.entries[f.order[k]].type == CFB_STREAM) {
+                        u32 up = f.order[k];
+                        for (u32 g = 0; g < CFB_MAX_DEPTH && up != ce && up < f.entry_count; ++g) up = f.entries[up].parent;
+                        if (up == ce) x->size += f.entries[f.order[k]].size;
+                    }
                 s->kinds[out->count] = MCE_STORAGE;
             } else {
                 x->size = x->packed = e.size;
@@ -243,7 +251,11 @@ static bool msi_ct_extract(const ContainerList* list, u32 index, Arena* arena, u
     s->db.cfb.data = list->src;                 // the list may have been moved
     const u8 kind = s->kinds[index];
     const u32 ref = s->refs[index];
-    if (kind == MCE_STORAGE) { snprintf(err, err_cap, "%s is a storage", list->entries[index].path); return false; }
+    if (kind == MCE_STORAGE) {
+        *out = cfb_build_storage(&s->db.cfb, ref, arena, cap, out_size);
+        if (!*out) { snprintf(err, err_cap, "%s: storage too large or unreadable", list->entries[index].path); return false; }
+        return true;
+    }
     if (kind == MCE_STREAM || kind == MCE_TABLE) {
         bool trunc = false;
         if (!cfb_stream(&s->db.cfb, ref, arena, cap, out, out_size, &trunc)) { snprintf(err, err_cap, "out of memory"); return false; }

@@ -51,3 +51,6 @@ bool cfb_stream(const CfbFile* f, u32 index, Arena* arena, u64 cap, const u8** o
 u32 cfb_find_child(const CfbFile* f, u32 parent, const u16* name, u32 len);
 // The stored UTF-16 name as UTF-8 (unpaired surrogates as U+FFFD). Returns the length.
 u32 cfb_name_utf8(const CfbEntry* e, char* out, u32 cap);
+// A storage (or the root) and everything below it as a standalone compound file (v3, 512-byte sectors) in `arena`;
+// the storage's CLSID becomes the root CLSID. Null when the streams exceed `cap` bytes or a stream can't be read.
+u8* cfb_build_storage(const CfbFile* f, u32 storage, Arena* arena, u64 cap, u64* out_size);

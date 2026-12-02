@@ -3,6 +3,7 @@
 // every build: ntdll / win32u stubs are named after their export, other images use the map of the local
 // System32\ntdll.dll + win32u.dll (their stubs scanned once per process).
 #include "analysis/lowlevel.h"
+#include "analysis/dynimport.h"
 #include "core/arena.h"
 #include "core/file.h"
 #include "core/sort.h"
@@ -282,6 +283,22 @@ const char* an_auto_comment(const Analysis* a, Rva rva, char* buf, u32 cap) {
         else if (s->number != NONE) snprintf(buf, cap, "syscall %u (unknown)", s->number);
         else snprintf(buf, cap, "syscall (number unknown)");
         return buf;
+    }
+    if (a->dynimport_count) {
+        char t[300];
+        if (const DynImport* d = an_dynimport_at(a, rva)) {
+            if (d->kind == DI_HASH && !d->name && !d->lib) return nullptr;      // an uncracked candidate: no noise
+            dynimport_text(d, t, sizeof(t));
+            if (d->kind == DI_MODULE) snprintf(buf, cap, "loads %s", t);
+            else if (d->kind == DI_HASH)
+                snprintf(buf, cap, "FNV-1a hash of %s%s (basis 0x%08X)", (d->flags & DIF_MODULE_HASH) ? "module " : "", t, d->basis);
+            else snprintf(buf, cap, "resolves %s%s", t, (d->flags & DIF_WRAPPER) ? " (wrapper)" : "");
+            return buf;
+        }
+        if (const DynImport* d = an_dynimport_use(a, rva)) {
+            snprintf(buf, cap, "calls %s (resolved at run time)", dynimport_text(d, t, sizeof(t)));
+            return buf;
+        }
     }
     u32 first;
     if (rva < a->prog->img.mem_size && (a->bytes[rva] & BF_OVERLAP) && an_overlaps_in(a, rva, rva + 1, &first)) {

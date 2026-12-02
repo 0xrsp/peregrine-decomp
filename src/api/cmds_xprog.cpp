@@ -15,7 +15,8 @@ Workspace* need_ws(CmdCtx* ctx, CmdOut* o) {
 }
 
 const char* link_kind_name(u8 kind) {
-    return kind == XL_ORDINAL ? "ordinal" : kind == XL_FORWARDED ? "forwarded" : "name";
+    return kind == XL_ORDINAL ? "ordinal" : kind == XL_FORWARDED ? "forwarded" : kind == XL_DYNAMIC ? "dynamic"
+         : kind == XL_HASH ? "hash" : "name";
 }
 
 }  // namespace
@@ -51,10 +52,11 @@ static bool cmd_programs(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         char bin[1024];
         ws_paths(ws, id, bin, sizeof(bin), nullptr, 0);
         const Program* p = ws_program(ws, id);
-        u32 in = 0, out_n = 0;
+        u32 in = 0, out_n = 0, dyn_n = 0;
         for (u32 i = 0; i < nlinks; ++i) {
             in += L[i].to == id;
-            out_n += L[i].from == id;
+            out_n += L[i].from == id && !xlink_dynamic(L[i]);
+            dyn_n += L[i].from == id && xlink_dynamic(L[i]) && ws_link_primary(ws, L[i]);
         }
         out_obj_begin(o, nullptr);
         out_u64(o, "id", id, 3);
@@ -64,7 +66,8 @@ static bool cmd_programs(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         out_text(o, "  ");
         if (p) out_text(o, "%s %s, ", format_name(p->img.format), arch_name(p->img.arch));
         else out_text(o, "(not loadable: %s) ", ws->progs.data[id].err);
-        out_text(o, "%u imports resolved, %u references in\n", out_n, in);
+        out_text(o, "%u imports resolved, %u run-time lookups resolved, %u references in\n", out_n, dyn_n, in);
+        out_json_u64(o, "dynamic_out", dyn_n);
         out_json_str(o, "path", bin);
         out_json_str(o, "member", project_member(&ws->project, id));
         if (p) out_json_str(o, "format", format_name(p->img.format));
@@ -77,13 +80,17 @@ static bool cmd_programs(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             out_obj_begin(o, nullptr);
             out_text(o, "        -> ");
             out_str(o, "library", deps[d].lib, -28);
+            out_bool(o, "runtime", deps[d].runtime);
             if (deps[d].prog != WS_NONE) {
-                out_text(o, "  program %u, %u imports\n", deps[d].prog, deps[d].imports);
+                out_text(o, "  program %u, %u imports", deps[d].prog, deps[d].imports);
+                if (deps[d].dynamic) out_text(o, ", %u run-time lookups", deps[d].dynamic);
                 out_json_u64(o, "program", deps[d].prog);
                 out_json_u64(o, "imports", deps[d].imports);
+                out_json_u64(o, "dynamic", deps[d].dynamic);
             } else {
-                out_text(o, "  (not in the project)\n");
+                out_text(o, "  (not in the project)");
             }
+            out_text(o, "%s\n", deps[d].runtime ? "  [loaded at run time]" : "");
             out_obj_end(o);
         }
         out_list_end(o);

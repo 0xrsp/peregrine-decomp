@@ -2,6 +2,7 @@
 // generation arena, and the read-only queries / naming used by CLI and GUI.
 #include "analysis/internal.h"
 #include "analysis/crypto.h"
+#include "analysis/dynimport.h"
 #include "analysis/objc.h"
 #include "core/sort.h"
 #include "core/jobs.h"
@@ -40,7 +41,7 @@ bool is_user_deleted(const Builder* b, Rva rva) {
 const char* analysis_pass_name(u32 pass) {
     static const char* const names[PASS_COUNT] = { "prepare", "worklist", "switches", "meta seeds", "data ptrs", "gaps", "cfg",
                                                    "noreturn", "signatures", "xrefs", "strings", "eh tables", "frames", "finish",
-                                                   "objc", "crypto", "syscalls" };
+                                                   "objc", "crypto", "syscalls", "dynimports" };
     return pass < PASS_COUNT ? names[pass] : "?";
 }
 
@@ -288,6 +289,9 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     tp = timer_now();
     ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
     a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
+    tp = timer_now();
+    ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API-hash lookups (dynimport.h)
+    a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
     if (!ok) {
         analysis_free(a);
         return false;
@@ -451,6 +455,20 @@ const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
     if (const char* c = an_crypto_label(a, rva)) return c;
     if (const char* label = an_label_at(a, rva)) return label;
     const u8 flags = a->bytes[rva];
+    if ((flags & BF_XREF_TO) && a->dynimport_count)
+        if (const DynImport* d = an_dynimport_slot(a, rva)) {     // pointer global filled by GetProcAddress & co.
+            if (d->kind == DI_MODULE || !d->name) {
+                const char* lib = d->lib ? d->lib : "lib";
+                const char* leaf = lib;
+                for (const char* p = lib; *p; ++p)
+                    if (*p == '\\' || *p == '/') leaf = p + 1;
+                const char* dot = strrchr(leaf, '.');
+                snprintf(buf, cap, "hmod_%.*s", dot ? (int)(dot - leaf) : (int)strlen(leaf), leaf);
+            } else {
+                snprintf(buf, cap, "dyn_%s", d->name);
+            }
+            return buf;
+        }
     if ((flags & BF_CODE) && (flags & BF_BLOCK_START)) {
         snprintf(buf, cap, "loc_%llX", (unsigned long long)va_of(a, rva));
         return buf;

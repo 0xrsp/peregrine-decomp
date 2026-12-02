@@ -98,6 +98,7 @@ struct SigHit;
 struct CryptoHit;
 struct SyscallSite;
 struct OverlapInsn;
+struct DynImport;
 
 // x86-16: a run of instructions decoded with one code segment (linear base of CS). Far jmp / call set the segment of
 // their target; near branches and fall-through keep it; seeds take the 64 KiB-aligned segment of their address.
@@ -126,6 +127,7 @@ enum AnalysisPass : u8 {
     PASS_OBJC,
     PASS_CRYPTO,
     PASS_SYSCALLS,
+    PASS_DYNIMPORTS,    // GetProcAddress / dlsym / hashed export lookups (dynimport.h)
     PASS_COUNT
 };
 const char* analysis_pass_name(u32 pass);
@@ -161,6 +163,7 @@ struct Analysis {
     CryptoHit* crypto; u32 crypto_count;         // crypto tables / constants (crypto.h), sorted by rva
     SyscallSite* syscalls; u32 syscall_count;    // system call sites with their numbers / names (lowlevel.h), sorted
     OverlapInsn* overlaps; u32 overlap_count;    // instructions of overlapping streams (lowlevel.h), sorted by rva
+    DynImport* dynimports; u32 dynimport_count;  // run-time export lookups (dynimport.h), sorted by site
     // Analysis depth (depth.h)
     SwitchTable* switches; u32 switch_count;     // recovered jump tables, sorted by jmp
     EhTables eh;

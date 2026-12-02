@@ -28,17 +28,30 @@ struct WsProgram {
     char err[200];          // why loading failed
 };
 
-enum XLinkKind : u8 { XL_NAME, XL_ORDINAL, XL_FORWARDED /* through an export forwarder */ };
+enum XLinkKind : u8 {
+    XL_NAME, XL_ORDINAL, XL_FORWARDED /* through an export forwarder */,
+    XL_DYNAMIC,             // GetProcAddress / dlsym with a constant name or ordinal (analysis/dynimport.h)
+    XL_HASH,                // export found by its FNV-1a name hash (lazy_importer & co.)
+};
 
-struct XLink {              // an import slot of `from` bound to an export of `to`
+enum XLinkVia : u8 {        // what `slot` is
+    XV_SLOT,                // an import table slot (IAT / GOT / stub)
+    XV_GLOBAL,              // a global the resolved pointer is stored in (dyn_<name>)
+    XV_CALL,                // an indirect call / jump through the resolved pointer
+    XV_SITE,                // the resolving call / hash compare itself (no slot or use was found)
+};
+
+struct XLink {              // an import slot (or a run-time lookup) of `from` bound to an export of `to`
     u32 from;
-    Rva slot;               // IAT / GOT / stub slot in `from`
-    u32 import;             // index into from's image imports
+    Rva slot;               // IAT / GOT / stub slot in `from` (XLinkVia)
+    u32 import;             // index into from's image imports; dynamic kinds: into from's Analysis.dynimports
     u32 to;
     Rva target;             // export address in `to`
     u32 export_index;       // index into to's image exports
     u8 kind;                // XLinkKind
+    u8 via;                 // XLinkVia
 };
+inline bool xlink_dynamic(const XLink& l) { return l.kind == XL_DYNAMIC || l.kind == XL_HASH; }
 
 struct Workspace {
     Project project;
@@ -56,6 +69,9 @@ void ws_free(Workspace* ws);                              // frees the programs 
 u32 ws_add(Workspace* ws, const char* path, const char* member);
 // Adds the dependencies of `id` found next to it (see project_add_dependencies). Returns how many were added.
 u32 ws_add_dependencies(Workspace* ws, u32 id, u32 max);
+// Adds the libraries `id` loads at run time (LoadLibrary / GetModuleHandle / dlopen / GetProcAddress module names in
+// its analysis, which must be loaded or lent) found next to it, with their own dependencies. Returns how many.
+u32 ws_add_runtime_dependencies(Workspace* ws, u32 id, u32 max);
 inline u32 ws_count(const Workspace* ws) { return ws->progs.count; }
 const char* ws_name(const Workspace* ws, u32 id);
 void ws_paths(const Workspace* ws, u32 id, char* bin, u32 bin_cap, char* db, u32 db_cap);
@@ -78,16 +94,22 @@ u32 image_dependencies(const Image* img, const char** out, u32 max);
 // The program providing a library: file name, ELF DT_SONAME or Mach-O install name (case-insensitive leaf match).
 u32 ws_find_library(Workspace* ws, const char* lib);
 struct WsDep {
-    const char* lib;        // as written in the importing image
+    const char* lib;        // as written in the importing image (or its LoadLibrary / GetProcAddress call)
     u32 prog;               // providing program or WS_NONE
     u32 imports;            // import slots resolved through it
+    u32 dynamic;            // run-time lookups resolved into it (needs the importer's analysis)
+    bool runtime;           // only loaded at run time (LoadLibrary / dlopen / GetModuleHandle), not in the import table
 };
 u32 ws_dependencies(Workspace* ws, u32 id, WsDep* out, u32 max);
 
 // ---- resolution ----
-// Builds the links of every program (loads every image once). Returns them sorted by (from, slot).
+// Builds the links of every program (loads every image once). Returns them sorted by (from, slot). Run-time lookups
+// (GetProcAddress, dlsym, export hashes) link only for programs whose analysis is loaded or lent; loading one
+// rebuilds the links. Uncracked export hashes are tried against the export names of every other program.
 const XLink* ws_links(Workspace* ws, u32* count);
 const XLink* ws_link_at(Workspace* ws, u32 from, Rva slot);             // link of an import slot, or null
+// One link per import / run-time lookup (a lookup can have a pointer-global and a call-site link): for counting.
+bool ws_link_primary(const Workspace* ws, const XLink& l);
 // Links whose target is `t`: returns the count; *first = index into ws->by_target.
 u32 ws_links_to(Workspace* ws, ProgAddr t, u32* first);
 // "Go to" across programs: an import slot, a thunk jumping through one, or an instruction calling / jumping through
@@ -102,9 +124,11 @@ struct ProgCaller {
     Rva slot;               // the import slot in site.prog
     u8 kind;                // XrefKind
     bool via_thunk;
+    u8 link;                // XLinkKind of the link it came through (XL_DYNAMIC / XL_HASH: a run-time lookup)
 };
 // References to an exported address from the other programs of the workspace (through their import slots and
-// j_ thunks). Analyses the importing programs. Returns the total; writes up to `max`.
+// j_ thunks, and through run-time lookups: pointer globals, indirect calls, the resolving calls). Analyses every
+// program of the workspace. Returns the total; writes up to `max`.
 u32 ws_callers(Workspace* ws, ProgAddr target, ProgCaller* out, u32 max);
 
 // Name of an export as the library's user sees it: user name in the library's database, else the export name.

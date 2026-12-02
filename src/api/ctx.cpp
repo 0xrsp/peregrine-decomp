@@ -202,6 +202,7 @@ Workspace* ctx_workspace(CmdCtx* ctx, bool create) {
     }
     join_workspace(ctx, ws);
     ws_add_dependencies(ws, ctx->ws_prog, 64);
+    ws_add_runtime_dependencies(ws, ctx->ws_prog, 64);     // LoadLibrary'd libraries next to it
     return ws;
 }
 

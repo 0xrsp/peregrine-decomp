@@ -158,9 +158,55 @@ void project_ui_from_current() {
     s_pj.open = true;
     s_pj.implicit = true;
     const u32 id = ws_add(&s_pj.ws, s->prog.path, s->member[0] ? s->member : nullptr);
-    const u32 deps = id != WS_NONE ? ws_add_dependencies(&s_pj.ws, id, 64) : 0;
+    u32 deps = id != WS_NONE ? ws_add_dependencies(&s_pj.ws, id, 64) : 0;
+    if (id != WS_NONE && s->an) {       // libraries it LoadLibrary's: needs its analysis lent first
+        ws_attach(&s_pj.ws, id, &s->prog, s->an, &s->db);
+        ws_install_hooks(&s_pj.ws, id, &s->db);
+        s_pj.attached_gen[id] = s->generation + 1;
+        deps += ws_add_runtime_dependencies(&s_pj.ws, id, 64);
+    }
     ui_focus_panel(PANEL_PROJECT);
     ui_status("Project of %s: %u dependencies found next to it", s->prog.path, deps);
+}
+
+// A new implicit project named after `first` (<folder>\<first>.pgproj, saved only on request).
+static bool start_implicit(const char* first) {
+    project_ui_close();
+    char path[1100];
+    snprintf(path, sizeof(path), "%s.pgproj", first);
+    if (!ws_init(&s_pj.ws, path)) { ws_free(&s_pj.ws); s_pj = {}; return false; }
+    s_pj.open = true;
+    s_pj.implicit = true;
+    return true;
+}
+
+void project_ui_add_files(const char* const* paths8, u32 n) {
+    if (!n || (!s_pj.open && !start_implicit(paths8[0]))) return;
+    const u32 before = ws_count(&s_pj.ws);
+    for (u32 i = 0; i < n; ++i) ws_add(&s_pj.ws, paths8[i], nullptr);
+    s_map_count = 0;                // tabs opened before the project existed: map them again
+    project_ui_sync();
+    ui_focus_panel(PANEL_PROJECT);
+    ui_status("%u programs joined the project (%u in it)", ws_count(&s_pj.ws) - before, ws_count(&s_pj.ws));
+}
+
+void project_ui_add_open_tabs() {
+    const char* paths[64];
+    const char* members[64];
+    u32 n = 0;
+    for (u32 i = 0; i < g_ui.doc_count && n < ARRAY_COUNT(paths); ++i) {
+        const Session* s = g_ui.docs[i]->ses;
+        if (!s || !s->loaded) continue;
+        paths[n] = s->prog.path;
+        members[n++] = s->member[0] ? s->member : nullptr;
+    }
+    if (!n) { ui_status("Open some files first."); return; }
+    if (!s_pj.open && !start_implicit(paths[0])) return;
+    const u32 before = ws_count(&s_pj.ws);
+    for (u32 i = 0; i < n; ++i) ws_add(&s_pj.ws, paths[i], members[i]);
+    s_map_count = 0;
+    project_ui_sync();
+    ui_status("%u open programs joined the project", ws_count(&s_pj.ws) - before);
 }
 
 static void save_project() {
@@ -305,8 +351,12 @@ static void draw_callers(Session* s, u32 id) {
 void project_view_draw() {
     if (!ui_begin_panel(PANEL_PROJECT)) return;
     if (!s_pj.open) {
-        ImGui::TextDisabled("No project. Open a .pgproj (File > Open), or:");
+        ImGui::TextDisabled("No project. Open a .pgproj or several binaries at once (File > Open, drop), or:");
         if (theme_button("Project of this file + its libraries")) project_ui_from_current();
+        if (g_ui.doc_count > 1) {
+            ImGui::SameLine();
+            if (theme_button("Project of the open tabs")) project_ui_add_open_tabs();
+        }
         ImGui::End();
         return;
     }
@@ -321,6 +371,8 @@ void project_view_draw() {
     if (theme_button("Save as...")) ui_request_file_dialog(FD_SAVE_PROJECT);
     ImGui::SameLine();
     if (theme_button("Close project")) { project_ui_close(); ImGui::End(); return; }
+    ImGui::SameLine();
+    if (theme_button("Add open tabs")) project_ui_add_open_tabs();
     Session* cur = ui_ses();
     const u32 cur_id = program_of(cur);
     // The tree takes what its rows need (at most half), the callers table the rest.
@@ -346,11 +398,14 @@ void project_view_draw() {
                     ImGui::PushID((int)k);
                     if (deps[k].prog != WS_NONE) {
                         char dl[300];
-                        snprintf(dl, sizeof(dl), "%s  (%u imports)", deps[k].lib, deps[k].imports);
+                        if (deps[k].dynamic)
+                            snprintf(dl, sizeof(dl), "%s  (%u imports, %u run-time lookups)%s", deps[k].lib, deps[k].imports,
+                                     deps[k].dynamic, deps[k].runtime ? "  [LoadLibrary]" : "");
+                        else snprintf(dl, sizeof(dl), "%s  (%u imports)%s", deps[k].lib, deps[k].imports, deps[k].runtime ? "  [LoadLibrary]" : "");
                         if (ImGui::Selectable(dl, false, ImGuiSelectableFlags_AllowDoubleClick) && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
                             open_id = deps[k].prog;
                     } else {
-                        ImGui::TextDisabled("%s  (not in the project)", deps[k].lib);
+                        ImGui::TextDisabled("%s  (not in the project)%s", deps[k].lib, deps[k].runtime ? "  [LoadLibrary]" : "");
                     }
                     ImGui::PopID();
                 }

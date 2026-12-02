@@ -153,11 +153,14 @@ static void run_open_dialog() {
     const wchar_t* dir = buf;
     const wchar_t* name = dir + wcslen(dir) + 1;
     if (!*name) { views_open(dir); return; }       // one file: the full path
-    for (; *name; name += wcslen(name) + 1) {
-        wchar_t path[1024];
-        swprintf(path, 1024, L"%s\\%s", dir, name);
-        views_open(path);
+    static wchar_t paths[64][1024];                 // several: their tabs + one project
+    const wchar_t* list[64];
+    u32 n = 0;
+    for (; *name && n < ARRAY_COUNT(paths); name += wcslen(name) + 1, ++n) {
+        swprintf(paths[n], 1024, L"%s\\%s", dir, name);
+        list[n] = paths[n];
     }
+    views_open_many(list, n);
 }
 
 // Saves the main window's normal rectangle + maximized state into the settings.
@@ -387,7 +390,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (quit) { ui_db_unlock(); break; }
         if (host_ui_run_jobs()) last_input = timer_now();      // MCP requests: run, then redraw what they changed
         if (s_pending_count) {
-            for (u32 i = 0; i < s_pending_count; ++i) views_open(s_pending[i]);
+            const wchar_t* list[ARRAY_COUNT(s_pending)];
+            for (u32 i = 0; i < s_pending_count; ++i) list[i] = s_pending[i];
+            views_open_many(list, s_pending_count);     // several dropped / given files: one project
             s_pending_count = 0;
             last_input = timer_now();
         }

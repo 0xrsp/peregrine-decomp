@@ -37,6 +37,18 @@ Designed in DESIGN.md §6.16, §6.18, §6.19.
 - **MCP**: record a session with Claude Code as the client; `open_binary` from an agent opening a visible GUI tab.
 - **Analysis**: feed VSA results back into the analysis (indirect jumps / calls); jump-reached fragments that analysis
   splits into their own function (deadlock.exe sub_140011B60) should belong to their parent.
+- **Run-time imports** (DESIGN.md §6.5):
+  - Other API-hash schemes: ROR13 (shellcode), CRC32, djb2, FNV-1a 64, and hashes computed through shift-add
+    sequences instead of `imul`.
+  - Names held in a table and resolved in a loop (`try_get_function_slow`, CRT `module_names` arrays).
+  - Names from stack strings or decrypted at run time (xorstr): needs the emulator's function mode.
+  - `LdrGetProcedureAddress` / `MmGetSystemRoutineAddress` (`ANSI_STRING` / `UNICODE_STRING` arguments).
+  - x86 resolver wrappers without an `ebp` frame (stack arguments tracked through `esp`).
+  - Pointers spilled to the stack before their call.
+  - `project_add_dependencies` (image only) doesn't see run-time libraries of programs it adds: only implicit
+    projects do.
+- **Projects (GUI)**: remove a program, add files through a dialog, show `dyn_` links in the callers table with
+  their kind.
 - **Debug info / formats**: `.dwp` packages; DWARF in relocatable `.o` (relocations not applied); ObjC1 protocols /
   properties; cross-image direct branches in dyld shared caches (stubs only); slide info v1 / v3+.
 - **Signatures**: ELF / Mach-O sets (need static glibc / libstdc++ / libc++ archives); CRT version hints; fuzzy

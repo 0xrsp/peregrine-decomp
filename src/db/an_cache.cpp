@@ -3,6 +3,7 @@
 // pool and stored as offsets; everything else is POD copied as is.
 #include "db/an_cache.h"
 #include "analysis/crypto.h"
+#include "analysis/dynimport.h"
 #include "analysis/lowlevel.h"
 #include "analysis/objc.h"
 #include "analysis_build_id.h"
@@ -17,7 +18,7 @@
 
 // Adding a table or a field to Analysis (or changing a record) must update the rows below: these asserts fail
 // until it is done. Bump CACHE_VERSION when the meaning of a stored field changes without its size changing.
-static_assert(sizeof(Analysis) == 752, "Analysis changed: update the table rows in db/an_cache.cpp");
+static_assert(sizeof(Analysis) == 776, "Analysis changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Insn) == 16, "Insn changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Block) == 28, "Block changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Edge) == 12, "Edge changed: update the table rows in db/an_cache.cpp");
@@ -30,6 +31,7 @@ static_assert(sizeof(SegRun) == 12, "SegRun changed: update the table rows in db
 static_assert(sizeof(CryptoHit) == 40, "CryptoHit changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(SyscallSite) == 24, "SyscallSite changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(OverlapInsn) == 16, "OverlapInsn changed: update the table rows in db/an_cache.cpp");
+static_assert(sizeof(DynImport) == 48, "DynImport changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(SwitchTable) == 32, "SwitchTable changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(EhFunc) == 60, "EhFunc changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(EhScope) == 28, "EhScope changed: update the table rows in db/an_cache.cpp");
@@ -45,7 +47,7 @@ static_assert(sizeof(Vtable) == 40, "Vtable changed: update the table rows in db
 static_assert(sizeof(Frame) == 32, "Frame changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(FrameSlot) == 8, "FrameSlot changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(MetaLabel) == 16, "MetaLabel changed: update the table rows in db/an_cache.cpp");
-static_assert(sizeof(AnalysisStats) == 224, "AnalysisStats changed: update the table rows in db/an_cache.cpp");
+static_assert(sizeof(AnalysisStats) == 232, "AnalysisStats changed: update the table rows in db/an_cache.cpp");
 
 namespace {
 
@@ -107,6 +109,7 @@ const TableRow ROWS[] = {
     ROW(28, frames.slots, frames.slot_count, CNT_FIELD, FrameSlot),
     ROWS1(29, labels, label_count, MetaLabel, name),
     ROW(30, stats, stats, CNT_INLINE, AnalysisStats),
+    ROWS2(31, dynimports, dynimport_count, DynImport, name, lib),
 };
 
 struct CacheHeader {            // 128 bytes
@@ -289,6 +292,12 @@ bool validate(const Analysis* a, u32 mem) {
         if (a->syscalls[i].func != NONE && a->syscalls[i].func >= a->func_count) return false;
     for (u32 i = 0; i < a->crypto_count; ++i)
         if (a->crypto[i].func != NONE && a->crypto[i].func >= a->func_count) return false;
+    for (u32 i = 0; i < a->dynimport_count; ++i) {
+        const DynImport& d = a->dynimports[i];
+        if ((d.func != NONE && d.func >= a->func_count) || d.site >= mem || (d.slot != RVA_NONE && d.slot >= mem) ||
+            (d.use != RVA_NONE && d.use >= mem))
+            return false;
+    }
     return true;
 }
 

@@ -1,0 +1,60 @@
+#pragma once
+// Dynamic imports (DESIGN.md §6.5 "later passes", §6.15): functions a program finds at run time instead of through its
+// import table, for names, the decompiler and cross-program links in projects.
+//   DI_MODULE   LoadLibrary* / GetModuleHandle* / dlopen with a constant name: the library (and the global the handle is
+//               kept in). Lists libraries loaded at run time as dependencies.
+//   DI_PROC     GetProcAddress / dlsym with a constant name or ordinal; the module from the handle argument (a
+//               LoadLibrary / GetModuleHandle result, a handle global, or a wrapper's argument). Resolver wrappers
+//               (`FARPROC get(const char* name) { return GetProcAddress(h, name); }`) are followed one level per round.
+//   DI_HASH     Export lookups by FNV-1a hash (lazy_importer and similar PEB walkers: `(h ^ c) * 0x01000193` over export
+//               names, compared against a constant). Every `cmp reg, imm32` of such a function is a candidate; the
+//               basis is one of the function's constants (lazy_importer randomizes it per call site) or the standard
+//               0x811C9DC5. Names are cracked against the export names of the local System32 DLLs here, and against
+//               the export names of a project's programs by the workspace (db/workspace.cpp).
+// The resolved pointer is followed forward from the resolving call: the global it is stored in (`slot`, named
+// dyn_<name>) and / or the first indirect call / jump through it (`use`).
+#include "analysis/analysis.h"
+
+enum DynImportKind : u8 { DI_MODULE, DI_PROC, DI_HASH };
+
+enum DynImportFlags : u8 {
+    DIF_ORDINAL = 1,                // DI_PROC by ordinal (`ordinal` set, no name)
+    DIF_WRAPPER = 2,                // through a resolver wrapper (site = the call of the wrapper)
+    DIF_NOCASE = 4,                 // DI_HASH: matched with ASCII case folding
+    DIF_MODULE_HASH = 8,            // DI_HASH: the hash of a module name (`lib` set, no name)
+    DIF_STD_BASIS = 16,             // DI_HASH: the standard FNV-1a basis
+};
+
+struct DynImport {                  // sorted by site
+    Rva site;                       // the resolving call (DI_HASH: the `cmp` against the hash)
+    Rva use;                        // first indirect call / jump through the result, RVA_NONE
+    Rva slot;                       // global the result is stored in (DI_MODULE: the handle), RVA_NONE
+    u32 func;                       // containing function, NONE
+    const char* name;               // export name (null: by ordinal, or a hash not cracked yet)
+    const char* lib;                // library as written ("user32.dll", "USER32"), null when unknown
+    u32 hash;                       // DI_HASH: the compared constant
+    u32 basis;                      // DI_HASH: the FNV basis that matched (0 while not cracked)
+    u16 ordinal;
+    u8 kind;                        // DynImportKind
+    u8 flags;                       // DynImportFlags
+};
+
+// Runs over a finished analysis (analysis_run calls it): fills a->dynimports. False only when out of memory.
+bool dynimport_scan(Analysis* a);
+const DynImport* an_dynimport_at(const Analysis* a, Rva site);
+// The record whose slot / use is `rva` (an import-like pointer global, or an indirect call through a resolved
+// pointer), else null. DI_PROC / DI_HASH with a name only.
+const DynImport* an_dynimport_slot(const Analysis* a, Rva slot);
+const DynImport* an_dynimport_use(const Analysis* a, Rva use);
+const char* dynimport_kind_name(u8 kind);
+// "user32.dll!MessageBoxA", "user32!#7", "hash 0x1234ABCD", "kernel32.dll" into buf.
+const char* dynimport_text(const DynImport* d, char* buf, u32 cap);
+
+// FNV-1a 32 over a NUL-terminated name with the given basis; `nocase` folds A-Z to a-z (lazy_importer's
+// LAZY_IMPORTER_CASE_INSENSITIVE). Wide names hash their low bytes (what lazy_importer does with BaseDllName).
+u32 dyn_fnv1a(const char* s, u32 basis, bool nocase);
+constexpr u32 FNV1A_BASIS = 0x811C9DC5u;
+constexpr u32 FNV1A_PRIME = 0x01000193u;
+// Basis candidates of the hash function containing `func` (32-bit constants of `mov reg, imm` / `xor reg, imm`, plus
+// the standard basis). Returns how many were stored.
+u32 dyn_hash_bases(const Analysis* a, u32 func, u32* out, u32 max);

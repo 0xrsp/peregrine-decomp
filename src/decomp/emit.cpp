@@ -8,6 +8,7 @@
 #include "decomp/ctree.h"
 #include "decomp/order.h"
 #include "analysis/depth.h"
+#include "analysis/dynimport.h"
 #include "analysis/objc.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -1385,6 +1386,8 @@ static const char* import_name(OutState* O, u64 slot_va) {
     if (rva == RVA_NONE) return nullptr;
     for (u32 i = 0; i < O->f->prog->img.import_count; ++i)
         if (O->f->prog->img.imports[i].iat == rva) return O->f->prog->img.imports[i].name;
+    if (const DynImport* d = an_dynimport_slot(O->f->an, rva))       // a GetProcAddress result kept in a global
+        if (d->kind != DI_MODULE) return d->name;
     return nullptr;
 }
 
@@ -2043,6 +2046,11 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
         tokf(O, DTK_PUNCT, NONE, "[%u]", slot);
         named = true;
     }
+    if (!named && op.addr != RVA_NONE && f->an->dynimport_count)
+        if (const DynImport* di = an_dynimport_use(f->an, op.addr)) {   // call rax right after GetProcAddress
+            tok(O, DTK_FUNC, di->name);
+            named = true;
+        }
     if (named) {
     } else if (pir_is_int(f, t)) {
         char buf[128];

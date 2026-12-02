@@ -14,13 +14,15 @@ left (scripting, emulator, debugger, open items): [docs/PLAN.md](docs/PLAN.md). 
   `.ko`), COFF `.obj` / `.lib`, `ar` archives, Mach-O (fat, chained fixups, ObjC, dSYM, dyld shared cache), raw
   images and firmware (Intel HEX, S-records, boot sectors, option ROMs, UEFI volumes / capsules, x86-16), zip.
 - **Analysis**: functions, CFG, xrefs, strings, switch tables, noreturn, thunks, tail calls, SEH / C++ EH, RTTI /
-  vtables, stack frames, ObjC, syscalls, crypto constants, library signatures (MSVC CRT / STL). ntdll in ~0.15 s.
+  vtables, stack frames, ObjC, syscalls, crypto constants, library signatures (MSVC CRT / STL), run-time imports
+  (GetProcAddress / dlsym, lazy_importer-style export hashes). ntdll in ~0.15 s.
 - **Debug info**: own PDB and DWARF 2–5 readers, Go pclntab, MSVC / Itanium / Rust demanglers.
 - **Types**: C parser, per-ABI layouts, bundled Win32 / UCRT / POSIX / UEFI / libSystem libraries, struct editor.
 - **Decompiler**: SSA IR at three levels, structured C with types, struct proposals, C++ virtual calls, EH regions,
   readability passes and function inlining (each an option).
 - **Database**: renames, comments, bookmarks, types, patches and function edits, all undoable, saved in a `.pgdb`
-  next to the binary (analysis cached in a `.pgcache`); multi-binary projects (`.pgproj`).
+  next to the binary (analysis cached in a `.pgcache`); multi-binary projects (`.pgproj`) of any binaries, linked
+  through imports and run-time lookups.
 - **More**: search (bytes, text, regex, scalars, instruction patterns), assembler + patching + patched-file export,
   exports (listing, JSON, BinExport2, C header, pseudo-C), symbol-map import, function diffing with annotation
   porting.

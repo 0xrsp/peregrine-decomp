@@ -7,6 +7,8 @@
 void views_init();                          // after settings_init: view options from the ini
 void views_draw(bool* quit);                // one frame of the main window contents
 bool views_open(const wchar_t* path);       // open (or switch to) a file + start its analysis; errors go to a popup
+// Several files at once: each opens in its tab; two or more binaries also join one project (project_ui_add_files).
+void views_open_many(const wchar_t* const* paths, u32 n);
 void views_close_all();
 bool views_poll();                          // between frames: adopt finished analyses; true when one was adopted
 bool views_busy();                          // some file is being analyzed

@@ -224,6 +224,10 @@ void types_ui_shutdown();
 // their live tables, following an import opens the library's tab at the export ----
 bool project_ui_open(const char* path8);       // opens a .pgproj (closing the previous project) and its first program
 void project_ui_from_current();                // implicit project: the current file + the libraries found next to it
+// Binaries opened together (multi-select, drop, command line) join one project: the open one, else a new implicit
+// one named after the first. They need not import each other.
+void project_ui_add_files(const char* const* paths8, u32 n);
+void project_ui_add_open_tabs();               // every open tab's program joins the project (a new one if none)
 void project_ui_sync();                        // once per frame: ws_attach / ws_install_hooks for the open tabs
 void project_ui_doc_closing(Session* s);       // before a tab's session is destroyed
 void project_ui_close();

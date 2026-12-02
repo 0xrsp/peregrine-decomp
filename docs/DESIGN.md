@@ -373,7 +373,42 @@ Itanium RTTI (`_ZTI` / `_ZTV`) and LSDA landing pads extend passes 5, 10 and 6.
 
 Later passes (M7, on PIR): value-set analysis for indirect jumps / calls that the pattern matchers miss,
 constant → equate / enum naming, syscall numbers (Windows by build table, Linux by ABI), crypto constant tables,
-overlapping-instruction detection (one byte decoded by two instruction streams is flagged, both kept).
+overlapping-instruction detection (one byte decoded by two instruction streams is flagged, both kept), run-time
+imports (`analysis/dynimport.h`, below).
+
+**Run-time imports** (`dynimports` pass, `Analysis.dynimports`, sorted by site). Functions found at run time instead
+of through the import table, as records `{ site, use, slot, func, name, lib, hash, basis, ordinal, kind, flags }`:
+
+- `DI_MODULE`: `LoadLibrary*` / `GetModuleHandle*` / `dlopen` with a constant name (ASCII or UTF-16) → the library,
+  and the global the handle is stored in (named `hmod_<lib>`).
+- `DI_PROC`: `GetProcAddress` / `dlsym` with a constant name or ordinal. The module comes from the handle argument: a
+  `LoadLibrary` / `GetModuleHandle` result in a register, a handle global, or a wrapper's argument.
+- `DI_HASH`: FNV-1a export hashing (lazy_importer and similar PEB walkers). A function multiplying by `0x01000193`
+  is a hash function. Each of its `cmp reg32, imm32` (imm outside ±0xFFFF) is a candidate. Bases are its 32-bit
+  `mov` / `xor` immediates plus the standard `0x811C9DC5`, because lazy_importer randomizes the basis per call site
+  (`LAZY_IMPORTER_KHASH` over `__TIME__ __DATE__ __LINE__ __COUNTER__`). Candidates are cracked against the export
+  names of ~40 local System32 DLLs: one pass over the dictionary per distinct basis, case-sensitive then folded
+  (`LAZY_IMPORTER_CASE_INSENSITIVE`), plus module-name hashes for `LI_MODULE` / `forwarded()`. The rest are cracked
+  by the workspace against the project's exports.
+
+How values are found:
+
+- Arguments: Win64 / SysV registers, or x86 pushes / `mov [esp+4k]`. They are tracked backwards through the block and
+  single-predecessor blocks (`mov` / `lea` / immediates / loads, incl. x86 `moffs`). x86 `[ebp+8+4k]` is an argument
+  in `push ebp; mov ebp, esp` frames.
+- Results: tracked forwards (≤ 8 blocks / 96 instructions) to the first global they are stored in (`slot`, named
+  `dyn_<name>`) and the first `call reg` / `jmp reg` / CFG `__guard_dispatch_icall_fptr` call through them (`use`).
+- Wrappers: a small function (≤ 80 instructions) whose name argument is its own argument, or that returns the
+  pointer (a constant-name tail jump, or `ret` reached without a branch), is a resolver for its callers. Up to 3
+  rounds, so wrappers of wrappers work.
+
+Consumers:
+
+- Listing names and auto comments (`resolves user32.dll!MessageBoxA`, `calls ... (resolved at run time)`,
+  `FNV-1a hash of ...`).
+- The decompiler names calls through slots (with the type-library prototype by name) and calls of the result.
+- The `dynimports` command lists the records.
+- Workspace links (§6.15) use them across programs.
 
 Accuracy is measured, not guessed: the fixture corpus has PDBs, so function-start recall / precision and
 block counts vs the PDB are reported by `peregrine-tests` and tracked in §14 (ELF / Mach-O: DWARF and `nm`).
@@ -647,11 +682,30 @@ auto-added on request) and `db/workspace.*` (runtime: several programs at once, 
   (archive member, fat slice, UEFI module) is its own program with `<file>#<member>.pgdb` (`db_member_path`, same
   rule in CLI, projects and GUI). `project_add_dependencies` adds the libraries a program needs (PE imports +
   delay imports, ELF `DT_NEEDED`, Mach-O `LC_*_DYLIB`) found next to it, breadth first.
+- **Programs that don't import each other** (2026-12-01):
+  - `project_add_spec` adds a file, a folder or a wildcard pattern. Folders and patterns take only files whose
+    header is PE / TE / ELF / Mach-O, sorted by name.
+  - The CLI: `project-new <proj> [binaries...]` and `project-add <proj> <binaries...>`.
+  - The GUI: two or more binaries opened together (multi-select, drop, command line) join one project, the open
+    one or a new implicit `<first>.pgproj`. The Project panel adds the open tabs.
+  - Implicit projects (CLI context, GUI "project of this file") also take the libraries the binary loads at run
+    time when they sit next to it (`ws_add_runtime_dependencies`; needs its analysis).
 - **Workspace**: program id = index in the project. Images + databases load on first use, analyses only for
   callers. Library lookup by file name, ELF `DT_SONAME` or Mach-O install name (leaf, case-insensitive; `foo` also
-  matches `foo.dll` for forwarders). Links `XLink { from, slot, import, to, target, export, kind }` bind each import
+  matches `foo.dll` for forwarders). Links `XLink { from, slot, import, to, target, export, kind, via }` bind each import
   slot to the final export (by name, by ordinal, ELF `name@VERSION`, through PE forwarders up to 8 deep; ELF imports
   without a library try every `DT_NEEDED`), sorted by `(from, slot)` plus an index by `(to, target)`.
+- **Run-time links** (`XL_DYNAMIC`, `XL_HASH`; `XLink.import` indexes `Analysis.dynimports`). They come from programs
+  whose analysis is loaded or lent; a new analysis rebuilds the links.
+  - Resolution: by name or ordinal in the named library. Without a library, by name in any other program (what a
+    PEB walk does). An uncracked hash is tried against every other program's export names with its function's bases.
+  - Keys (`XLink.via`): the pointer global (`XV_GLOBAL`, so `call [dyn_X]` resolves through `in.target` like an IAT
+    slot), the call of the result (`XV_CALL`), or the resolving site when neither exists (`XV_SITE`). An import slot
+    wins over a lookup stored at the same address. Instruction keys never rename the address
+    (`hook_name` / `hook_proto` skip them).
+  - `ws_callers` analyses every program first and lists call / site keys as call references.
+  - `WsDep.dynamic` / `.runtime`: lookups resolved into a library, and libraries only loaded at run time.
+    `ws_link_primary` counts each lookup once.
 - **Navigation**: `ws_resolve(prog, rva)` follows a slot, a `j_` thunk or a call / jump through either to the export
   `ProgAddr`; `ws_callers(target)` lists sites in the other programs (through their slots and thunks) with their
   functions; `ws_export_name` / `ws_export_proto` give the library's user name / prototype. `ws_install_hooks` makes
@@ -1955,6 +2009,15 @@ the main commands; new rows can add a `GOLDEN[]` line.
   interpreter on Zydis (PIR is lossy: flags, SIMD intrinsics, per-frame stack), x64 Windows first with the real
   system DLLs and emulated NT syscalls, virtual FS / registry / network, deterministic clock, a backend of the
   debugger's target model. No Unicorn / Qiling (GPL, size); WHPX as an optional fast backend later.
+- 2026-12-01 — Run-time imports and projects of unrelated binaries (§6.5 "Run-time imports", §6.15):
+  - `GetProcAddress` / `dlsym` / `LoadLibrary` constant arguments and lazy_importer-style FNV-1a export hashes become
+    an analysis table, so they are cached in the `.pgcache` (row 31) and used without a project.
+  - The workspace links them across programs like imports.
+  - Hashes are cracked against local System32 export names; this is local only, like the syscall map, so analysis
+    results depend on the machine's DLLs. Hashes left over are cracked against the project's own exports.
+  - FNV-1a only for now: it is lazy_importer's hash and the most common one. Other API-hash schemes are in PLAN.md.
+  - Projects take any binaries (files, folders, patterns), and multi-open in the GUI makes one, because cross-binary
+    work often involves programs that only meet through `LoadLibrary`, IPC or plugins.
 
 ## 13. Open questions
 
@@ -1967,6 +2030,28 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Run-time imports (2026-12-01, release, shared machine, 3 runs)
+
+- **Cost of the `dynimports` pass:**
+
+  | Binary | Pass | Analysis total | Lookups |
+  |---|---|---|---|
+  | kernelbase.dll | 3.3–4.0 ms | ~220 ms | 69 |
+  | shell32.dll | 12–15 ms | ~560 ms | 261 |
+  | ntdll.dll | 0.8–1.0 ms | | 0 (no resolver imports) |
+
+  - The first version re-classified every call each wrapper round (66 ms on shell32). One sweep now classifies the
+    calls, using a small table of resolver slots / thunks and `BF_FUNC_START`. Later rounds revisit only direct calls
+    of function starts.
+- **Fixture `dynimp.c`** (x64 / x86 /O2, no import of the dll at all), 11 lookups:
+  - LoadLibrary with its handle global; GetProcAddress by name into a pointer global, called right away, and by
+    ordinal 7; a resolver wrapper (clang specializes it into a constant-name tail jump); GetModuleHandleW → kernel32.
+  - Two lazy_importer-style lookups: `GetTickCount64` cracked from System32 at analysis time; `fx_exported_mul`
+    cracked against the dll once both are in a project.
+  - The implicit project picks up the LoadLibrary'd dll: 6 lookups resolved into it, and `xrefs fx_exported_mul
+    --project` on the dll lists the GetProcAddress use, the hashed call and xprog's static import.
+  - The CRT's own lookups show up too: `CorExitProcess`, and `try_get_function_slow`, whose name comes from a table.
 
 ### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
 

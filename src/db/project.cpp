@@ -117,6 +117,84 @@ u32 project_add(Project* pr, const char* program_path, u32* existing, const char
     return pr->programs.count - 1;
 }
 
+// An executable image (PE / TE / ELF / Mach-O) by its first bytes: what folders and patterns pick up.
+static bool is_program_file(const wchar_t* path) {
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    u8 head[64] = {};
+    DWORD got = 0;
+    const bool ok = ReadFile(h, head, sizeof(head), &got, nullptr) != 0;
+    CloseHandle(h);
+    if (!ok) return false;
+    const Format f = image_detect(head, got);
+    return f == FMT_PE || f == FMT_TE || f == FMT_ELF || f == FMT_MACHO;
+}
+
+u32 project_add_spec(Project* pr, const char* spec, u32* listed, char* err, u32 err_cap) {
+    if (err_cap) err[0] = 0;
+    if (listed) *listed = 0;
+    wchar_t w[1024];
+    wide_from_utf8(w, ARRAY_COUNT(w), spec);
+    const DWORD attr = GetFileAttributesW(w);
+    const bool pattern = wcschr(w, L'*') || wcschr(w, L'?');
+    auto add_one = [&](const char* path) -> u32 {
+        u32 existing = NOT_FOUND;
+        const u32 k = project_add(pr, path, &existing);
+        if (k != NOT_FOUND) return 1;
+        if (existing != NOT_FOUND && listed) ++*listed;
+        return 0;
+    };
+    if (!pattern && attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) return add_one(spec);
+    if (!pattern && attr == INVALID_FILE_ATTRIBUTES) {
+        if (err_cap) snprintf(err, err_cap, "%s: no such file or folder", spec);
+        return 0;
+    }
+    // A folder: everything in it; a pattern: its matches. Sorted by name so projects list programs stably.
+    wchar_t dir[1024], find[1040];
+    wcsncpy_s(dir, w, _TRUNCATE);
+    if (pattern) {
+        wchar_t* slash = wcsrchr(dir, L'\\');
+        wchar_t* fwd = wcsrchr(dir, L'/');
+        if (fwd > slash) slash = fwd;
+        if (slash) slash[1] = 0;
+        else dir[0] = 0;
+        wcsncpy_s(find, w, _TRUNCATE);
+    } else {
+        const size_t n = wcslen(dir);
+        if (n && dir[n - 1] != L'\\' && dir[n - 1] != L'/') wcscat_s(dir, L"\\");
+        _snwprintf_s(find, ARRAY_COUNT(find), _TRUNCATE, L"%s*", dir);
+    }
+    Vec<char> names = {};          // NUL-separated UTF-8 file names
+    Vec<u32> offs = {};
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileExW(find, FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+    if (hf != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            wchar_t full[1300];
+            _snwprintf_s(full, ARRAY_COUNT(full), _TRUNCATE, L"%s%s", dir, fd.cFileName);
+            if (!is_program_file(full)) continue;
+            char u8[1300];
+            utf8_from_wide(u8, sizeof(u8), full);
+            vec_push(&offs, names.count);
+            buf_append(&names, u8, (u32)strlen(u8) + 1);
+        } while (FindNextFileW(hf, &fd));
+        FindClose(hf);
+    }
+    if (offs.count > 1)
+        qsort_s(offs.data, offs.count, sizeof(u32), [](void* ctx, const void* x, const void* y) {
+            const char* base = (const char*)ctx;
+            return _stricmp(base + *(const u32*)x, base + *(const u32*)y);
+        }, names.data);
+    u32 added = 0;
+    for (u32 i = 0; i < offs.count; ++i) added += add_one(names.data + offs.data[i]);
+    if (!offs.count && err_cap) snprintf(err, err_cap, "%s: no PE / ELF / Mach-O binaries found", spec);
+    vec_free(&names);
+    vec_free(&offs);
+    return added;
+}
+
 u32 project_add_dependencies(Project* pr, u32 index, u32 max, char* err, u32 err_cap) {
     if (err_cap) err[0] = 0;
     u32 added = 0;

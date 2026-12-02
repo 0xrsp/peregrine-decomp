@@ -29,6 +29,11 @@ bool project_save(const Project* pr, char* err, u32 err_cap);  // atomic (.tmp +
 // Adds a program (path relative to the current directory or absolute). Returns its index, or NONE when it is
 // already listed (*existing set) or out of memory.
 u32 project_add(Project* pr, const char* program_path, u32* existing, const char* member = nullptr);
+// Adds every binary a spec names, whether or not the programs import each other: a file, a folder (the PE / ELF /
+// Mach-O images in it, not recursive) or a wildcard pattern ("bin\*.dll"). Folder and pattern matches are filtered by
+// their header (objects, archives and raw images only when named directly). Returns how many were added; *listed
+// counts the ones already in the project. `err` gets the first problem (nothing matched).
+u32 project_add_spec(Project* pr, const char* spec, u32* listed, char* err, u32 err_cap);
 // Adds the libraries `index` depends on (PE imports / delay imports, ELF DT_NEEDED, Mach-O LC_LOAD_DYLIB) that exist
 // next to it, then theirs (breadth first, at most `max` new programs). Returns how many were added; `err` gets the
 // first problem (unreadable binary) without stopping.

@@ -285,6 +285,24 @@ static void open_error(const char* path8, const char* err) {
 static bool open_doc(const wchar_t* path, const LoadOptions* opts, bool offer_open_as);
 
 bool views_open(const wchar_t* path) { return open_doc(path, nullptr, true); }
+
+void views_open_many(const wchar_t* const* paths, u32 n) {
+    static char store[64][1024];
+    const char* bins[64];
+    u32 nb = 0;
+    for (u32 i = 0; i < n; ++i) {
+        char p8[1024];
+        utf8_from_wide(p8, sizeof(p8), paths[i]);
+        const size_t len = strlen(p8);
+        const bool special = is_project_file(p8) || (len > 5 && !_stricmp(p8 + len - 5, ".pgdb"));
+        if (!views_open(paths[i]) || special || nb >= ARRAY_COUNT(bins)) continue;
+        snprintf(store[nb], sizeof(store[nb]), "%s", p8);
+        bins[nb] = store[nb];
+        ++nb;
+    }
+    if (nb >= 2) project_ui_add_files(bins, nb);
+}
+
 bool ui_open_as(const wchar_t* path, const LoadOptions* opts) { return open_doc(path, opts, false); }
 
 // Opens a file (a .pgdb: its binary with that database) in a new tab, or switches to it. When the normal open fails,

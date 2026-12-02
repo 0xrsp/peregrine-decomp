@@ -1,0 +1,239 @@
+// Run-time imports (analysis/dynimport.h) and their cross-program links (db/workspace.h): GetProcAddress by name /
+// ordinal, handle and pointer globals, resolver wrappers, lazy_importer-style FNV-1a export hashes cracked against
+// System32 and against a project's programs; projects of unrelated binaries (project_add_spec, project-new).
+#include "test.h"
+#include "analysis/dynimport.h"
+#include "analysis/lowlevel.h"
+#include "api/api.h"
+#include "db/workspace.h"
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace {
+
+bool open_dyn(CmdCtx* ctx, const char* file, bool no_debug) {
+    ctx_init(ctx, SRC_CLI);
+    ctx->deterministic = true;
+    ctx->load.no_debug_info = no_debug;
+    char path[512], err[512];
+    const bool ok = ctx_open(ctx, fixture_path(file, path, sizeof(path)), nullptr, false, err, sizeof(err));
+    CHECKF(ok, "open %s: %s", file, err);
+    if (ok) ctx->db_path[0] = 0;
+    return ok;
+}
+
+const DynImport* find_dyn(const Analysis* a, u8 kind, const char* name, u32 nth = 0) {
+    for (u32 i = 0; i < a->dynimport_count; ++i) {
+        const DynImport& d = a->dynimports[i];
+        if (d.kind != kind) continue;
+        const bool match = name ? d.name && !strcmp(d.name, name) : !d.name;
+        if (match && !nth--) return &d;
+    }
+    return nullptr;
+}
+
+Rva export_rva(const Program* p, const char* name) {
+    for (u32 i = 0; p && i < p->img.export_count; ++i)
+        if (p->img.exports[i].name && !strcmp(p->img.exports[i].name, name)) return p->img.exports[i].rva;
+    return RVA_NONE;
+}
+
+bool run_line(CmdCtx* ctx, const char* line, CmdOut* o) {
+    out_init(o, false, 0);
+    return cmd_run_line(ctx, line, o);
+}
+
+void temp_dir(const char* name, char* out, u32 cap) {
+    wchar_t w[MAX_PATH];
+    GetTempPathW(MAX_PATH, w);
+    char dir[MAX_PATH];
+    utf8_from_wide(dir, sizeof(dir), w);
+    snprintf(out, cap, "%speregrine-dyn-%lu-%s", dir, GetCurrentProcessId(), name);
+    CreateDirectoryA(out, nullptr);
+}
+
+}  // namespace
+
+TEST(test_dynimport_fnv, "dynimports: fnv-1a") {
+    CHECK(dyn_fnv1a("", FNV1A_BASIS, false) == 0x811C9DC5u);
+    CHECK(dyn_fnv1a("a", FNV1A_BASIS, false) == 0xE40C292Cu);
+    CHECK(dyn_fnv1a("foobar", FNV1A_BASIS, false) == 0xBF9CF968u);
+    CHECK(dyn_fnv1a("FooBar", FNV1A_BASIS, true) == dyn_fnv1a("foobar", FNV1A_BASIS, false));
+    CHECK(dyn_fnv1a("fx_exported_mul", 0x2F6B19C7u, false) == 0x3D76EBFCu);      // the fixture's constant
+}
+
+// The lookups of dynimp.c, x64 and x86: what each site resolves, where the pointer goes, and the names / comments /
+// decompiler output that come from it.
+TEST(test_dynimport_sites, "dynimports: sites") {
+    const char* exes[] = { "dynimp_x64_o2.exe", "dynimp_x86_o2.exe" };
+    for (const char* exe : exes) {
+        CmdCtx ctx;
+        if (!open_dyn(&ctx, exe, true)) continue;
+        const Analysis* a = ctx.an;
+        const char* dll = strstr(exe, "x64") ? "dll_x64_o2.dll" : "dll_x86_o2.dll";
+        const DynImport* mod = find_dyn(a, DI_MODULE, nullptr);
+        CHECKF(mod && mod->lib && !strcmp(mod->lib, dll) && mod->slot != RVA_NONE, "%s: LoadLibrary + handle global", exe);
+        // load(): g_add = GetProcAddress(g_fx, "fx_exported_add") -> pointer global
+        const DynImport* add = find_dyn(a, DI_PROC, "fx_exported_add");
+        CHECKF(add && add->lib && !strcmp(add->lib, dll) && add->slot != RVA_NONE && !(add->flags & DIF_WRAPPER), "%s: add", exe);
+        // use_direct(): called right away; the module from the handle global
+        const DynImport* mul = find_dyn(a, DI_PROC, "fx_exported_mul");
+        CHECKF(mul && mul->lib && !strcmp(mul->lib, dll) && mul->use != RVA_NONE && mul->slot == RVA_NONE, "%s: mul", exe);
+        // use_ordinal(): ordinal 7
+        u32 ords = 0;
+        for (u32 i = 0; i < a->dynimport_count; ++i) ords += (a->dynimports[i].flags & DIF_ORDINAL) && a->dynimports[i].ordinal == 7;
+        CHECKF(ords == 1, "%s: by ordinal", exe);
+        // use_wrapper(): through resolve() (clang specializes it to a constant-name tail jump)
+        u32 wrapped = 0;
+        for (u32 i = 0; i < a->dynimport_count; ++i)
+            wrapped += (a->dynimports[i].flags & DIF_WRAPPER) && a->dynimports[i].name && !strcmp(a->dynimports[i].name, "fx_exported_add") &&
+                       a->dynimports[i].use != RVA_NONE;
+        CHECKF(wrapped == 1, "%s: wrapper call site", exe);
+        // use_system(): GetModuleHandleW(L"kernel32.dll")
+        const DynImport* tick = find_dyn(a, DI_PROC, "GetTickCount");
+        CHECKF(tick && tick->lib && !_stricmp(tick->lib, "kernel32.dll"), "%s: GetModuleHandleW module", exe);
+        // lazy_importer style: the dll's export isn't in the System32 dictionary, GetTickCount64 is.
+        u32 mul_hash = 0;
+        for (u32 i = 0; i < a->dynimport_count; ++i)
+            mul_hash += a->dynimports[i].kind == DI_HASH && a->dynimports[i].hash == 0x3D76EBFCu && !a->dynimports[i].name &&
+                        a->dynimports[i].use != RVA_NONE;
+        CHECKF(mul_hash == 1, "%s: uncracked hash with its call site", exe);
+        const DynImport* t64 = find_dyn(a, DI_HASH, "GetTickCount64");
+        CHECKF(t64 && t64->basis == 0x5D21E0A3u && t64->hash == 0x6FA16531u && t64->use != RVA_NONE, "%s: cracked hash", exe);
+
+        // Names: the pointer global is dyn_<name>, the handle global hmod_<lib>; comments at sites and uses.
+        char buf[256];
+        const char* n = add ? an_name_at(a, add->slot, buf, sizeof(buf)) : nullptr;
+        CHECKF(n && !strcmp(n, "dyn_fx_exported_add"), "%s: slot name %s", exe, n ? n : "-");
+        n = mod ? an_name_at(a, mod->slot, buf, sizeof(buf)) : nullptr;
+        CHECKF(n && !strncmp(n, "hmod_dll_x", 10), "%s: handle name %s", exe, n ? n : "-");
+        n = mul ? an_auto_comment(a, mul->use, buf, sizeof(buf)) : nullptr;
+        CHECKF(n && strstr(n, "fx_exported_mul"), "%s: use comment", exe);
+        n = t64 ? an_auto_comment(a, t64->site, buf, sizeof(buf)) : nullptr;
+        CHECKF(n && strstr(n, "GetTickCount64") && strstr(n, "FNV-1a"), "%s: hash comment", exe);
+
+        // Decompiler: calls through the global and right after GetProcAddress print the export's name.
+        CmdOut o;
+        char line[128];
+        const Rva mf = mul && mul->func != NONE ? a->funcs[mul->func].start : RVA_NONE;
+        snprintf(line, sizeof(line), "decompile 0x%llX", (unsigned long long)ctx_va(&ctx, mf));
+        CHECKF(mf != RVA_NONE && run_line(&ctx, line, &o) && strstr(o.buf.data, "fx_exported_mul("), "%s: decompiled use", exe);
+        out_free(&o);
+        const Rva main_rva = an_resolve(a, "main");     // g_add(argc, 2) through the pointer global
+        if (main_rva != RVA_NONE) {
+            snprintf(line, sizeof(line), "decompile 0x%llX", (unsigned long long)ctx_va(&ctx, main_rva));
+            CHECKF(run_line(&ctx, line, &o) && strstr(o.buf.data, "fx_exported_add("), "%s: decompiled global call", exe);
+            out_free(&o);
+        }
+        CHECK(run_line(&ctx, "dynimports --kind hash --all", &o) && strstr(o.buf.data, "hash 0x3D76EBFC") &&
+              strstr(o.buf.data, "GetTickCount64"));
+        out_free(&o);
+        ctx_free(&ctx);
+    }
+}
+
+// The implicit project of dynimp.exe holds the dll it LoadLibrary's (no import of it at all); its lookups link to the
+// dll's exports, the uncracked hash cracks against them, and the dll's exports have callers in the exe.
+TEST(test_dynimport_links, "dynimports: cross-program links") {
+    const char* exes[] = { "dynimp_x64_o2.exe", "dynimp_x86_o2.exe" };
+    for (const char* exe : exes) {
+        CmdCtx ctx;
+        if (!open_dyn(&ctx, exe, false)) continue;
+        Workspace* ws = ctx_workspace(&ctx, true);
+        CHECKF(ws && ws_count(ws) == 2, "%s: implicit project with the LoadLibrary'd dll", exe);
+        if (!ws || ws_count(ws) != 2) { ctx_free(&ctx); continue; }
+        const Program* dll = ws_program(ws, 1);
+        const Rva add = export_rva(dll, "fx_exported_add"), mul = export_rva(dll, "fx_exported_mul");
+        u32 nl;
+        const XLink* L = ws_links(ws, &nl);
+        u32 dyn = 0, hashed = 0;
+        for (u32 i = 0; i < nl; ++i) {
+            dyn += L[i].kind == XL_DYNAMIC && L[i].to == 1;
+            hashed += L[i].kind == XL_HASH && L[i].to == 1 && L[i].target == mul;
+        }
+        CHECKF(dyn >= 5 && hashed == 1, "%s: %u dynamic, %u hash links", exe, dyn, hashed);
+        const Analysis* a = ctx.an;
+        const DynImport* ga = find_dyn(a, DI_PROC, "fx_exported_add");
+        ProgAddr t;
+        CHECKF(ga && ws_resolve(ws, 0, ga->slot, &t) && t.prog == 1 && t.rva == add, "%s: resolve the pointer global", exe);
+        u32 xf;     // a call through the global (main: g_add(argc, 2))
+        const u32 nx = ga ? an_xrefs_to(a, ga->slot, &xf) : 0;
+        bool via_call = false;
+        for (u32 k = 0; k < nx; ++k)
+            if (a->xrefs[xf + k].kind != XREF_WRITE) via_call |= ws_resolve(ws, 0, a->xrefs[xf + k].from, &t) && t.rva == add;
+        CHECKF(via_call, "%s: resolve a call through the global", exe);
+        const DynImport* gm = find_dyn(a, DI_PROC, "fx_exported_mul");
+        CHECKF(gm && ws_resolve(ws, 0, gm->use, &t) && t.prog == 1 && t.rva == mul, "%s: resolve the call of the result", exe);
+        // Callers of mul: GetProcAddress use + the hashed lookup's call.
+        ProgCaller c[16];
+        const u32 nc = ws_callers(ws, ProgAddr{ 1, mul }, c, 16);
+        u32 links_dyn = 0, links_hash = 0;
+        for (u32 i = 0; i < nc && i < 16; ++i) {
+            links_dyn += c[i].link == XL_DYNAMIC && c[i].site.prog == 0;
+            links_hash += c[i].link == XL_HASH && c[i].site.prog == 0;
+        }
+        CHECKF(links_dyn == 1 && links_hash == 1, "%s: callers of mul %u (%u dynamic, %u hash)", exe, nc, links_dyn, links_hash);
+        WsDep deps[8];
+        const u32 nd = ws_dependencies(ws, 0, deps, 8);
+        bool runtime = false;
+        for (u32 i = 0; i < nd; ++i) runtime |= deps[i].runtime && deps[i].prog == 1 && deps[i].dynamic >= 5;
+        CHECKF(runtime, "%s: run-time dependency", exe);
+        CmdOut o;
+        CHECK(run_line(&ctx, "dynimports --project", &o) && strstr(o.buf.data, "-> dll_x") && strstr(o.buf.data, "fx_exported_mul"));
+        out_free(&o);
+        CHECK(run_line(&ctx, "programs", &o) && strstr(o.buf.data, "[loaded at run time]"));
+        out_free(&o);
+        ctx_free(&ctx);
+    }
+}
+
+// Projects of binaries that don't import each other: folders, patterns, several files at once.
+TEST(test_dynimport_projects, "dynimports: projects of unrelated binaries") {
+    char dir[MAX_PATH], src[512], proj[MAX_PATH], err[512];
+    temp_dir("bins", dir, sizeof(dir));
+    const char* files[] = { "basic_x64_o2.exe", "dynimp_x64_o2.exe", "dll_x64_o2.dll", "xprog_x64_o2.exe" };
+    for (const char* f : files) {
+        char dst[MAX_PATH];
+        snprintf(dst, sizeof(dst), "%s\\%s", dir, f);
+        CHECK(CopyFileA(fixture_path(f, src, sizeof(src)), dst, FALSE));
+    }
+    char junk[MAX_PATH];
+    snprintf(junk, sizeof(junk), "%s\\notes.txt", dir);
+    HANDLE h = CreateFileA(junk, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (h != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(h, "hello", 5, &w, nullptr); CloseHandle(h); }
+
+    Project pr;
+    snprintf(proj, sizeof(proj), "%s\\all.pgproj", dir);
+    CHECK(project_init(&pr, proj));
+    u32 listed = 0;
+    char pat[MAX_PATH];
+    snprintf(pat, sizeof(pat), "%s\\*.exe", dir);
+    CHECK(project_add_spec(&pr, pat, &listed, err, sizeof(err)) == 3 && listed == 0);
+    CHECK(project_add_spec(&pr, dir, &listed, err, sizeof(err)) == 1 && listed == 3);       // the folder: + the dll, no notes.txt
+    CHECK(pr.programs.count == 4 && !strcmp(strpool_get(&pr.pool, pr.programs.data[0].name), "basic_x64_o2.exe"));
+    CHECK(project_add_spec(&pr, junk, &listed, err, sizeof(err)) == 1);                     // named directly: as it is
+    snprintf(pat, sizeof(pat), "%s\\nothing*.exe", dir);
+    CHECK(project_add_spec(&pr, pat, &listed, err, sizeof(err)) == 0 && err[0]);
+    project_free(&pr);
+
+    // Commands: project-new with several binaries, project-add of a folder; the unrelated exes share the project.
+    CmdCtx ctx;
+    ctx_init(&ctx, SRC_CLI);
+    CmdOut o;
+    char line[1600];
+    snprintf(line, sizeof(line), "project-new \"%s\" \"%s\\dynimp_x64_o2.exe\" \"%s\\xprog_x64_o2.exe\"", proj, dir, dir);
+    CHECK(run_line(&ctx, line, &o) && strstr(o.buf.data, "added program 1") && strstr(o.buf.data, "(2 programs)"));
+    out_free(&o);
+    snprintf(line, sizeof(line), "project-add \"%s\" \"%s\"", proj, dir);
+    CHECK(run_line(&ctx, line, &o) && strstr(o.buf.data, "2 already in the project") && strstr(o.buf.data, "dll_x64_o2.dll"));
+    out_free(&o);
+    CHECK(ctx_open(&ctx, proj, "dll_x64_o2.dll", false, err, sizeof(err)));
+    if (ctx.prog) {
+        ctx.db_path[0] = 0;
+        // Callers of mul in the dll: xprog's import and dynimp's GetProcAddress + hashed lookups.
+        CHECK(run_line(&ctx, "xrefs fx_exported_mul --project", &o) && strstr(o.buf.data, "3 references from other programs"));
+        out_free(&o);
+    }
+    ctx_free(&ctx);
+}

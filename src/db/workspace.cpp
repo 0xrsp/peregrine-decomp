@@ -1,6 +1,7 @@
 // Cross-program navigation: lazily loaded programs of a project, import -> export links, callers across programs.
 #include "db/workspace.h"
 #include "db/an_cache.h"
+#include "analysis/dynimport.h"
 #include "core/file.h"
 #include "core/sort.h"
 #include "fmt/elf.h"
@@ -88,6 +89,37 @@ u32 ws_add_dependencies(Workspace* ws, u32 id, u32 max) {
     return n;
 }
 
+u32 ws_add_runtime_dependencies(Workspace* ws, u32 id, u32 max) {
+    const Analysis* a = id < ws->progs.count ? ws->progs.data[id].an : nullptr;
+    if (!a || !a->dynimport_count) return 0;
+    char bin[1024];
+    ws_paths(ws, id, bin, sizeof(bin), nullptr, 0);
+    const char* leaf = leaf_of(bin);
+    u32 added = 0;
+    for (u32 i = 0; i < a->dynimport_count && added < max; ++i) {
+        const char* lib = a->dynimports[i].lib;
+        if (!lib || !lib[0] || ws_find_library(ws, lib) != WS_NONE) continue;
+        // Next to the program, by the library's leaf name ("user32" is "user32.dll" for LoadLibrary).
+        const char* ll = leaf_of(lib);
+        const bool ext = strchr(ll, '.') != nullptr;
+        char cand[1300];
+        snprintf(cand, sizeof(cand), "%.*s%s%s", (int)(leaf - bin), bin, ll, ext ? "" : ".dll");
+        wchar_t wc[1300];
+        wide_from_utf8(wc, ARRAY_COUNT(wc), cand);
+        const DWORD attr = GetFileAttributesW(wc);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        u32 existing = WS_NONE;
+        const u32 k = project_add(&ws->project, cand, &existing);
+        if (k == WS_NONE) continue;
+        ++added;
+        char err[256];
+        added += project_add_dependencies(&ws->project, k, max - added, err, sizeof(err));
+    }
+    sync_progs(ws);
+    if (added) ws->links_ok = false;
+    return added;
+}
+
 const char* ws_name(const Workspace* ws, u32 id) {
     return id < ws->project.programs.count ? strpool_get(&ws->project.pool, ws->project.programs.data[id].name) : "?";
 }
@@ -128,6 +160,7 @@ void ws_attach(Workspace* ws, u32 id, Program* p, Analysis* a, Database* db) {
         free_program(w);
         ws->links_ok = false;           // a different image: rebuild links
     }
+    if (w->an != a) ws->links_ok = false;  // another generation: its run-time lookups may differ
     w->prog = p;
     w->an = a;
     w->db = db;
@@ -199,6 +232,7 @@ const Analysis* ws_analysis(Workspace* ws, u32 id) {
     }
     w->an = a;
     if (w->owned) db_set_analysis(w->db, a);
+    if (a->dynimport_count) ws->links_ok = false;      // its run-time lookups can link now
     return a;
 }
 
@@ -336,10 +370,67 @@ static bool resolve_import(Workspace* ws, u32 id, u32 imp, XLink* link) {
         ProgAddr t;
         u32 final_e;
         if (!final_export(ws, to, e, 0, &t, &final_e, &forwarded)) continue;
-        *link = XLink{ id, im.iat, imp, t.prog, t.rva, final_e, forwarded ? (u8)XL_FORWARDED : kind };
+        *link = XLink{ id, im.iat, imp, t.prog, t.rva, final_e, forwarded ? (u8)XL_FORWARDED : kind, XV_SLOT };
         return true;
     }
     return false;
+}
+
+// ---- run-time lookups ----------------------------------------------------------------------------------
+
+// The export a run-time lookup of `id` (Analysis.dynimports[di]) finds: by name / ordinal in its library, by name in
+// any other program when the library isn't known (what lazy_importer's module walk does), or by cracking its hash
+// against the export names of the other programs.
+static bool resolve_dynamic(Workspace* ws, u32 id, const Analysis* a, u32 di, ProgAddr* out, u32* export_index, u8* kind) {
+    const DynImport& d = a->dynimports[di];
+    if (d.kind == DI_MODULE || (d.flags & DIF_MODULE_HASH)) return false;
+    auto finish = [&](u32 to, u32 e) {
+        bool forwarded = false;
+        return e != WS_NONE && final_export(ws, to, e, 0, out, export_index, &forwarded);
+    };
+    *kind = d.kind == DI_HASH ? (u8)XL_HASH : (u8)XL_DYNAMIC;
+    if (d.name || (d.flags & DIF_ORDINAL)) {
+        const u32 to = d.lib ? ws_find_library(ws, d.lib) : WS_NONE;
+        if (to != WS_NONE) {
+            if (to == id) return false;
+            return finish(to, d.name ? export_named(ws, to, d.name) : export_ordinal(ws, to, d.ordinal));
+        }
+        if (d.lib || !d.name) return false;     // a library outside the project
+        for (u32 p = 0; p < ws->progs.count; ++p)
+            if (p != id && finish(p, export_named(ws, p, d.name))) return true;
+        return false;
+    }
+    if (d.kind != DI_HASH) return false;
+    u32 bases[32];
+    const u32 nb = dyn_hash_bases(a, d.func, bases, ARRAY_COUNT(bases));
+    for (u32 p = 0; p < ws->progs.count; ++p) {
+        const Program* tp = p != id ? ws_program(ws, p) : nullptr;
+        if (!tp) continue;
+        for (u32 e = 0; e < tp->img.export_count; ++e) {
+            const char* n = tp->img.exports[e].name;
+            if (!n || !n[0]) continue;
+            for (u32 b = 0; b < nb; ++b)
+                if (dyn_fnv1a(n, bases[b], false) == d.hash || dyn_fnv1a(n, bases[b], true) == d.hash) return finish(p, e);
+        }
+    }
+    return false;
+}
+
+static void add_dynamic_links(Workspace* ws, u32 id) {
+    const Analysis* a = ws->progs.data[id].an;
+    if (!a) return;
+    for (u32 i = 0; i < a->dynimport_count; ++i) {
+        ProgAddr t;
+        u32 e;
+        u8 kind;
+        if (!resolve_dynamic(ws, id, a, i, &t, &e, &kind)) continue;
+        const DynImport& d = a->dynimports[i];
+        // One link per place a reference can be followed from: the pointer global, the indirect call through the
+        // result; the resolving site only when neither was found.
+        if (d.slot != RVA_NONE) vec_push(&ws->links, XLink{ id, d.slot, i, t.prog, t.rva, e, kind, XV_GLOBAL });
+        if (d.use != RVA_NONE) vec_push(&ws->links, XLink{ id, d.use, i, t.prog, t.rva, e, kind, XV_CALL });
+        if (d.slot == RVA_NONE && d.use == RVA_NONE) vec_push(&ws->links, XLink{ id, d.site, i, t.prog, t.rva, e, kind, XV_SITE });
+    }
 }
 
 // ---- links ---------------------------------------------------------------------------------------------
@@ -354,11 +445,20 @@ const XLink* ws_links(Workspace* ws, u32* count) {
                 XLink l;
                 if (resolve_import(ws, id, i, &l)) vec_push(&ws->links, l);
             }
+            add_dynamic_links(ws, id);
         }
-        // (from, slot) order: per program the imports aren't sorted by slot.
+        // (from, slot) order: per program the imports aren't sorted by slot. One link per key: an import slot wins
+        // over a run-time lookup stored to the same address (radix sort is stable: static links come first).
         XLink* tmp = (XLink*)malloc((size_t)(ws->links.count ? ws->links.count : 1) * sizeof(XLink));
         if (tmp) radix_sort(ws->links.data, tmp, ws->links.count, [](const XLink& l) { return ((u64)l.from << 32) | l.slot; });
         free(tmp);
+        u32 nl = 0;
+        for (u32 i = 0; i < ws->links.count; ++i) {
+            const XLink& l = ws->links.data[i];
+            if (nl && ws->links.data[nl - 1].from == l.from && ws->links.data[nl - 1].slot == l.slot) continue;
+            ws->links.data[nl++] = l;
+        }
+        ws->links.count = nl;
         ws->by_target.count = 0;
         for (u32 i = 0; i < ws->links.count; ++i) vec_push(&ws->by_target, i);
         u32* t2 = (u32*)malloc((size_t)(ws->by_target.count ? ws->by_target.count : 1) * sizeof(u32));
@@ -382,6 +482,12 @@ const XLink* ws_link_at(Workspace* ws, u32 from, Rva slot) {
         else hi = mid;
     }
     return lo < n && L[lo].from == from && L[lo].slot == slot ? &L[lo] : nullptr;
+}
+
+bool ws_link_primary(const Workspace* ws, const XLink& l) {
+    if (l.via != XV_CALL) return true;
+    const Analysis* a = l.from < ws->progs.count ? ws->progs.data[l.from].an : nullptr;
+    return !a || l.import >= a->dynimport_count || a->dynimports[l.import].slot == RVA_NONE;
 }
 
 u32 ws_links_to(Workspace* ws, ProgAddr t, u32* first) {
@@ -470,12 +576,26 @@ u32 ws_dependencies(Workspace* ws, u32 id, WsDep* out, u32 max) {
     const XLink* L = ws_links(ws, &lc);
     u32 k = 0;
     for (u32 i = 0; i < n && k < max; ++i) {
-        WsDep d = { libs[i], ws_find_library(ws, libs[i]), 0 };
+        WsDep d = { libs[i], ws_find_library(ws, libs[i]), 0, 0, false };
         for (u32 j = 0; j < lc && d.prog != WS_NONE; ++j) {
             if (L[j].from != id) continue;
+            if (xlink_dynamic(L[j])) { d.dynamic += L[j].to == d.prog && ws_link_primary(ws, L[j]); continue; }
             const Import& im = p->img.imports[L[j].import];
             d.imports += im.dll && im.dll[0] ? same_library(im.dll, libs[i]) : L[j].to == d.prog;
         }
+        out[k++] = d;
+    }
+    // Libraries only loaded at run time (LoadLibrary / dlopen / GetModuleHandle / GetProcAddress with a module).
+    const Analysis* a = id < ws->progs.count ? ws->progs.data[id].an : nullptr;
+    for (u32 i = 0; a && i < a->dynimport_count && k < max; ++i) {
+        const char* lib = a->dynimports[i].lib;
+        if (!lib || (a->dynimports[i].kind == DI_HASH && !(a->dynimports[i].flags & DIF_MODULE_HASH) && !a->dynimports[i].name)) continue;
+        bool dup = false;
+        for (u32 j = 0; j < k && !dup; ++j) dup = same_library(out[j].lib, lib);
+        if (dup) continue;
+        WsDep d = { lib, ws_find_library(ws, lib), 0, 0, true };
+        for (u32 j = 0; j < lc && d.prog != WS_NONE; ++j)
+            d.dynamic += L[j].from == id && xlink_dynamic(L[j]) && L[j].to == d.prog && ws_link_primary(ws, L[j]);
         out[k++] = d;
     }
     return k;
@@ -484,6 +604,7 @@ u32 ws_dependencies(Workspace* ws, u32 id, WsDep* out, u32 max) {
 // ---- callers -------------------------------------------------------------------------------------------
 
 u32 ws_callers(Workspace* ws, ProgAddr target, ProgCaller* out, u32 max) {
+    for (u32 id = 0; id < ws->progs.count; ++id) ws_analysis(ws, id);   // run-time lookups need every analysis
     u32 first;
     const u32 n = ws_links_to(ws, target, &first);
     u32 total = 0;
@@ -491,10 +612,10 @@ u32 ws_callers(Workspace* ws, ProgAddr target, ProgCaller* out, u32 max) {
     XLink links[64];
     const u32 nl = n < ARRAY_COUNT(links) ? n : (u32)ARRAY_COUNT(links);
     for (u32 i = 0; i < nl; ++i) links[i] = ws->links.data[ws->by_target.data[first + i]];
-    auto emit = [&](u32 prog, const Xref& x, const Analysis* a, Rva slot, bool thunk) {
+    auto emit = [&](u32 prog, const Xref& x, const Analysis* a, Rva slot, bool thunk, u8 link) {
         if (total < max) {
             const u32 f = an_func_containing(a, x.from);
-            out[total] = ProgCaller{ ProgAddr{ prog, x.from }, f != NONE ? a->funcs[f].start : RVA_NONE, slot, x.kind, thunk };
+            out[total] = ProgCaller{ ProgAddr{ prog, x.from }, f != NONE ? a->funcs[f].start : RVA_NONE, slot, x.kind, thunk, link };
         }
         ++total;
     };
@@ -502,6 +623,10 @@ u32 ws_callers(Workspace* ws, ProgAddr target, ProgCaller* out, u32 max) {
         const XLink& l = links[i];
         const Analysis* a = ws_analysis(ws, l.from);
         if (!a) continue;
+        if (l.via == XV_CALL || l.via == XV_SITE) {     // the instruction itself
+            emit(l.from, Xref{ l.slot, l.target, (u8)(l.via == XV_CALL ? XREF_CALL : XREF_OFFSET) }, a, l.slot, false, l.kind);
+            continue;
+        }
         u32 xf;
         const u32 nx = an_xrefs_to(a, l.slot, &xf);
         for (u32 k = 0; k < nx; ++k) {
@@ -509,13 +634,13 @@ u32 ws_callers(Workspace* ws, ProgAddr target, ProgCaller* out, u32 max) {
             const u32 f = an_func_containing(a, x.from);
             const bool thunk = f != NONE && a->funcs[f].insn_count == 1 && a->funcs[f].start == x.from;
             if (!thunk) {
-                emit(l.from, x, a, l.slot, false);
+                emit(l.from, x, a, l.slot, false, l.kind);
                 continue;
             }
             // j_ thunk: its callers call the import.
             u32 tf;
             const u32 nt = an_xrefs_to(a, x.from, &tf);
-            for (u32 t = 0; t < nt; ++t) emit(l.from, a->xrefs[tf + t], a, l.slot, true);
+            for (u32 t = 0; t < nt; ++t) emit(l.from, a->xrefs[tf + t], a, l.slot, true, l.kind);
         }
     }
     return total;
@@ -548,7 +673,7 @@ const char* ws_export_proto(Workspace* ws, ProgAddr t) {
 static const char* hook_name(void* user, u32 prog, Rva rva, char* buf, u32 cap) {
     Workspace* ws = (Workspace*)user;
     const XLink* l = ws_link_at(ws, prog, rva);
-    if (!l) return nullptr;
+    if (!l || l->via == XV_CALL || l->via == XV_SITE) return nullptr;     // instructions keep their own labels
     Database* db = ws_database(ws, l->to);
     const char* n = db ? db_user_name(db, l->target) : nullptr;     // only user names flow; auto names stay local
     if (!n) return nullptr;
@@ -559,7 +684,7 @@ static const char* hook_name(void* user, u32 prog, Rva rva, char* buf, u32 cap) 
 static const char* hook_proto(void* user, u32 prog, Rva rva) {
     Workspace* ws = (Workspace*)user;
     const XLink* l = ws_link_at(ws, prog, rva);
-    return l ? ws_export_proto(ws, ProgAddr{ l->to, l->target }) : nullptr;
+    return l && l->via != XV_CALL && l->via != XV_SITE ? ws_export_proto(ws, ProgAddr{ l->to, l->target }) : nullptr;
 }
 
 void ws_install_hooks(Workspace* ws, u32 id, Database* db) {

@@ -4,4 +4,6 @@
 foreach(arch x64 x86)
     pg_fixture(xprog_${arch}_o2 xprog.c ${arch} O2 exe LFLAGS ${FIXTURE_DIR}/dll_${arch}_o2.lib)
     add_custom_command(OUTPUT ${FIXTURE_DIR}/xprog_${arch}_o2.exe APPEND DEPENDS ${FIXTURE_DIR}/dll_${arch}_o2.dll)
+    # Run-time imports of the same dll (GetProcAddress, lazy_importer-style hashes): no import of it at all.
+    pg_fixture(dynimp_${arch}_o2 dynimp.c ${arch} O2 exe)
 endforeach()

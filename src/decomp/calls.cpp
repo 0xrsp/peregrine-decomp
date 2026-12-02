@@ -1,6 +1,7 @@
 // Callee information for call sites: prototypes from the type system (callback) or a summary computed from the
 // callee's code — register arguments live at entry (callee liveness), stack arguments read, `ret N`, x87 returns.
 #include "ir/x86_code.h"
+#include "analysis/dynimport.h"
 #include "decomp/internal.h"
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,8 @@ static const char* target_name(Decompiler* d, Rva target, char* buf, u32 cap) {
     const Program* p = d->an->prog;
     if (const Import* imp = import_at(p, target)) return imp->name;
     if (an_func_at(d->an, target) != NONE) return decomp_name(d, target, true, buf, cap);
+    if (const DynImport* di = an_dynimport_slot(d->an, target))     // GetProcAddress result in a global: its prototype
+        if (di->kind != DI_MODULE) return di->name;
     return nullptr;
 }
 

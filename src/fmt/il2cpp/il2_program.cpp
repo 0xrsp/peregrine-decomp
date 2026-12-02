@@ -85,7 +85,8 @@ bool find_metadata(const char* bin_path, char* out, u32 cap) {
     return false;
 }
 
-// "2021.3.5f1"-style version strings: major.minor.patch + release letter + number, NUL-terminated.
+// "2021.3.5f1"-style version strings: major.minor.patch + release letter + number (+ a custom-build suffix),
+// NUL-terminated. In globalgamemanagers / data.unity3d it is in the SerializedFile header (first 256 bytes).
 bool version_at(const u8* p, u64 n, char* out, u32 cap) {
     u64 i = 0;
     u32 dots = 0;
@@ -99,7 +100,12 @@ bool version_at(const u8* p, u64 n, char* out, u32 cap) {
     }
     if (i >= n || !strchr("abfpcx", p[i]) || !p[i]) return false;
     ++i;
-    if (!digits() || i >= n || p[i] != 0 || i >= cap) return false;
+    if (!digits()) return false;
+    // custom builds append a suffix ("6000.3.26x1-2")
+    while (i < n && i < 40 && ((p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'z') || (p[i] >= 'A' && p[i] <= 'Z') ||
+                               p[i] == '-' || p[i] == '_' || p[i] == '.'))
+        ++i;
+    if (i >= n || p[i] != 0 || i >= cap) return false;
     // plausible majors: 4.x, 5.x, 20xx, 6000+
     const bool ok = (major == 1 && (p[0] == '4' || p[0] == '5')) || (major == 4 && (p[0] == '2' || p[0] == '6'));
     if (!ok) return false;
@@ -136,7 +142,7 @@ void detect_unity_version(Il2Info* info, const char* bin_path) {
     for (u32 i = 0; i < n; ++i)
         for (const char* f : files) {
             snprintf(path, sizeof(path), "%s/%s", dd[i], f);
-            if (version_from_file(path, 4096, info->unity_version, sizeof(info->unity_version))) return;
+            if (version_from_file(path, 256, info->unity_version, sizeof(info->unity_version))) return;   // header only
         }
     snprintf(path, sizeof(path), "%sUnityPlayer.dll", dir);
     version_from_file(path, 256ull << 20, info->unity_version, sizeof(info->unity_version));

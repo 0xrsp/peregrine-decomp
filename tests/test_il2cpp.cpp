@@ -14,10 +14,6 @@
 
 namespace {
 
-struct MetaW {
-    Vec<u8> b;
-};
-
 void put(Vec<u8>* v, const void* p, u32 n) {
     if (!vec_reserve(v, v->count + n)) return;
     memcpy(v->data + v->count, p, n);

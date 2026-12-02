@@ -2568,6 +2568,39 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   reader ported from ez-pc-bench.
 - 2026-12-02 — The decompile commands' type cache is dropped when a context closes (`api_decomp_reset`): it was keyed by
   the `Analysis` pointer, which a reopened binary reuses, so a second open in one process got the first one's cache.
+- 2026-12-02 — **Speed pass guided by the profiler** (§6.20, numbers in §14), every export byte-identical on 16 system
+  DLLs, with and without `PG_NO_JOBS`:
+  - **Parallel whole-program decompile** (`decomp/par.cpp`, `trace.*`; only `export-pseudo-c` of all functions, images
+    with 64+ x86 functions and one `__security_check_cookie` candidate). A function's output depends on the
+    interprocedural type cache, i.e. on everything decompiled before it, so functions are not simply split over
+    threads: workers decompile ahead of the main thread, each with its own root decompiler, and record a trace of
+    every answer they got from shared state (callee summaries, type-cache texts, inline bodies, funclet outputs) and
+    every write. The main thread is the only writer: in function order it replays the trace against its own state
+    and takes the worker's text when every answer matches (~92 %), else decompiles again fed with the recorded answers
+    up to the first difference (reusing the worker's pre-emit PIR when the difference comes later). Nested type
+    decompilations become memos any thread replays. Cost: ~2.6x the CPU time and ~1.1 GiB peak instead of ~0.4.
+    `pir_copy` lists every PirFunc field (a `static_assert` on its size). `tests/test_decomp_par.cpp` compares the
+    text per function with the sequential run at 2 / 3 / 8 / 16 threads.
+  - **Types-only nested decompiles** (`DF_TYPES_ONLY`, passed by `infer()`): they stop after the element types are
+    settled and recorded (structuring only when an EH funclet is decompiled while printing); the C text was thrown
+    away. Emitter: one live-op list, no quadratic scans (inline candidates, edge copies, web links, slot checks), a
+    printf subset for tokens, scratch tables kept between functions.
+  - **Incremental `pir_optimize`**: each op knows its readers; a change marks the op and its readers, unmarked ops
+    are skipped (they provably find nothing), and kinds whose rules look further than their sources' definitions
+    (LOAD, COND, TRUNC, EQ / NE) are visited every sweep, so the rewrite order and the output are unchanged. Changes
+    made between calls are found by comparing with a snapshot. A new rule that looks two levels deep needs a marking
+    rule or an `always_kind` entry (comments in opt.cpp / pir.h). Reference-counted DCE and use counts, incremental
+    CSE / phi-CSE, divisions folded only when a trigger op exists, SSA scratch from the arena.
+  - **Lifting**: the root's code cache keeps compact instructions (88 B instead of ~1 KB of Zydis structs) handed out
+    by reference with per-instruction register facts; import slots by hash, prototypes by reference
+    (`decomp_proto_ref`) and kept across functions while `DecompOptions.frozen` (commands; never a decompiler that
+    outlives database edits); the decompiler's database type callbacks take one SRW lock; argument names no longer
+    point into a pool that moves (a use-after-free even single-threaded).
+  - **Listing** without printf on the common rows, formatted in 64 KiB pieces on jobs and joined in order (a piece
+    that does not start where the previous one ended is formatted again from there); only when the name callbacks
+    are thread-safe (no workspace hooks) and the image has no bytecode. **Jobs reuse their threads** (`thread_local`
+    state outlives a job; every started job must be waited for). Analysis: cfg gather / split / reorder on jobs,
+    one merge sort for xrefs, incremental switch refs, the final table copy on jobs.
 
 ## 13. Open questions
 
@@ -2581,6 +2614,26 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Profiler-guided speed pass (2026-12-02, profile preset, 16 logical processors, machine shared with other work)
+
+`peregrine-cli bench` over 16 system DLLs (System32 ntdll, kernel32, kernelbase, user32, combase, rpcrt4, ucrtbase,
+msvcrt, crypt32, dxgi, oleaut32, ws2_32, sechost, shell32; SysWOW64 ntdll, kernel32), type libraries next to the exe,
+no signature folder, best of 2 per round, two alternating rounds; ms of wall time, base 7108e55 vs after. Every output
+identical (bench hashes).
+
+| Operation (16 DLLs) | Before | After | Speedup | CPU before → after |
+|---|---|---|---|---|
+| open (load + analysis) | 1 492 / 1 536 | 1 150 / 1 460 | 1.05–1.30x | 2.5–2.7 s → 2.8–3.3 s |
+| export-pseudo-c | 37 416 / 39 064 | 9 894 / 11 556 | 3.4–3.8x | 37–39 s → 96–107 s |
+| export-listing | 4 193 / 4 928 | 278 / 311 | 15–16x | 4.2–4.9 s → 2.7–3.0 s |
+| export-json | 148 / 167 | 119 / 146 | 1.1–1.2x | |
+| all four | 43.2 s / 45.7 s | 11.4 s / 13.5 s | 3.4–3.8x | |
+
+With `PG_NO_JOBS=1` (one thread): export-pseudo-c 29.7 s (1.32x from the single-threaded work alone), listing 1.9 s
+(2.6x). Peak working set of the bench run 0.4 → 1.1 GiB (parallel decompile). Baseline profile of export-pseudo-c
+(where the time went): emitter 33 % (of it 13 % in nested type decompiles), `pir_optimize` 25 %, `pir_lift` 22 %
+(code loads 7 %, summaries 7 %, prototypes 5 %), idioms 9 %, SSA 6 %; 40 % of all time in nested decompiles for types.
 
 ### Run-time imports (2026-12-01, release, shared machine, 3 runs)
 

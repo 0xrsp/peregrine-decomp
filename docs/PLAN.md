@@ -170,7 +170,14 @@ From the two sweeps over deadlock.exe (DESIGN.md §14: gotos 1 540 → 523, `__i
 - **Intrinsics**: `rdrand`, `rdtscp`, `rdpmc`, `lock cmpxchg16b` (`_InterlockedCompareExchange128`), `repe cmps` /
   `scas`, `lsl`.
 - **Speed**: the target is < 50 ms per large function; ntdll sub_1801152C4 (9 162 instructions) takes ~110–150 ms
-  (optimizer sweeps over ~29 k ops, twice because of the re-lift; needs a worklist optimizer), sub_18010F59C 67–88 ms.
+  (optimizer sweeps over ~29 k ops, twice because of the re-lift; the optimizer is incremental since 2026-12-02, not
+  re-measured per function), sub_18010F59C 67–88 ms.
+- **Speed, after the profiler pass** (DESIGN.md §12 / §14, 2026-12-02): the parallel export's main thread spends ~1/3
+  waiting and the rest emitting refed functions and replaying; ideas: PIR snapshots in memos (a failed nested replay
+  skips the PIR stage), claims so two workers don't infer the same callee, the segment heap (CRT heap contention).
+  The single-function `decompile` / GUI path gets no threads yet (nested type decompiles could be speculated the same
+  way). The emitter still copies prototypes through `decomp_proto` (~1 %; `decomp_proto_ref` exists). `open` is
+  1.1–1.5 s for 16 DLLs, the largest share in cfg and discovery.
 
 ## Open questions
 

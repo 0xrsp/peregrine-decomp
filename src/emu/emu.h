@@ -41,6 +41,8 @@ enum EmuOpFlags : u8 {
     EMU_OPF_AGEN = 2,       // memory: address only (lea, nop r/m), never accessed
     EMU_OPF_RIPREL = 4,     // memory: was rip-relative (disp holds the absolute address now)
     EMU_OPF_IMM_SIGNED = 8, // immediate: the encoding was sign-extended
+    EMU_OPF_RMW = 16,       // memory: read and written by the instruction (emu_rd checks write access: a fault is a
+                            // write fault, as on hardware)
 };
 
 struct EmuOp {
@@ -290,6 +292,27 @@ u32 emu_ops_mnemonic_count();                     // mnemonics with at least one
 u32 emu_ops_duplicates(char* buf, u32 cap);
 // ZydisMnemonic of a mnemonic name ("add"), or 0 (ZYDIS_MNEMONIC_INVALID).
 u16 emu_mnemonic_find(const char* name);
+
+// Static facts about one encoded instruction (Zydis-free, for the differential test harness and tools).
+struct EmuMemOpInfo {
+    u8 base, index;         // EmuGpr or EMU_NOREG
+    u8 scale;
+    u8 size;                // bytes accessed
+    u8 seg;                 // EMU_FS / EMU_GS / EMU_NOSEG
+    u8 access;              // EmuAccess bits (0 for address-only operands: lea)
+    u8 riprel, addr32;
+    u8 hidden;              // implicit operand (push / pop stack slot, string op rsi / rdi)
+    i64 disp;
+};
+struct EmuInsnInfo {
+    u16 mnemonic;
+    u8 len;
+    u8 mem_count;
+    bool writes_rip;        // any branch, call, ret, syscall, int
+    u32 flags_tested, flags_modified, flags_undefined;     // RFLAGS bits (Zydis tables)
+    EmuMemOpInfo mem[4];
+};
+bool emu_insn_info(const u8* code, u32 len, u64 va, EmuInsnInfo* out);
 
 // Formats one guest instruction at `va` (Intel syntax) from guest memory; false when unreadable.
 bool emu_format_insn(Emu* e, u64 va, char* buf, u32 cap);

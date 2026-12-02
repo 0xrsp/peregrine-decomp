@@ -104,7 +104,12 @@ inline bool emu_rd(Emu* e, const EmuOp* o, u64* v) {
     switch (o->kind) {
         case EMU_OPK_GPR: *v = e->cpu.gpr[o->reg] & emu_mask(o->size); return true;
         case EMU_OPK_GPR8H: *v = (e->cpu.gpr[o->reg] >> 8) & 0xFF; return true;
-        case EMU_OPK_MEM: return emu_load(e, emu_ea(e, o), o->size, v);
+        case EMU_OPK_MEM:
+            if (o->flags & EMU_OPF_RMW) {
+                *v = 0;
+                return emu_mem_read_rmw(&e->mem, emu_ea(e, o), v, o->size <= 8 ? o->size : 8);
+            }
+            return emu_load(e, emu_ea(e, o), o->size, v);
         case EMU_OPK_IMM: *v = (u64)o->val & emu_mask(o->size); return true;
         case EMU_OPK_SEG: *v = e->cpu.seg[o->reg]; return true;
         default: *v = 0; return true;

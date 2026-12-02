@@ -2,8 +2,10 @@
 //   peregrine-tests                 run all tests (with a short fuzz pass)
 //   peregrine-tests -v              also list every missed / extra function
 //   peregrine-tests --fuzz N [S]    only fuzz: N mutations per fixture, seed S
+//   peregrine-tests --emu-diff N [S] only the emulator differential test: N random states per form, seed S
 //   peregrine-tests <substr>...     only run tests whose name contains one of the substrings
 #include "test.h"
+#include "emu_diff.h"
 #include "core/arena.h"
 #include "core/sort.h"
 #include "core/vec.h"
@@ -102,6 +104,11 @@ int main(int argc, char** argv) {
     x86_init();
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "-v")) g_verbose = true;
+        if (!strcmp(argv[i], "--emu-diff") && i + 1 < argc) {      // differential emulator test, N per form
+            const u32 n = (u32)strtoul(argv[i + 1], nullptr, 10);
+            const u64 seed = i + 2 < argc ? strtoull(argv[i + 2], nullptr, 10) : GetTickCount64();
+            return run_emu_diff(n, seed) ? 1 : 0;
+        }
         if (!strcmp(argv[i], "--fuzz") && i + 1 < argc) {
             const u32 n = (u32)strtoul(argv[i + 1], nullptr, 10);
             const u64 seed = i + 2 < argc ? strtoull(argv[i + 2], nullptr, 10) : GetTickCount64();

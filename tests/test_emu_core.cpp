@@ -2,6 +2,7 @@
 #include "test.h"
 #include "arch/asm.h"
 #include "emu/emu.h"
+#include "emu/func.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -329,4 +330,164 @@ TEST(test_emu_regs, "emu: register table") {
     char dups[256];
     CHECKF(emu_ops_duplicates(dups, sizeof(dups)) == 0, "duplicate handler rows: %s", dups);
     CHECK(emu_ops_has(emu_mnemonic_find("add")) && emu_ops_has(emu_mnemonic_find("cmovnz")));
+}
+
+namespace {
+
+// Hand-built x64 image: .text at 0x1000 (three functions), .data at 0x2000 (IAT slot, a relocated pointer).
+struct FnImage {
+    u8 mem[0x3000];
+    Segment segs[2];
+    Import imp;
+    Rva reloc;
+    Image img;
+    u64 fn_sum5, fn_import, fn_decrypt;
+};
+
+const char* const FN_SUM5 =
+    "lea rax, [rcx + rdx]\n"
+    "add rax, r8\n"
+    "add rax, r9\n"
+    "add rax, qword ptr [rsp + 0x28]\n"
+    "ret\n";
+const char* const FN_IMPORT =
+    "push rbx\n"
+    "sub rsp, 0x20\n"
+    "mov rbx, rcx\n"
+    "call qword ptr [0x140002000]\n"
+    "add eax, 1\n"
+    "mov dword ptr [rbx], eax\n"
+    "add rsp, 0x20\n"
+    "pop rbx\n"
+    "ret\n";
+const char* const FN_DECRYPT =
+    "  test rdx, rdx\n"
+    "  jz done\n"
+    "lp:\n"
+    "  xor byte ptr [rcx], 0x5A\n"
+    "  inc rcx\n"
+    "  dec rdx\n"
+    "  jnz lp\n"
+    "done:\n"
+    "  ret\n";
+
+u32 put(u8* mem, u64 va, const char* text) {
+    AsmOpts o;
+    o.va = va;
+    AsmResult r;
+    if (!asm_assemble(&o, text, mem, 0x400, &r)) {
+        printf("  asm error line %u: %s\n", r.err_line, r.err);
+        return 0;
+    }
+    return r.size;
+}
+
+bool build_fn_image(FnImage* f) {
+    memset(f, 0, sizeof(*f));
+    const u64 base = 0x140000000ull;
+    f->fn_sum5 = base + 0x1000;
+    const u32 n1 = put(f->mem + 0x1000, f->fn_sum5, FN_SUM5);
+    f->fn_import = f->fn_sum5 + n1;
+    const u32 n2 = put(f->mem + 0x1000 + n1, f->fn_import, FN_IMPORT);
+    f->fn_decrypt = f->fn_import + n2;
+    const u32 n3 = put(f->mem + 0x1000 + n1 + n2, f->fn_decrypt, FN_DECRYPT);
+    if (!n1 || !n2 || !n3) return false;
+    const u64 ptr = base + 0x1000;
+    memcpy(f->mem + 0x2008, &ptr, 8);
+    f->segs[0] = { 0x1000, 0x1000, 0, 0, SEG_READ | SEG_EXEC | SEG_CODE, ".text" };
+    f->segs[1] = { 0x2000, 0x1000, 0, 0, SEG_READ | SEG_WRITE | SEG_IDATA, ".data" };
+    f->imp = { 0x2000, "KERNEL32.dll", "GetTickCount", 0, 0, 0, nullptr };
+    f->reloc = 0x2008;
+    Image& img = f->img;
+    img.mem = f->mem;
+    img.mem_size = sizeof(f->mem);
+    img.base = base;
+    img.arch = ARCH_X64;
+    img.format = FMT_PE;
+    img.abi = ABI_WIN64;
+    img.segs = f->segs;
+    img.seg_count = 2;
+    img.imports = &f->imp;
+    img.import_count = 1;
+    img.relocs = &f->reloc;
+    img.reloc_count = 1;
+    img.entry = RVA_NONE;
+    return true;
+}
+
+}  // namespace
+
+TEST(test_emu_func_mode, "emu: function mode") {
+    static FnImage fi;
+    if (!build_fn_image(&fi)) {
+        CHECK(false);
+        return;
+    }
+    Emu e;
+    CHECK(emu_init(&e, nullptr));
+    EmuFunc f;
+    char err[128];
+    CHECKF(emu_func_init(&f, &e, &fi.img, 0, err, sizeof(err)), "%s", err);
+
+    EmuCallArgs a = {};
+    a.argc = 5;
+    for (u32 i = 0; i < 5; ++i) a.args[i] = (u64)(i + 1) * 100;
+    EmuCallResult r;
+    CHECKF(emu_func_call(&f, fi.fn_sum5, &a, &r), "%s: %s", emu_stop_name(r.stop), e.stop.msg);
+    CHECK(r.ret == 1500 && r.insns == 5);
+
+    // unhooked import: stops at the stub; hooked: returns the value
+    const u64 out = emu_func_alloc(&f, 16, EMU_PROT_RW);
+    CHECK(out != 0);
+    a = {};
+    a.argc = 1;
+    a.args[0] = out;
+    a.log_writes = true;
+    CHECK(!emu_func_call(&f, fi.fn_import, &a, &r) && r.stop == EMU_STOP_HOOK && strstr(e.stop.msg, "GetTickCount"));
+    CHECK(emu_func_hook_import(&f, "kernel32!GetTickCount", 41, nullptr, nullptr));
+    CHECK(!emu_func_hook_import(&f, "user32!GetTickCount", 1, nullptr, nullptr));
+    CHECK(emu_func_call(&f, fi.fn_import, &a, &r) && r.ret == 42);
+    u32 v = 0;
+    emu_mem_peek(&e.mem, out, &v, 4);
+    CHECK(v == 42 && f.imports.data[0].calls == 2);
+    CHECK(r.write_count == 1 && r.writes[0].va == out && r.writes[0].size == 4);      // stack writes are left out
+
+    // callback import reading its caller's state
+    CHECK(emu_func_hook_import(&f, "GetTickCount", 0, [](Emu* em, EmuImport*, void*) -> u32 {
+        em->cpu.gpr[EMU_RAX] = em->cpu.gpr[EMU_RBX] & 0xFFFF;       // rbx = the out pointer in the caller
+        return EMU_HOOK_CONTINUE;
+    }, nullptr));
+    CHECK(emu_func_call(&f, fi.fn_import, &a, &r) && r.ret == ((out & 0xFFFF) + 1));
+
+    // string decryption in place
+    const u64 buf = emu_func_alloc(&f, 64, EMU_PROT_RW);
+    const char plain[] = "hello, emulator";
+    u8 enc[sizeof(plain)];
+    for (u32 i = 0; i < sizeof(plain); ++i) enc[i] = (u8)plain[i] ^ 0x5A;
+    emu_mem_poke(&e.mem, buf, enc, sizeof(enc));
+    a = {};
+    a.argc = 2;
+    a.args[0] = buf;
+    a.args[1] = sizeof(plain);
+    CHECK(emu_func_call(&f, fi.fn_decrypt, &a, &r));
+    char got[sizeof(plain)] = {};
+    emu_mem_peek(&e.mem, buf, got, sizeof(got));
+    CHECK(!memcmp(got, plain, sizeof(plain)));
+
+    // code read-only + executable; the pointer in .data is relocated only when mapped elsewhere
+    CHECK(emu_mem_pte(&e.mem, fi.fn_sum5)->prot == EMU_PROT_RX);
+    CHECK(peek64(&e, 0x140002008ull) == 0x140001000ull);
+    emu_func_free(&f);
+    emu_free(&e);
+
+    CHECK(emu_init(&e, nullptr));
+    CHECK(emu_func_init(&f, &e, &fi.img, 0x7000000000ull, err, sizeof(err)));
+    CHECK(peek64(&e, 0x7000002008ull) == 0x7000001000ull);
+    CHECK(emu_func_hook_import(&f, "GetTickCount", 9, nullptr, nullptr));
+    a = {};
+    a.argc = 1;
+    a.args[0] = emu_func_alloc(&f, 16, EMU_PROT_RW);
+    CHECK(emu_func_call(&f, 0x7000000000ull + (fi.fn_import - 0x140000000ull), &a, &r) && r.ret == 10);
+    emu_func_free(&f);
+    emu_free(&e);
 }

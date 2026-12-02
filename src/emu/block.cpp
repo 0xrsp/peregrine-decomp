@@ -80,6 +80,8 @@ bool fill_ops(EmuInsn* in, const ZydisDecodedInstruction* zi, const ZydisDecoded
                 o.kind = EMU_OPK_MEM;
                 if (z.mem.type == ZYDIS_MEMOP_TYPE_VSIB || z.mem.type == ZYDIS_MEMOP_TYPE_MIB) return false;
                 if (z.mem.type == ZYDIS_MEMOP_TYPE_AGEN) o.flags |= EMU_OPF_AGEN;
+                if ((z.actions & ZYDIS_OPERAND_ACTION_MASK_READ) && (z.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
+                    o.flags |= EMU_OPF_RMW;
                 if (zi->address_width == 32) o.flags |= EMU_OPF_ADDR32;
                 i64 disp = z.mem.disp.has_displacement ? z.mem.disp.value : 0;
                 if (z.mem.base == ZYDIS_REGISTER_RIP || z.mem.base == ZYDIS_REGISTER_EIP) {
@@ -287,6 +289,43 @@ const EmuBlock* emu_block_get(Emu* e, u64 va) {
     }
     ++bc->decoded;
     return &bc->blocks.data[id];
+}
+
+bool emu_insn_info(const u8* code, u32 len, u64 va, EmuInsnInfo* out) {
+    memset(out, 0, sizeof(*out));
+    ZydisDecoder dec;
+    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    ZydisDecodedInstruction zi;
+    ZydisDecodedOperand zo[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code, len, &zi, zo))) return false;
+    out->mnemonic = (u16)zi.mnemonic;
+    out->len = zi.length;
+    out->writes_rip = writes_rip(&zi, zo);
+    if (zi.cpu_flags) {
+        out->flags_tested = zi.cpu_flags->tested;
+        out->flags_modified = zi.cpu_flags->modified | zi.cpu_flags->set_0 | zi.cpu_flags->set_1;
+        out->flags_undefined = zi.cpu_flags->undefined;
+    }
+    for (u32 i = 0; i < zi.operand_count && out->mem_count < 4; ++i) {
+        const ZydisDecodedOperand& z = zo[i];
+        if (z.type != ZYDIS_OPERAND_TYPE_MEMORY) continue;
+        EmuMemOpInfo& m = out->mem[out->mem_count++];
+        m.riprel = z.mem.base == ZYDIS_REGISTER_RIP || z.mem.base == ZYDIS_REGISTER_EIP;
+        m.base = m.riprel ? EMU_NOREG : addr_reg(z.mem.base);
+        m.index = addr_reg(z.mem.index);
+        m.scale = z.mem.index != ZYDIS_REGISTER_NONE ? (z.mem.scale ? z.mem.scale : 1) : 0;
+        m.size = (u8)(z.size / 8 > 255 ? 255 : z.size / 8);
+        m.seg = z.mem.segment == ZYDIS_REGISTER_FS ? EMU_FS : z.mem.segment == ZYDIS_REGISTER_GS ? EMU_GS : EMU_NOSEG;
+        if (z.mem.type != ZYDIS_MEMOP_TYPE_AGEN) {
+            if (z.actions & ZYDIS_OPERAND_ACTION_MASK_READ) m.access |= EMU_ACC_READ;
+            if (z.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) m.access |= EMU_ACC_WRITE;
+        }
+        m.addr32 = zi.address_width == 32;
+        m.hidden = z.visibility != ZYDIS_OPERAND_VISIBILITY_EXPLICIT;
+        m.disp = z.mem.disp.has_displacement ? z.mem.disp.value : 0;
+        if (m.riprel) m.disp += (i64)(va + zi.length);
+    }
+    return true;
 }
 
 bool emu_format_insn(Emu* e, u64 va, char* buf, u32 cap) {

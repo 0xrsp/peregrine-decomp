@@ -190,7 +190,7 @@ void tlb_fill(EmuMem* m, u64 pn, EmuPte* e) {
     if (readable(e->prot) && !hook_overlaps(m, lo, hi, EMU_ACC_READ))
         m->tlb_r[pn & (EMU_TLB_SIZE - 1)] = { pn, frame_data(m->pool, e->frame) };
     if ((e->prot & EMU_PROT_W) && !(e->flags & EMU_PTE_CODE) && e->frame && m->pool->refs[e->frame] == 1 &&
-        !hook_overlaps(m, lo, hi, EMU_ACC_WRITE))
+        !hook_overlaps(m, lo, hi, EMU_ACC_READ | EMU_ACC_WRITE))      // RMW reads use this entry too
         m->tlb_w[pn & (EMU_TLB_SIZE - 1)] = { pn, frame_data(m->pool, e->frame) };
 }
 
@@ -479,9 +479,12 @@ bool emu_mem_find_free(const EmuMem* m, u64 lo, u64 hi, u64 size, u64 align, boo
 
 // ---- access ----
 
-bool emu_mem_access_slow(EmuMem* m, u64 va, void* buf_, u32 size, u8 access) {
+bool emu_mem_access_slow(EmuMem* m, u64 va, void* buf_, u32 size, u8 access_) {
     u8* buf = (u8*)buf_;
     if (!size) return true;
+    // RMW: checked and reported as a write, transferred (and hooked) as a read
+    const u8 access = access_ == EMU_ACC_RMW ? EMU_ACC_WRITE : access_;
+    const bool writing = access_ == EMU_ACC_WRITE;
     const u64 end = va + size;
     if (va >= EMU_VA_LIMIT || end > EMU_VA_LIMIT || end < va) return set_fault(m, va, access, EMU_FAULT_NONCANON);
     const u64 p0 = va >> 12, p1 = (end - 1) >> 12;
@@ -496,10 +499,10 @@ bool emu_mem_access_slow(EmuMem* m, u64 va, void* buf_, u32 size, u8 access) {
             return set_fault(m, fva, access, EMU_FAULT_GUARD);
         }
         if (!allowed(e->prot, access)) return set_fault(m, fva, access, EMU_FAULT_PROT);
-        if (access == EMU_ACC_WRITE && (!e->frame || m->pool->refs[e->frame] > 1)) ++need;
+        if (writing && (!e->frame || m->pool->refs[e->frame] > 1)) ++need;
     }
     if (need && m->pool->live + need > m->pool->limit) return set_fault(m, va, access, EMU_FAULT_LIMIT);
-    if (access == EMU_ACC_WRITE && m->hooks.count) call_hooks(m, va, size, access, buf);
+    if (writing && m->hooks.count) call_hooks(m, va, size, access, buf);
     u64 cur = va;
     u32 done = 0;
     EmuPte* last = nullptr;
@@ -507,7 +510,7 @@ bool emu_mem_access_slow(EmuMem* m, u64 va, void* buf_, u32 size, u8 access) {
         EmuPte* e = pte_get(m, pn);
         const u32 off = (u32)(cur & EMU_PAGE_MASK);
         const u32 n = (u32)(EMU_PAGE - off) < size - done ? (u32)(EMU_PAGE - off) : size - done;
-        if (access == EMU_ACC_WRITE) {
+        if (writing) {
             notify_code(m, pn, e);
             if (!make_private(m, pn, e)) return set_fault(m, cur, access, EMU_FAULT_LIMIT);
             memcpy(frame_data(m->pool, e->frame) + off, buf + done, n);
@@ -518,7 +521,7 @@ bool emu_mem_access_slow(EmuMem* m, u64 va, void* buf_, u32 size, u8 access) {
         cur += n;
         last = e;
     }
-    if (access == EMU_ACC_READ && m->hooks.count) call_hooks(m, va, size, access, buf);
+    if (!writing && m->hooks.count) call_hooks(m, va, size, EMU_ACC_READ, buf);
     if (p0 == p1) tlb_fill(m, p0, last);
     return true;
 }

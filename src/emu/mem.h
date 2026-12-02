@@ -32,7 +32,9 @@ enum EmuProt : u8 {
 enum EmuPageState : u8 { EMU_PAGE_FREE, EMU_PAGE_RESERVED, EMU_PAGE_COMMITTED };
 enum EmuMemType : u8 { EMU_MEM_PRIVATE, EMU_MEM_IMAGE, EMU_MEM_MAPPED };
 
-enum EmuAccess : u8 { EMU_ACC_READ = 1, EMU_ACC_WRITE = 2, EMU_ACC_EXEC = 4 };
+// EMU_ACC_RMW: the read of a read-modify-write instruction. Data is read, but the page must be writable and a
+// fault is reported as a write (as the CPU does: `add [m], r` on a read-only page is a write fault).
+enum EmuAccess : u8 { EMU_ACC_READ = 1, EMU_ACC_WRITE = 2, EMU_ACC_RMW = 3, EMU_ACC_EXEC = 4 };
 
 enum EmuMemStatus : u8 {
     EMU_MEM_OK,
@@ -181,6 +183,17 @@ inline bool emu_mem_read(EmuMem* m, u64 va, void* out, u32 size) {
         return true;
     }
     return emu_mem_access_slow(m, va, out, size, EMU_ACC_READ);
+}
+
+// Read for a later write of the same bytes (EMU_ACC_RMW).
+inline bool emu_mem_read_rmw(EmuMem* m, u64 va, void* out, u32 size) {
+    const u64 pn = va >> 12;
+    const EmuTlbEntry* t = &m->tlb_w[pn & (EMU_TLB_SIZE - 1)];
+    if (t->tag == pn && (va & EMU_PAGE_MASK) + size <= EMU_PAGE) {
+        memcpy(out, t->host + (va & EMU_PAGE_MASK), size);
+        return true;
+    }
+    return emu_mem_access_slow(m, va, out, size, EMU_ACC_RMW);
 }
 
 inline bool emu_mem_write(EmuMem* m, u64 va, const void* in, u32 size) {

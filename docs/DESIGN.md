@@ -2077,7 +2077,8 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     while the UI thread waits. Typing on after a finished search filters its hits; an edit rescans behind the old hits.
   - The C toggle (in the settings) searches the C of all functions instead: up to 6 threads (half the processors), each
     with its own `Decompiler` and `DecompTypeCache` (neither is shared between threads), nearest to the cursor first.
-    Only the text, its line addresses and the addresses it names are kept (1 GiB at most), per analysis. After a rename
+    Only the text, a token kind per byte (for the list's colors), its line addresses and the addresses it names are
+    kept (1 GiB at most), per analysis. After a rename
     or comment only the functions that mention it are redone; type edits redo everything.
   - Because each thread infers types on its own, a C line may differ from the one the C listing shows; going to a match
     looks for the same text near the same line, else the statement's address.

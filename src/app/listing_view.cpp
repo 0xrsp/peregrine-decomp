@@ -41,6 +41,8 @@ static ImU32 tok_color(u8 kind) {
     }
 }
 
+u32 listing_tok_color(u8 kind) { return tok_color(kind); }
+
 // Tokens a click / the token cursor can land on (names, registers, numbers, mnemonics, ...).
 static bool tok_selectable(const LsTok& k) {
     return k.kind != LT_ADDR && k.kind != LT_BYTES && k.kind != LT_PATCH && k.kind != LT_PUNCT && k.kind != LT_COMMENT;

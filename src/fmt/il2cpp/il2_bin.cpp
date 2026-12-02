@@ -148,31 +148,41 @@ void cr_layout(u16 ver, u32* idx) {
         if (cr_has(s, ver)) idx[s.field] = n++;
 }
 
-// Scores a CodeRegistration candidate whose codeGenModulesCount slot is at `cgm_count_va` (-1 = implausible).
+// Scores a CodeRegistration candidate whose codeGenModulesCount slot is at `cgm_count_va`: -1 = implausible (a count
+// slot that isn't a count, a pointer outside the image, a non-zero count with a null array), 1 = plausible, 3 = the
+// genericMethodPointers array also matches the generic method table exactly (the strong signal on real games;
+// layouts that differ only by slots that are zero stay ambiguous and keep the metadata's layout version).
 int score_code_reg(const Il2Info* info, const Bin& b, u16 ver, u64 cgm_count_va, u64* start_out) {
     u32 idx[CR_COUNT];
     cr_layout(ver, idx);
+    if (cgm_count_va < (u64)idx[CR_CGM_COUNT] * b.ps) return -1;
     const u64 start = cgm_count_va - (u64)idx[CR_CGM_COUNT] * b.ps;
-    int score = 0;
+    u64 prev_count = 0;
+    bool prev_is_count = false;
     for (const CrSpec& s : k_code_reg) {
         if (!cr_has(s, ver)) continue;
         u64 v;
         if (!rd_ptr(b, start + (u64)idx[s.field] * b.ps, &v)) return -1;
         if (s.is_count ? !count_slot(v) : !ptr_slot(b, v)) return -1;
-        ++score;
+        if (!s.is_count && prev_is_count && prev_count && !v) return -1;
+        prev_is_count = s.is_count;
+        prev_count = v;
     }
-    // genericMethodPointersCount covers every index the generic method table uses
-    u64 gmp_count = 0;
+    *start_out = start;
+    if (!info->generic_method_count) return 1;
+    u64 gmp_count = 0, gmp = 0;
     rd_ptr(b, start + (u64)idx[CR_GMP_COUNT] * b.ps, &gmp_count);
+    rd_ptr(b, start + (u64)idx[CR_GMP] * b.ps, &gmp);
     const u32 es = (ver == 245 || ver >= 271) ? 16 : 12;
     u32 max_index = 0;
     for (u32 i = 0; i < info->generic_method_count && i < 4096; ++i) {
         u32 mi;
-        if (rd_u32(b, info->generic_methods_va + (u64)i * es + 4, &mi) && mi + 1 > max_index) max_index = mi + 1;
+        if (rd_u32(b, info->generic_methods_va + (u64)i * es + 4, &mi) && mi < MAX_COUNT && mi + 1 > max_index) max_index = mi + 1;
     }
-    if (info->generic_method_count && gmp_count < max_index) return -1;
-    *start_out = start;
-    return score;
+    if (gmp_count < max_index) return -1;
+    u64 f0;
+    Rva r;
+    return gmp_count == max_index && rd_ptr(b, gmp, &f0) && exec_va(b, f0, &r) ? 3 : 1;
 }
 
 // Every image's code-gen module: its name string points at the image name. Returns the number found.
@@ -183,7 +193,15 @@ u32 find_modules(Il2Info* info, const Bin& b, u64* mod_va) {
         const char* n = il2_meta_str(&m, m.images[i].name);
         if (n[0]) hm_put(&names, hash64_str(n), i);
     }
-    // Pass 1: NUL-terminated image-name strings in the data segments -> their VAs (string VA -> image index).
+    // Pass 1: image-name strings in the data segments -> their VAs (string VA -> image index). A string can follow
+    // other bytes directly (packed / 4-byte aligned data), so every string end is matched against each name length.
+    u32 lens[64], nlens = 0;
+    for (u32 i = 0; i < m.image_count; ++i) {
+        const u32 l = (u32)strlen(il2_meta_str(&m, m.images[i].name));
+        bool known = l < 3 || l >= 256;
+        for (u32 k = 0; k < nlens && !known; ++k) known = lens[k] == l;
+        if (!known && nlens < ARRAY_COUNT(lens)) lens[nlens++] = l;
+    }
     HashMap str_va = {};
     const Image* img = b.img;
     for (u32 s = 0; s < img->seg_count; ++s) {
@@ -192,17 +210,16 @@ u32 find_modules(Il2Info* info, const Bin& b, u64* mod_va) {
         const u8* p = img->mem + sg.rva;
         const u64 n = sg.vsize;
         if ((u64)sg.rva + n > img->mem_size) continue;
-        u64 start = 0;
-        for (u64 i = 0; i < n; ++i) {
-            if (p[i]) continue;
-            const u64 len = i - start;
-            if (len >= 3 && len < 256) {
+        for (u64 i = 1; i < n; ++i) {
+            if (p[i] || !p[i - 1] || p[i - 1] < 0x20) continue;
+            for (u32 k = 0; k < nlens; ++k) {
+                const u32 len = lens[k];
+                if (len > i) continue;
                 u32 idx;
-                if (hm_get(&names, hash64(p + start, len), &idx) &&
-                    !memcmp(il2_meta_str(&m, m.images[idx].name), p + start, len))
-                    hm_put(&str_va, img->base + sg.rva + start, idx);
+                const u8* q = p + i - len;
+                if (hm_get(&names, hash64(q, len), &idx) && !memcmp(il2_meta_str(&m, m.images[idx].name), q, len))
+                    hm_put(&str_va, img->base + sg.rva + (i - len), idx);
             }
-            start = i + 1;
         }
     }
     hm_free(&names);
@@ -265,11 +282,13 @@ void find_code_reg_modules(Il2Info* info, const Bin& b, const u64* mod_va) {
         return true;
     });
     if (!cgm_count_va) return;
-    static const u16 by_layout[][4] = { { 242, 243, 244, 245 }, { 270, 271, 272, 0 }, { 290, 291, 0, 0 }, { 310, 0, 0, 0 } };
+    // Candidates: the metadata's layout first (kept on ties), then the sub-versions with the same file layout.
+    static const u16 by_layout[][5] = { { 242, 243, 244, 245, 0 }, { 244, 245, 242, 243, 0 }, { 270, 271, 272, 0, 0 },
+                                        { 290, 291, 0, 0, 0 }, { 310, 0, 0, 0, 0 } };
     const u16 base = info->meta.ver;
-    const u32 row = base <= 244 ? 0 : base < 290 ? 1 : base < 310 ? 2 : 3;
+    const u32 row = base == 242 ? 0 : base == 244 ? 1 : base < 290 ? 2 : base < 310 ? 3 : 4;
     int best_score = -1;
-    for (u32 i = 0; i < 4 && by_layout[row][i]; ++i) {
+    for (u32 i = 0; i < 5 && by_layout[row][i]; ++i) {
         const u16 v = by_layout[row][i];
         u64 start;
         const int s = score_code_reg(info, b, v, cgm_count_va, &start);

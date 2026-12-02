@@ -122,10 +122,19 @@ static int il_level(const char* s) {
 static const char* const IL_NAMES[3] = { "lifted", "ssa", "final" };
 
 // Interprocedural type cache for the current analysis generation and database state (rebuilt when either changes).
-// Decompile commands run one at a time per process, so one cache is enough.
+// Decompile commands run one at a time per process, so one cache is enough. The analysis is recognized by its
+// address: ctx_close / ctx_reanalyze drop the cache before freeing it (decomp_cmd_forget), since the next context's
+// analysis often lives at the same address with the same function count.
 static DecompTypeCache* s_types;
 static const Analysis* s_types_an;
 static u32 s_types_funcs, s_types_db_version;
+
+void decomp_cmd_forget(const Analysis* a) {
+    if (!s_types || s_types_an != a) return;
+    decomp_types_free(s_types);
+    s_types = nullptr;
+    s_types_an = nullptr;
+}
 
 static DecompTypeCache* types_cache(CmdCtx* ctx) {
     const u32 dbv = ctx->db ? ctx->db->version : 0;

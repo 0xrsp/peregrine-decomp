@@ -136,6 +136,23 @@ BuResult run_program(const BuProgram& x) {
     return res;
 }
 
+// CPU regression snippets for instructions the real DLLs reached (raw bytes: the assembler may not know them): run
+// from 0x10000 to the first exception, which must be `vector` at `at` (offset into the code).
+constexpr u64 BU_CODE = 0x10000, BU_STACK = 0x30000;
+
+bool bu_snippet(Emu* e, const u8* code, u32 len, u8 vector, u32 at) {
+    if (!emu_init(e, nullptr)) return false;
+    CHECK(emu_mem_map(&e->mem, BU_CODE, 0x1000, EMU_PROT_RX) == EMU_MEM_OK);
+    CHECK(emu_mem_poke(&e->mem, BU_CODE, code, len) == len);
+    CHECK(emu_mem_map(&e->mem, BU_STACK, 0x10000, EMU_PROT_RW) == EMU_MEM_OK);
+    e->cpu.rip = BU_CODE;
+    e->cpu.gpr[EMU_RSP] = BU_STACK + 0x10000 - 0x100;
+    const u8 why = emu_run(e, nullptr);
+    const bool ok = why == EMU_STOP_EXCEPTION && e->stop.exc.vector == vector && e->stop.exc.rip == BU_CODE + at;
+    CHECKF(ok, "stopped: %s (%s)", emu_stop_name(why), e->stop.msg);
+    return ok;
+}
+
 bool host_dlls_present() {
     wchar_t dir[MAX_PATH], path[MAX_PATH + 16];
     if (!GetSystemDirectoryW(dir, MAX_PATH)) return false;
@@ -158,7 +175,19 @@ TEST(test_emu_bringup_programs, "emu: bring-up runs the dummy programs to exit")
     }
 }
 
-TEST(test_emu_bringup_determinism, "emu: bring-up runs are deterministic") {
+// Instructions the bring-up of real programs needed (docs/notes/emu-bringup.md, blocker log).
+TEST(test_emu_bringup_cpu, "emu: bring-up CPU regressions") {
+    Emu e;
+    // rdsspq rax with CET off: a NOP that leaves rax unchanged (ucrtbase longjmp / cmd.exe); incsspq is #UD.
+    static const u8 rdssp[] = { 0x48, 0xC7, 0xC0, 0x05, 0, 0, 0, 0xF3, 0x48, 0x0F, 0x1E, 0xC8, 0xCC };
+    if (bu_snippet(&e, rdssp, sizeof(rdssp), 3, 12)) CHECK(e.cpu.gpr[EMU_RAX] == 5);
+    emu_free(&e);
+    static const u8 incssp[] = { 0xF3, 0x48, 0x0F, 0xAE, 0xE8, 0xCC };
+    bu_snippet(&e, incssp, sizeof(incssp), 6, 0);
+    emu_free(&e);
+}
+
+TEST(test_emu_bringup_determinism,"emu: bring-up runs are deterministic") {
     if (!host_dlls_present()) return;
     const BuProgram& x = s_programs[0];
     const BuResult a = run_program(x), b = run_program(x);

@@ -31,6 +31,28 @@ void mkdirs(WinVfs* v) {
     for (const wchar_t* d : dirs) win_vfs_mkdir(v, d);
 }
 
+// The sample's language resources: a program's strings often live in `<its folder>\<lang>\<name>.mui` (every System32
+// tool: without them hostname / cmd print "message not found"). When the host file has one for the guest UI language
+// (en-US, plus the neutral "en"), it is exposed read-only next to the guest image path, as if shipped with the sample.
+void add_sample_mui(WinProcess* p, const wchar_t* host) {
+    const wchar_t* hname = wcsrchr(host, '\\');
+    const wchar_t* hname2 = wcsrchr(host, '/');
+    if (hname2 > hname) hname = hname2;
+    const wchar_t* gname = wcsrchr(p->sys->image_path, '\\');
+    if (!hname || !gname) return;
+    static const wchar_t* const langs[] = { L"en-US", L"en" };
+    for (const wchar_t* lang : langs) {
+        wchar_t hp[600], gp[600];
+        if (_snwprintf_s(hp, ARRAY_COUNT(hp), _TRUNCATE, L"%.*s\\%s\\%s.mui", (int)(hname - host), host, lang, hname + 1) < 0 ||
+            _snwprintf_s(gp, ARRAY_COUNT(gp), _TRUNCATE, L"%.*s\\%s\\%s.mui", (int)(gname - p->sys->image_path),
+                         p->sys->image_path, lang, gname + 1) < 0)
+            continue;
+        const DWORD a = GetFileAttributesW(hp);
+        if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        win_vfs_add_host_file(p->vfs, gp, hp);
+    }
+}
+
 // Bring-up setup hooks (boot.h): the environment before the process parameters are written, then the std handles.
 bool setup_sys(WinProcess* p, char* err, u32 err_cap) {
     const WinBoot* b = p->boot;
@@ -47,9 +69,12 @@ bool setup_sys(WinProcess* p, char* err, u32 err_cap) {
     cfg.stdin_data = b->opts.stdin_data;
     cfg.stdin_size = b->opts.stdin_size;
     cfg.console_mode = b->opts.console_mode;
-    if (win_sys_init(p, &cfg)) return true;
-    snprintf(err, err_cap, "out of memory (VFS / registry)");
-    return false;
+    if (!win_sys_init(p, &cfg)) {
+        snprintf(err, err_cap, "out of memory (VFS / registry)");
+        return false;
+    }
+    if (b->opts.image_host) add_sample_mui(p, b->opts.image_host);
+    return true;
 }
 
 bool setup_console(WinProcess* p, char* err, u32 err_cap) {

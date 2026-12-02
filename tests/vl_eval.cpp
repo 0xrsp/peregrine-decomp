@@ -23,7 +23,8 @@ namespace {
 
 // ---- values ----
 
-enum VeKind : u8 { VK_VOID, VK_INT, VK_F32, VK_F64, VK_REF, VK_ADDR, VK_FUNC /* wasm funcref: i = function index */ };
+enum VeKind : u8 { VK_VOID, VK_INT, VK_F32, VK_F64, VK_REF, VK_ADDR, VK_FUNC /* wasm funcref: i = function index */,
+                   VK_V128 /* wasm v128: bytes in v */ };
 enum VeAddrKind : u8 { VA_CELL, VA_ELEM };
 
 struct VeVal {
@@ -34,6 +35,7 @@ struct VeVal {
     i64 i;                          // VK_INT value (sign- / zero-extended to 64 by bits), VK_REF object id (0 = null),
                                     // VK_ADDR cell id or (array << 32 | index)
     f64 d;                          // VK_F32 / VK_F64
+    u8 v[16];                       // VK_V128
 };
 
 VeVal vint(i64 v, u8 bits, bool uns = false) {
@@ -62,7 +64,7 @@ VeVal vref(u32 obj) {
 
 // ---- types (parsed from DTK_TYPE text) ----
 
-enum VeTyKind : u8 { TY_VOID, TY_INT, TY_F32, TY_F64, TY_REF, TY_PTR, TY_STRUCT };
+enum VeTyKind : u8 { TY_VOID, TY_INT, TY_F32, TY_F64, TY_REF, TY_PTR, TY_STRUCT, TY_V128 };
 
 struct VeType {
     u8 k;
@@ -77,6 +79,7 @@ struct VeType {
 struct VeField {
     char name[48];
     u32 off, type;
+    u32 count;                      // `T name[count]`, 0 = not an array
 };
 struct VeStruct {
     char name[48];
@@ -204,6 +207,7 @@ struct VeCtx {
 };
 
 const u64 STEP_LIMIT = 50000000;
+bool g_ve_trace;                    // PG_VE_TRACE set: assignments are printed (debugging a wrong case)
 
 bool abortf(VeCtx* X, const char* fmt, ...) {
     if (X->unsup[0]) return false;
@@ -249,7 +253,7 @@ const VePrim PRIMS[] = {
     { "long", TY_INT, 32, 0 }, { "unsigned long", TY_INT, 32, 1 }, { "_DWORD", TY_INT, 32, 1 },
     { "__int64", TY_INT, 64, 0 }, { "long long", TY_INT, 64, 0 }, { "unsigned __int64", TY_INT, 64, 1 },
     { "unsigned long long", TY_INT, 64, 1 }, { "_QWORD", TY_INT, 64, 1 }, { "intptr_t", TY_INT, 64, 0 },
-    { "uintptr_t", TY_INT, 64, 1 }, { "float", TY_F32, 32, 0 }, { "double", TY_F64, 64, 0 },
+    { "uintptr_t", TY_INT, 64, 1 }, { "float", TY_F32, 32, 0 }, { "double", TY_F64, 64, 0 }, { "v128_t", TY_V128, 128, 0 },
 };
 
 u32 type_parse(VeCtx* X, const char* text);
@@ -299,13 +303,15 @@ u32 type_parse(VeCtx* X, const char* text) {
             if (!strcmp(X->structs.data[i].name, p + 7)) {
                 t.k = TY_STRUCT;
                 t.strct = i;
-                u32 sz = 0;
+                u32 sz = 0, align = 1;                          // C layout: padded to the widest member's alignment
                 for (u32 f = 0; f < X->structs.data[i].fields.count; ++f) {
                     const VeField& fl = X->structs.data[i].fields.data[f];
-                    const u32 e = fl.off + type_size(X, fl.type);
+                    const u32 fs = type_size(X, fl.type);
+                    const u32 e = fl.off + fs * (fl.count ? fl.count : 1);
                     if (e > sz) sz = e;
+                    if (fs > align && fs <= 8) align = fs;
                 }
-                t.size = sz;
+                t.size = (sz + align - 1) / align * align;
                 return type_add(X, t);
             }
     }
@@ -1183,14 +1189,20 @@ void parse_struct(VeParser* P) {
         const u32 ty = parse_type(P);
         const VeTok* f = pk(P);
         ++P->pos;
-        u32 arr = 1;
+        u32 arr = 0;
         if (at(P, "[")) { arr = (u32)strtoul(pk(P, 1)->text, nullptr, 0); P->pos += 3; }
-        (void)arr;
-        VeField* fl = vec_push(&X->structs.data[X->structs.count - 1].fields);
+        Vec<VeField>* fields = &X->structs.data[X->structs.count - 1].fields;
+        u32 next = 0;                                           // members follow each other (padding has its own names)
+        if (fields->count) {
+            const VeField& pv = fields->data[fields->count - 1];
+            next = pv.off + type_size(X, pv.type) * (pv.count ? pv.count : 1);
+        }
+        VeField* fl = vec_push(fields);
         if (fl) {
             snprintf(fl->name, sizeof(fl->name), "%s", f->text);
             fl->type = ty;
-            fl->off = !strncmp(f->text, "field_", 6) ? (u32)strtoul(f->text + 6, nullptr, 16) : 0;
+            fl->count = arr;
+            fl->off = !strncmp(f->text, "field_", 6) ? (u32)strtoul(f->text + 6, nullptr, 16) : next;
         }
         expect(P, ";");
     }
@@ -1410,6 +1422,14 @@ u32 global_type(VeCtx* X, u32 tok) {
     return 0;
 }
 
+// `var_<hex>` exactly: a frame slot at that offset (`var_8_2` is another variable the decompiler split off it).
+bool frame_slot(const char* name) {
+    if (strncmp(name, "var_", 4) || !name[4]) return false;
+    for (const char* p = name + 4; *p; ++p)
+        if (!isxdigit((u8)*p)) return false;
+    return true;
+}
+
 // wasm locals that live in linear memory: arrays, structs and scalars whose address is taken.
 bool local_in_memory(VeCtx* X, const VeLocal& lc) {
     // (var_<offset> names are frame slots: all of them, since one slot's address reaches the others)
@@ -1417,7 +1437,7 @@ bool local_in_memory(VeCtx* X, const VeLocal& lc) {
         const u8 k = X->types.data[lc.type].k;                   // a pointer cast of it) lives in memory; objects stay cells
         return X->mem && lc.addressed && lc.type && (k == TY_INT || k == TY_F32 || k == TY_F64) && !X->types.data[lc.type].elem;
     }
-    return X->isa == ISA_WASM && (lc.arr || X->types.data[lc.type].k == TY_STRUCT || lc.addressed || !strncmp(lc.name, "var_", 4));
+    return X->isa == ISA_WASM && (lc.arr || X->types.data[lc.type].k == TY_STRUCT || lc.addressed || frame_slot(lc.name));
 }
 
 VeVal mem_load(VeCtx* X, i64 addr, u32 t) {
@@ -1425,6 +1445,13 @@ VeVal mem_load(VeCtx* X, i64 addr, u32 t) {
     if (ty.k == TY_STRUCT) {                                     // a struct "value" is its address (members are read from it)
         VeVal r = vint(addr, 32, true);
         r.ptr = t;
+        return r;
+    }
+    if (ty.k == TY_V128) {
+        if (!mem_ok(X, addr, 16)) { throw_new(X, "out of bounds memory access"); return {}; }
+        VeVal r = {};
+        r.k = VK_V128;
+        memcpy(r.v, X->mem + addr, 16);
         return r;
     }
     const u32 size = ty.size ? ty.size : 4;
@@ -1442,6 +1469,12 @@ void mem_store(VeCtx* X, i64 addr, u32 t, VeVal v) {
     if (ty.k == TY_STRUCT) {                                     // struct assignment: copy the bytes from the source's address
         if (v.k != VK_INT || !mem_ok(X, addr, ty.size) || !mem_ok(X, v.i, ty.size)) { abortf(X, "struct copy"); return; }
         memmove(X->mem + addr, X->mem + v.i, ty.size);
+        return;
+    }
+    if (ty.k == TY_V128) {
+        if (v.k != VK_V128) { abortf(X, "store of a non-vector into a v128"); return; }
+        if (!mem_ok(X, addr, 16)) { throw_new(X, "out of bounds memory access"); return; }
+        memcpy(X->mem + addr, v.v, 16);
         return;
     }
     const u32 size = ty.size ? ty.size : 4;
@@ -2698,7 +2731,187 @@ bool builtin_net(VeCtx* X, const VeArgs& c, VeVal* r) {
     return false;
 }
 
+// ---- wasm SIMD (v128) intrinsics: `<shape>.<op>(...)` as the wasm front end prints them ----
+
+u64 lane_get(const VeVal& v, u32 w, u32 k) { u64 x = 0; memcpy(&x, v.v + k * w, w); return x; }
+void lane_set(VeVal* v, u32 w, u32 k, u64 x) { memcpy(v->v + k * w, &x, w); }
+i64 lane_sext(u64 x, u32 w) { return w == 8 ? (i64)x : (i64)(x << (64 - 8 * w)) >> (64 - 8 * w); }
+
+bool simd(VeCtx* X, const char* nm, const VeArgs& c, VeVal* r) {
+    static const struct { const char* p; u8 w; bool f; } SHAPES[] = {
+        { "i8x16.", 1, false }, { "i16x8.", 2, false }, { "i32x4.", 4, false }, { "i64x2.", 8, false },
+        { "f32x4.", 4, true }, { "f64x2.", 8, true }, { "v128.", 1, false },
+    };
+    u32 w = 0;
+    bool fl = false;
+    const char* o = nullptr;
+    for (const auto& s : SHAPES)
+        if (!strncmp(nm, s.p, strlen(s.p))) { w = s.w; fl = s.f; o = nm + strlen(s.p); break; }
+    if (!o) return false;
+    const u32 n = 16 / w;
+    VeVal z = {};
+    z.k = VK_V128;
+    auto vec = [&](u32 i) -> const VeVal* { return i < c.n && c.a[i].k == VK_V128 ? &c.a[i] : nullptr; };
+    auto is = [&](const char* s) { return !strcmp(o, s); };
+    auto starts = [&](const char* s) { return !strncmp(o, s, strlen(s)); };
+    *r = z;
+    if (is("const") && c.n == 2) { memcpy(r->v, &c.a[0].i, 8); memcpy(r->v + 8, &c.a[1].i, 8); return true; }
+    if (starts("load") && c.n >= 1 && !strstr(o, "_lane") && !strstr(o, "_splat") && !strstr(o, "_zero") && o[4] == 0) {
+        *r = mem_load(X, c.a[0].i, type_parse(X, "v128_t"));
+        return true;
+    }
+    // load32_zero / load64_zero, load8_splat .. load64_splat, load8x8_s .. load32x2_u
+    if (starts("load") && c.n >= 1 && !strstr(o, "_lane")) {
+        u32 bytes = 0, lw = 0;
+        bool zero = false, splat = false, ext = false, sg = false;
+        if (!strcmp(o, "load32_zero")) { bytes = 4; zero = true; }
+        else if (!strcmp(o, "load64_zero")) { bytes = 8; zero = true; }
+        else if (strstr(o, "_splat")) { bytes = (u32)atoi(o + 4) / 8; splat = true; }
+        else if (strchr(o, 'x')) { lw = (u32)atoi(o + 4) / 8; bytes = 8; ext = true; sg = o[strlen(o) - 1] == 's'; }
+        if (!bytes || !mem_ok(X, c.a[0].i, bytes)) { if (bytes) throw_new(X, "out of bounds memory access"); return bytes != 0; }
+        u8 m[8] = {};
+        memcpy(m, X->mem + c.a[0].i, bytes);
+        if (zero) memcpy(r->v, m, bytes);
+        else if (splat) for (u32 k = 0; k < 16 / bytes; ++k) memcpy(r->v + k * bytes, m, bytes);
+        else if (ext && lw) {
+            for (u32 k = 0; k < 8 / lw; ++k) {
+                u64 x = 0;
+                memcpy(&x, m + k * lw, lw);
+                lane_set(r, lw * 2, k, sg ? (u64)lane_sext(x, lw) : x);
+            }
+        }
+        return true;
+    }
+    if (is("store") && c.n >= 2) { mem_store(X, c.a[0].i, type_parse(X, "v128_t"), c.a[1]); *r = {}; return true; }
+    if (is("shuffle") && vec(0) && vec(1) && c.n == 4) {
+        u8 idx[16];
+        memcpy(idx, &c.a[2].i, 8);
+        memcpy(idx + 8, &c.a[3].i, 8);
+        for (u32 k = 0; k < 16; ++k) r->v[k] = idx[k] < 16 ? c.a[0].v[idx[k]] : idx[k] < 32 ? c.a[1].v[idx[k] - 16] : 0;
+        return true;
+    }
+    if (is("splat") && c.n == 1) {
+        u64 x = (u64)c.a[0].i;
+        if (fl && w == 4) { const f32 f = (f32)fval(c.a[0]); memcpy(&x, &f, 4); }
+        if (fl && w == 8) { const f64 d = fval(c.a[0]); memcpy(&x, &d, 8); }
+        for (u32 k = 0; k < n; ++k) lane_set(r, w, k, x);
+        return true;
+    }
+    if (starts("extract_lane") && vec(0) && c.n == 2) {
+        const u32 k = (u32)c.a[1].i % n;
+        const u64 x = lane_get(c.a[0], w, k);
+        if (fl) { if (w == 4) { f32 f; memcpy(&f, &x, 4); *r = vfloat(f, true); } else { f64 d; memcpy(&d, &x, 8); *r = vfloat(d, false); } }
+        else if (w >= 4) *r = vint((i64)x, (u8)(w * 8));
+        else *r = vint(strstr(o, "_s") ? lane_sext(x, w) : (i64)x, 32);      // i8 / i16 lanes extend to i32
+        return true;
+    }
+    if (starts("replace_lane") && vec(0) && c.n == 3) {
+        *r = c.a[0];
+        u64 x = (u64)c.a[2].i;
+        if (fl && w == 4) { const f32 f = (f32)fval(c.a[2]); memcpy(&x, &f, 4); }
+        if (fl && w == 8) { const f64 d = fval(c.a[2]); memcpy(&x, &d, 8); }
+        lane_set(r, w, (u32)c.a[1].i % n, x);
+        return true;
+    }
+    if (starts("extend_low") || starts("extend_high")) {     // i32x4.extend_low_i16x8_u: half the source lanes widened
+        if (!vec(0)) return false;
+        const u32 sw = w / 2;
+        const bool hi = starts("extend_high"), sg = o[strlen(o) - 1] == 's';
+        for (u32 k = 0; k < n; ++k) {
+            const u64 x = lane_get(c.a[0], sw, k + (hi ? n : 0));
+            lane_set(r, w, k, sg ? (u64)lane_sext(x, sw) : x);
+        }
+        return true;
+    }
+    if ((is("any_true") || is("all_true") || is("bitmask")) && vec(0)) {
+        u32 any = 0, all = 1, mask = 0;
+        for (u32 k = 0; k < n; ++k) {
+            const u64 x = lane_get(c.a[0], w, k);
+            any |= x != 0;
+            all &= x != 0;
+            if (lane_sext(x, w) < 0) mask |= 1u << k;
+        }
+        *r = vint(is("any_true") ? any : is("all_true") ? all : mask, 32);
+        return true;
+    }
+    if ((is("not") || is("abs") || is("neg")) && vec(0)) {
+        for (u32 k = 0; k < n; ++k) {
+            const u64 x = lane_get(c.a[0], w, k);
+            if (is("not")) lane_set(r, w, k, ~x);
+            else if (fl) lane_set(r, w, k, is("neg") ? x ^ (1ull << (8 * w - 1)) : x & ~(1ull << (8 * w - 1)));
+            else { const i64 s = lane_sext(x, w); lane_set(r, w, k, (u64)(is("neg") ? -s : s < 0 ? -s : s)); }
+        }
+        return true;
+    }
+    if ((is("shl") || is("shr_u") || is("shr_s")) && vec(0) && c.n == 2) {
+        const u32 sh = (u32)c.a[1].i & (8 * w - 1);
+        for (u32 k = 0; k < n; ++k) {
+            const u64 x = lane_get(c.a[0], w, k);
+            const u64 m = w == 8 ? ~0ull : (1ull << (8 * w)) - 1;
+            lane_set(r, w, k, is("shl") ? x << sh : is("shr_u") ? (x & m) >> sh : (u64)(lane_sext(x, w) >> sh));
+        }
+        return true;
+    }
+    if (vec(0) && vec(1) && c.n == 2) {
+        for (u32 k = 0; k < n; ++k) {
+            const u64 x = lane_get(c.a[0], w, k), y = lane_get(c.a[1], w, k);
+            const i64 sx = lane_sext(x, w), sy = lane_sext(y, w);
+            const u64 m = w == 8 ? ~0ull : (1ull << (8 * w)) - 1;
+            const u64 ux = x & m, uy = y & m;
+            u64 v;
+            if (fl) {
+                f64 a, b;
+                if (w == 4) { f32 fa, fb; memcpy(&fa, &x, 4); memcpy(&fb, &y, 4); a = fa; b = fb; }
+                else { memcpy(&a, &x, 8); memcpy(&b, &y, 8); }
+                f64 q;
+                bool cmp = false, cr = false;
+                if (is("add")) q = a + b;
+                else if (is("sub")) q = a - b;
+                else if (is("mul")) q = a * b;
+                else if (is("div")) q = a / b;
+                else if (is("min")) q = a != a || b != b ? NAN : a < b ? a : b;
+                else if (is("max")) q = a != a || b != b ? NAN : a > b ? a : b;
+                else if (is("eq")) { cmp = true; cr = a == b; q = 0; }
+                else if (is("ne")) { cmp = true; cr = a != b; q = 0; }
+                else if (is("lt")) { cmp = true; cr = a < b; q = 0; }
+                else if (is("le")) { cmp = true; cr = a <= b; q = 0; }
+                else if (is("gt")) { cmp = true; cr = a > b; q = 0; }
+                else if (is("ge")) { cmp = true; cr = a >= b; q = 0; }
+                else { abortf(X, "simd %s", nm); return true; }
+                if (cmp) v = cr ? ~0ull : 0;
+                else if (w == 4) { const f32 f = (f32)q; u32 b4; memcpy(&b4, &f, 4); v = b4; }
+                else memcpy(&v, &q, 8);
+            } else if (is("add")) v = x + y;
+            else if (is("sub")) v = x - y;
+            else if (is("mul")) v = x * y;
+            else if (is("and")) v = x & y;
+            else if (is("or")) v = x | y;
+            else if (is("xor")) v = x ^ y;
+            else if (is("andnot")) v = x & ~y;
+            else if (is("eq")) v = ux == uy ? ~0ull : 0;
+            else if (is("ne")) v = ux != uy ? ~0ull : 0;
+            else if (is("lt_s")) v = sx < sy ? ~0ull : 0;
+            else if (is("lt_u")) v = ux < uy ? ~0ull : 0;
+            else if (is("gt_s")) v = sx > sy ? ~0ull : 0;
+            else if (is("gt_u")) v = ux > uy ? ~0ull : 0;
+            else if (is("le_s")) v = sx <= sy ? ~0ull : 0;
+            else if (is("le_u")) v = ux <= uy ? ~0ull : 0;
+            else if (is("ge_s")) v = sx >= sy ? ~0ull : 0;
+            else if (is("ge_u")) v = ux >= uy ? ~0ull : 0;
+            else if (is("min_s")) v = sx < sy ? x : y;
+            else if (is("min_u")) v = ux < uy ? x : y;
+            else if (is("max_s")) v = sx > sy ? x : y;
+            else if (is("max_u")) v = ux > uy ? x : y;
+            else { abortf(X, "simd %s", nm); return true; }
+            lane_set(r, w, k, v);
+        }
+        return true;
+    }
+    return false;
+}
+
 bool builtin(VeCtx* X, const VeArgs& c, VeVal* r) {
+    if (simd(X, c.name, c, r)) return true;
     const char* nm = c.name;
     const char* ow = short_name(c.owner);
     *r = {};
@@ -3510,6 +3723,12 @@ VeVal eval(VeCtx* X, u32 n) {
             }
             store(X, lv, v);
             CHK(X);
+            if (g_ve_trace) {                                     // PG_VE_TRACE=1: every assignment
+                const VeVal r = load(X, lv);
+                const VeNode ln = N(X, e.a);
+                printf("    [%s] %s = %lld / %g\n", X->l->a.funcs[X->fr->fn->func].name ? X->l->a.funcs[X->fr->fn->func].name : "?",
+                       ln.kind == E_VAR ? X->fr->fn->locals.data[ln.num].name : "(lvalue)", (long long)r.i, r.d);
+            }
             return load(X, lv);
         }
         case E_PREINC: case E_POSTINC: {
@@ -3855,7 +4074,7 @@ VeVal call_func(VeCtx* X, u32 f, const VeVal* args, u32 nargs, bool* ok) {
     u32 frame = 0;
     for (u32 i = 0; i < fn->locals.count; ++i) {
         const VeLocal& lc = fn->locals.data[i];
-        if (local_in_memory(X, lc) && !strncmp(lc.name, "var_", 4)) {
+        if (local_in_memory(X, lc) && frame_slot(lc.name)) {
             const u32 off = (u32)strtoul(lc.name + 4, nullptr, 16);
             if (off > frame) frame = off;
         }
@@ -3873,8 +4092,9 @@ VeVal call_func(VeCtx* X, u32 f, const VeVal* args, u32 nargs, bool* ok) {
         VeVal z = !lc.type ? vint(0, 0) : t.k == TY_F32 || t.k == TY_F64 ? vfloat(0, t.k == TY_F32) : t.k == TY_REF ? vref(0)
                   : vint(0, t.bits ? t.bits : 32, t.uns);
         if (X->isa == ISA_CIL && i >= nargs) z = default_of(X, lc.type);         // structs: a zeroed object
+        if (t.k == TY_V128) { z = {}; z.k = VK_V128; }
         VeVal v = i < nargs ? convert(X, args[i], lc.type) : z;
-        if (local_in_memory(X, lc) && !strncmp(lc.name, "var_", 4) && frame) {
+        if (local_in_memory(X, lc) && frame_slot(lc.name) && frame) {
             const u32 at_ = frame_base - (u32)strtoul(lc.name + 4, nullptr, 16);
             if (i < nargs) mem_store(X, at_, lc.type, v);
             VeVal a = vint(at_, 32, true);
@@ -4114,6 +4334,8 @@ VeStats ve_run_truth_on(const char* label, VlLoaded* l, const char* truth_path) 
     VeCtx* X = (VeCtx*)calloc(1, sizeof(VeCtx));
     if (!X) { free(text); return st; }
     X->l = l;
+    g_ve_trace = getenv("PG_VE_TRACE") != nullptr;
+    const char* only = getenv("PG_VE_ONLY");             // debugging: only the cases of this function
     X->m = l->p.img.vm;
     X->isa = X->m ? X->m->isa : (u8)ISA_X64;
     bool core = false;                                            // .NET Core / 5+ reference assemblies win over mscorlib
@@ -4141,6 +4363,7 @@ VeStats ve_run_truth_on(const char* label, VlLoaded* l, const char* truth_path) 
         *bar1 = 0;
         *bar2 = 0;
         const char* fname = line;
+        if (only && strcmp(only, fname)) continue;
         char shown_args[512];
         snprintf(shown_args, sizeof(shown_args), "%s", bar1 + 1);
         char* args = bar1 + 1;

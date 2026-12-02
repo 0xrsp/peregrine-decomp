@@ -1,0 +1,314 @@
+// ReadyToRun import cells: the ImportSections of the R2R header (READYTORUN_IMPORT_SECTION: cell range, flags, type,
+// entry size, signature table; runtime readytorun.h) name every cell after its fixup signature (ReadyToRunFixupKind):
+// method / virtual entries and P/Invoke targets by their MethodDef / MemberRef, type and field handles by their
+// tokens, string handles by the literal, helpers by READYTORUN_HELPER_*. crossgen2 code calls every method and helper
+// through such a cell (`call [rip+cell]`), so the names turn those calls into named calls (clr_load adds the cells as
+// import symbols). Signatures use ECMA-335 compressed integers and type signatures; every read is bounds-checked and a
+// cell whose signature does not decode keeps a generic name.
+#include "fmt/dotnet/cli_module.h"
+#include "fmt/dotnet/cli_sig.h"
+#include "core/arena.h"
+#include <stdio.h>
+#include <string.h>
+
+namespace {
+
+constexpr u32 R2R_MAX_CELLS = 1u << 20;
+
+const u8* r2_at(const Image* img, Rva rva, u32 n) {
+    return rva < img->mem_size && n <= img->mem_size - rva ? img->mem + rva : nullptr;
+}
+
+u32 r2_rd32(const u8* p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
+
+// READYTORUN_HELPER_* names (those the compiler emits cells for), null when unknown.
+const char* helper_name(u32 id) {
+    switch (id) {
+        case 0x01: return "Module";
+        case 0x02: return "GSCookie";
+        case 0x03: return "IndirectTrapThreads";
+        case 0x08: return "DelayLoad_MethodCall";
+        case 0x10: return "DelayLoad_Helper";
+        case 0x11: return "DelayLoad_Helper_Obj";
+        case 0x12: return "DelayLoad_Helper_ObjObj";
+        case 0x20: return "Throw";
+        case 0x21: return "Rethrow";
+        case 0x22: return "Overflow";
+        case 0x23: return "RngChkFail";
+        case 0x24: return "FailFast";
+        case 0x25: return "ThrowNullRef";
+        case 0x26: return "ThrowDivZero";
+        case 0x30: return "WriteBarrier";
+        case 0x31: return "CheckedWriteBarrier";
+        case 0x32: return "ByRefWriteBarrier";
+        case 0x38: return "Stelem_Ref";
+        case 0x39: return "Ldelema_Ref";
+        case 0x40: return "MemSet";
+        case 0x41: return "MemCpy";
+        case 0x42: return "PInvokeBegin";
+        case 0x43: return "PInvokeEnd";
+        case 0x44: return "GCPoll";
+        case 0x45: return "ReversePInvokeEnter";
+        case 0x46: return "ReversePInvokeExit";
+        case 0x50: return "GetRuntimeTypeHandle";
+        case 0x51: return "GetRuntimeMethodHandle";
+        case 0x52: return "GetRuntimeFieldHandle";
+        case 0x58: return "Box";
+        case 0x59: return "Box_Nullable";
+        case 0x5A: return "Unbox";
+        case 0x5B: return "Unbox_Nullable";
+        case 0x5C: return "NewMultiDimArr";
+        case 0x60: return "NewObject";
+        case 0x61: return "NewArray";
+        case 0x62: return "CheckCastAny";
+        case 0x63: return "CheckInstanceAny";
+        default: return nullptr;
+    }
+}
+
+// Fixup kinds by value 0x10 .. 0x36 (ReadyToRunFixupKind), for cells whose payload is not named further.
+const char* const KIND_NAMES[] = {
+    "TypeHandle", "MethodHandle", "FieldHandle", "MethodEntry", "MethodEntry_DefToken", "MethodEntry_RefToken",
+    "VirtualEntry", "VirtualEntry_DefToken", "VirtualEntry_RefToken", "VirtualEntry_Slot", "Helper", "StringHandle",
+    "NewObject", "NewArray", "IsInstanceOf", "ChkCast", "FieldAddress", "CctorTrigger", "StaticBaseNonGC",
+    "StaticBaseGC", "ThreadStaticBaseNonGC", "ThreadStaticBaseGC", "FieldBaseOffset", "FieldOffset", "TypeDictionary",
+    "MethodDictionary", "Check_TypeLayout", "Check_FieldOffset", "DelegateCtor", "DeclaringTypeHandle",
+    "IndirectPInvokeTarget", "PInvokeTarget", "Check_InstructionSetSupport", "Verify_FieldOffset", "Verify_TypeLayout",
+    "Check_VirtualFunctionOverride", "Verify_VirtualFunctionOverride", "Check_IL_Body", "Verify_IL_Body",
+};
+
+// Type name without the resolution scope ("System.String", "Peregrine.Hello.Person"); TypeSpecs as signatures.
+void type_name(CliOut* o, const CliMeta* md, u32 tok) {
+    const u8 t = cli_tok_table(tok);
+    if ((t == CLT_TYPEDEF || t == CLT_TYPEREF) && cli_tok_valid(md, tok)) cli_type_fullname(o, md, tok);
+    else if (cli_tok_valid(md, tok)) cli_type_tok(o, md, tok, nullptr);
+    else cli_putf(o, "token_%08X", tok);
+}
+
+// "Owner::Name" of a MethodDef / Field / MemberRef token.
+void member_name(CliOut* o, const CliModule* c, u32 tok) {
+    const CliMeta* md = &c->meta;
+    if (!cli_tok_valid(md, tok)) { cli_putf(o, "token_%08X", tok); return; }
+    const u32 rid = cli_tok_rid(tok);
+    switch (cli_tok_table(tok)) {
+        case CLT_METHODDEF:
+            if (const u32 t = c->method_type[rid - 1]) { type_name(o, md, cli_tok(CLT_TYPEDEF, t)); cli_put(o, "::"); }
+            cli_put(o, cli_string(md, cli_cell(md, CLT_METHODDEF, rid, 3)));
+            break;
+        case CLT_FIELD:
+            if (const u32 t = c->field_type[rid - 1]) { type_name(o, md, cli_tok(CLT_TYPEDEF, t)); cli_put(o, "::"); }
+            cli_put(o, cli_string(md, cli_cell(md, CLT_FIELD, rid, 1)));
+            break;
+        case CLT_MEMBERREF: {
+            const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(md, CLT_MEMBERREF, rid, 0));
+            if (cli_tok_table(parent) == CLT_METHODDEF) { member_name(o, c, parent); break; }   // vararg call site
+            if (parent && cli_tok_table(parent) != CLT_MODULEREF) { type_name(o, md, parent); cli_put(o, "::"); }
+            cli_put(o, cli_string(md, cli_cell(md, CLT_MEMBERREF, rid, 1)));
+            break;
+        }
+        default: cli_putf(o, "token_%08X", tok);
+    }
+}
+
+// READYTORUN_METHOD_SIG_* / READYTORUN_FIELD_SIG_* flags.
+enum : u32 { SIG_SLOT_OR_INDEX = 0x08, SIG_MEMBERREF = 0x10, SIG_OWNER_TYPE = 0x40, SIG_UPDATE_CONTEXT = 0x80 };
+
+// A type signature; ELEMENT_TYPE_MODULE_ZAPSIG (0x3F) + module index switches to another module's tokens, which
+// this module's metadata cannot name (false unless the index is 0 = this module).
+bool type_sig(CliOut* o, const CliMeta* md, const u8** p, const u8* end) {
+    if (*p < end && **p == 0x3F) {
+        ++*p;
+        u32 module;
+        if (!cli_uncompress(p, end, &module) || module) return false;
+    }
+    return cli_sig_type(o, md, p, end, nullptr);
+}
+
+// A method (field = false) or field signature: flags [module] [owner type] (token | slot / index). The owner type,
+// when present, replaces the token's own owner.
+bool member_sig(CliOut* o, const CliModule* c, const u8** p, const u8* end, bool field) {
+    u32 flags, v;
+    if (!cli_uncompress(p, end, &flags)) return false;
+    if (flags & SIG_UPDATE_CONTEXT) {              // the tokens are another module's
+        if (!cli_uncompress(p, end, &v) || v) return false;
+    }
+    char owner[400];
+    CliOut ow = cli_out(owner, sizeof(owner));
+    if ((flags & SIG_OWNER_TYPE) && !type_sig(&ow, &c->meta, p, end)) return false;
+    if (!cli_uncompress(p, end, &v)) return false;
+    if (flags & SIG_SLOT_OR_INDEX) {
+        cli_putf(o, "%s::%s_%u", ow.n ? owner : "?", field ? "field" : "slot", v);
+        return true;
+    }
+    const u32 tok = cli_tok(flags & SIG_MEMBERREF ? CLT_MEMBERREF : field ? CLT_FIELD : CLT_METHODDEF, v);
+    if (!ow.n) { member_name(o, c, tok); return true; }
+    cli_put(o, owner);
+    cli_put(o, "::");
+    char m[400];
+    CliOut mo = cli_out(m, sizeof(m));
+    member_name(&mo, c, tok);
+    const char* colon = strstr(m, "::");
+    cli_put(o, colon ? colon + 2 : m);
+    return true;
+}
+
+// "aPeregrineHelloFixture": the analysis' naming of string literals, for the cell holding the literal's handle.
+void string_name(CliOut* o, const CliMeta* md, u32 idx) {
+    const u8* s;
+    u32 units;
+    if (!cli_us(md, idx, &s, &units)) { cli_putf(o, "StringHandle_%X", idx); return; }
+    cli_put(o, "a");
+    bool upper = true;
+    u32 n = 0;
+    for (u32 i = 0; i < units && n < 24; ++i) {
+        const u16 ch = (u16)(s[i * 2] | s[i * 2 + 1] << 8);
+        const bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+        if (!alnum) { upper = true; continue; }
+        char x = (char)ch;
+        if (upper && x >= 'a' && x <= 'z') x = (char)(x - 32);
+        cli_put(o, &x, 1);
+        upper = false;
+        ++n;
+    }
+    if (!n) cli_putf(o, "sc_%X", idx);           // no letters: "asc_<offset>"
+}
+
+// Display form of a name: ilasm's "class " / "valuetype " and "[assembly]" scopes dropped
+// ("System.Collections.Generic.List`1<Peregrine.Hello.Person>::Add").
+u32 tidy(char* s) {
+    char* w = s;
+    for (const char* r = s; *r;) {
+        if (!strncmp(r, "class ", 6)) { r += 6; continue; }
+        if (!strncmp(r, "valuetype ", 10)) { r += 10; continue; }
+        if (*r == '[') {
+            const char* e = strchr(r, ']');
+            if (e) { r = e + 1; continue; }
+        }
+        *w++ = *r++;
+    }
+    *w = 0;
+    return (u32)(w - s);
+}
+
+// Name of one cell from its fixup signature; *call = the code calls through it.
+void cell_name(CliOut* o, const CliModule* c, const u8* p, const u8* end, bool* call) {
+    *call = false;
+    if (p >= end) return;
+    u8 kind = *p++;
+    if (kind & 0x80) {                           // READYTORUN_FIXUP_ModuleOverride: the tokens are another module's
+        u32 module;
+        if (!cli_uncompress(&p, end, &module)) return;
+        kind &= 0x7F;
+        if (module) {
+            cli_putf(o, "%s@module%u", kind >= 0x10 && kind - 0x10 < ARRAY_COUNT(KIND_NAMES) ? KIND_NAMES[kind - 0x10] : "fixup", module);
+            *call = kind >= 0x13 && kind <= 0x19;
+            return;
+        }
+    }
+    const CliMeta* md = &c->meta;
+    const u32 start = o->n;
+    u32 v;
+    bool ok = false;
+    switch (kind) {
+        case 0x13: case 0x16:                    // MethodEntry / VirtualEntry: a method signature
+            *call = true;
+            ok = member_sig(o, c, &p, end, false);
+            break;
+        case 0x14: case 0x17:                    // ..._DefToken
+            *call = true;
+            if ((ok = cli_uncompress(&p, end, &v))) member_name(o, c, cli_tok(CLT_METHODDEF, v));
+            break;
+        case 0x15: case 0x18:                    // ..._RefToken
+            *call = true;
+            if ((ok = cli_uncompress(&p, end, &v))) member_name(o, c, cli_tok(CLT_MEMBERREF, v));
+            break;
+        case 0x2F:                               // PInvokeTarget
+            *call = true;
+            ok = member_sig(o, c, &p, end, false);
+            break;
+        case 0x2E:                               // IndirectPInvokeTarget: the cell holds the target's address
+            if ((ok = member_sig(o, c, &p, end, false))) cli_put(o, "::$PInvokeTarget");
+            break;
+        case 0x1A:                               // Helper
+            if ((ok = cli_uncompress(&p, end, &v))) {
+                const char* h = helper_name(v);
+                *call = v != 0x01 && v != 0x02 && v != 0x03;
+                if (h) cli_putf(o, "R2R_%s", h);
+                else cli_putf(o, "R2R_Helper_%02X", v);
+            }
+            break;
+        case 0x1B:                               // StringHandle: #US offset
+            if ((ok = cli_uncompress(&p, end, &v))) string_name(o, md, v);
+            break;
+        case 0x11:                               // MethodHandle
+            if ((ok = member_sig(o, c, &p, end, false))) cli_put(o, "::$MethodHandle");
+            break;
+        case 0x12: case 0x20: case 0x26: case 0x27:      // FieldHandle / FieldAddress / FieldBaseOffset / FieldOffset
+            if ((ok = member_sig(o, c, &p, end, true))) cli_putf(o, "::$%s", KIND_NAMES[kind - 0x10]);
+            break;
+        case 0x10: case 0x1C: case 0x1D: case 0x1E: case 0x1F: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:
+        case 0x28: case 0x2D:                    // type-handle family: a type signature
+            // Allocation, cast, class-constructor and static-base cells are called (delay-load helpers per type).
+            *call = (kind >= 0x1C && kind <= 0x1F) || (kind >= 0x21 && kind <= 0x25);
+            if ((ok = type_sig(o, md, &p, end))) cli_putf(o, "::$%s", KIND_NAMES[kind - 0x10]);
+            break;
+        case 0x2C:                               // DelegateCtor: method signature + delegate type
+            *call = true;
+            if ((ok = member_sig(o, c, &p, end, false))) cli_put(o, "::$DelegateCtor");
+            break;
+        default: break;
+    }
+    if (!ok) {
+        o->n = start;
+        if (start < o->cap) o->buf[start] = 0;
+        if (kind >= 0x10 && kind - 0x10 < ARRAY_COUNT(KIND_NAMES)) cli_putf(o, "R2R_%s", KIND_NAMES[kind - 0x10]);
+        else cli_putf(o, "R2R_Fixup_%02X", kind);
+    }
+}
+
+}  // namespace
+
+u32 cli_r2r_cells(const CliModule* c, Arena* arena, CliR2rCell** out) {
+    *out = nullptr;
+    const Image* img = c->img;
+    if (!c->r2r || !c->r2r_imports || !img) return 0;
+    const u32 nsec = c->r2r_imports_size / 20;
+    u32 total = 0;
+    for (u32 s = 0; s < nsec && s < 256; ++s) {
+        const u8* h = r2_at(img, c->r2r_imports + s * 20, 20);
+        if (!h || !h[11] || !r2_rd32(h + 12)) continue;
+        total += r2_rd32(h + 4) / h[11];
+    }
+    if (!total || total > R2R_MAX_CELLS) return 0;
+    CliR2rCell* cells = arena_push_array<CliR2rCell>(arena, total);
+    if (!cells) return 0;
+    u32 n = 0;
+    char buf[1024];
+    for (u32 s = 0; s < nsec && s < 256; ++s) {
+        const u8* h = r2_at(img, c->r2r_imports + s * 20, 20);
+        if (!h) break;
+        const Rva cell0 = r2_rd32(h), size = r2_rd32(h + 4), sigs = r2_rd32(h + 12);
+        const u8 esize = h[11];
+        if (!esize || !sigs) continue;
+        for (u32 i = 0; i < size / esize && n < total; ++i) {
+            const u8* sp = r2_at(img, sigs + i * 4, 4);
+            if (!sp) break;
+            const Rva sig = r2_rd32(sp);
+            const u8* p = r2_at(img, sig, 1);
+            if (!p || !r2_at(img, cell0 + i * esize, esize)) continue;
+            const u8* end = img->mem + img->mem_size;
+            if ((u64)(end - p) > 4096) end = p + 4096;
+            CliOut o = cli_out(buf, sizeof(buf));
+            bool call;
+            cell_name(&o, c, p, end, &call);
+            if (!o.n) continue;
+            CliR2rCell& x = cells[n++];
+            x.rva = cell0 + i * esize;
+            x.call = call;
+            const u32 len = tidy(buf);
+            x.name = arena_strdup(arena, buf, len);
+        }
+    }
+    *out = cells;
+    return n;
+}

@@ -203,6 +203,7 @@ bool write_file(const char* path, const void* d, u32 n) {
 }
 
 // <fixtures>/il2cpp/<name>/GameAssembly.dll + Game_Data/il2cpp_data/Metadata/global-metadata.dat + globalgamemanagers.
+// Tests run in parallel processes: each test uses its own folder names.
 bool make_game_dir(const char* name, const char* dll, const Vec<u8>& meta, char* dll_out, u32 cap) {
     char dir[1024], p[1100];
     snprintf(dir, sizeof(dir), "%s/il2cpp", PG_FIXTURE_DIR);
@@ -389,7 +390,9 @@ TEST(test_il2cpp_commands, "il2cpp commands + decompiler members") {
         snprintf(dll, sizeof(dll), "%s.dll", n);
         Vec<u8> meta = {};
         build_meta(290, &meta);
-        const bool made = make_game_dir(n, dll, meta, path, sizeof(path));
+        char folder[80];
+        snprintf(folder, sizeof(folder), "cmd_%s", n);         // not the folder "il2cpp metadata versions" writes meanwhile
+        const bool made = make_game_dir(folder, dll, meta, path, sizeof(path));
         vec_free(&meta);
         if (!made) { CHECKF(false, "%s: game folder", n); continue; }
         CmdCtx ctx;

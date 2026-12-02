@@ -3,6 +3,7 @@
 // manifest facts, P/Invoke imports, uncompressed (#-) metadata with Ptr tables, and the fuzz targets.
 #include "test.h"
 #include "managed_fixtures.h"
+#include "managed_fixtures_b.h"
 #include "fmt/ct.h"
 #include "fmt/mf.h"
 #include "fmt/dotnet/cli_module.h"
@@ -210,16 +211,11 @@ TEST(test_dotnet_bundle, ".NET single-file bundles vs the published files") {
         CHECKF(false, "member: %s", err);
     }
     free(d);
-    if (!mgfx_corpus_path("dotnet/sdk/sf-sc/hello.exe", e, sizeof(e))) {
-        printf("    (PEREGRINE_CORPUS not set: self-contained bundles skipped)\n");
-        return;
-    }
-    FILE* f = fopen(e, "rb");
-    if (!f) { printf("    (corpus file %s missing: skipped)\n", e); return; }
-    fclose(f);
-    check_bundle(e, mgfx_corpus_path("dotnet/sdk/sf-sc/hello.exe.members.txt", m, sizeof(m)), false);
-    check_bundle(mgfx_corpus_path("dotnet/sdk/sf-sc-compressed/hello.exe", e, sizeof(e)),
-                 mgfx_corpus_path("dotnet/sdk/sf-sc-compressed/hello.exe.members.txt", m, sizeof(m)), true);
+    // Self-contained: slim committed copies (tools/slim_fixtures.py: the host's code zero-filled, bundle intact).
+    if (mfb_fixture_path("dotnet/sdk/sf-sc/hello.exe", e, sizeof(e)))
+        check_bundle(e, mgfx_path("dotnet/sdk/sf-sc/hello.exe.members.txt", m, sizeof(m)), false);
+    if (mfb_fixture_path("dotnet/sdk/sf-sc-compressed/hello.exe", e, sizeof(e)))
+        check_bundle(e, mgfx_path("dotnet/sdk/sf-sc-compressed/hello.exe.members.txt", m, sizeof(m)), true);
 }
 
 TEST(test_dotnet_r2r, ".NET ReadyToRun entry points vs the crossgen2 map") {

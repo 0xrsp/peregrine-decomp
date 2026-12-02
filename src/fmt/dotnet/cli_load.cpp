@@ -260,6 +260,7 @@ void load_r2r(VmLoadCtx* c, CliModule* m) {
         const u32 type = rd32(s), rva = rd32(s + 4), size = rd32(s + 8);
         if (type == 102) { rf = rva; rf_size = size; }
         else if (type == 103) ep = rva;
+        else if (type == 101 && at(img, rva, size)) { m->r2r_imports = rva; m->r2r_imports_size = size; }
         else if (type == 100 && at(img, rva, size) && size && size < 256) {
             m->r2r_compiler = arena_strdup(c->arena, (const char*)img->mem + rva, strnlen((const char*)img->mem + rva, size));
         }
@@ -752,7 +753,9 @@ bool clr_load(VmLoadCtx* c) {
     // Symbols: slot names, native (C++/CLI) bodies and ReadyToRun bodies.
     u32 r2r_funcs = 0;
     for (u32 k = 0; k < m->r2r_count; ++k) r2r_funcs += m->r2r_methods[k].funcs;
-    u32 nsyms = slots + r2r_funcs + m->native_methods + cli_rows(md, CLT_FIELDRVA);
+    CliR2rCell* cells = nullptr;
+    const u32 ncells = cli_r2r_cells(m, arena, &cells);       // calls through import cells read as named calls
+    u32 nsyms = slots + r2r_funcs + m->native_methods + cli_rows(md, CLT_FIELDRVA) + ncells;
     ImgSym* syms = arr<ImgSym>(arena, img->sym_count + nsyms);
     Rva* starts = arr<Rva>(arena, img->func_start_count + r2r_funcs + m->native_methods);
     if (!syms || !starts) return false;
@@ -819,6 +822,8 @@ bool clr_load(VmLoadCtx* c) {
                 }
         }
     }
+    for (u32 i = 0; i < ncells; ++i)
+        syms[ns++] = ImgSym{ cells[i].rva, 8, cells[i].name, cells[i].call ? (u8)ISYM_IMPORT : (u8)ISYM_DATA, 1, cells[i].name };
     for (u32 i = 0; i < nfields; ++i)                // RVA-initialized statics: data symbols at their bytes
         if (m->field_addr[i] != RVA_NONE && m->field_addr[i] < (m->meta_seg ? m->meta_seg : img->mem_size) && ns < img->sym_count + nsyms) {
             const char* n = name_of(cli_tok(CLT_FIELD, i + 1), true);

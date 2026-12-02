@@ -11,6 +11,14 @@ Fixtures and ground truth for the bytecode formats of [docs/MANAGED.md](../../..
   instead (same relative path); every generated file is listed in `<format>/FILES.txt` with its size and `repo` /
   `corpus`. Ground-truth text always stays next to its fixture (a dump of a committed binary is committed even when
   larger than the cap).
+- **Committed copies of corpus files**: `tools/slim_fixtures.py` (rows in `slim.tsv`) commits the corpus fixtures the
+  tests need under the same relative path here, as they are (up to 6 MiB) or as `<file>.zst` (zstd; for large
+  runtimes "slim": the runtime's own code / read-only data sections zero-filled, payload, resources, headers and
+  overlay byte-identical, file size and offsets unchanged). That covers the .NET self-contained bundles
+  (`dotnet/sdk/sf-sc*/hello.exe.zst`), the NativeAOT / GraalVM images of `tools/gen_aot_fixtures.ps1` (`aot/`,
+  `graal/`) and the large wrappers of set B (README_b.md). `tests/managed_fixtures_b.h`: `mfb_fixture_path()` finds
+  the committed file, else inflates the `.zst` once into `build/<preset>/fixtures/mfz/`, else uses the corpus.
+  Third-party binaries (`perf/`, `android/d8-dex/`, `python/stdlib/`, `inno/real/`) stay corpus-only.
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\gen_managed_fixtures.ps1 [-Only python,java,android,wasm,dotnet]

@@ -4,8 +4,9 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\gen_managed_fixtures_b.ps1 [-Only kind,kind] [-Keep]
 #
 # Every fixture tool runs through the main checkout's tools\toolchains.ps1 (.toolchains/ is only there). Output:
-#   tests/fixtures/managed/<kind>/<file>      fixtures <= 256 KiB and every ground-truth file (committed)
-#   %PEREGRINE_CORPUS%/<kind>/<file>          larger fixtures (default: <main checkout>\.corpus, not committed)
+#   tests/fixtures/managed/<kind>/<file>      fixtures <= 6 MiB and every ground-truth file (committed)
+#   %PEREGRINE_CORPUS%/<kind>/<file>          larger fixtures (default: <main checkout>\.corpus, not committed);
+#                                             tools/slim_fixtures.py then commits <file>.zst copies of them
 #   tests/fixtures/managed/index_b.tsv        one row per fixture: where it is, the tool, its ground truth
 #   tests/fixtures/managed/README_b.md        the same as a table (generated)
 # A fixture path in the index is relative to both roots: a test looks in tests/fixtures/managed first, then in
@@ -34,8 +35,14 @@ if (-not (Test-Path $TCDir)) { throw "no toolchains at $TCDir" }
 if (-not $Corpus) { $Corpus = if ($env:PEREGRINE_CORPUS) { $env:PEREGRINE_CORPUS } else { Join-Path $Main ".corpus" } }
 $Fix = Join-Path $Root "tests\fixtures\managed"
 $Work = Join-Path $Root "build\managed_fixtures_b"
-$CommitCap = 256KB
-New-Item -ItemType Directory -Force $Fix, $Corpus, $Work | Out-Null
+# Fixtures up to 6 MiB are committed; larger ones get a committed slim / compressed copy (tools/slim_fixtures.py).
+$CommitCap = 6MB
+# The tools write their temporary directory into the output (cx_Freeze BUILD_CONSTANTS, linker command lines):
+# a neutral one under the toolchains instead of the user's profile.
+$NeutralTmp = Join-Path $TCDir "cache\fx\tmp"
+$UserTmp = [IO.Path]::GetTempPath().TrimEnd('\')       # still sanitized out of tool logs (Copy-Sanitized)
+New-Item -ItemType Directory -Force $Fix, $Corpus, $Work, $NeutralTmp | Out-Null
+$env:TEMP = $NeutralTmp; $env:TMP = $NeutralTmp
 $Log = Join-Path $Root ("build\managed_fixtures_b_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".log")
 Set-Content -Encoding utf8 $Log ""
 
@@ -82,7 +89,8 @@ function Get-Sha256([string]$Path) { (Get-FileHash -Algorithm SHA256 $Path).Hash
 # Copies a tool log into the fixtures with machine-specific paths replaced (<work>, <src>, <toolchains>, <root>).
 function Copy-Sanitized([string]$From, [string]$To) {
     $t = [IO.File]::ReadAllText($From)
-    foreach ($p in @(@($Work, "<work>"), @($Src, "<src>"), @($TCDir, "<toolchains>"), @($Root, "<root>"))) {
+    foreach ($p in @(@($Work, "<work>"), @($Src, "<src>"), @($TCDir, "<toolchains>"), @($Root, "<root>"), @($UserTmp, "<tmp>"),
+                     @((New-Object IO.DirectoryInfo $UserTmp).FullName, "<tmp>"))) {
         foreach ($form in @($p[0], ($p[0] -replace "\\", "/"))) {
             $t = $t.Replace($form, $p[1]).Replace($form.ToLowerInvariant(), $p[1])
         }
@@ -180,11 +188,21 @@ function Get-ToolVersion([string[]]$Opts, [string[]]$ArgList) {
 
 function Gen-PyInstaller {
     $k = "pyinstaller"; $w = Reset-Kind $k
+    # Onefile builds leave out the extension modules the app never imports (and the OpenSSL / Tcl DLLs they pull
+    # in): the archive is then python3XY.dll + the C runtime + base_library.zip + the PYZ, small enough to commit.
+    $slim = @()
+    foreach ($m in "_hashlib", "hashlib", "_ssl", "ssl", "unicodedata", "_decimal", "decimal", "_lzma", "lzma", "_bz2", "bz2",
+                   "_socket", "socket", "select", "selectors", "_ctypes", "ctypes", "_multiprocessing", "multiprocessing",
+                   "_asyncio", "asyncio", "_overlapped", "_queue", "pyexpat", "xml", "_elementtree", "_uuid", "uuid",
+                   "_sqlite3", "sqlite3", "_tkinter", "tkinter", "_wmi") {
+        $slim += @("--exclude-module", $m)
+    }
     $specs = @(
-        @{ name = "pyi6_onefile"; py = "3.12"; mode = "--onefile"; extra = @() },
+        @{ name = "pyi6_onefile"; py = "3.12"; mode = "--onefile"; extra = $slim },
         @{ name = "pyi6_onedir"; py = "3.12"; mode = "--onedir"; extra = @() },
-        @{ name = "pyi513_onefile"; py = "3.10"; mode = "--onefile"; extra = @() },
-        @{ name = "pyi513_onefile_key"; py = "3.10"; mode = "--onefile"; extra = @("--key", "PgFixtureKey0123") })
+        # The plain 5.13 build differs from the --key one only in the PYZ encryption: corpus only.
+        @{ name = "pyi513_onefile"; py = "3.10"; mode = "--onefile"; extra = $slim; corpus = $true },
+        @{ name = "pyi513_onefile_key"; py = "3.10"; mode = "--onefile"; extra = $slim + @("--key", "PgFixtureKey0123") })
     foreach ($s in $specs) {
         $n = $s.name
         try {
@@ -208,7 +226,7 @@ function Gen-PyInstaller {
             Tc @("-Python", $s.py) @("python", "-I", $GtPy, "pyi-toc", $exe, $toc) | Out-Null
             $note = if ($s.extra -contains "--key") { "PYZ entries AES-encrypted, key 'PgFixtureKey0123' (CArchive member pyimod00_crypto_key)" } else { "" }
             if ($s.mode -eq "--onefile") {
-                Publish $k $exe "$n.exe" $tool "$n.toc.txt" $note
+                Publish $k $exe "$n.exe" $tool "$n.toc.txt" $note -ForceCorpus:($s.ContainsKey("corpus"))
             } else {
                 Tc @("-Python", $s.py) @("python", "-I", $GtPy, "tree", (Join-Path $w "dist\$n"), (Join-Path $Fix "$k\$n.tree.txt")) | Out-Null
                 Publish-Dir $k (Join-Path $w "dist\$n") $n $tool "$n.toc.txt, $n.tree.txt" "exe at $n/$n.exe, runtime in $n/_internal"

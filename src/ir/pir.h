@@ -179,7 +179,7 @@ struct PirOp {
 
 // ---- blocks / function ----
 
-enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub */, PB_UNREACHABLE = 2 };
+enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub, block in front of a looping entry (ssa.cpp) */, PB_UNREACHABLE = 2 };
 constexpr u64 PIR_BLK_CALL = 1ull << 63;   // PirFunc.blk_wmask: the block contains a call
 
 struct PirBlock {

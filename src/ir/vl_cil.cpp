@@ -701,6 +701,17 @@ u32 compare(CL* L, u16 icmp, bool unord_or_unsigned) {
     if (null_b && icmp == P_UGT) icmp = P_NE;
     if (null_b && icmp == P_ULE) icmp = P_EQ;
     if (fl) {
+        // the .un forms are true when unordered (NaN): the negation of the opposite ordered compare
+        if (unord_or_unsigned && icmp != P_EQ && icmp != P_NE) {
+            u32 c;
+            switch (icmp) {
+                case P_UGE: case P_SGE: c = vb_tmp(&L->b, P_FLT, 1, 2, x, y); break;       // !(a < b)
+                case P_UGT: case P_SGT: c = vb_tmp(&L->b, P_FLE, 1, 2, x, y); break;       // !(a <= b)
+                case P_ULE: case P_SLE: c = vb_tmp(&L->b, P_FLT, 1, 2, y, x); break;       // !(a > b)
+                default: c = vb_tmp(&L->b, P_FLE, 1, 2, y, x); break;                      // !(a >= b)
+            }
+            return vb_tmp(&L->b, P_LNOT, 1, 1, c);
+        }
         switch (icmp) {
             case P_EQ: return vb_tmp(&L->b, P_FEQ, 1, 2, x, y);
             case P_NE: return vb_tmp(&L->b, P_FNE, 1, 2, x, y);

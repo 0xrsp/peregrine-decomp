@@ -994,10 +994,18 @@ static void draw_status_bar() {
                     if (txt_hov || bar_hov) {
                         char fail_note[48] = "";
                         if (ds.failed) snprintf(fail_note, sizeof(fail_note), " (%u failed)", ds.failed);
-                        ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u active worker%s)\nCache: %.1f MB C, %.1f MB tokens",
-                                          dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low CPU)",
-                                          ds.active_workers, ds.active_workers == 1 ? "" : "s",
-                                          (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.out_bytes / (1024.0 * 1024.0));
+                        if (ds.text_raw_bytes > ds.text_bytes && ds.text_bytes > 0) {
+                            ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u active worker%s)\nCache: %.1f MB C (%.1f MB raw, %.1fx), %.1f MB tokens",
+                                              dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low CPU)",
+                                              ds.active_workers, ds.active_workers == 1 ? "" : "s",
+                                              (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.text_raw_bytes / (1024.0 * 1024.0),
+                                              (f64)ds.text_raw_bytes / (f64)ds.text_bytes, (f64)ds.out_bytes / (1024.0 * 1024.0));
+                        } else {
+                            ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u active worker%s)\nCache: %.1f MB C, %.1f MB tokens",
+                                              dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low CPU)",
+                                              ds.active_workers, ds.active_workers == 1 ? "" : "s",
+                                              (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.out_bytes / (1024.0 * 1024.0));
+                        }
                     }
                     if (show_zoom) {
                         ImGui::SameLine(0.0f, fs * 1.5f);

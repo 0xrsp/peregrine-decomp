@@ -336,9 +336,11 @@ void find_ui_draw(Nav* nv, u32 inst) {
     }
     if (g_settings.find_c && fs.c_total) {
         const u32 done = fs.c_done + fs.c_failed;
-        at += snprintf(text + at, sizeof(text) - at, "%s%u / %u functions decompiled", at ? "    " : "", done, fs.c_total);
+        at += snprintf(text + at, sizeof(text) - at, "%s%u / %u functions %s", at ? "    " : "", done, fs.c_total,
+                       fs.c_streaming ? "searched" : "decompiled");
         if (fs.c_failed) at += snprintf(text + at, sizeof(text) - at, " (%u failed)", fs.c_failed);
-        if (fs.c_full) snprintf(text + at, sizeof(text) - at, " (stopped: text limit)");
+        if (fs.c_streaming) snprintf(text + at, sizeof(text) - at, " (streaming: cache full)");
+        else if (fs.c_full) snprintf(text + at, sizeof(text) - at, done >= fs.c_total ? " (cache full)" : " (cache full: type to search all)");
         ImGui::TextDisabled("%s", text);
         if (done < fs.c_total) {
             ImGui::SameLine();

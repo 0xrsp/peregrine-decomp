@@ -1,0 +1,100 @@
+#pragma once
+// Compact, chunk-compressed rendered C text store for Ctrl+F search (used by app/decomp_pool.cpp, tested directly).
+//
+// No per-character token kind array is stored (displayed Find rows are syntax-colored on the fly by find_c_color_line).
+// Completed functions append their lines[], refs[], and text[] into an uncompressed staging buffer; once the staging
+// buffer reaches DC_TEXT_CHUNK_RAW (64 KiB), it is sealed and LZ4-compressed into a DcTextChunk (~3.5-5x compression
+// on pseudo-C, zero per-function heap allocations). Reads go through a small LRU decompressed-chunk cache so both
+// sequential Ctrl+F scans and Find popup rendering decompress each chunk once.
+#include "core/types.h"
+#include "db/db.h"
+#include "decomp/decomp.h"
+
+constexpr u32 DC_TEXT_CHUNK_RAW = 64 * KiB;     // seal & LZ4-compress staging buffer at 64 KiB raw
+constexpr u32 DC_TEXT_CHUNK_NONE = NONE;        // no compact C text stored for this function
+constexpr u32 DC_TEXT_CHUNK_OPEN = 0xFFFFFFFEu; // currently in DcTextStore.open_buf (uncompressed)
+constexpr u32 DC_TEXT_CACHE_SLOTS = 8;          // LRU decompressed chunks (~512 KiB max)
+
+// One line of compact rendered C text (for find.cpp).
+struct DcPoolLine {
+    u32 off;                    // byte offset in text; line ends where the next starts
+    Rva lo;                     // first instruction of the statement, or RVA_NONE
+};
+
+struct DcTextSlot {
+    u32 chunk_id;               // DC_TEXT_CHUNK_NONE, DC_TEXT_CHUNK_OPEN, or index into DcTextStore.chunks
+    u32 chunk_off;              // 4-byte aligned byte offset within chunk's raw payload
+    u32 text_len;               // bytes of text (== lines[line_count].off)
+    u32 line_count;
+    u32 ref_count;
+    u32 sig;                    // user names + comments the rendered text was built with
+};
+
+struct DcTextChunk {
+    u8* data;                   // compressed (or raw if !compressed) bytes; null if freed
+    u32 stored_size;            // bytes in `data`
+    u32 raw_size;               // uncompressed bytes
+    u32 live_count;             // live functions referencing this chunk
+    u32 gen;                    // monotonically bumped on reuse/free to invalidate cache slots
+    u8 compressed;              // 1 = LZ4 raw block, 0 = raw
+};
+
+struct DcTextStore;
+
+struct DcTextCacheSlot {
+    const DcTextStore* store;
+    u32 chunk_id;
+    u32 chunk_gen;
+    u64 stamp;
+    Vec<u8> raw;
+};
+
+struct DcTextCache {
+    DcTextCacheSlot slots[DC_TEXT_CACHE_SLOTS];
+    u64 clock;
+};
+
+struct DcTextStore {
+    DcTextSlot* slots;          // [count]
+    u32 count;
+    Vec<DcTextChunk> chunks;
+    Vec<u8> open_buf;           // uncompressed staging buffer for incoming functions
+    Vec<u32> open_funcs;        // function indices currently residing in `open_buf`
+    u32 open_live;              // live functions in `open_buf`
+    u64 stored_bytes;           // exact bytes held (sealed chunks' stored_size + open_buf.count)
+    u64 raw_bytes;              // uncompressed payload bytes (sealed chunks' raw_size + open_buf.count)
+    u32 next_gen;               // chunk generation counter
+};
+
+bool dc_text_store_init(DcTextStore* ts, u32 func_count);
+void dc_text_store_free(DcTextStore* ts, DcTextCache* cache);
+// Drops all stored chunks and staging data while keeping `ts->slots` allocated (used for inactive-tab eviction).
+void dc_text_store_clear(DcTextStore* ts, DcTextCache* cache);
+
+void dc_text_cache_free(DcTextCache* cache);
+void dc_text_cache_invalidate_store(DcTextCache* cache, const DcTextStore* ts);
+
+// Renders `o` into compact line offsets, address refs, and plain text (no per-char kinds).
+void dc_text_render(const DecompOut* o, const Database* db, Rva start,
+                    Vec<DcPoolLine>* lines, Vec<Rva>* refs, Vec<char>* text);
+// Signature over user names and comments referenced by a rendered function.
+u32 dc_text_sig(const Database* db, const Rva* refs, u32 nrefs, const DcPoolLine* lines, u32 nlines);
+
+// Seals and LZ4-compresses `ts->open_buf` into a chunk (if non-empty). Updates `ts->stored_bytes` / `ts->raw_bytes`.
+void dc_text_seal(DcTextStore* ts, Vec<u8>* comp_scratch);
+
+// Drops a single function's stored text; reclaims its chunk when `live_count` hits 0.
+void dc_text_drop(DcTextStore* ts, u32 func, DcTextCache* cache);
+
+// Stores rendered text for `func`, sealing `open_buf` into an LZ4 chunk whenever it reaches DC_TEXT_CHUNK_RAW.
+bool dc_text_install(DcTextStore* ts, u32 func, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs,
+                     const Vec<char>& text, u32 sig, DcTextCache* cache, Vec<u8>* comp_scratch);
+
+// Retrieves lines, text, and optional refs for `func` (decompressing its chunk through `cache` if needed).
+// Returned pointers stay valid until the next `dc_text_get` / store mutation.
+bool dc_text_get(const DcTextStore* ts, u32 func, DcTextCache* cache, const DcPoolLine** lines, u32* line_count,
+                 const char** text, const Rva** refs = nullptr, u32* ref_count = nullptr);
+
+inline bool dc_text_has(const DcTextStore* ts, u32 func) {
+    return ts && ts->slots && func < ts->count && ts->slots[func].chunk_id != DC_TEXT_CHUNK_NONE;
+}

@@ -35,3 +35,5 @@ bool find_in_line(const FindQuery* q, const char* s, u32 len);
 u32 find_spans(const FindQuery* q, const char* s, u32 len, FindSpan* out, u32 max);
 // Does the byte pattern match at an address in [start, start + size) of mem[0, mem_size)?
 bool find_in_bytes(const FindQuery* q, const u8* mem, u32 mem_size, u32 start, u32 size);
+// Lightweight C line syntax colorizer for displayed Find matches: fills `kinds[0, len)` with DcTokKind values.
+void find_c_color_line(const char* s, u32 len, u8* kinds);

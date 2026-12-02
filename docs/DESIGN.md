@@ -341,9 +341,9 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
   is never starved. Workers run at max speed while prioritized functions (cursor, hover preview, visible listing,
   functions within ±3 scroll screens, and clickable functions on screen across listings/decompiler/lists/graphs) are
   pending or while Ctrl+F is open, and drop to a single duty-cycled worker (~25% of one core) in the background for the
-  rest of a final analysis. Results (compact C text for Ctrl+F up to 1 GiB, interactive `DecompOut` LRU up to 256 MiB)
-  are shared across the Decompiler panel, IL panel, C listing, hover previews and Ctrl+F. MCP requests run on the UI
-  thread.
+  rest of a final analysis. Results (chunked LZ4 compact C text for Ctrl+F up to 1 GiB with inactive-tab eviction and
+  streaming search past budget, interactive `DecompOut` LRU up to 256 MiB) are shared across the Decompiler panel, IL
+  panel, C listing, hover previews and Ctrl+F. MCP requests run on the UI thread.
 - Formatter / decoder: `ZydisDecoder` and `ZydisFormatter` are initialized once and only read afterwards,
   so they are shared by all threads.
 
@@ -2928,6 +2928,22 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     `xgetbv 1` and `xsavec`, not `xsave`/`xsaveopt`, matching Zen 4) and drives `KUSER_SHARED_DATA.ProcessorFeatures[]`,
     `KUSER_SHARED_DATA.XState`, and `CONTEXT_XSTATE` in `KiUserExceptionDispatcher` / `NtContinue` / `NtGet/SetContextThread`
     dynamically from `e->cpuid`.
+- 2026-12-02 — **Decompile pool text budget: drop per-char kinds, chunked LZ4 + delta store, inactive-tab eviction, and streaming C search** (`core/lz4.*`, `app/decomp_text.*`, `app/decomp_pool.*`, `app/find_text.*`, `app/find.*`, `app/find_ui.cpp`).
+  - Previously `DcPoolFunc` stored 1 byte of `DcTokKind` per character alongside rendered C text (`text.count * 2`),
+    kept uncompressed per-function heap blocks across all open tabs with no eviction, and halted background/Ctrl+F
+    decompilation at `POOL_TEXT_MAX = 1 GiB` (`(stopped: text limit)`).
+  - Removed stored `kinds` completely; `find_c_color_line()` (`app/find_text.*`) syntax-colors only the ~10–30 visible
+    C rows rendered by the Find popup clipper on the fly (~1.8x immediate reduction).
+  - Added a self-contained zero-allocation LZ4 raw block codec (`core/lz4.*`) and chunked store (`app/decomp_text.*`):
+    completed functions pack into a 64 KiB raw staging buffer, lossless-delta-encode `DcPoolLine` offsets/RVAs (bit 31
+    of line length marks `RVA_NONE`) and address refs, and seal into LZ4-compressed chunks read through an 8-slot LRU
+    decompression cache (~5.1–5.4x total memory reduction vs the old layout, ~527 MB/s ingest, ~421 MB/s decompress+scan).
+  - Inactive tabs' compact C text is evicted LRU when the shared 1 GiB budget fills (`ensure_text_budget`), resetting
+    evicted functions cleanly to `DPS_TODO` without disturbing the active tab or Ctrl+F target.
+  - When the active tab alone still exceeds 1 GiB while Ctrl+F C-mode has an active query, workers switch to streaming
+    mode: they decompile remaining uncached functions, scan rendered lines against the active `FindQuery` directly on
+    the worker threads, deliver matching lines into `find.cpp`'s hit buffer for display and jump, and discard the full
+    function text — letting Ctrl+F search 100% of functions regardless of binary size.
 
 ## 13. Open questions
 
@@ -2941,6 +2957,16 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Decompile pool compact C-text budget (`decomp-pool-text-budget`, 2026-12-02, release build)
+
+- `cpp_x64_o2.exe` (716 decompiled functions): old layout (`lines + refs + text + kinds`) 2.69 MiB -> no-kinds raw
+  1.52 MiB -> 64 KiB delta+LZ4 chunks **537 KiB** (**2.89x** LZ4, **5.13x** vs old); streaming under a 4 KiB budget
+  (23 cached, 693 streamed) produces 100% identical hits (1,684/1,684 lines & RVAs).
+- `C:\Windows\System32\shell32.dll` (8,000-function sample of 32,695 functions): old layout 24.78 MiB (~101.3 MiB full)
+  -> no-kinds raw 13.89 MiB (~56.8 MiB full) -> 64 KiB delta+LZ4 chunks **4.56 MiB** (~**18.6 MiB** full; **3.05x** LZ4,
+  **5.44x** vs old); ingest+compress **527 MB/s** raw, full decompress+`find_in_line` scan **421 MB/s** raw (~35 ms for
+  8,000 functions).
 
 ### Cache-locality & temporality pass (2026-12-02, `perf-locality`, profile preset, System32 DLLs, `PEREGRINE_NO_ANALYSIS_CACHE=1`)
 

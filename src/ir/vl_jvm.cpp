@@ -1184,6 +1184,7 @@ static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
         return tag == JCP_CLASS ? (u32)snprintf(buf, cap, "Class") : 0;
     }
     if (what == VIN_VTYPE && in.op == 0xC1) return (u32)snprintf(buf, cap, "bool");     // instanceof
+    if (what == VIN_PARAMS && tag != JCP_METHODREF && tag != JCP_IMETHODREF) return 0;
     if (tag == JCP_CLASS) {                                 // new / anewarray / checkcast / instanceof / multianewarray
         jvm_cp_str(cf, d, jvm_cp_name_index(cf, d, in.idx), t, sizeof(t));
         if (t[0] == '[') type_text(t, buf, cap, false);

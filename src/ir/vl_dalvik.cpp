@@ -270,6 +270,13 @@ void lift_invoke(DL* L, const DexInsn& in, u16 op) {
         const u32 obj = vb_tmp_aux(&L->b, P_CALLOUT, 4, CO_INT, 0, 1, L->b.mem);
         // every register still holding the uninitialized object gets the new one
         const u32 alloc = L->alloc_reg_val[this_reg];
+        // R8 calls a superclass constructor on a merged / emptied class (new-instance Square + Rect.<init>): the
+        // object's class is the new-instance's, so the expression names that instruction
+        const PirOp* ad = pir_def(f, alloc);
+        DexInsn ni;
+        if (ad && ad->addr != RVA_NONE && ad->addr < L->img->mem_size &&
+            dex_insn_parse(L->img->mem + ad->addr, L->img->mem_size - ad->addr, &ni) && ni.index != mid.class_idx)
+            f->ops.data[call].addr = ad->addr;
         for (u32 r = 0; r < L->nregs; ++r)
             if (L->alloc_reg_val[r] == alloc) wr(L, r, obj, RK_REF);
         return;
@@ -431,8 +438,9 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
         case 0x20: wr(L, A, vb_tmp_aux(&L->b, P_INSTOF, 4, 1, 0, 2, type_const(L, in.index), rd(L, B)), RK_INT); return;
         case 0x21: wr(L, A, vb_tmp(&L->b, P_ALEN, 4, 1, rd(L, B)), RK_INT); return;
         case 0x22: {                                                    // new-instance (constructed by its <init>)
-            const u32 a[1] = { type_const(L, in.index) };
-            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 1, false);
+            // (the site's address as a second operand: two allocations never fold into one; not printed)
+            const u32 a[2] = { type_const(L, in.index), vb_const(&L->b, L->b.at, 4) };
+            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 2, false);
             wr(L, A, v, RK_REF);
             L->alloc_reg_val[A] = v;
             return;
@@ -971,6 +979,7 @@ static u32 vl_dex_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     if (!dex_insn_parse(img->mem + insn, img->mem_size - insn, &in)) return 0;
     const u8* mem = img->mem;
     char t[256];
+    if (what == VIN_LABELS || (what == VIN_PARAMS && in.idx_kind != DI_METHOD)) return 0;
     switch (in.idx_kind) {
         case DI_METHOD: {
             DexMethodId mid;

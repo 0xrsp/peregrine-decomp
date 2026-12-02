@@ -332,8 +332,11 @@ Peregrine.Sem.Ptrs::FixedSum|b:01020304FF
 Peregrine.Sem.Ptrs::FixedSum|b:
 Peregrine.Sem.Ptrs::FixedSum|n:
 Peregrine.Sem.Ptrs::PtrDiff|@n
-Peregrine.Sem.Ptrs::FloatBits|@f
-Peregrine.Sem.Ptrs::DoubleBits|@d2
+# bit patterns: no NaN inputs (the truth format keeps NaN canonical, the runtime's NaN has the sign bit set)
+@fb=F:0 F:1.5 F:-2.5 F:Infinity F:-Infinity F:3e9 F:16777217 F:1e-45
+@db=D:0 d:8000000000000000 D:1.5 D:-3 D:Infinity D:-Infinity D:1e300
+Peregrine.Sem.Ptrs::FloatBits|@fb
+Peregrine.Sem.Ptrs::DoubleBits|@db
 Peregrine.Sem.Ptrs::StructPtr|@i4
 Peregrine.Sem.Ptrs::ShortView|@i
 

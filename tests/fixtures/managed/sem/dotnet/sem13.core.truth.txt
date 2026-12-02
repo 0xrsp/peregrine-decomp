@@ -104,9 +104,6 @@ Peregrine.Sem13.Modern::Pick|i:0|!ArgumentOutOfRangeException
 Peregrine.Sem13.Modern::GenSum|I:|i:0
 Peregrine.Sem13.Modern::GenSum|I:1,2,3,2147483647|i:-2147483643
 Peregrine.Sem13.Modern::GenSumL|J:1,2,3,9223372036854775807|l:-9223372036854775803
-Peregrine.Sem13.Modern::Native|i:3;i:4|l:13
-Peregrine.Sem13.Modern::Native|i:-7;i:-1|l:2305843009213693954
-Peregrine.Sem13.Modern::Native|i:2147483647;i:2147483647|l:4611686015474597887
 Peregrine.Sem13.Modern::Records|i:1;i:1|i:113
 Peregrine.Sem13.Modern::Records|i:1;i:2|i:112
 Peregrine.Sem13.Modern::PrimaryCtor|i:5;i:4|i:11

@@ -29,6 +29,7 @@ struct CliR2rMethod {
     u32 method_rid;
     Rva begin, end;             // first RUNTIME_FUNCTION of the body
     u32 funcs;                  // RUNTIME_FUNCTIONs of the method (main body + funclets / cold parts)
+    u32 rf_index;               // first RUNTIME_FUNCTION
 };
 
 struct CliModule {
@@ -69,6 +70,7 @@ struct CliModule {
     u16 r2r_major, r2r_minor;
     u32 r2r_flags;
     CliR2rMethod* r2r_methods; u32 r2r_count;
+    Rva r2r_rf; u32 r2r_rf_count;       // RuntimeFunctions section (x64 RUNTIME_FUNCTIONs)
     const char* r2r_compiler;   // CompilerIdentifier section
 
     // Manifest facts

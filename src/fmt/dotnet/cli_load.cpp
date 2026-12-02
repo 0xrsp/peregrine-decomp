@@ -291,7 +291,29 @@ void load_r2r(VmLoadCtx* c, CliModule* m) {
         x.begin = rd32(f);
         x.end = rd32(f + 4);
         x.funcs = 1;
+        x.rf_index = id;
     }
+    // Funclets / cold parts: the RUNTIME_FUNCTIONs after a method's first one, below the next method's start.
+    Rva* begins = arena_push_array<Rva>(c->arena, m->r2r_count ? m->r2r_count : 1);
+    if (!begins) return;
+    for (u32 k = 0; k < m->r2r_count; ++k) begins[k] = m->r2r_methods[k].begin;
+    qsort(begins, m->r2r_count, sizeof(Rva), [](const void* a, const void* b) {
+        const Rva x = *(const Rva*)a, y = *(const Rva*)b;
+        return x < y ? -1 : x > y;
+    });
+    for (u32 k = 0; k < m->r2r_count; ++k) {
+        CliR2rMethod& x = m->r2r_methods[k];
+        u32 lo = 0, hi = m->r2r_count;              // first start after this method's
+        while (lo < hi) { const u32 mid = (lo + hi) / 2; if (begins[mid] <= x.begin) lo = mid + 1; else hi = mid; }
+        const Rva next = lo < m->r2r_count ? begins[lo] : RVA_NONE;
+        for (u32 id = x.rf_index + 1; id < nfunc && x.funcs < 64; ++id) {
+            const u8* f = at(img, rf + id * 12, 12);
+            if (!f || rd32(f) < x.end || rd32(f) >= next) break;
+            ++x.funcs;
+        }
+    }
+    m->r2r_rf = rf;
+    m->r2r_rf_count = nfunc;
 }
 
 // ---- portable PDB (debug directory: CodeView path, embedded MPDB) ----
@@ -676,9 +698,11 @@ bool clr_load(VmLoadCtx* c) {
         slots += m->method_addr[i] == RVA_NONE && m->method_ref[i] == VM_NONE;
     }
     // Symbols: slot names, native (C++/CLI) bodies and ReadyToRun bodies.
-    u32 nsyms = slots + m->r2r_count + m->native_methods + cli_rows(md, CLT_FIELDRVA);
+    u32 r2r_funcs = 0;
+    for (u32 k = 0; k < m->r2r_count; ++k) r2r_funcs += m->r2r_methods[k].funcs;
+    u32 nsyms = slots + r2r_funcs + m->native_methods + cli_rows(md, CLT_FIELDRVA);
     ImgSym* syms = arr<ImgSym>(arena, img->sym_count + nsyms);
-    Rva* starts = arr<Rva>(arena, img->func_start_count + m->r2r_count + m->native_methods);
+    Rva* starts = arr<Rva>(arena, img->func_start_count + r2r_funcs + m->native_methods);
     if (!syms || !starts) return false;
     if (img->sym_count) memcpy(syms, img->syms, (size_t)img->sym_count * sizeof(ImgSym));
     if (img->func_start_count) memcpy(starts, img->func_starts, (size_t)img->func_start_count * sizeof(Rva));
@@ -705,6 +729,15 @@ bool clr_load(VmLoadCtx* c) {
         const char* n = name_of(cli_tok(CLT_METHODDEF, x.method_rid), true);
         syms[ns++] = ImgSym{ x.begin, x.end > x.begin ? x.end - x.begin : 0, n, ISYM_FUNC, 1, n };
         starts[nst++] = x.begin;
+        for (u32 f = 1; f < x.funcs; ++f) {             // funclets / cold parts after the main body
+            const u8* rf = at(img, m->r2r_rf + (x.rf_index + f) * 12, 12);
+            if (!rf || rd32(rf) >= img->mem_size) break;
+            char fn[1100];
+            snprintf(fn, sizeof(fn), "%s$funclet%u", n, f);
+            const char* fname = arena_strdup(arena, fn, strlen(fn));
+            syms[ns++] = ImgSym{ rd32(rf), rd32(rf + 4) > rd32(rf) ? rd32(rf + 4) - rd32(rf) : 0, fname, ISYM_FUNC, 1, fname };
+            starts[nst++] = rd32(rf);
+        }
     }
     if (slots) {
         const Rva seg = vm_add_segment(c, ".meta", nullptr, slots * 4, SEG_READ | SEG_UDATA);

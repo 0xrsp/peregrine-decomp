@@ -2552,6 +2552,33 @@ static bool vec_arg(OutState* O, u32 v) {
     return true;
 }
 
+// v (inlined) is integer arithmetic narrower than int that can leave its width (C computes it in int: (char)(c + 1)
+// differs from c + 1) and its user takes more than the low bytes: an extension, a compare, a division, a right
+// shift, an argument. Users that only keep the low bytes (same-width wrapping arithmetic, a narrowing, a store of
+// that width) need no cast.
+static bool narrow_wrap_cast(OutState* O, u32 v) {
+    PirFunc* f = O->f;
+    const PirVal& x = f->vals.data[v];
+    if (x.size >= 4 || O->isf.data[v] || x.def == NONE) return false;
+    const PirOp& d = f->ops.data[x.def];
+    switch (d.kind) {
+        case P_ADD: case P_SUB: case P_MUL: case P_SHL: case P_NEG: break;
+        default: return false;
+    }
+    const u32 u = O->user.data[v];
+    if (u == NONE) return false;
+    const PirOp& p = f->ops.data[u];
+    const u32* s = pir_srcs(f, &p);
+    switch (p.kind) {
+        case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: case P_NEG: case P_NOT: case P_COPY:
+            return p.size > x.size;
+        case P_SHL: return p.size > x.size || s[0] != v;
+        case P_TRUNC: return p.aux2 != 0;
+        case P_STORE: case P_ASTORE: case P_FSTORE: return p.size > x.size || s[p.kind == P_STORE ? 1 : 2] != v;
+        default: return true;
+    }
+}
+
 static void ex(OutState* O, u32 v, int ctx, u8 want) {
     PirFunc* f = O->f;
     if (v == NONE) { tok(O, DTK_PUNCT, "?"); return; }
@@ -2568,8 +2595,10 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
             const u32 sv = var_of(O, d.src[0]);
             if (sv != NONE && O->vars.data[sv].size == d.size && !is_cpuid(O, d.src[0])) { ex(O, d.src[0], ctx, want); return; }
         }
-        // sign-sensitive use of an expression with the other signedness: cast
-        if (want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != value_uns(O, v)) {
+        // sign-sensitive use of an expression with the other signedness, or narrow arithmetic (C computes it in int)
+        // whose user needs the wrapped value: cast
+        if ((want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != value_uns(O, v)) || narrow_wrap_cast(O, v)) {
+            if (want == W_ANY) want = value_uns(O, v) ? W_UNSIGNED : W_SIGNED;
             const bool p = ctx < PR_UNARY;
             open(O, p);
             cast_tok(O, x.size, false, want == W_UNSIGNED);

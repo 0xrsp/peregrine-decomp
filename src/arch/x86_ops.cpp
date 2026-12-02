@@ -20,13 +20,29 @@ static const OpsDecoders* decoders() {
     return &d;
 }
 
-static u8 gpr_of(ZydisRegister r) {
+static u8 gpr_slow(ZydisRegister r) {
     if (r == ZYDIS_REGISTER_NONE) return GPR_NONE;
     if (r == ZYDIS_REGISTER_RIP || r == ZYDIS_REGISTER_EIP || r == ZYDIS_REGISTER_IP) return GPR_IP;
     const ZydisRegister big = ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, r);
     if (big >= ZYDIS_REGISTER_RAX && big <= ZYDIS_REGISTER_R15) return (u8)(big - ZYDIS_REGISTER_RAX);
     return GPR_OTHER;
 }
+
+namespace {
+struct OpsGprTable {
+    u8 gpr[ZYDIS_REGISTER_MAX_VALUE + 1];
+};
+}  // namespace
+
+static OpsGprTable make_gpr_table() {
+    OpsGprTable t;
+    for (u32 r = 0; r <= ZYDIS_REGISTER_MAX_VALUE; ++r) t.gpr[r] = gpr_slow((ZydisRegister)r);
+    return t;
+}
+
+static const OpsGprTable s_gpr = make_gpr_table();     // before main: Zydis' register tables are constant data
+
+static u8 gpr_of(ZydisRegister r) { return (u32)r <= ZYDIS_REGISTER_MAX_VALUE ? s_gpr.gpr[r] : gpr_slow(r); }
 
 static u8 kind_of(ZydisMnemonic m, u8* cond) {
     *cond = XCC_OTHER;

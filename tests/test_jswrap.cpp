@@ -23,8 +23,9 @@ u8* jw_read_file(const char* path, u64* size) {
     _fseeki64(f, 0, SEEK_END);
     const u64 n = (u64)_ftelli64(f);
     _fseeki64(f, 0, SEEK_SET);
-    u8* d = (u8*)malloc(n ? n : 1);
+    u8* d = (u8*)malloc(n + 1);                         // + NUL: truth files are parsed as text
     if (d && fread(d, 1, n, f) != n) { free(d); d = nullptr; }
+    if (d) d[n] = 0;
     fclose(f);
     if (d) *size = n;
     return d;

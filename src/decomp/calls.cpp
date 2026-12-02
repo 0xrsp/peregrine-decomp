@@ -2,7 +2,7 @@
 // callee's code — register arguments live at entry (callee liveness), stack arguments read, `ret N`, x87 returns.
 #include "ir/x86_code.h"
 #include "analysis/dynimport.h"
-#include "decomp/internal.h"
+#include "decomp/trace.h"
 #include "ir/vl.h"
 #include <stdlib.h>
 #include <string.h>
@@ -719,6 +719,8 @@ static void proto_store(DcSumMemo* m, u32* slot, Rva target, const DecompProto* 
 // past the budget) and counts as unknown, like one in progress: the result does not depend on the order of requests.
 enum : u32 { SUM_WALK_MAX = 2048 };
 
+static bool have_summary(Decompiler* d, u32 func);
+
 static void summaries_callees_first(Decompiler* d, u32 root) {
     const Analysis* a = d->an;
     const u32 nf = a->func_count;
@@ -746,7 +748,7 @@ static void summaries_callees_first(Decompiler* d, u32 root) {
                 (in.flow != FLOW_CALL && in.flow != FLOW_CALL_NORET && in.flow != FLOW_JMP && in.flow != FLOW_JCC))
                 continue;
             const u32 g = an_func_at(a, in.target);
-            if (g == NONE || g == fr.f || d->sums[g].state || d->sum_seen[g] == gen) continue;
+            if (g == NONE || g == fr.f || have_summary(d, g) || d->sum_seen[g] == gen) continue;
             d->sum_seen[g] = gen;
             next = g;
         }
@@ -763,23 +765,145 @@ static void summaries_callees_first(Decompiler* d, u32 root) {
     d->arena.used = mark;
 }
 
-const FuncSummary* decomp_summary(Decompiler* d, u32 func) {
+// ---- summaries shared with speculative workers (trace.h DcSumSpec) ----
+// Each computation records the answers it got for its callees (once per callee: they don't change while it runs).
+
+struct DcSumRec {
+    Vec<DcSumDep> deps;
+    Vec<u32> frames;                // per computation in progress: (first dep, id) pairs
+    u32* seen;                      // per function: id of the computation that recorded it last
+    u32 next_id;
+};
+
+static DcSumRec* sum_rec(Decompiler* d) {
+    Decompiler* r = d->root ? d->root : d;
+    if (!r->sum_rec && (r->sum_rec = (DcSumRec*)calloc(1, sizeof(DcSumRec)))) {
+        r->sum_rec->seen = (u32*)calloc(d->an->func_count ? d->an->func_count : 1, sizeof(u32));
+        if (!r->sum_rec->seen) { free(r->sum_rec); r->sum_rec = nullptr; }
+    }
+    return r->sum_rec;
+}
+
+void dc_sum_rec_free(Decompiler* d) {
+    DcSumRec* r = d->sum_rec;
+    if (!r) return;
+    vec_free(&r->deps);
+    vec_free(&r->frames);
+    free(r->seen);
+    free(r);
+    d->sum_rec = nullptr;
+}
+
+void dc_sum_shared_free(DcSumSpec* s) {
+    free(s->shared);                        // the results live in the threads' arenas
+    s->shared = nullptr;
+}
+
+static void rec_dep(Decompiler* d, u32 func, const FuncSummary* s) {
+    if (!d->spec) return;
+    DcSumRec* r = sum_rec(d);
+    if (!r || !r->frames.count) return;
+    const u32 id = r->frames.data[r->frames.count - 1];
+    if (r->seen[func] == id) return;
+    r->seen[func] = id;
+    DcSumDep* p = vec_push(&r->deps);
+    if (!p) return;
+    p->func = func;
+    p->code = s ? (s->state == 2 ? 2 : 1) : 0;
+    if (p->code == 2) p->s = *s;
+}
+
+static bool dep_same(const DcSumDep& p, const FuncSummary* s) {
+    const u8 code = s ? (s->state == 2 ? 2 : 1) : 0;
+    return code == p.code && (code != 2 || !memcmp(&p.s, s, sizeof(*s)));
+}
+
+// A result computed elsewhere with the same callee answers (asked again here, in the same order).
+static bool shared_take(Decompiler* d, u32 func, FuncSummary* s) {
+    const DcSumShared* m = d->spec->shared ? dc_observe(&d->spec->shared[func]) : nullptr;
+    if (!m) return false;
+    for (u32 i = 0; i < m->ndeps; ++i)
+        if (!dep_same(m->deps[i], decomp_summary(d, m->deps[i].func))) return false;
+    FuncSummary r = m->s;
+    r.state = 1;
+    *s = r;
+    return true;
+}
+
+static void shared_publish(Decompiler* d, u32 func, const FuncSummary* s, u32 first) {
+    DcSumRec* r = sum_rec(d);
+    Arena* ar = d->spec->arena;             // the publishing thread's own (results live until the end of the run)
+    if (!ar || !d->spec->shared || dc_observe(&d->spec->shared[func])) return;
+    const u32 n = r->deps.count - first;
+    const u64 mark = ar->used;
+    DcSumShared* m = (DcSumShared*)arena_push(ar, sizeof(DcSumShared) + (u64)(n ? n - 1 : 0) * sizeof(DcSumDep), 8);
+    if (!m) return;
+    m->s = *s;
+    m->s.state = 2;
+    m->ndeps = n;
+    if (n) memcpy(m->deps, r->deps.data + first, (size_t)n * sizeof(DcSumDep));
+    DcSumShared* none = nullptr;
+    if (!__atomic_compare_exchange_n(&d->spec->shared[func], &none, m, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) ar->used = mark;
+}
+
+// A worker takes a finished summary from the main thread's table.
+static bool pull_summary(Decompiler* d, u32 func) {
+    const FuncSummary* b = d->spec && d->spec->base ? &d->spec->base[func] : nullptr;
+    if (!b || dc_observe(&b->state) != 2) return false;
+    d->sums[func] = *b;
+    return true;
+}
+
+static bool have_summary(Decompiler* d, u32 func) { return d->sums[func].state || pull_summary(d, func); }
+
+static const FuncSummary* summary_get(Decompiler* d, u32 func) {
     if (!d->sums || func >= d->an->func_count) return nullptr;
     if (!isa_is_x86(d->an->funcs[func].isa)) return nullptr;      // bytecode: prototypes come from the module (ir/vl.h)
     FuncSummary* s = &d->sums[func];
-    if (s->state) return s;
-    if ((d->sum_walk && d->depth > 0) || d->depth >= 4) return nullptr;
+    if (s->state || pull_summary(d, func)) {
+        rec_dep(d, func, s);
+        return s;
+    }
+    if ((d->sum_walk && d->depth > 0) || d->depth >= 4) {
+        rec_dep(d, func, nullptr);
+        return nullptr;
+    }
     if (!d->depth && !d->sum_walk) summaries_callees_first(d, func);
     s->state = 1;
     ++d->depth;
     const u64 mark = d->arena.used;
-    FuncCode c;
-    if (code_load(d, func, &c)) {
-        compute(d, &c, s);
-        code_release(d, &c);
+    DcSumRec* r = d->spec ? sum_rec(d) : nullptr;
+    const u32 first = r ? r->deps.count : 0;
+    const bool framed = r && vec_reserve(&r->frames, r->frames.count + 2);
+    if (framed) {
+        r->frames.data[r->frames.count++] = first;
+        r->frames.data[r->frames.count++] = ++r->next_id;
+    }
+    if (!d->spec || !shared_take(d, func, s)) {
+        FuncCode c;
+        if (code_load(d, func, &c)) {
+            compute(d, &c, s);
+            code_release(d, &c);
+        }
+        if (framed) shared_publish(d, func, s, first);
+    }
+    if (framed) {
+        r->frames.count -= 2;
+        r->deps.count = first;
     }
     d->arena.used = mark;
     --d->depth;
-    s->state = 2;
+    dc_publish(&s->state, (u8)2);
+    rec_dep(d, func, s);
     return s;
+}
+
+const FuncSummary* decomp_summary(Decompiler* d, u32 func) {
+    if (!d->tr || d->depth || d->sum_walk) return summary_get(d, func);
+    // a worker's own summary gives way to the main thread's once that exists (its traces would fail on it)
+    if (d->spec && d->spec->base && func < d->an->func_count && d->sums[func].state == 2) {
+        const FuncSummary* b = &d->spec->base[func];
+        if (dc_observe(&b->state) == 2 && memcmp(b, &d->sums[func], sizeof(*b))) d->sums[func] = *b;
+    }
+    return dc_trace_summary(d, summary_get(d, func), func);
 }

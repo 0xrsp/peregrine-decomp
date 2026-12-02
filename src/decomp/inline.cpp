@@ -2,7 +2,7 @@
 // inlining of its own) and its C is classified: a single `return E;`, a single call statement, or single-exit
 // statements ending in one `return`. emit.cpp substitutes the arguments into that text at a call site. Never inlinable:
 // recursive, varargs, EH-bearing callees, bodies with gotos / labels / several returns / struct proposals.
-#include "decomp/internal.h"
+#include "decomp/trace.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -181,17 +181,22 @@ static void classify(Decompiler* d, u32 func, DcInlineBody* b) {
 const DcInlineBody* decomp_inline_body(Decompiler* d, u32 func) {
     const Analysis* a = d->an;
     if (func >= a->func_count || a->funcs[func].insn_count > INL_MAX_INSNS) return nullptr;
-    DcInlineBody** slots = decomp_types_inline_slots(d->opt.types);
-    if (!slots) {
-        if (!d->inl) d->inl = (DcInlineBody**)calloc(a->func_count ? a->func_count : 1, sizeof(DcInlineBody*));
-        slots = d->inl;
-        if (!slots) return nullptr;
-    }
+    DecompTypeCache* types = d->opt.types;
+    if (!types && !d->inl && !(d->inl = (DcInlineBody**)calloc(a->func_count ? a->func_count : 1, sizeof(DcInlineBody*))))
+        return nullptr;
     const u32 key = decomp_options_key(&d->opt);
-    DcInlineBody* b = slots[func];
-    if (b && b->key == key) return b;
-    if (b) { decomp_out_free(&b->out); free(b); slots[func] = nullptr; }
-    b = (DcInlineBody*)calloc(1, sizeof(DcInlineBody));
+    if (types) {
+        if (const DcInlineBody* b = dc_types_body(types, func, key)) {
+            if (d->tr) dc_trace_body(d, func, b, false);
+            return b;
+        }
+    } else if (DcInlineBody* b = d->inl[func]) {
+        if (b->key == key) return b;
+        decomp_out_free(&b->out);
+        free(b);
+        d->inl[func] = nullptr;
+    }
+    DcInlineBody* b = (DcInlineBody*)calloc(1, sizeof(DcInlineBody));
     Decompiler* nd = (Decompiler*)calloc(1, sizeof(Decompiler));
     if (!b || !nd) { free(b); free(nd); return nullptr; }
     b->key = key;
@@ -202,10 +207,19 @@ const DcInlineBody* decomp_inline_body(Decompiler* d, u32 func) {
     opt.inline_choice = nullptr;
     if (decomp_init_nested(nd, d, &opt)) {
         nd->no_structs = true;
-        if (decomp_function(nd, func, 0, &b->out)) classify(d, func, b);
+        nd->tr_kind = DRK_BODY;
+        if (decomp_function(nd, func, 0, &b->out)) {
+            DcTrace* t = d->tr;             // the classification is made again where a trace is replayed
+            d->tr = nullptr;
+            classify(d, func, b);
+            d->tr = t;
+        }
     }
     decomp_free(nd);
     free(nd);
-    slots[func] = b;
+    bool kept = true;
+    if (types) kept = dc_types_body_put(types, func, b);
+    else d->inl[func] = b;
+    if (d->tr) dc_trace_body(d, func, b, !kept);
     return b;
 }

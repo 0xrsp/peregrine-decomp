@@ -2,6 +2,7 @@
 // (types/), pseudo-C (decomp/), and symbol-map import as user names (one undo step).
 #include "api/m11.h"
 #include "core/file.h"
+#include "core/jobs.h"
 #include "decomp/decomp.h"
 #include "export/export.h"
 #include "export/symmap.h"
@@ -162,6 +163,7 @@ CMD_REGISTER(s_export_binexport);
 namespace {
 struct DecompJob {
     Decompiler d;
+    DecompPar* par;                 // all functions: worker threads decompile ahead (same output)
     DecompOut out;
     Vec<char> text;
 };
@@ -171,12 +173,13 @@ static bool decompile_one(void* user, const Analysis* a, u32 func, OutBuf* out, 
     (void)a;
     DecompJob* job = (DecompJob*)user;
     decomp_out_reset(&job->out);
-    if (!decomp_function(&job->d, func, 0, &job->out)) {
+    job->text.count = 0;
+    const bool ok = job->par ? decomp_par_text(job->par, func, &job->out, &job->text) : decomp_function(&job->d, func, 0, &job->out);
+    if (!ok) {
         snprintf(err, err_cap, "out of memory");
         return false;
     }
-    job->text.count = 0;
-    decomp_join(&job->out, &job->text);
+    if (!job->par) decomp_join(&job->out, &job->text);
     out_write(out, job->text.data ? job->text.data : "", job->text.count);
     if (job->text.count && job->text.data[job->text.count - 1] != '\n') out_write(out, "\n", 1);
     return true;
@@ -202,11 +205,13 @@ static bool cmd_export_pseudo_c(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         free(job);
         return out_error(o, "decompiler init failed (out of memory)");
     }
+    if (one == NONE) job->par = decomp_par_start(&job->d, job_threads(64));
     OutBuf ob = {};
     char err[256];
     const ExportNames names = { m11_name_at, m11_func_name, m11_format_insn, ctx };
     bool ok = export_pseudo_c(ctx->an, one == NONE ? nullptr : &one, one == NONE ? 0 : 1, decompile_one, job, &ob, err, sizeof(err),
                               &names);
+    decomp_par_stop(job->par, nullptr);
     decomp_out_free(&job->out);
     vec_free(&job->text);
     decomp_free(&job->d);

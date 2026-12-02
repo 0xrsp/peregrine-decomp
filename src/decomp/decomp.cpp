@@ -1,5 +1,5 @@
 // Decompiler driver: runs the PIR pipeline for one function and produces C tokens + IL text.
-#include "decomp/internal.h"
+#include "decomp/trace.h"
 #include "ir/x86_code.h"
 #include "core/timer.h"
 #include <stdio.h>
@@ -56,6 +56,10 @@ bool decomp_init(Decompiler* d, const Analysis* a, const DecompOptions* opt) { r
 bool decomp_init_nested(Decompiler* d, Decompiler* parent, const DecompOptions* opt) {
     if (!init(d, parent->an, opt, parent)) return false;
     d->nest = parent->nest + 1;
+    d->parent = parent;
+    d->tr = parent->tr;
+    d->tr_mode = parent->tr_mode;
+    d->spec = parent->spec;
     return true;
 }
 
@@ -66,6 +70,7 @@ u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap) {
 }
 
 void decomp_free(Decompiler* d) {
+    if (d->tr) dc_trace_drop(d);
     if (d->inl) {
         decomp_inline_free_all(d->inl, d->an->func_count);
         free(d->inl);
@@ -89,6 +94,7 @@ void decomp_free(Decompiler* d) {
         out_free(d->out);
     }
     code_cache_free(d->codes);
+    dc_sum_rec_free(d);
     while (DcSpare* x = d->spares) {
         d->spares = x->next;
         pir_free(&x->f);
@@ -195,45 +201,53 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     decomp_out_reset(out);
     const Analysis* a = d->an;
     if (func >= a->func_count) return false;
-    if (!isa_is_x86(a->funcs[func].isa)) return decomp_function_vm(d, func, flags, out);   // MANAGED.md §2.8 (vl_decomp.cpp)
+    if (!isa_is_x86(a->funcs[func].isa)) {                  // MANAGED.md §2.8 (vl_decomp.cpp)
+        if (d->tr && d->tr_mode == DTM_RECORD) d->tr->bad = true;       // not traced
+        return decomp_function_vm(d, func, flags, out);
+    }
     const f64 t0 = timer_now();
     arena_reset(&d->arena);
     if (!d->root) decomp_calls_begin(d);
     decomp_types_begin(d, func);
+    if (d->tr)
+        if (const int r = dc_trace_enter(d, func, flags, out)) return r > 0;
     PirFunc* f = &d->f;
-    f->escapes.count = 0;
     f64 t_lift = 0, t_ssa = 0, t_opt = 0;
-    for (u32 relift = 0;; ++relift) {
-        f64 t = timer_now();
-        if (!pir_lift(f, d, func)) return false;
-        t_lift += timer_now() - t;
-        if (flags & DF_IL_LIFTED) decomp_il_text(f, &out->il[0]);
-        t = timer_now();
-        pir_build_ssa(f);
-        t_ssa += timer_now() - t;
-        t = timer_now();
-        pir_optimize(f);
-        pir_prune_calls(f);
-        pir_optimize(f);
-        if (!d->opt.no_idioms) {
-            pir_idioms(f);
+    if (!d->tr || !dc_trace_pir_load(d, f)) {
+        f->escapes.count = 0;
+        for (u32 relift = 0;; ++relift) {
+            f64 t = timer_now();
+            if (!pir_lift(f, d, func)) return false;
+            t_lift += timer_now() - t;
+            if (flags & DF_IL_LIFTED) decomp_il_text(f, &out->il[0]);
+            t = timer_now();
+            pir_build_ssa(f);
+            t_ssa += timer_now() - t;
+            t = timer_now();
             pir_optimize(f);
+            pir_prune_calls(f);
+            pir_optimize(f);
+            if (!d->opt.no_idioms) {
+                pir_idioms(f);
+                pir_optimize(f);
+            }
+            t_opt += timer_now() - t;
+            out->stats.relifts = relift;
+            if (relift < 2 && pir_find_escapes(f)) continue;
+            break;
         }
+        const f64 t = timer_now();
+        DecompProto proto;
+        if (decomp_proto(d, a->funcs[func].start, &proto)) pir_fix_returns(f, proto.ret, proto.ret_size);
+        else pir_fix_returns(f, RET_UNKNOWN, 0);
+        pir_join_call_outputs(f);
+        pir_optimize(f);
+        const u32 fold = DFO_ALL & ~d->opt.fold_off;
+        if (pir_fold_readable(f, (fold & DFO_CONST) != 0, (fold & DFO_BOOL) != 0)) pir_optimize(f);
+        pir_vsa(f);
         t_opt += timer_now() - t;
-        out->stats.relifts = relift;
-        if (relift < 2 && pir_find_escapes(f)) continue;
-        break;
+        if (d->tr) dc_trace_pir_save(d, f, flags);
     }
-    f64 t = timer_now();
-    DecompProto proto;
-    if (decomp_proto(d, a->funcs[func].start, &proto)) pir_fix_returns(f, proto.ret, proto.ret_size);
-    else pir_fix_returns(f, RET_UNKNOWN, 0);
-    pir_join_call_outputs(f);
-    pir_optimize(f);
-    const u32 fold = DFO_ALL & ~d->opt.fold_off;
-    if (pir_fold_readable(f, (fold & DFO_CONST) != 0, (fold & DFO_BOOL) != 0)) pir_optimize(f);
-    pir_vsa(f);
-    t_opt += timer_now() - t;
     for (u32 i = 0; i < f->indirect.count; ++i) {
         const PirIndirect& r = f->indirect.data[i];
         DecompIndirect* o = vec_push(&out->indirect);
@@ -245,7 +259,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
         for (u32 k = 0; k < r.count; ++k) vec_push(&out->targets, f->ind_targets.data[r.first + k]);
     }
     if (flags & DF_IL_SSA) decomp_il_text(f, &out->il[1]);
-    t = timer_now();
+    const f64 t = timer_now();
     if (flags & DF_IL_FINAL) emit_function(d, out, true, &out->il[2]);
     if (!(flags & DF_NO_C)) emit_function(d, out, false, nullptr, (flags & DF_TYPES_ONLY) != 0);
     const f64 t_emit = timer_now() - t;
@@ -261,5 +275,6 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     out->stats.ops = live;
     out->stats.values = f->vals.count;
     snprintf(out->warn, sizeof(out->warn), "%s", f->warn);
+    if (d->tr) dc_trace_leave(d, out);
     return true;
 }

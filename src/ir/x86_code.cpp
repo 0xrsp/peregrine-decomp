@@ -2,6 +2,7 @@
 // frame registers, x87 TOP) per block. Shared by the lifter and the callee summaries.
 #include "ir/x86_code.h"
 #include "core/hashmap.h"
+#include <windows.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -170,11 +171,17 @@ struct DcCodeCache {
     Vec<DInsn> dscratch;            // a function being decoded
     Vec<XOp> oscratch;
     Vec<u32> ofirst;
+    u64 budget;                     // bytes kept (Decompiler.code_budget, 0 = CODE_CACHE_BUDGET)
+    HANDLE heap;                    // the entries: a heap of the root's own (one thread; freed at once)
+    bool own_heap;
 };
 
 void code_cache_free(DcCodeCache* cc) {
     if (!cc) return;
-    for (u32 i = 0; i < cc->count; ++i) free(cc->data[i]);
+    if (cc->own_heap) HeapDestroy(cc->heap);
+    else
+        for (u32 i = 0; i < cc->count; ++i)
+            if (cc->data[i]) HeapFree(cc->heap, 0, cc->data[i]);
     free(cc->data);
     free(cc->ref);
     free(cc->ring);
@@ -194,6 +201,10 @@ static DcCodeCache* code_cache(Decompiler* dc) {
     cc->data = (CodeEntry**)calloc(cc->count, sizeof(CodeEntry*));
     cc->ref = (u8*)calloc(cc->count, 1);
     cc->ring = (u32*)calloc(cc->count, sizeof(u32));
+    cc->budget = r->code_budget ? r->code_budget : CODE_CACHE_BUDGET;
+    cc->heap = HeapCreate(HEAP_NO_SERIALIZE, 0, 0);
+    cc->own_heap = cc->heap != nullptr;
+    if (!cc->heap) cc->heap = GetProcessHeap();
     if (!cc->data || !cc->ref || !cc->ring) {
         code_cache_free(cc);
         return nullptr;
@@ -257,6 +268,17 @@ static bool is_cookie_check(const Analysis* a, Rva rva) {
     }
     if (img->security_cookie != RVA_NONE) return slot == img->security_cookie;
     return p[len] == 0x75 || (p[len] == 0xF2 && p[len + 1] == 0x75);
+}
+
+u32 code_cookie_candidates(const Analysis* a) {
+    Rva first = RVA_NONE;
+    for (u32 i = 0; i < a->insn_count; ++i) {
+        const Rva t = a->insns[i].target;
+        if (t == RVA_NONE || t == first || !is_cookie_check(a, t)) continue;
+        if (first != RVA_NONE) return 2;
+        first = t;
+    }
+    return first != RVA_NONE;
 }
 
 // The parts of callee_of that depend on nothing but the instruction, looked up once per decoded instruction.
@@ -748,12 +770,12 @@ static void cache_remove(DcCodeCache* cc, u32 f) {
     cc->bytes -= e->size;
     cc->data[f] = nullptr;
     if (e->pins) e->loose = true;               // still in use: freed on its last release
-    else free(e);
+    else HeapFree(cc->heap, 0, e);
 }
 
 // Makes room for `size` bytes: second chance for recently used entries, pinned ones are skipped (they stay).
 static void cache_evict(DcCodeCache* cc, u64 size) {
-    for (u32 tries = 2 * cc->n + 1; cc->bytes + size > CODE_CACHE_BUDGET && cc->n && tries; --tries) {
+    for (u32 tries = 2 * cc->n + 1; cc->bytes + size > cc->budget && cc->n && tries; --tries) {
         const u32 f = cc->ring[cc->head];
         cc->head = (cc->head + 1) % cc->count;
         --cc->n;
@@ -860,9 +882,9 @@ static CodeEntry* decode(Decompiler* dc, DcCodeCache* cc, u32 func) {
     const u32 nops = cc->oscratch.count;
     const u64 size = align8(sizeof(CodeEntry)) + align8((u64)(nb + 1) * sizeof(u32)) + align8((u64)k * sizeof(DInsn)) +
                      align8((u64)nops * sizeof(XOp)) + (x64 ? (u64)nb * sizeof(Track) : 0);
-    const bool fits = size <= CODE_CACHE_BUDGET / 8;
+    const bool fits = size <= cc->budget / 8;
     if (fits) cache_evict(cc, size);
-    u8* p = (u8*)malloc(size);
+    u8* p = (u8*)HeapAlloc(cc->heap, 0, size);
     if (!p) { dc->arena.used = mark; return nullptr; }
     CodeEntry* e = (CodeEntry*)p;
     memset(e, 0, sizeof(*e));
@@ -973,6 +995,5 @@ void code_release(Decompiler* dc, FuncCode* c) {
     CodeEntry* e = c->ent;
     c->ent = nullptr;
     if (!e || !e->pins) return;
-    if (--e->pins == 0 && e->loose) free(e);
-    (void)dc;
+    if (--e->pins == 0 && e->loose) HeapFree(code_cache(dc)->heap, 0, e);
 }

@@ -115,9 +115,6 @@ struct OutState {
     Vec<VmHandler> vmh;             // TRY_VM handlers
     Rva line_lo, line_hi;           // instruction range of the statement being built
     u32 insn_hint;                  // analysis instruction of the last note_addr (a guess for the next one)
-    const Import* imp_list;         // import_slot: the image's imports the range below is of
-    u32 imp_count;
-    Rva imp_lo, imp_hi;             // lowest / highest IAT slot
     Vec<u64> live_in, live_out, live_up, live_df;
     u32 words;
     Vec<u8> need_label;
@@ -1587,22 +1584,8 @@ static bool const_va(const OutState* O, u32 v, u64* va) {
     return false;
 }
 
-// The import whose IAT slot is at rva (import_at), after a check against the range of all slots: most constants are none.
-static const Import* import_slot(OutState* O, Rva rva) {
-    const Image& img = O->f->prog->img;
-    if (O->imp_list != img.imports || O->imp_count != img.import_count) {
-        O->imp_list = img.imports;
-        O->imp_count = img.import_count;
-        O->imp_lo = RVA_NONE;
-        O->imp_hi = 0;
-        for (u32 i = 0; i < img.import_count; ++i) {
-            if (img.imports[i].iat < O->imp_lo) O->imp_lo = img.imports[i].iat;
-            if (img.imports[i].iat > O->imp_hi) O->imp_hi = img.imports[i].iat;
-        }
-    }
-    if (rva < O->imp_lo || rva > O->imp_hi) return nullptr;
-    return import_at(O->f->prog, rva);
-}
+// The import whose IAT slot is at rva (the root decompiler's slot index).
+static const Import* import_slot(OutState* O, Rva rva) { return import_at(O->dc, rva); }
 
 static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* rva_out) {
     const PirFunc* f = O->f;

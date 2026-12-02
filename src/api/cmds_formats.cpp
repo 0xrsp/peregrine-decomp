@@ -242,6 +242,7 @@ void info_format_details(CmdCtx* ctx, CmdOut* o) {
     if (img->elf) elf_details(ctx, o);
     if (img->macho) macho_details(ctx, o);
     debug_details(ctx, o);
+    info_aot_details(ctx, o);       // NativeAOT / GraalVM runtime metadata (cmds_aot.cpp)
 }
 
 // ---- members ----

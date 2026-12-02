@@ -1,0 +1,54 @@
+# Cases of sem_fs.fs (syntax: tools/managed_fixtures/semrun/semrun.cs).
+@i=i:0 i:1 i:-1 i:3 i:6 i:7 i:-13 i:2147483647 i:-2147483648
+@sh=i:0 i:1 i:31 i:32 i:33 i:-1
+@n=i:0 i:1 i:4 i:9
+@d=D:0 D:1.5 D:-2.5 D:NaN D:Infinity D:-Infinity D:3e9 D:-3e9 D:1e19
+Peregrine.SemFs::fsAdd|@i;i:2147483647
+Peregrine.SemFs::fsGcd|i:48;i:18
+Peregrine.SemFs::fsGcd|i:7;i:0
+Peregrine.SemFs::fsGcd|i:-9;i:6
+Peregrine.SemFs::fsSumTo|l:0;l:0
+Peregrine.SemFs::fsSumTo|l:100000;l:0
+Peregrine.SemFs::fsSumTo|l:-5;l:7
+Peregrine.SemFs::fsClassify|@i
+Peregrine.SemFs::fsClassify|i:2
+Peregrine.SemFs::fsClassify|i:4
+Peregrine.SemFs::fsClassify|i:5
+Peregrine.SemFs::fsClassify|i:8
+Peregrine.SemFs::fsLoops|@n
+Peregrine.SemFs::fsCollatz|@n
+Peregrine.SemFs::fsCollatz|i:27
+Peregrine.SemFs::fsArray|@n
+Peregrine.SemFs::fsArray|i:-1
+Peregrine.SemFs::fsCheckedMul|i:3;i:4
+Peregrine.SemFs::fsCheckedMul|i:65536;i:32768
+Peregrine.SemFs::fsCheckedMul|i:-65536;i:32768
+Peregrine.SemFs::fsUnsigned|u:100;u:7
+Peregrine.SemFs::fsUnsigned|u:4294967295;u:2
+Peregrine.SemFs::fsUnsigned|u:5;u:0
+Peregrine.SemFs::fsShifts|@i;@sh
+Peregrine.SemFs::fsToInt|@d
+Peregrine.SemFs::fsToInt64|@d
+Peregrine.SemFs::fsToByte|@i
+Peregrine.SemFs::fsCharCode|S:hello;i:1
+Peregrine.SemFs::fsCharCode|S:hello;i:9
+Peregrine.SemFs::fsTryDiv|i:9;i:2
+Peregrine.SemFs::fsTryDiv|i:9;i:0
+Peregrine.SemFs::fsTryDiv|i:-2147483648;i:-1
+Peregrine.SemFs::fsTryFinally|i:1
+Peregrine.SemFs::fsTryFinally|i:5
+Peregrine.SemFs::fsMatchStr|S:one
+Peregrine.SemFs::fsMatchStr|S:two
+Peregrine.SemFs::fsMatchStr|S:three
+Peregrine.SemFs::fsMatchStr|S:four
+Peregrine.SemFs::fsMatchStr|n:
+Peregrine.SemFs::fsTuple|i:3;i:4
+Peregrine.SemFs::fsFloat|D:1;D:2
+Peregrine.SemFs::fsFloat|D:2;D:1
+Peregrine.SemFs::fsFloat|D:2;D:2
+Peregrine.SemFs::fsFloat|D:NaN;D:2
+Peregrine.SemFs::fsFib|i:0
+Peregrine.SemFs::fsFib|i:50
+Peregrine.SemFs::fsFib|i:93
+Peregrine.SemFs::fsBytes|b:
+Peregrine.SemFs::fsBytes|b:00FF7F80

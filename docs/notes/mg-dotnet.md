@@ -145,8 +145,10 @@ single-file bundles and ReadyToRun on top of the M13 foundations (docs/notes/mg-
 - R2R: 25 / 25 crossgen2 map methods at the same RVA, same extent (incl. funclets), same name.
 - `System.Private.CoreLib.dll` (2.1 MB, from the self-contained bundle, IL-only): 1 734 types, 13 698 methods, 290 470
   IL instructions, 100 921 xrefs; load 16 ms, analysis total 41 ms. `System.Reflection.Metadata.dll`: 2.9 ms total.
-- `peregrine-tests`: 375 653 checks, 0 failed (≈ 41 s); `--fuzz 800 7`: 0 crashes (5 new targets: il_opcodes PE,
-  embedded-PDB PE, metadata root + signatures + custom attributes, .resources, bundle manifest).
+- `peregrine-tests`: 375 657 checks, 0 failed (release ≈ 41 s; the debug build passes too); `--fuzz 800 7` and
+  `--fuzz 2000 12345`: 0 crashes (5 new targets: il_opcodes PE, embedded-PDB PE, metadata root + signatures + custom
+  attributes, .resources, bundle manifest). The debug build's stack checks caught one overflow the release tests and
+  fuzzing missed (bundle header fields read into a u64) — worth running the debug tests for new parsers.
 
 ## 6. Known gaps / left
 

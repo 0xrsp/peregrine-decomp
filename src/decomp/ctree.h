@@ -81,6 +81,11 @@ struct CtIntern {                   // a short text already in the pool (CTree.i
     u32 gen;                        // CTree.gen it belongs to (older ones are stale)
 };
 
+struct CtDeclScratch {             // ct_place_decls' tables, kept between functions
+    Vec<u32> pre, post, order, first, scope, occ, occ_first, occ_count, pairs, gotos, label_node, top_vars;
+    Vec<u8> in_try, in_handler, eh;
+};
+
 struct CTree {
     Vec<CNode> nodes;
     Vec<CRun> runs;
@@ -93,6 +98,7 @@ struct CTree {
     bool il;                        // IL text: flat, every label printed, address column
     u32 gen;                        // bumped by ct_reset: the pool may be another one
     CtIntern intern[256];           // short token texts (punctuation, keywords, small numbers) shared in the pool
+    CtDeclScratch ds;
 };
 
 void ct_reset(CTree* t, Vec<char>* pool, bool il);

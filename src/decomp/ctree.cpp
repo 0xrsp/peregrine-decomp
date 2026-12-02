@@ -24,6 +24,13 @@ void ct_free(CTree* t) {
     vec_free(&t->toks);
     vec_free(&t->vars);
     vec_free(&t->phi_blocks);
+    CtDeclScratch& d = t->ds;
+    Vec<u32>* u[] = { &d.pre, &d.post, &d.order, &d.first, &d.scope, &d.occ, &d.occ_first, &d.occ_count, &d.pairs, &d.gotos,
+                      &d.label_node, &d.top_vars };
+    for (Vec<u32>* v : u) vec_free(v);
+    vec_free(&d.in_try);
+    vec_free(&d.in_handler);
+    vec_free(&d.eh);
 }
 
 // ---- building ----
@@ -309,13 +316,17 @@ struct DeclWalk {
     CTree* t;
     Vec<u32> pre, post;             // per node: preorder number, end of its subtree
     Vec<u32> order;                 // preorder -> node
+    Vec<u8> eh;                     // per node: inside a try body (1) / a handler (2) of an ancestor
 };
 }  // namespace
 
-static void number(DeclWalk* w, u32 n) {
+static void number(DeclWalk* w, u32 n, u8 eh) {
     w->pre.data[n] = w->order.count;
+    w->eh.data[n] = eh;
     vec_push(&w->order, n);
-    for (u32 c = w->t->nodes.data[n].first; c != NONE; c = w->t->nodes.data[c].next) number(w, c);
+    const u8 k = w->t->nodes.data[n].kind;
+    const u8 inner = eh | (k == CS_TRY ? 1 : 0) | (k == CS_HANDLER ? 2 : 0);
+    for (u32 c = w->t->nodes.data[n].first; c != NONE; c = w->t->nodes.data[c].next) number(w, c, inner);
     w->post.data[n] = w->order.count;
 }
 
@@ -352,15 +363,23 @@ static u32 child_towards(const CTree* t, u32 scope, u32 n) {
 void ct_place_decls(CTree* t, bool top, bool keep_unused) {
     const u32 nn = t->nodes.count, nv = t->vars.count;
     if (t->body == NONE) return;
-    DeclWalk w = { t, {}, {}, {} };
+    CtDeclScratch& ds = t->ds;
+    DeclWalk w = { t, ds.pre, ds.post, ds.order, ds.eh };
+    w.order.count = 0;
     vec_reserve(&w.pre, nn + 1);
     vec_reserve(&w.post, nn + 1);
-    w.pre.count = w.post.count = nn;
+    vec_reserve(&w.eh, nn + 1);
+    w.pre.count = w.post.count = w.eh.count = nn;
     for (u32 i = 0; i < nn; ++i) w.pre.data[i] = w.post.data[i] = NONE;
-    number(&w, t->root);
+    number(&w, t->root, 0);
     // occurrences per variable: first node (preorder), scope LCA, inside try / handler bodies, preorder positions
-    Vec<u32> first = {}, scope = {}, occ = {}, occ_first = {}, occ_count = {};
-    Vec<u8> in_try = {}, in_handler = {};
+    Vec<u32>& first = ds.first;
+    Vec<u32>& scope = ds.scope;
+    Vec<u32>& occ = ds.occ;
+    Vec<u32>& occ_first = ds.occ_first;
+    Vec<u32>& occ_count = ds.occ_count;
+    Vec<u8>& in_try = ds.in_try;
+    Vec<u8>& in_handler = ds.in_handler;
     vec_reserve(&first, nv + 1);
     vec_reserve(&scope, nv + 1);
     vec_reserve(&in_try, nv + 1);
@@ -373,8 +392,10 @@ void ct_place_decls(CTree* t, bool top, bool keep_unused) {
         in_try.data[v] = in_handler.data[v] = 0;
         occ_count.data[v] = 0;
     }
-    Vec<u32> pairs = {};                            // (var, preorder) in preorder
-    Vec<u32> gotos = {}, label_node = {};
+    Vec<u32>& pairs = ds.pairs;                     // (var, preorder) in preorder
+    Vec<u32>& gotos = ds.gotos;
+    Vec<u32>& label_node = ds.label_node;
+    pairs.count = gotos.count = label_node.count = 0;
     for (u32 i = 0; i < w.order.count; ++i) {
         const u32 n = w.order.data[i];
         const CNode& c = t->nodes.data[n];
@@ -399,10 +420,8 @@ void ct_place_decls(CTree* t, bool top, bool keep_unused) {
                     vec_push(&pairs, i);
                     ++occ_count.data[v];
                 }
-                for (u32 p = c.parent; p != NONE; p = t->nodes.data[p].parent) {
-                    if (t->nodes.data[p].kind == CS_TRY) in_try.data[v] = 1;
-                    if (t->nodes.data[p].kind == CS_HANDLER) in_handler.data[v] = 1;
-                }
+                if (w.eh.data[n] & 1) in_try.data[v] = 1;
+                if (w.eh.data[n] & 2) in_handler.data[v] = 1;
             }
         }
     }
@@ -442,7 +461,8 @@ void ct_place_decls(CTree* t, bool top, bool keep_unused) {
         }
         return false;
     };
-    Vec<u32> top_vars = {};
+    Vec<u32>& top_vars = ds.top_vars;
+    top_vars.count = 0;
     for (u32 v = 0; v < nv; ++v) {
         CVar& cv = t->vars.data[v];
         if (cv.flags & (CVF_PARAM | CVF_PREDECL)) continue;
@@ -553,10 +573,10 @@ void ct_place_decls(CTree* t, bool top, bool keep_unused) {
         while (nx != NONE && t->nodes.data[nx].kind == CS_DECL) nx = ct_next_live(t, nx);
         if (decls && nx != NONE) t->nodes.data[nx].flags |= CSF_BLANK;
     }
-    vec_free(&w.pre); vec_free(&w.post); vec_free(&w.order);
-    vec_free(&first); vec_free(&scope); vec_free(&in_try); vec_free(&in_handler);
-    vec_free(&occ); vec_free(&occ_first); vec_free(&occ_count); vec_free(&pairs);
-    vec_free(&gotos); vec_free(&label_node); vec_free(&top_vars);
+    ds.pre = w.pre;                                 // (kept for the next function)
+    ds.post = w.post;
+    ds.order = w.order;
+    ds.eh = w.eh;
 }
 
 // ---- printing ----

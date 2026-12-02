@@ -87,6 +87,11 @@ struct OutState {
     bool no_names;                  // ... and nothing prints: variables need no names
     u32 nvals;
     Vec<u32> live;                  // ops that count (live_op), in id order
+    Vec<u32> inputs;                // used SSA values without a definition (assign_vars)
+    Vec<i32> slots;                 // frame offsets of the stack variables, sorted (tree_vars)
+    Vec<u32> es_size, es_ause;      // elem_types scratch
+    Vec<u8> es_bad, es_uns, es_isf;
+    Vec<u8> has_stmts;              // per block: block_has_statements, 0xFF = not known yet
     Vec<u32> flow;                  // the TRUNC / COPY / PHI / SELECT ops among them
     Vec<u8> alive;                  // per op: listed in `live`
     Vec<u8> addr_only;              // per value: only ever used as the address of a load / store / memory operand
@@ -138,7 +143,8 @@ void out_free(OutState* o) {
     vec_free(&o->width); vec_free(&o->inl); vec_free(&o->isf); vec_free(&o->sign); vec_free(&o->pos);
     vec_free(&o->callout); vec_free(&o->vars); vec_free(&o->names); vec_free(&o->copies); vec_free(&o->cand);
     vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->sfields); vec_free(&o->sprops); vec_free(&o->tries);
-    vec_free(&o->vmh); vec_free(&o->live); vec_free(&o->flow); vec_free(&o->alive); vec_free(&o->addr_only); vec_free(&o->term);
+    vec_free(&o->vmh); vec_free(&o->live); vec_free(&o->inputs); vec_free(&o->slots); vec_free(&o->es_size); vec_free(&o->es_ause); vec_free(&o->es_bad);
+    vec_free(&o->es_uns); vec_free(&o->es_isf); vec_free(&o->has_stmts); vec_free(&o->flow); vec_free(&o->alive); vec_free(&o->addr_only); vec_free(&o->term);
     vec_free(&o->cbranch); vec_free(&o->copy_first);
     vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->live_up); vec_free(&o->live_df); vec_free(&o->need_label); vec_free(&o->order);
     vec_free(&o->pos_of); vec_free(&o->elem); vec_free(&o->swroot);
@@ -268,6 +274,7 @@ static void prepare(OutState* O) {
     }
     const u32 nb = f->blocks.count;
     vresize(&O->term, nb, 0xFF);
+    vresize(&O->has_stmts, nb, 0xFF);
     vec_reserve(&O->cbranch, nb + 1);
     O->cbranch.count = nb;
     for (u32 b = 0; b < nb; ++b) {
@@ -910,12 +917,18 @@ static void assign_vars(OutState* O) {
     vresize(&O->rootvar, O->nvals, 0xFF);
     vresize(&O->loc_names, f->locs.count, 0);
 
+    // function inputs (used SSA values without a definition), in value order
+    O->inputs.count = 0;
+    for (u32 v = 0; v < O->nvals; ++v) {
+        const PirVal& x = f->vals.data[v];
+        if (x.kind == V_SSA && x.def == NONE && x.uses) vec_push(&O->inputs, v);
+    }
     // parameters: function inputs in argument locations
     u32 nreg_x86 = 0;
     if (!f->cc->int_arg_count) {
-        for (u32 v = 0; v < O->nvals; ++v) {
-            const PirVal& x = f->vals.data[v];
-            if (x.kind != V_SSA || x.def != NONE || x.loc == NONE || !x.uses) continue;
+        for (u32 ii = 0; ii < O->inputs.count; ++ii) {
+            const PirVal& x = f->vals.data[O->inputs.data[ii]];
+            if (x.loc == NONE) continue;
             const PirLoc& l = f->locs.data[x.loc];
             if (l.space == LS_REG && l.reg == AR_DX) nreg_x86 = 2;
             else if (l.space == LS_REG && l.reg == AR_CX && nreg_x86 < 1) nreg_x86 = 1;
@@ -925,9 +938,10 @@ static void assign_vars(OutState* O) {
     u32 psize[32];
     for (u32 i = 0; i < 32; ++i) { pv[i] = NONE; psize[i] = 0; }
     O->nparams = 0;
-    for (u32 v = 0; v < O->nvals; ++v) {
+    for (u32 ii = 0; ii < O->inputs.count; ++ii) {
+        const u32 v = O->inputs.data[ii];
         const PirVal& x = f->vals.data[v];
-        if (x.kind != V_SSA || x.def != NONE || x.loc == NONE || !x.uses) continue;
+        if (x.loc == NONE) continue;
         if (!f->cc->positional && f->locs.data[x.loc].space == LS_STACK) continue;     // below, by offset and width
         const int p = arg_position(O, f->locs.data[x.loc], nreg_x86);
         if (p < 0 || p >= 32) continue;
@@ -945,9 +959,10 @@ static void assign_vars(OutState* O) {
         struct SP { i32 off; u32 v; };
         SP sps[32];
         u32 ns = 0;
-        for (u32 v = 0; v < O->nvals && ns < 32; ++v) {
+        for (u32 ii = 0; ii < O->inputs.count && ns < 32; ++ii) {
+            const u32 v = O->inputs.data[ii];
             const PirVal& x = f->vals.data[v];
-            if (x.kind != V_SSA || x.def != NONE || x.loc == NONE || !x.uses) continue;
+            if (x.loc == NONE) continue;
             const PirLoc& l = f->locs.data[x.loc];
             if (l.space != LS_STACK || l.off < f->cc->stack_arg_offset) continue;
             u32 j = ns++;
@@ -1077,10 +1092,8 @@ static void assign_vars(OutState* O) {
         O->vars.data[var].uns = sg < 0;
         O->rootvar.data[r] = var;
     };
-    for (u32 v = 0; v < O->nvals; ++v) {
-        const PirVal& x = f->vals.data[v];
-        if (x.kind == V_SSA && x.def == NONE && x.uses && !is_mem(O, v)) var_for(v);
-    }
+    for (u32 ii = 0; ii < O->inputs.count; ++ii)
+        if (!is_mem(O, O->inputs.data[ii])) var_for(O->inputs.data[ii]);
     for (u32 bi = 0; bi < f->blocks.count; ++bi) {
         const PirBlock& B = f->blocks.data[bi];
         if (B.rpo == NONE) continue;
@@ -1951,8 +1964,11 @@ static void elem_types(OutState* O) {
     PirFunc* f = O->f;
     vresize(&O->elem, O->vars.count, 0);
     if (!fold_on(O, DFO_INDEX)) return;
-    Vec<u32> size = {}, ause = {};
-    Vec<u8> bad = {}, uns = {}, isf = {};
+    Vec<u32>& size = O->es_size;
+    Vec<u32>& ause = O->es_ause;
+    Vec<u8>& bad = O->es_bad;
+    Vec<u8>& uns = O->es_uns;
+    Vec<u8>& isf = O->es_isf;
     // per value: the access size when every use is the address of a load / store of that size, ~0 otherwise
     vresize(&ause, O->nvals, 0);
     for (u32 li = 0; li < O->live.count; ++li) {
@@ -2029,11 +2045,6 @@ static void elem_types(OutState* O) {
         O->elem.data[i] = z;
         O->vars.data[i].tytext = add_name(O, buf);
     }
-    vec_free(&size);
-    vec_free(&ause);
-    vec_free(&bad);
-    vec_free(&uns);
-    vec_free(&isf);
 }
 
 // *(T *)addr, a global, or an escaped stack variable
@@ -3897,6 +3908,22 @@ static void header_toks(OutState* O) {
     tok(O, DTK_PUNCT, ")");
 }
 
+static int cmp_i32(const void* a, const void* b) {
+    const i32 x = *(const i32*)a, y = *(const i32*)b;
+    return x < y ? -1 : x > y;
+}
+
+// Two or more stack variables (VK_STACK / VK_ESC) at frame offset `off` (O->slots: their offsets, sorted).
+static bool shared_slot(const OutState* O, i32 off) {
+    u32 lo = 0, hi = O->slots.count;
+    while (lo < hi) {
+        const u32 m = (lo + hi) / 2;
+        if (O->slots.data[m] < off) lo = m + 1;
+        else hi = m;
+    }
+    return lo + 1 < O->slots.count && O->slots.data[lo] == off && O->slots.data[lo + 1] == off;
+}
+
 // Declaration pieces of every variable for the tree (type, name, array suffix, stack comment) and the blocks where
 // its web has a live phi (declaration placement keeps loop-carried variables outside the loop).
 static void tree_vars(OutState* O) {
@@ -3904,6 +3931,10 @@ static void tree_vars(OutState* O) {
     PirFunc* f = O->f;
     T->vars.count = 0;
     T->phi_blocks.count = 0;
+    O->slots.count = 0;
+    for (u32 i = 0; i < O->vars.count; ++i)
+        if (O->vars.data[i].kind == VK_STACK || O->vars.data[i].kind == VK_ESC) vec_push(&O->slots, O->vars.data[i].off);
+    if (O->slots.count > 1) qsort(O->slots.data, O->slots.count, sizeof(i32), cmp_i32);
     for (u32 i = 0; i < O->vars.count; ++i) {
         const OutVar& v = O->vars.data[i];
         CVar* cv = vec_push(&T->vars);
@@ -3912,10 +3943,7 @@ static void tree_vars(OutState* O) {
         cv->suffix = cv->cmt = NONE;
         cv->flags = v.kind == VK_PARAM ? CVF_PARAM : (v.kind == VK_ESC || v.arr) ? CVF_TOP : 0;
         if (v.predecl) cv->flags |= CVF_PREDECL;
-        if (v.kind == VK_STACK || v.kind == VK_ESC)
-            for (u32 j = 0; j < O->vars.count; ++j)
-                if (j != i && (O->vars.data[j].kind == VK_STACK || O->vars.data[j].kind == VK_ESC) && O->vars.data[j].off == v.off)
-                    cv->flags |= CVF_SLOT;
+        if ((v.kind == VK_STACK || v.kind == VK_ESC) && shared_slot(O, v.off)) cv->flags |= CVF_SLOT;
         u32 m = ct_mark(T);
         if (v.arr) tok(O, DTK_TYPE, "char");
         else var_type_tok(O, i);
@@ -4678,13 +4706,16 @@ static void eh_marker(OutState* O, u32 b) {
 
 // Would the block print anything besides its terminator?
 static bool block_has_statements(OutState* O, u32 b) {
+    u8& known = O->has_stmts.data[b];
+    if (known != 0xFF) return known != 0;
     PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
-    for (u32 k = 0; k < B.count; ++k) {
+    known = 0;
+    for (u32 k = 0; k < B.count && !known; ++k) {
         const u32 oi = f->order.data[B.first + k];
-        if (live_op(O, oi) && stmt_visible(O, oi)) return true;
+        known = live_op(O, oi) && stmt_visible(O, oi);
     }
-    return false;
+    return known != 0;
 }
 
 static u32 live_preds(const OutState* O, u32 b) {

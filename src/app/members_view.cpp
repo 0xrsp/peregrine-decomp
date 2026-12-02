@@ -494,11 +494,25 @@ bool mg_members_reveal(const char* member_path) {
     return ok;
 }
 
+// A member that is a segment of this tab's bundle image (jar / apk / PYZ opened as one program): its address.
+static Rva bundle_segment(u32 id, const Session* s) {
+    const Image* img = &s->prog.img;
+    if (img->layout != LAYOUT_BUNDLE || s->member[0] || id >= s_m.nodes.count || s_m.nodes.data[id].level != 0) return RVA_NONE;
+    const ContainerEntry* e = node_entry(s_m.nodes.data[id]);
+    if (!e || !e->path) return RVA_NONE;
+    for (u32 i = 0; i < img->seg_count; ++i)
+        if (img->segs[i].long_name && !strcmp(img->segs[i].long_name, e->path)) return img->segs[i].rva;
+    return RVA_NONE;
+}
+
+// Enter / double-click: a member of this bundle image goes to its segment, any other member opens in a new tab.
 static void activate(u32 id, const Session* s) {
     if (id >= s_m.nodes.count) return;
     const MgNode& n = s_m.nodes.data[id];
     if (n.kind == MN_ENTRY) {
         char path[2048];
+        const Rva seg = bundle_segment(id, s);
+        if (seg != RVA_NONE) { ui_navigate(seg); ui_focus_panel(PANEL_LISTING); return; }
         open_member(s, member_path(id, path, sizeof(path)));
     } else if (n.kind != MN_NOTE) {
         set_open(id, !n.open, s);
@@ -559,7 +573,9 @@ static void context_menu(u32 id, const Session* s) {
     member_path(id, path, sizeof(path));
     const ContainerEntry* e = node_entry(n);
     const bool file = n.kind == MN_ENTRY && e && !(e->flags & (CE_ENCRYPTED | CE_UNSUPPORTED));
-    if (ImGui::MenuItem("Open in a new tab", "Enter", false, file)) open_member(s, path);
+    const Rva seg = bundle_segment(id, s);
+    if (seg != RVA_NONE && ImGui::MenuItem("Show in the listing", "Enter")) { ui_navigate(seg); ui_focus_panel(PANEL_LISTING); }
+    if (ImGui::MenuItem("Open in a new tab", seg != RVA_NONE ? nullptr : "Enter", false, file)) open_member(s, path);
     if (ImGui::MenuItem("Open as...", nullptr, false, file)) load_ui_open_member(s->prog.path, path);
     if (expandable(n) && ImGui::MenuItem(n.open ? "Collapse" : "Show members", n.open ? "Left" : "Right")) set_open(id, !n.open, s);
     ImGui::Separator();

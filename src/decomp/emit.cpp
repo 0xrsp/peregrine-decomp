@@ -1551,6 +1551,15 @@ static const char* import_name(OutState* O, u64 slot_va) {
     return nullptr;
 }
 
+// The analysis' automatic labels of xref targets ("data_<va>", a segment start such as ".rodata") say nothing about
+// the access: loads / stores of such a global print by size instead (`byte_<va>`, `dword_<va>[i]`), as unnamed ones do.
+static bool auto_data_name(const char* name, u64 va) {
+    if (name[0] == '.') return true;
+    char buf[40];
+    snprintf(buf, sizeof(buf), "data_%llX", (unsigned long long)va);
+    return !strcmp(name, buf);
+}
+
 static const char* sized_prefix(u32 size) {
     switch (size) {
         case 1: return "byte";
@@ -1862,7 +1871,7 @@ static bool index_expr(OutState* O, u32 addr, u32 size) {
         char buf[128];
         u8 kind;
         Rva r;
-        if (!global_name(O, va, buf, sizeof(buf), &kind, &r) || kind == DTK_FUNC) {
+        if (!global_name(O, va, buf, sizeof(buf), &kind, &r) || kind == DTK_FUNC || auto_data_name(buf, va)) {
             snprintf(buf, sizeof(buf), "%s_%llX", sized_prefix(size), (unsigned long long)va);
             r = (Rva)(va - f->prog->img.base);
         }
@@ -2062,7 +2071,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
         char buf[128];
         u8 kind;
         Rva r;
-        if (global_name(O, cva, buf, sizeof(buf), &kind, &r) && kind != DTK_FUNC) {
+        if (global_name(O, cva, buf, sizeof(buf), &kind, &r) && kind != DTK_FUNC && !auto_data_name(buf, cva)) {
             tok(O, DTK_GLOBAL, buf, r);
             return;
         }

@@ -506,9 +506,9 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     }
     Emu* e = &t.e;
     WinProcess* p = &t.p;
-    // Clock: 10 instructions per 100 ns tick from boot at instruction 0; KUSER time fields follow it.
+    // Clock: 100 instructions per 100 ns tick from boot at instruction 0; KUSER time fields follow it.
     CHECK(win_system_time(p) == 134116992000000000ull && win_interrupt_time(p) == 0 && win_now(p) == 0);
-    CHECK(win_deadline(p, -10) == win_now(p) + 10 && win_deadline(p, (i64)win_system_time(p) + 5) == win_now(p) + 5);
+    CHECK(win_deadline(p, -10) == win_now(p) + 1000 && win_deadline(p, (i64)win_system_time(p) + 5) == win_now(p) + 500);
     CHECK(win_deadline(p, 1) == 1);
     WinSyscall sc = {};
     sc.proc = p;
@@ -528,7 +528,7 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
         p->threads.data[i].ctx.rip = CODE;
         p->threads.data[i].ctx.gpr[EMU_RBX] = 0;
     }
-    wait_until(2, win_now(p) + 500);                         // 500 ticks = 5000 instructions
+    wait_until(2, win_now(p) + 5000);                        // win_now units: instructions
     p->cur = 0;
     WinRunOpts ro = {};
     ro.max_insns = 20000;
@@ -539,11 +539,11 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     CHECKF(a + bb + c == 10000 && a >= 3000 && bb >= 3000 && c >= 1000, "%llu %llu %llu", a, bb, c);
     CHECK(p->threads.data[2].ctx.gpr[EMU_RAX] == WIN_STATUS_TIMEOUT && p->threads.data[2].state != WIN_THREAD_WAITING);
     CHECK(p->boot->switches >= 10);
-    // KUSER time after the run: InterruptTime = icount / 10 (+ skipped idle time).
+    // KUSER time after the run: InterruptTime = icount / 100 (+ skipped idle time).
     const u64 it = gv<u32>(e, WIN_KUSD_VA + WIN_KUSD_INTERRUPT_TIME) | (u64)gv<u32>(e, WIN_KUSD_VA + WIN_KUSD_INTERRUPT_TIME + 4) << 32;
-    CHECK(it == win_interrupt_time(p) && it == e->icount / 10);
+    CHECK(it == win_interrupt_time(p) && it == e->icount / 100);
     // Every thread waits with a deadline: the clock skips ahead instead of spinning.
-    for (u32 i = 0; i < 3; ++i) wait_until(i, win_now(p) + 10000000ull * (i + 1));    // 1 s, 2 s, 3 s
+    for (u32 i = 0; i < 3; ++i) wait_until(i, win_now(p) + 1000000000ull * (i + 1));  // 1 s, 2 s, 3 s
     const u64 sys0 = win_system_time(p), ic0 = e->icount;
     ro.max_insns = 3000;
     CHECK(win_process_run(p, &ro) == EMU_STOP_INSN_LIMIT);

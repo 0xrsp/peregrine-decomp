@@ -1,13 +1,9 @@
 // Deterministic scheduler and clock (boot.h): guest threads run in slices of a fixed number of instructions, waits are
 // resolved at slice boundaries in thread order, the clock counts retired instructions (plus time skipped while every
 // thread waited), and KUSER_SHARED_DATA's time fields are rewritten from it. Also thread creation (stack + TEB +
-// initial context at LdrInitializeThunk) and the system call entry wrapper.
-//
-// With the system call part (p->sys, sys.h) its clock is the one clock (win_sys_now / win_sys_uptime: same boot time
-// and instructions per tick) and its wait engine decides object waits (win_sys_wake / win_sys_idle); the waits of
-// win_wait_begin (boot.h) run alongside for handlers that don't go through objects.cpp.
+// initial context at LdrInitializeThunk) and the system call entry wrapper. The system call part builds on these
+// (objects.cpp: object waits through win_wait_begin with a polled wait function, timers / time queries on win_now).
 #include "emu/win/process_int.h"
-#include "emu/win/sys.h"
 #include <windows.h>
 #include <stdio.h>
 
@@ -40,44 +36,32 @@ bool others_runnable(WinProcess* p) {
     return false;
 }
 
-// The wait of thread i belongs to the system call part's wait engine.
-bool sys_wait(WinProcess* p, u32 i) {
-    if (!p->sys || i >= p->sys->threads.count) return false;
-    return p->sys->threads.data[i].kind != WIN_WAIT_NONE;
-}
-
-// Wakes waiting threads whose wait is satisfied or timed out. Returns the earliest pending deadline of
-// win_wait_begin waits (0 = none).
+// Wakes waiting threads whose wait is satisfied or timed out. Returns the earliest pending deadline (0 = none).
 u64 poll_waits(WinProcess* p) {
-    if (p->sys) win_sys_wake(p);
     u64 next = 0;
     const u64 now = win_now(p);
     for (u32 i = 0; i < p->threads.count; ++i) {
         WinThread* t = &p->threads.data[i];
         WinThreadBoot* tb = win_thread_boot(p, i);
-        if (t->state != WIN_THREAD_WAITING || !tb || sys_wait(p, i)) continue;
+        if (t->state != WIN_THREAD_WAITING || !tb) continue;
         if (tb->wait_fn && tb->wait_fn(p, t, tb->wait_data)) {
             t->state = WIN_THREAD_READY;
             tb->wait_fn = nullptr;
-            tb->deadline = 0;
+            t->wake_at = 0;
             continue;
         }
-        if (tb->deadline && now >= tb->deadline) {
+        if (t->wake_at && now >= t->wake_at) {
             t->ctx.gpr[EMU_RAX] = tb->timeout_status;
             t->state = WIN_THREAD_READY;
             tb->wait_fn = nullptr;
-            tb->deadline = 0;
+            t->wake_at = 0;
             continue;
         }
-        if (tb->deadline && (!next || tb->deadline < next)) next = tb->deadline;
+        if (t->wake_at && (!next || t->wake_at < next)) next = t->wake_at;
     }
     return next;
 }
 
-void advance_clock(WinProcess* p, u64 ticks) {
-    if (p->sys) p->sys->skew += ticks;
-    else p->boot->idle_ticks += ticks;
-}
 
 // Next runnable thread at or after `from` (round robin), ~0u if none.
 u32 pick(WinProcess* p, u32 from) {
@@ -124,30 +108,15 @@ u32 boot_syscall(Emu* e, void* user) {
     return r;
 }
 
-u32 sys_create_thread(WinProcess* p, u64 start, u64 arg, u64 commit, u64 reserve, bool suspended, void*) {
-    const u32 i = win_thread_create(p, start, arg, reserve, commit, false);
-    // The system call part's model of a suspended thread: WAITING without a wait (NtResumeThread makes it READY).
-    if (i != ~0u && suspended) p->threads.data[i].state = WIN_THREAD_WAITING;
-    return i;
-}
-
 }  // namespace
-
-void win_sched_attach_sys(WinProcess* p) {
-    if (p->sys) p->sys->hooks.create_thread = sys_create_thread;
-}
 
 // ---- clock ----
 
-u64 win_interrupt_time(const WinProcess* p) {
-    if (p->sys) return win_sys_uptime(p);
-    return p->emu->icount / WIN_INSNS_PER_TICK + (p->boot ? p->boot->idle_ticks : 0);
-}
+u64 win_now(const WinProcess* p) { return p->emu->icount + (p->boot ? p->boot->idle_insns : 0); }
+u64 win_interrupt_time(const WinProcess* p) { return win_now(p) / WIN_INSNS_PER_TICK; }
 u64 win_system_time(const WinProcess* p) {
-    if (p->sys) return win_sys_now(p);
     return (p->boot ? p->boot->start_time : WIN_DEFAULT_START_TIME) + win_interrupt_time(p);
 }
-u64 win_now(const WinProcess* p) { return win_interrupt_time(p); }
 u64 win_qpc(const WinProcess* p) { return win_interrupt_time(p); }
 
 u64 win_deadline(const WinProcess* p, i64 t) {
@@ -159,7 +128,7 @@ u64 win_deadline(const WinProcess* p, i64 t) {
         const u64 st = win_system_time(p);
         ticks = (u64)t > st ? (u64)t - st : 0;
     }
-    const u64 d = ticks > ~0ull - now ? ~0ull : now + ticks;
+    const u64 d = ticks > (~0ull - now) / WIN_INSNS_PER_TICK ? ~0ull : now + ticks * WIN_INSNS_PER_TICK;
     return d ? d : 1;
 }
 
@@ -244,11 +213,10 @@ u32 win_thread_create(WinProcess* p, u64 start, u64 arg, u64 reserve, u64 commit
 }
 
 void win_thread_exit(WinProcess* p, u32 i, u32 code) {
-    if (p->sys) {
-        win_sys_thread_exit(p, i, code);
-    } else if (WinThread* t = thread_at(p, i)) {
+    if (WinThread* t = thread_at(p, i)) {
         t->state = WIN_THREAD_TERMINATED;
         t->exit_code = code;
+        t->wake_at = 0;
     }
     if (WinThreadBoot* tb = win_thread_boot(p, i)) tb->wait_fn = nullptr;
 }
@@ -259,7 +227,7 @@ void win_wait_begin(WinSyscall* sc, u64 deadline, WinWaitFn fn, const u64* data,
     WinThreadBoot* tb = win_thread_boot(p, p->cur);
     if (!t || !tb) return;
     t->state = WIN_THREAD_WAITING;
-    tb->deadline = deadline;
+    t->wake_at = deadline;
     tb->wait_fn = fn;
     tb->timeout_status = timeout_status;
     memset(tb->wait_data, 0, sizeof(tb->wait_data));
@@ -272,10 +240,8 @@ void win_thread_wake(WinProcess* p, u32 i, u32 status) {
     if (!t || t->state != WIN_THREAD_WAITING) return;
     t->ctx.gpr[EMU_RAX] = status;
     t->state = WIN_THREAD_READY;
-    if (WinThreadBoot* tb = win_thread_boot(p, i)) {
-        tb->wait_fn = nullptr;
-        tb->deadline = 0;
-    }
+    t->wake_at = 0;
+    if (WinThreadBoot* tb = win_thread_boot(p, i)) tb->wait_fn = nullptr;
 }
 
 void win_yield(WinSyscall* sc) {
@@ -308,15 +274,14 @@ u8 win_process_run(WinProcess* p, const WinRunOpts* o) {
         const u64 next_deadline = poll_waits(p);
         u32 next = pick(p, p->cur);
         if (next == ~0u) {
-            // Nothing can run: only time can change that. Skip to the earliest deadline of either wait engine.
-            if (p->sys && win_sys_idle(p)) continue;
+            // Nothing can run: only time can change that. Skip to the earliest deadline.
             if (!next_deadline) {
                 snprintf(b->stop_msg, sizeof(b->stop_msg), "every thread waits without a timeout (deadlock)");
                 emu_stop_set(e, EMU_STOP_HOOK, "%s", b->stop_msg);
                 return EMU_STOP_HOOK;
             }
             const u64 now = win_now(p);
-            if (next_deadline > now) advance_clock(p, next_deadline - now);
+            if (next_deadline > now) b->idle_insns += next_deadline - now;
             continue;
         }
         if (e->icount >= end) {

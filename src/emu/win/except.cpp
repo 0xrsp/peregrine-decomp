@@ -1,8 +1,7 @@
 // User-mode exception delivery as the x64 kernel does it (KiDispatchException): hardware faults become NTSTATUS
 // exception records, CONTEXT + CONTEXT_EX + EXCEPTION_RECORD + machine frame go on the guest stack and the thread
-// continues at ntdll!KiUserExceptionDispatcher. NtContinue / NtContinueEx / NtRaiseException, CONTEXT conversion and
-// the automatic growth of thread stacks through their guard pages (boot.h). NtTestAlert (APCs: none are queued) is
-// the system call part's (objects.cpp).
+// continues at ntdll!KiUserExceptionDispatcher. NtContinue / NtContinueEx / NtRaiseException / NtTestAlert, CONTEXT
+// conversion and the automatic growth of thread stacks through their guard pages (boot.h).
 #include "emu/win/process_int.h"
 #include "emu/emu_ops.h"
 #include <stdio.h>
@@ -331,3 +330,6 @@ WIN_SYSCALL(NtRaiseException) {
     sc->no_result = true;
     return WIN_STATUS_SUCCESS;
 }
+
+// NtTestAlert(): no user APCs are queued in this sandbox, nothing to deliver.
+WIN_SYSCALL(NtTestAlert) { return WIN_STATUS_SUCCESS; }

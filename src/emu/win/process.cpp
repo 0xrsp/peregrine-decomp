@@ -2,7 +2,6 @@
 // numbers bound, KUSER_SHARED_DATA, LdrSystemDllInitBlock, ApiSet map, PEB, setup hooks of the other parts (VFS,
 // registry, console), process parameters and the main thread.
 #include "emu/win/process_int.h"
-#include "emu/win/sys.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -129,25 +128,11 @@ bool win_process_create(WinProcess* p, Emu* e, const u8* exe, u64 exe_size, cons
     // NLS views come from the bring-up (peb_nls.cpp: the section types current ntdll asks for, cached per process).
     win_nls_bind(p);
     win_tls_bind(p);
-
-    // The system call part (sys.h): VFS (DLL folder as C:\Windows\System32, the sample), registry, console, objects,
-    // and the clock shared with KUSER_SHARED_DATA.
-    WinSysConfig sc = {};
-    sc.dll_dir = b->dll_dir;
-    sc.image_path = b->image_path;
-    sc.image_host = o->image_host;
-    sc.command_line = o->command_line;
-    sc.stdin_data = o->stdin_data;
-    sc.stdin_size = o->stdin_size;
-    sc.boot_time = b->start_time;
-    sc.insns_per_tick = (u32)WIN_INSNS_PER_TICK;
-    sc.os_major = b->version[0];
-    sc.os_minor = b->version[1];
-    sc.os_build = b->version[2];
-    sc.os_ubr = b->version[3];
-    sc.console_mode = o->console_mode;
-    if (!win_sys_init(p, &sc)) return fail(err, err_cap, "system call layer (VFS / registry / console) init failed");
-    win_sched_attach_sys(p);
+    // What setup hooks may want of the caller's options (the system call part: sample bytes for its VFS, standard
+    // input, console mode).
+    b->opts = *o;
+    b->image_data = exe;
+    b->image_size = exe_size;
 
     if (!win_kusd_init(p, err, err_cap)) return false;
     u32 st = win_map_image(p, exe, exe_size, 0, b->image_name, &b->image_info);
@@ -174,12 +159,8 @@ bool win_process_create(WinProcess* p, Emu* e, const u8* exe, u64 exe_size, cons
                                   "KiUserExceptionDispatcher / LdrSystemDllInitBlock");
     if (!win_init_block_write(p, err, err_cap) || !win_apiset_init(p, err, err_cap) || !win_peb_init(p, err, err_cap))
         return false;
-    // Standard handles from the system call part's console: ConDrv-style in console mode (ConsoleHandle = the server
-    // connection), pipe-like otherwise (ConsoleHandle = CONSOLE_DETACHED_PROCESS, -1).
-    u64 server = 0;
-    if (!win_console_std_handles(p, &b->std_handle[0], &b->std_handle[1], &b->std_handle[2], &server))
-        return fail(err, err_cap, "console handles");
-    b->console_handle = server ? server : ~0ull;
+    // The system call part plugs in here (sys_util.cpp: VFS / registry / objects at WIN_SETUP_ENV, the standard handles
+    // into boot->std_handle / console_handle at WIN_SETUP_CONSOLE).
     if (!run_setup_hooks(p, err, err_cap)) return false;
     if (!win_params_init(p, o, err, err_cap)) return false;
     const u32 t = win_thread_create(p, b->image_entry, p->peb, b->image_info.stack_reserve, b->image_info.stack_commit, false);
@@ -209,7 +190,6 @@ void win_process_free(WinProcess* p) {
         free(b);
         p->boot = nullptr;
     }
-    win_sys_free(p);
     win_syscalls_free(p);
     win_handles_free(p);
     vec_free(&p->threads);

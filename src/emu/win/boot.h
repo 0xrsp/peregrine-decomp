@@ -200,8 +200,8 @@ struct WinProcessOpts {
     u64 start_time;                 // guest UTC FILETIME at instruction 0; 0 = 2026-01-01 00:00:00
     u32 quantum;                    // instructions per thread time slice; 0 = 100 000
     bool stop_on_unknown_syscall;   // stop at the first system call without handler
-    // For the system call part (WinSysConfig): the host file behind the sample (the VFS serves it at image_path; null
-    // = only the bytes given to win_process_create are mapped), standard input, console vs pipe std handles.
+    // For setup hooks (WinBoot.opts; the system call part's): the host file behind the sample, standard input, console
+    // vs pipe std handles. The bytes given to win_process_create are in WinBoot.image_data as well.
     const wchar_t* image_host;
     const void* stdin_data;
     u32 stdin_size;
@@ -215,14 +215,13 @@ struct WinRunOpts {
 
 // Waits: a system call that blocks sets sc->block and calls win_wait_begin. The scheduler polls `fn` (if any) each
 // time it looks for a runnable thread; fn returns true when the wait is satisfied after writing the result to
-// t->ctx.gpr[EMU_RAX]. A deadline (win_now units, 0 = none) ends the wait with STATUS_TIMEOUT. Object waits of the
-// system call part (objects.cpp) use its own wait engine (WinSysThread); the scheduler drives both.
+// t->ctx.gpr[EMU_RAX]. A deadline (win_now units, 0 = none) ends the wait with STATUS_TIMEOUT. The system call
+// part's object waits (objects.cpp) are built on this.
 typedef bool (*WinWaitFn)(WinProcess* p, WinThread* t, const u64* data);
 
 struct WinThreadBoot {              // per-thread bring-up / scheduler state (same index as WinProcess.threads)
     WinWaitFn wait_fn;
     u64 wait_data[6];
-    u64 deadline;                   // win_now value ending the wait (0 = none)
     u32 timeout_status;             // rax when the deadline ends the wait
     u32 suspend;                    // suspend count (win_thread_create's `suspended`; the system call part models
                                     // suspension as WAITING without a wait instead)
@@ -265,12 +264,16 @@ struct WinBoot {
     Vec<WinSysStat> unimplemented;  // system calls that had no handler, with counts
     // clock
     u64 start_time;                 // FILETIME at instruction 0
-    u64 idle_ticks;                 // time skipped while every thread waited (without the system call part)
+    u64 idle_insns;                 // clock skipped while every thread waited (win_now = icount + idle_insns)
     u32 quantum;
     u64 slices, switches;
     u32 last_run;                   // thread index of the last slice
-    // console handles for the process parameters (the system call part's console, or a setup hook's)
+    // console handles for the process parameters (set by the system call part's setup hook)
     u64 console_handle, std_handle[3];
+    // the caller's options and the sample's bytes, for setup hooks (pointers valid while the caller keeps them)
+    WinProcessOpts opts;
+    const u8* image_data;
+    u64 image_size;
     // exceptions
     u64 exceptions;                 // delivered to KiUserExceptionDispatcher
     u32 last_exception_code;
@@ -303,10 +306,10 @@ void win_wait_begin(WinSyscall* sc, u64 deadline, WinWaitFn fn, const u64* data,
 void win_thread_wake(WinProcess* p, u32 i, u32 status);
 // Ends the caller's time slice after this system call (NtYieldExecution, Sleep(0)).
 void win_yield(WinSyscall* sc);
-// Clock (100 ns ticks): instructions retired / 10 (one instruction = 10 ns) plus time skipped while every thread
-// waited; with the system call part these are its win_sys_uptime / win_sys_now (one clock for KUSER_SHARED_DATA,
-// NtQuerySystemTime, QPC and timeouts). Boot is at instruction 0: interrupt time starts at 0.
-u64 win_now(const WinProcess* p);                   // = win_interrupt_time
+// Clock: win_now = instructions retired + instructions skipped while every thread waited; the OS clock is
+// win_now / 100 in 100 ns ticks (one instruction = 1 ns). One clock for KUSER_SHARED_DATA, NtQuerySystemTime, QPC,
+// timers and timeouts. Boot is at instruction 0: interrupt time starts at 0.
+u64 win_now(const WinProcess* p);                   // instructions
 u64 win_interrupt_time(const WinProcess* p);        // 100 ns units since boot
 u64 win_system_time(const WinProcess* p);           // FILETIME (UTC)
 u64 win_qpc(const WinProcess* p);                   // performance counter (frequency 10 MHz)
@@ -339,9 +342,9 @@ bool win_stack_grow(WinProcess* p, u32 ti, u64 va, bool* overflow);
 
 // ---- setup hooks: other parts plug into process creation without a central list ----
 //     WIN_PROCESS_SETUP(tracer, WIN_SETUP_LATE) { ...; return true; }
-// Called in `order` after images, KUSER_SHARED_DATA, PEB, the ApiSet map and the system call part (win_sys_init:
-// VFS, registry, console) exist and before the process parameters are written (a hook may still change
-// boot->console_handle / std_handle there).
+// Called in `order` after images, KUSER_SHARED_DATA, PEB and the ApiSet map exist and before the process parameters
+// are written: the system call part creates p->vfs / p->reg / p->sys at WIN_SETUP_ENV and sets boot->console_handle /
+// std_handle at WIN_SETUP_CONSOLE (sys_util.cpp).
 enum WinSetupOrder : u32 { WIN_SETUP_ENV = 100, WIN_SETUP_CONSOLE = 200, WIN_SETUP_LATE = 300 };
 typedef bool (*WinSetupFn)(WinProcess* p, char* err, u32 err_cap);
 struct WinSetupReg {

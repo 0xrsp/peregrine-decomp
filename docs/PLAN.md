@@ -171,6 +171,9 @@ From the two sweeps over deadlock.exe (DESIGN.md §14: gotos 1 540 → 523, `__i
   print as invalid C (`long long (*)(void) a1`); double parameters as `__int64`; 38 `return 0xFFFFFFFF` in functions
   whose return was voted unsigned; 347 `(char *)p + n` that match no field; a stack local named like a parameter
   (`arg_20`); x86 `ja` bound checks printed signed.
+- **Role names** (`DFO_NAMES`, flag words `fl<n>` done): loop counters / indexes, booleans, lengths / sizes; stack
+  slots without debug names (`var_18` used as flags); flag words split by a `(int)` truncation get two names (`fl1` /
+  `fl2` in an x64 /O2 loop).
 - **Calls**: SysV x86-64 va_start (register save area) not detected; argument positions a callee doesn't read print
   whatever the register holds; one over-approximated summary (sub_14001F978); x86 two-level switch not resolved in
   `__libm_error_support`.

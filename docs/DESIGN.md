@@ -549,6 +549,14 @@ of that scope that uses it; at the top for escaped / array variables, values car
 holds their phi (declared outside the loop), variables used in a try and its handler, and variables a goto from
 outside would enter with a live value. `--decls top` restores the old layout.
 
+**Role names (`local_roles`, emit.cpp; `DFO_NAMES`).** Automatic register / bytecode locals are classified by how
+the function uses them before they are named. A word of bit flags is named `fl1`, `fl2`, .. (its own counter, so
+the `v<n>` numbers stay dense): at least two `&` / `|` with a constant of a few bits (not a low mask `& 0xFF` /
+`& 7` or an alignment `& ~0xF`) or `^` of one bit, on the web or through single-use copies / extensions / low
+truncations, and no arithmetic (`+ - * / % neg`, `<<`), ordered compare, int-to-float or use as an address / index.
+The rename key (`r<def>.<reg>`) is unchanged, so user names still apply; inlined callees' `fl<n>` take the caller's
+next number. Stack slots and debug-info names are not touched.
+
 **Inlining (`decomp/inline.cpp`, emit.cpp).** A callee is decompiled once per generation (cached in the
 `DecompTypeCache`, else in the `Decompiler`; keyed by `decomp_options_key`), without its own inlining and struct
 proposals, and classified: `return E;` (expression), one call statement, or single-exit statements ending in one
@@ -2596,6 +2604,9 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   no match), and the call shape has been the same since VS2015. The result goes into `Func.name` like a signature
   name, so it reaches the listing, Go to, the decompiler prototype and the cache without a new table. It never
   replaces a symbol, PDB or signature name.
+- 2026-12-02 — Decompiler role names: flag words are `fl<n>` with their own counter (not `v<n>` renamed after the
+  fact), chosen from PIR uses before naming; a `DecompFold` bit (`names`) so `--no-fold` output is unchanged; only
+  automatic register / bytecode names change (stack slots keep `var_<off>`, which carries the frame offset).
 
 ## 13. Open questions
 

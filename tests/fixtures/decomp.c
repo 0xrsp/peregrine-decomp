@@ -165,6 +165,24 @@ NOINLINE void dc_elseif(int x) {
     g_dc_counter++;
 }
 
+// Role names: a word of bit flags in a register (set, cleared, tested: fl1) next to a counter (stays v<n>).
+NOINLINE unsigned dc_flags(const int* p, int n) {
+    unsigned fl = 0;
+    int big = 0;
+    for (int i = 0; i < n; ++i) {
+        if (p[i] < 0) fl |= 0x10;
+        else if (p[i] == 0) fl |= 0x200;
+        if (p[i] > 100) {
+            fl &= ~0x10u;
+            ++big;
+        }
+    }
+    if (fl & 0x200) puts("zero seen");
+    if (fl & 0x10) puts("negative seen");
+    printf("%d big\n", big);
+    return fl;
+}
+
 int main(int argc, char** argv) {
     volatile int v = argc;
     int arr[4] = { v, v + 1, v + 2, v + 3 };
@@ -178,6 +196,7 @@ int main(int argc, char** argv) {
     r += dc_use_inline(v) + dc_for(v) + (int)dc_compound((unsigned)v, 4) + dc_chars(argv[0]) + sh[1];
     r += dc_ternary(v, r) + dc_guard(argc > 1 ? arr : 0, v);
     dc_elseif(v);
+    r += (int)dc_flags(arr, 4);
     printf("%d %s\n", r, argv[0]);
     return 0;
 }

@@ -490,23 +490,36 @@ TEST(test_emu_rep_interrupt, "emu: rep string ops are interruptible") {
 }
 
 TEST(test_emu_rep_speed, "emu: rep movs / stos / scas speed") {
-    Emu e;
-    if (!fl_setup(&e, "rep movsb\nmov rcx, r8\nmov rdi, r9\nrep stosq\nmov rcx, r8\nmov rdi, r9\nxor eax, eax\nnot al\n"
-                      "repne scasb\nint3")) return;
-    constexpr u64 SIZE = 32 * MiB;
-    CHECK(emu_mem_map(&e.mem, 0x10000000, SIZE, EMU_PROT_RW) == EMU_MEM_OK);
-    CHECK(emu_mem_map(&e.mem, 0x20000000, SIZE, EMU_PROT_RW) == EMU_MEM_OK);
-    e.cpu.gpr[EMU_RSI] = 0x10000000;
-    e.cpu.gpr[EMU_RDI] = e.cpu.gpr[EMU_R9] = 0x20000000;
-    e.cpu.gpr[EMU_RCX] = SIZE;
-    e.cpu.gpr[EMU_R8] = SIZE / 8;
-    const u64 t0 = GetTickCount64();
-    if (fl_run_to(&e, EMU_EXC_BP)) {
-        const f64 s = (f64)(GetTickCount64() - t0) / 1000.0 + 1e-3;
-        CHECK(e.cpu.gpr[EMU_RCX] == 0);                             // scas finds no 0xFF in the zeroed SIZE / 8 bytes
-        printf("  rep movsb (%llu MiB) + rep stosq (%llu MiB) + repne scasb (%llu M): %.0f ms, %.0f M iterations/s\n",
-               (unsigned long long)(SIZE / MiB), (unsigned long long)(SIZE / MiB), (unsigned long long)(SIZE / 8 / MiB),
-               s * 1000, (f64)e.icount / s / 1e6);
+    // Bulk paths (rep movsb / stosq with DF = 0) and the element loop (repne scasb, rep movsb backwards).
+    struct Phase { const char* name; const char* text; u64 rcx; u64 bytes; } const phases[] = {
+        { "rep movsb", "rep movsb\nint3", 32 * MiB, 32 * MiB },
+        { "rep stosq", "rep stosq\nint3", 4 * MiB, 32 * MiB },
+        { "repne scasb", "xor eax, eax\nnot al\nrepne scasb\nint3", 4 * MiB, 4 * MiB },
+        { "std rep movsb", "add rsi, r8\nadd rdi, r8\ndb 0x48, 0x83, 0xEE, 1\ndb 0x48, 0x83, 0xEF, 1\nstd\nrep movsb\nint3", 4 * MiB, 4 * MiB },
+    };
+    for (u32 i = 0; i < ARRAY_COUNT(phases); ++i) {
+        Emu e;
+        if (!fl_setup(&e, phases[i].text)) return;
+        CHECK(emu_mem_map(&e.mem, 0x10000000, 32 * MiB, EMU_PROT_RW) == EMU_MEM_OK);
+        CHECK(emu_mem_map(&e.mem, 0x20000000, 32 * MiB, EMU_PROT_RW) == EMU_MEM_OK);
+        e.cpu.gpr[EMU_RSI] = 0x10000000;
+        e.cpu.gpr[EMU_RDI] = 0x20000000;
+        e.cpu.gpr[EMU_RCX] = e.cpu.gpr[EMU_R8] = phases[i].rcx;
+        LARGE_INTEGER f, t0, t1;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&t0);
+        const u8 why = emu_run(&e, nullptr);
+        QueryPerformanceCounter(&t1);
+        const f64 s = (f64)(t1.QuadPart - t0.QuadPart) / (f64)f.QuadPart + 1e-9;
+        if (why == EMU_STOP_UNIMPLEMENTED) {                        // std comes from the ALU group
+            emu_free(&e);
+            continue;
+        }
+        CHECKF(why == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_BP && e.cpu.gpr[EMU_RCX] == 0, "%s: %s", phases[i].text,
+               e.stop.msg);
+        if (g_verbose)
+            printf("  %-12s %5.0f ms  %6.0f M iterations/s  %6.0f MiB/s\n", phases[i].name, s * 1000,
+                   (f64)phases[i].rcx / s / 1e6, (f64)phases[i].bytes / MiB / s);
+        emu_free(&e);
     }
-    emu_free(&e);
 }

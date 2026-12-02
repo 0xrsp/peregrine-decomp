@@ -301,7 +301,7 @@ u32 cli_coded_token(u8 coded, u32 value) {
     if (coded >= CLC_COUNT) return 0;
     const CodedDesc& d = CODED[coded];
     const u32 tag = value & ((1u << d.bits) - 1), rid = value >> d.bits;
-    if (tag >= d.count || d.tables[tag] == NO_TABLE || rid > 0xFFFFFF) return 0;
+    if (tag >= d.count || d.tables[tag] == NO_TABLE || !rid || rid > 0xFFFFFF) return 0;   // null references: 0
     return cli_tok(d.tables[tag], rid);
 }
 

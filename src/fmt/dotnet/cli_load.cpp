@@ -10,6 +10,7 @@
 #include "core/arena.h"
 #include "core/decompress.h"
 #include "core/vec.h"
+#include "core/file.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -318,10 +319,34 @@ void load_r2r(VmLoadCtx* c, CliModule* m) {
 
 // ---- portable PDB (debug directory: CodeView path, embedded MPDB) ----
 
+// A portable PDB given with --pdb (LoadOptions.pdb_path): the image hook has no other way to find one next to the file.
+void load_given_pdb(VmLoadCtx* c, CliModule* m) {
+    if (!c->opts || !c->opts->pdb_path || !c->opts->pdb_path[0]) return;
+    wchar_t w[1100];
+    MappedFile f = {};
+    if (!wide_from_utf8(w, 1100, c->opts->pdb_path) || !file_map(&f, w)) return;
+    if (f.size >= 4 && f.size < 512 * MiB && !memcmp(f.data, "BSJB", 4)) {
+        u8* copy = (u8*)arena_push(c->arena, f.size, 16);
+        char err[128];
+        if (copy) {
+            memcpy(copy, f.data, f.size);
+            if (cli_meta_parse(copy, (u32)f.size, &m->pdb, err, sizeof(err)) && m->pdb.has_pdb_stream) {
+                m->has_pdb = true;
+                m->pdb_data = copy;
+                m->pdb_size = (u32)f.size;
+            } else {
+                vm_warn(c, ".NET: --pdb is not a portable PDB");
+            }
+        }
+    }
+    file_unmap(&f);
+}
+
 void load_debug(VmLoadCtx* c, CliModule* m) {
     const Image* img = c->img;
     Rva rva;
     u32 size;
+    load_given_pdb(c, m);
     if (!cli_pe_dir(img, 6, &rva, &size)) return;
     for (u32 i = 0; i < size / 28 && i < 64; ++i) {
         const u8* d = at(img, rva + i * 28, 28);

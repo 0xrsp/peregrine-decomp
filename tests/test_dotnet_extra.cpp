@@ -377,6 +377,23 @@ TEST(test_dotnet_manifest, ".NET manifest, P/Invoke imports, markers") {
     const CliModule* c = cli_module_of(&p.img);
     CHECK(c && c->obfuscator_count == 0);
     program_close(&p);
+    // An obfuscator's marker type (Yano renames nothing but leaves "YanoAttribute"): same-length rename in #Strings.
+    u64 n;
+    u8* copy = mgfx_read(path, &n);
+    u8* hit = nullptr;
+    for (u64 i = 0; copy && i + 14 <= n && !hit; ++i)
+        if (!memcmp(copy + i, "InfoAttribute", 14)) hit = copy + i;
+    CHECK(hit != nullptr);
+    if (hit) {
+        memcpy(hit, "YanoAttribute", 13);
+        char err[256];
+        if (program_open_buffer(&p, copy, n, "yano.exe", err, sizeof(err))) {
+            c = cli_module_of(&p.img);
+            CHECK(c && c->obfuscator_count == 1 && !strcmp(c->obfuscators[0], "Yano") && strstr(p.img.warnings, "obfuscator markers: Yano"));
+            program_close(&p);
+        }
+    }
+    free(copy);
     free(d);
 }
 

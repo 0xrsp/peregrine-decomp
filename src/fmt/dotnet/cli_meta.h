@@ -89,7 +89,7 @@ bool cli_meta_parse(const u8* p, u32 n, CliMeta* m, char* err, u32 err_cap);
 inline u32 cli_rows(const CliMeta* m, u8 table) { return table < CLT_COUNT ? m->t[table].rows : 0; }
 // Raw cell value (row 1-based); 0 when out of range.
 u32 cli_cell(const CliMeta* m, u8 table, u32 row, u8 col);
-// Coded index -> token (table << 24 | rid), 0 when the tag is invalid / unused.
+// Coded index -> token (table << 24 | rid), 0 for a null reference or an invalid / unused tag.
 u32 cli_coded_token(u8 coded, u32 value);
 u32 cli_coded_value(u8 coded, u32 token);           // token -> coded value (for searches), 0xFFFFFFFF if impossible
 inline u8 cli_tok_table(u32 tok) { return (u8)(tok >> 24); }

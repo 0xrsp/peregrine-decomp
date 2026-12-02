@@ -41,8 +41,9 @@ single-file bundles and ReadyToRun on top of the M13 foundations (docs/notes/mg-
   into a C function type (`void f(void *this_, void *Name, int Age)`, win64) that `db_types` loads like PDB procedures
   (shown by `proto`, used by the decompiler).
 - **Portable PDB**: debug directory CodeView path (`.NET debug` manifest section) and the embedded `MPDB` entry
-  (deflate, budget-charged) parsed at load → local names in the listing; a `.pdb` next to the file (portable, `BSJB`)
-  is read by the metadata provider (`MfSource.path`). Sequence points decoded (document records, hidden points, deltas).
+  (deflate, budget-charged) parsed at load → local names in the listing; a portable PDB given with `--pdb`
+  (`LoadOptions.pdb_path`) is loaded the same way; a `.pdb` next to the file (portable, `BSJB`) is read by the metadata
+  provider (`MfSource.path`). Sequence points decoded (document records, hidden points, deltas).
 - **Providers** (`cli_mf`): `manifest` section `.NET` (metadata version, CLR flags, code kind, assembly identity with
   PublicKeyToken (SHA-1 of the key), module + MVID, target framework, entry point, counts, references with tokens,
   P/Invoke modules with their entry points, InternalsVisibleTo, assembly attributes decoded, manifest resources, obfuscator
@@ -57,7 +58,7 @@ single-file bundles and ReadyToRun on top of the M13 foundations (docs/notes/mg-
 - **.resources reader** (`cli_res`): resource-manager header, RuntimeResourceSet v1 (type table) and v2 (type codes),
   UTF-16 names, every primitive type code (decimal, DateTime, TimeSpan formatted like .NET), byte arrays, streams,
   serialized user types (extent from the next value).
-- **Obfuscator markers**: attribute / type names of ConfuserEx, Dotfuscator, SmartAssembly, Babel, Goliath, Yano,
+- **Obfuscator markers** (tested with a renamed `YanoAttribute`): attribute / type names of ConfuserEx, Dotfuscator, SmartAssembly, Babel, Goliath, Yano,
   DNGuard, Crypto Obfuscator, Xenocode, Agile.NET, Spices.Net, CliSecure, MaxtoCode, Eazfuscator, plus "unknown
   (renamed identifiers)" when ≥ 20 % of type names are unprintable / invisible-character names → image warning + manifest.
 
@@ -111,8 +112,9 @@ single-file bundles and ReadyToRun on top of the M13 foundations (docs/notes/mg-
    `.emitbyte` + decodes the operand as `break`; the test stops comparing that method there).
 8. **`switch`** = `FLOW_JMP_TABLE` with the fall-through appended as the default target (vm_pass adds no fall edge for
    tables). `endfinally` / `endfilter` = `FLOW_RET` (handler exit), `leave` = `FLOW_JMP`.
-9. **External portable PDBs are provider-only**: the image hook has no file path, so local names in the listing come
-   from the embedded PDB only; `SequencePoints` / `LocalVariables` / PDB tables also read `<file>.pdb` next to the file.
+9. **External portable PDBs next to the file are provider-only**: the image hook has no file path, so local names in
+   the listing come from the embedded PDB or `--pdb <portable.pdb>`; `SequencePoints` / `LocalVariables` / PDB tables
+   also read `<file>.pdb` next to the file. (The native PDB reader then reports `--pdb` as unreadable: harmless.)
    Line info is not yet fed into `program_line_at` (dbg area).
 10. **R2R prototypes**: managed → C mapping on win64: references / strings / arrays / byrefs / pointers / unknown value
     types → `void*`, local enums → `int`, primitives by size; `this_` first; the hidden generic-context argument of
@@ -121,10 +123,12 @@ single-file bundles and ReadyToRun on top of the M13 foundations (docs/notes/mg-
     the resources probe only on PEs whose CLR header has a resources directory. The resources container payload is the
     whole file (entries carry file offsets), listed by re-parsing the metadata from the raw file.
 12. **Coded-index enum prefix `CLC_`** (the types area's `CallConv` already owns `CC_*`); `CliTable` values `CLT_*`.
-13. **`#Strings` size trimmed** of trailing padding (SRM reports it that way; mdump ground truth).
-14. **Enum arguments of external types are read as int32** (no type resolution across assemblies), like SRM's usual
+13. **Null coded indices decode to token 0** (`cli_coded_token`), so "no base type" / "no parent" never prints as
+    `<token 0x02000000>`.
+14. **`#Strings` size trimmed** of trailing padding (SRM reports it that way; mdump ground truth).
+15. **Enum arguments of external types are read as int32** (no type resolution across assemblies), like SRM's usual
     providers; local enums use their `value__` field type.
-15. **Derived table named `MethodBodies`**, not `Methods`: `metadata --table` matches case-insensitively across
+16. **Derived table named `MethodBodies`**, not `Methods`: `metadata --table` matches case-insensitively across
     providers and `.NET` sorts before `module`, which would have shadowed the module's `methods` table.
 
 ## 5. Measured (2026-12-01, release, shared 16-thread machine)

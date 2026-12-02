@@ -410,7 +410,9 @@ How values are found:
 
 - Arguments: Win64 / SysV registers, or x86 pushes / `mov [esp+4k]`. They are tracked backwards through the block and
   single-predecessor blocks (`mov` / `lea` / immediates / loads, incl. x86 `moffs`). x86 `[ebp+8+4k]` is an argument
-  in `push ebp; mov ebp, esp` frames.
+  in `push ebp; mov ebp, esp` frames. A module handle that stops at a join (`h = GetModuleHandle("x"); if (!h) h =
+  LoadLibrary("x");`) is followed over every predecessor (`joined_module`): the library when all definitions name the
+  same one, null paths left out.
 - Results: tracked forwards (≤ 8 blocks / 96 instructions) to the first global they are stored in (`slot`, named
   `dyn_<name>`) and the first `call reg` / `jmp reg` / CFG `__guard_dispatch_icall_fptr` call through them (`use`).
 - Stack slots: a value stored to `[rsp / rbp + n]` and loaded again (x86: `ebp` frames only, `esp` moves with every

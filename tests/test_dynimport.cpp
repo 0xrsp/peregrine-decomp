@@ -125,6 +125,12 @@ TEST(test_dynimport_sites, "dynimports: sites") {
             const bool known = g && g->lib && t.lib && !strcmp(g->lib, t.lib);
             CHECKF(g && (known || (!g->lib && (!t.lib || strstr(exe, "x86")))), "%s: %s library %s", exe, t.fn, g && g->lib ? g->lib : "-");
         }
+        // use_joined_handle(): GetModuleHandleA, else LoadLibraryA; the handle reaches the lookups over the join
+        const char* joined[] = { "GetCurrentProcessorNumberEx", "GetNumaHighestNodeNumber", "GetLargePageMinimum" };
+        for (const char* j : joined) {
+            const DynImport* g = find_dyn(a, DI_PROC, j);
+            CHECKF(g && g->lib && !_stricmp(g->lib, "kernel32.dll"), "%s: %s library %s", exe, j, g && g->lib ? g->lib : "-");
+        }
         const DynImport* cor = find_dyn(a, DI_PROC, "CorExitProcess");      // the CRT's, both architectures
         CHECKF(cor && cor->lib && !strcmp(cor->lib, "mscoree.dll"), "%s: CorExitProcess library", exe);
 

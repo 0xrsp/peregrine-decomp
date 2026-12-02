@@ -262,10 +262,14 @@ Val reg_value(const Scan* S, u32 ii, u8 reg, u32 depth) {
     return UNK;
 }
 
-// Argument `k` of the call (or tail jump) at instruction `ci`.
-Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0) {
+// Argument `k` of the call (or tail jump) at instruction `ci`. `from` (optional): the register it is read from and the
+// instruction it is read at (a push, the call), for following it over joins (sources); NONE when it isn't a register.
+struct ArgReg { u32 at; u8 reg; };
+Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0, ArgReg* from = nullptr) {
+    if (from) *from = ArgReg{ NONE, 0xFF };
     if (S->x64) {
         const u8 r = arg_reg(S, k);
+        if (from && r != 0xFF) *from = ArgReg{ ci, r };
         if (r != 0xFF) return reg_value(S, ci, r, depth);
         return S->sysv || k < 4 ? UNK : stack_load(S, ci, 4, 0x20 + 8 * (i64)(k - 4), depth + 1, true);   // past the home space
     }
@@ -289,6 +293,7 @@ Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0) {
                 const ZydisDecodedOperand& o = d.op[0];
                 if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 r = gpr_of(S, o.reg.value);
+                    if (from && r != 0xFF) *from = ArgReg{ j, r };
                     return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
                 }
                 if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o.imm.value.u & 0xFFFFFFFFull };
@@ -300,6 +305,7 @@ Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0) {
                 const ZydisDecodedOperand& o = d.op[1];
                 if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 r = gpr_of(S, o.reg.value);
+                    if (from && r != 0xFF) *from = ArgReg{ j, r };
                     return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
                 }
                 if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o.imm.value.u & 0xFFFFFFFFull };
@@ -787,6 +793,8 @@ void add_module_site(Scan* S, u32 i, u8 kind) {
     if (d.slot != RVA_NONE) vec_push(&S->mods, ModGlobal{ d.slot, lib });
 }
 
+const char* joined_module(Scan* S, u32 ii, u8 reg);
+
 // A GetProcAddress / dlsym call (or a wrapper's): a record, and a new wrapper when the name is an argument or the
 // function hands the result to its callers (`return GetProcAddress(h, "X")`, also as a tail jump).
 void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
@@ -807,8 +815,10 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
             else lib = str_arg(S, v, w->mod_mode == MOD_LIB_W);
         }
     } else if (kind != RK_GETTER1) {
-        const Val m = call_arg(S, i, 0);
+        ArgReg from;
+        const Val m = call_arg(S, i, 0, 0, &from);
         lib = module_lib(S, m, &marg, &mmode);
+        if (!lib && m.kind == V_UNK && from.at != NONE) lib = joined_module(S, from.at, from.reg);    // over a join
         if (!lib && kind == RK_GETTER && m.kind == V_ADDR) lib = str_arg(S, m, false);       // get("tier0.dll", "X")
         if (lib && kind == RK_GETTER && !symbol_like(lib)) lib = nullptr;
     }
@@ -863,10 +873,19 @@ struct Sources {                        // what a register can hold: one address
     Rva addr;
     bool bad;
     u32 left;                           // MAX_SOURCES budget
+    Val* vals;                          // optional: the values themselves (null left out, call results included)
+    u32 nvals, cap;
 };
 
 void add_source(const Scan* S, Sources* r, const Val& v) {
     if (v.kind == V_CONST && !v.c) return;
+    if (r->vals) {
+        for (u32 i = 0; i < r->nvals; ++i)
+            if (r->vals[i].kind == v.kind && r->vals[i].x == v.x && r->vals[i].c == v.c) return;
+        if (r->nvals == r->cap || v.kind == V_UNK) r->bad = true;
+        else r->vals[r->nvals++] = v;
+        return;
+    }
     const Rva p = val_ptr(S, v, false);
     if (p == RVA_NONE || (r->addr != RVA_NONE && r->addr != p)) r->bad = true;
     else r->addr = p;
@@ -911,6 +930,11 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
             if (!r->left--) { r->left = 0; r->bad = true; break; }
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
+                if (reg == 0 && r->vals) {      // a call's result
+                    add_source(S, r, Val{ V_RET, j, 0 });
+                    found = true;
+                    continue;
+                }
                 if (caller_saved(S) & (1u << reg)) r->bad = true;
                 continue;
             }
@@ -942,6 +966,24 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
             }
         if (!any || b.start == fn.start) r->bad = true;        // an argument
     }
+}
+
+// Library of a handle that reaches instruction `ii` in `reg` from several definitions (`h = GetModuleHandle("x");
+// if (!h) h = LoadLibrary("x");`): the one library they all name. Null paths (a failed load) don't count.
+const char* joined_module(Scan* S, u32 ii, u8 reg) {
+    Val vals[8];
+    Sources r = { RVA_NONE, false, MAX_SOURCES, vals, 0, ARRAY_COUNT(vals) };
+    sources(S, ii, reg, 0, &r);
+    if (r.bad) return nullptr;
+    const char* lib = nullptr;
+    for (u32 i = 0; i < r.nvals; ++i) {
+        u32 arg;
+        u8 mode;
+        const char* l = module_lib(S, vals[i], &arg, &mode);
+        if (!l || (lib && _stricmp(l, lib))) return nullptr;
+        lib = l;
+    }
+    return lib;
 }
 
 // Address argument k of the call at insn i, RVA_NONE when it isn't one.

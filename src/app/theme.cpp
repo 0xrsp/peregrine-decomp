@@ -1,4 +1,5 @@
 #include "app/theme.h"
+#include "imgui_internal.h"
 #include <windows.h>
 #include <math.h>
 #include <string.h>
@@ -333,33 +334,36 @@ void theme_apply_style(f32 scale) {
     const f32 font_scale_main = s.FontScaleMain;    // the user's zoom survives a theme / DPI change
     s = ImGuiStyle();
     // Denser than ez-pc-bench: many docked panels, long tables.
-    s.WindowPadding = ImVec2(8, 6);
-    s.FramePadding = ImVec2(8, 4);
-    s.ItemSpacing = ImVec2(8, 5);
-    s.ItemInnerSpacing = ImVec2(6, 4);
+    s.WindowPadding = ImVec2(7, 5);
+    s.FramePadding = ImVec2(6, 3);
+    s.ItemSpacing = ImVec2(6, 4);
+    s.ItemInnerSpacing = ImVec2(5, 4);
     s.CellPadding = ImVec2(6, 1);
-    s.IndentSpacing = 16;
-    s.ScrollbarSize = 12;
+    s.IndentSpacing = 14;
+    s.ScrollbarSize = 10;
+    s.ScrollbarPadding = 1;
     s.GrabMinSize = 12;
     s.TabBarOverlineSize = 2;
-    // Small radii, 1 px outlines on frames (inputs, buttons), popups and group boxes.
+    s.TabBarBorderSize = 1;
+    s.TabMinWidthShrink = 56;                       // crowded tab bars shrink tabs this far before scrolling
+    // Small radii, 1 px outlines on frames (inputs, buttons), popups and group boxes. Tabs are flat: the tab
+    // bar is one strip of the page color, the selected tab takes the panel color (overline when focused).
     s.WindowRounding = 0;
-    s.ChildRounding = 4;
+    s.ChildRounding = 3;
     s.FrameRounding = 3;
     s.PopupRounding = 4;
-    s.ScrollbarRounding = 2;
+    s.ScrollbarRounding = 4;
     s.GrabRounding = 2;
-    s.TabRounding = 3;
+    s.TabRounding = 0;
     s.WindowBorderSize = 0;
     s.ChildBorderSize = 1;
-    s.PopupBorderSize = 1;
     s.FrameBorderSize = 1;
     s.TabBorderSize = 0;
     s.TabCloseButtonMinWidthSelected = 0.0f;        // a tab's x shows only while the tab is hovered
     s.TabCloseButtonMinWidthUnselected = 0.0f;
     s.DockingNodeHasCloseButton = false;            // no always-visible x at the right of a dock tab bar
     s.SeparatorTextBorderSize = 1;
-    s.DockingSeparatorSize = 2;
+    s.DockingSeparatorSize = 1;                     // panels meet on a 1 px line (the splitter grabs a few px more)
     s.DisabledAlpha = 0.38f;
     s.ScaleAllSizes(scale);
     s.FontScaleDpi = scale;
@@ -375,8 +379,8 @@ void theme_apply_style(f32 scale) {
     c[ImGuiCol_ChildBg] = none;
     c[ImGuiCol_PopupBg] = theme_is_dark() ? p.container : p.card;
     c[ImGuiCol_MenuBarBg] = p.page;
-    c[ImGuiCol_TitleBg] = p.page;
-    c[ImGuiCol_TitleBgActive] = p.container_high;
+    c[ImGuiCol_TitleBg] = p.page;                     // dock tab bars: one flat strip, focused or not
+    c[ImGuiCol_TitleBgActive] = p.page;
     c[ImGuiCol_TitleBgCollapsed] = p.page;
     c[ImGuiCol_Border] = mix(p.outline_variant, p.outline, 0.4f);
     c[ImGuiCol_BorderShadow] = none;
@@ -406,7 +410,7 @@ void theme_apply_style(f32 scale) {
     c[ImGuiCol_InputTextCursor] = p.on_surface;
     // Docking tabs: the panel's tab takes the panel color; the focused one gets the primary overline.
     c[ImGuiCol_Tab] = p.page;
-    c[ImGuiCol_TabHovered] = mix(p.page, p.on_surface, 0.08f);
+    c[ImGuiCol_TabHovered] = mix(p.page, p.on_surface, 0.06f);
     c[ImGuiCol_TabSelected] = p.card;
     c[ImGuiCol_TabSelectedOverline] = p.primary;
     c[ImGuiCol_TabDimmed] = p.page;
@@ -418,7 +422,7 @@ void theme_apply_style(f32 scale) {
     c[ImGuiCol_PlotLinesHovered] = p.error;
     c[ImGuiCol_PlotHistogram] = p.primary;
     c[ImGuiCol_PlotHistogramHovered] = p.primary;
-    c[ImGuiCol_TableHeaderBg] = none;
+    c[ImGuiCol_TableHeaderBg] = mix(p.card, p.on_surface, 0.04f);     // theme_table_headers: a faint header strip
     c[ImGuiCol_TableBorderStrong] = p.outline_variant;
     c[ImGuiCol_TableBorderLight] = p.outline_variant;
     c[ImGuiCol_TableRowBg] = none;
@@ -504,13 +508,102 @@ void theme_help(const char* text) {
     ImGui::EndTooltip();
 }
 
+// ImGui::TableHeadersRow with a taller, vertically centered row (TableHeaderBg strip, dim labels). Headers of
+// sortable tables keep their hover fill; the others can't be clicked and get none.
 void theme_table_headers() {
+    ImGuiTable* t = ImGui::GetCurrentTable();
+    if (!t) return;
+    if (!t->IsLayoutLocked) ImGui::TableUpdateLayout(t);
+    const bool sortable = (t->Flags & ImGuiTableFlags_Sortable) != 0;
     const ImVec4 none(0, 0, 0, 0);
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, none);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, none);
+    if (!sortable) {
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, none);
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, none);
+    }
     ImGui::PushStyleColor(ImGuiCol_Text, g_pal.on_surface_variant);
-    ImGui::TableHeadersRow();
-    ImGui::PopStyleColor(3);
+    // TableHeader sizes its label to the row's min height and draws it at the top: ask for one `pad` less than
+    // the row and start the label `pad` lower, so it ends up centered in lh + 2 * (cell padding + pad).
+    const f32 pad = floorf(2.0f * s_scale);
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers, ImGui::TableGetHeaderRowHeight() + pad);
+    const f32 row_y1 = ImGui::GetCursorScreenPos().y;
+    if (!t->HostSkipItems) {
+        const int n = ImGui::TableGetColumnCount();
+        for (int i = 0; i < n; ++i) {
+            if (!ImGui::TableSetColumnIndex(i) && t->LastHeldHeaderColumn != i) continue;
+            const char* name = (ImGui::TableGetColumnFlags(i) & ImGuiTableColumnFlags_NoHeaderLabel) ? "" : ImGui::TableGetColumnName(i);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + pad);
+            ImGui::PushID(i);
+            ImGui::TableHeader(name);
+            ImGui::PopID();
+        }
+        // Right of the last column: the table's context menu (as TableHeadersRow).
+        const f32 my = ImGui::GetMousePos().y;
+        if (ImGui::IsMouseReleased(1) && ImGui::TableGetHoveredColumn() == n && my >= row_y1 && my < row_y1 + ImGui::TableGetHeaderRowHeight() + pad * 2.0f)
+            ImGui::TableOpenContextMenu(n);
+    }
+    ImGui::PopStyleColor(sortable ? 1 : 3);
+}
+
+// ---- toolbar controls ----------------------------------------------------------------------
+
+// Toolbar rows on top of panels: every control is one frame tall, so they line up with inputs on the same row.
+static ImVec2 tool_padding() { return ImVec2(floorf(8.0f * s_scale), ImGui::GetStyle().FramePadding.y); }
+
+bool theme_tool_button(const char* label) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, tool_padding());
+    const bool pressed = ImGui::Button(label);
+    ImGui::PopStyleVar();
+    return pressed;
+}
+
+bool theme_tool_toggle(const char* label, bool* v) {
+    if (*v) {
+        ImGui::PushStyleColor(ImGuiCol_Button, g_pal.secondary_container);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mix(g_pal.secondary_container, g_pal.on_surface, 0.06f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, mix(g_pal.secondary_container, g_pal.on_surface, 0.12f));
+        ImGui::PushStyleColor(ImGuiCol_Border, mix(g_pal.secondary_container, g_pal.secondary, 0.45f));
+    }
+    const bool pressed = theme_tool_button(label);
+    if (*v) ImGui::PopStyleColor(4);
+    if (pressed) *v = !*v;
+    return pressed;
+}
+
+bool theme_segmented(const char* id, const char* const* labels, u32 count, u32* sel) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const ImVec2 pad = tool_padding();
+    const f32 h = ImGui::GetFrameHeight(), r = st.FrameRounding;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    bool changed = false;
+    ImGui::PushID(id);
+    ImGui::BeginGroup();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    f32 x = p0.x;
+    for (u32 i = 0; i < count; ++i) {
+        const ImVec2 ts = ImGui::CalcTextSize(labels[i]);
+        const f32 w = floorf(ts.x + pad.x * 2.0f);
+        if (i) ImGui::SameLine(0.0f, 0.0f);
+        ImGui::PushID((int)i);
+        if (ImGui::InvisibleButton("##seg", ImVec2(w, h)) && *sel != i) { *sel = i; changed = true; }
+        const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+        ImGui::PopID();
+        const ImVec2 a(x, p0.y), b(x + w, p0.y + h);
+        const ImDrawFlags corners = count == 1 ? ImDrawFlags_RoundAll : i == 0 ? ImDrawFlags_RoundLeft
+                                    : i + 1 == count ? ImDrawFlags_RoundRight : ImDrawFlags_RoundNone;
+        const bool on = *sel == i;
+        ImVec4 fill = on ? g_pal.secondary_container : ImVec4(0, 0, 0, 0);
+        if (held) fill = mix(on ? fill : g_pal.card, g_pal.on_surface, 0.12f);
+        else if (hovered) fill = on ? mix(fill, g_pal.on_surface, 0.06f) : alpha(g_pal.on_surface, 0.06f);
+        if (fill.w > 0.0f) dl->AddRectFilled(a, b, ImGui::GetColorU32(fill), r, corners);
+        if (i) dl->AddLine(ImVec2(x, p0.y + 1.0f), ImVec2(x, p0.y + h - 1.0f), ImGui::GetColorU32(ImGuiCol_Border));
+        dl->AddText(ImVec2(floorf(x + (w - ts.x) * 0.5f), p0.y + floorf((h - ts.y) * 0.5f)),
+                    ImGui::GetColorU32(on ? g_pal.on_surface : g_pal.on_surface_variant), labels[i]);
+        x += w;
+    }
+    dl->AddRect(p0, ImVec2(x, p0.y + h), ImGui::GetColorU32(ImGuiCol_Border), r, st.FrameBorderSize);
+    ImGui::EndGroup();
+    ImGui::PopID();
+    return changed;
 }
 
 // Group box: an auto-height child without its own border; the frame is drawn on the parent's draw list after

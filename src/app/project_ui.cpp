@@ -326,7 +326,7 @@ static void draw_callers(Session* s, u32 id) {
     ImGui::TableSetupColumn("Program", ImGuiTableColumnFlags_WidthStretch, 0.8f);
     ImGui::TableSetupColumn("Site", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 7.0f);
     ImGui::TableSetupColumn("Function", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableHeadersRow();
+    theme_table_headers();
     ImGui::PushFont(ui_mono(), 0.0f);
     u32 go = NONE;
     for (u32 i = 0; i < s_pj.caller_count; ++i) {

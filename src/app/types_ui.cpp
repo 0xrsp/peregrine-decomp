@@ -304,7 +304,7 @@ static void struct_editor_draw(Database* db) {
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 1.4f);
         ImGui::TableSetupColumn("Bits", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.0f);
-        ImGui::TableHeadersRow();
+        theme_table_headers();
         ImGui::PushFont(mono, 0.0f);
         for (u32 i = 0; i < e.count; ++i) {
             FieldRow& r = e.rows[i];
@@ -581,7 +581,7 @@ void types_ui_draw() {
         ImGui::TableSetupColumn("Shown as", ImGuiTableColumnFlags_WidthStretch, 1.2f);
         ImGui::TableSetupColumn("Enum", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("Library", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0f);
-        ImGui::TableHeadersRow();
+        theme_table_headers();
         ImGui::PushFont(ui_mono(), 0.0f);
         for (u32 k = 0; k < nrows; ++k) {
             const DbEquate* q = rows[k] >= 0 ? &p.eq[rows[k]] : nullptr;

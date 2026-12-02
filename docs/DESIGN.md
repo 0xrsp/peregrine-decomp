@@ -2753,6 +2753,11 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 - 2026-12-02 — Listing region backgrounds are computed per visible line from the analysis tables (no stored region
   table): a function lookup per line is a binary search, padding is an unreferenced byte run in an executable
   segment made only of int3 / nop / zero / multi-byte-nop bytes (a heuristic: never decoded, so no Zydis pass).
+- 2026-12-02 — GUI chrome made less ImGui-like, still dense: dock tab bars are one flat page-colored strip (square
+  tabs, the selected one in the panel color, overline when focused), no window-menu triangle (tabs shrink, then
+  scroll), 1 px panel seams, taller centered table headers on a faint strip (`theme_table_headers` everywhere).
+  Panel toolbars use `theme_segmented` (Disassembly | C, IL levels), `theme_tool_button` and `theme_tool_toggle`
+  (one frame tall, so a row lines up) instead of radio buttons, SmallButton and checkboxes; shortcuts go in tooltips.
 
 ## 13. Open questions
 

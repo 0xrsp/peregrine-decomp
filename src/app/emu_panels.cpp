@@ -216,7 +216,7 @@ void stack_panel() {
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 1.5f);
         ImGui::TableSetupColumn("Frame", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("rsp", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.5f);
-        ImGui::TableHeadersRow();
+        theme_table_headers();
         for (u32 i = 0; i < n; ++i) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -294,7 +294,7 @@ void bps_panel() {
         ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Kind / hits", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 7.0f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 2.0f);
-        ImGui::TableHeadersRow();
+        theme_table_headers();
         for (u32 i = 0; i < s->t.bps.count; ++i) {
             TgBreakpoint bp = s->t.bps.data[i];
             ImGui::PushID((int)bp.id);
@@ -342,7 +342,7 @@ void syscalls_table(EmuAppSess* s) {
     ImGui::TableSetupColumn("Arguments / object", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.5f);
     ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 12.0f);
-    ImGui::TableHeadersRow();
+    theme_table_headers();
     ImGuiListClipper clip;
     clip.Begin((int)n);
     while (clip.Step()) {
@@ -381,7 +381,7 @@ void api_table(EmuAppSess* s, const WinApiTrace* t) {
     ImGui::TableSetupColumn("Clock", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.5f);
     ImGui::TableSetupColumn("Call", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 12.0f);
-    ImGui::TableHeadersRow();
+    theme_table_headers();
     ImGuiListClipper clip;
     clip.Begin((int)n);
     while (clip.Step()) {
@@ -432,7 +432,7 @@ void trace_panel() {
                 ImGui::TableSetupColumn("Arguments", ImGuiTableColumnFlags_WidthStretch);
                 ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.0f);
                 ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 12.0f);
-                ImGui::TableHeadersRow();
+                theme_table_headers();
                 ImGuiListClipper clip;
                 clip.Begin((int)rec->calls.count);
                 while (clip.Step()) {
@@ -478,7 +478,7 @@ void trace_panel() {
                 ImGui::TableSetupColumn("Site", ImGuiTableColumnFlags_WidthStretch);
                 ImGui::TableSetupColumn("Target", ImGuiTableColumnFlags_WidthStretch);
                 ImGui::TableSetupColumn("Hits", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.0f);
-                ImGui::TableHeadersRow();
+                theme_table_headers();
                 for (u32 i = 0; i < nind && i < 10000; ++i) {
                     const TgIndirect& x = ind[i];
                     char a[200], b[200];
@@ -547,7 +547,7 @@ void threads_panel() {
                 ImGui::TableSetupColumn("pc", ImGuiTableColumnFlags_WidthStretch);
                 ImGui::TableSetupColumn("TEB", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 10.0f);
                 ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0f);
-                ImGui::TableHeadersRow();
+                theme_table_headers();
                 for (u32 i = 0; i < s->t.threads.count; ++i) {
                     const TgThread& th = s->t.threads.data[i];
                     char w[200];
@@ -572,7 +572,7 @@ void threads_panel() {
                 ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0f);
                 ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 10.0f);
                 ImGui::TableSetupColumn("Path", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableHeadersRow();
+                theme_table_headers();
                 for (u32 i = 0; i < s->t.modules.count; ++i) {
                     const TgModule& m = s->t.modules.data[i];
                     ImGui::PushID((int)i);
@@ -597,7 +597,7 @@ void threads_panel() {
                 ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0f);
                 ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.0f);
                 ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableHeadersRow();
+                theme_table_headers();
                 RegionList l = { s, 0 };
                 tg_regions(&s->t, region_row, &l);
                 ImGui::EndTable();
@@ -637,7 +637,7 @@ void snaps_panel() {
         ImGui::TableSetupColumn("Clock", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0f);
         ImGui::TableSetupColumn("pc", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.0f);
-        ImGui::TableHeadersRow();
+        theme_table_headers();
         for (u32 i = 0; i < s->snaps.count; ++i) {
             const EmuAppSnap& p = s->snaps.data[i];
             char w[200];

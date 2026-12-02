@@ -80,8 +80,13 @@ void theme_warnings(const char* const* lines, u32 count);
 ImU32 theme_heat(f32 t);                        // 0 = low (green) .. 1 = high (red)
 // Wrapped tooltip for the item just drawn (also when it is disabled), after a short hover delay.
 void theme_help(const char* text);
-// ImGui::TableHeadersRow without the hover fill (headers here can't be clicked).
+// ImGui::TableHeadersRow, a little taller and with dim labels; no hover fill unless the table is sortable.
 void theme_table_headers();
+// Toolbar row controls (one frame tall): a plain button, an on / off button (filled while on), and a segmented
+// switch between `count` labels (true when *sel changed).
+bool theme_tool_button(const char* label);
+bool theme_tool_toggle(const char* label, bool* v);
+bool theme_segmented(const char* id, const char* const* labels, u32 count, u32* sel);
 // Titled, outlined section (1 px frame with the title on its top line). Always pair with theme_group_end().
 void theme_group_begin(const char* title, f32 width = 0.0f);
 void theme_group_end();

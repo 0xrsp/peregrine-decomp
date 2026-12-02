@@ -1,5 +1,6 @@
 // Type manager panel: list (filter by name), C definition and layout of the selected type.
 #include "app/types_view.h"
+#include "app/theme.h"
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>
@@ -51,7 +52,7 @@ static void draw_layout(const TypeTable* t, u32 type) {
     ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("Field");
     ImGui::TableSetupColumn("Type");
-    ImGui::TableHeadersRow();
+    theme_table_headers();
     ImGuiListClipper clip;
     clip.Begin((int)shown);
     while (clip.Step()) {
@@ -99,7 +100,7 @@ void types_view_draw(const TypeTable* t, TypesViewState* st, ImFont* mono) {
             ImGui::TableSetupColumn("Name");
             ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed);
             ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed);
-            ImGui::TableHeadersRow();
+            theme_table_headers();
             ImGuiListClipper clip;
             clip.Begin((int)st->rows.count);
             while (clip.Step()) {

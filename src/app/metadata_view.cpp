@@ -323,7 +323,7 @@ void mg_metadata_view_draw() {
             const f32 chars = w ? (f32)(w < 6 ? 6 : w) : 28.0f;
             ImGui::TableSetupColumn(t->cols[c].name, ImGuiTableColumnFlags_WidthFixed, (chars + 1.0f) * cw);
         }
-        ImGui::TableHeadersRow();
+        theme_table_headers();
         if (ImGuiTableSortSpecs* ss = ImGui::TableGetSortSpecs(); ss && ss->SpecsDirty) {
             const i32 col = ss->SpecsCount ? ss->Specs[0].ColumnIndex : -1;
             const bool desc = ss->SpecsCount && ss->Specs[0].SortDirection == ImGuiSortDirection_Descending;

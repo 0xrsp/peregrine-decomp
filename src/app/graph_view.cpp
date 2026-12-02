@@ -518,17 +518,18 @@ bool graph_view_draw(const char* title, bool* p_open, const Analysis* a, u32 gen
     const Session* ses = gv_session(a);
 
     // Toolbar.
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(gv_func_name(a, f, name, sizeof(name)));
     ImGui::SameLine();
     ImGui::TextDisabled(v.canvas.scale < 0.1f ? "%u blocks  %.1f%%" : "%u blocks  %.0f%%", fn.block_count, v.canvas.scale * 100.0f);
     ImGui::SameLine();
-    if (ImGui::SmallButton("Fit")) canvas_command(&v.canvas, CMD_GRAPH_FIT);
+    if (theme_tool_button("Fit")) canvas_command(&v.canvas, CMD_GRAPH_FIT);
     ImGui::SameLine();
-    if (ImGui::SmallButton("100%")) canvas_command(&v.canvas, CMD_GRAPH_ZOOM_100);
+    if (theme_tool_button("100%")) canvas_command(&v.canvas, CMD_GRAPH_ZOOM_100);
     ImGui::SameLine();
-    ImGui::Checkbox("Overview", &v.canvas.overview);
+    theme_tool_toggle("Overview", &v.canvas.overview);
     ImGui::SameLine();
-    ImGui::Checkbox("Addresses", &v.addresses);
+    theme_tool_toggle("Addresses", &v.addresses);
 
     ImGui::PushFont(mono, 0.0f);
     const f32 font_px = ImGui::GetFontSize();
@@ -543,7 +544,7 @@ bool graph_view_draw(const char* title, bool* p_open, const Analysis* a, u32 gen
     if (e->moved) {
         ImGui::PopFont();
         ImGui::SameLine();
-        if (ImGui::SmallButton("Reset layout")) {
+        if (theme_tool_button("Reset layout")) {
             memset(e->off, 0, (size_t)e->L.node_count * sizeof(LayoutPoint));
             e->moved = false;
             e->dirty = true;

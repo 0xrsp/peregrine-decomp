@@ -733,7 +733,7 @@ static const char* line_text(const Session* s, const DcResult* r, u32 line, u32*
 // The Options button and its popup (Decompiler panel, C listing): output options, persisted in the ini. A change
 // changes the cache key, so the shown function is decompiled again.
 void decomp_options_button() {
-    if (ImGui::SmallButton("Options")) ImGui::OpenPopup("##dcopts");
+    if (theme_tool_button("Options")) ImGui::OpenPopup("##dcopts");
     if (!ImGui::BeginPopup("##dcopts")) return;
     bool changed = false;
     ImGui::TextDisabled("Declarations");
@@ -1072,10 +1072,8 @@ void il_view_draw() {
     const DcResult* r = result_for(s, f);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
     static const char* const levels[3] = { "Lifted", "SSA + optimized", "Final" };
-    for (u8 l = 0; l < 3; ++l) {
-        if (l) ImGui::SameLine();
-        if (ImGui::RadioButton(levels[l], s_v.il_level == l)) s_v.il_level = l;
-    }
+    u32 level = s_v.il_level;
+    if (theme_segmented("##il_level", levels, 3, &level)) s_v.il_level = (u8)level;
     const Vec<char>& il = r->out.il[s_v.il_level];
     const Vec<u32>& lines = r->il_lines[s_v.il_level];
     ImGui::PushFont(ui_mono(), 0.0f);

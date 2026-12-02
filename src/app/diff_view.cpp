@@ -1,5 +1,6 @@
 // Diff window: tables on the left (matches, unmatched A / B), the selected pair's instruction diff on the right.
 #include "app/diff_view.h"
+#include "app/theme.h"
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>
@@ -47,7 +48,7 @@ static void draw_matches(const DiffResult* r) {
     ImGui::TableSetupColumn("round");
     ImGui::TableSetupColumn("score");
     ImGui::TableSetupColumn("");
-    ImGui::TableHeadersRow();
+    theme_table_headers();
     // Visible rows (filtered), rebuilt each frame; matches stay in discovery order.
     static Vec<u32> rows = {};
     rows.count = 0;
@@ -87,7 +88,7 @@ static void draw_unmatched(const Analysis* a, const Vec<u32>* ids, const char* i
     ImGui::TableSetupColumn("function");
     ImGui::TableSetupColumn("address");
     ImGui::TableSetupColumn("insns");
-    ImGui::TableHeadersRow();
+    theme_table_headers();
     ImGuiListClipper clip;
     clip.Begin((int)ids->count);
     while (clip.Step())
@@ -123,7 +124,7 @@ static void draw_func_diff(const DiffResult* r, ImFont* mono) {
     ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("B");
     ImGui::TableSetupColumn(" ", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableHeadersRow();
+    theme_table_headers();
     if (mono) ImGui::PushFont(mono, 0.0f);
     char text[192];
     ImGuiListClipper clip;

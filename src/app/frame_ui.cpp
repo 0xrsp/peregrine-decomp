@@ -96,7 +96,7 @@ void frame_view_draw() {
         ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.0f);
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 1.2f);
-        ImGui::TableHeadersRow();
+        theme_table_headers();
         ImGui::PushFont(ui_mono(), 0.0f);
         for (u32 i = 0; i < s_fr.count; ++i) {
             const FrameSlot& sl = a->frames.slots[fr->first_slot + i];

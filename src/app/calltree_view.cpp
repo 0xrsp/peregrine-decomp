@@ -257,11 +257,11 @@ bool callgraph_view_draw(const char* title, bool* p_open, const Analysis* a, u32
     v.down = v.down < 0 ? 0 : v.down > 8 ? 8 : v.down;
     v.depth = v.depth < 1 ? 1 : v.depth > 4 ? 4 : v.depth;
     ImGui::SameLine();
-    ImGui::Checkbox("Follow cursor", &v.follow);
+    theme_tool_toggle("Follow cursor", &v.follow);
     ImGui::SameLine();
-    if (ImGui::SmallButton("Fit")) canvas_command(&v.canvas, CMD_GRAPH_FIT);
+    if (theme_tool_button("Fit")) canvas_command(&v.canvas, CMD_GRAPH_FIT);
     ImGui::SameLine();
-    ImGui::Checkbox("Overview", &v.canvas.overview);
+    theme_tool_toggle("Overview", &v.canvas.overview);
 
     // Center: the cursor's function (Calls), or its function / the item itself (References).
     const u32 cf = cursor_node(a, nav->cursor);
@@ -457,7 +457,7 @@ bool calltree_view_draw(const char* title, bool* p_open, const Analysis* a, u32 
         return focused;
     }
     char name[256];
-    ImGui::Checkbox("Follow cursor", &s_tree.follow);
+    theme_tool_toggle("Follow cursor", &s_tree.follow);
     ImGui::SameLine();
     ImGui::TextUnformatted(ct_node_name(cg, a, s_tree.root, name, sizeof(name)));
     ImGui::SameLine();

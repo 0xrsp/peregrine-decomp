@@ -358,12 +358,12 @@ void listing_view_draw(u32 inst) {
     const ListingFormat fmt = format_opts();
     // Toolbar: disassembly / C.
     {
-        char keys[48];
-        if (ImGui::RadioButton("Disassembly", !nv->c_mode) && nv->c_mode) user_toggle_c(nv);
-        ImGui::SameLine();
-        if (ImGui::RadioButton("C", nv->c_mode) && !nv->c_mode) user_toggle_c(nv);
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", cmd_keys(CMD_LISTING_C, keys, sizeof(keys)));
+        static const char* const views[2] = { "Disassembly", "C" };
+        u32 view = nv->c_mode ? 1 : 0;
+        if (theme_segmented("##view", views, 2, &view)) user_toggle_c(nv);
+        char keys[48], tip[96];
+        snprintf(tip, sizeof(tip), "Disassembly or decompiled C (%s)", cmd_keys(CMD_LISTING_C, keys, sizeof(keys)));
+        theme_help(tip);
     }
     if (nv->c_mode) {
         clisting_view_draw(nv, inst);

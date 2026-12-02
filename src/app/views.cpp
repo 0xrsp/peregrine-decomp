@@ -727,13 +727,16 @@ static void menu_item(const char* label, u8 cmd, bool enabled = true, bool check
 
 static void theme_menu() {
     if (!ImGui::BeginMenu("Theme")) return;
+    // Each entry: its swatch, then the name, pushed right with spaces past the swatch (MenuItem draws the label).
     const f32 h = ImGui::GetTextLineHeight();
+    const f32 swatch_w = floorf((h - 2.0f) * 1.9f), space = ImGui::CalcTextSize(" ").x;
+    const int pad = space > 0.0f ? (int)ceilf((swatch_w + h * 0.5f) / space) : 8;
     for (u32 i = 0; i < theme_count(); ++i) {
         const ThemeMode t = (ThemeMode)i;
         ImGui::PushID((int)i);
         const ImVec2 pos = ImGui::GetCursorScreenPos();
-        char label[64];
-        snprintf(label, sizeof(label), "%*s%s", 7, "", theme_name(t));
+        char label[96];
+        snprintf(label, sizeof(label), "%*s%s", pad < 40 ? pad : 40, "", theme_name(t));
         if (ImGui::MenuItem(label, nullptr, theme_mode() == t)) {
             theme_set_mode(t);
             strncpy_s(g_settings.theme, theme_id(t), _TRUNCATE);       // --theme / scripts don't persist
@@ -1388,7 +1391,8 @@ void views_draw(bool* quit) {
     draw_menu(quit);
     draw_file_tabs();
     draw_status_bar();
-    const ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
+    // No window-menu button (the triangle left of each tab bar): tabs shrink, then scroll, when they don't fit.
+    const ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), (ImGuiDockNodeFlags)ImGuiDockNodeFlags_NoWindowMenuButton);
     s_dockspace = dock;
     const bool fresh_layout = !s_layout_built;
     if (fresh_layout) {

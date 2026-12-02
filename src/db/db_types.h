@@ -53,6 +53,9 @@ struct DecompProto;
 bool db_decomp_proto(void* db, Rva target, const char* name, DecompProto* out);
 // decomp.h DecompFieldFn backed by the database's type table (user = the Database*): `p->path` for a typed pointer.
 bool db_decomp_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap);
+// A copy of the table's string at pool offset `off` that stays valid while the table grows (library types copied in)
+// and after rebuilds, until db_types_free. Null for 0 / out of range.
+const char* db_types_stable_str(Database* db, u32 off);
 // The program the types were built for (null before db_bind).
 const Program* db_types_program(Database* db);
 // Constant naming for the decompiler / listing, shaped as a callback (decomp.h has no hook yet; proposed:

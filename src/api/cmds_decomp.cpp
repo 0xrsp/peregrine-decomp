@@ -171,6 +171,7 @@ static bool decomp_options(CmdCtx* ctx, DecompEnv* env, const CmdArgs* args, Dec
     opt->inline_choice = inline_from_db;
     opt->field = field_from_db;
     opt->stamp = ctx->db ? ctx->db->version : 0;
+    opt->frozen = true;                 // commands run one at a time: the database stays as it is while `opt` is used
     opt->user = env;
     if (!args) return true;
     if (const char* s = arg_str(args, "decls"))

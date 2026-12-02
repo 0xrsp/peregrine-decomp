@@ -114,7 +114,8 @@ loader's own reader can replace it later (`pyi_marshal_read` is the only entry p
   `members` (2869) 0.12 s, `extract --all` (37 MB) 2.1 s.
 - Probe cost on non-Python PEs: `members` on mshtml.dll (24 MB) 0.09 s total.
 - Fuzz: 8 targets (CArchive, encrypted CArchive, PYZ, marshal reader + splitter, py2exe, Nuitka, PyOxidizer, zipapp);
-  see the final run in the commit log / below.
+  `peregrine-tests --fuzz 3000 1234` (all targets incl. the PE fixtures): 0 crashes, 3 min 33 s. Debug preset builds
+  warning-free.
 
 ## Known gaps / left
 

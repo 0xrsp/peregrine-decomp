@@ -25,6 +25,9 @@ constexpr u64 DEC_DEFAULT_CAP = 256 * MiB;
 
 // Raw deflate (RFC 1951). `consumed` (may be null) receives the input bytes used, rounded up to a whole byte.
 u8 inflate_raw(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed);
+// Raw deflate appended to `out`: its existing bytes are history that back-references may reach (CAB MSZIP).
+// `cap` bounds out->size as a whole.
+u8 inflate_raw_append(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed);
 // zlib (RFC 1950): header, deflate, Adler-32 check. Preset dictionaries are rejected.
 u8 zlib_decode(const u8* src, u64 n, u64 cap, DecBuf* out);
 // gzip (RFC 1952): one or more concatenated members, CRC-32 + size checks.

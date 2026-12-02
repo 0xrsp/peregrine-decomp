@@ -651,10 +651,10 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   count for labels, comments, xref headers, instruction / data lines), built lazily so scrolling is constant
   time for any binary size. Tokens colored by kind (Zydis `ZydisFormatterTokenizeInstruction`: mnemonic,
   register, immediate, address, symbol). Click operand → navigate; hover → preview tooltip.
-  Row backgrounds by region (`listing_region`, View > Region backgrounds): functions alternate two tints of the
-  code hue (by function index, so neighbours differ), padding is neutral, data / strings / imports / .bss /
-  unexplored code bytes / code outside functions each get a faint hue; header lines take their item's region, and
-  the C mode tints a function's C text with its function's tint.
+  Row backgrounds by region (`listing_region`, View > Region backgrounds), greyscale steps of the panel color:
+  functions alternate two steps (by function index, so neighbours differ), padding is the strongest, unexplored code
+  bytes next, data / strings / imports / code outside functions share a middle step, .bss the faintest; header lines
+  take their item's region, and the C mode shades a function's C text like its disassembly.
 - **Graph**: CFG of the current function. Layered layout (Sugiyama: cycle removal by DFS back edges, layer
   assignment by longest path then network-simplex refinement, crossing reduction by barycenter sweeps,
   Brandes-Köpf x coordinates), orthogonal edge routing; cached per function; ImDrawList with zoom / pan.

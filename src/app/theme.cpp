@@ -149,20 +149,20 @@ static Syntax make_syntax(const Palette& p, bool dark) {
     y.token_bg = u(mix(p.card, p.warn, dark ? 0.55f : 0.50f));
     y.rule = u(p.outline_variant);
     y.patch = u(p.error);
-    // Faint tints of the card, in ListingRegion order: functions alternate two hues (green / cyan: not the cursor's
-    // blue), padding / uninitialized are neutral, data kinds take their overview / syntax hues.
-    const f32 k = dark ? 1.4f : 1.0f;
-    auto tint = [&](ImVec4 c, f32 t) { return u(mix(p.card, c, t * k)); };
+    // Greyscale steps of the card, in ListingRegion order (lighter on dark themes, darker on light ones): functions
+    // alternate two steps, padding is the strongest, data kinds share a middle step, uninitialized the faintest.
+    const ImVec4 grey = dark ? ImVec4(1, 1, 1, 1) : ImVec4(0, 0, 0, 1);
+    auto step = [&](f32 t) { return u(mix(p.card, grey, t)); };
     y.region_bg[0] = 0;
-    y.region_bg[1] = tint(s(6), 0.10f);             // function (even index)
-    y.region_bg[2] = tint(s(0), 0.10f);             // function (odd index)
-    y.region_bg[3] = tint(s(7), 0.11f);             // code outside functions
-    y.region_bg[4] = tint(p.outline, 0.30f);        // padding
-    y.region_bg[5] = tint(s(2), 0.08f);             // data
-    y.region_bg[6] = tint(s(4), 0.10f);             // strings
-    y.region_bg[7] = tint(s(1), 0.11f);             // imports
-    y.region_bg[8] = tint(p.outline_variant, 0.15f);    // uninitialized
-    y.region_bg[9] = tint(s(3), 0.11f);             // unexplored
+    y.region_bg[1] = step(0.025f);      // function (even index)
+    y.region_bg[2] = step(0.065f);      // function (odd index)
+    y.region_bg[3] = step(0.045f);      // code outside functions
+    y.region_bg[4] = step(0.13f);       // padding
+    y.region_bg[5] = step(0.045f);      // data
+    y.region_bg[6] = step(0.045f);      // strings
+    y.region_bg[7] = step(0.045f);      // imports
+    y.region_bg[8] = step(0.015f);      // uninitialized
+    y.region_bg[9] = step(0.095f);      // unexplored
     y.ov_code = u(mix(s(5), p.card, 0.15f));
     y.ov_data = u(mix(s(2), p.card, 0.15f));
     y.ov_string = u(mix(s(4), p.card, 0.15f));

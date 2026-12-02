@@ -4,6 +4,7 @@
 // virtual file system and the instruction count (a bound catches loops and lost work), and that two runs are identical.
 // Skipped with a note when the host DLL folder has no ntdll.dll.
 #include "test.h"
+#include "emu_diff.h"
 #include "emu_win_expect.h"
 #include "core/file.h"
 #include "emu/emu.h"
@@ -11,6 +12,7 @@
 #include "emu/win/sys.h"
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -198,7 +200,7 @@ const BuTool s_tools[] = {
     { L"tar.exe", L"--version", nullptr, 0, "bsdtar ", nullptr },
 };
 
-void run_tool(const BuTool& t, const wchar_t* sysdir) {
+void run_tool(const BuTool& t, const wchar_t* sysdir, EmuCodeHookFn hook = nullptr, void* hook_user = nullptr) {
     wchar_t host[MAX_PATH + 32], cmd[512];
     swprintf(host, ARRAY_COUNT(host), L"%ls\\%ls", sysdir, t.exe);
     MappedFile mf = {};
@@ -222,6 +224,7 @@ void run_tool(const BuTool& t, const wchar_t* sysdir) {
     CHECK(emu_init(&e, nullptr));
     const double t0 = now_ms();
     if (win_process_create(&p, &e, mf.data, mf.size, t.exe, &o, err, sizeof(err))) {
+        if (hook) emu_hook_code(&e, 0x10000, 0x800000000000ull, hook, hook_user);
         WinRunOpts ro = {};
         ro.max_insns = 200000000;
         ro.time_ms = 60000;
@@ -274,7 +277,152 @@ TEST(test_emu_bringup_cpu, "emu: bring-up CPU regressions") {
     emu_free(&e);
 }
 
-TEST(test_emu_bringup_determinism,"emu: bring-up runs are deterministic") {
+// Replay differential: every distinct instruction encoding the real DLLs executed while the dummy programs ran (the
+// loader, heap, NLS, CRT init, printf ...) goes through the differential harness against the host CPU. The default run
+// checks a deterministic sample; PG_EMU_REPLAY=N in the environment checks every encoding with N random states each.
+namespace {
+
+struct BuEnc {
+    u8 b[15];
+    u8 len;
+};
+
+struct BuEncSet {
+    BuEnc* slots;
+    u32 cap, count;
+    u64 seen;
+};
+
+u32 on_collect(Emu* e, u64 va, void* user) {
+    BuEncSet* s = (BuEncSet*)user;
+    ++s->seen;
+    u8 b[15];
+    const u32 got = emu_mem_peek(&e->mem, va, b, 15);
+    EmuInsnInfo info;
+    if (!got || !emu_insn_info(b, got, va, &info) || !info.len) return EMU_HOOK_CONTINUE;
+    u64 h = 1469598103934665603ull;
+    for (u32 i = 0; i < info.len; ++i) h = (h ^ b[i]) * 1099511628211ull;
+    for (u32 i = (u32)h & (s->cap - 1);; i = (i + 1) & (s->cap - 1)) {
+        BuEnc& x = s->slots[i];
+        if (!x.len) {
+            if (s->count * 2 >= s->cap) return EMU_HOOK_CONTINUE;    // full enough: stop collecting
+            memcpy(x.b, b, info.len);
+            x.len = info.len;
+            ++s->count;
+            return EMU_HOOK_CONTINUE;
+        }
+        if (x.len == info.len && !memcmp(x.b, b, info.len)) return EMU_HOOK_CONTINUE;
+    }
+}
+
+// Native-unsafe even inside the stub (they change the host thread's segment state): mov / pop to a segment register,
+// lss / lfs / lgs, wrfsbase / wrgsbase.
+bool native_unsafe(const BuEnc& x) {
+    u32 i = 0;
+    while (i < x.len && (x.b[i] == 0x66 || x.b[i] == 0x67 || x.b[i] == 0xF2 || x.b[i] == 0xF3 || x.b[i] == 0xF0 ||
+                         x.b[i] == 0x2E || x.b[i] == 0x3E || x.b[i] == 0x26 || x.b[i] == 0x36 || x.b[i] == 0x64 ||
+                         x.b[i] == 0x65 || (x.b[i] & 0xF0) == 0x40))
+        ++i;
+    if (i >= x.len) return true;
+    if (x.b[i] == 0x8E || x.b[i] == 0x07 || x.b[i] == 0x17 || x.b[i] == 0x1F) return true;
+    if (x.b[i] == 0x0F && i + 1 < x.len) {
+        const u8 op = x.b[i + 1];
+        if (op == 0xA1 || op == 0xA9 || op == 0xB2 || op == 0xB4 || op == 0xB5) return true;
+        if (op == 0xAE && i + 2 < x.len && (x.b[i + 2] >> 6) == 3) {
+            const u32 reg = (x.b[i + 2] >> 3) & 7;
+            if (reg == 2 || reg == 3) return true;      // wrfsbase / wrgsbase (F3 0F AE /2 /3, register form)
+        }
+    }
+    return false;
+}
+
+// The harness aims memory operands at its buffer through their registers and syncs only a window of +-512 bytes
+// around rsp: absolute addresses (KUSER_SHARED_DATA is mapped natively) and far rsp displacements can't compare.
+bool harness_fits(const BuEnc& x) {
+    EmuInsnInfo info;
+    if (!emu_insn_info(x.b, x.len, 0x10000, &info)) return false;
+    for (u32 i = 0; i < info.mem_count; ++i) {
+        const EmuMemOpInfo& m = info.mem[i];
+        if (m.base == EMU_NOREG && m.index == EMU_NOREG) return false;
+        if (m.base == EMU_RSP && (m.disp < -0x100 || m.disp > 0x100 || m.index != EMU_NOREG)) return false;
+    }
+    return true;
+}
+
+void disasm_bytes(const BuEnc& x, char* out, u32 cap) {
+    snprintf(out, cap, "?");
+    Emu tmp;
+    if (!emu_init(&tmp, nullptr)) return;
+    emu_mem_map(&tmp.mem, 0x10000, 0x1000, EMU_PROT_RX);
+    emu_mem_poke(&tmp.mem, 0x10000, x.b, x.len);
+    emu_format_insn(&tmp, 0x10000, out, cap);
+    emu_free(&tmp);
+}
+
+}  // namespace
+
+TEST(test_emu_bringup_replay, "emu: bring-up instruction replay vs host") {
+    if (!host_dlls_present()) return;
+    BuEncSet set = {};
+    set.cap = 1u << 17;
+    set.slots = (BuEnc*)calloc(set.cap, sizeof(BuEnc));
+    if (!set.slots) return;
+    for (const BuProgram& x : s_programs) {
+        char path[512];
+        wchar_t wpath[512], wname[64];
+        fixture_path(x.exe, path, sizeof(path));
+        wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
+        wide_from_utf8(wname, ARRAY_COUNT(wname), x.exe);
+        MappedFile mf = {};
+        if (!file_map(&mf, wpath)) continue;
+        Emu e;
+        WinProcess p = {};
+        char err[300];
+        if (emu_init(&e, nullptr) && win_process_create(&p, &e, mf.data, mf.size, wname, nullptr, err, sizeof(err))) {
+            emu_hook_code(&e, 0x10000, 0x800000000000ull, on_collect, &set);
+            WinRunOpts ro = {};
+            ro.max_insns = x.max_insns;
+            ro.time_ms = 60000;
+            win_process_run(&p, &ro);
+        }
+        win_process_free(&p);
+        emu_free(&e);
+        file_unmap(&mf);
+    }
+    const char* env = getenv("PG_EMU_REPLAY");
+    wchar_t sysdir[MAX_PATH];
+    if (env && GetSystemDirectoryW(sysdir, MAX_PATH))       // the long mode also replays the System32 tools
+        for (const BuTool& t : s_tools) run_tool(t, sysdir, on_collect, &set);
+    const u32 iters = env ? (u32)strtoul(env, nullptr, 10) : 2;
+    const u32 stride = env ? 1 : 16;            // default: every 16th slot (a deterministic sample)
+    u32 tested = 0, skipped = 0, failing = 0;
+    for (u32 i = 0; i < set.cap; i += stride) {
+        const BuEnc& x = set.slots[i];
+        if (!x.len) continue;
+        if (native_unsafe(x) || !emu_diff_supported(x.b, x.len) || !harness_fits(x)) {
+            ++skipped;
+            continue;
+        }
+        char text[128];
+        u32 n = (u32)snprintf(text, sizeof(text), "db ");
+        for (u32 k = 0; k < x.len; ++k) n += (u32)snprintf(text + n, sizeof(text) - n, "%s0x%02X", k ? ", " : "", x.b[k]);
+        const u32 before = g_failures;
+        emu_diff_check(text, iters ? iters : 1);
+        if (g_failures != before) {
+            ++failing;
+            char dis[96];
+            disasm_bytes(x, dis, sizeof(dis));
+            printf("    ^ %s\n", dis);
+        }
+        ++tested;
+    }
+    if (g_verbose || env)
+        printf("  %llu instructions seen, %u distinct encodings, %u tested, %u skipped (branches, rip-relative, fs / gs "
+               "...), %u failing\n", (unsigned long long)set.seen, set.count, tested, skipped, failing);
+    free(set.slots);
+}
+
+TEST(test_emu_bringup_determinism, "emu: bring-up runs are deterministic") {
     if (!host_dlls_present()) return;
     const BuProgram& x = s_programs[0];
     const BuResult a = run_program(x), b = run_program(x);

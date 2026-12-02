@@ -61,6 +61,9 @@ constexpr u32 ED_DEFAULT_ITERS = 64;
 // Runs `text` `iterations` times; failures go through check_failed (tests/test.h). seed 0 = derived from the text
 // (reproducible). Returns the number of mismatching iterations.
 u32 emu_diff_check(const char* text, u32 iterations, u32 flags = 0, u64 undef = 0, u64 seed = 0);
+// Whether emu_diff_check accepts the instruction encoded at `code` (not a branch, no fs / gs / rip-relative /
+// 32-bit-address operand, not one of the by-design differences such as cpuid / rdtsc).
+bool emu_diff_supported(const u8* code, u32 len);
 // A multi-instruction snippet (asm text with labels; branches allowed as long as it ends by falling off its end), run
 // natively and in the emulator until its end. Registers start random except: r15 = the data buffer's base, rbx / rsi /
 // rdi = somewhere in its middle (0x800..0xC00), rcx in [0, 32] with ED_SMALL_RCX. The snippet must terminate for

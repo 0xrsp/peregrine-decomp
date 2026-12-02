@@ -538,6 +538,15 @@ u32 emu_diff_check(const char* text, u32 iterations, u32 flags, u64 undef, u64 s
     return run_form(text, iterations, flags, undef, seed);
 }
 
+bool emu_diff_supported(const u8* code, u32 len) {
+    EdRun* r = (EdRun*)calloc(1, sizeof(EdRun));
+    if (!r) return false;
+    char why[128];
+    const bool ok = emu_insn_info(code, len, 0x10000, &r->info) && !form_refused(r, why, sizeof(why));
+    free(r);
+    return ok;
+}
+
 u32 emu_diff_snippet(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed) {
     return run_form(text, iterations, flags, undef, seed, true);
 }

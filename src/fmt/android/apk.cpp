@@ -146,11 +146,15 @@ void filters_text(const ApkView* v, u32 comp, char* buf, u32 cap) {
     }
 }
 
-void dex_summary(const MfSource* s, MfDoc* d, u32 sec) {
-    const DexModule* dm = dex_module(s->img->vm);
-    if (!dm) return;
-    mf_kvf(d, sec, "dex files", "%u (version %03u)", dm->file_count, dm->file_count ? dm->files[0].h.version : 0);
-    if (dm->producer[0]) mf_kv(d, sec, "dex producer", dm->producer);
+// Dex members of the apk itself (the loaded module may be a single member opened with --member).
+void dex_summary(const ApkView* v, MfDoc* d, u32 sec) {
+    u32 n = 0;
+    for (u32 i = 0; i < v->list->count; ++i) {
+        const char* p = v->list->entries[i].path;
+        const size_t len = p ? strlen(p) : 0;
+        n += p && !strchr(p, '/') && len > 4 && !_stricmp(p + len - 4, ".dex");
+    }
+    mf_kvf(d, sec, "dex files", "%u", n);
 }
 
 void signing_section(const MfSource* s, const ApkView* v, MfDoc* d) {
@@ -331,7 +335,7 @@ bool apk_manifest(const MfSource* s, MfDoc* d) {
         if (!strstr(abis, abi)) { if (abis[0]) strcat_s(abis, ", "); strcat_s(abis, abi); }
     }
     if (abis[0]) mf_kv(d, sec, "native code", abis);
-    dex_summary(s, d, sec);
+    dex_summary(&v, d, sec);
     if (v.have_arsc) mf_kvf(d, sec, "resources", "%u entries, %u packages, %u configurations", v.arsc.entry_count, v.arsc.pkg_count, v.arsc.config_count);
     if (v.outer) xapk_section(s, &v, d);
     signing_section(s, &v, d);

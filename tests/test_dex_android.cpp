@@ -275,7 +275,7 @@ TEST(test_dex_apk_manifest, "android: manifest summary vs aapt2 badging") {
     CHECK(list_has("Android", "providers", "authorities=com.peregrine.apk.data"));
     CHECK(list_has("Android", "activities", "VIEW/DEFAULT,BROWSABLE https://example.com/app*"));
     CHECK(strstr(value("Android", "native code"), "arm64-v8a") && strstr(value("Android", "native code"), "x86_64"));
-    CHECK(!strncmp(value("Android", "dex files"), "2 ", 2));
+    CHECK(!strcmp(value("Android", "dex files"), "2") && !strcmp(value("Dex", "files"), "2"));
     CHECK(strstr(value("Signing", "schemes"), "v1") && strstr(value("Signing", "schemes"), "v3"));
     mf_free(&doc);
     program_close(&p);

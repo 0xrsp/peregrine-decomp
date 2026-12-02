@@ -1,5 +1,5 @@
 // What the kernel writes into a new process: KUSER_SHARED_DATA, the ApiSet schema map, PEB, process parameters and
-// TEBs (boot.h; layouts and observed values: docs/notes/emu-win-process.md).
+// TEBs (boot.h; layouts and observed values: DESIGN.md §6.18).
 #include "emu/win/process_int.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,9 +52,9 @@ const wchar_t* const s_env_defaults[] = {
      L"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\;C:\\Users\\User\\AppData\\Local\\Microsoft\\WindowsApps;"),
     L"PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC",
     L"PROCESSOR_ARCHITECTURE=AMD64",
-    L"PROCESSOR_IDENTIFIER=Intel64 Family 6 Model 85 Stepping 7, GenuineIntel",
+    L"PROCESSOR_IDENTIFIER=Intel64 Family 6 Model 44 Stepping 2, GenuineIntel",
     L"PROCESSOR_LEVEL=6",
-    L"PROCESSOR_REVISION=5507",
+    L"PROCESSOR_REVISION=2c02",
     L"ProgramData=C:\\ProgramData",
     L"ProgramFiles=C:\\Program Files",
     L"ProgramFiles(x86)=C:\\Program Files (x86)",

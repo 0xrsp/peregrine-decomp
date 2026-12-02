@@ -377,7 +377,7 @@ void put_basic(Out* o) {
 void put_processor(Out* o) {
     o->u16_(0, 9);                  // PROCESSOR_ARCHITECTURE_AMD64
     o->u16_(2, 6);
-    o->u16_(4, 0x5507);
+    o->u16_(4, 0x2C02);             // model 0x2C stepping 2, as the CPUID model (cpuid.cpp)
     o->u16_(6, 1);
     o->u32_(8, 0x2F3B);             // KF_* feature bits (cmov, fxsr, sse, sse2, sse3 ...)
 }
@@ -542,7 +542,7 @@ u32 query_system(WinSyscall* sc, u32 cls, const u8* in, u32 in_len, u64 buf, u32
             break;
         case 103: o->u32_(0, 8); o->u32_(4, 1); break;  // SystemCodeIntegrityInformation: enabled
         case 105: {                                     // SystemProcessorBrandString
-            const char brand[] = "Peregrine Virtual CPU";
+            const char brand[] = "Peregrine Emulated x86-64 CPU";     // = the CPUID model's brand (cpuid.cpp)
             o->put(0, brand, sizeof(brand));
             o->zero(49);
             break;

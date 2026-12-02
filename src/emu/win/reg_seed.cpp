@@ -85,9 +85,9 @@ const char s_seed[] = R"SEED(
 "Path"=expand:"%SystemRoot%\\system32;%SystemRoot%;%SystemRoot%\\System32\\Wbem"
 "PATHEXT"=".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
 "PROCESSOR_ARCHITECTURE"="AMD64"
-"PROCESSOR_IDENTIFIER"="Intel64 Family 6 Model 85 Stepping 7, GenuineIntel"
+"PROCESSOR_IDENTIFIER"="Intel64 Family 6 Model 44 Stepping 2, GenuineIntel"
 "PROCESSOR_LEVEL"="6"
-"PROCESSOR_REVISION"="5507"
+"PROCESSOR_REVISION"="2c02"
 "TEMP"=expand:"%SystemRoot%\\TEMP"
 "TMP"=expand:"%SystemRoot%\\TEMP"
 "USERNAME"="SYSTEM"
@@ -152,8 +152,8 @@ const char s_seed[] = R"SEED(
 [\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\NameSpace_Catalog5\Catalog_Entries64]
 [\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\NameSpace_Catalog5\Catalog_Entries]
 [\Registry\Machine\Hardware\Description\System\CentralProcessor\0]
-"ProcessorNameString"="Peregrine Virtual CPU"
-"Identifier"="Intel64 Family 6 Model 85 Stepping 7"
+"ProcessorNameString"="Peregrine Emulated x86-64 CPU"
+"Identifier"="Intel64 Family 6 Model 44 Stepping 2"
 "VendorIdentifier"="GenuineIntel"
 "~MHz"=dword:3000
 "FeatureSet"=dword:0x3d1b3fff

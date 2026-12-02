@@ -57,6 +57,9 @@ const BuProgram s_programs[] = {
               "registry 0 disposition 1 value 0x1234 type 4\r\nmapping mapped\r\n"
               "page 4096 processors 1 memory ok debugger 0/0\r\nwindows C:\\Windows version 10.0\r\n"),
       nullptr, 0, false, nullptr, 3, 1000000, 40000000 },
+    // the thread pool: worker factory threads, wait completion packets on events and timers
+    { "emu_tpool_x64.exe", nullptr, 13, BU_TEXT("work 3\r\ntimer 1\r\nwait 1\r\n"), nullptr, 0, false, nullptr, 0, 1000000,
+      40000000 },
 };
 
 struct BuResult {

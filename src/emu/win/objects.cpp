@@ -111,8 +111,41 @@ WinSysIocp* iocp_of(WinProcess* p, WinObject* o) {
     return &p->sys->iocps.data[o->data - 1];
 }
 
+// Pending wait completion packets whose target is signalled now: the wait is satisfied (auto-reset objects consumed)
+// and the packet goes to its port, as the kernel's wait block does. Called before IOCP waits look at their queue and
+// whenever an object was signalled (wake_waiters); timers signal by time, which the waits' deadlines cover (do_wait).
+void fire_wait_packets(WinProcess* p) {
+    Vec<WinSysWaitPacket>& v = p->sys->wait_packets;
+    for (u32 i = 0; i < v.count;) {
+        const WinSysWaitPacket wp = v.data[i];
+        WinObject* t = win_sys_obj(p, wp.target_obj);
+        WinSysIocp* q = iocp_of(p, win_sys_obj(p, wp.iocp_obj));
+        if (t && q && !win_sys_signaled(p, t, 0)) {
+            ++i;
+            continue;
+        }
+        if (t && q && q->q.count < (1u << 20)) {
+            acquire(p, t, 0);
+            vec_push(&q->q, WinSysPacket{ wp.key, wp.apc, wp.info, wp.status });
+        }
+        v.data[i] = v.data[--v.count];          // fired, or its target / port is gone
+    }
+}
+
+// Earliest due time (win_now units) of a timer some pending packet for port object `iocp` waits on; 0 = none.
+u64 packet_timer_due(WinProcess* p, u32 iocp) {
+    u64 d = 0;
+    for (u32 i = 0; i < p->sys->wait_packets.count; ++i) {
+        const WinSysWaitPacket& wp = p->sys->wait_packets.data[i];
+        const WinObject* o = wp.iocp_obj == iocp ? win_sys_obj(p, wp.target_obj) : nullptr;
+        if (o && o->type == WIN_OBJ_TIMER && o->value && (!d || o->value < d)) d = o->value;
+    }
+    return d;
+}
+
 // Dequeues completion packets for an IOCP wait; writes the guest outputs. False when the queue is empty.
 bool iocp_take(WinProcess* p, WinSysThread* w, u32* status) {
+    fire_wait_packets(p);
     WinSysIocp* q = iocp_of(p, win_sys_obj(p, w->objs[0]));
     if (!q || q->head >= q->q.count) return false;
     if (w->key == 0) {
@@ -200,6 +233,7 @@ bool wait_poll(WinProcess* p, WinThread* t, const u64* data) {
 // NtPulseEvent needs it now).
 void wake_waiters(WinProcess* p) {
     if (!p->sys) return;
+    fire_wait_packets(p);
     for (u32 i = 0; i < p->threads.count && i < p->sys->threads.count; ++i) {
         WinThread* t = &p->threads.data[i];
         if (t->state != WIN_THREAD_WAITING || p->sys->threads.data[i].kind == WIN_WAIT_NONE) continue;
@@ -239,6 +273,10 @@ u32 do_wait(WinSyscall* sc, WinSysThread* w, u64 deadline, bool poll, u32 timeou
             const WinObject* o = win_sys_obj(p, w->objs[i]);
             if (o && o->type == WIN_OBJ_TIMER && o->value && (!d || o->value < d)) d = o->value;
         }
+    if (w->kind == WIN_WAIT_IOCP) {     // a thread-pool timer behind a wait packet wakes the port's waiter
+        const u64 due = packet_timer_due(p, w->objs[0]);
+        if (due && (!d || due < d)) d = due;
+    }
     const u64 data[1] = { idx };
     win_wait_begin(sc, d, wait_poll, data, 1, timeout_status);
     return WIN_STATUS_PENDING;
@@ -1061,28 +1099,64 @@ WIN_SYSCALL(NtCreateWaitCompletionPacket) {
                       (u32)win_sys_arg(sc, 1), &o);
 }
 
+namespace {
+// Drops the pending association of packet object `packet`; true when there was one.
+bool packet_unlink(WinProcess* p, u32 packet) {
+    Vec<WinSysWaitPacket>& v = p->sys->wait_packets;
+    for (u32 i = 0; i < v.count; ++i)
+        if (v.data[i].packet_obj == packet) {
+            v.data[i] = v.data[--v.count];
+            return true;
+        }
+    return false;
+}
+}  // namespace
+
 // NtAssociateWaitCompletionPacket(Packet, IoCompletion, TargetObject, Key, Apc, Status, Information, *AlreadySignaled)
-// Thread-pool waits: when the target is signaled already, post at once; otherwise the packet never fires (no
-// kernel-side wait list; the guest's thread pool sees a wait that doesn't complete).
+// Thread-pool waits: when the target is signaled already, post at once; otherwise the association is remembered and
+// the packet is posted when the target gets signalled (fire_wait_packets).
 WIN_SYSCALL(NtAssociateWaitCompletionPacket) {
     WinProcess* p = sc->proc;
+    const u32 packet = win_handle_obj(p, win_sys_arg(sc, 0));
+    WinObject* po = packet ? win_sys_obj(p, packet) : nullptr;
+    if (!po || po->type != WIN_OBJ_OTHER || po->flags != WIN_OTHER_WAIT_COMPLETION) return WIN_STATUS_INVALID_HANDLE;
+    const u32 iocp = win_handle_obj(p, win_sys_arg(sc, 1));
+    if (!iocp || !iocp_of(p, win_sys_obj(p, iocp))) return WIN_STATUS_INVALID_HANDLE;
     WinObject* t = win_handle_get(p, win_sys_arg(sc, 2), WIN_OBJ_NONE);
     if (!t) return WIN_STATUS_INVALID_HANDLE;
     const u64 already = win_sys_arg(sc, 7);
     const bool sig = win_sys_signaled(p, t, cur_tid(sc));
+    packet_unlink(p, packet);
     if (sig) {
         acquire(p, t, cur_tid(sc));
         const u32 st = iocp_post(sc, win_sys_arg(sc, 1), win_sys_arg(sc, 3), win_sys_arg(sc, 4), (u32)win_sys_arg(sc, 5),
                                  win_sys_arg(sc, 6));
         if (st) return st;
     } else {
-        win_sys_note(p, "wait completion packet on an unsignaled object (never fires)");
+        if (p->sys->wait_packets.count >= 65536) return WIN_STATUS_NO_MEMORY;
+        WinSysWaitPacket wp = {};
+        wp.packet_obj = packet;
+        wp.iocp_obj = iocp;
+        wp.target_obj = win_handle_obj(p, win_sys_arg(sc, 2));
+        wp.key = win_sys_arg(sc, 3);
+        wp.apc = win_sys_arg(sc, 4);
+        wp.status = (u32)win_sys_arg(sc, 5);
+        wp.info = win_sys_arg(sc, 6);
+        if (!vec_push(&p->sys->wait_packets, wp)) return WIN_STATUS_NO_MEMORY;
     }
     if (already) win_write(p, already, &sig, 1);
     return WIN_STATUS_SUCCESS;
 }
 
-WIN_SYSCALL(NtCancelWaitCompletionPacket) { return WIN_STATUS_SUCCESS; }
+// NtCancelWaitCompletionPacket(Packet, RemoveSignaledPacket): a pending association is dropped; one that already fired
+// stays queued.
+WIN_SYSCALL(NtCancelWaitCompletionPacket) {
+    WinProcess* p = sc->proc;
+    const u32 packet = win_handle_obj(p, win_sys_arg(sc, 0));
+    if (!packet) return WIN_STATUS_INVALID_HANDLE;
+    packet_unlink(p, packet);
+    return WIN_STATUS_SUCCESS;
+}
 
 // ---- worker factories (thread pool) ----
 

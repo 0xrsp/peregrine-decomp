@@ -69,6 +69,7 @@ bool setup_sys(WinProcess* p, char* err, u32 err_cap) {
     cfg.stdin_data = b->opts.stdin_data;
     cfg.stdin_size = b->opts.stdin_size;
     cfg.console_mode = b->opts.console_mode;
+    cfg.worker_threads = true;          // the thread pool's work, timers and waits run (deterministic scheduler)
     if (!win_sys_init(p, &cfg)) {
         snprintf(err, err_cap, "out of memory (VFS / registry)");
         return false;
@@ -177,6 +178,7 @@ void win_sys_free(WinProcess* p) {
         vec_free(&s->views);
         vec_free(&s->iocps);
         vec_free(&s->workers);
+        vec_free(&s->wait_packets);
         vec_free(&s->notes);
         win_console_destroy(s->con);
         free(s);

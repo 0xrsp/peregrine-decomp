@@ -158,6 +158,12 @@ struct WinSysWorker {       // worker factory (WIN_OBJ_OTHER / WIN_OTHER_WORKER_
     u64 stack_reserve, stack_commit;
 };
 
+struct WinSysWaitPacket {   // NtAssociateWaitCompletionPacket on an object not yet signalled (objects.cpp)
+    u32 packet_obj, iocp_obj, target_obj;   // object indexes + 1
+    u32 status;
+    u64 key, apc, info;
+};
+
 // WinObject.flags of WIN_OBJ_OTHER objects
 enum WinSysOtherKind : u16 {
     WIN_OTHER_KEYED_EVENT = 1,
@@ -192,6 +198,7 @@ struct WinSys {
     u32 note_count;
     u64 user_shared;                // win32k's read-only shared view for user32 (sys_user.cpp), 0 = not yet
     u64 ksec_rng;                   // \Device\KsecDD random stream position (deterministic)
+    Vec<WinSysWaitPacket> wait_packets;   // pending thread-pool waits: posted when the target is signalled
 };
 
 bool win_sys_init(WinProcess* p, const WinSysConfig* cfg);       // cfg may be null (defaults)

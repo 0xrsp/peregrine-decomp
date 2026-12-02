@@ -2397,7 +2397,8 @@ static void vm_call_expr(OutState* O, u32 call, int ctx) {
     const bool assign = acc >= 2;
     const bool p = assign && ctx < PR_ASSIGN;
     open(O, p);
-    if (inst && op.aux == VCK_SPECIAL) tok(O, DTK_KEYWORD, "super");    // Dalvik invoke-super
+    if (inst && op.aux == VCK_SPECIAL)                                  // Dalvik invoke-super, CIL `call` of a virtual on this
+        tok(O, DTK_KEYWORD, O->f->an->funcs[O->f->func].isa == ISA_CIL ? "base" : "super");
     else if (inst) vm_receiver(O, s[2]);
     else vm_ident(O, op, VIN_OWNER, DTK_TYPE);
     if (!acc) {

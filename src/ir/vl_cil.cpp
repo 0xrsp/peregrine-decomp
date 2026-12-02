@@ -565,6 +565,16 @@ u32 tok_const(CL* L, u32 tok) {
     return vb_const_flag(&L->b, a != RVA_NONE ? L->img->base + a : 0, L->ptr, a != RVA_NONE ? VF_RVA : 0);
 }
 
+// A virtual method (MethodDef flag 0x40) as the target of `tok`; members of other assemblies: any instance method but a
+// constructor (their flags aren't known; a non-virtual `call` of one on `this` prints the same as base.).
+bool is_virtual_target(const CL* L, u32 tok) {
+    if (cli_tok_table(tok) == CLT_METHODSPEC) tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(L->m, CLT_METHODSPEC, cli_tok_rid(tok), 0));
+    if (!cli_tok_valid(L->m, tok)) return false;
+    if (cli_tok_table(tok) == CLT_METHODDEF) return (cli_cell(L->m, CLT_METHODDEF, cli_tok_rid(tok), 2) & 0x40) != 0;
+    if (cli_tok_table(tok) == CLT_MEMBERREF) return cli_string(L->m, cli_cell(L->m, CLT_MEMBERREF, cli_tok_rid(tok), 1))[0] != '.';
+    return false;
+}
+
 // call / callvirt / newobj / jmp of token `tok`.
 void lift_call(CL* L, u16 op, u32 tok) {
     CliMethodSig s;
@@ -611,6 +621,11 @@ void lift_call(CL* L, u16 op, u32 tok) {
     const u32 call = vb_place(&L->b, pir_op(f, is_new ? P_NEW : P_MCALL, 0, L->b.mem, a, n));
     if (call == NONE) { L->ok = false; return; }
     f->ops.data[call].aux = is_new ? (u8)VNEW_OBJECT : op == 0x6F ? (u8)VCK_VIRTUAL : hasthis ? (u8)VCK_INSTANCE : (u8)VCK_STATIC;
+    // `call` (not callvirt) of a virtual method on `this`: base.Method(), not a virtual call
+    if (op == 0x28 && nthis && L->hasthis && !L->vars[0].esc && is_virtual_target(L, tok)) {
+        const PirOp* d = pir_def(f, args[0]);
+        if (d && d->kind == P_COPY && d->src[0] == f->locs.data[L->vars[0].loc].val) f->ops.data[call].aux = VCK_SPECIAL;
+    }
     if (is_new) {
         push(L, vb_tmp_aux(&L->b, P_CALLOUT, L->ptr, CO_INT, 0, 1, L->b.mem), CKREF);
         return;

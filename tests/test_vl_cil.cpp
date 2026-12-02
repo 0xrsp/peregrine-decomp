@@ -40,7 +40,7 @@ const Expect EXPECT[] = {
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Circle::get_Area", { "double ", "3.1415926535897931 * ", "this._r" } },
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Shape::OnChanged", { "EventHandler v", " != null", ".Invoke(this, EventArgs.Empty);" } },
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Shape::op_Addition", { "new Circle(Math.Sqrt(", "a.Area", "b.Area" } },
-    { "dotnet_cs_basic.exe", "Peregrine.Fixture.Shape::Finalize", { "try {", "} finally {", "this.Finalize();" } },
+    { "dotnet_cs_basic.exe", "Peregrine.Fixture.Shape::Finalize", { "try {", "} finally {", "base.Finalize();" } },
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Shape::.ctor", { "this._name = name;", "Interlocked.Increment(&Shape.s_created);" } },
     { "dotnet_il_opcodes.dll", "Ops::Handlers",
       { "catch when (ex as ArgumentException != null)", "} fault {", "} finally {", "*= 2;", "throw new Exception();", "throw;" } },

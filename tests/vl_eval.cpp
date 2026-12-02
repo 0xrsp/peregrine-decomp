@@ -12,6 +12,7 @@
 #include "decomp/decomp.h"
 #include "fmt/vm/module.h"
 #include "fmt/vm/wasm.h"
+#include "fmt/dotnet/cli_module.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -2199,6 +2200,215 @@ bool builtin_net_lib(VeCtx* X, const VeArgs& c, VeVal* r) {
         store(X, dst, load(X, src));
         return true;
     }
+    // Span<T> / ReadOnlySpan<T>: over an array ($arr, $off) or memory ($ptr: stackalloc, RVA data), $len elements
+    const bool span_owner = !strncmp(ow, "Span<", 5) || !strncmp(ow, "ReadOnlySpan<", 13);
+    const bool span_recv = ro && ro->kind == OB_OBJ && (!strncmp(ro->cls, "Span<", 5) || !strncmp(ro->cls, "ReadOnlySpan<", 13));
+    if (span_recv || (span_owner && !strcmp(nm, "op_Implicit"))) {
+        auto fget = [&](u32 id, const char* f) { const u32 cell = field_cell(X, &X->heap.data[id].fields, f, false); return cell != NONE ? X->cells.data[cell] : vint(0, 0); };
+        auto fset = [&](u32 id, const char* f, VeVal v) { store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, f, true) }, v); };
+        auto make = [&](const char* cls, VeVal arr, i64 off, i64 len, i64 ptr) {
+            const u32 id = heap_new(X, OB_OBJ, cls);
+            if (!id) return vref(0);
+            X->heap.data[id].valuetype = true;
+            fset(id, "$arr", arr);
+            fset(id, "$off", vint(off, 64));
+            fset(id, "$len", vint(len, 32));
+            fset(id, "$ptr", vint(ptr, 32, true));
+            return vref(id);
+        };
+        if (!span_recv) {                                        // (Span<T>)array
+            VeObj* a = obj(X, c.a[0]);
+            *r = make(ow, c.a[0], 0, a ? a->items.count : 0, 0);
+            return true;
+        }
+        const u32 et = net_targ(X, ro->cls, 0);
+        const u32 es = et && type_size(X, et) ? type_size(X, et) : et && X->types.data[et].bits ? X->types.data[et].bits / 8u : 4;
+        if (ctor) {
+            if (c.n >= 1 && c.a[0].k == VK_REF) {                // (array [, start, length])
+                VeObj* a = obj(X, c.a[0]);
+                const i64 n = a ? a->items.count : 0, st = c.n == 3 ? c.a[1].i : 0, ln = c.n == 3 ? c.a[2].i : n;
+                if (st < 0 || ln < 0 || st + ln > n) { throw_new(X, "ArgumentOutOfRangeException"); return true; }
+                fset(rid, "$arr", c.a[0]); fset(rid, "$off", vint(st, 64)); fset(rid, "$len", vint(ln, 32)); fset(rid, "$ptr", vint(0, 32, true));
+                return true;
+            }
+            if (c.n == 2) {                                     // (void* pointer, int length)
+                fset(rid, "$arr", vref(0)); fset(rid, "$off", vint(0, 64)); fset(rid, "$len", c.a[1]); fset(rid, "$ptr", vint(c.a[0].i, 32, true));
+                return true;
+            }
+        }
+        const VeVal arr = fget(rid, "$arr");
+        const i64 off = fget(rid, "$off").i, len = fget(rid, "$len").i, ptr = fget(rid, "$ptr").i;
+        auto ref_at = [&](i64 i) {                               // the address of element i
+            VeVal a = {};
+            if (arr.k == VK_REF && arr.i) { a.k = VK_ADDR; a.uns = VA_ELEM; a.i = arr.i << 32 | (u32)(off + i); }
+            else { a = vint(ptr + i * (i64)es, 32, true); a.ptr = et ? et : type_int(X, 32, false); }
+            return a;
+        };
+        if (!strcmp(pn, "Length") && !c.n) { *r = vint(len, 32); return true; }
+        if (!strcmp(pn, "IsEmpty") && !c.n) { *r = vint(len == 0, 8, true); return true; }
+        if (!strcmp(nm, "get_Item") && c.n == 1) {
+            if (c.a[0].i < 0 || c.a[0].i >= len) { throw_new(X, "IndexOutOfRangeException"); return true; }
+            *r = ref_at(c.a[0].i);
+            return true;
+        }
+        if (!strcmp(nm, "Slice") && (c.n == 1 || c.n == 2)) {
+            const i64 st = c.a[0].i, ln = c.n == 2 ? c.a[1].i : len - st;
+            if (st < 0 || ln < 0 || st + ln > len) { throw_new(X, "ArgumentOutOfRangeException"); return true; }
+            *r = make(ro->cls, arr, off + st, ln, ptr + st * (i64)es);
+            return true;
+        }
+        if ((!strcmp(nm, "CopyTo") || !strcmp(nm, "ToArray")) && c.n <= 1) {
+            VeVal dst = c.n ? c.a[0] : vref(0);
+            if (!c.n) {
+                char an[100];
+                snprintf(an, sizeof(an), "%s[]", et ? X->types.data[et].name : "int");
+                dst = vref(arr_new(X, et, len, an));
+            }
+            VeObj* d = obj(X, dst);
+            if (!d) { throw_new(X, "NullReferenceException"); return true; }
+            const bool dspan = d->kind == OB_OBJ;
+            const u32 did = (u32)dst.i;
+            const i64 dlen = dspan ? fget(did, "$len").i : (i64)d->items.count;
+            if (len > dlen) { throw_new(X, "ArgumentException"); return true; }
+            for (i64 i = 0; i < len && !stopped(X); ++i) {
+                VeVal from = ref_at(i), v;
+                VeLval lv = {};
+                if (from.k == VK_ADDR) { lv.kind = 1; lv.arr = (u32)(from.i >> 32); lv.index = (u32)from.i; }
+                else { lv.kind = 2; lv.addr = from.i; lv.type = from.ptr; }
+                v = load(X, lv);
+                VeLval to = {};
+                if (dspan) {
+                    const VeVal da = fget(did, "$arr");
+                    if (da.k == VK_REF && da.i) { to.kind = 1; to.arr = (u32)da.i; to.index = (u32)(fget(did, "$off").i + i); }
+                    else { to.kind = 2; to.addr = fget(did, "$ptr").i + i * (i64)es; to.type = from.k == VK_ADDR ? (et ? et : type_int(X, 32, false)) : from.ptr; }
+                } else { to.kind = 1; to.arr = did; to.index = (u32)i; }
+                store(X, to, v);
+            }
+            if (!c.n) *r = dst;
+            return true;
+        }
+    }
+    if (!strcmp(ow, "RuntimeHelpers") && !strncmp(nm, "CreateSpan", 10) && c.n == 1) {      // RVA data as ReadOnlySpan<T>
+        char tn[96];
+        const char* lt = strchr(nm, '<');
+        snprintf(tn, sizeof(tn), "%s", lt ? lt + 1 : "int");
+        if (char* e = strrchr(tn, '>')) *e = 0;
+        // the field whose RVA data the handle names, its size from its type's ClassLayout (as the runtime reads it)
+        const CliModule* cm = cli_module_of(&X->l->p.img);
+        const Rva rva = (Rva)c.a[0].i;
+        u32 size = 0;
+        const u32 nf = cm ? cli_rows(&cm->meta, CLT_FIELD) : 0;
+        for (u32 f = 0; f < nf && !size; ++f) {
+            if (cm->field_addr[f] != rva) continue;
+            const u8* p;
+            u32 n;
+            if (!cli_blob(&cm->meta, cli_cell(&cm->meta, CLT_FIELD, f + 1, 2), &p, &n) || n < 3 || p[0] != 0x06 || p[1] != 0x11) break;
+            const u8* q = p + 2;
+            u32 coded;
+            if (!cli_uncompress(&q, p + n, &coded)) break;
+            const u32 td = cli_coded_token(CLC_TYPEDEFORREF, coded);
+            if (cli_tok_table(td) != CLT_TYPEDEF) break;
+            const u32 rows = cli_rows(&cm->meta, CLT_CLASSLAYOUT);
+            for (u32 r2 = 1; r2 <= rows; ++r2)
+                if (cli_cell(&cm->meta, CLT_CLASSLAYOUT, r2, 2) == cli_tok_rid(td)) size = cli_cell(&cm->meta, CLT_CLASSLAYOUT, r2, 1);
+        }
+        const u32 et = type_parse(X, tn);
+        const u32 es = type_size(X, et);
+        if (!size || !es || (u64)rva + size > X->mem_size) return abortf(X, "CreateSpan<%s> of an unknown field", tn), true;
+        char cls[110];
+        snprintf(cls, sizeof(cls), "ReadOnlySpan<%s>", tn);
+        const u32 id = heap_new(X, OB_OBJ, cls);
+        X->heap.data[id].valuetype = true;
+        store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$arr", true) }, vref(0));
+        store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$off", true) }, vint(0, 64));
+        store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$len", true) }, vint(size / es, 32));
+        store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$ptr", true) }, vint(rva, 32, true));
+        *r = vref(id);
+        return true;
+    }
+    // DefaultInterpolatedStringHandler ($"..."): the text in the object's string
+    if (ro && ro->kind == OB_OBJ && !strcmp(ro->cls, "DefaultInterpolatedStringHandler")) {
+        if (ctor) { ro->str.count = 0; return true; }
+        if (!strcmp(nm, "AppendLiteral") && c.n == 1) { Vec<u16> s = {}; append_str(X, &s, c.a[0], nullptr); for (u32 i = 0; i < s.count; ++i) vec_push(&obj(X, recv)->str, s.data[i]); vec_free(&s); return true; }
+        if (!strncmp(nm, "AppendFormatted", 15) && c.n >= 1 && c.n <= 3) {
+            i64 align = 0;
+            VeObj* fmt = nullptr;
+            for (u32 k = 1; k < c.n; ++k) { if (c.a[k].k == VK_INT) align = c.a[k].i; else fmt = str_of(X, c.a[k]); }
+            Vec<u16> s = {};
+            if (fmt) {
+                char fb[16];
+                str_utf8(fmt, fb, sizeof(fb));
+                if ((fb[0] == 'X' || fb[0] == 'x') && c.a[0].k == VK_INT && !fb[1]) {
+                    char hb[24];
+                    const u64 v = c.a[0].bits == 64 ? (u64)c.a[0].i : c.a[0].bits == 16 ? (u16)c.a[0].i : c.a[0].bits == 8 ? (u8)c.a[0].i : (u32)c.a[0].i;
+                    snprintf(hb, sizeof(hb), fb[0] == 'X' ? "%llX" : "%llx", (unsigned long long)v);
+                    for (const char* q = hb; *q; ++q) vec_push(&s, (u16)*q);
+                } else { vec_free(&s); return abortf(X, "format \"%s\"", fb), true; }
+            } else append_str(X, &s, c.a[0], nullptr);
+            ro = obj(X, recv);
+            const i64 pad = (align < 0 ? -align : align) - (i64)s.count;
+            if (align > 0) for (i64 i = 0; i < pad; ++i) vec_push(&ro->str, (u16)' ');
+            for (u32 i = 0; i < s.count; ++i) vec_push(&ro->str, s.data[i]);
+            if (align < 0) for (i64 i = 0; i < pad; ++i) vec_push(&ro->str, (u16)' ');
+            vec_free(&s);
+            return true;
+        }
+        if ((!strcmp(nm, "ToStringAndClear") || !strcmp(nm, "ToString")) && !c.n) {
+            *r = vref(str_new16(X, ro->str.data, ro->str.count));
+            if (nm[8] == 'A') obj(X, recv)->str.count = 0;
+            return true;
+        }
+    }
+    // EqualityComparer<T>.Default, Encoding.UTF8, List.AddRange, CollectionsMarshal
+    if (!strncmp(ow, "EqualityComparer<", 17) && !strcmp(pn, "Default") && !c.n) { *r = vref(heap_new(X, OB_OBJ, "EqualityComparer")); return true; }
+    if (ro && ro->kind == OB_OBJ && !strcmp(ro->cls, "EqualityComparer")) {
+        if (!strcmp(nm, "Equals") && c.n == 2) { *r = vint(net_equal(X, c.a[0], c.a[1]), 8, true); return true; }
+        if (!strcmp(nm, "GetHashCode") && c.n == 1 && c.a[0].k == VK_INT) { *r = vint((i32)c.a[0].i, 32); return true; }
+    }
+    if (!strcmp(ow, "Encoding") && !strcmp(pn, "UTF8") && !c.n) { *r = vref(heap_new(X, OB_OBJ, "UTF8Encoding")); return true; }
+    if (ro && ro->kind == OB_OBJ && !strcmp(ro->cls, "UTF8Encoding") && !strcmp(nm, "GetByteCount") && c.n == 1) {
+        VeObj* s = str_of(X, c.a[0]);
+        if (!s) { throw_new(X, "ArgumentNullException"); return true; }
+        i64 n = 0;
+        for (u32 i = 0; i < s->str.count; ++i) {
+            const u16 ch = s->str.data[i];
+            if (ch >= 0xD800 && ch < 0xDC00 && i + 1 < s->str.count) { n += 4; ++i; }
+            else n += ch < 0x80 ? 1 : ch < 0x800 ? 2 : 3;
+        }
+        *r = vint(n, 32);
+        return true;
+    }
+    if (ro && ro->kind == OB_LIST && !strcmp(nm, "AddRange") && c.n == 1) {
+        VeObj* src = obj(X, c.a[0]);
+        if (!src) { throw_new(X, "ArgumentNullException"); return true; }
+        if (src->kind != OB_ARR && src->kind != OB_LIST) return abortf(X, "AddRange of a %s", src->cls), true;
+        const u32 n = src->items.count;
+        for (u32 i = 0; i < n; ++i) vec_push(&obj(X, recv)->items, obj(X, c.a[0])->items.data[i]);
+        return true;
+    }
+    if (!strcmp(ow, "CollectionsMarshal") && c.n >= 1) {
+        VeObj* l = obj(X, c.a[0]);
+        if (!l || l->kind != OB_LIST) return abortf(X, "CollectionsMarshal on a non-list"), true;
+        if (!strncmp(nm, "SetCount", 8) && c.n == 2) {
+            const u32 et = net_targ(X, l->cls, 0);
+            if (c.a[1].i < 0) { throw_new(X, "ArgumentOutOfRangeException"); return true; }
+            while ((i64)obj(X, c.a[0])->items.count < c.a[1].i) { const VeVal d = default_of(X, et); vec_push(&obj(X, c.a[0])->items, d); }
+            obj(X, c.a[0])->items.count = (u32)c.a[1].i;
+            return true;
+        }
+        if (!strncmp(nm, "AsSpan", 6) && c.n == 1) {
+            char cls[100];
+            snprintf(cls, sizeof(cls), "Span%s", strchr(l->cls, '<') ? strchr(l->cls, '<') : "<int>");
+            const u32 id = heap_new(X, OB_OBJ, cls);
+            X->heap.data[id].valuetype = true;
+            store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$arr", true) }, c.a[0]);
+            store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$off", true) }, vint(0, 64));
+            store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$len", true) }, vint(obj(X, c.a[0])->items.count, 32));
+            store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$ptr", true) }, vint(0, 32, true));
+            *r = vref(id);
+            return true;
+        }
+    }
     // System.Tuple / ValueTuple: Item1..Item7 fields
     if (ro && ro->kind == OB_OBJ && (!strncmp(ro->cls, "Tuple<", 6) || !strncmp(ro->cls, "ValueTuple<", 11))) {
         static const char* const IT[] = { "Item1", "Item2", "Item3", "Item4", "Item5", "Item6", "Item7" };
@@ -3355,7 +3565,9 @@ bool is_valuetype(VeCtx* X, const char* cls) {
 // generic ones the fixtures use. Their default is a zeroed object, not null.
 bool net_struct(VeCtx* X, const char* name) {
     if (X->isa != ISA_CIL || !name[0]) return false;
-    if (!strncmp(name, "Nullable<", 9) || !strncmp(name, "KeyValuePair<", 13) || !strncmp(name, "ValueTuple<", 11)) return true;
+    if (!strncmp(name, "Nullable<", 9) || !strncmp(name, "KeyValuePair<", 13) || !strncmp(name, "ValueTuple<", 11) ||
+        !strncmp(name, "Span<", 5) || !strncmp(name, "ReadOnlySpan<", 13) || !strcmp(name, "DefaultInterpolatedStringHandler"))
+        return true;
     const u32 t = vm_type_by_name(X, name);
     return t != VM_NONE && !strcmp(short_name(vm_str(X->m, X->m->types[t].base)), "ValueType");
 }
@@ -3785,6 +3997,13 @@ VeVal eval(VeCtx* X, u32 n) {
         case E_ADDR: {
             const VeNode& in = N(X, e.a);
             if (in.kind == E_GLOBAL) return vint((i64)in.num - X->fr->fn->mem_bias, 32, true);
+            // .NET &Type.field of a field with RVA data (<PrivateImplementationDetails>): its bytes in the mapped image
+            if (X->isa == ISA_CIL && in.kind == E_FIELD && N(X, in.a).kind == E_TYPE) {
+                const CliModule* cm = cli_module_of(&X->l->p.img);
+                const Rva fr = X->fr->fn->toks.data[in.tok].ref;
+                if (cm && fr != NONE && fr != RVA_NONE && fr < X->l->p.img.mem_size && (fr < cm->meta_seg || fr >= cm->meta_seg + cm->meta_seg_size))
+                    return vint(fr, 32, true);
+            }
             VeLval lv;
             if (!lval(X, e.a, &lv)) return {};
             VeVal r = {};
@@ -4278,9 +4497,11 @@ void reset_case(VeCtx* X) {
         if (X->mem && mapped && (u64)w->mem_base + mapped <= img->mem_size) memcpy(X->mem, img->mem + w->mem_base, (size_t)mapped);
         X->sp = X->mem_size;
     } else if (X->isa == ISA_CIL) {                              // .NET: memory for stackalloc and locals whose address is taken
-        if (!X->mem) {
+        if (!X->mem) {                                           // the image mapped at 0 (RVA data), the stack at the top
             X->mem = (u8*)calloc(1, 16 * MiB);
             X->mem_size = X->mem ? 16 * MiB : 0;
+            const Image* img = &X->l->p.img;
+            if (X->mem) memcpy(X->mem, img->mem, img->mem_size < 8 * MiB ? img->mem_size : 8 * MiB);
         }
         X->sp = X->mem_size;
     }

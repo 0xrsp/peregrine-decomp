@@ -18,6 +18,7 @@ constexpr u32 USER_AHE_OFF = 0x10000;        // HANDLEENTRY[]
 constexpr u32 USER_DISP_OFF = 0x30000;       // DISPLAYINFO
 constexpr u32 USER_HE_SIZE = 0x18;           // sizeof(HANDLEENTRY): phead, pOwner, bType, bFlags, wUniq
 constexpr u32 USERCONNECT_SI = 0x08;         // USERCONNECT.siClient
+constexpr u32 DISP_MONITOR_OFF = 0x1000;     // the primary MONITOR, after DISPLAYINFO
 
 // SERVERINFO fields user32 reads without a system call (offsets read from user32 26100's OemToCharA / CharToOemA).
 constexpr u32 SI_OEM_TO_ANSI = 0x564, SI_ANSI_TO_OEM = 0x664;
@@ -47,6 +48,15 @@ bool user_shared(WinSyscall* sc, u64* base) {
         build_char_tables(o2a, a2o);
         emu_mem_poke(&sc->e->mem, va + USER_PSI_OFF + SI_OEM_TO_ANSI, o2a, 256);
         emu_mem_poke(&sc->e->mem, va + USER_PSI_OFF + SI_ANSI_TO_OEM, a2o, 256);
+        // DISPLAYINFO.pMonitorPrimary (+0x08, a desktop-heap pointer: + ulSharedDelta = 0) -> one 1920x1080 monitor at
+        // 96 DPI: rcMonitor @0x1C, rcWork @0x2C, DPI words @0x3C / @0x3E (user32 26100 scales rectangles with
+        // MulDiv(v, dpi, monitor dpi) and faults on a null monitor; comctl32's DllMain gets there)
+        const u64 mon = va + USER_DISP_OFF + DISP_MONITOR_OFF;
+        emu_mem_poke(&sc->e->mem, va + USER_DISP_OFF + 0x08, &mon, 8);
+        const i32 rc[8] = { 0, 0, 1920, 1080, 0, 0, 1920, 1040 };
+        emu_mem_poke(&sc->e->mem, mon + 0x1C, rc, sizeof(rc));
+        const u16 dpi[2] = { 96, 96 };
+        emu_mem_poke(&sc->e->mem, mon + 0x3C, dpi, sizeof(dpi));
         s->user_shared = va;
     }
     *base = s->user_shared;

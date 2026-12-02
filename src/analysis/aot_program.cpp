@@ -173,6 +173,27 @@ void program_detach_aot(Program* p) {
     p->gvm = nullptr;
 }
 
+// The NativeAOT runtime (Rhp* helpers, GC, write barriers) is static library code: a signature set made from the
+// runtime libraries of .NET 8 / 9 / 10 (tools/gen_aot_fixtures.ps1 -Only sigs) names it. It lives outside the
+// default sets (data/sigs/runtime/) so other x64 images don't pay for it.
+const SigSet* aot_signature_set(const Program* p) {
+    if (!p->nao || p->img.arch != ARCH_X64) return nullptr;
+    const char* dir = sig_default_dir();
+    if (!dir || !dir[0]) return nullptr;
+    char path[1100], err[300];
+    snprintf(path, sizeof(path), "%s/runtime/nativeaot_x64.pgsig", dir);
+    const SigSet* s = sig_cache_open(path, err, sizeof(err));
+    return s && s->hdr->arch == p->img.arch && s->hdr->family == sig_family_of(p->img.format) ? s : nullptr;
+}
+
+void aot_add_signature_sets(Builder* b) {
+    const SigSet* s = b->sig_count < ARRAY_COUNT(b->sigs) ? aot_signature_set(b->prog) : nullptr;
+    if (!s) return;
+    for (u32 k = 0; k < b->sig_count; ++k)
+        if (b->sigs[k] == s) return;
+    b->sigs[b->sig_count++] = s;
+}
+
 bool aot_add_xrefs(Builder* b) {
     const NaoInfo* n = b->prog->nao;
     const GvmInfo* g = b->prog->gvm;

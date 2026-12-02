@@ -676,7 +676,7 @@ bool clr_load(VmLoadCtx* c) {
         slots += m->method_addr[i] == RVA_NONE && m->method_ref[i] == VM_NONE;
     }
     // Symbols: slot names, native (C++/CLI) bodies and ReadyToRun bodies.
-    u32 nsyms = slots + m->r2r_count + m->native_methods;
+    u32 nsyms = slots + m->r2r_count + m->native_methods + cli_rows(md, CLT_FIELDRVA);
     ImgSym* syms = arr<ImgSym>(arena, img->sym_count + nsyms);
     Rva* starts = arr<Rva>(arena, img->func_start_count + m->r2r_count + m->native_methods);
     if (!syms || !starts) return false;
@@ -734,7 +734,11 @@ bool clr_load(VmLoadCtx* c) {
                 }
         }
     }
-    // Field data symbols (RVA-initialized statics).
+    for (u32 i = 0; i < nfields; ++i)                // RVA-initialized statics: data symbols at their bytes
+        if (m->field_addr[i] != RVA_NONE && m->field_addr[i] < (m->meta_seg ? m->meta_seg : img->mem_size) && ns < img->sym_count + nsyms) {
+            const char* n = name_of(cli_tok(CLT_FIELD, i + 1), true);
+            syms[ns++] = ImgSym{ m->field_addr[i], 0, n, ISYM_DATA, 1, n };
+        }
     img->syms = syms;
     img->sym_count = ns;
     img->func_starts = starts;

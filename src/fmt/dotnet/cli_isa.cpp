@@ -265,7 +265,7 @@ const char* cil_op_name(u16 op) {
 void put_text(VmTokBuf* t, u8 kind, const CliOut& o) { if (o.n) vt_text(t, kind, o.buf, o.n); }
 
 // Owner + name of a method / field token as an address token when it has one in the image, else as text.
-void member_name(VmTokBuf* t, const CliModule* m, u32 tok, Rva addr) {
+void member_name(VmTokBuf* t, const CliModule* m, u32 tok, Rva addr, const CliGenCtx* g) {
     const CliMeta* md = &m->meta;
     char buf[512];
     CliOut o = cli_out(buf, sizeof(buf));
@@ -274,10 +274,11 @@ void member_name(VmTokBuf* t, const CliModule* m, u32 tok, Rva addr) {
     if (table == CLT_MEMBERREF) {
         const u32 parent = cli_coded_token(CC_MEMBERREFPARENT, cli_cell(md, CLT_MEMBERREF, rid, 0));
         const u32 local = m->memberref_local[rid - 1];
-        if (local && cli_tok_table(parent) != CLT_TYPESPEC) { member_name(t, m, local, addr); return; }
-        if (!local && addr != RVA_NONE) { vt_addr(t, addr); return; }       // import slot: "[asm]Ns.T::Name"
+        if (local && cli_tok_table(parent) != CLT_TYPESPEC) { member_name(t, m, local, addr, g); return; }
+        // Import slot ("[asm]Ns.T::Name"); instantiated owners are printed in the code's generic context instead.
+        if (!local && addr != RVA_NONE && cli_tok_table(parent) != CLT_TYPESPEC) { vt_addr(t, addr); return; }
         if (cli_tok_table(parent) == CLT_MODULEREF) cli_putf(&o, "[.module %s]", cli_string(md, cli_cell(md, CLT_MODULEREF, cli_tok_rid(parent), 0)));
-        else cli_type_tok(&o, md, parent, nullptr);
+        else cli_type_tok(&o, md, parent, g);     // TypeSpec parents use the code's generic context
         cli_put(&o, "::");
         cli_put(&o, cli_string(md, cli_cell(md, CLT_MEMBERREF, rid, 1)));
         put_text(t, VT_NAME, o);
@@ -299,7 +300,7 @@ u32 sig_of(const CliMeta* md, u32 tok) {
     return 0;
 }
 
-void format_method(VmTokBuf* t, const CliModule* m, u32 tok) {
+void format_method(VmTokBuf* t, const CliModule* m, u32 tok, const CliGenCtx* g) {
     const CliMeta* md = &m->meta;
     u32 inst_blob = 0;
     if (cli_tok_table(tok) == CLT_METHODSPEC && cli_tok_valid(md, tok)) {
@@ -320,10 +321,10 @@ void format_method(VmTokBuf* t, const CliModule* m, u32 tok) {
         cli_sig_prefix(&o, md, &s, nullptr);
         put_text(t, VT_TEXT, o);
     }
-    member_name(t, m, tok, cli_token_addr(m, tok));
+    member_name(t, m, tok, cli_token_addr(m, tok), g);
     if (inst_blob) {
         CliOut o = cli_out(buf, sizeof(buf));
-        cli_sig_blob(&o, md, inst_blob, nullptr, nullptr);
+        cli_sig_blob(&o, md, inst_blob, nullptr, g);
         put_text(t, VT_TEXT, o);
     }
     if (sig_ok) {
@@ -333,7 +334,7 @@ void format_method(VmTokBuf* t, const CliModule* m, u32 tok) {
     }
 }
 
-void format_field(VmTokBuf* t, const CliModule* m, u32 tok) {
+void format_field(VmTokBuf* t, const CliModule* m, u32 tok, const CliGenCtx* g) {
     const CliMeta* md = &m->meta;
     if (!cli_tok_valid(md, tok) || (cli_tok_table(tok) != CLT_FIELD && cli_tok_table(tok) != CLT_MEMBERREF)) {
         vt_put(t, VT_NUM, "0x%08X", tok);
@@ -349,7 +350,7 @@ void format_field(VmTokBuf* t, const CliModule* m, u32 tok) {
         cli_put(&o, " ");
         put_text(t, VT_TEXT, o);
     }
-    member_name(t, m, tok, cli_token_addr(m, tok));
+    member_name(t, m, tok, cli_token_addr(m, tok), g);
 }
 
 void format_type(VmTokBuf* t, const CliModule* m, u32 tok, const CliGenCtx* g) {
@@ -428,11 +429,11 @@ u32 cil_format(const IsaCtx* c, const VmInsn* in, VmTokBuf* t) {
             break;
         }
         case O_METHOD:
-            if (m) format_method(t, m, v);
+            if (m) format_method(t, m, v, &g);
             else vt_put(t, VT_NUM, "0x%08X", v);
             break;
         case O_FIELD:
-            if (m) format_field(t, m, v);
+            if (m) format_field(t, m, v, &g);
             else vt_put(t, VT_NUM, "0x%08X", v);
             break;
         case O_TYPE:
@@ -448,8 +449,8 @@ u32 cil_format(const IsaCtx* c, const VmInsn* in, VmTokBuf* t) {
                 u32 n;
                 field = cli_blob(&m->meta, sig_of(&m->meta, v), &p, &n) && n && p[0] == CLI_CC_FIELD;
             }
-            if (field) { vt_put(t, VT_TEXT, "field "); format_field(t, m, v); }
-            else if (table == CLT_METHODDEF || table == CLT_MEMBERREF || table == CLT_METHODSPEC) { vt_put(t, VT_TEXT, "method "); format_method(t, m, v); }
+            if (field) { vt_put(t, VT_TEXT, "field "); format_field(t, m, v, &g); }
+            else if (table == CLT_METHODDEF || table == CLT_MEMBERREF || table == CLT_METHODSPEC) { vt_put(t, VT_TEXT, "method "); format_method(t, m, v, &g); }
             else format_type(t, m, v, &g);
             break;
         }

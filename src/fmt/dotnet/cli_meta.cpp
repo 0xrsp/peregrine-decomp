@@ -92,7 +92,7 @@ const CliTableDesc TABLES[CLT_COUNT] = {
     /*1B*/ { "TypeSpec", 1, { BLOB("Signature") } },
     /*1C*/ { "ImplMap", 4, { U16("MappingFlags"), COD("MemberForwarded", CC_MEMBERFORWARDED), STR("ImportName"),
                             TAB("ImportScope", CLT_MODULEREF) } },
-    /*1D*/ { "FieldRVA", 2, { U32("RVA"), TAB("Field", CLT_FIELD) } },
+    /*1D*/ { "FieldRva", 2, { U32("RVA"), TAB("Field", CLT_FIELD) } },
     /*1E*/ { "EncLog", 2, { U32("Token"), U32("FuncCode") } },
     /*1F*/ { "EncMap", 1, { U32("Token") } },
     /*20*/ { "Assembly", 9, { U32("HashAlgId"), U16("MajorVersion"), U16("MinorVersion"), U16("BuildNumber"),
@@ -195,7 +195,10 @@ bool cli_meta_parse(const u8* p, u32 n, CliMeta* m, char* err, u32 err_cap) {
             continue;
         }
         const CliHeap h = { p + off, size };
-        if (!strcmp(name, "#Strings")) m->strings = h;
+        if (!strcmp(name, "#Strings")) {
+            m->strings = h;
+            while (m->strings.size >= 2 && !h.p[m->strings.size - 1] && !h.p[m->strings.size - 2]) --m->strings.size;   // padding
+        }
         else if (!strcmp(name, "#US")) m->us = h;
         else if (!strcmp(name, "#Blob")) m->blob = h;
         else if (!strcmp(name, "#GUID")) m->guid = h;

@@ -50,6 +50,7 @@ struct EmuAppSnap {
 struct EmuAppSess {
     CmdCtx* ctx;
     const Program* prog;    // the program the session belongs to (a different ctx->prog makes it stale)
+    const u8* img_mem;      // its image when the session started (a reopened image makes it stale)
     TgTarget t;
     bool open;
     u8 mode;                // EmuAppMode
@@ -91,6 +92,9 @@ const char* emu_app_op_name(u8 op);
 // Target VA <-> static RVA of the session's program (only inside the program's own module).
 bool emu_app_to_static(const EmuAppSess* s, u64 va, Rva* rva);
 bool emu_app_from_static(const EmuAppSess* s, Rva rva, u64* va);
+// Address expression: register (rsp, rip) or a name / VA of the program, or a raw hex address of the target, each with
+// an optional +/- hex offset ("rsp+0x20", "decrypt_str+4", "7FF000001000").
+bool emu_app_eval(EmuAppSess* s, const char* text, u64* va, char* err, u32 cap);
 bool emu_app_covered(const EmuAppSess* s, Rva rva);
 // "decrypt_str+0x1A", "kernel32!GetTickCount", "stack", "" for an address of the target.
 const char* emu_app_where(EmuAppSess* s, u64 va, char* buf, u32 cap);

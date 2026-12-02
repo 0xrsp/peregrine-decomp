@@ -29,45 +29,10 @@ EmuAppSess* need_sess(CmdCtx* ctx, CmdOut* o) {
     return s;
 }
 
-bool all_hex(const char* s) {
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
-    if (!*s) return false;
-    for (; *s; ++s)
-        if (!((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f') || (*s >= 'A' && *s <= 'F'))) return false;
-    return true;
-}
-
-// Target address: register (rsp, rip; with +/- hex offset), a name / VA of the program (mapped into the target), or a
-// raw hex address of the target (0x optional).
 bool emu_addr(EmuAppSess* s, const char* text, u64* va, CmdOut* o) {
-    if (!text || !text[0]) return out_error(o, "missing address");
-    char base[256];
-    snprintf(base, sizeof(base), "%s", text);
-    i64 off = 0;
-    if (char* p = strpbrk(base + 1, "+-")) {
-        u64 v;
-        const char sign = *p;
-        *p = 0;
-        if (!all_hex(p + 1)) return out_error(o, "bad offset in '%s'", text);
-        v = _strtoui64(p[1] == '0' && (p[2] == 'x' || p[2] == 'X') ? p + 3 : p + 1, nullptr, 16);
-        off = sign == '-' ? -(i64)v : (i64)v;
-    }
-    u64 v = 0;
-    const EmuRegDesc* r = tg_reg_find(&s->t, base);
-    if (r && r->size <= 8 && tg_reg_get(&s->t, 0, base, &v)) {
-        *va = v + (u64)off;
-        return true;
-    }
-    const Rva rva = db_resolve(s->ctx->db, s->ctx->an, base);
-    if (rva != RVA_NONE && emu_app_from_static(s, rva, &v)) {
-        *va = v + (u64)off;
-        return true;
-    }
-    if (all_hex(base)) {
-        *va = _strtoui64(base[0] == '0' && (base[1] == 'x' || base[1] == 'X') ? base + 2 : base, nullptr, 16) + (u64)off;
-        return true;
-    }
-    return out_error(o, "'%s' is neither a register, a name of the program nor an address", text);
+    char err[200];
+    if (!emu_app_eval(s, text, va, err, sizeof(err))) return out_error(o, "%s", err);
+    return true;
 }
 
 void print_where(EmuAppSess* s, CmdOut* o, const char* key, u64 va) {

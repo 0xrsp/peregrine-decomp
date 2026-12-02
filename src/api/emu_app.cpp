@@ -97,7 +97,7 @@ const char* symbolize(void* user, u64 va) {
 EmuAppSess* emu_app_get(CmdCtx* ctx) {
     const u32 i = slot_of(ctx);
     if (i == MAX_SESSIONS) return nullptr;
-    if (s_sess[i]->prog != ctx->prog || !ctx->prog) {   // the program changed under the context: the session is stale
+    if (s_sess[i]->prog != ctx->prog || !ctx->prog || ctx->prog->img.mem != s_sess[i]->img_mem) {   // the program changed: stale
         if (s_sess[i]->busy) return nullptr;
         sess_free(s_sess[i]);
         s_sess[i] = nullptr;
@@ -138,6 +138,7 @@ EmuAppSess* emu_app_start(CmdCtx* ctx, const EmuAppStart* st, CmdOut* o) {
     new (s) EmuAppSess();
     s->ctx = ctx;
     s->prog = ctx->prog;
+    s->img_mem = ctx->prog->img.mem;
     s->mode = EMU_APP_FUNC;
     s->next_snap = 1;
     TgEmuOpts eo = {};
@@ -271,6 +272,53 @@ bool emu_app_from_static(const EmuAppSess* s, Rva rva, u64* va) {
     if (!s->open || s->main_module >= s->t.modules.count || rva >= s->prog->img.mem_size) return false;
     *va = s->t.modules.data[s->main_module].base + rva;
     return true;
+}
+
+namespace {
+bool all_hex(const char* s) {
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    if (!*s) return false;
+    for (; *s; ++s)
+        if (!((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f') || (*s >= 'A' && *s <= 'F'))) return false;
+    return true;
+}
+u64 hex_value(const char* s) { return _strtoui64(s[0] == '0' && (s[1] == 'x' || s[1] == 'X') ? s + 2 : s, nullptr, 16); }
+}  // namespace
+
+bool emu_app_eval(EmuAppSess* s, const char* text, u64* va, char* err, u32 cap) {
+    while (text && *text == ' ') ++text;
+    if (!text || !text[0]) return snprintf(err, cap, "missing address"), false;
+    if (!s->open) return snprintf(err, cap, "no emulator session"), false;
+    char base[256];
+    snprintf(base, sizeof(base), "%s", text);
+    for (u32 n = (u32)strlen(base); n && base[n - 1] == ' ';) base[--n] = 0;
+    i64 off = 0;
+    if (char* p = strpbrk(base + 1, "+-")) {
+        const char sign = *p;
+        *p = 0;
+        char* q = p + 1;
+        while (*q == ' ') ++q;
+        for (char* e = p - 1; e > base && *e == ' '; --e) *e = 0;
+        if (!all_hex(q)) return snprintf(err, cap, "bad offset in '%s'", text), false;
+        const u64 v = hex_value(q);
+        off = sign == '-' ? -(i64)v : (i64)v;
+    }
+    u64 v = 0;
+    const EmuRegDesc* r = tg_reg_find(&s->t, base);
+    if (r && r->size <= 8 && tg_reg_get(&s->t, 0, base, &v)) {
+        *va = v + (u64)off;
+        return true;
+    }
+    const Rva rva = s->ctx->db && s->ctx->an ? db_resolve(s->ctx->db, s->ctx->an, base) : RVA_NONE;
+    if (rva != RVA_NONE && emu_app_from_static(s, rva, &v)) {
+        *va = v + (u64)off;
+        return true;
+    }
+    if (all_hex(base)) {
+        *va = hex_value(base) + (u64)off;
+        return true;
+    }
+    return snprintf(err, cap, "'%s' is neither a register, a name of the program nor an address", text), false;
 }
 
 bool emu_app_covered(const EmuAppSess* s, Rva rva) {

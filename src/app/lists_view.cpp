@@ -176,7 +176,7 @@ static void draw_segments(Doc* d) {
         const ListingIndex* lix = s->lix;
         if (ImGui::BeginTable("##segs", 6, LIST_TABLE)) {
             static const char* const cols[] = { "Name", "Start", "Size", "File", "Flags", "Entropy" };
-            const u8 w[] = { 9, (u8)(addr_digits(s) + 1), 8, 8, 5, 0 };
+            const u8 w[] = { (u8)(img->seg_count && img->segs[0].long_name ? 32 : 9), (u8)(addr_digits(s) + 1), 8, 8, 5, 0 };
             table_setup(cols, w, 6, 5);
             ImGui::PushFont(ui_mono(), 0.0f);
             ImGuiListClipper clip;
@@ -186,9 +186,10 @@ static void draw_segments(Doc* d) {
                     const Segment* sg = &img->segs[r];
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    const u32 ev = list_row(l, (u32)r, sg->name);
+                    const u32 ev = list_row(l, (u32)r, seg_display_name(sg));     // bundle members: their paths
+                    if (sg->long_name && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s (%s)", sg->long_name, sg->name);
                     if (ev & (RF_CLICK | RF_OPEN)) ui_navigate(sg->rva);
-                    if (ev & RF_COPY) ui_copy_text(sg->name);
+                    if (ev & RF_COPY) ui_copy_text(seg_display_name(sg));
                     ImGui::TableNextColumn();
                     ImGui::Text("%0*llX", addr_digits(s), (unsigned long long)ui_va(sg->rva));
                     ImGui::TableNextColumn();

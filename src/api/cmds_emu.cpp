@@ -14,6 +14,8 @@ namespace {
 
 constexpr u32 DEFAULT_MAX_INSNS = 10000000;
 constexpr u32 MAX_BUF = 16 * MiB;
+constexpr u32 MAX_TIME_MS = 120000;
+constexpr u64 MAX_SCAN = 16 * MiB;     // bytes of written ranges scanned for strings
 
 #define EMU_RUN_ARGS                                                                                                   \
     { "args", ARG_STRING, 0,                                                                                           \
@@ -206,6 +208,7 @@ bool run_setup(EmuRun* r, CmdCtx* ctx, const CmdArgs* args, CmdOut* o, bool need
     }
     eo.max_insns = arg_u32(args, "max_insns", DEFAULT_MAX_INSNS);
     eo.time_ms = arg_u32(args, "time_ms", 10000);
+    if (eo.time_ms > MAX_TIME_MS) eo.time_ms = MAX_TIME_MS;     // agents drive this: never block for long
     char err[256];
     if (!tg_emu_open_func(&r->t, img, &eo, err, sizeof(err))) return out_error(o, "emulator: %s", err);
     r->open = true;
@@ -371,7 +374,10 @@ void on_string(void* user, u64 va, u8 enc, const char* text, u32 chars) {
 }
 
 void print_writes(EmuRun* r, CmdOut* o, Namer* nm) {
-    out_text(o, "writes outside the stack: %u range%s\n", r->res.write_count, r->res.write_count == 1 ? "" : "s");
+    out_text(o, "writes outside the stack: %u range%s", r->res.write_count, r->res.write_count == 1 ? "" : "s");
+    if (r->res.writes_dropped) out_text(o, " (+%llu scattered writes not logged)", (unsigned long long)r->res.writes_dropped);
+    out_text(o, r->res.write_count > 200 ? " (first 200)\n" : "\n");
+    out_json_u64(o, "writes_dropped", r->res.writes_dropped);
     out_list_begin(o, "writes");
     for (u32 i = 0; i < r->res.write_count && i < 200; ++i) {
         const EmuWriteRange& w = r->res.writes[i];
@@ -390,9 +396,11 @@ void print_writes(EmuRun* r, CmdOut* o, Namer* nm) {
     out_list_begin(o, "strings");
     StrOut so = {};
     so.o = o;
-    for (u32 i = 0; i < r->res.write_count; ++i) {
+    u64 scanned = 0;
+    for (u32 i = 0; i < r->res.write_count && scanned < MAX_SCAN; ++i) {
         const EmuWriteRange& w = r->res.writes[i];
         tg_strings_in(&r->t, w.va, w.size, 4, on_string, &so);
+        scanned += w.size;
     }
     out_list_end(o);
     if (!so.count) out_text(o, "  (none)\n");

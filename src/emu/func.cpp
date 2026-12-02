@@ -77,6 +77,31 @@ u32 stub_hook(Emu* e, u64 va, void* user) {
     return EMU_HOOK_JUMP;
 }
 
+constexpr u32 MAX_WRITE_RANGES = 1u << 16;
+
+int cmp_range(const void* a, const void* b) {
+    const u64 x = ((const EmuWriteRange*)a)->va, y = ((const EmuWriteRange*)b)->va;
+    return x < y ? -1 : x > y;
+}
+
+// Sorts the write log and merges overlapping / adjacent ranges.
+void compact_writes(EmuFunc* f) {
+    Vec<EmuWriteRange>& w = f->writes;
+    if (w.count < 2) return;
+    qsort(w.data, w.count, sizeof(EmuWriteRange), cmp_range);
+    u32 k = 0;
+    for (u32 i = 1; i < w.count; ++i) {
+        EmuWriteRange& last = w.data[k];
+        const EmuWriteRange& r = w.data[i];
+        if (r.va <= last.va + last.size) {
+            if (r.va + r.size > last.va + last.size) last.size = r.va + r.size - last.va;
+        } else {
+            w.data[++k] = r;
+        }
+    }
+    w.count = k + 1;
+}
+
 void on_write(void* user, u64 va, u32 size, u8, const void*) {
     EmuFunc* f = (EmuFunc*)user;
     if (va >= f->stack_lo && va < f->stack_hi) return;
@@ -84,6 +109,13 @@ void on_write(void* user, u64 va, u32 size, u8, const void*) {
         EmuWriteRange& last = f->writes.data[f->writes.count - 1];
         if (va >= last.va && va <= last.va + last.size) {
             if (va + size > last.va + last.size) last.size = va + size - last.va;
+            return;
+        }
+    }
+    if (f->writes.count >= MAX_WRITE_RANGES) {      // scattered writes: merge, and stop logging when still full
+        compact_writes(f);
+        if (f->writes.count >= MAX_WRITE_RANGES / 2) {
+            ++f->writes_dropped;
             return;
         }
     }
@@ -258,6 +290,7 @@ void emu_func_prepare(EmuFunc* f, u64 fn, const EmuCallArgs* a) {
     e->resume_va = EMU_NO_ADDR;     // a breakpoint at the entry fires
 
     f->writes.count = 0;
+    f->writes_dropped = 0;
     if (f->write_hook) {
         emu_hook_mem_remove(e, f->write_hook);
         f->write_hook = 0;
@@ -278,8 +311,10 @@ void emu_func_collect(EmuFunc* f, EmuCallResult* r) {
     r->ret2 = e->cpu.gpr[EMU_RDX];
     r->xmm0 = e->cpu.xmm[0];
     r->insns = e->icount - f->call_start;
+    compact_writes(f);
     r->writes = f->writes.data;
     r->write_count = f->writes.count;
+    r->writes_dropped = f->writes_dropped;
 }
 
 bool emu_func_call(EmuFunc* f, u64 fn, const EmuCallArgs* a, EmuCallResult* r) {

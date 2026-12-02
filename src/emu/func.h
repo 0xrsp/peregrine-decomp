@@ -52,6 +52,7 @@ struct EmuFunc {
     bool unhooked_returns;  // unhooked imports return unhooked_ret instead of stopping the run
     u64 unhooked_ret;
     Vec<EmuWriteRange> writes;
+    u64 writes_dropped;     // writes not logged (more than 64 Ki scattered ranges)
     u32 write_hook;
     // Observer (target model, traces): called when an import / address stub is reached, before it is answered.
     void (*on_import)(EmuFunc* f, EmuImport* imp, void* user);
@@ -87,8 +88,9 @@ struct EmuCallResult {
     u64 ret, ret2;          // rax, rdx
     EmuXmm xmm0;
     u64 insns;              // instructions executed
-    const EmuWriteRange* writes;    // merged, valid until the next call
+    const EmuWriteRange* writes;    // sorted, merged; valid until the next call
     u32 write_count;
+    u64 writes_dropped;     // writes not logged (too many scattered ranges)
 };
 
 bool emu_func_call(EmuFunc* f, u64 fn, const EmuCallArgs* a, EmuCallResult* r);

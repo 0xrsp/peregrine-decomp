@@ -89,6 +89,8 @@ void vb_cbranch(VlBuild* b, u32 cond);                        // cond: any size,
 // switch on `index`: targets per index value, explicit default; adds a PirIndirect record (index set after SSA by
 // vl_fix_switches).
 void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt);
+// "(I[CLjava/lang/String;Z)V" -> "ILLZ" (VIN_PARAMS): one letter per parameter, L for references and arrays.
+u32 desc_param_letters(const char* desc, char* buf, u32 cap);
 // A function's prologue (parameters into their slots, zeroed locals) runs once: when a branch goes back to the entry
 // block (a loop at the first instruction), vl_prologue_begin starts a synthetic block in front of it and returns it
 // (else NONE: the prologue goes at the start of the entry block); vl_prologue_end closes it with a branch to `entry`

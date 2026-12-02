@@ -232,6 +232,21 @@ void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt) {
     vec_push(&f->indirect, r);
 }
 
+u32 desc_param_letters(const char* d, char* buf, u32 cap) {
+    if (!cap) return 0;
+    u32 n = 0;
+    if (*d == '(') ++d;
+    while (*d && *d != ')' && n + 1 < cap) {
+        const char c = *d;
+        while (*d == '[') ++d;
+        if (*d == 'L') { while (*d && *d != ';') ++d; if (*d) ++d; }
+        else if (*d) ++d;
+        buf[n++] = c == '[' ? 'L' : c;
+    }
+    buf[n] = 0;
+    return n;
+}
+
 u32 vl_prologue_begin(VlBuild* b, const Analysis* a, u32 func, u32 entry) {
     const Func& fn = a->funcs[func];
     bool target = false;

@@ -449,6 +449,11 @@ static void build_webs(OutState* O) {
         const u32 ra = find(O, op.src[0]), rd = find(O, op.dst);
         if (ra == rd || O->webn.data[ra] * O->webn.data[rd] > 400) continue;
         if (op.kind == P_TRUNC && (O->width.data[ra] != op.size || O->width.data[rd] != op.size)) continue;
+        if (op.kind == P_TRUNC && f->vm) {                  // a bytecode parameter keeps its declared width
+            bool input = false;
+            for (u32 x = ra; x != NONE && !input; x = O->next_member.data[x]) input = f->vals.data[x].def == NONE;
+            if (input) continue;
+        }
         bool clash = false;
         for (u32 x = ra; x != NONE && !clash; x = O->next_member.data[x])
             for (u32 y = rd; y != NONE && !clash; y = O->next_member.data[y])
@@ -823,7 +828,7 @@ static void assign_vars(OutState* O) {
         if (pv[p] == NONE || (is_int && f->locs.data[f->vals.data[pv[p]].loc].space == LS_REG &&
                               f->locs.data[f->vals.data[pv[p]].loc].reg >= 16)) {
             pv[p] = v;
-            psize[p] = web_width(O, v);
+            psize[p] = f->vm ? f->locs.data[x.loc].size : web_width(O, v);   // bytecode: the declared width
         }
         if ((u32)p + 1 > O->nparams) O->nparams = (u32)p + 1;
     }
@@ -1680,7 +1685,8 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
     }
     const i64 s = pir_sext(x.c, x.size);
     char buf[40];
-    if (want != W_UNSIGNED && s < 0 && s > -4096) snprintf(buf, sizeof(buf), "%lld", (long long)s);
+    // (managed code has signed integers: -100000 rather than 0xFFFE7960)
+    if (want != W_UNSIGNED && s < 0 && s > (O->f->vm && O->f->vm->managed ? -0x100000 : -4096)) snprintf(buf, sizeof(buf), "%lld", (long long)s);
     else if (want == W_SIGNED && s < 0) snprintf(buf, sizeof(buf), "-0x%llX", (unsigned long long)(0 - (u64)s));    // a signed compare
     else if (x.c < 4096) snprintf(buf, sizeof(buf), "%llu", (unsigned long long)x.c);
     else snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)x.c);
@@ -2312,15 +2318,65 @@ static void vm_ident(OutState* O, const PirOp& op, u8 what, u8 kind) {
     tok(O, kind, what == VIN_TYPE ? "T" : "member");
 }
 
+// An argument for a char / boolean parameter (the VM passes an int): 'c' / true / false for constants, a char cast
+// for an int expression, so the overload it calls (append(char) vs append(int)) stays visible.
+static void typed_vm_arg(OutState* O, u32 v, char letter) {
+    PirFunc* f = O->f;
+    if (letter == 'Z' && pir_is_int(f, v) && f->vals.data[v].c <= 1) { tok(O, DTK_KEYWORD, f->vals.data[v].c ? "true" : "false"); return; }
+    if (letter == 'Z') {                                        // a truth value: as it is; a 0 / 1 number: x != 0
+        u32 r = v;
+        const PirOp* d = is_ssa(O, r) && O->inl.data[r] ? pir_def(f, r) : nullptr;
+        while (d && d->kind == P_TRUNC && d->aux2 == 0 && is_ssa(O, d->src[0])) {
+            r = d->src[0];
+            d = O->inl.data[r] ? pir_def(f, r) : nullptr;
+        }
+        if (d && (pir_is_compare(d->kind) || d->kind == P_LNOT || d->kind == P_LAND || d->kind == P_LOR)) { ex(O, r, PR_ASSIGN); return; }
+        ex(O, r, PR_EQ);
+        sp(O); tok(O, DTK_PUNCT, "!="); sp(O);
+        tok(O, DTK_NUMBER, "0");
+        return;
+    }
+    if (letter != 'C') { ex(O, v, PR_ASSIGN); return; }
+    if (char_lit(O, v)) return;
+    const u32 var = var_of(O, v);
+    if (var != NONE && O->vars.data[var].tytext != NONE && !strcmp(O->names.data + O->vars.data[var].tytext, "wchar_t")) {
+        ex(O, v, PR_ASSIGN);
+        return;
+    }
+    if (is_ssa(O, v) && O->inl.data[v]) {                       // a call returning char: already one
+        const PirOp* d = pir_def(f, v);
+        char t[16];
+        if (d && d->kind == P_CALLOUT && f->vm->insn_name(f, f->ops.data[f->vals.data[d->src[0]].def].addr, VIN_VTYPE, t, sizeof(t)) &&
+            !strcmp(t, "wchar_t")) {
+            ex(O, v, PR_ASSIGN);
+            return;
+        }
+    }
+    tok(O, DTK_PUNCT, "(");
+    tok(O, DTK_TYPE, "wchar_t");
+    tok(O, DTK_PUNCT, ")");
+    ex(O, v, PR_UNARY);
+}
+
 static void vm_args(OutState* O, const PirOp& op, u32 first) {
     const u32* s = pir_srcs(O->f, &op);
+    // the declared parameters (char / boolean ones print typed) when they match the arguments one to one
+    char pl[64];
+    u32 npl = O->f->vm && O->f->vm->insn_name ? O->f->vm->insn_name(O->f, op.addr, VIN_PARAMS, pl, sizeof(pl)) : 0;
+    u32 nargs = 0;
+    for (u32 i = first; i < op.nsrc; ++i) nargs += s[i] != NONE && !is_mem(O, s[i]);
+    if (npl != nargs) npl = 0;
     tok(O, DTK_PUNCT, "(");
     bool any = false;
+    u32 k = 0;
     for (u32 i = first; i < op.nsrc; ++i) {
         if (s[i] == NONE || is_mem(O, s[i])) continue;
         if (any) { tok(O, DTK_PUNCT, ","); sp(O); }
         any = true;
-        ex(O, s[i], PR_ASSIGN);
+        const char letter = k < npl ? pl[k] : 0;
+        ++k;
+        if (letter == 'C' || letter == 'Z') typed_vm_arg(O, s[i], letter);
+        else ex(O, s[i], PR_ASSIGN);
     }
     tok(O, DTK_PUNCT, ")");
 }
@@ -3104,6 +3160,14 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             if (f->vm && !strcmp(name, "__exception")) { tok(O, DTK_VAR, "ex"); return; }   // the caught exception (vl_cil.cpp)
             tok(O, DTK_FUNC, name);
             tok(O, DTK_PUNCT, "(");
+            // bytecode type operands (const-class, an object allocated apart from its constructor call): the type
+            char tn[160];
+            if (f->vm && f->vm->insn_name && (!strcmp(name, "__class") || !strcmp(name, "__alloc")) && op.nsrc >= 1 &&
+                pir_is_int(f, s[0]) && f->vm->insn_name(f, op.addr, VIN_TYPE, tn, sizeof(tn))) {
+                tok(O, DTK_TYPE, tn);
+                tok(O, DTK_PUNCT, ")");
+                return;
+            }
             // fma(x, 0.5, c) rather than fma(0.5, x, c): the product does not depend on the order
             const bool swap = op.nsrc == 3 && (!strcmp(name, "fma") || !strcmp(name, "fmaf")) && pir_is_const(f, s[0]) && !pir_is_const(f, s[1]);
             bool first = true;
@@ -3113,6 +3177,9 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
                 if (!first) { tok(O, DTK_PUNCT, ","); sp(O); }
                 first = false;
                 if (mem_arg(op, i)) addr_arg(O, x, op.aux);
+                else if (f->vm && f->vm->managed && !strcmp(name, "__concat") && (vsz(O, x) == 1 || vsz(O, x) == 2) &&
+                         x < O->nvals && !O->isf.data[x])
+                    typed_vm_arg(O, x, vsz(O, x) == 2 ? 'C' : 'Z');     // char / boolean pieces (vl_jvm.cpp narrows them)
                 else if (!vec_arg(O, x)) ex(O, x, PR_ASSIGN);
             }
             tok(O, DTK_PUNCT, ")");
@@ -5151,8 +5218,10 @@ static void case_tok(OutState* O, i64 v, bool chr) {
     if (chr && fold_on(O, DFO_CHAR) && v >= 0x20 && v < 0x7F) {
         if (v == '\'' || v == '\\') snprintf(buf, sizeof(buf), "'\\%c'", (char)v);
         else snprintf(buf, sizeof(buf), "'%c'", (char)v);
-    } else if (v > -4096 && v < 4096) {
+    } else if (v > -0x100000 && v < 4096) {
         snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    } else if (v < 0) {
+        snprintf(buf, sizeof(buf), "-0x%llX", (unsigned long long)0 - (unsigned long long)v);
     } else {
         snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)v);
     }

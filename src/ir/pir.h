@@ -227,6 +227,8 @@ enum VmInsnName : u8 {
     VIN_OWNER,                      // its declaring type
     VIN_TYPE,                       // type operand
     VIN_VTYPE,                      // type of the value the instruction produces (field / return / cast type)
+    VIN_PARAMS,                     // a call's declared parameters, one JVM descriptor letter each (`this` left out):
+                                    // "CZI", "L" for any reference (char / boolean arguments print typed)
 };
 
 struct Decompiler;

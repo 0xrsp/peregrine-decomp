@@ -655,6 +655,22 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             }
         }
         if (!L.is_static && !names[0]) names[0] = "this";
+        // parameter types from the proto (no debug info)
+        const char* dd = vm_str(L.mod, vmeth.sig);
+        if (*dd == '(') ++dd;
+        for (u32 p = L.is_static ? 0 : 1; p < L.nparams && *dd && *dd != ')'; ++p) {
+            const char* s = dd;
+            while (*dd == '[') ++dd;
+            if (*dd == 'L') { while (*dd && *dd != ';') ++dd; if (*dd) ++dd; }
+            else if (*dd) ++dd;
+            if (types[p]) continue;
+            char one[128], db[64];
+            const u32 len = (u32)(dd - s) < sizeof(one) - 1 ? (u32)(dd - s) : (u32)sizeof(one) - 1;
+            memcpy(one, s, len);
+            one[len] = 0;
+            desc_text(one, db, sizeof(db));
+            types[p] = arena_strdup(ar, db, (u32)strlen(db));
+        }
     }
     vm->nparams = L.nparams;
     vm->nvars = nvars;
@@ -898,6 +914,11 @@ static u32 vl_dex_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
                 if (!dex_type_text(mem, df, mid.class_idx, t, sizeof(t))) return 0;
                 desc_text(t, buf, cap);
                 return (u32)strlen(buf);
+            }
+            if (what == VIN_PARAMS) {
+                char proto[512];
+                dex_proto_text(mem, df, mid.proto_idx, proto, sizeof(proto));
+                return desc_param_letters(proto, buf, cap);
             }
             if (what == VIN_VTYPE) {                // return type (a constructor: its class)
                 char nm[16];

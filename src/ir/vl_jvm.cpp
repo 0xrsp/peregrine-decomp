@@ -301,6 +301,53 @@ void lift_invoke(JL* L, const JIns& in) {
                 else if (strstr(t, "LambdaMetafactory")) nm = "__lambda";
                 else if (strstr(t, "SwitchBootstraps")) nm = "__type_switch";
                 else if (strstr(t, "ObjectMethods")) nm = "__record_method";
+                // a concat recipe (bootstrap argument 0): its constant pieces (literals, jvm_load.cpp) and the
+                // arguments in order
+                u32 len = 0;
+                const u8* rec = nullptr;
+                if (!strcmp(nm, "__concat") && strstr(t, "WithConstants") && nargs >= 1 && (u64)args_off + 2 <= L->ci->cf.size) {
+                    const u16 rs = jvm_be16(L->d + args_off);
+                    if (jvm_cp_tag(&L->ci->cf, rs) == JCP_STRING) rec = jvm_cp_utf8(&L->ci->cf, L->d, jvm_cp_name_index(&L->ci->cf, L->d, rs), &len);
+                }
+                if (rec) {
+                    // char / boolean arguments narrowed to their width: the emitter prints them as such
+                    char letters[64];
+                    const u32 nl = desc_param_letters(desc, letters, sizeof(letters));
+                    for (u32 i = 0; i < np && i < nl; ++i)
+                        if (letters[i] == 'C' || letters[i] == 'Z') args[1 + i] = vb_resize(&L->b, args[1 + i], letters[i] == 'C' ? 2 : 1, false);
+                    Vec<u32> pieces = {};
+                    u32 next_arg = 0, next_const = 1;
+                    for (u32 k = 0; k < len;) {
+                        if (rec[k] == 1) { if (next_arg < np) vec_push(&pieces, args[1 + next_arg++]); ++k; continue; }
+                        if (rec[k] == 2) {                  // a bootstrap constant
+                            const u32 at = args_off + 2 * next_const++;
+                            if (next_const <= nargs && (u64)at + 2 <= L->ci->cf.size) {
+                                const u16 ci = jvm_be16(L->d + at);
+                                u32 cl = 0;
+                                const u8* cs = jvm_cp_tag(&L->ci->cf, ci) == JCP_STRING ? jvm_cp_utf8(&L->ci->cf, L->d, jvm_cp_name_index(&L->ci->cf, L->d, ci), &cl) : nullptr;
+                                vec_push(&pieces, cs ? vb_const_flag(&L->b, L->img->base + (Rva)(cs - L->img->mem), 4, VF_RVA) : cp_const(L, ci));
+                            }
+                            ++k;
+                            continue;
+                        }
+                        u32 e = k;
+                        while (e < len && rec[e] != 1 && rec[e] != 2) ++e;
+                        vec_push(&pieces, vb_const_flag(&L->b, L->img->base + (Rva)(rec + k - L->img->mem), 4, VF_RVA));
+                        k = e;
+                    }
+                    while (next_arg < np) vec_push(&pieces, args[1 + next_arg++]);
+                    // at most 15 operands per intrinsic: longer recipes nest from the left
+                    while (pieces.count > 15) {
+                        const u32 inner = vb_intrin(&L->b, "__concat", 4, pieces.data, 15, false);
+                        pieces.data[14] = inner;
+                        memmove(pieces.data, pieces.data + 14, (pieces.count - 14) * sizeof(u32));
+                        pieces.count -= 14;
+                    }
+                    const u32 r = vb_intrin(&L->b, "__concat", 4, pieces.data, pieces.count, true);
+                    vec_free(&pieces);
+                    if (rk != 0xFF) push(L, r, rk);
+                    return;
+                }
                 // a lambda: its implementation method (bootstrap argument 1, a MethodHandle) as the first argument
                 u16 kind, ref;
                 if (!strcmp(nm, "__lambda") && nargs >= 2 && (u64)args_off + 4 <= L->ci->cf.size &&
@@ -341,9 +388,20 @@ void lift_invoke(JL* L, const JIns& in) {
     for (u32 i = 0; i < np; ++i) args[na++] = tmp[i];
     const u32 call = vb_place(&L->b, pir_op(f, P_MCALL, 0, L->b.mem, args, na));
     if (call == NONE) { L->ok = false; return; }
-    const bool super_call = op == 0xB7 && strcmp(name, "<init>") && recv != NONE;
+    // invokespecial of a method of another class (a superclass's, or an interface's default through I.super.m()):
+    // `super.m()`; of this class's own (private) method: `this.m()`
+    bool super_call = false;
+    if (op == 0xB7 && strcmp(name, "<init>") && recv != NONE) {
+        u16 cls, nm, ds;
+        char own[256], self[256];
+        if (jvm_cp_member(&L->ci->cf, L->d, in.idx, &cls, &nm, &ds)) {
+            jvm_cp_str(&L->ci->cf, L->d, cls, own, sizeof(own));
+            jvm_cp_str(&L->ci->cf, L->d, jvm_cp_name_index(&L->ci->cf, L->d, L->ci->cf.this_class), self, sizeof(self));
+            super_call = own[0] && self[0] && strcmp(own, self) != 0;
+        }
+    }
     f->ops.data[call].aux = stat ? (u8)VCK_STATIC : op == 0xB6 ? (u8)VCK_VIRTUAL : op == 0xB9 ? (u8)VCK_INTERFACE
-                                  : super_call ? (u8)VCK_INSTANCE : (u8)VCK_INSTANCE;
+                                  : super_call ? (u8)VCK_SPECIAL : (u8)VCK_INSTANCE;
     if (rk != 0xFF) push(L, vb_tmp_aux(&L->b, P_CALLOUT, ksize(rk), kfloat(rk) ? CO_FLOAT : CO_INT, 0, 1, L->b.mem), rk);
 }
 
@@ -782,6 +840,22 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
             }
         }
     }
+    {                                               // parameter types from the descriptor (no LocalVariableTable)
+        const char* dd = desc + 1;
+        for (u32 p = L.is_static ? 0 : 1; p < L.nparams && *dd && *dd != ')'; ++p) {
+            const char* s = dd;
+            while (*dd == '[') ++dd;
+            if (*dd == 'L') { while (*dd && *dd != ';') ++dd; if (*dd) ++dd; }
+            else if (*dd) ++dd;
+            if (types[p]) continue;
+            char one[128], tb[64];
+            const u32 len = (u32)(dd - s) < sizeof(one) - 1 ? (u32)(dd - s) : (u32)sizeof(one) - 1;
+            memcpy(one, s, len);
+            one[len] = 0;
+            type_text(one, tb, sizeof(tb), false);
+            types[p] = arena_strdup(ar, tb, (u32)strlen(tb));
+        }
+    }
     if (!L.is_static && !names[0]) names[0] = "this";
     vm->nparams = L.nparams;
     vm->nvars = nvars;
@@ -1032,6 +1106,10 @@ static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     if (!jvm_cp_member(cf, d, in.idx, &cls, &nm, &ds)) return 0;
     char name[96];
     jvm_cp_str(cf, d, nm, name, sizeof(name));
+    if (what == VIN_PARAMS) {
+        jvm_cp_str(cf, d, ds, t, sizeof(t));
+        return desc_param_letters(t, buf, cap);
+    }
     if (what == VIN_MEMBER) {
         const char* s = name;
         if (s[0] == '<') {                                  // <init> / <clinit>

@@ -449,6 +449,18 @@ const char* short_name(const char* s) {
     return r;
 }
 
+// Number of type arguments of "<A, B<C, D>>" (top-level commas + 1).
+u32 net_type_arity(const char* lt) {
+    u32 n = 1;
+    int depth = 0;
+    for (const char* p = lt; *p; ++p) {
+        if (*p == '<') ++depth;
+        else if (*p == '>' && --depth == 0) break;
+        else if (*p == ',' && depth == 1) ++n;
+    }
+    return n;
+}
+
 // VmType id of a class by its (short or full) name, VM_NONE.
 u32 vm_type_by_name(VeCtx* X, const char* name) {
     if (!X->m) return VM_NONE;
@@ -456,6 +468,14 @@ u32 vm_type_by_name(VeCtx* X, const char* name) {
     for (u32 i = 0; i < X->m->type_count; ++i) {
         const char* tn = vm_str(X->m, X->m->types[i].name);
         if (!strcmp(tn, sn) || !strcmp(short_name(tn), short_name(sn))) return i;
+    }
+    // .NET generic instances: Box<string> is the type Box`1
+    const char* lt = X->isa == ISA_CIL ? strchr(name, '<') : nullptr;
+    if (lt && lt > name) {
+        char base[96];
+        snprintf(base, sizeof(base), "%.*s`%u", (int)(lt - name), name, net_type_arity(lt));
+        for (u32 i = 0; i < X->m->type_count; ++i)
+            if (!strcmp(short_name(vm_str(X->m, X->m->types[i].name)), short_name(base))) return i;
     }
     return VM_NONE;
 }
@@ -1393,6 +1413,10 @@ u32 global_type(VeCtx* X, u32 tok) {
 // wasm locals that live in linear memory: arrays, structs and scalars whose address is taken.
 bool local_in_memory(VeCtx* X, const VeLocal& lc) {
     // (var_<offset> names are frame slots: all of them, since one slot's address reaches the others)
+    if (X->isa == ISA_CIL) {                                     // .NET: a number whose address the code takes (&x, ref / out,
+        const u8 k = X->types.data[lc.type].k;                   // a pointer cast of it) lives in memory; objects stay cells
+        return X->mem && lc.addressed && lc.type && (k == TY_INT || k == TY_F32 || k == TY_F64) && !X->types.data[lc.type].elem;
+    }
     return X->isa == ISA_WASM && (lc.arr || X->types.data[lc.type].k == TY_STRUCT || lc.addressed || !strncmp(lc.name, "var_", 4));
 }
 
@@ -1994,6 +2018,12 @@ u32 net_targ(VeCtx* X, const char* cls, u32 k) {
 
 // Stores v through an address argument (`out` / `ref` parameters: &local, &array[i]).
 void net_store_addr(VeCtx* X, VeVal addr, VeVal v) {
+    if (addr.k == VK_INT) {                                      // a local in memory: the value's own type
+        u32 t = addr.ptr;
+        if (!t) t = v.k == VK_F64 ? type_parse(X, "double") : v.k == VK_F32 ? type_parse(X, "float") : type_int(X, v.bits ? v.bits : 32, v.uns);
+        mem_store(X, addr.i, t, v);
+        return;
+    }
     if (addr.k != VK_ADDR) { abortf(X, "out parameter without an address"); return; }
     VeLval lv = {};
     if (addr.uns == VA_CELL) { lv.kind = 0; lv.cell = (u32)addr.i; }
@@ -2092,6 +2122,73 @@ bool builtin_net_lib(VeCtx* X, const VeArgs& c, VeVal* r) {
         if (!strcmp(pn, "HasValue") && !c.n) { *r = vint(has, 8, true); return true; }
         if (!strcmp(pn, "Value") && !c.n) { if (!has) throw_new(X, "InvalidOperationException"); else *r = value(); return true; }
         if (!strcmp(nm, "GetValueOrDefault")) { *r = has ? value() : c.n ? c.a[0] : vint(0, 0); return true; }
+    }
+    // value types through their address (ldobj / stobj / cpobj of a struct, a ref local)
+    if ((!strcmp(nm, "__ldobj") && c.n == 1) || (!strcmp(nm, "__stobj") && c.n == 2) || (!strcmp(nm, "__cpobj") && c.n == 2)) {
+        auto lv_of = [&](VeVal a, VeLval* lv) {
+            *lv = {};
+            if (a.k == VK_ADDR && a.uns == VA_CELL) { lv->kind = 0; lv->cell = (u32)a.i; return true; }
+            if (a.k == VK_ADDR) { lv->kind = 1; lv->arr = (u32)(a.i >> 32); lv->index = (u32)a.i; return true; }
+            if (a.k == VK_INT && a.ptr) { lv->kind = 2; lv->addr = a.i; lv->type = a.ptr; return true; }
+            return false;
+        };
+        VeLval dst, src;
+        if (!lv_of(c.a[0], &dst)) return abortf(X, "%s of a non-address", nm), true;
+        if (nm[2] == 'l') { *r = copy_value(X, load(X, dst)); return true; }
+        if (nm[2] == 's') { store(X, dst, c.a[1]); return true; }
+        if (!lv_of(c.a[1], &src)) return abortf(X, "%s of a non-address", nm), true;
+        store(X, dst, load(X, src));
+        return true;
+    }
+    // System.Tuple / ValueTuple: Item1..Item7 fields
+    if (ro && ro->kind == OB_OBJ && (!strncmp(ro->cls, "Tuple<", 6) || !strncmp(ro->cls, "ValueTuple<", 11))) {
+        static const char* const IT[] = { "Item1", "Item2", "Item3", "Item4", "Item5", "Item6", "Item7" };
+        if (ctor && c.n <= 7) {
+            for (u32 i = 0; i < c.n; ++i) store(X, VeLval{ 0, field_cell(X, &obj(X, recv)->fields, IT[i], true) }, c.a[i]);
+            return true;
+        }
+        if (!strncmp(pn, "Item", 4) && !c.n) {
+            const u32 cell = field_cell(X, &ro->fields, pn, false);
+            *r = cell != NONE ? X->cells.data[cell] : vint(0, 0);
+            return true;
+        }
+    }
+    // F# closures: FSharpFunc<A, B>.InvokeFast(f, a, b, ...) -> the closure's own Invoke of that many arguments
+    if (!strncmp(ow, "FSharpFunc<", 11) && !strncmp(nm, "InvokeFast", 10) && c.n >= 2) {
+        VeObj* fo = obj(X, c.a[0]);
+        if (!fo) { throw_new(X, "NullPointerException"); return true; }
+        const u32 t = vm_type_by_name(X, fo->cls);
+        u32 hit = NONE;
+        for (u32 cls = t; cls != VM_NONE && hit == NONE;) {
+            const VmType& ty = X->m->types[cls];
+            for (u32 i = 0; i < ty.method_count && hit == NONE; ++i) {
+                const VmMethod& m = X->m->methods[ty.first_method + i];
+                if (m.code == RVA_NONE || strcmp(vm_str(X->m, m.name), "Invoke")) continue;
+                const u32 f = an_func_at(&X->l->a, m.code);
+                VeFunc* fn = f != NONE ? get_func(X, f) : nullptr;
+                if (fn && fn->ok && fn->nparams == c.n) hit = f;
+            }
+            cls = ty.base ? vm_type_by_name(X, vm_str(X->m, ty.base)) : VM_NONE;
+        }
+        if (hit == NONE) return abortf(X, "InvokeFast of a %s without Invoke/%u", fo->cls, c.n - 1), true;
+        bool ok = false;
+        *r = call_func(X, hit, c.a, c.n, &ok);
+        return true;
+    }
+    if ((!strcmp(nm, "__initblk") || !strcmp(nm, "__cpblk")) && c.n == 3) {          // initblk / cpblk on memory
+        const i64 d = c.a[0].i, s = c.a[1].i, n = c.a[2].i;
+        if (c.a[0].k != VK_INT || n < 0 || !mem_ok(X, d, (u32)n) || (nm[2] == 'c' && (c.a[1].k != VK_INT || !mem_ok(X, s, (u32)n)))) return abortf(X, "%s outside memory", nm), true;
+        if (nm[2] == 'i') memset(X->mem + d, (int)s, (size_t)n);
+        else memmove(X->mem + d, X->mem + s, (size_t)n);
+        return true;
+    }
+    if (!strcmp(nm, "stackalloc") && c.n == 1) {                 // localloc: zeroed bytes in the evaluator's memory
+        const i64 n = c.a[0].i;
+        if (!X->mem || n < 0 || n > 1024 * 1024 || X->sp < (u32)n + 64 || X->sp - (u32)n - 64 < X->mem_size / 2) return abortf(X, "stackalloc of %lld bytes", (long long)n), true;
+        X->sp = (u32)((X->sp - n) & ~15ll);
+        memset(X->mem + X->sp, 0, (size_t)n);
+        *r = vint(X->sp, 32, true);
+        return true;
     }
     if (!strcmp(nm, "__initobj") && c.n == 1) {                  // default(T) through its address
         const VeVal a = c.a[0];
@@ -3412,7 +3509,7 @@ VeVal eval(VeCtx* X, u32 n) {
             CHK(X);
             const VeType& ct = X->types.data[e.type];
             if (ct.k == TY_REF) {
-                if (v.k == VK_INT && !v.i) return vref(0);
+                if (v.k == VK_INT && !v.i && (X->isa != ISA_CIL || !v.bits)) return vref(0);     // .NET (object)0 of an int: a box
                 if (v.k != VK_REF) {                              // (object)x: boxing
                     if (X->isa == ISA_CIL && v.k != VK_ADDR && v.k != VK_FUNC) return box(X, v, net_box_name(v));
                     if (!strcmp(ct.name, "object") || !strcmp(short_name(ct.name), "Object")) return box(X, v, v.k == VK_F64 ? "Double" : v.k == VK_F32 ? "Float" : "Integer");
@@ -3932,6 +4029,12 @@ void reset_case(VeCtx* X) {
         X->mem = (u8*)calloc(1, sz);
         X->mem_size = X->mem ? sz : 0;
         if (X->mem && mapped && (u64)w->mem_base + mapped <= img->mem_size) memcpy(X->mem, img->mem + w->mem_base, (size_t)mapped);
+        X->sp = X->mem_size;
+    } else if (X->isa == ISA_CIL) {                              // .NET: memory for stackalloc and locals whose address is taken
+        if (!X->mem) {
+            X->mem = (u8*)calloc(1, 16 * MiB);
+            X->mem_size = X->mem ? 16 * MiB : 0;
+        }
         X->sp = X->mem_size;
     }
 }

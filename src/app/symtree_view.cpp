@@ -3,6 +3,7 @@
 // labels, with one filter. Rebuilt when the analysis or the database changes; flat categories are clipped, so large
 // binaries stay cheap per frame.
 #include "app/listing.h"
+#include "app/mg_ui.h"
 #include "app/theme.h"
 #include "app/ui.h"
 #include "demangle/demangle.h"
@@ -192,6 +193,7 @@ void symtree_view_draw() {
     const bool filtering = s_t.filter[0] != 0;
     if (ImGui::BeginChild("##symtree")) {
         ImGui::PushFont(ui_mono(), 0.0f);
+        mg_symtree_types_draw(s, s_t.filter);      // bytecode modules: namespaces / packages -> types -> methods
         for (u8 c = 0; c < SC_COUNT; ++c) {
             char label[64];
             snprintf(label, sizeof(label), "%s (%u)###cat%u", CAT_NAMES[c], s_t.shown[c].count, c);

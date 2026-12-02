@@ -1,6 +1,7 @@
 // Summary panel (triage): format / arch / ABI, sections with entropy, what the bytes are (code / data / strings /
 // unexplored), imports per DLL, export and analysis counts, timings and loader warnings.
 #include "app/listing.h"
+#include "app/mg_ui.h"
 #include "app/theme.h"
 #include "app/ui.h"
 #include "imgui.h"
@@ -13,6 +14,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+static constexpr u32 SUMMARY_SEGS = 48;     // sections shown in the table (the Segments panel lists all)
 
 static void kv(const char* key, const char* fmt, ...) IM_FMTARGS(2);
 static void kv(const char* key, const char* fmt, ...) {
@@ -244,13 +247,22 @@ void summary_view_draw() {
         kv("Module", "%s: %u types, %u methods, %u refs, %u literals", isa_name(m->isa), m->type_count, m->method_count, m->ref_count,
            m->string_count);
     for (u32 i = 0; i < p->payload_count; ++i) {     // docs/MANAGED.md §2.2: "Contains: PyInstaller 6.x (Python 3.12), 214 members"
-        char what[200];
+        char what[200], label[260];
         ct_describe(&p->payloads[i], what, sizeof(what));
-        kv("Contains", "%s", what);
+        if (p->payloads[i].offset) snprintf(label, sizeof(label), "%s at 0x%llX##contains%u", what, (unsigned long long)p->payloads[i].offset, i);
+        else snprintf(label, sizeof(label), "%s##contains%u", what, i);
+        ImGui::TextDisabled("Contains");
+        ImGui::SameLine(ImGui::GetFontSize() * 7.5f);
+        ImGui::PushStyleColor(ImGuiCol_Text, g_pal.primary);
+        if (ImGui::Selectable(label, false, ImGuiSelectableFlags_None, ImVec2(ImGui::CalcTextSize(label, nullptr, true).x, 0.0f)))
+            ui_focus_panel(PANEL_MEMBERS);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Show the members");
     }
     theme_group_end();
 
     pe_extra_group(p);
+    mg_summary_manifest(s);
 
     theme_group_begin("Sections");
     if (ImGui::BeginTable("##secs", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
@@ -260,12 +272,12 @@ void summary_view_draw() {
         ImGui::TableSetupColumn("Flags");
         ImGui::TableSetupColumn("Entropy", ImGuiTableColumnFlags_WidthStretch);
         theme_table_headers();
-        for (u32 i = 0; i < img->seg_count; ++i) {
+        for (u32 i = 0; i < img->seg_count && i < SUMMARY_SEGS; ++i) {     // bundle images: one segment per member
             const Segment& sg = img->segs[i];
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::PushID((int)i);
-            if (ImGui::Selectable(sg.name, false, ImGuiSelectableFlags_SpanAllColumns)) ui_navigate(sg.rva);
+            if (ImGui::Selectable(seg_display_name(&sg), false, ImGuiSelectableFlags_SpanAllColumns)) ui_navigate(sg.rva);
             ImGui::PopID();
             ImGui::TableNextColumn();
             ImGui::Text("%llX", (unsigned long long)ui_va(sg.rva));
@@ -278,6 +290,7 @@ void summary_view_draw() {
         }
         ImGui::EndTable();
     }
+    if (img->seg_count > SUMMARY_SEGS) ImGui::TextDisabled("... %u more (Segments panel)", img->seg_count - SUMMARY_SEGS);
     theme_group_end();
 
     if (ix) {

@@ -33,8 +33,8 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Last item / last byte", GROUP_MOVE },
     { "Previous function", GROUP_MOVE },
     { "Next function", GROUP_MOVE },
-    { "Previous token on the line, highlights its uses (listing) / byte (hex)", GROUP_MOVE },
-    { "Next token on the line, highlights its uses (listing) / byte (hex)", GROUP_MOVE },
+    { "Previous token on the line, highlights its uses (listing) / byte (hex) / collapse (Members) / previous table (Metadata)", GROUP_MOVE },
+    { "Next token on the line, highlights its uses (listing) / byte (hex) / expand (Members) / next table (Metadata)", GROUP_MOVE },
 
     { "Listing", GROUP_PANELS },
     { "Functions", GROUP_PANELS },
@@ -58,6 +58,9 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Types (program types: struct editor; bundled type libraries)", GROUP_PANELS },
     { "Stack frame of the current function (name / type its slots)", GROUP_PANELS },
     { "Project (programs of a .pgproj, callers in the other programs)", GROUP_PANELS },
+    { "Members (containers, installers, wrappers: nested member tree, open, extract)", GROUP_PANELS },
+    { "Manifest (the program's description of itself: module, versions, entry, dependencies, payloads)", GROUP_PANELS },
+    { "Metadata (raw format tables: sortable, filterable)", GROUP_PANELS },
     { "Command palette (every command of the CLI / MCP table)", GROUP_PANELS },
     { "Focus the filter box (from the listing: the Functions filter)", GROUP_PANELS },
     { "Clear the filter", GROUP_PANELS },
@@ -161,6 +164,9 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Shift | ImGuiKey_F1, CMD_SHOW_TYPES, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_K, CMD_SHOW_FRAME, KS_LISTING, 0 },
     { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_P, CMD_SHOW_PROJECT, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_M, CMD_SHOW_MEMBERS, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F, CMD_SHOW_MANIFEST, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_T, CMD_SHOW_METADATA, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P, CMD_PALETTE, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_F, CMD_FILTER, KS_GLOBAL, 0 },
     { ImGuiKey_Escape, CMD_CLEAR_FILTER, KS_LIST, 0 },
@@ -214,7 +220,7 @@ const char* group_name(u8 group) {
 
 const char* scope_name(u8 scope) {
     static const char* const names[] = { "anywhere", "listing, graph, decompiler", "lists", "listing, graph, decompiler, hex, lists",
-                                         "listing, decompiler, hex", "graphs" };
+                                         "listing, decompiler, hex, Members, Metadata", "graphs" };
     return scope < ARRAY_COUNT(names) ? names[scope] : "?";
 }
 

@@ -12,7 +12,9 @@ bool fail(char* err, u32 cap, const char* msg) {
     return false;
 }
 
-// PF_* indices reported as present: what our CPU core offers (CPUID up to SSE4.2 + POPCNT, no AVX / XSAVE).
+// PF_* indices reported as present: what the CPU core's default CPUID model reports (emu-flow: SSE4.2 + POPCNT +
+// CX16 + RDTSCP + NX, no AVX / XSAVE / RDRAND / FSGSBASE). ntdll picks code paths from these (it runs `rdrand` when
+// PF_RDRAND_INSTRUCTION_AVAILABLE is set), so they must never claim more than the instruction set has.
 const u8 s_features[] = {
     2,      // PF_COMPARE_EXCHANGE_DOUBLE (cmpxchg8b)
     3,      // PF_MMX_INSTRUCTIONS_AVAILABLE (CPUID bit of every x64 CPU)
@@ -24,7 +26,6 @@ const u8 s_features[] = {
     13,     // PF_SSE3_INSTRUCTIONS_AVAILABLE
     14,     // PF_COMPARE_EXCHANGE128 (cmpxchg16b)
     23,     // PF_FASTFAIL_AVAILABLE (int 0x29)
-    28,     // PF_RDRAND_INSTRUCTION_AVAILABLE
     32,     // PF_RDTSCP_INSTRUCTION_AVAILABLE
     36,     // PF_SSSE3_INSTRUCTIONS_AVAILABLE
     37,     // PF_SSE4_1_INSTRUCTIONS_AVAILABLE

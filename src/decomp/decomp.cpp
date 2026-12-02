@@ -141,8 +141,8 @@ void decomp_join(const DecompOut* o, Vec<char>* text) {
 // ---- options ----
 
 static const char* const FOLD_NAMES[] = { "temps", "const", "compound", "for", "ternary", "elseif", "guard", "dead",
-                                          "index", "char", "goto", "bool" };
-static_assert(ARRAY_COUNT(FOLD_NAMES) == 12 && DFO_ALL == (1u << 12) - 1, "one name per DecompFold bit");
+                                          "index", "char", "goto", "bool", "names" };
+static_assert(ARRAY_COUNT(FOLD_NAMES) == 13 && DFO_ALL == (1u << 13) - 1, "one name per DecompFold bit");
 
 const char* decomp_fold_name(u32 bit) {
     for (u32 i = 0; i < ARRAY_COUNT(FOLD_NAMES); ++i)

@@ -18,6 +18,7 @@
 #include "app/ui.h"
 #include "core/json.h"
 #include "db/db_types.h"
+#include "db/lib_tables.h"
 #include "decomp/decomp.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -132,6 +133,17 @@ static bool worker_field(void* db, const char* ptr_type, u32 off, u32 size, char
     return ok;
 }
 
+static thread_local const Program* s_vars_prog;       // of the function being decompiled
+
+// Worker: tables of other programs (may analyse one of them, once): the project's under the database lock, else the DLL
+// next to the binary.
+static bool worker_table(void* db, Rva target, u32 off, char* name, u32 cap) {
+    AcquireSRWLockExclusive(&s_db_lock);
+    const bool ok = db_decomp_table(db, target, off, name, cap);
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return ok || lib_table_member(s_vars_prog, target, off, name, cap);
+}
+
 // Worker: db_decomp_proto under the database lock; names are copied (the database's are valid until a type edit).
 static bool worker_proto(void* db, Rva target, const char* name, DecompProto* out) {
     AcquireSRWLockExclusive(&s_db_lock);
@@ -148,7 +160,6 @@ static bool worker_proto(void* db, Rva target, const char* name, DecompProto* ou
 
 // Worker: variable names of a function = the debug info's (PDB) with the user's stack variables (UT_STACKVAR) on
 // top, matched by frame offset. Names are copied (the decompiler reads them right away, before the next call).
-static thread_local const Program* s_vars_prog;
 static thread_local char s_var_names[8192];
 
 static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
@@ -229,7 +240,7 @@ static const char* worker_var_name(void* user, Rva func, const char* key) {
 // change the decompiler's output like type edits do: a fingerprint of those tables and of the output options joins the
 // cache key.
 static u32 stackvar_key(const Database* db) {
-    u32 h = (db->types_version * 2654435761u) ^ (pack_opts() * 40503u);
+    u32 h = (db->types_version * 2654435761u) ^ (pack_opts() * 40503u) ^ (db->xtable ? db->xcount * 2246822519u : 0);
     static const u8 tables[] = { UT_STACKVAR, UT_VARNAME, UT_EQUATE, UT_INLINE };
     for (u8 tb : tables) {
         const Vec<UserRec>& t = db->tables[tb];
@@ -310,6 +321,7 @@ bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompType
         opt.const_user = db;
         opt.inline_choice = worker_inline;
         opt.field = worker_field;
+        opt.table = worker_table;
         opt.user = db;
     }
     s_vars_prog = an->prog;
@@ -751,6 +763,7 @@ void decomp_options_button() {
         { DFO_INDEX, "Array indexing p[i]" },
         { DFO_CHAR, "Character literals 'c'" },
         { DFO_GOTO, "Fewer gotos" },
+        { DFO_NAMES, "Role names for locals (fl1.. for bit flags)" },
     };
     for (const auto& p : passes) {
         bool on = !(g_settings.dc_fold_off & p.bit);

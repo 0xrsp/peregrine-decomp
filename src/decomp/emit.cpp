@@ -46,6 +46,7 @@ struct EdgeCopy {
 struct SField {                     // field of a struct proposal
     u32 off, size;
     u8 isf, uns;
+    u32 name;                       // names offset (a table's function), NONE: field_<off>
 };
 
 struct SProp {                      // struct recovered from [var + const] accesses
@@ -123,7 +124,8 @@ struct OutState {
     Vec<u32> order;                 // blocks in emission order
     u32 nparams;
     u32 param_var[32];
-    u32 ntemp, nlocal;
+    u32 ntemp, nlocal, nflag;       // temporaries, v<n> and fl<n> names handed out
+    Vec<u8> role;                   // per web root: VarRole (local_roles)
     u32 fold;                       // DecompFold bits that are on
     CTree T;                        // statement tree being built (ctree.h)
     Vec<u32> elem;                  // per variable: element size of a pointer variable (indexing), 0 = none
@@ -150,7 +152,7 @@ void out_free(OutState* o) {
     vec_free(&o->es_uns); vec_free(&o->es_isf); vec_free(&o->has_stmts); vec_free(&o->flow); vec_free(&o->alive); vec_free(&o->addr_only); vec_free(&o->term);
     vec_free(&o->cbranch); vec_free(&o->copy_first);
     vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->live_up); vec_free(&o->live_df); vec_free(&o->need_label); vec_free(&o->order);
-    vec_free(&o->pos_of); vec_free(&o->elem); vec_free(&o->swroot);
+    vec_free(&o->pos_of); vec_free(&o->elem); vec_free(&o->swroot); vec_free(&o->role);
     ct_free(&o->T);
     free(o);
 }
@@ -234,6 +236,11 @@ template <class T> static bool vresize(Vec<T>* v, u32 n, u8 fill) {
 static u32 vsz(const OutState* O, u32 v) { return O->f->vals.data[v].size; }
 // Ops that count: not dead or hidden, in a reachable block (OutState.live lists them; nothing changes while emitting).
 static bool live_op(const OutState* O, u32 oi) { return O->alive.data[oi] != 0; }
+// The same test on the PIR as it is now (not as `prepare` saw it).
+static bool op_live_now(const PirFunc* f, u32 oi) {
+    const PirOp& op = f->ops.data[oi];
+    return !(op.flags & (OPF_DEAD | OPF_HIDE)) && op.block != NONE && f->blocks.data[op.block].rpo != NONE;
+}
 static bool is_mem(const OutState* O, u32 v) { return v != NONE && O->f->vals.data[v].loc == O->f->mem_loc && O->f->mem_loc != NONE; }
 // Source k of op is the address of an intrinsic's memory operand (_InterlockedOr(&p->field, ...)), op.aux bytes.
 static bool mem_arg(const PirOp& op, u32 k) { return k == 0 && op.kind == P_INTRIN && (op.flags & OPF_MEMARG) && op.aux; }
@@ -915,8 +922,131 @@ static int arg_position(const OutState* O, const PirLoc& l, u32 nreg_x86) {
     return -1;
 }
 
+// ---- variable roles (DESIGN.md §6.6 "Output passes", role names) ----
+//
+// A register local that is only ever combined with bit masks (`v |= 0x10`, `v &= ~4`, `v ^= 1`, `if (v & 8)`) and
+// never counted with, compared in order or used as an address is a word of flags: named fl1, fl2, .. instead of v<n>.
+enum VarRole : u8 { VR_NONE, VR_FLAGS = 0x80 };
+
+// The web a source value stands for: through single-use copies / extensions / low truncations (printed inline).
+static u32 role_root(OutState* O, u32 v) {
+    PirFunc* f = O->f;
+    for (u32 k = 0; k < 4; ++k) {
+        const PirOp* d = pir_def(f, v);
+        if (!d || f->vals.data[v].uses != 1 || O->webn.data[find(O, v)] != 1) break;
+        if (d->kind != P_COPY && d->kind != P_ZEXT && d->kind != P_SEXT && !(d->kind == P_TRUNC && d->aux2 == 0)) break;
+        if (!is_ssa(O, d->src[0])) break;
+        v = d->src[0];
+    }
+    return find(O, v);
+}
+
+static bool single_bit(u64 c) { return c && !(c & (c - 1)); }
+static bool low_mask(u64 c) { return c >= 3 && !(c & (c + 1)); }      // 0..0111: a truncation / remainder
+
+// Constant `c` of an `op` (P_AND / P_OR / P_XOR, `size` bytes) that works on single bits: one or a few bits set or
+// tested, all but a few kept, one toggled. Masks of low bits (& 0xFF, & 7) and alignment (& ~0xF) are not flags.
+static bool flag_mask(u16 kind, u64 c, u32 size) {
+    const u64 m = size >= 8 ? ~0ull : (1ull << (size * 8)) - 1;
+    c &= m;
+    if (!c || c == m) return false;
+    if (kind == P_XOR) return single_bit(c);
+    if (low_mask(c)) return false;
+    return kind != P_AND || !low_mask(~c & m);
+}
+
+// Scores while local_roles runs (O->role): flag operations seen (low 7 bits; RS_BAD: not a flag word), RS_FLAGS once
+// classified. Afterwards O->role holds VR_NONE / VR_FLAGS per web root.
+enum : u8 { RS_COUNT = 0x7F, RS_BAD = 0x7F, RS_FLAGS = VR_FLAGS };
+
+static u32 const_src(const PirFunc* f, const PirOp* op) {      // index of a constant source of a 2-source op, 2: none
+    const u32* s = pir_srcs(f, op);
+    if (op->nsrc != 2 || s[0] == NONE || s[1] == NONE) return 2;
+    return f->vals.data[s[1]].kind == V_CONST ? 1 : f->vals.data[s[0]].kind == V_CONST ? 0 : 2;
+}
+
+// A value made from flag words: a classified web, a bit operation on one, or a choice between such values and
+// constants (`c ? fl | 16 : fl`: what select / cmov make of `if (c) fl |= 16`).
+static bool flagish(OutState* O, u32 v, u32 depth) {
+    if (!is_ssa(O, v)) return false;
+    if (O->role.data[role_root(O, v)] & RS_FLAGS) return true;
+    const PirOp* d = pir_def(O->f, v);
+    if (!d || !depth) return false;
+    const u32* s = pir_srcs(O->f, d);
+    if (d->kind == P_AND || d->kind == P_OR || d->kind == P_XOR) {
+        const u32 ci = const_src(O->f, d);
+        return ci != 2 && flag_mask(d->kind, O->f->vals.data[s[ci]].c, d->size) && flagish(O, s[1 - ci], depth - 1);
+    }
+    if (d->kind != P_SELECT || d->nsrc != 3) return false;
+    bool any = false;
+    for (u32 k = 1; k < 3; ++k) {
+        if (s[k] == NONE) return false;
+        if (O->f->vals.data[s[k]].kind == V_CONST) continue;
+        if (!flagish(O, s[k], depth - 1)) return false;
+        any = true;
+    }
+    return any;
+}
+
+// O->role per web root: VR_FLAGS for a web with two or more flag operations and nothing that rules it out, or with one
+// and chosen between flag words.
+static void local_roles(OutState* O) {
+    PirFunc* f = O->f;
+    vresize(&O->role, O->nvals, 0);
+    if (!fold_on(O, DFO_NAMES)) return;
+    u8* sc = O->role.data;
+    auto hit = [&](u32 r) { if (sc[r] < RS_COUNT - 1) ++sc[r]; };
+    auto bad = [&](u32 v) { if (is_ssa(O, v)) sc[role_root(O, v)] = RS_BAD; };
+    for (u32 oi = 0; oi < f->ops.count; ++oi) {
+        if (!op_live_now(f, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        const u32* s = pir_srcs(f, &op);
+        switch (op.kind) {
+        case P_AND: case P_OR: case P_XOR: {
+            const u32 ci = const_src(f, &op);
+            if (ci == 2 || !is_ssa(O, s[1 - ci]) || !flag_mask(op.kind, f->vals.data[s[ci]].c, op.size)) break;
+            const u32 r = role_root(O, s[1 - ci]);
+            hit(r);
+            if (is_ssa(O, op.dst) && find(O, op.dst) != r) hit(find(O, op.dst));   // v = x | 4: made as flags
+            break;
+        }
+        case P_ADD: case P_SUB: case P_MUL: case P_UDIV: case P_SDIV: case P_UREM: case P_SREM: case P_NEG:
+            bad(op.dst);                        // counted / computed
+            for (u32 k = 0; k < op.nsrc; ++k) bad(s[k]);
+            break;
+        case P_SHL: case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_SLT: case P_SLE: case P_SGT: case P_SGE:
+        case P_I2F:
+            for (u32 k = 0; k < op.nsrc; ++k) bad(s[k]);
+            break;
+        case P_LOAD: case P_STORE: bad(s[0]); break;                 // an address
+        case P_ALOAD: case P_ASTORE: if (op.nsrc > 1) bad(s[1]); break;   // an index
+        default: break;
+        }
+    }
+    for (u32 v = 0; v < O->nvals; ++v)
+        if (O->parent.data[v] == v && sc[v] != RS_BAD && sc[v] >= 2) sc[v] |= RS_FLAGS;
+    // webs with one flag operation that a select makes from flag words (chains of them: a few rounds)
+    for (u32 round = 0; round < 4; ++round) {
+        bool changed = false;
+        for (u32 oi = 0; oi < f->ops.count; ++oi) {
+            if (!op_live_now(f, oi) || f->ops.data[oi].kind != P_SELECT || !is_ssa(O, f->ops.data[oi].dst)) continue;
+            const u32 r = find(O, f->ops.data[oi].dst);
+            if (sc[r] & RS_FLAGS || sc[r] == RS_BAD || !sc[r] || !flagish(O, f->ops.data[oi].dst, 4)) continue;
+            sc[r] |= RS_FLAGS;
+            changed = true;
+        }
+        if (!changed) break;
+    }
+    for (u32 v = 0; v < O->nvals; ++v) {
+        bool ok = O->parent.data[v] == v && (sc[v] & RS_FLAGS) && vsz(O, v) <= 8;
+        for (u32 m = v; m != NONE && ok; m = O->next_member.data[m]) ok = !O->isf.data[m];
+        sc[v] = ok ? VR_FLAGS : VR_NONE;
+    }
+}
+
 static void assign_vars(OutState* O) {
     PirFunc* f = O->f;
+    local_roles(O);
     O->vars.count = 0;
     O->names.count = 0;
     O->ntemp = 0;
@@ -1029,7 +1159,12 @@ static void assign_vars(OutState* O) {
         }
     }
     // everything else that is materialized, in block order
-    u32 nlocal = 0;
+    u32 nlocal = 0, nflag = 0;
+    // an automatic name: v<n>, or fl<n> by the web's role (local_roles)
+    auto auto_name = [&](char* nb, u32 cap, u32 r) {
+        if (O->role.data[r] == VR_FLAGS) sfmt(nb, cap, "fl%u", ++nflag);
+        else sfmt(nb, cap, "v%u", ++nlocal);
+    };
     auto var_for = [&](u32 v) {
         const u32 r = find(O, v);
         if (O->rootvar.data[r] != NONE) return;
@@ -1052,7 +1187,7 @@ static void assign_vars(OutState* O) {
             const char* nm = (u32)idx < f->vm->nvars && f->vm->names ? f->vm->names[idx] : nullptr;
             if (nm && n == 1) sfmt(nb, sizeof(nb), "%s", nm);
             else if (nm) sfmt(nb, sizeof(nb), "%s_%u", nm, n);
-            else sfmt(nb, sizeof(nb), "v%u", ++nlocal);
+            else auto_name(nb, sizeof(nb), r);
             if (n == 1) sfmt(key, sizeof(key), "l%d", idx);
             else sfmt(key, sizeof(key), "l%d.%u", idx, n);
             vmvar = idx;
@@ -1076,7 +1211,7 @@ static void assign_vars(OutState* O) {
             sfmt(key, sizeof(key), "in.%u", l.space == LS_REG ? l.reg : loc);
             kind = VK_INPUT;
         } else {
-            sfmt(nb, sizeof(nb), "v%u", ++nlocal);
+            auto_name(nb, sizeof(nb), r);
             // the first definition of the web: instruction address + register (stable across PDB / no PDB)
             Rva at = RVA_NONE;
             for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
@@ -1120,6 +1255,7 @@ static void assign_vars(OutState* O) {
     }
     for (u32 i = 0; i < O->copies.count; ++i) var_for(O->copies.data[i].dst_root);
     O->nlocal = nlocal;
+    O->nflag = nflag;
 }
 
 static u32 var_of(OutState* O, u32 v) {
@@ -1427,6 +1563,82 @@ static void record_types(OutState* O) {
 
 static u32 pointee_size(const char* ty, u32 ptr);
 
+// Function or import slot whose call result `v` is (copies and joins with null allowed), RVA_NONE.
+static Rva result_of(OutState* O, u32 v, u32 depth = 0) {
+    PirFunc* f = O->f;
+    const PirOp* d = pir_def(f, v);
+    if (!d || depth > 4) return RVA_NONE;
+    if (d->kind == P_COPY) return result_of(O, d->src[0], depth + 1);
+    if (d->kind == P_PHI) {
+        const u32* s = pir_srcs(f, d);
+        Rva r = RVA_NONE;
+        for (u32 i = 0; i < d->nsrc; ++i) {
+            if (pir_is_int(f, s[i]) && !f->vals.data[s[i]].c) continue;
+            const Rva k = result_of(O, s[i], depth + 1);
+            if (k == RVA_NONE || (r != RVA_NONE && r != k)) return RVA_NONE;
+            r = k;
+        }
+        return r;
+    }
+    if (d->kind != P_CALLOUT || d->aux != CO_INT) return RVA_NONE;
+    const PirOp* call = pir_def(f, d->src[0]);
+    if (!call || !pir_is_call(call->kind) || call->kind == P_MCALL || call->kind == P_NEW || !call->nsrc) return RVA_NONE;
+    const u32 t = pir_srcs(f, call)[0];
+    if (pir_is_int(f, t)) return image_rva(&f->prog->img, f->vals.data[t].c);
+    const PirOp* l = pir_def(f, t);             // call [import slot]
+    return l && l->kind == P_LOAD && !l->aux && pir_is_int(f, l->src[0]) ? image_rva(&f->prog->img, f->vals.data[l->src[0]].c) : RVA_NONE;
+}
+
+// Name of the function pointer at [result of `target` + off].
+static bool table_member(OutState* O, Rva target, u64 off, char* buf, u32 cap) {
+    if (target == RVA_NONE || off >= 0x10000) return false;
+    if (const DynImport* m = an_table_member(O->f->an, target, (u32)off)) {
+        snprintf(buf, cap, "%s", m->name);
+        return true;
+    }
+    const Analysis* an = O->f->an;              // a thunk: the import slot it jumps through
+    const u32 fn = an_func_at(an, target);
+    if (fn != NONE) {
+        if (an->funcs[fn].insn_count != 1) return false;
+        target = an->insns[an->blocks[an->funcs[fn].first_block].first_insn].target;
+        if (target == RVA_NONE) return false;
+    }
+    const DecompOptions& o = O->dc->opt;
+    return o.table && o.table(o.user, target, (u32)off, buf, cap);
+}
+
+// Fields of structs that are run-time import tables: named after the functions they point to.
+static void name_table_fields(OutState* O) {
+    PirFunc* f = O->f;
+    for (u32 si = 0; si < O->sprops.count; ++si) {
+        const SProp p = O->sprops.data[si];
+        Rva t = RVA_NONE;
+        bool ok = true;
+        for (u32 oi = 0; oi < f->ops.count && ok; ++oi) {
+            const PirOp& op = f->ops.data[oi];
+            if (!op_live_now(f, oi) || !is_ssa(O, op.dst) || var_of(O, op.dst) != p.var) continue;
+            const Rva k = result_of(O, op.dst);
+            ok = k != RVA_NONE && (t == RVA_NONE || t == k);
+            t = k;
+        }
+        if (!ok || t == RVA_NONE) continue;
+        for (u32 k = 0; k < p.count; ++k) {
+            char name[200];
+            SField& fl = O->sfields.data[p.first + k];
+            if (fl.size == f->ptr && table_member(O, t, fl.off, name, sizeof(name))) {
+                const u32 n = add_name(O, name);
+                O->sfields.data[p.first + k].name = n;
+            }
+        }
+    }
+}
+
+static const char* field_name(const OutState* O, const SField& fl, char* buf, u32 cap) {
+    if (fl.name != NONE) return O->names.data + fl.name;
+    snprintf(buf, cap, "field_%X", fl.off);
+    return buf;
+}
+
 // Struct proposals: a pointer variable dereferenced at two or more constant offsets.
 static void build_structs(OutState* O) {
     PirFunc* f = O->f;
@@ -1473,7 +1685,7 @@ static void build_structs(OutState* O) {
                 (pos < O->sfields.count && a.off + a.size > O->sfields.data[pos].off)) { bad = true; continue; }
             vec_push(&O->sfields);
             memmove(O->sfields.data + pos + 1, O->sfields.data + pos, (O->sfields.count - 1 - pos) * sizeof(SField));
-            O->sfields.data[pos] = SField{ a.off, a.size, a.isf, a.uns };
+            O->sfields.data[pos] = SField{ a.off, a.size, a.isf, a.uns, NONE };
         }
         const u32 count = O->sfields.count - first;
         if (bad || count < 2) { O->sfields.count = first; O->vars.data[var].strct = NONE - 1; continue; }
@@ -1485,6 +1697,7 @@ static void build_structs(OutState* O) {
     for (u32 v = 0; v < O->vars.count; ++v)
         if (O->vars.data[v].strct == NONE - 1) O->vars.data[v].strct = NONE;
     vec_free(&acc);
+    name_table_fields(O);
 }
 
 // sizeof the printed definition of struct proposal s (its size rounded up to the largest field alignment), 0 when a
@@ -1551,12 +1764,13 @@ static void struct_defs(OutState* O) {
                 });
             }
             const char* ty = type_name(fl.size, fl.isf, fl.uns);
-            sfmt(buf, sizeof(buf), "    %s field_%X;\n", ty, fl.off);
+            char nb[32];
+            sfmt(buf, sizeof(buf), "    %s %s;\n", ty, field_name(O, fl, nb, sizeof(nb)));
             line(buf);
             raw(1, [&] {
                 tok(O, DTK_TYPE, ty);
                 sp(O);
-                tokf(O, DTK_VAR, NONE, "field_%X", fl.off);
+                tok(O, DTK_VAR, field_name(O, fl, nb, sizeof(nb)));
                 tok(O, DTK_PUNCT, ";");
             });
             at = fl.off + fl.size;
@@ -1587,6 +1801,12 @@ static bool const_va(const OutState* O, u32 v, u64* va) {
 // The import whose IAT slot is at rva (the root decompiler's slot index).
 static const Import* import_slot(OutState* O, Rva rva) { return import_at(O->dc, rva); }
 
+// An import as the listing shows it: C++ names demangled ("CMiniDumpComment::AppendComment"), others as they are.
+static const char* import_display(const Program* p, const Import& imp) {
+    const Symbol* s = program_symbol_at(p, imp.iat);
+    return s && s->kind == SYM_IMPORT && s->name == imp.name && s->display && s->display[0] ? s->display : imp.name;
+}
+
 static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* rva_out) {
     const PirFunc* f = O->f;
     const Rva rva = image_rva(&f->prog->img, va);
@@ -1607,7 +1827,7 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
             const bool strip = dl && !strncmp(imp.name, imp.dll, dl) && imp.name[dl] == '.' && imp.name[dl + 1];
             sfmt(buf, cap, "%s", strip ? imp.name + dl + 1 : imp.name);
         }
-        else if (imp.name) sfmt(buf, cap, "__imp_%s", imp.name);
+        else if (imp.name) sfmt(buf, cap, "__imp_%s", import_display(f->prog, imp));
         else sfmt(buf, cap, "__imp_%s_%u", imp.dll ? imp.dll : "ord", imp.ordinal);
         *kind = DTK_GLOBAL;
         return true;
@@ -1624,7 +1844,7 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
 static const char* import_name(OutState* O, u64 slot_va) {
     const Rva rva = image_rva(&O->f->prog->img, slot_va);
     if (rva == RVA_NONE) return nullptr;
-    if (const Import* imp = import_slot(O, rva)) return imp->name;
+    if (const Import* imp = import_slot(O, rva)) return import_display(O->f->prog, *imp);
     if (const DynImport* d = an_dynimport_slot(O->f->an, rva))       // a GetProcAddress result kept in a global
         if (d->kind != DI_MODULE) return d->name;
     return nullptr;
@@ -1648,7 +1868,7 @@ enum Prec { PR_PRIMARY = 0, PR_UNARY = 2, PR_MUL = 3, PR_ADD = 4, PR_SHIFT = 5, 
             PR_BXOR = 9, PR_BOR = 10, PR_LAND = 11, PR_LOR = 12, PR_COND = 13, PR_ASSIGN = 14 };
 }  // namespace
 
-enum Want : u8 { W_ANY, W_SIGNED, W_UNSIGNED };
+enum Want : u8 { W_ANY, W_SIGNED, W_UNSIGNED, W_BITS /* const_tok only: a flag mask */ };
 
 static void ex(OutState* O, u32 v, int ctx, u8 want = W_ANY);
 static void var_tok(OutState* O, u32 var);
@@ -1750,7 +1970,11 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
     }
     const i64 s = pir_sext(x.c, x.size);
     char buf[40];
-    if (want != W_UNSIGNED && s < 0 && s > -4096) sfmt(buf, sizeof(buf), "%lld", (long long)s);
+    if (want == W_BITS) {               // a mask on a flag word: hex, `~0x10` for all bits but a few
+        const u64 m = pir_mask(x.size), c = x.c & m, inv = ~c & m;
+        if (__builtin_popcountll(inv) < __builtin_popcountll(c)) sfmt(buf, sizeof(buf), "~0x%llX", (unsigned long long)inv);
+        else sfmt(buf, sizeof(buf), "0x%llX", (unsigned long long)c);
+    } else if (want != W_UNSIGNED && s < 0 && s > -4096) sfmt(buf, sizeof(buf), "%lld", (long long)s);
     else if (want == W_SIGNED && s < 0) sfmt(buf, sizeof(buf), "-0x%llX", (unsigned long long)(0 - (u64)s));    // a signed compare
     else if (x.c < 4096) sfmt(buf, sizeof(buf), "%llu", (unsigned long long)x.c);
     else sfmt(buf, sizeof(buf), "0x%llX", (unsigned long long)x.c);
@@ -2107,7 +2331,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
             if (const SField* fl = struct_field(O, bv, bo, size)) {
                 tok(O, O->vars.data[bv].kind == VK_PARAM ? DTK_PARAM : DTK_VAR, var_name(O, bv), bv);
                 tok(O, DTK_PUNCT, "->");
-                tokf(O, DTK_VAR, NONE, "field_%X", fl->off);
+                tok(O, DTK_VAR, field_name(O, *fl, path, sizeof(path)));
                 return;
             }
     }
@@ -2234,6 +2458,13 @@ static u8 want_of(u16 k, bool left) {
     }
 }
 
+// want_of for the constant operand b of `a op b`: a mask on a flag word (local_roles) prints as bits.
+static u8 want_right(OutState* O, const PirOp& op, u32 a, u32 b) {
+    if ((op.kind != P_AND && op.kind != P_OR && op.kind != P_XOR) || !pir_is_int(O->f, b) || !fold_on(O, DFO_NAMES))
+        return want_of(op.kind, false);
+    return flag_mask(op.kind, O->f->vals.data[b].c, op.size) && flagish(O, a, 2) ? W_BITS : W_ANY;
+}
+
 static void open(OutState* O, bool p) { if (p) tok(O, DTK_PUNCT, "("); }
 static void close(OutState* O, bool p) { if (p) tok(O, DTK_PUNCT, ")"); }
 
@@ -2310,6 +2541,18 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
         tok(O, DTK_VAR, "__vftable");
         tokf(O, DTK_PUNCT, NONE, "[%u]", slot);
         named = true;
+    }
+    if (const PirOp* d = named ? nullptr : pir_def(f, t); d && d->kind == P_LOAD && !d->aux) {
+        // through a table of run-time imports another function returned: Plat_LoadSDL()->SDL_Init(...)
+        u32 base = d->src[0];
+        u64 off = 0;
+        const PirOp* a = pir_def(f, base);
+        if (a && a->kind == P_ADD && pir_is_int(f, a->src[1])) { off = f->vals.data[a->src[1]].c; base = a->src[0]; }
+        char name[200];
+        if (table_member(O, result_of(O, base), off, name, sizeof(name))) {
+            tok(O, DTK_FUNC, name);
+            named = true;
+        }
     }
     if (!named && op.addr != RVA_NONE && f->an->dynimport_count)
         if (const DynImport* di = an_dynimport_use(f->an, op.addr)) {   // call rax right after GetProcAddress
@@ -2826,7 +3069,8 @@ static bool ptr_offset(OutState* O, const PirOp& op, int ctx) {
             tok(O, DTK_PUNCT, "&");
             var_tok(O, var);
             tok(O, DTK_PUNCT, "->");
-            tokf(O, DTK_VAR, NONE, "field_%X", fl->off);
+            char nb[32];
+            tok(O, DTK_VAR, field_name(O, *fl, nb, sizeof(nb)));
             close(O, p);
             return true;
         }
@@ -2946,7 +3190,7 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
         sp(O);
         // a character compared with a constant: 'c'
         if (pir_is_compare(op.kind) && pir_is_int(f, b) && charish(O, a) && char_lit(O, b)) { close(O, p); return; }
-        ex(O, b, prec - 1, want_of(op.kind, false));
+        ex(O, b, prec - 1, want_right(O, op, a, b));
         close(O, p);
         return;
     }
@@ -3265,7 +3509,7 @@ static bool compound(OutState* O, u32 n, u32 var, const PirOp& d) {
     char buf[8];
     sfmt(buf, sizeof(buf), "%s=", o);
     run_of(O, n, 1, [&] { sp(O); tok(O, DTK_PUNCT, buf); sp(O); });
-    run_of(O, n, 2, [&] { ex(O, other, PR_ASSIGN, want_of(d.kind, false)); });
+    run_of(O, n, 2, [&] { ex(O, other, PR_ASSIGN, other == s[1] ? want_right(O, d, s[0], other) : want_of(d.kind, false)); });
     return true;
 }
 
@@ -5552,11 +5796,16 @@ static u32 map_var(OutState* O, const DcInlineBody* b, InlMap* m, u32 cv) {
     const DecompOut* o = &b->out;
     const char* name = (u64)cv * 2 + 1 < o->var_keys.count && o->var_keys.data[cv * 2 + 1] != NONE ? o->pool.data + o->var_keys.data[cv * 2 + 1] : "v";
     char nb[96];
-    const bool vn = name[0] == 'v' && name[1] >= '0' && name[1] <= '9';
-    if (vn) sfmt(nb, sizeof(nb), "v%u", ++O->nlocal);
+    const bool vn = name[0] == 'v' && name[1] >= '0' && name[1] <= '9';                       // automatic names
+    const bool fl = name[0] == 'f' && name[1] == 'l' && name[2] >= '0' && name[2] <= '9';     // are renumbered
+    auto next = [&]() {
+        if (vn) sfmt(nb, sizeof(nb), "v%u", ++O->nlocal);
+        else sfmt(nb, sizeof(nb), "fl%u", ++O->nflag);
+    };
+    if (vn || fl) next();
     else sfmt(nb, sizeof(nb), "%s", name);
     for (u32 k = 2; name_taken(O, nb) && k < 100; ++k) {
-        if (vn) sfmt(nb, sizeof(nb), "v%u", ++O->nlocal);
+        if (vn || fl) next();
         else sfmt(nb, sizeof(nb), "%s_%u", name, k);
     }
     const u32 var = new_var(O, nb, O->f->ptr, VK_TEMP);
@@ -5658,7 +5907,8 @@ static bool inline_stmt(OutState* O, u32 call, u32 var, bool is_return) {
     if (!args_ok(O, b, args, n, true, bind)) return false;
     PirFunc* f = O->f;
     CTree* T = &O->T;
-    const u32 nodes0 = T->nodes.count, toks0 = T->toks.count, cur0 = T->cur, vars0 = O->vars.count, nlocal0 = O->nlocal;
+    const u32 nodes0 = T->nodes.count, toks0 = T->toks.count, cur0 = T->cur, vars0 = O->vars.count, nlocal0 = O->nlocal,
+              nflag0 = O->nflag;
     const Rva site = f->ops.data[call].addr;
     char nb[160], buf[220];
     const char* name = decomp_name(O->dc, f->an->funcs[fn].start, true, nb, sizeof(nb));
@@ -5783,6 +6033,7 @@ static bool inline_stmt(OutState* O, u32 call, u32 var, bool is_return) {
         }
         O->vars.count = vars0;
         O->nlocal = nlocal0;
+        O->nflag = nflag0;
         return false;
     }
     // no bindings and no declarations of the callee's own: the statements go without braces

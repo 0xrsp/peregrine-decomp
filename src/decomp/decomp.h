@@ -57,6 +57,11 @@ typedef u8 (*DecompInlineFn)(void* user, Rva at, bool func);
 // there with that size. db_decomp_field (user = the Database*) answers from the program's type table.
 typedef bool (*DecompFieldFn)(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap);
 
+// Name of the function pointer at byte offset `off` of the table that the function behind `target` (a function start or
+// an import slot) returns: run-time import tables of other programs (db_decomp_table). Tables of the program itself are
+// known from its analysis.
+typedef bool (*DecompTableFn)(void* user, Rva target, u32 off, char* name, u32 cap);
+
 // Readability passes over the output (DESIGN.md §6.6 "Output passes"); all semantics-preserving. DecompOptions.fold_off
 // turns single ones off (zero = all on).
 enum DecompFold : u32 {
@@ -72,7 +77,8 @@ enum DecompFold : u32 {
     DFO_CHAR = 1 << 9,              // 'c' where a value is compared to / stored into a char
     DFO_GOTO = 1 << 10,             // fewer gotos: jumps to returns duplicated, gotos over code made ifs, dead code dropped
     DFO_BOOL = 1 << 11,             // && / || / ! simplification
-    DFO_ALL = (1 << 12) - 1,
+    DFO_NAMES = 1 << 12,            // locals named by role: fl1.. for words of bit flags (v |= 4, v & 8) instead of v<n>
+    DFO_ALL = (1 << 13) - 1,
 };
 enum DecompDecls : u8 { DDECL_SCOPE, DDECL_TOP };            // declarations where used / all at the top
 enum DecompInlineMode : u8 { DINL_AUTO, DINL_NONE, DINL_SMALL };  // thunks / wrappers / getters; nothing; small callees too
@@ -93,6 +99,7 @@ struct DecompOptions {
     u8 decls;                       // DecompDecls
     u8 inline_mode;                 // DecompInlineMode
     DecompInlineFn inline_choice;   // user records (inline this call / always inline this function), null = none
+    DecompTableFn table;            // members of tables imported functions return, called with `user`; null = none
     DecompFieldFn field;            // members of typed struct pointers (`p->fields.hp`), called with `user`; null = none
     u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
     bool frozen;                    // nothing behind the callbacks changes while the decompiler lives: prototype
@@ -100,7 +107,7 @@ struct DecompOptions {
 };
 
 // Option text (CLI / MCP / settings): "--decls top|scope", "--inline none|auto|small", fold names
-// ("temps,const,compound,for,ternary,elseif,guard,dead,index,char,goto,bool"). False on an unknown word.
+// ("temps,const,compound,for,ternary,elseif,guard,dead,index,char,goto,bool,names"). False on an unknown word.
 bool decomp_parse_fold(const char* list, u32* bits);
 const char* decomp_fold_name(u32 bit);      // one DecompFold bit -> its name
 bool decomp_parse_decls(const char* s, u8* out);

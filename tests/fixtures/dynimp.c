@@ -103,6 +103,28 @@ __declspec(noinline) static int use_unknown_path(void) {                // the n
     return GetProcAddress(LoadLibraryA(path), "fx_from_unknown") != NULL;
 }
 
+// The handle from either of two calls (GetModuleHandle, else LoadLibrary): it reaches the lookups over a join (enough
+// of them that the compiler doesn't copy them into both paths).
+static FARPROC g_numa[7];        // dyn_GetCurrentProcessorNumberEx, ...
+__declspec(noinline) static int use_joined_handle(void) {
+    HMODULE h = GetModuleHandleA("kernel32.dll");
+    int loaded = 0;
+    if (!h) {
+        h = LoadLibraryA("kernel32.dll");
+        loaded = 1;
+        if (!h) return 0;
+    }
+    g_numa[0] = GetProcAddress(h, "GetCurrentProcessorNumberEx");
+    g_numa[1] = GetProcAddress(h, "GetNumaProcessorNodeEx");
+    g_numa[2] = GetProcAddress(h, "GetNumaNodeProcessorMaskEx");
+    g_numa[3] = GetProcAddress(h, "GetNumaProcessorNode");
+    g_numa[4] = GetProcAddress(h, "GetNumaNodeProcessorMask");
+    g_numa[5] = GetProcAddress(h, "GetNumaHighestNodeNumber");
+    g_numa[6] = GetProcAddress(h, "GetLargePageMinimum");
+    if (loaded) FreeLibrary(h);
+    return g_numa[5] != NULL;
+}
+
 // ---- lazy_importer style ----
 
 struct li_ustr { unsigned short len, max; wchar_t* buf; };
@@ -157,7 +179,7 @@ __declspec(noinline) static ULONGLONG use_lazy_system(void) {
 int main(int argc, char** argv) {
     (void)argv;
     load();
-    argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_unknown_path();
+    argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_unknown_path() + use_joined_handle();
     if (load_via()) argc += g_via1(argc, 3) + g_via2(argc, 4) + g_gl(argc, 5);
     return g_add(argc, 2) + use_direct(argc) + use_ordinal(argc) + use_wrapper(argc) + (int)use_system() + use_lazy(argc) +
            (int)use_lazy_system();

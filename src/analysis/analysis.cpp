@@ -387,6 +387,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     }
     vec_free(&crypto_data.hits);
     job_wait(&free_job);
+    if (ok) name_entry_main(a);
     if (!ok) {
         analysis_free(a);
         return false;

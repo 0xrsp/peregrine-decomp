@@ -6,4 +6,8 @@ foreach(arch x64 x86)
     add_custom_command(OUTPUT ${FIXTURE_DIR}/xprog_${arch}_o2.exe APPEND DEPENDS ${FIXTURE_DIR}/dll_${arch}_o2.dll)
     # Run-time imports of the same dll (GetProcAddress, lazy_importer-style hashes): no import of it at all.
     pg_fixture(dynimp_${arch}_o2 dynimp.c ${arch} O2 exe)
+    # A DLL handing out a table of function pointers it looked up, and a program calling through it.
+    pg_fixture(tabdll_${arch}_o2 tabdll.cpp ${arch} O2 dll CFLAGS /LD)
+    pg_fixture(tabuse_${arch}_o2 tabuse.cpp ${arch} O2 exe LFLAGS ${FIXTURE_DIR}/tabdll_${arch}_o2.lib)
+    add_custom_command(OUTPUT ${FIXTURE_DIR}/tabuse_${arch}_o2.exe APPEND DEPENDS ${FIXTURE_DIR}/tabdll_${arch}_o2.dll)
 endforeach()

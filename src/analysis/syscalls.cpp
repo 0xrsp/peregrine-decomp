@@ -3,6 +3,7 @@
 // every build: ntdll / win32u stubs are named after their export, other images use the map of the local
 // System32\ntdll.dll + win32u.dll (their stubs scanned once per process).
 #include "analysis/lowlevel.h"
+#include "analysis/apihash.h"
 #include "analysis/dynimport.h"
 #include "core/arena.h"
 #include "core/file.h"
@@ -307,8 +308,14 @@ const char* an_auto_comment(const Analysis* a, Rva rva, char* buf, u32 cap) {
             if (d->kind == DI_HASH && !d->name && !d->lib) return nullptr;      // an uncracked candidate: no noise
             dynimport_text(d, t, sizeof(t));
             if (d->kind == DI_MODULE) snprintf(buf, cap, "loads %s", t);
-            else if (d->kind == DI_HASH)
-                snprintf(buf, cap, "FNV-1a hash of %s%s (basis 0x%08X)", (d->flags & DIF_MODULE_HASH) ? "module " : "", t, d->basis);
+            else if (d->kind == DI_TABLE) snprintf(buf, cap, "fills a table with %u functions of %s", (u32)d->hash, d->lib);
+            else if (d->kind == DI_HASH) {
+                ApiHashScheme s;
+                dynimport_scheme(*d, &s);
+                char st[128];
+                snprintf(buf, cap, "%s hash of %s%s (%s)", (d->flags & DIF_SYSCALL) ? "syscall" : "API",
+                         (d->flags & DIF_MODULE_HASH) ? "module " : "", t, apihash_scheme_text(&s, st, sizeof(st)));
+            }
             else snprintf(buf, cap, "resolves %s%s", t, (d->flags & DIF_WRAPPER) ? " (wrapper)" : "");
             return buf;
         }

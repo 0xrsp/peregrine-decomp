@@ -82,8 +82,10 @@ struct Database {
     // without a user name here (import slots). Kept across db_load.
     const char* (*xname)(void* user, u32 prog, Rva rva, char* buf, u32 cap);
     const char* (*xproto)(void* user, u32 prog, Rva rva);
+    bool (*xtable)(void* user, u32 prog, Rva target, u32 off, char* name, u32 cap);     // db_decomp_table
     void* xuser;
     u32 xprog;
+    u32 xcount;             // programs in that project when the hooks were installed (decompiler caches key on it)
     // The analysis generation db_save caches next to the .pgdb (<file>.pgcache, db/an_cache.h), null = none. Set by the owner after every
     // analysis (db_set_analysis) and cleared before that generation is freed. Kept across db_load.
     const Analysis* cache_an;

@@ -160,6 +160,7 @@ static void drop_workspace(CmdCtx* ctx) {
     if (ctx->db && ctx->db->xuser == ctx->ws) {
         ctx->db->xname = nullptr;
         ctx->db->xproto = nullptr;
+        ctx->db->xtable = nullptr;
         ctx->db->xuser = nullptr;
     }
     ws_free(ctx->ws);

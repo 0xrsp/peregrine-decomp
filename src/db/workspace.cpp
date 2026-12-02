@@ -1,6 +1,7 @@
 // Cross-program navigation: lazily loaded programs of a project, import -> export links, callers across programs.
 #include "db/workspace.h"
 #include "db/an_cache.h"
+#include "analysis/apihash.h"
 #include "analysis/dynimport.h"
 #include "core/file.h"
 #include "core/sort.h"
@@ -401,16 +402,29 @@ static bool resolve_dynamic(Workspace* ws, u32 id, const Analysis* a, u32 di, Pr
         return false;
     }
     if (d.kind != DI_HASH) return false;
-    u32 bases[32];
-    const u32 nb = dyn_hash_bases(a, d.func, bases, ARRAY_COUNT(bases));
+    // The program's scheme (FNV-1a when none cracked locally) with the seeds of the hash's function: lazy_importer's
+    // basis differs per call site, so the scheme's own seed may belong to another site.
+    ApiHashScheme base;
+    dynimport_scheme(d, &base);
+    if (!base.algo) base = ApiHashScheme{ apihash_algo_find("fnv1a"), 0, FNV1A_BASIS, 0 };
+    u64 seeds[33];
+    u32 ns = 0;
+    seeds[ns++] = base.seed;
+    ns += dyn_hash_seeds(a, d.func, seeds + ns, ARRAY_COUNT(seeds) - ns);
+    const u8 forms[] = { base.form, 0, AHN_LOWER };
+    const bool wide = (d.flags & DIF_WIDE) != 0;
     for (u32 p = 0; p < ws->progs.count; ++p) {
         const Program* tp = p != id ? ws_program(ws, p) : nullptr;
         if (!tp) continue;
+        const char* mod = leaf_of(tp->path);
         for (u32 e = 0; e < tp->img.export_count; ++e) {
             const char* n = tp->img.exports[e].name;
             if (!n || !n[0]) continue;
-            for (u32 b = 0; b < nb; ++b)
-                if (dyn_fnv1a(n, bases[b], false) == d.hash || dyn_fnv1a(n, bases[b], true) == d.hash) return finish(p, e);
+            for (u32 s = 0; s < ns; ++s)
+                for (u8 f : forms) {
+                    const ApiHashScheme sc = { base.algo, f, seeds[s], s ? 0u : base.key };
+                    if (apihash_match(&sc, d.hash, wide, n, mod)) return finish(p, e);
+                }
         }
     }
     return false;
@@ -687,9 +701,35 @@ static const char* hook_proto(void* user, u32 prog, Rva rva) {
     return l && l->via != XV_CALL && l->via != XV_SITE ? ws_export_proto(ws, ProgAddr{ l->to, l->target }) : nullptr;
 }
 
+// Only programs with a table-filling function are analysed for this.
+static bool fills_tables(Workspace* ws, u32 id) {
+    const Program* p = ws_program(ws, id);
+    if (!p) return false;
+    WsProgram& w = ws->progs.data[id];
+    if (w.tables) return w.tables == 2;
+    w.tables = 1;
+    for (u32 i = 0; i < p->img.export_count && w.tables == 1; ++i)
+        if (dynimport_table_loader(p->img.exports[i].name)) w.tables = 2;
+    for (u32 i = 0; i < p->img.import_count && w.tables == 1; ++i)
+        if (dynimport_table_loader(p->img.imports[i].name)) w.tables = 2;
+    return w.tables == 2;
+}
+
+static bool hook_table(void* user, u32 prog, Rva target, u32 off, char* name, u32 cap) {
+    Workspace* ws = (Workspace*)user;
+    ProgAddr t;
+    if (!ws_resolve(ws, prog, target, &t) || t.prog == prog || !fills_tables(ws, t.prog)) return false;
+    const Analysis* a = ws_analysis(ws, t.prog);
+    const DynImport* m = a ? an_table_member(a, t.rva, off) : nullptr;
+    if (m) snprintf(name, cap, "%s", m->name);
+    return m != nullptr;
+}
+
 void ws_install_hooks(Workspace* ws, u32 id, Database* db) {
+    db->xtable = hook_table;
     db->xname = hook_name;
     db->xproto = hook_proto;
     db->xuser = ws;
     db->xprog = id;
+    db->xcount = ws->progs.count;
 }

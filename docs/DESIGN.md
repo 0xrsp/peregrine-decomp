@@ -398,19 +398,43 @@ The pass runs last, after the bytecode pass (it keeps function ids), and scans x
   and the global the handle is stored in (named `hmod_<lib>`).
 - `DI_PROC`: `GetProcAddress` / `dlsym` with a constant name or ordinal. The module comes from the handle argument: a
   `LoadLibrary` / `GetModuleHandle` result in a register, a handle global, or a wrapper's argument.
-- `DI_HASH`: FNV-1a export hashing (lazy_importer and similar PEB walkers). A function multiplying by `0x01000193`
-  is a hash function. Each of its `cmp reg32, imm32` (imm outside ±0xFFFF) is a candidate. Bases are its 32-bit
-  `mov` / `xor` immediates plus the standard `0x811C9DC5`, because lazy_importer randomizes the basis per call site
-  (`LAZY_IMPORTER_KHASH` over `__TIME__ __DATE__ __LINE__ __COUNTER__`). Candidates are cracked against the export
-  names of ~40 local System32 DLLs: one pass over the dictionary per distinct basis, case-sensitive then folded
-  (`LAZY_IMPORTER_CASE_INSENSITIVE`), plus module-name hashes for `LI_MODULE` / `forwarded()`. The rest are cracked
-  by the workspace against the project's exports.
+- `DI_HASH`: export lookups by name hash (`analysis/apihash.h`): lazy_importer, Metasploit block_api (classic and
+  the 2026-04 chained form with a random IV), ReflectiveLoader, SysWhispers2/3, Hell's / Tartarus / RecycledGate,
+  inline_syscall, obfusheader.h 2.0 and the OALabs HashDB algorithms. How it finds them:
+  - Walkers: code that reads `e_lfanew` (`[base+3Ch]`) and, through that value within 16 instructions, the optional
+    header's export entry (`+78h` PE32, `+88h` PE32+). Every scheme parses export directories; struct fields at
+    those offsets alone don't count. A program without a walker costs one sweep (decodes only loads holding a 3Ch).
+  - Hash functions: within two calls (either way) of a walker, a back edge whose loop holds a mixing step (rotate,
+    multiply, shift, crc32) and a character load. String hashing elsewhere (hash tables, the CRT) is ignored.
+  - Candidates: `cmp` immediates inside hash functions (strong), other `mov` / `push` constants of hash functions,
+    walkers and direct callers of hash functions (Hell's Gate's djb2-64 table), constant arguments of calls to them
+    and to small functions above them (up to 3 levels: SysWhispers stub -> dispatcher -> lookup -> hash), `push
+    hash; call ebp` style calls when a ror13 loop exists (Metasploit), and the dwords of a `_sysc` section
+    (inline_syscall).
+  - Groups: each hash function / walker is a group, merged (union-find) when one calls into the other. A seed or
+    XOR key only counts for candidates of its own group: lazy_importer's basis differs per call site.
+  - Catalog: ~95 rows, each an algorithm with its standard seed, the byte fold it applies itself (ported as written:
+    `c >= 0x61 ? c - 0x20` also changes `{|}~`) and hints (rotate counts, shifts, multipliers, polynomials, CRC tables
+    from the crypto pass, obfusheader's 39 possible multipliers). Only rows hinted by the hash functions' features
+    are tried, with name forms (as is, NUL, upper, lower; UTF-16 for module names), the standard seed plus the hash
+    functions' `mov` / `xor` / `push` constants for seeded rows (only the rows their own function hints), and their
+    `xor` / `cmp` imm32 as XOR keys (RecycledGate's `h == enc ^ key` compiles to `cmp h ^ enc, key`).
+  - Belief: a scheme is believed with two cracks, or one strong one without a key; each candidate takes the
+    believed scheme with the most cracks. Records keep the scheme (algorithm, form, seed, key); uncracked strong
+    candidates keep the program's best scheme, and the workspace cracks them against a project's exports with it
+    and the function's constants as seeds.
+  - Syscalls: cracked `Nt*` / `Zw*` names of ntdll / win32u are flagged; a stub that only passes the hash on to its
+    dispatcher (SysWhispers' `mov [currentHash], h; jmp WhisperMain`, at most 32 instructions, no symbol) is named
+    after it (`NtClose`).
+  - The dictionary: the export names of ~50 local System32 DLLs and their module spellings, built once per process.
 
 How values are found:
 
 - Arguments: Win64 / SysV registers, or x86 pushes / `mov [esp+4k]`. They are tracked backwards through the block and
   single-predecessor blocks (`mov` / `lea` / immediates / loads, incl. x86 `moffs`). x86 `[ebp+8+4k]` is an argument
-  in `push ebp; mov ebp, esp` frames.
+  in `push ebp; mov ebp, esp` frames. A module handle that stops at a join (`h = GetModuleHandle("x"); if (!h) h =
+  LoadLibrary("x");`) is followed over every predecessor (`joined_module`): the library when all definitions name the
+  same one, null paths left out.
 - Results: tracked forwards (≤ 8 blocks / 96 instructions) to the first global they are stored in (`slot`, named
   `dyn_<name>`) and the first `call reg` / `jmp reg` / CFG `__guard_dispatch_icall_fptr` call through them (`use`).
 - Stack slots: a value stored to `[rsp / rbp + n]` and loaded again (x86: `ebp` frames only, `esp` moves with every
@@ -428,16 +452,52 @@ How values are found:
   without spaces or path characters count, to keep wrong guesses out.
 - Looked-up resolvers: a record whose own name is a resolver (`Plat_GetModuleProcAddress`, a hashed `GetProcAddress`)
   makes its global, its first use and its result resolvers, and the calls are swept again (≤ 3 passes, 64 pointers).
+- Pointer tables (`DI_TABLE`): a call of a function named `*GetProcAddresses` (Source 2: `Plat_GetProcAddresses`). Its
+  arguments are told apart by what they are: a library name, a count, an array of exactly that many export names, a
+  writable table. One record for the table, then one per entry, each named in the listing. A function whose every `ret`
+  gives that table or null "returns it" (`use`, `an_table_member`). Arguments and returns follow all definitions that
+  reach a register, over joins and `cmov`.
 
 Consumers:
 
+- The decompiler names calls and struct fields through a returned table (`v1->SDL_Init`, `SDL_SetHint(...)`), also when
+  another program returns it (`DecompTableFn`): from the project (`db_decomp_table` → the workspace hook), else the DLL
+  the import names, when it lies next to the binary (`db/lib_tables.*`, no project needed). Either way only programs
+  with a `*GetProcAddresses` are analysed for it, once.
 - The Imports panel and the Symbol tree list them after the import table, marked `(run time)`, at the pointer's
   global (else the call through it, else the lookup).
 - Listing names and auto comments (`resolves user32.dll!MessageBoxA`, `calls ... (resolved at run time)`,
-  `FNV-1a hash of ...`).
+  `API hash of kernel32.dll!Beep (metasploit)`, `syscall hash of ntdll.dll!ZwClose (syswhispers seed 0x5C2F8A1D)`).
 - The decompiler names calls through slots (with the type-library prototype by name) and calls of the result.
 - The `dynimports` command lists the records.
 - Workspace links (§6.15) use them across programs.
+
+**Program main** (`analysis/entry_main.cpp`, `an_find_main`). The program's own entry function behind the runtime
+startup code is named `main` / `wmain` / `WinMain` / `wWinMain` when no symbol, PDB, signature or other function has
+that name. It runs last, on the finished tables, and is recomputed from them (no table of its own). `info` prints it.
+
+- PE (not DLLs): candidates are the signature-named `__scrt_common_main_seh` / `__tmainCRTStartup`, the entry stub's
+  tail-jump target, the entry function, and (stubs of ≤ 16 instructions, MinGW) its direct callees. In each one, the
+  main call is the single direct call whose arguments look like main's and whose result is kept for exit.
+  - WinMain's arguments: hInstance is the image base (`lea rcx, [__ImageBase]` / `push 0x400000`) and hPrevInstance
+    is 0. On x64, r8 and r9 must also be set.
+  - main's arguments on x64: ecx, rdx and r8 all written since the previous call. On x86: `add esp, 0Ch` after the
+    call.
+  - The result is kept: the next instruction moves eax to a callee-saved register or a global, or hands it straight to
+    the next call (`exit(main(...))`). That instruction is decoded from the bytes, because a main that ends in exit
+    is noreturn and nothing after its call was decoded.
+- Narrow or wide, from the first source that says, else narrow:
+  1. The CRT helper names called before main: imports with /MD (`__p___wargv`, `_get_wide_winmain_command_line`,
+     `__wgetmainargs`) or signature names.
+  2. With /MT, the names of what those helpers call (`common_initialize_environment_nolock<wchar_t>`).
+  3. Older CRTs load argv from a global: the calls in the functions that reference that global (`__wgetmainargs`).
+  4. For WinMain only, the command-line helper's code: word or byte reads while it skips the program name.
+- ELF: `_start` passes main to `__libc_start_main` / `__uClibc_main` (rdi, or the last push; i386 PIE through the GOT
+  slot).
+
+The name pulls in the type library's prototype, so the decompiler prints deadlock.exe's `sub_1400046C0` as `int
+WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd)`. main / wmain have no
+prototype in the bundled libraries yet.
 
 Accuracy is measured, not guessed: the fixture corpus has PDBs, so function-start recall / precision and
 block counts vs the PDB are reported by `peregrine-tests` and tracked in §14 (ELF / Mach-O: DWARF and `nm`).
@@ -512,6 +572,14 @@ innermost scope holding every use (`int v1 = f(x);`, `for (int i = 0; ...)`), el
 of that scope that uses it; at the top for escaped / array variables, values carried around a loop whose header
 holds their phi (declared outside the loop), variables used in a try and its handler, and variables a goto from
 outside would enter with a live value. `--decls top` restores the old layout.
+
+**Role names (`local_roles`, emit.cpp; `DFO_NAMES`).** Automatic register / bytecode locals are classified by how
+the function uses them before they are named. A word of bit flags is named `fl1`, `fl2`, .. (its own counter, so
+the `v<n>` numbers stay dense): at least two `&` / `|` with a constant of a few bits (not a low mask `& 0xFF` /
+`& 7` or an alignment `& ~0xF`) or `^` of one bit, on the web or through single-use copies / extensions / low
+truncations, and no arithmetic (`+ - * / % neg`, `<<`), ordered compare, int-to-float or use as an address / index.
+The rename key (`r<def>.<reg>`) is unchanged, so user names still apply; inlined callees' `fl<n>` take the caller's
+next number. Stack slots and debug-info names are not touched.
 
 **Inlining (`decomp/inline.cpp`, emit.cpp).** A callee is decompiled once per generation (cached in the
 `DecompTypeCache`, else in the `Decompiler`; keyed by `decomp_options_key`), without its own inlining and struct
@@ -1569,6 +1637,11 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 ## 11. Testing
 
 - `peregrine-tests.exe`: a table of test functions (no framework), run by the build in CI-like mode.
+- **Parallel runs** (`tests/test_parallel.cpp`): each test in a process of its own (`--run-test <index>`), `-j N` at a
+  time (default: half the processors, at most 8), output in table order, then the slowest and the failed tests. A test
+  process that ends without reporting its result (crash, hang watchdog, `exit`) is one failed test. `-j 1`, `-v`
+  without `-j`, a single selected test and a debugger run in-process. So a test must not depend on an earlier one,
+  files it writes need the process id or a name no other test uses, and timing limits must tolerate a busy machine.
 - **Fixture corpus** `tests/fixtures/*.c|cpp`, compiled *by the build* (custom commands calling clang-cl
   directly, x64 and x86, `/O2` and `/Od`, `/Z7 /DEBUG /OPT:REF /OPT:ICF /MAP`): switch tables, recursion, tail
   calls, noreturn paths, SEH, TLS callback, delay import, C++ vtables + RTTI + exceptions, function pointer
@@ -2083,12 +2156,18 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     while the UI thread waits. Typing on after a finished search filters its hits; an edit rescans behind the old hits.
   - The C toggle (in the settings) searches the C of all functions instead: up to 6 threads (half the processors), each
     with its own `Decompiler` and `DecompTypeCache` (neither is shared between threads), nearest to the cursor first.
-    Only the text, its line addresses and the addresses it names are kept (1 GiB at most), per analysis. After a rename
+    Only the text, a token kind per byte (for the list's colors), its line addresses and the addresses it names are
+    kept (1 GiB at most), per analysis. After a rename
     or comment only the functions that mention it are redone; type edits redo everything.
   - Because each thread infers types on its own, a C line may differ from the one the C listing shows; going to a match
     looks for the same text near the same line, else the statement's address.
   - The decompiler callbacks' buffers are per thread now, and parameter names live in an arena as long as the
     Decompiler (they were dropped once 16 KB were used).
+- 2026-12-02 — Listings open as C by default (`ListingC` in the settings): what the user last picked with the toolbar or
+  Ctrl+F5, for every listing opened after. Switches the find bar makes to show a match don't count.
+- 2026-12-02 — Imports in C read as in the listing: C++ ones demangled (`CMiniDumpComment::AppendComment(a3, ...)`, was
+  the mangled `?AppendComment@...`), and `mov reg, [__imp_X]` ... `call reg` in one block is a call of X (name and
+  prototype; compilers keep an import called twice in a register).
 - 2026-12-02 — Hover previews follow C mode (`clisting_preview`): while the hovered listing (for other panels: the
   active one) is in C mode, a target inside a function shows its C, from the signature or around the statement, taken
   from the C document's texts. A missing one goes to the front of the worker's queue ("decompiling..." until then).
@@ -2601,6 +2680,32 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     are thread-safe (no workspace hooks) and the image has no bytecode. **Jobs reuse their threads** (`thread_local`
     state outlives a job; every started job must be waited for). Analysis: cfg gather / split / reorder on jobs,
     one merge sort for xrefs, incremental switch refs, the final table copy on jobs.
+- 2026-12-02 — Parallel tests are processes, not threads: tests share counters, environment variables and the fuzz
+  watchdog, and a crash then costs one test instead of the run. No ctest: the runner already filters and reports.
+- 2026-12-02 — Program main is found from the shape of the CRT's call to it (arguments + result kept for exit), not
+  from signatures of the startup code. Signatures miss newer CRT builds (deadlock.exe's `__scrt_common_main_seh` has
+  no match), and the call shape has been the same since VS2015. The result goes into `Func.name` like a signature
+  name, so it reaches the listing, Go to, the decompiler prototype and the cache without a new table. It never
+  replaces a symbol, PDB or signature name.
+- 2026-12-02 — Decompiler role names: flag words are `fl<n>` with their own counter (not `v<n>` renamed after the
+  fact), chosen from PIR uses before naming; a `DecompFold` bit (`names`) so `--no-fold` output is unchanged; only
+  automatic register / bytecode names change (stack slots keep `var_<off>`, which carries the frame offset).
+- 2026-12-02 — API hashing beyond FNV-1a (§6.5 "Run-time imports", `analysis/apihash.*`), from the libraries'
+  sources (lazy_importer, Metasploit block_api + rex-text, ReflectiveLoader, SysWhispers 1-3, Hell's / Halo's /
+  Tartarus / RecycledGate, FreshyCalls, inline_syscall, BananaPhone, obfusheader.h, donut) and OALabs HashDB's
+  algorithm files:
+  - A catalog of rows with hints instead of one hard-coded hash: real code compiles a scheme's constants and rotate
+    counts into the hash loop, so the features of the loop choose the few rows worth hashing the dictionary with.
+    Row ids are stored in `.pgcache` records: rows are appended, never reordered.
+  - Walkers are export-directory parsers found by data flow (e_lfanew feeding the +78h / +88h read), not PEB reads:
+    system DLLs read the PEB / TEB everywhere and hash strings for their own tables. The first version (PEB reads,
+    any hash loop) took 84 s on kernelbase; gated on walkers it adds ~2 ms (§14).
+  - Seeds and XOR keys are scoped to their hash function (union-find groups) and to the rows that function hints;
+    seed and key together are not searched. obfusheader 2.0's salt depends only on the `__TIME__` digit sum: all 39
+    are tried when one of their multipliers appears.
+  - Not done (PLAN.md): data-only hashes (donut's Maru-hashed instance), SysWhispers 1's per-build SSN tables,
+    plain-string PEB walkers (peb_lookup, FreshyCalls, BananaPhone), naming Hell's Gate's `HellDescent` calls, and
+    algorithms outside the catalog (the emulator could run a walker against a fake PEB holding the real DLLs).
 
 ## 13. Open questions
 
@@ -2634,6 +2739,35 @@ With `PG_NO_JOBS=1` (one thread): export-pseudo-c 29.7 s (1.32x from the single-
 (2.6x). Peak working set of the bench run 0.4 → 1.1 GiB (parallel decompile). Baseline profile of export-pseudo-c
 (where the time went): emitter 33 % (of it 13 % in nested type decompiles), `pir_optimize` 25 %, `pir_lift` 22 %
 (code loads 7 %, summaries 7 %, prototypes 5 %), idioms 9 %, SSA 6 %; 40 % of all time in nested decompiles for types.
+### API hashing (2026-12-02, release, shared machine, 3 runs each, `dynimports` pass ms: dev before / this change)
+
+| Binary | Before | After | Notes |
+|---|---|---|---|
+| kernelbase.dll | 2.5–2.9 | 4.3–4.9 | walkers found, no hash loop near them: no dictionary |
+| ntdll.dll | 0.7 | 2.5–3.1 | |
+| shell32.dll | 9.5–10.0 | 16.6–17.3 | |
+| dynimp_x64_o2 (lazy_importer only) | 44–47 | 63–69 | 3 rows (fnv1a, fnv1, inline_syscall) x 4 forms, dictionary ~45 ms |
+| hashimp_x64 / x86_o2 (9 schemes) | 0.2 | 316–344 | 29 rows hinted at once; ~10 ms per row and form set |
+
+- hashimp: every scheme cracked on both architectures, 22 records (x86 keeps Hell's Gate's 64-bit hashes in two
+  halves: the low one cracks as djb2 with the seed's low half). All 25 HashDB `TEST_1` vectors the catalog covers
+  match, including the rotate-add rows HashDB computes without masking (the alphabet never carries out).
+- The first version took 84 s on kernelbase, 150 s on ntdll: PEB reads as walkers and every hash loop as a hash
+  function gave ~2 000 seeds x every row. Export-directory walkers by data flow and the two-call gate bring it to the
+  table above.
+
+### Program main (2026-12-02, release)
+
+- Fixtures, without debug info: all 81 PE fixtures whose map has a main are found with the right name and kind, 0
+  wrong. That covers the 13 `entrymain_*` variants (WinMain / wWinMain / wmain × /MT / /MD × x64 / x86, plus /Od).
+  The dynamic ELF fixtures (x64, x86 PIE, IBT, and their stripped copies) also give the right main.
+- deadlock.exe: `sub_1400046C0` → `WinMain` (no signature names `__scrt_common_main_seh`; narrow, from the
+  command-line helper's byte reads). cs2.exe and steam.exe → `WinMain`. The Unity players (RustClient, PEAK) →
+  `wWinMain`.
+- System32: notepad and taskmgr → `wWinMain`; calc → `WinMain`; cmd, sort and findstr → `main`; whoami, ping,
+  ipconfig and tasklist → `wmain` (x64 and SysWOW64; msvcrt's `__wgetmainargs` through the argv global).
+- Cost: a scan of a few CRT functions after the tables exist. It is not timed separately; deadlock.exe's analysis
+  total stayed in its usual range.
 
 ### Run-time imports (2026-12-01, release, shared machine, 3 runs)
 
@@ -2651,6 +2785,9 @@ With `PG_NO_JOBS=1` (one thread): export-pseudo-c 29.7 s (1.32x from the single-
 - **Find bar** (2026-12-02, release, 16 threads): formatting a listing line 1.0 µs, matching it 0.1 µs; shell32's
   32 695 functions decompiled and searched in ~15 s, 41 MB of text, 1.2 GB working set meanwhile, 250 MB after;
   deadlock.exe's 761 functions in ~1 s. Panels take 0.6–4 ms per frame while typing.
+- Pointer tables (2026-12-02): tier0.dll has SDL3 (155 functions), ole32 (8, two sites) and oleaut32 (11): 170 lookups
+  before, 356 with them. engine2's SDL start-up function reads as SDL calls; `--project` takes 2.6 s, tier0's analysis
+  included.
 - Stack slots and built paths (2026-12-02): shell32 pass 16 ms (2 of 3 runs, 23 ms once). The libraries found in 14
   System32 and 8 game DLLs, read by eye, are all real module names.
 - **deadlock.exe**: every lookup with a constant name has its library (`tier0.dll`, `mscoree.dll`) but `Source2Main`.
@@ -2744,6 +2881,9 @@ Verification:
   or ERROR stop.
 - Test suite: 888 774 checks in ~48 s release (of it the bring-up tests ~10 s, the sandbox tests ~4.4 s), 888 773 in
   ~2 min 24 s debug.
+- Parallel test runs (2026-12-02, 16 logical processors, 943 419 checks): release 60 s at `-j 1`, 13.5–17 s at the
+  default `-j 8`, 12.7 s at `-j 16` (bounded by `fuzz (quick)` and the bring-up replay); debug 54 s at `-j 8`. Peak
+  commit is almost all one process: ~8 GB release at `-j 8`, ~16 GB debug at `-j 8` and `-j 1` alike.
 
 ### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
 

@@ -70,9 +70,10 @@ foreach(f ${PG_EXTRA_CMAKE})
     include(${f})
 endforeach()
 
-# .rc files aren't dependency-scanned: rebuild when the embedded fonts change.
+# .rc files aren't dependency-scanned: rebuild when the embedded fonts or the icon change.
 set_source_files_properties(src/app/gui.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf;${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Medium.ttf")
+    "${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf;${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Medium.ttf;${CMAKE_SOURCE_DIR}/src/app/peregrine.ico")
+set_source_files_properties(src/app/app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/app/peregrine.ico")
 
 # GUI: every src/app/*.cpp except the CLI entry point.
 file(GLOB PG_GUI_SRC CONFIGURE_DEPENDS src/app/*.cpp)

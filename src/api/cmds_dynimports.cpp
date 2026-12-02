@@ -1,7 +1,8 @@
 // `dynimports` / list_dynamic_imports (analysis/dynimport.h): functions the program looks up at run time
-// (LoadLibrary / GetModuleHandle / dlopen, GetProcAddress / dlsym, FNV-1a export hashes), with `--project` where each
+// (LoadLibrary / GetModuleHandle / dlopen, GetProcAddress / dlsym, export-name hashes: analysis/apihash.h), with `--project` where each
 // one goes in the project (db/workspace.h).
 #include "api/api.h"
+#include "analysis/apihash.h"
 #include "analysis/dynimport.h"
 #include <stdio.h>
 #include <string.h>
@@ -10,7 +11,7 @@ namespace {
 
 const ArgDesc s_args[] = {
     { "filter", ARG_STRING, ARGF_POSITIONAL, "Only lookups whose library / name contains this text" },
-    { "kind", ARG_STRING, 0, "Only this kind: module, proc or hash" },
+    { "kind", ARG_STRING, 0, "Only this kind: module, proc, hash or table" },
     { "all", ARG_BOOL, 0, "Also list export-hash candidates that were not cracked" },
     { "project", ARG_BOOL, 0, "Resolve each lookup to the export of a program in the project (implicit: the libraries "
                               "next to the binary)" },
@@ -63,9 +64,18 @@ bool cmd_dynimports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         if (d.name) out_json_str(o, "name", d.name);
         if (d.lib) out_json_str(o, "library", d.lib);
         if (d.flags & DIF_ORDINAL) out_json_u64(o, "ordinal", d.ordinal);
+        char scheme[128] = "";
         if (d.kind == DI_HASH) {
             out_json_u64(o, "hash", d.hash);
-            if (d.basis) out_json_u64(o, "basis", d.basis);
+            ApiHashScheme s;
+            dynimport_scheme(d, &s);
+            if (s.algo) {
+                apihash_scheme_text(&s, scheme, sizeof(scheme));
+                out_json_str(o, "scheme", scheme);
+                out_json_str(o, "algorithm", apihash_algo_name(s.algo));
+                out_json_u64(o, "seed", s.seed);
+                if (s.key) out_json_u64(o, "key", s.key);
+            }
         }
         out_text(o, "  ");
         write_addr(ctx, o, "slot", d.slot);
@@ -75,7 +85,9 @@ bool cmd_dynimports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         char fb[256];
         out_str(o, "function", d.func != NONE ? an_func_name(a, d.func, fb, sizeof(fb)) : "");
         if (d.flags & DIF_WRAPPER) out_text(o, "  (wrapper)");
-        if (d.flags & DIF_NOCASE) out_text(o, "  (case-insensitive)");
+        if (scheme[0] && dynimport_cracked(d)) out_text(o, "  (%s)", scheme);
+        if (d.flags & DIF_SYSCALL) out_text(o, "  (syscall)");
+        out_bool(o, "syscall", (d.flags & DIF_SYSCALL) != 0);
         out_bool(o, "wrapper", (d.flags & DIF_WRAPPER) != 0);
         if (link) {
             const Program* tp = ws_program(ws, link->to);
@@ -88,7 +100,7 @@ bool cmd_dynimports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             out_hex(o, "address", tp ? program_va(tp, link->target) : link->target);
             out_text(o, "  ");
             out_str(o, "export", n ? n : "?");
-        } else if (ws && d.kind != DI_MODULE) {
+        } else if (ws && d.kind != DI_MODULE && d.kind != DI_TABLE) {
             out_text(o, "\n      -> (not in the project)");
         }
         out_text(o, "\n");
@@ -105,7 +117,8 @@ bool cmd_dynimports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
 
 const CmdDesc s_dynimports = { "list_dynamic_imports", "dynimports",
                                "Run-time imports: LoadLibrary / GetModuleHandle / dlopen libraries, GetProcAddress / dlsym "
-                               "names, FNV-1a export hashes (lazy_importer); --project resolves them across programs",
+                               "names, export-name hashes (lazy_importer, Metasploit, SysWhispers, HashDB schemes); --project resolves "
+                               "them across programs",
                                CG_LISTS, CMD_ARGS(s_args), CMD_PAGED, cmd_dynimports };
 CMD_REGISTER(s_dynimports);
 

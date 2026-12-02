@@ -412,8 +412,10 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
     }
     tmp.xname = db->xname;
     tmp.xproto = db->xproto;
+    tmp.xtable = db->xtable;
     tmp.xuser = db->xuser;
     tmp.xprog = db->xprog;
+    tmp.xcount = db->xcount;
     tmp.cache_an = db->cache_an;
     memcpy(tmp.types_key, have_hash ? want_types_key : db->types_key, 32);     // stays bound to the same program
     db_free(db);

@@ -208,20 +208,69 @@ WIN_SYSCALL(NtAlpcConnectPortEx) {
     return WIN_STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-// NtRequestWaitReplyPort(PortHandle, RequestMessage, ReplyMessage): a CSR_API_MESSAGE (PORT_MESSAGE 0x28, CaptureBuffer,
-// ApiNumber @0x30, ReturnValue @0x34, data @0x40). Answered with STATUS_SUCCESS and the request's data.
-WIN_SYSCALL(NtRequestWaitReplyPort) {
+namespace {
+
+// A CSR_API_MESSAGE (PORT_MESSAGE 0x28, CaptureBuffer, ApiNumber @0x30, ReturnValue @0x34, data @0x40) at `req`,
+// answered with STATUS_SUCCESS and the request's data at `reply` (*reply_cap bytes there when given).
+u32 csr_answer(WinSyscall* sc, u64 req, u64 reply, u64 reply_cap) {
     WinProcess* p = sc->proc;
-    if (!is_port(sc, win_sys_arg(sc, 0))) return WIN_STATUS_INVALID_HANDLE;
     u8 msg[0x400];
     u16 total;
-    if (!win_read(p, win_sys_arg(sc, 1) + 2, &total, 2)) return WIN_STATUS_ACCESS_VIOLATION;
+    if (!win_read(p, req + 2, &total, 2)) return WIN_STATUS_ACCESS_VIOLATION;
     if (total < 0x38 || total > sizeof(msg)) return WIN_STATUS_INVALID_PARAMETER;
-    if (!win_read(p, win_sys_arg(sc, 1), msg, total)) return WIN_STATUS_ACCESS_VIOLATION;
+    if (!win_read(p, req, msg, total)) return WIN_STATUS_ACCESS_VIOLATION;
+    if (reply_cap && reply_cap < total) return WIN_STATUS_BUFFER_TOO_SMALL;
     u32 api;
     memcpy(&api, msg + 0x30, 4);
-    win_sys_note(p, "CSR call 0x%08X answered with success", api);
-    const u32 ok = WIN_STATUS_SUCCESS;
-    memcpy(msg + 0x34, &ok, 4);
-    return win_write(p, win_sys_arg(sc, 2), msg, total) ? WIN_STATUS_SUCCESS : WIN_STATUS_ACCESS_VIOLATION;
+    u32 result = WIN_STATUS_SUCCESS;
+    if (api == 0 && total >= 0x58) {
+        // CsrpClientConnect: CSR_CLIENT_CONNECT { ServerId @0x40, ConnectionInfo @0x48 (in the port memory, same
+        // address on both sides here), ConnectionInfoSize @0x50 }; user32 connects to server DLL 3 (winsrv)
+        u32 server, size;
+        u64 info;
+        memcpy(&server, msg + 0x40, 4);
+        memcpy(&info, msg + 0x48, 8);
+        memcpy(&size, msg + 0x50, 4);
+        if (server == 3) result = win_user_connect(sc, info, size);
+        else win_sys_note(p, "CSR connect to server DLL %u answered with success", server);
+    } else {
+        win_sys_note(p, "CSR call 0x%08X answered with success", api);
+    }
+    memcpy(msg + 0x34, &result, 4);
+    const u16 reply_type = 2;   // LPC_REPLY
+    memcpy(msg + 4, &reply_type, 2);
+    return win_write(p, reply, msg, total) ? WIN_STATUS_SUCCESS : WIN_STATUS_ACCESS_VIOLATION;
+}
+
+}  // namespace
+
+// NtRequestWaitReplyPort(PortHandle, RequestMessage, ReplyMessage).
+WIN_SYSCALL(NtRequestWaitReplyPort) {
+    if (!is_port(sc, win_sys_arg(sc, 0))) return WIN_STATUS_INVALID_HANDLE;
+    return csr_answer(sc, win_sys_arg(sc, 1), win_sys_arg(sc, 2), 0);
+}
+
+// NtAlpcSendWaitReceivePort(PortHandle, Flags, SendMessage, SendAttributes, ReceiveMessage, *BufferLength,
+// ReceiveAttributes, Timeout): ntdll 26100's CsrClientCallServer sends its CSR_API_MESSAGEs this way (flags 0x20000 =
+// ALPC_MSGFLG_SYNC_REQUEST, user32's CsrClientConnectToServer for server DLL 3). Only the CSR port exists: a
+// synchronous request is answered like NtRequestWaitReplyPort; a send without receive buffer succeeds.
+WIN_SYSCALL(NtAlpcSendWaitReceivePort) {
+    WinProcess* p = sc->proc;
+    if (!is_port(sc, win_sys_arg(sc, 0))) return WIN_STATUS_INVALID_HANDLE;
+    const u64 send = win_sys_arg(sc, 2), recv = win_sys_arg(sc, 4), len_ptr = win_sys_arg(sc, 5);
+    if (!send) {
+        win_sys_note(p, "ALPC receive on the CSR port (nothing is ever sent)");
+        return WIN_STATUS_NOT_SUPPORTED;
+    }
+    if (!recv) return csr_answer(sc, send, send, 0) == WIN_STATUS_SUCCESS ? WIN_STATUS_SUCCESS : WIN_STATUS_ACCESS_VIOLATION;
+    u64 cap = 0;
+    if (len_ptr && !win_read(p, len_ptr, &cap, 8)) return WIN_STATUS_ACCESS_VIOLATION;
+    const u32 st = csr_answer(sc, send, recv, len_ptr ? (cap ? cap : 1) : 0);
+    if (st == WIN_STATUS_SUCCESS && len_ptr) {
+        u16 total = 0;
+        win_read(p, recv + 2, &total, 2);
+        const u64 n = total;
+        if (!win_write(p, len_ptr, &n, 8)) return WIN_STATUS_ACCESS_VIOLATION;
+    }
+    return st;
 }

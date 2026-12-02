@@ -188,6 +188,7 @@ struct WinSys {
     // Notes on things the guest asked for that are not implemented (unknown info classes ...), de-duplicated.
     Vec<char> notes;
     u32 note_count;
+    u64 user_shared;                // win32k's read-only shared view for user32 (sys_user.cpp), 0 = not yet
 };
 
 bool win_sys_init(WinProcess* p, const WinSysConfig* cfg);       // cfg may be null (defaults)
@@ -245,6 +246,9 @@ bool win_sys_is_self(WinProcess* p, u64 process_handle);
 // NtOpenSection of \Sessions\<n>\Windows\SharedSection: creates the read-only shared section (static server data
 // for basesrv). Returns NTSTATUS, or WIN_STATUS_OBJECT_NAME_NOT_FOUND for other names.
 u32 win_sys_csr_open_section(WinSyscall* sc, const WinObjAttr* oa, u32 access, u64 out_handle);
+// user32's CsrClientConnectToServer(server DLL 3): fills the USERCONNECT at `info` (`size` bytes, guest memory) with
+// the SHAREDINFO of a minimal win32k (sys_user.cpp). Returns an NTSTATUS.
+u32 win_user_connect(WinSyscall* sc, u64 info, u32 size);
 
 // ---- sections (sys_section.cpp) ----
 WinSysSection* win_sys_section(WinProcess* p, u64 handle, u32* index);  // section of a section handle

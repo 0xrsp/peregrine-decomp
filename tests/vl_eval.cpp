@@ -1589,6 +1589,15 @@ bool lval(VeCtx* X, u32 n, VeLval* out) {
             if (stopped(X)) return false;
             VeVal iv = eval(X, e.b);
             if (stopped(X)) return false;
+            if (av.k == VK_ADDR && av.uns == VA_ELEM) {          // .NET: p[i] of a pointer into an array
+                VeObj* a = &X->heap.data[(u32)(av.i >> 32)];
+                const i64 i = (i64)(u32)av.i + (iv.k == VK_INT ? iv.i : (i64)fval(iv));
+                if (i < 0 || i >= (i64)a->items.count) { throw_new(X, "ArrayIndexOutOfBoundsException"); return false; }
+                out->kind = 1;
+                out->arr = (u32)(av.i >> 32);
+                out->index = (u32)i;
+                return true;
+            }
             if (av.k == VK_INT) {                                // C array / pointer indexing (wasm)
                 const u32 et = av.ptr ? av.ptr : type_int(X, 8, true);
                 const u32 es = type_size(X, et) ? type_size(X, et) : 1;
@@ -1650,6 +1659,23 @@ VeVal arith(VeCtx* X, u8 op, VeVal a, VeVal b) {
     }
     if (a.k == VK_ADDR || b.k == VK_ADDR) {
         if (op == OP_EQ || op == OP_NE) { const bool eq = a.k == b.k && a.i == b.i; return vint(op == OP_EQ ? eq : !eq, 32); }
+        // .NET: a pointer into an array (fixed, &a[0]) moves by elements
+        if (a.k == VK_ADDR && a.uns == VA_ELEM && b.k == VK_INT && (op == OP_ADD || op == OP_SUB)) {
+            VeVal r = a;
+            r.i = (a.i & ~0xFFFFFFFFll) | (u32)((u32)a.i + (u32)(op == OP_ADD ? b.i : -b.i));
+            return r;
+        }
+        if (a.k == VK_ADDR && b.k == VK_ADDR && a.uns == VA_ELEM && b.uns == VA_ELEM && (a.i >> 32) == (b.i >> 32)) {
+            const i64 d = (i64)(u32)a.i - (i64)(u32)b.i;
+            switch (op) {
+                case OP_SUB: return vint(d, 64);
+                case OP_LT: return vint(d < 0, 32);
+                case OP_LE: return vint(d <= 0, 32);
+                case OP_GT: return vint(d > 0, 32);
+                case OP_GE: return vint(d >= 0, 32);
+                default: break;
+            }
+        }
         abortf(X, "arithmetic on a reference address");
         return {};
     }
@@ -3765,6 +3791,7 @@ VeFlow run_handlers(VeCtx* X, u32 tryn, VeFlow f) {
             if (!match) continue;
             const VeVal ex = X->exc;
             if (hn.num != NONE) X->cells.data[X->fr->cells + (u32)hn.num] = ex;
+            else if (const u32 exv = local_find(X->fr->fn, "ex"); exv != NONE) X->cells.data[X->fr->cells + exv] = ex;   // `ex` in a filter
             if (hn.kind == N_CATCH && hn.op == 1) {                            // filter code in the body: __endfilter(0) rejects
                 if (X->ncaught < 32) X->caught[X->ncaught++] = ex;
                 X->exc = {};

@@ -73,7 +73,7 @@ static bool import_symbols(Session* s, const wchar_t* path) {
 
 bool export_ui_save(u8 kind, const wchar_t* path) {
     Session* s = ui_ses();
-    if (!s || !s->an) { ui_status("Wait for the analysis to finish."); return false; }
+    if (!s || !s->an || session_is_preview(s)) { ui_status("Wait for the analysis to finish."); return false; }
     if (kind == FD_IMPORT_SYMBOLS) return import_symbols(s, path);
     char err[300] = {}, warn[300] = {};
     bool ok = false;

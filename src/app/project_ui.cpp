@@ -72,7 +72,7 @@ void project_ui_sync() {
     const u32 n = ws_count(&s_pj.ws) < PROJ_MAX_PROGS ? ws_count(&s_pj.ws) : PROJ_MAX_PROGS;
     for (u32 id = 0; id < n; ++id) {
         Session* s = session_of_program(id);
-        const u32 gen = s && s->an ? s->generation + 1 : 0;
+        const u32 gen = s && s->an && !session_is_preview(s) ? s->generation + 1 : 0;
         if (gen) s->db.xcount = n;              // a program joined: decompiled C may get names from it
         if (gen == s_pj.attached_gen[id]) continue;
         if (s_pj.attached_gen[id]) ws_detach(&s_pj.ws, id);     // a new generation: rebuild links against it
@@ -163,7 +163,7 @@ void project_ui_from_current() {
     s_pj.implicit = true;
     const u32 id = ws_add(&s_pj.ws, s->prog.path, s->member[0] ? s->member : nullptr);
     u32 deps = id != WS_NONE ? ws_add_dependencies(&s_pj.ws, id, 64) : 0;
-    if (id != WS_NONE && s->an) {       // libraries it LoadLibrary's: needs its analysis lent first
+    if (id != WS_NONE && s->an && !session_is_preview(s)) {       // libraries it LoadLibrary's: needs its analysis lent first
         ws_attach(&s_pj.ws, id, &s->prog, s->an, &s->db);
         ws_install_hooks(&s_pj.ws, id, &s->db);
         s_pj.attached_gen[id] = s->generation + 1;

@@ -179,14 +179,26 @@ struct Analysis {
     bool from_cache;
 };
 
-enum AnalysisPhase : u32 { AP_IDLE, AP_DISCOVER, AP_CFG, AP_XREFS, AP_STRINGS, AP_DONE, AP_COUNT };
+enum AnalysisPhase : u32 { AP_IDLE, AP_DISCOVER, AP_CFG, AP_XREFS, AP_STRINGS, AP_LATE, AP_DONE, AP_COUNT };
 const char* analysis_phase_name(u32 phase);
+
+enum AnalysisPreviewStage : u32 {
+    APV_NONE = 0,
+    APV_ROUND1 = 1,                   // after discovery round 1 (insns, CFG, funcs, switches, RTTI, sigs)
+    APV_CORE = 2,                     // after core tables finalized (adds xrefs, strings, EH, frames), before late passes
+};
+// Called on the analysis thread with a self-contained partial Analysis (`preview`) during a long run. The callee
+// takes ownership of `preview` (must call analysis_free when done).
+typedef void (*AnalysisPreviewFn)(void* user, Analysis* preview, u32 stage);
 
 struct AnalysisProgress {             // written by the analysis thread, read by the UI
     std::atomic<u32> phase;
     std::atomic<u32> round;
     std::atomic<u32> insns;           // instructions decoded so far in this round
     std::atomic<bool> cancel;         // set by the UI to stop early
+    AnalysisPreviewFn on_preview;     // optional: publish partial previews while analysis continues
+    void* preview_user;
+    f64 preview_after_s;              // min wall time before emitting a preview (0 = always when on_preview is set)
 };
 
 // User edits that steer re-analysis (built from the database user tables, db_analysis_options).

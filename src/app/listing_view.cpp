@@ -348,6 +348,11 @@ void listing_view_draw(u32 inst) {
         char keys[48], tip[96];
         snprintf(tip, sizeof(tip), "Disassembly or decompiled C (%s)", cmd_keys(CMD_LISTING_C, keys, sizeof(keys)));
         theme_help(tip);
+        if (session_is_preview(s)) {
+            ImGui::SameLine(0.0f, ImGui::GetFontSize());
+            const char* note = s->gen->preview_stage == APV_ROUND1 ? "round 1, xrefs/strings pending" : "finishing late passes";
+            ImGui::TextColored(g_pal.primary, "Preview (%s — %s...)", note, session_phase(s));
+        }
     }
     if (nv->c_mode) {
         clisting_view_draw(nv, inst);

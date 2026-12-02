@@ -203,6 +203,7 @@ struct BuTool {
     u32 exit_code;
     const char* out_prefix;     // stdout starts with this (after leading CR / LF)
     const char* out_contains;   // and contains this (null = no check)
+    const char* note;           // a system call note that starts with this (null = no check)
 };
 
 const BuTool s_tools[] = {
@@ -212,6 +213,8 @@ const BuTool s_tools[] = {
     { L"reg.exe", L"query HKLM\\Software\\Microsoft\\Windows\\CurrentVersion /v ProgramFilesDir", nullptr, 0,
       "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion", "C:\\Program Files" },
     { L"tar.exe", L"--version", nullptr, 0, "bsdtar ", nullptr },
+    // GUI path: the usage message box is stubbed (default button), its text lands in the notes
+    { L"regsvr32.exe", L"/?", nullptr, 1, "", nullptr, "MessageBox \"RegSvr32\": " },
 };
 
 void run_tool(const BuTool& t, const wchar_t* sysdir, EmuCodeHookFn hook = nullptr, void* hook_user = nullptr) {
@@ -250,13 +253,18 @@ void run_tool(const BuTool& t, const wchar_t* sysdir, EmuCodeHookFn hook = nullp
         u32 skip = 0;
         while (skip < n && (out[skip] == '\r' || out[skip] == '\n')) ++skip;
         const u32 pl = (u32)strlen(t.out_prefix);
-        CHECKF(n - skip >= pl && !memcmp(out + skip, t.out_prefix, pl), "%ls: stdout %u bytes: %.*s", t.exe, n,
+        CHECKF(!pl || (out && n - skip >= pl && !memcmp(out + skip, t.out_prefix, pl)), "%ls: stdout %u bytes: %.*s", t.exe, n,
                (int)(n < 300 ? n : 300), out ? (const char*)out : "");
         if (t.out_contains) {
             bool found = false;
             const u32 cl = (u32)strlen(t.out_contains);
             for (u32 i = 0; i + cl <= n && !found; ++i) found = !memcmp(out + i, t.out_contains, cl);
             CHECKF(found, "%ls: '%s' not in stdout", t.exe, t.out_contains);
+        }
+        if (t.note) {
+            bool found = false;
+            for (u32 i = 0; !found && win_sys_note_at(&p, i); ++i) found = !strncmp(win_sys_note_at(&p, i), t.note, strlen(t.note));
+            CHECKF(found, "%ls: no note '%s'", t.exe, t.note);
         }
         if (g_verbose)
             printf("  %-12ls %8.2f M instructions  %7.1f ms\n", t.exe, (double)e.icount / 1e6, now_ms() - t0);

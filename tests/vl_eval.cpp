@@ -3071,6 +3071,8 @@ VeVal accessor(VeCtx* X, VeVal recv, const char* owner, const char* prefix, cons
     return invoke(X, c, target, recv.k == VK_VOID, false);
 }
 
+bool instance_of(VeCtx* X, VeVal v, u32 t);
+
 VeVal do_call(VeCtx* X, u32 n) {
     const VeNode e = N(X, n);
     const VeFunc* fn = X->fr->fn;
@@ -3099,6 +3101,40 @@ VeVal do_call(VeCtx* X, u32 n) {
             dims[nd++] = d.i;
         }
         return vref(multi_array(X, t, dims, nd));
+    }
+    // JVM pattern switches (SwitchBootstraps): __type_switch / __enum_switch(obj, restart, labels...) is the index of
+    // the first label from `restart` on that matches (a type: instanceof; a string: equal, or an enum constant's
+    // name; an integer: an equal box), -1 for null, the label count when none does
+    if ((!strcmp(c.name, "__type_switch") || !strcmp(c.name, "__enum_switch")) && e.first != NONE && N(X, e.first).next != NONE) {
+        const VeVal o = eval(X, e.first);
+        CHK(X);
+        const VeVal restart = eval(X, N(X, e.first).next);
+        CHK(X);
+        VeObj* ob = obj(X, o);
+        if (!ob) return vint(-1, 32);
+        i64 idx = 0;
+        for (u32 a = N(X, N(X, e.first).next).next; a != NONE; a = N(X, a).next, ++idx) {
+            if (idx < restart.i) continue;
+            const VeNode ln = N(X, a);
+            bool hit = false;
+            if (ln.kind == E_TYPE) hit = instance_of(X, o, ln.type);
+            else if (ln.kind == E_STR) {
+                VeObj* s = obj(X, vref(str_literal(X, (Rva)ln.num)));
+                ob = obj(X, o);
+                const VeObj* name = ob;
+                if (ob && ob->kind == OB_OBJ) {                  // an enum constant: its name
+                    const u32 cell = field_cell(X, &ob->fields, "$name", false);
+                    name = cell != NONE ? obj(X, X->cells.data[cell]) : nullptr;
+                }
+                hit = s && name && (name->kind == OB_STR) && name->str.count == s->str.count &&
+                      !memcmp(name->str.data, s->str.data, s->str.count * 2);
+            } else if (ln.kind == E_NUM) {
+                ob = obj(X, o);
+                hit = ob && ob->kind == OB_BOX && ob->items.count && ob->items.data[0].k == VK_INT && ob->items.data[0].i == ln.num;
+            }
+            if (hit) return vint(idx, 32);
+        }
+        return vint(idx, 32);
     }
     // JVM: __alloc(T) (an object whose constructor call follows as obj.init(...)), __class(T)
     if ((!strcmp(c.name, "__alloc") || !strcmp(c.name, "__class")) && e.first != NONE && N(X, e.first).kind == E_TYPE) {

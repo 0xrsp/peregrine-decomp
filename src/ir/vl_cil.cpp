@@ -123,10 +123,25 @@ bool skip_type(const u8** p, const u8* end, u32 depth) {
     }
 }
 
+// Type argument n of the instance being lifted / named (set_inst), null when unknown; *end = its blob's end.
+const u8* inst_arg(bool method, u32 n, const u8** end);
+void inst_suspend(bool on);
+
 // Stack kind of the type at p (not advanced).
 u8 type_kind(const CL* L, const u8* p, const u8* end) {
     for (u32 guard = 0; p < end && guard < 8; ++guard) {
         switch (*p) {
+            case 0x13: case 0x1E: {                    // !N / !!N: the instance's type argument (List<int>::get_Item: int)
+                const u8* q = p + 1;
+                u32 n;
+                const u8* aend = nullptr;
+                const u8* a = cli_uncompress(&q, end, &n) ? inst_arg(*p == 0x1E, n, &aend) : nullptr;
+                if (!a) return CKREF;
+                inst_suspend(true);                     // the argument is in the caller's context
+                const u8 k = type_kind(L, a, aend);
+                inst_suspend(false);
+                return k;
+            }
             case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: return CK4;
             case 0x0A: case 0x0B: return CK8;
             case 0x0C: return CKR4;
@@ -216,6 +231,18 @@ struct GenInst {
     u32 mn;
 };
 thread_local GenInst t_inst;
+thread_local GenInst t_inst_saved;
+
+const u8* inst_arg(bool method, u32 n, const u8** end) {
+    if (method ? n >= t_inst.mn : n >= t_inst.tn) return nullptr;
+    *end = method ? t_inst.mend : t_inst.tend;
+    return method ? t_inst.margs[n] : t_inst.targs[n];
+}
+
+void inst_suspend(bool on) {
+    if (on) { t_inst_saved = t_inst; t_inst = {}; }
+    else t_inst = t_inst_saved;
+}
 
 bool skip_type(const u8** p, const u8* end, u32 depth);
 
@@ -579,6 +606,8 @@ bool is_virtual_target(const CL* L, u32 tok) {
 void lift_call(CL* L, u16 op, u32 tok) {
     CliMethodSig s;
     if (!method_sig(L->m, tok, &s)) { pir_warn(L->f, "bad method signature %08X", tok); L->ok = false; return; }
+    set_inst(L->m, tok);                                // kinds of !N / !!N from the instance's type arguments
+    struct ClearInst { ~ClearInst() { t_inst = {}; } } clear_inst;
     const bool hasthis = (s.conv & CLI_CC_HASTHIS) && !(s.conv & CLI_CC_EXPLICITTHIS);
     const u32 np = s.param_count < 60 ? s.param_count : 60;
     u32 args[64];
@@ -641,7 +670,9 @@ void lift_field(CL* L, u16 op, u32 tok) {
     const u8* p;
     const u8* end;
     u8 k = CK4;
+    set_inst(L->m, tok);                                // a field of a generic instance: its type argument's kind
     if (field_sig(L->m, tok, &p, &end)) k = type_kind(L, p, end);
+    t_inst = {};
     const bool st = op == 0x7E || op == 0x7F || op == 0x80;
     const bool addr = op == 0x7C || op == 0x7F;
     PirFunc* f = L->f;

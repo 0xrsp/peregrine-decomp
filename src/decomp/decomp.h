@@ -95,6 +95,8 @@ struct DecompOptions {
     DecompInlineFn inline_choice;   // user records (inline this call / always inline this function), null = none
     DecompFieldFn field;            // members of typed struct pointers (`p->fields.hp`), called with `user`; null = none
     u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
+    bool frozen;                    // nothing behind the callbacks changes while the decompiler lives: prototype
+                                    // answers are kept from one function to the next
 };
 
 // Option text (CLI / MCP / settings): "--decls top|scope", "--inline none|auto|small", fold names
@@ -237,5 +239,7 @@ const char* decomp_inferred_ret(Decompiler* d, u32 func);
 void decomp_types_record(Decompiler* d, u32 func, u32 nparams, const char* const* ptypes, const char* rtype);
 void decomp_types_record_arg(Decompiler* d, u32 callee, u32 k, const char* type);
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out);
+// The same without the copy: null when nothing is known, else valid until the root decompiler's next function.
+const DecompProto* decomp_proto_ref(Decompiler* d, Rva target);
 // Debug-info variables of `func` through DecompOptions.vars (or the PDB): parameter names and stack-slot names.
 u32 decomp_debug_vars(Decompiler* d, Rva func, DebugVar* out, u32 cap);

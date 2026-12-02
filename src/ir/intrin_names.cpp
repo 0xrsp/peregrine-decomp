@@ -141,7 +141,7 @@ static const InName s_names[] = {
 static u32 vec_width(const DInsn* d) {
     u32 w = 0;
     for (u32 i = 0; i < d->in.operand_count_visible; ++i) {
-        const ZydisDecodedOperand& o = d->op[i];
+        const XOp& o = d->op[i];
         if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
         const ZydisRegisterClass c = ZydisRegisterGetClass(o.reg.value);
         if (c == ZYDIS_REGCLASS_XMM || c == ZYDIS_REGCLASS_YMM || c == ZYDIS_REGCLASS_ZMM) w = o.size / 8 > w ? o.size / 8 : w;

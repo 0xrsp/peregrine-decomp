@@ -12,6 +12,7 @@ struct SlotKey {
     i32 off;
     u32 size;
     u32 loc;
+    bool read;                      // an op reads the slot (rd_stack)
 };
 
 struct PendingStub {
@@ -32,6 +33,7 @@ struct Lift {
     u32 mem;                        // V_LOC value of memory
     u32 flags;                      // V_LOC value of the flags
     Vec<SlotKey> slots;             // provisional stack slots (off, size)
+    Vec<u32> slot_ops;              // the COPY ops reading / writing them, in op order (group_slots rewrites them)
     i32 written[32];                // stack offsets written since the last call in this block
     u8 wsize[32];                   // their store sizes
     bool wpush[32];                 // written by a push
@@ -123,11 +125,33 @@ static u32 x87_reg(Lift* L, int i) { return (u32)(PR_ST0 + ((L->t.ftop + i) & 7)
 
 static u32 undef(Lift* L, u32 size) { return tmp(L, P_UNDEF, (u8)size, 0); }
 
+namespace {
+struct RegTable {
+    u8 cls[ZYDIS_REGISTER_MAX_VALUE + 1];
+    i8 id[ZYDIS_REGISTER_MAX_VALUE + 1];
+    u16 width[2][ZYDIS_REGISTER_MAX_VALUE + 1];     // bits, [0] = 32-bit mode, [1] = 64-bit
+};
+}  // namespace
+
+static RegTable make_reg_table() {
+    RegTable t;
+    for (u32 r = 0; r <= ZYDIS_REGISTER_MAX_VALUE; ++r) {
+        t.cls[r] = (u8)ZydisRegisterGetClass((ZydisRegister)r);
+        t.id[r] = (i8)ZydisRegisterGetId((ZydisRegister)r);
+        t.width[0][r] = (u16)ZydisRegisterGetWidth(ZYDIS_MACHINE_MODE_LEGACY_32, (ZydisRegister)r);
+        t.width[1][r] = (u16)ZydisRegisterGetWidth(ZYDIS_MACHINE_MODE_LONG_64, (ZydisRegister)r);
+    }
+    return t;
+}
+
+static const RegTable s_regs = make_reg_table();      // before main: Zydis' register tables are constant data
+
 // Register number and width of a non-GPR register (vector / x87 / mmx / mask / segment), PR_NONE if not tracked.
 static u16 other_reg(Lift* L, ZydisRegister r, u32* size) {
-    const ZydisRegisterClass cls = ZydisRegisterGetClass(r);
-    const int id = ZydisRegisterGetId(r);
-    *size = ZydisRegisterGetWidth(L->x64 ? ZYDIS_MACHINE_MODE_LONG_64 : ZYDIS_MACHINE_MODE_LEGACY_32, r) / 8;
+    if ((u32)r > ZYDIS_REGISTER_MAX_VALUE) { *size = 0; return PR_NONE; }
+    const ZydisRegisterClass cls = (ZydisRegisterClass)s_regs.cls[r];
+    const int id = s_regs.id[r];
+    *size = s_regs.width[L->x64][r] / 8u;
     switch (cls) {
         case ZYDIS_REGCLASS_XMM: case ZYDIS_REGCLASS_YMM: case ZYDIS_REGCLASS_ZMM:
             return id >= 0 && id < 32 ? (u16)(PR_VEC0 + id) : PR_NONE;
@@ -203,26 +227,31 @@ static void wr_reg(Lift* L, ZydisRegister r, u32 v) {
 
 // ---- stack slots ----
 
-static u32 slot_loc(Lift* L, i32 off, u32 size) {
+static SlotKey* slot_of(Lift* L, i32 off, u32 size) {
     for (u32 i = L->slots.count; i-- > 0;)
-        if (L->slots.data[i].off == off && L->slots.data[i].size == size) return L->slots.data[i].loc;
+        if (L->slots.data[i].off == off && L->slots.data[i].size == size) return &L->slots.data[i];
     const u32 loc = pir_loc(L->f, LS_STACK, 0, size, off);
-    vec_push(&L->slots, SlotKey{ off, size, loc });
-    return loc;
+    return vec_push(&L->slots, SlotKey{ off, size, loc, false }) ? &L->slots.data[L->slots.count - 1] : nullptr;
 }
 
 static bool slot_ok(i64 off, u32 size) { return off > -0x1000000 && off < 0x1000000 && size && size <= 64; }
 
 static u32 rd_stack(Lift* L, i64 off, u32 size) {
     if (!slot_ok(off, size)) return tmp(L, P_LOAD, (u8)size, 2, stack_const(L, off), L->mem);
-    const u32 loc = slot_loc(L, (i32)off, size);
-    return tmp(L, P_COPY, (u8)size, 1, L->f->locs.data[loc].val);
+    SlotKey* k = slot_of(L, (i32)off, size);
+    if (!k) return undef(L, size);
+    k->read = true;
+    const u32 v = tmp(L, P_COPY, (u8)size, 1, L->f->locs.data[k->loc].val);
+    if (v != NONE && L->f->vals.data[v].def != NONE) vec_push(&L->slot_ops, L->f->vals.data[v].def);
+    return v;
 }
 
 static void wr_stack(Lift* L, i64 off, u32 size, u32 v) {
     if (!slot_ok(off, size)) { emit(L, P_STORE, (u8)size, L->mem, 3, stack_const(L, off), v, L->mem); return; }
-    const u32 loc = slot_loc(L, (i32)off, size);
-    emit(L, P_COPY, (u8)size, L->f->locs.data[loc].val, 1, v);
+    const SlotKey* k = slot_of(L, (i32)off, size);
+    if (!k) return;
+    const u32 op = emit(L, P_COPY, (u8)size, L->f->locs.data[k->loc].val, 1, v);
+    if (op != NONE) vec_push(&L->slot_ops, op);
     if (L->nwritten < ARRAY_COUNT(L->written)) {
         L->wsize[L->nwritten] = (u8)size;
         L->wpush[L->nwritten] = L->pushing;
@@ -233,9 +262,9 @@ static void wr_stack(Lift* L, i64 off, u32 size, u32 v) {
 // ---- memory operands ----
 
 // Address of a memory operand. Stack-relative addresses (known stack pointer / frame register) set *stack.
-static u32 mem_addr(Lift* L, const ZydisDecodedOperand& o, bool* stack, i64* soff) {
+static u32 mem_addr(Lift* L, const XOp& o, bool* stack, i64* soff) {
     *stack = false;
-    const ZydisDecodedOperandMem& m = o.mem;
+    const auto& m = o.mem;
     const u8 asize = L->ptr;
     if (m.base == ZYDIS_REGISTER_RIP || m.base == ZYDIS_REGISTER_EIP)
         return addr_const(L, L->dc->an->prog->img.base + L->d->rva + L->d->in.length + (u64)m.disp.value);
@@ -267,11 +296,11 @@ static u32 mem_addr(Lift* L, const ZydisDecodedOperand& o, bool* stack, i64* sof
     return acc;
 }
 
-static u8 seg_of(const ZydisDecodedOperand& o) {
+static u8 seg_of(const XOp& o) {
     return o.mem.segment == ZYDIS_REGISTER_FS ? 'f' : o.mem.segment == ZYDIS_REGISTER_GS ? 'g' : 0;
 }
 
-static u32 rd_mem(Lift* L, const ZydisDecodedOperand& o, u32 size) {
+static u32 rd_mem(Lift* L, const XOp& o, u32 size) {
     bool stack;
     i64 off;
     const u32 a = mem_addr(L, o, &stack, &off);
@@ -279,7 +308,7 @@ static u32 rd_mem(Lift* L, const ZydisDecodedOperand& o, u32 size) {
     return tmp_aux(L, P_LOAD, (u8)size, seg_of(o), 0, 2, a, L->mem);
 }
 
-static void wr_mem(Lift* L, const ZydisDecodedOperand& o, u32 v) {
+static void wr_mem(Lift* L, const XOp& o, u32 v) {
     bool stack;
     i64 off;
     const u32 a = mem_addr(L, o, &stack, &off);
@@ -288,10 +317,10 @@ static void wr_mem(Lift* L, const ZydisDecodedOperand& o, u32 v) {
     L->f->ops.data[op].aux = seg_of(o);
 }
 
-static u32 opsize(const ZydisDecodedOperand& o) { return o.size / 8 ? o.size / 8 : 1; }
+static u32 opsize(const XOp& o) { return o.size / 8 ? o.size / 8 : 1; }
 
 static u32 rd_sized(Lift* L, u32 i, u32 size) {
-    const ZydisDecodedOperand& o = L->d->op[i];
+    const XOp& o = L->d->op[i];
     switch (o.type) {
         case ZYDIS_OPERAND_TYPE_REGISTER: return rd_reg(L, o.reg.value);
         case ZYDIS_OPERAND_TYPE_MEMORY: {
@@ -313,7 +342,7 @@ static u32 rd_sized(Lift* L, u32 i, u32 size) {
 static u32 rd(Lift* L, u32 i) { return rd_sized(L, i, opsize(L->d->op[i])); }
 
 static void wr(Lift* L, u32 i, u32 v) {
-    const ZydisDecodedOperand& o = L->d->op[i];
+    const XOp& o = L->d->op[i];
     if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) wr_reg(L, o.reg.value, v);
     else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) wr_mem(L, o, v);
 }
@@ -371,7 +400,7 @@ static const char* intrin_name(Lift* L, ZydisMnemonic m) {
     return lower_name(L, "__", ZydisMnemonicGetString(m));
 }
 
-static bool side_effect_category(const ZydisDecodedInstruction& in) {
+static bool side_effect_category(const XIn& in) {
     switch (in.meta.category) {
         case ZYDIS_CATEGORY_SYSTEM: case ZYDIS_CATEGORY_SYSCALL: case ZYDIS_CATEGORY_INTERRUPT: case ZYDIS_CATEGORY_IO:
         case ZYDIS_CATEGORY_IOSTRINGOP: case ZYDIS_CATEGORY_SEMAPHORE: case ZYDIS_CATEGORY_SYSRET: case ZYDIS_CATEGORY_RET:
@@ -381,7 +410,7 @@ static bool side_effect_category(const ZydisDecodedInstruction& in) {
     }
 }
 
-static bool skip_operand(const ZydisDecodedOperand& o) {
+static bool skip_operand(const XOp& o) {
     if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
     const ZydisRegisterClass cls = ZydisRegisterGetClass(o.reg.value);
     if (cls == ZYDIS_REGCLASS_FLAGS || cls == ZYDIS_REGCLASS_IP) return true;
@@ -399,7 +428,7 @@ static void lift_generic(Lift* L, const char* name = nullptr) {
     u32 args[12];
     u32 n = 0;
     for (u32 i = 0; i < d->in.operand_count && n < 10; ++i) {
-        const ZydisDecodedOperand& o = d->op[i];
+        const XOp& o = d->op[i];
         if (skip_operand(o) || !(o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) {
             if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE || (o.type == ZYDIS_OPERAND_TYPE_MEMORY && o.mem.type == ZYDIS_MEMOP_TYPE_AGEN))
                 args[n++] = rd(L, i);
@@ -420,7 +449,7 @@ static void lift_generic(Lift* L, const char* name = nullptr) {
     // effect, ordered through memory (ldmxcsr was dropped as an unused value, two stmxcsr would merge across it)
     bool side = side_effect_category(d->in);
     for (u32 i = 0; i < d->in.operand_count; ++i) {
-        const ZydisDecodedOperand& o = d->op[i];
+        const XOp& o = d->op[i];
         if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
         const ZydisRegisterClass cls = ZydisRegisterGetClass(o.reg.value);
         if (o.reg.value == ZYDIS_REGISTER_MXCSR ||
@@ -431,7 +460,7 @@ static void lift_generic(Lift* L, const char* name = nullptr) {
     }
     u32 out = 0;
     for (u32 i = 0; i < d->in.operand_count; ++i) {
-        const ZydisDecodedOperand& o = d->op[i];
+        const XOp& o = d->op[i];
         if (skip_operand(o) || !(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) continue;
         if (o.type != ZYDIS_OPERAND_TYPE_REGISTER && o.type != ZYDIS_OPERAND_TYPE_MEMORY) continue;
         const u32 size = opsize(o);
@@ -555,12 +584,12 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     PirFunc* f = L->f;
     Decompiler* dc = L->dc;
     const CallConvDesc* cc = f->cc;
-    DecompProto proto;
     // variadic prototypes only fix the return type: arguments come from the stores before the call
-    const bool has_proto = decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF && !proto.variadic;
+    const DecompProto* proto = decomp_proto_ref(dc, cs.target);
+    const bool has_proto = proto && proto->nargs != 0xFF && !proto->variadic;
     const FuncSummary* sum = cs.kind == CALLEE_FUNC ? decomp_summary(dc, cs.func) : nullptr;
     if (sum && sum->state != 2) sum = nullptr;
-    const CallConvDesc* ccc = has_proto && proto.cc != ACC_DEFAULT ? abi_cc((AbiCc)proto.cc) : cc;
+    const CallConvDesc* ccc = has_proto && proto->cc != ACC_DEFAULT ? abi_cc((AbiCc)proto->cc) : cc;
 
     u32 args[48];
     u32 n = 0;
@@ -579,9 +608,9 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     const u32 sum_nr = !sum ? 0 : ccc->positional && sum->stack_args ? niregs : sum->int_args < niregs ? sum->int_args : niregs;
     if (has_proto) {
         u32 regi = 0, flti = 0;
-        for (u32 i = 0; i < proto.nargs && n < 40; ++i) {
-            const bool fl = proto.arg_kind[i] == ARGK_FLOAT;
-            const u32 sz = proto.arg_size[i] ? proto.arg_size[i] : ccc->ptr_size;
+        for (u32 i = 0; i < proto->nargs && n < 40; ++i) {
+            const bool fl = proto->arg_kind[i] == ARGK_FLOAT;
+            const u32 sz = proto->arg_size[i] ? proto->arg_size[i] : ccc->ptr_size;
             const u32 pos = ccc->positional ? i : (fl ? flti : regi);
             if (fl && pos < ccc->float_arg_count) {
                 args[n++] = trunc(L, loc_val(L, ccc->float_args[pos]), sz > 8 ? 8 : sz);
@@ -631,7 +660,7 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
 
     // Outputs and clobbers.
     // A prototype's return type sizes the int output (`int f()` leaves the upper half of rax undefined) or removes it.
-    const bool known_ret = (has_proto || (decomp_proto(dc, cs.target, &proto) && proto.nargs != 0xFF)) && proto.ret != RET_UNKNOWN;
+    const bool known_ret = proto && proto->nargs != 0xFF && proto->ret != RET_UNKNOWN;
     const u32 ret = cc->ret_int;
     // x86: does the call return in st0 (callee code or the caller popping it)?
     bool x87 = false;
@@ -650,10 +679,10 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     u32 r;
     if (!known_ret && ((keep >> ret) & 1)) {
         // eax untouched: no result
-    } else if ((known_ret && proto.ret != RET_INT) || x87_only) {
+    } else if ((known_ret && proto->ret != RET_INT) || x87_only) {
         emit(L, P_UNDEF, L->ptr, loc_val(L, (u16)ret), 0);
-    } else if (known_ret && proto.ret_size && proto.ret_size < L->ptr) {
-        r = tmp_aux(L, P_CALLOUT, proto.ret_size, CO_INT, 0, 1, L->mem);
+    } else if (known_ret && proto->ret_size && proto->ret_size < L->ptr) {
+        r = tmp_aux(L, P_CALLOUT, proto->ret_size, CO_INT, 0, 1, L->mem);
         emit(L, P_ZEXT, L->ptr, loc_val(L, (u16)ret), 1, r);
     } else {
         r = tmp_aux(L, P_CALLOUT, L->ptr, CO_INT, 0, 1, L->mem);
@@ -663,7 +692,7 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
         r = tmp_aux(L, P_CALLOUT, 4, CO_INT_HI, 0, 1, L->mem);
         emit(L, P_COPY, 4, loc_val(L, AR_DX), 1, r);
     }
-    if (cc->ret_float != AR_ST0 && known_ret && proto.ret != RET_FLOAT) {
+    if (cc->ret_float != AR_ST0 && known_ret && proto->ret != RET_FLOAT) {
         const u32 lv = loc_val(L, cc->ret_float);        // a prototype returning no float leaves xmm0 clobbered
         emit(L, P_UNDEF, (u8)L->f->vals.data[lv].size, lv, 0);
     } else if (cc->ret_float != AR_ST0 && !(!known_ret && ((keep >> cc->ret_float) & 1))) {
@@ -682,8 +711,6 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     if (tail) lift_ret(L);
 }
 
-static u64 written_regs(const DInsn& d);
-
 // `call r8` after `mov r8, [__guard_dispatch_icall_fptr]` in the same block: the CFG / XFG dispatch with the target in
 // rax, r8 is no argument. Returns the register, or -1.
 static int dispatch_reg(Lift* L) {
@@ -695,7 +722,7 @@ static int dispatch_reg(Lift* L) {
     const DInsn* first = L->c->insns + L->c->blk_insn[L->blk];
     for (const DInsn* p = d; p-- > first;) {
         if (!p->ok) return -1;
-        if (!((written_regs(*p) >> g) & 1)) continue;
+        if (!((p->wr >> g) & 1)) continue;
         const bool slot = p->target != RVA_NONE && (p->target == img->guard_dispatch_slot || p->target == img->guard_xfg_dispatch_slot);
         return p->in.mnemonic == ZYDIS_MNEMONIC_MOV && p->op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && slot ? g : -1;
     }
@@ -734,8 +761,8 @@ static void lift_call(Lift* L, bool tail) {
     }
     cs.noreturn = d->flow == FLOW_CALL_NORET;
     if (cs.kind == CALLEE_FUNC && (L->dc->an->funcs[cs.func].flags & FN_NORETURN)) cs.noreturn = true;
-    DecompProto p;
-    if (cs.target != RVA_NONE && decomp_proto(L->dc, cs.target, &p) && p.noreturn) cs.noreturn = true;
+    if (const DecompProto* p = decomp_proto_ref(L->dc, cs.target))
+        if (p->noreturn) cs.noreturn = true;
     if (tail) cs.noreturn = false;
     lift_call_site(L, cs, tail);
 }
@@ -766,8 +793,8 @@ static u32 f64v(Lift* L, u32 v) {
 
 static bool lift_x87(Lift* L) {
     const DInsn* d = L->d;
-    const ZydisDecodedInstruction& in = d->in;
-    const ZydisDecodedOperand* op = d->op;
+    const XIn& in = d->in;
+    const XOp* op = d->op;
     const u32 nvis = in.operand_count_visible;
     auto st = [&](int i) { return loc_val(L, (u16)x87_reg(L, i)); };
     auto set_st = [&](int i, u32 v) { emit(L, P_COPY, 8, st(i), 1, v); };
@@ -863,7 +890,7 @@ static bool is_vex(const DInsn* d) {
 
 // Low `size` bytes of operand i (register: TRUNC of the vector register; memory: load of `size`).
 static u32 low(Lift* L, u32 i, u32 size) {
-    const ZydisDecodedOperand& o = L->d->op[i];
+    const XOp& o = L->d->op[i];
     if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) return rd_mem(L, o, size);
     if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) return trunc(L, rd_reg(L, o.reg.value), size);
     return rd_sized(L, i, size);
@@ -872,7 +899,7 @@ static u32 low(Lift* L, u32 i, u32 size) {
 // Writes a scalar result into the low part of vector register operand 0 (legacy: merge with op 0; VEX: with op 1).
 static void wr_scalar(Lift* L, u32 v) {
     const DInsn* d = L->d;
-    const ZydisDecodedOperand& o = d->op[0];
+    const XOp& o = d->op[0];
     if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) { wr(L, 0, v); return; }
     // The other lanes of a scalar result are treated as don't-care (zero): compilers never read them back for
     // scalar code, and it keeps float variables plain `double`s instead of vector merges.
@@ -931,8 +958,8 @@ static bool lift_fma(Lift* L) {
 
 static bool lift_sse(Lift* L) {
     const DInsn* d = L->d;
-    const ZydisDecodedInstruction& in = d->in;
-    const ZydisDecodedOperand* op = d->op;
+    const XIn& in = d->in;
+    const XOp* op = d->op;
     const u32 nvis = in.operand_count_visible;
     const bool vex = is_vex(d);
     const u32 s1 = nvis >= 3 && vex ? 1 : 0;     // first source (VEX 3-operand forms)
@@ -1064,7 +1091,7 @@ static bool lift_sse(Lift* L) {
 
 static bool lift_string(Lift* L) {
     const DInsn* d = L->d;
-    const ZydisDecodedInstruction& in = d->in;
+    const XIn& in = d->in;
     const u32 s = in.operand_width / 8 ? in.operand_width / 8 : 1;
     const bool rep = (in.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) != 0;
     const u32 asz = L->ptr;
@@ -1131,7 +1158,7 @@ static bool lift_string(Lift* L) {
 // op yields a `rsize`-byte result (the old value / bit). When the intrinsic writes the operand, a hidden op gives
 // memory a new version, so no load forwards a value across it. NONE when operand 0 is not memory (or fs / gs).
 static u32 mem_intrin(Lift* L, const char* name, u32 rsize, u32 n, const u32* args, bool writes) {
-    const ZydisDecodedOperand& o = L->d->op[0];
+    const XOp& o = L->d->op[0];
     if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || seg_of(o) || n > 2) return NONE;
     bool stack;
     i64 off;
@@ -1167,7 +1194,7 @@ static u32 interlocked(Lift* L, const char* const* names, u32 n, const u32* args
 static bool lift_bt(Lift* L, ZydisMnemonic m) {
     const DInsn* d = L->d;
     PirFunc* f = L->f;
-    const ZydisDecodedOperand* op = d->op;
+    const XOp* op = d->op;
     const u32 s = opsize(op[0]);
     const u32 k = m == ZYDIS_MNEMONIC_BT ? 0 : m == ZYDIS_MNEMONIC_BTS ? 1 : m == ZYDIS_MNEMONIC_BTR ? 2 : 3;
     const bool lock = (d->in.attributes & ZYDIS_ATTRIB_HAS_LOCK) != 0;
@@ -1386,8 +1413,8 @@ static void lift_shift(Lift* L, u16 kind) {
 
 static void lift_insn(Lift* L) {
     const DInsn* d = L->d;
-    const ZydisDecodedInstruction& in = d->in;
-    const ZydisDecodedOperand* op = d->op;
+    const XIn& in = d->in;
+    const XOp* op = d->op;
     const ZydisMnemonic m = in.mnemonic;
     const u32 nvis = in.operand_count_visible;
     PirFunc* f = L->f;
@@ -1692,7 +1719,7 @@ static void lift_terminator(Lift* L, u32 lb, const DInsn* last) {
         if (fall != NONE) { emit(L, P_BRANCH, 0, NONE, 0); add_succ(L, fall); }
         return;
     }
-    const ZydisDecodedInstruction& in = last->in;
+    const XIn& in = last->in;
     const u8 cc = cc_of(in.mnemonic);
     if (last->flow == FLOW_JCC) {
         u32 c;
@@ -1731,7 +1758,7 @@ static void lift_terminator(Lift* L, u32 lb, const DInsn* last) {
         return;
     }
     if (last->flow == FLOW_JMP_IND || last->flow == FLOW_JMP_TABLE) {
-        if (blk.flags & BLK_TAILCALL || (last->target != RVA_NONE && import_at(a->prog, last->target))) {
+        if (blk.flags & BLK_TAILCALL || (last->target != RVA_NONE && import_at(L->dc, last->target))) {
             lift_call(L, true);                     // jmp [__imp_X]: thunk / tail call through the IAT
             return;
         }
@@ -1790,26 +1817,8 @@ static void scan_saves(Lift* L, u32 b, bool top_only) {
                 add_save(L, t.r[AR_SP].v - d.in.operand_width / 8, d.rva);
         }
         if (d.ok && d.in.meta.category == ZYDIS_CATEGORY_CALL) break;
-        track_insn(L->dc, c, &t, &d, nullptr);
+        track_step(L->dc, c, &t, &d, nullptr);
     }
-}
-
-// Registers (bits 0..47: GPRs, vector registers) the instruction writes.
-static u64 written_regs(const DInsn& d) {
-    u64 m = 0;
-    if (!d.ok) return 0;
-    for (u32 i = 0; i < d.in.operand_count; ++i) {
-        const ZydisDecodedOperand& o = d.op[i];
-        if (o.type != ZYDIS_OPERAND_TYPE_REGISTER || !(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) continue;
-        u32 s, off;
-        const int g = gpr_of(o.reg.value, &s, &off);
-        const ZydisRegisterClass cls = ZydisRegisterGetClass(o.reg.value);
-        const int id = ZydisRegisterGetId(o.reg.value);
-        if (g >= 0) m |= 1ull << g;
-        else if ((cls == ZYDIS_REGCLASS_XMM || cls == ZYDIS_REGCLASS_YMM || cls == ZYDIS_REGCLASS_ZMM) && id >= 0 && id < 32)
-            m |= 1ull << (AR_XMM0 + id);
-    }
-    return m;
 }
 
 // Frame offset a full-width callee-saved register (GPR or Win64 xmm6..15) still holding its entry value is stored to
@@ -1854,7 +1863,7 @@ static i64 frame_bottom(Lift* L) {
     for (u32 i = c->blk_insn[entry]; i < c->blk_insn[entry + 1]; ++i) {
         const DInsn& d = c->insns[i];
         if (!d.ok) break;
-        const ZydisDecodedOperand* o = d.op;
+        const XOp* o = d.op;
         u32 s, off;
         const int g0 = o[0].type == ZYDIS_OPERAND_TYPE_REGISTER ? gpr_of(o[0].reg.value, &s, &off) : -1;
         const int g1 = d.in.operand_count_visible > 1 && o[1].type == ZYDIS_OPERAND_TYPE_REGISTER ? gpr_of(o[1].reg.value, &s, &off) : -1;
@@ -1873,7 +1882,7 @@ static i64 frame_bottom(Lift* L) {
             default: break;
         }
         if (!prologue) break;
-        track_insn(L->dc, c, &t, &d, i + 1 < c->blk_insn[entry + 1] ? &c->insns[i + 1] : nullptr);
+        track_step(L->dc, c, &t, &d, i + 1 < c->blk_insn[entry + 1] ? &c->insns[i + 1] : nullptr);
         if (t.r[AR_SP].kind != AV_SP) break;
         if (t.r[AR_SP].v < lo) lo = t.r[AR_SP].v;
     }
@@ -1900,7 +1909,7 @@ static void find_saves(Lift* L) {
         bool changed = false;
         for (u32 b = 0; b < c->nblocks; ++b) {
             u64 m = mod_in[b];
-            for (u32 i = c->blk_insn[b]; i < c->blk_insn[b + 1]; ++i) m |= written_regs(c->insns[i]);
+            for (u32 i = c->blk_insn[b]; i < c->blk_insn[b + 1]; ++i) m |= c->insns[i].wr;
             const Block& blk = a->blocks[c->first_block + b];
             for (u32 e = 0; e < blk.edge_count; ++e) {
                 const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
@@ -1917,8 +1926,8 @@ static void find_saves(Lift* L) {
             const DInsn& d = c->insns[i];
             const i64 slot = saved_reg_slot(L, t, d, m);
             if (slot != 1) add_save(L, slot);
-            m |= written_regs(d);
-            track_insn(L->dc, c, &t, &d, i + 1 < c->blk_insn[b + 1] ? &c->insns[i + 1] : nullptr);
+            m |= d.wr;
+            track_step(L->dc, c, &t, &d, i + 1 < c->blk_insn[b + 1] ? &c->insns[i + 1] : nullptr);
         }
     }
 }
@@ -1999,23 +2008,13 @@ static void group_slots(Lift* L) {
     i32* pts = arena_push_array<i32>(&L->dc->arena, 2 * n);
     const u32 nprov = f->locs.count;
     u32* prov = arena_push_array<u32>(&L->dc->arena, nprov);
-    u8* rd = arena_push_array<u8>(&L->dc->arena, nprov);
-    if (!s || !group_of || !g || !g0 || !pts || !prov || !rd) return;
+    if (!s || !group_of || !g || !g0 || !pts || !prov) return;
     memcpy(s, L->slots.data, n * sizeof(SlotKey));
     for (u32 i = 1; i < n; ++i) {
         const SlotKey k = s[i];
         u32 j = i;
         while (j > 0 && (s[j - 1].off > k.off || (s[j - 1].off == k.off && s[j - 1].size < k.size))) { s[j] = s[j - 1]; --j; }
         s[j] = k;
-    }
-    // provisional slots something reads (a group is never split inside one)
-    memset(rd, 0, nprov);
-    for (u32 k = 0; k < f->ops.count; ++k) {
-        const PirOp* op = &f->ops.data[k];
-        const u32* src = pir_srcs(f, op);
-        for (u32 j = 0; j < op->nsrc; ++j)
-            if (src[j] != NONE && f->vals.data[src[j]].kind == V_LOC && f->vals.data[src[j]].loc < nprov)
-                rd[f->vals.data[src[j]].loc] = 1;
     }
     // overlapping slots -> groups; escaped groups stay whole
     u32 ng0 = 0;
@@ -2041,7 +2040,7 @@ static void group_slots(Lift* L) {
                 if (p <= g0[i].lo || p >= g0[i].hi) continue;
                 bool ok = true;
                 for (u32 r = first; r < last && ok; ++r)
-                    ok = !(rd[s[r].loc] && s[r].off < p && p < s[r].off + (i32)s[r].size);
+                    ok = !(s[r].read && s[r].off < p && p < s[r].off + (i32)s[r].size);     // a group is never split inside a read slot
                 for (u32 r = 0; r < np && ok; ++r) ok = pts[r] != p;
                 if (ok) pts[np++] = p;
             }
@@ -2072,8 +2071,8 @@ static void group_slots(Lift* L) {
         else { vec_push(&f->esc_ranges, g[i].lo); vec_push(&f->esc_ranges, g[i].hi); }
     }
     // Rewrite the COPY ops that touch provisional slots.
-    const u32 nops = f->ops.count;
-    for (u32 k = 0; k < nops; ++k) {
+    for (u32 q = 0; q < L->slot_ops.count; ++q) {
+        const u32 k = L->slot_ops.data[q];
         PirOp* op = &f->ops.data[k];
         if (op->kind != P_COPY) continue;
         const u32 sv = op->src[0], dv = op->dst;
@@ -2157,10 +2156,24 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
     f->flags_loc = pir_loc(f, LS_FLAGS, 0, 1, 0);
     L.mem = f->locs.data[f->mem_loc].val;
     L.flags = f->locs.data[f->flags_loc].val;
-    find_saves(&L);
+    if (c->saves && c->saves->n != NONE) {           // x64: kept with the cached code
+        L.nsave = c->saves->n;
+        memcpy(L.save_offs, c->saves->off, sizeof(L.save_offs));
+        memcpy(L.save_rva, c->saves->rva, sizeof(L.save_rva));
+    } else {
+        find_saves(&L);
+        if (c->saves) {
+            c->saves->n = L.nsave;
+            memcpy(c->saves->off, L.save_offs, sizeof(L.save_offs));
+            memcpy(c->saves->rva, L.save_rva, sizeof(L.save_rva));
+        }
+    }
     L.frame_lo = frame_bottom(&L);
 
-    if (!vec_reserve(&f->blocks, c->nblocks + 8)) return false;
+    if (!vec_reserve(&f->blocks, c->nblocks + 8)) {
+        code_release(dc, c);
+        return false;
+    }
     for (u32 b = 0; b < c->nblocks; ++b) {
         PirBlock* pb = vec_push(&f->blocks);
         pb->start = a->blocks[c->first_block + b].start;
@@ -2190,7 +2203,7 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
             const bool is_term = i + 1 == end && flow_ends_block(L.d->flow) && L.d->flow != FLOW_TRAP && L.d->flow != FLOW_INVALID &&
                                  L.d->flow != FLOW_CALL_NORET;
             if (!is_term) lift_insn(&L);
-            if (!is_term) track_insn(dc, c, &L.t, L.d, i + 1 < end ? &c->insns[i + 1] : nullptr);
+            if (!is_term) track_step(dc, c, &L.t, L.d, i + 1 < end ? &c->insns[i + 1] : nullptr);
         }
         L.d = last;
         lift_terminator(&L, b, last);
@@ -2215,6 +2228,8 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
     }
     group_slots(&L);
     vec_free(&L.slots);
+    vec_free(&L.slot_ops);
     vec_free(&L.stubs);
+    code_release(dc, c);
     return true;
 }

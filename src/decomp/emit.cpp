@@ -4772,6 +4772,7 @@ static void collect_vm_tries(OutState* O) {
     // throw or around a duplicated finally; javac's `any` of a finally also covers the catch blocks). Handlers with
     // the same ranges are one try (catch after catch, in table order); a handler guarding more (the finally's `any`
     // over try + catch blocks) is a try of its own around them: the table lists inner clauses first.
+    const u32 first_try = O->tries.count;
     struct HGroup { VmHandler h; Rva lo[9], hi[9]; u32 n; bool used; };     // (9: TryReg lo + xlo)
     Vec<HGroup> hg = {};
     for (u32 e = vm.first_eh; e < (u32)vm.first_eh + vm.eh_count && e < mod->eh_count; ++e) {
@@ -4830,20 +4831,35 @@ static void collect_vm_tries(OutState* O) {
             vec_push(&O->vmh, hg.data[j].h);
             ++t.vm_count;
         }
-        // d8 guards only the instructions that can throw: several ranges with code between them that cannot (a
-        // switch, moves, returns). The hull is the same try then, and prints as one block.
-        // Likewise a range entered from several places of a block before it (a switch into its cases): the try starts
-        // at that block when nothing in between can throw.
-        if (f->vm->isa == ISA_DALVIK) {
-            // blocks of [lo, hi) outside t's ranges: none is a handler of t or holds anything that can throw
+        vec_push(&O->tries, t);
+    }
+    vec_free(&hg);
+    // d8 guards only the instructions that can throw: several ranges with code between them that cannot (a switch,
+    // moves, returns) or whose exceptions an inner catch-all takes (try-with-resources: the outer catch's ranges skip
+    // the inner try). The hull is the same try then, and prints as one block. Likewise a range entered from several
+    // places of a block before it (a switch into its cases): the try starts at that block when nothing in between
+    // can throw.
+    for (u32 ri = first_try; ri < O->tries.count && f->vm->isa == ISA_DALVIK; ++ri) {
+        TryReg& t = O->tries.data[ri];
+        {
+            // blocks of [lo, hi) outside t's ranges: none is a handler of t or holds anything that can throw past
+            // a catch-all of another try
             auto gap_safe = [&](Rva lo, Rva hi) {
                 for (u32 b = 0; b < f->blocks.count; ++b) {
                     const PirBlock& B = f->blocks.data[b];
                     if (B.start == RVA_NONE || B.start < lo || B.start >= hi || B.rpo == NONE) continue;
-                    for (u32 k = t.vm_first; k < O->vmh.count; ++k)
+                    for (u32 k = t.vm_first; k < t.vm_first + t.vm_count; ++k)
                         if (O->vmh.data[k].block == b) return false;
                     bool covered = B.start >= t.lo && B.start < t.hi;
                     for (u32 k = 0; k < t.nx && !covered; ++k) covered = B.start >= t.xlo[k] && B.start < t.xhi[k];
+                    for (u32 q = first_try; q < O->tries.count && !covered; ++q) {
+                        const TryReg& o = O->tries.data[q];
+                        if (q == ri || !in_try(O, o, b)) continue;
+                        for (u32 k = 0; k < o.vm_count && !covered; ++k) {
+                            const VmHandler& h = O->vmh.data[o.vm_first + k];
+                            covered = (h.kind == VEH_CATCH || h.kind == VEH_FINALLY) && (!h.type[0] || !strcmp(h.type, "Throwable"));
+                        }
+                    }
                     if (covered) continue;
                     for (u32 k = 0; k < B.count; ++k) {
                         const u32 oi = f->order.data[B.first + k];
@@ -4851,8 +4867,11 @@ static void collect_vm_tries(OutState* O) {
                         const PirOp& op = f->ops.data[oi];
                         switch (op.kind) {
                             case P_CALL: case P_MCALL: case P_NEW: case P_FLOAD: case P_FSTORE: case P_ALOAD: case P_ASTORE:
-                            case P_ALEN: case P_CAST: case P_THROW: case P_MONITOR: case P_UNBOX: case P_INTRIN:
+                            case P_ALEN: case P_CAST: case P_THROW: case P_MONITOR: case P_UNBOX:
                                 return false;
+                            case P_INTRIN:                                  // (the caught exception: no throw)
+                                if (op.aux2 >= f->names.count || strcmp(f->names.data[op.aux2], "__exception")) return false;
+                                break;
                             case P_SDIV: case P_SREM: case P_UDIV: case P_UREM:
                                 if (!pir_is_int(f, op.src[1]) || !f->vals.data[op.src[1]].c) return false;
                                 break;
@@ -4884,9 +4903,7 @@ static void collect_vm_tries(OutState* O) {
                 if (nentry > 1 && ds != RVA_NONE && ds < t.lo && !(f->blocks.data[dom].flags & PB_SYNTH) && gap_safe(ds, t.lo)) t.lo = ds;
             }
         }
-        vec_push(&O->tries, t);
     }
-    vec_free(&hg);
 }
 
 // Block b belongs to a handler of try r: dominated by the handler's (or filter's) entry block.

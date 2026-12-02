@@ -272,7 +272,7 @@ void member_name(VmTokBuf* t, const CliModule* m, u32 tok, Rva addr, const CliGe
     const u8 table = cli_tok_table(tok);
     const u32 rid = cli_tok_rid(tok);
     if (table == CLT_MEMBERREF) {
-        const u32 parent = cli_coded_token(CC_MEMBERREFPARENT, cli_cell(md, CLT_MEMBERREF, rid, 0));
+        const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(md, CLT_MEMBERREF, rid, 0));
         const u32 local = m->memberref_local[rid - 1];
         if (local && cli_tok_table(parent) != CLT_TYPESPEC) { member_name(t, m, local, addr, g); return; }
         // Import slot ("[asm]Ns.T::Name"); instantiated owners are printed in the code's generic context instead.
@@ -305,7 +305,7 @@ void format_method(VmTokBuf* t, const CliModule* m, u32 tok, const CliGenCtx* g)
     u32 inst_blob = 0;
     if (cli_tok_table(tok) == CLT_METHODSPEC && cli_tok_valid(md, tok)) {
         inst_blob = cli_cell(md, CLT_METHODSPEC, cli_tok_rid(tok), 1);
-        tok = cli_coded_token(CC_METHODDEFORREF, cli_cell(md, CLT_METHODSPEC, cli_tok_rid(tok), 0));
+        tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(md, CLT_METHODSPEC, cli_tok_rid(tok), 0));
     }
     if (!cli_tok_valid(md, tok) || (cli_tok_table(tok) != CLT_METHODDEF && cli_tok_table(tok) != CLT_MEMBERREF)) {
         vt_put(t, VT_NUM, "0x%08X", tok);

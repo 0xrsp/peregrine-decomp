@@ -109,7 +109,7 @@ bool manifest(const MfSource* src, MfDoc* doc) {
             u32 k = 0;
             for (u32 i = 1; i <= cli_rows(m, CLT_IMPLMAP); ++i)
                 if (cli_cell(m, CLT_IMPLMAP, i, 3) == r) {
-                    const u32 meth = cli_coded_token(CC_MEMBERFORWARDED, cli_cell(m, CLT_IMPLMAP, i, 1));
+                    const u32 meth = cli_coded_token(CLC_MEMBERFORWARDED, cli_cell(m, CLT_IMPLMAP, i, 1));
                     const char* e = cli_string(m, cli_cell(m, CLT_IMPLMAP, i, 2));
                     if (!e[0] && cli_tok_table(meth) == CLT_METHODDEF) e = cli_string(m, cli_cell(m, CLT_METHODDEF, cli_tok_rid(meth), 3));
                     cli_putf(&o, "%s %s", k++ ? "," : "", e);
@@ -121,9 +121,9 @@ bool manifest(const MfSource* src, MfDoc* doc) {
     const u32 ncas = cli_rows(m, CLT_CUSTOMATTRIBUTE);
     u32 attrs = MF_NONE, ivt = MF_NONE;
     for (u32 r = 1; r <= ncas; ++r) {
-        const u32 parent = cli_coded_token(CC_HASCUSTOMATTRIBUTE, cli_cell(m, CLT_CUSTOMATTRIBUTE, r, 0));
+        const u32 parent = cli_coded_token(CLC_HASCUSTOMATTRIBUTE, cli_cell(m, CLT_CUSTOMATTRIBUTE, r, 0));
         if (cli_tok_table(parent) != CLT_ASSEMBLY && cli_tok_table(parent) != CLT_MODULE) continue;
-        const u32 ctor = cli_coded_token(CC_CUSTOMATTRIBUTETYPE, cli_cell(m, CLT_CUSTOMATTRIBUTE, r, 1));
+        const u32 ctor = cli_coded_token(CLC_CUSTOMATTRIBUTETYPE, cli_cell(m, CLT_CUSTOMATTRIBUTE, r, 1));
         const u32 type = cli_ca_type(m, ctor);
         const u8* p;
         u32 n;
@@ -145,7 +145,7 @@ bool manifest(const MfSource* src, MfDoc* doc) {
         const u32 l = mf_list(doc, s, "resources");
         for (u32 r = 1; r <= n; ++r) {
             const char* name = cli_string(m, cli_cell(m, CLT_MANIFESTRESOURCE, r, 2));
-            const u32 impl = cli_coded_token(CC_IMPLEMENTATION, cli_cell(m, CLT_MANIFESTRESOURCE, r, 3));
+            const u32 impl = cli_coded_token(CLC_IMPLEMENTATION, cli_cell(m, CLT_MANIFESTRESOURCE, r, 3));
             const bool pub = (cli_cell(m, CLT_MANIFESTRESOURCE, r, 1) & 7) == 1;
             u32 size = 0;
             for (u32 i = 0; i < c->mod->res_count; ++i)
@@ -337,7 +337,7 @@ void token_text(const TabState* st, u32 tok, CliOut* o, bool with_token = true) 
             return;
         }
         case CLT_MEMBERREF: {
-            const u32 parent = cli_coded_token(CC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(tok), 0));
+            const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(tok), 0));
             if (cli_tok_table(parent) != CLT_METHODDEF && cli_tok_table(parent) != CLT_MODULEREF) { cli_type_tok(o, m, parent, nullptr); cli_put(o, "::"); }
             cli_put(o, cli_string(m, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(tok), 1)));
             return;
@@ -394,7 +394,7 @@ bool generic_cell(const TabState* st, u8 table, u32 row, u32 col, MfCell* out, c
             else if (table == CLT_CUSTOMATTRIBUTE) {
                 const u8* p;
                 u32 n;
-                const u32 ctor = cli_coded_token(CC_CUSTOMATTRIBUTETYPE, cli_cell(m, table, rid, 1));
+                const u32 ctor = cli_coded_token(CLC_CUSTOMATTRIBUTETYPE, cli_cell(m, table, rid, 1));
                 if (cli_blob(m, v, &p, &n)) cli_ca_text(&o, m, ctor, p, n);
             } else if (table == CLT_DOCUMENT && c == 0) {
                 doc_name(m, v, &o);
@@ -504,7 +504,7 @@ bool pinvoke_cell(const MfSource*, void* stp, u32 row, u32 col, MfCell* out, cha
     const TabState* st = (const TabState*)stp;
     const CliMeta* m = &st->c->meta;
     const u32 r = row + 1;
-    const u32 meth = cli_coded_token(CC_MEMBERFORWARDED, cli_cell(m, CLT_IMPLMAP, r, 1));
+    const u32 meth = cli_coded_token(CLC_MEMBERFORWARDED, cli_cell(m, CLT_IMPLMAP, r, 1));
     CliOut o = cli_out(buf, cap);
     switch (col) {
         case 0: out->num = meth; return true;
@@ -523,11 +523,11 @@ bool ca_cell(const MfSource*, void* stp, u32 row, u32 col, MfCell* out, char* bu
     const TabState* st = (const TabState*)stp;
     const CliMeta* m = &st->c->meta;
     const u32 r = row + 1;
-    const u32 ctor = cli_coded_token(CC_CUSTOMATTRIBUTETYPE, cli_cell(m, CLT_CUSTOMATTRIBUTE, r, 1));
+    const u32 ctor = cli_coded_token(CLC_CUSTOMATTRIBUTETYPE, cli_cell(m, CLT_CUSTOMATTRIBUTE, r, 1));
     CliOut o = cli_out(buf, cap);
     switch (col) {
         case 0: out->num = cli_tok(CLT_CUSTOMATTRIBUTE, r); return true;
-        case 1: token_text(st, cli_coded_token(CC_HASCUSTOMATTRIBUTE, cli_cell(m, CLT_CUSTOMATTRIBUTE, r, 0)), &o); out->str = buf; return true;
+        case 1: token_text(st, cli_coded_token(CLC_HASCUSTOMATTRIBUTE, cli_cell(m, CLT_CUSTOMATTRIBUTE, r, 0)), &o); out->str = buf; return true;
         case 2: cli_type_tok(&o, m, cli_ca_type(m, ctor), nullptr); out->str = buf; return true;
         case 3: {
             const u8* p;

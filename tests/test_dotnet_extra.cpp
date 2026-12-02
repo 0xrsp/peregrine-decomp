@@ -10,6 +10,8 @@
 #include "fmt/dotnet/cli_sig.h"
 #include "core/arena.h"
 #include "core/bcrypt_util.h"
+#include "types/convert.h"
+#include "types/types.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -269,6 +271,21 @@ TEST(test_dotnet_r2r, ".NET ReadyToRun entry points vs the crossgen2 map") {
                "R2R Main: %s", f != NONE ? an_func_name(&an, f, nb, sizeof(nb)) : "none");
         analysis_free(&an);
     }
+    // Prototypes from the signatures, keyed by the native bodies.
+    TypeTable tt;
+    DebugTypes dt = {};
+    if (c) {
+        types_init(&tt, ABI_WIN64);
+        CHECK(cli_r2r_types(&tt, &p.img, &dt) && dt.funcs.count == 25);
+        for (u32 i = 0; i < dt.funcs.count; ++i)
+            if (dt.funcs.data[i].rva == 0x1B60) {           // Person::.ctor(string Name, int32 Age)
+                char text[256];
+                types_print(&tt, dt.funcs.data[i].type, "f", text, sizeof(text));
+                CHECKF(!strcmp(text, "void f(void *this_, void *Name, int Age)"), "proto '%s'", text);
+            }
+        debug_types_free(&dt);
+        types_free(&tt);
+    }
     free(map);
     program_close(&p);
     free(d);
@@ -502,7 +519,7 @@ void run_md_root(const u8* d, u64 n) {
                     const u8* p;
                     u32 bn;
                     if (t == CLT_CUSTOMATTRIBUTE && cli_blob(&m, v, &p, &bn))
-                        cli_ca_text(&o, &m, cli_coded_token(CC_CUSTOMATTRIBUTETYPE, cli_cell(&m, t, r, 1)), p, bn);
+                        cli_ca_text(&o, &m, cli_coded_token(CLC_CUSTOMATTRIBUTETYPE, cli_cell(&m, t, r, 1)), p, bn);
                 } else if (desc->cols[c].kind == CK_STR) {
                     cli_string(&m, v);
                 } else if (desc->cols[c].kind == CK_CODED) {

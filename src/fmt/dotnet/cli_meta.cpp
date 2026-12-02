@@ -25,7 +25,7 @@ struct CodedDesc {
     u8 tables[27];
 };
 
-const CodedDesc CODED[CC_COUNT] = {
+const CodedDesc CODED[CLC_COUNT] = {
     { 2, 3, { CLT_TYPEDEF, CLT_TYPEREF, CLT_TYPESPEC } },
     { 2, 3, { CLT_FIELD, CLT_PARAM, CLT_PROPERTY } },
     { 5, 22, { CLT_METHODDEF, CLT_FIELD, CLT_TYPEREF, CLT_TYPEDEF, CLT_PARAM, CLT_INTERFACEIMPL, CLT_MEMBERREF,
@@ -60,8 +60,8 @@ const CodedDesc CODED[CC_COUNT] = {
 
 const CliTableDesc TABLES[CLT_COUNT] = {
     /*00*/ { "Module", 5, { U16("Generation"), STR("Name"), GUID("Mvid"), GUID("EncId"), GUID("EncBaseId") } },
-    /*01*/ { "TypeRef", 3, { COD("ResolutionScope", CC_RESOLUTIONSCOPE), STR("TypeName"), STR("TypeNamespace") } },
-    /*02*/ { "TypeDef", 6, { U32("Flags"), STR("TypeName"), STR("TypeNamespace"), COD("Extends", CC_TYPEDEFORREF),
+    /*01*/ { "TypeRef", 3, { COD("ResolutionScope", CLC_RESOLUTIONSCOPE), STR("TypeName"), STR("TypeNamespace") } },
+    /*02*/ { "TypeDef", 6, { U32("Flags"), STR("TypeName"), STR("TypeNamespace"), COD("Extends", CLC_TYPEDEFORREF),
                             TAB("FieldList", CLT_FIELD), TAB("MethodList", CLT_METHODDEF) } },
     /*03*/ { "FieldPtr", 1, { TAB("Field", CLT_FIELD) } },
     /*04*/ { "Field", 3, { U16("Flags"), STR("Name"), BLOB("Signature") } },
@@ -70,27 +70,27 @@ const CliTableDesc TABLES[CLT_COUNT] = {
                               TAB("ParamList", CLT_PARAM) } },
     /*07*/ { "ParamPtr", 1, { TAB("Param", CLT_PARAM) } },
     /*08*/ { "Param", 3, { U16("Flags"), U16("Sequence"), STR("Name") } },
-    /*09*/ { "InterfaceImpl", 2, { TAB("Class", CLT_TYPEDEF), COD("Interface", CC_TYPEDEFORREF) } },
-    /*0A*/ { "MemberRef", 3, { COD("Class", CC_MEMBERREFPARENT), STR("Name"), BLOB("Signature") } },
-    /*0B*/ { "Constant", 3, { U16("Type"), COD("Parent", CC_HASCONSTANT), BLOB("Value") } },
-    /*0C*/ { "CustomAttribute", 3, { COD("Parent", CC_HASCUSTOMATTRIBUTE), COD("Type", CC_CUSTOMATTRIBUTETYPE), BLOB("Value") } },
-    /*0D*/ { "FieldMarshal", 2, { COD("Parent", CC_HASFIELDMARSHAL), BLOB("NativeType") } },
-    /*0E*/ { "DeclSecurity", 3, { U16("Action"), COD("Parent", CC_HASDECLSECURITY), BLOB("PermissionSet") } },
+    /*09*/ { "InterfaceImpl", 2, { TAB("Class", CLT_TYPEDEF), COD("Interface", CLC_TYPEDEFORREF) } },
+    /*0A*/ { "MemberRef", 3, { COD("Class", CLC_MEMBERREFPARENT), STR("Name"), BLOB("Signature") } },
+    /*0B*/ { "Constant", 3, { U16("Type"), COD("Parent", CLC_HASCONSTANT), BLOB("Value") } },
+    /*0C*/ { "CustomAttribute", 3, { COD("Parent", CLC_HASCUSTOMATTRIBUTE), COD("Type", CLC_CUSTOMATTRIBUTETYPE), BLOB("Value") } },
+    /*0D*/ { "FieldMarshal", 2, { COD("Parent", CLC_HASFIELDMARSHAL), BLOB("NativeType") } },
+    /*0E*/ { "DeclSecurity", 3, { U16("Action"), COD("Parent", CLC_HASDECLSECURITY), BLOB("PermissionSet") } },
     /*0F*/ { "ClassLayout", 3, { U16("PackingSize"), U32("ClassSize"), TAB("Parent", CLT_TYPEDEF) } },
     /*10*/ { "FieldLayout", 2, { U32("Offset"), TAB("Field", CLT_FIELD) } },
     /*11*/ { "StandAloneSig", 1, { BLOB("Signature") } },
     /*12*/ { "EventMap", 2, { TAB("Parent", CLT_TYPEDEF), TAB("EventList", CLT_EVENT) } },
     /*13*/ { "EventPtr", 1, { TAB("Event", CLT_EVENT) } },
-    /*14*/ { "Event", 3, { U16("EventFlags"), STR("Name"), COD("EventType", CC_TYPEDEFORREF) } },
+    /*14*/ { "Event", 3, { U16("EventFlags"), STR("Name"), COD("EventType", CLC_TYPEDEFORREF) } },
     /*15*/ { "PropertyMap", 2, { TAB("Parent", CLT_TYPEDEF), TAB("PropertyList", CLT_PROPERTY) } },
     /*16*/ { "PropertyPtr", 1, { TAB("Property", CLT_PROPERTY) } },
     /*17*/ { "Property", 3, { U16("Flags"), STR("Name"), BLOB("Type") } },
-    /*18*/ { "MethodSemantics", 3, { U16("Semantics"), TAB("Method", CLT_METHODDEF), COD("Association", CC_HASSEMANTICS) } },
-    /*19*/ { "MethodImpl", 3, { TAB("Class", CLT_TYPEDEF), COD("MethodBody", CC_METHODDEFORREF),
-                               COD("MethodDeclaration", CC_METHODDEFORREF) } },
+    /*18*/ { "MethodSemantics", 3, { U16("Semantics"), TAB("Method", CLT_METHODDEF), COD("Association", CLC_HASSEMANTICS) } },
+    /*19*/ { "MethodImpl", 3, { TAB("Class", CLT_TYPEDEF), COD("MethodBody", CLC_METHODDEFORREF),
+                               COD("MethodDeclaration", CLC_METHODDEFORREF) } },
     /*1A*/ { "ModuleRef", 1, { STR("Name") } },
     /*1B*/ { "TypeSpec", 1, { BLOB("Signature") } },
-    /*1C*/ { "ImplMap", 4, { U16("MappingFlags"), COD("MemberForwarded", CC_MEMBERFORWARDED), STR("ImportName"),
+    /*1C*/ { "ImplMap", 4, { U16("MappingFlags"), COD("MemberForwarded", CLC_MEMBERFORWARDED), STR("ImportName"),
                             TAB("ImportScope", CLT_MODULEREF) } },
     /*1D*/ { "FieldRva", 2, { U32("RVA"), TAB("Field", CLT_FIELD) } },
     /*1E*/ { "EncLog", 2, { U32("Token"), U32("FuncCode") } },
@@ -106,12 +106,12 @@ const CliTableDesc TABLES[CLT_COUNT] = {
                                   TAB("AssemblyRef", CLT_ASSEMBLYREF) } },
     /*26*/ { "File", 3, { U32("Flags"), STR("Name"), BLOB("HashValue") } },
     /*27*/ { "ExportedType", 5, { U32("Flags"), U32("TypeDefId"), STR("TypeName"), STR("TypeNamespace"),
-                                 COD("Implementation", CC_IMPLEMENTATION) } },
-    /*28*/ { "ManifestResource", 4, { U32("Offset"), U32("Flags"), STR("Name"), COD("Implementation", CC_IMPLEMENTATION) } },
+                                 COD("Implementation", CLC_IMPLEMENTATION) } },
+    /*28*/ { "ManifestResource", 4, { U32("Offset"), U32("Flags"), STR("Name"), COD("Implementation", CLC_IMPLEMENTATION) } },
     /*29*/ { "NestedClass", 2, { TAB("NestedClass", CLT_TYPEDEF), TAB("EnclosingClass", CLT_TYPEDEF) } },
-    /*2A*/ { "GenericParam", 4, { U16("Number"), U16("Flags"), COD("Owner", CC_TYPEORMETHODDEF), STR("Name") } },
-    /*2B*/ { "MethodSpec", 2, { COD("Method", CC_METHODDEFORREF), BLOB("Instantiation") } },
-    /*2C*/ { "GenericParamConstraint", 2, { TAB("Owner", CLT_GENERICPARAM), COD("Constraint", CC_TYPEDEFORREF) } },
+    /*2A*/ { "GenericParam", 4, { U16("Number"), U16("Flags"), COD("Owner", CLC_TYPEORMETHODDEF), STR("Name") } },
+    /*2B*/ { "MethodSpec", 2, { COD("Method", CLC_METHODDEFORREF), BLOB("Instantiation") } },
+    /*2C*/ { "GenericParamConstraint", 2, { TAB("Owner", CLT_GENERICPARAM), COD("Constraint", CLC_TYPEDEFORREF) } },
     /*2D*/ {}, /*2E*/ {}, /*2F*/ {},
     /*30*/ { "Document", 4, { BLOB("Name"), GUID("HashAlgorithm"), BLOB("Hash"), GUID("Language") } },
     /*31*/ { "MethodDebugInformation", 2, { TAB("Document", CLT_DOCUMENT), BLOB("SequencePoints") } },
@@ -122,7 +122,7 @@ const CliTableDesc TABLES[CLT_COUNT] = {
     /*34*/ { "LocalConstant", 2, { STR("Name"), BLOB("Signature") } },
     /*35*/ { "ImportScope", 2, { TAB("Parent", CLT_IMPORTSCOPE), BLOB("Imports") } },
     /*36*/ { "StateMachineMethod", 2, { TAB("MoveNextMethod", CLT_METHODDEF), TAB("KickoffMethod", CLT_METHODDEF) } },
-    /*37*/ { "CustomDebugInformation", 3, { COD("Parent", CC_HASCUSTOMDEBUGINFO), GUID("Kind"), BLOB("Value") } },
+    /*37*/ { "CustomDebugInformation", 3, { COD("Parent", CLC_HASCUSTOMDEBUGINFO), GUID("Kind"), BLOB("Value") } },
 };
 
 // Rows that count for index widths: own rows, else (portable PDB) the type-system rows from #Pdb.
@@ -298,7 +298,7 @@ u32 cli_cell(const CliMeta* m, u8 table, u32 row, u8 col) {
 }
 
 u32 cli_coded_token(u8 coded, u32 value) {
-    if (coded >= CC_COUNT) return 0;
+    if (coded >= CLC_COUNT) return 0;
     const CodedDesc& d = CODED[coded];
     const u32 tag = value & ((1u << d.bits) - 1), rid = value >> d.bits;
     if (tag >= d.count || d.tables[tag] == NO_TABLE || rid > 0xFFFFFF) return 0;
@@ -306,7 +306,7 @@ u32 cli_coded_token(u8 coded, u32 value) {
 }
 
 u32 cli_coded_value(u8 coded, u32 token) {
-    if (coded >= CC_COUNT) return 0xFFFFFFFFu;
+    if (coded >= CLC_COUNT) return 0xFFFFFFFFu;
     const CodedDesc& d = CODED[coded];
     for (u32 i = 0; i < d.count; ++i)
         if (d.tables[i] == cli_tok_table(token)) return cli_tok_rid(token) << d.bits | i;

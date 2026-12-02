@@ -59,7 +59,7 @@ u32 display(const VmModule* m, u8 what, u32 id, char* buf, u32 cap) {
             case CRO_PINVOKE: cli_put(&o, vm_str(m, m->refs[id].name)); break;
             case CRO_MEMBERREF: {
                 const u32 rid = cli_tok_rid(tok);
-                const u32 parent = cli_coded_token(CC_MEMBERREFPARENT, cli_cell(md, CLT_MEMBERREF, rid, 0));
+                const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(md, CLT_MEMBERREF, rid, 0));
                 if (cli_tok_table(parent) == CLT_MODULEREF)
                     cli_putf(&o, "[.module %s]", cli_string(md, cli_cell(md, CLT_MODULEREF, cli_tok_rid(parent), 0)));
                 else if (parent) cli_type_tok(&o, md, parent, nullptr);
@@ -77,7 +77,7 @@ const char* scope_name(const CliMeta* m, u32 tok, u32 depth = 0) {
     if (depth > 32 || !cli_tok_valid(m, tok)) return "";
     switch (cli_tok_table(tok)) {
         case CLT_TYPEREF: {
-            const u32 rs = cli_coded_token(CC_RESOLUTIONSCOPE, cli_cell(m, CLT_TYPEREF, cli_tok_rid(tok), 0));
+            const u32 rs = cli_coded_token(CLC_RESOLUTIONSCOPE, cli_cell(m, CLT_TYPEREF, cli_tok_rid(tok), 0));
             return rs == tok ? "" : scope_name(m, rs, depth + 1);
         }
         case CLT_ASSEMBLYREF: return cli_string(m, cli_cell(m, CLT_ASSEMBLYREF, cli_tok_rid(tok), 6));
@@ -89,7 +89,7 @@ const char* scope_name(const CliMeta* m, u32 tok, u32 depth = 0) {
             const u8* q = p + 2;
             u32 v;
             if (!cli_uncompress(&q, p + n, &v)) return "";
-            return scope_name(m, cli_coded_token(CC_TYPEDEFORREF, v), depth + 1);
+            return scope_name(m, cli_coded_token(CLC_TYPEDEFORREF, v), depth + 1);
         }
         default: return "";
     }
@@ -112,13 +112,13 @@ u32 parent_typedef(const CliMeta* m, u32 parent) {
     const u8* q = p + 2;
     u32 v;
     if (!cli_uncompress(&q, p + n, &v)) return 0;
-    const u32 t = cli_coded_token(CC_TYPEDEFORREF, v);
+    const u32 t = cli_coded_token(CLC_TYPEDEFORREF, v);
     return cli_tok_table(t) == CLT_TYPEDEF && cli_tok_valid(m, t) ? cli_tok_rid(t) : 0;
 }
 
 // Local definition a MemberRef names (same name + signature in the TypeDef), 0.
 u32 resolve_local(const CliMeta* m, u32 rid) {
-    const u32 parent = cli_coded_token(CC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, rid, 0));
+    const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, rid, 0));
     if (cli_tok_table(parent) == CLT_METHODDEF && cli_tok_valid(m, parent)) return parent;      // vararg call site
     const u32 t = parent_typedef(m, parent);
     if (!t) return 0;
@@ -405,7 +405,7 @@ void scan_framework(CliModule* m) {
     const CliMeta* md = &m->meta;
     const u32 rows = cli_rows(md, CLT_CUSTOMATTRIBUTE);
     for (u32 r = 1; r <= rows; ++r) {
-        const u32 ctor = cli_coded_token(CC_CUSTOMATTRIBUTETYPE, cli_cell(md, CLT_CUSTOMATTRIBUTE, r, 1));
+        const u32 ctor = cli_coded_token(CLC_CUSTOMATTRIBUTETYPE, cli_cell(md, CLT_CUSTOMATTRIBUTE, r, 1));
         const u32 t = cli_ca_type(md, ctor);
         if (cli_tok_table(t) != CLT_TYPEREF) continue;
         if (strcmp(cli_string(md, cli_cell(md, CLT_TYPEREF, cli_tok_rid(t), 1)), "TargetFrameworkAttribute")) continue;
@@ -508,7 +508,7 @@ bool clr_load(VmLoadCtx* c) {
     };
     const u32 nimpl = cli_rows(md, CLT_IMPLMAP);
     for (u32 r = 1; r <= nimpl; ++r) {
-        const u32 fwd = cli_coded_token(CC_MEMBERFORWARDED, cli_cell(md, CLT_IMPLMAP, r, 1));
+        const u32 fwd = cli_coded_token(CLC_MEMBERFORWARDED, cli_cell(md, CLT_IMPLMAP, r, 1));
         if (cli_tok_table(fwd) != CLT_METHODDEF || !cli_tok_valid(md, fwd)) continue;
         const u32 rid = cli_tok_rid(fwd);
         const char* entry = cli_string(md, cli_cell(md, CLT_IMPLMAP, r, 2));
@@ -531,7 +531,7 @@ bool clr_load(VmLoadCtx* c) {
         m->memberref_ref[r - 1] = VM_NONE;
         m->memberref_local[r - 1] = resolve_local(md, r);
         if (m->memberref_local[r - 1]) continue;
-        const u32 parent = cli_coded_token(CC_MEMBERREFPARENT, cli_cell(md, CLT_MEMBERREF, r, 0));
+        const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(md, CLT_MEMBERREF, r, 0));
         const u8* sp;
         u32 sn;
         const bool field = cli_blob(md, cli_cell(md, CLT_MEMBERREF, r, 2), &sp, &sn) && sn && sp[0] == CLI_CC_FIELD;
@@ -569,7 +569,7 @@ bool clr_load(VmLoadCtx* c) {
         x.name = vm_intern(mod, cli_string(md, cli_cell(md, CLT_TYPEDEF, t, 1)));
         x.ns = vm_intern(mod, cli_string(md, cli_cell(md, CLT_TYPEDEF, t, 2)));
         x.flags = cli_cell(md, CLT_TYPEDEF, t, 0);
-        const u32 ext = cli_coded_token(CC_TYPEDEFORREF, cli_cell(md, CLT_TYPEDEF, t, 3));
+        const u32 ext = cli_coded_token(CLC_TYPEDEFORREF, cli_cell(md, CLT_TYPEDEF, t, 3));
         if (ext) {
             CliOut o = cli_out(buf, sizeof(buf));
             cli_type_tok(&o, md, ext, nullptr);
@@ -875,7 +875,7 @@ Rva cli_token_addr(const CliModule* c, u32 tok) {
         case CLT_TYPEREF: return slot(c->typeref_ref[i]);
         case CLT_MEMBERREF: return c->memberref_local[i] ? cli_token_addr(c, c->memberref_local[i]) : slot(c->memberref_ref[i]);
         case CLT_METHODSPEC: {
-            const u32 meth = cli_coded_token(CC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, i + 1, 0));
+            const u32 meth = cli_coded_token(CLC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, i + 1, 0));
             return cli_tok_table(meth) == CLT_METHODSPEC ? RVA_NONE : cli_token_addr(c, meth);
         }
         default: return RVA_NONE;

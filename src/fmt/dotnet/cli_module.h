@@ -88,6 +88,12 @@ const char* cli_local_name(const CliModule* c, u32 method_rid, u32 slot, u32 off
 const char* cli_param_name(const CliMeta* m, u32 method_rid, u32 seq);
 // Address of a token for operands / xrefs (method code, import slot, field / type slot), RVA_NONE.
 Rva cli_token_addr(const CliModule* c, u32 tok);
+// Function types of the ReadyToRun bodies (C prototypes from the method signatures) into `t`, keyed by the native
+// body addresses in out->funcs (sorted). False when the image has none. cli_types.cpp; used by db/db_types.cpp.
+struct TypeTable;
+struct DebugTypes;
+bool cli_r2r_types(TypeTable* t, const Image* img, DebugTypes* out);
+
 // Generic context of the code of a MethodDef (its type + itself).
 inline void cli_gen_ctx(const CliModule* c, u32 method_rid, u32* type_rid) {
     *type_rid = method_rid && method_rid <= cli_rows(&c->meta, CLT_METHODDEF) ? c->method_type[method_rid - 1] : 0;

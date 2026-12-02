@@ -419,7 +419,7 @@ bool list_assembly(const u8* d, u64 n, Arena* arena, ContainerList* out, char* e
         c.parent = CE_NONE;
         const char* name = cli_string(&m, cli_cell(&m, CLT_MANIFESTRESOURCE, r, 2));
         c.path = arena_strdup(arena, name, strlen(name));
-        const u32 impl = cli_coded_token(CC_IMPLEMENTATION, cli_cell(&m, CLT_MANIFESTRESOURCE, r, 3));
+        const u32 impl = cli_coded_token(CLC_IMPLEMENTATION, cli_cell(&m, CLT_MANIFESTRESOURCE, r, 3));
         const u32 off = cli_cell(&m, CLT_MANIFESTRESOURCE, r, 0);
         if (cli_tok_rid(impl)) {
             c.flags = CE_UNSUPPORTED;

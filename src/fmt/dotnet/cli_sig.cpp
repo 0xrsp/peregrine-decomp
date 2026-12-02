@@ -46,12 +46,12 @@ const char* prim_name(u8 et) {
 bool read_tdor(const u8** p, const u8* end, u32* tok) {
     u32 v;
     if (!cli_uncompress(p, end, &v)) return false;
-    *tok = cli_coded_token(CC_TYPEDEFORREF, v);
+    *tok = cli_coded_token(CLC_TYPEDEFORREF, v);
     return *tok != 0;
 }
 
 const char* gp_name(const CliMeta* m, u32 owner_tok, u32 number) {
-    const u32 coded = cli_coded_value(CC_TYPEORMETHODDEF, owner_tok);
+    const u32 coded = cli_coded_value(CLC_TYPEORMETHODDEF, owner_tok);
     if (coded == 0xFFFFFFFFu || !cli_tok_rid(owner_tok)) return nullptr;
     const u32 rows = cli_rows(m, CLT_GENERICPARAM);
     for (u32 r = cli_find_first(m, CLT_GENERICPARAM, 2, coded); r && r <= rows && cli_cell(m, CLT_GENERICPARAM, r, 2) == coded; ++r)
@@ -80,7 +80,7 @@ void typedef_name(CliOut* o, const CliMeta* m, u32 rid, u32 depth) {
 
 void typeref_name(CliOut* o, const CliMeta* m, u32 rid, u32 depth, bool scope) {
     if (depth > MAX_DEPTH) { cli_put(o, "..."); return; }
-    const u32 rs = cli_coded_token(CC_RESOLUTIONSCOPE, cli_cell(m, CLT_TYPEREF, rid, 0));
+    const u32 rs = cli_coded_token(CLC_RESOLUTIONSCOPE, cli_cell(m, CLT_TYPEREF, rid, 0));
     const char* ns = cli_string(m, cli_cell(m, CLT_TYPEREF, rid, 2));
     const char* name = cli_string(m, cli_cell(m, CLT_TYPEREF, rid, 1));
     if (cli_tok_table(rs) == CLT_TYPEREF && cli_tok_valid(m, rs) && cli_tok_rid(rs) != rid) {
@@ -419,7 +419,7 @@ void cli_member_text(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx)
             return;
         }
         case CLT_MEMBERREF: {
-            const u32 parent = cli_coded_token(CC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, rid, 0));
+            const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, rid, 0));
             char nb[1024];
             CliOut name = cli_out(nb, sizeof(nb));
             if (cli_tok_table(parent) == CLT_METHODDEF) {       // vararg call site: the definition's owner
@@ -431,7 +431,7 @@ void cli_member_text(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx)
             return;
         }
         case CLT_METHODSPEC: {
-            const u32 meth = cli_coded_token(CC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, rid, 0));
+            const u32 meth = cli_coded_token(CLC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, rid, 0));
             char inst[512];
             CliOut io = cli_out(inst, sizeof(inst));
             cli_sig_blob(&io, m, cli_cell(m, CLT_METHODSPEC, rid, 1), nullptr, ctx);
@@ -716,7 +716,7 @@ bool ctor_sig(const CliMeta* m, u32 ctor, const u8** p, u32* n) {
 u32 cli_ca_type(const CliMeta* m, u32 ctor) {
     if (!cli_tok_valid(m, ctor)) return 0;
     if (cli_tok_table(ctor) == CLT_MEMBERREF) {
-        const u32 parent = cli_coded_token(CC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(ctor), 0));
+        const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(ctor), 0));
         return cli_tok_table(parent) == CLT_TYPEREF || cli_tok_table(parent) == CLT_TYPEDEF ? parent : 0;
     }
     if (cli_tok_table(ctor) == CLT_METHODDEF) {

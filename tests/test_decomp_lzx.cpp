@@ -209,7 +209,7 @@ TEST(test_lzx_fuzz, "CAB LZX / MSZIP fuzz") {
             CabT c;
             if (!cab_parse(buf, n, &c)) continue;
             // Mutate inside the compressed data (block headers live at each block start).
-            const LzxBlockRef& b = c.blocks[lz_rand(&rng) % c.block_count];
+            LzxBlockRef& b = c.blocks[lz_rand(&rng) % c.block_count];
             u8* p = (u8*)b.data;
             const u32 mode = (u32)(lz_rand(&rng) % 3);
             if (mode == 0) {
@@ -218,7 +218,7 @@ TEST(test_lzx_fuzz, "CAB LZX / MSZIP fuzz") {
             } else if (mode == 1) {
                 p[lz_rand(&rng) % (b.size < 32 ? b.size : 32)] ^= (u8)(1u << (lz_rand(&rng) % 8));
             } else {
-                c.blocks[lz_rand(&rng) % c.block_count].size = (u32)(lz_rand(&rng) % (b.size + 1));
+                b.size = (u32)(lz_rand(&rng) % (b.size + 1));      // shrink only: the block stays inside the file
             }
             if (!lz_fuzz_one(&c)) {
                 ++crashes;

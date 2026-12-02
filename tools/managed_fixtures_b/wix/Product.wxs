@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MSI fixture (docs/MANAGED.md 3.11), built by tools/gen_managed_fixtures_b.ps1 with WiX 5 (`wix build`).
+     Defines: EmbedCab=yes|no  Level=mszip|high|none (WiX: mszip = MSZIP, high = LZX:21)  Payload64  CaDll64  BigText (~150 KB text: several CFDATA blocks)
+     FilesDir  ScriptDir  MergeModule (path of PgModule.msm).
+     Every custom-action type the plan names: DLL / EXE / VBScript / JScript from the Binary table, inline scripts,
+     an installed-file EXE, a command line, a property set; immediate / deferred / commit, deferred no-impersonate
+     (= runs as LocalSystem). Never installed by the tests. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Peregrine MSI fixture" Manufacturer="Peregrine fixtures" Version="1.2.3.0" Language="1033"
+           UpgradeCode="5A7C3E1D-9B42-4C6E-8F10-2D3B4A5C6E7F" Scope="perMachine" Compressed="yes" InstallerVersion="500">
+    <SummaryInformation Description="Peregrine MSI fixture (custom actions)" Keywords="peregrine;fixture" />
+    <MediaTemplate EmbedCab="$(var.EmbedCab)" CompressionLevel="$(var.Level)" />
+
+    <Property Id="PG_MARKER" Value="PG_MSI_PROPERTY_MARKER_2e61" />
+    <Property Id="ARPCOMMENTS" Value="Peregrine MSI fixture" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="PeregrineMsiFixture">
+        <Directory Id="DataDir" Name="data" />
+        <Directory Id="BinDir" Name="bin" />
+        <Directory Id="DocsDir" Name="docs" />
+        <Merge Id="PgMerge" SourceFile="$(var.MergeModule)" Language="1033" />
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="Core" Directory="INSTALLFOLDER">
+      <Component Id="AppExeComp">
+        <File Id="AppExe" Source="$(var.Payload64)" Name="app.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="ReadmeComp">
+        <File Id="Readme" Source="$(var.FilesDir)\readme.txt" Name="readme.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="ConfigComp" Directory="DataDir">
+        <File Id="Config" Source="$(var.FilesDir)\config.ini" Name="config.ini" KeyPath="yes" />
+        <IniFile Id="ConfigIni" Name="config.ini" Directory="DataDir" Section="runtime" Key="installed_by" Value="msi" Action="addLine" />
+      </Component>
+      <Component Id="ManualComp" Directory="DocsDir">
+        <File Id="Manual" Source="$(var.BigText)" Name="manual.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="ServiceComp" Directory="BinDir">
+        <File Id="SvcExe" Source="$(var.Payload64)" Name="pgsvc.exe" KeyPath="yes" />
+        <ServiceInstall Id="PgSvcInstall" Name="PgFixtureSvc" DisplayName="Peregrine fixture service" Type="ownProcess"
+                        Start="demand" ErrorControl="normal" Arguments="--service" />
+        <ServiceControl Id="PgSvcControl" Name="PgFixtureSvc" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Component Id="RegComp">
+        <RegistryValue Root="HKLM" Key="Software\PeregrineMsiFixture" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\PeregrineMsiFixture" Name="Version" Type="integer" Value="66051" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Main" Level="1">
+      <ComponentGroupRef Id="Core" />
+      <MergeRef Id="PgMerge" />
+    </Feature>
+
+    <Binary Id="CaDll" SourceFile="$(var.CaDll64)" />
+    <Binary Id="CaExe" SourceFile="$(var.Payload64)" />
+    <Binary Id="CaVbs" SourceFile="$(var.ScriptDir)\ca.vbs" />
+    <Binary Id="CaJs" SourceFile="$(var.ScriptDir)\ca.js" />
+
+    <!-- type 1 (DLL in Binary), immediate -->
+    <CustomAction Id="CaDllImmediate" BinaryRef="CaDll" DllEntry="CaImmediate" Execute="immediate" Return="check" />
+    <!-- type 1 + deferred + no-impersonate (LocalSystem) -->
+    <CustomAction Id="CaDllSystem" BinaryRef="CaDll" DllEntry="CaDeferredSystem" Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- type 2 (EXE in Binary), deferred no-impersonate, async no wait -->
+    <CustomAction Id="CaBinaryExe" BinaryRef="CaExe" ExeCommand="--from-binary-table" Execute="deferred" Impersonate="no" Return="asyncNoWait" />
+    <!-- type 6 (VBScript in Binary), deferred no-impersonate -->
+    <CustomAction Id="CaVbsSystem" BinaryRef="CaVbs" VBScriptCall="PgMain" Execute="deferred" Impersonate="no" />
+    <!-- type 5 (JScript in Binary), immediate -->
+    <CustomAction Id="CaJsImmediate" BinaryRef="CaJs" JScriptCall="pgMain" Execute="immediate" Return="ignore" />
+    <!-- type 38 (VBScript text in the Target column, from ScriptSourceFile), immediate -->
+    <CustomAction Id="CaVbsInline" Script="vbscript" ScriptSourceFile="$(var.ScriptDir)\inline.vbs" Execute="immediate" Return="ignore" />
+    <!-- type 37 (JScript text in the Target column, from ScriptSourceFile), deferred no-impersonate -->
+    <CustomAction Id="CaJsInline" Script="jscript" ScriptSourceFile="$(var.ScriptDir)\inline.js" Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- type 18 (installed file EXE), commit -->
+    <CustomAction Id="CaInstalledExe" FileRef="AppExe" ExeCommand="--from-installed-file" Execute="commit" Return="ignore" />
+    <!-- type 34 (command line in a directory), deferred no-impersonate -->
+    <CustomAction Id="CaCmdLine" Directory="INSTALLFOLDER" ExeCommand="cmd.exe /c echo pg-fixture &gt; &quot;[INSTALLFOLDER]pg.txt&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- type 51 (set property) -->
+    <CustomAction Id="CaSetProp" Property="PG_COMPUTED" Value="[INSTALLFOLDER]app.exe" />
+
+    <InstallExecuteSequence>
+      <Custom Action="CaSetProp" After="CostFinalize" />
+      <Custom Action="CaDllImmediate" Before="InstallInitialize" Condition="NOT Installed" />
+      <Custom Action="CaVbsInline" After="CaDllImmediate" />
+      <Custom Action="CaDllSystem" After="InstallFiles" Condition="NOT Installed" />
+      <Custom Action="CaBinaryExe" After="CaDllSystem" />
+      <Custom Action="CaVbsSystem" After="CaBinaryExe" />
+      <Custom Action="CaJsInline" After="CaVbsSystem" />
+      <Custom Action="CaCmdLine" After="CaJsInline" Condition="NOT REMOVE" />
+      <Custom Action="CaInstalledExe" Before="InstallFinalize" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+    <InstallUISequence>
+      <Custom Action="CaJsImmediate" After="CostFinalize" />
+    </InstallUISequence>
+  </Package>
+</Wix>

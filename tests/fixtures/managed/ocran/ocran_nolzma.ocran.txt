@@ -1,0 +1,462 @@
+=== Loading script to check dependencies
+hello, peregrine (PgDemo 1.2.3) PG_RUBY_FIXTURE_MARKER_3e90 3922373591
+Load path not found for enumerator.so, skip this feature
+Load path not found for thread.rb, skip this feature
+Load path not found for fiber.so, skip this feature
+Load path not found for rational.so, skip this feature
+Load path not found for complex.so, skip this feature
+Load path not found for pathname.so, skip this feature
+Load path not found for ruby2_keywords.rb, skip this feature
+Load path not found for set.rb, skip this feature
+=== Building <work>/ocran/ocran_nolzma.exe
+=== Adding ruby executable ruby.exe
+cp <toolchains>/ruby/bin/ruby.exe bin/ruby.exe
+cp <toolchains>/ruby/bin/x64-ucrt-ruby400.dll bin/x64-ucrt-ruby400.dll
+=== Adding detected DLL <toolchains>/ruby/bin/ruby_builtin_dlls/libgmp-10.dll
+cp <toolchains>/ruby/bin/ruby_builtin_dlls/libgmp-10.dll bin/ruby_builtin_dlls/libgmp-10.dll
+=== Adding detected DLL <toolchains>/ruby/lib/ruby/gems/4.0.0/extensions/x64-mingw-ucrt/4.0.0/fiddle-1.1.8/libffi-8.dll
+cp <toolchains>/ruby/lib/ruby/gems/4.0.0/extensions/x64-mingw-ucrt/4.0.0/fiddle-1.1.8/libffi-8.dll lib/ruby/gems/4.0.0/extensions/x64-mingw-ucrt/4.0.0/fiddle-1.1.8/libffi-8.dll
+=== Adding detected DLL <toolchains>/ruby/lib/ruby/gems/4.0.0/extensions/x64-mingw-ucrt/4.0.0/fiddle-1.1.8/libffi-8.dll to bin
+cp <toolchains>/ruby/lib/ruby/gems/4.0.0/extensions/x64-mingw-ucrt/4.0.0/fiddle-1.1.8/libffi-8.dll bin/libffi-8.dll
+=== Adding companion DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libcrypto-4-x64.dll
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libcrypto-4-x64.dll lib/ruby/4.0.0/x64-mingw-ucrt/libcrypto-4-x64.dll
+=== Adding detected DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libcrypto-4-x64.dll to bin
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libcrypto-4-x64.dll bin/libcrypto-4-x64.dll
+=== Adding companion DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libssl-4-x64.dll
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libssl-4-x64.dll lib/ruby/4.0.0/x64-mingw-ucrt/libssl-4-x64.dll
+=== Adding detected DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libssl-4-x64.dll to bin
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libssl-4-x64.dll bin/libssl-4-x64.dll
+=== Adding companion DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libwinpthread-1.dll
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libwinpthread-1.dll lib/ruby/4.0.0/x64-mingw-ucrt/libwinpthread-1.dll
+=== Adding detected DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libwinpthread-1.dll to bin
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libwinpthread-1.dll bin/libwinpthread-1.dll
+=== Adding companion DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libyaml-0-2.dll
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libyaml-0-2.dll lib/ruby/4.0.0/x64-mingw-ucrt/libyaml-0-2.dll
+=== Adding detected DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libyaml-0-2.dll to bin
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libyaml-0-2.dll bin/libyaml-0-2.dll
+=== Adding companion DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libz-1.dll
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libz-1.dll lib/ruby/4.0.0/x64-mingw-ucrt/libz-1.dll
+=== Adding detected DLL <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libz-1.dll to bin
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/libz-1.dll bin/libz-1.dll
+=== Adding builtin DLL/manifest <toolchains>/ruby/bin/ruby_builtin_dlls/libgmp-10.dll
+cp <toolchains>/ruby/bin/ruby_builtin_dlls/libgmp-10.dll bin/ruby_builtin_dlls/libgmp-10.dll
+=== Adding builtin DLL/manifest <toolchains>/ruby/bin/ruby_builtin_dlls/libwinpthread-1.dll
+cp <toolchains>/ruby/bin/ruby_builtin_dlls/libwinpthread-1.dll bin/ruby_builtin_dlls/libwinpthread-1.dll
+=== Adding builtin DLL/manifest <toolchains>/ruby/bin/ruby_builtin_dlls/ruby_builtin_dlls.manifest
+cp <toolchains>/ruby/bin/ruby_builtin_dlls/ruby_builtin_dlls.manifest bin/ruby_builtin_dlls/ruby_builtin_dlls.manifest
+=== Adding native extension assembly manifest <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/date_core.so-assembly.manifest
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/date_core.so-assembly.manifest lib/ruby/4.0.0/x64-mingw-ucrt/date_core.so-assembly.manifest
+=== Adding native extension assembly manifest <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/openssl.so-assembly.manifest
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/openssl.so-assembly.manifest lib/ruby/4.0.0/x64-mingw-ucrt/openssl.so-assembly.manifest
+=== Adding native extension assembly manifest <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/psych.so-assembly.manifest
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/psych.so-assembly.manifest lib/ruby/4.0.0/x64-mingw-ucrt/psych.so-assembly.manifest
+=== Adding native extension assembly manifest <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/zlib.so-assembly.manifest
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/zlib.so-assembly.manifest lib/ruby/4.0.0/x64-mingw-ucrt/zlib.so-assembly.manifest
+cp <toolchains>/ruby/lib/ruby/gems/4.0.0/specifications/default/error_highlight-0.7.2.gemspec lib/ruby/gems/4.0.0/specifications/default/error_highlight-0.7.2.gemspec
+=== Detected gem error_highlight-0.7.2 (loaded, files)
+	gem_dir: <toolchains>/ruby/lib/ruby/gems/4.0.0/gems/error_highlight-0.7.2
+	gem_dir exists: true
+	:loaded candidates in features: 0
+	:files (resource_files) count: 0
+=== 	0 files, 0 bytes
+cp <toolchains>/ruby/lib/ruby/gems/4.0.0/specifications/default/did_you_mean-2.0.0.gemspec lib/ruby/gems/4.0.0/specifications/default/did_you_mean-2.0.0.gemspec
+=== Detected gem did_you_mean-2.0.0 (loaded, files)
+	gem_dir: <toolchains>/ruby/lib/ruby/gems/4.0.0/gems/did_you_mean-2.0.0
+	gem_dir exists: true
+	:loaded candidates in features: 0
+	:files (resource_files) count: 0
+=== 	0 files, 0 bytes
+cp <toolchains>/ruby/lib/ruby/gems/4.0.0/specifications/default/syntax_suggest-2.0.3.gemspec lib/ruby/gems/4.0.0/specifications/default/syntax_suggest-2.0.3.gemspec
+=== Detected gem syntax_suggest-2.0.3 (loaded, files)
+	gem_dir: <toolchains>/ruby/lib/ruby/gems/4.0.0/gems/syntax_suggest-2.0.3
+	gem_dir exists: true
+	:loaded candidates in features: 0
+	:files (resource_files) count: 1
+=== 	1 files, 95 bytes
+cp <toolchains>/ruby/lib/ruby/gems/4.0.0/gems/syntax_suggest-2.0.3/exe/syntax_suggest lib/ruby/gems/4.0.0/gems/syntax_suggest-2.0.3/exe/syntax_suggest
+=== Including 61 encoding support files (3762688 bytes, use --no-enc to exclude)
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/big5.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/big5.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/cesu_8.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/cesu_8.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/cp949.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/cp949.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/emacs_mule.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/emacs_mule.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/encdb.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/encdb.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/euc_jp.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/euc_jp.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/euc_kr.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/euc_kr.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/euc_tw.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/euc_tw.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/gb18030.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/gb18030.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/gb2312.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/gb2312.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/gbk.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/gbk.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_1.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_1.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_10.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_10.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_11.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_11.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_13.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_13.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_14.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_14.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_15.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_15.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_16.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_16.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_2.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_2.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_3.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_3.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_4.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_4.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_5.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_5.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_6.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_6.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_7.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_7.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_8.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_8.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_9.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/iso_8859_9.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/koi8_r.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/koi8_r.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/koi8_u.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/koi8_u.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/shift_jis.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/shift_jis.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/big5.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/big5.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/cesu_8.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/cesu_8.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/chinese.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/chinese.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/ebcdic.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/ebcdic.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji_iso2022_kddi.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji_iso2022_kddi.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji_sjis_docomo.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji_sjis_docomo.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji_sjis_kddi.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji_sjis_kddi.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji_sjis_softbank.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/emoji_sjis_softbank.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/escape.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/escape.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/gb18030.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/gb18030.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/gbk.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/gbk.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/iso2022.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/iso2022.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/japanese.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/japanese.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/japanese_euc.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/japanese_euc.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/japanese_sjis.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/japanese_sjis.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/korean.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/korean.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/single_byte.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/single_byte.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/transdb.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/transdb.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/utf8_mac.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/utf8_mac.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/utf_16_32.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/utf_16_32.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_16be.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_16be.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_16le.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_16le.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_32be.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_32be.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_32le.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_32le.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1250.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1250.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1251.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1251.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1252.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1252.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1253.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1253.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1254.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1254.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1257.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_1257.so
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_31j.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/windows_31j.so
+touch msys64/usr/bin/msys-2.0.dll
+cp <toolchains>/gems/gems/ocran-1.5.1-x64-mingw-ucrt/lib/ocran/empty_source msys64/usr/bin/msys-2.0.dll
+=== Adding library files
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/encdb.so -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/encdb.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/encdb.so
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/transdb.so -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/transdb.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/transdb.so
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/rbconfig.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/rbconfig.rb lib/ruby/4.0.0/x64-mingw-ucrt/rbconfig.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/defaults.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/defaults.rb lib/ruby/4.0.0/rubygems/defaults.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/deprecate.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/deprecate.rb lib/ruby/4.0.0/rubygems/deprecate.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/errors.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/errors.rb lib/ruby/4.0.0/rubygems/errors.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/target_rbconfig.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/target_rbconfig.rb lib/ruby/4.0.0/rubygems/target_rbconfig.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/win_platform.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/win_platform.rb lib/ruby/4.0.0/rubygems/win_platform.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/unknown_command_spell_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/unknown_command_spell_checker.rb lib/ruby/4.0.0/rubygems/unknown_command_spell_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/exceptions.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/exceptions.rb lib/ruby/4.0.0/rubygems/exceptions.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/basic_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/basic_specification.rb lib/ruby/4.0.0/rubygems/basic_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/stub_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/stub_specification.rb lib/ruby/4.0.0/rubygems/stub_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/platform.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/platform.rb lib/ruby/4.0.0/rubygems/platform.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/specification_record.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/specification_record.rb lib/ruby/4.0.0/rubygems/specification_record.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/util/list.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/util/list.rb lib/ruby/4.0.0/rubygems/util/list.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/version.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/version.rb lib/ruby/4.0.0/rubygems/version.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/requirement.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/requirement.rb lib/ruby/4.0.0/rubygems/requirement.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/specification.rb lib/ruby/4.0.0/rubygems/specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/singleton.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/singleton.rb lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/singleton.rb
+	libfile: <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime.rb lib/ruby/site_ruby/4.0.0/ruby_installer/runtime.rb
+	libfile: <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/colors.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/colors.rb lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/colors.rb
+	libfile: <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/msys2_installation.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/msys2_installation.rb lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/msys2_installation.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/win32/dll_directory.so -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/win32/dll_directory.so lib/ruby/4.0.0/x64-mingw-ucrt/win32/dll_directory.so
+	libfile: <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/dll_directory.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/dll_directory.rb lib/ruby/site_ruby/4.0.0/ruby_installer/runtime/dll_directory.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_16le.so -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_16le.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/utf_16le.so
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/single_byte.so -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/single_byte.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/single_byte.so
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/utf_16_32.so -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/utf_16_32.so lib/ruby/4.0.0/x64-mingw-ucrt/enc/trans/utf_16_32.so
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/util.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/util.rb lib/ruby/4.0.0/rubygems/util.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/dependency.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/dependency.rb lib/ruby/4.0.0/rubygems/dependency.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/core_ext/kernel_gem.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/core_ext/kernel_gem.rb lib/ruby/4.0.0/rubygems/core_ext/kernel_gem.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/monitor.so -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/x64-mingw-ucrt/monitor.so lib/ruby/4.0.0/x64-mingw-ucrt/monitor.so
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/monitor.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/monitor.rb lib/ruby/4.0.0/monitor.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems.rb lib/ruby/4.0.0/rubygems.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/bundled_gems.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/bundled_gems.rb lib/ruby/4.0.0/bundled_gems.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/path_support.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/path_support.rb lib/ruby/4.0.0/rubygems/path_support.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/error_highlight/version.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/error_highlight/version.rb lib/ruby/4.0.0/error_highlight/version.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/error_highlight/base.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/error_highlight/base.rb lib/ruby/4.0.0/error_highlight/base.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/error_highlight/formatter.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/error_highlight/formatter.rb lib/ruby/4.0.0/error_highlight/formatter.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/error_highlight/core_ext.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/error_highlight/core_ext.rb lib/ruby/4.0.0/error_highlight/core_ext.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/error_highlight.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/error_highlight.rb lib/ruby/4.0.0/error_highlight.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/version.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/version.rb lib/ruby/4.0.0/did_you_mean/version.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/core_ext/name_error.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/core_ext/name_error.rb lib/ruby/4.0.0/did_you_mean/core_ext/name_error.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/levenshtein.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/levenshtein.rb lib/ruby/4.0.0/did_you_mean/levenshtein.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/jaro_winkler.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/jaro_winkler.rb lib/ruby/4.0.0/did_you_mean/jaro_winkler.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checker.rb lib/ruby/4.0.0/did_you_mean/spell_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers/class_name_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers/class_name_checker.rb lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers/class_name_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers/variable_name_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers/variable_name_checker.rb lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers/variable_name_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers.rb lib/ruby/4.0.0/did_you_mean/spell_checkers/name_error_checkers.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/method_name_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/method_name_checker.rb lib/ruby/4.0.0/did_you_mean/spell_checkers/method_name_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/key_error_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/key_error_checker.rb lib/ruby/4.0.0/did_you_mean/spell_checkers/key_error_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/null_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/null_checker.rb lib/ruby/4.0.0/did_you_mean/spell_checkers/null_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/tree_spell_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/tree_spell_checker.rb lib/ruby/4.0.0/did_you_mean/tree_spell_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/require_path_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/require_path_checker.rb lib/ruby/4.0.0/did_you_mean/spell_checkers/require_path_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/pattern_key_name_checker.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/spell_checkers/pattern_key_name_checker.rb lib/ruby/4.0.0/did_you_mean/spell_checkers/pattern_key_name_checker.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/formatter.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean/formatter.rb lib/ruby/4.0.0/did_you_mean/formatter.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/did_you_mean.rb lib/ruby/4.0.0/did_you_mean.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/syntax_suggest/core_ext.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/syntax_suggest/core_ext.rb lib/ruby/4.0.0/syntax_suggest/core_ext.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/tsort/lib/tsort.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/tsort/lib/tsort.rb lib/ruby/4.0.0/rubygems/vendor/tsort/lib/tsort.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendored_tsort.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendored_tsort.rb lib/ruby/4.0.0/rubygems/vendored_tsort.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set/gem_dependency_api.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set/gem_dependency_api.rb lib/ruby/4.0.0/rubygems/request_set/gem_dependency_api.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set/lockfile/parser.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set/lockfile/parser.rb lib/ruby/4.0.0/rubygems/request_set/lockfile/parser.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set/lockfile/tokenizer.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set/lockfile/tokenizer.rb lib/ruby/4.0.0/rubygems/request_set/lockfile/tokenizer.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set/lockfile.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set/lockfile.rb lib/ruby/4.0.0/rubygems/request_set/lockfile.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/request_set.rb lib/ruby/4.0.0/rubygems/request_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/gem_metadata.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/gem_metadata.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/gem_metadata.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/delegates/specification_provider.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/delegates/specification_provider.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/delegates/specification_provider.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/errors.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/errors.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/errors.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/action.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/action.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/action.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/add_edge_no_circular.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/add_edge_no_circular.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/add_edge_no_circular.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/add_vertex.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/add_vertex.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/add_vertex.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/delete_edge.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/delete_edge.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/delete_edge.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/detach_vertex_named.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/detach_vertex_named.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/detach_vertex_named.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/set_payload.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/set_payload.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/set_payload.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/tag.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/tag.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/tag.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/log.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/log.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/log.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/vertex.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/vertex.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph/vertex.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/dependency_graph.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/state.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/state.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/state.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/modules/specification_provider.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/modules/specification_provider.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/modules/specification_provider.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/delegates/resolution_state.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/delegates/resolution_state.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/delegates/resolution_state.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/resolution.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/resolution.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/resolution.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/resolver.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/resolver.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/resolver.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/modules/ui.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/modules/ui.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo/modules/ui.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo.rb lib/ruby/4.0.0/rubygems/vendor/molinillo/lib/molinillo.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendored_molinillo.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/vendored_molinillo.rb lib/ruby/4.0.0/rubygems/vendored_molinillo.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/activation_request.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/activation_request.rb lib/ruby/4.0.0/rubygems/resolver/activation_request.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/conflict.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/conflict.rb lib/ruby/4.0.0/rubygems/resolver/conflict.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/dependency_request.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/dependency_request.rb lib/ruby/4.0.0/rubygems/resolver/dependency_request.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/requirement_list.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/requirement_list.rb lib/ruby/4.0.0/rubygems/resolver/requirement_list.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/stats.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/stats.rb lib/ruby/4.0.0/rubygems/resolver/stats.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/set.rb lib/ruby/4.0.0/rubygems/resolver/set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/api_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/api_set.rb lib/ruby/4.0.0/rubygems/resolver/api_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/composed_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/composed_set.rb lib/ruby/4.0.0/rubygems/resolver/composed_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/best_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/best_set.rb lib/ruby/4.0.0/rubygems/resolver/best_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/current_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/current_set.rb lib/ruby/4.0.0/rubygems/resolver/current_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/git_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/git_set.rb lib/ruby/4.0.0/rubygems/resolver/git_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/index_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/index_set.rb lib/ruby/4.0.0/rubygems/resolver/index_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/installer_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/installer_set.rb lib/ruby/4.0.0/rubygems/resolver/installer_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/lock_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/lock_set.rb lib/ruby/4.0.0/rubygems/resolver/lock_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/vendor_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/vendor_set.rb lib/ruby/4.0.0/rubygems/resolver/vendor_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/source_set.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/source_set.rb lib/ruby/4.0.0/rubygems/resolver/source_set.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/specification.rb lib/ruby/4.0.0/rubygems/resolver/specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/spec_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/spec_specification.rb lib/ruby/4.0.0/rubygems/resolver/spec_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/api_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/api_specification.rb lib/ruby/4.0.0/rubygems/resolver/api_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/git_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/git_specification.rb lib/ruby/4.0.0/rubygems/resolver/git_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/index_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/index_specification.rb lib/ruby/4.0.0/rubygems/resolver/index_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/installed_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/installed_specification.rb lib/ruby/4.0.0/rubygems/resolver/installed_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/local_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/local_specification.rb lib/ruby/4.0.0/rubygems/resolver/local_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/lock_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/lock_specification.rb lib/ruby/4.0.0/rubygems/resolver/lock_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/vendor_specification.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver/vendor_specification.rb lib/ruby/4.0.0/rubygems/resolver/vendor_specification.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/resolver.rb lib/ruby/4.0.0/rubygems/resolver.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/text.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/text.rb lib/ruby/4.0.0/rubygems/text.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/git.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/git.rb lib/ruby/4.0.0/rubygems/source/git.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/installed.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/installed.rb lib/ruby/4.0.0/rubygems/source/installed.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/specific_file.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/specific_file.rb lib/ruby/4.0.0/rubygems/source/specific_file.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/local.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/local.rb lib/ruby/4.0.0/rubygems/source/local.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/lock.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/lock.rb lib/ruby/4.0.0/rubygems/source/lock.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/vendor.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source/vendor.rb lib/ruby/4.0.0/rubygems/source/vendor.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/source.rb lib/ruby/4.0.0/rubygems/source.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/pathname.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/pathname.rb lib/ruby/4.0.0/pathname.rb
+	libfile: <src>/lib/pg_demo.rb -> src (no load path)
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/rubygems/core_ext/kernel_require.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/rubygems/core_ext/kernel_require.rb lib/ruby/4.0.0/rubygems/core_ext/kernel_require.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/unicode_normalize/normalize.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/unicode_normalize/normalize.rb lib/ruby/4.0.0/unicode_normalize/normalize.rb
+	libfile: <toolchains>/ruby/lib/ruby/4.0.0/unicode_normalize/tables.rb -> exec_prefix
+cp <toolchains>/ruby/lib/ruby/4.0.0/unicode_normalize/tables.rb lib/ruby/4.0.0/unicode_normalize/tables.rb
+=== Adding user-supplied source files
+cp <src>/hello.rb src/hello.rb
+cp <src>/lib/pg_demo.rb src/lib/pg_demo.rb
+cp <src>/data.txt src/data.txt
+cp <src>/lib/pg_demo.rb src/lib/pg_demo.rb
+export RUBYOPT=
+touch no_bundler_setup.rb
+cp <toolchains>/gems/gems/ocran-1.5.1-x64-mingw-ucrt/lib/ocran/empty_source no_bundler_setup.rb
+export BUNDLER_SETUP=<tempdir>/no_bundler_setup.rb
+export BUNDLE_GEMFILE=
+export BUNDLE_LOCKFILE=
+export RUBYLIB=
+export GEM_HOME=<tempdir>/gems
+mkdir lib/ruby/gems/4.0.0
+export GEM_PATH=<tempdir>/gems;<tempdir>/lib/ruby/gems/4.0.0
+=== Adding lib/ruby/site_ruby/4.0.0/rubygems/defaults/operating_system.rb (sets the launch environment for a bare bin/ruby.exe)
+# frozen_string_literal: true
+# Generated by OCRAN. Gives a bare bin/ruby of this package the
+# environment of the launch script: each variable below that is not
+# set yet is set, with "|/" standing for the package root,
+# and each one the launch script empties is removed, as it does,
+# and then the next rubygems/defaults/operating_system.rb on the load path (the one the Ruby
+# installation ships, if any) is loaded, as RubyGems would have done.
+# RUBYOPT, LD_LIBRARY_PATH and DYLD_LIBRARY_PATH take effect for child
+# processes only: they are read before this file runs.
+ocran_env = {
+  "RUBYOPT" => "",
+  "BUNDLER_SETUP" => "|/no_bundler_setup.rb",
+  "BUNDLE_GEMFILE" => "",
+  "BUNDLE_LOCKFILE" => "",
+  "RUBYLIB" => "",
+  "GEM_HOME" => "|/gems",
+  "GEM_PATH" => "|/gems;|/lib/ruby/gems/4.0.0",
+}
+ocran_root = File.expand_path("../../../../../..", __dir__)
+ocran_windows = File::ALT_SEPARATOR == "\\"
+ocran_same = lambda do |entry, dir|
+  entry = File.expand_path(entry)
+  ocran_windows ? entry.casecmp?(dir) : entry == dir
+end
+ocran_feature = lambda { |dir| File.join(File.expand_path(dir), "rubygems/defaults/operating_system.rb") }
+ocran_this = lambda { |file| File.file?(file) && File.identical?(file, __FILE__) }
+# RUBYLIB goes where Ruby would have put it: just before the
+# directory this file was found in, the first default entry.
+ocran_index = $LOAD_PATH.index { |dir| ocran_this.call(ocran_feature.call(dir)) } || 0
+ocran_gem_paths = false
+ocran_env.each do |name, value|
+  # Removed by the launch script, whatever the parent set: an
+  # inherited BUNDLE_GEMFILE must not replace the packaged Gemfile.
+  if value.empty?
+    ENV.delete(name)
+    next
+  end
+  next if ENV.key?(name)
+
+  value = value.gsub(%r{\|[/\\]}) { "#{ocran_root}/" }
+  value = value.tr("/", "\\") if ocran_windows
+  ENV[name] = value
+  case name
+  when "GEM_HOME", "GEM_PATH"
+    ocran_gem_paths = true
+  when "RUBYLIB"
+    dirs = value.split(File::PATH_SEPARATOR).reject(&:empty?).map { |dir| File.expand_path(dir) }
+    dirs.reject! { |dir| $LOAD_PATH.any? { |entry| ocran_same.call(entry, dir) } }
+    $LOAD_PATH.insert(ocran_index, *dirs.uniq)
+  end
+end
+Gem.clear_paths if ocran_gem_paths && defined?(Gem.clear_paths)
+ocran_original = $LOAD_PATH.map(&ocran_feature).find { |file| File.file?(file) && !ocran_this.call(file) }
+require ocran_original if ocran_original
+cp C:/Users/ZZ_8MU~1/AppData/Local/Temp/ocran-operating_system20261201-1948-bt5kup.rb lib/ruby/site_ruby/4.0.0/rubygems/defaults/operating_system.rb
+exec bin/ruby.exe src/hello.rb 
+=== Finished building <work>/ocran/ocran_nolzma.exe (25523744 bytes)
+=== After decompression, the data will expand to 25459223 bytes.

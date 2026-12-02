@@ -1,0 +1,148 @@
+# MSI database dump (Windows Installer API, read-only): PgModule.msm
+[summary]	pid	name	value
+1	Codepage	1252
+2	Title	Merge Module
+3	Subject	Peregrine merge module fixture
+4	Author	Peregrine fixtures
+5	Keywords	MergeModule, MSI, database
+6	Comments	This merge module contains the logic and data required to install PgMergeModule.
+7	Template	x64;1033
+9	RevisionNumber	{3F2A1B4C-5D6E-4F70-8192-A3B4C5D6E7F8}
+12	CreateTime	2026-12-01 16:42:38
+13	LastSaveTime	2026-12-01 16:42:38
+14	PageCount	500
+15	WordCount	0
+18	AppName	WiX Toolset (5.0.2.0)
+19	Security	2
+[table _Validation]	Table	Column	Nullable	MinValue	MaxValue	KeyTable	KeyColumn	Category	Set	Description
+#types	s32	s32	s4	I4	I4	S255	I2	S32	S255	S255
+_SummaryInformation	PropertyId	N							
+_SummaryInformation	Value	N							
+_Validation	Category	Y						Text;Formatted;Template;Condition;Guid;Path;Version;Language;Identifier;Binary;UpperCase;LowerCase;Filename;Paths;AnyPath;WildCardFilename;RegPath;CustomSource;Property;Cabinet;Shortcut;FormattedSDDLText;Integer;DoubleInteger;TimeDate;DefaultDir	String category
+_Validation	Column	N					Identifier		Name of column
+_Validation	Description	Y					Text		Description of column
+_Validation	KeyColumn	Y	1	32					Column to which foreign key connects
+_Validation	KeyTable	Y					Identifier		For foreign key, Name of table to which data must link
+_Validation	MaxValue	Y	-2147483647	2147483647					Maximum value allowed
+_Validation	MinValue	Y	-2147483647	2147483647					Minimum value allowed
+_Validation	Nullable	N						Y;N	Whether the column is nullable
+_Validation	Set	Y					Text		Set of values that are permitted
+_Validation	Table	N					Identifier		Name of table
+AdminExecuteSequence	Action	N					Identifier		Name of action to invoke, either in the engine or the handler DLL.
+AdminExecuteSequence	Condition	Y					Condition		Optional expression which skips the action if evaluates to expFalse.If the expression syntax is invalid, the engine will terminate, returning iesBadActionData.
+AdminExecuteSequence	Sequence	Y	-4	32767					Number that determines the sort order in which the actions are to be executed.  Leave blank to suppress action.
+AdminUISequence	Action	N					Identifier		Name of action to invoke, either in the engine or the handler DLL.
+AdminUISequence	Condition	Y					Condition		Optional expression which skips the action if evaluates to expFalse.If the expression syntax is invalid, the engine will terminate, returning iesBadActionData.
+AdminUISequence	Sequence	Y	-4	32767					Number that determines the sort order in which the actions are to be executed.  Leave blank to suppress action.
+AdvtExecuteSequence	Action	N					Identifier		Name of action to invoke, either in the engine or the handler DLL.
+AdvtExecuteSequence	Condition	Y					Condition		Optional expression which skips the action if evaluates to expFalse.If the expression syntax is invalid, the engine will terminate, returning iesBadActionData.
+AdvtExecuteSequence	Sequence	Y	-4	32767					Number that determines the sort order in which the actions are to be executed.  Leave blank to suppress action.
+Binary	Data	N					Binary		The unformatted binary data.
+Binary	Name	N					Identifier		Unique key identifying the binary data.
+Component	Attributes	N							Remote execution option, one of irsEnum
+Component	Component	N					Identifier		Primary key used to identify a particular component record.
+Component	ComponentId	Y					Guid		A string GUID unique to this component, version, and language.
+Component	Condition	Y					Condition		A conditional statement that will disable this component if the specified condition evaluates to the 'True' state. If a component is disabled, it will not be installed, regardless of the 'Action' state associated with the component.
+Component	Directory_	N			Directory	1	Identifier		Required key of a Directory table record. This is actually a property name whose value contains the actual path, set either by the AppSearch action or with the default setting obtained from the Directory table.
+Component	KeyPath	Y			File;Registry;ODBCDataSource	1	Identifier		Either the primary key into the File table, Registry table, or ODBCDataSource table. This extract path is stored when the component is installed, and is used to detect the presence of the component and to return the path to it.
+CustomAction	Action	N					Identifier		Primary key, name of action, normally appears in sequence table unless private use.
+CustomAction	ExtendedType	Y	0	2147483647					A numeric custom action type that extends code type or option flags of the Type column.
+CustomAction	Source	Y					CustomSource		The table reference of the source of the code.
+CustomAction	Target	Y					Formatted		Excecution parameter, depends on the type of custom action
+CustomAction	Type	N	1	32767					The numeric custom action type, consisting of source location, code type, entry, option flags.
+Directory	DefaultDir	N					DefaultDir		The default sub-path under parent's path.
+Directory	Directory	N					Identifier		Unique identifier for directory entry, primary key. If a property by this name is defined, it contains the full path to the directory.
+Directory	Directory_Parent	Y			Directory	1	Identifier		Reference to the entry in this table specifying the default parent directory. A record parented to itself or with a Null parent represents a root of the install tree.
+FeatureComponents	Component_	N			Component	1	Identifier		Foreign key into Component table.
+FeatureComponents	Feature_	N			Feature	1	Identifier		Foreign key into Feature table.
+File	Attributes	Y	0	32767					Integer containing bit flags representing file attributes (with the decimal value of each bit position in parentheses)
+File	Component_	N			Component	1	Identifier		Foreign key referencing Component that controls the file.
+File	File	N					Identifier		Primary key, non-localized token, must match identifier in cabinet.  For uncompressed files, this field is ignored.
+File	FileName	N					Filename		File name used for installation, may be localized.  This may contain a "short name|long name" pair.
+File	FileSize	N	0	2147483647					Size of file in bytes (long integer).
+File	Language	Y					Language		List of decimal language Ids, comma-separated if more than one.
+File	Sequence	N	1	2147483647					Sequence with respect to the media images; order must track cabinet order.
+File	Version	Y			File	1	Version		Version string for versioned files;  Blank for unversioned files.
+InstallExecuteSequence	Action	N					Identifier		Name of action to invoke, either in the engine or the handler DLL.
+InstallExecuteSequence	Condition	Y					Condition		Optional expression which skips the action if evaluates to expFalse. If the expression syntax is invalid, the engine will terminate, returning iesBadActionData.
+InstallExecuteSequence	Sequence	Y	-4	32767					Number that determines the sort order in which the actions are to be executed. Leave blank to suppress action.
+InstallUISequence	Action	N					Identifier		Name of action to invoke, either in the engine or the handler DLL.
+InstallUISequence	Condition	Y					Condition		Optional expression which skips the action if evaluates to expFalse. If the expression syntax is invalid, the engine will terminate, returning iesBadActionData.
+InstallUISequence	Sequence	Y	-4	32767					Number that determines the sort order in which the actions are to be executed. Leave blank to suppress action.
+ModuleComponents	Component	N			Component	1	Identifier		Component contained in the module.
+ModuleComponents	Language	N			ModuleSignature	2			Default language ID for module (may be changed by transform).
+ModuleComponents	ModuleID	N			ModuleSignature	1	Identifier		Module containing the component.
+ModuleInstallExecuteSequence	Action	N					Identifier		Action to insert
+ModuleInstallExecuteSequence	After	Y	0	1					Before (0) or After (1)
+ModuleInstallExecuteSequence	BaseAction	Y			ModuleInstallExecuteSequence	1	Identifier		Base action to determine insert location.
+ModuleInstallExecuteSequence	Condition	Y					Condition		
+ModuleInstallExecuteSequence	Sequence	Y	-4	32767					Standard Sequence number
+ModuleSignature	Language	N							Default decimal language of module.
+ModuleSignature	ModuleID	N					Identifier		Module identifier (String.GUID).
+ModuleSignature	Version	N					Version		Version of the module.
+MsiFileHash	File_	N			File	1	Identifier		Primary key, foreign key into File table referencing file with this hash
+MsiFileHash	HashPart1	N							Size of file in bytes (long integer).
+MsiFileHash	HashPart2	N							Size of file in bytes (long integer).
+MsiFileHash	HashPart3	N							Size of file in bytes (long integer).
+MsiFileHash	HashPart4	N							Size of file in bytes (long integer).
+MsiFileHash	Options	N	0	32767					Various options and attributes for this hash.
+Registry	Component_	N			Component	1	Identifier		Foreign key into the Component table referencing component that controls the installing of the registry value.
+Registry	Key	N					RegPath		The key for the registry value.
+Registry	Name	Y					Formatted		The registry value name.
+Registry	Registry	N					Identifier		Primary key, non-localized token.
+Registry	Root	N	-1	3					The predefined root key for the registry value, one of rrkEnum.
+Registry	Value	Y					Formatted		The registry value.
+[table AdminExecuteSequence]	Action	Condition	Sequence
+#types	s72	S255	I2
+[table AdminUISequence]	Action	Condition	Sequence
+#types	s72	S255	I2
+[table AdvtExecuteSequence]	Action	Condition	Sequence
+#types	s72	S255	I2
+[table Binary]	Name	Data
+#types	s72	v0
+MmCaDll.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	<stream 2048 bytes>
+[table Component]	Component	ComponentId	Directory_	Attributes	Condition	KeyPath
+#types	s72	S38	s72	i2	S255	S72
+MmComp.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	{6B1D2E3F-4A5B-4C6D-8E7F-9012A3B4C5D6}	MergeRedirectFolder.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	256		MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8
+[table CustomAction]	Action	Type	Source	Target	ExtendedType
+#types	s72	i2	S72	S255	I4
+MmCaImmediate.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	65	MmCaDll.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	CaImmediate	
+[table Directory]	Directory	Directory_Parent	DefaultDir
+#types	s72	S72	l255
+MergeRedirectFolder.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	TARGETDIR	.
+TARGETDIR		SourceDir
+[table FeatureComponents]	Feature_	Component_
+#types	s38	s72
+[table File]	File	Component_	FileName	FileSize	Version	Language	Attributes	Sequence
+#types	s72	s72	l255	i4	S72	S20	I2	i4
+MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	MmComp.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	mmhelper.dll	2048			512	1
+[table InstallExecuteSequence]	Action	Condition	Sequence
+#types	s72	S255	I2
+[table InstallUISequence]	Action	Condition	Sequence
+#types	s72	S255	I2
+[table ModuleComponents]	Component	ModuleID	Language
+#types	s72	s72	i2
+MmComp.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	PgMergeModule.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	1033
+[table ModuleInstallExecuteSequence]	Action	Sequence	BaseAction	After	Condition
+#types	s64	I2	S64	I2	S255
+CostFinalize	1000			
+CreateFolders	3700			
+InstallFiles	4000			
+MmCaImmediate.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8		CostFinalize	1	
+RemoveFiles	3500			
+RemoveFolders	3600			
+RemoveRegistryValues	2600			
+WriteRegistryValues	5000			
+[table ModuleSignature]	ModuleID	Language	Version
+#types	s72	i2	s32
+PgMergeModule.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	1033	1.0.0.0
+[table MsiFileHash]	File_	Options	HashPart1	HashPart2	HashPart3	HashPart4
+#types	s72	i2	i4	i4	i4	i4
+MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	0	1982803640	1887428121	-872718156	-1712215609
+[table Registry]	Registry	Root	Key	Name	Value	Component_
+#types	s72	i2	l255	L255	L0	s72
+regeizmD9u_8RTcKx5IUJORPWNmsVk.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	2	Software\PeregrineMsiFixture\MergeModule	Helper	[#MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8]	MmComp.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8
+[streams]	name	size
+Binary.MmCaDll.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	<stream 2048 bytes>
+MergeModule.CABinet	<stream 602 bytes>
+SummaryInformation	<stream 544 bytes>

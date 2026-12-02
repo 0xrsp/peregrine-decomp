@@ -1,0 +1,1 @@
+pg node fixture asset: bundled as a data member

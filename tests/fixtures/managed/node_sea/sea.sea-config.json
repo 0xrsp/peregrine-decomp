@@ -1,0 +1,8 @@
+{
+  "main": "<work>/node_sea/bundle.js",
+  "output": "<work>/node_sea/sea.blob",
+  "disableExperimentalSEAWarning": true,
+  "useSnapshot": false,
+  "useCodeCache": false,
+  "assets": { "data.txt": "<src>/node/app/assets/data.txt" }
+}

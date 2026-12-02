@@ -1,0 +1,2 @@
+# Inputs packed into the fixtures: keep them byte-exact so regenerated fixtures match the committed ground truth.
+* -text

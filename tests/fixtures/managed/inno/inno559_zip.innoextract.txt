@@ -1,0 +1,8 @@
+Listing "Peregrine Inno fixture" - setup data version 5.5.7 (unicode)
+ - "app\logs\"
+ - "app\app.exe" (2.5 KiB)
+ - "app\readme.txt" (233 B)
+ - "app\data\config.ini" (82 B)
+ - "app\bin\tool64.exe" (2 KiB)
+ - "tmp\codehelper.dll" [temp], "app\helper.dll" (2.5 KiB)
+Done.

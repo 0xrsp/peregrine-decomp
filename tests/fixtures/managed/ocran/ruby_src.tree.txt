@@ -1,0 +1,5 @@
+# file tree	path	size	sha256
+# file_count	3
+data.txt	26	ded2c11d8966a9eb1a43fa0878c10d41f8bc9b75cfe9bdc48ced9dfeab202145
+hello.rb	327	80de3c3e6bfdf5a756455e7701dd81239eb6b81bee1062a8ddaf548935bff64d
+lib/pg_demo.rb	273	cd8b1cfada5d3b9e31646874bd7c64396666e5f433e20b14e7b18edef4915e25

@@ -1,0 +1,15 @@
+.OPTION EXPLICIT
+.Set CabinetNameTemplate=cab_mszip.cab
+.Set DiskDirectoryTemplate=<work>\cab
+.Set Cabinet=on
+.Set MaxDiskSize=0
+.Set UniqueFiles=on
+.Set InfFileName=<work>\cab\cab_mszip.inf
+.Set RptFileName=<work>\cab\cab_mszip.rpt
+.Set SourceDir=<work>\cab\in
+.Set Compress=on
+.Set CompressionType=MSZIP
+"text.txt" "docs\text.txt"
+"noise.bin" "data\noise.bin"
+"app.exe" "app.exe"
+"readme.txt" "readme.txt"

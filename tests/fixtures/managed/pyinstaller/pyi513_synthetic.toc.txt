@@ -1,0 +1,24 @@
+# pyinstaller CArchive TOC (PyInstaller.archive.readers.CArchiveReader)
+# pyinstaller_version	5.13.2
+# file_size	16941
+# cookie_offset	16853
+# cookie_format	!8sIIii64s
+# pkg_start	2048
+# pkg_length	14893
+# toc_offset	14469
+# toc_length	336
+# python_version	310
+# python_libname	python310.dll
+[carchive]	name	typecode	offset	length	uncompressed_length	compressed
+pyimod01_archive	m	0	2551	4786	1
+pyimod02_importers	m	2551	7270	16492	1
+pyimod03_ctypes	m	9821	1773	3628	1
+pyiboot01_bootstrap	s	11594	595	849	1
+hello_app	s	12189	560	779	1
+_pgnative.pyd	b	12749	445	2048	1
+pgdemo\data.txt	x	13194	52	52	0
+PYZ-00.pyz	z	13246	1223	1223	0
+[options]
+[pyz PYZ-00.pyz]	name	typecode	offset	length
+pgdemo	1	17	374
+pgdemo.util	0	391	768

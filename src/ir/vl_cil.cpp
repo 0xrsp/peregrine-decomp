@@ -1511,7 +1511,23 @@ static u32 vl_cil_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
             default: break;
         }
         if (s[0] == '.') ++s;                           // .ctor / .cctor
-        return (u32)snprintf(buf, cap, "%s", s) < cap ? (u32)strlen(buf) : 0;
+        if ((u32)snprintf(buf, cap, "%s", s) >= cap) return 0;
+        // a generic method's instantiation: Name<int, string> (the type arguments C# would infer or name)
+        const u8* p;
+        u32 n;
+        if (cli_tok_table(in.tok) == CLT_METHODSPEC && cli_blob(m, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(in.tok), 1), &p, &n) && n && *p == 0x0A) {
+            const u8* end = p + n;
+            ++p;
+            u32 cnt;
+            CliOut o = cli_out(buf + strlen(buf), cap - (u32)strlen(buf));
+            if (cli_uncompress(&p, end, &cnt) && cnt && cnt <= 16) {
+                cli_put(&o, "<");
+                for (u32 i = 0; i < cnt && type_text(m, &p, end, &o, 0); ++i)
+                    cli_put(&o, i + 1 < cnt ? ", " : ">");
+            }
+            if (o.full) return 0;
+        }
+        return (u32)strlen(buf);
     }
     // VIN_OWNER: declaring type
     u32 owner = 0;

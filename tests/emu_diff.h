@@ -1,0 +1,60 @@
+#pragma once
+// Differential testing of the emulator against the host CPU (DESIGN.md §6.18, docs/notes/emu-core.md).
+//
+// One instruction (Intel syntax, assembled by arch/asm.cpp; "db 0x.." for raw bytes) runs natively in a scratch RWX
+// stub that loads every GPR, RFLAGS, XMM0-15 and MXCSR from a state block and stores them back, and as one step in
+// the emulator, from the same random state. Memory operands point into a scratch buffer (two pages + a no-access
+// guard page, mapped at the same addresses in the emulator) or the stack window; buffers are compared too. Faults
+// are compared as faults (kind + address), caught natively with a vectored exception handler.
+// Compared: the 16 GPRs, OF SF ZF AF PF CF DF (minus the instruction's undefined flags from Zydis' tables and the
+// form's `undef`), XMM0-15, MXCSR, the data buffer, the stack window, and rip for the emulator.
+// Not supported (refused with a failure): branches, syscall / int n, fs / gs / 32-bit-address forms, cpuid / rdtsc
+// style instructions whose results differ by design — test those with unit tests.
+//
+// Group files register their forms once (tests/test_emu_<group>.cpp, no other file to edit):
+//     static const EdForm s_forms[] = {
+//         { "adc rax, [rbx + 8]" },
+//         { "shl eax, cl", ED_SMALL_RCX },
+//         { "rep movsb", ED_SMALL_RCX | ED_DF },
+//     };
+//     EMU_DIFF_REGISTER(s_forms);
+// The test "emu: differential" runs every registered form (ED_DEFAULT_ITERS random states each);
+// `peregrine-tests --emu-diff N [seed]` runs N per form. Ad-hoc checks inside a TEST: emu_diff_check(text, iters).
+#include "core/types.h"
+
+enum EdFlags : u32 {
+    ED_DF = 1,              // randomize DF (string ops); default DF = 0
+    ED_SMALL_RCX = 2,       // rcx in [0, 32] (rep counts) and memory operands start mid-buffer
+    ED_MXCSR = 4,           // random rounding mode / FTZ / DAZ (exceptions stay masked)
+    ED_NO_FAULTS = 8,       // never aim memory operands at the guard page
+    ED_FLOAT = 16,          // XMM inputs biased to float / double special values (SSE arithmetic)
+};
+
+struct EdForm {
+    const char* text;       // one instruction
+    u32 flags;              // EdFlags
+    u64 undef;              // extra RFLAGS bits to ignore (EMU_CF ...), on top of Zydis' undefined flags
+};
+
+struct EdFormReg {
+    const EdForm* forms;
+    u32 count;
+    const char* file;
+    EdFormReg* next;
+};
+void emu_diff_register(EdFormReg* r);
+struct EdAutoReg {
+    EdAutoReg(EdFormReg* r) { emu_diff_register(r); }
+};
+#define EMU_DIFF_REGISTER(table)                                                            \
+    static EdFormReg table##_edreg = { table, (u32)ARRAY_COUNT(table), __FILE__, nullptr };  \
+    static EdAutoReg table##_edauto(&table##_edreg)
+
+constexpr u32 ED_DEFAULT_ITERS = 64;
+
+// Runs `text` `iterations` times; failures go through check_failed (tests/test.h). seed 0 = derived from the text
+// (reproducible). Returns the number of mismatching iterations.
+u32 emu_diff_check(const char* text, u32 iterations, u32 flags = 0, u64 undef = 0, u64 seed = 0);
+// Every registered form `iterations` times (the long mode). Returns the number of failing forms.
+u32 run_emu_diff(u32 iterations, u64 seed);
+u32 emu_diff_form_count();

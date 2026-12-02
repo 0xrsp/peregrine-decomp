@@ -103,7 +103,10 @@ static const ArgDesc s_class_args[] = {
     PAGING_ARGS,
 };
 
+bool cmd_vm_classes(CmdCtx* ctx, const CmdArgs* args, CmdOut* o);     // cmds_managed.cpp: bytecode module types
+
 static bool cmd_classes(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    if (ctx->prog->img.vm) return cmd_vm_classes(ctx, args, o);
     const Analysis* a = ctx->an;
     const RttiTables& r = a->rtti;
     const char* filter = arg_str(args, "filter");
@@ -146,7 +149,7 @@ static bool cmd_classes(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     return true;
 }
 
-static const CmdDesc s_classes = { "list_classes", "classes", "C++ classes from MSVC RTTI with their base classes", CG_LISTS,
+static const CmdDesc s_classes = { "list_classes", "classes", "C++ classes from MSVC RTTI with their base classes (bytecode modules: their types)", CG_LISTS,
                                    CMD_ARGS(s_class_args), CMD_PAGED, cmd_classes };
 CMD_REGISTER(s_classes);
 

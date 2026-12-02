@@ -10,6 +10,7 @@ enum SymKind : u8 { SYM_EXPORT, SYM_IMPORT, SYM_ENTRY, SYM_FILE /* file symbol t
                     SYM_DEBUG /* DWARF subprograms, Go pclntab */ };   // preference order
 
 struct Pdb;
+struct ContainerList;
 struct Dwarf;
 struct DwarfSections;
 struct GoPcln;
@@ -40,6 +41,10 @@ struct Program {
     char debug_path[1024];                        // its path (UTF-8), "" when the image's own sections were used
     Rva* dbg_funcs; u32 dbg_func_count;           // DWARF subprograms, Go functions, Mach-O __eh_frame (sorted): seeds
     Rva* dbg_noreturn; u32 dbg_noreturn_count;    // DW_AT_noreturn functions (sorted)
+    // Containers in what was opened (docs/MANAGED.md §2.2): the whole-file container (a jar opened as a bundle, a zip
+    // opened through a member) or the payloads of a native program (PyInstaller, NSIS, a zip in the overlay ...).
+    // Listed at open into the arena; the Summary / `info` "Contains:" lines and `members` come from them.
+    ContainerList* payloads; u32 payload_count;
 };
 
 // Attaches DWARF (`dwarf`: own sections, with `separate_files` also a debug file found by build-id / .gnu_debuglink

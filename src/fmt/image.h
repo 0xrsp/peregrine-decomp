@@ -9,8 +9,27 @@ enum Arch : u8 { ARCH_NONE, ARCH_X86, ARCH_X64, ARCH_X86_16 };
 
 enum Format : u8 {
     FMT_UNKNOWN, FMT_PE, FMT_TE, FMT_ELF, FMT_MACHO, FMT_COFF_OBJ, FMT_ELF_REL, FMT_MACHO_OBJ, FMT_RAW,
+    // Managed / bytecode modules (docs/MANAGED.md §2.3, fmt/vm/vm_format.h): flat-file layout (Rva = file offset) or
+    // bundle image (members of a jar / apk / PYZ back to back). .NET assemblies stay FMT_PE (real image layout).
+    FMT_JAVA_CLASS, FMT_DEX, FMT_WASM, FMT_PYC,
+    FMT_BUNDLE,                     // bundle image: Image.vm holds the members' module tables
+    FMT_VM_TEST,                    // tests/ only (the toy ISA_TEST format)
+    FMT_VM_RESERVED,
     FMT_COUNT
 };
+
+// Instruction set of a code range (docs/MANAGED.md §2.4, fmt/vm/isa.h). The x86 rows wrap arch/x86 (Zydis); the VM
+// rows are registered by the format code (ISA_REGISTER). Image.isa is the default for the whole image, IsaRange
+// marks code whose ISA differs (IL bodies inside a mixed-mode .NET image).
+enum Isa : u8 { ISA_X86_16, ISA_X86, ISA_X64, ISA_WASM, ISA_CIL, ISA_DALVIK, ISA_JVM, ISA_PYC,
+                ISA_TEST,           // tests/ only: proves the seam with a toy bytecode
+                ISA_COUNT };
+inline bool isa_is_x86(u8 isa) { return isa <= ISA_X64; }
+struct IsaRange { Rva rva; u32 size; u8 isa; };
+
+// How the image's addresses relate to the file (MANAGED.md §2.3). Saved in the .pgdb with LAYOUT_VERSION: a layout
+// change would move user records (bundle members are placed by this code, not by the file).
+enum ImageLayout : u8 { LAYOUT_REAL, LAYOUT_FLAT, LAYOUT_BUNDLE };
 
 enum Abi : u8 { ABI_NONE, ABI_WIN64, ABI_WIN32, ABI_SYSV64, ABI_SYSV32, ABI_DARWIN64, ABI_DARWIN32, ABI_UEFI };
 
@@ -23,6 +42,7 @@ struct ImgSym {
     const char* name;
     u8 kind;                        // ImgSymKind
     u8 global;                      // visible outside the object (else local / static)
+    const char* display;            // display form (managed names: "java.lang.String.valueOf"), null = demangle `name`
 };
 
 // How to load a file. Zero-initialized = detect everything from the file.
@@ -50,7 +70,10 @@ struct Segment {
     u32 file_off, file_size;        // on disk; file_size < vsize means a zero-filled tail
     u32 flags;                      // SegFlags
     char name[12];                  // NUL-terminated (PE names are up to 8 chars)
+    const char* long_name;          // full name when `name` is too short (bundle members: the member path), or null
 };
+// Name to show for a segment: the long name when there is one.
+inline const char* seg_display_name(const Segment* s) { return s->long_name ? s->long_name : s->name; }
 
 struct Import {
     Rva iat;                        // IAT slot the loader fills with the function address
@@ -92,6 +115,7 @@ struct ObjFixup {
 };
 
 struct MachoInfo;
+struct VmModule;
 
 struct DebugInfo {                  // CodeView RSDS record (PDB identity)
     bool present;
@@ -137,8 +161,19 @@ struct Image {
     const char* member;                     // archive member this image was loaded from, or null
     u8 build_id[32]; u32 build_id_len;      // GNU build-id note (ELF)
 
+    // Managed / bytecode code (docs/MANAGED.md §2.3-2.5)
+    u8 isa;                                 // default Isa of the image's code (x86 rows follow `arch`)
+    u8 layout;                              // ImageLayout
+    u16 layout_version;                     // bundle / flat layout version (VM_LAYOUT_VERSION), 0 for real images
+    IsaRange* isa_ranges; u32 isa_range_count;  // sorted, non-overlapping: code whose ISA differs from `isa`
+    VmModule* vm;                           // module tables of managed code (fmt/vm/module.h), null for native images
+
     char warnings[512];            // non-fatal problems found while loading ("; "-separated)
 };
+// ISA of the code at `rva`: the IsaRange covering it, else the image default.
+u8 image_isa_at(const Image* img, Rva rva);
+// Default ISA for an x86 arch (ISA_X86_16 / ISA_X86 / ISA_X64).
+inline u8 isa_of_arch(Arch a) { return a == ARCH_X86_16 ? (u8)ISA_X86_16 : a == ARCH_X86 ? (u8)ISA_X86 : (u8)ISA_X64; }
 
 // Detects the format (or uses opts->format) and calls the matching loader (fmt/load.cpp). `opts` may be null.
 bool image_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);

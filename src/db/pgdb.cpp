@@ -152,6 +152,7 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
     PgdbMeta meta = {};
     meta.undo_pos = db->undo_pos;
     meta.next_group = db->next_group;
+    meta.reserved[0] = db->layout_stamp;            // bytecode layout of the image the records are keyed to
     put_table(&w, TBL_META, &meta, sizeof(meta), 1);
     put_table(&w, TBL_OPS, db->ops.data, sizeof(Op), db->ops.count);
     for (u32 t = 0; t < UT_COUNT; ++t) put_table(&w, TBL_USER + t, db->tables[t].data, sizeof(UserRec), db->tables[t].count);
@@ -319,6 +320,14 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
             memcpy(&meta, r.data + mt->offset, sizeof(meta));
             tmp.undo_pos = meta.undo_pos < tmp.ops.count ? meta.undo_pos : tmp.ops.count;
             tmp.next_group = meta.next_group;
+            const u32 want = p ? db_layout_stamp(&p->img) : meta.reserved[0];
+            if (meta.reserved[0] != want) {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "bytecode layout changed (saved %u.%u, now %u.%u): user records may point at moved code",
+                         meta.reserved[0] >> 16, meta.reserved[0] & 0xFFFF, want >> 16, want & 0xFFFF);
+                add_warning(&tmp, msg);
+            }
+            tmp.layout_stamp = want;
         } else {
             tmp.undo_pos = tmp.ops.count;
         }

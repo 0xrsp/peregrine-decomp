@@ -1,6 +1,10 @@
-// Format detection and loader dispatch (DESIGN.md §6.10).
+// Format detection and loader dispatch (DESIGN.md §6.10), member paths through containers and bytecode modules
+// (docs/MANAGED.md §2.2-2.3).
 #include "fmt/image.h"
+#include "fmt/ct.h"
 #include "fmt/raw.h"
+#include "fmt/vm/vm_format.h"
+#include "core/arena.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -14,6 +18,9 @@ Format image_detect(const u8* data, u64 size) {
         const u16 type = size >= 18 ? rd16(data + 16) : 0;
         return type == 1 ? FMT_ELF_REL : FMT_ELF;                  // ET_REL
     }
+    // Bytecode modules (fmt/vm): before Mach-O, whose fat magic CAFEBABE is also the class-file magic (the class row
+    // requires a major version >= 45 where a fat header has a small architecture count).
+    if (const VmFormatDesc* v = vm_format_detect(data, size)) return (Format)v->format;
     if (size >= 4) {
         const u32 m = rd32(data);
         if (m == 0xFEEDFACE || m == 0xFEEDFACF) {
@@ -34,20 +41,98 @@ Format image_detect(const u8* data, u64 size) {
     return FMT_UNKNOWN;
 }
 
-bool image_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
-    LoadOptions none = {};
-    if (!opts) opts = &none;
+static bool is_native(Format f) { return f != FMT_UNKNOWN && f < FMT_JAVA_CLASS; }
+
+static thread_local u32 t_depth;        // nested image_load calls (members of members)
+
+// A member path that goes through the container plumbing (fmt/ct.h) instead of the format's own member handling
+// (ar members, fat slices, zip / UEFI members by name keep their loaders): '!' paths, and payloads of native programs.
+static bool member_via_ct(const u8* data, u64 size, const char* member) {
+    if (strchr(member, '!')) return true;
+    if (container_detect(data, size) != CT_NONE) return false;
+    if (size >= 16 && !memcmp(data, "dyld_v1", 7)) return false;          // dyld shared cache images: macho_load
+    const Format f = image_detect(data, size);
+    if (f == FMT_MACHO && size >= 4 && (rd32(data) == 0xBEBAFECA || rd32(data) == 0xBFBAFECA)) return false;
+    return f == FMT_PE || f == FMT_ELF || f == FMT_MACHO;
+}
+
+static bool load_member_path(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
+    const u8* m = nullptr;
+    u64 msize = 0;
+    if (!ct_open_member(data, size, opts->member, arena, &m, &msize, err, err_cap)) return false;
+    LoadOptions sub = *opts;
+    sub.member = nullptr;
+    sub.format = image_detect(m, msize) == FMT_UNKNOWN && container_detect(m, msize) == CT_NONE ? FMT_RAW : FMT_UNKNOWN;
+    if (!image_load(img, arena, m, msize, &sub, err, err_cap)) return false;
+    img->member = arena_strdup(arena, opts->member, strlen(opts->member));
+    return true;
+}
+
+// A container (jar, apk, PYZ ...) whose members are bytecode modules opens as one bundle image.
+static bool try_bundle(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, bool* handled, char* err,
+                       u32 err_cap) {
+    *handled = false;
+    const u8 kind = container_detect(data, size);
+    if (kind == CT_NONE || kind == CT_AR || kind == CT_FAT || kind == CT_UEFI || kind == CT_OPTION_ROM) return false;
+    ContainerList list;
+    char lerr[160];
+    if (!container_list(data, size, arena, &list, lerr, sizeof(lerr)) || !vm_bundle_count(&list)) return false;
+    *handled = true;
+    return vm_load_bundle(img, arena, &list, opts, err, err_cap);
+}
+
+static bool load_dispatch(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
+    if (opts->member && opts->member[0] && member_via_ct(data, size, opts->member))
+        return load_member_path(img, arena, data, size, opts, err, err_cap);
     const Format f = opts->format != FMT_UNKNOWN ? opts->format : image_detect(data, size);
+    if (!is_native(f) && f != FMT_UNKNOWN) {
+        const VmFormatDesc* row = vm_format_of(f);
+        if (!row || (row->detect && !row->detect(data, size))) {
+            snprintf(err, err_cap, "not a %s file", format_name(f));
+            return false;
+        }
+        return vm_load_flat(row, img, arena, data, size, opts, err, err_cap);
+    }
+    if (!opts->member && opts->format == FMT_UNKNOWN) {
+        bool handled;
+        const bool ok = try_bundle(img, arena, data, size, opts, &handled, err, err_cap);
+        if (handled) return ok;
+    }
+    bool ok;
     switch (f) {
-        case FMT_PE: return pe_load(img, arena, data, size, err, err_cap);
-        case FMT_ELF: case FMT_ELF_REL: return elf_load(img, arena, data, size, opts, err, err_cap);
-        case FMT_MACHO: case FMT_MACHO_OBJ: return macho_load(img, arena, data, size, opts, err, err_cap);
-        case FMT_COFF_OBJ: return coff_load(img, arena, data, size, opts, err, err_cap);
-        case FMT_TE: case FMT_RAW: return raw_load(img, arena, data, size, opts, err, err_cap);
+        case FMT_PE: ok = pe_load(img, arena, data, size, err, err_cap); break;
+        case FMT_ELF: case FMT_ELF_REL: ok = elf_load(img, arena, data, size, opts, err, err_cap); break;
+        case FMT_MACHO: case FMT_MACHO_OBJ: ok = macho_load(img, arena, data, size, opts, err, err_cap); break;
+        case FMT_COFF_OBJ: ok = coff_load(img, arena, data, size, opts, err, err_cap); break;
+        case FMT_TE: case FMT_RAW: ok = raw_load(img, arena, data, size, opts, err, err_cap); break;
         default:
             snprintf(err, err_cap, "unknown file format (load it as raw with --format raw --arch <x86-16|x86|x64>)");
             return false;
     }
+    if (!ok) return false;
+    if (is_native(img->format) && !img->vm) {       // a member loader may have produced a bytecode image already
+        img->isa = isa_of_arch(img->arch);
+        img->layout = LAYOUT_REAL;
+        vm_run_image_hooks(img, arena, opts);
+    }
+    return true;
+}
+
+bool image_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
+    LoadOptions none = {};
+    if (!opts) opts = &none;
+    if (t_depth > CT_MAX_DEPTH + 4) {
+        snprintf(err, err_cap, "containers nested too deeply");
+        return false;
+    }
+    // One decompression budget for everything this load unpacks (all nesting levels).
+    CtBudget budget = {};
+    const bool mine = ct_budget_begin(&budget);
+    ++t_depth;
+    const bool ok = load_dispatch(img, arena, data, size, opts, err, err_cap);
+    --t_depth;
+    if (mine) ct_budget_end(&budget);
+    return ok;
 }
 
 const char* arch_name(Arch a) {
@@ -61,8 +146,9 @@ const char* arch_name(Arch a) {
 
 const char* format_name(Format f) {
     static const char* names[FMT_COUNT] = { "unknown", "PE", "TE", "ELF", "Mach-O", "COFF object", "ELF object",
-                                            "Mach-O object", "raw" };
-    return f < FMT_COUNT ? names[f] : "unknown";
+                                            "Mach-O object", "raw", "Java class", "dex", "WebAssembly", "Python bytecode",
+                                            "bundle", "bytecode (test)", "bytecode" };
+    return f < FMT_COUNT && names[f] ? names[f] : "unknown";
 }
 
 const char* abi_name(Abi a) {

@@ -114,11 +114,11 @@ void load_ui_draw() {
     if (s_oa.why[0]) ImGui::TextColored(g_pal.warn, "Normal open failed: %s", s_oa.why);
     ImGui::TextDisabled("%s", s_oa.detected);
     ImGui::PopTextWrapPos();
-    static const char* const formats[FMT_COUNT] = { "Detect", "PE", "TE", "ELF", "Mach-O", "COFF object", "ELF object",
-                                                    "Mach-O object", "Raw / firmware" };
+    static const char* const formats[] = { "Detect", "PE", "TE", "ELF", "Mach-O", "COFF object", "ELF object",
+                                           "Mach-O object", "Raw / firmware" };     // native formats (bytecode: detected)
     static const char* const arches[] = { "From the file", "x86-16 (real mode)", "x86 (32-bit)", "x86-64" };
     ImGui::SetNextItemWidth(em * 14.0f);
-    ImGui::Combo("Format", &s_oa.format, formats, FMT_COUNT);
+    ImGui::Combo("Format", &s_oa.format, formats, (int)ARRAY_COUNT(formats));
     ImGui::SetNextItemWidth(em * 14.0f);
     ImGui::Combo("Architecture", &s_oa.arch, arches, 4);
     ImGui::SetNextItemWidth(em * 14.0f);
@@ -184,6 +184,10 @@ static void refresh_members(const Session* s) {
     const u64 n = s->prog.file.size;
     if (s_m.arena_ok && container_detect(d, n) != CT_NONE)
         s_m.have_list = container_list(d, n, &s_m.arena, &s_m.list, s_m.err, sizeof(s_m.err));
+    else if (s->prog.payload_count && !s->member[0]) {      // payload of a native program (zip overlay, installer ...)
+        s_m.list = s->prog.payloads[0];
+        s_m.have_list = true;
+    }
     s_m.slice_count = macho_list_slices(d, n, s_m.slices, ARRAY_COUNT(s_m.slices));
     if (s_m.slice_count > ARRAY_COUNT(s_m.slices)) s_m.slice_count = ARRAY_COUNT(s_m.slices);
 }

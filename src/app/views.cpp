@@ -877,7 +877,7 @@ static void draw_status_bar() {
                 const Nav* nv = ui_nav();
                 const Segment* seg = image_segment_at(&s->prog.img, nv->cursor);
                 const u32 f = s->an ? an_func_containing(s->an, nv->cursor) : NONE;
-                ImGui::Text("%0*llX  %s  %s", s->lix ? (int)s->lix->addr_digits : 16, (unsigned long long)ui_va(nv->cursor), seg ? seg->name : "",
+                ImGui::Text("%0*llX  %s  %s", s->lix ? (int)s->lix->addr_digits : 16, (unsigned long long)ui_va(nv->cursor), seg ? seg_display_name(seg) : "",
                             f != NONE ? db_func_name(&s->db, s->an, f, name, sizeof(name)) : "");
                 if (s->an) {
                     ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);

@@ -50,6 +50,9 @@ static void current_and_original(CmdCtx* ctx, Rva rva, u32 len, u8* cur, u8* ori
 static bool apply_patch(CmdCtx* ctx, Rva rva, const u8* data, u32 len, CmdOut* o, const char* what) {
     const Image* img = &ctx->prog->img;
     if (!len || rva >= img->mem_size || len > img->mem_size - rva) return out_error(o, "patch outside the image");
+    // Bytecode is read-only (docs/MANAGED.md §2.3): bundle images aren't the file's bytes, patching is x86 only.
+    if (img->layout == LAYOUT_BUNDLE) return out_error(o, "bundle images are read-only");
+    if (!isa_is_x86(image_isa_at(img, rva))) return out_error(o, "bytecode is read-only (patching is x86 only)");
     u8* cur = (u8*)malloc(len * 2);
     if (!cur) return out_error(o, "out of memory");
     u8* orig = cur + len;
@@ -306,6 +309,7 @@ static const ArgDesc s_export_patched_args[] = {
 };
 
 static bool cmd_export_patched(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    if (ctx->prog->img.layout == LAYOUT_BUNDLE) return out_error(o, "bundle images are read-only (no patched file to write)");
     const Vec<UserRec>& t = ctx->db->tables[UT_PATCH];
     PatchSet ps = {};
     bool ok = true;

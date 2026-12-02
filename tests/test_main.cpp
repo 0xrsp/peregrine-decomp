@@ -89,6 +89,14 @@ const char* fixture_path(const char* file, char* buf, u32 cap) {
     return buf;
 }
 
+const char* corpus_path(const char* rel, char* buf, u32 cap) {
+    char root[1024];
+    const DWORD n = GetEnvironmentVariableA("PEREGRINE_CORPUS", root, sizeof(root));
+    if (!n || n >= sizeof(root)) return nullptr;
+    snprintf(buf, cap, "%s/%s", root, rel);
+    return GetFileAttributesA(buf) != INVALID_FILE_ATTRIBUTES ? buf : nullptr;
+}
+
 static const TestDesc s_tests[] = {
     { "radix sort", test_radix_sort },
     { "arena + vec", test_arena_vec },

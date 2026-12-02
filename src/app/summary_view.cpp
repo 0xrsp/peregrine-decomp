@@ -4,7 +4,10 @@
 #include "app/theme.h"
 #include "app/ui.h"
 #include "imgui.h"
+#include "fmt/ct.h"
 #include "fmt/pe_extra.h"
+#include "fmt/vm/isa.h"
+#include "fmt/vm/module.h"
 #include "imgui_internal.h"
 #include "sig/sig.h"
 #include <stdarg.h>
@@ -236,6 +239,15 @@ void summary_view_draw() {
         kv("Symbols", "%u, function starts %u", img->sym_count, img->func_start_count);
     }
     if (img->debug.present) kv("PDB", "%s", img->debug.pdb_path);
+    if (!isa_is_x86(img->isa) || img->isa_range_count) kv("ISA", "%s%s", isa_name(img->isa), img->isa_range_count ? " + bytecode ranges" : "");
+    if (const VmModule* m = img->vm)
+        kv("Module", "%s: %u types, %u methods, %u refs, %u literals", isa_name(m->isa), m->type_count, m->method_count, m->ref_count,
+           m->string_count);
+    for (u32 i = 0; i < p->payload_count; ++i) {     // docs/MANAGED.md §2.2: "Contains: PyInstaller 6.x (Python 3.12), 214 members"
+        char what[200];
+        ct_describe(&p->payloads[i], what, sizeof(what));
+        kv("Contains", "%s", what);
+    }
     theme_group_end();
 
     pe_extra_group(p);

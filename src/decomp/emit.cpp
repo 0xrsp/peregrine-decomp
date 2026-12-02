@@ -1586,9 +1586,63 @@ static u32 plain_var(OutState* O, u32 v);
 static bool inline_expr(OutState* O, u32 call, int ctx);
 static bool has_call(OutState* O, u32 v);
 
+// Signedness C gives an inlined expression as it is printed (operand types and the usual arithmetic conversions), not
+// the signedness the variable-typing votes prefer: `a1 * 0x19660D + 0x3C6EF35F` with `int a1` is an int, so a logical
+// shift of it needs `(unsigned int)(...) >> 8`. 1 unsigned, 0 signed, 2 a literal that takes the other side's type,
+// -1 not known from the text (the votes decide).
+static int printed_uns(OutState* O, u32 v, u32 depth) {
+    PirFunc* f = O->f;
+    if (v == NONE || depth > 12) return -1;
+    const u32 var = var_of(O, v);
+    if (var != NONE) return O->vars.data[var].isf ? -1 : O->vars.data[var].uns ? 1 : 0;
+    const PirVal& x = f->vals.data[v];
+    if (x.kind == V_CONST) {
+        if (x.vf & (VF_STACK | VF_RVA | VF_MEM | VF_FLOAT | VF_NULL) || x.size < 4 || x.size > 8) return -1;
+        const u64 m = x.c & pir_mask(x.size);
+        const i64 s = pir_sext(x.c, x.size);
+        if (s < 0 && s > -4096) return 2;                       // printed as -n: int
+        return m > (x.size == 4 ? 0x7FFFFFFFull : 0x7FFFFFFFFFFFFFFFull) ? 1 : 2;
+    }
+    if (x.kind != V_SSA || x.def == NONE || v >= O->nvals || !O->inl.data[v] || O->isf.data[v]) return -1;
+    const PirOp& d = f->ops.data[x.def];
+    const u32* s = pir_srcs(f, &d);
+    switch (d.kind) {
+        case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_SLT: case P_SLE: case P_SGT: case P_SGE: case P_EQ: case P_NE:
+        case P_LAND: case P_LOR: case P_LNOT:
+            return 0;                                           // int
+        case P_UDIV: case P_UREM: return 1;                     // operands cast to unsigned as needed
+        case P_SDIV: case P_SREM: case P_SAR: return 0;
+        case P_SHR: return 1;
+        case P_SHL: {
+            if (d.size < 4) return 0;
+            const int l = printed_uns(O, s[0], depth + 1);
+            return l == 2 ? 0 : l;
+        }
+        case P_NEG: case P_NOT: {
+            if (d.size < 4) return 0;
+            const int l = printed_uns(O, s[0], depth + 1);
+            return l == 2 ? 0 : l;
+        }
+        case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: {
+            if (d.size < 4) return 0;                           // promoted to int
+            if (d.nsrc < 2) return -1;
+            const int l = printed_uns(O, s[0], depth + 1), r = printed_uns(O, s[1], depth + 1);
+            if (l < 0 || r < 0) return -1;
+            if (vsz(O, s[0]) != d.size || vsz(O, s[1]) != d.size) return -1;
+            if (l == 1 || r == 1) return 1;
+            return 0;
+        }
+        default: return -1;
+    }
+}
+
 static bool value_uns(OutState* O, u32 v) {
     const u32 var = var_of(O, v);
     if (var != NONE) return O->vars.data[var].uns;
+    if (v < O->nvals && is_ssa(O, v) && O->inl.data[v]) {
+        const int p = printed_uns(O, v, 0);
+        if (p == 0 || p == 1) return p == 1;
+    }
     return v < O->nvals && O->sign.data[v] < 0;
 }
 

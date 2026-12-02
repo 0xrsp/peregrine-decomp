@@ -519,7 +519,7 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
         // SizeOfImage far past the last section maps nothing but zeros: clamp it (a corrupt / hostile header would
         // otherwise commit up to 2 GiB here and as much again in the analysis byte map).
         u64 need = oh.size_of_headers ? oh.size_of_headers : 4096;
-        const u32 align = oh.sect_align ? oh.sect_align : 1;
+        const u32 align = 4096;         // pages (a garbage SectionAlignment must not inflate the bound)
         const u32 nsec_scan = fh.NumberOfSections < MAX_SECTIONS ? fh.NumberOfSections : MAX_SECTIONS;
         for (u32 i = 0; i < nsec_scan; ++i) {
             IMAGE_SECTION_HEADER sh;

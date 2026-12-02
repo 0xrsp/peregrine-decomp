@@ -84,7 +84,7 @@ struct DexModule {
     DexFile* files; u32 file_count, file_cap;
     DexMethodInfo* methods; u32 method_count, method_cap;      // indexed by VmMethod id
     DexFieldInfo* fields; u32 field_count, field_cap;          // indexed by VmField id
-    char producer[96];          // "D8 9.4.14 (debug, min-api 21)" from the ~~D8 / ~~R8 marker string
+    char producer[160];         // "D8 9.4.14 (debug, min-api 21)" from the ~~D8 / ~~R8 / ~~L8 marker strings
     bool resolved;              // maps built
     void* build;                // loader hash maps while loading (freed by the prefinish step)
 };

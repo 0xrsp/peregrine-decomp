@@ -718,10 +718,20 @@ void find_producer(Loader* L, const DexFile* f) {
         field("\"version\":", ver, sizeof(ver));
         field("\"compilation-mode\":", mode, sizeof(mode));
         field("\"min-api\":", api, sizeof(api));
-        snprintf(L->dm->producer, sizeof(L->dm->producer), "%c8 %s (%s%smin-api %s)", s[2], ver[0] ? ver : "?", mode,
-                 mode[0] ? ", " : "", api[0] ? api : "?");
+        // Several markers (D8 output of R8-built code, L8 desugared libraries): all of them, the dexer's first.
+        char one[96];
+        snprintf(one, sizeof(one), "%c8 %s (%s%s%s%s)", s[2], ver[0] ? ver : "?", mode, mode[0] && api[0] ? ", " : "",
+                 api[0] ? "min-api " : "", api);
+        char* p = L->dm->producer;
+        const size_t used = strlen(p);
+        if (s[2] == 'D' && used) {                       // D8 wrote this dex: first
+            char rest[sizeof(L->dm->producer)];
+            snprintf(rest, sizeof(rest), "%s", p);
+            snprintf(p, sizeof(L->dm->producer), "%s; %s", one, rest);
+        } else {
+            snprintf(p + used, sizeof(L->dm->producer) - used, "%s%s", used ? "; " : "", one);
+        }
         L->m->producer = L->dm->producer;
-        return;
     }
 }
 

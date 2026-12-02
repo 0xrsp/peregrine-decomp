@@ -1,0 +1,63 @@
+
+exceptions_legacy.wasm:	file format wasm 0x1
+module name: <eh_legacy>
+
+Sections:
+
+     Type start=0x0000000a end=0x00000017 (size=0x0000000d) count: 3
+   Import start=0x00000019 end=0x0000002a (size=0x00000011) count: 1
+ Function start=0x0000002c end=0x0000002e (size=0x00000002) count: 1
+      Tag start=0x00000030 end=0x00000035 (size=0x00000005) count: 2
+     Code start=0x00000037 end=0x00000061 (size=0x0000002a) count: 1
+   Custom start=0x00000063 end=0x0000009f (size=0x0000003c) "name"
+
+Section Details:
+
+Type[3]:
+ - type[0] () -> nil
+ - type[1] (i32) -> nil
+ - type[2] (i32) -> i32
+Import[1]:
+ - func[0] sig=0 <may_throw> <- env.may_throw
+Function[1]:
+ - func[1] sig=2 <legacy>
+Tag[2]:
+ - tag[0] sig=0
+ - tag[1] sig=1
+Code[1]:
+ - func[1] size=40 <legacy>
+Custom:
+ - name: "name"
+ - module <eh_legacy>
+ - func[0] <may_throw>
+ - func[1] <legacy>
+ - func[1] local[0] <x>
+ - tag[0] <e0>
+ - tag[1] <e1>
+
+Code Disassembly:
+
+000039 func[1] <legacy>:
+ 00003a: 06 7f                      | try i32
+ 00003c: 10 00                      |   call 0 <may_throw>
+ 00003e: 20 00                      |   local.get 0 <x>
+ 000040: 45                         |   i32.eqz
+ 000041: 04 40                      |   if
+ 000043: 20 00                      |     local.get 0 <x>
+ 000045: 08 01                      |     throw 1 <e1>
+ 000047: 0b                         |   end
+ 000048: 41 00                      |   i32.const 0
+ 00004a: 07 01                      | catch 1
+ 00004c: 41 01                      |   i32.const 1
+ 00004e: 6a                         |   i32.add
+ 00004f: 19                         | catch_all
+ 000050: 41 7f                      |   i32.const 4294967295
+ 000052: 0b                         | end
+ 000053: 06 40                      | try
+ 000055: 06 40                      |   try
+ 000057: 10 00                      |     call 0 <may_throw>
+ 000059: 18 00                      |   delegate 0
+ 00005b: 07 00                      | catch 0
+ 00005d: 09 00                      |   rethrow 0
+ 00005f: 0b                         | end
+ 000060: 0b                         | end

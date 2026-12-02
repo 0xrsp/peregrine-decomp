@@ -1,0 +1,934 @@
+Classfile /com/peregrine/fx/Flow.class
+  SHA-256 checksum 18645ba8dc87dcfb9fbe3a634e0895f219a648cadb1354d4b84031fbfd0f9ca2
+  Compiled from "Flow.java"
+public class com.peregrine.fx.Flow
+  minor version: 0
+  major version: 65
+  flags: (0x0021) ACC_PUBLIC, ACC_SUPER
+  this_class: #8                          // com/peregrine/fx/Flow
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 2, methods: 8, attributes: 4
+Constant pool:
+    #1 = Methodref          #2.#3         // java/lang/Object."<init>":()V
+    #2 = Class              #4            // java/lang/Object
+    #3 = NameAndType        #5:#6         // "<init>":()V
+    #4 = Utf8               java/lang/Object
+    #5 = Utf8               <init>
+    #6 = Utf8               ()V
+    #7 = Fieldref           #8.#9         // com/peregrine/fx/Flow.lock:Ljava/lang/Object;
+    #8 = Class              #10           // com/peregrine/fx/Flow
+    #9 = NameAndType        #11:#12       // lock:Ljava/lang/Object;
+   #10 = Utf8               com/peregrine/fx/Flow
+   #11 = Utf8               lock
+   #12 = Utf8               Ljava/lang/Object;
+   #13 = Fieldref           #8.#14        // com/peregrine/fx/Flow.sharedCounter:I
+   #14 = NameAndType        #15:#16       // sharedCounter:I
+   #15 = Utf8               sharedCounter
+   #16 = Utf8               I
+   #17 = Class              #18           // java/lang/ArithmeticException
+   #18 = Utf8               java/lang/ArithmeticException
+   #19 = Class              #20           // java/lang/IllegalStateException
+   #20 = Utf8               java/lang/IllegalStateException
+   #21 = Class              #22           // java/lang/RuntimeException
+   #22 = Utf8               java/lang/RuntimeException
+   #23 = Class              #24           // java/lang/IllegalArgumentException
+   #24 = Utf8               java/lang/IllegalArgumentException
+   #25 = String             #26           // wrapped
+   #26 = Utf8               wrapped
+   #27 = Methodref          #23.#28       // java/lang/IllegalArgumentException."<init>":(Ljava/lang/String;Ljava/lang/Throwable;)V
+   #28 = NameAndType        #5:#29        // "<init>":(Ljava/lang/String;Ljava/lang/Throwable;)V
+   #29 = Utf8               (Ljava/lang/String;Ljava/lang/Throwable;)V
+   #30 = Class              #31           // java/io/ByteArrayInputStream
+   #31 = Utf8               java/io/ByteArrayInputStream
+   #32 = Methodref          #30.#33       // java/io/ByteArrayInputStream."<init>":([B)V
+   #33 = NameAndType        #5:#34        // "<init>":([B)V
+   #34 = Utf8               ([B)V
+   #35 = Methodref          #36.#37       // java/io/InputStream.read:()I
+   #36 = Class              #38           // java/io/InputStream
+   #37 = NameAndType        #39:#40       // read:()I
+   #38 = Utf8               java/io/InputStream
+   #39 = Utf8               read
+   #40 = Utf8               ()I
+   #41 = Methodref          #36.#42       // java/io/InputStream.close:()V
+   #42 = NameAndType        #43:#6        // close:()V
+   #43 = Utf8               close
+   #44 = Class              #45           // java/lang/Throwable
+   #45 = Utf8               java/lang/Throwable
+   #46 = Methodref          #44.#47       // java/lang/Throwable.addSuppressed:(Ljava/lang/Throwable;)V
+   #47 = NameAndType        #48:#49       // addSuppressed:(Ljava/lang/Throwable;)V
+   #48 = Utf8               addSuppressed
+   #49 = Utf8               (Ljava/lang/Throwable;)V
+   #50 = String             #51           // synced
+   #51 = Utf8               synced
+   #52 = InterfaceMethodref #53.#54       // java/util/List.add:(Ljava/lang/Object;)Z
+   #53 = Class              #55           // java/util/List
+   #54 = NameAndType        #56:#57       // add:(Ljava/lang/Object;)Z
+   #55 = Utf8               java/util/List
+   #56 = Utf8               add
+   #57 = Utf8               (Ljava/lang/Object;)Z
+   #58 = Long               1000003l
+   #60 = Integer            65535
+   #61 = Integer            65536
+   #62 = Methodref          #63.#64       // java/lang/Double.compare:(DD)I
+   #63 = Class              #65           // java/lang/Double
+   #64 = NameAndType        #66:#67       // compare:(DD)I
+   #65 = Utf8               java/lang/Double
+   #66 = Utf8               compare
+   #67 = Utf8               (DD)I
+   #68 = Double             2.0d
+   #70 = Integer            70000
+   #71 = Class              #72           // "[[I"
+   #72 = Utf8               [[I
+   #73 = Long               2l
+   #75 = Long               3l
+   #77 = Class              #78           // java/io/IOException
+   #78 = Utf8               java/io/IOException
+   #79 = String             #80           // io
+   #80 = Utf8               io
+   #81 = Methodref          #77.#82       // java/io/IOException."<init>":(Ljava/lang/String;)V
+   #82 = NameAndType        #5:#83        // "<init>":(Ljava/lang/String;)V
+   #83 = Utf8               (Ljava/lang/String;)V
+   #84 = Class              #85           // java/lang/InterruptedException
+   #85 = Utf8               java/lang/InterruptedException
+   #86 = Methodref          #84.#3        // java/lang/InterruptedException."<init>":()V
+   #87 = Utf8               Deprecated
+   #88 = Utf8               RuntimeVisibleAnnotations
+   #89 = Utf8               Ljava/lang/Deprecated;
+   #90 = Utf8               Lcom/peregrine/fx/Flow$Info;
+   #91 = Utf8               name
+   #92 = Utf8               field
+   #93 = Utf8               Code
+   #94 = Utf8               LineNumberTable
+   #95 = Utf8               LocalVariableTable
+   #96 = Utf8               this
+   #97 = Utf8               Lcom/peregrine/fx/Flow;
+   #98 = Utf8               tryFinally
+   #99 = Utf8               (I)I
+  #100 = Utf8               e
+  #101 = Utf8               Ljava/lang/RuntimeException;
+  #102 = Utf8               x
+  #103 = Utf8               r
+  #104 = Utf8               StackMapTable
+  #105 = Utf8               MethodParameters
+  #106 = Utf8               resources
+  #107 = Utf8               ([B)I
+  #108 = Utf8               b
+  #109 = Utf8               Ljava/io/InputStream;
+  #110 = Utf8               a
+  #111 = Utf8               data
+  #112 = Utf8               [B
+  #113 = Class              #112          // "[B"
+  #114 = Utf8               Exceptions
+  #115 = Utf8               sync
+  #116 = Utf8               (Ljava/util/List;)V
+  #117 = Utf8               out
+  #118 = Utf8               Ljava/util/List;
+  #119 = Utf8               LocalVariableTypeTable
+  #120 = Utf8               Ljava/util/List<Ljava/lang/String;>;
+  #121 = Utf8               Signature
+  #122 = Utf8               (Ljava/util/List<Ljava/lang/String;>;)V
+  #123 = Utf8               instanceSync
+  #124 = Utf8               primitives
+  #125 = Utf8               (IJFDBSC)J
+  #126 = Utf8               i
+  #127 = Utf8               l
+  #128 = Utf8               J
+  #129 = Utf8               f
+  #130 = Utf8               F
+  #131 = Utf8               d
+  #132 = Utf8               D
+  #133 = Utf8               B
+  #134 = Utf8               s
+  #135 = Utf8               S
+  #136 = Utf8               c
+  #137 = Utf8               C
+  #138 = Utf8               ii
+  #139 = Utf8               ff
+  #140 = Utf8               dd
+  #141 = Utf8               bb
+  #142 = Utf8               ss
+  #143 = Utf8               cc
+  #144 = Utf8               ll
+  #145 = Utf8               cmp
+  #146 = Utf8               arrays
+  #147 = Utf8               (I)[[I
+  #148 = Utf8               j
+  #149 = Utf8               n
+  #150 = Utf8               grid
+  #151 = Utf8               objs
+  #152 = Utf8               [Ljava/lang/Object;
+  #153 = Utf8               longs
+  #154 = Utf8               [J
+  #155 = Utf8               flags
+  #156 = Utf8               [Z
+  #157 = Utf8               o
+  #158 = Class              #152          // "[Ljava/lang/Object;"
+  #159 = Class              #154          // "[J"
+  #160 = Class              #156          // "[Z"
+  #161 = Class              #162          // "[I"
+  #162 = Utf8               [I
+  #163 = Utf8               thrower
+  #164 = Utf8               (I)V
+  #165 = Utf8               code
+  #166 = Utf8               SourceFile
+  #167 = Utf8               Flow.java
+  #168 = Utf8               flow
+  #169 = Utf8               level
+  #170 = Integer            3
+  #171 = Utf8               tags
+  #172 = Utf8               kind
+  #173 = Utf8               Ljava/lang/annotation/ElementType;
+  #174 = Utf8               TYPE
+  #175 = Utf8               type
+  #176 = Utf8               Ljava/lang/String;
+  #177 = Utf8               nested
+  #178 = Utf8               Lcom/peregrine/fx/Flow$Tag;
+  #179 = Utf8               value
+  #180 = Utf8               NestMembers
+  #181 = Class              #182          // com/peregrine/fx/Flow$Tag
+  #182 = Utf8               com/peregrine/fx/Flow$Tag
+  #183 = Class              #184          // com/peregrine/fx/Flow$Info
+  #184 = Utf8               com/peregrine/fx/Flow$Info
+  #185 = Utf8               InnerClasses
+  #186 = Utf8               Tag
+  #187 = Utf8               Info
+{
+  public static volatile int sharedCounter;
+    descriptor: I
+    flags: (0x0049) ACC_PUBLIC, ACC_STATIC, ACC_VOLATILE
+    Deprecated: true
+    RuntimeVisibleAnnotations:
+      0: #89()
+        java.lang.Deprecated
+      1: #90(#91=s#92)
+        com.peregrine.fx.Flow$Info(
+          name="field"
+        )
+
+  private transient java.lang.Object lock;
+    descriptor: Ljava/lang/Object;
+    flags: (0x0082) ACC_PRIVATE, ACC_TRANSIENT
+
+  public com.peregrine.fx.Flow();
+    descriptor: ()V
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=3, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: aload_0
+         5: new           #2                  // class java/lang/Object
+         8: dup
+         9: invokespecial #1                  // Method java/lang/Object."<init>":()V
+        12: putfield      #7                  // Field lock:Ljava/lang/Object;
+        15: return
+      LineNumberTable:
+        line 15: 0
+        line 42: 4
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      16     0  this   Lcom/peregrine/fx/Flow;
+
+  public static int tryFinally(int);
+    descriptor: (I)I
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=4, locals=4, args_size=1
+         0: iconst_0
+         1: istore_1
+         2: iload_0
+         3: ifle          20
+         6: iload_0
+         7: iconst_2
+         8: imul
+         9: istore_2
+        10: getstatic     #13                 // Field sharedCounter:I
+        13: iconst_1
+        14: iadd
+        15: putstatic     #13                 // Field sharedCounter:I
+        18: iload_2
+        19: ireturn
+        20: bipush        100
+        22: iload_0
+        23: idiv
+        24: istore_1
+        25: getstatic     #13                 // Field sharedCounter:I
+        28: iconst_1
+        29: iadd
+        30: putstatic     #13                 // Field sharedCounter:I
+        33: goto          73
+        36: astore_2
+        37: iconst_m1
+        38: istore_1
+        39: getstatic     #13                 // Field sharedCounter:I
+        42: iconst_1
+        43: iadd
+        44: putstatic     #13                 // Field sharedCounter:I
+        47: goto          73
+        50: astore_2
+        51: new           #23                 // class java/lang/IllegalArgumentException
+        54: dup
+        55: ldc           #25                 // String wrapped
+        57: aload_2
+        58: invokespecial #27                 // Method java/lang/IllegalArgumentException."<init>":(Ljava/lang/String;Ljava/lang/Throwable;)V
+        61: athrow
+        62: astore_3
+        63: getstatic     #13                 // Field sharedCounter:I
+        66: iconst_1
+        67: iadd
+        68: putstatic     #13                 // Field sharedCounter:I
+        71: aload_3
+        72: athrow
+        73: iload_1
+        74: ireturn
+      Exception table:
+         from    to  target type
+             2    10    36   Class java/lang/ArithmeticException
+             2    10    36   Class java/lang/IllegalStateException
+            20    25    36   Class java/lang/ArithmeticException
+            20    25    36   Class java/lang/IllegalStateException
+             2    10    50   Class java/lang/RuntimeException
+            20    25    50   Class java/lang/RuntimeException
+             2    10    62   any
+            20    25    62   any
+            36    39    62   any
+            50    63    62   any
+      LineNumberTable:
+        line 45: 0
+        line 47: 2
+        line 54: 10
+        line 47: 18
+        line 48: 20
+        line 54: 25
+        line 55: 33
+        line 49: 36
+        line 50: 37
+        line 54: 39
+        line 55: 47
+        line 51: 50
+        line 52: 51
+        line 54: 62
+        line 55: 71
+        line 56: 73
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+           37       2     2     e   Ljava/lang/RuntimeException;
+           51      11     2     e   Ljava/lang/RuntimeException;
+            0      75     0     x   I
+            2      73     1     r   I
+      StackMapTable: number_of_entries = 5
+        frame_type = 252 /* append */
+          offset_delta = 20
+          locals = [ int ]
+        frame_type = 79 /* same_locals_1_stack_item */
+          stack = [ class java/lang/RuntimeException ]
+        frame_type = 77 /* same_locals_1_stack_item */
+          stack = [ class java/lang/RuntimeException ]
+        frame_type = 75 /* same_locals_1_stack_item */
+          stack = [ class java/lang/Throwable ]
+        frame_type = 10 /* same */
+    MethodParameters:
+      Name                           Flags
+      x
+
+  public static int resources(byte[]) throws java.io.IOException;
+    descriptor: ([B)I
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=3, locals=5, args_size=1
+         0: new           #30                 // class java/io/ByteArrayInputStream
+         3: dup
+         4: aload_0
+         5: invokespecial #32                 // Method java/io/ByteArrayInputStream."<init>":([B)V
+         8: astore_1
+         9: new           #30                 // class java/io/ByteArrayInputStream
+        12: dup
+        13: aload_0
+        14: invokespecial #32                 // Method java/io/ByteArrayInputStream."<init>":([B)V
+        17: astore_2
+        18: aload_1
+        19: invokevirtual #35                 // Method java/io/InputStream.read:()I
+        22: aload_2
+        23: invokevirtual #35                 // Method java/io/InputStream.read:()I
+        26: iadd
+        27: istore_3
+        28: aload_2
+        29: invokevirtual #41                 // Method java/io/InputStream.close:()V
+        32: aload_1
+        33: invokevirtual #41                 // Method java/io/InputStream.close:()V
+        36: iload_3
+        37: ireturn
+        38: astore_3
+        39: aload_2
+        40: invokevirtual #41                 // Method java/io/InputStream.close:()V
+        43: goto          54
+        46: astore        4
+        48: aload_3
+        49: aload         4
+        51: invokevirtual #46                 // Method java/lang/Throwable.addSuppressed:(Ljava/lang/Throwable;)V
+        54: aload_3
+        55: athrow
+        56: astore_2
+        57: aload_1
+        58: invokevirtual #41                 // Method java/io/InputStream.close:()V
+        61: goto          70
+        64: astore_3
+        65: aload_2
+        66: aload_3
+        67: invokevirtual #46                 // Method java/lang/Throwable.addSuppressed:(Ljava/lang/Throwable;)V
+        70: aload_2
+        71: athrow
+      Exception table:
+         from    to  target type
+            18    28    38   Class java/lang/Throwable
+            39    43    46   Class java/lang/Throwable
+             9    32    56   Class java/lang/Throwable
+            38    56    56   Class java/lang/Throwable
+            57    61    64   Class java/lang/Throwable
+      LineNumberTable:
+        line 60: 0
+        line 61: 18
+        line 62: 28
+        line 61: 36
+        line 60: 38
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+           18      38     2     b   Ljava/io/InputStream;
+            9      63     1     a   Ljava/io/InputStream;
+            0      72     0  data   [B
+      StackMapTable: number_of_entries = 6
+        frame_type = 255 /* full_frame */
+          offset_delta = 38
+          locals = [ class "[B", class java/io/InputStream, class java/io/InputStream ]
+          stack = [ class java/lang/Throwable ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 7
+          locals = [ class "[B", class java/io/InputStream, class java/io/InputStream, class java/lang/Throwable ]
+          stack = [ class java/lang/Throwable ]
+        frame_type = 7 /* same */
+        frame_type = 255 /* full_frame */
+          offset_delta = 1
+          locals = [ class "[B", class java/io/InputStream ]
+          stack = [ class java/lang/Throwable ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 7
+          locals = [ class "[B", class java/io/InputStream, class java/lang/Throwable ]
+          stack = [ class java/lang/Throwable ]
+        frame_type = 5 /* same */
+    Exceptions:
+      throws java.io.IOException
+    MethodParameters:
+      Name                           Flags
+      data
+
+  public static synchronized void sync(java.util.List<java.lang.String>);
+    descriptor: (Ljava/util/List;)V
+    flags: (0x0029) ACC_PUBLIC, ACC_STATIC, ACC_SYNCHRONIZED
+    Code:
+      stack=2, locals=3, args_size=1
+         0: aload_0
+         1: dup
+         2: astore_1
+         3: monitorenter
+         4: aload_0
+         5: ldc           #50                 // String synced
+         7: invokeinterface #52,  2           // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+        12: pop
+        13: aload_1
+        14: monitorexit
+        15: goto          23
+        18: astore_2
+        19: aload_1
+        20: monitorexit
+        21: aload_2
+        22: athrow
+        23: return
+      Exception table:
+         from    to  target type
+             4    15    18   any
+            18    21    18   any
+      LineNumberTable:
+        line 66: 0
+        line 67: 4
+        line 68: 13
+        line 69: 23
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      24     0   out   Ljava/util/List;
+      LocalVariableTypeTable:
+        Start  Length  Slot  Name   Signature
+            0      24     0   out   Ljava/util/List<Ljava/lang/String;>;
+      StackMapTable: number_of_entries = 2
+        frame_type = 255 /* full_frame */
+          offset_delta = 18
+          locals = [ class java/util/List, class java/lang/Object ]
+          stack = [ class java/lang/Throwable ]
+        frame_type = 250 /* chop */
+          offset_delta = 4
+    MethodParameters:
+      Name                           Flags
+      out
+    Signature: #122                         // (Ljava/util/List<Ljava/lang/String;>;)V
+
+  public void instanceSync();
+    descriptor: ()V
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=2, locals=3, args_size=1
+         0: aload_0
+         1: getfield      #7                  // Field lock:Ljava/lang/Object;
+         4: dup
+         5: astore_1
+         6: monitorenter
+         7: getstatic     #13                 // Field sharedCounter:I
+        10: sipush        1000
+        13: iadd
+        14: putstatic     #13                 // Field sharedCounter:I
+        17: aload_1
+        18: monitorexit
+        19: goto          27
+        22: astore_2
+        23: aload_1
+        24: monitorexit
+        25: aload_2
+        26: athrow
+        27: return
+      Exception table:
+         from    to  target type
+             7    19    22   any
+            22    25    22   any
+      LineNumberTable:
+        line 72: 0
+        line 73: 7
+        line 74: 17
+        line 75: 27
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      28     0  this   Lcom/peregrine/fx/Flow;
+      StackMapTable: number_of_entries = 2
+        frame_type = 255 /* full_frame */
+          offset_delta = 22
+          locals = [ class com/peregrine/fx/Flow, class java/lang/Object ]
+          stack = [ class java/lang/Throwable ]
+        frame_type = 250 /* chop */
+          offset_delta = 4
+
+  public static long primitives(int, long, float, double, byte, short, char);
+    descriptor: (IJFDBSC)J
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=6, locals=21, args_size=7
+         0: iload_0
+         1: i2l
+         2: lload_1
+         3: ladd
+         4: lstore        9
+         6: lload         9
+         8: fload_3
+         9: f2d
+        10: dload         4
+        12: dmul
+        13: d2l
+        14: lsub
+        15: lstore        9
+        17: lload         9
+        19: iload         6
+        21: i2l
+        22: lmul
+        23: lstore        9
+        25: lload         9
+        27: iload         7
+        29: ifne          36
+        32: iconst_1
+        33: goto          38
+        36: iload         7
+        38: i2l
+        39: ldiv
+        40: lstore        9
+        42: lload         9
+        44: ldc2_w        #58                 // long 1000003l
+        47: lrem
+        48: lstore        9
+        50: lload         9
+        52: iload         8
+        54: i2l
+        55: lxor
+        56: lstore        9
+        58: lload         9
+        60: iconst_3
+        61: lshl
+        62: lstore        9
+        64: lload         9
+        66: iconst_1
+        67: lshr
+        68: lstore        9
+        70: lload         9
+        72: iconst_1
+        73: lushr
+        74: lstore        9
+        76: lload         9
+        78: l2i
+        79: istore        11
+        81: iload         11
+        83: ldc           #60                 // int 65535
+        85: iand
+        86: ldc           #61                 // int 65536
+        88: ior
+        89: istore        11
+        91: iload         11
+        93: i2f
+        94: fstore        12
+        96: fload         12
+        98: f2d
+        99: dstore        13
+       101: dload         13
+       103: dneg
+       104: dstore        13
+       106: iload         11
+       108: i2b
+       109: istore        15
+       111: iload         11
+       113: i2s
+       114: istore        16
+       116: iload         11
+       118: i2c
+       119: istore        17
+       121: dload         13
+       123: d2l
+       124: lstore        18
+       126: lload         18
+       128: lneg
+       129: lstore        18
+       131: dload         13
+       133: dconst_1
+       134: invokestatic  #62                 // Method java/lang/Double.compare:(DD)I
+       137: fload_3
+       138: fconst_1
+       139: fcmpg
+       140: ifge          147
+       143: iconst_1
+       144: goto          148
+       147: iconst_0
+       148: iadd
+       149: dload         4
+       151: ldc2_w        #68                 // double 2.0d
+       154: dcmpl
+       155: ifle          162
+       158: iconst_1
+       159: goto          163
+       162: iconst_0
+       163: iadd
+       164: lload_1
+       165: lconst_0
+       166: lcmp
+       167: ifle          174
+       170: iconst_1
+       171: goto          175
+       174: iconst_0
+       175: iadd
+       176: istore        20
+       178: iinc_w        11, 1000
+       184: iload         11
+       186: ldc           #70                 // int 70000
+       188: isub
+       189: istore        11
+       191: lload         18
+       193: iload         15
+       195: i2l
+       196: ladd
+       197: iload         16
+       199: i2l
+       200: ladd
+       201: iload         17
+       203: i2l
+       204: ladd
+       205: iload         20
+       207: i2l
+       208: ladd
+       209: iload         11
+       211: i2l
+       212: ladd
+       213: lreturn
+      LineNumberTable:
+        line 78: 0
+        line 79: 6
+        line 80: 17
+        line 81: 25
+        line 82: 42
+        line 83: 50
+        line 84: 58
+        line 85: 64
+        line 86: 70
+        line 87: 76
+        line 88: 81
+        line 89: 91
+        line 90: 96
+        line 91: 101
+        line 92: 106
+        line 93: 111
+        line 94: 116
+        line 95: 121
+        line 96: 126
+        line 97: 131
+        line 98: 178
+        line 99: 184
+        line 100: 191
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0     214     0     i   I
+            0     214     1     l   J
+            0     214     3     f   F
+            0     214     4     d   D
+            0     214     6     b   B
+            0     214     7     s   S
+            0     214     8     c   C
+            6     208     9     r   J
+           81     133    11    ii   I
+           96     118    12    ff   F
+          101     113    13    dd   D
+          111     103    15    bb   B
+          116      98    16    ss   S
+          121      93    17    cc   C
+          126      88    18    ll   J
+          178      36    20   cmp   I
+      StackMapTable: number_of_entries = 8
+        frame_type = 255 /* full_frame */
+          offset_delta = 36
+          locals = [ int, long, float, double, int, int, int, long ]
+          stack = [ long ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 1
+          locals = [ int, long, float, double, int, int, int, long ]
+          stack = [ long, int ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 108
+          locals = [ int, long, float, double, int, int, int, long, int, float, double, int, int, int, long ]
+          stack = [ int ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 0
+          locals = [ int, long, float, double, int, int, int, long, int, float, double, int, int, int, long ]
+          stack = [ int, int ]
+        frame_type = 77 /* same_locals_1_stack_item */
+          stack = [ int ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 0
+          locals = [ int, long, float, double, int, int, int, long, int, float, double, int, int, int, long ]
+          stack = [ int, int ]
+        frame_type = 74 /* same_locals_1_stack_item */
+          stack = [ int ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 0
+          locals = [ int, long, float, double, int, int, int, long, int, float, double, int, int, int, long ]
+          stack = [ int, int ]
+    MethodParameters:
+      Name                           Flags
+      i
+      l
+      f
+      d
+      b
+      s
+      c
+
+  public static int[][] arrays(int);
+    descriptor: (I)[[I
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=5, locals=8, args_size=1
+         0: iload_0
+         1: iload_0
+         2: iconst_1
+         3: iadd
+         4: multianewarray #71,  2            // class "[[I"
+         8: astore_1
+         9: iload_0
+        10: anewarray     #2                  // class java/lang/Object
+        13: astore_2
+        14: iconst_3
+        15: newarray       long
+        17: dup
+        18: iconst_0
+        19: lconst_1
+        20: lastore
+        21: dup
+        22: iconst_1
+        23: ldc2_w        #73                 // long 2l
+        26: lastore
+        27: dup
+        28: iconst_2
+        29: ldc2_w        #75                 // long 3l
+        32: lastore
+        33: astore_3
+        34: iconst_2
+        35: newarray       boolean
+        37: astore        4
+        39: aload_1
+        40: iconst_0
+        41: aaload
+        42: iconst_1
+        43: aload_2
+        44: arraylength
+        45: aload_3
+        46: arraylength
+        47: iadd
+        48: aload         4
+        50: iconst_1
+        51: baload
+        52: ifeq          59
+        55: iconst_1
+        56: goto          60
+        59: iconst_0
+        60: iadd
+        61: iastore
+        62: aload_1
+        63: astore        5
+        65: aload         5
+        67: instanceof    #71                 // class "[[I"
+        70: ifeq          79
+        73: aload         5
+        75: checkcast     #71                 // class "[[I"
+        78: astore_1
+        79: iconst_0
+        80: istore        6
+        82: iload         6
+        84: iload_0
+        85: if_icmpge     144
+        88: iconst_0
+        89: istore        7
+        91: iload         7
+        93: iload_0
+        94: if_icmpge     138
+        97: iload         6
+        99: iload         7
+       101: imul
+       102: bipush        10
+       104: if_icmple     110
+       107: goto          144
+       110: iload         7
+       112: iload         6
+       114: if_icmple     120
+       117: goto          138
+       120: aload_1
+       121: iload         6
+       123: aaload
+       124: iload         7
+       126: iload         6
+       128: iload         7
+       130: ixor
+       131: iastore
+       132: iinc          7, 1
+       135: goto          91
+       138: iinc          6, 1
+       141: goto          82
+       144: aload_1
+       145: areturn
+      LineNumberTable:
+        line 104: 0
+        line 105: 9
+        line 106: 14
+        line 107: 34
+        line 108: 39
+        line 109: 62
+        line 110: 65
+        line 112: 79
+        line 113: 88
+        line 114: 97
+        line 115: 110
+        line 116: 120
+        line 113: 132
+        line 112: 138
+        line 119: 144
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+           91      47     7     j   I
+           82      62     6     i   I
+            0     146     0     n   I
+            9     137     1  grid   [[I
+           14     132     2  objs   [Ljava/lang/Object;
+           34     112     3 longs   [J
+           39     107     4 flags   [Z
+           65      81     5     o   Ljava/lang/Object;
+      StackMapTable: number_of_entries = 9
+        frame_type = 255 /* full_frame */
+          offset_delta = 59
+          locals = [ int, class "[[I", class "[Ljava/lang/Object;", class "[J", class "[Z" ]
+          stack = [ class "[I", int, int ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 0
+          locals = [ int, class "[[I", class "[Ljava/lang/Object;", class "[J", class "[Z" ]
+          stack = [ class "[I", int, int, int ]
+        frame_type = 252 /* append */
+          offset_delta = 18
+          locals = [ class java/lang/Object ]
+        frame_type = 252 /* append */
+          offset_delta = 2
+          locals = [ int ]
+        frame_type = 252 /* append */
+          offset_delta = 8
+          locals = [ int ]
+        frame_type = 18 /* same */
+        frame_type = 9 /* same */
+        frame_type = 250 /* chop */
+          offset_delta = 17
+        frame_type = 250 /* chop */
+          offset_delta = 5
+    MethodParameters:
+      Name                           Flags
+      n
+
+  public static void thrower(int) throws java.io.IOException, java.lang.InterruptedException;
+    descriptor: (I)V
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=3, locals=1, args_size=1
+         0: iload_0
+         1: iconst_1
+         2: if_icmpne     15
+         5: new           #77                 // class java/io/IOException
+         8: dup
+         9: ldc           #79                 // String io
+        11: invokespecial #81                 // Method java/io/IOException."<init>":(Ljava/lang/String;)V
+        14: athrow
+        15: iload_0
+        16: iconst_2
+        17: if_icmpne     28
+        20: new           #84                 // class java/lang/InterruptedException
+        23: dup
+        24: invokespecial #86                 // Method java/lang/InterruptedException."<init>":()V
+        27: athrow
+        28: return
+      LineNumberTable:
+        line 123: 0
+        line 124: 15
+        line 125: 28
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      29     0  code   I
+      StackMapTable: number_of_entries = 2
+        frame_type = 15 /* same */
+        frame_type = 12 /* same */
+    Exceptions:
+      throws java.io.IOException, java.lang.InterruptedException
+    MethodParameters:
+      Name                           Flags
+      code
+}
+SourceFile: "Flow.java"
+RuntimeVisibleAnnotations:
+  0: #90(#91=s#168,#169=I#170,#171=[s#110,s#108],#172=e#173.#174,#175=c#176,#177=@#178(#179=s#149))
+    com.peregrine.fx.Flow$Info(
+      name="flow"
+      level=3
+      tags=["a","b"]
+      kind=Ljava/lang/annotation/ElementType;.TYPE
+      type=class Ljava/lang/String;
+      nested=@com.peregrine.fx.Flow$Tag(
+        value="n"
+      )
+    )
+NestMembers:
+  com/peregrine/fx/Flow$Tag
+  com/peregrine/fx/Flow$Info
+InnerClasses:
+  public static #186= #181 of #8;         // Tag=class com/peregrine/fx/Flow$Tag of class com/peregrine/fx/Flow
+  public static #187= #183 of #8;         // Info=class com/peregrine/fx/Flow$Info of class com/peregrine/fx/Flow

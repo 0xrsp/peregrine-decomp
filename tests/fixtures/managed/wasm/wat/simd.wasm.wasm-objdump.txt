@@ -1,0 +1,486 @@
+
+simd.wasm:	file format wasm 0x1
+module name: <simd>
+
+Sections:
+
+     Type start=0x0000000a end=0x0000001b (size=0x00000011) count: 3
+ Function start=0x0000001d end=0x00000021 (size=0x00000004) count: 3
+   Memory start=0x00000023 end=0x00000026 (size=0x00000003) count: 1
+     Code start=0x00000029 end=0x00000435 (size=0x0000040c) count: 3
+   Custom start=0x00000437 end=0x00000470 (size=0x00000039) "name"
+
+Section Details:
+
+Type[3]:
+ - type[0] (i32) -> v128
+ - type[1] (v128) -> i32
+ - type[2] (v128, v128) -> v128
+Function[3]:
+ - func[0] sig=0 <loads>
+ - func[1] sig=1 <lanes>
+ - func[2] sig=2 <arith>
+Memory[1]:
+ - memory[0] pages: initial=1
+Code[3]:
+ - func[0] size=327 <loads>
+ - func[1] size=228 <lanes>
+ - func[2] size=474 <arith>
+Custom:
+ - name: "name"
+ - module <simd>
+ - func[0] <loads>
+ - func[1] <lanes>
+ - func[2] <arith>
+ - func[0] local[0] <p>
+ - func[1] local[0] <v>
+ - func[2] local[0] <a>
+ - func[2] local[1] <b>
+
+Code Disassembly:
+
+00002c func[0] <loads>:
+ 00002d: 20 00                      | local.get 0 <p>
+ 00002f: fd 00 04 00                | v128.load 4 0
+ 000033: 1a                         | drop
+ 000034: 20 00                      | local.get 0 <p>
+ 000036: fd 01 03 00                | v128.load8x8_s 3 0
+ 00003a: 1a                         | drop
+ 00003b: 20 00                      | local.get 0 <p>
+ 00003d: fd 02 03 00                | v128.load8x8_u 3 0
+ 000041: 1a                         | drop
+ 000042: 20 00                      | local.get 0 <p>
+ 000044: fd 03 03 00                | v128.load16x4_s 3 0
+ 000048: 1a                         | drop
+ 000049: 20 00                      | local.get 0 <p>
+ 00004b: fd 04 03 00                | v128.load16x4_u 3 0
+ 00004f: 1a                         | drop
+ 000050: 20 00                      | local.get 0 <p>
+ 000052: fd 05 03 00                | v128.load32x2_s 3 0
+ 000056: 1a                         | drop
+ 000057: 20 00                      | local.get 0 <p>
+ 000059: fd 06 03 00                | v128.load32x2_u 3 0
+ 00005d: 1a                         | drop
+ 00005e: 20 00                      | local.get 0 <p>
+ 000060: fd 07 00 00                | v128.load8_splat 0 0
+ 000064: 1a                         | drop
+ 000065: 20 00                      | local.get 0 <p>
+ 000067: fd 08 01 00                | v128.load16_splat 1 0
+ 00006b: 1a                         | drop
+ 00006c: 20 00                      | local.get 0 <p>
+ 00006e: fd 09 02 00                | v128.load32_splat 2 0
+ 000072: 1a                         | drop
+ 000073: 20 00                      | local.get 0 <p>
+ 000075: fd 0a 03 00                | v128.load64_splat 3 0
+ 000079: 1a                         | drop
+ 00007a: 20 00                      | local.get 0 <p>
+ 00007c: fd 5c 02 00                | v128.load32_zero 2 0
+ 000080: 1a                         | drop
+ 000081: 20 00                      | local.get 0 <p>
+ 000083: fd 5d 03 00                | v128.load64_zero 3 0
+ 000087: 1a                         | drop
+ 000088: 20 00                      | local.get 0 <p>
+ 00008a: fd 0c 01 00 00 00 02 00 00 | v128.const 0x00000001 0x00000002 0x00000003 0x00000004
+ 000093: 00 03 00 00 00 04 00 00 00 | 
+ 00009c: fd 54 00 00 0f             | v128.load8_lane 0 0 15
+ 0000a1: 1a                         | drop
+ 0000a2: 20 00                      | local.get 0 <p>
+ 0000a4: fd 0c 01 00 00 00 00 00 00 | v128.const 0x00000001 0x00000000 0x00000002 0x00000000
+ 0000ad: 00 02 00 00 00 00 00 00 00 | 
+ 0000b6: fd 55 01 00 07             | v128.load16_lane 1 0 7
+ 0000bb: 1a                         | drop
+ 0000bc: 20 00                      | local.get 0 <p>
+ 0000be: fd 0c 00 00 c0 3f 00 00 00 | v128.const 0x3fc00000 0xc0000000 0x7fc00000 0x7f800000
+ 0000c7: c0 00 00 c0 7f 00 00 80 7f | 
+ 0000d0: fd 56 02 04 03             | v128.load32_lane 2 4 3
+ 0000d5: 1a                         | drop
+ 0000d6: 20 00                      | local.get 0 <p>
+ 0000d8: fd 0c 00 00 00 00 00 00 d0 | v128.const 0x00000000 0x3fd00000 0x00000000 0xbfe00000
+ 0000e1: 3f 00 00 00 00 00 00 e0 bf | 
+ 0000ea: fd 57 03 00 01             | v128.load64_lane 3 0 1
+ 0000ef: 1a                         | drop
+ 0000f0: 20 00                      | local.get 0 <p>
+ 0000f2: fd 0c 00 01 02 03 04 05 06 | v128.const 0x03020100 0x07060504 0x0b0a0908 0x0f0e0d0c
+ 0000fb: 07 08 09 0a 0b 0c 0d 0e 0f | 
+ 000104: fd 58 00 00 03             | v128.store8_lane 0 0 3
+ 000109: 20 00                      | local.get 0 <p>
+ 00010b: fd 0c 00 00 01 00 02 00 03 | v128.const 0x00010000 0x00030002 0x00050004 0x00070006
+ 000114: 00 04 00 05 00 06 00 07 00 | 
+ 00011d: fd 59 01 00 01             | v128.store16_lane 1 0 1
+ 000122: 20 00                      | local.get 0 <p>
+ 000124: fd 0c 00 00 00 00 00 00 00 | v128.const 0x00000000 0x00000000 0x00000000 0x00000000
+ 00012d: 00 00 00 00 00 00 00 00 00 | 
+ 000136: fd 5a 02 00 00             | v128.store32_lane 2 0 0
+ 00013b: 20 00                      | local.get 0 <p>
+ 00013d: fd 0c 00 00 00 00 00 00 00 | v128.const 0x00000000 0x00000000 0x00000000 0x00000000
+ 000146: 00 00 00 00 00 00 00 00 00 | 
+ 00014f: fd 5b 03 00 01             | v128.store64_lane 3 0 1
+ 000154: 20 00                      | local.get 0 <p>
+ 000156: fd 0c ff ff ff ff ff ff ff | v128.const 0xffffffff 0xffffffff 0xffffffff 0xffffffff
+ 00015f: ff ff ff ff ff ff ff ff ff | 
+ 000168: fd 0b 04 10                | v128.store 4 16
+ 00016c: 20 00                      | local.get 0 <p>
+ 00016e: fd 00 03 00                | v128.load 3 0
+ 000172: 0b                         | end
+000175 func[1] <lanes>:
+ 000176: 20 00                      | local.get 0 <v>
+ 000178: fd 15 00                   | i8x16.extract_lane_s 0
+ 00017b: 1a                         | drop
+ 00017c: 20 00                      | local.get 0 <v>
+ 00017e: fd 16 0f                   | i8x16.extract_lane_u 15
+ 000181: 1a                         | drop
+ 000182: 20 00                      | local.get 0 <v>
+ 000184: fd 18 01                   | i16x8.extract_lane_s 1
+ 000187: 1a                         | drop
+ 000188: 20 00                      | local.get 0 <v>
+ 00018a: fd 19 07                   | i16x8.extract_lane_u 7
+ 00018d: 1a                         | drop
+ 00018e: 20 00                      | local.get 0 <v>
+ 000190: fd 1b 03                   | i32x4.extract_lane 3
+ 000193: 1a                         | drop
+ 000194: 20 00                      | local.get 0 <v>
+ 000196: fd 1d 01                   | i64x2.extract_lane 1
+ 000199: 1a                         | drop
+ 00019a: 20 00                      | local.get 0 <v>
+ 00019c: fd 1f 02                   | f32x4.extract_lane 2
+ 00019f: 1a                         | drop
+ 0001a0: 20 00                      | local.get 0 <v>
+ 0001a2: fd 21 00                   | f64x2.extract_lane 0
+ 0001a5: 1a                         | drop
+ 0001a6: 20 00                      | local.get 0 <v>
+ 0001a8: 41 09                      | i32.const 9
+ 0001aa: fd 17 04                   | i8x16.replace_lane 4
+ 0001ad: 1a                         | drop
+ 0001ae: 20 00                      | local.get 0 <v>
+ 0001b0: 41 09                      | i32.const 9
+ 0001b2: fd 1a 02                   | i16x8.replace_lane 2
+ 0001b5: 1a                         | drop
+ 0001b6: 20 00                      | local.get 0 <v>
+ 0001b8: 41 09                      | i32.const 9
+ 0001ba: fd 1c 01                   | i32x4.replace_lane 1
+ 0001bd: 1a                         | drop
+ 0001be: 20 00                      | local.get 0 <v>
+ 0001c0: 42 09                      | i64.const 9
+ 0001c2: fd 1e 00                   | i64x2.replace_lane 0
+ 0001c5: 1a                         | drop
+ 0001c6: 20 00                      | local.get 0 <v>
+ 0001c8: 43 00 00 10 41             | f32.const 0x1.2p+3
+ 0001cd: fd 20 03                   | f32x4.replace_lane 3
+ 0001d0: 1a                         | drop
+ 0001d1: 20 00                      | local.get 0 <v>
+ 0001d3: 44 00 00 00 00 00 00 22 40 | f64.const 0x1.2p+3
+ 0001dc: fd 22 01                   | f64x2.replace_lane 1
+ 0001df: 1a                         | drop
+ 0001e0: 41 01                      | i32.const 1
+ 0001e2: fd 0f                      | i8x16.splat
+ 0001e4: 1a                         | drop
+ 0001e5: 41 01                      | i32.const 1
+ 0001e7: fd 10                      | i16x8.splat
+ 0001e9: 1a                         | drop
+ 0001ea: 41 01                      | i32.const 1
+ 0001ec: fd 11                      | i32x4.splat
+ 0001ee: 1a                         | drop
+ 0001ef: 42 01                      | i64.const 1
+ 0001f1: fd 12                      | i64x2.splat
+ 0001f3: 1a                         | drop
+ 0001f4: 43 00 00 80 3f             | f32.const 0x1p+0
+ 0001f9: fd 13                      | f32x4.splat
+ 0001fb: 1a                         | drop
+ 0001fc: 44 00 00 00 00 00 00 f0 3f | f64.const 0x1p+0
+ 000205: fd 14                      | f64x2.splat
+ 000207: 1a                         | drop
+ 000208: 20 00                      | local.get 0 <v>
+ 00020a: 20 00                      | local.get 0 <v>
+ 00020c: fd 0d 00 11 02 13 04 15 06 | i8x16.shuffle 0x13021100 0x17061504 0x1b0a1908 0x1f0e1d0c
+ 000215: 17 08 19 0a 1b 0c 1d 0e 1f | 
+ 00021e: 1a                         | drop
+ 00021f: 20 00                      | local.get 0 <v>
+ 000221: 20 00                      | local.get 0 <v>
+ 000223: fd 0e                      | i8x16.swizzle
+ 000225: 1a                         | drop
+ 000226: 20 00                      | local.get 0 <v>
+ 000228: fd 53                      | v128.any_true
+ 00022a: 1a                         | drop
+ 00022b: 20 00                      | local.get 0 <v>
+ 00022d: fd 63                      | i8x16.all_true
+ 00022f: 1a                         | drop
+ 000230: 20 00                      | local.get 0 <v>
+ 000232: fd 83 01                   | i16x8.all_true
+ 000235: 1a                         | drop
+ 000236: 20 00                      | local.get 0 <v>
+ 000238: fd a3 01                   | i32x4.all_true
+ 00023b: 1a                         | drop
+ 00023c: 20 00                      | local.get 0 <v>
+ 00023e: fd c3 01                   | i64x2.all_true
+ 000241: 1a                         | drop
+ 000242: 20 00                      | local.get 0 <v>
+ 000244: fd 64                      | i8x16.bitmask
+ 000246: 1a                         | drop
+ 000247: 20 00                      | local.get 0 <v>
+ 000249: fd 84 01                   | i16x8.bitmask
+ 00024c: 1a                         | drop
+ 00024d: 20 00                      | local.get 0 <v>
+ 00024f: fd a4 01                   | i32x4.bitmask
+ 000252: 1a                         | drop
+ 000253: 20 00                      | local.get 0 <v>
+ 000255: fd c4 01                   | i64x2.bitmask
+ 000258: 0b                         | end
+00025b func[2] <arith>:
+ 00025c: 20 00                      | local.get 0 <a>
+ 00025e: 20 01                      | local.get 1 <b>
+ 000260: fd 23                      | i8x16.eq
+ 000262: 1a                         | drop
+ 000263: 20 00                      | local.get 0 <a>
+ 000265: 20 01                      | local.get 1 <b>
+ 000267: fd 24                      | i8x16.ne
+ 000269: 1a                         | drop
+ 00026a: 20 00                      | local.get 0 <a>
+ 00026c: 20 01                      | local.get 1 <b>
+ 00026e: fd 25                      | i8x16.lt_s
+ 000270: 1a                         | drop
+ 000271: 20 00                      | local.get 0 <a>
+ 000273: 20 01                      | local.get 1 <b>
+ 000275: fd 2c                      | i8x16.ge_u
+ 000277: 1a                         | drop
+ 000278: 20 00                      | local.get 0 <a>
+ 00027a: 20 01                      | local.get 1 <b>
+ 00027c: fd 31                      | i16x8.gt_s
+ 00027e: 1a                         | drop
+ 00027f: 20 00                      | local.get 0 <a>
+ 000281: 20 01                      | local.get 1 <b>
+ 000283: fd 34                      | i16x8.le_u
+ 000285: 1a                         | drop
+ 000286: 20 00                      | local.get 0 <a>
+ 000288: 20 01                      | local.get 1 <b>
+ 00028a: fd 3a                      | i32x4.lt_u
+ 00028c: 1a                         | drop
+ 00028d: 20 00                      | local.get 0 <a>
+ 00028f: 20 01                      | local.get 1 <b>
+ 000291: fd 3f                      | i32x4.ge_s
+ 000293: 1a                         | drop
+ 000294: 20 00                      | local.get 0 <a>
+ 000296: 20 01                      | local.get 1 <b>
+ 000298: fd d6 01                   | i64x2.eq
+ 00029b: 1a                         | drop
+ 00029c: 20 00                      | local.get 0 <a>
+ 00029e: 20 01                      | local.get 1 <b>
+ 0002a0: fd d8 01                   | i64x2.lt_s
+ 0002a3: 1a                         | drop
+ 0002a4: 20 00                      | local.get 0 <a>
+ 0002a6: 20 01                      | local.get 1 <b>
+ 0002a8: fd 41                      | f32x4.eq
+ 0002aa: 1a                         | drop
+ 0002ab: 20 00                      | local.get 0 <a>
+ 0002ad: 20 01                      | local.get 1 <b>
+ 0002af: fd 45                      | f32x4.le
+ 0002b1: 1a                         | drop
+ 0002b2: 20 00                      | local.get 0 <a>
+ 0002b4: 20 01                      | local.get 1 <b>
+ 0002b6: fd 48                      | f64x2.ne
+ 0002b8: 1a                         | drop
+ 0002b9: 20 00                      | local.get 0 <a>
+ 0002bb: 20 01                      | local.get 1 <b>
+ 0002bd: fd 4a                      | f64x2.gt
+ 0002bf: 1a                         | drop
+ 0002c0: 20 00                      | local.get 0 <a>
+ 0002c2: fd 4d                      | v128.not
+ 0002c4: 1a                         | drop
+ 0002c5: 20 00                      | local.get 0 <a>
+ 0002c7: 20 01                      | local.get 1 <b>
+ 0002c9: fd 4e                      | v128.and
+ 0002cb: 1a                         | drop
+ 0002cc: 20 00                      | local.get 0 <a>
+ 0002ce: 20 01                      | local.get 1 <b>
+ 0002d0: fd 4f                      | v128.andnot
+ 0002d2: 1a                         | drop
+ 0002d3: 20 00                      | local.get 0 <a>
+ 0002d5: 20 01                      | local.get 1 <b>
+ 0002d7: fd 50                      | v128.or
+ 0002d9: 1a                         | drop
+ 0002da: 20 00                      | local.get 0 <a>
+ 0002dc: 20 01                      | local.get 1 <b>
+ 0002de: fd 51                      | v128.xor
+ 0002e0: 1a                         | drop
+ 0002e1: 20 00                      | local.get 0 <a>
+ 0002e3: 20 01                      | local.get 1 <b>
+ 0002e5: 20 00                      | local.get 0 <a>
+ 0002e7: fd 52                      | v128.bitselect
+ 0002e9: 1a                         | drop
+ 0002ea: 20 00                      | local.get 0 <a>
+ 0002ec: fd 60                      | i8x16.abs
+ 0002ee: 1a                         | drop
+ 0002ef: 20 00                      | local.get 0 <a>
+ 0002f1: fd 61                      | i8x16.neg
+ 0002f3: 1a                         | drop
+ 0002f4: 20 00                      | local.get 0 <a>
+ 0002f6: fd 62                      | i8x16.popcnt
+ 0002f8: 1a                         | drop
+ 0002f9: 20 00                      | local.get 0 <a>
+ 0002fb: 20 01                      | local.get 1 <b>
+ 0002fd: fd 65                      | i8x16.narrow_i16x8_s
+ 0002ff: 1a                         | drop
+ 000300: 20 00                      | local.get 0 <a>
+ 000302: 20 01                      | local.get 1 <b>
+ 000304: fd 66                      | i8x16.narrow_i16x8_u
+ 000306: 1a                         | drop
+ 000307: 20 00                      | local.get 0 <a>
+ 000309: 41 03                      | i32.const 3
+ 00030b: fd 6b                      | i8x16.shl
+ 00030d: 1a                         | drop
+ 00030e: 20 00                      | local.get 0 <a>
+ 000310: 41 03                      | i32.const 3
+ 000312: fd 6c                      | i8x16.shr_s
+ 000314: 1a                         | drop
+ 000315: 20 00                      | local.get 0 <a>
+ 000317: 41 03                      | i32.const 3
+ 000319: fd 6d                      | i8x16.shr_u
+ 00031b: 1a                         | drop
+ 00031c: 20 00                      | local.get 0 <a>
+ 00031e: 20 01                      | local.get 1 <b>
+ 000320: fd 6e                      | i8x16.add
+ 000322: 1a                         | drop
+ 000323: 20 00                      | local.get 0 <a>
+ 000325: 20 01                      | local.get 1 <b>
+ 000327: fd 6f                      | i8x16.add_sat_s
+ 000329: 1a                         | drop
+ 00032a: 20 00                      | local.get 0 <a>
+ 00032c: 20 01                      | local.get 1 <b>
+ 00032e: fd 70                      | i8x16.add_sat_u
+ 000330: 1a                         | drop
+ 000331: 20 00                      | local.get 0 <a>
+ 000333: 20 01                      | local.get 1 <b>
+ 000335: fd 71                      | i8x16.sub
+ 000337: 1a                         | drop
+ 000338: 20 00                      | local.get 0 <a>
+ 00033a: 20 01                      | local.get 1 <b>
+ 00033c: fd 72                      | i8x16.sub_sat_s
+ 00033e: 1a                         | drop
+ 00033f: 20 00                      | local.get 0 <a>
+ 000341: 20 01                      | local.get 1 <b>
+ 000343: fd 73                      | i8x16.sub_sat_u
+ 000345: 1a                         | drop
+ 000346: 20 00                      | local.get 0 <a>
+ 000348: 20 01                      | local.get 1 <b>
+ 00034a: fd 76                      | i8x16.min_s
+ 00034c: 1a                         | drop
+ 00034d: 20 00                      | local.get 0 <a>
+ 00034f: 20 01                      | local.get 1 <b>
+ 000351: fd 79                      | i8x16.max_u
+ 000353: 1a                         | drop
+ 000354: 20 00                      | local.get 0 <a>
+ 000356: 20 01                      | local.get 1 <b>
+ 000358: fd 7b                      | i8x16.avgr_u
+ 00035a: 1a                         | drop
+ 00035b: 20 00                      | local.get 0 <a>
+ 00035d: fd 7c                      | i16x8.extadd_pairwise_i8x16_s
+ 00035f: 1a                         | drop
+ 000360: 20 00                      | local.get 0 <a>
+ 000362: fd 7f                      | i32x4.extadd_pairwise_i16x8_u
+ 000364: 1a                         | drop
+ 000365: 20 00                      | local.get 0 <a>
+ 000367: 20 01                      | local.get 1 <b>
+ 000369: fd 82 01                   | i16x8.q15mulr_sat_s
+ 00036c: 1a                         | drop
+ 00036d: 20 00                      | local.get 0 <a>
+ 00036f: fd 87 01                   | i16x8.extend_low_i8x16_s
+ 000372: 1a                         | drop
+ 000373: 20 00                      | local.get 0 <a>
+ 000375: fd 8a 01                   | i16x8.extend_high_i8x16_u
+ 000378: 1a                         | drop
+ 000379: 20 00                      | local.get 0 <a>
+ 00037b: 20 01                      | local.get 1 <b>
+ 00037d: fd 95 01                   | i16x8.mul
+ 000380: 1a                         | drop
+ 000381: 20 00                      | local.get 0 <a>
+ 000383: 20 01                      | local.get 1 <b>
+ 000385: fd 9c 01                   | i16x8.extmul_low_i8x16_s
+ 000388: 1a                         | drop
+ 000389: 20 00                      | local.get 0 <a>
+ 00038b: 20 01                      | local.get 1 <b>
+ 00038d: fd bf 01                   | i32x4.extmul_high_i16x8_u
+ 000390: 1a                         | drop
+ 000391: 20 00                      | local.get 0 <a>
+ 000393: 20 01                      | local.get 1 <b>
+ 000395: fd ba 01                   | i32x4.dot_i16x8_s
+ 000398: 1a                         | drop
+ 000399: 20 00                      | local.get 0 <a>
+ 00039b: 20 01                      | local.get 1 <b>
+ 00039d: fd b5 01                   | i32x4.mul
+ 0003a0: 1a                         | drop
+ 0003a1: 20 00                      | local.get 0 <a>
+ 0003a3: 20 01                      | local.get 1 <b>
+ 0003a5: fd d5 01                   | i64x2.mul
+ 0003a8: 1a                         | drop
+ 0003a9: 20 00                      | local.get 0 <a>
+ 0003ab: fd c0 01                   | i64x2.abs
+ 0003ae: 1a                         | drop
+ 0003af: 20 00                      | local.get 0 <a>
+ 0003b1: fd c1 01                   | i64x2.neg
+ 0003b4: 1a                         | drop
+ 0003b5: 20 00                      | local.get 0 <a>
+ 0003b7: fd c7 01                   | i64x2.extend_low_i32x4_s
+ 0003ba: 1a                         | drop
+ 0003bb: 20 00                      | local.get 0 <a>
+ 0003bd: 41 01                      | i32.const 1
+ 0003bf: fd cc 01                   | i64x2.shr_s
+ 0003c2: 1a                         | drop
+ 0003c3: 20 00                      | local.get 0 <a>
+ 0003c5: fd 67                      | f32x4.ceil
+ 0003c7: 1a                         | drop
+ 0003c8: 20 00                      | local.get 0 <a>
+ 0003ca: fd 68                      | f32x4.floor
+ 0003cc: 1a                         | drop
+ 0003cd: 20 00                      | local.get 0 <a>
+ 0003cf: fd 69                      | f32x4.trunc
+ 0003d1: 1a                         | drop
+ 0003d2: 20 00                      | local.get 0 <a>
+ 0003d4: fd 6a                      | f32x4.nearest
+ 0003d6: 1a                         | drop
+ 0003d7: 20 00                      | local.get 0 <a>
+ 0003d9: fd e3 01                   | f32x4.sqrt
+ 0003dc: 1a                         | drop
+ 0003dd: 20 00                      | local.get 0 <a>
+ 0003df: 20 01                      | local.get 1 <b>
+ 0003e1: fd e4 01                   | f32x4.add
+ 0003e4: 1a                         | drop
+ 0003e5: 20 00                      | local.get 0 <a>
+ 0003e7: 20 01                      | local.get 1 <b>
+ 0003e9: fd e7 01                   | f32x4.div
+ 0003ec: 1a                         | drop
+ 0003ed: 20 00                      | local.get 0 <a>
+ 0003ef: 20 01                      | local.get 1 <b>
+ 0003f1: fd e8 01                   | f32x4.min
+ 0003f4: 1a                         | drop
+ 0003f5: 20 00                      | local.get 0 <a>
+ 0003f7: 20 01                      | local.get 1 <b>
+ 0003f9: fd eb 01                   | f32x4.pmax
+ 0003fc: 1a                         | drop
+ 0003fd: 20 00                      | local.get 0 <a>
+ 0003ff: 20 01                      | local.get 1 <b>
+ 000401: fd f2 01                   | f64x2.mul
+ 000404: 1a                         | drop
+ 000405: 20 00                      | local.get 0 <a>
+ 000407: 20 01                      | local.get 1 <b>
+ 000409: fd f6 01                   | f64x2.pmin
+ 00040c: 1a                         | drop
+ 00040d: 20 00                      | local.get 0 <a>
+ 00040f: fd ec 01                   | f64x2.abs
+ 000412: 1a                         | drop
+ 000413: 20 00                      | local.get 0 <a>
+ 000415: fd f8 01                   | i32x4.trunc_sat_f32x4_s
+ 000418: 1a                         | drop
+ 000419: 20 00                      | local.get 0 <a>
+ 00041b: fd fd 01                   | i32x4.trunc_sat_f64x2_u_zero
+ 00041e: 1a                         | drop
+ 00041f: 20 00                      | local.get 0 <a>
+ 000421: fd fb 01                   | f32x4.convert_i32x4_u
+ 000424: 1a                         | drop
+ 000425: 20 00                      | local.get 0 <a>
+ 000427: fd fe 01                   | f64x2.convert_low_i32x4_s
+ 00042a: 1a                         | drop
+ 00042b: 20 00                      | local.get 0 <a>
+ 00042d: fd 5e                      | f32x4.demote_f64x2_zero
+ 00042f: 1a                         | drop
+ 000430: 20 00                      | local.get 0 <a>
+ 000432: fd 5f                      | f64x2.promote_low_f32x4
+ 000434: 0b                         | end

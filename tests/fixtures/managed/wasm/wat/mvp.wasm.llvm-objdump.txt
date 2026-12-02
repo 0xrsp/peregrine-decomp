@@ -1,0 +1,730 @@
+
+mvp.wasm:	file format wasm
+
+Sections:
+Idx Name          Size     VMA      Type
+  0 TYPE          00000029 0000000a 
+  1 IMPORT        0000002d 00000035 
+  2 FUNCTION      0000000b 00000064 
+  3 TABLE         00000005 00000071 
+  4 GLOBAL        0000002d 00000078 
+  5 EXPORT        0000001d 000000a7 
+  6 START         00000001 000000c6 
+  7 ELEM          0000000e 000000c9 
+  8 CODE          00000483 000000da TEXT
+  9 DATA          0000001e 0000055f DATA
+ 10 name          00000117 00000580 
+
+Disassembly of section CODE:
+
+000000da <CODE>:
+        # 10 functions in section.
+
+000000db <init>:
+
+      dd: 41 07        	i32.const	7
+      df: 24 02        	global.set	2
+      e1: 0b           	end
+
+000000e2 <add>:
+
+      e4: 20 00        	local.get	0
+      e6: 20 01        	local.get	1
+      e8: 6a           	i32.add 
+      e9: 0b           	end
+
+000000ea <sub>:
+
+      ec: 20 00        	local.get	0
+      ee: 20 01        	local.get	1
+      f0: 6b           	i32.sub 
+      f1: 0b           	end
+
+000000f2 <i32_ops>:
+        .local i32
+      f7: 20 00        	local.get	0
+      f9: 45           	i32.eqz
+      fa: 21 02        	local.set	2
+      fc: 20 00        	local.get	0
+      fe: 20 01        	local.get	1
+     100: 46           	i32.eq  
+     101: 1a           	drop
+     102: 20 00        	local.get	0
+     104: 20 01        	local.get	1
+     106: 47           	i32.ne  
+     107: 1a           	drop
+     108: 20 00        	local.get	0
+     10a: 20 01        	local.get	1
+     10c: 48           	i32.lt_s
+     10d: 1a           	drop
+     10e: 20 00        	local.get	0
+     110: 20 01        	local.get	1
+     112: 49           	i32.lt_u
+     113: 1a           	drop
+     114: 20 00        	local.get	0
+     116: 20 01        	local.get	1
+     118: 4a           	i32.gt_s
+     119: 1a           	drop
+     11a: 20 00        	local.get	0
+     11c: 20 01        	local.get	1
+     11e: 4b           	i32.gt_u
+     11f: 1a           	drop
+     120: 20 00        	local.get	0
+     122: 20 01        	local.get	1
+     124: 4c           	i32.le_s
+     125: 1a           	drop
+     126: 20 00        	local.get	0
+     128: 20 01        	local.get	1
+     12a: 4d           	i32.le_u
+     12b: 1a           	drop
+     12c: 20 00        	local.get	0
+     12e: 20 01        	local.get	1
+     130: 4e           	i32.ge_s
+     131: 1a           	drop
+     132: 20 00        	local.get	0
+     134: 20 01        	local.get	1
+     136: 4f           	i32.ge_u
+     137: 1a           	drop
+     138: 20 00        	local.get	0
+     13a: 67           	i32.clz 
+     13b: 1a           	drop
+     13c: 20 00        	local.get	0
+     13e: 68           	i32.ctz 
+     13f: 1a           	drop
+     140: 20 00        	local.get	0
+     142: 69           	i32.popcnt
+     143: 1a           	drop
+     144: 20 00        	local.get	0
+     146: 20 01        	local.get	1
+     148: 6a           	i32.add 
+     149: 1a           	drop
+     14a: 20 00        	local.get	0
+     14c: 20 01        	local.get	1
+     14e: 6b           	i32.sub 
+     14f: 1a           	drop
+     150: 20 00        	local.get	0
+     152: 20 01        	local.get	1
+     154: 6c           	i32.mul 
+     155: 1a           	drop
+     156: 20 00        	local.get	0
+     158: 20 01        	local.get	1
+     15a: 6d           	i32.div_s
+     15b: 1a           	drop
+     15c: 20 00        	local.get	0
+     15e: 20 01        	local.get	1
+     160: 6e           	i32.div_u
+     161: 1a           	drop
+     162: 20 00        	local.get	0
+     164: 20 01        	local.get	1
+     166: 6f           	i32.rem_s
+     167: 1a           	drop
+     168: 20 00        	local.get	0
+     16a: 20 01        	local.get	1
+     16c: 70           	i32.rem_u
+     16d: 1a           	drop
+     16e: 20 00        	local.get	0
+     170: 20 01        	local.get	1
+     172: 71           	i32.and 
+     173: 1a           	drop
+     174: 20 00        	local.get	0
+     176: 20 01        	local.get	1
+     178: 72           	i32.or  
+     179: 1a           	drop
+     17a: 20 00        	local.get	0
+     17c: 20 01        	local.get	1
+     17e: 73           	i32.xor 
+     17f: 1a           	drop
+     180: 20 00        	local.get	0
+     182: 20 01        	local.get	1
+     184: 74           	i32.shl 
+     185: 1a           	drop
+     186: 20 00        	local.get	0
+     188: 20 01        	local.get	1
+     18a: 75           	i32.shr_s
+     18b: 1a           	drop
+     18c: 20 00        	local.get	0
+     18e: 20 01        	local.get	1
+     190: 76           	i32.shr_u
+     191: 1a           	drop
+     192: 20 00        	local.get	0
+     194: 20 01        	local.get	1
+     196: 77           	i32.rotl
+     197: 1a           	drop
+     198: 20 00        	local.get	0
+     19a: 20 01        	local.get	1
+     19c: 78           	i32.rotr
+     19d: 1a           	drop
+     19e: 20 00        	local.get	0
+     1a0: c0           	i32.extend8_s
+     1a1: 1a           	drop
+     1a2: 20 00        	local.get	0
+     1a4: c1           	i32.extend16_s
+     1a5: 1a           	drop
+     1a6: 41 ff ff ff ff 07    	i32.const	2147483647
+     1ac: 41 80 80 80 80 78    	i32.const	-2147483648
+     1b2: 41 00        	i32.const	0
+     1b4: 41 3f        	i32.const	63
+     1b6: 41 c0 00     	i32.const	64
+     1b9: 41 80 c0 00  	i32.const	8192
+     1bd: 1a           	drop
+     1be: 1a           	drop
+     1bf: 1a           	drop
+     1c0: 1a           	drop
+     1c1: 1a           	drop
+     1c2: 1a           	drop
+     1c3: 20 02        	local.get	2
+     1c5: 0b           	end
+
+000001c6 <i64_ops>:
+
+     1c9: 20 00        	local.get	0
+     1cb: 50           	i64.eqz
+     1cc: 1a           	drop
+     1cd: 20 00        	local.get	0
+     1cf: 20 01        	local.get	1
+     1d1: 51           	i64.eq  
+     1d2: 1a           	drop
+     1d3: 20 00        	local.get	0
+     1d5: 20 01        	local.get	1
+     1d7: 52           	i64.ne  
+     1d8: 1a           	drop
+     1d9: 20 00        	local.get	0
+     1db: 20 01        	local.get	1
+     1dd: 53           	i64.lt_s
+     1de: 1a           	drop
+     1df: 20 00        	local.get	0
+     1e1: 20 01        	local.get	1
+     1e3: 54           	i64.lt_u
+     1e4: 1a           	drop
+     1e5: 20 00        	local.get	0
+     1e7: 20 01        	local.get	1
+     1e9: 55           	i64.gt_s
+     1ea: 1a           	drop
+     1eb: 20 00        	local.get	0
+     1ed: 20 01        	local.get	1
+     1ef: 56           	i64.gt_u
+     1f0: 1a           	drop
+     1f1: 20 00        	local.get	0
+     1f3: 20 01        	local.get	1
+     1f5: 57           	i64.le_s
+     1f6: 1a           	drop
+     1f7: 20 00        	local.get	0
+     1f9: 20 01        	local.get	1
+     1fb: 58           	i64.le_u
+     1fc: 1a           	drop
+     1fd: 20 00        	local.get	0
+     1ff: 20 01        	local.get	1
+     201: 59           	i64.ge_s
+     202: 1a           	drop
+     203: 20 00        	local.get	0
+     205: 20 01        	local.get	1
+     207: 5a           	i64.ge_u
+     208: 1a           	drop
+     209: 20 00        	local.get	0
+     20b: 79           	i64.clz 
+     20c: 1a           	drop
+     20d: 20 00        	local.get	0
+     20f: 7a           	i64.ctz 
+     210: 1a           	drop
+     211: 20 00        	local.get	0
+     213: 7b           	i64.popcnt
+     214: 1a           	drop
+     215: 20 00        	local.get	0
+     217: 20 01        	local.get	1
+     219: 7c           	i64.add 
+     21a: 1a           	drop
+     21b: 20 00        	local.get	0
+     21d: 20 01        	local.get	1
+     21f: 7d           	i64.sub 
+     220: 1a           	drop
+     221: 20 00        	local.get	0
+     223: 20 01        	local.get	1
+     225: 7e           	i64.mul 
+     226: 1a           	drop
+     227: 20 00        	local.get	0
+     229: 20 01        	local.get	1
+     22b: 7f           	i64.div_s
+     22c: 1a           	drop
+     22d: 20 00        	local.get	0
+     22f: 20 01        	local.get	1
+     231: 80           	i64.div_u
+     232: 1a           	drop
+     233: 20 00        	local.get	0
+     235: 20 01        	local.get	1
+     237: 81           	i64.rem_s
+     238: 1a           	drop
+     239: 20 00        	local.get	0
+     23b: 20 01        	local.get	1
+     23d: 82           	i64.rem_u
+     23e: 1a           	drop
+     23f: 20 00        	local.get	0
+     241: 20 01        	local.get	1
+     243: 83           	i64.and 
+     244: 1a           	drop
+     245: 20 00        	local.get	0
+     247: 20 01        	local.get	1
+     249: 84           	i64.or  
+     24a: 1a           	drop
+     24b: 20 00        	local.get	0
+     24d: 20 01        	local.get	1
+     24f: 85           	i64.xor 
+     250: 1a           	drop
+     251: 20 00        	local.get	0
+     253: 20 01        	local.get	1
+     255: 86           	i64.shl 
+     256: 1a           	drop
+     257: 20 00        	local.get	0
+     259: 20 01        	local.get	1
+     25b: 87           	i64.shr_s
+     25c: 1a           	drop
+     25d: 20 00        	local.get	0
+     25f: 20 01        	local.get	1
+     261: 88           	i64.shr_u
+     262: 1a           	drop
+     263: 20 00        	local.get	0
+     265: 20 01        	local.get	1
+     267: 89           	i64.rotl
+     268: 1a           	drop
+     269: 20 00        	local.get	0
+     26b: 20 01        	local.get	1
+     26d: 8a           	i64.rotr
+     26e: 1a           	drop
+     26f: 20 00        	local.get	0
+     271: c2           	i64.extend8_s
+     272: 1a           	drop
+     273: 20 00        	local.get	0
+     275: c3           	i64.extend16_s
+     276: 1a           	drop
+     277: 20 00        	local.get	0
+     279: c4           	i64.extend32_s
+     27a: 1a           	drop
+     27b: 42 80 80 80 80 80 80 80 80 80 7f     	i64.const	-9223372036854775808
+     286: 42 f0 bd f3 d5 89 cf 95 9a 12	i64.const	1311768467463790320
+     290: 1a           	drop
+     291: 1a           	drop
+     292: 20 00        	local.get	0
+     294: 0b           	end
+
+00000295 <float_ops>:
+
+     298: 20 00        	local.get	0
+     29a: 20 01        	local.get	1
+     29c: 5b           	f32.eq  
+     29d: 1a           	drop
+     29e: 20 00        	local.get	0
+     2a0: 20 01        	local.get	1
+     2a2: 5c           	f32.ne  
+     2a3: 1a           	drop
+     2a4: 20 00        	local.get	0
+     2a6: 20 01        	local.get	1
+     2a8: 5d           	f32.lt  
+     2a9: 1a           	drop
+     2aa: 20 00        	local.get	0
+     2ac: 20 01        	local.get	1
+     2ae: 5e           	f32.gt  
+     2af: 1a           	drop
+     2b0: 20 00        	local.get	0
+     2b2: 20 01        	local.get	1
+     2b4: 5f           	f32.le  
+     2b5: 1a           	drop
+     2b6: 20 00        	local.get	0
+     2b8: 20 01        	local.get	1
+     2ba: 60           	f32.ge  
+     2bb: 1a           	drop
+     2bc: 20 02        	local.get	2
+     2be: 20 03        	local.get	3
+     2c0: 61           	f64.eq  
+     2c1: 1a           	drop
+     2c2: 20 02        	local.get	2
+     2c4: 20 03        	local.get	3
+     2c6: 62           	f64.ne  
+     2c7: 1a           	drop
+     2c8: 20 02        	local.get	2
+     2ca: 20 03        	local.get	3
+     2cc: 63           	f64.lt  
+     2cd: 1a           	drop
+     2ce: 20 02        	local.get	2
+     2d0: 20 03        	local.get	3
+     2d2: 64           	f64.gt  
+     2d3: 1a           	drop
+     2d4: 20 02        	local.get	2
+     2d6: 20 03        	local.get	3
+     2d8: 65           	f64.le  
+     2d9: 1a           	drop
+     2da: 20 02        	local.get	2
+     2dc: 20 03        	local.get	3
+     2de: 66           	f64.ge  
+     2df: 1a           	drop
+     2e0: 20 00        	local.get	0
+     2e2: 8b           	f32.abs 
+     2e3: 1a           	drop
+     2e4: 20 00        	local.get	0
+     2e6: 8c           	f32.neg 
+     2e7: 1a           	drop
+     2e8: 20 00        	local.get	0
+     2ea: 8d           	f32.ceil
+     2eb: 1a           	drop
+     2ec: 20 00        	local.get	0
+     2ee: 8e           	f32.floor
+     2ef: 1a           	drop
+     2f0: 20 00        	local.get	0
+     2f2: 8f           	f32.trunc
+     2f3: 1a           	drop
+     2f4: 20 00        	local.get	0
+     2f6: 90           	f32.nearest
+     2f7: 1a           	drop
+     2f8: 20 00        	local.get	0
+     2fa: 91           	f32.sqrt
+     2fb: 1a           	drop
+     2fc: 20 00        	local.get	0
+     2fe: 20 01        	local.get	1
+     300: 92           	f32.add 
+     301: 1a           	drop
+     302: 20 00        	local.get	0
+     304: 20 01        	local.get	1
+     306: 93           	f32.sub 
+     307: 1a           	drop
+     308: 20 00        	local.get	0
+     30a: 20 01        	local.get	1
+     30c: 94           	f32.mul 
+     30d: 1a           	drop
+     30e: 20 00        	local.get	0
+     310: 20 01        	local.get	1
+     312: 95           	f32.div 
+     313: 1a           	drop
+     314: 20 00        	local.get	0
+     316: 20 01        	local.get	1
+     318: 96           	f32.min 
+     319: 1a           	drop
+     31a: 20 00        	local.get	0
+     31c: 20 01        	local.get	1
+     31e: 97           	f32.max 
+     31f: 1a           	drop
+     320: 20 00        	local.get	0
+     322: 20 01        	local.get	1
+     324: 98           	f32.copysign
+     325: 1a           	drop
+     326: 20 02        	local.get	2
+     328: 99           	f64.abs 
+     329: 1a           	drop
+     32a: 20 02        	local.get	2
+     32c: 9a           	f64.neg 
+     32d: 1a           	drop
+     32e: 20 02        	local.get	2
+     330: 9b           	f64.ceil
+     331: 1a           	drop
+     332: 20 02        	local.get	2
+     334: 9c           	f64.floor
+     335: 1a           	drop
+     336: 20 02        	local.get	2
+     338: 9d           	f64.trunc
+     339: 1a           	drop
+     33a: 20 02        	local.get	2
+     33c: 9e           	f64.nearest
+     33d: 1a           	drop
+     33e: 20 02        	local.get	2
+     340: 9f           	f64.sqrt
+     341: 1a           	drop
+     342: 20 02        	local.get	2
+     344: 20 03        	local.get	3
+     346: a0           	f64.add 
+     347: 1a           	drop
+     348: 20 02        	local.get	2
+     34a: 20 03        	local.get	3
+     34c: a1           	f64.sub 
+     34d: 1a           	drop
+     34e: 20 02        	local.get	2
+     350: 20 03        	local.get	3
+     352: a2           	f64.mul 
+     353: 1a           	drop
+     354: 20 02        	local.get	2
+     356: 20 03        	local.get	3
+     358: a3           	f64.div 
+     359: 1a           	drop
+     35a: 20 02        	local.get	2
+     35c: 20 03        	local.get	3
+     35e: a4           	f64.min 
+     35f: 1a           	drop
+     360: 20 02        	local.get	2
+     362: 20 03        	local.get	3
+     364: a5           	f64.max 
+     365: 1a           	drop
+     366: 20 02        	local.get	2
+     368: 20 03        	local.get	3
+     36a: a6           	f64.copysign
+     36b: 1a           	drop
+     36c: 43 00 00 c0 7f       	f32.const	nan
+     371: 43 00 00 80 ff       	f32.const	-infinity
+     376: 43 ff ff 7f 7f       	f32.const	0x1.fffffep127
+     37b: 44 04 00 00 00 00 00 f0 7f   	f64.const	nan:0x4
+     384: 44 00 00 00 00 00 00 f0 7f   	f64.const	infinity
+     38d: 44 00 00 00 00 00 00 00 80   	f64.const	-0x0p0
+     396: 1a           	drop
+     397: 1a           	drop
+     398: 1a           	drop
+     399: 1a           	drop
+     39a: 1a           	drop
+     39b: 1a           	drop
+     39c: 20 02        	local.get	2
+     39e: 0b           	end
+
+0000039f <conversions>:
+
+     3a2: 20 01        	local.get	1
+     3a4: a7           	i32.wrap_i64
+     3a5: 1a           	drop
+     3a6: 20 02        	local.get	2
+     3a8: a8           	i32.trunc_f32_s
+     3a9: 1a           	drop
+     3aa: 20 02        	local.get	2
+     3ac: a9           	i32.trunc_f32_u
+     3ad: 1a           	drop
+     3ae: 20 03        	local.get	3
+     3b0: aa           	i32.trunc_f64_s
+     3b1: 1a           	drop
+     3b2: 20 03        	local.get	3
+     3b4: ab           	i32.trunc_f64_u
+     3b5: 1a           	drop
+     3b6: 20 00        	local.get	0
+     3b8: ac           	i64.extend_i32_s
+     3b9: 1a           	drop
+     3ba: 20 00        	local.get	0
+     3bc: ad           	i64.extend_i32_u
+     3bd: 1a           	drop
+     3be: 20 02        	local.get	2
+     3c0: ae           	i64.trunc_f32_s
+     3c1: 1a           	drop
+     3c2: 20 02        	local.get	2
+     3c4: af           	i64.trunc_f32_u
+     3c5: 1a           	drop
+     3c6: 20 03        	local.get	3
+     3c8: b0           	i64.trunc_f64_s
+     3c9: 1a           	drop
+     3ca: 20 03        	local.get	3
+     3cc: b1           	i64.trunc_f64_u
+     3cd: 1a           	drop
+     3ce: 20 00        	local.get	0
+     3d0: b2           	f32.convert_i32_s
+     3d1: 1a           	drop
+     3d2: 20 00        	local.get	0
+     3d4: b3           	f32.convert_i32_u
+     3d5: 1a           	drop
+     3d6: 20 01        	local.get	1
+     3d8: b4           	f32.convert_i64_s
+     3d9: 1a           	drop
+     3da: 20 01        	local.get	1
+     3dc: b5           	f32.convert_i64_u
+     3dd: 1a           	drop
+     3de: 20 03        	local.get	3
+     3e0: b6           	f32.demote_f64
+     3e1: 1a           	drop
+     3e2: 20 00        	local.get	0
+     3e4: b7           	f64.convert_i32_s
+     3e5: 1a           	drop
+     3e6: 20 00        	local.get	0
+     3e8: b8           	f64.convert_i32_u
+     3e9: 1a           	drop
+     3ea: 20 01        	local.get	1
+     3ec: b9           	f64.convert_i64_s
+     3ed: 1a           	drop
+     3ee: 20 01        	local.get	1
+     3f0: ba           	f64.convert_i64_u
+     3f1: 1a           	drop
+     3f2: 20 02        	local.get	2
+     3f4: bb           	f64.promote_f32
+     3f5: 1a           	drop
+     3f6: 20 02        	local.get	2
+     3f8: bc           	i32.reinterpret_f32
+     3f9: 1a           	drop
+     3fa: 20 03        	local.get	3
+     3fc: bd           	i64.reinterpret_f64
+     3fd: 1a           	drop
+     3fe: 20 00        	local.get	0
+     400: be           	f32.reinterpret_i32
+     401: 1a           	drop
+     402: 20 01        	local.get	1
+     404: bf           	f64.reinterpret_i64
+     405: 1a           	drop
+     406: 20 02        	local.get	2
+     408: fc 00        	i32.trunc_sat_f32_s
+     40a: 1a           	drop
+     40b: 20 02        	local.get	2
+     40d: fc 01        	i32.trunc_sat_f32_u
+     40f: 1a           	drop
+     410: 20 03        	local.get	3
+     412: fc 02        	i32.trunc_sat_f64_s
+     414: 1a           	drop
+     415: 20 03        	local.get	3
+     417: fc 03        	i32.trunc_sat_f64_u
+     419: 1a           	drop
+     41a: 20 02        	local.get	2
+     41c: fc 04        	i64.trunc_sat_f32_s
+     41e: 1a           	drop
+     41f: 20 02        	local.get	2
+     421: fc 05        	i64.trunc_sat_f32_u
+     423: 1a           	drop
+     424: 20 03        	local.get	3
+     426: fc 06        	i64.trunc_sat_f64_s
+     428: 1a           	drop
+     429: 20 03        	local.get	3
+     42b: fc 07        	i64.trunc_sat_f64_u
+     42d: 1a           	drop
+     42e: 0b           	end
+
+0000042f <memory_ops>:
+
+     432: 20 00        	local.get	0
+     434: 28 02 00     	i32.load	0
+     437: 1a           	drop
+     438: 20 00        	local.get	0
+     43a: 29 03 08     	i64.load	8
+     43d: 1a           	drop
+     43e: 20 00        	local.get	0
+     440: 2a 01 00     	f32.load	0:p2align=1
+     443: 1a           	drop
+     444: 20 00        	local.get	0
+     446: 2b 02 10     	f64.load	16:p2align=2
+     449: 1a           	drop
+     44a: 20 00        	local.get	0
+     44c: 2c 00 00     	i32.load8_s	0
+     44f: 1a           	drop
+     450: 20 00        	local.get	0
+     452: 2d 00 00     	i32.load8_u	0
+     455: 1a           	drop
+     456: 20 00        	local.get	0
+     458: 2e 01 00     	i32.load16_s	0
+     45b: 1a           	drop
+     45c: 20 00        	local.get	0
+     45e: 2f 00 01     	i32.load16_u	1:p2align=0
+     461: 1a           	drop
+     462: 20 00        	local.get	0
+     464: 30 00 00     	i64.load8_s	0
+     467: 1a           	drop
+     468: 20 00        	local.get	0
+     46a: 31 00 00     	i64.load8_u	0
+     46d: 1a           	drop
+     46e: 20 00        	local.get	0
+     470: 32 01 00     	i64.load16_s	0
+     473: 1a           	drop
+     474: 20 00        	local.get	0
+     476: 33 01 00     	i64.load16_u	0
+     479: 1a           	drop
+     47a: 20 00        	local.get	0
+     47c: 34 02 00     	i64.load32_s	0
+     47f: 1a           	drop
+     480: 20 00        	local.get	0
+     482: 35 02 80 80 04       	i64.load32_u	65536
+     487: 1a           	drop
+     488: 20 00        	local.get	0
+     48a: 41 01        	i32.const	1
+     48c: 36 02 00     	i32.store	0
+     48f: 20 00        	local.get	0
+     491: 42 02        	i64.const	2
+     493: 37 03 08     	i64.store	8
+     496: 20 00        	local.get	0
+     498: 43 00 00 40 40       	f32.const	0x1.8p1
+     49d: 38 02 00     	f32.store	0
+     4a0: 20 00        	local.get	0
+     4a2: 44 00 00 00 00 00 00 10 40   	f64.const	0x1p2
+     4ab: 39 03 00     	f64.store	0
+     4ae: 20 00        	local.get	0
+     4b0: 41 05        	i32.const	5
+     4b2: 3a 00 00     	i32.store8	0
+     4b5: 20 00        	local.get	0
+     4b7: 41 06        	i32.const	6
+     4b9: 3b 01 00     	i32.store16	0
+     4bc: 20 00        	local.get	0
+     4be: 42 07        	i64.const	7
+     4c0: 3c 00 00     	i64.store8	0
+     4c3: 20 00        	local.get	0
+     4c5: 42 08        	i64.const	8
+     4c7: 3d 01 00     	i64.store16	0
+     4ca: 20 00        	local.get	0
+     4cc: 42 09        	i64.const	9
+     4ce: 3e 02 00     	i64.store32	0
+     4d1: 3f 00        	memory.size	0
+     4d3: 1a           	drop
+     4d4: 41 01        	i32.const	1
+     4d6: 40 00        	memory.grow	0
+     4d8: 0b           	end
+
+000004d9 <control>:
+        .local i32, i32
+     4dd: 02 40        	block   	
+     4df: 03 40        	loop    	                        # label1:
+     4e1: 20 01        	local.get	1
+     4e3: 20 00        	local.get	0
+     4e5: 4e           	i32.ge_s
+     4e6: 0d 01        	br_if   	1                       # 1: down to label0
+     4e8: 02 40        	block   	
+     4ea: 02 40        	block   	
+     4ec: 02 40        	block   	
+     4ee: 02 40        	block   	
+     4f0: 20 01        	local.get	1
+     4f2: 41 04        	i32.const	4
+     4f4: 70           	i32.rem_u
+     4f5: 0e 04 00 01 02 03 05 	br_table 	{0, 1, 2, 3, 5} # 1: down to label4
+                                                        # 2: down to label3
+                                                        # 3: down to label2
+                                                        # 5: down to label0
+     4fc: 0b           	end
+     4fd: 20 02        	local.get	2
+     4ff: 41 01        	i32.const	1
+     501: 6a           	i32.add 
+     502: 21 02        	local.set	2
+     504: 0c 02        	br      	2                       # 2: down to label3
+     506: 0b           	end
+     507: 20 02        	local.get	2
+     509: 41 02        	i32.const	2
+     50b: 6a           	i32.add 
+     50c: 21 02        	local.set	2
+     50e: 0c 01        	br      	1                       # 1: down to label4
+     510: 0b           	end
+     511: 01           	nop
+     512: 0b           	end
+     513: 20 01        	local.get	1
+     515: 41 01        	i32.const	1
+     517: 6a           	i32.add 
+     518: 21 01        	local.set	1
+     51a: 0c 00        	br      	0                       # 0: down to label5
+     51c: 0b           	end
+     51d: 0b           	end
+     51e: 20 02        	local.get	2
+     520: 41 e4 00     	i32.const	100
+     523: 4a           	i32.gt_s
+     524: 04 7f        	if    	i32
+     526: 20 02        	local.get	2
+     528: 41 02        	i32.const	2
+     52a: 20 00        	local.get	0
+     52c: 1b           	f32.select
+     52d: 05           	else
+     52e: 20 00        	local.get	0
+     530: 45           	i32.eqz
+     531: 04 40        	if    	
+     533: 00           	unreachable
+     534: 0b           	end
+     535: 41 01        	i32.const	1
+     537: 41 02        	i32.const	2
+     539: 41 00        	i32.const	0
+     53b: 41 00        	i32.const	0
+     53d: 11 00 00     	call_indirect	 0
+     540: 1a           	drop
+     541: 0b           	end
+     542: 0f           	return
+     543: 0b           	end
+
+00000544 <call_log>:
+
+     546: 20 00        	local.get	0
+     548: 20 01        	local.get	1
+     54a: 10 00        	call	0
+     54c: 23 01        	global.get	1
+     54e: 41 01        	i32.const	1
+     550: 6a           	i32.add 
+     551: 24 01        	global.set	1
+     553: 42 00        	i64.const	0
+     555: 24 03        	global.set	3
+     557: 20 01        	local.get	1
+     559: 22 00        	local.tee	0
+     55b: 1a           	drop
+     55c: 0b           	end

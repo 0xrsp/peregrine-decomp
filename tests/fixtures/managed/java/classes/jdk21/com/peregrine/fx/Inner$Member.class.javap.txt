@@ -1,0 +1,90 @@
+Classfile /com/peregrine/fx/Inner$Member.class
+  SHA-256 checksum ed28a83fb5db0fe1466669b40eef679aec9602279a842d3b38d45fb8ec502ba0
+  Compiled from "Inner.java"
+class com.peregrine.fx.Inner$Member
+  minor version: 0
+  major version: 65
+  flags: (0x0020) ACC_SUPER
+  this_class: #2                          // com/peregrine/fx/Inner$Member
+  super_class: #8                         // java/lang/Object
+  interfaces: 0, fields: 1, methods: 2, attributes: 3
+Constant pool:
+   #1 = Fieldref           #2.#3          // com/peregrine/fx/Inner$Member.this$0:Lcom/peregrine/fx/Inner;
+   #2 = Class              #4             // com/peregrine/fx/Inner$Member
+   #3 = NameAndType        #5:#6          // this$0:Lcom/peregrine/fx/Inner;
+   #4 = Utf8               com/peregrine/fx/Inner$Member
+   #5 = Utf8               this$0
+   #6 = Utf8               Lcom/peregrine/fx/Inner;
+   #7 = Methodref          #8.#9          // java/lang/Object."<init>":()V
+   #8 = Class              #10            // java/lang/Object
+   #9 = NameAndType        #11:#12        // "<init>":()V
+  #10 = Utf8               java/lang/Object
+  #11 = Utf8               <init>
+  #12 = Utf8               ()V
+  #13 = Fieldref           #14.#15        // com/peregrine/fx/Inner.secret:I
+  #14 = Class              #16            // com/peregrine/fx/Inner
+  #15 = NameAndType        #17:#18        // secret:I
+  #16 = Utf8               com/peregrine/fx/Inner
+  #17 = Utf8               secret
+  #18 = Utf8               I
+  #19 = Utf8               (Lcom/peregrine/fx/Inner;)V
+  #20 = Utf8               Code
+  #21 = Utf8               LineNumberTable
+  #22 = Utf8               LocalVariableTable
+  #23 = Utf8               this
+  #24 = Utf8               Lcom/peregrine/fx/Inner$Member;
+  #25 = Utf8               MethodParameters
+  #26 = Utf8               read
+  #27 = Utf8               ()I
+  #28 = Utf8               SourceFile
+  #29 = Utf8               Inner.java
+  #30 = Utf8               NestHost
+  #31 = Utf8               InnerClasses
+  #32 = Utf8               Member
+{
+  final com.peregrine.fx.Inner this$0;
+    descriptor: Lcom/peregrine/fx/Inner;
+    flags: (0x1010) ACC_FINAL, ACC_SYNTHETIC
+
+  com.peregrine.fx.Inner$Member(com.peregrine.fx.Inner);
+    descriptor: (Lcom/peregrine/fx/Inner;)V
+    flags: (0x0000)
+    Code:
+      stack=2, locals=2, args_size=2
+         0: aload_0
+         1: aload_1
+         2: putfield      #1                  // Field this$0:Lcom/peregrine/fx/Inner;
+         5: aload_0
+         6: invokespecial #7                  // Method java/lang/Object."<init>":()V
+         9: return
+      LineNumberTable:
+        line 9: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      10     0  this   Lcom/peregrine/fx/Inner$Member;
+            0      10     1 this$0   Lcom/peregrine/fx/Inner;
+    MethodParameters:
+      Name                           Flags
+      this$0                         final mandated
+
+  int read();
+    descriptor: ()I
+    flags: (0x0000)
+    Code:
+      stack=2, locals=1, args_size=1
+         0: aload_0
+         1: getfield      #1                  // Field this$0:Lcom/peregrine/fx/Inner;
+         4: getfield      #13                 // Field com/peregrine/fx/Inner.secret:I
+         7: iconst_1
+         8: iadd
+         9: ireturn
+      LineNumberTable:
+        line 10: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      10     0  this   Lcom/peregrine/fx/Inner$Member;
+}
+SourceFile: "Inner.java"
+NestHost: class com/peregrine/fx/Inner
+InnerClasses:
+  #32= #2 of #14;                         // Member=class com/peregrine/fx/Inner$Member of class com/peregrine/fx/Inner

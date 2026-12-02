@@ -1,0 +1,330 @@
+
+Summary Info
+------------
+Output file size:      24576
+Section count:             3
+Node count:              171
+Symbol count:            254
+Relocation count:         45
+
+Node Type Statistics
+--------------------
+
+    LENGTH |   %FILE |    AVERAGE |  COUNT | NODETYPE
+-----------------------------------------------------
+      4424 |  18.001 |     4424.0 |      1 | CopiedMetadataBlobNode
+      1744 |   7.096 |       69.8 |     25 | MethodWithGCInfo
+      1400 |   5.697 |     1400.0 |      1 | Win32ResourcesNode
+       934 |   3.800 |       38.9 |     24 | CopiedMethodILNode
+       688 |   2.799 |      688.0 |      1 | RuntimeFunctionsGCInfoNode
+       664 |   2.702 |       94.9 |      7 | ImportSectionNode+ImportTable
+       626 |   2.547 |      626.0 |      1 | DebugInfoTableNode
+       332 |   1.351 |       55.3 |      6 | ArrayOfEmbeddedPointersNode`1[ILCompiler.DependencyAnalysis.ReadyToRun.Signature]
+       328 |   1.335 |      328.0 |      1 | RuntimeFunctionsTableNode
+       244 |   0.993 |      244.0 |      1 | ManifestMetadataTableNode
+       160 |   0.651 |      160.0 |      1 | GlobalHeaderNode
+       140 |   0.570 |      140.0 |      1 | ImportSectionsTableNode
+       129 |   0.525 |        3.6 |     36 | MethodFixupSignature
+       107 |   0.435 |       13.4 |      8 | ImportThunk
+        89 |   0.362 |       89.0 |      1 | MethodEntryPointTableNode
+        74 |   0.301 |        5.3 |     14 | TypeFixupSignature
+        72 |   0.293 |       72.0 |      1 | CopiedCorHeaderNode
+        68 |   0.277 |       68.0 |      1 | InliningInfoNode
+        48 |   0.195 |       48.0 |      1 | EHInfoNode
+        45 |   0.183 |       22.5 |      2 | GCRefMapNode
+        28 |   0.114 |       28.0 |      1 | DebugDirectoryNode
+        26 |   0.106 |        2.2 |     12 | ReadyToRunHelperSignature
+        25 |   0.102 |       25.0 |      1 | CompilerIdentifierNode
+        25 |   0.102 |        2.1 |     12 | StringImportSignature
+        24 |   0.098 |       24.0 |      1 | TypesTableNode
+        23 |   0.094 |        4.6 |      5 | NewObjectFixupSignature
+        16 |   0.065 |       16.0 |      1 | ExceptionInfoLookupTableNode
+         8 |   0.033 |        8.0 |      1 | DelegateCtorSignature
+         3 |   0.012 |        3.0 |      1 | ReadyToRunInstructionSetSupportSignature
+         3 |   0.012 |        3.0 |      1 | InstanceEntryPointTableNode
+         0 |   0.000 |        0.0 |      1 | ManifestAssemblyMvidHeaderNode
+
+Reloc Type Statistics
+---------------------
+
+   COUNT | RELOC_TYPE
+---------------------
+      45 | IMAGE_REL_BASED_DIR64
+
+Top Nodes By Relocation Count
+-----------------------------
+
+   COUNT | SYMBOL  (NODE)
+-------------------------
+      23 | MethodImports_ImportBegin  (ImportSectionNode+ImportTable)
+      14 | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Exception__GetType; hello:0A000030  (ImportSectionNode+ImportTable)
+       8 | DelayLoadHelperImport(DelayLoad_Helper) -> SignaturePointer_TypeFixupSignature(StaticBaseGC): hello_Peregrine_Hello_Program___c  (ImportSectionNode+ImportTable)
+
+Section Map
+-----------
+
+INDEX | FILEOFFSET | RVA        | END_RVA    | LENGTH     | NAME
+----------------------------------------------------------------
+    0 | 0x00001000 | 0x00001000 | 0x00003C3A | 0x00002C3A | .text
+    1 | 0x00004000 | 0x00004000 | 0x000045A0 | 0x000005A0 | .data
+    2 | 0x00005000 | 0x00005000 | 0x00005064 | 0x00000064 | .reloc
+
+Node & Symbol Map
+-----------------
+
+RVA        | LENGTH   | RELOCS | SECTION | SYMBOL (NODE)
+--------------------------------------------------------
+0x00001000 | 0x000578 |      0 | .text   | ____Win32Resources  (Win32ResourcesNode)
+0x00001578 | 0x000048 |      0 | .text   | __CorHeader_hello  (CopiedCorHeaderNode)
+0x000015C0 | 0x0000A0 |      0 | .text   | __ReadyToRunHeader  (GlobalHeaderNode)
+0x00001660 | 0x000059 |      0 | .text   | __ReadyToRunMethodEntryPointTable__hello  (MethodEntryPointTableNode)
+0x000016C0 | 0x00001C |      0 | .text   | __DebugDirectory_hello  (DebugDirectoryNode)
+0x000016E0 | 0x0002B0 |      0 | .text   | RuntimeFunctionsGCInfo  (RuntimeFunctionsGCInfoNode)
+0x00001990 | 0x000018 |      0 | .text   | __ManifestAssemblyMvids  (TypesTableNode)
+0x00001990 | 0x000000 |      0 | .text   | __ReadyToRunAvailableTypesTable__hello  (ManifestAssemblyMvidHeaderNode)
+0x000019A8 | 0x000148 |      0 | .text   | __ReadyToRunRuntimeFunctionsTable  (RuntimeFunctionsTableNode)
+0x00001AF0 | 0x000003 |      0 | .text   | __ReadyToRunInstanceEntryPointTable  (InstanceEntryPointTableNode)
+0x00001AF8 | 0x000044 |      0 | .text   | __ReadyToRunInliningInfoTable__  (InliningInfoNode)
+0x00001B40 | 0x000019 |      0 | .text   | __ReadyToRunHeader_CompilerIdentifier  (CompilerIdentifierNode)
+0x00001B60 | 0x000018 |      0 | .text   | hello_Peregrine_Hello_Person___ctor  (MethodWithGCInfo)
+0x00001B80 | 0x000017 |      0 | .text   | hello_Peregrine_Hello_Person__get_EqualityContract  (MethodWithGCInfo)
+0x00001BA0 | 0x000005 |      0 | .text   | hello_Peregrine_Hello_Person__get_Name  (MethodWithGCInfo)
+0x00001BB0 | 0x00000C |      0 | .text   | hello_Peregrine_Hello_Person__set_Name  (MethodWithGCInfo)
+0x00001BC0 | 0x000004 |      0 | .text   | hello_Peregrine_Hello_Person__get_Age  (MethodWithGCInfo)
+0x00001BD0 | 0x000004 |      0 | .text   | hello_Peregrine_Hello_Person__set_Age  (MethodWithGCInfo)
+0x00001BE0 | 0x000090 |      0 | .text   | hello_Peregrine_Hello_Person__ToString  (MethodWithGCInfo)
+0x00001C70 | 0x000081 |      0 | .text   | hello_Peregrine_Hello_Person__PrintMembers  (MethodWithGCInfo)
+0x00001D00 | 0x000029 |      0 | .text   | hello_Peregrine_Hello_Person__op_Inequality  (MethodWithGCInfo)
+0x00001D30 | 0x00001D |      0 | .text   | hello_Peregrine_Hello_Person__op_Equality  (MethodWithGCInfo)
+0x00001D50 | 0x000087 |      0 | .text   | hello_Peregrine_Hello_Person__GetHashCode  (MethodWithGCInfo)
+0x00001DE0 | 0x000026 |      0 | .text   | hello_Peregrine_Hello_Person__Equals  (MethodWithGCInfo)
+0x00001E10 | 0x000075 |      0 | .text   | hello_Peregrine_Hello_Person__Equals_0  (MethodWithGCInfo)
+0x00001E90 | 0x000030 |      0 | .text   | hello_Peregrine_Hello_Person___Clone__  (MethodWithGCInfo)
+0x00001EC0 | 0x00001F |      0 | .text   | hello_Peregrine_Hello_Person___ctor_0  (MethodWithGCInfo)
+0x00001EE0 | 0x00001D |      0 | .text   | hello_Peregrine_Hello_Person__Deconstruct  (MethodWithGCInfo)
+0x00001F00 | 0x00000C |      0 | .text   | hello_Peregrine_Hello_Greeter___ctor  (MethodWithGCInfo)
+0x00001F10 | 0x000025 |      0 | .text   | hello_Peregrine_Hello_Greeter__Greet  (MethodWithGCInfo)
+0x00001F40 | 0x000050 |      0 | .text   | hello_Peregrine_Hello_Native__GetTickCount  (MethodWithGCInfo)
+0x00001F90 | 0x0002B7 |      0 | .text   | hello_Peregrine_Hello_Program__Main  (MethodWithGCInfo)
+0x00002250 | 0x000019 |      0 | .text   | hello_Peregrine_Hello_Program__Sum  (MethodWithGCInfo)
+0x00002270 | 0x00000A |      0 | .text   | hello_Peregrine_Hello_Program__Divide  (MethodWithGCInfo)
+0x00002280 | 0x000027 |      0 | .text   | hello_Peregrine_Hello_Program___c___cctor  (MethodWithGCInfo)
+0x000022B0 | 0x000001 |      0 | .text   | hello_Peregrine_Hello_Program___c___ctor  (MethodWithGCInfo)
+0x000022C0 | 0x000020 |      0 | .text   | hello_Peregrine_Hello_Program___c___Main_b__1_0  (MethodWithGCInfo)
+0x000022E0 | 0x000030 |      0 | .text   | EHInfoNode  (EHInfoNode)
+0x00002310 | 0x000006 |      0 | .text   | DelayLoadHelper->EagerImports->SignaturePointer_ReadyToRunHelper_PersonalityRoutine(ImportSection:EagerImports,Kind:Eager)  (ImportThunk)
+0x00002318 | 0x000006 |      0 | .text   | DelayLoadHelper->EagerImports->SignaturePointer_ReadyToRunHelper_PersonalityRoutineFilterFunclet(ImportSection:EagerImports,Kind:Eager)  (ImportThunk)
+0x00002320 | 0x000010 |      0 | .text   | DelayLoadHelper->EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_Helper(ImportSection:HelperImports,Kind:DelayLoadHelper)  (ImportThunk)
+0x00002330 | 0x000010 |      0 | .text   | DelayLoadHelper->EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_Helper_Obj(ImportSection:HelperImports,Kind:DelayLoadHelper)  (ImportThunk)
+0x00002340 | 0x000010 |      0 | .text   | DelayLoadHelper->EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_Helper_ObjObj(ImportSection:HelperImports,Kind:DelayLoadHelper)  (ImportThunk)
+0x00002350 | 0x000010 |      0 | .text   | DelayLoadHelper->EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_MethodCall(ImportSection:MethodImports,Kind:DelayLoadHelper)  (ImportThunk)
+0x00002360 | 0x00000E |      0 | .text   | DelayLoadHelper->EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_MethodCall(ImportSection:MethodImports,Kind:DelayLoadHelperWithExistingIndirectionCell)  (ImportThunk)
+0x00002370 | 0x000011 |      0 | .text   | DelayLoadHelper->EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_MethodCall(ImportSection:DispatchImports,Kind:VirtualStubDispatch)  (ImportThunk)
+0x00002384 | 0x000016 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person___ctor  (CopiedMethodILNode)
+0x0000239C | 0x00000C |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__get_EqualityContract  (CopiedMethodILNode)
+0x000023A8 | 0x000008 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__get_Name  (CopiedMethodILNode)
+0x000023B0 | 0x000009 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__set_Name  (CopiedMethodILNode)
+0x000023BC | 0x000008 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__get_Age  (CopiedMethodILNode)
+0x000023C4 | 0x000009 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__set_Age  (CopiedMethodILNode)
+0x000023D0 | 0x00004C |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__ToString  (CopiedMethodILNode)
+0x0000241C | 0x000053 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__PrintMembers  (CopiedMethodILNode)
+0x00002470 | 0x00000C |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__op_Inequality  (CopiedMethodILNode)
+0x0000247C | 0x000014 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__op_Equality  (CopiedMethodILNode)
+0x00002490 | 0x000040 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__GetHashCode  (CopiedMethodILNode)
+0x000024D0 | 0x00000E |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__Equals  (CopiedMethodILNode)
+0x000024E0 | 0x000059 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__Equals_0  (CopiedMethodILNode)
+0x0000253C | 0x000008 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person___Clone__  (CopiedMethodILNode)
+0x00002544 | 0x000020 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person___ctor_0  (CopiedMethodILNode)
+0x00002564 | 0x000012 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Person__Deconstruct  (CopiedMethodILNode)
+0x00002578 | 0x00000F |      0 | .text   | ILMethod_hello_Peregrine_Hello_Greeter___ctor  (CopiedMethodILNode)
+0x00002588 | 0x000018 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Greeter__Greet  (CopiedMethodILNode)
+0x000025A0 | 0x00013C |      0 | .text   | ILMethod_hello_Peregrine_Hello_Program__Main  (CopiedMethodILNode)
+0x000026DC | 0x000025 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Program__Sum  (CopiedMethodILNode)
+0x00002704 | 0x000005 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Program__Divide  (CopiedMethodILNode)
+0x0000270C | 0x00000C |      0 | .text   | ILMethod_hello_Peregrine_Hello_Program___c___cctor  (CopiedMethodILNode)
+0x00002718 | 0x000008 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Program___c___ctor  (CopiedMethodILNode)
+0x00002720 | 0x000021 |      0 | .text   | ILMethod_hello_Peregrine_Hello_Program___c___Main_b__1_0  (CopiedMethodILNode)
+0x00002744 | 0x000012 |      0 | .text   | GCRefMap->DispatchImports  (GCRefMapNode)
+0x00002758 | 0x00001B |      0 | .text   | GCRefMap->MethodImports  (GCRefMapNode)
+0x00002778 | 0x000010 |      0 | .text   | __ReadyToRunExceptionInfoLookupTable@0  (ExceptionInfoLookupTableNode)
+0x00002788 | 0x001148 |      0 | .text   | __MetadataBlob  (CopiedMetadataBlobNode)
+0x000038D0 | 0x0000F4 |      0 | .text   | ManifestMetadataTableNode  (ManifestMetadataTableNode)
+0x000039C8 | 0x000272 |      0 | .text   | __ReadyToRunDebugInfoTable  (DebugInfoTableNode)
+0x00004000 | 0x00008C |      0 | .data   | ImportSectionsTable  (ImportSectionsTableNode)
+0x00004090 | 0x000000 |      0 | .data   | DispatchImports_ImportBegin  (ImportSectionNode+ImportTable)
+0x00004090 | 0x000070 |     14 | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Exception__GetType; hello:0A000030  (ImportSectionNode+ImportTable)
+0x00004090 |          |        | .data   | A_ILBodyPrecodeImports_ImportBegin
+0x00004098 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: Object__ToString; hello:0A000017
+0x000040A0 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Text_StringBuilder__Append_1; hello:0A000015
+0x000040A8 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Text_StringBuilder__Append_6; hello:0A000016
+0x000040B0 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Text_StringBuilder__Append_18; hello:0A000019
+0x000040B8 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Reflection_MemberInfo__get_Name; hello:0A000031
+0x000040C0 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<String>__Equals; hello:0A000021
+0x000040C8 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<String>__GetHashCode; hello:0A00001D
+0x000040D0 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<S_P_CoreLib_System_Type>__GetHashCode; hello:0A00001B
+0x000040D8 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<Int32>__Equals; hello:0A000022
+0x000040E0 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<Int32>__GetHashCode; hello:0A00001F
+0x000040E8 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>__Add; hello:0A000025
+0x000040F0 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>__GetEnumerator; hello:0A000028
+0x000040F8 |          |        | .data   | DelayLoadHelperImport([VSD] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>__Sort_2; hello:0A000027
+0x00004100 | 0x000068 |      0 | .data   | EagerImports_ImportBegin  (ImportSectionNode+ImportTable)
+0x00004100 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunInstructionSets_X86Base,
+0x00004108 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_Module
+0x00004110 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_MethodCall
+0x00004118 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_Helper
+0x00004120 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_Helper_Obj
+0x00004128 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_DelayLoad_Helper_ObjObj
+0x00004130 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_WriteBarrier
+0x00004138 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_CheckedWriteBarrier
+0x00004140 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_PInvokeBegin
+0x00004148 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_PInvokeEnd
+0x00004150 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_GetRuntimeTypeHandle
+0x00004158 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_PersonalityRoutine
+0x00004160 |          |        | .data   | EagerImports->SignaturePointer_ReadyToRunHelper_PersonalityRoutineFilterFunclet
+0x00004168 | 0x000040 |      8 | .data   | HelperImports_ImportBegin  (ImportSectionNode+ImportTable)
+0x00004168 |          |        | .data   | DelayLoadHelperImport(DelayLoad_Helper) -> SignaturePointer_TypeFixupSignature(StaticBaseGC): hello_Peregrine_Hello_Program___c
+0x00004170 |          |        | .data   | DelayLoadHelperImport(DelayLoad_Helper) -> SignaturePointer_NewObjectSignature: S_P_CoreLib_System_Text_StringBuilder
+0x00004178 |          |        | .data   | DelayLoadHelperImport(DelayLoad_Helper) -> SignaturePointer_NewObjectSignature: hello_Peregrine_Hello_Person
+0x00004180 |          |        | .data   | DelayLoadHelperImport(DelayLoad_Helper) -> SignaturePointer_NewObjectSignature: hello_Peregrine_Hello_Program___c
+0x00004188 |          |        | .data   | DelayLoadHelperImport(DelayLoad_Helper) -> SignaturePointer_NewObjectSignature: S_P_CoreLib_System_Comparison_1<hello_Peregrine_Hello_Person>
+0x00004190 |          |        | .data   | DelayLoadHelperImport(DelayLoad_Helper) -> SignaturePointer_NewObjectSignature: S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>
+0x00004198 |          |        | .data   | DelayLoadHelperImport(DelayLoad_Helper_Obj) -> SignaturePointer_TypeFixupSignature(IsInstanceOf): hello_Peregrine_Hello_Person
+0x000041A0 |          |        | .data   | DelayLoadHelperImport(DelayLoad_Helper_ObjObj) -> SignaturePointer_DelegateCtor(S_P_CoreLib_System_Comparison_1<System___Canon> -> DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Program___c___Main_b__1_0; hello:0600001A; [hello]Peregrine.Hello.Program+<>c.<Main>b__1_0(Person,Person); hello:0600001A)
+0x000041A8 | 0x0000B8 |     23 | .data   | MethodImports_ImportBegin  (ImportSectionNode+ImportTable)
+0x000041A8 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: System_Console_System_Console__WriteLine_12; hello:0A00002B
+0x000041B0 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: String__Concat_6; hello:0A000032
+0x000041B8 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: String__Concat_7; hello:0A00002A
+0x000041C0 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: String__Concat_8; hello:0A000023
+0x000041C8 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: Bool__ToString; hello:0A00002F
+0x000041D0 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: Int32__CompareTo_0; hello:0A000033
+0x000041D8 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: Int64__ToString; hello:0A00002E
+0x000041E0 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Text_StringBuilder___ctor; hello:0A000014
+0x000041E8 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Runtime_CompilerServices_RuntimeHelpers__EnsureSufficientExecutionStack; hello:0A000018
+0x000041F0 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<Int32>__get_Default; hello:0A00001E
+0x000041F8 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<System___Canon>__get_Default; hello:0A00001A; OWNINGTYPES_P_CoreLib_System_Collections_Generic_EqualityComparer_1<System___Canon>; 
+0x00004200 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<System___Canon>__get_Default; hello:0A00001C; OWNINGTYPES_P_CoreLib_System_Collections_Generic_EqualityComparer_1<System___Canon>; 
+0x00004208 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_List_1<System___Canon>___ctor; hello:0A000024; OWNINGTYPES_P_CoreLib_System_Collections_Generic_List_1<System___Canon>; 
+0x00004210 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>__MoveNext; hello:0A00002C; OWNINGTYPES_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>; 
+0x00004218 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>__get_Current; hello:0A000029; OWNINGTYPES_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>; 
+0x00004220 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: Int32__ToString @ Int32; hello:0A000017
+0x00004228 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>__Dispose @ S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<hello_Peregrine_Hello_Person>; hello:0A00002D
+0x00004230 |          |        | .data   | DelayLoadHelperImport([JMP] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: String__Concat_8; hello:0A000023
+0x00004238 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Person__PrintMembers; hello:06000009
+0x00004240 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Person__Equals_0; hello:0600000E
+0x00004248 |          |        | .data   | DelayLoadHelperImport([JMP] DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Person__Equals_0; hello:0600000E
+0x00004250 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Program__Sum; hello:06000016
+0x00004258 |          |        | .data   | DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Program___c___Main_b__1_0; hello:0600001A
+0x00004260 | 0x000068 |      0 | .data   | PrecodeImports_ImportBegin  (ImportSectionNode+ImportTable)
+0x00004260 |          |        | .data   | PrecodeImports->SignaturePointer_MethodFixupSignature(IndirectPInvokeTarget: hello_Peregrine_Hello_Native__GetTickCount; hello:06000014
+0x00004268 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeHandle): S_P_CoreLib_System_DivideByZeroException
+0x00004270 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeHandle): S_P_CoreLib_System_Text_StringBuilder
+0x00004278 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeHandle): hello_Peregrine_Hello_Person
+0x00004280 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeHandle): hello_Peregrine_Hello_Greeter
+0x00004288 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeHandle): hello_Peregrine_Hello_Program___c
+0x00004290 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeHandle): S_P_CoreLib_System_Comparison_1<hello_Peregrine_Hello_Person>
+0x00004298 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeHandle): S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>
+0x000042A0 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeHandle): S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<hello_Peregrine_Hello_Person>
+0x000042A8 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeDictionary): S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<String>
+0x000042B0 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeDictionary): S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<S_P_CoreLib_System_Type>
+0x000042B8 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(TypeDictionary): S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<hello_Peregrine_Hello_Person>
+0x000042C0 |          |        | .data   | PrecodeImports->SignaturePointer_TypeFixupSignature(Check_TypeLayout): S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<hello_Peregrine_Hello_Person>
+0x000042C8 | 0x000060 |      0 | .data   | StringImports_ImportBegin  (ImportSectionNode+ImportTable)
+0x000042C8 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000001
+0x000042D0 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:7000000F
+0x000042D8 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000017
+0x000042E0 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000027
+0x000042E8 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000039
+0x000042F0 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:7000003F
+0x000042F8 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000043
+0x00004300 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:7000004F
+0x00004308 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000057
+0x00004310 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000063
+0x00004318 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000067
+0x00004320 |          |        | .data   | StringImports->SignaturePointer_StringImportSignature: hello:70000099
+0x00004328 | 0x000038 |      0 | .data   | DispatchImports_SigBegin  (ArrayOfEmbeddedPointersNode`1[ILCompiler.DependencyAnalysis.ReadyToRun.Signature])
+0x00004360 | 0x000034 |      0 | .data   | EagerImports_SigBegin  (ArrayOfEmbeddedPointersNode`1[ILCompiler.DependencyAnalysis.ReadyToRun.Signature])
+0x00004398 | 0x000020 |      0 | .data   | HelperImports_SigBegin  (ArrayOfEmbeddedPointersNode`1[ILCompiler.DependencyAnalysis.ReadyToRun.Signature])
+0x000043B8 | 0x00005C |      0 | .data   | MethodImports_SigBegin  (ArrayOfEmbeddedPointersNode`1[ILCompiler.DependencyAnalysis.ReadyToRun.Signature])
+0x00004418 | 0x000034 |      0 | .data   | PrecodeImports_SigBegin  (ArrayOfEmbeddedPointersNode`1[ILCompiler.DependencyAnalysis.ReadyToRun.Signature])
+0x00004450 | 0x000030 |      0 | .data   | StringImports_SigBegin  (ArrayOfEmbeddedPointersNode`1[ILCompiler.DependencyAnalysis.ReadyToRun.Signature])
+0x00004480 | 0x000003 |      0 | .data   | ReadyToRunInstructionSets_X86Base,  (ReadyToRunInstructionSetSupportSignature)
+0x00004483 | 0x000008 |      0 | .data   | DelegateCtor(S_P_CoreLib_System_Comparison_1<System___Canon> -> DelayLoadHelperImport(DelayLoad_MethodCall) -> SignaturePointer_MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Program___c___Main_b__1_0; hello:0600001A; [hello]Peregrine.Hello.Program+<>c.<Main>b__1_0(Person,Person); hello:0600001A)  (DelegateCtorSignature)
+0x0000448B | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: System_Console_System_Console__WriteLine_12; hello:0A00002B  (MethodFixupSignature)
+0x0000448D | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: String__Concat_6; hello:0A000032  (MethodFixupSignature)
+0x0000448F | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: String__Concat_7; hello:0A00002A  (MethodFixupSignature)
+0x00004491 | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: String__Concat_8; hello:0A000023  (MethodFixupSignature)
+0x00004493 | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: Bool__ToString; hello:0A00002F  (MethodFixupSignature)
+0x00004495 | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: Int32__CompareTo_0; hello:0A000033  (MethodFixupSignature)
+0x00004497 | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: Int64__ToString; hello:0A00002E  (MethodFixupSignature)
+0x00004499 | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Text_StringBuilder___ctor; hello:0A000014  (MethodFixupSignature)
+0x0000449B | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Runtime_CompilerServices_RuntimeHelpers__EnsureSufficientExecutionStack; hello:0A000018  (MethodFixupSignature)
+0x0000449D | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Person__PrintMembers; hello:06000009  (MethodFixupSignature)
+0x0000449F | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Person__Equals_0; hello:0600000E  (MethodFixupSignature)
+0x000044A1 | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Program__Sum; hello:06000016  (MethodFixupSignature)
+0x000044A3 | 0x000002 |      0 | .data   | MethodFixupSignature(MethodEntry: hello_Peregrine_Hello_Program___c___Main_b__1_0; hello:0600001A  (MethodFixupSignature)
+0x000044A5 | 0x000003 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<Int32>__get_Default; hello:0A00001E  (MethodFixupSignature)
+0x000044A8 | 0x000009 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<System___Canon>__get_Default; hello:0A00001A; OWNINGTYPES_P_CoreLib_System_Collections_Generic_EqualityComparer_1<System___Canon>;   (MethodFixupSignature)
+0x000044B1 | 0x000009 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<System___Canon>__get_Default; hello:0A00001C; OWNINGTYPES_P_CoreLib_System_Collections_Generic_EqualityComparer_1<System___Canon>;   (MethodFixupSignature)
+0x000044BA | 0x000008 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_List_1<System___Canon>___ctor; hello:0A000024; OWNINGTYPES_P_CoreLib_System_Collections_Generic_List_1<System___Canon>;   (MethodFixupSignature)
+0x000044C2 | 0x000008 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>__MoveNext; hello:0A00002C; OWNINGTYPES_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>;   (MethodFixupSignature)
+0x000044CA | 0x000008 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>__get_Current; hello:0A000029; OWNINGTYPES_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>;   (MethodFixupSignature)
+0x000044D2 | 0x000004 |      0 | .data   | MethodFixupSignature(MethodEntry: Int32__ToString @ Int32; hello:0A000017  (MethodFixupSignature)
+0x000044D6 | 0x000009 |      0 | .data   | MethodFixupSignature(MethodEntry: S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<System___Canon>__Dispose @ S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<hello_Peregrine_Hello_Person>; hello:0A00002D  (MethodFixupSignature)
+0x000044DF | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Exception__GetType; hello:0A000030  (MethodFixupSignature)
+0x000044E2 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: Object__ToString; hello:0A000017  (MethodFixupSignature)
+0x000044E5 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Text_StringBuilder__Append_1; hello:0A000015  (MethodFixupSignature)
+0x000044E8 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Text_StringBuilder__Append_6; hello:0A000016  (MethodFixupSignature)
+0x000044EB | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Text_StringBuilder__Append_18; hello:0A000019  (MethodFixupSignature)
+0x000044EE | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Reflection_MemberInfo__get_Name; hello:0A000031  (MethodFixupSignature)
+0x000044F1 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<String>__Equals; hello:0A000021  (MethodFixupSignature)
+0x000044F4 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<String>__GetHashCode; hello:0A00001D  (MethodFixupSignature)
+0x000044F7 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<S_P_CoreLib_System_Type>__GetHashCode; hello:0A00001B  (MethodFixupSignature)
+0x000044FA | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<Int32>__Equals; hello:0A000022  (MethodFixupSignature)
+0x000044FD | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<Int32>__GetHashCode; hello:0A00001F  (MethodFixupSignature)
+0x00004500 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>__Add; hello:0A000025  (MethodFixupSignature)
+0x00004503 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>__GetEnumerator; hello:0A000028  (MethodFixupSignature)
+0x00004506 | 0x000003 |      0 | .data   | MethodFixupSignature(VirtualEntry: S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>__Sort_2; hello:0A000027  (MethodFixupSignature)
+0x00004509 | 0x000003 |      0 | .data   | MethodFixupSignature(IndirectPInvokeTarget: hello_Peregrine_Hello_Native__GetTickCount; hello:06000014  (MethodFixupSignature)
+0x0000450C | 0x000002 |      0 | .data   | ReadyToRunHelper_Module  (ReadyToRunHelperSignature)
+0x0000450E | 0x000002 |      0 | .data   | ReadyToRunHelper_DelayLoad_MethodCall  (ReadyToRunHelperSignature)
+0x00004510 | 0x000002 |      0 | .data   | ReadyToRunHelper_DelayLoad_Helper  (ReadyToRunHelperSignature)
+0x00004512 | 0x000002 |      0 | .data   | ReadyToRunHelper_DelayLoad_Helper_Obj  (ReadyToRunHelperSignature)
+0x00004514 | 0x000002 |      0 | .data   | ReadyToRunHelper_DelayLoad_Helper_ObjObj  (ReadyToRunHelperSignature)
+0x00004516 | 0x000002 |      0 | .data   | ReadyToRunHelper_WriteBarrier  (ReadyToRunHelperSignature)
+0x00004518 | 0x000002 |      0 | .data   | ReadyToRunHelper_CheckedWriteBarrier  (ReadyToRunHelperSignature)
+0x0000451A | 0x000002 |      0 | .data   | ReadyToRunHelper_PInvokeBegin  (ReadyToRunHelperSignature)
+0x0000451C | 0x000002 |      0 | .data   | ReadyToRunHelper_PInvokeEnd  (ReadyToRunHelperSignature)
+0x0000451E | 0x000002 |      0 | .data   | ReadyToRunHelper_GetRuntimeTypeHandle  (ReadyToRunHelperSignature)
+0x00004520 | 0x000003 |      0 | .data   | ReadyToRunHelper_PersonalityRoutine  (ReadyToRunHelperSignature)
+0x00004523 | 0x000003 |      0 | .data   | ReadyToRunHelper_PersonalityRoutineFilterFunclet  (ReadyToRunHelperSignature)
+0x00004526 | 0x000003 |      0 | .data   | TypeFixupSignature(TypeHandle): S_P_CoreLib_System_DivideByZeroException  (TypeFixupSignature)
+0x00004529 | 0x000003 |      0 | .data   | TypeFixupSignature(TypeHandle): S_P_CoreLib_System_Text_StringBuilder  (TypeFixupSignature)
+0x0000452C | 0x000003 |      0 | .data   | TypeFixupSignature(TypeHandle): hello_Peregrine_Hello_Person  (TypeFixupSignature)
+0x0000452F | 0x000003 |      0 | .data   | TypeFixupSignature(TypeHandle): hello_Peregrine_Hello_Greeter  (TypeFixupSignature)
+0x00004532 | 0x000003 |      0 | .data   | TypeFixupSignature(TypeHandle): hello_Peregrine_Hello_Program___c  (TypeFixupSignature)
+0x00004535 | 0x000007 |      0 | .data   | TypeFixupSignature(TypeHandle): S_P_CoreLib_System_Comparison_1<hello_Peregrine_Hello_Person>  (TypeFixupSignature)
+0x0000453C | 0x000007 |      0 | .data   | TypeFixupSignature(TypeHandle): S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>  (TypeFixupSignature)
+0x00004543 | 0x000007 |      0 | .data   | TypeFixupSignature(TypeHandle): S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<hello_Peregrine_Hello_Person>  (TypeFixupSignature)
+0x0000454A | 0x000003 |      0 | .data   | TypeFixupSignature(IsInstanceOf): hello_Peregrine_Hello_Person  (TypeFixupSignature)
+0x0000454D | 0x000003 |      0 | .data   | TypeFixupSignature(StaticBaseGC): hello_Peregrine_Hello_Program___c  (TypeFixupSignature)
+0x00004550 | 0x000007 |      0 | .data   | TypeFixupSignature(TypeDictionary): S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<String>  (TypeFixupSignature)
+0x00004557 | 0x000008 |      0 | .data   | TypeFixupSignature(TypeDictionary): S_P_CoreLib_System_Collections_Generic_EqualityComparer_1<S_P_CoreLib_System_Type>  (TypeFixupSignature)
+0x0000455F | 0x000007 |      0 | .data   | TypeFixupSignature(TypeDictionary): S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<hello_Peregrine_Hello_Person>  (TypeFixupSignature)
+0x00004566 | 0x00000A |      0 | .data   | TypeFixupSignature(Check_TypeLayout): S_P_CoreLib_System_Collections_Generic_List_1_Enumerator<hello_Peregrine_Hello_Person>  (TypeFixupSignature)
+0x00004570 | 0x000002 |      0 | .data   | StringImportSignature: hello:70000001  (StringImportSignature)
+0x00004572 | 0x000002 |      0 | .data   | StringImportSignature: hello:7000000F  (StringImportSignature)
+0x00004574 | 0x000002 |      0 | .data   | StringImportSignature: hello:70000017  (StringImportSignature)
+0x00004576 | 0x000002 |      0 | .data   | StringImportSignature: hello:70000027  (StringImportSignature)
+0x00004578 | 0x000002 |      0 | .data   | StringImportSignature: hello:70000039  (StringImportSignature)
+0x0000457A | 0x000002 |      0 | .data   | StringImportSignature: hello:7000003F  (StringImportSignature)
+0x0000457C | 0x000002 |      0 | .data   | StringImportSignature: hello:70000043  (StringImportSignature)
+0x0000457E | 0x000002 |      0 | .data   | StringImportSignature: hello:7000004F  (StringImportSignature)
+0x00004580 | 0x000002 |      0 | .data   | StringImportSignature: hello:70000057  (StringImportSignature)
+0x00004582 | 0x000002 |      0 | .data   | StringImportSignature: hello:70000063  (StringImportSignature)
+0x00004584 | 0x000002 |      0 | .data   | StringImportSignature: hello:70000067  (StringImportSignature)
+0x00004586 | 0x000003 |      0 | .data   | StringImportSignature: hello:70000099  (StringImportSignature)
+0x00004589 | 0x000003 |      0 | .data   | NewObjectSignature: S_P_CoreLib_System_Text_StringBuilder  (NewObjectFixupSignature)
+0x0000458C | 0x000003 |      0 | .data   | NewObjectSignature: hello_Peregrine_Hello_Person  (NewObjectFixupSignature)
+0x0000458F | 0x000003 |      0 | .data   | NewObjectSignature: hello_Peregrine_Hello_Program___c  (NewObjectFixupSignature)
+0x00004592 | 0x000007 |      0 | .data   | NewObjectSignature: S_P_CoreLib_System_Comparison_1<hello_Peregrine_Hello_Person>  (NewObjectFixupSignature)
+0x00004599 | 0x000007 |      0 | .data   | NewObjectSignature: S_P_CoreLib_System_Collections_Generic_List_1<hello_Peregrine_Hello_Person>  (NewObjectFixupSignature)

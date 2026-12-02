@@ -1,0 +1,15 @@
+String pool of 14 unique UTF-8 non-sorted strings, 14 entries and 1 styles using 356 bytes:
+String #0 : bold and italic
+String #1 : Mercury
+String #2 : Venus
+String #3 : res/drawable/icon.xml
+String #4 : res/layout/main.xml
+String #5 : %d item
+String #6 : %d items
+String #7 : res/raw/data.txt
+String #8 : Peregrine Fixture
+String #9 : Hello %1$s, you have %2$d items
+String #10 : b
+String #11 : i
+String #12 : ünïcöde € ����
+String #13 : res/xml/config.xml

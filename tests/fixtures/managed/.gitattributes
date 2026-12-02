@@ -1,0 +1,4 @@
+# Fixtures and ground-truth dumps are compared byte for byte: no line-ending conversion for anything here.
+* binary
+*.md text eol=lf
+.gitattributes text eol=lf

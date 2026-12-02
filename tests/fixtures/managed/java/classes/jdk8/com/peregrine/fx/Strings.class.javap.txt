@@ -1,0 +1,355 @@
+Classfile /com/peregrine/fx/Strings.class
+  SHA-256 checksum 1331a4c8ba50b2f7318d994235b5c8d52b3f221167c9589a207b2ce8ed6108db
+  Compiled from "Strings.java"
+public final class com.peregrine.fx.Strings
+  minor version: 0
+  major version: 52
+  flags: (0x0031) ACC_PUBLIC, ACC_FINAL, ACC_SUPER
+  this_class: #11                         // com/peregrine/fx/Strings
+  super_class: #30                        // java/lang/Object
+  interfaces: 0, fields: 7, methods: 4, attributes: 1
+Constant pool:
+    #1 = Methodref          #30.#80       // java/lang/Object."<init>":()V
+    #2 = Class              #81           // java/lang/StringBuilder
+    #3 = Methodref          #2.#80        // java/lang/StringBuilder."<init>":()V
+    #4 = Methodref          #2.#82        // java/lang/StringBuilder.append:(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    #5 = Methodref          #2.#83        // java/lang/StringBuilder.append:(I)Ljava/lang/StringBuilder;
+    #6 = String             #84           // |
+    #7 = Methodref          #2.#85        // java/lang/StringBuilder.append:(D)Ljava/lang/StringBuilder;
+    #8 = Methodref          #2.#86        // java/lang/StringBuilder.append:(C)Ljava/lang/StringBuilder;
+    #9 = Methodref          #2.#87        // java/lang/StringBuilder.append:(Z)Ljava/lang/StringBuilder;
+   #10 = Methodref          #2.#88        // java/lang/StringBuilder.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+   #11 = Class              #89           // com/peregrine/fx/Strings
+   #12 = Long               -9000000000l
+   #14 = Methodref          #2.#90        // java/lang/StringBuilder.append:(J)Ljava/lang/StringBuilder;
+   #15 = Double             1.0E300d
+   #17 = String             #91           // \u0001tag
+   #18 = Methodref          #2.#92        // java/lang/StringBuilder.toString:()Ljava/lang/String;
+   #19 = Methodref          #93.#94       // java/lang/String.hashCode:()I
+   #20 = String             #95           // one
+   #21 = Methodref          #93.#96       // java/lang/String.equals:(Ljava/lang/Object;)Z
+   #22 = String             #97           // two
+   #23 = String             #98           // BB
+   #24 = String             #99           // Aa
+   #25 = String             #100          // 1
+   #26 = String             #101          // 2
+   #27 = String             #102          // collision
+   #28 = String             #103          // ?
+   #29 = Methodref          #93.#104      // java/lang/String.length:()I
+   #30 = Class              #105          // java/lang/Object
+   #31 = Utf8               NUL_INSIDE
+   #32 = Utf8               Ljava/lang/String;
+   #33 = Utf8               ConstantValue
+   #34 = String             #106          // nul\u0000inside
+   #35 = Utf8               UNICODE
+   #36 = String             #107          // �n�c�de �
+   #37 = Utf8               EMOJI
+   #38 = String             #108          // ? smile
+   #39 = Utf8               EMPTY
+   #40 = String             #109          //
+   #41 = Utf8               LONG_CONST
+   #42 = Utf8               J
+   #43 = Utf8               DOUBLE_CONST
+   #44 = Utf8               D
+   #45 = Utf8               CHAR_CONST
+   #46 = Utf8               C
+   #47 = Integer            9731
+   #48 = Utf8               <init>
+   #49 = Utf8               ()V
+   #50 = Utf8               Code
+   #51 = Utf8               LineNumberTable
+   #52 = Utf8               LocalVariableTable
+   #53 = Utf8               this
+   #54 = Utf8               Lcom/peregrine/fx/Strings;
+   #55 = Utf8               concat
+   #56 = Utf8               (Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+   #57 = Utf8               s
+   #58 = Utf8               i
+   #59 = Utf8               I
+   #60 = Utf8               d
+   #61 = Utf8               c
+   #62 = Utf8               b
+   #63 = Utf8               Z
+   #64 = Utf8               o
+   #65 = Utf8               Ljava/lang/Object;
+   #66 = Utf8               switchOnString
+   #67 = Utf8               (Ljava/lang/String;)Ljava/lang/String;
+   #68 = Utf8               key
+   #69 = Utf8               StackMapTable
+   #70 = Class              #110          // java/lang/String
+   #71 = Utf8               lengths
+   #72 = Utf8               ([Ljava/lang/String;)I
+   #73 = Utf8               p
+   #74 = Utf8               parts
+   #75 = Utf8               [Ljava/lang/String;
+   #76 = Utf8               n
+   #77 = Class              #75           // "[Ljava/lang/String;"
+   #78 = Utf8               SourceFile
+   #79 = Utf8               Strings.java
+   #80 = NameAndType        #48:#49       // "<init>":()V
+   #81 = Utf8               java/lang/StringBuilder
+   #82 = NameAndType        #111:#112     // append:(Ljava/lang/String;)Ljava/lang/StringBuilder;
+   #83 = NameAndType        #111:#113     // append:(I)Ljava/lang/StringBuilder;
+   #84 = Utf8               |
+   #85 = NameAndType        #111:#114     // append:(D)Ljava/lang/StringBuilder;
+   #86 = NameAndType        #111:#115     // append:(C)Ljava/lang/StringBuilder;
+   #87 = NameAndType        #111:#116     // append:(Z)Ljava/lang/StringBuilder;
+   #88 = NameAndType        #111:#117     // append:(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+   #89 = Utf8               com/peregrine/fx/Strings
+   #90 = NameAndType        #111:#118     // append:(J)Ljava/lang/StringBuilder;
+   #91 = Utf8               \u0001tag
+   #92 = NameAndType        #119:#120     // toString:()Ljava/lang/String;
+   #93 = Class              #110          // java/lang/String
+   #94 = NameAndType        #121:#122     // hashCode:()I
+   #95 = Utf8               one
+   #96 = NameAndType        #123:#124     // equals:(Ljava/lang/Object;)Z
+   #97 = Utf8               two
+   #98 = Utf8               BB
+   #99 = Utf8               Aa
+  #100 = Utf8               1
+  #101 = Utf8               2
+  #102 = Utf8               collision
+  #103 = Utf8               ?
+  #104 = NameAndType        #125:#122     // length:()I
+  #105 = Utf8               java/lang/Object
+  #106 = Utf8               nul\u0000inside
+  #107 = Utf8               �n�c�de �
+  #108 = Utf8               ? smile
+  #109 = Utf8
+  #110 = Utf8               java/lang/String
+  #111 = Utf8               append
+  #112 = Utf8               (Ljava/lang/String;)Ljava/lang/StringBuilder;
+  #113 = Utf8               (I)Ljava/lang/StringBuilder;
+  #114 = Utf8               (D)Ljava/lang/StringBuilder;
+  #115 = Utf8               (C)Ljava/lang/StringBuilder;
+  #116 = Utf8               (Z)Ljava/lang/StringBuilder;
+  #117 = Utf8               (Ljava/lang/Object;)Ljava/lang/StringBuilder;
+  #118 = Utf8               (J)Ljava/lang/StringBuilder;
+  #119 = Utf8               toString
+  #120 = Utf8               ()Ljava/lang/String;
+  #121 = Utf8               hashCode
+  #122 = Utf8               ()I
+  #123 = Utf8               equals
+  #124 = Utf8               (Ljava/lang/Object;)Z
+  #125 = Utf8               length
+{
+  public static final java.lang.String NUL_INSIDE;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String nul\u0000inside
+
+  public static final java.lang.String UNICODE;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String �n�c�de �
+
+  public static final java.lang.String EMOJI;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String ? smile
+
+  public static final java.lang.String EMPTY;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String
+
+  public static final long LONG_CONST;
+    descriptor: J
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: long -9000000000l
+
+  public static final double DOUBLE_CONST;
+    descriptor: D
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: double 1.0E300d
+
+  public static final char CHAR_CONST;
+    descriptor: C
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: int 9731
+
+  private com.peregrine.fx.Strings();
+    descriptor: ()V
+    flags: (0x0002) ACC_PRIVATE
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+      LineNumberTable:
+        line 14: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       5     0  this   Lcom/peregrine/fx/Strings;
+
+  public static java.lang.String concat(java.lang.String, int, double, char, boolean, java.lang.Object);
+    descriptor: (Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=3, locals=7, args_size=6
+         0: new           #2                  // class java/lang/StringBuilder
+         3: dup
+         4: invokespecial #3                  // Method java/lang/StringBuilder."<init>":()V
+         7: aload_0
+         8: invokevirtual #4                  // Method java/lang/StringBuilder.append:(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        11: iload_1
+        12: invokevirtual #5                  // Method java/lang/StringBuilder.append:(I)Ljava/lang/StringBuilder;
+        15: ldc           #6                  // String |
+        17: invokevirtual #4                  // Method java/lang/StringBuilder.append:(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        20: dload_2
+        21: invokevirtual #7                  // Method java/lang/StringBuilder.append:(D)Ljava/lang/StringBuilder;
+        24: iload         4
+        26: invokevirtual #8                  // Method java/lang/StringBuilder.append:(C)Ljava/lang/StringBuilder;
+        29: iload         5
+        31: invokevirtual #9                  // Method java/lang/StringBuilder.append:(Z)Ljava/lang/StringBuilder;
+        34: aload         6
+        36: invokevirtual #10                 // Method java/lang/StringBuilder.append:(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+        39: ldc2_w        #12                 // long -9000000000l
+        42: invokevirtual #14                 // Method java/lang/StringBuilder.append:(J)Ljava/lang/StringBuilder;
+        45: ldc2_w        #15                 // double 1.0E300d
+        48: invokevirtual #7                  // Method java/lang/StringBuilder.append:(D)Ljava/lang/StringBuilder;
+        51: ldc           #17                 // String \u0001tag
+        53: invokevirtual #4                  // Method java/lang/StringBuilder.append:(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        56: invokevirtual #18                 // Method java/lang/StringBuilder.toString:()Ljava/lang/String;
+        59: areturn
+      LineNumberTable:
+        line 17: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      60     0     s   Ljava/lang/String;
+            0      60     1     i   I
+            0      60     2     d   D
+            0      60     4     c   C
+            0      60     5     b   Z
+            0      60     6     o   Ljava/lang/Object;
+
+  public static java.lang.String switchOnString(java.lang.String);
+    descriptor: (Ljava/lang/String;)Ljava/lang/String;
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=2, locals=3, args_size=1
+         0: aload_0
+         1: astore_1
+         2: iconst_m1
+         3: istore_2
+         4: aload_1
+         5: invokevirtual #19                 // Method java/lang/String.hashCode:()I
+         8: lookupswitch  { // 3
+                    2112: 72
+                  110182: 44
+                  115276: 58
+                 default: 97
+            }
+        44: aload_1
+        45: ldc           #20                 // String one
+        47: invokevirtual #21                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        50: ifeq          97
+        53: iconst_0
+        54: istore_2
+        55: goto          97
+        58: aload_1
+        59: ldc           #22                 // String two
+        61: invokevirtual #21                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        64: ifeq          97
+        67: iconst_1
+        68: istore_2
+        69: goto          97
+        72: aload_1
+        73: ldc           #23                 // String BB
+        75: invokevirtual #21                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        78: ifeq          86
+        81: iconst_3
+        82: istore_2
+        83: goto          97
+        86: aload_1
+        87: ldc           #24                 // String Aa
+        89: invokevirtual #21                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        92: ifeq          97
+        95: iconst_2
+        96: istore_2
+        97: iload_2
+        98: tableswitch   { // 0 to 3
+                       0: 128
+                       1: 131
+                       2: 134
+                       3: 134
+                 default: 137
+            }
+       128: ldc           #25                 // String 1
+       130: areturn
+       131: ldc           #26                 // String 2
+       133: areturn
+       134: ldc           #27                 // String collision
+       136: areturn
+       137: ldc           #28                 // String ?
+       139: areturn
+      LineNumberTable:
+        line 21: 0
+        line 23: 128
+        line 25: 131
+        line 28: 134
+        line 30: 137
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0     140     0   key   Ljava/lang/String;
+      StackMapTable: number_of_entries = 9
+        frame_type = 253 /* append */
+          offset_delta = 44
+          locals = [ class java/lang/String, int ]
+        frame_type = 13 /* same */
+        frame_type = 13 /* same */
+        frame_type = 13 /* same */
+        frame_type = 10 /* same */
+        frame_type = 30 /* same */
+        frame_type = 2 /* same */
+        frame_type = 2 /* same */
+        frame_type = 2 /* same */
+
+  public static int lengths(java.lang.String...);
+    descriptor: ([Ljava/lang/String;)I
+    flags: (0x0089) ACC_PUBLIC, ACC_STATIC, ACC_VARARGS
+    Code:
+      stack=2, locals=6, args_size=1
+         0: iconst_0
+         1: istore_1
+         2: aload_0
+         3: astore_2
+         4: aload_2
+         5: arraylength
+         6: istore_3
+         7: iconst_0
+         8: istore        4
+        10: iload         4
+        12: iload_3
+        13: if_icmpge     36
+        16: aload_2
+        17: iload         4
+        19: aaload
+        20: astore        5
+        22: iload_1
+        23: aload         5
+        25: invokevirtual #29                 // Method java/lang/String.length:()I
+        28: iadd
+        29: istore_1
+        30: iinc          4, 1
+        33: goto          10
+        36: iload_1
+        37: ireturn
+      LineNumberTable:
+        line 35: 0
+        line 36: 2
+        line 37: 36
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+           22       8     5     p   Ljava/lang/String;
+            0      38     0 parts   [Ljava/lang/String;
+            2      36     1     n   I
+      StackMapTable: number_of_entries = 2
+        frame_type = 255 /* full_frame */
+          offset_delta = 10
+          locals = [ class "[Ljava/lang/String;", int, class "[Ljava/lang/String;", int, int ]
+          stack = []
+        frame_type = 248 /* chop */
+          offset_delta = 25
+}
+SourceFile: "Strings.java"

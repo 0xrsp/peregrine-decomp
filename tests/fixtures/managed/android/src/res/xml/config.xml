@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config xmlns:app="http://schemas.android.com/apk/res-auto">
+    <entry key="server" value="https://example.com/api" />
+    <entry key="retries" value="3" />
+    <!-- comment stripped by aapt2 -->
+    <nested><deeper text="leaf">inner text</deeper></nested>
+</config>

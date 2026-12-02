@@ -1,0 +1,82 @@
+Classfile /module-info.class
+  SHA-256 checksum f381d4ab99cf1f71cf348ec3157934933420eacec1d022cc671077f264b58b53
+  Compiled from "module-info.java"
+module com.peregrine.mod@1.2.3
+  minor version: 0
+  major version: 61
+  flags: (0x8000) ACC_MODULE
+  this_class: #2                          // module-info
+  super_class: #0
+  interfaces: 0, fields: 0, methods: 0, attributes: 5
+Constant pool:
+   #1 = Utf8               module-info
+   #2 = Class              #1             // "module-info"
+   #3 = Utf8               module-info.java
+   #4 = Utf8               com.peregrine.mod
+   #5 = Unknown            #4             // "com.peregrine.mod"
+   #6 = Utf8               1.2.3
+   #7 = Utf8               com/peregrine/mod/api/App
+   #8 = Class              #7             // com/peregrine/mod/api/App
+   #9 = Utf8               com/peregrine/mod/api
+  #10 = Unknown            #9             // com/peregrine/mod/api
+  #11 = Utf8               com/peregrine/mod/impl
+  #12 = Unknown            #11            // com/peregrine/mod/impl
+  #13 = Utf8               com/peregrine/mod/spi
+  #14 = Unknown            #13            // com/peregrine/mod/spi
+  #15 = Utf8               java.base
+  #16 = Unknown            #15            // "java.base"
+  #17 = Utf8               17.0.21.1
+  #18 = Utf8               java.logging
+  #19 = Unknown            #18            // "java.logging"
+  #20 = Utf8               java.sql
+  #21 = Unknown            #20            // "java.sql"
+  #22 = Utf8               java.compiler
+  #23 = Unknown            #22            // "java.compiler"
+  #24 = Utf8               com/peregrine/mod/spi/Plugin
+  #25 = Class              #24            // com/peregrine/mod/spi/Plugin
+  #26 = Utf8               com/peregrine/mod/impl/DefaultPlugin
+  #27 = Class              #26            // com/peregrine/mod/impl/DefaultPlugin
+  #28 = Utf8               Ljava/lang/Deprecated;
+  #29 = Utf8               since
+  #30 = Utf8               1.0
+  #31 = Utf8               SourceFile
+  #32 = Utf8               RuntimeVisibleAnnotations
+  #33 = Utf8               Module
+  #34 = Utf8               ModulePackages
+  #35 = Utf8               ModuleMainClass
+{
+}
+SourceFile: "module-info.java"
+RuntimeVisibleAnnotations:
+  0: #28(#29=s#30)
+    java.lang.Deprecated(
+      since="1.0"
+    )
+Module:
+  #5,0                                    // "com.peregrine.mod"
+  #6                                      // 1.2.3
+  4                                       // requires
+    #16,8000                                // "java.base" ACC_MANDATED
+    #17                                     // 17.0.21.1
+    #19,0                                   // "java.logging"
+    #17                                     // 17.0.21.1
+    #21,20                                  // "java.sql" ACC_TRANSITIVE
+    #17                                     // 17.0.21.1
+    #23,40                                  // "java.compiler" ACC_STATIC_PHASE
+    #17                                     // 17.0.21.1
+  2                                       // exports
+    #10,0                                   // com/peregrine/mod/api
+    #14,0                                   // com/peregrine/mod/spi to ... 1
+      #19                                     // ... to "java.logging"
+  1                                       // opens
+    #12,0                                   // com/peregrine/mod/impl
+  1                                       // uses
+    #25                                     // com/peregrine/mod/spi/Plugin
+  1                                       // provides
+    #25                                     // com/peregrine/mod/spi/Plugin with ... 1
+      #27                                     // ... with com/peregrine/mod/impl/DefaultPlugin
+ModulePackages:
+  #10                                     // com.peregrine.mod.api
+  #12                                     // com.peregrine.mod.impl
+  #14                                     // com.peregrine.mod.spi
+ModuleMainClass: #8                     // com.peregrine.mod.api.App

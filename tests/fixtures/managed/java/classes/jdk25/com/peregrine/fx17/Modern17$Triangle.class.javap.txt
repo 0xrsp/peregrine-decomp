@@ -1,0 +1,60 @@
+Classfile /com/peregrine/fx17/Modern17$Triangle.class
+  SHA-256 checksum 23ffb0069531ccef1cdfe0ecb7a796bc878321466468ce9176c72f1dcabb654b
+  Compiled from "Modern17.java"
+public final class com.peregrine.fx17.Modern17$Triangle extends com.peregrine.fx17.Modern17$Poly
+  minor version: 0
+  major version: 69
+  flags: (0x0031) ACC_PUBLIC, ACC_FINAL, ACC_SUPER
+  this_class: #13                         // com/peregrine/fx17/Modern17$Triangle
+  super_class: #8                         // com/peregrine/fx17/Modern17$Poly
+  interfaces: 0, fields: 0, methods: 1, attributes: 3
+Constant pool:
+   #1 = InterfaceMethodref #2.#3          // java/util/List.of:()Ljava/util/List;
+   #2 = Class              #4             // java/util/List
+   #3 = NameAndType        #5:#6          // of:()Ljava/util/List;
+   #4 = Utf8               java/util/List
+   #5 = Utf8               of
+   #6 = Utf8               ()Ljava/util/List;
+   #7 = Methodref          #8.#9          // com/peregrine/fx17/Modern17$Poly."<init>":(Ljava/util/List;)V
+   #8 = Class              #10            // com/peregrine/fx17/Modern17$Poly
+   #9 = NameAndType        #11:#12        // "<init>":(Ljava/util/List;)V
+  #10 = Utf8               com/peregrine/fx17/Modern17$Poly
+  #11 = Utf8               <init>
+  #12 = Utf8               (Ljava/util/List;)V
+  #13 = Class              #14            // com/peregrine/fx17/Modern17$Triangle
+  #14 = Utf8               com/peregrine/fx17/Modern17$Triangle
+  #15 = Utf8               ()V
+  #16 = Utf8               Code
+  #17 = Utf8               LineNumberTable
+  #18 = Utf8               LocalVariableTable
+  #19 = Utf8               this
+  #20 = Utf8               Lcom/peregrine/fx17/Modern17$Triangle;
+  #21 = Utf8               SourceFile
+  #22 = Utf8               Modern17.java
+  #23 = Utf8               NestHost
+  #24 = Class              #25            // com/peregrine/fx17/Modern17
+  #25 = Utf8               com/peregrine/fx17/Modern17
+  #26 = Utf8               InnerClasses
+  #27 = Utf8               Poly
+  #28 = Utf8               Triangle
+{
+  com.peregrine.fx17.Modern17$Triangle();
+    descriptor: ()V
+    flags: (0x0000)
+    Code:
+      stack=2, locals=1, args_size=1
+         0: aload_0
+         1: invokestatic  #1                  // InterfaceMethod java/util/List.of:()Ljava/util/List;
+         4: invokespecial #7                  // Method com/peregrine/fx17/Modern17$Poly."<init>":(Ljava/util/List;)V
+         7: return
+      LineNumberTable:
+        line 27: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       8     0  this   Lcom/peregrine/fx17/Modern17$Triangle;
+}
+SourceFile: "Modern17.java"
+NestHost: class com/peregrine/fx17/Modern17
+InnerClasses:
+  public static #27= #8 of #24;           // Poly=class com/peregrine/fx17/Modern17$Poly of class com/peregrine/fx17/Modern17
+  public static final #28= #13 of #24;    // Triangle=class com/peregrine/fx17/Modern17$Triangle of class com/peregrine/fx17/Modern17

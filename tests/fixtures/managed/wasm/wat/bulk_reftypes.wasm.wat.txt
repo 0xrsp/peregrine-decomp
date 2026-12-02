@@ -1,0 +1,74 @@
+(module $bulk_ref
+  (type $v (func))
+  (type (;1;) (func (param i32 i32)))
+  (type (;2;) (func (param externref) (result i32)))
+  (import "env" "host_table" (table $ext 1 externref))
+  (func $f1 (type $v))
+  (func $f2 (type $v))
+  (func $f3 (type $v))
+  (func $bulk (type 1) (param $dst i32) (param $n i32)
+    local.get $dst
+    i32.const 0
+    local.get $n
+    memory.init $passive
+    data.drop $passive
+    local.get $dst
+    i32.const 64
+    local.get $n
+    memory.copy
+    local.get $dst
+    i32.const 170
+    local.get $n
+    memory.fill
+    i32.const 1
+    i32.const 0
+    i32.const 2
+    table.init $funcs $pelem
+    elem.drop $pelem
+    i32.const 2
+    i32.const 0
+    i32.const 1
+    table.copy $funcs $funcs)
+  (func $refs (type 2) (param $e externref) (result i32)
+    (local $f funcref)
+    ref.func $f3
+    local.set $f
+    local.get $f
+    ref.is_null
+    drop
+    ref.null extern
+    ref.is_null
+    drop
+    i32.const 0
+    local.get $e
+    table.set $refs
+    i32.const 1
+    table.get $refs
+    drop
+    local.get $e
+    i32.const 3
+    table.grow $refs
+    drop
+    i32.const 0
+    local.get $e
+    i32.const 2
+    table.fill $refs
+    i32.const 0
+    table.get $ext
+    drop
+    local.get $e
+    ref.null extern
+    i32.const 1
+    select (result externref)
+    drop
+    table.size $funcs)
+  (table $funcs 4 funcref)
+  (table $refs 2 10 externref)
+  (memory $mem 1)
+  (elem $pelem func $f1 $f2)
+  (elem $delem declare func $f3)
+  (elem $exprs funcref (ref.func $f1) (ref.null func))
+  (elem (;3;) (table $funcs) (i32.const 0) func $f1)
+  (data $passive "passive data segment")
+  (data $active (i32.const 64) "active")
+  (@custom "name" "\00\09\08bulk_ref\01\19\05\00\02f1\01\02f2\02\02f3\03\04bulk\04\04refs\02\19\05\00\00\01\00\02\00\03\02\00\03dst\01\01n\04\02\00\01e\01\01f\04\04\01\00\01v\05\13\03\00\03ext\01\05funcs\02\04refs\06\06\01\00\03mem\08\16\03\00\05pelem\01\05delem\02\05exprs\09\12\02\00\07passive\01\06active"))

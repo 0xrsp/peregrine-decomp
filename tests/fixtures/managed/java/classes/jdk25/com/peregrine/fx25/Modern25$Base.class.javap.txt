@@ -1,0 +1,63 @@
+Classfile /com/peregrine/fx25/Modern25$Base.class
+  SHA-256 checksum c1223082b1641a87271fa28953b787ea07d3ce6aed100357cc4b6634c5a0ff73
+  Compiled from "Modern25.java"
+class com.peregrine.fx25.Modern25$Base
+  minor version: 0
+  major version: 69
+  flags: (0x0020) ACC_SUPER
+  this_class: #8                          // com/peregrine/fx25/Modern25$Base
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 1, methods: 1, attributes: 3
+Constant pool:
+   #1 = Methodref          #2.#3          // java/lang/Object."<init>":()V
+   #2 = Class              #4             // java/lang/Object
+   #3 = NameAndType        #5:#6          // "<init>":()V
+   #4 = Utf8               java/lang/Object
+   #5 = Utf8               <init>
+   #6 = Utf8               ()V
+   #7 = Fieldref           #8.#9          // com/peregrine/fx25/Modern25$Base.size:I
+   #8 = Class              #10            // com/peregrine/fx25/Modern25$Base
+   #9 = NameAndType        #11:#12        // size:I
+  #10 = Utf8               com/peregrine/fx25/Modern25$Base
+  #11 = Utf8               size
+  #12 = Utf8               I
+  #13 = Utf8               (I)V
+  #14 = Utf8               Code
+  #15 = Utf8               LineNumberTable
+  #16 = Utf8               LocalVariableTable
+  #17 = Utf8               this
+  #18 = Utf8               Lcom/peregrine/fx25/Modern25$Base;
+  #19 = Utf8               SourceFile
+  #20 = Utf8               Modern25.java
+  #21 = Utf8               NestHost
+  #22 = Class              #23            // com/peregrine/fx25/Modern25
+  #23 = Utf8               com/peregrine/fx25/Modern25
+  #24 = Utf8               InnerClasses
+  #25 = Utf8               Base
+{
+  final int size;
+    descriptor: I
+    flags: (0x0010) ACC_FINAL
+
+  com.peregrine.fx25.Modern25$Base(int);
+    descriptor: (I)V
+    flags: (0x0000)
+    Code:
+      stack=2, locals=2, args_size=2
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: aload_0
+         5: iload_1
+         6: putfield      #7                  // Field size:I
+         9: return
+      LineNumberTable:
+        line 11: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      10     0  this   Lcom/peregrine/fx25/Modern25$Base;
+            0      10     1  size   I
+}
+SourceFile: "Modern25.java"
+NestHost: class com/peregrine/fx25/Modern25
+InnerClasses:
+  static #25= #8 of #22;                  // Base=class com/peregrine/fx25/Modern25$Base of class com/peregrine/fx25/Modern25

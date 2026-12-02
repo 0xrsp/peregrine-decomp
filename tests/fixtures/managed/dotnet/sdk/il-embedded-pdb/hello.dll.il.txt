@@ -1,0 +1,833 @@
+// IL code: hello
+.class private auto ansi '<Module>'
+{
+} // end of class <Module>
+
+.class interface public auto ansi abstract beforefieldinit Peregrine.Hello.IGreeter
+{
+	// Methods
+	.method public hidebysig newslot abstract virtual 
+		instance string Greet (
+			string name
+		) cil managed 
+	{
+	} // end of method IGreeter::Greet
+
+} // end of class Peregrine.Hello.IGreeter
+
+.class public auto ansi sealed beforefieldinit Peregrine.Hello.Person
+	extends [System.Runtime]System.Object
+	implements class [System.Runtime]System.IEquatable`1<class Peregrine.Hello.Person>
+{
+	// Fields
+	.field private initonly string '<Name>k__BackingField'
+	.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+		01 00 00 00
+	)
+	.field private initonly int32 '<Age>k__BackingField'
+	.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+		01 00 00 00
+	)
+
+	// Methods
+	.method public hidebysig specialname rtspecialname 
+		instance void .ctor (
+			string Name,
+			int32 Age
+		) cil managed 
+	{
+		// Method begins at RVA 0x2048
+		// Header size: 1
+		// Code size: 21 (0x15)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: stfld string Peregrine.Hello.Person::'<Name>k__BackingField'
+		IL_0007: ldarg.0
+		IL_0008: ldarg.2
+		IL_0009: stfld int32 Peregrine.Hello.Person::'<Age>k__BackingField'
+		IL_000e: ldarg.0
+		IL_000f: call instance void [System.Runtime]System.Object::.ctor()
+		IL_0014: ret
+	} // end of method Person::.ctor
+
+	.method private hidebysig specialname 
+		instance class [System.Runtime]System.Type get_EqualityContract () cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor(uint8) = (
+			01 00 01 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x205e
+		// Header size: 1
+		// Code size: 11 (0xb)
+		.maxstack 8
+
+		IL_0000: ldtoken Peregrine.Hello.Person
+		IL_0005: call class [System.Runtime]System.Type [System.Runtime]System.Type::GetTypeFromHandle(valuetype [System.Runtime]System.RuntimeTypeHandle)
+		IL_000a: ret
+	} // end of method Person::get_EqualityContract
+
+	.method public hidebysig specialname 
+		instance string get_Name () cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x206a
+		// Header size: 1
+		// Code size: 7 (0x7)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldfld string Peregrine.Hello.Person::'<Name>k__BackingField'
+		IL_0006: ret
+	} // end of method Person::get_Name
+
+	.method public hidebysig specialname 
+		instance void modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit) set_Name (
+			string 'value'
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x2072
+		// Header size: 1
+		// Code size: 8 (0x8)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: stfld string Peregrine.Hello.Person::'<Name>k__BackingField'
+		IL_0007: ret
+	} // end of method Person::set_Name
+
+	.method public hidebysig specialname 
+		instance int32 get_Age () cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x207b
+		// Header size: 1
+		// Code size: 7 (0x7)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldfld int32 Peregrine.Hello.Person::'<Age>k__BackingField'
+		IL_0006: ret
+	} // end of method Person::get_Age
+
+	.method public hidebysig specialname 
+		instance void modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit) set_Age (
+			int32 'value'
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x2083
+		// Header size: 1
+		// Code size: 8 (0x8)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: stfld int32 Peregrine.Hello.Person::'<Age>k__BackingField'
+		IL_0007: ret
+	} // end of method Person::set_Age
+
+	.method public hidebysig virtual 
+		instance string ToString () cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor(uint8) = (
+			01 00 01 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x208c
+		// Header size: 12
+		// Code size: 64 (0x40)
+		.maxstack 2
+		.locals init (
+			[0] class [System.Runtime]System.Text.StringBuilder
+		)
+
+		IL_0000: newobj instance void [System.Runtime]System.Text.StringBuilder::.ctor()
+		IL_0005: stloc.0
+		IL_0006: ldloc.0
+		IL_0007: ldstr "Person"
+		IL_000c: callvirt instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(string)
+		IL_0011: pop
+		IL_0012: ldloc.0
+		IL_0013: ldstr " { "
+		IL_0018: callvirt instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(string)
+		IL_001d: pop
+		IL_001e: ldarg.0
+		IL_001f: ldloc.0
+		IL_0020: call instance bool Peregrine.Hello.Person::PrintMembers(class [System.Runtime]System.Text.StringBuilder)
+		IL_0025: brfalse.s IL_0030
+
+		IL_0027: ldloc.0
+		IL_0028: ldc.i4.s 32
+		IL_002a: callvirt instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(char)
+		IL_002f: pop
+
+		IL_0030: ldloc.0
+		IL_0031: ldc.i4.s 125
+		IL_0033: callvirt instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(char)
+		IL_0038: pop
+		IL_0039: ldloc.0
+		IL_003a: callvirt instance string [System.Runtime]System.Object::ToString()
+		IL_003f: ret
+	} // end of method Person::ToString
+
+	.method private hidebysig 
+		instance bool PrintMembers (
+			class [System.Runtime]System.Text.StringBuilder builder
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor(uint8) = (
+			01 00 01 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x20d8
+		// Header size: 12
+		// Code size: 71 (0x47)
+		.maxstack 2
+		.locals init (
+			[0] int32
+		)
+
+		IL_0000: call void [System.Runtime]System.Runtime.CompilerServices.RuntimeHelpers::EnsureSufficientExecutionStack()
+		IL_0005: ldarg.1
+		IL_0006: ldstr "Name = "
+		IL_000b: callvirt instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(string)
+		IL_0010: pop
+		IL_0011: ldarg.1
+		IL_0012: ldarg.0
+		IL_0013: call instance string Peregrine.Hello.Person::get_Name()
+		IL_0018: callvirt instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(object)
+		IL_001d: pop
+		IL_001e: ldarg.1
+		IL_001f: ldstr ", Age = "
+		IL_0024: callvirt instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(string)
+		IL_0029: pop
+		IL_002a: ldarg.1
+		IL_002b: ldarg.0
+		IL_002c: call instance int32 Peregrine.Hello.Person::get_Age()
+		IL_0031: stloc.0
+		IL_0032: ldloca.s 0
+		IL_0034: constrained. [System.Runtime]System.Int32
+		IL_003a: callvirt instance string [System.Runtime]System.Object::ToString()
+		IL_003f: callvirt instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(string)
+		IL_0044: pop
+		IL_0045: ldc.i4.1
+		IL_0046: ret
+	} // end of method Person::PrintMembers
+
+	.method public hidebysig specialname static 
+		bool op_Inequality (
+			class Peregrine.Hello.Person left,
+			class Peregrine.Hello.Person right
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor(uint8) = (
+			01 00 02 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x212b
+		// Header size: 1
+		// Code size: 11 (0xb)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: call bool Peregrine.Hello.Person::op_Equality(class Peregrine.Hello.Person, class Peregrine.Hello.Person)
+		IL_0007: ldc.i4.0
+		IL_0008: ceq
+		IL_000a: ret
+	} // end of method Person::op_Inequality
+
+	.method public hidebysig specialname static 
+		bool op_Equality (
+			class Peregrine.Hello.Person left,
+			class Peregrine.Hello.Person right
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor(uint8) = (
+			01 00 02 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x2137
+		// Header size: 1
+		// Code size: 19 (0x13)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: beq.s IL_0011
+
+		IL_0004: ldarg.0
+		IL_0005: brfalse.s IL_000f
+
+		IL_0007: ldarg.0
+		IL_0008: ldarg.1
+		IL_0009: callvirt instance bool Peregrine.Hello.Person::Equals(class Peregrine.Hello.Person)
+		IL_000e: ret
+
+		IL_000f: ldc.i4.0
+		IL_0010: ret
+
+		IL_0011: ldc.i4.1
+		IL_0012: ret
+	} // end of method Person::op_Equality
+
+	.method public hidebysig virtual 
+		instance int32 GetHashCode () cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x214b
+		// Header size: 1
+		// Code size: 63 (0x3f)
+		.maxstack 8
+
+		IL_0000: call class [System.Collections]System.Collections.Generic.EqualityComparer`1<!0> class [System.Collections]System.Collections.Generic.EqualityComparer`1<class [System.Runtime]System.Type>::get_Default()
+		IL_0005: ldarg.0
+		IL_0006: call instance class [System.Runtime]System.Type Peregrine.Hello.Person::get_EqualityContract()
+		IL_000b: callvirt instance int32 class [System.Collections]System.Collections.Generic.EqualityComparer`1<class [System.Runtime]System.Type>::GetHashCode(!0)
+		IL_0010: ldc.i4 -1521134295 // 0xa5555529
+		IL_0015: mul
+		IL_0016: call class [System.Collections]System.Collections.Generic.EqualityComparer`1<!0> class [System.Collections]System.Collections.Generic.EqualityComparer`1<string>::get_Default()
+		IL_001b: ldarg.0
+		IL_001c: ldfld string Peregrine.Hello.Person::'<Name>k__BackingField'
+		IL_0021: callvirt instance int32 class [System.Collections]System.Collections.Generic.EqualityComparer`1<string>::GetHashCode(!0)
+		IL_0026: add
+		IL_0027: ldc.i4 -1521134295 // 0xa5555529
+		IL_002c: mul
+		IL_002d: call class [System.Collections]System.Collections.Generic.EqualityComparer`1<!0> class [System.Collections]System.Collections.Generic.EqualityComparer`1<int32>::get_Default()
+		IL_0032: ldarg.0
+		IL_0033: ldfld int32 Peregrine.Hello.Person::'<Age>k__BackingField'
+		IL_0038: callvirt instance int32 class [System.Collections]System.Collections.Generic.EqualityComparer`1<int32>::GetHashCode(!0)
+		IL_003d: add
+		IL_003e: ret
+	} // end of method Person::GetHashCode
+
+	.method public hidebysig virtual 
+		instance bool Equals (
+			object obj
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor(uint8) = (
+			01 00 02 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x218b
+		// Header size: 1
+		// Code size: 13 (0xd)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: isinst Peregrine.Hello.Person
+		IL_0007: call instance bool Peregrine.Hello.Person::Equals(class Peregrine.Hello.Person)
+		IL_000c: ret
+	} // end of method Person::Equals
+
+	.method public final hidebysig newslot virtual 
+		instance bool Equals (
+			class Peregrine.Hello.Person other
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor(uint8) = (
+			01 00 02 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x219c
+		// Header size: 12
+		// Code size: 77 (0x4d)
+		.maxstack 3
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: beq.s IL_004b
+
+		IL_0004: ldarg.1
+		IL_0005: brfalse.s IL_0049
+
+		IL_0007: ldarg.0
+		IL_0008: call instance class [System.Runtime]System.Type Peregrine.Hello.Person::get_EqualityContract()
+		IL_000d: ldarg.1
+		IL_000e: callvirt instance class [System.Runtime]System.Type Peregrine.Hello.Person::get_EqualityContract()
+		IL_0013: call bool [System.Runtime]System.Type::op_Equality(class [System.Runtime]System.Type, class [System.Runtime]System.Type)
+		IL_0018: brfalse.s IL_0049
+
+		IL_001a: call class [System.Collections]System.Collections.Generic.EqualityComparer`1<!0> class [System.Collections]System.Collections.Generic.EqualityComparer`1<string>::get_Default()
+		IL_001f: ldarg.0
+		IL_0020: ldfld string Peregrine.Hello.Person::'<Name>k__BackingField'
+		IL_0025: ldarg.1
+		IL_0026: ldfld string Peregrine.Hello.Person::'<Name>k__BackingField'
+		IL_002b: callvirt instance bool class [System.Collections]System.Collections.Generic.EqualityComparer`1<string>::Equals(!0, !0)
+		IL_0030: brfalse.s IL_0049
+
+		IL_0032: call class [System.Collections]System.Collections.Generic.EqualityComparer`1<!0> class [System.Collections]System.Collections.Generic.EqualityComparer`1<int32>::get_Default()
+		IL_0037: ldarg.0
+		IL_0038: ldfld int32 Peregrine.Hello.Person::'<Age>k__BackingField'
+		IL_003d: ldarg.1
+		IL_003e: ldfld int32 Peregrine.Hello.Person::'<Age>k__BackingField'
+		IL_0043: callvirt instance bool class [System.Collections]System.Collections.Generic.EqualityComparer`1<int32>::Equals(!0, !0)
+		IL_0048: ret
+
+		IL_0049: ldc.i4.0
+		IL_004a: ret
+
+		IL_004b: ldc.i4.1
+		IL_004c: ret
+	} // end of method Person::Equals
+
+	.method public hidebysig 
+		instance class Peregrine.Hello.Person '<Clone>$' () cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor(uint8) = (
+			01 00 01 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x21f5
+		// Header size: 1
+		// Code size: 7 (0x7)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: newobj instance void Peregrine.Hello.Person::.ctor(class Peregrine.Hello.Person)
+		IL_0006: ret
+	} // end of method Person::'<Clone>$'
+
+	.method private hidebysig specialname rtspecialname 
+		instance void .ctor (
+			class Peregrine.Hello.Person original
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		.param [1]
+			.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8) = (
+				01 00 01 00 00
+			)
+		// Method begins at RVA 0x21fd
+		// Header size: 1
+		// Code size: 31 (0x1f)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: call instance void [System.Runtime]System.Object::.ctor()
+		IL_0006: ldarg.0
+		IL_0007: ldarg.1
+		IL_0008: ldfld string Peregrine.Hello.Person::'<Name>k__BackingField'
+		IL_000d: stfld string Peregrine.Hello.Person::'<Name>k__BackingField'
+		IL_0012: ldarg.0
+		IL_0013: ldarg.1
+		IL_0014: ldfld int32 Peregrine.Hello.Person::'<Age>k__BackingField'
+		IL_0019: stfld int32 Peregrine.Hello.Person::'<Age>k__BackingField'
+		IL_001e: ret
+	} // end of method Person::.ctor
+
+	.method public hidebysig 
+		instance void Deconstruct (
+			[out] string& Name,
+			[out] int32& Age
+		) cil managed 
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x221d
+		// Header size: 1
+		// Code size: 17 (0x11)
+		.maxstack 8
+
+		IL_0000: ldarg.1
+		IL_0001: ldarg.0
+		IL_0002: call instance string Peregrine.Hello.Person::get_Name()
+		IL_0007: stind.ref
+		IL_0008: ldarg.2
+		IL_0009: ldarg.0
+		IL_000a: call instance int32 Peregrine.Hello.Person::get_Age()
+		IL_000f: stind.i4
+		IL_0010: ret
+	} // end of method Person::Deconstruct
+
+	// Properties
+	.property instance class [System.Runtime]System.Type EqualityContract()
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8) = (
+			01 00 01 00 00
+		)
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		.get instance class [System.Runtime]System.Type Peregrine.Hello.Person::get_EqualityContract()
+	}
+	.property instance string Name()
+	{
+		.get instance string Peregrine.Hello.Person::get_Name()
+		.set instance void modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit) Peregrine.Hello.Person::set_Name(string)
+	}
+	.property instance int32 Age()
+	{
+		.get instance int32 Peregrine.Hello.Person::get_Age()
+		.set instance void modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit) Peregrine.Hello.Person::set_Age(int32)
+	}
+
+} // end of class Peregrine.Hello.Person
+
+.class public auto ansi sealed beforefieldinit Peregrine.Hello.Greeter
+	extends [System.Runtime]System.Object
+	implements Peregrine.Hello.IGreeter
+{
+	// Fields
+	.field private initonly string _prefix
+
+	// Methods
+	.method public hidebysig specialname rtspecialname 
+		instance void .ctor (
+			string prefix
+		) cil managed 
+	{
+		// Method begins at RVA 0x222f
+		// Header size: 1
+		// Code size: 14 (0xe)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: call instance void [System.Runtime]System.Object::.ctor()
+		IL_0006: ldarg.0
+		IL_0007: ldarg.1
+		IL_0008: stfld string Peregrine.Hello.Greeter::_prefix
+		IL_000d: ret
+	} // end of method Greeter::.ctor
+
+	.method public final hidebysig newslot virtual 
+		instance string Greet (
+			string name
+		) cil managed 
+	{
+		// Method begins at RVA 0x223e
+		// Header size: 1
+		// Code size: 23 (0x17)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldfld string Peregrine.Hello.Greeter::_prefix
+		IL_0006: ldstr ", "
+		IL_000b: ldarg.1
+		IL_000c: ldstr "!"
+		IL_0011: call string [System.Runtime]System.String::Concat(string, string, string, string)
+		IL_0016: ret
+	} // end of method Greeter::Greet
+
+} // end of class Peregrine.Hello.Greeter
+
+.class public auto ansi abstract sealed beforefieldinit Peregrine.Hello.Native
+	extends [System.Runtime]System.Object
+{
+	// Methods
+	.method public hidebysig static pinvokeimpl("kernel32.dll" nomangle winapi) 
+		uint32 GetTickCount () cil managed preservesig 
+	{
+		.custom instance void [System.Runtime.InteropServices]System.Runtime.InteropServices.LibraryImportAttribute::.ctor(string) = (
+			01 00 0c 6b 65 72 6e 65 6c 33 32 2e 64 6c 6c 00 00
+		)
+	} // end of method Native::GetTickCount
+
+} // end of class Peregrine.Hello.Native
+
+.class public auto ansi abstract sealed beforefieldinit Peregrine.Hello.Program
+	extends [System.Runtime]System.Object
+{
+	// Nested Types
+	.class nested private auto ansi sealed serializable beforefieldinit '<>c'
+		extends [System.Runtime]System.Object
+	{
+		.custom instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Fields
+		.field public static initonly class Peregrine.Hello.Program/'<>c' '<>9'
+		.field public static class [System.Runtime]System.Comparison`1<class Peregrine.Hello.Person> '<>9__1_0'
+
+		// Methods
+		.method private hidebysig specialname rtspecialname static 
+			void .cctor () cil managed 
+		{
+			// Method begins at RVA 0x23be
+			// Header size: 1
+			// Code size: 11 (0xb)
+			.maxstack 8
+
+			IL_0000: newobj instance void Peregrine.Hello.Program/'<>c'::.ctor()
+			IL_0005: stsfld class Peregrine.Hello.Program/'<>c' Peregrine.Hello.Program/'<>c'::'<>9'
+			IL_000a: ret
+		} // end of method '<>c'::.cctor
+
+		.method public hidebysig specialname rtspecialname 
+			instance void .ctor () cil managed 
+		{
+			// Method begins at RVA 0x23ca
+			// Header size: 1
+			// Code size: 7 (0x7)
+			.maxstack 8
+
+			IL_0000: ldarg.0
+			IL_0001: call instance void [System.Runtime]System.Object::.ctor()
+			IL_0006: ret
+		} // end of method '<>c'::.ctor
+
+		.method assembly hidebysig 
+			instance int32 '<Main>b__1_0' (
+				class Peregrine.Hello.Person a,
+				class Peregrine.Hello.Person b
+			) cil managed 
+		{
+			// Method begins at RVA 0x23d4
+			// Header size: 12
+			// Code size: 21 (0x15)
+			.maxstack 2
+			.locals init (
+				[0] int32
+			)
+
+			IL_0000: ldarg.1
+			IL_0001: callvirt instance int32 Peregrine.Hello.Person::get_Age()
+			IL_0006: stloc.0
+			IL_0007: ldloca.s 0
+			IL_0009: ldarg.2
+			IL_000a: callvirt instance int32 Peregrine.Hello.Person::get_Age()
+			IL_000f: call instance int32 [System.Runtime]System.Int32::CompareTo(int32)
+			IL_0014: ret
+		} // end of method '<>c'::'<Main>b__1_0'
+
+	} // end of class <>c
+
+
+	// Fields
+	.field public static literal string Banner = "peregrine hello fixture"
+
+	// Methods
+	.method public hidebysig static 
+		int32 Main (
+			string[] args
+		) cil managed 
+	{
+		// Method begins at RVA 0x2258
+		// Header size: 12
+		// Code size: 276 (0x114)
+		.maxstack 5
+		.entrypoint
+		.locals init (
+			[0] class Peregrine.Hello.IGreeter,
+			[1] valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person>,
+			[2] class Peregrine.Hello.Person,
+			[3] int64,
+			[4] bool,
+			[5] int32,
+			[6] class [System.Runtime]System.DivideByZeroException
+		)
+
+		IL_0000: ldstr "Hello"
+		IL_0005: newobj instance void Peregrine.Hello.Greeter::.ctor(string)
+		IL_000a: stloc.0
+		IL_000b: newobj instance void class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person>::.ctor()
+		IL_0010: dup
+		IL_0011: ldstr "Ada"
+		IL_0016: ldc.i4.s 36
+		IL_0018: newobj instance void Peregrine.Hello.Person::.ctor(string, int32)
+		IL_001d: callvirt instance void class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person>::Add(!0)
+		IL_0022: dup
+		IL_0023: ldstr "Linus"
+		IL_0028: ldc.i4.s 28
+		IL_002a: newobj instance void Peregrine.Hello.Person::.ctor(string, int32)
+		IL_002f: callvirt instance void class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person>::Add(!0)
+		IL_0034: dup
+		IL_0035: ldsfld class [System.Runtime]System.Comparison`1<class Peregrine.Hello.Person> Peregrine.Hello.Program/'<>c'::'<>9__1_0'
+		IL_003a: dup
+		IL_003b: brtrue.s IL_0054
+
+		IL_003d: pop
+		IL_003e: ldsfld class Peregrine.Hello.Program/'<>c' Peregrine.Hello.Program/'<>c'::'<>9'
+		IL_0043: ldftn instance int32 Peregrine.Hello.Program/'<>c'::'<Main>b__1_0'(class Peregrine.Hello.Person, class Peregrine.Hello.Person)
+		IL_0049: newobj instance void class [System.Runtime]System.Comparison`1<class Peregrine.Hello.Person>::.ctor(object, native int)
+		IL_004e: dup
+		IL_004f: stsfld class [System.Runtime]System.Comparison`1<class Peregrine.Hello.Person> Peregrine.Hello.Program/'<>c'::'<>9__1_0'
+
+		IL_0054: callvirt instance void class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person>::Sort(class [System.Runtime]System.Comparison`1<!0>)
+		IL_0059: callvirt instance valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<!0> class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person>::GetEnumerator()
+		IL_005e: stloc.1
+		.try
+		{
+			IL_005f: br.s IL_0091
+			// loop start (head: IL_0091)
+				IL_0061: ldloca.s 1
+				IL_0063: call instance !0 valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person>::get_Current()
+				IL_0068: stloc.2
+				IL_0069: ldloc.0
+				IL_006a: ldloc.2
+				IL_006b: callvirt instance string Peregrine.Hello.Person::get_Name()
+				IL_0070: callvirt instance string Peregrine.Hello.IGreeter::Greet(string)
+				IL_0075: ldstr " "
+				IL_007a: ldloc.2
+				IL_007b: dup
+				IL_007c: brtrue.s IL_0082
+
+				IL_007e: pop
+				IL_007f: ldnull
+				IL_0080: br.s IL_0087
+
+				IL_0082: callvirt instance string [System.Runtime]System.Object::ToString()
+
+				IL_0087: call string [System.Runtime]System.String::Concat(string, string, string)
+				IL_008c: call void [System.Console]System.Console::WriteLine(string)
+
+				IL_0091: ldloca.s 1
+				IL_0093: call instance bool valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person>::MoveNext()
+				IL_0098: brtrue.s IL_0061
+			// end loop
+
+			IL_009a: leave.s IL_00aa
+		} // end .try
+		finally
+		{
+			IL_009c: ldloca.s 1
+			IL_009e: constrained. valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person>
+			IL_00a4: callvirt instance void [System.Runtime]System.IDisposable::Dispose()
+			IL_00a9: endfinally
+		} // end handler
+
+		IL_00aa: ldstr "peregrine hello fixture "
+		IL_00af: ldarg.0
+		IL_00b0: ldlen
+		IL_00b1: conv.i4
+		IL_00b2: ldc.i4.3
+		IL_00b3: add
+		IL_00b4: call int64 Peregrine.Hello.Program::Sum(int32)
+		IL_00b9: stloc.3
+		IL_00ba: ldloca.s 3
+		IL_00bc: call instance string [System.Runtime]System.Int64::ToString()
+		IL_00c1: ldstr " "
+		IL_00c6: call uint32 Peregrine.Hello.Native::GetTickCount()
+		IL_00cb: ldc.i4.0
+		IL_00cc: cgt.un
+		IL_00ce: stloc.s 4
+		IL_00d0: ldloca.s 4
+		IL_00d2: call instance string [System.Runtime]System.Boolean::ToString()
+		IL_00d7: call string [System.Runtime]System.String::Concat(string, string, string, string)
+		IL_00dc: call void [System.Console]System.Console::WriteLine(string)
+		.try
+		{
+			IL_00e1: ldc.i4.s 10
+			IL_00e3: ldarg.0
+			IL_00e4: ldlen
+			IL_00e5: conv.i4
+			IL_00e6: call int32 Peregrine.Hello.Program::Divide(int32, int32)
+			IL_00eb: stloc.s 5
+			IL_00ed: leave.s IL_0111
+		} // end .try
+		catch [System.Runtime]System.DivideByZeroException
+		{
+			IL_00ef: stloc.s 6
+			IL_00f1: ldstr "caught "
+			IL_00f6: ldloc.s 6
+			IL_00f8: callvirt instance class [System.Runtime]System.Type [System.Runtime]System.Exception::GetType()
+			IL_00fd: callvirt instance string [System.Runtime]System.Reflection.MemberInfo::get_Name()
+			IL_0102: call string [System.Runtime]System.String::Concat(string, string)
+			IL_0107: call void [System.Console]System.Console::WriteLine(string)
+			IL_010c: ldc.i4.0
+			IL_010d: stloc.s 5
+			IL_010f: leave.s IL_0111
+		} // end handler
+
+		IL_0111: ldloc.s 5
+		IL_0113: ret
+	} // end of method Program::Main
+
+	.method public hidebysig static 
+		int64 Sum (
+			int32 n
+		) cil managed 
+	{
+		// Method begins at RVA 0x2394
+		// Header size: 12
+		// Code size: 25 (0x19)
+		.maxstack 3
+		.locals init (
+			[0] int64,
+			[1] int32
+		)
+
+		IL_0000: ldc.i4.0
+		IL_0001: conv.i8
+		IL_0002: stloc.0
+		IL_0003: ldc.i4.0
+		IL_0004: stloc.1
+		IL_0005: br.s IL_0013
+		// loop start (head: IL_0013)
+			IL_0007: ldloc.0
+			IL_0008: ldloc.1
+			IL_0009: conv.i8
+			IL_000a: ldloc.1
+			IL_000b: conv.i8
+			IL_000c: mul
+			IL_000d: add
+			IL_000e: stloc.0
+			IL_000f: ldloc.1
+			IL_0010: ldc.i4.1
+			IL_0011: add
+			IL_0012: stloc.1
+
+			IL_0013: ldloc.1
+			IL_0014: ldarg.0
+			IL_0015: blt.s IL_0007
+		// end loop
+
+		IL_0017: ldloc.0
+		IL_0018: ret
+	} // end of method Program::Sum
+
+	.method public hidebysig static 
+		int32 Divide (
+			int32 a,
+			int32 b
+		) cil managed 
+	{
+		// Method begins at RVA 0x23b9
+		// Header size: 1
+		// Code size: 4 (0x4)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: div
+		IL_0003: ret
+	} // end of method Program::Divide
+
+} // end of class Peregrine.Hello.Program
+

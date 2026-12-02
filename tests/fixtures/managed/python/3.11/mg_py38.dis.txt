@@ -1,0 +1,408 @@
+# Python 3.11.18, magic a70d0d0a, marshal version 4, 8 code objects
+
+## code mg_py38
+name: <module>
+qualname: <module>
+filename: mg_py38.py
+firstlineno: 1
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 3
+flags: 0x00000000 0x0
+consts: 12
+  0: 'Peregrine pyc fixture: Python 3.8+ syntax (walrus, positional-only parameters, f-string =).'
+  1: 0
+  2: None
+  3: <code walrus line 5>
+  4: 4
+  5: 6
+  6: ('f',)
+  7: <code posonly line 14>
+  8: <code finally_continue line 18>
+  9: <code unparenthesized line 28>
+  10: <code dict_order line 32>
+  11: (4,)
+names: 7 __doc__ re walrus posonly finally_continue unparenthesized dict_order
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 56 bytes 970064005a00640164026c015a01640384005a02640b640564069c01640784035a03640884005a04640984005a05640a84005a0664025300
+exceptiontable: 
+linetable: f003010101d80061d00061d80009800980098009f00606011bf00006011bf00006011bf012010121a051f000010121f000010121f000010121f000010121f000010121f00807010ff00007010ff00007010ff014010114f000010114f000010114f00801014001f00001014001f00001014001f00001014001f00001014001
+dis:
+  0           0 RESUME                   0
+
+  1           2 LOAD_CONST               0 ('Peregrine pyc fixture: Python 3.8+ syntax (walrus, positional-only parameters, f-string =).')
+              4 STORE_NAME               0 (__doc__)
+
+  2           6 LOAD_CONST               1 (0)
+              8 LOAD_CONST               2 (None)
+             10 IMPORT_NAME              1 (re)
+             12 STORE_NAME               1 (re)
+
+  5          14 LOAD_CONST               3 (<code object walrus at 0x0, file "mg_py38.py", line 5>)
+             16 MAKE_FUNCTION            0
+             18 STORE_NAME               2 (walrus)
+
+ 14          20 LOAD_CONST              11 ((4,))
+             22 LOAD_CONST               5 (6)
+             24 LOAD_CONST               6 (('f',))
+             26 BUILD_CONST_KEY_MAP      1
+             28 LOAD_CONST               7 (<code object posonly at 0x0, file "mg_py38.py", line 14>)
+             30 MAKE_FUNCTION            3 (defaults, kwdefaults)
+             32 STORE_NAME               3 (posonly)
+
+ 18          34 LOAD_CONST               8 (<code object finally_continue at 0x0, file "mg_py38.py", line 18>)
+             36 MAKE_FUNCTION            0
+             38 STORE_NAME               4 (finally_continue)
+
+ 28          40 LOAD_CONST               9 (<code object unparenthesized at 0x0, file "mg_py38.py", line 28>)
+             42 MAKE_FUNCTION            0
+             44 STORE_NAME               5 (unparenthesized)
+
+ 32          46 LOAD_CONST              10 (<code object dict_order at 0x0, file "mg_py38.py", line 32>)
+             48 MAKE_FUNCTION            0
+             50 STORE_NAME               6 (dict_order)
+             52 LOAD_CONST               2 (None)
+             54 RETURN_VALUE
+
+## code mg_py38/walrus
+name: walrus
+qualname: walrus
+filename: mg_py38.py
+firstlineno: 5
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 5
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 6
+  0: None
+  1: 10
+  2: 'n='
+  3: ' too long'
+  4: 4
+  5: <code <listcomp> line 10>
+names: 2 len print
+varnames: 5 data pattern n chunk found
+cellvars: 2 pattern m
+freevars: 0 
+code: 194 bytes 8701870597007401000000000000000000007c00a6010000ab01000000000000000078017d0264016b0400000000721374030000000000000000000064027c029b0264039d03a6010000ab01000000000000000001007c006400640485021900000000000000000078017d0372167c00640464008502190000000000000000007d007c006400640485021900000000000000000078017d03b016880588016602640584087c004400a6000000ab0000000000000000007d047c027c037c0466035300
+exceptiontable: 
+linetable: f8f88000dd0d10901489598c59880e88019822d2071cd0071cdd080dd00e1e9011d00e1ed00e1ed00e1ed1081fd4081fd0081fd814189812982198129448d00b1c8835f000010518d80f139041904290428c788804f0030015199812982198129448d00b1c8835f000010518e00c3cd00c3cd00c3cd00c3cd00c3c9804d00c3cd10c3cd40c3c8045d80b0c88659055883fd0041a
+dis:
+              0 MAKE_CELL                1 (pattern)
+              2 MAKE_CELL                5 (m)
+
+  5           4 RESUME                   0
+
+  6           6 LOAD_GLOBAL              1 (NULL + len)
+             18 LOAD_FAST                0 (data)
+             20 PRECALL                  1
+             24 CALL                     1
+             34 COPY                     1
+             36 STORE_FAST               2 (n)
+             38 LOAD_CONST               1 (10)
+             40 COMPARE_OP               4 (>)
+             46 POP_JUMP_FORWARD_IF_FALSE    19 (to 86)
+
+  7          48 LOAD_GLOBAL              3 (NULL + print)
+             60 LOAD_CONST               2 ('n=')
+             62 LOAD_FAST                2 (n)
+             64 FORMAT_VALUE             2 (repr)
+             66 LOAD_CONST               3 (' too long')
+             68 BUILD_STRING             3
+             70 PRECALL                  1
+             74 CALL                     1
+             84 POP_TOP
+
+  8     >>   86 LOAD_FAST                0 (data)
+             88 LOAD_CONST               0 (None)
+             90 LOAD_CONST               4 (4)
+             92 BUILD_SLICE              2
+             94 BINARY_SUBSCR
+            104 COPY                     1
+            106 STORE_FAST               3 (chunk)
+            108 POP_JUMP_FORWARD_IF_FALSE    22 (to 154)
+
+  9     >>  110 LOAD_FAST                0 (data)
+            112 LOAD_CONST               4 (4)
+            114 LOAD_CONST               0 (None)
+            116 BUILD_SLICE              2
+            118 BINARY_SUBSCR
+            128 STORE_FAST               0 (data)
+
+  8         130 LOAD_FAST                0 (data)
+            132 LOAD_CONST               0 (None)
+            134 LOAD_CONST               4 (4)
+            136 BUILD_SLICE              2
+            138 BINARY_SUBSCR
+            148 COPY                     1
+            150 STORE_FAST               3 (chunk)
+            152 POP_JUMP_BACKWARD_IF_TRUE    22 (to 110)
+
+ 10     >>  154 LOAD_CLOSURE             5 (m)
+            156 LOAD_CLOSURE             1 (pattern)
+            158 BUILD_TUPLE              2
+            160 LOAD_CONST               5 (<code object <listcomp> at 0x0, file "mg_py38.py", line 10>)
+            162 MAKE_FUNCTION            8 (closure)
+            164 LOAD_FAST                0 (data)
+            166 GET_ITER
+            168 PRECALL                  0
+            172 CALL                     0
+            182 STORE_FAST               4 (found)
+
+ 11         184 LOAD_FAST                2 (n)
+            186 LOAD_FAST                3 (chunk)
+            188 LOAD_FAST                4 (found)
+            190 BUILD_TUPLE              3
+            192 RETURN_VALUE
+
+## code mg_py38/walrus/<listcomp>
+name: <listcomp>
+qualname: walrus.<locals>.<listcomp>
+filename: mg_py38.py
+firstlineno: 10
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 6
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 0
+names: 2 re match
+varnames: 2 .0 s
+cellvars: 0 
+freevars: 2 m pattern
+code: 66 bytes 9502970067007c005d1b7d017401000000000000000000006a01000000000000000089037c01a6020000ab02000000000000000078018a02af19890291028c1c5300
+exceptiontable: 
+linetable: f88000d00c3cd00c3cd00c3c9031a562a468a877b801d1263ad4263ad0213aa011d00c3c8851d00c3cd00c3cd00c3c
+dis:
+              0 COPY_FREE_VARS           2
+
+ 10           2 RESUME                   0
+              4 BUILD_LIST               0
+              6 LOAD_FAST                0 (.0)
+        >>    8 FOR_ITER                27 (to 64)
+             10 STORE_FAST               1 (s)
+             12 LOAD_GLOBAL              1 (NULL + re)
+             24 LOAD_ATTR                1 (match)
+             34 LOAD_DEREF               3 (pattern)
+             36 LOAD_FAST                1 (s)
+             38 PRECALL                  2
+             42 CALL                     2
+             52 COPY                     1
+             54 STORE_DEREF              2 (m)
+             56 POP_JUMP_BACKWARD_IF_FALSE    25 (to 8)
+             58 LOAD_DEREF               2 (m)
+             60 LIST_APPEND              2
+             62 JUMP_BACKWARD           28 (to 8)
+        >>   64 RETURN_VALUE
+
+## code mg_py38/posonly
+name: posonly
+qualname: posonly
+filename: mg_py38.py
+firstlineno: 14
+argcount: 4
+posonlyargcount: 2
+kwonlyargcount: 2
+nlocals: 6
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: None
+names: 0 
+varnames: 6 a b c d e f
+cellvars: 0 
+freevars: 0 
+code: 36 bytes 97007c007c017a0000007c027a0000007c037a0000007c047a0000007c057a0000005300
+exceptiontable: 
+linetable: 8000d80b0c88718935903189399071893d9831d10b1c9871d10b20d00420
+dis:
+ 14           0 RESUME                   0
+
+ 15           2 LOAD_FAST                0 (a)
+              4 LOAD_FAST                1 (b)
+              6 BINARY_OP                0 (+)
+             10 LOAD_FAST                2 (c)
+             12 BINARY_OP                0 (+)
+             16 LOAD_FAST                3 (d)
+             18 BINARY_OP                0 (+)
+             22 LOAD_FAST                4 (e)
+             24 BINARY_OP                0 (+)
+             28 LOAD_FAST                5 (f)
+             30 BINARY_OP                0 (+)
+             34 RETURN_VALUE
+
+## code mg_py38/finally_continue
+name: finally_continue
+qualname: finally_continue
+filename: mg_py38.py
+firstlineno: 18
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: None
+names: 1 append
+varnames: 3 items out x
+cellvars: 0 
+freevars: 0 
+code: 78 bytes 970067007d017c0044005d1f7d0209007c01a00000000000000000000000000000000000000000007c02a6010000ab01000000000000000001008c192300010059008c1d7803590077017c015300
+exceptiontable: 88151e029e022205
+linetable: 8000d80a0c8043d80d12f000040515f0000405158801f002030915d80c0f8f4a8a4a9071894d8c4d884de00c14f8884888488848884888488848d80b0e804a
+dis:
+ 18           0 RESUME                   0
+
+ 19           2 BUILD_LIST               0
+              4 STORE_FAST               1 (out)
+
+ 20           6 LOAD_FAST                0 (items)
+              8 GET_ITER
+        >>   10 FOR_ITER                31 (to 74)
+             12 STORE_FAST               2 (x)
+
+ 21          14 NOP
+
+ 22          16 LOAD_FAST                1 (out)
+             18 LOAD_METHOD              0 (append)
+             40 LOAD_FAST                2 (x)
+             42 PRECALL                  1
+             46 CALL                     1
+             56 POP_TOP
+
+ 24          58 JUMP_BACKWARD           25 (to 10)
+        >>   60 PUSH_EXC_INFO
+             62 POP_TOP
+             64 POP_EXCEPT
+             66 JUMP_BACKWARD           29 (to 10)
+        >>   68 COPY                     3
+             70 POP_EXCEPT
+             72 RERAISE                  1
+
+ 25     >>   74 LOAD_FAST                1 (out)
+             76 RETURN_VALUE
+ExceptionTable:
+  16 to 56 -> 60 [1]
+  60 to 62 -> 68 [2] lasti
+
+## code mg_py38/unparenthesized
+name: unparenthesized
+qualname: unparenthesized
+filename: mg_py38.py
+firstlineno: 28
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000007 OPTIMIZED, NEWLOCALS, VARARGS
+consts: 3
+  0: None
+  1: 1
+  2: 2
+names: 0 
+varnames: 1 a
+cellvars: 0 
+freevars: 0 
+code: 18 bytes 9700640167017c00a2016402910152005300
+exceptiontable: 
+linetable: 8000d80b0c883888718838902188388838804f
+dis:
+ 28           0 RESUME                   0
+
+ 29           2 LOAD_CONST               1 (1)
+              4 BUILD_LIST               1
+              6 LOAD_FAST                0 (a)
+              8 LIST_EXTEND              1
+             10 LOAD_CONST               2 (2)
+             12 LIST_APPEND              1
+             14 LIST_TO_TUPLE
+             16 RETURN_VALUE
+
+## code mg_py38/dict_order
+name: dict_order
+qualname: dict_order
+filename: mg_py38.py
+firstlineno: 32
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 2
+  0: None
+  1: <code <dictcomp> line 33>
+names: 0 
+varnames: 1 keys
+cellvars: 1 v
+freevars: 0 
+code: 44 bytes 8701970088016601640184087c004400a6000000ab0000000000000000007c00720289016e01640066025300
+exceptiontable: 
+linetable: f88000d80b2ad00b2ad00b2ad00b2aa054d00b2ad10b2ad40b2ab014d02c3fa841a841b834d00b3fd0043f
+dis:
+              0 MAKE_CELL                1 (v)
+
+ 32           2 RESUME                   0
+
+ 33           4 LOAD_CLOSURE             1 (v)
+              6 BUILD_TUPLE              1
+              8 LOAD_CONST               1 (<code object <dictcomp> at 0x0, file "mg_py38.py", line 33>)
+             10 MAKE_FUNCTION            8 (closure)
+             12 LOAD_FAST                0 (keys)
+             14 GET_ITER
+             16 PRECALL                  0
+             20 CALL                     0
+             30 LOAD_FAST                0 (keys)
+             32 POP_JUMP_FORWARD_IF_FALSE     2 (to 38)
+             34 LOAD_DEREF               1 (v)
+             36 JUMP_FORWARD             1 (to 40)
+        >>   38 LOAD_CONST               0 (None)
+        >>   40 BUILD_TUPLE              2
+             42 RETURN_VALUE
+
+## code mg_py38/dict_order/<dictcomp>
+name: <dictcomp>
+qualname: dict_order.<locals>.<dictcomp>
+filename: mg_py38.py
+firstlineno: 33
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 5
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: 2
+names: 0 
+varnames: 2 .0 k
+cellvars: 0 
+freevars: 1 v
+code: 32 bytes 9501970069007c005d0a7d017c017c0164007a05000078018a0293028c0b5300
+exceptiontable: 
+linetable: f88000d00b2ad00b2ad00b2aa0018841905198119155900a9001d00b2ad00b2ad00b2a
+dis:
+              0 COPY_FREE_VARS           1
+
+ 33           2 RESUME                   0
+              4 BUILD_MAP                0
+              6 LOAD_FAST                0 (.0)
+        >>    8 FOR_ITER                10 (to 30)
+             10 STORE_FAST               1 (k)
+             12 LOAD_FAST                1 (k)
+             14 LOAD_FAST                1 (k)
+             16 LOAD_CONST               0 (2)
+             18 BINARY_OP                5 (*)
+             22 COPY                     1
+             24 STORE_DEREF              2 (v)
+             26 MAP_ADD                  2
+             28 JUMP_BACKWARD           11 (to 8)
+        >>   30 RETURN_VALUE

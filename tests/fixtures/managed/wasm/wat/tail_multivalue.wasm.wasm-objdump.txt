@@ -1,0 +1,116 @@
+
+tail_multivalue.wasm:	file format wasm 0x1
+module name: <tail_mv>
+
+Sections:
+
+     Type start=0x0000000a end=0x00000029 (size=0x0000001f) count: 5
+ Function start=0x0000002b end=0x00000031 (size=0x00000006) count: 5
+    Table start=0x00000033 end=0x00000037 (size=0x00000004) count: 1
+   Global start=0x00000039 end=0x00000046 (size=0x0000000d) count: 1
+     Elem start=0x00000048 end=0x00000050 (size=0x00000008) count: 1
+     Code start=0x00000052 end=0x000000b1 (size=0x0000005f) count: 5
+   Custom start=0x000000b3 end=0x0000010b (size=0x00000058) "name"
+
+Section Details:
+
+Type[5]:
+ - type[0] (i32, i32) -> (i32, i32)
+ - type[1] (i32) -> i32
+ - type[2] (i32, i32) -> (i32, i32, i64)
+ - type[3] () -> i32
+ - type[4] (i32, i32) -> i32
+Function[5]:
+ - func[0] sig=1 <even>
+ - func[1] sig=1 <odd>
+ - func[2] sig=0 <swap>
+ - func[3] sig=2 <divmod>
+ - func[4] sig=3 <use>
+Table[1]:
+ - table[0] type=funcref initial=2
+Global[1]:
+ - global[0] i32 mutable=0 <ext> - init (i32.const 1024, i32.const 4, i32.const 16, i32.mul, i32.add)
+Elem[1]:
+ - segment[0] flags=0 table=0 count=2 - init i32=0
+  - elem[0] = ref.func:0 <even>
+  - elem[1] = ref.func:1 <odd>
+Code[5]:
+ - func[0] size=18 <even>
+ - func[1] size=21 <odd>
+ - func[2] size=6 <swap>
+ - func[3] size=14 <divmod>
+ - func[4] size=30 <use>
+Custom:
+ - name: "name"
+ - module <tail_mv>
+ - func[0] <even>
+ - func[1] <odd>
+ - func[2] <swap>
+ - func[3] <divmod>
+ - func[4] <use>
+ - func[3] local[0] <a>
+ - func[3] local[1] <b>
+ - type[0] <pair>
+ - type[1] <un>
+ - global[0] <ext>
+
+Code Disassembly:
+
+000054 func[0] <even>:
+ 000055: 20 00                      | local.get 0
+ 000057: 45                         | i32.eqz
+ 000058: 04 7f                      | if i32
+ 00005a: 41 01                      |   i32.const 1
+ 00005c: 05                         | else
+ 00005d: 20 00                      |   local.get 0
+ 00005f: 41 01                      |   i32.const 1
+ 000061: 6b                         |   i32.sub
+ 000062: 12 01                      |   return_call 1
+ 000064: 0b                         | end
+ 000065: 0b                         | end
+000067 func[1] <odd>:
+ 000068: 20 00                      | local.get 0
+ 00006a: 45                         | i32.eqz
+ 00006b: 04 7f                      | if i32
+ 00006d: 41 00                      |   i32.const 0
+ 00006f: 05                         | else
+ 000070: 20 00                      |   local.get 0
+ 000072: 41 01                      |   i32.const 1
+ 000074: 6b                         |   i32.sub
+ 000075: 41 00                      |   i32.const 0
+ 000077: 13 01 00                   |   return_call_indirect 1 0
+ 00007a: 0b                         | end
+ 00007b: 0b                         | end
+00007d func[2] <swap>:
+ 00007e: 20 01                      | local.get 1
+ 000080: 20 00                      | local.get 0
+ 000082: 0b                         | end
+000084 func[3] <divmod>:
+ 000085: 20 00                      | local.get 0 <a>
+ 000087: 20 01                      | local.get 1 <b>
+ 000089: 6e                         | i32.div_u
+ 00008a: 20 00                      | local.get 0 <a>
+ 00008c: 20 01                      | local.get 1 <b>
+ 00008e: 70                         | i32.rem_u
+ 00008f: 42 07                      | i64.const 7
+ 000091: 0b                         | end
+000093 func[4] <use>:
+ 000094: 41 03                      | i32.const 3
+ 000096: 41 04                      | i32.const 4
+ 000098: 02 00                      | block type[0]
+ 00009a: 10 02                      |   call 2 <swap>
+ 00009c: 0b                         | end
+ 00009d: 6a                         | i32.add
+ 00009e: 41 0a                      | i32.const 10
+ 0000a0: 41 03                      | i32.const 3
+ 0000a2: 10 03                      | call 3 <divmod>
+ 0000a4: 1a                         | drop
+ 0000a5: 6a                         | i32.add
+ 0000a6: 6a                         | i32.add
+ 0000a7: 41 01                      | i32.const 1
+ 0000a9: 41 02                      | i32.const 2
+ 0000ab: 03 04                      | loop type[4]
+ 0000ad: 6a                         |   i32.add
+ 0000ae: 0b                         | end
+ 0000af: 6a                         | i32.add
+ 0000b0: 0b                         | end

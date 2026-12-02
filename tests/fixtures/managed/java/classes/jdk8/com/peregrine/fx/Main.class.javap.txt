@@ -1,0 +1,336 @@
+Classfile /com/peregrine/fx/Main.class
+  SHA-256 checksum d26d7db481f3601bbfe996144ab6ec34281f82b74d0bb7e341e90c58512d22ed
+  Compiled from "Main.java"
+public class com.peregrine.fx.Main
+  minor version: 0
+  major version: 52
+  flags: (0x0021) ACC_PUBLIC, ACC_SUPER
+  this_class: #30                         // com/peregrine/fx/Main
+  super_class: #31                        // java/lang/Object
+  interfaces: 0, fields: 6, methods: 2, attributes: 2
+Constant pool:
+    #1 = Methodref          #31.#74       // java/lang/Object."<init>":()V
+    #2 = Class              #75           // java/util/ArrayList
+    #3 = Methodref          #2.#74        // java/util/ArrayList."<init>":()V
+    #4 = String             #76           // a
+    #5 = Double             2.5d
+    #7 = Methodref          #77.#78       // com/peregrine/fx/Strings.concat:(Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+    #8 = InterfaceMethodref #79.#80       // java/util/List.add:(Ljava/lang/Object;)Z
+    #9 = String             #81           // two
+   #10 = Methodref          #77.#82       // com/peregrine/fx/Strings.switchOnString:(Ljava/lang/String;)Ljava/lang/String;
+   #11 = Fieldref           #83.#84       // com/peregrine/fx/Switches$Color.GREEN:Lcom/peregrine/fx/Switches$Color;
+   #12 = Methodref          #85.#86       // com/peregrine/fx/Switches.onEnum:(Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String;
+   #13 = Methodref          #85.#87       // com/peregrine/fx/Switches.dense:(I)I
+   #14 = Methodref          #85.#88       // com/peregrine/fx/Switches.sparse:(I)I
+   #15 = Methodref          #89.#90       // java/lang/String.valueOf:(I)Ljava/lang/String;
+   #16 = Methodref          #91.#92       // com/peregrine/fx/Lambdas.run:([Ljava/lang/String;)Ljava/lang/String;
+   #17 = Class              #93           // com/peregrine/fx/Inner
+   #18 = Methodref          #17.#74       // com/peregrine/fx/Inner."<init>":()V
+   #19 = Methodref          #17.#94       // com/peregrine/fx/Inner.outerCall:()Ljava/lang/String;
+   #20 = Class              #95           // java/lang/Integer
+   #21 = Methodref          #20.#96       // java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+   #22 = Methodref          #97.#98       // com/peregrine/fx/Generics.max:([Ljava/lang/Comparable;)Ljava/lang/Comparable;
+   #23 = Methodref          #20.#99       // java/lang/Integer.toString:()Ljava/lang/String;
+   #24 = Methodref          #100.#101     // com/peregrine/fx/Flow.tryFinally:(I)I
+   #25 = Methodref          #100.#102     // com/peregrine/fx/Flow.sync:(Ljava/util/List;)V
+   #26 = Fieldref           #103.#104     // java/lang/System.out:Ljava/io/PrintStream;
+   #27 = String             #105          // ,
+   #28 = Methodref          #89.#106      // java/lang/String.join:(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;
+   #29 = Methodref          #107.#108     // java/io/PrintStream.println:(Ljava/lang/String;)V
+   #30 = Class              #109          // com/peregrine/fx/Main
+   #31 = Class              #110          // java/lang/Object
+   #32 = Utf8               ANSWER
+   #33 = Utf8               I
+   #34 = Utf8               ConstantValue
+   #35 = Integer            42
+   #36 = Utf8               BIG
+   #37 = Utf8               J
+   #38 = Long               81985529216486895l
+   #40 = Utf8               PI_ISH
+   #41 = Utf8               D
+   #42 = Double             3.14159d
+   #44 = Utf8               HALF
+   #45 = Utf8               F
+   #46 = Float              0.5f
+   #47 = Utf8               GREETING
+   #48 = Utf8               Ljava/lang/String;
+   #49 = String             #111          // hello
+   #50 = Utf8               counter
+   #51 = Utf8               <init>
+   #52 = Utf8               ()V
+   #53 = Utf8               Code
+   #54 = Utf8               LineNumberTable
+   #55 = Utf8               LocalVariableTable
+   #56 = Utf8               this
+   #57 = Utf8               Lcom/peregrine/fx/Main;
+   #58 = Utf8               main
+   #59 = Utf8               ([Ljava/lang/String;)V
+   #60 = Utf8               args
+   #61 = Utf8               [Ljava/lang/String;
+   #62 = Utf8               out
+   #63 = Utf8               Ljava/util/List;
+   #64 = Utf8               LocalVariableTypeTable
+   #65 = Utf8               Ljava/util/List<Ljava/lang/String;>;
+   #66 = Utf8               StackMapTable
+   #67 = Class              #61           // "[Ljava/lang/String;"
+   #68 = Class              #112          // java/util/List
+   #69 = Class              #113          // java/lang/String
+   #70 = Utf8               Exceptions
+   #71 = Class              #114          // java/lang/Exception
+   #72 = Utf8               SourceFile
+   #73 = Utf8               Main.java
+   #74 = NameAndType        #51:#52       // "<init>":()V
+   #75 = Utf8               java/util/ArrayList
+   #76 = Utf8               a
+   #77 = Class              #115          // com/peregrine/fx/Strings
+   #78 = NameAndType        #116:#117     // concat:(Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+   #79 = Class              #112          // java/util/List
+   #80 = NameAndType        #118:#119     // add:(Ljava/lang/Object;)Z
+   #81 = Utf8               two
+   #82 = NameAndType        #120:#121     // switchOnString:(Ljava/lang/String;)Ljava/lang/String;
+   #83 = Class              #122          // com/peregrine/fx/Switches$Color
+   #84 = NameAndType        #125:#126     // GREEN:Lcom/peregrine/fx/Switches$Color;
+   #85 = Class              #127          // com/peregrine/fx/Switches
+   #86 = NameAndType        #128:#129     // onEnum:(Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String;
+   #87 = NameAndType        #130:#131     // dense:(I)I
+   #88 = NameAndType        #132:#131     // sparse:(I)I
+   #89 = Class              #113          // java/lang/String
+   #90 = NameAndType        #133:#134     // valueOf:(I)Ljava/lang/String;
+   #91 = Class              #135          // com/peregrine/fx/Lambdas
+   #92 = NameAndType        #136:#137     // run:([Ljava/lang/String;)Ljava/lang/String;
+   #93 = Utf8               com/peregrine/fx/Inner
+   #94 = NameAndType        #138:#139     // outerCall:()Ljava/lang/String;
+   #95 = Utf8               java/lang/Integer
+   #96 = NameAndType        #133:#140     // valueOf:(I)Ljava/lang/Integer;
+   #97 = Class              #141          // com/peregrine/fx/Generics
+   #98 = NameAndType        #142:#143     // max:([Ljava/lang/Comparable;)Ljava/lang/Comparable;
+   #99 = NameAndType        #144:#139     // toString:()Ljava/lang/String;
+  #100 = Class              #145          // com/peregrine/fx/Flow
+  #101 = NameAndType        #146:#131     // tryFinally:(I)I
+  #102 = NameAndType        #147:#148     // sync:(Ljava/util/List;)V
+  #103 = Class              #149          // java/lang/System
+  #104 = NameAndType        #62:#150      // out:Ljava/io/PrintStream;
+  #105 = Utf8               ,
+  #106 = NameAndType        #151:#152     // join:(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;
+  #107 = Class              #153          // java/io/PrintStream
+  #108 = NameAndType        #154:#155     // println:(Ljava/lang/String;)V
+  #109 = Utf8               com/peregrine/fx/Main
+  #110 = Utf8               java/lang/Object
+  #111 = Utf8               hello
+  #112 = Utf8               java/util/List
+  #113 = Utf8               java/lang/String
+  #114 = Utf8               java/lang/Exception
+  #115 = Utf8               com/peregrine/fx/Strings
+  #116 = Utf8               concat
+  #117 = Utf8               (Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+  #118 = Utf8               add
+  #119 = Utf8               (Ljava/lang/Object;)Z
+  #120 = Utf8               switchOnString
+  #121 = Utf8               (Ljava/lang/String;)Ljava/lang/String;
+  #122 = Utf8               com/peregrine/fx/Switches$Color
+  #123 = Utf8               Color
+  #124 = Utf8               InnerClasses
+  #125 = Utf8               GREEN
+  #126 = Utf8               Lcom/peregrine/fx/Switches$Color;
+  #127 = Utf8               com/peregrine/fx/Switches
+  #128 = Utf8               onEnum
+  #129 = Utf8               (Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String;
+  #130 = Utf8               dense
+  #131 = Utf8               (I)I
+  #132 = Utf8               sparse
+  #133 = Utf8               valueOf
+  #134 = Utf8               (I)Ljava/lang/String;
+  #135 = Utf8               com/peregrine/fx/Lambdas
+  #136 = Utf8               run
+  #137 = Utf8               ([Ljava/lang/String;)Ljava/lang/String;
+  #138 = Utf8               outerCall
+  #139 = Utf8               ()Ljava/lang/String;
+  #140 = Utf8               (I)Ljava/lang/Integer;
+  #141 = Utf8               com/peregrine/fx/Generics
+  #142 = Utf8               max
+  #143 = Utf8               ([Ljava/lang/Comparable;)Ljava/lang/Comparable;
+  #144 = Utf8               toString
+  #145 = Utf8               com/peregrine/fx/Flow
+  #146 = Utf8               tryFinally
+  #147 = Utf8               sync
+  #148 = Utf8               (Ljava/util/List;)V
+  #149 = Utf8               java/lang/System
+  #150 = Utf8               Ljava/io/PrintStream;
+  #151 = Utf8               join
+  #152 = Utf8               (Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;
+  #153 = Utf8               java/io/PrintStream
+  #154 = Utf8               println
+  #155 = Utf8               (Ljava/lang/String;)V
+{
+  public static final int ANSWER;
+    descriptor: I
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: int 42
+
+  public static final long BIG;
+    descriptor: J
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: long 81985529216486895l
+
+  public static final double PI_ISH;
+    descriptor: D
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: double 3.14159d
+
+  public static final float HALF;
+    descriptor: F
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: float 0.5f
+
+  public static final java.lang.String GREETING;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String hello
+
+  static int counter;
+    descriptor: I
+    flags: (0x0008) ACC_STATIC
+
+  public com.peregrine.fx.Main();
+    descriptor: ()V
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+      LineNumberTable:
+        line 7: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       5     0  this   Lcom/peregrine/fx/Main;
+
+  public static void main(java.lang.String[]) throws java.lang.Exception;
+    descriptor: ([Ljava/lang/String;)V
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=8, locals=2, args_size=1
+         0: new           #2                  // class java/util/ArrayList
+         3: dup
+         4: invokespecial #3                  // Method java/util/ArrayList."<init>":()V
+         7: astore_1
+         8: aload_1
+         9: ldc           #4                  // String a
+        11: iconst_1
+        12: ldc2_w        #5                  // double 2.5d
+        15: bipush        99
+        17: iconst_1
+        18: aconst_null
+        19: invokestatic  #7                  // Method com/peregrine/fx/Strings.concat:(Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+        22: invokeinterface #8,  2            // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+        27: pop
+        28: aload_1
+        29: aload_0
+        30: arraylength
+        31: ifle          40
+        34: aload_0
+        35: iconst_0
+        36: aaload
+        37: goto          42
+        40: ldc           #9                  // String two
+        42: invokestatic  #10                 // Method com/peregrine/fx/Strings.switchOnString:(Ljava/lang/String;)Ljava/lang/String;
+        45: invokeinterface #8,  2            // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+        50: pop
+        51: aload_1
+        52: getstatic     #11                 // Field com/peregrine/fx/Switches$Color.GREEN:Lcom/peregrine/fx/Switches$Color;
+        55: invokestatic  #12                 // Method com/peregrine/fx/Switches.onEnum:(Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String;
+        58: invokeinterface #8,  2            // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+        63: pop
+        64: aload_1
+        65: iconst_3
+        66: invokestatic  #13                 // Method com/peregrine/fx/Switches.dense:(I)I
+        69: sipush        1000
+        72: invokestatic  #14                 // Method com/peregrine/fx/Switches.sparse:(I)I
+        75: iadd
+        76: invokestatic  #15                 // Method java/lang/String.valueOf:(I)Ljava/lang/String;
+        79: invokeinterface #8,  2            // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+        84: pop
+        85: aload_1
+        86: aload_0
+        87: invokestatic  #16                 // Method com/peregrine/fx/Lambdas.run:([Ljava/lang/String;)Ljava/lang/String;
+        90: invokeinterface #8,  2            // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+        95: pop
+        96: aload_1
+        97: new           #17                 // class com/peregrine/fx/Inner
+       100: dup
+       101: invokespecial #18                 // Method com/peregrine/fx/Inner."<init>":()V
+       104: invokevirtual #19                 // Method com/peregrine/fx/Inner.outerCall:()Ljava/lang/String;
+       107: invokeinterface #8,  2            // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+       112: pop
+       113: aload_1
+       114: iconst_3
+       115: anewarray     #20                 // class java/lang/Integer
+       118: dup
+       119: iconst_0
+       120: iconst_3
+       121: invokestatic  #21                 // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+       124: aastore
+       125: dup
+       126: iconst_1
+       127: iconst_1
+       128: invokestatic  #21                 // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+       131: aastore
+       132: dup
+       133: iconst_2
+       134: iconst_2
+       135: invokestatic  #21                 // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+       138: aastore
+       139: invokestatic  #22                 // Method com/peregrine/fx/Generics.max:([Ljava/lang/Comparable;)Ljava/lang/Comparable;
+       142: checkcast     #20                 // class java/lang/Integer
+       145: invokevirtual #23                 // Method java/lang/Integer.toString:()Ljava/lang/String;
+       148: invokeinterface #8,  2            // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+       153: pop
+       154: aload_1
+       155: iconst_1
+       156: invokestatic  #24                 // Method com/peregrine/fx/Flow.tryFinally:(I)I
+       159: invokestatic  #15                 // Method java/lang/String.valueOf:(I)Ljava/lang/String;
+       162: invokeinterface #8,  2            // InterfaceMethod java/util/List.add:(Ljava/lang/Object;)Z
+       167: pop
+       168: aload_1
+       169: invokestatic  #25                 // Method com/peregrine/fx/Flow.sync:(Ljava/util/List;)V
+       172: getstatic     #26                 // Field java/lang/System.out:Ljava/io/PrintStream;
+       175: ldc           #27                 // String ,
+       177: aload_1
+       178: invokestatic  #28                 // Method java/lang/String.join:(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;
+       181: invokevirtual #29                 // Method java/io/PrintStream.println:(Ljava/lang/String;)V
+       184: return
+      LineNumberTable:
+        line 16: 0
+        line 17: 8
+        line 18: 28
+        line 19: 51
+        line 20: 64
+        line 21: 85
+        line 22: 96
+        line 23: 113
+        line 24: 154
+        line 25: 168
+        line 26: 172
+        line 27: 184
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0     185     0  args   [Ljava/lang/String;
+            8     177     1   out   Ljava/util/List;
+      LocalVariableTypeTable:
+        Start  Length  Slot  Name   Signature
+            8     177     1   out   Ljava/util/List<Ljava/lang/String;>;
+      StackMapTable: number_of_entries = 2
+        frame_type = 255 /* full_frame */
+          offset_delta = 40
+          locals = [ class "[Ljava/lang/String;", class java/util/List ]
+          stack = [ class java/util/List ]
+        frame_type = 255 /* full_frame */
+          offset_delta = 1
+          locals = [ class "[Ljava/lang/String;", class java/util/List ]
+          stack = [ class java/util/List, class java/lang/String ]
+    Exceptions:
+      throws java.lang.Exception
+}
+SourceFile: "Main.java"
+InnerClasses:
+  public static #123= #83 of #85;         // Color=class com/peregrine/fx/Switches$Color of class com/peregrine/fx/Switches

@@ -1,0 +1,184 @@
+# Python 3.9.25, magic 610d0d0a, marshal version 4, 8 code objects
+# offset opcode opname arg ->jump_target argrepr (tab-separated; dis.get_instructions, caches hidden)
+
+## code mg_py38
+0	100	LOAD_CONST	0		'Peregrine pyc fixture: Python 3.8+ syntax (walrus, positional-only parameters, f-string =).'
+2	90	STORE_NAME	0		__doc__
+4	100	LOAD_CONST	1		0
+6	100	LOAD_CONST	2		None
+8	108	IMPORT_NAME	1		re
+10	90	STORE_NAME	1		re
+12	100	LOAD_CONST	3		<code object walrus at 0x0, file "mg_py38.py", line 5>
+14	100	LOAD_CONST	4		'walrus'
+16	132	MAKE_FUNCTION	0		
+18	90	STORE_NAME	2		walrus
+20	100	LOAD_CONST	16		(4,)
+22	100	LOAD_CONST	6		6
+24	100	LOAD_CONST	7		('f',)
+26	156	BUILD_CONST_KEY_MAP	1		
+28	100	LOAD_CONST	8		<code object posonly at 0x0, file "mg_py38.py", line 14>
+30	100	LOAD_CONST	9		'posonly'
+32	132	MAKE_FUNCTION	3		defaults, kwdefaults
+34	90	STORE_NAME	3		posonly
+36	100	LOAD_CONST	10		<code object finally_continue at 0x0, file "mg_py38.py", line 18>
+38	100	LOAD_CONST	11		'finally_continue'
+40	132	MAKE_FUNCTION	0		
+42	90	STORE_NAME	4		finally_continue
+44	100	LOAD_CONST	12		<code object unparenthesized at 0x0, file "mg_py38.py", line 28>
+46	100	LOAD_CONST	13		'unparenthesized'
+48	132	MAKE_FUNCTION	0		
+50	90	STORE_NAME	5		unparenthesized
+52	100	LOAD_CONST	14		<code object dict_order at 0x0, file "mg_py38.py", line 32>
+54	100	LOAD_CONST	15		'dict_order'
+56	132	MAKE_FUNCTION	0		
+58	90	STORE_NAME	6		dict_order
+60	100	LOAD_CONST	2		None
+62	83	RETURN_VALUE	-		
+
+## code mg_py38/walrus
+0	116	LOAD_GLOBAL	0		len
+2	124	LOAD_FAST	0		data
+4	131	CALL_FUNCTION	1		
+6	4	DUP_TOP	-		
+8	125	STORE_FAST	2		n
+10	100	LOAD_CONST	1		10
+12	107	COMPARE_OP	4		>
+14	114	POP_JUMP_IF_FALSE	32	->32	
+16	116	LOAD_GLOBAL	1		print
+18	100	LOAD_CONST	2		'n='
+20	124	LOAD_FAST	2		n
+22	155	FORMAT_VALUE	2		repr
+24	100	LOAD_CONST	3		' too long'
+26	157	BUILD_STRING	3		
+28	131	CALL_FUNCTION	1		
+30	1	POP_TOP	-		
+32	124	LOAD_FAST	0		data
+34	100	LOAD_CONST	0		None
+36	100	LOAD_CONST	4		4
+38	133	BUILD_SLICE	2		
+40	25	BINARY_SUBSCR	-		
+42	4	DUP_TOP	-		
+44	125	STORE_FAST	3		chunk
+46	114	POP_JUMP_IF_FALSE	62	->62	
+48	124	LOAD_FAST	0		data
+50	100	LOAD_CONST	4		4
+52	100	LOAD_CONST	0		None
+54	133	BUILD_SLICE	2		
+56	25	BINARY_SUBSCR	-		
+58	125	STORE_FAST	0		data
+60	113	JUMP_ABSOLUTE	32	->32	
+62	135	LOAD_CLOSURE	0		m
+64	135	LOAD_CLOSURE	1		pattern
+66	102	BUILD_TUPLE	2		
+68	100	LOAD_CONST	5		<code object <listcomp> at 0x0, file "mg_py38.py", line 10>
+70	100	LOAD_CONST	6		'walrus.<locals>.<listcomp>'
+72	132	MAKE_FUNCTION	8		closure
+74	124	LOAD_FAST	0		data
+76	68	GET_ITER	-		
+78	131	CALL_FUNCTION	1		
+80	125	STORE_FAST	4		found
+82	124	LOAD_FAST	2		n
+84	124	LOAD_FAST	3		chunk
+86	124	LOAD_FAST	4		found
+88	102	BUILD_TUPLE	3		
+90	83	RETURN_VALUE	-		
+
+## code mg_py38/walrus/<listcomp>
+0	103	BUILD_LIST	0		
+2	124	LOAD_FAST	0		.0
+4	93	FOR_ITER	24	->30	to 30
+6	125	STORE_FAST	1		s
+8	116	LOAD_GLOBAL	0		re
+10	160	LOAD_METHOD	1		match
+12	136	LOAD_DEREF	1		pattern
+14	124	LOAD_FAST	1		s
+16	161	CALL_METHOD	2		
+18	4	DUP_TOP	-		
+20	137	STORE_DEREF	0		m
+22	114	POP_JUMP_IF_FALSE	4	->4	
+24	136	LOAD_DEREF	0		m
+26	145	LIST_APPEND	2		
+28	113	JUMP_ABSOLUTE	4	->4	
+30	83	RETURN_VALUE	-		
+
+## code mg_py38/posonly
+0	124	LOAD_FAST	0		a
+2	124	LOAD_FAST	1		b
+4	23	BINARY_ADD	-		
+6	124	LOAD_FAST	2		c
+8	23	BINARY_ADD	-		
+10	124	LOAD_FAST	3		d
+12	23	BINARY_ADD	-		
+14	124	LOAD_FAST	4		e
+16	23	BINARY_ADD	-		
+18	124	LOAD_FAST	5		f
+20	23	BINARY_ADD	-		
+22	83	RETURN_VALUE	-		
+
+## code mg_py38/finally_continue
+0	103	BUILD_LIST	0		
+2	125	STORE_FAST	1		out
+4	124	LOAD_FAST	0		items
+6	68	GET_ITER	-		
+8	93	FOR_ITER	34	->44	to 44
+10	125	STORE_FAST	2		x
+12	122	SETUP_FINALLY	16	->30	to 30
+14	124	LOAD_FAST	1		out
+16	160	LOAD_METHOD	0		append
+18	124	LOAD_FAST	2		x
+20	161	CALL_METHOD	1		
+22	1	POP_TOP	-		
+24	87	POP_BLOCK	-		
+26	113	JUMP_ABSOLUTE	8	->8	
+28	113	JUMP_ABSOLUTE	8	->8	
+30	1	POP_TOP	-		
+32	1	POP_TOP	-		
+34	1	POP_TOP	-		
+36	89	POP_EXCEPT	-		
+38	113	JUMP_ABSOLUTE	8	->8	
+40	48	RERAISE	-		
+42	113	JUMP_ABSOLUTE	8	->8	
+44	124	LOAD_FAST	1		out
+46	83	RETURN_VALUE	-		
+
+## code mg_py38/unparenthesized
+0	100	LOAD_CONST	1		1
+2	103	BUILD_LIST	1		
+4	124	LOAD_FAST	0		a
+6	162	LIST_EXTEND	1		
+8	100	LOAD_CONST	2		2
+10	145	LIST_APPEND	1		
+12	82	LIST_TO_TUPLE	-		
+14	83	RETURN_VALUE	-		
+
+## code mg_py38/dict_order
+0	135	LOAD_CLOSURE	0		v
+2	102	BUILD_TUPLE	1		
+4	100	LOAD_CONST	1		<code object <dictcomp> at 0x0, file "mg_py38.py", line 33>
+6	100	LOAD_CONST	2		'dict_order.<locals>.<dictcomp>'
+8	132	MAKE_FUNCTION	8		closure
+10	124	LOAD_FAST	0		keys
+12	68	GET_ITER	-		
+14	131	CALL_FUNCTION	1		
+16	124	LOAD_FAST	0		keys
+18	114	POP_JUMP_IF_FALSE	24	->24	
+20	136	LOAD_DEREF	0		v
+22	110	JUMP_FORWARD	2	->26	to 26
+24	100	LOAD_CONST	0		None
+26	102	BUILD_TUPLE	2		
+28	83	RETURN_VALUE	-		
+
+## code mg_py38/dict_order/<dictcomp>
+0	105	BUILD_MAP	0		
+2	124	LOAD_FAST	0		.0
+4	93	FOR_ITER	18	->24	to 24
+6	125	STORE_FAST	1		k
+8	124	LOAD_FAST	1		k
+10	124	LOAD_FAST	1		k
+12	100	LOAD_CONST	0		2
+14	20	BINARY_MULTIPLY	-		
+16	4	DUP_TOP	-		
+18	137	STORE_DEREF	0		v
+20	147	MAP_ADD	2		
+22	113	JUMP_ABSOLUTE	4	->4	
+24	83	RETURN_VALUE	-		

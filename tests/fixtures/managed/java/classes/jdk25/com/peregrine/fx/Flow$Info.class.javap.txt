@@ -1,0 +1,181 @@
+Classfile /com/peregrine/fx/Flow$Info.class
+  SHA-256 checksum f51b019297a2c085753e6a16e1c63c7e0dfaf692c63445715ff2524232e0f8b1
+  Compiled from "Flow.java"
+public interface com.peregrine.fx.Flow$Info extends java.lang.annotation.Annotation
+  minor version: 0
+  major version: 69
+  flags: (0x2601) ACC_PUBLIC, ACC_INTERFACE, ACC_ABSTRACT, ACC_ANNOTATION
+  this_class: #1                          // com/peregrine/fx/Flow$Info
+  super_class: #3                         // java/lang/Object
+  interfaces: 1, fields: 0, methods: 13, attributes: 4
+Constant pool:
+   #1 = Class              #2             // com/peregrine/fx/Flow$Info
+   #2 = Utf8               com/peregrine/fx/Flow$Info
+   #3 = Class              #4             // java/lang/Object
+   #4 = Utf8               java/lang/Object
+   #5 = Class              #6             // java/lang/annotation/Annotation
+   #6 = Utf8               java/lang/annotation/Annotation
+   #7 = Utf8               name
+   #8 = Utf8               ()Ljava/lang/String;
+   #9 = Utf8               level
+  #10 = Utf8               ()I
+  #11 = Utf8               AnnotationDefault
+  #12 = Integer            1
+  #13 = Utf8               tags
+  #14 = Utf8               ()[Ljava/lang/String;
+  #15 = Utf8               kind
+  #16 = Utf8               ()Ljava/lang/annotation/ElementType;
+  #17 = Utf8               Ljava/lang/annotation/ElementType;
+  #18 = Utf8               FIELD
+  #19 = Utf8               type
+  #20 = Utf8               ()Ljava/lang/Class;
+  #21 = Utf8               Ljava/lang/Object;
+  #22 = Utf8               Signature
+  #23 = Utf8               ()Ljava/lang/Class<*>;
+  #24 = Utf8               nested
+  #25 = Utf8               ()Lcom/peregrine/fx/Flow$Tag;
+  #26 = Utf8               Lcom/peregrine/fx/Flow$Tag;
+  #27 = Utf8               value
+  #28 = Utf8               default
+  #29 = Utf8               big
+  #30 = Utf8               ()J
+  #31 = Long               1099511627776l
+  #33 = Utf8               ratio
+  #34 = Utf8               ()D
+  #35 = Double             0.25d
+  #37 = Utf8               ch
+  #38 = Utf8               ()C
+  #39 = Integer            122
+  #40 = Utf8               flag
+  #41 = Utf8               ()Z
+  #42 = Utf8               b
+  #43 = Utf8               ()B
+  #44 = Utf8               s
+  #45 = Utf8               ()S
+  #46 = Integer            2
+  #47 = Utf8               f
+  #48 = Utf8               ()F
+  #49 = Float              1.5f
+  #50 = Utf8               SourceFile
+  #51 = Utf8               Flow.java
+  #52 = Utf8               RuntimeVisibleAnnotations
+  #53 = Utf8               Ljava/lang/annotation/Retention;
+  #54 = Utf8               Ljava/lang/annotation/RetentionPolicy;
+  #55 = Utf8               RUNTIME
+  #56 = Utf8               Ljava/lang/annotation/Target;
+  #57 = Utf8               TYPE
+  #58 = Utf8               METHOD
+  #59 = Utf8               NestHost
+  #60 = Class              #61            // com/peregrine/fx/Flow
+  #61 = Utf8               com/peregrine/fx/Flow
+  #62 = Utf8               InnerClasses
+  #63 = Utf8               Info
+  #64 = Class              #65            // com/peregrine/fx/Flow$Tag
+  #65 = Utf8               com/peregrine/fx/Flow$Tag
+  #66 = Utf8               Tag
+{
+  public abstract java.lang.String name();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+
+  public abstract int level();
+    descriptor: ()I
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: I#12
+        1
+
+  public abstract java.lang.String[] tags();
+    descriptor: ()[Ljava/lang/String;
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: []
+        []
+
+  public abstract java.lang.annotation.ElementType kind();
+    descriptor: ()Ljava/lang/annotation/ElementType;
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: e#17.#18
+        Ljava/lang/annotation/ElementType;.FIELD
+
+  public abstract java.lang.Class<?> type();
+    descriptor: ()Ljava/lang/Class;
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: c#21
+        class Ljava/lang/Object;
+    Signature: #23                          // ()Ljava/lang/Class<*>;
+
+  public abstract com.peregrine.fx.Flow$Tag nested();
+    descriptor: ()Lcom/peregrine/fx/Flow$Tag;
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: @#26(#27=s#28)
+        @com.peregrine.fx.Flow$Tag(
+          value="default"
+        )
+
+  public abstract long big();
+    descriptor: ()J
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: J#31
+        1099511627776l
+
+  public abstract double ratio();
+    descriptor: ()D
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: D#35
+        0.25d
+
+  public abstract char ch();
+    descriptor: ()C
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: C#39
+        'z'
+
+  public abstract boolean flag();
+    descriptor: ()Z
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: Z#12
+        true
+
+  public abstract byte b();
+    descriptor: ()B
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: B#12
+        (byte) 1
+
+  public abstract short s();
+    descriptor: ()S
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: S#46
+        (short) 2
+
+  public abstract float f();
+    descriptor: ()F
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    AnnotationDefault:
+      default_value: F#49
+        1.5f
+}
+SourceFile: "Flow.java"
+RuntimeVisibleAnnotations:
+  0: #53(#27=e#54.#55)
+    java.lang.annotation.Retention(
+      value=Ljava/lang/annotation/RetentionPolicy;.RUNTIME
+    )
+  1: #56(#27=[e#17.#57,e#17.#58,e#17.#18])
+    java.lang.annotation.Target(
+      value=[Ljava/lang/annotation/ElementType;.TYPE,Ljava/lang/annotation/ElementType;.METHOD,Ljava/lang/annotation/ElementType;.FIELD]
+    )
+NestHost: class com/peregrine/fx/Flow
+InnerClasses:
+  public static #63= #1 of #60;           // Info=class com/peregrine/fx/Flow$Info of class com/peregrine/fx/Flow
+  public static #66= #64 of #60;          // Tag=class com/peregrine/fx/Flow$Tag of class com/peregrine/fx/Flow

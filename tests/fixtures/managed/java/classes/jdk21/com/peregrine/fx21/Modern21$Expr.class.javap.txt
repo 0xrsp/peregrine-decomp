@@ -1,0 +1,50 @@
+Classfile /com/peregrine/fx21/Modern21$Expr.class
+  SHA-256 checksum 343190bcefd13a400b5d206c17bec908c723d55986c4bbe566fb27a6c35ade71
+  Compiled from "Modern21.java"
+interface com.peregrine.fx21.Modern21$Expr
+  minor version: 0
+  major version: 65
+  flags: (0x0600) ACC_INTERFACE, ACC_ABSTRACT
+  this_class: #1                          // com/peregrine/fx21/Modern21$Expr
+  super_class: #3                         // java/lang/Object
+  interfaces: 0, fields: 0, methods: 0, attributes: 4
+Constant pool:
+   #1 = Class              #2             // com/peregrine/fx21/Modern21$Expr
+   #2 = Utf8               com/peregrine/fx21/Modern21$Expr
+   #3 = Class              #4             // java/lang/Object
+   #4 = Utf8               java/lang/Object
+   #5 = Utf8               SourceFile
+   #6 = Utf8               Modern21.java
+   #7 = Utf8               NestHost
+   #8 = Class              #9             // com/peregrine/fx21/Modern21
+   #9 = Utf8               com/peregrine/fx21/Modern21
+  #10 = Utf8               PermittedSubclasses
+  #11 = Class              #12            // com/peregrine/fx21/Modern21$Num
+  #12 = Utf8               com/peregrine/fx21/Modern21$Num
+  #13 = Class              #14            // com/peregrine/fx21/Modern21$Add
+  #14 = Utf8               com/peregrine/fx21/Modern21$Add
+  #15 = Class              #16            // com/peregrine/fx21/Modern21$Mul
+  #16 = Utf8               com/peregrine/fx21/Modern21$Mul
+  #17 = Class              #18            // com/peregrine/fx21/Modern21$Neg
+  #18 = Utf8               com/peregrine/fx21/Modern21$Neg
+  #19 = Utf8               InnerClasses
+  #20 = Utf8               Expr
+  #21 = Utf8               Num
+  #22 = Utf8               Add
+  #23 = Utf8               Mul
+  #24 = Utf8               Neg
+{
+}
+SourceFile: "Modern21.java"
+NestHost: class com/peregrine/fx21/Modern21
+PermittedSubclasses:
+  com/peregrine/fx21/Modern21$Num
+  com/peregrine/fx21/Modern21$Add
+  com/peregrine/fx21/Modern21$Mul
+  com/peregrine/fx21/Modern21$Neg
+InnerClasses:
+  static #20= #1 of #8;                   // Expr=class com/peregrine/fx21/Modern21$Expr of class com/peregrine/fx21/Modern21
+  static final #21= #11 of #8;            // Num=class com/peregrine/fx21/Modern21$Num of class com/peregrine/fx21/Modern21
+  static final #22= #13 of #8;            // Add=class com/peregrine/fx21/Modern21$Add of class com/peregrine/fx21/Modern21
+  static final #23= #15 of #8;            // Mul=class com/peregrine/fx21/Modern21$Mul of class com/peregrine/fx21/Modern21
+  static final #24= #17 of #8;            // Neg=class com/peregrine/fx21/Modern21$Neg of class com/peregrine/fx21/Modern21

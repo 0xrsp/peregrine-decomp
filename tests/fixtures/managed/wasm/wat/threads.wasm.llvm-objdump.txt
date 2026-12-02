@@ -1,0 +1,127 @@
+
+threads.wasm:	file format wasm
+
+Sections:
+Idx Name          Size     VMA      Type
+  0 TYPE          00000006 0000000a 
+  1 FUNCTION      00000002 00000012 
+  2 MEMORY        00000004 00000016 
+  3 CODE          00000104 0000001d TEXT
+  4 name          00000024 00000123 
+
+Disassembly of section CODE:
+
+0000001d <CODE>:
+        # 1 functions in section.
+
+0000001e <atomics>:
+
+      21: 20 00        	local.get	0
+      23: 41 01        	i32.const	1
+      25: fe 00 02 00  	memory.atomic.notify 	 0
+      29: 1a           	drop
+      2a: 20 00        	local.get	0
+      2c: 41 00        	i32.const	0
+      2e: 42 7f        	i64.const	-1
+      30: fe 01 02 00  	memory.atomic.wait32 	 0
+      34: 1a           	drop
+      35: 20 00        	local.get	0
+      37: 42 00        	i64.const	0
+      39: 42 e8 07     	i64.const	1000
+      3c: fe 02 03 08  	memory.atomic.wait64 	 8
+      40: 1a           	drop
+      41: fe 03 00     	atomic.fence	
+      44: 20 00        	local.get	0
+      46: fe 10 02 00  	i32.atomic.load	 0
+      4a: 1a           	drop
+      4b: 20 00        	local.get	0
+      4d: fe 11 03 00  	i64.atomic.load	 0
+      51: 1a           	drop
+      52: 20 00        	local.get	0
+      54: fe 12 00 00  	i32.atomic.load8_u	 0
+      58: 1a           	drop
+      59: 20 00        	local.get	0
+      5b: fe 13 01 00  	i32.atomic.load16_u	 0
+      5f: 1a           	drop
+      60: 20 00        	local.get	0
+      62: fe 14 00 00  	i64.atomic.load8_u	 0
+      66: 1a           	drop
+      67: 20 00        	local.get	0
+      69: fe 15 01 00  	i64.atomic.load16_u	 0
+      6d: 1a           	drop
+      6e: 20 00        	local.get	0
+      70: fe 16 02 04  	i64.atomic.load32_u	 4
+      74: 1a           	drop
+      75: 20 00        	local.get	0
+      77: 41 01        	i32.const	1
+      79: fe 17 02 00  	i32.atomic.store	 0
+      7d: 20 00        	local.get	0
+      7f: 42 01        	i64.const	1
+      81: fe 18 03 00  	i64.atomic.store	 0
+      85: 20 00        	local.get	0
+      87: 41 01        	i32.const	1
+      89: fe 19 00 00  	i32.atomic.store8	 0
+      8d: 20 00        	local.get	0
+      8f: 41 01        	i32.const	1
+      91: fe 1a 01 00  	i32.atomic.store16	 0
+      95: 20 00        	local.get	0
+      97: 42 01        	i64.const	1
+      99: fe 1b 00 00  	i64.atomic.store8	 0
+      9d: 20 00        	local.get	0
+      9f: 42 01        	i64.const	1
+      a1: fe 1c 01 00  	i64.atomic.store16	 0
+      a5: 20 00        	local.get	0
+      a7: 42 01        	i64.const	1
+      a9: fe 1d 02 00  	i64.atomic.store32	 0
+      ad: 20 00        	local.get	0
+      af: 41 02        	i32.const	2
+      b1: fe 1e 02 00  	i32.atomic.rmw.add	 0
+      b5: 1a           	drop
+      b6: 20 00        	local.get	0
+      b8: 42 02        	i64.const	2
+      ba: fe 26 03 00  	i64.atomic.rmw.sub	 0
+      be: 1a           	drop
+      bf: 20 00        	local.get	0
+      c1: 41 02        	i32.const	2
+      c3: fe 2e 00 00  	i32.atomic.rmw8.and_u	 0
+      c7: 1a           	drop
+      c8: 20 00        	local.get	0
+      ca: 41 02        	i32.const	2
+      cc: fe 36 01 00  	i32.atomic.rmw16.or_u	 0
+      d0: 1a           	drop
+      d1: 20 00        	local.get	0
+      d3: 42 02        	i64.const	2
+      d5: fe 3e 00 00  	i64.atomic.rmw8.xor_u	 0
+      d9: 1a           	drop
+      da: 20 00        	local.get	0
+      dc: 42 02        	i64.const	2
+      de: fe 46 01 00  	i64.atomic.rmw16.xchg_u	 0
+      e2: 1a           	drop
+      e3: 20 00        	local.get	0
+      e5: 42 02        	i64.const	2
+      e7: fe 24 02 00  	i64.atomic.rmw32.add_u	 0
+      eb: 1a           	drop
+      ec: 20 00        	local.get	0
+      ee: 41 02        	i32.const	2
+      f0: fe 41 02 00  	i32.atomic.rmw.xchg	 0
+      f4: 1a           	drop
+      f5: 20 00        	local.get	0
+      f7: 41 00        	i32.const	0
+      f9: 41 01        	i32.const	1
+      fb: fe 48 02 00  	i32.atomic.rmw.cmpxchg	 0
+      ff: 1a           	drop
+     100: 20 00        	local.get	0
+     102: 41 00        	i32.const	0
+     104: 41 01        	i32.const	1
+     106: fe 4a 00 00  	i32.atomic.rmw8.cmpxchg_u	 0
+     10a: 1a           	drop
+     10b: 20 00        	local.get	0
+     10d: 42 00        	i64.const	0
+     10f: 42 01        	i64.const	1
+     111: fe 4e 02 00  	i64.atomic.rmw32.cmpxchg_u	 0
+     115: 1a           	drop
+     116: 20 00        	local.get	0
+     118: 42 00        	i64.const	0
+     11a: 42 01        	i64.const	1
+     11c: fe 49 03 00  	i64.atomic.rmw.cmpxchg	 0
+     120: 0b           	end

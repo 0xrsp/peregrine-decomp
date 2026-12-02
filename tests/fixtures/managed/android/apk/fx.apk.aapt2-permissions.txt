@@ -1,0 +1,5 @@
+package: com.peregrine.apk
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+uses-permission: name='android.permission.READ_CONTACTS' maxSdkVersion='33'
+permission: com.peregrine.apk.permission.SYNC

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Peregrine Fixture</string>
+    <string name="unicode">ünïcöde € 😀</string>
+    <string name="formatted">Hello %1$s, you have %2$d items</string>
+    <string name="styled"><b>bold</b> and <i>italic</i></string>
+    <string-array name="planets">
+        <item>Mercury</item>
+        <item>Venus</item>
+    </string-array>
+    <integer-array name="primes">
+        <item>2</item>
+        <item>3</item>
+        <item>5</item>
+    </integer-array>
+    <plurals name="items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <color name="accent">#FF336699</color>
+    <color name="translucent">#80FF0000</color>
+    <dimen name="margin">16dp</dimen>
+    <dimen name="text">14sp</dimen>
+    <dimen name="fraction_like">1.5px</dimen>
+    <bool name="enabled">true</bool>
+    <integer name="count">42</integer>
+    <fraction name="ratio">25%</fraction>
+    <item name="label" type="id" />
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

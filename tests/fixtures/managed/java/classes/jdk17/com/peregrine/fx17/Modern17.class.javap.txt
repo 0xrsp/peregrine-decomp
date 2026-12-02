@@ -1,0 +1,368 @@
+Classfile /com/peregrine/fx17/Modern17.class
+  SHA-256 checksum 7a63c5eea6f024a2de5eda72c733c67b040ba74b2f36049859994c4526820a80
+  Compiled from "Modern17.java"
+public class com.peregrine.fx17.Modern17
+  minor version: 0
+  major version: 61
+  flags: (0x0021) ACC_PUBLIC, ACC_SUPER
+  this_class: #51                         // com/peregrine/fx17/Modern17
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 1, methods: 4, attributes: 4
+Constant pool:
+    #1 = Methodref          #2.#3         // java/lang/Object."<init>":()V
+    #2 = Class              #4            // java/lang/Object
+    #3 = NameAndType        #5:#6         // "<init>":()V
+    #4 = Utf8               java/lang/Object
+    #5 = Utf8               <init>
+    #6 = Utf8               ()V
+    #7 = Class              #8            // com/peregrine/fx17/Modern17$Circle
+    #8 = Utf8               com/peregrine/fx17/Modern17$Circle
+    #9 = Class              #10           // java/lang/Math
+   #10 = Utf8               java/lang/Math
+   #11 = Double             3.141592653589793d
+   #13 = Methodref          #7.#14        // com/peregrine/fx17/Modern17$Circle.radius:()D
+   #14 = NameAndType        #15:#16       // radius:()D
+   #15 = Utf8               radius
+   #16 = Utf8               ()D
+   #17 = Class              #18           // com/peregrine/fx17/Modern17$Square
+   #18 = Utf8               com/peregrine/fx17/Modern17$Square
+   #19 = Methodref          #17.#20       // com/peregrine/fx17/Modern17$Square.side:()D
+   #20 = NameAndType        #21:#16       // side:()D
+   #21 = Utf8               side
+   #22 = Methodref          #23.#24       // java/lang/String.hashCode:()I
+   #23 = Class              #25           // java/lang/String
+   #24 = NameAndType        #26:#27       // hashCode:()I
+   #25 = Utf8               java/lang/String
+   #26 = Utf8               hashCode
+   #27 = Utf8               ()I
+   #28 = String             #29           // SAT
+   #29 = Utf8               SAT
+   #30 = Methodref          #23.#31       // java/lang/String.equals:(Ljava/lang/Object;)Z
+   #31 = NameAndType        #32:#33       // equals:(Ljava/lang/Object;)Z
+   #32 = Utf8               equals
+   #33 = Utf8               (Ljava/lang/Object;)Z
+   #34 = String             #35           // SUN
+   #35 = Utf8               SUN
+   #36 = String             #37           // MON
+   #37 = Utf8               MON
+   #38 = Methodref          #23.#39       // java/lang/String.length:()I
+   #39 = NameAndType        #40:#27       // length:()I
+   #40 = Utf8               length
+   #41 = Methodref          #2.#42        // java/lang/Object.getClass:()Ljava/lang/Class;
+   #42 = NameAndType        #43:#44       // getClass:()Ljava/lang/Class;
+   #43 = Utf8               getClass
+   #44 = Utf8               ()Ljava/lang/Class;
+   #45 = Methodref          #46.#47       // java/lang/Class.getSimpleName:()Ljava/lang/String;
+   #46 = Class              #48           // java/lang/Class
+   #47 = NameAndType        #49:#50       // getSimpleName:()Ljava/lang/String;
+   #48 = Utf8               java/lang/Class
+   #49 = Utf8               getSimpleName
+   #50 = Utf8               ()Ljava/lang/String;
+   #51 = Class              #52           // com/peregrine/fx17/Modern17
+   #52 = Utf8               com/peregrine/fx17/Modern17
+   #53 = String             #54           // Text block with \"quotes\" and a joined line.\n  indented line\n
+   #54 = Utf8               Text block with \"quotes\" and a joined line.\n  indented line\n
+   #55 = InterfaceMethodref #56.#57       // java/util/List.of:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;
+   #56 = Class              #58           // java/util/List
+   #57 = NameAndType        #59:#60       // of:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;
+   #58 = Utf8               java/util/List
+   #59 = Utf8               of
+   #60 = Utf8               (Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;
+   #61 = InterfaceMethodref #56.#62       // java/util/List.get:(I)Ljava/lang/Object;
+   #62 = NameAndType        #63:#64       // get:(I)Ljava/lang/Object;
+   #63 = Utf8               get
+   #64 = Utf8               (I)Ljava/lang/Object;
+   #65 = Class              #66           // com/peregrine/fx17/Modern17$Pair
+   #66 = Utf8               com/peregrine/fx17/Modern17$Pair
+   #67 = Methodref          #68.#69       // java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+   #68 = Class              #70           // java/lang/Integer
+   #69 = NameAndType        #71:#72       // valueOf:(I)Ljava/lang/Integer;
+   #70 = Utf8               java/lang/Integer
+   #71 = Utf8               valueOf
+   #72 = Utf8               (I)Ljava/lang/Integer;
+   #73 = String             #74           // x
+   #74 = Utf8               x
+   #75 = Methodref          #65.#76       // com/peregrine/fx17/Modern17$Pair."<init>":(Ljava/lang/Object;Ljava/lang/Object;)V
+   #76 = NameAndType        #5:#77        // "<init>":(Ljava/lang/Object;Ljava/lang/Object;)V
+   #77 = Utf8               (Ljava/lang/Object;Ljava/lang/Object;)V
+   #78 = Methodref          #23.#79       // java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+   #79 = NameAndType        #71:#80       // valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+   #80 = Utf8               (Ljava/lang/Object;)Ljava/lang/String;
+   #81 = InvokeDynamic      #0:#82        // #0:makeConcatWithConstants:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+   #82 = NameAndType        #83:#84       // makeConcatWithConstants:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+   #83 = Utf8               makeConcatWithConstants
+   #84 = Utf8               (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+   #85 = Utf8               TEXT
+   #86 = Utf8               Ljava/lang/String;
+   #87 = Utf8               ConstantValue
+   #88 = Utf8               Code
+   #89 = Utf8               LineNumberTable
+   #90 = Utf8               LocalVariableTable
+   #91 = Utf8               this
+   #92 = Utf8               Lcom/peregrine/fx17/Modern17;
+   #93 = Utf8               area
+   #94 = Utf8               (Lcom/peregrine/fx17/Modern17$Shape;)D
+   #95 = Utf8               c
+   #96 = Utf8               Lcom/peregrine/fx17/Modern17$Circle;
+   #97 = Utf8               sq
+   #98 = Utf8               Lcom/peregrine/fx17/Modern17$Square;
+   #99 = Utf8               s
+  #100 = Utf8               Lcom/peregrine/fx17/Modern17$Shape;
+  #101 = Utf8               StackMapTable
+  #102 = Utf8               score
+  #103 = Utf8               (Ljava/lang/String;)I
+  #104 = Utf8               base
+  #105 = Utf8               I
+  #106 = Utf8               day
+  #107 = Utf8               kind
+  #108 = Utf8               o
+  #109 = Utf8               Ljava/lang/Object;
+  #110 = Utf8               name
+  #111 = Utf8               list
+  #112 = Utf8               Ljava/util/List;
+  #113 = Utf8               LocalVariableTypeTable
+  #114 = Utf8               Ljava/util/List<Ljava/lang/String;>;
+  #115 = Utf8               SourceFile
+  #116 = Utf8               Modern17.java
+  #117 = Utf8               NestMembers
+  #118 = Class              #119          // com/peregrine/fx17/Modern17$Triangle
+  #119 = Utf8               com/peregrine/fx17/Modern17$Triangle
+  #120 = Class              #121          // com/peregrine/fx17/Modern17$Poly
+  #121 = Utf8               com/peregrine/fx17/Modern17$Poly
+  #122 = Class              #123          // com/peregrine/fx17/Modern17$Shape
+  #123 = Utf8               com/peregrine/fx17/Modern17$Shape
+  #124 = Utf8               BootstrapMethods
+  #125 = MethodHandle       6:#126        // REF_invokeStatic java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #126 = Methodref          #127.#128     // java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #127 = Class              #129          // java/lang/invoke/StringConcatFactory
+  #128 = NameAndType        #83:#130      // makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #129 = Utf8               java/lang/invoke/StringConcatFactory
+  #130 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #131 = String             #132          // \u0001\u0001
+  #132 = Utf8               \u0001\u0001
+  #133 = Utf8               InnerClasses
+  #134 = Utf8               Circle
+  #135 = Utf8               Square
+  #136 = Utf8               Pair
+  #137 = Utf8               Triangle
+  #138 = Utf8               Poly
+  #139 = Utf8               Shape
+  #140 = Class              #141          // java/lang/invoke/MethodHandles$Lookup
+  #141 = Utf8               java/lang/invoke/MethodHandles$Lookup
+  #142 = Class              #143          // java/lang/invoke/MethodHandles
+  #143 = Utf8               java/lang/invoke/MethodHandles
+  #144 = Utf8               Lookup
+{
+  static final java.lang.String TEXT;
+    descriptor: Ljava/lang/String;
+    flags: (0x0018) ACC_STATIC, ACC_FINAL
+    ConstantValue: String Text block with \"quotes\" and a joined line.\n  indented line\n
+
+  public com.peregrine.fx17.Modern17();
+    descriptor: ()V
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+      LineNumberTable:
+        line 7: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       5     0  this   Lcom/peregrine/fx17/Modern17;
+
+  public static double area(com.peregrine.fx17.Modern17$Shape);
+    descriptor: (Lcom/peregrine/fx17/Modern17$Shape;)D
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=4, locals=2, args_size=1
+         0: aload_0
+         1: instanceof    #7                  // class com/peregrine/fx17/Modern17$Circle
+         4: ifeq          26
+         7: aload_0
+         8: checkcast     #7                  // class com/peregrine/fx17/Modern17$Circle
+        11: astore_1
+        12: ldc2_w        #11                 // double 3.141592653589793d
+        15: aload_1
+        16: invokevirtual #13                 // Method com/peregrine/fx17/Modern17$Circle.radius:()D
+        19: dmul
+        20: aload_1
+        21: invokevirtual #13                 // Method com/peregrine/fx17/Modern17$Circle.radius:()D
+        24: dmul
+        25: dreturn
+        26: aload_0
+        27: instanceof    #17                 // class com/peregrine/fx17/Modern17$Square
+        30: ifeq          57
+        33: aload_0
+        34: checkcast     #17                 // class com/peregrine/fx17/Modern17$Square
+        37: astore_1
+        38: aload_1
+        39: invokevirtual #19                 // Method com/peregrine/fx17/Modern17$Square.side:()D
+        42: dconst_0
+        43: dcmpl
+        44: ifle          57
+        47: aload_1
+        48: invokevirtual #19                 // Method com/peregrine/fx17/Modern17$Square.side:()D
+        51: aload_1
+        52: invokevirtual #19                 // Method com/peregrine/fx17/Modern17$Square.side:()D
+        55: dmul
+        56: dreturn
+        57: dconst_0
+        58: dreturn
+      LineNumberTable:
+        line 39: 0
+        line 40: 26
+        line 41: 57
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+           12      14     1     c   Lcom/peregrine/fx17/Modern17$Circle;
+           38      19     1    sq   Lcom/peregrine/fx17/Modern17$Square;
+            0      59     0     s   Lcom/peregrine/fx17/Modern17$Shape;
+      StackMapTable: number_of_entries = 2
+        frame_type = 26 /* same */
+        frame_type = 30 /* same */
+
+  public static int score(java.lang.String);
+    descriptor: (Ljava/lang/String;)I
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=2, locals=4, args_size=1
+         0: aload_0
+         1: astore_1
+         2: iconst_m1
+         3: istore_2
+         4: aload_1
+         5: invokevirtual #22                 // Method java/lang/String.hashCode:()I
+         8: lookupswitch  { // 3
+                   76524: 72
+                   81862: 44
+                   82476: 58
+                 default: 83
+            }
+        44: aload_1
+        45: ldc           #28                 // String SAT
+        47: invokevirtual #30                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        50: ifeq          83
+        53: iconst_0
+        54: istore_2
+        55: goto          83
+        58: aload_1
+        59: ldc           #34                 // String SUN
+        61: invokevirtual #30                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        64: ifeq          83
+        67: iconst_1
+        68: istore_2
+        69: goto          83
+        72: aload_1
+        73: ldc           #36                 // String MON
+        75: invokevirtual #30                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        78: ifeq          83
+        81: iconst_2
+        82: istore_2
+        83: iload_2
+        84: tableswitch   { // 0 to 2
+                       0: 112
+                       1: 112
+                       2: 116
+                 default: 127
+            }
+       112: iconst_0
+       113: goto          134
+       116: aload_0
+       117: invokevirtual #38                 // Method java/lang/String.length:()I
+       120: istore_3
+       121: iload_3
+       122: iconst_2
+       123: imul
+       124: goto          134
+       127: aload_0
+       128: invokevirtual #22                 // Method java/lang/String.hashCode:()I
+       131: bipush        7
+       133: iand
+       134: ireturn
+      LineNumberTable:
+        line 45: 0
+        line 46: 112
+        line 48: 116
+        line 49: 121
+        line 51: 127
+        line 45: 134
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+          121       6     3  base   I
+            0     135     0   day   Ljava/lang/String;
+      StackMapTable: number_of_entries = 8
+        frame_type = 253 /* append */
+          offset_delta = 44
+          locals = [ class java/lang/String, int ]
+        frame_type = 13 /* same */
+        frame_type = 13 /* same */
+        frame_type = 10 /* same */
+        frame_type = 28 /* same */
+        frame_type = 3 /* same */
+        frame_type = 10 /* same */
+        frame_type = 255 /* full_frame */
+          offset_delta = 6
+          locals = [ class java/lang/String ]
+          stack = [ int ]
+
+  public static java.lang.String kind(java.lang.Object);
+    descriptor: (Ljava/lang/Object;)Ljava/lang/String;
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=5, locals=3, args_size=1
+         0: aload_0
+         1: invokevirtual #41                 // Method java/lang/Object.getClass:()Ljava/lang/Class;
+         4: invokevirtual #45                 // Method java/lang/Class.getSimpleName:()Ljava/lang/String;
+         7: astore_1
+         8: aload_1
+         9: ldc           #53                 // String Text block with \"quotes\" and a joined line.\n  indented line\n
+        11: invokestatic  #55                 // InterfaceMethod java/util/List.of:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;
+        14: astore_2
+        15: aload_2
+        16: iconst_0
+        17: invokeinterface #61,  2           // InterfaceMethod java/util/List.get:(I)Ljava/lang/Object;
+        22: checkcast     #23                 // class java/lang/String
+        25: new           #65                 // class com/peregrine/fx17/Modern17$Pair
+        28: dup
+        29: iconst_1
+        30: invokestatic  #67                 // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+        33: ldc           #73                 // String x
+        35: invokespecial #75                 // Method com/peregrine/fx17/Modern17$Pair."<init>":(Ljava/lang/Object;Ljava/lang/Object;)V
+        38: invokestatic  #78                 // Method java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+        41: invokedynamic #81,  0             // InvokeDynamic #0:makeConcatWithConstants:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+        46: areturn
+      LineNumberTable:
+        line 56: 0
+        line 57: 8
+        line 58: 15
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      47     0     o   Ljava/lang/Object;
+            8      39     1  name   Ljava/lang/String;
+           15      32     2  list   Ljava/util/List;
+      LocalVariableTypeTable:
+        Start  Length  Slot  Name   Signature
+           15      32     2  list   Ljava/util/List<Ljava/lang/String;>;
+}
+SourceFile: "Modern17.java"
+NestMembers:
+  com/peregrine/fx17/Modern17$Pair
+  com/peregrine/fx17/Modern17$Triangle
+  com/peregrine/fx17/Modern17$Poly
+  com/peregrine/fx17/Modern17$Square
+  com/peregrine/fx17/Modern17$Circle
+  com/peregrine/fx17/Modern17$Shape
+BootstrapMethods:
+  0: #125 REF_invokeStatic java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #131 \u0001\u0001
+InnerClasses:
+  public static final #134= #7 of #51;    // Circle=class com/peregrine/fx17/Modern17$Circle of class com/peregrine/fx17/Modern17
+  public static final #135= #17 of #51;   // Square=class com/peregrine/fx17/Modern17$Square of class com/peregrine/fx17/Modern17
+  public static final #136= #65 of #51;   // Pair=class com/peregrine/fx17/Modern17$Pair of class com/peregrine/fx17/Modern17
+  public static final #137= #118 of #51;  // Triangle=class com/peregrine/fx17/Modern17$Triangle of class com/peregrine/fx17/Modern17
+  public static #138= #120 of #51;        // Poly=class com/peregrine/fx17/Modern17$Poly of class com/peregrine/fx17/Modern17
+  public static #139= #122 of #51;        // Shape=class com/peregrine/fx17/Modern17$Shape of class com/peregrine/fx17/Modern17
+  public static final #144= #140 of #142; // Lookup=class java/lang/invoke/MethodHandles$Lookup of class java/lang/invoke/MethodHandles

@@ -1,0 +1,60 @@
+
+exceptions_exnref.wasm:	file format wasm 0x1
+module name: <eh_exnref>
+
+Sections:
+
+     Type start=0x0000000a end=0x0000001b (size=0x00000011) count: 4
+   Import start=0x0000001d end=0x0000002e (size=0x00000011) count: 1
+ Function start=0x00000030 end=0x00000032 (size=0x00000002) count: 1
+      Tag start=0x00000034 end=0x00000037 (size=0x00000003) count: 1
+     Code start=0x00000039 end=0x00000066 (size=0x0000002d) count: 1
+   Custom start=0x00000068 end=0x0000009d (size=0x00000035) "name"
+
+Section Details:
+
+Type[4]:
+ - type[0] () -> nil
+ - type[1] (i32) -> nil
+ - type[2] () -> i32
+ - type[3] () -> (i32, exnref)
+Import[1]:
+ - func[0] sig=0 <may_throw> <- env.may_throw
+Function[1]:
+ - func[1] sig=2 <modern>
+Tag[1]:
+ - tag[0] sig=1
+Code[1]:
+ - func[1] size=43 <modern>
+Custom:
+ - name: "name"
+ - module <eh_exnref>
+ - func[0] <may_throw>
+ - func[1] <modern>
+ - tag[0] <e1>
+
+Code Disassembly:
+
+00003b func[1] <modern>:
+ 00003c: 02 7f                      | block i32
+ 00003e: 02 03                      |   block type[3]
+ 000040: 02 40                      |     block
+ 000042: 02 69                      |       block exnref
+ 000044: 1f 40 04 00 00 03 01 00 02 |         try_table catch 0 3 catch_ref 0 2 catch_all  1 catch_all_ref  0
+ 00004d: 02 01 03 00                | 
+ 000051: 10 00                      |           call 0 <may_throw>
+ 000053: 41 05                      |           i32.const 5
+ 000055: 08 00                      |           throw 0 <e1>
+ 000057: 0b                         |         end
+ 000058: 41 00                      |         i32.const 0
+ 00005a: 0f                         |         return
+ 00005b: 0b                         |       end
+ 00005c: 0a                         |       throw_ref
+ 00005d: 0b                         |     end
+ 00005e: 41 02                      |     i32.const 2
+ 000060: 0f                         |     return
+ 000061: 0b                         |   end
+ 000062: 0a                         |   throw_ref
+ 000063: 00                         |   unreachable
+ 000064: 0b                         | end
+ 000065: 0b                         | end

@@ -1,0 +1,55 @@
+Classfile /com/peregrine/fx/Switches$Color$1.class
+  SHA-256 checksum 403402d02a4eefea29fc3f605b611f3d98cd2e29e6cd47c7e6b34cc14cb010ea
+final class com.peregrine.fx.Switches$Color$1 extends com.peregrine.fx.Switches$Color
+  minor version: 0
+  major version: 61
+  flags: (0x4030) ACC_FINAL, ACC_SUPER, ACC_ENUM
+  this_class: #9                          // com/peregrine/fx/Switches$Color$1
+  super_class: #2                         // com/peregrine/fx/Switches$Color
+  interfaces: 0, fields: 0, methods: 2, attributes: 3
+Constant pool:
+   #1 = Methodref          #2.#3          // com/peregrine/fx/Switches$Color."<init>":(Ljava/lang/String;ILjava/lang/String;)V
+   #2 = Class              #4             // com/peregrine/fx/Switches$Color
+   #3 = NameAndType        #5:#6          // "<init>":(Ljava/lang/String;ILjava/lang/String;)V
+   #4 = Utf8               com/peregrine/fx/Switches$Color
+   #5 = Utf8               <init>
+   #6 = Utf8               (Ljava/lang/String;ILjava/lang/String;)V
+   #7 = String             #8             // B!
+   #8 = Utf8               B!
+   #9 = Class              #10            // com/peregrine/fx/Switches$Color$1
+  #10 = Utf8               com/peregrine/fx/Switches$Color$1
+  #11 = Utf8               Code
+  #12 = Utf8               code
+  #13 = Utf8               ()Ljava/lang/String;
+  #14 = Utf8               EnclosingMethod
+  #15 = Utf8               NestHost
+  #16 = Class              #17            // com/peregrine/fx/Switches
+  #17 = Utf8               com/peregrine/fx/Switches
+  #18 = Utf8               InnerClasses
+  #19 = Utf8               Color
+{
+  private com.peregrine.fx.Switches$Color$1(java.lang.String, int, java.lang.String);
+    descriptor: (Ljava/lang/String;ILjava/lang/String;)V
+    flags: (0x0002) ACC_PRIVATE
+    Code:
+      stack=4, locals=4, args_size=4
+         0: aload_0
+         1: aload_1
+         2: iload_2
+         3: aload_3
+         4: invokespecial #1                  // Method com/peregrine/fx/Switches$Color."<init>":(Ljava/lang/String;ILjava/lang/String;)V
+         7: return
+
+  java.lang.String code();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: ldc           #7                  // String B!
+         2: areturn
+}
+EnclosingMethod: #2.#0                  // com.peregrine.fx.Switches$Color
+NestHost: class com/peregrine/fx/Switches
+InnerClasses:
+  public static #19= #2 of #16;           // Color=class com/peregrine/fx/Switches$Color of class com/peregrine/fx/Switches
+  final #9;                               // class com/peregrine/fx/Switches$Color$1

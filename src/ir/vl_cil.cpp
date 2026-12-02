@@ -790,7 +790,15 @@ void binop(CL* L, u16 ik, u16 fk) {
         push(L, vb_tmp(&L->b, fk, sz, 2, x, y), k);
         return;
     }
-    push(L, vb_tmp(&L->b, ik, sz, 2, x, y), k);
+    const u32 r = vb_tmp(&L->b, ik, sz, 2, x, y);
+    // integer division by zero (or MIN / -1) throws: the op stays even when its result is unused
+    if (ik == P_SDIV || ik == P_UDIV || ik == P_SREM || ik == P_UREM) {
+        const PirVal& dv = L->f->vals.data[y];
+        const u64 c = dv.c & pir_mask(sz);
+        const bool safe = dv.kind == V_CONST && c && !((ik == P_SDIV || ik == P_SREM) && c == pir_mask(sz));
+        if (!safe && L->f->vals.data[r].def != NONE) L->f->ops.data[L->f->vals.data[r].def].flags |= OPF_SIDE;
+    }
+    push(L, r, k);
 }
 
 void shift(CL* L, u16 kind) {

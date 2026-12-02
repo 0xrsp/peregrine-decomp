@@ -3513,6 +3513,7 @@ static bool stmt_visible(OutState* O, u32 oi) {
         return co == NONE || !O->inl.data[f->ops.data[co].dst];          // else printed at its use
     }
     if (op.kind == P_INTRIN && (op.flags & OPF_SIDE) && (op.dst == NONE || is_mem(O, op.dst) || !f->vals.data[op.dst].uses)) return true;
+    if (pir_has_side_effects(&op) && op.dst != NONE && !f->vals.data[op.dst].uses) return true;    // bytecode: an unused a / b still throws
     if (op.dst == NONE || !is_ssa(O, op.dst) || O->inl.data[op.dst] || is_mem(O, op.dst)) return false;
     if (!f->vals.data[op.dst].uses) {
         if (O->webn.data[find(O, op.dst)] <= 1) return false;
@@ -3579,7 +3580,8 @@ static void statement(OutState* O, u32 oi) {
         if (op.flags & OPF_NORET) noret_tail(O, n);
         return;
     }
-    if (op.kind == P_INTRIN && (op.flags & OPF_SIDE) && (op.dst == NONE || is_mem(O, op.dst) || !f->vals.data[op.dst].uses)) {
+    if ((op.kind == P_INTRIN && (op.flags & OPF_SIDE) && (op.dst == NONE || is_mem(O, op.dst) || !f->vals.data[op.dst].uses)) ||
+        (pir_has_side_effects(&op) && op.dst != NONE && !f->vals.data[op.dst].uses)) {
         const u32 n = nbegin(O, CS_STMT);
         addr_prefix(O, oi, n);
         run_of(O, n, 2, [&] { op_expr(O, oi, PR_ASSIGN); });

@@ -216,6 +216,7 @@ u32 ct_probe_payloads(const u8* file, u64 size, const Image* img, Arena* arena, 
     }
     CtProbeIn in = { file, size, img, image_file_end(img, file, size), arena, nullptr };
     u32 n = 0;
+    u64 in_res = 0;                             // bit k: out[k] came from a resource (image memory)
     const CtTable* t = table();
     bool generic_pass = false;
     for (u32 pass = 0; pass < 2; ++pass, generic_pass = true) {
@@ -234,10 +235,21 @@ u32 ct_probe_payloads(const u8* file, u64 size, const Image* img, Arena* arena, 
             if (!row->list(sp.data, sp.size, arena, &l, err, sizeof(err))) continue;
             l.kind = row->kind;
             l.offset = sp.data >= file && sp.data < file + size ? (u64)(sp.data - file) : 0;
+            if (sp.data >= img->mem && sp.data < img->mem + img->mem_size) {   // a resource: its file offset
+                const Rva r = (Rva)(sp.data - img->mem);
+                for (u32 s = 0; s < img->seg_count; ++s) {
+                    const Segment& g = img->segs[s];
+                    if (r >= g.rva && r - g.rva < g.file_size) { l.offset = (u64)g.file_off + (r - g.rva); break; }
+                }
+            }
             if (sp.version[0] && !l.version[0]) memcpy(l.version, sp.version, sizeof(l.version));
             bool dup = false;
-            for (u32 k = 0; k < n && !dup; ++k) dup = generic_pass && spans_overlap(out[k], l);
-            if (!dup) out[n++] = l;
+            // Payloads in resources (py2exe's script) don't hide a generic zip whose offsets start at the file start.
+            for (u32 k = 0; k < n && !dup; ++k) dup = generic_pass && !(in_res >> (k & 63) & 1) && spans_overlap(out[k], l);
+            if (!dup) {
+                if (sp.data >= img->mem && sp.data < img->mem + img->mem_size && n < 64) in_res |= 1ull << n;
+                out[n++] = l;
+            }
         }
     }
     if (own) {

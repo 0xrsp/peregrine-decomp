@@ -3053,7 +3053,7 @@ u32 find_method(VeCtx* X, const char* cls, const char* name, u32 nargs, bool own
         const u32 t = vm_type_by_name(X, cur);
         if (t == VM_NONE) return NONE;
         const VmType& ty = X->m->types[t];
-        u32 hit = NONE, hits = 0, exact = NONE;
+        u32 hit = NONE, hits = 0, exact = NONE, known = 0;
         for (u32 i = 0; i < ty.method_count; ++i) {
             const VmMethod& m = X->m->methods[ty.first_method + i];
             if (strcmp(vm_str(X->m, m.name), name) || m.code == RVA_NONE) continue;
@@ -3065,6 +3065,7 @@ u32 find_method(VeCtx* X, const char* cls, const char* name, u32 nargs, bool own
             const char* sig = vm_str(X->m, m.sig);
             if (sig && sig[0] == '(' && nargs != NONE) {
                 u32 np = 0;
+                ++known;
                 for (const char* d = sig + 1; *d && *d != ')'; ++np) {
                     while (*d == '[') ++d;
                     if (*d == 'L') { while (*d && *d != ';') ++d; if (*d) ++d; }
@@ -3074,7 +3075,10 @@ u32 find_method(VeCtx* X, const char* cls, const char* name, u32 nargs, bool own
             }
         }
         if (hits > 1 && exact != NONE) return exact;
-        if (hits >= 1) return hit;
+        // a constructor of another arity: the superclass's (R8 calls it directly on a class whose own is unused)
+        const bool ctor = !strcmp(name, "<init>") || !strcmp(name, ".ctor");
+        if (hits >= 1 && !(ctor && exact == NONE && known == hits)) return hit;
+        if (own_only && ctor && hits) return NONE;
         if (!ty.base) return NONE;
         snprintf(cur, sizeof(cur), "%s", vm_str(X->m, ty.base));
     }

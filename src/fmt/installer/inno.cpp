@@ -606,12 +606,17 @@ u8 classify_ext(const char* path) {
 bool in_probe(CtProbeIn* in, CtSpan* out) {
     const u8* r;
     u64 rn;
-    // 5.1.5+: the loader table is RCDATA #11111.
-    if (!ct_find_resource(in, 10, nullptr, 11111, nullptr, &r, &rn) || rn < 44 || memcmp(r, LDR_ID, 12)) return false;
+    // 5.1.5+: the loader table is RCDATA #11111. Older loaders: "Inno" at file offset 0x30 (+ table offset); their
+    // tables and records are not supported: listed as an empty container with a warning.
+    const bool table = ct_find_resource(in, 10, nullptr, 11111, nullptr, &r, &rn) && rn >= 44 && !memcmp(r, LDR_ID, 12);
+    const bool old = !table && in->size > 0x40 && !memcmp(in->file + 0x30, "Inno", 4);
+    if (!table && !old) return false;
     out->data = in->file;               // offsets in the table are file offsets
     out->size = in->size;
     return true;
 }
+
+bool old_loader(const u8* d, u64 n) { return n > 0x40 && !memcmp(d + 0x30, "Inno", 4); }
 
 bool in_list(const u8* d, u64 n, Arena* a, ContainerList* out, char* err, u32 err_cap) {
     *out = {};
@@ -619,7 +624,12 @@ bool in_list(const u8* d, u64 n, Arena* a, ContainerList* out, char* err, u32 er
     out->src_size = n;
     InnoScript* s = arena_push_array<InnoScript>(a, 1);
     if (!s) { snprintf(err, err_cap, "out of memory"); return false; }
-    if (!inno_parse(d, n, a, s, err, err_cap)) return false;
+    if (!inno_parse(d, n, a, s, err, err_cap)) {
+        if (!old_loader(d, n)) return false;
+        snprintf(out->version, sizeof(out->version), "old loader (< 5.1.5)");
+        snprintf(out->warnings, sizeof(out->warnings), "Inno Setup loader without the RCDATA 11111 table: not supported");
+        return true;
+    }
     out->user = s;
     snprintf(out->version, sizeof(out->version), "%s", s->version_text);
     snprintf(out->warnings, sizeof(out->warnings), "%s", s->warnings);

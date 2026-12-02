@@ -16,14 +16,14 @@ mg-fix-b fixtures.
 | NSIS members | every ExtractFile target named by its output path (`$OUTDIR` tracked through `SetOutPath`), deduplicated by path + data offset, plugin DLLs (`$PLUGINSDIR\…`), the uninstaller rebuilt (stub + icon patches + uninstaller body: opens as a PE whose payload is the uninstaller script), files classified by content (image / bytecode / zip) |
 | NSIS manifest | `NSIS installer` / `NSIS uninstaller` section: version, name, install dir, regkey, commands, opcode table, install types, callbacks, languages, files, sections (flags, install types, command range), pages, registry, ini, shortcut, exec, plugin (System::Call strings in full), and the same for the uninstaller (`uninstall sections`, `uninstall registry` ...) |
 | NSIS metadata | `commands`, `uninstall_commands`, `sections`, `pages`, `files` (provider `NSIS`), `actions` (provider `NSIS actions`) |
-| Inno detection | SetupLdr offset table in RCDATA #11111 (probe); table version 1 (32-bit offsets) and 2 (64-bit, 6.5+), CRC-checked; setup-0 id `Inno Setup Setup Data (x.y.z)[ (u)]` |
+| Inno detection | SetupLdr offset table in RCDATA #11111 (probe; pre-5.1.5 loaders, "Inno" at file offset 0x30, show as an empty container with an "unsupported" warning); table version 1 (32-bit offsets) and 2 (64-bit, 6.5+), CRC-checked; setup-0 id `Inno Setup Setup Data (x.y.z)[ (u)]` |
 | Inno setup-0 | compressed blocks (CRC'd header with 32- or 64-bit stored size, 4 KiB CRC'd chunks, LZMA1; zlib fallback for < 4.1.6); 6.4+ encryption header (CRC + `TSetupEncryptionHeader`) skipped / read for the encryption flag |
 | Inno records | table-driven layouts (`inno_layout.cpp`): Delphi strings (u32 byte length, UTF-16 in Unicode builds), AnsiStrings raw, packed fields, sets as bitmasks (Delphi size rule), ANSI-only fields / set members; versions 5.5.7–5.6.x (5.5.9, 5.6.1), 6.0.x (6.0.5), 6.7.x (6.7.4); unknown versions → file locations only (nearest layout) + warning |
 | Inno setup-1 | `zlb\x1A` chunks: stored / zlib / bzip2 / LZMA / LZMA2; solid chunks decoded once (per-thread one-entry cache); call-instruction filter undone (per 64 KiB block for files, whole buffer for setup.e32); encrypted chunks → `CE_ENCRYPTED`, not decrypted |
 | Inno members | every file entry with a location, named by `DestName` (`{app}\app.exe`, `{tmp}\codehelper.dll`), same-destination duplicates suffixed `~N`; `setup.e32` (the setup / uninstaller program, CRC-checked); unknown versions: `location_NNNN.bin` |
 | Inno manifest | `Inno Setup` section: setup data id, version, layout, app name / version / publisher / id / URL, default dir / group, uninstallable, privileges, compression, architectures, password / encryption, options; lists: languages, types, components, tasks, dirs, files, icons, ini, registry, install / uninstall delete, run / uninstall run; `[Code]` size + procedure names (with `<event('…')>` names in 6.x) |
 | Inno metadata | one table per entry list, columns generated from the layouts (union over versions), + `setup_header` (field / value rows) |
-| Tests | `tests/test_nsis.cpp`: 18 makensis fixtures vs `*.files.txt` (members + SHA-256, uninstaller, manifest sections / pages / registry / INI / shortcuts / exec / plugins, metadata tables), NSIS 3 ANSI fixture, stored-header body, scan / strings unit checks; `tests/test_inno.cpp`: synthetic installers built with a record writer (6.0 Unicode, 5.5 ANSI, unknown version, CRC / truncation corruption), 8 ISCC fixtures vs `*.files.txt` (corpus), SHA-1 / SHA-256 of every file in the fixtures + the call-filter fixture + Inno Setup's own 5.5.9 / 5.6.1 / 6.0.5 / 6.7.4 installers (corpus) |
+| Tests | `tests/test_nsis.cpp`: 18 makensis fixtures vs `*.files.txt` (members + SHA-256, uninstaller, manifest sections / pages / registry / INI / shortcuts / exec / plugins, metadata tables), NSIS 3 ANSI fixture, stored-header body, scan / strings unit checks; `tests/test_inno.cpp`: synthetic installers built with a record writer (6.0 Unicode, 5.5 ANSI, unknown version, CRC / truncation corruption), 8 ISCC fixtures vs `*.files.txt` and `*.innoextract.txt` (corpus), SHA-1 / SHA-256 of every file in the fixtures + the call-filter fixture + Inno Setup's own 5.5.9 / 5.6.1 / 6.0.5 / 6.7.4 installers (corpus) |
 | Fuzz | `NSIS body (stored header)`, `NSIS installer (LZMA)`, `Inno Setup (synthetic setup-0 / setup-1)` (the run repairs CRCs so mutations reach the record parsers) |
 
 ## File map
@@ -99,6 +99,8 @@ Extend:
 9. **NSIS `$OUTDIR`** is tracked linearly through the command table (last `SetOutPath`), the way the installer would
    run straight-line code; files in functions called from elsewhere may get the wrong prefix (`$OUTDIR\name` when
    no `SetOutPath` precedes them).
+10a. **NSIS member classification**: by content (256 decoded bytes) for the first 256 members of a per-block
+    installer, by extension after that (a content peek decodes a whole block, up to 900 KB for bzip2).
 10. **NSIS duplicates**: the same path + data offset once (makensis' datablock optimizer gives `app.exe` and
     `extra.exe` the same offset: both kept, different paths); the same path with different data gets `~2`, `~3`.
 11. **NSIS x86 BCJ-filtered LZMA** (`SetCompressor lzma` with the filter flag byte = 1) is detected and refused with
@@ -132,7 +134,7 @@ Extend:
 ## Measured (release build, shared 16-thread machine, 2026-12-01)
 
 - `peregrine-tests NSIS`: 1307 checks, 0 failed, ~0.1 s. `peregrine-tests Inno` with `PEREGRINE_CORPUS`: 982 checks,
-  0 failed, 0.9 s (34 checks and skip notes without the corpus). Full suite with the corpus: 377 526 checks, 0 failed.
+  0 failed, 0.9 s; 1046 with the innoextract-list checks (34 checks and skip notes without the corpus). Full suite with the corpus: 377 526 checks, 0 failed.
 - All 18 makensis fixtures: 7 truth files each match by size + SHA-256 (311a plugins: see decision 20); the rebuilt
   uninstallers parse as NSIS uninstallers (14 commands, 1 section). All 8 ISCC fixtures: 6 files each match the truth
   SHA-256, setup.e32 CRC-checked, every truth table row (types, components, tasks, dirs, icons, ini, registry, run,
@@ -141,7 +143,7 @@ Extend:
   file's SHA-1 / SHA-256 verified, 6.7.4 with 30 languages and event procedures); NSIS: 7 installers / uninstallers
   found under Program Files (NSIS 3 Unicode zlib / LZMA solid, NSIS 3 ANSI LZMA), members extract (Mullvad's
   uninstaller: 12 plugin / payload DLLs, 9 MB).
-- Fuzz: `--fuzz 2000 21` 0 crashes (the three targets + the existing ones).
+- Fuzz: `--fuzz 3000 99` 0 crashes, 3 min 7 s (the three targets + every existing target and PE fixture).
 
 ## Known gaps / left
 

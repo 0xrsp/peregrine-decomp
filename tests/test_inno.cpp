@@ -247,6 +247,37 @@ void check_fixture(const char* name) {
         }
     }
     CHECKF(files == 6 && lists[0].count == files + 1, "%s: %u members", name, lists[0].count);
+    // innoextract --list: every quoted file name ("app\x" = "{app}\x"; directories end with '\') is a member.
+    {
+        char irel[128], ipath[1024];
+        snprintf(irel, sizeof(irel), "inno/%s.innoextract.txt", name);
+        u64 in_n = 0;
+        char* it = (char*)in_read(mfb_truth_path(irel, ipath, sizeof(ipath)), &in_n);
+        CHECKF(it != nullptr, "%s missing", irel);
+        u32 named = 0;
+        for (u64 i = 0; it && i < in_n; ++i) {
+            if (it[i] != '"' || i + 1 >= in_n || it[i + 1] == ' ') continue;
+            const char* q = (const char*)memchr(it + i + 1, '"', (size_t)(in_n - i - 1));
+            const char* line_start = it + i;
+            while (line_start > it && line_start[-1] != '\n') --line_start;
+            if (!q || !strncmp(line_start, "Listing", 7)) { if (q) i = (u64)(q - it); continue; }
+            char nm[512], want[600];
+            snprintf(nm, sizeof(nm), "%.*s", (int)(q - it - i - 1), it + i + 1);
+            i = (u64)(q - it);
+            const u64 l = strlen(nm);
+            if (!l || nm[l - 1] == '\\') continue;                  // [Dirs] entry
+            const char* slash = strchr(nm, '\\');
+            if (!slash) continue;
+            snprintf(want, sizeof(want), "{%.*s}%s", (int)(slash - nm), nm, slash);
+            for (char* c = want; *c; ++c)
+                if (*c == '\\') *c = '/';
+            u32 li, ei;
+            CHECKF(ct_find_in(lists, nl, want, &li, &ei) && !strcmp(lists[li].entries[ei].path, want), "%s: innoextract %s", name, want);
+            ++named;
+        }
+        CHECKF(named == 6, "%s: %u innoextract names", name, named);
+        free(it);
+    }
     // setup.e32: decoded, CRC-checked, a PE.
     {
         const u8* b;

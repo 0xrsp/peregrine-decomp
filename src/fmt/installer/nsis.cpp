@@ -622,6 +622,23 @@ u8 classify(const u8* p, u64 n) {
     return image_detect(p, n) != FMT_UNKNOWN ? CE_IMAGE : 0;
 }
 
+// By extension: members past the first CLASSIFY_MAX of a per-block installer (each content peek decodes a block).
+constexpr u32 CLASSIFY_MAX = 256;
+u8 classify_ext(const char* path) {
+    const char* dot = strrchr(path, '.');
+    if (!dot) return 0;
+    static const char* img[] = { ".exe", ".dll", ".sys", ".ocx", ".cpl", ".scr", ".drv", ".efi" };
+    for (const char* e : img)
+        if (!_stricmp(dot, e)) return CE_IMAGE;
+    static const char* vm[] = { ".class", ".dex", ".wasm", ".pyc" };
+    for (const char* e : vm)
+        if (!_stricmp(dot, e)) return CE_VM;
+    static const char* ct[] = { ".zip", ".jar", ".apk" };
+    for (const char* e : ct)
+        if (!_stricmp(dot, e)) return CE_CONTAINER;
+    return 0;
+}
+
 }  // namespace
 
 // ---- public API ----
@@ -961,7 +978,8 @@ bool ns_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u3
             const u8* b;
             u64 bn;
             char e2[64];
-            if (nsis_read_data(s, f.data_off, arena, PEEK, &b, &bn, e2, sizeof(e2)) && bn) e->flags |= classify(b, bn);
+            if (i >= CLASSIFY_MAX) e->flags |= classify_ext(f.path);
+            else if (nsis_read_data(s, f.data_off, arena, PEEK, &b, &bn, e2, sizeof(e2)) && bn) e->flags |= classify(b, bn);
         }
     }
     return true;

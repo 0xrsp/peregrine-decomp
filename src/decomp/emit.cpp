@@ -3709,6 +3709,11 @@ static void header_toks(OutState* O) {
     char buf[160];
     const char* name = decomp_name(O->dc, f->an->funcs[f->func].start, true, buf, sizeof(buf));
     if (!name) name = "?";
+    char nb[160];
+    if (f->vm && strchr(name, '(') && name[0] != '(') {      // JVM display names carry the parameter list: printed below
+        snprintf(nb, sizeof(nb), "%.*s", (int)(strchr(name, '(') - name), name);
+        name = nb;
+    }
     const u8 rk = f->ret_kind;
     O->ret_bytes = 0;
     if (rk == RET_VOID || rk == RET_UNKNOWN) tok(O, DTK_TYPE, "void");
@@ -4177,6 +4182,7 @@ static void collect_vm_tries(OutState* O) {
         vh.block = h.handler != RVA_NONE ? vm_block_at(f, h.handler) : NONE;
         vh.filter = h.filter != RVA_NONE ? vm_block_at(f, h.filter) : NONE;
         vh.kind = h.kind;
+        if (f->vm->isa == ISA_JVM && vh.kind == VEH_FINALLY) vh.kind = VEH_CATCH;     // javac's `any`: catch (Throwable)
         if (h.catch_type) short_type(vm_str(mod, h.catch_type), vh.type, sizeof(vh.type));
         if (vh.block == NONE || f->blocks.data[vh.block].rpo == NONE) continue;
         // clauses of the same guarded range share one try (catch after catch); handlers stay in clause order

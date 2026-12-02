@@ -3,6 +3,7 @@
 #include "fmt/vm/module.h"
 #include "fmt/vm/java_desc.h"
 #include "fmt/vm/reader.h"
+#include "fmt/ldutil.h"
 #include "core/arena.h"
 #include "core/strpool.h"
 #include "core/vec.h"
@@ -41,6 +42,7 @@ VmModule* vm_module_new(Arena* arena, u8 isa, u8 style, u8 format) {
 
 void vm_module_discard(VmModule* m) {
     if (!m || !m->b) return;
+    if (m->release) m->release(m);
     VmModuleBuild* b = m->b;
     vec_free(&b->types); vec_free(&b->methods); vec_free(&b->fields); vec_free(&b->refs);
     vec_free(&b->strings); vec_free(&b->res); vec_free(&b->ehs);
@@ -301,6 +303,8 @@ static bool grow_mem(Image* img, u32 new_size) {
 
 bool vm_module_finish(VmModule* m, Image* img, Arena* arena, char* err, u32 err_cap) {
     if (!m->b) { snprintf(err, err_cap, "module already finished"); return false; }
+    if (m->prefinish && !m->prefinish(m, img, arena)) img_warn(img, "module references not resolved");
+    if (m->release) m->release(m);
     VmModuleBuild* b = m->b;
     m->types = freeze(arena, &b->types);
     m->methods = freeze(arena, &b->methods);

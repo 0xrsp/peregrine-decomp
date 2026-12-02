@@ -598,6 +598,18 @@ u32 container_find(const ContainerList* list, const char* member) {
 u32 container_default_member(const ContainerList* list) {
     for (u32 i = 0; i < list->count; ++i)
         if (list->entries[i].flags & CE_IMAGE) return i;
+    // Split apks (.xapk / .apks): the base apk (opens as its dex bundle), else the first nested apk.
+    if (list->subkind == CTS_XAPK || list->subkind == CTS_APKS) {
+        u32 first = CE_NONE;
+        for (u32 i = 0; i < list->count; ++i) {
+            const char* p = list->entries[i].path;
+            if (!(list->entries[i].flags & CE_CONTAINER) || !p) continue;
+            const char* leaf = strrchr(p, '/') ? strrchr(p, '/') + 1 : p;
+            if (!strncmp(leaf, "base", 4)) return i;
+            if (first == CE_NONE && strncmp(leaf, "config.", 7) && strncmp(leaf, "split_config", 12)) first = i;
+        }
+        if (first != CE_NONE) return first;
+    }
     for (u32 i = 0; i < list->count; ++i)
         if (!(list->entries[i].flags & (CE_DIR | CE_UNSUPPORTED | CE_ENCRYPTED))) return i;
     return CE_NONE;

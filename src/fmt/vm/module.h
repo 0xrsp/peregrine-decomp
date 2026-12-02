@@ -120,6 +120,11 @@ struct VmModule {
     // Null = the default for `style`. Must not allocate.
     u32 (*display)(const VmModule* m, u8 what, u32 id, char* buf, u32 cap);
     void* user;                 // loader data (arena), e.g. parsed header for manifest / metadata providers
+    // Optional loader hooks: `prefinish` runs at the start of vm_module_finish, while rows can still be added (cross-
+    // member resolution in bundles: dex method / field / type ids -> definitions in other members or refs); `release`
+    // frees loader state that is not in the arena (vm_module_discard and the end of vm_module_finish).
+    bool (*prefinish)(VmModule* m, Image* img, Arena* arena);
+    void (*release)(VmModule* m);
 
     VmModuleBuild* b;           // growable tables while loading (null once frozen)
 };

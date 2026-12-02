@@ -1150,7 +1150,17 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
         }
         case 0x106: push(L, tok_const(L, in.tok), CKPTR); break;          // ldftn
         case 0x107: { pop(L); push(L, tok_const(L, in.tok), CKPTR); break; }   // ldvirtftn
-        case 0x11C: {                                   // sizeof
+        case 0x11C: {                                   // sizeof: a primitive's size is a constant
+            char tn[96];
+            type_tok_name(L->m, in.tok, tn, sizeof(tn), 0);
+            static const struct { const char* n; u8 s; } PRIM[] = {
+                { "bool", 1 }, { "wchar_t", 2 }, { "signed char", 1 }, { "unsigned char", 1 }, { "short", 2 }, { "unsigned short", 2 },
+                { "int", 4 }, { "unsigned int", 4 }, { "__int64", 8 }, { "unsigned __int64", 8 }, { "float", 4 }, { "double", 8 },
+            };
+            u8 ps = 0;
+            for (const auto& x : PRIM) if (!strcmp(tn, x.n)) ps = x.s;
+            if (!strcmp(tn, "intptr_t") || !strcmp(tn, "uintptr_t")) ps = L->ptr;
+            if (ps) { push(L, vb_const(&L->b, ps, 4), CK4); break; }
             const u32 a[1] = { tok_const(L, in.tok) };
             push(L, vb_intrin(&L->b, "sizeof", 4, a, 1, false), CK4);
             break;

@@ -175,6 +175,93 @@ TEST(test_emu_bringup_programs, "emu: bring-up runs the dummy programs to exit")
     }
 }
 
+// Real console tools of the host's System32 (each skipped when missing): cmd (MUI messages, rdssp), findstr (user32
+// init through CSR over ALPC, SERVERINFO's ANSI / OEM tables, stdin), sort, reg (registry hive), tar (bcrypt's KsecDD
+// seed). Checks only behaviour that is stable across Windows 10 / 11 builds.
+namespace {
+
+struct BuTool {
+    const wchar_t* exe;
+    const wchar_t* args;
+    const char* stdin_text;
+    u32 exit_code;
+    const char* out_prefix;     // stdout starts with this (after leading CR / LF)
+    const char* out_contains;   // and contains this (null = no check)
+};
+
+const BuTool s_tools[] = {
+    { L"cmd.exe", L"/c echo hi", nullptr, 0, "hi\r\n", nullptr },
+    { L"findstr.exe", L"/n b", "abc\r\nxyz\r\nbcd\r\n", 0, "1:abc\r\n3:bcd\r\n", nullptr },
+    { L"sort.exe", nullptr, "pear\r\napple\r\nfig\r\n", 0, "apple\r\nfig\r\npear\r\n", nullptr },
+    { L"reg.exe", L"query HKLM\\Software\\Microsoft\\Windows\\CurrentVersion /v ProgramFilesDir", nullptr, 0,
+      "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion", "C:\\Program Files" },
+    { L"tar.exe", L"--version", nullptr, 0, "bsdtar ", nullptr },
+};
+
+void run_tool(const BuTool& t, const wchar_t* sysdir) {
+    wchar_t host[MAX_PATH + 32], cmd[512];
+    swprintf(host, ARRAY_COUNT(host), L"%ls\\%ls", sysdir, t.exe);
+    MappedFile mf = {};
+    if (!file_map(&mf, host)) {
+        if (g_verbose) printf("  %ls: skipped (not in the host System32)\n", t.exe);
+        return;
+    }
+    WinProcessOpts o = {};
+    o.image_host = host;
+    if (t.args) {
+        swprintf(cmd, ARRAY_COUNT(cmd), L"\"C:\\Users\\User\\Desktop\\%ls\" %ls", t.exe, t.args);
+        o.command_line = cmd;
+    }
+    if (t.stdin_text) {
+        o.stdin_data = t.stdin_text;
+        o.stdin_size = (u32)strlen(t.stdin_text);
+    }
+    Emu e;
+    WinProcess p = {};
+    char err[300];
+    CHECK(emu_init(&e, nullptr));
+    const double t0 = now_ms();
+    if (win_process_create(&p, &e, mf.data, mf.size, t.exe, &o, err, sizeof(err))) {
+        WinRunOpts ro = {};
+        ro.max_insns = 200000000;
+        ro.time_ms = 60000;
+        const u8 why = win_process_run(&p, &ro);
+        CHECKF(p.exited && p.exit_code == t.exit_code, "%ls: %s (%s), exit 0x%X", t.exe, emu_stop_name(why),
+               p.boot->stop_msg, p.exit_code);
+        u32 n = 0;
+        const u8* out = win_console_output(p.sys->con, WIN_CON_STDOUT, &n);
+        u32 skip = 0;
+        while (skip < n && (out[skip] == '\r' || out[skip] == '\n')) ++skip;
+        const u32 pl = (u32)strlen(t.out_prefix);
+        CHECKF(n - skip >= pl && !memcmp(out + skip, t.out_prefix, pl), "%ls: stdout %u bytes: %.*s", t.exe, n,
+               (int)(n < 300 ? n : 300), out ? (const char*)out : "");
+        if (t.out_contains) {
+            bool found = false;
+            const u32 cl = (u32)strlen(t.out_contains);
+            for (u32 i = 0; i + cl <= n && !found; ++i) found = !memcmp(out + i, t.out_contains, cl);
+            CHECKF(found, "%ls: '%s' not in stdout", t.exe, t.out_contains);
+        }
+        if (g_verbose)
+            printf("  %-12ls %8.2f M instructions  %7.1f ms\n", t.exe, (double)e.icount / 1e6, now_ms() - t0);
+    } else {
+        CHECKF(false, "%ls: %s", t.exe, err);
+    }
+    win_process_free(&p);
+    emu_free(&e);
+    file_unmap(&mf);
+}
+
+}  // namespace
+
+TEST(test_emu_bringup_tools, "emu: bring-up runs System32 console tools") {
+    wchar_t sysdir[MAX_PATH];
+    if (!host_dlls_present() || !GetSystemDirectoryW(sysdir, MAX_PATH)) {
+        printf("  skipped: no ntdll.dll in the host DLL folder\n");
+        return;
+    }
+    for (const BuTool& t : s_tools) run_tool(t, sysdir);
+}
+
 // Instructions the bring-up of real programs needed (docs/notes/emu-bringup.md, blocker log).
 TEST(test_emu_bringup_cpu, "emu: bring-up CPU regressions") {
     Emu e;

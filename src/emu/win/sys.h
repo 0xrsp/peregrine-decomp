@@ -117,6 +117,7 @@ struct WinSysFile {         // per open file object (WinObject.data2 = index + 1
 enum WinSysDevice : u8 {
     WIN_DEV_NONE,           // a VFS file / directory
     WIN_DEV_NULL,           // \Device\Null
+    WIN_DEV_KSEC,           // \Device\KsecDD (bcryptprimitives' random seed)
     WIN_DEV_CON_IN,         // console / std streams
     WIN_DEV_CON_OUT,
     WIN_DEV_CON_ERR,
@@ -189,6 +190,7 @@ struct WinSys {
     Vec<char> notes;
     u32 note_count;
     u64 user_shared;                // win32k's read-only shared view for user32 (sys_user.cpp), 0 = not yet
+    u64 ksec_rng;                   // \Device\KsecDD random stream position (deterministic)
 };
 
 bool win_sys_init(WinProcess* p, const WinSysConfig* cfg);       // cfg may be null (defaults)

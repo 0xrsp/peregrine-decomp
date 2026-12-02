@@ -24,6 +24,7 @@
 // EMU_EX_JUMP.
 #include "emu/emu.h"
 #include <Zydis.h>
+#include <string.h>
 
 // ---- instruction table rows ----
 
@@ -58,6 +59,9 @@ struct EmuOpAutoReg {
 
 // The row for a decoded instruction, or null (unimplemented).
 const EmuOpRow* emu_ops_lookup(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand* zo);
+// Whether the CPUID model reports the instruction's ISA set and the OS enabled its register state (isa_gate.cpp);
+// false decodes to #UD.
+bool emu_isa_allowed(const Emu* e, const ZydisDecodedInstruction* zi);
 // A handler specialized for the decoded operand form of a catch-all row (ops_fast.cpp), or null: same semantics.
 EmuOpFn emu_fast_pick(const EmuInsn* in);
 
@@ -101,7 +105,44 @@ inline bool emu_load(Emu* e, u64 va, u32 size, u64* v) {
 }
 inline bool emu_store(Emu* e, u64 va, u32 size, u64 v) { return emu_mem_write(&e->mem, va, &v, size <= 8 ? size : 8); }
 
-// Operand value, zero-extended (GPR / GPR8H / MEM up to 8 bytes / IMM / SEG). False only on a memory fault.
+// ---- MMX registers ----
+// mm i is the mantissa of physical x87 register R_i; EmuCpu.st[] is stored relative to TOP (st[j] = ST(j) =
+// R_(TOP+j)), so mm i lives in st[(i - TOP) & 7]. Every MMX instruction except emms sets TOP = 0 and tags all registers
+// valid (emu_mmx_enter, after its memory writes); writes set the exponent / sign bytes to 0xFFFF.
+inline u32 emu_x87_top(const EmuCpu* c) { return (c->fsw >> 11) & 7; }
+inline u8* emu_mmx_slot(EmuCpu* c, u32 i) { return c->st[(i - emu_x87_top(c)) & 7]; }
+inline u64 emu_mmx_get(const EmuCpu* c, u32 i) {
+    u64 v;
+    memcpy(&v, c->st[(i - emu_x87_top(c)) & 7], 8);
+    return v;
+}
+inline void emu_mmx_put(EmuCpu* c, u32 i, u64 v) {
+    u8* p = emu_mmx_slot(c, i);
+    memcpy(p, &v, 8);
+    p[8] = p[9] = 0xFF;
+}
+// TOP = 0 (rotating st[] so st[i] = R_i = mm i) and every tag valid.
+inline void emu_mmx_enter(EmuCpu* c) {
+    const u32 top = emu_x87_top(c);
+    if (top) {
+        u8 tmp[8][16];
+        memcpy(tmp, c->st, sizeof(tmp));
+        for (u32 j = 0; j < 8; ++j) memcpy(c->st[(top + j) & 7], tmp[j], 16);   // R_(top+j) = old ST(j)
+        c->fsw = (u16)(c->fsw & ~0x3800u);
+    }
+    c->ftw = 0xFF;
+}
+// Operand-form predicate for MMX rows: some operand is an mm register.
+inline bool emu_has_mmx(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand* zo) {
+    for (u32 i = 0; i < zi->operand_count_visible; ++i)
+        if (zo[i].type == ZYDIS_OPERAND_TYPE_REGISTER && zo[i].reg.value >= ZYDIS_REGISTER_MM0 &&
+            zo[i].reg.value <= ZYDIS_REGISTER_MM7)
+            return true;
+    return false;
+}
+
+// Operand value, zero-extended (GPR / GPR8H / MEM up to 8 bytes / IMM / SEG / KMASK / MMX). False only on a memory
+// fault.
 inline bool emu_rd(Emu* e, const EmuOp* o, u64* v) {
     switch (o->kind) {
         case EMU_OPK_GPR: *v = e->cpu.gpr[o->reg] & emu_mask(o->size); return true;
@@ -114,6 +155,9 @@ inline bool emu_rd(Emu* e, const EmuOp* o, u64* v) {
             return emu_load(e, emu_ea(e, o), o->size, v);
         case EMU_OPK_IMM: *v = (u64)o->val & emu_mask(o->size); return true;
         case EMU_OPK_SEG: *v = e->cpu.seg[o->reg]; return true;
+        case EMU_OPK_KMASK: *v = e->cpu.k[o->reg] & emu_mask(o->size); return true;
+        case EMU_OPK_MMX: *v = emu_mmx_get(&e->cpu, o->reg); return true;
+        case EMU_OPK_XMM: *v = o->reg < 16 ? e->cpu.xmm[o->reg].q[0] : e->cpu.hi16[o->reg & 15].q[0]; return true;
         default: *v = 0; return true;
     }
 }
@@ -125,13 +169,16 @@ inline bool emu_wr(Emu* e, const EmuOp* o, u64 v) {
         case EMU_OPK_GPR8H: e->cpu.gpr[o->reg] = (e->cpu.gpr[o->reg] & ~0xFF00ull) | ((v & 0xFF) << 8); return true;
         case EMU_OPK_MEM: return emu_store(e, emu_ea(e, o), o->size, v);
         case EMU_OPK_SEG: e->cpu.seg[o->reg] = (u16)v; return true;
+        case EMU_OPK_KMASK: e->cpu.k[o->reg] = v & emu_mask(o->size); return true;      // zero-extended (kmov rules)
+        case EMU_OPK_MMX: emu_mmx_put(&e->cpu, o->reg, v); return true;                // caller: emu_mmx_enter
         default: return true;
     }
 }
 
-// Vector operands: an xmm register or o->size bytes of memory (zero-extended into 16 bytes on reads).
+// Vector operands (legacy SSE view): an xmm register (low 16 bytes of any vector register; legacy writes keep the
+// upper bits) or o->size bytes of memory (zero-extended into 16 bytes on reads). Wider forms: emu/ops_vec.h.
 inline bool emu_rd_vec(Emu* e, const EmuOp* o, EmuXmm* v) {
-    if (o->kind == EMU_OPK_XMM) { *v = e->cpu.xmm[o->reg]; return true; }
+    if (o->kind == EMU_OPK_XMM) { *v = o->reg < 16 ? e->cpu.xmm[o->reg] : e->cpu.hi16[o->reg & 15].x[0]; return true; }
     memset(v, 0, sizeof(*v));
     if (o->kind == EMU_OPK_MEM) return emu_mem_read(&e->mem, emu_ea(e, o), v, o->size <= 16 ? o->size : 16);
     u64 x;
@@ -140,7 +187,11 @@ inline bool emu_rd_vec(Emu* e, const EmuOp* o, EmuXmm* v) {
     return true;
 }
 inline bool emu_wr_vec(Emu* e, const EmuOp* o, const EmuXmm* v) {
-    if (o->kind == EMU_OPK_XMM) { e->cpu.xmm[o->reg] = *v; return true; }
+    if (o->kind == EMU_OPK_XMM) {
+        if (o->reg < 16) e->cpu.xmm[o->reg] = *v;
+        else e->cpu.hi16[o->reg & 15].x[0] = *v;
+        return true;
+    }
     if (o->kind == EMU_OPK_MEM) return emu_mem_write(&e->mem, emu_ea(e, o), v, o->size <= 16 ? o->size : 16);
     return emu_wr(e, o, v->q[0]);
 }

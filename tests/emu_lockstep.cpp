@@ -1,6 +1,7 @@
 // Comparer of the emulator lockstep harness (tests/emu_lockstep.h): the native tracer steps a real process, the
 // emulator's raw core runs the same instruction from the same state, the results are compared field by field.
 #include "emu_lockstep.h"
+#include "emu_diff.h"
 #include "test.h"
 #include "arch/x86.h"
 #include "core/hashmap.h"
@@ -111,8 +112,6 @@ struct LkRun {
     u32 range_count;
     bool recording;         // the write hook records ranges
     u16 mn_syscall, mn_int, mn_cpuid, mn_xgetbv, mn_machine[5];
-    EmuCpuidLeaf host_leaves[6];
-    EmuCpuidModel host_model;
     LkHist hist[LK_HISTORY];
     u32 hist_count;
     u32 max_reports;
@@ -265,28 +264,9 @@ void lk_on_write(void* user, u64 va, u32 size, u8 access, const void*) {
     if (k->recording && (access & EMU_ACC_WRITE)) lk_add_range(k, va, size);
 }
 
-// ---- host CPUID model (host_cpuid: the emulator gates features as the host reports them) ----
-
-void lk_host_model(LkRun* k) {
-    static const u32 leaves[][2] = { { 0, 0 }, { 1, 0 }, { 7, 0 }, { 0x80000000, 0 }, { 0x80000001, 0 } };
-    u32 n = 0;
-    for (u32 i = 0; i < ARRAY_COUNT(leaves); ++i) {
-        int r[4];
-        __cpuidex(r, (int)leaves[i][0], (int)leaves[i][1]);
-        EmuCpuidLeaf& l = k->host_leaves[n++];
-        l.leaf = leaves[i][0];
-        l.subleaf = leaves[i][0] == 7 ? 0 : EMU_CPUID_ANY;
-        l.eax = (u32)r[0];
-        l.ebx = (u32)r[1];
-        l.ecx = (u32)r[2];
-        l.edx = (u32)r[3];
-    }
-    k->host_model = *emu_cpuid_default();
-    k->host_model.name = "host";
-    k->host_model.leaves = k->host_leaves;
-    k->host_model.count = n;
-    k->emu.cpuid = &k->host_model;
-}
+// ---- host CPUID model: the emulator gates instructions as the host reports them (KUSER_SHARED_DATA of the real
+// process enables the host's extended state whatever cpuid says), cpuid / xgetbv answers come from the emulator's
+// default model unless host_cpuid ----
 
 // ---- report helpers ----
 
@@ -520,7 +500,7 @@ LkReport* lk_run(const LkOpts* o) {
         return r;
     }
     emu_hook_mem(&k->emu, 0, EMU_VA_LIMIT, EMU_ACC_WRITE, lk_on_write, k);
-    if (o->host_cpuid) lk_host_model(k);
+    k->emu.cpuid = emu_test_host_model();
     k->mn_syscall = emu_mnemonic_find("syscall");
     k->mn_int = emu_mnemonic_find("int");
     k->mn_cpuid = emu_mnemonic_find("cpuid");
@@ -601,11 +581,12 @@ LkReport* lk_run(const LkOpts* o) {
             if (!lk_native_get(n, &pre)) break;
             if (!dispatch && e.kind == LK_EV_STEP && !o->host_cpuid &&
                 (sync == LKS_CPUID || (sync == LKS_XGETBV && sub == 0))) {
-                // the program sees the emulator's CPU: it takes the code paths the emulator supports (XCR0 = x87 | SSE)
-                u32 out[4] = { 3, 0, 0, 0 };
-                if (sync == LKS_CPUID) emu_cpuid(&k->emu, leaf, sub, out);
+                // the program sees the emulator's CPU model: it takes the code paths that model supports
+                const u64 xcr0 = emu_xcr0_of(emu_cpuid_default());
+                u32 out[4] = { (u32)xcr0, 0, 0, (u32)(xcr0 >> 32) };
+                if (sync == LKS_CPUID) emu_cpuid_query(emu_cpuid_default(), leaf, sub, out);
                 pre.gpr[EMU_RAX] = out[0];
-                pre.gpr[EMU_RDX] = sync == LKS_CPUID ? out[3] : 0;
+                pre.gpr[EMU_RDX] = out[3];
                 if (sync == LKS_CPUID) {
                     pre.gpr[EMU_RBX] = out[1];
                     pre.gpr[EMU_RCX] = out[2];

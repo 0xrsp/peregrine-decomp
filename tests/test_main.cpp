@@ -10,7 +10,8 @@
 //   peregrine-tests --corpus [dir] [--only S] [--tsv file] [--mem-mib L]
 //                                   load + analyse every file of %PEREGRINE_CORPUS% (or dir), one line per file
 //   peregrine-tests --fuzz N [S]    only fuzz: N mutations per fixture, seed S
-//   peregrine-tests --emu-diff N [S] only the emulator differential test: N random states per form, seed S
+//   peregrine-tests --emu-diff N [S] [F] only the emulator differential test: N random states per form, seed S, forms
+//                                    whose text or registering file contains F
 //   peregrine-tests --emu-fuzz N [S] generated operand / prefix / addressing forms vs the host (N forms, seed S)
 //   peregrine-tests --emu-coverage [dir]  mnemonics the system DLLs use that the emulator lacks
 //   peregrine-tests --emu-lockstep <exe|fixture> [args...] [--count N] [--ms N] [--from initbp|entry|<hexva>] [--free]
@@ -135,8 +136,13 @@ int main(int argc, char** argv) {
         }
         if (!strcmp(argv[i], "--emu-diff") && i + 1 < argc) {      // differential emulator test, N per form
             const u32 n = (u32)strtoul(argv[i + 1], nullptr, 10);
-            const u64 seed = i + 2 < argc ? strtoull(argv[i + 2], nullptr, 10) : GetTickCount64();
-            return run_emu_diff(n, seed) ? 1 : 0;
+            u64 seed = GetTickCount64();
+            const char* filter = nullptr;
+            for (int j = i + 2; j < argc; ++j) {                   // [seed] [filter]: a number is the seed
+                if (argv[j][0] >= '0' && argv[j][0] <= '9') seed = strtoull(argv[j], nullptr, 10);
+                else if (argv[j][0] != '-') filter = argv[j];
+            }
+            return run_emu_diff(n, seed, filter) ? 1 : 0;
         }
         if (!strcmp(argv[i], "--emu-fuzz") && i + 1 < argc) {      // generated forms (tests/test_emu_verify.cpp)
             const u32 n = (u32)strtoul(argv[i + 1], nullptr, 10);

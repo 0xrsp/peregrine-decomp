@@ -10,8 +10,9 @@
 //
 // Instructions whose results come from the machine, not the ISA (syscall, cpuid, rdtsc(p), xgetbv, rdrand / rdseed,
 // rdpid) are not compared: the emulator takes the native results ("synced"). By default the native cpuid / xgetbv
-// results are rewritten to the emulator's CPUID model, so the program takes the code paths the emulator supports
-// (no AVX); `host_cpuid` keeps the host's and counts what the emulator lacks.
+// results are rewritten to the emulator's default CPUID model, so the program takes that model's code paths;
+// `host_cpuid` keeps the host's. Either way the emulator gates instructions by the host's features and XCR0
+// (emu_test_host_model): the real KUSER_SHARED_DATA enables the host's extended state for ntdll whatever cpuid says.
 //
 //   peregrine-tests --emu-lockstep <exe | fixture name> [args...] [--count N] [--from initbp | entry | <hex va>]
 //                   [--free] [--host-cpuid] [--reports N]

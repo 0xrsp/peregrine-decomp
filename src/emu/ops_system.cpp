@@ -34,12 +34,13 @@ u32 op_rdtscp(Emu* e, const EmuInsn* in) {
     return EMU_EX_NEXT;
 }
 
-// xgetbv needs CR4.OSXSAVE, which the OS sets only when cpuid reports XSAVE (the default model doesn't: #UD).
+// xgetbv needs CR4.OSXSAVE, which the OS sets only when cpuid reports XSAVE. ecx 0: XCR0 (emu_xcr0).
 u32 op_xgetbv(Emu* e, const EmuInsn*) {
     if (!emu_cpu_has(e, EMU_FEAT_OSXSAVE)) return emu_raise(e, EMU_EXC_UD);
     if ((u32)e->cpu.gpr[EMU_RCX] != 0) return emu_raise(e, EMU_EXC_GP);
-    e->cpu.gpr[EMU_RAX] = 3;                // XCR0: x87 | SSE
-    e->cpu.gpr[EMU_RDX] = 0;
+    const u64 xcr0 = emu_xcr0(e);
+    e->cpu.gpr[EMU_RAX] = (u32)xcr0;
+    e->cpu.gpr[EMU_RDX] = xcr0 >> 32;
     return EMU_EX_NEXT;
 }
 

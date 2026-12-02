@@ -330,6 +330,8 @@ u32 op_fprem(Emu* e, const EmuInsn* in) {
     memcpy(h.a, c->st[0], 10);
     memcpy(h.b, c->st[1], 10);
     (in->aux ? h_fprem1 : h_fprem)(&h);
+    // an invalid operand leaves C0 C1 C3 undefined: the host keeps its own, the guest keeps its own
+    if (h.sw & FSW_IE) h.sw = (u16)((h.sw & ~(FSW_CC & ~0x400)) | (c->fsw & FSW_CC & ~0x400));
     if (!raise_flags(c, h.sw & 0x3F)) return EMU_EX_NEXT;
     put(c, 0, h.a);
     c->fsw = (u16)((c->fsw & ~FSW_CC) | (h.sw & FSW_CC));

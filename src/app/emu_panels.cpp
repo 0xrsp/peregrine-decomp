@@ -4,6 +4,7 @@
 // the program) and the memory view.
 #include "app/emu_ui_int.h"
 #include "app/theme.h"
+#include "target/tg_sandbox.h"
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>
@@ -45,7 +46,7 @@ void main_panel() {
     const TgEvent& ev = s->t.last;
     const ImVec4 col = ev.kind == TG_EV_EXCEPTION || ev.kind == TG_EV_ERROR ? g_pal.error
                        : ev.kind == TG_EV_BREAKPOINT || (ev.kind == TG_EV_STOPPED && ev.why != TG_WHY_UNTIL) ? g_pal.warn
-                       : ev.kind == TG_EV_RETURNED ? g_pal.ok : g_pal.on_surface_variant;
+                       : ev.kind == TG_EV_RETURNED || ev.kind == TG_EV_PROCESS_EXIT ? g_pal.ok : g_pal.on_surface_variant;
     char text[300];
     if (ev.kind == TG_EV_NONE) snprintf(text, sizeof(text), "%s", ev.msg);
     else tg_event_text(&ev, text, sizeof(text));
@@ -60,7 +61,7 @@ void main_panel() {
     };
     static const Btn btns[] = { { "Run", CMD_EMU_RUN }, { "Step", CMD_EMU_STEP }, { "Over", CMD_EMU_STEP_OVER },
                                 { "Out", CMD_EMU_STEP_OUT }, { "To cursor", CMD_EMU_RUN_TO } };
-    const bool over = ev.kind == TG_EV_RETURNED;
+    const bool over = ev.kind == TG_EV_RETURNED || ev.kind == TG_EV_PROCESS_EXIT;
     ImGui::BeginDisabled(over);
     for (u32 i = 0; i < ARRAY_COUNT(btns); ++i) {
         if (i) ImGui::SameLine();
@@ -327,6 +328,49 @@ void bps_panel() {
 
 // ---- Emu trace ----
 
+// Sandbox: the system call trace (clock, thread, call, arguments, object name, status, caller).
+void syscalls_table(EmuAppSess* s) {
+    u32 n;
+    u64 total;
+    const TgSyscallRec* r = tg_sandbox_syscalls(&s->t, &n, &total);
+    ImGui::TextDisabled("%llu system calls%s", (unsigned long long)total, total > n ? " (the first ones are listed)" : "");
+    if (!begin_table("##sys", 5)) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Clock", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.5f);
+    ImGui::TableSetupColumn("Call", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 13.0f);
+    ImGui::TableSetupColumn("Arguments / object", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.5f);
+    ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 12.0f);
+    ImGui::TableHeadersRow();
+    ImGuiListClipper clip;
+    clip.Begin((int)n);
+    while (clip.Step()) {
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            const TgSyscallRec& c = r[i];
+            char w[200];
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%llu", (unsigned long long)c.icount);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(c.name);
+            ImGui::TableNextColumn();
+            if (c.object[0]) ImGui::Text("\"%s\"", c.object);
+            else ImGui::TextDisabled("%llX, %llX, %llX, %llX", (unsigned long long)c.args[0], (unsigned long long)c.args[1],
+                                     (unsigned long long)c.args[2], (unsigned long long)c.args[3]);
+            ImGui::TableNextColumn();
+            if (c.status == ~0u) ImGui::TextDisabled("-");
+            else if (c.status >= 0xC0000000u) ImGui::TextColored(g_pal.warn, "%08X", c.status);
+            else ImGui::Text("%08X", c.status);
+            ImGui::TableNextColumn();
+            emu_app_where(s, c.caller, w, sizeof(w));
+            if (ImGui::Selectable(w[0] ? w : "?", false, ImGuiSelectableFlags_SpanAllColumns)) emu_ui_show(c.caller, false);
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndTable();
+}
+
 void trace_panel() {
     if (!emu_panel_begin(EMP_TRACE)) return;
     if (no_session_text()) {
@@ -334,6 +378,11 @@ void trace_panel() {
         return;
     }
     EmuAppSess* s = emu_ui_sess();
+    if (s->mode == EMU_APP_SANDBOX) {
+        syscalls_table(s);
+        ImGui::End();
+        return;
+    }
     const TgEmuRec* rec = tg_emu_rec(&s->t);
     if (!rec) {
         ImGui::TextDisabled("No trace for this target.");
@@ -598,11 +647,25 @@ void console_panel() {
         ImGui::End();
         return;
     }
-    // Function mode has no console: imports are answered by stubs (Emu trace lists them with their string
-    // arguments, e.g. OutputDebugStringA / WriteConsoleA text). Sandbox runs (emu_run) capture the console.
     EmuAppSess* s = emu_ui_sess();
+    if (s->mode == EMU_APP_SANDBOX) {           // what the process wrote to its standard handles
+        ImGui::PushFont(ui_mono(), 0.0f);
+        static const char* const names[2] = { "stdout", "stderr" };
+        for (u32 k = 0; k < 2; ++k) {
+            u32 n = 0;
+            const u8* d = tg_sandbox_console(&s->t, k + 1, &n);
+            if (!n && k) continue;
+            ImGui::TextDisabled("---- %s (%u bytes) ----", names[k], n);
+            if (n) ImGui::TextUnformatted((const char*)d, (const char*)d + n);
+        }
+        ImGui::PopFont();
+        ImGui::End();
+        return;
+    }
+    // Function mode has no console: imports are answered by stubs (Emu trace lists them with their string
+    // arguments, e.g. OutputDebugStringA / WriteConsoleA text).
     const TgEmuRec* rec = tg_emu_rec(&s->t);
-    ImGui::TextDisabled("Function mode: text the program handed to output imports (sandbox runs: emu_run --console).");
+    ImGui::TextDisabled("Function mode: text the program handed to output imports (Run the program in the sandbox for a console).");
     ImGui::PushFont(ui_mono(), 0.0f);
     for (u32 i = 0; rec && i < rec->calls.count; ++i) {
         const TgImportCall& c = rec->calls.data[i];

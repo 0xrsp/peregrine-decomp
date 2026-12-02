@@ -79,19 +79,30 @@ void start_from_popup(bool restart) {
         snprintf(u.popup_err, sizeof(u.popup_err), "the emulator is running: break it first (F12)");
         return;
     }
-    EmuAppStart st = {};
-    st.fn = db_resolve(&ses->db, ses->an, u.fn);
-    st.args = u.args;
-    st.stubs = u.stubs;
-    st.unhooked = u.unhooked;
-    st.max_insns = u.max_insns;
-    if (st.fn == RVA_NONE) {
-        snprintf(u.popup_err, sizeof(u.popup_err), "'%s' is not an address or a name of the program", u.fn);
-        return;
-    }
     CmdOut o;
     out_init(&o, false, 0);
-    EmuAppSess* s = emu_app_start(&ses->ctx, &st, &o);
+    EmuAppSess* s = nullptr;
+    if (u.process) {
+        EmuAppProcStart ps = {};
+        ps.args = u.cmdline;
+        ps.stdin_text = u.stdin_text;
+        ps.console = u.console;
+        ps.max_insns = u.max_insns;
+        s = emu_app_start_process(&ses->ctx, &ps, &o);
+    } else {
+        EmuAppStart st = {};
+        st.fn = db_resolve(&ses->db, ses->an, u.fn);
+        st.args = u.args;
+        st.stubs = u.stubs;
+        st.unhooked = u.unhooked;
+        st.max_insns = u.max_insns;
+        if (st.fn == RVA_NONE) {
+            snprintf(u.popup_err, sizeof(u.popup_err), "'%s' is not an address or a name of the program", u.fn);
+            out_free(&o);
+            return;
+        }
+        s = emu_app_start(&ses->ctx, &st, &o);
+    }
     if (!s) snprintf(u.popup_err, sizeof(u.popup_err), "%s", o.err);
     out_free(&o);
     if (!s) return;
@@ -102,6 +113,10 @@ void start_from_popup(bool restart) {
     if (!restart) {
         static const u8 panels[] = { EMP_MAIN, EMP_REGS, EMP_STACK, EMP_MEM, EMP_BPS, EMP_TRACE };
         for (u8 p : panels) emu_ui_open(p, false);
+        if (u.process) {
+            emu_ui_open(EMP_CONSOLE, false);
+            emu_ui_open(EMP_THREADS, false);
+        }
     }
     follow_pc(s);
 }
@@ -115,25 +130,44 @@ void draw_popup() {
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34.0f, 0.0f), ImGuiCond_Appearing);
     u.popup_open = ImGui::BeginPopupModal("Emulate function", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
     if (!u.popup_open) return;
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 30.0f);
-    bool go = ImGui::InputText("Function", u.fn, sizeof(u.fn), ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 30.0f);
-    go |= ImGui::InputTextWithHint("Arguments", "1, 0x20, main, buf:64, str:text, wstr:text, hex:0011aa", u.args, sizeof(u.args),
-                                   ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 30.0f);
-    go |= ImGui::InputTextWithHint("Stubs", "GetTickCount=5, kernel32!Sleep=0, sub_140001000=1", u.stubs, sizeof(u.stubs),
-                                   ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
-    go |= ImGui::InputTextWithHint("Unanswered imports return", "stop", u.unhooked, sizeof(u.unhooked), ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::RadioButton("Function (no OS: imports answered by stubs)", !u.process)) u.process = false;
     ImGui::SameLine();
-    theme_help("Imports without a stub stop the run (answer them by setting rax in Registers and continuing), or all return "
-               "this value.");
+    if (ImGui::RadioButton("Program in the sandbox", u.process)) u.process = true;
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    bool go = false;
+    const f32 w = ImGui::GetFontSize() * 30.0f;
+    if (!u.process) {
+        ImGui::SetNextItemWidth(w);
+        go |= ImGui::InputText("Function", u.fn, sizeof(u.fn), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SetNextItemWidth(w);
+        go |= ImGui::InputTextWithHint("Arguments", "1, 0x20, main, buf:64, str:text, wstr:text, hex:0011aa", u.args, sizeof(u.args),
+                                       ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SetNextItemWidth(w);
+        go |= ImGui::InputTextWithHint("Stubs", "GetTickCount=5, kernel32!Sleep=0, sub_140001000=1", u.stubs, sizeof(u.stubs),
+                                       ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        go |= ImGui::InputTextWithHint("Unanswered imports return", "stop", u.unhooked, sizeof(u.unhooked), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        theme_help("Imports without a stub stop the run (answer them by setting rax in Registers and continuing), or all return "
+                   "this value.");
+    } else {
+        ImGui::SetNextItemWidth(w);
+        go |= ImGui::InputTextWithHint("Command line", "arguments after the program name", u.cmdline, sizeof(u.cmdline),
+                                       ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SetNextItemWidth(w);
+        go |= ImGui::InputTextWithHint("Standard input", "text the program reads", u.stdin_text, sizeof(u.stdin_text),
+                                       ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::Checkbox("Console handles (ConDrv) instead of pipes", &u.console);
+        ImGui::SameLine();
+        theme_help("The real ntdll / kernel32 / CRT DLLs of System32 run inside the emulator (only read from disk); system "
+                   "calls, files, registry and console are emulated: nothing reaches the host.");
+    }
     int mi = (int)(u.max_insns / 1000000ull);
     ImGui::SetNextItemWidth(theme_int_input_width(5));
     if (ImGui::InputInt("Instruction limit per run (millions)", &mi)) u.max_insns = (u64)(mi < 1 ? 1 : mi > 10000 ? 10000 : mi) * 1000000ull;
     if (u.popup_err[0]) ImGui::TextColored(g_pal.error, "%s", u.popup_err);
-    ImGui::TextDisabled("The function is prepared at its entry: set breakpoints (F2), then run (F9) or step (F7 / F8).");
+    ImGui::TextDisabled(u.process ? "The process stops at its first instruction (ntdll): set breakpoints (F2), then run (F9)."
+                                  : "The function is prepared at its entry: set breakpoints (F2), then run (F9) or step (F7 / F8).");
     if (theme_button_primary("Start") || go) {
         start_from_popup(false);
         if (!u.popup_err[0]) ImGui::CloseCurrentPopup();
@@ -162,6 +196,7 @@ void open_popup() {
     if (!u.max_insns) u.max_insns = GUI_MAX_INSNS;
     u.popup_err[0] = 0;
     u.popup_req = true;
+    u.process = false;
 }
 
 void toggle_bp() {
@@ -395,6 +430,10 @@ void emu_ui_menu() {
     const bool running = g_emu_ui.worker != nullptr;
     const Session* ses = ui_ses();
     menu_cmd("Emulate function...", CMD_EMU_START, ses && ses->an && !running);
+    if (ImGui::MenuItem("Run the program in the sandbox...", nullptr, false, ses && ses->an && !running)) {
+        open_popup();
+        g_emu_ui.process = true;
+    }
     if (ImGui::MenuItem("Restart", nullptr, false, s && g_emu_ui.fn[0])) start_from_popup(true);
     ImGui::Separator();
     menu_cmd("Run / continue", CMD_EMU_RUN, s != nullptr);

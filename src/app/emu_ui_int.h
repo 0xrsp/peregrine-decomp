@@ -29,6 +29,9 @@ struct EmuUiState {
     // the Emulate popup (also the parameters Restart reuses)
     bool popup_req, popup_open;
     char fn[256], args[512], stubs[512], unhooked[32];
+    bool process;                       // run the program in the sandbox instead of one function
+    char cmdline[512], stdin_text[1024];
+    bool console;
     u64 max_insns;
     char popup_err[300];
     // state before the last run, for change highlighting

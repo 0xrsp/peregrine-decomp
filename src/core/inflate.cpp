@@ -244,6 +244,10 @@ u8 inflate_raw(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {
     return inflate_into(src, n, cap, out, consumed);
 }
 
+u8 inflate_raw_append(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {
+    return inflate_into(src, n, cap, out, consumed);
+}
+
 u8 zlib_decode(const u8* src, u64 n, u64 cap, DecBuf* out) {
     *out = {};
     if (n < 6) return DEC_BAD;

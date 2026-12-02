@@ -1,7 +1,7 @@
 # Generates the committed test vectors of the managed-format decompressors (tests/data/vec_mg_*; docs/MANAGED.md
 # section 2.9): bzip2 (Python bz2), NSIS bzip2 streams (makensis 2.46 / 3.x), CAB folders with MSZIP and LZX
 # (Windows makecab.exe). One-off tooling, never run by the build. Run from the repo root:
-#   python -I tools/gen_decomp_vectors.py tests/data [--makensis2 PATH] [--makensis3 PATH]
+#   python -I tools/gen_decomp_vectors.py tests/data [--only bzip2|nsis|cab] [--makensis2 PATH] [--makensis3 PATH]
 # The makensis paths default to the portable NSIS in .toolchains/nsis (tools/toolchains.ps1). The plaintexts come
 # from gen_text() (same as tools/gen_test_vectors.py and test_gen_text() in tests/test_decompress.cpp) and
 # mg_big_text() below, mirrored in tests/test_decomp_bzip2.cpp.
@@ -119,6 +119,69 @@ def gen_nsis(out_dir, makensis2, makensis3):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---- CAB (makecab.exe: LZX with 2^21 and 2^15 windows, MSZIP) ----
+
+def noise(n, seed):
+    s = seed & 0xFFFFFFFF
+    out = bytearray()
+    for _ in range(n):
+        s ^= (s << 13) & 0xFFFFFFFF
+        s ^= s >> 17
+        s ^= (s << 5) & 0xFFFFFFFF
+        out.append((s >> 11) & 0xFF)
+    return bytes(out)
+
+
+def records(n, seed):
+    """16-byte records drawn from a small set (match offsets are multiples of 16: LZX aligned-offset blocks)."""
+    pool = [noise(16, seed + k) for k in range(61)]
+    s = seed & 0xFFFFFFFF
+    out = bytearray()
+    while len(out) < n:
+        s ^= (s << 13) & 0xFFFFFFFF
+        s ^= s >> 17
+        s ^= (s << 5) & 0xFFFFFFFF
+        out += pool[s % 61]
+    return bytes(out[:n])
+
+
+def cab_files():
+    """Files of every CAB vector, in folder order (their SHA-256 digests are checked by tests/test_decomp_lzx.cpp)."""
+    return [("calls.bin", x86_like(70000, 0xE8E8)), ("text.txt", gen_text(40000, 0xCAB)),
+            ("noise.bin", noise(9000, 0x7777)), ("tiny.txt", b"tiny\n"),
+            ("records.bin", records(48000, 0x8888)), ("noise2.bin", noise(15001, 0x9999))]
+
+
+def gen_cab(out_dir):
+    """Every vector holds the first five files; vec_mg_lzxraw.cab holds a short text + noise2.bin (incompressible:
+    an LZX uncompressed block of odd length)."""
+    import hashlib
+    tmp = tempfile.mkdtemp(prefix="pg_cab_")
+    try:
+        for name, data in cab_files():
+            with open(os.path.join(tmp, name), "wb") as f:
+                f.write(data)
+            print(f"  {name}: {len(data)} bytes sha256 {hashlib.sha256(data).hexdigest()}")
+        main_set = [n for n, _ in cab_files()][:5]
+        for tag, ctype, mem, names in (("lzx21", "LZX", 21, main_set), ("lzx15", "LZX", 15, main_set),
+                                       ("lzx16", "LZX", 16, main_set), ("mszip", "MSZIP", 0, main_set),
+                                       ("lzxraw", "LZX", 17, ["tiny.txt", "noise2.bin"])):
+            ddf = os.path.join(tmp, tag + ".ddf")
+            lines = [".OPTION EXPLICIT", f".Set CabinetNameTemplate={tag}.cab", f".Set DiskDirectoryTemplate={tmp}",
+                     f".Set CompressionType={ctype}", ".Set Cabinet=on", ".Set Compress=on", ".Set MaxDiskSize=0",
+                     ".Set UniqueFiles=off", ".Set RptFileName=nul", ".Set InfFileName=nul"]
+            if mem:
+                lines.append(f".Set CompressionMemory={mem}")
+            lines += [f'"{os.path.join(tmp, n)}" "{n}"' for n in names]
+            with open(ddf, "w") as f:
+                f.write("\n".join(lines) + "\n")
+            subprocess.run(["makecab.exe", "/F", ddf], check=True, cwd=tmp, stdout=subprocess.DEVNULL)
+            with open(os.path.join(tmp, tag + ".cab"), "rb") as f:
+                write(out_dir, f"vec_mg_{tag}.cab", f.read())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     args = sys.argv[1:]
     out_dir = args[0]
@@ -126,9 +189,13 @@ def main():
     tc = os.path.join(root, ".toolchains", "nsis")
     makensis2 = os.path.join(tc, "2.46", "makensis.exe")
     makensis3 = os.path.join(tc, "3.11", "makensis.exe")
+    only = None
     i = 1
     while i < len(args):
-        if args[i] == "--makensis2":
+        if args[i] == "--only":
+            only = args[i + 1]
+            i += 2
+        elif args[i] == "--makensis2":
             makensis2 = args[i + 1]
             i += 2
         elif args[i] == "--makensis3":
@@ -136,8 +203,12 @@ def main():
             i += 2
         else:
             raise SystemExit(f"unknown argument {args[i]}")
-    gen_bzip2(out_dir)
-    gen_nsis(out_dir, makensis2, makensis3)
+    if only in (None, "bzip2"):
+        gen_bzip2(out_dir)
+    if only in (None, "nsis"):
+        gen_nsis(out_dir, makensis2, makensis3)
+    if only in (None, "cab"):
+        gen_cab(out_dir)
 
 
 if __name__ == "__main__":

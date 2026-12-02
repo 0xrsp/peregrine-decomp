@@ -175,6 +175,26 @@ u32 type_const(DL* L, u32 idx) { return vb_const(&L->b, 0x30000000u | idx, 4); }
 
 // ---- instructions ----
 
+// Can the instruction throw? Calls, field / array access, allocation, casts, monitors, throw, integer division.
+bool dalvik_may_throw(u8 op) {
+    switch (op) {
+        case 0x1D: case 0x1E: case 0x1F: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
+        case 0x93: case 0x94: case 0x9E: case 0x9F: case 0xB3: case 0xB4: case 0xBE: case 0xBF: case 0xD3: case 0xD4:
+        case 0xDB: case 0xDC:
+            return true;
+        default:
+            return (op >= 0x44 && op <= 0x78) || (op >= 0xFA && op <= 0xFD);
+    }
+}
+
+// Does the instruction write a register (vA)? Moves, constants, instance-of, array-length, allocation, compares,
+// loads, unary / binary operations.
+bool dalvik_writes_reg(u8 op) {
+    return (op >= 0x01 && op <= 0x0D) || (op >= 0x12 && op <= 0x1C) || (op >= 0x20 && op <= 0x23) ||
+           (op >= 0x2D && op <= 0x31) || (op >= 0x44 && op <= 0x4A) || (op >= 0x52 && op <= 0x58) ||
+           (op >= 0x60 && op <= 0x66) || (op >= 0x7B && op <= 0xE2);
+}
+
 void binop(DL* L, u16 kind, u32 dst, u32 a, u32 b, u8 k, bool b_is_val = false) {
     const bool wide = kind_wide(k);
     const u32 x = rd(L, a, wide);
@@ -714,14 +734,20 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     // exception edges: try's first block -> handlers
     struct EhEdge { u32 from, to; };
     Vec<EhEdge> eh = {};
+    // exception edges from every block of a guarded range (pieces below: the handler sees the registers where it threw)
     for (u32 e = vmeth.first_eh; e < (u32)vmeth.first_eh + vmeth.eh_count && e < L.mod->eh_count; ++e) {
         const VmEh& h = L.mod->ehs[e];
-        const u32 tb = h.try_start != RVA_NONE ? vl_block_at(a, func, h.try_start) : NONE;
         const u32 hb = h.handler != RVA_NONE ? vl_block_at(a, func, h.handler) : NONE;
-        if (tb == NONE || hb == NONE) continue;
-        bool dup = false;
-        for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
-        if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+        if (h.try_start == RVA_NONE || hb == NONE) continue;
+        // (a range over its own handler's start, d8's monitor-exit `catch all`: it stops at the handler, emit.cpp)
+        const Rva hi = h.handler > h.try_start && h.handler < h.try_end ? h.handler : h.try_end;
+        for (u32 tb = 0; tb < nb; ++tb) {
+            const Rva s = a->blocks[L.fn->first_block + tb].start;
+            if (s < h.try_start || s >= hi) continue;
+            bool dup = false;
+            for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
+            if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+        }
     }
     auto seed = [&](u32 b) {
         if (b >= nb || L.bs[b].seen) return;
@@ -769,9 +795,39 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             if (b == entry && pro == NONE) prologue();
             u32 extra[4];
             u32 n_extra = 0;
+            // inside a guarded range: pieces, as in vl_jvm.cpp (an instruction that may throw after a register write
+            // starts one; the piece ending there carries the exception edges; the block itself is an empty first one)
+            u32 hs[64];
+            u32 nh = 0;
+            for (u32 i = 0; i < eh.count && nh < 64; ++i)
+                if (eh.data[i].from == b) hs[nh++] = eh.data[i].to;
+            u32 cur = b;
+            bool wrote = false;
+            auto split = [&](Rva at) {
+                PirBlock* pb = vec_push(&f->blocks);
+                if (!pb) { L.ok = false; return; }
+                pb->start = at;
+                pb->flags = PB_SYNTH | PB_PIECE;
+                const u32 piece = f->blocks.count - 1;
+                vb_branch(&L.b);
+                u32 ps[65];
+                ps[0] = piece;
+                for (u32 i = 0; i < nh; ++i) ps[1 + i] = hs[i];
+                vb_succs(&L.b, cur, ps, nh + 1);
+                f->blocks.data[cur].neh = (u16)nh;
+                vb_begin_block(&L.b, piece);
+                L.b.at = at;
+                cur = piece;
+                wrote = false;
+            };
+            if (nh && blk.insn_count) split(blk.start);
             for (u32 k = 0; k < blk.insn_count && L.ok; ++k) {
                 const Insn& ins = a->insns[blk.first_insn + k];
-                lift_insn(&L, ins.rva, L.fn->end > ins.rva ? L.fn->end - ins.rva : 0, b, extra, &n_extra);
+                const u8 op = ins.rva < L.img->mem_size ? L.img->mem[ins.rva] : 0;
+                if (nh && wrote && dalvik_may_throw(op) && L.pending == NONE) split(ins.rva);
+                if (!L.ok) break;
+                lift_insn(&L, ins.rva, L.fn->end > ins.rva ? L.fn->end - ins.rva : 0, cur, extra, &n_extra);
+                if (dalvik_writes_reg(op)) wrote = true;
             }
             u32 succ[600];
             u32 ns = 0;
@@ -787,15 +843,15 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
                     }
             }
             const u32 normal = ns;
-            for (u32 i = 0; i < eh.count && ns < 600; ++i)
+            for (u32 i = 0; i < eh.count && ns < 600 && cur == b; ++i)     // (pieces: the earlier ones have them)
                 if (eh.data[i].from == b) succ[ns++] = eh.data[i].to;
             if (ns > normal) {
-                const PirBlock& pb = f->blocks.data[b];
+                const PirBlock& pb = f->blocks.data[cur];
                 const bool has_term = pb.count && pir_is_terminator(f->ops.data[f->order.data[pb.first + pb.count - 1]].kind);
                 if (!has_term && normal == 1) vb_branch(&L.b);
             }
-            vb_succs(&L.b, b, succ, ns);
-            f->blocks.data[b].neh = (u16)(ns - normal);
+            vb_succs(&L.b, cur, succ, ns);
+            f->blocks.data[cur].neh = (u16)(ns - normal);
             // successors (sparse-switch chains: their targets) inherit this block's register kinds
             for (u32 i = 0; i < normal; ++i) {
                 u32 s = succ[i];

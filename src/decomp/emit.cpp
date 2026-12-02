@@ -1239,6 +1239,11 @@ static void proto_types(OutState* O) {
             }
             const u32 var = var_of(O, op.dst);
             if (var == NONE || O->vars.data[var].tytext != NONE) continue;
+            if (op.kind == P_INTRIN && op.aux2 < f->names.count && !strcmp(f->names.data[op.aux2], "__exception") &&
+                (f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK)) {
+                set_type_text(O, var, "Throwable", O->vars.data[var].size);    // (a caught exception, Dalvik's move-exception)
+                continue;
+            }
             char tb[64];
             if (!f->vm->insn_name(f, f->ops.data[src_op].addr, VIN_VTYPE, tb, sizeof(tb))) continue;
             if (!strcmp(tb, "bool")) {                          // a register reused for a number afterwards: not bool
@@ -4824,6 +4829,35 @@ static void collect_vm_tries(OutState* O) {
             hg.data[j].used = true;
             vec_push(&O->vmh, hg.data[j].h);
             ++t.vm_count;
+        }
+        // d8 guards only the instructions that can throw: several ranges with code between them that cannot (a
+        // switch, moves, returns). The hull is the same try then, and prints as one block.
+        if (t.nx && f->vm->isa == ISA_DALVIK) {
+            Rva lo = t.lo, hi = t.hi;
+            for (u32 k = 0; k < t.nx; ++k) { if (t.xlo[k] < lo) lo = t.xlo[k]; if (t.xhi[k] > hi) hi = t.xhi[k]; }
+            bool ok = true;
+            for (u32 b = 0; b < f->blocks.count && ok; ++b) {
+                const PirBlock& B = f->blocks.data[b];
+                if (B.start == RVA_NONE || B.start < lo || B.start >= hi || B.rpo == NONE) continue;
+                for (u32 k = t.vm_first; k < O->vmh.count && ok; ++k) ok = O->vmh.data[k].block != b;   // (no handler inside)
+                bool covered = B.start >= t.lo && B.start < t.hi;
+                for (u32 k = 0; k < t.nx && !covered; ++k) covered = B.start >= t.xlo[k] && B.start < t.xhi[k];
+                if (covered || !ok) continue;
+                for (u32 k = 0; k < B.count && ok; ++k) {
+                    const u32 oi = f->order.data[B.first + k];
+                    if (!live_op(f, oi)) continue;
+                    const PirOp& op = f->ops.data[oi];
+                    switch (op.kind) {
+                        case P_CALL: case P_MCALL: case P_NEW: case P_FLOAD: case P_FSTORE: case P_ALOAD: case P_ASTORE:
+                        case P_ALEN: case P_CAST: case P_THROW: case P_MONITOR: case P_UNBOX: case P_INTRIN:
+                            ok = false;
+                            break;
+                        case P_SDIV: case P_SREM: case P_UDIV: case P_UREM: ok = !pir_is_int(f, op.src[1]) ? false : f->vals.data[op.src[1]].c != 0; break;
+                        default: break;
+                    }
+                }
+            }
+            if (ok) { t.lo = lo; t.hi = hi; t.nx = 0; }
         }
         vec_push(&O->tries, t);
     }

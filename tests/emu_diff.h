@@ -28,6 +28,8 @@ enum EdFlags : u32 {
     ED_MXCSR = 4,           // random rounding mode / FTZ / DAZ (exceptions stay masked)
     ED_NO_FAULTS = 8,       // never aim memory operands at the guard page
     ED_FLOAT = 16,          // XMM inputs biased to float / double special values (SSE arithmetic)
+    ED_OWN_UNDEF = 32,      // `undef` is the complete undefined-flag mask (per SDM): Zydis' table is not applied
+                            // (it marks OF undefined for every shift / rotate count, also the defined count 1)
 };
 
 struct EdForm {

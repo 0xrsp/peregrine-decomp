@@ -395,7 +395,8 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
                        (unsigned long long)e->cpu.gpr[i], (unsigned long long)in.gpr[i]);
                 return true;
             }
-        const u64 mask = COMPARED_FLAGS & ~(u64)r->info.flags_undefined & ~r->undef;
+        const u64 zundef = (r->flags & ED_OWN_UNDEF) ? 0 : (u64)r->info.flags_undefined;
+        const u64 mask = COMPARED_FLAGS & ~zundef & ~r->undef;
         if ((nat.rflags ^ e->cpu.rflags) & mask) {
             report(r, iter, in, "rflags native %llX vs emulator %llX (compared bits %llX, input %llX)",
                    (unsigned long long)(nat.rflags & COMPARED_FLAGS), (unsigned long long)(e->cpu.rflags & COMPARED_FLAGS),

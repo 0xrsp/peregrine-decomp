@@ -170,6 +170,7 @@ struct VeCtx {
     VlLoaded* l;
     const VmModule* m;
     u8 isa;
+    bool netfx;                     // .NET module built against mscorlib: .NET Framework semantics (float -> int)
     Decompiler dc;
     bool dc_ok;
     DecompOut out;
@@ -495,6 +496,7 @@ VeFlow throw_new(VeCtx* X, const char* cls) {
     if (net && !strcmp(cls, "ArrayIndexOutOfBoundsException")) cls = "IndexOutOfRangeException";
     if (net && !strcmp(cls, "NullPointerException")) cls = "NullReferenceException";
     if (net && !strcmp(cls, "ClassCastException")) cls = "InvalidCastException";
+    if (net && !strcmp(cls, "NegativeArraySizeException")) cls = "OverflowException";
     if (X->isa == ISA_WASM) { abortf(X, "wasm trap (%s)", cls); return F_ABORT; }
     X->exc = vref(heap_new(X, OB_OBJ, cls));
     return F_THROW;
@@ -1217,9 +1219,19 @@ bool truthy(VeVal v) {
     return v.i != 0;
 }
 
+// .NET Framework x64 (legacy JIT): cvttsd2si, out of range / NaN = the integer indefinite (INT_MIN); conv.u4 through
+// the 64-bit conversion, conv.u8 through the helper that subtracts 2^63 above it.
+i64 f2i_netfx(f64 d, u8 bits, bool uns) {
+    auto cvt64 = [](f64 x) -> i64 { return x != x || x >= 9223372036854775808.0 || x < -9223372036854775808.0 ? INT64_MIN : (i64)x; };
+    if (bits == 64 && uns) return d < 9223372036854775808.0 ? cvt64(d) : (i64)((u64)cvt64(d - 9223372036854775808.0) + (1ull << 63));
+    if (bits == 64) return cvt64(d);
+    if (uns) return (i64)(u32)cvt64(d);
+    return d != d || d >= 2147483648.0 || d <= -2147483649.0 ? INT32_MIN : (i64)(i32)d;
+}
+
 // Float to integer with the VM's rules (Java / .NET Core / wasm saturating; NaN -> 0).
 i64 f2i(VeCtx* X, f64 d, u8 bits, bool uns) {
-    (void)X;
+    if (X->netfx) return f2i_netfx(d, bits, uns);
     if (d != d) return 0;
     if (uns) {
         const f64 mx = bits == 64 ? 18446744073709551615.0 : (f64)((1ull << bits) - 1);
@@ -1719,10 +1731,98 @@ VeVal box(VeCtx* X, VeVal v, const char* cls) {
 // Returns true when handled (result in *r; exceptions / unsupported through X).
 u32 multi_array(VeCtx* X, u32 t, const i64* dims, u32 nd);
 
+// ---- .NET: CIL intrinsics of the decompiler and the base class library ----
+
+VeFlow throw_overflow(VeCtx* X) { return throw_new(X, "OverflowException"); }
+
+// __add_ovf / __sub_ovf / __mul_ovf (_un): the operands' width, signed or (_un) unsigned, OverflowException out of range.
+bool net_ovf_arith(VeCtx* X, const char* nm, const VeArgs& c, VeVal* r) {
+    const bool un = strstr(nm, "_un") != nullptr;
+    VeVal a = c.a[0], b = c.a[1];
+    if (a.k != VK_INT || b.k != VK_INT) return abortf(X, "%s of a non-integer", nm), true;
+    u8 bits = a.bits > b.bits ? a.bits : b.bits;
+    if (bits < 32) bits = 32;
+    const u64 mask = bits == 64 ? ~0ull : (1ull << bits) - 1;
+    const u64 x = (u64)a.i & mask, y = (u64)b.i & mask;
+    const char op = nm[2];                                       // a / s / m
+    bool ovf;
+    u64 v;
+    if (un) {
+        if (op == 'a') { v = (x + y) & mask; ovf = v < x; }
+        else if (op == 's') { v = (x - y) & mask; ovf = y > x; }
+        else { unsigned __int128 p = (unsigned __int128)x * y; v = (u64)p & mask; ovf = p > mask; }
+    } else {
+        const i64 sx = bits == 64 ? (i64)x : (i64)(i32)x, sy = bits == 64 ? (i64)y : (i64)(i32)y;
+        __int128 p = op == 'a' ? (__int128)sx + sy : op == 's' ? (__int128)sx - sy : (__int128)sx * sy;
+        const __int128 mn = bits == 64 ? (__int128)INT64_MIN : (__int128)INT32_MIN, mx = bits == 64 ? (__int128)INT64_MAX : (__int128)INT32_MAX;
+        ovf = p < mn || p > mx;
+        v = (u64)p & mask;
+    }
+    if (ovf) { throw_overflow(X); return true; }
+    *r = vint((i64)v, bits, un ? true : (a.uns && b.uns));
+    return true;
+}
+
+// __conv_ovf_<i1 u1 i2 u2 i4 u4 i8 u8 i u>[_un](x): x at its own type (_un: an integer read as unsigned).
+bool net_conv_ovf(VeCtx* X, const char* nm, const VeArgs& c, VeVal* r) {
+    const char* t = nm + 11;                                     // after "__conv_ovf_"
+    const bool uns = t[0] == 'u', un = strstr(t, "_un") != nullptr;
+    u8 bits = t[1] >= '0' && t[1] <= '9' ? (u8)((t[1] - '0') * 8) : 64;   // i / u: native int (x64)
+    const VeVal a = c.a[0];
+    const f64 mx = uns ? (bits == 64 ? 18446744073709551616.0 : (f64)(1ull << bits)) : (f64)(1ull << (bits - 1));
+    const f64 mn = uns ? 0.0 : -(f64)(1ull << (bits - 1));
+    i64 v;
+    if (a.k == VK_F32 || a.k == VK_F64) {
+        const f64 d = trunc(a.d);
+        if (d != d || d < mn || d >= mx) { throw_overflow(X); return true; }
+        v = uns && bits == 64 ? (i64)(u64)d : (i64)d;
+    } else if (a.k == VK_INT) {
+        const bool src_uns = un || a.uns;
+        if (src_uns) {
+            const u64 x = a.bits && a.bits < 64 ? (u64)a.i & ((1ull << a.bits) - 1) : (u64)a.i;
+            const u64 lim = uns ? (bits == 64 ? ~0ull : (1ull << bits) - 1) : (1ull << (bits - 1)) - 1;
+            if (x > lim) { throw_overflow(X); return true; }
+            v = (i64)x;
+        } else {
+            const i64 x = a.i;
+            const i64 lo = uns ? 0 : bits == 64 ? INT64_MIN : -(1ll << (bits - 1));
+            if (x < lo || (!uns && bits < 64 && x > (1ll << (bits - 1)) - 1) || (uns && bits < 64 && x > (i64)((1ull << bits) - 1))) {
+                throw_overflow(X);
+                return true;
+            }
+            v = x;
+        }
+    } else {
+        return abortf(X, "%s of a non-number", nm), true;
+    }
+    *r = vint(v, bits, uns);
+    return true;
+}
+
+bool builtin_net(VeCtx* X, const VeArgs& c, VeVal* r) {
+    const char* nm = c.name;
+    if (!strncmp(nm, "__add_ovf", 9) || !strncmp(nm, "__sub_ovf", 9) || !strncmp(nm, "__mul_ovf", 9))
+        return c.n == 2 ? net_ovf_arith(X, nm, c, r) : false;
+    if (!strncmp(nm, "__conv_ovf_", 11)) return c.n == 1 ? net_conv_ovf(X, nm, c, r) : false;
+    if (!strcmp(nm, "__ckfinite") && c.n == 1) {
+        const f64 d = fval(c.a[0]);
+        if (d != d || isinf(d)) { X->exc = vref(heap_new(X, OB_OBJ, "ArithmeticException_NET")); return true; }
+        *r = c.a[0];
+        return true;
+    }
+    if ((!strcmp(nm, "fmod") || !strcmp(nm, "fmodf")) && c.n == 2) {
+        const bool single = nm[4] == 'f';
+        *r = vfloat(single ? (f64)fmodf((f32)fval(c.a[0]), (f32)fval(c.a[1])) : fmod(fval(c.a[0]), fval(c.a[1])), single);
+        return true;
+    }
+    return false;
+}
+
 bool builtin(VeCtx* X, const VeArgs& c, VeVal* r) {
     const char* nm = c.name;
     const char* ow = short_name(c.owner);
     *r = {};
+    if (X->isa == ISA_CIL && builtin_net(X, c, r)) return true;
     VeObj* ro = obj(X, c.recv);
     if (!strcmp(nm, "__monitor_enter") || !strcmp(nm, "__monitor_exit")) return true;
     if (ro && ro->kind != OB_OBJ && !strncmp(nm, "get_", 4)) nm += 4;      // properties of runtime objects
@@ -2960,6 +3060,8 @@ VeStats ve_run_truth_on(const char* label, VlLoaded* l, const char* truth_path) 
     X->l = l;
     X->m = l->p.img.vm;
     X->isa = X->m ? X->m->isa : (u8)ISA_X64;
+    for (u32 i = 0; X->isa == ISA_CIL && i < X->m->ref_count; ++i)
+        if (!strcmp(vm_str(X->m, X->m->refs[i].scope), "mscorlib")) X->netfx = true;
     vec_push(&X->types);                                          // type 0 = none
     X->dc_ok = decomp_init(&X->dc, &l->a, nullptr);
     CHECKF(X->dc_ok, "%s: decompiler init", label);

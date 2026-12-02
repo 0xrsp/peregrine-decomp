@@ -297,22 +297,28 @@ void crypto_scan_data(CryptoDataScan* s) {
     free_patterns(&ps);
 }
 
+void crypto_scan_code(const Analysis* a, CryptoDataScan* s) {
+    s->ok = s->ok && scan_code(a, &s->hits);
+    s->code_done = true;
+}
+
 bool crypto_scan(Analysis* a, CryptoDataScan* pre) {
     a->crypto = nullptr;
     a->crypto_count = 0;
     Vec<CryptoHit> hits = {};
-    bool ok;
+    bool ok, code_done = false;
     if (pre) {
         hits = pre->hits;
         pre->hits = {};
         ok = pre->ok;
+        code_done = pre->code_done;
     } else {
-        CryptoDataScan s = { &a->prog->img, {}, false };
+        CryptoDataScan s = { &a->prog->img, {}, false, false };
         crypto_scan_data(&s);
         hits = s.hits;
         ok = s.ok;
     }
-    ok = ok && scan_code(a, &hits) && finish_data(&a->arena, &hits);
+    ok = ok && (code_done || scan_code(a, &hits)) && finish_data(&a->arena, &hits);
     if (ok) {
         a->crypto = arena_push_array<CryptoHit>(&a->arena, hits.count ? hits.count : 1);
         ok = a->crypto != nullptr;

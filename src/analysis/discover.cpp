@@ -5,6 +5,7 @@
 #include "core/jobs.h"
 #include "core/timer.h"
 #include <stdlib.h>
+#include <xmmintrin.h>
 
 bool in_exec(const Image* img, ExecRange* cache, Rva rva) {
     if (rva >= cache->lo && rva < cache->hi) return true;
@@ -66,6 +67,11 @@ bool is_nop_padding(const u8* p, u32 avail) {
 
 void push_work(Builder* b, Rva rva, u32 cs) {
     b->bytes[rva] |= BF_BLOCK_START;
+    // Work is popped soon (LIFO) and lands anywhere in the image: start loading what decoding it reads.
+    if (rva >= b->dc_lo && rva < b->dc_hi) {
+        _mm_prefetch((const char*)&b->dc_index[rva - b->dc_lo], _MM_HINT_T0);
+        if (b->ins_pos) _mm_prefetch((const char*)&b->ins_pos[rva - b->dc_lo], _MM_HINT_T0);
+    }
     vec_push(&b->work, rva);
     vec_push(&b->work_cs, cs);
 }
@@ -218,6 +224,9 @@ static void predecode_ranges(void* p) {
     PredecodeJob* j = (PredecodeJob*)p;
     Builder* b = j->b;
     const Image* img = b->img;
+    u64 bytes = 0;
+    for (u32 r = 0; r < j->count; ++r) bytes += j->ranges[r].end - j->ranges[r].begin;
+    vec_reserve(&b->dc_parts[j->part], (u32)(bytes / 3 < 0x7FFFFFF ? bytes / 3 : 0x7FFFFFF));   // ~4 bytes per instruction
     for (u32 r = 0; r < j->count; ++r) {
         const PredecodeRange& pr = j->ranges[r];
         Rva rva = pr.begin;
@@ -236,7 +245,7 @@ void predecode(Builder* b) {
     if ((img->arch != ARCH_X64 && img->arch != ARCH_X86) || !img->rtfunc_count) return;
     if (!b->dc_index && b->dc_hi == 0) dc_init(b);
     if (!b->dc_index) return;
-    const u32 threads = job_threads(8);
+    const u32 threads = job_threads(PREDECODE_JOBS);
     if (threads < 2) return;                            // single-threaded: discovery decodes on demand anyway
     // Ranges sorted by begin (rtfuncs are), clipped to the next range and to the one executable segment covering
     // them with 15 bytes to spare: disjoint, so the jobs write disjoint cache slots.
@@ -265,8 +274,8 @@ void predecode(Builder* b) {
         vec_push(&ranges, PredecodeRange{ f.begin, end });
         total += end - f.begin;
     }
-    PredecodeJob jobs[8];
-    Job handles[8] = {};
+    PredecodeJob jobs[PREDECODE_JOBS];
+    Job handles[PREDECODE_JOBS] = {};
     u32 n = 0, first = 0;
     const u64 per = total / threads + 1;
     for (u32 t = 0; t < threads && first < ranges.count; ++t) {
@@ -540,6 +549,7 @@ bool discover(Builder* b) {
     mark_user_data(b);
     b->insns.count = 0;
     if (b->ins_pos) memset(b->ins_pos, 0, (size_t)(b->dc_hi - b->dc_lo) * sizeof(u32));
+    b->pos_sorted = false;
     b->seeds.count = b->fixed_seeds;
     b->work.count = 0;
     b->work_cs.count = 0;
@@ -552,6 +562,7 @@ bool discover(Builder* b) {
     b->d.switches.count = 0;
     b->d.computed_jumps = 0;
     b->d.sw_tried_insns = NONE;
+    b->d.sw_refs_insns = 0;
     b->d.links.count = 0;
     b->d.not_funcs.count = 0;
     b->d.eh_sites.count = 0;

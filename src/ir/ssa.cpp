@@ -3,8 +3,12 @@
 // "global names") and renaming over the dominator tree. Registers, stack slots, flags and memory are all locations.
 #include "ir/pir.h"
 #include "core/sort.h"
+#include "decomp/decomp.h"
 #include <stdlib.h>
 #include <string.h>
+
+// Scratch arrays from the decompiler's arena (zeroed), released by restoring its mark when the pass ends.
+template <class T> static T* arr(PirFunc* f, u64 n) { return arena_push_array<T>(&f->dc->arena, n ? n : 1); }
 
 void pir_build_cfg_info(PirFunc* f) {
     const u32 nb = f->blocks.count;
@@ -29,10 +33,12 @@ void pir_build_cfg_info(PirFunc* f) {
     // reverse post order (iterative DFS)
     f->rpo.count = 0;
     if (!nb) return;
-    u32* stack = (u32*)malloc(sizeof(u32) * 2 * (nb + 1));
-    u8* seen = (u8*)calloc(nb, 1);
-    u32* post = (u32*)malloc(sizeof(u32) * nb);
-    if (!stack || !seen || !post) { free(stack); free(seen); free(post); return; }
+    Arena* A = &f->dc->arena;
+    const u64 mark = A->used;
+    u32* stack = arr<u32>(f, 2 * (nb + 1));
+    u8* seen = arr<u8>(f, nb);
+    u32* post = arr<u32>(f, nb);
+    if (!stack || !seen || !post) { A->used = mark; return; }
     u32 sp = 0, np = 0;
     stack[sp++] = f->entry;
     stack[sp++] = 0;
@@ -77,8 +83,8 @@ void pir_build_cfg_info(PirFunc* f) {
         }
     }
     // dominator tree numbering: children via a counting pass
-    u32* nchild = (u32*)calloc(nb + 1, sizeof(u32));
-    u32* child = (u32*)malloc(sizeof(u32) * (nb + 1));
+    u32* nchild = arr<u32>(f, nb + 1);
+    u32* child = arr<u32>(f, nb + 1);
     if (nchild && child) {
         for (u32 i = 1; i < np; ++i) ++nchild[B[f->rpo.data[i]].idom + 1];
         for (u32 b = 0; b < nb; ++b) nchild[b + 1] += nchild[b];
@@ -110,11 +116,7 @@ void pir_build_cfg_info(PirFunc* f) {
     B[f->entry].idom = NONE;
     for (u32 b = 0; b < nb; ++b)
         if (B[b].rpo == NONE) B[b].flags |= PB_UNREACHABLE;
-    free(nchild);
-    free(child);
-    free(stack);
-    free(seen);
-    free(post);
+    A->used = mark;
 }
 
 bool pir_dominates(const PirFunc* f, u32 a, u32 b) {
@@ -131,11 +133,14 @@ struct Pair {
 }  // namespace
 
 bool pir_build_ssa(PirFunc* f) {
+    pir_opt_reset(f);                                       // every op is rewritten
     pir_build_cfg_info(f);
     const u32 nb = f->blocks.count;
     const u32 nl = f->locs.count;
     PirBlock* B = f->blocks.data;
     if (!nb) return true;
+    Arena* A = &f->dc->arena;
+    const u64 mark = A->used;
 
     // Unreachable blocks are dropped.
     for (u32 b = 0; b < nb; ++b)
@@ -157,17 +162,17 @@ bool pir_build_ssa(PirFunc* f) {
             }
         }
     }
-    Pair* tmp = (Pair*)malloc(sizeof(Pair) * (df.count + 1));
+    Pair* tmp = arr<Pair>(f, df.count + 1);
     radix_sort(df.data, tmp, df.count, [](const Pair& p) { return p.a; });
-    free(tmp);
-    u32* df_first = (u32*)calloc(nb + 1, sizeof(u32));
+    u32* df_first = arr<u32>(f, nb + 1);
     for (u32 i = 0; i < df.count; ++i) ++df_first[df.data[i].a + 1];
     for (u32 b = 0; b < nb; ++b) df_first[b + 1] += df_first[b];
 
     // Global names and definition sites.
-    u8* global = (u8*)calloc(nl + 1, 1);
-    u32* stamp = (u32*)malloc(sizeof(u32) * (nl + 1));
-    Vec<Pair> defs = {};
+    u8* global = arr<u8>(f, nl + 1);
+    u32* stamp = arr<u32>(f, nl + 1);
+    Pair* defs = arr<Pair>(f, f->order.count + 1);      // at most one per op
+    u32 ndefs = 0;
     for (u32 l = 0; l < nl; ++l) stamp[l] = NONE;
     for (u32 b = 0; b < nb; ++b) {
         if (B[b].rpo == NONE) continue;
@@ -181,28 +186,27 @@ bool pir_build_ssa(PirFunc* f) {
             }
             if (op->dst != NONE && f->vals.data[op->dst].kind == V_LOC) {
                 const u32 l = f->vals.data[op->dst].loc;
-                if (stamp[l] != b) vec_push(&defs, Pair{ l, b });
+                if (stamp[l] != b) defs[ndefs++] = Pair{ l, b };
                 stamp[l] = b;
             }
         }
     }
-    tmp = (Pair*)malloc(sizeof(Pair) * (defs.count + 1));
-    radix_sort(defs.data, tmp, defs.count, [](const Pair& p) { return p.a; });
-    free(tmp);
+    tmp = arr<Pair>(f, ndefs + 1);
+    radix_sort(defs, tmp, ndefs, [](const Pair& p) { return p.a; });
 
     // Phi placement.
     Vec<Pair> phis = {};           // (block, loc)
-    u32* has_phi = (u32*)malloc(sizeof(u32) * nb);
-    u32* in_work = (u32*)malloc(sizeof(u32) * nb);
-    u32* work = (u32*)malloc(sizeof(u32) * (nb + 1));
+    u32* has_phi = arr<u32>(f, nb);
+    u32* in_work = arr<u32>(f, nb);
+    u32* work = arr<u32>(f, nb + 1);
     for (u32 b = 0; b < nb; ++b) has_phi[b] = in_work[b] = NONE;
-    for (u32 i = 0; i < defs.count;) {
-        const u32 l = defs.data[i].a;
+    for (u32 i = 0; i < ndefs;) {
+        const u32 l = defs[i].a;
         u32 j = i;
-        while (j < defs.count && defs.data[j].a == l) ++j;
+        while (j < ndefs && defs[j].a == l) ++j;
         if (global[l]) {
             u32 nw = 0;
-            for (u32 k = i; k < j; ++k) { work[nw++] = defs.data[k].b; in_work[defs.data[k].b] = l; }
+            for (u32 k = i; k < j; ++k) { work[nw++] = defs[k].b; in_work[defs[k].b] = l; }
             while (nw) {
                 const u32 x = work[--nw];
                 for (u32 d = df_first[x]; d < df_first[x + 1]; ++d) {
@@ -217,7 +221,7 @@ bool pir_build_ssa(PirFunc* f) {
         i = j;
     }
     // Insert the phi ops at block starts (rebuild the order array).
-    u32* nphi = (u32*)calloc(nb + 1, sizeof(u32));
+    u32* nphi = arr<u32>(f, nb + 1);
     for (u32 i = 0; i < phis.count; ++i) ++nphi[phis.data[i].a];
     const u32 base_ops = f->ops.count;
     u32 srcbuf[256];
@@ -232,46 +236,43 @@ bool pir_build_ssa(PirFunc* f) {
     }
     if (phis.count) {
         Vec<u32> order = {};
-        vec_reserve(&order, f->order.count + phis.count);
-        u32* cursor = (u32*)malloc(sizeof(u32) * (nb + 1));
+        if (!vec_reserve(&order, f->order.count + phis.count)) { A->used = mark; return false; }
+        u32* cursor = arr<u32>(f, nb + 1);
         u32 at = base_ops;
         // phis were appended in `phis` order; collect per block
-        u32* first_phi = (u32*)malloc(sizeof(u32) * (nb + 1));
+        u32* first_phi = arr<u32>(f, nb + 1);
         u32 sum = 0;
         for (u32 b = 0; b < nb; ++b) { first_phi[b] = sum; sum += nphi[b]; cursor[b] = first_phi[b]; }
-        u32* byblock = (u32*)malloc(sizeof(u32) * (phis.count + 1));
+        u32* byblock = arr<u32>(f, phis.count + 1);
         for (u32 i = 0; i < phis.count; ++i) byblock[cursor[phis.data[i].a]++] = at++;
         for (u32 b = 0; b < nb; ++b) {
             const u32 first = order.count;
-            for (u32 k = 0; k < nphi[b]; ++k) vec_push(&order, byblock[first_phi[b] + k]);
-            for (u32 k = 0; k < B[b].count; ++k) vec_push(&order, f->order.data[B[b].first + k]);
+            for (u32 k = 0; k < nphi[b]; ++k) order.data[order.count++] = byblock[first_phi[b] + k];
+            for (u32 k = 0; k < B[b].count; ++k) order.data[order.count++] = f->order.data[B[b].first + k];
             B[b].first = first;
             B[b].count = order.count - first;
         }
         vec_free(&f->order);
         f->order = order;
-        free(cursor);
-        free(first_phi);
-        free(byblock);
     }
 
     // Renaming over the dominator tree.
-    u32* cur = (u32*)malloc(sizeof(u32) * (nl + 1));
-    u32* input = (u32*)malloc(sizeof(u32) * (nl + 1));
-    u16* ver = (u16*)calloc(nl + 1, sizeof(u16));
+    u32* cur = arr<u32>(f, nl + 1);
+    u32* input = arr<u32>(f, nl + 1);
+    u16* ver = arr<u16>(f, nl + 1);
     for (u32 l = 0; l < nl; ++l) cur[l] = input[l] = NONE;
-    Vec<Pair> undo = {};            // (loc, previous value)
+    Pair* undo = arr<Pair>(f, f->order.count + 1);      // (loc, previous value), at most one per op
+    u32 nundo = 0;
     // dominator tree children
-    u32* cfirst = (u32*)calloc(nb + 2, sizeof(u32));
-    u32* child = (u32*)malloc(sizeof(u32) * (nb + 1));
+    u32* cfirst = arr<u32>(f, nb + 2);
+    u32* child = arr<u32>(f, nb + 1);
     for (u32 b = 0; b < nb; ++b)
         if (B[b].rpo != NONE && B[b].idom != NONE) ++cfirst[B[b].idom + 1];
     for (u32 b = 0; b < nb; ++b) cfirst[b + 1] += cfirst[b];
-    u32* fill = (u32*)malloc(sizeof(u32) * (nb + 1));
+    u32* fill = arr<u32>(f, nb + 1);
     for (u32 b = 0; b <= nb; ++b) fill[b] = cfirst[b];
     for (u32 b = 0; b < nb; ++b)
         if (B[b].rpo != NONE && B[b].idom != NONE) child[fill[B[b].idom]++] = b;
-    free(fill);
 
     auto current = [&](u32 l) -> u32 {
         if (cur[l] != NONE) return cur[l];
@@ -285,14 +286,14 @@ bool pir_build_ssa(PirFunc* f) {
     struct Frame {
         u32 b, i, mark;
     };
-    Frame* st = (Frame*)malloc(sizeof(Frame) * (nb + 1));
+    Frame* st = arr<Frame>(f, nb + 1);
     u32 sp = 0;
     st[sp++] = Frame{ f->entry, NONE, 0 };
     while (sp) {
         Frame& fr = st[sp - 1];
         const u32 b = fr.b;
         if (fr.i == NONE) {
-            fr.mark = undo.count;
+            fr.mark = nundo;
             fr.i = 0;
             for (u32 k = 0; k < B[b].count; ++k) {
                 const u32 oi = f->order.data[B[b].first + k];
@@ -313,7 +314,7 @@ bool pir_build_ssa(PirFunc* f) {
                     f->vals.data[nv].def = oi;
                     f->vals.data[nv].ver = ++ver[l];
                     op->dst = nv;
-                    vec_push(&undo, Pair{ l, cur[l] });
+                    undo[nundo++] = Pair{ l, cur[l] };
                     cur[l] = nv;
                 }
             }
@@ -338,8 +339,8 @@ bool pir_build_ssa(PirFunc* f) {
             st[sp++] = Frame{ c, NONE, 0 };
             continue;
         }
-        while (undo.count > fr.mark) {
-            const Pair p = undo.data[--undo.count];
+        while (nundo > fr.mark) {
+            const Pair p = undo[--nundo];
             cur[p.a] = p.b;
         }
         --sp;
@@ -354,8 +355,7 @@ bool pir_build_ssa(PirFunc* f) {
     }
     f->ssa = true;
 
-    free(st); free(cfirst); free(child); free(cur); free(input); free(ver); free(nphi);
-    free(has_phi); free(in_work); free(work); free(global); free(stamp); free(df_first);
-    vec_free(&df); vec_free(&defs); vec_free(&phis); vec_free(&undo);
+    A->used = mark;
+    vec_free(&df); vec_free(&phis);
     return true;
 }

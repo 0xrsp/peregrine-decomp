@@ -57,6 +57,9 @@ questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them w
 - Verify with the CLI: `peregrine-cli info <file>` (directories, analysis summary, timings), `funcs`,
   `disasm <file> [--at <va|name>] [--count N | --func]`, `xrefs <file> <va|name>`, `strings`, `imports`,
   `exports`, `segments` (`--filter S` on lists).
+- Speed work: `cmake --preset profile`, then `build/profile/peregrine-cli bench <dlls> --output base.toon` before and
+  `--baseline base.toon` after (flags changed output); `--profile F.toon` on any command writes a sampling profile
+  (DESIGN.md §6.20). Output must stay identical unless the change is meant to alter it.
 - GUI: `build/release/peregrine.exe [file]`. Analysis runs on a worker thread (`app/session.*`), panels are in
   `app/views.*`.
 - Screenshots of the GUI for checking: capture only the app window (PrintWindow), never the whole screen.

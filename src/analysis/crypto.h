@@ -27,8 +27,12 @@ struct CryptoDataScan {
     const Image* img;
     Vec<CryptoHit> hits;
     bool ok;
+    bool code_done;             // crypto_scan_code added the code hits already
 };
 void crypto_scan_data(CryptoDataScan* s);
+// The code part (constants in instructions) of a finished analysis, added to s->hits: only reads, so it can run on a
+// job next to other passes before crypto_scan.
+void crypto_scan_code(const Analysis* a, CryptoDataScan* s);
 
 // Runs over a finished analysis (analysis_run calls it): fills a->crypto, sorted by rva. `pre`: a finished
 // crypto_scan_data of the same image (its hits are consumed), or null to scan the data here. False only when out

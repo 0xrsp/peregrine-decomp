@@ -1,6 +1,8 @@
 // Decoding a function with full operands, lazy-flag liveness and abstract stack tracking (stack pointer delta,
 // frame registers, x87 TOP) per block. Shared by the lifter and the callee summaries.
 #include "ir/x86_code.h"
+#include "core/hashmap.h"
+#include <windows.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,36 +44,20 @@ static int gpr_slow(ZydisRegister r, u32* size, u32* off) {
     return id >= 0 && id < 16 ? id : -1;
 }
 
-namespace {
-struct GprTable {
-    i8 id[ZYDIS_REGISTER_MAX_VALUE + 1];
-    u8 size[ZYDIS_REGISTER_MAX_VALUE + 1], off[ZYDIS_REGISTER_MAX_VALUE + 1];
-    u8 wsize[ZYDIS_REGISTER_MAX_VALUE + 1];     // gpr_slow writes *size
-};
-}  // namespace
-
-static GprTable make_gpr_table() {
-    GprTable t;
+static GprInfo make_gpr_info() {
+    GprInfo t;
     for (u32 r = 0; r <= ZYDIS_REGISTER_MAX_VALUE; ++r) {
-        u32 size = ~0u, off = 0;
+        u32 size = 0, off = 0;
         t.id[r] = (i8)gpr_slow((ZydisRegister)r, &size, &off);
-        t.wsize[r] = size != ~0u;
-        t.size[r] = (u8)size;
-        t.off[r] = (u8)off;
+        t.size[r] = t.id[r] >= 0 ? (u8)size : 0;
+        t.off[r] = t.id[r] >= 0 ? (u8)off : 0;
     }
     return t;
 }
 
-// A table lookup: operand registers are classified for every instruction of every summary and lift.
-int gpr_of(ZydisRegister r, u32* size, u32* off) {
-    static const GprTable t = make_gpr_table();
-    if ((u32)r > ZYDIS_REGISTER_MAX_VALUE) return gpr_slow(r, size, off);
-    *off = 0;
-    if (t.wsize[r]) *size = t.size[r];
-    if (t.id[r] < 0) return -1;
-    *off = t.off[r];
-    return t.id[r];
-}
+// Built before main (Zydis' register tables are constant data): operand registers are classified for every
+// instruction of every summary and lift, and a plain global needs no initialization guard.
+const GprInfo g_gpr_info = make_gpr_info();
 
 bool is_x87_push(ZydisMnemonic m) {
     switch (m) {
@@ -98,9 +84,149 @@ int x87_pops(ZydisMnemonic m) {
     }
 }
 
-const Import* import_at(const Program* p, Rva slot) {
-    for (u32 i = 0; i < p->img.import_count; ++i)
-        if (p->img.imports[i].iat == slot) return &p->img.imports[i];
+bool zero_idiom(const DInsn& d) {
+    if ((d.in.mnemonic == ZYDIS_MNEMONIC_OR || d.in.mnemonic == ZYDIS_MNEMONIC_AND) && d.in.operand_count_visible == 2 &&
+        d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+        return d.in.mnemonic == ZYDIS_MNEMONIC_OR ? d.op[1].imm.value.s == -1 : d.op[1].imm.value.u == 0;
+    switch (d.in.mnemonic) {
+        case ZYDIS_MNEMONIC_XOR: case ZYDIS_MNEMONIC_SUB: case ZYDIS_MNEMONIC_SBB: case ZYDIS_MNEMONIC_PXOR:
+        case ZYDIS_MNEMONIC_XORPS: case ZYDIS_MNEMONIC_XORPD: case ZYDIS_MNEMONIC_VPXOR: case ZYDIS_MNEMONIC_VXORPS:
+        case ZYDIS_MNEMONIC_VXORPD: case ZYDIS_MNEMONIC_PCMPEQD: case ZYDIS_MNEMONIC_PCMPEQB:
+            break;
+        default: return false;
+    }
+    const u32 n = d.in.operand_count_visible;
+    if (n < 2) return false;
+    const XOp& a = d.op[n - 2];
+    const XOp& b = d.op[n - 1];
+    return a.type == ZYDIS_OPERAND_TYPE_REGISTER && b.type == ZYDIS_OPERAND_TYPE_REGISTER && a.reg.value == b.reg.value;
+}
+
+static int reg_bit_slow(ZydisRegister r) {
+    u32 size, off;
+    const int g = gpr_of(r, &size, &off);
+    if (g >= 0) return g;
+    const ZydisRegisterClass cls = ZydisRegisterGetClass(r);
+    if (cls == ZYDIS_REGCLASS_XMM || cls == ZYDIS_REGCLASS_YMM || cls == ZYDIS_REGCLASS_ZMM) {
+        const int id = ZydisRegisterGetId(r);
+        if (id >= 0 && id < 32) return 16 + id;
+    }
+    return -1;
+}
+
+namespace {
+struct RegBits {
+    i8 bit[ZYDIS_REGISTER_MAX_VALUE + 1];
+};
+}  // namespace
+
+static RegBits make_reg_bits() {
+    RegBits t;
+    for (u32 r = 0; r <= ZYDIS_REGISTER_MAX_VALUE; ++r) t.bit[r] = (i8)reg_bit_slow((ZydisRegister)r);
+    return t;
+}
+
+static const RegBits s_reg_bits = make_reg_bits();     // after g_gpr_info (same file: initialized in order)
+
+int reg_bit(ZydisRegister r) { return (u32)r <= ZYDIS_REGISTER_MAX_VALUE ? s_reg_bits.bit[r] : -1; }
+
+// ---- code cache ----
+// The same functions are loaded over and over: by callee summaries (every nested decompiler starts with an empty
+// summary table) and by the lifter of nested callee / caller / inlining decompilations. The root decompiler keeps each
+// decoded function (compact instruction records, flag liveness, callee lookups) within a budget, evicting with a
+// clock; loads hand out pointers into it (pinned until code_release). On x64 the stack states depend on nothing but the
+// analysis too and are kept with it (x86 asks callee summaries for stdcall pops: tracked again per load). The one side
+// effect of tracking, callee_of remembering the first cookie check it meets, is recorded per entry.
+
+namespace {
+constexpr u64 CODE_CACHE_BUDGET = 64ull << 20;
+constexpr u32 MIN_OPS = 3;              // operands readable per instruction (op[0..2], zeroed past the count)
+}  // namespace
+
+struct CodeEntry {
+    u64 size;
+    u32 func, pins;
+    bool loose;                     // not in the cache (too large): freed on the last release
+    u32 count, nblocks;
+    DInsn* insns;
+    u32* blk_insn;
+    Track* entry;                   // x64: stack states (valid when tracked), else null
+    bool tracked;
+    bool none_known;                // tracked once without a cookie check known: ck_after_none is valid
+    Rva ck_after_none;              // the cookie check that tracking set then (RVA_NONE: none)
+    u32 conflicts, bad_rets, nzones;
+    Rva zone_site[SP_ZONE_MAX];
+    CodeSaves saves;                // x64: n = NONE until the lifter fills it
+};
+
+struct DcCodeCache {
+    u32 count;
+    CodeEntry** data;               // per function
+    u8* ref;                        // clock: used since the hand last passed
+    u32* ring;                      // cached functions in insertion order (head, n)
+    u32 head, n;
+    u64 bytes;
+    HashMap imports;                // IAT slot -> import index + 1 (the first import of a slot)
+    bool imports_ok;
+    Vec<DInsn> dscratch;            // a function being decoded
+    Vec<XOp> oscratch;
+    Vec<u32> ofirst;
+    u64 budget;                     // bytes kept (Decompiler.code_budget, 0 = CODE_CACHE_BUDGET)
+    HANDLE heap;                    // the entries: a heap of the root's own (one thread; freed at once)
+    bool own_heap;
+};
+
+void code_cache_free(DcCodeCache* cc) {
+    if (!cc) return;
+    if (cc->own_heap) HeapDestroy(cc->heap);
+    else
+        for (u32 i = 0; i < cc->count; ++i)
+            if (cc->data[i]) HeapFree(cc->heap, 0, cc->data[i]);
+    free(cc->data);
+    free(cc->ref);
+    free(cc->ring);
+    hm_free(&cc->imports);
+    vec_free(&cc->dscratch);
+    vec_free(&cc->oscratch);
+    vec_free(&cc->ofirst);
+    free(cc);
+}
+
+static DcCodeCache* code_cache(Decompiler* dc) {
+    Decompiler* r = dc->root ? dc->root : dc;
+    if (r->codes) return r->codes;
+    DcCodeCache* cc = (DcCodeCache*)calloc(1, sizeof(DcCodeCache));
+    if (!cc) return nullptr;
+    cc->count = dc->an->func_count ? dc->an->func_count : 1;
+    cc->data = (CodeEntry**)calloc(cc->count, sizeof(CodeEntry*));
+    cc->ref = (u8*)calloc(cc->count, 1);
+    cc->ring = (u32*)calloc(cc->count, sizeof(u32));
+    cc->budget = r->code_budget ? r->code_budget : CODE_CACHE_BUDGET;
+    cc->heap = HeapCreate(HEAP_NO_SERIALIZE, 0, 0);
+    cc->own_heap = cc->heap != nullptr;
+    if (!cc->heap) cc->heap = GetProcessHeap();
+    if (!cc->data || !cc->ref || !cc->ring) {
+        code_cache_free(cc);
+        return nullptr;
+    }
+    r->codes = cc;
+    return cc;
+}
+
+const Import* import_at(Decompiler* dc, Rva slot) {
+    const Image* img = &dc->an->prog->img;
+    DcCodeCache* cc = code_cache(dc);
+    if (cc && !cc->imports_ok) {
+        hm_clear(&cc->imports);
+        for (u32 i = img->import_count; i-- > 0;) hm_put(&cc->imports, img->imports[i].iat, i + 1);    // first one wins
+        cc->imports_ok = true;
+    }
+    if (cc) {
+        u32 v;
+        return hm_get(&cc->imports, slot, &v) && v - 1 < img->import_count ? &img->imports[v - 1] : nullptr;
+    }
+    for (u32 i = 0; i < img->import_count; ++i)
+        if (img->imports[i].iat == slot) return &img->imports[i];
     return nullptr;
 }
 
@@ -155,32 +281,52 @@ u32 code_cookie_candidates(const Analysis* a) {
     return first != RVA_NONE;
 }
 
+// The parts of callee_of that depend on nothing but the instruction, looked up once per decoded instruction.
+static void resolve_callee(Decompiler* dc, DInsn* d) {
+    const Analysis* a = dc->an;
+    d->callee = CALLEE_UNKNOWN;
+    d->cfunc = NONE;
+    const XOp& o = d->op[0];
+    if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+        if (is_chkstk(a, d->target)) { d->callee = CALLEE_CHKSTK; return; }
+        d->cookie_like = is_cookie_check(a, d->target);
+        d->cfunc = an_func_at(a, d->target);
+        d->callee = d->cfunc != NONE ? CALLEE_FUNC : CALLEE_UNKNOWN;
+        return;
+    }
+    if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+        const Image* img = &a->prog->img;
+        if (img->guard_dispatch_slot && d->target == img->guard_dispatch_slot) { d->callee = CALLEE_GUARD_DISPATCH; return; }
+        if (img->guard_xfg_dispatch_slot && d->target == img->guard_xfg_dispatch_slot) { d->callee = CALLEE_GUARD_DISPATCH; return; }
+        if (img->guard_check_slot && d->target == img->guard_check_slot) { d->callee = CALLEE_GUARD_CHECK; return; }
+        if (img->guard_xfg_check_slot && d->target == img->guard_xfg_check_slot) { d->callee = CALLEE_GUARD_CHECK; return; }
+        if (const Import* imp = import_at(dc, d->target)) {
+            d->callee = CALLEE_IMPORT;
+            d->cfunc = (u32)(imp - img->imports);
+        }
+        // A pointer to a function in the image (x86 `call [abs]` through a function-pointer variable is left alone).
+    }
+}
+
 u8 callee_of(Decompiler* dc, const DInsn* d, u32* func, const Import** imp) {
     *func = NONE;
     *imp = nullptr;
     if (!d->ok || d->target == RVA_NONE) return CALLEE_UNKNOWN;
-    const Analysis* a = dc->an;
-    const ZydisDecodedOperand& o = d->op[0];
-    if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
-        if (is_chkstk(a, d->target)) return CALLEE_CHKSTK;
-        if (d->target == dc->cookie_check || (dc->cookie_check == RVA_NONE && is_cookie_check(a, d->target))) {
-            dc->cookie_check = d->target;
-            return CALLEE_COOKIE;
-        }
-        *func = an_func_at(a, d->target);
-        return *func != NONE ? CALLEE_FUNC : CALLEE_UNKNOWN;
+    if (d->callee == 0xFF) resolve_callee(dc, (DInsn*)d);      // the root's cached record: filled on first use
+    switch (d->callee) {
+        case CALLEE_FUNC: case CALLEE_UNKNOWN:
+            if (d->op[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return CALLEE_UNKNOWN;
+            if (d->target == dc->cookie_check || (dc->cookie_check == RVA_NONE && d->cookie_like)) {
+                dc->cookie_check = d->target;
+                return CALLEE_COOKIE;
+            }
+            *func = d->cfunc;
+            return d->callee;
+        case CALLEE_IMPORT:
+            *imp = &dc->an->prog->img.imports[d->cfunc];
+            return CALLEE_IMPORT;
+        default: return d->callee;
     }
-    if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
-        const Image* img = &a->prog->img;
-        if (img->guard_dispatch_slot && d->target == img->guard_dispatch_slot) return CALLEE_GUARD_DISPATCH;
-        if (img->guard_xfg_dispatch_slot && d->target == img->guard_xfg_dispatch_slot) return CALLEE_GUARD_DISPATCH;
-        if (img->guard_check_slot && d->target == img->guard_check_slot) return CALLEE_GUARD_CHECK;
-        if (img->guard_xfg_check_slot && d->target == img->guard_xfg_check_slot) return CALLEE_GUARD_CHECK;
-        *imp = import_at(a->prog, d->target);
-        if (*imp) return CALLEE_IMPORT;
-        // A pointer to a function in the image (x86 `call [abs]` through a function-pointer variable is left alone).
-    }
-    return CALLEE_UNKNOWN;
 }
 
 static u8 fbits(u32 m) {
@@ -225,14 +371,13 @@ i32 track_call_pop(Decompiler* dc, const FuncCode* c, const Track* t, const DIns
     if (kind == CALLEE_CHKSTK) return 0;
     if (kind == CALLEE_COOKIE || kind == CALLEE_GUARD_CHECK) return 0;     // the check is __fastcall (ecx)
     const Rva target = kind == CALLEE_FUNC ? a->funcs[fn].start : kind == CALLEE_IMPORT ? imp->iat : RVA_NONE;
-    DecompProto p;
-    if (target != RVA_NONE && decomp_proto(dc, target, &p)) {
-        if (p.stack_pop != 0xFFFF) return p.stack_pop;
-        const CallConvDesc* cc = abi_cc(p.cc == ACC_DEFAULT ? dc->cc : (AbiCc)p.cc);
+    if (const DecompProto* p = target != RVA_NONE ? decomp_proto_ref(dc, target) : nullptr) {
+        if (p->stack_pop != 0xFFFF) return p->stack_pop;
+        const CallConvDesc* cc = abi_cc(p->cc == ACC_DEFAULT ? dc->cc : (AbiCc)p->cc);
         if (!cc->callee_pops) return 0;
-        if (p.nargs != 0xFF) {
+        if (p->nargs != 0xFF) {
             u32 bytes = 0;
-            for (u32 i = cc->int_arg_count; i < p.nargs && i < 16; ++i) bytes += p.arg_size[i] > 4 ? 8 : 4;
+            for (u32 i = cc->int_arg_count; i < p->nargs && i < 16; ++i) bytes += p->arg_size[i] > 4 ? 8 : 4;
             return (i32)bytes;
         }
     }
@@ -247,7 +392,7 @@ i32 track_call_pop(Decompiler* dc, const FuncCode* c, const Track* t, const DIns
     return t->pushed > 0 ? t->pushed : 0;
 }
 
-static AbsVal abs_of_operand(const Track* t, const ZydisDecodedOperand& o, u8 ptr, u64 next_va) {
+static AbsVal abs_of_operand(const Track* t, const XOp& o, u8 ptr, u64 next_va) {
     AbsVal r = { 0, AV_UNK };
     if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
         r.kind = AV_CONST;
@@ -290,7 +435,7 @@ static AbsVal abs_of_operand(const Track* t, const ZydisDecodedOperand& o, u8 pt
 
 // `sub rsp, reg` (any size register; the stack pointer itself at full width).
 static bool is_sub_sp_reg(const DInsn* d) {
-    const ZydisDecodedInstruction& in = d->in;
+    const XIn& in = d->in;
     if (in.mnemonic != ZYDIS_MNEMONIC_SUB || in.operand_count_visible < 2 || d->op[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
         d->op[1].type != ZYDIS_OPERAND_TYPE_REGISTER)
         return false;
@@ -316,10 +461,21 @@ u32 track_dyn_alloc(Decompiler* dc, const FuncCode* c, const Track* t, const DIn
     return 0;
 }
 
+// Mnemonics whose first operand may get a known value (track_insn's switch): tracked in full.
+static bool tracks_value(ZydisMnemonic m) {
+    switch (m) {
+        case ZYDIS_MNEMONIC_MOV: case ZYDIS_MNEMONIC_LEA: case ZYDIS_MNEMONIC_ADD: case ZYDIS_MNEMONIC_SUB:
+        case ZYDIS_MNEMONIC_XOR: case ZYDIS_MNEMONIC_AND: case ZYDIS_MNEMONIC_OR: case ZYDIS_MNEMONIC_INC:
+        case ZYDIS_MNEMONIC_DEC:
+            return true;
+        default: return false;
+    }
+}
+
 void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, const DInsn* next) {
     if (!d->ok) return;
-    const ZydisDecodedInstruction& in = d->in;
-    const ZydisDecodedOperand* op = d->op;
+    const XIn& in = d->in;
+    const XOp* op = d->op;
     const bool x64 = in.machine_mode == ZYDIS_MACHINE_MODE_LONG_64;
     const u8 ptr = x64 ? 8 : 4;
     AbsVal& sp = t->r[AR_SP];
@@ -405,7 +561,7 @@ void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, con
 
     const u64 next_va = dc->an->prog->img.base + d->rva + in.length;
     for (u32 i = 0; i < in.operand_count; ++i) {
-        const ZydisDecodedOperand& o = op[i];
+        const XOp& o = op[i];
         if (o.type != ZYDIS_OPERAND_TYPE_REGISTER || !(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) continue;
         u32 size, off;
         const int g = gpr_of(o.reg.value, &size, &off);
@@ -456,21 +612,90 @@ void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, con
     }
 }
 
+// What track_insn does with an instruction when that is only "these registers become unknown" (TRK_KILL; x87 TOP
+// moves by a constant): most instructions. Everything that may move the stack pointer, call, or produce a known value
+// keeps TRK_FULL.
+static void classify_track(DInsn* d, bool x64) {
+    d->trk = TRK_KILL;
+    d->kill = 0;
+    d->ftop = 0;
+    if (!d->ok) return;
+    const XIn& in = d->in;
+    if (is_sub_sp_reg(d) || in.mnemonic == ZYDIS_MNEMONIC_FNINIT) { d->trk = TRK_FULL; return; }
+    switch (in.mnemonic) {
+        case ZYDIS_MNEMONIC_PUSH: case ZYDIS_MNEMONIC_POP: case ZYDIS_MNEMONIC_PUSHF: case ZYDIS_MNEMONIC_PUSHFD:
+        case ZYDIS_MNEMONIC_PUSHFQ: case ZYDIS_MNEMONIC_POPF: case ZYDIS_MNEMONIC_POPFD: case ZYDIS_MNEMONIC_POPFQ:
+        case ZYDIS_MNEMONIC_PUSHA: case ZYDIS_MNEMONIC_PUSHAD: case ZYDIS_MNEMONIC_POPA: case ZYDIS_MNEMONIC_POPAD:
+        case ZYDIS_MNEMONIC_CALL: case ZYDIS_MNEMONIC_LEAVE: case ZYDIS_MNEMONIC_ENTER:
+            d->trk = TRK_FULL;
+            return;
+        default: break;
+    }
+    if (in.meta.isa_ext == ZYDIS_ISA_EXT_X87) d->ftop = (i8)(x87_pops(in.mnemonic) - (is_x87_push(in.mnemonic) ? 1 : 0));
+    if (in.mnemonic == ZYDIS_MNEMONIC_RET) return;
+    const u8 ptr = x64 ? 8 : 4;
+    // a loaded source (`mov rax, [rcx]`, `add rax, [rcx]`) is unknown, and so is the result: a plain kill
+    const bool loaded = in.operand_count_visible >= 2 && d->op[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                        d->op[1].mem.type != ZYDIS_MEMOP_TYPE_AGEN && in.mnemonic != ZYDIS_MNEMONIC_LEA;
+    for (u32 i = 0; i < in.operand_count; ++i) {
+        const XOp& o = d->op[i];
+        if (o.type != ZYDIS_OPERAND_TYPE_REGISTER || !(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) continue;
+        u32 size, off;
+        const int g = gpr_of(o.reg.value, &size, &off);
+        if (g < 0) continue;
+        const bool full = !off && (size == ptr || (x64 && size == 4));
+        if (i == 0 && full && in.operand_count_visible >= 1 && tracks_value(in.mnemonic) && !loaded) { d->trk = TRK_FULL; return; }
+        d->kill |= (u16)(1u << g);
+    }
+}
+
+// Registers an instruction writes (any width), reads and writes whole outside of calls / jumps (decomp/calls.cpp
+// use_def: x64 32 bits or more).
+static void insn_regs(DInsn* d, bool x64) {
+    d->wr = d->use = d->def = 0;
+    if (!d->ok) return;
+    for (u32 i = 0; i < d->in.operand_count; ++i) {
+        const XOp& o = d->op[i];
+        if (o.type != ZYDIS_OPERAND_TYPE_REGISTER || !(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) continue;
+        const int bit = reg_bit(o.reg.value);           // a GPR, or xmm / ymm / zmm 0..31 at AR_XMM0
+        if (bit >= 0) d->wr |= 1ull << bit;
+    }
+    if (d->in.mnemonic == ZYDIS_MNEMONIC_PUSH) return;        // register saves are not argument uses
+    const bool zero = zero_idiom(*d);
+    for (u32 i = 0; i < d->in.operand_count; ++i) {
+        const XOp& o = d->op[i];
+        if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+            const int b = reg_bit(o.mem.base), x = reg_bit(o.mem.index);
+            if (b >= 0) d->use |= 1ull << b;
+            if (x >= 0) d->use |= 1ull << x;
+            continue;
+        }
+        if (o.type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
+        const int bit = reg_bit(o.reg.value);
+        if (bit < 0 || bit == AR_SP) continue;
+        if ((o.actions & (ZYDIS_OPERAND_ACTION_MASK_READ)) && !zero) d->use |= 1ull << bit;
+        if (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) {
+            u32 size = 0, off = 0;
+            const bool g = gpr_of(o.reg.value, &size, &off) >= 0;
+            if (!g || size >= 4 || (!x64 && size == 4)) d->def |= 1ull << bit;
+        }
+    }
+}
+
 // Flags read later (backward liveness over the blocks). Calls clobber every flag.
-static void flag_liveness(Decompiler* dc, FuncCode* c, u8* live_in) {
-    const Analysis* a = dc->an;
-    memset(live_in, 0, c->nblocks);
+static void flag_liveness(const Analysis* a, u32 first_block, u32 nblocks, const u32* blk_insn, DInsn* insns, u8* live_in) {
+    memset(live_in, 0, nblocks);
     for (u32 iter = 0; iter < 64; ++iter) {
         bool changed = false;
-        for (u32 b = c->nblocks; b-- > 0;) {
-            const Block& blk = a->blocks[c->first_block + b];
+        for (u32 b = nblocks; b-- > 0;) {
+            const Block& blk = a->blocks[first_block + b];
             u8 live = 0;
             for (u32 e = 0; e < blk.edge_count; ++e) {
-                const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
-                if (to < c->nblocks) live |= live_in[to];
+                const u32 to = a->edges[blk.first_edge + e].to - first_block;
+                if (to < nblocks) live |= live_in[to];
             }
-            for (u32 i = c->blk_insn[b + 1]; i-- > c->blk_insn[b];) {
-                DInsn& d = c->insns[i];
+            for (u32 i = blk_insn[b + 1]; i-- > blk_insn[b];) {
+                DInsn& d = insns[i];
                 d.live_after = live;
                 live = (u8)((live & ~d.fl_write) | d.fl_read);
             }
@@ -484,7 +709,6 @@ static void flag_liveness(Decompiler* dc, FuncCode* c, u8* live_in) {
 // change since it was last simulated is skipped, since merging the same exit state again changes nothing.
 static void track_blocks(Decompiler* dc, FuncCode* c, u8* dirty) {
     const Analysis* a = dc->an;
-    const u8 ptr = a->prog->img.arch == ARCH_X64 ? 8 : 4;
     memset(c->entry, 0, c->nblocks * sizeof(Track));
     memset(dirty, 1, c->nblocks);
     c->conflicts = c->bad_rets = 0;
@@ -503,7 +727,7 @@ static void track_blocks(Decompiler* dc, FuncCode* c, u8* dirty) {
             const u32 end = c->blk_insn[b + 1];
             for (u32 i = c->blk_insn[b]; i < end; ++i) {
                 const DInsn& d = c->insns[i];
-                track_insn(dc, c, &t, &d, i + 1 < end ? &c->insns[i + 1] : nullptr);
+                track_step(dc, c, &t, &d, i + 1 < end ? &c->insns[i + 1] : nullptr);
                 if (iter == 0 && d.ok && d.in.mnemonic == ZYDIS_MNEMONIC_RET && t.r[AR_SP].kind == AV_SP && t.r[AR_SP].v != 0)
                     ++c->bad_rets;
             }
@@ -537,63 +761,205 @@ static void track_blocks(Decompiler* dc, FuncCode* c, u8* dirty) {
         }
         if (!changed) break;
     }
-    (void)ptr;
 }
 
-static bool load(Decompiler* dc, u32 func, FuncCode* c) {
+constexpr u64 align8(u64 x) { return (x + 7) & ~7ull; }
+
+static void cache_remove(DcCodeCache* cc, u32 f) {
+    CodeEntry* e = cc->data[f];
+    cc->bytes -= e->size;
+    cc->data[f] = nullptr;
+    if (e->pins) e->loose = true;               // still in use: freed on its last release
+    else HeapFree(cc->heap, 0, e);
+}
+
+// Makes room for `size` bytes: second chance for recently used entries, pinned ones are skipped (they stay).
+static void cache_evict(DcCodeCache* cc, u64 size) {
+    for (u32 tries = 2 * cc->n + 1; cc->bytes + size > cc->budget && cc->n && tries; --tries) {
+        const u32 f = cc->ring[cc->head];
+        cc->head = (cc->head + 1) % cc->count;
+        --cc->n;
+        if (cc->ref[f] || cc->data[f]->pins) {                   // second chance
+            cc->ref[f] = 0;
+            cc->ring[(cc->head + cc->n++) % cc->count] = f;
+            continue;
+        }
+        cache_remove(cc, f);
+    }
+}
+
+// Decodes `func` into a new entry (cached when it fits the budget).
+static CodeEntry* decode(Decompiler* dc, DcCodeCache* cc, u32 func) {
     const Analysis* a = dc->an;
     const Image* img = &a->prog->img;
+    const bool x64 = img->arch == ARCH_X64;
     const Func& F = a->funcs[func];
-    memset(c, 0, sizeof(*c));
-    c->func = func;
-    c->first_block = F.first_block;
-    c->nblocks = F.block_count;
+    const u32 nb = F.block_count;
     u32 count = 0;
-    for (u32 b = 0; b < c->nblocks; ++b) count += a->blocks[c->first_block + b].insn_count;
-    c->insns = arena_push_array<DInsn>(&dc->arena, count ? count : 1);
-    c->blk_insn = arena_push_array<u32>(&dc->arena, c->nblocks + 1);
-    c->entry = arena_push_array<Track>(&dc->arena, c->nblocks ? c->nblocks : 1);
-    u8* live_in = (u8*)arena_push(&dc->arena, c->nblocks + 1, 1);
-    u8* dirty = (u8*)arena_push(&dc->arena, c->nblocks + 1, 1);
-    if (!c->insns || !c->blk_insn || !c->entry || !live_in || !dirty) return false;
+    for (u32 b = 0; b < nb; ++b) count += a->blocks[F.first_block + b].insn_count;
+    cc->dscratch.count = cc->oscratch.count = cc->ofirst.count = 0;
+    if (!vec_reserve(&cc->dscratch, count + 1) || !vec_reserve(&cc->ofirst, count + 1)) return nullptr;
+    const u64 mark = dc->arena.used;
+    u32* blk_insn = arena_push_array<u32>(&dc->arena, nb + 1);
+    u8* live_in = (u8*)arena_push(&dc->arena, nb + 1, 1);
+    if (!blk_insn || !live_in) return nullptr;
     const ZydisDecoder* dec = decoder_for(img->arch);
     u32 k = 0;
-    for (u32 b = 0; b < c->nblocks; ++b) {
-        const Block& blk = a->blocks[c->first_block + b];
-        c->blk_insn[b] = k;
+    for (u32 b = 0; b < nb; ++b) {
+        const Block& blk = a->blocks[F.first_block + b];
+        blk_insn[b] = k;
         for (u32 i = 0; i < blk.insn_count; ++i) {
             const Insn& in = a->insns[blk.first_insn + i];
-            DInsn& d = c->insns[k++];
+            DInsn& d = cc->dscratch.data[k];
+            memset(&d, 0, sizeof(d));
             d.rva = in.rva;
             d.flow = in.flow;
             d.target = in.target;
-            if (in.rva >= img->mem_size) continue;
-            const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
-            d.ok = ZYAN_SUCCESS(ZydisDecoderDecodeFull(dec, img->mem + in.rva, avail, &d.in, d.op)) ? 1 : 0;
-            if (!d.ok) continue;
-            if (d.in.cpu_flags) {
-                d.fl_read = fbits(d.in.cpu_flags->tested);
-                d.fl_write = fbits(d.in.cpu_flags->modified | d.in.cpu_flags->set_0 | d.in.cpu_flags->set_1 |
-                                   d.in.cpu_flags->undefined);
+            d.callee = 0xFF;
+            const u32 first = cc->oscratch.count;
+            cc->ofirst.data[k++] = first;
+            ZydisDecodedInstruction zi;
+            ZydisDecodedOperand zo[ZYDIS_MAX_OPERAND_COUNT];
+            ZydisDecoderContext ctx;
+            u32 nops = 0;
+            if (in.rva < img->mem_size) {
+                const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
+                d.ok = ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(dec, &ctx, img->mem + in.rva, avail, &zi)) &&
+                       ZYAN_SUCCESS(ZydisDecoderDecodeOperands(dec, &ctx, &zi, zo, zi.operand_count));
             }
-            if (d.in.meta.category == ZYDIS_CATEGORY_CALL) { d.fl_read = 0; d.fl_write = FB_ALL; }
+            if (d.ok) {
+                nops = zi.operand_count;
+                d.in.mnemonic = zi.mnemonic;
+                d.in.encoding = zi.encoding;
+                d.in.machine_mode = zi.machine_mode;
+                d.in.meta.category = zi.meta.category;
+                d.in.meta.isa_ext = zi.meta.isa_ext;
+                d.in.attributes = zi.attributes;
+                d.in.length = zi.length;
+                d.in.operand_width = zi.operand_width;
+                d.in.stack_width = zi.stack_width;
+                d.in.operand_count = zi.operand_count;
+                d.in.operand_count_visible = zi.operand_count_visible;
+                if (zi.cpu_flags) {
+                    d.fl_read = fbits(zi.cpu_flags->tested);
+                    d.fl_write = fbits(zi.cpu_flags->modified | zi.cpu_flags->set_0 | zi.cpu_flags->set_1 | zi.cpu_flags->undefined);
+                }
+                if (zi.meta.category == ZYDIS_CATEGORY_CALL) { d.fl_read = 0; d.fl_write = FB_ALL; }
+            }
+            const u32 room = nops > MIN_OPS ? nops : MIN_OPS;
+            if (!vec_reserve(&cc->oscratch, first + room)) { dc->arena.used = mark; return nullptr; }
+            XOp* xo = cc->oscratch.data + first;
+            memset(xo, 0, room * sizeof(XOp));
+            for (u32 o = 0; o < nops; ++o) {
+                const ZydisDecodedOperand& z = zo[o];
+                XOp& x = xo[o];
+                x.type = z.type;
+                x.visibility = z.visibility;
+                x.actions = z.actions;
+                x.size = z.size;
+                if (z.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                    x.reg.value = z.reg.value;
+                } else if (z.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                    x.mem.type = z.mem.type;
+                    x.mem.scale = z.mem.scale;
+                    x.mem.segment = z.mem.segment;
+                    x.mem.base = z.mem.base;
+                    x.mem.index = z.mem.index;
+                    x.mem.disp.value = z.mem.disp.value;
+                } else if (z.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                    x.imm.is_signed = z.imm.is_signed;
+                    x.imm.value.u = z.imm.value.u;
+                }
+            }
+            cc->oscratch.count = first + room;
+            d.op = xo;                                          // for the facts below; rebased when copied
+            classify_track(&d, x64);
+            insn_regs(&d, x64);
         }
     }
-    c->blk_insn[c->nblocks] = k;
-    c->count = k;
+    blk_insn[nb] = k;
+    flag_liveness(a, F.first_block, nb, blk_insn, cc->dscratch.data, live_in);
+    const u32 nops = cc->oscratch.count;
+    const u64 size = align8(sizeof(CodeEntry)) + align8((u64)(nb + 1) * sizeof(u32)) + align8((u64)k * sizeof(DInsn)) +
+                     align8((u64)nops * sizeof(XOp)) + (x64 ? (u64)nb * sizeof(Track) : 0);
+    const bool fits = size <= cc->budget / 8;
+    if (fits) cache_evict(cc, size);
+    u8* p = (u8*)HeapAlloc(cc->heap, 0, size);
+    if (!p) { dc->arena.used = mark; return nullptr; }
+    CodeEntry* e = (CodeEntry*)p;
+    memset(e, 0, sizeof(*e));
+    e->size = size;
+    e->func = func;
+    e->count = k;
+    e->nblocks = nb;
+    e->saves.n = NONE;
+    u8* q = p + align8(sizeof(CodeEntry));
+    e->blk_insn = (u32*)q;
+    memcpy(e->blk_insn, blk_insn, (nb + 1) * sizeof(u32));
+    q += align8((u64)(nb + 1) * sizeof(u32));
+    e->insns = (DInsn*)q;
+    memcpy(e->insns, cc->dscratch.data, (u64)k * sizeof(DInsn));
+    q += align8((u64)k * sizeof(DInsn));
+    XOp* ops = (XOp*)q;
+    memcpy(ops, cc->oscratch.data, (u64)nops * sizeof(XOp));
+    q += align8((u64)nops * sizeof(XOp));
+    for (u32 i = 0; i < k; ++i) e->insns[i].op = ops + cc->ofirst.data[i];
+    e->entry = x64 ? (Track*)q : nullptr;
+    dc->arena.used = mark;
+    if (fits) {
+        cc->data[func] = e;
+        cc->bytes += size;
+        cc->ring[(cc->head + cc->n++) % cc->count] = func;
+    } else {
+        e->loose = true;
+    }
+    return e;
+}
+
+bool code_load(Decompiler* dc, u32 func, FuncCode* c) {
+    const Analysis* a = dc->an;
+    memset(c, 0, sizeof(*c));
+    if (func >= a->func_count) return false;
+    DcCodeCache* cc = code_cache(dc);
+    if (!cc) return false;
+    CodeEntry* e = cc->data[func];
+    if (!e && !(e = decode(dc, cc, func))) return false;
+    ++e->pins;
+    cc->ref[func] = 1;
+    const Func& F = a->funcs[func];
+    const bool x64 = a->prog->img.arch == ARCH_X64;
+    c->func = func;
+    c->first_block = F.first_block;
+    c->nblocks = e->nblocks;
+    c->insns = e->insns;
+    c->count = e->count;
+    c->blk_insn = e->blk_insn;
+    c->ent = e;
+    if (x64) c->saves = &e->saves;
+    if (x64 && e->tracked && (dc->cookie_check != RVA_NONE || e->none_known)) {
+        c->entry = e->entry;
+        c->conflicts = e->conflicts;
+        c->bad_rets = e->bad_rets;
+        c->nzones = e->nzones;
+        memcpy(c->zone_site, e->zone_site, sizeof(c->zone_site));
+        if (dc->cookie_check == RVA_NONE) dc->cookie_check = e->ck_after_none;
+        return true;
+    }
+    const Rva ck = dc->cookie_check;
+    c->entry = arena_push_array<Track>(&dc->arena, c->nblocks ? c->nblocks : 1);
+    u8* dirty = (u8*)arena_push(&dc->arena, c->nblocks + 1, 1);
+    if (!c->entry || !dirty) { code_release(dc, c); return false; }
     // candidate dynamic stack allocation sites (zones); track_dyn_alloc decides per state
-    for (u32 i = 0; i < k && c->nzones < SP_ZONE_MAX; ++i) {
+    for (u32 i = 0; i < c->count && c->nzones < SP_ZONE_MAX; ++i) {
         const DInsn& d = c->insns[i];
         if (!d.ok) continue;
         u32 fn;
         const Import* imp;
-        if (is_sub_sp_reg(&d) || (img->arch != ARCH_X64 && d.in.mnemonic == ZYDIS_MNEMONIC_CALL &&
-                                  callee_of(dc, &d, &fn, &imp) == CALLEE_CHKSTK))
+        if (is_sub_sp_reg(&d) || (!x64 && d.in.mnemonic == ZYDIS_MNEMONIC_CALL && callee_of(dc, &d, &fn, &imp) == CALLEE_CHKSTK))
             c->zone_site[c->nzones++] = d.rva;
     }
-    flag_liveness(dc, c, live_in);
     track_blocks(dc, c, dirty);
-    if (img->arch != ARCH_X64 && (c->conflicts || c->bad_rets)) {
+    if (!x64 && (c->conflicts || c->bad_rets)) {
         // Second attempt: unknown callees are cdecl. Keep it if it is more consistent.
         Track* first = arena_push_array<Track>(&dc->arena, c->nblocks ? c->nblocks : 1);
         if (first) {
@@ -609,166 +975,25 @@ static bool load(Decompiler* dc, u32 func, FuncCode* c) {
             }
         }
     }
+    if (x64 && !e->tracked) {
+        memcpy(e->entry, c->entry, c->nblocks * sizeof(Track));
+        e->conflicts = c->conflicts;
+        e->bad_rets = c->bad_rets;
+        e->nzones = c->nzones;
+        memcpy(e->zone_site, c->zone_site, sizeof(e->zone_site));
+        e->tracked = true;
+        e->none_known = ck == RVA_NONE;
+        e->ck_after_none = e->none_known ? dc->cookie_check : RVA_NONE;
+    } else if (x64 && ck == RVA_NONE && !e->none_known) {
+        e->none_known = true;
+        e->ck_after_none = dc->cookie_check;
+    }
     return true;
 }
 
-// ---- loaded code cache ----
-// The same functions are loaded over and over: by callee summaries (every nested decompiler starts with an empty
-// summary table) and by the lifter of nested callee / caller / inlining decompilations. On x64 a load depends on
-// nothing but the analysis (x86 asks callee summaries for stdcall pops), so the root decompiler keeps loaded functions
-// in a compact form (each instruction with its used operands; Zydis zeroes the others) within a budget, evicting with
-// a clock. The one side effect, callee_of remembering the first cookie check it meets, is recorded per entry.
-
-namespace {
-constexpr u64 CODE_CACHE_BUDGET = 64ull << 20;
-
-struct CodeHdr {
-    u64 size;
-    FuncCode fc;                    // pointers cleared
-    Rva ck_after_none;              // the cookie check a load sets when none is known yet (RVA_NONE: none)
-    u8 none_known;                  // ck_after_none is valid (loaded once without a cookie check known)
-};
-
-constexpr u64 align8(u64 x) { return (x + 7) & ~7ull; }
-constexpr u64 TAIL = sizeof(DInsn) - offsetof(DInsn, rva);
-}  // namespace
-
-struct DcCodeCache {
-    u32 count;
-    u8** data;                      // per function: CodeHdr, blk_insn, entry states, instruction records
-    u8* ref;                        // clock: used since the hand last passed
-    u32* ring;                      // cached functions in insertion order (head, n)
-    u32 head, n;
-    u64 bytes;
-    u64 budget;                     // Decompiler.code_budget (0 = CODE_CACHE_BUDGET)
-};
-
-void code_cache_free(DcCodeCache* cc) {
-    if (!cc) return;
-    for (u32 i = 0; i < cc->count; ++i) free(cc->data[i]);
-    free(cc->data);
-    free(cc->ref);
-    free(cc->ring);
-    free(cc);
-}
-
-static DcCodeCache* code_cache(Decompiler* dc) {
-    Decompiler* r = dc->root ? dc->root : dc;
-    if (r->codes) return r->codes;
-    DcCodeCache* cc = (DcCodeCache*)calloc(1, sizeof(DcCodeCache));
-    if (!cc) return nullptr;
-    cc->count = dc->an->func_count ? dc->an->func_count : 1;
-    cc->data = (u8**)calloc(cc->count, sizeof(u8*));
-    cc->ref = (u8*)calloc(cc->count, 1);
-    cc->ring = (u32*)calloc(cc->count, sizeof(u32));
-    if (!cc->data || !cc->ref || !cc->ring) {
-        code_cache_free(cc);
-        return nullptr;
-    }
-    cc->budget = r->code_budget;
-    r->codes = cc;
-    return cc;
-}
-
-static u32 rec_ops(const DInsn& d) { return d.ok ? d.in.operand_count : ZYDIS_MAX_OPERAND_COUNT; }
-
-static bool cache_get(Decompiler* dc, DcCodeCache* cc, u32 func, FuncCode* c) {
-    const u8* p = cc->data[func];
-    if (!p) return false;
-    const CodeHdr* h = (const CodeHdr*)p;
-    if (dc->cookie_check == RVA_NONE && !h->none_known) return false;
-    *c = h->fc;
-    const u32 count = c->count;
-    c->insns = arena_push_array<DInsn>(&dc->arena, count ? count : 1);
-    c->blk_insn = arena_push_array<u32>(&dc->arena, c->nblocks + 1);
-    c->entry = arena_push_array<Track>(&dc->arena, c->nblocks ? c->nblocks : 1);
-    if (!c->insns || !c->blk_insn || !c->entry) return false;
-    p += align8(sizeof(CodeHdr));
-    memcpy(c->blk_insn, p, (c->nblocks + 1) * sizeof(u32));
-    p += align8((c->nblocks + 1) * sizeof(u32));
-    memcpy(c->entry, p, c->nblocks * sizeof(Track));
-    p += align8(c->nblocks * sizeof(Track));
-    for (u32 i = 0; i < count; ++i) {
-        DInsn& d = c->insns[i];
-        const u32 nops = *(const u32*)p;
-        p += 8;
-        memcpy(&d.in, p, sizeof(d.in));
-        p += align8(sizeof(d.in));
-        memcpy(d.op, p, nops * sizeof(d.op[0]));
-        p += align8(nops * sizeof(d.op[0]));
-        memcpy((u8*)&d + offsetof(DInsn, rva), p, TAIL);
-        p += align8(TAIL);
-    }
-    if (dc->cookie_check == RVA_NONE) dc->cookie_check = h->ck_after_none;
-    cc->ref[func] = 1;
-    return true;
-}
-
-static void cache_put(DcCodeCache* cc, u32 func, const FuncCode* c, Rva ck_before, Rva ck_after) {
-    if (u8* p = cc->data[func]) {
-        CodeHdr* h = (CodeHdr*)p;
-        if (ck_before == RVA_NONE && !h->none_known) {
-            h->none_known = 1;
-            h->ck_after_none = ck_after;
-        }
-        return;
-    }
-    u64 size = align8(sizeof(CodeHdr)) + align8((c->nblocks + 1) * sizeof(u32)) + align8(c->nblocks * sizeof(Track));
-    for (u32 i = 0; i < c->count; ++i)
-        size += 8 + align8(sizeof(c->insns[i].in)) + align8(rec_ops(c->insns[i]) * sizeof(c->insns[i].op[0])) + align8(TAIL);
-    const u64 budget = cc->budget ? cc->budget : CODE_CACHE_BUDGET;
-    if (size > budget / 8) return;
-    while (cc->bytes + size > budget && cc->n) {
-        const u32 f = cc->ring[cc->head];
-        cc->head = (cc->head + 1) % cc->count;
-        --cc->n;
-        if (cc->ref[f]) {                                       // second chance
-            cc->ref[f] = 0;
-            cc->ring[(cc->head + cc->n++) % cc->count] = f;
-            continue;
-        }
-        cc->bytes -= ((CodeHdr*)cc->data[f])->size;
-        free(cc->data[f]);
-        cc->data[f] = nullptr;
-    }
-    u8* p = (u8*)calloc(1, size);
-    if (!p) return;
-    CodeHdr* h = (CodeHdr*)p;
-    h->size = size;
-    h->fc = *c;
-    h->fc.insns = nullptr;
-    h->fc.blk_insn = nullptr;
-    h->fc.entry = nullptr;
-    h->none_known = ck_before == RVA_NONE;
-    h->ck_after_none = h->none_known ? ck_after : RVA_NONE;
-    u8* q = p + align8(sizeof(CodeHdr));
-    memcpy(q, c->blk_insn, (c->nblocks + 1) * sizeof(u32));
-    q += align8((c->nblocks + 1) * sizeof(u32));
-    memcpy(q, c->entry, c->nblocks * sizeof(Track));
-    q += align8(c->nblocks * sizeof(Track));
-    for (u32 i = 0; i < c->count; ++i) {
-        const DInsn& d = c->insns[i];
-        const u32 nops = rec_ops(d);
-        *(u32*)q = nops;
-        q += 8;
-        memcpy(q, &d.in, sizeof(d.in));
-        q += align8(sizeof(d.in));
-        memcpy(q, d.op, nops * sizeof(d.op[0]));
-        q += align8(nops * sizeof(d.op[0]));
-        memcpy(q, (const u8*)&d + offsetof(DInsn, rva), TAIL);
-        q += align8(TAIL);
-    }
-    cc->data[func] = p;
-    cc->bytes += size;
-    cc->ring[(cc->head + cc->n++) % cc->count] = func;
-}
-
-bool code_load(Decompiler* dc, u32 func, FuncCode* c) {
-    if (dc->an->prog->img.arch != ARCH_X64 || func >= dc->an->func_count) return load(dc, func, c);
-    DcCodeCache* cc = code_cache(dc);
-    if (cc && cache_get(dc, cc, func, c)) return true;
-    const Rva ck = dc->cookie_check;
-    if (!load(dc, func, c)) return false;
-    if (cc) cache_put(cc, func, c, ck, dc->cookie_check);
-    return true;
+void code_release(Decompiler* dc, FuncCode* c) {
+    CodeEntry* e = c->ent;
+    c->ent = nullptr;
+    if (!e || !e->pins) return;
+    if (--e->pins == 0 && e->loose) HeapFree(code_cache(dc)->heap, 0, e);
 }

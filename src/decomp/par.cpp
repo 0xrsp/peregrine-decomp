@@ -13,8 +13,8 @@ namespace {
 constexpr u32 PAR_MIN_FUNCS = 64;           // fewer: not worth the threads
 constexpr u32 PAR_SLOTS_PER_WORKER = 16;    // functions in flight ahead of the main thread, per worker
 constexpr u32 PAR_MAX_REDO = 1;             // a function is speculated again at most this often (out of date)
-constexpr u32 PAR_REDO_FROM = 2;            // ... when the main thread is still this far away (else it waits for it)
-constexpr u64 PAR_WORKER_CODE_CACHE = 1;    // workers keep no loaded code (its allocations contend for the heap)
+constexpr u32 PAR_REDO_FROM = 2;            // ... when the main thread is still this far away
+constexpr u64 PAR_WORKER_CODE = 16ull << 20;    // loaded code kept per worker (the main thread keeps the default)
 
 enum : u8 { SLOT_FREE, SLOT_BUSY, SLOT_DONE, SLOT_TAKEN };
 
@@ -27,6 +27,7 @@ struct ParWorker {
     u32* seen;                              // DcTrace.seen
     u32 gen;
     DecompOut out;
+    DcTrace spare;                          // a function speculated again goes here first
     Arena memos;                            // the memos it publishes
     bool init;
 };
@@ -44,6 +45,7 @@ struct DecompPar {
     u32 window;
     DcTrace* slot;                          // function i in slot i % window
     u8* state;
+    u8* redoing;                            // per slot: a worker speculates it again (into its spare trace)
     bool stop;
     DWORD main_thread;
     ParWorker* w;
@@ -55,9 +57,8 @@ struct DecompPar {
     DecompParStats st;
 };
 
-// Speculates function `i` into `t` (`since`: the main thread's head when it starts).
-static void run(ParWorker* w, u32 i, DcTrace* t, u32 since) {
-    const u32 redone = t->func == i ? t->redone + 1 : 0;
+// Speculates function `i` into `t` (`since`: the main thread's head when it starts; `redone`: times before).
+static void run(ParWorker* w, u32 i, DcTrace* t, u32 since, u32 redone) {
     dc_trace_clear(t);
     t->redone = redone;
     t->since = since + 1;
@@ -88,28 +89,50 @@ static void worker_main(void* arg) {
     for (;;) {
         // a finished guess the main thread's later writes made out of date (nearest first), else the next function
         u32 i = NONE;
+            bool redo = false;
         while (!p->stop && i == NONE) {
             for (u32 j = p->head + PAR_REDO_FROM; j < p->next && j < p->head + PAR_REDO_FROM + p->nw && i == NONE; ++j) {
-                const DcTrace& t = p->slot[j % p->window];
-                if (p->state[j % p->window] == SLOT_DONE && !t.bad && t.redone < PAR_MAX_REDO &&
+                const u32 s = j % p->window;
+                const DcTrace& t = p->slot[s];
+                if (p->state[s] == SLOT_DONE && !p->redoing[s] && !t.bad && t.redone < PAR_MAX_REDO &&
                     decomp_types_view_stale(p->main->opt.types, t.reads.data, t.reads.count, t.since))
                     i = j;
             }
+            redo = i != NONE;
             if (i == NONE && p->next < p->count && p->next < p->head + p->window) i = p->next++;
             if (i == NONE && p->next >= p->count) break;
             if (i == NONE) SleepConditionVariableSRW(&p->more, &p->lock, INFINITE, 0);
         }
         if (i == NONE) break;
         const u32 s = i % p->window;
-        p->state[s] = SLOT_BUSY;
         const u32 since = p->head;
+        if (redo) {
+            // into the worker's spare trace: the main thread may take the old one meanwhile instead of waiting
+            p->redoing[s] = 1;
+            const u32 redone = p->slot[s].redone + 1;
+            ReleaseSRWLockExclusive(&p->lock);
+            run(w, i, &w->spare, since, redone);
+            AcquireSRWLockExclusive(&p->lock);
+            p->redoing[s] = 0;
+            if (p->state[s] == SLOT_DONE && p->slot[s].func == i) {
+                const DcTrace old = p->slot[s];
+                p->slot[s] = w->spare;
+                w->spare = old;
+            }
+            continue;
+        }
+        p->state[s] = SLOT_BUSY;
         ReleaseSRWLockExclusive(&p->lock);
-        run(w, i, &p->slot[s], since);
+        run(w, i, &p->slot[s], since, 0);
         AcquireSRWLockExclusive(&p->lock);
         p->state[s] = SLOT_DONE;
         WakeAllConditionVariable(&p->done);
     }
     ReleaseSRWLockExclusive(&p->lock);
+    // its own resources go here, in parallel with the others (nothing else refers to them)
+    decomp_free(&w->d);
+    w->init = false;
+    decomp_out_free(&w->out);
 }
 
 DecompPar* decomp_par_start(Decompiler* d, u32 threads) {
@@ -131,6 +154,7 @@ DecompPar* decomp_par_start(Decompiler* d, u32 threads) {
     InitializeConditionVariable(&p->done);
     p->slot = (DcTrace*)calloc(p->window, sizeof(DcTrace));
     p->state = (u8*)calloc(p->window, 1);
+    p->redoing = (u8*)calloc(p->window, 1);
     p->w = (ParWorker*)calloc(p->nw, sizeof(ParWorker));
     p->spec.count = a->func_count;
     p->spec.shared = (DcSumShared**)calloc(a->func_count, sizeof(DcSumShared*));
@@ -138,7 +162,7 @@ DecompPar* decomp_par_start(Decompiler* d, u32 threads) {
     dc_trace_clear(&p->none);
     p->spec.arena = arena_init(&p->arena, 64 * GiB) ? &p->arena : nullptr;
     p->guess = decomp_types_new(a);
-    bool ok = p->slot && p->state && p->w && p->spec.shared && p->spec.memo && p->guess;
+    bool ok = p->slot && p->state && p->redoing && p->w && p->spec.shared && p->spec.memo && p->guess;
     // bodies made with other options go now: nobody frees a body a worker may read from here on
     if (ok) dc_types_body_purge(d->opt.types, decomp_options_key(&d->opt));
     ok = ok && decomp_types_track(d->opt.types, 0);
@@ -157,7 +181,7 @@ DecompPar* decomp_par_start(Decompiler* d, u32 threads) {
         w->spec.base = d->sums;
         w->spec.arena = &w->memos;
         w->d.spec = &w->spec;
-        w->d.code_budget = PAR_WORKER_CODE_CACHE;
+        w->d.code_budget = PAR_WORKER_CODE;
     }
     if (!ok) {
         decomp_par_stop(p, nullptr);
@@ -165,7 +189,7 @@ DecompPar* decomp_par_start(Decompiler* d, u32 threads) {
     }
     // first uses of the callbacks that set things up lazily (workspace links behind the name callback)
     char buf[256];
-    decomp_name(d, a->funcs[0].start, false, buf, sizeof(buf));
+    decomp_name(d, 0, false, buf, sizeof(buf));        // (the image header: no user name there)
     d->spec = &p->spec;
     for (u32 k = 0; k < p->nw; ++k) job_start(&p->w[k].job, worker_main, &p->w[k]);
     return p;
@@ -242,6 +266,7 @@ void decomp_par_stop(DecompPar* p, DecompParStats* stats) {
         if (w->init) decomp_free(&w->d);
         decomp_types_free(w->view);
         decomp_out_free(&w->out);
+        dc_trace_free(&w->spare);
         free(w->seen);
         arena_free(&w->memos);
     }
@@ -256,5 +281,6 @@ void decomp_par_stop(DecompPar* p, DecompParStats* stats) {
     free(p->w);
     free(p->slot);
     free(p->state);
+    free(p->redoing);
     free(p);
 }

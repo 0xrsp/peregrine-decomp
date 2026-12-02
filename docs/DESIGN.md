@@ -108,7 +108,7 @@ laptop). When in doubt, do what ez-pc-bench does; its PLAN.md §3 has the measur
 ### Build approach
 
 - Generator **Ninja**, compiler **clang-cl** (MSVC ABI, static CRT `/MT`), linker **lld-link**
-  (`CMAKE_LINKER_TYPE=LLD`), resources **llvm-rc**. Presets `debug`, `release` in `CMakePresets.json`:
+  (`CMAKE_LINKER_TYPE=LLD`), resources **llvm-rc**. Presets `debug`, `release`, `profile` (release + PDB, §6.20) in `CMakePresets.json`:
   `cmake --preset release` then `cmake --build --preset release -- -j 6`.
 - `/EHs-c- -D_HAS_EXCEPTIONS=0 /GR-`, `/W4` warning-free, `/utf-8`, C++20, `CMAKE_CXX_SCAN_FOR_MODULES OFF`.
 - Baseline `-march=x86-64-v2 -mtune=generic` (Windows 11 24H2 floor). Hot loops that would profit from AVX2
@@ -1113,6 +1113,26 @@ dependency (Icicle): discuss then.
   covers ELF targets and firmware without platform-specific code.
 - The emulator's panels, sessions and MCP tools (§6.18) serve them unchanged; agents may use every debugger action
   through MCP without a GUI confirmation.
+
+### 6.20 Profiling and benchmarks (core/profile*, core/toon*, api/cmds_bench.cpp)
+
+- **`--profile F`** (every CLI command except `mcp`) samples the process while the command runs. A time-critical thread
+  wakes every millisecond (`--profile-hz`), suspends the other threads one by one (`NtGetNextThread`), and walks their
+  stacks with its own `.pdata` lookup plus `RtlVirtualUnwind`: while a thread is suspended nothing is allocated and no
+  lock taken (the thread may hold the heap's or the loader's). A sample weighs the CPU cycles its thread used since the
+  last one, so the report adds up to CPU time and waiting threads cost nothing (samples under 20 us are dropped: that is
+  the cost of suspending an idle thread). Symbols, inlined functions and lines come from the PDB next to the exe through
+  `dbghelp.dll`, loaded only when the report is written; without a PDB the names are `module+offset`.
+- **Build with the `profile` preset** (`cmake --preset profile`): Release code generation plus `/Z7` and a PDB.
+- **Formats**: TOON by default, folded stacks (flamegraph.pl, speedscope) for `F` ending in `.folded`. TOON
+  (Token-Oriented Object Notation, github.com/toon-format/spec) is indented `key: value` text with `key[N]{fields}:`
+  tables: compact, diffable and easy for an agent to read. Tables: `phases`, `functions` (top 100 by self time per
+  phase), `inclusive` (top 100 by total, recursion counted once), `callers` (hot function + direct caller), `lines`, and
+  `tree`, the flame graph in preorder (`depth,total_ms,self_ms,name`; nodes under 0.2 % left out).
+- **`bench <files>`** opens each binary without its database, runs `--ops "cmd;cmd"` (default: the pseudo-C, listing and
+  JSON exports) and prints wall and CPU ms per operation, best of `--repeat`. `--output F` writes a TOON result with a
+  hash of every output; `--baseline F` prints the speedup and marks operations whose output changed. With `--profile`
+  each operation is a phase.
 
 ## 7. Performance targets (dev laptop: Ryzen 7 250, 8C/16T, NVMe)
 
@@ -2542,6 +2562,12 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 - 2026-12-01 — Text selection is our own module, not ImGui's text box: the listings are virtual (up to millions of
   lines) and token-colored. The C listing keeps selection ends as (block, line) like its cursor and remaps an end
   through its address when that block switches between assembly and C. One copy is capped at 64 MB.
+- 2026-12-02 — **Sampling profiler in the process**, not instrumentation or ETW: no cost when off, no admin rights, sees
+  every function including inlined ones, and the output is a text file an agent can read. `dbghelp.dll` (a Windows
+  component) is loaded at run time only to write a report; our own PDB reader has no inline-site queries. TOON writer /
+  reader ported from ez-pc-bench.
+- 2026-12-02 — The decompile commands' type cache is dropped when a context closes (`api_decomp_reset`): it was keyed by
+  the `Analysis` pointer, which a reopened binary reuses, so a second open in one process got the first one's cache.
 
 ## 13. Open questions
 

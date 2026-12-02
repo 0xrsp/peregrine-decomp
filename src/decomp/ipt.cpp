@@ -227,7 +227,7 @@ static void infer(Decompiler* d, u32 func) {
     if (nd && decomp_init_nested(nd, d, &d->opt)) {
         nd->tr_kind = DRK_INFER;
         DecompOut out = {};
-        decomp_function(nd, func, 0, &out);
+        decomp_function(nd, func, DF_TYPES_ONLY, &out);
         decomp_out_free(&out);
         decomp_free(nd);
     }

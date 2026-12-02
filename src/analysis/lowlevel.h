@@ -9,6 +9,7 @@
 //                   (a jump into the middle of an instruction). The main stream stays in Analysis.insns; the other
 //                   stream's instructions are kept here and their bytes carry BF_OVERLAP.
 #include "analysis/analysis.h"
+#include "core/vec.h"
 
 enum SyscallAbi : u8 { SCABI_LINUX64, SCABI_LINUX32, SCABI_NT };
 enum SyscallKind : u8 { SCK_SYSCALL, SCK_SYSENTER, SCK_INT80, SCK_INT2E, SCK_VSYSCALL, SCK_WOW64, SCK_STUB };
@@ -33,6 +34,14 @@ struct OverlapInsn {                // sorted by rva
 
 // Runs over a finished analysis (analysis_run calls it): fills a->syscalls. False only when out of memory.
 bool syscall_scan(Analysis* a);
+// The same in two steps: collect only reads the analysis (a job, next to other passes), commit stores the sites.
+struct SyscallScan {
+    const Analysis* a;
+    Vec<SyscallSite> sites;
+    bool ok;                        // false: out of memory
+};
+void syscall_collect(SyscallScan* s);
+bool syscall_commit(Analysis* a, SyscallScan* s);
 const SyscallSite* an_syscall_at(const Analysis* a, Rva insn);
 const char* syscall_abi_name(u8 abi);
 const char* syscall_kind_name(u8 kind);

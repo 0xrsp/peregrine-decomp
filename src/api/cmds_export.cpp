@@ -56,6 +56,10 @@ bool m11_deliver(CmdCtx* ctx, const CmdArgs* args, OutBuf* ob, CmdOut* o, const 
         out_json_str(o, "text", tmp.data);
         out_bool(o, "truncated", cut);
         vec_free(&tmp);
+    } else if (!cut && !o->buf.count && ob->v.data) {     // the whole export is the output: hand the buffer over
+        vec_free(&o->buf);
+        o->buf = ob->v;
+        ob->v = {};
     } else {
         buf_append(&o->buf, ob->v.data ? ob->v.data : "", n);
         if (cut) out_text(o, "\n(truncated at %u bytes: use --output)\n", n);
@@ -93,6 +97,7 @@ static bool cmd_export_listing(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     lo.user = ctx;
     const ExportNames names = { m11_name_at, m11_func_name, m11_format_insn, ctx };
     lo.names = &names;
+    lo.parallel = !ctx->db->xname;          // workspace name hooks build their link tables lazily
     OutBuf ob = {};
     export_listing(ctx->an, &lo, &ob);
     const bool ok = m11_deliver(ctx, args, &ob, o, "listing");

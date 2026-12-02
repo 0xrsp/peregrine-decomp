@@ -435,9 +435,10 @@ void dc_memo_free_all(DcSumSpec* sp) {
 
 // ---- the PIR before the emitter ----
 
-static_assert(sizeof(PirFunc) == 928, "PirFunc changed: copy the new fields in pir_copy");
+static_assert(sizeof(PirFunc) - sizeof(PirOptState) == 928, "PirFunc changed: copy the new fields in pir_copy");
 
-// Copies the tables (keeping dst's buffers) and the scalars of `src`.
+// Copies the tables (keeping dst's buffers) and the scalars of `src`. The incremental optimizer state is not copied:
+// dst's is reset (the emitter doesn't optimize; a later pir_optimize starts from scratch).
 static bool pir_copy(PirFunc* dst, const PirFunc* src) {
     bool ok = vec_copy(&dst->blocks, src->blocks) && vec_copy(&dst->succs, src->succs) && vec_copy(&dst->preds, src->preds) &&
               vec_copy(&dst->order, src->order) && vec_copy(&dst->rpo, src->rpo) && vec_copy(&dst->ops, src->ops) &&
@@ -464,6 +465,7 @@ static bool pir_copy(PirFunc* dst, const PirFunc* src) {
     dst->ssa = src->ssa;
     dst->warnings = src->warnings;
     memcpy(dst->warn, src->warn, sizeof(dst->warn));
+    pir_opt_reset(dst);
     return ok;
 }
 

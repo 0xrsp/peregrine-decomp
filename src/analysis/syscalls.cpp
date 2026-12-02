@@ -196,14 +196,17 @@ const char* syscall_name(u8 abi, u32 number) {
     return nt_lookup(number);
 }
 
-bool syscall_scan(Analysis* a) {
+void syscall_collect(SyscallScan* sc) {
+    const Analysis* a = sc->a;
+    Vec<SyscallSite>& out = sc->sites;
+    sc->ok = true;
     const Image* img = &a->prog->img;
-    if (img->arch != ARCH_X64 && img->arch != ARCH_X86) return true;
+    if (img->arch != ARCH_X64 && img->arch != ARCH_X86) return;
+    sc->ok = false;
     const bool nt = img->format == FMT_PE || img->format == FMT_TE;
-    Vec<SyscallSite> out = {};
     u8* has_site = (u8*)calloc(a->func_count ? a->func_count : 1, 1);   // functions with a trap site
     u32* preds = nullptr;                           // built at the first site
-    if (!has_site) return false;
+    if (!has_site) return;
     for (u32 i = 0; i < a->insn_count; ++i) {
         const Insn& in = a->insns[i];
         const u8 kind = trap_kind(img, in.rva, in.len);
@@ -218,7 +221,7 @@ bool syscall_scan(Analysis* a) {
         if (nt && img->arch == ARCH_X86 && s.number != NONE) s.number &= 0xFFFF;     // WoW64: high word = thunk index
         s.name = nt ? stub_export_name(a, s.func) : nullptr;
         if (!s.name) s.name = syscall_name(s.abi, s.number);
-        if (!vec_push(&out, s)) { vec_free(&out); free(has_site); free(preds); return false; }
+        if (!vec_push(&out, s)) { vec_free(&out); free(has_site); free(preds); return; }
         if (s.func < a->func_count) has_site[s.func] = 1;
     }
     // x86 ntdll / win32u stubs call a shared transition (`mov eax, N; mov edx, ...; call edx`): the `mov` is the site.
@@ -241,16 +244,30 @@ bool syscall_scan(Analysis* a) {
         if (tmp) radix_sort(out.data, tmp, out.count, [](const SyscallSite& s) { return s.insn; });
         free(tmp);
     }
+    sc->ok = true;
+}
+
+bool syscall_commit(Analysis* a, SyscallScan* sc) {
+    Vec<SyscallSite>& out = sc->sites;
     a->syscall_count = 0;
     a->syscalls = nullptr;
-    if (out.count) {
+    bool ok = sc->ok;
+    if (ok && out.count) {
         a->syscalls = arena_push_array<SyscallSite>(&a->arena, out.count);
-        if (!a->syscalls) { vec_free(&out); return false; }
-        memcpy(a->syscalls, out.data, (size_t)out.count * sizeof(SyscallSite));
-        a->syscall_count = out.count;
+        ok = a->syscalls != nullptr;
+        if (ok) {
+            memcpy(a->syscalls, out.data, (size_t)out.count * sizeof(SyscallSite));
+            a->syscall_count = out.count;
+        }
     }
     vec_free(&out);
-    return true;
+    return ok;
+}
+
+bool syscall_scan(Analysis* a) {
+    SyscallScan sc = { a, {}, false };
+    syscall_collect(&sc);
+    return syscall_commit(a, &sc);
 }
 
 const SyscallSite* an_syscall_at(const Analysis* a, Rva insn) {

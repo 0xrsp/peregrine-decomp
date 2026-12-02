@@ -1,5 +1,6 @@
 // The database's type table (db_types.h): debug info + user definitions + library types, rebuilt on type edits.
 #include "db/db_types.h"
+#include "core/arena.h"
 #include "core/hashmap.h"
 #include "fmt/dotnet/cli_module.h"
 #include "fmt/il2cpp/il2.h"
@@ -22,6 +23,8 @@ struct DbTypes {
     Vec<DebugTyped> protos;     // UT_PROTO records parsed: rva -> function type, sorted
     HashMap proto_cache;        // rva -> type id + 1 (name-based lookups; 1 = known to be unknown)
     HashMap text_cache;         // pool offset of an applied type text -> type id + 1
+    HashMap name_cache;         // table pool offset -> offset in `names` + 1 (db_types_stable_str)
+    Arena names;                // copies of table strings that outlive table growth (never reset before db_types_free)
     bool protos_pending;        // table restored from the .pgdb: parse the UT_PROTO records on first use
     bool from_cache;            // the table came from the .pgdb (db_types_load_blobs) and hasn't been rebuilt since
     char messages[1024];
@@ -41,6 +44,7 @@ static void reset_caches(DbTypes* s) {
     for (u32 i = 0; i < 8; ++i) { free(s->lib_memo[i]); s->lib_memo[i] = nullptr; }
     hm_clear(&s->proto_cache);
     hm_clear(&s->text_cache);
+    hm_clear(&s->name_cache);
     s->protos.count = 0;
 }
 
@@ -58,6 +62,8 @@ void db_types_free(Database* db) {
     reset_caches(s);
     hm_free(&s->proto_cache);
     hm_free(&s->text_cache);
+    hm_free(&s->name_cache);
+    arena_free(&s->names);
     vec_free(&s->protos);
     if (s->table_ok) types_free(&s->table);
     if (s->base_ok) types_free(&s->base);
@@ -196,6 +202,19 @@ TypeTable* db_types(Database* db) {
     return &s->table;
 }
 
+const char* db_types_stable_str(Database* db, u32 off) {
+    DbTypes* s = db->types;
+    if (!s || !s->table_ok || !off || off >= s->table.pool.count) return nullptr;
+    u32 v;
+    if (hm_get(&s->name_cache, off, &v)) return (const char*)s->names.base + v - 1;
+    if (!s->names.base && !arena_init(&s->names, 1 * GiB)) return nullptr;
+    const char* str = types_str(&s->table, off);
+    char* copy = arena_strdup(&s->names, str, strlen(str));
+    if (!copy) return nullptr;
+    hm_put(&s->name_cache, off, (u32)(copy - (char*)s->names.base) + 1);
+    return copy;
+}
+
 const Program* db_types_program(Database* db) {
     DbTypes* s = state(db);
     return s ? s->prog : nullptr;
@@ -298,13 +317,20 @@ u32 db_proto_of(Database* db, Rva rva) {
     if (hm_get(&s->proto_cache, rva, &v)) return v - 1;
     u32 f = 0;
     if (const char* n = db_user_name(db, rva)) f = db_proto_by_name(db, n);
-    if (!f && s->prog)
-        for (u32 i = 0; i < s->prog->sym_count && !f; ++i) {
-            const Symbol& sym = s->prog->syms[i];
-            if (sym.rva != rva) continue;
+    if (!f && s->prog) {
+        const Program* p = s->prog;
+        u32 lo = 0, hi = p->sym_count;          // symbols are sorted by rva (program.cpp build_symbols)
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (p->syms[mid].rva < rva) lo = mid + 1;
+            else hi = mid;
+        }
+        for (u32 i = lo; i < p->sym_count && p->syms[i].rva == rva && !f; ++i) {
+            const Symbol& sym = p->syms[i];
             f = db_proto_by_name(db, sym.name);
             if (!f && sym.display && sym.display != sym.name) f = db_proto_by_name(db, sym.display);
         }
+    }
     if (f && type_get(&s->table, types_resolve(&s->table, f))->kind != TK_FUNC) f = 0;
     hm_put(&s->proto_cache, rva, f + 1);
     return f;

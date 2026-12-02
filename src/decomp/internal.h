@@ -5,8 +5,9 @@
 OutState* out_new();
 void out_free(OutState* o);
 // Emits the current PirFunc of `d` (after all passes) as C tokens into `out`; with `il`, as final-level IL text
-// (one statement per line, address-prefixed) into `il_text` instead.
-bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text);
+// (one statement per line, address-prefixed) into `il_text` instead. `types_only` (DF_TYPES_ONLY): stops once everything
+// that outlives the decompilation (the types in the DecompTypeCache) is settled.
+bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, bool types_only = false);
 // IL text of the current PIR (decomp.cpp).
 void decomp_il_text(const PirFunc* f, Vec<char>* dst);
 // Bytecode functions (MANAGED.md §2.8): lift through the ISA's front end (ir/vl.h), then the shared passes and emitter

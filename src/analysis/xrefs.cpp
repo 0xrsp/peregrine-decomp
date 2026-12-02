@@ -3,6 +3,7 @@
 // data: vtables, function pointer tables, pointer-to-string tables).
 #include "analysis/aot.h"
 #include "analysis/internal.h"
+#include "core/jobs.h"
 #include "core/sort.h"
 
 static u8 code_xref_kind(const Image* img, const Insn& in) {
@@ -34,21 +35,93 @@ static Rva insn_covering(const Builder* b, Rva rva) {
 }
 
 namespace {
-struct XrefKey {
-    u64 key;
-    u32 index;
+struct XrefPos {                        // sort record for the (to, from) order
+    Rva to;
+    u32 at;                             // index in the (from, to) order
+};
+struct KindJob {
+    const Builder* b;
+    u8* kinds;                          // per instruction
+    u32 first, end;
 };
 }  // namespace
+
+static bool has_xref(const Image* img, const Insn& in) { return in.target != RVA_NONE && in.target < img->mem_size; }
+
+// Memory access kinds decode the instruction again: spread over jobs, one instruction range each.
+static void kind_range(void* p) {
+    const KindJob* j = (const KindJob*)p;
+    const Image* img = j->b->img;
+    for (u32 i = j->first; i < j->end; ++i) {
+        const Insn& in = j->b->insns.data[i];
+        if (has_xref(img, in)) j->kinds[i] = code_xref_kind(img, in);
+        if ((i & 0xFFFF) == 0 && cancelled(j->b)) return;
+    }
+}
+
+static bool insn_kinds(const Builder* b, u8* kinds) {
+    const u32 n = b->insns.count;
+    u32 parts = n < 100000 ? 1 : job_threads(8);
+    KindJob jobs[8];
+    Job handles[8] = {};
+    for (u32 i = 0; i < parts; ++i) jobs[i] = { b, kinds, (u32)((u64)n * i / parts), (u32)((u64)n * (i + 1) / parts) };
+    for (u32 i = 1; i < parts; ++i) job_start(&handles[i], kind_range, &jobs[i]);
+    kind_range(&jobs[0]);
+    for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
+    return !cancelled(b);
+}
+
+// Sorts the xrefs by (to, from) without duplicates (a site seen as a memory operand and as a relocation keeps the
+// lowest kind), and the second index by (from, to). xrefs[0 .. sorted) are already in strictly increasing `from`
+// order (one per instruction); the rest come in any order.
+static bool sort_xrefs(Builder* b, u32 sorted) {
+    const u32 n = b->xrefs.count;
+    Xref* x = b->xrefs.data;
+    Xref* s = (Xref*)malloc((size_t)(n ? n : 1) * sizeof(Xref));      // sort scratch, then the (from, to) order
+    XrefPos* pos = (XrefPos*)malloc((size_t)(n ? n : 1) * sizeof(XrefPos) * 2);
+    if (!s || !pos || !vec_reserve(&b->xrefs_from, n + 1)) { free(s); free(pos); return false; }
+    auto key = [](const Xref& r) { return ((u64)r.from << 32) | r.to; };
+    radix_sort(x + sorted, s, n - sorted, key);
+    // Merge both runs in (from, to) order, merging duplicates.
+    u32 m = 0, i = 0, j = sorted;
+    while (i < sorted || j < n) {
+        const Xref& r = j == n || (i < sorted && key(x[i]) <= key(x[j])) ? x[i++] : x[j++];
+        if (m && s[m - 1].from == r.from && s[m - 1].to == r.to) {
+            if (r.kind < s[m - 1].kind) s[m - 1].kind = r.kind;
+            continue;
+        }
+        s[m++] = r;
+    }
+    // Stable by `to`: (to, from) order.
+    for (u32 k = 0; k < m; ++k) pos[k] = { s[k].to, k };
+    radix_sort(pos, pos + m, m, [](const XrefPos& p) { return p.to; });
+    for (u32 k = 0; k < m; ++k) {
+        x[k] = s[pos[k].at];
+        b->xrefs_from.data[pos[k].at] = k;
+        b->bytes[x[k].to] |= BF_XREF_TO;
+    }
+    b->xrefs.count = m;
+    b->xrefs_from.count = m;
+    free(s);
+    free(pos);
+    return true;
+}
 
 bool build_xrefs(Builder* b) {
     const Image* img = b->img;
     b->xrefs.count = 0;
-    for (u32 i = 0; i < b->insns.count; ++i) {
+    u8* kinds = (u8*)malloc(b->insns.count ? b->insns.count : 1);
+    if (!kinds) return false;
+    bool ok = insn_kinds(b, kinds);
+    for (u32 i = 0; i < b->insns.count && ok; ++i) {
         const Insn& in = b->insns.data[i];
-        if (in.target == RVA_NONE || in.target >= img->mem_size) continue;
-        if (!vec_push(&b->xrefs, Xref{ in.rva, in.target, code_xref_kind(img, in) })) return false;
-        if ((i & 0xFFFF) == 0 && cancelled(b)) return false;
+        if (has_xref(img, in)) ok = vec_push(&b->xrefs, Xref{ in.rva, in.target, kinds[i] });
     }
+    free(kinds);
+    if (!ok) return false;
+    u32 sorted = b->xrefs.count;
+    for (u32 i = 1; i < sorted; ++i)
+        if (b->xrefs.data[i - 1].from >= b->xrefs.data[i].from) sorted = 0;
     if (!add_imm_xrefs(b)) return false;
     for (u32 i = 0; i < b->cases.count; ++i)
         if (!vec_push(&b->xrefs, Xref{ b->cases.data[i].jmp, b->cases.data[i].target, XREF_JUMP })) return false;
@@ -69,32 +142,5 @@ bool build_xrefs(Builder* b) {
     }
 
     if (!aot_add_xrefs(b)) return false;      // runtime string literals (NativeAOT / GraalVM)
-
-    // Sort by (to, from); duplicates (same site seen as a memory operand and as a relocation) keep the lowest kind.
-    const u32 n = b->xrefs.count;
-    Xref* tmp = (Xref*)malloc((size_t)(n ? n : 1) * sizeof(Xref));
-    if (!tmp) return false;
-    radix_sort(b->xrefs.data, tmp, n, [](const Xref& x) { return ((u64)x.to << 32) | x.from; });
-    free(tmp);
-    u32 m = 0;
-    for (u32 i = 0; i < n; ++i) {
-        const Xref& x = b->xrefs.data[i];
-        if (m && b->xrefs.data[m - 1].to == x.to && b->xrefs.data[m - 1].from == x.from) {
-            if (x.kind < b->xrefs.data[m - 1].kind) b->xrefs.data[m - 1].kind = x.kind;
-            continue;
-        }
-        b->xrefs.data[m++] = x;
-        b->bytes[x.to] |= BF_XREF_TO;
-    }
-    b->xrefs.count = m;
-
-    // Second index sorted by (from, to).
-    XrefKey* keys = (XrefKey*)malloc((size_t)(m ? m : 1) * sizeof(XrefKey) * 2);
-    if (!keys || !vec_reserve(&b->xrefs_from, m + 1)) { free(keys); return false; }
-    for (u32 i = 0; i < m; ++i) keys[i] = { ((u64)b->xrefs.data[i].from << 32) | b->xrefs.data[i].to, i };
-    radix_sort(keys, keys + m, m, [](const XrefKey& k) { return k.key; });
-    for (u32 i = 0; i < m; ++i) b->xrefs_from.data[i] = keys[i].index;
-    b->xrefs_from.count = m;
-    free(keys);
-    return true;
+    return sort_xrefs(b, sorted);
 }

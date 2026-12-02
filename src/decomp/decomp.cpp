@@ -261,7 +261,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     if (flags & DF_IL_SSA) decomp_il_text(f, &out->il[1]);
     const f64 t = timer_now();
     if (flags & DF_IL_FINAL) emit_function(d, out, true, &out->il[2]);
-    if (!(flags & DF_NO_C)) emit_function(d, out, false, nullptr);
+    if (!(flags & DF_NO_C)) emit_function(d, out, false, nullptr, (flags & DF_TYPES_ONLY) != 0);
     const f64 t_emit = timer_now() - t;
     out->stats.ms_lift = t_lift * 1000.0;
     out->stats.ms_ssa = t_ssa * 1000.0;

@@ -369,12 +369,6 @@ static void step(Slice* s, const X86Ins& in, bool taken) {
     if (!keeps_flags(in.kind)) s->cmp_valid = false;
 }
 
-namespace {
-struct JccRef {
-    Rva target, from;
-};
-}  // namespace
-
 // Instruction ending exactly at `cur` that falls through into it.
 static bool fall_pred(const Builder* b, Rva cur, Rva* prev) {
     for (u32 k = 1; k <= 15 && k <= cur; ++k) {
@@ -626,26 +620,49 @@ bool resolve_table_now(Builder* b, u32 ii) {
     return true;
 }
 
+// Brings b->d.sw_refs up to the current instructions: those added since the last call are sorted by target (stable)
+// and merged in after the listed ones with equal targets, which is the stable sort of all of them in insn order.
+static bool update_refs(Builder* b) {
+    Vec<JccRef>* refs = &b->d.sw_refs;
+    u32 from = b->d.sw_refs_insns;
+    if (from > b->insns.count) from = 0;
+    if (!from) refs->count = 0;
+    const u32 old = refs->count;
+    for (u32 i = from; i < b->insns.count; ++i) {
+        const Insn& in = b->insns.data[i];
+        if ((in.flow == FLOW_JCC || in.flow == FLOW_JMP) && in.target != RVA_NONE && !vec_push(refs, JccRef{ in.target, in.rva }))
+            return false;
+    }
+    b->d.sw_refs_insns = b->insns.count;
+    const u32 add = refs->count - old;
+    if (!add) return true;
+    JccRef* tmp = (JccRef*)malloc((size_t)refs->count * sizeof(JccRef));
+    if (!tmp) return false;
+    JccRef* fresh = refs->data + old;
+    radix_sort(fresh, tmp, add, [](const JccRef& r) { return r.target; });
+    memcpy(tmp, refs->data, (size_t)refs->count * sizeof(JccRef));
+    const JccRef* x = tmp;
+    const JccRef* y = tmp + old;
+    u32 i = 0, j = 0, k = 0;
+    while (i < old || j < add) refs->data[k++] = j == add || (i < old && x[i].target <= y[j].target) ? x[i++] : y[j++];
+    free(tmp);
+    return true;
+}
+
 u32 resolve_switches(Builder* b) {
     Vec<u32>* pending = &b->d.ind_jumps;
     // Pending jumps failed with exactly this code: nothing to gain from another try until more is decoded.
     if (!pending->count || b->insns.count == b->d.sw_tried_insns) return 0;
     b->d.sw_tried_insns = b->insns.count;
     // Conditional jumps by target: the guard of a table block that is reached by `jbe` / `jb`.
-    Vec<JccRef> refs = {};
-    for (u32 i = 0; i < b->insns.count; ++i) {
-        const Insn& in = b->insns.data[i];
-        if ((in.flow == FLOW_JCC || in.flow == FLOW_JMP) && in.target != RVA_NONE) vec_push(&refs, JccRef{ in.target, in.rva });
-    }
-    if (refs.count > 1) {
-        JccRef* tmp = (JccRef*)malloc((size_t)refs.count * sizeof(JccRef));
-        if (tmp) radix_sort(refs.data, tmp, refs.count, [](const JccRef& r) { return r.target; });
-        free(tmp);
-    }
+    if (!update_refs(b)) return 0;
+    const JccRef* refs = b->d.sw_refs.data;
+    const u32 nrefs = b->d.sw_refs.count;
     u32 resolved = 0, keep = 0;
     for (u32 i = 0; i < pending->count; ++i) {
         const u32 ii = pending->data[i];
-        const u8 r = ii < b->insns.count ? resolve_one(b, ii, refs.data, refs.count) : (u8)RES_COMPUTED;
+        const u8 r = ii < b->insns.count ? resolve_one(b, ii, refs, nrefs) : (u8)RES_COMPUTED;
+        if (r == RES_JUMP) b->d.sw_refs_insns = 0;     // a known instruction became a direct jump: list it again
         if (r != RES_NONE) {
             resolved += r == RES_SWITCH || r == RES_JUMP;
             b->switches += r == RES_SWITCH;
@@ -656,6 +673,5 @@ u32 resolve_switches(Builder* b) {
         }
     }
     pending->count = keep;
-    vec_free(&refs);
     return resolved;
 }

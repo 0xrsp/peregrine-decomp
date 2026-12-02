@@ -73,6 +73,7 @@ struct Labels {
     Vec<u32> refs;                  // per block: live gotos targeting it
     Vec<u32> label;                 // per block: its label node, NONE
     Vec<u32> gotos;                 // goto nodes
+    Vec<u32> rvas;                  // labels named in the comments of unresolved indirect jumps (their possible targets)
     u32 budget;                     // statements the goto passes may still copy (bounded code growth)
 };
 }  // namespace
@@ -97,29 +98,20 @@ static void count_refs(CTree* t, Labels* L, u32 n) {
             grow(&L->label, cn.target + 1, 0xFF);
             L->label.data[cn.target] = c;
         }
+        if (cn.kind == CS_STMT && (cn.flags & CSF_NORET) && cn.tail != NONE) {      // `goto *(...)` and its targets
+            const CRun& r = t->runs.data[cn.tail];
+            for (u32 k = r.t0; k < r.t1; ++k)
+                if (t->toks.data[k].kind == DTK_LABEL && t->toks.data[k].ref != NONE) vec_push(&L->rvas, t->toks.data[k].ref);
+        }
         count_refs(t, L, c);
     }
 }
 
-// Label tokens in the comment of an unresolved `goto *(...)` (its possible targets): those labels stay put.
-static void table_targets(const CTree* t, u32 n, Vec<u32>* rvas) {
-    for (u32 c = ct_first_live(t, n); c != NONE; c = ct_next_live(t, c)) {
-        const CNode& cn = t->nodes.data[c];
-        if (cn.kind == CS_STMT && (cn.flags & CSF_NORET) && cn.tail != NONE) {
-            const CRun& r = t->runs.data[cn.tail];
-            for (u32 k = r.t0; k < r.t1; ++k)
-                if (t->toks.data[k].kind == DTK_LABEL && t->toks.data[k].ref != NONE) vec_push(rvas, t->toks.data[k].ref);
-        }
-        table_targets(t, c, rvas);
-    }
-}
-
 static void labels_build(CTree* t, Labels* L) {
-    L->refs.count = L->label.count = L->gotos.count = 0;
+    L->refs.count = L->label.count = L->gotos.count = L->rvas.count = 0;
     count_refs(t, L, t->root);
     // an indirect jump reaches its targets without a goto node: count it twice (never "the only goto")
-    Vec<u32> rvas = {};
-    table_targets(t, t->root, &rvas);
+    const Vec<u32>& rvas = L->rvas;
     for (u32 b = 0; rvas.count && b < L->label.count; ++b) {
         const u32 n = L->label.data[b];
         if (n == NONE || t->nodes.data[n].e[0] == NONE) continue;
@@ -132,7 +124,6 @@ static void labels_build(CTree* t, Labels* L) {
                 break;
             }
     }
-    vec_free(&rvas);
 }
 
 static bool attached(const CTree* t, u32 n) {
@@ -1586,4 +1577,5 @@ void ct_passes(CTree* t, u32 fold) {
     vec_free(&L.refs);
     vec_free(&L.label);
     vec_free(&L.gotos);
+    vec_free(&L.rvas);
 }

@@ -95,6 +95,8 @@ struct DecompOptions {
     DecompInlineFn inline_choice;   // user records (inline this call / always inline this function), null = none
     DecompFieldFn field;            // members of typed struct pointers (`p->fields.hp`), called with `user`; null = none
     u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
+    bool frozen;                    // nothing behind the callbacks changes while the decompiler lives: prototype
+                                    // answers are kept from one function to the next
 };
 
 // Option text (CLI / MCP / settings): "--decls top|scope", "--inline none|auto|small", fold names
@@ -146,7 +148,10 @@ struct DecompStats {
     u32 inlined;                    // calls replaced by their callee's body / expression
 };
 
-enum DecompFlags : u32 { DF_IL_LIFTED = 1, DF_IL_SSA = 2, DF_IL_FINAL = 4, DF_NO_C = 8 };
+enum DecompFlags : u32 {
+    DF_IL_LIFTED = 1, DF_IL_SSA = 2, DF_IL_FINAL = 4, DF_NO_C = 8,
+    DF_TYPES_ONLY = 16,             // only what the type cache records (ipt.cpp): no text, DecompOut stays empty
+};
 
 struct DecompIndirect {
     Rva site;
@@ -201,7 +206,7 @@ struct Decompiler {
     Decompiler* root;               // nested: the outermost decompiler (keeps resources for the next nested one)
     struct DcSpare* spares;         // root: resources of freed nested decompilers (decomp.cpp)
     struct DcCodeCache* codes;      // root: loaded functions (ir/x86_code.cpp)
-    u64 code_budget;                // root: bytes of `codes` (0 = the default)
+    u64 code_budget;                // root: bytes `codes` keeps (0 = the default)
     // speculative parallel decompilation (trace.h): shared with the nested decompilers
     Decompiler* parent;             // nested: the decompiler that started this one
     struct DcTrace* tr;             // the trace this decompiler records (worker) or replays (main thread), null = none
@@ -250,6 +255,8 @@ const char* decomp_inferred_ret(Decompiler* d, u32 func);
 void decomp_types_record(Decompiler* d, u32 func, u32 nparams, const char* const* ptypes, const char* rtype);
 void decomp_types_record_arg(Decompiler* d, u32 callee, u32 k, const char* type);
 bool decomp_proto(Decompiler* d, Rva target, DecompProto* out);
+// The same without the copy: null when nothing is known, else valid until the root decompiler's next function.
+const DecompProto* decomp_proto_ref(Decompiler* d, Rva target);
 
 // ---- parallel whole-program decompilation (par.cpp, trace.h) ----
 // Worker threads decompile the functions ahead of `d` speculatively; decomp_par_text gives each function's C exactly

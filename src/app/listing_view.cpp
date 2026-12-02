@@ -3,6 +3,7 @@
 // frame costs the same for any binary size. Tokens are colored by kind; clicking one (or Left / Right) highlights
 // every use of it, hovering a name / address previews its target, double-click / Enter follows it. The overview
 // bar on the right shows the whole address space (code / data / strings / unexplored + entropy) and navigates.
+#include "app/decomp_pool.h"
 #include "app/emu_ui.h"
 #include "app/listing.h"
 #include "app/settings.h"
@@ -475,17 +476,19 @@ void listing_view_draw(u32 inst) {
         if (is_cur) dl->AddRectFilled(ImVec2(p0.x, y), ImVec2(p0.x + text_w, y + m.lh), g_syn.cursor_bg);
         if (ln->kind == LK_INSN)        // emulator: pc, breakpoints, executed instructions
             if (const u8 mk = emu_ui_mark(ln->rva)) emu_ui_draw_marks(dl, p0.x, y, p0.x + text_w, m.lh, mk);
+        for (u32 k = 0; k < t.tok_count; ++k) {
+            const LsTok& tk = t.toks[k];
+            if (tk.ref != RVA_NONE && !(ln->kind == LK_LABEL && tk.ref == ln->rva))
+                decomp_pool_hint_rva(s, tk.ref, DCPRIO_CLICKABLE);
+            if (i == mouse_row && mouse_col >= tk.start && mouse_col < tk.start + tk.len && tok_selectable(tk)) {
+                hit_tok = (i32)k;
+                hit_ref = tk.ref;
+                // A label's own name previews itself: skip.
+                if (ln->kind == LK_LABEL && hit_ref == ln->rva) hit_ref = RVA_NONE;
+            }
+        }
         if (i == mouse_row) {
             hit_line = line;
-            for (u32 k = 0; k < t.tok_count; ++k) {
-                const LsTok& tk = t.toks[k];
-                if (mouse_col >= tk.start && mouse_col < tk.start + tk.len && tok_selectable(tk)) {
-                    hit_tok = (i32)k;
-                    hit_ref = tk.ref;
-                    // A label's own name previews itself: skip.
-                    if (ln->kind == LK_LABEL && hit_ref == ln->rva) hit_ref = RVA_NONE;
-                }
-            }
             if (clicked && !extend) {
                 // Click: the cursor goes to the line's item; the token under the mouse becomes the highlight.
                 nv->cursor = ln->rva;
@@ -499,6 +502,42 @@ void listing_view_draw(u32 inst) {
         draw_line(dl, ImVec2(x0, y), clip1.x, m, ln, &t, &nv->hl, is_cur ? nv->token : -1);
     }
     dl->PopClipRect();
+    // Hint functions visible on screen and within +/- 3 scroll screens so switching to C / hovering / Tab is instant.
+    if (total && s->an && s->an->func_count) {
+        const Analysis* a = s->an;
+        const u32 vis_end = nv->top + visible < total ? nv->top + visible : total - 1;
+        const u32 near_lo_l = nv->top > visible * 3 ? nv->top - visible * 3 : 0;
+        const u32 near_hi_l = nv->top + visible * 4 < total ? nv->top + visible * 4 : total - 1;
+        const LsLine* l_vt = listing_line(ix, nv->top);
+        const LsLine* l_vb = listing_line(ix, vis_end);
+        const LsLine* l_nt = listing_line(ix, near_lo_l);
+        const LsLine* l_nb = listing_line(ix, near_hi_l);
+        if (l_vt && l_vb && l_nt && l_nb) {
+            auto first_fn_ending_after = [&](Rva r) {
+                u32 lo = 0, hi = a->func_count;
+                while (lo < hi) {
+                    const u32 mid = (lo + hi) / 2;
+                    if (a->funcs[mid].end <= r) lo = mid + 1;
+                    else hi = mid;
+                }
+                return lo;
+            };
+            const u32 vf0 = first_fn_ending_after(l_vt->rva);
+            u32 vf1 = vf0;
+            while (vf1 < a->func_count && a->funcs[vf1].start <= l_vb->rva + l_vb->size) {
+                decomp_pool_hint(s, vf1, DCPRIO_VISIBLE);
+                ++vf1;
+            }
+            const u32 nf0 = first_fn_ending_after(l_nt->rva);
+            u32 nf1 = vf1;
+            while (nf1 < a->func_count && a->funcs[nf1].start <= l_nb->rva + l_nb->size && nf1 - vf1 < 128) ++nf1;
+            u32 dn = vf1, up = vf0, added = 0;
+            while (added < 128 && (dn < nf1 || up > nf0)) {
+                if (dn < nf1) { decomp_pool_hint(s, dn++, DCPRIO_NEAR); ++added; }
+                if (up > nf0 && added < 128) { decomp_pool_hint(s, --up, DCPRIO_NEAR); ++added; }
+            }
+        }
+    }
     if (clicked) { nv->sel.cursor = nv->cursor; nv->sel.key = layout; }
     const f32 max_scroll = max_len * m.cw - text_w * 0.5f;
     if (nv->scroll_x > max_scroll) nv->scroll_x = max_scroll > 0.0f ? max_scroll : 0.0f;

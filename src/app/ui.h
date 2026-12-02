@@ -186,41 +186,37 @@ bool ui_open_as(const wchar_t* path, const LoadOptions* opts);
 // Drops the current analysis and re-runs it after the image itself changed (memory map edits).
 void ui_image_changed();
 
-// ---- decompiler / IL (decomp_ui.cpp): a worker thread decompiles the cursor's function, cached per generation ----
+// ---- decompiler / IL (decomp_ui.cpp): reads cached results from the shared decompile pool (decomp_pool.h) ----
 void decomp_view_draw();
 void il_view_draw();
 bool decomp_ui_command(u8 cmd);         // keys with the Decompiler focused; false = not handled there
 void decomp_ui_shutdown();
-// C listing (clisting_view.cpp): background decompiles on the same worker, after the Decompiler panel's job.
 struct DecompOut;
 struct DcTok;
 u32 decomp_ui_key(const Session* s);           // results are current while this stays the same (types, renames)
-void decomp_ui_request(Session* s, const u32* funcs, u32 count);   // replaces the pending requests (front first)
-// Hands finished requests to fn (which may take over `out`: zero it then). Returns how many.
-typedef void (*DecompDoneFn)(void* user, const Analysis* an, u32 func, u32 key, bool ok, DecompOut* out);
-u32 decomp_ui_take(DecompDoneFn fn, void* user);
 const char* decomp_ui_token_text(const Session* s, const DecompOut* o, const DcTok& t);   // user names for addresses
 u32 decomp_ui_token_color(u8 kind);            // ImU32 of a DcTokKind
 bool decomp_ui_token_names_address(const DcTok& t);
 // Renames a decompiler variable by its key (DecompOut.var_keys): stack slot -> set_stack_var, else rename_var.
 bool decomp_rename_var_key(Rva func, const char* key, const char* name);
-// The database lock: the UI thread holds it while it runs (main loop), the decompiler worker takes it for prototype
+// The database lock: the UI thread holds it while it runs (main loop), decompiler workers take it for prototype
 // lookups. Released around message waits and Present.
 void ui_db_lock();
 bool ui_db_held();                              // by the UI thread (UI thread only)
-// Background threads that take it often (find.cpp): they let the UI thread in first. ui_db_wait sleeps on a
-// CONDITION_VARIABLE with the lock held around it (either kind of holder).
+// Background threads that take it often (decomp_pool.cpp, find.cpp): they let the UI thread in first. ui_db_wait
+// sleeps on a CONDITION_VARIABLE with the lock held around it (either kind of holder).
 void ui_db_lock_bg();
 void ui_db_unlock_bg();
 void ui_db_wait(void* cv, u32 ms);
 // A Decompiler with the panel's callbacks over `db` (any thread; names they return live until the thread's next call),
-// the output options now in use, and what a thread that called it does before it ends.
+// the output options now in use, per-function scratch reset, and thread cleanup.
 struct Decompiler;
 struct DecompTypeCache;
 bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompTypeCache* types, u32 key, u32 opts);
 u32 decomp_ui_opts();
+void decomp_ui_reset_scratch();
 void decomp_ui_thread_end();
-void decomp_ui_hook();                          // g_before_free_analysis for the decompiler threads
+void decomp_ui_hook();                          // g_before_free_analysis for the decompiler pool & find threads
 void ui_db_unlock();
 const char* decomp_ui_state();          // dev
 // Output options (declarations, inlining, readability passes; persisted in the ini): the Options button + popup of the
@@ -267,6 +263,7 @@ void clisting_view_draw(Nav* nv, u32 inst);    // inside the listing window, bel
 bool clisting_preview(Rva rva);                // C in the hover preview; false = not in a function that decompiles
 bool clisting_command(Nav* nv, u8 cmd);        // keys while that listing is in C mode; false = not handled there
 const char* clisting_state(const Nav* nv);     // dev
+void clisting_before_free(const Analysis* a);
 void clisting_shutdown();
 // Puts the C cursor on a line of a function's C once it is shown (after a jump to rva, the line's address). `text`: how
 // it reads, in case the C differs from the one it was found in.

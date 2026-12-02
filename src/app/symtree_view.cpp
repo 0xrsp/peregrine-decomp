@@ -3,6 +3,7 @@
 // labels, with one filter. Rebuilt when the analysis or the database changes; flat categories are clipped, so large
 // binaries stay cheap per frame.
 #include "analysis/dynimport.h"
+#include "app/decomp_pool.h"
 #include "app/listing.h"
 #include "app/mg_ui.h"
 #include "app/theme.h"
@@ -154,6 +155,7 @@ static void leaf(const SymItem& it, u32 id) {
     if (it.lib) ImGui::PushStyleColor(ImGuiCol_Text, g_syn.import);
     if (ImGui::Selectable(label)) ui_navigate(it.rva);
     if (it.lib) ImGui::PopStyleColor();
+    if (ImGui::IsItemVisible()) decomp_pool_hint_rva(ui_ses(), it.rva, DCPRIO_CLICKABLE);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) listing_preview_tooltip(it.rva);
     ImGui::PopID();
 }

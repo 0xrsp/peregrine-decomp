@@ -1,3 +1,4 @@
+#include "app/decomp_pool.h"
 #include "app/find.h"
 #include "app/views.h"
 #include "app/calltree_view.h"
@@ -282,6 +283,7 @@ void views_close_all() {
     project_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);
     emu_ui_shutdown();
+    decomp_pool_shutdown();
     decomp_ui_shutdown();
     types_ui_shutdown();
 }
@@ -956,9 +958,51 @@ static void draw_status_bar() {
                 ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
                 ImGui::TextDisabled("(%u more file%s analysing)", others, others == 1 ? "" : "s");
             }
-            if (g_ui.zoom != 1.0f) {
-                ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetFontSize() * 6.0f);
-                ImGui::TextDisabled("Zoom %d%%", (int)(g_ui.zoom * 100.0f + 0.5f));
+            const DcPoolStatus ds = s && s->an ? decomp_pool_status(s) : DcPoolStatus{};
+            const u32 dc_done = ds.done + ds.failed;
+            const bool show_dc = s && s->an && !session_is_preview(s) && ds.total > 0 && dc_done < ds.total && !ds.full;
+            const bool show_zoom = g_ui.zoom != 1.0f;
+            if (show_dc || show_zoom) {
+                const ImGuiStyle& st = ImGui::GetStyle();
+                const f32 fs = ImGui::GetFontSize();
+                char dc_txt[96] = "", zoom_txt[32] = "";
+                const f32 bar_w = floorf(fs * 7.5f), bar_h = floorf(fs * 0.55f);
+                f32 right_w = st.WindowPadding.x;
+                if (show_zoom) {
+                    snprintf(zoom_txt, sizeof(zoom_txt), "Zoom %d%%", (int)(g_ui.zoom * 100.0f + 0.5f));
+                    right_w += ImGui::CalcTextSize(zoom_txt).x;
+                }
+                if (show_dc) {
+                    snprintf(dc_txt, sizeof(dc_txt), "Decompiling %u / %u", dc_done, ds.total);
+                    if (show_zoom) right_w += fs * 1.5f;
+                    right_w += ImGui::CalcTextSize(dc_txt).x + st.ItemSpacing.x + bar_w;
+                }
+                f32 x = ImGui::GetWindowWidth() - right_w;
+                const f32 min_x = ImGui::GetCursorPosX() + fs;
+                if (x < min_x) x = min_x;
+                ImGui::SameLine(x);
+                if (show_dc) {
+                    const f32 text_y = ImGui::GetCursorPosY();
+                    ImGui::TextDisabled("%s", dc_txt);
+                    const bool txt_hov = ImGui::IsItemHovered();
+                    ImGui::SameLine();
+                    ImGui::SetCursorPosY(text_y + floorf((ImGui::GetTextLineHeight() - bar_h) * 0.5f));
+                    theme_progress((f32)dc_done / (f32)ds.total, bar_h, bar_w);
+                    const bool bar_hov = ImGui::IsItemHovered();
+                    if (txt_hov || bar_hov) {
+                        char fail_note[48] = "";
+                        if (ds.failed) snprintf(fail_note, sizeof(fail_note), " (%u failed)", ds.failed);
+                        ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u active worker%s)\nCache: %.1f MB C, %.1f MB tokens",
+                                          dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low CPU)",
+                                          ds.active_workers, ds.active_workers == 1 ? "" : "s",
+                                          (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.out_bytes / (1024.0 * 1024.0));
+                    }
+                    if (show_zoom) {
+                        ImGui::SameLine(0.0f, fs * 1.5f);
+                        ImGui::SetCursorPosY(text_y);
+                    }
+                }
+                if (show_zoom) ImGui::TextDisabled("%s", zoom_txt);
             }
             ImGui::EndMenuBar();
         }
@@ -1190,6 +1234,7 @@ static void script_state_line(u32 step) {
                 eol ? eol : "", pre ? pre : "", edit_ui_state(), ui_status_text(), host_ui_pipe()[0] ? host_ui_pipe() : "-",
                 host_ui_requests(), diff_ui_state());
         fprintf(s_script.out, "  %s  %s  project: %s\n", decomp_ui_state(), decomp_options_state(), project_ui_state());
+        fprintf(s_script.out, "  %s\n", decomp_pool_state());
         fprintf(s_script.out, "  c: %s\n", clisting_state(nv));
         fprintf(s_script.out, "  find: %s\n", find_ui_state());
         fprintf(s_script.out, "  emu: %s\n", emu_ui_state());
@@ -1411,6 +1456,11 @@ void views_draw(bool* quit) {
     project_ui_sync();
     if (Session* cs = ui_ses())
         if (cs->lix && cs->lix->db_version != cs->db.version) listing_recount(cs->lix);
+    {
+        Session* cs = ui_ses();
+        const Nav* cnv = ui_nav();
+        decomp_pool_frame_begin(cs, cnv ? cnv->cursor : RVA_NONE);
+    }
     const f64 t0 = timer_now();
     summary_view_draw();
     lists_draw();
@@ -1433,6 +1483,7 @@ void views_draw(bool* quit) {
     listing_view_draw(0);
     draw_graph_panels();
     emu_ui_draw();
+    decomp_pool_frame_end();
     const f64 panels_ms = (timer_now() - t0) * 1000.0;
     if (panels_ms > s_panels_ms_max) s_panels_ms_max = panels_ms;
     Rva target = RVA_NONE;

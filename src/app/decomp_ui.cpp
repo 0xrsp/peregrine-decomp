@@ -1,8 +1,7 @@
-// Decompiler and IL panels (M7, decomp/decomp.h). One worker thread owns a Decompiler (one per thread) and decompiles
-// the function under the active listing's cursor; results (C tokens + the three IL levels) are cached per
-// (analysis, function, type edits). Before the UI frees a generation, g_before_free_analysis waits for the worker to
-// let go. Prototypes come from the session's database (db_decomp_proto): the UI thread holds the database lock
-// (ui_db_lock) except while it waits for messages / vsync, and the worker takes it for each prototype lookup.
+// Decompiler and IL panels (M7, decomp/decomp.h). Results come from the shared multi-threaded decompile pool
+// (app/decomp_pool.h); this file also hosts the GUI database lock (ui_db_lock) and the thread-safe Database callbacks
+// used by pool workers. Before the UI frees a generation, g_before_free_analysis waits for pool / find threads to let
+// go.
 //
 // Decompiler panel: Tab / F5 from the listing, C tokens colored by kind, click a token to highlight its uses
 // (variables by id, names by address), double-click / Enter follows names, N renames functions / globals (variables:
@@ -11,6 +10,7 @@
 // the listing to its lo, and the line whose range holds the listing's cursor is marked (and scrolled to). Decompiler
 // comments are CMT_DECOMP at the line's lo (the function start for lines without code); `M` on a constant opens the
 // equate picker for the instruction operand it came from.
+#include "app/decomp_pool.h"
 #include "app/find.h"
 #include "app/settings.h"
 #include "app/theme.h"
@@ -34,33 +34,14 @@ namespace {
 struct DcResult {
     const Analysis* an;
     u32 func;
-    u32 types_version;          // of the database when it was decompiled (prototype edits redo it)
+    u32 types_version;          // decomp_ui_key it was indexed for
+    u32 il_version;             // decomp_ui_key its IL was indexed for
     bool ok;
-    DecompOut out;
+    bool has_il;
+    const DecompOut* out;       // owned by decomp_pool (valid while ui_db_lock is held this frame)
     Vec<u32> line_first;        // token index where each line starts (one extra entry = token count)
     Vec<u8> comment_line;       // per line: 1 when it is the first line with its address (shows that comment)
     Vec<u32> il_lines[3];       // byte offset of each IL line
-    u32 stamp;
-};
-
-struct DcWorker {
-    HANDLE thread, wake;
-    SRWLOCK lock;               // job / done slots
-    SRWLOCK work;               // held while decompiling (and while the UI drops an analysis)
-    bool started, quit;
-    bool has_job;
-    const Analysis* job_an;
-    u32 job_func;
-    Database* job_db;
-    u32 job_types_version;
-    u32 job_opts;                   // output options (pack_opts) at request time
-    DecompTypeCache* job_types;     // the session's interprocedural type cache
-    DcResult* done;             // finished, not yet taken by the UI
-    Decompiler dc;
-    const Analysis* dc_an;      // what `dc` was initialized for
-    u32 dc_types_version;
-    DecompTypeCache* dc_types;
-    bool dc_ok;
 };
 
 struct DcView {
@@ -70,37 +51,20 @@ struct DcView {
     char hl_text[64];
     bool scroll;                // bring the cursor line into view
     const DcResult* shown;
+    const DecompOut* shown_out; // pool pointer last shown (detects re-decompiles)
+    u32 shown_key;
     u8 il_level;
     Rva synced;                 // listing cursor the view last scrolled to
-    const Analysis* shown_an;   // function of the last shown result (kept when `shown` is freed)
+    const Analysis* shown_an;   // function of the last shown result (kept when `shown` is cleared)
     u32 shown_func;
     TextSel sel;                // selected text (block 0); dropped when the cursor or the result changes
 };
 }  // namespace
 
-static constexpr u32 CACHE = 8;
-
-// Background requests of the C listing (decomp_ui_request) and their results (decomp_ui_take), under s_w.lock.
-namespace {
-struct BgReq {
-    const Analysis* an;
-    u32 func;
-    Database* db;
-    u32 key;
-    u32 opts;
-    DecompTypeCache* types;
-};
-}  // namespace
-static BgReq s_bg[48];
-static u32 s_bg_count;
-static const Analysis* s_bg_run_an;     // the background request being decompiled right now (null: none)
-static u32 s_bg_run_func;
-static struct DcResult* s_bg_done[64];
-static u32 s_bg_done_count;
 static SRWLOCK s_db_lock = SRWLOCK_INIT;
 static bool s_db_locked;                // the UI thread holds s_db_lock
 static std::atomic<bool> s_db_wanted;   // the UI thread waits for it: background threads stay away
-static thread_local Arena t_names;      // parameter names copied out of the database, kept while the Decompiler lives
+static thread_local Arena t_names;      // parameter names copied out of the database, reset before each top-level function
 
 void ui_db_lock() {
     s_db_wanted.store(true, std::memory_order_relaxed);
@@ -127,9 +91,9 @@ void ui_db_wait(void* cv, u32 ms) { SleepConditionVariableSRW((CONDITION_VARIABL
 
 // Worker: typed member paths under the database lock.
 static bool worker_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
-    AcquireSRWLockExclusive(&s_db_lock);
+    ui_db_lock_bg();
     const bool ok = db_decomp_field(db, ptr_type, off, size, path, cap);
-    ReleaseSRWLockExclusive(&s_db_lock);
+    ui_db_unlock_bg();
     return ok;
 }
 
@@ -138,15 +102,15 @@ static thread_local const Program* s_vars_prog;       // of the function being d
 // Worker: tables of other programs (may analyse one of them, once): the project's under the database lock, else the DLL
 // next to the binary.
 static bool worker_table(void* db, Rva target, u32 off, char* name, u32 cap) {
-    AcquireSRWLockExclusive(&s_db_lock);
+    ui_db_lock_bg();
     const bool ok = db_decomp_table(db, target, off, name, cap);
-    ReleaseSRWLockExclusive(&s_db_lock);
+    ui_db_unlock_bg();
     return ok || lib_table_member(s_vars_prog, target, off, name, cap);
 }
 
 // Worker: db_decomp_proto under the database lock; names are copied (the database's are valid until a type edit).
 static bool worker_proto(void* db, Rva target, const char* name, DecompProto* out) {
-    AcquireSRWLockExclusive(&s_db_lock);
+    ui_db_lock_bg();
     const bool ok = db_decomp_proto(db, target, name, out);
     if (ok)
         for (u32 i = 0; i < 16; ++i) {
@@ -154,7 +118,7 @@ static bool worker_proto(void* db, Rva target, const char* name, DecompProto* ou
             if (!n) continue;
             out->arg_names[i] = t_names.base ? arena_strdup(&t_names, n, strlen(n)) : nullptr;
         }
-    ReleaseSRWLockExclusive(&s_db_lock);
+    ui_db_unlock_bg();
     return ok;
 }
 
@@ -165,7 +129,7 @@ static thread_local char s_var_names[8192];
 static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
     u32 n = s_vars_prog ? program_debug_vars(s_vars_prog, func, out, cap) : 0;
     if (n > cap) n = cap;
-    AcquireSRWLockExclusive(&s_db_lock);
+    ui_db_lock_bg();
     const Database* db = (const Database*)user;
     u32 used = 0;
     const Vec<UserRec>& t = db->tables[UT_STACKVAR];
@@ -188,7 +152,7 @@ static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
         }
         out[k].name = copy;
     }
-    ReleaseSRWLockExclusive(&s_db_lock);
+    ui_db_unlock_bg();
     return n;
 }
 
@@ -196,18 +160,18 @@ static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
 // lock; the text is copied into the decompiler's buffer.
 static const char* worker_const_name(void* user, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap) {
     if (!cap) return nullptr;
-    AcquireSRWLockExclusive(&s_db_lock);
+    ui_db_lock_bg();
     const char* n = db_decomp_const_name(user, insn, operand, value, width, buf, cap);
     if (n && n != buf) snprintf(buf, cap, "%s", n);
-    ReleaseSRWLockExclusive(&s_db_lock);
+    ui_db_unlock_bg();
     return n ? buf : nullptr;
 }
 
 // Worker: the user's inlining choices (UT_INLINE: `I` / Shift+I, set_inline) under the lock.
 static u8 worker_inline(void* user, Rva at, bool func) {
-    AcquireSRWLockExclusive(&s_db_lock);
+    ui_db_lock_bg();
     const u8 c = db_decomp_inline(user, at, func);
-    ReleaseSRWLockExclusive(&s_db_lock);
+    ui_db_unlock_bg();
     return c;
 }
 
@@ -229,10 +193,10 @@ static void unpack_opts(u32 v, DecompOptions* o) {
 static thread_local char s_var_name[256];
 
 static const char* worker_var_name(void* user, Rva func, const char* key) {
-    AcquireSRWLockExclusive(&s_db_lock);
+    ui_db_lock_bg();
     const char* n = db_var_name((const Database*)user, func, key);
     if (n) snprintf(s_var_name, sizeof(s_var_name), "%s", n);
-    ReleaseSRWLockExclusive(&s_db_lock);
+    ui_db_unlock_bg();
     return n ? s_var_name : nullptr;
 }
 
@@ -256,9 +220,9 @@ static u32 stackvar_key(const Database* db) {
 static const DcResult* shown_result();
 
 static const char* var_key(const DcResult* r, u32 var) {
-    if (!r || (u64)var * 2 + 1 >= r->out.var_keys.count) return nullptr;
-    const u32 k = r->out.var_keys.data[var * 2];
-    return k != NONE && k < r->out.pool.count ? r->out.pool.data + k : nullptr;
+    if (!r || !r->out || (u64)var * 2 + 1 >= r->out->var_keys.count) return nullptr;
+    const u32 k = r->out->var_keys.data[var * 2];
+    return k != NONE && k < r->out->pool.count ? r->out->pool.data + k : nullptr;
 }
 
 static bool stack_key(const char* key, i32* off) {
@@ -292,20 +256,19 @@ bool decomp_rename_var_key(Rva func, const char* key, const char* name) {
     const char* argv[3] = { fva, key, name };
     return ui_run_args("rename_var", name[0] ? 3 : 2, argv);
 }
-static DcWorker s_w;
-static DcResult* s_cache[CACHE];
-static u32 s_stamp;
+
+static DcResult s_res;                  // indexed view of the currently shown pool DecompOut
 static DcView s_v = { -1, -1 };
 static Vec<char> s_line;                // line_text's buffer
-static const DcResult* shown_result() { return s_v.shown; }
 
-static void result_free(DcResult* r) {
-    if (!r) return;
-    decomp_out_free(&r->out);
-    vec_free(&r->line_first);
-    vec_free(&r->comment_line);
-    for (u32 i = 0; i < 3; ++i) vec_free(&r->il_lines[i]);
-    free(r);
+static void result_clear(DcResult* r) {
+    r->an = nullptr;
+    r->func = NONE;
+    r->out = nullptr;
+    r->ok = r->has_il = false;
+    r->line_first.count = 0;
+    r->comment_line.count = 0;
+    for (u32 i = 0; i < 3; ++i) r->il_lines[i].count = 0;
 }
 
 bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompTypeCache* types, u32 key, u32 opts) {
@@ -330,187 +293,49 @@ bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompType
     return decomp_init(dc, an, &opt);
 }
 
+void decomp_ui_reset_scratch() {
+    if (t_names.base) arena_reset(&t_names);
+}
+
 void decomp_ui_thread_end() {
     if (t_names.base) arena_free(&t_names);
     t_names = {};
 }
 
-static DWORD WINAPI worker(void*) {
-    for (;;) {
-        AcquireSRWLockExclusive(&s_w.lock);
-        // The Decompiler panel's job first, then the C listing's requests (front = most wanted).
-        bool quit = s_w.quit, has = s_w.has_job, bg = false;
-        const Analysis* an = s_w.job_an;
-        u32 func = s_w.job_func;
-        Database* db = s_w.job_db;
-        u32 types_version = s_w.job_types_version;
-        u32 opts = s_w.job_opts;
-        DecompTypeCache* types = s_w.job_types;
-        s_w.has_job = false;
-        if (!has && s_bg_count) {
-            const BgReq q = s_bg[0];
-            memmove(&s_bg[0], &s_bg[1], (--s_bg_count) * sizeof(BgReq));
-            has = bg = true;
-            an = q.an;
-            func = q.func;
-            db = q.db;
-            types_version = q.key;
-            opts = q.opts;
-            types = q.types;
-            s_bg_run_an = an;
-            s_bg_run_func = func;
-        }
-        ReleaseSRWLockExclusive(&s_w.lock);
-        if (quit) break;
-        if (!has) { WaitForSingleObject(s_w.wake, INFINITE); continue; }
-        AcquireSRWLockExclusive(&s_w.work);
-        DcResult* r = (DcResult*)calloc(1, sizeof(DcResult));
-        if (r && an) {
-            if (an != s_w.dc_an || types_version != s_w.dc_types_version || types != s_w.dc_types) {
-                if (s_w.dc_ok) decomp_free(&s_w.dc);
-                s_w.dc_ok = decomp_ui_init(&s_w.dc, an, db, types, types_version, opts);
-                s_w.dc_an = an;
-                s_w.dc_types_version = types_version;
-                s_w.dc_types = types;
-            }
-            r->an = an;
-            r->func = func;
-            r->types_version = types_version;
-            r->ok = s_w.dc_ok && decomp_function(&s_w.dc, func, bg ? 0u : (u32)(DF_IL_LIFTED | DF_IL_SSA | DF_IL_FINAL), &r->out);
-        }
-        ReleaseSRWLockExclusive(&s_w.work);
-        AcquireSRWLockExclusive(&s_w.lock);
-        if (bg) {
-            if (s_bg_done_count == ARRAY_COUNT(s_bg_done)) {       // nobody takes them: drop the oldest
-                result_free(s_bg_done[0]);
-                memmove(&s_bg_done[0], &s_bg_done[1], (--s_bg_done_count) * sizeof(DcResult*));
-            }
-            if (r) s_bg_done[s_bg_done_count++] = r;
-            s_bg_run_an = nullptr;
-        } else {
-            result_free(s_w.done);              // never taken (the UI moved on)
-            s_w.done = r;
-        }
-        ReleaseSRWLockExclusive(&s_w.lock);
-        session_notify();
-    }
-    return 0;
-}
-
-// The UI is about to free `a`: wait for a running decompile, drop the Decompiler, jobs and results that use it.
-// Waits until the worker is between jobs (it may wait for the database lock: let go of it meanwhile).
-static void acquire_work() {
-    const bool had_db = s_db_locked;
-    if (had_db) ui_db_unlock();
-    AcquireSRWLockExclusive(&s_w.work);
-    if (had_db) ui_db_lock();
-}
-
-// Sessions that own a DecompTypeCache (dropped with their analysis generation in before_free).
-static Session* s_type_owners[64];
-static u32 s_type_owner_count;
-
-// Frees a session's type cache; the worker must be idle (s_w.work held). The worker's Decompiler goes with it.
-static void drop_types(Session* s) {
-    if (!s->dc_types) return;
-    if (s_w.dc_types == s->dc_types) {
-        if (s_w.dc_ok) decomp_free(&s_w.dc);
-        s_w.dc_ok = false;
-        s_w.dc_an = nullptr;
-        s_w.dc_types = nullptr;
-    }
-    decomp_types_free(s->dc_types);
-    s->dc_types = nullptr;
-    s->dc_types_an = nullptr;
-    for (u32 i = 0; i < s_type_owner_count; ++i)
-        if (s_type_owners[i] == s) { s_type_owners[i] = s_type_owners[--s_type_owner_count]; break; }
-}
-
-// The session's type cache for its current generation and type edits (a new one when either changed).
-static DecompTypeCache* types_for(Session* s) {
-    if (s->dc_types && s->dc_types_an == s->an && s->dc_types_version == s->db.types_version) return s->dc_types;
-    if (s->dc_types) {
-        acquire_work();
-        drop_types(s);
-        ReleaseSRWLockExclusive(&s_w.work);
-    }
-    if (s_type_owner_count == ARRAY_COUNT(s_type_owners)) return nullptr;
-    s->dc_types = decomp_types_new(s->an);
-    if (!s->dc_types) return nullptr;
-    s->dc_types_an = s->an;
-    s->dc_types_version = s->db.types_version;
-    s_type_owners[s_type_owner_count++] = s;
-    return s->dc_types;
-}
-
 static void before_free(const Analysis* a) {
     find_before_free(a);
-    if (!s_w.started) return;
-    acquire_work();
-    if (s_w.dc_an == a) {
-        if (s_w.dc_ok) decomp_free(&s_w.dc);
-        s_w.dc_ok = false;
-        s_w.dc_an = nullptr;
+    decomp_pool_before_free(a);
+    clisting_before_free(a);
+    if (s_res.an == a) {
+        result_clear(&s_res);
+        s_v.shown = nullptr;
+        s_v.shown_out = nullptr;
     }
-    for (u32 i = s_type_owner_count; i-- > 0;)
-        if (s_type_owners[i]->dc_types_an == a) drop_types(s_type_owners[i]);
-    ReleaseSRWLockExclusive(&s_w.work);
-    AcquireSRWLockExclusive(&s_w.lock);
-    if (s_w.job_an == a) s_w.has_job = false;
-    if (s_w.done && s_w.done->an == a) { result_free(s_w.done); s_w.done = nullptr; }
-    for (u32 i = s_bg_count; i-- > 0;)
-        if (s_bg[i].an == a) memmove(&s_bg[i], &s_bg[i + 1], (--s_bg_count - i) * sizeof(BgReq));
-    for (u32 i = s_bg_done_count; i-- > 0;)
-        if (s_bg_done[i]->an == a) {
-            result_free(s_bg_done[i]);
-            memmove(&s_bg_done[i], &s_bg_done[i + 1], (--s_bg_done_count - i) * sizeof(DcResult*));
-        }
-    ReleaseSRWLockExclusive(&s_w.lock);
-    for (u32 i = 0; i < CACHE; ++i)
-        if (s_cache[i] && s_cache[i]->an == a) {
-            if (s_v.shown == s_cache[i]) s_v.shown = nullptr;
-            result_free(s_cache[i]);
-            s_cache[i] = nullptr;
-        }
 }
 
-void decomp_ui_hook() { g_before_free_analysis = before_free; }
-
-static void start() {
-    if (s_w.started) return;
-    s_w.lock = SRWLOCK_INIT;
-    s_w.work = SRWLOCK_INIT;
-    s_w.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    s_w.thread = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
-    s_w.started = s_w.wake && s_w.thread;
+void decomp_ui_hook() {
+    g_before_free_analysis = before_free;
     g_decomp_rename_var = rename_var;
-    decomp_ui_hook();
 }
 
 void decomp_ui_shutdown() {
-    if (!s_w.started) return;
-    AcquireSRWLockExclusive(&s_w.lock);
-    s_w.quit = true;
-    ReleaseSRWLockExclusive(&s_w.lock);
-    SetEvent(s_w.wake);
-    WaitForSingleObject(s_w.thread, INFINITE);
-    CloseHandle(s_w.thread);
-    CloseHandle(s_w.wake);
-    if (s_w.dc_ok) decomp_free(&s_w.dc);
-    result_free(s_w.done);
-    for (u32 i = 0; i < CACHE; ++i) { result_free(s_cache[i]); s_cache[i] = nullptr; }
-    for (u32 i = 0; i < s_bg_done_count; ++i) result_free(s_bg_done[i]);
-    s_bg_done_count = s_bg_count = 0;
-    s_bg_run_an = nullptr;
+    vec_free(&s_res.line_first);
+    vec_free(&s_res.comment_line);
+    for (u32 i = 0; i < 3; ++i) vec_free(&s_res.il_lines[i]);
+    s_res = {};
+    s_v = { -1, -1 };
     g_before_free_analysis = nullptr;
     vec_free(&s_line);
-    s_w = {};
 }
 
 static Rva line_rva(const DcResult* r, u32 line);
 
 static void index_lines(DcResult* r) {
-    const Vec<DcTok>& t = r->out.toks;
+    r->line_first.count = 0;
+    r->comment_line.count = 0;
+    for (u32 l = 0; l < 3; ++l) r->il_lines[l].count = 0;
+    if (!r->out) return;
+    const Vec<DcTok>& t = r->out->toks;
     vec_push(&r->line_first, 0u);
     for (u32 i = 0; i < t.count; ++i)
         if (t.data[i].kind == DTK_NEWLINE) vec_push(&r->line_first, i + 1);
@@ -526,53 +351,58 @@ static void index_lines(DcResult* r) {
     }
     vec_free(&keys);
     for (u32 l = 0; l < 3; ++l) {
-        const Vec<char>& il = r->out.il[l];
+        const Vec<char>& il = r->out->il[l];
         vec_push(&r->il_lines[l], 0u);
         for (u32 i = 0; i < il.count; ++i)
             if (il.data[i] == '\n' && i + 1 < il.count) vec_push(&r->il_lines[l], i + 1);
     }
 }
 
-// The cached result for (a, f), else queue it. Takes a finished result from the worker first.
-static const DcResult* result_for(Session* s, u32 f) {
-    const Analysis* a = s->an;
-    const u32 tv = stackvar_key(&s->db);    // type edits and stack variables
-    start();
-    AcquireSRWLockExclusive(&s_w.lock);
-    DcResult* done = s_w.done;
-    s_w.done = nullptr;
-    ReleaseSRWLockExclusive(&s_w.lock);
-    if (done) {
-        index_lines(done);
-        u32 slot = 0;
-        for (u32 i = 0; i < CACHE; ++i) {
-            if (!s_cache[i]) { slot = i; break; }
-            if (s_cache[i]->stamp < s_cache[slot]->stamp) slot = i;
+// Live pointer validation for commands/state (a pool eviction or re-decompile between frames can replace `out`).
+static const DcResult* shown_result() {
+    const Session* s = ui_ses();
+    if (!s_v.shown || !s || !s->an || s_res.an != s->an || !s_res.ok) return nullptr;
+    const DecompOut* o = decomp_pool_peek_out(s, s_res.func);
+    if (!o || o != s_res.out) return nullptr;
+    return &s_res;
+}
+
+// Looks up (s, f) in the shared pool (hinting it at immediate priority if missing/stale).
+static const DcResult* result_for(Session* s, u32 f, bool need_il) {
+    decomp_ui_hook();
+    if (need_il) decomp_pool_request_il(s, f);
+    else decomp_pool_hint(s, f, DCPRIO_IMMEDIATE);
+    const u32 tv = stackvar_key(&s->db);
+    u32 out_key = 0, il_key = 0;
+    bool has_il = false;
+    const DecompOut* o = decomp_pool_get_out(s, f, &out_key, &has_il, &il_key);
+    const u8 st = decomp_pool_func_state(s, f);
+    if (!o) {
+        if (st == DPS_FAILED) {
+            result_clear(&s_res);
+            s_res.an = s->an;
+            s_res.func = f;
+            s_res.types_version = tv;
+            s_res.ok = false;
+            return &s_res;
         }
-        if (s_cache[slot] == s_v.shown) s_v.shown = nullptr;
-        result_free(s_cache[slot]);
-        s_cache[slot] = done;
-        done->stamp = ++s_stamp;
+        return nullptr;
     }
-    for (u32 i = 0; i < CACHE; ++i)
-        if (s_cache[i] && s_cache[i]->an == a && s_cache[i]->func == f && s_cache[i]->types_version == tv) {
-            s_cache[i]->stamp = ++s_stamp;
-            return s_cache[i];
-        }
-    DecompTypeCache* types = types_for(s);
-    AcquireSRWLockExclusive(&s_w.lock);
-    if (!(s_w.has_job && s_w.job_an == a && s_w.job_func == f && s_w.job_types_version == tv && s_w.job_types == types)) {
-        s_w.has_job = true;
-        s_w.job_an = a;
-        s_w.job_func = f;
-        s_w.job_db = &s->db;
-        s_w.job_types_version = tv;
-        s_w.job_opts = pack_opts();
-        s_w.job_types = types;
-        SetEvent(s_w.wake);
+    if (out_key != tv) return nullptr;
+    if (need_il && (!has_il || il_key != tv)) return nullptr;
+    const bool same = s_res.an == s->an && s_res.func == f && s_res.out == o && s_res.types_version == tv &&
+                      (!need_il || (s_res.has_il && s_res.il_version == tv));
+    if (!same) {
+        s_res.an = s->an;
+        s_res.func = f;
+        s_res.types_version = tv;
+        s_res.il_version = has_il ? il_key : 0;
+        s_res.has_il = has_il;
+        s_res.ok = true;
+        s_res.out = o;
+        index_lines(&s_res);
     }
-    ReleaseSRWLockExclusive(&s_w.lock);
-    return nullptr;
+    return &s_res;
 }
 
 // Function of the active listing's cursor, or NONE.
@@ -586,10 +416,10 @@ static u32 current_func(Session** out) {
 
 const char* decomp_ui_state() {
     static char buf[200];
-    const DcResult* r = s_v.shown;
+    const DcResult* r = shown_result();
     snprintf(buf, sizeof(buf), "decomp: func=%d tokens=%u lines=%u ok=%d line=%d tok=%d inlined=%u hl=\"%s\"", r ? (int)r->func : -1,
-             r ? r->out.toks.count : 0, r && r->line_first.count ? r->line_first.count - 1 : 0, r ? r->ok : 0, s_v.line, s_v.tok,
-             r ? r->out.stats.inlined : 0, s_v.hl_text);
+             r && r->out ? r->out->toks.count : 0, r && r->line_first.count ? r->line_first.count - 1 : 0, r ? r->ok : 0, s_v.line, s_v.tok,
+             r && r->out ? r->out->stats.inlined : 0, s_v.hl_text);
     return buf;
 }
 
@@ -622,7 +452,7 @@ static const char* tok_text(const Session* s, const DcResult* r, const DcTok& t,
         if (const char* n = db_user_name(&s->db, t.ref)) return n;
     (void)buf;
     (void)cap;
-    return decomp_tok_text(&r->out, &t);
+    return decomp_tok_text(r->out, &t);
 }
 
 // The instruction operand a constant token came from (its ref is the instruction): the immediate whose value matches
@@ -630,7 +460,7 @@ static const char* tok_text(const Session* s, const DcResult* r, const DcTok& t,
 static bool const_operand(const Session* s, const DcResult* r, const DcTok& t, u8* operand, u64* value) {
     X86Ins in;
     if (!x86_decode_at(&r->an->prog->img, t.ref, &in)) return false;
-    const char* text = decomp_tok_text(&r->out, &t);
+    const char* text = decomp_tok_text(r->out, &t);
     const bool numeric = (text[0] >= '0' && text[0] <= '9') || (text[0] == '-' && text[1] >= '0' && text[1] <= '9');
     i64 v = 0;
     if (numeric) v = text[0] == '-' ? (i64)_strtoi64(text, nullptr, 0) : (i64)_strtoui64(text, nullptr, 0);
@@ -677,17 +507,17 @@ static bool selectable(const DcTok& t) {
 }
 
 static const DcTok* cursor_tok(const DcResult* r) {
-    if (!r || s_v.line < 0 || (u32)s_v.line + 1 >= r->line_first.count || s_v.tok < 0) return nullptr;
+    if (!r || !r->out || s_v.line < 0 || (u32)s_v.line + 1 >= r->line_first.count || s_v.tok < 0) return nullptr;
     const u32 i = r->line_first.data[s_v.line] + (u32)s_v.tok;
-    return i < r->line_first.data[s_v.line + 1] ? &r->out.toks.data[i] : nullptr;
+    return i < r->line_first.data[s_v.line + 1] ? &r->out->toks.data[i] : nullptr;
 }
 
 // The code address of a line (its lowest instruction, DecompOut.lines), else its label, else RVA_NONE.
 static Rva line_code(const DcResult* r, u32 line) {
-    if (line < r->out.lines.count && r->out.lines.data[line].lo != RVA_NONE) return r->out.lines.data[line].lo;
-    if (line + 1 < r->line_first.count)
+    if (r->out && line < r->out->lines.count && r->out->lines.data[line].lo != RVA_NONE) return r->out->lines.data[line].lo;
+    if (r->out && line + 1 < r->line_first.count)
         for (u32 i = r->line_first.data[line]; i < r->line_first.data[line + 1]; ++i)
-            if (r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref != NONE) return r->out.toks.data[i].ref;
+            if (r->out->toks.data[i].kind == DTK_LABEL && r->out->toks.data[i].ref != NONE) return r->out->toks.data[i].ref;
     return RVA_NONE;
 }
 
@@ -701,8 +531,8 @@ static Rva line_rva(const DcResult* r, u32 line) {
 static i32 line_of_rva(const DcResult* r, Rva rva) {
     i32 best = -1;
     u32 best_size = 0xFFFFFFFFu;
-    for (u32 i = 0; i < r->out.lines.count; ++i) {
-        const DecompLine& l = r->out.lines.data[i];
+    for (u32 i = 0; i < r->out->lines.count; ++i) {
+        const DecompLine& l = r->out->lines.data[i];
         if (l.lo == RVA_NONE || rva < l.lo || rva >= l.hi) continue;
         if (l.hi - l.lo < best_size) { best = (i32)i; best_size = l.hi - l.lo; }
     }
@@ -714,7 +544,7 @@ static const char* line_text(const Session* s, const DcResult* r, u32 line, u32*
     s_line.count = 0;
     char buf[256];
     for (u32 i = r->line_first.data[line]; i < r->line_first.data[line + 1]; ++i) {
-        const DcTok& t = r->out.toks.data[i];
+        const DcTok& t = r->out->toks.data[i];
         if (t.kind == DTK_NEWLINE) break;
         const char* text = tok_text(s, r, t, buf, sizeof(buf));
         buf_append(&s_line, text, (u32)strlen(text));
@@ -818,25 +648,29 @@ void decomp_view_draw() {
     const u32 f = current_func(&s);
     if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
-    const DcResult* r = result_for(s, f);
+    const DcResult* r = result_for(s, f, false);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
-    if (r != s_v.shown) {       // a new result: keep the cursor line when it is the same function (an edit redid it)
+    const bool changed = s_v.shown != r || s_v.shown_an != r->an || s_v.shown_func != r->func ||
+                         s_v.shown_out != r->out || s_v.shown_key != r->types_version;
+    if (changed) {       // a new result: keep the cursor line when it is the same function (an edit redid it)
         if (s_v.shown_an != r->an || s_v.shown_func != r->func) { s_v.line = -1; s_v.tok = -1; }
         const i32 lines = (i32)r->line_first.count - 1;
         if (s_v.line >= lines) s_v.line = lines - 1;
         s_v.tok = -1;
         s_v.sel = {};
         s_v.shown = r;
+        s_v.shown_out = r->out;
+        s_v.shown_key = r->types_version;
         s_v.shown_an = r->an;
         s_v.shown_func = r->func;
     }
-    if (!r->ok) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
+    if (!r->ok || !r->out) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
     char name[256];
     decomp_options_button();
     ImGui::SameLine();
-    ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out.stats.ms_total,
-                        r->out.stats.insns, r->out.stats.vars, r->out.stats.inlined ? ", calls inlined" : "",
-                        session_is_preview(s) ? "  [preview]" : "", r->out.warn[0] ? "  " : "", r->out.warn);
+    ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out->stats.ms_total,
+                        r->out->stats.insns, r->out->stats.vars, r->out->stats.inlined ? ", calls inlined" : "",
+                        session_is_preview(s) ? "  [preview]" : "", r->out->warn[0] ? "  " : "", r->out->warn);
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     const Nav* nv = ui_nav();
@@ -893,7 +727,7 @@ void decomp_view_draw() {
                 // The decompiler's cursor line, the statement holding the listing's cursor, or its label.
                 bool at_cursor = ln == s_v.line || ln == cur_line;
                 for (u32 i = a; i < b && !at_cursor; ++i)
-                    at_cursor = r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref == nv->cursor;
+                    at_cursor = r->out->toks.data[i].kind == DTK_LABEL && r->out->toks.data[i].ref == nv->cursor;
                 const f32 w = ImGui::GetContentRegionAvail().x;
                 if (at_cursor) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + lh), g_syn.cursor_bg);
                 if (sel_has_line(&s_v.sel, 0, (u32)ln)) {
@@ -905,8 +739,9 @@ void decomp_view_draw() {
                 i32 hit = -1;
                 u32 k = 0;
                 for (u32 i = a; i < b; ++i, ++k) {
-                    const DcTok& t = r->out.toks.data[i];
+                    const DcTok& t = r->out->toks.data[i];
                     if (t.kind == DTK_NEWLINE) break;
+                    if (names_address(t)) decomp_pool_hint_rva(s, t.ref, DCPRIO_CLICKABLE);
                     const char* text = tok_text(s, r, t, buf, sizeof(buf));
                     const f32 tw = (f32)strlen(text) * cw;
                     if (selectable(t) && mouse.y >= p.y && mouse.y < p.y + lh && mouse.x >= x && mouse.x < x + tw && hovered) hit = (i32)k;
@@ -929,18 +764,18 @@ void decomp_view_draw() {
                     s_v.line = ln;
                     s_v.tok = hit;
                     if (hit >= 0) {
-                        const DcTok& t = r->out.toks.data[a + hit];
+                        const DcTok& t = r->out->toks.data[a + hit];
                         set_highlight(r, t, tok_text(s, r, t, buf, sizeof(buf)));
                     }
                     const Rva code = line_code(r, (u32)ln);
                     if (code != RVA_NONE) { ui_select(code); s_v.synced = code; }     // sync the listing
                 }
                 if (hit >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                    const DcTok& t = r->out.toks.data[a + hit];
+                    const DcTok& t = r->out->toks.data[a + hit];
                     if (names_address(t)) ui_navigate(t.ref);
                 }
                 if (hit >= 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                    const DcTok& t = r->out.toks.data[a + hit];
+                    const DcTok& t = r->out->toks.data[a + hit];
                     if (names_address(t)) listing_preview_tooltip(t.ref);
                 }
             }
@@ -961,7 +796,7 @@ void decomp_view_draw() {
 }
 
 bool decomp_ui_command(u8 cmd) {
-    const DcResult* r = s_v.shown;
+    const DcResult* r = shown_result();
     Session* s = ui_ses();
     switch (cmd) {
         case CMD_TOGGLE_DECOMP: {
@@ -972,7 +807,7 @@ bool decomp_ui_command(u8 cmd) {
         }
         default: break;
     }
-    if (!r || !r->ok || !s || s->an != r->an) return false;
+    if (!r || !r->ok || !r->out || !s || s->an != r->an) return false;
     const i32 lines = (i32)r->line_first.count - 1;
     auto line_len = [&](i32 l) { return (i32)(r->line_first.data[l + 1] - r->line_first.data[l]); };
     auto move_line = [&](i32 to) {
@@ -995,7 +830,7 @@ bool decomp_ui_command(u8 cmd) {
             if (s_v.line < 0) move_line(0);
             const i32 dir = cmd == CMD_RIGHT ? 1 : -1;
             for (i32 k = s_v.tok + dir; k >= 0 && k < line_len(s_v.line); k += dir) {
-                const DcTok& t = r->out.toks.data[r->line_first.data[s_v.line] + k];
+                const DcTok& t = r->out->toks.data[r->line_first.data[s_v.line] + k];
                 if (!selectable(t)) continue;
                 s_v.tok = k;
                 char buf[256];
@@ -1069,12 +904,13 @@ void il_view_draw() {
     const u32 f = current_func(&s);
     if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
-    const DcResult* r = result_for(s, f);
+    const DcResult* r = result_for(s, f, true);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
+    if (!r->ok || !r->out) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
     static const char* const levels[3] = { "Lifted", "SSA + optimized", "Final" };
     u32 level = s_v.il_level;
     if (theme_segmented("##il_level", levels, 3, &level)) s_v.il_level = (u8)level;
-    const Vec<char>& il = r->out.il[s_v.il_level];
+    const Vec<char>& il = r->out->il[s_v.il_level];
     const Vec<u32>& lines = r->il_lines[s_v.il_level];
     ImGui::PushFont(ui_mono(), 0.0f);
     if (ImGui::BeginChild("##il", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar)) {
@@ -1091,43 +927,9 @@ void il_view_draw() {
     ImGui::End();
 }
 
-// ---- C listing support (clisting_view.cpp) ----------------------------------------------------------------
+// ---- shared helpers for C listing & decompile pool --------------------------------------------------------
 
 u32 decomp_ui_key(const Session* s) { return stackvar_key(&s->db); }
-
-void decomp_ui_request(Session* s, const u32* funcs, u32 count) {
-    start();
-    if (!s || !s->an) return;
-    DecompTypeCache* types = types_for(s);
-    const u32 key = stackvar_key(&s->db);
-    // The queue becomes exactly this list (what is on screen now), minus what is being decompiled or done already.
-    AcquireSRWLockExclusive(&s_w.lock);
-    s_bg_count = 0;
-    for (u32 i = 0; i < count && s_bg_count < ARRAY_COUNT(s_bg); ++i) {
-        bool have = s_bg_run_an == s->an && s_bg_run_func == funcs[i];
-        for (u32 k = 0; k < s_bg_done_count && !have; ++k)
-            have = s_bg_done[k]->an == s->an && s_bg_done[k]->func == funcs[i] && s_bg_done[k]->types_version == key;
-        if (!have) s_bg[s_bg_count++] = BgReq{ s->an, funcs[i], &s->db, key, pack_opts(), types };
-    }
-    const bool any = s_bg_count != 0;
-    ReleaseSRWLockExclusive(&s_w.lock);
-    if (any) SetEvent(s_w.wake);
-}
-
-u32 decomp_ui_take(DecompDoneFn fn, void* user) {
-    if (!s_w.started) return 0;
-    DcResult* got[64];
-    AcquireSRWLockExclusive(&s_w.lock);
-    const u32 n = s_bg_done_count;
-    memcpy(got, s_bg_done, n * sizeof(DcResult*));
-    s_bg_done_count = 0;
-    ReleaseSRWLockExclusive(&s_w.lock);
-    for (u32 i = 0; i < n; ++i) {
-        fn(user, got[i]->an, got[i]->func, got[i]->types_version, got[i]->ok, &got[i]->out);     // takes `out`
-        result_free(got[i]);
-    }
-    return n;
-}
 
 const char* decomp_ui_token_text(const Session* s, const DecompOut* o, const DcTok& t) {
     if (s && names_address(t))

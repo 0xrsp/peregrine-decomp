@@ -1,0 +1,93 @@
+#pragma once
+// Shared background decompile pool for the GUI (clisting_view, decomp_ui, find, status bar).
+//
+// Worker threads decompile functions off the UI thread. Each open analysis gets a DcPoolStore holding:
+// - compact rendered C text (for Ctrl+F search across all functions, bounded by POOL_TEXT_MAX), and
+// - full DecompOut tokens/lines/var_keys (for C listing, Decompiler panel, hover preview, bounded by POOL_OUT_MAX LRU).
+//
+// Scheduling has two speeds:
+// - Max speed (all workers, no throttle): while there are pending priority ("hot") functions — cursor, hover preview,
+//   visible screen, functions within a few scroll screens, and clickable functions on screen — OR while Ctrl+F is open.
+// - Reduced-speed background (1 worker, duty-cycled): when idle of hot work and Ctrl+F is closed, quietly decompiles
+//   the remaining functions of the active session's final analysis without pinning the CPU.
+//
+// Guarded by the GUI database lock (ui_db_lock, held by the UI thread throughout each frame), so pointers returned
+// to the UI thread stay valid for the rest of the frame.
+#include "app/session.h"
+#include "decomp/decomp.h"
+
+enum DcPoolPrio : u8 {
+    DCPRIO_IMMEDIATE = 0,       // hover preview, active Decompiler / IL panel, cursor function
+    DCPRIO_VISIBLE   = 1,       // functions visible on screen in a listing
+    DCPRIO_NEAR      = 2,       // functions within a few scroll screens of a listing
+    DCPRIO_CLICKABLE = 3,       // clickable function references visible on screen
+    DCPRIO_COUNT
+};
+
+enum DcPoolState : u8 { DPS_TODO, DPS_RUNNING, DPS_DONE, DPS_FAILED };
+
+struct DcPoolStatus {
+    u32 done;                   // functions decompiled cleanly
+    u32 failed;                 // functions that failed decompilation
+    u32 total;                  // total functions in the analysis
+    u32 hot_pending;            // prioritized functions still waiting / running
+    u32 active_workers;         // workers currently decompiling
+    u64 text_bytes;             // compact C text kept across all open analyses
+    u64 out_bytes;              // full DecompOut kept across all open analyses
+    bool max_speed;             // currently running in max-speed mode (hot work or Ctrl+F)
+    bool full;                  // stopped at POOL_TEXT_MAX memory limit
+    bool preview;               // active analysis is a preview generation (background sweep deferred)
+};
+
+// One line of compact rendered C text (for find.cpp).
+struct DcPoolLine {
+    u32 off;                    // byte offset in text; line ends where the next starts
+    Rva lo;                     // first instruction of the statement, or RVA_NONE
+};
+
+struct DcPoolStore;
+
+// ---- frame lifecycle (UI thread) ----
+void decomp_pool_frame_begin(Session* active, Rva cursor);
+void decomp_pool_frame_end();
+
+// Hints collected during the frame (UI thread, cheap, deduplicated at frame_end).
+void decomp_pool_hint(const Session* s, u32 func, u8 prio);
+void decomp_pool_hint_rva(const Session* s, Rva rva, u8 prio);
+// Requests IL (Lifted / SSA / Final) for `func` (IL panel open); priority 0.
+void decomp_pool_request_il(const Session* s, u32 func);
+
+// Ctrl+F find bar state: while open, the pool runs all functions of `s` at max speed starting near `near_rva`.
+void decomp_pool_set_find(Session* s, bool open, Rva near_rva);
+
+// ---- reading results (UI thread, valid for the current frame) ----
+// Interactive DecompOut for function `func`, or null if not cached (or failed). Updates LRU timestamp.
+const DecompOut* decomp_pool_get_out(const Session* s, u32 func, u32* out_key = nullptr, bool* has_il = nullptr, u32* il_key = nullptr);
+// Same without touching LRU (for bulk sync in clisting_view).
+const DecompOut* decomp_pool_peek_out(const Session* s, u32 func, u32* out_key = nullptr);
+u8 decomp_pool_func_state(const Session* s, u32 func);
+u32 decomp_pool_out_gen(const Session* s);
+const u32* decomp_pool_out_events(const Session* s, u32* count);
+
+// ---- compact C text access for find.cpp (caller holds ui_db_lock / ui_db_lock_bg) ----
+DcPoolStore* decomp_pool_store(Session* s);
+DcPoolStore* decomp_pool_store_of(const Analysis* an);
+u32 decomp_pool_store_count(const DcPoolStore* st);
+const u32* decomp_pool_store_order(const DcPoolStore* st, u32* count);
+void decomp_pool_store_reset_order(DcPoolStore* st);
+// Checks up to `until` (timer_now() deadline) of functions whose user names/comments changed after a db edit.
+// Re-renders from cached DecompOut when present, else re-queues. Returns true while more remain.
+bool decomp_pool_store_sync(DcPoolStore* st, f64 until);
+bool decomp_pool_store_sync_pending(const DcPoolStore* st);
+bool decomp_pool_store_text(const DcPoolStore* st, u32 func, const DcPoolLine** lines, u32* line_count,
+                            const char** text, const u8** kinds);
+
+// ---- status / sync / lifecycle ----
+DcPoolStatus decomp_pool_status(const Session* s);
+bool decomp_pool_busy();                        // active session is still decompiling (for UI frame refresh)
+bool decomp_pool_c_busy(const Analysis* an);    // `an` still has unfinished functions or pending sync (for find_busy)
+void decomp_pool_wait_cv(u32 ms);               // wait on the pool's CV under ui_db_lock_bg (for find.cpp scan_thread)
+void decomp_pool_wake();                        // wake pool and scan waiters under ui_db_lock
+void decomp_pool_before_free(const Analysis* a);
+void decomp_pool_shutdown();
+const char* decomp_pool_state();                // dev script state string

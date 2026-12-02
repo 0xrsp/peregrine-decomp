@@ -1,6 +1,7 @@
 // Table panels: Functions, Strings, Imports, Exports, Segments, Xrefs. Each list has keyboard selection
 // (ListNav in the document), a filter box where it makes sense, and follows / moves the active listing's cursor.
 #include "analysis/dynimport.h"
+#include "app/decomp_pool.h"
 #include "app/listing.h"
 #include "app/theme.h"
 #include "app/ui.h"
@@ -309,6 +310,7 @@ static void draw_exports(Doc* d) {
                 if (e->forward) snprintf(addr, sizeof(addr), "forward");
                 else snprintf(addr, sizeof(addr), "%0*llX", addr_digits(s), (unsigned long long)ui_va(e->rva));
                 const u32 ev = list_row(l, row++, addr);
+                if (!e->forward && ImGui::IsItemVisible()) decomp_pool_hint_rva(s, e->rva, DCPRIO_CLICKABLE);
                 if (!e->forward && s->lix) row_preview(e->rva);
                 if ((ev & (RF_CLICK | RF_OPEN)) && !e->forward) ui_navigate(e->rva);
                 if (ev & RF_COPY) {
@@ -379,6 +381,7 @@ static void draw_functions(Doc* d) {
                 ImGui::TableNextColumn();
                 const char* fname = db_func_name(&s->db, a, f, name, sizeof(name));
                 const u32 ev = list_row(l, (u32)r, fname);
+                decomp_pool_hint(s, f, DCPRIO_CLICKABLE);
                 row_preview(fn.start);
                 if (ev & (RF_CLICK | RF_OPEN)) { ui_navigate(fn.start); d->synced_func = f; }
                 if (ev & RF_COPY) {
@@ -437,7 +440,10 @@ static void draw_strings(Doc* d) {
                 const u32 ev = list_row(l, (u32)r, addr);
                 u32 first;
                 const u32 refs = an_xrefs_to(a, sl.rva, &first);
-                if (refs) row_preview(a->xrefs[first].from);
+                if (refs) {
+                    decomp_pool_hint_rva(s, a->xrefs[first].from, DCPRIO_CLICKABLE);
+                    row_preview(a->xrefs[first].from);
+                }
                 if (ev & RF_SELECTED) ui_select(sl.rva);
                 if ((ev & RF_OPEN) && refs) ui_navigate(a->xrefs[first].from);
                 if (ev & RF_COPY) ui_copy_text(text);
@@ -503,6 +509,7 @@ static void draw_xrefs(Doc* d) {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 const u32 ev = list_row(l, (u32)r, dir);
+                decomp_pool_hint_rva(s, addr, DCPRIO_CLICKABLE);
                 row_preview(addr);
                 if (ev & (RF_CLICK | RF_OPEN)) ui_navigate(addr);
                 if (ev & RF_COPY) {
@@ -551,6 +558,7 @@ static void draw_bookmarks(Doc* d) {
                 ImGui::TableNextColumn();
                 snprintf(addr, sizeof(addr), "%0*llX", addr_digits(s), (unsigned long long)ui_va(b.rva));
                 const u32 ev = list_row(l, (u32)r, addr);
+                decomp_pool_hint_rva(s, b.rva, DCPRIO_CLICKABLE);
                 row_preview(b.rva);
                 if (ev & (RF_CLICK | RF_OPEN)) ui_navigate(b.rva);
                 const char* text = b.v0 ? db_str(&s->db, b.v0) : "";

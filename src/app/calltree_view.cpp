@@ -1,5 +1,6 @@
 // Call graph and caller / callee tree panels (calltree_view.h).
 #include "app/calltree_view.h"
+#include "app/decomp_pool.h"
 #include "app/ui.h"
 #include "app/graph_canvas.h"
 #include "app/hotkeys.h"
@@ -326,6 +327,7 @@ bool callgraph_view_draw(const char* title, bool* p_open, const Analysis* a, u32
         const GNode& g = l->nodes[i];
         l->mini_col[i] = i == 0 ? IM_COL32(255, 196, 90, 255) : IM_COL32(150, 155, 165, 255);
         if (!canvas_visible(&c, r.x, r.y, r.w, r.h)) continue;
+        decomp_pool_hint_rva(ui_ses(), g.rva, DCPRIO_CLICKABLE);
         const ImVec2 p0 = canvas_to_screen(&c, r.x, r.y), p1 = canvas_to_screen(&c, r.x + r.w, r.y + r.h);
         dl->AddRectFilled(p0, p1, g.fill, 3.0f);
         const bool hi = i == 0 || i == sel;
@@ -405,6 +407,7 @@ static void tree_children(const CallGraph* cg, const Analysis* a, u32 node, bool
         const bool open = ImGui::TreeNodeEx("##n", flags, "%s%s%s", ct_node_name(cg, a, child, name, sizeof(name)),
                                             recursive ? "  (recursive)" : "", (e->flags & CALL_DIRECT) ? "" : "  (tail)");
         if (import) ImGui::PopStyleColor();
+        if (!import && ImGui::IsItemVisible()) decomp_pool_hint(ui_ses(), child, DCPRIO_CLICKABLE);
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) nav->jump = cg_node_rva(cg, a, child);
         ImGui::SameLine();
         if (import) ImGui::TextDisabled("%s", a->prog->img.imports[child - cg->func_count].dll);

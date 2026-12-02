@@ -336,7 +336,14 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
 - **User edits** happen on the UI thread (or the MCP thread) under one small mutex on the user tables, then
   queue an incremental re-analysis of the affected functions (rename / comment need none).
 - GUI (as built): the UI thread owns the Database and holds the database lock (`ui_db_lock`) while it runs; the
-  decompiler worker takes it for each prototype lookup (§12, GUI database lock). MCP requests run on the UI thread.
+  shared background decompile pool (`app/decomp_pool.*`) runs up to 8 worker threads (`THREAD_PRIORITY_BELOW_NORMAL`,
+  each with its own `Decompiler` + `DecompTypeCache`) taking `ui_db_lock_bg()` for database lookups so the UI thread
+  is never starved. Workers run at max speed while prioritized functions (cursor, hover preview, visible listing,
+  functions within ±3 scroll screens, and clickable functions on screen across listings/decompiler/lists/graphs) are
+  pending or while Ctrl+F is open, and drop to a single duty-cycled worker (~25% of one core) in the background for the
+  rest of a final analysis. Results (compact C text for Ctrl+F up to 1 GiB, interactive `DecompOut` LRU up to 256 MiB)
+  are shared across the Decompiler panel, IL panel, C listing, hover previews and Ctrl+F. MCP requests run on the UI
+  thread.
 - Formatter / decoder: `ZydisDecoder` and `ZydisFormatter` are initialized once and only read afterwards,
   so they are shared by all threads.
 
@@ -683,7 +690,8 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   Strings, Segments, Xrefs (to / from current), Search results, Bookmarks.
 - **Navigation**: back / forward history, Go to (address, name, expression), bookmarks.
 - **Command palette** (Ctrl+Shift+P) generated from the command table.
-- **Status bar**: analysis phase + progress, cursor address / segment / function.
+- **Status bar**: analysis phase + progress, cursor address / segment / function, and a bottom-right decompiled
+  functions progress bar (always visible while background decompilation is still running).
 - Keymap: one table (`app/hotkeys.cpp`: command, chord, scope = anywhere / listing / lists, repeat, works while
   typing) dispatched every frame; menus, the F1 window and README.md list it. ImGui keyboard navigation is off
   (it fought the listing's own cursor); lists have their own keyboard selection. Done (2026-12-01): open / close /

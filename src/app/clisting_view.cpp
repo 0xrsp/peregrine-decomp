@@ -1,13 +1,13 @@
 // Listing C mode (Ctrl+F5 / the toolbar toggle): the disassembly listing with every function shown as C once it is
 // decompiled. The document is the listing cut into blocks: one per function (its header lines up to the next function
-// or its end) and the runs between functions (padding, data). A function block shows its disassembly until its C text
-// arrives from the Decompiler panel's worker (decomp_ui_request, asked for as blocks scroll into view), then a header
-// line and the C text; a failed decompile stays assembly. Positions are (block, line in it); when a block switches
-// between assembly and C, or the listing is recounted (edits), positions are remapped through their addresses. Texts
-// are kept for the CL_TEXTS most recently used functions per session (an evicted one shows assembly until it is
-// decompiled again). Lines map to addresses through DecompOut.lines (lo / hi) for C and LsLine.rva for assembly: the
-// listing cursor (Nav.cursor) follows the C cursor, and go to / back / forward / xrefs move the C cursor to the line
-// holding the address. Edits on assembly lines (rename, comment, patch, ...) are the disassembly's own commands.
+// or its end) and the runs between functions (padding, data). A function block shows its disassembly until its C
+// output arrives in the shared decompile pool (app/decomp_pool.h), then a header line and the C text; a failed
+// decompile stays assembly. Positions are (block, line in it); when a block switches between assembly and C, or the
+// listing is recounted (edits), positions are remapped through their addresses. Lines map to addresses through
+// DecompOut.lines (lo / hi) for C and LsLine.rva for assembly: the listing cursor (Nav.cursor) follows the C cursor,
+// and go to / back / forward / xrefs move the C cursor to the line holding the address. Edits on assembly lines
+// (rename, comment, patch, ...) are the disassembly's own commands.
+#include "app/decomp_pool.h"
 #include "app/listing.h"
 #include "app/theme.h"
 #include "app/ui.h"
@@ -23,28 +23,18 @@
 
 namespace {
 constexpr u32 CL_HEAD = 2;              // lines before a function's C text: a blank line, "// ---- name ----"
-constexpr u32 CL_TEXTS = 384;           // decompiled functions kept per session
 constexpr u32 CL_DOCS = 4;              // sessions with a C document
-
-enum ClState : u8 { CLS_NONE, CLS_DONE, CLS_FAILED };
+constexpr u32 NEAR_SCREENS = 3;         // scroll screens above and below to pre-decompile at max speed
 
 struct ClFunc {
-    u32 body;                           // C lines (state DONE)
-    u32 key;                            // decomp_ui_key the text was made with
+    u32 body;                           // C lines when shown_c != 0
     u32 block;                          // its block, NONE when it has no listing lines of its own
-    u8 state;                           // ClState
-    u16 text;                           // ClText index + 1, 0 = not held
+    u8 shown_c;                         // 1 when this function's block currently displays C
 };
 
 struct ClBlock {
     u32 first, count;                   // listing lines
     u32 func;                           // NONE: between functions (always assembly)
-};
-
-struct ClText {
-    u32 func;                           // NONE = free
-    u32 stamp;
-    DecompOut out;
 };
 
 struct CDoc {
@@ -59,9 +49,9 @@ struct CDoc {
     u32* start;                         // first document line of block i (block_count + 1 entries)
     u32 block_count;
     u32 gen;                            // changes whenever the blocks are re-cut (positions must be remapped)
+    u32 pool_gen;                       // decomp_pool_out_gen last synced
+    u32 pool_seq;                       // decomp_pool_out_events index last synced
     bool dirty;                         // `start` is out of date
-    ClText texts[CL_TEXTS];
-    u32 stamp;
 };
 
 struct ClView {                         // per listing instance: what its positions were last drawn against
@@ -78,12 +68,7 @@ struct ClView {                         // per listing instance: what its positi
 
 static CDoc s_docs[CL_DOCS];
 static u32 s_doc_stamp[CL_DOCS], s_doc_clock, s_gen;
-static u32 s_last_want;                 // dev: functions asked for in the last frame
-static u32 s_want[24];                  // what the C listing asked for, and in which frame
-static int s_want_frame = -10;
-static const Analysis* s_peek_an;       // the hover preview waits for this function (asked for first)
-static u32 s_peek_func;
-static int s_peek_frame = -10;
+static u32 s_last_want;                 // dev: un-decompiled visible/near functions hinted in the last frame
 
 namespace {
 struct GotoLine {                       // clisting_goto: waits until the function's C is shown
@@ -100,12 +85,16 @@ static ClView s_views[MAX_LISTINGS] = {};
 // ---- document ---------------------------------------------------------------------------------------------
 
 static void doc_free(CDoc* d) {
-    for (u32 i = 0; i < CL_TEXTS; ++i)
-        if (d->texts[i].func != NONE) decomp_out_free(&d->texts[i].out);
     free(d->funcs);
     free(d->blocks);
     free(d->start);
     memset(d, 0, sizeof(*d));
+}
+
+void clisting_before_free(const Analysis* a) {
+    for (u32 i = 0; i < CL_DOCS; ++i)
+        if (s_docs[i].an == a) doc_free(&s_docs[i]);
+    if (s_goto.an == a) s_goto.an = nullptr;
 }
 
 // Cuts the listing into blocks: per function from its header lines to the next function (or its end), and the runs
@@ -135,10 +124,37 @@ static bool cut_blocks(CDoc* d, ListingIndex* ix) {
 
 static bool is_c(const CDoc* d, u32 b) {
     const u32 f = d->blocks[b].func;
-    return f != NONE && d->funcs[f].state == CLS_DONE && d->funcs[f].text;
+    return f != NONE && d->funcs[f].shown_c != 0;
 }
 
 static u32 block_lines(const CDoc* d, u32 b) { return is_c(d, b) ? CL_HEAD + d->funcs[d->blocks[b].func].body : d->blocks[b].count; }
+
+static void sync_func(CDoc* d, u32 f) {
+    const DecompOut* o = decomp_pool_peek_out(d->ses, f);
+    ClFunc& cf = d->funcs[f];
+    const u8 shown = o != nullptr ? 1u : 0u;
+    const u32 body = o ? (o->lines.count ? o->lines.count : 1u) : 0u;
+    if (cf.shown_c != shown || cf.body != body) {
+        cf.shown_c = shown;
+        cf.body = body;
+        d->dirty = true;
+    }
+}
+
+static void sync_doc(CDoc* d) {
+    const u32 gen = decomp_pool_out_gen(d->ses);
+    u32 nev = 0;
+    const u32* ev = decomp_pool_out_events(d->ses, &nev);
+    if (d->pool_gen != gen || d->pool_seq > nev) {
+        for (u32 f = 0; f < d->count; ++f) sync_func(d, f);
+        d->pool_gen = gen;
+        d->pool_seq = nev;
+    } else if (d->pool_seq < nev) {
+        for (u32 i = d->pool_seq; i < nev; ++i)
+            if (ev[i] < d->count) sync_func(d, ev[i]);
+        d->pool_seq = nev;
+    }
+}
 
 // The session's document for its current analysis and listing.
 static CDoc* doc_for(Session* s) {
@@ -160,7 +176,6 @@ static CDoc* doc_for(Session* s) {
         const Analysis* a = s->an;
         d->funcs = (ClFunc*)calloc(a->func_count ? a->func_count : 1, sizeof(ClFunc));
         if (!d->funcs) { doc_free(d); return nullptr; }
-        for (u32 i = 0; i < CL_TEXTS; ++i) d->texts[i].func = NONE;
         d->ses = s;
         d->an = a;
         d->count = a->func_count;
@@ -174,6 +189,7 @@ static CDoc* doc_for(Session* s) {
         d->gen = ++s_gen;
         d->dirty = true;
     }
+    sync_doc(d);
     s_doc_stamp[d - s_docs] = ++s_doc_clock;
     if (d->dirty) {
         u32 line = 0;
@@ -211,40 +227,8 @@ static u32 block_of_listing_line(const CDoc* d, u32 line) {
     return lo;
 }
 
-static const ClText* text_of(const CDoc* d, u32 f) {
-    const u16 t = d->funcs[f].text;
-    return t ? &d->texts[t - 1] : nullptr;
-}
-
-// A finished decompile from the worker: kept in the least recently used slot.
-static void take_done(void* user, const Analysis* an, u32 func, u32 key, bool ok, DecompOut* out) {
-    (void)user;
-    CDoc* d = nullptr;
-    for (u32 i = 0; i < CL_DOCS && !d; ++i)
-        if (s_docs[i].an == an && s_docs[i].ses) d = &s_docs[i];
-    if (!d || func >= d->count) return;
-    ClFunc& cf = d->funcs[func];
-    cf.key = key;
-    d->dirty = true;
-    if (!ok) { cf.state = CLS_FAILED; return; }        // stays assembly
-    u32 slot = cf.text ? cf.text - 1u : NONE;
-    if (slot == NONE) {
-        slot = 0;
-        for (u32 i = 0; i < CL_TEXTS; ++i) {
-            if (d->texts[i].func == NONE) { slot = i; break; }
-            if (d->texts[i].stamp < d->texts[slot].stamp) slot = i;
-        }
-        if (d->texts[slot].func != NONE) d->funcs[d->texts[slot].func].text = 0;     // back to assembly
-    }
-    ClText& t = d->texts[slot];
-    if (t.func != NONE) decomp_out_free(&t.out);
-    t.out = *out;
-    memset(out, 0, sizeof(*out));       // ours now
-    t.func = func;
-    t.stamp = ++d->stamp;
-    cf.text = (u16)(slot + 1);
-    cf.state = CLS_DONE;
-    cf.body = t.out.lines.count ? t.out.lines.count : 1;
+static const DecompOut* out_of(const CDoc* d, u32 f) {
+    return d->funcs[f].shown_c ? decomp_pool_peek_out(d->ses, f) : nullptr;
 }
 
 // ---- positions ------------------------------------------------------------------------------------------------
@@ -258,17 +242,17 @@ static Rva line_rva(const CDoc* d, u32 b, u32 l) {
     }
     const Rva start = d->an->funcs[k.func].start;
     if (l < CL_HEAD) return start;
-    const ClText* t = text_of(d, k.func);
+    const DecompOut* o = out_of(d, k.func);
     const u32 i = l - CL_HEAD;
-    if (t && i < t->out.lines.count && t->out.lines.data[i].lo != RVA_NONE) return t->out.lines.data[i].lo;
+    if (o && i < o->lines.count && o->lines.data[i].lo != RVA_NONE) return o->lines.data[i].lo;
     return start;
 }
 
 // The C line holding `rva` (the narrowest statement range), NONE if there is none.
-static u32 stmt_line(const ClText* t, Rva rva) {
+static u32 stmt_line(const DecompOut* o, Rva rva) {
     u32 best = NONE, best_size = 0xFFFFFFFFu;
-    for (u32 i = 0; i < t->out.lines.count; ++i) {
-        const DecompLine& ln = t->out.lines.data[i];
+    for (u32 i = 0; i < o->lines.count; ++i) {
+        const DecompLine& ln = o->lines.data[i];
         if (ln.lo == RVA_NONE || rva < ln.lo || rva >= ln.hi || ln.hi - ln.lo >= best_size) continue;
         best = i;
         best_size = ln.hi - ln.lo;
@@ -279,9 +263,9 @@ static u32 stmt_line(const ClText* t, Rva rva) {
 // The line of C block b holding `rva`, else its signature line.
 static u32 line_in_c(const CDoc* d, u32 b, Rva rva) {
     const u32 f = d->blocks[b].func;
-    const ClText* t = text_of(d, f);
-    if (!t || rva == d->an->funcs[f].start) return CL_HEAD;
-    const u32 i = stmt_line(t, rva);
+    const DecompOut* o = out_of(d, f);
+    if (!o || rva == d->an->funcs[f].start) return CL_HEAD;
+    const u32 i = stmt_line(o, rva);
     return i != NONE ? CL_HEAD + i : CL_HEAD;
 }
 
@@ -386,9 +370,9 @@ static bool first_with_rva(const CDoc* d, u32 b, u32 l, Rva rva) {
 static const char* line_comment(const Session* s, const CDoc* d, u32 b, u32 l) {
     const Rva start = d->an->funcs[d->blocks[b].func].start;
     if (l == 1) return db_comment_at(&s->db, start, CMT_DECOMP);
-    const ClText* t = text_of(d, d->blocks[b].func);
-    if (!t || l < CL_HEAD || l - CL_HEAD >= t->out.lines.count) return nullptr;
-    const Rva lo = t->out.lines.data[l - CL_HEAD].lo;
+    const DecompOut* o = out_of(d, d->blocks[b].func);
+    if (!o || l < CL_HEAD || l - CL_HEAD >= o->lines.count) return nullptr;
+    const Rva lo = o->lines.data[l - CL_HEAD].lo;
     return lo != RVA_NONE && lo != start && first_with_rva(d, b, l, lo) ? db_comment_at(&s->db, lo, CMT_DECOMP) : nullptr;
 }
 
@@ -401,17 +385,17 @@ static const char* line_text(const Session* s, const CDoc* d, u32 b, u32 l, u32*
         if (const LsLineText* t = listing_format_line(d->ix, al)) buf_append(&s_line, t->text, t->len);
     } else if (l) {
         const u32 f = d->blocks[b].func;
-        const ClText* t = text_of(d, f);
+        const DecompOut* o = out_of(d, f);
         char name[256];
         if (l == 1) {
             buf_printf(&s_line, "// ---- %s  %llX ----", db_func_name(&s->db, d->an, f, name, sizeof(name)),
                        (unsigned long long)ui_va(d->an->funcs[f].start));
-        } else if (t && l - CL_HEAD < t->out.lines.count) {
-            const DecompLine& ln = t->out.lines.data[l - CL_HEAD];
-            for (u32 k = ln.first_tok; k < ln.first_tok + ln.tok_count && k < t->out.toks.count; ++k) {
-                const DcTok& tk = t->out.toks.data[k];
+        } else if (o && l - CL_HEAD < o->lines.count) {
+            const DecompLine& ln = o->lines.data[l - CL_HEAD];
+            for (u32 k = ln.first_tok; k < ln.first_tok + ln.tok_count && k < o->toks.count; ++k) {
+                const DcTok& tk = o->toks.data[k];
                 if (tk.kind == DTK_NEWLINE) break;
-                const char* text = decomp_ui_token_text(s, &t->out, tk);
+                const char* text = decomp_ui_token_text(s, o, tk);
                 buf_append(&s_line, text, (u32)strlen(text));
             }
         }
@@ -462,61 +446,42 @@ static void copy_selection(const Session* s, const CDoc* d, const TextSel* sel) 
 
 // ---- hover preview ------------------------------------------------------------------------------------------
 
-static bool is_current(const ClFunc& cf, u32 key) {
-    return cf.state != CLS_NONE && cf.key == key && (cf.state == CLS_FAILED || cf.text);
-}
-
 // The C of the function holding `rva` as a tooltip: from its signature, or around the statement at `rva`. A function
-// that isn't decompiled yet goes to the front of the worker's queue.
+// that isn't decompiled yet is hinted at immediate priority in the shared pool.
 bool clisting_preview(Rva rva) {
     Session* s = ui_ses();
-    const int frame = ImGui::GetFrameCount();
-    const bool listing_drawn = frame - s_want_frame <= 1;
-    if (!listing_drawn) decomp_ui_take(take_done, nullptr);     // no C listing on screen does it
-    CDoc* d = doc_for(s);
-    if (!d) return false;
-    const u32 f = an_func_containing(d->an, rva);
-    if (f == NONE || f >= d->count) return false;
-    const ClFunc& cf = d->funcs[f];
-    if (!is_current(cf, decomp_ui_key(s))) {
-        s_peek_an = d->an;
-        s_peek_func = f;
-        s_peek_frame = frame;
-        u32 want[ARRAY_COUNT(s_want) + 1] = { f };
-        u32 n = 1;
-        for (u32 i = 0; listing_drawn && i < s_last_want; ++i)
-            if (s_want[i] != f) want[n++] = s_want[i];
-        decomp_ui_request(s, want, n);
-    }
-    if (cf.state == CLS_FAILED) return false;
-    ClText* t = cf.text ? &d->texts[cf.text - 1] : nullptr;
-    const Rva start = d->an->funcs[f].start;
+    if (!s || !s->an) return false;
+    const u32 f = an_func_containing(s->an, rva);
+    if (f == NONE || f >= s->an->func_count) return false;
+    decomp_pool_hint(s, f, DCPRIO_IMMEDIATE);
+    const DecompOut* o = decomp_pool_get_out(s, f);
+    if (!o && decomp_pool_func_state(s, f) == DPS_FAILED) return false;
+    const Rva start = s->an->funcs[f].start;
     char name[256];
-    const char* nm = db_func_name(&s->db, d->an, f, name, sizeof(name));
-    snprintf(g_ui.hover, sizeof(g_ui.hover), "%.100s @ %llX (C%s)", nm, (unsigned long long)ui_va(rva), t ? "" : " pending");
+    const char* nm = db_func_name(&s->db, s->an, f, name, sizeof(name));
+    snprintf(g_ui.hover, sizeof(g_ui.hover), "%.100s @ %llX (C%s)", nm, (unsigned long long)ui_va(rva), o ? "" : " pending");
     ImGui::BeginTooltip();
     ImGui::PushFont(ui_mono(), 0.0f);
-    if (!t) {
+    if (!o) {
         ImGui::TextDisabled("%s: decompiling...", nm);
         ImGui::PopFont();
         ImGui::EndTooltip();
         return true;
     }
-    t->stamp = ++d->stamp;
     constexpr u32 PREVIEW_LINES = 20, PREVIEW_COLS = 110, LEAD = 4;
-    const u32 total = t->out.lines.count;
-    const u32 at = rva != start ? stmt_line(t, rva) : NONE;
+    const u32 total = o->lines.count;
+    const u32 at = rva != start ? stmt_line(o, rva) : NONE;
     const u32 first = at != NONE && at > LEAD ? at - LEAD : 0;
     const u32 rows = total - first < PREVIEW_LINES ? total - first : PREVIEW_LINES;
     const bool more = first + rows < total;
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     u32 cols = 20;
     auto each_tok = [&](u32 line, auto fn) {
-        const DecompLine& ln = t->out.lines.data[line];
-        for (u32 i = ln.first_tok; i < ln.first_tok + ln.tok_count && i < t->out.toks.count; ++i) {
-            const DcTok& tk = t->out.toks.data[i];
+        const DecompLine& ln = o->lines.data[line];
+        for (u32 i = ln.first_tok; i < ln.first_tok + ln.tok_count && i < o->toks.count; ++i) {
+            const DcTok& tk = o->toks.data[i];
             if (tk.kind == DTK_NEWLINE) break;
-            fn(tk, decomp_ui_token_text(s, &t->out, tk));
+            fn(tk, decomp_ui_token_text(s, o, tk));
         }
     };
     for (u32 r = 0; r < rows; ++r) {
@@ -558,7 +523,7 @@ static void apply_goto(const Session* s, Nav* nv, const CDoc* d, u32 visible) {
     if (!s_goto.an) return;
     if (s_goto.an != d->an || s_goto.func >= d->count || nv->cursor != s_goto.rva) { s_goto.an = nullptr; return; }    // moved on
     const u32 b = d->funcs[s_goto.func].block;
-    if (b == NONE || d->funcs[s_goto.func].state == CLS_FAILED) { s_goto.an = nullptr; return; }
+    if (b == NONE || decomp_pool_func_state(s, s_goto.func) == DPS_FAILED) { s_goto.an = nullptr; return; }
     if (!is_c(d, b)) return;                            // still being decompiled
     // The same text nearest to where it was found (that decompile may have had other lines above it).
     const u32 n = block_lines(d, b), want = CL_HEAD + s_goto.line;
@@ -585,9 +550,6 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     CDoc* d = doc_for(s);
     if (!d) { ui_waiting_text(); return; }
     ClView* v = &s_views[inst < MAX_LISTINGS ? inst : 0];
-    decomp_ui_take(take_done, nullptr);
-    if (d->dirty) d = doc_for(s);           // line counts changed: new starts (positions are per block)
-    if (!d) { ui_waiting_text(); return; }
     ListingIndex* ix = d->ix;
 
     ImGui::SameLine();                      // on the toolbar row: the decompiler's output options
@@ -677,9 +639,9 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         sel_mouse(&nv->sel, clicked && !rclicked, held, at, { nv->c_block, nv->c_line, 0 });
         if (rclicked && !sel_has_line(&nv->sel, at.block, at.line)) nv->sel = {};
     }
-    u32 want[ARRAY_COUNT(s_want)];
     u32 nwant = 0;
     u32 b = nv->c_top_block, l = nv->c_top_line;
+    const u32 top_b = b;
     u32 hit_b = NONE, hit_l = 0;
     i32 hit_tok = -1;
     Rva hit_ref = RVA_NONE;
@@ -694,13 +656,13 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         if (lo < view_lo) view_lo = lo;
         if (hi > view_hi) view_hi = hi;
     };
-    auto want_func = [&](u32 fn) {      // every frame: the worker's queue is what is on screen and still missing
-        if (is_current(d->funcs[fn], key) || nwant == ARRAY_COUNT(want)) return;
-        for (u32 i = 0; i < nwant; ++i)
-            if (want[i] == fn) return;
-        want[nwant++] = fn;
+    auto hint_func = [&](u32 fn, u8 prio) {
+        decomp_pool_hint(s, fn, prio);
+        u32 okey = 0;
+        const DecompOut* o = decomp_pool_peek_out(s, fn, &okey);
+        if ((!o || okey != key) && decomp_pool_func_state(s, fn) != DPS_FAILED) ++nwant;
     };
-    if (s_peek_an == d->an && s_peek_func < d->count && ImGui::GetFrameCount() - s_peek_frame <= 1) want_func(s_peek_func);
+    u32 last_vis_fn = NONE;
     for (u32 r = 0; r < rows && b < d->block_count; ++r) {
         const f32 y = p0.y + r * lh;
         const bool at_cursor = b == nv->c_block && l == nv->c_line;
@@ -718,7 +680,10 @@ void clisting_view_draw(Nav* nv, u32 inst) {
             sel_draw_line(dl, &nv->sel, b, l, len, text_x(d, b, x, cw), y, cw, lh);
         }
         const ClBlock& blk = d->blocks[b];
-        if (blk.func != NONE) want_func(blk.func);
+        if (blk.func != NONE && blk.func != last_vis_fn) {
+            hint_func(blk.func, DCPRIO_VISIBLE);
+            last_vis_fn = blk.func;
+        }
         if (!is_c(d, b)) {
             // Assembly: the disassembly's own line (its address column lines up with the C gutter).
             const u32 al = blk.first + l;
@@ -728,11 +693,13 @@ void clisting_view_draw(Nav* nv, u32 inst) {
                 if (const LsLineText* mt = listing_format_line(ix, al))
                     find_ui_mark(dl, inst, mt->text, mt->len, x, y, cw, lh, find_ui_is_current(inst, NONE, al, ln->rva, ln->kind));
             const LsLineText* t = ln ? listing_draw_asm_line(ix, al, x, y, p0.x + text_w, &asm_hl, at_cursor ? nv->c_tok : -1) : nullptr;
-            if (t && row_hovered) {
+            if (t) {
                 const f32 col = (mouse.x - x) / cw;
                 for (u32 k = 0; k < t->tok_count; ++k) {
                     const LsTok& tk = t->toks[k];
-                    if (col < tk.start || col >= tk.start + tk.len || !listing_tok_selectable(&tk)) continue;
+                    if (tk.ref != RVA_NONE && !(ln->kind == LK_LABEL && tk.ref == ln->rva))
+                        decomp_pool_hint_rva(s, tk.ref, DCPRIO_CLICKABLE);
+                    if (!row_hovered || col < tk.start || col >= tk.start + tk.len || !listing_tok_selectable(&tk)) continue;
                     hit_tok = (i32)k;
                     hit_ref = ln->kind == LK_LABEL && tk.ref == ln->rva ? RVA_NONE : tk.ref;   // a label previews itself: skip
                     snprintf(hit_text, sizeof(hit_text), "%.*s", (int)tk.len, t->text + tk.start);
@@ -741,63 +708,83 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         } else {
             const u32 fn = blk.func;
             const Rva fstart = d->an->funcs[fn].start;
-            ClText* t = &d->texts[d->funcs[fn].text - 1];
-            t->stamp = ++d->stamp;              // recently used
-            // Address gutter, like the disassembly: the statement's first instruction (the function start on its header).
-            Rva ar = RVA_NONE;
-            if (l == 1) ar = fstart;
-            else if (l >= CL_HEAD && l - CL_HEAD < t->out.lines.count) ar = t->out.lines.data[l - CL_HEAD].lo;
-            if (ar != RVA_NONE) {
-                snprintf(buf, sizeof(buf), "%0*llX", (int)addr_digits, (unsigned long long)ui_va(ar));
-                dl->AddText(ImVec2(x, y + 1), g_syn.dim, buf);
-            }
-            x += (addr_digits + 2) * cw;
-            if (l < CL_HEAD) widen(fstart, fstart + 1);
-            else if (ar != RVA_NONE) widen(ar, t->out.lines.data[l - CL_HEAD].hi);
-            if (l == 1) {
-                u32 len;
-                dl->AddText(ImVec2(x, y + 1), g_syn.comment, line_text(s, d, b, 1, &len));
-            } else if (l >= CL_HEAD && l - CL_HEAD < t->out.lines.count) {
-                const DecompLine& ln = t->out.lines.data[l - CL_HEAD];
-                if (find_ui_marks(inst)) {
+            const DecompOut* o = decomp_pool_get_out(s, fn);
+            if (o) {
+                // Address gutter, like the disassembly: the statement's first instruction (the function start on its header).
+                Rva ar = RVA_NONE;
+                if (l == 1) ar = fstart;
+                else if (l >= CL_HEAD && l - CL_HEAD < o->lines.count) ar = o->lines.data[l - CL_HEAD].lo;
+                if (ar != RVA_NONE) {
+                    snprintf(buf, sizeof(buf), "%0*llX", (int)addr_digits, (unsigned long long)ui_va(ar));
+                    dl->AddText(ImVec2(x, y + 1), g_syn.dim, buf);
+                }
+                x += (addr_digits + 2) * cw;
+                if (l < CL_HEAD) widen(fstart, fstart + 1);
+                else if (ar != RVA_NONE) widen(ar, o->lines.data[l - CL_HEAD].hi);
+                if (l == 1) {
                     u32 len;
-                    const char* lt = line_text(s, d, b, l, &len);
-                    find_ui_mark(dl, inst, lt, len, x, y, cw, lh, at_cursor && find_ui_is_current(inst, fn, l - CL_HEAD, ar, 0));
-                }
-                i32 k = 0;
-                for (u32 i = ln.first_tok; i < ln.first_tok + ln.tok_count && i < t->out.toks.count; ++i, ++k) {
-                    const DcTok& tk = t->out.toks.data[i];
-                    if (tk.kind == DTK_NEWLINE) break;
-                    const char* text = decomp_ui_token_text(s, &t->out, tk);
-                    const f32 tw = (f32)strlen(text) * cw;
-                    const bool sel = tk.kind != DTK_SPACE && tk.kind != DTK_PUNCT;
-                    if (row_hovered && sel && mouse.x >= x && mouse.x < x + tw) {
-                        hit_tok = k;
-                        if (decomp_ui_token_names_address(tk)) hit_ref = tk.ref;
-                        snprintf(hit_text, sizeof(hit_text), "%s", text);
+                    dl->AddText(ImVec2(x, y + 1), g_syn.comment, line_text(s, d, b, 1, &len));
+                } else if (l >= CL_HEAD && l - CL_HEAD < o->lines.count) {
+                    const DecompLine& ln = o->lines.data[l - CL_HEAD];
+                    if (find_ui_marks(inst)) {
+                        u32 len;
+                        const char* lt = line_text(s, d, b, l, &len);
+                        find_ui_mark(dl, inst, lt, len, x, y, cw, lh, at_cursor && find_ui_is_current(inst, fn, l - CL_HEAD, ar, 0));
                     }
-                    if (at_cursor && k == nv->c_tok) dl->AddRectFilled(ImVec2(x - 1, y), ImVec2(x + tw + 1, y + lh), g_syn.token_bg, 2.0f);
-                    else if (sel && v->hl[0] && !strcmp(text, v->hl))
-                        dl->AddRectFilled(ImVec2(x - 1, y), ImVec2(x + tw + 1, y + lh), g_syn.highlight_bg, 2.0f);
-                    dl->AddText(ImVec2(x, y + 1), decomp_ui_token_color(tk.kind), text);
-                    x += tw;
-                }
-                if (const char* c = line_comment(s, d, b, l)) {
-                    snprintf(buf, sizeof(buf), "  // %s", c);
-                    dl->AddText(ImVec2(x, y + 1), g_syn.comment, buf);
+                    i32 k = 0;
+                    for (u32 i = ln.first_tok; i < ln.first_tok + ln.tok_count && i < o->toks.count; ++i, ++k) {
+                        const DcTok& tk = o->toks.data[i];
+                        if (tk.kind == DTK_NEWLINE) break;
+                        if (decomp_ui_token_names_address(tk)) decomp_pool_hint_rva(s, tk.ref, DCPRIO_CLICKABLE);
+                        const char* text = decomp_ui_token_text(s, o, tk);
+                        const f32 tw = (f32)strlen(text) * cw;
+                        const bool sel = tk.kind != DTK_SPACE && tk.kind != DTK_PUNCT;
+                        if (row_hovered && sel && mouse.x >= x && mouse.x < x + tw) {
+                            hit_tok = k;
+                            if (decomp_ui_token_names_address(tk)) hit_ref = tk.ref;
+                            snprintf(hit_text, sizeof(hit_text), "%s", text);
+                        }
+                        if (at_cursor && k == nv->c_tok) dl->AddRectFilled(ImVec2(x - 1, y), ImVec2(x + tw + 1, y + lh), g_syn.token_bg, 2.0f);
+                        else if (sel && v->hl[0] && !strcmp(text, v->hl))
+                            dl->AddRectFilled(ImVec2(x - 1, y), ImVec2(x + tw + 1, y + lh), g_syn.highlight_bg, 2.0f);
+                        dl->AddText(ImVec2(x, y + 1), decomp_ui_token_color(tk.kind), text);
+                        x += tw;
+                    }
+                    if (const char* c = line_comment(s, d, b, l)) {
+                        snprintf(buf, sizeof(buf), "  // %s", c);
+                        dl->AddText(ImVec2(x, y + 1), g_syn.comment, buf);
+                    }
                 }
             }
         }
         if (++l >= block_lines(d, b)) { ++b; l = 0; }
     }
-    // Also the next function after the screen, so scrolling down finds it ready.
-    for (u32 k = b; k < d->block_count && k < b + 2; ++k)
-        if (d->blocks[k].func != NONE) { want_func(d->blocks[k].func); break; }
+    // Pre-decompile functions within +/- NEAR_SCREENS scroll screens (alternating down and up from the viewport).
+    const u32 margin = visible * NEAR_SCREENS;
+    u32 dn = b, up = top_b, dn_lines = 0, up_lines = 0, dn_funcs = 0, up_funcs = 0, near_total = 0;
+    while (near_total < 128 && ((dn < d->block_count && (dn_lines < margin || dn_funcs < 2)) ||
+                                (up > 0 && (up_lines < margin || up_funcs < 2)))) {
+        if (dn < d->block_count && (dn_lines < margin || dn_funcs < 2)) {
+            if (d->blocks[dn].func != NONE) {
+                hint_func(d->blocks[dn].func, DCPRIO_NEAR);
+                ++dn_funcs;
+                ++near_total;
+            }
+            dn_lines += block_lines(d, dn);
+            ++dn;
+        }
+        if (up > 0 && (up_lines < margin || up_funcs < 2) && near_total < 128) {
+            --up;
+            if (d->blocks[up].func != NONE) {
+                hint_func(d->blocks[up].func, DCPRIO_NEAR);
+                ++up_funcs;
+                ++near_total;
+            }
+            up_lines += block_lines(d, up);
+        }
+    }
     dl->PopClipRect();
-    decomp_ui_request(s, want, nwant);
     s_last_want = nwant;
-    memcpy(s_want, want, nwant * sizeof(u32));
-    s_want_frame = ImGui::GetFrameCount();
 
     if (clicked && !extend && hit_b != NONE) {
         nv->c_block = hit_b;
@@ -862,13 +849,14 @@ void clisting_view_draw(Nav* nv, u32 inst) {
 // The C token under the C cursor, or null (also on assembly lines).
 static const DcTok* cursor_token(const CDoc* d, const Nav* nv, const DecompOut** out) {
     if (!is_c(d, nv->c_block) || nv->c_line < CL_HEAD || nv->c_tok < 0) return nullptr;
-    const ClText* t = text_of(d, d->blocks[nv->c_block].func);
+    const DecompOut* o = out_of(d, d->blocks[nv->c_block].func);
+    if (!o) return nullptr;
     const u32 i = nv->c_line - CL_HEAD;
-    if (i >= t->out.lines.count) return nullptr;
-    const DecompLine& ln = t->out.lines.data[i];
+    if (i >= o->lines.count) return nullptr;
+    const DecompLine& ln = o->lines.data[i];
     if ((u32)nv->c_tok >= ln.tok_count) return nullptr;
-    *out = &t->out;
-    return &t->out.toks.data[ln.first_tok + nv->c_tok];
+    *out = o;
+    return &o->toks.data[ln.first_tok + nv->c_tok];
 }
 
 static const char* var_key_of(const DecompOut* o, u32 var) {
@@ -936,14 +924,14 @@ bool clisting_command(Nav* nv, u8 cmd) {
                 }
                 return true;
             }
-            const ClText* t = text_of(d, d->blocks[nv->c_block].func);
-            if (!t || nv->c_line < CL_HEAD || nv->c_line - CL_HEAD >= t->out.lines.count) return true;
-            const DecompLine& ln = t->out.lines.data[nv->c_line - CL_HEAD];
+            const DecompOut* o = out_of(d, d->blocks[nv->c_block].func);
+            if (!o || nv->c_line < CL_HEAD || nv->c_line - CL_HEAD >= o->lines.count) return true;
+            const DecompLine& ln = o->lines.data[nv->c_line - CL_HEAD];
             for (i32 k = nv->c_tok + dir; k >= 0 && k < (i32)ln.tok_count; k += dir) {
-                const DcTok& tk = t->out.toks.data[ln.first_tok + k];
+                const DcTok& tk = o->toks.data[ln.first_tok + k];
                 if (tk.kind == DTK_SPACE || tk.kind == DTK_PUNCT || tk.kind == DTK_NEWLINE) continue;
                 nv->c_tok = k;
-                snprintf(v->hl, sizeof(v->hl), "%s", decomp_ui_token_text(s, &t->out, tk));
+                snprintf(v->hl, sizeof(v->hl), "%s", decomp_ui_token_text(s, o, tk));
                 break;
             }
             return true;
@@ -1019,9 +1007,9 @@ const char* clisting_state(const Nav* nv) {
         if (s_docs[i].ses == s && s_docs[i].an == (s ? s->an : nullptr) && s_docs[i].block_count) d = &s_docs[i];
     if (!d) return "cmode=1 doc=-";
     if (nv->c_block >= d->block_count) return "cmode=1 block=-";
-    u32 held = 0, failed = 0;
-    for (u32 i = 0; i < CL_TEXTS; ++i) held += d->texts[i].func != NONE;
-    for (u32 f = 0; f < d->count; ++f) failed += d->funcs[f].state == CLS_FAILED;
+    u32 held = 0;
+    for (u32 f = 0; f < d->count; ++f) held += d->funcs[f].shown_c != 0;
+    const u32 failed = decomp_pool_status(s).failed;
     u32 len;
     const char* text = line_text(s, d, nv->c_block, nv->c_line, &len);
     snprintf(buf, sizeof(buf), "cmode=1 block=%u line=%u asm=%d tok=%d hl=\"%s\" blocks=%u lines=%u held=%u failed=%u want=%u text=\"%s\"",

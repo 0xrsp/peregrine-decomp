@@ -1,6 +1,7 @@
 // GUI entry: Win32 window + D3D11 swapchain + Dear ImGui (docking) loop, idle when there is no input.
 // Shell modeled on ez-pc-bench src/app/main_gui.cpp (theme, title bar colors, DPI, frame pacing); the window
 // contents are in views.cpp, the open files and their analysis workers in session.cpp, settings in settings.cpp.
+#include "app/decomp_pool.h"
 #include "app/find.h"
 #include "app/session.h"
 #include "app/settings.h"
@@ -437,7 +438,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         // While an analysis runs, redraw ~10 times a second for the progress (the worker also posts WM_NULL when
         // it finishes). A dev key script runs at full frame rate.
         const bool scripting = views_script_running();
-        const bool busy = views_busy() || diff_ui_busy() || find_busy();
+        const bool busy = views_busy() || diff_ui_busy() || find_busy() || decomp_pool_busy();
         if (!scripting && (occluded || (timer_now() - last_input > 1.0 && !busy))) {
             ui_db_unlock();
             MsgWaitForMultipleObjectsEx(0, nullptr, occluded ? 100 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);

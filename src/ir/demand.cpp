@@ -109,12 +109,15 @@ bool pir_demand_narrow(PirFunc* f) {
         if (!d) continue;
         const u64 m = shl_bytes(bytes(vsz(f, b)), off);
         if (!(d & m)) {
+            pir_opt_note(f, i);
             op->kind = P_COPY;
             op->nsrc = 1;
             op->src[1] = NONE;
             op->aux2 = 0;
             changed = true;
+            pir_opt_touch(f, i);
         } else if (!(d & bytes(sz) & ~m) && (!off || sz <= 8)) {
+            pir_opt_note(f, i);
             if (off) {
                 // only the inserted bytes are read: (zext b) << off * 8
                 const u32 z = pir_new_op_before(f, i, P_ZEXT, (u8)sz, &b, 1);
@@ -147,6 +150,7 @@ bool pir_demand_narrow(PirFunc* f) {
             }
             op->aux2 = 0;
             changed = true;
+            pir_opt_touch(f, i);
         }
     }
     // everything but the phis reads the kept constants as constants
@@ -154,8 +158,13 @@ bool pir_demand_narrow(PirFunc* f) {
         PirOp* op = &f->ops.data[i];
         if (op->kind == P_PHI || (op->flags & OPF_DEAD)) continue;
         u32* s = pir_srcs_mut(f, op);
+        bool hit = false;
+        for (u32 k = 0; k < op->nsrc && !hit; ++k) hit = s[k] < nv && keep[s[k]] != NONE;
+        if (!hit) continue;
+        pir_opt_note(f, i);
         for (u32 k = 0; k < op->nsrc; ++k)
             if (s[k] < nv && keep[s[k]] != NONE) s[k] = keep[s[k]];
+        pir_opt_touch(f, i);
     }
     free(keep);
     free(dem);

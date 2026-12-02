@@ -1664,6 +1664,10 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
             tokf(O, DTK_STRING, rva, "%s\"%s\"", wide && !(O->f->vm && O->f->vm->managed) ? "L" : "", buf);
             return;
         }
+        // an empty literal of the module's pool (string analysis keeps no empty strings): ""
+        const VmModule* vm = O->f->vm ? O->f->prog->img.vm : nullptr;
+        const u32 si = vm ? vm_string_at(vm, rva) : VM_NONE;
+        if (si != VM_NONE && si < vm->string_count && !vm->strings[si].len) { tok(O, DTK_STRING, "\"\"", rva); return; }
         char buf[128];
         u8 kind;
         Rva r;

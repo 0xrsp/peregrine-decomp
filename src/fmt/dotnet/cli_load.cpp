@@ -711,7 +711,7 @@ bool clr_load(VmLoadCtx* c) {
             u32 len;
             if (!cli_uncompress(&q, p + n, &len) || len > (u64)(p + n - q)) { vm_warn(c, ".NET: #US heap malformed at 0x%X", off); break; }
             const u32 hlen = (u32)(q - (p + off));
-            if (len >= 2) vm_add_string(mod, VmString{ m->us_rva + off + hlen, len / 2, VSE_UTF16 });
+            if (len >= 1) vm_add_string(mod, VmString{ m->us_rva + off + hlen, len / 2, VSE_UTF16 });    // "" too (ldstr "")
             off += hlen + len;
         }
     }

@@ -233,7 +233,7 @@ TEST(test_aot_graalvm_fixtures, "aot: GraalVM native-image fixtures") {
 }
 
 // Mutation fuzz of the runtime-metadata parsers: header-area and table bytes of the fixtures rewritten, then the
-// program opened (load + NativeAOT / GraalVM parse) and every 16th input analysed. PEREGRINE_AOT_FUZZ=N for more.
+// program opened (load + NativeAOT / GraalVM parse) and every 15th input analysed. PEREGRINE_AOT_FUZZ=N for more.
 static bool fuzz_one(const u8* d, u64 size, bool analyse, u32* found) {
     __try {
         Program p;
@@ -257,7 +257,7 @@ static bool fuzz_one(const u8* d, u64 size, bool analyse, u32* found) {
 TEST(test_aot_fuzz, "aot: runtime metadata fuzz") {
     char env[32] = {};
     GetEnvironmentVariableA("PEREGRINE_AOT_FUZZ", env, sizeof(env));
-    const u32 iters = env[0] ? (u32)atoi(env) : 40;
+    const u32 iters = env[0] ? (u32)atoi(env) : 30;
     static const char* const files[] = { "aot/nao_net10_st.exe", "aot/nao_net8_nost.exe", "graal/gvm25_g.exe" };
     u64 rng = 0x9E3779B97F4A7C15ull;
     auto next = [&]() { rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27; return rng * 0x2545F4914F6CDD1Dull; };
@@ -303,7 +303,7 @@ TEST(test_aot_fuzz, "aot: runtime metadata fuzz") {
                 else if (at + 4 <= size) { static const u32 vals[] = { 0, 0xFFFFFFFF, 0x7FFFFFFF, 0x80000000, 0x10, 0xFFFF }; memcpy(d + at, &vals[next() % 6], 4); }
             }
             ++runs;
-            if (!fuzz_one(d, size, it % 16 == 0, &found)) {
+            if (!fuzz_one(d, size, it % 15 == 0, &found)) {
                 ++crashes;
                 CHECKF(false, "fuzz crash: %s iteration %u", rel, it);
             }

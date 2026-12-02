@@ -135,8 +135,13 @@ TEST(test_vl_wasm_basic, "wasm decompile: wasm_basic.c (-O2 / -O0 / -g) content"
     if (vl_load(&l, fixture_path("wasm_basic_o0.wasm", path, sizeof(path)), "o0.wasm")) {
         DcRun r = {};
         CHECK(decomp_init(&r.d, &l.a, nullptr));
-        // -O0: the shadow stack through the __stack_pointer global
-        if (dc(&l.a, vl_func(&l.a, "fib"), &r)) CHECKF(has(r, "__stack_pointer = ") && has(r, "fib("), "fib -O0: %s", r.text.data);
+        // -O0: the shadow stack (__stack_pointer frame) becomes frame offsets, its slots plain variables
+        if (dc(&l.a, vl_func(&l.a, "fib"), &r))
+            CHECKF(has(r, "fib(a1 - 2)") && !has(r, "__stack_pointer") && !has(r, "*("), "fib -O0: %s", r.text.data);
+        if (dc(&l.a, vl_func(&l.a, "sum_matrix"), &r))
+            CHECKF(has(r, "for (int ") && has(r, "& 255") && !has(r, "__stack_pointer"), "sum_matrix -O0: %s", r.text.data);
+        if (dc(&l.a, vl_func(&l.a, "checksum"), &r))
+            CHECKF(has(r, "(unsigned int)*(unsigned __int8 *)(a1 + ") && has(r, "0x1000193"), "checksum -O0: %s", r.text.data);
         decomp_out_free(&r.out);
         vec_free(&r.text);
         decomp_free(&r.d);

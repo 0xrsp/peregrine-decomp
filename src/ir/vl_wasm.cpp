@@ -73,6 +73,11 @@ struct WL {
     u32 nlocals;                    // params + declared
     u32 nparams;
     bool unreach;
+    // shadow stack (clang / LLVM's `__stack_pointer` global): its value as a frame offset while it is known
+    u32 sp_global;              // global index of __stack_pointer, VM_NONE
+    u32 sp_val;                 // current value: a VF_STACK constant (offset from the value at entry), NONE = unknown
+    u32* lstack;                // per local: the VF_STACK constant it holds (set once at function level), NONE
+    u8* lsets;                  // per local: local.set / tee count in the function (saturating)
     bool ok;
     u8 ptr;                         // address size (8: memory64)
     u32 handlers_skipped;
@@ -190,6 +195,7 @@ u32 mem_addr(WL* L, u32 base, u64 offset, bool off_is_addr) {
         const u64 c = (f->vals.data[base].c + offset) & pir_mask(L->ptr);
         return vb_const_flag(&L->b, c, L->ptr, mapped ? VF_MEM : 0);
     }
+    if (pir_is_stack_const(f, base)) return pir_stack_const(f, (i64)f->vals.data[base].c + (i64)offset, L->ptr);   // frame slot
     if (!offset) return base;
     const u32 o = vb_const_flag(&L->b, offset, L->ptr, mapped && off_is_addr ? VF_MEM : 0);
     return vb_tmp(&L->b, P_ADD, L->ptr, 2, base, o);
@@ -215,6 +221,20 @@ void store(WL* L, const WasmOp& op, u8 size, u8 vt, bool off_is_addr) {
 void global_access(WL* L, u32 index, bool set) {
     const WasmInfo* w = L->w;
     if (index >= w->global_count) { fail(L, "bad global%s", "", L->b.at); return; }
+    if (index == L->sp_global && L->sp_val != NONE) {
+        // the shadow stack pointer as frame offsets: reads give the current offset, writes of a known offset move it
+        // (no store: like a native prologue / epilogue), anything else makes it unknown again
+        if (!set) {
+            push(L, pir_stack_const(L->f, (i64)L->f->vals.data[L->sp_val].c, L->ptr), L->ptr == 8 ? WT_I64 : WT_I32);
+            return;
+        }
+        const Ent e = peek(L, 0);
+        if (e.v != NONE && pir_is_stack_const(L->f, e.v)) {
+            L->sp_val = pop(L, e.t);
+            return;
+        }
+        L->sp_val = NONE;
+    }
     const WasmGlobal& g = w->globals[index];
     const u8 t = wty(g.type);
     Rva slot = g.slot;
@@ -303,6 +323,22 @@ void call_indirect(WL* L, u32 type, u32 table, bool tail) {
 
 void bin(WL* L, u8 t, u16 kind) {
     const u32 b = pop(L, t), a = pop(L, t);
+    PirFunc* f = L->f;
+    // `cmp & 1` (clang -O0 materializes booleans): the comparison itself
+    if (kind == P_AND && pir_is_int(f, b) && f->vals.data[b].c == 1)
+        if (const PirOp* d = pir_def(f, a))
+            if (d->kind == P_ZEXT)
+                if (const PirOp* c = pir_def(f, d->src[0]))
+                    if (pir_is_compare(c->kind)) {
+                        push(L, a, t);
+                        return;
+                    }
+    // frame address arithmetic (shadow stack): stack offset +/- constant stays a stack offset
+    if ((kind == P_ADD || kind == P_SUB) && pir_is_int(f, b) && pir_is_stack_const(f, a)) {
+        const i64 k = pir_sext(f->vals.data[b].c, wty_size(t));
+        push(L, pir_stack_const(f, (i64)f->vals.data[a].c + (kind == P_ADD ? k : -k), wty_size(t)), t);
+        return;
+    }
     push(L, vb_tmp(&L->b, kind, wty_size(t), 2, a, b), t);
 }
 
@@ -885,9 +921,16 @@ void lift_insn(WL* L, Rva rva, u32 avail, u8 flow, bool block_start) {
             if (op.a >= L->nlocals) { fail(L, "bad local%s", "", rva); return; }
             const u32 loc = L->local_loc[op.a];
             const u8 t = L->local_ty[op.a];
-            if (op.op == 0x20) { push(L, vb_read(&L->b, loc), t); return; }
+            if (op.op == 0x20) {
+                if (L->lstack[op.a] != NONE) { push(L, pir_stack_const(L->f, (i64)L->f->vals.data[L->lstack[op.a]].c, wty_size(t)), t); return; }
+                push(L, vb_read(&L->b, loc), t);
+                return;
+            }
             const u32 v = pop(L, t);
-            vb_copy_to(&L->b, L->f->locs.data[loc].val, v);
+            // a frame pointer: set once, at function level (dominates everything after it), to a stack offset; its
+            // reads become that offset, so the local itself is never written (no frame address in a variable)
+            L->lstack[op.a] = L->lsets[op.a] == 1 && L->ctrl.count == 1 && pir_is_stack_const(L->f, v) ? v : NONE;
+            if (L->lstack[op.a] == NONE) vb_copy_to(&L->b, L->f->locs.data[loc].val, v);
             if (op.op == 0x22) push(L, v, t);
             return;
         }
@@ -1060,6 +1103,8 @@ const char* c_type(u8 t) {
     }
 }
 
+void frame_slots_to_locations(PirFunc* f);
+
 bool wasm_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const Analysis* a = dc->an;
     WL L = {};
@@ -1090,6 +1135,25 @@ bool wasm_lift(PirFunc* f, Decompiler* dc, u32 func) {
 
     vb_init(&L.b, f);
     if (!read_locals(&L, *ty)) { pir_warn(f, "bad locals declaration"); return false; }
+    // shadow stack: the __stack_pointer global, and how often each local is set (frame pointers are set once)
+    L.sp_global = VM_NONE;
+    L.sp_val = NONE;
+    for (u32 g = 0; g < L.w->global_count && L.sp_global == VM_NONE; ++g)
+        if (L.w->globals[g].name && !strcmp(vm_str(L.mod, L.w->globals[g].name), "__stack_pointer")) L.sp_global = g;
+    if (L.sp_global != VM_NONE) L.sp_val = pir_stack_const(f, 0, L.ptr);
+    L.lstack = arena_push_array<u32>(&dc->arena, L.nlocals + 1);
+    L.lsets = arena_push_array<u8>(&dc->arena, L.nlocals + 1);
+    if (!L.lstack || !L.lsets) return false;
+    for (u32 i = 0; i <= L.nlocals; ++i) { L.lstack[i] = NONE; L.lsets[i] = 0; }
+    for (u32 b = 0; b < L.fn->block_count; ++b) {
+        const Block& blk = a->blocks[L.fn->first_block + b];
+        for (u32 k = 0; k < blk.insn_count; ++k) {
+            const Insn& in = a->insns[blk.first_insn + k];
+            if (in.mnemonic != 0x21 && in.mnemonic != 0x22) continue;
+            WasmOp op;
+            if (wasm_decode_op(L.img->mem + in.rva, L.fn->end - in.rva, &op) && op.a < L.nlocals && L.lsets[op.a] < 255) ++L.lsets[op.a];
+        }
+    }
 
     // Blocks = the analysis blocks.
     const u32 nb = L.fn->block_count;
@@ -1186,7 +1250,65 @@ bool wasm_lift(PirFunc* f, Decompiler* dc, u32 func) {
         (void)last_flow;
     }
     if (L.handlers_skipped) pir_warn(f, "%u exception handlers not shown", L.handlers_skipped);
+    if (L.ok) frame_slots_to_locations(f);
     return L.ok;
+}
+
+// Shadow-stack frame slots whose address never leaves a load / store (no `&slot` passed or stored anywhere) are
+// plain variables: their loads / stores become copies of LS_STACK locations (one per offset and size), so SSA and
+// dead-store elimination see through them. Any escaping frame address keeps the whole frame in memory (an array's
+// extent is unknown).
+void frame_slots_to_locations(PirFunc* f) {
+    struct Slot { i32 off; u32 size, loc; };
+    Vec<Slot> slots = {};
+    bool escaped = false;
+    for (u32 oi = 0; oi < f->ops.count && !escaped; ++oi) {
+        const PirOp& op = f->ops.data[oi];
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc && !escaped; ++k) {
+            if (!pir_is_stack_const(f, s[k])) continue;
+            const bool addr = k == 0 && (op.kind == P_LOAD || op.kind == P_STORE);
+            if (!addr) { escaped = true; break; }
+            const i32 off = (i32)(i64)f->vals.data[s[k]].c;
+            const u32 size = op.kind == P_LOAD ? op.size : f->vals.data[s[1]].size;
+            bool found = false;
+            for (u32 i = 0; i < slots.count && !found; ++i) {
+                const Slot& x = slots.data[i];
+                if (x.off == off && x.size == size) found = true;
+                else if (off < x.off + (i32)x.size && x.off < off + (i32)size) escaped = true;     // overlapping views
+            }
+            if (!found) vec_push(&slots, Slot{ off, size, NONE });
+        }
+    }
+    if (!escaped) {
+        for (u32 i = 0; i < slots.count; ++i) slots.data[i].loc = pir_loc(f, LS_STACK, 0, slots.data[i].size, slots.data[i].off);
+        for (u32 oi = 0; oi < f->ops.count; ++oi) {
+            PirOp* op = &f->ops.data[oi];
+            if ((op->kind != P_LOAD && op->kind != P_STORE) || !pir_is_stack_const(f, op->src[0])) continue;
+            const i32 off = (i32)(i64)f->vals.data[op->src[0]].c;
+            const u32 size = op->kind == P_LOAD ? op->size : f->vals.data[op->src[1]].size;
+            u32 loc = NONE;
+            for (u32 i = 0; i < slots.count && loc == NONE; ++i)
+                if (slots.data[i].off == off && slots.data[i].size == size) loc = slots.data[i].loc;
+            if (loc == NONE) continue;
+            const u32 lv = f->locs.data[loc].val;
+            if (op->kind == P_LOAD) {               // dst = slot
+                op->kind = P_COPY;
+                op->src[0] = lv;
+                op->src[1] = NONE;
+                op->nsrc = 1;
+            } else {                                // slot = value (the memory chain no longer passes through it)
+                const u32 v = op->src[1];
+                op->kind = P_COPY;
+                op->src[0] = v;
+                op->src[1] = op->src[2] = NONE;
+                op->nsrc = 1;
+                op->dst = lv;
+                op->size = (u8)size;
+            }
+        }
+    }
+    vec_free(&slots);
 }
 
 // Prototype of a function (code start) or an imported function (its .extern slot).

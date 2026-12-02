@@ -3,6 +3,7 @@
 // indirect targets; emu_trace prints its instruction / block trace; emu_regions the guest memory map. Each command
 // maps the image afresh and runs the call (runs are deterministic), so CLI and MCP need no session state.
 #include "api/api.h"
+#include "api/emu_args.h"
 #include "arch/x86.h"
 #include "target/tg_emu.h"
 #include <stdio.h>
@@ -13,31 +14,8 @@
 namespace {
 
 constexpr u32 DEFAULT_MAX_INSNS = 10000000;
-constexpr u32 MAX_BUF = 16 * MiB;
 constexpr u32 MAX_TIME_MS = 120000;
 constexpr u64 MAX_SCAN = 16 * MiB;     // bytes of written ranges scanned for strings
-
-#define EMU_RUN_ARGS                                                                                                   \
-    { "args", ARG_STRING, 0,                                                                                           \
-      "Comma-separated arguments: numbers (0x hex, negative decimal), names / addresses, buf:N (zeroed N-byte buffer), " \
-      "str:text, wstr:text (UTF-16), hex:00112233 (bytes); '\\,' for a comma inside text" },                          \
-    { "abi", ARG_STRING, 0, "Calling convention: win64 (default for PE) or sysv" },                                    \
-    { "stub", ARG_STRING, 0,                                                                                           \
-      "Comma-separated answers for imports / functions: name=value, dll!name=value, #ordinal=value, or a function name " \
-      "/ address =value (that function is not run)" },                                                                 \
-    { "unhooked", ARG_STRING, 0, "Imports without a stub: 'stop' (default: the run stops there) or the value they return" }, \
-    { "max_insns", ARG_U32, 0, "Instruction limit (default 10 000 000)" },                                             \
-    { "time_ms", ARG_U32, 0, "Wall-clock limit in milliseconds (default 10 000)" },                                    \
-    { "base", ARG_STRING, 0, "Map the image at this base instead of its preferred one" }
-
-enum ArgKind : u8 { AK_VALUE, AK_BUF, AK_STR, AK_WSTR, AK_HEX };
-
-struct CallArg {
-    u8 kind;
-    u64 value;              // the register / stack value (buffer address for buffers)
-    u64 size;               // buffer bytes
-    char label[24];
-};
 
 struct EmuRun {
     CmdCtx* ctx;
@@ -45,144 +23,10 @@ struct EmuRun {
     bool open;
     u64 fn;
     EmuCallArgs call;
-    CallArg args[16];
+    EmuArgSpec args[EMU_ARGS_MAX];
     TgEvent ev;
     EmuCallResult res;
 };
-
-// ---- argument parsing ----
-
-bool parse_num(const char* s, u64* out) {
-    bool neg = false;
-    if (*s == '-') {
-        neg = true;
-        ++s;
-    }
-    const bool hex = s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
-    if (!*s || (hex && !s[2])) return false;
-    char* end = nullptr;
-    const u64 v = _strtoui64(hex ? s + 2 : s, &end, hex ? 16 : 10);
-    if (!end || *end) return false;
-    *out = neg ? (u64)(0 - v) : v;
-    return true;
-}
-
-// Splits `text` at commas (backslash escapes a comma or backslash) and calls fn per item. False when fn fails.
-bool split_list(const char* text, bool (*fn)(void* user, char* item), void* user) {
-    const u32 n = (u32)strlen(text);
-    char* buf = (char*)malloc(n + 1);
-    if (!buf) return false;
-    bool ok = true;
-    u32 k = 0;
-    for (u32 i = 0; ok; ++i) {
-        const char c = text[i];
-        if (c == '\\' && (text[i + 1] == ',' || text[i + 1] == '\\')) {
-            buf[k++] = text[++i];
-            continue;
-        }
-        if (c == ',' || !c) {
-            buf[k] = 0;
-            char* item = buf;
-            while (*item == ' ') ++item;
-            if (*item || c) ok = fn(user, item);
-            k = 0;
-            if (!c) break;
-            continue;
-        }
-        buf[k++] = c;
-    }
-    free(buf);
-    return ok;
-}
-
-struct ArgParse {
-    EmuRun* r;
-    CmdOut* o;
-};
-
-bool alloc_arg(EmuRun* r, CmdOut* o, CallArg* a, const void* data, u64 size, u64 alloc_size) {
-    char label[24];
-    snprintf(label, sizeof(label), "arg %u", r->call.argc);
-    a->value = tg_emu_alloc(&r->t, alloc_size ? alloc_size : 1, label);
-    if (!a->value) return out_error(o, "no guest memory for %s (%llu bytes)", label, (unsigned long long)alloc_size);
-    if (size) tg_write(&r->t, a->value, data, size);
-    a->size = alloc_size;
-    return true;
-}
-
-bool parse_arg(void* user, char* item) {
-    ArgParse* p = (ArgParse*)user;
-    EmuRun* r = p->r;
-    if (r->call.argc >= 16) return out_error(p->o, "at most 16 arguments");
-    CallArg* a = &r->args[r->call.argc];
-    memset(a, 0, sizeof(*a));
-    if (!_strnicmp(item, "buf:", 4)) {
-        u64 n;
-        if (!parse_num(item + 4, &n) || !n || n > MAX_BUF) return out_error(p->o, "bad buffer size in '%s' (1 .. 16 MiB)", item);
-        a->kind = AK_BUF;
-        snprintf(a->label, sizeof(a->label), "buf %llu", (unsigned long long)n);
-        if (!alloc_arg(r, p->o, a, nullptr, 0, n)) return false;
-    } else if (!_strnicmp(item, "str:", 4)) {
-        const u64 n = strlen(item + 4) + 1;
-        a->kind = AK_STR;
-        snprintf(a->label, sizeof(a->label), "str %llu", (unsigned long long)(n - 1));
-        if (!alloc_arg(r, p->o, a, item + 4, n, n)) return false;
-    } else if (!_strnicmp(item, "wstr:", 5)) {
-        const int n = MultiByteToWideChar(CP_UTF8, 0, item + 5, -1, nullptr, 0);
-        if (n <= 0) return out_error(p->o, "bad UTF-8 in '%s'", item);
-        wchar_t* w = (wchar_t*)calloc((size_t)n, sizeof(wchar_t));
-        if (!w) return out_error(p->o, "out of memory");
-        MultiByteToWideChar(CP_UTF8, 0, item + 5, -1, w, n);
-        a->kind = AK_WSTR;
-        snprintf(a->label, sizeof(a->label), "wstr %d", n - 1);
-        const bool ok = alloc_arg(r, p->o, a, w, (u64)n * 2, (u64)n * 2);
-        free(w);
-        if (!ok) return false;
-    } else if (!_strnicmp(item, "hex:", 4)) {
-        const char* h = item + 4;
-        const u64 len = strlen(h);
-        if (!len || (len & 1) || len / 2 > MAX_BUF) return out_error(p->o, "bad hex bytes in '%s'", item);
-        u8* bytes = (u8*)malloc(len / 2);
-        if (!bytes) return out_error(p->o, "out of memory");
-        bool ok = true;
-        for (u64 i = 0; i < len / 2 && ok; ++i) {
-            char two[3] = { h[2 * i], h[2 * i + 1], 0 };
-            char* end;
-            bytes[i] = (u8)strtoul(two, &end, 16);
-            ok = *end == 0;
-        }
-        a->kind = AK_HEX;
-        snprintf(a->label, sizeof(a->label), "hex %llu", (unsigned long long)(len / 2));
-        ok = ok ? alloc_arg(r, p->o, a, bytes, len / 2, len / 2) : out_error(p->o, "bad hex bytes in '%s'", item);
-        free(bytes);
-        if (!ok) return false;
-    } else if (parse_num(item, &a->value)) {
-        a->kind = AK_VALUE;
-    } else {
-        const Rva rva = db_resolve(r->ctx->db, r->ctx->an, item);
-        if (rva == RVA_NONE) return out_error(p->o, "argument '%s' is neither a number, a buffer nor a known name", item);
-        a->kind = AK_VALUE;
-        a->value = tg_emu(&r->t)->f.base + rva;
-    }
-    r->call.args[r->call.argc++] = a->value;
-    return true;
-}
-
-bool parse_stub(void* user, char* item) {
-    ArgParse* p = (ArgParse*)user;
-    EmuRun* r = p->r;
-    char* eq = strrchr(item, '=');
-    u64 v = 0;
-    if (eq) {
-        *eq = 0;
-        if (!parse_num(eq + 1, &v)) return out_error(p->o, "stub '%s': '%s' is not a number", item, eq + 1);
-    }
-    if (!*item) return out_error(p->o, "empty stub name");
-    if (tg_emu_stub(&r->t, item, v)) return true;
-    const Rva rva = db_resolve(r->ctx->db, r->ctx->an, item);
-    if (rva != RVA_NONE && tg_emu_stub_addr(&r->t, tg_emu(&r->t)->f.base + rva, v)) return true;
-    return out_error(p->o, "stub '%s': no such import, function or address", item);
-}
 
 void run_free(EmuRun* r) {
     if (r->open) tg_close(&r->t);
@@ -199,11 +43,11 @@ bool run_setup(EmuRun* r, CmdCtx* ctx, const CmdArgs* args, CmdOut* o, bool need
     eo.path = ctx->prog->path;
     eo.prog = ctx->ws ? ctx->ws_prog : TG_NONE;
     if (const char* b = arg_str(args, "base")) {
-        if (!parse_num(b, &eo.base) || (eo.base & 0xFFF)) return out_error(o, "--base expects a page-aligned address");
+        if (!emu_parse_num(b, &eo.base) || (eo.base & 0xFFF)) return out_error(o, "--base expects a page-aligned address");
     }
     const char* unhooked = arg_str(args, "unhooked");
     if (unhooked && _stricmp(unhooked, "stop")) {
-        if (!parse_num(unhooked, &eo.unhooked_ret)) return out_error(o, "--unhooked expects 'stop' or a number");
+        if (!emu_parse_num(unhooked, &eo.unhooked_ret)) return out_error(o, "--unhooked expects 'stop' or a number");
         eo.unhooked_returns = true;
     }
     eo.max_insns = arg_u32(args, "max_insns", DEFAULT_MAX_INSNS);
@@ -224,11 +68,10 @@ bool run_setup(EmuRun* r, CmdCtx* ctx, const CmdArgs* args, CmdOut* o, bool need
         else if (!_stricmp(abi, "sysv") || !_stricmp(abi, "sysv64")) r->call.abi = ABI_SYSV64;
         else return out_error(o, "--abi expects win64 or sysv");
     }
-    ArgParse p = { r, o };
     if (const char* a = arg_str(args, "args"))
-        if (!split_list(a, parse_arg, &p)) return o->error ? false : out_error(o, "out of memory");
+        if (!emu_parse_call_args(&r->t, ctx, a, &r->call, r->args, o)) return false;
     if (const char* s = arg_str(args, "stub"))
-        if (!split_list(s, parse_stub, &p)) return o->error ? false : out_error(o, "out of memory");
+        if (!emu_parse_stubs(&r->t, ctx, s, o)) return false;
     r->call.max_insns = eo.max_insns;
     r->call.time_ms = eo.time_ms;
     r->call.log_writes = true;
@@ -306,11 +149,11 @@ void print_header(EmuRun* r, CmdOut* o, Namer* nm) {
     out_json_str(o, "abi", r->call.abi == ABI_SYSV64 ? "sysv" : "win64");
     out_list_begin(o, "args");
     for (u32 i = 0; i < r->call.argc; ++i) {
-        const CallArg& a = r->args[i];
+        const EmuArgSpec& a = r->args[i];
         out_obj_begin(o, nullptr);
         out_text(o, "  arg %u = ", i);
         out_hex(o, "value", a.value);
-        if (a.kind != AK_VALUE) {
+        if (a.kind != EMU_ARG_VALUE) {
             out_text(o, "  (");
             out_str(o, "buffer", a.label);
             out_text(o, ")");
@@ -501,13 +344,13 @@ void print_indirect(EmuRun* r, CmdOut* o, Namer* nm) {
 
 void print_buffers(EmuRun* r, CmdOut* o) {
     bool any = false;
-    for (u32 i = 0; i < r->call.argc; ++i) any |= r->args[i].kind != AK_VALUE;
+    for (u32 i = 0; i < r->call.argc; ++i) any |= r->args[i].kind != EMU_ARG_VALUE;
     if (!any) return;
     out_text(o, "argument buffers after the call:\n");
     out_list_begin(o, "buffers");
     for (u32 i = 0; i < r->call.argc; ++i) {
-        const CallArg& a = r->args[i];
-        if (a.kind == AK_VALUE) continue;
+        const EmuArgSpec& a = r->args[i];
+        if (a.kind == EMU_ARG_VALUE) continue;
         u8 data[256];
         const u32 n = (u32)tg_read(&r->t, a.value, data, a.size < sizeof(data) ? a.size : sizeof(data));
         out_obj_begin(o, nullptr);

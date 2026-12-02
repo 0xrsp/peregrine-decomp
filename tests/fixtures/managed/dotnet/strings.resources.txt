@@ -1,0 +1,22 @@
+# entries of strings.resources (ResourceReader order; name type value)
+greeting	ResourceTypeCode.String	"Hello from Peregrine.Fixture.Strings"	raw=2448656C6C6F2066726F6D20506572656772696E652E466978747572652E537472696E6773
+single	ResourceTypeCode.Single	1.5f	raw=0000C03F
+decimal	ResourceTypeCode.Decimal	12345.6789	raw=15CD5B07000000000000000000000400
+unicode	ResourceTypeCode.String	"\u00fcn\u00efc\u00f6de \u20ac \ud83d\ude00"	raw=13C3BC6EC3AF63C3B6646520E282AC20F09F9880
+empty	ResourceTypeCode.String	""	raw=00
+bytes	ResourceTypeCode.ByteArray	bytes:000102FEFF	raw=05000000000102FEFF
+int64	ResourceTypeCode.Int64	-9000000000000	raw=00703286D0F7FFFF
+int32	ResourceTypeCode.Int32	123456789	raw=15CD5B07
+int16	ResourceTypeCode.Int16	-1234	raw=2EFB
+sbyte	ResourceTypeCode.SByte	-5	raw=FB
+null_value	ResourceTypeCode.Null	null	raw=
+datetime	ResourceTypeCode.DateTime	datetime:2026-01-02T03:04:05.0000000Z	raw=8000B796AB49DE48
+timespan	ResourceTypeCode.TimeSpan	1.02:03:04.0050000	raw=507F9F5BDA000000
+double	ResourceTypeCode.Double	-2.25E+100	raw=ED5B47CAE292C4D4
+uint32	ResourceTypeCode.UInt32	4000000000	raw=00286BEE
+uint16	ResourceTypeCode.UInt16	60000	raw=60EA
+uint64	ResourceTypeCode.UInt64	18000000000000000000	raw=000008C5A1D8CCF9
+bool	ResourceTypeCode.Boolean	true	raw=01
+byte	ResourceTypeCode.Byte	200	raw=C8
+char	ResourceTypeCode.Char	'Z'	raw=5A00
+stream	ResourceTypeCode.Stream	stream:73747265616D207265736F75726365207061796C6F6164	raw=1700000073747265616D207265736F75726365207061796C6F6164

@@ -257,7 +257,7 @@ TEST(test_emu_win_reg, "emu: win registry hive") {
     u32 ifeo;
     CHECK(win_reg_open(r, key, L"Image File Execution Options", 28, false, &ifeo, &created) == 0);
     CHECK(win_reg_open(r, ifeo, L"sample.exe", 10, false, &key, &created) == WIN_STATUS_OBJECT_NAME_NOT_FOUND);
-    CHECK(win_reg_open(r, 0, L"\\Registry\\Machine\\Nope\\Deeper", 29, false, &key, &created) == WIN_STATUS_OBJECT_PATH_NOT_FOUND);
+    CHECK(win_reg_open(r, 0, L"\\Registry\\Machine\\Nope\\Deeper", 29, false, &key, &created) == WIN_STATUS_OBJECT_NAME_NOT_FOUND);
     // user hive under the token's SID
     wchar_t user[200];
     _snwprintf_s(user, 200, _TRUNCATE, L"\\REGISTRY\\USER\\%hs\\Environment", WIN_SYS_USER_SID);

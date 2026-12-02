@@ -233,6 +233,13 @@ u32 csr_answer(WinSyscall* sc, u64 req, u64 reply, u64 reply_cap) {
         memcpy(&size, msg + 0x50, 4);
         if (server == 3) result = win_user_connect(sc, info, size);
         else win_sys_note(p, "CSR connect to server DLL %u answered with success", server);
+    } else if (api == 0x1001E) {
+        // basesrv's SxS activation context generation (CreateActCtxW -> BasepCreateActCtx, read from kernel32 26100:
+        // the loader's DLL manifest probe for DLLs with a manifest resource, e.g. certutil's cryptui). No csrss / sxs
+        // here: "resource data not found" makes the probe treat the DLL as having no manifest, so the System32
+        // versions of its dependencies load (comctl32 5.82 instead of the WinSxS 6.0 one).
+        result = 0xC0000089;    // STATUS_RESOURCE_DATA_NOT_FOUND
+        win_sys_note(p, "SxS activation context requested (answered: no manifest)");
     } else {
         win_sys_note(p, "CSR call 0x%08X answered with success", api);
     }

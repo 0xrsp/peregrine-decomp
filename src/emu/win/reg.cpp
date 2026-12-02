@@ -205,7 +205,9 @@ u32 win_reg_open(WinReg* r, u32 parent, const wchar_t* path, u32 len, bool creat
             bool last = true;
             for (u32 k = j; k < len; ++k)
                 if (path[k] != '\\') last = false;
-            if (!create) return last ? WIN_STATUS_OBJECT_NAME_NOT_FOUND : WIN_STATUS_OBJECT_PATH_NOT_FOUND;
+            // a missing key anywhere in the path is NAME_NOT_FOUND, as the real NtOpenKey reports (checked on 26300;
+            // PATH_NOT_FOUND became ERROR_PATH_NOT_FOUND and failed CreateActCtx for certutil's manifest DLLs)
+            if (!create) return WIN_STATUS_OBJECT_NAME_NOT_FOUND;
             if (!last) return WIN_STATUS_OBJECT_PATH_NOT_FOUND;     // NtCreateKey makes one level only
             next = add_sub(r, cur, path + i, cl);
             if (!next) return WIN_STATUS_NO_MEMORY;

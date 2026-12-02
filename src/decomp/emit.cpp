@@ -794,6 +794,39 @@ static int arg_position(const OutState* O, const PirLoc& l, u32 nreg_x86) {
     return -1;
 }
 
+static void set_type_text(OutState* O, u32 var, const char* text, u32 size, bool inferred);
+
+// `base`, or base_2, base_3, ... when another variable has that name already.
+static void unique_var_name(const OutState* O, const char* base, char* out, u32 cap) {
+    snprintf(out, cap, "%s", base);
+    for (u32 k = 2; k < 1000; ++k) {
+        bool taken = false;
+        for (u32 i = 0; i < O->vars.count && !taken; ++i) taken = !strcmp(var_name(O, i), out);
+        if (!taken) return;
+        snprintf(out, cap, "%s_%u", base, k);
+    }
+}
+
+// The debug-info scope of LS_VAR `idx` that the web rooted at r belongs to: the one its first store (by address)
+// opens (a store right before the scope's first instruction, or inside it), the latest such; nullptr.
+static const PirVmScope* vm_scope_of(const OutState* O, u32 r, u32 idx) {
+    const PirFunc* f = O->f;
+    Rva first = RVA_NONE;
+    for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
+        const u32 d = f->vals.data[m].def;
+        if (d == NONE || f->ops.data[d].kind == P_PHI || f->ops.data[d].addr == RVA_NONE) continue;
+        if (f->ops.data[d].addr < first) first = f->ops.data[d].addr;
+    }
+    if (first == RVA_NONE) return nullptr;
+    const PirVmScope* best = nullptr;
+    for (u32 i = 0; i < f->vm->nscopes; ++i) {
+        const PirVmScope& s = f->vm->scopes[i];
+        if (s.var != idx || first >= s.hi || first + 10 < s.lo) continue;         // (dex: up to 5 code units)
+        if (!best || s.lo > best->lo) best = &s;
+    }
+    return best;
+}
+
 static void assign_vars(OutState* O) {
     PirFunc* f = O->f;
     O->vars.count = 0;
@@ -910,13 +943,17 @@ static void assign_vars(OutState* O) {
         // name stack webs after their slot, unexpected register inputs after the register
         for (u32 m = r; m != NONE && loc == NONE; m = O->next_member.data[m]) loc = f->vals.data[m].loc;
         i32 vmvar = -1;
+        const char* scope_type = nullptr;
         if (loc != NONE && f->locs.data[loc].space == LS_VAR && f->vm) {
             // bytecode local: its name from the module (wasm name section, CIL / JVM debug info), else v<n> / l<index>
             const i32 idx = f->locs.data[loc].off;
             const u32 n = ++O->loc_names.data[loc];
             const char* nm = (u32)idx < f->vm->nvars && f->vm->names ? f->vm->names[idx] : nullptr;
-            if (nm && n == 1) snprintf(nb, sizeof(nb), "%s", nm);
-            else if (nm) snprintf(nb, sizeof(nb), "%s_%u", nm, n);
+            if (f->vm->nscopes && (u32)idx >= f->vm->nparams) {
+                // debug-info scopes: the one the web's first store opens (a slot holds several variables)
+                if (const PirVmScope* s = vm_scope_of(O, r, (u32)idx)) { nm = s->name; scope_type = s->type; }
+            }
+            if (nm) unique_var_name(O, nm, nb, sizeof(nb));
             else snprintf(nb, sizeof(nb), "v%u", ++nlocal);
             if (n == 1) snprintf(key, sizeof(key), "l%d", idx);
             else snprintf(key, sizeof(key), "l%d.%u", idx, n);
@@ -955,6 +992,7 @@ static void assign_vars(OutState* O) {
         O->vars.data[var].isf = O->isf.data[r];
         O->vars.data[var].off = loc != NONE ? f->locs.data[loc].off : 0;
         O->vars.data[var].vmvar = vmvar;
+        if (scope_type && scope_type[0]) set_type_text(O, var, scope_type, O->vars.data[var].size, false);
         i32 sg = 0;
         for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
             sg += O->sign.data[m];

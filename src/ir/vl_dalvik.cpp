@@ -622,6 +622,7 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     memset(vm, 0, sizeof(*vm));
     memset(names, 0, sizeof(const char*) * (nvars + 1));
     memset(types, 0, sizeof(const char*) * (nvars + 1));
+    Vec<PirVmScope> scopes = {};
     {
         DexLocal locs[256];
         u32 nl = 0, npos = 0;
@@ -650,8 +651,10 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
                         r += L.param_wide[p] ? 2 : 1;
                     }
                 }
-                const u32 base = L.nparams + lo.reg * 2;
-                if (!names[base]) { names[base] = nm; names[base + 1] = nm; types[base] = ty; types[base + 1] = ty; }
+                // a register holds different variables over the method: each local is a scope of its own
+                const bool wide = lo.type_idx != DEX_NONE && (tb[0] == 'J' || tb[0] == 'D') && !tb[1];
+                if (lo.end > lo.start)
+                    vec_push(&scopes, PirVmScope{ L.nparams + lo.reg * 2 + (wide ? 1u : 0u), L.fn->start + lo.start * 2, L.fn->start + lo.end * 2, nm, ty });
             }
         }
         if (!L.is_static && !names[0]) names[0] = "this";
@@ -672,6 +675,19 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             types[p] = arena_strdup(ar, db, (u32)strlen(db));
         }
     }
+    if (scopes.count) {
+        PirVmScope* sc = arena_push_array<PirVmScope>(ar, scopes.count);
+        if (sc) {
+            for (u32 i = 0; i < scopes.count; ++i) {               // by lo
+                u32 j = i;
+                while (j && sc[j - 1].lo > scopes.data[i].lo) { sc[j] = sc[j - 1]; --j; }
+                sc[j] = scopes.data[i];
+            }
+            vm->scopes = sc;
+            vm->nscopes = scopes.count;
+        }
+    }
+    vec_free(&scopes);
     vm->nparams = L.nparams;
     vm->nvars = nvars;
     vm->names = names;

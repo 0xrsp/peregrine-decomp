@@ -211,11 +211,22 @@ struct PirIndirect {
 struct PirFunc;
 
 // Bytecode functions (MANAGED.md §2.8, ir/vl.h): what the emitter needs beyond the ops. Null for native code.
+// A debug-info local with its code range (JVM LocalVariableTable, dex debug info): one slot / register holds
+// different variables over the method; the emitter names a variable by the scope its first store opens.
+struct PirVmScope {
+    u32 var;                        // LS_VAR index
+    Rva lo, hi;                     // instructions where the name is live
+    const char* name;
+    const char* type;               // C type text, null = by size and use
+};
+
 struct PirVmInfo {
     u32 nparams;                    // LS_VAR [0, nparams): the parameters, in order (the `this` argument included)
     u32 nvars;                      // LS_VAR [0, nvars) have names / types below
     const char* const* names;       // per variable: name, null = automatic (a1.. / v1..)
     const char* const* types;       // per variable: C type text, null = by size and use
+    const PirVmScope* scopes;       // locals by code range (they win over names / types of their variable), sorted by lo
+    u32 nscopes;
     i64 mem_bias;                   // VF_MEM constants: VA = image base + mem_bias + c
     u8 isa;                         // Isa of the function
     u8 managed;                     // object model (CIL / JVM / Dalvik): managed call syntax in the output

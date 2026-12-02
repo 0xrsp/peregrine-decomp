@@ -827,6 +827,7 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
     memset(vm, 0, sizeof(*vm));
     memset(names, 0, sizeof(const char*) * (nvars + 1));
     memset(types, 0, sizeof(const char*) * (nvars + 1));
+    Vec<PirVmScope> scopes = {};
     if (const JvmAttr* lvt = jvm_attr_find(&L.ci->cf, L.jm->code_attr_first, L.jm->code_attr_count, JATTR_LOCAL_VARIABLE_TABLE)) {
         if (lvt->len >= 2 && lvt->off + lvt->len <= L.ci->cf.size) {
             const u32 n = jvm_be16(L.d + lvt->off);
@@ -841,8 +842,11 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
                 type_text(db, tb, sizeof(tb), false);
                 const char* nm = arena_strdup(ar, nb, (u32)strlen(nb));
                 const char* ty = arena_strdup(ar, tb, (u32)strlen(tb));
-                const u32 base = L.nparams + slot * 2;
-                if (!names[base]) { names[base] = names[base + 1] = nm; types[base] = types[base + 1] = ty; }
+                // a slot holds different variables over the method: each entry is a scope (the slot-wide name would
+                // give a later variable an earlier one's name and type)
+                const bool wide = db[0] == 'J' || db[0] == 'D';
+                const Rva code = L.ci->base + L.jm->code_off;
+                vec_push(&scopes, PirVmScope{ L.nparams + slot * 2 + (wide ? 1u : 0u), code + start, code + start + jvm_be16(e + 2), nm, ty });
                 if (start == 0) {
                     u32 s = 0;
                     for (u32 p = 0; p < L.nparams; ++p) {
@@ -870,6 +874,19 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
         }
     }
     if (!L.is_static && !names[0]) names[0] = "this";
+    if (scopes.count) {
+        PirVmScope* sc = arena_push_array<PirVmScope>(ar, scopes.count);
+        if (sc) {
+            for (u32 i = 0; i < scopes.count; ++i) {               // by lo (insertion: a short table)
+                u32 j = i;
+                while (j && sc[j - 1].lo > scopes.data[i].lo) { sc[j] = sc[j - 1]; --j; }
+                sc[j] = scopes.data[i];
+            }
+            vm->scopes = sc;
+            vm->nscopes = scopes.count;
+        }
+    }
+    vec_free(&scopes);
     vm->nparams = L.nparams;
     vm->nvars = nvars;
     vm->names = names;

@@ -118,6 +118,7 @@ enum WinSysDevice : u8 {
     WIN_DEV_NONE,           // a VFS file / directory
     WIN_DEV_NULL,           // \Device\Null
     WIN_DEV_KSEC,           // \Device\KsecDD (bcryptprimitives' random seed)
+    WIN_DEV_CMAPI,          // \Device\DeviceApi\CMApi (cfgmgr32 opens it in DllMain; no devices behind it)
     WIN_DEV_CON_IN,         // console / std streams
     WIN_DEV_CON_OUT,
     WIN_DEV_CON_ERR,

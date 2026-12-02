@@ -124,6 +124,14 @@ const char s_seed[] = R"SEED(
 "StandardName"="Coordinated Universal Time"
 "DaylightName"="Coordinated Universal Time"
 "DynamicDaylightTimeDisabled"=dword:0
+[\Registry\Machine\System\CurrentControlSet\Control\NetworkProvider\HwOrder]
+"ProviderOrder"="RDPNP,LanmanWorkstation,webclient"
+[\Registry\Machine\System\CurrentControlSet\Control\NetworkProvider\Order]
+"ProviderOrder"="RDPNP,LanmanWorkstation,webclient"
+[\Registry\Machine\System\CurrentControlSet\Control\NetworkProvider\ProviderOrder]
+"RDPNP"=dword:1
+"LanmanWorkstation"=dword:2
+"webclient"=dword:3
 [\Registry\Machine\System\CurrentControlSet\Services\Tcpip\Parameters]
 "Hostname"="DESKTOP-PG01"
 "Domain"=""

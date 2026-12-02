@@ -40,6 +40,7 @@ bool starts_ci(const wchar_t* a, u32 al, const wchar_t* b) {
 u8 device_of(const wchar_t* n, u32 len, bool rel_console) {
     if (eq_ci(n, len, L"\\Device\\Null") || eq_ci(n, len, L"\\??\\NUL") || eq_ci(n, len, L"\\\\.\\NUL")) return WIN_DEV_NULL;
     if (eq_ci(n, len, L"\\Device\\KsecDD")) return WIN_DEV_KSEC;
+    if (eq_ci(n, len, L"\\Device\\DeviceApi\\CMApi")) return WIN_DEV_CMAPI;
     const wchar_t* tail = n;
     u32 tl = len;
     if (starts_ci(n, len, L"\\Device\\ConDrv")) {

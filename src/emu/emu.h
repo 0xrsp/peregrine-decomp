@@ -188,13 +188,24 @@ struct EmuBlock {
     EmuInsn* insns;         // `count` records in the cache's arena
     u16 count;
     u8 dead;                // dropped (code written / protection changed); memory stays valid until the next flush
-    u8 pad[5];
+    u8 hooks;               // some instruction has EMU_IF_HOOK (the run loop checks hooks only in such blocks)
+    u8 pad[4];
     u32 page_next[2];       // per-page block lists: next link ((id*2+slot)+1), 0 = end
+};
+
+// Direct-mapped lookup in front of by_va (the run loop asks for a block at every branch): an entry is used only when
+// its block is still live (`dead` is checked), so invalidation needs no extra work; a flush clears it.
+constexpr u32 EMU_JC_SIZE = 4096;
+struct EmuJcEntry {
+    u64 va;
+    u32 id;
+    u32 pad;
 };
 
 struct EmuBlockCache {
     Arena arena;            // EmuInsn storage; reset (every block dropped) when full
     Vec<EmuBlock> blocks;
+    EmuJcEntry* jc;         // EMU_JC_SIZE entries (VirtualAlloc'd with the machine)
     HashMap by_va;          // block start -> block id (live blocks only)
     HashMap by_page;        // page number -> head link ((id*2+slot)+1) of the blocks touching that page
     bool flush_pending;     // code hooks changed: flush before the next lookup
@@ -228,6 +239,7 @@ struct Emu {
     u64 tsc_offset;         // rdtsc = tsc_offset + icount * tsc_per_insn
     u32 tsc_per_insn;
     bool ud_on_unimplemented;   // raise #UD instead of stopping with EMU_STOP_UNIMPLEMENTED
+    bool no_fast_paths;     // decode with the generic handlers only (ops_fast.cpp off: cross-checks, debugging)
     u64 default_max_insns;  // per run when EmuRunOpts.max_insns is 0
     u32 default_time_ms;
 
@@ -326,6 +338,8 @@ struct EmuInsnInfo {
     u8 len;
     u8 mem_count;
     bool writes_rip;        // any branch, call, ret, syscall, int
+    bool vex;               // not a legacy encoding (VEX / EVEX / XOP / 3DNow!)
+    bool handled;           // the emulator has a handler for this operand form
     u32 flags_tested, flags_modified, flags_undefined;     // RFLAGS bits (Zydis tables)
     EmuMemOpInfo mem[4];
 };

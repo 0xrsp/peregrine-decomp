@@ -120,6 +120,7 @@ bool cr_dr_operand(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand*
 u32 op_fninit(Emu* e, const EmuInsn*) {
     e->cpu.fcw = 0x37F;
     e->cpu.fsw = 0;
+    e->cpu.ftw = 0;                         // every register empty (ops_x87.cpp)
     return EMU_EX_NEXT;
 }
 

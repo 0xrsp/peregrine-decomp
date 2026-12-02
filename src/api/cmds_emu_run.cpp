@@ -2,6 +2,8 @@
 // real DLLs of a DLL folder, emulated NT system calls, nothing executed on the host. Prints the captured console
 // output, exit status, stop reason and (optionally) the system call trace.
 #include "api/api.h"
+#include "api/emu_report.h"
+#include "emu/win/apitrace.h"
 #include "emu/win/boot.h"
 #include "emu/win/sys.h"
 #include <stdio.h>
@@ -15,12 +17,17 @@ const ArgDesc s_emu_run_args[] = {
     { "dlls", ARG_STRING, 0, "Folder with the real system DLLs, only read (default: the host's System32)" },
     { "max_insns", ARG_STRING, 0, "Instruction limit for the whole run (default 100000000)" },
     { "time_ms", ARG_U32, 0, "Wall-clock limit in milliseconds (default 30000)" },
-    { "trace", ARG_STRING, 0, "syscalls: list every system call; api: same (DLL-boundary API trace comes later)" },
+    { "trace", ARG_STRING, 0, "syscalls: every system call; api: also calls from the sample into DLL exports; api-all: every cross-module export call" },
     { "trace_limit", ARG_U32, 0, "Maximum trace lines (default 2000)" },
     { "args", ARG_STRING, 0, "Command-line arguments after the program name" },
     { "stop_on_unknown", ARG_BOOL, 0, "Stop at the first system call that has no implementation" },
     { "console", ARG_BOOL, 0, "Standard handles are a console (ConDrv) instead of pipes" },
     { "stdin", ARG_STRING, 0, "Text served as standard input" },
+    { "itrace", ARG_STRING, 0, "Instruction trace FROM:COUNT (instruction counts): every instruction with the GPRs" },
+    { "report", ARG_BOOL, 0, "Run report: API trace, files / registry written, network, processes / threads, exceptions" },
+    { "sinkhole", ARG_STRING, 0, "IPv4 address every DNS name resolves to (default: one per name in 192.0.2.0/24)" },
+    { "net_reply", ARG_STRING, 0, "Canned network replies: SPEC=TEXT;;... (SPEC port | host | host:port | *, TEXT with \\r\\n escapes or @file)" },
+    { "quantum", ARG_U32, 0, "Instructions per thread time slice (default 100000)" },
 };
 
 struct EmuRunTraceRec {
@@ -80,13 +87,30 @@ void on_syscall(WinProcess* p, const WinSyscall* sc, u32 status) {
     object_name(p, &copy, r->object, sizeof(r->object));
 }
 
-// "module+0x1234" for an address (or the bare hex).
-void where(WinProcess* p, u64 va, char* buf, u32 cap) {
-    char name[64];
-    u64 base;
-    if (win_image_name_at(p, va, name, sizeof(name), &base)) snprintf(buf, cap, "%s+0x%llX", name, (unsigned long long)(va - base));
-    else snprintf(buf, cap, "0x%llX", (unsigned long long)va);
+// --itrace FROM:COUNT: instructions with icount in [from, from + count), recorded by a code hook over the user range.
+struct EmuRunItraceRec {
+    u64 icount, va;
+    u64 gpr[16];
+    u64 rflags;
+};
+struct EmuRunItrace {
+    u64 from, count;
+    Vec<EmuRunItraceRec> recs;
+};
+
+u32 on_itrace(Emu* e, u64 va, void* user) {
+    EmuRunItrace* t = (EmuRunItrace*)user;
+    if (e->icount < t->from || e->icount - t->from >= t->count || t->recs.count >= 100000) return EMU_HOOK_CONTINUE;
+    EmuRunItraceRec* r = vec_push(&t->recs);
+    if (!r) return EMU_HOOK_CONTINUE;
+    r->icount = e->icount;
+    r->va = va;
+    memcpy(r->gpr, e->cpu.gpr, sizeof(r->gpr));
+    r->rflags = e->cpu.rflags;
+    return EMU_HOOK_CONTINUE;
 }
+
+void where(WinProcess* p, u64 va, char* buf, u32 cap) { emu_where(p, va, buf, cap); }
 
 void out_console(CmdOut* o, const char* key, WinProcess* p, u32 stream) {
     u32 n = 0;
@@ -112,8 +136,10 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     const char* maxs = arg_str(args, "max_insns");
     const u64 max_insns = maxs ? strtoull(maxs, nullptr, 0) : 100000000ull;
     const char* trace = arg_str(args, "trace");
-    const bool tracing = trace && (!strcmp(trace, "syscalls") || !strcmp(trace, "api"));
-    if (trace && !tracing) return out_error(o, "--trace takes syscalls or api");
+    const bool api_all = trace && !strcmp(trace, "api-all");
+    const bool api = trace && (api_all || !strcmp(trace, "api"));
+    const bool tracing = trace && (api || !strcmp(trace, "syscalls"));
+    if (trace && !tracing) return out_error(o, "--trace takes syscalls, api or api-all");
 
     const wchar_t* slash = wcsrchr(wpath, L'\\');
     const wchar_t* fslash = wcsrchr(wpath, L'/');
@@ -136,8 +162,40 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         po.command_line = cmdline;
     }
 
+    // sandbox environment: API trace, fake network
+    const bool report = arg_bool(args, "report");
+    WinSandboxConfig sc = {};
+    Vec<WinNetReply> replies = {};
+    Vec<char> reply_mem = {};
+    if (const char* sh = arg_str(args, "sinkhole")) {
+        unsigned a0, a1, a2, a3;
+        char tail;
+        if (sscanf_s(sh, "%u.%u.%u.%u%c", &a0, &a1, &a2, &a3, &tail, 1) != 4 || a0 > 255 || a1 > 255 || a2 > 255 || a3 > 255) {
+            file_unmap(&f);
+            return out_error(o, "--sinkhole takes an IPv4 address");
+        }
+        sc.sinkhole_ip = a0 << 24 | a1 << 16 | a2 << 8 | a3;
+    }
+    if (const char* nr = arg_str(args, "net_reply")) {
+        char perr[300] = "";
+        if (!emu_parse_net_replies(nr, &replies, &reply_mem, perr, sizeof(perr))) {
+            vec_free(&replies);
+            vec_free(&reply_mem);
+            file_unmap(&f);
+            return out_error(o, "%s", perr);
+        }
+        sc.replies = replies.data;
+        sc.reply_count = replies.count;
+    }
+    sc.api_trace = api_all ? WIN_TRACE_ALL : api || report ? WIN_TRACE_SAMPLE : WIN_TRACE_OFF;
+    sc.trace_limit = arg_u32(args, "trace_limit", report && !tracing ? 5000 : 2000);
+    po.sandbox = &sc;
+    po.quantum = arg_u32(args, "quantum", 0);
+
     Emu e;
     if (!emu_init(&e, nullptr)) {
+        vec_free(&replies);
+        vec_free(&reply_mem);
         file_unmap(&f);
         return out_error(o, "out of memory");
     }
@@ -153,6 +211,8 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     if (!ok) {
         win_process_free(&p);
         emu_free(&e);
+        vec_free(&replies);
+        vec_free(&reply_mem);
         file_unmap(&f);
         return out_error(o, "%s", err);
     }
@@ -168,6 +228,15 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     out_hex(o, "peb", p.peb);
     out_text(o, "\n");
     out_json_u64(o, "os_build", b->version[2]);
+
+    EmuRunItrace it = {};
+    u32 it_hook = 0;
+    if (const char* its = arg_str(args, "itrace")) {
+        char* end = nullptr;
+        it.from = strtoull(its, &end, 0);
+        it.count = end && *end == ':' ? strtoull(end + 1, nullptr, 0) : 100;
+        it_hook = emu_hook_code(&e, 0x10000, 0x800000000000ull, on_itrace, &it);
+    }
 
     WinRunOpts ro = {};
     ro.max_insns = max_insns;
@@ -221,6 +290,33 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         }
         out_list_end(o);
     }
+    const WinSandbox* sb = win_sandbox(&p);
+    if (api && !report) {
+        if (sb && sb->trace) {
+            out_text(o, "---- API calls (%llu, %u shown) ----\n", (unsigned long long)sb->trace->total, sb->trace->calls.count);
+            emu_api_trace_out(o, &p, sb->trace, "api");
+        } else {
+            out_text(o, "(API trace not available)\n");
+        }
+    }
+    if (it_hook) {
+        emu_hook_code_remove(&e, it_hook);
+        out_text(o, "---- instructions (%u) ----\n", it.recs.count);
+        static const char* const rn[16] = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+                                            "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15" };
+        for (u32 i = 0; i < it.recs.count; ++i) {
+            const EmuRunItraceRec& r = it.recs.data[i];
+            char dis[128] = "?";
+            emu_format_insn(&e, r.va, dis, sizeof(dis));
+            where(&p, r.va, w, sizeof(w));
+            out_text(o, "%llu %s  %-40s fl=%llX", (unsigned long long)r.icount, w, dis, (unsigned long long)r.rflags);
+            // registers that changed since the previous record (all on the first)
+            for (u32 k = 0; k < 16; ++k)
+                if (!i || r.gpr[k] != it.recs.data[i - 1].gpr[k]) out_text(o, " %s=%llX", rn[k], (unsigned long long)r.gpr[k]);
+            out_text(o, "\n");
+        }
+        vec_free(&it.recs);
+    }
     if (b->unimplemented.count) {
         out_text(o, "---- system calls without an implementation ----\n");
         out_list_begin(o, "unimplemented");
@@ -246,9 +342,12 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         }
         out_list_end(o);
     }
+    if (report) emu_report_out(o, &p, why);
     vec_free(&tr.recs);
     win_process_free(&p);
     emu_free(&e);
+    vec_free(&replies);
+    vec_free(&reply_mem);
     file_unmap(&f);
     return true;
 }

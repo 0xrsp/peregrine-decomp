@@ -373,7 +373,10 @@ TEST(test_emu_alu_popf, "emu-alu: pushf / popf privileged bits") {
     CHECK(emu_step(&e) == EMU_STOP_INSN_LIMIT);
     const u64 want = 0x202 | 0xFD5 | (1ull << 8) | (1ull << 10) | (1ull << 14) | (1ull << 18) | (1ull << 21);
     CHECKF(e.cpu.rflags == want, "rflags %llX want %llX", (unsigned long long)e.cpu.rflags, (unsigned long long)want);
-    CHECK(emu_step(&e) == EMU_STOP_INSN_LIMIT && peek64(&e, sp) == want && e.cpu.gpr[EMU_RSP] == sp);
+    // TF is now set: pushfq completes, then the single-step trap (#DB) stops the run past it
+    CHECK(emu_step(&e) == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_DB && peek64(&e, sp) == want &&
+          e.cpu.gpr[EMU_RSP] == sp);
+    e.cpu.rflags &= ~EMU_TF;
     // 16-bit popf: only the low word changes, rsp moves by 2
     u16 w = 0x0001;
     emu_mem_poke(&e.mem, sp, &w, 2);

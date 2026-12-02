@@ -39,6 +39,8 @@ bool starts_ci(const wchar_t* a, u32 al, const wchar_t* b) {
 // Device named by an object name (absolute, or relative to a console handle). WIN_DEV_NONE = a VFS path.
 u8 device_of(const wchar_t* n, u32 len, bool rel_console) {
     if (eq_ci(n, len, L"\\Device\\Null") || eq_ci(n, len, L"\\??\\NUL") || eq_ci(n, len, L"\\\\.\\NUL")) return WIN_DEV_NULL;
+    if (eq_ci(n, len, L"\\Device\\KsecDD")) return WIN_DEV_KSEC;
+    if (eq_ci(n, len, L"\\Device\\DeviceApi\\CMApi")) return WIN_DEV_CMAPI;
     const wchar_t* tail = n;
     u32 tl = len;
     if (starts_ci(n, len, L"\\Device\\ConDrv")) {
@@ -116,9 +118,9 @@ u32 open_file(WinSyscall* sc, u64 out_handle, u32 access, u64 oa_va, u64 iosb, u
         WinVfsInfo info;
         win_vfs_query(p->vfs, node, &info);
         if (info.read_only && wants_write(access)) return WIN_STATUS_ACCESS_DENIED;     // the DLL folder
-    } else if (disposition == WIN_FILE_CREATE) {
+    } else if (disposition == WIN_FILE_CREATE && dev < WIN_DEV_CON_IN) {
         return WIN_STATUS_OBJECT_NAME_COLLISION;
-    }
+    }   // ConDrv objects are opened with FILE_CREATE (kernelbase's "\Connect" relative to the ConsoleHandle)
     u64 h;
     if (const u32 st = new_file_handle(p, node, dev, access, options, &h)) return st;
     if (!win_sys_put_u64(sc, out_handle, h)) {
@@ -963,6 +965,29 @@ WIN_SYSCALL(NtDeviceIoControlFile) {
         win_sys_put_iosb(sc, win_sys_arg(sc, 4), st, info);
         signal_event(sc, win_sys_arg(sc, 1));
         return st;
+    }
+    if (f->device == WIN_DEV_KSEC) {
+        // bcryptprimitives seeds its PRNG from the kernel's (IOCTL_KSEC_RNG 0x390004 and friends): every request with
+        // an output buffer gets bytes of a deterministic stream (splitmix64 over the sandbox cookie and position)
+        const u64 out = win_sys_arg(sc, 8);
+        const u32 n = (u32)win_sys_arg(sc, 9);
+        if (n > 0x100000) return WIN_STATUS_INVALID_PARAMETER;
+        u8 buf[4096];
+        for (u32 done = 0; done < n;) {
+            const u32 k = n - done < sizeof(buf) ? n - done : (u32)sizeof(buf);
+            for (u32 i = 0; i < k; i += 8) {
+                u64 x = (p->sys->ksec_rng++ + p->sys->cfg.cookie) * 0x9E3779B97F4A7C15ull;
+                x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+                x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+                x ^= x >> 31;
+                memcpy(buf + i, &x, k - i < 8 ? k - i : 8);
+            }
+            if (!win_write(p, out + done, buf, k)) return WIN_STATUS_ACCESS_VIOLATION;
+            done += k;
+        }
+        win_sys_put_iosb(sc, win_sys_arg(sc, 4), WIN_STATUS_SUCCESS, n);
+        signal_event(sc, win_sys_arg(sc, 1));
+        return WIN_STATUS_SUCCESS;
     }
     win_sys_note(p, "NtDeviceIoControlFile 0x%X", code);
     return WIN_STATUS_INVALID_DEVICE_REQUEST;

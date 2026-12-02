@@ -3,6 +3,7 @@
 // continues at ntdll!KiUserExceptionDispatcher. NtContinue / NtContinueEx / NtRaiseException / NtTestAlert, CONTEXT
 // conversion and the automatic growth of thread stacks through their guard pages (boot.h).
 #include "emu/win/process_int.h"
+#include "emu/win/sandbox.h"
 #include "emu/emu_ops.h"
 #include <stdio.h>
 
@@ -187,6 +188,7 @@ bool win_exception_deliver(WinProcess* p, const WinExceptionRecord* r, const Emu
     ++b->exceptions;
     b->last_exception_code = r->code;
     b->last_exception_address = r->address;
+    win_sandbox_on_exception(p, r);     // run report
     return true;
 }
 
@@ -242,6 +244,7 @@ u32 win_exception_hook(Emu* e, EmuException* x, void* user) {
         case EMU_EXC_DB:
             r.code = WIN_EXC_SINGLE_STEP;
             if (x->flags & EMU_EXCF_SOFT) state.rip = e->cpu.rip;   // int1: reported after the instruction
+            else state.rflags &= ~EMU_TF;   // trap flag: the kernel clears TF in the trap frame (one step per set)
             r.address = state.rip;
             break;
         case EMU_EXC_AC: r.code = WIN_EXC_DATATYPE_MISALIGNMENT; break;

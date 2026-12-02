@@ -34,6 +34,9 @@ enum EdFlags : u32 {
     ED_ALIGN16 = 32,        // memory operands 16-byte aligned in 7 of 8 iterations (legacy SSE m128 forms)
     ED_MXCSR_EXC = 64,      // random MXCSR exception masks (unmasked SIMD exceptions: #XM compared, with MXCSR /
                             // XMM from the fault context)
+    ED_CROSS = 256,         // memory operands straddle a page boundary in half the iterations: the guard page
+                            // (fault) or the boundary between the two data pages (split access)
+    ED_RWX = 512,           // snippets: the code page is writable in the emulator too (self-modifying code)
 };
 
 struct EdForm {
@@ -61,6 +64,9 @@ constexpr u32 ED_DEFAULT_ITERS = 64;
 // Runs `text` `iterations` times; failures go through check_failed (tests/test.h). seed 0 = derived from the text
 // (reproducible). Returns the number of mismatching iterations.
 u32 emu_diff_check(const char* text, u32 iterations, u32 flags = 0, u64 undef = 0, u64 seed = 0);
+// Whether emu_diff_check accepts the instruction encoded at `code` (not a branch, no fs / gs / rip-relative /
+// 32-bit-address operand, not one of the by-design differences such as cpuid / rdtsc).
+bool emu_diff_supported(const u8* code, u32 len);
 // A multi-instruction snippet (asm text with labels; branches allowed as long as it ends by falling off its end), run
 // natively and in the emulator until its end. Registers start random except: r15 = the data buffer's base, rbx / rsi /
 // rdi = somewhere in its middle (0x800..0xC00), rcx in [0, 32] with ED_SMALL_RCX. The snippet must terminate for
@@ -69,3 +75,7 @@ u32 emu_diff_snippet(const char* text, u32 iterations, u32 flags = 0, u64 undef 
 // Every registered form `iterations` times (the long mode). Returns the number of failing forms.
 u32 run_emu_diff(u32 iterations, u64 seed);
 u32 emu_diff_form_count();
+// tests/test_emu_verify.cpp: generated forms (random registers, addressing, prefixes) `forms` times, and the system
+// DLL mnemonic coverage report. Return the number of failing forms / unimplemented mnemonics.
+u32 run_emu_fuzz(u32 forms, u64 seed);
+u32 run_emu_coverage(const char* dll_dir);

@@ -271,7 +271,7 @@ bool emu_setup(EdRun* r) {
     Emu* e = &r->emu;
     bool ok = emu_mem_map(&e->mem, (u64)g_host.stub, 0x1000, EMU_PROT_RWX) == EMU_MEM_OK;
     ok = ok && emu_mem_poke(&e->mem, (u64)g_host.stub, g_host.stub, OFF_IN) == OFF_IN;
-    ok = ok && emu_mem_protect(&e->mem, (u64)g_host.stub, 0x1000, EMU_PROT_RX, nullptr) == EMU_MEM_OK;
+    if (!(r->flags & ED_RWX)) ok = ok && emu_mem_protect(&e->mem, (u64)g_host.stub, 0x1000, EMU_PROT_RX, nullptr) == EMU_MEM_OK;
     ok = ok && emu_mem_map(&e->mem, (u64)g_host.data, DATA_SIZE, EMU_PROT_RW) == EMU_MEM_OK;
     ok = ok && emu_mem_map(&e->mem, (u64)g_host.stack, STACK_SIZE, EMU_PROT_RW) == EMU_MEM_OK;
     return ok;
@@ -338,7 +338,10 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
         const EmuMemOpInfo& m = r->info.mem[i];
         const u64 size = m.size ? m.size : 1;
         u64 off;
-        if (!(r->flags & (ED_NO_FAULTS | ED_SMALL_RCX)) && m.access && rng->below(16) == 0) off = DATA_SIZE - size + 1 + rng->below((u32)size);
+        if ((r->flags & ED_CROSS) && size > 1 && rng->below(2)) {
+            const u64 boundary = rng->below(2) ? DATA_SIZE : DATA_SIZE / 2;
+            off = boundary - size + 1 + rng->below((u32)size - 1);
+        } else if (!(r->flags & (ED_NO_FAULTS | ED_SMALL_RCX)) && m.access && rng->below(16) == 0) off = DATA_SIZE - size + 1 + rng->below((u32)size);
         else if (r->flags & ED_SMALL_RCX) off = 0x800 + rng->below(0x800);
         else off = rng->below((u32)(DATA_SIZE - size + 1));
         if ((r->flags & ED_ALIGN16) && rng->below(8) && off + size <= DATA_SIZE) off &= ~(u64)15;
@@ -536,6 +539,15 @@ void emu_diff_register(EdFormReg* r) {
 
 u32 emu_diff_check(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed) {
     return run_form(text, iterations, flags, undef, seed);
+}
+
+bool emu_diff_supported(const u8* code, u32 len) {
+    EdRun* r = (EdRun*)calloc(1, sizeof(EdRun));
+    if (!r) return false;
+    char why[128];
+    const bool ok = emu_insn_info(code, len, 0x10000, &r->info) && !form_refused(r, why, sizeof(why));
+    free(r);
+    return ok;
 }
 
 u32 emu_diff_snippet(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed) {

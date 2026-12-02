@@ -191,6 +191,9 @@ bool win_pe_version(const u8* file, u64 size, u16 ver[4]);
 
 // ---- process ----
 
+struct WinSandboxConfig;
+struct WinSandbox;
+
 struct WinProcessOpts {
     const wchar_t* dll_dir;         // host folder with the real DLLs (READ only); null = GetSystemDirectoryW
     const wchar_t* image_path;      // guest path; null = C:\Users\User\Desktop\<name>
@@ -206,6 +209,7 @@ struct WinProcessOpts {
     const void* stdin_data;
     u32 stdin_size;
     bool console_mode;
+    const WinSandboxConfig* sandbox;            // fake network / API trace / report (sandbox.h); null = defaults
 };
 
 struct WinRunOpts {
@@ -240,6 +244,7 @@ struct WinNlsView {
 };
 
 struct WinSetupReg;
+struct WinApiStubState;
 
 struct WinBoot {
     wchar_t dll_dir[260];
@@ -282,6 +287,8 @@ struct WinBoot {
     bool switch_pending;            // the running thread blocked / exited: pick another
     char stop_msg[256];
     u32 next_tid;
+    WinApiStubState* api_stubs;     // DLL-boundary stub hooks (apistub.cpp)
+    WinSandbox* sandbox;            // sandbox environment: network, events for the run report (sandbox.h)
 };
 
 bool win_process_create(WinProcess* p, Emu* e, const u8* exe, u64 exe_size, const wchar_t* exe_name,

@@ -199,6 +199,13 @@ bool set_fault(EmuMem* m, u64 va, u8 access, u8 kind) {
     return false;
 }
 
+// An access outside the guest's user half: the upper canonical half is kernel space (a #PF on supervisor pages, which
+// Windows reports with the address), anything else is non-canonical (#GP). Measured against the host
+// (emu-verify "kernel-half and non-canonical addresses").
+bool outside_fault(EmuMem* m, u64 va, u8 access) {
+    return set_fault(m, va, access, va >= 0xFFFF800000000000ull ? EMU_FAULT_PROT : EMU_FAULT_NONCANON);
+}
+
 }  // namespace
 
 const char* emu_mem_status_name(u8 status) {
@@ -486,7 +493,7 @@ bool emu_mem_access_slow(EmuMem* m, u64 va, void* buf_, u32 size, u8 access_) {
     const u8 access = access_ == EMU_ACC_RMW ? EMU_ACC_WRITE : access_;
     const bool writing = access_ == EMU_ACC_WRITE;
     const u64 end = va + size;
-    if (va >= EMU_VA_LIMIT || end > EMU_VA_LIMIT || end < va) return set_fault(m, va, access, EMU_FAULT_NONCANON);
+    if (va >= EMU_VA_LIMIT || end > EMU_VA_LIMIT || end < va) return outside_fault(m, va, access);
     const u64 p0 = va >> 12, p1 = (end - 1) >> 12;
     u32 need = 0;
     for (u64 pn = p0; pn <= p1; ++pn) {
@@ -566,7 +573,7 @@ u32 emu_mem_fetch(EmuMem* m, u64 va, u8* out, u32 max) {
     while (done < max) {
         const u64 cur = va + done;
         if (cur < va || cur >= EMU_VA_LIMIT) {
-            if (!done) set_fault(m, cur, EMU_ACC_EXEC, EMU_FAULT_NONCANON);
+            if (!done) outside_fault(m, cur, EMU_ACC_EXEC);
             break;
         }
         const u64 pn = cur >> 12;

@@ -117,6 +117,8 @@ struct WinSysFile {         // per open file object (WinObject.data2 = index + 1
 enum WinSysDevice : u8 {
     WIN_DEV_NONE,           // a VFS file / directory
     WIN_DEV_NULL,           // \Device\Null
+    WIN_DEV_KSEC,           // \Device\KsecDD (bcryptprimitives' random seed)
+    WIN_DEV_CMAPI,          // \Device\DeviceApi\CMApi (cfgmgr32 opens it in DllMain; no devices behind it)
     WIN_DEV_CON_IN,         // console / std streams
     WIN_DEV_CON_OUT,
     WIN_DEV_CON_ERR,
@@ -156,6 +158,12 @@ struct WinSysWorker {       // worker factory (WIN_OBJ_OTHER / WIN_OTHER_WORKER_
     u64 stack_reserve, stack_commit;
 };
 
+struct WinSysWaitPacket {   // NtAssociateWaitCompletionPacket on an object not yet signalled (objects.cpp)
+    u32 packet_obj, iocp_obj, target_obj;   // object indexes + 1
+    u32 status;
+    u64 key, apc, info;
+};
+
 // WinObject.flags of WIN_OBJ_OTHER objects
 enum WinSysOtherKind : u16 {
     WIN_OTHER_KEYED_EVENT = 1,
@@ -188,6 +196,9 @@ struct WinSys {
     // Notes on things the guest asked for that are not implemented (unknown info classes ...), de-duplicated.
     Vec<char> notes;
     u32 note_count;
+    u64 user_shared;                // win32k's read-only shared view for user32 (sys_user.cpp), 0 = not yet
+    u64 ksec_rng;                   // \Device\KsecDD random stream position (deterministic)
+    Vec<WinSysWaitPacket> wait_packets;   // pending thread-pool waits: posted when the target is signalled
 };
 
 bool win_sys_init(WinProcess* p, const WinSysConfig* cfg);       // cfg may be null (defaults)
@@ -245,6 +256,9 @@ bool win_sys_is_self(WinProcess* p, u64 process_handle);
 // NtOpenSection of \Sessions\<n>\Windows\SharedSection: creates the read-only shared section (static server data
 // for basesrv). Returns NTSTATUS, or WIN_STATUS_OBJECT_NAME_NOT_FOUND for other names.
 u32 win_sys_csr_open_section(WinSyscall* sc, const WinObjAttr* oa, u32 access, u64 out_handle);
+// user32's CsrClientConnectToServer(server DLL 3): fills the USERCONNECT at `info` (`size` bytes, guest memory) with
+// the SHAREDINFO of a minimal win32k (sys_user.cpp). Returns an NTSTATUS.
+u32 win_user_connect(WinSyscall* sc, u64 info, u32 size);
 
 // ---- sections (sys_section.cpp) ----
 WinSysSection* win_sys_section(WinProcess* p, u64 handle, u32* index);  // section of a section handle

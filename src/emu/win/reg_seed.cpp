@@ -124,10 +124,33 @@ const char s_seed[] = R"SEED(
 "StandardName"="Coordinated Universal Time"
 "DaylightName"="Coordinated Universal Time"
 "DynamicDaylightTimeDisabled"=dword:0
+[\Registry\Machine\System\CurrentControlSet\Control\NetworkProvider\HwOrder]
+"ProviderOrder"="RDPNP,LanmanWorkstation,webclient"
+[\Registry\Machine\System\CurrentControlSet\Control\NetworkProvider\Order]
+"ProviderOrder"="RDPNP,LanmanWorkstation,webclient"
+[\Registry\Machine\System\CurrentControlSet\Control\NetworkProvider\ProviderOrder]
+"RDPNP"=dword:1
+"LanmanWorkstation"=dword:2
+"webclient"=dword:3
 [\Registry\Machine\System\CurrentControlSet\Services\Tcpip\Parameters]
 "Hostname"="DESKTOP-PG01"
 "Domain"=""
 "NV Hostname"="DESKTOP-PG01"
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters]
+"WinSock_Registry_Version"="2.0"
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9]
+"Num_Catalog_Entries64"=dword:0
+"Num_Catalog_Entries"=dword:0
+"Next_Catalog_Entry_ID"=dword:0x3e9
+"Serial_Access_Num"=dword:1
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9\Catalog_Entries64]
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9\Catalog_Entries]
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\NameSpace_Catalog5]
+"Num_Catalog_Entries64"=dword:0
+"Num_Catalog_Entries"=dword:0
+"Serial_Access_Num"=dword:1
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\NameSpace_Catalog5\Catalog_Entries64]
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\NameSpace_Catalog5\Catalog_Entries]
 [\Registry\Machine\Hardware\Description\System\CentralProcessor\0]
 "ProcessorNameString"="Peregrine Virtual CPU"
 "Identifier"="Intel64 Family 6 Model 85 Stepping 7"

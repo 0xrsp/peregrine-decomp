@@ -565,6 +565,7 @@ static bool same_addr(PirFunc* f, u32 a1, u32 a2) {
 }
 
 static bool readonly_addr(PirFunc* f, u64 va, u32 size) {
+    if (f->vm) return false;                        // bytecode: constant addresses are linear memory / object slots
     const Image* img = &f->prog->img;
     const Rva rva = image_rva(img, va);
     if (rva == RVA_NONE || rva + size > img->mem_size) return false;

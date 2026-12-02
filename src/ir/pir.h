@@ -19,7 +19,9 @@ enum PirReg : u16 {
     PR_NONE = 0xFFFF,
 };
 
-enum LocSpace : u8 { LS_REG, LS_STACK, LS_FLAGS, LS_MEM };
+// LS_VAR: a bytecode variable (MANAGED.md §2.8, ir/vl.h): wasm / CIL / JVM local or argument, Dalvik register, operand
+// stack slot; `off` = its index (PirVmInfo names / types), [0, PirVmInfo.nparams) are the parameters.
+enum LocSpace : u8 { LS_REG, LS_STACK, LS_FLAGS, LS_MEM, LS_VAR };
 
 // Stack offsets below a dynamic stack allocation (alloca: `sub rsp, reg`, x86 `__alloca_probe` with an unknown eax).
 // Each site gets its own zone: the stack pointer after site z is tracked as offset -z * SP_ZONE_GAP, so outgoing
@@ -46,7 +48,12 @@ struct PirLoc {
 // ---- values ----
 
 enum ValKind : u8 { V_CONST, V_LOC, V_SSA };
-enum ValFlags : u8 { VF_STACK = 1 /* constant is a stack frame offset (address of a slot) */ };
+enum ValFlags : u8 {
+    VF_STACK = 1,                   // constant is a stack frame offset (address of a slot)
+    VF_RVA = 2,                     // bytecode: constant is an image address (VA) to name (function, literal, global slot)
+    VF_MEM = 4,                     // bytecode: constant is a linear-memory address (wasm): VA = base + PirVmInfo.mem_bias + c
+    VF_FLOAT = 8,                   // bytecode: the value has a floating-point type (typed VMs: float constants, loads)
+};
 
 struct PirVal {
     u64 c;                          // V_CONST: value (zero-extended to 64 bits); VF_STACK: frame offset
@@ -167,6 +174,19 @@ struct PirIndirect {
     u8 is_call;
     u8 is_table;                    // targets come from a table indexed by `index`
     u32 index;                      // value used as table index (switch), NONE otherwise
+    u8 has_dflt;                    // bytecode switches: `dflt` is the explicit default target (out-of-range index)
+    Rva dflt;
+};
+
+// Bytecode functions (MANAGED.md §2.8, ir/vl.h): what the emitter needs beyond the ops. Null for native code.
+struct PirVmInfo {
+    u32 nparams;                    // LS_VAR [0, nparams): the parameters, in order (the `this` argument included)
+    u32 nvars;                      // LS_VAR [0, nvars) have names / types below
+    const char* const* names;       // per variable: name, null = automatic (a1.. / v1..)
+    const char* const* types;       // per variable: C type text, null = by size and use
+    i64 mem_bias;                   // VF_MEM constants: VA = image base + mem_bias + c
+    u8 isa;                         // Isa of the function
+    u8 managed;                     // object model (CIL / JVM / Dalvik): managed call syntax in the output
 };
 
 struct Decompiler;
@@ -195,6 +215,7 @@ struct PirFunc {
     Vec<u32> pending;               // (anchor op, new op) pairs inserted by passes, applied by pir_apply_inserts
     Vec<u64> call_masks;            // (call op, registers written since the previous call) pairs from the lifter
     Vec<u64> blk_wmask;             // per lifted block: registers written after its last call (PIR_BLK_CALL: has a call)
+    const PirVmInfo* vm;            // bytecode function (MANAGED.md §2.8), null for native code
     u8 ret_kind;                    // RetKind of this function (pir_fix_returns)
     u8 ret_size;
 

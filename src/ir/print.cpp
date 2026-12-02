@@ -36,6 +36,10 @@ static void loc_name(const PirFunc* f, u32 loc, char* buf, u32 cap) {
             else snprintf(buf, cap, "stk_%X", (u32)l.off);
             break;
         case LS_FLAGS: snprintf(buf, cap, "flags"); break;
+        case LS_VAR:
+            if (f->vm && (u32)l.off < f->vm->nvars && f->vm->names && f->vm->names[l.off]) snprintf(buf, cap, "%s", f->vm->names[l.off]);
+            else snprintf(buf, cap, "l%d", l.off);
+            break;
         default: snprintf(buf, cap, "mem"); break;
     }
 }

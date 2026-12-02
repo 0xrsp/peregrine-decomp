@@ -2,6 +2,7 @@
 // callee's code — register arguments live at entry (callee liveness), stack arguments read, `ret N`, x87 returns.
 #include "ir/x86_code.h"
 #include "decomp/internal.h"
+#include "ir/vl.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,7 +33,8 @@ bool decomp_proto(Decompiler* d, Rva target, DecompProto* out) {
     memset(out, 0, sizeof(*out));
     out->nargs = 0xFF;
     out->stack_pop = 0xFFFF;
-    if (!d->opt.proto || target == RVA_NONE) return false;
+    if (target == RVA_NONE) return false;
+    if (!d->opt.proto) return d->an->prog->img.vm && vl_proto(d->an, target, out);     // bytecode: module signatures
     u32* slot = proto_slot(d, target);
     if (slot && *slot != NONE) return proto_get(d, *slot, out);
     char buf[64];
@@ -42,7 +44,7 @@ bool decomp_proto(Decompiler* d, Rva target, DecompProto* out) {
         memset(out, 0, sizeof(*out));
         out->nargs = 0xFF;
         out->stack_pop = 0xFFFF;
-        ok = false;
+        ok = d->an->prog->img.vm && vl_proto(d->an, target, out);   // bytecode: module signatures
     }
     if (ok && out->nargs > 16 && out->nargs != 0xFF) out->nargs = 16;
     if (slot) proto_store(d, slot, target, ok, out);
@@ -786,6 +788,7 @@ static void summaries_callees_first(Decompiler* d, u32 root) {
 
 const FuncSummary* decomp_summary(Decompiler* d, u32 func) {
     if (!d->sums || func >= d->an->func_count) return nullptr;
+    if (!isa_is_x86(d->an->funcs[func].isa)) return nullptr;      // bytecode: prototypes come from the module (ir/vl.h)
     FuncSummary* s = &d->sums[func];
     if (s->state) return s;
     if ((d->sum_walk && d->depth > 0) || d->depth >= 4) return nullptr;

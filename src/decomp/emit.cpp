@@ -30,6 +30,7 @@ struct OutVar {
     u32 strct;                      // struct proposal this variable points to, NONE
     u32 key;                        // stable key (offset into OutState.names), NONE for temporaries
     i32 off;                        // stack offset (VK_STACK / VK_ESC)
+    i32 vmvar;                      // bytecode: LS_VAR index of the variable (PirVmInfo names / types), -1
 };
 
 struct EdgeCopy {
@@ -211,6 +212,10 @@ static void prepare(OutState* O) {
         if ((op.kind == P_TRUNC && op.aux2 == 0) || op.kind == P_COPY)
             if (op.src[0] < nv && op.dst < nv) O->sign.data[op.src[0]] += O->sign.data[op.dst];
     }
+    // bytecode: values the front end typed as floating point
+    if (f->vm)
+        for (u32 v = 0; v < nv; ++v)
+            if (f->vals.data[v].vf & VF_FLOAT) O->isf.data[v] = 1;
     // float through copies / phis / selects
     for (u32 iter = 0; iter < 3; ++iter)
         for (u32 oi = 0; oi < no; ++oi) {
@@ -708,6 +713,7 @@ static u32 new_var(OutState* O, const char* name, u32 size, u8 kind, const char*
     v->kind = kind;
     v->tytext = v->strct = NONE;
     v->key = koff;
+    v->vmvar = -1;
     return O->vars.count - 1;
 }
 
@@ -743,6 +749,7 @@ static u32 web_width(OutState* O, u32 v) { return O->width.data[find(O, v)]; }
 
 static int arg_position(const OutState* O, const PirLoc& l, u32 nreg_x86) {
     const CallConvDesc* cc = O->f->cc;
+    if (l.space == LS_VAR) return O->f->vm && (u32)l.off < O->f->vm->nparams ? l.off : -1;     // bytecode parameter
     if (l.space == LS_REG) {
         const int i = abi_int_arg_index(cc, (u8)l.reg);
         if (i >= 0) return i;
@@ -875,7 +882,19 @@ static void assign_vars(OutState* O) {
         u32 loc = x.loc;
         // name stack webs after their slot, unexpected register inputs after the register
         for (u32 m = r; m != NONE && loc == NONE; m = O->next_member.data[m]) loc = f->vals.data[m].loc;
-        if (loc != NONE && f->locs.data[loc].space == LS_STACK) {
+        i32 vmvar = -1;
+        if (loc != NONE && f->locs.data[loc].space == LS_VAR && f->vm) {
+            // bytecode local: its name from the module (wasm name section, CIL / JVM debug info), else v<n> / l<index>
+            const i32 idx = f->locs.data[loc].off;
+            const u32 n = ++O->loc_names.data[loc];
+            const char* nm = (u32)idx < f->vm->nvars && f->vm->names ? f->vm->names[idx] : nullptr;
+            if (nm && n == 1) snprintf(nb, sizeof(nb), "%s", nm);
+            else if (nm) snprintf(nb, sizeof(nb), "%s_%u", nm, n);
+            else snprintf(nb, sizeof(nb), "v%u", ++nlocal);
+            if (n == 1) snprintf(key, sizeof(key), "l%d", idx);
+            else snprintf(key, sizeof(key), "l%d.%u", idx, n);
+            vmvar = idx;
+        } else if (loc != NONE && f->locs.data[loc].space == LS_STACK) {
             const i32 off = f->locs.data[loc].off;
             const u32 n = ++O->loc_names.data[loc];         // several webs of one slot: var_18, var_18_2, ...
             const char* debug = nullptr;                     // the PDB's name for this slot
@@ -908,6 +927,7 @@ static void assign_vars(OutState* O) {
         const u32 var = new_var(O, nb, web_width(O, r), kind, key);
         O->vars.data[var].isf = O->isf.data[r];
         O->vars.data[var].off = loc != NONE ? f->locs.data[loc].off : 0;
+        O->vars.data[var].vmvar = vmvar;
         i32 sg = 0;
         for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
             sg += O->sign.data[m];
@@ -1091,6 +1111,12 @@ static void set_type_text(OutState* O, u32 var, const char* text, u32 size, bool
 static void proto_types(OutState* O) {
     PirFunc* f = O->f;
     DecompProto p;
+    if (f->vm && f->vm->types)                  // bytecode locals: their declared types (CIL local signature, ...)
+        for (u32 i = 0; i < O->vars.count; ++i) {
+            const i32 k = O->vars.data[i].vmvar;
+            if (k >= 0 && (u32)k < f->vm->nvars && f->vm->types[k] && f->vm->types[k][0])
+                set_type_text(O, i, f->vm->types[k], O->vars.data[i].size);
+        }
     if (decomp_proto(O->dc, f->an->funcs[f->func].start, &p) && p.nargs != 0xFF)
         for (u32 i = 0; i < O->nparams && i < 16 && i < p.nargs; ++i)
             set_type_text(O, O->param_var[i], p.arg_type[i], p.arg_size[i] ? p.arg_size[i] : f->ptr);
@@ -1350,6 +1376,21 @@ static void struct_defs(OutState* O) {
 
 // ---- names of addresses ----
 
+// The address an integer constant stands for: in native code the constant itself (a VA); in bytecode (PirVmInfo) only
+// the constants the front end flagged (VF_RVA: a VA; VF_MEM: a wasm linear-memory address), so plain numbers never
+// print as names in images whose addresses start at 0.
+static bool const_va(const OutState* O, u32 v, u64* va) {
+    const PirFunc* f = O->f;
+    const PirVal& x = f->vals.data[v];
+    *va = x.c;
+    if (!f->vm || (x.vf & VF_RVA)) return true;
+    if (x.vf & VF_MEM) {
+        *va = f->prog->img.base + (u64)f->vm->mem_bias + x.c;
+        return true;
+    }
+    return false;
+}
+
 static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* rva_out) {
     const PirFunc* f = O->f;
     const Rva rva = image_rva(&f->prog->img, va);
@@ -1366,7 +1407,12 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
     for (u32 i = 0; i < f->prog->img.import_count; ++i) {
         const Import& imp = f->prog->img.imports[i];
         if (imp.iat != rva) continue;
-        if (imp.name) snprintf(buf, cap, "__imp_%s", imp.name);
+        if (imp.name && f->vm) {                                         // bytecode import slot: the import itself
+            const size_t dl = imp.dll ? strlen(imp.dll) : 0;            // without its module (wasm "env.")
+            const bool strip = dl && !strncmp(imp.name, imp.dll, dl) && imp.name[dl] == '.' && imp.name[dl + 1];
+            snprintf(buf, cap, "%s", strip ? imp.name + dl + 1 : imp.name);
+        }
+        else if (imp.name) snprintf(buf, cap, "__imp_%s", imp.name);
         else snprintf(buf, cap, "__imp_%s_%u", imp.dll ? imp.dll : "ord", imp.ordinal);
         *kind = DTK_GLOBAL;
         return true;
@@ -1475,8 +1521,10 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
         return;
     }
     // address constants
-    if (x.size == O->f->ptr && x.c >= O->f->prog->img.base && x.c - O->f->prog->img.base < O->f->prog->img.mem_size) {
-        const Rva rva = (Rva)(x.c - O->f->prog->img.base);
+    u64 xva = x.c;
+    if (O->f->vm && !const_va(O, v, &xva)) xva = ~0ull;
+    if ((x.size == O->f->ptr || O->f->vm) && xva >= O->f->prog->img.base && xva - O->f->prog->img.base < O->f->prog->img.mem_size) {
+        const Rva rva = (Rva)(xva - O->f->prog->img.base);
         const u32 s = an_string_at(O->f->an, rva);
         if (s != NONE) {
             char buf[400];
@@ -1488,7 +1536,7 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
         char buf[128];
         u8 kind;
         Rva r;
-        if (global_name(O, x.c, buf, sizeof(buf), &kind, &r)) {
+        if (global_name(O, xva, buf, sizeof(buf), &kind, &r)) {
             if (kind != DTK_FUNC) tok(O, DTK_PUNCT, "&");
             tok(O, kind, buf, r);
             return;
@@ -1633,8 +1681,9 @@ static bool scaled_index(OutState* O, u32 off, u32 size, u32* idx, i64* c) {
     if (!size) return false;
     if (pir_is_int(f, off)) {
         // an address in the image is the base of a global table (index + &table), not an index
-        const u64 va = f->vals.data[off].c;
-        if (vsz(O, off) == f->ptr && va >= f->prog->img.base && va - f->prog->img.base < f->prog->img.mem_size) return false;
+        u64 va;
+        const bool addr = const_va(O, off, &va);
+        if (addr && vsz(O, off) == f->ptr && va >= f->prog->img.base && va - f->prog->img.base < f->prog->img.mem_size) return false;
         const i64 k = pir_sext(f->vals.data[off].c, vsz(O, off));
         if (k % (i64)size) return false;
         *c = k / (i64)size;
@@ -1688,7 +1737,8 @@ static bool index_expr(OutState* O, u32 addr, u32 size) {
         const u32 xv = plain_var(O, ix);
         if (xv != NONE && (O->vars.data[xv].strct != NONE || elem_of(O, xv) ||
                            (O->vars.data[xv].tytext != NONE && strchr(O->names.data + O->vars.data[xv].tytext, '*')))) continue;
-        const u64 va = f->vals.data[g].c;
+        u64 va;
+        if (!const_va(O, g, &va)) continue;                // bytecode: only flagged constants are tables
         if (va < f->prog->img.base || va - f->prog->img.base >= f->prog->img.mem_size) continue;
         if (an_string_at(f->an, (Rva)(va - f->prog->img.base)) != NONE) continue;
         char buf[128];
@@ -1870,17 +1920,18 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
             return;
         }
     }
-    if (pir_is_int(f, addr)) {
+    u64 cva;
+    if (pir_is_int(f, addr) && const_va(O, addr, &cva)) {
         char buf[128];
         u8 kind;
         Rva r;
-        if (global_name(O, f->vals.data[addr].c, buf, sizeof(buf), &kind, &r) && kind != DTK_FUNC) {
+        if (global_name(O, cva, buf, sizeof(buf), &kind, &r) && kind != DTK_FUNC) {
             tok(O, DTK_GLOBAL, buf, r);
             return;
         }
-        const Rva rva = image_rva(&f->prog->img, f->vals.data[addr].c);
+        const Rva rva = image_rva(&f->prog->img, cva);
         if (rva != RVA_NONE) {
-            tokf(O, DTK_GLOBAL, rva, "%s_%llX", sized_prefix(size), (unsigned long long)f->vals.data[addr].c);
+            tokf(O, DTK_GLOBAL, rva, "%s_%llX", sized_prefix(size), (unsigned long long)cva);
             return;
         }
     }
@@ -2044,11 +2095,11 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
         named = true;
     }
     if (named) {
-    } else if (pir_is_int(f, t)) {
+    } else if (u64 tva; pir_is_int(f, t) && const_va(O, t, &tva)) {
         char buf[128];
         u8 kind;
         Rva r;
-        if (global_name(O, f->vals.data[t].c, buf, sizeof(buf), &kind, &r)) { tok(O, DTK_FUNC, buf, r, op.addr); named = true; }
+        if (global_name(O, tva, buf, sizeof(buf), &kind, &r)) { tok(O, DTK_FUNC, buf, r, op.addr); named = true; }
     } else if (const PirOp* d = pir_def(f, t)) {
         if (d->kind == P_LOAD && pir_is_int(f, d->src[0]) && O->inl.data[t]) {
             if (const char* n = import_name(O, f->vals.data[d->src[0]].c)) {
@@ -3223,7 +3274,12 @@ static void terminator(OutState* O, u32 b, u32 next) {
                         if (f->blocks.data[succ[k]].start == to) tb = succ[k];
                     vec_push(&tgt, tb);
                 }
-                const u32 dflt = tgt.count == ind_rec->count ? table_default(tgt.data, tgt.count) : NONE;
+                u32 dflt = tgt.count == ind_rec->count ? table_default(tgt.data, tgt.count) : NONE;
+                if (ind_rec->has_dflt) {                // bytecode switch: its own default target
+                    dflt = NONE;
+                    for (u32 k = 0; k < B.nsucc; ++k)
+                        if (f->blocks.data[succ[k]].start == ind_rec->dflt) dflt = succ[k];
+                }
                 for (u32 i = 0; i < tgt.count; ++i) {
                     const u32 tb = tgt.data[i];
                     if (tb == dflt && tb != NONE) continue;

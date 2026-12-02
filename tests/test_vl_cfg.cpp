@@ -5,6 +5,7 @@
 #include "managed_fixtures.h"
 #include "core/arena.h"
 #include "graph/callgraph.h"
+#include "api/api.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -39,6 +40,31 @@ u32 vl_func(const Analysis* a, const char* name) {
         if (prefix == NONE && !strncmp(f, name, n)) prefix = i;
     }
     return prefix;
+}
+
+char* vl_cmd(const char* path, const char* line, bool* ok) {
+    *ok = false;
+    CmdCtx ctx;
+    ctx_init(&ctx, SRC_CLI);
+    ctx.deterministic = true;
+    char err[512];
+    if (!path || !ctx_open(&ctx, path, nullptr, false, err, sizeof(err))) {
+        CHECKF(false, "open %s: %s", path ? path : "?", err);
+        ctx_free(&ctx);
+        return nullptr;
+    }
+    ctx.db_path[0] = 0;                 // never write next to the fixtures
+    CmdOut o;
+    out_init(&o, false, 0);
+    *ok = cmd_run_line(&ctx, line, &o);
+    char* text = (char*)malloc((size_t)o.buf.count + 1);
+    if (text) {
+        if (o.buf.count) memcpy(text, o.buf.data, o.buf.count);
+        text[o.buf.count] = 0;
+    }
+    out_free(&o);
+    ctx_free(&ctx);
+    return text;
 }
 
 namespace {

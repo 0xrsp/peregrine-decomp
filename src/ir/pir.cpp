@@ -11,6 +11,7 @@ void pir_reset(PirFunc* f) {
     f->esc_ranges.count = f->end_addrs.count = f->pending.count = f->call_masks.count = f->blk_wmask.count = 0;
     f->ret_kind = 0;
     f->ret_size = 0;
+    f->vm = nullptr;
     for (u32 i = 0; i < PR_COUNT; ++i) f->reg_loc[i] = NONE;
     f->flags_loc = f->mem_loc = NONE;
     f->entry = 0;

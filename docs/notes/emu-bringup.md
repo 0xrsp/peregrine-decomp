@@ -3,8 +3,8 @@
 Step 3 completion of the emulator sandbox (DESIGN.md §6.18, PLAN.md "Emulator sandbox"): the merged emulator (core +
 ALU + flow + SSE + target + Windows process + Windows system calls, `int/emu`) runs real Windows user-mode startup —
 `ntdll!LdrInitializeThunk` -> loader -> kernel32 / kernelbase / CRT init -> the program -> `ExitProcess` — on the host's
-real DLLs (only read). This unit verified that on the dummy programs, added end-to-end tests, four more dummy programs
-(threads, C++ exceptions, dynamic CRT, typical sample behaviour), debugging tools (API trace, instruction trace, a
+real DLLs (only read). This unit verified that on the dummy programs, added end-to-end tests, five more dummy programs
+(threads, thread pool, C++ exceptions, dynamic CRT, typical sample behaviour), debugging tools (API trace, instruction trace, a
 replay differential of every instruction the real DLLs ran), then ran ~60 real System32 console tools and fixed what
 stopped them. For the integrator: "Decisions" and "Measured" go to DESIGN.md §12 / §14, the blocker log's knowledge to
 §6.18; PLAN.md step 3 ("done when a console hello world reaches main") is done, and two step-4 seams exist now
@@ -22,8 +22,8 @@ named its fixtures `emu_sys_*`; no separate `emu_files` fixture was added). Ever
 
 | File | What |
 |---|---|
-| `tests/test_emu_bringup.cpp` | 9 tests: the seven programs end to end (exit code, exact stdout, empty stderr, VFS changes + file contents, exception count, instruction-count bounds; `-v` prints instructions / ms / instructions per second), System32 console tools (cmd, findstr, sort, reg, tar: stable output prefixes), console mode, mutated samples (fuzz; `PG_EMU_FUZZ=N`), CPU regressions (rdssp / incssp / trap flag), replay differential (`PG_EMU_REPLAY=N`), determinism. Skipped when the host DLL folder has no ntdll.dll; a missing tool is skipped |
-| `tests/fixtures/emu_bringup.cmake` | `emu_threads_x64` (4 threads, critical section, interlocked, TLS, event, Sleep / GetTickCount64, exit 5), `emu_cppeh_x64` (C++ throw / rethrow / destructors, exit 9), `emu_hello_md_x64` (emu_hello.c with /MD: vcruntime140 + ucrtbase), `emu_behave_x64` (generated code, vectored handler for int3 / guard page / single step, LoadLibrary + GetProcAddress, registry round trip, file mapping, GetUserName, system facts, anti-debug queries; exit 11) |
+| `tests/test_emu_bringup.cpp` | 10 tests: the nine programs end to end (exit code, exact stdout, empty stderr, VFS changes + file contents, exception count, instruction-count bounds; `-v` prints instructions / ms / instructions per second), System32 console tools (cmd, findstr, sort, reg, tar: stable output prefixes), console mode, mutated samples (fuzz; `PG_EMU_FUZZ=N`), CPU regressions (rdssp / incssp / trap flag), replay differential (`PG_EMU_REPLAY=N`), determinism. Skipped when the host DLL folder has no ntdll.dll; a missing tool is skipped |
+| `tests/fixtures/emu_bringup.cmake` | `emu_tpool_x64` (thread-pool work, timer, registered wait; exit 13), `emu_threads_x64` (4 threads, critical section, interlocked, TLS, event, Sleep / GetTickCount64, exit 5), `emu_cppeh_x64` (C++ throw / rethrow / destructors, exit 9), `emu_hello_md_x64` (emu_hello.c with /MD: vcruntime140 + ucrtbase), `emu_behave_x64` (generated code, vectored handler for int3 / guard page / single step, LoadLibrary + GetProcAddress, registry round trip, file mapping, GetUserName, system facts, anti-debug queries; exit 11) |
 | `tests/emu_diff.h/.cpp` | + `emu_diff_supported(code, len)` (the replay test's filter) |
 | `src/emu/win/apistub.h/.cpp` | DLL-boundary stubs: `WIN_API_STUB(id, "dll", "Export") { ... }` hooks that export whenever the DLL is mapped (`win_map_image`), Win64 arguments in, rax out, or fall through to the real code |
 | `src/emu/win/stub_identity.cpp` | GetUserNameW/A, sspicli!GetUserNameExW, LookupAccountSidW/A, sechost!LookupAccountSidLocalW, LookupPrivilegeValue / Name / DisplayName (W/A): answered from the fake identity instead of lsass RPC |
@@ -36,6 +36,7 @@ named its fixtures `emu_sys_*`; no separate `emu_files` fixture was added). Ever
 | `src/emu/win/sys_proc.cpp` | + token claim / security-attribute classes 33 / 34 / 39; system classes 115, 182, 192, 250 |
 | `src/emu/win/reg.cpp`, `reg_seed.cpp` | missing keys are NAME_NOT_FOUND at any depth; NetworkProvider order keys |
 | `src/emu/win/sched.cpp` | KUSER clock written before every slice |
+| `src/emu/win/objects.cpp`, `sys.h` | pending wait completion packets (`WinSys.wait_packets`) fire when their object is signalled |
 | `src/emu/run.cpp`, `ops_alu_bits.cpp`, `win/except.cpp` | trap flag: single-step #DB after each instruction started with TF; popf ends its block; the kernel clears TF in the dispatched context |
 | `src/emu/ops_system.cpp` | + CET shadow-stack instructions (rdssp NOP, the rest #UD / #GP) |
 | `src/emu/win/boot.h`, `loader.cpp` | + `WinBoot.api_stubs`; `win_map_image` / `win_module_unmapped` attach / detach stubs |
@@ -136,6 +137,16 @@ Each entry: program, where it stopped, cause, fix. In the order found.
     zero bytes) were INVALID_INFO_CLASS + note; answered like the host kernel.
 16. **regsvr32 /?** (GUI path): integer divide by zero in user32 drawing a message box (zero metrics). Fix:
     MessageBox* stubbed at the DLL boundary (default button pressed, text to the notes).
+17. **emu_tpool** (new fixture): SubmitThreadpoolWork deadlocked ("every thread waits without a timeout"): worker
+    factories never started threads (`cfg.worker_threads` was off by default), and wait completion packets on objects
+    not yet signalled never fired (the thread pool's timers and RegisterWaitForSingleObject use them:
+    `NtCreateTimer2` + `NtAssociateWaitCompletionPacket(packet, port, timer)`). Fix: bring-up processes start
+    worker-factory threads (`setup_sys`), pending associations are kept (`WinSys.wait_packets`) and posted to their port
+    when the target is signalled (checked on every signal and before IOCP waits look at their queue; a port waiter's
+    deadline includes the due time of timers behind its packets), NtCancelWaitCompletionPacket drops them. Work, timer
+    and registered-wait callbacks run. Left: `QueueUserWorkItem` posts to the pool without any system call while the
+    worker waits in `NtWaitForWorkViaWorkerFactory`, and the item never runs (ntdll's idle-worker accounting expects
+    something of the worker factory not modelled; returning from the wait with 0 packets makes ntdll index packet -1).
 
 ## Real System32 tools in the sandbox (after the fixes)
 
@@ -176,6 +187,13 @@ CryptoAPI), tzutil (time zone id API), regsvr32 / msiexec / mshta (GUI).
 - **Trap flag in the interpreter**: checked once per block (a block entered with TF runs one instruction), popf with TF
   ends its block, iretq / NtContinue end blocks anyway: no per-instruction cost when TF is clear. A rep string chunk
   traps once per chunk (hardware traps per iteration).
+- **Thread-pool workers on by default** in bring-up processes (`WinSysConfig.worker_threads`): the scheduler is
+  deterministic, so worker threads cost nothing in reproducibility; programs using the thread pool need them. No process
+  of the test set starts a worker it didn't before (thread counts and instruction counts unchanged).
+- **Merged `wt/emu-verify`** (round 2, CPU verification) into this branch to resolve the one conflict early: its
+  checked-prefix fast path and this unit's single-step code share the block loop in run.cpp; its CET rows (ops_misc.cpp)
+  replaced this unit's (ops_system.cpp), which were the same apart from setssbsy / clrssbsy (#UD with CR4.CET = 0 is
+  right).
 - **KsecDD bytes deterministic** (seeded by the sandbox cookie), like rdrand.
 - **API trace = code hook over the user range** (every instruction pays a hook call while tracing; acceptable for a
   debugging aid). Module exports are indexed on first entry; a module unmapped and replaced at the same base keeps its
@@ -190,7 +208,8 @@ CryptoAPI), tzutil (time zone id API), regsvr32 / msiexec / mshta (GUI).
 
 ## Measured (2026-12-01, release, machine shared with ~15 agent builds)
 
-`peregrine-tests -v bring-up` (wall time = process creation + run + teardown, host DLLs of Windows 11 26100.9974):
+`peregrine-tests -v bring-up` (wall time = process creation + run + teardown, host DLLs of Windows 11 26100.9974; the
+first rows before, behave / tpool after merging emu-verify's faster run loop, ~85-95 M instructions/s for all):
 
 | Program | Instructions | Wall | Instructions/s |
 |---|---|---|---|
@@ -200,6 +219,8 @@ CryptoAPI), tzutil (time zone id API), regsvr32 / msiexec / mshta (GUI).
 | emu_threads_x64 (5 threads) | 7.40 M | 102 ms | 73 M |
 | emu_cppeh_x64 | 7.21 M | 103 ms | 70 M |
 | emu_hello_md_x64 (/MD) | 8.02 M | 113 ms | 71 M |
+| emu_behave_x64 | 9.11 M | 101 ms | 90 M |
+| emu_tpool_x64 (2 threads) | 7.15 M | 74 ms | 96 M |
 | cmd /c echo hi | 11.42 M | 155 ms | 74 M |
 | findstr /n b (stdin) | 10.27 M | 138 ms | 74 M |
 | sort (stdin) | 8.84 M | 122 ms | 72 M |
@@ -222,6 +243,8 @@ CryptoAPI), tzutil (time zone id API), regsvr32 / msiexec / mshta (GUI).
   (LsaConnectUntrusted / LsaCallAuthenticationPackage). Plan step 4's DLL-boundary stubs: the mechanism is here.
 - Winsock (AFD device) for hostname / ping / arp: step 4 fake network.
 - Child processes (net -> net1, cmd running programs) are refused (ACCESS_DENIED).
+- QueueUserWorkItem items never run (see blocker 17); thread-pool I/O completion (async file I/O) completes
+  synchronously as before.
 - win32k beyond user32's DllMain and message boxes: SERVERINFO is zero apart from the character tables (system
   metrics, colors); no windows, no GDI. `NtUserGetThreadState`, `NtGdiInit2`, `NtGetMUIRegistryInfo` unimplemented.
 - GetVersionEx compatibility (6.2 for manifest-less programs) needs a process default activation context (SxS).

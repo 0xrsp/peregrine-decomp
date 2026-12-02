@@ -1,0 +1,180 @@
+# Python 3.14.10, magic 2b0e0d0a, marshal version 5, 9 code objects
+# offset opcode opname arg ->jump_target argrepr (tab-separated; dis.get_instructions, caches hidden)
+
+## code mg_py314
+0	128	RESUME	0		
+2	82	LOAD_CONST	0		'Peregrine pyc fixture: Python 3.14+ syntax (template strings, unparenthesized except, deferred annotations).'
+4	116	STORE_NAME	0		__doc__
+6	82	LOAD_CONST	1		<code object templates at 0x0, file "mg_py314.py", line 4>
+8	23	MAKE_FUNCTION	-		
+10	116	STORE_NAME	1		templates
+12	82	LOAD_CONST	2		<code object handlers at 0x0, file "mg_py314.py", line 10>
+14	23	MAKE_FUNCTION	-		
+16	116	STORE_NAME	2		handlers
+18	21	LOAD_BUILD_CLASS	-		
+20	33	PUSH_NULL	-		
+22	82	LOAD_CONST	3		<code object Lazy at 0x0, file "mg_py314.py", line 17>
+24	23	MAKE_FUNCTION	-		
+26	82	LOAD_CONST	4		'Lazy'
+28	52	CALL	2		
+36	116	STORE_NAME	3		Lazy
+38	82	LOAD_CONST	5		<code object __annotate__ at 0x0, file "mg_py314.py", line 25>
+40	23	MAKE_FUNCTION	-		
+42	82	LOAD_CONST	6		<code object annotated at 0x0, file "mg_py314.py", line 25>
+44	23	MAKE_FUNCTION	-		
+46	108	SET_FUNCTION_ATTRIBUTE	16		annotate
+48	116	STORE_NAME	4		annotated
+50	82	LOAD_CONST	7		None
+52	35	RETURN_VALUE	-		
+
+## code mg_py314/templates
+0	128	RESUME	0		
+2	82	LOAD_CONST	4		('Hello ', '! ', ' ', '')
+4	86	LOAD_FAST_BORROW	0		name
+6	82	LOAD_CONST	1		'name'
+8	45	BUILD_INTERPOLATION	2		
+10	86	LOAD_FAST_BORROW	1		value
+12	82	LOAD_CONST	2		'value'
+14	82	LOAD_CONST	3		'.2f'
+16	45	BUILD_INTERPOLATION	3		
+18	86	LOAD_FAST_BORROW	0		name
+20	82	LOAD_CONST	1		'name'
+22	45	BUILD_INTERPOLATION	10		
+24	51	BUILD_TUPLE	3		
+26	2	BUILD_TEMPLATE	-		
+28	112	STORE_FAST	2		t
+30	82	LOAD_CONST	5		('raw \\n ', '')
+32	86	LOAD_FAST_BORROW	0		name
+34	82	LOAD_CONST	1		'name'
+36	45	BUILD_INTERPOLATION	2		
+38	51	BUILD_TUPLE	1		
+40	2	BUILD_TEMPLATE	-		
+42	112	STORE_FAST	3		raw
+44	87	LOAD_FAST_BORROW_LOAD_FAST_BORROW	35		t, raw
+46	51	BUILD_TUPLE	2		
+48	35	RETURN_VALUE	-		
+
+## code mg_py314/handlers
+0	128	RESUME	0		
+2	27	NOP	-		
+4	86	LOAD_FAST_BORROW	0		fn
+6	33	PUSH_NULL	-		
+8	52	CALL	0		
+16	35	RETURN_VALUE	-		
+18	32	PUSH_EXC_INFO	-		
+20	92	LOAD_GLOBAL	0		ValueError
+30	92	LOAD_GLOBAL	2		TypeError
+40	51	BUILD_TUPLE	2		
+42	6	CHECK_EXC_MATCH	-		
+44	100	POP_JUMP_IF_FALSE	5	->58	to L1
+48	28	NOT_TAKEN	-		
+50	31	POP_TOP	-		
+52	29	POP_EXCEPT	-		
+54	82	LOAD_CONST	0		None
+56	35	RETURN_VALUE	-		
+58	105	RERAISE	0		
+60	59	COPY	3		
+62	29	POP_EXCEPT	-		
+64	105	RERAISE	1		
+
+## code mg_py314/Lazy
+0	97	MAKE_CELL	0		__classdict__
+2	128	RESUME	0		
+4	93	LOAD_NAME	0		__name__
+6	116	STORE_NAME	1		__module__
+8	82	LOAD_CONST	0		'Lazy'
+10	116	STORE_NAME	2		__qualname__
+12	94	LOAD_SMALL_INT	17		
+14	116	STORE_NAME	3		__firstlineno__
+16	22	LOAD_LOCALS	-		
+18	111	STORE_DEREF	0		__classdict__
+20	86	LOAD_FAST_BORROW	0		__classdict__
+22	51	BUILD_TUPLE	1		
+24	82	LOAD_CONST	1		<code object __annotate__ at 0x0, file "mg_py314.py", line 21>
+26	23	MAKE_FUNCTION	-		
+28	108	SET_FUNCTION_ATTRIBUTE	8		closure
+30	82	LOAD_CONST	2		<code object method at 0x0, file "mg_py314.py", line 21>
+32	23	MAKE_FUNCTION	-		
+34	108	SET_FUNCTION_ATTRIBUTE	16		annotate
+36	116	STORE_NAME	4		method
+38	86	LOAD_FAST_BORROW	0		__classdict__
+40	51	BUILD_TUPLE	1		
+42	82	LOAD_CONST	3		<code object __annotate__ at 0x0, file "mg_py314.py", line 17>
+44	23	MAKE_FUNCTION	-		
+46	108	SET_FUNCTION_ATTRIBUTE	8		closure
+48	116	STORE_NAME	5		__annotate_func__
+50	82	LOAD_CONST	4		()
+52	116	STORE_NAME	6		__static_attributes__
+54	86	LOAD_FAST_BORROW	0		__classdict__
+56	116	STORE_NAME	7		__classdictcell__
+58	82	LOAD_CONST	5		None
+60	35	RETURN_VALUE	-		
+
+## code mg_py314/Lazy/__annotate__
+0	60	COPY_FREE_VARS	1		
+2	128	RESUME	0		
+4	86	LOAD_FAST_BORROW	0		format
+6	94	LOAD_SMALL_INT	2		
+8	56	COMPARE_OP	132		>
+12	100	POP_JUMP_IF_FALSE	3	->22	to L1
+16	28	NOT_TAKEN	-		
+18	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+20	104	RAISE_VARARGS	1		
+22	82	LOAD_CONST	1		'x'
+24	83	LOAD_DEREF	1		__classdict__
+26	91	LOAD_FROM_DICT_OR_GLOBALS	0		AlsoUndefined
+28	82	LOAD_CONST	2		'return'
+30	83	LOAD_DEREF	1		__classdict__
+32	91	LOAD_FROM_DICT_OR_GLOBALS	1		Lazy
+34	47	BUILD_MAP	2		
+36	35	RETURN_VALUE	-		
+
+## code mg_py314/Lazy/method
+0	128	RESUME	0		
+2	86	LOAD_FAST_BORROW	0		self
+4	35	RETURN_VALUE	-		
+
+## code mg_py314/Lazy/__annotate__
+0	60	COPY_FREE_VARS	1		
+2	128	RESUME	0		
+4	86	LOAD_FAST_BORROW	0		format
+6	94	LOAD_SMALL_INT	2		
+8	56	COMPARE_OP	132		>
+12	100	POP_JUMP_IF_FALSE	3	->22	to L1
+16	28	NOT_TAKEN	-		
+18	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+20	104	RAISE_VARARGS	1		
+22	47	BUILD_MAP	0		
+24	83	LOAD_DEREF	1		__classdict__
+26	91	LOAD_FROM_DICT_OR_GLOBALS	0		UndefinedYet
+28	59	COPY	2		
+30	82	LOAD_CONST	1		'attr'
+32	38	STORE_SUBSCR	-		
+36	82	LOAD_CONST	2		'str'
+38	59	COPY	2		
+40	82	LOAD_CONST	3		'other'
+42	38	STORE_SUBSCR	-		
+46	35	RETURN_VALUE	-		
+
+## code mg_py314/__annotate__
+0	128	RESUME	0		
+2	86	LOAD_FAST_BORROW	0		format
+4	94	LOAD_SMALL_INT	2		
+6	56	COMPARE_OP	132		>
+10	100	POP_JUMP_IF_FALSE	3	->20	to L1
+14	28	NOT_TAKEN	-		
+16	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+18	104	RAISE_VARARGS	1		
+20	82	LOAD_CONST	1		'a'
+22	92	LOAD_GLOBAL	0		int
+32	82	LOAD_CONST	2		'b'
+34	92	LOAD_GLOBAL	2		Forward
+44	82	LOAD_CONST	3		'return'
+46	92	LOAD_GLOBAL	2		Forward
+56	47	BUILD_MAP	3		
+58	35	RETURN_VALUE	-		
+
+## code mg_py314/annotated
+0	128	RESUME	0		
+2	86	LOAD_FAST_BORROW	1		b
+4	35	RETURN_VALUE	-		

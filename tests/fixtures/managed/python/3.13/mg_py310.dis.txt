@@ -1,0 +1,802 @@
+# Python 3.13.18, magic f30d0d0a, marshal version 4, 8 code objects
+
+## code mg_py310
+name: <module>
+qualname: <module>
+filename: mg_py310.py
+firstlineno: 1
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 5
+flags: 0x00000000 0x0
+consts: 13
+  0: 'Peregrine pyc fixture: Python 3.10+ syntax (structural pattern matching, parenthesized context managers).'
+  1: 0
+  2: None
+  3: <code Color line 5>
+  4: 'Color'
+  5: <code Point line 10>
+  6: 'Point'
+  7: <code match_all line 18>
+  8: <code match_capture line 56>
+  9: <code context_managers line 67>
+  10: 'x'
+  11: 'return'
+  12: <code union_types line 75>
+names: 12 __doc__ enum Enum Color Point match_all match_capture context_managers int str list union_types
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 138 bytes 950053007200530153024b0172011800220053031a0053045c015204000000000000000000000000000000000000350300000000000072031800220053051a0053063502000000000000720453071a00720553081a00720653091a007207530a5c085c092d07000053022d070000530b5c0a5c080500000053022d0700003404530c1a006a04720b6702
+exceptiontable: 
+linetable: f003010101d9006fdb000bf40602010e88448f498949f40002010ef70a050113f100050113f21023011bf24c0108010ff216050125f0100101249033981391399874d11323f000010124a804a853a909b044d12838f500010124
+dis:
+  0          0       RESUME                   0
+
+  1          2       LOAD_CONST               0 ('Peregrine pyc fixture: Python 3.10+ syntax (structural pattern matching, parenthesized context managers).')
+             4       STORE_NAME               0 (__doc__)
+
+  2          6       LOAD_CONST               1 (0)
+             8       LOAD_CONST               2 (None)
+            10       IMPORT_NAME              1 (enum)
+            12       STORE_NAME               1 (enum)
+
+  5         14       LOAD_BUILD_CLASS
+            16       PUSH_NULL
+            18       LOAD_CONST               3 (<code object Color at 0x0, file "mg_py310.py", line 5>)
+            20       MAKE_FUNCTION
+            22       LOAD_CONST               4 ('Color')
+            24       LOAD_NAME                1 (enum)
+            26       LOAD_ATTR                4 (Enum)
+            46       CALL                     3
+            54       STORE_NAME               3 (Color)
+
+ 10         56       LOAD_BUILD_CLASS
+            58       PUSH_NULL
+            60       LOAD_CONST               5 (<code object Point at 0x0, file "mg_py310.py", line 10>)
+            62       MAKE_FUNCTION
+            64       LOAD_CONST               6 ('Point')
+            66       CALL                     2
+            74       STORE_NAME               4 (Point)
+
+ 18         76       LOAD_CONST               7 (<code object match_all at 0x0, file "mg_py310.py", line 18>)
+            78       MAKE_FUNCTION
+            80       STORE_NAME               5 (match_all)
+
+ 56         82       LOAD_CONST               8 (<code object match_capture at 0x0, file "mg_py310.py", line 56>)
+            84       MAKE_FUNCTION
+            86       STORE_NAME               6 (match_capture)
+
+ 67         88       LOAD_CONST               9 (<code object context_managers at 0x0, file "mg_py310.py", line 67>)
+            90       MAKE_FUNCTION
+            92       STORE_NAME               7 (context_managers)
+
+ 75         94       LOAD_CONST              10 ('x')
+            96       LOAD_NAME                8 (int)
+            98       LOAD_NAME                9 (str)
+           100       BINARY_OP                7 (|)
+           104       LOAD_CONST               2 (None)
+           106       BINARY_OP                7 (|)
+           110       LOAD_CONST              11 ('return')
+           112       LOAD_NAME               10 (list)
+           114       LOAD_NAME                8 (int)
+           116       BINARY_SUBSCR
+           120       LOAD_CONST               2 (None)
+           122       BINARY_OP                7 (|)
+           126       BUILD_TUPLE              4
+           128       LOAD_CONST              12 (<code object union_types at 0x0, file "mg_py310.py", line 75>)
+           130       MAKE_FUNCTION
+           132       SET_FUNCTION_ATTRIBUTE   4 (annotations)
+           134       STORE_NAME              11 (union_types)
+           136       RETURN_CONST             2 (None)
+
+## code mg_py310/Color
+name: Color
+qualname: Color
+filename: mg_py310.py
+firstlineno: 5
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 1
+flags: 0x00000000 0x0
+consts: 6
+  0: 'Color'
+  1: 5
+  2: 1
+  3: 2
+  4: ()
+  5: None
+names: 7 __name__ __module__ __qualname__ __firstlineno__ RED GREEN __static_attributes__
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 28 bytes 95005c00720153007202530172035302720453037205530472066705
+exceptiontable: 
+linetable: 8600d80a0b8043d80c0d8345
+dis:
+  5          0       RESUME                   0
+             2       LOAD_NAME                0 (__name__)
+             4       STORE_NAME               1 (__module__)
+             6       LOAD_CONST               0 ('Color')
+             8       STORE_NAME               2 (__qualname__)
+            10       LOAD_CONST               1 (5)
+            12       STORE_NAME               3 (__firstlineno__)
+
+  6         14       LOAD_CONST               2 (1)
+            16       STORE_NAME               4 (RED)
+
+  7         18       LOAD_CONST               3 (2)
+            20       STORE_NAME               5 (GREEN)
+            22       LOAD_CONST               4 (())
+            24       STORE_NAME               6 (__static_attributes__)
+            26       RETURN_CONST             5 (None)
+
+## code mg_py310/Point
+name: Point
+qualname: Point
+filename: mg_py310.py
+firstlineno: 10
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 1
+flags: 0x00000000 0x0
+consts: 5
+  0: 'Point'
+  1: 10
+  2: ('x', 'y')
+  3: <code __init__ line 13>
+  4: None
+names: 7 __name__ __module__ __qualname__ __firstlineno__ __match_args__ __init__ __static_attributes__
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 30 bytes 95005c00720153007202530172035302720453031a007205530272066704
+exceptiontable: 
+linetable: 8600d8151f804ef504020513
+dis:
+ 10          0       RESUME                   0
+             2       LOAD_NAME                0 (__name__)
+             4       STORE_NAME               1 (__module__)
+             6       LOAD_CONST               0 ('Point')
+             8       STORE_NAME               2 (__qualname__)
+            10       LOAD_CONST               1 (10)
+            12       STORE_NAME               3 (__firstlineno__)
+
+ 11         14       LOAD_CONST               2 (('x', 'y'))
+            16       STORE_NAME               4 (__match_args__)
+
+ 13         18       LOAD_CONST               3 (<code object __init__ at 0x0, file "mg_py310.py", line 13>)
+            20       MAKE_FUNCTION
+            22       STORE_NAME               5 (__init__)
+            24       LOAD_CONST               2 (('x', 'y'))
+            26       STORE_NAME               6 (__static_attributes__)
+            28       RETURN_CONST             4 (None)
+
+## code mg_py310/Point/__init__
+name: __init__
+qualname: Point.__init__
+filename: mg_py310.py
+firstlineno: 13
+argcount: 3
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: None
+names: 2 x y
+varnames: 3 self x y
+cellvars: 0 
+freevars: 0 
+code: 28 bytes 950058106c00000000000000000058206c0100000000000000006700
+exceptiontable: 
+linetable: 8000d811128c06d811128d06
+dis:
+ 13          0       RESUME                   0
+
+ 14          2       LOAD_FAST_LOAD_FAST     16 (x, self)
+             4       STORE_ATTR               0 (x)
+
+ 15         14       LOAD_FAST_LOAD_FAST     32 (y, self)
+            16       STORE_ATTR               1 (y)
+            26       RETURN_CONST             0 (None)
+
+## code mg_py310/match_all
+name: match_all
+qualname: match_all
+filename: mg_py310.py
+firstlineno: 18
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 13
+stacksize: 6
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 33
+  0: None
+  1: 0
+  2: 'zero'
+  3: 1
+  4: 2
+  5: 3
+  6: 'small'
+  7: 'text'
+  8: b'bytes'
+  9: 'literal'
+  10: 'none'
+  11: True
+  12: 'true'
+  13: 'red'
+  14: 'one '
+  15: 'seq '
+  16: ' '
+  17: 'nested'
+  18: 'kind'
+  19: 'point'
+  20: 'map '
+  21: ('y',)
+  22: 'origin'
+  23: ('x', 'y')
+  24: 'diag '
+  25: ()
+  26: 'str '
+  27: 100
+  28: 'big'
+  29: 'any seq'
+  30: 'other'
+  31: ('kind', 'x')
+  32: ('kind',)
+names: 6 Color RED Point str bytes int
+varnames: 13 subject x y rest a b c px extra py p s n
+cellvars: 0 
+freevars: 0 
+code: 746 bytes 950055003d0153013a58000061020000200067023d013d0153033a580000610100004f103d0153043a580000610100004f093d0153053a580000610100004f0220004f032000200067063d013d0153073a580000610100004f093d0153083a580000610100004f0220004f032000200067093d01630200002000670a3d01530b4c00610200002000670c3d015b00000000000000000052020000000000000000000000000000000000003a580000610200002000670d3d011d00610f0000140053033a48000061090000750100006e012000530e55010e003302240020003d011d00611a0000140053043aac000061140000740270126f3155023a120000610d00002000530f55010e00531055020e00531055030e003306240020003d011d0061190000140053043a480000611300007502000073021d00610c0000140053043a480000610600007502000070566e0420006711200020003d011c00612b0000140053043aac000061250000531f1b003d01621e00007502000053133a5800006117000073037302300073034502750200003d03730209003d027302090070872000531455070e00531055080e00330424002000200020003d011c0061140000140053033aac0000610e000053201b003d016207000075010000200020002000200067122000200020003d015b040000000000000000531560013d01620e00007502000053013a5800006107000053013a580000610300002000671620003d013d015b040000000000000000531760003d01620f00007502000070796fa755093a5800006108000020005318550a0e0033022400200020003d013d013d015b060000000000000000531960003d0162030000750000004f1220003d015b080000000000000000531960003d0162030000750000004f03200020004f0820006e0b2000531a550b0e003302240020003d015b0a0000000000000000531960013d01620a0000750100006fcc531b3a940000610300002000671c20001d00610200002000671d20001e00671e
+exceptiontable: 
+linetable: 8000d80a11de0d0ed81319d80d168e51961196518b59d8131ad80d1e8e569668d30d1ed8131cdb0d11d81319dd0d11d81319d80d168c558f598e59d81318df0d108d53d8151998219813903ad00c1df003000e11e70d1a8c5da0219b65885dd8151998219813984198619853a001a024a016d01328d00c28f003000e1be70d188b5b8861971692168a5bd8131bf103000e19e70d30d70d30d00d309467a142d70d30d40d30d8151998229814985198759867d01326d00c26f203000e31e70d188f5b885b90618a5bd81319f203000e19e00d1a8c558e5d94319c01885dd8131bf003000e1be10d238c55d60d1ed10d23a852a378d00d23d8151a98319823903bd00c1ef103000e24e10d2188558c538f55885590579455975790578a5fd10d21d8151998219813903ad00c1df003000e22e00d138c538f56983393778856d81318f003000e14e30d11d8131cf003000e12e00d0ed8131a
+dis:
+ 18           0       RESUME                   0
+
+ 19           2       LOAD_FAST                0 (subject)
+
+ 20           4       COPY                     1
+              6       LOAD_CONST               1 (0)
+              8       COMPARE_OP              88 (bool(==))
+             12       POP_JUMP_IF_FALSE        2 (to L1)
+             16       POP_TOP
+
+ 21          18       RETURN_CONST             2 ('zero')
+
+ 22    L1:   20       COPY                     1
+             22       COPY                     1
+             24       LOAD_CONST               3 (1)
+             26       COMPARE_OP              88 (bool(==))
+             30       POP_JUMP_IF_FALSE        1 (to L2)
+             34       JUMP_FORWARD            16 (to L5)
+       L2:   36       COPY                     1
+             38       LOAD_CONST               4 (2)
+             40       COMPARE_OP              88 (bool(==))
+             44       POP_JUMP_IF_FALSE        1 (to L3)
+             48       JUMP_FORWARD             9 (to L5)
+       L3:   50       COPY                     1
+             52       LOAD_CONST               5 (3)
+             54       COMPARE_OP              88 (bool(==))
+             58       POP_JUMP_IF_FALSE        1 (to L4)
+             62       JUMP_FORWARD             2 (to L5)
+       L4:   64       POP_TOP
+             66       JUMP_FORWARD             3 (to L6)
+       L5:   68       POP_TOP
+             70       POP_TOP
+
+ 23          72       RETURN_CONST             6 ('small')
+
+ 24    L6:   74       COPY                     1
+             76       COPY                     1
+             78       LOAD_CONST               7 ('text')
+             80       COMPARE_OP              88 (bool(==))
+             84       POP_JUMP_IF_FALSE        1 (to L7)
+             88       JUMP_FORWARD             9 (to L9)
+       L7:   90       COPY                     1
+             92       LOAD_CONST               8 (b'bytes')
+             94       COMPARE_OP              88 (bool(==))
+             98       POP_JUMP_IF_FALSE        1 (to L8)
+            102       JUMP_FORWARD             2 (to L9)
+       L8:  104       POP_TOP
+            106       JUMP_FORWARD             3 (to L10)
+       L9:  108       POP_TOP
+            110       POP_TOP
+
+ 25         112       RETURN_CONST             9 ('literal')
+
+ 26   L10:  114       COPY                     1
+            116       POP_JUMP_IF_NOT_NONE     2 (to L11)
+            120       POP_TOP
+
+ 27         122       RETURN_CONST            10 ('none')
+
+ 28   L11:  124       COPY                     1
+            126       LOAD_CONST              11 (True)
+            128       IS_OP                    0
+            130       POP_JUMP_IF_FALSE        2 (to L12)
+            134       POP_TOP
+
+ 29         136       RETURN_CONST            12 ('true')
+
+ 30   L12:  138       COPY                     1
+            140       LOAD_GLOBAL              0 (Color)
+            150       LOAD_ATTR                2 (RED)
+            170       COMPARE_OP              88 (bool(==))
+            174       POP_JUMP_IF_FALSE        2 (to L13)
+            178       POP_TOP
+
+ 31         180       RETURN_CONST            13 ('red')
+
+ 32   L13:  182       COPY                     1
+            184       MATCH_SEQUENCE
+            186       POP_JUMP_IF_FALSE       15 (to L14)
+            190       GET_LEN
+            192       LOAD_CONST               3 (1)
+            194       COMPARE_OP              72 (==)
+            198       POP_JUMP_IF_FALSE        9 (to L14)
+            202       UNPACK_SEQUENCE          1
+            206       STORE_FAST               1 (x)
+            208       POP_TOP
+
+ 33         210       LOAD_CONST              14 ('one ')
+            212       LOAD_FAST                1 (x)
+            214       FORMAT_SIMPLE
+            216       BUILD_STRING             2
+            218       RETURN_VALUE
+
+ 32   L14:  220       POP_TOP
+
+ 34         222       COPY                     1
+            224       MATCH_SEQUENCE
+            226       POP_JUMP_IF_FALSE       26 (to L15)
+            230       GET_LEN
+            232       LOAD_CONST               4 (2)
+            234       COMPARE_OP             172 (>=)
+            238       POP_JUMP_IF_FALSE       20 (to L15)
+            242       UNPACK_EX                2
+            244       STORE_FAST_STORE_FAST   18 (x, y)
+            246       STORE_FAST_LOAD_FAST    49 (rest, x)
+            248       LOAD_FAST                2 (y)
+            250       COMPARE_OP              18 (bool(<))
+            254       POP_JUMP_IF_FALSE       13 (to L16)
+            258       POP_TOP
+
+ 35         260       LOAD_CONST              15 ('seq ')
+            262       LOAD_FAST                1 (x)
+            264       FORMAT_SIMPLE
+            266       LOAD_CONST              16 (' ')
+            268       LOAD_FAST                2 (y)
+            270       FORMAT_SIMPLE
+            272       LOAD_CONST              16 (' ')
+            274       LOAD_FAST                3 (rest)
+            276       FORMAT_SIMPLE
+            278       BUILD_STRING             6
+            280       RETURN_VALUE
+
+ 34   L15:  282       POP_TOP
+
+ 36   L16:  284       COPY                     1
+            286       MATCH_SEQUENCE
+            288       POP_JUMP_IF_FALSE       25 (to L18)
+            292       GET_LEN
+            294       LOAD_CONST               4 (2)
+            296       COMPARE_OP              72 (==)
+            300       POP_JUMP_IF_FALSE       19 (to L18)
+            304       UNPACK_SEQUENCE          2
+            308       SWAP                     2
+            310       MATCH_SEQUENCE
+            312       POP_JUMP_IF_FALSE       12 (to L17)
+            316       GET_LEN
+            318       LOAD_CONST               4 (2)
+            320       COMPARE_OP              72 (==)
+            324       POP_JUMP_IF_FALSE        6 (to L17)
+            328       UNPACK_SEQUENCE          2
+            332       STORE_FAST_STORE_FAST   86 (b, c)
+            334       STORE_FAST               4 (a)
+            336       POP_TOP
+
+ 37         338       RETURN_CONST            17 ('nested')
+
+ 36   L17:  340       POP_TOP
+      L18:  342       POP_TOP
+
+ 38         344       COPY                     1
+            346       MATCH_MAPPING
+            348       POP_JUMP_IF_FALSE       43 (to L20)
+            352       GET_LEN
+            354       LOAD_CONST               4 (2)
+            356       COMPARE_OP             172 (>=)
+            360       POP_JUMP_IF_FALSE       37 (to L20)
+            364       LOAD_CONST              31 (('kind', 'x'))
+            366       MATCH_KEYS
+            368       COPY                     1
+            370       POP_JUMP_IF_NONE        30 (to L19)
+            374       UNPACK_SEQUENCE          2
+            378       LOAD_CONST              19 ('point')
+            380       COMPARE_OP              88 (bool(==))
+            384       POP_JUMP_IF_FALSE       23 (to L19)
+            388       SWAP                     3
+            390       SWAP                     2
+            392       BUILD_MAP                0
+            394       SWAP                     3
+            396       DICT_UPDATE              2
+            398       UNPACK_SEQUENCE          2
+            402       COPY                     3
+            404       SWAP                     2
+            406       DELETE_SUBSCR
+            408       COPY                     2
+            410       SWAP                     2
+            412       DELETE_SUBSCR
+            414       STORE_FAST_STORE_FAST  135 (extra, px)
+            416       POP_TOP
+
+ 39         418       LOAD_CONST              20 ('map ')
+            420       LOAD_FAST                7 (px)
+            422       FORMAT_SIMPLE
+            424       LOAD_CONST              16 (' ')
+            426       LOAD_FAST                8 (extra)
+            428       FORMAT_SIMPLE
+            430       BUILD_STRING             4
+            432       RETURN_VALUE
+
+ 38   L19:  434       POP_TOP
+            436       POP_TOP
+      L20:  438       POP_TOP
+
+ 40         440       COPY                     1
+            442       MATCH_MAPPING
+            444       POP_JUMP_IF_FALSE       20 (to L22)
+            448       GET_LEN
+            450       LOAD_CONST               3 (1)
+            452       COMPARE_OP             172 (>=)
+            456       POP_JUMP_IF_FALSE       14 (to L22)
+            460       LOAD_CONST              32 (('kind',))
+            462       MATCH_KEYS
+            464       COPY                     1
+            466       POP_JUMP_IF_NONE         7 (to L21)
+            470       UNPACK_SEQUENCE          1
+            474       POP_TOP
+            476       POP_TOP
+            478       POP_TOP
+            480       POP_TOP
+
+ 41         482       RETURN_CONST            18 ('kind')
+
+ 40   L21:  484       POP_TOP
+            486       POP_TOP
+      L22:  488       POP_TOP
+
+ 42         490       COPY                     1
+            492       LOAD_GLOBAL              4 (Point)
+            502       LOAD_CONST              21 (('y',))
+            504       MATCH_CLASS              1
+            506       COPY                     1
+            508       POP_JUMP_IF_NONE        14 (to L23)
+            512       UNPACK_SEQUENCE          2
+            516       LOAD_CONST               1 (0)
+            518       COMPARE_OP              88 (bool(==))
+            522       POP_JUMP_IF_FALSE        7 (to L23)
+            526       LOAD_CONST               1 (0)
+            528       COMPARE_OP              88 (bool(==))
+            532       POP_JUMP_IF_FALSE        3 (to L24)
+            536       POP_TOP
+
+ 43         538       RETURN_CONST            22 ('origin')
+
+ 42   L23:  540       POP_TOP
+
+ 44   L24:  542       COPY                     1
+            544       COPY                     1
+            546       LOAD_GLOBAL              4 (Point)
+            556       LOAD_CONST              23 (('x', 'y'))
+            558       MATCH_CLASS              0
+            560       COPY                     1
+            562       POP_JUMP_IF_NONE        15 (to L25)
+            566       UNPACK_SEQUENCE          2
+            570       STORE_FAST_STORE_FAST  121 (px, py)
+            572       STORE_FAST_LOAD_FAST   167 (p, px)
+            574       LOAD_FAST                9 (py)
+            576       COMPARE_OP              88 (bool(==))
+            580       POP_JUMP_IF_FALSE        8 (to L26)
+            584       POP_TOP
+
+ 45         586       LOAD_CONST              24 ('diag ')
+            588       LOAD_FAST               10 (p)
+            590       FORMAT_SIMPLE
+            592       BUILD_STRING             2
+            594       RETURN_VALUE
+
+ 44   L25:  596       POP_TOP
+            598       POP_TOP
+
+ 46   L26:  600       COPY                     1
+            602       COPY                     1
+            604       COPY                     1
+            606       LOAD_GLOBAL              6 (str)
+            616       LOAD_CONST              25 (())
+            618       MATCH_CLASS              0
+            620       COPY                     1
+            622       POP_JUMP_IF_NONE         3 (to L27)
+            626       UNPACK_SEQUENCE          0
+            630       JUMP_FORWARD            18 (to L29)
+      L27:  632       POP_TOP
+            634       COPY                     1
+            636       LOAD_GLOBAL              8 (bytes)
+            646       LOAD_CONST              25 (())
+            648       MATCH_CLASS              0
+            650       COPY                     1
+            652       POP_JUMP_IF_NONE         3 (to L28)
+            656       UNPACK_SEQUENCE          0
+            660       JUMP_FORWARD             3 (to L29)
+      L28:  662       POP_TOP
+            664       POP_TOP
+            666       JUMP_FORWARD             8 (to L30)
+      L29:  668       POP_TOP
+            670       STORE_FAST              11 (s)
+            672       POP_TOP
+
+ 47         674       LOAD_CONST              26 ('str ')
+            676       LOAD_FAST               11 (s)
+            678       FORMAT_SIMPLE
+            680       BUILD_STRING             2
+            682       RETURN_VALUE
+
+ 46   L30:  684       POP_TOP
+
+ 48         686       COPY                     1
+            688       LOAD_GLOBAL             10 (int)
+            698       LOAD_CONST              25 (())
+            700       MATCH_CLASS              1
+            702       COPY                     1
+            704       POP_JUMP_IF_NONE        10 (to L31)
+            708       UNPACK_SEQUENCE          1
+            712       STORE_FAST_LOAD_FAST   204 (n, n)
+            714       LOAD_CONST              27 (100)
+            716       COMPARE_OP             148 (bool(>))
+            720       POP_JUMP_IF_FALSE        3 (to L32)
+            724       POP_TOP
+
+ 49         726       RETURN_CONST            28 ('big')
+
+ 48   L31:  728       POP_TOP
+
+ 50   L32:  730       MATCH_SEQUENCE
+            732       POP_JUMP_IF_FALSE        2 (to L33)
+            736       POP_TOP
+
+ 51         738       RETURN_CONST            29 ('any seq')
+
+ 50   L33:  740       POP_TOP
+
+ 52         742       NOP
+
+ 53         744       RETURN_CONST            30 ('other')
+
+## code mg_py310/match_capture
+name: match_capture
+qualname: match_capture
+filename: mg_py310.py
+firstlineno: 56
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 4
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 6
+  0: None
+  1: 2
+  2: 'go'
+  3: 1
+  4: 'drop'
+  5: 0
+names: 1 split
+varnames: 3 cmd direction objects
+cellvars: 0 
+freevars: 0 
+code: 146 bytes 95005500520100000000000000000000000000000000000035000000000000003d011d0061110000140053013a480000610b00007502000053023a580000610400006e0120005501240020003d011d0061100000140053033aac0000610a0000740153043a580000610400006e0220005502240020001d0061080000140053053a4800006102000020006700200055002400
+exceptiontable: 
+linetable: 8000d80a0d8f2989298b2bdf0d1ed30d1e8c64d10d1ed8131cd00c1cf003000e1fe70d1fd20d1f8c66d10d1fd8131a884ef003000e20e70d0f8952d81317f003000e10e00b0e804a
+dis:
+ 56          0       RESUME                   0
+
+ 57          2       LOAD_FAST                0 (cmd)
+             4       LOAD_ATTR                1 (split + NULL|self)
+            24       CALL                     0
+
+ 58         32       COPY                     1
+            34       MATCH_SEQUENCE
+            36       POP_JUMP_IF_FALSE       17 (to L1)
+            40       GET_LEN
+            42       LOAD_CONST               1 (2)
+            44       COMPARE_OP              72 (==)
+            48       POP_JUMP_IF_FALSE       11 (to L1)
+            52       UNPACK_SEQUENCE          2
+            56       LOAD_CONST               2 ('go')
+            58       COMPARE_OP              88 (bool(==))
+            62       POP_JUMP_IF_FALSE        4 (to L1)
+            66       STORE_FAST               1 (direction)
+            68       POP_TOP
+
+ 59         70       LOAD_FAST                1 (direction)
+            72       RETURN_VALUE
+
+ 58   L1:   74       POP_TOP
+
+ 60         76       COPY                     1
+            78       MATCH_SEQUENCE
+            80       POP_JUMP_IF_FALSE       16 (to L2)
+            84       GET_LEN
+            86       LOAD_CONST               3 (1)
+            88       COMPARE_OP             172 (>=)
+            92       POP_JUMP_IF_FALSE       10 (to L2)
+            96       UNPACK_EX                1
+            98       LOAD_CONST               4 ('drop')
+           100       COMPARE_OP              88 (bool(==))
+           104       POP_JUMP_IF_FALSE        4 (to L2)
+           108       STORE_FAST               2 (objects)
+           110       POP_TOP
+
+ 61        112       LOAD_FAST                2 (objects)
+           114       RETURN_VALUE
+
+ 60   L2:  116       POP_TOP
+
+ 62        118       MATCH_SEQUENCE
+           120       POP_JUMP_IF_FALSE        8 (to L3)
+           124       GET_LEN
+           126       LOAD_CONST               5 (0)
+           128       COMPARE_OP              72 (==)
+           132       POP_JUMP_IF_FALSE        2 (to L3)
+           136       POP_TOP
+
+ 63        138       RETURN_CONST             0 (None)
+
+ 62   L3:  140       POP_TOP
+
+ 64        142       LOAD_FAST                0 (cmd)
+           144       RETURN_VALUE
+
+## code mg_py310/context_managers
+name: context_managers
+qualname: context_managers
+filename: mg_py310.py
+firstlineno: 67
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 4
+stacksize: 7
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: None
+names: 2 open read
+varnames: 4 a b fa fb
+cellvars: 0 
+freevars: 0 
+code: 240 bytes 95005b0100000000000000005500350100000000000002006e025b0100000000000000005501350100000000000002006e035502520300000000000000000000000000000000000035000000000000005503520300000000000000000000000000000000000035000000000000002d000000730253005300530035020000000000002000730253005300530035020000000000002000240021002c00280000000000000064010000660220001f00200020004f033d031f0066011e0053005300530035020000000000002000670021002c00280000000000000064010000660220001f002000200067003d031f006601
+exceptiontable: 8c0c4127039821410c05b909412703c10c0a411a09c11607412703c1270a413507
+linetable: 8000e4080c88518c079032dc080c88518c079032e00f118f7789778b7998329f3799379b39d10f24f7050009108807f7030009108907df080f8d07fa8807f7030009108f078e07fa
+dis:
+  67           0       RESUME                   0
+
+  69           2       LOAD_GLOBAL              1 (open + NULL)
+              12       LOAD_FAST                0 (a)
+              14       CALL                     1
+              22       BEFORE_WITH
+        L1:   24       STORE_FAST               2 (fa)
+
+  70          26       LOAD_GLOBAL              1 (open + NULL)
+              36       LOAD_FAST                1 (b)
+              38       CALL                     1
+              46       BEFORE_WITH
+        L2:   48       STORE_FAST               3 (fb)
+
+  72          50       LOAD_FAST                2 (fa)
+              52       LOAD_ATTR                3 (read + NULL|self)
+              72       CALL                     0
+              80       LOAD_FAST                3 (fb)
+              82       LOAD_ATTR                3 (read + NULL|self)
+             102       CALL                     0
+             110       BINARY_OP                0 (+)
+
+  70    L3:  114       SWAP                     2
+             116       LOAD_CONST               0 (None)
+             118       LOAD_CONST               0 (None)
+             120       LOAD_CONST               0 (None)
+             122       CALL                     2
+             130       POP_TOP
+
+  69    L4:  132       SWAP                     2
+             134       LOAD_CONST               0 (None)
+             136       LOAD_CONST               0 (None)
+             138       LOAD_CONST               0 (None)
+             140       CALL                     2
+             148       POP_TOP
+             150       RETURN_VALUE
+
+  70    L5:  152       PUSH_EXC_INFO
+             154       WITH_EXCEPT_START
+             156       TO_BOOL
+             164       POP_JUMP_IF_TRUE         1 (to L6)
+             168       RERAISE                  2
+        L6:  170       POP_TOP
+        L7:  172       POP_EXCEPT
+             174       POP_TOP
+             176       POP_TOP
+             178       JUMP_FORWARD             3 (to L9)
+
+  --    L8:  180       COPY                     3
+             182       POP_EXCEPT
+             184       RERAISE                  1
+
+  70    L9:  186       NOP
+
+  69         188       LOAD_CONST               0 (None)
+             190       LOAD_CONST               0 (None)
+             192       LOAD_CONST               0 (None)
+             194       CALL                     2
+             202       POP_TOP
+             204       RETURN_CONST             0 (None)
+       L10:  206       PUSH_EXC_INFO
+             208       WITH_EXCEPT_START
+             210       TO_BOOL
+             218       POP_JUMP_IF_TRUE         1 (to L11)
+             222       RERAISE                  2
+       L11:  224       POP_TOP
+       L12:  226       POP_EXCEPT
+             228       POP_TOP
+             230       POP_TOP
+             232       RETURN_CONST             0 (None)
+
+  --   L13:  234       COPY                     3
+             236       POP_EXCEPT
+             238       RERAISE                  1
+ExceptionTable:
+  L1 to L2 -> L10 [1] lasti
+  L2 to L3 -> L5 [2] lasti
+  L3 to L4 -> L10 [1] lasti
+  L5 to L7 -> L8 [4] lasti
+  L7 to L9 -> L10 [1] lasti
+  L10 to L12 -> L13 [3] lasti
+
+## code mg_py310/union_types
+name: union_types
+qualname: union_types
+filename: mg_py310.py
+firstlineno: 75
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: None
+names: 3 isinstance int str
+varnames: 1 x
+cellvars: 0 
+freevars: 0 
+code: 48 bytes 95005b01000000000000000055005b0200000000000000005b0400000000000000002d07000035020000000000002400
+exceptiontable: 
+linetable: 8000dc0b1590619c139c739919d30b23d00423
+dis:
+ 75          0       RESUME                   0
+
+ 76          2       LOAD_GLOBAL              1 (isinstance + NULL)
+            12       LOAD_FAST                0 (x)
+            14       LOAD_GLOBAL              2 (int)
+            24       LOAD_GLOBAL              4 (str)
+            34       BINARY_OP                7 (|)
+            38       CALL                     2
+            46       RETURN_VALUE

@@ -1,0 +1,609 @@
+# Python 3.10.22, magic 6f0d0d0a, marshal version 4, 11 code objects
+
+## code mg_py36
+name: <module>
+qualname: -
+filename: mg_py36.py
+firstlineno: 1
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 9
+flags: 0x00000040 NOFREE
+consts: 25
+  0: 'Peregrine pyc fixture: Python 3.6+ syntax (f-strings, async generators, annotations).'
+  1: 0
+  2: ('List', 'Dict')
+  3: 'counter'
+  4: 'names'
+  5: 1000000
+  6: 65535
+  7: 10
+  8: 'name'
+  9: 'value'
+  10: 'width'
+  11: 'return'
+  12: <code fstrings line 10>
+  13: 'fstrings'
+  14: 'n'
+  15: <code agen line 19>
+  16: 'agen'
+  17: <code acomp line 25>
+  18: 'acomp'
+  19: <code something line 33>
+  20: 'something'
+  21: <code Annotated line 37>
+  22: 'Annotated'
+  23: None
+  24: (10,)
+names: 16 __doc__ typing List Dict counter int __annotations__ str MILLION MASK float fstrings agen acomp something Annotated
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 130 bytes 550064005a00640164026c016d025a026d035a03010064015a046505650664033c00650265071900650664043c0064055a0864065a096418640865076409650a640a6505640b65076608640c640d84055a0b640e65056602640f641084045a0c6411641284005a0d6413641484005a0e4700641564168400641683025a0f64175300
+linetable: 060010010c020c01040104011c030e09080608081204
+dis:
+  1           0 SETUP_ANNOTATIONS
+              2 LOAD_CONST               0 ('Peregrine pyc fixture: Python 3.6+ syntax (f-strings, async generators, annotations).')
+              4 STORE_NAME               0 (__doc__)
+
+  2           6 LOAD_CONST               1 (0)
+              8 LOAD_CONST               2 (('List', 'Dict'))
+             10 IMPORT_NAME              1 (typing)
+             12 IMPORT_FROM              2 (List)
+             14 STORE_NAME               2 (List)
+             16 IMPORT_FROM              3 (Dict)
+             18 STORE_NAME               3 (Dict)
+             20 POP_TOP
+
+  4          22 LOAD_CONST               1 (0)
+             24 STORE_NAME               4 (counter)
+             26 LOAD_NAME                5 (int)
+             28 LOAD_NAME                6 (__annotations__)
+             30 LOAD_CONST               3 ('counter')
+             32 STORE_SUBSCR
+
+  5          34 LOAD_NAME                2 (List)
+             36 LOAD_NAME                7 (str)
+             38 BINARY_SUBSCR
+             40 LOAD_NAME                6 (__annotations__)
+             42 LOAD_CONST               4 ('names')
+             44 STORE_SUBSCR
+
+  6          46 LOAD_CONST               5 (1000000)
+             48 STORE_NAME               8 (MILLION)
+
+  7          50 LOAD_CONST               6 (65535)
+             52 STORE_NAME               9 (MASK)
+
+ 10          54 LOAD_CONST              24 ((10,))
+             56 LOAD_CONST               8 ('name')
+             58 LOAD_NAME                7 (str)
+             60 LOAD_CONST               9 ('value')
+             62 LOAD_NAME               10 (float)
+             64 LOAD_CONST              10 ('width')
+             66 LOAD_NAME                5 (int)
+             68 LOAD_CONST              11 ('return')
+             70 LOAD_NAME                7 (str)
+             72 BUILD_TUPLE              8
+             74 LOAD_CONST              12 (<code object fstrings at 0x0, file "mg_py36.py", line 10>)
+             76 LOAD_CONST              13 ('fstrings')
+             78 MAKE_FUNCTION            5 (defaults, annotations)
+             80 STORE_NAME              11 (fstrings)
+
+ 19          82 LOAD_CONST              14 ('n')
+             84 LOAD_NAME                5 (int)
+             86 BUILD_TUPLE              2
+             88 LOAD_CONST              15 (<code object agen at 0x0, file "mg_py36.py", line 19>)
+             90 LOAD_CONST              16 ('agen')
+             92 MAKE_FUNCTION            4 (annotations)
+             94 STORE_NAME              12 (agen)
+
+ 25          96 LOAD_CONST              17 (<code object acomp at 0x0, file "mg_py36.py", line 25>)
+             98 LOAD_CONST              18 ('acomp')
+            100 MAKE_FUNCTION            0
+            102 STORE_NAME              13 (acomp)
+
+ 33         104 LOAD_CONST              19 (<code object something at 0x0, file "mg_py36.py", line 33>)
+            106 LOAD_CONST              20 ('something')
+            108 MAKE_FUNCTION            0
+            110 STORE_NAME              14 (something)
+
+ 37         112 LOAD_BUILD_CLASS
+            114 LOAD_CONST              21 (<code object Annotated at 0x0, file "mg_py36.py", line 37>)
+            116 LOAD_CONST              22 ('Annotated')
+            118 MAKE_FUNCTION            0
+            120 LOAD_CONST              22 ('Annotated')
+            122 CALL_FUNCTION            2
+            124 STORE_NAME              15 (Annotated)
+            126 LOAD_CONST              23 (None)
+            128 RETURN_VALUE
+
+## code mg_py36/fstrings
+name: fstrings
+qualname: -
+filename: mg_py36.py
+firstlineno: 10
+argcount: 3
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 8
+stacksize: 6
+flags: 0x00000043 OPTIMIZED, NEWLOCALS, NOFREE
+consts: 11
+  0: None
+  1: 'plain '
+  2: ' '
+  3: '.3f'
+  4: '>'
+  5: '.2f'
+  6: 'nested '
+  7: ' {literal braces} '
+  8: 2
+  9: 1
+  10: ' concat plain'
+names: 0 
+varnames: 8 name value width a b c d e
+cellvars: 0 
+freevars: 0 
+code: 122 bytes 64017c009b009d027d037c009b0264027c009b0164027c009b039d057d047c0164039b0464027c0164047c029b0064059d039b0464027c017c029b009b049d057d0564067c0017009b0064077c0164081400640917009b009d037d067c009b00640a9d027d077c037c0417007c0517007c0617007c0717005300
+linetable: 0a01140124011a010a011401
+dis:
+ 11           0 LOAD_CONST               1 ('plain ')
+              2 LOAD_FAST                0 (name)
+              4 FORMAT_VALUE             0
+              6 BUILD_STRING             2
+              8 STORE_FAST               3 (a)
+
+ 12          10 LOAD_FAST                0 (name)
+             12 FORMAT_VALUE             2 (repr)
+             14 LOAD_CONST               2 (' ')
+             16 LOAD_FAST                0 (name)
+             18 FORMAT_VALUE             1 (str)
+             20 LOAD_CONST               2 (' ')
+             22 LOAD_FAST                0 (name)
+             24 FORMAT_VALUE             3 (ascii)
+             26 BUILD_STRING             5
+             28 STORE_FAST               4 (b)
+
+ 13          30 LOAD_FAST                1 (value)
+             32 LOAD_CONST               3 ('.3f')
+             34 FORMAT_VALUE             4 (with format)
+             36 LOAD_CONST               2 (' ')
+             38 LOAD_FAST                1 (value)
+             40 LOAD_CONST               4 ('>')
+             42 LOAD_FAST                2 (width)
+             44 FORMAT_VALUE             0
+             46 LOAD_CONST               5 ('.2f')
+             48 BUILD_STRING             3
+             50 FORMAT_VALUE             4 (with format)
+             52 LOAD_CONST               2 (' ')
+             54 LOAD_FAST                1 (value)
+             56 LOAD_FAST                2 (width)
+             58 FORMAT_VALUE             0
+             60 FORMAT_VALUE             4 (with format)
+             62 BUILD_STRING             5
+             64 STORE_FAST               5 (c)
+
+ 14          66 LOAD_CONST               6 ('nested ')
+             68 LOAD_FAST                0 (name)
+             70 BINARY_ADD
+             72 FORMAT_VALUE             0
+             74 LOAD_CONST               7 (' {literal braces} ')
+             76 LOAD_FAST                1 (value)
+             78 LOAD_CONST               8 (2)
+             80 BINARY_MULTIPLY
+             82 LOAD_CONST               9 (1)
+             84 BINARY_ADD
+             86 FORMAT_VALUE             0
+             88 BUILD_STRING             3
+             90 STORE_FAST               6 (d)
+
+ 15          92 LOAD_FAST                0 (name)
+             94 FORMAT_VALUE             0
+             96 LOAD_CONST              10 (' concat plain')
+             98 BUILD_STRING             2
+            100 STORE_FAST               7 (e)
+
+ 16         102 LOAD_FAST                3 (a)
+            104 LOAD_FAST                4 (b)
+            106 BINARY_ADD
+            108 LOAD_FAST                5 (c)
+            110 BINARY_ADD
+            112 LOAD_FAST                6 (d)
+            114 BINARY_ADD
+            116 LOAD_FAST                7 (e)
+            118 BINARY_ADD
+            120 RETURN_VALUE
+
+## code mg_py36/agen
+name: agen
+qualname: -
+filename: mg_py36.py
+firstlineno: 19
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 3
+flags: 0x00000243 OPTIMIZED, NEWLOCALS, NOFREE, ASYNC_GENERATOR
+consts: 1
+  0: None
+names: 2 range something
+varnames: 2 n i
+cellvars: 0 
+freevars: 0 
+code: 40 bytes 810274007c00830144005d0c7d017c015600010074017c0183014900640048000100710564005300
+linetable: 02800c010601100104fe
+dis:
+              0 GEN_START                2
+
+ 20           2 LOAD_GLOBAL              0 (range)
+              4 LOAD_FAST                0 (n)
+              6 CALL_FUNCTION            1
+              8 GET_ITER
+        >>   10 FOR_ITER                12 (to 36)
+             12 STORE_FAST               1 (i)
+
+ 21          14 LOAD_FAST                1 (i)
+             16 YIELD_VALUE
+             18 POP_TOP
+
+ 22          20 LOAD_GLOBAL              1 (something)
+             22 LOAD_FAST                1 (i)
+             24 CALL_FUNCTION            1
+             26 GET_AWAITABLE
+             28 LOAD_CONST               0 (None)
+             30 YIELD_FROM
+             32 POP_TOP
+             34 JUMP_ABSOLUTE            5 (to 10)
+
+ 20     >>   36 LOAD_CONST               0 (None)
+             38 RETURN_VALUE
+
+## code mg_py36/acomp
+name: acomp
+qualname: -
+filename: mg_py36.py
+firstlineno: 25
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 5
+stacksize: 4
+flags: 0x000000c3 OPTIMIZED, NEWLOCALS, NOFREE, COROUTINE
+consts: 8
+  0: None
+  1: <code <listcomp> line 26>
+  2: 'acomp.<locals>.<listcomp>'
+  3: <code <listcomp> line 27>
+  4: <code <dictcomp> line 28>
+  5: 'acomp.<locals>.<dictcomp>'
+  6: <code <genexpr> line 29>
+  7: 'acomp.<locals>.<genexpr>'
+names: 2 futures items
+varnames: 5 source xs ys zs gen
+cellvars: 0 
+freevars: 0 
+code: 94 bytes 81016401640284007c00320083014900640048007d016403640284007c006a00440083014900640048007d026404640584007c00a001a100320083014900640048007d036406640784007c00320083017d047c017c027c037c0466045300
+linetable: 02801401160118010e010c01
+dis:
+              0 GEN_START                1
+
+ 26           2 LOAD_CONST               1 (<code object <listcomp> at 0x0, file "mg_py36.py", line 26>)
+              4 LOAD_CONST               2 ('acomp.<locals>.<listcomp>')
+              6 MAKE_FUNCTION            0
+              8 LOAD_FAST                0 (source)
+             10 GET_AITER
+             12 CALL_FUNCTION            1
+             14 GET_AWAITABLE
+             16 LOAD_CONST               0 (None)
+             18 YIELD_FROM
+             20 STORE_FAST               1 (xs)
+
+ 27          22 LOAD_CONST               3 (<code object <listcomp> at 0x0, file "mg_py36.py", line 27>)
+             24 LOAD_CONST               2 ('acomp.<locals>.<listcomp>')
+             26 MAKE_FUNCTION            0
+             28 LOAD_FAST                0 (source)
+             30 LOAD_ATTR                0 (futures)
+             32 GET_ITER
+             34 CALL_FUNCTION            1
+             36 GET_AWAITABLE
+             38 LOAD_CONST               0 (None)
+             40 YIELD_FROM
+             42 STORE_FAST               2 (ys)
+
+ 28          44 LOAD_CONST               4 (<code object <dictcomp> at 0x0, file "mg_py36.py", line 28>)
+             46 LOAD_CONST               5 ('acomp.<locals>.<dictcomp>')
+             48 MAKE_FUNCTION            0
+             50 LOAD_FAST                0 (source)
+             52 LOAD_METHOD              1 (items)
+             54 CALL_METHOD              0
+             56 GET_AITER
+             58 CALL_FUNCTION            1
+             60 GET_AWAITABLE
+             62 LOAD_CONST               0 (None)
+             64 YIELD_FROM
+             66 STORE_FAST               3 (zs)
+
+ 29          68 LOAD_CONST               6 (<code object <genexpr> at 0x0, file "mg_py36.py", line 29>)
+             70 LOAD_CONST               7 ('acomp.<locals>.<genexpr>')
+             72 MAKE_FUNCTION            0
+             74 LOAD_FAST                0 (source)
+             76 GET_AITER
+             78 CALL_FUNCTION            1
+             80 STORE_FAST               4 (gen)
+
+ 30          82 LOAD_FAST                1 (xs)
+             84 LOAD_FAST                2 (ys)
+             86 LOAD_FAST                3 (zs)
+             88 LOAD_FAST                4 (gen)
+             90 BUILD_TUPLE              4
+             92 RETURN_VALUE
+
+## code mg_py36/acomp/<listcomp>
+name: <listcomp>
+qualname: -
+filename: mg_py36.py
+firstlineno: 26
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 8
+flags: 0x000000d3 OPTIMIZED, NEWLOCALS, NESTED, NOFREE, COROUTINE
+consts: 1
+  0: None
+names: 0 
+varnames: 2 .0 x
+cellvars: 0 
+freevars: 0 
+code: 28 bytes 810167007c007a0833006400480057007d017c019102710336005300
+linetable: 02801a00
+dis:
+              0 GEN_START                1
+
+ 26           2 BUILD_LIST               0
+              4 LOAD_FAST                0 (.0)
+        >>    6 SETUP_FINALLY            8 (to 24)
+              8 GET_ANEXT
+             10 LOAD_CONST               0 (None)
+             12 YIELD_FROM
+             14 POP_BLOCK
+             16 STORE_FAST               1 (x)
+             18 LOAD_FAST                1 (x)
+             20 LIST_APPEND              2
+             22 JUMP_ABSOLUTE            3 (to 6)
+        >>   24 END_ASYNC_FOR
+             26 RETURN_VALUE
+
+## code mg_py36/acomp/<listcomp>
+name: <listcomp>
+qualname: -
+filename: mg_py36.py
+firstlineno: 27
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 4
+flags: 0x000000d3 OPTIMIZED, NEWLOCALS, NESTED, NOFREE, COROUTINE
+consts: 1
+  0: None
+names: 0 
+varnames: 2 .0 f
+cellvars: 0 
+freevars: 0 
+code: 24 bytes 810167007c005d077d017c01490064004800910271035300
+linetable: 02801600
+dis:
+              0 GEN_START                1
+
+ 27           2 BUILD_LIST               0
+              4 LOAD_FAST                0 (.0)
+        >>    6 FOR_ITER                 7 (to 22)
+              8 STORE_FAST               1 (f)
+             10 LOAD_FAST                1 (f)
+             12 GET_AWAITABLE
+             14 LOAD_CONST               0 (None)
+             16 YIELD_FROM
+             18 LIST_APPEND              2
+             20 JUMP_ABSOLUTE            3 (to 6)
+        >>   22 RETURN_VALUE
+
+## code mg_py36/acomp/<dictcomp>
+name: <dictcomp>
+qualname: -
+filename: mg_py36.py
+firstlineno: 28
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 8
+flags: 0x000000d3 OPTIMIZED, NEWLOCALS, NESTED, NOFREE, COROUTINE
+consts: 1
+  0: None
+names: 0 
+varnames: 3 .0 k v
+cellvars: 0 
+freevars: 0 
+code: 38 bytes 810169007c007a0d33006400480057005c027d017d027c0172037c017c029302710336005300
+linetable: 02802400
+dis:
+              0 GEN_START                1
+
+ 28           2 BUILD_MAP                0
+              4 LOAD_FAST                0 (.0)
+        >>    6 SETUP_FINALLY           13 (to 34)
+              8 GET_ANEXT
+             10 LOAD_CONST               0 (None)
+             12 YIELD_FROM
+             14 POP_BLOCK
+             16 UNPACK_SEQUENCE          2
+             18 STORE_FAST               1 (k)
+             20 STORE_FAST               2 (v)
+             22 LOAD_FAST                1 (k)
+             24 POP_JUMP_IF_FALSE        3 (to 6)
+             26 LOAD_FAST                1 (k)
+             28 LOAD_FAST                2 (v)
+             30 MAP_ADD                  2
+             32 JUMP_ABSOLUTE            3 (to 6)
+        >>   34 END_ASYNC_FOR
+             36 RETURN_VALUE
+
+## code mg_py36/acomp/<genexpr>
+name: <genexpr>
+qualname: -
+filename: mg_py36.py
+firstlineno: 29
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 7
+flags: 0x00000253 OPTIMIZED, NEWLOCALS, NESTED, NOFREE, ASYNC_GENERATOR
+consts: 1
+  0: None
+names: 0 
+varnames: 2 .0 x
+cellvars: 0 
+freevars: 0 
+code: 30 bytes 81027c007a0933006400480057007d017c01560001007102360064005300
+linetable: 02801c00
+dis:
+              0 GEN_START                2
+
+ 29           2 LOAD_FAST                0 (.0)
+        >>    4 SETUP_FINALLY            9 (to 24)
+              6 GET_ANEXT
+              8 LOAD_CONST               0 (None)
+             10 YIELD_FROM
+             12 POP_BLOCK
+             14 STORE_FAST               1 (x)
+             16 LOAD_FAST                1 (x)
+             18 YIELD_VALUE
+             20 POP_TOP
+             22 JUMP_ABSOLUTE            2 (to 4)
+        >>   24 END_ASYNC_FOR
+             26 LOAD_CONST               0 (None)
+             28 RETURN_VALUE
+
+## code mg_py36/something
+name: something
+qualname: -
+filename: mg_py36.py
+firstlineno: 33
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 1
+flags: 0x000000c3 OPTIMIZED, NEWLOCALS, NOFREE, COROUTINE
+consts: 1
+  0: None
+names: 0 
+varnames: 1 i
+cellvars: 0 
+freevars: 0 
+code: 6 bytes 81017c005300
+linetable: 02800401
+dis:
+              0 GEN_START                1
+
+ 34           2 LOAD_FAST                0 (i)
+              4 RETURN_VALUE
+
+## code mg_py36/Annotated
+name: Annotated
+qualname: -
+filename: mg_py36.py
+firstlineno: 37
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 7
+flags: 0x00000040 NOFREE
+consts: 13
+  0: 'Annotated'
+  1: 3
+  2: 'field'
+  3: 'Dict[str, int]'
+  4: 'other'
+  5: 'k'
+  6: ('key',)
+  7: 'a'
+  8: 'key'
+  9: 'return'
+  10: <code method line 41>
+  11: 'Annotated.method'
+  12: None
+names: 8 __name__ __module__ __qualname__ field int __annotations__ str method
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 62 bytes 65005a0164005a02550064015a036504650564023c006403650564043c00640564069c016407650464086506640964006606640a640b84065a07640c5300
+linetable: 0a000c0108012002
+dis:
+ 37           0 LOAD_NAME                0 (__name__)
+              2 STORE_NAME               1 (__module__)
+              4 LOAD_CONST               0 ('Annotated')
+              6 STORE_NAME               2 (__qualname__)
+              8 SETUP_ANNOTATIONS
+
+ 38          10 LOAD_CONST               1 (3)
+             12 STORE_NAME               3 (field)
+             14 LOAD_NAME                4 (int)
+             16 LOAD_NAME                5 (__annotations__)
+             18 LOAD_CONST               2 ('field')
+             20 STORE_SUBSCR
+
+ 39          22 LOAD_CONST               3 ('Dict[str, int]')
+             24 LOAD_NAME                5 (__annotations__)
+             26 LOAD_CONST               4 ('other')
+             28 STORE_SUBSCR
+
+ 41          30 LOAD_CONST               5 ('k')
+             32 LOAD_CONST               6 (('key',))
+             34 BUILD_CONST_KEY_MAP      1
+             36 LOAD_CONST               7 ('a')
+             38 LOAD_NAME                4 (int)
+             40 LOAD_CONST               8 ('key')
+             42 LOAD_NAME                6 (str)
+             44 LOAD_CONST               9 ('return')
+             46 LOAD_CONST               0 ('Annotated')
+             48 BUILD_TUPLE              6
+             50 LOAD_CONST              10 (<code object method at 0x0, file "mg_py36.py", line 41>)
+             52 LOAD_CONST              11 ('Annotated.method')
+             54 MAKE_FUNCTION            6 (kwdefaults, annotations)
+             56 STORE_NAME               7 (method)
+             58 LOAD_CONST              12 (None)
+             60 RETURN_VALUE
+
+## code mg_py36/Annotated/method
+name: method
+qualname: -
+filename: mg_py36.py
+firstlineno: 41
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 1
+nlocals: 4
+stacksize: 1
+flags: 0x00000043 OPTIMIZED, NEWLOCALS, NOFREE
+consts: 1
+  0: None
+names: 0 
+varnames: 4 self a key local
+cellvars: 0 
+freevars: 0 
+code: 8 bytes 7c017d037c005300
+linetable: 04010401
+dis:
+ 42           0 LOAD_FAST                1 (a)
+              2 STORE_FAST               3 (local)
+
+ 43           4 LOAD_FAST                0 (self)
+              6 RETURN_VALUE

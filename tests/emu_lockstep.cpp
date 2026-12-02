@@ -7,6 +7,7 @@
 #include "core/hashmap.h"
 #include "emu/cpuid.h"
 #include "emu/emu.h"
+#include "emu/ops_xsave.h"
 #include <windows.h>
 #include <intrin.h>
 #include <stdarg.h>
@@ -118,7 +119,8 @@ struct LkRun {
     u64 lock_slots;         // the TEB's lock-owner slots (host artifact, see lk_lock_slots)
     u64 ign_va;             // memory bytes not compared this step (vendor-specific contents)
     u32 ign_len;
-    u16 mn_fxsave, mn_fxsave64;
+    u32 xsave_size;         // XSAVE standard area size from the host CPUID model's leaf 0xD (at least 512)
+    u16 mn_fxsave, mn_fxsave64, mn_xsave[6];
 };
 
 u32 lk_mn_index(u16 mn) { return mn < LK_MNEMONICS ? mn : 0; }
@@ -232,8 +234,8 @@ u64 lk_ea(const EmuCpu& c, const EmuMemOpInfo& m) {
 
 // The bytes operand `m` may touch: hidden operands (push / pop slots, string elements) one element on either side,
 // since Zydis names the slot by the register before the instruction moves it.
-void lk_op_range(const EmuCpu& c, const EmuMemOpInfo& m, u64* va, u32* size) {
-    const u32 sz = m.size == 255 ? 1024 : m.size ? m.size : 1;      // fxsave / xsave areas: size saturated at 255
+void lk_op_range(const LkRun* k, const EmuCpu& c, const EmuMemOpInfo& m, u64* va, u32* size) {
+    const u32 sz = m.size == 255 ? k->xsave_size : m.size ? m.size : 1; // fxsave / xsave areas: size saturated at 255
     u64 a = lk_ea(c, m);
     u32 n = sz;
     if (m.hidden) {
@@ -294,8 +296,10 @@ void lk_hex(char* out, u32 cap, const u8* p, u32 n) {
     for (u32 i = 0; i < n && at + 3 < cap; ++i) at += (u32)snprintf(out + at, cap - at, "%02x", p[i]);
 }
 
-void lk_xmm_str(char* out, u32 cap, const EmuXmm& x) {
-    snprintf(out, cap, "%016llx%016llx", (unsigned long long)x.q[1], (unsigned long long)x.q[0]);
+void lk_vec_str(char* out, u32 cap, const u8* p, u32 n) {
+    u32 at = 0;
+    if (cap) out[0] = 0;
+    for (u32 i = n; i-- > 0 && at + 3 < cap;) at += (u32)snprintf(out + at, cap - at, "%02x", p[i]);
 }
 
 void lk_disasm(const u8* code, u32 len, u64 va, char* buf, u32 cap) {
@@ -321,14 +325,30 @@ u32 lk_compare(LkRun* k, const EmuCpu& pre, const EmuCpu& nat, const EmuCpu& emu
         lk_diff(d, "rflags: pre %llx host %llx emu %llx (compared %llx)", (unsigned long long)(pre.rflags & LK_FLAGS),
                 (unsigned long long)(nat.rflags & LK_FLAGS), (unsigned long long)(emu.rflags & LK_FLAGS),
                 (unsigned long long)fm);
-    for (u32 i = 0; i < 16; ++i)
-        if (memcmp(&nat.xmm[i], &emu.xmm[i], 16)) {
-            char a[40], b[40], c[40];
-            lk_xmm_str(a, sizeof(a), pre.xmm[i]);
-            lk_xmm_str(b, sizeof(b), nat.xmm[i]);
-            lk_xmm_str(c, sizeof(c), emu.xmm[i]);
-            lk_diff(d, "xmm%u: pre %s host %s emu %s", i, a, b, c);
-        }
+    const u64 xcr0 = emu_xcr0(&k->emu);
+    const u32 vbytes = (xcr0 & EMU_XCR0_ZMM_HI256) ? 64 : (xcr0 & EMU_XCR0_AVX) ? 32 : 16;
+    const u32 vcount = (xcr0 & EMU_XCR0_HI16_ZMM) ? 32 : 16;
+    for (u32 i = 0; i < vcount; ++i) {
+        EmuZmm pz, nz, ez;
+        emu_vreg_get(&pre, i, &pz);
+        emu_vreg_get(&nat, i, &nz);
+        emu_vreg_get(&emu, i, &ez);
+        const u32 n = i >= 16 ? 64 : vbytes;
+        if (!memcmp(nz.b, ez.b, n)) continue;
+        const bool hi_z = i >= 16 || (n > 32 && memcmp(nz.b + 32, ez.b + 32, 32) != 0);
+        const bool hi_y = !hi_z && n > 16 && memcmp(nz.b + 16, ez.b + 16, 16) != 0;
+        const u32 show = hi_z ? 64 : hi_y ? 32 : 16;
+        char a[136], b[136], c[136];
+        lk_vec_str(a, sizeof(a), pz.b, show);
+        lk_vec_str(b, sizeof(b), nz.b, show);
+        lk_vec_str(c, sizeof(c), ez.b, show);
+        lk_diff(d, "%cmm%u: pre %s host %s emu %s", hi_z ? 'z' : hi_y ? 'y' : 'x', i, a, b, c);
+    }
+    if (xcr0 & EMU_XCR0_OPMASK)
+        for (u32 i = 0; i < 8; ++i)
+            if (nat.k[i] != emu.k[i])
+                lk_diff(d, "k%u: pre %llx host %llx emu %llx", i, (unsigned long long)pre.k[i],
+                        (unsigned long long)nat.k[i], (unsigned long long)emu.k[i]);
     if (nat.mxcsr != emu.mxcsr) lk_diff(d, "mxcsr: pre %x host %x emu %x", pre.mxcsr, nat.mxcsr, emu.mxcsr);
     if (nat.fcw != emu.fcw) lk_diff(d, "fcw: pre %x host %x emu %x", pre.fcw, nat.fcw, emu.fcw);
     if (nat.fsw != emu.fsw) lk_diff(d, "fsw: pre %x host %x emu %x", pre.fsw, nat.fsw, emu.fsw);
@@ -448,7 +468,7 @@ u8 lk_emu_step(LkRun* k, const EmuCpu& start, const EmuInsnInfo& info, bool* ret
             if (!(info.mem[i].access & EMU_ACC_WRITE)) continue;
             u64 va;
             u32 size;
-            lk_op_range(start, info.mem[i], &va, &size);
+            lk_op_range(k, start, info.mem[i], &va, &size);
             lk_add_range(k, va, size);
         }
         k->recording = true;
@@ -501,12 +521,17 @@ LkReport* lk_run(const LkOpts* o) {
     }
     emu_hook_mem(&k->emu, 0, EMU_VA_LIMIT, EMU_ACC_WRITE, lk_on_write, k);
     k->emu.cpuid = emu_test_host_model();
+    EmuXsaveLayout xsl;
+    emu_xsave_layout(k->emu.cpuid, &xsl);
+    k->xsave_size = xsl.std_size > 512 ? xsl.std_size : 512;
     k->mn_syscall = emu_mnemonic_find("syscall");
     k->mn_int = emu_mnemonic_find("int");
     k->mn_cpuid = emu_mnemonic_find("cpuid");
     k->mn_xgetbv = emu_mnemonic_find("xgetbv");
     k->mn_fxsave = emu_mnemonic_find("fxsave");
     k->mn_fxsave64 = emu_mnemonic_find("fxsave64");
+    const char* const xsaves[] = { "xsave", "xsave64", "xsaveopt", "xsaveopt64", "xsavec", "xsavec64" };
+    for (u32 i = 0; i < ARRAY_COUNT(xsaves); ++i) k->mn_xsave[i] = emu_mnemonic_find(xsaves[i]);
     const char* const machine[] = { "rdtsc", "rdtscp", "rdrand", "rdseed", "rdpid" };
     for (u32 i = 0; i < ARRAY_COUNT(machine); ++i) k->mn_machine[i] = emu_mnemonic_find(machine[i]);
 
@@ -615,7 +640,7 @@ LkReport* lk_run(const LkOpts* o) {
             if (!m.access) continue;
             u64 va;
             u32 size;
-            lk_op_range(start, m, &va, &size);
+            lk_op_range(k, start, m, &va, &size);
             lk_refresh(k, va, size);
         }
         // what the read operands held before the step (for the report)
@@ -630,9 +655,11 @@ LkReport* lk_run(const LkOpts* o) {
             seen[seen_count].n = (u32)emu_mem_peek(&k->emu.mem, va, seen[seen_count].b, sz);
             ++seen_count;
         }
-        // fxsave's MXCSR_MASK (bytes 28..31) is the vendor's: AMD Zen 0x2FFFF (MM), Intel and the emulator's model 0xFFFF
+        // fxsave / xsave MXCSR_MASK (bytes 28..31) is the vendor's: AMD Zen 0x2FFFF (MM), Intel and the emulator 0xFFFF
         k->ign_va = k->ign_len = 0;
-        if ((info.mnemonic == k->mn_fxsave || info.mnemonic == k->mn_fxsave64) && info.mem_count) {
+        bool is_save = info.mnemonic == k->mn_fxsave || info.mnemonic == k->mn_fxsave64;
+        for (u32 i = 0; i < ARRAY_COUNT(k->mn_xsave) && !is_save; ++i) is_save = info.mnemonic == k->mn_xsave[i];
+        if (is_save && info.mem_count) {
             k->ign_va = lk_ea(start, info.mem[0]) + 28;
             k->ign_len = 4;
         }

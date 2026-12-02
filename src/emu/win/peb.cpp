@@ -1,6 +1,8 @@
 // What the kernel writes into a new process: KUSER_SHARED_DATA, the ApiSet schema map, PEB, process parameters and
 // TEBs (boot.h; layouts and observed values: DESIGN.md §6.18).
 #include "emu/win/process_int.h"
+#include "emu/cpuid.h"
+#include "emu/ops_xsave.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -12,25 +14,56 @@ bool fail(char* err, u32 cap, const char* msg) {
     return false;
 }
 
-// PF_* indices reported as present: what the CPU core's default CPUID model reports (emu-flow: SSE4.2 + POPCNT +
-// CX16 + RDTSCP + NX, no AVX / XSAVE / RDRAND / FSGSBASE). ntdll picks code paths from these (it runs `rdrand` when
-// PF_RDRAND_INSTRUCTION_AVAILABLE is set), so they must never claim more than the instruction set has.
-const u8 s_features[] = {
-    2,      // PF_COMPARE_EXCHANGE_DOUBLE (cmpxchg8b)
-    3,      // PF_MMX_INSTRUCTIONS_AVAILABLE (CPUID bit of every x64 CPU)
-    6,      // PF_XMMI_INSTRUCTIONS_AVAILABLE (SSE)
-    8,      // PF_RDTSC_INSTRUCTION_AVAILABLE
-    9,      // PF_PAE_ENABLED
-    10,     // PF_XMMI64_INSTRUCTIONS_AVAILABLE (SSE2)
-    12,     // PF_NX_ENABLED
-    13,     // PF_SSE3_INSTRUCTIONS_AVAILABLE
-    14,     // PF_COMPARE_EXCHANGE128 (cmpxchg16b)
-    23,     // PF_FASTFAIL_AVAILABLE (int 0x29)
-    32,     // PF_RDTSCP_INSTRUCTION_AVAILABLE
-    36,     // PF_SSSE3_INSTRUCTIONS_AVAILABLE
-    37,     // PF_SSE4_1_INSTRUCTIONS_AVAILABLE
-    38,     // PF_SSE4_2_INSTRUCTIONS_AVAILABLE
-};
+// Populates KUSER_SHARED_DATA.ProcessorFeatures[] and XState (XSTATE_CONFIGURATION at WIN_KUSD_XSTATE) from the
+// active CPUID model (`e->cpuid`), so ntdll never takes a code path the emulated CPU model does not advertise.
+void put_cpu_features(const Emu* e, u8* k) {
+    EmuXsaveLayout l;
+    emu_xsave_layout(emu_cpuid_model(e), &l);
+    const u64 xcr0 = l.xcr0;
+    const bool avx_ok = (xcr0 & (EMU_XCR0_SSE | EMU_XCR0_AVX)) == (EMU_XCR0_SSE | EMU_XCR0_AVX);
+    const bool avx512_ok = avx_ok && (xcr0 & EMU_XCR0_AVX512) == EMU_XCR0_AVX512;
+    u8* pf = k + WIN_KUSD_PROCESSOR_FEATURES;
+    pf[2] = emu_cpu_has(e, EMU_FEAT_CX8);                       // PF_COMPARE_EXCHANGE_DOUBLE
+    pf[3] = emu_cpu_has(e, EMU_FEAT_MMX);                       // PF_MMX_INSTRUCTIONS_AVAILABLE
+    pf[6] = emu_cpu_has(e, EMU_FEAT_SSE);                       // PF_XMMI_INSTRUCTIONS_AVAILABLE
+    pf[8] = emu_cpu_has(e, EMU_FEAT_TSC);                       // PF_RDTSC_INSTRUCTION_AVAILABLE
+    pf[9] = 1;                                                  // PF_PAE_ENABLED
+    pf[10] = emu_cpu_has(e, EMU_FEAT_SSE2);                     // PF_XMMI64_INSTRUCTIONS_AVAILABLE
+    pf[12] = emu_cpu_has(e, EMU_FEAT_NX);                       // PF_NX_ENABLED
+    pf[13] = emu_cpu_has(e, EMU_FEAT_SSE3);                     // PF_SSE3_INSTRUCTIONS_AVAILABLE
+    pf[14] = emu_cpu_has(e, EMU_FEAT_CX16);                     // PF_COMPARE_EXCHANGE128
+    pf[17] = xcr0 != 0;                                         // PF_XSAVE_ENABLED
+    pf[22] = emu_cpu_has(e, EMU_FEAT_FSGSBASE);                 // PF_RDWRFSGSBASE_AVAILABLE
+    pf[23] = 1;                                                 // PF_FASTFAIL_AVAILABLE (int 0x29)
+    pf[28] = emu_cpu_has(e, EMU_FEAT_RDRAND);                   // PF_RDRAND_INSTRUCTION_AVAILABLE
+    pf[32] = emu_cpu_has(e, EMU_FEAT_RDTSCP);                   // PF_RDTSCP_INSTRUCTION_AVAILABLE
+    pf[33] = emu_cpu_has(e, EMU_FEAT_RDPID);                    // PF_RDPID_INSTRUCTION_AVAILABLE
+    pf[36] = emu_cpu_has(e, EMU_FEAT_SSSE3);                    // PF_SSSE3_INSTRUCTIONS_AVAILABLE
+    pf[37] = emu_cpu_has(e, EMU_FEAT_SSE41);                    // PF_SSE4_1_INSTRUCTIONS_AVAILABLE
+    pf[38] = emu_cpu_has(e, EMU_FEAT_SSE42);                    // PF_SSE4_2_INSTRUCTIONS_AVAILABLE
+    pf[39] = avx_ok && emu_cpu_has(e, EMU_FEAT_AVX);            // PF_AVX_INSTRUCTIONS_AVAILABLE
+    pf[40] = avx_ok && emu_cpu_has(e, EMU_FEAT_AVX2);           // PF_AVX2_INSTRUCTIONS_AVAILABLE
+    pf[41] = avx512_ok && emu_cpu_has(e, EMU_FEAT_AVX512F);     // PF_AVX512F_INSTRUCTIONS_AVAILABLE
+    pf[42] = emu_cpu_has(e, EMU_FEAT_ERMS);                     // PF_ERMS_AVAILABLE
+    pf[60] = emu_cpu_has(e, EMU_FEAT_BMI2);                     // PF_BMI2_INSTRUCTIONS_AVAILABLE
+    if (!xcr0) return;
+    u32 off[64] = {};
+    const u32 size = l.xsavec ? emu_xsave_compact(&l, xcr0, off) : l.std_size;
+    u8* xs = k + WIN_KUSD_XSTATE;
+    win_put64(xs, 0x000, xcr0);                                 // EnabledFeatures
+    win_put64(xs, 0x008, xcr0);                                 // EnabledVolatileFeatures
+    win_put32(xs, 0x010, size);                                 // Size
+    win_put32(xs, 0x014, (l.xsaveopt ? 1u : 0u) | (l.xsavec ? 2u : 0u));    // ControlFlags
+    for (u32 i = 0; i < 64; ++i) {
+        if (!((xcr0 >> i) & 1)) continue;
+        win_put32(xs, 0x018 + 8 * i, l.offset[i]);              // Features[i].Offset
+        win_put32(xs, 0x018 + 8 * i + 4, l.size[i]);            // Features[i].Size
+        win_put32(xs, 0x22C + 4 * i, l.size[i]);                // AllFeatures[i]
+    }
+    win_put64(xs, 0x220, l.align64);                            // AlignedFeatures
+    win_put32(xs, 0x228, size);                                 // AllFeatureSize
+    win_put32(xs, 0x340, size);                                 // AllNonLargeFeatureSize
+}
 
 // Default environment (sorted case-insensitively when written). %U = user profile, %C = computer name.
 const wchar_t* const s_env_defaults[] = {
@@ -139,7 +172,7 @@ bool win_kusd_init(WinProcess* p, char* err, u32 err_cap) {
     win_put16(k, WIN_KUSD_NATIVE_ARCH, 9);                        // PROCESSOR_ARCHITECTURE_AMD64
     win_put32(k, WIN_KUSD_NT_MAJOR, b->version[0]);
     win_put32(k, WIN_KUSD_NT_MINOR, b->version[1]);
-    for (u32 i = 0; i < ARRAY_COUNT(s_features); ++i) k[WIN_KUSD_PROCESSOR_FEATURES + s_features[i]] = 1;
+    put_cpu_features(p->emu, k);
     win_put32(k, WIN_KUSD_RESERVED1, 0x7FFEFFFF);
     win_put32(k, WIN_KUSD_RESERVED3, 0x80000000);
     win_put32(k, WIN_KUSD_BOOT_ID, 1);
@@ -160,8 +193,6 @@ bool win_kusd_init(WinProcess* p, char* err, u32 err_cap) {
     win_put32(k, WIN_KUSD_ACTIVE_PROCESSORS, 1);
     k[WIN_KUSD_ACTIVE_GROUPS] = 1;
     win_put16(k, WIN_KUSD_QPC_DATA, 0);                           // no rdtsc bypass: QPC goes to the system call
-    // XSTATE_CONFIGURATION stays zero: XSAVE is not offered (no PF_XSAVE_ENABLED, CPUID without OSXSAVE), so no
-    // extended state is enabled and CONTEXT_XSTATE never appears in kernel-built contexts.
     if (emu_mem_poke(&p->emu->mem, WIN_KUSD_VA, k, sizeof(k)) != sizeof(k)) return fail(err, err_cap, "KUSER write");
     win_clock_update(p);
     return true;

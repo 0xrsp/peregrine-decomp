@@ -4,7 +4,8 @@
 // A real x64 process runs natively under the Win32 debug API, single-stepped (TF) on its main thread. Before every
 // native step the emulator's raw core (no OS personality) gets the same registers and the bytes the instruction
 // touches, read from the live process; it runs that one instruction and the results are compared: GPRs, rip, RFLAGS
-// (minus the instruction's undefined flags and the tracer's TF / RF), XMM0-15, MXCSR, x87 state, written memory and
+// (minus the instruction's undefined flags and the tracer's TF / RF), vector registers at host width (XMM / YMM / ZMM),
+// k0-7, MXCSR, x87 state, written memory and
 // faults (vector + address). Every instruction is checked from the exact native pre-state, so one difference never
 // cascades; `free_run` keeps the emulator's own registers between steps instead (cumulative state).
 //
@@ -82,11 +83,12 @@ LkNative* lk_native_start(const LkNativeOpts* o, char* err, u32 cap);
 void lk_native_close(LkNative* n);
 const char* lk_native_error(const LkNative* n);   // the first error
 
-// Registers of the traced thread (CONTEXT_ALL incl. FltSave -> EmuCpu as src/emu/win/except.cpp maps it; selectors
-// as the host has them; gs_base = the TEB, fs_base = 0). Cached until the next step / set.
+// Registers of the traced thread (CONTEXT_ALL | CONTEXT_XSTATE incl. FltSave and YMM / ZMM / k -> EmuCpu as
+// src/emu/win/except.cpp maps it; selectors as the host has them; gs_base = the TEB, fs_base = 0). Cached until the
+// next step / set.
 bool lk_native_get(LkNative* n, EmuCpu* out);
-// Writes GPRs / rip / rflags / XMM / MXCSR / x87 back (CONTEXT_FULL | CONTEXT_FLOATING_POINT; used to rewrite cpuid /
-// xgetbv results). The kernel sanitizes rflags.
+// Writes GPRs / rip / rflags / XMM / YMM / ZMM / k / MXCSR / x87 back (used to rewrite cpuid / xgetbv results). The
+// kernel sanitizes rflags.
 bool lk_native_set(LkNative* n, const EmuCpu* in);
 
 // One instruction on the traced thread (TF set before every continue; other threads run between events as usual,

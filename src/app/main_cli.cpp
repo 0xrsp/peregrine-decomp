@@ -1,6 +1,7 @@
 // Console front end over the command table (src/api/, DESIGN.md §9): every registered row is a subcommand,
 // plus `mcp` (MCP server on stdio, or --attach to a running GUI) and `help`.
 #include "api/api.h"
+#include "db/store.h"
 #include "mcp/host.h"
 #include "mcp/mcp.h"
 #include <windows.h>
@@ -13,7 +14,7 @@
 
 static const char* GLOBAL_OPTIONS =
     "  --json          JSON output\n"
-    "  --no-db         ignore <file>.pgdb (don't load or save the database)\n"
+    "  --no-db         ignore the program's .pgdb (don't load or save the database)\n"
     "  --no-save       don't save edits to the database\n"
     "  --program P     program of a .pgproj project (name, path or index)\n"
     "  --project P     project (.pgproj) the binary belongs to: resolve, xrefs --project across programs\n"
@@ -138,6 +139,7 @@ int wmain(int argc, wchar_t** wargv) {
         else print_usage(stdout);
         return 0;
     }
+    store_init(store_ini_central());        // same place as the GUI
     Globals g = {};
     int rest = take_globals(argc - 2, argv + 2, &g);
     if (!strcmp(argv[1], "mcp")) return run_mcp(rest, argv + 2, g);

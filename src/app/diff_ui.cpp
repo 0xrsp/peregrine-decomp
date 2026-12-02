@@ -5,6 +5,7 @@
 #include "diff/port_db.h"
 #include "app/ui.h"
 #include "core/file.h"
+#include "db/store.h"
 #include "imgui.h"
 #include <windows.h>
 #include <stdio.h>
@@ -102,8 +103,8 @@ static void port_from_b(bool overwrite) {
         diff_view_set_port_result("Switch to the tab of side A first.");
         return;
     }
-    db_default_path(b8, dbp, sizeof(dbp));
-    if (GetFileAttributesA(dbp) == INVALID_FILE_ATTRIBUTES) {
+    store_db_path(b8, nullptr, dbp, sizeof(dbp));
+    if (!store_file_exists(dbp)) {
         snprintf(msg, sizeof(msg), "B has no database (%s).", dbp);
         diff_view_set_port_result(msg);
         return;

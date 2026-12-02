@@ -64,6 +64,9 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen hos
   - Names from stack strings or decrypted at run time (xorstr): needs the emulator's function mode.
   - `LdrGetProcedureAddress` / `MmGetSystemRoutineAddress` (`ANSI_STRING` / `UNICODE_STRING` arguments).
   - x86 resolver wrappers without an `ebp` frame (stack arguments tracked through `esp`).
+  - Handles that meet at a join (`h = Plat_FindModuleByName("engine2"); if (!h) h = Plat_LoadModule("engine2")`) and
+    looked-up library loaders by name (`*LoadModule`): deadlock.exe's `Source2Main` has no library.
+  - Stack slots of x86 functions without an `ebp` frame (handles, built library paths).
   - Pointers spilled to the stack before their call.
   - `project_add_dependencies` (image only) doesn't see run-time libraries of programs it adds: only implicit
     projects do.

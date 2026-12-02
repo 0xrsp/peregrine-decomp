@@ -12,6 +12,7 @@ constexpr u32 LAYOUT_VERSION = 2;
 struct Settings {
     char theme[32];             // theme id ("system", "dark", ...)
     bool show_bytes;            // opcode bytes column in the listing
+    bool central_store;         // databases / caches in the user folders, not next to the binary (db/store.h)
     f32 zoom;
     bool has_placement;         // main window: normal rect (workspace coordinates) + maximized
     i32 x, y, w, h;
@@ -26,6 +27,7 @@ struct Settings {
     u32 dc_fold_off;            // DecompFold bits turned off
     u8 dc_decls;                // DecompDecls
     u8 dc_inline;               // DecompInlineMode
+    bool find_c, find_case;     // find bar toggles: C code, match case
 };
 extern Settings g_settings;
 

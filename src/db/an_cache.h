@@ -18,7 +18,8 @@ bool an_cache_write(const Analysis* a, Vec<u8>* out);
 // then empty.
 bool an_cache_read(const Program* p, const u8* data, u64 size, const u8 key[32], Analysis* out, char* err, u32 err_cap);
 
-// The cache file of a database: "<db without .pgdb>.pgcache" ("app.exe.pgdb" -> "app.exe.pgcache").
+// The cache file of a database: in the central cache folder (db/store.h) or, with that option off,
+// "<db without .pgdb>.pgcache" next to it ("app.exe.pgdb" -> "app.exe.pgcache").
 void an_cache_path(const char* pgdb_path, char* out, u32 cap);
 // Writes `a` to the cache file of `pgdb_path` (atomic: .tmp + rename) unless that file already holds the same key.
 // False with a reason when writing failed.

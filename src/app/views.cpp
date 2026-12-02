@@ -1,3 +1,4 @@
+#include "app/find.h"
 #include "app/views.h"
 #include "app/calltree_view.h"
 #include "app/emu_ui.h"
@@ -12,6 +13,7 @@
 #include "app/ui.h"
 #include "core/file.h"
 #include "core/timer.h"
+#include "db/store.h"
 #include "decomp/decomp.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -28,7 +30,6 @@ static bool s_open_dialog;
 static u8 s_file_dialog;                // FileDialogKind requested for the shell
 static bool s_title_dirty;
 static bool s_layout_built;
-static bool s_show_demo;
 static bool s_show_help;
 static bool s_show_about;
 static u32 s_next_doc_id = 1;
@@ -273,6 +274,7 @@ static void close_doc(u32 i) {
 }
 
 void views_close_all() {
+    find_shutdown();
     diff_ui_close();
     clisting_shutdown();
     project_ui_close();
@@ -607,6 +609,7 @@ static void run_command(u8 cmd) {
         case CMD_SHOW_HEX: ui_focus_panel(PANEL_HEX); break;
         case CMD_NEW_LISTING: new_listing(); break;
         case CMD_FILTER: {
+            if (panel_is_listing(g_ui.focus)) { find_ui_open((u32)(g_ui.focus - PANEL_LISTING)); break; }
             const u8 p = list_has_filter(g_ui.focus) ? g_ui.focus : (u8)PANEL_FUNCTIONS;
             ui_focus_panel(p);
             list_filter_focus(p);
@@ -645,8 +648,8 @@ static void run_command(u8 cmd) {
         case CMD_SEARCH_BYTES: search_ui_open(SM_BYTES); break;
         case CMD_SEARCH_TEXT: search_ui_open(SM_TEXT); break;
         case CMD_SEARCH_IMM: search_ui_open(SM_IMMEDIATE); break;
-        case CMD_SEARCH_NEXT: search_ui_step(1); break;
-        case CMD_SEARCH_PREV: search_ui_step(-1); break;
+        case CMD_SEARCH_NEXT: if (!find_ui_step(1)) search_ui_step(1); break;
+        case CMD_SEARCH_PREV: if (!find_ui_step(-1)) search_ui_step(-1); break;
         case CMD_SHOW_SYMBOLS: ui_focus_panel(PANEL_SYMBOLS); break;
         case CMD_SHOW_DECOMP: ui_focus_panel(PANEL_DECOMP); break;
         case CMD_TOGGLE_DECOMP: ui_focus_panel(PANEL_DECOMP); break;     // from the decompiler: decomp_ui_command
@@ -700,6 +703,7 @@ static void dispatch_hotkeys() {
         if (typing && !(hk.flags & HK_IN_TEXT)) continue;
         if (!scope_active(hk.scope)) continue;
         if (!ImGui::IsKeyChordPressed(hk.chord, (hk.flags & HK_REPEAT) ? ImGuiInputFlags_Repeat : ImGuiInputFlags_None)) continue;
+        if (hk.chord == ImGuiKey_Escape && hk.scope == KS_LISTING && find_ui_close()) continue;      // before going back
         run_command(hk.cmd);
     }
     // Mouse back / forward buttons (Win32 XBUTTON1 / XBUTTON2).
@@ -758,6 +762,12 @@ static void draw_menu(bool* quit) {
             ImGui::EndMenu();
         }
         menu_item("Save database", CMD_SAVE, loaded);
+        if (ImGui::MenuItem("Keep databases in the user folder", nullptr, &g_settings.central_store)) {
+            store_set_central(g_settings.central_store);
+            settings_dirty();
+        }
+        ImGui::SetItemTooltip("On: new databases go to %%LOCALAPPDATA%%\\peregrine\\db and analysis caches to %%TEMP%%\\peregrine.\n"
+                              "Off: next to the binary. Existing databases are used where they are.");
         menu_item("Reload", CMD_RELOAD, loaded);
         menu_item("Diff with...", CMD_DIFF, loaded);
         ImGui::Separator();
@@ -849,7 +859,6 @@ static void draw_menu(bool* quit) {
         menu_item("Reset zoom", CMD_ZOOM_RESET);
         ImGui::Separator();
         menu_item("Reset layout", CMD_RESET_LAYOUT);
-        ImGui::MenuItem("ImGui demo", nullptr, &s_show_demo);
         ImGui::EndMenu();
     }
     emu_ui_menu();
@@ -981,6 +990,7 @@ static void draw_help() {
             }
             static const char* const mouse[][3] = {
                 { "Click", "Listing: put the cursor on the line, highlight every use of the token", "listing" },
+                { "Drag, Shift+click", "Select text (Ctrl+C copies it)", "listing, decompiler" },
                 { "Double-click", "Follow the token's / instruction's target; lists: open the row", "listing, lists" },
                 { "Hover", "Preview the target of a name or address", "listing, lists" },
                 { "Click", "Go to the function / export / segment / reference", "lists" },
@@ -1086,6 +1096,7 @@ struct Script {
     bool mouse_held;
     u32 clicks_left;            // remaining clicks of a "dclick"
     u32 wait;
+    bool wait_find;             // until the find bar's search is done
     FILE* out;
     bool active, exit_when_done;
     wchar_t shot[1024];
@@ -1168,6 +1179,7 @@ static void script_state_line(u32 step) {
                 host_ui_requests(), diff_ui_state());
         fprintf(s_script.out, "  %s  %s  project: %s\n", decomp_ui_state(), decomp_options_state(), project_ui_state());
         fprintf(s_script.out, "  c: %s\n", clisting_state(nv));
+        fprintf(s_script.out, "  find: %s\n", find_ui_state());
         fprintf(s_script.out, "  emu: %s\n", emu_ui_state());
         // The cursor line's text and the next few (typed data fields, equates).
         fprintf(s_script.out, "  types: %s datatypes=%u equates=%u stackvars=%u expanded=%u\n", types_ui_state(),
@@ -1235,6 +1247,8 @@ static void script_frame(bool* quit) {
         return;
     }
     if (sc.wait) { --sc.wait; return; }
+    if (sc.wait_find && find_busy()) return;
+    sc.wait_find = false;
     if (sc.next >= sc.count) {
         sc.active = false;
         if (sc.out) fclose(sc.out);
@@ -1245,6 +1259,7 @@ static void script_frame(bool* quit) {
     const char* tok = sc.tokens[sc.next++];
     if (tok[0] == '@') { script_state_line(sc.next); return; }
     if (!strcmp(tok, "wait")) { sc.wait = 10; return; }
+    if (!strncmp(tok, "find-wait", 9)) { sc.wait_find = true; sc.wait = 2; return; }
     if (!strncmp(tok, "wait:", 5)) { sc.wait = (u32)atoi(tok + 5); return; }
     if (!strncmp(tok, "type:", 5)) { io.AddInputCharactersUTF8(script_text(tok + 5)); sc.wait = 1; return; }
     if (!strncmp(tok, "search:", 7)) {             // search:<mode letter>:<query>  (b t r i p n s)
@@ -1303,7 +1318,9 @@ static void script_frame(bool* quit) {
         sc.clicks_left = tok[0] == 'd' ? 1 : 0;
         return;
     }
+    if (!strcmp(tok, "rclick")) { io.AddMouseButtonEvent(1, true); io.AddMouseButtonEvent(1, false); sc.wait = 3; return; }
     if (!strcmp(tok, "mdown") || !strcmp(tok, "mup")) { io.AddMouseButtonEvent(0, tok[1] == 'd'); sc.wait = 1; return; }    // drags (M5)
+    if (!strcmp(tok, "sdown") || !strcmp(tok, "sup")) { io.AddKeyEvent(ImGuiMod_Shift, tok[1] == 'd'); sc.wait = 1; return; }  // Shift+click
     if (!strncmp(tok, "wheel:", 6)) { io.AddMouseWheelEvent(0.0f, (f32)atof(tok + 6)); sc.wait = 1; return; }
     if (!strncmp(tok, "theme:", 6)) {
         ThemeMode t;
@@ -1416,7 +1433,6 @@ void views_draw(bool* quit) {
     diff_ui_draw();
     draw_help();
     draw_about();
-    if (s_show_demo) ImGui::ShowDemoWindow(&s_show_demo);
     g_ui.focus = g_ui.focus_next;
     // A closed listing instance: the others follow the main one again.
     for (u32 i = 0; i < g_ui.doc_count; ++i)

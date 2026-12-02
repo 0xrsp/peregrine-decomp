@@ -299,7 +299,15 @@ the input hash and the debug-info identity — PDB / DWARF / Go presence, GUID /
 mismatch (another build of the converters, another input or PDB) drops tables 5–7; they are rebuilt from the debug
 info and the user's `UT_TYPE` / `UT_PROTO` records on first use, so no user work depends on them.
 
-The **cached auto-analysis** lives next to the database in `<file>.pgcache` (`db/an_cache.*`; members:
+**Where they live** (`db/store.*`): by default databases go to `%LOCALAPPDATA%\peregrine\db` and analysis caches to
+`%TEMP%\peregrine`, as `<file name>-<FNV-1a 64 of the lower-cased full path>.pgdb` / `.pgcache` (the cache hashes the
+database path). Setting `CentralStore` in `peregrine.ini` (File menu), read by the GUI and the CLI; off = next to the
+binary. Lookup: an existing `<file>.pgdb` next to the binary, else an existing central one, else the option decides.
+A project entry with the default `<path>.pgdb` name follows the same rule. `.pgproj` files stay where the user saves
+them. `PEREGRINE_DATA_DIR` replaces both folders (`db\`, `cache\`). Tests and scripted GUI runs without `--ini`
+keep everything next to the binary.
+
+The **cached auto-analysis** is a file of its own, `<file>.pgcache` (`db/an_cache.*`; members:
 `<file>#<member>.pgcache`), so the user's `.pgdb` stays small and shareable. The cache is one blob: header (key,
 schema hash, payload hash) + a directory of every `Analysis` table (rows in `an_cache.cpp`, guarded by
 `static_assert`s on every record size) + a string pool for the records' `const char*` fields. Its key is a SHA-256
@@ -405,12 +413,26 @@ How values are found:
   in `push ebp; mov ebp, esp` frames.
 - Results: tracked forwards (≤ 8 blocks / 96 instructions) to the first global they are stored in (`slot`, named
   `dyn_<name>`) and the first `call reg` / `jmp reg` / CFG `__guard_dispatch_icall_fptr` call through them (`use`).
+- Stack slots: a value stored to `[rsp / rbp + n]` and loaded again (x86: `ebp` frames only, `esp` moves with every
+  push), up to 256 instructions back. `GetModuleHandleEx` writes the handle through its third argument: a slot it was
+  given the address of holds that library (the CRT's `mscoree.dll!CorExitProcess`).
+- Built library paths: when a load call is given a stack buffer, the last call before it that got the same buffer and a
+  usable string. A printf-like call gives its format's file-name part (`"%s\\%s.dll"` with `"tier0"`, the arguments
+  may be buffers again, e.g. from `MultiByteToWideChar`); any other call a constant file name (`PathAppendW(buf,
+  L"x.dll")`, `lstrcatA(buf, "\\x.dll")`). Callees aren't identified, so only a name with a library extension counts.
 - Wrappers: a small function (≤ 80 instructions) whose name argument is its own argument, or that returns the
   pointer (a constant-name tail jump, or `ret` reached without a branch), is a resolver for its callers. Up to 3
   rounds, so wrappers of wrappers work.
+- Other libraries' lookup functions: known by name (`*ProcAddr*`, `*LoadFunction*`; the name is argument 1, or 0 for
+  the `wgl` / `egl` / `glX` / `glfw` / `SDL_GL` ones), as imports or as looked-up pointers. Only constant names
+  without spaces or path characters count, to keep wrong guesses out.
+- Looked-up resolvers: a record whose own name is a resolver (`Plat_GetModuleProcAddress`, a hashed `GetProcAddress`)
+  makes its global, its first use and its result resolvers, and the calls are swept again (≤ 3 passes, 64 pointers).
 
 Consumers:
 
+- The Imports panel and the Symbol tree list them after the import table, marked `(run time)`, at the pointer's
+  global (else the call through it, else the lookup).
 - Listing names and auto comments (`resolves user32.dll!MessageBoxA`, `calls ... (resolved at run time)`,
   `FNV-1a hash of ...`).
 - The decompiler names calls through slots (with the type-library prototype by name) and calls of the result.
@@ -542,6 +564,9 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   assignment by longest path then network-simplex refinement, crossing reduction by barycenter sweeps,
   Brandes-Köpf x coordinates), orthogonal edge routing; cached per function; ImDrawList with zoom / pan.
 - **Decompiler**: token view synced with the listing (cursor both ways), rename / retype in place.
+- **Text selection** (`app/text_sel.*`, disassembly, C listing, Decompiler panel): drag or Shift+click, Ctrl+A = the
+  function, Ctrl+C copies what is shown (C lines without the address gutter). Positions are (block, line, byte column);
+  key moves, jumps and re-laid-out lines drop the selection, the wheel and the scrollbar keep it.
 - **Hex**: virtualized, current item highlighted, synced.
 - **Tables**: Functions (filter, sort by address / size / name / xref count), Names, Imports, Exports,
   Strings, Segments, Xrefs (to / from current), Search results, Bookmarks.
@@ -2027,6 +2052,27 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   screen until replaced. `Nav.cursor` follows the C cursor (line `lo`, else the function start) and the C cursor
   follows `Nav.cursor` when anything else moved it, so go to / back / forward / xrefs and switching modes keep the
   position. shell32 (32 k functions, 651 k lines): toggling and paging stay at about 1 ms per frame.
+- 2026-12-02 — **Find bar in the listing** (Ctrl+F; `app/find_ui.cpp`, search `app/find.*`, matching `app/find_text.*`).
+  Before, Ctrl+F in the listing focused the Functions filter.
+  - It searches the text the listing shows (`listing_format` with the bytes column on), so anything visible can be
+    typed. Matching is on a canonical form (whitespace only between words, case folded), since column padding isn't
+    something one types. Hex bytes also match the image (past the bytes a line shows, across items), long strings their
+    full text, `0x...` the address column. An exact address / name is offered on top of the list.
+  - One scan thread, ~1.5 ms slices under the database lock: formatting and the project name hooks use shared state,
+    so it can't run on several threads, and the lock makes edits safe. SRW locks are unfair: `ui_db_lock_bg` stays away
+    while the UI thread waits. Typing on after a finished search filters its hits; an edit rescans behind the old hits.
+  - The C toggle (in the settings) searches the C of all functions instead: up to 6 threads (half the processors), each
+    with its own `Decompiler` and `DecompTypeCache` (neither is shared between threads), nearest to the cursor first.
+    Only the text, its line addresses and the addresses it names are kept (1 GiB at most), per analysis. After a rename
+    or comment only the functions that mention it are redone; type edits redo everything.
+  - Because each thread infers types on its own, a C line may differ from the one the C listing shows; going to a match
+    looks for the same text near the same line, else the statement's address.
+  - The decompiler callbacks' buffers are per thread now, and parameter names live in an arena as long as the
+    Decompiler (they were dropped once 16 KB were used).
+- 2026-12-02 — Hover previews follow C mode (`clisting_preview`): while the hovered listing (for other panels: the
+  active one) is in C mode, a target inside a function shows its C, from the signature or around the statement, taken
+  from the C document's texts. A missing one goes to the front of the worker's queue ("decompiling..." until then).
+  Data and functions that fail to decompile keep the disassembly preview.
 - 2026-12-01 — **C mode is the listing with functions swapped for C** (replaces the estimates above): the listing is
   cut into blocks — per function its header lines up to the next function (or its end), and the runs between
   (padding, data) — re-cut when the listing is recounted. A function block shows its disassembly lines (drawn by the
@@ -2128,6 +2174,10 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   mismatches silently fall back to the analysis. Adopted tables are copied into a fresh arena (not used in place from
   the mapping) so a generation's lifetime stays independent of the file. The blob is validated structurally even
   when its hash matches, so a crafted file can't send readers out of bounds.
+- 2026-12-01 — **Databases and caches leave the binary's folder by default** (§6.3, `db/store.*`). The `.pgdb` is user
+  work, so it goes to LocalAppData and not `%TEMP%`, which Windows may clean; only the cache is in `%TEMP%`. Keyed by
+  path, not content, so a rebuilt binary keeps its database; a moved or renamed one starts a new one. Existing databases
+  next to binaries are used where they are, not moved.
 - 2026-12-01 — **The analysis cache is a separate `<file>.pgcache`**, not a `.pgdb` table: it is ~6 × the image size
   and only a speed-up, while the `.pgdb` holds the user's work and should stay small and shareable (a few KB without
   types). `db_save` rewrites the `.pgcache` only when its key changed (first save, function / define edits, a new
@@ -2489,6 +2539,9 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 - 2026-12-02 — Left as is for the user to decide: the CPUID model reports 4 logical processors while PEB / KUSER /
   NtQuerySystemInformation report 1 (a detection vector); the fingerprint (`User`, `DESKTOP-PG01`, the honest brand
   string, GetVersionEx 10.0 for manifest-less programs because SxS is answered "no manifest").
+- 2026-12-01 — Text selection is our own module, not ImGui's text box: the listings are virtual (up to millions of
+  lines) and token-colored. The C listing keeps selection ends as (block, line) like its cursor and remaps an end
+  through its address when that block switches between assembly and C. One copy is capped at 64 MB.
 
 ## 13. Open questions
 
@@ -2516,7 +2569,15 @@ supersede earlier timings of the same thing.
   - The first version re-classified every call each wrapper round (66 ms on shell32). One sweep now classifies the
     calls, using a small table of resolver slots / thunks and `BF_FUNC_START`. Later rounds revisit only direct calls
     of function starts.
-- **Fixture `dynimp.c`** (x64 / x86 /O2, no import of the dll at all), 11 lookups:
+- **Find bar** (2026-12-02, release, 16 threads): formatting a listing line 1.0 µs, matching it 0.1 µs; shell32's
+  32 695 functions decompiled and searched in ~15 s, 41 MB of text, 1.2 GB working set meanwhile, 250 MB after;
+  deadlock.exe's 761 functions in ~1 s. Panels take 0.6–4 ms per frame while typing.
+- Stack slots and built paths (2026-12-02): shell32 pass 16 ms (2 of 3 runs, 23 ms once). The libraries found in 14
+  System32 and 8 game DLLs, read by eye, are all real module names.
+- **deadlock.exe**: every lookup with a constant name has its library (`tier0.dll`, `mscoree.dll`) but `Source2Main`.
+- **deadlock.exe**: 40 lookups before looked-up resolvers counted, 45 with them: tier0's `Plat_LoadModule`,
+  `Plat_FindModuleByName`, `LoggingSystem_LogDirect`, `Plat_ReportDllLoadDenial`, and engine2's `Source2Main`.
+- **Fixture `dynimp.c`** (x64 / x86 /O2, no import of the dll at all), 11 lookups + 4 through `load_via`:
   - LoadLibrary with its handle global; GetProcAddress by name into a pointer global, called right away, and by
     ordinal 7; a resolver wrapper (clang specializes it into a constant-name tail jump); GetModuleHandleW → kernel32.
   - Two lazy_importer-style lookups: `GetTickCount64` cracked from System32 at analysis time; `fx_exported_mul`

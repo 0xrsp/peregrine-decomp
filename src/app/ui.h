@@ -4,8 +4,10 @@
 // views.cpp owns the shell (menus, tabs, status bar, hotkey dispatch); each panel lives in its own *_view.cpp.
 #include "app/hotkeys.h"
 #include "app/session.h"
+#include "app/text_sel.h"
 
 struct ImFont;
+struct ImDrawList;
 
 constexpr u32 MAX_DOCS = 16;
 constexpr u32 MAX_LISTINGS = 4;
@@ -46,6 +48,7 @@ struct Nav {
     f32 scroll_x;                       // horizontal scroll in pixels
     i32 token;                          // token cursor on the cursor line (index into its tokens), -1 = none
     Highlight hl;
+    TextSel sel;                        // selected text of the mode shown (disassembly: block 0, line index)
     // C mode (clisting_view.cpp): the listing with decompiled functions shown as C. Positions are (block, line in it)
     // so blocks above that change height (assembly replaced by C) don't move the view.
     bool c_mode;
@@ -203,6 +206,20 @@ bool decomp_rename_var_key(Rva func, const char* key, const char* name);
 // The database lock: the UI thread holds it while it runs (main loop), the decompiler worker takes it for prototype
 // lookups. Released around message waits and Present.
 void ui_db_lock();
+bool ui_db_held();                              // by the UI thread (UI thread only)
+// Background threads that take it often (find.cpp): they let the UI thread in first. ui_db_wait sleeps on a
+// CONDITION_VARIABLE with the lock held around it (either kind of holder).
+void ui_db_lock_bg();
+void ui_db_unlock_bg();
+void ui_db_wait(void* cv, u32 ms);
+// A Decompiler with the panel's callbacks over `db` (any thread; names they return live until the thread's next call),
+// the output options now in use, and what a thread that called it does before it ends.
+struct Decompiler;
+struct DecompTypeCache;
+bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompTypeCache* types, u32 key, u32 opts);
+u32 decomp_ui_opts();
+void decomp_ui_thread_end();
+void decomp_ui_hook();                          // g_before_free_analysis for the decompiler threads
 void ui_db_unlock();
 const char* decomp_ui_state();          // dev
 // Output options (declarations, inlining, readability passes; persisted in the ini): the Options button + popup of the
@@ -246,15 +263,33 @@ void frame_view_draw();
 
 // ---- listing C mode (clisting_view.cpp): the whole program decompiled, in a listing instance ----
 void clisting_view_draw(Nav* nv, u32 inst);    // inside the listing window, below its toolbar
+bool clisting_preview(Rva rva);                // C in the hover preview; false = not in a function that decompiles
 bool clisting_command(Nav* nv, u8 cmd);        // keys while that listing is in C mode; false = not handled there
 const char* clisting_state(const Nav* nv);     // dev
 void clisting_shutdown();
+// Puts the C cursor on a line of a function's C once it is shown (after a jump to rva, the line's address). `text`: how
+// it reads, in case the C differs from the one it was found in.
+void clisting_goto(u32 func, u32 line, Rva rva, const char* text, u32 len);
+
+// ---- find bar of a listing (find_ui.cpp; the search: find.h) ----
+void find_ui_open(u32 inst);                    // open it in that listing, keyboard on the query
+bool find_ui_close();                           // false when it wasn't open
+bool find_ui_step(int dir);                     // next / previous match; false when the bar is closed
+void find_ui_draw(Nav* nv, u32 inst);           // at the top of the listing's text area (nothing when closed there)
+// Marks the matches in a line of that listing: (x, y) = column 0. `current`: the line the last step went to.
+void find_ui_mark(ImDrawList* dl, u32 inst, const char* text, u32 len, f32 x, f32 y, f32 cw, f32 lh, bool current);
+bool find_ui_marks(u32 inst);                    // there is something to mark in that listing
+bool find_ui_is_current(u32 inst, u32 func, u32 line, Rva rva, u8 kind);    // func NONE: a listing line
+const char* find_ui_state();                    // dev
+void listing_view_set_c(Nav* nv, bool c);       // C / disassembly mode, keeping the position
 
 // ---- panels (one file each) ----
 void listing_view_draw(u32 instance);
 void listing_view_command(u8 cmd);      // movement / follow / copy in the focused listing
 void listing_view_toggle_c();           // the active listing: disassembly <-> C, same function and statement
-void listing_preview_tooltip(Rva rva);  // hover preview of a target: its first listing lines
+// Hover preview of a target: its first listing lines, or its C while the listing is in C mode (nv: the listing hovered,
+// null: the active one decides).
+void listing_preview_tooltip(Rva rva, const Nav* nv = nullptr);
 // Disassembly lines inside the C mode (code not decompiled yet), drawn and formatted like the disassembly listing.
 u32 listing_header_start(ListingIndex* ix, u32 item_line);     // first header line (rule, label, xrefs) of an item line
 bool listing_tok_selectable(const LsTok* k);

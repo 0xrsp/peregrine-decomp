@@ -2,6 +2,7 @@
 #include "core/file.h"
 #include "core/json.h"
 #include "db/db.h"
+#include "db/store.h"
 #include "db/workspace.h"
 #include <windows.h>
 #include <stdio.h>
@@ -74,7 +75,17 @@ void project_program_path(const Project* pr, u32 index, char* out, u32 cap) {
     resolve(pr, strpool_get(&pr->pool, pr->programs.data[index].path), out, cap);
 }
 
+// The default name ("<path>.pgdb") means wherever the storage option keeps the program's database (db/store.h); any
+// other one is a file of its own.
 void project_db_path(const Project* pr, u32 index, char* out, u32 cap) {
+    const ProjectProgram& p = pr->programs.data[index];
+    char def[1100], bin[1024];
+    db_member_path(strpool_get(&pr->pool, p.path), project_member(pr, index), def, sizeof(def));
+    if (!_stricmp(def, strpool_get(&pr->pool, p.db))) {
+        project_program_path(pr, index, bin, sizeof(bin));
+        store_db_path(bin, project_member(pr, index), out, cap);
+        return;
+    }
     resolve(pr, strpool_get(&pr->pool, pr->programs.data[index].db), out, cap);
 }
 

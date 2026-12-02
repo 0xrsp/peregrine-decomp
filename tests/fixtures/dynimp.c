@@ -4,6 +4,9 @@
 // hashed with FNV-1a from a per-site basis, compared against a constant (LAZY_IMPORTER_KHASH randomizes both).
 #include <windows.h>
 #include <intrin.h>
+#include <stdio.h>
+
+#pragma comment(lib, "opengl32")
 
 #ifdef _WIN64
 #define FX_DLL "dll_x64_o2.dll"
@@ -52,6 +55,52 @@ __declspec(noinline) static int use_wrapper(int x) {
 __declspec(noinline) static DWORD use_system(void) {
     tick_fn t = (tick_fn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetTickCount");
     return t() + 4;
+}
+
+// Another library's lookup function, itself found by GetProcAddress: called right away, then through its global
+// (never run: the dll doesn't export these). And an imported one whose only argument is the name.
+typedef FARPROC(*get_fn)(HMODULE, const char*);
+static get_fn g_get;            // dyn_fx_GetModuleProcAddress
+static binop g_via1, g_via2;    // dyn_fx_via_result, dyn_fx_via_global
+static binop g_gl;              // dyn_glFxture
+
+__declspec(noinline) static int load_via(void) {
+    g_get = (get_fn)GetProcAddress(g_fx, "fx_GetModuleProcAddress");
+    if (!g_get) return 0;
+    g_via1 = (binop)g_get(g_fx, "fx_via_result");
+    g_via2 = (binop)g_get(g_fx, "fx_via_global");
+    g_gl = (binop)wglGetProcAddress("glFxture");
+    return g_via1 && g_via2 && g_gl;
+}
+
+// Libraries named indirectly: the handle through GetModuleHandleEx's out-parameter, paths built in stack buffers.
+__declspec(noinline) static int use_handle_ex(void) {
+    HMODULE h = NULL;
+    FARPROC f = NULL;
+    if (GetModuleHandleExW(0, L"fx_handle_ex.dll", &h)) f = GetProcAddress(h, "fx_from_handle_ex");
+    if (h) FreeLibrary(h);
+    return f != NULL;
+}
+
+__declspec(noinline) static int use_built_path(const wchar_t* dir) {    // how Source 2's launcher loads tier0
+    wchar_t name[MAX_PATH], path[MAX_PATH];
+    MultiByteToWideChar(CP_UTF8, 0, "fx_built", -1, name, MAX_PATH);
+    swprintf_s(path, MAX_PATH, L"%s\\%s.dll", dir, name);
+    return GetProcAddress(LoadLibraryExW(path, NULL, 8), "fx_from_built") != NULL;
+}
+
+__declspec(noinline) static int use_appended_path(void) {
+    char path[MAX_PATH];
+    GetSystemDirectoryA(path, MAX_PATH);
+    lstrcatA(path, "\\fx_append.dll");
+    return GetProcAddress(LoadLibraryA(path), "fx_from_append") != NULL;
+}
+
+__declspec(noinline) static int use_unknown_path(void) {                // the name comes from outside: stays unknown
+    char path[MAX_PATH];
+    GetEnvironmentVariableA("FX_PLUGIN", path, MAX_PATH);
+    OutputDebugStringA(path);
+    return GetProcAddress(LoadLibraryA(path), "fx_from_unknown") != NULL;
 }
 
 // ---- lazy_importer style ----
@@ -108,6 +157,8 @@ __declspec(noinline) static ULONGLONG use_lazy_system(void) {
 int main(int argc, char** argv) {
     (void)argv;
     load();
+    argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_unknown_path();
+    if (load_via()) argc += g_via1(argc, 3) + g_via2(argc, 4) + g_gl(argc, 5);
     return g_add(argc, 2) + use_direct(argc) + use_ordinal(argc) + use_wrapper(argc) + (int)use_system() + use_lazy(argc) +
            (int)use_lazy_system();
 }

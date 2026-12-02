@@ -3,6 +3,7 @@
 // The other program is opened (with its .pgdb) into a cached context that is reused while its files are unchanged.
 #include "api/api.h"
 #include "core/file.h"
+#include "db/store.h"
 #include "diff/corpus.h"
 #include "diff/oplog.h"
 #include "diff/port_db.h"
@@ -35,7 +36,7 @@ static u64 file_stamp(const char* path) {
 
 static u64 other_stamp(const char* path) {
     char db[1100];
-    db_default_path(path, db, sizeof(db));
+    store_db_path(path, nullptr, db, sizeof(db));
     return file_stamp(path) * 131 + file_stamp(db) + 1;
 }
 

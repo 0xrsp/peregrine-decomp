@@ -1,6 +1,7 @@
 // GUI entry: Win32 window + D3D11 swapchain + Dear ImGui (docking) loop, idle when there is no input.
 // Shell modeled on ez-pc-bench src/app/main_gui.cpp (theme, title bar colors, DPI, frame pacing); the window
 // contents are in views.cpp, the open files and their analysis workers in session.cpp, settings in settings.cpp.
+#include "app/find.h"
 #include "app/session.h"
 #include "app/settings.h"
 #include "app/theme.h"
@@ -8,6 +9,7 @@
 #include "app/views.h"
 #include "arch/x86.h"
 #include "core/file.h"
+#include "db/store.h"
 #include "core/timer.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -358,6 +360,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // hotkey table (app/hotkeys.cpp). Tab / Ctrl+Tab still work.
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     settings_init(ini_arg[0] ? ini_arg : nullptr, script_keys[0] != 0);
+    if (!script_keys[0] || ini_arg[0]) store_init(g_settings.central_store);     // scripted runs: next to the binary
     ThemeMode theme = THEME_SYSTEM;
     theme_find(g_settings.theme, &theme);
     if (theme_arg[0]) theme_find(theme_arg, &theme);
@@ -417,6 +420,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             last_input = timer_now();
         }
         if (quit) { ui_db_unlock(); break; }
+        if (sel_dragging()) last_input = timer_now();          // a drag outside the panel scrolls without input
         if (host_ui_run_jobs()) last_input = timer_now();      // MCP requests: run, then redraw what they changed
         if (s_pending_count) {
             const wchar_t* list[ARRAY_COUNT(s_pending)];
@@ -429,7 +433,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         // While an analysis runs, redraw ~10 times a second for the progress (the worker also posts WM_NULL when
         // it finishes). A dev key script runs at full frame rate.
         const bool scripting = views_script_running();
-        const bool busy = views_busy() || diff_ui_busy();
+        const bool busy = views_busy() || diff_ui_busy() || find_busy();
         if (!scripting && (occluded || (timer_now() - last_input > 1.0 && !busy))) {
             ui_db_unlock();
             MsgWaitForMultipleObjectsEx(0, nullptr, occluded ? 100 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);

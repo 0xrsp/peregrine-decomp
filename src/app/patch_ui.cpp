@@ -160,6 +160,10 @@ void listing_context_menu(Rva item) {
     if (!s || !s->an) return;
     char keys[64];
     const bool insn = an_insn_at(s->an, item) != NONE;
+    auto text_command = [](u8 cmd) { if (!clisting_command(ui_nav(), cmd)) listing_view_command(cmd); };
+    if (ImGui::MenuItem("Copy", cmd_keys(CMD_COPY, keys, sizeof(keys)))) text_command(CMD_COPY);
+    if (ImGui::MenuItem("Select function", cmd_keys(CMD_SELECT_FUNC, keys, sizeof(keys)))) text_command(CMD_SELECT_FUNC);
+    ImGui::Separator();
     if (ImGui::MenuItem("Rename...", cmd_keys(CMD_RENAME, keys, sizeof(keys)))) edit_ui_command(CMD_RENAME);
     if (ImGui::MenuItem("Comment...", cmd_keys(CMD_COMMENT, keys, sizeof(keys)))) edit_ui_command(CMD_COMMENT);
     if (ImGui::MenuItem("Bookmark", cmd_keys(CMD_BOOKMARK, keys, sizeof(keys)))) edit_ui_command(CMD_BOOKMARK);

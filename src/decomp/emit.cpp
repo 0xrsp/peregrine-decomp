@@ -1227,7 +1227,7 @@ static const char* value_type_text(OutState* O, u32 v, u32 depth) {
         const PirOp* call = pir_def(f, d->src[0]);
         if (!call || !pir_is_call(call->kind) || !pir_is_int(f, pir_srcs(f, call)[0])) return "";
         const Rva target = image_rva(&f->prog->img, f->vals.data[pir_srcs(f, call)[0]].c);
-        static DecompProto p;                       // the text must outlive this call
+        static thread_local DecompProto p;          // the text must outlive this call
         if (decomp_proto(O->dc, target, &p) && p.ret == RET_INT && p.ret_type[0]) return p.ret_type;
         const u32 fn = an_func_at(f->an, target);
         return fn != NONE && O->dc->opt.types ? decomp_inferred_ret(O->dc, fn) : "";

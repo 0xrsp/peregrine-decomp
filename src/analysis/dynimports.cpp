@@ -22,7 +22,17 @@ constexpr u32 WRAPPER_MAX_INSNS = 80;   // a resolver wrapper is a small functio
 constexpr u32 MAX_ROUNDS = 3;           // wrappers of wrappers
 constexpr u32 MAX_NAME = 256;
 
-enum ResolverKind : u8 { RK_NONE, RK_LOADLIB_A, RK_LOADLIB_W, RK_DLOPEN, RK_GETPROC, RK_DLSYM };
+constexpr u32 MAX_POINTERS = 64;        // looked-up pointers that are resolvers themselves
+constexpr u32 MAX_STACK_INSNS = 256;    // how far back a stack slot's store / a path buffer's writer is searched
+constexpr u32 MAX_PATH_CALLS = 20000;   // calls examined for built library paths, per image
+constexpr u32 MAX_PTR_PASSES = 3;       // pointers found through pointers
+
+enum ResolverKind : u8 {
+    RK_NONE, RK_LOADLIB_A, RK_LOADLIB_W, RK_DLOPEN, RK_GETPROC, RK_DLSYM,
+    RK_GETTER,                          // a library's own lookup function: (module / instance, name)
+    RK_GETTER1,                         // the same, the name is the only argument (wglGetProcAddress)
+    RK_MODEX_A, RK_MODEX_W,             // GetModuleHandleEx(flags, name, &handle)
+};
 enum ModMode : u8 { MOD_NONE, MOD_ARG /* handle argument */, MOD_LIB_A, MOD_LIB_W /* library-name argument */, MOD_FIXED };
 
 enum NameMode : u8 { NAME_ARG, NAME_FIXED, ORD_FIXED };
@@ -40,11 +50,15 @@ struct Resolver {                       // a wrapper whose calls resolve an expo
     const char* name;                   // NAME_FIXED (a function returning GetProcAddress(h, "X"))
 };
 
-enum ValKind : u8 { V_UNK, V_CONST, V_ADDR, V_LOAD, V_RET, V_ARG };
+enum ValKind : u8 {
+    V_UNK, V_CONST, V_ADDR, V_LOAD, V_RET, V_ARG,
+    V_FRAME,                            // address of a stack slot: base register x, displacement c
+    V_OUT,                              // written by GetModuleHandleEx through its &handle argument
+};
 struct Val {
     u8 kind;
-    u32 x;                              // V_ADDR / V_LOAD: rva; V_RET: call insn index; V_ARG: argument number
-    u64 c;                              // V_CONST
+    u32 x;                              // V_ADDR / V_LOAD: rva; V_RET / V_OUT: call insn index; V_ARG: argument number
+    u64 c;                              // V_CONST; V_FRAME: displacement
 };
 constexpr Val UNK = { V_UNK, 0, 0 };
 
@@ -58,6 +72,11 @@ struct Target {                         // an address whose callers reach an imp
     u8 kind;                            // ResolverKind
 };
 
+struct DynSite {                        // a call / jump reaching a resolver
+    u32 insn;
+    u8 kind;                            // ResolverKind
+};
+
 struct Scan {
     Analysis* a;
     const Image* img;
@@ -65,7 +84,10 @@ struct Scan {
     bool vm;                            // the image also holds bytecode (Func.isa): x86 only is scanned
     ZydisDecoder dec;
     u32* preds;                         // single predecessor per block, NONE
-    Vec<Target> targets;                // import slots / stubs / thunks of the resolvers
+    Vec<Target> targets;                // import slots / stubs / thunks of the resolvers, globals holding one
+    Vec<Target> ptr_sites;              // by instruction: calls returning a resolver, calls through a looked-up one
+    u32 path_calls;                     // calls examined for built paths (MAX_PATH_CALLS)
+    u8* seen;                           // per instruction: recorded already (pointer passes only)
     Vec<ModGlobal> mods;                // handle globals (sorted once filled)
     Vec<Resolver> resolvers;
     Vec<DynImport> out;
@@ -148,8 +170,13 @@ bool ebp_frame(const Scan* S, u32 func) {
     return p[0] == 0x55 && ((p[1] == 0x8B && p[2] == 0xEC) || (p[1] == 0x89 && p[2] == 0xE5));
 }
 
-// The value of a memory operand used as a source: a global (rva) or an x86 frame argument.
-Val mem_value(const Scan* S, const Insn& in, const ZydisDecodedOperand& o) {
+Val stack_load(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, bool outgoing);
+
+// Registers a stack slot is compared by: ebp on x86 (esp moves with every push), rsp / rbp on x64.
+bool frame_base(const Scan* S, u8 base) { return base == 5 || (base == 4 && S->x64); }
+
+// The value of a memory operand used as a source: a global (rva), an x86 frame argument or a stack slot.
+Val mem_value(const Scan* S, const Insn& in, const ZydisDecodedOperand& o, u32 depth) {
     if (o.type != ZYDIS_OPERAND_TYPE_MEMORY) return UNK;
     const u8 base = gpr_of(S, o.mem.base);
     if (base == 0xFF && o.mem.index == ZYDIS_REGISTER_NONE && o.mem.base != ZYDIS_REGISTER_RIP) {
@@ -160,6 +187,8 @@ Val mem_value(const Scan* S, const Insn& in, const ZydisDecodedOperand& o) {
     if (base == 5 && o.mem.index == ZYDIS_REGISTER_NONE && o.mem.disp.value >= 8 && (o.mem.disp.value & 3) == 0 &&
         ebp_frame(S, S->a->blocks[in.block].func))
         return Val{ V_ARG, (u32)((o.mem.disp.value - 8) / 4), 0 };
+    if (frame_base(S, base) && o.mem.index == ZYDIS_REGISTER_NONE)
+        return stack_load(S, (u32)(&in - S->a->insns), base, o.mem.disp.value, depth + 1, false);
     return UNK;
 }
 
@@ -180,9 +209,12 @@ Val written_value(const Scan* S, u32 j, u8 reg, u32 depth) {
                 return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
             }
             if (o1.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o1.imm.value.u & (o0.size >= 64 ? ~0ull : 0xFFFFFFFFull) };
-            return mem_value(S, in, o1);
-        case ZYDIS_MNEMONIC_LEA:
-            return in.target != RVA_NONE ? Val{ V_ADDR, in.target, 0 } : UNK;
+            return mem_value(S, in, o1, depth);
+        case ZYDIS_MNEMONIC_LEA: {
+            if (in.target != RVA_NONE) return Val{ V_ADDR, in.target, 0 };
+            const u8 b = o1.type == ZYDIS_OPERAND_TYPE_MEMORY && o1.mem.index == ZYDIS_REGISTER_NONE ? gpr_of(S, o1.mem.base) : (u8)0xFF;
+            return b != 0xFF && frame_base(S, b) ? Val{ V_FRAME, b, (u64)o1.mem.disp.value } : UNK;
+        }
         case ZYDIS_MNEMONIC_XOR:
         case ZYDIS_MNEMONIC_SUB:
             if (o1.type == ZYDIS_OPERAND_TYPE_REGISTER && o1.reg.value == o0.reg.value) return Val{ V_CONST, 0, 0 };
@@ -226,10 +258,11 @@ Val reg_value(const Scan* S, u32 ii, u8 reg, u32 depth) {
 }
 
 // Argument `k` of the call (or tail jump) at instruction `ci`.
-Val call_arg(const Scan* S, u32 ci, u32 k) {
+Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0) {
     if (S->x64) {
         const u8 r = arg_reg(S, k);
-        return r != 0xFF ? reg_value(S, ci, r, 0) : UNK;
+        if (r != 0xFF) return reg_value(S, ci, r, depth);
+        return S->sysv || k < 4 ? UNK : stack_load(S, ci, 4, 0x20 + 8 * (i64)(k - 4), depth + 1, true);   // past the home space
     }
     // x86 (cdecl / stdcall): the pushes in front of the call, nearest first; or `mov [esp + 4k], x`.
     const Analysis* a = S->a;
@@ -251,10 +284,10 @@ Val call_arg(const Scan* S, u32 ci, u32 k) {
                 const ZydisDecodedOperand& o = d.op[0];
                 if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 r = gpr_of(S, o.reg.value);
-                    return r != 0xFF ? reg_value(S, j, r, 1) : UNK;
+                    return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
                 }
                 if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o.imm.value.u & 0xFFFFFFFFull };
-                return mem_value(S, in, o);
+                return mem_value(S, in, o, depth);
             }
             if (!pushes && ops.mem_base == 4 && ops.mem_index == 0xFF && ops.mem_disp == (i64)k * 4 && !(ops.written & 0x10)) {
                 Dec d;                                  // mov [esp + 4k], reg / imm
@@ -262,12 +295,57 @@ Val call_arg(const Scan* S, u32 ci, u32 k) {
                 const ZydisDecodedOperand& o = d.op[1];
                 if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 r = gpr_of(S, o.reg.value);
-                    return r != 0xFF ? reg_value(S, j, r, 1) : UNK;
+                    return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
                 }
                 if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o.imm.value.u & 0xFFFFFFFFull };
                 return UNK;
             }
             if (ops.written & 0x10) return UNK;         // esp changed some other way
+        }
+        if (b.func < a->func_count && b.start == a->funcs[b.func].start) return UNK;
+        const u32 p = S->preds ? S->preds[blk] : NONE;
+        if (p >= a->block_count) return UNK;
+        blk = p;
+        j = a->blocks[blk].first_insn + a->blocks[blk].insn_count;
+    }
+    return UNK;
+}
+
+u8 target_kind(const Scan* S, Rva rva);
+
+// What the stack slot [base + disp] holds before instruction `ii`: the value last stored there, or the handle a
+// GetModuleHandleEx call wrote through `&slot`. `outgoing`: a stack argument of the call at ii, so stored after the
+// call before it.
+Val stack_load(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, bool outgoing) {
+    const Analysis* a = S->a;
+    if (depth + 1 >= MAX_DEPTH || ii >= a->insn_count) return UNK;
+    u32 blk = a->insns[ii].block;
+    u32 j = ii, insns = 0;
+    for (u32 hop = 0; hop < MAX_BACK_BLOCKS && blk < a->block_count; ++hop) {
+        const Block& b = a->blocks[blk];
+        while (j > b.first_insn) {
+            --j;
+            if (++insns > MAX_STACK_INSNS) return UNK;
+            const Insn& in = a->insns[j];
+            if (is_call(in.flow)) {
+                if (outgoing) return UNK;
+                const u8 k = target_kind(S, in.target);
+                if (k != RK_MODEX_A && k != RK_MODEX_W) continue;
+                const Val out = call_arg(S, j, 2, MAX_DEPTH - 1);       // the last level: no further slots from here
+                if (out.kind == V_FRAME && out.x == base && (i64)out.c == disp) return Val{ V_OUT, j, 0 };
+                continue;
+            }
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops)) return UNK;
+            if (ops.mem_base == base && ops.mem_index == 0xFF && ops.mem_disp == disp) {
+                if (ops.store_src != 0xFF) return reg_value(S, j, ops.store_src, depth + 1);
+                Dec d;
+                if (!decode(S, in.rva, &d)) return UNK;
+                if (d.in.operand_count_visible && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                    (d.op[0].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
+                    return UNK;                                         // and [slot], 0
+            }
+            if (ops.written & (1u << base)) return UNK;
         }
         if (b.func < a->func_count && b.start == a->funcs[b.func].start) return UNK;
         const u32 p = S->preds ? S->preds[blk] : NONE;
@@ -338,6 +416,8 @@ u8 resolver_of_name(const char* raw) {
     char n[64];
     plain_name(raw, n, sizeof(n));
     if (!strcmp(n, "GetProcAddress")) return RK_GETPROC;
+    if (!strcmp(n, "GetModuleHandleExW")) return RK_MODEX_W;
+    if (!strcmp(n, "GetModuleHandleExA")) return RK_MODEX_A;
     if (!strcmp(n, "dlsym")) return RK_DLSYM;
     if (!strcmp(n, "dlopen")) return RK_DLOPEN;
     if (!strcmp(n, "LoadLibraryA") || !strcmp(n, "LoadLibraryExA") || !strcmp(n, "GetModuleHandleA")) return RK_LOADLIB_A;
@@ -345,6 +425,31 @@ u8 resolver_of_name(const char* raw) {
         !strcmp(n, "LoadPackagedLibrary"))
         return RK_LOADLIB_W;
     return RK_NONE;
+}
+
+// Lookup functions of other libraries by name: Plat_GetModuleProcAddress, vkGetInstanceProcAddr, SDL_LoadFunction, ...
+// Only for imports and looked-up pointers (a function of the program itself is followed by its code).
+u8 getter_of_name(const char* raw) {
+    if (!raw) return RK_NONE;
+    static const char* const one_arg[] = { "wglGetProcAddress", "eglGetProcAddress", "glXGetProcAddress", "glXGetProcAddressARB",
+                                           "glfwGetProcAddress", "SDL_GL_GetProcAddress" };
+    if (!strstr(raw, "ProcAddr") && !strstr(raw, "LoadFunction")) return RK_NONE;
+    char n[64];
+    plain_name(raw, n, sizeof(n));
+    for (const char* s : one_arg)
+        if (!strcmp(n, s)) return RK_GETTER1;
+    return RK_GETTER;
+}
+
+bool is_proc_kind(u8 k) { return k == RK_GETPROC || k == RK_DLSYM || k == RK_GETTER || k == RK_GETTER1; }
+bool is_lib_kind(u8 k) { return k == RK_LOADLIB_A || k == RK_LOADLIB_W || k == RK_DLOPEN; }
+bool is_modex_kind(u8 k) { return k == RK_MODEX_A || k == RK_MODEX_W; }
+
+// Text a library lookup function can be asked for (its other string arguments are messages, paths, ...).
+bool symbol_like(const char* s) {
+    for (; *s; ++s)
+        if (*s == ' ' || *s == '/' || *s == '\\' || *s == '%') return false;
+    return true;
 }
 
 const Resolver* wrapper_at(const Scan* S, Rva func) {
@@ -377,8 +482,11 @@ void build_targets(Scan* S) {
     const Analysis* a = S->a;
     const Program* p = a->prog;
     for (u32 i = 0; i < p->sym_count; ++i)
-        if (p->syms[i].kind == SYM_IMPORT)
-            if (u8 k = resolver_of_name(p->syms[i].name)) vec_push(&S->targets, Target{ p->syms[i].rva, k });
+        if (p->syms[i].kind == SYM_IMPORT) {
+            u8 k = resolver_of_name(p->syms[i].name);
+            if (!k) k = getter_of_name(p->syms[i].name);
+            if (k) vec_push(&S->targets, Target{ p->syms[i].rva, k });
+        }
     const u32 nslots = S->targets.count;
     for (u32 f = 0; f < a->func_count; ++f) {
         const Func& fn = a->funcs[f];
@@ -398,11 +506,28 @@ u8 target_kind(const Scan* S, Rva rva) {
     return RK_NONE;
 }
 
+u8 ptr_site_kind(const Scan* S, Rva site) {
+    for (u32 i = 0; i < S->ptr_sites.count; ++i)
+        if (S->ptr_sites.data[i].rva == site) return S->ptr_sites.data[i].kind;
+    return RK_NONE;
+}
+
+// A resolver in a register: loaded from its slot, or the result of the call that looked it up.
+u8 value_kind(const Scan* S, const Val& v) {
+    if (v.kind == V_LOAD) return target_kind(S, v.x);
+    if (v.kind == V_RET && S->ptr_sites.count) return ptr_site_kind(S, S->a->insns[v.x].rva);
+    return RK_NONE;
+}
+
 // What the call / jump at insn `i` goes to: an import resolver or a wrapper (*w).
 u8 callee_kind(const Scan* S, u32 i, const Resolver** w) {
     const Analysis* a = S->a;
     const Insn& in = a->insns[i];
     *w = nullptr;
+    if (S->ptr_sites.count && (in.flow == FLOW_CALL_IND || in.flow == FLOW_JMP_IND)) {
+        if (u8 k = ptr_site_kind(S, in.rva)) return k;
+        if (guard_dispatch(S, in)) return value_kind(S, reg_value(S, i, 0, 0));       // CFG: target in rax
+    }
     if (in.target != RVA_NONE) {
         if (u8 k = target_kind(S, in.target)) return k;                        // call [slot] / thunk / stub
         if (S->resolvers.count && direct_flow(a, in) && (*w = wrapper_at(S, in.target)) != nullptr) return (*w)->kind;
@@ -410,10 +535,7 @@ u8 callee_kind(const Scan* S, u32 i, const Resolver** w) {
     }
     if ((in.flow == FLOW_CALL_IND || in.flow == FLOW_JMP_IND) && reg_form(S, in)) {   // mov rsi, [__imp_X]; call rsi
         X86RegOps ops;
-        if (reg_ops(S, in, &ops) && ops.call_reg != 0xFF) {
-            const Val v = reg_value(S, i, ops.call_reg, 0);
-            if (v.kind == V_LOAD) return target_kind(S, v.x);
-        }
+        if (reg_ops(S, in, &ops) && ops.call_reg != 0xFF) return value_kind(S, reg_value(S, i, ops.call_reg, 0));
     }
     return RK_NONE;
 }
@@ -430,6 +552,120 @@ const char* mod_global(const Scan* S, Rva rva) {
     return lo < S->mods.count && S->mods.data[lo].rva == rva ? S->mods.data[lo].lib : nullptr;
 }
 
+bool file_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '+';
+}
+
+const char* base_name(const char* s) {
+    const char* b = s;
+    for (const char* p = s; *p; ++p)
+        if (*p == '/' || *p == '\\') b = p + 1;
+    return b;
+}
+
+// A string argument in either width (wide first: ASCII text never reads as wide, wide text reads as one ASCII char).
+bool any_str(const Scan* S, const Val& v, char* out, u32 cap) {
+    const Rva r = val_ptr(S, v, false);
+    return read_str(S, r, true, out, cap) || read_str(S, r, false, out, cap);
+}
+
+bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level);
+
+// The file-name part a printf-like call at `ci` writes: format `fmt` is argument f of arg[0..n).
+bool format_name(Scan* S, u32 ci, const char* fmt, u32 f, const Val* arg, u32 n, char* out, u32 cap, u32 level) {
+    const char* tail = base_name(fmt);
+    u32 conv = f + 1;
+    for (const char* p = fmt; p < tail; ++p) {
+        if (*p != '%') continue;
+        if (p[1] == '%') ++p;
+        else ++conv;
+    }
+    u32 k = 0;
+    for (const char* p = tail; *p; ++p) {
+        char part[MAX_NAME] = { *p, 0 };
+        if (*p == '%') {
+            ++p;
+            while (*p == 'l' || *p == 'h' || *p == 'w') ++p;
+            if ((*p != 's' && *p != 'S') || conv >= n) return false;
+            const Val& v = arg[conv++];
+            if (v.kind == V_FRAME ? level >= 2 || !built_name(S, ci, v, part, sizeof(part), level + 1) : !any_str(S, v, part, sizeof(part)))
+                return false;
+        }
+        for (const char* q = k ? part : base_name(part); *q; ++q) {     // the first part may bring directories itself
+            if (!file_char(*q) || k + 1 >= cap) return false;
+            out[k++] = *q;
+        }
+    }
+    out[k] = 0;
+    return k > 0;
+}
+
+// File-name part of the path a call before `ci` built in the stack buffer `buf`: a printf-like call whose format ends
+// in the name ("%s\\%s.dll" + "tier0"), or a copy / conversion / append of a constant (PathAppendW(buf, L"x.dll"),
+// MultiByteToWideChar(.., "tier0", -1, buf, ..)). Calls without a usable string (length, exists, logging) are skipped.
+bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level) {
+    const Analysis* a = S->a;
+    u32 blk = a->insns[ci].block;
+    u32 j = ci, insns = 0;
+    for (u32 hop = 0; hop < MAX_BACK_BLOCKS && blk < a->block_count; ++hop) {
+        const Block& b = a->blocks[blk];
+        while (j > b.first_insn) {
+            --j;
+            if (++insns > MAX_STACK_INSNS) return false;
+            if (!is_call(a->insns[j].flow)) continue;
+            if (++S->path_calls > MAX_PATH_CALLS) return false;
+            Val arg[8];
+            u32 at = NONE;
+            for (u32 k = 0; k < ARRAY_COUNT(arg); ++k) {
+                arg[k] = call_arg(S, j, k);
+                if (at == NONE && arg[k].kind == V_FRAME && arg[k].x == buf.x && arg[k].c == buf.c) at = k;
+            }
+            if (at == NONE) continue;
+            for (u32 f = 0; f < 6; ++f) {
+                char s[MAX_NAME];
+                if (f == at || !any_str(S, arg[f], s, sizeof(s))) continue;
+                if (strchr(s, '%')) {
+                    if (f < at) break;                                  // log("... %s", buf) only reads it
+                    return format_name(S, j, s, f, arg, ARRAY_COUNT(arg), out, cap, level);
+                }
+                const char* n = base_name(s);
+                u32 k = 0;
+                while (n[k] && file_char(n[k])) ++k;
+                if (!k || n[k] || n[0] == '.' || k >= cap) continue;
+                if (!level && !strchr(n, '.')) continue;                // fopen(buf, "rb")
+                memcpy(out, n, k + 1);
+                return true;
+            }
+        }
+        if (b.func < a->func_count && b.start == a->funcs[b.func].start) return false;
+        const u32 p = S->preds ? S->preds[blk] : NONE;
+        if (p >= a->block_count) return false;
+        blk = p;
+        j = a->blocks[blk].first_insn + a->blocks[blk].insn_count;
+    }
+    return false;
+}
+
+// The library a load call names: a constant, or a path built in a stack buffer (that one only with a library
+// extension: what the writing call does is inferred from its arguments).
+const char* lib_name(Scan* S, u32 ci, const Val& name, bool wide) {
+    if (name.kind != V_FRAME) return str_arg(S, name, wide);
+    char buf[MAX_NAME];
+    if (!built_name(S, ci, name, buf, sizeof(buf), 0)) return nullptr;
+    static const char* const ext[] = { ".dll", ".exe", ".so", ".dylib", ".ocx", ".drv", ".asi" };
+    const char* dot = strrchr(buf, '.');
+    bool ok = strstr(buf, ".so.") != nullptr;
+    for (const char* e : ext) ok |= dot && dot != buf && !_stricmp(dot, e);
+    return ok ? keep(S, buf) : nullptr;
+}
+
+// GetModuleHandleEx: the name is the second argument (an address inside the module with ..._FLAG_FROM_ADDRESS).
+const char* modex_lib(Scan* S, u32 ci, u8 kind) {
+    const Val flags = call_arg(S, ci, 0);
+    if (flags.kind == V_CONST && (flags.c & 4)) return nullptr;
+    return lib_name(S, ci, call_arg(S, ci, 1), kind == RK_MODEX_W);
+}
+
 // Library behind a module handle value; *arg = the function argument it comes from (wrappers), else NONE.
 const char* module_lib(Scan* S, const Val& v, u32* arg, u8* lib_mode) {
     *arg = NONE;
@@ -440,17 +676,18 @@ const char* module_lib(Scan* S, const Val& v, u32* arg, u8* lib_mode) {
         *lib_mode = MOD_ARG;
         return nullptr;
     }
+    if (v.kind == V_OUT) return modex_lib(S, v.x, target_kind(S, S->a->insns[v.x].target));
     if (v.kind != V_RET) return nullptr;
     const Resolver* w;
     const u8 k = callee_kind(S, v.x, &w);
-    if (w || (k != RK_LOADLIB_A && k != RK_LOADLIB_W && k != RK_DLOPEN)) return nullptr;
+    if (w || !is_lib_kind(k)) return nullptr;
     const Val name = call_arg(S, v.x, 0);
     if (name.kind == V_ARG) {
         *arg = name.x;
         *lib_mode = k == RK_LOADLIB_W ? MOD_LIB_W : MOD_LIB_A;
         return nullptr;
     }
-    return str_arg(S, name, k == RK_LOADLIB_W);
+    return lib_name(S, v.x, name, k == RK_LOADLIB_W);
 }
 
 // ---- forward tracking of a call's result -----------------------------------------------------------------
@@ -509,13 +746,28 @@ bool track_result(const Scan* S, u32 ci, Rva* slot, Rva* use) {
 
 u32 func_of(const Analysis* a, u32 i) { return a->blocks[a->insns[i].block].func; }
 
+// False when the pointer passes come to a site an earlier pass recorded.
+bool take_site(Scan* S, u32 i) {
+    if (!S->seen) return true;
+    const bool first = !S->seen[i];
+    S->seen[i] = 1;
+    return first;
+}
+
 void add_module_site(Scan* S, u32 i, u8 kind) {
-    const char* lib = str_arg(S, call_arg(S, i, 0), kind == RK_LOADLIB_W);
+    if (!take_site(S, i)) return;
+    const bool modex = is_modex_kind(kind);
+    const char* lib = modex ? modex_lib(S, i, kind) : lib_name(S, i, call_arg(S, i, 0), kind == RK_LOADLIB_W);
     if (!lib) return;
     DynImport d = {};
     d.site = S->a->insns[i].rva;
-    d.use = RVA_NONE;
-    track_result(S, i, &d.slot, &d.use);
+    d.slot = RVA_NONE;
+    if (modex) {                                // the handle goes to &global
+        const Val out = call_arg(S, i, 2);
+        if (out.kind == V_ADDR || (out.kind == V_CONST && out.c)) d.slot = val_ptr(S, out, false);
+    } else {
+        track_result(S, i, &d.slot, &d.use);
+    }
     d.use = RVA_NONE;
     d.func = func_of(S->a, i);
     d.lib = lib;
@@ -529,7 +781,9 @@ void add_module_site(Scan* S, u32 i, u8 kind) {
 void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
     const Analysis* a = S->a;
     const Insn& in = a->insns[i];
-    const Val name = w && w->name_mode != NAME_ARG ? UNK : call_arg(S, i, w ? w->name_arg : 1);
+    if (!take_site(S, i)) return;
+    const bool getter = kind == RK_GETTER || kind == RK_GETTER1;
+    const Val name = w && w->name_mode != NAME_ARG ? UNK : call_arg(S, i, w ? w->name_arg : kind == RK_GETTER1 ? 0 : 1);
     u32 marg = NONE;
     u8 mmode = MOD_NONE;
     const char* lib = nullptr;
@@ -541,8 +795,11 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
             if (v.kind == V_ARG) { marg = v.x; mmode = w->mod_mode; }
             else lib = str_arg(S, v, w->mod_mode == MOD_LIB_W);
         }
-    } else {
-        lib = module_lib(S, call_arg(S, i, 0), &marg, &mmode);
+    } else if (kind != RK_GETTER1) {
+        const Val m = call_arg(S, i, 0);
+        lib = module_lib(S, m, &marg, &mmode);
+        if (!lib && kind == RK_GETTER && m.kind == V_ADDR) lib = str_arg(S, m, false);       // get("tier0.dll", "X")
+        if (lib && kind == RK_GETTER && !symbol_like(lib)) lib = nullptr;
     }
     const u32 f = func_of(a, i);
     const bool small = f < a->func_count && a->funcs[f].insn_count <= WRAPPER_MAX_INSNS && round + 1 < MAX_ROUNDS &&
@@ -575,6 +832,7 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
         d.ordinal = (u16)name.c;
         d.flags |= DIF_ORDINAL;
     }
+    if (getter && (!d.name || !symbol_like(d.name))) return;       // known by its name only: no guesses
     const bool tail = in.flow == FLOW_JMP || in.flow == FLOW_JMP_IND;
     d.slot = d.use = RVA_NONE;
     const bool returned = tail || track_result(S, i, &d.slot, &d.use);
@@ -867,6 +1125,82 @@ u32 dyn_hash_bases(const Analysis* a, u32 func, u32* out, u32 max) {
     return n;
 }
 
+// ---- passes ----------------------------------------------------------------------------------------------
+
+namespace {
+
+// One sweep classifies the calls / jumps: to a resolver, or to a function start (a wrapper candidate).
+void sweep_calls(const Scan* S, Vec<DynSite>* sites, Vec<u32>* direct) {
+    const Analysis* a = S->a;
+    for (u32 i = 0; i < a->insn_count; ++i) {
+        const Insn& in = a->insns[i];
+        if (!is_call(in.flow) && in.flow != FLOW_JMP && in.flow != FLOW_JMP_IND) continue;
+        if (!x86_code(S, in.rva)) continue;
+        const Resolver* w;
+        const u8 k = callee_kind(S, i, &w);
+        if (k) vec_push(sites, DynSite{ i, k });
+        else if (in.target != RVA_NONE && direct_flow(a, in) && func_start(a, in.target)) vec_push(direct, i);
+    }
+}
+
+// 1. library loads (and the globals their handles go to), 2. lookups, then the lookups through wrappers.
+void process_sites(Scan* S, const Vec<DynSite>& sites, const Vec<u32>& direct) {
+    const Analysis* a = S->a;
+    for (u32 s = 0; s < sites.count; ++s)
+        if ((is_lib_kind(sites.data[s].kind) || is_modex_kind(sites.data[s].kind)) && is_call(a->insns[sites.data[s].insn].flow))
+            add_module_site(S, sites.data[s].insn, sites.data[s].kind);
+    if (S->mods.count > 1) {
+        ModGlobal* tmp = (ModGlobal*)malloc((size_t)S->mods.count * sizeof(ModGlobal));
+        if (tmp) radix_sort(S->mods.data, tmp, S->mods.count, [](const ModGlobal& m) { return m.rva; });
+        free(tmp);
+    }
+    for (u32 s = 0; s < sites.count; ++s)
+        if (is_proc_kind(sites.data[s].kind)) add_proc_site(S, sites.data[s].insn, sites.data[s].kind, nullptr, 0);
+    for (u32 round = 1; round < MAX_ROUNDS && S->resolvers.count; ++round) {
+        bool any = false;
+        for (u32 r = 0; r < S->resolvers.count && !any; ++r) any = S->resolvers.data[r].round == round;
+        if (!any) break;
+        for (u32 d = 0; d < direct.count; ++d) {
+            const u32 i = direct.data[d];
+            const Resolver* w = wrapper_at(S, a->insns[i].target);
+            if (!w || w->round != round) continue;
+            const Resolver wc = *w;             // the resolver vector may grow (a wrapper of a wrapper)
+            add_proc_site(S, i, wc.kind, &wc, round);
+        }
+    }
+}
+
+// The records from `from` on that looked up a resolver: the global it is kept in becomes a call target, its lookup and
+// first use are known by address. True when there is something new to sweep for.
+bool add_pointer_resolvers(Scan* S, u32 from) {
+    bool any = false;
+    for (u32 i = from; i < S->out.count && S->ptr_sites.count < MAX_POINTERS; ++i) {
+        const DynImport& d = S->out.data[i];
+        if (d.kind == DI_MODULE || !d.name) continue;
+        u8 k = resolver_of_name(d.name);
+        if (!k) k = getter_of_name(d.name);
+        if (!k) continue;
+        if (d.slot != RVA_NONE && !target_kind(S, d.slot)) vec_push(&S->targets, Target{ d.slot, k });
+        if (d.kind == DI_PROC) vec_push(&S->ptr_sites, Target{ d.site, k });       // `site` returns the pointer
+        if (d.use != RVA_NONE) vec_push(&S->ptr_sites, Target{ d.use, k });
+        any = true;
+    }
+    return any;
+}
+
+bool mark_seen(Scan* S) {
+    const Analysis* a = S->a;
+    S->seen = (u8*)calloc(a->insn_count ? a->insn_count : 1, 1);
+    if (!S->seen) return false;
+    for (u32 i = 0; i < S->out.count; ++i) {
+        const u32 k = an_insn_lower_bound(a, S->out.data[i].site);
+        if (k < a->insn_count && a->insns[k].rva == S->out.data[i].site) S->seen[k] = 1;
+    }
+    return true;
+}
+
+}  // namespace
+
 bool dynimport_scan(Analysis* a) {
     a->dynimports = nullptr;
     a->dynimport_count = 0;
@@ -881,49 +1215,31 @@ bool dynimport_scan(Analysis* a) {
     zyd_decoder(&S.dec, img->arch);
     S.preds = single_preds(a);
     if (!S.preds) return false;
-    // One sweep classifies the calls / jumps: to an import resolver, or to a function start (a wrapper candidate for
-    // the later rounds). Nothing to sweep without resolver imports (hash lookups need none).
-    build_targets(&S);
-    struct Site { u32 insn; u8 kind; };
-    Vec<Site> sites = {};
+    build_targets(&S);                  // nothing to sweep without resolver imports (hash lookups need none)
+    Vec<DynSite> sites = {};
     Vec<u32> direct = {};
-    for (u32 i = 0; S.targets.count && i < a->insn_count; ++i) {
-        const Insn& in = a->insns[i];
-        if (!is_call(in.flow) && in.flow != FLOW_JMP && in.flow != FLOW_JMP_IND) continue;
-        if (!x86_code(&S, in.rva)) continue;
-        const Resolver* w;
-        const u8 k = callee_kind(&S, i, &w);
-        if (k) vec_push(&sites, Site{ i, k });
-        else if (in.target != RVA_NONE && direct_flow(a, in) && func_start(a, in.target)) vec_push(&direct, i);
+    if (S.targets.count) {
+        sweep_calls(&S, &sites, &direct);
+        process_sites(&S, sites, direct);
     }
-    // 1. library loads (and the globals their handles go to), 2. lookups through imports, then through wrappers.
-    for (u32 s = 0; s < sites.count; ++s) {
-        const u8 k = sites.data[s].kind;
-        if (is_call(a->insns[sites.data[s].insn].flow) && (k == RK_LOADLIB_A || k == RK_LOADLIB_W || k == RK_DLOPEN))
-            add_module_site(&S, sites.data[s].insn, k);
-    }
-    if (S.mods.count > 1) {
-        ModGlobal* tmp = (ModGlobal*)malloc((size_t)S.mods.count * sizeof(ModGlobal));
-        if (tmp) radix_sort(S.mods.data, tmp, S.mods.count, [](const ModGlobal& m) { return m.rva; });
-        free(tmp);
-    }
-    for (u32 s = 0; s < sites.count; ++s)
-        if (sites.data[s].kind == RK_GETPROC || sites.data[s].kind == RK_DLSYM) add_proc_site(&S, sites.data[s].insn, sites.data[s].kind, nullptr, 0);
-    for (u32 round = 1; round < MAX_ROUNDS && S.resolvers.count; ++round) {
-        bool any = false;
-        for (u32 r = 0; r < S.resolvers.count && !any; ++r) any = S.resolvers.data[r].round == round;
-        if (!any) break;
-        for (u32 d = 0; d < direct.count; ++d) {
-            const u32 i = direct.data[d];
-            const Resolver* w = wrapper_at(&S, a->insns[i].target);
-            if (!w || w->round != round) continue;
-            const Resolver wc = *w;             // the resolver vector may grow (a wrapper of a wrapper)
-            add_proc_site(&S, i, wc.kind, &wc, round);
-        }
+    scan_hashes(&S);
+    // Looked-up pointers that are resolvers themselves (GetProcAddress found by hash, Plat_GetModuleProcAddress, ...):
+    // sweep again for the calls through them.
+    u32 from = 0;
+    for (u32 pass = 0; pass < MAX_PTR_PASSES; ++pass) {
+        const u32 to = S.out.count;
+        if (!add_pointer_resolvers(&S, from)) break;
+        from = to;
+        if (!S.seen && !mark_seen(&S)) break;
+        sites.count = direct.count = 0;
+        S.resolvers.count = 0;              // the calls of the earlier wrappers are done
+        sweep_calls(&S, &sites, &direct);
+        process_sites(&S, sites, direct);
     }
     vec_free(&sites);
     vec_free(&direct);
-    scan_hashes(&S);
+    free(S.seen);
+    vec_free(&S.ptr_sites);
     free(S.preds);
     vec_free(&S.mods);
     vec_free(&S.resolvers);

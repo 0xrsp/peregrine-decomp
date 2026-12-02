@@ -6,6 +6,8 @@
 //   DI_PROC     GetProcAddress / dlsym with a constant name or ordinal; the module from the handle argument (a
 //               LoadLibrary / GetModuleHandle result, a handle global, or a wrapper's argument). Resolver wrappers
 //               (`FARPROC get(const char* name) { return GetProcAddress(h, name); }`) are followed one level per round.
+//               So are other libraries' lookup functions, known by name (*ProcAddr*, *LoadFunction*), imported or
+//               looked up themselves: Plat_GetModuleProcAddress, vkGetInstanceProcAddr, wglGetProcAddress.
 //   DI_HASH     Export lookups by FNV-1a hash (lazy_importer and similar PEB walkers: `(h ^ c) * 0x01000193` over export
 //               names, compared against a constant). Every `cmp reg, imm32` of such a function is a candidate; the
 //               basis is one of the function's constants (lazy_importer randomizes it per call site) or the standard
@@ -46,6 +48,12 @@ const DynImport* an_dynimport_at(const Analysis* a, Rva site);
 // pointer), else null. DI_PROC / DI_HASH with a name only.
 const DynImport* an_dynimport_slot(const Analysis* a, Rva slot);
 const DynImport* an_dynimport_use(const Analysis* a, Rva use);
+// A function the program imports this way (not a library load, not an unknown name): what import lists show, at the
+// pointer's global, else the call through it, else the lookup.
+inline bool dynimport_is_function(const DynImport& d) {
+    return d.kind != DI_MODULE && !(d.flags & DIF_MODULE_HASH) && (d.name || (d.flags & DIF_ORDINAL));
+}
+inline Rva dynimport_addr(const DynImport& d) { return d.slot != RVA_NONE ? d.slot : d.use != RVA_NONE ? d.use : d.site; }
 const char* dynimport_kind_name(u8 kind);
 // "user32.dll!MessageBoxA", "user32!#7", "hash 0x1234ABCD", "kernel32.dll" into buf.
 const char* dynimport_text(const DynImport* d, char* buf, u32 cap);

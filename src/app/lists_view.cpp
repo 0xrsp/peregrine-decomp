@@ -1,5 +1,6 @@
 // Table panels: Functions, Strings, Imports, Exports, Segments, Xrefs. Each list has keyboard selection
 // (ListNav in the document), a filter box where it makes sense, and follows / moves the active listing's cursor.
+#include "analysis/dynimport.h"
 #include "app/listing.h"
 #include "app/theme.h"
 #include "app/ui.h"
@@ -217,7 +218,7 @@ static void draw_imports(Doc* d) {
         ListNav* l = &d->lists[PANEL_IMPORTS];
         draw_filter(PANEL_IMPORTS, l);
         if (ImGui::BeginTable("##imps", 3, LIST_TABLE)) {
-            static const char* const cols[] = { "IAT slot", "DLL", "Name" };
+            static const char* const cols[] = { "Slot", "DLL", "Name" };
             const u8 w[] = { (u8)(addr_digits(s) + 1), 16, 0 };
             table_setup(cols, w, 3, 2);
             ImGui::PushFont(ui_mono(), 0.0f);
@@ -244,6 +245,34 @@ static void draw_imports(Doc* d) {
                 ImGui::TableNextColumn();
                 if (im->by_ordinal || !im->name) ImGui::Text("#%u", im->ordinal);
                 else ImGui::TextUnformatted(name);
+            }
+            // Functions looked up at run time (GetProcAddress, export hashes), at the global holding the pointer.
+            for (u32 i = 0; s->an && i < s->an->dynimport_count; ++i) {
+                const DynImport& di = s->an->dynimports[i];
+                if (!dynimport_is_function(di)) continue;
+                const char* lib = di.lib ? di.lib : "?";
+                char name[300];
+                if (di.name) snprintf(name, sizeof(name), "%s", di.name);
+                else snprintf(name, sizeof(name), "#%u", di.ordinal);
+                if (!s_imp_filter.PassFilter(name) && !s_imp_filter.PassFilter(lib)) continue;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                const Rva at = dynimport_addr(di);
+                char addr[24];
+                snprintf(addr, sizeof(addr), "%0*llX", addr_digits(s), (unsigned long long)ui_va(at));
+                const u32 ev = list_row(l, row++, addr);
+                if (ev & RF_SELECTED) ui_select(at);
+                if (ev & RF_OPEN) { ui_select(at); if (di.slot != RVA_NONE) ui_focus_panel(PANEL_XREFS); }
+                if (ev & RF_COPY) {
+                    char text[600];
+                    ui_copy_text(dynimport_text(&di, text, sizeof(text)));
+                }
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(lib);
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(name);
+                ImGui::SameLine();
+                ImGui::TextDisabled("(run time)");
             }
             l->count = row;
             l->page = (u32)(ImGui::GetWindowHeight() / row_height());

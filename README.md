@@ -28,7 +28,8 @@ sandbox. What is left (scripting, debugger backends, open items): [docs/PLAN.md]
 - **Decompiler**: SSA IR at three levels, structured C with types, struct proposals, C++ virtual calls, EH regions,
   readability passes and function inlining (each an option).
 - **Database**: renames, comments, bookmarks, types, patches and function edits, all undoable, saved in a `.pgdb`
-  next to the binary (analysis cached in a `.pgcache`); multi-binary projects (`.pgproj`) of any binaries, linked
+  in `%LOCALAPPDATA%\peregrine\db` (analysis cached in `%TEMP%\peregrine`) or, with File > Keep databases in the user
+  folder off, next to the binary; multi-binary projects (`.pgproj`) of any binaries, linked
   through imports and run-time lookups.
 - **Emulator**: own x86-64 interpreter (checked instruction by instruction against the host CPU). Run one function
   with stubbed imports (string decryption, computed jump targets), or a whole x64 Windows program in a sandbox: the
@@ -62,11 +63,13 @@ project, ...) dock freely. Main keys — `F1` lists all of them:
 | Key | Action |
 |---|---|
 | `G` | Go to an address or name |
+| `Ctrl+F` | Find in the listing: any text it shows (addresses, bytes, names, code, strings), or C code (the `C` toggle) |
 | `Alt+Left` / `Alt+Right` | Back / forward |
 | `Enter`, double-click | Follow the token under the cursor |
 | `X` | Cross references |
 | `Space` / `Tab` | Listing ↔ graph / listing ↔ decompiler |
 | `Ctrl+F5` | Listing as C (decompiled functions in place of their assembly) |
+| Drag, `Shift+click`, `Ctrl+A` | Select text in the listing (either mode) or decompiler / the whole function; `Ctrl+C` copies it |
 | `N` / `;` / `Y` | Rename / comment / set type |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
 | `Ctrl+S` | Save the database |

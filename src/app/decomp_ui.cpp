@@ -7,18 +7,22 @@
 // Decompiler panel: Tab / F5 from the listing, C tokens colored by kind, click a token to highlight its uses
 // (variables by id, names by address), double-click / Enter follows names, N renames functions / globals (variables:
 // g_decomp_rename_var, M8), `;` adds a decompiler comment (shown as `// ...`), Up / Down / Left / Right move a line /
-// token cursor, Ctrl+C copies the line. Lines map to code (DecompOut.lines [lo, hi)): moving / clicking a line moves
+// token cursor, dragging selects text, Ctrl+C copies it (else the line). Lines map to code (DecompOut.lines [lo, hi)): moving / clicking a line moves
 // the listing to its lo, and the line whose range holds the listing's cursor is marked (and scrolled to). Decompiler
 // comments are CMT_DECOMP at the line's lo (the function start for lines without code); `M` on a constant opens the
 // equate picker for the instruction operand it came from.
+#include "app/find.h"
 #include "app/settings.h"
 #include "app/theme.h"
 #include "arch/x86_ops.h"
 #include "app/ui.h"
+#include "core/json.h"
 #include "db/db_types.h"
 #include "decomp/decomp.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include <windows.h>
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,6 +73,7 @@ struct DcView {
     Rva synced;                 // listing cursor the view last scrolled to
     const Analysis* shown_an;   // function of the last shown result (kept when `shown` is freed)
     u32 shown_func;
+    TextSel sel;                // selected text (block 0); dropped when the cursor or the result changes
 };
 }  // namespace
 
@@ -93,11 +98,13 @@ static struct DcResult* s_bg_done[64];
 static u32 s_bg_done_count;
 static SRWLOCK s_db_lock = SRWLOCK_INIT;
 static bool s_db_locked;                // the UI thread holds s_db_lock
-static char s_names[16384];             // parameter names copied out of the database for the current job
-static u32 s_names_used;
+static std::atomic<bool> s_db_wanted;   // the UI thread waits for it: background threads stay away
+static thread_local Arena t_names;      // parameter names copied out of the database, kept while the Decompiler lives
 
 void ui_db_lock() {
+    s_db_wanted.store(true, std::memory_order_relaxed);
     AcquireSRWLockExclusive(&s_db_lock);
+    s_db_wanted.store(false, std::memory_order_relaxed);
     s_db_locked = true;
 }
 
@@ -105,6 +112,17 @@ void ui_db_unlock() {
     s_db_locked = false;
     ReleaseSRWLockExclusive(&s_db_lock);
 }
+
+bool ui_db_held() { return s_db_locked; }
+
+// SRW locks aren't fair: a thread that takes the lock again and again would starve the UI thread.
+void ui_db_lock_bg() {
+    while (s_db_wanted.load(std::memory_order_relaxed)) Sleep(0);
+    AcquireSRWLockExclusive(&s_db_lock);
+}
+
+void ui_db_unlock_bg() { ReleaseSRWLockExclusive(&s_db_lock); }
+void ui_db_wait(void* cv, u32 ms) { SleepConditionVariableSRW((CONDITION_VARIABLE*)cv, &s_db_lock, ms, 0); }
 
 // Worker: typed member paths under the database lock.
 static bool worker_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
@@ -122,11 +140,7 @@ static bool worker_proto(void* db, Rva target, const char* name, DecompProto* ou
         for (u32 i = 0; i < 16; ++i) {
             const char* n = out->arg_names[i];
             if (!n) continue;
-            const u32 len = (u32)strlen(n);
-            if (s_names_used + len + 1 > sizeof(s_names)) { out->arg_names[i] = nullptr; continue; }
-            memcpy(s_names + s_names_used, n, len + 1);
-            out->arg_names[i] = s_names + s_names_used;
-            s_names_used += len + 1;
+            out->arg_names[i] = t_names.base ? arena_strdup(&t_names, n, strlen(n)) : nullptr;
         }
     ReleaseSRWLockExclusive(&s_db_lock);
     return ok;
@@ -134,8 +148,8 @@ static bool worker_proto(void* db, Rva target, const char* name, DecompProto* ou
 
 // Worker: variable names of a function = the debug info's (PDB) with the user's stack variables (UT_STACKVAR) on
 // top, matched by frame offset. Names are copied (the decompiler reads them right away, before the next call).
-static const Program* s_vars_prog;
-static char s_var_names[8192];
+static thread_local const Program* s_vars_prog;
+static thread_local char s_var_names[8192];
 
 static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
     u32 n = s_vars_prog ? program_debug_vars(s_vars_prog, func, out, cap) : 0;
@@ -191,6 +205,8 @@ static u32 pack_opts() {
     return (g_settings.dc_fold_off & DFO_ALL) | (u32)g_settings.dc_decls << 16 | (u32)g_settings.dc_inline << 20;
 }
 
+u32 decomp_ui_opts() { return pack_opts(); }
+
 static void unpack_opts(u32 v, DecompOptions* o) {
     o->fold_off = v & DFO_ALL;
     o->decls = (u8)((v >> 16) & 15);
@@ -199,7 +215,7 @@ static void unpack_opts(u32 v, DecompOptions* o) {
 
 // Worker: the user's name of a decompiler variable by its key (UT_VARNAME, rename_var). Copied out under the lock;
 // the decompiler copies it right away.
-static char s_var_name[256];
+static thread_local char s_var_name[256];
 
 static const char* worker_var_name(void* user, Rva func, const char* key) {
     AcquireSRWLockExclusive(&s_db_lock);
@@ -269,6 +285,7 @@ static DcWorker s_w;
 static DcResult* s_cache[CACHE];
 static u32 s_stamp;
 static DcView s_v = { -1, -1 };
+static Vec<char> s_line;                // line_text's buffer
 static const DcResult* shown_result() { return s_v.shown; }
 
 static void result_free(DcResult* r) {
@@ -278,6 +295,32 @@ static void result_free(DcResult* r) {
     vec_free(&r->comment_line);
     for (u32 i = 0; i < 3; ++i) vec_free(&r->il_lines[i]);
     free(r);
+}
+
+bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompTypeCache* types, u32 key, u32 opts) {
+    DecompOptions opt = {};
+    opt.types = types;
+    unpack_opts(opts, &opt);
+    opt.stamp = key;
+    if (db) {
+        opt.proto = worker_proto;
+        opt.vars = worker_vars;
+        opt.var_name = worker_var_name;
+        opt.const_name = worker_const_name;
+        opt.const_user = db;
+        opt.inline_choice = worker_inline;
+        opt.field = worker_field;
+        opt.user = db;
+    }
+    s_vars_prog = an->prog;
+    if (t_names.base) arena_reset(&t_names);
+    else arena_init(&t_names, 256 * MiB);
+    return decomp_init(dc, an, &opt);
+}
+
+void decomp_ui_thread_end() {
+    if (t_names.base) arena_free(&t_names);
+    t_names = {};
 }
 
 static DWORD WINAPI worker(void*) {
@@ -313,23 +356,7 @@ static DWORD WINAPI worker(void*) {
         if (r && an) {
             if (an != s_w.dc_an || types_version != s_w.dc_types_version || types != s_w.dc_types) {
                 if (s_w.dc_ok) decomp_free(&s_w.dc);
-                DecompOptions opt = {};
-                opt.types = types;
-                unpack_opts(opts, &opt);
-                opt.stamp = types_version;
-                if (db) {
-                    opt.proto = worker_proto;
-                    opt.vars = worker_vars;
-                    opt.var_name = worker_var_name;
-                    opt.const_name = worker_const_name;
-                    opt.const_user = db;
-                    opt.inline_choice = worker_inline;
-                    opt.field = worker_field;
-                    opt.user = db;
-                }
-                s_vars_prog = an->prog;
-                s_names_used = 0;
-                s_w.dc_ok = decomp_init(&s_w.dc, an, &opt);
+                s_w.dc_ok = decomp_ui_init(&s_w.dc, an, db, types, types_version, opts);
                 s_w.dc_an = an;
                 s_w.dc_types_version = types_version;
                 s_w.dc_types = types;
@@ -405,6 +432,7 @@ static DecompTypeCache* types_for(Session* s) {
 }
 
 static void before_free(const Analysis* a) {
+    find_before_free(a);
     if (!s_w.started) return;
     acquire_work();
     if (s_w.dc_an == a) {
@@ -434,6 +462,8 @@ static void before_free(const Analysis* a) {
         }
 }
 
+void decomp_ui_hook() { g_before_free_analysis = before_free; }
+
 static void start() {
     if (s_w.started) return;
     s_w.lock = SRWLOCK_INIT;
@@ -442,7 +472,7 @@ static void start() {
     s_w.thread = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
     s_w.started = s_w.wake && s_w.thread;
     g_decomp_rename_var = rename_var;
-    g_before_free_analysis = before_free;
+    decomp_ui_hook();
 }
 
 void decomp_ui_shutdown() {
@@ -461,6 +491,7 @@ void decomp_ui_shutdown() {
     s_bg_done_count = s_bg_count = 0;
     s_bg_run_an = nullptr;
     g_before_free_analysis = nullptr;
+    vec_free(&s_line);
     s_w = {};
 }
 
@@ -666,6 +697,25 @@ static i32 line_of_rva(const DcResult* r, Rva rva) {
     return best;
 }
 
+// A line as shown (with its comment); valid until the next call.
+static const char* line_text(const Session* s, const DcResult* r, u32 line, u32* len) {
+    s_line.count = 0;
+    char buf[256];
+    for (u32 i = r->line_first.data[line]; i < r->line_first.data[line + 1]; ++i) {
+        const DcTok& t = r->out.toks.data[i];
+        if (t.kind == DTK_NEWLINE) break;
+        const char* text = tok_text(s, r, t, buf, sizeof(buf));
+        buf_append(&s_line, text, (u32)strlen(text));
+    }
+    if (line < r->comment_line.count && r->comment_line.data[line])
+        if (const char* c = db_comment_at(&s->db, line_rva(r, line), CMT_DECOMP)) {
+            buf_append(&s_line, "  // ", 5);
+            buf_append(&s_line, c, (u32)strlen(c));
+        }
+    *len = s_line.count;
+    return vec_push(&s_line, '\0') ? s_line.data : "";
+}
+
 // ---- options ----
 
 // The Options button and its popup (Decompiler panel, C listing): output options, persisted in the ini. A change
@@ -762,6 +812,7 @@ void decomp_view_draw() {
         const i32 lines = (i32)r->line_first.count - 1;
         if (s_v.line >= lines) s_v.line = lines - 1;
         s_v.tok = -1;
+        s_v.sel = {};
         s_v.shown = r;
         s_v.shown_an = r->an;
         s_v.shown_func = r->func;
@@ -782,6 +833,7 @@ void decomp_view_draw() {
     if (g_ui.focus == PANEL_DECOMP) s_v.synced = nv->cursor;
     else if (nv->cursor != s_v.synced) {
         s_v.synced = nv->cursor;
+        s_v.sel = {};
         if (cur_line >= 0) { s_v.line = cur_line; s_v.tok = -1; s_v.scroll = true; }
     }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));     // lines back to back, like the listing
@@ -790,11 +842,36 @@ void decomp_view_draw() {
     if (child) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
         const u32 lines = r->line_first.count ? r->line_first.count - 1 : 0;
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        // The visible text as one item under the lines, so that drags select text (and never move the window).
+        ImGuiWindow* win = ImGui::GetCurrentWindow();
+        const ImRect area = win->InnerRect;
+        const ImGuiID area_id = win->GetID("##text");
+        bool hovered = false, held = false;
+        ImGui::ItemAdd(area, area_id);
+        ImGui::ButtonBehavior(area, area_id, &hovered, &held, ImGuiButtonFlags_MouseButtonLeft);
+        const bool pressed = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        const bool rclicked = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        const bool extend = pressed && ImGui::GetIO().KeyShift;
+        if (const i32 by = sel_autoscroll(&s_v.sel, area.Min.y, area.Max.y, lh)) ImGui::SetScrollY(ImGui::GetScrollY() + (f32)by * lh);
+        if (lines) {
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            const f32 my = mouse.y < area.Min.y ? area.Min.y : mouse.y > area.Max.y - 1.0f ? area.Max.y - 1.0f : mouse.y;
+            const f32 row = (my - origin.y) / lh;
+            SelPos at = { 0, row <= 0.0f ? 0 : row >= (f32)(lines - 1) ? lines - 1 : (u32)row, 0 };
+            if (pressed || held) {
+                u32 len;
+                line_text(s, r, at.line, &len);
+                const f32 col = (mouse.x - origin.x) / cw;
+                at.col = col <= 0.0f ? 0 : col >= (f32)len ? len : (u32)(col + 0.5f);
+            }
+            sel_mouse(&s_v.sel, pressed, held, at, { 0, s_v.line < 0 ? at.line : (u32)s_v.line, 0 });
+            if (rclicked && !sel_has_line(&s_v.sel, 0, at.line)) s_v.sel = {};
+        }
         ImGuiListClipper clip;
         clip.Begin((int)lines, lh);
         if (s_v.scroll && s_v.line >= 0) clip.IncludeItemByIndex(s_v.line);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImVec2 mouse = ImGui::GetIO().MousePos;
         char buf[256];
         while (clip.Step()) {
             for (int ln = clip.DisplayStart; ln < clip.DisplayEnd; ++ln) {
@@ -806,6 +883,11 @@ void decomp_view_draw() {
                     at_cursor = r->out.toks.data[i].kind == DTK_LABEL && r->out.toks.data[i].ref == nv->cursor;
                 const f32 w = ImGui::GetContentRegionAvail().x;
                 if (at_cursor) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + lh), g_syn.cursor_bg);
+                if (sel_has_line(&s_v.sel, 0, (u32)ln)) {
+                    u32 len;
+                    line_text(s, r, (u32)ln, &len);
+                    sel_draw_line(dl, &s_v.sel, 0, (u32)ln, len, p.x, p.y, cw, lh);
+                }
                 f32 x = p.x;
                 i32 hit = -1;
                 u32 k = 0;
@@ -814,7 +896,7 @@ void decomp_view_draw() {
                     if (t.kind == DTK_NEWLINE) break;
                     const char* text = tok_text(s, r, t, buf, sizeof(buf));
                     const f32 tw = (f32)strlen(text) * cw;
-                    if (selectable(t) && mouse.y >= p.y && mouse.y < p.y + lh && mouse.x >= x && mouse.x < x + tw && ImGui::IsWindowHovered()) hit = (i32)k;
+                    if (selectable(t) && mouse.y >= p.y && mouse.y < p.y + lh && mouse.x >= x && mouse.x < x + tw && hovered) hit = (i32)k;
                     if (ln == s_v.line && (i32)k == s_v.tok) dl->AddRectFilled(ImVec2(x - 1, p.y), ImVec2(x + tw + 1, p.y + lh), g_syn.token_bg, 2.0f);
                     else if (hl_match(r, t, text)) dl->AddRectFilled(ImVec2(x - 1, p.y), ImVec2(x + tw + 1, p.y + lh), g_syn.highlight_bg, 2.0f);
                     dl->AddText(ImVec2(x, p.y + 1), color_of(t.kind), text);
@@ -829,8 +911,8 @@ void decomp_view_draw() {
                     }
                 ImGui::Dummy(ImVec2(x - p.x + cw, lh));
                 if (s_v.scroll && ln == s_v.line) { ImGui::SetScrollHereY(0.3f); s_v.scroll = false; }
-                const bool line_hovered = ImGui::IsWindowHovered() && mouse.y >= p.y && mouse.y < p.y + lh;
-                if (line_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                const bool line_hovered = hovered && mouse.y >= p.y && mouse.y < p.y + lh;
+                if (line_hovered && ((pressed && !extend) || rclicked)) {
                     s_v.line = ln;
                     s_v.tok = hit;
                     if (hit >= 0) {
@@ -852,6 +934,13 @@ void decomp_view_draw() {
         }
         s_v.scroll = false;
         ImGui::PopStyleVar();
+        if (rclicked) ImGui::OpenPopup("##decomp_menu");
+        if (ImGui::BeginPopup("##decomp_menu")) {
+            char keys[64];
+            if (ImGui::MenuItem("Copy", cmd_keys(CMD_COPY, keys, sizeof(keys)))) decomp_ui_command(CMD_COPY);
+            if (ImGui::MenuItem("Select function", cmd_keys(CMD_SELECT_FUNC, keys, sizeof(keys)))) decomp_ui_command(CMD_SELECT_FUNC);
+            ImGui::EndPopup();
+        }
     }
     ImGui::EndChild();
     ImGui::PopFont();
@@ -876,6 +965,7 @@ bool decomp_ui_command(u8 cmd) {
     auto move_line = [&](i32 to) {
         s_v.line = to < 0 ? 0 : to >= lines ? lines - 1 : to;
         s_v.tok = -1;
+        s_v.sel = {};
         s_v.scroll = true;
         const Rva code = line_code(r, (u32)s_v.line);
         if (code != RVA_NONE) { ui_select(code); s_v.synced = code; }     // the listing follows the statement
@@ -938,17 +1028,24 @@ bool decomp_ui_command(u8 cmd) {
             return true;
         case CMD_INLINE_CALL: case CMD_INLINE_FUNC: return decomp_inline_token(s, cursor_tok(r), cmd == CMD_INLINE_FUNC);
         case CMD_COPY: {
-            if (s_v.line < 0) return true;
-            char text[2048], buf[256];
-            u32 n = 0;
-            for (u32 i = r->line_first.data[s_v.line]; i < r->line_first.data[s_v.line + 1] && n + 1 < sizeof(text); ++i) {
-                const DcTok& t = r->out.toks.data[i];
-                if (t.kind == DTK_NEWLINE) break;
-                n += (u32)snprintf(text + n, sizeof(text) - n, "%s", tok_text(s, r, t, buf, sizeof(buf)));
+            u32 len;
+            if (!sel_empty(&s_v.sel)) {
+                SelPos first, last;
+                sel_ends(&s_v.sel, &first, &last);
+                Vec<char> out = {};
+                for (u32 l = first.line; l <= last.line && (i32)l < lines; ++l) {
+                    const char* text = line_text(s, r, l, &len);
+                    if (!sel_append(&s_v.sel, 0, l, text, len, &out)) break;
+                }
+                sel_copy(&out);
+            } else if (s_v.line >= 0) {
+                ui_copy_text(line_text(s, r, (u32)s_v.line, &len));
             }
-            ui_copy_text(text);
             return true;
         }
+        case CMD_SELECT_FUNC:
+            if (lines > 0) s_v.sel = { { 0, 0, 0 }, { 0, (u32)lines - 1, NONE }, true, false, 0, 0 };
+            return true;
         default: return false;
     }
 }

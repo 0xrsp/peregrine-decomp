@@ -62,10 +62,11 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Manifest (the program's description of itself: module, versions, entry, dependencies, payloads)", GROUP_PANELS },
     { "Metadata (raw format tables: sortable, filterable)", GROUP_PANELS },
     { "Command palette (every command of the CLI / MCP table)", GROUP_PANELS },
-    { "Focus the filter box (from the listing: the Functions filter)", GROUP_PANELS },
+    { "Find in the listing (any text it shows, or C code); in other panels: focus the filter box", GROUP_NAVIGATE },
     { "Clear the filter", GROUP_PANELS },
 
-    { "Copy the line (listing) / byte (hex) / row (lists)", GROUP_EDIT },
+    { "Copy the selected text, else the line (listing, decompiler) / byte (hex) / row (lists)", GROUP_EDIT },
+    { "Select the whole function's text (listing, decompiler)", GROUP_EDIT },
     { "Copy the cursor address", GROUP_EDIT },
     { "Rename the name under the token cursor, else the cursor's item", GROUP_EDIT },
     { "Comment at the end of the line", GROUP_EDIT },
@@ -183,6 +184,7 @@ const Hotkey g_hotkeys[] = {
     { ImGuiKey_Escape, CMD_CLEAR_FILTER, KS_LIST, 0 },
 
     { ImGuiMod_Ctrl | ImGuiKey_C, CMD_COPY, KS_NAV, 0 },
+    { ImGuiMod_Ctrl | ImGuiKey_A, CMD_SELECT_FUNC, KS_LISTING, 0 },
     { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C, CMD_COPY_ADDRESS, KS_GLOBAL, 0 },
     { ImGuiKey_N, CMD_RENAME, KS_LISTING, 0 },
     { ImGuiKey_Semicolon, CMD_COMMENT, KS_LISTING, 0 },

@@ -2,6 +2,7 @@
 // signatures (FN_SIG, grouped by library, also colored in the other categories), imports by DLL, exports and user
 // labels, with one filter. Rebuilt when the analysis or the database changes; flat categories are clipped, so large
 // binaries stay cheap per frame.
+#include "analysis/dynimport.h"
 #include "app/listing.h"
 #include "app/mg_ui.h"
 #include "app/theme.h"
@@ -111,6 +112,12 @@ static void rebuild(const Session* s) {
         char ord[32];
         snprintf(ord, sizeof(ord), "#%u", im.ordinal);
         vec_push(&s_t.items[SC_IMPORTS], SymItem{ im.iat, add_str(im.name ? im.name : ord), add_str(im.dll ? im.dll : "?"), false });
+    }
+    for (u32 i = 0; i < a->dynimport_count; ++i) {      // GetProcAddress & co.: one group after the DLLs
+        const DynImport& di = a->dynimports[i];
+        char text[400];
+        if (dynimport_is_function(di))
+            vec_push(&s_t.items[SC_IMPORTS], SymItem{ dynimport_addr(di), add_str(dynimport_text(&di, text, sizeof(text))), add_str("(run time)"), false });
     }
     for (u32 i = 0; i < img->export_count; ++i) {
         const Export& e = img->exports[i];

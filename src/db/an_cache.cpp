@@ -9,6 +9,7 @@
 #include "analysis_build_id.h"
 #include "core/timer.h"
 #include "db/db.h"
+#include "db/store.h"
 #include "fmt/il2cpp/il2.h"
 #include "sig/sig.h"
 #include "analysis/aot.h"
@@ -53,7 +54,7 @@ static_assert(sizeof(AnalysisStats) == 232, "AnalysisStats changed: update the t
 
 namespace {
 
-constexpr u32 CACHE_VERSION = 2;          // 2: Func.isa (bytecode functions, docs/MANAGED.md)
+constexpr u32 CACHE_VERSION = 4;          // 2: Func.isa (docs/MANAGED.md); 3, 4: more run-time imports / libraries
 constexpr u64 ARENA_RESERVE = 64 * GiB;
 const char CACHE_MAGIC[8] = { 'P', 'G', 'A', 'N', 'C', '\r', '\n', 0x1A };
 
@@ -519,16 +520,24 @@ void an_cache_rehash(u8* data, u64 size) {
 
 // ---- the .pgcache file ----
 
-void an_cache_path(const char* pgdb_path, char* out, u32 cap) {
+// Next to the database, whatever the storage option says.
+static void beside_path(const char* pgdb_path, char* out, u32 cap) {
     const size_t n = strlen(pgdb_path);
     if (n > 5 && !_stricmp(pgdb_path + n - 5, ".pgdb")) snprintf(out, cap, "%.*s.pgcache", (int)(n - 5), pgdb_path);
     else snprintf(out, cap, "%s.pgcache", pgdb_path);
+}
+
+void an_cache_path(const char* pgdb_path, char* out, u32 cap) {
+    if (!store_cache_path(pgdb_path, out, cap)) beside_path(pgdb_path, out, cap);
 }
 
 static bool map_cache(const char* pgdb_path, MappedFile* f) {
     char path[1100];
     an_cache_path(pgdb_path, path, sizeof(path));
     wchar_t w[1100];
+    wide_from_utf8(w, ARRAY_COUNT(w), path);
+    if (file_map(f, w)) return true;
+    beside_path(pgdb_path, path, sizeof(path));         // written before the option was on
     wide_from_utf8(w, ARRAY_COUNT(w), path);
     return file_map(f, w);
 }
@@ -568,6 +577,7 @@ bool an_cache_save(const char* pgdb_path, const Analysis* a, char* err, u32 err_
     wchar_t w[1100], wtmp[1120];
     wide_from_utf8(w, ARRAY_COUNT(w), path);
     _snwprintf_s(wtmp, ARRAY_COUNT(wtmp), _TRUNCATE, L"%s.tmp", w);
+    store_make_dir(w);
     HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     DWORD written = 0;
     bool ok = h != INVALID_HANDLE_VALUE && WriteFile(h, blob.data, blob.count, &written, nullptr) && written == blob.count;

@@ -4,6 +4,7 @@
 #include "db/db.h"
 #include "db/an_cache.h"
 #include "db/db_types.h"
+#include "db/store.h"
 #include "core/file.h"
 #include <windows.h>
 #include <bcrypt.h>
@@ -191,6 +192,7 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
     wchar_t wpath[1024], wtmp[1040];
     wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
     _snwprintf_s(wtmp, ARRAY_COUNT(wtmp), _TRUNCATE, L"%s.tmp", wpath);
+    store_make_dir(wpath);
     bool ok = write_file(wtmp, w.buf.data, w.buf.count);
     if (ok && !MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(wtmp);

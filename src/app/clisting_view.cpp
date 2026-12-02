@@ -11,6 +11,7 @@
 #include "app/listing.h"
 #include "app/theme.h"
 #include "app/ui.h"
+#include "core/json.h"
 #include "core/timer.h"
 #include "decomp/decomp.h"
 #include "imgui.h"
@@ -70,12 +71,30 @@ struct ClView {                         // per listing instance: what its positi
     bool cur_c, top_c;                  // the cursor's / top line's block showed C
     Rva top_rva;                        // address of the top line
     u32 cur_row;                        // cursor row on screen, NONE when off screen
+    bool sel_c[2];                      // selection anchor / caret: their blocks showed C, and their addresses
+    Rva sel_rva[2];
 };
 }  // namespace
 
 static CDoc s_docs[CL_DOCS];
 static u32 s_doc_stamp[CL_DOCS], s_doc_clock, s_gen;
 static u32 s_last_want;                 // dev: functions asked for in the last frame
+static u32 s_want[24];                  // what the C listing asked for, and in which frame
+static int s_want_frame = -10;
+static const Analysis* s_peek_an;       // the hover preview waits for this function (asked for first)
+static u32 s_peek_func;
+static int s_peek_frame = -10;
+
+namespace {
+struct GotoLine {                       // clisting_goto: waits until the function's C is shown
+    const Analysis* an;
+    u32 func, line;
+    Rva rva;
+    char text[256];
+    u32 len;
+};
+}  // namespace
+static GotoLine s_goto;
 static ClView s_views[MAX_LISTINGS] = {};
 
 // ---- document ---------------------------------------------------------------------------------------------
@@ -253,19 +272,25 @@ static Rva line_rva(const CDoc* d, u32 b, u32 l) {
     return start;
 }
 
-// The line of C block b holding `rva` (the narrowest statement range), else its signature line.
+// The C line holding `rva` (the narrowest statement range), NONE if there is none.
+static u32 stmt_line(const ClText* t, Rva rva) {
+    u32 best = NONE, best_size = 0xFFFFFFFFu;
+    for (u32 i = 0; i < t->out.lines.count; ++i) {
+        const DecompLine& ln = t->out.lines.data[i];
+        if (ln.lo == RVA_NONE || rva < ln.lo || rva >= ln.hi || ln.hi - ln.lo >= best_size) continue;
+        best = i;
+        best_size = ln.hi - ln.lo;
+    }
+    return best;
+}
+
+// The line of C block b holding `rva`, else its signature line.
 static u32 line_in_c(const CDoc* d, u32 b, Rva rva) {
     const u32 f = d->blocks[b].func;
     const ClText* t = text_of(d, f);
     if (!t || rva == d->an->funcs[f].start) return CL_HEAD;
-    u32 best = CL_HEAD, best_size = 0xFFFFFFFFu;
-    for (u32 i = 0; i < t->out.lines.count; ++i) {
-        const DecompLine& ln = t->out.lines.data[i];
-        if (ln.lo == RVA_NONE || rva < ln.lo || rva >= ln.hi || ln.hi - ln.lo >= best_size) continue;
-        best = CL_HEAD + i;
-        best_size = ln.hi - ln.lo;
-    }
-    return best;
+    const u32 i = stmt_line(t, rva);
+    return i != NONE ? CL_HEAD + i : CL_HEAD;
 }
 
 // The line of block b holding `rva`.
@@ -311,6 +336,7 @@ static u32 asm_line(const CDoc* d, u32 b, u32 l) { return is_c(d, b) ? NONE : d-
 static void cursor_moved(Nav* nv, const CDoc* d, u32 visible) {
     nv->cursor = line_rva(d, nv->c_block, nv->c_line);
     nv->c_synced = nv->cursor;
+    nv->sel.cursor = nv->cursor;        // clicks and the wheel keep the selection; keys drop it (go_abs)
     nv->c_tok = -1;
     nv->token = -1;
     const u32 cur = abs_line(d, nv->c_block, nv->c_line), top = abs_line(d, nv->c_top_block, nv->c_top_line);
@@ -355,34 +381,7 @@ static void remap(Nav* nv, ClView* v, const CDoc* d, u32 visible) {
     }
 }
 
-// ---- drawing ------------------------------------------------------------------------------------------------
-
-static void line_text(const Session* s, const CDoc* d, u32 b, u32 l, char* out, u32 cap) {
-    out[0] = 0;
-    const u32 al = asm_line(d, b, l);
-    if (al != NONE) {
-        if (const LsLineText* t = listing_format_line(d->ix, al)) snprintf(out, cap, "%.*s", (int)t->len, t->text);
-        return;
-    }
-    if (l == 0) return;
-    const u32 f = d->blocks[b].func;
-    char name[256];
-    if (l == 1) {
-        snprintf(out, cap, "// ---- %s  %llX ----", db_func_name(&s->db, d->an, f, name, sizeof(name)),
-                 (unsigned long long)ui_va(d->an->funcs[f].start));
-        return;
-    }
-    const ClText* t = text_of(d, f);
-    const u32 i = l - CL_HEAD;
-    if (!t || i >= t->out.lines.count) return;
-    const DecompLine& ln = t->out.lines.data[i];
-    u32 n = 0;
-    for (u32 k = ln.first_tok; k < ln.first_tok + ln.tok_count && k < t->out.toks.count && n + 1 < cap; ++k) {
-        const DcTok& tk = t->out.toks.data[k];
-        if (tk.kind == DTK_NEWLINE) break;
-        n += (u32)snprintf(out + n, cap - n, "%s", decomp_ui_token_text(s, &t->out, tk));
-    }
-}
+// ---- line text and selection ----------------------------------------------------------------------------------
 
 // Is `l` the first line of C block b whose comment address is `rva` (a comment shows once)?
 static bool first_with_rva(const CDoc* d, u32 b, u32 l, Rva rva) {
@@ -390,6 +389,204 @@ static bool first_with_rva(const CDoc* d, u32 b, u32 l, Rva rva) {
         if (line_rva(d, b, k) == rva) return false;
     return true;
 }
+
+// The comment shown at the end of a C line, or null.
+static const char* line_comment(const Session* s, const CDoc* d, u32 b, u32 l) {
+    const Rva start = d->an->funcs[d->blocks[b].func].start;
+    if (l == 1) return db_comment_at(&s->db, start, CMT_DECOMP);
+    const ClText* t = text_of(d, d->blocks[b].func);
+    if (!t || l < CL_HEAD || l - CL_HEAD >= t->out.lines.count) return nullptr;
+    const Rva lo = t->out.lines.data[l - CL_HEAD].lo;
+    return lo != RVA_NONE && lo != start && first_with_rva(d, b, l, lo) ? db_comment_at(&s->db, lo, CMT_DECOMP) : nullptr;
+}
+
+// A line as shown (C lines without the address gutter); valid until the next call.
+static Vec<char> s_line;
+static const char* line_text(const Session* s, const CDoc* d, u32 b, u32 l, u32* len) {
+    s_line.count = 0;
+    const u32 al = asm_line(d, b, l);
+    if (al != NONE) {
+        if (const LsLineText* t = listing_format_line(d->ix, al)) buf_append(&s_line, t->text, t->len);
+    } else if (l) {
+        const u32 f = d->blocks[b].func;
+        const ClText* t = text_of(d, f);
+        char name[256];
+        if (l == 1) {
+            buf_printf(&s_line, "// ---- %s  %llX ----", db_func_name(&s->db, d->an, f, name, sizeof(name)),
+                       (unsigned long long)ui_va(d->an->funcs[f].start));
+        } else if (t && l - CL_HEAD < t->out.lines.count) {
+            const DecompLine& ln = t->out.lines.data[l - CL_HEAD];
+            for (u32 k = ln.first_tok; k < ln.first_tok + ln.tok_count && k < t->out.toks.count; ++k) {
+                const DcTok& tk = t->out.toks.data[k];
+                if (tk.kind == DTK_NEWLINE) break;
+                const char* text = decomp_ui_token_text(s, &t->out, tk);
+                buf_append(&s_line, text, (u32)strlen(text));
+            }
+        }
+        if (const char* c = line_comment(s, d, b, l)) {
+            buf_append(&s_line, "  // ", 5);
+            buf_append(&s_line, c, (u32)strlen(c));
+        }
+    }
+    *len = s_line.count;
+    return vec_push(&s_line, '\0') ? s_line.data : "";
+}
+
+// Text x of a line: C lines have the address gutter in front.
+static f32 text_x(const CDoc* d, u32 b, f32 x, f32 cw) { return is_c(d, b) ? x + (d->ix->addr_digits + 2) * cw : x; }
+
+// A selection end whose block switched between assembly and C since it was drawn: whole lines from its address on.
+static void remap_selection(Nav* nv, const ClView* v, const CDoc* d) {
+    sel_check(&nv->sel, nv->cursor, d->gen);
+    if (v->doc != d) nv->sel = {};
+    if (!nv->sel.set) return;
+    SelPos* ends[2] = { &nv->sel.anchor, &nv->sel.caret };
+    bool flipped[2];
+    for (u32 i = 0; i < 2; ++i) {
+        flipped[i] = is_c(d, ends[i]->block) != v->sel_c[i];
+        if (flipped[i]) ends[i]->line = line_for_rva(d, ends[i]->block, v->sel_rva[i]);
+    }
+    if (!flipped[0] && !flipped[1]) return;
+    const bool down = ends[0]->block != ends[1]->block ? ends[0]->block < ends[1]->block : ends[0]->line <= ends[1]->line;
+    if (flipped[0]) ends[0]->col = down ? 0 : NONE;
+    if (flipped[1]) ends[1]->col = down ? NONE : 0;
+}
+
+static void copy_selection(const Session* s, const CDoc* d, const TextSel* sel) {
+    SelPos first, last;
+    sel_ends(sel, &first, &last);
+    Vec<char> out = {};
+    bool fits = true;
+    for (u32 b = first.block; b <= last.block && b < d->block_count && fits; ++b) {
+        const u32 n = block_lines(d, b);
+        for (u32 l = b == first.block ? first.line : 0; l < n && (b < last.block || l <= last.line) && fits; ++l) {
+            u32 len;
+            const char* text = line_text(s, d, b, l, &len);
+            fits = sel_append(sel, b, l, text, len, &out);
+        }
+    }
+    sel_copy(&out);
+}
+
+// ---- hover preview ------------------------------------------------------------------------------------------
+
+static bool is_current(const ClFunc& cf, u32 key) {
+    return cf.state != CLS_NONE && cf.key == key && (cf.state == CLS_FAILED || cf.text);
+}
+
+// The C of the function holding `rva` as a tooltip: from its signature, or around the statement at `rva`. A function
+// that isn't decompiled yet goes to the front of the worker's queue.
+bool clisting_preview(Rva rva) {
+    Session* s = ui_ses();
+    const int frame = ImGui::GetFrameCount();
+    const bool listing_drawn = frame - s_want_frame <= 1;
+    if (!listing_drawn) decomp_ui_take(take_done, nullptr);     // no C listing on screen does it
+    CDoc* d = doc_for(s);
+    if (!d) return false;
+    const u32 f = an_func_containing(d->an, rva);
+    if (f == NONE || f >= d->count) return false;
+    const ClFunc& cf = d->funcs[f];
+    if (!is_current(cf, decomp_ui_key(s))) {
+        s_peek_an = d->an;
+        s_peek_func = f;
+        s_peek_frame = frame;
+        u32 want[ARRAY_COUNT(s_want) + 1] = { f };
+        u32 n = 1;
+        for (u32 i = 0; listing_drawn && i < s_last_want; ++i)
+            if (s_want[i] != f) want[n++] = s_want[i];
+        decomp_ui_request(s, want, n);
+    }
+    if (cf.state == CLS_FAILED) return false;
+    ClText* t = cf.text ? &d->texts[cf.text - 1] : nullptr;
+    const Rva start = d->an->funcs[f].start;
+    char name[256];
+    const char* nm = db_func_name(&s->db, d->an, f, name, sizeof(name));
+    snprintf(g_ui.hover, sizeof(g_ui.hover), "%.100s @ %llX (C%s)", nm, (unsigned long long)ui_va(rva), t ? "" : " pending");
+    ImGui::BeginTooltip();
+    ImGui::PushFont(ui_mono(), 0.0f);
+    if (!t) {
+        ImGui::TextDisabled("%s: decompiling...", nm);
+        ImGui::PopFont();
+        ImGui::EndTooltip();
+        return true;
+    }
+    t->stamp = ++d->stamp;
+    constexpr u32 PREVIEW_LINES = 20, PREVIEW_COLS = 110, LEAD = 4;
+    const u32 total = t->out.lines.count;
+    const u32 at = rva != start ? stmt_line(t, rva) : NONE;
+    const u32 first = at != NONE && at > LEAD ? at - LEAD : 0;
+    const u32 rows = total - first < PREVIEW_LINES ? total - first : PREVIEW_LINES;
+    const bool more = first + rows < total;
+    const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
+    u32 cols = 20;
+    auto each_tok = [&](u32 line, auto fn) {
+        const DecompLine& ln = t->out.lines.data[line];
+        for (u32 i = ln.first_tok; i < ln.first_tok + ln.tok_count && i < t->out.toks.count; ++i) {
+            const DcTok& tk = t->out.toks.data[i];
+            if (tk.kind == DTK_NEWLINE) break;
+            fn(tk, decomp_ui_token_text(s, &t->out, tk));
+        }
+    };
+    for (u32 r = 0; r < rows; ++r) {
+        u32 len = 0;
+        each_tok(first + r, [&](const DcTok&, const char* text) { len += (u32)strlen(text); });
+        if (len > cols) cols = len;
+    }
+    if (cols > PREVIEW_COLS) cols = PREVIEW_COLS;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ImVec2 size(cols * cw, (rows + (more ? 1 : 0)) * lh);
+    ImGui::Dummy(size);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(p, ImVec2(p.x + size.x, p.y + size.y), true);
+    for (u32 r = 0; r < rows; ++r) {
+        f32 x = p.x;
+        const f32 y = p.y + r * lh;
+        if (first + r == at) dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + size.x, y + lh), g_syn.cursor_bg);
+        each_tok(first + r, [&](const DcTok& tk, const char* text) {
+            dl->AddText(ImVec2(x, y + 1), decomp_ui_token_color(tk.kind), text);
+            x += (f32)strlen(text) * cw;
+        });
+    }
+    if (more) dl->AddText(ImVec2(p.x, p.y + rows * lh + 1), g_syn.dim, "...");
+    dl->PopClipRect();
+    ImGui::PopFont();
+    ImGui::EndTooltip();
+    return true;
+}
+
+// ---- going to a line of C -----------------------------------------------------------------------------------
+
+void clisting_goto(u32 func, u32 line, Rva rva, const char* text, u32 len) {
+    const Session* s = ui_ses();
+    s_goto = { s ? s->an : nullptr, func, line, rva, {}, len < sizeof(s_goto.text) ? len : (u32)sizeof(s_goto.text) };
+    memcpy(s_goto.text, text, s_goto.len);
+}
+
+static void apply_goto(const Session* s, Nav* nv, const CDoc* d, u32 visible) {
+    if (!s_goto.an) return;
+    if (s_goto.an != d->an || s_goto.func >= d->count || nv->cursor != s_goto.rva) { s_goto.an = nullptr; return; }    // moved on
+    const u32 b = d->funcs[s_goto.func].block;
+    if (b == NONE || d->funcs[s_goto.func].state == CLS_FAILED) { s_goto.an = nullptr; return; }
+    if (!is_c(d, b)) return;                            // still being decompiled
+    // The same text nearest to where it was found (that decompile may have had other lines above it).
+    const u32 n = block_lines(d, b), want = CL_HEAD + s_goto.line;
+    u32 best = NONE, best_off = NONE;
+    for (u32 l = CL_HEAD; l < n; ++l) {
+        u32 len;
+        const char* t = line_text(s, d, b, l, &len);
+        const u32 off = l > want ? l - want : want - l;
+        if (off < best_off && len >= s_goto.len && !memcmp(t, s_goto.text, s_goto.len)) { best = l; best_off = off; }
+    }
+    s_goto.an = nullptr;
+    if (best == NONE) return;
+    nv->c_block = b;
+    nv->c_line = best;
+    cursor_moved(nv, d, visible);
+    const u32 lead = visible / 4 > 1 ? visible / 4 : 1;
+    set_from_abs(d, abs_line(d, b, best) > lead ? abs_line(d, b, best) - lead : 0, &nv->c_top_block, &nv->c_top_line);
+}
+
+// ---- drawing ------------------------------------------------------------------------------------------------
 
 void clisting_view_draw(Nav* nv, u32 inst) {
     Session* s = ui_ses();
@@ -403,6 +600,8 @@ void clisting_view_draw(Nav* nv, u32 inst) {
 
     ImGui::SameLine();                      // on the toolbar row: the decompiler's output options
     decomp_options_button();
+    find_ui_draw(nv, inst);
+    if (!nv->c_mode) return;                // it went to a match in the disassembly
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     const f32 ov_w = floorf(18.0f * theme_scale()), gap = floorf(4.0f * theme_scale());
@@ -418,6 +617,8 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     // Follow the listing cursor when something else moved it; else keep positions valid across layout changes.
     if (nv->cursor != nv->c_synced) follow_cursor(nv, d, visible);
     else remap(nv, v, d, visible);
+    remap_selection(nv, v, d);
+    apply_goto(s, nv, d, visible);
     if (nv->scroll) {       // the disassembly asked for its cursor to be visible: same here
         const u32 cur = abs_line(d, nv->c_block, nv->c_line), top = abs_line(d, nv->c_top_block, nv->c_top_line);
         if (cur < top || cur >= top + visible) {
@@ -442,6 +643,10 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         const f32 wx = io.KeyShift ? io.MouseWheel : io.MouseWheelH;
         if (wx != 0.0f) nv->c_scroll_x -= wx * cw * 8.0f;
     }
+    if (const i32 by = sel_autoscroll(&nv->sel, p0.y, p0.y + avail.y, lh)) {
+        const i64 t = (i64)top + by;
+        top = t < 0 ? 0 : (u32)t;
+    }
     if (top > max_top) top = max_top;
     if (nv->c_scroll_x < 0.0f) nv->c_scroll_x = 0.0f;
     set_from_abs(d, top, &nv->c_top_block, &nv->c_top_line);
@@ -457,7 +662,7 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     // Lines.
     ImGui::SetCursorScreenPos(p0);
     ImGui::InvisibleButton("##clines", ImVec2(text_w, avail.y), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-    const bool hovered = ImGui::IsItemHovered();
+    const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool rclicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) || rclicked;
     const bool dclicked = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
@@ -465,7 +670,22 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     dl->PushClipRect(p0, ImVec2(p0.x + text_w, p0.y + avail.y), true);
     const ImVec2 mouse = io.MousePos;
     const u32 rows = visible + 1;
-    u32 want[24];
+    // Text selection: the gap between characters nearest to the mouse.
+    const bool extend = clicked && !rclicked && io.KeyShift;
+    {
+        const f32 row = (mouse.y - p0.y) / lh;
+        SelPos at = {};
+        set_from_abs(d, top + (row <= 0.0f ? 0 : row >= (f32)(visible - 1) ? visible - 1 : (u32)row), &at.block, &at.line);
+        if (clicked || held) {
+            u32 len;
+            line_text(s, d, at.block, at.line, &len);
+            const f32 col = (mouse.x - text_x(d, at.block, p0.x + cw - nv->c_scroll_x, cw)) / cw;
+            at.col = col <= 0.0f ? 0 : col >= (f32)len ? len : (u32)(col + 0.5f);
+        }
+        sel_mouse(&nv->sel, clicked && !rclicked, held, at, { nv->c_block, nv->c_line, 0 });
+        if (rclicked && !sel_has_line(&nv->sel, at.block, at.line)) nv->sel = {};
+    }
+    u32 want[ARRAY_COUNT(s_want)];
     u32 nwant = 0;
     u32 b = nv->c_top_block, l = nv->c_top_line;
     u32 hit_b = NONE, hit_l = 0;
@@ -483,13 +703,12 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         if (hi > view_hi) view_hi = hi;
     };
     auto want_func = [&](u32 fn) {      // every frame: the worker's queue is what is on screen and still missing
-        const ClFunc& cf = d->funcs[fn];
-        const bool current = cf.state != CLS_NONE && cf.key == key && (cf.state == CLS_FAILED || cf.text);
-        if (current || nwant == ARRAY_COUNT(want)) return;
+        if (is_current(d->funcs[fn], key) || nwant == ARRAY_COUNT(want)) return;
         for (u32 i = 0; i < nwant; ++i)
             if (want[i] == fn) return;
         want[nwant++] = fn;
     };
+    if (s_peek_an == d->an && s_peek_func < d->count && ImGui::GetFrameCount() - s_peek_frame <= 1) want_func(s_peek_func);
     for (u32 r = 0; r < rows && b < d->block_count; ++r) {
         const f32 y = p0.y + r * lh;
         const bool at_cursor = b == nv->c_block && l == nv->c_line;
@@ -497,6 +716,11 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         const bool row_hovered = hovered && mouse.y >= y && mouse.y < y + lh;
         if (row_hovered) { hit_b = b; hit_l = l; }
         f32 x = p0.x + cw - nv->c_scroll_x;
+        if (sel_has_line(&nv->sel, b, l)) {
+            u32 len;
+            line_text(s, d, b, l, &len);
+            sel_draw_line(dl, &nv->sel, b, l, len, text_x(d, b, x, cw), y, cw, lh);
+        }
         const ClBlock& blk = d->blocks[b];
         if (blk.func != NONE) want_func(blk.func);
         if (!is_c(d, b)) {
@@ -504,6 +728,9 @@ void clisting_view_draw(Nav* nv, u32 inst) {
             const u32 al = blk.first + l;
             const LsLine* ln = listing_line(ix, al);
             if (ln) widen(ln->rva, ln->rva + (ln->size ? ln->size : 1));
+            if (ln && ln->kind != LK_RULE)
+                if (const LsLineText* mt = listing_format_line(ix, al))
+                    find_ui_mark(dl, inst, mt->text, mt->len, x, y, cw, lh, find_ui_is_current(inst, NONE, al, ln->rva, ln->kind));
             const LsLineText* t = ln ? listing_draw_asm_line(ix, al, x, y, p0.x + text_w, &asm_hl, at_cursor ? nv->c_tok : -1) : nullptr;
             if (t && row_hovered) {
                 const f32 col = (mouse.x - x) / cw;
@@ -532,15 +759,15 @@ void clisting_view_draw(Nav* nv, u32 inst) {
             if (l < CL_HEAD) widen(fstart, fstart + 1);
             else if (ar != RVA_NONE) widen(ar, t->out.lines.data[l - CL_HEAD].hi);
             if (l == 1) {
-                line_text(s, d, b, 1, buf, sizeof(buf));
-                dl->AddText(ImVec2(x, y + 1), g_syn.comment, buf);
-                if (const char* c = db_comment_at(&s->db, fstart, CMT_DECOMP)) {
-                    x += (strlen(buf) + 2) * cw;
-                    snprintf(buf, sizeof(buf), "// %s", c);
-                    dl->AddText(ImVec2(x, y + 1), g_syn.comment, buf);
-                }
+                u32 len;
+                dl->AddText(ImVec2(x, y + 1), g_syn.comment, line_text(s, d, b, 1, &len));
             } else if (l >= CL_HEAD && l - CL_HEAD < t->out.lines.count) {
                 const DecompLine& ln = t->out.lines.data[l - CL_HEAD];
+                if (find_ui_marks(inst)) {
+                    u32 len;
+                    const char* lt = line_text(s, d, b, l, &len);
+                    find_ui_mark(dl, inst, lt, len, x, y, cw, lh, at_cursor && find_ui_is_current(inst, fn, l - CL_HEAD, ar, 0));
+                }
                 i32 k = 0;
                 for (u32 i = ln.first_tok; i < ln.first_tok + ln.tok_count && i < t->out.toks.count; ++i, ++k) {
                     const DcTok& tk = t->out.toks.data[i];
@@ -559,11 +786,10 @@ void clisting_view_draw(Nav* nv, u32 inst) {
                     dl->AddText(ImVec2(x, y + 1), decomp_ui_token_color(tk.kind), text);
                     x += tw;
                 }
-                if (ln.lo != RVA_NONE && ln.lo != fstart && first_with_rva(d, b, l, ln.lo))
-                    if (const char* c = db_comment_at(&s->db, ln.lo, CMT_DECOMP)) {
-                        snprintf(buf, sizeof(buf), "  // %s", c);
-                        dl->AddText(ImVec2(x, y + 1), g_syn.comment, buf);
-                    }
+                if (const char* c = line_comment(s, d, b, l)) {
+                    snprintf(buf, sizeof(buf), "  // %s", c);
+                    dl->AddText(ImVec2(x, y + 1), g_syn.comment, buf);
+                }
             }
         }
         if (++l >= block_lines(d, b)) { ++b; l = 0; }
@@ -574,8 +800,10 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     dl->PopClipRect();
     decomp_ui_request(s, want, nwant);
     s_last_want = nwant;
+    memcpy(s_want, want, nwant * sizeof(u32));
+    s_want_frame = ImGui::GetFrameCount();
 
-    if (clicked && hit_b != NONE) {
+    if (clicked && !extend && hit_b != NONE) {
         nv->c_block = hit_b;
         nv->c_line = hit_l;
         cursor_moved(nv, d, visible);
@@ -587,6 +815,7 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         if (ln && lk_is_item(ln->kind)) nv->token = hit_tok;
         if (rclicked) ImGui::OpenPopup("##clisting_menu");
     }
+    if (clicked) { nv->sel.cursor = nv->cursor; nv->sel.key = d->gen; }
     if (dclicked && hit_b != NONE) {
         Rva target = hit_ref;
         const u32 al = asm_line(d, hit_b, hit_l);
@@ -596,8 +825,8 @@ void clisting_view_draw(Nav* nv, u32 inst) {
             if (in != NONE) target = d->an->insns[in].target;
         }
         if (target != RVA_NONE) ui_navigate(target);
-    } else if (hovered && hit_ref != RVA_NONE && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-        listing_preview_tooltip(hit_ref);
+    } else if (hovered && !held && hit_ref != RVA_NONE && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+        listing_preview_tooltip(hit_ref, nv);
     }
     if (ImGui::BeginPopup("##clisting_menu")) {     // right-click: edits and patches for the line's item
         listing_context_menu(nv->cursor);
@@ -625,6 +854,11 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     v->top_rva = line_rva(d, nv->c_top_block, nv->c_top_line);
     const u32 ca = abs_line(d, nv->c_block, nv->c_line), ta = abs_line(d, nv->c_top_block, nv->c_top_line);
     v->cur_row = ca >= ta && ca < ta + visible ? ca - ta : NONE;
+    const SelPos ends[2] = { nv->sel.anchor, nv->sel.caret };
+    for (u32 i = 0; i < 2 && nv->sel.set; ++i) {
+        v->sel_c[i] = is_c(d, ends[i].block);
+        v->sel_rva[i] = line_rva(d, ends[i].block, ends[i].line);
+    }
 }
 
 // ---- commands ---------------------------------------------------------------------------------------------------
@@ -667,6 +901,7 @@ bool clisting_command(Nav* nv, u8 cmd) {
         const u32 total = doc_lines(d);
         set_from_abs(d, line < 0 ? 0 : line >= total ? total - 1 : (u32)line, &nv->c_block, &nv->c_line);
         cursor_moved(nv, d, page + 2);
+        nv->sel = {};
     };
     switch (cmd) {
         case CMD_UP: go_abs((i64)cur - 1); return true;
@@ -717,10 +952,21 @@ bool clisting_command(Nav* nv, u8 cmd) {
             }
             return true;
         }
+        case CMD_SELECT_FUNC: {
+            if (d->blocks[nv->c_block].func == NONE) { ui_status("The cursor is not in a function."); return true; }
+            const u32 first = is_c(d, nv->c_block) ? 1 : 0;        // without the blank line above the header
+            nv->sel = { { nv->c_block, first, 0 }, { nv->c_block, block_lines(d, nv->c_block) - 1, NONE }, true, false, nv->cursor, d->gen };
+            for (u32 i = 0; i < 2; ++i) {
+                v->sel_c[i] = is_c(d, nv->c_block);
+                v->sel_rva[i] = line_rva(d, nv->c_block, i ? nv->sel.caret.line : first);
+            }
+            return true;
+        }
         case CMD_COPY: {
-            char text[1024];
-            line_text(s, d, nv->c_block, nv->c_line, text, sizeof(text));
-            ui_copy_text(text);
+            sel_check(&nv->sel, nv->cursor, d->gen);
+            if (!sel_empty(&nv->sel)) { copy_selection(s, d, &nv->sel); return true; }
+            u32 len;
+            ui_copy_text(line_text(s, d, nv->c_block, nv->c_line, &len));
             return true;
         }
         default: break;
@@ -780,8 +1026,8 @@ const char* clisting_state(const Nav* nv) {
     u32 held = 0, failed = 0;
     for (u32 i = 0; i < CL_TEXTS; ++i) held += d->texts[i].func != NONE;
     for (u32 f = 0; f < d->count; ++f) failed += d->funcs[f].state == CLS_FAILED;
-    char text[160];
-    line_text(s, d, nv->c_block, nv->c_line, text, sizeof(text));
+    u32 len;
+    const char* text = line_text(s, d, nv->c_block, nv->c_line, &len);
     snprintf(buf, sizeof(buf), "cmode=1 block=%u line=%u asm=%d tok=%d hl=\"%s\" blocks=%u lines=%u held=%u failed=%u want=%u text=\"%s\"",
              nv->c_block, nv->c_line, !is_c(d, nv->c_block), nv->c_tok, s_views[0].hl, d->block_count, doc_lines(d), held, failed,
              s_last_want, text);
@@ -790,4 +1036,5 @@ const char* clisting_state(const Nav* nv) {
 
 void clisting_shutdown() {
     for (u32 i = 0; i < CL_DOCS; ++i) doc_free(&s_docs[i]);
+    vec_free(&s_line);
 }

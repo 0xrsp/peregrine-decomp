@@ -2,6 +2,7 @@
 // (CLI, MCP stdio server). The GUI fills the pointers with its session's instead and hooks `reanalyze`.
 #include "api/api.h"
 #include "db/an_cache.h"
+#include "db/store.h"
 #include "core/file.h"
 #include <windows.h>
 #include <stdio.h>
@@ -113,7 +114,7 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
         load_db = true;
     } else {
         strncpy_s(bin, path, _TRUNCATE);
-        db_member_path(bin, ctx->load.member, dbp, sizeof(dbp));     // members: <file>#<member>.pgdb
+        store_db_path(bin, ctx->load.member, dbp, sizeof(dbp));      // members: <file>#<member>.pgdb
         load_db = use_db && file_exists(dbp);
     }
 

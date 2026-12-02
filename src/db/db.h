@@ -207,7 +207,7 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
 inline void db_set_analysis(Database* db, const Analysis* a) { db->cache_an = a; }
 // Reads only the input path stored in a .pgdb (to open the binary first).
 bool db_peek_input(const char* path, char* input, u32 cap);
-// Default database path of an input file: "<input>.pgdb".
+// Database path next to an input file: "<input>.pgdb". Where it really is: store_db_path (db/store.h).
 void db_default_path(const char* input, char* out, u32 cap);
 // Database path of a container member: "<input>#<member>.pgdb" (path characters in the member replaced by '_'),
 // or db_default_path when `member` is null / empty. Used by the CLI, projects and the GUI alike.

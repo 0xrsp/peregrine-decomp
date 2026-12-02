@@ -7,6 +7,7 @@
 #include "app/ui.h"
 #include "app/views.h"
 #include "core/file.h"
+#include "db/store.h"
 #include "db/workspace.h"
 #include "imgui.h"
 #include <stdio.h>
@@ -254,8 +255,8 @@ bool project_ui_save_as(const char* path8) {
         const u32 id = project_add(&np, bin, &existing, member);
         ok = id == i;
         if (!ok) break;
-        // A database somewhere else than next to the binary keeps its (absolute) path.
-        db_member_path(bin, member, def_db, sizeof(def_db));
+        // A database somewhere else than its usual place keeps its (absolute) path.
+        store_db_path(bin, member, def_db, sizeof(def_db));
         if (_stricmp(def_db, db)) np.programs.data[id].db = strpool_add(&np.pool, db);
     }
     char err[300] = {};

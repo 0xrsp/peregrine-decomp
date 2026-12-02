@@ -1,15 +1,13 @@
 #include "app/settings.h"
 #include "core/file.h"
+#include "db/store.h"
 #include "decomp/decomp.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <windows.h>
-#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#pragma comment(lib, "ole32")       // CoTaskMemFree (SHGetKnownFolderPath)
 
 Settings g_settings;
 static char s_path[MAX_PATH * 3];
@@ -19,6 +17,7 @@ static void defaults() {
     g_settings = {};
     strcpy_s(g_settings.theme, "system");
     g_settings.show_bytes = true;
+    g_settings.central_store = true;
     g_settings.zoom = 1.0f;
     g_settings.listings = 1;
 }
@@ -29,18 +28,11 @@ static void find_path(const wchar_t* override_path) {
     if (override_path) {
         wcsncpy_s(path, override_path, _TRUNCATE);
     } else {
-        GetModuleFileNameW(nullptr, path, MAX_PATH);
-        wchar_t* slash = wcsrchr(path, L'\\');
-        if (slash) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"peregrine.ini");
-        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
-            PWSTR appdata = nullptr;
-            path[0] = 0;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata))) {
-                swprintf(path, MAX_PATH, L"%s\\peregrine", appdata);
-                CreateDirectoryW(path, nullptr);
-                wcscat_s(path, L"\\peregrine.ini");
-            }
-            CoTaskMemFree(appdata);
+        store_ini_path(path, ARRAY_COUNT(path));
+        if (wchar_t* slash = wcsrchr(path, L'\\')) {     // %APPDATA%\peregrine may not exist yet
+            *slash = 0;
+            CreateDirectoryW(path, nullptr);
+            *slash = L'\\';
         }
     }
     utf8_from_wide(s_path, sizeof(s_path), path);
@@ -71,6 +63,7 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
     int a, b, c, d, m;
     if (key("Theme")) strncpy_s(g_settings.theme, v, _TRUNCATE);
     else if (key("ShowBytes")) g_settings.show_bytes = atoi(v) != 0;
+    else if (key("CentralStore")) g_settings.central_store = atoi(v) != 0;
     else if (key("Zoom")) {
         const f32 z = (f32)atof(v);
         g_settings.zoom = z >= 0.5f && z <= 3.0f ? z : 1.0f;
@@ -84,6 +77,8 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
     else if (key("ClosedPanels")) g_settings.closed_panels = strtoull(v, nullptr, 10);
     else if (key("DecompFoldOff")) g_settings.dc_fold_off = (u32)strtoul(v, nullptr, 10) & DFO_ALL;
     else if (key("DecompDecls")) g_settings.dc_decls = atoi(v) == DDECL_TOP ? DDECL_TOP : DDECL_SCOPE;
+    else if (key("FindC")) g_settings.find_c = atoi(v) != 0;
+    else if (key("FindCase")) g_settings.find_case = atoi(v) != 0;
     else if (key("DecompInline")) {
         const int m = atoi(v);
         g_settings.dc_inline = m == DINL_NONE || m == DINL_SMALL ? (u8)m : DINL_AUTO;
@@ -94,6 +89,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     out->appendf("[%s][Settings]\n", h->TypeName);
     out->appendf("Theme=%s\n", g_settings.theme);
     out->appendf("ShowBytes=%d\n", g_settings.show_bytes ? 1 : 0);
+    out->appendf("CentralStore=%d\n", g_settings.central_store ? 1 : 0);
     out->appendf("Zoom=%.2f\n", g_settings.zoom);
     if (g_settings.has_placement)
         out->appendf("Window=%d,%d,%d,%d,%d\n", g_settings.x, g_settings.y, g_settings.w, g_settings.h, g_settings.maximized ? 1 : 0);
@@ -102,6 +98,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     out->appendf("Listings=%u\n", g_settings.listings);
     out->appendf("ClosedPanels=%llu\n", (unsigned long long)g_settings.closed_panels);
     out->appendf("DecompFoldOff=%u\nDecompDecls=%u\nDecompInline=%u\n", g_settings.dc_fold_off, g_settings.dc_decls, g_settings.dc_inline);
+    out->appendf("FindC=%d\nFindCase=%d\n", g_settings.find_c ? 1 : 0, g_settings.find_case ? 1 : 0);
     out->append("\n");
     out->appendf("[%s][Recent]\n", h->TypeName);
     for (u32 i = 0; i < g_settings.recent_count; ++i) out->appendf("File=%s\n", g_settings.recent[i]);

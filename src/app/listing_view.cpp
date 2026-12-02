@@ -145,9 +145,11 @@ const LsLineText* listing_draw_asm_line(ListingIndex* ix, u32 line, f32 x, f32 y
 
 // ---- hover preview ---------------------------------------------------------------------------------
 
-void listing_preview_tooltip(Rva rva) {
+void listing_preview_tooltip(Rva rva, const Nav* nv) {
     Session* s = ui_ses();
     if (!s || !s->lix || rva == RVA_NONE) return;
+    if (!nv) nv = ui_nav();
+    if (nv && nv->c_mode && clisting_preview(rva)) return;
     ListingIndex* ix = s->lix;
     const u32 item = listing_line_of(ix, rva);
     if (item == NONE) return;
@@ -327,6 +329,9 @@ static void draw_welcome(bool recent) {
     }
 }
 
+// Line layout the selection's line numbers belong to.
+static u32 sel_key(const ListingIndex* ix) { return (ix->db_version * 2654435761u) ^ (u32)(uintptr_t)ix->chunks ^ (ix->line_count * 31u); }
+
 namespace {
 struct HoverState {
     u32 line;
@@ -361,6 +366,8 @@ void listing_view_draw(u32 inst) {
         ImGui::End();
         return;
     }
+    find_ui_draw(nv, inst);
+    if (nv->c_mode) { ImGui::End(); return; }      // it went to a match in C
 
     ImGui::PushFont(ui_mono(), 0.0f);
     const Metrics m = metrics();
@@ -374,6 +381,8 @@ void listing_view_draw(u32 inst) {
     nv->page = visible > 2 ? visible - 2 : 1;
     const u32 total = ix->line_count;
     u32 cur_line = listing_line_of(ix, nv->cursor);
+    const u32 layout = sel_key(ix);
+    sel_check(&nv->sel, nv->cursor, layout);
 
     // Bring the cursor into view (its header lines too when scrolling up to it).
     if (nv->scroll && cur_line != NONE) {
@@ -402,6 +411,10 @@ void listing_view_draw(u32 inst) {
         }
         if (wheel_x != 0.0f) nv->scroll_x -= wheel_x * m.cw * 8.0f;
     }
+    if (const i32 by = sel_autoscroll(&nv->sel, p0.y, p0.y + avail.y, m.lh)) {
+        const i64 t = (i64)nv->top + by;
+        nv->top = t < 0 ? 0 : (u32)t;
+    }
     const u32 max_top = total > visible ? total - visible + 1 : 0;
     if (nv->top > max_top) nv->top = max_top;
     // The wheel keeps the cursor on screen: pushed past an edge, it moves to the nearest item line inside the view.
@@ -416,6 +429,7 @@ void listing_view_draw(u32 inst) {
                 nv->cursor = ln->rva;
                 nv->token = -1;
                 cur_line = listing_line_of(ix, nv->cursor);
+                nv->sel.cursor = nv->cursor;        // scrolling keeps the selection
                 break;
             }
         }
@@ -428,17 +442,31 @@ void listing_view_draw(u32 inst) {
     const bool rclicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) || rclicked;
     const bool dclicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-    const bool hovered = ImGui::IsItemHovered();
+    const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 clip0 = p0, clip1(p0.x + text_w, p0.y + avail.y);
     dl->PushClipRect(clip0, clip1, true);
     const f32 x0 = p0.x + 4.0f * sc - nv->scroll_x;
     const u32 mouse_row = hovered ? (u32)((io.MousePos.y - p0.y) / m.lh) : NONE;
     const f32 mouse_col = (io.MousePos.x - x0) / m.cw;
+    static LsLineText t;
+    // Text selection: the gap between characters nearest to the mouse.
+    const bool extend = clicked && !rclicked && io.KeyShift;
+    if (total) {
+        const f32 row = (io.MousePos.y - p0.y) / m.lh;
+        u32 line = nv->top + (row <= 0.0f ? 0 : row >= (f32)(visible - 1) ? visible - 1 : (u32)row);
+        if (line >= total) line = total - 1;
+        SelPos at = { 0, line, 0 };
+        if (clicked || held) {
+            listing_format(ix, listing_line(ix, line), &fmt, &t);
+            at.col = mouse_col <= 0.0f ? 0 : mouse_col >= (f32)t.len ? t.len : (u32)(mouse_col + 0.5f);
+        }
+        sel_mouse(&nv->sel, clicked && !rclicked, held, at, { 0, cur_line != NONE ? cur_line : line, 0 });
+        if (rclicked && !sel_has_line(&nv->sel, 0, line)) nv->sel = {};
+    }
     u32 hit_line = NONE;
     i32 hit_tok = -1;
     Rva hit_ref = RVA_NONE;
-    static LsLineText t;
     u32 max_len = 0;
     for (u32 i = 0; i <= visible; ++i) {
         const u32 line = nv->top + i;
@@ -463,7 +491,7 @@ void listing_view_draw(u32 inst) {
                     if (ln->kind == LK_LABEL && hit_ref == ln->rva) hit_ref = RVA_NONE;
                 }
             }
-            if (clicked) {
+            if (clicked && !extend) {
                 // Click: the cursor goes to the line's item; the token under the mouse becomes the highlight.
                 nv->cursor = ln->rva;
                 nv->token = lk_is_item(ln->kind) ? hit_tok : -1;
@@ -471,9 +499,12 @@ void listing_view_draw(u32 inst) {
                 if (rclicked) ImGui::OpenPopup("##listing_menu");
             }
         }
+        sel_draw_line(dl, &nv->sel, 0, line, t.len, x0, y, m.cw, m.lh);
+        if (ln->kind != LK_RULE) find_ui_mark(dl, inst, t.text, t.len, x0, y, m.cw, m.lh, find_ui_is_current(inst, NONE, line, ln->rva, ln->kind));
         draw_line(dl, ImVec2(x0, y), clip1.x, m, ln, &t, &nv->hl, is_cur ? nv->token : -1);
     }
     dl->PopClipRect();
+    if (clicked) { nv->sel.cursor = nv->cursor; nv->sel.key = layout; }
     const f32 max_scroll = max_len * m.cw - text_w * 0.5f;
     if (nv->scroll_x > max_scroll) nv->scroll_x = max_scroll > 0.0f ? max_scroll : 0.0f;
 
@@ -492,7 +523,7 @@ void listing_view_draw(u32 inst) {
     // Hover preview after a short rest on a token that names an address.
     if (hit_ref != RVA_NONE && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         if (s_hover.line != hit_line || s_hover.tok != hit_tok) s_hover = { hit_line, hit_tok, timer_now() };
-        else if (timer_now() - s_hover.since > 0.3) listing_preview_tooltip(hit_ref);
+        else if (timer_now() - s_hover.since > 0.3) listing_preview_tooltip(hit_ref, nv);
     } else if (hovered) {
         s_hover = { NONE, -1, 0.0 };
     }
@@ -597,6 +628,11 @@ static void toggle_c(Nav* nv) {
     if (nv->c_mode) nv->c_synced = nv->cursor + 1;      // not in sync: the C view looks the cursor up
     else nv->scroll = SCROLL_CENTER;
     nv->token = -1;
+    nv->sel = {};
+}
+
+void listing_view_set_c(Nav* nv, bool c) {
+    if (nv && nv->c_mode != c) toggle_c(nv);
 }
 
 void listing_view_toggle_c() {
@@ -625,6 +661,30 @@ static bool toggle_expanded(Rva r) {
     if (!removed && !vec_push(&s->expanded, r)) return false;
     listing_recount(s->lix);
     return true;
+}
+
+// Selects the lines of the cursor's function: from its label to the next item's header lines.
+static void select_function(Nav* nv, ListingIndex* ix) {
+    const Analysis* a = ix->an;
+    const u32 f = an_func_containing(a, nv->cursor);
+    if (f == NONE) { ui_status("The cursor is not in a function."); return; }
+    const u32 item = listing_line_of(ix, a->funcs[f].start);
+    if (item == NONE) return;
+    u32 first = header_start(ix, item);
+    while (first < item) {
+        const u8 k = listing_line(ix, first)->kind;
+        if (k != LK_SEGMENT && k != LK_BLANK && k != LK_RULE) break;
+        ++first;
+    }
+    const u32 next = listing_line_of(ix, a->funcs[f].end);
+    u32 end = next == NONE || next <= item ? ix->line_count : header_start(ix, next);
+    while (end > item + 1 && listing_line(ix, end - 1)->kind == LK_BLANK) --end;
+    nv->sel = {};
+    nv->sel.anchor = { 0, first, 0 };
+    nv->sel.caret = { 0, end - 1, NONE };
+    nv->sel.set = true;
+    nv->sel.cursor = nv->cursor;
+    nv->sel.key = sel_key(ix);
 }
 
 void listing_view_command(u8 cmd) {
@@ -698,9 +758,22 @@ void listing_view_command(u8 cmd) {
             else toggle_expanded(l->rva);
             break;
         }
+        case CMD_SELECT_FUNC: if (g_ui.focus != PANEL_GRAPH) select_function(nv, ix); break;
         case CMD_COPY: {
             const ListingFormat fmt = format_opts();
             static LsLineText t;
+            sel_check(&nv->sel, nv->cursor, sel_key(ix));
+            if (!sel_empty(&nv->sel) && g_ui.focus != PANEL_GRAPH) {
+                SelPos first, last;
+                sel_ends(&nv->sel, &first, &last);
+                Vec<char> out = {};
+                for (u32 l = first.line; l <= last.line && l < ix->line_count; ++l) {
+                    listing_format(ix, listing_line(ix, l), &fmt, &t);
+                    if (!sel_append(&nv->sel, 0, l, t.text, t.len, &out)) break;
+                }
+                sel_copy(&out);
+                break;
+            }
             listing_format(ix, listing_line(ix, line), &fmt, &t);
             ui_copy_text(t.text);
             break;

@@ -34,7 +34,8 @@ void views_save_settings();                 // copy view state into g_settings (
 
 // Dev: scripted input for testing (--keys "Ctrl+End @ G type:main Enter @", --state-out, --exit). Tokens: key
 // chords, "@" (state line), "wait" / "wait:N" (frames), "type:<text>", "open:<path>", "mouse:<x>,<y>", "click",
-// "dclick", "wheel:<n>", "theme:<id>", "diff:<path>", "search:<b|t|r|i|p|n|s>:<query>", "asm:<text>", "file:<kind>:<path>",
+// "dclick", "rclick", "mdown" / "mup" (drags), "sdown" / "sup" (hold Shift), "wheel:<n>", "theme:<id>", "diff:<path>",
+// "search:<b|t|r|i|p|n|s>:<query>", "asm:<text>", "file:<kind>:<path>",
 // "member:<path>" (select it in the Members tree), "mdtable:<name>" (show that Metadata table),
 // "shot:<file.png>" (PrintWindow capture of the app window); "%20" in a payload is a space.
 void views_script(const char* keys, const char* state_out, bool exit_when_done);

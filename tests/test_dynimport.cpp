@@ -72,7 +72,9 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         if (!open_dyn(&ctx, exe, true)) continue;
         const Analysis* a = ctx.an;
         const char* dll = strstr(exe, "x64") ? "dll_x64_o2.dll" : "dll_x86_o2.dll";
-        const DynImport* mod = find_dyn(a, DI_MODULE, nullptr);
+        const DynImport* mod = nullptr;         // load(): the one with the handle global
+        for (u32 i = 0; i < a->dynimport_count && !mod; ++i)
+            if (a->dynimports[i].kind == DI_MODULE && a->dynimports[i].slot != RVA_NONE) mod = &a->dynimports[i];
         CHECKF(mod && mod->lib && !strcmp(mod->lib, dll) && mod->slot != RVA_NONE, "%s: LoadLibrary + handle global", exe);
         // load(): g_add = GetProcAddress(g_fx, "fx_exported_add") -> pointer global
         const DynImport* add = find_dyn(a, DI_PROC, "fx_exported_add");
@@ -101,6 +103,29 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         CHECKF(mul_hash == 1, "%s: uncracked hash with its call site", exe);
         const DynImport* t64 = find_dyn(a, DI_HASH, "GetTickCount64");
         CHECKF(t64 && t64->basis == 0x5D21E0A3u && t64->hash == 0x6FA16531u && t64->use != RVA_NONE, "%s: cracked hash", exe);
+
+        // load_via(): through a looked-up lookup function (its result, its global) and an imported one (wgl: one argument)
+        const char* via[] = { "fx_via_result", "fx_via_global", "glFxture" };
+        for (const char* v : via) {
+            const DynImport* g = find_dyn(a, DI_PROC, v);
+            CHECKF(g && g->slot != RVA_NONE, "%s: %s", exe, v);
+            if (!g) continue;
+            CHECKF(v[0] == 'g' ? !g->lib : g->lib && !strcmp(g->lib, dll), "%s: %s library %s", exe, v, g->lib ? g->lib : "-");
+            CHECK(dynimport_is_function(*g) && dynimport_addr(*g) == g->slot);
+        }
+
+        // Libraries named indirectly. x86 /O2 addresses these frames by esp, which isn't tracked: unknown, never wrong.
+        const struct { const char* fn; const char* lib; } indirect[] = {
+            { "fx_from_handle_ex", "fx_handle_ex.dll" }, { "fx_from_built", "fx_built.dll" },
+            { "fx_from_append", "fx_append.dll" }, { "fx_from_unknown", nullptr },
+        };
+        for (const auto& t : indirect) {
+            const DynImport* g = find_dyn(a, DI_PROC, t.fn);
+            const bool known = g && g->lib && t.lib && !strcmp(g->lib, t.lib);
+            CHECKF(g && (known || (!g->lib && (!t.lib || strstr(exe, "x86")))), "%s: %s library %s", exe, t.fn, g && g->lib ? g->lib : "-");
+        }
+        const DynImport* cor = find_dyn(a, DI_PROC, "CorExitProcess");      // the CRT's, both architectures
+        CHECKF(cor && cor->lib && !strcmp(cor->lib, "mscoree.dll"), "%s: CorExitProcess library", exe);
 
         // Names: the pointer global is dyn_<name>, the handle global hmod_<lib>; comments at sites and uses.
         char buf[256];

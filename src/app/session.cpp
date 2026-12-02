@@ -1,5 +1,6 @@
 #include "app/session.h"
 #include "db/an_cache.h"
+#include "db/store.h"
 #include "core/timer.h"
 #include <windows.h>
 #include <stdio.h>
@@ -144,8 +145,8 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, const Lo
     s->ctx.user = s;
     s->ctx.default_limit = 200;
     if (db_path) strncpy_s(s->ctx.db_path, db_path, _TRUNCATE);
-    else db_member_path(s->prog.path, s->member, s->ctx.db_path, sizeof(s->ctx.db_path));   // members: <file>#<member>.pgdb
-    if (GetFileAttributesA(s->ctx.db_path) != INVALID_FILE_ATTRIBUTES) {
+    else store_db_path(s->prog.path, s->member, s->ctx.db_path, sizeof(s->ctx.db_path));   // members: <file>#<member>.pgdb
+    if (store_file_exists(s->ctx.db_path)) {
         char derr[256];
         if (!db_load(&s->db, &s->prog, s->ctx.db_path, derr, sizeof(derr))) {
             snprintf(err, err_cap, "%s: %s", s->ctx.db_path, derr);

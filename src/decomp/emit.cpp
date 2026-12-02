@@ -4832,32 +4832,57 @@ static void collect_vm_tries(OutState* O) {
         }
         // d8 guards only the instructions that can throw: several ranges with code between them that cannot (a
         // switch, moves, returns). The hull is the same try then, and prints as one block.
-        if (t.nx && f->vm->isa == ISA_DALVIK) {
-            Rva lo = t.lo, hi = t.hi;
-            for (u32 k = 0; k < t.nx; ++k) { if (t.xlo[k] < lo) lo = t.xlo[k]; if (t.xhi[k] > hi) hi = t.xhi[k]; }
-            bool ok = true;
-            for (u32 b = 0; b < f->blocks.count && ok; ++b) {
-                const PirBlock& B = f->blocks.data[b];
-                if (B.start == RVA_NONE || B.start < lo || B.start >= hi || B.rpo == NONE) continue;
-                for (u32 k = t.vm_first; k < O->vmh.count && ok; ++k) ok = O->vmh.data[k].block != b;   // (no handler inside)
-                bool covered = B.start >= t.lo && B.start < t.hi;
-                for (u32 k = 0; k < t.nx && !covered; ++k) covered = B.start >= t.xlo[k] && B.start < t.xhi[k];
-                if (covered || !ok) continue;
-                for (u32 k = 0; k < B.count && ok; ++k) {
-                    const u32 oi = f->order.data[B.first + k];
-                    if (!live_op(f, oi)) continue;
-                    const PirOp& op = f->ops.data[oi];
-                    switch (op.kind) {
-                        case P_CALL: case P_MCALL: case P_NEW: case P_FLOAD: case P_FSTORE: case P_ALOAD: case P_ASTORE:
-                        case P_ALEN: case P_CAST: case P_THROW: case P_MONITOR: case P_UNBOX: case P_INTRIN:
-                            ok = false;
-                            break;
-                        case P_SDIV: case P_SREM: case P_UDIV: case P_UREM: ok = !pir_is_int(f, op.src[1]) ? false : f->vals.data[op.src[1]].c != 0; break;
-                        default: break;
+        // Likewise a range entered from several places of a block before it (a switch into its cases): the try starts
+        // at that block when nothing in between can throw.
+        if (f->vm->isa == ISA_DALVIK) {
+            // blocks of [lo, hi) outside t's ranges: none is a handler of t or holds anything that can throw
+            auto gap_safe = [&](Rva lo, Rva hi) {
+                for (u32 b = 0; b < f->blocks.count; ++b) {
+                    const PirBlock& B = f->blocks.data[b];
+                    if (B.start == RVA_NONE || B.start < lo || B.start >= hi || B.rpo == NONE) continue;
+                    for (u32 k = t.vm_first; k < O->vmh.count; ++k)
+                        if (O->vmh.data[k].block == b) return false;
+                    bool covered = B.start >= t.lo && B.start < t.hi;
+                    for (u32 k = 0; k < t.nx && !covered; ++k) covered = B.start >= t.xlo[k] && B.start < t.xhi[k];
+                    if (covered) continue;
+                    for (u32 k = 0; k < B.count; ++k) {
+                        const u32 oi = f->order.data[B.first + k];
+                        if (!live_op(f, oi)) continue;
+                        const PirOp& op = f->ops.data[oi];
+                        switch (op.kind) {
+                            case P_CALL: case P_MCALL: case P_NEW: case P_FLOAD: case P_FSTORE: case P_ALOAD: case P_ASTORE:
+                            case P_ALEN: case P_CAST: case P_THROW: case P_MONITOR: case P_UNBOX: case P_INTRIN:
+                                return false;
+                            case P_SDIV: case P_SREM: case P_UDIV: case P_UREM:
+                                if (!pir_is_int(f, op.src[1]) || !f->vals.data[op.src[1]].c) return false;
+                                break;
+                            default: break;
+                        }
                     }
                 }
+                return true;
+            };
+            Rva lo = t.lo, hi = t.hi;
+            for (u32 k = 0; k < t.nx; ++k) { if (t.xlo[k] < lo) lo = t.xlo[k]; if (t.xhi[k] > hi) hi = t.xhi[k]; }
+            if (t.nx && gap_safe(lo, hi)) { t.lo = lo; t.hi = hi; t.nx = 0; }
+            if (!t.nx) {
+                // the entries' common dominator, when it is one block before the range
+                u32 dom = NONE, nentry = 0;
+                for (u32 b = 0; b < f->blocks.count; ++b) {
+                    const PirBlock& B = f->blocks.data[b];
+                    if (B.start == RVA_NONE || B.start < t.lo || B.start >= t.hi || B.rpo == NONE) continue;
+                    for (u32 k = 0; k < B.npred; ++k) {
+                        const u32 p = f->preds.data[B.pred + k];
+                        const Rva ps = f->blocks.data[p].start;
+                        if (ps != RVA_NONE && ps >= t.lo && ps < t.hi) continue;
+                        ++nentry;
+                        if (dom == NONE) dom = p;
+                        while (dom != NONE && !pir_dominates(f, dom, p)) dom = f->blocks.data[dom].idom;
+                    }
+                }
+                const Rva ds = dom != NONE ? f->blocks.data[dom].start : RVA_NONE;
+                if (nentry > 1 && ds != RVA_NONE && ds < t.lo && !(f->blocks.data[dom].flags & PB_SYNTH) && gap_safe(ds, t.lo)) t.lo = ds;
             }
-            if (ok) { t.lo = lo; t.hi = hi; t.nx = 0; }
         }
         vec_push(&O->tries, t);
     }

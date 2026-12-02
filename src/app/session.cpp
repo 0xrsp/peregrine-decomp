@@ -57,6 +57,7 @@ void (*g_before_free_analysis)(const Analysis* a);
 static void free_generation(Generation* g) {
     if (!g) return;
     if (g_before_free_analysis) g_before_free_analysis(&g->an);
+    decomp_cmd_forget(&g->an);
     listing_free(&g->lix);
     analysis_free(&g->an);
     free(g);

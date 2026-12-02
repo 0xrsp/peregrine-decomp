@@ -128,7 +128,11 @@ u32 gap_seed(Builder* b) {
         const Segment* seg = &img->segs[si];
         if (!(seg->flags & (SEG_EXEC | SEG_CODE))) continue;
         const Rva lo = seg->rva;
-        const Rva hi = (u64)seg->rva + seg->vsize > img->mem_size ? img->mem_size : seg->rva + seg->vsize;
+        Rva hi = (u64)seg->rva + seg->vsize > img->mem_size ? img->mem_size : seg->rva + seg->vsize;
+        // Past the bytes the file supplies, a section is zero fill (BSS-like): nothing to find there, and a corrupt
+        // VirtualSize of hundreds of MiB made this scan take seconds.
+        if (seg->file_size && seg->file_size < seg->vsize && (u64)seg->rva + seg->file_size + 4096 < hi)
+            hi = seg->rva + seg->file_size + 4096;
         Rva i = lo;
         while (i < hi) {
             if (claimed(b, i)) { ++i; continue; }

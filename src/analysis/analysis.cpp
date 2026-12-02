@@ -346,18 +346,46 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     f64 tp = timer_now();
     ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
     a->stats.ms_pass[PASS_OBJC] = (timer_now() - tp) * 1000.0;
-    tp = timer_now();
     job_wait(&crypto_job);
-    ok = ok && crypto_scan(a, &crypto_data);    // crypto tables and constants: labels like crc32_table
+    if (ok && !p->img.vm) {
+        // Crypto constants in code and system calls only read the finished tables: they run on jobs next to the dynamic
+        // imports and store their results afterwards (bytecode images change the tables in vm_analyze: in order there).
+        struct CodeArg { const Analysis* a; CryptoDataScan* s; } code_arg = { a, &crypto_data };
+        SyscallScan sys = { a, {}, false };
+        Job code_job, sys_job;
+        job_start(&code_job, [](void* p) {
+                const f64 t = timer_now();
+                CodeArg* c = (CodeArg*)p;
+                crypto_scan_code(c->a, c->s);
+                ((Analysis*)c->a)->stats.ms_pass[PASS_CRYPTO] = (timer_now() - t) * 1000.0;
+            }, &code_arg);
+        job_start(&sys_job, [](void* p) {
+                const f64 t = timer_now();
+                SyscallScan* s = (SyscallScan*)p;
+                syscall_collect(s);
+                ((Analysis*)s->a)->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - t) * 1000.0;
+            }, &sys);
+        ok = vm_analyze(a);
+        tp = timer_now();
+        ok = ok && dynimport_scan(a);
+        a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
+        job_wait(&code_job);
+        job_wait(&sys_job);
+        ok = crypto_scan(a, &crypto_data) && ok;
+        ok = syscall_commit(a, &sys) && ok;
+    } else {
+        tp = timer_now();
+        ok = ok && crypto_scan(a, &crypto_data);    // crypto tables and constants: labels like crc32_table
+        a->stats.ms_pass[PASS_CRYPTO] = (timer_now() - tp) * 1000.0;
+        tp = timer_now();
+        ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
+        a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
+        ok = ok && vm_analyze(a);               // bytecode methods of mixed images (.NET IL next to x86), Func.isa
+        tp = timer_now();
+        ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API hashes (dynimport.h); keeps func ids: after vm
+        a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
+    }
     vec_free(&crypto_data.hits);
-    a->stats.ms_pass[PASS_CRYPTO] = (timer_now() - tp) * 1000.0;
-    tp = timer_now();
-    ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
-    a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
-    ok = ok && vm_analyze(a);               // bytecode methods of mixed images (.NET IL next to x86), Func.isa
-    tp = timer_now();
-    ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API hashes (dynimport.h); keeps func ids: after vm
-    a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
     job_wait(&free_job);
     if (!ok) {
         analysis_free(a);

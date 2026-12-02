@@ -7,9 +7,10 @@ scheduler and instruction clock, the NLS / TLS system calls that touch bring-up 
 command. For the integrator: "Decisions" and "Measured" go to DESIGN.md §12 / §14, "How to" to §6.18; the PLAN.md
 step 3 item stays open (see "Where a run stops today").
 
-**This branch contains a merge of `wt/emu-win-sys` (commits 8119e2f, 1fe1c1a)**: the bring-up is wired to the system
-call part (VFS, registry, console, object waits, clock), see "Joined with the system call part". No file of that
-part was edited.
+**This branch contains merges of `wt/emu-win-sys` up to b2dea2f** (the system call part, which in that commit moved
+onto this part's contract: setup hooks, `win_wait_begin` waits, the instruction clock, `win_thread_create`,
+`win_map_image`). Merging both branches into int/emu should be conflict-free. No file of that part was edited here;
+see "Joined with the system call part" for the duplicates to clean up.
 
 ## File map
 
@@ -17,7 +18,7 @@ part was edited.
 |---|---|
 | `src/emu/win/boot.h` | Public API: guest layout constants (PEB / TEB / process parameters / KUSER_SHARED_DATA / init block / CONTEXT / EXCEPTION_RECORD), `WinBoot`, `WinProcessOpts`, process / thread / clock / exception / image functions, `WIN_PROCESS_SETUP` hooks |
 | `src/emu/win/process_int.h` | Internals shared by the bring-up files (constants, small writers, init steps) |
-| `src/emu/win/process.cpp` | `win_process_create` / `win_process_free`: DLL folder, ntdll version + syscall binding, `win_sys_init`, image mapping, `LdrSystemDllInitBlock`, setup hooks, console handles, main thread |
+| `src/emu/win/process.cpp` | `win_process_create` / `win_process_free`: DLL folder, ntdll version + syscall binding, image mapping, `LdrSystemDllInitBlock`, setup hooks (the system call part's VFS / registry / console), main thread |
 | `src/emu/win/loader.cpp` | SEC_IMAGE mapping (`win_image_parse`, `win_map_image`), module list, export lookup in guest memory, image name at an address, DLL folder reads, version resource |
 | `src/emu/win/peb.cpp` | KUSER_SHARED_DATA, ApiSet map, PEB, RTL_USER_PROCESS_PARAMETERS (+ environment), TEB |
 | `src/emu/win/peb_nls.cpp` | `NtGetNlsSectionPtr` / `NtInitializeNlsFiles` (bound by name into bring-up processes) |
@@ -51,9 +52,8 @@ that had no handler and the system call part's notes.
 ## What the bring-up builds (order of `win_process_create`)
 
 1. ntdll from the DLL folder: version resource (ProductVersion: OS major / minor / build / UBR), system call numbers
-   (ntdll + win32u stubs, `win_syscalls_bind`), the bring-up's NLS / TLS handlers bound by name.
-2. `win_sys_init` (system call part): VFS with the DLL folder as `C:\Windows\System32`, the sample at its guest path,
-   registry hive, console, objects; clock = boot time + icount / 10.
+   (ntdll + win32u stubs, `win_syscalls_bind`), the bring-up's NLS / TLS handlers bound by name; the caller's options
+   and the sample's bytes kept in `WinBoot.opts` / `image_data` for setup hooks.
 3. KUSER_SHARED_DATA at 0x7FFE0000 (read-only page): versions, `C:\Windows`, processor features from the CPUID model,
    QPC 10 MHz without rdtsc bypass, XState zero, 1 processor, cookie, 8 GiB, time fields from the clock.
 4. The sample (SEC_IMAGE, preferred base when free) and ntdll (DLL region top-down from 0x7FFF00000000).
@@ -61,8 +61,10 @@ that had no handler and the system call part's notes.
    RngData constant, no mitigations, CfgBitMap 0 (CFG not enforced), SCP fields 0.
 6. ApiSet map: `apisetschema.dll`'s `.apiset` section, read-only, PEB->ApiSetMap.
 7. PEB (one page): as the kernel leaves it (values observed on a suspended child process of the host, see Measured).
-8. Console handles from the system call part (pipe mode: ConsoleHandle = -1 detached; `--console`: ConDrv server).
-9. Setup hooks (`WIN_PROCESS_SETUP(name, order)`), then process parameters: normalized, strings after the 0x450-byte
+8. Setup hooks (`WIN_PROCESS_SETUP(name, order)`): the system call part's VFS (DLL folder as `C:\Windows\System32`),
+   registry hive and objects at WIN_SETUP_ENV, its console's standard handles at WIN_SETUP_CONSOLE (pipe mode:
+   ConsoleHandle = -1 detached).
+9. Process parameters: normalized, strings after the 0x450-byte
    structure, environment (defaults + `WinProcessOpts.env`, sorted, `=C:` entry), LoaderThreads = 1.
 10. Main thread: 1 MiB (image SizeOfStackReserve) stack, image commit + 3 guard pages, TEB (two pages), thread object;
     CONTEXT { rip = RtlUserThreadStart, rcx = image entry, rdx = PEB, rsp = StackBase - 0x158 } on the stack, rip =
@@ -73,12 +75,14 @@ that had no handler and the system call part's notes.
 ## How to extend
 
 - **More process state at creation**: `WIN_PROCESS_SETUP(myhook, WIN_SETUP_LATE) { ...; return true; }` in any
-  `.cpp` (no list). Runs after the system call part, before the process parameters (may change console handles).
+  `.cpp` (no list). Order WIN_SETUP_ENV (100) / WIN_SETUP_CONSOLE (200) are the system call part's; LATE (300) runs
+  after them, before the process parameters (may still change console handles).
 - **Threads from system calls**: `win_thread_create(p, start, arg, reserve, commit, suspended)` (stack + TEB + initial
-  context, thread object); the system call part's `NtCreateThreadEx` reaches it through `WinSysHooks.create_thread`.
-- **Blocking handlers outside objects.cpp**: `win_wait_begin(sc, deadline, fn, data, n, timeout_status)` (deadline
-  from `win_deadline(p, nt_timeout)`), `win_thread_wake`, `win_yield`. Object waits go through the system call part's
-  engine; the scheduler drives both (`win_sys_wake` / `win_sys_idle` at slice boundaries).
+  context, thread object; `suspended` = WinThreadBoot.suspend count, the scheduler skips such threads), used by the
+  system call part's NtCreateThreadEx / worker factories; `win_thread_exit`.
+- **Blocking handlers**: `win_wait_begin(sc, deadline, fn, data, n, timeout_status)` (deadline in win_now units from
+  `win_deadline(p, nt_timeout)`, stored in WinThread.wake_at; `fn` polled at slice boundaries), `win_thread_wake`,
+  `win_yield`. The system call part's object waits (objects.cpp) are built on these.
 - **Exceptions from handlers**: build a `WinExceptionRecord` and call `win_exception_deliver(p, &r, &cpu)`;
   CONTEXT conversion: `win_context_from_cpu` / `win_cpu_from_context`.
 - **Images**: `win_image_parse` (SECTION_IMAGE_INFORMATION facts), `win_map_image` (maps + relocates, adds to the module
@@ -86,26 +90,34 @@ that had no handler and the system call part's notes.
 
 ## Joined with the system call part
 
-- One clock: `win_interrupt_time` / `win_system_time` are `win_sys_uptime` / `win_sys_now` when `p->sys` exists (boot
-  time = `WinProcessOpts.start_time`, 10 instructions per 100 ns tick); KUSER InterruptTime / SystemTime / TickCount
-  are rewritten from it at every system call and slice.
-- Scheduler: `win_sys_wake` before picking a thread, `win_sys_idle` when nothing can run (advances its skew to the
-  next deadline), our own `win_wait_begin` waits alongside; "deadlock" when neither has a deadline.
-- The syscall wrapper ends a slice when the current thread blocked / ended / yielded (a handler that stopped the run
-  while another thread can run is a yield; when no other thread can run, a handler's stop is a real stop: the
-  system call part's single-thread deadlock report).
-- Suspended threads created through `create_thread` follow the system call part's model (WAITING without a wait).
-- Duplicate system call names: the bring-up **binds** its `NtGetNlsSectionPtr` / `NtInitializeNlsFiles` /
-  `NtSetInformationProcess` (TLS class) into the process's table by name instead of registering them, so the system
-  call part's registered versions stay unique and processes without the bring-up keep using them. The bring-up's
-  `NtTestAlert` was dropped (the system call part has one). Recommendation: delete the system call part's NLS handlers
-  (`sys_section.cpp`): they use section type 9 for normalization and lack type 14 (casing table, `l_intl.nls`), which
-  ntdll 26100 asks for during init (types read from ntdll: 11 code page, 12 normalization, 14 casing; see Decisions),
-  and they map a new view per call.
-- Two image mappers exist: `win_map_image` (bring-up: the sample + ntdll, module list) and the system call part's
-  `win_image_map` (NtMapViewOfSection of SEC_IMAGE sections). Both relocate like the kernel and update the mapped
-  OptionalHeader.ImageBase. Keeping one is a cleanup for later (the module list then also covers loader-mapped DLLs;
-  `win_image_name_at` already names them from their export directory).
+History: in the middle of the night both parts converged in opposite directions (this part briefly called the
+system call part's own clock / wait engine directly, while that part, in b2dea2f, rebuilt itself on this part's
+contract). The final state here is the contract the system call part uses: setup hooks, `win_wait_begin` +
+WinThread.wake_at, win_now in instructions (100 per 100 ns tick), `win_thread_create` / `win_thread_exit`,
+`win_map_image` for NtMapViewOfSection of image sections.
+
+- One clock: KUSER InterruptTime / SystemTime / TickCount, NtQuerySystemTime, QPC, timers and timeouts all derive from
+  `win_now` (rewritten into KUSER at every system call and slice).
+- The syscall wrapper ends a slice when the current thread blocked / ended / yielded (`win_yield`, or a handler that
+  stopped the run while another thread can run); otherwise a handler's stop is a real stop.
+- Duplicate / mismatching handlers:
+  - The bring-up **binds** `NtGetNlsSectionPtr` / `NtInitializeNlsFiles` into bring-up processes by name (the system
+    call part dropped its versions in b2dea2f; binding keeps it deterministic either way).
+  - `NtSetInformationProcess(ProcessTlsInformation = 35)`: the system call part handles it with the phnt layout (24-byte
+    header, 32-byte entries) and rejects what ntdll 26100 really passes (16-byte header, 24-byte entries
+    `{ Flags, Data, ThreadId }`, read from `LdrpHandleTlsData`; e.g. length 0x28 for one thread). The bring-up binds a
+    wrapper for that class (peb_tls.cpp) and forwards every other class to the registered handler. Recommendation:
+    delete class 35 from `sys_proc.cpp`.
+  - `NtTestAlert` is registered here (except.cpp); the system call part has none since b2dea2f.
+- `WinBoot.opts` (image_host, stdin, console_mode) and `WinBoot.image_data / image_size` exist for the system call
+  part's setup hook; it does not read them yet (its VFS gets the sample only through its own paths, `emu_run
+  --stdin / --console` have no effect until it does).
+
+## Duplicate type names / ODR
+
+None: bring-up types are `Win*` names not used by the system call part (`WinImageInfo` vs its `WinSysImageFacts`,
+`WinModule`, `WinThreadBoot`, `WinSysStat`, `WinNlsView`, `WinBoot`, `WinProcessOpts`, `WinRunOpts`,
+`WinExceptionRecord`, `WinSetupReg`); `tests/test_odr.cpp` passes on the merged tree.
 
 ## Decisions
 
@@ -152,9 +164,10 @@ that had no handler and the system call part's notes.
   guard pages below, moves TEB.StackLimit and retries the instruction; when the guard region no longer fits above the
   reservation's last page, STATUS_STACK_OVERFLOW is raised once. Exception frames probe the stack the same way.
 - **NtRaiseException second chance ends the process** with the exception code (no debugger, no WER).
-- **Clock**: 10 instructions per 100 ns tick (the system call part's default: 100 M instructions = 1 s, about real time
-  at interpreter speed), boot at instruction 0, start 2026-01-01 UTC. KUSER QpcBypassEnabled = 0 so QPC goes through
-  `NtQueryPerformanceCounter` (one clock, deterministic).
+- **Clock**: 100 instructions per 100 ns tick (one instruction = 1 ns, a 1 GHz guest; rdtsc's default 1 count per
+  instruction then reads as a 1 GHz TSC), boot at instruction 0 (interrupt time / tick count start at 0), start
+  2026-01-01 UTC. KUSER QpcBypassEnabled = 0 so QPC goes through `NtQueryPerformanceCounter` (one clock,
+  deterministic). The system call part's tests assume this rate.
 - **Scheduler**: round robin in thread order, quantum 100 000 instructions, waits polled at slice boundaries; when no
   thread can run the clock jumps to the earliest deadline; the slice boundaries depend only on instruction counts.
 - **Image placement**: the sample at its preferred base (static analysis addresses stay valid), DLLs with ASLR top-down
@@ -167,8 +180,8 @@ that had no handler and the system call part's notes.
   schema extensions merged in); headers agree. Extension sets are therefore unknown to the guest for now.
 - **LoaderThreads = 1** in the process parameters (no parallel loader workers to schedule).
 - **Bring-up handlers bound by name, not registered** (see "Joined"): deterministic regardless of static-init order.
-- **The system call part merged into this branch** so the glue could be written and tested where the internals are
-  known; their files are untouched.
+- **The system call part merged into this branch** (up to b2dea2f) so the two parts are tested together; their files
+  are untouched.
 
 ## Measured (2026-12-01, release, machine shared with ~15 agent builds)
 
@@ -176,8 +189,9 @@ that had no handler and the system call part's notes.
   ntdll load + syscall binding, system call part init, KUSER / PEB / TEB / ApiSet / mapping, teardown).
 - On this branch alone (core instruction set only) a run stops after 14 instructions at ntdll's first `xadd`
   (ALU part); the tests check that it stops cleanly.
-- With the CPU parts merged (scratch integration of `wt/emu-alu`, `wt/emu-flow`, `wt/emu-sse`, `wt/emu-win-sys` and this
-  branch, not committed): `emu_run emu_nocrt_x64.exe` runs **5.3 M instructions** of the real loader:
+- With the CPU parts merged (scratch integration of `wt/emu-alu`, `wt/emu-flow`, `wt/emu-sse` into this branch's final
+  state, not committed; the cpu.h x87 duplicate and tests/emu_diff.h flag values needed resolving, see the
+  integrator's merge): `emu_run emu_nocrt_x64.exe` runs **5.3 M instructions** of the real loader:
   LdrpInitializeProcess, heap creation, NLS, KnownDlls lookup, thread pool, mapping kernel32 + kernelbase, TLS
   (ProcessTlsInformation), then kernelbase's DllMain — and stops there with STATUS_DLL_INIT_FAILED (see below).
   Two system-call-part gaps had to be patched in that scratch tree to get there:

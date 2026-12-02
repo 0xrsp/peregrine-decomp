@@ -119,29 +119,31 @@ void filters_text(const ApkView* v, u32 comp, char* buf, u32 cap) {
         if (!is_named(v, f, "intent-filter")) continue;
         if (o.n) o.str("; ");
         char t[512];
-        for (u32 pass = 0; pass < 3; ++pass) {
-          bool first = true;
-          for (u32 c = v->manifest.nodes[f].first_child; c != AXML_NONE; c = v->manifest.nodes[c].next) {
-            if (pass < 2 && is_named(v, c, pass == 0 ? "action" : "category")) {
+        static const char* const lists[2] = { "action", "category" };
+        for (u32 pass = 0; pass < 2; ++pass) {                  // actions, then "/" categories
+            bool first = true;
+            for (u32 c = v->manifest.nodes[f].first_child; c != AXML_NONE; c = v->manifest.nodes[c].next) {
+                if (!is_named(v, c, lists[pass])) continue;
                 attr(v, c, "name", t, sizeof(t));
-                o.str(first ? (pass == 1 ? "/" : "") : ",");
+                o.str(first ? (pass ? "/" : "") : ",");
                 o.str(short_intent(t));
                 first = false;
-            } else if (pass == 2 && is_named(v, c, "data")) {
-                char scheme[64], host[128], port[16], path[256];
-                attr(v, c, "scheme", scheme, sizeof(scheme));
-                attr(v, c, "host", host, sizeof(host));
-                attr(v, c, "port", port, sizeof(port));
-                if (!attr(v, c, "path", path, sizeof(path)) && attr(v, c, "pathPrefix", path, sizeof(path))) strcat_s(path, "*");
-                else if (!path[0]) attr(v, c, "pathPattern", path, sizeof(path));
-                o.str(" ");
-                if (scheme[0]) { o.str(scheme); o.str("://"); }
-                o.str(host);
-                if (port[0]) { o.str(":"); o.str(port); }
-                o.str(path);
-                if (attr(v, c, "mimeType", t, sizeof(t))) { o.str(" type="); o.str(t); }
             }
-          }
+        }
+        for (u32 c = v->manifest.nodes[f].first_child; c != AXML_NONE; c = v->manifest.nodes[c].next) {
+            if (!is_named(v, c, "data")) continue;
+            char scheme[64], host[128], port[16], path[256];
+            attr(v, c, "scheme", scheme, sizeof(scheme));
+            attr(v, c, "host", host, sizeof(host));
+            attr(v, c, "port", port, sizeof(port));
+            if (!attr(v, c, "path", path, sizeof(path)) && attr(v, c, "pathPrefix", path, sizeof(path))) strcat_s(path, "*");
+            else if (!path[0]) attr(v, c, "pathPattern", path, sizeof(path));
+            o.str(" ");
+            if (scheme[0]) { o.str(scheme); o.str("://"); }
+            o.str(host);
+            if (port[0]) { o.str(":"); o.str(port); }
+            o.str(path);
+            if (attr(v, c, "mimeType", t, sizeof(t))) { o.str(" type="); o.str(t); }
         }
     }
 }

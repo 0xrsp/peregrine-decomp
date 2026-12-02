@@ -1,0 +1,13 @@
+# name method compressed size crc32 offset sha256[:16] (nested archives joined with '!')
+META-INF/ deflated 2 0 00000000 0 e3b0c44298fc1c14
+META-INF/MANIFEST.MF deflated 101 106 28cca008 61 5535db8e2fe355c1
+module-info.class deflated 362 603 a2275226 228 f381d4ab99cf1f71
+com/ stored 0 0 00000000 653 e3b0c44298fc1c14
+com/peregrine/ stored 0 0 00000000 687 e3b0c44298fc1c14
+com/peregrine/mod/ stored 0 0 00000000 731 e3b0c44298fc1c14
+com/peregrine/mod/api/ stored 0 0 00000000 779 e3b0c44298fc1c14
+com/peregrine/mod/api/App.class deflated 579 1033 5809a9cd 831 9cf2a0c9d1bb6d28
+com/peregrine/mod/impl/ stored 0 0 00000000 1487 e3b0c44298fc1c14
+com/peregrine/mod/impl/DefaultPlugin.class deflated 274 448 ea49b9c3 1540 af5c47c305307554
+com/peregrine/mod/spi/ stored 0 0 00000000 1902 e3b0c44298fc1c14
+com/peregrine/mod/spi/Plugin.class deflated 132 153 793e81f1 1954 30821a1b93a0cf17

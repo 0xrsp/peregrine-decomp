@@ -1,0 +1,70 @@
+Classfile /com/peregrine/fx/Inner$Nested$Deeper.class
+  SHA-256 checksum ad93810165172111217c52d24a4ad7517437a4d3c31bf334cca35fa2e6dd00e2
+  Compiled from "Inner.java"
+class com.peregrine.fx.Inner$Nested$Deeper
+  minor version: 0
+  major version: 52
+  flags: (0x0020) ACC_SUPER
+  this_class: #3                          // com/peregrine/fx/Inner$Nested$Deeper
+  super_class: #4                         // java/lang/Object
+  interfaces: 0, fields: 0, methods: 2, attributes: 2
+Constant pool:
+   #1 = Methodref          #4.#20         // java/lang/Object."<init>":()V
+   #2 = Methodref          #21.#22        // com/peregrine/fx/Inner.access$100:()Ljava/lang/String;
+   #3 = Class              #23            // com/peregrine/fx/Inner$Nested$Deeper
+   #4 = Class              #24            // java/lang/Object
+   #5 = Utf8               <init>
+   #6 = Utf8               ()V
+   #7 = Utf8               Code
+   #8 = Utf8               LineNumberTable
+   #9 = Utf8               LocalVariableTable
+  #10 = Utf8               this
+  #11 = Class              #25            // com/peregrine/fx/Inner$Nested
+  #12 = Utf8               Nested
+  #13 = Utf8               InnerClasses
+  #14 = Utf8               Deeper
+  #15 = Utf8               Lcom/peregrine/fx/Inner$Nested$Deeper;
+  #16 = Utf8               name
+  #17 = Utf8               ()Ljava/lang/String;
+  #18 = Utf8               SourceFile
+  #19 = Utf8               Inner.java
+  #20 = NameAndType        #5:#6          // "<init>":()V
+  #21 = Class              #26            // com/peregrine/fx/Inner
+  #22 = NameAndType        #27:#17        // access$100:()Ljava/lang/String;
+  #23 = Utf8               com/peregrine/fx/Inner$Nested$Deeper
+  #24 = Utf8               java/lang/Object
+  #25 = Utf8               com/peregrine/fx/Inner$Nested
+  #26 = Utf8               com/peregrine/fx/Inner
+  #27 = Utf8               access$100
+{
+  com.peregrine.fx.Inner$Nested$Deeper();
+    descriptor: ()V
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+      LineNumberTable:
+        line 14: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       5     0  this   Lcom/peregrine/fx/Inner$Nested$Deeper;
+
+  java.lang.String name();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: invokestatic  #2                  // Method com/peregrine/fx/Inner.access$100:()Ljava/lang/String;
+         3: areturn
+      LineNumberTable:
+        line 15: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       4     0  this   Lcom/peregrine/fx/Inner$Nested$Deeper;
+}
+SourceFile: "Inner.java"
+InnerClasses:
+  static #12= #11 of #21;                 // Nested=class com/peregrine/fx/Inner$Nested of class com/peregrine/fx/Inner
+  static #14= #3 of #11;                  // Deeper=class com/peregrine/fx/Inner$Nested$Deeper of class com/peregrine/fx/Inner$Nested

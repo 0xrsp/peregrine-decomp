@@ -158,6 +158,23 @@ function Save-Fixture([string]$src, [string]$fmt, [string]$rel, [switch]$ForceCo
     return $dst
 }
 
+# Records every file under tests/fixtures/managed/<fmt>/<sub> (generated in place); binaries over the size cap are
+# moved to the corpus at the same relative path. Ground-truth text (*.txt) stays with its fixture: a dump of a
+# committed binary is committed even when it is larger than the cap.
+function Register-FxFiles([string]$fmt, [string]$sub) {
+    $root = Join-Path $script:FxRoot $fmt
+    foreach ($f in Get-ChildItem (Join-Path $root $sub) -File -Recurse) {
+        $rel = $f.FullName.Substring($root.Length + 1)
+        $big = ($f.Length -gt $script:SizeCap) -and ($f.Extension -ne ".txt")
+        if ($big) {
+            $dst = Join-Path (Join-Path $script:CorpusRoot $fmt) $rel
+            New-Dir (Split-Path $dst) | Out-Null
+            Move-Item -Force $f.FullName $dst
+        }
+        [void]$script:Placed.Add([pscustomobject]@{ Fmt = $fmt; Rel = $rel; Size = $f.Length; Corpus = $big })
+    }
+}
+
 # Writes the list of placed files (fixture, size, committed / corpus) next to the fixtures as <fmt>/FILES.txt.
 function Write-PlacedList([string]$fmt) {
     $rows = $script:Placed | Where-Object { $_.Fmt -eq $fmt } | Sort-Object Rel
@@ -168,6 +185,52 @@ function Write-PlacedList([string]$fmt) {
         [void]$sb.Append(("{0}`t{1}`t{2}`n" -f ($r.Rel -replace "\\", "/"), $r.Size, $where))
     }
     Write-TextLf (Join-Path (Get-FxDir $fmt) "FILES.txt") $sb.ToString()
+}
+
+# Newest uv-managed CPython (runs the helper scripts zip_tool.py, ...).
+function Get-HostPython {
+    $best = $null; $bestVer = [version]"0.0"
+    foreach ($d in Get-ChildItem (Join-Path $script:TcDir "python") -Directory -ErrorAction SilentlyContinue) {
+        if ($d.Name -match '^cpython-(\d+\.\d+\.\d+)-windows-x86_64-none$' -and [version]$Matches[1] -gt $bestVer) {
+            $exe = Join-Path $d.FullName "python.exe"
+            if (Test-Path $exe) { $best = $exe; $bestVer = [version]$Matches[1] }
+        }
+    }
+    if (-not $best) { throw "no uv-managed Python under $($script:TcDir)\python" }
+    return $best
+}
+
+function Invoke-HostPy([string[]]$ArgList) {
+    Invoke-Tool -Exe (Get-HostPython) -ArgList (@("-I", "-B") + $ArgList) | Out-Null
+}
+
+# Zip helpers (tools/managed_fixtures/zip_tool.py): $Entries = @(@("stored|deflated", "name", "source"), ...).
+function New-Zip([string]$out, [object[]]$Entries, [string]$Base = "") {
+    $spec = "$out.spec.txt"
+    $lines = foreach ($e in $Entries) { "{0} {1} {2}" -f $e[0], $e[1], $e[2] }
+    Write-TextLf $spec (($lines -join "`n") + "`n")
+    if ($Base) { Invoke-HostPy @((Join-Path $PSScriptRoot "zip_tool.py"), "append", $Base, $out, $spec) }
+    else { Invoke-HostPy @((Join-Path $PSScriptRoot "zip_tool.py"), "make", $out, $spec) }
+    Remove-Item $spec
+}
+
+function Write-ZipList([string]$zip, [string]$out) {
+    Invoke-HostPy @((Join-Path $PSScriptRoot "zip_tool.py"), "list", $zip, $out)
+}
+
+function Export-ZipEntry([string]$zip, [string]$name, [string]$out) {
+    Invoke-HostPy @((Join-Path $PSScriptRoot "zip_tool.py"), "extract", $zip, $name, $out)
+}
+
+# Throwaway signing key for jar / apk fixtures (PKCS#12, generated per run in the scratch directory).
+function New-TestKeystore([string]$dir, [string]$alias = "fixture") {
+    $ks = Join-Path $dir "fixture.p12"
+    if (-not (Test-Path $ks)) {
+        Invoke-Tool -Opts @("-Jdk", "21") -Exe keytool -ArgList @("-genkeypair", "-keystore", $ks, "-storetype", "PKCS12",
+            "-storepass", "fixture-pass", "-keypass", "fixture-pass", "-alias", $alias, "-keyalg", "RSA", "-keysize", "2048",
+            "-validity", "36500", "-dname", "CN=Peregrine Fixture, O=Peregrine Tests, C=US") -Quiet | Out-Null
+    }
+    return $ks
 }
 
 function Get-Sha256([string]$path) { return (Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() }

@@ -1,0 +1,22 @@
+# name method compressed size crc32 offset sha256[:16] (nested archives joined with '!')
+splits/base-master.apk stored 62353 62353 5658dd09 0 10f90baf1a07b02f
+splits/base-master.apk!AndroidManifest.xml deflated 1714 5388 edec26e6 0 73d3321615fc1ae7
+splits/base-master.apk!res/drawable/icon.xml deflated 244 516 564a0ca6 1763 68aee495e7500677
+splits/base-master.apk!res/layout/main.xml deflated 411 868 bb799db6 2058 94a6bc768397289c
+splits/base-master.apk!res/raw/data.txt stored 45 45 b438865f 2518 26938be51b09966d
+splits/base-master.apk!res/xml/config.xml deflated 341 748 dee798a5 2617 e159150ef267f025
+splits/base-master.apk!resources.arsc stored 3416 3416 dc9d7f5d 3006 cda62beaaac826fc
+splits/base-master.apk!classes.dex deflated 4821 9808 64d4420a 6472 6fcb424eebc7f0ba
+splits/base-master.apk!classes2.dex deflated 11214 22372 f55486f2 11334 de4714d59a3a4042
+splits/base-master.apk!lib/x86_64/libfx.so stored 2272 2272 3894dbee 22590 aebde822f74ace14
+splits/base-master.apk!lib/arm64-v8a/libfx.so stored 2376 2376 075b4e69 35040 b0215938220770c3
+splits/base-master.apk!assets/readme.txt deflated 45 45 b438865f 51528 26938be51b09966d
+splits/base-master.apk!META-INF/FIXTURE.SF deflated 672 1132 3d0f1408 51620 861b66e4ac284a9e
+splits/base-master.apk!META-INF/FIXTURE.RSA deflated 1075 1257 bc3d44d8 52341 f9e121a01f845875
+splits/base-master.apk!META-INF/MANIFEST.MF deflated 556 1005 4c668e33 53466 0c19904ecd5c04ed
+splits/base-fr.apk stored 8536 8536 258f55d0 62405 6d272a452e653f0d
+splits/base-fr.apk!AndroidManifest.xml deflated 313 692 b4c4ccee 0 490d6eed9718c169
+splits/base-fr.apk!resources.arsc stored 792 792 0f60eef6 362 d4cd6e27c7fd3d12
+splits/base-fr.apk!META-INF/FIXTURE.SF deflated 209 272 5a60e643 1204 e59e6504c62d2a2b
+splits/base-fr.apk!META-INF/FIXTURE.RSA deflated 1069 1249 46437756 1462 119bc0b8a83ca39f
+splits/base-fr.apk!META-INF/MANIFEST.MF deflated 135 164 084fac3a 2581 01afe96e8143f146

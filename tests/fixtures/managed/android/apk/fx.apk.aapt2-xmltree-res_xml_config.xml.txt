@@ -1,0 +1,12 @@
+N: app=http://schemas.android.com/apk/res-auto (line=2)
+  E: config (line=2)
+      E: entry (line=3)
+        A: key="server" (Raw: "server")
+        A: value="https://example.com/api" (Raw: "https://example.com/api")
+      E: entry (line=4)
+        A: key="retries" (Raw: "retries")
+        A: value=3
+      E: nested (line=6)
+          E: deeper (line=6)
+            A: text="leaf" (Raw: "leaf")
+              T: 'inner text'

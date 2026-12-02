@@ -1,0 +1,84 @@
+Classfile /Compact.class
+  SHA-256 checksum 51269c222a672cab50b641c76af568a032dd47180351499483581adc28c6ff4c
+  Compiled from "Compact.java"
+final class Compact
+  minor version: 0
+  major version: 69
+  flags: (0x0030) ACC_FINAL, ACC_SUPER
+  this_class: #10                         // Compact
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 0, methods: 3, attributes: 1
+Constant pool:
+   #1 = Methodref          #2.#3          // java/lang/Object."<init>":()V
+   #2 = Class              #4             // java/lang/Object
+   #3 = NameAndType        #5:#6          // "<init>":()V
+   #4 = Utf8               java/lang/Object
+   #5 = Utf8               <init>
+   #6 = Utf8               ()V
+   #7 = String             #8             // compact
+   #8 = Utf8               compact
+   #9 = Methodref          #10.#11        // Compact.greeting:()Ljava/lang/String;
+  #10 = Class              #12            // Compact
+  #11 = NameAndType        #13:#14        // greeting:()Ljava/lang/String;
+  #12 = Utf8               Compact
+  #13 = Utf8               greeting
+  #14 = Utf8               ()Ljava/lang/String;
+  #15 = Methodref          #16.#17        // java/lang/IO.println:(Ljava/lang/Object;)V
+  #16 = Class              #18            // java/lang/IO
+  #17 = NameAndType        #19:#20        // println:(Ljava/lang/Object;)V
+  #18 = Utf8               java/lang/IO
+  #19 = Utf8               println
+  #20 = Utf8               (Ljava/lang/Object;)V
+  #21 = Utf8               Code
+  #22 = Utf8               LineNumberTable
+  #23 = Utf8               LocalVariableTable
+  #24 = Utf8               this
+  #25 = Utf8               LCompact;
+  #26 = Utf8               main
+  #27 = Utf8               SourceFile
+  #28 = Utf8               Compact.java
+{
+  Compact();
+    descriptor: ()V
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+      LineNumberTable:
+        line 2: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       5     0  this   LCompact;
+
+  java.lang.String greeting();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: ldc           #7                  // String compact
+         2: areturn
+      LineNumberTable:
+        line 2: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       3     0  this   LCompact;
+
+  void main();
+    descriptor: ()V
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokevirtual #9                  // Method greeting:()Ljava/lang/String;
+         4: invokestatic  #15                 // Method java/lang/IO.println:(Ljava/lang/Object;)V
+         7: return
+      LineNumberTable:
+        line 5: 0
+        line 6: 7
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       8     0  this   LCompact;
+}
+SourceFile: "Compact.java"

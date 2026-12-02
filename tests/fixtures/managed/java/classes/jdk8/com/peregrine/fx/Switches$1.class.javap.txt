@@ -1,0 +1,102 @@
+Classfile /com/peregrine/fx/Switches$1.class
+  SHA-256 checksum dcb583c84cd7fe926320a70a223e778930fd6713cab416ec8ba6f5facfcbde69
+  Compiled from "Switches.java"
+class com.peregrine.fx.Switches$1
+  minor version: 0
+  major version: 52
+  flags: (0x1020) ACC_SUPER, ACC_SYNTHETIC
+  this_class: #7                          // com/peregrine/fx/Switches$1
+  super_class: #8                         // java/lang/Object
+  interfaces: 0, fields: 1, methods: 1, attributes: 3
+Constant pool:
+   #1 = Methodref          #22.#23        // com/peregrine/fx/Switches$Color.values:()[Lcom/peregrine/fx/Switches$Color;
+   #2 = Fieldref           #7.#24         // com/peregrine/fx/Switches$1.$SwitchMap$com$peregrine$fx$Switches$Color:[I
+   #3 = Fieldref           #22.#25        // com/peregrine/fx/Switches$Color.RED:Lcom/peregrine/fx/Switches$Color;
+   #4 = Methodref          #22.#26        // com/peregrine/fx/Switches$Color.ordinal:()I
+   #5 = Class              #27            // java/lang/NoSuchFieldError
+   #6 = Fieldref           #22.#28        // com/peregrine/fx/Switches$Color.GREEN:Lcom/peregrine/fx/Switches$Color;
+   #7 = Class              #29            // com/peregrine/fx/Switches$1
+   #8 = Class              #31            // java/lang/Object
+   #9 = Utf8               $SwitchMap$com$peregrine$fx$Switches$Color
+  #10 = Utf8               [I
+  #11 = Utf8               <clinit>
+  #12 = Utf8               ()V
+  #13 = Utf8               Code
+  #14 = Utf8               LineNumberTable
+  #15 = Utf8               LocalVariableTable
+  #16 = Utf8               StackMapTable
+  #17 = Class              #27            // java/lang/NoSuchFieldError
+  #18 = Utf8               SourceFile
+  #19 = Utf8               Switches.java
+  #20 = Utf8               EnclosingMethod
+  #21 = Class              #32            // com/peregrine/fx/Switches
+  #22 = Class              #33            // com/peregrine/fx/Switches$Color
+  #23 = NameAndType        #35:#36        // values:()[Lcom/peregrine/fx/Switches$Color;
+  #24 = NameAndType        #9:#10         // $SwitchMap$com$peregrine$fx$Switches$Color:[I
+  #25 = NameAndType        #37:#38        // RED:Lcom/peregrine/fx/Switches$Color;
+  #26 = NameAndType        #39:#40        // ordinal:()I
+  #27 = Utf8               java/lang/NoSuchFieldError
+  #28 = NameAndType        #41:#38        // GREEN:Lcom/peregrine/fx/Switches$Color;
+  #29 = Utf8               com/peregrine/fx/Switches$1
+  #30 = Utf8               InnerClasses
+  #31 = Utf8               java/lang/Object
+  #32 = Utf8               com/peregrine/fx/Switches
+  #33 = Utf8               com/peregrine/fx/Switches$Color
+  #34 = Utf8               Color
+  #35 = Utf8               values
+  #36 = Utf8               ()[Lcom/peregrine/fx/Switches$Color;
+  #37 = Utf8               RED
+  #38 = Utf8               Lcom/peregrine/fx/Switches$Color;
+  #39 = Utf8               ordinal
+  #40 = Utf8               ()I
+  #41 = Utf8               GREEN
+{
+  static final int[] $SwitchMap$com$peregrine$fx$Switches$Color;
+    descriptor: [I
+    flags: (0x1018) ACC_STATIC, ACC_FINAL, ACC_SYNTHETIC
+
+  static {};
+    descriptor: ()V
+    flags: (0x0008) ACC_STATIC
+    Code:
+      stack=3, locals=1, args_size=0
+         0: invokestatic  #1                  // Method com/peregrine/fx/Switches$Color.values:()[Lcom/peregrine/fx/Switches$Color;
+         3: arraylength
+         4: newarray       int
+         6: putstatic     #2                  // Field $SwitchMap$com$peregrine$fx$Switches$Color:[I
+         9: getstatic     #2                  // Field $SwitchMap$com$peregrine$fx$Switches$Color:[I
+        12: getstatic     #3                  // Field com/peregrine/fx/Switches$Color.RED:Lcom/peregrine/fx/Switches$Color;
+        15: invokevirtual #4                  // Method com/peregrine/fx/Switches$Color.ordinal:()I
+        18: iconst_1
+        19: iastore
+        20: goto          24
+        23: astore_0
+        24: getstatic     #2                  // Field $SwitchMap$com$peregrine$fx$Switches$Color:[I
+        27: getstatic     #6                  // Field com/peregrine/fx/Switches$Color.GREEN:Lcom/peregrine/fx/Switches$Color;
+        30: invokevirtual #4                  // Method com/peregrine/fx/Switches$Color.ordinal:()I
+        33: iconst_2
+        34: iastore
+        35: goto          39
+        38: astore_0
+        39: return
+      Exception table:
+         from    to  target type
+             9    20    23   Class java/lang/NoSuchFieldError
+            24    35    38   Class java/lang/NoSuchFieldError
+      LineNumberTable:
+        line 19: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+      StackMapTable: number_of_entries = 4
+        frame_type = 87 /* same_locals_1_stack_item */
+          stack = [ class java/lang/NoSuchFieldError ]
+        frame_type = 0 /* same */
+        frame_type = 77 /* same_locals_1_stack_item */
+          stack = [ class java/lang/NoSuchFieldError ]
+        frame_type = 0 /* same */
+}
+SourceFile: "Switches.java"
+EnclosingMethod: #21.#0                 // com.peregrine.fx.Switches
+InnerClasses:
+  static #7;                              // class com/peregrine/fx/Switches$1
+  public static #34= #22 of #21;          // Color=class com/peregrine/fx/Switches$Color of class com/peregrine/fx/Switches

@@ -1,0 +1,137 @@
+Classfile /com/peregrine/fx/Lambdas$TriFunction.class
+  SHA-256 checksum 16a284945b38530f39ed05cd6c6158eb2c17abc35a5333d1b4f361cca1d52f77
+  Compiled from "Lambdas.java"
+interface com.peregrine.fx.Lambdas$TriFunction<A extends java.lang.Object, B extends java.lang.Object, C extends java.lang.Object, R extends java.lang.Object>
+  minor version: 0
+  major version: 61
+  flags: (0x0600) ACC_INTERFACE, ACC_ABSTRACT
+  this_class: #6                          // com/peregrine/fx/Lambdas$TriFunction
+  super_class: #16                        // java/lang/Object
+  interfaces: 0, fields: 0, methods: 3, attributes: 6
+Constant pool:
+   #1 = InvokeDynamic      #0:#2          // #0:apply:(Lcom/peregrine/fx/Lambdas$TriFunction;)Lcom/peregrine/fx/Lambdas$TriFunction;
+   #2 = NameAndType        #3:#4          // apply:(Lcom/peregrine/fx/Lambdas$TriFunction;)Lcom/peregrine/fx/Lambdas$TriFunction;
+   #3 = Utf8               apply
+   #4 = Utf8               (Lcom/peregrine/fx/Lambdas$TriFunction;)Lcom/peregrine/fx/Lambdas$TriFunction;
+   #5 = InterfaceMethodref #6.#7          // com/peregrine/fx/Lambdas$TriFunction.apply:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+   #6 = Class              #8             // com/peregrine/fx/Lambdas$TriFunction
+   #7 = NameAndType        #3:#9          // apply:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+   #8 = Utf8               com/peregrine/fx/Lambdas$TriFunction
+   #9 = Utf8               (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #10 = Methodref          #11.#12        // java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+  #11 = Class              #13            // java/lang/String
+  #12 = NameAndType        #14:#15        // valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+  #13 = Utf8               java/lang/String
+  #14 = Utf8               valueOf
+  #15 = Utf8               (Ljava/lang/Object;)Ljava/lang/String;
+  #16 = Class              #17            // java/lang/Object
+  #17 = Utf8               java/lang/Object
+  #18 = Utf8               Signature
+  #19 = Utf8               (TA;TB;TC;)TR;
+  #20 = Utf8               describe
+  #21 = Utf8               ()Lcom/peregrine/fx/Lambdas$TriFunction;
+  #22 = Utf8               Code
+  #23 = Utf8               LineNumberTable
+  #24 = Utf8               LocalVariableTable
+  #25 = Utf8               this
+  #26 = Utf8               Lcom/peregrine/fx/Lambdas$TriFunction;
+  #27 = Utf8               LocalVariableTypeTable
+  #28 = Utf8               Lcom/peregrine/fx/Lambdas$TriFunction<TA;TB;TC;TR;>;
+  #29 = Utf8               ()Lcom/peregrine/fx/Lambdas$TriFunction<TA;TB;TC;Ljava/lang/String;>;
+  #30 = Utf8               lambda$describe$0
+  #31 = Utf8               (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+  #32 = Utf8               a
+  #33 = Utf8               Ljava/lang/Object;
+  #34 = Utf8               b
+  #35 = Utf8               c
+  #36 = Utf8               <A:Ljava/lang/Object;B:Ljava/lang/Object;C:Ljava/lang/Object;R:Ljava/lang/Object;>Ljava/lang/Object;
+  #37 = Utf8               SourceFile
+  #38 = Utf8               Lambdas.java
+  #39 = Utf8               RuntimeVisibleAnnotations
+  #40 = Utf8               Ljava/lang/FunctionalInterface;
+  #41 = Utf8               NestHost
+  #42 = Class              #43            // com/peregrine/fx/Lambdas
+  #43 = Utf8               com/peregrine/fx/Lambdas
+  #44 = Utf8               BootstrapMethods
+  #45 = MethodHandle       6:#46          // REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #46 = Methodref          #47.#48        // java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #47 = Class              #49            // java/lang/invoke/LambdaMetafactory
+  #48 = NameAndType        #50:#51        // metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #49 = Utf8               java/lang/invoke/LambdaMetafactory
+  #50 = Utf8               metafactory
+  #51 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #52 = MethodType         #9             //  (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #53 = MethodHandle       9:#54          // REF_invokeInterface com/peregrine/fx/Lambdas$TriFunction.lambda$describe$0:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+  #54 = InterfaceMethodref #6.#55         // com/peregrine/fx/Lambdas$TriFunction.lambda$describe$0:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+  #55 = NameAndType        #30:#31        // lambda$describe$0:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+  #56 = MethodType         #31            //  (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+  #57 = Utf8               InnerClasses
+  #58 = Utf8               TriFunction
+  #59 = Class              #60            // java/lang/invoke/MethodHandles$Lookup
+  #60 = Utf8               java/lang/invoke/MethodHandles$Lookup
+  #61 = Class              #62            // java/lang/invoke/MethodHandles
+  #62 = Utf8               java/lang/invoke/MethodHandles
+  #63 = Utf8               Lookup
+{
+  public abstract R apply(A, B, C);
+    descriptor: (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    Signature: #19                          // (TA;TB;TC;)TR;
+
+  public default com.peregrine.fx.Lambdas$TriFunction<A, B, C, java.lang.String> describe();
+    descriptor: ()Lcom/peregrine/fx/Lambdas$TriFunction;
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokedynamic #1,  0              // InvokeDynamic #0:apply:(Lcom/peregrine/fx/Lambdas$TriFunction;)Lcom/peregrine/fx/Lambdas$TriFunction;
+         6: areturn
+      LineNumberTable:
+        line 46: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       7     0  this   Lcom/peregrine/fx/Lambdas$TriFunction;
+      LocalVariableTypeTable:
+        Start  Length  Slot  Name   Signature
+            0       7     0  this   Lcom/peregrine/fx/Lambdas$TriFunction<TA;TB;TC;TR;>;
+    Signature: #29                          // ()Lcom/peregrine/fx/Lambdas$TriFunction<TA;TB;TC;Ljava/lang/String;>;
+
+  private java.lang.String lambda$describe$0(java.lang.Object, java.lang.Object, java.lang.Object);
+    descriptor: (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+    flags: (0x1002) ACC_PRIVATE, ACC_SYNTHETIC
+    Code:
+      stack=4, locals=4, args_size=4
+         0: aload_0
+         1: aload_1
+         2: aload_2
+         3: aload_3
+         4: invokeinterface #5,  4            // InterfaceMethod apply:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+         9: invokestatic  #10                 // Method java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+        12: areturn
+      LineNumberTable:
+        line 46: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      13     0  this   Lcom/peregrine/fx/Lambdas$TriFunction;
+            0      13     1     a   Ljava/lang/Object;
+            0      13     2     b   Ljava/lang/Object;
+            0      13     3     c   Ljava/lang/Object;
+      LocalVariableTypeTable:
+        Start  Length  Slot  Name   Signature
+            0      13     0  this   Lcom/peregrine/fx/Lambdas$TriFunction<TA;TB;TC;TR;>;
+}
+Signature: #36                          // <A:Ljava/lang/Object;B:Ljava/lang/Object;C:Ljava/lang/Object;R:Ljava/lang/Object;>Ljava/lang/Object;
+SourceFile: "Lambdas.java"
+RuntimeVisibleAnnotations:
+  0: #40()
+    java.lang.FunctionalInterface
+NestHost: class com/peregrine/fx/Lambdas
+BootstrapMethods:
+  0: #45 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #52 (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+      #53 REF_invokeInterface com/peregrine/fx/Lambdas$TriFunction.lambda$describe$0:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+      #56 (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+InnerClasses:
+  static #58= #6 of #42;                  // TriFunction=class com/peregrine/fx/Lambdas$TriFunction of class com/peregrine/fx/Lambdas
+  public static final #63= #59 of #61;    // Lookup=class java/lang/invoke/MethodHandles$Lookup of class java/lang/invoke/MethodHandles

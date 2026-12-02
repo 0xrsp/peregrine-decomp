@@ -1,0 +1,538 @@
+Classfile /com/peregrine/fx/Lambdas.class
+  SHA-256 checksum 3aca53f51deea716a38af6f92ccaf1e29b676328ff9ed24f297d7260580afe6b
+public class com.peregrine.fx.Lambdas
+  minor version: 0
+  major version: 61
+  flags: (0x0021) ACC_PUBLIC, ACC_SUPER
+  this_class: #8                          // com/peregrine/fx/Lambdas
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 1, methods: 8, attributes: 3
+Constant pool:
+    #1 = Methodref          #2.#3         // java/lang/Object."<init>":()V
+    #2 = Class              #4            // java/lang/Object
+    #3 = NameAndType        #5:#6         // "<init>":()V
+    #4 = Utf8               java/lang/Object
+    #5 = Utf8               <init>
+    #6 = Utf8               ()V
+    #7 = Fieldref           #8.#9         // com/peregrine/fx/Lambdas.base:I
+    #8 = Class              #10           // com/peregrine/fx/Lambdas
+    #9 = NameAndType        #11:#12       // base:I
+   #10 = Utf8               com/peregrine/fx/Lambdas
+   #11 = Utf8               base
+   #12 = Utf8               I
+   #13 = InvokeDynamic      #0:#14        // #0:run:()Ljava/lang/Runnable;
+   #14 = NameAndType        #15:#16       // run:()Ljava/lang/Runnable;
+   #15 = Utf8               run
+   #16 = Utf8               ()Ljava/lang/Runnable;
+   #17 = InterfaceMethodref #18.#19       // java/lang/Runnable.run:()V
+   #18 = Class              #20           // java/lang/Runnable
+   #19 = NameAndType        #15:#6        // run:()V
+   #20 = Utf8               java/lang/Runnable
+   #21 = InvokeDynamic      #1:#22        // #1:apply:(I)Ljava/util/function/Function;
+   #22 = NameAndType        #23:#24       // apply:(I)Ljava/util/function/Function;
+   #23 = Utf8               apply
+   #24 = Utf8               (I)Ljava/util/function/Function;
+   #25 = InvokeDynamic      #2:#26        // #2:applyAsInt:()Ljava/util/function/IntBinaryOperator;
+   #26 = NameAndType        #27:#28       // applyAsInt:()Ljava/util/function/IntBinaryOperator;
+   #27 = Utf8               applyAsInt
+   #28 = Utf8               ()Ljava/util/function/IntBinaryOperator;
+   #29 = InvokeDynamic      #3:#30        // #3:get:()Ljava/util/function/Supplier;
+   #30 = NameAndType        #31:#32       // get:()Ljava/util/function/Supplier;
+   #31 = Utf8               get
+   #32 = Utf8               ()Ljava/util/function/Supplier;
+   #33 = InvokeDynamic      #4:#34        // #4:apply:()Ljava/util/function/Function;
+   #34 = NameAndType        #23:#35       // apply:()Ljava/util/function/Function;
+   #35 = Utf8               ()Ljava/util/function/Function;
+   #36 = InvokeDynamic      #5:#37        // #5:apply:()Ljava/util/function/BiFunction;
+   #37 = NameAndType        #23:#38       // apply:()Ljava/util/function/BiFunction;
+   #38 = Utf8               ()Ljava/util/function/BiFunction;
+   #39 = Methodref          #8.#3         // com/peregrine/fx/Lambdas."<init>":()V
+   #40 = Methodref          #41.#42       // java/util/Objects.requireNonNull:(Ljava/lang/Object;)Ljava/lang/Object;
+   #41 = Class              #43           // java/util/Objects
+   #42 = NameAndType        #44:#45       // requireNonNull:(Ljava/lang/Object;)Ljava/lang/Object;
+   #43 = Utf8               java/util/Objects
+   #44 = Utf8               requireNonNull
+   #45 = Utf8               (Ljava/lang/Object;)Ljava/lang/Object;
+   #46 = InvokeDynamic      #6:#47        // #6:get:(Lcom/peregrine/fx/Lambdas;)Ljava/util/function/Supplier;
+   #47 = NameAndType        #31:#48       // get:(Lcom/peregrine/fx/Lambdas;)Ljava/util/function/Supplier;
+   #48 = Utf8               (Lcom/peregrine/fx/Lambdas;)Ljava/util/function/Supplier;
+   #49 = InvokeDynamic      #7:#34        // #7:apply:()Ljava/util/function/Function;
+   #50 = InterfaceMethodref #51.#52       // java/util/Comparator.comparing:(Ljava/util/function/Function;)Ljava/util/Comparator;
+   #51 = Class              #53           // java/util/Comparator
+   #52 = NameAndType        #54:#55       // comparing:(Ljava/util/function/Function;)Ljava/util/Comparator;
+   #53 = Utf8               java/util/Comparator
+   #54 = Utf8               comparing
+   #55 = Utf8               (Ljava/util/function/Function;)Ljava/util/Comparator;
+   #56 = Class              #57           // java/lang/String
+   #57 = Utf8               java/lang/String
+   #58 = String             #59           // ccc
+   #59 = Utf8               ccc
+   #60 = String             #61           // a
+   #61 = Utf8               a
+   #62 = String             #63           // bb
+   #63 = Utf8               bb
+   #64 = Methodref          #65.#66       // java/util/Arrays.asList:([Ljava/lang/Object;)Ljava/util/List;
+   #65 = Class              #67           // java/util/Arrays
+   #66 = NameAndType        #68:#69       // asList:([Ljava/lang/Object;)Ljava/util/List;
+   #67 = Utf8               java/util/Arrays
+   #68 = Utf8               asList
+   #69 = Utf8               ([Ljava/lang/Object;)Ljava/util/List;
+   #70 = InterfaceMethodref #51.#71       // java/util/Comparator.reverseOrder:()Ljava/util/Comparator;
+   #71 = NameAndType        #72:#73       // reverseOrder:()Ljava/util/Comparator;
+   #72 = Utf8               reverseOrder
+   #73 = Utf8               ()Ljava/util/Comparator;
+   #74 = InterfaceMethodref #51.#75       // java/util/Comparator.thenComparing:(Ljava/util/Comparator;)Ljava/util/Comparator;
+   #75 = NameAndType        #76:#77       // thenComparing:(Ljava/util/Comparator;)Ljava/util/Comparator;
+   #76 = Utf8               thenComparing
+   #77 = Utf8               (Ljava/util/Comparator;)Ljava/util/Comparator;
+   #78 = InterfaceMethodref #79.#80       // java/util/List.sort:(Ljava/util/Comparator;)V
+   #79 = Class              #81           // java/util/List
+   #80 = NameAndType        #82:#83       // sort:(Ljava/util/Comparator;)V
+   #81 = Utf8               java/util/List
+   #82 = Utf8               sort
+   #83 = Utf8               (Ljava/util/Comparator;)V
+   #84 = InterfaceMethodref #79.#85       // java/util/List.stream:()Ljava/util/stream/Stream;
+   #85 = NameAndType        #86:#87       // stream:()Ljava/util/stream/Stream;
+   #86 = Utf8               stream
+   #87 = Utf8               ()Ljava/util/stream/Stream;
+   #88 = InvokeDynamic      #8:#89        // #8:test:()Ljava/util/function/Predicate;
+   #89 = NameAndType        #90:#91       // test:()Ljava/util/function/Predicate;
+   #90 = Utf8               test
+   #91 = Utf8               ()Ljava/util/function/Predicate;
+   #92 = InterfaceMethodref #93.#94       // java/util/stream/Stream.filter:(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;
+   #93 = Class              #95           // java/util/stream/Stream
+   #94 = NameAndType        #96:#97       // filter:(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;
+   #95 = Utf8               java/util/stream/Stream
+   #96 = Utf8               filter
+   #97 = Utf8               (Ljava/util/function/Predicate;)Ljava/util/stream/Stream;
+   #98 = InvokeDynamic      #9:#34        // #9:apply:()Ljava/util/function/Function;
+   #99 = InterfaceMethodref #93.#100      // java/util/stream/Stream.map:(Ljava/util/function/Function;)Ljava/util/stream/Stream;
+  #100 = NameAndType        #101:#102     // map:(Ljava/util/function/Function;)Ljava/util/stream/Stream;
+  #101 = Utf8               map
+  #102 = Utf8               (Ljava/util/function/Function;)Ljava/util/stream/Stream;
+  #103 = String             #104          // -
+  #104 = Utf8               -
+  #105 = Methodref          #106.#107     // java/util/stream/Collectors.joining:(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;
+  #106 = Class              #108          // java/util/stream/Collectors
+  #107 = NameAndType        #109:#110     // joining:(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;
+  #108 = Utf8               java/util/stream/Collectors
+  #109 = Utf8               joining
+  #110 = Utf8               (Ljava/lang/CharSequence;)Ljava/util/stream/Collector;
+  #111 = InterfaceMethodref #93.#112      // java/util/stream/Stream.collect:(Ljava/util/stream/Collector;)Ljava/lang/Object;
+  #112 = NameAndType        #113:#114     // collect:(Ljava/util/stream/Collector;)Ljava/lang/Object;
+  #113 = Utf8               collect
+  #114 = Utf8               (Ljava/util/stream/Collector;)Ljava/lang/Object;
+  #115 = Methodref          #116.#117     // java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+  #116 = Class              #118          // java/lang/Integer
+  #117 = NameAndType        #119:#120     // valueOf:(I)Ljava/lang/Integer;
+  #118 = Utf8               java/lang/Integer
+  #119 = Utf8               valueOf
+  #120 = Utf8               (I)Ljava/lang/Integer;
+  #121 = InterfaceMethodref #122.#123     // java/util/function/Function.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+  #122 = Class              #124          // java/util/function/Function
+  #123 = NameAndType        #23:#45       // apply:(Ljava/lang/Object;)Ljava/lang/Object;
+  #124 = Utf8               java/util/function/Function
+  #125 = Methodref          #56.#126      // java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+  #126 = NameAndType        #119:#127     // valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+  #127 = Utf8               (Ljava/lang/Object;)Ljava/lang/String;
+  #128 = InterfaceMethodref #129.#130     // java/util/function/IntBinaryOperator.applyAsInt:(II)I
+  #129 = Class              #131          // java/util/function/IntBinaryOperator
+  #130 = NameAndType        #27:#132      // applyAsInt:(II)I
+  #131 = Utf8               java/util/function/IntBinaryOperator
+  #132 = Utf8               (II)I
+  #133 = InterfaceMethodref #134.#135     // java/util/function/Supplier.get:()Ljava/lang/Object;
+  #134 = Class              #136          // java/util/function/Supplier
+  #135 = NameAndType        #31:#137      // get:()Ljava/lang/Object;
+  #136 = Utf8               java/util/function/Supplier
+  #137 = Utf8               ()Ljava/lang/Object;
+  #138 = Class              #139          // java/lang/StringBuilder
+  #139 = Utf8               java/lang/StringBuilder
+  #140 = String             #141          // x
+  #141 = Utf8               x
+  #142 = Methodref          #138.#143     // java/lang/StringBuilder.append:(Ljava/lang/String;)Ljava/lang/StringBuilder;
+  #143 = NameAndType        #144:#145     // append:(Ljava/lang/String;)Ljava/lang/StringBuilder;
+  #144 = Utf8               append
+  #145 = Utf8               (Ljava/lang/String;)Ljava/lang/StringBuilder;
+  #146 = String             #147          // 5
+  #147 = Utf8               5
+  #148 = InterfaceMethodref #149.#150     // java/util/function/BiFunction.apply:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #149 = Class              #151          // java/util/function/BiFunction
+  #150 = NameAndType        #23:#152      // apply:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #151 = Utf8               java/util/function/BiFunction
+  #152 = Utf8               (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #153 = InvokeDynamic      #10:#154      // #10:makeConcatWithConstants:(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+  #154 = NameAndType        #155:#156     // makeConcatWithConstants:(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+  #155 = Utf8               makeConcatWithConstants
+  #156 = Utf8               (Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+  #157 = InvokeDynamic      #11:#47       // #11:get:(Lcom/peregrine/fx/Lambdas;)Ljava/util/function/Supplier;
+  #158 = Methodref          #116.#159     // java/lang/Integer.intValue:()I
+  #159 = NameAndType        #160:#161     // intValue:()I
+  #160 = Utf8               intValue
+  #161 = Utf8               ()I
+  #162 = Methodref          #56.#163      // java/lang/String.isEmpty:()Z
+  #163 = NameAndType        #164:#165     // isEmpty:()Z
+  #164 = Utf8               isEmpty
+  #165 = Utf8               ()Z
+  #166 = Fieldref           #167.#168     // java/lang/System.out:Ljava/io/PrintStream;
+  #167 = Class              #169          // java/lang/System
+  #168 = NameAndType        #170:#171     // out:Ljava/io/PrintStream;
+  #169 = Utf8               java/lang/System
+  #170 = Utf8               out
+  #171 = Utf8               Ljava/io/PrintStream;
+  #172 = String             #15           // run
+  #173 = Methodref          #174.#175     // java/io/PrintStream.println:(Ljava/lang/String;)V
+  #174 = Class              #176          // java/io/PrintStream
+  #175 = NameAndType        #177:#178     // println:(Ljava/lang/String;)V
+  #176 = Utf8               java/io/PrintStream
+  #177 = Utf8               println
+  #178 = Utf8               (Ljava/lang/String;)V
+  #179 = Utf8               Code
+  #180 = Utf8               ([Ljava/lang/String;)Ljava/lang/String;
+  #181 = Utf8               instanceValue
+  #182 = Utf8               lambda$instanceValue$4
+  #183 = Utf8               ()Ljava/lang/Integer;
+  #184 = Utf8               lambda$run$3
+  #185 = Utf8               (Ljava/lang/String;)Z
+  #186 = Utf8               StackMapTable
+  #187 = Utf8               lambda$run$2
+  #188 = Utf8               lambda$run$1
+  #189 = Utf8               (ILjava/lang/Integer;)Ljava/lang/Integer;
+  #190 = Utf8               lambda$run$0
+  #191 = Utf8               NestMembers
+  #192 = Class              #193          // com/peregrine/fx/Lambdas$TriFunction
+  #193 = Utf8               com/peregrine/fx/Lambdas$TriFunction
+  #194 = Utf8               BootstrapMethods
+  #195 = MethodHandle       6:#196        // REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #196 = Methodref          #197.#198     // java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #197 = Class              #199          // java/lang/invoke/LambdaMetafactory
+  #198 = NameAndType        #200:#201     // metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #199 = Utf8               java/lang/invoke/LambdaMetafactory
+  #200 = Utf8               metafactory
+  #201 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #202 = MethodType         #6            //  ()V
+  #203 = MethodHandle       6:#204        // REF_invokeStatic com/peregrine/fx/Lambdas.lambda$run$0:()V
+  #204 = Methodref          #8.#205       // com/peregrine/fx/Lambdas.lambda$run$0:()V
+  #205 = NameAndType        #190:#6       // lambda$run$0:()V
+  #206 = MethodType         #45           //  (Ljava/lang/Object;)Ljava/lang/Object;
+  #207 = MethodHandle       6:#208        // REF_invokeStatic com/peregrine/fx/Lambdas.lambda$run$1:(ILjava/lang/Integer;)Ljava/lang/Integer;
+  #208 = Methodref          #8.#209       // com/peregrine/fx/Lambdas.lambda$run$1:(ILjava/lang/Integer;)Ljava/lang/Integer;
+  #209 = NameAndType        #188:#189     // lambda$run$1:(ILjava/lang/Integer;)Ljava/lang/Integer;
+  #210 = MethodType         #211          //  (Ljava/lang/Integer;)Ljava/lang/Integer;
+  #211 = Utf8               (Ljava/lang/Integer;)Ljava/lang/Integer;
+  #212 = MethodType         #132          //  (II)I
+  #213 = MethodHandle       6:#214        // REF_invokeStatic com/peregrine/fx/Lambdas.lambda$run$2:(II)I
+  #214 = Methodref          #8.#215       // com/peregrine/fx/Lambdas.lambda$run$2:(II)I
+  #215 = NameAndType        #187:#132     // lambda$run$2:(II)I
+  #216 = MethodType         #137          //  ()Ljava/lang/Object;
+  #217 = MethodHandle       8:#218        // REF_newInvokeSpecial java/lang/StringBuilder."<init>":()V
+  #218 = Methodref          #138.#3       // java/lang/StringBuilder."<init>":()V
+  #219 = MethodType         #220          //  ()Ljava/lang/StringBuilder;
+  #220 = Utf8               ()Ljava/lang/StringBuilder;
+  #221 = MethodHandle       6:#222        // REF_invokeStatic java/lang/Integer.parseInt:(Ljava/lang/String;)I
+  #222 = Methodref          #116.#223     // java/lang/Integer.parseInt:(Ljava/lang/String;)I
+  #223 = NameAndType        #224:#225     // parseInt:(Ljava/lang/String;)I
+  #224 = Utf8               parseInt
+  #225 = Utf8               (Ljava/lang/String;)I
+  #226 = MethodType         #227          //  (Ljava/lang/String;)Ljava/lang/Integer;
+  #227 = Utf8               (Ljava/lang/String;)Ljava/lang/Integer;
+  #228 = MethodType         #152          //  (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #229 = MethodHandle       5:#230        // REF_invokeVirtual java/lang/String.equals:(Ljava/lang/Object;)Z
+  #230 = Methodref          #56.#231      // java/lang/String.equals:(Ljava/lang/Object;)Z
+  #231 = NameAndType        #232:#233     // equals:(Ljava/lang/Object;)Z
+  #232 = Utf8               equals
+  #233 = Utf8               (Ljava/lang/Object;)Z
+  #234 = MethodType         #235          //  (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Boolean;
+  #235 = Utf8               (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Boolean;
+  #236 = MethodHandle       5:#237        // REF_invokeVirtual com/peregrine/fx/Lambdas.instanceValue:()I
+  #237 = Methodref          #8.#238       // com/peregrine/fx/Lambdas.instanceValue:()I
+  #238 = NameAndType        #181:#161     // instanceValue:()I
+  #239 = MethodType         #183          //  ()Ljava/lang/Integer;
+  #240 = MethodHandle       5:#241        // REF_invokeVirtual java/lang/String.length:()I
+  #241 = Methodref          #56.#242      // java/lang/String.length:()I
+  #242 = NameAndType        #243:#161     // length:()I
+  #243 = Utf8               length
+  #244 = MethodType         #233          //  (Ljava/lang/Object;)Z
+  #245 = MethodHandle       6:#246        // REF_invokeStatic com/peregrine/fx/Lambdas.lambda$run$3:(Ljava/lang/String;)Z
+  #246 = Methodref          #8.#247       // com/peregrine/fx/Lambdas.lambda$run$3:(Ljava/lang/String;)Z
+  #247 = NameAndType        #184:#185     // lambda$run$3:(Ljava/lang/String;)Z
+  #248 = MethodType         #185          //  (Ljava/lang/String;)Z
+  #249 = MethodHandle       5:#250        // REF_invokeVirtual java/lang/String.toUpperCase:()Ljava/lang/String;
+  #250 = Methodref          #56.#251      // java/lang/String.toUpperCase:()Ljava/lang/String;
+  #251 = NameAndType        #252:#253     // toUpperCase:()Ljava/lang/String;
+  #252 = Utf8               toUpperCase
+  #253 = Utf8               ()Ljava/lang/String;
+  #254 = MethodType         #255          //  (Ljava/lang/String;)Ljava/lang/String;
+  #255 = Utf8               (Ljava/lang/String;)Ljava/lang/String;
+  #256 = MethodHandle       6:#257        // REF_invokeStatic java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #257 = Methodref          #258.#259     // java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #258 = Class              #260          // java/lang/invoke/StringConcatFactory
+  #259 = NameAndType        #155:#261     // makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #260 = Utf8               java/lang/invoke/StringConcatFactory
+  #261 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #262 = String             #263          // \u0001\u0001\u0001\u0001\u0001\u0001\u0001
+  #263 = Utf8               \u0001\u0001\u0001\u0001\u0001\u0001\u0001
+  #264 = MethodHandle       5:#265        // REF_invokeVirtual com/peregrine/fx/Lambdas.lambda$instanceValue$4:()Ljava/lang/Integer;
+  #265 = Methodref          #8.#266       // com/peregrine/fx/Lambdas.lambda$instanceValue$4:()Ljava/lang/Integer;
+  #266 = NameAndType        #182:#183     // lambda$instanceValue$4:()Ljava/lang/Integer;
+  #267 = Utf8               InnerClasses
+  #268 = Utf8               TriFunction
+  #269 = Class              #270          // java/lang/invoke/MethodHandles$Lookup
+  #270 = Utf8               java/lang/invoke/MethodHandles$Lookup
+  #271 = Class              #272          // java/lang/invoke/MethodHandles
+  #272 = Utf8               java/lang/invoke/MethodHandles
+  #273 = Utf8               Lookup
+{
+  private int base;
+    descriptor: I
+    flags: (0x0002) ACC_PRIVATE
+
+  public com.peregrine.fx.Lambdas();
+    descriptor: ()V
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=2, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: aload_0
+         5: bipush        10
+         7: putfield      #7                  // Field base:I
+        10: return
+
+  public static java.lang.String run(java.lang.String[]);
+    descriptor: ([Ljava/lang/String;)Ljava/lang/String;
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=8, locals=13, args_size=1
+         0: invokedynamic #13,  0             // InvokeDynamic #0:run:()Ljava/lang/Runnable;
+         5: astore_1
+         6: aload_1
+         7: invokeinterface #17,  1           // InterfaceMethod java/lang/Runnable.run:()V
+        12: aload_0
+        13: arraylength
+        14: istore_2
+        15: iload_2
+        16: invokedynamic #21,  0             // InvokeDynamic #1:apply:(I)Ljava/util/function/Function;
+        21: astore_3
+        22: invokedynamic #25,  0             // InvokeDynamic #2:applyAsInt:()Ljava/util/function/IntBinaryOperator;
+        27: astore        4
+        29: invokedynamic #29,  0             // InvokeDynamic #3:get:()Ljava/util/function/Supplier;
+        34: astore        5
+        36: invokedynamic #33,  0             // InvokeDynamic #4:apply:()Ljava/util/function/Function;
+        41: astore        6
+        43: invokedynamic #36,  0             // InvokeDynamic #5:apply:()Ljava/util/function/BiFunction;
+        48: astore        7
+        50: new           #8                  // class com/peregrine/fx/Lambdas
+        53: dup
+        54: invokespecial #39                 // Method "<init>":()V
+        57: astore        8
+        59: aload         8
+        61: dup
+        62: invokestatic  #40                 // Method java/util/Objects.requireNonNull:(Ljava/lang/Object;)Ljava/lang/Object;
+        65: pop
+        66: invokedynamic #46,  0             // InvokeDynamic #6:get:(Lcom/peregrine/fx/Lambdas;)Ljava/util/function/Supplier;
+        71: astore        9
+        73: invokedynamic #49,  0             // InvokeDynamic #7:apply:()Ljava/util/function/Function;
+        78: invokestatic  #50                 // InterfaceMethod java/util/Comparator.comparing:(Ljava/util/function/Function;)Ljava/util/Comparator;
+        81: astore        10
+        83: iconst_3
+        84: anewarray     #56                 // class java/lang/String
+        87: dup
+        88: iconst_0
+        89: ldc           #58                 // String ccc
+        91: aastore
+        92: dup
+        93: iconst_1
+        94: ldc           #60                 // String a
+        96: aastore
+        97: dup
+        98: iconst_2
+        99: ldc           #62                 // String bb
+       101: aastore
+       102: invokestatic  #64                 // Method java/util/Arrays.asList:([Ljava/lang/Object;)Ljava/util/List;
+       105: astore        11
+       107: aload         11
+       109: aload         10
+       111: invokestatic  #70                 // InterfaceMethod java/util/Comparator.reverseOrder:()Ljava/util/Comparator;
+       114: invokeinterface #74,  2           // InterfaceMethod java/util/Comparator.thenComparing:(Ljava/util/Comparator;)Ljava/util/Comparator;
+       119: invokeinterface #78,  2           // InterfaceMethod java/util/List.sort:(Ljava/util/Comparator;)V
+       124: aload         11
+       126: invokeinterface #84,  1           // InterfaceMethod java/util/List.stream:()Ljava/util/stream/Stream;
+       131: invokedynamic #88,  0             // InvokeDynamic #8:test:()Ljava/util/function/Predicate;
+       136: invokeinterface #92,  2           // InterfaceMethod java/util/stream/Stream.filter:(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;
+       141: invokedynamic #98,  0             // InvokeDynamic #9:apply:()Ljava/util/function/Function;
+       146: invokeinterface #99,  2           // InterfaceMethod java/util/stream/Stream.map:(Ljava/util/function/Function;)Ljava/util/stream/Stream;
+       151: ldc           #103                // String -
+       153: invokestatic  #105                // Method java/util/stream/Collectors.joining:(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;
+       156: invokeinterface #111,  2          // InterfaceMethod java/util/stream/Stream.collect:(Ljava/util/stream/Collector;)Ljava/lang/Object;
+       161: checkcast     #56                 // class java/lang/String
+       164: astore        12
+       166: aload         12
+       168: aload_3
+       169: iconst_1
+       170: invokestatic  #115                // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+       173: invokeinterface #121,  2          // InterfaceMethod java/util/function/Function.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+       178: invokestatic  #125                // Method java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+       181: aload         4
+       183: iconst_2
+       184: iconst_3
+       185: invokeinterface #128,  3          // InterfaceMethod java/util/function/IntBinaryOperator.applyAsInt:(II)I
+       190: aload         5
+       192: invokeinterface #133,  1          // InterfaceMethod java/util/function/Supplier.get:()Ljava/lang/Object;
+       197: checkcast     #138                // class java/lang/StringBuilder
+       200: ldc           #140                // String x
+       202: invokevirtual #142                // Method java/lang/StringBuilder.append:(Ljava/lang/String;)Ljava/lang/StringBuilder;
+       205: invokestatic  #125                // Method java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+       208: aload         6
+       210: ldc           #146                // String 5
+       212: invokeinterface #121,  2          // InterfaceMethod java/util/function/Function.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+       217: invokestatic  #125                // Method java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+       220: aload         7
+       222: ldc           #60                 // String a
+       224: ldc           #60                 // String a
+       226: invokeinterface #148,  3          // InterfaceMethod java/util/function/BiFunction.apply:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+       231: invokestatic  #125                // Method java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+       234: aload         9
+       236: invokeinterface #133,  1          // InterfaceMethod java/util/function/Supplier.get:()Ljava/lang/Object;
+       241: invokestatic  #125                // Method java/lang/String.valueOf:(Ljava/lang/Object;)Ljava/lang/String;
+       244: invokedynamic #153,  0            // InvokeDynamic #10:makeConcatWithConstants:(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+       249: areturn
+
+  private int instanceValue();
+    descriptor: ()I
+    flags: (0x0002) ACC_PRIVATE
+    Code:
+      stack=1, locals=2, args_size=1
+         0: aload_0
+         1: invokedynamic #157,  0            // InvokeDynamic #11:get:(Lcom/peregrine/fx/Lambdas;)Ljava/util/function/Supplier;
+         6: astore_1
+         7: aload_1
+         8: invokeinterface #133,  1          // InterfaceMethod java/util/function/Supplier.get:()Ljava/lang/Object;
+        13: checkcast     #116                // class java/lang/Integer
+        16: invokevirtual #158                // Method java/lang/Integer.intValue:()I
+        19: ireturn
+
+  private java.lang.Integer lambda$instanceValue$4();
+    descriptor: ()Ljava/lang/Integer;
+    flags: (0x1002) ACC_PRIVATE, ACC_SYNTHETIC
+    Code:
+      stack=2, locals=1, args_size=1
+         0: aload_0
+         1: getfield      #7                  // Field base:I
+         4: iconst_2
+         5: imul
+         6: invokestatic  #115                // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+         9: areturn
+
+  private static boolean lambda$run$3(java.lang.String);
+    descriptor: (Ljava/lang/String;)Z
+    flags: (0x100a) ACC_PRIVATE, ACC_STATIC, ACC_SYNTHETIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokevirtual #162                // Method java/lang/String.isEmpty:()Z
+         4: ifne          11
+         7: iconst_1
+         8: goto          12
+        11: iconst_0
+        12: ireturn
+      StackMapTable: number_of_entries = 2
+        frame_type = 11 /* same */
+        frame_type = 64 /* same_locals_1_stack_item */
+          stack = [ int ]
+
+  private static int lambda$run$2(int, int);
+    descriptor: (II)I
+    flags: (0x100a) ACC_PRIVATE, ACC_STATIC, ACC_SYNTHETIC
+    Code:
+      stack=2, locals=2, args_size=2
+         0: iload_0
+         1: iload_1
+         2: imul
+         3: ireturn
+
+  private static java.lang.Integer lambda$run$1(int, java.lang.Integer);
+    descriptor: (ILjava/lang/Integer;)Ljava/lang/Integer;
+    flags: (0x100a) ACC_PRIVATE, ACC_STATIC, ACC_SYNTHETIC
+    Code:
+      stack=2, locals=2, args_size=2
+         0: aload_1
+         1: invokevirtual #158                // Method java/lang/Integer.intValue:()I
+         4: iload_0
+         5: iadd
+         6: invokestatic  #115                // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+         9: areturn
+
+  private static void lambda$run$0();
+    descriptor: ()V
+    flags: (0x100a) ACC_PRIVATE, ACC_STATIC, ACC_SYNTHETIC
+    Code:
+      stack=2, locals=0, args_size=0
+         0: getstatic     #166                // Field java/lang/System.out:Ljava/io/PrintStream;
+         3: ldc           #172                // String run
+         5: invokevirtual #173                // Method java/io/PrintStream.println:(Ljava/lang/String;)V
+         8: return
+}
+NestMembers:
+  com/peregrine/fx/Lambdas$TriFunction
+BootstrapMethods:
+  0: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #202 ()V
+      #203 REF_invokeStatic com/peregrine/fx/Lambdas.lambda$run$0:()V
+      #202 ()V
+  1: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #206 (Ljava/lang/Object;)Ljava/lang/Object;
+      #207 REF_invokeStatic com/peregrine/fx/Lambdas.lambda$run$1:(ILjava/lang/Integer;)Ljava/lang/Integer;
+      #210 (Ljava/lang/Integer;)Ljava/lang/Integer;
+  2: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #212 (II)I
+      #213 REF_invokeStatic com/peregrine/fx/Lambdas.lambda$run$2:(II)I
+      #212 (II)I
+  3: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #216 ()Ljava/lang/Object;
+      #217 REF_newInvokeSpecial java/lang/StringBuilder."<init>":()V
+      #219 ()Ljava/lang/StringBuilder;
+  4: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #206 (Ljava/lang/Object;)Ljava/lang/Object;
+      #221 REF_invokeStatic java/lang/Integer.parseInt:(Ljava/lang/String;)I
+      #226 (Ljava/lang/String;)Ljava/lang/Integer;
+  5: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #228 (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+      #229 REF_invokeVirtual java/lang/String.equals:(Ljava/lang/Object;)Z
+      #234 (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Boolean;
+  6: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #216 ()Ljava/lang/Object;
+      #236 REF_invokeVirtual com/peregrine/fx/Lambdas.instanceValue:()I
+      #239 ()Ljava/lang/Integer;
+  7: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #206 (Ljava/lang/Object;)Ljava/lang/Object;
+      #240 REF_invokeVirtual java/lang/String.length:()I
+      #226 (Ljava/lang/String;)Ljava/lang/Integer;
+  8: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #244 (Ljava/lang/Object;)Z
+      #245 REF_invokeStatic com/peregrine/fx/Lambdas.lambda$run$3:(Ljava/lang/String;)Z
+      #248 (Ljava/lang/String;)Z
+  9: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #206 (Ljava/lang/Object;)Ljava/lang/Object;
+      #249 REF_invokeVirtual java/lang/String.toUpperCase:()Ljava/lang/String;
+      #254 (Ljava/lang/String;)Ljava/lang/String;
+  10: #256 REF_invokeStatic java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #262 \u0001\u0001\u0001\u0001\u0001\u0001\u0001
+  11: #195 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #216 ()Ljava/lang/Object;
+      #264 REF_invokeVirtual com/peregrine/fx/Lambdas.lambda$instanceValue$4:()Ljava/lang/Integer;
+      #239 ()Ljava/lang/Integer;
+InnerClasses:
+  static #268= #192 of #8;                // TriFunction=class com/peregrine/fx/Lambdas$TriFunction of class com/peregrine/fx/Lambdas
+  public static final #273= #269 of #271; // Lookup=class java/lang/invoke/MethodHandles$Lookup of class java/lang/invoke/MethodHandles

@@ -1,0 +1,54 @@
+Classfile /com/peregrine/fx/Inner$Nested.class
+  SHA-256 checksum 05a6630c5d4379feea140950aaa79e87be244775a76ad0160e89da3c636a59a2
+  Compiled from "Inner.java"
+class com.peregrine.fx.Inner$Nested
+  minor version: 0
+  major version: 69
+  flags: (0x0020) ACC_SUPER
+  this_class: #7                          // com/peregrine/fx/Inner$Nested
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 0, methods: 1, attributes: 3
+Constant pool:
+   #1 = Methodref          #2.#3          // java/lang/Object."<init>":()V
+   #2 = Class              #4             // java/lang/Object
+   #3 = NameAndType        #5:#6          // "<init>":()V
+   #4 = Utf8               java/lang/Object
+   #5 = Utf8               <init>
+   #6 = Utf8               ()V
+   #7 = Class              #8             // com/peregrine/fx/Inner$Nested
+   #8 = Utf8               com/peregrine/fx/Inner$Nested
+   #9 = Utf8               Code
+  #10 = Utf8               LineNumberTable
+  #11 = Utf8               LocalVariableTable
+  #12 = Utf8               this
+  #13 = Utf8               Lcom/peregrine/fx/Inner$Nested;
+  #14 = Utf8               SourceFile
+  #15 = Utf8               Inner.java
+  #16 = Utf8               NestHost
+  #17 = Class              #18            // com/peregrine/fx/Inner
+  #18 = Utf8               com/peregrine/fx/Inner
+  #19 = Utf8               InnerClasses
+  #20 = Utf8               Nested
+  #21 = Class              #22            // com/peregrine/fx/Inner$Nested$Deeper
+  #22 = Utf8               com/peregrine/fx/Inner$Nested$Deeper
+  #23 = Utf8               Deeper
+{
+  com.peregrine.fx.Inner$Nested();
+    descriptor: ()V
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+      LineNumberTable:
+        line 13: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       5     0  this   Lcom/peregrine/fx/Inner$Nested;
+}
+SourceFile: "Inner.java"
+NestHost: class com/peregrine/fx/Inner
+InnerClasses:
+  static #20= #7 of #17;                  // Nested=class com/peregrine/fx/Inner$Nested of class com/peregrine/fx/Inner
+  static #23= #21 of #7;                  // Deeper=class com/peregrine/fx/Inner$Nested$Deeper of class com/peregrine/fx/Inner$Nested

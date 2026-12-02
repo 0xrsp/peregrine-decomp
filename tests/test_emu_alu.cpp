@@ -262,6 +262,32 @@ TEST(test_emu_alu_bitoffset, "emu-alu: bt family with far / negative bit offsets
     emu_free(&e);
 }
 
+TEST(test_emu_alu_segaddr, "emu-alu: gs-based and 32-bit-address operands (bt offset, cmpxchg16b)") {
+    // The harness refuses fs / gs / addr32 forms: check the address arithmetic here.
+    Emu e;
+    if (!setup(&e, "bts qword ptr gs:[rbx], rcx\nbt dword ptr [ebx], ecx\nlock cmpxchg16b xmmword ptr gs:[0x300]\nint3")) {
+        CHECK(false);
+        return;
+    }
+    e.cpu.gs_base = DATA;
+    e.cpu.gpr[EMU_RBX] = 0x100;
+    e.cpu.gpr[EMU_RCX] = 64 + 3;                        // qword at gs:0x108, bit 3
+    CHECK(emu_step(&e) == EMU_STOP_INSN_LIMIT && peek64(&e, DATA + 0x108) == 8);
+    e.cpu.gpr[EMU_RBX] = 0xFFFFFFFF00000000ull | (DATA + 0x100);    // addr32: the upper half is ignored
+    e.cpu.gpr[EMU_RCX] = 2 * 32 + 3;                    // dword at +0x108 again, bit 3: set above
+    e.cpu.rflags &= ~EMU_CF;
+    CHECK(emu_step(&e) == EMU_STOP_INSN_LIMIT && (e.cpu.rflags & EMU_CF));
+    poke64(&e, DATA + 0x300, 1);
+    poke64(&e, DATA + 0x308, 2);
+    e.cpu.gpr[EMU_RAX] = 1;
+    e.cpu.gpr[EMU_RDX] = 2;
+    e.cpu.gpr[EMU_RBX] = 0xB;
+    e.cpu.gpr[EMU_RCX] = 0xC;
+    CHECK(emu_step(&e) == EMU_STOP_INSN_LIMIT && (e.cpu.rflags & EMU_ZF));
+    CHECK(peek64(&e, DATA + 0x300) == 0xB && peek64(&e, DATA + 0x308) == 0xC);
+    emu_free(&e);
+}
+
 TEST(test_emu_alu_cmpxchg, "emu-alu: cmpxchg / cmpxchg8b / cmpxchg16b paths") {
     Emu e;
     if (!setup(&e, "lock cmpxchg qword ptr [rbx], rcx\nlock cmpxchg8b qword ptr [rbx]\ncmpxchg16b xmmword ptr [rbx]\n"

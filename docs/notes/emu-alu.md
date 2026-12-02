@@ -12,7 +12,7 @@ against the host CPU by the differential harness. For the integrator: fold "Deci
 | `src/emu/ops_alu.cpp` | adc sbb, shl shr sar rol ror rcl rcr, shld shrd, mul imul (1 / 2 / 3 operands) div idiv, xadd cmpxchg cmpxchg8b cmpxchg16b, cbw cwde cdqe cwd cdq cqo |
 | `src/emu/ops_alu_bits.cpp` | bt bts btr btc, bsf bsr tzcnt lzcnt popcnt, bswap, movbe, crc32, adcx adox, lahf sahf, pushf / pushfq, popf / popfq, clc stc cmc cld std |
 | `src/emu/ops_alu_bmi.cpp` | BMI1 / BMI2: andn bextr blsi blsmsk blsr bzhi pdep pext rorx sarx shlx shrx mulx |
-| `tests/test_emu_alu.cpp` | 400 differential forms (every instruction x sizes 8 / 16 / 32 / 64 incl. ah..bh, register / memory / immediate / cl, lock forms) + unit tests |
+| `tests/test_emu_alu.cpp` | 407 differential forms (every instruction x sizes 8 / 16 / 32 / 64 incl. ah..bh, register / memory / immediate / cl, lock forms), AMD-only undefined-result forms, unit tests (far / negative bit offsets, gs / addr32 operands, cmpxchg8b / 16b success paths and alignment, #DE, popf rules, CRC-32C check value, lock on a register) |
 | `tests/emu_diff.h/.cpp` | +3 lines: `ED_OWN_UNDEF` (the form's `undef` is the whole undefined-flag mask; Zydis' table not applied) |
 
 ## Instructions and flag rules
@@ -29,7 +29,8 @@ decoder and becomes #UD, unit-tested). Memory operands that are read and written
   CF / OF (CF = LSB / MSB of the result even when count mod width is 0). rcl / rcr rotate through CF over
   width + 1 bits, 8 / 16-bit counts mod 9 / 17; rcr's OF uses the value before the rotation.
 - **shld / shrd**: SF ZF PF CF, OF on sign change (count 1), AF undefined. 16-bit counts 17..31 are undefined:
-  computed through the 48-bit dest:src:dest concatenation (the Intel behaviour); untested against the host.
+  we produce what AMD cores do (measured on the dev host): a 48-bit window dest:src:src (shld) / src:src:dest (shrd)
+  and CF = 0. Checked by "emu-alu: undefined results as AMD cores produce them", which runs on AMD hosts only.
 - **mul / imul**: one-operand forms write ax / dx:ax / edx:eax / rdx:rax; CF = OF = significant upper half
   (signed for imul); SF ZF PF undefined (set from the low half), AF = 0. 64-bit products via `unsigned __int128`.
 - **div / idiv**: #DE (`EMU_EXC_DE`, a guest exception, rip at the instruction, nothing written) for a zero divisor
@@ -90,8 +91,10 @@ const bool bmi2 = emu_ops_has(emu_mnemonic_find("pdep")) && emu_ops_has(emu_mnem
   tzcnt (AMD clears / sets them), BMI1 AF / PF, rcr OF for counts > 1. Intel differs again; tests stay
   vendor-independent. Matching one vendor's undefined flags exactly is possible later per instruction if a sample
   depends on it (anti-emulation tricks).
-- **Undefined results**: bswap r16 = 0, bsf / bsr with zero source leave the destination, 16-bit shld / shrd with
-  count > 16 use the Intel concatenation — all but the last match the host.
+- **Undefined results follow the dev host (AMD Zen)**: bswap r16 = 0, bsf / bsr with zero source leave the
+  destination (no zero-extension), 16-bit shld / shrd with count > 16 as AMD (an earlier guess, Intel's
+  dest:src:dest, failed against the host). The registered forms only exercise the first two (commonly reported as
+  the same on Intel); the shld / shrd forms run on AMD hosts only.
 - **bt with register offset** accesses the operand-sized word that holds the bit (SDM "may access" form), not an
   aligned dword: fault addresses match the host for 16 / 32 / 64-bit forms.
 - **div 128 / 64** by a bit loop (64 steps) instead of `unsigned __int128` division (needs `__udivti3` from
@@ -104,8 +107,9 @@ const bool bmi2 = emu_ops_has(emu_mnemonic_find("pdep")) && emu_ops_has(emu_mnem
 
 ## Measured (2026-12-01, release, machine shared with ~15 agent builds)
 
-- Differential harness: 547 registered forms (140 core + 407 ALU) x 1 000 random states, 0 mismatches, seeds 7
-  and per-form defaults; the ALU deep test (407 forms x 1 000) runs in ~1.6 s.
+- Differential harness: 547 registered forms (140 core + 407 ALU) x 10 000 random states (seed 424242) in 21 s,
+  0 mismatches; also x 1 000 with seed 7 and the per-form defaults. The ALU deep test (407 forms x 1 000) takes
+  ~1.6 s; the whole test suite still passes (820 919 checks).
 - Strictness check: flipping the ROL count-1 OF formula makes all five `rol .., 1` forms fail (283-300 / 300), and a
   wrong cbw / cwde / cdqe result fails 300 / 300: the masks do not hide defined bits.
 
@@ -113,8 +117,9 @@ const bool bmi2 = emu_ops_has(emu_mnemonic_find("pdep")) && emu_ops_has(emu_mnem
 
 - TF single-step trap after popf / an instruction with TF set, and #AC alignment checks with AC = 1, belong in the
   run loop (not modelled).
-- Undefined flags differ from both vendors in places (above); 16-bit shld / shrd with count > 16 untested against
-  hardware.
+- Undefined flags differ from both vendors in places (above). Everything was verified on one AMD Zen host only;
+  an Intel run of the tests is still to do (the masks follow the SDM, so only the undefined *results* above could
+  differ there).
 - `movnti` (SSE2 group, integer store) is left to the SSE part to avoid a duplicate row; AMD TBM (blcfill ...) and
   other AMD-only instructions not implemented.
 - popf is unit-tested only (random stack data would set TF natively and trap inside the harness stub).

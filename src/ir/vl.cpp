@@ -25,6 +25,28 @@ const CallConvDesc* vl_cc(u8 ptr_size) {
     return ptr_size == 8 ? &cc8 : &cc4;
 }
 
+// A branch back to the first instruction (a loop at the function start, a tail call turned into a jump): SSA takes
+// the entry block's variables as the incoming values, so the entry must have no predecessors. A synthetic block that
+// branches to the old entry becomes the entry.
+static void split_entry(PirFunc* f) {
+    const u32 nb = f->blocks.count, old = f->entry;
+    bool pred = false;
+    for (u32 b = 0; b < nb && !pred; ++b)
+        for (u32 k = 0; k < f->blocks.data[b].nsucc; ++k) pred |= f->succs.data[f->blocks.data[b].succ + k] == old;
+    if (!pred || old >= nb) return;
+    PirBlock* nbk = vec_push(&f->blocks);
+    if (!nbk) return;
+    *nbk = {};
+    nbk->start = RVA_NONE;
+    VlBuild b = {};
+    b.f = f;
+    b.at = f->blocks.data[old].start;
+    vb_begin_block(&b, nb);
+    vb_branch(&b);
+    vb_succs(&b, nb, &old, 1);
+    f->entry = nb;
+}
+
 bool vl_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const Analysis* a = dc->an;
     if (func >= a->func_count) return false;
@@ -42,6 +64,7 @@ bool vl_lift(PirFunc* f, Decompiler* dc, u32 func) {
         return false;
     }
     if (!row->lift(f, dc, func)) return false;
+    split_entry(f);
     for (u32 b = 0; b < f->blocks.count; ++b) vec_push(&f->blk_wmask, PIR_BLK_CALL);
     return true;
 }
@@ -230,6 +253,63 @@ void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt) {
     r.dflt = dflt;
     for (u32 i = 0; i < n; ++i) vec_push(&f->ind_targets, targets[i]);
     vec_push(&f->indirect, r);
+}
+
+u32 desc_param_letters(const char* d, char* buf, u32 cap) {
+    if (!cap) return 0;
+    u32 n = 0;
+    if (*d == '(') ++d;
+    while (*d && *d != ')' && n + 1 < cap) {
+        const char c = *d;
+        while (*d == '[') ++d;
+        if (*d == 'L') { while (*d && *d != ';') ++d; if (*d) ++d; }
+        else if (*d) ++d;
+        buf[n++] = c == '[' ? 'L' : c;
+    }
+    buf[n] = 0;
+    return n;
+}
+
+u32 vl_prologue_begin(VlBuild* b, const Analysis* a, u32 func, u32 entry) {
+    const Func& fn = a->funcs[func];
+    bool target = false;
+    for (u32 i = 0; i < fn.block_count && !target; ++i) {
+        const Block& blk = a->blocks[fn.first_block + i];
+        for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count && !target; ++e)
+            target = a->edges[e].to == fn.first_block + entry;
+    }
+    if (!target) return NONE;
+    PirFunc* f = b->f;
+    PirBlock* pb = vec_push(&f->blocks);
+    if (!pb) return NONE;
+    pb->start = RVA_NONE;
+    pb->flags = PB_SYNTH;
+    const u32 pro = f->blocks.count - 1;
+    vb_begin_block(b, pro);
+    b->at = fn.start;
+    return pro;
+}
+
+void vl_prologue_end(VlBuild* b, u32 pro, u32 entry) {
+    if (pro == NONE) return;
+    vb_branch(b);
+    vb_succs(b, pro, &entry, 1);
+    b->f->entry = pro;
+}
+
+u32 vb_cmp3(VlBuild* b, u32 x, u32 y, bool fl, bool nan_greater) {
+    u32 gt, lt;
+    if (!fl) {
+        gt = vb_tmp(b, P_SGT, 1, 2, x, y);
+        lt = vb_tmp(b, P_SLT, 1, 2, x, y);
+    } else if (nan_greater) {
+        gt = vb_tmp(b, P_LNOT, 1, 1, vb_tmp(b, P_FLE, 1, 2, x, y));     // !(x <= y): greater or unordered
+        lt = vb_tmp(b, P_FLT, 1, 2, x, y);
+    } else {
+        gt = vb_tmp(b, P_FLT, 1, 2, y, x);
+        lt = vb_tmp(b, P_LNOT, 1, 1, vb_tmp(b, P_FLE, 1, 2, y, x));     // !(y <= x): less or unordered
+    }
+    return vb_tmp(b, P_SUB, 4, 2, vb_tmp(b, P_ZEXT, 4, 1, gt), vb_tmp(b, P_ZEXT, 4, 1, lt));
 }
 
 void vl_fix_switches(PirFunc* f) {

@@ -71,6 +71,7 @@ struct CliModule {
     u32 r2r_flags;
     CliR2rMethod* r2r_methods; u32 r2r_count;
     Rva r2r_rf; u32 r2r_rf_count;       // RuntimeFunctions section (x64 RUNTIME_FUNCTIONs)
+    Rva r2r_imports; u32 r2r_imports_size;  // ImportSections (READYTORUN_IMPORT_SECTION array)
     const char* r2r_compiler;   // CompilerIdentifier section
 
     // Manifest facts
@@ -81,6 +82,17 @@ struct CliModule {
 };
 
 const CliModule* cli_module_of(const Image* img);  // the image's CliModule, or null
+
+// One ReadyToRun import cell named from its fixup signature (cli_r2r.cpp): "System.String::Concat" (method entry,
+// call = true), "R2R_DelayLoad_MethodCall" (helper), "System.Console::$TypeHandle", "aPeregrineHelloFixture" (string).
+struct CliR2rCell {
+    Rva rva;
+    bool call;                  // the code calls through it (method / virtual entries, P/Invoke targets, helpers)
+    const char* name;
+};
+// Every cell of the ImportSections with a signature, in the arena; 0 when the module has none.
+struct Arena;
+u32 cli_r2r_cells(const CliModule* c, Arena* arena, CliR2rCell** out);
 
 // Portable PDB local variable name of `slot` in a method at IL offset `off` (any scope when off = 0xFFFFFFFF).
 const char* cli_local_name(const CliModule* c, u32 method_rid, u32 slot, u32 off);

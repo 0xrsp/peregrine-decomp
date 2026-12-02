@@ -123,10 +123,25 @@ bool skip_type(const u8** p, const u8* end, u32 depth) {
     }
 }
 
+// Type argument n of the instance being lifted / named (set_inst), null when unknown; *end = its blob's end.
+const u8* inst_arg(bool method, u32 n, const u8** end);
+void inst_suspend(bool on);
+
 // Stack kind of the type at p (not advanced).
 u8 type_kind(const CL* L, const u8* p, const u8* end) {
     for (u32 guard = 0; p < end && guard < 8; ++guard) {
         switch (*p) {
+            case 0x13: case 0x1E: {                    // !N / !!N: the instance's type argument (List<int>::get_Item: int)
+                const u8* q = p + 1;
+                u32 n;
+                const u8* aend = nullptr;
+                const u8* a = cli_uncompress(&q, end, &n) ? inst_arg(*p == 0x1E, n, &aend) : nullptr;
+                if (!a) return CKREF;
+                inst_suspend(true);                     // the argument is in the caller's context
+                const u8 k = type_kind(L, a, aend);
+                inst_suspend(false);
+                return k;
+            }
             case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: return CK4;
             case 0x0A: case 0x0B: return CK8;
             case 0x0C: return CKR4;
@@ -205,6 +220,70 @@ void type_tok_name(const CliMeta* m, u32 tok, char* buf, u32 cap, u32 depth);
 // decompilations may run on several threads.
 thread_local u32 t_gen_type, t_gen_method;
 
+// Instantiation of the member being named (a call of `List<int>::Add`, `Volatile.Read<object>`): !N / !!N print as the
+// N-th type argument of the parent TypeSpec / the MethodSpec instead of a placeholder.
+struct GenInst {
+    const u8* targs[16];
+    const u8* tend;
+    u32 tn;
+    const u8* margs[16];
+    const u8* mend;
+    u32 mn;
+};
+thread_local GenInst t_inst;
+thread_local GenInst t_inst_saved;
+thread_local bool t_placeholder;   // type_text printed a T0 / M0 it could not resolve
+
+const u8* inst_arg(bool method, u32 n, const u8** end) {
+    if (method ? n >= t_inst.mn : n >= t_inst.tn) return nullptr;
+    *end = method ? t_inst.mend : t_inst.tend;
+    return method ? t_inst.margs[n] : t_inst.targs[n];
+}
+
+void inst_suspend(bool on) {
+    if (on) { t_inst_saved = t_inst; t_inst = {}; }
+    else t_inst = t_inst_saved;
+}
+
+bool skip_type(const u8** p, const u8* end, u32 depth);
+
+// Type arguments of a GENERICINST type blob (0x15 kind type count args...) or a MethodSpec instantiation (0x0A count
+// args...): pointers to each argument.
+u32 inst_args(const u8* p, const u8* end, const u8** args, u32 cap) {
+    if (p >= end) return 0;
+    if (*p == 0x15) {
+        p += 2;                                         // GENERICINST, CLASS / VALUETYPE
+        u32 coded;
+        if (!cli_uncompress(&p, end, &coded)) return 0;
+    } else if (*p == 0x0A) {
+        ++p;
+    } else {
+        return 0;
+    }
+    u32 n;
+    if (!cli_uncompress(&p, end, &n) || n > cap) return 0;
+    for (u32 i = 0; i < n; ++i) {
+        args[i] = p;
+        if (!skip_type(&p, end, 0)) return 0;
+    }
+    return n;
+}
+
+// The instantiation context of member token `tok` (MemberRef with a TypeSpec parent, MethodSpec), as written.
+void set_inst(const CliMeta* m, u32 tok) {
+    t_inst = {};
+    const u8* p;
+    u32 n;
+    if (cli_tok_table(tok) == CLT_METHODSPEC && cli_tok_valid(m, tok)) {
+        if (cli_blob(m, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(tok), 1), &p, &n)) { t_inst.mend = p + n; t_inst.mn = inst_args(p, p + n, t_inst.margs, 16); }
+        tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(tok), 0));
+    }
+    if (cli_tok_table(tok) != CLT_MEMBERREF || !cli_tok_valid(m, tok)) return;
+    const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(tok), 0));
+    if (cli_tok_table(parent) != CLT_TYPESPEC || !cli_tok_valid(m, parent)) return;
+    if (cli_blob(m, cli_cell(m, CLT_TYPESPEC, cli_tok_rid(parent), 0), &p, &n)) { t_inst.tend = p + n; t_inst.tn = inst_args(p, p + n, t_inst.targs, 16); }
+}
+
 // Name of generic parameter `number` of a TypeDef / MethodDef token (GenericParam rows, sorted by owner), null.
 const char* generic_name(const CliMeta* m, u32 owner_tok, u32 number) {
     const u32 coded = cli_coded_value(CLC_TYPEORMETHODDEF, owner_tok);
@@ -246,11 +325,21 @@ bool type_text(const CliMeta* m, const u8** p, const u8* end, CliOut* o, u32 dep
         }
         case 0x13: case 0x1E: {
             if (!cli_uncompress(p, end, &x)) return false;
+            // an argument of the instance being named, in the caller's own generic context
+            const bool tv = e == 0x13;
+            if (tv ? x < t_inst.tn : x < t_inst.mn) {
+                const GenInst saved = t_inst;
+                const u8* q = tv ? saved.targs[x] : saved.margs[x];
+                t_inst = {};
+                const bool ok = type_text(m, &q, tv ? saved.tend : saved.mend, o, depth + 1);
+                t_inst = saved;
+                return ok;
+            }
             // the generic parameter's name in the current context (the method being decompiled / named), else T0 / M0
             const u32 owner = e == 0x13 ? (t_gen_type ? cli_tok(CLT_TYPEDEF, t_gen_type) : 0) : (t_gen_method ? cli_tok(CLT_METHODDEF, t_gen_method) : 0);
             const char* gn = owner ? generic_name(m, owner, x) : nullptr;
             if (gn) cli_put(o, gn);
-            else cli_putf(o, "%s%u", e == 0x13 ? "T" : "M", x);
+            else { cli_putf(o, "%s%u", e == 0x13 ? "T" : "M", x); t_placeholder = true; }
             return true;
         }
         case 0x14: {
@@ -387,7 +476,10 @@ u32 pop_as(CL* L, u8 k) {
     return vb_resize(&L->b, e.v, want, e.k == CK4);
 }
 
+// One location per stack depth and kind; references, pointers and value types share one (a join may see a value-type
+// local on one path and a `newobj` of it on the other).
 u32 slot_loc(CL* L, u32 depth, u8 k) {
+    if (k == CKVT || k == CKPTR) k = CKREF;
     const u32 key = depth * CK_COUNT + k;
     while (L->slots.count <= key) vec_push(&L->slots, NONE);
     if (L->slots.data[key] == NONE)
@@ -501,10 +593,22 @@ u32 tok_const(CL* L, u32 tok) {
     return vb_const_flag(&L->b, a != RVA_NONE ? L->img->base + a : 0, L->ptr, a != RVA_NONE ? VF_RVA : 0);
 }
 
+// A virtual method (MethodDef flag 0x40) as the target of `tok`; members of other assemblies: any instance method but a
+// constructor (their flags aren't known; a non-virtual `call` of one on `this` prints the same as base.).
+bool is_virtual_target(const CL* L, u32 tok) {
+    if (cli_tok_table(tok) == CLT_METHODSPEC) tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(L->m, CLT_METHODSPEC, cli_tok_rid(tok), 0));
+    if (!cli_tok_valid(L->m, tok)) return false;
+    if (cli_tok_table(tok) == CLT_METHODDEF) return (cli_cell(L->m, CLT_METHODDEF, cli_tok_rid(tok), 2) & 0x40) != 0;
+    if (cli_tok_table(tok) == CLT_MEMBERREF) return cli_string(L->m, cli_cell(L->m, CLT_MEMBERREF, cli_tok_rid(tok), 1))[0] != '.';
+    return false;
+}
+
 // call / callvirt / newobj / jmp of token `tok`.
 void lift_call(CL* L, u16 op, u32 tok) {
     CliMethodSig s;
     if (!method_sig(L->m, tok, &s)) { pir_warn(L->f, "bad method signature %08X", tok); L->ok = false; return; }
+    set_inst(L->m, tok);                                // kinds of !N / !!N from the instance's type arguments
+    struct ClearInst { ~ClearInst() { t_inst = {}; } } clear_inst;
     const bool hasthis = (s.conv & CLI_CC_HASTHIS) && !(s.conv & CLI_CC_EXPLICITTHIS);
     const u32 np = s.param_count < 60 ? s.param_count : 60;
     u32 args[64];
@@ -547,6 +651,11 @@ void lift_call(CL* L, u16 op, u32 tok) {
     const u32 call = vb_place(&L->b, pir_op(f, is_new ? P_NEW : P_MCALL, 0, L->b.mem, a, n));
     if (call == NONE) { L->ok = false; return; }
     f->ops.data[call].aux = is_new ? (u8)VNEW_OBJECT : op == 0x6F ? (u8)VCK_VIRTUAL : hasthis ? (u8)VCK_INSTANCE : (u8)VCK_STATIC;
+    // `call` (not callvirt) of a virtual method on `this`: base.Method(), not a virtual call
+    if (op == 0x28 && nthis && L->hasthis && !L->vars[0].esc && is_virtual_target(L, tok)) {
+        const PirOp* d = pir_def(f, args[0]);
+        if (d && d->kind == P_COPY && d->src[0] == f->locs.data[L->vars[0].loc].val) f->ops.data[call].aux = VCK_SPECIAL;
+    }
     if (is_new) {
         push(L, vb_tmp_aux(&L->b, P_CALLOUT, L->ptr, CO_INT, 0, 1, L->b.mem), CKREF);
         return;
@@ -562,7 +671,9 @@ void lift_field(CL* L, u16 op, u32 tok) {
     const u8* p;
     const u8* end;
     u8 k = CK4;
+    set_inst(L->m, tok);                                // a field of a generic instance: its type argument's kind
     if (field_sig(L->m, tok, &p, &end)) k = type_kind(L, p, end);
+    t_inst = {};
     const bool st = op == 0x7E || op == 0x7F || op == 0x80;
     const bool addr = op == 0x7C || op == 0x7F;
     PirFunc* f = L->f;
@@ -680,7 +791,15 @@ void binop(CL* L, u16 ik, u16 fk) {
         push(L, vb_tmp(&L->b, fk, sz, 2, x, y), k);
         return;
     }
-    push(L, vb_tmp(&L->b, ik, sz, 2, x, y), k);
+    const u32 r = vb_tmp(&L->b, ik, sz, 2, x, y);
+    // integer division by zero (or MIN / -1) throws: the op stays even when its result is unused
+    if (ik == P_SDIV || ik == P_UDIV || ik == P_SREM || ik == P_UREM) {
+        const PirVal& dv = L->f->vals.data[y];
+        const u64 c = dv.c & pir_mask(sz);
+        const bool safe = dv.kind == V_CONST && c && !((ik == P_SDIV || ik == P_SREM) && c == pir_mask(sz));
+        if (!safe && L->f->vals.data[r].def != NONE) L->f->ops.data[L->f->vals.data[r].def].flags |= OPF_SIDE;
+    }
+    push(L, r, k);
 }
 
 void shift(CL* L, u16 kind) {
@@ -701,6 +820,17 @@ u32 compare(CL* L, u16 icmp, bool unord_or_unsigned) {
     if (null_b && icmp == P_UGT) icmp = P_NE;
     if (null_b && icmp == P_ULE) icmp = P_EQ;
     if (fl) {
+        // the .un forms are true when unordered (NaN): the negation of the opposite ordered compare
+        if (unord_or_unsigned && icmp != P_EQ && icmp != P_NE) {
+            u32 c;
+            switch (icmp) {
+                case P_UGE: case P_SGE: c = vb_tmp(&L->b, P_FLT, 1, 2, x, y); break;       // !(a < b)
+                case P_UGT: case P_SGT: c = vb_tmp(&L->b, P_FLE, 1, 2, x, y); break;       // !(a <= b)
+                case P_ULE: case P_SLE: c = vb_tmp(&L->b, P_FLT, 1, 2, y, x); break;       // !(a > b)
+                default: c = vb_tmp(&L->b, P_FLE, 1, 2, y, x); break;                      // !(a >= b)
+            }
+            return vb_tmp(&L->b, P_LNOT, 1, 1, c);
+        }
         switch (icmp) {
             case P_EQ: return vb_tmp(&L->b, P_FEQ, 1, 2, x, y);
             case P_NE: return vb_tmp(&L->b, P_FNE, 1, 2, x, y);
@@ -718,14 +848,12 @@ void conv(CL* L, u8 size, bool sign, u8 k) {
     u32 v = a.v;
     if (kind_float(k)) {
         if (kind_float(a.k)) v = kind_size(L, a.k) == size ? v : vb_tmp(&L->b, P_F2F, size, 1, v);
-        else {
-            if (!sign) v = vb_resize(&L->b, v, 8, false);
-            v = vb_tmp(&L->b, P_I2F, size, 1, v);
-        }
+        else v = vb_tmp_aux(&L->b, P_I2F, size, sign ? 0 : PIR_CVT_UNSIGNED, 0, 1, v);    // conv.r.un: unsigned source
         push(L, v, k);
         return;
     }
-    if (kind_float(a.k)) v = vb_tmp(&L->b, P_F2I, size > 4 ? size : 4, 1, v);
+    // float -> int: small and signed targets through int32 / int64 (saturating), unsigned 32 / 64-bit ones directly
+    if (kind_float(a.k)) v = vb_tmp_aux(&L->b, P_F2I, size > 4 ? size : 4, size >= 4 && !sign ? PIR_CVT_UNSIGNED : 0, 0, 1, v);
     if (size < 4) {
         v = vb_resize(&L->b, v, size, false);
         v = vb_resize(&L->b, v, 4, sign);
@@ -733,6 +861,42 @@ void conv(CL* L, u8 size, bool sign, u8 k) {
         v = vb_resize(&L->b, v, size, a.k == CK4 ? sign : false);
     }
     push(L, v, k);
+}
+
+// add.ovf / sub.ovf / mul.ovf (.un): `__add_ovf(a, b)`, ... an OverflowException out of range (a side effect).
+void ovf_binop(CL* L, const char* name, bool un) {
+    const Ent b = pop_ent(L), a = pop_ent(L);
+    u8 k = CK4;
+    if (a.k == CK8 || b.k == CK8) k = CK8;
+    else if (a.k == CKPTR || b.k == CKPTR || a.k == CKREF || b.k == CKREF) k = CKPTR;
+    const u8 sz = kind_size(L, k);
+    const u32 args[2] = { vb_resize(&L->b, a.v, sz, a.k == CK4 && !un), vb_resize(&L->b, b.v, sz, b.k == CK4 && !un) };
+    push(L, vb_intrin(&L->b, name, sz, args, 2, true), k);
+}
+
+// conv.ovf.<to>[.un]: `__conv_ovf_i1(x)`, ... of the value at its own type (.un: an integer source is unsigned); an
+// OverflowException out of the target's range (a side effect). size 0: native int.
+void conv_ovf(CL* L, u16 op) {
+    struct C { u16 op; const char* name; u8 size; bool sign; };
+    static const C T[] = {
+        { 0xB3, "__conv_ovf_i1", 1, true }, { 0xB4, "__conv_ovf_u1", 1, false }, { 0xB5, "__conv_ovf_i2", 2, true },
+        { 0xB6, "__conv_ovf_u2", 2, false }, { 0xB7, "__conv_ovf_i4", 4, true }, { 0xB8, "__conv_ovf_u4", 4, false },
+        { 0xB9, "__conv_ovf_i8", 8, true }, { 0xBA, "__conv_ovf_u8", 8, false }, { 0xD4, "__conv_ovf_i", 0, true },
+        { 0xD5, "__conv_ovf_u", 0, false }, { 0x82, "__conv_ovf_i1_un", 1, true }, { 0x83, "__conv_ovf_i2_un", 2, true },
+        { 0x84, "__conv_ovf_i4_un", 4, true }, { 0x85, "__conv_ovf_i8_un", 8, true }, { 0x86, "__conv_ovf_u1_un", 1, false },
+        { 0x87, "__conv_ovf_u2_un", 2, false }, { 0x88, "__conv_ovf_u4_un", 4, false }, { 0x89, "__conv_ovf_u8_un", 8, false },
+        { 0x8A, "__conv_ovf_i_un", 0, true }, { 0x8B, "__conv_ovf_u_un", 0, false },
+    };
+    const C* c = nullptr;
+    for (const C& e : T)
+        if (e.op == op) c = &e;
+    if (!c) { L->ok = false; return; }
+    const Ent a = pop_ent(L);
+    const u8 sz = c->size ? c->size : L->ptr;
+    const u32 args[1] = { a.v };
+    u32 v = vb_intrin(&L->b, c->name, sz, args, 1, true);
+    if (sz < 4) v = vb_resize(&L->b, v, 4, c->sign);
+    push(L, v, !c->size ? CKPTR : sz == 8 ? CK8 : CK4);
 }
 
 // The exception object at the start of a catch / filter handler.
@@ -856,9 +1020,15 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
         case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57: case 0xDF:
             lift_ind(L, op);
             break;
-        case 0x58: case 0xD6: case 0xD7: binop(L, P_ADD, P_FADD); break;
-        case 0x59: case 0xDA: case 0xDB: binop(L, P_SUB, P_FSUB); break;
-        case 0x5A: case 0xD8: case 0xD9: binop(L, P_MUL, P_FMUL); break;
+        case 0x58: binop(L, P_ADD, P_FADD); break;
+        case 0x59: binop(L, P_SUB, P_FSUB); break;
+        case 0x5A: binop(L, P_MUL, P_FMUL); break;
+        case 0xD6: ovf_binop(L, "__add_ovf", false); break;
+        case 0xD7: ovf_binop(L, "__add_ovf_un", true); break;
+        case 0xD8: ovf_binop(L, "__mul_ovf", false); break;
+        case 0xD9: ovf_binop(L, "__mul_ovf_un", true); break;
+        case 0xDA: ovf_binop(L, "__sub_ovf", false); break;
+        case 0xDB: ovf_binop(L, "__sub_ovf_un", true); break;
         case 0x5B: binop(L, P_SDIV, P_FDIV); break;
         case 0x5C: binop(L, P_UDIV, P_FDIV); break;
         case 0x5D: binop(L, P_SREM, 0); break;
@@ -871,16 +1041,20 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
         case 0x64: shift(L, P_SHR); break;
         case 0x65: { const Ent a = pop_ent(L); push(L, vb_tmp(&L->b, kind_float(a.k) ? P_FNEG : P_NEG, kind_size(L, a.k), 1, a.v), a.k); break; }
         case 0x66: { const Ent a = pop_ent(L); push(L, vb_tmp(&L->b, P_NOT, kind_size(L, a.k), 1, a.v), a.k); break; }
-        case 0x67: case 0xB3: case 0x82: conv(L, 1, true, CK4); break;
-        case 0xD2: case 0xB4: case 0x86: conv(L, 1, false, CK4); break;
-        case 0x68: case 0xB5: case 0x83: conv(L, 2, true, CK4); break;
-        case 0xD1: case 0xB6: case 0x87: conv(L, 2, false, CK4); break;
-        case 0x69: case 0xB7: case 0x84: conv(L, 4, true, CK4); break;
-        case 0x6D: case 0xB8: case 0x88: conv(L, 4, false, CK4); break;
-        case 0x6A: case 0xB9: case 0x85: conv(L, 8, true, CK8); break;
-        case 0x6E: case 0xBA: case 0x89: conv(L, 8, false, CK8); break;
-        case 0xD3: case 0xD4: case 0x8A: conv(L, L->ptr, true, CKPTR); break;
-        case 0xE0: case 0xD5: case 0x8B: conv(L, L->ptr, false, CKPTR); break;
+        case 0x67: conv(L, 1, true, CK4); break;
+        case 0xD2: conv(L, 1, false, CK4); break;
+        case 0x68: conv(L, 2, true, CK4); break;
+        case 0xD1: conv(L, 2, false, CK4); break;
+        case 0x69: conv(L, 4, true, CK4); break;
+        case 0x6D: conv(L, 4, false, CK4); break;
+        case 0x6A: conv(L, 8, true, CK8); break;
+        case 0x6E: conv(L, 8, false, CK8); break;
+        case 0xD3: conv(L, L->ptr, true, CKPTR); break;
+        case 0xE0: conv(L, L->ptr, false, CKPTR); break;
+        case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7: case 0xB8: case 0xB9: case 0xBA: case 0xD4: case 0xD5:
+        case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87: case 0x88: case 0x89: case 0x8A: case 0x8B:
+            conv_ovf(L, op);
+            break;
         case 0x6B: conv(L, 4, true, CKR4); break;
         case 0x6C: conv(L, 8, true, CKR8); break;
         case 0x76: conv(L, 8, false, CKR8); break;
@@ -963,7 +1137,12 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
             push(L, vb_intrin(&L->b, "__reftype", L->ptr, a, 1, false), CKVT);
             break;
         }
-        case 0xC3: { const Ent e = pop_ent(L); push(L, e.v, e.k); break; }   // ckfinite
+        case 0xC3: {                                    // ckfinite: ArithmeticException for NaN / infinity
+            const Ent e = pop_ent(L);
+            const u32 a[1] = { e.v };
+            push(L, vb_intrin(&L->b, "__ckfinite", kind_size(L, e.k), a, 1, true), e.k);
+            break;
+        }
         case 0xD0: {                                    // ldtoken
             const u32 a[1] = { tok_const(L, in.tok) };
             push(L, vb_intrin(&L->b, "__ldtoken", L->ptr, a, 1, false), CKVT);
@@ -971,7 +1150,17 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
         }
         case 0x106: push(L, tok_const(L, in.tok), CKPTR); break;          // ldftn
         case 0x107: { pop(L); push(L, tok_const(L, in.tok), CKPTR); break; }   // ldvirtftn
-        case 0x11C: {                                   // sizeof
+        case 0x11C: {                                   // sizeof: a primitive's size is a constant
+            char tn[96];
+            type_tok_name(L->m, in.tok, tn, sizeof(tn), 0);
+            static const struct { const char* n; u8 s; } PRIM[] = {
+                { "bool", 1 }, { "wchar_t", 2 }, { "signed char", 1 }, { "unsigned char", 1 }, { "short", 2 }, { "unsigned short", 2 },
+                { "int", 4 }, { "unsigned int", 4 }, { "__int64", 8 }, { "unsigned __int64", 8 }, { "float", 4 }, { "double", 8 },
+            };
+            u8 ps = 0;
+            for (const auto& x : PRIM) if (!strcmp(tn, x.n)) ps = x.s;
+            if (!strcmp(tn, "intptr_t") || !strcmp(tn, "uintptr_t")) ps = L->ptr;
+            if (ps) { push(L, vb_const(&L->b, ps, 4), CK4); break; }
             const u32 a[1] = { tok_const(L, in.tok) };
             push(L, vb_intrin(&L->b, "sizeof", 4, a, 1, false), CK4);
             break;
@@ -1115,6 +1304,15 @@ void reach(CL* L, u32 s, bool from_stack) {
     vec_push(&L->work, s);
 }
 
+// Function entry: locals start zeroed (.locals init; escaped ones are left), an argument whose address is taken goes
+// into its frame slot.
+void entry_inits(CL* L, u32 nv) {
+    for (u32 i = L->nargs; i < nv; ++i)
+        if (!L->vars[i].esc) var_write(L, i, vb_const(&L->b, 0, kind_size(L, L->vars[i].k)));
+    for (u32 i = 0; i < L->nargs; ++i)
+        if (L->vars[i].esc) var_write(L, i, vb_read(&L->b, L->vars[i].loc));
+}
+
 bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const Analysis* a = dc->an;
     CL L = {};
@@ -1137,7 +1335,10 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     if (!setup_vars(&L, &dc->arena)) { pir_warn(f, "bad signature / locals"); return false; }
     find_escapes(&L);
     for (u32 i = 0; i < L.nargs + L.nlocals; ++i)
-        if (!L.vars[i].esc || i < L.nargs) L.vars[i].loc = pir_loc(f, LS_VAR, 0, kind_size(&L, L.vars[i].k), (i32)i);
+        if (!L.vars[i].esc || i < L.nargs) {
+            L.vars[i].loc = pir_loc(f, LS_VAR, 0, kind_size(&L, L.vars[i].k), (i32)i);
+            if (kind_float(L.vars[i].k)) f->vals.data[f->locs.data[L.vars[i].loc].val].vf |= VF_FLOAT;    // float variables
+        }
     const u32 nv = L.nargs + L.nlocals;
     // PirVmInfo
     PirVmInfo* vm = arena_push_array<PirVmInfo>(&dc->arena, 1);
@@ -1169,6 +1370,13 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     L.bin = arena_push_array<BlkIn>(&dc->arena, nb + 1);
     if (!L.bin) return false;
     memset(L.bin, 0, sizeof(BlkIn) * (nb + 1));
+    // a branch back to the first instruction (a loop there): the zeroed locals go in a block before it, run once
+    bool pre_entry = false;
+    for (u32 b = 0; b < nb && !pre_entry; ++b) {
+        const Block& blk = a->blocks[L.fn->first_block + b];
+        for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count; ++e)
+            if (a->edges[e].to == L.fn->first_block + f->entry) pre_entry = true;
+    }
     // EH: handler / filter blocks (entered with the exception object), extra successors of the try's first block
     const VmMethod& vmeth = L.mod->methods[L.vmm];
     struct EhEdge { u32 from, to; };
@@ -1182,7 +1390,22 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
             if (r == RVA_NONE) continue;
             const u32 hb = vl_block_at(a, func, r);
             if (hb == NONE) continue;
-            if (tb != NONE) vec_push(&eh_edges, EhEdge{ tb, hb });
+            // every block of the try may throw: the handler sees the variables as any of them leaves them (a finally
+            // also as the try's `leave`s leave them), not only as they were when the try was entered
+            // (a filtered handler is entered from its filter's endfilter, with the filter's side effects)
+            const bool after_filter = r == h.handler && h.filter != RVA_NONE;
+            if (tb != NONE)
+                for (u32 b = 0; b < nb; ++b) {
+                    const Block& blk = a->blocks[L.fn->first_block + b];
+                    const Rva s = blk.start;
+                    if (after_filter) {
+                        if (s < h.filter || s >= h.handler || !blk.insn_count) continue;
+                        const Rva last = a->insns[blk.first_insn + blk.insn_count - 1].rva;
+                        if (last + 1 < L.img->mem_size && L.img->mem[last] == 0xFE && L.img->mem[last + 1] == 0x11) vec_push(&eh_edges, EhEdge{ b, hb });
+                        continue;
+                    }
+                    if (b == tb || (s >= h.try_start && s < h.try_end)) vec_push(&eh_edges, EhEdge{ b, hb });
+                }
             if (!L.bin[hb].seen) {
                 const bool exc = h.kind == VEH_CATCH || h.kind == VEH_FILTER || r == h.filter;
                 L.bin[hb].seen = 1;
@@ -1230,12 +1453,7 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
             const Block& blk = a->blocks[L.fn->first_block + b];
             vb_begin_block(&L.b, b);
             L.b.at = blk.start;
-            if (b == f->entry)
-                for (u32 i = L.nargs; i < nv; ++i)          // locals start zeroed (.locals init); escaped ones are left
-                    if (!L.vars[i].esc) var_write(&L, i, vb_const(&L.b, 0, kind_size(&L, L.vars[i].k)));
-            if (b == f->entry)
-                for (u32 i = 0; i < L.nargs; ++i)          // an argument whose address is taken: into its frame slot
-                    if (L.vars[i].esc) var_write(&L, i, vb_read(&L.b, L.vars[i].loc));
+            if (b == f->entry && !pre_entry) entry_inits(&L, nv);
             // incoming stack: from the slots; a catch / filter block: the exception object
             L.stk.count = 0;
             const BlkIn bi = L.bin[b];
@@ -1279,6 +1497,19 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
         // blocks nothing reaches (dead code): lifted with an empty stack, dropped by SSA
         for (u32 b = 0; b < nb; ++b)
             if (!L.bin[b].lifted && !L.bin[b].seen) { L.bin[b].seen = 1; vec_push(&L.work, b); }
+    }
+    if (pre_entry && L.ok) {                            // the block before the loop at the entry: the inits, then the loop
+        PirBlock* pb = vec_push(&f->blocks);
+        if (!pb) return false;
+        memset(pb, 0, sizeof(*pb));
+        pb->start = RVA_NONE;
+        const u32 old = f->entry;
+        vb_begin_block(&L.b, nb);
+        L.b.at = f->blocks.data[old].start;
+        entry_inits(&L, nv);
+        vb_branch(&L.b);
+        vb_succs(&L.b, nb, &old, 1);
+        f->entry = nb;
     }
     vec_free(&eh_edges);
     vec_free(&L.stk);
@@ -1349,7 +1580,12 @@ static u32 vl_cil_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     if (cli_tok_table(tok) == CLT_METHODSPEC) tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(tok), 0));
     if (in.op != 0x8D && in.op != 0x74 && in.op != 0x75 && in.op != 0xA5 && in.op != 0xA3 && !cli_tok_valid(m, tok)) return 0;
     const u32 rid = cli_tok_rid(tok);
-    if (what == VIN_VTYPE) return value_type_name(m, c, in, tok, buf, cap);
+    if (what == VIN_VTYPE) {
+        set_inst(m, in.tok);                            // T0 / M0 of a generic instance: its type arguments
+        const u32 n = value_type_name(m, c, in, tok, buf, cap);
+        t_inst = {};
+        return n;
+    }
     if (what == VIN_TYPE) {
         if (in.op == 0x73) {                            // newobj: the constructor's type
             what = VIN_OWNER;
@@ -1367,7 +1603,23 @@ static u32 vl_cil_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
             default: break;
         }
         if (s[0] == '.') ++s;                           // .ctor / .cctor
-        return (u32)snprintf(buf, cap, "%s", s) < cap ? (u32)strlen(buf) : 0;
+        if ((u32)snprintf(buf, cap, "%s", s) >= cap) return 0;
+        // a generic method's instantiation: Name<int, string> (the type arguments C# would infer or name)
+        const u8* p;
+        u32 n;
+        if (cli_tok_table(in.tok) == CLT_METHODSPEC && cli_blob(m, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(in.tok), 1), &p, &n) && n && *p == 0x0A) {
+            const u8* end = p + n;
+            ++p;
+            u32 cnt;
+            CliOut o = cli_out(buf + strlen(buf), cap - (u32)strlen(buf));
+            if (cli_uncompress(&p, end, &cnt) && cnt && cnt <= 16) {
+                cli_put(&o, "<");
+                for (u32 i = 0; i < cnt && type_text(m, &p, end, &o, 0); ++i)
+                    cli_put(&o, i + 1 < cnt ? ", " : ">");
+            }
+            if (o.full) return 0;
+        }
+        return (u32)strlen(buf);
     }
     // VIN_OWNER: declaring type
     u32 owner = 0;
@@ -1407,6 +1659,8 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
     if (!tok) return false;
     CliMethodSig s;
     if (!method_sig(m, tok, &s)) return false;
+    set_inst(m, tok);                                   // a member of a generic instance: its type arguments
+    struct ClearInst { ~ClearInst() { t_inst = {}; } } clear_inst;
     memset(out, 0, sizeof(*out));
     out->stack_pop = 0xFFFF;
     const bool hasthis = (s.conv & CLI_CC_HASTHIS) && !(s.conv & CLI_CC_EXPLICITTHIS);
@@ -1419,8 +1673,10 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
     {
         CliOut o = cli_out(out->ret_type, sizeof(out->ret_type));
         const u8* q = p;
+        t_placeholder = false;
         type_text(m, &q, s.end, &o, 0);
-        if (o.full) out->ret_type[0] = 0;
+        // a reference's generic parameter with no instance here (a MethodSpec's M0): no type rather than a placeholder
+        if (o.full || (t_placeholder && cli_tok_table(tok) != CLT_METHODDEF)) out->ret_type[0] = 0;
     }
     if (p < s.end && *p == 0x01) { out->ret = RET_VOID; out->ret_type[0] = 0; }
     else {
@@ -1444,8 +1700,9 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
         out->arg_size[i] = kind_size(&dummy, kk);
         CliOut o = cli_out(out->arg_type[i], sizeof(out->arg_type[i]));
         const u8* q = p;
+        t_placeholder = false;
         type_text(m, &q, s.end, &o, 0);
-        if (o.full) out->arg_type[i][0] = 0;
+        if (o.full || (t_placeholder && cli_tok_table(tok) != CLT_METHODDEF)) out->arg_type[i][0] = 0;
         out->arg_names[i] = rid ? cli_param_name(m, rid, k + 1) : nullptr;
         if (!skip_type(&p, s.end, 0)) break;
     }

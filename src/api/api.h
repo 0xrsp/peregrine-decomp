@@ -150,9 +150,11 @@ void ctx_init(CmdCtx* ctx, u8 source);
 // null = the first). With use_db the database next to the binary (<file>.pgdb) is loaded when it exists.
 bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, char* err, u32 err_cap);
 void ctx_close(CmdCtx* ctx);
-void api_decomp_reset();                                // drops the decompiler's type cache (its analysis goes away)
 void ctx_free(CmdCtx* ctx);
 bool ctx_reanalyze(CmdCtx* ctx);                        // owned contexts: analysis_run with the user edits
+// Drops the process-wide caches built for an analysis that is about to be freed (the decompile commands'
+// interprocedural type cache): the next analysis may live at the same address (cmds_decomp.cpp).
+void decomp_cmd_forget(const Analysis* a);
 // Attaches a project to the open program (CLI --project, MCP open_binary { project }): the program joins it (in
 // memory) if it isn't listed. Replaces an implicit workspace.
 bool ctx_attach_project(CmdCtx* ctx, const char* project_path, char* err, u32 err_cap);

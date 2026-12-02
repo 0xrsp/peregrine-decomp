@@ -212,9 +212,51 @@ static u16 swap_cmp(u16 k) {
     }
 }
 
+// v = zext(gt) - zext(lt), the three-way compare of x and y that vb_cmp3 (ir/vl.cpp) builds: gt is x > y (SGT, or
+// float `y < x` / `!(x <= y)`), lt is x < y (SLT, or float `x < y` / `!(y <= x)`); at most one holds. *fl: float.
+static bool cmp3_parts(PirFunc* f, u32 v, u32* gt, u32* lt, u32* x, u32* y, bool* fl) {
+    const PirOp* d = pir_def(f, v);
+    if (!d || d->kind != P_SUB || d->nsrc != 2) return false;
+    const PirOp* za = pir_def(f, d->src[0]);
+    const PirOp* zb = pir_def(f, d->src[1]);
+    if (!za || !zb || za->kind != P_ZEXT || zb->kind != P_ZEXT) return false;
+    // (x, y) a relation stands for: kind 0 int, 1 float; `greater`: the gt side
+    auto rel = [&](u32 c, bool greater, u32* rx, u32* ry, u8* kind) {
+        const PirOp* o = pir_def(f, c);
+        if (!o || vsz(f, c) != 1) return false;
+        if (o->kind == P_LNOT) {
+            const PirOp* le = pir_def(f, o->src[0]);
+            if (!le || le->kind != P_FLE) return false;
+            *kind = 1;
+            *rx = greater ? le->src[0] : le->src[1];
+            *ry = greater ? le->src[1] : le->src[0];
+            return true;
+        }
+        if (o->kind == (greater ? P_SGT : P_SLT)) { *kind = 0; *rx = o->src[0]; *ry = o->src[1]; return true; }
+        if (o->kind == P_FLT) {
+            *kind = 1;
+            *rx = greater ? o->src[1] : o->src[0];
+            *ry = greater ? o->src[0] : o->src[1];
+            return true;
+        }
+        return false;
+    };
+    u32 x1, y1, x2, y2;
+    u8 k1, k2;
+    if (!rel(za->src[0], true, &x1, &y1, &k1) || !rel(zb->src[0], false, &x2, &y2, &k2)) return false;
+    if (x1 != x2 || y1 != y2 || k1 != k2) return false;
+    *gt = za->src[0];
+    *lt = zb->src[0];
+    *x = x1;
+    *y = y1;
+    *fl = k1 == 1;
+    return true;
+}
+
 static u16 negate_cmp(u16 k) {
     switch (k) {
         case P_EQ: return P_NE; case P_NE: return P_EQ;
+        case P_FEQ: return P_FNE; case P_FNE: return P_FEQ;        // (C == / != on floats: exact inverses, NaN included)
         case P_ULT: return P_UGE; case P_UGE: return P_ULT; case P_ULE: return P_UGT; case P_UGT: return P_ULE;
         case P_SLT: return P_SGE; case P_SGE: return P_SLT; case P_SLE: return P_SGT; case P_SGT: return P_SLE;
         default: return 0;
@@ -596,7 +638,21 @@ static bool simplify_load(PirFunc* f, u32 oi) {
         if (!d) return false;
         if (d->kind == P_STORE) {
             const u32 sa = d->src[0], sv = d->src[1];
-            if (same_addr(f, sa, addr) && vsz(f, sv) == size && !d->aux) return to_copy(f, oi, sv);
+            if (same_addr(f, sa, addr) && vsz(f, sv) == size && !d->aux) {
+                // CIL: a float stored and read back as an integer (or the reverse) is a reinterpretation (wasm: its own ops)
+                auto isf = [&](u32 v) {                     // flagged by the front end, or a version of a float variable
+                    const PirVal& x = f->vals.data[v];
+                    return (x.vf & VF_FLOAT) || (x.loc != NONE && (f->vals.data[f->locs.data[x.loc].val].vf & VF_FLOAT));
+                };
+                const bool fs = isf(sv), fl = op->dst != NONE && isf(op->dst);
+                if (f->vm && f->an->funcs[f->func].isa == ISA_CIL && fs != fl && (size == 4 || size == 8)) {
+                    static const char* const RI[2][2] = { { "__int_as_float", "__float_as_int" }, { "__longlong_as_double", "__double_as_longlong" } };
+                    const u16 nm = (u16)pir_name(f, RI[size == 8][fs]);
+                    set2(f, oi, P_INTRIN, sv, NONE, nm);
+                    return true;
+                }
+                return to_copy(f, oi, sv);
+            }
             if (!disjoint(f, sa, vsz(f, sv), addr, size)) return false;
             m = d->src[2];
             continue;
@@ -917,6 +973,19 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
             if (!is_c(f, b)) return changed;
             const u64 y = cv(f, b);
             const PirOp* da = pir_def(f, a);
+            u32 gt, lt, cx, cy;
+            bool cfl;
+            if (!y && (k == P_EQ || k == P_NE || k >= P_SLT) && cmp3_parts(f, a, &gt, &lt, &cx, &cy, &cfl)) {
+                // three-way compare against 0: the one relation it stands for (NaN follows the cmpl / cmpg choice)
+                switch (k) {
+                    case P_EQ: return set2(f, oi, cfl ? P_FEQ : P_EQ, cx, cy);
+                    case P_NE: return set2(f, oi, cfl ? P_FNE : P_NE, cx, cy);
+                    case P_SGT: return to_copy(f, oi, gt);
+                    case P_SLT: return to_copy(f, oi, lt);
+                    case P_SLE: return set2(f, oi, P_LNOT, gt, NONE);
+                    default: return set2(f, oi, P_LNOT, lt, NONE);
+                }
+            }
             if ((k == P_EQ || k == P_NE) && !y && da && da->kind == P_SUB) return set2(f, oi, k, da->src[0], da->src[1]);
             if ((k == P_EQ || k == P_NE) && !y && da && da->kind == P_ADD && is_c(f, da->src[1]))
                 return set2(f, oi, k, da->src[0], pir_const(f, (u64)0 - cv(f, da->src[1]), (u8)s));

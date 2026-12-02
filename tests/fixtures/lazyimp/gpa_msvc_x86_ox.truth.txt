@@ -1,0 +1,16 @@
+00001050	s_load	module	ws2_32.dll	-	s	000033AC
+00001050	s_load	module	user32.dll	-	-	-
+00001050	s_load	module	kernel32.dll	-	s	000033A8
+00001050	s_load	proc	ws2_32.dll	htons	s	000033A4
+000010C0	s_direct	module	kernel32.dll	-	-	-
+000010C0	s_direct	proc	kernel32.dll	GetCurrentProcessId	c	-
+000010F0	s_global_handle	proc	kernel32.dll	GetTickCount	s	000033A0
+00001130	s_wrapper	proc	kernel32.dll	GetCurrentThreadId	cw	-
+00001130	s_wrapper	proc	kernel32.dll	GetVersion	cw	-
+00001170	s_ordinal	proc	ws2_32.dll	#9	c	-
+000011A0	s_handle_ex	module	user32.dll	-	-	-
+000011A0	s_handle_ex	proc	user32.dll	GetSystemMetrics	c	-
+00001200	s_wide_crypt	module	advapi32.dll	-	-	-
+00001200	s_wide_crypt	proc	advapi32.dll	CryptAcquireContextA	c	-
+00001200	s_wide_crypt	proc	advapi32.dll	CryptReleaseContext	c	-
+checksum ok

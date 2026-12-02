@@ -51,8 +51,22 @@ struct JL {
     Vec<u8> kpool;
     Vec<u32> work;
     u32 nblocks;
-    u32 alloc_slot_val;         // the value of the last `new` (for <init>), NONE
+    u32 allocs[16];             // values of `new` not constructed yet (nested: new A(new B())), for <init>
+    u32 nallocs;
 };
+
+// Can the instruction throw (opcode; `wide` resolved)? Integer division, array / field / monitor access, calls,
+// allocation, athrow, checkcast.
+bool jvm_may_throw(u8 op) {
+    switch (op) {
+        case 0x6C: case 0x6D: case 0x70: case 0x71:                 // idiv ldiv irem lrem
+        case 0xBE: case 0xBF: case 0xC0: case 0xC2: case 0xC3:      // arraylength athrow checkcast monitorenter/exit
+        case 0xC5:                                                  // multianewarray
+            return true;
+        default:
+            return (op >= 0x2E && op <= 0x35) || (op >= 0x4F && op <= 0x56) || (op >= 0xB2 && op <= 0xBD);
+    }
+}
 
 bool kwide(u8 k) { return k == JK_LONG || k == JK_DOUBLE; }
 bool kfloat(u8 k) { return k == JK_FLOAT || k == JK_DOUBLE; }
@@ -299,8 +313,71 @@ void lift_invoke(JL* L, const JIns& in) {
                 jvm_cp_text(&L->ci->cf, L->d, handle, t, sizeof(t));
                 if (strstr(t, "StringConcatFactory")) nm = "__concat";
                 else if (strstr(t, "LambdaMetafactory")) nm = "__lambda";
-                else if (strstr(t, "SwitchBootstraps")) nm = "__type_switch";
-                else if (strstr(t, "ObjectMethods")) nm = "__record_method";
+                else if (strstr(t, "SwitchBootstraps")) nm = strstr(t, "enumSwitch") ? "__enum_switch" : "__type_switch";
+                else if (strstr(t, "ObjectMethods")) {
+                    // a record's equals / hashCode / toString: __record_<method>("a;b", this[, other]) with the
+                    // component names (bootstrap argument 1) first
+                    static const char* const RM[][2] = { { "equals", "__record_equals" }, { "hashCode", "__record_hashCode" },
+                                                         { "toString", "__record_toString" } };
+                    nm = "__record_method";
+                    for (const auto& rm : RM) if (!strcmp(name, rm[0])) nm = rm[1];
+                    u32 cl = 0;
+                    const u16 ns = nargs >= 2 && (u64)args_off + 4 <= L->ci->cf.size ? jvm_be16(L->d + args_off + 2) : 0;
+                    const u8* names = ns && jvm_cp_tag(&L->ci->cf, ns) == JCP_STRING ? jvm_cp_utf8(&L->ci->cf, L->d, jvm_cp_name_index(&L->ci->cf, L->d, ns), &cl) : nullptr;
+                    if (names && np < 63) {
+                        args[0] = vb_const_flag(&L->b, L->img->base + (Rva)(names - L->img->mem), 4, VF_RVA);
+                        const u32 r = vb_intrin(&L->b, nm, rk == 0xFF ? 4 : ksize(rk), args, (np < 14 ? np : 14) + 1, true);
+                        if (rk != 0xFF) push(L, r, rk);
+                        return;
+                    }
+                }
+                // a concat recipe (bootstrap argument 0): its constant pieces (literals, jvm_load.cpp) and the
+                // arguments in order
+                u32 len = 0;
+                const u8* rec = nullptr;
+                if (!strcmp(nm, "__concat") && strstr(t, "WithConstants") && nargs >= 1 && (u64)args_off + 2 <= L->ci->cf.size) {
+                    const u16 rs = jvm_be16(L->d + args_off);
+                    if (jvm_cp_tag(&L->ci->cf, rs) == JCP_STRING) rec = jvm_cp_utf8(&L->ci->cf, L->d, jvm_cp_name_index(&L->ci->cf, L->d, rs), &len);
+                }
+                if (rec) {
+                    // char / boolean arguments narrowed to their width: the emitter prints them as such
+                    char letters[64];
+                    const u32 nl = desc_param_letters(desc, letters, sizeof(letters));
+                    for (u32 i = 0; i < np && i < nl; ++i)
+                        if (letters[i] == 'C' || letters[i] == 'Z') args[1 + i] = vb_resize(&L->b, args[1 + i], letters[i] == 'C' ? 2 : 1, false);
+                    Vec<u32> pieces = {};
+                    u32 next_arg = 0, next_const = 1;
+                    for (u32 k = 0; k < len;) {
+                        if (rec[k] == 1) { if (next_arg < np) vec_push(&pieces, args[1 + next_arg++]); ++k; continue; }
+                        if (rec[k] == 2) {                  // a bootstrap constant
+                            const u32 at = args_off + 2 * next_const++;
+                            if (next_const <= nargs && (u64)at + 2 <= L->ci->cf.size) {
+                                const u16 ci = jvm_be16(L->d + at);
+                                u32 cl = 0;
+                                const u8* cs = jvm_cp_tag(&L->ci->cf, ci) == JCP_STRING ? jvm_cp_utf8(&L->ci->cf, L->d, jvm_cp_name_index(&L->ci->cf, L->d, ci), &cl) : nullptr;
+                                vec_push(&pieces, cs ? vb_const_flag(&L->b, L->img->base + (Rva)(cs - L->img->mem), 4, VF_RVA) : cp_const(L, ci));
+                            }
+                            ++k;
+                            continue;
+                        }
+                        u32 e = k;
+                        while (e < len && rec[e] != 1 && rec[e] != 2) ++e;
+                        vec_push(&pieces, vb_const_flag(&L->b, L->img->base + (Rva)(rec + k - L->img->mem), 4, VF_RVA));
+                        k = e;
+                    }
+                    while (next_arg < np) vec_push(&pieces, args[1 + next_arg++]);
+                    // at most 15 operands per intrinsic: longer recipes nest from the left
+                    while (pieces.count > 15) {
+                        const u32 inner = vb_intrin(&L->b, "__concat", 4, pieces.data, 15, false);
+                        pieces.data[14] = inner;
+                        memmove(pieces.data, pieces.data + 14, (pieces.count - 14) * sizeof(u32));
+                        pieces.count -= 14;
+                    }
+                    const u32 r = vb_intrin(&L->b, "__concat", 4, pieces.data, pieces.count, true);
+                    vec_free(&pieces);
+                    if (rk != 0xFF) push(L, r, rk);
+                    return;
+                }
                 // a lambda: its implementation method (bootstrap argument 1, a MethodHandle) as the first argument
                 u16 kind, ref;
                 if (!strcmp(nm, "__lambda") && nargs >= 2 && (u64)args_off + 4 <= L->ci->cf.size &&
@@ -322,7 +399,9 @@ void lift_invoke(JL* L, const JIns& in) {
     for (u32 i = np; i-- > 0;) tmp[i] = vb_resize(&L->b, pop(L), ksize(pk[i]), false);
     const u32 recv = stat ? NONE : pop(L);
     // new T; dup; <args>; invokespecial <init> -> new T(args): the receiver is the `new` value
-    if (op == 0xB7 && !strcmp(name, "<init>") && recv != NONE && recv == L->alloc_slot_val) {
+    u32 ai = NONE;
+    for (u32 i = 0; i < L->nallocs && recv != NONE; ++i) if (L->allocs[i] == recv) ai = i;
+    if (op == 0xB7 && !strcmp(name, "<init>") && ai != NONE) {
         args[na++] = cp_const(L, in.idx);
         args[na++] = L->b.mem;
         for (u32 i = 0; i < np; ++i) args[na++] = tmp[i];
@@ -332,7 +411,7 @@ void lift_invoke(JL* L, const JIns& in) {
         const u32 obj = vb_tmp_aux(&L->b, P_CALLOUT, 4, CO_INT, 0, 1, L->b.mem);
         for (u32 i = 0; i < L->stk.count; ++i)              // the dup'ed reference on the stack is the new object
             if (L->stk.data[i].v == recv) L->stk.data[i].v = obj;
-        L->alloc_slot_val = NONE;
+        L->allocs[ai] = L->allocs[--L->nallocs];
         return;
     }
     args[na++] = cp_const(L, in.idx);
@@ -341,9 +420,20 @@ void lift_invoke(JL* L, const JIns& in) {
     for (u32 i = 0; i < np; ++i) args[na++] = tmp[i];
     const u32 call = vb_place(&L->b, pir_op(f, P_MCALL, 0, L->b.mem, args, na));
     if (call == NONE) { L->ok = false; return; }
-    const bool super_call = op == 0xB7 && strcmp(name, "<init>") && recv != NONE;
+    // invokespecial of a method of another class (a superclass's, or an interface's default through I.super.m()):
+    // `super.m()`; of this class's own (private) method: `this.m()`
+    bool super_call = false;
+    if (op == 0xB7 && strcmp(name, "<init>") && recv != NONE) {
+        u16 cls, nm, ds;
+        char own[256], self[256];
+        if (jvm_cp_member(&L->ci->cf, L->d, in.idx, &cls, &nm, &ds)) {
+            jvm_cp_str(&L->ci->cf, L->d, cls, own, sizeof(own));
+            jvm_cp_str(&L->ci->cf, L->d, jvm_cp_name_index(&L->ci->cf, L->d, L->ci->cf.this_class), self, sizeof(self));
+            super_call = own[0] && self[0] && strcmp(own, self) != 0;
+        }
+    }
     f->ops.data[call].aux = stat ? (u8)VCK_STATIC : op == 0xB6 ? (u8)VCK_VIRTUAL : op == 0xB9 ? (u8)VCK_INTERFACE
-                                  : super_call ? (u8)VCK_INSTANCE : (u8)VCK_INSTANCE;
+                                  : super_call ? (u8)VCK_SPECIAL : (u8)VCK_INSTANCE;
     if (rk != 0xFF) push(L, vb_tmp_aux(&L->b, P_CALLOUT, ksize(rk), kfloat(rk) ? CO_FLOAT : CO_INT, 0, 1, L->b.mem), rk);
 }
 
@@ -571,10 +661,7 @@ void lift_insn(JL* L, u32 pc, bool term, u32 blk, u32* extra, u32* nextra) {
         case 0x93: push(L, vb_tmp(&L->b, P_SEXT, 4, 1, vb_tmp(&L->b, P_TRUNC, 2, 1, pop(L))), JK_INT); break;
         case 0x94: case 0x95: case 0x96: case 0x97: case 0x98: {       // lcmp / fcmpl / fcmpg / dcmpl / dcmpg
             const u32 y = pop(L), x = pop(L);
-            const bool fl = op != 0x94;
-            const u32 gt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, y, x) : vb_tmp(&L->b, P_SGT, 1, 2, x, y);
-            const u32 lt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, x, y) : vb_tmp(&L->b, P_SLT, 1, 2, x, y);
-            push(L, vb_tmp(&L->b, P_SUB, 4, 2, vb_tmp(&L->b, P_ZEXT, 4, 1, gt), vb_tmp(&L->b, P_ZEXT, 4, 1, lt)), JK_INT);
+            push(L, vb_cmp3(&L->b, x, y, op != 0x94, op == 0x96 || op == 0x98), JK_INT);
             break;
         }
         case 0x99: cmp0(P_EQ); break;
@@ -644,9 +731,10 @@ void lift_insn(JL* L, u32 pc, bool term, u32 blk, u32* extra, u32* nextra) {
         case 0xB2: case 0xB3: case 0xB4: case 0xB5: lift_field(L, in); break;
         case 0xB6: case 0xB7: case 0xB8: case 0xB9: case 0xBA: lift_invoke(L, in); break;
         case 0xBB: {                                        // new: constructed by the <init> call
-            const u32 a[1] = { cp_const(L, in.idx) };
-            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 1, false);
-            L->alloc_slot_val = v;
+            // (the site's address as a second operand: two allocations never fold into one; not printed)
+            const u32 a[2] = { cp_const(L, in.idx), vb_const(&L->b, rva, 4) };
+            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 2, false);
+            if (L->nallocs < 16) L->allocs[L->nallocs++] = v;
             push(L, v, JK_REF);
             break;
         }
@@ -716,7 +804,7 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
     L.fn = &a->funcs[func];
     L.func = func;
     L.ok = true;
-    L.alloc_slot_val = NONE;
+    L.nallocs = 0;
     if (!jvm_state(L.mod)) { pir_warn(f, "no JVM module"); return false; }
     L.vmm = vm_method_starting(L.mod, L.fn->start);
     if (L.vmm == VM_NONE) { pir_warn(f, "no method"); return false; }
@@ -759,6 +847,7 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
     memset(vm, 0, sizeof(*vm));
     memset(names, 0, sizeof(const char*) * (nvars + 1));
     memset(types, 0, sizeof(const char*) * (nvars + 1));
+    Vec<PirVmScope> scopes = {};
     if (const JvmAttr* lvt = jvm_attr_find(&L.ci->cf, L.jm->code_attr_first, L.jm->code_attr_count, JATTR_LOCAL_VARIABLE_TABLE)) {
         if (lvt->len >= 2 && lvt->off + lvt->len <= L.ci->cf.size) {
             const u32 n = jvm_be16(L.d + lvt->off);
@@ -773,8 +862,11 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
                 type_text(db, tb, sizeof(tb), false);
                 const char* nm = arena_strdup(ar, nb, (u32)strlen(nb));
                 const char* ty = arena_strdup(ar, tb, (u32)strlen(tb));
-                const u32 base = L.nparams + slot * 2;
-                if (!names[base]) { names[base] = names[base + 1] = nm; types[base] = types[base + 1] = ty; }
+                // a slot holds different variables over the method: each entry is a scope (the slot-wide name would
+                // give a later variable an earlier one's name and type)
+                const bool wide = db[0] == 'J' || db[0] == 'D';
+                const Rva code = L.ci->base + L.jm->code_off;
+                vec_push(&scopes, PirVmScope{ L.nparams + slot * 2 + (wide ? 1u : 0u), code + start, code + start + jvm_be16(e + 2), nm, ty });
                 if (start == 0) {
                     u32 s = 0;
                     for (u32 p = 0; p < L.nparams; ++p) {
@@ -785,7 +877,36 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
             }
         }
     }
+    {                                               // parameter types from the descriptor (no LocalVariableTable)
+        const char* dd = desc + 1;
+        for (u32 p = L.is_static ? 0 : 1; p < L.nparams && *dd && *dd != ')'; ++p) {
+            const char* s = dd;
+            while (*dd == '[') ++dd;
+            if (*dd == 'L') { while (*dd && *dd != ';') ++dd; if (*dd) ++dd; }
+            else if (*dd) ++dd;
+            if (types[p]) continue;
+            char one[128], tb[64];
+            const u32 len = (u32)(dd - s) < sizeof(one) - 1 ? (u32)(dd - s) : (u32)sizeof(one) - 1;
+            memcpy(one, s, len);
+            one[len] = 0;
+            type_text(one, tb, sizeof(tb), false);
+            types[p] = arena_strdup(ar, tb, (u32)strlen(tb));
+        }
+    }
     if (!L.is_static && !names[0]) names[0] = "this";
+    if (scopes.count) {
+        PirVmScope* sc = arena_push_array<PirVmScope>(ar, scopes.count);
+        if (sc) {
+            for (u32 i = 0; i < scopes.count; ++i) {               // by lo (insertion: a short table)
+                u32 j = i;
+                while (j && sc[j - 1].lo > scopes.data[i].lo) { sc[j] = sc[j - 1]; --j; }
+                sc[j] = scopes.data[i];
+            }
+            vm->scopes = sc;
+            vm->nscopes = scopes.count;
+        }
+    }
+    vec_free(&scopes);
     vm->nparams = L.nparams;
     vm->nvars = nvars;
     vm->names = names;
@@ -810,16 +931,38 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const VmMethod& vmeth = L.mod->methods[L.vmm];
     struct EhEdge { u32 from, to; };
     Vec<EhEdge> eh = {};
+    // exception edges from every block of a guarded range (the handler sees the locals of wherever it threw: see the
+    // block pieces below)
     for (u32 e = vmeth.first_eh; e < (u32)vmeth.first_eh + vmeth.eh_count && e < L.mod->eh_count; ++e) {
         const VmEh& h = L.mod->ehs[e];
-        const u32 tb = h.try_start != RVA_NONE ? vl_block_at(a, func, h.try_start) : NONE;
         const u32 hb = h.handler != RVA_NONE ? vl_block_at(a, func, h.handler) : NONE;
-        if (tb == NONE || hb == NONE) continue;
-        bool dup = false;
-        for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
-        if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+        if (h.try_start == RVA_NONE || hb == NONE) continue;
+        // (javac's finally `any` also guards its own first instructions: the range stops at the handler, emit.cpp)
+        const Rva hi = h.handler > h.try_start && h.handler < h.try_end ? h.handler : h.try_end;
+        for (u32 tb = 0; tb < nb; ++tb) {
+            const Rva s = a->blocks[L.fn->first_block + tb].start;
+            if (s < h.try_start || s >= hi) continue;
+            bool dup = false;
+            for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
+            if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+        }
     }
-    reach(&L, f->entry);
+    const u32 entry = f->entry;
+    reach(&L, entry);
+    auto prologue = [&] {                           // parameters into their slots
+        u32 s = 0;
+        for (u32 p = 0; p < L.nparams && s < L.nlocals; ++p) {
+            const bool w = L.param_wide[p] != 0;
+            const u32 loc = local_loc(&L, s, w);
+            if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
+            s += w ? 2 : 1;
+        }
+    };
+    const u32 pro = vl_prologue_begin(&L.b, a, func, entry);
+    if (pro != NONE) {
+        prologue();
+        vl_prologue_end(&L.b, pro, entry);
+    }
     for (u32 i = 0; i < eh.count; ++i) {
         const u32 hb = eh.data[i].to;
         if (L.bin[hb].seen) continue;
@@ -837,16 +980,8 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
             const Block& blk = a->blocks[L.fn->first_block + b];
             vb_begin_block(&L.b, b);
             L.b.at = blk.start;
-            L.alloc_slot_val = NONE;
-            if (b == f->entry) {                    // parameters into their slots
-                u32 s = 0;
-                for (u32 p = 0; p < L.nparams && s < L.nlocals; ++p) {
-                    const bool w = L.param_wide[p] != 0;
-                    const u32 loc = local_loc(&L, s, w);
-                    if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
-                    s += w ? 2 : 1;
-                }
-            }
+            L.nallocs = 0;
+            if (b == entry && pro == NONE) prologue();
             L.stk.count = 0;
             bool handler = false;
             for (u32 i = 0; i < eh.count && !handler; ++i) handler = eh.data[i].to == b;
@@ -862,9 +997,44 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
             }
             u32 extra[4];
             u32 nextra = 0;
+            // Inside a guarded range the handler must see the locals as they were where it threw. The block splits into
+            // pieces: an instruction that may throw after a local was written starts a new piece, and the piece that
+            // ends there carries the exception edges (its end state is the state at those throws, the phi copies for
+            // the handler go at its end). The block itself becomes an empty first piece for the throws before any
+            // write. The last piece has no exception edge: its throws come before its writes.
+            u32 hs[64];
+            u32 nh = 0;
+            for (u32 i = 0; i < eh.count && nh < 64; ++i)
+                if (eh.data[i].from == b) hs[nh++] = eh.data[i].to;
+            u32 cur = b;
+            bool wrote = false;
+            auto split = [&](Rva at) {
+                PirBlock* pb = vec_push(&f->blocks);
+                if (!pb) { L.ok = false; return; }
+                pb->start = at;
+                pb->flags = PB_SYNTH | PB_PIECE;
+                const u32 piece = f->blocks.count - 1;
+                vb_branch(&L.b);
+                u32 ps[65];
+                ps[0] = piece;
+                for (u32 i = 0; i < nh; ++i) ps[1 + i] = hs[i];
+                vb_succs(&L.b, cur, ps, nh + 1);
+                f->blocks.data[cur].neh = (u16)nh;
+                vb_begin_block(&L.b, piece);
+                L.b.at = at;
+                cur = piece;
+                wrote = false;
+            };
+            if (nh && blk.insn_count) split(blk.start);
             for (u32 k = 0; k < blk.insn_count && L.ok; ++k) {
                 const Insn& ins = a->insns[blk.first_insn + k];
-                lift_insn(&L, ins.rva - (L.ci->base + L.jm->code_off), k + 1 == blk.insn_count, b, extra, &nextra);
+                const u32 pc = ins.rva - (L.ci->base + L.jm->code_off);
+                u8 op = pc < L.jm->code_len ? L.d[L.jm->code_off + pc] : 0;
+                if (op == 0xC4 && pc + 1 < L.jm->code_len) op = L.d[L.jm->code_off + pc + 1];
+                if (nh && wrote && jvm_may_throw(op)) split(ins.rva);
+                if (!L.ok) break;
+                lift_insn(&L, pc, k + 1 == blk.insn_count, cur, extra, &nextra);
+                if ((op >= 0x36 && op <= 0x4E) || op == 0x84) wrote = true;
             }
             u32 succ[600];
             u32 ns = 0;
@@ -880,15 +1050,15 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
                     }
             }
             const u32 normal = ns;
-            for (u32 i = 0; i < eh.count && ns < 600; ++i)
+            for (u32 i = 0; i < eh.count && ns < 600 && cur == b; ++i)     // (pieces: the earlier ones have them)
                 if (eh.data[i].from == b) succ[ns++] = eh.data[i].to;
             if (ns > normal) {
-                const PirBlock& pb = f->blocks.data[b];
+                const PirBlock& pb = f->blocks.data[cur];
                 const bool has_term = pb.count && pir_is_terminator(f->ops.data[f->order.data[pb.first + pb.count - 1]].kind);
                 if (!has_term && normal == 1) vb_branch(&L.b);
             }
-            vb_succs(&L.b, b, succ, ns);
-            f->blocks.data[b].neh = (u16)(ns - normal);
+            vb_succs(&L.b, cur, succ, ns);
+            f->blocks.data[cur].neh = (u16)(ns - normal);
             for (u32 i = 0; i < normal; ++i) reach(&L, succ[i]);
             for (u32 sb = nb; sb < f->blocks.count; ++sb)
                 for (u32 k = 0; k < f->blocks.data[sb].nsucc; ++k) reach(&L, f->succs.data[f->blocks.data[sb].succ + k]);
@@ -1014,6 +1184,7 @@ static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
         return tag == JCP_CLASS ? (u32)snprintf(buf, cap, "Class") : 0;
     }
     if (what == VIN_VTYPE && in.op == 0xC1) return (u32)snprintf(buf, cap, "bool");     // instanceof
+    if (what == VIN_PARAMS && tag != JCP_METHODREF && tag != JCP_IMETHODREF) return 0;
     if (tag == JCP_CLASS) {                                 // new / anewarray / checkcast / instanceof / multianewarray
         jvm_cp_str(cf, d, jvm_cp_name_index(cf, d, in.idx), t, sizeof(t));
         if (t[0] == '[') type_text(t, buf, cap, false);
@@ -1024,10 +1195,41 @@ static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
         }
         return (u32)strlen(buf);
     }
+    if (what == VIN_LABELS) {                               // invokedynamic: the bootstrap's static arguments
+        u16 bsm, nat, handle, nargs;
+        u32 args_off;
+        if (in.op != 0xBA || !jvm_cp_pair(cf, d, in.idx, &bsm, &nat) || !jvm_bootstrap(cf, d, bsm, &handle, &nargs, &args_off)) return 0;
+        u32 n = 0;
+        buf[0] = 0;
+        for (u32 i = 0; i < nargs && (u64)args_off + 2 * i + 2 <= cf->size && n + 2 < cap; ++i) {
+            const u16 a = jvm_be16(d + args_off + 2 * i);
+            const u8 tag = jvm_cp_tag(cf, a);
+            char one[160];
+            if (tag == JCP_CLASS) {
+                jvm_cp_str(cf, d, jvm_cp_name_index(cf, d, a), t, sizeof(t));
+                type_text(t, one, sizeof(one), t[0] != '[');
+            } else if (tag == JCP_STRING) {
+                u32 len = 0;
+                const u8* s = jvm_cp_utf8(cf, d, jvm_cp_name_index(cf, d, a), &len);
+                snprintf(one, sizeof(one), "@%u", s ? (u32)(s - img->mem) : 0u);
+            } else if (tag == JCP_INTEGER) {
+                snprintf(one, sizeof(one), "#%d", (i32)jvm_cp_u32(cf, d, a));
+            } else {
+                snprintf(one, sizeof(one), "?");
+            }
+            n += (u32)snprintf(buf + n, cap - n, "%s%s", n ? ";" : "", one);
+            if (n >= cap) { buf[cap - 1] = 0; return 0; }
+        }
+        return n;
+    }
     u16 cls, nm, ds;
     if (!jvm_cp_member(cf, d, in.idx, &cls, &nm, &ds)) return 0;
     char name[96];
     jvm_cp_str(cf, d, nm, name, sizeof(name));
+    if (what == VIN_PARAMS) {
+        jvm_cp_str(cf, d, ds, t, sizeof(t));
+        return desc_param_letters(t, buf, cap);
+    }
     if (what == VIN_MEMBER) {
         const char* s = name;
         if (s[0] == '<') {                                  // <init> / <clinit>

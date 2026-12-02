@@ -522,9 +522,12 @@ bool pw_truth(const char* rel, PwTruth* t) {
 }
 
 // The CArchive (and its PYZ) of a PyInstaller build against the TOC PyInstaller's own reader wrote.
-void pw_check_pyinstaller(const char* rel, const char* truth_rel, bool encrypted) {
+void pw_check_pyinstaller(const char* rel, const char* truth_rel, bool encrypted, bool corpus_only = false) {
     char path[600];
-    if (!mfb_fixture_path(rel, path, sizeof(path))) return;
+    if (corpus_only ? !mfb_fixture_find(rel, path, sizeof(path)) : !mfb_fixture_path(rel, path, sizeof(path))) {
+        if (corpus_only) printf("  (corpus-only extra %s: not in %%PEREGRINE_CORPUS%%)\n", rel);
+        return;
+    }
     PwTruth* t = (PwTruth*)calloc(1, sizeof(PwTruth));
     CHECKF(pw_truth(truth_rel, t), "%s: truth missing", truth_rel);
     u64 n = 0;
@@ -698,9 +701,10 @@ TEST(test_pywrap_pyi_encrypted, "pywrap: PyInstaller encrypted PYZ (crafted, CTR
     free(stub);
 }
 
-TEST(test_pywrap_pyi_corpus, "pywrap: PyInstaller real builds (corpus) vs PyInstaller's TOC") {
+TEST(test_pywrap_pyi_corpus, "pywrap: PyInstaller real builds vs PyInstaller's TOC") {
     pw_check_pyinstaller("pyinstaller/pyi6_onefile.exe", "pyinstaller/pyi6_onefile.toc.txt", false);
-    pw_check_pyinstaller("pyinstaller/pyi513_onefile.exe", "pyinstaller/pyi513_onefile.toc.txt", false);
+    // The plain 5.13 build differs from the --key one only in the PYZ encryption: corpus only.
+    pw_check_pyinstaller("pyinstaller/pyi513_onefile.exe", "pyinstaller/pyi513_onefile.toc.txt", false, true);
     pw_check_pyinstaller("pyinstaller/pyi513_onefile_key.exe", "pyinstaller/pyi513_onefile_key.toc.txt", true);
     pw_check_pyinstaller("pyinstaller/pyi6_onedir/pyi6_onedir.exe", "pyinstaller/pyi6_onedir.toc.txt", false);
 }
@@ -845,7 +849,7 @@ TEST(test_pywrap_pyox, "pywrap: PyOxidizer packed resources") {
 
 // ---- real wrappers (corpus) ----
 
-TEST(test_pywrap_corpus_misc, "pywrap: Nuitka / py2exe / PyOxidizer / cx_Freeze builds (corpus)") {
+TEST(test_pywrap_corpus_misc, "pywrap: Nuitka / py2exe / PyOxidizer / cx_Freeze builds") {
     char path[600];
     PwArena A;
     char err[200];
@@ -854,7 +858,12 @@ TEST(test_pywrap_corpus_misc, "pywrap: Nuitka / py2exe / PyOxidizer / cx_Freeze 
         char rel[128], tr[128];
         snprintf(rel, sizeof(rel), "nuitka/%s.exe", name);
         snprintf(tr, sizeof(tr), "nuitka/%s.dist.tree.txt", name);
-        if (!mfb_fixture_path(rel, path, sizeof(path))) continue;
+        // The uncompressed build (the same .dist tree stored) is a corpus-only extra; the committed one is zstd.
+        const bool extra = strstr(name, "nocomp") != nullptr;
+        if (extra ? !mfb_fixture_find(rel, path, sizeof(path)) : !mfb_fixture_path(rel, path, sizeof(path))) {
+            if (extra) printf("  (corpus-only extra %s: not in %%PEREGRINE_CORPUS%%)\n", rel);
+            continue;
+        }
         u64 n;
         u8* d = pw_read(path, &n);
         ContainerList l[4];

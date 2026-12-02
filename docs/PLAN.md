@@ -79,11 +79,12 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen hos
   - Names held in a table and resolved in a loop (`try_get_function_slow`, CRT `module_names` arrays).
   - Names from stack strings or decrypted at run time (xorstr): needs the emulator's function mode.
   - `LdrGetProcedureAddress` / `MmGetSystemRoutineAddress` (`ANSI_STRING` / `UNICODE_STRING` arguments).
-  - x86 resolver wrappers without an `ebp` frame (stack arguments tracked through `esp`).
+  - Calls through an ordinal lookup (`GetProcAddress(h, (LPCSTR)9)`) are unnamed in decompiled C
+    (`an_dynimport_use` needs a name); no delay-load fixture (the no-CRT link has no delayimp helper).
+  - x86 stdcall pops are known only for the resolver functions: after any other stdcall call without `add esp` the
+    esp offset is unknown (dynimp.c x86 /O2 `fx_from_built`: `swprintf_s` pops merged into a later `add esp`).
   - Handles that meet at a join (`h = Plat_FindModuleByName("engine2"); if (!h) h = Plat_LoadModule("engine2")`) and
     looked-up library loaders by name (`*LoadModule`): deadlock.exe's `Source2Main` has no library.
-  - Stack slots of x86 functions without an `ebp` frame (handles, built library paths).
-  - Pointers spilled to the stack before their call.
   - `project_add_dependencies` (image only) doesn't see run-time libraries of programs it adds: only implicit
     projects do.
 - **Projects (GUI)**: remove a program, add files through a dialog, show `dyn_` links in the callers table with
@@ -112,7 +113,10 @@ Leftovers of M13–M18 + T4 ([MANAGED.md](MANAGED.md) §3 per format; units' not
 - **Decoders**: bzip2 randomised blocks (≤ 0.9.0); streaming bzip2 / Brotli; LZX DELTA / WIM / CHM; Quantum; CAB
   `CFDATA` checksums; `brotli_dict.inc` regeneration needs a binary embedding the dictionary.
 - **.NET**: portable-PDB sequence points into `program_line_at` / listing lines; R2R InstanceMethodEntryPoints,
-  import cells / fixups / delay-load thunks, hidden generic-context argument in prototypes; linked manifest
+  delay-load thunks, hidden generic-context argument in prototypes; `nint` arithmetic of AnyCPU modules (width
+  unknowable) and generic math (`Sum<T>` over `INumberBase<T>`) are left out of the semantic fixtures; decompiler
+  types: a merge of different reference types is declared too narrow (`Tri v1 = "x"`), a string variable can be
+  declared `int`, some edge copies print twice, parameters narrowed to their used width (`ToSByte(char x)`); linked manifest
   resources; external-enum custom-attribute args assumed int32; fixtures for mixed-mode C++/CLI, real obfuscated
   assemblies, compiler-written `#-`, external portable PDB, `.resources` v1 / serialized types, bundle v1–2,
   non-Windows / composite R2R.
@@ -145,14 +149,22 @@ Leftovers of M13–M18 + T4 ([MANAGED.md](MANAGED.md) §3 per format; units' not
   (`il2cpp_codegen_initialize_runtime_metadata`, null / bounds checks, helper names); field / global types of loaded
   values in the decompiler; enum constants; typed struct-pointer parameters for PDB / DWARF programs (changes
   goldens); fixture rebuild on `il2cpp_model.h` changes.
-- **NativeAOT / GraalVM**: generic-instantiation MethodTable names, reflection `InvokeMap` names, MethodTables →
-  types / vtables (virtual-call naming), win-x86 / .NET 7 fixtures; GraalVM method names of stripped images
-  (CodeInfo), Linux ELF / shared libraries / uncompressed references, vtables via hubs; runtime idioms.
-- **T4 (group A)**: wasm EH arms / `try_table`, SIMD folding, stripped `__stack_pointer`; CIL generic substitution
-  of callees, `lock` / `using` / `foreach`, multi-block filters, `stobj` / `initobj` intrinsics; Dalvik / JVM
-  `__concat` recipes, lambdas as `() -> …`, javac / d8 idioms (duplicated `finally`, string / enum switches,
-  try-with-resources, synthetic accessors), `synchronized` regions starting mid-block, StackMapTable / Kotlin types,
-  Dalvik register typing; JVM `jsr` / `ret`; EH approximation (handlers see values as of the try entry).
+- **NativeAOT / GraalVM**: generic-instantiation MethodTable names, reflection `InvokeMap` names (methods with
+  reflection metadata, e.g. `Program::Main`, are not in the stack-trace map), MethodTables → types / vtables
+  (virtual-call naming), win-x86 / .NET 7 fixtures; GraalVM method names of stripped images (CodeInfo), Linux ELF /
+  shared libraries / uncompressed references, vtables via hubs; GraalVM heap references print as `in_r14 + 0x22E3E0`
+  though the analysis has the xref, and Graal's calling convention is not modelled (uninitialized `v2` as first
+  arguments); runtime idioms. ReadyToRun helpers 0x54 / 0xF0 / 0xF1 unnamed (`R2R_Helper_XX`), import cells behind a
+  module override / UpdateContext keep a generic name.
+- **T4 (group A)**: wasm EH arms / `try_table`, SIMD folding, stripped `__stack_pointer`; CIL `lock` / `using` /
+  `foreach`, multi-block filters, `stobj` / `initobj` intrinsics; Dalvik / JVM lambdas as `() -> …`, javac / d8
+  idioms printed as Java (duplicated `finally`, string / enum switches, try-with-resources, synthetic accessors: right
+  but literal today), `synchronized` regions starting mid-block, StackMapTable / Kotlin types; JVM `jsr` / `ret`;
+  `tableswitch` case labels print `x - lo` indexes; a variable assigned a String typed `Integer` (`castFail`).
+  Dalvik try regions not single-entry, skipped in `test_sem_dalvik.cpp`: d8's nested try-with-resources (the outer
+  catch-all region doesn't nest around the inner try, `Exc.resources`), a try / catch / finally inside another try
+  in d8 debug builds (`Exc.nestedTry`). The CIL / wasm lifters still copy parameters at an entry that can be a loop
+  header (ssa.cpp's pre-entry block covers it).
 - **GUI**: Resources panel; Members expansions forgotten on tab switch, no listing-cursor → member-row sync; check the
   Members tree on NSIS / Inno / MSI / PyInstaller nesting and the Types tree on jar / apk / pyc; no automated GUI tests.
 - **CLI cosmetics**: `disasm` repeats `ldc` / `const-string` literals as a string comment; `xrefs <file> add` parses a

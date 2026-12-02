@@ -1,0 +1,26 @@
+# Hand-written truth for the older bytecode fixtures (java/src/j8/com/peregrine/fx), from their source: a smoke test of
+# tests/vl_eval.cpp. The generated semantic fixtures (sem/<lang>/) have truth written by the runtime itself.
+com.peregrine.fx.Switches.dense|i:0|i:10
+com.peregrine.fx.Switches.dense|i:4|i:14
+com.peregrine.fx.Switches.dense|i:5|i:-1
+com.peregrine.fx.Switches.dense|i:6|i:16
+com.peregrine.fx.Switches.dense|i:7|i:-1
+com.peregrine.fx.Switches.dense|i:-1|i:-1
+com.peregrine.fx.Switches.sparse|i:-100000|i:1
+com.peregrine.fx.Switches.sparse|i:7|i:2
+com.peregrine.fx.Switches.sparse|i:1000|i:3
+com.peregrine.fx.Switches.sparse|i:65536|i:4
+com.peregrine.fx.Switches.sparse|i:2147483647|i:5
+com.peregrine.fx.Switches.sparse|i:8|i:0
+com.peregrine.fx.Switches.onChar|i:101|i:1
+com.peregrine.fx.Switches.onChar|i:98|i:0
+com.peregrine.fx.Flow.tryFinally|i:3|i:6
+com.peregrine.fx.Flow.tryFinally|i:0|i:-1
+com.peregrine.fx.Flow.tryFinally|i:-5|i:-20
+com.peregrine.fx.Flow.arrays|i:0|!ArrayIndexOutOfBoundsException
+com.peregrine.fx.Strings.switchOnString|s:6F6E65|s:31
+com.peregrine.fx.Strings.switchOnString|s:74776F|s:32
+com.peregrine.fx.Strings.switchOnString|s:4161|s:636F6C6C6973696F6E
+com.peregrine.fx.Strings.switchOnString|s:4242|s:636F6C6C6973696F6E
+com.peregrine.fx.Strings.switchOnString|s:78|s:3F
+com.peregrine.fx.Strings.lengths|n:|!NullPointerException

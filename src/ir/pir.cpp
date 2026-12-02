@@ -170,6 +170,7 @@ bool pir_has_side_effects(const PirOp* op) {
         case P_MCALL: case P_NEW: case P_FSTORE: case P_ASTORE: case P_THROW: case P_MONITOR:
             return true;
         case P_INTRIN: return (op->flags & OPF_SIDE) != 0;
+        case P_SDIV: case P_UDIV: case P_SREM: case P_UREM: return (op->flags & OPF_SIDE) != 0;    // bytecode: may throw
         default: return false;
     }
 }

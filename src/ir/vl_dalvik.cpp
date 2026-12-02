@@ -175,10 +175,32 @@ u32 type_const(DL* L, u32 idx) { return vb_const(&L->b, 0x30000000u | idx, 4); }
 
 // ---- instructions ----
 
+// Can the instruction throw? Calls, field / array access, allocation, casts, monitors, throw, integer division.
+bool dalvik_may_throw(u8 op) {
+    switch (op) {
+        case 0x1D: case 0x1E: case 0x1F: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
+        case 0x93: case 0x94: case 0x9E: case 0x9F: case 0xB3: case 0xB4: case 0xBE: case 0xBF: case 0xD3: case 0xD4:
+        case 0xDB: case 0xDC:
+            return true;
+        default:
+            return (op >= 0x44 && op <= 0x78) || (op >= 0xFA && op <= 0xFD);
+    }
+}
+
+// Does the instruction write a register (vA)? Moves, constants, instance-of, array-length, allocation, compares,
+// loads, unary / binary operations.
+bool dalvik_writes_reg(u8 op) {
+    return (op >= 0x01 && op <= 0x0D) || (op >= 0x12 && op <= 0x1C) || (op >= 0x20 && op <= 0x23) ||
+           (op >= 0x2D && op <= 0x31) || (op >= 0x44 && op <= 0x4A) || (op >= 0x52 && op <= 0x58) ||
+           (op >= 0x60 && op <= 0x66) || (op >= 0x7B && op <= 0xE2);
+}
+
 void binop(DL* L, u16 kind, u32 dst, u32 a, u32 b, u8 k, bool b_is_val = false) {
     const bool wide = kind_wide(k);
     const u32 x = rd(L, a, wide);
-    const u32 y = b_is_val ? b : rd(L, b, wide);
+    // (a long shift's count is an int register: shl-long vA, vB, vC)
+    const bool shift = kind == P_SHL || kind == P_SAR || kind == P_SHR;
+    const u32 y = b_is_val ? b : rd(L, b, wide && !shift);
     u32 r;
     if (kind_float(k) && kind == P_SREM) {
         const u32 args[2] = { x, y };
@@ -248,6 +270,13 @@ void lift_invoke(DL* L, const DexInsn& in, u16 op) {
         const u32 obj = vb_tmp_aux(&L->b, P_CALLOUT, 4, CO_INT, 0, 1, L->b.mem);
         // every register still holding the uninitialized object gets the new one
         const u32 alloc = L->alloc_reg_val[this_reg];
+        // R8 calls a superclass constructor on a merged / emptied class (new-instance Square + Rect.<init>): the
+        // object's class is the new-instance's, so the expression names that instruction
+        const PirOp* ad = pir_def(f, alloc);
+        DexInsn ni;
+        if (ad && ad->addr != RVA_NONE && ad->addr < L->img->mem_size &&
+            dex_insn_parse(L->img->mem + ad->addr, L->img->mem_size - ad->addr, &ni) && ni.index != mid.class_idx)
+            f->ops.data[call].addr = ad->addr;
         for (u32 r = 0; r < L->nregs; ++r)
             if (L->alloc_reg_val[r] == alloc) wr(L, r, obj, RK_REF);
         return;
@@ -409,8 +438,9 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
         case 0x20: wr(L, A, vb_tmp_aux(&L->b, P_INSTOF, 4, 1, 0, 2, type_const(L, in.index), rd(L, B)), RK_INT); return;
         case 0x21: wr(L, A, vb_tmp(&L->b, P_ALEN, 4, 1, rd(L, B)), RK_INT); return;
         case 0x22: {                                                    // new-instance (constructed by its <init>)
-            const u32 a[1] = { type_const(L, in.index) };
-            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 1, false);
+            // (the site's address as a second operand: two allocations never fold into one; not printed)
+            const u32 a[2] = { type_const(L, in.index), vb_const(&L->b, L->b.at, 4) };
+            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 2, false);
             wr(L, A, v, RK_REF);
             L->alloc_reg_val[A] = v;
             return;
@@ -504,9 +534,7 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
             const bool wide = op != 0x2D && op != 0x2E;
             const bool fl = op != 0x31;
             const u32 x = rd(L, B, wide), y = rd(L, C, wide);
-            const u32 gt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, y, x) : vb_tmp(&L->b, P_SGT, 1, 2, x, y);
-            const u32 lt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, x, y) : vb_tmp(&L->b, P_SLT, 1, 2, x, y);
-            wr(L, A, vb_tmp(&L->b, P_SUB, 4, 2, vb_tmp(&L->b, P_ZEXT, 4, 1, gt), vb_tmp(&L->b, P_ZEXT, 4, 1, lt)), RK_INT);
+            wr(L, A, vb_cmp3(&L->b, x, y, fl, op == 0x2E || op == 0x30), RK_INT);
             return;
         }
         case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37: {    // if-test vA, vB
@@ -624,6 +652,7 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     memset(vm, 0, sizeof(*vm));
     memset(names, 0, sizeof(const char*) * (nvars + 1));
     memset(types, 0, sizeof(const char*) * (nvars + 1));
+    Vec<PirVmScope> scopes = {};
     {
         DexLocal locs[256];
         u32 nl = 0, npos = 0;
@@ -652,12 +681,43 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
                         r += L.param_wide[p] ? 2 : 1;
                     }
                 }
-                const u32 base = L.nparams + lo.reg * 2;
-                if (!names[base]) { names[base] = nm; names[base + 1] = nm; types[base] = ty; types[base + 1] = ty; }
+                // a register holds different variables over the method: each local is a scope of its own
+                const bool wide = lo.type_idx != DEX_NONE && (tb[0] == 'J' || tb[0] == 'D') && !tb[1];
+                if (lo.end > lo.start)
+                    vec_push(&scopes, PirVmScope{ L.nparams + lo.reg * 2 + (wide ? 1u : 0u), L.fn->start + lo.start * 2, L.fn->start + lo.end * 2, nm, ty });
             }
         }
         if (!L.is_static && !names[0]) names[0] = "this";
+        // parameter types from the proto (no debug info)
+        const char* dd = vm_str(L.mod, vmeth.sig);
+        if (*dd == '(') ++dd;
+        for (u32 p = L.is_static ? 0 : 1; p < L.nparams && *dd && *dd != ')'; ++p) {
+            const char* s = dd;
+            while (*dd == '[') ++dd;
+            if (*dd == 'L') { while (*dd && *dd != ';') ++dd; if (*dd) ++dd; }
+            else if (*dd) ++dd;
+            if (types[p]) continue;
+            char one[128], db[64];
+            const u32 len = (u32)(dd - s) < sizeof(one) - 1 ? (u32)(dd - s) : (u32)sizeof(one) - 1;
+            memcpy(one, s, len);
+            one[len] = 0;
+            desc_text(one, db, sizeof(db));
+            types[p] = arena_strdup(ar, db, (u32)strlen(db));
+        }
     }
+    if (scopes.count) {
+        PirVmScope* sc = arena_push_array<PirVmScope>(ar, scopes.count);
+        if (sc) {
+            for (u32 i = 0; i < scopes.count; ++i) {               // by lo
+                u32 j = i;
+                while (j && sc[j - 1].lo > scopes.data[i].lo) { sc[j] = sc[j - 1]; --j; }
+                sc[j] = scopes.data[i];
+            }
+            vm->scopes = sc;
+            vm->nscopes = scopes.count;
+        }
+    }
+    vec_free(&scopes);
     vm->nparams = L.nparams;
     vm->nvars = nvars;
     vm->names = names;
@@ -682,14 +742,20 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     // exception edges: try's first block -> handlers
     struct EhEdge { u32 from, to; };
     Vec<EhEdge> eh = {};
+    // exception edges from every block of a guarded range (pieces below: the handler sees the registers where it threw)
     for (u32 e = vmeth.first_eh; e < (u32)vmeth.first_eh + vmeth.eh_count && e < L.mod->eh_count; ++e) {
         const VmEh& h = L.mod->ehs[e];
-        const u32 tb = h.try_start != RVA_NONE ? vl_block_at(a, func, h.try_start) : NONE;
         const u32 hb = h.handler != RVA_NONE ? vl_block_at(a, func, h.handler) : NONE;
-        if (tb == NONE || hb == NONE) continue;
-        bool dup = false;
-        for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
-        if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+        if (h.try_start == RVA_NONE || hb == NONE) continue;
+        // (a range over its own handler's start, d8's monitor-exit `catch all`: it stops at the handler, emit.cpp)
+        const Rva hi = h.handler > h.try_start && h.handler < h.try_end ? h.handler : h.try_end;
+        for (u32 tb = 0; tb < nb; ++tb) {
+            const Rva s = a->blocks[L.fn->first_block + tb].start;
+            if (s < h.try_start || s >= hi) continue;
+            bool dup = false;
+            for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
+            if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+        }
     }
     auto seed = [&](u32 b) {
         if (b >= nb || L.bs[b].seen) return;
@@ -706,8 +772,23 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             r += L.param_wide[p] ? 2 : 1;
         }
     }
-    seed(f->entry);
+    const u32 entry = f->entry;
+    seed(entry);
     for (u32 i = 0; i < eh.count; ++i) seed(eh.data[i].to);
+    auto prologue = [&] {                               // parameters into their registers
+        u32 r = L.nregs - L.ins;
+        for (u32 p = 0; p < L.nparams && r < L.nregs; ++p) {
+            const bool w = L.param_wide[p] != 0;
+            const u32 loc = reg_loc(&L, r, w);
+            if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
+            r += w ? 2 : 1;
+        }
+    };
+    const u32 pro = vl_prologue_begin(&L.b, a, func, entry);
+    if (pro != NONE) {
+        prologue();
+        vl_prologue_end(&L.b, pro, entry);
+    }
     for (u32 pass = 0; pass < 2 && L.ok; ++pass) {
         for (u32 wi = 0; wi < L.work.count && L.ok; ++wi) {
             const u32 b = L.work.data[wi];
@@ -719,20 +800,42 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             const Block& blk = a->blocks[L.fn->first_block + b];
             vb_begin_block(&L.b, b);
             L.b.at = blk.start;
-            if (b == f->entry) {                        // parameters into their registers
-                u32 r = L.nregs - L.ins;
-                for (u32 p = 0; p < L.nparams && r < L.nregs; ++p) {
-                    const bool w = L.param_wide[p] != 0;
-                    const u32 loc = reg_loc(&L, r, w);
-                    if (loc != NONE) vb_copy_to(&L.b, f->locs.data[loc].val, f->locs.data[L.param_loc[p]].val);
-                    r += w ? 2 : 1;
-                }
-            }
+            if (b == entry && pro == NONE) prologue();
             u32 extra[4];
             u32 n_extra = 0;
+            // inside a guarded range: pieces, as in vl_jvm.cpp (an instruction that may throw after a register write
+            // starts one; the piece ending there carries the exception edges; the block itself is an empty first one)
+            u32 hs[64];
+            u32 nh = 0;
+            for (u32 i = 0; i < eh.count && nh < 64; ++i)
+                if (eh.data[i].from == b) hs[nh++] = eh.data[i].to;
+            u32 cur = b;
+            bool wrote = false;
+            auto split = [&](Rva at) {
+                PirBlock* pb = vec_push(&f->blocks);
+                if (!pb) { L.ok = false; return; }
+                pb->start = at;
+                pb->flags = PB_SYNTH | PB_PIECE;
+                const u32 piece = f->blocks.count - 1;
+                vb_branch(&L.b);
+                u32 ps[65];
+                ps[0] = piece;
+                for (u32 i = 0; i < nh; ++i) ps[1 + i] = hs[i];
+                vb_succs(&L.b, cur, ps, nh + 1);
+                f->blocks.data[cur].neh = (u16)nh;
+                vb_begin_block(&L.b, piece);
+                L.b.at = at;
+                cur = piece;
+                wrote = false;
+            };
+            if (nh && blk.insn_count) split(blk.start);
             for (u32 k = 0; k < blk.insn_count && L.ok; ++k) {
                 const Insn& ins = a->insns[blk.first_insn + k];
-                lift_insn(&L, ins.rva, L.fn->end > ins.rva ? L.fn->end - ins.rva : 0, b, extra, &n_extra);
+                const u8 op = ins.rva < L.img->mem_size ? L.img->mem[ins.rva] : 0;
+                if (nh && wrote && dalvik_may_throw(op) && L.pending == NONE) split(ins.rva);
+                if (!L.ok) break;
+                lift_insn(&L, ins.rva, L.fn->end > ins.rva ? L.fn->end - ins.rva : 0, cur, extra, &n_extra);
+                if (dalvik_writes_reg(op)) wrote = true;
             }
             u32 succ[600];
             u32 ns = 0;
@@ -748,15 +851,15 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
                     }
             }
             const u32 normal = ns;
-            for (u32 i = 0; i < eh.count && ns < 600; ++i)
+            for (u32 i = 0; i < eh.count && ns < 600 && cur == b; ++i)     // (pieces: the earlier ones have them)
                 if (eh.data[i].from == b) succ[ns++] = eh.data[i].to;
             if (ns > normal) {
-                const PirBlock& pb = f->blocks.data[b];
+                const PirBlock& pb = f->blocks.data[cur];
                 const bool has_term = pb.count && pir_is_terminator(f->ops.data[f->order.data[pb.first + pb.count - 1]].kind);
                 if (!has_term && normal == 1) vb_branch(&L.b);
             }
-            vb_succs(&L.b, b, succ, ns);
-            f->blocks.data[b].neh = (u16)(ns - normal);
+            vb_succs(&L.b, cur, succ, ns);
+            f->blocks.data[cur].neh = (u16)(ns - normal);
             // successors (sparse-switch chains: their targets) inherit this block's register kinds
             for (u32 i = 0; i < normal; ++i) {
                 u32 s = succ[i];
@@ -876,6 +979,7 @@ static u32 vl_dex_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     if (!dex_insn_parse(img->mem + insn, img->mem_size - insn, &in)) return 0;
     const u8* mem = img->mem;
     char t[256];
+    if (what == VIN_LABELS || (what == VIN_PARAMS && in.idx_kind != DI_METHOD)) return 0;
     switch (in.idx_kind) {
         case DI_METHOD: {
             DexMethodId mid;
@@ -893,6 +997,11 @@ static u32 vl_dex_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
                 if (!dex_type_text(mem, df, mid.class_idx, t, sizeof(t))) return 0;
                 desc_text(t, buf, cap);
                 return (u32)strlen(buf);
+            }
+            if (what == VIN_PARAMS) {
+                char proto[512];
+                dex_proto_text(mem, df, mid.proto_idx, proto, sizeof(proto));
+                return desc_param_letters(proto, buf, cap);
             }
             if (what == VIN_VTYPE) {                // return type (a constructor: its class)
                 char nm[16];

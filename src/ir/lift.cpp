@@ -4,6 +4,7 @@
 // a later instruction reads them, as one producer op that comparisons fold into. Unknown instructions become
 // intrinsic calls; nothing fails a function.
 #include "ir/x86_code.h"
+#include "analysis/dynimport.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -1777,8 +1778,10 @@ static void lift_terminator(Lift* L, u32 lb, const DInsn* last) {
         return;
     }
     if (last->flow == FLOW_JMP_IND || last->flow == FLOW_JMP_TABLE) {
-        if (blk.flags & BLK_TAILCALL || (last->target != RVA_NONE && import_at(L->dc, last->target))) {
-            lift_call(L, true);                     // jmp [__imp_X]: thunk / tail call through the IAT
+        // jmp [__imp_X]: thunk / tail call through the IAT; jmp rax to a pointer looked up at run time
+        if (blk.flags & BLK_TAILCALL || (last->target != RVA_NONE && import_at(L->dc, last->target)) ||
+            (!blk.edge_count && a->dynimport_count && an_dynimport_use(a, last->rva))) {
+            lift_call(L, true);
             return;
         }
         const u32 target = zext(L, rd(L, 0), L->ptr);

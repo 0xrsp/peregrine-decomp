@@ -3,7 +3,7 @@
 // too) and raw images have nothing else, so immediates that land inside a segment become offset xrefs.
 #include "analysis/internal.h"
 
-static bool imm_opcode(const u8* p, u32 avail, bool x64) {
+bool x86_imm_opcode(const u8* p, u32 avail, bool x64) {
     u32 i = 0;
     while (i < avail && i < 4 && (p[i] == 0x66 || p[i] == 0x67 || p[i] == 0x2E || p[i] == 0x3E || p[i] == 0x26 ||
                                    p[i] == 0x36 || p[i] == 0x64 || p[i] == 0x65))
@@ -20,7 +20,7 @@ bool add_imm_xrefs(Builder* b) {
     for (u32 i = 0; i < b->insns.count; ++i) {
         const Insn& in = b->insns.data[i];
         const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
-        if (!imm_opcode(img->mem + in.rva, avail, x64)) continue;
+        if (!x86_imm_opcode(img->mem + in.rva, avail, x64)) continue;
         u64 v = 0;
         if (!x86_imm_operand(img->arch, img->mem + in.rva, avail, &v)) continue;
         if (img->arch == ARCH_X86_16) {     // a 16-bit offset in the data segment, taken as the code segment

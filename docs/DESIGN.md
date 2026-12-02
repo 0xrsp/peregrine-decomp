@@ -423,10 +423,33 @@ The pass runs last, after the bytecode pass (it keeps function ids), and scans x
     believed scheme with the most cracks. Records keep the scheme (algorithm, form, seed, key); uncracked strong
     candidates keep the program's best scheme, and the workspace cracks them against a project's exports with it
     and the function's constants as seeds.
+  - What compilers make of lazy_importer (`tests/fixtures/lazyimp`: MSVC / clang / gcc, /Od to -O3, 2026-12-02):
+    - `forwarded()` moves the hash into a register and compares later; unoptimised builds compare the helper's
+      result in the caller. A `mov` / `push` constant the forward walker (`dyn_hash_compared`) sees compared counts
+      as strong: per-site bases make every lazy_importer scheme crack one candidate, so weak ones were never
+      believed. An uncracked one that is the seed of a cracked lookup of its group is that lookup's basis (an empty
+      name compares the basis itself) and is dropped.
+    - `LI_MODULE` walks modules only: a module walker is the PEB read, a loader entry's BaseDllName (x64 +58h / +60h,
+      x86 +2Ch / +30h) and a hash loop over it in one function, counted only in a program that also has an export
+      walker (ntdll's loader does all three for its module hash table).
+    - /Od: e_lfanew is read in an accessor that returns `base + e_lfanew`; the callers that read the export entry
+      after the call are the walkers. The hash step is a function of its own (`hash_single`): a loop calling a small
+      loop-free function with a multiply / rotate / crc32 (≤ 32 instructions) is a hash loop, and that function a
+      hash function (its multiplier picks the rows). `{hash, basis}` pairs arrive as one 64-bit immediate (x64) or
+      `push basis; push hash` (x86): when the program's hash loops multiply by the FNV prime, the low half / second
+      push is a 32-bit candidate and the other its seed; both readings of a 64-bit immediate are cracked (Hell's
+      Gate's djb2-64 cracks as djb2 in its low half too: the 64-bit reading wins).
+    - gcc compares an FNV hash before its last multiply (`x == H * prime⁻¹`): with the FNV prime in the hash loops,
+      every 32-bit candidate is also cracked as H * prime (the workspace does the same).
   - Syscalls: cracked `Nt*` / `Zw*` names of ntdll / win32u are flagged; a stub that only passes the hash on to its
     dispatcher (SysWhispers' `mov [currentHash], h; jmp WhisperMain`, at most 32 instructions, no symbol) is named
     after it (`NtClose`).
   - The dictionary: the export names of ~50 local System32 DLLs and their module spellings, built once per process.
+  - Where the export goes (`analysis/dynhash.cpp`, `dyn_hash_use`): from the path taken when a compared hash matches,
+    the export's address (from its ordinal: a 16-bit table load, or the result of the first call there) is followed
+    through registers, stack slots, globals and pointers held in stack slots, back into callers and into tail jumps,
+    to the first indirect call (`use`) and global store (`slot`); the first indirect call after the compare, the
+    fallback, named the wrong export in optimized lazy_importer code.
 
 How values are found:
 
@@ -2645,8 +2668,6 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   every function including inlined ones, and the output is a text file an agent can read. `dbghelp.dll` (a Windows
   component) is loaded at run time only to write a report; our own PDB reader has no inline-site queries. TOON writer /
   reader ported from ez-pc-bench.
-- 2026-12-02 — The decompile commands' type cache is dropped when a context closes (`api_decomp_reset`): it was keyed by
-  the `Analysis` pointer, which a reopened binary reuses, so a second open in one process got the first one's cache.
 - 2026-12-02 — **Speed pass guided by the profiler** (§6.20, numbers in §14), every export byte-identical on 16 system
   DLLs, with and without `PG_NO_JOBS`:
   - **Parallel whole-program decompile** (`decomp/par.cpp`, `trace.*`; only `export-pseudo-c` of all functions, images
@@ -2682,6 +2703,25 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     one merge sort for xrefs, incremental switch refs, the final table copy on jobs.
 - 2026-12-02 — Parallel tests are processes, not threads: tests share counters, environment variables and the fuzz
   watchdog, and a crash then costs one test instead of the run. No ctest: the runner already filters and reports.
+- 2026-12-02 — Bytecode decompilation is tested by running the output: `tests/vl_eval.cpp` interprets the C token
+  stream (token kinds tell types / variables / functions apart) with the module's VM semantics and compares with a
+  truth file the fixture program wrote on its own runtime (MANAGED.md §5). Text checks only showed that output looked
+  plausible; the interpreter found lost switch defaults, wrong signedness, dropped handlers and dead loop updates.
+  It reads the text as C (literal types, integer promotions, struct padding, `var_<off>` frame slots laid out by
+  offset), so anything C reads differently from what the code does is a decompiler bug, not an evaluator quirk.
+- 2026-12-02 — Printed expressions take the signedness C gives them from their operands (`printed_uns`), not the
+  variable-typing votes: a logical shift / unsigned division of an `int` expression gets its `(unsigned int)` cast.
+  Escaped stack variables take their loads' signedness. Float bits read as integers print as `__float_as_int(x)` /
+  `__double_as_longlong(x)` (CUDA's names; wasm reinterprets lift to them too). Auto-named globals (`data_X`, a
+  segment start) print by access size (`byte_X[i]`) because the name says nothing about the width. Float constants
+  print in their shortest round-trip form.
+- 2026-12-02 — An entry block with predecessors (a loop at the first instruction) gets a synthetic block in front of
+  it in SSA construction (and in the bytecode lifters): otherwise the loop header has no phis and the loop's updates
+  are dropped as dead.
+- 2026-12-02 — Large fixtures are committed: our own builds up to 6 MiB as they are; bigger ones as "slim" zstd copies
+  (`tools/slim_fixtures.py`: the runtime's own sections zero-filled, headers / payload / overlay byte-identical) that
+  the tests inflate once into the fixture directory. Third-party binaries (Inno's own installers, CoreLib, rt.jar,
+  the Python stdlib) stay corpus-only extras.
 - 2026-12-02 — Program main is found from the shape of the CRT's call to it (arguments + result kept for exit), not
   from signatures of the startup code. Signatures miss newer CRT builds (deadlock.exe's `__scrt_common_main_seh` has
   no match), and the call shape has been the same since VS2015. The result goes into `Func.name` like a signature
@@ -2801,6 +2841,21 @@ With `PG_NO_JOBS=1` (one thread): export-pseudo-c 29.7 s (1.32x from the single-
   - The implicit project picks up the LoadLibrary'd dll: 6 lookups resolved into it, and `xrefs fx_exported_mul
     --project` on the dll lists the GetProcAddress use, the hashed call and xprog's static import.
   - The CRT's own lookups show up too: `CorExitProcess`, and `try_get_function_slow`, whose name comes from a table.
+- **Real compilers** (2026-12-02, `tests/fixtures/lazyimp/`, `tools/gen_lazyimp_fixtures.ps1`): our own lazy_importer-
+  shaped header (every variant: get / safe / cached / forwarded / in / nt, case-insensitive, hardened module checks)
+  in 25 site functions (67 rows, 52 exports of ntdll / kernel32 / user32 / advapi32 / ws2_32), and a GetProcAddress
+  program (15 rows), built by MSVC 14.52 (x64 / x86, /O1 /O2 /Ox /Od), clang-cl 23 (x64 / x86, /O1 /O2), clang 23 -Os
+  and mingw gcc 13.2 (x64, -O1 -O2 -O3 -Os): 36 no-CRT exes, 4.6–39 KB. The truth is what each program resolved when
+  run (checked against a by-name export walk). Every row of every exe resolves with the right dll!export, function,
+  slot and call; no extra records; the decompiled calls are named (ordinal lookups excepted).
+  - Before: the x86 builds had no site functions at all (`push offset fn` never made a function start), gcc's
+    `x == H * prime⁻¹` compares and `cmp mem, imm` were never cracked, and one `use` named the wrong export.
+  - Merged with the scheme catalog (§6.5, 2026-12-02): on the catalog alone the lazyimp exes missed every
+    `forwarded()` and `LI_MODULE` lookup, all of gcc's and both /Od builds (461 failed checks); the additions above
+    bring every row back. Cost unchanged from the catalog alone (pass time, same lookups): ntdll 2.6 ms (0),
+    kernelbase 4.8 ms (72), shell32 20 ms (316); mshtml 47 ms, 314 lookups instead of 272 (GetProcAddress sites
+    through esp-tracked x86 frames / stack slots: Uniscribe exports of GDI32, ieframe ordinals). The modules-only
+    rule without the export-walker condition made ntdll 2.5 s and 836 false records.
 ### Managed formats M13–M18 + T4 (2026-12-01 / 02, release, 16-thread machine shared with ~15 agents)
 
 Per-format detail: [MANAGED.md](MANAGED.md) §3 / §5.
@@ -2825,6 +2880,26 @@ Per-format detail: [MANAGED.md](MANAGED.md) §3 / §5.
   uninitialized `DecBuf`, decode-cache / gap scan on huge VirtualSize).
 - Strings pass: skipping unterminated printable runs in one step took a 750 KB MSI from 10.3 s to 1.25 ms (same
   output on every image).
+### Semantic fixtures: decompiled bytecode executed against runtime truth (2026-12-02, release)
+
+MANAGED.md §5; every case of every build passes except two skipped Dalvik functions (PLAN.md).
+
+| Set | Builds | Cases per build |
+|---|---|---|
+| wasm `sem_wasm.c` | clang wasm32 -O0 / -O1 / -O2 / -O3 / -Os / -Oz / -g / mvp / simd, wasm64 | 3 882 |
+| .NET | in-box csc / vbc, Roslyn, fsc, ilasm, R2R (12) | 124 – ~3 200 |
+| JVM | javac 8 / 17 / 21 / 25 × `-g` / `-g:none` (8 jars) | 4 275 – 4 366 |
+| Dalvik | d8 min-api 21 / 26 / 34 × debug / release, R8 | ~4 275 |
+
+- First wasm run (evaluator complete): 70–85 % of cases per build; most failures were decompiler bugs (§12,
+  2026-12-02): lost switch defaults (also in JVM, Dalvik, CIL), int expressions shifted / divided without their
+  unsigned cast, float bits used as ints, signed byte slots read zero-extended, global widths lost in `data_X[i]`,
+  byte offsets added to `int *`, a loop at the entry dropped as dead (an infinite loop in `ack` at -Oz), wasm
+  reinterprets as copies. JVM / Dalvik / CIL found their own (agents' branches, §12 and the commits): NaN compares,
+  checked arithmetic, unsigned conversions, generic arguments, exception-handler data flow, virtual calls inlined,
+  javac / d8 exception tables, Dalvik register typing.
+- Run time: the semantic tests take ~1–4 s each in the parallel run; the full suite 952 321 checks, 0 failed.
+
 ### Emulator sandbox (2026-12-02, release, AMD Zen host, Windows 11 26300 with 10.0.26100.9974 DLLs, shared machine)
 
 Interpreter speed (`peregrine-tests -v emu`; ranges over the unit runs and the integrated tree):

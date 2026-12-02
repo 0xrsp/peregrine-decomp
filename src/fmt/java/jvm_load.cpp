@@ -259,8 +259,23 @@ bool load_class(VmLoadCtx* c, Rva base, u32 size) {
         if (cf.cp[i].tag != JCP_STRING) continue;
         const u16 u = jvm_cp_name_index(&cf, d, i);
         u32 len;
-        if (!jvm_cp_utf8(&cf, d, u, &len)) continue;
-        vm_add_string(m, VmString{ base + cf.cp[u].off + 3, len, VSE_MUTF8 });
+        const u8* text = jvm_cp_utf8(&cf, d, u, &len);
+        if (!text) continue;
+        const Rva at = base + cf.cp[u].off + 3;
+        // a StringConcatFactory recipe ("x \1 y", \1 = an argument, \2 = a constant): its constant pieces are the
+        // literals (vl_jvm.cpp prints `__concat("x ", a, " y")`)
+        bool recipe = false;
+        for (u32 k = 0; k < len && !recipe; ++k) recipe = text[k] == 1 || text[k] == 2;
+        if (!recipe) {
+            vm_add_string(m, VmString{ at, len, VSE_MUTF8 });
+            continue;
+        }
+        for (u32 k = 0; k < len;) {
+            u32 e = k;
+            while (e < len && text[e] != 1 && text[e] != 2) ++e;
+            if (e > k) vm_add_string(m, VmString{ at + k, e - k, VSE_MUTF8 });
+            k = e + 1;
+        }
     }
     s->classes[s->class_count++] = ci;
     return true;

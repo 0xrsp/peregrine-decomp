@@ -117,15 +117,17 @@ TEST(test_dynimport_sites, "dynimports: sites") {
             CHECK(dynimport_is_function(*g) && dynimport_addr(*g) == g->slot);
         }
 
-        // Libraries named indirectly. x86 /O2 addresses these frames by esp, which isn't tracked: unknown, never wrong.
-        const struct { const char* fn; const char* lib; } indirect[] = {
-            { "fx_from_handle_ex", "fx_handle_ex.dll" }, { "fx_from_built", "fx_built.dll" },
-            { "fx_from_append", "fx_append.dll" }, { "fx_from_unknown", nullptr },
+        // Libraries named indirectly. x86 /O2 addresses these frames by esp (tracked from the entry); the built path's
+        // writer is a cdecl call whose argument pops come later: unknown there, never wrong.
+        const struct { const char* fn; const char* lib; bool x86_unknown; } indirect[] = {
+            { "fx_from_handle_ex", "fx_handle_ex.dll", false }, { "fx_from_built", "fx_built.dll", true },
+            { "fx_from_append", "fx_append.dll", false }, { "fx_from_unknown", nullptr, false },
         };
         for (const auto& t : indirect) {
             const DynImport* g = find_dyn(a, DI_PROC, t.fn);
             const bool known = g && g->lib && t.lib && !strcmp(g->lib, t.lib);
-            CHECKF(g && (known || (!g->lib && (!t.lib || strstr(exe, "x86")))), "%s: %s library %s", exe, t.fn, g && g->lib ? g->lib : "-");
+            CHECKF(g && (known || (!g->lib && (!t.lib || (t.x86_unknown && strstr(exe, "x86"))))), "%s: %s library %s", exe, t.fn,
+                   g && g->lib ? g->lib : "-");
         }
         // use_joined_handle(): GetModuleHandleA, else LoadLibraryA; the handle reaches the lookups over the join
         const char* joined[] = { "GetCurrentProcessorNumberEx", "GetNumaHighestNodeNumber", "GetLargePageMinimum" };

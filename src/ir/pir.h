@@ -87,8 +87,8 @@ enum PirKind : u16 {
     P_SELECT,                       // s0 ? s1 : s2
     P_FADD, P_FSUB, P_FMUL, P_FDIV, P_FNEG, P_FABS, P_FSQRT, P_FMIN, P_FMAX,
     P_FEQ, P_FNE, P_FLT, P_FLE, P_FUNORD,
-    P_I2F,                          // signed integer s0 -> float (size)
-    P_F2I,                          // float s0 -> integer, truncating
+    P_I2F,                          // signed integer s0 -> float (size); aux PIR_CVT_UNSIGNED: s0 is unsigned
+    P_F2I,                          // float s0 -> integer, truncating; aux PIR_CVT_UNSIGNED: to an unsigned integer
     P_F2IR,                         // float s0 -> integer, current rounding mode
     P_F2F,                          // float s0 -> float of another size
     P_FLAGS,                        // flags = producer aux (FlagKind) of s0, s1; s2 = previous flags (partial)
@@ -129,6 +129,7 @@ enum PirKind : u16 {
 enum VmCallKind : u8 { VCK_STATIC, VCK_INSTANCE /* call of an instance method */, VCK_VIRTUAL, VCK_INTERFACE, VCK_SPECIAL };
 enum VmFieldAccess : u8 { VFA_INSTANCE, VFA_STATIC, VFA_ADDR = 2 /* bit */ };
 enum : u8 { VNEW_OBJECT, VNEW_ARRAY };
+enum : u8 { PIR_CVT_UNSIGNED = 1 };   // P_I2F / P_F2I aux: the integer side is unsigned
 inline bool pir_is_call(u16 k) { return k == 0 + P_CALL || k == 0 + P_MCALL || k == 0 + P_NEW; }
 
 enum PirOpFlags : u8 {
@@ -178,7 +179,10 @@ struct PirOp {
 
 // ---- blocks / function ----
 
-enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub */, PB_UNREACHABLE = 2 };
+// PB_PIECE (with PB_SYNTH): the rest of a bytecode block split inside a guarded range (vl_jvm.cpp), `start` = its
+// first instruction
+enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub, block in front of a looping entry (ssa.cpp) */, PB_UNREACHABLE = 2,
+                           PB_PIECE = 4 };
 constexpr u64 PIR_BLK_CALL = 1ull << 63;   // PirFunc.blk_wmask: the block contains a call
 
 struct PirBlock {
@@ -208,11 +212,22 @@ struct PirIndirect {
 struct PirFunc;
 
 // Bytecode functions (MANAGED.md §2.8, ir/vl.h): what the emitter needs beyond the ops. Null for native code.
+// A debug-info local with its code range (JVM LocalVariableTable, dex debug info): one slot / register holds
+// different variables over the method; the emitter names a variable by the scope its first store opens.
+struct PirVmScope {
+    u32 var;                        // LS_VAR index
+    Rva lo, hi;                     // instructions where the name is live
+    const char* name;
+    const char* type;               // C type text, null = by size and use
+};
+
 struct PirVmInfo {
     u32 nparams;                    // LS_VAR [0, nparams): the parameters, in order (the `this` argument included)
     u32 nvars;                      // LS_VAR [0, nvars) have names / types below
     const char* const* names;       // per variable: name, null = automatic (a1.. / v1..)
     const char* const* types;       // per variable: C type text, null = by size and use
+    const PirVmScope* scopes;       // locals by code range (they win over names / types of their variable), sorted by lo
+    u32 nscopes;
     i64 mem_bias;                   // VF_MEM constants: VA = image base + mem_bias + c
     u8 isa;                         // Isa of the function
     u8 managed;                     // object model (CIL / JVM / Dalvik): managed call syntax in the output
@@ -227,6 +242,10 @@ enum VmInsnName : u8 {
     VIN_OWNER,                      // its declaring type
     VIN_TYPE,                       // type operand
     VIN_VTYPE,                      // type of the value the instruction produces (field / return / cast type)
+    VIN_PARAMS,                     // a call's declared parameters, one JVM descriptor letter each (`this` left out):
+                                    // "CZI", "L" for any reference (char / boolean arguments print typed)
+    VIN_LABELS,                     // a pattern switch's case labels (JVM SwitchBootstraps arguments), ';'-separated:
+                                    // a type name, @<rva> a string literal, #<n> an integer
 };
 
 struct Decompiler;

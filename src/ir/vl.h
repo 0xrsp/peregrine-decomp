@@ -89,6 +89,18 @@ void vb_cbranch(VlBuild* b, u32 cond);                        // cond: any size,
 // switch on `index`: targets per index value, explicit default; adds a PirIndirect record (index set after SSA by
 // vl_fix_switches).
 void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt);
+// "(I[CLjava/lang/String;Z)V" -> "ILLZ" (VIN_PARAMS): one letter per parameter, L for references and arrays.
+u32 desc_param_letters(const char* desc, char* buf, u32 cap);
+// A function's prologue (parameters into their slots, zeroed locals) runs once: when a branch goes back to the entry
+// block (a loop at the first instruction), vl_prologue_begin starts a synthetic block in front of it and returns it
+// (else NONE: the prologue goes at the start of the entry block); vl_prologue_end closes it with a branch to `entry`
+// and makes it the function's entry.
+u32 vl_prologue_begin(VlBuild* b, const Analysis* a, u32 func, u32 entry);
+void vl_prologue_end(VlBuild* b, u32 pro, u32 entry);
+// Three-way compare -1 / 0 / 1 of x and y (JVM lcmp / fcmpl / fcmpg, Dalvik cmp*): zext(x > y) - zext(x < y), where
+// for floats an unordered pair (NaN) counts as less (`nan_greater` false: fcmpl) or greater (fcmpg). opt.cpp folds a
+// compare of the result with 0 back into one relation.
+u32 vb_cmp3(VlBuild* b, u32 x, u32 y, bool fl, bool nan_greater);
 // After SSA: PirIndirect.index of every switch = its P_SWITCH operand.
 void vl_fix_switches(PirFunc* f);
 // Local block (index in the function's analysis blocks) starting at rva, NONE.

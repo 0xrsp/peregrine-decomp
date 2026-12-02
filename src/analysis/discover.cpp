@@ -2,6 +2,7 @@
 // and calls, stop at returns, traps, indirect jumps and calls that don't return. Marks the byte map and
 // appends instructions (unsorted; cfg.cpp sorts them).
 #include "analysis/internal.h"
+#include "arch/zyd.h"
 #include "core/jobs.h"
 #include "core/timer.h"
 #include <stdlib.h>
@@ -461,6 +462,22 @@ static bool scope_record_shape(const Image* img, ExecRange* ex, Rva site) {
     return site >= 4 && level(site - 4) && reloc_to_exec(img, ex, site + 4);      // filter: handler follows
 }
 
+// A `ret` follows at rva with eax unchanged: `mov eax, offset label` there is a C++ catch funclet handing back where
+// its function continues (x86), not a callback.
+static bool returns_eax(const Image* img, Rva rva) {
+    for (u32 k = 0; k < 8 && rva < img->mem_size; ++k) {
+        const u32 avail = img->mem_size - rva < 15 ? img->mem_size - rva : 15;
+        Insn in;
+        X86RegOps ops;
+        const u32 len = x86_decode(img->arch, img->mem + rva, avail, img->base, rva, &in);
+        if (!len) return false;
+        if (in.flow == FLOW_RET) return true;
+        if (in.flow != FLOW_NONE || !x86_reg_ops(img->arch, img->mem + rva, avail, &ops) || (ops.written & 1)) return false;
+        rva += len;
+    }
+    return false;
+}
+
 // Pointers in data (found through base relocations) to code nobody reached: vtables, callback tables.
 // x64: accepted unless they point into the middle of a .pdata function. x86 has no .pdata and code labels are
 // absolute pointers too: words of recovered jump / EH tables are BF_DATA by now; without a prologue a target must
@@ -484,6 +501,34 @@ static void seed_data_pointers(Builder* b) {
                    (decoded || scope_record_shape(img, &ex, site) || !plausible_code(b, t))) {
             continue;
         }
+        add_seed(b, t, FN_DATA_PTR);
+        if (!decoded) push_work(b, t);
+    }
+    // Code addresses taken by instructions: callbacks handed to other functions. x86: relocated immediates (`push
+    // offset fn`, `mov [esp+4], offset fn`, `mov reg, offset fn`); x64: `lea reg, [rip+fn]` (leaf functions have no
+    // .pdata entry to name them).
+    if (img->format != FMT_PE || (img->arch != ARCH_X86 && img->arch != ARCH_X64)) return;
+    const u32 ninsns = b->insns.count;
+    for (u32 i = 0; i < ninsns; ++i) {
+        const Insn& in = b->insns.data[i];
+        Rva t = RVA_NONE;
+        if (img->arch == ARCH_X64) {
+            if (in.mnemonic != ZYDIS_MNEMONIC_LEA || in.target == RVA_NONE) continue;
+            t = in.target;
+            const RtFunc* rt = in_exec(img, &ex, t) ? image_rtfunc_at(img, t) : nullptr;
+            if (rt && rt->begin != t) continue;
+        } else {
+            const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
+            u32 v;
+            if (in.len < 5 || !x86_imm_opcode(img->mem + in.rva, avail, false) || !has_reloc(img, in.rva + in.len - 4) ||
+                !rd32_at(img, in.rva + in.len - 4, &v))
+                continue;
+            if (img->mem[in.rva] == 0xB8 && returns_eax(img, in.rva + in.len)) continue;
+            t = image_rva(img, v);
+        }
+        if (t == RVA_NONE || !in_exec(img, &ex, t) || (b->bytes[t] & (BF_CODE_TAIL | BF_DATA))) continue;
+        const bool decoded = (b->bytes[t] & BF_CODE) != 0;
+        if (!x86_prologue(img, t) && !after_padding(img, t) && (decoded || !plausible_code(b, t))) continue;
         add_seed(b, t, FN_DATA_PTR);
         if (!decoded) push_work(b, t);
     }

@@ -413,6 +413,8 @@ static bool resolve_dynamic(Workspace* ws, u32 id, const Analysis* a, u32 di, Pr
     ns += dyn_hash_seeds(a, d.func, seeds + ns, ARRAY_COUNT(seeds) - ns);
     const u8 forms[] = { base.form, 0, AHN_LOWER };
     const bool wide = (d.flags & DIF_WIDE) != 0;
+    // gcc compares an FNV-1a hash before its last multiply: `x == H * prime^-1` (the constant times the prime is H)
+    const bool fnv = base.algo == apihash_algo_find("fnv1a") && !wide;
     for (u32 p = 0; p < ws->progs.count; ++p) {
         const Program* tp = p != id ? ws_program(ws, p) : nullptr;
         if (!tp) continue;
@@ -424,6 +426,7 @@ static bool resolve_dynamic(Workspace* ws, u32 id, const Analysis* a, u32 di, Pr
                 for (u8 f : forms) {
                     const ApiHashScheme sc = { base.algo, f, seeds[s], s ? 0u : base.key };
                     if (apihash_match(&sc, d.hash, wide, n, mod)) return finish(p, e);
+                    if (fnv && apihash_match(&sc, (u32)d.hash * FNV1A_PRIME, false, n, mod)) return finish(p, e);
                 }
         }
     }

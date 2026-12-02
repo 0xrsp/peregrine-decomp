@@ -1,0 +1,34 @@
+# Semantic truth (tests/vl_eval.h) for com.peregrine.sem.*; tools/managed_fixtures/gen_sem_java.ps1: written by
+# com.peregrine.semrun.Truth on JDK 8 / 17 / 21 / 25 (identical on each). Part: j21
+com.peregrine.sem.Modern21.recordPatterns|i:0;i:0|i:0
+com.peregrine.sem.Modern21.recordPatterns|i:0;i:5|i:15
+com.peregrine.sem.Modern21.recordPatterns|i:0;i:11|i:1011
+com.peregrine.sem.Modern21.recordPatterns|i:0;i:-2|i:-6
+com.peregrine.sem.Modern21.recordPatterns|i:1;i:0|i:0
+com.peregrine.sem.Modern21.recordPatterns|i:1;i:5|i:30
+com.peregrine.sem.Modern21.recordPatterns|i:1;i:11|i:132
+com.peregrine.sem.Modern21.recordPatterns|i:1;i:-2|i:2
+com.peregrine.sem.Modern21.recordPatterns|i:2;i:0|i:0
+com.peregrine.sem.Modern21.recordPatterns|i:2;i:5|i:1000
+com.peregrine.sem.Modern21.recordPatterns|i:2;i:11|i:2200
+com.peregrine.sem.Modern21.recordPatterns|i:2;i:-2|i:-400
+com.peregrine.sem.Modern21.typeSwitch|i:0|i:4
+com.peregrine.sem.Modern21.typeSwitch|i:1|i:101
+com.peregrine.sem.Modern21.typeSwitch|i:2|i:285
+com.peregrine.sem.Modern21.typeSwitch|i:3|i:503
+com.peregrine.sem.Modern21.typeSwitch|i:4|i:-1
+com.peregrine.sem.Modern21.typeSwitch|i:5|i:701
+com.peregrine.sem.Modern21.typeSwitch|i:6|i:999
+com.peregrine.sem.Modern21.typeSwitch|i:7|i:999
+com.peregrine.sem.Modern21.typeSwitch|i:8|i:4
+com.peregrine.sem.Modern21.typeSwitch|i:100|i:-1
+com.peregrine.sem.Modern21.enumPattern|i:0|i:5
+com.peregrine.sem.Modern21.enumPattern|i:1|i:14
+com.peregrine.sem.Modern21.enumPattern|i:2|i:52
+com.peregrine.sem.Modern21.enumPattern|i:3|i:0
+com.peregrine.sem.Modern21.stringPattern|s:61|s:6162
+com.peregrine.sem.Modern21.stringPattern|s:62|s:6162
+com.peregrine.sem.Modern21.stringPattern|s:61626364|s:6C6F6E673A34
+com.peregrine.sem.Modern21.stringPattern|s:7879|s:6F746865723A7879
+com.peregrine.sem.Modern21.stringPattern|s:|s:6F746865723A
+com.peregrine.sem.Modern21.stringPattern|n:|s:6E756C6C

@@ -1,0 +1,12 @@
+# Hand-written truth for wasm_basic.c (wasm/src/c/wasm_basic.c), from its source: smoke test of tests/vl_eval.cpp.
+fib|i:0|l:0
+fib|i:1|l:1
+fib|i:2|l:1
+fib|i:10|l:55
+fib|i:20|l:6765
+apply|i:0;i:5;i:3|i:8
+apply|i:1;i:5;i:3|i:2
+apply|i:2;i:-5;i:3|i:-15
+apply|i:3;i:-7;i:2|i:-3
+apply|i:3;i:7;i:0|i:0
+apply|i:7;i:7;i:7|i:1

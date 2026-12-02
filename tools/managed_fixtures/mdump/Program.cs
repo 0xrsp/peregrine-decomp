@@ -28,6 +28,7 @@ static class Program
         if (args.Length >= 3 && args[0] == "meta") { File.WriteAllText(args[2], MetaDump.Run(args[1]), new UTF8Encoding(false)); return 0; }
         if (args.Length >= 2 && args[0] == "resw") { Res.Write(args[1]); return 0; }
         if (args.Length >= 3 && args[0] == "resdump") { File.WriteAllText(args[2], Res.Dump(args[1]), new UTF8Encoding(false)); return 0; }
+        if (args.Length >= 4 && args[0] == "bundlecheck") { File.WriteAllText(args[3], Bundle.Check(args[1], args[2]), new UTF8Encoding(false)); return 0; }
         Console.Error.WriteLine("usage: mdump meta <asm> <out> | resw <out.resources> | resdump <in.resources> <out>");
         return 2;
     }
@@ -77,6 +78,29 @@ static class Res
             rows.Add(name + "\t" + type + "\t" + Fmt.Value(v) + "\traw=" + Convert.ToHexString(data));
         }
         foreach (var row in rows) sb.Append(row).Append('\n');
+        return sb.ToString();
+    }
+}
+
+// Members of a single-file bundle, from the files of the same app published without PublishSingleFile: name, size,
+// sha256 prefix, and the offset of the file's bytes inside the bundle when they are stored uncompressed.
+static class Bundle
+{
+    public static string Check(string bundlePath, string dir)
+    {
+        byte[] bundle = File.ReadAllBytes(bundlePath);
+        var sb = new StringBuilder();
+        sb.Append("# members of ").Append(Path.GetFileName(bundlePath)).Append(": relative path, size, sha256[:16], offset in the bundle (or 'compressed / not stored')\n");
+        var files = Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
+            .Select(f => Path.GetRelativePath(dir, f).Replace('\\', '/')).OrderBy(f => f, StringComparer.Ordinal);
+        foreach (var rel in files)
+        {
+            byte[] data = File.ReadAllBytes(Path.Combine(dir, rel));
+            int at = data.Length == 0 ? -1 : bundle.AsSpan().IndexOf(data);
+            string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).Substring(0, 16).ToLowerInvariant();
+            sb.Append(rel).Append('\t').Append(data.Length).Append('\t').Append(hash).Append('\t')
+              .Append(at >= 0 ? "0x" + at.ToString("X") : "compressed / not stored").Append('\n');
+        }
         return sb.ToString();
     }
 }
@@ -284,7 +308,9 @@ static class MetaDump
         Refs();
         Attributes();
         Resources();
-        return sb.ToString();
+        // Legacy csc names its <PrivateImplementationDetails> class after the MVID: not deterministic.
+        return System.Text.RegularExpressions.Regex.Replace(sb.ToString(), @"<PrivateImplementationDetails>\{[0-9A-Fa-f-]{36}\}",
+                                                            "<PrivateImplementationDetails>{GUID}");
     }
 
     static void Header()

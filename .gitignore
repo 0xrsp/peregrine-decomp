@@ -11,3 +11,4 @@ imgui.ini
 *.pgdb
 *.pgdb.tmp
 .toolchains/
+.corpus/

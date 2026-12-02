@@ -8,7 +8,7 @@
 # Locations (override with environment variables; tools/gen_managed_fixtures.ps1 sets them from its parameters):
 #   PG_TOOLCHAINS_PS1   toolchains.ps1 to use (default: tools/toolchains.ps1 of this checkout; a git worktree has no
 #                       .toolchains/, so point it at the main checkout's copy)
-#   PEREGRINE_CORPUS    uncommitted corpus root for fixtures over the size cap (default: <repo>/.corpus)
+#   PEREGRINE_CORPUS    uncommitted corpus root for fixtures over the size cap (default: .corpus next to .toolchains)
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2
 
@@ -17,7 +17,8 @@ $script:FxRoot = Join-Path $script:Repo "tests\fixtures\managed"
 $script:SizeCap = 256KB
 $script:TcPs1 = if ($env:PG_TOOLCHAINS_PS1) { $env:PG_TOOLCHAINS_PS1 } else { Join-Path $script:Repo "tools\toolchains.ps1" }
 $script:TcDir = [IO.Path]::GetFullPath((Join-Path (Split-Path $script:TcPs1) "..\.toolchains"))
-$script:CorpusRoot = if ($env:PEREGRINE_CORPUS) { $env:PEREGRINE_CORPUS } else { Join-Path $script:Repo ".corpus" }
+# Default corpus: next to .toolchains/ (the main checkout when run from a worktree with PG_TOOLCHAINS_PS1).
+$script:CorpusRoot = if ($env:PEREGRINE_CORPUS) { $env:PEREGRINE_CORPUS } else { Join-Path (Split-Path $script:TcDir) ".corpus" }
 $script:TcEnvCache = @{}
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -112,6 +113,10 @@ function Invoke-Tool {
     if ($err -and -not $Quiet) { Write-Host $err -ForegroundColor DarkGray }
     if ($p.ExitCode -ne 0 -and -not $AllowFail) {
         if ($Quiet -and $err) { Write-Host $err -ForegroundColor DarkGray }
+        if ($Quiet -and -not $Out -and $bytes.Length) {
+            $text = [Text.Encoding]::UTF8.GetString($bytes)
+            Write-Host $text.Substring([Math]::Max(0, $text.Length - 3000)) -ForegroundColor DarkGray
+        }
         throw "$Exe failed with exit code $($p.ExitCode): $($psi.Arguments)"
     }
     return $p.ExitCode
@@ -124,9 +129,10 @@ function Write-TextLf([string]$path, [string]$text) {
     [IO.File]::WriteAllText($path, $t, $script:Utf8NoBom)
 }
 
-function Convert-Dump([string]$path, [string[]]$Replace = @(), [string[]]$DropLinesMatching = @()) {
+function Convert-Dump([string]$path, [string[]]$Replace = @(), [string[]]$DropLinesMatching = @(), [string[]]$Regex = @()) {
     $t = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
     $t = $t -replace "`r`n", "`n"
+    for ($i = 0; $i + 1 -lt $Regex.Count; $i += 2) { $t = $t -replace $Regex[$i], $Regex[$i + 1] }
     for ($i = 0; $i + 1 -lt $Replace.Count; $i += 2) {
         $from = $Replace[$i]; $to = $Replace[$i + 1]
         $t = $t.Replace($from, $to)
@@ -146,7 +152,9 @@ function Convert-Dump([string]$path, [string[]]$Replace = @(), [string[]]$DropLi
 
 # Copies a generated fixture to tests/fixtures/managed/<fmt>/<rel> when it fits the size cap, else to the corpus.
 # Returns the destination path; records it in the manifest list for the README.
-$script:Placed = New-Object System.Collections.ArrayList
+if (-not (Get-Variable -Name Placed -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:Placed = New-Object System.Collections.ArrayList     # kept when a generator dot-sources another one
+}
 function Save-Fixture([string]$src, [string]$fmt, [string]$rel, [switch]$ForceCorpus) {
     $len = (Get-Item $src).Length
     $toCorpus = $ForceCorpus -or ($len -gt $script:SizeCap)

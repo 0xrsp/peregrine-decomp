@@ -50,9 +50,10 @@ foreach ($f in $fixtures) {
     Invoke-Mdump @("meta", $bin, (Join-Path $gt "$($f.Name).mdump.txt"))
     $il = Join-Path $gt "$($f.Name).il.txt"
     Invoke-Tool -Exe ilspycmd -ArgList @("-il", $bin) -Out $il -Quiet | Out-Null
-    Convert-Dump $il -Replace @($built, ".") -DropLinesMatching @('^// MVID', '^\s*// Timestamp', '^// Image base')
+    Convert-Dump $il -Replace @($built, ".") -DropLinesMatching @('^// MVID', '^\s*// Timestamp', '^// Image base') `
+        -Regex @('<PrivateImplementationDetails>\{[0-9A-Fa-f-]{36}\}', '<PrivateImplementationDetails>{GUID}')
 }
 Register-FxFiles "dotnet" "build"
 
-& (Join-Path $PSScriptRoot "gen_dotnet_sdk.ps1") -MdumpDll $mdump
+. (Join-Path $PSScriptRoot "gen_dotnet_sdk.ps1") -MdumpDll $mdump
 Write-PlacedList "dotnet"

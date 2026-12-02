@@ -1,0 +1,458 @@
+# mdump meta hello.dll (System.Reflection.Metadata 10.0.0.0)
+
+## pe
+machine: 0x8664 characteristics: 0x0022 magic: PE32Plus subsystem: WindowsCui dllcharacteristics: 0x8560
+section .text rva=0x2000 vsize=0x36CA raw=0x200 rawsize=0x3800
+section .rsrc rva=0x6000 vsize=0x57C raw=0x3A00 rawsize=0x600
+cor: runtime 2.5 flags=0x1 entrypoint=0x06000015
+cor: metadata rva=0x23F8 size=0x1148 resources rva=0x0 size=0x0 strongname size=0x0 r2r(managednativeheader) size=0x0
+debug: type=CodeView version=256.20557 portable
+debug: type=PdbChecksum version=1.0
+debug: type=Reproducible version=0.0
+debug: type=EmbeddedPortablePdb version=256.256
+metadata: version="v4.0.30319" kind=Ecma335 size=0x1148
+
+## tables (index name rows rowsize offset-in-metadata)
+00 Module 1 10 0xD8
+01 TypeRef 39 6 0xE2
+02 TypeDef 7 14 0x1CC
+04 Field 6 6 0x22E
+06 MethodDef 26 14 0x252
+08 Param 23 6 0x3BE
+09 InterfaceImpl 2 4 0x448
+0A MemberRef 51 6 0x450
+0B Constant 1 6 0x582
+0C CustomAttribute 42 6 0x588
+0E DeclSecurity 1 6 0x684
+11 StandAloneSig 4 2 0x68A
+15 PropertyMap 1 4 0x692
+17 Property 3 6 0x696
+18 MethodSemantics 5 6 0x6A8
+1A ModuleRef 1 2 0x6C6
+1B TypeSpec 7 2 0x6C8
+1C ImplMap 1 8 0x6D6
+20 Assembly 1 22 0x6DE
+23 AssemblyRef 4 20 0x6F4
+29 NestedClass 1 4 0x744
+## heaps (name size offset-in-metadata)
+UserString 172 0xD30
+String 1508 0x74C
+Blob 860 0xDEC
+Guid 16 0xDDC
+
+## #Strings (offset value)
+0x1 "<Clone>$"
+0xA "<>9__1_0"
+0x13 "<Main>b__1_0"
+0x20 "IEquatable`1"
+0x2D "Comparison`1"
+0x3A "EqualityComparer`1"
+0x4D "List`1"
+0x54 "Int32"
+0x5A "Int64"
+0x60 "<>9"
+0x64 "<Module>"
+0x6D "a"
+0x6F "b"
+0x71 "<>c"
+0x75 "System.Collections.Generic"
+0x90 "Add"
+0x94 "<Age>k__BackingField"
+0xA9 "<Name>k__BackingField"
+0xBF "Append"
+0xC6 "Divide"
+0xCD "GetHashCode"
+0xD9 "get_Age"
+0xE1 "set_Age"
+0xE9 "IDisposable"
+0xF5 "RuntimeTypeHandle"
+0x107 "GetTypeFromHandle"
+0x119 "System.Console"
+0x128 "get_Name"
+0x131 "set_Name"
+0x13A "name"
+0x13F "System.Runtime"
+0x14E "WriteLine"
+0x158 "GetType"
+0x160 "Dispose"
+0x168 "CompilerGeneratedAttribute"
+0x183 "UnverifiableCodeAttribute"
+0x19D "DebuggableAttribute"
+0x1B1 "NullableAttribute"
+0x1C3 "AssemblyTitleAttribute"
+0x1DA "TargetFrameworkAttribute"
+0x1F3 "AssemblyFileVersionAttribute"
+0x210 "AssemblyInformationalVersionAttribute"
+0x236 "SecurityPermissionAttribute"
+0x252 "AssemblyConfigurationAttribute"
+0x271 "RefSafetyRulesAttribute"
+0x289 "CompilationRelaxationsAttribute"
+0x2A9 "AssemblyProductAttribute"
+0x2C2 "LibraryImportAttribute"
+0x2D9 "NullableContextAttribute"
+0x2F2 "AssemblyCompanyAttribute"
+0x30B "RuntimeCompatibilityAttribute"
+0x329 "value"
+0x32F "Native"
+0x336 "System.Runtime.Versioning"
+0x350 "ToString"
+0x359 "obj"
+0x35D "EnsureSufficientExecutionStack"
+0x37C "original"
+0x385 "kernel32.dll"
+0x392 "hello.dll"
+0x39C "Program"
+0x3A4 "System"
+0x3AB "Sum"
+0x3AF "Boolean"
+0x3B7 "Main"
+0x3BC "SecurityAction"
+0x3CB "System.Reflection"
+0x3DD "DivideByZeroException"
+0x3F3 "Person"
+0x3FA "CompareTo"
+0x404 "MemberInfo"
+0x40F "Peregrine.Hello"
+0x41F "hello"
+0x425 "StringBuilder"
+0x433 "builder"
+0x43B "other"
+0x441 "Banner"
+0x448 "IGreeter"
+0x451 "GetEnumerator"
+0x45F ".ctor"
+0x465 ".cctor"
+0x46C "System.Diagnostics"
+0x47F "System.Runtime.InteropServices"
+0x49E "System.Runtime.CompilerServices"
+0x4BE "DebuggingModes"
+0x4CD "args"
+0x4D2 "Equals"
+0x4D9 "System.Security.Permissions"
+0x4F5 "System.Collections"
+0x508 "PrintMembers"
+0x515 "RuntimeHelpers"
+0x524 "Concat"
+0x52B "get_EqualityContract"
+0x540 "Object"
+0x547 "Deconstruct"
+0x553 "Greet"
+0x559 "left"
+0x55E "right"
+0x564 "IsExternalInit"
+0x573 "get_Default"
+0x57F "get_Current"
+0x58B "GetTickCount"
+0x598 "Sort"
+0x59D "MoveNext"
+0x5A6 "System.Text"
+0x5B2 "_prefix"
+0x5BA "op_Equality"
+0x5C6 "op_Inequality"
+0x5D4 "System.Security"
+## #US (offset value)
+0x1 "Person"
+0xF " { "
+0x17 "Name = "
+0x27 ", Age = "
+0x39 ", "
+0x3F "!"
+0x43 "Hello"
+0x4F "Ada"
+0x57 "Linus"
+0x63 " "
+0x67 "peregrine hello fixture "
+0x99 "caught "
+0xA9 ""
+0xAA ""
+0xAB ""
+
+## module "hello.dll" generation 0
+## assembly hello 1.2.3.0 culture="" flags=0x0 hash=Sha1 publickey=
+assemblyref 0x23000001 System.Runtime 10.0.0.0 culture="" flags=0x0 key=B03F5F7F11D50A3A
+assemblyref 0x23000002 System.Runtime.InteropServices 10.0.0.0 culture="" flags=0x0 key=B03F5F7F11D50A3A
+assemblyref 0x23000003 System.Collections 10.0.0.0 culture="" flags=0x0 key=B03F5F7F11D50A3A
+assemblyref 0x23000004 System.Console 10.0.0.0 culture="" flags=0x0 key=B03F5F7F11D50A3A
+moduleref 0x1A000001 .module kernel32.dll
+
+## typedefs
+
+type 0x02000001 <Module> flags=0x00000000 extends=nil
+
+type 0x02000002 Peregrine.Hello.IGreeter flags=0x001000A1 extends=nil
+  method 0x06000001 flags=0x05C6 impl=0x0000 instance string Greet(string)
+    param 0x08000001 seq=1 flags=0x0 "name"
+
+type 0x02000003 Peregrine.Hello.Person flags=0x00100101 extends=0x01000010 [System.Runtime]System.Object
+  implements 0x1B000001 class [System.Runtime]System.IEquatable`1<class Peregrine.Hello.Person>
+  field 0x04000001 flags=0x0021 string <Name>k__BackingField
+  field 0x04000002 flags=0x0021 int32 <Age>k__BackingField
+  method 0x06000002 flags=0x1886 impl=0x0000 instance void .ctor(string, int32)
+    param 0x08000002 seq=1 flags=0x0 "Name"
+    param 0x08000003 seq=2 flags=0x0 "Age"
+    body rva=0x2048 header=tiny maxstack=8 initlocals=False codesize=21 totalsize=22
+    il 02037D0100000402047D0200000402281200000A2A
+  method 0x06000003 flags=0x0881 impl=0x0000 instance class [System.Runtime]System.Type get_EqualityContract()
+    body rva=0x205E header=tiny maxstack=8 initlocals=False codesize=11 totalsize=12
+    il D003000002281300000A2A
+  method 0x06000004 flags=0x0886 impl=0x0000 instance string get_Name()
+    body rva=0x206A header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 027B010000042A
+  method 0x06000005 flags=0x0886 impl=0x0000 instance void modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit) set_Name(string)
+    param 0x08000004 seq=1 flags=0x0 "value"
+    body rva=0x2072 header=tiny maxstack=8 initlocals=False codesize=8 totalsize=9
+    il 02037D010000042A
+  method 0x06000006 flags=0x0886 impl=0x0000 instance int32 get_Age()
+    body rva=0x207B header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 027B020000042A
+  method 0x06000007 flags=0x0886 impl=0x0000 instance void modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit) set_Age(int32)
+    param 0x08000005 seq=1 flags=0x0 "value"
+    body rva=0x2083 header=tiny maxstack=8 initlocals=False codesize=8 totalsize=9
+    il 02037D020000042A
+  method 0x06000008 flags=0x00C6 impl=0x0000 instance string ToString()
+    body rva=0x208C header=fat maxstack=2 initlocals=True codesize=64 totalsize=76 locals=0x11000001 (class [System.Runtime]System.Text.StringBuilder)
+    il 731400000A0A0672010000706F1500000A2606720F0000706F1500000A26020628090000062C09061F206F1600000A26061F7D6F1600000A26066F1700000A2A
+  method 0x06000009 flags=0x0081 impl=0x0000 instance bool PrintMembers(class [System.Runtime]System.Text.StringBuilder)
+    param 0x08000006 seq=1 flags=0x0 "builder"
+    body rva=0x20D8 header=fat maxstack=2 initlocals=True codesize=71 totalsize=83 locals=0x11000002 (int32)
+    il 281800000A0372170000706F1500000A26030228040000066F1900000A260372270000706F1500000A26030228060000060A1200FE161F0000016F1700000A6F1500000A26172A
+  method 0x0600000A flags=0x0896 impl=0x0000 bool op_Inequality(class Peregrine.Hello.Person, class Peregrine.Hello.Person)
+    param 0x08000007 seq=1 flags=0x0 "left"
+    param 0x08000008 seq=2 flags=0x0 "right"
+    body rva=0x212B header=tiny maxstack=8 initlocals=False codesize=11 totalsize=12
+    il 0203280B00000616FE012A
+  method 0x0600000B flags=0x0896 impl=0x0000 bool op_Equality(class Peregrine.Hello.Person, class Peregrine.Hello.Person)
+    param 0x08000009 seq=1 flags=0x0 "left"
+    param 0x0800000A seq=2 flags=0x0 "right"
+    body rva=0x2137 header=tiny maxstack=8 initlocals=False codesize=19 totalsize=20
+    il 02032E0D022C0802036F0E0000062A162A172A
+  method 0x0600000C flags=0x00C6 impl=0x0000 instance int32 GetHashCode()
+    body rva=0x214B header=tiny maxstack=8 initlocals=False codesize=63 totalsize=64
+    il 281A00000A0228030000066F1B00000A20295555A55A281C00000A027B010000046F1D00000A5820295555A55A281E00000A027B020000046F1F00000A582A
+  method 0x0600000D flags=0x00C6 impl=0x0000 instance bool Equals(object)
+    param 0x0800000B seq=1 flags=0x0 "obj"
+    body rva=0x218B header=tiny maxstack=8 initlocals=False codesize=13 totalsize=14
+    il 02037503000002280E0000062A
+  method 0x0600000E flags=0x01E6 impl=0x0000 instance bool Equals(class Peregrine.Hello.Person)
+    param 0x0800000C seq=1 flags=0x0 "other"
+    body rva=0x219C header=fat maxstack=3 initlocals=True codesize=77 totalsize=89
+    il 02032E47032C42022803000006036F03000006282000000A2C2F281C00000A027B01000004037B010000046F2100000A2C17281E00000A027B02000004037B020000046F2200000A2A162A172A
+  method 0x0600000F flags=0x0086 impl=0x0000 instance class Peregrine.Hello.Person <Clone>$()
+    body rva=0x21F5 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 0273100000062A
+  method 0x06000010 flags=0x1881 impl=0x0000 instance void .ctor(class Peregrine.Hello.Person)
+    param 0x0800000D seq=1 flags=0x0 "original"
+    body rva=0x21FD header=tiny maxstack=8 initlocals=False codesize=31 totalsize=32
+    il 02281200000A02037B010000047D0100000402037B020000047D020000042A
+  method 0x06000011 flags=0x0086 impl=0x0000 instance void Deconstruct(string&, int32&)
+    param 0x0800000E seq=1 flags=0x2 "Name"
+    param 0x0800000F seq=2 flags=0x2 "Age"
+    body rva=0x221D header=tiny maxstack=8 initlocals=False codesize=17 totalsize=18
+    il 030228040000065104022806000006542A
+  property 0x17000001 flags=0x0 EqualityContract sig=instance class [System.Runtime]System.Type () get=0x06000003 set=nil
+  property 0x17000002 flags=0x0 Name sig=instance string () get=0x06000004 set=0x06000005
+  property 0x17000003 flags=0x0 Age sig=instance int32 () get=0x06000006 set=0x06000007
+
+type 0x02000004 Peregrine.Hello.Greeter flags=0x00100101 extends=0x01000010 [System.Runtime]System.Object
+  implements 0x02000002 Peregrine.Hello.IGreeter
+  field 0x04000003 flags=0x0021 string _prefix
+  method 0x06000012 flags=0x1886 impl=0x0000 instance void .ctor(string)
+    param 0x08000010 seq=1 flags=0x0 "prefix"
+    body rva=0x222F header=tiny maxstack=8 initlocals=False codesize=14 totalsize=15
+    il 02281200000A02037D030000042A
+  method 0x06000013 flags=0x01E6 impl=0x0000 instance string Greet(string)
+    param 0x08000011 seq=1 flags=0x0 "name"
+    body rva=0x223E header=tiny maxstack=8 initlocals=False codesize=23 totalsize=24
+    il 027B03000004723900007003723F000070282300000A2A
+
+type 0x02000005 Peregrine.Hello.Native flags=0x00100181 extends=0x01000010 [System.Runtime]System.Object
+  method 0x06000014 flags=0x2096 impl=0x0080 uint32 GetTickCount()
+    pinvoke module=kernel32.dll entry="GetTickCount" flags=0x0101
+
+type 0x02000006 Peregrine.Hello.Program flags=0x00100181 extends=0x01000010 [System.Runtime]System.Object
+  field 0x04000004 flags=0x8056 string Banner = String(70006500720065006700720069006E0065002000680065006C006C006F0020006600690078007400750072006500)
+  method 0x06000015 flags=0x0096 impl=0x0000 int32 Main(string[])
+    param 0x08000012 seq=1 flags=0x0 "args"
+    body rva=0x2258 header=fat maxstack=5 initlocals=True codesize=276 totalsize=316 locals=0x11000003 (class Peregrine.Hello.IGreeter, valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person>, class Peregrine.Hello.Person, int64, bool, int32, class [System.Runtime]System.DivideByZeroException)
+    il 724300007073120000060A732400000A25724F0000701F2473020000066F2500000A2572570000701F1C73020000066F2500000A257E06000004252D17267E05000004FE061A000006732600000A2580060000046F2700000A6F2800000A0B2B301201282900000A0C06086F040000066F01000006726300007008252D0426142B056F1700000A282A00000A282B00000A1201282C00000A2DC7DE0E1201FE160700001B6F2D00000ADC7267000070028E69195828160000060D1203282E00000A7263000070281400000616FE0313041204282F00000A282300000A282B00000A1F0A028E6928170000061305DE221306729900007011066F3000000A6F3100000A283200000A282B00000A161305DE0011052A
+    eh finally try=0x5F+0x3D handler=0x9C+0xE
+    eh catch try=0xE1+0xE handler=0xEF+0x22 catch=0x0100001B [System.Runtime]System.DivideByZeroException
+  method 0x06000016 flags=0x0096 impl=0x0000 int64 Sum(int32)
+    param 0x08000013 seq=1 flags=0x0 "n"
+    body rva=0x2394 header=fat maxstack=3 initlocals=True codesize=25 totalsize=37 locals=0x11000004 (int64, int32)
+    il 166A0A160B2B0C06076A076A5A580A0717580B070232F0062A
+  method 0x06000017 flags=0x0096 impl=0x0000 int32 Divide(int32, int32)
+    param 0x08000014 seq=1 flags=0x0 "a"
+    param 0x08000015 seq=2 flags=0x0 "b"
+    body rva=0x23B9 header=tiny maxstack=8 initlocals=False codesize=4 totalsize=5
+    il 02035B2A
+
+type 0x02000007 Peregrine.Hello.Program/<>c flags=0x00102103 extends=0x01000010 [System.Runtime]System.Object nested-in=0x02000006
+  field 0x04000005 flags=0x0036 class Peregrine.Hello.Program/<>c <>9
+  field 0x04000006 flags=0x0016 class [System.Runtime]System.Comparison`1<class Peregrine.Hello.Person> <>9__1_0
+  method 0x06000018 flags=0x1891 impl=0x0000 void .cctor()
+    body rva=0x23BE header=tiny maxstack=8 initlocals=False codesize=11 totalsize=12
+    il 731900000680050000042A
+  method 0x06000019 flags=0x1886 impl=0x0000 instance void .ctor()
+    body rva=0x23CA header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 02281200000A2A
+  method 0x0600001A flags=0x0083 impl=0x0000 instance int32 <Main>b__1_0(class Peregrine.Hello.Person, class Peregrine.Hello.Person)
+    param 0x08000016 seq=1 flags=0x0 "a"
+    param 0x08000017 seq=2 flags=0x0 "b"
+    body rva=0x23D4 header=fat maxstack=2 initlocals=True codesize=21 totalsize=33 locals=0x11000002 (int32)
+    il 036F060000060A1200046F06000006283300000A2A
+
+## typerefs
+0x01000001 [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute
+0x01000002 [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute
+0x01000003 [System.Runtime]System.Diagnostics.DebuggableAttribute
+0x01000004 [System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes
+0x01000005 [System.Runtime]System.Runtime.Versioning.TargetFrameworkAttribute
+0x01000006 [System.Runtime]System.Reflection.AssemblyCompanyAttribute
+0x01000007 [System.Runtime]System.Reflection.AssemblyConfigurationAttribute
+0x01000008 [System.Runtime]System.Reflection.AssemblyFileVersionAttribute
+0x01000009 [System.Runtime]System.Reflection.AssemblyInformationalVersionAttribute
+0x0100000A [System.Runtime]System.Reflection.AssemblyProductAttribute
+0x0100000B [System.Runtime]System.Reflection.AssemblyTitleAttribute
+0x0100000C [System.Runtime]System.Security.Permissions.SecurityAction
+0x0100000D [System.Runtime]System.Security.Permissions.SecurityPermissionAttribute
+0x0100000E [System.Runtime]System.Security.UnverifiableCodeAttribute
+0x0100000F [System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute
+0x01000010 [System.Runtime]System.Object
+0x01000011 [System.Runtime]System.IEquatable`1
+0x01000012 [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute
+0x01000013 [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute
+0x01000014 [System.Runtime]System.Type
+0x01000015 [System.Runtime]System.Runtime.CompilerServices.IsExternalInit
+0x01000016 [System.Runtime]System.Text.StringBuilder
+0x01000017 [System.Runtime]System.Runtime.CompilerServices.NullableAttribute
+0x01000018 [System.Runtime.InteropServices]System.Runtime.InteropServices.LibraryImportAttribute
+0x01000019 [System.Collections]System.Collections.Generic.List`1
+0x0100001A [System.Collections]System.Collections.Generic.List`1/Enumerator
+0x0100001B [System.Runtime]System.DivideByZeroException
+0x0100001C [System.Runtime]System.Comparison`1
+0x0100001D [System.Runtime]System.RuntimeTypeHandle
+0x0100001E [System.Runtime]System.Runtime.CompilerServices.RuntimeHelpers
+0x0100001F [System.Runtime]System.Int32
+0x01000020 [System.Collections]System.Collections.Generic.EqualityComparer`1
+0x01000021 [System.Runtime]System.String
+0x01000022 [System.Console]System.Console
+0x01000023 [System.Runtime]System.IDisposable
+0x01000024 [System.Runtime]System.Int64
+0x01000025 [System.Runtime]System.Boolean
+0x01000026 [System.Runtime]System.Exception
+0x01000027 [System.Runtime]System.Reflection.MemberInfo
+## typespecs
+0x1B000001 class [System.Runtime]System.IEquatable`1<class Peregrine.Hello.Person>
+0x1B000002 class [System.Collections]System.Collections.Generic.EqualityComparer`1<class [System.Runtime]System.Type>
+0x1B000003 class [System.Collections]System.Collections.Generic.EqualityComparer`1<string>
+0x1B000004 class [System.Collections]System.Collections.Generic.EqualityComparer`1<int32>
+0x1B000005 class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person>
+0x1B000006 class [System.Runtime]System.Comparison`1<class Peregrine.Hello.Person>
+0x1B000007 valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person>
+## memberrefs
+0x0A000001 parent=0x01000001 [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute method instance void .ctor(int32)
+0x0A000002 parent=0x01000002 [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute method instance void .ctor()
+0x0A000003 parent=0x01000003 [System.Runtime]System.Diagnostics.DebuggableAttribute method instance void .ctor(valuetype [System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes)
+0x0A000004 parent=0x01000005 [System.Runtime]System.Runtime.Versioning.TargetFrameworkAttribute method instance void .ctor(string)
+0x0A000005 parent=0x01000006 [System.Runtime]System.Reflection.AssemblyCompanyAttribute method instance void .ctor(string)
+0x0A000006 parent=0x01000007 [System.Runtime]System.Reflection.AssemblyConfigurationAttribute method instance void .ctor(string)
+0x0A000007 parent=0x01000008 [System.Runtime]System.Reflection.AssemblyFileVersionAttribute method instance void .ctor(string)
+0x0A000008 parent=0x01000009 [System.Runtime]System.Reflection.AssemblyInformationalVersionAttribute method instance void .ctor(string)
+0x0A000009 parent=0x0100000A [System.Runtime]System.Reflection.AssemblyProductAttribute method instance void .ctor(string)
+0x0A00000A parent=0x0100000B [System.Runtime]System.Reflection.AssemblyTitleAttribute method instance void .ctor(string)
+0x0A00000B parent=0x0100000D [System.Runtime]System.Security.Permissions.SecurityPermissionAttribute method instance void .ctor(valuetype [System.Runtime]System.Security.Permissions.SecurityAction)
+0x0A00000C parent=0x0100000E [System.Runtime]System.Security.UnverifiableCodeAttribute method instance void .ctor()
+0x0A00000D parent=0x0100000F [System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute method instance void .ctor(int32)
+0x0A00000E parent=0x01000012 [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute method instance void .ctor()
+0x0A00000F parent=0x01000013 [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute method instance void .ctor(uint8)
+0x0A000010 parent=0x01000017 [System.Runtime]System.Runtime.CompilerServices.NullableAttribute method instance void .ctor(uint8)
+0x0A000011 parent=0x01000018 [System.Runtime.InteropServices]System.Runtime.InteropServices.LibraryImportAttribute method instance void .ctor(string)
+0x0A000012 parent=0x01000010 [System.Runtime]System.Object method instance void .ctor()
+0x0A000013 parent=0x01000014 [System.Runtime]System.Type method class [System.Runtime]System.Type GetTypeFromHandle(valuetype [System.Runtime]System.RuntimeTypeHandle)
+0x0A000014 parent=0x01000016 [System.Runtime]System.Text.StringBuilder method instance void .ctor()
+0x0A000015 parent=0x01000016 [System.Runtime]System.Text.StringBuilder method instance class [System.Runtime]System.Text.StringBuilder Append(string)
+0x0A000016 parent=0x01000016 [System.Runtime]System.Text.StringBuilder method instance class [System.Runtime]System.Text.StringBuilder Append(char)
+0x0A000017 parent=0x01000010 [System.Runtime]System.Object method instance string ToString()
+0x0A000018 parent=0x0100001E [System.Runtime]System.Runtime.CompilerServices.RuntimeHelpers method void EnsureSufficientExecutionStack()
+0x0A000019 parent=0x01000016 [System.Runtime]System.Text.StringBuilder method instance class [System.Runtime]System.Text.StringBuilder Append(object)
+0x0A00001A parent=0x1B000002 class [System.Collections]System.Collections.Generic.EqualityComparer`1<class [System.Runtime]System.Type> method class [System.Collections]System.Collections.Generic.EqualityComparer`1<!0> get_Default()
+0x0A00001B parent=0x1B000002 class [System.Collections]System.Collections.Generic.EqualityComparer`1<class [System.Runtime]System.Type> method instance int32 GetHashCode(!0)
+0x0A00001C parent=0x1B000003 class [System.Collections]System.Collections.Generic.EqualityComparer`1<string> method class [System.Collections]System.Collections.Generic.EqualityComparer`1<!0> get_Default()
+0x0A00001D parent=0x1B000003 class [System.Collections]System.Collections.Generic.EqualityComparer`1<string> method instance int32 GetHashCode(!0)
+0x0A00001E parent=0x1B000004 class [System.Collections]System.Collections.Generic.EqualityComparer`1<int32> method class [System.Collections]System.Collections.Generic.EqualityComparer`1<!0> get_Default()
+0x0A00001F parent=0x1B000004 class [System.Collections]System.Collections.Generic.EqualityComparer`1<int32> method instance int32 GetHashCode(!0)
+0x0A000020 parent=0x01000014 [System.Runtime]System.Type method bool op_Equality(class [System.Runtime]System.Type, class [System.Runtime]System.Type)
+0x0A000021 parent=0x1B000003 class [System.Collections]System.Collections.Generic.EqualityComparer`1<string> method instance bool Equals(!0, !0)
+0x0A000022 parent=0x1B000004 class [System.Collections]System.Collections.Generic.EqualityComparer`1<int32> method instance bool Equals(!0, !0)
+0x0A000023 parent=0x01000021 [System.Runtime]System.String method string Concat(string, string, string, string)
+0x0A000024 parent=0x1B000005 class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person> method instance void .ctor()
+0x0A000025 parent=0x1B000005 class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person> method instance void Add(!0)
+0x0A000026 parent=0x1B000006 class [System.Runtime]System.Comparison`1<class Peregrine.Hello.Person> method instance void .ctor(object, native int)
+0x0A000027 parent=0x1B000005 class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person> method instance void Sort(class [System.Runtime]System.Comparison`1<!0>)
+0x0A000028 parent=0x1B000005 class [System.Collections]System.Collections.Generic.List`1<class Peregrine.Hello.Person> method instance valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<!0> GetEnumerator()
+0x0A000029 parent=0x1B000007 valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person> method instance !0 get_Current()
+0x0A00002A parent=0x01000021 [System.Runtime]System.String method string Concat(string, string, string)
+0x0A00002B parent=0x01000022 [System.Console]System.Console method void WriteLine(string)
+0x0A00002C parent=0x1B000007 valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person> method instance bool MoveNext()
+0x0A00002D parent=0x01000023 [System.Runtime]System.IDisposable method instance void Dispose()
+0x0A00002E parent=0x01000024 [System.Runtime]System.Int64 method instance string ToString()
+0x0A00002F parent=0x01000025 [System.Runtime]System.Boolean method instance string ToString()
+0x0A000030 parent=0x01000026 [System.Runtime]System.Exception method instance class [System.Runtime]System.Type GetType()
+0x0A000031 parent=0x01000027 [System.Runtime]System.Reflection.MemberInfo method instance string get_Name()
+0x0A000032 parent=0x01000021 [System.Runtime]System.String method string Concat(string, string)
+0x0A000033 parent=0x0100001F [System.Runtime]System.Int32 method instance int32 CompareTo(int32)
+## methodspecs
+## standalonesigs
+0x11000001 locals (class [System.Runtime]System.Text.StringBuilder)
+0x11000002 locals (int32)
+0x11000003 locals (class Peregrine.Hello.IGreeter, valuetype [System.Collections]System.Collections.Generic.List`1/Enumerator<class Peregrine.Hello.Person>, class Peregrine.Hello.Person, int64, bool, int32, class [System.Runtime]System.DivideByZeroException)
+0x11000004 locals (int64, int32)
+
+## customattributes (parent ctor fixed-args named-args)
+0x0C000001 parent=0x04000001 Peregrine.Hello.Person::<Name>k__BackingField ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000002 parent=0x00000001 ctor=0x0A00000C [System.Runtime]System.Security.UnverifiableCodeAttribute::.ctor () blob=01000000
+0x0C000003 parent=0x00000001 ctor=0x0A00000D [System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute::.ctor (int32(11)) blob=01000B0000000000
+0x0C000004 parent=0x17000001 ctor=0x0A000010 [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor (uint8(1)) blob=0100010000
+0x0C000005 parent=0x17000001 ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000006 parent=0x20000001 ctor=0x0A000001 [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor (int32(8)) blob=0100080000000000
+0x0C000007 parent=0x20000001 ctor=0x0A000002 [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor () {property WrapNonExceptionThrows=bool(true)} blob=01000100540216577261704E6F6E457863657074696F6E5468726F777301
+0x0C000008 parent=0x20000001 ctor=0x0A000003 [System.Runtime]System.Diagnostics.DebuggableAttribute::.ctor ([System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes(2)) blob=0100020000000000
+0x0C000009 parent=0x20000001 ctor=0x0A000004 [System.Runtime]System.Runtime.Versioning.TargetFrameworkAttribute::.ctor (string(".NETCoreApp,Version=v10.0")) {property FrameworkDisplayName=string(".NET 10.0")} blob=0100192E4E4554436F72654170702C56657273696F6E3D7631302E300100540E144672616D65776F726B446973706C61794E616D65092E4E45542031302E30
+0x0C00000A parent=0x20000001 ctor=0x0A000005 [System.Runtime]System.Reflection.AssemblyCompanyAttribute::.ctor (string("hello")) blob=01000568656C6C6F0000
+0x0C00000B parent=0x20000001 ctor=0x0A000006 [System.Runtime]System.Reflection.AssemblyConfigurationAttribute::.ctor (string("Release")) blob=01000752656C656173650000
+0x0C00000C parent=0x20000001 ctor=0x0A000007 [System.Runtime]System.Reflection.AssemblyFileVersionAttribute::.ctor (string("1.2.3.0")) blob=010007312E322E332E300000
+0x0C00000D parent=0x20000001 ctor=0x0A000008 [System.Runtime]System.Reflection.AssemblyInformationalVersionAttribute::.ctor (string("1.2.3+22efe8404a97d84a410121ca087a8e9a0ec9a6c9")) blob=01002E312E322E332B323265666538343034613937643834613431303132316361303837613865396130656339613663390000
+0x0C00000E parent=0x20000001 ctor=0x0A000009 [System.Runtime]System.Reflection.AssemblyProductAttribute::.ctor (string("hello")) blob=01000568656C6C6F0000
+0x0C00000F parent=0x20000001 ctor=0x0A00000A [System.Runtime]System.Reflection.AssemblyTitleAttribute::.ctor (string("hello")) blob=01000568656C6C6F0000
+0x0C000010 parent=0x04000002 Peregrine.Hello.Person::<Age>k__BackingField ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000011 parent=0x06000003 Peregrine.Hello.Person::get_EqualityContract ctor=0x0A00000F [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor (uint8(1)) blob=0100010000
+0x0C000012 parent=0x06000003 Peregrine.Hello.Person::get_EqualityContract ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000013 parent=0x06000004 Peregrine.Hello.Person::get_Name ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000014 parent=0x06000005 Peregrine.Hello.Person::set_Name ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000015 parent=0x06000006 Peregrine.Hello.Person::get_Age ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000016 parent=0x06000007 Peregrine.Hello.Person::set_Age ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000017 parent=0x02000007 Peregrine.Hello.Program/<>c ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000018 parent=0x06000008 Peregrine.Hello.Person::ToString ctor=0x0A00000F [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor (uint8(1)) blob=0100010000
+0x0C000019 parent=0x06000008 Peregrine.Hello.Person::ToString ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00001A parent=0x06000009 Peregrine.Hello.Person::PrintMembers ctor=0x0A00000F [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor (uint8(1)) blob=0100010000
+0x0C00001B parent=0x06000009 Peregrine.Hello.Person::PrintMembers ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00001C parent=0x0600000A Peregrine.Hello.Person::op_Inequality ctor=0x0A00000F [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor (uint8(2)) blob=0100020000
+0x0C00001D parent=0x0600000A Peregrine.Hello.Person::op_Inequality ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00001E parent=0x0600000B Peregrine.Hello.Person::op_Equality ctor=0x0A00000F [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor (uint8(2)) blob=0100020000
+0x0C00001F parent=0x0600000B Peregrine.Hello.Person::op_Equality ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000020 parent=0x0600000C Peregrine.Hello.Person::GetHashCode ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000021 parent=0x0600000D Peregrine.Hello.Person::Equals ctor=0x0A00000F [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor (uint8(2)) blob=0100020000
+0x0C000022 parent=0x0600000D Peregrine.Hello.Person::Equals ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000023 parent=0x0800000D ctor=0x0A000010 [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor (uint8(1)) blob=0100010000
+0x0C000024 parent=0x0600000E Peregrine.Hello.Person::Equals ctor=0x0A00000F [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor (uint8(2)) blob=0100020000
+0x0C000025 parent=0x0600000E Peregrine.Hello.Person::Equals ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000026 parent=0x0600000F Peregrine.Hello.Person::<Clone>$ ctor=0x0A00000F [System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute::.ctor (uint8(1)) blob=0100010000
+0x0C000027 parent=0x0600000F Peregrine.Hello.Person::<Clone>$ ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000028 parent=0x06000010 Peregrine.Hello.Person::.ctor ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000029 parent=0x06000011 Peregrine.Hello.Person::Deconstruct ctor=0x0A00000E [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00002A parent=0x06000014 Peregrine.Hello.Native::GetTickCount ctor=0x0A000011 [System.Runtime.InteropServices]System.Runtime.InteropServices.LibraryImportAttribute::.ctor (string("kernel32.dll")) blob=01000C6B65726E656C33322E646C6C0000
+## declsecurity
+parent=0x20000001 action=RequestMinimum blob=2E01808B53797374656D2E53656375726974792E5065726D697373696F6E732E53656375726974795065726D697373696F6E4174747269627574652C2053797374656D2E52756E74696D652C2056657273696F6E3D31302E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B656E3D623033663566376631316435306133611501540210536B6970566572696669636174696F6E01
+
+## manifestresources (name flags offset implementation [size sha256-prefix of embedded data])

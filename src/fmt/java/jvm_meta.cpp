@@ -342,7 +342,7 @@ bool man_jar(const MfSource* src, MfDoc* doc) {
     if (!jar_of(src, &l, &wrapper)) return false;
     const u32 sec = mf_section_get(doc, MF_ROOT, "Jar");
     if (wrapper) {
-        mf_kv(doc, sec, "wrapper", wrapper->version[0] ? wrapper->version : "Java exe wrapper");
+        mf_kv(doc, sec, "wrapper", wrapper->version[0] ? wrapper->version : "unknown (stub not recognized)");
         mf_kvf(doc, sec, "jar offset", "0x%llX", (unsigned long long)wrapper->offset);
     }
     mf_kv(doc, sec, "kind", l.subkind ? container_subkind_name(l.subkind) : "zip");

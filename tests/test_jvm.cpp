@@ -395,6 +395,41 @@ TEST(test_jvm_jars, "jvm: jars as bundle images") {
     }
 }
 
+TEST(test_jvm_exe_wrappers, "jvm: jars in exe overlays (CT_JAR_EXE)") {
+    static const char* const files[] = { "jar_exe/launch4j_style_shifted.exe", "jar_exe/launch4j_style_absolute.exe" };
+    for (const char* rel : files) {
+        JarOpen j;
+        jar_open(&j, rel);
+        if (j.ok) {
+            CHECKF(j.p.img.format == FMT_PE, "%s: native stub", rel);
+            u32 jar_exe = 0, zips = 0;
+            for (u32 i = 0; i < j.p.payload_count; ++i) {
+                const ContainerList& l = j.p.payloads[i];
+                if (l.kind == CT_JAR_EXE) {
+                    ++jar_exe;
+                    CHECK(l.count == 1 && !strcmp(l.entries[0].path, "app.jar") && (l.entries[0].flags & CE_CONTAINER));
+                    CHECK(l.offset == 0x800);
+                }
+                zips += l.kind == CT_ZIP;
+            }
+            CHECKF(jar_exe == 1 && zips == 0, "%s: %u jar-exe payloads, %u generic zips", rel, jar_exe, zips);
+        }
+        jar_close(&j);
+        JarOpen b;
+        jar_open(&b, rel, "app.jar");
+        if (b.ok) {
+            const VmModule* m = b.p.img.vm;
+            CHECK(b.p.img.format == FMT_BUNDLE && m && m->type_count == 1);
+            CHECK(m && method_named(m, "pg.Hello.main(java.lang.String[])") == m->entry_method);
+        }
+        jar_close(&b);
+        JarOpen c;
+        jar_open(&c, rel, "app.jar!pg/Hello.class");
+        if (c.ok) CHECK(c.p.img.format == FMT_JAVA_CLASS);
+        jar_close(&c);
+    }
+}
+
 TEST(test_jvm_units, "jvm: detection, manifest, synthetic code") {
     // Fat Mach-O headers (small nfat_arch, CPU types with zero bytes) are not class files and vice versa.
     const u8 fat[] = { 0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2, 1, 0, 0, 7, 0, 0, 0, 3, 0, 0, 0x10, 0, 0, 0, 0x10, 0, 0, 0, 0, 12 };
@@ -568,3 +603,21 @@ u8* seed_jar(u64* size) {
 FUZZ_TARGET(s_fuzz_jvm_class, "Java class", seed_class, nullptr);
 FUZZ_TARGET(s_fuzz_jvm_class25, "Java class (25)", seed_class25, nullptr);
 FUZZ_TARGET(s_fuzz_jvm_jar, "jar", seed_jar, nullptr);
+
+namespace {
+u8* seed_jar_exe(u64* size) { return seed_file("jar_exe/launch4j_style_absolute.exe", size); }
+
+// The wrapper's payload and the jar inside it (default run opens only the stub).
+void run_jar_exe(const u8* d, u64 n) {
+    fuzz_default_run(d, n);
+    Arena a;
+    if (!arena_init(&a, 1 * GiB)) return;
+    const u8* m;
+    u64 mn;
+    char err[160];
+    if (ct_open_member(d, n, "app.jar", &a, &m, &mn, err, sizeof(err))) fuzz_default_run(m, mn);
+    arena_free(&a);
+}
+}  // namespace
+
+FUZZ_TARGET(s_fuzz_jvm_jar_exe, "Java exe wrapper", seed_jar_exe, run_jar_exe);

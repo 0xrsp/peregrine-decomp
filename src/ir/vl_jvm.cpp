@@ -313,7 +313,23 @@ void lift_invoke(JL* L, const JIns& in) {
                 if (strstr(t, "StringConcatFactory")) nm = "__concat";
                 else if (strstr(t, "LambdaMetafactory")) nm = "__lambda";
                 else if (strstr(t, "SwitchBootstraps")) nm = "__type_switch";
-                else if (strstr(t, "ObjectMethods")) nm = "__record_method";
+                else if (strstr(t, "ObjectMethods")) {
+                    // a record's equals / hashCode / toString: __record_<method>("a;b", this[, other]) with the
+                    // component names (bootstrap argument 1) first
+                    static const char* const RM[][2] = { { "equals", "__record_equals" }, { "hashCode", "__record_hashCode" },
+                                                         { "toString", "__record_toString" } };
+                    nm = "__record_method";
+                    for (const auto& rm : RM) if (!strcmp(name, rm[0])) nm = rm[1];
+                    u32 cl = 0;
+                    const u16 ns = nargs >= 2 && (u64)args_off + 4 <= L->ci->cf.size ? jvm_be16(L->d + args_off + 2) : 0;
+                    const u8* names = ns && jvm_cp_tag(&L->ci->cf, ns) == JCP_STRING ? jvm_cp_utf8(&L->ci->cf, L->d, jvm_cp_name_index(&L->ci->cf, L->d, ns), &cl) : nullptr;
+                    if (names && np < 63) {
+                        args[0] = vb_const_flag(&L->b, L->img->base + (Rva)(names - L->img->mem), 4, VF_RVA);
+                        const u32 r = vb_intrin(&L->b, nm, rk == 0xFF ? 4 : ksize(rk), args, (np < 14 ? np : 14) + 1, true);
+                        if (rk != 0xFF) push(L, r, rk);
+                        return;
+                    }
+                }
                 // a concat recipe (bootstrap argument 0): its constant pieces (literals, jvm_load.cpp) and the
                 // arguments in order
                 u32 len = 0;

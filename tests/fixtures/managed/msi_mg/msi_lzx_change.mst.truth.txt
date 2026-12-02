@@ -1,0 +1,5 @@
+# msi_lzx_change.mst: transform of msi_lzx.msi (Windows Installer GenerateTransform)
+changed	Property	ProductName	Peregrine MSI fixture (transformed)
+inserted	Property	PG_TRANSFORM_MARKER	PG_MST_MARKER_5d2a
+deleted	Property	ARPCOMMENTS
+changed	CustomAction	CaBinaryExe	Target=--changed-by-transform

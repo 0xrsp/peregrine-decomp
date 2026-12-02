@@ -210,7 +210,7 @@ const char* msi_kind_name(u8 kind) {
 static const u8 s_msi_clsid_tail[12] = { 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 };
 
 // {000C10xx-0000-0000-C000-000000000046}: 84 package / merge module, 86 patch, 82 transform.
-static u8 kind_of_clsid(const u8* c) {
+u8 msi_kind_of_clsid(const u8* c) {
     if (c[1] != 0x10 || c[2] != 0x0C || c[3] != 0 || memcmp(c + 4, s_msi_clsid_tail, 12)) return MSIK_UNKNOWN;
     return c[0] == 0x84 ? MSIK_PACKAGE : c[0] == 0x86 ? MSIK_PATCH : c[0] == 0x82 ? MSIK_TRANSFORM : MSIK_UNKNOWN;
 }
@@ -219,7 +219,7 @@ bool msi_detect(const u8* d, u64 n) {
     if (!cfb_detect(d, n)) return false;
     const u32 shift = rd16(d + 0x1E);
     const u64 off = ((u64)rd32(d + 0x30) + 1) << shift;     // root entry = first entry of the first directory sector
-    return off < n && n - off >= 128 && d[off + 0x42] == CFB_ROOT && kind_of_clsid(d + off + 0x50) != MSIK_UNKNOWN;
+    return off < n && n - off >= 128 && d[off + 0x42] == CFB_ROOT && msi_kind_of_clsid(d + off + 0x50) != MSIK_UNKNOWN;
 }
 
 u32 msi_decode_name(const u16* raw, u32 len, char* out, u32 cap, bool* is_table) {
@@ -260,7 +260,7 @@ bool msi_open(const u8* d, u64 n, Arena* arena, MsiDb* db, char* err, u32 err_ca
     *db = {};
     if (!cfb_open(d, n, arena, &db->cfb, err, err_cap)) return false;
     const CfbFile& f = db->cfb;
-    db->kind = kind_of_clsid(f.entries[0].clsid);
+    db->kind = msi_kind_of_clsid(f.entries[0].clsid);
     db->names = arena_push_array<const char*>(arena, f.entry_count);
     db->is_table = arena_push_array<u8>(arena, f.entry_count);
     if (!db->names || !db->is_table) { snprintf(err, err_cap, "out of memory"); return false; }

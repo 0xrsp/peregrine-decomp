@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Patch fixture (.msp) between two builds of PatchProduct.wxs (tools/gen_msi_extra.ps1). Never applied. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Patch AllowRemoval="yes" Manufacturer="Peregrine fixtures" DisplayName="Peregrine patch fixture"
+         Description="PG_MSP_MARKER_8e1f" Classification="Update">
+    <Media Id="5000" Cabinet="RTM.cab">
+      <PatchBaseline Id="RTM" BaselineFile="$(var.V1)" UpdateFile="$(var.V2)" />
+    </Media>
+    <PatchFamily Id="PgFamily" Version="1.0.0.0" Supersede="yes">
+      <ComponentRef Id="MainComp" />
+    </PatchFamily>
+  </Patch>
+</Wix>

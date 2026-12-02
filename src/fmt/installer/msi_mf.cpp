@@ -189,6 +189,11 @@ const char* script_text(const MsiDb* db, const MsiTable* t, u32 r, Arena* arena,
 
 // ---- manifest ----
 
+const char* kind_of_storage(const MsiDb* db, u32 e) {
+    const u8 k = msi_kind_of_clsid(db->cfb.entries[e].clsid);
+    return k == MSIK_TRANSFORM ? ", transform" : k == MSIK_PACKAGE ? ", database" : k == MSIK_PATCH ? ", patch" : "";
+}
+
 void add_summary(const MsiDb* db, Arena* arena, MfDoc* doc, u32 s) {
     MsiSummary sum;
     if (!msi_summary(db, arena, &sum)) return;
@@ -196,10 +201,21 @@ void add_summary(const MsiDb* db, Arena* arena, MfDoc* doc, u32 s) {
     for (u32 i = 0; i < sum.count; ++i) {
         const MsiSummaryProp& p = sum.props[i];
         const char* v = msi_summary_text(&p, buf, sizeof(buf));
+        // Patches and transforms reuse some properties (MSI SDK "Summary Information Stream Property Set").
+        if (db->kind == MSIK_PATCH && (p.pid == 7 || p.pid == 8 || p.pid == 9)) {
+            mf_kv(doc, s, p.pid == 7 ? "target products" : p.pid == 8 ? "transforms" : "patch code (+ obsoleted)", v);
+            continue;
+        }
+        if (db->kind == MSIK_TRANSFORM && (p.pid == 7 || p.pid == 8 || p.pid == 9 || p.pid == 16)) {
+            if (p.pid == 16)
+                mf_kvf(doc, s, "validation", "0x%llX (errors to ignore 0x%llX, checks 0x%llX)", (unsigned long long)p.num,
+                       (unsigned long long)(p.num >> 16) & 0xFFFF, (unsigned long long)p.num & 0xFFFF);
+            else
+                mf_kv(doc, s, p.pid == 7 ? "base platform" : p.pid == 8 ? "updated platform" : "product codes (base;updated;upgrade)", v);
+            continue;
+        }
         switch (p.pid) {
             case 7:
-                if (db->kind == MSIK_PATCH) { mf_kv(doc, s, "target products", v); break; }
-                if (db->kind == MSIK_TRANSFORM) { mf_kv(doc, s, "template", v); break; }
                 {
                     char plat[200];
                     snprintf(plat, sizeof(plat), "%s", v);
@@ -241,6 +257,28 @@ bool man_msi(const MfSource* src, MfDoc* doc) {
     add_summary(db, arena, doc, s);
     mf_kvf(doc, s, "codepage", "%u", db->codepage);
     mf_kvf(doc, s, "tables", "%u", db->table_count);
+    // Transforms: the strings their changes use (new / changed values) and the tables they change (rows are deltas
+    // against a base schema the transform does not carry). Patches / others: embedded storages (a patch's transforms).
+    if (db->kind == MSIK_TRANSFORM && db->string_count > 1) {
+        const u32 l = mf_list(doc, s, "strings");
+        for (u32 i = 1; i < db->string_count && i <= 500; ++i)
+            if (db->strings[i]) mf_item(doc, l, db->strings[i]);
+    }
+    u32 lt = MF_NONE, ls = MF_NONE;
+    for (u32 i = 0; i < db->cfb.order_count; ++i) {
+        const u32 e = db->cfb.order[i];
+        const CfbEntry& ce = db->cfb.entries[e];
+        if (ce.parent != 0) continue;
+        if (db->kind == MSIK_TRANSFORM && db->is_table[e] && strncmp(db->names[e], "_String", 7)) {
+            if (lt == MF_NONE) lt = mf_list(doc, s, "changed tables");
+            mf_itemf(doc, lt, "%s (%llu bytes of row changes)", db->names[e], (unsigned long long)ce.size);
+        } else if (ce.type == CFB_STORAGE) {
+            if (ls == MF_NONE) ls = mf_list(doc, s, "storages");
+            u32 kids = 0;
+            for (u32 k = 0; k < db->cfb.order_count; ++k) kids += db->cfb.entries[db->cfb.order[k]].parent == e;
+            mf_itemf(doc, ls, "%s (%u streams%s)", db->names[e], kids, kind_of_storage(db, e));
+        }
+    }
     if (db->cfb.warnings[0]) mf_kv(doc, s, "warning", db->cfb.warnings);
     if (db->warnings[0]) mf_kv(doc, s, "warning", db->warnings);
 

@@ -30,6 +30,13 @@ bool stream_eq(const CfbFile* f, u32 e, Arena* a, const u8* want, u32 n) {
     return cfb_stream(f, e, a, ~0ull, &p, &got, &trunc) && !trunc && got == n && (!n || !memcmp(p, want, n));
 }
 
+bool memmem_find(const u8* d, u64 n, const char* s) {
+    const u64 k = strlen(s);
+    for (u64 i = 0; i + k <= n; ++i)
+        if (!memcmp(d + i, s, k)) return true;
+    return false;
+}
+
 u32 find_ascii(const CfbFile* f, u32 parent, const char* name) {
     u16 w[32];
     u32 n = 0;
@@ -492,6 +499,49 @@ TEST(test_msi_fixtures, "msi: WiX fixtures vs Windows Installer dumps") {
     check_against_dump("msi/msi_stored.msi", "msi/msi_stored.tables.txt", "msi/msi_stored.cab.txt");
     check_against_dump("msi/msi_external/msi_external.msi", "msi/msi_external.tables.txt", "msi/msi_external.cab.txt");
     check_against_dump("msi/PgModule.msm", "msi/PgModule.tables.txt", nullptr);
+    check_against_dump("msi_mg/pg_patch.msp", "msi_mg/pg_patch.tables.txt", nullptr);
+}
+
+TEST(test_msi_patch_transform, "msi: patch (.msp) and transform (.mst) kinds, storages, changed tables") {
+    char path[1024];
+    u64 n = 0;
+    Arena a;
+    arena_init(&a, 1 * GiB);
+    char err[160];
+    if (mfb_fixture_path("msi_mg/pg_patch.msp", path, sizeof(path))) {
+        u8* f = tm_read_file(path, &n);
+        MsiDb db;
+        CHECK(f && msi_open(f, n, &a, &db, err, sizeof(err)) && db.kind == MSIK_PATCH);
+        ContainerList l;
+        if (f && container_list(f, n, &a, &l, err, sizeof(err))) {
+            CHECK(!strcmp(l.version, "patch"));
+            const u32 cab = container_find(&l, "RTM.cab");
+            const u32 st = container_find(&l, "RTM.1");     // "#..." names are index syntax for container_find
+            const u32 inner = container_find(&l, "RTM.1/MsiFileHash");
+            CHECK(cab != CE_NONE && (l.entries[cab].flags & CE_CONTAINER));
+            CHECK(st != CE_NONE && (l.entries[st].flags & CE_DIR));
+            CHECK(inner != CE_NONE);
+            // The patched file inside the patch's cabinet.
+            const u8* m = nullptr;
+            u64 mn = 0;
+            CHECK(ct_open_member(f, n, "RTM.cab!ATxt", &a, &m, &mn, err, sizeof(err)) && mn >= 20 &&
+                  memmem_find(m, mn, "PG_MSP_PAYLOAD_MARKER_41c7"));
+        }
+        free(f);
+    }
+    if (mfb_fixture_path("msi_mg/msi_lzx_change.mst", path, sizeof(path))) {
+        u8* f = tm_read_file(path, &n);
+        MsiDb db;
+        CHECK(f && msi_open(f, n, &a, &db, err, sizeof(err)) && db.kind == MSIK_TRANSFORM && !db.table_count);
+        bool marker = false;
+        for (u32 i = 1; f && i < db.string_count; ++i) marker |= db.strings[i] && !strcmp(db.strings[i], "PG_MST_MARKER_5d2a");
+        CHECK(marker);
+        ContainerList l;
+        CHECK(f && container_list(f, n, &a, &l, err, sizeof(err)) && container_find(&l, "tables/Property") != CE_NONE &&
+              container_find(&l, "tables/CustomAction") != CE_NONE);
+        free(f);
+    }
+    arena_free(&a);
 }
 
 namespace {

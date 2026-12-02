@@ -48,6 +48,8 @@ struct MsiDb {
 };
 
 bool msi_detect(const u8* d, u64 n);
+// MsiKind of a storage / root CLSID ({000C1084-...} package, 1086 patch, 1082 transform), MSIK_UNKNOWN otherwise.
+u8 msi_kind_of_clsid(const u8* clsid);
 // The database behind a CT_CFB container list (msi_ct.cpp), null for other lists.
 const MsiDb* msi_db_of(const ContainerList* list);                // a compound file whose root CLSID is a Windows Installer one
 // Opens the compound file and the database (string pool, tables). A compound file that is not a database opens with

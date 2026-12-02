@@ -930,7 +930,7 @@ bool ns_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u3
         const u64 pl = strlen(f.path);
         char* p = arena_strdup(arena, f.path, pl);
         for (char* q = p; q && *q; ++q)
-            if (*q == '\\') { *q = '/'; ++e->depth; }
+            if (*q == '\\') *q = '/';      // flat list, depth 0: a depth tree would make container_find descend
         e->path = p;
         e->parent = CE_NONE;
         e->method = s->method;

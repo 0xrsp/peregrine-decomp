@@ -651,7 +651,7 @@ bool in_list(const u8* d, u64 n, Arena* a, ContainerList* out, char* err, u32 er
         ContainerEntry* e = &out->entries[out->count++];
         char* p = arena_strdup(a, f.path, strlen(f.path));
         for (char* q = p; q && *q; ++q)
-            if (*q == '\\') { *q = '/'; ++e->depth; }
+            if (*q == '\\') *q = '/';      // flat list, depth 0: a depth tree would make container_find descend
         e->path = p;
         e->parent = CE_NONE;
         e->method = s->compress;

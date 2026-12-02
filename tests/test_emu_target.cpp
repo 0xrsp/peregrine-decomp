@@ -49,9 +49,9 @@ bool open_target(Fx* fx, TgTarget* t, u64 base = 0) {
 
 u64 fn_va(Fx* fx, TgTarget* t, const char* name) { return tg_emu(t)->f.base + fx_rva(fx, name); }
 
-// Calls name(args...) and checks the return value (low 32 bits when `bits32`). A stop on an unimplemented
+// Calls name(args...) and checks the return value (its low `bytes` bytes: the return type's width). A stop on an unimplemented
 // instruction is reported as a note. Returns true when it returned.
-bool expect_call(Fx* fx, TgTarget* t, const char* name, const u64* args, u32 argc, u64 want, bool bits32 = true) {
+bool expect_call(Fx* fx, TgTarget* t, const char* name, const u64* args, u32 argc, u64 want, u32 bytes = 4) {
     EmuCallArgs a = {};
     a.argc = argc;
     for (u32 i = 0; i < argc; ++i) a.args[i] = args[i];
@@ -67,7 +67,7 @@ bool expect_call(Fx* fx, TgTarget* t, const char* name, const u64* args, u32 arg
     tg_event_text(&ev, text, sizeof(text));
     CHECKF(ev.kind == TG_EV_RETURNED, "%s %s: %s", fx->name, name, text);
     if (ev.kind != TG_EV_RETURNED) return false;
-    const u64 got = bits32 ? (u32)ev.value : ev.value;
+    const u64 got = bytes >= 8 ? ev.value : ev.value & ((1ull << (8 * bytes)) - 1);
     CHECKF(got == want, "%s %s returned 0x%llX, want 0x%llX", fx->name, name, (unsigned long long)got, (unsigned long long)want);
     return true;
 }
@@ -123,14 +123,14 @@ void check_results(Fx* fx) {
     u64 ak[2] = { 2, 3 };
     expect_call(fx, &t, "ackermann", ak, 2, 9);
     u64 s6[6] = { 1, 2, 3, 4, 5, (u64)-6 };
-    expect_call(fx, &t, "sum6", s6, 6, (u64)(((((1ll - 2) ^ 3) - 4) ^ 5) + 6), false);
+    expect_call(fx, &t, "sum6", s6, 6, (u64)(((((1ll - 2) ^ 3) - 4) ^ 5) + 6), 8);
 
     static const u8 data[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     tg_write(&t, buf, data, 8);
     u64 cr[2] = { buf, 8 };
     expect_call(fx, &t, "crc32_buf", cr, 2, crc32_ref(data, 8));
     u64 xb[3] = { buf, 8, 0x55 };
-    if (expect_call(fx, &t, "xor_buf", xb, 3, 8)) {
+    if (expect_call(fx, &t, "xor_buf", xb, 3, 8, 1)) {
         u8 out[8];
         tg_read(&t, buf, out, 8);
         bool same = true;
@@ -156,7 +156,7 @@ void check_results(Fx* fx) {
 
     // a stack-built string handed to an import: logged with its argument
     CHECK(tg_emu_stub(&t, "OutputDebugStringA", 0));
-    expect_call(fx, &t, "say_stack", nullptr, 0, 0, false);
+    expect_call(fx, &t, "say_stack", nullptr, 0, 0, 0);     // void
     rec = tg_emu_rec(&t);
     char s[64];
     CHECK(rec->calls.count >= 1 && tg_string_at(&t, rec->calls.data[rec->calls.count - 1].args[0], 1, s, sizeof(s), nullptr) &&

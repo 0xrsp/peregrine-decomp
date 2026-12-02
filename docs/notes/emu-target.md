@@ -148,6 +148,13 @@ At this base the core lacks: `shl` / `shr` / `sar` (crc32_buf /O2 and /Od), SSE 
 capacities), `imul` (none left in the fixture). Everything else in the fixture runs on the core set. The tests print
 "note: ... (core group pending)" for these and check them once they run.
 
+Checked in a throwaway merge of `wt/emu-alu` + `wt/emu-sse` + `wt/emu-flow` on top of this branch (not kept): every
+fixture function then runs and returns the right value on /O2 and /Od (CRC-32 vs reference, vectorized xor_buf),
+all "emu" tests pass. Conflicts the integrator will meet there (not in this part's files): `tests/emu_diff.h`
+`ED_OWN_UNDEF` (alu) and `ED_ALIGN16` (sse) both use bit 32 (renumber one); `src/emu/cpu.h` / `cpu.cpp`: flow and sse
+both add `fcw, fsw` to `EmuCpu` (keep sse's fxsave layout, drop flow's line that replaced `pad0`; reset value
+differs: 0x037F vs 0x027F).
+
 ## Measured (2026-12-01, release, machine shared with ~15 agent builds)
 
 - `spin` (load / inc / test / je loop), 50 M instructions: ~460 ms without recording (~108 M instructions/s),

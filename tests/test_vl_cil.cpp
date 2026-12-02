@@ -34,7 +34,7 @@ const Expect EXPECT[] = {
         "int Peregrine.Fixture.Program::Main(string[] args)" } },
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Program::Switch",
       { "string Peregrine.Fixture.Program::Switch(string key)", "new Dictionary<string, int>(7)", ".Add(\"seven\", 6);",
-        ".TryGetValue(key, &", "case 6: return \"7\";", "if (key != null)", "return \"?\";" } },
+        ".TryGetValue(key, &", "case 6:", "return \"7\";", "if (key != null)", "return \"?\";" } },
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Shape::Describe",
       { "string.Concat(", "this._name", ".ToString(\"F2\")", "this.Area" } },
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Circle::get_Area", { "double ", "3.1415926535897931 * ", "this._r" } },

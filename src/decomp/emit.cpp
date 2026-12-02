@@ -3709,6 +3709,9 @@ static void terminator(OutState* O, u32 b, u32 next) {
                 run_of(O, sw, 0, [&] { ex(O, ind_rec->index, PR_ASSIGN); });
                 nend(O, sw);
                 ct_push(&O->T, sw);
+                // inside the switch `break` leaves it, to the block printed next (not an enclosing switch's exit)
+                const u32 outer_brk = O->brk;
+                O->brk = next;
                 // indexes going to one block share a case group (in the order of their first index), the block most
                 // of them reach is the default
                 Vec<u32> tgt = {};
@@ -3762,6 +3765,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     gotoblk(O, dflt);
                     ct_pop(&O->T);
                 }
+                O->brk = outer_brk;
                 vec_free(&tgt);
                 ct_pop(&O->T);
                 return;
@@ -5011,6 +5015,11 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
         }
         const u32 head = O->order.data[p];
         u32 last = NONE;
+        if (head == dflt && q == p + 1 && !block_has_statements(O, head) && f->blocks.data[head].nsucc == 1 &&
+            f->succs.data[f->blocks.data[head].succ] == exit && !has_copies(O, head, exit)) {
+            p = q;                                              // `default: break;`: leaving the switch says it
+            continue;
+        }
         if (head == dflt) {
             last = nbegin(O, CS_CASE);
             run_of(O, last, 0, [&] { default_tok(O, cases.data, cases.count, dflt); });
@@ -5323,7 +5332,10 @@ static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow) {
     if (dflt != NONE && dflt != exit && !in_range(O, dflt, first, end)) {
         const u32 cn = labels_for(dflt);
         ct_push(T, cn);
+        const u32 ob = O->brk;                                 // (`break` here leaves this switch)
+        O->brk = exit;
         gotoblk(O, dflt);
+        O->brk = ob;
         ct_pop(T);
     }
     for (u32 p = first; p < end;) {

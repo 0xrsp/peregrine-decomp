@@ -115,6 +115,7 @@ struct OutState {
     Vec<u8> swroot;                 // per block: roots a compare tree that prints as a switch (emit_cmp_switch)
     u32 ret_bytes;                  // integer return type printed in the header: width (0 = not a plain integer)
     u8 ret_uns;                     // ... and signedness
+    u8 ret_ref;                     // managed code returning a reference (a constant 0 is null)
     const char* deref_ty;           // next deref() falling back to `*(T *)p` loads this pointer type instead (pointer
     char deref_buf[64];             // variable assigned from memory: `v = *(struct struct_1 **)p`), nullptr = by size
 };
@@ -229,6 +230,39 @@ static void prepare(OutState* O) {
     if (f->vm)
         for (u32 v = 0; v < nv; ++v)
             if (f->vals.data[v].vf & VF_FLOAT) O->isf.data[v] = 1;
+    // bytecode with untyped registers (Dalvik): elements of double[] / float[] arrays and the double / float
+    // arguments of calls are floating point (a const-wide stored there is a double, not its bits)
+    if (f->vm && f->vm->managed && f->vm->insn_name)
+        for (u32 oi = 0; oi < no; ++oi) {
+            if (!live_op(f, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            const u32* s = pir_srcs(f, &op);
+            if (op.kind == P_MCALL || (op.kind == P_NEW && op.aux == VNEW_OBJECT)) {
+                char pl[64];
+                const u32 npl = f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK ? f->vm->insn_name(f, op.addr, VIN_PARAMS, pl, sizeof(pl)) : 0;
+                const u32 first = op.kind == P_NEW || op.aux == VCK_STATIC ? 2 : 3;
+                u32 k = 0;
+                for (u32 i = first; i < op.nsrc && k < npl; ++i) {
+                    if (s[i] == NONE || is_mem(O, s[i])) continue;
+                    if ((pl[k] == 'D' || pl[k] == 'F') && s[i] < nv) O->isf.data[s[i]] = 1;
+                    ++k;
+                }
+            } else if ((op.kind == P_ASTORE || op.kind == P_ALOAD) && op.nsrc >= 2) {
+                // the array's type: what its defining instruction produces
+                u32 a = s[0];
+                const PirOp* d = pir_def(f, a);
+                for (u32 g = 0; g < 4 && d && (d->kind == P_COPY || d->kind == P_PHI) && d->nsrc; ++g) d = pir_def(f, d->src[0]);
+                if (!d) continue;
+                const PirOp* src = d;
+                if (d->kind == P_CALLOUT) src = pir_def(f, d->src[0]);
+                if (!src || src->addr == RVA_NONE) continue;
+                char tb[64];
+                if (!f->vm->insn_name(f, src->addr, VIN_VTYPE, tb, sizeof(tb))) continue;
+                if (strcmp(tb, "double[]") && strcmp(tb, "float[]")) continue;
+                const u32 x = op.kind == P_ASTORE ? (op.nsrc > 2 ? s[2] : NONE) : op.dst;
+                if (x != NONE && x < nv) O->isf.data[x] = 1;
+            }
+        }
     // float through copies / phis / selects
     for (u32 iter = 0; iter < 3; ++iter)
         for (u32 oi = 0; oi < no; ++oi) {
@@ -1206,7 +1240,20 @@ static void proto_types(OutState* O) {
             const u32 var = var_of(O, op.dst);
             if (var == NONE || O->vars.data[var].tytext != NONE) continue;
             char tb[64];
-            if (f->vm->insn_name(f, f->ops.data[src_op].addr, VIN_VTYPE, tb, sizeof(tb))) set_type_text(O, var, tb, O->vars.data[var].size);
+            if (!f->vm->insn_name(f, f->ops.data[src_op].addr, VIN_VTYPE, tb, sizeof(tb))) continue;
+            if (!strcmp(tb, "bool")) {                          // a register reused for a number afterwards: not bool
+                bool number = false;
+                for (u32 oj = 0; oj < f->ops.count && !number; ++oj) {
+                    const PirOp& o2 = f->ops.data[oj];
+                    if (!live_op(f, oj) || o2.dst == NONE || !is_ssa(O, o2.dst) || var_of(O, o2.dst) != var) continue;
+                    number = (o2.kind >= P_ADD && o2.kind <= P_NOT) || o2.kind == P_CALLOUT;
+                    if (o2.kind == P_PHI)
+                        for (u32 k = 0; k < o2.nsrc && !number; ++k)
+                            number = pir_is_int(f, pir_srcs(f, &o2)[k]) && f->vals.data[pir_srcs(f, &o2)[k]].c > 1;
+                }
+                if (number) continue;
+            }
+            set_type_text(O, var, tb, O->vars.data[var].size);
         }
     // managed code: a variable merging string literals (phi arguments, no typed producer): String
     if (f->vm && f->vm->managed)
@@ -2535,7 +2582,9 @@ static void vm_args(OutState* O, const PirOp& op, u32 first) {
     const u32* s = pir_srcs(O->f, &op);
     // the declared parameters (char / boolean ones print typed) when they match the arguments one to one
     char pl[64];
-    u32 npl = O->f->vm && O->f->vm->insn_name ? O->f->vm->insn_name(O->f, op.addr, VIN_PARAMS, pl, sizeof(pl)) : 0;
+    // (JVM / Dalvik descriptors: the other VMs answer VIN_PARAMS with nothing they mean)
+    const bool java = O->f->vm && O->f->vm->insn_name && (O->f->vm->isa == ISA_JVM || O->f->vm->isa == ISA_DALVIK);
+    u32 npl = java ? O->f->vm->insn_name(O->f, op.addr, VIN_PARAMS, pl, sizeof(pl)) : 0;
     u32 nargs = 0;
     for (u32 i = first; i < op.nsrc; ++i) nargs += s[i] != NONE && !is_mem(O, s[i]);
     if (npl != nargs) npl = 0;
@@ -3444,9 +3493,21 @@ static bool has_call(OutState* O, u32 v) {
 }
 
 // Right-hand side for an assignment to variable `var` (narrowed webs drop the extension / truncate).
+// Managed code: a reference type text (a class, an array), not a primitive.
+static bool ref_type_text(const OutState* O, u32 tytext) {
+    if (!O->f->vm || !O->f->vm->managed || tytext == NONE) return false;
+    const char* t = O->names.data + tytext;
+    if (!t[0] || int_type_text(t)) return false;
+    static const char* const PRIM[] = { "float", "double", "bool", "wchar_t", "__int64", "void" };
+    for (const char* p : PRIM) if (!strcmp(t, p)) return false;
+    return true;
+}
+
 static void rhs(OutState* O, u32 var, u32 v) {
     PirFunc* f = O->f;
     const OutVar& ov = O->vars.data[var];
+    // Dalvik's const/4 v, 0 into a reference variable: null
+    if (pir_is_int(f, v) && !f->vals.data[v].c && ref_type_text(O, ov.tytext)) { tok(O, DTK_KEYWORD, "null"); return; }
     // a float's bits into an integer variable (a stack slot written as float, read as int): C would convert the value
     if (!var_float(O, var) && (ov.size == 4 || ov.size == 8) && vsz(O, v) == ov.size && value_float(O, v) && !pir_is_const(f, v)) {
         tok(O, DTK_FUNC, ov.size == 4 ? "__float_as_int" : "__double_as_longlong");
@@ -3901,6 +3962,7 @@ static int const_branch(const PirFunc* f, u32 b) {
 
 // The returned value; a constant at the width and signedness of the declared return type.
 static void ret_value(OutState* O, u32 v) {
+    if (O->ret_ref && pir_is_int(O->f, v) && !O->f->vals.data[v].c) { tok(O, DTK_KEYWORD, "null"); return; }   // (Dalvik 0)
     if (O->ret_bytes && pir_is_int(O->f, v) && !(v < O->nvals && O->isf.data[v])) {
         const_tok(O, v, O->ret_uns ? W_UNSIGNED : W_ANY, false, O->ret_bytes);
         return;
@@ -4232,6 +4294,7 @@ static void header_toks(OutState* O) {
     }
     const u8 rk = f->ret_kind;
     O->ret_bytes = 0;
+    O->ret_ref = 0;
     if (rk == RET_VOID || rk == RET_UNKNOWN) tok(O, DTK_TYPE, "void");
     else if (rk == RET_FLOAT || rk == RET_X87) type_tok(O, f->ret_size ? f->ret_size : 8, true, false);
     else {
@@ -4252,6 +4315,8 @@ static void header_toks(OutState* O) {
             tok(O, DTK_TYPE, rt);
             const int k = int_type_text(rt);
             if (k) { O->ret_bytes = (u32)(k < 0 ? -k : k); O->ret_uns = k < 0; }
+            O->ret_ref = !k && f->vm && f->vm->managed && strcmp(rt, "float") && strcmp(rt, "double") && strcmp(rt, "bool") &&
+                         strcmp(rt, "wchar_t") && strcmp(rt, "__int64");
         } else {
             type_tok(O, rs, false, votes < 0);
             if (rs <= 8) { O->ret_bytes = rs; O->ret_uns = votes < 0; }

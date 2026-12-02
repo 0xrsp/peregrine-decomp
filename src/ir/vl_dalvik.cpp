@@ -178,7 +178,9 @@ u32 type_const(DL* L, u32 idx) { return vb_const(&L->b, 0x30000000u | idx, 4); }
 void binop(DL* L, u16 kind, u32 dst, u32 a, u32 b, u8 k, bool b_is_val = false) {
     const bool wide = kind_wide(k);
     const u32 x = rd(L, a, wide);
-    const u32 y = b_is_val ? b : rd(L, b, wide);
+    // (a long shift's count is an int register: shl-long vA, vB, vC)
+    const bool shift = kind == P_SHL || kind == P_SAR || kind == P_SHR;
+    const u32 y = b_is_val ? b : rd(L, b, wide && !shift);
     u32 r;
     if (kind_float(k) && kind == P_SREM) {
         const u32 args[2] = { x, y };

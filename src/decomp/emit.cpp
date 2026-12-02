@@ -3720,6 +3720,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                         if (f->blocks.data[succ[k]].start == ind_rec->dflt) dflt = succ[k];
                     dflt_case = dflt != next;           // leaving the switch: no `default:` needed
                 }
+                if (dflt != NONE && has_copies(O, b, dflt)) dflt_case = true;
                 for (u32 i = 0; i < tgt.count; ++i) {
                     const u32 tb = tgt.data[i];
                     if (tb == dflt && tb != NONE) continue;
@@ -3736,6 +3737,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     }
                     O->T.nodes.data[cn].flags |= CSF_ONELINE;
                     ct_push(&O->T, cn);
+                    if (tb != NONE) edge_copies(O, b, tb);      // phi arguments on the switch's edges
                     if (tb != NONE) gotoblk(O, tb);
                     else {
                         const Rva to = f->ind_targets.data[ind_rec->first + i];
@@ -3750,6 +3752,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     run_of(O, cn, 0, [&] { default_tok(O, tgt.data, tgt.count, dflt); });
                     nend(O, cn);
                     ct_push(&O->T, cn);
+                    edge_copies(O, b, dflt);
                     gotoblk(O, dflt);
                     ct_pop(&O->T);
                 }

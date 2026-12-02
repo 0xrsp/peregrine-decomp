@@ -1165,20 +1165,31 @@ VeFunc* get_func(VeCtx* X, u32 f) {
     vec_push(&fn->text, '\0');
     // copy the tokens (the decompiler's buffers are reused)
     for (u32 i = 0; i < X->out.pool.count; ++i) vec_push(&fn->pool, X->out.pool.data[i]);
-    const u32 semi = fn->pool.count;
-    vec_push(&fn->pool, ';');
-    vec_push(&fn->pool, '\0');
+    // punctuation runs the printer joins (`;;`, `);`, ` *)&`) split into single operators (longest match first)
+    static const char* const OPS[] = { "<<=", ">>=", "...", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=",
+                                       "-=", "*=", "/=", "%=", "&=", "|=", "^=", "::" };
     for (u32 i = 0; i < X->out.toks.count; ++i) {
         const DcTok& t = X->out.toks.data[i];
         if (t.kind == DTK_SPACE || t.kind == DTK_NEWLINE || t.kind == DTK_COMMENT) continue;
-        const bool twice = !strcmp(X->out.pool.data + t.text, ";;");    // `for (;;)`: one token
-        for (u32 k = 0; k <= (u32)twice; ++k) {
+        const char* s = X->out.pool.data + t.text;
+        if (t.kind != DTK_PUNCT) {
             VeTok* v = vec_push(&fn->toks);
             if (!v) return fn;
-            v->kind = t.kind;
-            v->text = (const char*)(uintptr_t)(twice ? semi : t.text);   // offset, fixed up below
-            v->ref = t.ref;
-            v->site = t.site;
+            *v = VeTok{ t.kind, (const char*)(uintptr_t)t.text, t.ref, t.site };   // text: an offset, fixed up below
+            continue;
+        }
+        for (const char* p = s; *p;) {
+            if (*p == ' ') { ++p; continue; }
+            u32 len = 1;
+            for (const char* op : OPS)
+                if (!strncmp(p, op, strlen(op))) { len = (u32)strlen(op); break; }
+            const u32 off = fn->pool.count;
+            for (u32 k = 0; k < len; ++k) vec_push(&fn->pool, p[k]);
+            vec_push(&fn->pool, '\0');
+            VeTok* v = vec_push(&fn->toks);
+            if (!v) return fn;
+            *v = VeTok{ t.kind, (const char*)(uintptr_t)off, t.ref, t.site };
+            p += len;
         }
     }
     for (u32 i = 0; i < fn->toks.count; ++i) fn->toks.data[i].text = fn->pool.data + (uintptr_t)fn->toks.data[i].text;

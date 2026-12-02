@@ -64,7 +64,7 @@ struct VmHandler {                  // one clause of a bytecode try region (TRY_
 
 struct TryReg {                     // guarded region from the EH metadata, printed as try / __try blocks
     Rva lo, hi;                     // address range (SEH scopes, Itanium call sites), or
-    Rva xlo[3], xhi[3];             // more ranges of the same SEH __try (cold code laid out apart: one scope each)
+    Rva xlo[8], xhi[8];             // more ranges of the same SEH __try (cold code laid out apart: one scope each)
     u8 nx;
     i32 state_lo, state_hi;         // C++ try state range (lo == RVA_NONE)
     Rva handler, filter;
@@ -4513,11 +4513,12 @@ static void collect_vm_tries(OutState* O) {
     const u32 m = vm_method_starting(mod, f->an->funcs[f->func].start);
     if (m == VM_NONE || m >= mod->method_count) return;
     const VmMethod& vm = mod->methods[m];
-    // clauses of the same guarded range share one try (catch after catch), handlers in clause order, also when the
-    // table interleaves ranges (javac: each handler's clauses for every piece of the range in turn)
-    struct Clause { Rva lo, hi; VmHandler h; u32 range; };
-    Vec<Clause> cl = {};
-    u32 nranges = 0;
+    // Each handler (block) guards the union of its clauses' ranges (javac / d8 split a range around code that cannot
+    // throw or around a duplicated finally; javac's `any` of a finally also covers the catch blocks). Handlers with
+    // the same ranges are one try (catch after catch, in table order); a handler guarding more (the finally's `any`
+    // over try + catch blocks) is a try of its own around them: the table lists inner clauses first.
+    struct HGroup { VmHandler h; Rva lo[9], hi[9]; u32 n; bool used; };     // (9: TryReg lo + xlo)
+    Vec<HGroup> hg = {};
     for (u32 e = vm.first_eh; e < (u32)vm.first_eh + vm.eh_count && e < mod->eh_count; ++e) {
         const VmEh& h = mod->ehs[e];
         if (h.try_start == RVA_NONE || h.try_end <= h.try_start) continue;
@@ -4528,60 +4529,53 @@ static void collect_vm_tries(OutState* O) {
         if (f->vm->isa == ISA_JVM && vh.kind == VEH_FINALLY) vh.kind = VEH_CATCH;     // javac's `any`: catch (Throwable)
         if (h.catch_type) short_type(vm_str(mod, h.catch_type), vh.type, sizeof(vh.type));
         if (vh.block == NONE || f->blocks.data[vh.block].rpo == NONE) continue;
-        u32 range = NONE;
-        bool joined = false;
-        for (u32 i = 0; i < cl.count && !joined; ++i) {
-            Clause& q = cl.data[i];
-            if (q.lo != h.try_start || q.hi != h.try_end) continue;
-            range = q.range;
+        HGroup* g = nullptr;
+        for (u32 i = 0; i < hg.count && !g; ++i)
+            if (hg.data[i].h.block == vh.block && hg.data[i].h.kind == vh.kind && hg.data[i].h.filter == vh.filter) g = &hg.data[i];
+        if (!g) {
+            g = vec_push(&hg);
+            if (!g) break;
+            *g = {};
+            g->h = vh;
+        } else if (vh.type[0] && g->h.type[0]) {
             // a multi-catch (javac `catch (A | B e)`): the same handler block under another type
-            if (q.h.block != vh.block || q.h.kind != vh.kind || q.h.filter != vh.filter) continue;
-            const size_t n = strlen(q.h.type);
-            if (vh.type[0] && q.h.type[0] && n + strlen(vh.type) + 4 < sizeof(q.h.type)) snprintf(q.h.type + n, sizeof(q.h.type) - n, " | %s", vh.type);
-            joined = true;
+            bool have = false;
+            const size_t tl = strlen(vh.type);
+            for (const char* p = strstr(g->h.type, vh.type); p && !have; p = strstr(p + 1, vh.type))
+                have = (p == g->h.type || p[-1] == ' ') && (p[tl] == 0 || p[tl] == ' ');
+            const size_t n = strlen(g->h.type);
+            if (!have && n + tl + 4 < sizeof(g->h.type)) snprintf(g->h.type + n, sizeof(g->h.type) - n, " | %s", vh.type);
         }
-        if (joined) continue;
-        vec_push(&cl, Clause{ h.try_start, h.try_end, vh, range == NONE ? nranges++ : range });
+        bool have = false;
+        for (u32 k = 0; k < g->n && !have; ++k) have = g->lo[k] == h.try_start && g->hi[k] == h.try_end;
+        if (!have && g->n < ARRAY_COUNT(g->lo)) { g->lo[g->n] = h.try_start; g->hi[g->n++] = h.try_end; }
     }
-    for (u32 r = 0; r < nranges; ++r) {
+    auto same_ranges = [&](const HGroup& a, const HGroup& b) {
+        if (a.n != b.n) return false;
+        for (u32 i = 0; i < a.n; ++i) {
+            bool found = false;
+            for (u32 k = 0; k < b.n && !found; ++k) found = a.lo[i] == b.lo[k] && a.hi[i] == b.hi[k];
+            if (!found) return false;
+        }
+        return true;
+    };
+    for (u32 i = 0; i < hg.count; ++i) {
+        if (hg.data[i].used || !hg.data[i].n) continue;
         TryReg t = {};
         t.kind = TRY_VM;
         t.vm_first = O->vmh.count;
-        for (u32 i = 0; i < cl.count; ++i) {
-            if (cl.data[i].range != r) continue;
-            t.lo = cl.data[i].lo;
-            t.hi = cl.data[i].hi;
-            vec_push(&O->vmh, cl.data[i].h);
+        t.lo = hg.data[i].lo[0];
+        t.hi = hg.data[i].hi[0];
+        for (u32 k = 1; k < hg.data[i].n; ++k) { t.xlo[t.nx] = hg.data[i].lo[k]; t.xhi[t.nx++] = hg.data[i].hi[k]; }
+        for (u32 j = i; j < hg.count; ++j) {
+            if (hg.data[j].used || !same_ranges(hg.data[i], hg.data[j])) continue;
+            hg.data[j].used = true;
+            vec_push(&O->vmh, hg.data[j].h);
             ++t.vm_count;
         }
-        if (t.vm_count) vec_push(&O->tries, t);
+        vec_push(&O->tries, t);
     }
-    vec_free(&cl);
-    // pieces of one try (the same handlers for several guarded ranges: d8 / javac split ranges around code that cannot
-    // throw, or around a duplicated finally): one region with extra ranges
-    for (u32 i = 0; i < O->tries.count; ++i) {
-        TryReg& q = O->tries.data[i];
-        if (q.kind != TRY_VM || !q.vm_count) continue;
-        for (u32 j = i + 1; j < O->tries.count; ++j) {
-            TryReg& p = O->tries.data[j];
-            if (p.kind != TRY_VM || p.vm_count != q.vm_count || q.nx >= ARRAY_COUNT(q.xlo)) continue;
-            bool same = true;
-            for (u32 k = 0; k < q.vm_count && same; ++k) {
-                const VmHandler& x = O->vmh.data[q.vm_first + k];
-                const VmHandler& y = O->vmh.data[p.vm_first + k];
-                same = x.block == y.block && x.kind == y.kind && x.filter == y.filter && !strcmp(x.type, y.type);
-            }
-            if (!same) continue;
-            q.xlo[q.nx] = p.lo;
-            q.xhi[q.nx++] = p.hi;
-            p.vm_count = 0;                     // merged: no region of its own
-            p.done = 1;
-        }
-    }
-    u32 w = 0;
-    for (u32 i = 0; i < O->tries.count; ++i)
-        if (O->tries.data[i].vm_count) O->tries.data[w++] = O->tries.data[i];
-    O->tries.count = w;
+    vec_free(&hg);
 }
 
 // Block b belongs to a handler of try r: dominated by the handler's (or filter's) entry block.

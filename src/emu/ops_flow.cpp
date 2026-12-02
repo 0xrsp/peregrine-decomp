@@ -1,4 +1,4 @@
-// Control flow and stack frames beyond the core's near jmp / call / ret / jcc (docs/notes/emu-flow.md): jrcxz /
+// Control flow and stack frames beyond the core's near jmp / call / ret / jcc (DESIGN.md §6.18): jrcxz /
 // jecxz, loop / loope / loopne, enter / leave, far ret / jmp / call and iretq to the same code segment.
 #include "emu/emu_ops.h"
 

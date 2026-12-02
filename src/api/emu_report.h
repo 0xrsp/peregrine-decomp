@@ -1,5 +1,5 @@
 #pragma once
-// Run report of a sandboxed Windows process (docs/notes/emu-sandbox.md), printed by emu_run --report (text + JSON):
+// Run report of a sandboxed Windows process (DESIGN.md §6.18), printed by emu_run --report (text + JSON):
 // stop reason, API trace, files / registry written, network, processes / threads, COM, windows, exceptions.
 #include "api/api.h"
 #include "emu/win/sandbox.h"

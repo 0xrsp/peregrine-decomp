@@ -1,5 +1,5 @@
 // SSE data movement and state: mov* between xmm / memory / GPRs, non-temporal stores, mask extraction, MXCSR,
-// fxsave / fxrstor (docs/notes/emu-sse.md).
+// fxsave / fxrstor (DESIGN.md §6.18).
 #include "emu/ops_sse.h"
 
 namespace {

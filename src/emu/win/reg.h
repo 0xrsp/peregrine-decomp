@@ -3,7 +3,7 @@
 // registry is never touched. Seeded from a text description (keys + values a console program and the loader expect:
 // SOFTWARE\Microsoft\Windows NT\CurrentVersion, Session Manager, NLS code pages ...; reg_seed.cpp). Paths are UTF-16 NT
 // paths (\Registry\Machine\..., \Registry\User\...), case-insensitive. Every guest change is logged (win_reg_changed_*).
-// Owned by the system-call / VFS part (reg.cpp); docs/notes/emu-win-sys.md.
+// Owned by the system-call / VFS part (reg.cpp); DESIGN.md §6.18.
 #include "core/types.h"
 
 struct WinReg;

@@ -1,5 +1,5 @@
 #pragma once
-// Target model shared by the emulator and the future debugger (DESIGN.md §6.19; docs/notes/emu-target.md): processes,
+// Target model shared by the emulator and the future debugger (DESIGN.md §6.19): processes,
 // threads, modules, breakpoints, registers, memory and events behind one table of backend functions, so panels,
 // commands and MCP tools serve every backend the same way.
 //

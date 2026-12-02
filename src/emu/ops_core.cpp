@@ -1,4 +1,4 @@
-// First instruction set of the emulator core (proves the framework end to end; docs/notes/emu-core.md lists it):
+// First instruction set of the emulator core (proves the framework end to end; DESIGN.md §6.18 lists it):
 // mov movzx movsx movsxd lea add sub and or xor cmp test inc dec neg not push pop call ret jmp jcc nop endbr pause
 // xchg cmovcc setcc syscall int3 int1 ud0 ud1 ud2 hlt (int n: ops_system.cpp).
 #include "emu/emu_ops.h"

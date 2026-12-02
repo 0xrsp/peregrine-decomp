@@ -1,6 +1,6 @@
 #pragma once
-// DLL-boundary API trace for sandboxed processes (DESIGN.md §6.18 "API trace at export boundaries with arguments typed
-// from the Win32 type libraries"; docs/notes/emu-sandbox.md): records every transfer of control into an exported
+// DLL-boundary API trace for sandboxed processes (DESIGN.md §6.18 "Sandbox environment"): records every transfer of
+// control into an exported
 // function of another module (the sample calling kernel32!CreateFileW ...) with the caller, the arguments typed from
 // the bundled type libraries (src/types: name, type, value; strings and socket addresses read from guest memory) and
 // the return value, caught when execution comes back to the return address with the stack as it was. A code hook over

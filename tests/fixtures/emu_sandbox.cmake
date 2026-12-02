@@ -1,4 +1,4 @@
-# Emulator sandbox environment targets (tests/test_emu_sandbox.cpp, docs/notes/emu-sandbox.md): a downloader-like
+# Emulator sandbox environment targets (tests/test_emu_sandbox.cpp, DESIGN.md §6.18): a downloader-like
 # program against the fake network / stubs, HTTP through wininet and winhttp, and two unsynchronized threads for the
 # deterministic scheduler.
 pg_fixture(emu_net_x64 emu_net.c x64 O2 exe LFLAGS ws2_32.lib advapi32.lib user32.lib ole32.lib)

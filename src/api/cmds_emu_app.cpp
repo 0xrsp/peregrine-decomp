@@ -1,4 +1,4 @@
-// Emulator session commands (DESIGN.md §6.18 step 5; docs/notes/emu-app.md): a live function-mode session per
+// Emulator session commands (DESIGN.md §6.18 step 5): a live function-mode session per
 // command context (api/emu_app.h) that agents drive like a debugger: emu_start, emu_continue, emu_step,
 // emu_step_over, emu_step_out, emu_run_to, emu_bp, emu_state, emu_read, emu_write, emu_set_reg, emu_snapshot,
 // emu_dump (memory as a new program in the project), emu_apply_targets, emu_coverage, emu_calls, emu_close.

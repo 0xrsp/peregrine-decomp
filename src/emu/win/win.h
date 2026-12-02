@@ -1,7 +1,7 @@
 #pragma once
 // Windows x64 user-mode personality of the emulator (DESIGN.md §6.18): the real ntdll / kernel32 / kernelbase run
 // unchanged inside the emulator, only Nt* system calls are implemented here. Interfaces shared by the parallel parts
-// (ownership map: docs/notes/emu-core.md):
+// (files: DESIGN.md §6.18):
 //   - process bring-up (process / PEB / TEB / KUSER_SHARED_DATA / loader mapping / exception delivery): its own state
 //     lives behind WinProcess.boot (struct WinBoot, defined in its own header);
 //   - system calls + VFS + registry: its own state behind WinProcess.sys (struct WinSys), files vfs.h / reg.h.

@@ -1,5 +1,5 @@
 #pragma once
-// Emulator in the GUI (DESIGN.md §6.18 step 5; docs/notes/emu-app.md): debugger-style panels over the current file
+// Emulator in the GUI (DESIGN.md §6.18 step 5): debugger-style panels over the current file
 // tab's emulator session (api/emu_app.h: the same session the emu_* commands and MCP agents on the GUI's pipe use).
 // Runs go to a worker thread; the panels read the session only while no run is in progress. When a run stops, the
 // active listing (and the graph, which follows it) moves to pc rebased to the program; the listing and the graph

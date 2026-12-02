@@ -1,6 +1,6 @@
 #pragma once
-// DLL-boundary stubs (DESIGN.md §6.18: "kernel interfaces too large for syscall level are stubbed at the DLL
-// boundary"; docs/notes/emu-bringup.md). A stub replaces one export of a real DLL: when the DLL is mapped
+// DLL-boundary stubs (DESIGN.md §6.18 "Sandbox environment": kernel interfaces too large for the system call level
+// are answered at the DLL boundary). A stub replaces one export of a real DLL: when the DLL is mapped
 // (win_map_image), a code hook goes on the export's address; when execution reaches it the stub runs on the host with
 // the Win64 arguments and either returns to the caller (rax = result) or lets the real function run. Used where the
 // real implementation needs a service process the sandbox does not have (lsass over RPC for account names ...).

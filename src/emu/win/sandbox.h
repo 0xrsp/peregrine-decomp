@@ -1,5 +1,5 @@
 #pragma once
-// Sandbox environment of a Windows process (DESIGN.md §6.18 step 4, docs/notes/emu-sandbox.md): what a run of a sample
+// Sandbox environment of a Windows process (DESIGN.md §6.18 step 4): what a run of a sample
 // did, collected while it runs, plus the services the DLL-boundary stubs (apistub.h) share:
 //   - a fake network (net.cpp: ws2_32 / mswsock; net_http.cpp: wininet / winhttp / urlmon): every name resolves to a
 //     sinkhole address, connections / sends / receives are logged and answered with canned replies;

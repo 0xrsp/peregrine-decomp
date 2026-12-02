@@ -1,4 +1,4 @@
-// Emulator sandbox environment (docs/notes/emu-sandbox.md): the fake network (DNS sinkhole, sockets, canned replies,
+// Emulator sandbox environment (DESIGN.md §6.18): the fake network (DNS sinkhole, sockets, canned replies,
 // wininet / winhttp), the DLL-boundary stubs (win32k, COM, processes), the typed API trace, the run report's event log
 // and the deterministic scheduler, on the fixtures of tests/fixtures/emu_sandbox.cmake run on the host's real DLLs
 // (only read). Skipped when the host DLL folder has no ntdll.dll.

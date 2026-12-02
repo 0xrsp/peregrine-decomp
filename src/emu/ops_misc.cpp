@@ -1,4 +1,4 @@
-// Instructions the system DLLs use that no other group covers (docs/notes/emu-verify.md "coverage"): CET shadow-stack
+// Instructions the system DLLs use that no other group covers (DESIGN.md §6.18): CET shadow-stack
 // instructions as on a CPU / OS without shadow stacks, AMD monitorx / mwaitx (not reported by CPUID: #UD), and
 // lsl / lar against the Windows x64 user-visible GDT (ntdll's RtlGetCurrentProcessorNumber reads the processor
 // number from the limit of selector 0x53).

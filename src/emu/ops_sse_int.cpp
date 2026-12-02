@@ -1,5 +1,5 @@
 // SSE packed integer, logical, shuffle / unpack / blend, insert / extract, sign / zero extension (SSE2 .. SSE4.2 on
-// xmm registers; docs/notes/emu-sse.md). Bit-exact software: no MXCSR involvement.
+// xmm registers; DESIGN.md §6.18). Bit-exact software: no MXCSR involvement.
 #include "emu/ops_sse.h"
 
 namespace {

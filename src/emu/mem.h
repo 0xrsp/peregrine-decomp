@@ -1,5 +1,5 @@
 #pragma once
-// Guest memory of the emulator (DESIGN.md §6.18, docs/notes/emu-core.md): a sparse three-level page table over the
+// Guest memory of the emulator (DESIGN.md §6.18): a sparse three-level page table over the
 // 47-bit user half of the x64 address space, 4 KiB pages with R / W / X / guard protections, the region model of
 // NtAllocateVirtualMemory / NtProtectVirtualMemory / NtQueryVirtualMemory (reserve, commit, decommit, release,
 // protect, query), reference-counted copy-on-write frames shared between clones (snapshots), demand-zero commits

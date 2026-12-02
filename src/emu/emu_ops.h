@@ -1,5 +1,5 @@
 #pragma once
-// Instruction-handler authoring API of the emulator (docs/notes/emu-core.md "Adding an instruction"). Include only
+// Instruction-handler authoring API of the emulator (DESIGN.md §6.18). Include only
 // from src/emu/**.cpp (brings in Zydis, a private dependency of peregrine_core).
 //
 // A group file (ops_<group>.cpp) defines handlers and registers a table of rows; nothing else to edit:

@@ -1,5 +1,5 @@
 #pragma once
-// System-call layer of the Windows sandbox (DESIGN.md §6.18, docs/notes/emu-win-sys.md): the state behind
+// System-call layer of the Windows sandbox (DESIGN.md §6.18): the state behind
 // WinProcess.sys (struct WinSys) and the helpers shared by the Nt* handlers in sys_*.cpp / objects.cpp / console.cpp.
 // Built on the process bring-up (boot.h): its clock (win_now / win_system_time), scheduler (win_wait_begin, thread
 // creation and exit) and SEC_IMAGE mapper (win_map_image).

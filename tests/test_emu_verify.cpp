@@ -1,4 +1,4 @@
-// Emulator verification sweep (docs/notes/emu-verify.md): generated differential forms (random operand registers incl.
+// Emulator verification sweep (DESIGN.md §6.18): generated differential forms (random operand registers incl.
 // ah..bh, every addressing form, redundant / ignored / meaning-changing prefixes, lock, page-crossing operands),
 // self-modifying and overlapping code against the host, fetch faults across pages, kernel-half addresses, the system
 // DLL mnemonic coverage report, and interpreter speed on function-mode code.

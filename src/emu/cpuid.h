@@ -1,5 +1,5 @@
 #pragma once
-// What the emulated CPU reports through `cpuid` (DESIGN.md §6.18 "CPUID is under our control"; docs/notes/emu-flow.md).
+// What the emulated CPU reports through `cpuid` (DESIGN.md §6.18 "Instruction set": CPUID model).
 //
 // A model is a table of leaves. The default model is a GenuineIntel family 6 core with everything up to SSE4.2 +
 // POPCNT, CX16, LAHF/SAHF, LZCNT, PREFETCHW, RDTSCP, ERMS; no AVX / FMA / AES / XSAVE / OSXSAVE, no RDRAND / RDSEED,

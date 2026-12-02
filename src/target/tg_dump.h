@@ -1,5 +1,5 @@
 #pragma once
-// Dump target memory as a program (DESIGN.md §6.18 "unpacked memory dumped as a new program"; docs/notes/emu-app.md):
+// Dump target memory as a program (DESIGN.md §6.18 "App integration": dumps):
 // a PE32+ file that loads at the address the bytes had in the target.
 //
 // - Memory that starts with a valid PE32+ header (an image mapped by a loader, or one an unpacker rebuilt in place):

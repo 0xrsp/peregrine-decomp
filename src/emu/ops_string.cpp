@@ -1,4 +1,4 @@
-// String instructions (docs/notes/emu-flow.md): movs / stos / lods / cmps / scas in every element size, with rep /
+// String instructions (DESIGN.md §6.18): movs / stos / lods / cmps / scas in every element size, with rep /
 // repe / repne, DF, the 0x67 address-size prefix (esi / edi / ecx, upper halves zeroed) and an fs / gs override on the
 // rsi operand; xlat. ins / outs are privileged (ops_system.cpp).
 //

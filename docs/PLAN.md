@@ -1,8 +1,8 @@
 # peregrine-decomp — What's left
 
-Milestones M0–M12 are done (relative parity with Ghidra / Binary Ninja for x86 in native formats). This file lists
-only the work that remains; remove items as they land. Architecture, decisions and measurements:
-[DESIGN.md](DESIGN.md). Managed / bytecode formats: the draft in [MANAGED.md](MANAGED.md).
+Milestones M0–M12 and the emulator sandbox (steps 1–5) are done (relative parity with Ghidra / Binary Ninja for x86
+in native formats). This file lists only the work that remains; remove items as they land. Architecture, decisions
+and measurements: [DESIGN.md](DESIGN.md). Managed / bytecode formats: the draft in [MANAGED.md](MANAGED.md).
 
 ## Later (in scope, not started)
 
@@ -10,25 +10,44 @@ Designed in DESIGN.md §6.16, §6.18, §6.19.
 
 - **Scripting + plugins**: `peregrine_core.dll` C API, plugin DLLs (commands, passes, loaders, type libraries,
   views), Python package over the C API via `ctypes`, `batch` mode. C API versioning decided then.
-- **Emulator sandbox** (x64 Windows first; design in DESIGN.md §6.18), in this order:
-  1. CPU core: own x86-64 interpreter on Zydis with a decoded-block cache (integer, control flow, string ops,
-     SSE2; CPUID without AVX), differential tests against the host CPU in the fuzz harness; ship function mode
-     (run a function / range with hooks: string decryption, unpacking stubs).
-  2. Target model shared with the debugger (processes, threads, modules, breakpoints, registers, memory).
-  3. Windows process bring-up: real `ntdll` / `kernel32` / `kernelbase` from a DLL folder, PEB / TEB /
-     `KUSER_SHARED_DATA` / ApiSet / NLS, start at `LdrInitializeThunk`, the first `Nt*` syscalls (numbers read from
-     `ntdll`), exceptions through `KiUserExceptionDispatcher`, a fake console; done when a console hello world
-     reaches `main`.
-  4. Sandbox environment: virtual file system, registry hive, fake network (DNS sinkhole), instruction-count clock,
-     deterministic thread scheduler, API trace typed from the type libraries, DLL-boundary stubs for win32k / AFD /
-     ALPC.
-  5. App integration: debugger-style panels, coverage overlay, resolved indirect targets fed back to analysis,
-     dump unpacked memory as a new program, CLI / MCP commands, copy-on-write snapshots.
-  6. Later: WHPX backend, AVX / x87, 32-bit x86 (SysWOW64 DLLs, trap `Wow64Transition`), Linux ELF personality.
-- **Debugger**: target model, local Win32 backend, gdb-remote client, debugger panels synced with the static views,
-  MCP debugger tools. Agents may use every debugger action through MCP without a GUI confirmation (decided
+- **Debugger backends**: local Win32 backend, gdb-remote client (the target model, panels, sessions and MCP tools
+  exist: DESIGN.md §6.19). Agents may use every debugger action through MCP without a GUI confirmation (decided
   2026-12-01).
+- **Emulator step 6**: WHPX backend, 32-bit x86 (SysWOW64 DLLs, trap `Wow64Transition`), Linux ELF personality.
 - **Network symbol lookups**: Microsoft symbol server, debuginfod (today only local paths).
+
+## Emulator sandbox leftovers
+
+Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen host with the 26100 DLLs only.
+
+- **CPU**: x87 arithmetic / compares / transcendentals, fnstenv / fldenv / fnsave / frstor, FIP / FDP / FOP; MMX
+  register forms; AVX / VEX (then report it in CPUID), AES-NI, SHA, SSE4a; register table rows for ftw / st0–7; #AC
+  alignment checks; TF traps once per rep chunk, not per iteration; `mov gs, ax` / `pop fs` don't reload the base;
+  rcpps / rsqrtps differ between vendors (table model of one vendor if replays must match across hosts).
+- **CPU speed**: more fixed-form handlers (cmovcc, setcc, movsxd, call / ret, imul r, r/m, movdqa / movdqu / pxor; 8 /
+  16-bit forms); block chaining or lazy flags; bulk rep paths for DF = 1, lods, 0x67; a per-address code-hook index
+  in the core (the API trace costs ~3–4x because the hook list is walked per hooked instruction).
+- **Intel host run** of all sweeps (undefined results, enter's stack probe, far jmp / call m16:64).
+- **Windows**: APC delivery (NtQueueApcThread, alertable waits, timer / I/O APCs); asynchronous file / socket / HTTP
+  I/O completes synchronously with no completion-port packets; `QueueUserWorkItem` items never run (ntdll's
+  idle-worker accounting needs more of the worker factory); CSR calls that return data (process creation, SxS, NLS
+  cache) get zeros; SxS activation contexts and a process default context (GetVersionEx says 10.0 where Windows
+  says 6.2), shim data, ApiSet schema extensions; shared-memory sections, `SEC_BASED`, growing mapped views;
+  registry symbolic links / notifications / transactions / security descriptors; system information class 197;
+  DVRT relocations.
+- **Services behind RPC / ALPC**: COM / WMI (tasklist, systeminfo, getmac, driverquery, schtasks), the service
+  control manager RPC, `LsaConnectUntrusted` / Kerberos (`whoami /all` claims), CryptoAPI services (certutil).
+- **Processes and GUI**: child processes are refused (net → net1, cmd running programs): emulate nested processes;
+  no windows / GDI (window procedures never run; `NtUserGetThreadState`, `NtGdiInit2`, `NtGetMUIRegistryInfo`
+  unimplemented; SERVERINFO metrics zero); services created by the guest never run.
+- **Network**: `GetAddrInfoExW` async callbacks, `WSAAsyncSelect`, `WSAIoctl` ConnectEx / AcceptEx pointers (Go /
+  .NET async sockets), DNS over TCP and non-A answers; JSON of untyped API calls lists registers as objects.
+- **Target model / app**: sandbox snapshots (copy the Windows personality's tables), first-chance exception /
+  module-load / thread-create events and per-thread stepping in the sandbox backend; conditional breakpoints / log
+  points, hardware breakpoints limited to 4; breakpoints on function-mode import stubs never fire (stepping into a
+  stub answers it); sessions and breakpoints saved with the database; a "dynamic xrefs" table; import reconstruction
+  for dumps; typed arguments for function-mode import calls; code changed during a run is classified by its first
+  decode in traces.
 
 ## Open items
 
@@ -75,3 +94,7 @@ From the two sweeps over deadlock.exe (DESIGN.md §14: gotos 1 540 → 523, `__i
 - Icon / branding (ez-pc-bench has `assets/icon.svg` + `tools/make_icon.ps1`).
 - Managed / bytecode / packaged formats: adopt, trim or drop the draft in [MANAGED.md](MANAGED.md) (DESIGN.md §1.2
   lists these formats as left out)?
+- Emulator: the CPUID model reports 4 logical processors, the OS layer 1 (PEB, KUSER, system information) — a
+  detection vector; which side changes? The sandbox fingerprint (user `User`, computer `DESKTOP-PG01`, the honest CPU
+  brand "Peregrine Emulated x86-64 CPU", 8 GiB, the sample on the Desktop): keep honest values or imitate a real
+  machine?

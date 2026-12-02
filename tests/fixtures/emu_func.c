@@ -1,4 +1,4 @@
-// Function-mode emulator fixture (tests/test_emu_target.cpp, docs/notes/emu-target.md): small routines the
+// Function-mode emulator fixture (tests/test_emu_target.cpp, DESIGN.md §6.19): small routines the
 // emulator runs in isolation through `emu_call`: string decryption (into a caller buffer and in place in .data),
 // xor loops, a computed jump table, a function-pointer dispatch (indirect call targets), a CRC, recursion, imports
 // answered by stubs, a stack-built string passed to an import, and more than four arguments (Win64 stack args).

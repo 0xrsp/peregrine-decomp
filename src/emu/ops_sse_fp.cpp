@@ -1,5 +1,5 @@
 // SSE floating point: arithmetic, compares, conversions, rounding, min / max / sqrt / rcp / rsqrt, horizontal ops,
-// dot products (docs/notes/emu-sse.md).
+// dot products (DESIGN.md §6.18).
 //
 // Every IEEE operation runs as the same instruction on the host's SSE unit, register to register, under the guest's
 // MXCSR (rounding mode, DAZ, FTZ, exception masks; flags cleared); the flags it raises are ORed into the guest MXCSR.

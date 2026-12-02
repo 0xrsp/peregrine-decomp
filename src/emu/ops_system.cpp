@@ -1,4 +1,4 @@
-// System-ish instructions (docs/notes/emu-flow.md): cpuid from the model in cpuid.h, rdtsc / rdtscp from the
+// System-ish instructions (DESIGN.md §6.18): cpuid from the model in cpuid.h, rdtsc / rdtscp from the
 // instruction counter, xgetbv / rdrand / rdseed gated on what cpuid reports, int n with the Windows IDT's user-callable
 // vectors, privileged instructions as #GP and unreported features as #UD, fences / prefetches / cache flushes, and the
 // x87 control ops CRT startup uses (fninit fnstcw fldcw fnstsw fnclex fwait; full x87 later).

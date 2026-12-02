@@ -1,4 +1,4 @@
-// Bit instructions of the emulator (docs/notes/emu-alu.md): bt bts btr btc, bsf bsr lzcnt tzcnt popcnt, bswap, movbe,
+// Bit instructions of the emulator (DESIGN.md §6.18): bt bts btr btc, bsf bsr lzcnt tzcnt popcnt, bswap, movbe,
 // crc32 (SSE4.2, integer), adcx adox, and the flag instructions lahf sahf pushf popf clc stc cmc cld std.
 #include "emu/emu_ops.h"
 

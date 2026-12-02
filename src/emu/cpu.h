@@ -4,7 +4,7 @@
 //
 // Flags are kept materialized in `rflags` (no lazy flags): every handler computes the six status flags right away
 // with the helpers in emu_ops.h. Handlers read and write flags only through those helpers, so a lazy scheme can
-// replace this later without touching handlers (docs/notes/emu-core.md, "flags").
+// replace this later without touching handlers (DESIGN.md §6.18).
 #include "core/types.h"
 
 // GPR numbers follow the x86 encoding: rax rcx rdx rbx rsp rbp rsi rdi r8 .. r15.

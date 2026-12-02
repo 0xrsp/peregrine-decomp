@@ -1,4 +1,4 @@
-// A minimal win32k for user32's process initialization (sys.h, docs/notes/emu-bringup.md). Console programs load
+// A minimal win32k for user32's process initialization (sys.h, DESIGN.md §6.18). Console programs load
 // user32 indirectly (where / whoami / findstr ... through shlwapi / advapi32 dependencies); its DllMain
 // (UserClientDllInitialize, read from user32 26100) connects to csrss' server DLL 3 with a 0x248-byte USERCONNECT and
 // copies USERCONNECT.siClient (SHAREDINFO, 0x240 bytes at +8) into gSharedInfo, then reads psi->dwSRVIFlags at once.

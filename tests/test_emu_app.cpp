@@ -1,4 +1,4 @@
-// Emulator app integration (docs/notes/emu-app.md): sessions (api/emu_app.h) on tests/fixtures/emu_func.c — runs,
+// Emulator app integration (DESIGN.md §6.18): sessions (api/emu_app.h) on tests/fixtures/emu_func.c — runs,
 // breakpoints, steps, coverage from the block cache, call stacks through .pdata, snapshots, resolved targets fed into
 // the database, dumps that load back at the same address — and the session commands through the command table.
 #include "test.h"

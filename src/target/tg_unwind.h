@@ -1,5 +1,5 @@
 #pragma once
-// Call stacks of a target thread (DESIGN.md §6.19; docs/notes/emu-app.md): x64 stack unwinding through the exception
+// Call stacks of a target thread (DESIGN.md §6.19): x64 stack unwinding through the exception
 // directory (.pdata / UNWIND_INFO) of the PE images mapped in the target, read from target memory, so it works for
 // any module the guest has mapped (function mode: the program; sandbox: ntdll, kernel32 ... too) and for a debugger
 // backend alike. Functions without unwind data are leaf functions (return address at [rsp]).

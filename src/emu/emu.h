@@ -1,5 +1,5 @@
 #pragma once
-// x86-64 emulator core (DESIGN.md §6.18; how to use and extend: docs/notes/emu-core.md).
+// x86-64 emulator core (DESIGN.md §6.18 "CPU core"; how to extend: "How to extend").
 //
 //   Emu e;  emu_init(&e, nullptr);                        // CPU + guest memory + decoded-block cache
 //   emu_mem_map(&e.mem, 0x10000, 0x1000, EMU_PROT_RX);    // guest memory (mem.h); emu_mem_poke to fill it

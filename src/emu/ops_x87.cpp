@@ -1,4 +1,4 @@
-// x87 subset the system DLLs reach (docs/notes/emu-verify.md): loads / stores of every memory format (fld fst fstp
+// x87 subset the system DLLs reach (DESIGN.md §6.18): loads / stores of every memory format (fld fst fstp
 // fild fist fistp fisttp), register moves (fld / fst / fstp / fxch st(i), ffree, fincstp, fdecstp), fchs, fabs, the
 // constants, and fprem / fprem1 (ucrtbase's fmod / remainder). No x87 arithmetic (fadd ... fcom) yet.
 //

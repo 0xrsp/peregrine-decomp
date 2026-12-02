@@ -1,5 +1,5 @@
 #pragma once
-// Interactive emulator sessions (DESIGN.md §6.18 step 5; docs/notes/emu-app.md): one live target per command context
+// Interactive emulator sessions (DESIGN.md §6.18 step 5): one live target per command context
 // (the GUI's file tab, an MCP server's open program), kept across commands so agents and the GUI can start a call,
 // set breakpoints, step, look at registers / memory / the call stack, take and restore copy-on-write snapshots, and
 // feed what the run found back into the program: coverage, resolved indirect targets, dumps of unpacked memory.

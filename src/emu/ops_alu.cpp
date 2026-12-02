@@ -1,4 +1,4 @@
-// Integer arithmetic of the emulator (docs/notes/emu-alu.md): adc sbb, shifts / rotates (shl shr sar rol ror rcl rcr),
+// Integer arithmetic of the emulator (DESIGN.md §6.18): adc sbb, shifts / rotates (shl shr sar rol ror rcl rcr),
 // shld shrd, mul imul div idiv, xadd cmpxchg cmpxchg8b cmpxchg16b, cbw cwde cdqe cwd cdq cqo. Flags follow the Intel
 // SDM; where the SDM leaves a flag undefined the choice is noted (the differential tests mask those bits).
 #include "emu/emu_ops.h"

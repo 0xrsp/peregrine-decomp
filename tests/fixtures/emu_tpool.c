@@ -1,7 +1,7 @@
 // Emulator sandbox target (tests/fixtures/emu_bringup.cmake, tests/test_emu_bringup.cpp): the Windows thread pool.
 // Work items (SubmitThreadpoolWork), a timer (SetThreadpoolTimer), a wait on an event signalled later
 // (RegisterWaitForSingleObject); the main thread waits for each with a timeout and prints what arrived. Exit code 13
-// when everything ran. (QueueUserWorkItem posts without waking the idle worker in the sandbox: docs/notes/emu-bringup.md.)
+// when everything ran. (QueueUserWorkItem posts without waking the idle worker in the sandbox: DESIGN.md §6.18.)
 #include <windows.h>
 #include <stdio.h>
 

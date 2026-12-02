@@ -1,4 +1,4 @@
-// Emulator sandbox bring-up end to end (docs/notes/emu-bringup.md): the dummy programs run from
+// Emulator sandbox bring-up end to end (DESIGN.md §6.18): the dummy programs run from
 // ntdll!LdrInitializeThunk through the real loader, kernel32 / kernelbase (and the static CRT's init) to their exit, on
 // the host's real DLLs (only read). Checks the exit code, the exact standard output, the files the program left in the
 // virtual file system and the instruction count (a bound catches loops and lost work), and that two runs are identical.
@@ -51,7 +51,7 @@ const BuProgram s_programs[] = {
     { "emu_hello_md_x64.exe", L"first second", 7, BU_TEXT("hello, world (3 args, first)\r\nread back: sandbox\r\n"),
       L"emu_hello.txt", WIN_VFS_CREATED | WIN_VFS_WRITTEN, true, "sandbox", 0, 1000000, 40000000 },
     // GetVersionExW reports 10.0 where Windows reports 6.2 to a program without a manifest (no SxS compatibility
-    // context in the sandbox; docs/notes/emu-bringup.md); one exception per int3 / guard page / single step
+    // context in the sandbox; DESIGN.md §6.18); one exception per int3 / guard page / single step
     { "emu_behave_x64.exe", nullptr, 11,
       BU_TEXT("generated code 42 (old protection 0x4)\r\nvectored 111 guard value 5\r\nuser User\r\ncomputer DESKTOP-PG01\r\n"
               "registry 0 disposition 1 value 0x1234 type 4\r\nmapping mapped\r\n"
@@ -382,7 +382,7 @@ TEST(test_emu_bringup_fuzz, "emu: bring-up of mutated samples") {
     file_unmap(&mf);
 }
 
-// Instructions the bring-up of real programs needed (docs/notes/emu-bringup.md, blocker log).
+// Instructions the bring-up of real programs needed (DESIGN.md §6.18 "Bring-up knowledge").
 TEST(test_emu_bringup_cpu, "emu: bring-up CPU regressions") {
     Emu e;
     // rdsspq rax with CET off: a NOP that leaves rax unchanged (ucrtbase longjmp / cmd.exe); incsspq is #UD.

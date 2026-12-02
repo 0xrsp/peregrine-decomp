@@ -1,5 +1,5 @@
 #pragma once
-// Shared helpers of the SSE handler files (ops_sse_*.cpp; docs/notes/emu-sse.md). Include only from src/emu/ops_sse*.cpp.
+// Shared helpers of the SSE handler files (ops_sse_*.cpp; DESIGN.md §6.18). Include only from src/emu/ops_sse*.cpp.
 //
 // Legacy (non-VEX) SSE .. SSE4.2 on xmm registers. MMX-register forms of the same mnemonics decode with EMU_OPK_OTHER
 // operands and stay unimplemented (no MMX state); VEX forms have their own mnemonics (vaddps ...) and no rows.

@@ -1,4 +1,4 @@
-# Emulator bring-up targets (tests/test_emu_bringup.cpp, docs/notes/emu-bringup.md): threads on the deterministic
+# Emulator bring-up targets (tests/test_emu_bringup.cpp, DESIGN.md §6.18): threads on the deterministic
 # scheduler, C++ exceptions through the real unwinder, and the printf program against the dynamic CRT (/MD:
 # vcruntime140.dll + ucrtbase through the api-ms-win-crt sets, from the DLL folder).
 pg_fixture(emu_threads_x64 emu_threads.c x64 O2 exe)

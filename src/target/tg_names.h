@@ -1,5 +1,5 @@
 #pragma once
-// Export names of addresses in the images mapped in a target (docs/notes/emu-app.md): the nearest exported function
+// Export names of addresses in the images mapped in a target (DESIGN.md §6.18): the nearest exported function
 // at or below an address, read from the module's export directory in target memory (works for every DLL a sandboxed
 // process mapped, and for a debuggee alike). Every header value is untrusted and bounds-checked.
 #include "target/target.h"

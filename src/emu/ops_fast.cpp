@@ -1,4 +1,4 @@
-// Specialized handlers for the most frequent operand forms (docs/notes/emu-verify.md "speed"): the block decoder
+// Specialized handlers for the most frequent operand forms (DESIGN.md §6.18): the block decoder
 // swaps the generic handler of mov / add sub and or xor cmp test / inc dec / lea / movzx / push / pop for one with the
 // operand kinds and size fixed at compile time (no operand-kind switches, no size masks computed at run time).
 // Semantics are exactly the generic handlers' (same flag helpers, same fault order: memory before registers), and

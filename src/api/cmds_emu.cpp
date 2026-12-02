@@ -1,4 +1,4 @@
-// Emulator commands (function mode, DESIGN.md §6.18; docs/notes/emu-target.md): emu_call runs one function of the
+// Emulator commands (function mode, DESIGN.md §6.18): emu_call runs one function of the
 // open program on the emulator and reports the return value, memory written, strings, imports called and resolved
 // indirect targets; emu_trace prints its instruction / block trace; emu_regions the guest memory map. Each command
 // maps the image afresh and runs the call (runs are deterministic), so CLI and MCP need no session state.

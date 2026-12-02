@@ -1,5 +1,5 @@
 #pragma once
-// Windows x64 process bring-up (DESIGN.md §6.18 step 3; how to use and extend: docs/notes/emu-win-process.md).
+// Windows x64 process bring-up (DESIGN.md §6.18 "Windows bring-up", step 3).
 //
 // Builds what the NT kernel builds before the first user-mode instruction of a new process, from the real DLLs of a
 // DLL folder (default: the host's System32, only READ): the sample and ntdll mapped as SEC_IMAGE views,

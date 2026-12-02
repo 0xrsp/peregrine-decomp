@@ -6,7 +6,7 @@
 // Paths are UTF-16, case-insensitive (ASCII folding); NT (\??\C:\x, \DosDevices\C:\x, \Device\HarddiskVolumeN\x,
 // \SystemRoot\x) and DOS (C:\x, \\?\C:\x) forms map to one tree. Node ids are stable for the life of the VFS (deleted
 // nodes keep their data for handles still open on them).
-// Owned by the system-call / VFS part (vfs.cpp); docs/notes/emu-win-sys.md.
+// Owned by the system-call / VFS part (vfs.cpp); DESIGN.md §6.18.
 #include "core/types.h"
 
 struct WinVfs;

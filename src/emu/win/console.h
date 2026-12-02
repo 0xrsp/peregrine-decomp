@@ -1,5 +1,5 @@
 #pragma once
-// Fake console of the Windows sandbox (DESIGN.md §6.18, docs/notes/emu-win-sys.md): captures what the guest writes to
+// Fake console of the Windows sandbox (DESIGN.md §6.18): captures what the guest writes to
 // its standard output / error and serves its standard input from a buffer. Two shapes:
 //   - pipe mode (default): the std handles are file objects that look like anonymous pipes (GetFileType = PIPE,
 //     GetConsoleMode fails), so kernelbase / the CRT only ever call NtWriteFile / NtReadFile on them;

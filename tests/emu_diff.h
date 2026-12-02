@@ -1,5 +1,5 @@
 #pragma once
-// Differential testing of the emulator against the host CPU (DESIGN.md §6.18, docs/notes/emu-core.md).
+// Differential testing of the emulator against the host CPU (DESIGN.md §6.18).
 //
 // One instruction (Intel syntax, assembled by arch/asm.cpp; "db 0x.." for raw bytes) runs natively in a scratch RWX
 // stub that loads every GPR, RFLAGS, XMM0-15 and MXCSR from a state block and stores them back, and as one step in

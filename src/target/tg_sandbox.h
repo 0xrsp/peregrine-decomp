@@ -1,5 +1,5 @@
 #pragma once
-// Sandbox backend of the target model (target.h; docs/notes/emu-app.md): a whole x64 Windows program running in the
+// Sandbox backend of the target model (target.h; DESIGN.md §6.18): a whole x64 Windows program running in the
 // emulator's Windows personality (emu/win/boot.h: real DLLs from a DLL folder, emulated system calls, virtual file
 // system / registry / console), driven like a debuggee: run / step / breakpoints / registers per thread, threads and
 // modules kept current after every stop, the console output and a system call trace.

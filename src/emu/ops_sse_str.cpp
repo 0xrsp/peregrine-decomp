@@ -1,5 +1,5 @@
 // SSE4.2 packed string compares: pcmpestri / pcmpestrm / pcmpistri / pcmpistrm, every imm8 mode (SDM vol. 2
-// §4.1 "Imm8 control byte operation for PCMPESTRI / PCMPESTRM / PCMPISTRI / PCMPISTRM"; docs/notes/emu-sse.md).
+// §4.1 "Imm8 control byte operation for PCMPESTRI / PCMPESTRM / PCMPISTRI / PCMPISTRM"; DESIGN.md §6.18).
 //
 // imm8: [1:0] element format (0 ub, 1 uw, 2 sb, 3 sw); [3:2] aggregation (0 equal any, 1 ranges, 2 equal each,
 // 3 equal ordered); [5:4] polarity (0 +, 1 -, 2 masked +, 3 masked -); [6] index: most significant bit instead of

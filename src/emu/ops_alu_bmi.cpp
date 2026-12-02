@@ -1,4 +1,4 @@
-// BMI1 / BMI2 (VEX-encoded integer) instructions of the emulator (docs/notes/emu-alu.md): andn bextr blsi blsmsk
+// BMI1 / BMI2 (VEX-encoded integer) instructions of the emulator (DESIGN.md §6.18): andn bextr blsi blsmsk
 // blsr bzhi pdep pext rorx sarx shlx shrx mulx (tzcnt is BMI1 too: ops_alu_bits.cpp). Operands in Intel order; the
 // operand size is 32 or 64 (VEX.W), 32-bit destinations are zero-extended.
 #include "emu/emu_ops.h"

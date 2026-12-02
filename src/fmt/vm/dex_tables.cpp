@@ -24,6 +24,8 @@ struct State {
     const DexModule* dm;
     const u8* mem;
     AnnRow* anns; u32 ann_count;
+    Arena* arena;                           // for the annotation rows, collected on first use
+    bool anns_done;
     u32* hidden; u32 hidden_count;          // VmMethod / VmField ids with flags: method id, or 0x80000000 | field id
 };
 
@@ -65,18 +67,17 @@ const DexFile* locate(const State* s, u8 t, u32 row, u32* idx) {
 
 bool applies(const MfSource* s) { return dex_module(s->img->vm) != nullptr; }
 
-void* open_state(const MfSource* src) {
-    State* s = arena_push_array<State>(src->arena, 1);
-    if (!s) return nullptr;
-    s->dm = dex_module(src->img->vm);
-    s->mem = src->img->mem;
-    // Annotations: collected once (they are spread over the annotation directories).
+// Annotations: collected once, when the annotations table is first asked for (they are spread over the annotation
+// directories; a hostile file makes every class point at the same large sets, so the walk stops at the row cap).
+void collect_annotations(State* s) {
+    if (s->anns_done) return;
+    s->anns_done = true;
     struct C { State* s; Arena* a; u32 file, cap; u64 text; };
-    C c = { s, src->arena, 0, 0, 0 };
+    C c = { s, s->arena, 0, 0, 0 };
     for (u32 fi = 0; fi < s->dm->file_count && s->ann_count < ANN_ROWS_MAX; ++fi) {
         c.file = fi;
         const DexFile* f = &s->dm->files[fi];
-        for (u32 ci = 0; ci < f->class_count; ++ci)
+        for (u32 ci = 0; ci < f->class_count && s->ann_count < ANN_ROWS_MAX; ++ci)
             dex_class_annotations(s->mem, f, ci, [](void* user, const DexAnnotation* a) {
                 C* c = (C*)user;
                 if (c->s->ann_count >= ANN_ROWS_MAX) return;
@@ -97,6 +98,14 @@ void* open_state(const MfSource* src) {
                 c->s->anns[c->s->ann_count++] = AnnRow{ c->file, a->target_kind, a->visibility, a->target, a->param, a->type_idx, text };
             }, &c);
     }
+}
+
+void* open_state(const MfSource* src) {
+    State* s = arena_push_array<State>(src->arena, 1);
+    if (!s) return nullptr;
+    s->dm = dex_module(src->img->vm);
+    s->mem = src->img->mem;
+    s->arena = src->arena;
     u32 n = 0;
     for (u32 i = 0; i < s->dm->method_count; ++i) n += s->dm->methods[i].hiddenapi != DEX_NONE;
     for (u32 i = 0; i < s->dm->field_count; ++i) n += s->dm->fields[i].hiddenapi != DEX_NONE;
@@ -111,9 +120,12 @@ void* open_state(const MfSource* src) {
 }
 
 u32 rows_total(const MfSource*, void* st, u8 t) {
-    const State* s = (const State*)st;
+    State* s = (State*)st;
     if (!s || !s->dm) return 0;
-    if (t == T_ANNOTATIONS) return s->ann_count;
+    if (t == T_ANNOTATIONS) {
+        collect_annotations(s);
+        return s->ann_count;
+    }
     if (t == T_HIDDENAPI) return s->hidden_count;
     u32 n = 0;
     for (u32 i = 0; i < s->dm->file_count; ++i) n += count_of(s, t, &s->dm->files[i]);

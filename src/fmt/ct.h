@@ -89,8 +89,8 @@ u32 ct_lists_of(const u8* data, u64 size, Arena* arena, ContainerList* out, u32 
 // ---- nesting ----
 
 // Bytes of a member path ("a!b!c": '!' between levels; each level: exact path, "#index", file name ...). Searches
-// every container of each level (whole file or payloads). Charges the current budget. On success *out_list /
-// *out_index (may be null) describe the innermost entry.
+// every container of each level (whole file or payloads); the whole remaining path is tried before splitting at '!'.
+// Installs a budget when none is active; depth capped at CT_MAX_DEPTH.
 bool ct_open_member(const u8* data, u64 size, const char* path, Arena* arena, const u8** out, u64* out_size, char* err,
                     u32 err_cap);
 // Lists the container reached by a member path (null / "" = the file itself): the lists of that level.

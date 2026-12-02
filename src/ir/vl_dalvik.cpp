@@ -504,9 +504,7 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
             const bool wide = op != 0x2D && op != 0x2E;
             const bool fl = op != 0x31;
             const u32 x = rd(L, B, wide), y = rd(L, C, wide);
-            const u32 gt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, y, x) : vb_tmp(&L->b, P_SGT, 1, 2, x, y);
-            const u32 lt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, x, y) : vb_tmp(&L->b, P_SLT, 1, 2, x, y);
-            wr(L, A, vb_tmp(&L->b, P_SUB, 4, 2, vb_tmp(&L->b, P_ZEXT, 4, 1, gt), vb_tmp(&L->b, P_ZEXT, 4, 1, lt)), RK_INT);
+            wr(L, A, vb_cmp3(&L->b, x, y, fl, op == 0x2E || op == 0x30), RK_INT);
             return;
         }
         case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37: {    // if-test vA, vB

@@ -571,10 +571,7 @@ void lift_insn(JL* L, u32 pc, bool term, u32 blk, u32* extra, u32* nextra) {
         case 0x93: push(L, vb_tmp(&L->b, P_SEXT, 4, 1, vb_tmp(&L->b, P_TRUNC, 2, 1, pop(L))), JK_INT); break;
         case 0x94: case 0x95: case 0x96: case 0x97: case 0x98: {       // lcmp / fcmpl / fcmpg / dcmpl / dcmpg
             const u32 y = pop(L), x = pop(L);
-            const bool fl = op != 0x94;
-            const u32 gt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, y, x) : vb_tmp(&L->b, P_SGT, 1, 2, x, y);
-            const u32 lt = fl ? vb_tmp(&L->b, P_FLT, 1, 2, x, y) : vb_tmp(&L->b, P_SLT, 1, 2, x, y);
-            push(L, vb_tmp(&L->b, P_SUB, 4, 2, vb_tmp(&L->b, P_ZEXT, 4, 1, gt), vb_tmp(&L->b, P_ZEXT, 4, 1, lt)), JK_INT);
+            push(L, vb_cmp3(&L->b, x, y, op != 0x94, op == 0x96 || op == 0x98), JK_INT);
             break;
         }
         case 0x99: cmp0(P_EQ); break;

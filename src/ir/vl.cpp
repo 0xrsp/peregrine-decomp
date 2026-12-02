@@ -232,6 +232,21 @@ void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt) {
     vec_push(&f->indirect, r);
 }
 
+u32 vb_cmp3(VlBuild* b, u32 x, u32 y, bool fl, bool nan_greater) {
+    u32 gt, lt;
+    if (!fl) {
+        gt = vb_tmp(b, P_SGT, 1, 2, x, y);
+        lt = vb_tmp(b, P_SLT, 1, 2, x, y);
+    } else if (nan_greater) {
+        gt = vb_tmp(b, P_LNOT, 1, 1, vb_tmp(b, P_FLE, 1, 2, x, y));     // !(x <= y): greater or unordered
+        lt = vb_tmp(b, P_FLT, 1, 2, x, y);
+    } else {
+        gt = vb_tmp(b, P_FLT, 1, 2, y, x);
+        lt = vb_tmp(b, P_LNOT, 1, 1, vb_tmp(b, P_FLE, 1, 2, y, x));     // !(y <= x): less or unordered
+    }
+    return vb_tmp(b, P_SUB, 4, 2, vb_tmp(b, P_ZEXT, 4, 1, gt), vb_tmp(b, P_ZEXT, 4, 1, lt));
+}
+
 void vl_fix_switches(PirFunc* f) {
     for (u32 i = 0; i < f->indirect.count; ++i) {
         PirIndirect& r = f->indirect.data[i];

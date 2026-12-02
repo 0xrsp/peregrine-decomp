@@ -4014,10 +4014,11 @@ static void cond_tok(OutState* O, u32 term, bool negate) {
     note_addr(O, f->ops.data[term].addr);
     const u32 c = f->ops.data[term].src[0];
     PirOp* d = c < O->nvals && O->inl.data[c] ? pir_def(f, c) : nullptr;
-    if (negate && d && d->kind >= P_EQ && d->kind <= P_SGE) {
+    if (negate && d && ((d->kind >= P_EQ && d->kind <= P_SGE) || d->kind == P_FEQ || d->kind == P_FNE)) {
+        // (float == / != are exact inverses also for NaN; < / <= are not)
         static const u16 inv[] = { P_NE, P_EQ, P_UGE, P_UGT, P_ULE, P_ULT, P_SGE, P_SGT, P_SLE, P_SLT };
         const u16 k = d->kind;
-        d->kind = inv[k - P_EQ];
+        d->kind = k == P_FEQ ? P_FNE : k == P_FNE ? P_FEQ : inv[k - P_EQ];
         ex(O, c, PR_ASSIGN);
         d->kind = k;
         return;

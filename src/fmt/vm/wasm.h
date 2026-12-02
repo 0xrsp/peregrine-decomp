@@ -112,6 +112,7 @@ struct WasmData {
     Rva rva;                    // where the bytes were placed in the .memory segment, RVA_NONE (listed only)
     u8 mode;                    // WasmSegMode
     u8 off_kind;                // WasmInitKind
+    u8 init_placed;             // passive, placed by a constant `memory.init` in the start function (shared memory)
 };
 
 // A structured control block inside a function: block / loop / if / try / try_table (and the function body itself,

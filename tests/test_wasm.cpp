@@ -351,6 +351,28 @@ TEST(test_wasm_malformed, "wasm: malformed modules degrade") {
         }
         program_close(&p);
     }
+    // passive segment placed by a constant memory.init in the start function (wasm-ld shared-memory layout)
+    {
+        const u8 passive[] = { 0, 'a', 's', 'm', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 5, 3, 1, 0, 1, 8, 1, 0, 12, 1, 1,
+                               10, 15, 1, 13, 0, 0x41, 0xE4, 0x00, 0x41, 0, 0x41, 6, 0xFC, 8, 0, 0, 0x0B,
+                               11, 9, 1, 1, 6, 'h', 'e', 'l', 'l', 'o', 0 };
+        Program p;
+        char err[256];
+        const bool ok = program_open_buffer(&p, passive, sizeof(passive), "passive.wasm", err, sizeof(err));
+        CHECKF(ok, "%s", err);
+        if (ok) {
+            const WasmInfo* w = wasm_info_of(&p.img);
+            CHECKF(w && !p.img.warnings[0], "%s", p.img.warnings);
+            CHECK(w && w->data_count == 1 && w->datas[0].init_placed && w->mem_base != RVA_NONE &&
+                  w->datas[0].rva == w->mem_base + 100 && !memcmp(p.img.mem + w->datas[0].rva, "hello", 6));
+            Analysis a;
+            if (w && analysis_run(&p, &a, nullptr)) {
+                CHECK(an_string_at(&a, w->mem_base + 100) != NONE);
+                analysis_free(&a);
+            }
+            program_close(&p);
+        }
+    }
     // the unbalanced body is still decoded as far as it goes
     Program p;
     char err[256];

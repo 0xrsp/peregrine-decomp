@@ -744,7 +744,41 @@ void add_strings(Ld* l, const WasmInfo* w) {
 }
 
 // The linear memory image of memory 0 + the .globals segment + symbols for globals / data segments.
+// Shared memories (threads) make wasm-ld emit passive data segments that the start function (__wasm_init_memory)
+// copies with `i32.const dst; i32.const 0; i32.const size; memory.init seg 0`: those constant copies place the segment.
+void place_passive(Ld* l, WasmInfo* w) {
+    bool any = false;
+    for (u32 i = 0; i < w->data_count; ++i) any |= w->datas[i].mode == WSEG_PASSIVE && w->datas[i].memory == 0;
+    if (!any || w->start == VM_NONE || w->start >= w->func_count) return;
+    const WasmFunc& f = w->funcs[w->start];
+    if (!f.blk_count || w->blks[f.first_blk].end == RVA_NONE) return;
+    const u8* mem = l->d();
+    u64 k[3] = {};
+    u32 known = 0;
+    for (Rva r = w->blks[f.first_blk].start, end = w->blks[f.first_blk].end + 1; r < end;) {
+        WasmOp op;
+        if (!wasm_decode_op(mem + r, end - r, &op)) break;
+        if (op.op == 0x41 || op.op == 0x42) {
+            k[0] = k[1]; k[1] = k[2];
+            k[2] = op.op == 0x41 ? (u64)(u32)op.a : op.a;
+            if (known < 3) ++known;
+        } else if (op.op == WOP_FC + 8 && known == 3 && op.a < w->data_count && op.b == 0) {
+            WasmData& d = w->datas[op.a];
+            if (d.mode == WSEG_PASSIVE && d.memory == 0 && k[1] == 0 && k[2] == d.size && !d.init_placed) {
+                d.offset = k[0];
+                d.off_kind = WINIT_CONST;
+                d.init_placed = 1;
+            }
+            known = 0;
+        } else {
+            known = 0;
+        }
+        r += op.len;
+    }
+}
+
 void map_memory(Ld* l, WasmInfo* w) {
+    place_passive(l, w);
     w->mem_base = RVA_NONE;
     w->globals_rva = RVA_NONE;
     w->data_low = ~0ull;
@@ -754,7 +788,7 @@ void map_memory(Ld* l, WasmInfo* w) {
         u64 data_end = 0;
         for (u32 i = 0; i < w->data_count; ++i) {
             const WasmData& d = w->datas[i];
-            if (d.mode != WSEG_ACTIVE || d.memory != 0 || d.off_kind != WINIT_CONST) continue;
+            if ((d.mode != WSEG_ACTIVE && !d.init_placed) || d.memory != 0 || d.off_kind != WINIT_CONST) continue;
             const u64 off = w->addr64 ? d.offset : (u32)d.offset;
             if (off > MEM_MAP_CAP || d.size > MEM_MAP_CAP - off) continue;
             if (off + d.size > data_end) data_end = off + d.size;
@@ -776,7 +810,7 @@ void map_memory(Ld* l, WasmInfo* w) {
                 u32 placed = 0;
                 for (u32 i = 0; i < w->data_count; ++i) {
                     WasmData& d = w->datas[i];
-                    if (d.mode != WSEG_ACTIVE || d.memory != 0 || d.off_kind != WINIT_CONST) continue;
+                    if ((d.mode != WSEG_ACTIVE && !d.init_placed) || d.memory != 0 || d.off_kind != WINIT_CONST) continue;
                     const u64 off = w->addr64 ? d.offset : (u32)d.offset;
                     if (off > mapped || d.size > mapped - off || (u64)d.off + d.size > l->n) continue;
                     memcpy(mem + base + off, mem + d.off, d.size);  // in order: later segments win

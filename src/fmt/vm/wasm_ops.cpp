@@ -763,14 +763,13 @@ void put_blocktype(VmTokBuf* t, const WasmInfo* w, const WasmOp& op) {
     }
 }
 
-u32 indent_of(const IsaCtx* c, const WasmInfo* w, const WasmFunc* f, Rva rva, u16 op) {
+u32 indent_of(const WasmInfo* w, const WasmFunc* f, Rva rva, u16 op) {
     const u32 k = wasm_blk_at(w, f, rva);
     if (k == VM_NONE) return 0;
     const WasmBlk& b = w->blks[k];
     u32 d = b.depth;
     const bool boundary = op == 0x0B || op == 0x18 || ((op == 0x05 || op == 0x07 || op == 0x19) && k != f->first_blk);
     if (boundary && d) --d;
-    (void)c;
     return d;
 }
 
@@ -784,7 +783,7 @@ u32 wasm_isa_format(const IsaCtx* c, const VmInsn* in, VmTokBuf* t) {
     if (in->rva >= c->img->mem_size || !wasm_decode_op(c->img->mem + in->rva, avail, &op)) return 0;
     const u8* p = c->img->mem + in->rva;
     if (f) {
-        u32 d = indent_of(c, w, f, in->rva, op.op);
+        u32 d = indent_of(w, f, in->rva, op.op);
         if (d > 16) d = 16;
         if (d) vt_put(t, VT_TEXT, "%*s", (int)(d * 2), "");
     }

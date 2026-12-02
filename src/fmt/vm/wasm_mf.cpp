@@ -286,9 +286,9 @@ bool data_cell(CELL_ARGS) {
     const WasmData& x = w->datas[row];
     switch (col) {
         case 0: return NUM(row);
-        case 1: return STR(mode_name(x.mode));
+        case 1: return STR(x.init_placed ? "passive (memory.init)" : mode_name(x.mode));
         case 2: return NUM(x.memory);
-        case 3: return x.mode == WSEG_ACTIVE ? STR(init_text(s, x.off_kind, x.offset, w->addr64 ? 0x7E : 0x7F, buf, cap)) : false;
+        case 3: return x.mode == WSEG_ACTIVE || x.init_placed ? STR(init_text(s, x.off_kind, x.offset, w->addr64 ? 0x7E : 0x7F, buf, cap)) : false;
         case 4: return NUM(x.size);
         case 5: return NUM(x.off);
         case 6: return NUM(x.rva);

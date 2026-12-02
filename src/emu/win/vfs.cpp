@@ -519,7 +519,7 @@ u32 win_vfs_open_at(WinVfs* v, u32 root, const wchar_t* path, u32 len, u32 dispo
                 n->loaded = 1;
                 n->size = 0;
                 n->mtime = n->chtime = v->now;
-                if (attributes) n->attributes = (attributes & ~WIN_FILE_ATTRIBUTE_DIRECTORY) | WIN_FILE_ATTRIBUTE_ARCHIVE;
+                if (attributes) n->attributes = (attributes & ~(WIN_FILE_ATTRIBUTE_DIRECTORY | WIN_FILE_ATTRIBUTE_NORMAL) & 0x7FFF) | WIN_FILE_ATTRIBUTE_ARCHIVE;
                 mark(v, node, WIN_VFS_WRITTEN);
                 *node_out = node;
                 if (action) *action = disposition == WIN_FILE_SUPERSEDE ? WIN_FILE_SUPERSEDED : WIN_FILE_OVERWRITTEN;
@@ -536,7 +536,7 @@ u32 win_vfs_open_at(WinVfs* v, u32 root, const wchar_t* path, u32 len, u32 dispo
     if (!id) return WIN_STATUS_NO_MEMORY;
     VfsNode* n = &v->nodes.data[id];
     n->loaded = 1;
-    if (attributes && !want_dir) n->attributes = (attributes & ~WIN_FILE_ATTRIBUTE_DIRECTORY & 0x7FFF) | WIN_FILE_ATTRIBUTE_ARCHIVE;
+    if (attributes && !want_dir) n->attributes = (attributes & ~(WIN_FILE_ATTRIBUTE_DIRECTORY | WIN_FILE_ATTRIBUTE_NORMAL) & 0x7FFF) | WIN_FILE_ATTRIBUTE_ARCHIVE;
     mark(v, id, WIN_VFS_CREATED);
     *node_out = id;
     if (action) *action = WIN_FILE_CREATED;

@@ -330,8 +330,12 @@ u32 copy_vm(WinSyscall* sc, u64 from, u64 to, u64 size, u64 done_ptr) {
     u64 done = 0;
     if (size > (1ull << 32)) return WIN_STATUS_INVALID_PARAMETER;
     while (done < size) {
-        const u32 k = (u32)(size - done < sizeof(buf) ? size - done : sizeof(buf));
-        if (!win_read(sc->proc, from + done, buf, k) || !win_write(sc->proc, to + done, buf, k)) break;
+        // chunks end at page boundaries of both sides, so a fault leaves exactly the bytes before it copied
+        u64 k = size - done;
+        const u64 f_left = EMU_PAGE - ((from + done) & EMU_PAGE_MASK), t_left = EMU_PAGE - ((to + done) & EMU_PAGE_MASK);
+        if (k > f_left) k = f_left;
+        if (k > t_left) k = t_left;
+        if (!win_read(sc->proc, from + done, buf, (u32)k) || !win_write(sc->proc, to + done, buf, (u32)k)) break;
         done += k;
     }
     if (done_ptr) win_sys_put_u64(sc, done_ptr, done);

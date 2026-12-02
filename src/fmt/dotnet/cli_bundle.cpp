@@ -22,7 +22,7 @@ struct Rd {
     u64 n, pos;
     bool bad;
     bool has(u64 k) { if (bad || k > n - pos) { bad = true; return false; } return true; }
-    u64 u(u32 k) { if (!has(k)) return 0; u64 v = 0; memcpy(&v, p + pos, k); pos += k; return v; }
+    u64 u(u32 k) { if (k > 8 || !has(k)) { bad = true; return 0; } u64 v = 0; memcpy(&v, p + pos, k); pos += k; return v; }
     const char* str(Arena* a) {
         u32 len = 0;
         for (u32 shift = 0;; shift += 7) {
@@ -78,7 +78,7 @@ bool bundle_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err
     const u32 major = (u32)r.u(4), minor = (u32)r.u(4), count = (u32)r.u(4);
     const char* id = r.str(arena);
     if (r.bad || count > MAX_FILES) { snprintf(err, err_cap, "bad bundle header"); return false; }
-    if (major >= 2) r.u(8 * 4 + 8);                // deps.json + runtimeconfig.json (offset, size), flags
+    if (major >= 2 && r.has(8 * 4 + 8)) r.pos += 8 * 4 + 8;   // deps.json + runtimeconfig.json (offset, size), flags
     out->entries = arena_push_array<ContainerEntry>(arena, count ? count : 1);
     if (!out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
     u32 bad = 0;

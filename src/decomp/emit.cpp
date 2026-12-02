@@ -2258,7 +2258,10 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
         Rva r;
         if (global_name(O, tva, buf, sizeof(buf), &kind, &r)) { tok(O, DTK_FUNC, buf, r, op.addr); named = true; }
     } else if (const PirOp* d = pir_def(f, t)) {
-        if (d->kind == P_LOAD && pir_is_int(f, d->src[0]) && O->inl.data[t]) {
+        // A copy of a run-time import's global kept in a variable (unoptimised code) still calls that function.
+        const bool dyn_copy = d->kind == P_LOAD && pir_is_int(f, d->src[0]) && !O->inl.data[t] && f->an->dynimport_count &&
+                              an_dynimport_slot(f->an, image_rva(&f->prog->img, f->vals.data[d->src[0]].c));
+        if (d->kind == P_LOAD && pir_is_int(f, d->src[0]) && (O->inl.data[t] || dyn_copy)) {
             if (const char* n = import_name(O, f->vals.data[d->src[0]].c)) {
                 tok(O, DTK_FUNC, n, image_rva(&f->prog->img, f->vals.data[d->src[0]].c), op.addr);
                 named = true;

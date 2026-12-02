@@ -68,7 +68,7 @@ project, ...) dock freely. Main keys — `F1` lists all of them:
 | `Enter`, double-click | Follow the token under the cursor |
 | `X` | Cross references |
 | `Space` / `Tab` | Listing ↔ graph / listing ↔ decompiler |
-| `Ctrl+F5` | Listing as C (decompiled functions in place of their assembly) |
+| `Ctrl+F5` | Listing as C (decompiled functions in place of their assembly; the default, the choice is remembered) |
 | Drag, `Shift+click`, `Ctrl+A` | Select text in the listing (either mode) or decompiler / the whole function; `Ctrl+C` copies it |
 | `N` / `;` / `Y` | Rename / comment / set type |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |

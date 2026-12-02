@@ -5,6 +5,7 @@
 #include "api/api.h"
 #include "api/emu_app.h"
 #include "target/tg_dump.h"
+#include "target/tg_sandbox.h"
 #include "target/tg_unwind.h"
 #include <stdio.h>
 #include <string.h>
@@ -423,4 +424,90 @@ TEST(test_emu_app_results, "emu app: resolved targets, dumps, commands") {
         }
         fx_close(&fx);
     }
+}
+
+// Sandbox sessions: the static-CRT hello world as a process on the host's real DLLs (skipped without them).
+TEST(test_emu_app_sandbox, "emu app: sandbox sessions") {
+    wchar_t sys[MAX_PATH], ntdll[MAX_PATH + 16];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    swprintf_s(ntdll, L"%s\\ntdll.dll", sys);
+    if (GetFileAttributesW(ntdll) == INVALID_FILE_ATTRIBUTES) {
+        printf("  note: no ntdll.dll in the system folder: skipped\n");
+        return;
+    }
+    Fx fx;
+    if (!fx_open(&fx, "emu_hello_x64.exe")) {
+        fx_close(&fx);
+        return;
+    }
+    EmuAppProcStart st = {};
+    st.args = "one";
+    CmdOut o;
+    out_init(&o, false, 0);
+    EmuAppSess* s = emu_app_start_process(&fx.ctx, &st, &o);
+    CHECKF(s, "emu_app_start_process: %s", o.err);
+    out_free(&o);
+    if (!s) {
+        fx_close(&fx);
+        return;
+    }
+    CHECK(s->mode == EMU_APP_SANDBOX && tg_is_sandbox(&s->t) && s->t.threads.count == 1);
+    char where[200];
+    emu_app_where(s, tg_pc(&s->t), where, sizeof(where));
+    CHECKF(!_strnicmp(where, "ntdll", 5), "starts in %s", where);
+    // Breakpoint at main (the program's static address, rebased to where the sandbox mapped it).
+    u64 main_va;
+    CHECK(emu_app_from_static(s, fx_rva(&fx, "main"), &main_va));
+    CHECK(tg_bp_add(&s->t, main_va, TG_BP_SOFTWARE, 1));
+    TgEvent ev;
+    emu_app_exec(s, EMU_OP_RUN, 0, 0, 60000, &ev);
+    CHECKF(ev.kind == TG_EV_BREAKPOINT && ev.pc == main_va, "sandbox to main: %s", ev.msg);
+    if (ev.kind == TG_EV_BREAKPOINT) {
+        u64 argc = 0;
+        tg_reg_get(&s->t, 0, "rcx", &argc);
+        CHECK(argc == 2);
+        // The call stack reaches the CRT startup, then kernel32 / ntdll thread start.
+        TgFrame f[32];
+        const u32 n = tg_unwind(&s->t, 0, f, 32);
+        bool k32 = false, nt = false;
+        for (u32 i = 1; i < n; ++i) {
+            emu_app_where(s, f[i].pc, where, sizeof(where));
+            k32 |= !_strnicmp(where, "kernel32", 8);
+            nt |= !_strnicmp(where, "ntdll", 5);
+        }
+        CHECKF(n >= 3 && k32 && nt, "sandbox stack: %u frames", n);
+        CHECK(s->t.modules.count >= 4 && s->t.modules.data[0].base == main_va - fx_rva(&fx, "main"));
+        emu_app_exec(s, EMU_OP_STEP_OVER, 0, 0, 0, &ev);
+        CHECK(ev.kind == TG_EV_STEP);
+        CHECK(!emu_app_snap_take(s, "x", where, sizeof(where)));      // not for the sandbox yet
+    }
+    emu_app_exec(s, EMU_OP_RUN, 0, 0, 60000, &ev);
+    CHECKF(ev.kind == TG_EV_PROCESS_EXIT && ev.code == 7, "sandbox exit: %s code %u", ev.msg, ev.code);
+    u32 n = 0;
+    const u8* out = tg_sandbox_console(&s->t, 1, &n);
+    CHECKF(out && n && strstr((const char*)out, "hello, world (2 args, one)"), "stdout: %.*s", (int)n, out ? (const char*)out : "");
+    u32 calls;
+    u64 total;
+    CHECK(tg_sandbox_syscalls(&s->t, &calls, &total) && calls > 50 && total >= calls);
+    CHECK(s->cov_insns > 100 && emu_app_covered(s, fx_rva(&fx, "main")));
+    // The commands on the same session.
+    struct Line {
+        const char* line;
+        const char* want;
+    };
+    static const Line lines[] = {
+        { "emu_console", "hello, world" },
+        { "emu_calls --limit 5", "system calls:" },
+        { "emu_state", "process exit" },
+        { "emu_start_process --args two", "created, stopped at ntdll" },
+        { "emu_run_to main", "event: stopped" },
+        { "emu_state", "main" },
+    };
+    for (const Line& l : lines) {
+        out_init(&o, false, 0);
+        const bool ok = cmd_run_line(&fx.ctx, l.line, &o);
+        CHECKF(ok && o.buf.data && strstr(o.buf.data, l.want), "%s: %s\n%s", l.line, o.err, o.buf.data ? o.buf.data : "");
+        out_free(&o);
+    }
+    fx_close(&fx);
 }

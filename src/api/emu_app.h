@@ -38,6 +38,15 @@ struct EmuAppStart {
     u32 time_ms;            // per run (0: 10 s, capped at 120 s)
 };
 
+struct EmuAppProcStart {    // the program as a Windows process in the sandbox (emu/win, target/tg_sandbox.h)
+    const char* args;       // command-line arguments after the program name, may be null
+    const char* stdin_text; // standard input, may be null
+    bool console;           // std handles are a console instead of pipes
+    const char* dll_dir;    // folder with the real system DLLs (only read); null = the host's System32
+    u64 max_insns;          // per run (0: 100 M)
+    u32 time_ms;            // per run (0: 30 s, capped at 120 s)
+};
+
 struct EmuAppSnap {
     u32 id;                 // never 0
     char name[48];
@@ -79,6 +88,9 @@ struct EmuAppSess {
 EmuAppSess* emu_app_get(CmdCtx* ctx);
 // Starts a function-mode session (replacing ctx's session). Null with the error in `o`.
 EmuAppSess* emu_app_start(CmdCtx* ctx, const EmuAppStart* st, CmdOut* o);
+// Starts a sandbox session: the open program (a PE executable) as a Windows process, stopped at its first instruction
+// (ntdll!LdrInitializeThunk); run / breakpoints / steps as in function mode, plus threads, modules, console, syscalls.
+EmuAppSess* emu_app_start_process(CmdCtx* ctx, const EmuAppProcStart* st, CmdOut* o);
 void emu_app_close(CmdCtx* ctx);
 void emu_app_close_all();
 

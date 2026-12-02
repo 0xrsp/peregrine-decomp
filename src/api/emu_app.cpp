@@ -2,6 +2,8 @@
 // results fed back into the program.
 #include "api/emu_app.h"
 #include "arch/x86.h"
+#include "core/file.h"
+#include "target/tg_sandbox.h"
 #include <new>
 #include <stdarg.h>
 #include <stdio.h>
@@ -33,8 +35,38 @@ u32 slot_of(CmdCtx* ctx) {
 }
 
 Emu* sess_emu(EmuAppSess* s) {
-    TgEmu* b = s && s->open ? tg_emu(&s->t) : nullptr;
-    return b ? &b->e : nullptr;
+    if (!s || !s->open) return nullptr;
+    if (TgEmu* b = tg_emu(&s->t)) return &b->e;
+    return tg_sandbox_emu(&s->t);
+}
+
+// A new session in a free slot (closing ctx's old one); the caller opens the target. Null with the error in `o`.
+EmuAppSess* sess_new(CmdCtx* ctx, CmdOut* o, u32* slot_out) {
+    if (!ctx->prog || !ctx->an) return out_error(o, "no program open"), nullptr;
+    const u32 old = slot_of(ctx);
+    if (old != MAX_SESSIONS && s_sess[old]->busy) return out_error(o, "the emulator is running (break it first)"), nullptr;
+    const Image* img = &ctx->prog->img;
+    if (img->arch != ARCH_X64) return out_error(o, "the emulator runs x64 code only (this image is %s)", arch_name(img->arch)), nullptr;
+    emu_app_close(ctx);
+    u32 slot = MAX_SESSIONS;
+    for (u32 i = 0; i < MAX_SESSIONS && slot == MAX_SESSIONS; ++i)
+        if (!s_sess[i]) slot = i;
+    if (slot == MAX_SESSIONS) return out_error(o, "too many emulator sessions"), nullptr;
+    EmuAppSess* s = (EmuAppSess*)calloc(1, sizeof(EmuAppSess));
+    if (!s) return out_error(o, "out of memory"), nullptr;
+    new (s) EmuAppSess();
+    s->ctx = ctx;
+    s->prog = ctx->prog;
+    s->img_mem = img->mem;
+    s->next_snap = 1;
+    s->cov_bytes = img->mem_size;
+    s->cov = (u8*)calloc(1, (img->mem_size >> 3) + 1);
+    if (!s->cov) {
+        sess_free(s);
+        return out_error(o, "out of memory"), nullptr;
+    }
+    *slot_out = slot;
+    return s;
 }
 
 void mark(EmuAppSess* s, u64 va) {
@@ -121,26 +153,12 @@ void emu_app_close_all() {
 }
 
 EmuAppSess* emu_app_start(CmdCtx* ctx, const EmuAppStart* st, CmdOut* o) {
-    if (!ctx->prog || !ctx->an) return out_error(o, "no program open"), nullptr;
-    const u32 old = slot_of(ctx);
-    if (old != MAX_SESSIONS && s_sess[old]->busy) return out_error(o, "the emulator is running (break it first)"), nullptr;
+    if (ctx->prog && (st->fn == RVA_NONE || st->fn >= ctx->prog->img.mem_size)) return out_error(o, "no function to call"), nullptr;
+    u32 slot;
+    EmuAppSess* s = sess_new(ctx, o, &slot);
+    if (!s) return nullptr;
     const Image* img = &ctx->prog->img;
-    if (img->arch != ARCH_X64) return out_error(o, "the emulator runs x64 code only (this image is %s)", arch_name(img->arch)), nullptr;
-    if (st->fn == RVA_NONE || st->fn >= img->mem_size) return out_error(o, "no function to call"), nullptr;
-    emu_app_close(ctx);
-    u32 slot = MAX_SESSIONS;
-    for (u32 i = 0; i < MAX_SESSIONS && slot == MAX_SESSIONS; ++i)
-        if (!s_sess[i]) slot = i;
-    if (slot == MAX_SESSIONS) return out_error(o, "too many emulator sessions"), nullptr;
-
-    EmuAppSess* s = (EmuAppSess*)calloc(1, sizeof(EmuAppSess));
-    if (!s) return out_error(o, "out of memory"), nullptr;
-    new (s) EmuAppSess();
-    s->ctx = ctx;
-    s->prog = ctx->prog;
-    s->img_mem = ctx->prog->img.mem;
     s->mode = EMU_APP_FUNC;
-    s->next_snap = 1;
     TgEmuOpts eo = {};
     eo.path = ctx->prog->path;
     eo.prog = ctx->ws ? ctx->ws_prog : TG_NONE;
@@ -161,14 +179,11 @@ EmuAppSess* emu_app_start(CmdCtx* ctx, const EmuAppStart* st, CmdOut* o) {
     }
     s->open = true;
     s->main_module = 0;
-    s->cov_bytes = img->mem_size;
-    s->cov = (u8*)calloc(1, (img->mem_size >> 3) + 1);
     TgEmu* b = tg_emu(&s->t);
     s->fn = b->f.base + st->fn;
     s->call.abi = st->abi ? st->abi : img->abi == ABI_SYSV64 ? ABI_SYSV64 : ABI_WIN64;
     if ((st->args && st->args[0] && !emu_parse_call_args(&s->t, ctx, st->args, &s->call, s->args, o)) ||
-        (st->stubs && st->stubs[0] && !emu_parse_stubs(&s->t, ctx, st->stubs, o)) || !s->cov) {
-        if (!s->cov) out_error(o, "out of memory");
+        (st->stubs && st->stubs[0] && !emu_parse_stubs(&s->t, ctx, st->stubs, o))) {
         sess_free(s);
         return nullptr;
     }
@@ -192,6 +207,55 @@ EmuAppSess* emu_app_start(CmdCtx* ctx, const EmuAppStart* st, CmdOut* o) {
     s->t.last.kind = TG_EV_NONE;
     s->t.last.pc = s->fn;
     snprintf(s->t.last.msg, sizeof(s->t.last.msg), "prepared at the entry of %s", name);
+    s_sess[slot] = s;
+    return s;
+}
+
+EmuAppSess* emu_app_start_process(CmdCtx* ctx, const EmuAppProcStart* st, CmdOut* o) {
+    u32 slot;
+    EmuAppSess* s = sess_new(ctx, o, &slot);
+    if (!s) return nullptr;
+    const Program* prog = ctx->prog;
+    if (prog->img.format != FMT_PE || !prog->img.file) {
+        sess_free(s);
+        return out_error(o, "the sandbox runs PE executables"), nullptr;
+    }
+    s->mode = EMU_APP_SANDBOX;
+    const char* name = prog->path;
+    for (const char* p = prog->path; *p; ++p)
+        if (*p == '\\' || *p == '/') name = p + 1;
+    wchar_t dlls[520];
+    TgSandboxOpts so = {};
+    so.exe = prog->img.file;
+    so.exe_size = prog->img.file_size;
+    so.name = name;
+    so.path = prog->path;
+    so.prog = ctx->ws ? ctx->ws_prog : TG_NONE;
+    so.args = st->args;
+    so.stdin_text = st->stdin_text;
+    so.console = st->console;
+    so.max_insns = st->max_insns ? st->max_insns : 100000000ull;
+    so.time_ms = st->time_ms ? (st->time_ms > MAX_TIME_MS ? MAX_TIME_MS : st->time_ms) : 30000;
+    if (st->dll_dir && st->dll_dir[0]) {
+        if (!wide_from_utf8(dlls, ARRAY_COUNT(dlls), st->dll_dir)) {
+            sess_free(s);
+            return out_error(o, "bad DLL folder"), nullptr;
+        }
+        so.dll_dir = dlls;
+    }
+    char err[300];
+    if (!tg_sandbox_open(&s->t, &so, err, sizeof(err))) {
+        sess_free(s);
+        return out_error(o, "sandbox: %s", err), nullptr;
+    }
+    s->open = true;
+    s->main_module = 0;
+    s->fn = tg_pc(&s->t);
+    snprintf(s->desc, sizeof(s->desc), "process %s%s%s", name, st->args && st->args[0] ? " " : "", st->args ? st->args : "");
+    s->t.last.kind = TG_EV_NONE;
+    s->t.last.pc = s->fn;
+    char where[200];
+    snprintf(s->t.last.msg, sizeof(s->t.last.msg), "created, stopped at %s", emu_app_where(s, s->fn, where, sizeof(where)));
     s_sess[slot] = s;
     return s;
 }
@@ -380,7 +444,8 @@ bool emu_app_disasm(EmuAppSess* s, u64 va, char* buf, u32 cap, u32* len) {
 
 u32 emu_app_snap_take(EmuAppSess* s, const char* name, char* err, u32 cap) {
     Emu* e = sess_emu(s);
-    if (!e) return snprintf(err, cap, "snapshots need a function-mode session (the sandbox's OS state is not snapshotted yet)"), 0;
+    if (!e || s->mode != EMU_APP_FUNC)
+        return snprintf(err, cap, "snapshots need a function-mode session (the sandbox's OS state is not snapshotted yet)"), 0;
     if (s->snaps.count >= MAX_SNAPS) return snprintf(err, cap, "at most %u snapshots: delete one first", MAX_SNAPS), 0;
     EmuAppSnap* p = vec_push(&s->snaps);
     if (!p) return snprintf(err, cap, "out of memory"), 0;

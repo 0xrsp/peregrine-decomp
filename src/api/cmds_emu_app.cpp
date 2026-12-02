@@ -8,6 +8,7 @@
 #include "api/emu_app.h"
 #include "core/file.h"
 #include "target/tg_dump.h"
+#include "target/tg_sandbox.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -178,6 +179,23 @@ bool cmd_emu_start(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     out_text(o, "\n");
     for (u32 i = 0; i < s->call.argc; ++i)
         if (s->args[i].kind != EMU_ARG_VALUE) out_text(o, "  arg %u: %s at 0x%llX\n", i, s->args[i].label, (unsigned long long)s->args[i].value);
+    print_state(s, o, &s->t.last, false);
+    return true;
+}
+
+bool cmd_emu_start_process(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    EmuAppProcStart st = {};
+    st.args = arg_str(args, "args");
+    st.stdin_text = arg_str(args, "stdin");
+    st.console = arg_bool(args, "console");
+    st.dll_dir = arg_str(args, "dlls");
+    st.max_insns = arg_u32(args, "max_insns", 0);
+    st.time_ms = arg_u32(args, "time_ms", 0);
+    EmuAppSess* s = emu_app_start_process(ctx, &st, o);
+    if (!s) return false;
+    out_text(o, "session: ");
+    out_str(o, "call", s->desc);
+    out_text(o, "\n");
     print_state(s, o, &s->t.last, false);
     return true;
 }
@@ -553,11 +571,47 @@ bool cmd_emu_coverage(CmdCtx* ctx, const CmdArgs* a, CmdOut* o) {
     return true;
 }
 
+void print_syscalls(EmuAppSess* s, CmdOut* o, u32 limit) {
+    u32 n;
+    u64 total;
+    const TgSyscallRec* r = tg_sandbox_syscalls(&s->t, &n, &total);
+    out_text(o, "system calls: %llu%s\n", (unsigned long long)total, total > n ? " (the first ones recorded)" : "");
+    out_json_u64(o, "syscalls_total", total);
+    out_list_begin(o, "syscalls");
+    const u32 first = n > limit ? n - limit : 0;      // the most recent ones
+    if (first) out_text(o, "  ... %u earlier\n", first);
+    for (u32 i = first; i < n; ++i) {
+        out_obj_begin(o, nullptr);
+        out_text(o, "  %10llu  tid %u  ", (unsigned long long)r[i].icount, r[i].tid);
+        out_json_u64(o, "icount", r[i].icount);
+        out_str(o, "name", r[i].name);
+        out_text(o, "(0x%llX, 0x%llX, 0x%llX, 0x%llX)", (unsigned long long)r[i].args[0], (unsigned long long)r[i].args[1],
+                 (unsigned long long)r[i].args[2], (unsigned long long)r[i].args[3]);
+        if (r[i].object[0]) {
+            out_text(o, " \"");
+            out_str(o, "object", r[i].object);
+            out_text(o, "\"");
+        }
+        if (r[i].status == ~0u) out_text(o, " -> (no result)");
+        else out_text(o, " -> 0x%08X", r[i].status);
+        out_json_u64(o, "status", r[i].status);
+        out_text(o, "  from ");
+        print_where(s, o, "caller", r[i].caller);
+        out_text(o, "\n");
+        out_obj_end(o);
+    }
+    out_list_end(o);
+}
+
 bool cmd_emu_calls(CmdCtx* ctx, const CmdArgs* a, CmdOut* o) {
     EmuAppSess* s = need_sess(ctx, o);
     if (!s) return false;
-    const TgEmuRec* rec = tg_emu_rec(&s->t);
     const u32 limit = arg_u32(a, "limit", 200);
+    if (s->mode == EMU_APP_SANDBOX) {
+        print_syscalls(s, o, limit);
+        return true;
+    }
+    const TgEmuRec* rec = tg_emu_rec(&s->t);
     out_text(o, "imports called: %u\n", rec ? rec->calls.count : 0);
     out_list_begin(o, "imports");
     for (u32 i = 0; rec && i < rec->calls.count && i < limit; ++i) {
@@ -598,6 +652,26 @@ bool cmd_emu_calls(CmdCtx* ctx, const CmdArgs* a, CmdOut* o) {
     return true;
 }
 
+bool cmd_emu_console(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
+    EmuAppSess* s = need_sess(ctx, o);
+    if (!s) return false;
+    if (s->mode != EMU_APP_SANDBOX) return out_error(o, "function-mode sessions have no console (emu_calls lists the imports called)");
+    static const char* const keys[2] = { "stdout", "stderr" };
+    for (u32 k = 0; k < 2; ++k) {
+        u32 n = 0;
+        const u8* d = tg_sandbox_console(&s->t, k + 1, &n);
+        char* text = (char*)malloc(n + 1);
+        if (!text) return out_error(o, "out of memory");
+        if (n) memcpy(text, d, n);
+        text[n] = 0;
+        out_text(o, "---- %s (%u bytes) ----\n", keys[k], n);
+        out_str(o, keys[k], text);
+        if (n && text[n - 1] != '\n') out_text(o, "\n");
+        free(text);
+    }
+    return true;
+}
+
 bool cmd_emu_close(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
     EmuAppSess* s = emu_app_get(ctx);
     if (s && s->busy) return out_error(o, "the emulator is running (break it first)");
@@ -611,6 +685,13 @@ bool cmd_emu_close(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
 const ArgDesc s_start_args[] = {
     { "function", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Function to call: address or name" },
     EMU_RUN_ARGS,
+};
+const ArgDesc s_process_args[] = {
+    { "args", ARG_STRING, 0, "Command-line arguments after the program name" },
+    { "stdin", ARG_STRING, 0, "Text served as standard input" },
+    { "console", ARG_BOOL, 0, "Standard handles are a console (ConDrv) instead of pipes" },
+    { "dlls", ARG_STRING, 0, "Folder with the real system DLLs, only read (default: the host's System32)" },
+    RUN_LIMIT_ARGS,
 };
 const ArgDesc s_run_args[] = { RUN_LIMIT_ARGS };
 const ArgDesc s_step_args[] = { { "count", ARG_U32, 0, "Instructions to step (default 1)" }, RUN_LIMIT_ARGS };
@@ -664,6 +745,13 @@ const CmdDesc s_emu_start = { "emu_start", "emu-start",
                               "Start an emulator session: the function prepared for a call (arguments, stubs) at its entry; "
                               "then emu_continue / emu_step / emu_bp ... (one session per open program, kept across commands)",
                               CG_CODE, CMD_ARGS(s_start_args), CMD_CLI_HIDDEN, cmd_emu_start };
+const CmdDesc s_emu_start_process = { "emu_start_process", "emu-start-process",
+                                      "Start an emulator session running the open program as a Windows process in the sandbox "
+                                      "(real DLLs, emulated system calls, nothing runs on the host), stopped at its first "
+                                      "instruction; then emu_bp / emu_continue / emu_step ..., emu_console, emu_calls",
+                                      CG_CODE, CMD_ARGS(s_process_args), CMD_CLI_HIDDEN, cmd_emu_start_process };
+const CmdDesc s_emu_console = { "emu_console", "emu-console", "Emulator session (sandbox): what the program wrote to stdout / stderr",
+                                CG_CODE, CMD_NO_ARGS, CMD_CLI_HIDDEN, cmd_emu_console };
 const CmdDesc s_emu_continue = { "emu_continue", "emu-continue", "Emulator session: run until a breakpoint, an exception, the return or the limits",
                                  CG_CODE, CMD_ARGS(s_run_args), CMD_CLI_HIDDEN | CMD_SLOW, cmd_emu_continue };
 const CmdDesc s_emu_step = { "emu_step", "emu-step", "Emulator session: step instructions (into calls)", CG_CODE,
@@ -698,7 +786,9 @@ const CmdDesc s_emu_apply_targets = { "emu_apply_targets", "emu-apply-targets",
                                       CG_EDIT, CMD_NO_ARGS, CMD_CLI_HIDDEN | CMD_MUTATES, cmd_emu_apply_targets };
 const CmdDesc s_emu_coverage = { "emu_coverage", "emu-coverage", "Emulator session: instructions executed so far, per function",
                                  CG_CODE, CMD_ARGS(s_cov_args), CMD_CLI_HIDDEN, cmd_emu_coverage };
-const CmdDesc s_emu_calls = { "emu_calls", "emu-calls", "Emulator session: imports called (arguments, results) and indirect targets resolved",
+const CmdDesc s_emu_calls = { "emu_calls", "emu-calls",
+                              "Emulator session: imports called (arguments, results) and indirect targets resolved; sandbox: "
+                              "the system calls (latest --limit)",
                               CG_CODE, CMD_ARGS(s_calls_args), CMD_CLI_HIDDEN, cmd_emu_calls };
 const CmdDesc s_emu_close = { "emu_close", "emu-close", "Close the emulator session", CG_CODE, CMD_NO_ARGS, CMD_CLI_HIDDEN,
                               cmd_emu_close };
@@ -706,6 +796,8 @@ const CmdDesc s_emu_close = { "emu_close", "emu-close", "Close the emulator sess
 }  // namespace
 
 CMD_REGISTER(s_emu_start);
+CMD_REGISTER(s_emu_start_process);
+CMD_REGISTER(s_emu_console);
 CMD_REGISTER(s_emu_continue);
 CMD_REGISTER(s_emu_step);
 CMD_REGISTER(s_emu_step_over);

@@ -3613,6 +3613,8 @@ static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt) {
     if (len > 2) tok(O, DTK_COMMENT, buf);              // an explicit default (bytecode switch) no index goes to
 }
 
+static bool switch_copies(OutState* O, u32 b, bool emit);
+
 static void terminator(OutState* O, u32 b, u32 next) {
     PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
@@ -3691,6 +3693,8 @@ static void terminator(OutState* O, u32 b, u32 next) {
                 if (f->indirect.data[i].site == op.addr && f->indirect.data[i].is_table && f->indirect.data[i].index != NONE)
                     ind_rec = &f->indirect.data[i];
             if (ind_rec) {
+                const bool hoisted = switch_copies(O, b, false);       // phi copies before the switch, or per case
+                if (hoisted) switch_copies(O, b, true);
                 const u32 sw = nbegin(O, CS_SWITCH);
                 addr_prefix(O, term, sw);
                 run_of(O, sw, 0, [&] { ex(O, ind_rec->index, PR_ASSIGN); });
@@ -3712,7 +3716,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     dflt = NONE;
                     for (u32 k = 0; k < B.nsucc; ++k)
                         if (f->blocks.data[succ[k]].start == ind_rec->dflt) dflt = succ[k];
-                    dflt_case = dflt != next;           // leaving the switch: no `default:` needed
+                    dflt_case = dflt != next || (!hoisted && has_copies(O, b, dflt));     // leaving: no `default:`
                 }
                 for (u32 i = 0; i < tgt.count; ++i) {
                     const u32 tb = tgt.data[i];
@@ -3728,8 +3732,9 @@ static void terminator(OutState* O, u32 b, u32 next) {
                         nend(O, cn);
                         if (tb == NONE) break;
                     }
-                    O->T.nodes.data[cn].flags |= CSF_ONELINE;
+                    if (hoisted || tb == NONE || !has_copies(O, b, tb)) O->T.nodes.data[cn].flags |= CSF_ONELINE;
                     ct_push(&O->T, cn);
+                    if (tb != NONE && !hoisted) edge_copies(O, b, tb);
                     if (tb != NONE) gotoblk(O, tb);
                     else {
                         const Rva to = f->ind_targets.data[ind_rec->first + i];
@@ -3744,6 +3749,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     run_of(O, cn, 0, [&] { default_tok(O, tgt.data, tgt.count, dflt); });
                     nend(O, cn);
                     ct_push(&O->T, cn);
+                    if (!hoisted) edge_copies(O, b, dflt);
                     gotoblk(O, dflt);
                     ct_pop(&O->T);
                 }
@@ -4868,6 +4874,64 @@ static u32 emit_loop(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
     return j + 1;
 }
 
+// Is a value of web `root` used on the edge b -> t (live into t, or a phi argument of t for b)?
+static bool web_used_on_edge(OutState* O, u32 root, u32 b, u32 t) {
+    PirFunc* f = O->f;
+    const PirBlock& T = f->blocks.data[t];
+    for (u32 x = root; x != NONE; x = O->next_member.data[x]) {
+        const u32 c = O->cand_of.data[x];
+        if (c != NONE && (O->live_in.data[(size_t)t * O->words + c / 64] >> (c % 64)) & 1) return true;
+    }
+    for (u32 p = 0; p < T.npred; ++p) {
+        if (f->preds.data[T.pred + p] != b) continue;
+        for (u32 k = 0; k < T.count; ++k) {
+            const PirOp& op = f->ops.data[f->order.data[T.first + k]];
+            if (!is_phi_prefix(op)) break;
+            if (op.kind != P_PHI || (op.flags & OPF_DEAD) || p >= op.nsrc) continue;
+            const u32 a = pir_srcs(f, &op)[p];
+            if (is_ssa(O, a) && find(O, a) == root) return true;
+        }
+    }
+    return false;
+}
+
+// The phi copies on the edges out of switch block b can't go on the edges (a switch has no place for them): they
+// can go before the switch when every other target either gets the same copy or doesn't use that variable. Emits
+// them when `emit`; false when they can't move (the caller prints the switch as case gotos with their copies).
+static bool switch_copies(OutState* O, u32 b, bool emit) {
+    PirFunc* f = O->f;
+    const PirBlock& B = f->blocks.data[b];
+    for (u32 i = 0; i < O->copies.count; ++i) {
+        const EdgeCopy& c = O->copies.data[i];
+        if (c.pred != b) continue;
+        bool first = true;
+        for (u32 j = 0; j < i && first; ++j)
+            first = !(O->copies.data[j].pred == b && O->copies.data[j].dst_root == c.dst_root);
+        if (!first) continue;
+        for (u32 k = 0; k < B.nsucc; ++k) {
+            const u32 t = f->succs.data[B.succ + k];
+            if (t == c.succ) continue;
+            u32 other = NONE;
+            for (u32 j = 0; j < O->copies.count && other == NONE; ++j)
+                if (O->copies.data[j].pred == b && O->copies.data[j].succ == t && O->copies.data[j].dst_root == c.dst_root) other = j;
+            if (other != NONE ? O->copies.data[other].src != c.src : web_used_on_edge(O, c.dst_root, b, t)) return false;
+        }
+        // the source must not read a variable another hoisted copy writes
+        TreeInfo ti = {};
+        tree_walk(O, c.src, &ti, 0);
+        for (u32 j = 0; j < O->copies.count; ++j) {
+            if (O->copies.data[j].pred != b || O->copies.data[j].dst_root == c.dst_root) continue;
+            for (u32 k = 0; k < ti.nvars; ++k)
+                if (ti.vars[k] == O->copies.data[j].dst_root) return false;
+        }
+        if (emit) {
+            const u32 dv = O->rootvar.data[c.dst_root];
+            if (dv != NONE) assign(O, dv, c.src);
+        }
+    }
+    return true;
+}
+
 // switch with its case bodies inline. Returns the index after the switch or NONE.
 static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
     PirFunc* f = O->f;
@@ -4894,16 +4958,34 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
         if (p < first) first = p;
         if (p > last) last = p;
     }
+    // a bytecode switch's own default target (out-of-range values): a case region of its own (`default:`, also when
+    // holes in the table share it) or the block after the switch
+    u32 dblk = NONE, dout = NONE;
+    if (rec->has_dflt) {
+        for (u32 k = 0; k < B.nsucc; ++k)
+            if (f->blocks.data[f->succs.data[B.succ + k]].start == rec->dflt) dblk = f->succs.data[B.succ + k];
+        if (dblk == NONE) { vec_free(&cases); return NONE; }
+        const u32 p = O->pos_of.data[dblk];
+        if (p != NONE && p > i && p < hi) {
+            if (p < first) first = p;
+            if (p > last) last = p;
+        } else {
+            dout = dblk;
+            dblk = NONE;
+        }
+    }
     if (first != i + 1) { vec_free(&cases); return NONE; }
-    // the body ends where every case region leaves to one block
+    // the body ends where every case region leaves to one block (the default target when that is outside)
     u32 end = NONE;
     for (u32 k = last + 1; k <= hi && end == NONE; ++k) {
         const u32 ex = k < hi ? O->order.data[k] : follow;
-        if (switch_region_ok(O, first, k, b, ex)) end = k;
+        if ((dout == NONE || ex == dout) && switch_region_ok(O, first, k, b, ex)) end = k;
     }
     if (end == NONE) { vec_free(&cases); return NONE; }
     const u32 exit = end < hi ? O->order.data[end] : follow;
-    const u32 dflt = table_default(cases.data, cases.count);
+    const u32 dflt = rec->has_dflt ? dblk : table_default(cases.data, cases.count);
+    if (!switch_copies(O, b, false)) { vec_free(&cases); return NONE; }
+    switch_copies(O, b, true);
     CTree* T = &O->T;
     const u32 sw = nbegin(O, CS_SWITCH);
     run_of(O, sw, 0, [&] { ex(O, rec->index, PR_ASSIGN); });
@@ -4912,8 +4994,10 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
     for (u32 p = first; p < end;) {
         // next case start after p
         u32 q = end;
-        for (u32 c = 0; c < cases.count; ++c) {
-            const u32 cp = O->pos_of.data[cases.data[c]];
+        for (u32 c = 0; c <= cases.count; ++c) {
+            const u32 hb = c < cases.count ? cases.data[c] : dflt;
+            if (hb == NONE) continue;
+            const u32 cp = O->pos_of.data[hb];
             if (cp > p && cp < q) q = cp;
         }
         const u32 head = O->order.data[p];

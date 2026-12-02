@@ -492,7 +492,14 @@ u32 dex_insn_dexdump(const u8* mem, const DexFile* f, const DexInsn* in, u32 uni
     switch (in->idx_kind) {
         case DI_STRING:
             if (f && in->index < f->h.string_ids_size) {
-                dex_string_text(mem, f, in->index, a, sizeof(a));
+                dex_string_text(mem, f, in->index, b, sizeof(b));
+                u32 k = 0;                              // control characters as octal escapes, like dexdump
+                for (u32 i = 0; b[i] && k + 5 < sizeof(a); ++i) {
+                    const u8 ch = (u8)b[i];
+                    if (ch < 0x20 || ch == 0x7F) k += (u32)snprintf(a + k, sizeof(a) - k, "\\%03o", ch);
+                    else a[k++] = (char)ch;
+                }
+                a[k] = 0;
                 snprintf(idx, sizeof(idx), "\"%s\" // string@%0*x", a, width, in->index);
             } else snprintf(idx, sizeof(idx), "<string?> // string@%0*x", width, in->index);
             break;
@@ -558,6 +565,7 @@ u32 dex_insn_dexdump(const u8* mem, const DexFile* f, const DexInsn* in, u32 uni
             const u32 bits = (u32)in->lit;
             float x;
             memcpy(&x, &bits, 4);
+            if (x != x) return (u32)snprintf(buf, cap, "%s v%u, #float nan // #%08x", name, r[0], bits);   // no sign, as dexdump
             return (u32)snprintf(buf, cap, "%s v%u, #float %g // #%08x", name, r[0], (double)x, bits);
         }
         case DF_31t: return (u32)snprintf(buf, cap, "%s v%u, %08x // +%08x", name, r[0], (u32)(unit + targ), (u32)targ);
@@ -572,6 +580,7 @@ u32 dex_insn_dexdump(const u8* mem, const DexFile* f, const DexInsn* in, u32 uni
         case DF_51l: {
             double x;
             memcpy(&x, &in->lit, 8);
+            if (x != x) return (u32)snprintf(buf, cap, "%s v%u, #double nan // #%016llx", name, r[0], (unsigned long long)in->lit);
             return (u32)snprintf(buf, cap, "%s v%u, #double %g // #%016llx", name, r[0], x, (unsigned long long)in->lit);
         }
         default: return (u32)snprintf(buf, cap, "%s", name);

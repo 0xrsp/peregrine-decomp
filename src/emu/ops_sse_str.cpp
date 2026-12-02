@@ -1,5 +1,6 @@
-// SSE4.2 packed string compares: pcmpestri / pcmpestrm / pcmpistri / pcmpistrm, every imm8 mode (SDM vol. 2
-// §4.1 "Imm8 control byte operation for PCMPESTRI / PCMPESTRM / PCMPISTRI / PCMPISTRM"; DESIGN.md §6.18).
+// SSE4.2 packed string compares: pcmpestri / pcmpestrm / pcmpistri / pcmpistrm and their VEX.128 forms, every imm8
+// mode (SDM vol. 2 §4.1 "Imm8 control byte operation for PCMPESTRI / PCMPESTRM / PCMPISTRI / PCMPISTRM";
+// DESIGN.md §6.18).
 //
 // imm8: [1:0] element format (0 ub, 1 uw, 2 sb, 3 sw); [3:2] aggregation (0 equal any, 1 ranges, 2 equal each,
 // 3 equal ordered); [5:4] polarity (0 +, 1 -, 2 masked +, 3 masked -); [6] index: most significant bit instead of
@@ -12,7 +13,8 @@ namespace {
 enum : u32 {
     PS_EXPLICIT = 1,        // lengths in eax / edx (rax / rdx with REX.W) instead of a terminating zero
     PS_MASK = 2,            // result in xmm0 instead of ecx
-    PS_REXW = 4,            // set at decode time
+    PS_REXW = 4,            // set at decode time: REX.W / VEX.W (64-bit lengths)
+    PS_VEX = 8,             // vpcmpXstrX: the xmm0 result zeroes bits 128..511 (VEX rule)
 };
 
 i32 elem(const EmuXmm& v, u32 i, u32 fmt) {
@@ -91,7 +93,13 @@ u32 op_pcmpstr(Emu* e, const EmuInsn* in) {
         } else {
             m.d[0] = res2;
         }
-        e->cpu.xmm[0] = m;
+        if (in->aux & PS_VEX) {
+            EmuZmm z = {};
+            z.x[0] = m;
+            emu_vreg_put(&e->cpu, 0, &z, 16);
+        } else {
+            e->cpu.xmm[0] = m;
+        }
     } else {
         u32 idx = n;
         if (res2) idx = (imm & 0x40) ? 31 - (u32)__builtin_clz(res2) : (u32)__builtin_ctz(res2);
@@ -107,7 +115,7 @@ u32 op_pcmpstr(Emu* e, const EmuInsn* in) {
 }
 
 void setup_rexw(EmuInsn* out, const ZydisDecodedInstruction* zi, const ZydisDecodedOperand*) {
-    if (zi->raw.rex.W) out->aux |= PS_REXW;
+    if (zi->encoding == ZYDIS_INSTRUCTION_ENCODING_VEX ? zi->raw.vex.W : zi->raw.rex.W) out->aux |= PS_REXW;
 }
 
 const EmuOpRow s_sse_str_rows[] = {
@@ -115,6 +123,10 @@ const EmuOpRow s_sse_str_rows[] = {
     { ZYDIS_MNEMONIC_PCMPESTRM, op_pcmpstr, PS_EXPLICIT | PS_MASK, nullptr, setup_rexw },
     { ZYDIS_MNEMONIC_PCMPISTRI, op_pcmpstr, 0 },
     { ZYDIS_MNEMONIC_PCMPISTRM, op_pcmpstr, PS_MASK },
+    { ZYDIS_MNEMONIC_VPCMPESTRI, op_pcmpstr, PS_EXPLICIT | PS_VEX, nullptr, setup_rexw },
+    { ZYDIS_MNEMONIC_VPCMPESTRM, op_pcmpstr, PS_EXPLICIT | PS_MASK | PS_VEX, nullptr, setup_rexw },
+    { ZYDIS_MNEMONIC_VPCMPISTRI, op_pcmpstr, PS_VEX },
+    { ZYDIS_MNEMONIC_VPCMPISTRM, op_pcmpstr, PS_MASK | PS_VEX },
 };
 
 }  // namespace

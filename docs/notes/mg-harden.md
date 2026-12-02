@@ -95,9 +95,9 @@ runs (±15 %).
 | Run | Targets | Inputs | Result |
 |---|---|---|---|
 | format agents' targets, seed 12 | 47 | 940 000 | 0 crashes, 0 hangs |
-| format agents' targets, seed 32 | 47 | 940 000 | 1 heap corruption (Inno, fixed), then 0 |
+| format agents' targets, seed 32 | 47 | 940 000 | 1 heap corruption (Inno, fixed; the rest rerun after the fix: 0) |
 | Hd targets, seeds 11 / 21 / 31 | 19 + 19 + 46 | 1.68 M | 5 excessive allocations (dex annotations, PE SizeOfImage ×2, IExpress VirtualSize: fixed; Launch4j VirtualSize: decision 6), 0 crashes |
-| ASan build (`-fsanitize=address -O1`), seed 41, every non-corpus target | 93 | 27 900 | clean (no out-of-bounds read / write, no use-after-free) |
+| ASan build (`-fsanitize=address -O1`), seeds 41 / 42, every non-corpus target | 93 | 27 900 + 186 000 | clean (no out-of-bounds read / write, no use-after-free) |
 | Hd corpus targets, seeds 13 / 23 / 33 | 9 | 54 000 | 1 × 16.7 GiB (PE resources, fixed), 1 × 4.1 GiB (VirtualSize, fixed by the discover change), 0 crashes |
 
 After the fixes every saved failure replays clean. Slowest remaining inputs (bounded, native x86 analysis of mutated
@@ -132,7 +132,7 @@ crypto scan of the 33 MB image is ~85 ms of it. Formatting is per visible line i
   report ALLOC at the 1 GiB long-run threshold). Fix = lazily committed `Image.mem` + sparse analysis byte map.
 - Native x86 analysis of mutated stubs with garbage executable sections can take ~0.5–1 s (bounded); not a managed
   parser issue.
-- ASan is not a preset: one short run (300 inputs per target) was clean. To repeat (separate build dir, Git Bash):
+- ASan is not a preset: two runs (300 + 2000 inputs per target) were clean. To repeat (separate build dir, Git Bash):
   `MSYS_NO_PATHCONV=1 cmake -S . -B build/asan -G Ninja <compilers as for build/prof> -DCMAKE_BUILD_TYPE=RelWithDebInfo
   "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -Z7 -DNDEBUG -fsanitize=address" (same for C)
   "-DCMAKE_EXE_LINKER_FLAGS=-libpath:<llvm>/lib/clang/23/lib/windows clang_rt.asan_dynamic-x86_64.lib

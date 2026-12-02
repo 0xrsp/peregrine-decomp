@@ -2671,6 +2671,26 @@ Per-format detail: [MANAGED.md](MANAGED.md) §3 / §5.
   uninitialized `DecBuf`, decode-cache / gap scan on huge VirtualSize).
 - Strings pass: skipping unterminated printable runs in one step took a 750 KB MSI from 10.3 s to 1.25 ms (same
   output on every image).
+### Semantic fixtures: decompiled bytecode executed against runtime truth (2026-12-02, release)
+
+MANAGED.md §5; every case of every build passes except two skipped Dalvik functions (PLAN.md).
+
+| Set | Builds | Cases per build |
+|---|---|---|
+| wasm `sem_wasm.c` | clang wasm32 -O0 / -O1 / -O2 / -O3 / -Os / -Oz / -g / mvp / simd, wasm64 | 3 882 |
+| .NET | in-box csc / vbc, Roslyn, fsc, ilasm, R2R (12) | 124 – ~3 200 |
+| JVM | javac 8 / 17 / 21 / 25 × `-g` / `-g:none` (8 jars) | 4 275 – 4 366 |
+| Dalvik | d8 min-api 21 / 26 / 34 × debug / release, R8 | ~4 275 |
+
+- First wasm run (evaluator complete): 70–85 % of cases per build; most failures were decompiler bugs (§12,
+  2026-12-02): lost switch defaults (also in JVM, Dalvik, CIL), int expressions shifted / divided without their
+  unsigned cast, float bits used as ints, signed byte slots read zero-extended, global widths lost in `data_X[i]`,
+  byte offsets added to `int *`, a loop at the entry dropped as dead (an infinite loop in `ack` at -Oz), wasm
+  reinterprets as copies. JVM / Dalvik / CIL found their own (agents' branches, §12 and the commits): NaN compares,
+  checked arithmetic, unsigned conversions, generic arguments, exception-handler data flow, virtual calls inlined,
+  javac / d8 exception tables, Dalvik register typing.
+- Run time: the semantic tests take ~1–4 s each in the parallel run; the full suite 952 321 checks, 0 failed.
+
 ### Emulator sandbox (2026-12-02, release, AMD Zen host, Windows 11 26300 with 10.0.26100.9974 DLLs, shared machine)
 
 Interpreter speed (`peregrine-tests -v emu`; ranges over the unit runs and the integrated tree):

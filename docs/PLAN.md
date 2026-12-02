@@ -141,10 +141,14 @@ Leftovers of M13–M18 + T4 ([MANAGED.md](MANAGED.md) §3 per format; units' not
   arguments); runtime idioms. ReadyToRun helpers 0x54 / 0xF0 / 0xF1 unnamed (`R2R_Helper_XX`), import cells behind a
   module override / UpdateContext keep a generic name.
 - **T4 (group A)**: wasm EH arms / `try_table`, SIMD folding, stripped `__stack_pointer`; CIL `lock` / `using` /
-  `foreach`, multi-block filters, `stobj` / `initobj` intrinsics; Dalvik / JVM
-  `__concat` recipes, lambdas as `() -> …`, javac / d8 idioms (duplicated `finally`, string / enum switches,
-  try-with-resources, synthetic accessors), `synchronized` regions starting mid-block, StackMapTable / Kotlin types,
-  Dalvik register typing; JVM `jsr` / `ret`; EH approximation (handlers see values as of the try entry).
+  `foreach`, multi-block filters, `stobj` / `initobj` intrinsics; Dalvik / JVM lambdas as `() -> …`, javac / d8
+  idioms printed as Java (duplicated `finally`, string / enum switches, try-with-resources, synthetic accessors: right
+  but literal today), `synchronized` regions starting mid-block, StackMapTable / Kotlin types; JVM `jsr` / `ret`;
+  `tableswitch` case labels print `x - lo` indexes; a variable assigned a String typed `Integer` (`castFail`).
+  Dalvik try regions not single-entry, skipped in `test_sem_dalvik.cpp`: d8's nested try-with-resources (the outer
+  catch-all region doesn't nest around the inner try, `Exc.resources`), a try / catch / finally inside another try
+  in d8 debug builds (`Exc.nestedTry`). The CIL / wasm lifters still copy parameters at an entry that can be a loop
+  header (ssa.cpp's pre-entry block covers it).
 - **GUI**: Resources panel; Members expansions forgotten on tab switch, no listing-cursor → member-row sync; check the
   Members tree on NSIS / Inno / MSI / PyInstaller nesting and the Types tree on jar / apk / pyc; no automated GUI tests.
 - **CLI cosmetics**: `disasm` repeats `ldc` / `const-string` literals as a string comment; `xrefs <file> add` parses a

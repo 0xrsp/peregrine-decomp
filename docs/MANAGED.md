@@ -529,7 +529,13 @@ Per format: **Built** (files), **Tests**, **Measured**, **Left** (also in PLAN.m
     C# 13; VB (in-box vbc, SDK vbc); F# (fsc, optimized / debug); ilasm (filters, fault, unsigned branches, ovf
     ops, tail calls, localloc / cpblk); ReadyToRun of the C# 5 build. Truth per runtime: .NET Framework and .NET 10
     differ only in float-to-int conversions (Framework x64: INT_MIN out of range; .NET 9+: saturating).
+  - JVM / Dalvik (`gen_sem_java.ps1`): 242 functions in 15 classes (`j8` + `j17` records / sealed / pattern switches
+    + `j21`), javac 8 / 17 / 21 / 25 with `-g` and `-g:none` (8 jars), d8 (build-tools 37, min-api 21 / 26 / 34, debug
+    and release) and R8 (api 26): 7 dex files. Truth: 4 275 + 59 + 32 cases, identical on every JDK. Two Dalvik
+    functions are skipped (PLAN.md).
   - Also hand-written truth for the older JVM / Dalvik / wasm fixtures (`sem/smoke_*.truth.txt`).
+  - Result (2026-12-02): every case of every build passes but the skipped ones. The evaluator recurses on the C
+    stack: `peregrine-tests` links with a 32 MiB stack (`cmake/test_stack.cmake`).
 - Fuzzing: ~3.6 M inputs over all targets + 214 K under ASan after the hardening pass; every saved failure replays
   clean.
 - Final integration (2026-12-02, `int/managed`, `PEREGRINE_CORPUS` set): `peregrine-tests` 462 469 checks, 0 failed

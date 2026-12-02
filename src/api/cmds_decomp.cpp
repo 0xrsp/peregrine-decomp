@@ -3,6 +3,7 @@
 #include "api/api.h"
 #include "api/m11.h"
 #include "db/db_types.h"
+#include "db/lib_tables.h"
 #include "decomp/decomp.h"
 #include "types/types.h"
 #include <windows.h>
@@ -150,7 +151,8 @@ static bool field_from_db(void* user, const char* ptr_type, u32 off, u32 size, c
 }
 
 static bool table_from_db(void* user, Rva target, u32 off, char* name, u32 cap) {
-    return db_decomp_table(((const DecompEnv*)user)->ctx->db, target, off, name, cap);
+    const CmdCtx* ctx = ((const DecompEnv*)user)->ctx;
+    return db_decomp_table(ctx->db, target, off, name, cap) || lib_table_member(ctx->prog, target, off, name, cap);
 }
 
 static u8 inline_from_db(void* user, Rva at, bool func) {

@@ -5,6 +5,7 @@
 #include "analysis/dynimport.h"
 #include "analysis/lowlevel.h"
 #include "api/api.h"
+#include "db/lib_tables.h"
 #include "db/workspace.h"
 #include <windows.h>
 #include <stdio.h>
@@ -191,13 +192,19 @@ TEST(test_dynimport_table, "dynimports: pointer tables") {
             ctx_free(&ctx);
         }
         if (!open_dyn(&ctx, exe, false)) continue;
-        CHECK(run_line(&ctx, "decompile use_table", &o) && !strstr(o.buf.data, "fx_exported_add"));     // no project: unknown
+        CHECKF(run_line(&ctx, "decompile use_table", &o) && strstr(o.buf.data, "fx_exported_add(") && strstr(o.buf.data, "fx_exported_mul("),
+               "%s: names without a project\n%s", exe, o.buf.data);          // from the dll next to it
         out_free(&o);
         CHECKF(run_line(&ctx, "decompile use_table --project", &o) && strstr(o.buf.data, "fx_exported_add(") && strstr(o.buf.data, "fx_exported_mul(") &&
                    strstr(o.buf.data, "fx_table_third"), "%s: names through the dll's table\n%s", exe, o.buf.data);
         out_free(&o);
         CHECK(run_line(&ctx, "decompile use_other --project", &o) && !strstr(o.buf.data, "fx_exported"));
         out_free(&o);
+        // A C++ import is called by the name the listing shows.
+        CHECKF(run_line(&ctx, "decompile use_method", &o) && strstr(o.buf.data, "FxComment::Append(") && !strstr(o.buf.data, "?Append@"),
+               "%s: demangled import\n%s", exe, o.buf.data);
+        out_free(&o);
+        CHECK(!lib_table_member(ctx.prog, 0, 0, buf, sizeof(buf)) && !lib_table_member(ctx.prog, RVA_NONE, 0, buf, sizeof(buf)));
         ctx_free(&ctx);
     }
 }

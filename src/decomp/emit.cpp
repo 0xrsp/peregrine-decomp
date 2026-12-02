@@ -1311,6 +1311,13 @@ static bool table_member(OutState* O, Rva target, u64 off, char* buf, u32 cap) {
         snprintf(buf, cap, "%s", m->name);
         return true;
     }
+    const Analysis* an = O->f->an;              // a thunk: the import slot it jumps through
+    const u32 fn = an_func_at(an, target);
+    if (fn != NONE) {
+        if (an->funcs[fn].insn_count != 1) return false;
+        target = an->insns[an->blocks[an->funcs[fn].first_block].first_insn].target;
+        if (target == RVA_NONE) return false;
+    }
     const DecompOptions& o = O->dc->opt;
     return o.table && o.table(o.user, target, (u32)off, buf, cap);
 }
@@ -1506,6 +1513,12 @@ static bool const_va(const OutState* O, u32 v, u64* va) {
     return false;
 }
 
+// An import as the listing shows it: C++ names demangled ("CMiniDumpComment::AppendComment"), others as they are.
+static const char* import_display(const Program* p, const Import& imp) {
+    const Symbol* s = program_symbol_at(p, imp.iat);
+    return s && s->kind == SYM_IMPORT && s->name == imp.name && s->display && s->display[0] ? s->display : imp.name;
+}
+
 static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* rva_out) {
     const PirFunc* f = O->f;
     const Rva rva = image_rva(&f->prog->img, va);
@@ -1527,7 +1540,7 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
             const bool strip = dl && !strncmp(imp.name, imp.dll, dl) && imp.name[dl] == '.' && imp.name[dl + 1];
             snprintf(buf, cap, "%s", strip ? imp.name + dl + 1 : imp.name);
         }
-        else if (imp.name) snprintf(buf, cap, "__imp_%s", imp.name);
+        else if (imp.name) snprintf(buf, cap, "__imp_%s", import_display(f->prog, imp));
         else snprintf(buf, cap, "__imp_%s_%u", imp.dll ? imp.dll : "ord", imp.ordinal);
         *kind = DTK_GLOBAL;
         return true;
@@ -1545,7 +1558,7 @@ static const char* import_name(OutState* O, u64 slot_va) {
     const Rva rva = image_rva(&O->f->prog->img, slot_va);
     if (rva == RVA_NONE) return nullptr;
     for (u32 i = 0; i < O->f->prog->img.import_count; ++i)
-        if (O->f->prog->img.imports[i].iat == rva) return O->f->prog->img.imports[i].name;
+        if (O->f->prog->img.imports[i].iat == rva) return import_display(O->f->prog, O->f->prog->img.imports[i]);
     if (const DynImport* d = an_dynimport_slot(O->f->an, rva))       // a GetProcAddress result kept in a global
         if (d->kind != DI_MODULE) return d->name;
     return nullptr;

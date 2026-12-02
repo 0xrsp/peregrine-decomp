@@ -437,8 +437,9 @@ How values are found:
 Consumers:
 
 - The decompiler names calls and struct fields through a returned table (`v1->SDL_Init`, `SDL_SetHint(...)`), also when
-  another program of the project returns it (`DecompTableFn` → `db_decomp_table` → the workspace hook; only programs
-  with a `*GetProcAddresses` are analysed for it). CLI: `decompile <f> --project`.
+  another program returns it (`DecompTableFn`): from the project (`db_decomp_table` → the workspace hook), else the DLL
+  the import names, when it lies next to the binary (`db/lib_tables.*`, no project needed). Either way only programs
+  with a `*GetProcAddresses` are analysed for it, once.
 - The Imports panel and the Symbol tree list them after the import table, marked `(run time)`, at the pointer's
   global (else the call through it, else the lookup).
 - Listing names and auto comments (`resolves user32.dll!MessageBoxA`, `calls ... (resolved at run time)`,
@@ -2082,6 +2083,9 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     looks for the same text near the same line, else the statement's address.
   - The decompiler callbacks' buffers are per thread now, and parameter names live in an arena as long as the
     Decompiler (they were dropped once 16 KB were used).
+- 2026-12-02 — Imports in C read as in the listing: C++ ones demangled (`CMiniDumpComment::AppendComment(a3, ...)`, was
+  the mangled `?AppendComment@...`), and `mov reg, [__imp_X]` ... `call reg` in one block is a call of X (name and
+  prototype; compilers keep an import called twice in a register).
 - 2026-12-02 — Hover previews follow C mode (`clisting_preview`): while the hovered listing (for other panels: the
   active one) is in C mode, a target inside a function shows its C, from the signature or around the statement, taken
   from the C document's texts. A missing one goes to the front of the worker's queue ("decompiling..." until then).

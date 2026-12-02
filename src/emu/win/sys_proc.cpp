@@ -561,7 +561,12 @@ u32 query_system(WinSyscall* sc, u32 cls, const u8* in, u32 in_len, u64 buf, u32
             }
             break;
         }
+        case 115: o->u32_(0, 15000); o->u32_(4, 10000); break;  // SystemErrorPortTimeouts (start, comm; as 26300)
         case 149: o->u8_(0, 0); o->u8_(1, 0); o->u8_(2, 1); break;    // SystemKernelDebuggerInformationEx
+        // SystemFlushInformation { SupportedFlushMethods, ProcessorCacheFlushSize, Capabilities, Reserved[2] }: what
+        // the 26300 kernel reports (3 methods, 64-byte lines); every process's ntdll queries it at start
+        case 192: o->u32_(0, 7); o->u32_(4, 0x40); o->zero(32); break;
+        case 250: o->zero(16); break;                   // queried by every process at start; the host returns zeros
         case 175:                                       // SystemCpuSetInformation: one set
             o->u32_(0, 0x20);
             o->u32_(4, 0);              // CpuSetInformation

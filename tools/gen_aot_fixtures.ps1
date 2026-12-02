@@ -4,8 +4,10 @@
 # The images are 0.8-15 MB (over the 256 KiB commit cap); tests find them through %PEREGRINE_CORPUS% and skip
 # when absent.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\gen_aot_fixtures.ps1 [-Only nao|graal] [-Out <corpus>]
-#       [-Toolchains <checkout>	ools	oolchains.ps1]   (a git worktree has no .toolchains: point at the main checkout)
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\gen_aot_fixtures.ps1 [-Only nao|graal|sigs] [-Out <corpus>]
+#       [-Toolchains <checkout>\tools\toolchains.ps1]   (a git worktree has no .toolchains: point at the main checkout)
+#   -Only sigs: rebuilds data\sigs\runtime\nativeaot_x64.pgsig from the NativeAOT runtime libraries in the NuGet
+#   cache (after the nao fixtures restored them) with build\release\peregrine-cli.exe.
 #
 # Needs the portable toolchains (.toolchains, run through tools\toolchains.ps1), network access for the first
 # NuGet restore of the ILCompiler packages, and Visual Studio's C++ tools: both NativeAOT and native-image link
@@ -87,4 +89,29 @@ call "$ni" $gopt -march=compatibility -O1 --no-fallback -o $tag GvmHello || exit
             Write-Host "built $tag"
         }
     }
+}
+
+if (-not $Only -or $Only -ieq "sigs") {
+    # Runtime helper signatures (Rhp*, GC, write barriers) of every .NET major the fixtures cover: ILCompiler 8 / 9
+    # keep the runtime in runtime.win-x64.microsoft.dotnet.ilcompiler\<v>\sdk, .NET 10 in the NativeAOT runtime pack.
+    $nuget = Join-Path $tcRoot ".toolchains\cache\nuget"
+    $cli = Join-Path $root "build\release\peregrine-cli.exe"
+    $inputs = @(); $vers = @()
+    foreach ($major in "8", "9", "10") {
+        $cands = @()
+        foreach ($pack in @(@("runtime.win-x64.microsoft.dotnet.ilcompiler", "sdk"),
+                            @("microsoft.netcore.app.runtime.nativeaot.win-x64", "runtimes\win-x64\native"))) {
+            $cands += @(Get-ChildItem (Join-Path $nuget $pack[0]) -Directory -Filter "$major.*" -ErrorAction SilentlyContinue |
+                        ForEach-Object { [pscustomobject]@{ Ver = $_.Name; Dir = (Join-Path $_.FullName $pack[1]) } })
+        }
+        $pick = $cands | Where-Object { Test-Path (Join-Path $_.Dir "Runtime.WorkstationGC.lib") } |
+                Sort-Object { [version]($_.Ver -replace '[^0-9.].*$', '') } | Select-Object -Last 1
+        if (-not $pick) { Write-Warning "no NativeAOT $major runtime in $nuget"; continue }
+        $inputs += (Join-Path $pick.Dir "Runtime.WorkstationGC.lib"), (Join-Path $pick.Dir "bootstrapper.obj")
+        $vers += $pick.Ver
+    }
+    $outDir = Join-Path $root "data\sigs\runtime"
+    New-Item -ItemType Directory -Force $outDir | Out-Null
+    & $cli sigs make @inputs --out (Join-Path $outDir "nativeaot_x64.pgsig") --name ".NET NativeAOT runtime $($vers -join ' / ') (x64)"
+    if ($LASTEXITCODE) { throw "sigs make failed" }
 }

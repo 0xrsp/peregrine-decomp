@@ -94,7 +94,7 @@ enum VeObjKind : u8 { OB_OBJ, OB_ARR, OB_STR, OB_SB /* string builder */, OB_BOX
 enum VeLambdaKind : u8 { LK_CALL, LK_THEN, LK_COMPOSE };
 
 struct VeSlot {
-    char name[64];
+    char name[128];
     u32 cell;
 };
 
@@ -1554,8 +1554,10 @@ u32 field_cell(VeCtx* X, Vec<VeSlot>* fields, const char* name, bool create) {
 
 u32 static_cell(VeCtx* X, const char* cls, const char* field) {
     static_init(X, cls);
-    char key[64];
-    snprintf(key, sizeof(key), "%s.%s", short_name(cls), field);
+    char key[160], tail[96];
+    class_tail(cls, tail, sizeof(tail));                         // (Switches$1 and Obj$1 are different classes)
+    snprintf(key, sizeof(key), "%s.%s", tail, field);
+
     for (u32 i = 0; i < X->statics.count; ++i)
         if (!strcmp(X->statics.data[i].name, key)) return X->statics.data[i].cell;
     return field_cell(X, &X->statics, key, true);
@@ -1950,7 +1952,7 @@ u32 lambda_new(VeCtx* X, u8 kind) {
     return id;
 }
 
-VeVal call_lambda(VeCtx* X, VeVal lam, const VeVal* args, u32 n);
+VeVal call_lambda(VeCtx* X, VeVal lam, const VeVal* args, u32 n, const char* method);
 
 bool builtin_java(VeCtx* X, const VeArgs& c, VeVal* r) {
     if (!java_vm(X) && strcmp(c.name, "fmod") && strcmp(c.name, "fmodf")) return false;
@@ -2026,6 +2028,26 @@ bool builtin_java(VeCtx* X, const VeArgs& c, VeVal* r) {
         vec_free(&s);
         return true;
     }
+    // any object: getClass (also strings / boxes: the null check javac / d8 emit)
+    if (ro && is("getClass") && !n) {
+        const char* cn = ro->kind == OB_STR ? "String" : ro->kind == OB_SB ? "StringBuilder" : ro->cls;
+        *r = vref(heap_new(X, OB_CLASS, cn));
+        return true;
+    }
+    if (ro && ro->kind == OB_CLASS && is("getSimpleName") && !n) {
+        const char* s = strrchr(ro->cls, '$') ? strrchr(ro->cls, '$') + 1 : short_name(ro->cls);
+        *r = vref(str_new8(X, s));
+        return true;
+    }
+    // Function.andThen / compose of a module object implementing the interface (d8's lambda classes)
+    if (ro && ro->kind == OB_OBJ && (is("andThen") || is("compose")) && n == 1) {
+        const u32 l = lambda_new(X, is("andThen") ? LK_THEN : LK_COMPOSE);
+        if (!l) return abortf(X, "out of memory"), true;
+        vec_push(&X->heap.data[l].items, c.recv);
+        vec_push(&X->heap.data[l].items, c.a[0]);
+        *r = vref(l);
+        return true;
+    }
     // lambdas: their functional method, Function.andThen / compose
     if (ro && ro->kind == OB_LAMBDA) {
         if ((is("andThen") || is("compose")) && n == 1) {
@@ -2037,7 +2059,7 @@ bool builtin_java(VeCtx* X, const VeArgs& c, VeVal* r) {
             return true;
         }
         if (is("equals") || is("hashCode") || is("toString") || is("getClass")) return false;
-        *r = call_lambda(X, c.recv, c.a, n);
+        *r = call_lambda(X, c.recv, c.a, n, nm);
         return true;
     }
     // new String(char[]) / new String(char[], offset, count) / new String(String)
@@ -2386,6 +2408,65 @@ bool builtin_java(VeCtx* X, const VeArgs& c, VeVal* r) {
                                  !memcmp(a->str.data, b->str.data, a->str.count * 2)), 8, true);
             return true;
         }
+    }
+    if (!strcmp(ow, "Character") && is("charCount") && n == 1) { *r = vint(A(0) >= 0x10000 ? 2 : 1, 32); return true; }
+    if (!strcmp(ow, "Character") && (is("codePointBefore") || is("codePointAt")) && n == 2) {   // (CharSequence / char[], index)
+        VeObj* s = obj(X, c.a[0]);
+        if (!s) return throw_new(X, "NullPointerException"), true;
+        const u32 len = s->kind == OB_ARR ? s->items.count : s->str.count;
+        const i64 i = is("codePointBefore") ? A(1) - 1 : A(1);
+        if (i < 0 || i >= len) return throw_new(X, "StringIndexOutOfBoundsException"), true;
+        auto at = [&](i64 k) { return (u32)(s->kind == OB_ARR ? (u16)s->items.data[k].i : s->str.data[k]); };
+        u32 cp = at(i);
+        if (is("codePointBefore") && cp >= 0xDC00 && cp < 0xE000 && i > 0 && at(i - 1) >= 0xD800 && at(i - 1) < 0xDC00)
+            cp = 0x10000 + ((at(i - 1) - 0xD800) << 10) + (cp - 0xDC00);
+        else if (!is("codePointBefore") && cp >= 0xD800 && cp < 0xDC00 && i + 1 < len && at(i + 1) >= 0xDC00 && at(i + 1) < 0xE000)
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (at(i + 1) - 0xDC00);
+        *r = vint(cp, 32);
+        return true;
+    }
+    // Enum.valueOf(Class, name): the class's static constant of that name
+    if (!strcmp(ow, "Enum") && is("valueOf") && n == 2) {
+        VeObj* k = obj(X, c.a[0]);
+        VeObj* s = str_of(X, c.a[1]);
+        if (!k || !s) return throw_new(X, "NullPointerException"), true;
+        char cls[96], name[96];
+        snprintf(cls, sizeof(cls), "%s", k->cls);
+        u32 nn = 0;
+        for (u32 i = 0; i < s->str.count && nn + 1 < sizeof(name); ++i) name[nn++] = (char)s->str.data[i];
+        name[nn] = 0;
+        const u32 cell = static_cell(X, cls, name);
+        if (stopped(X)) return true;
+        if (cell == NONE || !obj(X, X->cells.data[cell])) return throw_new(X, "IllegalArgumentException"), true;
+        *r = X->cells.data[cell];
+        return true;
+    }
+    // String.split with a plain separator (no regex characters)
+    if (ro && ro->kind == OB_STR && is("split") && n == 1) {
+        VeObj* sep = str_of(X, c.a[0]);
+        if (!sep) return throw_new(X, "NullPointerException"), true;
+        for (u32 i = 0; i < sep->str.count; ++i)
+            if (strchr(".$|()[]{}^?*+\\", (int)sep->str.data[i])) return abortf(X, "split on a regex"), true;
+        Vec<u32> parts = {};                                       // (start, end) pairs
+        u32 st = 0;
+        const u32 sl = sep->str.count;
+        for (u32 i = 0; sl && i + sl <= ro->str.count;) {
+            if (!memcmp(ro->str.data + i, sep->str.data, sl * 2)) { vec_push(&parts, st); vec_push(&parts, i); i += sl; st = i; }
+            else ++i;
+        }
+        vec_push(&parts, st);
+        vec_push(&parts, ro->str.count);
+        u32 np = parts.count / 2;
+        while (np > 1 && parts.data[2 * (np - 1)] == parts.data[2 * (np - 1) + 1]) --np;     // trailing empty strings go
+        const u32 a = arr_new(X, type_parse(X, "String"), np, "String[]");
+        for (u32 i = 0; i < np && a; ++i) {
+            ro = obj(X, c.recv);
+            const VeVal sv = jstr(X, ro->str.data + parts.data[2 * i], parts.data[2 * i + 1] - parts.data[2 * i]);
+            X->heap.data[a].items.data[i] = sv;
+        }
+        vec_free(&parts);
+        *r = vref(a);
+        return true;
     }
     if (!strcmp(ow, "String") && is("valueOf") && n == 1) {
         VeObj* a = obj(X, c.a[0]);
@@ -3253,15 +3334,23 @@ VeVal invoke(VeCtx* X, VeArgs& c, Rva target, bool is_static, bool is_super) {
 
 // Runs a lambda's functional method with `args` (captures first; a runtime method reference takes its receiver
 // from the arguments when it has one more than its declared parameters).
-VeVal call_lambda(VeCtx* X, VeVal lam, const VeVal* args, u32 n) {
+VeVal call_lambda(VeCtx* X, VeVal lam, const VeVal* args, u32 n, const char* method) {
     VeObj* lo = obj(X, lam);
+    if (lo && lo->kind == OB_OBJ && method) {                    // a module object implementing the interface
+        VeArgs c = {};
+        c.owner = "";
+        c.name = method;
+        c.recv = lam;
+        for (u32 i = 0; i < n && i < 16; ++i) c.a[c.n++] = args[i];
+        return invoke(X, c, RVA_NONE, false, false);
+    }
     if (!lo || lo->kind != OB_LAMBDA) { abortf(X, "call of a non-lambda"); return {}; }
     if (lo->lkind != LK_CALL) {
         if (lo->items.count < 2) { abortf(X, "bad lambda composition"); return {}; }
         const VeVal first = lo->items.data[lo->lkind == LK_THEN ? 0 : 1], second = lo->items.data[lo->lkind == LK_THEN ? 1 : 0];
-        const VeVal mid = call_lambda(X, first, args, n);
+        const VeVal mid = call_lambda(X, first, args, n, method);
         CHK(X);
-        return call_lambda(X, second, &mid, 1);
+        return call_lambda(X, second, &mid, 1, method);
     }
     VeVal all[17];
     u32 na = 0;

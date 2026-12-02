@@ -232,6 +232,7 @@ struct GenInst {
 };
 thread_local GenInst t_inst;
 thread_local GenInst t_inst_saved;
+thread_local bool t_placeholder;   // type_text printed a T0 / M0 it could not resolve
 
 const u8* inst_arg(bool method, u32 n, const u8** end) {
     if (method ? n >= t_inst.mn : n >= t_inst.tn) return nullptr;
@@ -338,7 +339,7 @@ bool type_text(const CliMeta* m, const u8** p, const u8* end, CliOut* o, u32 dep
             const u32 owner = e == 0x13 ? (t_gen_type ? cli_tok(CLT_TYPEDEF, t_gen_type) : 0) : (t_gen_method ? cli_tok(CLT_METHODDEF, t_gen_method) : 0);
             const char* gn = owner ? generic_name(m, owner, x) : nullptr;
             if (gn) cli_put(o, gn);
-            else cli_putf(o, "%s%u", e == 0x13 ? "T" : "M", x);
+            else { cli_putf(o, "%s%u", e == 0x13 ? "T" : "M", x); t_placeholder = true; }
             return true;
         }
         case 0x14: {
@@ -1662,8 +1663,10 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
     {
         CliOut o = cli_out(out->ret_type, sizeof(out->ret_type));
         const u8* q = p;
+        t_placeholder = false;
         type_text(m, &q, s.end, &o, 0);
-        if (o.full) out->ret_type[0] = 0;
+        // a reference's generic parameter with no instance here (a MethodSpec's M0): no type rather than a placeholder
+        if (o.full || (t_placeholder && cli_tok_table(tok) != CLT_METHODDEF)) out->ret_type[0] = 0;
     }
     if (p < s.end && *p == 0x01) { out->ret = RET_VOID; out->ret_type[0] = 0; }
     else {
@@ -1687,8 +1690,9 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
         out->arg_size[i] = kind_size(&dummy, kk);
         CliOut o = cli_out(out->arg_type[i], sizeof(out->arg_type[i]));
         const u8* q = p;
+        t_placeholder = false;
         type_text(m, &q, s.end, &o, 0);
-        if (o.full) out->arg_type[i][0] = 0;
+        if (o.full || (t_placeholder && cli_tok_table(tok) != CLT_METHODDEF)) out->arg_type[i][0] = 0;
         out->arg_names[i] = rid ? cli_param_name(m, rid, k + 1) : nullptr;
         if (!skip_type(&p, s.end, 0)) break;
     }

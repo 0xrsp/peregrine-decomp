@@ -3,8 +3,61 @@
 #include "core/arena.h"
 #include "core/sort.h"
 #include "core/vec.h"
+#include "fmt/vm/module.h"
 #include <stdio.h>
 #include <string.h>
+
+// Local block of `func` starting at / containing `rva` (blocks of a function are sorted by start), NONE.
+static u32 local_block_at(const Analysis* a, const Func& f, Rva rva, bool containing) {
+    u32 lo = 0, hi = f.block_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (a->blocks[f.first_block + mid].start <= rva) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) return NONE;
+    const Block& b = a->blocks[f.first_block + lo - 1];
+    if (b.start == rva) return lo - 1;
+    return containing && rva < b.start + b.size ? lo - 1 : NONE;
+}
+
+// Exception clauses of a bytecode function (VmEh of its method) -> FlowEh + EDGE_EH edges.
+static bool flow_ehs(FlowGraph* g, const Analysis* a, const Func& f, Arena* arena, u32 cap_edges) {
+    const VmModule* mod = a->prog->img.vm;
+    if (isa_is_x86(f.isa) || !mod || !mod->frozen) return true;
+    const u32 m = vm_method_starting(mod, f.start);
+    if (m == VM_NONE) return true;
+    const VmMethod& vm = mod->methods[m];
+    const u32 first = vm.first_eh, n = vm.first_eh < mod->eh_count ? (u32)vm.eh_count : 0;
+    const u32 count = first + n <= mod->eh_count ? n : mod->eh_count - first;
+    if (!count) return true;
+    g->ehs = arena_push_array<FlowEh>(arena, count);
+    if (!g->ehs) return false;
+    for (u32 i = 0; i < count; ++i) {
+        const VmEh& h = mod->ehs[first + i];
+        FlowEh& e = g->ehs[g->eh_count++];
+        e.try_start = h.try_start;
+        e.try_end = h.try_end;
+        e.try_block = local_block_at(a, f, h.try_start, true);
+        e.last_block = h.try_end > h.try_start ? local_block_at(a, f, h.try_end - 1, true) : NONE;
+        e.handler = h.handler != RVA_NONE ? local_block_at(a, f, h.handler, true) : NONE;
+        e.filter = h.filter != RVA_NONE ? local_block_at(a, f, h.filter, true) : NONE;
+        e.kind = h.kind;
+        e.type = vm_str(mod, h.catch_type);
+        const u32 to[2] = { e.filter, e.handler };
+        for (u32 t : to) {
+            if (e.try_block == NONE || t == NONE || t == e.try_block || g->edge_count >= cap_edges) continue;
+            bool dup = false;
+            for (u32 k = 0; k < g->edge_count && !dup; ++k)
+                dup = g->kinds[k] == EDGE_EH && g->edges[k].from == e.try_block && g->edges[k].to == t;
+            if (dup) continue;
+            g->edges[g->edge_count] = { e.try_block, t };
+            g->kinds[g->edge_count] = EDGE_EH;
+            ++g->edge_count;
+        }
+    }
+    return true;
+}
 
 bool flowgraph_build(FlowGraph* g, const Analysis* a, u32 func, Arena* arena) {
     *g = {};
@@ -15,6 +68,13 @@ bool flowgraph_build(FlowGraph* g, const Analysis* a, u32 func, Arena* arena) {
     g->entry = f.entry_block >= f.first_block && f.entry_block - f.first_block < f.block_count ? f.entry_block - f.first_block : 0;
     u32 total = 0;
     for (u32 b = 0; b < f.block_count; ++b) total += a->blocks[f.first_block + b].edge_count;
+    const VmModule* mod = a->prog->img.vm;
+    u32 neh = 0;
+    if (!isa_is_x86(f.isa) && mod && mod->frozen) {
+        const u32 m = vm_method_starting(mod, f.start);
+        if (m != VM_NONE) neh = mod->methods[m].eh_count;
+    }
+    total += 2 * neh;
     g->edges = arena_push_array<LayoutInEdge>(arena, total ? total : 1);
     g->kinds = arena_push_array<u8>(arena, total ? total : 1);
     if (!g->edges || !g->kinds) return false;
@@ -28,7 +88,7 @@ bool flowgraph_build(FlowGraph* g, const Analysis* a, u32 func, Arena* arena) {
             ++g->edge_count;
         }
     }
-    return true;
+    return flow_ehs(g, a, f, arena, total);
 }
 
 namespace {

@@ -110,12 +110,14 @@ static const ImU32 COL_NODE_CURRENT = IM_COL32(255, 196, 90, 255);
 static const ImU32 COL_EDGE_TRUE = IM_COL32(80, 190, 95, 255);
 static const ImU32 COL_EDGE_FALSE = IM_COL32(220, 85, 80, 255);
 static const ImU32 COL_EDGE_JUMP = IM_COL32(95, 140, 235, 255);
+static const ImU32 COL_EDGE_EH = IM_COL32(150, 150, 150, 200);     // bytecode try -> handler
 
 static ImU32 edge_color(u8 kind, bool lit) {
     ImU32 c;
     switch (kind) {
         case EDGE_COND_TAKEN: c = COL_EDGE_TRUE; break;
         case EDGE_COND_FALL: c = COL_EDGE_FALSE; break;
+        case EDGE_EH: c = COL_EDGE_EH; break;
         default: c = COL_EDGE_JUMP; break;
     }
     if (!lit) return c;

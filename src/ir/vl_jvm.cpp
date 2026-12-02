@@ -900,9 +900,11 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
         const VmEh& h = L.mod->ehs[e];
         const u32 hb = h.handler != RVA_NONE ? vl_block_at(a, func, h.handler) : NONE;
         if (h.try_start == RVA_NONE || hb == NONE) continue;
+        // (javac's finally `any` also guards its own first instructions: the range stops at the handler, emit.cpp)
+        const Rva hi = h.handler > h.try_start && h.handler < h.try_end ? h.handler : h.try_end;
         for (u32 tb = 0; tb < nb; ++tb) {
             const Rva s = a->blocks[L.fn->first_block + tb].start;
-            if (s < h.try_start || s >= h.try_end) continue;
+            if (s < h.try_start || s >= hi) continue;
             bool dup = false;
             for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
             if (!dup) vec_push(&eh, EhEdge{ tb, hb });

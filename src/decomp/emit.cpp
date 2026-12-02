@@ -4546,9 +4546,11 @@ static void collect_vm_tries(OutState* O) {
             const size_t n = strlen(g->h.type);
             if (!have && n + tl + 4 < sizeof(g->h.type)) snprintf(g->h.type + n, sizeof(g->h.type) - n, " | %s", vh.type);
         }
+        // (javac's finally `any` also guards its own first instructions: the range stops at the handler)
+        const Rva hi = h.handler > h.try_start && h.handler < h.try_end ? h.handler : h.try_end;
         bool have = false;
-        for (u32 k = 0; k < g->n && !have; ++k) have = g->lo[k] == h.try_start && g->hi[k] == h.try_end;
-        if (!have && g->n < ARRAY_COUNT(g->lo)) { g->lo[g->n] = h.try_start; g->hi[g->n++] = h.try_end; }
+        for (u32 k = 0; k < g->n && !have; ++k) have = g->lo[k] == h.try_start && g->hi[k] == hi;
+        if (!have && g->n < ARRAY_COUNT(g->lo)) { g->lo[g->n] = h.try_start; g->hi[g->n++] = hi; }
     }
     auto same_ranges = [&](const HGroup& a, const HGroup& b) {
         if (a.n != b.n) return false;

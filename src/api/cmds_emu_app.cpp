@@ -607,12 +607,9 @@ bool cmd_emu_calls(CmdCtx* ctx, const CmdArgs* a, CmdOut* o) {
     EmuAppSess* s = need_sess(ctx, o);
     if (!s) return false;
     const u32 limit = arg_u32(a, "limit", 200);
-    if (s->mode == EMU_APP_SANDBOX) {
-        print_syscalls(s, o, limit);
-        return true;
-    }
+    if (s->mode == EMU_APP_SANDBOX) print_syscalls(s, o, limit);
     const TgEmuRec* rec = tg_emu_rec(&s->t);
-    out_text(o, "imports called: %u\n", rec ? rec->calls.count : 0);
+    if (s->mode == EMU_APP_FUNC) out_text(o, "imports called: %u\n", rec ? rec->calls.count : 0);
     out_list_begin(o, "imports");
     for (u32 i = 0; rec && i < rec->calls.count && i < limit; ++i) {
         const TgImportCall& c = rec->calls.data[i];
@@ -632,10 +629,12 @@ bool cmd_emu_calls(CmdCtx* ctx, const CmdArgs* a, CmdOut* o) {
         out_obj_end(o);
     }
     out_list_end(o);
-    out_text(o, "indirect targets: %u\n", rec ? rec->indirect.count : 0);
+    u32 nind = 0;
+    const TgIndirect* ind = emu_app_indirect(s, &nind);
+    out_text(o, "indirect targets: %u\n", nind);
     out_list_begin(o, "indirect");
-    for (u32 i = 0; rec && i < rec->indirect.count && i < limit; ++i) {
-        const TgIndirect& x = rec->indirect.data[i];
+    for (u32 i = 0; i < nind && i < limit; ++i) {
+        const TgIndirect& x = ind[i];
         out_obj_begin(o, nullptr);
         out_text(o, "  ");
         out_str(o, "kind", x.kind == TG_IND_CALL ? "call" : "jump", -4);

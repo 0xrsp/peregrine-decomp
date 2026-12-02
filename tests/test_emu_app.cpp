@@ -490,6 +490,18 @@ TEST(test_emu_app_sandbox, "emu app: sandbox sessions") {
     u64 total;
     CHECK(tg_sandbox_syscalls(&s->t, &calls, &total) && calls > 50 && total >= calls);
     CHECK(s->cov_insns > 100 && emu_app_covered(s, fx_rva(&fx, "main")));
+    // Indirect branches of the sample: calls through the IAT reach DLL exports (named from their export tables).
+    u32 nind = 0;
+    const TgIndirect* ind = emu_app_indirect(s, &nind);
+    u32 to_export = 0;
+    for (u32 i = 0; i < nind; ++i) {
+        emu_app_where(s, ind[i].target, where, sizeof(where));
+        to_export += tg_module_at(&s->t, ind[i].target) > 0 && tg_module_at(&s->t, ind[i].target) != TG_NONE && strchr(where, '!');
+    }
+    CHECKF(nind > 5 && to_export > 0, "sandbox indirect: %u pairs, %u to exports", nind, to_export);
+    EmuAppApplied ap;
+    char aerr[200];
+    CHECK(emu_app_apply_targets(s, &ap, aerr, sizeof(aerr)));
     // The commands on the same session.
     struct Line {
         const char* line;
@@ -498,6 +510,7 @@ TEST(test_emu_app_sandbox, "emu app: sandbox sessions") {
     static const Line lines[] = {
         { "emu_console", "hello, world" },
         { "emu_calls --limit 5", "system calls:" },
+        { "emu_calls --limit 500", "indirect targets:" },
         { "emu_state", "process exit" },
         { "emu_start_process --args two", "created, stopped at ntdll" },
         { "emu_run_to main", "event: stopped" },
@@ -507,6 +520,7 @@ TEST(test_emu_app_sandbox, "emu app: sandbox sessions") {
         out_init(&o, false, 0);
         const bool ok = cmd_run_line(&fx.ctx, l.line, &o);
         CHECKF(ok && o.buf.data && strstr(o.buf.data, l.want), "%s: %s\n%s", l.line, o.err, o.buf.data ? o.buf.data : "");
+        if (g_verbose && o.buf.data) printf("> %s\n%.3000s\n", l.line, o.buf.data);
         out_free(&o);
     }
     fx_close(&fx);

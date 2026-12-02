@@ -378,21 +378,17 @@ void trace_panel() {
         return;
     }
     EmuAppSess* s = emu_ui_sess();
-    if (s->mode == EMU_APP_SANDBOX) {
-        syscalls_table(s);
-        ImGui::End();
-        return;
-    }
     const TgEmuRec* rec = tg_emu_rec(&s->t);
-    if (!rec) {
-        ImGui::TextDisabled("No trace for this target.");
-        ImGui::End();
-        return;
-    }
+    u32 nind = 0;
+    const TgIndirect* ind = emu_app_indirect(s, &nind);
     if (ImGui::BeginTabBar("##tr")) {
         char label[64];
-        snprintf(label, sizeof(label), "Imports (%u)###imp", rec->calls.count);
-        if (ImGui::BeginTabItem(label)) {
+        if (s->mode == EMU_APP_SANDBOX && ImGui::BeginTabItem("System calls###sys")) {
+            syscalls_table(s);
+            ImGui::EndTabItem();
+        }
+        snprintf(label, sizeof(label), "Imports (%u)###imp", rec ? rec->calls.count : 0);
+        if (rec && ImGui::BeginTabItem(label)) {
             if (begin_table("##calls", 4)) {
                 ImGui::TableSetupColumn("Import", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 14.0f);
                 ImGui::TableSetupColumn("Arguments", ImGuiTableColumnFlags_WidthStretch);
@@ -433,7 +429,7 @@ void trace_panel() {
             }
             ImGui::EndTabItem();
         }
-        snprintf(label, sizeof(label), "Indirect targets (%u)###ind", rec->indirect.count);
+        snprintf(label, sizeof(label), "Indirect targets (%u)###ind", nind);
         if (ImGui::BeginTabItem(label)) {
             if (theme_button("Apply to the program")) ui_run("emu_apply_targets");
             ImGui::SameLine();
@@ -445,8 +441,8 @@ void trace_panel() {
                 ImGui::TableSetupColumn("Target", ImGuiTableColumnFlags_WidthStretch);
                 ImGui::TableSetupColumn("Hits", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.0f);
                 ImGui::TableHeadersRow();
-                for (u32 i = 0; i < rec->indirect.count && i < 10000; ++i) {
-                    const TgIndirect& x = rec->indirect.data[i];
+                for (u32 i = 0; i < nind && i < 10000; ++i) {
+                    const TgIndirect& x = ind[i];
                     char a[200], b[200];
                     emu_app_where(s, x.site, a, sizeof(a));
                     emu_app_where(s, x.target, b, sizeof(b));

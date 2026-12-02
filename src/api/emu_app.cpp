@@ -3,6 +3,7 @@
 #include "api/emu_app.h"
 #include "arch/x86.h"
 #include "core/file.h"
+#include "target/tg_names.h"
 #include "target/tg_sandbox.h"
 #include <new>
 #include <stdarg.h>
@@ -406,7 +407,9 @@ const char* emu_app_where(EmuAppSess* s, u64 va, char* buf, u32 cap) {
     Rva rva;
     CmdCtx* ctx = s->ctx;
     if (emu_app_to_static(s, va, &rva) && ctx->an && ctx->db) {
-        const u32 fn = an_func_containing(ctx->an, rva);
+        u32 fn = an_func_containing(ctx->an, rva);
+        // A return address after a call that never returns (exit) lies past its function: name it by the call.
+        if (fn == NONE && rva) fn = an_func_containing(ctx->an, rva - 1);
         char name[256];
         if (fn != NONE) {
             const Rva start = ctx->an->funcs[fn].start;
@@ -423,7 +426,17 @@ const char* emu_app_where(EmuAppSess* s, u64 va, char* buf, u32 cap) {
     }
     const u32 m = tg_module_at(&s->t, va);
     if (m != TG_NONE) {
-        snprintf(buf, cap, "%s+0x%llX", s->t.modules.data[m].name, (unsigned long long)(va - s->t.modules.data[m].base));
+        char mod[64], sym[128];
+        snprintf(mod, sizeof(mod), "%s", s->t.modules.data[m].name);
+        const u32 n = (u32)strlen(mod);
+        if (n > 4 && !_stricmp(mod + n - 4, ".dll")) mod[n - 4] = 0;
+        u64 at;
+        if (tg_export_at(&s->t, m, va, sym, sizeof(sym), &at)) {
+            if (va == at) snprintf(buf, cap, "%s!%s", mod, sym);
+            else snprintf(buf, cap, "%s!%s+0x%llX", mod, sym, (unsigned long long)(va - at));
+        } else {
+            snprintf(buf, cap, "%s+0x%llX", s->t.modules.data[m].name, (unsigned long long)(va - s->t.modules.data[m].base));
+        }
         return buf;
     }
     TgRegion rg;
@@ -517,16 +530,61 @@ EmuAppSnap* emu_app_snap_find(EmuAppSess* s, const char* key) {
 
 // ---- results for the program ----
 
+const TgIndirect* emu_app_indirect(EmuAppSess* s, u32* count) {
+    *count = 0;
+    if (!s->open) return nullptr;
+    if (const TgEmuRec* rec = tg_emu_rec(&s->t)) {
+        *count = rec->indirect.count;
+        return rec->indirect.data;
+    }
+    return tg_sandbox_indirect(&s->t, count);
+}
+
+namespace {
+struct SiteTarget {
+    Rva site;
+    u64 target;
+};
+int cmp_site(const void* a, const void* b) {
+    const SiteTarget* x = (const SiteTarget*)a;
+    const SiteTarget* y = (const SiteTarget*)b;
+    if (x->site != y->site) return x->site < y->site ? -1 : 1;
+    return x->target < y->target ? -1 : x->target > y->target;
+}
+// The site's static instruction already names its target (call [__imp_X]: an import slot): no comment needed.
+bool names_import(const Program* p, const Analysis* an, Rva site) {
+    const u32 i = an_insn_at(an, site);
+    if (i == NONE || an->insns[i].target == RVA_NONE) return false;
+    for (u32 k = 0; k < p->img.import_count; ++k)
+        if (p->img.imports[k].iat == an->insns[i].target) return true;
+    return false;
+}
+}  // namespace
+
 bool emu_app_apply_targets(EmuAppSess* s, EmuAppApplied* out, char* err, u32 cap) {
     memset(out, 0, sizeof(*out));
-    const TgEmuRec* rec = s->open ? tg_emu_rec(&s->t) : nullptr;
     CmdCtx* ctx = s->ctx;
-    if (!rec || !ctx->db || !ctx->an) return snprintf(err, cap, "no emulator session with recorded targets"), false;
+    u32 nind = 0;
+    const TgIndirect* ind = s->open ? emu_app_indirect(s, &nind) : nullptr;
+    if (!s->open || !ctx->db || !ctx->an) return snprintf(err, cap, "no emulator session"), false;
     Vec<TgResolved> res = {};
-    tg_resolved_targets(&s->t, rec->indirect.data, rec->indirect.count, s->main_module, &res);
+    tg_resolved_targets(&s->t, ind, nind, s->main_module, &res);
     out->resolved = res.count;
-    if (!res.count) {
+    // Sites in the program with their targets anywhere (DLL exports too), sorted by site; import stubs of function
+    // mode and sites that already name an import slot are skipped.
+    Vec<SiteTarget> st = {};
+    for (u32 i = 0; i < nind; ++i) {
+        Rva site;
+        if (ind[i].import != TG_NONE || !emu_app_to_static(s, ind[i].site, &site) || names_import(s->prog, ctx->an, site)) continue;
+        SiteTarget* x = vec_push(&st);
+        if (!x) break;
+        x->site = site;
+        x->target = ind[i].target;
+    }
+    qsort(st.data, st.count, sizeof(SiteTarget), cmp_site);
+    if (!res.count && !st.count) {
         vec_free(&res);
+        vec_free(&st);
         return true;
     }
     Database* db = ctx->db;
@@ -547,21 +605,21 @@ bool emu_app_apply_targets(EmuAppSess* s, EmuAppApplied* out, char* err, u32 cap
             out->code += ok;
         }
     }
-    // One comment per site listing its targets (sites are sorted: consecutive entries).
-    for (u32 i = 0; i < res.count && ok;) {
-        const Rva site = res.data[i].site;
+    // One comment per site listing its targets (sorted by site: consecutive entries).
+    for (u32 i = 0; i < st.count && ok;) {
+        const Rva site = st.data[i].site;
         u32 j = i;
-        while (j < res.count && res.data[j].site == site) ++j;
+        while (j < st.count && st.data[j].site == site) ++j;
         if (db_comment_at(db, site, CMT_EOL)) {
             ++out->skipped_comments;
         } else {
             char text[512];
             u32 n = (u32)snprintf(text, sizeof(text), "emu: -> ");
-            for (u32 k = i; k < j && n < sizeof(text) - 64; ++k) {
+            for (u32 k = i; k < j && n < sizeof(text) - 80; ++k) {
                 char name[256];
-                const char* nm = db_name_at(db, an, res.data[k].target, name, sizeof(name));
-                n += (u32)snprintf(text + n, sizeof(text) - n, "%s%s", k > i ? ", " : "", nm ? nm : "");
-                if (!nm) n += (u32)snprintf(text + n, sizeof(text) - n, "0x%llX", (unsigned long long)(s->prog->img.base + res.data[k].target));
+                const char* nm = emu_app_where(s, st.data[k].target, name, sizeof(name));
+                if (nm[0] && !strchr(nm, ' ')) n += (u32)snprintf(text + n, sizeof(text) - n, "%s%s", k > i ? ", " : "", nm);
+                else n += (u32)snprintf(text + n, sizeof(text) - n, "%s0x%llX", k > i ? ", " : "", (unsigned long long)st.data[k].target);
             }
             if (j - i > 1) snprintf(text + n, sizeof(text) - n, " (%u targets)", j - i);
             const u32 off = strpool_intern(&db->pool, text);
@@ -571,6 +629,7 @@ bool emu_app_apply_targets(EmuAppSess* s, EmuAppApplied* out, char* err, u32 cap
         i = j;
     }
     vec_free(&res);
+    vec_free(&st);
     if (!ok) snprintf(err, cap, "out of memory (database)");
     return ok;
 }

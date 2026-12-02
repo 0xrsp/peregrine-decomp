@@ -2,7 +2,10 @@
 // code / memory hooks (thread-agnostic: whichever thread reaches them stops the run); registers are per thread
 // (WinThread.ctx: the scheduler loads the running thread's registers from there and saves them back at every stop).
 #include "target/tg_sandbox.h"
+#include "arch/x86.h"
 #include "core/file.h"
+#include "core/hashmap.h"
+#include "target/tg_emu.h"
 #include "emu/win/boot.h"
 #include "emu/win/console.h"
 #include "emu/win/sys.h"
@@ -14,6 +17,7 @@ namespace {
 
 constexpr u32 PID = 1;
 constexpr u32 TRACE_LIMIT = 20000;
+constexpr u32 MAX_INDIRECT = 100000;
 
 struct TgSandbox {
     Emu e;
@@ -32,6 +36,11 @@ struct TgSandbox {
     // system call trace
     Vec<TgSyscallRec> calls;
     u64 calls_total;
+    // indirect branches of the sample
+    u32 rec_hook;
+    HashMap cls;            // va -> flow | len << 8 (decoded once per run)
+    HashMap ind_map;        // hash(site, target) -> indirect index
+    Vec<TgIndirect> indirect;
 };
 
 TgSandbox* sb(TgTarget* t) { return (TgSandbox*)t->impl; }
@@ -194,6 +203,7 @@ bool op_resume(TgTarget* t, const TgResume* r, TgEvent* ev) {
     const u64 start = e->icount;
     const u8 why = win_process_run(p, &ro);
     if (hook) emu_hook_code_remove(e, hook);
+    hm_clear(&b->cls);          // the code may change before the next run
     sync_tables(t);
     WinThread* th = thread_of(b, 0);
     ev->pid = PID;
@@ -245,6 +255,75 @@ bool op_resume(TgTarget* t, const TgResume* r, TgEvent* ev) {
 }
 
 void op_interrupt(TgTarget* t) { emu_request_stop(&sb(t)->e); }
+
+// ---- indirect branches of the sample ----
+
+// Target of the indirect call / jump at va, from the registers and memory before it executes: `ff /2`, `ff /4` with
+// a register or a memory operand (also through fs / gs, 32-bit addressing).
+bool indirect_target(TgSandbox* b, u64 va, u64* target) {
+    Emu* e = &b->e;
+    u8 code[16];
+    const u32 n = (u32)emu_mem_peek(&e->mem, va, code, sizeof(code));
+    EmuInsnInfo info;
+    if (!n || !emu_insn_info(code, n, va, &info)) return false;
+    for (u32 i = 0; i < info.mem_count; ++i) {
+        const EmuMemOpInfo& m = info.mem[i];
+        if (m.hidden || !(m.access & EMU_ACC_READ)) continue;
+        u64 ea = (u64)m.disp;
+        if (m.base != EMU_NOREG && m.base < EMU_GPR_COUNT) ea += e->cpu.gpr[m.base];
+        if (m.index != EMU_NOREG && m.index < EMU_GPR_COUNT) ea += e->cpu.gpr[m.index] * (m.scale ? m.scale : 1);
+        if (m.addr32) ea &= 0xFFFFFFFFull;
+        if (m.seg == EMU_FS) ea += e->cpu.fs_base;
+        else if (m.seg == EMU_GS) ea += e->cpu.gs_base;
+        *target = 0;
+        const u32 size = m.size == 4 ? 4 : 8;
+        return emu_mem_peek(&e->mem, ea, target, size) == size;
+    }
+    u32 i = 0;
+    u8 rex = 0;
+    while (i < n && (code[i] == 0x66 || code[i] == 0x67 || code[i] == 0xF2 || code[i] == 0xF3 || code[i] == 0x2E || code[i] == 0x36 ||
+                     code[i] == 0x3E || code[i] == 0x26 || code[i] == 0x64 || code[i] == 0x65))
+        ++i;
+    if (i < n && (code[i] & 0xF0) == 0x40) rex = code[i++];
+    if (i + 1 >= n || code[i] != 0xFF || (code[i + 1] >> 6) != 3) return false;
+    *target = e->cpu.gpr[(code[i + 1] & 7) | ((rex & 1) << 3)];
+    return true;
+}
+
+u32 rec_hook(Emu*, u64 va, void* user) {
+    TgSandbox* b = (TgSandbox*)user;
+    u32 v;
+    if (!hm_get(&b->cls, va, &v)) {
+        u8 code[16];
+        const u32 n = (u32)emu_mem_peek(&b->e.mem, va, code, sizeof(code));
+        Insn in = {};
+        const u32 len = n ? x86_decode(ARCH_X64, code, n, 0, 0, &in) : 0;
+        v = len ? (u32)in.flow | (len << 8) : FLOW_INVALID;
+        hm_put(&b->cls, va, v);
+    }
+    const u8 flow = (u8)v;
+    if (flow != FLOW_JMP_IND && flow != FLOW_CALL_IND && flow != FLOW_JMP_TABLE) return EMU_HOOK_CONTINUE;
+    u64 target;
+    if (!indirect_target(b, va, &target)) return EMU_HOOK_CONTINUE;
+    const u64 k[2] = { va, target };
+    const u64 key = hash64(k, sizeof(k));
+    u32 idx;
+    if (hm_get(&b->ind_map, key, &idx) && idx < b->indirect.count && b->indirect.data[idx].site == va &&
+        b->indirect.data[idx].target == target) {
+        ++b->indirect.data[idx].hits;
+        return EMU_HOOK_CONTINUE;
+    }
+    if (b->indirect.count >= MAX_INDIRECT) return EMU_HOOK_CONTINUE;
+    TgIndirect* x = vec_push(&b->indirect);
+    if (!x) return EMU_HOOK_CONTINUE;
+    x->site = va;
+    x->target = target;
+    x->hits = 1;
+    x->import = TG_NONE;
+    x->kind = flow == FLOW_CALL_IND ? TG_IND_CALL : TG_IND_JUMP;
+    hm_put(&b->ind_map, key, b->indirect.count - 1);
+    return EMU_HOOK_CONTINUE;
+}
 
 u32 bp_code_hook(Emu* e, u64 va, void* user) {
     TgTarget* t = (TgTarget*)user;
@@ -303,6 +382,9 @@ void op_close(TgTarget* t) {
     if (b->created) win_process_free(&b->p);
     emu_free(&b->e);
     vec_free(&b->calls);
+    vec_free(&b->indirect);
+    hm_free(&b->cls);
+    hm_free(&b->ind_map);
     free(b->stdin_copy);
     free(b);
     t->impl = nullptr;
@@ -363,6 +445,11 @@ const TgSyscallRec* tg_sandbox_syscalls(TgTarget* t, u32* count, u64* total) {
     *count = sb(t)->calls.count;
     *total = sb(t)->calls_total;
     return sb(t)->calls.data;
+}
+
+const TgIndirect* tg_sandbox_indirect(TgTarget* t, u32* count) {
+    *count = tg_is_sandbox(t) ? sb(t)->indirect.count : 0;
+    return *count ? sb(t)->indirect.data : nullptr;
 }
 
 const char* tg_sandbox_stop_msg(TgTarget* t) {
@@ -441,6 +528,7 @@ bool tg_sandbox_open(TgTarget* t, const TgSandboxOpts* o, char* err, u32 err_cap
          va = rg.base + rg.size)
         size = rg.base + rg.size - image_base;
     tg_module_add(t, image_base, size ? size : 0x1000, pr ? pr->name : "sample", o->path, o->prog, static_base);
+    b->rec_hook = emu_hook_code(&b->e, image_base, image_base + (size ? size : 0x1000), rec_hook, b);
     sync_tables(t);
     t->state = TG_STATE_STOPPED;
     return true;

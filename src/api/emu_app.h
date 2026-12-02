@@ -108,7 +108,7 @@ bool emu_app_from_static(const EmuAppSess* s, Rva rva, u64* va);
 // an optional +/- hex offset ("rsp+0x20", "decrypt_str+4", "7FF000001000").
 bool emu_app_eval(EmuAppSess* s, const char* text, u64* va, char* err, u32 cap);
 bool emu_app_covered(const EmuAppSess* s, Rva rva);
-// "decrypt_str+0x1A", "kernel32!GetTickCount", "stack", "" for an address of the target.
+// "decrypt_str+0x1A", "kernel32!GetTickCount", "kernel32!CreateFileW+0x12" (exports of mapped DLLs), "stack", "".
 const char* emu_app_where(EmuAppSess* s, u64 va, char* buf, u32 cap);
 // Instruction text at a target VA (guest memory, names of the program); false when unreadable. *len = its length.
 bool emu_app_disasm(EmuAppSess* s, u64 va, char* buf, u32 cap, u32* len);
@@ -131,6 +131,9 @@ struct EmuAppApplied {
 // call targets that are not functions yet become functions, jump targets not decoded yet become code, and each site
 // without an end-of-line comment gets "emu: -> target, ..." (DESIGN: least intrusive path through the user tables).
 bool emu_app_apply_targets(EmuAppSess* s, EmuAppApplied* out, char* err, u32 cap);
+// The (site, target) pairs of indirect calls / jumps the session's runs resolved (function mode: the recorder;
+// sandbox: the sample's own indirect branches). Null when none.
+const TgIndirect* emu_app_indirect(EmuAppSess* s, u32* count);
 
 // The allocation containing `va` (consecutive non-free regions with the same allocation base): base and size.
 bool emu_app_allocation(EmuAppSess* s, u64 va, u64* base, u64* size);

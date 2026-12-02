@@ -39,6 +39,7 @@ struct TgSyscallRec {           // one system call of the trace
 
 struct Emu;
 struct WinProcess;
+struct TgIndirect;
 
 bool tg_sandbox_open(TgTarget* t, const TgSandboxOpts* o, char* err, u32 err_cap);
 bool tg_is_sandbox(const TgTarget* t);
@@ -48,5 +49,9 @@ WinProcess* tg_sandbox_process(TgTarget* t);
 const u8* tg_sandbox_console(TgTarget* t, u32 stream, u32* size);
 // System call trace (the first `limit` calls, default 20 000) and the total count.
 const TgSyscallRec* tg_sandbox_syscalls(TgTarget* t, u32* count, u64* total);
+// Indirect call / jump targets resolved in the sample's own code (module 0): a code hook over its range evaluates each
+// indirect branch's target right before it executes (targets anywhere: the sample, DLL exports, heap). Always on;
+// the hook costs only on the sample's instructions (the DLLs run at full speed).
+const TgIndirect* tg_sandbox_indirect(TgTarget* t, u32* count);
 // Why the last run stopped, in the personality's words ("process exited (0x0)", "instruction limit ...").
 const char* tg_sandbox_stop_msg(TgTarget* t);

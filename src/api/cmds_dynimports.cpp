@@ -89,6 +89,7 @@ bool cmd_dynimports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         if (d.flags & DIF_SYSCALL) out_text(o, "  (syscall)");
         out_bool(o, "syscall", (d.flags & DIF_SYSCALL) != 0);
         out_bool(o, "wrapper", (d.flags & DIF_WRAPPER) != 0);
+        out_bool(o, "process", (d.flags & DIF_PROCESS) != 0);
         if (link) {
             const Program* tp = ws_program(ws, link->to);
             char nb[300];

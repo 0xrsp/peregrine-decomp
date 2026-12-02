@@ -35,13 +35,19 @@ constexpr u32 MAX_SOURCES = 4096;       // instructions looked at for the source
 constexpr u32 MAX_PTR_PASSES = 3;       // pointers found through pointers
 
 enum ResolverKind : u8 {
-    RK_NONE, RK_LOADLIB_A, RK_LOADLIB_W, RK_DLOPEN, RK_GETPROC, RK_DLSYM,
+    RK_NONE, RK_LOADLIB_A, RK_LOADLIB_W, RK_MOD_A, RK_MOD_W, RK_DLOPEN, RK_GETPROC, RK_DLSYM,
     RK_GETTER,                          // a library's own lookup function: (module / instance, name)
     RK_GETTER1,                         // the same, the name is the only argument (wglGetProcAddress)
     RK_MODEX_A, RK_MODEX_W,             // GetModuleHandleEx(flags, name, &handle)
     RK_TABLE,                           // fills a table: (library, count, names, size, table, ...)
 };
-enum ModMode : u8 { MOD_NONE, MOD_ARG /* handle argument */, MOD_LIB_A, MOD_LIB_W /* library-name argument */, MOD_FIXED };
+enum ModMode : u8 {
+    MOD_NONE, MOD_ARG /* handle argument */, MOD_LIB_A, MOD_LIB_W /* library-name argument */,
+    MOD_MOD_A, MOD_MOD_W /* GetModuleHandle / dlopen name argument: NULL = process */, MOD_FIXED,
+};
+
+// Internal sentinel for GetModuleHandle*(NULL) / dlopen(NULL, ...): never stored in DynImport.lib (recorded as DIF_PROCESS).
+constexpr char SELF_MOD[] = "";
 
 enum NameMode : u8 { NAME_ARG, NAME_FIXED, ORD_FIXED };
 
@@ -567,9 +573,10 @@ u8 resolver_of_name(const char* raw) {
     if (!strcmp(n, "GetModuleHandleExA")) return RK_MODEX_A;
     if (!strcmp(n, "dlsym")) return RK_DLSYM;
     if (!strcmp(n, "dlopen")) return RK_DLOPEN;
-    if (!strcmp(n, "LoadLibraryA") || !strcmp(n, "LoadLibraryExA") || !strcmp(n, "GetModuleHandleA")) return RK_LOADLIB_A;
-    if (!strcmp(n, "LoadLibraryW") || !strcmp(n, "LoadLibraryExW") || !strcmp(n, "GetModuleHandleW") ||
-        !strcmp(n, "LoadPackagedLibrary"))
+    if (!strcmp(n, "GetModuleHandleA")) return RK_MOD_A;
+    if (!strcmp(n, "GetModuleHandleW")) return RK_MOD_W;
+    if (!strcmp(n, "LoadLibraryA") || !strcmp(n, "LoadLibraryExA")) return RK_LOADLIB_A;
+    if (!strcmp(n, "LoadLibraryW") || !strcmp(n, "LoadLibraryExW") || !strcmp(n, "LoadPackagedLibrary"))
         return RK_LOADLIB_W;
     return RK_NONE;
 }
@@ -595,8 +602,10 @@ u8 kind_of_name(const char* n) {
 }
 
 bool is_proc_kind(u8 k) { return k == RK_GETPROC || k == RK_DLSYM || k == RK_GETTER || k == RK_GETTER1; }
-bool is_lib_kind(u8 k) { return k == RK_LOADLIB_A || k == RK_LOADLIB_W || k == RK_DLOPEN; }
+bool is_lib_kind(u8 k) { return k == RK_LOADLIB_A || k == RK_LOADLIB_W || k == RK_MOD_A || k == RK_MOD_W || k == RK_DLOPEN; }
 bool is_modex_kind(u8 k) { return k == RK_MODEX_A || k == RK_MODEX_W; }
+bool is_wide_lib(u8 k) { return k == RK_LOADLIB_W || k == RK_MOD_W || k == RK_MODEX_W; }
+bool is_null_self_kind(u8 k) { return k == RK_MOD_A || k == RK_MOD_W || k == RK_MODEX_A || k == RK_MODEX_W || k == RK_DLOPEN; }
 
 // Text a library lookup function can be asked for (its other string arguments are messages, paths, ...).
 bool symbol_like(const char* s) {
@@ -823,10 +832,11 @@ bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level) 
     return false;
 }
 
-// The library a load call names: a constant, or a path built in a stack buffer (that one only with a library
-// extension: what the writing call does is inferred from its arguments).
-const char* lib_name(Scan* S, u32 ci, const Val& name, bool wide) {
-    if (name.kind != V_FRAME) return str_arg(S, name, wide);
+// The library a load call names: a constant, NULL on GetModuleHandle* / dlopen (SELF_MOD), or a path built in a stack
+// buffer (that one only with a library extension: what the writing call does is inferred from its arguments).
+const char* lib_name(Scan* S, u32 ci, const Val& name, u8 kind) {
+    if (name.kind == V_CONST && !name.c && is_null_self_kind(kind)) return SELF_MOD;
+    if (name.kind != V_FRAME) return str_arg(S, name, is_wide_lib(kind));
     char buf[MAX_NAME];
     if (!built_name(S, ci, name, buf, sizeof(buf), 0)) return nullptr;
     static const char* const ext[] = { ".dll", ".exe", ".so", ".dylib", ".ocx", ".drv", ".asi" };
@@ -840,7 +850,7 @@ const char* lib_name(Scan* S, u32 ci, const Val& name, bool wide) {
 const char* modex_lib(Scan* S, u32 ci, u8 kind) {
     const Val flags = call_arg(S, ci, 0);
     if (flags.kind == V_CONST && (flags.c & 4)) return nullptr;
-    return lib_name(S, ci, call_arg(S, ci, 1), kind == RK_MODEX_W);
+    return lib_name(S, ci, call_arg(S, ci, 1), kind);
 }
 
 // Library behind a module handle value; *arg = the function argument it comes from (wrappers), else NONE.
@@ -861,10 +871,11 @@ const char* module_lib(Scan* S, const Val& v, u32* arg, u8* lib_mode) {
     const Val name = call_arg(S, v.x, 0);
     if (name.kind == V_ARG) {
         *arg = name.x;
-        *lib_mode = k == RK_LOADLIB_W ? MOD_LIB_W : MOD_LIB_A;
+        *lib_mode = is_null_self_kind(k) ? (is_wide_lib(k) ? (u8)MOD_MOD_W : (u8)MOD_MOD_A)
+                                         : (is_wide_lib(k) ? (u8)MOD_LIB_W : (u8)MOD_LIB_A);
         return nullptr;
     }
-    return lib_name(S, v.x, name, k == RK_LOADLIB_W);
+    return lib_name(S, v.x, name, k);
 }
 
 // ---- forward tracking of a call's result -----------------------------------------------------------------
@@ -934,23 +945,25 @@ bool take_site(Scan* S, u32 i) {
 void add_module_site(Scan* S, u32 i, u8 kind) {
     if (!take_site(S, i)) return;
     const bool modex = is_modex_kind(kind);
-    const char* lib = modex ? modex_lib(S, i, kind) : lib_name(S, i, call_arg(S, i, 0), kind == RK_LOADLIB_W);
+    const char* lib = modex ? modex_lib(S, i, kind) : lib_name(S, i, call_arg(S, i, 0), kind);
     if (!lib) return;
-    DynImport d = {};
-    d.site = S->a->insns[i].rva;
-    d.slot = RVA_NONE;
+    Rva slot = RVA_NONE, use = RVA_NONE;
     if (modex) {                                // the handle goes to &global
         const Val out = call_arg(S, i, 2);
-        if (out.kind == V_ADDR || (out.kind == V_CONST && out.c)) d.slot = val_ptr(S, out, false);
+        if (out.kind == V_ADDR || (out.kind == V_CONST && out.c)) slot = val_ptr(S, out, false);
     } else {
-        track_result(S, i, &d.slot, &d.use);
+        track_result(S, i, &slot, &use);
     }
+    if (slot != RVA_NONE) vec_push(&S->mods, ModGlobal{ slot, lib });
+    if (lib == SELF_MOD) return;                // GetModuleHandle(NULL) / dlopen(NULL): not a library load
+    DynImport d = {};
+    d.site = S->a->insns[i].rva;
+    d.slot = slot;
     d.use = RVA_NONE;
     d.func = func_of(S->a, i);
     d.lib = lib;
     d.kind = DI_MODULE;
     vec_push(&S->out, d);
-    if (d.slot != RVA_NONE) vec_push(&S->mods, ModGlobal{ d.slot, lib });
 }
 
 const char* joined_module(Scan* S, u32 ii, u8 reg);
@@ -969,10 +982,11 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
     if (w) {
         if (w->mod_mode == MOD_FIXED) lib = w->lib;
         else if (w->mod_mode == MOD_ARG) lib = module_lib(S, call_arg(S, i, w->mod_arg), &marg, &mmode);
-        else if (w->mod_mode == MOD_LIB_A || w->mod_mode == MOD_LIB_W) {
+        else if (w->mod_mode == MOD_LIB_A || w->mod_mode == MOD_LIB_W || w->mod_mode == MOD_MOD_A || w->mod_mode == MOD_MOD_W) {
             const Val v = call_arg(S, i, w->mod_arg);
             if (v.kind == V_ARG) { marg = v.x; mmode = w->mod_mode; }
-            else lib = str_arg(S, v, w->mod_mode == MOD_LIB_W);
+            else if ((w->mod_mode == MOD_MOD_A || w->mod_mode == MOD_MOD_W) && v.kind == V_CONST && !v.c) lib = SELF_MOD;
+            else lib = str_arg(S, v, w->mod_mode == MOD_LIB_W || w->mod_mode == MOD_MOD_W);
         }
     } else if (kind != RK_GETTER1) {
         ArgReg from;
@@ -1004,8 +1018,8 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
     d.site = in.rva;
     d.func = f;
     d.kind = DI_PROC;
-    d.lib = lib;
-    d.flags = w ? (u8)DIF_WRAPPER : (u8)0;
+    d.lib = lib == SELF_MOD ? nullptr : lib;
+    d.flags = (u8)((w ? DIF_WRAPPER : 0) | (lib == SELF_MOD ? DIF_PROCESS : 0));
     if (w && w->name_mode == NAME_FIXED) d.name = w->name;
     else if (w && w->name_mode == ORD_FIXED) { d.ordinal = w->ordinal; d.flags |= DIF_ORDINAL; }
     else if (const char* s = str_arg(S, name, false)) d.name = s;
@@ -1141,7 +1155,7 @@ const char* joined_module(Scan* S, u32 ii, u8 reg) {
         u32 arg;
         u8 mode;
         const char* l = module_lib(S, vals[i], &arg, &mode);
-        if (!l || (lib && _stricmp(l, lib))) return nullptr;
+        if (!l || (lib && (lib == SELF_MOD || l == SELF_MOD ? lib != l : _stricmp(l, lib) != 0))) return nullptr;
         lib = l;
     }
     return lib;
@@ -2375,8 +2389,9 @@ const char* dynimport_kind_name(u8 kind) {
 }
 
 const char* dynimport_text(const DynImport* d, char* buf, u32 cap) {
-    const char* lib = d->lib ? d->lib : "";
-    const char* bang = d->lib ? "!" : "";
+    const char* shown = dynimport_lib(*d);
+    const char* lib = shown ? shown : "";
+    const char* bang = shown ? "!" : "";
     if (d->kind == DI_MODULE || (d->flags & DIF_MODULE_HASH)) snprintf(buf, cap, "%s", lib[0] ? lib : "?");
     else if (d->kind == DI_TABLE) snprintf(buf, cap, "%s (%u functions)", lib, (u32)d->hash);
     else if (d->name) snprintf(buf, cap, "%s%s%s", lib, bang, d->name);

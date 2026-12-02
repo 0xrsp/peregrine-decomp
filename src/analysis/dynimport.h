@@ -31,6 +31,7 @@ enum DynImportFlags : u8 {
     DIF_SYSCALL = 16,               // DI_HASH: names a system call stub (SysWhispers, Hell's Gate, inline_syscall)
     DIF_TABLE = 32,                 // DI_PROC: an entry of the DI_TABLE record with the same site
     DIF_WIDE = 64,                  // DI_HASH: a 64-bit constant
+    DIF_PROCESS = 128,              // DI_PROC: looked up in the process's main executable (GetModuleHandle(NULL) / dlopen(NULL))
 };
 
 struct DynImport {                  // sorted by site; a DI_TABLE record is followed by its entries (by slot)
@@ -74,7 +75,11 @@ const DynImport* an_table_member(const Analysis* a, Rva func, u32 off);
 // Is this the name of a function that fills such a table?
 bool dynimport_table_loader(const char* name);
 const char* dynimport_kind_name(u8 kind);
-// "user32.dll!MessageBoxA", "user32!#7", "hash 0x1234ABCD", "kernel32.dll" into buf.
+// Library name to display: d.lib, "(process)" for GetModuleHandle(NULL) / dlopen(NULL), else null.
+inline const char* dynimport_lib(const DynImport& d) {
+    return d.lib ? d.lib : (d.flags & DIF_PROCESS) ? "(process)" : nullptr;
+}
+// "user32.dll!MessageBoxA", "(process)!IsSandboxedProcess", "user32!#7", "hash 0x1234ABCD", "kernel32.dll" into buf.
 const char* dynimport_text(const DynImport* d, char* buf, u32 cap);
 
 // FNV-1a 32 over a NUL-terminated name with the given basis; `nocase` folds A-Z to a-z (lazy_importer's

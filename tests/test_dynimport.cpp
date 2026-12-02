@@ -128,6 +128,17 @@ TEST(test_dynimport_sites, "dynimports: sites") {
             const bool known = g && g->lib && t.lib && !strcmp(g->lib, t.lib);
             CHECKF(g && (known || (!g->lib && (!t.lib || (t.x86_unknown && strstr(exe, "x86"))))), "%s: %s library %s", exe, t.fn,
                    g && g->lib ? g->lib : "-");
+            if (!t.lib && g) CHECKF(!(g->flags & DIF_PROCESS), "%s: %s not process module", exe, t.fn);
+        }
+        // use_process_module(): GetModuleHandle*(NULL) / GetModuleHandleEx*(0, NULL, &h) -> DIF_PROCESS, displayed as (process)
+        const char* proc_fns[] = { "fx_from_process", "fx_from_process_global", "fx_from_process_ex" };
+        for (const char* fn : proc_fns) {
+            const DynImport* g = find_dyn(a, DI_PROC, fn);
+            char dt[128], want[128];
+            snprintf(want, sizeof(want), "(process)!%s", fn);
+            CHECKF(g && !g->lib && (g->flags & DIF_PROCESS) && !strcmp(dynimport_lib(*g), "(process)") &&
+                       !strcmp(dynimport_text(g, dt, sizeof(dt)), want),
+                   "%s: %s process module %s", exe, fn, g ? dynimport_text(g, dt, sizeof(dt)) : "-");
         }
         // use_joined_handle(): GetModuleHandleA, else LoadLibraryA; the handle reaches the lookups over the join
         const char* joined[] = { "GetCurrentProcessorNumberEx", "GetNumaHighestNodeNumber", "GetLargePageMinimum" };
@@ -164,6 +175,9 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         }
         CHECK(run_line(&ctx, "dynimports --kind hash --all", &o) && strstr(o.buf.data, "hash 0x3D76EBFC") &&
               strstr(o.buf.data, "GetTickCount64"));
+        out_free(&o);
+        CHECK(run_line(&ctx, "dynimports process", &o) && strstr(o.buf.data, "(process)!fx_from_process") &&
+              strstr(o.buf.data, "(process)!fx_from_process_global") && strstr(o.buf.data, "(process)!fx_from_process_ex"));
         out_free(&o);
         ctx_free(&ctx);
     }

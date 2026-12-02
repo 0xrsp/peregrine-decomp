@@ -26,10 +26,12 @@ typedef DWORD(WINAPI* tick_fn)(void);
 typedef ULONGLONG(WINAPI* tick64_fn)(void);
 
 static HMODULE g_fx;            // handle global (hmod_dll_x64_o2)
+static HMODULE g_self;          // GetModuleHandleA(NULL): main process executable, not a DI_MODULE
 static binop g_add;             // pointer global (dyn_fx_exported_add)
 
 __declspec(noinline) static void load(void) {
     g_fx = LoadLibraryA(FX_DLL);
+    g_self = GetModuleHandleA(NULL);
     g_add = (binop)GetProcAddress(g_fx, "fx_exported_add");
 }
 
@@ -94,6 +96,19 @@ __declspec(noinline) static int use_appended_path(void) {
     GetSystemDirectoryA(path, MAX_PATH);
     lstrcatA(path, "\\fx_append.dll");
     return GetProcAddress(LoadLibraryA(path), "fx_from_append") != NULL;
+}
+
+__declspec(noinline) static int use_process_module(void) {
+    FARPROC f1 = GetProcAddress(GetModuleHandleW(NULL), "fx_from_process");
+    FARPROC f2 = GetProcAddress(g_self, "fx_from_process_global");
+    return (f1 != NULL) + (f2 != NULL);
+}
+
+__declspec(noinline) static int use_process_ex(void) {
+    HMODULE ex = NULL;
+    FARPROC f = NULL;
+    if (GetModuleHandleExW(0, NULL, &ex)) f = GetProcAddress(ex, "fx_from_process_ex");
+    return f != NULL;
 }
 
 __declspec(noinline) static int use_unknown_path(void) {                // the name comes from outside: stays unknown
@@ -179,7 +194,8 @@ __declspec(noinline) static ULONGLONG use_lazy_system(void) {
 int main(int argc, char** argv) {
     (void)argv;
     load();
-    argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_unknown_path() + use_joined_handle();
+    argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_process_module() + use_process_ex() +
+            use_unknown_path() + use_joined_handle();
     if (load_via()) argc += g_via1(argc, 3) + g_via2(argc, 4) + g_gl(argc, 5);
     return g_add(argc, 2) + use_direct(argc) + use_ordinal(argc) + use_wrapper(argc) + (int)use_system() + use_lazy(argc) +
            (int)use_lazy_system();

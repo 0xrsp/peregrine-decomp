@@ -250,7 +250,8 @@ static void draw_imports(Doc* d) {
             for (u32 i = 0; s->an && i < s->an->dynimport_count; ++i) {
                 const DynImport& di = s->an->dynimports[i];
                 if (!dynimport_is_function(di)) continue;
-                const char* lib = di.lib ? di.lib : "?";
+                const char* shown = dynimport_lib(di);
+                const char* lib = shown ? shown : "?";
                 char name[300];
                 if (di.name) snprintf(name, sizeof(name), "%s", di.name);
                 else snprintf(name, sizeof(name), "#%u", di.ordinal);
@@ -268,7 +269,8 @@ static void draw_imports(Doc* d) {
                     ui_copy_text(dynimport_text(&di, text, sizeof(text)));
                 }
                 ImGui::TableNextColumn();
-                ImGui::TextUnformatted(lib);
+                if (di.lib) ImGui::TextUnformatted(di.lib);
+                else ImGui::TextDisabled("%s", lib);
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(name);
                 ImGui::SameLine();

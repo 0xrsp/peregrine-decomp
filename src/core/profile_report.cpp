@@ -9,7 +9,8 @@
 #include <string.h>
 
 constexpr f64 TREE_MIN_SHARE = 0.002;       // call tree nodes below this share of all CPU time are left out
-constexpr u32 TOP_FUNCS = 60;               // per phase
+constexpr f64 MIN_SAMPLE_MS = 0.02;         // less is the cost of being suspended: the thread was waiting
+constexpr u32 TOP_FUNCS = 100;              // per phase
 constexpr u32 TOP_PAIRS = 120;              // callers, lines
 
 namespace {
@@ -178,6 +179,7 @@ static u32 child_node(ProfRep* r, u32 parent, u32 func) {
 
 static void add_sample(ProfRep* r, const ProfData* d, const ProfSample* s, u32 stamp) {
     const f64 ms = (f64)s->cycles * d->ms_per_cycle;
+    if (ms < MIN_SAMPLE_MS) return;
     const u64* pcs = (const u64*)d->frames.base + s->first;
     r->total += ms;
     r->phase_ms[s->phase] += ms;
@@ -208,6 +210,11 @@ static int by_self(const void* a, const void* b) {
 static int by_phase_self(const void* a, const void* b) {
     const u32 x = ((const ProfPair*)a)->a, y = ((const ProfPair*)b)->a;
     return x != y ? (x < y ? -1 : 1) : by_self(a, b);
+}
+
+static int by_phase_total(const void* a, const void* b) {
+    const ProfPair *x = (const ProfPair*)a, *y = (const ProfPair*)b;
+    return x->a != y->a ? (x->a < y->a ? -1 : 1) : x->total < y->total ? 1 : x->total > y->total ? -1 : 0;
 }
 
 // Totals bottom-up (children have higher ids than their parents) and child lists, biggest first.
@@ -273,7 +280,7 @@ static void write_pairs(const ProfRep* r, FILE* f, ProfTable* t, const char* key
     }
 }
 
-// Per phase, by self time; percentages of the phase. total counts a recursive function once per sample.
+// The first TOP_FUNCS rows of each phase in the table's order; percentages of the phase. total counts a recursive function once per sample.
 static u32 write_funcs(const ProfRep* r, const ProfData* d, FILE* f) {
     u32 rows = 0, in_phase = 0;
     for (u32 i = 0; i < r->funcs.rows.count; ++i) {
@@ -312,6 +319,9 @@ static void write_toon(ProfRep* r, const ProfData* d, FILE* f, const char* what)
     }
     qsort(r->funcs.rows.data, r->funcs.rows.count, sizeof(ProfPair), by_phase_self);
     toon_table(f, 0, "functions", write_funcs(r, d, nullptr), "phase,self_ms,self_pct,total_ms,total_pct,name");
+    write_funcs(r, d, f);
+    qsort(r->funcs.rows.data, r->funcs.rows.count, sizeof(ProfPair), by_phase_total);
+    toon_table(f, 0, "inclusive", write_funcs(r, d, nullptr), "phase,self_ms,self_pct,total_ms,total_pct,name");
     write_funcs(r, d, f);
     write_pairs(r, f, &r->callers, "callers", "self_ms,self_pct,function,called_by");
     write_pairs(r, f, &r->lines, "lines", "self_ms,self_pct,function,line");

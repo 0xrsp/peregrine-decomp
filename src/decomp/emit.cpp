@@ -2267,7 +2267,8 @@ static void vm_call_expr(OutState* O, u32 call, int ctx) {
     const bool assign = acc >= 2;
     const bool p = assign && ctx < PR_ASSIGN;
     open(O, p);
-    if (inst) vm_receiver(O, s[2]);
+    if (inst && op.aux == VCK_SPECIAL) tok(O, DTK_KEYWORD, "super");    // Dalvik invoke-super
+    else if (inst) vm_receiver(O, s[2]);
     else vm_ident(O, op, VIN_OWNER, DTK_TYPE);
     if (!acc) {
         tok(O, DTK_PUNCT, ".");
@@ -2354,7 +2355,7 @@ static void vm_obj_expr(OutState* O, u32 oi, int ctx) {
             open(O, p);
             ex(O, s[1], PR_SHIFT);
             sp(O);
-            tok(O, DTK_KEYWORD, "as");
+            tok(O, DTK_KEYWORD, op.aux == 1 ? "instanceof" : "as");    // aux 1: a boolean test (Java)
             sp(O);
             vm_ident(O, op, VIN_TYPE, DTK_TYPE);
             close(O, p);
@@ -4180,6 +4181,20 @@ static void collect_vm_tries(OutState* O) {
         if (vh.block == NONE || f->blocks.data[vh.block].rpo == NONE) continue;
         // clauses of the same guarded range share one try (catch after catch); handlers stay in clause order
         u32 r = NONE;
+        // a multi-catch (javac `catch (A | B e)`): the same handler block under another type
+        bool joined = false;
+        for (u32 i = 0; i < O->tries.count && !joined; ++i) {
+            TryReg& q = O->tries.data[i];
+            if (q.kind != TRY_VM || q.lo != h.try_start || q.hi != h.try_end) continue;
+            for (u32 k = 0; k < q.vm_count && !joined; ++k) {
+                VmHandler& x = O->vmh.data[q.vm_first + k];
+                if (x.block != vh.block || x.kind != vh.kind || x.filter != vh.filter) continue;
+                const size_t n = strlen(x.type);
+                if (vh.type[0] && x.type[0] && n + strlen(vh.type) + 4 < sizeof(x.type)) snprintf(x.type + n, sizeof(x.type) - n, " | %s", vh.type);
+                joined = true;
+            }
+        }
+        if (joined) continue;
         for (u32 i = 0; i < O->tries.count && r == NONE; ++i)
             if (O->tries.data[i].kind == TRY_VM && O->tries.data[i].lo == h.try_start && O->tries.data[i].hi == h.try_end &&
                 O->tries.data[i].vm_first + O->tries.data[i].vm_count == O->vmh.count)
@@ -4196,6 +4211,31 @@ static void collect_vm_tries(OutState* O) {
         vec_push(&O->vmh, vh);
         ++O->tries.data[r].vm_count;
     }
+    // pieces of one try (the same handlers for several guarded ranges: d8 / javac split ranges around code that cannot
+    // throw, or around a duplicated finally): one region with extra ranges
+    for (u32 i = 0; i < O->tries.count; ++i) {
+        TryReg& q = O->tries.data[i];
+        if (q.kind != TRY_VM || !q.vm_count) continue;
+        for (u32 j = i + 1; j < O->tries.count; ++j) {
+            TryReg& p = O->tries.data[j];
+            if (p.kind != TRY_VM || p.vm_count != q.vm_count || q.nx >= ARRAY_COUNT(q.xlo)) continue;
+            bool same = true;
+            for (u32 k = 0; k < q.vm_count && same; ++k) {
+                const VmHandler& x = O->vmh.data[q.vm_first + k];
+                const VmHandler& y = O->vmh.data[p.vm_first + k];
+                same = x.block == y.block && x.kind == y.kind && x.filter == y.filter && !strcmp(x.type, y.type);
+            }
+            if (!same) continue;
+            q.xlo[q.nx] = p.lo;
+            q.xhi[q.nx++] = p.hi;
+            p.vm_count = 0;                     // merged: no region of its own
+            p.done = 1;
+        }
+    }
+    u32 w = 0;
+    for (u32 i = 0; i < O->tries.count; ++i)
+        if (O->tries.data[i].vm_count) O->tries.data[w++] = O->tries.data[i];
+    O->tries.count = w;
 }
 
 // Block b belongs to a handler of try r: dominated by the handler's (or filter's) entry block.
@@ -4210,13 +4250,15 @@ static bool in_vm_handler(const OutState* O, const TryReg& t, u32 b) {
 }
 
 // The exception variable of a catch handler: the variable its first `__exception()` value lands in, NONE.
-static u32 vm_catch_var(OutState* O, u32 hb) {
+static u32 vm_catch_var(OutState* O, u32 hb, bool* inlined = nullptr) {
     PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[hb];
+    if (inlined) *inlined = false;
     for (u32 k = 0; k < B.count; ++k) {
         const u32 oi = f->order.data[B.first + k];
         const PirOp& op = f->ops.data[oi];
         if (!live_op(f, oi) || op.kind != P_INTRIN || op.aux2 >= f->names.count || strcmp(f->names.data[op.aux2], "__exception")) continue;
+        if (inlined) *inlined = O->inl.data[op.dst] && f->vals.data[op.dst].uses;
         const u32 var = O->inl.data[op.dst] ? NONE : var_of(O, op.dst);
         if (var != NONE) f->ops.data[oi].flags |= OPF_HIDE;     // `catch (T var)` says it: no `var = __exception();`
         return var;
@@ -4253,16 +4295,37 @@ static u32 vm_handler_end(OutState* O, u32 p, u32 hi, u32 hb) {
     return e;
 }
 
+// Moves the blocks of [at, hi) that `entry` dominates (a handler laid out apart, or interleaved with other code) to
+// position `at`, keeping their relative order and the rest's. False when entry is not in [at, hi).
+static bool vm_gather_handler(OutState* O, u32 at, u32 hi, u32 entry) {
+    const u32 p = O->pos_of.data[entry];
+    if (p == NONE || p < at || p >= hi) return false;
+    if (p == at && vm_handler_end(O, at, hi, entry) == hi) return true;
+    Vec<u32> moved = {}, rest = {};
+    for (u32 q = at; q < hi; ++q) {
+        const u32 b = O->order.data[q];
+        vec_push(pir_dominates(O->f, entry, b) ? &moved : &rest, b);
+    }
+    u32 w = at;
+    for (u32 k = 0; k < moved.count; ++k) O->order.data[w++] = moved.data[k];
+    for (u32 k = 0; k < rest.count; ++k) O->order.data[w++] = rest.data[k];
+    for (u32 q = at; q < hi; ++q) O->pos_of.data[O->order.data[q]] = q;
+    vec_free(&moved);
+    vec_free(&rest);
+    return true;
+}
+
 static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 follow) {
     const TryReg t = O->tries.data[r];
-    // the handlers must follow the guarded blocks in this order, each one contiguous
+    // the handlers follow the guarded blocks in this order (gathered there when laid out apart), each one contiguous
     u32 at = best_end + 1;
     u32 hstart[16], hend[16];
     const u32 nh = t.vm_count < 16 ? t.vm_count : 16;
     for (u32 k = 0; k < nh; ++k) {
         const VmHandler& h = O->vmh.data[t.vm_first + k];
         const u32 entry = h.filter != NONE ? h.filter : h.block;
-        if (at >= hi || O->order.data[at] != entry) return NONE;
+        if (at >= hi || (O->order.data[at] != entry && !vm_gather_handler(O, at, hi, entry))) return NONE;
+        if (h.filter != NONE && h.block != NONE) vm_gather_handler(O, vm_handler_end(O, at, hi, entry), hi, h.block);
         hstart[k] = at;
         at = vm_handler_end(O, at, hi, entry);
         if (h.filter != NONE && at < hi && O->order.data[at] == h.block) at = vm_handler_end(O, at, hi, h.block);
@@ -4280,7 +4343,8 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
     ct_pop(T);
     for (u32 k = 0; k < nh; ++k) {
         const VmHandler& h = O->vmh.data[t.vm_first + k];
-        u32 var = h.kind == VEH_CATCH || h.kind == VEH_FILTER ? vm_catch_var(O, h.block) : NONE;
+        bool ex_inl = false;                                     // the exception used inline: printed as `ex`
+        u32 var = h.kind == VEH_CATCH || h.kind == VEH_FILTER ? vm_catch_var(O, h.block, &ex_inl) : NONE;
         // a filter that is one block computing one condition: `catch when (cond)`, the exception variable from it
         u32 fcond = NONE;
         if (h.kind == VEH_FILTER && h.filter != NONE && hstart[k] + 1 < hend[k] && O->order.data[hstart[k] + 1] == h.block)
@@ -4293,11 +4357,12 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
             if (h.kind == VEH_FAULT) { tok(O, DTK_KEYWORD, "fault"); return; }
             tok(O, DTK_KEYWORD, "catch");
             const bool any = !h.type[0] || !strcmp(h.type, "Object") || !strcmp(h.type, "Throwable");
-            if (!any || var != NONE) {
+            if (!any || var != NONE || ex_inl) {
                 sp(O);
                 tok(O, DTK_PUNCT, "(");
-                tok(O, DTK_TYPE, h.type[0] ? h.type : "object");
+                tok(O, DTK_TYPE, h.type[0] ? h.type : O->f->vm->isa == ISA_CIL ? "object" : "Throwable");
                 if (var != NONE) { sp(O); var_tok(O, var); }
+                else if (ex_inl) { sp(O); tok(O, DTK_VAR, "ex"); }
                 tok(O, DTK_PUNCT, ")");
             }
             if (h.kind == VEH_FILTER) {
@@ -4413,6 +4478,21 @@ static void eh_marker(OutState* O, u32 b) {
     for (u32 r = 0; r < O->tries.count; ++r) {
         const TryReg& t = O->tries.data[r];
         if (t.done || t.open || !in_try(O, t, b)) continue;
+        // a bytecode region whose handlers another printed try already shows (javac / d8 split ranges): no marker
+        if (t.kind == TRY_VM) {
+            bool shown = t.vm_count > 0;
+            for (u32 k = 0; k < t.vm_count && shown; ++k) {
+                const u32 hb = O->vmh.data[t.vm_first + k].block;
+                bool found = false;
+                for (u32 q = 0; q < O->tries.count && !found; ++q) {
+                    const TryReg& d = O->tries.data[q];
+                    if (q == r || !(d.done || d.open) || d.kind != TRY_VM) continue;
+                    for (u32 j = 0; j < d.vm_count && !found; ++j) found = O->vmh.data[d.vm_first + j].block == hb;
+                }
+                shown = found;
+            }
+            if (shown) continue;
+        }
         // first member block in address order
         bool starts = true;
         for (u32 k = 0; k < O->order.count && starts; ++k) {

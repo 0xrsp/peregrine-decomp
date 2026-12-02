@@ -868,6 +868,95 @@ TEST(test_emu_win_programs, "emu: win sandbox runs the dummy programs") {
     }
 }
 
+// Every handler bound to the host ntdll's numbers, called with hostile arguments (random values, null / unmapped /
+// read-only / scratch pointers, scratch memory full of random bytes): no host crash, no hang. Deterministic seed.
+TEST(test_emu_win_sys_fuzz, "emu: win syscall argument fuzz") {
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!GetSystemDirectoryW(dir, MAX_PATH)) return;
+    _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\ntdll.dll", dir);
+    MappedFile mf = {};
+    if (!file_map(&mf, path)) return;
+    Arena arena;
+    CHECK(arena_init(&arena, 256 * MiB));
+    Image nt;
+    char err[256];
+    if (!image_load(&nt, &arena, mf.data, mf.size, nullptr, err, sizeof(err))) {
+        arena_free(&arena);
+        file_unmap(&mf);
+        return;
+    }
+    SysT t;
+    CHECK(sys_setup(&t));
+    win_syscalls_bind(&t.p, &nt, nullptr);
+    emu_mem_map(&t.e.mem, 0x30000000, 0x1000, EMU_PROT_R);         // read-only page
+    u64 seed = 0x5EED5EED12345ull;
+    auto rnd = [&]() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return seed;
+    };
+    u32 calls = 0;
+    for (u32 round = 0; round < 48; ++round) {
+        // scratch: random bytes, with some plausible UNICODE_STRINGs / OBJECT_ATTRIBUTES / handles mixed in
+        u8 junk[4096];
+        for (u64 off = 0; off < SCRATCH_SIZE / 4; off += sizeof(junk)) {
+            for (u32 i = 0; i < sizeof(junk); i += 8) {
+                u64 v = rnd();
+                switch (v & 7) {
+                    case 0: v = SCRATCH + (v >> 8) % (SCRATCH_SIZE / 4); break;     // pointer into scratch
+                    case 1: v = (v >> 8) & 0xFF; break;                             // small (handles, lengths)
+                    case 2: v = 0; break;
+                    default: break;
+                }
+                memcpy(junk + i, &v, 8);
+            }
+            emu_mem_poke(&t.e.mem, SCRATCH + off, junk, sizeof(junk));
+        }
+        const u64 oa = goa(&t, L"\\??\\C:\\Users\\User\\AppData\\Local\\Temp\\fuzz.txt");
+        const u64 okey = goa(&t, L"\\Registry\\Machine\\Software\\Fuzz");
+        for (u32 nr = 0; nr < t.p.sys_count; ++nr) {
+            const WinSyscallFn fn = t.p.sys_fn[nr];
+            const char* name = t.p.sys_name[nr];
+            if (!fn || !strcmp(name, "NtTerminateProcess") || !strcmp(name, "NtTerminateThread") ||
+                !strcmp(name, "NtCreateThreadEx") || !strcmp(name, "NtContinue") || !strcmp(name, "NtContinueEx") ||
+                !strcmp(name, "NtRaiseException"))
+                continue;
+            u64 a[12];
+            for (u32 i = 0; i < 12; ++i) {
+                const u64 r = rnd();
+                switch (r % 9) {
+                    case 0: a[i] = 0; break;
+                    case 1: a[i] = SCRATCH + (r >> 8) % SCRATCH_SIZE; break;
+                    case 2: a[i] = 0x30000000 + ((r >> 8) & 0xFFF); break;              // read-only
+                    case 3: a[i] = 0x40000000 + ((r >> 8) & 0xFFFFF); break;            // unmapped
+                    case 4: a[i] = (r >> 8) & 0x3C; break;                              // handle-like
+                    case 5: a[i] = i == 2 ? oa : okey; break;
+                    case 6: a[i] = ~0ull - ((r >> 8) & 7); break;                       // pseudo handles, -1
+                    case 7: a[i] = (r >> 8) & 0xFFFF; break;                            // lengths / classes
+                    default: a[i] = r; break;
+                }
+            }
+            t.e.cpu.rip = 0x2002;
+            t.p.cur = 0;
+            t.p.exited = false;
+            t.p.threads.data[0].state = WIN_THREAD_RUNNING;
+            t.p.boot->tb.data[0].wait_fn = nullptr;
+            sys_call(&t, name, 12, a);
+            ++calls;
+        }
+        // keep the tables from filling up with leaked handles: close everything
+        for (u32 h = 1; h <= t.p.handles.count; ++h) win_sys_close(&t.p, (u64)h * 4);
+    }
+    CHECKF(calls > 4000, "%u calls", calls);
+    if (g_verbose) printf("  %u hostile calls\n", calls);
+    win_syscalls_free(&t.p);
+    sys_teardown(&t);
+    image_free(&nt);
+    arena_free(&arena);
+    file_unmap(&mf);
+}
+
 // How much of the host ntdll's system-call surface has a handler (informational; the bring-up part runs programs).
 TEST(test_emu_win_coverage, "emu: win syscall coverage") {
     u32 handled = 0;

@@ -12,6 +12,7 @@ struct DcSpare {
     Arena arena;
     PirFunc f;
     OutState* out;
+    DecompOut tmp_out;
     DcSpare* next;
 };
 
@@ -23,14 +24,22 @@ static bool init(Decompiler* d, const Analysis* a, const DecompOptions* opt, Dec
     d->cookie_check = RVA_NONE;
     const u32 n = a->func_count ? a->func_count : 1;
     Decompiler* root = parent ? (parent->root ? parent->root : parent) : nullptr;
-    if (root && root->spares) {
+    if (root) {
         DcSpare* sp = root->spares;
-        root->spares = sp->next;
-        d->arena = sp->arena;
-        arena_reset(&d->arena);
-        d->f = sp->f;
-        d->out = sp->out;
-        free(sp);
+        if (sp) {
+            root->spares = sp->next;
+            sp->next = nullptr;
+            d->arena = sp->arena;
+            arena_reset(&d->arena);
+            d->f = sp->f;
+            d->out = sp->out;
+        } else {
+            sp = (DcSpare*)calloc(1, sizeof(DcSpare));
+            if (!sp || !arena_init(&d->arena, 16 * GiB)) { free(sp); return false; }
+            d->out = out_new();
+        }
+        d->spare_node = sp;
+        d->tmp_out = &sp->tmp_out;
     } else {
         if (!arena_init(&d->arena, 16 * GiB)) return false;
         d->out = out_new();
@@ -81,8 +90,8 @@ void decomp_free(Decompiler* d) {
         free(d->sums);
         free(d->sum_seen);
     }
-    DcSpare* sp = d->root && d->arena.base && d->out ? (DcSpare*)calloc(1, sizeof(DcSpare)) : nullptr;
-    if (sp) {                                   // back to the root's pool
+    DcSpare* sp = d->root && d->arena.base && d->out ? d->spare_node : nullptr;
+    if (sp) {                                   // back to the root's pool without freeing DcSpare
         sp->arena = d->arena;
         sp->f = d->f;
         sp->out = d->out;
@@ -92,6 +101,10 @@ void decomp_free(Decompiler* d) {
         pir_free(&d->f);
         arena_free(&d->arena);
         out_free(d->out);
+        if (d->spare_node) {
+            decomp_out_free(&d->spare_node->tmp_out);
+            free(d->spare_node);
+        }
     }
     code_cache_free(d->codes);
     dc_sum_rec_free(d);
@@ -100,6 +113,7 @@ void decomp_free(Decompiler* d) {
         pir_free(&x->f);
         arena_free(&x->arena);
         out_free(x->out);
+        decomp_out_free(&x->tmp_out);
         free(x);
     }
     memset(d, 0, sizeof(*d));
@@ -128,14 +142,27 @@ void decomp_out_free(DecompOut* o) {
 
 void decomp_join(const DecompOut* o, Vec<char>* text) {
     text->count = 0;
-    for (u32 i = 0; i < o->toks.count; ++i) {
-        const char* s = o->pool.data + o->toks.data[i].text;
+    const u32 nt = o->toks.count;
+    if (!vec_reserve(text, nt * 4 + 64)) return;
+    const DcTok* toks = o->toks.data;
+    const char* pool = o->pool.data;
+    char* dst = text->data;
+    u32 cap = text->cap;
+    u32 pos = 0;
+    for (u32 i = 0; i < nt; ++i) {
+        const char* s = pool + toks[i].text;
         const u32 n = (u32)strlen(s);
-        if (!vec_reserve(text, text->count + n + 1)) return;
-        memcpy(text->data + text->count, s, n);
-        text->count += n;
+        if (pos + n + 1 > cap) {
+            text->count = pos;
+            if (!vec_reserve(text, pos + n + 1)) return;
+            dst = text->data;
+            cap = text->cap;
+        }
+        memcpy(dst + pos, s, n);
+        pos += n;
     }
-    if (vec_reserve(text, text->count + 1)) text->data[text->count] = 0;
+    dst[pos] = 0;
+    text->count = pos;
 }
 
 // ---- options ----

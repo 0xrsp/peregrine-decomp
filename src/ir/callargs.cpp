@@ -87,7 +87,7 @@ static bool consumed_before(CallCtx* x, u32 v, u32 call) {
 // `v` or a phi source of it is computed in the call's block after the call (reaching the call around a loop).
 static bool defined_after(CallCtx* x, u32 v, u32 call, u32* seen, u32* nseen) {
     PirFunc* f = x->f;
-    const u32 di = v < f->vals.count ? f->vals.data[v].def : NONE;
+    const u32 di = v < f->vals.count && f->vals.data[v].kind == V_SSA ? f->vals.data[v].def : NONE;
     if (di == NONE || di >= x->nops) return false;
     const PirOp& d = f->ops.data[di];
     if (d.block == f->ops.data[call].block && x->pos[di] > x->pos[call]) return true;
@@ -205,8 +205,21 @@ static u32 scalar_arg(PirFunc* f, u32 call, u32 v, bool flt) {
 
 void pir_prune_calls(PirFunc* f) {
     const u32 n = f->ops.count;
-    CallCtx x = { f, (u32*)malloc(sizeof(u32) * (n + 1)), (u32*)malloc(sizeof(u32) * (n + 1)), n };
-    if (!x.pos || !x.prev_call) { free(x.pos); free(x.prev_call); return; }
+    bool has_call = false;
+    for (u32 oi = 0; oi < n; ++oi) {
+        const PirOp& op = f->ops.data[oi];
+        if (op.kind == P_CALL && !(op.flags & OPF_DEAD) && op.aux != 0x80) { has_call = true; break; }
+    }
+    if (!has_call) return;
+    Arena* A = f->dc ? &f->dc->arena : nullptr;
+    const u64 mark = A ? A->used : 0;
+    u32* pos = A ? arena_push_array<u32>(A, n + 1) : (u32*)malloc(sizeof(u32) * (n + 1));
+    u32* prev_call = A ? arena_push_array<u32>(A, n + 1) : (u32*)malloc(sizeof(u32) * (n + 1));
+    CallCtx x = { f, pos, prev_call, n };
+    if (!x.pos || !x.prev_call) {
+        if (A) A->used = mark; else { free(x.pos); free(x.prev_call); }
+        return;
+    }
     for (u32 b = 0; b < f->blocks.count; ++b) {
         const PirBlock& B = f->blocks.data[b];
         u32 last = NONE;
@@ -223,9 +236,12 @@ void pir_prune_calls(PirFunc* f) {
     // call also those written since the last call on a path into the block (`mov r9, rsi` in a predecessor; the
     // other path may pass the register through untouched).
     const u32 nb = f->blocks.count;
-    u64* blk_in = (u64*)calloc(nb + 1, sizeof(u64));
-    u64* call_mask = (u64*)calloc(n + 1, sizeof(u64));
-    if (!blk_in || !call_mask) { free(blk_in); free(call_mask); free(x.pos); free(x.prev_call); return; }
+    u64* blk_in = A ? arena_push_array<u64>(A, nb + 1) : (u64*)calloc(nb + 1, sizeof(u64));
+    u64* call_mask = A ? arena_push_array<u64>(A, n + 1) : (u64*)calloc(n + 1, sizeof(u64));
+    if (!blk_in || !call_mask) {
+        if (A) A->used = mark; else { free(blk_in); free(call_mask); free(x.pos); free(x.prev_call); }
+        return;
+    }
     for (u32 k = 0; k + 1 < f->call_masks.count; k += 2)
         if (f->call_masks.data[k] < n) call_mask[f->call_masks.data[k]] = f->call_masks.data[k + 1];
     if (f->blk_wmask.count == nb) {
@@ -359,10 +375,13 @@ void pir_prune_calls(PirFunc* f) {
         f->ops.data[oi].aux = 0x80;
         f->ops.data[oi].aux2 = 0;
     }
-    free(blk_in);
-    free(call_mask);
-    free(x.pos);
-    free(x.prev_call);
+    if (A) A->used = mark;
+    else {
+        free(blk_in);
+        free(call_mask);
+        free(x.pos);
+        free(x.prev_call);
+    }
     pir_apply_inserts(f);
 }
 

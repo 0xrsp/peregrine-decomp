@@ -39,8 +39,12 @@ u32 pir_new_val(PirFunc* f, u8 kind, u8 size, u32 loc) {
     if (!v) return NONE;
     v->kind = kind;
     v->size = size;
-    v->loc = loc;
-    v->def = NONE;
+    if (kind == V_CONST) {
+        v->c = 0;
+    } else {
+        v->loc = loc;
+        v->def = NONE;
+    }
     v->var = NONE;
     return f->vals.count - 1;
 }
@@ -101,9 +105,16 @@ u32 pir_op(PirFunc* f, u16 kind, u8 size, u32 dst, const u32* srcs, u32 nsrc) {
     op->kind = kind;
     op->size = size;
     op->dst = dst;
-    op->src[0] = op->src[1] = op->src[2] = NONE;
     op->block = NONE;
     op->addr = RVA_NONE;
+    if (nsrc <= 3) {
+        op->nsrc = (u8)nsrc;
+        op->src[0] = nsrc > 0 ? srcs[0] : NONE;
+        op->src[1] = nsrc > 1 ? srcs[1] : NONE;
+        op->src[2] = nsrc > 2 ? srcs[2] : NONE;
+        return id;
+    }
+    op->src[0] = op->src[1] = op->src[2] = NONE;
     pir_set_srcs(f, id, srcs, nsrc);
     return id;
 }
@@ -113,9 +124,10 @@ void pir_set_srcs(PirFunc* f, u32 id, const u32* srcs, u32 nsrc) {
     if (nsrc > 255) nsrc = 255;
     op->nsrc = (u8)nsrc;
     if (nsrc <= 3) {
-        u32 tmp[3] = { NONE, NONE, NONE };
-        for (u32 i = 0; i < nsrc; ++i) tmp[i] = srcs[i];
-        op->src[0] = tmp[0]; op->src[1] = tmp[1]; op->src[2] = tmp[2];
+        const u32 s0 = nsrc > 0 ? srcs[0] : NONE;
+        const u32 s1 = nsrc > 1 ? srcs[1] : NONE;
+        const u32 s2 = nsrc > 2 ? srcs[2] : NONE;
+        op->src[0] = s0; op->src[1] = s1; op->src[2] = s2;
         return;
     }
     const u32 first = f->ext.count;
@@ -127,9 +139,6 @@ void pir_set_srcs(PirFunc* f, u32 id, const u32* srcs, u32 nsrc) {
     f->ext.count += nsrc;
     op->src[0] = first;
 }
-
-const u32* pir_srcs(const PirFunc* f, const PirOp* op) { return op->nsrc <= 3 ? op->src : f->ext.data + op->src[0]; }
-u32* pir_srcs_mut(PirFunc* f, PirOp* op) { return op->nsrc <= 3 ? op->src : f->ext.data + op->src[0]; }
 
 void pir_warn(PirFunc* f, const char* fmt, ...) {
     ++f->warnings;
@@ -153,27 +162,6 @@ static const char* const s_kind_names[P_KIND_COUNT] = {
 };
 
 const char* pir_kind_name(u16 kind) { return kind < P_KIND_COUNT ? s_kind_names[kind] : "?"; }
-
-bool pir_is_compare(u16 k) {
-    return (k >= P_EQ && k <= P_SGE) || (k >= P_FEQ && k <= P_FUNORD);
-}
-
-bool pir_is_float_op(u16 k) {
-    return (k >= P_FADD && k <= P_FMAX) || k == P_I2F || k == P_F2F;
-}
-
-bool pir_is_terminator(u16 k) { return k >= P_BRANCH && k <= P_RET; }
-
-bool pir_has_side_effects(const PirOp* op) {
-    switch (op->kind) {
-        case P_STORE: case P_CALL: case P_BRANCH: case P_CBRANCH: case P_SWITCH: case P_JMPIND: case P_RET:
-        case P_MCALL: case P_NEW: case P_FSTORE: case P_ASTORE: case P_THROW: case P_MONITOR:
-            return true;
-        case P_INTRIN: return (op->flags & OPF_SIDE) != 0;
-        case P_SDIV: case P_UDIV: case P_SREM: case P_UREM: return (op->flags & OPF_SIDE) != 0;    // bytecode: may throw
-        default: return false;
-    }
-}
 
 const char* pir_cond_name(u8 cc) {
     static const char* const n[16] = { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" };

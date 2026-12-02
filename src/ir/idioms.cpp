@@ -6,6 +6,7 @@
 // the divisor estimated from one large input. Any sequence that computes the same function (MSVC, clang, GCC,
 // 32-bit via 64-bit multiplies, shifts by 32 or high-half TRUNCs) folds the same way.
 #include "ir/pir.h"
+#include "decomp/decomp.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -278,41 +279,65 @@ static bool sign_extract(PirFunc* f, u32 v, u32 depth) {
 // Returns true when anything was rewritten.
 static bool fold_divisions(PirFunc* f) {
     const u32 nv = f->vals.count, no = f->ops.count;
-    // trigger ops: magic multiplies, sign extractions, constant divisions, selects (none: nothing to fold)
-    u32* trig = (u32*)malloc(sizeof(u32) * (no + 1));
-    if (!trig) return false;
+    if (!no) return false;
+    // Quick check for sign-extracting shifts so we skip recursive sign_extract walks on the 95%+ of functions without one.
+    bool has_sign_shift = false;
+    const PirOp* ops0 = f->ops.data;
+    const PirVal* vals0 = f->vals.data;
+    for (u32 i = 0; i < no; ++i) {
+        const PirOp& op = ops0[i];
+        if (op.flags & OPF_DEAD) continue;
+        if ((op.kind == P_SAR || op.kind == P_SHR) && pir_is_int(f, op.src[1]) &&
+            vals0[op.src[1]].c >= (u64)vals0[op.src[0]].size * 8ull - 1) {
+            has_sign_shift = true;
+            break;
+        }
+    }
+    Arena* A = f->dc ? &f->dc->arena : nullptr;
+    const u64 mark = A ? A->used : 0;
+    u32* trig = A ? arena_push_array<u32>(A, no + 1) : (u32*)malloc(sizeof(u32) * (no + 1));
+    if (!trig) { if (A) A->used = mark; return false; }
     u32 nt = 0;
     for (u32 i = 0; i < no; ++i) {
-        const PirOp& op = f->ops.data[i];
+        const PirOp& op = ops0[i];
         if (op.flags & OPF_DEAD) continue;
-        if (is_magic_mul(f, op) || ((op.kind == P_UDIV || op.kind == P_SDIV) && pir_is_int(f, op.src[1])) ||
-            ((op.kind == P_SAR || op.kind == P_SHR || op.kind == P_SUB || op.kind == P_AND || op.kind == P_XOR) &&
-             sign_extract(f, op.dst, 0)) ||
-            op.kind == P_SELECT)
+        if (op.kind == P_SELECT || is_magic_mul(f, op) || ((op.kind == P_UDIV || op.kind == P_SDIV) && pir_is_int(f, op.src[1])) ||
+            (has_sign_shift && (op.kind == P_SAR || op.kind == P_SHR || op.kind == P_SUB || op.kind == P_AND || op.kind == P_XOR) &&
+             sign_extract(f, op.dst, 0)))
             trig[nt++] = i;
     }
-    if (!nt) { free(trig); return false; }
+    if (!nt) {
+        if (A) A->used = mark; else free(trig);
+        return false;
+    }
     // users (CSR)
-    u32* first = (u32*)calloc(nv + 2, sizeof(u32));
-    u32* list = nullptr;
-    u8* seen = (u8*)calloc(no + 1, 1);
-    u32* work = (u32*)malloc(sizeof(u32) * (2 * no + 2));
-    u32* cand = (u32*)malloc(sizeof(u32) * (no + 1));
-    if (!first || !seen || !work || !cand) { free(trig); free(first); free(seen); free(work); free(cand); return false; }
+    u32* first = A ? arena_push_array<u32>(A, nv + 2) : (u32*)calloc(nv + 2, sizeof(u32));
+    u8* seen = A ? arena_push_array<u8>(A, no + 1) : (u8*)calloc(no + 1, 1);
+    u32* work = A ? arena_push_array<u32>(A, 2 * no + 2) : (u32*)malloc(sizeof(u32) * (2 * no + 2));
+    u32* cand = A ? arena_push_array<u32>(A, no + 1) : (u32*)malloc(sizeof(u32) * (no + 1));
+    if (!first || !seen || !work || !cand) {
+        if (A) A->used = mark;
+        else { free(trig); free(first); free(seen); free(work); free(cand); }
+        return false;
+    }
     for (u32 i = 0; i < no; ++i) {
-        const PirOp& op = f->ops.data[i];
+        const PirOp& op = ops0[i];
         if (op.flags & OPF_DEAD) continue;
         const u32* s = pir_srcs(f, &op);
         for (u32 k = 0; k < op.nsrc; ++k)
             if (s[k] != NONE && s[k] < nv) ++first[s[k] + 1];
     }
     for (u32 v = 0; v < nv; ++v) first[v + 1] += first[v];
-    list = (u32*)malloc(sizeof(u32) * (first[nv] + 1));
-    u32* fill = (u32*)malloc(sizeof(u32) * (nv + 1));
-    if (!list || !fill) { free(trig); free(first); free(seen); free(work); free(cand); free(list); free(fill); return false; }
+    u32* list = A ? arena_push_array<u32>(A, first[nv] + 1) : (u32*)malloc(sizeof(u32) * (first[nv] + 1));
+    u32* fill = A ? arena_push_array<u32>(A, nv + 1) : (u32*)malloc(sizeof(u32) * (nv + 1));
+    if (!list || !fill) {
+        if (A) A->used = mark;
+        else { free(trig); free(first); free(seen); free(work); free(cand); free(list); free(fill); }
+        return false;
+    }
     memcpy(fill, first, sizeof(u32) * nv);
     for (u32 i = 0; i < no; ++i) {
-        const PirOp& op = f->ops.data[i];
+        const PirOp& op = ops0[i];
         if (op.flags & OPF_DEAD) continue;
         const u32* s = pir_srcs(f, &op);
         for (u32 k = 0; k < op.nsrc; ++k)
@@ -328,10 +353,10 @@ static bool fold_divisions(PirFunc* f) {
             for (u32 w = 0; w < nw; ++w) {
                 const u32 oi = work[w];
                 if (!seen[oi]) { seen[oi] = 1; cand[nc++] = oi; }
-                const u32 v = f->ops.data[oi].dst;
+                const u32 v = ops0[oi].dst;
                 if (v == NONE || v >= nv) continue;
                 for (u32 u = first[v]; u < first[v + 1] && next < no; ++u) {
-                    const PirOp& uo = f->ops.data[list[u]];
+                    const PirOp& uo = ops0[list[u]];
                     if (uo.kind == P_PHI || uo.kind == P_CALL || uo.kind == P_STORE || pir_is_terminator(uo.kind) || pir_is_compare(uo.kind)) continue;
                     work[nw + next++] = list[u];
                 }
@@ -354,7 +379,8 @@ static bool fold_divisions(PirFunc* f) {
             default: break;
         }
     }
-    free(trig); free(first); free(list); free(fill); free(seen); free(work); free(cand);
+    if (A) A->used = mark;
+    else { free(trig); free(first); free(list); free(fill); free(seen); free(work); free(cand); }
     pir_apply_inserts(f);
     return any;
 }
@@ -405,6 +431,13 @@ static void drop_cookie(PirFunc* f) {
     const Image* img = &f->prog->img;
     if (img->security_cookie == RVA_NONE) return;
     const u64 cookie = img->base + img->security_cookie;
+    // Fast-skip: cookie can only match when a V_CONST holds `cookie`.
+    bool has_cookie = false;
+    const PirVal* vals = f->vals.data;
+    const u32 nv = f->vals.count;
+    for (u32 i = 0; i < nv; ++i)
+        if (vals[i].kind == V_CONST && !vals[i].vf && vals[i].c == cookie) { has_cookie = true; break; }
+    if (!has_cookie) return;
     for (u32 i = 0; i < f->ops.count; ++i) {
         PirOp* op = &f->ops.data[i];
         if (op->flags & OPF_DEAD || op->kind != P_STORE || !pir_is_stack_const(f, op->src[0])) continue;

@@ -212,6 +212,8 @@ struct Decompiler {
     bool memo_owned;
     Decompiler* root;               // nested: the outermost decompiler (keeps resources for the next nested one)
     struct DcSpare* spares;         // root: resources of freed nested decompilers (decomp.cpp)
+    struct DcSpare* spare_node;     // nested: this decompiler's pooled DcSpare handle (returned on decomp_free)
+    DecompOut* tmp_out;             // nested: reusable scratch DecompOut owned by spare_node (no per-call Vec allocs)
     struct DcCodeCache* codes;      // root: loaded functions (ir/x86_code.cpp)
     u64 code_budget;                // root: bytes `codes` keeps (0 = the default)
     // speculative parallel decompilation (trace.h): shared with the nested decompilers
@@ -224,6 +226,7 @@ struct Decompiler {
     u32 tr_node, tr_feed, tr_stop;  // the run's trace node; replay re-run: next event to feed, the last one fed
     u32 tr_hint;                    // replay: node of the nested run started next
     const struct DcTrace* tr_src;   // re-run: the trace whose node feeds it (the current one or a memo)
+    const struct DcTrace* tr_redo_pir; // worker redo: immutable previous trace whose saved PIR may be reused
     const char* tr_live;            // re-run: the live answer at tr_stop
     struct DcSumRec* sum_rec;       // root: callee answers of the summary computations in progress (calls.cpp)
 };

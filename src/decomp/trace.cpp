@@ -1,5 +1,6 @@
 // Traces of speculated decompilations and their replay (trace.h).
 #include "decomp/trace.h"
+#include "core/profile.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -212,17 +213,16 @@ static u32 replay(Decompiler* d, const DcTrace* t, u32 node) {
             case DEV_RUN: {
                 if (t != d->tr || d->tr_mode != DTM_REPLAY) return i;      // not in a memo (dc_trace_publish)
                 DcNode* n = &d->tr->nodes.data[e->a];
-                Decompiler* nd = (Decompiler*)calloc(1, sizeof(Decompiler));
+                Decompiler nd;
                 DecompOut fo = {};
                 bool ok = false, same = false;
-                if (nd && decomp_init_nested(nd, d, &d->opt)) {
+                if (decomp_init_nested(&nd, d, &d->opt)) {
                     d->tr_hint = e->a;
-                    ok = decomp_function(nd, e->func, n->flags, &fo);
+                    ok = decomp_function(&nd, e->func, n->flags, &fo);
                     n = &d->tr->nodes.data[t->ev.data[i].a];
-                    same = ok && (nd->tr_adopted || dc_out_equal(&fo, &n->out));
-                    decomp_free(nd);
+                    same = ok && (nd.tr_adopted || dc_out_equal(&fo, &n->out));
+                    decomp_free(&nd);
                 }
-                free(nd);
                 if (!same) {                        // the re-run gets the live outcome
                     decomp_out_free(&n->out);
                     n->out = fo;
@@ -480,14 +480,56 @@ void dc_trace_pir_save(Decompiler* d, const PirFunc* f, u32 flags) {
         if (!vec_push(&t->pir_names, add_text(t, f->names.data[i]))) return;
     t->pir_ev = n.last;
     t->has_pir = !t->bad;
+    if (t->has_pir) prof_count("par:pir_saved", 1);
 }
 
 bool dc_trace_pir_load(Decompiler* d, PirFunc* f) {
     DcTrace* t = d->tr;
+    if (d->tr_mode == DTM_RECORD) {
+        // Worker redo: reuse immutable previous trace's saved PIR when all pre-PIR summaries still match.
+        const DcTrace* prev = d->tr_redo_pir;
+        d->tr_redo_pir = nullptr;
+        if (!prev || !prev->has_pir || prev->bad || d->tr_node != 0 || t->nodes.data[0].kind != DRK_TOP) return false;
+        if (!prev->nodes.count || prev->nodes.data[0].func != t->nodes.data[0].func || prev->nodes.data[0].flags != t->nodes.data[0].flags)
+            return false;
+        bool ok = true;
+        if (prev->pir_ev != NONE) {
+            for (u32 i = prev->nodes.data[0].first; i != NONE; i = prev->ev.data[i].next) {
+                const DcEvent& e = prev->ev.data[i];
+                if (e.kind != DEV_SUM) { ok = false; break; }
+                const FuncSummary* s = decomp_summary(d, e.func);
+                if (!sum_equal(s, e.a == NONE ? nullptr : &prev->sums.data[e.a])) { ok = false; break; }
+                if (i == prev->pir_ev) break;
+            }
+        }
+        if (ok && pir_copy(f, &prev->pir) && pir_copy(&t->pir, &prev->pir)) {
+            f->dc = d;
+            t->pir_names.count = 0;
+            for (u32 i = 0; i < f->names.count; ++i) {
+                const char* nm = prev->pool.data + prev->pir_names.data[i];
+                f->names.data[i] = nm;                      // prev is pinned immutable for the duration of this redo
+                if (!vec_push(&t->pir_names, add_text(t, nm))) { ok = false; break; }
+            }
+            if (ok && !t->bad) {
+                t->pir_ev = t->nodes.data[0].last;
+                t->has_pir = true;
+                prof_count("par:pir_redo_hit", 1);
+                return true;
+            }
+        }
+        // Fallback: roll back any pre-PIR events recorded into node 0 and lift from scratch.
+        t->nodes.data[0].first = t->nodes.data[0].last = NONE;
+        t->ev.count = t->sums.count = 0;
+        t->nodes.data[0].gen = ++*t->gen;
+        t->has_pir = false;
+        t->pir_names.count = 0;
+        return false;
+    }
     if (d->tr_mode != DTM_REPLAY || !t->has_pir || d->tr_src != t || d->tr_node == NONE || t->nodes.data[d->tr_node].kind != DRK_TOP)
         return false;
     if (d->tr_stop == NONE || (t->pir_ev != NONE && d->tr_stop <= t->pir_ev)) return false;     // an answer before differed
     if (!pir_copy(f, &t->pir)) return false;
+    prof_count("par:pir_loaded", 1);
     f->dc = d;
     for (u32 i = 0; i < f->names.count; ++i) f->names.data[i] = t->pool.data + t->pir_names.data[i];
     return true;

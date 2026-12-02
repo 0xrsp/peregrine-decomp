@@ -57,16 +57,21 @@ enum ValFlags : u8 {
 };
 
 struct PirVal {
-    u64 c;                          // V_CONST: value (zero-extended to 64 bits); VF_STACK: frame offset
-    u32 loc;                        // V_LOC / V_SSA of a location; NONE for temporaries
-    u32 def;                        // V_SSA: defining op, NONE = function input (version 0)
-    u32 uses;                       // live uses (recomputed by passes)
-    u32 var;                        // V_CONST from an immediate operand: its instruction (ver = operand index), else NONE
-    u16 ver;                        // SSA version per location (printing)
-    u8 kind;                        // ValKind
-    u8 size;                        // bytes
-    u8 vf;                          // ValFlags
+    union {
+        u64 c;                          // V_CONST: value (zero-extended to 64 bits); VF_STACK: frame offset
+        struct {
+            u32 loc;                    // V_LOC / V_SSA of a location; NONE for temporaries
+            u32 def;                    // V_SSA: defining op, NONE = function input (version 0)
+        };
+    };
+    u32 uses;                           // live uses (recomputed by passes)
+    u32 var;                            // V_CONST from an immediate operand: its instruction (ver = operand index), else NONE
+    u16 ver;                            // SSA version per location (printing)
+    u8 kind;                            // ValKind
+    u8 size;                            // bytes
+    u8 vf;                              // ValFlags
 };
+static_assert(sizeof(PirVal) == 24, "PirVal must stay 24 bytes");
 
 // ---- ops ----
 
@@ -345,8 +350,8 @@ u32 pir_reg_loc(PirFunc* f, u16 reg);                               // location 
 u32 pir_name(PirFunc* f, const char* name);                         // intrinsic name id (static strings)
 // Appends an op (not yet placed in a block's order). Returns the op id. nsrc > 3 copies `srcs` into ext.
 u32 pir_op(PirFunc* f, u16 kind, u8 size, u32 dst, const u32* srcs, u32 nsrc);
-const u32* pir_srcs(const PirFunc* f, const PirOp* op);
-u32* pir_srcs_mut(PirFunc* f, PirOp* op);
+inline const u32* pir_srcs(const PirFunc* f, const PirOp* op) { return op->nsrc <= 3 ? op->src : f->ext.data + op->src[0]; }
+inline u32* pir_srcs_mut(PirFunc* f, PirOp* op) { return op->nsrc <= 3 ? op->src : f->ext.data + op->src[0]; }
 void pir_set_srcs(PirFunc* f, u32 op, const u32* srcs, u32 nsrc);
 void pir_warn(PirFunc* f, const char* fmt, ...);
 
@@ -378,10 +383,19 @@ inline PirOp* pir_def(PirFunc* f, u32 v) {
 // ---- op properties ----
 
 const char* pir_kind_name(u16 kind);
-bool pir_is_compare(u16 kind);
-bool pir_is_float_op(u16 kind);
-bool pir_is_terminator(u16 kind);
-bool pir_has_side_effects(const PirOp* op);     // never removed by DCE
+inline bool pir_is_compare(u16 k) { return (k >= P_EQ && k <= P_SGE) || (k >= P_FEQ && k <= P_FUNORD); }
+inline bool pir_is_float_op(u16 k) { return (k >= P_FADD && k <= P_FMAX) || k == P_I2F || k == P_F2F; }
+inline bool pir_is_terminator(u16 k) { return k >= P_BRANCH && k <= P_RET; }
+inline bool pir_has_side_effects(const PirOp* op) {
+    switch (op->kind) {
+        case P_STORE: case P_CALL: case P_BRANCH: case P_CBRANCH: case P_SWITCH: case P_JMPIND: case P_RET:
+        case P_MCALL: case P_NEW: case P_FSTORE: case P_ASTORE: case P_THROW: case P_MONITOR:
+            return true;
+        case P_INTRIN: case P_SDIV: case P_UDIV: case P_SREM: case P_UREM:
+            return (op->flags & OPF_SIDE) != 0;
+        default: return false;
+    }
+}
 const char* pir_cond_name(u8 cc);
 u8 pir_cond_negate(u8 cc);
 const char* pir_flag_name(u8 kind);                         // FlagKind

@@ -2,6 +2,7 @@
 // folding and algebraic rules, sub-register narrowing (TRUNC / INSERT / ZEXT), flag folding (a flags producer +
 // condition become one comparison), store-to-load forwarding, loads from read-only data, dead code elimination.
 #include "ir/pir.h"
+#include "ir/x86_code.h"
 #include "decomp/decomp.h"
 #include <stdlib.h>
 #include <string.h>
@@ -614,9 +615,13 @@ static bool readonly_addr(PirFunc* f, u64 va, u32 size) {
     if (rva == RVA_NONE || rva + size > img->mem_size) return false;
     const Segment* s = image_segment_at(img, rva);
     if (!s || (s->flags & SEG_WRITE)) return false;
-    for (u32 i = 0; i < img->import_count; ++i) {
-        const Rva iat = img->imports[i].iat;
-        if (rva < iat + 8 && iat < rva + size) return false;
+    if (f->dc) {
+        if (import_overlaps(f->dc, rva, size)) return false;
+    } else {
+        for (u32 i = 0; i < img->import_count; ++i) {
+            const Rva iat = img->imports[i].iat;
+            if (rva < iat + 8 && iat < rva + size) return false;
+        }
     }
     // relocated pointer slots are fine to read (preferred base), but a load from inside code is suspicious
     return !(s->flags & SEG_EXEC);
@@ -642,7 +647,7 @@ static bool simplify_load(PirFunc* f, u32 oi) {
                 // CIL: a float stored and read back as an integer (or the reverse) is a reinterpretation (wasm: its own ops)
                 auto isf = [&](u32 v) {                     // flagged by the front end, or a version of a float variable
                     const PirVal& x = f->vals.data[v];
-                    return (x.vf & VF_FLOAT) || (x.loc != NONE && (f->vals.data[f->locs.data[x.loc].val].vf & VF_FLOAT));
+                    return (x.vf & VF_FLOAT) || (x.kind != V_CONST && x.loc != NONE && (f->vals.data[f->locs.data[x.loc].val].vf & VF_FLOAT));
                 };
                 const bool fs = isf(sv), fl = op->dst != NONE && isf(op->dst);
                 if (f->vm && f->an->funcs[f->func].isa == ISA_CIL && fs != fl && (size == 4 || size == 8)) {
@@ -1066,22 +1071,31 @@ void pir_opt_reset(PirFunc* f) {
 static bool always_kind(u16 k) { return k == P_LOAD || k == P_COND || k == P_TRUNC || k == P_EQ || k == P_NE; }
 
 // Records `oi` as a reader of the ops defining its sources (unless it already is the newest one).
-static void link_srcs(PirFunc* f, u32 oi) {
+// When `fresh` is true (initial bulk grow with oi strictly increasing), k == 0 cannot already be head of uhead[x.def].
+static void link_srcs(PirFunc* f, u32 oi, bool fresh = false) {
     PirOptState& S = f->opt;
     const PirOp& op = f->ops.data[oi];
     const u32* s = pir_srcs(f, &op);
-    for (u32 k = 0; k < op.nsrc; ++k) {
+    const u32 nvals = f->vals.count;
+    const u32 nuhead = S.uhead.count;
+    const PirVal* vals = f->vals.data;
+    u32* uhead = S.uhead.data;
+    const u32 nsrc = op.nsrc;
+    if (S.unode.count + nsrc * 2 > S.unode.cap && !vec_reserve(&S.unode, S.unode.count + nsrc * 2)) return;
+    u32* unode = S.unode.data;
+    u32 ucnt = S.unode.count;
+    for (u32 k = 0; k < nsrc; ++k) {
         const u32 v = s[k];
-        if (v == NONE || v >= f->vals.count) continue;
-        const PirVal& x = f->vals.data[v];
-        if (x.kind != V_SSA || x.def >= S.uhead.count) continue;
-        const u32 h = S.uhead.data[x.def];
-        if (h != NONE && S.unode.data[2 * h] == oi) continue;
-        if (!vec_reserve(&S.unode, S.unode.count + 2)) continue;
-        S.uhead.data[x.def] = S.unode.count / 2;
-        S.unode.data[S.unode.count++] = oi;
-        S.unode.data[S.unode.count++] = h;
+        if (v >= nvals) continue;
+        const PirVal& x = vals[v];
+        if (x.kind != V_SSA || x.def >= nuhead) continue;
+        const u32 h = uhead[x.def];
+        if ((!fresh || k > 0) && h != NONE && unode[2 * h] == oi) continue;
+        uhead[x.def] = ucnt >> 1;
+        unode[ucnt++] = oi;
+        unode[ucnt++] = h;
     }
+    S.unode.count = ucnt;
 }
 
 // ---- reference counts: DCE and use counts without full passes ----
@@ -1142,31 +1156,44 @@ static bool grow(PirFunc* f) {
     PirOptState& S = f->opt;
     const u32 n = f->ops.count, old = S.mark.count;
     if (old >= n) return true;
+    const u32 add = n - old;
     if (!vec_reserve(&S.mark, n) || !vec_reserve(&S.uhead, n) || !vec_reserve(&S.pos, n) || !vec_reserve(&S.ckey, n) ||
         !vec_reserve(&S.logep, n) || !vec_reserve(&S.rcop, n) || !vec_reserve(&S.dvis, n) || !vec_reserve(&S.in_copies, n))
         return false;
+    // Bulk-initialize each array sequentially (avoids 8 simultaneous write streams in one loop).
+    memset(S.uhead.data + old, 0xFF, (size_t)add * sizeof(u32));
+    memset(S.pos.data + old, 0xFF, (size_t)add * sizeof(u32));
+    memset(S.ckey.data + old, 0, (size_t)add * sizeof(u64));
+    memset(S.logep.data + old, 0, (size_t)add * sizeof(u32));
+    memset(S.rcop.data + old, 0, (size_t)add * sizeof(u32));
+    memset(S.dvis.data + old, 0, (size_t)add * sizeof(u32));
+    memset(S.in_copies.data + old, 0, (size_t)add);
+    u32* mark = S.mark.data;
+    const PirOp* ops = f->ops.data;
+    const u32 sweep = S.sweep;
+    bool has_trunc = S.has_trunc;
     for (u32 i = old; i < n; ++i) {
-        const PirOp& op = f->ops.data[i];
-        S.mark.data[i] = always_kind(op.kind) ? NONE : S.sweep;
-        S.uhead.data[i] = S.pos.data[i] = NONE;
-        S.ckey.data[i] = 0;
-        S.logep.data[i] = S.rcop.data[i] = S.dvis.data[i] = 0;
-        S.in_copies.data[i] = 0;
-        S.has_trunc |= op.kind == P_TRUNC;
+        const u16 k = ops[i].kind;
+        mark[i] = always_kind(k) ? NONE : sweep;
+        has_trunc |= (k == P_TRUNC);
     }
+    S.has_trunc = has_trunc;
     S.mark.count = S.uhead.count = S.pos.count = S.ckey.count = S.logep.count = S.rcop.count = S.dvis.count = n;
     S.in_copies.count = n;
+    const bool fresh = (old == 0);
+    vec_reserve(&S.unode, S.unode.count + add * 4);
+    vec_reserve(&S.clog, S.clog.count + add);
     for (u32 i = old; i < n; ++i) {
-        const PirOp& op = f->ops.data[i];
+        const PirOp& op = ops[i];
         if (op.flags & OPF_DEAD) continue;
-        link_srcs(f, i);
+        link_srcs(f, i, fresh);
         log_change(S, i);
         if (!S.rc_ok) continue;
         rc_srcs(f, pir_srcs(f, &op), op.nsrc, true);
         add_copy(S, i, op);
         vec_push(&S.susp, i);                           // nothing may read it
     }
-    S.nchg += n - old;
+    S.nchg += add;
     return true;
 }
 
@@ -1250,22 +1277,32 @@ static void opt_begin(PirFunc* f) {
         return;
     }
     const u32 m = S.snap.count < S.mark.count ? S.snap.count : S.mark.count;
-    for (u32 i = 0; i < m; ++i) {
-        const PirOp& a = f->ops.data[i];
-        const PirOp& b = S.snap.data[i];
-        bool diff = memcmp(&a, &b, sizeof(PirOp)) != 0;
-        if (!diff && a.nsrc > 3) {
-            const u32 first = a.src[0];
-            diff = first + a.nsrc > S.snap_ext.count || first + a.nsrc > f->ext.count ||
-                   memcmp(f->ext.data + first, S.snap_ext.data + first, a.nsrc * sizeof(u32)) != 0;
+    const bool ext_same = (f->ext.count == S.snap_ext.count) &&
+                          (!f->ext.count || !memcmp(f->ext.data, S.snap_ext.data, (size_t)f->ext.count * sizeof(u32)));
+    const PirOp* ops = f->ops.data;
+    const PirOp* snap = S.snap.data;
+    for (u32 blk = 0; blk < m; blk += 16) {
+        const u32 end = blk + 16 < m ? blk + 16 : m;
+        if (ext_same && !memcmp(ops + blk, snap + blk, (size_t)(end - blk) * sizeof(PirOp))) continue;
+        for (u32 i = blk; i < end; ++i) {
+            const PirOp& a = ops[i];
+            const PirOp& b = snap[i];
+            bool diff = memcmp(&a, &b, sizeof(PirOp)) != 0;
+            if (!diff && !ext_same && a.nsrc > 3) {
+                const u32 first = a.src[0];
+                diff = first + a.nsrc > S.snap_ext.count || first + a.nsrc > f->ext.count ||
+                       memcmp(f->ext.data + first, S.snap_ext.data + first, a.nsrc * sizeof(u32)) != 0;
+            }
+            if (!diff) continue;
+            if (S.rc_ok) {
+                const u32* old = b.nsrc <= 3 ? b.src : b.src[0] + b.nsrc <= S.snap_ext.count ? S.snap_ext.data + b.src[0] : nullptr;
+                if (old) rc_change(f, i, old, b.nsrc, !(b.flags & OPF_DEAD), is_root(b));
+                else S.rc_ok = false;
+            }
+            mark_changed(f, i);
+            ops = f->ops.data;
+            snap = S.snap.data;
         }
-        if (!diff) continue;
-        if (S.rc_ok) {
-            const u32* old = b.nsrc <= 3 ? b.src : b.src[0] + b.nsrc <= S.snap_ext.count ? S.snap_ext.data + b.src[0] : nullptr;
-            if (old) rc_change(f, i, old, b.nsrc, !(b.flags & OPF_DEAD), is_root(b));
-            else S.rc_ok = false;
-        }
-        mark_changed(f, i);
     }
     for (u32 i = m; i < S.mark.count; ++i) {
         S.rc_ok = false;
@@ -1388,7 +1425,8 @@ static bool same_val(const PirFunc* f, u32 a, u32 b) {
 static u64 op_key(const PirFunc* f, const PirOp& op) {
     u64 h = ((u64)op.kind << 40) ^ ((u64)op.size << 32) ^ ((u64)op.aux << 24) ^ op.aux2;
     for (u32 i = 0; i < op.nsrc; ++i) h = (h ^ val_key(f, op.src[i])) * 0x100000001B3ull;
-    return h ^ (h >> 29);
+    h ^= h >> 29;
+    return h ? h : 1;                               // 0 is reserved for empty / non-pure entries in seq_key & kset
 }
 
 static bool same_op(const PirFunc* f, const PirOp& a, const PirOp& b) {
@@ -1412,15 +1450,11 @@ static bool phi_cse(PirFunc* f) {
         const u32 oi = S.clog.data[i];
         const PirOp& op = f->ops.data[oi];
         if ((op.flags & OPF_DEAD) || op.kind != P_PHI || S.pos.data[oi] == NONE) continue;
-        // its block: the seq range holding it
-        const u32 at = S.pos.data[oi];
-        u32 lo = 0, hi = nr;
-        while (hi - lo > 1) {
-            const u32 mid = (lo + hi) / 2;
-            if (S.seq_blk.data[mid] <= at) lo = mid; else hi = mid;
+        const u32 r = op.block < f->blocks.count ? f->blocks.data[op.block].rpo : NONE;
+        if (r < nr) {
+            todo[r] = 1;
+            any = true;
         }
-        todo[lo] = 1;
-        any = true;
     }
     if (!any) return false;
     bool changed = false;
@@ -1461,75 +1495,94 @@ static bool cse(PirFunc* f) {
     PirOptState& S = f->opt;
     const u32 nlog = S.clog.count;
     ++S.cse_ep;                                         // changes from here on go to the next run
+    if (!nlog) return false;
     u32 cap = 16;
     while (cap < nlog * 2) cap *= 2;
     if (!vec_reserve(&S.kset, cap) || !vec_reserve(&S.tmp, 2 * S.seq.count + 2)) { S.clog.count = 0; return false; }
     u64* keys = S.kset.data;                            // the changed ops' keys (0 = empty slot)
     memset(keys, 0, sizeof(u64) * cap);
-    bool has_zero = false, any = false;
-    u64 bloom = 0;                                      // bit (key >> 58) of each key
+    bool any = false;
+    u64 bloom1 = 0, bloom2 = 0;                         // 2-hash 64-bit bloom filter in registers
+    u64* ckey = S.ckey.data;
+    const u32* pos = S.pos.data;
+    u64* seq_key = S.seq_key.data;
+    const PirOp* ops = f->ops.data;
+    const u32 kmask = cap - 1;
     for (u32 i = 0; i < nlog; ++i) {
         const u32 c = S.clog.data[i];
-        const PirOp& op = f->ops.data[c];
-        if ((op.flags & OPF_DEAD) || !cse_pure(op)) continue;
+        const PirOp& op = ops[c];
+        if ((op.flags & OPF_DEAD) || !cse_pure(op)) {
+            ckey[c] = 0;
+            if (pos[c] != NONE) seq_key[pos[c]] = 0;
+            continue;
+        }
         const u64 k = op_key(f, op);
-        S.ckey.data[c] = k;
-        if (S.pos.data[c] != NONE) S.seq_key.data[S.pos.data[c]] = k;
+        ckey[c] = k;
+        if (pos[c] != NONE) seq_key[pos[c]] = k;
         any = true;
-        bloom |= 1ull << (k >> 58);
-        if (!k) { has_zero = true; continue; }
-        u32 slot = (u32)(k ^ (k >> 32)) & (cap - 1);
-        while (keys[slot] && keys[slot] != k) slot = (slot + 1) & (cap - 1);
+        bloom1 |= 1ull << (k >> 58);
+        bloom2 |= 1ull << ((k >> 52) & 63);
+        u32 slot = (u32)(k ^ (k >> 32)) & kmask;
+        while (keys[slot] && keys[slot] != k) slot = (slot + 1) & kmask;
         keys[slot] = k;
     }
     // ops logged during this run (copies made below) start the next log
     S.clog.count = 0;
     if (!any) return false;
-    auto in_set = [&](u64 k) {
-        if (!k) return has_zero;
-        u32 slot = (u32)(k ^ (k >> 32)) & (cap - 1);
-        while (keys[slot]) {
-            if (keys[slot] == k) return true;
-            slot = (slot + 1) & (cap - 1);
-        }
-        return false;
-    };
     // members of those groups in sweep order, with their blocks
     u32* cand = S.tmp.data;
     u32 nc = 0;
-    for (u32 r = 0; r < f->rpo.count; ++r)
-        for (u32 j = S.seq_blk.data[r]; j < S.seq_blk.data[r + 1]; ++j) {
-            const u64 k = S.seq_key.data[j];
-            if (!((bloom >> (k >> 58)) & 1) || !in_set(k)) continue;
-            const u32 oi = S.seq.data[j];
-            cand[2 * nc] = oi;
-            cand[2 * nc + 1] = f->rpo.data[r];
+    const u32* seq = S.seq.data;
+    for (u32 r = 0; r < f->rpo.count; ++r) {
+        const u32 blk = f->rpo.data[r];
+        const u32 j0 = S.seq_blk.data[r], j1 = S.seq_blk.data[r + 1];
+        for (u32 j = j0; j < j1; ++j) {
+            const u64 k = seq_key[j];
+            if (!k) continue;
+            if (!((bloom1 >> (k >> 58)) & 1) || !((bloom2 >> ((k >> 52) & 63)) & 1)) continue;
+            u32 slot = (u32)(k ^ (k >> 32)) & kmask;
+            bool hit = false;
+            while (keys[slot]) {
+                if (keys[slot] == k) { hit = true; break; }
+                slot = (slot + 1) & kmask;
+            }
+            if (!hit) continue;
+            cand[2 * nc] = seq[j];
+            cand[2 * nc + 1] = blk;
             ++nc;
         }
+    }
+    if (nc < 2) return false;
     u32 tcap = 16;
     while (tcap < nc * 2) tcap *= 2;
-    if (!vec_reserve(&S.flag, tcap * 4)) return false;
-    u32* table = (u32*)(void*)S.flag.data;
-    memset(table, 0xFF, sizeof(u32) * tcap);
+    struct CseSlot { u32 op; u32 key_hi; };
+    if (!vec_reserve(&S.flag, tcap * (u32)sizeof(CseSlot))) return false;
+    CseSlot* table = (CseSlot*)(void*)S.flag.data;
+    memset(table, 0xFF, sizeof(CseSlot) * tcap);
+    const u32 tmask = tcap - 1;
     bool changed = false;
     for (u32 i = 0; i < nc; ++i) {
         const u32 oi = cand[2 * i], b = cand[2 * i + 1];
         const PirOp& op = f->ops.data[oi];
         if ((op.flags & OPF_DEAD) || !cse_pure(op)) continue;
-        u32 slot = (u32)S.ckey.data[oi] & (tcap - 1);
+        const u64 k = S.ckey.data[oi];
+        const u32 khi = (u32)(k >> 32);
+        u32 slot = (u32)k & tmask;
         for (;;) {
-            const u32 e = table[slot];
-            if (e == NONE) { table[slot] = oi; break; }
-            const PirOp& eo = f->ops.data[e];
-            if (!(eo.flags & OPF_DEAD) && same_op(f, eo, op) && f->vals.data[eo.dst].size == f->vals.data[op.dst].size &&
-                pir_dominates(f, eo.block, b)) {
-                pir_opt_note(f, oi);
-                to_copy(f, oi, eo.dst);
-                pir_opt_touch(f, oi);
-                changed = true;
-                break;
+            const u32 e = table[slot].op;
+            if (e == NONE) { table[slot] = CseSlot{ oi, khi }; break; }
+            if (table[slot].key_hi == khi) {
+                const PirOp& eo = f->ops.data[e];
+                if (!(eo.flags & OPF_DEAD) && same_op(f, eo, op) && f->vals.data[eo.dst].size == f->vals.data[op.dst].size &&
+                    pir_dominates(f, eo.block, b)) {
+                    pir_opt_note(f, oi);
+                    to_copy(f, oi, eo.dst);
+                    pir_opt_touch(f, oi);
+                    changed = true;
+                    break;
+                }
             }
-            slot = (slot + 1) & (tcap - 1);
+            slot = (slot + 1) & tmask;
         }
     }
     return changed;
@@ -1647,21 +1700,28 @@ static void dce_full(PirFunc* f) {
             work[nw++] = i;
         }
     }
+    const PirOp* ops = f->ops.data;
+    const PirVal* vals = f->vals.data;
+    const u32 nvals = f->vals.count;
+    u32* rcval = S.rc_ok ? S.rcval.data : nullptr;
+    u32* rcop = S.rc_ok ? S.rcop.data : nullptr;
     while (nw) {
         const u32 oi = work[--nw];
-        const PirOp* op = &f->ops.data[oi];
+        const PirOp* op = &ops[oi];
         const u32* s = pir_srcs(f, op);
-        if (S.rc_ok) {
-            rc_srcs(f, s, op->nsrc, true);
-            add_copy(S, oi, *op);
-        }
-        for (u32 k = 0; k < op->nsrc; ++k) {
-            if (s[k] == NONE) continue;
-            const PirVal& v = f->vals.data[s[k]];
-            if (v.kind != V_SSA || v.def == NONE || v.def >= n) continue;
-            if (live[v.def] || (f->ops.data[v.def].flags & OPF_DEAD)) continue;
-            live[v.def] = 1;
-            work[nw++] = v.def;
+        if (rcval) add_copy(S, oi, *op);
+        const u32 nsrc = op->nsrc;
+        for (u32 k = 0; k < nsrc; ++k) {
+            const u32 sv = s[k];
+            if (sv >= nvals) continue;
+            if (rcval) ++rcval[sv];
+            const PirVal& v = vals[sv];
+            if (v.kind != V_SSA || v.def >= n) continue;
+            const u32 d = v.def;
+            if (rcop) ++rcop[d];
+            if (live[d] || (ops[d].flags & OPF_DEAD)) continue;
+            live[d] = 1;
+            work[nw++] = d;
         }
     }
     for (u32 i = 0; i < n; ++i) {
@@ -1757,8 +1817,21 @@ void pir_dce(PirFunc* f) {
 }
 
 bool pir_optimize(PirFunc* f) {
-    opt_begin(f);
     PirOptState& S = f->opt;
+    const u32 n = f->ops.count;
+    // Fast-path: nothing changed since the previous fixpoint (common after no-op pir_prune_calls / pir_idioms).
+    if (S.valid && S.mark.count == n && S.snap.count == n && S.snap_ext.count == f->ext.count &&
+        !f->pending.count && !S.clog.count &&
+        S.seq_ver == S.order_ver && S.seq_kill == S.nkill &&
+        S.quiet_chg == S.nchg && S.quiet_kill == S.nkill &&
+        S.count_chg == S.nchg && S.count_kill == S.nkill &&
+        (S.rc_ok ? S.susp.count == 0 : S.dce_chg == S.nchg) &&
+        (!f->ret_kind || S.demand_clean == S.nchg) &&
+        (!n || !memcmp(f->ops.data, S.snap.data, (size_t)n * sizeof(PirOp))) &&
+        (!f->ext.count || !memcmp(f->ext.data, S.snap_ext.data, (size_t)f->ext.count * sizeof(u32)))) {
+        return false;
+    }
+    opt_begin(f);
     const u32 chg0 = S.nchg, kill0 = S.nkill;
     for (u32 iter = 0; iter < 24; ++iter) {
         const bool changed = pir_simplify_all(f);

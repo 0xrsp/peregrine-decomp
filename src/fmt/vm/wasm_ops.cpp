@@ -397,6 +397,7 @@ bool wasm_decode_op(const u8* p, u32 avail, WasmOp* out) {
         u32 flags = vr_uleb32(&r);
         if (flags >= 128) return vr_fail(&r);
         if (flags & 0x40) { out->c = vr_uleb32(&r); flags &= ~0x40u; }
+        out->vec_off = (u32)r.pos;             // where the offset LEB starts (relocation sites)
         out->a = flags;
         out->b = vr_uleb(&r, 64);
         return !r.bad;
@@ -617,6 +618,16 @@ Rva data_addr(const WasmInfo* w, u64 addr, bool any_mapped) {
     return addr - d.offset < d.size ? w->mem_base + (Rva)addr : RVA_NONE;
 }
 
+bool reloc_site(const WasmInfo* w, Rva at) {
+    u32 lo = 0, hi = w->addr_site_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (w->addr_sites[mid] < at) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < w->addr_site_count && w->addr_sites[lo] == at;
+}
+
 bool wasm_isa_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* out) {
     WasmOp op;
     if (!wasm_decode_op(p, avail, &op)) return false;
@@ -684,12 +695,14 @@ bool wasm_isa_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* o
             break;
         case 0x41: case 0x42: {
             const u64 v = op.op == 0x41 ? (u64)(u32)op.a : op.a;
-            out->ref = data_addr(w, v, false);
+            if (w && w->relocatable && !reloc_site(w, rva + 1)) break;     // objects: only relocated constants
+            out->ref = data_addr(w, v, w && w->relocatable);
             out->ref_kind = VACC_OFFSET;
             break;
         }
         default:
-            if ((op.imm == WI_MEMARG || op.imm == WI_MEMARG_LANE) && op.c == 0 && op.b && w && w->mem_base != RVA_NONE) {
+            if ((op.imm == WI_MEMARG || op.imm == WI_MEMARG_LANE) && op.c == 0 && op.b && w && w->mem_base != RVA_NONE &&
+                (!w->relocatable || reloc_site(w, rva + op.vec_off))) {
                 // constant address in the memarg offset (wasm-ld code: i32.const 0; i32.load offset=<global>)
                 out->ref = data_addr(w, op.b, true);
                 out->ref_kind = is_store(op.op) ? VACC_WRITE : VACC_READ;
@@ -796,7 +809,13 @@ u32 wasm_isa_format(const IsaCtx* c, const VmInsn* in, VmTokBuf* t) {
     };
     switch (op.imm) {
         case WI_NONE: break;
-        case WI_BLOCK: put_blocktype(t, w, op); break;
+        case WI_BLOCK: {
+            const u32 k = f ? blk_starting(w, f, in->rva) : VM_NONE;
+            const u32 nm = k != VM_NONE ? wasm_label_name(w, (u32)(f - w->funcs), k - f->first_blk - 1) : 0;
+            if (nm) vt_put(t, VT_NAME, "$%s%s", vm_str(m, nm), op.bt != -64 ? " " : "");
+            put_blocktype(t, w, op);
+            break;
+        }
         case WI_LABEL:
             if (op.op == 0x0C || op.op == 0x0D || op.op == 0xD5 || op.op == 0xD6) label(op.a, in->target);
             else vt_put(t, VT_NUM, "%llu", (unsigned long long)op.a);

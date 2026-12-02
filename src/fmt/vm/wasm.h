@@ -163,6 +163,8 @@ struct WasmInfo {
     Rva globals_rva;            // .globals segment, RVA_NONE
     u32 dwarf_sections;         // number of .debug_* custom sections
     u32 bad_funcs;              // bodies whose instructions don't decode / nest
+    u8 relocatable;             // has a "linking" section (object file): only relocated constants are addresses
+    Rva* addr_sites; u32 addr_site_count;           // sorted: immediates with a memory-address relocation (reloc.CODE)
 };
 
 inline const WasmInfo* wasm_info(const VmModule* m) {
@@ -225,6 +227,8 @@ const char* wasm_type_text(const WasmInfo* w, u32 type, char* buf, u32 cap);
 const char* wasm_func_name(const VmModule* m, u32 func, char* buf, u32 cap);
 // Name of local `index` of function `func` (0 when unnamed: string id).
 u32 wasm_local_name(const WasmInfo* w, u32 func, u32 index);
+// Name of label `index` (the index-th block / loop / if / try of the function, name section subsection 3), or 0.
+u32 wasm_label_name(const WasmInfo* w, u32 func, u32 index);
 
 // DWARF custom sections of a loaded wasm module (empty / false when there are none). Code addresses in them are
 // relative to WasmInfo.code_off.

@@ -33,6 +33,8 @@ struct ConstVal {
     u64 v, hi;
 };
 
+struct DataSym { u32 segment, offset, size, name; u8 local; };
+
 struct Ld {
     VmLoadCtx* c;
     VmModule* m;
@@ -54,6 +56,7 @@ struct Ld {
     Vec<WasmProducer> prods;
     Vec<WasmFeature> feats;
     Vec<u32> elem_funcs;
+    Vec<DataSym> data_syms;         // linking section (relocatable objects): data symbols
     i32 sec_at[WSEC_COUNT];         // first section of each known id (-1)
     u32* fname;                     // name section: function index -> string id (func_count entries)
 };
@@ -62,6 +65,7 @@ void free_ld(Ld* l) {
     vec_free(&l->secs); vec_free(&l->vals); vec_free(&l->imports); vec_free(&l->funcs); vec_free(&l->tables);
     vec_free(&l->mems); vec_free(&l->globals); vec_free(&l->tags); vec_free(&l->blks); vec_free(&l->lnames);
     vec_free(&l->labels); vec_free(&l->prods); vec_free(&l->feats); vec_free(&l->elem_funcs);
+    vec_free(&l->data_syms);
     free(l->fname);
 }
 
@@ -601,6 +605,89 @@ void sec_features(Ld* l, VmReader* r) {
     }
 }
 
+// "linking" custom section of relocatable objects (LLVM tool-conventions, Linking.md): the symbol table names
+// functions (when there is no name section entry) and data (segment + offset); segment info names data segments.
+void sec_linking(Ld* l, VmReader* r) {
+    enum { SUB_SEGMENT_INFO = 5, SUB_SYMBOL_TABLE = 8 };
+    enum { SYM_FUNCTION, SYM_DATA, SYM_GLOBAL, SYM_SECTION, SYM_TAG, SYM_TABLE };
+    enum : u32 { FLAG_LOCAL = 2, FLAG_UNDEFINED = 0x10, FLAG_EXPLICIT_NAME = 0x40 };
+    const u32 version = vr_uleb32(r);
+    if (r->bad || version != 2) { vm_warn(l->c, "wasm: linking section version %u not read", version); return; }
+    while (vr_left(r) && !r->bad) {
+        const u8 id = vr_u8(r);
+        const u32 size = vr_uleb32(r);
+        if (r->bad || size > vr_left(r)) break;
+        VmReader s = vr_make(r->p, r->pos + size, r->pos);
+        r->pos += size;
+        if (id == SUB_SYMBOL_TABLE) {
+            const u32 n = vec_count(&s, 2);
+            for (u32 i = 0; i < n && !s.bad; ++i) {
+                const u8 kind = vr_u8(&s);
+                const u32 flags = vr_uleb32(&s);
+                if (kind == SYM_DATA) {
+                    DataSym d = {};
+                    d.name = intern_name(l, &s);
+                    d.local = (flags & FLAG_LOCAL) != 0;
+                    if (!(flags & FLAG_UNDEFINED)) {
+                        d.segment = vr_uleb32(&s);
+                        d.offset = vr_uleb32(&s);
+                        d.size = vr_uleb32(&s);
+                        if (!s.bad && d.name) vec_push(&l->data_syms, d);
+                    }
+                } else if (kind == SYM_SECTION) {
+                    vr_uleb32(&s);
+                } else if (kind <= SYM_TABLE) {
+                    const u32 index = vr_uleb32(&s);
+                    if (!(flags & FLAG_UNDEFINED) || (flags & FLAG_EXPLICIT_NAME)) {
+                        const u32 name = intern_name(l, &s);
+                        if (kind == SYM_FUNCTION && !(flags & FLAG_UNDEFINED) && index < l->funcs.count && !l->fname[index])
+                            l->fname[index] = name;
+                        else if (kind == SYM_GLOBAL && index < l->globals.count && !l->globals.data[index].name)
+                            l->globals.data[index].name = name;
+                    }
+                } else {
+                    vr_fail(&s);
+                }
+            }
+        } else if (id == SUB_SEGMENT_INFO) {
+            const u32 n = vec_count(&s, 3);
+            for (u32 i = 0; i < n && !s.bad; ++i) {
+                const u32 name = intern_name(l, &s);
+                vr_uleb32(&s);                      // alignment
+                vr_uleb32(&s);                      // flags
+                if (!s.bad && i < l->w->data_count && !l->w->datas[i].name) l->w->datas[i].name = name;
+            }
+        }
+        if (s.bad) { vm_warn(l->c, "wasm: linking subsection %u malformed", id); break; }
+    }
+}
+
+// reloc.CODE: the immediates that hold memory addresses (relocation types MEMORY_ADDR_*, TLS_*), as Rvas.
+void sec_reloc_code(Ld* l, VmReader* r) {
+    vr_uleb32(r);                                   // target section index (the code section)
+    const u32 n = vec_count(r, 3);
+    WasmInfo* w = l->w;
+    Vec<Rva> sites = {};
+    for (u32 i = 0; i < n && !r->bad; ++i) {
+        const u8 type = vr_u8(r);
+        const u32 off = vr_uleb32(r);
+        vr_uleb32(r);                               // symbol index
+        static const u8 ADDEND[] = { 3, 4, 5, 8, 9, 11, 14, 15, 16, 17, 21, 22, 23, 25 };
+        static const u8 MEMORY[] = { 3, 4, 5, 11, 14, 15, 16, 17, 21, 23, 25 };
+        if (memchr(ADDEND, type, sizeof(ADDEND))) vr_sleb(r, 64);
+        if (!r->bad && memchr(MEMORY, type, sizeof(MEMORY)) && (u64)w->code_off + off < l->n) vec_push(&sites, (Rva)(w->code_off + off));
+    }
+    if (r->bad) vm_warn(l->c, "wasm: reloc.CODE malformed");
+    if (sites.count) {
+        qsort(sites.data, sites.count, sizeof(Rva), [](const void* a, const void* b) {
+            const Rva x = *(const Rva*)a, y = *(const Rva*)b;
+            return x < y ? -1 : x > y;
+        });
+        w->addr_sites = freeze(l, &sites, &w->addr_site_count);
+    }
+    vec_free(&sites);
+}
+
 int cmp_name(const void* a, const void* b) {
     const WasmName& x = *(const WasmName*)a;
     const WasmName& y = *(const WasmName*)b;
@@ -739,12 +826,16 @@ void add_symbols(Ld* l, WasmInfo* w) {
     u32 n = 0;
     for (u32 i = w->global_imports; i < w->global_count; ++i) n += w->globals[i].slot != RVA_NONE;
     for (u32 i = 0; i < w->data_count; ++i) n += w->datas[i].rva != RVA_NONE && w->datas[i].name;
+    n += l->data_syms.count;
     if (!n) return;
     ImgSym* s = arena_push_array<ImgSym>(l->arena, (u64)img->sym_count + n);
     if (!s) return;
     if (img->sym_count) memcpy(s, img->syms, (size_t)img->sym_count * sizeof(ImgSym));
     u32 k = img->sym_count;
     char buf[64];
+    u8* covered = l->data_syms.count && w->data_count ? (u8*)calloc(w->data_count, 1) : nullptr;
+    for (u32 i = 0; covered && i < l->data_syms.count; ++i)
+        if (l->data_syms.data[i].segment < w->data_count && !l->data_syms.data[i].offset) covered[l->data_syms.data[i].segment] = 1;
     for (u32 i = w->global_imports; i < w->global_count; ++i) {
         WasmGlobal& g = w->globals[i];
         if (g.slot == RVA_NONE) continue;
@@ -760,9 +851,18 @@ void add_symbols(Ld* l, WasmInfo* w) {
     for (u32 i = 0; i < w->data_count; ++i) {
         const WasmData& d = w->datas[i];
         if (d.rva == RVA_NONE || !d.name) continue;
+        if (covered && covered[i]) continue;        // a linking data symbol names its start: prefer that
         const char* nm = vm_str(l->m, d.name);
         if (const char* name = arena_strdup(l->arena, nm, strlen(nm))) s[k++] = ImgSym{ d.rva, d.size, name, ISYM_DATA, 0, nullptr };
     }
+    for (u32 i = 0; i < l->data_syms.count; ++i) {
+        const DataSym& x = l->data_syms.data[i];
+        if (x.segment >= w->data_count || w->datas[x.segment].rva == RVA_NONE || x.offset > w->datas[x.segment].size) continue;
+        const char* nm = vm_str(l->m, x.name);
+        if (const char* name = arena_strdup(l->arena, nm, strlen(nm)))
+            s[k++] = ImgSym{ w->datas[x.segment].rva + x.offset, x.size, name, ISYM_DATA, (u8)!x.local, nullptr };
+    }
+    free(covered);
     img->syms = s;
     img->sym_count = k;
 }
@@ -1016,6 +1116,8 @@ bool wasm_load(VmLoadCtx* c, Rva base, u32 size) {
         else if (!strcmp(name, "target_features")) sec_features(&l, &cr);
         else if (!strcmp(name, "sourceMappingURL")) w->source_map_url = intern_name(&l, &cr);
         else if (!strcmp(name, "external_debug_info")) w->external_debug_info = intern_name(&l, &cr);
+        else if (!strcmp(name, "linking") && l.fname) { sec_linking(&l, &cr); w->relocatable = 1; }
+        else if (!strcmp(name, "reloc.CODE")) sec_reloc_code(&l, &cr);
         else if (!strncmp(name, ".debug_", 7)) ++w->dwarf_sections;
     }
 
@@ -1116,18 +1218,28 @@ const char* wasm_ext_kind_name(u8 kind) { return kind < WEXT_COUNT ? EXT_NAMES[k
 
 const WasmInfo* wasm_info_of(const Image* img) { return img ? wasm_info(img->vm) : nullptr; }
 
-u32 wasm_local_name(const WasmInfo* w, u32 func, u32 index) {
-    if (!w || func >= w->func_count) return 0;
-    const WasmFunc& f = w->funcs[func];
-    if (!f.lname_count || f.first_lname + f.lname_count > w->local_name_count) return 0;
-    const WasmName* n = w->local_names + f.first_lname;
-    u32 lo = 0, hi = f.lname_count;
+static u32 name_in(const WasmName* n, u32 count, u32 index) {
+    u32 lo = 0, hi = count;
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
         if (n[mid].index < index) lo = mid + 1;
         else hi = mid;
     }
-    return lo < f.lname_count && n[lo].index == index ? n[lo].name : 0;
+    return lo < count && n[lo].index == index ? n[lo].name : 0;
+}
+
+u32 wasm_label_name(const WasmInfo* w, u32 func, u32 index) {
+    if (!w || func >= w->func_count) return 0;
+    const WasmFunc& f = w->funcs[func];
+    if (!f.label_count || f.first_label + f.label_count > w->label_name_count) return 0;
+    return name_in(w->label_names + f.first_label, f.label_count, index);
+}
+
+u32 wasm_local_name(const WasmInfo* w, u32 func, u32 index) {
+    if (!w || func >= w->func_count) return 0;
+    const WasmFunc& f = w->funcs[func];
+    if (!f.lname_count || f.first_lname + f.lname_count > w->local_name_count) return 0;
+    return name_in(w->local_names + f.first_lname, f.lname_count, index);
 }
 
 const char* wasm_func_name(const VmModule* m, u32 func, char* buf, u32 cap) {

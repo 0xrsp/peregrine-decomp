@@ -473,3 +473,50 @@ TEST(test_wasm_js_embed, "wasm: modules embedded in JS (base64, arrays), nested 
     free(js);
     free(mod);
 }
+
+namespace {
+// First instruction of the function named `name` (its data operand / text).
+bool first_insn(Loaded* l, const char* name, VmInsn* out, char* text, u32 cap) {
+    const Rva r = an_resolve(&l->a, name);
+    if (r == RVA_NONE) return false;
+    IsaCtx ctx;
+    isa_ctx_at(&l->p.img, r, &ctx);
+    an_format_insn(&l->a, r, text, cap);
+    return isa_decode(&ctx, ISA_WASM, r, out);
+}
+}  // namespace
+
+TEST(test_wasm_object_dwarf_64, "wasm: relocatable object, DWARF lines, wasm64 addresses") {
+    char path[512];
+    VmInsn vi;
+    char text[256];
+    Loaded l;
+    if (load(&l, fixture_path("wasm_basic_obj.o", path, sizeof(path)), "obj.o")) {
+        const WasmInfo* w = wasm_info_of(&l.p.img);
+        CHECK(w && w->relocatable && w->addr_site_count > 0);
+        CHECK(program_symbol_named(&l.p, "g_greeting") != nullptr);
+        CHECK(first_insn(&l, "greet", &vi, text, sizeof(text)) && vi.ref != RVA_NONE);
+        CHECKF(strstr(text, "g_greeting") != nullptr, "%s", text);
+        // the next constant (a length) has no relocation: not an address
+        IsaCtx ctx;
+        isa_ctx_at(&l.p.img, vi.rva + vi.len, &ctx);
+        VmInsn next;
+        CHECK(isa_decode(&ctx, ISA_WASM, vi.rva + vi.len, &next) && next.op == 0x41 && next.ref == RVA_NONE);
+    }
+    unload(&l);
+    if (load(&l, fixture_path("wasm_basic_g.wasm", path, sizeof(path)), "g.wasm")) {
+        CHECK(l.p.dwarf != nullptr);
+        const Rva fib = an_resolve(&l.a, "fib");
+        const char* file = nullptr;
+        u32 line = 0;
+        CHECK(fib != RVA_NONE && program_line_at(&l.p, fib, &file, &line) && line == 49 && file && strstr(file, "wasm_basic.c"));
+    }
+    unload(&l);
+    if (load(&l, fixture_path("wasm_basic64_o2.wasm", path, sizeof(path)), "64.wasm")) {
+        const WasmInfo* w = wasm_info_of(&l.p.img);
+        CHECK(w && w->addr64 && w->mem_base != RVA_NONE);
+        CHECK(first_insn(&l, "greet", &vi, text, sizeof(text)) && vi.op == 0x42 && vi.ref == w->mem_base + 65536);
+        CHECK(an_string_at(&l.a, vi.ref) != NONE);
+    }
+    unload(&l);
+}

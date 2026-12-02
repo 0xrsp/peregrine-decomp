@@ -54,6 +54,19 @@ struct JL {
     u32 alloc_slot_val;         // the value of the last `new` (for <init>), NONE
 };
 
+// Can the instruction throw (opcode; `wide` resolved)? Integer division, array / field / monitor access, calls,
+// allocation, athrow, checkcast.
+bool jvm_may_throw(u8 op) {
+    switch (op) {
+        case 0x6C: case 0x6D: case 0x70: case 0x71:                 // idiv ldiv irem lrem
+        case 0xBE: case 0xBF: case 0xC0: case 0xC2: case 0xC3:      // arraylength athrow checkcast monitorenter/exit
+        case 0xC5:                                                  // multianewarray
+            return true;
+        default:
+            return (op >= 0x2E && op <= 0x35) || (op >= 0x4F && op <= 0x56) || (op >= 0xB2 && op <= 0xBD);
+    }
+}
+
 bool kwide(u8 k) { return k == JK_LONG || k == JK_DOUBLE; }
 bool kfloat(u8 k) { return k == JK_FLOAT || k == JK_DOUBLE; }
 u8 ksize(u8 k) { return kwide(k) ? 8 : 4; }
@@ -881,14 +894,19 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const VmMethod& vmeth = L.mod->methods[L.vmm];
     struct EhEdge { u32 from, to; };
     Vec<EhEdge> eh = {};
+    // exception edges from every block of a guarded range (the handler sees the locals of wherever it threw: see the
+    // block pieces below)
     for (u32 e = vmeth.first_eh; e < (u32)vmeth.first_eh + vmeth.eh_count && e < L.mod->eh_count; ++e) {
         const VmEh& h = L.mod->ehs[e];
-        const u32 tb = h.try_start != RVA_NONE ? vl_block_at(a, func, h.try_start) : NONE;
         const u32 hb = h.handler != RVA_NONE ? vl_block_at(a, func, h.handler) : NONE;
-        if (tb == NONE || hb == NONE) continue;
-        bool dup = false;
-        for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
-        if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+        if (h.try_start == RVA_NONE || hb == NONE) continue;
+        for (u32 tb = 0; tb < nb; ++tb) {
+            const Rva s = a->blocks[L.fn->first_block + tb].start;
+            if (s < h.try_start || s >= h.try_end) continue;
+            bool dup = false;
+            for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
+            if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+        }
     }
     const u32 entry = f->entry;
     reach(&L, entry);
@@ -940,9 +958,44 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
             }
             u32 extra[4];
             u32 nextra = 0;
+            // Inside a guarded range the handler must see the locals as they were where it threw. The block splits into
+            // pieces: an instruction that may throw after a local was written starts a new piece, and the piece that
+            // ends there carries the exception edges (its end state is the state at those throws, the phi copies for
+            // the handler go at its end). The block itself becomes an empty first piece for the throws before any
+            // write. The last piece has no exception edge: its throws come before its writes.
+            u32 hs[64];
+            u32 nh = 0;
+            for (u32 i = 0; i < eh.count && nh < 64; ++i)
+                if (eh.data[i].from == b) hs[nh++] = eh.data[i].to;
+            u32 cur = b;
+            bool wrote = false;
+            auto split = [&](Rva at) {
+                PirBlock* pb = vec_push(&f->blocks);
+                if (!pb) { L.ok = false; return; }
+                pb->start = at;
+                pb->flags = PB_SYNTH | PB_PIECE;
+                const u32 piece = f->blocks.count - 1;
+                vb_branch(&L.b);
+                u32 ps[65];
+                ps[0] = piece;
+                for (u32 i = 0; i < nh; ++i) ps[1 + i] = hs[i];
+                vb_succs(&L.b, cur, ps, nh + 1);
+                f->blocks.data[cur].neh = (u16)nh;
+                vb_begin_block(&L.b, piece);
+                L.b.at = at;
+                cur = piece;
+                wrote = false;
+            };
+            if (nh && blk.insn_count) split(blk.start);
             for (u32 k = 0; k < blk.insn_count && L.ok; ++k) {
                 const Insn& ins = a->insns[blk.first_insn + k];
-                lift_insn(&L, ins.rva - (L.ci->base + L.jm->code_off), k + 1 == blk.insn_count, b, extra, &nextra);
+                const u32 pc = ins.rva - (L.ci->base + L.jm->code_off);
+                u8 op = pc < L.jm->code_len ? L.d[L.jm->code_off + pc] : 0;
+                if (op == 0xC4 && pc + 1 < L.jm->code_len) op = L.d[L.jm->code_off + pc + 1];
+                if (nh && wrote && jvm_may_throw(op)) split(ins.rva);
+                if (!L.ok) break;
+                lift_insn(&L, pc, k + 1 == blk.insn_count, cur, extra, &nextra);
+                if ((op >= 0x36 && op <= 0x4E) || op == 0x84) wrote = true;
             }
             u32 succ[600];
             u32 ns = 0;
@@ -958,15 +1011,15 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
                     }
             }
             const u32 normal = ns;
-            for (u32 i = 0; i < eh.count && ns < 600; ++i)
+            for (u32 i = 0; i < eh.count && ns < 600 && cur == b; ++i)     // (pieces: the earlier ones have them)
                 if (eh.data[i].from == b) succ[ns++] = eh.data[i].to;
             if (ns > normal) {
-                const PirBlock& pb = f->blocks.data[b];
+                const PirBlock& pb = f->blocks.data[cur];
                 const bool has_term = pb.count && pir_is_terminator(f->ops.data[f->order.data[pb.first + pb.count - 1]].kind);
                 if (!has_term && normal == 1) vb_branch(&L.b);
             }
-            vb_succs(&L.b, b, succ, ns);
-            f->blocks.data[b].neh = (u16)(ns - normal);
+            vb_succs(&L.b, cur, succ, ns);
+            f->blocks.data[cur].neh = (u16)(ns - normal);
             for (u32 i = 0; i < normal; ++i) reach(&L, succ[i]);
             for (u32 sb = nb; sb < f->blocks.count; ++sb)
                 for (u32 k = 0; k < f->blocks.data[sb].nsucc; ++k) reach(&L, f->succs.data[f->blocks.data[sb].succ + k]);

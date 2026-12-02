@@ -178,7 +178,9 @@ struct PirOp {
 
 // ---- blocks / function ----
 
-enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub */, PB_UNREACHABLE = 2 };
+// PB_PIECE (with PB_SYNTH): the rest of a bytecode block split inside a guarded range (vl_jvm.cpp), `start` = its
+// first instruction
+enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub */, PB_UNREACHABLE = 2, PB_PIECE = 4 };
 constexpr u64 PIR_BLK_CALL = 1ull << 63;   // PirFunc.blk_wmask: the block contains a call
 
 struct PirBlock {

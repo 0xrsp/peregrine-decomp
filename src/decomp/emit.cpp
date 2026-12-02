@@ -3788,6 +3788,7 @@ static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt) {
 }
 
 static bool switch_copies(OutState* O, u32 b, bool emit);
+static void eh_copies(OutState* O, u32 b);
 
 static void terminator(OutState* O, u32 b, u32 next) {
     PirFunc* f = O->f;
@@ -3801,7 +3802,8 @@ static void terminator(OutState* O, u32 b, u32 next) {
     }
     const u32* succ = f->succs.data + B.succ;
     if (term == NONE) {
-        if (B.nsucc == 1) {
+        if (B.nsucc >= 1 && B.nsucc == 1u + B.neh) {
+            eh_copies(O, b);
             edge_copies(O, b, succ[0]);
             if (succ[0] != next) gotoblk(O, succ[0]);
         }
@@ -3824,6 +3826,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
         }
         case P_BRANCH:
             if (!B.nsucc) return;
+            eh_copies(O, b);
             edge_copies(O, b, succ[0]);
             if (succ[0] != next || O->il) gotoblk(O, succ[0], term);
             return;
@@ -4347,6 +4350,11 @@ static i32 ip_state(const OutState* O, Rva at) {
 static bool in_try(const OutState* O, const TryReg& r, u32 b) {
     const PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
+    if (B.start != RVA_NONE && (B.flags & PB_PIECE) && r.lo != RVA_NONE) {     // a piece of a split block: its start
+        for (u32 k = 0; k < r.nx; ++k)
+            if (B.start >= r.xlo[k] && B.start < r.xhi[k]) return true;
+        return B.start >= r.lo && B.start < r.hi;
+    }
     if (B.start == RVA_NONE || (B.flags & PB_SYNTH)) return false;
     const Analysis* a = f->an;
     const Block& ab = a->blocks[a->funcs[f->func].first_block + b];
@@ -4479,6 +4487,7 @@ static void handler_again(OutState* O) {
 // PIR block starting at rva (bytecode blocks are the analysis blocks, in address order), NONE.
 static u32 vm_block_at(const PirFunc* f, Rva rva) {
     u32 lo = 0, hi = f->blocks.count;
+    while (hi && (f->blocks.data[hi - 1].flags & PB_SYNTH)) --hi;      // (synthetic blocks follow, unsorted)
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
         if (f->blocks.data[mid].start < rva) lo = mid + 1;
@@ -4504,6 +4513,11 @@ static void collect_vm_tries(OutState* O) {
     const u32 m = vm_method_starting(mod, f->an->funcs[f->func].start);
     if (m == VM_NONE || m >= mod->method_count) return;
     const VmMethod& vm = mod->methods[m];
+    // clauses of the same guarded range share one try (catch after catch), handlers in clause order, also when the
+    // table interleaves ranges (javac: each handler's clauses for every piece of the range in turn)
+    struct Clause { Rva lo, hi; VmHandler h; u32 range; };
+    Vec<Clause> cl = {};
+    u32 nranges = 0;
     for (u32 e = vm.first_eh; e < (u32)vm.first_eh + vm.eh_count && e < mod->eh_count; ++e) {
         const VmEh& h = mod->ehs[e];
         if (h.try_start == RVA_NONE || h.try_end <= h.try_start) continue;
@@ -4514,38 +4528,35 @@ static void collect_vm_tries(OutState* O) {
         if (f->vm->isa == ISA_JVM && vh.kind == VEH_FINALLY) vh.kind = VEH_CATCH;     // javac's `any`: catch (Throwable)
         if (h.catch_type) short_type(vm_str(mod, h.catch_type), vh.type, sizeof(vh.type));
         if (vh.block == NONE || f->blocks.data[vh.block].rpo == NONE) continue;
-        // clauses of the same guarded range share one try (catch after catch); handlers stay in clause order
-        u32 r = NONE;
-        // a multi-catch (javac `catch (A | B e)`): the same handler block under another type
+        u32 range = NONE;
         bool joined = false;
-        for (u32 i = 0; i < O->tries.count && !joined; ++i) {
-            TryReg& q = O->tries.data[i];
-            if (q.kind != TRY_VM || q.lo != h.try_start || q.hi != h.try_end) continue;
-            for (u32 k = 0; k < q.vm_count && !joined; ++k) {
-                VmHandler& x = O->vmh.data[q.vm_first + k];
-                if (x.block != vh.block || x.kind != vh.kind || x.filter != vh.filter) continue;
-                const size_t n = strlen(x.type);
-                if (vh.type[0] && x.type[0] && n + strlen(vh.type) + 4 < sizeof(x.type)) snprintf(x.type + n, sizeof(x.type) - n, " | %s", vh.type);
-                joined = true;
-            }
+        for (u32 i = 0; i < cl.count && !joined; ++i) {
+            Clause& q = cl.data[i];
+            if (q.lo != h.try_start || q.hi != h.try_end) continue;
+            range = q.range;
+            // a multi-catch (javac `catch (A | B e)`): the same handler block under another type
+            if (q.h.block != vh.block || q.h.kind != vh.kind || q.h.filter != vh.filter) continue;
+            const size_t n = strlen(q.h.type);
+            if (vh.type[0] && q.h.type[0] && n + strlen(vh.type) + 4 < sizeof(q.h.type)) snprintf(q.h.type + n, sizeof(q.h.type) - n, " | %s", vh.type);
+            joined = true;
         }
         if (joined) continue;
-        for (u32 i = 0; i < O->tries.count && r == NONE; ++i)
-            if (O->tries.data[i].kind == TRY_VM && O->tries.data[i].lo == h.try_start && O->tries.data[i].hi == h.try_end &&
-                O->tries.data[i].vm_first + O->tries.data[i].vm_count == O->vmh.count)
-                r = i;
-        if (r == NONE) {
-            TryReg t = {};
-            t.lo = h.try_start;
-            t.hi = h.try_end;
-            t.kind = TRY_VM;
-            t.vm_first = O->vmh.count;
-            vec_push(&O->tries, t);
-            r = O->tries.count - 1;
-        }
-        vec_push(&O->vmh, vh);
-        ++O->tries.data[r].vm_count;
+        vec_push(&cl, Clause{ h.try_start, h.try_end, vh, range == NONE ? nranges++ : range });
     }
+    for (u32 r = 0; r < nranges; ++r) {
+        TryReg t = {};
+        t.kind = TRY_VM;
+        t.vm_first = O->vmh.count;
+        for (u32 i = 0; i < cl.count; ++i) {
+            if (cl.data[i].range != r) continue;
+            t.lo = cl.data[i].lo;
+            t.hi = cl.data[i].hi;
+            vec_push(&O->vmh, cl.data[i].h);
+            ++t.vm_count;
+        }
+        if (t.vm_count) vec_push(&O->tries, t);
+    }
+    vec_free(&cl);
     // pieces of one try (the same handlers for several guarded ranges: d8 / javac split ranges around code that cannot
     // throw, or around a duplicated finally): one region with extra ranges
     for (u32 i = 0; i < O->tries.count; ++i) {
@@ -5108,6 +5119,45 @@ static bool switch_copies(OutState* O, u32 b, bool emit) {
         }
     }
     return true;
+}
+
+// Phi copies for a handler on the exception edges of block b (bytecode: the block's end state is the state where it
+// throws, vl_jvm.cpp pieces): at the end of b, each one that no other successor's value of that variable needs.
+static void eh_copies(OutState* O, u32 b) {
+    PirFunc* f = O->f;
+    const PirBlock& B = f->blocks.data[b];
+    if (!B.neh || B.neh > B.nsucc) return;
+    const u32* succ = f->succs.data + B.succ;
+    auto is_eh = [&](u32 s) {
+        for (u32 k = B.nsucc - B.neh; k < B.nsucc; ++k) if (succ[k] == s) return true;
+        return false;
+    };
+    for (u32 i = 0; i < O->copies.count; ++i) {
+        const EdgeCopy& c = O->copies.data[i];
+        if (c.pred != b || !is_eh(c.succ)) continue;
+        bool first = true;
+        for (u32 j = 0; j < i && first; ++j)
+            first = !(O->copies.data[j].pred == b && is_eh(O->copies.data[j].succ) && O->copies.data[j].dst_root == c.dst_root);
+        if (!first) continue;
+        bool safe = true;
+        for (u32 k = 0; k < B.nsucc && safe; ++k) {
+            const u32 t = succ[k];
+            if (t == c.succ) continue;
+            u32 other = NONE;
+            for (u32 j = 0; j < O->copies.count && other == NONE; ++j)
+                if (O->copies.data[j].pred == b && O->copies.data[j].succ == t && O->copies.data[j].dst_root == c.dst_root) other = j;
+            safe = other != NONE ? O->copies.data[other].src == c.src : !web_used_on_edge(O, c.dst_root, b, t);
+        }
+        TreeInfo ti = {};
+        tree_walk(O, c.src, &ti, 0);
+        for (u32 j = 0; j < O->copies.count && safe; ++j) {
+            if (O->copies.data[j].pred != b || O->copies.data[j].dst_root == c.dst_root) continue;
+            for (u32 k = 0; k < ti.nvars; ++k) safe &= ti.vars[k] != O->copies.data[j].dst_root;
+        }
+        if (!safe) continue;
+        const u32 dv = O->rootvar.data[c.dst_root];
+        if (dv != NONE) assign(O, dv, c.src);
+    }
 }
 
 // switch with its case bodies inline. Returns the index after the switch or NONE.
@@ -6108,10 +6158,12 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text) {
             // (bytecode exception edges count for the order: a handler comes after the code it guards)
             for (u32 k = 0; k < B.nsucc; ++k) live.data[B.succ + k] = succ_live(f, b, k) || (B.neh && k + B.neh >= B.nsucc);
         }
+        // a try's guarded blocks and its handlers are groups of their own (the body stays together before them)
         for (u32 i = 0; i < O->order.count; ++i)
-            for (u32 r = 0; r < O->tries.count && r < 32; ++r)
-                if (in_try(O, O->tries.data[r], O->order.data[i]) || in_vm_handler(O, O->tries.data[r], O->order.data[i]))
-                    group.data[O->order.data[i]] |= 1u << r;
+            for (u32 r = 0; r < O->tries.count && r < 16; ++r) {
+                if (in_try(O, O->tries.data[r], O->order.data[i])) group.data[O->order.data[i]] |= 1u << r;
+                if (in_vm_handler(O, O->tries.data[r], O->order.data[i])) group.data[O->order.data[i]] |= 1u << (16 + r);
+            }
         dc_structure_order(f, live.data, O->tries.count ? group.data : nullptr, key.data, &O->order);
         vec_free(&live);
         vec_free(&group);

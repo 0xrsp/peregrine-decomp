@@ -120,17 +120,9 @@ static bool cut_blocks(CDoc* d, ListingIndex* ix) {
     u32 n = 0, pos = 0;
     for (u32 f = 0; f < a->func_count; ++f) {
         d->funcs[f].block = NONE;
-        const Func& fn = a->funcs[f];
-        const u32 item = listing_line_of(ix, fn.start);
-        const LsLine* il = item != NONE ? listing_line(ix, item) : nullptr;
-        if (!il || il->rva != fn.start || item < pos) continue;     // not an item start (inside data / another item)
-        u32 hs = listing_header_start(ix, item);
-        if (hs < pos) hs = pos;
-        Rva er = fn.end > fn.start ? fn.end : fn.start + 1;
-        if (f + 1 < a->func_count && a->funcs[f + 1].start < er) er = a->funcs[f + 1].start;
-        u32 el = listing_line_of(ix, er);
-        el = el == NONE ? ix->line_count : listing_header_start(ix, el);
-        if (el <= item) el = item + 1;
+        LsFuncLines fl;
+        if (!listing_func_lines(ix, f, &fl) || fl.item < pos) continue;     // not an item start (inside data / another item)
+        const u32 hs = fl.head < pos ? pos : fl.head, el = fl.end;
         if (hs > pos) d->blocks[n++] = { pos, hs - pos, NONE };
         d->blocks[n++] = { hs, el - hs, f };
         d->funcs[f].block = n - 1;

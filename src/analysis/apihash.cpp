@@ -11,6 +11,7 @@
 #include "fmt/image.h"
 #include <windows.h>
 #include <atomic>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -568,6 +569,7 @@ u64 module_hash(const Row& r, const char* name, const char* mod, u64 seed) {
 struct Dict {
     Arena arena;
     ApiDict d;
+    ApiDict decoy;          // every name spelled backwards: what it cracks is chance (apihash_crack)
 };
 
 Dict g_dict;
@@ -643,6 +645,24 @@ BOOL CALLBACK dict_build(PINIT_ONCE, PVOID, PVOID*) {
     }
     vec_free(&v);
     vec_free(&mods);
+    // The decoy: same lengths and letters, so a weak hash (shl1_add's small values) meets small constants as often.
+    auto backwards = [](const char* t) -> const char* {
+        const u64 len = strlen(t);
+        char* r = arena_strdup(&g_dict.arena, t, len);
+        for (u64 i = 0; r && i < len / 2; ++i) {
+            const char x = r[i];
+            r[i] = r[len - 1 - i];
+            r[len - 1 - i] = x;
+        }
+        return r ? r : "";
+    };
+    ApiDictName* dn = arena_push_array<ApiDictName>(&g_dict.arena, g_dict.d.name_count ? g_dict.d.name_count : 1);
+    const char** dm = arena_push_array<const char*>(&g_dict.arena, g_dict.d.mod_count ? g_dict.d.mod_count : 1);
+    if (dn && dm) {
+        for (u32 i = 0; i < g_dict.d.name_count; ++i) dn[i] = ApiDictName{ backwards(g_dict.d.names[i].name), backwards(g_dict.d.names[i].lib) };
+        for (u32 i = 0; i < g_dict.d.mod_count; ++i) dm[i] = backwards(g_dict.d.mods[i]);
+        g_dict.decoy = ApiDict{ dn, g_dict.d.name_count, dm, g_dict.d.mod_count };
+    }
     return TRUE;
 }
 
@@ -698,6 +718,7 @@ struct Lookup {
 };
 
 struct Hit {
+    u64 value;              // the candidate's value
     u32 cand;
     u32 scheme;             // index into the scheme list
     const char* name;
@@ -782,7 +803,7 @@ struct Cracker {
                 const u32 ci = L.ents.data[e].cand;
                 if (custom_seed && !applies(seeds, seed_count, seed, c[ci].group)) continue;
                 if (k && !applies(kents, kent_count, keys[k - 1], c[ci].group)) continue;
-                vec_push(out, Hit{ ci, scheme_base + k, name, lib, module });
+                vec_push(out, Hit{ v, ci, scheme_base + k, name, lib, module });
             }
         }
     }
@@ -826,6 +847,225 @@ struct CrackWork {
 void crack_worker(void* p) {
     CrackWork* w = (CrackWork*)p;
     for (u32 i; (i = w->next->fetch_add(1, std::memory_order_relaxed)) < w->unit_count;) w->K->run(w->units[i], &w->hits);
+}
+
+// Runs the units over dictionary D on workers (each unit hashes all of it); hits appended to *hits.
+bool crack_units(Cracker* K, const ApiDict* D, const CrackUnit* units, u32 count, Vec<Hit>* hits) {
+    K->dict = D;
+    bool ok = true;
+    for (u32 i = 0; i < count && ok; ++i) {
+        const CrackUnit& u = units[i];
+        if (u.modules || module_kind(ROWS[u.row].kind)) continue;
+        FormedNames& F = K->formed[(u.form | ROWS[u.row].form0) & 63];
+        if (!F.off) ok = formed_build(&F, D, (u8)(u.form | ROWS[u.row].form0));
+    }
+    std::atomic<u32> next{ 0 };
+    const u32 nthreads = !ok ? 0 : count < 2 ? 1 : job_threads(count < 32 ? count : 32);
+    CrackWork* work = (CrackWork*)calloc(nthreads ? nthreads : 1, sizeof(CrackWork));
+    Job* jobs = (Job*)calloc(nthreads ? nthreads : 1, sizeof(Job));
+    ok = ok && work && jobs;
+    if (ok && nthreads) {
+        for (u32 t = 0; t < nthreads; ++t) work[t] = CrackWork{ K, units, count, &next, {} };
+        for (u32 t = 1; t < nthreads; ++t) job_start(&jobs[t], crack_worker, &work[t]);
+        crack_worker(&work[0]);
+        for (u32 t = 1; t < nthreads; ++t) job_wait(&jobs[t]);
+        u32 total = hits->count;
+        for (u32 t = 0; t < nthreads; ++t) total += work[t].hits.count;
+        ok = vec_reserve(hits, total);
+        for (u32 t = 0; t < nthreads; ++t) {
+            if (ok && work[t].hits.count) {
+                memcpy(hits->data + hits->count, work[t].hits.data, (size_t)work[t].hits.count * sizeof(Hit));
+                hits->count += work[t].hits.count;
+            }
+            vec_free(&work[t].hits);
+        }
+    }
+    free(work);
+    free(jobs);
+    for (FormedNames& F : K->formed) formed_free(&F);
+    return ok;
+}
+
+// What a scheme cracked: distinct values (a hash used at many sites, or a name collision, counts once), and whether
+// one of them was compared inside a hash function without an XOR key. Sorts the hits by (scheme, value, cand, name).
+struct Score { u32 count; bool strong; };
+void score_hits(Vec<Hit>* hits, const ApiHashCand* c, const ApiHashScheme* schemes, Score* sc) {
+    if (hits->count > 1)
+        qsort(hits->data, hits->count, sizeof(Hit), [](const void* x, const void* y) {
+            const Hit &a = *(const Hit*)x, &b = *(const Hit*)y;
+            if (a.scheme != b.scheme) return a.scheme < b.scheme ? -1 : 1;
+            if (a.value != b.value) return a.value < b.value ? -1 : 1;
+            if (a.cand != b.cand) return a.cand < b.cand ? -1 : 1;
+            return a.name && b.name ? strcmp(a.name, b.name) : strcmp(a.lib ? a.lib : "", b.lib ? b.lib : "");
+        });
+    for (u32 i = 0; i < hits->count; ++i) {
+        const Hit& h = hits->data[i];
+        if (!i || hits->data[i - 1].scheme != h.scheme || hits->data[i - 1].value != h.value) ++sc[h.scheme].count;
+        sc[h.scheme].strong |= c[h.cand].strong && !schemes[h.scheme].key;
+    }
+}
+
+// A scheme's chance cracks under a uniform hash: names x the candidate values it may meet / 2^width (lam), and the
+// same over strong values. A custom seed or an XOR key only meets the candidates of the hash functions it came from.
+struct Odds { double lam, lam_strong; };
+void scheme_odds(const Cracker* K, const CrackUnit* units, u32 unit_count, Odds* out) {
+    struct GroupVals { u32 group; double vals[2], strong[2]; };
+    double all[2] = {}, all_strong[2] = {};    // distinct values (and strong ones) by width (0: 32-bit, 1: 64-bit)
+    for (u32 w = 0; w < 2; ++w) {
+        const Lookup& L = w ? K->l64 : K->l32;
+        for (u32 i = 0, j; i < L.ents.count; i = j) {
+            bool st = false;
+            for (j = i; j < L.ents.count && L.ents.data[j].v == L.ents.data[i].v; ++j) st |= K->c[L.ents.data[j].cand].strong;
+            all[w] += 1;
+            all_strong[w] += st;
+        }
+    }
+    // Candidates per group (values repeated inside a group count again: a little high, so a little strict).
+    Vec<GroupVals> gv = {};
+    for (u32 w = 0; w < 2; ++w) {
+        const Lookup& L = w ? K->l64 : K->l32;
+        for (u32 i = 0; i < L.ents.count; ++i) {
+            const ApiHashCand& cd = K->c[L.ents.data[i].cand];
+            GroupVals g = { cd.group, {}, {} };
+            g.vals[w] = 1;
+            g.strong[w] = cd.strong;
+            vec_push(&gv, g);
+        }
+    }
+    if (gv.count > 1)
+        qsort(gv.data, gv.count, sizeof(GroupVals), [](const void* x, const void* y) {
+            const u32 a = ((const GroupVals*)x)->group, b = ((const GroupVals*)y)->group;
+            return a < b ? -1 : a > b;
+        });
+    u32 ng = 0;
+    for (u32 i = 0; i < gv.count; ++i) {
+        if (ng && gv.data[ng - 1].group == gv.data[i].group) {
+            for (u32 w = 0; w < 2; ++w) {
+                gv.data[ng - 1].vals[w] += gv.data[i].vals[w];
+                gv.data[ng - 1].strong[w] += gv.data[i].strong[w];
+            }
+        } else {
+            gv.data[ng++] = gv.data[i];
+        }
+    }
+    gv.count = ng;
+    // Values the constant v of table t (seeds or keys, sorted by (value, group)) meets.
+    auto meets = [&](const ApiHashSeed* t, u32 nt, u64 v, u32 w, double* st) {
+        u32 lo = 0, hi = nt;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (t[mid].value < v) lo = mid + 1;
+            else hi = mid;
+        }
+        double sum = 0;
+        *st = 0;
+        for (u32 i = lo; i < nt && t[i].value == v; ++i) {
+            if (t[i].group == NONE) {
+                *st = all_strong[w];
+                return all[w];
+            }
+            if (i > lo && t[i - 1].group == t[i].group) continue;
+            u32 a = 0, b = gv.count;
+            while (a < b) {
+                const u32 mid = (a + b) / 2;
+                if (gv.data[mid].group < t[i].group) a = mid + 1;
+                else b = mid;
+            }
+            if (a < gv.count && gv.data[a].group == t[i].group) {
+                sum += gv.data[a].vals[w];
+                *st += gv.data[a].strong[w];
+            }
+        }
+        if (*st > all_strong[w]) *st = all_strong[w];
+        return sum < all[w] ? sum : all[w];
+    };
+    for (u32 i = 0; i < unit_count; ++i) {
+        const CrackUnit& u = units[i];
+        const Row& r = ROWS[u.row];
+        const u32 w = r.width == 64;
+        const double scale = (u.modules ? K->dict->mod_count : K->dict->name_count) / (w ? 18446744073709551616.0 : 4294967296.0);
+        for (u32 k = 0; k < u.nk; ++k) {
+            double v = all[w], st = all_strong[w];
+            if (k) v = meets(K->kents, K->kent_count, K->keys[k - 1], w, &st);
+            else if (u.custom) v = meets(K->seeds, K->seed_count, u.seed, w, &st);
+            out[u.base + k] = Odds{ v * scale, st * scale };
+        }
+    }
+    vec_free(&gv);
+}
+
+// The fewest distinct values (at least two) that chance gives fewer than one of `tries` schemes, each cracking
+// Poisson(lam) values by chance.
+u32 chance_need(double lam, double tries) {
+    for (u32 k = 2; k < 64; ++k) {
+        double t = exp(-lam), tail = 0;
+        for (u32 i = 1; i <= k; ++i) t *= lam / i;
+        for (u32 i = k; i < k + 64 && t > 0; ++i) {
+            tail += t;
+            t *= lam / (i + 1);
+        }
+        if (tail * tries < 1) return k;
+    }
+    return 64;
+}
+
+// Which schemes to believe: those whose cracks chance can't explain (DESIGN.md §6.5, API hashing). Under a uniform
+// hash a scheme cracks Poisson(lam) values by chance (scheme_odds); it needs chance_need() distinct values over all
+// the schemes tried, or one strong value while among the narrowest schemes whose chance strong cracks sum under one.
+// A weak hash beats that model (shl1_add's small values among small constants, patterned keys): the schemes that
+// pass are run again over the decoy dictionary, and its cracks (the scheme's own and its row's mean) stand for the
+// chance rate when higher. Scores the hits into sc (sorting them); false when out of memory.
+bool believe_schemes(Cracker* K, const CrackUnit* units, u32 unit_count, Score* sc, u8* believed) {
+    const u32 ns = K->schemes.count;
+    Score* dsc = (Score*)calloc(ns ? ns : 1, sizeof(Score));
+    Odds* odds = (Odds*)calloc(ns ? ns : 1, sizeof(Odds));
+    Vec<CrackUnit> again = {};
+    Vec<Hit> decoy = {};
+    bool ok = dsc && odds;
+    if (ok) {
+        score_hits(&K->hits, K->c, K->schemes.data, sc);
+        scheme_odds(K, units, unit_count, odds);
+        double bucket[64] = {};
+        auto bucket_of = [](double l) {
+            int e = 0;
+            frexp(l, &e);
+            return l <= 0 ? 0u : e <= -62 ? 1u : e >= 0 ? 63u : (u32)(e + 63);
+        };
+        for (u32 s = 0; s < ns; ++s) bucket[bucket_of(odds[s].lam_strong)] += odds[s].lam_strong;
+        u32 strong_cut = 0;                     // lam_strong buckets below it may believe one strong value
+        for (double sum = 0; strong_cut < 64 && (sum += bucket[strong_cut]) < 1;) ++strong_cut;
+        for (u32 s = 0; s < ns; ++s)
+            believed[s] = sc[s].count && (sc[s].count >= chance_need(odds[s].lam, ns) ||
+                                          (sc[s].strong && bucket_of(odds[s].lam_strong) < strong_cut));
+        for (u32 i = 0; i < unit_count; ++i) {
+            bool any = false;
+            for (u32 k = 0; k < units[i].nk && !any; ++k) any = believed[units[i].base + k];
+            if (any) vec_push(&again, units[i]);
+        }
+        ok = !again.count || crack_units(K, &g_dict.decoy, again.data, again.count, &decoy);
+    }
+    if (ok && again.count) {
+        score_hits(&decoy, K->c, K->schemes.data, dsc);
+        double rsum[ROW_COUNT] = {}, rnum[ROW_COUNT] = {};
+        for (u32 s = 0; s < ns; ++s) {
+            if (!believed[s]) continue;
+            rsum[K->schemes.data[s].algo] += dsc[s].count;
+            rnum[K->schemes.data[s].algo] += 1;
+        }
+        for (u32 s = 0; s < ns; ++s) {
+            if (!believed[s]) continue;
+            const u8 r = K->schemes.data[s].algo;
+            double l = odds[s].lam;
+            if (l < dsc[s].count) l = dsc[s].count;
+            if (l < rsum[r] / rnum[r]) l = rsum[r] / rnum[r];
+            believed[s] = sc[s].count >= chance_need(l, ns) || (sc[s].count == 1 && !rsum[r]);
+        }
+    }
+    vec_free(&decoy);
+    vec_free(&again);
+    free(dsc);
+    free(odds);
+    return ok;
 }
 
 const u8 NAME_FORMS[] = { 0, AHN_NUL, AHN_UPPER, AHN_LOWER };
@@ -883,6 +1123,7 @@ u32 apihash_form(const char* name, u8 form, u8* out, u32 cap) {
     } else if ((form & AHN_STRIP_NT) && ((s[0] == 'N' && s[1] == 't') || (s[0] == 'Z' && s[1] == 'w'))) {
         s += 2;
     }
+    if (!*s) return 0;                  // nothing left to hash (two-letter names skipped): no name
     const bool wide = (form & AHN_WIDE) != 0;
     u32 n = 0;
     for (; *s; ++s) {
@@ -1067,66 +1308,20 @@ u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_c
     }
     vec_free(&sl);
     vec_free(&uniq);
-    bool ok = true;
-    for (u32 i = 0; i < units.count && ok; ++i) {
-        const CrackUnit& u = units.data[i];
-        if (u.modules || module_kind(ROWS[u.row].kind)) continue;
-        FormedNames& F = K.formed[(u.form | ROWS[u.row].form0) & 63];
-        if (!F.off) ok = formed_build(&F, D, (u8)(u.form | ROWS[u.row].form0));
-    }
-    // Each unit hashes the whole dictionary: split them over workers when there are a few.
-    std::atomic<u32> next{ 0 };
-    const u32 nthreads = !ok ? 0 : units.count < 2 ? 1 : job_threads(units.count < 32 ? units.count : 32);
-    CrackWork* work = (CrackWork*)calloc(nthreads ? nthreads : 1, sizeof(CrackWork));
-    Job* jobs = (Job*)calloc(nthreads ? nthreads : 1, sizeof(Job));
-    if (work && jobs && nthreads) {
-        for (u32 t = 0; t < nthreads; ++t) work[t] = CrackWork{ &K, units.data, units.count, &next, {} };
-        for (u32 t = 1; t < nthreads; ++t) job_start(&jobs[t], crack_worker, &work[t]);
-        crack_worker(&work[0]);
-        for (u32 t = 1; t < nthreads; ++t) job_wait(&jobs[t]);
-        u32 total = 0;
-        for (u32 t = 0; t < nthreads; ++t) total += work[t].hits.count;
-        if (vec_reserve(&K.hits, total)) {
-            for (u32 t = 0; t < nthreads; ++t) {
-                if (work[t].hits.count) memcpy(K.hits.data + K.hits.count, work[t].hits.data, (size_t)work[t].hits.count * sizeof(Hit));
-                K.hits.count += work[t].hits.count;
-            }
-        }
-        for (u32 t = 0; t < nthreads; ++t) vec_free(&work[t].hits);
-    }
-    free(work);
-    free(jobs);
-    for (FormedNames& F : K.formed) formed_free(&F);
-    vec_free(&units);
-    // Believe a scheme with two cracks, or one strong one without a key; candidates take the best believed scheme.
-    struct Score { u32 count; bool strong; };
+    crack_units(&K, D, units.data, units.count, &K.hits);
     Score* sc = (Score*)calloc(K.schemes.count ? K.schemes.count : 1, sizeof(Score));
+    u8* believed = (u8*)calloc(K.schemes.count ? K.schemes.count : 1, 1);
     u32 cracked = 0;
-    if (sc) {
-        // Distinct candidates per scheme: hits come grouped by scheme, a candidate may repeat (name collisions).
-        if (K.hits.count > 1)
-            qsort(K.hits.data, K.hits.count, sizeof(Hit), [](const void* x, const void* y) {
-                const Hit &a = *(const Hit*)x, &b = *(const Hit*)y;
-                if (a.scheme != b.scheme) return a.scheme < b.scheme ? -1 : 1;
-                if (a.cand != b.cand) return a.cand < b.cand ? -1 : 1;
-                return a.name && b.name ? strcmp(a.name, b.name) : strcmp(a.lib ? a.lib : "", b.lib ? b.lib : "");
-            });
-        for (u32 i = 0; i < K.hits.count; ++i) {
-            const Hit& h = K.hits.data[i];
-            if (i && K.hits.data[i - 1].scheme == h.scheme && K.hits.data[i - 1].cand == h.cand) continue;
-            ++sc[h.scheme].count;
-            sc[h.scheme].strong |= c[h.cand].strong && !K.schemes.data[h.scheme].key;
-        }
-        auto believed = [&](u32 s) { return sc[s].count >= 2 || (sc[s].count == 1 && sc[s].strong); };
+    if (sc && believed && believe_schemes(&K, units.data, units.count, sc, believed)) {
         u32 best = NONE;
         for (u32 s = 0; s < K.schemes.count; ++s)
-            if (believed(s) && (best == NONE || sc[s].count > sc[best].count)) best = s;
-        // Each candidate takes the believed scheme that cracked the most candidates (the first name on a tie).
+            if (believed[s] && (best == NONE || sc[s].count > sc[best].count)) best = s;
+        // Each candidate takes the believed scheme that cracked the most values (the first name on a tie).
         u32* taken = (u32*)malloc((size_t)n * sizeof(u32));
         if (taken) memset(taken, 0xFF, (size_t)n * sizeof(u32));
         for (u32 i = 0; taken && i < K.hits.count; ++i) {
             const Hit& h = K.hits.data[i];
-            if (!believed(h.scheme)) continue;
+            if (!believed[h.scheme]) continue;
             const u32 cur = taken[h.cand];
             if (cur != NONE && sc[cur].count >= sc[h.scheme].count) continue;
             cracked += cur == NONE;
@@ -1143,6 +1338,8 @@ u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_c
                 if (!res[i].name && !res[i].lib) res[i].scheme = K.schemes.data[best];
     }
     free(sc);
+    free(believed);
+    vec_free(&units);
     free(ss);
     vec_free(&keys);
     vec_free(&K.hits);

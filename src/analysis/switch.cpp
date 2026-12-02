@@ -385,17 +385,50 @@ static bool fall_pred(const Builder* b, Rva cur, Rva* prev) {
     return false;
 }
 
-// Branches to `cur`: returns how many, *prev = the first one.
-static u32 branch_preds(const JccRef* refs, u32 n, Rva cur, Rva* prev) {
+namespace {
+struct RefView {                        // the branches by (target, insn): DepthState.sw_refs + sw_recent
+    const JccRef* a; u32 na;
+    const JccRef* b; u32 nb;
+};
+struct RefRun {                         // the branches to one target, in insn order across both lists
+    const JccRef *a, *a_end, *b, *b_end;
+    bool next(Rva* from) {
+        if (a == a_end && b == b_end) return false;
+        const bool take_a = a != a_end && (b == b_end || a->insn < b->insn);
+        *from = take_a ? (a++)->from : (b++)->from;
+        return true;
+    }
+};
+}  // namespace
+
+static u32 refs_lower(const JccRef* r, u32 n, Rva t) {
     u32 lo = 0, hi = n;
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
-        if (refs[mid].target < cur) lo = mid + 1;
+        if (r[mid].target < t) lo = mid + 1;
         else hi = mid;
     }
-    u32 k = 0;
-    while (lo + k < n && refs[lo + k].target == cur) ++k;
-    if (k) *prev = refs[lo].from;
+    return lo;
+}
+
+static RefRun refs_to(const RefView& v, Rva t) {
+    RefRun r;
+    u32 i = refs_lower(v.a, v.na, t), k = i;
+    while (k < v.na && v.a[k].target == t) ++k;
+    r.a = v.a + i;
+    r.a_end = v.a + k;
+    i = k = refs_lower(v.b, v.nb, t);
+    while (k < v.nb && v.b[k].target == t) ++k;
+    r.b = v.b + i;
+    r.b_end = v.b + k;
+    return r;
+}
+
+// Branches to `cur`: returns how many, *prev = the first one.
+static u32 branch_preds(const RefView& v, Rva cur, Rva* prev) {
+    RefRun r = refs_to(v, cur);
+    const u32 k = (u32)((r.a_end - r.a) + (r.b_end - r.b));
+    if (k) r.next(prev);
     return k;
 }
 
@@ -440,7 +473,7 @@ enum Resolution : u8 {
 // Tries to resolve the indirect jump insns[ii]. On success the cases are pushed as work.
 // Register `reg` reaches `from` unchanged from every entry within a few dozen instructions (all predecessors walked):
 // a dispatch stub jumping to a target passed in a register.
-static bool live_in_from_entries(const Builder* b, const JccRef* refs, u32 nrefs, Rva from, u8 reg) {
+static bool live_in_from_entries(const Builder* b, const RefView& refs, Rva from, u8 reg) {
     Rva stack[64], seen[128];
     u32 sp = 0, ns = 0;
     stack[sp++] = from;
@@ -460,21 +493,16 @@ static bool live_in_from_entries(const Builder* b, const JccRef* refs, u32 nrefs
             if (sp == ARRAY_COUNT(stack)) return false;
             stack[sp++] = p;
         }
-        u32 lo = 0, hi = nrefs;
-        while (lo < hi) {
-            const u32 mid = (lo + hi) / 2;
-            if (refs[mid].target < cur) lo = mid + 1;
-            else hi = mid;
-        }
-        for (; lo < nrefs && refs[lo].target == cur; ++lo) {
+        RefRun run = refs_to(refs, cur);
+        for (Rva f; run.next(&f);) {
             if (sp == ARRAY_COUNT(stack)) return false;
-            stack[sp++] = refs[lo].from;
+            stack[sp++] = f;
         }
     }
     return true;
 }
 
-static u8 resolve_one(Builder* b, u32 ii, const JccRef* refs, u32 nrefs) {
+static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
     const Image* img = b->img;
     const Rva jmp = b->insns.data[ii].rva;
     Rva path[MAX_PATH];
@@ -486,7 +514,7 @@ static u8 resolve_one(Builder* b, u32 ii, const JccRef* refs, u32 nrefs) {
     while (n < MAX_PATH) {
         Rva p, q;
         const bool fall = fall_pred(b, path[n - 1], &p);
-        const u32 branches = branch_preds(refs, nrefs, path[n - 1], &q);
+        const u32 branches = branch_preds(refs, path[n - 1], &q);
         if (fall + branches != 1) {
             entry = fall + branches == 0;
             break;
@@ -545,7 +573,7 @@ static u8 resolve_one(Builder* b, u32 ii, const JccRef* refs, u32 nrefs) {
             // Values from memory / calls, or registers live into an entry (dispatch stubs taking the target
             // in a register), never were table entries on this path.
             if (v.origin == ORG_MEM || v.origin == ORG_CALL || (v.origin == ORG_INIT && entry)) return RES_COMPUTED;
-            if (v.origin == ORG_INIT && op.type == XOP_REG && live_in_from_entries(b, refs, nrefs, jmp, op.reg)) return RES_COMPUTED;
+            if (v.origin == ORG_INIT && op.type == XOP_REG && live_in_from_entries(b, refs, jmp, op.reg)) return RES_COMPUTED;
             return RES_NONE;
     }
 
@@ -615,37 +643,70 @@ static u8 resolve_one(Builder* b, u32 ii, const JccRef* refs, u32 nrefs) {
 }
 
 bool resolve_table_now(Builder* b, u32 ii) {
-    if (resolve_one(b, ii, nullptr, 0) != RES_SWITCH) return false;
+    if (resolve_one(b, ii, RefView{}) != RES_SWITCH) return false;
     ++b->switches;
     return true;
 }
 
-// Brings b->d.sw_refs up to the current instructions: those added since the last call are sorted by target (stable)
-// and merged in after the listed ones with equal targets, which is the stable sort of all of them in insn order.
+// Merges the sorted runs x (nx) and y (ny) by (target, insn) into out.
+static void merge_refs(const JccRef* x, u32 nx, const JccRef* y, u32 ny, JccRef* out) {
+    u32 i = 0, j = 0, k = 0;
+    while (i < nx || j < ny)
+        out[k++] = j == ny || (i < nx && (x[i].target < y[j].target || (x[i].target == y[j].target && x[i].insn < y[j].insn)))
+                       ? x[i++] : y[j++];
+}
+
+// Brings the branch lists up to the current instructions: those added since the last call, and listed ones that
+// became direct jumps (sw_jumped), are sorted by (target, insn) and merged into sw_recent; sw_recent goes into
+// sw_refs once it holds more than a sixteenth of it (each call then costs the recent list, not all branches).
 static bool update_refs(Builder* b) {
     Vec<JccRef>* refs = &b->d.sw_refs;
+    Vec<JccRef>* recent = &b->d.sw_recent;
+    Vec<u32>* jumped = &b->d.sw_jumped;
     u32 from = b->d.sw_refs_insns;
     if (from > b->insns.count) from = 0;
-    if (!from) refs->count = 0;
-    const u32 old = refs->count;
+    if (!from) refs->count = recent->count = jumped->count = 0;
+    // New ones at the end of sw_refs (when empty) or of sw_recent: jumped ones first (all below `from`), in insn order.
+    Vec<JccRef>* dst = refs->count ? recent : refs;
+    const u32 old = dst->count;
+    if (jumped->count > 1)
+        qsort(jumped->data, jumped->count, sizeof(u32), [](const void* x, const void* y) {
+            const u32 p = *(const u32*)x, q = *(const u32*)y;
+            return p < q ? -1 : p > q ? 1 : 0;
+        });
+    for (u32 k = 0; k < jumped->count; ++k) {
+        const u32 i = jumped->data[k];
+        const Insn& in = b->insns.data[i];
+        if (i < from && in.flow == FLOW_JMP && in.target != RVA_NONE && !vec_push(dst, JccRef{ in.target, in.rva, i })) return false;
+    }
+    jumped->count = 0;
     for (u32 i = from; i < b->insns.count; ++i) {
         const Insn& in = b->insns.data[i];
-        if ((in.flow == FLOW_JCC || in.flow == FLOW_JMP) && in.target != RVA_NONE && !vec_push(refs, JccRef{ in.target, in.rva }))
+        if ((in.flow == FLOW_JCC || in.flow == FLOW_JMP) && in.target != RVA_NONE && !vec_push(dst, JccRef{ in.target, in.rva, i }))
             return false;
     }
     b->d.sw_refs_insns = b->insns.count;
-    const u32 add = refs->count - old;
-    if (!add) return true;
-    JccRef* tmp = (JccRef*)malloc((size_t)refs->count * sizeof(JccRef));
-    if (!tmp) return false;
-    JccRef* fresh = refs->data + old;
-    radix_sort(fresh, tmp, add, [](const JccRef& r) { return r.target; });
-    memcpy(tmp, refs->data, (size_t)refs->count * sizeof(JccRef));
-    const JccRef* x = tmp;
-    const JccRef* y = tmp + old;
-    u32 i = 0, j = 0, k = 0;
-    while (i < old || j < add) refs->data[k++] = j == add || (i < old && x[i].target <= y[j].target) ? x[i++] : y[j++];
-    free(tmp);
+    const u32 add = dst->count - old;
+    if (add) {
+        JccRef* tmp = (JccRef*)malloc((size_t)dst->count * sizeof(JccRef));
+        if (!tmp) return false;
+        radix_sort(dst->data + old, tmp, add, [](const JccRef& r) { return r.target; });
+        if (old) {
+            memcpy(tmp, dst->data, (size_t)dst->count * sizeof(JccRef));
+            merge_refs(tmp, old, tmp + old, add, dst->data);
+        }
+        free(tmp);
+    }
+    if (recent->count && recent->count > refs->count / 16) {
+        if (!vec_reserve(refs, refs->count + recent->count)) return false;
+        JccRef* tmp = (JccRef*)malloc((size_t)refs->count * sizeof(JccRef));
+        if (!tmp) return false;
+        memcpy(tmp, refs->data, (size_t)refs->count * sizeof(JccRef));
+        merge_refs(tmp, refs->count, recent->data, recent->count, refs->data);
+        refs->count += recent->count;
+        recent->count = 0;
+        free(tmp);
+    }
     return true;
 }
 
@@ -656,13 +717,13 @@ u32 resolve_switches(Builder* b) {
     b->d.sw_tried_insns = b->insns.count;
     // Conditional jumps by target: the guard of a table block that is reached by `jbe` / `jb`.
     if (!update_refs(b)) return 0;
-    const JccRef* refs = b->d.sw_refs.data;
-    const u32 nrefs = b->d.sw_refs.count;
+    const RefView refs = { b->d.sw_refs.data, b->d.sw_refs.count, b->d.sw_recent.data, b->d.sw_recent.count };
     u32 resolved = 0, keep = 0;
     for (u32 i = 0; i < pending->count; ++i) {
         const u32 ii = pending->data[i];
-        const u8 r = ii < b->insns.count ? resolve_one(b, ii, refs, nrefs) : (u8)RES_COMPUTED;
-        if (r == RES_JUMP) b->d.sw_refs_insns = 0;     // a known instruction became a direct jump: list it again
+        const u8 r = ii < b->insns.count ? resolve_one(b, ii, refs) : (u8)RES_COMPUTED;
+        // A known instruction became a direct jump: listed at the next update (or all listed again).
+        if (r == RES_JUMP && ii < b->d.sw_refs_insns && !vec_push(&b->d.sw_jumped, ii)) b->d.sw_refs_insns = 0;
         if (r != RES_NONE) {
             resolved += r == RES_SWITCH || r == RES_JUMP;
             b->switches += r == RES_SWITCH;

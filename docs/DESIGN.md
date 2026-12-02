@@ -325,8 +325,10 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
 
 - **Analysis worker.** Auto-analysis runs on a worker thread with a small job system (Win32 threads,
   ez-pc-bench `threads.cpp` style) for the parallel parts: decoding candidate regions, per-function passes
-  (frames, switch recovery, decompilation), radix sorts. Progress is published through atomics (like
-  ez-pc-bench's `BenchLive`): phase id, done / total, function count.
+  (frames, switch recovery, decompilation), radix sorts. Data-parallel loops use `job_for(n, block, cap, fn)`
+  (core/jobs.h): blocks handed out in order through one counter, the caller's thread one of the workers; results
+  that must keep a serial order go into per-block buffers merged in block order. Progress is published through
+  atomics (like ez-pc-bench's `BenchLive`): phase id, done / total, function count.
 - **Generations, not locks.** Analysis builds a complete new set of auto tables in its own arena and
   publishes it with one atomic pointer swap (`g_gen`). The UI reads only the published generation during a
   frame; an old generation is freed once the UI has finished a frame after the swap (epoch counter). No lock
@@ -423,8 +425,18 @@ The pass runs last, after the bytecode pass (it keeps function ids), and scans x
     to 32 workers. Scheme ids are handed out in the serial order and the hits are sorted before scoring, so results
     don't depend on the threads. The dictionary's names are formed once per form, the byte folds are tables, and the
     candidate filter has ~64 bits per candidate (16 Mi at most) so most probes of XOR keys miss without a search.
-  - Belief: a scheme is believed with two cracks, or one strong one without a key; each candidate takes the
-    believed scheme with the most cracks. Records keep the scheme (algorithm, form, seed, key); uncracked strong
+  - Belief (`believe_schemes`): a scheme scores the distinct values it cracked (a hash compared at 47 sites counts
+    once). Under a uniform hash it cracks Poisson(lam) values by chance, lam = names x the candidate values it can
+    meet / 2^width (a custom seed or XOR key meets only its own groups' candidates); it needs the fewest values
+    (at least two) that chance gives fewer than one of all the schemes tried, or one strong value without a key
+    while it is among the narrowest schemes (log2 buckets of the strong lam) whose chance strong cracks sum to under
+    one. Weak hashes break the uniform model (shl1_add's small values meet small constants, syswhispers' xor /
+    rotate mix meets 0x5F5F5F5F-style constants under patterned keys), so the schemes that pass are run again over
+    a decoy dictionary (every name spelled backwards: same lengths and letters, never a real export); the decoy's
+    count for the scheme, or its row's mean over the passing schemes, replaces lam when higher, and one value is
+    believed only when the row's decoy found nothing. Forms that leave nothing to hash (two-letter names under
+    inline_syscall's skip) give no name. Each candidate takes the believed scheme with the most values.
+    Records keep the scheme (algorithm, form, seed, key); uncracked strong
     candidates keep the program's best scheme, and the workspace cracks them against a project's exports with it
     and the function's constants as seeds.
   - What compilers make of lazy_importer (`tests/fixtures/lazyimp`: MSVC / clang / gcc, /Od to -O3, 2026-12-02):
@@ -1213,7 +1225,7 @@ dependency (Icicle): discuss then.
 - The emulator's panels, sessions and MCP tools (§6.18) serve them unchanged; agents may use every debugger action
   through MCP without a GUI confirmation.
 
-### 6.20 Profiling and benchmarks (core/profile*, core/toon*, api/cmds_bench.cpp)
+### 6.20 Profiling and benchmarks (core/profile*, core/toon*, api/cmds_bench.cpp, api/cmds_digest.cpp)
 
 - **`--profile F`** (every CLI command except `mcp`) samples the process while the command runs. A time-critical thread
   wakes every millisecond (`--profile-hz`), suspends the other threads one by one (`NtGetNextThread`), and walks their
@@ -1232,6 +1244,9 @@ dependency (Icicle): discuss then.
   JSON exports) and prints wall and CPU ms per operation, best of `--repeat`. `--output F` writes a TOON result with a
   hash of every output; `--baseline F` prints the speedup and marks operations whose output changed. With `--profile`
   each operation is a phase.
+- **`analysis-digest`** (`CMD_MCP_HIDDEN`, `db/an_cache.h:an_cache_digest`) prints a per-table record count and 64-bit
+  hash for every non-inline `Analysis` table (timings omitted, padding zeroed), for identical-output checks via
+  `bench <files> --ops analysis-digest`.
 
 ## 7. Performance targets (dev laptop: Ryzen 7 250, 8C/16T, NVMe)
 
@@ -2768,6 +2783,28 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   threads, forms built once, fold tables and a sparser candidate filter. Its ~16 k "lookups" there are chance matches
   (two cracks believe a scheme, and with a million schemes some reach two by chance); a belief threshold that
   grows with the number of schemes tried is in PLAN.md.
+- 2026-12-02 — Big-binary loading, second pass (libcef.dll in the GUI, §14), on `job_for` (§6.4) with identical
+  output (`analysis-digest` and `export-listing` over the bench set): the listing index walks ~4 KiB pieces of address
+  on jobs (entropy on a job of its own); a recount after edits redoes only the chunks that db records, debug globals
+  or expanded items touch and maps the built ones through `base_map`; function line spans (`LsFuncLines`, built on
+  jobs) replace the C listing's per-function header searches (`cut_blocks` cost 1.9 s on the first frame).
+  dynimports finds hash functions on jobs (prescreens, module walkers, the call sweep, hash loops, features, role
+  constants: per-block results merged in function order). Switch resolution keeps its branch list as two sorted
+  lists (`sw_refs` + the recent `sw_recent`, merged when the recent one passes 1/16; branches that became direct
+  jumps re-added through `sw_jumped`) instead of re-sorting every branch each round. CFG `reorder` fills blocks and
+  edges on jobs from a prefix sum of kept edges; `infer_noreturn`'s caller visits run on jobs. `SigHit` and `Edge`
+  padding is zeroed (the digest and the cache hash records as bytes; padding differed run to run). Tried and
+  dropped: caching gap decodes (slower: the decodes it saved were cheap); guessing the final noreturn set to skip
+  discovery rounds (unreached .pdata code — EH continuations — belongs to the root function, so the guess could be
+  checked on too little code; it failed on libcef and changed client.dll's functions). `assign_blocks` stays serial
+  (its claims depend on order).
+- 2026-12-02 — API-hash belief by chance, with a decoy dictionary (§6.5): a scheme scores distinct values and needs
+  more of them the more schemes were tried and the more candidates it could meet; one strong value only for the
+  narrowest schemes; the schemes that pass are re-run over the names spelled backwards, whose cracks stand for a weak
+  hash's own chance rate. libcef.dll: 16 206 chance cracks → 0 (1.03 M schemes; shl1_add XOR-key schemes reached 8
+  values and syswhispers module schemes 2 by chance, the decoy matched them). Every hashimp / lazyimp / dynimp crack
+  is kept; hashimp's two `dbghelp.dll!dh` "cracks" were inline_syscall's skip leaving an empty name (the FNV basis)
+  and are gone. System DLLs, client.dll and v8.dll unchanged.
 
 ## 13. Open questions
 
@@ -2781,6 +2818,39 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Big-binary loading, second pass (2026-12-02, release, 16 logical processors, machine shared with other work)
+
+Overwatch's `BlizzardBrowser\libcef.dll` (243 MB, 577 778 functions, 72.7 M listing lines, 1.11 M C-listing blocks;
+`PEREGRINE_NO_ANALYSIS_CACHE=1`):
+
+**GUI open** (`peregrine.exe libcef.dll --keys "@" --state-out ... --exit`, base `153f68f` vs after):
+
+| Step | Before | After | Notes |
+|---|---|---|---|
+| Analysis (`analysis_ms`) | 24.4 s | 18.9 s | worker thread |
+| Listing index (`index_ms`) | 2.0 s | 0.41–0.55 s | ~4–5x; ~4 KiB chunks + entropy on jobs |
+| First-frame UI freeze (`panels_ms_max`) | 1.9 s | 0.23–0.26 s | ~7–8x; C listing `cut_blocks` replaced by `LsFuncLines`; ~230 ms left in `members_view` |
+| Total before usable | ~28.3 s | ~19.7 s | |
+
+**CLI `info --no-db`** (four interleaved rounds, base `153f68f` vs after, ~46 % background host load):
+
+| Pass | Before (4 rounds, median) | After (4 rounds, median) | Notes |
+|---|---|---|---|
+| `switches` | 1.93–2.91 s (2.41 s) | 1.58–2.04 s (1.64 s) | two-list refs (`sw_refs` + `sw_recent` + `sw_jumped`) |
+| `cfg` | 2.25–2.84 s (2.66 s) | 2.05–2.53 s (2.17 s) | parallel `reorder`; `assign_blocks` stays serial |
+| `noreturn` | 0.73–0.91 s (0.86 s) | 0.61–0.88 s (0.72 s) | parallel caller evidence |
+| `dynimports` | 7.28–12.43 s (10.79 s) | 6.59–9.10 s (8.04 s) | parallel hash-function discovery (~7.0 → 4.8 s on a quiet run) + decoy belief check |
+| `total` | 19.7–28.5 s (25.9 s) | 20.7–25.4 s (21.4 s) | |
+
+- **API-hash belief with decoy dictionary**: `libcef.dll` chance export-hash cracks 16 206 → 0 (19 373 → 4 229
+  run-time lookups, 3 891 uncracked candidates). Every real crack in `hashimp`, `lazyimp` and `dynimp` fixtures is
+  kept (two `dbghelp.dll!dh` empty-name FNV-basis artifacts removed). System DLLs (System32 / SysWOW64), Deadlock
+  `client.dll` and `v8.dll` keep identical `dynimports` and `export-listing` outputs; before the belief change,
+  `analysis-digest` and `export-listing` matched across all 21 bench binaries.
+- **Dropped experiments**: gap-decode cache (slower in A/B); guessing the final noreturn set from `.pdata` to skip
+  discovery rounds (unreached EH continuations belonged to root functions, failed on `libcef.dll` and changed
+  `client.dll` from 189 → 190 noreturn functions).
 
 ### Profiler-guided speed pass (2026-12-02, profile preset, 16 logical processors, machine shared with other work)
 

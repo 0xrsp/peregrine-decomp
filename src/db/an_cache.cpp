@@ -373,6 +373,34 @@ void an_cache_key(const Program* p, const AnalysisOptions* opts, u8 out[32]) {
     vec_free(&k.m);
 }
 
+u32 an_cache_digest(const Analysis* a, AnDigest* out, u32 max) {
+    u32 n = 0;
+    for (u32 t = 0; t < ARRAY_COUNT(ROWS) && n < max; ++t) {
+        const TableRow& r = ROWS[t];
+        if (r.count_kind == CNT_INLINE) continue;          // stats: timings
+        const u8* src = (const u8*)row_data(a, r);
+        const u64 count = src ? row_count(a, r) : 0;
+        u64 h = fast_hash(&count, sizeof(count), r.id);
+        if (src && !r.nstr) {
+            h = fast_hash(src, count * r.elem, h);
+        } else if (src) {
+            u8 rec[256];
+            for (u64 i = 0; i < count; ++i) {      // strings by content, not by address
+                memcpy(rec, src + i * r.elem, r.elem);
+                for (u32 s = 0; s < r.nstr; ++s) {
+                    const char* str;
+                    memcpy(&str, rec + r.str_off[s], sizeof(str));
+                    const u64 sh = str ? fast_hash(str, strlen(str), 1) : 0;
+                    memcpy(rec + r.str_off[s], &sh, sizeof(sh));
+                }
+                h = fast_hash(rec, r.elem, h);
+            }
+        }
+        out[n++] = AnDigest{ r.id, count, h };
+    }
+    return n;
+}
+
 bool an_cache_write(const Analysis* a, Vec<u8>* out) {
     bool ok = true;
     const u32 start = out->count;

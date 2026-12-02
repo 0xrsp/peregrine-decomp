@@ -2,6 +2,7 @@
 #include "analysis/lowlevel.h"
 #include "app/stack_names.h"
 #include "db/db_types.h"
+#include "core/jobs.h"
 #include "core/vec.h"
 #include "fmt/vm/isa.h"
 #include <math.h>
@@ -386,50 +387,178 @@ static void build_entropy(ListingIndex* ix, const Image* img) {
     finish_bin();
 }
 
-// Walks every item of every range: chunks (~LISTING_CHUNK_LINES lines each), line and item counts, and with
-// `counts` the byte classes per overview bin. Replaces ix->chunks.
-static bool walk_chunks(ListingIndex* ix, u32* counts, const std::atomic<bool>* cancel) {
+// A walk over part of a range: its chunks (first_line relative to the walk), lines and items.
+namespace {
+struct LsWalk {
+    Vec<ListingChunk> chunks;
+    u64 lines;
+    u32 items;
+    bool ok;
+};
+}  // namespace
+
+// Walks the items of range ri from `from` (an item start) while r < to: chunks of ~LISTING_CHUNK_LINES lines, and with
+// `counts` the byte classes per overview bin (class_bytes: per class). Returns where it stopped (>= to, or the
+// range end).
+static Rva walk_items(const ListingIndex* ix, u32 ri, Rva from, Rva to, u32* counts, u32* class_bytes, LsWalk* o,
+                      const std::atomic<bool>* cancel) {
     const Analysis* a = ix->an;
-    Vec<ListingChunk> chunks = {};
-    u64 total = 0;
-    u32 items = 0;
-    bool ok = true;
-    if (counts) memset(ix->class_bytes, 0, sizeof(ix->class_bytes));
-    for (u32 ri = 0; ri < ix->range_count && ok; ++ri) {
-        const ListingRange& rg = ix->ranges[ri];
-        Walker w;
-        walker_seek(&w, ix, rg.start);
-        ListingChunk cur = { rg.start, (u32)total, 0, ri };
-        for (Rva r = rg.start; r < rg.end;) {
-            const Item it = next_item(&w, &rg, r);
-            const u32 n = item_lines(&w, &rg, r, it, nullptr);
-            if (cur.line_count >= LISTING_CHUNK_LINES) {
-                if (!vec_push(&chunks, cur)) { ok = false; break; }
-                cur = { r, (u32)total, 0, ri };
-            }
-            cur.line_count += n;
-            total += n;
-            ++items;
-            if (counts) {
-                const u8 cls = item_class(a, r, it.kind);
-                ix->class_bytes[cls] += it.size;
-                add_class(ix, counts, ix->range_offset[ri] + (r - rg.start), it.size, cls);
-            }
-            r += it.size;
-            if (total > 0xF0000000ull) { ok = false; break; }      // > 4 G lines: not a real binary
+    const ListingRange& rg = ix->ranges[ri];
+    Walker w;
+    walker_seek(&w, ix, from);
+    ListingChunk cur = { from, (u32)o->lines, 0, ri, 0 };
+    Rva r = from;
+    for (u32 k = 0; r < rg.end && r < to; ++k) {
+        const Item it = next_item(&w, &rg, r);
+        const u32 n = item_lines(&w, &rg, r, it, nullptr);
+        if (cur.line_count >= LISTING_CHUNK_LINES) {
+            if (!vec_push(&o->chunks, cur)) { o->ok = false; return r; }
+            cur = { r, (u32)o->lines, 0, ri, 0 };
         }
-        if (ok && cur.line_count && !vec_push(&chunks, cur)) ok = false;
-        if (cancel && cancel->load(std::memory_order_relaxed)) ok = false;
+        cur.line_count += n;
+        ++cur.items;
+        o->lines += n;
+        ++o->items;
+        if (counts) {
+            const u8 cls = item_class(a, r, it.kind);
+            class_bytes[cls] += it.size;
+            add_class(ix, counts, ix->range_offset[ri] + (r - rg.start), it.size, cls);
+        }
+        r += it.size;
+        if (o->lines > 0xF0000000ull) { o->ok = false; return r; }     // > 4 G lines: not a real binary
+        if (cancel && !(k & 0xFFFF) && cancel->load(std::memory_order_relaxed)) { o->ok = false; return r; }
     }
-    if (!ok) { vec_free(&chunks); return false; }
-    free(ix->chunks);
-    ix->chunks = chunks.data;
-    ix->chunk_count = chunks.count;
+    if (cur.line_count && !vec_push(&o->chunks, cur)) o->ok = false;
+    return r;
+}
+
+// Appends a walk's chunks to `out` after `*total` lines.
+static bool append_walk(Vec<ListingChunk>* out, const LsWalk& wk, u64* total, u32* items) {
+    if (!vec_reserve(out, out->count + wk.chunks.count)) return false;
+    for (u32 i = 0; i < wk.chunks.count; ++i) {
+        ListingChunk c = wk.chunks.data[i];
+        c.first_line = (u32)(*total + c.first_line);
+        out->data[out->count++] = c;
+    }
+    *total += wk.lines;
+    *items += wk.items;
+    return *total <= 0xF0000000ull;
+}
+
+static void set_chunks(ListingIndex* ix, Vec<ListingChunk>* chunks, u64 total, u32 items) {
+    if (ix->chunks != ix->base_chunks) free(ix->chunks);
+    ix->chunks = chunks->data;
+    ix->chunk_count = chunks->count;
     ix->line_count = (u32)total;
     ix->item_count = items;
     for (u32 i = 0; i < LISTING_CACHE; ++i) ix->cache[i].chunk = NONE;
+}
+
+// The build walk (no database) in pieces: ranges split at function starts, walked on jobs, each with its own bin
+// counts. Pieces must meet (each ends where the next starts); they do unless an item runs over a function start
+// (an overlapping instruction, a string), and then the walk is redone in one piece. Chunks start anew at each piece:
+// the lines are the same as one walk's.
+namespace {
+struct LsPiece {
+    u32 range;
+    Rva from, to, end;
+    LsWalk walk;
+};
+struct LsBuildWork {
+    const ListingIndex* ix;
+    LsPiece* pieces;
+    u32 piece_count;
+    std::atomic<u32>* next;
+    u32* counts;            // this worker's bins x classes
+    u32 class_bytes[BC_COUNT];
+    const std::atomic<bool>* cancel;
+};
+}  // namespace
+
+static void build_worker(void* p) {
+    LsBuildWork* w = (LsBuildWork*)p;
+    for (u32 i; (i = w->next->fetch_add(1, std::memory_order_relaxed)) < w->piece_count;) {
+        LsPiece& pc = w->pieces[i];
+        pc.walk.ok = true;
+        pc.end = walk_items(w->ix, pc.range, pc.from, pc.to, w->counts, w->class_bytes, &pc.walk, w->cancel);
+    }
+}
+
+static bool split_point(const Analysis* a, Rva r) {
+    if (!(a->bytes[r] & BF_CODE) || (a->bytes[r] & BF_CODE_TAIL)) return false;
+    const u32 s = lower_bound(a->strings, a->string_count, r + 1, [](const StrLit& x) { return x.rva; });
+    if (!s) return true;
+    const StrLit& st = a->strings[s - 1];
+    return (u64)st.rva + ((u64)st.len + 1) * (st.enc == STR_UTF16 ? 2 : 1) <= r;
+}
+
+static bool walk_build(ListingIndex* ix, u32* counts, const std::atomic<bool>* cancel) {
+    const Analysis* a = ix->an;
+    const u32 bins = (ix->bin_count ? ix->bin_count : 1) * BC_COUNT;
+    const u32 threads = job_threads(16);
+    const u64 target = ix->byte_count / ((u64)threads * 8) > (1u << 12) ? ix->byte_count / ((u64)threads * 8) : (1u << 12);
+    Vec<LsPiece> pieces = {};
+    u32 f = 0;
+    for (u32 ri = 0; ri < ix->range_count; ++ri) {
+        const ListingRange& rg = ix->ranges[ri];
+        Rva from = rg.start;
+        while (f < a->func_count && a->funcs[f].start < rg.start) ++f;
+        for (; threads > 1 && f < a->func_count && a->funcs[f].start < rg.end; ++f) {
+            const Rva s = a->funcs[f].start;
+            if (s - from < target || !split_point(a, s)) continue;
+            vec_push(&pieces, LsPiece{ ri, from, s, 0, {} });
+            from = s;
+        }
+        vec_push(&pieces, LsPiece{ ri, from, rg.end, 0, {} });
+    }
+    std::atomic<u32> next{ 0 };
+    const u32 nw = threads < pieces.count ? threads : pieces.count ? pieces.count : 1;
+    LsBuildWork* work = (LsBuildWork*)calloc(nw, sizeof(LsBuildWork));
+    u32* wcounts = (u32*)calloc((size_t)nw * bins, sizeof(u32));
+    Job* jobs = (Job*)calloc(nw, sizeof(Job));
+    bool ok = work && wcounts && jobs;
+    if (ok) {
+        for (u32 t = 0; t < nw; ++t) work[t] = LsBuildWork{ ix, pieces.data, pieces.count, &next, wcounts + (size_t)t * bins, {}, cancel };
+        for (u32 t = 1; t < nw; ++t) job_start(&jobs[t], build_worker, &work[t]);
+        build_worker(&work[0]);
+        for (u32 t = 1; t < nw; ++t) job_wait(&jobs[t]);
+    }
+    bool meet = ok;
+    for (u32 i = 0; ok && i < pieces.count; ++i) {
+        ok = pieces.data[i].walk.ok;
+        if (i + 1 < pieces.count && pieces.data[i + 1].range == pieces.data[i].range && pieces.data[i].end != pieces.data[i + 1].from)
+            meet = false;
+    }
+    if (cancel && cancel->load(std::memory_order_relaxed)) ok = false;
+    Vec<ListingChunk> chunks = {};
+    u64 total = 0;
+    u32 items = 0;
+    memset(ix->class_bytes, 0, sizeof(ix->class_bytes));
+    if (ok && meet) {
+        for (u32 i = 0; ok && i < pieces.count; ++i) ok = append_walk(&chunks, pieces.data[i].walk, &total, &items);
+        for (u32 t = 0; ok && t < nw; ++t) {
+            for (u32 k = 0; k < bins; ++k) counts[k] += work[t].counts[k];
+            for (u32 c = 0; c < BC_COUNT; ++c) ix->class_bytes[c] += work[t].class_bytes[c];
+        }
+    } else if (ok) {        // the pieces don't meet: one walk per range
+        for (u32 ri = 0; ok && ri < ix->range_count; ++ri) {
+            LsWalk wk = { {}, 0, 0, true };
+            walk_items(ix, ri, ix->ranges[ri].start, ix->ranges[ri].end, counts, ix->class_bytes, &wk, cancel);
+            ok = wk.ok && append_walk(&chunks, wk, &total, &items);
+            vec_free(&wk.chunks);
+        }
+    }
+    for (u32 i = 0; i < pieces.count; ++i) vec_free(&pieces.data[i].walk.chunks);
+    vec_free(&pieces);
+    free(work);
+    free(wcounts);
+    free(jobs);
+    if (!ok) { vec_free(&chunks); return false; }
+    set_chunks(ix, &chunks, total, items);
     return true;
 }
+
+static bool build_func_lines(ListingIndex* ix, const std::atomic<bool>* cancel);
 
 bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>* cancel) {
     *ix = {};
@@ -453,7 +582,23 @@ bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>*
     for (u32 i = 0; i < img->seg_count; ++i) ix->seg_entropy[i] = -1.0f;
     for (u32 i = 0; i < LISTING_CACHE; ++i) ix->cache[i].chunk = NONE;
 
-    bool ok = walk_chunks(ix, counts, cancel);
+    // Entropy (bins[].entropy, seg_entropy) reads only the image: on a job next to the walk.
+    struct EntropyArg { ListingIndex* ix; const Image* img; } ea = { ix, img };
+    Job entropy_job;
+    job_start(&entropy_job, [](void* p) { build_entropy(((EntropyArg*)p)->ix, ((EntropyArg*)p)->img); }, &ea);
+    bool ok = walk_build(ix, counts, cancel);
+    job_wait(&entropy_job);
+    if (ok) {
+        // The recounts start from these chunks.
+        ix->base_chunks = (ListingChunk*)malloc((size_t)(ix->chunk_count ? ix->chunk_count : 1) * sizeof(ListingChunk));
+        ok = ix->base_chunks != nullptr;
+        if (ok) memcpy(ix->base_chunks, ix->chunks, (size_t)ix->chunk_count * sizeof(ListingChunk));
+        ix->base_count = ok ? ix->chunk_count : 0;
+        ix->base_map = ok ? (u32*)malloc((size_t)(ix->base_count ? ix->base_count : 1) * sizeof(u32)) : nullptr;
+        ok = ok && ix->base_map;
+        for (u32 i = 0; ok && i < ix->base_count; ++i) ix->base_map[i] = i;
+        ok = ok && build_func_lines(ix, cancel);
+    }
     if (ok) {
         // Dominant class per bin; ties go to the more specific class (code > string > data > unexplored).
         static const u8 prio[BC_COUNT] = { BC_CODE, BC_STRING, BC_DATA, BC_UNEXPLORED, BC_UNINIT };
@@ -466,7 +611,6 @@ bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>*
             }
             ix->bins[b].cls = best;
         }
-        build_entropy(ix, img);
     }
     free(counts);
     if (!ok) listing_free(ix);
@@ -474,15 +618,85 @@ bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>*
 }
 
 void listing_free(ListingIndex* ix) {
-    free(ix->chunks);
+    if (ix->chunks != ix->base_chunks) free(ix->chunks);
+    free(ix->base_chunks);
+    free(ix->base_map);
+    free(ix->func_lines);
     arena_free(&ix->arena);
     *ix = {};
 }
 
-bool listing_recount(ListingIndex* ix) {
-    if (!ix->an || !ix->cache) return false;
+// Marks the build chunks that [rva, rva + size) touches.
+static void mark_chunks(const ListingIndex* ix, u8* mark, Rva rva, u64 size) {
+    const ListingChunk* b = ix->base_chunks;
+    u32 c = lower_bound(b, ix->base_count, rva + 1, [](const ListingChunk& x) { return x.start; });
+    if (c) --c;                     // the last chunk starting at or before rva
+    const u64 end = (u64)rva + (size ? size : 1);
+    for (; c < ix->base_count && b[c].start < end; ++c) mark[c] = 1;
+}
+
+bool listing_recount(ListingIndex* ix, bool full) {
+    if (!ix->an || !ix->cache || !ix->base_chunks || !ix->base_map) return false;
     ix->db_version = ix->db ? ix->db->version : 0;
-    return walk_chunks(ix, nullptr, nullptr);
+    const u32 nb = ix->base_count;
+    u8* mark = (u8*)calloc(nb ? nb : 1, 1);
+    if (!mark) return false;
+    if (full) memset(mark, 1, nb);
+    // Where the database adds or changes lines (next_item / item_lines): user names, comments, defines, applied types,
+    // the debug info's typed globals and expanded items.
+    Database* db = (Database*)ix->db;
+    if (db) {
+        static const u8 tables[] = { UT_NAME, UT_COMMENT, UT_DEFINE, UT_DATATYPE };
+        for (u8 t : tables) {
+            const Vec<UserRec>& v = db->tables[t];
+            for (u32 i = 0; i < v.count; ++i)
+                mark_chunks(ix, mark, v.data[i].rva, t == UT_DEFINE || t == UT_DATATYPE ? v.data[i].v1 : 1);
+        }
+        u32 ng = 0;
+        const DebugTyped* g = db_debug_globals(db, &ng);
+        const TypeTable* tt = ng ? db_types(db) : nullptr;
+        for (u32 i = 0; i < ng; ++i) mark_chunks(ix, mark, g[i].rva, type_size(tt, g[i].type));
+        for (u32 i = 0; ix->expanded && i < ix->expanded->count; ++i) mark_chunks(ix, mark, ix->expanded->data[i], 1);
+    }
+    // Marked chunks are walked again up to the next build chunk; a walk that runs past it (an item reaching over the
+    // boundary) continues into that chunk.
+    Vec<ListingChunk> out = {};
+    u64 total = 0;
+    u32 items = 0;
+    bool ok = vec_reserve(&out, nb);
+    Rva carry = RVA_NONE;           // where the last walk stopped, in range carry_range
+    u32 carry_range = NONE;
+    for (u32 i = 0; i < nb; ++i) ix->base_map[i] = NONE;
+    for (u32 i = 0; ok && i < nb; ++i) {
+        const ListingChunk& b = ix->base_chunks[i];
+        const bool same_next = i + 1 < nb && ix->base_chunks[i + 1].range == b.range;
+        const Rva next = same_next ? ix->base_chunks[i + 1].start : ix->ranges[b.range].end;
+        const bool carried = carry_range == b.range && carry != RVA_NONE && carry > b.start;
+        if (carried && carry >= next) continue;     // the previous walk covered this chunk
+        if (!mark[i] && !carried) {
+            ListingChunk c = b;
+            c.first_line = (u32)total;
+            ix->base_map[i] = out.count;
+            ok = vec_push(&out, c);
+            total += b.line_count;
+            items += b.items;
+            carry = RVA_NONE;
+            continue;
+        }
+        LsWalk wk = { {}, 0, 0, true };
+        carry = walk_items(ix, b.range, carried ? carry : b.start, next, nullptr, nullptr, &wk, nullptr);
+        carry_range = b.range;
+        ok = wk.ok && append_walk(&out, wk, &total, &items);
+        vec_free(&wk.chunks);
+    }
+    free(mark);
+    if (!ok) {
+        for (u32 i = 0; i < nb; ++i) ix->base_map[i] = NONE;     // the old chunks stay: every span is looked up
+        vec_free(&out);
+        return false;
+    }
+    set_chunks(ix, &out, total, items);
+    return true;
 }
 
 // ---- lookups ---------------------------------------------------------------------------------------
@@ -573,6 +787,130 @@ bool listing_item_at(ListingIndex* ix, Rva rva, Rva* start, u32* size) {
     if (!l || rva < l->rva || rva - l->rva >= (l->size ? l->size : 1)) return false;
     *start = l->rva;
     *size = l->size;
+    return true;
+}
+
+u32 listing_header_start(ListingIndex* ix, u32 item_line) {
+    const LsLine* it = listing_line(ix, item_line);
+    if (!it) return item_line;
+    const Rva r = it->rva;
+    u32 s = item_line;
+    while (s > 0) {
+        const LsLine* p = listing_line(ix, s - 1);
+        if (!p || p->rva != r || lk_is_item(p->kind)) break;
+        --s;
+    }
+    return s;
+}
+
+// ---- function lines ------------------------------------------------------------------------------
+// The C mode cuts the listing at every function (clisting_view.cpp): two address lookups per function, a chunk walk
+// each. The build does them on jobs (lookups through a cache of each job's own); after a recount, a span whose chunks
+// were kept moves with them and only the others are looked up again.
+
+static void lookup_func_lines(ListingIndex* ix, u32 f, LsFuncLines* out) {
+    const Analysis* a = ix->an;
+    const Func& fn = a->funcs[f];
+    *out = { NONE, NONE, NONE };
+    const u32 item = listing_line_of(ix, fn.start);
+    const LsLine* il = item != NONE ? listing_line(ix, item) : nullptr;
+    if (!il || il->rva != fn.start) return;
+    Rva er = fn.end > fn.start ? fn.end : fn.start + 1;
+    if (f + 1 < a->func_count && a->funcs[f + 1].start < er) er = a->funcs[f + 1].start;
+    u32 el = listing_line_of(ix, er);
+    if (el != NONE) {
+        el = listing_header_start(ix, el);
+        if (el <= item) el = item + 1;
+    }
+    out->head = listing_header_start(ix, item);
+    out->item = item;
+    out->end = el;
+}
+
+namespace {
+struct LsSpanWork {
+    const ListingIndex* ix;
+    std::atomic<u32>* next;
+    const std::atomic<bool>* cancel;
+    bool ok;
+};
+}  // namespace
+
+static void span_worker(void* p) {
+    LsSpanWork* w = (LsSpanWork*)p;
+    ListingIndex local = *w->ix;        // the build's tables (read only), lookups through a cache of its own
+    local.cache = (ListingCacheEntry*)malloc(LISTING_CACHE * sizeof(ListingCacheEntry));
+    if (!local.cache) { w->ok = false; return; }
+    for (u32 i = 0; i < LISTING_CACHE; ++i) local.cache[i].chunk = NONE;
+    local.stamp = 0;
+    const u32 n = local.an->func_count;
+    constexpr u32 BLOCK = 2048;         // neighbours share chunks
+    for (u32 b; (b = w->next->fetch_add(BLOCK, std::memory_order_relaxed)) < n;) {
+        if (w->cancel && w->cancel->load(std::memory_order_relaxed)) { w->ok = false; break; }
+        for (u32 f = b; f < n && f - b < BLOCK; ++f) lookup_func_lines(&local, f, &w->ix->func_lines[f]);
+    }
+    free(local.cache);
+}
+
+static bool build_func_lines(ListingIndex* ix, const std::atomic<bool>* cancel) {
+    const u32 n = ix->an->func_count;
+    ix->func_lines = (LsFuncLines*)malloc((size_t)(n ? n : 1) * sizeof(LsFuncLines));
+    if (!ix->func_lines) return false;
+    const u32 nw = job_threads(16);
+    LsSpanWork* work = (LsSpanWork*)calloc(nw, sizeof(LsSpanWork));
+    Job* jobs = (Job*)calloc(nw, sizeof(Job));
+    std::atomic<u32> next{ 0 };
+    bool ok = work && jobs;
+    if (ok) {
+        for (u32 t = 0; t < nw; ++t) work[t] = LsSpanWork{ ix, &next, cancel, true };
+        for (u32 t = 1; t < nw; ++t) job_start(&jobs[t], span_worker, &work[t]);
+        span_worker(&work[0]);
+        for (u32 t = 1; t < nw; ++t) job_wait(&jobs[t]);
+        for (u32 t = 0; t < nw; ++t) ok = ok && work[t].ok;
+    }
+    free(work);
+    free(jobs);
+    return ok;
+}
+
+// Line of the base chunks -> line now, NONE when its chunk was walked again.
+static u32 map_base_line(const ListingIndex* ix, u32 line) {
+    if (line == NONE) return ix->line_count;
+    const ListingChunk* b = ix->base_chunks;
+    u32 lo = 0, hi = ix->base_count;
+    if (!hi || line < b[0].first_line) return NONE;
+    while (hi - lo > 1) {
+        const u32 mid = (lo + hi) / 2;
+        if (b[mid].first_line <= line) lo = mid;
+        else hi = mid;
+    }
+    const u32 m = ix->base_map[lo];
+    if (m == NONE || line - b[lo].first_line >= b[lo].line_count) return NONE;
+    return ix->chunks[m].first_line + (line - b[lo].first_line);
+}
+
+bool listing_func_lines(ListingIndex* ix, u32 f, LsFuncLines* out, bool lookup) {
+    *out = { NONE, NONE, NONE };
+    if (!ix->an || f >= ix->an->func_count || !ix->chunk_count) return false;
+    if (!lookup && ix->func_lines && ix->base_map) {
+        const LsFuncLines& b = ix->func_lines[f];
+        if (b.item != NONE) {
+            const u32 h = map_base_line(ix, b.head), i = map_base_line(ix, b.item), e = map_base_line(ix, b.end);
+            if (h != NONE && i != NONE && e != NONE) {
+                *out = { h, i, e };
+                return true;
+            }
+        } else {
+            // Not an item start in the build: still so when the chunk holding the start was kept.
+            const Rva r = ix->an->funcs[f].start;
+            const ListingChunk* bc = ix->base_chunks;
+            const u32 c = lower_bound(bc, ix->base_count, r + 1, [](const ListingChunk& x) { return x.start; });
+            if (c && ix->base_map[c - 1] != NONE && r < ix->ranges[bc[c - 1].range].end) return false;
+        }
+    }
+    lookup_func_lines(ix, f, out);
+    if (out->item == NONE) return false;
+    if (out->end == NONE) out->end = ix->line_count;
     return true;
 }
 

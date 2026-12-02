@@ -53,7 +53,7 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen hos
 ## Open items
 
 - **GUI**: rebindable keys; search over the decompiler output; saving moved graph nodes / views in the database;
-  graph node grouping.
+  graph node grouping; first-frame `members_view` cost (~230 ms on libcef.dll).
 - **MCP**: record a session with Claude Code as the client; `open_binary` from an agent opening a visible GUI tab.
 - **Analysis**: feed VSA results back into the analysis (indirect jumps / calls); jump-reached fragments that analysis
   splits into their own function (deadlock.exe sub_140011B60) should belong to their parent.
@@ -76,12 +76,9 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen hos
     - Plain-string walkers (peb_lookup, FreshyCalls' `CallSyscall("NtX")`, BananaPhone's `GetSysID("NtX")`) as
       resolvers by name; HashDB rows not ported (chrysalis, d0nut, danabot, single_camper, murmur2_lummas, crc64).
     - CallObfuscator (`.cobf` TLS callback rewriting the IAT) and VMProtect / Themida import stubs.
-    - False positives on big programs: libcef.dll (Chromium) gets ~16 k chance "lookups" (1.03 M schemes tried; two
-      cracks believe one). Believe a scheme only when its crack count is unlikely by chance given the schemes tried
-      and the candidates each could hit (names x candidates / 2^width per scheme); maybe cap seeds / XOR keys per
-      group. Changes output: check the hashimp / lazyimp / dynimp fixtures keep every crack (DESIGN.md §12, §14).
-    - The rest of `dynimports` on libcef (~5 s): finding hash functions decodes per instruction serially; per function
-      it could run on jobs.
+    - Big programs that only look like API hashing: libcef.dll still finds ~3.9 k uncracked candidates in
+      ~4.2 k "lookups" (`dynimports --all`) and tries 1.03 M schemes (~2 s of crack). Fewer hash functions (a hash
+      loop next to an export walker it is reached from), or a cap on seeds / XOR keys per group.
   - Names held in a table and resolved in a loop (`try_get_function_slow`, CRT `module_names` arrays).
   - Names from stack strings or decrypted at run time (xorstr): needs the emulator's function mode.
   - `LdrGetProcedureAddress` / `MmGetSystemRoutineAddress` (`ANSI_STRING` / `UNICODE_STRING` arguments).

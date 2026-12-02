@@ -16,6 +16,21 @@ static bool open_fixture(Program* p, const char* name) {
     return program_open(p, path, err, sizeof(err));
 }
 
+// Function spans carried from the build agree with looking them up; returns how many functions have one.
+static u32 check_func_lines(ListingIndex* ix) {
+    u32 n = 0, bad = 0;
+    for (u32 f = 0; f < ix->an->func_count; ++f) {
+        LsFuncLines a, b;
+        const bool fa = listing_func_lines(ix, f, &a), fb = listing_func_lines(ix, f, &b, true);
+        if (fa != fb || (fa && (a.head != b.head || a.item != b.item || a.end != b.end))) {
+            if (!bad++) CHECKF(false, "function %u: %u %u/%u/%u vs %u %u/%u/%u", f, fa, a.head, a.item, a.end, fb, b.head, b.item, b.end);
+        }
+        n += fb;
+    }
+    CHECKF(bad == 0, "%u functions differ", bad);
+    return n;
+}
+
 // Walks every line once and checks the item coverage invariants; returns the number of item lines.
 static u32 check_coverage(ListingIndex* ix) {
     u32 items = 0, range = 0;
@@ -68,6 +83,7 @@ static void check_fixture(const char* name) {
     CHECK(tiled);
     const u32 items = check_coverage(ix);
     CHECK(items == ix->item_count);
+    CHECKF(check_func_lines(ix) * 2 >= a->func_count, "%s: function spans", name);
 
     // Every instruction start maps to its own line; a byte inside an item maps to that item.
     u32 bad = 0;
@@ -205,9 +221,21 @@ TEST(test_listing_user_edits, "listing with database edits") {
     CHECK(db_set_comment(&db, code, CMT_PRE, "first line\nsecond line", SRC_GUI));
     CHECK(db_set_comment(&db, code, CMT_EOL, "end of line", SRC_GUI));
     CHECK(db_define(&db, data, 16, DEF_DATA, 4, SRC_GUI));
+    CHECK(check_func_lines(ix) > 10);
     ix->db = &db;
     CHECK(listing_recount(ix));
     CHECK(ix->db_version == db.version);
+    CHECK(check_func_lines(ix) > 10);
+    {   // The partial recount matches walking every chunk again.
+        const u32 n = ix->chunk_count, lines = ix->line_count;
+        ListingChunk* part = (ListingChunk*)malloc((n ? n : 1) * sizeof(ListingChunk));
+        if (part) memcpy(part, ix->chunks, n * sizeof(ListingChunk));
+        CHECK(part && listing_recount(ix, true));
+        CHECKF(ix->line_count == lines && ix->chunk_count == n, "%u/%u lines, %u/%u chunks", lines, ix->line_count,
+               n, ix->chunk_count);
+        CHECK(part && ix->chunk_count == n && !memcmp(part, ix->chunks, n * sizeof(ListingChunk)));
+        free(part);
+    }
     CHECKF(ix->line_count >= before + 4, "%u lines before, %u after", before, ix->line_count);  // label + 2 comments + data row
     check_coverage(ix);
     const ListingFormat fmt = { false };
@@ -227,6 +255,7 @@ TEST(test_listing_user_edits, "listing with database edits") {
     while (db_undo(&db)) {}
     CHECK(listing_recount(ix));
     CHECK(ix->line_count == before);
+    check_func_lines(ix);
     db_free(&db);
     listing_free(ix);
     free(ix);

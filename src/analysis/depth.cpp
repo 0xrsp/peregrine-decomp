@@ -7,6 +7,8 @@ void depth_free(DepthState* d) {
     vec_free(&d->ind_jumps);
     vec_free(&d->switches);
     vec_free(&d->sw_refs);
+    vec_free(&d->sw_recent);
+    vec_free(&d->sw_jumped);
     vec_free(&d->links);
     vec_free(&d->not_funcs);
     vec_free(&d->eh_sites);

@@ -79,3 +79,33 @@ void job_wait(Job* j) {
     s_idle = w;
     ReleaseSRWLockExclusive(&s_lock);
 }
+
+namespace {
+struct ForWork {
+    void (*fn)(void* arg, u32 lo, u32 hi);
+    void* arg;
+    u32 n, block, blocks;
+    volatile LONG next;
+};
+}  // namespace
+
+static void for_worker(void* p) {
+    ForWork* w = (ForWork*)p;
+    for (u32 b; (b = (u32)InterlockedIncrement(&w->next) - 1) < w->blocks;) {
+        const u32 lo = b * w->block;
+        w->fn(w->arg, lo, w->n - lo < w->block ? w->n : lo + w->block);
+    }
+}
+
+void job_for(u32 n, u32 block, u32 cap, void (*fn)(void* arg, u32 lo, u32 hi), void* arg) {
+    if (!n) return;
+    if (!block) block = 1;
+    ForWork w = { fn, arg, n, block, (u32)(((u64)n + block - 1) / block), 0 };
+    constexpr u32 MAX_JOBS = 64;
+    u32 t = job_threads(cap < MAX_JOBS ? cap : MAX_JOBS);
+    if (t > w.blocks) t = w.blocks;
+    Job jobs[MAX_JOBS];
+    for (u32 i = 1; i < t; ++i) job_start(&jobs[i], for_worker, &w);
+    for_worker(&w);
+    for (u32 i = 1; i < t; ++i) job_wait(&jobs[i]);
+}

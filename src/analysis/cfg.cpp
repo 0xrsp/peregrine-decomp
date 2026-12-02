@@ -409,33 +409,71 @@ static bool reorder(Builder* b, const u32* owner) {
         order[bmap[i]] = i;
     }
 
+    // On jobs: kept edges per block (cross-function ones become tail calls), their offsets, then blocks, edges and
+    // instruction owners in place; functions own consecutive blocks [at[f-1], at[f]).
     Block* blocks = b->blocks_spare.data;
     Vec<Edge>* edges = &b->edges_spare;
-    edges->count = 0;
-    for (u32 f = 0; f < nf; ++f) funcs[f].block_count = 0;
+    u32* first_edge = arena_push_array_raw<u32>(sa, (u64)nb + 1);
+    if (!first_edge) return false;
+    constexpr u32 RB = 1u << 14;
+    job_for(nb, RB, 8, [&](u32 lo, u32 hi) {
+        for (u32 nbi = lo; nbi < hi; ++nbi) {
+            const u32 obi = order[nbi];
+            const Block& ob = b->blocks.data[obi];
+            u32 kept = 0;
+            for (u32 e = 0; e < ob.edge_count; ++e) kept += owner[b->edges.data[ob.first_edge + e].to] == owner[obi];
+            first_edge[nbi] = kept;
+        }
+    });
+    u32 ne = 0;
     for (u32 nbi = 0; nbi < nb; ++nbi) {
-        const u32 obi = order[nbi];
-        Block blk = b->blocks.data[obi];
-        blk.func = fmap[owner[obi]];
-        const u32 first = blk.first_edge, count = blk.edge_count;
-        blk.first_edge = edges->count;
-        for (u32 e = 0; e < count; ++e) {
-            const Edge& oe = b->edges.data[first + e];
-            if (owner[oe.to] == owner[obi]) {
-                vec_push(edges, Edge{ nbi, bmap[oe.to], oe.kind });
-            } else {
-                blk.flags |= BLK_TAILCALL;
+        const u32 k = first_edge[nbi];
+        first_edge[nbi] = ne;
+        ne += k;
+    }
+    first_edge[nb] = ne;
+    edges->count = ne;
+    job_for(nb, RB, 8, [&](u32 lo, u32 hi) {
+        // Zeroed first, then set by field: the padding is hashed and cached as bytes too.
+        memset(edges->data + first_edge[lo], 0, (size_t)(first_edge[hi] - first_edge[lo]) * sizeof(Edge));
+        for (u32 nbi = lo; nbi < hi; ++nbi) {
+            const u32 obi = order[nbi];
+            Block blk = b->blocks.data[obi];
+            blk.func = fmap[owner[obi]];
+            const u32 first = blk.first_edge, count = blk.edge_count;
+            blk.first_edge = first_edge[nbi];
+            u32 n = blk.first_edge;
+            for (u32 e = 0; e < count; ++e) {
+                const Edge& oe = b->edges.data[first + e];
+                if (owner[oe.to] != owner[obi]) {
+                    blk.flags |= BLK_TAILCALL;
+                    continue;
+                }
+                Edge& ed = edges->data[n++];
+                ed.from = nbi;
+                ed.to = bmap[oe.to];
+                ed.kind = oe.kind;
+            }
+            blk.edge_count = (u16)(n - blk.first_edge);
+            for (u32 k = 0; k < blk.insn_count; ++k) b->insns.data[blk.first_insn + k].block = nbi;
+            blocks[nbi] = blk;
+        }
+    });
+    // `at` now holds each function's end block (the counting sort advanced it).
+    job_for(nf, 4096, 8, [&](u32 lo, u32 hi) {
+        for (u32 f = lo; f < hi; ++f) {
+            Func& fn = funcs[f];
+            const u32 bs = f ? at[f - 1] : 0, be = at[f];
+            fn.block_count = 0;
+            if (be > bs) fn.first_block = bs;
+            for (u32 nbi = bs; nbi < be; ++nbi) {
+                const Block& blk = blocks[nbi];
+                ++fn.block_count;
+                fn.insn_count += blk.insn_count;
+                if (blk.start + blk.size > fn.end) fn.end = blk.start + blk.size;
             }
         }
-        blk.edge_count = (u16)(edges->count - blk.first_edge);
-        for (u32 k = 0; k < blk.insn_count; ++k) b->insns.data[blk.first_insn + k].block = nbi;
-        Func& fn = funcs[blk.func];
-        if (fn.block_count == 0) fn.first_block = nbi;
-        ++fn.block_count;
-        fn.insn_count += blk.insn_count;
-        if (blk.start + blk.size > fn.end) fn.end = blk.start + blk.size;
-        blocks[nbi] = blk;
-    }
+    });
     for (u32 f = 0; f < nf; ++f) funcs[f].entry_block = bmap[funcs[f].entry_block];
     memcpy(b->funcs.data, funcs, (size_t)nf * sizeof(Func));
     const Vec<Block> tb = b->blocks_spare;     // the reordered tables become the live ones
@@ -505,12 +543,23 @@ static void infer_noreturn(Builder* b) {
         for (u32 i = 0; i < b->insns.count; ++i)
             if (is_call(insns[i])) calls[nc++] = { insns[i].target, i };
         radix_sort(calls, calls + nc, nc, [](const CallRef& c) { return c.target; });
-        u32 f = 0;
-        for (u32 k = 0; k < nc; ++k) {
-            const Rva t = calls[k].target;
-            while (f < nf && funcs[f].start < t) ++f;
-            visit(calls[k].insn, f < nf && funcs[f].start == t ? f : NONE);
-        }
+        // On jobs: a callee's calls all go to the job holding its first one (callees are independent).
+        job_for(nc, 1u << 14, 8, [&](u32 lo, u32 hi) {
+            while (lo < hi && lo && calls[lo].target == calls[lo - 1].target) ++lo;
+            while (hi < nc && hi > lo && calls[hi].target == calls[hi - 1].target) ++hi;
+            if (lo >= hi) return;
+            u32 f = 0, fh = nf;
+            while (f < fh) {
+                const u32 mid = (f + fh) / 2;
+                if (funcs[mid].start < calls[lo].target) f = mid + 1;
+                else fh = mid;
+            }
+            for (u32 k = lo; k < hi; ++k) {
+                const Rva t = calls[k].target;
+                while (f < nf && funcs[f].start < t) ++f;
+                visit(calls[k].insn, f < nf && funcs[f].start == t ? f : NONE);
+            }
+        });
     } else {
         for (u32 i = 0; i < b->insns.count; ++i)
             if (is_call(insns[i])) visit(i, func_start_at(b, insns[i].target));

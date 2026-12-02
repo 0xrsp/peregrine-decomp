@@ -218,6 +218,7 @@ bool sig_match(const SigSet* const* sets, u32 set_count, const Image* img, Rva r
         }
     }
     const SigMatchCand& c = cands[pick];
+    memset(out, 0, sizeof(*out));   // padding too: hits are hashed and cached as bytes
     out->rva = rva;
     out->len = c.f->len;
     out->name = sig_str(c.set, c.f->name);

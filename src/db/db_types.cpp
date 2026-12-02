@@ -298,6 +298,12 @@ u32 db_type_at(Database* db, Rva rva, Rva* start) {
     return 0;
 }
 
+const DebugTyped* db_debug_globals(Database* db, u32* count) {
+    DbTypes* s = ready(db);
+    *count = s ? s->debug.data.count : 0;
+    return s ? s->debug.data.data : nullptr;
+}
+
 u32 db_proto_by_name(Database* db, const char* name) {
     DbTypes* s = ready(db);
     if (!s || !name || !name[0]) return 0;

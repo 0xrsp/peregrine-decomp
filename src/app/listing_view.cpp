@@ -114,22 +114,6 @@ static void draw_line(ImDrawList* dl, ImVec2 pos, f32 right, const Metrics& m, c
     }
 }
 
-// First line of the item that `item_line` belongs to (its header lines: segment, rule, label, xrefs).
-static u32 header_start(ListingIndex* ix, u32 item_line) {
-    const LsLine* it = listing_line(ix, item_line);
-    if (!it) return item_line;
-    u32 s = item_line;
-    while (s > 0) {
-        const LsLine* p = listing_line(ix, s - 1);
-        if (!p || p->rva != it->rva || lk_is_item(p->kind)) break;
-        --s;
-    }
-    return s;
-}
-
-// ---- disassembly lines for the C mode (clisting_view.cpp: code that is not decompiled yet) ----------
-
-u32 listing_header_start(ListingIndex* ix, u32 item_line) { return header_start(ix, item_line); }
 bool listing_tok_selectable(const LsTok* k) { return tok_selectable(*k); }
 
 const LsLineText* listing_format_line(ListingIndex* ix, u32 line) {
@@ -157,7 +141,7 @@ void listing_preview_tooltip(Rva rva, const Nav* nv) {
     ListingIndex* ix = s->lix;
     const u32 item = listing_line_of(ix, rva);
     if (item == NONE) return;
-    u32 start = header_start(ix, item);
+    u32 start = listing_header_start(ix, item);
     while (start < item) {      // skip segment headers, blank lines and the rule
         const u8 k = listing_line(ix, start)->kind;
         if (k != LK_SEGMENT && k != LK_BLANK && k != LK_RULE) break;
@@ -390,7 +374,7 @@ void listing_view_draw(u32 inst) {
 
     // Bring the cursor into view (its header lines too when scrolling up to it).
     if (nv->scroll && cur_line != NONE) {
-        const u32 head = header_start(ix, cur_line);
+        const u32 head = listing_header_start(ix, cur_line);
         if (nv->scroll == SCROLL_CENTER) {
             nv->top = head > visible / 4 ? head - visible / 4 : 0;
             if (cur_line >= nv->top + visible) nv->top = cur_line - visible + 1;
@@ -684,14 +668,14 @@ static void select_function(Nav* nv, ListingIndex* ix) {
     if (f == NONE) { ui_status("The cursor is not in a function."); return; }
     const u32 item = listing_line_of(ix, a->funcs[f].start);
     if (item == NONE) return;
-    u32 first = header_start(ix, item);
+    u32 first = listing_header_start(ix, item);
     while (first < item) {
         const u8 k = listing_line(ix, first)->kind;
         if (k != LK_SEGMENT && k != LK_BLANK && k != LK_RULE) break;
         ++first;
     }
     const u32 next = listing_line_of(ix, a->funcs[f].end);
-    u32 end = next == NONE || next <= item ? ix->line_count : header_start(ix, next);
+    u32 end = next == NONE || next <= item ? ix->line_count : listing_header_start(ix, next);
     while (end > item + 1 && listing_line(ix, end - 1)->kind == LK_BLANK) --end;
     nv->sel = {};
     nv->sel.anchor = { 0, first, 0 };

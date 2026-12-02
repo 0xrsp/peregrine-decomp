@@ -33,6 +33,15 @@ bool an_cache_load(const char* pgdb_path, const Program* p, const u8 key[32], An
 void an_cache_types_key(const Program* p, const u8 input_sha256[32], u8 out[32]);
 const char* an_cache_build_id();         // hash of the core sources (generated at build time)
 
+// Per-table hashes of an analysis (every cached table but the timing stats; strings by content): comparing two builds'
+// analysis of the same input (`analysis-digest`). Returns the number written.
+struct AnDigest {
+    u32 id;                 // table id (the .pgcache table row)
+    u64 count;
+    u64 hash;
+};
+u32 an_cache_digest(const Analysis* a, AnDigest* out, u32 max);
+
 // Tests / fuzzing: recomputes a blob's payload hash after editing it, so the structural validation is what rejects it.
 void an_cache_rehash(u8* data, u64 size);
 

@@ -8,6 +8,7 @@
 #include "analysis/crypto.h"
 #include "arch/zyd.h"
 #include "core/file.h"
+#include "core/jobs.h"
 #include "core/sort.h"
 #include "core/vec.h"
 #include <windows.h>
@@ -1499,9 +1500,37 @@ bool export_walk_from(const Scan* S, u32 i, u8* role) {
     return r != 0xFF && lfanew_reaches_exports(S, i + 1, (u16)(1u << r), 1, role);
 }
 
+struct CrcTable {
+    Rva rva;
+    u8 bits;                // ApiHashFeatures.crc_table
+};
+
+// The CRC tables among the crypto constants, sorted by address (one entry per address).
+Vec<CrcTable> crc_tables(const Analysis* a) {
+    Vec<CrcTable> v = {};
+    for (u32 c = 0; c < a->crypto_count; ++c) {
+        const CryptoHit& h = a->crypto[c];
+        if (h.kind != CRYPTO_DATA || !h.algorithm) continue;
+        const u8 bits = !strcmp(h.algorithm, "CRC-32") ? 1 : !strcmp(h.algorithm, "CRC-32C") ? 2
+                      : !strncmp(h.algorithm, "CRC-32 (MSB", 11) ? 4 : 0;
+        if (bits) vec_push(&v, CrcTable{ h.rva, bits });
+    }
+    qsort(v.data, v.count, sizeof(CrcTable), [](const void* x, const void* y) {
+        const Rva p = ((const CrcTable*)x)->rva, q = ((const CrcTable*)y)->rva;
+        return p < q ? -1 : p > q ? 1 : 0;
+    });
+    u32 n = 0;
+    for (u32 i = 0; i < v.count; ++i) {
+        if (n && v.data[n - 1].rva == v.data[i].rva) v.data[n - 1].bits |= v.data[i].bits;
+        else v.data[n++] = v.data[i];
+    }
+    v.count = n;
+    return v;
+}
+
 // Rotate / shift counts, immediates and CRC hints of a function into f; the constants it starts a hash from (mov /
-// xor / push immediates) into seeds, its `xor` / `cmp` 32-bit immediates into keys.
-void hash_features(Scan* S, u32 func, ApiHashFeatures* f, Vec<u64>* seeds, Vec<u32>* keys) {
+// xor / push immediates) into seeds, its `xor` / `cmp` 32-bit immediates into keys. Read only (runs on jobs).
+void hash_features(const Scan* S, const Vec<CrcTable>& crc, u32 func, ApiHashFeatures* f, Vec<u64>* seeds, Vec<u32>* keys) {
     const Analysis* a = S->a;
     const Func& fn = a->funcs[func];
     for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
@@ -1509,14 +1538,15 @@ void hash_features(Scan* S, u32 func, ApiHashFeatures* f, Vec<u64>* seeds, Vec<u
         for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
             const Insn& in = a->insns[i];
             if (in.mnemonic == ZYDIS_MNEMONIC_CRC32) f->crc32_insn = true;
-            if (in.target != RVA_NONE)
-                for (u32 c = 0; c < a->crypto_count; ++c) {
-                    const CryptoHit& h = a->crypto[c];
-                    if (h.kind != CRYPTO_DATA || h.rva != in.target || !h.algorithm) continue;
-                    if (!strcmp(h.algorithm, "CRC-32")) f->crc_table |= 1;
-                    else if (!strcmp(h.algorithm, "CRC-32C")) f->crc_table |= 2;
-                    else if (!strncmp(h.algorithm, "CRC-32 (MSB", 11)) f->crc_table |= 4;
+            if (in.target != RVA_NONE && crc.count) {
+                u32 lo = 0, hi = crc.count;
+                while (lo < hi) {
+                    const u32 mid = (lo + hi) / 2;
+                    if (crc.data[mid].rva < in.target) lo = mid + 1;
+                    else hi = mid;
                 }
+                if (lo < crc.count && crc.data[lo].rva == in.target) f->crc_table |= crc.data[lo].bits;
+            }
             Dec d;
             if (!decode(S, in.rva, &d)) continue;
             const u16 m = in.mnemonic;
@@ -1601,49 +1631,156 @@ void name_syscall_stub(Scan* S, DynImport* d, bool stub) {
     fn.name = arena_strdup(&a->arena, nm, strlen(nm));
 }
 
+// Step 5 for role function f (group g, role fr): constants inside it, compared (strong) or moved / pushed, as
+// candidates; `push basis; push hash` and offset:hash pairs give seeds too (rows: the program's hash functions').
+void role_constants(const Scan* S, u32 f, u32 g, u8 fr, const u64 rows[2], bool fnv32, Vec<HashCand>* cands,
+                    Vec<ApiHashSeed>* seeds) {
+    const Analysis* a = S->a;
+    const Func& fn = a->funcs[f];
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+            const Insn& in = a->insns[i];
+            const u16 m = in.mnemonic;
+            if (m != ZYDIS_MNEMONIC_CMP && m != ZYDIS_MNEMONIC_MOV && m != ZYDIS_MNEMONIC_PUSH) continue;
+            Dec d;
+            u64 v;
+            bool wide;
+            if (!decode(S, in.rva, &d) || !insn_imm(d, &v, &wide) || !hash_value(S, v, wide)) continue;
+            // strong: compared inside a hash function, or (any role) a moved / pushed constant that flows
+            // into a compare (lazy_importer's forwarded(): `mov ebx, H` .. `cmp eax, ebx`; unoptimised
+            // builds compare the helper's result in the caller). Per-site bases make every such scheme crack
+            // one candidate only: weak ones would never be believed.
+            bool strong = (m == ZYDIS_MNEMONIC_CMP && (fr & HR_HASH)) ||
+                          (m != ZYDIS_MNEMONIC_CMP && dyn_hash_compared(a, in.rva));
+            // `push basis; push hash` (x86 unoptimised: the same {hash, basis} pair): the first push a seed of
+            // its group, the second a candidate
+            if (m == ZYDIS_MNEMONIC_PUSH && fnv32 && !wide && i > blk.first_insn && a->insns[i - 1].mnemonic == ZYDIS_MNEMONIC_PUSH) {
+                Dec dp;
+                u64 pv;
+                bool pw;
+                if (decode(S, a->insns[i - 1].rva, &dp) && insn_imm(dp, &pv, &pw) && !pw && hash_value(S, pv, false)) {
+                    ApiHashSeed sd = { pv, g, false, { rows[0], rows[1] } };
+                    vec_push(seeds, sd);
+                    strong = true;
+                }
+            }
+            vec_push(cands, HashCand{ { v, g, strong, wide }, in.rva, f, NONE, false, strong && m != ZYDIS_MNEMONIC_CMP });
+            // An offset:hash pair in one 64-bit immediate (lazy_importer's unoptimised builds initialise
+            // {hash, basis} with one `mov r64, imm64`): the low half a 32-bit candidate, the high half its
+            // seed, for the rows the program's hash functions hint.
+            if (wide && fnv32 && hash_value(S, (u32)v, false) && hash_value(S, v >> 32, false)) {
+                vec_push(cands, HashCand{ { (u32)v, g, true, false }, in.rva, f, NONE, false });
+                ApiHashSeed sd = { v >> 32, g, false, { rows[0], rows[1] } };
+                vec_push(seeds, sd);
+            }
+        }
+    }
+}
+
+// The indices i < n with pred(i), in order: blocks tested on jobs (pred must be read only).
+template <class P> Vec<u32> par_filter(u32 n, const P& pred) {
+    constexpr u32 BLOCK = 1u << 14;
+    const u32 nb = (u32)(((u64)n + BLOCK - 1) / BLOCK);
+    Vec<u32> out = {};
+    Vec<u32>* parts = (Vec<u32>*)calloc(nb ? nb : 1, sizeof(Vec<u32>));
+    if (!parts) {
+        for (u32 i = 0; i < n; ++i)
+            if (pred(i)) vec_push(&out, i);
+        return out;
+    }
+    job_for(n, BLOCK, 32, [&](u32 lo, u32 hi) {
+        for (u32 i = lo; i < hi; ++i)
+            if (pred(i)) vec_push(&parts[lo / BLOCK], i);
+    });
+    u32 total = 0;
+    for (u32 b = 0; b < nb; ++b) total += parts[b].count;
+    vec_reserve(&out, total);
+    for (u32 b = 0; b < nb; ++b) {
+        for (u32 k = 0; k < parts[b].count; ++k) vec_push(&out, parts[b].data[k]);
+        vec_free(&parts[b]);
+    }
+    free(parts);
+    return out;
+}
+
+// Step 3 of scan_hashes for one function, on jobs: its features (row mask for a hash function), seeds and keys.
+struct FeatRec {
+    u32 f;
+    u64 rot, shl, shr;
+    u64 rows[2];                // apihash_row_mask of a hash function's own features
+    u32 imms, seeds, keys;      // counts in the block's lists
+    bool crc32_insn;
+    u8 crc_table;
+};
+struct FeatBlock {
+    Vec<FeatRec> recs;
+    Vec<u64> imms, seeds;
+    Vec<u32> keys;
+};
+
+// Step 5 for one function: its candidates and seeds.
+struct CandBlock {
+    Vec<u32> funcs;             // function, then its candidate and seed counts
+    Vec<HashCand> cands;
+    Vec<ApiHashSeed> seeds;
+};
+
 // The API-hash records: hash functions (a loop mixing name bytes, near an export walker) and export walkers, their
 // constants and the constants passed to them (through small functions in between), cracked with the catalog's schemes.
+// The per-instruction / per-function tests run on jobs; their results are applied in order, as one pass would.
 void scan_hashes(Scan* S) {
     Analysis* a = S->a;
     if (!a->func_count) return;
     u8* role = (u8*)calloc(a->func_count, 1);
     if (!role) return;
-    // 1. Walkers: one sweep, decoding only loads whose bytes hold a 3Ch. No walker, no API hashing.
+    // 1. Walkers: one sweep, decoding only loads whose bytes hold a 3Ch (and the e_lfanew read on jobs). No walker,
+    //    no API hashing.
     bool any_walker = false;
-    for (u32 i = 0; i < a->insn_count; ++i) {
+    Vec<u32> hits = par_filter(a->insn_count, [&](u32 i) {
         const Insn& in = a->insns[i];
         const u16 m = in.mnemonic;
-        if (m != ZYDIS_MNEMONIC_MOV && m != ZYDIS_MNEMONIC_MOVSXD && m != ZYDIS_MNEMONIC_ADD) continue;
+        if (m != ZYDIS_MNEMONIC_MOV && m != ZYDIS_MNEMONIC_MOVSXD && m != ZYDIS_MNEMONIC_ADD) return false;
         const u32 n = avail_at(S->img, in.rva);
-        if (!memchr(S->img->mem + in.rva, 0x3C, n < in.len ? n : in.len)) continue;
-        const u32 f = func_of(a, i);
-        if (f >= a->func_count || (role[f] & HR_WALKER) || !x86_code(S, in.rva) || !export_walk_from(S, i, role)) continue;
+        if (!memchr(S->img->mem + in.rva, 0x3C, n < in.len ? n : in.len)) return false;
+        return func_of(a, i) < a->func_count && x86_code(S, in.rva) && mem_disp_read(S, in, 0x3C, 0x3C);
+    });
+    for (u32 k = 0; k < hits.count; ++k) {
+        const u32 i = hits.data[k], f = func_of(a, i);
+        if ((role[f] & HR_WALKER) || !export_walk_from(S, i, role)) continue;
         any_walker = true;
     }
+    vec_free(&hits);
     //    Module walkers too (LI_MODULE, the module part of lazy_importer's forwarded()): the PEB read, the
     //    BaseDllName of a loader entry (x64 +58h Length / +60h Buffer, x86 +2Ch / +30h) and a hash loop over it in
     //    one function, in a program that walks exports somewhere. ntdll's loader does all three for its module
     //    hash table, but parses no export directory by hand.
-    for (u32 i = 0; i < a->insn_count && any_walker; ++i) {
-        const Insn& in = a->insns[i];
-        if (in.mnemonic != ZYDIS_MNEMONIC_MOV) continue;
-        const u32 f = func_of(a, i);
-        if (f >= a->func_count || (role[f] & HR_WALKER) || !x86_code(S, in.rva) || !peb_read(S, in)) continue;
+    if (any_walker)
+        hits = par_filter(a->insn_count, [&](u32 i) {
+            const Insn& in = a->insns[i];
+            return in.mnemonic == ZYDIS_MNEMONIC_MOV && func_of(a, i) < a->func_count && x86_code(S, in.rva) && peb_read(S, in);
+        });
+    for (u32 k = 0; k < hits.count; ++k) {
+        const u32 f = func_of(a, hits.data[k]);
+        if (role[f] & HR_WALKER) continue;
         u32 mixer = NONE;
         if (!module_name_read(S, f) || !hash_loop(S, f, &mixer)) continue;     // the loader reads them too: the hash
                                                                                // loop over the name in the same function
         role[f] |= HR_WALKER;
-        any_walker = true;
     }
+    vec_free(&hits);
     if (!any_walker) { free(role); return; }
     // Direct calls by callee.
     Vec<CallSite> calls = {};
-    for (u32 i = 0; i < a->insn_count; ++i) {
+    hits = par_filter(a->insn_count, [&](u32 i) {
         const Insn& in = a->insns[i];
-        if ((in.flow != FLOW_CALL && in.flow != FLOW_JMP) || in.target == RVA_NONE || !direct_flow(a, in)) continue;
+        if ((in.flow != FLOW_CALL && in.flow != FLOW_JMP) || in.target == RVA_NONE || !direct_flow(a, in)) return false;
         const u32 callee = an_func_at(a, in.target);
-        if (callee != NONE && callee != func_of(a, i)) vec_push(&calls, CallSite{ callee, i });
-    }
+        return callee != NONE && callee != func_of(a, i);
+    });
+    vec_reserve(&calls, hits.count);
+    for (u32 k = 0; k < hits.count; ++k) vec_push(&calls, CallSite{ an_func_at(a, a->insns[hits.data[k]].target), hits.data[k] });
+    vec_free(&hits);
     if (calls.count > 1) {
         CallSite* tmp = (CallSite*)malloc((size_t)calls.count * sizeof(CallSite));
         if (tmp) radix_sort(calls.data, tmp, calls.count, [](const CallSite& c) { return ((u64)c.callee << 32) | c.insn; });
@@ -1683,22 +1820,34 @@ void scan_hashes(Scan* S) {
                 }
             }
         }
-        for (u32 f = 0; f < a->func_count; ++f) {
-            if (!wdist[f]) continue;
-            const Func& fn = a->funcs[f];
-            bool mixes = false, narrows = false;
-            for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
-                const Block& blk = a->blocks[b];
-                for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
-                    mixes |= mix_mnemonic(a->insns[i].mnemonic) || small_mixer(S, a->insns[i]) != NONE;
-                    narrows |= narrow_mnemonic(a->insns[i].mnemonic);
+        // Per function (on jobs): NONE no hash loop, NONE - 1 one, else one calling that small mixer function.
+        u32* loop = (u32*)malloc((size_t)a->func_count * sizeof(u32));
+        if (loop) {
+            job_for(a->func_count, 512, 32, [&](u32 lo, u32 hi) {
+                for (u32 f = lo; f < hi; ++f) {
+                    loop[f] = NONE;
+                    if (!wdist[f]) continue;
+                    const Func& fn = a->funcs[f];
+                    bool mixes = false, narrows = false;
+                    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+                        const Block& blk = a->blocks[b];
+                        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                            mixes |= mix_mnemonic(a->insns[i].mnemonic) || small_mixer(S, a->insns[i]) != NONE;
+                            narrows |= narrow_mnemonic(a->insns[i].mnemonic);
+                        }
+                    }
+                    if (!mixes || !narrows) continue;
+                    u32 mixer = NONE;       // unoptimised: the step `h = (h ^ c) * p` in a function of its own
+                    if (hash_loop(S, f, &mixer)) loop[f] = mixer == NONE ? NONE - 1 : mixer;
                 }
+            });
+            for (u32 f = 0; f < a->func_count; ++f) {
+                if (loop[f] == NONE) continue;
+                role[f] |= HR_HASH;
+                ++hashers;
+                if (loop[f] != NONE - 1) role[loop[f]] |= HR_HASH;     // its multiplier / rotates choose the rows
             }
-            if (!mixes || !narrows) continue;
-            u32 mixer = NONE;               // unoptimised: the step `h = (h ^ c) * p` in a function of its own
-            const bool found = hash_loop(S, f, &mixer);
-            if (found) { role[f] |= HR_HASH; ++hashers; }
-            if (found && mixer != NONE) role[mixer] |= HR_HASH;     // its multiplier / rotates choose the rows
+            free(loop);
         }
     }
     vec_free(&q);
@@ -1709,29 +1858,62 @@ void scan_hashes(Scan* S) {
     ApiHashFeatures feat = {};
     Vec<ApiHashSeed> seeds = {};
     u32 only_hasher = NONE;
-    Vec<u64> sv = {};
-    Vec<u32> kv = {};
-    for (u32 f = 0; f < a->func_count; ++f) {
-        if (!role[f]) continue;
-        const bool hasher = (role[f] & HR_HASH) != 0;
-        if (hasher) only_hasher = only_hasher == NONE ? f : NONE - 1;
-        ApiHashFeatures own = {};
-        sv.count = kv.count = 0;
-        hash_features(S, f, &own, &sv, &kv);
-        for (u32 k = 0; k < kv.count; ++k) vec_push(&seeds, ApiHashSeed{ kv.data[k], f, true, { 0, 0 } });
-        if (!hasher) continue;
-        u64 mask[2];
-        apihash_row_mask(&own, mask);
-        for (u32 k = 0; k < sv.count; ++k) vec_push(&seeds, ApiHashSeed{ sv.data[k], f, false, { mask[0], mask[1] } });
-        feat.rot |= own.rot;
-        feat.shl |= own.shl;
-        feat.shr |= own.shr;
-        feat.crc32_insn |= own.crc32_insn;
-        feat.crc_table |= own.crc_table;
-        for (u32 k = 0; k < own.imm_count; ++k) apihash_features_add_imm(&feat, own.imms[k]);
+    {
+        constexpr u32 FBLOCK = 1024;
+        const u32 nb = (a->func_count + FBLOCK - 1) / FBLOCK;
+        FeatBlock* fb = (FeatBlock*)calloc(nb, sizeof(FeatBlock));
+        Vec<CrcTable> crc = crc_tables(a);
+        if (fb)
+            job_for(a->func_count, FBLOCK, 32, [&](u32 lo, u32 hi) {
+                FeatBlock* B = &fb[lo / FBLOCK];
+                Vec<u64> sv = {};
+                Vec<u32> kv = {};
+                for (u32 f = lo; f < hi; ++f) {
+                    if (!role[f]) continue;
+                    ApiHashFeatures own = {};
+                    sv.count = kv.count = 0;
+                    hash_features(S, crc, f, &own, &sv, &kv);
+                    FeatRec r = { f, own.rot, own.shl, own.shr, { 0, 0 }, own.imm_count, sv.count, kv.count, own.crc32_insn, own.crc_table };
+                    if (role[f] & HR_HASH) apihash_row_mask(&own, r.rows);
+                    vec_push(&B->recs, r);
+                    for (u32 k = 0; k < own.imm_count; ++k) vec_push(&B->imms, own.imms[k]);
+                    for (u32 k = 0; k < sv.count; ++k) vec_push(&B->seeds, sv.data[k]);
+                    for (u32 k = 0; k < kv.count; ++k) vec_push(&B->keys, kv.data[k]);
+                }
+                vec_free(&sv);
+                vec_free(&kv);
+            });
+        for (u32 b = 0; fb && b < nb; ++b) {
+            const FeatBlock& B = fb[b];
+            u32 io = 0, so = 0, ko = 0;
+            for (u32 k = 0; k < B.recs.count; ++k) {
+                const FeatRec& r = B.recs.data[k];
+                const bool hasher = (role[r.f] & HR_HASH) != 0;
+                if (hasher) only_hasher = only_hasher == NONE ? r.f : NONE - 1;
+                for (u32 j = 0; j < r.keys; ++j) vec_push(&seeds, ApiHashSeed{ B.keys.data[ko + j], r.f, true, { 0, 0 } });
+                if (hasher) {
+                    for (u32 j = 0; j < r.seeds; ++j) vec_push(&seeds, ApiHashSeed{ B.seeds.data[so + j], r.f, false, { r.rows[0], r.rows[1] } });
+                    feat.rot |= r.rot;
+                    feat.shl |= r.shl;
+                    feat.shr |= r.shr;
+                    feat.crc32_insn |= r.crc32_insn;
+                    feat.crc_table |= r.crc_table;
+                    for (u32 j = 0; j < r.imms; ++j) apihash_features_add_imm(&feat, B.imms.data[io + j]);
+                }
+                io += r.imms;
+                so += r.seeds;
+                ko += r.keys;
+            }
+        }
+        for (u32 b = 0; fb && b < nb; ++b) {
+            vec_free(&fb[b].recs);
+            vec_free(&fb[b].imms);
+            vec_free(&fb[b].seeds);
+            vec_free(&fb[b].keys);
+        }
+        free(fb);
+        vec_free(&crc);
     }
-    vec_free(&sv);
-    vec_free(&kv);
     if (only_hasher >= a->func_count) only_hasher = NONE;
     // Groups: a hash function and the walkers / callers it is reached from share seeds (SysWhispers: the seed is in
     // the hash function, the stubs reach the PEB walker calling it). Union-find over the roots' ids.
@@ -1777,51 +1959,40 @@ void scan_hashes(Scan* S) {
         // 5. Constants inside hash functions / walkers (cmp: strong) and direct callers (mov / push).
         bool fnv32 = false;                 // a 32-bit FNV hash in the program: 64-bit pairs may be offset:hash
         for (u32 k = 0; k < feat.imm_count && !fnv32; ++k) fnv32 = feat.imms[k] == FNV1A_PRIME;
-        for (u32 f = 0; f < a->func_count && cands.count < MAX_CANDS; ++f) {
-            if (!role[f]) continue;
-            const Func& fn = a->funcs[f];
-            for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
-                const Block& blk = a->blocks[b];
-                for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
-                    const Insn& in = a->insns[i];
-                    const u16 m = in.mnemonic;
-                    if (m != ZYDIS_MNEMONIC_CMP && m != ZYDIS_MNEMONIC_MOV && m != ZYDIS_MNEMONIC_PUSH) continue;
-                    Dec d;
-                    u64 v;
-                    bool wide;
-                    if (!decode(S, in.rva, &d) || !insn_imm(d, &v, &wide) || !hash_value(S, v, wide)) continue;
-                    // strong: compared inside a hash function, or (any role) a moved / pushed constant that flows
-                    // into a compare (lazy_importer's forwarded(): `mov ebx, H` .. `cmp eax, ebx`; unoptimised
-                    // builds compare the helper's result in the caller). Per-site bases make every such scheme crack
-                    // one candidate only: weak ones would never be believed.
-                    bool strong = (m == ZYDIS_MNEMONIC_CMP && (role[f] & HR_HASH)) ||
-                                  (m != ZYDIS_MNEMONIC_CMP && dyn_hash_compared(a, in.rva));
-                    // `push basis; push hash` (x86 unoptimised: the same {hash, basis} pair): the first push a seed of
-                    // its group, the second a candidate
-                    if (m == ZYDIS_MNEMONIC_PUSH && fnv32 && !wide && i > blk.first_insn && a->insns[i - 1].mnemonic == ZYDIS_MNEMONIC_PUSH) {
-                        Dec dp;
-                        u64 pv;
-                        bool pw;
-                        if (decode(S, a->insns[i - 1].rva, &dp) && insn_imm(dp, &pv, &pw) && !pw && hash_value(S, pv, false)) {
-                            ApiHashSeed sd = { pv, group[f], false, { 0, 0 } };
-                            apihash_row_mask(&feat, sd.rows);
-                            vec_push(&seeds, sd);
-                            strong = true;
-                        }
-                    }
-                    vec_push(&cands, HashCand{ { v, group[f], strong, wide }, in.rva, f, NONE, false, strong && m != ZYDIS_MNEMONIC_CMP });
-                    // An offset:hash pair in one 64-bit immediate (lazy_importer's unoptimised builds initialise
-                    // {hash, basis} with one `mov r64, imm64`): the low half a 32-bit candidate, the high half its
-                    // seed, for the rows the program's hash functions hint.
-                    if (wide && fnv32 && hash_value(S, (u32)v, false) && hash_value(S, v >> 32, false)) {
-                        vec_push(&cands, HashCand{ { (u32)v, group[f], true, false }, in.rva, f, NONE, false });
-                        ApiHashSeed sd = { v >> 32, group[f], false, { 0, 0 } };
-                        apihash_row_mask(&feat, sd.rows);
-                        vec_push(&seeds, sd);
-                    }
+        u64 feat_rows[2];
+        apihash_row_mask(&feat, feat_rows);
+        constexpr u32 CBLOCK = 1024;
+        const u32 ncb = (a->func_count + CBLOCK - 1) / CBLOCK;
+        CandBlock* cb = (CandBlock*)calloc(ncb, sizeof(CandBlock));
+        if (cb)
+            job_for(a->func_count, CBLOCK, 32, [&](u32 lo, u32 hi) {
+                CandBlock* B = &cb[lo / CBLOCK];
+                for (u32 f = lo; f < hi; ++f) {
+                    if (!role[f]) continue;
+                    const u32 c0 = B->cands.count, s0 = B->seeds.count;
+                    role_constants(S, f, group[f], role[f], feat_rows, fnv32, &B->cands, &B->seeds);
+                    vec_push(&B->funcs, f);
+                    vec_push(&B->funcs, B->cands.count - c0);
+                    vec_push(&B->funcs, B->seeds.count - s0);
                 }
+            });
+        for (u32 b = 0; cb && b < ncb; ++b) {
+            const CandBlock& B = cb[b];
+            u32 co = 0, so = 0;
+            for (u32 k = 0; k + 2 < B.funcs.count && cands.count < MAX_CANDS; k += 3) {
+                for (u32 j = 0; j < B.funcs.data[k + 1]; ++j) vec_push(&cands, B.cands.data[co + j]);
+                for (u32 j = 0; j < B.funcs.data[k + 2]; ++j) vec_push(&seeds, B.seeds.data[so + j]);
+                co += B.funcs.data[k + 1];
+                so += B.funcs.data[k + 2];
             }
+            if (cands.count >= MAX_CANDS) break;
         }
+        for (u32 b = 0; cb && b < ncb; ++b) {
+            vec_free(&cb[b].funcs);
+            vec_free(&cb[b].cands);
+            vec_free(&cb[b].seeds);
+        }
+        free(cb);
         // 6. Metasploit / Cobalt Strike style: `push hash; call ebp` / `mov r10d, hash; call rbp` to the resolver.
         if (feat.rot & (1ull << 13))
             for (u32 i = 0; i < a->insn_count && cands.count < MAX_CANDS; ++i)

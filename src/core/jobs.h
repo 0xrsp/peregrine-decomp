@@ -16,3 +16,10 @@ void job_start(Job* j, void (*fn)(void* arg), void* arg);
 void job_wait(Job* j);
 // Threads worth splitting data-parallel work over (logical processors, at most `cap`; 1 when jobs are off).
 u32 job_threads(u32 cap);
+
+// Data-parallel loop: fn(arg, lo, hi) over [0, n) in blocks of `block` items, on up to job_threads(cap) workers (the
+// caller's thread is one of them). Blocks go out in order; fn must only write what its own range owns.
+void job_for(u32 n, u32 block, u32 cap, void (*fn)(void* arg, u32 lo, u32 hi), void* arg);
+template <class F> void job_for(u32 n, u32 block, u32 cap, const F& f) {
+    job_for(n, block, cap, [](void* p, u32 lo, u32 hi) { (*(const F*)p)(lo, hi); }, (void*)&f);
+}

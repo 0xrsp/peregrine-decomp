@@ -40,6 +40,8 @@ u32 db_parse_type(Database* db, const char* text, char* err, u32 err_cap);
 // Applied data type covering rva: the user's (UT_DATATYPE), else the debug info's global variable type. 0 if none;
 // `start` (may be null) receives the item's first byte.
 u32 db_type_at(Database* db, Rva rva, Rva* start);
+// The debug info's typed globals (sorted by rva) that db_type_at falls back to; null / 0 when none.
+const DebugTyped* db_debug_globals(Database* db, u32* count);
 // Prototype (TK_FUNC type id) of a function start or an import slot: the user's (UT_PROTO), the debug info's, then
 // by name (user name / symbol) from the table's declarations and the bundled libraries. 0 if unknown.
 u32 db_proto_of(Database* db, Rva rva);

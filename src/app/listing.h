@@ -13,7 +13,9 @@
 //
 // User edits (db/db.h): with ListingIndex.db set, user names add labels, pre / function comments add comment lines,
 // data defines become `db` / `dw` / `dd` / `dq` items, and names come from the database. The worker builds without
-// the database; the UI thread then calls listing_recount whenever db->version changed (a walk, no bins).
+// the database (in pieces, on jobs); the UI thread then calls listing_recount whenever db->version changed: it walks
+// again only the build's chunks that hold an address the database adds lines at (names, comments, defines, applied
+// and debug-info types, expanded items) and keeps the others.
 #include "analysis/analysis.h"
 #include "db/db.h"
 #include <atomic>
@@ -56,6 +58,7 @@ struct ListingChunk {
     u32 first_line;
     u32 line_count;
     u32 range;
+    u32 items;
 };
 
 constexpr u32 LISTING_CHUNK_LINES = 256;
@@ -80,6 +83,10 @@ struct ListingCacheEntry {
     LsLine lines[LISTING_CHUNK_MAX];
 };
 
+struct LsFuncLines {        // a function's lines: its header lines, its start's item line, the end (exclusive)
+    u32 head, item, end;    // item NONE: the start is not an item start (inside data or another item)
+};
+
 struct ListingIndex {
     const Analysis* an;
     const Database* db;     // user edits (UI thread), null while building on the worker
@@ -88,6 +95,9 @@ struct ListingIndex {
     Arena arena;
     ListingRange* ranges; u32 range_count;
     ListingChunk* chunks; u32 chunk_count;      // malloc'd (recounts replace it)
+    ListingChunk* base_chunks; u32 base_count;  // the build's (no database): recounts start from them
+    u32* base_map;          // base chunk -> its index in `chunks` when the last recount kept it as is, else NONE
+    LsFuncLines* func_lines;    // per function, in the base chunks' lines (end NONE: the last line)
     u32 line_count;
     u32 ptr_size;
     u32 addr_digits;        // 8 or 16 hex digits for addresses
@@ -105,8 +115,9 @@ struct ListingIndex {
 // Builds the index for analysis `a`. False when cancelled or out of memory (the index is then freed).
 bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>* cancel);
 void listing_free(ListingIndex* ix);
-// Re-counts the lines with ix->db (after user edits); keeps the overview data. False when out of memory.
-bool listing_recount(ListingIndex* ix);
+// Re-counts the lines with ix->db (after user edits); keeps the overview data. False when out of memory. `full`
+// walks every chunk again (tests: the reference for the partial recount).
+bool listing_recount(ListingIndex* ix, bool full = false);
 
 const LsLine* listing_line(ListingIndex* ix, u32 line);      // null past the end
 // Item line of the item containing `rva` (or the next item when rva is outside every segment); NONE if empty.
@@ -115,6 +126,12 @@ u32 listing_line_of(ListingIndex* ix, Rva rva);
 u32 listing_item_line(ListingIndex* ix, u32 line, int dir);
 // The item containing `rva`: its start and size; false outside every segment.
 bool listing_item_at(ListingIndex* ix, Rva rva, Rva* start, u32* size);
+// First header line (segment, rule, label, xrefs, comments) of the item at `item_line`.
+u32 listing_header_start(ListingIndex* ix, u32 item_line);
+// Lines of function `f` (Analysis.funcs): from its header lines to the next function's (or its end). Taken from the
+// build's spans where the recount kept their chunks, looked up otherwise (`lookup`: always; tests). False (item
+// NONE) when its start is not an item start.
+bool listing_func_lines(ListingIndex* ix, u32 f, LsFuncLines* out, bool lookup = false);
 
 // ---- regions: what a line's item is part of (the view tints row backgrounds by it) ----
 

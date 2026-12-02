@@ -608,6 +608,7 @@ bool discover(Builder* b) {
     b->d.computed_jumps = 0;
     b->d.sw_tried_insns = NONE;
     b->d.sw_refs_insns = 0;
+    b->d.sw_jumped.count = 0;
     b->d.links.count = 0;
     b->d.not_funcs.count = 0;
     b->d.eh_sites.count = 0;

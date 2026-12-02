@@ -29,6 +29,7 @@ struct CxxRef {                         // __ehhandler$ stub: mov eax, offset Fu
 
 struct JccRef {                         // a direct jump / conditional branch by target (switch.cpp)
     Rva target, from;
+    u32 insn;                           // its index (ties between equal targets go in insn order)
 };
 
 struct DepthState {
@@ -37,8 +38,10 @@ struct DepthState {
     Vec<SwitchTable> switches;
     u32 computed_jumps;                 // indirect jumps through pointers / values that are not tables
     u32 sw_tried_insns;                 // insns.count at the last resolve_switches pass (nothing new: skip)
-    Vec<JccRef> sw_refs;                // branches of insns[0 .. sw_refs_insns) by target (stable: insn order)
+    Vec<JccRef> sw_refs;                // branches of insns[0 .. sw_refs_insns) by (target, insn): two sorted lists,
+    Vec<JccRef> sw_recent;              // the recent additions merged into sw_refs once they are many
     u32 sw_refs_insns;
+    Vec<u32> sw_jumped;                 // insns below sw_refs_insns that became direct jumps since (not in sw_refs)
     // eh.cpp
     Vec<ChunkLink> links;               // per round
     Vec<Rva> not_funcs;                 // per round, sorted after eh_seed: call targets that are funclet bodies

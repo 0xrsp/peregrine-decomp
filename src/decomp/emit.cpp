@@ -5342,6 +5342,9 @@ static u32 emit_loop(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
                          (f->succs.data[H.succ + 1] == exit && f->succs.data[H.succ] == O->order.data[i + 1])) &&
                         !has_copies(O, b, f->succs.data[H.succ]) && !has_copies(O, b, f->succs.data[H.succ + 1]);
     CTree* T = &O->T;
+    // a while's header prints as its condition: a jump to it from an inner loop (a continue of this one) needs the
+    // label before the statement (kept only when something jumps there)
+    if (whilep) label_line(O, b);
     const u32 n = nbegin(O, dowhile ? CS_DO : whilep ? CS_WHILE : CS_FOR);
     T->nodes.data[n].target = b;
     if (i != lo) T->nodes.data[n].flags |= CSF_BLANK;

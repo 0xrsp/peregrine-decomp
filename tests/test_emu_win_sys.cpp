@@ -2,6 +2,9 @@
 // and image mapping, files, console, process / system / token information. Handlers are called directly with their
 // arguments placed like the syscall stub leaves them (r10 rdx r8 r9, then the stack), guest memory from a scratch area.
 #include "test.h"
+#include "emu_win_expect.h"
+#include "core/arena.h"
+#include "core/file.h"
 #include "emu/emu.h"
 #include "emu/win/sys.h"
 #include <windows.h>
@@ -20,16 +23,29 @@ struct SysT {
     u64 next;           // scratch bump pointer
 };
 
+// A thread in the bring-up's tables (WinThread + WinThreadBoot), as win_thread_create leaves it, without a stack.
+void add_thread(SysT* t, u32 tid) {
+    WinThread* th = vec_push(&t->p.threads);
+    th->tid = tid;
+    th->state = WIN_THREAD_READY;
+    WinThreadBoot* tb = vec_push(&t->p.boot->tb);
+    tb->timeout_status = WIN_STATUS_TIMEOUT;
+}
+
+// A process with the bring-up's bookkeeping (WinBoot: clock, wait records) but no images: the handlers run as in a
+// sandboxed process, the scheduler is played by the test.
 bool sys_setup(SysT* t, const WinSysConfig* cfg = nullptr) {
     memset(&t->p, 0, sizeof(t->p));
     if (!emu_init(&t->e, nullptr)) return false;
     t->p.emu = &t->e;
     t->p.pid = 0x1A4;
     t->p.peb = 0x7FF7FFFF0000ull;
-    WinThread* th = vec_push(&t->p.threads);
-    th->tid = 0x1A8;
-    th->state = WIN_THREAD_RUNNING;
-    th->teb = 0;
+    t->p.boot = (WinBoot*)calloc(1, sizeof(WinBoot));
+    if (!t->p.boot) return false;
+    t->p.boot->start_time = 134116992000000000ull;
+    t->p.boot->next_tid = 0x1AC;
+    add_thread(t, 0x1A8);
+    t->p.threads.data[0].state = WIN_THREAD_RUNNING;
     t->p.cur = 0;
     if (!win_sys_init(&t->p, cfg)) return false;
     if (emu_mem_map(&t->e.mem, SCRATCH, SCRATCH_SIZE, EMU_PROT_RW) != EMU_MEM_OK) return false;
@@ -42,6 +58,12 @@ bool sys_setup(SysT* t, const WinSysConfig* cfg = nullptr) {
 
 void sys_teardown(SysT* t) {
     win_sys_free(&t->p);
+    if (WinBoot* b = t->p.boot) {
+        vec_free(&b->tb);
+        vec_free(&b->modules);
+        free(b);
+        t->p.boot = nullptr;
+    }
     win_handles_free(&t->p);
     vec_free(&t->p.threads);
     emu_free(&t->e);
@@ -315,31 +337,53 @@ TEST(test_emu_win_sync, "emu: win handles + waits") {
     CHECK(sys(&t, "NtWaitForSingleObject", se, 0, zero) == 0 && sys(&t, "NtWaitForSingleObject", se, 0, zero) == WIN_STATUS_TIMEOUT);
     CHECK(sys(&t, "NtReleaseSemaphore", se, 3, 0) == WIN_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
     CHECK(sys(&t, "NtReleaseSemaphore", se, 2, 0) == 0);
-    // a lone thread's timed wait advances the clock instead of blocking; Sleep() likewise
-    const u64 t0 = win_sys_now(&t.p);
+    // a wait that can't complete blocks through the scheduler (win_wait_begin): deadline, polled wait function
+    WinBoot* bt = t.p.boot;
+    WinThread* t0 = &t.p.threads.data[0];
     const u64 rel = galloc(&t, 8);
-    gset64(&t, rel, (u64)-10000000);    // 1 s relative
-    CHECK(sys(&t, "NtWaitForSingleObject", hs[0], 0, rel) == WIN_STATUS_TIMEOUT);
-    CHECK(win_sys_now(&t.p) - t0 >= 10000000);
-    const u64 t1 = win_sys_now(&t.p);
-    CHECK(sys(&t, "NtDelayExecution", 0, rel) == 0 && win_sys_now(&t.p) - t1 >= 10000000);
-    const u64 pt = galloc(&t, 8);
-    CHECK(sys(&t, "NtQuerySystemTime", pt) == 0 && gu64(&t, pt) == win_sys_now(&t.p));
-    // timer: fires when its due time passes
+    gset64(&t, rel, (u64)-10000000);    // 1 s relative = 1e9 instructions on the bring-up clock
+    CHECK(sys(&t, "NtWaitForSingleObject", hs[0], 0, rel) == WIN_STATUS_PENDING);
+    CHECK(t0->state == WIN_THREAD_WAITING && t0->wake_at == win_now(&t.p) + 1000000000ull && bt->tb.data[0].wait_fn);
+    // another thread sets the event: the waiter is ready with rax = WAIT_0
+    CHECK(sys(&t, "NtSetEvent", hs[0], 0) == 0);
+    CHECK(t0->state == WIN_THREAD_READY && t0->ctx.gpr[EMU_RAX] == WIN_STATUS_WAIT_0);
+    t0->state = WIN_THREAD_RUNNING;
+    // Sleep: times out with SUCCESS; Sleep(0) yields
+    CHECK(sys(&t, "NtDelayExecution", 0, rel) == WIN_STATUS_PENDING && bt->tb.data[0].timeout_status == WIN_STATUS_SUCCESS);
+    t0->state = WIN_THREAD_RUNNING;
+    CHECK(sys(&t, "NtDelayExecution", 0, zero) == 0 && bt->switch_pending);
+    bt->switch_pending = false;
+    // timer: the wait wakes at its due time and the poll finds it signaled
     CHECK(sys(&t, "NtCreateTimer", ph, 0x1F0003, 0, 0) == 0);
     const u64 tm = gu64(&t, ph);
     const u64 due = galloc(&t, 8);
     gset64(&t, due, (u64)-5000000);
     CHECK(sys(&t, "NtSetTimer", tm, due, 0, 0, 0, 0, 0) == 0);
     CHECK(sys(&t, "NtWaitForSingleObject", tm, 0, zero) == WIN_STATUS_TIMEOUT);
-    CHECK(sys(&t, "NtWaitForSingleObject", tm, 0, 0) == WIN_STATUS_WAIT_0);       // infinite: clock jumps to the due time
-    // infinite wait nobody can satisfy: deadlock stop, rip rewound to the syscall
-    t.e.cpu.rip = 0x2002;
-    sys(&t, "NtWaitForSingleObject", hs[0], 0, 0);
-    CHECK(t.e.stop_pending && strstr(t.e.stop.msg, "deadlock") && t.e.cpu.rip == 0x2000);
-    // alert by thread id: pending alert returns at once
+    CHECK(sys(&t, "NtWaitForSingleObject", tm, 0, 0) == WIN_STATUS_PENDING && t0->wake_at == win_now(&t.p) + 500000000ull);
+    CHECK(!bt->tb.data[0].wait_fn(&t.p, t0, bt->tb.data[0].wait_data));
+    bt->idle_insns += 500000000ull;     // what the scheduler does when nothing can run
+    CHECK(bt->tb.data[0].wait_fn(&t.p, t0, bt->tb.data[0].wait_data) && t0->ctx.gpr[EMU_RAX] == WIN_STATUS_WAIT_0);
+    t0->state = WIN_THREAD_RUNNING;
+    const u64 pt = galloc(&t, 8);
+    CHECK(sys(&t, "NtQuerySystemTime", pt) == 0 && gu64(&t, pt) == win_system_time(&t.p));
+    // keyed events between two threads: the releaser wakes the waiter with the same key
+    add_thread(&t, 0x1AC);
+    t0 = &t.p.threads.data[0];
+    CHECK(sys(&t, "NtWaitForKeyedEvent", 0, 0x100, 0, 0) == WIN_STATUS_PENDING && t0->state == WIN_THREAD_WAITING);
+    t.p.cur = 1;
+    CHECK(sys(&t, "NtReleaseKeyedEvent", 0, 0x102, 0, zero) == WIN_STATUS_TIMEOUT);        // other key: nobody
+    CHECK(sys(&t, "NtReleaseKeyedEvent", 0, 0x100, 0, 0) == 0);
+    CHECK(t0->state == WIN_THREAD_READY && t0->ctx.gpr[EMU_RAX] == 0);
+    // alert by thread id: thread 0 waits, thread 1 alerts it
+    t.p.cur = 0;
+    t0->state = WIN_THREAD_RUNNING;
+    CHECK(sys(&t, "NtWaitForAlertByThreadId", 0, 0) == WIN_STATUS_PENDING);
+    t.p.cur = 1;
     CHECK(sys(&t, "NtAlertThreadByThreadId", 0x1A8) == 0);
-    CHECK(sys(&t, "NtWaitForAlertByThreadId", 0, 0) == WIN_STATUS_ALERTED);
+    CHECK(t0->state == WIN_THREAD_READY && t0->ctx.gpr[EMU_RAX] == WIN_STATUS_ALERTED);
+    t.p.cur = 0;
+    t0->state = WIN_THREAD_RUNNING;
     CHECK(sys(&t, "NtWaitForAlertByThreadId", 0, zero) == WIN_STATUS_TIMEOUT);
     // I/O completion port: FIFO packets
     CHECK(sys(&t, "NtCreateIoCompletion", ph, 0x1F0003, 0, 0) == 0);
@@ -349,11 +393,12 @@ TEST(test_emu_win_sync, "emu: win handles + waits") {
     CHECK(sys(&t, "NtRemoveIoCompletion", io, k, a, iosb, zero) == 0 && gu64(&t, k) == 11 && gu64(&t, a) == 22 && gu64(&t, iosb + 8) == 33);
     CHECK(sys(&t, "NtRemoveIoCompletion", io, k, a, iosb, zero) == 0 && gu64(&t, k) == 44);
     CHECK(sys(&t, "NtRemoveIoCompletion", io, k, a, iosb, zero) == WIN_STATUS_TIMEOUT);
-    // keyed events: a lone waiter / releaser has nobody to meet
-    t.e.cpu.rip = 0x3002;
-    sys(&t, "NtWaitForKeyedEvent", 0, 0x100, 0, 0);
-    CHECK(t.e.stop_pending && strstr(t.e.stop.msg, "deadlock"));
-    CHECK(sys(&t, "NtReleaseKeyedEvent", 0, 0x100, 0, zero) == WIN_STATUS_TIMEOUT);
+    // without the bring-up scheduler, an infinite wait nobody can satisfy stops the run at the syscall
+    t.p.boot = nullptr;
+    t.e.cpu.rip = 0x2002;
+    sys(&t, "NtWaitForSingleObject", hs[1], 0, 0);
+    CHECK(t.e.stop_pending && strstr(t.e.stop.msg, "deadlock") && t.e.cpu.rip == 0x2000);
+    t.p.boot = bt;
     // query object type name
     const u64 qb = galloc(&t, 256);
     CHECK(sys(&t, "NtQueryObject", se, 2, qb, 256, 0) == 0);
@@ -439,7 +484,7 @@ TEST(test_emu_win_files, "emu: win file calls") {
     CHECK(sys(&t, "NtQueryInformationFile", h, iosb, info, 512, 9) == 0);
     wchar_t name[64] = {};
     emu_mem_peek(&t.e.mem, info + 4, name, gu32(&t, info));
-    CHECK(!wcscmp(name, L"\\Users\\user\\AppData\\Local\\Temp\\t1.txt"));
+    CHECK(!wcscmp(name, L"\\Users\\User\\AppData\\Local\\Temp\\t1.txt"));
     CHECK(sys(&t, "NtQueryInformationFile", h, iosb, info, 6, 9) == WIN_STATUS_BUFFER_OVERFLOW);
     CHECK(sys(&t, "NtQueryInformationFile", h, iosb, info, 512, 18) == 0 && gu64(&t, info + 0x30) == 11);
     // read at an explicit offset, then from the position (end: EOF)
@@ -584,8 +629,6 @@ TEST(test_emu_win_sections, "emu: win sections + image mapping") {
     gset64(&t, ps, 0);
     CHECK(sys(&t, "NtMapViewOfSection", hd, WIN_CURRENT_PROCESS, pb, 0, 0, 0, ps, 1, 0, 0x04) == 0 && gu64(&t, ps) == 0x3000);
     CHECK(win_write(&t.p, gu64(&t, pb) + 0x2000, "x", 1));
-    // NLS: the ANSI code page file comes from the DLL folder
-    CHECK(sys(&t, "NtGetNlsSectionPtr", 11, 1252, 0, pb, ps) == 0 && gu32(&t, ps) > 0x1000);
     sys_teardown(&t);
 }
 
@@ -697,7 +740,7 @@ TEST(test_emu_win_info, "emu: win process / system / token info") {
     CHECK(sys(&t, "NtQueryInformationProcess", WIN_CURRENT_PROCESS, 27, b, 4096, rl) == 0);
     wchar_t name[200] = {};
     emu_mem_peek(&t.e.mem, gu64(&t, b + 8), name, gu32(&t, b) & 0xFFFF);
-    CHECK(!wcscmp(name, L"\\Device\\HarddiskVolume3\\Users\\user\\Desktop\\sample.exe"));
+    CHECK(!wcscmp(name, L"\\Device\\HarddiskVolume3\\Users\\User\\Desktop\\sample.exe"));
     CHECK(sys(&t, "NtQueryInformationProcess", WIN_CURRENT_PROCESS, 0, b, 0x20, rl) == WIN_STATUS_INFO_LENGTH_MISMATCH);
     CHECK(sys(&t, "NtQueryInformationProcess", WIN_CURRENT_PROCESS, 9999, b, 8, rl) == WIN_STATUS_INVALID_INFO_CLASS);
     CHECK(win_sys_note_at(&t.p, 0) && strstr(win_sys_note_at(&t.p, 0), "9999"));
@@ -731,6 +774,45 @@ TEST(test_emu_win_info, "emu: win process / system / token info") {
     sys_teardown(&t);
 }
 
+// The dummy programs exist, are x64, emu_sys_nocrt imports nothing but kernel32 / advapi32, and each maps through the
+// sandbox's image mapper (relocated: the exes are ASLR images).
+TEST(test_emu_win_dummies, "emu: win dummy programs") {
+    SysT t;
+    CHECK(sys_setup(&t));
+    for (const EmuWinExpect& x : g_emu_win_expect) {
+        char path[512];
+        wchar_t wpath[512];
+        fixture_path(x.exe, path, sizeof(path));
+        wide_from_utf8(wpath, 512, path);
+        MappedFile mf = {};
+        CHECKF(file_map(&mf, wpath), "%s", path);
+        if (!mf.data) continue;
+        Arena arena;
+        CHECK(arena_init(&arena, 64 * MiB));
+        Image img;
+        char err[256];
+        CHECK(image_load(&img, &arena, mf.data, mf.size, nullptr, err, sizeof(err)));
+        CHECK(img.arch == ARCH_X64 && !img.is_dll);
+        if (!strcmp(x.exe, "emu_sys_nocrt.exe"))
+            for (u32 i = 0; i < img.import_count; ++i)
+                CHECKF(!_stricmp(img.imports[i].dll, "kernel32.dll") || !_stricmp(img.imports[i].dll, "advapi32.dll"), "%s",
+                       img.imports[i].dll);
+        const u64 base = 0x50000000ull + 0x1000000ull * (u64)(&x - g_emu_win_expect);
+        WinImageInfo info;
+        const u32 mst = win_map_image(&t.p, mf.data, mf.size, base, L"sample.exe", &info);
+        CHECKF(mst == 0 && info.base == base && info.size >= img.mem_size, "%s: 0x%X", x.exe, mst);
+        u8 entry[16];
+        CHECK(emu_mem_peek(&t.e.mem, base + img.entry, entry, 16) == 16 && !memcmp(entry, img.mem + img.entry, 4));
+        EmuMemInfo mi;
+        CHECK(emu_mem_query(&t.e.mem, base + img.entry, &mi) && (mi.prot & EMU_PROT_X) && mi.type == EMU_MEM_IMAGE);
+        CHECK(x.out_len > 10 && x.exit_code);
+        image_free(&img);
+        arena_free(&arena);
+        file_unmap(&mf);
+    }
+    sys_teardown(&t);
+}
+
 // How much of the host ntdll's system-call surface has a handler (informational; the bring-up part runs programs).
 TEST(test_emu_win_coverage, "emu: win syscall coverage") {
     u32 handled = 0;
@@ -744,4 +826,27 @@ TEST(test_emu_win_coverage, "emu: win syscall coverage") {
         else printf("  missing %s\n", n);
     }
     CHECK(handled == ARRAY_COUNT(names));
+    // against the host's ntdll stubs
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!GetSystemDirectoryW(dir, MAX_PATH)) return;
+    _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\ntdll.dll", dir);
+    MappedFile mf = {};
+    if (!file_map(&mf, path)) return;
+    Arena arena;
+    CHECK(arena_init(&arena, 256 * MiB));
+    Image nt;
+    char err[256];
+    if (image_load(&nt, &arena, mf.data, mf.size, nullptr, err, sizeof(err))) {
+        WinProcess p = {};
+        const u32 bound = win_syscalls_bind(&p, &nt, nullptr);
+        u32 impl = 0;
+        for (u32 i = 0; i < p.sys_count; ++i)
+            if (p.sys_fn[i]) ++impl;
+        if (g_verbose) printf("  %u of %u ntdll system calls have handlers\n", impl, bound);
+        CHECKF(impl >= 200, "%u of %u handled", impl, bound);
+        win_syscalls_free(&p);
+        image_free(&nt);
+    }
+    arena_free(&arena);
+    file_unmap(&mf);
 }

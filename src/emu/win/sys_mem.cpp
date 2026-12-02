@@ -210,13 +210,20 @@ WIN_SYSCALL(NtProtectVirtualMemory) {
 
 namespace {
 
-// Name of the file behind a view (section tag), as \Device\HarddiskVolume3\... ; 0 chars when unknown.
-u32 view_file_name(WinProcess* p, u32 tag, wchar_t* out, u32 cap) {
-    if ((tag & 0xF0000000u) != WIN_SYS_VIEW_TAG) return 0;
-    const u32 idx = tag & 0x0FFFFFFFu;
-    if (idx >= p->sys->sections.count || !p->sys->sections.data[idx].node) return 0;
+// Name of the file behind a view (view table, else the module list), as \Device\HarddiskVolume3\... ; 0 chars when unknown.
+u32 view_file_name(WinProcess* p, u64 alloc_base, wchar_t* out, u32 cap) {
     wchar_t dos[1024];
-    const u32 n = win_vfs_path(p->vfs, p->sys->sections.data[idx].node, dos, ARRAY_COUNT(dos));
+    u32 n = 0;
+    if (const u32 node = win_sys_view_node(p, alloc_base)) {
+        n = win_vfs_path(p->vfs, node, dos, ARRAY_COUNT(dos));
+    } else if (const WinModule* m = p->boot ? win_module_at(p, alloc_base) : nullptr) {
+        // images the bring-up mapped itself (the sample, ntdll): the sample's path, else the DLL folder
+        if (m->base != alloc_base) return 0;
+        const bool sample = m->base == p->boot->image_base;
+        const int k = sample ? _snwprintf_s(dos, ARRAY_COUNT(dos), _TRUNCATE, L"%s", p->boot->image_path)
+                             : _snwprintf_s(dos, ARRAY_COUNT(dos), _TRUNCATE, L"C:\\Windows\\System32\\%s", m->name);
+        n = k > 0 ? (u32)k : 0;
+    }
     if (n < 2) return 0;
     const int k = _snwprintf_s(out, cap, _TRUNCATE, L"\\Device\\HarddiskVolume3%s", dos + 2);
     return k > 0 ? (u32)k : 0;
@@ -263,7 +270,7 @@ WIN_SYSCALL(NtQueryVirtualMemory) {
         case 2: {       // MemoryMappedFilenameInformation: UNICODE_STRING + name
             if (mi.state == EMU_PAGE_FREE || mi.type == EMU_MEM_PRIVATE) return WIN_STATUS_INVALID_ADDRESS;
             wchar_t name[1100];
-            const u32 n = view_file_name(p, mi.alloc_tag, name, ARRAY_COUNT(name));
+            const u32 n = view_file_name(p, mi.alloc_base, name, ARRAY_COUNT(name));
             if (!n) return WIN_STATUS_INVALID_ADDRESS;
             u8 b[16 + sizeof(name)] = {};
             const u16 l = (u16)(n * 2), mx = (u16)(n * 2 + 2);

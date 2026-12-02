@@ -566,18 +566,20 @@ static const char* kind_text(const MgNode& n, char* buf, u32 cap) {
     return buf;
 }
 
-static void context_menu(u32 id, const Session* s) {
-    if (!ImGui::BeginPopupContextItem("##ctx")) return;
+// Right-click menu of a row. True when it asks to open / close the node (done after the table: it may add nodes).
+static bool context_menu(u32 id, const Session* s) {
+    if (!ImGui::BeginPopupContextItem("##ctx")) return false;
     const MgNode& n = s_m.nodes.data[id];
     char path[2048];
     member_path(id, path, sizeof(path));
     const ContainerEntry* e = node_entry(n);
     const bool file = n.kind == MN_ENTRY && e && !(e->flags & (CE_ENCRYPTED | CE_UNSUPPORTED));
+    bool toggle = false;
     const Rva seg = bundle_segment(id, s);
     if (seg != RVA_NONE && ImGui::MenuItem("Show in the listing", "Enter")) { ui_navigate(seg); ui_focus_panel(PANEL_LISTING); }
     if (ImGui::MenuItem("Open in a new tab", seg != RVA_NONE ? nullptr : "Enter", false, file)) open_member(s, path);
     if (ImGui::MenuItem("Open as...", nullptr, false, file)) load_ui_open_member(s->prog.path, path);
-    if (expandable(n) && ImGui::MenuItem(n.open ? "Collapse" : "Show members", n.open ? "Left" : "Right")) set_open(id, !n.open, s);
+    if (expandable(n) && ImGui::MenuItem(n.open ? "Collapse" : "Show members", n.open ? "Left" : "Right")) toggle = true;
     ImGui::Separator();
     if (ImGui::MenuItem("Extract...", nullptr, false, file)) request_extract(id);
     const bool sub = n.kind == MN_ENTRY && n.sub != NONE;
@@ -585,6 +587,7 @@ static void context_menu(u32 id, const Session* s) {
     ImGui::Separator();
     if (ImGui::MenuItem("Copy member path", "Ctrl+C", false, path[0] != 0)) ui_copy_text(path);
     ImGui::EndPopup();
+    return toggle;
 }
 
 void members_view_draw() {
@@ -697,7 +700,7 @@ void members_view_draw() {
                     if (e && e->label) ImGui::SetTooltip("%s\n%s", path, e->label);
                     else ImGui::SetTooltip("%s", path);
                 }
-                context_menu(id, s);
+                if (context_menu(id, s)) toggle = id;
                 if (indent > 0.0f) ImGui::Unindent(indent);
                 if ((u32)r == l->sel) {
                     if (l->scroll) { ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY); l->scroll = false; }

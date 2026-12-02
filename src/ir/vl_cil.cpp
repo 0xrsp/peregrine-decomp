@@ -1324,7 +1324,13 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
             if (r == RVA_NONE) continue;
             const u32 hb = vl_block_at(a, func, r);
             if (hb == NONE) continue;
-            if (tb != NONE) vec_push(&eh_edges, EhEdge{ tb, hb });
+            // every block of the try may throw: the handler sees the variables as any of them leaves them (a finally
+            // also as the try's `leave`s leave them), not only as they were when the try was entered
+            if (tb != NONE)
+                for (u32 b = 0; b < nb; ++b) {
+                    const Rva s = a->blocks[L.fn->first_block + b].start;
+                    if (b == tb || (s >= h.try_start && s < h.try_end)) vec_push(&eh_edges, EhEdge{ b, hb });
+                }
             if (!L.bin[hb].seen) {
                 const bool exc = h.kind == VEH_CATCH || h.kind == VEH_FILTER || r == h.filter;
                 L.bin[hb].seen = 1;

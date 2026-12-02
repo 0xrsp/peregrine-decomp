@@ -3726,6 +3726,9 @@ static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt) {
     if (len > 2) tok(O, DTK_COMMENT, buf);              // an explicit default (bytecode switch) no index goes to
 }
 
+static u32 throw_term(OutState* O, u32 b);
+static void exc_edge_copies(OutState* O, u32 b);
+
 static void terminator(OutState* O, u32 b, u32 next) {
     PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
@@ -3737,6 +3740,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
         break;
     }
     const u32* succ = f->succs.data + B.succ;
+    if (B.neh && throw_term(O, b) == NONE) exc_edge_copies(O, b);       // a throw printed them before itself
     if (term == NONE) {
         if (B.nsucc == 1) {
             edge_copies(O, b, succ[0]);
@@ -4098,10 +4102,32 @@ static void tree_vars(OutState* O) {
 
 // ---- structuring (a first step towards M8): if / else and loop regions over the block order, gotos otherwise ----
 
+static void edge_copies(OutState* O, u32 p, u32 s);
+
+// The live op that ends block b when it is a throw (its exception-edge copies go before it), else NONE.
+static u32 throw_term(OutState* O, u32 b) {
+    const PirBlock& B = O->f->blocks.data[b];
+    for (u32 k = B.count; k-- > 0;) {
+        const u32 oi = O->f->order.data[B.first + k];
+        if (!live_op(O->f, oi)) continue;
+        return O->f->ops.data[oi].kind == P_THROW ? oi : NONE;
+    }
+    return NONE;
+}
+
+// Bytecode exception edges (try block -> handler): the handler's phi arguments as this block leaves them, so the
+// handler sees the values of the last try block that ran.
+static void exc_edge_copies(OutState* O, u32 b) {
+    const PirBlock& B = O->f->blocks.data[b];
+    for (u32 k = B.neh <= B.nsucc ? B.nsucc - B.neh : B.nsucc; k < B.nsucc; ++k) edge_copies(O, b, O->f->succs.data[B.succ + k]);
+}
+
 static void block_statements(OutState* O, u32 b) {
     const PirBlock& B = O->f->blocks.data[b];
+    const u32 thr = B.neh ? throw_term(O, b) : NONE;
     for (u32 k = 0; k < B.count; ++k) {
         const u32 oi = O->f->order.data[B.first + k];
+        if (oi == thr) exc_edge_copies(O, b);
         if (live_op(O->f, oi)) statement(O, oi);
     }
 }

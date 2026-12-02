@@ -15,19 +15,20 @@ instruction clock were already there from the system call part / bring-up).
 | `src/emu/win/sandbox.h` | `WinSandboxConfig` (sinkhole, canned replies, API trace mode / limit), `WinSandbox` (per-process state behind `WinBoot.sandbox`), report events (`WinSbEvent`, kinds), text pool, guest heap, hooks the bring-up calls |
 | `src/emu/win/report.cpp` | Setup hook (`WIN_SETUP_LATE`) creating the sandbox state (replies copied, API trace started when configured), event log, text pool, guest heap for stub results, exception hook |
 | `src/emu/win/net_int.h` | Fake-network internals shared by the two net files (names, sockets, HTTP handles) |
-| `src/emu/win/net.cpp` | ws2_32 (sockets, connect / send / recv / sendto / recvfrom / WSASend / WSARecv, select / WSAPoll / WSAEventSelect, getaddrinfo / GetAddrInfoW / GetAddrInfoExW / gethostbyname / gethostname / inet_ntoa ...), mswsock (AcceptEx, TransmitFile), dnsapi (DnsQuery_A / W / UTF8); the name table and `win_net_resolve` / `win_net_reply` |
+| `src/emu/win/net.cpp` | ws2_32 (sockets, connect / send / recv / sendto / recvfrom / WSASend / WSARecv, select / WSAPoll / WSAEventSelect, getaddrinfo / GetAddrInfoW / GetAddrInfoExW / gethostbyname / gethostname / getnameinfo / WSAAddressToString / inet_ntoa ...), DNS queries sent over UDP to port 53 answered, mswsock (AcceptEx, TransmitFile), dnsapi (DnsQuery_A / W / UTF8), iphlpapi ICMP echo (IcmpSendEcho*: ping); the name table and `win_net_resolve` / `win_net_reply` |
+| `src/emu/win/stubs_svc.cpp` | sechost service control manager: OpenSCManager, CreateService / OpenService / StartService / ControlService / DeleteService / ChangeServiceConfig / QueryServiceStatus (services created in this run exist), StartServiceCtrlDispatcher fails as outside the SCM |
 | `src/emu/win/net_http.cpp` | wininet (InternetOpen / Connect / OpenUrl, HttpOpenRequest / SendRequest(Ex) / QueryInfo, InternetReadFile ...), winhttp (WinHttpOpen ... ReadData / QueryHeaders), urlmon (URLDownloadToFile / ToCacheFile: the body lands in the VFS) |
 | `src/emu/win/stubs_win32k.cpp` | user32: window classes, CreateWindowEx / dialogs fail, message loops end, FindWindow finds nothing, GetSystemMetrics (1920x1080), GetCursorPos (moves with the clock), SetWindowsHookEx (logged), keyboard layout, clipboard ... |
 | `src/emu/win/stubs_com.cpp` | combase / ole32: CoInitialize(Ex) / OleInitialize / CoUninitialize, CoInitializeSecurity, CoCreateInstance(Ex) / CoGetClassObject / CoGetObject fail and are logged, CLSIDFromProgID logged; rpcrt4: UuidCreate / UuidCreateSequential deterministic |
 | `src/emu/win/stubs_proc.cpp` | kernelbase!CreateProcessInternalW and shell32!ShellExecute(Ex)(A/W): logged, refused; CreateRemoteThreadEx / ntdll!RtlCreateUserThread observed (real code runs) |
 | `src/emu/win/apitrace.h/.cpp` | Rewritten: typed arguments (name, C type, value: strings, `sockaddr`, GUIDs, enums, floats), return values, stub-answered calls, sample mode includes code outside images |
-| `src/api/emu_report.h`, `cmds_emu_report.cpp` | Run report output (text + JSON), API trace output, `--net-reply` parser |
+| `src/api/emu_report.h`, `cmds_emu_report.cpp` | Run report output (text + JSON), API trace output, `--net-reply` parser, System32 tools (curl, ping, nslookup, hostname, sc create) |
 | `src/api/cmds_emu_run.cpp` | + `--report`, `--sinkhole`, `--net-reply`, `--quantum`; `--trace api` goes through the sandbox's trace |
-| `tests/test_emu_sandbox.cpp` | 6 tests: emu_net end to end (stdout, every event kind, VFS / registry changes, typed trace lines), sinkhole + canned replies, HTTP (wininet + winhttp), determinism (emu_sched twice identical, other quantum differs; emu_net twice identical), stub fuzz (every stub, hostile arguments; `PG_EMU_STUB_FUZZ=N` rounds), `--net-reply` parser |
-| `tests/fixtures/emu_sandbox.cmake`, `emu_net.c`, `emu_inet.c`, `emu_sched.c` | Downloader-like program (DNS, TCP request, file, registry read / Run key, thread with UDP, message box, COM, window, child process; exit 17); wininet + winhttp downloads (exit 23); two unsynchronized threads appending to one buffer (exit 19) |
+| `tests/test_emu_sandbox.cpp` | 7 tests: emu_net end to end (stdout, every event kind, VFS / registry changes, typed trace lines), sinkhole + canned replies, HTTP (wininet + winhttp), determinism (emu_sched twice identical, other quantum differs; emu_net twice identical), stub fuzz (every stub, hostile arguments; `PG_EMU_STUB_FUZZ=N` rounds), `--net-reply` parser, System32 tools (curl, ping, nslookup, hostname, sc create) |
+| `tests/fixtures/emu_sandbox.cmake`, `emu_net.c`, `emu_inet.c`, `emu_sched.c` | Downloader-like program (DNS, TCP request, file, registry read / Run key, thread with UDP, message box, COM, window, child process, service; exit 17); wininet + winhttp downloads (exit 23); two unsynchronized threads appending to one buffer (exit 19) |
 
 Small edits in other units' files: `boot.h` (forward declarations, `WinProcessOpts.sandbox`, `WinBoot.sandbox`),
-`apistub.h/.cpp` (`win_api_stub_list`, the trace notification before a stub runs), `except.cpp` (one call:
+`apistub.h/.cpp` (`win_api_stub_list`, the trace notification before a stub runs, 12 arguments instead of 8 for IcmpSendEcho2Ex / CreateService), `except.cpp` (one call:
 exceptions to the report), `stub_user.cpp` (message boxes to the report), `reg_seed.cpp` (an empty Winsock catalog).
 
 ## How to use
@@ -127,13 +128,39 @@ emu_report_out(cmd_out, &p, why);          // api/emu_report.h: the whole report
   frames abandoned by unwinding / longjmp are dropped. Stub-answered calls are reported by the stub hook (its hook may
   run before the trace's and skip the export).
 - **Report text vs JSON**: one function writes both through `CmdOut` (text lines + JSON keys), so CLI and MCP agree.
+- **DNS sent over UDP port 53 is answered** when no reply is configured for it (nslookup and own resolvers): the query
+  is parsed (one question), logged as a DNS event, and an A answer with the sinkhole address (other types: empty NOERROR)
+  is served to the next receive.
+- **ICMP echo always answered** (IcmpSendEcho / 2 / 2Ex: 1 ms, TTL 128, data echoed), logged as an icmp send.
+- **Service control manager**: services created in the run exist for the rest of it (open / start / control / delete
+  succeed, all logged: persistence and driver loading are visible in the report); others do not exist; a sample that
+  expects to be a service gets ERROR_FAILED_SERVICE_CONTROLLER_CONNECT (as when started outside the SCM) and the
+  report notes it. Stubbed in sechost (advapi32 calls into it).
 - **Determinism was already structural** (instruction-count clock, slice scheduler, KUSER clock per slice); this unit
   added the end-to-end proof: identical hashes of stdout + instruction count + every API call line + every event over
   two runs of a 3-thread and a 2-thread fixture, and a different interleaving with another quantum.
 
-## Measured (2026-12-01, release, machine shared with ~15 agent builds)
+## Measured (2026-12-01, release, machine shared with ~15 agent builds, host DLLs of Windows 11 26100.9974)
 
-See the end of this file (filled in after the final runs).
+| Run | Instructions | Wall (CLI, incl. process creation) |
+|---|---|---|
+| emu_net, no trace | 14.7 M | 0.18 s |
+| emu_net `--report` (sample trace, 434 calls) | 14.7 M | 0.69 s |
+| emu_net `--trace api-all` | 14.7 M | 0.70 s |
+| emu_inet `--report` | 9.7 M | — |
+| curl -s http://example.com/ (3 threads) | 13.1 M | — |
+| ping -n 1 example.com | 8.8 M | — |
+| nslookup example.com | 14.1 M | — |
+
+- The API trace costs ~3.8x: it is a code hook over the whole user range, and the core walks its code-hook list for every
+  hooked instruction; with ws2_32 / user32 / combase / ... mapped, 156 hooks are registered (mostly the stubs). A
+  per-address hook index in the core (or the hook id in the decoded record) would make the trace nearly free.
+- `peregrine-tests sandbox` (6 sandbox tests + the system call part's sandbox test): 4.4 s; the System32 tools test 0.7 s.
+- Stub fuzz: 49 stubs x 24 rounds by default (~4 900 hostile calls); `PG_EMU_STUB_FUZZ=400`: 78 400 calls, no crash.
+- Determinism: emu_sched (3 threads, 80 unsynchronized appends) and emu_net (2 threads) hash identically over two runs
+  (stdout + instruction count + every typed API call line with its icount / tid + every event); quantum 7 000 instead of
+  100 000 interleaves `aababab...` instead of `aaaaaaaaaaaabbbb...`.
+- Full `peregrine-tests`: 885 412 checks, 0 failed (45 s).
 
 ## Known gaps
 
@@ -141,9 +168,8 @@ See the end of this file (filled in after the final runs).
 - No completion-port packets for overlapped socket / HTTP operations; `WSAAsyncSelect` messages never arrive (no windows).
 - `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` (ConnectEx / AcceptEx pointers) fails with WSAEOPNOTSUPP: runtimes that
   require ConnectEx (Go, .NET async sockets) will not connect.
-- Raw DNS over UDP port 53 is not parsed (a sample with its own resolver gets no answer unless a reply is configured).
-- No service-control-manager stubs (OpenSCManager / CreateService go to RPC and fail; a "service installed" event would
-  be useful), no task scheduler, no WMI (COM activation fails by design).
+- DNS over TCP and DNS answers other than A records (AAAA / MX / TXT get an empty NOERROR answer) are not modelled.
+- Services the guest creates are never started as processes; no task scheduler, no WMI (COM activation fails by design).
 - Child processes are refused, not emulated (no nested process).
 - GUI: no windows, no GDI; window procedures never run.
 - The API trace costs one hook call per instruction (see Measured); a per-export breakpoint table in the core would make

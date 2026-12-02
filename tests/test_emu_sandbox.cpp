@@ -231,7 +231,7 @@ TEST(test_emu_sandbox_net, "emu: sandbox network, stubs and run report (emu_net)
             for (u32 i = 0; i < ARRAY_COUNT(calls); ++i) CHECKF(find_call(t, calls[i]) >= 0, "API call %s not traced", calls[i][0]);
             const i32 gh = find_call(t, c7);
             CHECK(gh >= 0 && t->calls.data[gh].tid != main_tid && t->calls.data[gh].returned);
-            if (g_verbose) printf("  emu_net: %llu instructions, %u events, %llu API calls\n", (unsigned long long)r->e.icount,
+            if (g_verbose) printf("  emu_net: %llu instructions, %u code hooks, %u events, %llu API calls\n", (unsigned long long)r->e.icount, r->e.code_hooks.count,
                                   s->events.count, (unsigned long long)(t ? t->total : 0));
         }
     }

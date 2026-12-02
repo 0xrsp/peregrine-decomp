@@ -77,6 +77,12 @@ bool pyi_obj_text(const PyiObj* o, const char** s, u32* len);
 // NUL-terminated copy of a str / bytes object in the arena (null for other kinds).
 const char* pyi_obj_cstr(const PyiObj* o, Arena* arena);
 
+// A marshal'd list / tuple (py2exe's PYTHONSCRIPT: one code object per script) split into standalone streams: item
+// `index` re-serialized with every back-reference ('r', Python 2 'R') into the rest of the stream inlined and
+// renumbered, so it loads on its own. Item count via pyi_marshal_count. False on malformed input.
+bool pyi_marshal_count(const u8* p, u64 n, u32* count);
+bool pyi_marshal_split(const u8* p, u64 n, PyiVer ver, u32 index, Arena* arena, const u8** out, u64* out_size);
+
 // ---- shared helpers ----
 
 // Bytes of a zlib stream into the arena (at most cap); false on corrupt data.

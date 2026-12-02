@@ -26,8 +26,37 @@ const ArgDesc s_emu_run_args[] = {
 struct EmuRunTraceRec {
     u32 nr, tid, status;
     u64 args[4];
-    u64 ret;            // return address of the stub (rcx after syscall)
+    u64 caller;         // return address into the caller of the Nt* stub
+    char object[120];   // object name / string argument (OBJECT_ATTRIBUTES or UNICODE_STRING), UTF-8
 };
+
+// System calls whose trace line shows a name: the argument holding OBJECT_ATTRIBUTES (oa) or a UNICODE_STRING.
+struct EmuRunNamedArg {
+    const char* name;
+    u8 arg;
+    bool oa;
+};
+const EmuRunNamedArg s_named[] = {
+    { "NtCreateFile", 2, true }, { "NtOpenFile", 2, true }, { "NtQueryAttributesFile", 0, true },
+    { "NtQueryFullAttributesFile", 0, true }, { "NtDeleteFile", 0, true }, { "NtOpenSection", 2, true },
+    { "NtCreateSection", 2, true }, { "NtOpenKey", 2, true }, { "NtOpenKeyEx", 2, true }, { "NtCreateKey", 2, true },
+    { "NtOpenDirectoryObject", 2, true }, { "NtOpenSymbolicLinkObject", 2, true }, { "NtCreateEvent", 2, true },
+    { "NtOpenEvent", 2, true }, { "NtCreateMutant", 2, true }, { "NtOpenMutant", 2, true },
+    { "NtCreateNamedPipeFile", 2, true }, { "NtQueryValueKey", 1, false }, { "NtAlpcConnectPort", 1, false },
+    { "NtSecureConnectPort", 1, false }, { "NtConnectPort", 1, false },
+};
+
+void object_name(WinProcess* p, WinSyscall* sc, char* out, u32 cap) {
+    out[0] = 0;
+    for (const EmuRunNamedArg& n : s_named) {
+        if (strcmp(n.name, sc->name)) continue;
+        u64 us = win_sys_arg(sc, n.arg);
+        if (us && n.oa && !win_read(p, us + 0x10, &us, 8)) return;     // OBJECT_ATTRIBUTES.ObjectName
+        wchar_t w[120];
+        if (us && win_read_ustr(p, us, w, ARRAY_COUNT(w), nullptr)) utf8_from_wide(out, cap, w);
+        return;
+    }
+}
 
 struct EmuRunTrace {
     Vec<EmuRunTraceRec> recs;
@@ -46,7 +75,9 @@ void on_syscall(WinProcess* p, const WinSyscall* sc, u32 status) {
     r->status = sc->no_result || sc->block ? ~0u : status;
     WinSyscall copy = *sc;
     for (u32 i = 0; i < 4; ++i) r->args[i] = win_sys_arg(&copy, i);
-    r->ret = sc->e->cpu.gpr[EMU_RCX];
+    // The stub is `... syscall; ret`: [rsp] is the caller (unless the handler replaced the whole context).
+    if (sc->no_result || !win_read(p, sc->e->cpu.gpr[EMU_RSP], &r->caller, 8)) r->caller = sc->e->cpu.gpr[EMU_RCX];
+    object_name(p, &copy, r->object, sizeof(r->object));
 }
 
 // "module+0x1234" for an address (or the bare hex).
@@ -172,13 +203,15 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         for (u32 i = 0; i < tr.recs.count; ++i) {
             const EmuRunTraceRec& r = tr.recs.data[i];
             const char* n = r.nr < p.sys_count && p.sys_name[r.nr] ? p.sys_name[r.nr] : "?";
-            where(&p, r.ret, w, sizeof(w));
+            where(&p, r.caller, w, sizeof(w));
             out_obj_begin(o, nullptr);
             out_text(o, "%5u ", r.tid);
             out_json_u64(o, "tid", r.tid);
-            out_str(o, "name", n, -32);
+            out_str(o, "name", n, -28);
             out_text(o, "(%llX, %llX, %llX, %llX)", (unsigned long long)r.args[0], (unsigned long long)r.args[1],
                      (unsigned long long)r.args[2], (unsigned long long)r.args[3]);
+            if (r.object[0]) out_text(o, " \"%s\"", r.object);
+            out_json_str(o, "object", r.object);
             if (r.status == ~0u) out_text(o, " -> (continued)");
             else out_text(o, " -> %08X", r.status);
             out_json_u64(o, "status", r.status);

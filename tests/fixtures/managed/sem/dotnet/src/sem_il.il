@@ -550,7 +550,7 @@
     {
         .maxstack 4
         .locals init (native int p)
-        ldc.i4.8
+        ldc.i4.s 16
         localloc
         stloc.0
         ldloc.0
@@ -803,7 +803,7 @@
         ldfld int32 Peregrine.SemIlPt::X
         conv.i8
         add
-        sizeof Peregrine.SemIlPt
+        sizeof [mscorlib]System.Int64
         conv.i8
         add
         ret

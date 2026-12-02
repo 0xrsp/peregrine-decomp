@@ -306,6 +306,57 @@ TEST(test_emu_bringup_console, "emu: bring-up in console mode") {
     }
 }
 
+// Hostile samples: the no-CRT program with random byte flips (headers, sections, imports) goes through process creation
+// and a run. Every outcome is fine except a host crash / hang or an ERROR stop; deterministic seed. PG_EMU_FUZZ=N in the
+// environment runs N samples.
+TEST(test_emu_bringup_fuzz, "emu: bring-up of mutated samples") {
+    if (!host_dlls_present()) return;
+    char path[512];
+    wchar_t wpath[512];
+    fixture_path("emu_nocrt_x64.exe", path, sizeof(path));
+    wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
+    MappedFile mf = {};
+    if (!file_map(&mf, wpath)) return;
+    u8* buf = (u8*)malloc(mf.size);
+    u64 rng = 0x5EED5EED12345678ull;
+    auto next = [&]() {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        return rng;
+    };
+    u32 created = 0, exited = 0;
+    const char* env = getenv("PG_EMU_FUZZ");        // rounds (default 24)
+    const u32 rounds = env ? (u32)strtoul(env, nullptr, 10) : 24;
+    for (u32 round = 0; buf && round < rounds; ++round) {
+        memcpy(buf, mf.data, mf.size);
+        const u32 flips = 1 + (u32)(next() % 8);
+        for (u32 i = 0; i < flips; ++i) {
+            // half of the flips in the headers (first 0x400 bytes), the rest anywhere
+            const u64 at = (next() & 1) ? next() % (mf.size < 0x400 ? mf.size : 0x400) : next() % mf.size;
+            buf[at] = (next() & 3) ? (u8)next() : (u8)(buf[at] ^ (1u << (next() % 8)));
+        }
+        Emu e;
+        WinProcess p = {};
+        char err[300];
+        CHECK(emu_init(&e, nullptr));
+        if (win_process_create(&p, &e, buf, mf.size, L"fuzz.exe", nullptr, err, sizeof(err))) {
+            ++created;
+            WinRunOpts ro = {};
+            ro.max_insns = 20000000;
+            ro.time_ms = 10000;
+            const u8 why = win_process_run(&p, &ro);
+            CHECKF(why != EMU_STOP_ERROR, "round %u: %s", round, p.boot->stop_msg);
+            exited += p.exited;
+        }
+        win_process_free(&p);
+        emu_free(&e);
+    }
+    if (g_verbose || env) printf("  %u mutated samples: %u created, %u exited\n", rounds, created, exited);
+    free(buf);
+    file_unmap(&mf);
+}
+
 // Instructions the bring-up of real programs needed (docs/notes/emu-bringup.md, blocker log).
 TEST(test_emu_bringup_cpu, "emu: bring-up CPU regressions") {
     Emu e;

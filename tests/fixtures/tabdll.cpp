@@ -1,7 +1,21 @@
-// Fixture: a DLL that fills a table of function pointers of another library with one call and hands the table out (how
+// Fixture (C++, plain C exports): a DLL that fills a table of function pointers of another library with one call and hands the table out (how
 // Source 2's tier0 loads SDL3: Plat_GetProcAddresses / Plat_LoadSDL). The loop and the null check keep the table's
 // address in a register across joins and a conditional move.
 #include <windows.h>
+
+// A C++ method too: its import is called by its demangled name (FxComment::Append).
+struct __declspec(dllexport) FxComment {
+    char text[64];
+    int len;
+    __declspec(noinline) void Append(const char* s);
+};
+
+void FxComment::Append(const char* s) {
+    while (*s && len < 63) text[len++] = *s++;
+    text[len] = 0;
+}
+
+extern "C" {
 
 #ifdef _WIN64
 #define FX_DLL "dll_x64_o2.dll"
@@ -43,3 +57,5 @@ __declspec(dllexport) __declspec(noinline) int fx_use_table(int x) {
     void** t = fx_load_table();
     return t ? ((int (*)(int, int))t[1])(x, 7) + 1 : 0;
 }
+
+}  // extern "C"

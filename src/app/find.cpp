@@ -21,7 +21,8 @@ struct CLine {
     Rva lo;                                 // first instruction of the statement, RVA_NONE
 };
 
-struct CText {                              // one function: lines[line_count + 1], refs[ref_count], text in one block
+struct CText {                              // one function: lines[line_count + 1], refs[ref_count], text, a token kind
+                                            // (DcTokKind) per text byte, in one block
     u8* block;
     u32 size;
     u32 line_count, ref_count;
@@ -109,6 +110,7 @@ static void add_hit(const FindHit& h) {
 static CLine* c_lines(const CText& t) { return (CLine*)t.block; }
 static Rva* c_refs(const CText& t) { return (Rva*)(t.block + (u64)(t.line_count + 1) * sizeof(CLine)); }
 static const char* c_text(const CText& t) { return (const char*)(c_refs(t) + t.ref_count); }
+static const u8* c_kinds(const CText& t) { return (const u8*)c_text(t) + c_lines(t)[t.line_count].off; }
 
 static void c_drop(CText* t) {
     s_c_bytes -= t->size;
@@ -139,8 +141,15 @@ static bool names_address(const DcTok& t) { return decomp_ui_token_names_address
 
 // The text as the C listing shows it: user names, and each comment at the end of the first line with its address.
 // `db` null: as decompiled.
-static void c_render(const DecompOut* o, const Database* db, Rva start, Vec<CLine>* lines, Vec<Rva>* refs, Vec<char>* text) {
-    lines->count = refs->count = text->count = 0;
+static void c_render(const DecompOut* o, const Database* db, Rva start, Vec<CLine>* lines, Vec<Rva>* refs, Vec<char>* text,
+                     Vec<u8>* kinds) {
+    lines->count = refs->count = text->count = kinds->count = 0;
+    auto put = [&](const char* s, u8 kind) {
+        for (; *s; ++s) {
+            vec_push(text, *s);
+            vec_push(kinds, kind);
+        }
+    };
     for (u32 i = 0; i < o->lines.count; ++i) {
         const DecompLine& ln = o->lines.data[i];
         vec_push(lines, CLine{ text->count, ln.lo });
@@ -152,20 +161,21 @@ static void c_render(const DecompOut* o, const Database* db, Rva start, Vec<CLin
                 vec_push(refs, (Rva)t.ref);
                 if (const char* n = db ? db_user_name(db, t.ref) : nullptr) s = n;
             }
-            for (; *s; ++s) vec_push(text, *s);
+            put(s, t.kind);
         }
         const char* c = db && ln.lo != RVA_NONE && ln.lo != start ? db_comment_at(db, ln.lo, CMT_DECOMP) : nullptr;
         for (u32 k = i > 256 ? i - 256 : 0; c && k < i; ++k)
             if (o->lines.data[k].lo == ln.lo) c = nullptr;
         if (!c) continue;
-        for (const char* p = "  // "; *p; ++p) vec_push(text, *p);
-        for (; *c; ++c) vec_push(text, *c);
+        put("  // ", DTK_COMMENT);
+        put(c, DTK_COMMENT);
     }
     vec_push(lines, CLine{ text->count, RVA_NONE });
 }
 
 // Publishes a finished function. The lock is held.
-static void c_publish(CStore* st, u32 f, const DecompOut* o, bool ok, Vec<CLine>* lines, Vec<Rva>* refs, Vec<char>* text) {
+static void c_publish(CStore* st, u32 f, const DecompOut* o, bool ok, Vec<CLine>* lines, Vec<Rva>* refs, Vec<char>* text,
+                      Vec<u8>* kinds) {
     CText& t = st->funcs[f];
     const Database* db = &st->ses->db;
     t.state = CS_TODO;
@@ -173,8 +183,8 @@ static void c_publish(CStore* st, u32 f, const DecompOut* o, bool ok, Vec<CLine>
     t.state = CS_FAILED;
     if (ok && lines->count) {
         u32 sig = c_sig(db, refs->data, refs->count, lines->data, lines->count - 1);
-        if (sig != 2166136261u) c_render(o, db, st->an->funcs[f].start, lines, refs, text);
-        const u64 size = (u64)lines->count * sizeof(CLine) + (u64)refs->count * sizeof(Rva) + text->count;
+        if (sig != 2166136261u) c_render(o, db, st->an->funcs[f].start, lines, refs, text, kinds);
+        const u64 size = (u64)lines->count * sizeof(CLine) + (u64)refs->count * sizeof(Rva) + text->count * 2ull;
         u8* b = size < 0x7FFFFFFF ? (u8*)malloc((size_t)size) : nullptr;
         if (b) {
             t.block = b;
@@ -186,6 +196,7 @@ static void c_publish(CStore* st, u32 f, const DecompOut* o, bool ok, Vec<CLine>
             memcpy(b, lines->data, lines->count * sizeof(CLine));
             if (refs->count) memcpy(c_refs(t), refs->data, refs->count * sizeof(Rva));
             if (text->count) memcpy((char*)c_text(t), text->data, text->count);
+            if (kinds->count) memcpy((u8*)c_kinds(t), kinds->data, kinds->count);
             s_c_bytes += size;
         }
     }
@@ -227,6 +238,7 @@ static DWORD WINAPI c_thread(void* param) {
     Vec<CLine> lines = {};
     Vec<Rva> refs = {};
     Vec<char> text = {};
+    Vec<u8> kinds = {};
     ui_db_lock_bg();
     for (;;) {
         // Let go of an analysis that goes away, is finished or isn't searched any more (a Decompiler's caches are big).
@@ -257,11 +269,11 @@ static DWORD WINAPI c_thread(void* param) {
             w->ok = decomp_ui_init(&w->dc, an, db, w->types, key, opts);
         }
         const bool ok = w->ok && decomp_function(&w->dc, f, 0, &out);
-        if (ok) c_render(&out, nullptr, an->funcs[f].start, &lines, &refs, &text);
+        if (ok) c_render(&out, nullptr, an->funcs[f].start, &lines, &refs, &text, &kinds);
         ui_db_lock_bg();
         if (st->an == an && st->funcs) {    // (a store goes only once every thread let go of its analysis)
             if (st->key == key) {
-                c_publish(st, f, &out, ok, &lines, &refs, &text);
+                c_publish(st, f, &out, ok, &lines, &refs, &text, &kinds);
             } else {                        // type edits meanwhile: once more
                 st->funcs[f].state = CS_TODO;
                 ++st->todo;
@@ -275,6 +287,7 @@ static DWORD WINAPI c_thread(void* param) {
     vec_free(&lines);
     vec_free(&refs);
     vec_free(&text);
+    vec_free(&kinds);
     decomp_ui_thread_end();
     return 0;
 }
@@ -594,13 +607,15 @@ const FindHit* find_hits(u32* count) {
 u32 find_hit_lower_bound(const FindHit& key) { return lower_bound(s_scan.hits, key); }
 const FindQuery* find_query() { return s_open && s_scan.active ? &s_scan.q : nullptr; }
 
-const char* find_c_line(const FindHit& h, u32* len) {
+const char* find_c_line(const FindHit& h, u32* len, const u8** kinds) {
     *len = 0;
+    if (kinds) *kinds = nullptr;
     if (!s_c || s_c->an != s_scan.an || h.func >= s_c->count) return "";
     const CText& t = s_c->funcs[h.func];
     if (!t.block || h.line >= t.line_count) return "";
     const CLine* ln = c_lines(t);
     *len = ln[h.line + 1].off - ln[h.line].off;
+    if (kinds) *kinds = c_kinds(t) + ln[h.line].off;
     return c_text(t) + ln[h.line].off;
 }
 

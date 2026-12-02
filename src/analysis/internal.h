@@ -92,6 +92,7 @@ bool discover(Builder* b);                    // discover.cpp: one recursive-des
 bool build_cfg(Builder* b);                   // cfg.cpp: sorted insns -> blocks, edges, functions, noreturn
 void resolve_pic(Builder* b);                 // pic.cpp: x86 PIC base registers -> absolute operand targets
 void collect_noreturn(Builder* b, Vec<Rva>* out);   // cfg.cpp: noreturn import slots + function starts, sorted
+void name_entry_main(Analysis* a);           // entry_main.cpp: main / WinMain behind the CRT startup (after the tables)
 void name_functions(Builder* b);              // cfg.cpp: export names, j_<import> thunks (final round only)
 bool build_xrefs(Builder* b);                 // xrefs.cpp
 // `mov reg, imm32` / `mov r/m, imm32` / `push imm32` (immrefs.cpp): the immediate is the instruction's last 4 bytes.

@@ -1,9 +1,11 @@
 // Dynamic imports (dynimport.h): GetProcAddress / dlsym sites with constant names, the libraries LoadLibrary /
-// GetModuleHandle / dlopen name, resolver wrappers, and FNV-1a export-hash lookups (lazy_importer). Register values
+// GetModuleHandle / dlopen name, resolver wrappers, and export-hash lookups (apihash.h). Register values
 // are tracked backwards through the block and single-predecessor blocks (like syscall numbers), x86 stack arguments
 // through the pushes in front of the call; the resolved pointer is followed forwards to a global or an indirect call.
 #include "analysis/dynimport.h"
 #include "analysis/dynimport_internal.h"
+#include "analysis/apihash.h"
+#include "analysis/crypto.h"
 #include "arch/zyd.h"
 #include "core/file.h"
 #include "core/sort.h"
@@ -353,10 +355,14 @@ Val reg_value(const Scan* S, u32 ii, u8 reg, u32 depth) {
     return UNK;
 }
 
-// Argument `k` of the call (or tail jump) at instruction `ci`.
-Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0) {
+// Argument `k` of the call (or tail jump) at instruction `ci`. `from` (optional): the register it is read from and the
+// instruction it is read at (a push, the call), for following it over joins (sources); NONE when it isn't a register.
+struct ArgReg { u32 at; u8 reg; };
+Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0, ArgReg* from = nullptr) {
+    if (from) *from = ArgReg{ NONE, 0xFF };
     if (S->x64) {
         const u8 r = arg_reg(S, k);
+        if (from && r != 0xFF) *from = ArgReg{ ci, r };
         if (r != 0xFF) return reg_value(S, ci, r, depth);
         return S->sysv || k < 4 ? UNK : stack_load(S, ci, 4, 0x20 + 8 * (i64)(k - 4), depth + 1, true);   // past the home space
     }
@@ -388,6 +394,7 @@ Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0) {
                 const ZydisDecodedOperand& o = d.op[0];
                 if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 r = gpr_of(S, o.reg.value);
+                    if (from && r != 0xFF) *from = ArgReg{ j, r };
                     return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
                 }
                 if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o.imm.value.u & 0xFFFFFFFFull };
@@ -399,6 +406,7 @@ Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0) {
                 const ZydisDecodedOperand& o = d.op[1];
                 if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 r = gpr_of(S, o.reg.value);
+                    if (from && r != 0xFF) *from = ArgReg{ j, r };
                     return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
                 }
                 if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o.imm.value.u & 0xFFFFFFFFull };
@@ -944,6 +952,8 @@ void add_module_site(Scan* S, u32 i, u8 kind) {
     if (d.slot != RVA_NONE) vec_push(&S->mods, ModGlobal{ d.slot, lib });
 }
 
+const char* joined_module(Scan* S, u32 ii, u8 reg);
+
 // A GetProcAddress / dlsym call (or a wrapper's): a record, and a new wrapper when the name is an argument or the
 // function hands the result to its callers (`return GetProcAddress(h, "X")`, also as a tail jump).
 void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
@@ -964,8 +974,10 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
             else lib = str_arg(S, v, w->mod_mode == MOD_LIB_W);
         }
     } else if (kind != RK_GETTER1) {
-        const Val m = call_arg(S, i, 0);
+        ArgReg from;
+        const Val m = call_arg(S, i, 0, 0, &from);
         lib = module_lib(S, m, &marg, &mmode);
+        if (!lib && m.kind == V_UNK && from.at != NONE) lib = joined_module(S, from.at, from.reg);    // over a join
         if (!lib && kind == RK_GETTER && m.kind == V_ADDR) lib = str_arg(S, m, false);       // get("tier0.dll", "X")
         if (lib && kind == RK_GETTER && !symbol_like(lib)) lib = nullptr;
     }
@@ -1021,10 +1033,19 @@ struct Sources {                        // what a register can hold: one address
     Rva addr;
     bool bad;
     u32 left;                           // MAX_SOURCES budget
+    Val* vals;                          // optional: the values themselves (null left out, call results included)
+    u32 nvals, cap;
 };
 
 void add_source(const Scan* S, Sources* r, const Val& v) {
     if (v.kind == V_CONST && !v.c) return;
+    if (r->vals) {
+        for (u32 i = 0; i < r->nvals; ++i)
+            if (r->vals[i].kind == v.kind && r->vals[i].x == v.x && r->vals[i].c == v.c) return;
+        if (r->nvals == r->cap || v.kind == V_UNK) r->bad = true;
+        else r->vals[r->nvals++] = v;
+        return;
+    }
     const Rva p = val_ptr(S, v, false);
     if (p == RVA_NONE || (r->addr != RVA_NONE && r->addr != p)) r->bad = true;
     else r->addr = p;
@@ -1069,6 +1090,11 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
             if (!r->left--) { r->left = 0; r->bad = true; break; }
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
+                if (reg == 0 && r->vals) {      // a call's result
+                    add_source(S, r, Val{ V_RET, j, 0 });
+                    found = true;
+                    continue;
+                }
                 if (caller_saved(S) & (1u << reg)) r->bad = true;
                 continue;
             }
@@ -1100,6 +1126,24 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
             }
         if (!any || b.start == fn.start) r->bad = true;        // an argument
     }
+}
+
+// Library of a handle that reaches instruction `ii` in `reg` from several definitions (`h = GetModuleHandle("x");
+// if (!h) h = LoadLibrary("x");`): the one library they all name. Null paths (a failed load) don't count.
+const char* joined_module(Scan* S, u32 ii, u8 reg) {
+    Val vals[8];
+    Sources r = { RVA_NONE, false, MAX_SOURCES, vals, 0, ARRAY_COUNT(vals) };
+    sources(S, ii, reg, 0, &r);
+    if (r.bad) return nullptr;
+    const char* lib = nullptr;
+    for (u32 i = 0; i < r.nvals; ++i) {
+        u32 arg;
+        u8 mode;
+        const char* l = module_lib(S, vals[i], &arg, &mode);
+        if (!l || (lib && _stricmp(l, lib))) return nullptr;
+        lib = l;
+    }
+    return lib;
 }
 
 // Address argument k of the call at insn i, RVA_NONE when it isn't one.
@@ -1222,6 +1266,693 @@ void add_table_site(Scan* S, u32 i) {
     }
 }
 
+// ---- API hashes (apihash.h) ------------------------------------------------------------------------------
+
+constexpr u32 CLOSURE_DEPTH = 3;        // stub -> dispatcher -> lookup -> hash function (SysWhispers)
+constexpr u32 CLOSURE_MAX_INSNS = 64;   // functions in between are small
+constexpr u32 CALLER_MAX_INSNS = 600;   // direct callers of a hash function whose constants are all candidates
+constexpr u32 ARG_LOOKBACK = 8;         // instructions in front of a call that may hold its constant arguments
+constexpr u32 MAX_CANDS = 1u << 16;
+constexpr u32 SEEDS_PER_GROUP = 24;
+constexpr u8 HASH_WALKER_DIST = 2;     // calls between a hash loop and the export walker it serves
+
+enum HashRole : u8 {
+    HR_HASH = 1,            // a loop mixing the bytes of a name
+    HR_WALKER = 2,          // parses an export directory (e_lfanew, then the optional header's export entry)
+    HR_CALLER = 4,          // calls a hash function directly: all its constants are candidates (Hell's Gate tables)
+};
+
+bool x86_code(const Scan* S, Rva rva) { return !S->vm || !an_is_vm_code(S->a, rva); }
+
+bool mix_mnemonic(u16 m) {
+    return m == ZYDIS_MNEMONIC_ROR || m == ZYDIS_MNEMONIC_ROL || m == ZYDIS_MNEMONIC_IMUL || m == ZYDIS_MNEMONIC_MUL ||
+           m == ZYDIS_MNEMONIC_SHL || m == ZYDIS_MNEMONIC_SHR || m == ZYDIS_MNEMONIC_SHLD || m == ZYDIS_MNEMONIC_SHRD ||
+           m == ZYDIS_MNEMONIC_CRC32;
+}
+
+bool narrow_mnemonic(u16 m) {
+    return m == ZYDIS_MNEMONIC_MOVZX || m == ZYDIS_MNEMONIC_MOVSX || m == ZYDIS_MNEMONIC_LODSB ||
+           m == ZYDIS_MNEMONIC_LODSW || m == ZYDIS_MNEMONIC_MOV || m == ZYDIS_MNEMONIC_ADD || m == ZYDIS_MNEMONIC_XOR;
+}
+
+// Reads one or two bytes of memory: a character of a name (movzx eax, byte [rcx]; lodsb; xor al, [rsi]).
+bool narrow_load(const Scan* S, const Insn& in) {
+    if (in.mnemonic == ZYDIS_MNEMONIC_LODSB || in.mnemonic == ZYDIS_MNEMONIC_LODSW) return true;
+    Dec d;
+    if (!decode(S, in.rva, &d)) return false;
+    for (u32 k = 1; k < d.in.operand_count_visible; ++k)
+        if (d.op[k].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[k].mem.type == ZYDIS_MEMOP_TYPE_MEM && d.op[k].size <= 16)
+            return true;
+    return false;
+}
+
+// A direct call of a small function without loops that mixes (rotate / multiply / shift: lazy_importer's
+// hash_single() in unoptimised builds): that function, else NONE.
+u32 small_mixer(const Scan* S, const Insn& in) {
+    const Analysis* a = S->a;
+    if (in.flow != FLOW_CALL || in.target == RVA_NONE) return NONE;
+    const u32 g = an_func_at(a, in.target);
+    if (g >= a->func_count || a->funcs[g].insn_count > 32) return NONE;
+    const Func& fn = a->funcs[g];
+    bool mixes = false;
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 e = 0; e < blk.edge_count; ++e) {
+            const u32 t = a->edges[blk.first_edge + e].to;
+            if (t < a->block_count && a->blocks[t].func == g && a->blocks[t].start <= blk.start) return NONE;   // a loop
+        }
+        // a multiply / rotate / crc32 (shifts alone are everywhere: bit helpers called in loops)
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+            const u16 m = a->insns[i].mnemonic;
+            mixes |= m == ZYDIS_MNEMONIC_IMUL || m == ZYDIS_MNEMONIC_MUL || m == ZYDIS_MNEMONIC_ROL || m == ZYDIS_MNEMONIC_ROR ||
+                     m == ZYDIS_MNEMONIC_CRC32;
+        }
+    }
+    return mixes ? g : NONE;
+}
+
+// A back edge of function f whose loop holds a mixing step (or a call of a small mixer, *mixer then set) and a character
+// load: a hash loop.
+bool hash_loop(const Scan* S, u32 f, u32* mixer) {
+    const Analysis* a = S->a;
+    const Func& fn = a->funcs[f];
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 e = 0; e < blk.edge_count; ++e) {
+            const u32 t = a->edges[blk.first_edge + e].to;
+            if (t >= a->block_count || a->blocks[t].func != f || a->blocks[t].start > blk.start) continue;
+            const Rva lo = a->blocks[t].start, hi = blk.start + blk.size;
+            bool mix = false, load = false;
+            for (u32 bb = fn.first_block; bb < fn.first_block + fn.block_count && !(mix && load); ++bb) {
+                const Block& x = a->blocks[bb];
+                if (x.start < lo || x.start >= hi) continue;
+                for (u32 i = x.first_insn; i < x.first_insn + x.insn_count && !(mix && load); ++i) {
+                    const Insn& in = a->insns[i];
+                    if (mix_mnemonic(in.mnemonic)) mix = true;
+                    else if (const u32 g = small_mixer(S, in); g != NONE) { mix = true; *mixer = g; }
+                    else if (!load && narrow_mnemonic(in.mnemonic)) load = narrow_load(S, in);
+                }
+            }
+            if (mix && load) return true;
+        }
+    }
+    return false;
+}
+
+// `mov reg, gs:[60h]` (x64) / `mov reg, fs:[30h]` (x86): the PEB.
+bool peb_read(const Scan* S, const Insn& in) {
+    Dec d;
+    if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2) return false;
+    const ZydisDecodedOperand& o = d.op[1];
+    if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.base != ZYDIS_REGISTER_NONE || o.mem.index != ZYDIS_REGISTER_NONE) return false;
+    return S->x64 ? o.mem.segment == ZYDIS_REGISTER_GS && o.mem.disp.value == 0x60
+                  : o.mem.segment == ZYDIS_REGISTER_FS && o.mem.disp.value == 0x30;
+}
+
+// Function f reads the BaseDllName of a loader entry: a load at +58h / +60h (x64) or +2Ch / +30h (x86) of a register,
+// a 16-bit one (Length) or a pointer-sized one (Buffer).
+bool module_name_read(const Scan* S, u32 f) {
+    const Analysis* a = S->a;
+    const Func& fn = a->funcs[f];
+    const i64 len_off = S->x64 ? 0x58 : 0x2C, buf_off = S->x64 ? 0x60 : 0x30;
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+            const u16 m = a->insns[i].mnemonic;
+            if (m != ZYDIS_MNEMONIC_MOV && m != ZYDIS_MNEMONIC_MOVZX) continue;
+            Dec d;
+            if (!decode(S, a->insns[i].rva, &d) || d.in.operand_count_visible < 2) continue;
+            const ZydisDecodedOperand& o = d.op[1];
+            if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.base == ZYDIS_REGISTER_NONE || o.mem.index != ZYDIS_REGISTER_NONE ||
+                o.mem.segment == ZYDIS_REGISTER_GS || o.mem.segment == ZYDIS_REGISTER_FS)
+                continue;
+            if ((o.mem.disp.value == len_off && o.size == 16) || (o.mem.disp.value == buf_off && o.size == (S->x64 ? 64 : 32)))
+                return true;
+        }
+    }
+    return false;
+}
+
+// A constant worth cracking: not small, not an address in the image, not a negative bound.
+bool hash_value(const Scan* S, u64 v, bool wide) {
+    if (wide) return v > 0xFFFFFFFFull && v < 0xFFFFFFFF00000000ull;
+    if (v <= 0xFFFF || v >= 0xFFFF0000u) return false;
+    const u64 base = S->img->base;
+    return !(v >= base && v < base + S->img->mem_size);
+}
+
+// The immediate of an instruction: value (zero-extended from its operand size, sign-extended imm32 of a 64-bit op
+// cut to 32 bits) and whether it is 64-bit.
+bool insn_imm(const Dec& d, u64* v, bool* wide) {
+    for (u32 k = 0; k < d.in.operand_count_visible; ++k) {
+        const ZydisDecodedOperand& o = d.op[k];
+        if (o.type != ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
+        const u32 bits = o.size ? o.size : d.in.operand_width;
+        u64 x = o.imm.value.u;
+        // A 64-bit operation with a sign-extended imm32 compares the low 32 bits.
+        *wide = bits == 64 && d.in.raw.imm[0].size == 64;
+        if (!*wide) x &= 0xFFFFFFFFull;
+        *v = x;
+        return true;
+    }
+    return false;
+}
+
+// A memory read at displacement d1 or d2 (any base / index): `movsxd rax, [rcx+3Ch]`, `mov eax, [rax+rcx+88h]`.
+bool mem_disp_read(const Scan* S, const Insn& in, i64 d1, i64 d2) {
+    if (in.mnemonic != ZYDIS_MNEMONIC_MOV && in.mnemonic != ZYDIS_MNEMONIC_MOVSXD && in.mnemonic != ZYDIS_MNEMONIC_ADD &&
+        in.mnemonic != ZYDIS_MNEMONIC_MOVZX && in.mnemonic != ZYDIS_MNEMONIC_CMP && in.mnemonic != ZYDIS_MNEMONIC_LEA)
+        return false;
+    Dec d;
+    if (!decode(S, in.rva, &d)) return false;
+    for (u32 k = 0; k < d.in.operand_count_visible; ++k) {
+        const ZydisDecodedOperand& o = d.op[k];
+        if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.base == ZYDIS_REGISTER_NONE || o.mem.base == ZYDIS_REGISTER_RIP ||
+            o.mem.base == ZYDIS_REGISTER_RSP || o.mem.base == ZYDIS_REGISTER_ESP)
+            continue;
+        if (o.mem.disp.value == d1 || o.mem.disp.value == d2) return true;
+    }
+    return false;
+}
+
+// The e_lfanew-derived registers `mask` followed from insn `start` (up to 16 instructions) to the export entry read;
+// the function reading it is marked HR_WALKER in `role`. When the function returns the value (`return base +
+// e_lfanew`: an unoptimised nt_headers() accessor), the callers' code after each call continues the walk (`depth`
+// levels): those callers are the walkers.
+bool lfanew_reaches_exports(const Scan* S, u32 start, u16 mask, u32 depth, u8* role) {
+    const Analysis* a = S->a;
+    Dec d;
+    bool found = false;
+    const u32 f = func_of(a, start - 1);
+    for (u32 j = start; j < a->insn_count && j < start + 16 && mask; ++j) {
+        const Insn& in = a->insns[j];
+        if (func_of(a, j) != f || is_call(in.flow)) break;
+        if (in.flow == FLOW_RET) {
+            if (!depth || !(mask & 1) || f >= a->func_count || a->funcs[f].insn_count > 16) break;
+            u32 first;
+            const u32 nx = an_xrefs_to(a, a->funcs[f].start, &first);
+            for (u32 k = 0; k < nx && k < 64; ++k) {
+                if (a->xrefs[first + k].kind != XREF_CALL) continue;
+                const u32 ci = an_insn_at(a, a->xrefs[first + k].from);
+                if (ci + 1 < a->insn_count && lfanew_reaches_exports(S, ci + 1, 1, depth - 1, role)) found = true;
+            }
+            break;
+        }
+        if (!decode(S, in.rva, &d)) break;
+        bool from = false;
+        for (u32 k = 0; k < d.in.operand_count_visible; ++k) {
+            const ZydisDecodedOperand& o = d.op[k];
+            if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                const u8 b = gpr_of(S, o.mem.base), x = gpr_of(S, o.mem.index);
+                const bool via = (b != 0xFF && (mask >> b & 1)) || (x != 0xFF && (mask >> x & 1));
+                if (via && (o.mem.disp.value == 0x78 || o.mem.disp.value == 0x88) && k > 0) { role[f] |= HR_WALKER; return true; }
+                from |= via && in.mnemonic == ZYDIS_MNEMONIC_LEA;
+            } else if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && k > 0) {
+                const u8 g = gpr_of(S, o.reg.value);
+                from |= g != 0xFF && (mask >> g & 1);
+            }
+        }
+        // The register written: derived from the e_lfanew value (mov / movsxd / add / lea of it) or overwritten.
+        if (d.in.operand_count_visible && d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            const u8 w = gpr_of(S, d.op[0].reg.value);
+            const bool keeps = in.mnemonic == ZYDIS_MNEMONIC_ADD || in.mnemonic == ZYDIS_MNEMONIC_MOV ||
+                               in.mnemonic == ZYDIS_MNEMONIC_MOVSXD || in.mnemonic == ZYDIS_MNEMONIC_LEA;
+            if (w != 0xFF) {
+                if (from && keeps) mask |= (u16)(1u << w);
+                else if (!(in.mnemonic == ZYDIS_MNEMONIC_ADD && (mask >> w & 1))) mask &= (u16)~(1u << w);
+            }
+        }
+    }
+    return found;
+}
+
+bool export_walk_from(const Scan* S, u32 i, u8* role) {
+    const Analysis* a = S->a;
+    Dec d;
+    if (!mem_disp_read(S, a->insns[i], 0x3C, 0x3C) || !decode(S, a->insns[i].rva, &d) || d.in.operand_count_visible < 2 ||
+        d.op[0].type != ZYDIS_OPERAND_TYPE_REGISTER)
+        return false;
+    const u8 r = gpr_of(S, d.op[0].reg.value);
+    return r != 0xFF && lfanew_reaches_exports(S, i + 1, (u16)(1u << r), 1, role);
+}
+
+// Rotate / shift counts, immediates and CRC hints of a function into f; the constants it starts a hash from (mov /
+// xor / push immediates) into seeds, its `xor` / `cmp` 32-bit immediates into keys.
+void hash_features(Scan* S, u32 func, ApiHashFeatures* f, Vec<u64>* seeds, Vec<u32>* keys) {
+    const Analysis* a = S->a;
+    const Func& fn = a->funcs[func];
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+            const Insn& in = a->insns[i];
+            if (in.mnemonic == ZYDIS_MNEMONIC_CRC32) f->crc32_insn = true;
+            if (in.target != RVA_NONE)
+                for (u32 c = 0; c < a->crypto_count; ++c) {
+                    const CryptoHit& h = a->crypto[c];
+                    if (h.kind != CRYPTO_DATA || h.rva != in.target || !h.algorithm) continue;
+                    if (!strcmp(h.algorithm, "CRC-32")) f->crc_table |= 1;
+                    else if (!strcmp(h.algorithm, "CRC-32C")) f->crc_table |= 2;
+                    else if (!strncmp(h.algorithm, "CRC-32 (MSB", 11)) f->crc_table |= 4;
+                }
+            Dec d;
+            if (!decode(S, in.rva, &d)) continue;
+            const u16 m = in.mnemonic;
+            if ((m == ZYDIS_MNEMONIC_ROR || m == ZYDIS_MNEMONIC_ROL) && d.in.operand_count_visible >= 2 &&
+                d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && d.in.operand_width == 32) {
+                const u32 r = (u32)d.op[1].imm.value.u & 31;
+                f->rot |= 1ull << (m == ZYDIS_MNEMONIC_ROR ? r : (32 - r) & 31);
+                continue;
+            }
+            if ((m == ZYDIS_MNEMONIC_SHL || m == ZYDIS_MNEMONIC_SHR) && d.in.operand_count_visible >= 2 &&
+                d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                const u32 n = (u32)d.op[1].imm.value.u & 63;
+                if (m == ZYDIS_MNEMONIC_SHL) f->shl |= 1ull << n;
+                else f->shr |= 1ull << n;
+                continue;
+            }
+            u64 v;
+            bool wide;
+            if (!insn_imm(d, &v, &wide)) continue;
+            apihash_features_add_imm(f, v);
+            const bool addr = v >= S->img->base && v < S->img->base + S->img->mem_size;
+            // Keys: `xor reg, key`, and compares (`h == enc ^ key` compiles to `cmp h ^ enc, key`: RecycledGate).
+            // (distinct values: inlined lookups repeat their basis at every step, which would fill the cap)
+            auto has = [](const auto* vec, u64 x) {
+                for (u32 k = 0; k < vec->count; ++k)
+                    if (vec->data[k] == x) return true;
+                return false;
+            };
+            if ((m == ZYDIS_MNEMONIC_XOR || m == ZYDIS_MNEMONIC_CMP) && v > 0xFFFF && v <= 0xFFFFFFFFull && !addr &&
+                keys->count < SEEDS_PER_GROUP && !has(keys, (u32)v))
+                vec_push(keys, (u32)v);
+            if ((m == ZYDIS_MNEMONIC_MOV || m == ZYDIS_MNEMONIC_XOR || m == ZYDIS_MNEMONIC_PUSH) && v >= 0x20 && !addr &&
+                seeds->count < SEEDS_PER_GROUP && !has(seeds, v))
+                vec_push(seeds, v);
+        }
+    }
+}
+
+struct HashCand {
+    ApiHashCand c;
+    Rva site;
+    u32 func;
+    u32 call;               // the call it is an argument of (track its result / use), NONE
+    bool call_is_use;       // the call itself calls the API (`push hash; call ebp`)
+    bool walked;            // strong because the walker saw the moved constant compared (or a basis: see below)
+};
+
+struct CallSite {
+    u32 callee;             // function
+    u32 insn;               // the call / tail jump
+};
+
+// The constant arguments in front of a call: push imm, mov reg / [mem], imm in the same block (stops at a call).
+void call_args(Scan* S, u32 ci, u32 group, bool is_use, Vec<HashCand>* out) {
+    const Analysis* a = S->a;
+    const Block& b = a->blocks[a->insns[ci].block];
+    for (u32 j = ci, n = 0; j > b.first_insn && n < ARG_LOOKBACK; ++n) {
+        --j;
+        const Insn& in = a->insns[j];
+        if (is_call(in.flow)) break;
+        if (in.mnemonic != ZYDIS_MNEMONIC_PUSH && in.mnemonic != ZYDIS_MNEMONIC_MOV) continue;
+        Dec d;
+        u64 v;
+        bool wide;
+        if (!decode(S, in.rva, &d) || !insn_imm(d, &v, &wide) || !hash_value(S, v, wide)) continue;
+        vec_push(out, HashCand{ { v, group, false, wide }, in.rva, func_of(a, j), ci, is_use });
+    }
+}
+
+// Cracked system call names: flagged; a stub that only passes the hash on (SysWhispers: tiny functions setting it
+// before calling the dispatcher) is named after it.
+void name_syscall_stub(Scan* S, DynImport* d, bool stub) {
+    Analysis* a = S->a;
+    if (!d->name || !d->lib || d->func >= a->func_count) return;
+    if (_stricmp(d->lib, "ntdll.dll") && _stricmp(d->lib, "win32u.dll")) return;
+    if (!((d->name[0] == 'N' && d->name[1] == 't') || (d->name[0] == 'Z' && d->name[1] == 'w'))) return;
+    d->flags |= DIF_SYSCALL;
+    Func& fn = a->funcs[d->func];
+    if (!stub || fn.name || fn.insn_count > 32 || program_symbol_at(a->prog, fn.start)) return;
+    char nm[MAX_NAME];
+    snprintf(nm, sizeof(nm), "Nt%s", d->name + 2);
+    fn.name = arena_strdup(&a->arena, nm, strlen(nm));
+}
+
+// The API-hash records: hash functions (a loop mixing name bytes, near an export walker) and export walkers, their
+// constants and the constants passed to them (through small functions in between), cracked with the catalog's schemes.
+void scan_hashes(Scan* S) {
+    Analysis* a = S->a;
+    if (!a->func_count) return;
+    u8* role = (u8*)calloc(a->func_count, 1);
+    if (!role) return;
+    // 1. Walkers: one sweep, decoding only loads whose bytes hold a 3Ch. No walker, no API hashing.
+    bool any_walker = false;
+    for (u32 i = 0; i < a->insn_count; ++i) {
+        const Insn& in = a->insns[i];
+        const u16 m = in.mnemonic;
+        if (m != ZYDIS_MNEMONIC_MOV && m != ZYDIS_MNEMONIC_MOVSXD && m != ZYDIS_MNEMONIC_ADD) continue;
+        const u32 n = avail_at(S->img, in.rva);
+        if (!memchr(S->img->mem + in.rva, 0x3C, n < in.len ? n : in.len)) continue;
+        const u32 f = func_of(a, i);
+        if (f >= a->func_count || (role[f] & HR_WALKER) || !x86_code(S, in.rva) || !export_walk_from(S, i, role)) continue;
+        any_walker = true;
+    }
+    //    Module walkers too (LI_MODULE, the module part of lazy_importer's forwarded()): the PEB read, the
+    //    BaseDllName of a loader entry (x64 +58h Length / +60h Buffer, x86 +2Ch / +30h) and a hash loop over it in
+    //    one function, in a program that walks exports somewhere. ntdll's loader does all three for its module
+    //    hash table, but parses no export directory by hand.
+    for (u32 i = 0; i < a->insn_count && any_walker; ++i) {
+        const Insn& in = a->insns[i];
+        if (in.mnemonic != ZYDIS_MNEMONIC_MOV) continue;
+        const u32 f = func_of(a, i);
+        if (f >= a->func_count || (role[f] & HR_WALKER) || !x86_code(S, in.rva) || !peb_read(S, in)) continue;
+        u32 mixer = NONE;
+        if (!module_name_read(S, f) || !hash_loop(S, f, &mixer)) continue;     // the loader reads them too: the hash
+                                                                               // loop over the name in the same function
+        role[f] |= HR_WALKER;
+        any_walker = true;
+    }
+    if (!any_walker) { free(role); return; }
+    // Direct calls by callee.
+    Vec<CallSite> calls = {};
+    for (u32 i = 0; i < a->insn_count; ++i) {
+        const Insn& in = a->insns[i];
+        if ((in.flow != FLOW_CALL && in.flow != FLOW_JMP) || in.target == RVA_NONE || !direct_flow(a, in)) continue;
+        const u32 callee = an_func_at(a, in.target);
+        if (callee != NONE && callee != func_of(a, i)) vec_push(&calls, CallSite{ callee, i });
+    }
+    if (calls.count > 1) {
+        CallSite* tmp = (CallSite*)malloc((size_t)calls.count * sizeof(CallSite));
+        if (tmp) radix_sort(calls.data, tmp, calls.count, [](const CallSite& c) { return ((u64)c.callee << 32) | c.insn; });
+        free(tmp);
+    }
+    auto first_call = [&](u32 callee) {
+        u32 lo = 0, hi = calls.count;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (calls.data[mid].callee < callee) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    };
+    // 2. Hash loops within two calls (either way) of a walker: a back edge whose loop holds a mixing step and a
+    //    character load. String hashing elsewhere (hash tables, the CRT) is not an export lookup.
+    u32 hashers = 0;
+    u8* wdist = (u8*)calloc(a->func_count, 1);
+    Vec<u32> q = {};
+    if (wdist) {
+        for (u32 f = 0; f < a->func_count; ++f)
+            if (role[f] & HR_WALKER) { wdist[f] = 1; vec_push(&q, f); }
+        for (u32 k = 0; k < q.count; ++k) {
+            const u32 f = q.data[k];
+            if (wdist[f] > HASH_WALKER_DIST) continue;
+            auto visit = [&](u32 g) {
+                if (g < a->func_count && !wdist[g]) { wdist[g] = (u8)(wdist[f] + 1); vec_push(&q, g); }
+            };
+            for (u32 c = first_call(f); c < calls.count && calls.data[c].callee == f; ++c) visit(func_of(a, calls.data[c].insn));
+            const Func& fn = a->funcs[f];
+            for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+                const Block& blk = a->blocks[b];
+                for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                    const Insn& in = a->insns[i];
+                    if ((in.flow == FLOW_CALL || in.flow == FLOW_JMP) && in.target != RVA_NONE && direct_flow(a, in))
+                        visit(an_func_at(a, in.target));
+                }
+            }
+        }
+        for (u32 f = 0; f < a->func_count; ++f) {
+            if (!wdist[f]) continue;
+            const Func& fn = a->funcs[f];
+            bool mixes = false, narrows = false;
+            for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+                const Block& blk = a->blocks[b];
+                for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                    mixes |= mix_mnemonic(a->insns[i].mnemonic) || small_mixer(S, a->insns[i]) != NONE;
+                    narrows |= narrow_mnemonic(a->insns[i].mnemonic);
+                }
+            }
+            if (!mixes || !narrows) continue;
+            u32 mixer = NONE;               // unoptimised: the step `h = (h ^ c) * p` in a function of its own
+            const bool found = hash_loop(S, f, &mixer);
+            if (found) { role[f] |= HR_HASH; ++hashers; }
+            if (found && mixer != NONE) role[mixer] |= HR_HASH;     // its multiplier / rotates choose the rows
+        }
+    }
+    vec_free(&q);
+    free(wdist);
+    if (!hashers) { vec_free(&calls); free(role); return; }
+    // 3. Features (union of the hash functions'; each seed keeps its own function's rows), seeds and XOR keys
+    //    (group = the function's id).
+    ApiHashFeatures feat = {};
+    Vec<ApiHashSeed> seeds = {};
+    u32 only_hasher = NONE;
+    Vec<u64> sv = {};
+    Vec<u32> kv = {};
+    for (u32 f = 0; f < a->func_count; ++f) {
+        if (!role[f]) continue;
+        const bool hasher = (role[f] & HR_HASH) != 0;
+        if (hasher) only_hasher = only_hasher == NONE ? f : NONE - 1;
+        ApiHashFeatures own = {};
+        sv.count = kv.count = 0;
+        hash_features(S, f, &own, &sv, &kv);
+        for (u32 k = 0; k < kv.count; ++k) vec_push(&seeds, ApiHashSeed{ kv.data[k], f, true, { 0, 0 } });
+        if (!hasher) continue;
+        u64 mask[2];
+        apihash_row_mask(&own, mask);
+        for (u32 k = 0; k < sv.count; ++k) vec_push(&seeds, ApiHashSeed{ sv.data[k], f, false, { mask[0], mask[1] } });
+        feat.rot |= own.rot;
+        feat.shl |= own.shl;
+        feat.shr |= own.shr;
+        feat.crc32_insn |= own.crc32_insn;
+        feat.crc_table |= own.crc_table;
+        for (u32 k = 0; k < own.imm_count; ++k) apihash_features_add_imm(&feat, own.imms[k]);
+    }
+    vec_free(&sv);
+    vec_free(&kv);
+    if (only_hasher >= a->func_count) only_hasher = NONE;
+    // Groups: a hash function and the walkers / callers it is reached from share seeds (SysWhispers: the seed is in
+    // the hash function, the stubs reach the PEB walker calling it). Union-find over the roots' ids.
+    u32* group = (u32*)malloc((size_t)a->func_count * sizeof(u32));
+    u32* parent = (u32*)malloc((size_t)a->func_count * sizeof(u32));
+    u8* depth = (u8*)malloc(a->func_count);
+    auto find = [&](u32 g) {
+        if (g == NONE) return g;
+        while (parent[g] != g) { parent[g] = parent[parent[g]]; g = parent[g]; }
+        return g;
+    };
+    Vec<u32> queue = {};
+    Vec<HashCand> cands = {};
+    if (group && depth && parent) {
+        memset(group, 0xFF, (size_t)a->func_count * sizeof(u32));
+        memset(depth, 0xFF, a->func_count);
+        for (u32 f = 0; f < a->func_count; ++f) {
+            parent[f] = f;
+            if (role[f]) { group[f] = f; depth[f] = 0; vec_push(&queue, f); }
+        }
+        for (u32 q = 0; q < queue.count; ++q) {
+            const u32 f = queue.data[q];
+            for (u32 c = first_call(f); c < calls.count && calls.data[c].callee == f; ++c) {
+                const u32 ci = calls.data[c].insn;
+                const u32 caller = func_of(a, ci);
+                // The call's constant arguments, and (direct callers of a hash function) every constant of the caller.
+                if (cands.count < MAX_CANDS) call_args(S, ci, group[f], false, &cands);
+                if (caller >= a->func_count) continue;
+                if (group[caller] != NONE) {
+                    const u32 x = find(group[caller]), y = find(group[f]);
+                    if (x != y) parent[x] = y;
+                    continue;
+                }
+                if (depth[f] >= CLOSURE_DEPTH) continue;
+                const u32 n = a->funcs[caller].insn_count;
+                if (depth[f] > 0 && n > CLOSURE_MAX_INSNS) continue;
+                group[caller] = group[f];
+                depth[caller] = (u8)(depth[f] + 1);
+                vec_push(&queue, caller);
+                if (depth[f] == 0 && (role[f] & HR_HASH) && n <= CALLER_MAX_INSNS) role[caller] |= HR_CALLER;
+            }
+        }
+        // 5. Constants inside hash functions / walkers (cmp: strong) and direct callers (mov / push).
+        bool fnv32 = false;                 // a 32-bit FNV hash in the program: 64-bit pairs may be offset:hash
+        for (u32 k = 0; k < feat.imm_count && !fnv32; ++k) fnv32 = feat.imms[k] == FNV1A_PRIME;
+        for (u32 f = 0; f < a->func_count && cands.count < MAX_CANDS; ++f) {
+            if (!role[f]) continue;
+            const Func& fn = a->funcs[f];
+            for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+                const Block& blk = a->blocks[b];
+                for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                    const Insn& in = a->insns[i];
+                    const u16 m = in.mnemonic;
+                    if (m != ZYDIS_MNEMONIC_CMP && m != ZYDIS_MNEMONIC_MOV && m != ZYDIS_MNEMONIC_PUSH) continue;
+                    Dec d;
+                    u64 v;
+                    bool wide;
+                    if (!decode(S, in.rva, &d) || !insn_imm(d, &v, &wide) || !hash_value(S, v, wide)) continue;
+                    // strong: compared inside a hash function, or (any role) a moved / pushed constant that flows
+                    // into a compare (lazy_importer's forwarded(): `mov ebx, H` .. `cmp eax, ebx`; unoptimised
+                    // builds compare the helper's result in the caller). Per-site bases make every such scheme crack
+                    // one candidate only: weak ones would never be believed.
+                    bool strong = (m == ZYDIS_MNEMONIC_CMP && (role[f] & HR_HASH)) ||
+                                  (m != ZYDIS_MNEMONIC_CMP && dyn_hash_compared(a, in.rva));
+                    // `push basis; push hash` (x86 unoptimised: the same {hash, basis} pair): the first push a seed of
+                    // its group, the second a candidate
+                    if (m == ZYDIS_MNEMONIC_PUSH && fnv32 && !wide && i > blk.first_insn && a->insns[i - 1].mnemonic == ZYDIS_MNEMONIC_PUSH) {
+                        Dec dp;
+                        u64 pv;
+                        bool pw;
+                        if (decode(S, a->insns[i - 1].rva, &dp) && insn_imm(dp, &pv, &pw) && !pw && hash_value(S, pv, false)) {
+                            ApiHashSeed sd = { pv, group[f], false, { 0, 0 } };
+                            apihash_row_mask(&feat, sd.rows);
+                            vec_push(&seeds, sd);
+                            strong = true;
+                        }
+                    }
+                    vec_push(&cands, HashCand{ { v, group[f], strong, wide }, in.rva, f, NONE, false, strong && m != ZYDIS_MNEMONIC_CMP });
+                    // An offset:hash pair in one 64-bit immediate (lazy_importer's unoptimised builds initialise
+                    // {hash, basis} with one `mov r64, imm64`): the low half a 32-bit candidate, the high half its
+                    // seed, for the rows the program's hash functions hint.
+                    if (wide && fnv32 && hash_value(S, (u32)v, false) && hash_value(S, v >> 32, false)) {
+                        vec_push(&cands, HashCand{ { (u32)v, group[f], true, false }, in.rva, f, NONE, false });
+                        ApiHashSeed sd = { v >> 32, group[f], false, { 0, 0 } };
+                        apihash_row_mask(&feat, sd.rows);
+                        vec_push(&seeds, sd);
+                    }
+                }
+            }
+        }
+        // 6. Metasploit / Cobalt Strike style: `push hash; call ebp` / `mov r10d, hash; call rbp` to the resolver.
+        if (feat.rot & (1ull << 13))
+            for (u32 i = 0; i < a->insn_count && cands.count < MAX_CANDS; ++i)
+                if (a->insns[i].flow == FLOW_CALL_IND && a->insns[i].target == RVA_NONE && x86_code(S, a->insns[i].rva))
+                    call_args(S, i, only_hasher, true, &cands);
+        // 7. inline_syscall: the hashes of its `_sysc` section.
+        for (u32 s = 0; s < S->img->seg_count && cands.count < MAX_CANDS; ++s) {
+            const Segment& sg = S->img->segs[s];
+            if (strcmp(sg.name, "_sysc")) continue;
+            for (u32 off = 0; off + 4 <= sg.vsize && off + 4 <= sg.file_size && cands.count < MAX_CANDS; off += 4) {
+                u32 v;
+                memcpy(&v, S->img->mem + sg.rva + off, 4);
+                if (hash_value(S, v, false)) vec_push(&cands, HashCand{ { v, NONE, false, false }, sg.rva + off, NONE, NONE, false });
+            }
+        }
+    }
+    if (parent) {
+        for (u32 i = 0; i < cands.count; ++i) cands.data[i].c.group = find(cands.data[i].c.group);
+        for (u32 i = 0; i < seeds.count; ++i) seeds.data[i].group = find(seeds.data[i].group);
+    }
+    vec_free(&queue);
+    free(depth);
+    free(parent);
+    free(group);
+    vec_free(&calls);
+    // One candidate per site: a cmp inside a hash function, else an argument of a call (its result is followed).
+    if (cands.count > 1) {
+        qsort(cands.data, cands.count, sizeof(HashCand), [](const void* x, const void* y) {
+            const HashCand &p = *(const HashCand*)x, &q = *(const HashCand*)y;
+            if (p.site != q.site) return p.site < q.site ? -1 : 1;
+            if (p.c.strong != q.c.strong) return (int)q.c.strong - (int)p.c.strong;
+            return (int)(q.call != NONE) - (int)(p.call != NONE);
+        });
+        u32 n = 0;
+        for (u32 i = 0; i < cands.count; ++i) {
+            const HashCand& c = cands.data[i];
+            // the two readings of one 64-bit immediate (a 64-bit hash, or offset:hash) both go to cracking
+            const bool pair = n && cands.data[n - 1].site == c.site && cands.data[n - 1].c.wide != c.c.wide &&
+                              (n < 2 || cands.data[n - 2].site != c.site);
+            if (!n || cands.data[n - 1].site != c.site || pair) cands.data[n++] = c;
+        }
+        cands.count = n;
+    }
+    // 8. Crack, then records: cracked ones, and strong candidates left over (`dynimports --all`).
+    //    gcc compares an FNV hash before its last multiply (`x == H * prime^-1`): when the hash loops multiply by the
+    //    FNV prime, every 32-bit candidate H is also tried as H * prime (second half of cv).
+    bool fnv_prime = false;
+    for (u32 k = 0; k < feat.imm_count && !fnv_prime; ++k) fnv_prime = (u32)feat.imms[k] == FNV1A_PRIME;
+    const u32 nc = cands.count, ncv = fnv_prime ? 2 * nc : nc;
+    ApiHashCand* cv = (ApiHashCand*)malloc((size_t)(ncv ? ncv : 1) * sizeof(ApiHashCand));
+    ApiHashResult* res = (ApiHashResult*)malloc((size_t)(ncv ? ncv : 1) * sizeof(ApiHashResult));
+    if (cv && res && cands.count) {
+        for (u32 i = 0; i < nc; ++i) cv[i] = cands.data[i].c;
+        for (u32 i = nc; i < ncv; ++i) {
+            cv[i] = cands.data[i - nc].c;
+            if (!cv[i].wide) cv[i].value = (u32)((u32)cv[i].value * FNV1A_PRIME);
+        }
+        apihash_crack(&feat, seeds.data, seeds.count, cv, ncv, res);
+        // a site with both readings of one 64-bit immediate: the 64-bit one when it cracks (djb2's low half cracks too,
+        // as 32-bit djb2 with the seed's low half), else the cracked 32-bit one, else the 64-bit one
+        auto cracked = [&](u32 k) {
+            return res[k].name || res[k].lib || (ncv > nc && !cands.data[k].c.wide && (res[nc + k].name || res[nc + k].lib));
+        };
+        u32 skip = NONE;
+        for (u32 i = 0; i < cands.count; ++i) {
+            if (i == skip) continue;
+            if (i + 1 < cands.count && cands.data[i + 1].site == cands.data[i].site) {
+                const u32 w = cands.data[i].c.wide ? i : i + 1, h = w == i ? i + 1 : i;
+                const u32 pick = cracked(w) || !cracked(h) ? w : h;
+                skip = pick == i ? i + 1 : i;
+                if (pick != i) continue;
+            }
+            const HashCand& hc = cands.data[i];
+            const bool inv = ncv > nc && !res[i].name && !res[i].lib && (res[nc + i].name || res[nc + i].lib) && !hc.c.wide;
+            const ApiHashResult& r = inv ? res[nc + i] : res[i];
+            if (!r.name && !r.lib && !hc.c.strong) continue;
+            // an uncracked walked constant that is the seed of a cracked lookup of its group: that lookup's basis (an
+            // empty name compares the basis itself), not a hash
+            if (!r.name && !r.lib && hc.walked) {
+                bool basis = false;
+                for (u32 k = 0; k < nc && !basis; ++k)
+                    basis = k != i && cands.data[k].c.group == hc.c.group && (res[k].name || res[k].lib) &&
+                            res[k].scheme.seed == hc.c.value;
+                if (basis) continue;
+            }
+            DynImport d = {};
+            d.site = hc.site;
+            d.func = hc.func;
+            d.kind = DI_HASH;
+            d.hash = hc.c.value;
+            d.name = r.name ? keep(S, r.name) : nullptr;
+            d.lib = r.lib ? keep(S, r.lib) : nullptr;
+            d.algo = r.scheme.algo;
+            d.form = r.scheme.form;
+            d.seed = r.scheme.seed;
+            d.key = r.scheme.key;
+            d.flags = (u8)((hc.c.strong ? DIF_STRONG : 0) | (hc.c.wide ? DIF_WIDE : 0) | (r.module ? DIF_MODULE_HASH : 0));
+            d.slot = d.use = RVA_NONE;
+            if (hc.call_is_use) {
+                d.use = a->insns[hc.call].rva;
+            } else if (hc.call != NONE) {
+                track_result(S, hc.call, &d.slot, &d.use);
+            } else if (hc.c.strong) {
+                // The resolved address: followed from the path where the hash matched (dynhash.cpp), else the first
+                // indirect call / global store on the forward path.
+                if (!(d.flags & DIF_MODULE_HASH)) dyn_hash_use(a, hc.site, &d.use, &d.slot);
+                const u32 i0 = d.use == RVA_NONE && d.slot == RVA_NONE ? an_insn_at(a, hc.site) : NONE;
+                u32 nb = 0;
+                for (u32 j = i0 + 1, blk2 = i0 < a->insn_count ? a->insns[i0].block : 0;
+                     i0 < a->insn_count && j < a->insn_count && nb < MAX_FWD_BLOCKS && j < i0 + MAX_FWD_INSNS; ++j) {
+                    const Insn& t = a->insns[j];
+                    if (t.block != blk2) {
+                        if (a->blocks[t.block].func != hc.func) break;
+                        blk2 = t.block;
+                        ++nb;
+                    }
+                    X86RegOps ops;
+                    if (!reg_ops(S, t, &ops)) break;
+                    if (ops.call_reg != 0xFF || guard_dispatch(S, t)) { d.use = t.rva; break; }
+                    if (ops.store_src != 0xFF && abs_target(S, t, ops) != RVA_NONE) { d.slot = abs_target(S, t, ops); break; }
+                    if (is_call(t.flow) || t.flow == FLOW_RET) break;
+                }
+            }
+            name_syscall_stub(S, &d, hc.call != NONE && !hc.call_is_use);
+            vec_push(&S->out, d);
+        }
+    }
+    free(cv);
+    free(res);
+    free(role);
+    vec_free(&seeds);
+    vec_free(&cands);
+}
+
 u32* single_preds(const Analysis* a) {
     u32* pred = (u32*)malloc((size_t)(a->block_count ? a->block_count : 1) * sizeof(u32));
     if (!pred) return nullptr;
@@ -1238,6 +1969,47 @@ u32* single_preds(const Analysis* a) {
 }
 
 }  // namespace
+
+u32 dyn_fnv1a(const char* s, u32 basis, bool nocase) {
+    u32 h = basis;
+    for (; *s; ++s) {
+        u32 c = (u8)*s;
+        if (nocase && c >= 'A' && c <= 'Z') c |= 0x20;
+        h = (h ^ c) * FNV1A_PRIME;
+    }
+    return h;
+}
+
+u32 dyn_hash_seeds(const Analysis* a, u32 func, u64* out, u32 max) {
+    u32 n = 0;
+    if (func >= a->func_count) return 0;
+    const Image* img = &a->prog->img;
+    ZydisDecoder dec;
+    zyd_decoder(&dec, img->arch);
+    const Func& fn = a->funcs[func];
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count && n < max; ++i) {
+            const Insn& in = a->insns[i];
+            if (in.mnemonic != ZYDIS_MNEMONIC_MOV && in.mnemonic != ZYDIS_MNEMONIC_XOR && in.mnemonic != ZYDIS_MNEMONIC_PUSH)
+                continue;
+            const u32 left = avail_at(img, in.rva);
+            Dec d;
+            if (!left || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, img->mem + in.rva, left, &d.in, d.op))) continue;
+            u64 v;
+            bool wide;
+            if (!insn_imm(d, &v, &wide) || v < 0x20) continue;
+            bool dup = false;
+            for (u32 k = 0; k < n && !dup; ++k) dup = out[k] == v;
+            if (!dup) out[n++] = v;
+        }
+    }
+    return n;
+}
+
+void dynimport_scheme(const DynImport& d, ApiHashScheme* out) {
+    *out = ApiHashScheme{ d.algo, d.form, d.seed, d.key };
+}
 
 // ---- passes ----------------------------------------------------------------------------------------------
 
@@ -1337,16 +2109,7 @@ bool dynimport_scan(Analysis* a) {
         sweep_calls(&S, &sites, &direct);
         process_sites(&S, sites, direct);
     }
-    if (!dynhash_scan(a, &S.out)) {         // FNV-1a export hashes (dynhash.cpp)
-        vec_free(&sites);
-        vec_free(&direct);
-        free(S.preds);
-        vec_free(&S.mods);
-        vec_free(&S.resolvers);
-        vec_free(&S.targets);
-        vec_free(&S.out);
-        return false;
-    }
+    scan_hashes(&S);
     // Looked-up pointers that are resolvers themselves (GetProcAddress found by hash, Plat_GetModuleProcAddress, ...):
     // sweep again for the calls through them.
     u32 from = 0;
@@ -1441,10 +2204,10 @@ const char* dynimport_text(const DynImport* d, char* buf, u32 cap) {
     const char* lib = d->lib ? d->lib : "";
     const char* bang = d->lib ? "!" : "";
     if (d->kind == DI_MODULE || (d->flags & DIF_MODULE_HASH)) snprintf(buf, cap, "%s", lib[0] ? lib : "?");
-    else if (d->kind == DI_TABLE) snprintf(buf, cap, "%s (%u functions)", lib, d->hash);
+    else if (d->kind == DI_TABLE) snprintf(buf, cap, "%s (%u functions)", lib, (u32)d->hash);
     else if (d->name) snprintf(buf, cap, "%s%s%s", lib, bang, d->name);
     else if (d->flags & DIF_ORDINAL) snprintf(buf, cap, "%s%s#%u", lib, bang, d->ordinal);
-    else if (d->kind == DI_HASH) snprintf(buf, cap, "hash 0x%08X", d->hash);
+    else if (d->kind == DI_HASH) snprintf(buf, cap, (d->flags & DIF_WIDE) ? "hash 0x%016llX" : "hash 0x%08llX", (unsigned long long)d->hash);
     else snprintf(buf, cap, "%s%s?", lib, bang);
     return buf;
 }

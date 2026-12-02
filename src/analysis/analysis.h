@@ -259,6 +259,17 @@ const EhFunclet* an_funclet_at(const Analysis* a, Rva start);    // funclet star
 const Vtable* an_vtable_at(const Analysis* a, Rva rva);          // vftable whose first slot is at rva
 // Parses user input: hex VA (0x optional), sub_/loc_/data_<va>, or a symbol / function name. RVA_NONE if unknown.
 Rva an_resolve(const Analysis* a, const char* text);
+// The program's own entry function behind the runtime startup code (entry_main.cpp): main / wmain / WinMain /
+// wWinMain, from how the startup code calls it (MSVC / MinGW CRT, glibc __libc_start_main). The analysis names it
+// when nothing else did (no symbol, PDB, signature or other function of that name).
+enum EntryMainKind : u8 { EM_NONE, EM_MAIN, EM_WMAIN, EM_WINMAIN, EM_WWINMAIN };
+struct EntryMain {
+    Rva rva;                          // the function
+    Rva call;                         // the startup code's call to it (ELF: the __libc_start_main call)
+    u8 kind;                          // EntryMainKind
+};
+bool an_find_main(const Analysis* a, EntryMain* out);
+const char* entry_main_name(u8 kind);
 // Short letters for FuncFlags (E entry, X export, P pdata, C call, T tls, G cfg, S seh, D data ptr, B tail-jump
 // target, Y file symbol, A gap, V vtable slot, H EH funclet, O orphan, N noreturn, J thunk) into buf.
 const char* func_flag_letters(u32 flags, char* buf, u32 cap);

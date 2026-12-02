@@ -293,6 +293,7 @@ void listing_preview_tooltip(Rva rva, const Nav* nv = nullptr);
 // Disassembly lines inside the C mode (code not decompiled yet), drawn and formatted like the disassembly listing.
 u32 listing_header_start(ListingIndex* ix, u32 item_line);     // first header line (rule, label, xrefs) of an item line
 bool listing_tok_selectable(const LsTok* k);
+u32 listing_tok_color(u8 kind);                // ImU32 of an LsTokKind
 const LsLineText* listing_format_line(ListingIndex* ix, u32 line);     // static buffer, null past the end
 const LsLineText* listing_draw_asm_line(ListingIndex* ix, u32 line, f32 x, f32 y, f32 right, const Highlight* hl, i32 token_cursor);
 // The overview bar / scrollbar of a listing (either mode) in the rectangle x0,y0 - x1,y1; [view_lo, view_hi) is what is

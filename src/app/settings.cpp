@@ -17,6 +17,7 @@ static void defaults() {
     g_settings = {};
     strcpy_s(g_settings.theme, "system");
     g_settings.show_bytes = true;
+    g_settings.listing_c = true;
     g_settings.central_store = true;
     g_settings.zoom = 1.0f;
     g_settings.listings = 1;
@@ -63,6 +64,7 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
     int a, b, c, d, m;
     if (key("Theme")) strncpy_s(g_settings.theme, v, _TRUNCATE);
     else if (key("ShowBytes")) g_settings.show_bytes = atoi(v) != 0;
+    else if (key("ListingC")) g_settings.listing_c = atoi(v) != 0;
     else if (key("CentralStore")) g_settings.central_store = atoi(v) != 0;
     else if (key("Zoom")) {
         const f32 z = (f32)atof(v);
@@ -89,6 +91,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     out->appendf("[%s][Settings]\n", h->TypeName);
     out->appendf("Theme=%s\n", g_settings.theme);
     out->appendf("ShowBytes=%d\n", g_settings.show_bytes ? 1 : 0);
+    out->appendf("ListingC=%d\n", g_settings.listing_c ? 1 : 0);
     out->appendf("CentralStore=%d\n", g_settings.central_store ? 1 : 0);
     out->appendf("Zoom=%.2f\n", g_settings.zoom);
     if (g_settings.has_placement)

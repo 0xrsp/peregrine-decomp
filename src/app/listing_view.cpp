@@ -41,6 +41,8 @@ static ImU32 tok_color(u8 kind) {
     }
 }
 
+u32 listing_tok_color(u8 kind) { return tok_color(kind); }
+
 // Tokens a click / the token cursor can land on (names, registers, numbers, mnemonics, ...).
 static bool tok_selectable(const LsTok& k) {
     return k.kind != LT_ADDR && k.kind != LT_BYTES && k.kind != LT_PATCH && k.kind != LT_PUNCT && k.kind != LT_COMMENT;
@@ -68,6 +70,7 @@ static void set_highlight(Nav* nv, const LsLineText* t, i32 tok) {
 
 static bool toggle_expanded(Rva r);
 static void toggle_c(Nav* nv);
+static void user_toggle_c(Nav* nv);
 
 static ListingFormat format_opts() {
     ListingFormat f = {};
@@ -355,9 +358,9 @@ void listing_view_draw(u32 inst) {
     // Toolbar: disassembly / C.
     {
         char keys[48];
-        if (ImGui::RadioButton("Disassembly", !nv->c_mode) && nv->c_mode) toggle_c(nv);
+        if (ImGui::RadioButton("Disassembly", !nv->c_mode) && nv->c_mode) user_toggle_c(nv);
         ImGui::SameLine();
-        if (ImGui::RadioButton("C", nv->c_mode) && !nv->c_mode) toggle_c(nv);
+        if (ImGui::RadioButton("C", nv->c_mode) && !nv->c_mode) user_toggle_c(nv);
         ImGui::SameLine();
         ImGui::TextDisabled("%s", cmd_keys(CMD_LISTING_C, keys, sizeof(keys)));
     }
@@ -631,6 +634,14 @@ static void toggle_c(Nav* nv) {
     nv->sel = {};
 }
 
+// The user's choice (toolbar, Ctrl+F5): what listings open as from now on. Switches made for them (a find match in C)
+// don't change it.
+static void user_toggle_c(Nav* nv) {
+    toggle_c(nv);
+    g_settings.listing_c = nv->c_mode;
+    settings_dirty();
+}
+
 void listing_view_set_c(Nav* nv, bool c) {
     if (nv && nv->c_mode != c) toggle_c(nv);
 }
@@ -638,7 +649,7 @@ void listing_view_set_c(Nav* nv, bool c) {
 void listing_view_toggle_c() {
     Doc* d = ui_doc();
     if (!d) return;
-    toggle_c(&d->nav[d->active < MAX_LISTINGS ? d->active : 0]);
+    user_toggle_c(&d->nav[d->active < MAX_LISTINGS ? d->active : 0]);
 }
 
 // Shows / hides the fields of the typed data item at r (Enter or double-click on it).

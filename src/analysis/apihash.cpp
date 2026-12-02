@@ -1,0 +1,1015 @@
+// API hash catalog, dictionary and cracking (apihash.h). Rows follow the libraries' sources and OALabs HashDB's
+// algorithm files (DESIGN.md §6.5 "Run-time imports" lists them); arithmetic is 32 / 64-bit wrapping like the
+// compiled code (HashDB's Python leaves some adds unmasked, which differs only when an add carries out).
+#include "analysis/apihash.h"
+#include "analysis/analysis.h"
+#include "core/arena.h"
+#include "core/file.h"
+#include "core/sort.h"
+#include "core/vec.h"
+#include "fmt/image.h"
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+enum Kind : u8 {
+    K_NONE, K_ROT, K_MUL, K_CRC, K_CRC_PRE, K_CRC_MSB, K_PERM82, K_MURMUR2A, K_MURMUR3, K_JOAAT, K_ADLER,
+    K_DARKSIDE, K_CARBANAK, K_ZLOADER, K_SMOKE, K_CHROL8, K_ADDROR4, K_SHIFTXOR, K_SMT, K_XORSHR8, K_SHR1SHL7,
+    K_BRC4, K_BLISTER, K_BABBLE, K_DEEDRAT, K_LOCKBIT4, K_SW2, K_OBF2,
+    K_MSF, K_MSF_IV, K_LOCKBIT3_MOD,    // module + function
+};
+enum Op : u8 { OP_ADD, OP_XOR };
+enum Fin : u8 { FIN_NONE, FIN_ROT, FIN_ADD, FIN_XOR, FIN_NOT, FIN_MASK, FIN_MUL };
+// Byte folds the algorithms apply themselves (ported as written: `c >= 0x61 ? c - 0x20` also hits `{|}~`).
+enum Fold : u8 {
+    FO_NONE, FO_UP_GE61, FO_UP_AZ, FO_LOW_AZ, FO_OR20, FO_OR21, FO_OR23, FO_OR60, FO_AND_DF, FO_XOR2, FO_XORF4,
+    FO_LOW_41_60, FO_LOW_41_5B, FO_LOW_LT61,
+};
+enum HintType : u8 { HN_NONE, HN_IMM, HN_ROT, HN_SHL, HN_SHR, HN_CRC32I, HN_CRCTAB, HN_OBF2 };
+enum RowFlags : u8 {
+    RF_SEEDED = 1,          // seeds from the hash function's constants
+    RF_STEPXOR = 2,         // K_MUL: h ^= fin_k after every byte (GuLoader)
+};
+
+struct Hint {
+    u8 type;
+    u64 v;
+};
+
+struct Row {
+    const char* name;
+    u8 kind, width, fold, flags;
+    u8 order;               // K_ROT: 0 rotate then op, 1 op then rotate; K_MUL: 0 h*k op c, 1 (h op c)*k
+    u8 op, fin, r;          // Op, Fin, rotate right count
+    u8 form0;               // form bits always applied (lockbit3: NUL; inline_syscall: SKIP2)
+    u64 k, init, fin_k;     // multiplier / polynomial, seed, finishing constant
+    Hint hints[3];
+};
+
+constexpr u64 M32 = 0xFFFFFFFFull;
+
+#define H_IMM(v) Hint{ HN_IMM, (u64)(v) }
+#define H_ROT(r) Hint{ HN_ROT, (u64)(r) }
+#define H_SHL(n) Hint{ HN_SHL, (u64)(n) }
+#define H_SHR(n) Hint{ HN_SHR, (u64)(n) }
+
+// name, kind, width, fold, flags, order, op, fin, r, form0, k, init, fin_k, hints
+const Row ROWS[] = {
+    { "none", K_NONE, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {} },
+    // ---- rotate + add / xor ----
+    { "ror13_add", K_ROT, 32, FO_NONE, RF_SEEDED, 0, OP_ADD, FIN_NONE, 13, 0, 0, 0, 0, { H_ROT(13) } },
+    { "add_ror13", K_ROT, 32, FO_NONE, 0, 1, OP_ADD, FIN_NONE, 13, 0, 0, 0, 0, { H_ROT(13) } },
+    { "add_ror13_hash_again", K_ROT, 32, FO_NONE, 0, 1, OP_ADD, FIN_ROT, 13, 0, 0, 0, 0, { H_ROT(13) } },
+    { "ror13_add_negative_seed", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 13, 0, 0, M32, 0, { H_ROT(13) } },
+    { "ror13_add_sub1", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_ADD, 13, 0, 0, 0, M32, { H_ROT(13) } },
+    { "ror13_add_sub20", K_ROT, 32, FO_UP_GE61, 0, 0, OP_ADD, FIN_NONE, 13, 0, 0, 0, 0, { H_ROT(13) } },
+    { "cryptbot_ror13_add_10", K_ROT, 32, FO_UP_GE61, 0, 0, OP_ADD, FIN_ADD, 13, 0, 0, 0, 10, { H_ROT(13) } },
+    { "lockbit3_C8B32494_string", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 13, AHN_NUL, 0, 0xC8B32494, 0, { H_IMM(0xC8B32494) } },
+    { "or20_xor_rol19", K_ROT, 32, FO_OR20, 0, 0, OP_XOR, FIN_NONE, 13, 0, 0, M32, 0, { H_ROT(13) } },
+    { "ror7_add", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 7, 0, 0, 0, 0, { H_ROT(7) } },
+    { "ror9_add", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 9, 0, 0, 0, 0, { H_ROT(9) } },
+    { "ror11_add", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 11, 0, 0, 0, 0, { H_ROT(11) } },
+    { "rol5_add", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 27, 0, 0, 0, 0, { H_ROT(27) } },
+    { "rol7_add", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 25, 0, 0, 0, 0, { H_ROT(25) } },
+    { "rol9_add", K_ROT, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 23, 0, 0, 0, 0, { H_ROT(23) } },
+    { "rol6_add_sub20", K_ROT, 32, FO_UP_GE61, 0, 0, OP_ADD, FIN_NONE, 26, 0, 0, 0, 0, { H_ROT(26) } },
+    { "rol7_add_xor2", K_ROT, 32, FO_XOR2, 0, 0, OP_ADD, FIN_NONE, 25, 0, 0, 0, 0, { H_ROT(25) } },
+    { "add_rol5_hash_again", K_ROT, 32, FO_NONE, 0, 1, OP_ADD, FIN_ROT, 27, 0, 0, 0, 0, { H_ROT(27) } },
+    { "rol3_xor", K_ROT, 32, FO_NONE, 0, 0, OP_XOR, FIN_NONE, 29, 0, 0, 0, 0, { H_ROT(29) } },
+    { "rol5_xor", K_ROT, 32, FO_OR20, 0, 0, OP_XOR, FIN_NONE, 27, 0, 0, 0, 0, { H_ROT(27) } },
+    { "rol5_xor_raw", K_ROT, 32, FO_NONE, 0, 0, OP_XOR, FIN_NONE, 27, 0, 0, 0, 0, { H_ROT(27) } },
+    { "rol7_xor", K_ROT, 32, FO_NONE, 0, 0, OP_XOR, FIN_NONE, 25, 0, 0, 0, 0, { H_ROT(25) } },
+    { "rol9_xor", K_ROT, 32, FO_NONE, 0, 0, OP_XOR, FIN_NONE, 23, 0, 0, 0, 0, { H_ROT(23) } },
+    { "xor_rol9", K_ROT, 32, FO_NONE, 0, 1, OP_XOR, FIN_NONE, 23, 0, 0, 0, 0, { H_ROT(23) } },
+    { "or21_xor_rol11", K_ROT, 32, FO_OR21, 0, 1, OP_XOR, FIN_NONE, 21, 0, 0, 0, 0, { H_ROT(21) } },
+    { "or23_xor_rol17", K_ROT, 32, FO_OR23, 0, 1, OP_XOR, FIN_NONE, 15, 0, 0, 0, 0, { H_ROT(15) } },
+    { "shl7_shr19_xor", K_ROT, 32, FO_XORF4, 0, 0, OP_XOR, FIN_NONE, 25, 0, 0, 0, 0, { H_ROT(25), H_SHL(7) } },
+    // ---- module + function (ror13) ----
+    { "metasploit", K_MSF, 32, FO_UP_GE61, 0, 0, OP_ADD, FIN_NONE, 13, 0, 0, 0, 0, { H_ROT(13) } },
+    { "metasploit_iv", K_MSF_IV, 32, FO_UP_GE61, RF_SEEDED, 0, OP_ADD, FIN_NONE, 13, 0, 0, 0, 0, { H_ROT(13) } },
+    { "lockbit3_C8B32494_s0", K_LOCKBIT3_MOD, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 13, 0, 0, 0xC8B32494, 0, { H_IMM(0xC8B32494) } },
+    // ---- multiply + add / xor ----
+    { "djb2", K_MUL, 32, FO_NONE, RF_SEEDED, 0, OP_ADD, FIN_NONE, 0, 0, 33, 5381, 0, { H_IMM(33), H_SHL(5) } },
+    { "djb2_xor", K_MUL, 32, FO_NONE, RF_SEEDED, 0, OP_XOR, FIN_NONE, 0, 0, 33, 5381, 0, { H_IMM(33), H_SHL(5) } },
+    { "djb2_64", K_MUL, 64, FO_NONE, RF_SEEDED, 0, OP_ADD, FIN_NONE, 0, 0, 33, 0x7734773477347734ull, 0, { H_IMM(33), H_SHL(5) } },
+    { "mult21_add", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 0, 0, { H_IMM(33), H_SHL(5) } },
+    { "mult21_add_170f", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 0x170F, 0, { H_IMM(0x170F) } },
+    { "mul21_add", K_MUL, 32, FO_AND_DF, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 5381, 0, { H_IMM(33), H_SHL(5) } },
+    { "mul21_add_seed_8952", K_MUL, 32, FO_UP_GE61, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 8952, 0, { H_IMM(8952) } },
+    { "djb2_uppercase", K_MUL, 32, FO_UP_AZ, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 0x1337, 0, { H_IMM(0x1337) } },
+    { "djb2_lowercase", K_MUL, 32, FO_LOW_AZ, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 0x624, 0, { H_IMM(0x624) } },
+    { "DJB2_Upper_3698", K_MUL, 32, FO_UP_AZ, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 3698, 0, { H_IMM(3698) } },
+    { "djb2_nokoyawa", K_MUL, 32, FO_UP_GE61, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 5381, 0, { H_IMM(33), H_SHL(5) } },
+    { "djb2_seed5385_upper", K_MUL, 32, FO_UP_GE61, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 5385, 0, { H_IMM(5385) } },
+    { "djb2_vohuk_ransomware_dec_2022", K_MUL, 32, FO_LOW_41_60, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 5381, 0, { H_IMM(33), H_SHL(5) } },
+    { "mamon_hash", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 33, 0x42, 0, { H_IMM(0x42) } },
+    { "guloader_3C389ABC", K_MUL, 32, FO_NONE, RF_STEPXOR, 0, OP_ADD, FIN_NONE, 0, 0, 33, 5381, 0x3C389ABC, { H_IMM(0x3C389ABC) } },
+    { "mul7_add", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 7, 0, 0, { H_IMM(7), H_SHL(3) } },
+    { "mul83_add", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 0x83, 0, 0, { H_IMM(0x83) } },
+    { "mul_1459", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 9, 0x1459, 0, { H_IMM(0x1459) } },
+    { "mult3_add_init_9C", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 3, 0x9C, 0, { H_IMM(0x9C) } },
+    { "tonepipeshell", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 0xC85E31, 0, 0, { H_IMM(0xC85E31) } },
+    { "tonepipeshell_1313", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 1313, 0, 0, { H_IMM(1313) } },
+    { "tonepipeshell_alt", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 0x4E44CB31, 0, 0, { H_IMM(0x4E44CB31) } },
+    { "tonepipeshell_feb_2025", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 0x14096B, 0, 0, { H_IMM(0x14096B) } },
+    { "sdbm", K_MUL, 32, FO_NONE, RF_SEEDED, 0, OP_ADD, FIN_NONE, 0, 0, 65599, 0, 0, { H_IMM(65599), H_SHL(16) } },
+    { "add_65599", K_MUL, 32, FO_LOW_41_5B, 0, 0, OP_ADD, FIN_NONE, 0, 0, 65599, 0, 0, { H_IMM(65599), H_SHL(16) } },
+    { "emotet_mul_65599_xor_19ad760", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_XOR, 0, 0, 65599, 0, 0x019AD760, { H_IMM(0x019AD760) } },
+    { "sdbm_65599_x64", K_MUL, 64, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 65599, 0, 0, { H_IMM(65599), H_SHL(16) } },
+    { "revil_010F", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_MASK, 0, 0, 0x10F, 0x2B, 0x1FFFFF, { H_IMM(0x10F) } },
+    { "shl7_sub", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_MUL, 0, 0, 127, 0, 127, { H_IMM(0x7F), H_SHL(7) } },
+    { "shl1_add", K_MUL, 32, FO_OR60, 0, 1, OP_ADD, FIN_NONE, 0, 0, 2, 0, 0, { H_IMM(0x60) } },
+    { "custom_shift_add", K_MUL, 32, FO_NONE, 0, 0, OP_ADD, FIN_NONE, 0, 0, 2, 0x0733E14F, 0, { H_IMM(0x0733E14F) } },
+    // ---- FNV ----
+    { "fnv1a", K_MUL, 32, FO_NONE, RF_SEEDED, 1, OP_XOR, FIN_NONE, 0, 0, 0x01000193, 0x811C9DC5, 0, { H_IMM(0x01000193) } },
+    { "fnv1", K_MUL, 32, FO_NONE, RF_SEEDED, 0, OP_XOR, FIN_NONE, 0, 0, 0x01000193, 0x811C9DC5, 0, { H_IMM(0x01000193) } },
+    { "fnv1_xor67f", K_MUL, 32, FO_NONE, 0, 1, OP_XOR, FIN_XOR, 0, 0, 0x01000193, 0x811C9DC5, 0x67F, { H_IMM(0x67F) } },
+    { "lumma_fnv1a", K_MUL, 32, FO_NONE, 0, 1, OP_XOR, FIN_NONE, 0, 0, 0x01000193, 0x268C190A, 0, { H_IMM(0x268C190A) } },
+    { "inline_syscall", K_MUL, 32, FO_NONE, 0, 1, OP_XOR, FIN_NONE, 0, AHN_SKIP2, 0x01000193, 0x811C9DC5, 0, { H_IMM(0x01000193) } },
+    { "fnv1a_64", K_MUL, 64, FO_NONE, RF_SEEDED, 1, OP_XOR, FIN_NONE, 0, 0, 0x100000001B3ull, 0xCBF29CE484222325ull, 0, { H_IMM(0x100000001B3ull) } },
+    { "fnv1_64", K_MUL, 64, FO_NONE, 0, 0, OP_XOR, FIN_NONE, 0, 0, 0x100000001B3ull, 0xCBF29CE484222325ull, 0, { H_IMM(0x100000001B3ull) } },
+    // ---- CRC ----
+    { "crc32", K_CRC, 32, FO_NONE, 0, 0, 0, FIN_NOT, 0, 0, 0xEDB88320, M32, 0, { H_IMM(0xEDB88320), Hint{ HN_CRCTAB, 1 } } },
+    { "crc32_nofinal", K_CRC, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0xEDB88320, M32, 0, { H_IMM(0xEDB88320), Hint{ HN_CRCTAB, 1 } } },
+    { "crc32c", K_CRC, 32, FO_NONE, 0, 0, 0, FIN_NOT, 0, 0, 0x82F63B78, M32, 0, { H_IMM(0x82F63B78), Hint{ HN_CRC32I, 0 }, Hint{ HN_CRCTAB, 2 } } },
+    { "crc32c_raw", K_CRC, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0x82F63B78, 0, 0, { H_IMM(0x82F63B78), Hint{ HN_CRC32I, 0 }, Hint{ HN_CRCTAB, 2 } } },
+    { "lokibot", K_CRC_PRE, 32, FO_NONE, 0, 0, 0, FIN_NOT, 0, 0, 0x4358AD54, M32, 0, { H_IMM(0x4358AD54) } },
+    { "permutations_e8677835", K_CRC_PRE, 32, FO_NONE, 0, 0, 0, FIN_NOT, 0, 0, 0xE8677835, M32, 0, { H_IMM(0xE8677835) } },
+    { "crc32_bzip2", K_CRC_MSB, 32, FO_NONE, 0, 0, 0, FIN_NOT, 0, 0, 0x04C11DB7, M32, 0, { H_IMM(0x04C11DB7), Hint{ HN_CRCTAB, 4 } } },
+    { "crc32_mpeg_2", K_CRC_MSB, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0x04C11DB7, M32, 0, { H_IMM(0x04C11DB7), Hint{ HN_CRCTAB, 4 } } },
+    { "permutations_82f63b78", K_PERM82, 32, FO_OR20, 0, 0, 0, FIN_XOR, 0, 0, 0x82F63B78, 0, 0xBC, { H_IMM(0x82F63B78) } },
+    // ---- Murmur ----
+    { "murmur2a", K_MURMUR2A, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0x5BD1E995, 0xFF889912, 0, { H_IMM(0x5BD1E995) } },
+    { "murmur3", K_MURMUR3, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_IMM(0xCC9E2D51), H_IMM(0x1B873593) } },
+    { "blister2", K_BLISTER, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0x5BD1E995, 0x78F1E5BF, 0, { H_IMM(0x78F1E5BF) } },
+    // ---- others ----
+    { "brc4_joaat", K_JOAAT, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_SHL(10) } },
+    { "adler32_666", K_ADLER, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 666, 0, { H_IMM(666) } },
+    { "dualacc_modfff1", K_ADLER, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 1, 0, { H_IMM(0xFFF1), H_IMM(0x80078071) } },
+    { "add_hiword_add_lowword", K_DARKSIDE, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0xFFFF, 0, { H_IMM(0xFFF1), H_IMM(0x80078071) } },
+    { "carbanak", K_CARBANAK, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_IMM(0xF0000000) } },
+    { "zloader_bot", K_ZLOADER, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_IMM(0xF0000000), H_IMM(0x0FFFFFFF) } },
+    { "smokeloader_rol8_xor", K_SMOKE, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_ROT(24) } },
+    { "rol8_xor_b0d4d06", K_SMOKE, 32, FO_NONE, 0, 0, 0, FIN_XOR, 0, 0, 0, 0, 0x0B0D4D06, { H_IMM(0x0B0D4D06) } },
+    { "ch_add_rol8", K_CHROL8, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_ROT(24) } },
+    { "add_ror4", K_ADDROR4, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_ROT(4) } },
+    { "shr2_shl5_xor", K_SHIFTXOR, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, AHN_STRIP_NT, 0, 0x4E67C6A7, 0, { H_IMM(0x4E67C6A7) } },
+    { "shr2_shl5_xor_init_c4d5a97a_stealbit", K_SHIFTXOR, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0xC4D5A97A, 0, { H_IMM(0xC4D5A97A) } },
+    { "smt_api_hashing", K_SMT, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0x02DBB955, 0, { H_IMM(0x02DBB955) } },
+    { "xor_shr8", K_XORSHR8, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, M32, 0, { H_SHR(8) } },
+    { "shr1_shl7_2326", K_SHR1SHL7, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0x2326, 0, { H_IMM(0x2326) } },
+    { "brc4_1_4_5", K_BRC4, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_IMM(0x02800000) } },
+    { "babbleloader", K_BABBLE, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0x4AF1E366, 0, 0, { H_IMM(0x4AF1E366) } },
+    { "babbleloader_0125", K_BABBLE, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0x1C9943D2, 0, 0, { H_IMM(0x1C9943D2) } },
+    { "deedrat", K_DEEDRAT, 32, FO_LOW_LT61, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_SHL(9) } },
+    { "deedrat_export_name", K_DEEDRAT, 32, FO_NONE, 0, 0, 0, FIN_MASK, 0, 0, 0, 0, 0x7FFFFFFF, { H_SHL(9) } },
+    { "lockbit4_0225", K_LOCKBIT4, 32, FO_LOW_AZ, 0, 0, 0, FIN_NONE, 0, 0, 0, 0x14BF, 0, { H_IMM(0x14BF) } },
+    // ---- libraries ----
+    { "syswhispers", K_SW2, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0, 0x832E83AB, 0, { H_ROT(8), H_ROT(24) } },
+    { "obfusheader", K_OBF2, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { Hint{ HN_OBF2, 0 } } },
+};
+
+#undef H_IMM
+#undef H_ROT
+#undef H_SHL
+#undef H_SHR
+
+constexpr u32 ROW_COUNT = ARRAY_COUNT(ROWS);
+static_assert(ROW_COUNT <= 128, "rows are u8 ids and fit ApiHashSeed.rows");
+
+inline u32 ror32(u32 v, u32 r) { r &= 31; return r ? (v >> r) | (v << (32 - r)) : v; }
+
+inline u32 fold(u8 f, u32 c) {
+    switch (f) {
+    case FO_UP_GE61: return c >= 0x61 ? c - 0x20 : c;
+    case FO_UP_AZ: return c >= 'a' && c <= 'z' ? c - 32 : c;
+    case FO_LOW_AZ: return c >= 'A' && c <= 'Z' ? c + 32 : c;
+    case FO_OR20: return c | 0x20;
+    case FO_OR21: return c | 0x21;
+    case FO_OR23: return c | 0x23;
+    case FO_OR60: return (c | 0x60) & 0xFF;
+    case FO_AND_DF: return c & 0xDF;
+    case FO_XOR2: return c ^ 2;
+    case FO_XORF4: return (c ^ 0xF4) & 0xFF;
+    case FO_LOW_41_60: return c - 0x41 < 0x20 ? c + 0x20 : c;
+    case FO_LOW_41_5B: return ((c - 65) & 0xFFFF) <= 26 ? c + 32 : c;
+    case FO_LOW_LT61: return c < 0x61 ? c + 0x20 : c;
+    default: return c;
+    }
+}
+
+u32 crc_reflected(const u8* p, u32 n, u32 poly, u32 h) {
+    for (u32 i = 0; i < n; ++i) {
+        h ^= p[i];
+        for (u32 b = 0; b < 8; ++b) h = (h & 1) ? (h >> 1) ^ poly : h >> 1;
+    }
+    return h;
+}
+
+u32 murmur3(const u8* p, u32 n, u32 seed) {
+    const u32 c1 = 0xCC9E2D51, c2 = 0x1B873593;
+    u32 h = seed;
+    u32 i = 0;
+    for (; i + 4 <= n; i += 4) {
+        u32 k;
+        memcpy(&k, p + i, 4);
+        k *= c1; k = ror32(k, 17); k *= c2;
+        h ^= k; h = ror32(h, 19); h = h * 5 + 0xE6546B64;
+    }
+    u32 k = 0;
+    switch (n & 3) {
+    case 3: k ^= (u32)p[i + 2] << 16; [[fallthrough]];
+    case 2: k ^= (u32)p[i + 1] << 8; [[fallthrough]];
+    case 1: k ^= p[i]; k *= c1; k = ror32(k, 17); k *= c2; h ^= k;
+    }
+    h ^= n;
+    h ^= h >> 16; h *= 0x85EBCA6B; h ^= h >> 13; h *= 0xC2B2AE35; h ^= h >> 16;
+    return h;
+}
+
+u32 murmur2a(const u8* p, u32 n, u32 seed) {
+    const u32 m = 0x5BD1E995;
+    auto mmix = [&](u32& h, u32 k) { k *= m; k ^= k >> 24; k *= m; h *= m; h ^= k; };
+    u32 h = seed;
+    u32 i = 0;
+    for (; i + 4 <= n; i += 4) {
+        u32 k;
+        memcpy(&k, p + i, 4);
+        mmix(h, k);
+    }
+    u32 t = 0;
+    switch (n & 3) {
+    case 3: t ^= (u32)p[i + 2] << 16; [[fallthrough]];
+    case 2: t ^= (u32)p[i + 1] << 8; [[fallthrough]];
+    case 1: t ^= p[i];
+    }
+    mmix(h, t);
+    mmix(h, n);
+    h ^= h >> 13; h *= m; h ^= h >> 15;
+    return h;
+}
+
+// obfusheader.h 2.0 `draw(i)`: a splitmix-like 64-bit mix of the build salt and the key index.
+u64 obf2_draw(u32 salt, u32 i) {
+    u64 h = (u64)salt * 0xD1B54A32D192ED03ull + (u64)i * 0xA95317C4DEA7883Full;
+    h ^= h >> 31;
+    h *= 0x94D049BB133111EBull;
+    return h ^ (h >> 29);
+}
+
+u32 rot_step(const Row& r, u32 h, u32 c) {
+    if (r.order == 0) {
+        h = ror32(h, r.r);
+        return r.op == OP_ADD ? h + c : h ^ c;
+    }
+    h = r.op == OP_ADD ? h + c : h ^ c;
+    return ror32(h, r.r);
+}
+
+u64 finish(const Row& r, u64 h) {
+    switch (r.fin) {
+    case FIN_ROT: return ror32((u32)h, r.r);
+    case FIN_ADD: return h + r.fin_k;
+    case FIN_XOR: return h ^ r.fin_k;
+    case FIN_NOT: return ~h;
+    case FIN_MASK: return h & r.fin_k;
+    case FIN_MUL: return h * r.fin_k;
+    default: return h;
+    }
+}
+
+// The hash of bytes for rows of a single name (module + function rows hash their parts with this too).
+u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
+    u64 h = seed;
+    switch (r.kind) {
+    case K_ROT:
+    case K_MSF:
+    case K_MSF_IV:
+    case K_LOCKBIT3_MOD: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) x = rot_step(r, x, fold(r.fold, p[i]));
+        h = x;
+        break;
+    }
+    case K_MUL: {
+        if (r.width == 64) {
+            for (u32 i = 0; i < n; ++i) {
+                const u64 c = fold(r.fold, p[i]);
+                h = r.order == 0 ? (r.op == OP_ADD ? h * r.k + c : (h * r.k) ^ c) : (r.op == OP_ADD ? (h + c) * r.k : (h ^ c) * r.k);
+            }
+        } else {
+            u32 x = (u32)h;
+            const u32 k = (u32)r.k;
+            for (u32 i = 0; i < n; ++i) {
+                const u32 c = fold(r.fold, p[i]);
+                x = r.order == 0 ? (r.op == OP_ADD ? x * k + c : (x * k) ^ c) : (r.op == OP_ADD ? (x + c) * k : (x ^ c) * k);
+                if (r.flags & RF_STEPXOR) x ^= (u32)r.fin_k;
+            }
+            h = x;
+        }
+        break;
+    }
+    case K_CRC: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            const u8 c = (u8)fold(r.fold, p[i]);
+            x = crc_reflected(&c, 1, (u32)r.k, x);
+        }
+        h = x;
+        break;
+    }
+    case K_CRC_PRE: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            x ^= fold(r.fold, p[i]);
+            for (u32 b = 0; b < 8; ++b) {
+                if (x & 1) x ^= (u32)r.k;
+                x >>= 1;
+            }
+        }
+        h = x;
+        break;
+    }
+    case K_CRC_MSB: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            x ^= fold(r.fold, p[i]) << 24;
+            for (u32 b = 0; b < 8; ++b) x = (x & 0x80000000u) ? (x << 1) ^ (u32)r.k : x << 1;
+        }
+        h = x;
+        break;
+    }
+    case K_PERM82: {
+        const u32 P = (u32)r.k;
+        u32 v = (u32)h;
+        auto same = [&](u32 a) { return (((a >> 1) ^ (P * (a & 1))) >> 1) ^ (P * (((a >> 1) ^ (0x78 * (a & 1))) & 1)); };
+        for (u32 i = 0; i < n; ++i) {
+            const u32 x = fold(r.fold, p[i]) ^ v;
+            const u32 v1 = (x >> 1) ^ (P * (x & 1));
+            const u32 v4 = same(same(same(v1)));
+            v = (v4 >> 1) ^ (P * (v4 & 1));
+        }
+        h = v;
+        break;
+    }
+    case K_MURMUR2A: h = murmur2a(p, n, (u32)h); break;
+    case K_MURMUR3: h = murmur3(p, n, (u32)h); break;
+    case K_BLISTER: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) { x = (p[i] ^ x) * (u32)r.k; x ^= x >> 15; }
+        h = x;
+        break;
+    }
+    case K_JOAAT: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) { x += p[i]; x += x << 10; x ^= x >> 6; }
+        x += x << 3; x ^= x >> 11; x += x << 15;
+        h = x;
+        break;
+    }
+    case K_ADLER: {
+        u32 a = (u32)h, b = 0;
+        for (u32 i = 0; i < n; ++i) { a = (a + p[i]) % 65521; b = (b + a) % 65521; }
+        h = (b << 16) | a;
+        break;
+    }
+    case K_DARKSIDE: {
+        u32 lo = (u32)h, hi = (u32)h;
+        for (u32 i = 0; i < n; ++i) { lo += p[i]; hi += lo; }
+        h = (u32)(((hi % 0xFFF1) << 16) + (lo % 0xFFF1));
+        break;
+    }
+    case K_CARBANAK: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            x = (x << 4) + p[i];
+            if (x & 0xF0000000u) x = (((x & 0xF0000000u) >> 24) ^ x) & 0x0FFFFFFFu;
+        }
+        h = x;
+        break;
+    }
+    case K_ZLOADER: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            const u32 t = p[i] + (x << 4);
+            if (t & 0xF0000000u) {
+                const u32 g = (t & 0xF0000000u) >> 24;
+                x = (t & ~g) | (g & (t ^ 0x0FFFFFFFu));
+            } else {
+                x = t;
+            }
+        }
+        h = x;
+        break;
+    }
+    case K_SMOKE: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) { const u32 k = p[i] & 0xDF; x ^= k; x = ror32(x, 24); x += k; }
+        h = x;
+        break;
+    }
+    case K_CHROL8: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) { x ^= (u32)p[i] << 8; x = ror32(x, 24); x ^= (x >> 8) & 0xFF; }
+        h = x;
+        break;
+    }
+    case K_ADDROR4: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) { x = (x & 0xFFFFFF00u) + ((x + p[i]) & 0xFF); x = ror32(x, 4); }
+        h = x;
+        break;
+    }
+    case K_SHIFTXOR: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) x ^= p[i] + (x >> 2) + (x << 5);
+        h = x;
+        break;
+    }
+    case K_SMT: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            const i32 s = (i8)p[i];
+            const i32 xi = (i32)x;
+            x ^= (u32)(s + (xi >> 2) + (i32)((u32)xi * 32));
+        }
+        h = x;
+        break;
+    }
+    case K_XORSHR8: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) { const u32 t = (p[i] ^ x) * x; x = t ^ (x >> 8); }
+        h = x;
+        break;
+    }
+    case K_SHR1SHL7: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) x = x + p[i] + ((x >> 1) | (x << 7));
+        h = x;
+        break;
+    }
+    case K_BRC4: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) x = ((x * 2049) | 0x02800000u) + p[i];
+        h = x;
+        break;
+    }
+    case K_BABBLE: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) x = (x + p[i]) * (p[i] + (u32)r.k);
+        h = x;
+        break;
+    }
+    case K_DEEDRAT: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            const u32 e = fold(r.fold, p[i]);
+            const u32 v = ((i + 1) & 1) ? (x << 5) ^ (x >> 1) ^ e : ~((x << 9) ^ (x >> 3) ^ e);
+            x ^= v;
+        }
+        h = x;
+        break;
+    }
+    case K_LOCKBIT4: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            const u32 c = fold(r.fold, p[i]);
+            const u32 m = i == 0 ? 0 : (i ^ 0x14BFu);
+            x = m * ((i + 0x14BFu) * c + (x ^ c)) + c;
+        }
+        h = x;
+        break;
+    }
+    case K_SW2: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            const u32 w = p[i] | (u32)(i + 1 < n ? p[i + 1] : 0) << 8;
+            x ^= w + ror32(x, 8);
+        }
+        h = x;
+        break;
+    }
+    case K_OBF2: {
+        const u32 salt = apihash_obf2_salt((u32)h);
+        const u32 mul = apihash_obf2_mul(salt, 2);
+        u32 x = apihash_obf2_mul(salt, 1);
+        for (u32 i = 0; i < n; ++i) x = (x ^ p[i]) * mul;
+        h = (x ^ salt) * apihash_obf2_mul(salt, 3);
+        break;
+    }
+    default: return 0;
+    }
+    h = finish(r, h);
+    return r.width == 64 ? h : h & M32;
+}
+
+bool module_kind(u8 kind) { return kind == K_MSF || kind == K_MSF_IV || kind == K_LOCKBIT3_MOD; }
+
+// Module part of the Metasploit hashes: the BaseDllName as UTF-16LE bytes, folded by the row.
+u32 wide_bytes(const char* s, u8* out, u32 cap, bool nul) {
+    u32 n = 0;
+    for (; *s && n + 2 <= cap; ++s) { out[n++] = (u8)*s; out[n++] = 0; }
+    if (*s) return 0;
+    if (nul) {
+        if (n + 2 > cap) return 0;
+        out[n++] = 0;
+        out[n++] = 0;
+    }
+    return n;
+}
+
+u64 module_hash(const Row& r, const char* name, const char* mod, u64 seed) {
+    u8 mb[160], fb[300];
+    const u32 nf = apihash_form(name, AHN_NUL, fb, sizeof(fb));
+    if (!nf || !mod) return 0;
+    Row plain = r;
+    plain.fold = FO_NONE;
+    if (r.kind == K_MSF) {      // ror13(module UTF-16 upper + NUL) + ror13(function + NUL)
+        const u32 nm = wide_bytes(mod, mb, sizeof(mb), true);
+        if (!nm) return 0;
+        return (hash_bytes(r, mb, nm, 0) + hash_bytes(plain, fb, nf, 0)) & M32;
+    }
+    if (r.kind == K_MSF_IV) {   // function hash chained from ror13(iv, module UTF-16 upper)
+        const u32 nm = wide_bytes(mod, mb, sizeof(mb), false);
+        if (!nm) return 0;
+        return hash_bytes(plain, fb, nf, hash_bytes(r, mb, nm, seed));
+    }
+    // LockBit 3: R(s, seed) = ror13 over s + NUL from 0xC8B32494 ^ seed; ~R(api, R(dll, 0)).
+    u32 nm = apihash_form(mod, AHN_NUL | AHN_LOWER, mb, sizeof(mb));
+    if (!nm) return 0;
+    const u64 dh = hash_bytes(r, mb, nm, r.init);
+    return ~hash_bytes(r, fb, nf, r.init ^ dh) & M32;
+}
+
+// ---- dictionary ----
+
+struct Dict {
+    Arena arena;
+    ApiDict d;
+};
+
+Dict g_dict;
+INIT_ONCE g_dict_once = INIT_ONCE_STATIC_INIT;
+
+// System DLLs whose exports API hashing usually looks up (local System32 only; never the network).
+const wchar_t* const DICT_DLLS[] = {
+    L"ntdll.dll", L"kernel32.dll", L"kernelbase.dll", L"user32.dll", L"gdi32.dll", L"advapi32.dll", L"shell32.dll",
+    L"ole32.dll", L"oleaut32.dll", L"combase.dll", L"ws2_32.dll", L"wininet.dll", L"winhttp.dll", L"crypt32.dll",
+    L"bcrypt.dll", L"ncrypt.dll", L"msvcrt.dll", L"ucrtbase.dll", L"shlwapi.dll", L"psapi.dll", L"dbghelp.dll",
+    L"iphlpapi.dll", L"secur32.dll", L"sechost.dll", L"rpcrt4.dll", L"urlmon.dll", L"version.dll", L"winmm.dll",
+    L"netapi32.dll", L"userenv.dll", L"wtsapi32.dll", L"dnsapi.dll", L"mpr.dll", L"setupapi.dll", L"cfgmgr32.dll",
+    L"win32u.dll", L"d3d11.dll", L"dxgi.dll", L"comctl32.dll", L"comdlg32.dll", L"imm32.dll", L"wintrust.dll",
+    L"amsi.dll", L"wldap32.dll", L"samlib.dll", L"vaultcli.dll", L"winsta.dll", L"mswsock.dll",
+};
+
+BOOL CALLBACK dict_build(PINIT_ONCE, PVOID, PVOID*) {
+    if (!arena_init(&g_dict.arena, 256 * MiB)) return TRUE;
+    wchar_t dir[MAX_PATH];
+    if (!GetSystemDirectoryW(dir, MAX_PATH)) return TRUE;
+    Vec<ApiDictName> v = {};
+    Vec<const char*> mods = {};
+    for (const wchar_t* dll : DICT_DLLS) {
+        char lib8[64];
+        utf8_from_wide(lib8, sizeof(lib8), dll);
+        const char* lib = arena_strdup(&g_dict.arena, lib8, strlen(lib8));
+        // Loader spellings: as listed, upper case (KERNEL32.DLL), and without ".dll" (lazy_importer's forwarded()).
+        char up[64], stem[64];
+        u32 n = 0;
+        for (; lib8[n] && n + 1 < sizeof(up); ++n) up[n] = (char)(lib8[n] >= 'a' && lib8[n] <= 'z' ? lib8[n] - 32 : lib8[n]);
+        up[n] = 0;
+        const char* dot = strrchr(lib8, '.');
+        snprintf(stem, sizeof(stem), "%.*s", dot ? (int)(dot - lib8) : (int)strlen(lib8), lib8);
+        vec_push(&mods, lib);
+        vec_push(&mods, (const char*)arena_strdup(&g_dict.arena, up, strlen(up)));
+        vec_push(&mods, (const char*)arena_strdup(&g_dict.arena, stem, strlen(stem)));
+        wchar_t path[MAX_PATH];
+        _snwprintf_s(path, ARRAY_COUNT(path), _TRUNCATE, L"%s\\%s", dir, dll);
+        MappedFile f = {};
+        if (!file_map(&f, path)) continue;
+        Image img;
+        char err[256];
+        if (image_load(&img, &g_dict.arena, f.data, f.size, nullptr, err, sizeof(err))) {
+            for (u32 i = 0; i < img.export_count; ++i)
+                if (img.exports[i].name && img.exports[i].name[0])
+                    vec_push(&v, ApiDictName{ arena_strdup(&g_dict.arena, img.exports[i].name, strlen(img.exports[i].name)), lib });
+            image_free(&img);
+        }
+        file_unmap(&f);
+    }
+    // One entry per name (the first DLL listing it wins: kernel32 before its kernelbase forwards).
+    if (v.count) {
+        qsort(v.data, v.count, sizeof(ApiDictName), [](const void* x, const void* y) {
+            const int c = strcmp(((const ApiDictName*)x)->name, ((const ApiDictName*)y)->name);
+            if (c) return c;
+            return ((const ApiDictName*)x)->lib < ((const ApiDictName*)y)->lib ? -1 : 1;   // arena order = list order
+        });
+        u32 n = 0;
+        for (u32 i = 0; i < v.count; ++i)
+            if (!n || strcmp(v.data[n - 1].name, v.data[i].name)) v.data[n++] = v.data[i];
+        ApiDictName* names = arena_push_array<ApiDictName>(&g_dict.arena, n);
+        if (names) {
+            memcpy(names, v.data, (size_t)n * sizeof(ApiDictName));
+            g_dict.d.names = names;
+            g_dict.d.name_count = n;
+        }
+    }
+    const char** m = arena_push_array<const char*>(&g_dict.arena, mods.count ? mods.count : 1);
+    if (m) {
+        memcpy(m, mods.data, (size_t)mods.count * sizeof(const char*));
+        g_dict.d.mods = m;
+        g_dict.d.mod_count = mods.count;
+    }
+    vec_free(&v);
+    vec_free(&mods);
+    return TRUE;
+}
+
+// ---- cracking ----
+
+constexpr u32 OBF2_FIRST = 288, OBF2_LAST = 326;
+
+// Candidate lookup: a 64 Ki-bit filter on the low 16 bits, then a binary search.
+struct Lookup {
+    struct Ent { u64 v; u32 cand; };
+    Vec<Ent> ents;
+    u64 filter[1024];
+    void build(const ApiHashCand* c, u32 n, bool wide) {
+        memset(filter, 0, sizeof(filter));
+        for (u32 i = 0; i < n; ++i) {
+            if (c[i].wide != wide) continue;
+            vec_push(&ents, Ent{ c[i].value, i });
+            filter[(c[i].value & 0xFFFF) >> 6] |= 1ull << (c[i].value & 63);
+        }
+        if (ents.count > 1)
+            qsort(ents.data, ents.count, sizeof(Ent), [](const void* x, const void* y) {
+                const u64 a = ((const Ent*)x)->v, b = ((const Ent*)y)->v;
+                return a < b ? -1 : a > b;
+            });
+    }
+    // First entry with value v, NONE.
+    u32 find(u64 v) const {
+        if (!(filter[(v & 0xFFFF) >> 6] & (1ull << (v & 63)))) return NONE;
+        u32 lo = 0, hi = ents.count;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (ents.data[mid].v < v) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo < ents.count && ents.data[lo].v == v ? lo : NONE;
+    }
+};
+
+struct Hit {
+    u32 cand;
+    u32 scheme;             // index into the scheme list
+    const char* name;
+    const char* lib;
+    bool module;
+};
+
+struct Cracker {
+    const ApiHashCand* c;
+    Lookup l32, l64;
+    const ApiHashSeed* seeds; u32 seed_count;   // seeds, sorted by (value, group)
+    const ApiHashSeed* kents; u32 kent_count;   // XOR keys, sorted by (value, group)
+    const u32* keys; u32 key_count;             // distinct XOR keys (tried with the standard seed only)
+    Vec<ApiHashScheme> schemes;
+    Vec<Hit> hits;
+
+    // Is constant v one of group g's (or a constant of every group)?
+    static bool applies(const ApiHashSeed* t, u32 n, u64 v, u32 g) {
+        u32 lo = 0, hi = n;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (t[mid].value < v) lo = mid + 1;
+            else hi = mid;
+        }
+        for (; lo < n && t[lo].value == v; ++lo)
+            if (t[lo].group == NONE || t[lo].group == g) return true;
+        return false;
+    }
+
+    // h under the scheme at scheme_base (+ k for XOR key k): candidates it equals, when the seed (custom_seed) and the
+    // key belong to their group.
+    void probe(u64 h, u8 width, u32 scheme_base, const char* name, const char* lib, bool module, u32 nkeys,
+               bool custom_seed, u64 seed) {
+        const Lookup& L = width == 64 ? l64 : l32;
+        for (u32 k = 0; k < nkeys; ++k) {
+            const u64 v = k ? h ^ keys[k - 1] : h;
+            for (u32 e = L.find(v); e != NONE && e < L.ents.count && L.ents.data[e].v == v; ++e) {
+                const u32 ci = L.ents.data[e].cand;
+                if (custom_seed && !applies(seeds, seed_count, seed, c[ci].group)) continue;
+                if (k && !applies(kents, kent_count, keys[k - 1], c[ci].group)) continue;
+                vec_push(&hits, Hit{ ci, scheme_base + k, name, lib, module });
+            }
+        }
+    }
+};
+
+const u8 NAME_FORMS[] = { 0, AHN_NUL, AHN_UPPER, AHN_LOWER };
+const u8 SEEDED_FORMS[] = { 0, AHN_LOWER };     // with a custom seed (lazy_importer's basis, nocase option)
+const u8 FOLDED_FORMS[] = { 0, AHN_NUL };
+const u8 MODULE_FORMS[] = { 0, AHN_NUL, AHN_WIDE, AHN_WIDE | AHN_NUL, AHN_LOWER, AHN_UPPER, AHN_WIDE | AHN_LOWER,
+                            AHN_WIDE | AHN_UPPER, AHN_WIDE | AHN_UPPER | AHN_NUL, AHN_WIDE | AHN_LOWER | AHN_NUL };
+
+bool row_hinted(const Row& r, const ApiHashFeatures* f, const u32* obf2_muls) {
+    for (const Hint& h : r.hints) {
+        switch (h.type) {
+        case HN_IMM:
+            for (u32 i = 0; i < f->imm_count; ++i)
+                if (f->imms[i] == h.v || (h.v > 0xFFFFFFFFull ? false : (f->imms[i] & M32) == h.v)) return true;
+            break;
+        case HN_ROT: if (f->rot & (1ull << h.v)) return true; break;
+        case HN_SHL: if (f->shl & (1ull << h.v)) return true; break;
+        case HN_SHR: if (f->shr & (1ull << h.v)) return true; break;
+        case HN_CRC32I: if (f->crc32_insn) return true; break;
+        case HN_CRCTAB: if (f->crc_table & h.v) return true; break;
+        case HN_OBF2:
+            for (u32 i = 0; i < f->imm_count; ++i)
+                for (u32 s = 0; s <= OBF2_LAST - OBF2_FIRST; ++s)
+                    if ((f->imms[i] & M32) == obf2_muls[s]) return true;
+            break;
+        default: break;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+// ---- catalog API ----
+
+u32 apihash_algo_count() { return ROW_COUNT; }
+const char* apihash_algo_name(u8 algo) { return algo < ROW_COUNT ? ROWS[algo].name : "?"; }
+u8 apihash_algo_find(const char* name) {
+    for (u32 i = 1; name && i < ROW_COUNT; ++i)
+        if (!strcmp(ROWS[i].name, name)) return (u8)i;
+    return 0;
+}
+u8 apihash_algo_width(u8 algo) { return algo < ROW_COUNT ? ROWS[algo].width : 32; }
+u64 apihash_algo_seed(u8 algo) { return algo < ROW_COUNT ? ROWS[algo].init : 0; }
+bool apihash_algo_module(u8 algo) { return algo < ROW_COUNT && module_kind(ROWS[algo].kind); }
+
+u32 apihash_obf2_salt(u32 time_sum) { return (time_sum * 0x9E3779B9u) ^ 0x5BF03635u; }
+u32 apihash_obf2_mul(u32 salt, u32 k) { return (u32)((obf2_draw(salt, k) | 0x81800001ull) & 0xFFFDFFFFull); }
+
+u32 apihash_form(const char* name, u8 form, u8* out, u32 cap) {
+    if (!name) return 0;
+    const char* s = name;
+    if (form & AHN_SKIP2) {
+        for (u32 i = 0; i < 2 && *s; ++i) ++s;
+    } else if ((form & AHN_STRIP_NT) && ((s[0] == 'N' && s[1] == 't') || (s[0] == 'Z' && s[1] == 'w'))) {
+        s += 2;
+    }
+    const bool wide = (form & AHN_WIDE) != 0;
+    u32 n = 0;
+    for (; *s; ++s) {
+        u8 c = (u8)*s;
+        if ((form & AHN_UPPER) && c >= 'a' && c <= 'z') c -= 32;
+        if ((form & AHN_LOWER) && c >= 'A' && c <= 'Z') c += 32;
+        if (n + (wide ? 2 : 1) > cap) return 0;
+        out[n++] = c;
+        if (wide) out[n++] = 0;
+    }
+    if (form & AHN_NUL) {
+        if (n + (wide ? 2 : 1) > cap) return 0;
+        out[n++] = 0;
+        if (wide) out[n++] = 0;
+    }
+    return n;
+}
+
+u64 apihash_bytes(u8 algo, const u8* p, u32 n, u64 seed) {
+    if (!algo || algo >= ROW_COUNT) return 0;
+    return hash_bytes(ROWS[algo], p, n, seed);
+}
+
+u64 apihash_name(const ApiHashScheme* s, const char* name, const char* mod) {
+    if (!s->algo || s->algo >= ROW_COUNT) return 0;
+    const Row& r = ROWS[s->algo];
+    if (module_kind(r.kind)) return module_hash(r, name, mod, s->seed) ^ s->key;
+    u8 buf[600];
+    const u32 n = apihash_form(name, (u8)(s->form | r.form0), buf, sizeof(buf));
+    if (!n && name && name[0]) return 0;
+    return hash_bytes(r, buf, n, s->seed) ^ s->key;
+}
+
+bool apihash_match(const ApiHashScheme* s, u64 value, bool wide, const char* name, const char* mod) {
+    if (!s->algo || s->algo >= ROW_COUNT || (ROWS[s->algo].width == 64) != wide) return false;
+    return apihash_name(s, name, mod) == value;
+}
+
+const char* apihash_scheme_text(const ApiHashScheme* s, char* buf, u32 cap) {
+    if (!s->algo || s->algo >= ROW_COUNT) { snprintf(buf, cap, "?"); return buf; }
+    const Row& r = ROWS[s->algo];
+    char extra[96];
+    u32 n = 0;
+    extra[0] = 0;
+    auto add = [&](const char* t) { n += (u32)snprintf(extra + n, n < sizeof(extra) ? sizeof(extra) - n : 0, " %s", t); };
+    if (s->form & AHN_NUL) add("+nul");
+    if (s->form & AHN_UPPER) add("upper");
+    if (s->form & AHN_LOWER) add("lower");
+    if (s->form & AHN_WIDE) add("utf16");
+    char t[40];
+    if (s->seed != r.init) {
+        if (r.kind == K_OBF2) snprintf(t, sizeof(t), "time sum %llu", (unsigned long long)s->seed);
+        else snprintf(t, sizeof(t), "seed 0x%llX", (unsigned long long)s->seed);
+        add(t);
+    }
+    if (s->key) { snprintf(t, sizeof(t), "key 0x%08X", s->key); add(t); }
+    snprintf(buf, cap, "%s%s", r.name, extra);
+    return buf;
+}
+
+void apihash_features_add_imm(ApiHashFeatures* f, u64 v) {
+    for (u32 i = 0; i < f->imm_count; ++i)
+        if (f->imms[i] == v) return;
+    if (f->imm_count < ARRAY_COUNT(f->imms)) f->imms[f->imm_count++] = v;
+}
+
+void apihash_row_mask(const ApiHashFeatures* f, u64 out[2]) {
+    u8 rows[ROW_COUNT];
+    const u32 n = apihash_rows_for(f, rows, ROW_COUNT);
+    out[0] = out[1] = 0;
+    for (u32 i = 0; i < n; ++i) out[rows[i] >> 6] |= 1ull << (rows[i] & 63);
+}
+
+u32 apihash_rows_for(const ApiHashFeatures* f, u8* out, u32 max) {
+    u32 obf2[OBF2_LAST - OBF2_FIRST + 1];
+    for (u32 s = OBF2_FIRST; s <= OBF2_LAST; ++s) obf2[s - OBF2_FIRST] = apihash_obf2_mul(apihash_obf2_salt(s), 2);
+    u32 n = 0;
+    for (u32 i = 1; i < ROW_COUNT && n < max; ++i)
+        if (row_hinted(ROWS[i], f, obf2)) out[n++] = (u8)i;
+    return n;
+}
+
+const ApiDict* apihash_dict() {
+    InitOnceExecuteOnce(&g_dict_once, dict_build, nullptr, nullptr);
+    return &g_dict.d;
+}
+
+u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_count, const ApiHashCand* c, u32 n,
+                  ApiHashResult* res) {
+    for (u32 i = 0; i < n; ++i) res[i] = ApiHashResult{};
+    u8 rows[ROW_COUNT];
+    const u32 nrows = apihash_rows_for(f, rows, ROW_COUNT);
+    if (!nrows || !n) return 0;
+    const ApiDict* D = apihash_dict();
+    Cracker K = {};
+    K.c = c;
+    K.l32.build(c, n, false);
+    K.l64.build(c, n, true);
+    // Seeds first, keys behind them, each part sorted by (value, group).
+    ApiHashSeed* ss = (ApiHashSeed*)malloc((size_t)(seed_count ? seed_count : 1) * sizeof(ApiHashSeed));
+    if (!ss) return 0;
+    u32 nseed = 0;
+    for (u32 i = 0; i < seed_count; ++i)
+        if (!seeds[i].key) ss[nseed++] = seeds[i];
+    u32 nkent = nseed;
+    for (u32 i = 0; i < seed_count; ++i)
+        if (seeds[i].key && seeds[i].value > 0xFFFF && seeds[i].value <= M32) ss[nkent++] = seeds[i];
+    auto by_value = [](const void* x, const void* y) {
+        const ApiHashSeed &a = *(const ApiHashSeed*)x, &b = *(const ApiHashSeed*)y;
+        if (a.value != b.value) return a.value < b.value ? -1 : 1;
+        return a.group < b.group ? -1 : a.group > b.group;
+    };
+    qsort(ss, nseed, sizeof(ApiHashSeed), by_value);
+    qsort(ss + nseed, nkent - nseed, sizeof(ApiHashSeed), by_value);
+    K.seeds = ss;
+    K.seed_count = nseed;
+    K.kents = ss + nseed;
+    K.kent_count = nkent - nseed;
+    // Distinct seed values with the rows any of their functions hints; distinct keys.
+    struct Uniq { u64 v; u64 rows[2]; };
+    Vec<Uniq> uniq = {};
+    Vec<u32> keys = {};
+    for (u32 i = 0; i < nseed; ++i) {
+        if (i && ss[i].value == ss[i - 1].value) {
+            uniq.data[uniq.count - 1].rows[0] |= ss[i].rows[0];
+            uniq.data[uniq.count - 1].rows[1] |= ss[i].rows[1];
+            continue;
+        }
+        vec_push(&uniq, Uniq{ ss[i].value, { ss[i].rows[0], ss[i].rows[1] } });
+    }
+    for (u32 i = nseed; i < nkent; ++i)
+        if (i == nseed || ss[i].value != ss[i - 1].value) vec_push(&keys, (u32)ss[i].value);
+    K.keys = keys.data;
+    K.key_count = keys.count;
+    u8 buf[600];
+    Vec<u64> sl = {};
+    for (u32 ri = 0; ri < nrows; ++ri) {
+        const Row& r = ROWS[rows[ri]];
+        const Lookup& L = r.width == 64 ? K.l64 : K.l32;
+        if (!L.ents.count) continue;
+        // Seeds: the standard one, then (seeded rows) the hash functions' constants; obfusheader: every build salt.
+        sl.count = 0;
+        if (r.kind == K_OBF2) {
+            for (u32 s = OBF2_FIRST; s <= OBF2_LAST; ++s) vec_push(&sl, (u64)s);
+        } else {
+            vec_push(&sl, r.init);
+            const u8 id = rows[ri];
+            if (r.flags & RF_SEEDED)
+                for (u32 i = 0; i < uniq.count; ++i) {
+                    const Uniq& u = uniq.data[i];
+                    if (u.v != r.init && (r.width == 64 || u.v <= M32) && (u.rows[id >> 6] >> (id & 63) & 1)) vec_push(&sl, u.v);
+                }
+        }
+        const bool mod_row = module_kind(r.kind);
+        const bool folded = mod_row || r.fold != FO_NONE || r.form0;
+        for (u32 si = 0; si < sl.count; ++si) {
+            const bool custom = r.kind != K_OBF2 && si > 0;
+            // XOR keys only with the standard seed (seed and key both custom is too wide a search).
+            const u32 nk = si == 0 && r.kind != K_OBF2 ? 1 + keys.count : 1;
+            const u8* forms = mod_row ? FOLDED_FORMS : custom ? SEEDED_FORMS : folded ? FOLDED_FORMS : NAME_FORMS;
+            const u32 nforms = mod_row ? 1
+                               : custom ? (folded ? 1 : ARRAY_COUNT(SEEDED_FORMS))
+                               : folded ? ARRAY_COUNT(FOLDED_FORMS) : ARRAY_COUNT(NAME_FORMS);
+            for (u32 fi = 0; fi < nforms; ++fi) {
+                const u32 base = K.schemes.count;
+                for (u32 k = 0; k < nk; ++k)
+                    vec_push(&K.schemes, ApiHashScheme{ rows[ri], forms[fi], sl.data[si], k ? keys.data[k - 1] : 0u });
+                for (u32 d = 0; d < D->name_count; ++d) {
+                    u64 h;
+                    if (mod_row) {
+                        h = module_hash(r, D->names[d].name, D->names[d].lib, sl.data[si]);
+                    } else {
+                        const u32 len = apihash_form(D->names[d].name, (u8)(forms[fi] | r.form0), buf, sizeof(buf));
+                        if (!len) continue;
+                        h = hash_bytes(r, buf, len, sl.data[si]);
+                    }
+                    K.probe(h, r.width, base, D->names[d].name, D->names[d].lib, false, nk, custom, sl.data[si]);
+                }
+            }
+            // Module names alone (LI_MODULE, ReflectiveLoader's KERNEL32DLL_HASH), once per row and seed.
+            if (mod_row) continue;
+            for (u32 fi = 0; fi < ARRAY_COUNT(MODULE_FORMS); ++fi) {
+                const u32 base = K.schemes.count;
+                for (u32 k = 0; k < nk; ++k)
+                    vec_push(&K.schemes, ApiHashScheme{ rows[ri], MODULE_FORMS[fi], sl.data[si], k ? keys.data[k - 1] : 0u });
+                for (u32 m = 0; m < D->mod_count; ++m) {
+                    const u32 len = apihash_form(D->mods[m], MODULE_FORMS[fi], buf, sizeof(buf));
+                    if (!len) continue;
+                    K.probe(hash_bytes(r, buf, len, sl.data[si]), r.width, base, nullptr, D->mods[m], true, nk, custom,
+                            sl.data[si]);
+                }
+            }
+        }
+    }
+    vec_free(&sl);
+    vec_free(&uniq);
+    // Believe a scheme with two cracks, or one strong one without a key; candidates take the best believed scheme.
+    struct Score { u32 count; bool strong; };
+    Score* sc = (Score*)calloc(K.schemes.count ? K.schemes.count : 1, sizeof(Score));
+    u32 cracked = 0;
+    if (sc) {
+        // Distinct candidates per scheme: hits come grouped by scheme, a candidate may repeat (name collisions).
+        if (K.hits.count > 1)
+            qsort(K.hits.data, K.hits.count, sizeof(Hit), [](const void* x, const void* y) {
+                const Hit &a = *(const Hit*)x, &b = *(const Hit*)y;
+                if (a.scheme != b.scheme) return a.scheme < b.scheme ? -1 : 1;
+                if (a.cand != b.cand) return a.cand < b.cand ? -1 : 1;
+                return a.name && b.name ? strcmp(a.name, b.name) : strcmp(a.lib ? a.lib : "", b.lib ? b.lib : "");
+            });
+        for (u32 i = 0; i < K.hits.count; ++i) {
+            const Hit& h = K.hits.data[i];
+            if (i && K.hits.data[i - 1].scheme == h.scheme && K.hits.data[i - 1].cand == h.cand) continue;
+            ++sc[h.scheme].count;
+            sc[h.scheme].strong |= c[h.cand].strong && !K.schemes.data[h.scheme].key;
+        }
+        auto believed = [&](u32 s) { return sc[s].count >= 2 || (sc[s].count == 1 && sc[s].strong); };
+        u32 best = NONE;
+        for (u32 s = 0; s < K.schemes.count; ++s)
+            if (believed(s) && (best == NONE || sc[s].count > sc[best].count)) best = s;
+        // Each candidate takes the believed scheme that cracked the most candidates (the first name on a tie).
+        u32* taken = (u32*)malloc((size_t)n * sizeof(u32));
+        if (taken) memset(taken, 0xFF, (size_t)n * sizeof(u32));
+        for (u32 i = 0; taken && i < K.hits.count; ++i) {
+            const Hit& h = K.hits.data[i];
+            if (!believed(h.scheme)) continue;
+            const u32 cur = taken[h.cand];
+            if (cur != NONE && sc[cur].count >= sc[h.scheme].count) continue;
+            cracked += cur == NONE;
+            taken[h.cand] = h.scheme;
+            ApiHashResult& out = res[h.cand];
+            out.name = h.name;
+            out.lib = h.lib;
+            out.module = h.module;
+            out.scheme = K.schemes.data[h.scheme];
+        }
+        free(taken);
+        if (best != NONE)
+            for (u32 i = 0; i < n; ++i)
+                if (!res[i].name && !res[i].lib) res[i].scheme = K.schemes.data[best];
+    }
+    free(sc);
+    free(ss);
+    vec_free(&keys);
+    vec_free(&K.hits);
+    vec_free(&K.schemes);
+    vec_free(&K.l32.ents);
+    vec_free(&K.l64.ents);
+    return cracked;
+}

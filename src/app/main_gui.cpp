@@ -371,8 +371,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     s_dpi_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
     f32 bg[3];
     theme_bg_rgb(bg);
-    WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, wnd_proc, 0, 0, inst, nullptr, LoadCursorW(nullptr, IDC_ARROW),
-                       CreateSolidBrush(to_colorref(bg)), nullptr, L"peregrine", nullptr };
+    auto icon = [&](int metric) {           // app icon (gui.rc), picked at the system's size for crisp edges
+        int size = GetSystemMetrics(metric);
+        return (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+    };
+    WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, wnd_proc, 0, 0, inst, icon(SM_CXICON), LoadCursorW(nullptr, IDC_ARROW),
+                       CreateSolidBrush(to_colorref(bg)), nullptr, L"peregrine", icon(SM_CXSMICON) };
     RegisterClassExW(&wc);
     RECT rect;
     bool maximized;

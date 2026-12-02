@@ -57,9 +57,25 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen hos
 - **MCP**: record a session with Claude Code as the client; `open_binary` from an agent opening a visible GUI tab.
 - **Analysis**: feed VSA results back into the analysis (indirect jumps / calls); jump-reached fragments that analysis
   splits into their own function (deadlock.exe sub_140011B60) should belong to their parent.
+- **Program main** (DESIGN.md §6.5):
+  - `main` / `wmain` prototypes (`int main(int argc, char** argv, char** envp)`) in the ucrt / posix type libraries.
+    Today only WinMain / wWinMain get typed parameters. Needs a `typelibs` regeneration.
+  - DllMain behind `_DllMainCRTStartup` / `dllmain_dispatch`.
+  - Static-CRT main with no signature names on the helpers is taken as narrow; the helpers' code doesn't show it.
+  - Delphi, Go and Rust entry points (`main.main` / `std::rt::lang_start`), and x86 ELF PIE when the GOT slot isn't
+    resolved.
 - **Run-time imports** (DESIGN.md §6.5):
-  - Other API-hash schemes: ROR13 (shellcode), CRC32, djb2, FNV-1a 64, and hashes computed through shift-add
-    sequences instead of `imul`.
+  - API hashing left over (the catalog covers the rest, DESIGN.md §12 2026-12-02):
+    - Algorithms outside the catalog: run the walker in the emulator's function mode (x64) against a fake PEB whose
+      loader list holds the real System32 DLLs mapped at their bases; the export address table read it makes
+      names the export, whatever the hash. Would also run SysWhispers / RecycledGate stubs up to the `syscall`.
+    - Data-only hashes: donut's instance (`iv`, then `maru(api) ^ maru(dll)` per API, plaintext before the encrypted
+      part); hash arrays walked by a loop (a table of dwords passed to the resolver).
+    - SysWhispers 1: per-build SSN chains (`cmp [rax+120h], build` ... `mov eax, ssn`) against j00ru's tables.
+    - Hell's Gate `HellDescent(...)` calls named through `HellsGate(table.X.wSystemCall)` (the entry's hash).
+    - Plain-string walkers (peb_lookup, FreshyCalls' `CallSyscall("NtX")`, BananaPhone's `GetSysID("NtX")`) as
+      resolvers by name; HashDB rows not ported (chrysalis, d0nut, danabot, single_camper, murmur2_lummas, crc64).
+    - CallObfuscator (`.cobf` TLS callback rewriting the IAT) and VMProtect / Themida import stubs.
   - Names held in a table and resolved in a loop (`try_get_function_slow`, CRT `module_names` arrays).
   - Names from stack strings or decrypted at run time (xorstr): needs the emulator's function mode.
   - `LdrGetProcedureAddress` / `MmGetSystemRoutineAddress` (`ANSI_STRING` / `UNICODE_STRING` arguments).
@@ -176,6 +192,9 @@ From the two sweeps over deadlock.exe (DESIGN.md §14: gotos 1 540 → 523, `__i
   print as invalid C (`long long (*)(void) a1`); double parameters as `__int64`; 38 `return 0xFFFFFFFF` in functions
   whose return was voted unsigned; 347 `(char *)p + n` that match no field; a stack local named like a parameter
   (`arg_20`); x86 `ja` bound checks printed signed.
+- **Role names** (`DFO_NAMES`, flag words `fl<n>` done): loop counters / indexes, booleans, lengths / sizes; stack
+  slots without debug names (`var_18` used as flags); flag words split by a `(int)` truncation get two names (`fl1` /
+  `fl2` in an x64 /O2 loop).
 - **Calls**: SysV x86-64 va_start (register save area) not detected; argument positions a callee doesn't read print
   whatever the register holds; one over-approximated summary (sub_14001F978); x86 two-level switch not resolved in
   `__libm_error_support`.

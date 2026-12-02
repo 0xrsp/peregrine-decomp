@@ -703,6 +703,24 @@ static int dispatch_reg(Lift* L) {
     return -1;
 }
 
+// `call rdi` after `mov rdi, [__imp_X]` in the same block (an import called more than once, its address kept in a
+// register): the import itself, so the call gets its name and prototype. Null otherwise.
+static const Import* register_import(Lift* L) {
+    const DInsn* d = L->d;
+    u32 s, off;
+    const int g = d->op[0].type == ZYDIS_OPERAND_TYPE_REGISTER ? gpr_of(d->op[0].reg.value, &s, &off) : -1;
+    if (g < 0 || s != L->ptr) return nullptr;
+    const DInsn* first = L->c->insns + L->c->blk_insn[L->blk];
+    for (const DInsn* p = d; p-- > first;) {
+        if (!p->ok) return nullptr;
+        if (!((written_regs(*p) >> g) & 1)) continue;
+        if (p->in.mnemonic != ZYDIS_MNEMONIC_MOV || p->op[1].type != ZYDIS_OPERAND_TYPE_MEMORY || p->target == RVA_NONE) return nullptr;
+        const Import* imp = import_at(L->dc->an->prog, p->target);
+        return imp && !imp->delayed ? imp : nullptr;
+    }
+    return nullptr;
+}
+
 static void lift_call(Lift* L, bool tail) {
     const DInsn* d = L->d;
     CallSite cs = {};
@@ -723,7 +741,8 @@ static void lift_call(Lift* L, bool tail) {
         cs.kind = CALLEE_GUARD_DISPATCH;
         cs.tval = loc_val(L, AR_AX);
         L->wmask &= ~(1ull << dreg);            // holds the dispatch function: not set up as an argument
-    } else if (cs.kind == CALLEE_IMPORT) {
+    } else if (cs.kind == CALLEE_IMPORT || (cs.kind == CALLEE_UNKNOWN && (cs.imp = register_import(L)) != nullptr)) {
+        cs.kind = CALLEE_IMPORT;
         cs.target = cs.imp->iat;
         cs.tval = tmp(L, P_LOAD, L->ptr, 2, addr_const(L, base + cs.target), L->mem);
     } else if (d->op[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && d->target != RVA_NONE) {

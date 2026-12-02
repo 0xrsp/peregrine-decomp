@@ -5,6 +5,7 @@
 // the global's dyn_ name and the name at the call in decompiled C; no record may name something the truth doesn't
 // have. `-v` prints a table per binary.
 #include "test.h"
+#include "analysis/apihash.h"
 #include "analysis/dynimport.h"
 #include "api/api.h"
 #include <windows.h>
@@ -162,7 +163,7 @@ void li_check_binary(const char* dir, const char* exe, LiStats* st) {
         CHECKF(d, "%s: %s %s %s!%s not found", exe, r.fname, r.kind, r.dll, r.name);
         if (!d) continue;
         ++st->found;
-        CHECKF(!li_flag(r, 'i') || (d->flags & DIF_NOCASE), "%s: %s %s case-insensitive", exe, r.fname, r.name);
+        CHECKF(!li_flag(r, 'i') || (d->form & (AHN_LOWER | AHN_UPPER)), "%s: %s %s case-insensitive", exe, r.fname, r.name);
         CHECKF(li_flag(r, 'w') == ((d->flags & DIF_WRAPPER) != 0), "%s: %s %s through a wrapper", exe, r.fname, r.name);
         if (strcmp(r.kind, "module") && li_flag(r, 'c')) {
             st->use += d->use != RVA_NONE;

@@ -2,9 +2,11 @@
 // ordinal, handle and pointer globals, resolver wrappers, lazy_importer-style FNV-1a export hashes cracked against
 // System32 and against a project's programs; projects of unrelated binaries (project_add_spec, project-new).
 #include "test.h"
+#include "analysis/apihash.h"
 #include "analysis/dynimport.h"
 #include "analysis/lowlevel.h"
 #include "api/api.h"
+#include "db/lib_tables.h"
 #include "db/workspace.h"
 #include <windows.h>
 #include <stdio.h>
@@ -102,7 +104,8 @@ TEST(test_dynimport_sites, "dynimports: sites") {
                         a->dynimports[i].use != RVA_NONE;
         CHECKF(mul_hash == 1, "%s: uncracked hash with its call site", exe);
         const DynImport* t64 = find_dyn(a, DI_HASH, "GetTickCount64");
-        CHECKF(t64 && t64->basis == 0x5D21E0A3u && t64->hash == 0x6FA16531u && t64->use != RVA_NONE, "%s: cracked hash", exe);
+        CHECKF(t64 && t64->seed == 0x5D21E0A3u && t64->hash == 0x6FA16531u && t64->use != RVA_NONE &&
+                   t64->algo == apihash_algo_find("fnv1a") && (t64->flags & DIF_STRONG), "%s: cracked hash", exe);
 
         // load_via(): through a looked-up lookup function (its result, its global) and an imported one (wgl: one argument)
         const char* via[] = { "fx_via_result", "fx_via_global", "glFxture" };
@@ -126,6 +129,12 @@ TEST(test_dynimport_sites, "dynimports: sites") {
             CHECKF(g && (known || (!g->lib && (!t.lib || (t.x86_unknown && strstr(exe, "x86"))))), "%s: %s library %s", exe, t.fn,
                    g && g->lib ? g->lib : "-");
         }
+        // use_joined_handle(): GetModuleHandleA, else LoadLibraryA; the handle reaches the lookups over the join
+        const char* joined[] = { "GetCurrentProcessorNumberEx", "GetNumaHighestNodeNumber", "GetLargePageMinimum" };
+        for (const char* j : joined) {
+            const DynImport* g = find_dyn(a, DI_PROC, j);
+            CHECKF(g && g->lib && !_stricmp(g->lib, "kernel32.dll"), "%s: %s library %s", exe, j, g && g->lib ? g->lib : "-");
+        }
         const DynImport* cor = find_dyn(a, DI_PROC, "CorExitProcess");      // the CRT's, both architectures
         CHECKF(cor && cor->lib && !strcmp(cor->lib, "mscoree.dll"), "%s: CorExitProcess library", exe);
 
@@ -138,7 +147,7 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         n = mul ? an_auto_comment(a, mul->use, buf, sizeof(buf)) : nullptr;
         CHECKF(n && strstr(n, "fx_exported_mul"), "%s: use comment", exe);
         n = t64 ? an_auto_comment(a, t64->site, buf, sizeof(buf)) : nullptr;
-        CHECKF(n && strstr(n, "GetTickCount64") && strstr(n, "FNV-1a"), "%s: hash comment", exe);
+        CHECKF(n && strstr(n, "GetTickCount64") && strstr(n, "fnv1a"), "%s: hash comment %s", exe, n ? n : "-");
 
         // Decompiler: calls through the global and right after GetProcAddress print the export's name.
         CmdOut o;
@@ -193,13 +202,19 @@ TEST(test_dynimport_table, "dynimports: pointer tables") {
             ctx_free(&ctx);
         }
         if (!open_dyn(&ctx, exe, false)) continue;
-        CHECK(run_line(&ctx, "decompile use_table", &o) && !strstr(o.buf.data, "fx_exported_add"));     // no project: unknown
+        CHECKF(run_line(&ctx, "decompile use_table", &o) && strstr(o.buf.data, "fx_exported_add(") && strstr(o.buf.data, "fx_exported_mul("),
+               "%s: names without a project\n%s", exe, o.buf.data);          // from the dll next to it
         out_free(&o);
         CHECKF(run_line(&ctx, "decompile use_table --project", &o) && strstr(o.buf.data, "fx_exported_add(") && strstr(o.buf.data, "fx_exported_mul(") &&
                    strstr(o.buf.data, "fx_table_third"), "%s: names through the dll's table\n%s", exe, o.buf.data);
         out_free(&o);
         CHECK(run_line(&ctx, "decompile use_other --project", &o) && !strstr(o.buf.data, "fx_exported"));
         out_free(&o);
+        // A C++ import is called by the name the listing shows.
+        CHECKF(run_line(&ctx, "decompile use_method", &o) && strstr(o.buf.data, "FxComment::Append(") && !strstr(o.buf.data, "?Append@"),
+               "%s: demangled import\n%s", exe, o.buf.data);
+        out_free(&o);
+        CHECK(!lib_table_member(ctx.prog, 0, 0, buf, sizeof(buf)) && !lib_table_member(ctx.prog, RVA_NONE, 0, buf, sizeof(buf)));
         ctx_free(&ctx);
     }
 }

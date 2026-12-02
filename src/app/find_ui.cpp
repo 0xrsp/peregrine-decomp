@@ -180,16 +180,25 @@ static void update_pin(Session* s) {
     if (r != RVA_NONE && listing_item_at(s->lix, r, &start, &size)) s_f.pin = r;
 }
 
-static void draw_hit_text(const char* text, u32 len, const FindQuery* q) {
-    while (len && (*text == ' ' || *text == '\t')) { ++text; --len; }
+// A matched line with the listing's / decompiler's colors: `color(i)` is the color of byte i. Leading blanks go.
+template <class ColorFn> static void draw_hit_text(const char* text, u32 len, const FindQuery* q, ColorFn color) {
+    u32 from = 0;
+    while (from < len && (text[from] == ' ' || text[from] == '\t')) ++from;
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const f32 cw = ImGui::CalcTextSize("0").x, lh = ImGui::GetTextLineHeight();
     FindSpan sp[8];
-    const u32 n = q ? find_spans(q, text, len, sp, 8) : 0;
+    const u32 n = q ? find_spans(q, text + from, len - from, sp, 8) : 0;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     for (u32 i = 0; i < n; ++i)
         dl->AddRectFilled(ImVec2(p.x + sp[i].start * cw, p.y), ImVec2(p.x + (sp[i].start + sp[i].len) * cw, p.y + lh), g_syn.highlight_bg, 2.0f);
-    ImGui::TextUnformatted(text, text + len);
+    for (u32 i = from; i < len;) {             // runs of one color
+        const u32 c = color(i);
+        u32 k = i + 1;
+        while (k < len && color(k) == c) ++k;
+        dl->AddText(ImVec2(p.x + (i - from) * cw, p.y), c, text + i, text + k);
+        i = k;
+    }
+    ImGui::Dummy(ImVec2((len - from) * cw, lh));
 }
 
 static void draw_list(Nav* nv, Session* s, f32 height) {
@@ -240,13 +249,18 @@ static void draw_list(Nav* nv, Session* s, f32 height) {
                 ImGui::TextDisabled("go to %s", nm ? nm : addr);
             } else if (k->func != NONE) {
                 u32 len;
-                const char* text = find_c_line(*k, &len);
-                draw_hit_text(text, len, q);
+                const u8* kinds;
+                const char* text = find_c_line(*k, &len, &kinds);
+                draw_hit_text(text, len, q, [&](u32 i) { return kinds ? decomp_ui_token_color(kinds[i]) : g_syn.text; });
             } else {
                 fmt.show_bytes = q && q->byte_count;        // what was matched
                 listing_format(s->lix, &k->ln, &fmt, &t);
                 const u32 from = s->lix->addr_digits + 2 < t.len ? s->lix->addr_digits + 2 : 0;
-                draw_hit_text(t.text + from, t.len - from, q);
+                u8 kind[LINE_TEXT_MAX];                     // the listing's token colors, per character
+                memset(kind, 0xFF, sizeof(kind));
+                for (u32 j = 0; j < t.tok_count; ++j)
+                    for (u32 c = t.toks[j].start; c < t.toks[j].start + t.toks[j].len && c < LINE_TEXT_MAX; ++c) kind[c] = t.toks[j].kind;
+                draw_hit_text(t.text + from, t.len - from, q, [&](u32 i) { return kind[from + i] == 0xFF ? g_syn.text : listing_tok_color(kind[from + i]); });
             }
             ImGui::PopID();
         }

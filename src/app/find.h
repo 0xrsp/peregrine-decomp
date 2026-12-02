@@ -36,7 +36,8 @@ FindStatus find_status();
 const FindHit* find_hits(u32* count);           // in listing / address order, valid this frame
 u32 find_hit_lower_bound(const FindHit& key);   // first hit not before (key.func, key.line)
 const FindQuery* find_query();                  // the running query, null if there is none
-const char* find_c_line(const FindHit& h, u32* len);    // text of a C hit's line ("" when it is gone)
+// Text of a C hit's line ("" when it is gone); `kinds` (may be null): its DcTokKind per byte.
+const char* find_c_line(const FindHit& h, u32* len, const u8** kinds = nullptr);
 
 void find_before_free(const Analysis* a);       // called by decomp_ui's g_before_free_analysis hook
 void find_shutdown();

@@ -3,6 +3,7 @@
 #include "api/api.h"
 #include "api/m11.h"
 #include "db/db_types.h"
+#include "db/lib_tables.h"
 #include "decomp/decomp.h"
 #include "types/types.h"
 #include <windows.h>
@@ -159,7 +160,8 @@ static bool field_from_db(void* user, const char* ptr_type, u32 off, u32 size, c
 }
 
 static bool table_from_db(void* user, Rva target, u32 off, char* name, u32 cap) {
-    return db_decomp_table(((const DecompEnv*)user)->ctx->db, target, off, name, cap);
+    const CmdCtx* ctx = ((const DecompEnv*)user)->ctx;
+    return db_decomp_table(ctx->db, target, off, name, cap) || lib_table_member(ctx->prog, target, off, name, cap);
 }
 
 static u8 inline_from_db(void* user, Rva at, bool func) {
@@ -189,7 +191,7 @@ static bool decomp_options(CmdCtx* ctx, DecompEnv* env, const CmdArgs* args, Dec
     if (const char* s = arg_str(args, "fold")) {
         u32 on;
         if (!decomp_parse_fold(s, &on))
-            return out_error(o, "--fold: unknown pass in '%s' (temps const compound for ternary elseif guard dead index char goto bool, all, none)", s);
+            return out_error(o, "--fold: unknown pass in '%s' (temps const compound for ternary elseif guard dead index char goto bool names, all, none)", s);
         opt->fold_off = DFO_ALL & ~on;
     }
     if (arg_bool(args, "no_fold")) opt->fold_off = DFO_ALL;
@@ -306,7 +308,7 @@ static const ArgDesc s_decompile_args[] = {
     { "decls", ARG_STRING, 0, "Variable declarations: scope (where used, default) or top (all at the top)" },
     { "inline", ARG_STRING, 0, "Inline callees: auto (thunks / wrappers / getters, default), none, small (small callees too)" },
     { "fold", ARG_STRING, 0, "Readability passes to run (comma list, default all): temps const compound for ternary elseif "
-                             "guard dead index char goto bool" },
+                             "guard dead index char goto bool names" },
     { "no_fold", ARG_BOOL, 0, "No readability passes (structured output as built)" },
     { "project", ARG_BOOL, 0, "With names from the other programs of the project (implicit: the libraries next to the binary)" },
 };

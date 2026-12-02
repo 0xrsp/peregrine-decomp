@@ -306,6 +306,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     tp = timer_now();
     ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API hashes (dynimport.h); keeps func ids: after vm
     a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
+    if (ok) name_entry_main(a);
     if (!ok) {
         analysis_free(a);
         return false;

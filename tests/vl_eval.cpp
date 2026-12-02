@@ -3802,7 +3802,8 @@ VeFlow run_handlers(VeCtx* X, u32 tryn, VeFlow f) {
 
 VeVal call_func(VeCtx* X, u32 f, const VeVal* args, u32 nargs, bool* ok) {
     *ok = false;
-    if (X->depth > 200) { abortf(X, "call depth"); return {}; }
+    if (X->depth > 120) { abortf(X, "call depth"); return {}; }        // (the native stack: ~6 KiB per level)
+    if (g_ve_trace) printf("    call %s (depth %u)\n", X->l->a.funcs[f].name ? X->l->a.funcs[f].name : "?", X->depth);
     VeFunc* fn = get_func(X, f);
     if (!fn || !fn->ok) { abortf(X, "%s: %s", X->l->a.funcs[f].name ? X->l->a.funcs[f].name : "?", fn ? fn->why : "?"); return {}; }
     if (nargs != fn->nparams) { abortf(X, "%s takes %u arguments, called with %u", X->l->a.funcs[f].name, fn->nparams, nargs); return {}; }

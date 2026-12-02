@@ -1,0 +1,4 @@
+# Fixtures and ground truth are compared byte for byte (hashes in index_b.tsv): no line-ending conversion for anything here.
+* binary
+*.md text eol=lf
+.gitattributes text eol=lf

@@ -1,0 +1,49 @@
+# expected members (written from the source script; size / sha256 of the file that goes in)
+# ISCC 5.5.9, Compression=lzma2, SolidCompression=yes
+[files]	path	size	sha256	source
+{app}\app.exe	2560	f38c68db6449ee0b390bd70678cdd856c88cbac4d3517e88d62544b8e0ddb0a3	payload32.exe
+{app}\readme.txt	233	b7f1281a2194ab3cc33e64f2f6868b0a101e98395123e069bc973c668030ebae	readme.txt
+{app}\data\config.ini	82	07b6a31d4a2a8204b9b2ad28b74e157590a28f2acb13886a37a37f20be63aa38	config.ini
+{app}\bin\tool64.exe	2048	864cee95538461bbe313b7785306443e6ef72bf4a4e634dfe6eee430fbf2104c	payload64.exe
+{app}\helper.dll	2560	8d8cd210fcdbb739962c1779f75a78354b0a190351b42b30a323c09d63859498	cadll32.dll
+{tmp}\codehelper.dll	2560	8d8cd210fcdbb739962c1779f75a78354b0a190351b42b30a323c09d63859498	cadll32.dll (dontcopy)
+[setup]	key	value
+app_name	Peregrine Inno fixture
+app_version	1.2.3
+app_publisher	Peregrine fixtures
+app_id	{{8C6B1E52-5C0B-4F43-9B0F-7A2A7D51F0A1}
+default_dir	{pf}\PeregrineInnoFixture
+default_group	Peregrine Inno fixture
+privileges	lowest
+[types]	name	description	flags
+full	Full installation	-
+custom	Custom installation	iscustom
+[components]	name	description	types	flags
+core	Core files	full custom	fixed
+tools	x64 tool	full	-
+[tasks]	name	description	components	flags
+desktopicon	Create a desktop icon	-	unchecked
+runtool	Run the tool after install	tools	-
+[dirs]	name	flags
+{app}\data	-
+{app}\logs	uninsalwaysuninstall
+[icons]	name	filename	parameters	tasks
+{group}\Peregrine App	{app}\app.exe	--from-icon	-
+{userdesktop}\Peregrine App	{app}\app.exe	-	desktopicon
+[ini]	filename	section	key	string
+{app}\data\config.ini	runtime	installed_by	inno
+[registry]	root	subkey	type	name	data	flags
+HKCU	Software\PeregrineInnoFixture	string	InstallDir	{app}	uninsdeletekey
+HKCU	Software\PeregrineInnoFixture	dword	Version	$00010203	-
+HKCU	Software\PeregrineInnoFixture\Options	multisz	Flags	one{break}two	-
+[run]	filename	parameters	tasks	flags
+{app}\app.exe	--postinstall	-	postinstall nowait skipifsilent
+{app}\bin\tool64.exe	--task	runtool	runhidden
+[uninstallrun]	filename	parameters	flags
+{app}\app.exe	--uninstall	runhidden
+[installdelete]	type	name
+files	{app}\logs\old.log
+[uninstalldelete]	type	name
+filesandordirs	{app}\logs
+[code]	procedures
+PgAnswer, InitializeSetup, CurStepChanged

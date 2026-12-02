@@ -1,0 +1,76 @@
+
+relaxed_simd.wasm:	file format wasm 0x1
+module name: <relaxed>
+
+Sections:
+
+     Type start=0x0000000a end=0x00000012 (size=0x00000008) count: 1
+ Function start=0x00000014 end=0x00000016 (size=0x00000002) count: 1
+     Code start=0x00000018 end=0x00000077 (size=0x0000005f) count: 1
+   Custom start=0x00000079 end=0x000000a2 (size=0x00000029) "name"
+
+Section Details:
+
+Type[1]:
+ - type[0] (v128, v128, v128) -> v128
+Function[1]:
+ - func[0] sig=0 <relaxed>
+Code[1]:
+ - func[0] size=93 <relaxed>
+Custom:
+ - name: "name"
+ - module <relaxed>
+ - func[0] <relaxed>
+ - func[0] local[0] <a>
+ - func[0] local[1] <b>
+ - func[0] local[2] <c>
+
+Code Disassembly:
+
+00001a func[0] <relaxed>:
+ 00001b: 20 00                      | local.get 0 <a>
+ 00001d: 20 01                      | local.get 1 <b>
+ 00001f: fd 80 02                   | i8x16.relaxed_swizzle
+ 000022: 1a                         | drop
+ 000023: 20 00                      | local.get 0 <a>
+ 000025: fd 81 02                   | i32x4.relaxed_trunc_f32x4_s
+ 000028: 1a                         | drop
+ 000029: 20 00                      | local.get 0 <a>
+ 00002b: fd 84 02                   | i32x4.relaxed_trunc_f64x2_u_zero
+ 00002e: 1a                         | drop
+ 00002f: 20 00                      | local.get 0 <a>
+ 000031: 20 01                      | local.get 1 <b>
+ 000033: 20 02                      | local.get 2 <c>
+ 000035: fd 85 02                   | f32x4.relaxed_madd
+ 000038: 1a                         | drop
+ 000039: 20 00                      | local.get 0 <a>
+ 00003b: 20 01                      | local.get 1 <b>
+ 00003d: 20 02                      | local.get 2 <c>
+ 00003f: fd 88 02                   | f64x2.relaxed_nmadd
+ 000042: 1a                         | drop
+ 000043: 20 00                      | local.get 0 <a>
+ 000045: 20 01                      | local.get 1 <b>
+ 000047: 20 02                      | local.get 2 <c>
+ 000049: fd 89 02                   | i8x16.relaxed_laneselect
+ 00004c: 1a                         | drop
+ 00004d: 20 00                      | local.get 0 <a>
+ 00004f: 20 01                      | local.get 1 <b>
+ 000051: fd 8d 02                   | f32x4.relaxed_min
+ 000054: 1a                         | drop
+ 000055: 20 00                      | local.get 0 <a>
+ 000057: 20 01                      | local.get 1 <b>
+ 000059: fd 90 02                   | f64x2.relaxed_max
+ 00005c: 1a                         | drop
+ 00005d: 20 00                      | local.get 0 <a>
+ 00005f: 20 01                      | local.get 1 <b>
+ 000061: fd 91 02                   | i16x8.relaxed_q15mulr_s
+ 000064: 1a                         | drop
+ 000065: 20 00                      | local.get 0 <a>
+ 000067: 20 01                      | local.get 1 <b>
+ 000069: fd 92 02                   | i16x8.relaxed_dot_i8x16_i7x16_s
+ 00006c: 1a                         | drop
+ 00006d: 20 00                      | local.get 0 <a>
+ 00006f: 20 01                      | local.get 1 <b>
+ 000071: 20 02                      | local.get 2 <c>
+ 000073: fd 93 02                   | i32x4.relaxed_dot_i8x16_i7x16_add_s
+ 000076: 0b                         | end

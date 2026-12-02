@@ -1,0 +1,6 @@
+# name method compressed size crc32 offset sha256[:16] (nested archives joined with '!')
+AndroidManifest.xml deflated 313 692 b4c4ccee 0 490d6eed9718c169
+resources.arsc stored 792 792 0f60eef6 362 d4cd6e27c7fd3d12
+META-INF/FIXTURE.SF deflated 209 272 5a60e643 1204 e59e6504c62d2a2b
+META-INF/FIXTURE.RSA deflated 1069 1249 46437756 1462 119bc0b8a83ca39f
+META-INF/MANIFEST.MF deflated 135 164 084fac3a 2581 01afe96e8143f146

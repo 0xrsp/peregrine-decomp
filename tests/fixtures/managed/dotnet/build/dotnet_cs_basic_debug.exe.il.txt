@@ -1,0 +1,2726 @@
+// IL code: dotnet_cs_basic_debug
+.class private auto ansi '<Module>'
+{
+} // end of class <Module>
+
+.class public auto ansi sealed Peregrine.Fixture.Level
+	extends [mscorlib]System.Enum
+{
+	// Fields
+	.field public specialname rtspecialname uint8 value__
+	.field public static literal valuetype Peregrine.Fixture.Level Low = uint8(1)
+	.field public static literal valuetype Peregrine.Fixture.Level Mid = uint8(5)
+	.field public static literal valuetype Peregrine.Fixture.Level High = uint8(200)
+
+} // end of class Peregrine.Fixture.Level
+
+.class public auto ansi sealed Peregrine.Fixture.Options
+	extends [mscorlib]System.Enum
+{
+	.custom instance void [mscorlib]System.FlagsAttribute::.ctor() = (
+		01 00 00 00
+	)
+	// Fields
+	.field public specialname rtspecialname int64 value__
+	.field public static literal valuetype Peregrine.Fixture.Options None = int64(0)
+	.field public static literal valuetype Peregrine.Fixture.Options A = int64(1)
+	.field public static literal valuetype Peregrine.Fixture.Options B = int64(2)
+	.field public static literal valuetype Peregrine.Fixture.Options Big = int64(1099511627776)
+
+} // end of class Peregrine.Fixture.Options
+
+.class public auto ansi sealed beforefieldinit Peregrine.Fixture.InfoAttribute
+	extends [mscorlib]System.Attribute
+{
+	.custom instance void [mscorlib]System.AttributeUsageAttribute::.ctor(valuetype [mscorlib]System.AttributeTargets) = (
+		01 00 ff 7f 00 00 01 00 54 02 0d 41 6c 6c 6f 77
+		4d 75 6c 74 69 70 6c 65 01
+	)
+	// Fields
+	.field public float64 Ratio
+	.field public char Ch
+	.field private string '<Name>k__BackingField'
+	.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+		01 00 00 00
+	)
+	.field private valuetype Peregrine.Fixture.Options '<Opts>k__BackingField'
+	.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+		01 00 00 00
+	)
+	.field private class [mscorlib]System.Type[] '<Types>k__BackingField'
+	.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+		01 00 00 00
+	)
+
+	// Methods
+	.method public hidebysig specialname rtspecialname 
+		instance void .ctor (
+			string name,
+			int32 number,
+			valuetype Peregrine.Fixture.Level level,
+			class [mscorlib]System.Type 'type',
+			object boxed,
+			string[] tags
+		) cil managed 
+	{
+		.param [6]
+			.custom instance void [mscorlib]System.ParamArrayAttribute::.ctor() = (
+				01 00 00 00
+			)
+		// Method begins at RVA 0x2050
+		// Header size: 1
+		// Code size: 18 (0x12)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: call instance void [mscorlib]System.Attribute::.ctor()
+		IL_0006: nop
+		IL_0007: nop
+		IL_0008: ldarg.0
+		IL_0009: ldarg.1
+		IL_000a: call instance void Peregrine.Fixture.InfoAttribute::set_Name(string)
+		IL_000f: nop
+		IL_0010: nop
+		IL_0011: ret
+	} // end of method InfoAttribute::.ctor
+
+	.method public hidebysig specialname rtspecialname 
+		instance void .ctor () cil managed 
+	{
+		// Method begins at RVA 0x2063
+		// Header size: 1
+		// Code size: 10 (0xa)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: call instance void [mscorlib]System.Attribute::.ctor()
+		IL_0006: nop
+		IL_0007: nop
+		IL_0008: nop
+		IL_0009: ret
+	} // end of method InfoAttribute::.ctor
+
+	.method public hidebysig specialname 
+		instance string get_Name () cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x2070
+		// Header size: 12
+		// Code size: 11 (0xb)
+		.maxstack 1
+		.locals init (
+			[0] string
+		)
+
+		IL_0000: ldarg.0
+		IL_0001: ldfld string Peregrine.Fixture.InfoAttribute::'<Name>k__BackingField'
+		IL_0006: stloc.0
+		IL_0007: br.s IL_0009
+
+		IL_0009: ldloc.0
+		IL_000a: ret
+	} // end of method InfoAttribute::get_Name
+
+	.method public hidebysig specialname 
+		instance void set_Name (
+			string 'value'
+		) cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x2087
+		// Header size: 1
+		// Code size: 8 (0x8)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: stfld string Peregrine.Fixture.InfoAttribute::'<Name>k__BackingField'
+		IL_0007: ret
+	} // end of method InfoAttribute::set_Name
+
+	.method public hidebysig specialname 
+		instance valuetype Peregrine.Fixture.Options get_Opts () cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x2090
+		// Header size: 12
+		// Code size: 11 (0xb)
+		.maxstack 1
+		.locals init (
+			[0] valuetype Peregrine.Fixture.Options
+		)
+
+		IL_0000: ldarg.0
+		IL_0001: ldfld valuetype Peregrine.Fixture.Options Peregrine.Fixture.InfoAttribute::'<Opts>k__BackingField'
+		IL_0006: stloc.0
+		IL_0007: br.s IL_0009
+
+		IL_0009: ldloc.0
+		IL_000a: ret
+	} // end of method InfoAttribute::get_Opts
+
+	.method public hidebysig specialname 
+		instance void set_Opts (
+			valuetype Peregrine.Fixture.Options 'value'
+		) cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x20a7
+		// Header size: 1
+		// Code size: 8 (0x8)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: stfld valuetype Peregrine.Fixture.Options Peregrine.Fixture.InfoAttribute::'<Opts>k__BackingField'
+		IL_0007: ret
+	} // end of method InfoAttribute::set_Opts
+
+	.method public hidebysig specialname 
+		instance class [mscorlib]System.Type[] get_Types () cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x20b0
+		// Header size: 12
+		// Code size: 11 (0xb)
+		.maxstack 1
+		.locals init (
+			[0] class [mscorlib]System.Type[]
+		)
+
+		IL_0000: ldarg.0
+		IL_0001: ldfld class [mscorlib]System.Type[] Peregrine.Fixture.InfoAttribute::'<Types>k__BackingField'
+		IL_0006: stloc.0
+		IL_0007: br.s IL_0009
+
+		IL_0009: ldloc.0
+		IL_000a: ret
+	} // end of method InfoAttribute::get_Types
+
+	.method public hidebysig specialname 
+		instance void set_Types (
+			class [mscorlib]System.Type[] 'value'
+		) cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x20c7
+		// Header size: 1
+		// Code size: 8 (0x8)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: stfld class [mscorlib]System.Type[] Peregrine.Fixture.InfoAttribute::'<Types>k__BackingField'
+		IL_0007: ret
+	} // end of method InfoAttribute::set_Types
+
+	// Properties
+	.property instance string Name()
+	{
+		.get instance string Peregrine.Fixture.InfoAttribute::get_Name()
+		.set instance void Peregrine.Fixture.InfoAttribute::set_Name(string)
+	}
+	.property instance valuetype Peregrine.Fixture.Options Opts()
+	{
+		.get instance valuetype Peregrine.Fixture.Options Peregrine.Fixture.InfoAttribute::get_Opts()
+		.set instance void Peregrine.Fixture.InfoAttribute::set_Opts(valuetype Peregrine.Fixture.Options)
+	}
+	.property instance class [mscorlib]System.Type[] Types()
+	{
+		.get instance class [mscorlib]System.Type[] Peregrine.Fixture.InfoAttribute::get_Types()
+		.set instance void Peregrine.Fixture.InfoAttribute::set_Types(class [mscorlib]System.Type[])
+	}
+
+} // end of class Peregrine.Fixture.InfoAttribute
+
+.class interface public auto ansi abstract Peregrine.Fixture.IShape
+{
+	// Methods
+	.method public hidebysig specialname newslot abstract virtual 
+		instance float64 get_Area () cil managed 
+	{
+	} // end of method IShape::get_Area
+
+	.method public hidebysig newslot abstract virtual 
+		instance string Describe () cil managed 
+	{
+	} // end of method IShape::Describe
+
+	// Properties
+	.property instance float64 Area()
+	{
+		.get instance float64 Peregrine.Fixture.IShape::get_Area()
+	}
+
+} // end of class Peregrine.Fixture.IShape
+
+.class interface public auto ansi abstract Peregrine.Fixture.IProducer`1<+T>
+{
+	// Methods
+	.method public hidebysig newslot abstract virtual 
+		instance !T Produce () cil managed 
+	{
+	} // end of method IProducer`1::Produce
+
+} // end of class Peregrine.Fixture.IProducer`1
+
+.class interface public auto ansi abstract Peregrine.Fixture.IConsumer`1<-T>
+{
+	// Methods
+	.method public hidebysig newslot abstract virtual 
+		instance void Consume (
+			!T item
+		) cil managed 
+	{
+	} // end of method IConsumer`1::Consume
+
+} // end of class Peregrine.Fixture.IConsumer`1
+
+.class public auto ansi abstract serializable Peregrine.Fixture.Shape
+	extends [mscorlib]System.Object
+	implements Peregrine.Fixture.IShape,
+	           class [mscorlib]System.IComparable`1<class Peregrine.Fixture.Shape>
+{
+	.custom instance void Peregrine.Fixture.InfoAttribute::.ctor(string, int32, valuetype Peregrine.Fixture.Level, class [mscorlib]System.Type, object, string[]) = (
+		01 00 05 73 68 61 70 65 2a 00 00 00 c8 80 cb 53
+		79 73 74 65 6d 2e 43 6f 6c 6c 65 63 74 69 6f 6e
+		73 2e 47 65 6e 65 72 69 63 2e 4c 69 73 74 60 31
+		5b 5b 53 79 73 74 65 6d 2e 49 6e 74 33 32 2c 20
+		6d 73 63 6f 72 6c 69 62 2c 20 56 65 72 73 69 6f
+		6e 3d 34 2e 30 2e 30 2e 30 2c 20 43 75 6c 74 75
+		72 65 3d 6e 65 75 74 72 61 6c 2c 20 50 75 62 6c
+		69 63 4b 65 79 54 6f 6b 65 6e 3d 62 37 37 61 35
+		63 35 36 31 39 33 34 65 30 38 39 5d 5d 2c 20 6d
+		73 63 6f 72 6c 69 62 2c 20 56 65 72 73 69 6f 6e
+		3d 34 2e 30 2e 30 2e 30 2c 20 43 75 6c 74 75 72
+		65 3d 6e 65 75 74 72 61 6c 2c 20 50 75 62 6c 69
+		63 4b 65 79 54 6f 6b 65 6e 3d 62 37 37 61 35 63
+		35 36 31 39 33 34 65 30 38 39 0d 00 00 00 00 00
+		00 0c 40 02 00 00 00 01 61 01 62 04 00 53 0d 05
+		52 61 74 69 6f 00 00 00 00 00 00 d0 3f 54 55 19
+		50 65 72 65 67 72 69 6e 65 2e 46 69 78 74 75 72
+		65 2e 4f 70 74 69 6f 6e 73 04 4f 70 74 73 01 00
+		00 00 00 01 00 00 54 1d 50 05 54 79 70 65 73 02
+		00 00 00 5a 53 79 73 74 65 6d 2e 53 74 72 69 6e
+		67 2c 20 6d 73 63 6f 72 6c 69 62 2c 20 56 65 72
+		73 69 6f 6e 3d 34 2e 30 2e 30 2e 30 2c 20 43 75
+		6c 74 75 72 65 3d 6e 65 75 74 72 61 6c 2c 20 50
+		75 62 6c 69 63 4b 65 79 54 6f 6b 65 6e 3d 62 37
+		37 61 35 63 35 36 31 39 33 34 65 30 38 39 74 53
+		79 73 74 65 6d 2e 43 6f 6c 6c 65 63 74 69 6f 6e
+		73 2e 47 65 6e 65 72 69 63 2e 44 69 63 74 69 6f
+		6e 61 72 79 60 32 2c 20 6d 73 63 6f 72 6c 69 62
+		2c 20 56 65 72 73 69 6f 6e 3d 34 2e 30 2e 30 2e
+		30 2c 20 43 75 6c 74 75 72 65 3d 6e 65 75 74 72
+		61 6c 2c 20 50 75 62 6c 69 63 4b 65 79 54 6f 6b
+		65 6e 3d 62 37 37 61 35 63 35 36 31 39 33 34 65
+		30 38 39 53 03 02 43 68 78 00
+	)
+	// Fields
+	.field public static literal int32 MaxSides = int32(64)
+	.field public static literal string Kind = "shape"
+	.field public static initonly int32[] Primes
+	.field family static int32 s_created
+	.field private initonly string _name
+	.field private class [mscorlib]System.EventHandler Changed
+	.field private class [mscorlib]System.EventHandler _resized
+
+	// Methods
+	.method private hidebysig specialname rtspecialname static 
+		void .cctor () cil managed 
+	{
+		// Method begins at RVA 0x2110
+		// Header size: 1
+		// Code size: 32 (0x20)
+		.maxstack 8
+
+		IL_0000: ldc.i4.s 16
+		IL_0002: newarr [mscorlib]System.Int32
+		IL_0007: dup
+		IL_0008: ldtoken field valuetype '<PrivateImplementationDetails>{GUID}'/'__StaticArrayInitTypeSize=64' '<PrivateImplementationDetails>{GUID}'::'$$method0x600000d-1'
+		IL_000d: call void [mscorlib]System.Runtime.CompilerServices.RuntimeHelpers::InitializeArray(class [mscorlib]System.Array, valuetype [mscorlib]System.RuntimeFieldHandle)
+		IL_0012: stsfld int32[] Peregrine.Fixture.Shape::Primes
+		IL_0017: nop
+		IL_0018: ldc.i4.0
+		IL_0019: stsfld int32 Peregrine.Fixture.Shape::s_created
+		IL_001e: nop
+		IL_001f: ret
+	} // end of method Shape::.cctor
+
+	.method family hidebysig specialname rtspecialname 
+		instance void .ctor (
+			string name
+		) cil managed 
+	{
+		// Method begins at RVA 0x2131
+		// Header size: 1
+		// Code size: 28 (0x1c)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: call instance void [mscorlib]System.Object::.ctor()
+		IL_0006: nop
+		IL_0007: nop
+		IL_0008: ldarg.0
+		IL_0009: ldarg.1
+		IL_000a: stfld string Peregrine.Fixture.Shape::_name
+		IL_000f: ldsflda int32 Peregrine.Fixture.Shape::s_created
+		IL_0014: call int32 [mscorlib]System.Threading.Interlocked::Increment(int32&)
+		IL_0019: pop
+		IL_001a: nop
+		IL_001b: ret
+	} // end of method Shape::.ctor
+
+	.method family hidebysig virtual 
+		instance void Finalize () cil managed 
+	{
+		// Method begins at RVA 0x2150
+		// Header size: 12
+		// Code size: 14 (0xe)
+		.maxstack 1
+
+		.try
+		{
+			IL_0000: nop
+			IL_0001: nop
+			IL_0002: leave.s IL_000c
+		} // end .try
+		finally
+		{
+			IL_0004: ldarg.0
+			IL_0005: call instance void [mscorlib]System.Object::Finalize()
+			IL_000a: nop
+			IL_000b: endfinally
+		} // end handler
+
+		IL_000c: nop
+		IL_000d: ret
+	} // end of method Shape::Finalize
+
+	.method public hidebysig specialname newslot abstract virtual 
+		instance float64 get_Area () cil managed 
+	{
+	} // end of method Shape::get_Area
+
+	.method public hidebysig specialname 
+		instance string get_Name () cil managed 
+	{
+		// Method begins at RVA 0x217c
+		// Header size: 12
+		// Code size: 12 (0xc)
+		.maxstack 1
+		.locals init (
+			[0] string
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: ldfld string Peregrine.Fixture.Shape::_name
+		IL_0007: stloc.0
+		IL_0008: br.s IL_000a
+
+		IL_000a: ldloc.0
+		IL_000b: ret
+	} // end of method Shape::get_Name
+
+	.method public hidebysig newslot virtual 
+		instance string Describe () cil managed 
+	{
+		// Method begins at RVA 0x2194
+		// Header size: 12
+		// Code size: 41 (0x29)
+		.maxstack 4
+		.locals init (
+			[0] string,
+			[1] float64
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: ldfld string Peregrine.Fixture.Shape::_name
+		IL_0007: ldstr ": "
+		IL_000c: ldarg.0
+		IL_000d: callvirt instance float64 Peregrine.Fixture.Shape::get_Area()
+		IL_0012: stloc.1
+		IL_0013: ldloca.s 1
+		IL_0015: ldstr "F2"
+		IL_001a: call instance string [mscorlib]System.Double::ToString(string)
+		IL_001f: call string [mscorlib]System.String::Concat(string, string, string)
+		IL_0024: stloc.0
+		IL_0025: br.s IL_0027
+
+		IL_0027: ldloc.0
+		IL_0028: ret
+	} // end of method Shape::Describe
+
+	.method private final hidebysig newslot virtual 
+		instance int32 'System.IComparable<Peregrine.Fixture.Shape>.CompareTo' (
+			class Peregrine.Fixture.Shape other
+		) cil managed 
+	{
+		.override method instance int32 class [mscorlib]System.IComparable`1<class Peregrine.Fixture.Shape>::CompareTo(!0)
+		// Method begins at RVA 0x21cc
+		// Header size: 12
+		// Code size: 26 (0x1a)
+		.maxstack 2
+		.locals init (
+			[0] int32,
+			[1] float64
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: callvirt instance float64 Peregrine.Fixture.Shape::get_Area()
+		IL_0007: stloc.1
+		IL_0008: ldloca.s 1
+		IL_000a: ldarg.1
+		IL_000b: callvirt instance float64 Peregrine.Fixture.Shape::get_Area()
+		IL_0010: call instance int32 [mscorlib]System.Double::CompareTo(float64)
+		IL_0015: stloc.0
+		IL_0016: br.s IL_0018
+
+		IL_0018: ldloc.0
+		IL_0019: ret
+	} // end of method Shape::'System.IComparable<Peregrine.Fixture.Shape>.CompareTo'
+
+	.method public hidebysig specialname 
+		instance void add_Changed (
+			class [mscorlib]System.EventHandler 'value'
+		) cil managed 
+	{
+		// Method begins at RVA 0x21f4
+		// Header size: 12
+		// Code size: 48 (0x30)
+		.maxstack 3
+		.locals init (
+			[0] class [mscorlib]System.EventHandler,
+			[1] class [mscorlib]System.EventHandler,
+			[2] class [mscorlib]System.EventHandler,
+			[3] bool
+		)
+
+		IL_0000: ldarg.0
+		IL_0001: ldfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::Changed
+		IL_0006: stloc.0
+		// loop start (head: IL_0007)
+			IL_0007: ldloc.0
+			IL_0008: stloc.1
+			IL_0009: ldloc.1
+			IL_000a: ldarg.1
+			IL_000b: call class [mscorlib]System.Delegate [mscorlib]System.Delegate::Combine(class [mscorlib]System.Delegate, class [mscorlib]System.Delegate)
+			IL_0010: castclass [mscorlib]System.EventHandler
+			IL_0015: stloc.2
+			IL_0016: ldarg.0
+			IL_0017: ldflda class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::Changed
+			IL_001c: ldloc.2
+			IL_001d: ldloc.1
+			IL_001e: call !!0 [mscorlib]System.Threading.Interlocked::CompareExchange<class [mscorlib]System.EventHandler>(!!0&, !!0, !!0)
+			IL_0023: stloc.0
+			IL_0024: ldloc.0
+			IL_0025: ldloc.1
+			IL_0026: ceq
+			IL_0028: ldc.i4.0
+			IL_0029: ceq
+			IL_002b: stloc.3
+			IL_002c: ldloc.3
+			IL_002d: brtrue.s IL_0007
+		// end loop
+		IL_002f: ret
+	} // end of method Shape::add_Changed
+
+	.method public hidebysig specialname 
+		instance void remove_Changed (
+			class [mscorlib]System.EventHandler 'value'
+		) cil managed 
+	{
+		// Method begins at RVA 0x2230
+		// Header size: 12
+		// Code size: 48 (0x30)
+		.maxstack 3
+		.locals init (
+			[0] class [mscorlib]System.EventHandler,
+			[1] class [mscorlib]System.EventHandler,
+			[2] class [mscorlib]System.EventHandler,
+			[3] bool
+		)
+
+		IL_0000: ldarg.0
+		IL_0001: ldfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::Changed
+		IL_0006: stloc.0
+		// loop start (head: IL_0007)
+			IL_0007: ldloc.0
+			IL_0008: stloc.1
+			IL_0009: ldloc.1
+			IL_000a: ldarg.1
+			IL_000b: call class [mscorlib]System.Delegate [mscorlib]System.Delegate::Remove(class [mscorlib]System.Delegate, class [mscorlib]System.Delegate)
+			IL_0010: castclass [mscorlib]System.EventHandler
+			IL_0015: stloc.2
+			IL_0016: ldarg.0
+			IL_0017: ldflda class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::Changed
+			IL_001c: ldloc.2
+			IL_001d: ldloc.1
+			IL_001e: call !!0 [mscorlib]System.Threading.Interlocked::CompareExchange<class [mscorlib]System.EventHandler>(!!0&, !!0, !!0)
+			IL_0023: stloc.0
+			IL_0024: ldloc.0
+			IL_0025: ldloc.1
+			IL_0026: ceq
+			IL_0028: ldc.i4.0
+			IL_0029: ceq
+			IL_002b: stloc.3
+			IL_002c: ldloc.3
+			IL_002d: brtrue.s IL_0007
+		// end loop
+		IL_002f: ret
+	} // end of method Shape::remove_Changed
+
+	.method public hidebysig specialname 
+		instance void add_Resized (
+			class [mscorlib]System.EventHandler 'value'
+		) cil managed 
+	{
+		// Method begins at RVA 0x226c
+		// Header size: 1
+		// Code size: 25 (0x19)
+		.maxstack 8
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: dup
+		IL_0003: ldfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::_resized
+		IL_0008: ldarg.1
+		IL_0009: call class [mscorlib]System.Delegate [mscorlib]System.Delegate::Combine(class [mscorlib]System.Delegate, class [mscorlib]System.Delegate)
+		IL_000e: castclass [mscorlib]System.EventHandler
+		IL_0013: stfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::_resized
+		IL_0018: ret
+	} // end of method Shape::add_Resized
+
+	.method public hidebysig specialname 
+		instance void remove_Resized (
+			class [mscorlib]System.EventHandler 'value'
+		) cil managed 
+	{
+		// Method begins at RVA 0x2286
+		// Header size: 1
+		// Code size: 25 (0x19)
+		.maxstack 8
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: dup
+		IL_0003: ldfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::_resized
+		IL_0008: ldarg.1
+		IL_0009: call class [mscorlib]System.Delegate [mscorlib]System.Delegate::Remove(class [mscorlib]System.Delegate, class [mscorlib]System.Delegate)
+		IL_000e: castclass [mscorlib]System.EventHandler
+		IL_0013: stfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::_resized
+		IL_0018: ret
+	} // end of method Shape::remove_Resized
+
+	.method family hidebysig 
+		instance void OnChanged () cil managed 
+	{
+		// Method begins at RVA 0x22a0
+		// Header size: 12
+		// Code size: 61 (0x3d)
+		.maxstack 3
+		.locals init (
+			[0] class [mscorlib]System.EventHandler,
+			[1] bool
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: ldfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::Changed
+		IL_0007: stloc.0
+		IL_0008: ldloc.0
+		IL_0009: ldnull
+		IL_000a: ceq
+		IL_000c: stloc.1
+		IL_000d: ldloc.1
+		IL_000e: brtrue.s IL_001d
+
+		IL_0010: ldloc.0
+		IL_0011: ldarg.0
+		IL_0012: ldsfld class [mscorlib]System.EventArgs [mscorlib]System.EventArgs::Empty
+		IL_0017: callvirt instance void [mscorlib]System.EventHandler::Invoke(object, class [mscorlib]System.EventArgs)
+		IL_001c: nop
+
+		IL_001d: ldarg.0
+		IL_001e: ldfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::_resized
+		IL_0023: ldnull
+		IL_0024: ceq
+		IL_0026: stloc.1
+		IL_0027: ldloc.1
+		IL_0028: brtrue.s IL_003c
+
+		IL_002a: ldarg.0
+		IL_002b: ldfld class [mscorlib]System.EventHandler Peregrine.Fixture.Shape::_resized
+		IL_0030: ldarg.0
+		IL_0031: ldsfld class [mscorlib]System.EventArgs [mscorlib]System.EventArgs::Empty
+		IL_0036: callvirt instance void [mscorlib]System.EventHandler::Invoke(object, class [mscorlib]System.EventArgs)
+		IL_003b: nop
+
+		IL_003c: ret
+	} // end of method Shape::OnChanged
+
+	.method public hidebysig specialname static 
+		class Peregrine.Fixture.Shape op_Addition (
+			class Peregrine.Fixture.Shape a,
+			class Peregrine.Fixture.Shape b
+		) cil managed 
+	{
+		// Method begins at RVA 0x22ec
+		// Header size: 12
+		// Code size: 39 (0x27)
+		.maxstack 2
+		.locals init (
+			[0] class Peregrine.Fixture.Shape
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: callvirt instance float64 Peregrine.Fixture.Shape::get_Area()
+		IL_0007: ldarg.1
+		IL_0008: callvirt instance float64 Peregrine.Fixture.Shape::get_Area()
+		IL_000d: add
+		IL_000e: ldc.r8 3.141592653589793
+		IL_0017: div
+		IL_0018: call float64 [mscorlib]System.Math::Sqrt(float64)
+		IL_001d: newobj instance void Peregrine.Fixture.Circle::.ctor(float64)
+		IL_0022: stloc.0
+		IL_0023: br.s IL_0025
+
+		IL_0025: ldloc.0
+		IL_0026: ret
+	} // end of method Shape::op_Addition
+
+	.method public hidebysig specialname static 
+		float64 op_Explicit (
+			class Peregrine.Fixture.Shape s
+		) cil managed 
+	{
+		// Method begins at RVA 0x2320
+		// Header size: 12
+		// Code size: 12 (0xc)
+		.maxstack 1
+		.locals init (
+			[0] float64
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: callvirt instance float64 Peregrine.Fixture.Shape::get_Area()
+		IL_0007: stloc.0
+		IL_0008: br.s IL_000a
+
+		IL_000a: ldloc.0
+		IL_000b: ret
+	} // end of method Shape::op_Explicit
+
+	// Events
+	.event [mscorlib]System.EventHandler Changed
+	{
+		.addon instance void Peregrine.Fixture.Shape::add_Changed(class [mscorlib]System.EventHandler)
+		.removeon instance void Peregrine.Fixture.Shape::remove_Changed(class [mscorlib]System.EventHandler)
+	}
+
+	.event [mscorlib]System.EventHandler Resized
+	{
+		.addon instance void Peregrine.Fixture.Shape::add_Resized(class [mscorlib]System.EventHandler)
+		.removeon instance void Peregrine.Fixture.Shape::remove_Resized(class [mscorlib]System.EventHandler)
+	}
+
+
+	// Properties
+	.property instance float64 Area()
+	{
+		.get instance float64 Peregrine.Fixture.Shape::get_Area()
+	}
+	.property instance string Name()
+	{
+		.get instance string Peregrine.Fixture.Shape::get_Name()
+	}
+
+} // end of class Peregrine.Fixture.Shape
+
+.class public auto ansi sealed beforefieldinit Peregrine.Fixture.Circle
+	extends Peregrine.Fixture.Shape
+{
+	// Fields
+	.field private float64 _r
+
+	// Methods
+	.method public hidebysig specialname rtspecialname 
+		instance void .ctor (
+			float64 r
+		) cil managed 
+	{
+		// Method begins at RVA 0x2338
+		// Header size: 1
+		// Code size: 22 (0x16)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ldstr "circle"
+		IL_0006: call instance void Peregrine.Fixture.Shape::.ctor(string)
+		IL_000b: nop
+		IL_000c: nop
+		IL_000d: ldarg.0
+		IL_000e: ldarg.1
+		IL_000f: stfld float64 Peregrine.Fixture.Circle::_r
+		IL_0014: nop
+		IL_0015: ret
+	} // end of method Circle::.ctor
+
+	.method public hidebysig specialname virtual 
+		instance float64 get_Area () cil managed 
+	{
+		// Method begins at RVA 0x2350
+		// Header size: 12
+		// Code size: 29 (0x1d)
+		.maxstack 2
+		.locals init (
+			[0] float64
+		)
+
+		IL_0000: nop
+		IL_0001: ldc.r8 3.141592653589793
+		IL_000a: ldarg.0
+		IL_000b: ldfld float64 Peregrine.Fixture.Circle::_r
+		IL_0010: mul
+		IL_0011: ldarg.0
+		IL_0012: ldfld float64 Peregrine.Fixture.Circle::_r
+		IL_0017: mul
+		IL_0018: stloc.0
+		IL_0019: br.s IL_001b
+
+		IL_001b: ldloc.0
+		IL_001c: ret
+	} // end of method Circle::get_Area
+
+	.method public hidebysig specialname 
+		instance float64 get_Radius () cil managed 
+	{
+		// Method begins at RVA 0x237c
+		// Header size: 12
+		// Code size: 12 (0xc)
+		.maxstack 1
+		.locals init (
+			[0] float64
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: ldfld float64 Peregrine.Fixture.Circle::_r
+		IL_0007: stloc.0
+		IL_0008: br.s IL_000a
+
+		IL_000a: ldloc.0
+		IL_000b: ret
+	} // end of method Circle::get_Radius
+
+	.method public hidebysig specialname 
+		instance void set_Radius (
+			float64 'value'
+		) cil managed 
+	{
+		// Method begins at RVA 0x2394
+		// Header size: 1
+		// Code size: 16 (0x10)
+		.maxstack 8
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: ldarg.1
+		IL_0003: stfld float64 Peregrine.Fixture.Circle::_r
+		IL_0008: ldarg.0
+		IL_0009: call instance void Peregrine.Fixture.Shape::OnChanged()
+		IL_000e: nop
+		IL_000f: ret
+	} // end of method Circle::set_Radius
+
+	// Properties
+	.property instance float64 Area()
+	{
+		.get instance float64 Peregrine.Fixture.Circle::get_Area()
+	}
+	.property instance float64 Radius()
+	{
+		.get instance float64 Peregrine.Fixture.Circle::get_Radius()
+		.set instance void Peregrine.Fixture.Circle::set_Radius(float64)
+	}
+
+} // end of class Peregrine.Fixture.Circle
+
+.class public auto ansi beforefieldinit Peregrine.Fixture.Box`1<class .ctor T>
+	extends [mscorlib]System.Object
+	implements class Peregrine.Fixture.IProducer`1<!T>
+{
+	.custom instance void [mscorlib]System.Reflection.DefaultMemberAttribute::.ctor(string) = (
+		01 00 04 49 74 65 6d 00 00
+	)
+	// Nested Types
+	.class nested public auto ansi beforefieldinit Node`1<class .ctor T, (class [mscorlib]System.IComparable`1<!TKey>) TKey>
+		extends [mscorlib]System.Object
+	{
+		// Fields
+		.field public !TKey Key
+		.field public class Peregrine.Fixture.Box`1/Node`1<!T, !TKey> Next
+
+		// Methods
+		.method public hidebysig specialname rtspecialname 
+			instance void .ctor () cil managed 
+		{
+			// Method begins at RVA 0x2438
+			// Header size: 1
+			// Code size: 7 (0x7)
+			.maxstack 8
+
+			IL_0000: ldarg.0
+			IL_0001: call instance void [mscorlib]System.Object::.ctor()
+			IL_0006: ret
+		} // end of method Node`1::.ctor
+
+	} // end of class Node`1
+
+	.class nested public auto ansi sealed State<class .ctor T>
+		extends [mscorlib]System.Enum
+	{
+		// Fields
+		.field public specialname rtspecialname int32 value__
+		.field public static literal valuetype Peregrine.Fixture.Box`1/State<!T> Empty = int32(0)
+		.field public static literal valuetype Peregrine.Fixture.Box`1/State<!T> Full = int32(1)
+
+	} // end of class State
+
+
+	// Fields
+	.field private initonly class [mscorlib]System.Collections.Generic.List`1<!T> _items
+
+	// Methods
+	.method public hidebysig specialname 
+		instance !T get_Item (
+			int32 index
+		) cil managed 
+	{
+		// Method begins at RVA 0x23a8
+		// Header size: 12
+		// Code size: 18 (0x12)
+		.maxstack 2
+		.locals init (
+			[0] !T
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: ldfld class [mscorlib]System.Collections.Generic.List`1<!0> class Peregrine.Fixture.Box`1<!T>::_items
+		IL_0007: ldarg.1
+		IL_0008: callvirt instance !0 class [mscorlib]System.Collections.Generic.List`1<!T>::get_Item(int32)
+		IL_000d: stloc.0
+		IL_000e: br.s IL_0010
+
+		IL_0010: ldloc.0
+		IL_0011: ret
+	} // end of method Box`1::get_Item
+
+	.method public hidebysig specialname 
+		instance void set_Item (
+			int32 index,
+			!T 'value'
+		) cil managed 
+	{
+		// Method begins at RVA 0x23c6
+		// Header size: 1
+		// Code size: 16 (0x10)
+		.maxstack 8
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: ldfld class [mscorlib]System.Collections.Generic.List`1<!0> class Peregrine.Fixture.Box`1<!T>::_items
+		IL_0007: ldarg.1
+		IL_0008: ldarg.2
+		IL_0009: callvirt instance void class [mscorlib]System.Collections.Generic.List`1<!T>::set_Item(int32, !0)
+		IL_000e: nop
+		IL_000f: ret
+	} // end of method Box`1::set_Item
+
+	.method public final hidebysig newslot virtual 
+		instance !T Produce () cil managed 
+	{
+		// Method begins at RVA 0x23d8
+		// Header size: 12
+		// Code size: 26 (0x1a)
+		.maxstack 2
+		.locals init (
+			[0] !T,
+			[1] !T
+		)
+
+		IL_0000: nop
+		IL_0001: call !!0 [mscorlib]System.Activator::CreateInstance<!T>()
+		IL_0006: stloc.0
+		IL_0007: ldarg.0
+		IL_0008: ldfld class [mscorlib]System.Collections.Generic.List`1<!0> class Peregrine.Fixture.Box`1<!T>::_items
+		IL_000d: ldloc.0
+		IL_000e: callvirt instance void class [mscorlib]System.Collections.Generic.List`1<!T>::Add(!0)
+		IL_0013: nop
+		IL_0014: ldloc.0
+		IL_0015: stloc.1
+		IL_0016: br.s IL_0018
+
+		IL_0018: ldloc.1
+		IL_0019: ret
+	} // end of method Box`1::Produce
+
+	.method public hidebysig 
+		instance !!TOut Map<valuetype .ctor ([mscorlib]System.ValueType) TOut> (
+			class [mscorlib]System.Func`2<!T, !!TOut> f
+		) cil managed 
+	{
+		// Method begins at RVA 0x2400
+		// Header size: 12
+		// Code size: 24 (0x18)
+		.maxstack 3
+		.locals init (
+			[0] !!TOut
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.1
+		IL_0002: ldarg.0
+		IL_0003: ldfld class [mscorlib]System.Collections.Generic.List`1<!0> class Peregrine.Fixture.Box`1<!T>::_items
+		IL_0008: ldc.i4.0
+		IL_0009: callvirt instance !0 class [mscorlib]System.Collections.Generic.List`1<!T>::get_Item(int32)
+		IL_000e: callvirt instance !1 class [mscorlib]System.Func`2<!T, !!TOut>::Invoke(!0)
+		IL_0013: stloc.0
+		IL_0014: br.s IL_0016
+
+		IL_0016: ldloc.0
+		IL_0017: ret
+	} // end of method Box`1::Map
+
+	.method public hidebysig specialname rtspecialname 
+		instance void .ctor () cil managed 
+	{
+		// Method begins at RVA 0x2424
+		// Header size: 1
+		// Code size: 19 (0x13)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: newobj instance void class [mscorlib]System.Collections.Generic.List`1<!T>::.ctor()
+		IL_0006: stfld class [mscorlib]System.Collections.Generic.List`1<!0> class Peregrine.Fixture.Box`1<!T>::_items
+		IL_000b: ldarg.0
+		IL_000c: call instance void [mscorlib]System.Object::.ctor()
+		IL_0011: nop
+		IL_0012: ret
+	} // end of method Box`1::.ctor
+
+	// Properties
+	.property instance !T Item(
+		int32 index
+	)
+	{
+		.get instance !0 Peregrine.Fixture.Box`1::get_Item(int32)
+		.set instance void Peregrine.Fixture.Box`1::set_Item(int32, !0)
+	}
+
+} // end of class Peregrine.Fixture.Box`1
+
+.class public sequential ansi sealed beforefieldinit Peregrine.Fixture.Vec2
+	extends [mscorlib]System.ValueType
+{
+	// Fields
+	.field public float32 X
+	.field public float32 Y
+
+	// Methods
+	.method public hidebysig specialname rtspecialname 
+		instance void .ctor (
+			float32 x,
+			float32 y
+		) cil managed 
+	{
+		// Method begins at RVA 0x2440
+		// Header size: 1
+		// Code size: 16 (0x10)
+		.maxstack 8
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: ldarg.1
+		IL_0003: stfld float32 Peregrine.Fixture.Vec2::X
+		IL_0008: ldarg.0
+		IL_0009: ldarg.2
+		IL_000a: stfld float32 Peregrine.Fixture.Vec2::Y
+		IL_000f: ret
+	} // end of method Vec2::.ctor
+
+	.method public hidebysig specialname static 
+		valuetype Peregrine.Fixture.Vec2 op_Multiply (
+			valuetype Peregrine.Fixture.Vec2 v,
+			float32 s
+		) cil managed 
+	{
+		// Method begins at RVA 0x2454
+		// Header size: 12
+		// Code size: 29 (0x1d)
+		.maxstack 3
+		.locals init (
+			[0] valuetype Peregrine.Fixture.Vec2
+		)
+
+		IL_0000: nop
+		IL_0001: ldarga.s v
+		IL_0003: ldfld float32 Peregrine.Fixture.Vec2::X
+		IL_0008: ldarg.1
+		IL_0009: mul
+		IL_000a: ldarga.s v
+		IL_000c: ldfld float32 Peregrine.Fixture.Vec2::Y
+		IL_0011: ldarg.1
+		IL_0012: mul
+		IL_0013: newobj instance void Peregrine.Fixture.Vec2::.ctor(float32, float32)
+		IL_0018: stloc.0
+		IL_0019: br.s IL_001b
+
+		IL_001b: ldloc.0
+		IL_001c: ret
+	} // end of method Vec2::op_Multiply
+
+	.method public hidebysig virtual 
+		instance string ToString () cil managed 
+	{
+		// Method begins at RVA 0x2480
+		// Header size: 12
+		// Code size: 38 (0x26)
+		.maxstack 3
+		.locals init (
+			[0] string
+		)
+
+		IL_0000: nop
+		IL_0001: ldstr "({0}, {1})"
+		IL_0006: ldarg.0
+		IL_0007: ldfld float32 Peregrine.Fixture.Vec2::X
+		IL_000c: box [mscorlib]System.Single
+		IL_0011: ldarg.0
+		IL_0012: ldfld float32 Peregrine.Fixture.Vec2::Y
+		IL_0017: box [mscorlib]System.Single
+		IL_001c: call string [mscorlib]System.String::Format(string, object, object)
+		IL_0021: stloc.0
+		IL_0022: br.s IL_0024
+
+		IL_0024: ldloc.0
+		IL_0025: ret
+	} // end of method Vec2::ToString
+
+} // end of class Peregrine.Fixture.Vec2
+
+.class public explicit ansi sealed beforefieldinit Peregrine.Fixture.Union
+	extends [mscorlib]System.ValueType
+{
+	.pack 0
+	.size 16
+
+	// Fields
+	.field [0] public int64 AsLong
+	.field [0] public float64 AsDouble
+	.field [8] public int32 Low
+
+} // end of class Peregrine.Fixture.Union
+
+.class public sequential unicode sealed beforefieldinit Peregrine.Fixture.Native
+	extends [mscorlib]System.ValueType
+{
+	.pack 4
+	.size 0
+
+	// Nested Types
+	.class nested public sequential unicode sealed beforefieldinit '<Buffer>e__FixedBuffer0'
+		extends [mscorlib]System.ValueType
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.UnsafeValueTypeAttribute::.ctor() = (
+			01 00 00 00
+		)
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		.pack 0
+		.size 16
+
+		// Fields
+		.field public uint8 FixedElementField
+
+	} // end of class <Buffer>e__FixedBuffer0
+
+
+	// Fields
+	.field public int32 Size
+	.field public marshal(fixed sysstring[32]) string Name
+	.field public valuetype Peregrine.Fixture.Native/'<Buffer>e__FixedBuffer0' Buffer
+	.custom instance void [mscorlib]System.Runtime.CompilerServices.FixedBufferAttribute::.ctor(class [mscorlib]System.Type, int32) = (
+		01 00 58 53 79 73 74 65 6d 2e 42 79 74 65 2c 20
+		6d 73 63 6f 72 6c 69 62 2c 20 56 65 72 73 69 6f
+		6e 3d 34 2e 30 2e 30 2e 30 2c 20 43 75 6c 74 75
+		72 65 3d 6e 65 75 74 72 61 6c 2c 20 50 75 62 6c
+		69 63 4b 65 79 54 6f 6b 65 6e 3d 62 37 37 61 35
+		63 35 36 31 39 33 34 65 30 38 39 10 00 00 00 00 00
+	)
+
+} // end of class Peregrine.Fixture.Native
+
+.class public auto ansi abstract sealed beforefieldinit Peregrine.Fixture.NativeMethods
+	extends [mscorlib]System.Object
+{
+	// Methods
+	.method public hidebysig static pinvokeimpl("user32.dll" unicode lasterr winapi) 
+		int32 MessageBoxW (
+			native int hwnd,
+			string text,
+			string caption,
+			uint32 'type'
+		) cil managed preservesig 
+	{
+	} // end of method NativeMethods::MessageBoxW
+
+	.method public hidebysig static pinvokeimpl("kernel32.dll" as "GetTickCount" winapi) 
+		uint32 Ticks () cil managed preservesig 
+	{
+	} // end of method NativeMethods::Ticks
+
+	.method public hidebysig static pinvokeimpl("msvcrt.dll" nomangle ansi cdecl) 
+		int32 printf (
+			string format,
+			int32 'value'
+		) cil managed preservesig 
+	{
+	} // end of method NativeMethods::printf
+
+	.method public hidebysig static pinvokeimpl("kernel32.dll" winapi) 
+		void GetSystemTimeAsFileTime (
+			[out] int64& fileTime
+		) cil managed 
+	{
+	} // end of method NativeMethods::GetSystemTimeAsFileTime
+
+	.method public hidebysig static pinvokeimpl("advapi32.dll" as "#123" winapi) 
+		int32 ByOrdinal (
+			uint8[] marshal([ + 1]) data,
+			int32 len
+		) cil managed preservesig 
+	{
+	} // end of method NativeMethods::ByOrdinal
+
+} // end of class Peregrine.Fixture.NativeMethods
+
+.class public auto ansi abstract sealed beforefieldinit Peregrine.Fixture.Program
+	extends [mscorlib]System.Object
+{
+	// Nested Types
+	.class nested private auto ansi sealed beforefieldinit '<Fibs>d__2'
+		extends [mscorlib]System.Object
+		implements class [mscorlib]System.Collections.Generic.IEnumerable`1<int32>,
+		           [mscorlib]System.Collections.IEnumerable,
+		           class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>,
+		           [mscorlib]System.Collections.IEnumerator,
+		           [mscorlib]System.IDisposable
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Fields
+		.field private int32 '<>2__current'
+		.field private int32 '<>1__state'
+		.field private int32 '<>l__initialThreadId'
+		.field public int32 n
+		.field public int32 '<>3__n'
+		.field public int32 '<a>5__3'
+		.field public int32 '<b>5__4'
+		.field public int32 '<i>5__5'
+		.field public int32 '<t>5__6'
+
+		// Methods
+		.method private final hidebysig newslot virtual 
+			instance class [mscorlib]System.Collections.Generic.IEnumerator`1<int32> 'System.Collections.Generic.IEnumerable<System.Int32>.GetEnumerator' () cil managed 
+		{
+			.custom instance void [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor() = (
+				01 00 00 00
+			)
+			.override method instance class [mscorlib]System.Collections.Generic.IEnumerator`1<!0> class [mscorlib]System.Collections.Generic.IEnumerable`1<int32>::GetEnumerator()
+			// Method begins at RVA 0x2734
+			// Header size: 12
+			// Code size: 70 (0x46)
+			.maxstack 2
+			.locals init (
+				[0] class Peregrine.Fixture.Program/'<Fibs>d__2',
+				[1] class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>,
+				[2] bool
+			)
+
+			IL_0000: call int32 [mscorlib]System.Environment::get_CurrentManagedThreadId()
+			IL_0005: ldarg.0
+			IL_0006: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>l__initialThreadId'
+			IL_000b: bne.un.s IL_001c
+
+			IL_000d: ldarg.0
+			IL_000e: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>1__state'
+			IL_0013: ldc.i4.s -2
+			IL_0015: ceq
+			IL_0017: ldc.i4.0
+			IL_0018: ceq
+			IL_001a: br.s IL_001d
+
+			IL_001c: ldc.i4.1
+
+			IL_001d: nop
+			IL_001e: stloc.2
+			IL_001f: ldloc.2
+			IL_0020: brtrue.s IL_002d
+
+			IL_0022: ldarg.0
+			IL_0023: ldc.i4.0
+			IL_0024: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>1__state'
+			IL_0029: ldarg.0
+			IL_002a: stloc.0
+			IL_002b: br.s IL_0034
+
+			IL_002d: ldc.i4.0
+			IL_002e: newobj instance void Peregrine.Fixture.Program/'<Fibs>d__2'::.ctor(int32)
+			IL_0033: stloc.0
+
+			IL_0034: ldloc.0
+			IL_0035: ldarg.0
+			IL_0036: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>3__n'
+			IL_003b: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::n
+			IL_0040: ldloc.0
+			IL_0041: stloc.1
+			IL_0042: br.s IL_0044
+
+			IL_0044: ldloc.1
+			IL_0045: ret
+		} // end of method '<Fibs>d__2'::'System.Collections.Generic.IEnumerable<System.Int32>.GetEnumerator'
+
+		.method private final hidebysig newslot virtual 
+			instance class [mscorlib]System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator () cil managed 
+		{
+			.custom instance void [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor() = (
+				01 00 00 00
+			)
+			.override method instance class [mscorlib]System.Collections.IEnumerator [mscorlib]System.Collections.IEnumerable::GetEnumerator()
+			// Method begins at RVA 0x2788
+			// Header size: 12
+			// Code size: 11 (0xb)
+			.maxstack 1
+			.locals init (
+				[0] class [mscorlib]System.Collections.IEnumerator
+			)
+
+			IL_0000: ldarg.0
+			IL_0001: call instance class [mscorlib]System.Collections.Generic.IEnumerator`1<int32> Peregrine.Fixture.Program/'<Fibs>d__2'::'System.Collections.Generic.IEnumerable<System.Int32>.GetEnumerator'()
+			IL_0006: stloc.0
+			IL_0007: br.s IL_0009
+
+			IL_0009: ldloc.0
+			IL_000a: ret
+		} // end of method '<Fibs>d__2'::System.Collections.IEnumerable.GetEnumerator
+
+		.method private final hidebysig newslot virtual 
+			instance bool MoveNext () cil managed 
+		{
+			.override method instance bool [mscorlib]System.Collections.IEnumerator::MoveNext()
+			// Method begins at RVA 0x27a0
+			// Header size: 12
+			// Code size: 177 (0xb1)
+			.maxstack 3
+			.locals init (
+				[0] bool,
+				[1] int32,
+				[2] bool
+			)
+
+			IL_0000: ldarg.0
+			IL_0001: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>1__state'
+			IL_0006: stloc.1
+			IL_0007: ldloc.1
+			IL_0008: switch (IL_0019, IL_0017)
+
+			IL_0015: br.s IL_001b
+
+			IL_0017: br.s IL_0057
+
+			IL_0019: br.s IL_0020
+
+			IL_001b: br IL_00ab
+
+			IL_0020: ldarg.0
+			IL_0021: ldc.i4.m1
+			IL_0022: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>1__state'
+			IL_0027: nop
+			IL_0028: ldarg.0
+			IL_0029: ldc.i4.0
+			IL_002a: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<a>5__3'
+			IL_002f: ldarg.0
+			IL_0030: ldc.i4.1
+			IL_0031: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<b>5__4'
+			IL_0036: ldarg.0
+			IL_0037: ldc.i4.0
+			IL_0038: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<i>5__5'
+			IL_003d: br.s IL_0098
+
+			IL_003f: nop
+			IL_0040: ldarg.0
+			IL_0041: ldarg.0
+			IL_0042: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<a>5__3'
+			IL_0047: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>2__current'
+			IL_004c: ldarg.0
+			IL_004d: ldc.i4.1
+			IL_004e: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>1__state'
+			IL_0053: ldc.i4.1
+			IL_0054: stloc.0
+			IL_0055: br.s IL_00af
+
+			IL_0057: ldarg.0
+			IL_0058: ldc.i4.m1
+			IL_0059: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>1__state'
+			IL_005e: ldarg.0
+			IL_005f: ldarg.0
+			IL_0060: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<a>5__3'
+			IL_0065: ldarg.0
+			IL_0066: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<b>5__4'
+			IL_006b: add
+			IL_006c: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<t>5__6'
+			IL_0071: ldarg.0
+			IL_0072: ldarg.0
+			IL_0073: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<b>5__4'
+			IL_0078: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<a>5__3'
+			IL_007d: ldarg.0
+			IL_007e: ldarg.0
+			IL_007f: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<t>5__6'
+			IL_0084: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<b>5__4'
+			IL_0089: nop
+			IL_008a: ldarg.0
+			IL_008b: dup
+			IL_008c: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<i>5__5'
+			IL_0091: ldc.i4.1
+			IL_0092: add
+			IL_0093: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<i>5__5'
+
+			IL_0098: ldarg.0
+			IL_0099: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<i>5__5'
+			IL_009e: ldarg.0
+			IL_009f: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::n
+			IL_00a4: clt
+			IL_00a6: stloc.2
+			IL_00a7: ldloc.2
+			IL_00a8: brtrue.s IL_003f
+
+			IL_00aa: nop
+
+			IL_00ab: ldc.i4.0
+			IL_00ac: stloc.0
+			IL_00ad: br.s IL_00af
+
+			IL_00af: ldloc.0
+			IL_00b0: ret
+		} // end of method '<Fibs>d__2'::MoveNext
+
+		.method private final hidebysig specialname newslot virtual 
+			instance int32 'System.Collections.Generic.IEnumerator<System.Int32>.get_Current' () cil managed 
+		{
+			.custom instance void [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor() = (
+				01 00 00 00
+			)
+			.override method instance !0 class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>::get_Current()
+			// Method begins at RVA 0x2860
+			// Header size: 12
+			// Code size: 11 (0xb)
+			.maxstack 1
+			.locals init (
+				[0] int32
+			)
+
+			IL_0000: ldarg.0
+			IL_0001: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>2__current'
+			IL_0006: stloc.0
+			IL_0007: br.s IL_0009
+
+			IL_0009: ldloc.0
+			IL_000a: ret
+		} // end of method '<Fibs>d__2'::'System.Collections.Generic.IEnumerator<System.Int32>.get_Current'
+
+		.method private final hidebysig newslot virtual 
+			instance void System.Collections.IEnumerator.Reset () cil managed 
+		{
+			.custom instance void [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor() = (
+				01 00 00 00
+			)
+			.override method instance void [mscorlib]System.Collections.IEnumerator::Reset()
+			// Method begins at RVA 0x2877
+			// Header size: 1
+			// Code size: 6 (0x6)
+			.maxstack 8
+
+			IL_0000: newobj instance void [mscorlib]System.NotSupportedException::.ctor()
+			IL_0005: throw
+		} // end of method '<Fibs>d__2'::System.Collections.IEnumerator.Reset
+
+		.method private final hidebysig newslot virtual 
+			instance void System.IDisposable.Dispose () cil managed 
+		{
+			.override method instance void [mscorlib]System.IDisposable::Dispose()
+			// Method begins at RVA 0x287e
+			// Header size: 1
+			// Code size: 2 (0x2)
+			.maxstack 8
+
+			IL_0000: nop
+			IL_0001: ret
+		} // end of method '<Fibs>d__2'::System.IDisposable.Dispose
+
+		.method private final hidebysig specialname newslot virtual 
+			instance object System.Collections.IEnumerator.get_Current () cil managed 
+		{
+			.custom instance void [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor() = (
+				01 00 00 00
+			)
+			.override method instance object [mscorlib]System.Collections.IEnumerator::get_Current()
+			// Method begins at RVA 0x2884
+			// Header size: 12
+			// Code size: 16 (0x10)
+			.maxstack 1
+			.locals init (
+				[0] object
+			)
+
+			IL_0000: ldarg.0
+			IL_0001: ldfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>2__current'
+			IL_0006: box [mscorlib]System.Int32
+			IL_000b: stloc.0
+			IL_000c: br.s IL_000e
+
+			IL_000e: ldloc.0
+			IL_000f: ret
+		} // end of method '<Fibs>d__2'::System.Collections.IEnumerator.get_Current
+
+		.method public hidebysig specialname rtspecialname 
+			instance void .ctor (
+				int32 '<>1__state'
+			) cil managed 
+		{
+			.custom instance void [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor() = (
+				01 00 00 00
+			)
+			// Method begins at RVA 0x28a0
+			// Header size: 1
+			// Code size: 25 (0x19)
+			.maxstack 8
+
+			IL_0000: ldarg.0
+			IL_0001: call instance void [mscorlib]System.Object::.ctor()
+			IL_0006: ldarg.0
+			IL_0007: ldarg.1
+			IL_0008: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>1__state'
+			IL_000d: ldarg.0
+			IL_000e: call int32 [mscorlib]System.Environment::get_CurrentManagedThreadId()
+			IL_0013: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>l__initialThreadId'
+			IL_0018: ret
+		} // end of method '<Fibs>d__2'::.ctor
+
+		// Properties
+		.property instance int32 'System.Collections.Generic.IEnumerator<System.Int32>.Current'()
+		{
+			.get instance int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'System.Collections.Generic.IEnumerator<System.Int32>.get_Current'()
+		}
+		.property instance object System.Collections.IEnumerator.Current()
+		{
+			.get instance object Peregrine.Fixture.Program/'<Fibs>d__2'::System.Collections.IEnumerator.get_Current()
+		}
+
+	} // end of class <Fibs>d__2
+
+	.class nested private auto ansi sealed beforefieldinit '<RunAsync>d__b'
+		extends [mscorlib]System.ValueType
+		implements [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Fields
+		.field public int32 '<>1__state'
+		.field public valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> '<>t__builder'
+		.field public int32 '<v>5__c'
+		.field private valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter '<>u__$awaiterd'
+		.field private object '<>t__stack'
+		.field private valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32> '<>u__$awaitere'
+
+		// Methods
+		.method private final hidebysig newslot virtual 
+			instance void MoveNext () cil managed 
+		{
+			.override method instance void [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine::MoveNext()
+			// Method begins at RVA 0x28f4
+			// Header size: 12
+			// Code size: 364 (0x16c)
+			.maxstack 3
+			.locals init (
+				[0] bool,
+				[1] int32,
+				[2] class [mscorlib]System.Exception,
+				[3] int32,
+				[4] valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter,
+				[5] valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter,
+				[6] valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>,
+				[7] valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>,
+				[8] int32
+			)
+
+			.try
+			{
+				IL_0000: ldc.i4.1
+				IL_0001: stloc.0
+				IL_0002: ldarg.0
+				IL_0003: ldfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>1__state'
+				IL_0008: stloc.3
+				IL_0009: ldloc.3
+				IL_000a: ldc.i4.s -3
+				IL_000c: sub
+				IL_000d: switch (IL_0028, IL_0034, IL_0034, IL_002d, IL_002f)
+
+				IL_0026: br.s IL_0034
+
+				IL_0028: br IL_013a
+
+				IL_002d: br.s IL_0072
+
+				IL_002f: br IL_00f7
+
+				IL_0034: br.s IL_0036
+
+				IL_0036: nop
+				IL_0037: ldc.i4.1
+				IL_0038: call class [mscorlib]System.Threading.Tasks.Task [mscorlib]System.Threading.Tasks.Task::Delay(int32)
+				IL_003d: callvirt instance valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter [mscorlib]System.Threading.Tasks.Task::GetAwaiter()
+				IL_0042: stloc.s 4
+				IL_0044: ldloca.s 4
+				IL_0046: call instance bool [mscorlib]System.Runtime.CompilerServices.TaskAwaiter::get_IsCompleted()
+				IL_004b: brtrue.s IL_0091
+
+				IL_004d: ldarg.0
+				IL_004e: ldc.i4.0
+				IL_004f: stfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>1__state'
+				IL_0054: ldarg.0
+				IL_0055: ldloc.s 4
+				IL_0057: stfld valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>u__$awaiterd'
+				IL_005c: ldarg.0
+				IL_005d: ldflda valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>t__builder'
+				IL_0062: ldloca.s 4
+				IL_0064: ldarg.0
+				IL_0065: call instance void valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted<valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter, valuetype Peregrine.Fixture.Program/'<RunAsync>d__b'>(!!0&, !!1&)
+				IL_006a: nop
+				IL_006b: ldc.i4.0
+				IL_006c: stloc.0
+				IL_006d: leave IL_016a
+
+				IL_0072: ldarg.0
+				IL_0073: ldfld valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>u__$awaiterd'
+				IL_0078: stloc.s 4
+				IL_007a: ldarg.0
+				IL_007b: ldloca.s 5
+				IL_007d: initobj [mscorlib]System.Runtime.CompilerServices.TaskAwaiter
+				IL_0083: ldloc.s 5
+				IL_0085: stfld valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>u__$awaiterd'
+				IL_008a: ldarg.0
+				IL_008b: ldc.i4.m1
+				IL_008c: stfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>1__state'
+
+				IL_0091: ldloca.s 4
+				IL_0093: call instance void [mscorlib]System.Runtime.CompilerServices.TaskAwaiter::GetResult()
+				IL_0098: nop
+				IL_0099: ldloca.s 4
+				IL_009b: initobj [mscorlib]System.Runtime.CompilerServices.TaskAwaiter
+				IL_00a1: ldsfld class [mscorlib]System.Func`1<int32> Peregrine.Fixture.Program::'CS$<>9__CachedAnonymousMethodDelegatea'
+				IL_00a6: brtrue.s IL_00bb
+
+				IL_00a8: ldnull
+				IL_00a9: ldftn int32 Peregrine.Fixture.Program::'<RunAsync>b__9'()
+				IL_00af: newobj instance void class [mscorlib]System.Func`1<int32>::.ctor(object, native int)
+				IL_00b4: stsfld class [mscorlib]System.Func`1<int32> Peregrine.Fixture.Program::'CS$<>9__CachedAnonymousMethodDelegatea'
+				IL_00b9: br.s IL_00bb
+
+				IL_00bb: ldsfld class [mscorlib]System.Func`1<int32> Peregrine.Fixture.Program::'CS$<>9__CachedAnonymousMethodDelegatea'
+				IL_00c0: call class [mscorlib]System.Threading.Tasks.Task`1<!!0> [mscorlib]System.Threading.Tasks.Task::Run<int32>(class [mscorlib]System.Func`1<!!0>)
+				IL_00c5: callvirt instance valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<!0> class [mscorlib]System.Threading.Tasks.Task`1<int32>::GetAwaiter()
+				IL_00ca: stloc.s 6
+				IL_00cc: ldloca.s 6
+				IL_00ce: call instance bool valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>::get_IsCompleted()
+				IL_00d3: brtrue.s IL_0116
+
+				IL_00d5: ldarg.0
+				IL_00d6: ldc.i4.1
+				IL_00d7: stfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>1__state'
+				IL_00dc: ldarg.0
+				IL_00dd: ldloc.s 6
+				IL_00df: stfld valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>u__$awaitere'
+				IL_00e4: ldarg.0
+				IL_00e5: ldflda valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>t__builder'
+				IL_00ea: ldloca.s 6
+				IL_00ec: ldarg.0
+				IL_00ed: call instance void valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted<valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>, valuetype Peregrine.Fixture.Program/'<RunAsync>d__b'>(!!0&, !!1&)
+				IL_00f2: nop
+				IL_00f3: ldc.i4.0
+				IL_00f4: stloc.0
+				IL_00f5: leave.s IL_016a
+
+				IL_00f7: ldarg.0
+				IL_00f8: ldfld valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>u__$awaitere'
+				IL_00fd: stloc.s 6
+				IL_00ff: ldarg.0
+				IL_0100: ldloca.s 7
+				IL_0102: initobj valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>
+				IL_0108: ldloc.s 7
+				IL_010a: stfld valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>u__$awaitere'
+				IL_010f: ldarg.0
+				IL_0110: ldc.i4.m1
+				IL_0111: stfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>1__state'
+
+				IL_0116: ldloca.s 6
+				IL_0118: call instance !0 valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>::GetResult()
+				IL_011d: ldloca.s 6
+				IL_011f: initobj valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>
+				IL_0125: stloc.s 8
+				IL_0127: ldarg.0
+				IL_0128: ldloc.s 8
+				IL_012a: stfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<v>5__c'
+				IL_012f: ldarg.0
+				IL_0130: ldfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<v>5__c'
+				IL_0135: ldc.i4.1
+				IL_0136: add
+				IL_0137: stloc.1
+				IL_0138: leave.s IL_0154
+
+				IL_013a: leave.s IL_0154
+			} // end .try
+			catch [mscorlib]System.Exception
+			{
+				IL_013c: stloc.2
+				IL_013d: ldarg.0
+				IL_013e: ldc.i4.s -2
+				IL_0140: stfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>1__state'
+				IL_0145: ldarg.0
+				IL_0146: ldflda valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>t__builder'
+				IL_014b: ldloc.2
+				IL_014c: call instance void valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::SetException(class [mscorlib]System.Exception)
+				IL_0151: nop
+				IL_0152: leave.s IL_016a
+			} // end handler
+
+			IL_0154: nop
+			IL_0155: ldarg.0
+			IL_0156: ldc.i4.s -2
+			IL_0158: stfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>1__state'
+			IL_015d: ldarg.0
+			IL_015e: ldflda valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>t__builder'
+			IL_0163: ldloc.1
+			IL_0164: call instance void valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::SetResult(!0)
+			IL_0169: nop
+
+			IL_016a: nop
+			IL_016b: ret
+		} // end of method '<RunAsync>d__b'::MoveNext
+
+		.method private final hidebysig newslot virtual 
+			instance void SetStateMachine (
+				class [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine param0
+			) cil managed 
+		{
+			.custom instance void [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor() = (
+				01 00 00 00
+			)
+			.override method instance void [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine::SetStateMachine(class [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine)
+			// Method begins at RVA 0x2a88
+			// Header size: 1
+			// Code size: 13 (0xd)
+			.maxstack 8
+
+			IL_0000: ldarg.0
+			IL_0001: ldflda valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>t__builder'
+			IL_0006: ldarg.1
+			IL_0007: call instance void valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::SetStateMachine(class [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine)
+			IL_000c: ret
+		} // end of method '<RunAsync>d__b'::SetStateMachine
+
+	} // end of class <RunAsync>d__b
+
+
+	// Fields
+	.field private static initonly object s_lock
+	.field private static int32 s_counter
+	.field private static class [mscorlib]System.EventHandler 'CS$<>9__CachedAnonymousMethodDelegate1'
+	.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+		01 00 00 00
+	)
+	.field private static class [mscorlib]System.Func`1<int32> 'CS$<>9__CachedAnonymousMethodDelegatea'
+	.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+		01 00 00 00
+	)
+
+	// Methods
+	.method public hidebysig static 
+		int32 Main (
+			string[] args
+		) cil managed 
+	{
+		// Method begins at RVA 0x24c0
+		// Header size: 12
+		// Code size: 270 (0x10e)
+		.maxstack 3
+		.entrypoint
+		.locals init (
+			[0] class Peregrine.Fixture.Circle,
+			[1] int32,
+			[2] int32,
+			[3] class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>,
+			[4] bool
+		)
+
+		IL_0000: nop
+		IL_0001: ldc.r8 2
+		IL_000a: newobj instance void Peregrine.Fixture.Circle::.ctor(float64)
+		IL_000f: stloc.0
+		IL_0010: ldloc.0
+		IL_0011: ldsfld class [mscorlib]System.EventHandler Peregrine.Fixture.Program::'CS$<>9__CachedAnonymousMethodDelegate1'
+		IL_0016: brtrue.s IL_002b
+
+		IL_0018: ldnull
+		IL_0019: ldftn void Peregrine.Fixture.Program::'<Main>b__0'(object, class [mscorlib]System.EventArgs)
+		IL_001f: newobj instance void [mscorlib]System.EventHandler::.ctor(object, native int)
+		IL_0024: stsfld class [mscorlib]System.EventHandler Peregrine.Fixture.Program::'CS$<>9__CachedAnonymousMethodDelegate1'
+		IL_0029: br.s IL_002b
+
+		IL_002b: ldsfld class [mscorlib]System.EventHandler Peregrine.Fixture.Program::'CS$<>9__CachedAnonymousMethodDelegate1'
+		IL_0030: callvirt instance void Peregrine.Fixture.Shape::add_Changed(class [mscorlib]System.EventHandler)
+		IL_0035: nop
+		IL_0036: ldloc.0
+		IL_0037: ldc.r8 3
+		IL_0040: callvirt instance void Peregrine.Fixture.Circle::set_Radius(float64)
+		IL_0045: nop
+		IL_0046: ldloc.0
+		IL_0047: callvirt instance string Peregrine.Fixture.Shape::Describe()
+		IL_004c: call void [mscorlib]System.Console::WriteLine(string)
+		IL_0051: nop
+		IL_0052: ldarg.0
+		IL_0053: ldlen
+		IL_0054: conv.i4
+		IL_0055: ldc.i4.0
+		IL_0056: bgt.s IL_005f
+
+		IL_0058: ldstr "two"
+		IL_005d: br.s IL_0062
+
+		IL_005f: ldarg.0
+		IL_0060: ldc.i4.0
+		IL_0061: ldelem.ref
+
+		IL_0062: nop
+		IL_0063: call string Peregrine.Fixture.Program::Switch(string)
+		IL_0068: call void [mscorlib]System.Console::WriteLine(string)
+		IL_006d: nop
+		IL_006e: nop
+		IL_006f: ldc.i4.s 10
+		IL_0071: call class [mscorlib]System.Collections.Generic.IEnumerable`1<int32> Peregrine.Fixture.Program::Fibs(int32)
+		IL_0076: callvirt instance class [mscorlib]System.Collections.Generic.IEnumerator`1<!0> class [mscorlib]System.Collections.Generic.IEnumerable`1<int32>::GetEnumerator()
+		IL_007b: stloc.3
+		.try
+		{
+			IL_007c: br.s IL_0091
+			// loop start (head: IL_0091)
+				IL_007e: ldloc.3
+				IL_007f: callvirt instance !0 class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>::get_Current()
+				IL_0084: stloc.1
+				IL_0085: ldsfld int32 Peregrine.Fixture.Program::s_counter
+				IL_008a: ldloc.1
+				IL_008b: add
+				IL_008c: stsfld int32 Peregrine.Fixture.Program::s_counter
+
+				IL_0091: ldloc.3
+				IL_0092: callvirt instance bool [mscorlib]System.Collections.IEnumerator::MoveNext()
+				IL_0097: stloc.s 4
+				IL_0099: ldloc.s 4
+				IL_009b: brtrue.s IL_007e
+			// end loop
+
+			IL_009d: leave.s IL_00b1
+		} // end .try
+		finally
+		{
+			IL_009f: ldloc.3
+			IL_00a0: ldnull
+			IL_00a1: ceq
+			IL_00a3: stloc.s 4
+			IL_00a5: ldloc.s 4
+			IL_00a7: brtrue.s IL_00b0
+
+			IL_00a9: ldloc.3
+			IL_00aa: callvirt instance void [mscorlib]System.IDisposable::Dispose()
+			IL_00af: nop
+
+			IL_00b0: endfinally
+		} // end handler
+
+		IL_00b1: nop
+		IL_00b2: ldstr "x"
+		IL_00b7: call string Peregrine.Fixture.Program::Generic<string>(!!0)
+		IL_00bc: ldc.i4.0
+		IL_00bd: call int32 Peregrine.Fixture.Program::Exceptions(int32)
+		IL_00c2: box [mscorlib]System.Int32
+		IL_00c7: ldc.i4.4
+		IL_00c8: call int32 Peregrine.Fixture.Program::Unsafe(int32)
+		IL_00cd: box [mscorlib]System.Int32
+		IL_00d2: call string [mscorlib]System.String::Concat(object, object, object)
+		IL_00d7: call void [mscorlib]System.Console::WriteLine(string)
+		IL_00dc: nop
+		IL_00dd: call string Peregrine.Fixture.Program::ReadResources()
+		IL_00e2: call void [mscorlib]System.Console::WriteLine(string)
+		IL_00e7: nop
+		IL_00e8: call class [mscorlib]System.Threading.Tasks.Task`1<int32> Peregrine.Fixture.Program::RunAsync()
+		IL_00ed: callvirt instance !0 class [mscorlib]System.Threading.Tasks.Task`1<int32>::get_Result()
+		IL_00f2: call void [mscorlib]System.Console::WriteLine(int32)
+		IL_00f7: nop
+		IL_00f8: ldsfld int32 Peregrine.Fixture.Program::s_counter
+		IL_00fd: ldc.i4 1000
+		IL_0102: bgt.s IL_0107
+
+		IL_0104: ldc.i4.0
+		IL_0105: br.s IL_0108
+
+		IL_0107: ldc.i4.1
+
+		IL_0108: nop
+		IL_0109: stloc.2
+		IL_010a: br.s IL_010c
+
+		IL_010c: ldloc.2
+		IL_010d: ret
+	} // end of method Program::Main
+
+	.method public hidebysig static 
+		string Switch (
+			string key
+		) cil managed 
+	{
+		// Method begins at RVA 0x25ec
+		// Header size: 12
+		// Code size: 234 (0xea)
+		.maxstack 4
+		.locals init (
+			[0] string,
+			[1] string,
+			[2] int32
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: stloc.1
+		IL_0003: ldloc.1
+		IL_0004: brfalse IL_00e0
+
+		IL_0009: volatile.
+		IL_000b: ldsfld class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32> '<PrivateImplementationDetails>{GUID}'::'$$method0x600002e-1'
+		IL_0010: brtrue.s IL_0073
+
+		IL_0012: ldc.i4.7
+		IL_0013: newobj instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::.ctor(int32)
+		IL_0018: dup
+		IL_0019: ldstr "one"
+		IL_001e: ldc.i4.0
+		IL_001f: call instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::Add(!0, !1)
+		IL_0024: dup
+		IL_0025: ldstr "two"
+		IL_002a: ldc.i4.1
+		IL_002b: call instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::Add(!0, !1)
+		IL_0030: dup
+		IL_0031: ldstr "three"
+		IL_0036: ldc.i4.2
+		IL_0037: call instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::Add(!0, !1)
+		IL_003c: dup
+		IL_003d: ldstr "four"
+		IL_0042: ldc.i4.3
+		IL_0043: call instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::Add(!0, !1)
+		IL_0048: dup
+		IL_0049: ldstr "five"
+		IL_004e: ldc.i4.4
+		IL_004f: call instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::Add(!0, !1)
+		IL_0054: dup
+		IL_0055: ldstr "six"
+		IL_005a: ldc.i4.5
+		IL_005b: call instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::Add(!0, !1)
+		IL_0060: dup
+		IL_0061: ldstr "seven"
+		IL_0066: ldc.i4.6
+		IL_0067: call instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::Add(!0, !1)
+		IL_006c: volatile.
+		IL_006e: stsfld class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32> '<PrivateImplementationDetails>{GUID}'::'$$method0x600002e-1'
+
+		IL_0073: volatile.
+		IL_0075: ldsfld class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32> '<PrivateImplementationDetails>{GUID}'::'$$method0x600002e-1'
+		IL_007a: ldloc.1
+		IL_007b: ldloca.s 2
+		IL_007d: call instance bool class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32>::TryGetValue(!0, !1&)
+		IL_0082: brfalse.s IL_00e0
+
+		IL_0084: ldloc.2
+		IL_0085: switch (IL_00a8, IL_00b0, IL_00b8, IL_00c0, IL_00c8, IL_00d0, IL_00d8)
+
+		IL_00a6: br.s IL_00e0
+
+		IL_00a8: ldstr "1"
+		IL_00ad: stloc.0
+		IL_00ae: br.s IL_00e8
+
+		IL_00b0: ldstr "2"
+		IL_00b5: stloc.0
+		IL_00b6: br.s IL_00e8
+
+		IL_00b8: ldstr "3"
+		IL_00bd: stloc.0
+		IL_00be: br.s IL_00e8
+
+		IL_00c0: ldstr "4"
+		IL_00c5: stloc.0
+		IL_00c6: br.s IL_00e8
+
+		IL_00c8: ldstr "5"
+		IL_00cd: stloc.0
+		IL_00ce: br.s IL_00e8
+
+		IL_00d0: ldstr "6"
+		IL_00d5: stloc.0
+		IL_00d6: br.s IL_00e8
+
+		IL_00d8: ldstr "7"
+		IL_00dd: stloc.0
+		IL_00de: br.s IL_00e8
+
+		IL_00e0: ldstr "?"
+		IL_00e5: stloc.0
+		IL_00e6: br.s IL_00e8
+
+		IL_00e8: ldloc.0
+		IL_00e9: ret
+	} // end of method Program::Switch
+
+	.method public hidebysig static 
+		int32 Dense (
+			int32 x
+		) cil managed 
+	{
+		// Method begins at RVA 0x26e4
+		// Header size: 12
+		// Code size: 66 (0x42)
+		.maxstack 1
+		.locals init (
+			[0] int32,
+			[1] int32
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: stloc.1
+		IL_0003: ldloc.1
+		IL_0004: switch (IL_0023, IL_0028, IL_002d, IL_0032, IL_003c, IL_0037)
+
+		IL_0021: br.s IL_003c
+
+		IL_0023: ldc.i4.s 10
+		IL_0025: stloc.0
+		IL_0026: br.s IL_0040
+
+		IL_0028: ldc.i4.s 11
+		IL_002a: stloc.0
+		IL_002b: br.s IL_0040
+
+		IL_002d: ldc.i4.s 12
+		IL_002f: stloc.0
+		IL_0030: br.s IL_0040
+
+		IL_0032: ldc.i4.s 13
+		IL_0034: stloc.0
+		IL_0035: br.s IL_0040
+
+		IL_0037: ldc.i4.s 15
+		IL_0039: stloc.0
+		IL_003a: br.s IL_0040
+
+		IL_003c: ldc.i4.m1
+		IL_003d: stloc.0
+		IL_003e: br.s IL_0040
+
+		IL_0040: ldloc.0
+		IL_0041: ret
+	} // end of method Program::Dense
+
+	.method public hidebysig static 
+		class [mscorlib]System.Collections.Generic.IEnumerable`1<int32> Fibs (
+			int32 n
+		) cil managed 
+	{
+		// Method begins at RVA 0x28bc
+		// Header size: 12
+		// Code size: 21 (0x15)
+		.maxstack 2
+		.locals init (
+			[0] class Peregrine.Fixture.Program/'<Fibs>d__2',
+			[1] class [mscorlib]System.Collections.Generic.IEnumerable`1<int32>
+		)
+
+		IL_0000: ldc.i4.s -2
+		IL_0002: newobj instance void Peregrine.Fixture.Program/'<Fibs>d__2'::.ctor(int32)
+		IL_0007: stloc.0
+		IL_0008: ldloc.0
+		IL_0009: ldarg.0
+		IL_000a: stfld int32 Peregrine.Fixture.Program/'<Fibs>d__2'::'<>3__n'
+		IL_000f: ldloc.0
+		IL_0010: stloc.1
+		IL_0011: br.s IL_0013
+
+		IL_0013: ldloc.1
+		IL_0014: ret
+	} // end of method Program::Fibs
+
+	.method public hidebysig static 
+		class [mscorlib]System.Threading.Tasks.Task`1<int32> RunAsync () cil managed 
+	{
+		.custom instance void [mscorlib]System.Diagnostics.DebuggerStepThroughAttribute::.ctor() = (
+			01 00 00 00
+		)
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.AsyncStateMachineAttribute::.ctor(class [mscorlib]System.Type) = (
+			01 00 28 50 65 72 65 67 72 69 6e 65 2e 46 69 78
+			74 75 72 65 2e 50 72 6f 67 72 61 6d 2b 3c 52 75
+			6e 41 73 79 6e 63 3e 64 5f 5f 62 00 00
+		)
+		// Method begins at RVA 0x2a98
+		// Header size: 12
+		// Code size: 54 (0x36)
+		.maxstack 2
+		.locals init (
+			[0] valuetype Peregrine.Fixture.Program/'<RunAsync>d__b',
+			[1] class [mscorlib]System.Threading.Tasks.Task`1<int32>,
+			[2] valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>
+		)
+
+		IL_0000: ldloca.s 0
+		IL_0002: call valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<!0> valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::Create()
+		IL_0007: stfld valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>t__builder'
+		IL_000c: ldloca.s 0
+		IL_000e: ldc.i4.m1
+		IL_000f: stfld int32 Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>1__state'
+		IL_0014: ldloca.s 0
+		IL_0016: ldfld valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>t__builder'
+		IL_001b: stloc.2
+		IL_001c: ldloca.s 2
+		IL_001e: ldloca.s 0
+		IL_0020: call instance void valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::Start<valuetype Peregrine.Fixture.Program/'<RunAsync>d__b'>(!!0&)
+		IL_0025: ldloca.s 0
+		IL_0027: ldflda valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Peregrine.Fixture.Program/'<RunAsync>d__b'::'<>t__builder'
+		IL_002c: call instance class [mscorlib]System.Threading.Tasks.Task`1<!0> valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::get_Task()
+		IL_0031: stloc.1
+		IL_0032: br.s IL_0034
+
+		IL_0034: ldloc.1
+		IL_0035: ret
+	} // end of method Program::RunAsync
+
+	.method public hidebysig static 
+		string Generic<T> (
+			!!T 'value'
+		) cil managed 
+	{
+		// Method begins at RVA 0x2b24
+		// Header size: 12
+		// Code size: 113 (0x71)
+		.maxstack 5
+		.locals init (
+			[0] class [mscorlib]System.Collections.Generic.Dictionary`2<string, class [mscorlib]System.Collections.Generic.List`1<!!T>>,
+			[1] class [mscorlib]System.Func`2<!!T, string>,
+			[2] class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter>,
+			[3] class [mscorlib]System.Collections.Generic.List`1<!!T>,
+			[4] string
+		)
+
+		IL_0000: nop
+		IL_0001: newobj instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, class [mscorlib]System.Collections.Generic.List`1<!!T>>::.ctor()
+		IL_0006: stloc.0
+		IL_0007: ldloc.0
+		IL_0008: ldstr "k"
+		IL_000d: newobj instance void class [mscorlib]System.Collections.Generic.List`1<!!T>::.ctor()
+		IL_0012: stloc.3
+		IL_0013: ldloc.3
+		IL_0014: ldarg.0
+		IL_0015: callvirt instance void class [mscorlib]System.Collections.Generic.List`1<!!T>::Add(!0)
+		IL_001a: nop
+		IL_001b: ldloc.3
+		IL_001c: callvirt instance void class [mscorlib]System.Collections.Generic.Dictionary`2<string, class [mscorlib]System.Collections.Generic.List`1<!!T>>::set_Item(!0, !1)
+		IL_0021: nop
+		IL_0022: ldnull
+		IL_0023: ldftn string Peregrine.Fixture.Program::'<Generic>b__11'<!!T>(!!0)
+		IL_0029: newobj instance void class [mscorlib]System.Func`2<!!T, string>::.ctor(object, native int)
+		IL_002e: stloc.1
+		IL_002f: newobj instance void class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter>::.ctor()
+		IL_0034: stloc.2
+		IL_0035: ldloc.2
+		IL_0036: callvirt instance !0 class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter>::Produce()
+		IL_003b: pop
+		IL_003c: ldloc.1
+		IL_003d: ldarg.0
+		IL_003e: callvirt instance !1 class [mscorlib]System.Func`2<!!T, string>::Invoke(!0)
+		IL_0043: ldloc.0
+		IL_0044: callvirt instance int32 class [mscorlib]System.Collections.Generic.Dictionary`2<string, class [mscorlib]System.Collections.Generic.List`1<!!T>>::get_Count()
+		IL_0049: box [mscorlib]System.Int32
+		IL_004e: ldloc.2
+		IL_004f: ldnull
+		IL_0050: ldftn int32 Peregrine.Fixture.Program::'<Generic>b__12'<!!T>(class [mscorlib]System.IO.StringWriter)
+		IL_0056: newobj instance void class [mscorlib]System.Func`2<class [mscorlib]System.IO.StringWriter, int32>::.ctor(object, native int)
+		IL_005b: callvirt instance !!0 class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter>::Map<int32>(class [mscorlib]System.Func`2<!0, !!0>)
+		IL_0060: box [mscorlib]System.Int32
+		IL_0065: call string [mscorlib]System.String::Concat(object, object, object)
+		IL_006a: stloc.s 4
+		IL_006c: br.s IL_006e
+
+		IL_006e: ldloc.s 4
+		IL_0070: ret
+	} // end of method Program::Generic
+
+	.method public hidebysig static 
+		int32 Exceptions (
+			int32 x
+		) cil managed 
+	{
+		// Method begins at RVA 0x2ba4
+		// Header size: 12
+		// Code size: 165 (0xa5)
+		.maxstack 2
+		.locals init (
+			[0] int32,
+			[1] class [mscorlib]System.DivideByZeroException,
+			[2] class [mscorlib]System.IO.MemoryStream,
+			[3] bool,
+			[4] int32,
+			[5] object,
+			[6] bool
+		)
+
+		IL_0000: nop
+		IL_0001: ldc.i4.0
+		IL_0002: stloc.0
+		.try
+		{
+			IL_0003: nop
+			.try
+			{
+				.try
+				{
+					IL_0004: nop
+					IL_0005: ldc.i4.s 10
+					IL_0007: ldarg.0
+					IL_0008: div
+					IL_0009: stloc.0
+					IL_000a: nop
+					IL_000b: leave.s IL_0027
+				} // end .try
+				catch [mscorlib]System.DivideByZeroException
+				{
+					IL_000d: stloc.1
+					IL_000e: nop
+					IL_000f: ldloc.1
+					IL_0010: callvirt instance string [mscorlib]System.Exception::get_Message()
+					IL_0015: callvirt instance int32 [mscorlib]System.String::get_Length()
+					IL_001a: stloc.0
+					IL_001b: ldstr "wrapped"
+					IL_0020: ldloc.1
+					IL_0021: newobj instance void [mscorlib]System.InvalidOperationException::.ctor(string, class [mscorlib]System.Exception)
+					IL_0026: throw
+				} // end handler
+
+				IL_0027: nop
+				IL_0028: leave.s IL_0031
+			} // end .try
+			finally
+			{
+				IL_002a: nop
+				IL_002b: ldloc.0
+				IL_002c: ldc.i4.1
+				IL_002d: add
+				IL_002e: stloc.0
+				IL_002f: nop
+				IL_0030: endfinally
+			} // end handler
+
+			IL_0031: nop
+			IL_0032: nop
+			IL_0033: leave.s IL_0044
+		} // end .try
+		catch [mscorlib]System.InvalidOperationException
+		{
+			IL_0035: pop
+			IL_0036: nop
+			IL_0037: ldc.i4.m1
+			IL_0038: stloc.0
+			IL_0039: nop
+			IL_003a: leave.s IL_0044
+		} // end handler
+		catch [mscorlib]System.Object
+		{
+			IL_003c: pop
+			IL_003d: nop
+			IL_003e: ldc.i4.s -2
+			IL_0040: stloc.0
+			IL_0041: nop
+			IL_0042: leave.s IL_0044
+		} // end handler
+
+		IL_0044: nop
+		IL_0045: ldc.i4.0
+		IL_0046: stloc.3
+		.try
+		{
+			IL_0047: ldsfld object Peregrine.Fixture.Program::s_lock
+			IL_004c: dup
+			IL_004d: stloc.s 5
+			IL_004f: ldloca.s 3
+			IL_0051: call void [mscorlib]System.Threading.Monitor::Enter(object, bool&)
+			IL_0056: nop
+			IL_0057: nop
+			IL_0058: newobj instance void [mscorlib]System.IO.MemoryStream::.ctor()
+			IL_005d: stloc.2
+			.try
+			{
+				IL_005e: nop
+				IL_005f: ldloc.2
+				IL_0060: ldloc.0
+				IL_0061: conv.u1
+				IL_0062: callvirt instance void [mscorlib]System.IO.Stream::WriteByte(uint8)
+				IL_0067: nop
+				IL_0068: nop
+				IL_0069: leave.s IL_007d
+			} // end .try
+			finally
+			{
+				IL_006b: ldloc.2
+				IL_006c: ldnull
+				IL_006d: ceq
+				IL_006f: stloc.s 6
+				IL_0071: ldloc.s 6
+				IL_0073: brtrue.s IL_007c
+
+				IL_0075: ldloc.2
+				IL_0076: callvirt instance void [mscorlib]System.IDisposable::Dispose()
+				IL_007b: nop
+
+				IL_007c: endfinally
+			} // end handler
+
+			IL_007d: nop
+			IL_007e: nop
+			IL_007f: leave.s IL_0094
+		} // end .try
+		finally
+		{
+			IL_0081: ldloc.3
+			IL_0082: ldc.i4.0
+			IL_0083: ceq
+			IL_0085: stloc.s 6
+			IL_0087: ldloc.s 6
+			IL_0089: brtrue.s IL_0093
+
+			IL_008b: ldloc.s 5
+			IL_008d: call void [mscorlib]System.Threading.Monitor::Exit(object)
+			IL_0092: nop
+
+			IL_0093: endfinally
+		} // end handler
+
+		IL_0094: nop
+		IL_0095: nop
+		IL_0096: ldloc.0
+		IL_0097: ldc.i4.2
+		IL_0098: mul.ovf
+		IL_0099: ldc.i4.1
+		IL_009a: add.ovf
+		IL_009b: stloc.0
+		IL_009c: nop
+		IL_009d: ldloc.0
+		IL_009e: stloc.s 4
+		IL_00a0: br.s IL_00a2
+
+		IL_00a2: ldloc.s 4
+		IL_00a4: ret
+	} // end of method Program::Exceptions
+
+	.method public hidebysig static 
+		int32 Unsafe (
+			int32 n
+		) cil managed 
+	{
+		// Method begins at RVA 0x2ca4
+		// Header size: 12
+		// Code size: 142 (0x8e)
+		.maxstack 3
+		.locals init (
+			[0] int32*,
+			[1] int32,
+			[2] valuetype Peregrine.Fixture.Native,
+			[3] int32& pinned,
+			[4] int32,
+			[5] bool,
+			[6] int32[]
+		)
+
+		IL_0000: nop
+		IL_0001: ldarg.0
+		IL_0002: conv.u
+		IL_0003: ldc.i4.4
+		IL_0004: mul.ovf.un
+		IL_0005: localloc
+		IL_0007: stloc.0
+		IL_0008: ldc.i4.0
+		IL_0009: stloc.1
+		IL_000a: br.s IL_001a
+		// loop start (head: IL_001a)
+			IL_000c: ldloc.0
+			IL_000d: ldloc.1
+			IL_000e: conv.i
+			IL_000f: ldc.i4.4
+			IL_0010: mul
+			IL_0011: add
+			IL_0012: ldloc.1
+			IL_0013: ldloc.1
+			IL_0014: mul
+			IL_0015: stind.i4
+			IL_0016: ldloc.1
+			IL_0017: ldc.i4.1
+			IL_0018: add
+			IL_0019: stloc.1
+
+			IL_001a: ldloc.1
+			IL_001b: ldarg.0
+			IL_001c: clt
+			IL_001e: stloc.s 5
+			IL_0020: ldloc.s 5
+			IL_0022: brtrue.s IL_000c
+		// end loop
+
+		IL_0024: ldloca.s 2
+		IL_0026: initobj Peregrine.Fixture.Native
+		IL_002c: ldloca.s 2
+		IL_002e: ldflda valuetype Peregrine.Fixture.Native/'<Buffer>e__FixedBuffer0' Peregrine.Fixture.Native::Buffer
+		IL_0033: ldflda uint8 Peregrine.Fixture.Native/'<Buffer>e__FixedBuffer0'::FixedElementField
+		IL_0038: conv.u
+		IL_0039: ldc.i4.3
+		IL_003a: conv.i
+		IL_003b: add
+		IL_003c: ldc.i4.7
+		IL_003d: stind.i1
+		IL_003e: ldsfld int32[] Peregrine.Fixture.Shape::Primes
+		IL_0043: dup
+		IL_0044: stloc.s 6
+		IL_0046: brfalse.s IL_004e
+
+		IL_0048: ldloc.s 6
+		IL_004a: ldlen
+		IL_004b: conv.i4
+		IL_004c: brtrue.s IL_0053
+
+		IL_004e: ldc.i4.0
+		IL_004f: conv.u
+		IL_0050: stloc.3
+		IL_0051: br.s IL_005c
+
+		IL_0053: ldloc.s 6
+		IL_0055: ldc.i4.0
+		IL_0056: ldelema [mscorlib]System.Int32
+		IL_005b: stloc.3
+
+		IL_005c: nop
+		IL_005d: ldloc.0
+		IL_005e: ldarg.0
+		IL_005f: ldc.i4.1
+		IL_0060: sub
+		IL_0061: conv.i
+		IL_0062: ldc.i4.4
+		IL_0063: mul
+		IL_0064: add
+		IL_0065: ldind.i4
+		IL_0066: ldloc.3
+		IL_0067: conv.i
+		IL_0068: ldc.i4.8
+		IL_0069: conv.i
+		IL_006a: add
+		IL_006b: ldind.i4
+		IL_006c: add
+		IL_006d: ldloca.s 2
+		IL_006f: ldflda valuetype Peregrine.Fixture.Native/'<Buffer>e__FixedBuffer0' Peregrine.Fixture.Native::Buffer
+		IL_0074: ldflda uint8 Peregrine.Fixture.Native/'<Buffer>e__FixedBuffer0'::FixedElementField
+		IL_0079: conv.u
+		IL_007a: ldc.i4.3
+		IL_007b: conv.i
+		IL_007c: add
+		IL_007d: ldind.u1
+		IL_007e: add
+		IL_007f: sizeof Peregrine.Fixture.Vec2
+		IL_0085: add
+		IL_0086: stloc.s 4
+		IL_0088: leave.s IL_008a
+
+		IL_008a: nop
+		IL_008b: ldloc.s 4
+		IL_008d: ret
+	} // end of method Program::Unsafe
+
+	.method public hidebysig static 
+		string ReadResources () cil managed 
+	{
+		// Method begins at RVA 0x2d40
+		// Header size: 12
+		// Code size: 149 (0x95)
+		.maxstack 7
+		.locals init (
+			[0] class [mscorlib]System.Reflection.Assembly,
+			[1] class [mscorlib]System.Resources.ResourceManager,
+			[2] class [mscorlib]System.IO.Stream,
+			[3] string,
+			[4] object[],
+			[5] bool
+		)
+
+		IL_0000: nop
+		IL_0001: ldtoken Peregrine.Fixture.Program
+		IL_0006: call class [mscorlib]System.Type [mscorlib]System.Type::GetTypeFromHandle(valuetype [mscorlib]System.RuntimeTypeHandle)
+		IL_000b: callvirt instance class [mscorlib]System.Reflection.Assembly [mscorlib]System.Type::get_Assembly()
+		IL_0010: stloc.0
+		IL_0011: ldstr "Peregrine.Fixture.Strings"
+		IL_0016: ldloc.0
+		IL_0017: newobj instance void [mscorlib]System.Resources.ResourceManager::.ctor(string, class [mscorlib]System.Reflection.Assembly)
+		IL_001c: stloc.1
+		IL_001d: ldloc.0
+		IL_001e: ldstr "Peregrine.Fixture.payload.bin"
+		IL_0023: callvirt instance class [mscorlib]System.IO.Stream [mscorlib]System.Reflection.Assembly::GetManifestResourceStream(string)
+		IL_0028: stloc.2
+		.try
+		{
+			IL_0029: nop
+			IL_002a: ldc.i4.4
+			IL_002b: newarr [mscorlib]System.Object
+			IL_0030: stloc.s 4
+			IL_0032: ldloc.s 4
+			IL_0034: ldc.i4.0
+			IL_0035: ldloc.1
+			IL_0036: ldstr "greeting"
+			IL_003b: callvirt instance string [mscorlib]System.Resources.ResourceManager::GetString(string)
+			IL_0040: stelem.ref
+			IL_0041: ldloc.s 4
+			IL_0043: ldc.i4.1
+			IL_0044: ldloc.2
+			IL_0045: brtrue.s IL_004b
+
+			IL_0047: ldc.i4.m1
+			IL_0048: conv.i8
+			IL_0049: br.s IL_0051
+
+			IL_004b: ldloc.2
+			IL_004c: callvirt instance int64 [mscorlib]System.IO.Stream::get_Length()
+
+			IL_0051: nop
+			IL_0052: box [mscorlib]System.Int64
+			IL_0057: stelem.ref
+			IL_0058: ldloc.s 4
+			IL_005a: ldc.i4.2
+			IL_005b: ldc.i4.s 15
+			IL_005d: ldc.i4.0
+			IL_005e: ldc.i4.0
+			IL_005f: ldc.i4.0
+			IL_0060: ldc.i4.1
+			IL_0061: newobj instance void [mscorlib]System.Decimal::.ctor(int32, int32, int32, bool, uint8)
+			IL_0066: box [mscorlib]System.Decimal
+			IL_006b: stelem.ref
+			IL_006c: ldloc.s 4
+			IL_006e: ldc.i4.3
+			IL_006f: ldc.i4.5
+			IL_0070: box Peregrine.Fixture.Level
+			IL_0075: stelem.ref
+			IL_0076: ldloc.s 4
+			IL_0078: call string [mscorlib]System.String::Concat(object[])
+			IL_007d: stloc.3
+			IL_007e: leave.s IL_0092
+		} // end .try
+		finally
+		{
+			IL_0080: ldloc.2
+			IL_0081: ldnull
+			IL_0082: ceq
+			IL_0084: stloc.s 5
+			IL_0086: ldloc.s 5
+			IL_0088: brtrue.s IL_0091
+
+			IL_008a: ldloc.2
+			IL_008b: callvirt instance void [mscorlib]System.IDisposable::Dispose()
+			IL_0090: nop
+
+			IL_0091: endfinally
+		} // end handler
+
+		IL_0092: nop
+		IL_0093: ldloc.3
+		IL_0094: ret
+	} // end of method Program::ReadResources
+
+	.method private hidebysig static 
+		void '<Main>b__0' (
+			object s,
+			class [mscorlib]System.EventArgs e
+		) cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x24b2
+		// Header size: 1
+		// Code size: 13 (0xd)
+		.maxstack 8
+
+		IL_0000: ldsfld int32 Peregrine.Fixture.Program::s_counter
+		IL_0005: ldc.i4.1
+		IL_0006: add
+		IL_0007: stsfld int32 Peregrine.Fixture.Program::s_counter
+		IL_000c: ret
+	} // end of method Program::'<Main>b__0'
+
+	.method private hidebysig static 
+		int32 '<RunAsync>b__9' () cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x28e0
+		// Header size: 12
+		// Code size: 7 (0x7)
+		.maxstack 1
+		.locals init (
+			[0] int32
+		)
+
+		IL_0000: ldc.i4.s 41
+		IL_0002: stloc.0
+		IL_0003: br.s IL_0005
+
+		IL_0005: ldloc.0
+		IL_0006: ret
+	} // end of method Program::'<RunAsync>b__9'
+
+	.method private hidebysig static 
+		string '<Generic>b__11'<T> (
+			!!T x
+		) cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x2adc
+		// Header size: 12
+		// Code size: 33 (0x21)
+		.maxstack 2
+		.locals init (
+			[0] string
+		)
+
+		IL_0000: ldarga.s x
+		IL_0002: constrained. !!T
+		IL_0008: callvirt instance string [mscorlib]System.Object::ToString()
+		IL_000d: ldsfld int32 Peregrine.Fixture.Program::s_counter
+		IL_0012: box [mscorlib]System.Int32
+		IL_0017: call string [mscorlib]System.String::Concat(object, object)
+		IL_001c: stloc.0
+		IL_001d: br.s IL_001f
+
+		IL_001f: ldloc.0
+		IL_0020: ret
+	} // end of method Program::'<Generic>b__11'
+
+	.method private hidebysig static 
+		int32 '<Generic>b__12'<T> (
+			class [mscorlib]System.IO.StringWriter w
+		) cil managed 
+	{
+		.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+			01 00 00 00
+		)
+		// Method begins at RVA 0x2b0c
+		// Header size: 12
+		// Code size: 11 (0xb)
+		.maxstack 1
+		.locals init (
+			[0] int32
+		)
+
+		IL_0000: ldarg.0
+		IL_0001: callvirt instance int32 [mscorlib]System.Object::GetHashCode()
+		IL_0006: stloc.0
+		IL_0007: br.s IL_0009
+
+		IL_0009: ldloc.0
+		IL_000a: ret
+	} // end of method Program::'<Generic>b__12'
+
+	.method private hidebysig specialname rtspecialname static 
+		void .cctor () cil managed 
+	{
+		// Method begins at RVA 0x2df4
+		// Header size: 1
+		// Code size: 11 (0xb)
+		.maxstack 8
+
+		IL_0000: newobj instance void [mscorlib]System.Object::.ctor()
+		IL_0005: stsfld object Peregrine.Fixture.Program::s_lock
+		IL_000a: ret
+	} // end of method Program::.cctor
+
+} // end of class Peregrine.Fixture.Program
+
+.class private auto ansi '<PrivateImplementationDetails>{GUID}'
+	extends [mscorlib]System.Object
+{
+	.custom instance void [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() = (
+		01 00 00 00
+	)
+	// Nested Types
+	.class nested private explicit ansi sealed '__StaticArrayInitTypeSize=64'
+		extends [mscorlib]System.ValueType
+	{
+		.pack 1
+		.size 64
+
+	} // end of class __StaticArrayInitTypeSize=64
+
+
+	// Fields
+	.field assembly static valuetype '<PrivateImplementationDetails>{GUID}'/'__StaticArrayInitTypeSize=64' '$$method0x600000d-1' at I_000020D0
+	.data cil I_000020D0 = bytearray (
+		02 00 00 00 03 00 00 00 05 00 00 00 07 00 00 00
+		0b 00 00 00 0d 00 00 00 11 00 00 00 13 00 00 00
+		17 00 00 00 1d 00 00 00 1f 00 00 00 25 00 00 00
+		29 00 00 00 2b 00 00 00 2f 00 00 00 35 00 00 00
+	)
+	.field assembly static class [mscorlib]System.Collections.Generic.Dictionary`2<string, int32> '$$method0x600002e-1'
+
+} // end of class <PrivateImplementationDetails>{GUID}
+

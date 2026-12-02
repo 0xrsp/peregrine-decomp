@@ -1,0 +1,999 @@
+# Python 3.14.10, magic 2b0e0d0a, marshal version 5, 23 code objects
+
+## code mg_py312
+name: <module>
+qualname: <module>
+filename: mg_py312.py
+firstlineno: 1
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 4
+flags: 0x00000000 0x0
+consts: 11
+  0: 'Peregrine pyc fixture: Python 3.12+ syntax (PEP 695 type parameters, type aliases, PEP 701 f-strings).'
+  1: <code <generic parameters of Pair> line 3>
+  2: 'IntList'
+  3: None
+  4: (1,)
+  5: <code IntList line 4>
+  6: <code <generic parameters of first> line 7>
+  7: <code <generic parameters of bounded> line 11>
+  8: <code <generic parameters of Box> line 15>
+  9: <code fstrings_pep701 line 26>
+  10: <code inlined_comprehension line 35>
+names: 8 __doc__ Pair IntList first bounded Box fstrings_pep701 inlined_comprehension
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 104 bytes 80005200740052011700210034000000000000007401520252035204520517006c013303350b7402520617002100340000000000000074035207170021003400000000000000740452081700210034000000000000007405520917007406520a1700740752032300
+exceptiontable: 
+linetable: f003010101d9006ce7001adf0018d00018f706010114f70801010df708080122f216060113f41202012a
+dis:
+  0          0       RESUME                   0
+
+  1          2       LOAD_CONST               0 ('Peregrine pyc fixture: Python 3.12+ syntax (PEP 695 type parameters, type aliases, PEP 701 f-strings).')
+             4       STORE_NAME               0 (__doc__)
+
+  3          6       LOAD_CONST               1 (<code object <generic parameters of Pair> at 0x0, file "mg_py312.py", line 3>)
+             8       MAKE_FUNCTION
+            10       PUSH_NULL
+            12       CALL                     0
+            20       STORE_NAME               1 (Pair)
+
+  4         22       LOAD_CONST               2 ('IntList')
+            24       LOAD_CONST               3 (None)
+            26       LOAD_CONST               4 ((1,))
+            28       LOAD_CONST               5 (<code object IntList at 0x0, file "mg_py312.py", line 4>)
+            30       MAKE_FUNCTION
+            32       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+            34       BUILD_TUPLE              3
+            36       CALL_INTRINSIC_1        11 (INTRINSIC_TYPEALIAS)
+            38       STORE_NAME               2 (IntList)
+
+  7         40       LOAD_CONST               6 (<code object <generic parameters of first> at 0x0, file "mg_py312.py", line 7>)
+            42       MAKE_FUNCTION
+            44       PUSH_NULL
+            46       CALL                     0
+            54       STORE_NAME               3 (first)
+
+ 11         56       LOAD_CONST               7 (<code object <generic parameters of bounded> at 0x0, file "mg_py312.py", line 11>)
+            58       MAKE_FUNCTION
+            60       PUSH_NULL
+            62       CALL                     0
+            70       STORE_NAME               4 (bounded)
+
+ 15         72       LOAD_CONST               8 (<code object <generic parameters of Box> at 0x0, file "mg_py312.py", line 15>)
+            74       MAKE_FUNCTION
+            76       PUSH_NULL
+            78       CALL                     0
+            86       STORE_NAME               5 (Box)
+
+ 26         88       LOAD_CONST               9 (<code object fstrings_pep701 at 0x0, file "mg_py312.py", line 26>)
+            90       MAKE_FUNCTION
+            92       STORE_NAME               6 (fstrings_pep701)
+
+ 35         94       LOAD_CONST              10 (<code object inlined_comprehension at 0x0, file "mg_py312.py", line 35>)
+            96       MAKE_FUNCTION
+            98       STORE_NAME               7 (inlined_comprehension)
+           100       LOAD_CONST               3 (None)
+           102       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Pair>
+name: <generic parameters of Pair>
+qualname: <generic parameters of Pair>
+filename: mg_py312.py
+firstlineno: 3
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 4
+  0: 'Pair'
+  1: 'T'
+  2: (1,)
+  3: <code Pair line 3>
+names: 0 
+varnames: 0 
+cellvars: 1 T
+freevars: 0 
+code: 36 bytes 610080005200520135073b016f003301520256003301520317006c086c013303350b2300
+exceptiontable: 
+linetable: f88000d0001a8c21d7001ad1001a
+dis:
+  --          0       MAKE_CELL                0 (T)
+
+   3          2       RESUME                   0
+              4       LOAD_CONST               0 ('Pair')
+              6       LOAD_CONST               1 ('T')
+              8       CALL_INTRINSIC_1         7 (INTRINSIC_TYPEVAR)
+             10       COPY                     1
+             12       STORE_DEREF              0 (T)
+             14       BUILD_TUPLE              1
+             16       LOAD_CONST               2 ((1,))
+             18       LOAD_FAST_BORROW         0 (T)
+             20       BUILD_TUPLE              1
+             22       LOAD_CONST               3 (<code object Pair at 0x0, file "mg_py312.py", line 3>)
+             24       MAKE_FUNCTION
+             26       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             28       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+             30       BUILD_TUPLE              3
+             32       CALL_INTRINSIC_1        11 (INTRINSIC_TYPEALIAS)
+             34       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Pair>/Pair
+name: Pair
+qualname: Pair
+filename: mg_py312.py
+firstlineno: 3
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 3
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: 2
+names: 1 tuple
+varnames: 1 .format
+cellvars: 0 
+freevars: 1 T
+code: 52 bytes 3c01800056005e0238840000640300001c00510168015c0000000000000000005301530133022c1a000000000000000000002300
+exceptiontable: 
+linetable: f88000d7001ad0001a8c759051980190548d7bd0001a
+dis:
+  --          0       COPY_FREE_VARS           1
+
+   3          2       RESUME                   0
+              4       LOAD_FAST_BORROW         0 (.format)
+              6       LOAD_SMALL_INT           2
+              8       COMPARE_OP             132 (>)
+             12       POP_JUMP_IF_FALSE        3 (to L1)
+             16       NOT_TAKEN
+             18       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+             20       RAISE_VARARGS            1
+       L1:   22       LOAD_GLOBAL              0 (tuple)
+             32       LOAD_DEREF               1 (T)
+             34       LOAD_DEREF               1 (T)
+             36       BUILD_TUPLE              2
+             38       BINARY_OP               26 ([])
+             50       RETURN_VALUE
+
+## code mg_py312/IntList
+name: IntList
+qualname: IntList
+filename: mg_py312.py
+firstlineno: 4
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: 2
+names: 2 list int
+varnames: 1 .format
+cellvars: 0 
+freevars: 0 
+code: 54 bytes 800056005e0238840000640300001c00510168015c0000000000000000005c0200000000000000002c1a000000000000000000002300
+exceptiontable: 
+linetable: 8000d70018d000188c7494438d79d00018
+dis:
+  4          0       RESUME                   0
+             2       LOAD_FAST_BORROW         0 (.format)
+             4       LOAD_SMALL_INT           2
+             6       COMPARE_OP             132 (>)
+            10       POP_JUMP_IF_FALSE        3 (to L1)
+            14       NOT_TAKEN
+            16       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+            18       RAISE_VARARGS            1
+      L1:   20       LOAD_GLOBAL              0 (list)
+            30       LOAD_GLOBAL              2 (int)
+            40       BINARY_OP               26 ([])
+            52       RETURN_VALUE
+
+## code mg_py312/<generic parameters of first>
+name: <generic parameters of first>
+qualname: <generic parameters of first>
+filename: mg_py312.py
+firstlineno: 7
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 3
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 3
+  0: 'T'
+  1: <code __annotate__ line 7>
+  2: <code first line 7>
+names: 0 
+varnames: 1 .defaults
+cellvars: 1 T
+freevars: 0 
+code: 36 bytes 61018000520035073b016f01330156013301520117006c08520217006c10750236042300
+exceptiontable: 
+linetable: f880008c21f700010114f200010114
+dis:
+  --          0       MAKE_CELL                1 (T)
+
+   7          2       RESUME                   0
+              4       LOAD_CONST               0 ('T')
+              6       CALL_INTRINSIC_1         7 (INTRINSIC_TYPEVAR)
+              8       COPY                     1
+             10       STORE_DEREF              1 (T)
+             12       BUILD_TUPLE              1
+             14       LOAD_FAST_BORROW         1 (T)
+             16       BUILD_TUPLE              1
+             18       LOAD_CONST               1 (<code object __annotate__ at 0x0, file "mg_py312.py", line 7>)
+             20       MAKE_FUNCTION
+             22       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             24       LOAD_CONST               2 (<code object first at 0x0, file "mg_py312.py", line 7>)
+             26       MAKE_FUNCTION
+             28       SET_FUNCTION_ATTRIBUTE  16 (annotate)
+             30       SWAP                     2
+             32       CALL_INTRINSIC_2         4 (INTRINSIC_SET_FUNCTION_TYPE_PARAMS)
+             34       RETURN_VALUE
+
+## code mg_py312/<generic parameters of first>/__annotate__
+name: __annotate__
+qualname: __annotate__
+filename: mg_py312.py
+firstlineno: 7
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 4
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 3
+  0: 2
+  1: 'items'
+  2: 'return'
+names: 1 list
+varnames: 1 format
+cellvars: 0 
+freevars: 1 T
+code: 56 bytes 3c01800056005e0238840000640300001c005101680152015c00000000000000000053012c1a00000000000000000000520253012f022300
+exceptiontable: 
+linetable: f88000f700010114f100010114944498119547f000010114a001f100010114
+dis:
+  --          0       COPY_FREE_VARS           1
+
+   7          2       RESUME                   0
+              4       LOAD_FAST_BORROW         0 (format)
+              6       LOAD_SMALL_INT           2
+              8       COMPARE_OP             132 (>)
+             12       POP_JUMP_IF_FALSE        3 (to L1)
+             16       NOT_TAKEN
+             18       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+             20       RAISE_VARARGS            1
+       L1:   22       LOAD_CONST               1 ('items')
+             24       LOAD_GLOBAL              0 (list)
+             34       LOAD_DEREF               1 (T)
+             36       BINARY_OP               26 ([])
+             48       LOAD_CONST               2 ('return')
+             50       LOAD_DEREF               1 (T)
+             52       BUILD_MAP                2
+             54       RETURN_VALUE
+
+## code mg_py312/<generic parameters of first>/first
+name: first
+qualname: first
+filename: mg_py312.py
+firstlineno: 7
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: 0
+names: 0 
+varnames: 1 items
+cellvars: 0 
+freevars: 0 
+code: 20 bytes 800056005e002c1a000000000000000000002300
+exceptiontable: 
+linetable: 8000d80b1090118d38804f
+dis:
+  7          0       RESUME                   0
+
+  8          2       LOAD_FAST_BORROW         0 (items)
+             4       LOAD_SMALL_INT           0
+             6       BINARY_OP               26 ([])
+            18       RETURN_VALUE
+
+## code mg_py312/<generic parameters of bounded>
+name: <generic parameters of bounded>
+qualname: <generic parameters of bounded>
+filename: mg_py312.py
+firstlineno: 11
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 9
+  0: 'N'
+  1: (1,)
+  2: <code N line 11>
+  3: 'S'
+  4: <code S line 11>
+  5: 'Ts'
+  6: 'P'
+  7: <code __annotate__ line 11>
+  8: <code bounded line 11>
+names: 0 
+varnames: 3 .defaults Ts P
+cellvars: 2 N S
+freevars: 0 
+code: 80 bytes 61036104800052005201520217006c0136033b016f0352035201520417006c0136023b016f04520535093b017001520635083b0170023304560356043302520717006c08520817006c10750236042300
+exceptiontable: 
+linetable: f98000884f8b7c8a4f9856a3039a56a353ab23884ff70001010df30001010d
+dis:
+  --          0       MAKE_CELL                3 (N)
+              2       MAKE_CELL                4 (S)
+
+  11          4       RESUME                   0
+              6       LOAD_CONST               0 ('N')
+              8       LOAD_CONST               1 ((1,))
+             10       LOAD_CONST               2 (<code object N at 0x0, file "mg_py312.py", line 11>)
+             12       MAKE_FUNCTION
+             14       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+             16       CALL_INTRINSIC_2         3 (INTRINSIC_TYPEVAR_WITH_CONSTRAINTS)
+             18       COPY                     1
+             20       STORE_DEREF              3 (N)
+             22       LOAD_CONST               3 ('S')
+             24       LOAD_CONST               1 ((1,))
+             26       LOAD_CONST               4 (<code object S at 0x0, file "mg_py312.py", line 11>)
+             28       MAKE_FUNCTION
+             30       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+             32       CALL_INTRINSIC_2         2 (INTRINSIC_TYPEVAR_WITH_BOUND)
+             34       COPY                     1
+             36       STORE_DEREF              4 (S)
+             38       LOAD_CONST               5 ('Ts')
+             40       CALL_INTRINSIC_1         9 (INTRINSIC_TYPEVARTUPLE)
+             42       COPY                     1
+             44       STORE_FAST               1 (Ts)
+             46       LOAD_CONST               6 ('P')
+             48       CALL_INTRINSIC_1         8 (INTRINSIC_PARAMSPEC)
+             50       COPY                     1
+             52       STORE_FAST               2 (P)
+             54       BUILD_TUPLE              4
+             56       LOAD_FAST_BORROW         3 (N)
+             58       LOAD_FAST_BORROW         4 (S)
+             60       BUILD_TUPLE              2
+             62       LOAD_CONST               7 (<code object __annotate__ at 0x0, file "mg_py312.py", line 11>)
+             64       MAKE_FUNCTION
+             66       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             68       LOAD_CONST               8 (<code object bounded at 0x0, file "mg_py312.py", line 11>)
+             70       MAKE_FUNCTION
+             72       SET_FUNCTION_ATTRIBUTE  16 (annotate)
+             74       SWAP                     2
+             76       CALL_INTRINSIC_2         4 (INTRINSIC_SET_FUNCTION_TYPE_PARAMS)
+             78       RETURN_VALUE
+
+## code mg_py312/<generic parameters of bounded>/N
+name: N
+qualname: N
+filename: mg_py312.py
+firstlineno: 11
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: 2
+names: 2 int float
+varnames: 1 .format
+cellvars: 0 
+freevars: 0 
+code: 44 bytes 800056005e0238840000640300001c00510168015c0000000000000000005c02000000000000000033022300
+exceptiontable: 
+linetable: 80008f7c887c94039455897c
+dis:
+ 11          0       RESUME                   0
+             2       LOAD_FAST_BORROW         0 (.format)
+             4       LOAD_SMALL_INT           2
+             6       COMPARE_OP             132 (>)
+            10       POP_JUMP_IF_FALSE        3 (to L1)
+            14       NOT_TAKEN
+            16       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+            18       RAISE_VARARGS            1
+      L1:   20       LOAD_GLOBAL              0 (int)
+            30       LOAD_GLOBAL              2 (float)
+            40       BUILD_TUPLE              2
+            42       RETURN_VALUE
+
+## code mg_py312/<generic parameters of bounded>/S
+name: S
+qualname: S
+filename: mg_py312.py
+firstlineno: 11
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: 2
+names: 1 str
+varnames: 1 .format
+cellvars: 0 
+freevars: 0 
+code: 32 bytes 800056005e0238840000640300001c00510168015c0000000000000000002300
+exceptiontable: 
+linetable: 8000a703a603
+dis:
+ 11          0       RESUME                   0
+             2       LOAD_FAST_BORROW         0 (.format)
+             4       LOAD_SMALL_INT           2
+             6       COMPARE_OP             132 (>)
+            10       POP_JUMP_IF_FALSE        3 (to L1)
+            14       NOT_TAKEN
+            16       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+            18       RAISE_VARARGS            1
+      L1:   20       LOAD_GLOBAL              0 (str)
+            30       RETURN_VALUE
+
+## code mg_py312/<generic parameters of bounded>/__annotate__
+name: __annotate__
+qualname: __annotate__
+filename: mg_py312.py
+firstlineno: 11
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 6
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 4
+  0: 2
+  1: 'n'
+  2: 's'
+  3: 'return'
+names: 0 
+varnames: 1 format
+cellvars: 0 
+freevars: 2 N S
+code: 38 bytes 3c02800056005e0238840000640300001c00510168015201530152025302520353012f032300
+exceptiontable: 
+linetable: f88000f70001010df10001010db021f00001010db801f00001010db861f10001010d
+dis:
+  --          0       COPY_FREE_VARS           2
+
+  11          2       RESUME                   0
+              4       LOAD_FAST_BORROW         0 (format)
+              6       LOAD_SMALL_INT           2
+              8       COMPARE_OP             132 (>)
+             12       POP_JUMP_IF_FALSE        3 (to L1)
+             16       NOT_TAKEN
+             18       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+             20       RAISE_VARARGS            1
+       L1:   22       LOAD_CONST               1 ('n')
+             24       LOAD_DEREF               1 (N)
+             26       LOAD_CONST               2 ('s')
+             28       LOAD_DEREF               2 (S)
+             30       LOAD_CONST               3 ('return')
+             32       LOAD_DEREF               1 (N)
+             34       BUILD_MAP                3
+             36       RETURN_VALUE
+
+## code mg_py312/<generic parameters of bounded>/bounded
+name: bounded
+qualname: bounded
+filename: mg_py312.py
+firstlineno: 11
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 1
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: None
+names: 0 
+varnames: 2 n s
+cellvars: 0 
+freevars: 0 
+code: 6 bytes 800056002300
+exceptiontable: 
+linetable: 8000d80b0c8048
+dis:
+ 11          0       RESUME                   0
+
+ 12          2       LOAD_FAST_BORROW         0 (n)
+             4       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>
+name: <generic parameters of Box>
+qualname: <generic parameters of Box>
+filename: mg_py312.py
+firstlineno: 15
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 3
+  0: 'T'
+  1: <code Box line 15>
+  2: 'Box'
+names: 0 
+varnames: 1 .generic_base
+cellvars: 2 .type_params T
+freevars: 0 
+code: 52 bytes 610161028000520035073b016f0233016f0115002100560156023302520117006c0852025301350a710034030000000000002300
+exceptiontable: 
+linetable: f980008c21f700080122f700080122f100080122
+dis:
+  --          0       MAKE_CELL                1 (.type_params)
+              2       MAKE_CELL                2 (T)
+
+  15          4       RESUME                   0
+              6       LOAD_CONST               0 ('T')
+              8       CALL_INTRINSIC_1         7 (INTRINSIC_TYPEVAR)
+             10       COPY                     1
+             12       STORE_DEREF              2 (T)
+             14       BUILD_TUPLE              1
+             16       STORE_DEREF              1 (.type_params)
+             18       LOAD_BUILD_CLASS
+             20       PUSH_NULL
+             22       LOAD_FAST_BORROW         1 (.type_params)
+             24       LOAD_FAST_BORROW         2 (T)
+             26       BUILD_TUPLE              2
+             28       LOAD_CONST               1 (<code object Box at 0x0, file "mg_py312.py", line 15>)
+             30       MAKE_FUNCTION
+             32       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             34       LOAD_CONST               2 ('Box')
+             36       LOAD_DEREF               1 (.type_params)
+             38       CALL_INTRINSIC_1        10 (INTRINSIC_SUBSCRIPT_GENERIC)
+             40       STORE_FAST_LOAD_FAST     0 (.generic_base, .generic_base)
+             42       CALL                     3
+             50       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>/Box
+name: Box
+qualname: Box
+filename: mg_py312.py
+firstlineno: 15
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 2
+flags: 0x00000000 0x0
+consts: 8
+  0: 'Box'
+  1: <code __annotate__ line 16>
+  2: <code __init__ line 16>
+  3: <code __annotate__ line 19>
+  4: <code get line 19>
+  5: <code <generic parameters of map> line 22>
+  6: ('item',)
+  7: None
+names: 10 __name__ __module__ __qualname__ __firstlineno__ __type_params__ __init__ get map __static_attributes__ __classdictcell__
+varnames: 0 
+cellvars: 1 __classdict__
+freevars: 2 .type_params T
+code: 102 bytes 3c02610080005d007401520074025e0f740316005a01740416006f00560256003302520117006c08520217006c107405560256003302520317006c08520417006c10740656003301520517006c08210034000000000000007407520674085600740952072300
+exceptiontable: 
+linetable: f987008300f702010519f100010519f706010519f100010519f706010522f700010522f000010522
+dis:
+  --          0       COPY_FREE_VARS           2
+              2       MAKE_CELL                0 (__classdict__)
+
+  15          4       RESUME                   0
+              6       LOAD_NAME                0 (__name__)
+              8       STORE_NAME               1 (__module__)
+             10       LOAD_CONST               0 ('Box')
+             12       STORE_NAME               2 (__qualname__)
+             14       LOAD_SMALL_INT          15
+             16       STORE_NAME               3 (__firstlineno__)
+             18       LOAD_LOCALS
+             20       LOAD_FROM_DICT_OR_DEREF  1 (.type_params)
+             22       STORE_NAME               4 (__type_params__)
+             24       LOAD_LOCALS
+             26       STORE_DEREF              0 (__classdict__)
+
+  16         28       LOAD_FAST_BORROW         2 (T)
+             30       LOAD_FAST_BORROW         0 (__classdict__)
+             32       BUILD_TUPLE              2
+             34       LOAD_CONST               1 (<code object __annotate__ at 0x0, file "mg_py312.py", line 16>)
+             36       MAKE_FUNCTION
+             38       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             40       LOAD_CONST               2 (<code object __init__ at 0x0, file "mg_py312.py", line 16>)
+             42       MAKE_FUNCTION
+             44       SET_FUNCTION_ATTRIBUTE  16 (annotate)
+             46       STORE_NAME               5 (__init__)
+
+  19         48       LOAD_FAST_BORROW         2 (T)
+             50       LOAD_FAST_BORROW         0 (__classdict__)
+             52       BUILD_TUPLE              2
+             54       LOAD_CONST               3 (<code object __annotate__ at 0x0, file "mg_py312.py", line 19>)
+             56       MAKE_FUNCTION
+             58       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             60       LOAD_CONST               4 (<code object get at 0x0, file "mg_py312.py", line 19>)
+             62       MAKE_FUNCTION
+             64       SET_FUNCTION_ATTRIBUTE  16 (annotate)
+             66       STORE_NAME               6 (get)
+
+  22         68       LOAD_FAST_BORROW         0 (__classdict__)
+             70       BUILD_TUPLE              1
+             72       LOAD_CONST               5 (<code object <generic parameters of map> at 0x0, file "mg_py312.py", line 22>)
+             74       MAKE_FUNCTION
+             76       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             78       PUSH_NULL
+             80       CALL                     0
+             88       STORE_NAME               7 (map)
+             90       LOAD_CONST               6 (('item',))
+             92       STORE_NAME               8 (__static_attributes__)
+             94       LOAD_FAST_BORROW         0 (__classdict__)
+             96       STORE_NAME               9 (__classdictcell__)
+             98       LOAD_CONST               7 (None)
+            100       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>/Box/__annotate__
+name: __annotate__
+qualname: Box.__annotate__
+filename: mg_py312.py
+firstlineno: 16
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 4
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 4
+  0: 2
+  1: 'item'
+  2: 'return'
+  3: None
+names: 0 
+varnames: 1 format
+cellvars: 0 
+freevars: 2 T __classdict__
+code: 36 bytes 3c02800056005e0238840000640300001c0051016801520153025a01520252032f022300
+exceptiontable: 
+linetable: f88000f700010519f1000105199951f000010519a034f100010519
+dis:
+  --          0       COPY_FREE_VARS           2
+
+  16          2       RESUME                   0
+              4       LOAD_FAST_BORROW         0 (format)
+              6       LOAD_SMALL_INT           2
+              8       COMPARE_OP             132 (>)
+             12       POP_JUMP_IF_FALSE        3 (to L1)
+             16       NOT_TAKEN
+             18       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+             20       RAISE_VARARGS            1
+       L1:   22       LOAD_CONST               1 ('item')
+             24       LOAD_DEREF               2 (__classdict__)
+             26       LOAD_FROM_DICT_OR_DEREF  1 (T)
+             28       LOAD_CONST               2 ('return')
+             30       LOAD_CONST               3 (None)
+             32       BUILD_MAP                2
+             34       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>/Box/__init__
+name: __init__
+qualname: Box.__init__
+filename: mg_py312.py
+firstlineno: 16
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 2
+flags: 0x08000013 OPTIMIZED, NEWLOCALS, NESTED, METHOD
+consts: 1
+  0: None
+names: 1 item
+varnames: 2 self item
+cellvars: 0 
+freevars: 0 
+code: 18 bytes 800057106e00000000000000000052002300
+exceptiontable: 
+linetable: 8000d814188e09
+dis:
+ 16          0       RESUME                   0
+
+ 17          2       LOAD_FAST_BORROW_LOAD_FAST_BORROW 16 (item, self)
+             4       STORE_ATTR               0 (item)
+            14       LOAD_CONST               0 (None)
+            16       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>/Box/__annotate__
+name: __annotate__
+qualname: Box.__annotate__
+filename: mg_py312.py
+firstlineno: 19
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 2
+  0: 2
+  1: 'return'
+names: 0 
+varnames: 1 format
+cellvars: 0 
+freevars: 2 T __classdict__
+code: 32 bytes 3c02800056005e0238840000640300001c0051016801520153025a012f012300
+exceptiontable: 
+linetable: f88000f700010519f1000105199151f100010519
+dis:
+  --          0       COPY_FREE_VARS           2
+
+  19          2       RESUME                   0
+              4       LOAD_FAST_BORROW         0 (format)
+              6       LOAD_SMALL_INT           2
+              8       COMPARE_OP             132 (>)
+             12       POP_JUMP_IF_FALSE        3 (to L1)
+             16       NOT_TAKEN
+             18       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+             20       RAISE_VARARGS            1
+       L1:   22       LOAD_CONST               1 ('return')
+             24       LOAD_DEREF               2 (__classdict__)
+             26       LOAD_FROM_DICT_OR_DEREF  1 (T)
+             28       BUILD_MAP                1
+             30       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>/Box/get
+name: get
+qualname: Box.get
+filename: mg_py312.py
+firstlineno: 19
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 1
+flags: 0x08000013 OPTIMIZED, NEWLOCALS, NESTED, METHOD
+consts: 1
+  0: None
+names: 1 item
+varnames: 1 self
+cellvars: 0 
+freevars: 0 
+code: 26 bytes 8000560050000000000000000000000000000000000000002300
+exceptiontable: 
+linetable: 8000d80f138f798979d00818
+dis:
+ 19          0       RESUME                   0
+
+ 20          2       LOAD_FAST_BORROW         0 (self)
+             4       LOAD_ATTR                0 (item)
+            24       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>/Box/<generic parameters of map>
+name: <generic parameters of map>
+qualname: Box.<generic parameters of map>
+filename: mg_py312.py
+firstlineno: 22
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 3
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 3
+  0: 'U'
+  1: <code __annotate__ line 22>
+  2: <code map line 22>
+names: 0 
+varnames: 2 .defaults U
+cellvars: 0 
+freevars: 1 __classdict__
+code: 36 bytes 3c018000520035073b017001330156023301520117006c08520217006c10750236042300
+exceptiontable: 
+linetable: f880008c41f700010522f200010522
+dis:
+  --          0       COPY_FREE_VARS           1
+
+  22          2       RESUME                   0
+              4       LOAD_CONST               0 ('U')
+              6       CALL_INTRINSIC_1         7 (INTRINSIC_TYPEVAR)
+              8       COPY                     1
+             10       STORE_FAST               1 (U)
+             12       BUILD_TUPLE              1
+             14       LOAD_FAST_BORROW         2 (__classdict__)
+             16       BUILD_TUPLE              1
+             18       LOAD_CONST               1 (<code object __annotate__ at 0x0, file "mg_py312.py", line 22>)
+             20       MAKE_FUNCTION
+             22       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             24       LOAD_CONST               2 (<code object map at 0x0, file "mg_py312.py", line 22>)
+             26       MAKE_FUNCTION
+             28       SET_FUNCTION_ATTRIBUTE  16 (annotate)
+             30       SWAP                     2
+             32       CALL_INTRINSIC_2         4 (INTRINSIC_SET_FUNCTION_TYPE_PARAMS)
+             34       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>/Box/<generic parameters of map>/__annotate__
+name: __annotate__
+qualname: Box.__annotate__
+filename: mg_py312.py
+firstlineno: 22
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 4
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 5
+  0: 2
+  1: 'fn'
+  2: 'Callable[[T], U]'
+  3: 'return'
+  4: 'Box[U]'
+names: 0 
+varnames: 1 format
+cellvars: 0 
+freevars: 1 __classdict__
+code: 34 bytes 3c01800056005e0238840000640300001c005101680152015202520352042f022300
+exceptiontable: 
+linetable: f88000f700010522f100010522d0192bf000010522b008f100010522
+dis:
+  --          0       COPY_FREE_VARS           1
+
+  22          2       RESUME                   0
+              4       LOAD_FAST_BORROW         0 (format)
+              6       LOAD_SMALL_INT           2
+              8       COMPARE_OP             132 (>)
+             12       POP_JUMP_IF_FALSE        3 (to L1)
+             16       NOT_TAKEN
+             18       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+             20       RAISE_VARARGS            1
+       L1:   22       LOAD_CONST               1 ('fn')
+             24       LOAD_CONST               2 ('Callable[[T], U]')
+             26       LOAD_CONST               3 ('return')
+             28       LOAD_CONST               4 ('Box[U]')
+             30       BUILD_MAP                2
+             32       RETURN_VALUE
+
+## code mg_py312/<generic parameters of Box>/Box/<generic parameters of map>/map
+name: map
+qualname: Box.map
+filename: mg_py312.py
+firstlineno: 22
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 5
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: None
+names: 2 Box item
+varnames: 2 self fn
+cellvars: 0 
+freevars: 0 
+code: 56 bytes 80005c0100000000000000005601210056005002000000000000000000000000000000000000340100000000000034010000000000002300
+exceptiontable: 
+linetable: 8000dc0f129132906497699169933dd30f21d00821
+dis:
+ 22          0       RESUME                   0
+
+ 23          2       LOAD_GLOBAL              1 (Box + NULL)
+            12       LOAD_FAST_BORROW         1 (fn)
+            14       PUSH_NULL
+            16       LOAD_FAST_BORROW         0 (self)
+            18       LOAD_ATTR                2 (item)
+            38       CALL                     1
+            46       CALL                     1
+            54       RETURN_VALUE
+
+## code mg_py312/fstrings_pep701
+name: fstrings_pep701
+qualname: fstrings_pep701
+filename: mg_py312.py
+firstlineno: 26
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 5
+stacksize: 3
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: '-'
+names: 2 join len
+varnames: 5 items sep a b c
+cellvars: 0 
+freevars: 0 
+code: 78 bytes 800052005001000000000000000000000000000000000000560034010000000000000c00700254010c000c0070035c030000000000000000560034010000000000000c0070045723560433032300
+exceptiontable: 
+linetable: 8000d80b0e8f38893890458b3fd00a1b8041d80e118855882a8041e4080b88458b0af003020b068041f006000c0d90118837804e
+dis:
+ 26          0       RESUME                   0
+
+ 27          2       LOAD_CONST               0 ('-')
+             4       LOAD_ATTR                1 (join + NULL|self)
+            24       LOAD_FAST_BORROW         0 (items)
+            26       CALL                     1
+            34       FORMAT_SIMPLE
+            36       STORE_FAST               2 (a)
+
+ 28         38       LOAD_FAST                1 (sep)
+            40       FORMAT_SIMPLE
+            42       FORMAT_SIMPLE
+            44       STORE_FAST               3 (b)
+
+ 30         46       LOAD_GLOBAL              3 (len + NULL)
+            56       LOAD_FAST_BORROW         0 (items)
+            58       CALL                     1
+
+ 29         66       FORMAT_SIMPLE
+            68       STORE_FAST               4 (c)
+
+ 32         70       LOAD_FAST_BORROW_LOAD_FAST_BORROW 35 (a, b)
+            72       LOAD_FAST_BORROW         4 (c)
+            74       BUILD_TUPLE              3
+            76       RETURN_VALUE
+
+## code mg_py312/inlined_comprehension
+name: inlined_comprehension
+qualname: inlined_comprehension
+filename: mg_py312.py
+firstlineno: 35
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: 1
+names: 0 
+varnames: 3 data seen x
+cellvars: 0 
+freevars: 0 
+code: 68 bytes 80005e01700156001000550275022e007502460b0000712156022c05000000000000000000004e024b0d000009001e007502700256013302230075021f00750270026900
+exceptiontable: 87111d04
+linetable: 8000d80b0c8044d91e22d30b239964981190318f4888489964d10b23a054d00b29d00429f9d20b23
+dis:
+  35          0       RESUME                   0
+
+  36          2       LOAD_SMALL_INT           1
+              4       STORE_FAST               1 (seen)
+
+  37          6       LOAD_FAST_BORROW         0 (data)
+              8       GET_ITER
+             10       LOAD_FAST_AND_CLEAR      2 (x)
+             12       SWAP                     2
+       L1:   14       BUILD_LIST               0
+             16       SWAP                     2
+       L2:   18       FOR_ITER                11 (to L3)
+             22       STORE_FAST_LOAD_FAST    33 (x, seen)
+             24       LOAD_FAST_BORROW         2 (x)
+             26       BINARY_OP                5 (*)
+             38       LIST_APPEND              2
+             40       JUMP_BACKWARD           13 (to L2)
+       L3:   44       END_FOR
+             46       POP_ITER
+       L4:   48       SWAP                     2
+             50       STORE_FAST               2 (x)
+             52       LOAD_FAST_BORROW         1 (seen)
+             54       BUILD_TUPLE              2
+             56       RETURN_VALUE
+
+  --   L5:   58       SWAP                     2
+             60       POP_TOP
+
+  37         62       SWAP                     2
+             64       STORE_FAST               2 (x)
+             66       RERAISE                  0
+ExceptionTable:
+  L1 to L4 -> L5 [2]

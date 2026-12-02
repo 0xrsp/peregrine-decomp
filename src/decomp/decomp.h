@@ -22,8 +22,8 @@ struct DecompProto {
     bool variadic;
     const char* name;               // display name (null = analysis name)
     const char* arg_names[16];      // optional
-    char arg_type[16][40];          // optional C type text per argument ("LPCWSTR", "struct _FOO *"), "" = by size
-    char ret_type[40];
+    char arg_type[16][96];          // optional C type text per argument ("LPCWSTR", "struct _FOO *"), "" = by size
+    char ret_type[96];              // (96: IL2CPP class names such as "struct Models_References_Battle_X_o *")
 };
 
 // Asked for every call target (function start or import IAT slot) and for the function being decompiled.
@@ -51,6 +51,11 @@ typedef u32 (*DecompVarsFn)(void* user, Rva func, DebugVar* out, u32 cap);
 // `at` is its start, "always inline"): 0 = no choice, 1 = inline, 2 = never inline. db_decomp_inline answers from the
 // database (UT_INLINE).
 typedef u8 (*DecompInlineFn)(void* user, Rva at, bool func);
+
+// Member path of the bytes [p + off, p + off + size) for a variable declared as `T *` with T a struct / union (the
+// prototype's C type text, "struct Game_Player_o *"): writes "fields.hp" and returns true, false when no member starts
+// there with that size. db_decomp_field (user = the Database*) answers from the program's type table.
+typedef bool (*DecompFieldFn)(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap);
 
 // Readability passes over the output (DESIGN.md §6.6 "Output passes"); all semantics-preserving. DecompOptions.fold_off
 // turns single ones off (zero = all on).
@@ -88,6 +93,7 @@ struct DecompOptions {
     u8 decls;                       // DecompDecls
     u8 inline_mode;                 // DecompInlineMode
     DecompInlineFn inline_choice;   // user records (inline this call / always inline this function), null = none
+    DecompFieldFn field;            // members of typed struct pointers (`p->fields.hp`), called with `user`; null = none
     u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
 };
 

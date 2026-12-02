@@ -3,6 +3,7 @@
 #include "app/stack_names.h"
 #include "db/db_types.h"
 #include "core/vec.h"
+#include "fmt/vm/isa.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -949,7 +950,7 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             pad_to(t, t->body_col);
             put(t, "; segment ", 10, LT_COMMENT);
             if (s) {
-                put(t, s->name, (u32)strnlen(s->name, sizeof(s->name)), LT_SEGMENT, r);
+                put(t, seg_display_name(s), (u32)strlen(seg_display_name(s)), LT_SEGMENT, r);
                 putf(t, LT_COMMENT, RVA_NONE, "  %llX-%llX  size 0x%X  %c%c%c%s", (unsigned long long)(img->base + s->rva),
                      (unsigned long long)(img->base + s->rva + s->vsize), s->vsize, (s->flags & SEG_READ) ? 'r' : '-',
                      (s->flags & SEG_WRITE) ? 'w' : '-', (s->flags & SEG_EXEC) ? 'x' : '-',
@@ -1088,8 +1089,14 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             cap.a = a;
             cap.n = 0;
             const u32 left = img->mem_size - r;
-            x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, an_cs_base(a, r), buf, sizeof(buf),
-                          capture_symbolize, &cap);
+            if (an_is_vm_code(a, r)) {          // bytecode: the ISA table (fmt/vm/isa.h)
+                IsaCtx ic;
+                const u8 isa = isa_ctx_at(img, r, &ic);
+                isa_format_text(&ic, isa, r, buf, sizeof(buf), capture_symbolize, &cap);
+            } else {
+                x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, an_cs_base(a, r), buf, sizeof(buf),
+                              capture_symbolize, &cap);
+            }
             put_insn_text(t, ix, r, fmt, buf, &cap, flow);
             const Rva target = i != NONE ? a->insns[i].target : RVA_NONE;
             if (target != RVA_NONE) {

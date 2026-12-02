@@ -1,0 +1,40 @@
+[setup]	key	value
+app_name	Peregrine Inno fixture
+app_version	1.2.3
+app_publisher	Peregrine fixtures
+app_id	{{8C6B1E52-5C0B-4F43-9B0F-7A2A7D51F0A1}
+default_dir	{pf}\PeregrineInnoFixture
+default_group	Peregrine Inno fixture
+privileges	lowest
+[types]	name	description	flags
+full	Full installation	-
+custom	Custom installation	iscustom
+[components]	name	description	types	flags
+core	Core files	full custom	fixed
+tools	x64 tool	full	-
+[tasks]	name	description	components	flags
+desktopicon	Create a desktop icon	-	unchecked
+runtool	Run the tool after install	tools	-
+[dirs]	name	flags
+{app}\data	-
+{app}\logs	uninsalwaysuninstall
+[icons]	name	filename	parameters	tasks
+{group}\Peregrine App	{app}\app.exe	--from-icon	-
+{userdesktop}\Peregrine App	{app}\app.exe	-	desktopicon
+[ini]	filename	section	key	string
+{app}\data\config.ini	runtime	installed_by	inno
+[registry]	root	subkey	type	name	data	flags
+HKCU	Software\PeregrineInnoFixture	string	InstallDir	{app}	uninsdeletekey
+HKCU	Software\PeregrineInnoFixture	dword	Version	$00010203	-
+HKCU	Software\PeregrineInnoFixture\Options	multisz	Flags	one{break}two	-
+[run]	filename	parameters	tasks	flags
+{app}\app.exe	--postinstall	-	postinstall nowait skipifsilent
+{app}\bin\tool64.exe	--task	runtool	runhidden
+[uninstallrun]	filename	parameters	flags
+{app}\app.exe	--uninstall	runhidden
+[installdelete]	type	name
+files	{app}\logs\old.log
+[uninstalldelete]	type	name
+filesandordirs	{app}\logs
+[code]	procedures
+PgAnswer, InitializeSetup, CurStepChanged

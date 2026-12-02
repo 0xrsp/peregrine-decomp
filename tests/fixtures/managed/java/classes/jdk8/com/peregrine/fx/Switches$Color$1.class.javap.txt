@@ -1,0 +1,79 @@
+Classfile /com/peregrine/fx/Switches$Color$1.class
+  SHA-256 checksum bad89538201cf51c71c56e7da2852a1d526d5777571a55652ec6f7817fdb3b6d
+  Compiled from "Switches.java"
+final class com.peregrine.fx.Switches$Color$1 extends com.peregrine.fx.Switches$Color
+  minor version: 0
+  major version: 52
+  flags: (0x4030) ACC_FINAL, ACC_SUPER, ACC_ENUM
+  this_class: #3                          // com/peregrine/fx/Switches$Color$1
+  super_class: #4                         // com/peregrine/fx/Switches$Color
+  interfaces: 0, fields: 0, methods: 2, attributes: 3
+Constant pool:
+   #1 = Methodref          #4.#21         // com/peregrine/fx/Switches$Color."<init>":(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches$1;)V
+   #2 = String             #22            // B!
+   #3 = Class              #23            // com/peregrine/fx/Switches$Color$1
+   #4 = Class              #25            // com/peregrine/fx/Switches$Color
+   #5 = Utf8               <init>
+   #6 = Utf8               (Ljava/lang/String;ILjava/lang/String;)V
+   #7 = Utf8               Code
+   #8 = Utf8               LineNumberTable
+   #9 = Utf8               LocalVariableTable
+  #10 = Utf8               this
+  #11 = Utf8               Color
+  #12 = Utf8               InnerClasses
+  #13 = Utf8               Lcom/peregrine/fx/Switches$Color$1;
+  #14 = Utf8               tag
+  #15 = Utf8               Ljava/lang/String;
+  #16 = Utf8               code
+  #17 = Utf8               ()Ljava/lang/String;
+  #18 = Utf8               SourceFile
+  #19 = Utf8               Switches.java
+  #20 = Utf8               EnclosingMethod
+  #21 = NameAndType        #5:#27         // "<init>":(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches$1;)V
+  #22 = Utf8               B!
+  #23 = Utf8               com/peregrine/fx/Switches$Color$1
+  #24 = Class              #28            // com/peregrine/fx/Switches
+  #25 = Utf8               com/peregrine/fx/Switches$Color
+  #26 = Class              #29            // com/peregrine/fx/Switches$1
+  #27 = Utf8               (Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches$1;)V
+  #28 = Utf8               com/peregrine/fx/Switches
+  #29 = Utf8               com/peregrine/fx/Switches$1
+{
+  com.peregrine.fx.Switches$Color$1(java.lang.String, int, java.lang.String);
+    descriptor: (Ljava/lang/String;ILjava/lang/String;)V
+    flags: (0x0000)
+    Code:
+      stack=5, locals=4, args_size=4
+         0: aload_0
+         1: aload_1
+         2: iload_2
+         3: aload_3
+         4: aconst_null
+         5: invokespecial #1                  // Method com/peregrine/fx/Switches$Color."<init>":(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches$1;)V
+         8: return
+      LineNumberTable:
+        line 6: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       9     0  this   Lcom/peregrine/fx/Switches$Color$1;
+            0       9     3   tag   Ljava/lang/String;
+
+  java.lang.String code();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: ldc           #2                  // String B!
+         2: areturn
+      LineNumberTable:
+        line 8: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       3     0  this   Lcom/peregrine/fx/Switches$Color$1;
+}
+SourceFile: "Switches.java"
+EnclosingMethod: #4.#0                  // com.peregrine.fx.Switches$Color
+InnerClasses:
+  public static #11= #4 of #24;           // Color=class com/peregrine/fx/Switches$Color of class com/peregrine/fx/Switches
+  static #3;                              // class com/peregrine/fx/Switches$Color$1
+  static #26;                             // class com/peregrine/fx/Switches$1

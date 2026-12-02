@@ -33,8 +33,8 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Last item / last byte", GROUP_MOVE },
     { "Previous function", GROUP_MOVE },
     { "Next function", GROUP_MOVE },
-    { "Previous token on the line, highlights its uses (listing) / byte (hex)", GROUP_MOVE },
-    { "Next token on the line, highlights its uses (listing) / byte (hex)", GROUP_MOVE },
+    { "Previous token on the line, highlights its uses (listing) / byte (hex) / collapse (Members) / previous table (Metadata)", GROUP_MOVE },
+    { "Next token on the line, highlights its uses (listing) / byte (hex) / expand (Members) / next table (Metadata)", GROUP_MOVE },
 
     { "Listing", GROUP_PANELS },
     { "Functions", GROUP_PANELS },
@@ -58,6 +58,9 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Types (program types: struct editor; bundled type libraries)", GROUP_PANELS },
     { "Stack frame of the current function (name / type its slots)", GROUP_PANELS },
     { "Project (programs of a .pgproj, callers in the other programs)", GROUP_PANELS },
+    { "Members (containers, installers, wrappers: nested member tree, open, extract)", GROUP_PANELS },
+    { "Manifest (the program's description of itself: module, versions, entry, dependencies, payloads)", GROUP_PANELS },
+    { "Metadata (raw format tables: sortable, filterable)", GROUP_PANELS },
     { "Command palette (every command of the CLI / MCP table)", GROUP_PANELS },
     { "Focus the filter box (from the listing: the Functions filter)", GROUP_PANELS },
     { "Clear the filter", GROUP_PANELS },
@@ -95,6 +98,17 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Graph: 100 %", GROUP_VIEW },
     { "Reset the panel layout", GROUP_VIEW },
     { "Keyboard shortcuts", GROUP_VIEW },
+
+    { "Emulate the cursor's function (arguments, stubs; then run / step with the keys below)", GROUP_EMU },
+    { "Emulator: run / continue", GROUP_EMU },
+    { "Emulator: step into", GROUP_EMU },
+    { "Emulator: step over", GROUP_EMU },
+    { "Emulator: step out (run until the function returns)", GROUP_EMU },
+    { "Emulator: run to the cursor", GROUP_EMU },
+    { "Emulator: break (stop the run)", GROUP_EMU },
+    { "Emulator: toggle a breakpoint at the cursor", GROUP_EMU },
+    { "Emulator: take a snapshot", GROUP_EMU },
+    { "Emulator panels", GROUP_EMU },
 };
 
 // Order matters only for display: the first key of a command is the one the menus show.
@@ -161,6 +175,9 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Shift | ImGuiKey_F1, CMD_SHOW_TYPES, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_K, CMD_SHOW_FRAME, KS_LISTING, 0 },
     { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_P, CMD_SHOW_PROJECT, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_M, CMD_SHOW_MEMBERS, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F, CMD_SHOW_MANIFEST, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_T, CMD_SHOW_METADATA, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P, CMD_PALETTE, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_F, CMD_FILTER, KS_GLOBAL, 0 },
     { ImGuiKey_Escape, CMD_CLEAR_FILTER, KS_LIST, 0 },
@@ -204,17 +221,28 @@ const Hotkey g_hotkeys[] = {
     { ImGuiKey_KeypadSubtract, CMD_GRAPH_ZOOM_OUT, KS_GRAPH, HK_REPEAT },
     { ImGuiKey_1, CMD_GRAPH_ZOOM_100, KS_GRAPH, 0 },
     { ImGuiKey_F1, CMD_HELP, KS_GLOBAL, HK_IN_TEXT },
+
+    { ImGuiMod_Shift | ImGuiKey_F9, CMD_EMU_START, KS_GLOBAL, 0 },
+    { ImGuiKey_F9, CMD_EMU_RUN, KS_GLOBAL, 0 },
+    { ImGuiKey_F7, CMD_EMU_STEP, KS_GLOBAL, HK_REPEAT },
+    { ImGuiKey_F8, CMD_EMU_STEP_OVER, KS_GLOBAL, HK_REPEAT },
+    { ImGuiMod_Ctrl | ImGuiKey_F9, CMD_EMU_STEP_OUT, KS_GLOBAL, 0 },
+    { ImGuiKey_F4, CMD_EMU_RUN_TO, KS_GLOBAL, 0 },
+    { ImGuiKey_F12, CMD_EMU_BREAK, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiKey_F2, CMD_EMU_TOGGLE_BP, KS_GLOBAL, 0 },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_F9, CMD_EMU_SNAPSHOT, KS_GLOBAL, 0 },
+    { ImGuiMod_Alt | ImGuiKey_F9, CMD_EMU_SHOW, KS_GLOBAL, HK_IN_TEXT },
 };
 const u32 g_hotkey_count = ARRAY_COUNT(g_hotkeys);
 
 const char* group_name(u8 group) {
-    static const char* const names[GROUP_COUNT] = { "File", "Navigate", "Move", "Panels", "Edit", "View" };
+    static const char* const names[GROUP_COUNT] = { "File", "Navigate", "Move", "Panels", "Edit", "View", "Emulator" };
     return group < GROUP_COUNT ? names[group] : "?";
 }
 
 const char* scope_name(u8 scope) {
     static const char* const names[] = { "anywhere", "listing, graph, decompiler", "lists", "listing, graph, decompiler, hex, lists",
-                                         "listing, decompiler, hex", "graphs" };
+                                         "listing, decompiler, hex, Members, Metadata", "graphs" };
     return scope < ARRAY_COUNT(names) ? names[scope] : "?";
 }
 

@@ -1,0 +1,100 @@
+Classfile /com/peregrine/fx25/Modern25$Checked.class
+  SHA-256 checksum 83e0b37e602c78623c9c2f5e4a72bef6629a387b7bf0ac7e79675a3c1a82e040
+  Compiled from "Modern25.java"
+class com.peregrine.fx25.Modern25$Checked extends com.peregrine.fx25.Modern25$Base
+  minor version: 0
+  major version: 69
+  flags: (0x0020) ACC_SUPER
+  this_class: #16                         // com/peregrine/fx25/Modern25$Checked
+  super_class: #22                        // com/peregrine/fx25/Modern25$Base
+  interfaces: 0, fields: 1, methods: 1, attributes: 3
+Constant pool:
+   #1 = Class              #2             // java/lang/IllegalArgumentException
+   #2 = Utf8               java/lang/IllegalArgumentException
+   #3 = String             #4             // size
+   #4 = Utf8               size
+   #5 = Methodref          #1.#6          // java/lang/IllegalArgumentException."<init>":(Ljava/lang/String;)V
+   #6 = NameAndType        #7:#8          // "<init>":(Ljava/lang/String;)V
+   #7 = Utf8               <init>
+   #8 = Utf8               (Ljava/lang/String;)V
+   #9 = Methodref          #10.#11        // java/lang/String.strip:()Ljava/lang/String;
+  #10 = Class              #12            // java/lang/String
+  #11 = NameAndType        #13:#14        // strip:()Ljava/lang/String;
+  #12 = Utf8               java/lang/String
+  #13 = Utf8               strip
+  #14 = Utf8               ()Ljava/lang/String;
+  #15 = Fieldref           #16.#17        // com/peregrine/fx25/Modern25$Checked.label:Ljava/lang/String;
+  #16 = Class              #18            // com/peregrine/fx25/Modern25$Checked
+  #17 = NameAndType        #19:#20        // label:Ljava/lang/String;
+  #18 = Utf8               com/peregrine/fx25/Modern25$Checked
+  #19 = Utf8               label
+  #20 = Utf8               Ljava/lang/String;
+  #21 = Methodref          #22.#23        // com/peregrine/fx25/Modern25$Base."<init>":(I)V
+  #22 = Class              #24            // com/peregrine/fx25/Modern25$Base
+  #23 = NameAndType        #7:#25         // "<init>":(I)V
+  #24 = Utf8               com/peregrine/fx25/Modern25$Base
+  #25 = Utf8               (I)V
+  #26 = Utf8               (ILjava/lang/String;)V
+  #27 = Utf8               Code
+  #28 = Utf8               LineNumberTable
+  #29 = Utf8               LocalVariableTable
+  #30 = Utf8               this
+  #31 = Utf8               Lcom/peregrine/fx25/Modern25$Checked;
+  #32 = Utf8               I
+  #33 = Utf8               normalized
+  #34 = Utf8               StackMapTable
+  #35 = Utf8               SourceFile
+  #36 = Utf8               Modern25.java
+  #37 = Utf8               NestHost
+  #38 = Class              #39            // com/peregrine/fx25/Modern25
+  #39 = Utf8               com/peregrine/fx25/Modern25
+  #40 = Utf8               InnerClasses
+  #41 = Utf8               Checked
+  #42 = Utf8               Base
+{
+  final java.lang.String label;
+    descriptor: Ljava/lang/String;
+    flags: (0x0010) ACC_FINAL
+
+  com.peregrine.fx25.Modern25$Checked(int, java.lang.String);
+    descriptor: (ILjava/lang/String;)V
+    flags: (0x0000)
+    Code:
+      stack=3, locals=4, args_size=3
+         0: iload_1
+         1: ifge          14
+         4: new           #1                  // class java/lang/IllegalArgumentException
+         7: dup
+         8: ldc           #3                  // String size
+        10: invokespecial #5                  // Method java/lang/IllegalArgumentException."<init>":(Ljava/lang/String;)V
+        13: athrow
+        14: aload_2
+        15: invokevirtual #9                  // Method java/lang/String.strip:()Ljava/lang/String;
+        18: astore_3
+        19: aload_0
+        20: aload_3
+        21: putfield      #15                 // Field label:Ljava/lang/String;
+        24: aload_0
+        25: iload_1
+        26: invokespecial #21                 // Method com/peregrine/fx25/Modern25$Base."<init>":(I)V
+        29: return
+      LineNumberTable:
+        line 18: 0
+        line 19: 14
+        line 20: 19
+        line 21: 24
+        line 22: 29
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      30     0  this   Lcom/peregrine/fx25/Modern25$Checked;
+            0      30     1  size   I
+            0      30     2 label   Ljava/lang/String;
+           19      11     3 normalized   Ljava/lang/String;
+      StackMapTable: number_of_entries = 1
+        frame_type = 14 /* same */
+}
+SourceFile: "Modern25.java"
+NestHost: class com/peregrine/fx25/Modern25
+InnerClasses:
+  static #41= #16 of #38;                 // Checked=class com/peregrine/fx25/Modern25$Checked of class com/peregrine/fx25/Modern25
+  static #42= #22 of #38;                 // Base=class com/peregrine/fx25/Modern25$Base of class com/peregrine/fx25/Modern25

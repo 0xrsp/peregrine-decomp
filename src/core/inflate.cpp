@@ -145,10 +145,18 @@ static u8 codes(BitIn* s, Out* o, const Huff* lens, const Huff* dists) {
         if (dsym < 0 || dsym >= 30) return DEC_BAD;
         const u64 dist = DBASE[dsym] + bits(s, DEXT[dsym]);
         if (overrun(s)) return DEC_BAD;
-        if (dist > o->b->size) return DEC_BAD;          // before the start of the output
-        for (u32 i = 0; i < len; ++i) {
-            if (!put(o, o->b->data[o->b->size - dist])) return o->limited ? DEC_LIMIT : DEC_NOMEM;
-        }
+        DecBuf* b = o->b;
+        if (dist > b->size) return DEC_BAD;             // before the start of the output
+        // The whole match at once (was one put() per byte: the hot loop of jar / apk loading).
+        const u64 room = o->cap - b->size;
+        const u32 n = len <= room ? len : (u32)room;
+        if (b->size + n > b->cap && !dec_reserve(b, b->size + n, o->cap)) return DEC_NOMEM;
+        u8* d = b->data + b->size;
+        const u8* from = d - dist;
+        if (dist >= n) memcpy(d, from, n);
+        else for (u32 i = 0; i < n; ++i) d[i] = from[i];      // overlapping: repeats the last `dist` bytes
+        b->size += n;
+        if (n < len) { o->limited = true; return DEC_LIMIT; }
     }
 }
 
@@ -241,6 +249,10 @@ static u8 inflate_into(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed
 
 u8 inflate_raw(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {
     *out = {};
+    return inflate_into(src, n, cap, out, consumed);
+}
+
+u8 inflate_raw_append(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {
     return inflate_into(src, n, cap, out, consumed);
 }
 

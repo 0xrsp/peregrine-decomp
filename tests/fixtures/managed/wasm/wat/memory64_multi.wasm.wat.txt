@@ -1,0 +1,41 @@
+(module $mem64
+  (type (;0;) (func (param i64) (result i64)))
+  (func $m64ops (type 0) (param $p i64) (result i64)
+    local.get $p
+    i64.load offset=8
+    local.get $p
+    i32.load8_u
+    drop
+    i32.const 4
+    i32.load $m32
+    drop
+    local.get $p
+    local.get $p
+    i64.store
+    i32.const 0
+    i32.const 7
+    i32.store8 $m32 offset=3
+    memory.size
+    drop
+    i64.const 1
+    memory.grow
+    drop
+    memory.size $m32
+    drop
+    local.get $p
+    i64.const 0
+    i64.const 16
+    memory.copy
+    i32.const 0
+    i64.const 0
+    i32.const 4
+    memory.copy $m32 $m64
+    local.get $p
+    i32.const 0
+    i64.const 4
+    memory.fill)
+  (memory $m64 i64 1 16)
+  (memory $m32 1)
+  (data (;0;) (i64.const 8) "mem64 data")
+  (data (;1;) (memory $m32) (i32.const 0) "second memory")
+  (@custom "name" "\00\06\05mem64\01\09\01\00\06m64ops\02\06\01\00\01\00\01p\06\0b\02\00\03m64\01\03m32"))

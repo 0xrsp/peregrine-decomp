@@ -27,7 +27,8 @@ enum BlockFlags : u16 {
     BLK_SWITCH = 32,                  // ends with a jump table (successors are the cases)
 };
 
-enum EdgeKind : u8 { EDGE_FALL, EDGE_JUMP, EDGE_COND_TAKEN, EDGE_COND_FALL, EDGE_SWITCH };
+enum EdgeKind : u8 { EDGE_FALL, EDGE_JUMP, EDGE_COND_TAKEN, EDGE_COND_FALL, EDGE_SWITCH,
+                     EDGE_EH /* try region -> handler: only in graph/callgraph.h FlowGraph (bytecode), never in Analysis.edges */ };
 
 enum FuncFlags : u32 {                // why the function exists + properties
     FN_ENTRY = 1 << 0,
@@ -79,7 +80,8 @@ struct Func {
     u32 entry_block;
     u32 insn_count;
     u32 flags;                        // FuncFlags
-    const char* name;                 // export / thunk name (demangled display form), or null (shown as sub_<va>)
+    u8 isa;                           // Isa of its code (fmt/image.h): x86-only passes skip bytecode functions
+    const char* name;                 // export / thunk / method name (display form), or null (shown as sub_<va>)
 };
 
 struct Xref {
@@ -208,8 +210,16 @@ struct AnalysisOptions {
 };
 
 // Runs the full auto-analysis. `progress` and `opts` may be null. False when cancelled or out of memory (`a` is
-// then freed).
+// then freed). Bytecode (Image.vm, docs/MANAGED.md §2.4): the x86 pipeline runs on x86 code only (IsaRanges are
+// data to it); methods are decoded through the ISA table and merged in by vm_analyze (analysis/vm_pass.cpp).
 bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, const AnalysisOptions* opts = nullptr);
+// The bytecode part (vm_pass.cpp): decodes every method with code, builds its blocks / edges / function (exact
+// extents), xrefs from branch / call / data operands, the module's literals as strings, and merges them into the
+// tables of `a` (renumbering functions / blocks). No-op without a module.
+bool vm_analyze(Analysis* a);
+bool vm_empty_tables(Analysis* a);      // empty (non-null) tables for an image without x86 code
+// Is the instruction at rva bytecode (not x86)?
+inline bool an_is_vm_code(const Analysis* a, Rva rva) { return !isa_is_x86(image_isa_at(&a->prog->img, rva)); }
 void analysis_free(Analysis* a);
 
 // ---- queries (binary searches over the sorted tables) ----

@@ -1,0 +1,48 @@
+
+s       2595 Tue Dec 01 16:13:48 PST 2026 META-INF/MANIFEST.MF
+
+      >>> Signer
+      X.509, CN=Peregrine Fixture, O=Peregrine Tests, C=US
+      Signature algorithm: SHA384withRSA, 2048-bit key
+      [certificate is valid from 12/1/26, 4:13 PM to 11/7/26, 4:13 PM]
+      [Invalid certificate chain: PKIX path building failed: sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path to requested target]
+
+        2518 Tue Dec 01 16:13:48 PST 2026 META-INF/FIXTURE.SF (and 1 more)
+
+      (Signature related entries)
+
+           0 Thu Jan 01 00:00:00 PST 2026 META-INF/ (and 4 more)
+
+      (Directory entries)
+
+sm        22 Thu Jan 01 00:00:00 PST 2026 META-INF/services/java.lang.Runnable (and 20 more)
+
+      >>> Signer
+      X.509, CN=Peregrine Fixture, O=Peregrine Tests, C=US
+      Signature algorithm: SHA384withRSA, 2048-bit key
+      [certificate is valid from 12/1/26, 4:13 PM to 11/7/26, 4:13 PM]
+      [Invalid certificate chain: PKIX path building failed: sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path to requested target]
+
+ m         0 Thu Jan 01 00:00:00 PST 2026 com/peregrine/fx/
+
+      (Directory entries)
+
+
+  s = signature was verified 
+  m = entry is listed in manifest
+  k = at least one certificate was found in keystore
+
+- Signed by "CN=Peregrine Fixture, O=Peregrine Tests, C=US"
+    Digest algorithm: SHA-256
+    Signature algorithm: SHA256withRSA, 2048-bit key
+    Warning: nonexistent signed entries: [com/peregrine/fx/]
+
+jar verified.
+
+Warning: 
+This jar contains entries whose certificate chain is invalid. Reason: PKIX path building failed: sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path to requested target
+This jar contains entries whose signer certificate is self-signed.
+This jar contains signatures that do not include a timestamp. Without a timestamp, users may not be able to validate this jar after any of the signer certificates expire (as early as 2126-11-07).
+This jar contains signed entries for files that do not exist. See the -verbose output for more details.
+
+The signer certificate will expire on 2126-11-07.

@@ -4,8 +4,9 @@ A small, fast, native Windows reverse-engineering tool for x86 code (16 / 32 / 6
 auto-analysis, a decompiler, types, debug info, library signatures, patching and diffing — as a GUI, a command line
 and an MCP server for agents, all over one command table.
 
-Milestones M0–M12 are done: relative feature parity with Ghidra / Binary Ninja for x86 in native formats. What is
-left (scripting, emulator, debugger, open items): [docs/PLAN.md](docs/PLAN.md). Design and measurements:
+Milestones M0–M12 are done: relative feature parity with Ghidra / Binary Ninja for x86 in native formats. Managed,
+bytecode and packaged formats (M13–M18) are built too: [docs/MANAGED.md](docs/MANAGED.md), and so is an x86-64 emulator
+sandbox. What is left (scripting, debugger backends, open items): [docs/PLAN.md](docs/PLAN.md). Design and measurements:
 [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What it does
@@ -13,6 +14,12 @@ left (scripting, emulator, debugger, open items): [docs/PLAN.md](docs/PLAN.md). 
 - **Formats**: PE / PE32+ (incl. resources, Rich, Authenticode, CFG), TE, ELF (executables, shared objects, `.o`,
   `.ko`), COFF `.obj` / `.lib`, `ar` archives, Mach-O (fat, chained fixups, ObjC, dSYM, dyld shared cache), raw
   images and firmware (Intel HEX, S-records, boot sectors, option ROMs, UEFI volumes / capsules, x86-16), zip.
+- **Managed / bytecode**: .NET (CIL, metadata, ReadyToRun, single-file bundles), Java class / jar, Android dex /
+  apk (binary XML, resources, signatures), WebAssembly — disassembly and decompilation; Python `.pyc` (exact `dis`
+  output); Unity IL2CPP, .NET NativeAOT and GraalVM native-image metadata on the x86 analysis.
+- **Wrappers / installers**: PyInstaller (incl. encrypted), py2exe, cx_Freeze, Nuitka, PyOxidizer, NSIS, Inno Setup,
+  MSI / CAB / MSIX, Node SEA / pkg / nexe / Bun / Deno / asar, PAR, OCRA — nested members (`--member a!b`),
+  `extract`, `manifest`, `metadata`.
 - **Analysis**: functions, CFG, xrefs, strings, switch tables, noreturn, thunks, tail calls, SEH / C++ EH, RTTI /
   vtables, stack frames, ObjC, syscalls, crypto constants, library signatures (MSVC CRT / STL), run-time imports
   (GetProcAddress / dlsym, lazy_importer-style export hashes). ntdll in ~0.15 s.
@@ -23,6 +30,11 @@ left (scripting, emulator, debugger, open items): [docs/PLAN.md](docs/PLAN.md). 
 - **Database**: renames, comments, bookmarks, types, patches and function edits, all undoable, saved in a `.pgdb`
   next to the binary (analysis cached in a `.pgcache`); multi-binary projects (`.pgproj`) of any binaries, linked
   through imports and run-time lookups.
+- **Emulator**: own x86-64 interpreter (checked instruction by instruction against the host CPU). Run one function
+  with stubbed imports (string decryption, computed jump targets), or a whole x64 Windows program in a sandbox: the
+  real system DLLs on emulated system calls, a virtual file system / registry / network, a typed API trace and a run
+  report; nothing of the program runs on the host. Debugger-style panels, breakpoints, coverage overlay, snapshots,
+  resolved targets fed back to the analysis, dumps as new programs.
 - **More**: search (bytes, text, regex, scalars, instruction patterns), assembler + patching + patched-file export,
   exports (listing, JSON, BinExport2, C header, pseudo-C), symbol-map import, function diffing with annotation
   porting.
@@ -62,7 +74,8 @@ project, ...) dock freely. Main keys — `F1` lists all of them:
 
 **CLI**: `peregrine-cli <command> <file> [args] [--json]`, e.g. `peregrine-cli funcs app.exe --limit 20`,
 `peregrine-cli decompile app.exe main`. `peregrine-cli help` lists every command; `help <command>` shows its
-arguments.
+arguments. Emulator: `peregrine-cli emu-call app.exe decrypt --args buf:64,64` runs one function,
+`peregrine-cli emu-run sample.exe --report` a whole program in the sandbox (GUI: Emulator menu, `Shift+F9` emulates the function at the cursor).
 
 **MCP**: `peregrine-cli mcp [file]` serves every command as an MCP tool over stdio (Claude Code:
 `claude mcp add peregrine -- peregrine-cli mcp C:\path\to\app.exe`). `peregrine-cli mcp --attach` connects to a

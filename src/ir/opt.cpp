@@ -565,6 +565,7 @@ static bool same_addr(PirFunc* f, u32 a1, u32 a2) {
 }
 
 static bool readonly_addr(PirFunc* f, u64 va, u32 size) {
+    if (f->vm) return false;                        // bytecode: constant addresses are linear memory / object slots
     const Image* img = &f->prog->img;
     const Rva rva = image_rva(img, va);
     if (rva == RVA_NONE || rva + size > img->mem_size) return false;
@@ -985,6 +986,7 @@ static bool cse_pure(const PirOp& op) {
     if (op.nsrc > 3 || op.dst == NONE || (op.flags & OPF_KEEP)) return false;
     switch (op.kind) {
         case P_STORE: case P_CALL: case P_UNDEF: case P_PHI: case P_NOP: return false;
+        case P_MCALL: case P_NEW: case P_FSTORE: case P_ASTORE: case P_THROW: case P_MONITOR: case P_BOX: return false;
         case P_INTRIN: return !(op.flags & OPF_SIDE);
         default: return !pir_is_terminator(op.kind) && op.nsrc <= 3 && op.dst != NONE;
     }

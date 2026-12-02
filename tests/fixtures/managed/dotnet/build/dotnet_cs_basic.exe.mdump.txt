@@ -1,0 +1,1094 @@
+# mdump meta dotnet_cs_basic.exe (System.Reflection.Metadata 10.0.0.0)
+
+## pe
+machine: 0x014C characteristics: 0x0102 magic: PE32 subsystem: WindowsCui dllcharacteristics: 0x8540
+section .text rva=0x2000 vsize=0x3C84 raw=0x200 rawsize=0x3E00
+section .rsrc rva=0x6000 vsize=0x528 raw=0x4000 rawsize=0x600
+section .reloc rva=0x8000 vsize=0xC raw=0x4600 rawsize=0x200
+cor: runtime 2.5 flags=0x1 entrypoint=0x0600002D
+cor: metadata rva=0x3058 size=0x2BD8 resources rva=0x2BA0 size=0x4B8 strongname size=0x0 r2r(managednativeheader) size=0x0
+metadata: version="v4.0.30319" kind=Ecma335 size=0x2BD8
+
+## tables (index name rows rowsize offset-in-metadata)
+00 Module 1 10 0x104
+01 TypeRef 81 6 0x10E
+02 TypeDef 22 14 0x2F4
+04 Field 58 6 0x428
+06 MethodDef 68 14 0x584
+08 Param 51 6 0x93C
+09 InterfaceImpl 9 4 0xA6E
+0A MemberRef 115 6 0xA92
+0B Constant 11 6 0xD44
+0C CustomAttribute 45 6 0xD86
+0D FieldMarshal 2 4 0xE94
+0E DeclSecurity 1 6 0xE9C
+0F ClassLayout 4 8 0xEA2
+10 FieldLayout 3 6 0xEC2
+11 StandAloneSig 14 2 0xED4
+12 EventMap 1 4 0xEF0
+14 Event 2 6 0xEF4
+15 PropertyMap 6 4 0xF00
+17 Property 11 6 0xF18
+18 MethodSemantics 20 6 0xF5A
+19 MethodImpl 10 6 0xFD2
+1A ModuleRef 4 2 0x100E
+1B TypeSpec 19 2 0x1016
+1C ImplMap 5 8 0x103C
+1D FieldRva 1 6 0x1064
+20 Assembly 1 22 0x106A
+23 AssemblyRef 1 20 0x1080
+28 ManifestResource 2 12 0x1094
+29 NestedClass 6 4 0x10AC
+2A GenericParam 10 8 0x10C4
+2B MethodSpec 10 4 0x1114
+2C GenericParamConstraint 2 4 0x113C
+## heaps (name size offset-in-metadata)
+UserString 304 0x217C
+String 4146 0x1148
+Blob 2332 0x22BC
+Guid 16 0x22AC
+
+## #Strings (offset value)
+0x1 "<Module>"
+0xA "dotnet_cs_basic.exe"
+0x1E "Level"
+0x24 "Peregrine.Fixture"
+0x36 "Options"
+0x3E "InfoAttribute"
+0x4C "IShape"
+0x53 "IProducer`1"
+0x5F "IConsumer`1"
+0x6B "Shape"
+0x71 "Circle"
+0x78 "Box`1"
+0x7E "Node`1"
+0x85 "State"
+0x8B "Vec2"
+0x90 "Union"
+0x96 "Native"
+0x9D "<Buffer>e__FixedBuffer0"
+0xB5 "NativeMethods"
+0xC3 "Program"
+0xCB "mscorlib"
+0xD4 "System"
+0xDB "Enum"
+0xE0 "Attribute"
+0xEA "T"
+0xEC "Object"
+0xF3 "IComparable`1"
+0x101 "TKey"
+0x106 "ValueType"
+0x110 "value__"
+0x118 "Low"
+0x11C "Mid"
+0x120 "High"
+0x125 "None"
+0x12A "A"
+0x12C "B"
+0x12E "Big"
+0x132 "Type"
+0x137 ".ctor"
+0x13D "get_Name"
+0x146 "set_Name"
+0x14F "Ratio"
+0x155 "get_Opts"
+0x15E "set_Opts"
+0x167 "get_Types"
+0x171 "set_Types"
+0x17B "Ch"
+0x17E "<Name>k__BackingField"
+0x194 "<Opts>k__BackingField"
+0x1AA "<Types>k__BackingField"
+0x1C1 "Name"
+0x1C6 "Opts"
+0x1CB "Types"
+0x1D1 "get_Area"
+0x1DA "Describe"
+0x1E3 "Area"
+0x1E8 "Produce"
+0x1F0 "Consume"
+0x1F8 "MaxSides"
+0x201 "Kind"
+0x206 "Primes"
+0x20D "s_created"
+0x217 "_name"
+0x21D ".cctor"
+0x224 "Finalize"
+0x22D "System.IComparable<Peregrine.Fixture.Shape>.CompareTo"
+0x263 "CompareTo"
+0x26D "EventHandler"
+0x27A "Changed"
+0x282 "add_Changed"
+0x28E "remove_Changed"
+0x29D "_resized"
+0x2A6 "add_Resized"
+0x2B2 "remove_Resized"
+0x2C1 "OnChanged"
+0x2CB "op_Addition"
+0x2D7 "op_Explicit"
+0x2E3 "Resized"
+0x2EB "_r"
+0x2EE "get_Radius"
+0x2F9 "set_Radius"
+0x304 "Radius"
+0x30B "System.Collections.Generic"
+0x326 "List`1"
+0x32D "_items"
+0x334 "get_Item"
+0x33D "set_Item"
+0x346 "Func`2"
+0x34D "Map"
+0x351 "TOut"
+0x356 "Item"
+0x35B "Key"
+0x35F "Next"
+0x364 "Empty"
+0x36A "Full"
+0x36F "X"
+0x371 "Y"
+0x373 "op_Multiply"
+0x37F "ToString"
+0x388 "AsLong"
+0x38F "AsDouble"
+0x398 "Size"
+0x39D "Buffer"
+0x3A4 "FixedElementField"
+0x3B6 "MessageBoxW"
+0x3C2 "Ticks"
+0x3C8 "printf"
+0x3CF "GetSystemTimeAsFileTime"
+0x3E7 "ByOrdinal"
+0x3F1 "s_lock"
+0x3F8 "s_counter"
+0x402 "Main"
+0x407 "Switch"
+0x40E "Dense"
+0x414 "IEnumerable`1"
+0x422 "Fibs"
+0x427 "System.Threading.Tasks"
+0x43E "Task`1"
+0x445 "RunAsync"
+0x44E "Generic"
+0x456 "Exceptions"
+0x461 "Unsafe"
+0x468 "ReadResources"
+0x476 "name"
+0x47B "number"
+0x482 "level"
+0x488 "type"
+0x48D "boxed"
+0x493 "tags"
+0x498 "ParamArrayAttribute"
+0x4AC "value"
+0x4B2 "item"
+0x4B7 "other"
+0x4BD "a"
+0x4BF "b"
+0x4C1 "s"
+0x4C3 "r"
+0x4C5 "index"
+0x4CB "f"
+0x4CD "x"
+0x4CF "y"
+0x4D1 "v"
+0x4D3 "hwnd"
+0x4D8 "text"
+0x4DD "caption"
+0x4E5 "format"
+0x4EC "fileTime"
+0x4F5 "System.Runtime.InteropServices"
+0x514 "OutAttribute"
+0x521 "data"
+0x526 "MarshalAsAttribute"
+0x539 "UnmanagedType"
+0x547 "len"
+0x54B "args"
+0x550 "key"
+0x554 "n"
+0x556 "System.Reflection"
+0x568 "AssemblyTitleAttribute"
+0x57F "AssemblyVersionAttribute"
+0x598 "AssemblyFileVersionAttribute"
+0x5B5 "AssemblyInformationalVersionAttribute"
+0x5DB "System.Runtime.Versioning"
+0x5F5 "TargetFrameworkAttribute"
+0x60E "System.Runtime.CompilerServices"
+0x62E "InternalsVisibleToAttribute"
+0x64A "ComVisibleAttribute"
+0x65E "GuidAttribute"
+0x66C "System.Security.Permissions"
+0x688 "SecurityPermissionAttribute"
+0x6A4 "SecurityAction"
+0x6B3 "CompilationRelaxationsAttribute"
+0x6D3 "RuntimeCompatibilityAttribute"
+0x6F1 "dotnet_cs_basic"
+0x701 "FlagsAttribute"
+0x710 "AttributeUsageAttribute"
+0x728 "AttributeTargets"
+0x739 "CompilerGeneratedAttribute"
+0x754 "SerializableAttribute"
+0x76A "Int32"
+0x770 "<PrivateImplementationDetails>{GUID}"
+0x7B5 "__StaticArrayInitTypeSize=64"
+0x7D2 "$$method0x600000d-1"
+0x7E6 "RuntimeHelpers"
+0x7F5 "Array"
+0x7FB "RuntimeFieldHandle"
+0x80E "InitializeArray"
+0x81E "System.Threading"
+0x82F "Interlocked"
+0x83B "Increment"
+0x845 "Double"
+0x84C "String"
+0x853 "Concat"
+0x85A "Delegate"
+0x863 "Combine"
+0x86B "CompareExchange"
+0x87B "Remove"
+0x882 "EventArgs"
+0x88C "Invoke"
+0x893 "Math"
+0x898 "Sqrt"
+0x89D "DefaultMemberAttribute"
+0x8B4 "Activator"
+0x8BE "CreateInstance"
+0x8CD "Add"
+0x8D1 "StructLayoutAttribute"
+0x8E7 "LayoutKind"
+0x8F2 "Single"
+0x8F9 "Format"
+0x900 "FieldOffsetAttribute"
+0x915 "FixedBufferAttribute"
+0x92A "UnsafeValueTypeAttribute"
+0x943 "DllImportAttribute"
+0x956 "user32.dll"
+0x961 "kernel32.dll"
+0x96E "GetTickCount"
+0x97B "msvcrt.dll"
+0x986 "advapi32.dll"
+0x993 "#123"
+0x998 "<Main>b__0"
+0x9A3 "e"
+0x9A5 "CS$<>9__CachedAnonymousMethodDelegate1"
+0x9CC "Console"
+0x9D4 "WriteLine"
+0x9DE "IEnumerator`1"
+0x9EC "GetEnumerator"
+0x9FA "get_Current"
+0xA06 "System.Collections"
+0xA19 "IEnumerator"
+0xA25 "MoveNext"
+0xA2E "IDisposable"
+0xA3A "Dispose"
+0xA42 "get_Result"
+0xA4D "Dictionary`2"
+0xA5A "$$method0x600002e-1"
+0xA6E "TryGetValue"
+0xA7A "<Fibs>d__2"
+0xA85 "IEnumerable"
+0xA91 "System.Collections.Generic.IEnumerable<System.Int32>.GetEnumerator"
+0xAD4 "System.Collections.IEnumerable.GetEnumerator"
+0xB01 "<>2__current"
+0xB0E "System.Collections.Generic.IEnumerator<System.Int32>.get_Current"
+0xB4F "System.Collections.IEnumerator.Reset"
+0xB74 "Reset"
+0xB7A "System.IDisposable.Dispose"
+0xB95 "<>1__state"
+0xBA0 "<>l__initialThreadId"
+0xBB5 "System.Collections.IEnumerator.get_Current"
+0xBE0 "<>3__n"
+0xBE7 "<a>5__3"
+0xBEF "<b>5__4"
+0xBF7 "<i>5__5"
+0xBFF "<t>5__6"
+0xC07 "System.Collections.Generic.IEnumerator<System.Int32>.Current"
+0xC44 "System.Collections.IEnumerator.Current"
+0xC6B "System.Diagnostics"
+0xC7E "DebuggerHiddenAttribute"
+0xC96 "Environment"
+0xCA2 "get_CurrentManagedThreadId"
+0xCBD "NotSupportedException"
+0xCD3 "DebuggerStepThroughAttribute"
+0xCF0 "<RunAsync>b__9"
+0xCFF "Func`1"
+0xD06 "CS$<>9__CachedAnonymousMethodDelegatea"
+0xD2D "<RunAsync>d__b"
+0xD3C "IAsyncStateMachine"
+0xD4F "SetStateMachine"
+0xD5F "AsyncTaskMethodBuilder`1"
+0xD78 "<>t__builder"
+0xD85 "<v>5__c"
+0xD8D "TaskAwaiter"
+0xD99 "<>u__$awaiterd"
+0xDA8 "<>t__stack"
+0xDB3 "TaskAwaiter`1"
+0xDC1 "<>u__$awaitere"
+0xDD0 "param0"
+0xDD7 "Task"
+0xDDC "Delay"
+0xDE2 "GetAwaiter"
+0xDED "get_IsCompleted"
+0xDFD "AwaitUnsafeOnCompleted"
+0xE14 "GetResult"
+0xE1E "Run"
+0xE22 "Exception"
+0xE2C "SetException"
+0xE39 "SetResult"
+0xE43 "AsyncStateMachineAttribute"
+0xE5E "Create"
+0xE65 "Start"
+0xE6B "get_Task"
+0xE74 "<Generic>b__11"
+0xE83 "System.IO"
+0xE8D "StringWriter"
+0xE9A "<Generic>b__12"
+0xEA9 "w"
+0xEAB "GetHashCode"
+0xEB7 "get_Count"
+0xEC1 "get_Message"
+0xECD "get_Length"
+0xED8 "InvalidOperationException"
+0xEF2 "Monitor"
+0xEFA "Enter"
+0xF00 "MemoryStream"
+0xF0D "Stream"
+0xF14 "WriteByte"
+0xF1E "Exit"
+0xF23 "DivideByZeroException"
+0xF39 "RuntimeTypeHandle"
+0xF4B "GetTypeFromHandle"
+0xF5D "Assembly"
+0xF66 "get_Assembly"
+0xF73 "System.Resources"
+0xF84 "ResourceManager"
+0xF94 "GetManifestResourceStream"
+0xFAE "GetString"
+0xFB8 "Int64"
+0xFBE "Decimal"
+0xFC6 "System.Security"
+0xFD6 "UnverifiableCodeAttribute"
+0xFF0 "Peregrine.Fixture.Strings.resources"
+0x1014 "Peregrine.Fixture.payload.bin"
+## #US (offset value)
+0x1 ": "
+0x7 "F2"
+0xD "circle"
+0x1B "({0}, {1})"
+0x31 "two"
+0x39 "x"
+0x3D "one"
+0x45 "three"
+0x51 "four"
+0x5B "five"
+0x65 "six"
+0x6D "seven"
+0x79 "1"
+0x7D "2"
+0x81 "3"
+0x85 "4"
+0x89 "5"
+0x8D "6"
+0x91 "7"
+0x95 "?"
+0x99 "k"
+0x9D "wrapped"
+0xAD "Peregrine.Fixture.Strings"
+0xE1 "Peregrine.Fixture.payload.bin"
+0x11D "greeting"
+0x12F ""
+
+## module "dotnet_cs_basic.exe" generation 0
+## assembly dotnet_cs_basic 1.2.3.4 culture="" flags=0x0 hash=Sha1 publickey=
+assemblyref 0x23000001 mscorlib 4.0.0.0 culture="" flags=0x0 key=B77A5C561934E089
+moduleref 0x1A000001 .module user32.dll
+moduleref 0x1A000002 .module kernel32.dll
+moduleref 0x1A000003 .module msvcrt.dll
+moduleref 0x1A000004 .module advapi32.dll
+
+## typedefs
+
+type 0x02000001 <Module> flags=0x00000000 extends=nil
+
+type 0x02000002 Peregrine.Fixture.Level flags=0x00000101 extends=0x01000001 [mscorlib]System.Enum
+  field 0x04000001 flags=0x0606 uint8 value__
+  field 0x04000002 flags=0x8056 valuetype Peregrine.Fixture.Level Low = Byte(01)
+  field 0x04000003 flags=0x8056 valuetype Peregrine.Fixture.Level Mid = Byte(05)
+  field 0x04000004 flags=0x8056 valuetype Peregrine.Fixture.Level High = Byte(C8)
+
+type 0x02000003 Peregrine.Fixture.Options flags=0x00000101 extends=0x01000001 [mscorlib]System.Enum
+  field 0x04000005 flags=0x0606 int64 value__
+  field 0x04000006 flags=0x8056 valuetype Peregrine.Fixture.Options None = Int64(0000000000000000)
+  field 0x04000007 flags=0x8056 valuetype Peregrine.Fixture.Options A = Int64(0100000000000000)
+  field 0x04000008 flags=0x8056 valuetype Peregrine.Fixture.Options B = Int64(0200000000000000)
+  field 0x04000009 flags=0x8056 valuetype Peregrine.Fixture.Options Big = Int64(0000000000010000)
+
+type 0x02000004 Peregrine.Fixture.InfoAttribute flags=0x00100101 extends=0x01000002 [mscorlib]System.Attribute
+  field 0x0400000A flags=0x0006 float64 Ratio
+  field 0x0400000B flags=0x0006 char Ch
+  field 0x0400000C flags=0x0001 string <Name>k__BackingField
+  field 0x0400000D flags=0x0001 valuetype Peregrine.Fixture.Options <Opts>k__BackingField
+  field 0x0400000E flags=0x0001 class [mscorlib]System.Type[] <Types>k__BackingField
+  method 0x06000001 flags=0x1886 impl=0x0000 instance void .ctor(string, int32, valuetype Peregrine.Fixture.Level, class [mscorlib]System.Type, object, string[])
+    param 0x08000001 seq=1 flags=0x0 "name"
+    param 0x08000002 seq=2 flags=0x0 "number"
+    param 0x08000003 seq=3 flags=0x0 "level"
+    param 0x08000004 seq=4 flags=0x0 "type"
+    param 0x08000005 seq=5 flags=0x0 "boxed"
+    param 0x08000006 seq=6 flags=0x0 "tags"
+    body rva=0x2050 header=tiny maxstack=8 initlocals=False codesize=14 totalsize=15
+    il 02281200000A020328040000062A
+  method 0x06000002 flags=0x1886 impl=0x0000 instance void .ctor()
+    body rva=0x205F header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 02281200000A2A
+  method 0x06000003 flags=0x0886 impl=0x0000 instance string get_Name()
+    body rva=0x2067 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 027B0C0000042A
+  method 0x06000004 flags=0x0886 impl=0x0000 instance void set_Name(string)
+    param 0x08000007 seq=1 flags=0x0 "value"
+    body rva=0x206F header=tiny maxstack=8 initlocals=False codesize=8 totalsize=9
+    il 02037D0C0000042A
+  method 0x06000005 flags=0x0886 impl=0x0000 instance valuetype Peregrine.Fixture.Options get_Opts()
+    body rva=0x2078 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 027B0D0000042A
+  method 0x06000006 flags=0x0886 impl=0x0000 instance void set_Opts(valuetype Peregrine.Fixture.Options)
+    param 0x08000008 seq=1 flags=0x0 "value"
+    body rva=0x2080 header=tiny maxstack=8 initlocals=False codesize=8 totalsize=9
+    il 02037D0D0000042A
+  method 0x06000007 flags=0x0886 impl=0x0000 instance class [mscorlib]System.Type[] get_Types()
+    body rva=0x2089 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 027B0E0000042A
+  method 0x06000008 flags=0x0886 impl=0x0000 instance void set_Types(class [mscorlib]System.Type[])
+    param 0x08000009 seq=1 flags=0x0 "value"
+    body rva=0x2091 header=tiny maxstack=8 initlocals=False codesize=8 totalsize=9
+    il 02037D0E0000042A
+  property 0x17000001 flags=0x0 Name sig=instance string () get=0x06000003 set=0x06000004
+  property 0x17000002 flags=0x0 Opts sig=instance valuetype Peregrine.Fixture.Options () get=0x06000005 set=0x06000006
+  property 0x17000003 flags=0x0 Types sig=instance class [mscorlib]System.Type[] () get=0x06000007 set=0x06000008
+
+type 0x02000005 Peregrine.Fixture.IShape flags=0x000000A1 extends=nil
+  method 0x06000009 flags=0x0DC6 impl=0x0000 instance float64 get_Area()
+  method 0x0600000A flags=0x05C6 impl=0x0000 instance string Describe()
+  property 0x17000004 flags=0x0 Area sig=instance float64 () get=0x06000009 set=nil
+
+type 0x02000006 Peregrine.Fixture.IProducer`1 flags=0x000000A1 extends=nil generic<T#0 flags=0x1>
+  method 0x0600000B flags=0x05C6 impl=0x0000 instance !0 Produce()
+
+type 0x02000007 Peregrine.Fixture.IConsumer`1 flags=0x000000A1 extends=nil generic<T#0 flags=0x2>
+  method 0x0600000C flags=0x05C6 impl=0x0000 instance void Consume(!0)
+    param 0x0800000A seq=1 flags=0x0 "item"
+
+type 0x02000008 Peregrine.Fixture.Shape flags=0x00002081 extends=0x01000003 [mscorlib]System.Object
+  implements 0x02000005 Peregrine.Fixture.IShape
+  implements 0x1B000001 class [mscorlib]System.IComparable`1<class Peregrine.Fixture.Shape>
+  methodimpl body=0x06000013 Peregrine.Fixture.Shape::System.IComparable<Peregrine.Fixture.Shape>.CompareTo decl=0x0A000001 class [mscorlib]System.IComparable`1<class Peregrine.Fixture.Shape>::CompareTo
+  field 0x0400000F flags=0x8056 int32 MaxSides = Int32(40000000)
+  field 0x04000010 flags=0x8056 string Kind = String(73006800610070006500)
+  field 0x04000011 flags=0x0036 int32[] Primes
+  field 0x04000012 flags=0x0014 int32 s_created
+  field 0x04000013 flags=0x0021 string _name
+  field 0x04000014 flags=0x0001 class [mscorlib]System.EventHandler Changed
+  field 0x04000015 flags=0x0001 class [mscorlib]System.EventHandler _resized
+  method 0x0600000D flags=0x1891 impl=0x0000 void .cctor()
+    body rva=0x20E0 header=tiny maxstack=8 initlocals=False codesize=30 totalsize=31
+    il 1F108D2100000125D02A000004281500000A80110000041680120000042A
+  method 0x0600000E flags=0x1884 impl=0x0000 instance void .ctor(string)
+    param 0x0800000B seq=1 flags=0x0 "name"
+    body rva=0x20FF header=tiny maxstack=8 initlocals=False codesize=25 totalsize=26
+    il 02281600000A02037D130000047F12000004281700000A262A
+  method 0x0600000F flags=0x00C4 impl=0x0000 instance void Finalize()
+    body rva=0x211C header=fat maxstack=1 initlocals=False codesize=10 totalsize=40
+    il DE0702281800000ADC2A
+    eh finally try=0x0+0x2 handler=0x2+0x7
+  method 0x06000010 flags=0x0DC6 impl=0x0000 instance float64 get_Area()
+  method 0x06000011 flags=0x0886 impl=0x0000 instance string get_Name()
+    body rva=0x2144 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 027B130000042A
+  method 0x06000012 flags=0x01C6 impl=0x0000 instance string Describe()
+    body rva=0x214C header=fat maxstack=4 initlocals=True codesize=36 totalsize=48 locals=0x11000001 (float64)
+    il 027B130000047201000070026F100000060A12007207000070281900000A281A00000A2A
+  method 0x06000013 flags=0x01E1 impl=0x0000 instance int32 System.IComparable<Peregrine.Fixture.Shape>.CompareTo(class Peregrine.Fixture.Shape)
+    param 0x0800000C seq=1 flags=0x0 "other"
+    body rva=0x217C header=fat maxstack=2 initlocals=True codesize=21 totalsize=33 locals=0x11000001 (float64)
+    il 026F100000060A1200036F10000006281B00000A2A
+  method 0x06000014 flags=0x0886 impl=0x0000 instance void add_Changed(class [mscorlib]System.EventHandler)
+    param 0x0800000D seq=1 flags=0x0 "value"
+    body rva=0x21A0 header=fat maxstack=3 initlocals=True codesize=41 totalsize=53 locals=0x11000002 (class [mscorlib]System.EventHandler, class [mscorlib]System.EventHandler, class [mscorlib]System.EventHandler)
+    il 027B140000040A060B0703281C00000A74070000010C027C140000040807280100002B0A060733DF2A
+  method 0x06000015 flags=0x0886 impl=0x0000 instance void remove_Changed(class [mscorlib]System.EventHandler)
+    param 0x0800000E seq=1 flags=0x0 "value"
+    body rva=0x21D8 header=fat maxstack=3 initlocals=True codesize=41 totalsize=53 locals=0x11000002 (class [mscorlib]System.EventHandler, class [mscorlib]System.EventHandler, class [mscorlib]System.EventHandler)
+    il 027B140000040A060B0703281E00000A74070000010C027C140000040807280100002B0A060733DF2A
+  method 0x06000016 flags=0x0886 impl=0x0000 instance void add_Resized(class [mscorlib]System.EventHandler)
+    param 0x0800000F seq=1 flags=0x0 "value"
+    body rva=0x220D header=tiny maxstack=8 initlocals=False codesize=24 totalsize=25
+    il 02257B1500000403281C00000A74070000017D150000042A
+  method 0x06000017 flags=0x0886 impl=0x0000 instance void remove_Resized(class [mscorlib]System.EventHandler)
+    param 0x08000010 seq=1 flags=0x0 "value"
+    body rva=0x2226 header=tiny maxstack=8 initlocals=False codesize=24 totalsize=25
+    il 02257B1500000403281E00000A74070000017D150000042A
+  method 0x06000018 flags=0x0084 impl=0x0000 instance void OnChanged()
+    body rva=0x2240 header=fat maxstack=3 initlocals=True codesize=48 totalsize=60 locals=0x11000003 (class [mscorlib]System.EventHandler)
+    il 027B140000040A062C0C06027E1F00000A6F2000000A027B150000042C11027B15000004027E1F00000A6F2000000A2A
+  method 0x06000019 flags=0x0896 impl=0x0000 class Peregrine.Fixture.Shape op_Addition(class Peregrine.Fixture.Shape, class Peregrine.Fixture.Shape)
+    param 0x08000011 seq=1 flags=0x0 "a"
+    param 0x08000012 seq=2 flags=0x0 "b"
+    body rva=0x227C header=tiny maxstack=8 initlocals=False codesize=34 totalsize=35
+    il 026F10000006036F100000065823182D4454FB2109405B282100000A731B0000062A
+  method 0x0600001A flags=0x0896 impl=0x0000 float64 op_Explicit(class Peregrine.Fixture.Shape)
+    param 0x08000013 seq=1 flags=0x0 "s"
+    body rva=0x229F header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 026F100000062A
+  property 0x17000005 flags=0x0 Area sig=instance float64 () get=0x06000010 set=nil
+  property 0x17000006 flags=0x0 Name sig=instance string () get=0x06000011 set=nil
+  event 0x14000001 flags=0x0 Changed type=0x01000007 [mscorlib]System.EventHandler add=0x06000014 remove=0x06000015 raise=nil
+  event 0x14000002 flags=0x0 Resized type=0x01000007 [mscorlib]System.EventHandler add=0x06000016 remove=0x06000017 raise=nil
+
+type 0x02000009 Peregrine.Fixture.Circle flags=0x00100101 extends=0x02000008 Peregrine.Fixture.Shape
+  field 0x04000016 flags=0x0001 float64 _r
+  method 0x0600001B flags=0x1886 impl=0x0000 instance void .ctor(float64)
+    param 0x08000014 seq=1 flags=0x0 "r"
+    body rva=0x22A7 header=tiny maxstack=8 initlocals=False codesize=19 totalsize=20
+    il 02720D000070280E00000602037D160000042A
+  method 0x0600001C flags=0x08C6 impl=0x0000 instance float64 get_Area()
+    body rva=0x22BB header=tiny maxstack=8 initlocals=False codesize=24 totalsize=25
+    il 23182D4454FB210940027B160000045A027B160000045A2A
+  method 0x0600001D flags=0x0886 impl=0x0000 instance float64 get_Radius()
+    body rva=0x22D4 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 027B160000042A
+  method 0x0600001E flags=0x0886 impl=0x0000 instance void set_Radius(float64)
+    param 0x08000015 seq=1 flags=0x0 "value"
+    body rva=0x22DC header=tiny maxstack=8 initlocals=False codesize=14 totalsize=15
+    il 02037D160000040228180000062A
+  property 0x17000007 flags=0x0 Area sig=instance float64 () get=0x0600001C set=nil
+  property 0x17000008 flags=0x0 Radius sig=instance float64 () get=0x0600001D set=0x0600001E
+
+type 0x0200000A Peregrine.Fixture.Box`1 flags=0x00100001 extends=0x01000003 [mscorlib]System.Object generic<T#0 flags=0x14>
+  implements 0x1B000002 class Peregrine.Fixture.IProducer`1<!0>
+  field 0x04000017 flags=0x0021 class [mscorlib]System.Collections.Generic.List`1<!0> _items
+  method 0x0600001F flags=0x0886 impl=0x0000 instance !0 get_Item(int32)
+    param 0x08000016 seq=1 flags=0x0 "index"
+    body rva=0x22EB header=tiny maxstack=8 initlocals=False codesize=13 totalsize=14
+    il 027B2300000A036F2400000A2A
+  method 0x06000020 flags=0x0886 impl=0x0000 instance void set_Item(int32, !0)
+    param 0x08000017 seq=1 flags=0x0 "index"
+    param 0x08000018 seq=2 flags=0x0 "value"
+    body rva=0x22F9 header=tiny maxstack=8 initlocals=False codesize=14 totalsize=15
+    il 027B2300000A03046F2500000A2A
+  method 0x06000021 flags=0x01E6 impl=0x0000 instance !0 Produce()
+    body rva=0x2308 header=fat maxstack=2 initlocals=True codesize=20 totalsize=32 locals=0x11000004 (!0)
+    il 280200002B0A027B2300000A066F2700000A062A
+  method 0x06000022 flags=0x0086 impl=0x0000 instance !!0 Map<`1>(class [mscorlib]System.Func`2<!0,!!0>) generic<TOut#0 flags=0x18 : 0x01000005 [mscorlib]System.ValueType>
+    param 0x08000019 seq=1 flags=0x0 "f"
+    body rva=0x2328 header=tiny maxstack=8 initlocals=False codesize=19 totalsize=20
+    il 03027B2300000A166F2400000A6F2800000A2A
+  method 0x06000023 flags=0x1886 impl=0x0000 instance void .ctor()
+    body rva=0x233C header=tiny maxstack=8 initlocals=False codesize=18 totalsize=19
+    il 02732900000A7D2300000A02281600000A2A
+  property 0x17000009 flags=0x0 Item sig=instance !0 (int32) get=0x0600001F set=0x06000020
+
+type 0x0200000B Peregrine.Fixture.Box`1/Node`1 flags=0x00100002 extends=0x01000003 [mscorlib]System.Object nested-in=0x0200000A generic<T#0 flags=0x14; TKey#1 flags=0x0 : 0x1B000003 class [mscorlib]System.IComparable`1<!1>>
+  field 0x04000018 flags=0x0006 !1 Key
+  field 0x04000019 flags=0x0006 class Peregrine.Fixture.Box`1/Node`1<!0,!1> Next
+  method 0x06000024 flags=0x1886 impl=0x0000 instance void .ctor()
+    body rva=0x234F header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 02281600000A2A
+
+type 0x0200000C Peregrine.Fixture.Box`1/State flags=0x00000102 extends=0x01000001 [mscorlib]System.Enum nested-in=0x0200000A generic<T#0 flags=0x14>
+  field 0x0400001A flags=0x0606 int32 value__
+  field 0x0400001B flags=0x8056 valuetype Peregrine.Fixture.Box`1/State<!0> Empty = Int32(00000000)
+  field 0x0400001C flags=0x8056 valuetype Peregrine.Fixture.Box`1/State<!0> Full = Int32(01000000)
+
+type 0x0200000D Peregrine.Fixture.Vec2 flags=0x00100109 extends=0x01000005 [mscorlib]System.ValueType
+  field 0x0400001D flags=0x0006 float32 X
+  field 0x0400001E flags=0x0006 float32 Y
+  method 0x06000025 flags=0x1886 impl=0x0000 instance void .ctor(float32, float32)
+    param 0x0800001A seq=1 flags=0x0 "x"
+    param 0x0800001B seq=2 flags=0x0 "y"
+    body rva=0x2357 header=tiny maxstack=8 initlocals=False codesize=15 totalsize=16
+    il 02037D1D00000402047D1E0000042A
+  method 0x06000026 flags=0x0896 impl=0x0000 valuetype Peregrine.Fixture.Vec2 op_Multiply(valuetype Peregrine.Fixture.Vec2, float32)
+    param 0x0800001C seq=1 flags=0x0 "v"
+    param 0x0800001D seq=2 flags=0x0 "s"
+    body rva=0x2367 header=tiny maxstack=8 initlocals=False codesize=24 totalsize=25
+    il 0F007B1D000004035A0F007B1E000004035A73250000062A
+  method 0x06000027 flags=0x00C6 impl=0x0000 instance string ToString()
+    body rva=0x2380 header=tiny maxstack=8 initlocals=False codesize=33 totalsize=34
+    il 721B000070027B1D0000048C2F000001027B1E0000048C2F000001282B00000A2A
+
+type 0x0200000E Peregrine.Fixture.Union flags=0x00100111 extends=0x01000005 [mscorlib]System.ValueType
+  layout pack=0 size=16
+  field 0x0400001F flags=0x0006 int64 AsLong offset=0
+  field 0x04000020 flags=0x0006 float64 AsDouble offset=0
+  field 0x04000021 flags=0x0006 int32 Low offset=8
+
+type 0x0200000F Peregrine.Fixture.Native flags=0x00110109 extends=0x01000005 [mscorlib]System.ValueType
+  layout pack=4 size=0
+  field 0x04000022 flags=0x0006 int32 Size
+  field 0x04000023 flags=0x1006 string Name marshal=1720
+  field 0x04000024 flags=0x0006 valuetype Peregrine.Fixture.Native/<Buffer>e__FixedBuffer0 Buffer
+
+type 0x02000010 Peregrine.Fixture.Native/<Buffer>e__FixedBuffer0 flags=0x0011010A extends=0x01000005 [mscorlib]System.ValueType nested-in=0x0200000F
+  layout pack=0 size=16
+  field 0x04000025 flags=0x0006 uint8 FixedElementField
+
+type 0x02000011 Peregrine.Fixture.NativeMethods flags=0x00100181 extends=0x01000003 [mscorlib]System.Object
+  method 0x06000028 flags=0x2096 impl=0x0080 int32 MessageBoxW(native int, string, string, uint32)
+    pinvoke module=user32.dll entry="MessageBoxW" flags=0x0144
+    param 0x0800001E seq=1 flags=0x0 "hwnd"
+    param 0x0800001F seq=2 flags=0x0 "text"
+    param 0x08000020 seq=3 flags=0x0 "caption"
+    param 0x08000021 seq=4 flags=0x0 "type"
+  method 0x06000029 flags=0x2096 impl=0x0080 uint32 Ticks()
+    pinvoke module=kernel32.dll entry="GetTickCount" flags=0x0100
+  method 0x0600002A flags=0x2096 impl=0x0080 int32 printf(string, int32)
+    pinvoke module=msvcrt.dll entry="printf" flags=0x0203
+    param 0x08000022 seq=1 flags=0x0 "format"
+    param 0x08000023 seq=2 flags=0x0 "value"
+  method 0x0600002B flags=0x2096 impl=0x0000 void GetSystemTimeAsFileTime(int64&)
+    pinvoke module=kernel32.dll entry="GetSystemTimeAsFileTime" flags=0x0100
+    param 0x08000024 seq=1 flags=0x2 "fileTime"
+  method 0x0600002C flags=0x2096 impl=0x0080 int32 ByOrdinal(uint8[], int32)
+    pinvoke module=advapi32.dll entry="#123" flags=0x0100
+    param 0x08000025 seq=1 flags=0x2000 "data" marshal=2A5001
+    param 0x08000026 seq=2 flags=0x0 "len"
+
+type 0x02000012 Peregrine.Fixture.Program flags=0x00100181 extends=0x01000003 [mscorlib]System.Object
+  field 0x04000026 flags=0x0031 object s_lock
+  field 0x04000027 flags=0x0011 int32 s_counter
+  field 0x04000028 flags=0x0011 class [mscorlib]System.EventHandler CS$<>9__CachedAnonymousMethodDelegate1
+  field 0x04000029 flags=0x0011 class [mscorlib]System.Func`1<int32> CS$<>9__CachedAnonymousMethodDelegatea
+  method 0x0600002D flags=0x0096 impl=0x0000 int32 Main(string[])
+    param 0x08000027 seq=1 flags=0x0 "args"
+    body rva=0x23B0 header=fat maxstack=3 initlocals=True codesize=239 totalsize=268 locals=0x11000005 (class Peregrine.Fixture.Circle, int32, class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>)
+    il 230000000000000040731B0000060A067E280000042D1114FE0636000006733000000A80280000047E280000046F14000006062300000000000008406F1E000006066F12000006283100000A028E6916300772310000702B0302169A282E000006283100000A1F0A28300000066F3200000A0C2B13086F3300000A0B7E2700000407588027000004086F3400000A2DE5DE0A082C06086F3500000ADC7239000070280300002B1628330000068C210000011A28340000068C21000001283600000A283100000A2835000006283100000A28310000066F3700000A283800000A7E2700000420E80300003002162A172A
+    eh finally try=0x73+0x1F handler=0x92+0xA
+  method 0x0600002E flags=0x0096 impl=0x0000 string Switch(string)
+    param 0x08000028 seq=1 flags=0x0 "key"
+    body rva=0x24BC header=fat maxstack=4 initlocals=True codesize=215 totalsize=227 locals=0x11000006 (string, int32)
+    il 02250A39C9000000FE137E2B0000042D611D733900000A25723D00007016283A00000A25723100007017283A00000A25724500007018283A00000A25725100007019283A00000A25725B0000701A283A00000A2572650000701B283A00000A25726D0000701C283A00000AFE13802B000004FE137E2B000004061201283B00000A2C4E07450700000002000000080000000E000000140000001A00000020000000260000002B2A72790000702A727D0000702A72810000702A72850000702A72890000702A728D0000702A72910000702A72950000702A
+  method 0x0600002F flags=0x0096 impl=0x0000 int32 Dense(int32)
+    param 0x08000029 seq=1 flags=0x0 "x"
+    body rva=0x25A0 header=fat maxstack=1 initlocals=True codesize=51 totalsize=63 locals=0x11000007 (int32)
+    il 020A0645060000000200000005000000080000000B000000110000000E0000002B0F1F0A2A1F0B2A1F0C2A1F0D2A1F0F2A152A
+  method 0x06000030 flags=0x0096 impl=0x0000 class [mscorlib]System.Collections.Generic.IEnumerable`1<int32> Fibs(int32)
+    param 0x0800002A seq=1 flags=0x0 "n"
+    body rva=0x2710 header=fat maxstack=2 initlocals=True codesize=17 totalsize=29 locals=0x11000008 (class Peregrine.Fixture.Program/<Fibs>d__2)
+    il 1FFE73420000060A06027D30000004062A
+  method 0x06000031 flags=0x0096 impl=0x0000 class [mscorlib]System.Threading.Tasks.Task`1<int32> RunAsync()
+    body rva=0x28B0 header=fat maxstack=2 initlocals=True codesize=50 totalsize=62 locals=0x1100000A (valuetype Peregrine.Fixture.Program/<RunAsync>d__b, valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>)
+    il 1200285300000A7D360000041200157D3500000412007B360000040B12011200280700002B12007C36000004285500000A2A
+  method 0x06000032 flags=0x0096 impl=0x0000 string Generic<`1>(!!0) generic<T#0 flags=0x0>
+    param 0x0800002B seq=1 flags=0x0 "value"
+    body rva=0x2914 header=fat maxstack=5 initlocals=True codesize=104 totalsize=116 locals=0x1100000B (class [mscorlib]System.Collections.Generic.Dictionary`2<string,class [mscorlib]System.Collections.Generic.List`1<!!0>>, class [mscorlib]System.Func`2<!!0,string>, class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter>, class [mscorlib]System.Collections.Generic.List`1<!!0>)
+    il 735900000A0A067299000070735A00000A0D09026F5B00000A096F5C00000A14FE060800002B735D00000A0B735E00000A0C086F5F00000A2607026F6000000A066F6100000A8C210000010814FE060900002B736200000A6F0A00002B8C21000001283600000A2A
+  method 0x06000033 flags=0x0096 impl=0x0000 int32 Exceptions(int32)
+    param 0x0800002C seq=1 flags=0x0 "x"
+    body rva=0x2988 header=fat maxstack=2 initlocals=True codesize=118 totalsize=208 locals=0x1100000C (int32, class [mscorlib]System.DivideByZeroException, class [mscorlib]System.IO.MemoryStream, bool, object)
+    il 160A1F0A025B0ADE190B076F6400000A6F6500000A0A729D00007007736600000A7ADE050617580ADCDE0B26150ADE06261FFE0ADE00160D7E260000042513041203286700000A736800000A0C0806D26F6900000ADE0A082C06086F3500000ADCDE0B092C071104286A00000ADC0618D817D60A062A
+    eh catch try=0x2+0x7 handler=0x9+0x19 catch=0x0100004B [mscorlib]System.DivideByZeroException
+    eh finally try=0x2+0x22 handler=0x24+0x5
+    eh catch try=0x2+0x29 handler=0x2B+0x5 catch=0x01000047 [mscorlib]System.InvalidOperationException
+    eh catch try=0x2+0x29 handler=0x30+0x6 catch=0x01000003 [mscorlib]System.Object
+    eh finally try=0x4D+0xA handler=0x57+0xA
+    eh finally try=0x38+0x2B handler=0x63+0xB
+  method 0x06000034 flags=0x0096 impl=0x0000 int32 Unsafe(int32)
+    param 0x0800002D seq=1 flags=0x0 "n"
+    body rva=0x2A58 header=fat maxstack=3 initlocals=True codesize=133 totalsize=145 locals=0x1100000D (int32*, int32, valuetype Peregrine.Fixture.Native, int32& pinned, int32, int32[])
+    il 02E01AD9FE0F0A160B2B0E0607D31A5A5807075A540717580B070232EE1202FE150F00000212027C240000047C25000004E019D3581D527E110000042513052C0611058E692D0516E00D2B091105168F210000010D06021759D31A5A584A09D31ED3584A5812027C240000047C25000004E019D3584758FE1C0D000002581304DE0011042A
+  method 0x06000035 flags=0x0096 impl=0x0000 string ReadResources()
+    body rva=0x2AEC header=fat maxstack=7 initlocals=True codesize=137 totalsize=168 locals=0x1100000E (class [mscorlib]System.Reflection.Assembly, class [mscorlib]System.Resources.ResourceManager, class [mscorlib]System.IO.Stream, string, object[])
+    il D012000002286B00000A6F6C00000A0A72AD00007006736D00000A0B0672E10000706F6E00000A0C1A8D03000001130411041607721D0100706F6F00000AA2110417082D04156A2B06086F7000000A8C4F000001A21104181F0F16161617737100000A8C50000001A21104191B8C02000002A21104287200000A0DDE0A082C06086F3500000ADC092A
+    eh finally try=0x28+0x55 handler=0x7D+0xA
+  method 0x06000036 flags=0x0091 impl=0x0000 void <Main>b__0(object, class [mscorlib]System.EventArgs)
+    param 0x0800002E seq=1 flags=0x0 "s"
+    param 0x0800002F seq=2 flags=0x0 "e"
+    body rva=0x23A2 header=tiny maxstack=8 initlocals=False codesize=13 totalsize=14
+    il 7E27000004175880270000042A
+  method 0x06000037 flags=0x0091 impl=0x0000 int32 <RunAsync>b__9()
+    body rva=0x272D header=tiny maxstack=8 initlocals=False codesize=3 totalsize=4
+    il 1F292A
+  method 0x06000038 flags=0x0091 impl=0x0000 string <Generic>b__11<`1>(!!0) generic<T#0 flags=0x0>
+    param 0x08000030 seq=1 flags=0x0 "x"
+    body rva=0x28EE header=tiny maxstack=8 initlocals=False codesize=29 totalsize=30
+    il 0F00FE160E00001B6F5600000A7E270000048C21000001285700000A2A
+  method 0x06000039 flags=0x0091 impl=0x0000 int32 <Generic>b__12<`1>(class [mscorlib]System.IO.StringWriter) generic<T#0 flags=0x0>
+    param 0x08000031 seq=1 flags=0x0 "w"
+    body rva=0x290C header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 026F5800000A2A
+  method 0x0600003A flags=0x1891 impl=0x0000 void .cctor()
+    body rva=0x2B94 header=tiny maxstack=8 initlocals=False codesize=11 totalsize=12
+    il 731600000A80260000042A
+
+type 0x02000013 <PrivateImplementationDetails>{GUID} flags=0x00000000 extends=0x01000003 [mscorlib]System.Object
+  field 0x0400002A flags=0x0113 valuetype <PrivateImplementationDetails>{GUID}/__StaticArrayInitTypeSize=64 $$method0x600000d-1 rva=0x20A0 data=02000000030000000500000007000000
+  field 0x0400002B flags=0x0013 class [mscorlib]System.Collections.Generic.Dictionary`2<string,int32> $$method0x600002e-1
+
+type 0x02000014 <PrivateImplementationDetails>{GUID}/__StaticArrayInitTypeSize=64 flags=0x00000113 extends=0x01000005 [mscorlib]System.ValueType nested-in=0x02000013
+  layout pack=1 size=64
+
+type 0x02000015 Peregrine.Fixture.Program/<Fibs>d__2 flags=0x00100103 extends=0x01000003 [mscorlib]System.Object nested-in=0x02000012
+  implements 0x1B000007 class [mscorlib]System.Collections.Generic.IEnumerable`1<int32>
+  implements 0x01000039 [mscorlib]System.Collections.IEnumerable
+  implements 0x1B000008 class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>
+  implements 0x01000036 [mscorlib]System.Collections.IEnumerator
+  implements 0x01000037 [mscorlib]System.IDisposable
+  methodimpl body=0x0600003E Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.Generic.IEnumerator<System.Int32>.get_Current decl=0x0A000033 class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>::get_Current
+  methodimpl body=0x0600003C Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.IEnumerable.GetEnumerator decl=0x0A00003C [mscorlib]System.Collections.IEnumerable::GetEnumerator
+  methodimpl body=0x0600003D Peregrine.Fixture.Program/<Fibs>d__2::MoveNext decl=0x0A000034 [mscorlib]System.Collections.IEnumerator::MoveNext
+  methodimpl body=0x0600003B Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.Generic.IEnumerable<System.Int32>.GetEnumerator decl=0x0A000032 class [mscorlib]System.Collections.Generic.IEnumerable`1<int32>::GetEnumerator
+  methodimpl body=0x0600003F Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.IEnumerator.Reset decl=0x0A00003D [mscorlib]System.Collections.IEnumerator::Reset
+  methodimpl body=0x06000040 Peregrine.Fixture.Program/<Fibs>d__2::System.IDisposable.Dispose decl=0x0A000035 [mscorlib]System.IDisposable::Dispose
+  methodimpl body=0x06000041 Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.IEnumerator.get_Current decl=0x0A00003E [mscorlib]System.Collections.IEnumerator::get_Current
+  field 0x0400002C flags=0x0001 int32 <>2__current
+  field 0x0400002D flags=0x0001 int32 <>1__state
+  field 0x0400002E flags=0x0001 int32 <>l__initialThreadId
+  field 0x0400002F flags=0x0006 int32 n
+  field 0x04000030 flags=0x0006 int32 <>3__n
+  field 0x04000031 flags=0x0006 int32 <a>5__3
+  field 0x04000032 flags=0x0006 int32 <b>5__4
+  field 0x04000033 flags=0x0006 int32 <i>5__5
+  field 0x04000034 flags=0x0006 int32 <t>5__6
+  method 0x0600003B flags=0x01E1 impl=0x0000 instance class [mscorlib]System.Collections.Generic.IEnumerator`1<int32> System.Collections.Generic.IEnumerable<System.Int32>.GetEnumerator()
+    body rva=0x25E0 header=fat maxstack=2 initlocals=True codesize=55 totalsize=67 locals=0x11000008 (class Peregrine.Fixture.Program/<Fibs>d__2)
+    il 284000000A027B2E0000043315027B2D0000041FFE330B02167D2D000004020A2B071673420000060A06027B300000047D2F000004062A
+  method 0x0600003C flags=0x01E1 impl=0x0000 instance class [mscorlib]System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+    body rva=0x2623 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 02283B0000062A
+  method 0x0600003D flags=0x01E1 impl=0x0000 instance bool MoveNext()
+    body rva=0x262C header=fat maxstack=3 initlocals=True codesize=157 totalsize=169 locals=0x11000007 (int32)
+    il 027B2D0000040A0645020000000500000038000000388100000002157D2D00000402167D3100000402177D3200000402167D330000042B5502027B310000047D2C00000402177D2D000004172A02157D2D00000402027B31000004027B32000004587D3400000402027B320000047D3100000402027B340000047D3200000402257B3300000417587D33000004027B33000004027B2F000004329D162A
+  method 0x0600003E flags=0x09E1 impl=0x0000 instance int32 System.Collections.Generic.IEnumerator<System.Int32>.get_Current()
+    body rva=0x26D5 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 027B2C0000042A
+  method 0x0600003F flags=0x01E1 impl=0x0000 instance void System.Collections.IEnumerator.Reset()
+    body rva=0x26DD header=tiny maxstack=8 initlocals=False codesize=6 totalsize=7
+    il 734100000A7A
+  method 0x06000040 flags=0x01E1 impl=0x0000 instance void System.IDisposable.Dispose()
+    body rva=0x26E4 header=tiny maxstack=8 initlocals=False codesize=1 totalsize=2
+    il 2A
+  method 0x06000041 flags=0x09E1 impl=0x0000 instance object System.Collections.IEnumerator.get_Current()
+    body rva=0x26E6 header=tiny maxstack=8 initlocals=False codesize=12 totalsize=13
+    il 027B2C0000048C210000012A
+  method 0x06000042 flags=0x1886 impl=0x0000 instance void .ctor(int32)
+    param 0x08000032 seq=1 flags=0x0 "<>1__state"
+    body rva=0x26F3 header=tiny maxstack=8 initlocals=False codesize=25 totalsize=26
+    il 02281600000A02037D2D00000402284000000A7D2E0000042A
+  property 0x1700000A flags=0x0 System.Collections.Generic.IEnumerator<System.Int32>.Current sig=instance int32 () get=0x0600003E set=nil
+  property 0x1700000B flags=0x0 System.Collections.IEnumerator.Current sig=instance object () get=0x06000041 set=nil
+
+type 0x02000016 Peregrine.Fixture.Program/<RunAsync>d__b flags=0x00100103 extends=0x01000005 [mscorlib]System.ValueType nested-in=0x02000012
+  implements 0x0100003F [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine
+  methodimpl body=0x06000043 Peregrine.Fixture.Program/<RunAsync>d__b::MoveNext decl=0x0A000043 [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine::MoveNext
+  methodimpl body=0x06000044 Peregrine.Fixture.Program/<RunAsync>d__b::SetStateMachine decl=0x0A000044 [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine::SetStateMachine
+  field 0x04000035 flags=0x0006 int32 <>1__state
+  field 0x04000036 flags=0x0006 valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> <>t__builder
+  field 0x04000037 flags=0x0006 int32 <v>5__c
+  field 0x04000038 flags=0x0001 valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter <>u__$awaiterd
+  field 0x04000039 flags=0x0001 object <>t__stack
+  field 0x0400003A flags=0x0001 valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32> <>u__$awaitere
+  method 0x06000043 flags=0x01E1 impl=0x0000 instance void MoveNext()
+    body rva=0x2734 header=fat maxstack=3 initlocals=True codesize=321 totalsize=364 locals=0x11000009 (bool, int32, class [mscorlib]System.Exception, int32, valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter, valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter, valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>, valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>, int32)
+    il 170A027B350000040D0945020000003A000000BB00000017284500000A6F4600000A13041204284700000A2D4302167D350000040211047D38000004027C36000004120402280400002B160ADDEF000000027B380000041304021205FE154100000111057D3800000402157D350000041204284900000A1204FE15410000017E290000042D1114FE0637000006734A00000A80290000047E29000004280500002B6F4C00000A13061206284D00000A2D4002177D350000040211067D3A000004027C36000004120602280600002B160ADE6E027B3A0000041306021207FE150D00001B11077D3A00000402157D350000041206284E00000A1206FE150D00001B13080211087D37000004027B3700000417580BDE170C021FFE7D35000004027C3600000408284F00000ADE14021FFE7D35000004027C3600000407285000000A2A
+    eh catch try=0x0+0x115 handler=0x115+0x17 catch=0x01000044 [mscorlib]System.Exception
+  method 0x06000044 flags=0x01E1 impl=0x0000 instance void SetStateMachine(class [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine)
+    param 0x08000033 seq=1 flags=0x0 "param0"
+    body rva=0x28A0 header=tiny maxstack=8 initlocals=False codesize=13 totalsize=14
+    il 027C3600000403285100000A2A
+
+## typerefs
+0x01000001 [mscorlib]System.Enum
+0x01000002 [mscorlib]System.Attribute
+0x01000003 [mscorlib]System.Object
+0x01000004 [mscorlib]System.IComparable`1
+0x01000005 [mscorlib]System.ValueType
+0x01000006 [mscorlib]System.Type
+0x01000007 [mscorlib]System.EventHandler
+0x01000008 [mscorlib]System.Collections.Generic.List`1
+0x01000009 [mscorlib]System.Func`2
+0x0100000A [mscorlib]System.Collections.Generic.IEnumerable`1
+0x0100000B [mscorlib]System.Threading.Tasks.Task`1
+0x0100000C [mscorlib]System.ParamArrayAttribute
+0x0100000D [mscorlib]System.Runtime.InteropServices.OutAttribute
+0x0100000E [mscorlib]System.Runtime.InteropServices.MarshalAsAttribute
+0x0100000F [mscorlib]System.Runtime.InteropServices.UnmanagedType
+0x01000010 [mscorlib]System.Reflection.AssemblyTitleAttribute
+0x01000011 [mscorlib]System.Reflection.AssemblyVersionAttribute
+0x01000012 [mscorlib]System.Reflection.AssemblyFileVersionAttribute
+0x01000013 [mscorlib]System.Reflection.AssemblyInformationalVersionAttribute
+0x01000014 [mscorlib]System.Runtime.Versioning.TargetFrameworkAttribute
+0x01000015 [mscorlib]System.Runtime.CompilerServices.InternalsVisibleToAttribute
+0x01000016 [mscorlib]System.Runtime.InteropServices.ComVisibleAttribute
+0x01000017 [mscorlib]System.Runtime.InteropServices.GuidAttribute
+0x01000018 [mscorlib]System.Security.Permissions.SecurityPermissionAttribute
+0x01000019 [mscorlib]System.Security.Permissions.SecurityAction
+0x0100001A [mscorlib]System.Runtime.CompilerServices.CompilationRelaxationsAttribute
+0x0100001B [mscorlib]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute
+0x0100001C [mscorlib]System.FlagsAttribute
+0x0100001D [mscorlib]System.AttributeUsageAttribute
+0x0100001E [mscorlib]System.AttributeTargets
+0x0100001F [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute
+0x01000020 [mscorlib]System.SerializableAttribute
+0x01000021 [mscorlib]System.Int32
+0x01000022 [mscorlib]System.Runtime.CompilerServices.RuntimeHelpers
+0x01000023 [mscorlib]System.Array
+0x01000024 [mscorlib]System.RuntimeFieldHandle
+0x01000025 [mscorlib]System.Threading.Interlocked
+0x01000026 [mscorlib]System.Double
+0x01000027 [mscorlib]System.String
+0x01000028 [mscorlib]System.Delegate
+0x01000029 [mscorlib]System.EventArgs
+0x0100002A [mscorlib]System.Math
+0x0100002B [mscorlib]System.Reflection.DefaultMemberAttribute
+0x0100002C [mscorlib]System.Activator
+0x0100002D [mscorlib]System.Runtime.InteropServices.StructLayoutAttribute
+0x0100002E [mscorlib]System.Runtime.InteropServices.LayoutKind
+0x0100002F [mscorlib]System.Single
+0x01000030 [mscorlib]System.Runtime.InteropServices.FieldOffsetAttribute
+0x01000031 [mscorlib]System.Runtime.CompilerServices.FixedBufferAttribute
+0x01000032 [mscorlib]System.Runtime.CompilerServices.UnsafeValueTypeAttribute
+0x01000033 [mscorlib]System.Runtime.InteropServices.DllImportAttribute
+0x01000034 [mscorlib]System.Console
+0x01000035 [mscorlib]System.Collections.Generic.IEnumerator`1
+0x01000036 [mscorlib]System.Collections.IEnumerator
+0x01000037 [mscorlib]System.IDisposable
+0x01000038 [mscorlib]System.Collections.Generic.Dictionary`2
+0x01000039 [mscorlib]System.Collections.IEnumerable
+0x0100003A [mscorlib]System.Diagnostics.DebuggerHiddenAttribute
+0x0100003B [mscorlib]System.Environment
+0x0100003C [mscorlib]System.NotSupportedException
+0x0100003D [mscorlib]System.Diagnostics.DebuggerStepThroughAttribute
+0x0100003E [mscorlib]System.Func`1
+0x0100003F [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine
+0x01000040 [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1
+0x01000041 [mscorlib]System.Runtime.CompilerServices.TaskAwaiter
+0x01000042 [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1
+0x01000043 [mscorlib]System.Threading.Tasks.Task
+0x01000044 [mscorlib]System.Exception
+0x01000045 [mscorlib]System.Runtime.CompilerServices.AsyncStateMachineAttribute
+0x01000046 [mscorlib]System.IO.StringWriter
+0x01000047 [mscorlib]System.InvalidOperationException
+0x01000048 [mscorlib]System.Threading.Monitor
+0x01000049 [mscorlib]System.IO.MemoryStream
+0x0100004A [mscorlib]System.IO.Stream
+0x0100004B [mscorlib]System.DivideByZeroException
+0x0100004C [mscorlib]System.RuntimeTypeHandle
+0x0100004D [mscorlib]System.Reflection.Assembly
+0x0100004E [mscorlib]System.Resources.ResourceManager
+0x0100004F [mscorlib]System.Int64
+0x01000050 [mscorlib]System.Decimal
+0x01000051 [mscorlib]System.Security.UnverifiableCodeAttribute
+## typespecs
+0x1B000001 class [mscorlib]System.IComparable`1<class Peregrine.Fixture.Shape>
+0x1B000002 class Peregrine.Fixture.IProducer`1<!0>
+0x1B000003 class [mscorlib]System.IComparable`1<!1>
+0x1B000004 class Peregrine.Fixture.Box`1<!0>
+0x1B000005 class [mscorlib]System.Collections.Generic.List`1<!0>
+0x1B000006 class [mscorlib]System.Func`2<!0,!!0>
+0x1B000007 class [mscorlib]System.Collections.Generic.IEnumerable`1<int32>
+0x1B000008 class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>
+0x1B000009 class [mscorlib]System.Threading.Tasks.Task`1<int32>
+0x1B00000A class [mscorlib]System.Collections.Generic.Dictionary`2<string,int32>
+0x1B00000B valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>
+0x1B00000C class [mscorlib]System.Func`1<int32>
+0x1B00000D valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>
+0x1B00000E !!0
+0x1B00000F class [mscorlib]System.Collections.Generic.Dictionary`2<string,class [mscorlib]System.Collections.Generic.List`1<!!0>>
+0x1B000010 class [mscorlib]System.Collections.Generic.List`1<!!0>
+0x1B000011 class [mscorlib]System.Func`2<!!0,string>
+0x1B000012 class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter>
+0x1B000013 class [mscorlib]System.Func`2<class [mscorlib]System.IO.StringWriter,int32>
+## memberrefs
+0x0A000001 parent=0x1B000001 class [mscorlib]System.IComparable`1<class Peregrine.Fixture.Shape> method instance int32 CompareTo(!0)
+0x0A000002 parent=0x0100000C [mscorlib]System.ParamArrayAttribute method instance void .ctor()
+0x0A000003 parent=0x0100000D [mscorlib]System.Runtime.InteropServices.OutAttribute method instance void .ctor()
+0x0A000004 parent=0x0100000E [mscorlib]System.Runtime.InteropServices.MarshalAsAttribute method instance void .ctor(valuetype [mscorlib]System.Runtime.InteropServices.UnmanagedType)
+0x0A000005 parent=0x01000010 [mscorlib]System.Reflection.AssemblyTitleAttribute method instance void .ctor(string)
+0x0A000006 parent=0x01000011 [mscorlib]System.Reflection.AssemblyVersionAttribute method instance void .ctor(string)
+0x0A000007 parent=0x01000012 [mscorlib]System.Reflection.AssemblyFileVersionAttribute method instance void .ctor(string)
+0x0A000008 parent=0x01000013 [mscorlib]System.Reflection.AssemblyInformationalVersionAttribute method instance void .ctor(string)
+0x0A000009 parent=0x01000014 [mscorlib]System.Runtime.Versioning.TargetFrameworkAttribute method instance void .ctor(string)
+0x0A00000A parent=0x01000015 [mscorlib]System.Runtime.CompilerServices.InternalsVisibleToAttribute method instance void .ctor(string)
+0x0A00000B parent=0x01000016 [mscorlib]System.Runtime.InteropServices.ComVisibleAttribute method instance void .ctor(bool)
+0x0A00000C parent=0x01000017 [mscorlib]System.Runtime.InteropServices.GuidAttribute method instance void .ctor(string)
+0x0A00000D parent=0x01000018 [mscorlib]System.Security.Permissions.SecurityPermissionAttribute method instance void .ctor(valuetype [mscorlib]System.Security.Permissions.SecurityAction)
+0x0A00000E parent=0x0100001A [mscorlib]System.Runtime.CompilerServices.CompilationRelaxationsAttribute method instance void .ctor(int32)
+0x0A00000F parent=0x0100001B [mscorlib]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute method instance void .ctor()
+0x0A000010 parent=0x0100001C [mscorlib]System.FlagsAttribute method instance void .ctor()
+0x0A000011 parent=0x0100001D [mscorlib]System.AttributeUsageAttribute method instance void .ctor(valuetype [mscorlib]System.AttributeTargets)
+0x0A000012 parent=0x01000002 [mscorlib]System.Attribute method instance void .ctor()
+0x0A000013 parent=0x0100001F [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute method instance void .ctor()
+0x0A000014 parent=0x01000020 [mscorlib]System.SerializableAttribute method instance void .ctor()
+0x0A000015 parent=0x01000022 [mscorlib]System.Runtime.CompilerServices.RuntimeHelpers method void InitializeArray(class [mscorlib]System.Array, valuetype [mscorlib]System.RuntimeFieldHandle)
+0x0A000016 parent=0x01000003 [mscorlib]System.Object method instance void .ctor()
+0x0A000017 parent=0x01000025 [mscorlib]System.Threading.Interlocked method int32 Increment(int32&)
+0x0A000018 parent=0x01000003 [mscorlib]System.Object method instance void Finalize()
+0x0A000019 parent=0x01000026 [mscorlib]System.Double method instance string ToString(string)
+0x0A00001A parent=0x01000027 [mscorlib]System.String method string Concat(string, string, string)
+0x0A00001B parent=0x01000026 [mscorlib]System.Double method instance int32 CompareTo(float64)
+0x0A00001C parent=0x01000028 [mscorlib]System.Delegate method class [mscorlib]System.Delegate Combine(class [mscorlib]System.Delegate, class [mscorlib]System.Delegate)
+0x0A00001D parent=0x01000025 [mscorlib]System.Threading.Interlocked method !!0 CompareExchange<`1>(!!0&, !!0, !!0)
+0x0A00001E parent=0x01000028 [mscorlib]System.Delegate method class [mscorlib]System.Delegate Remove(class [mscorlib]System.Delegate, class [mscorlib]System.Delegate)
+0x0A00001F parent=0x01000029 [mscorlib]System.EventArgs field class [mscorlib]System.EventArgs Empty
+0x0A000020 parent=0x01000007 [mscorlib]System.EventHandler method instance void Invoke(object, class [mscorlib]System.EventArgs)
+0x0A000021 parent=0x0100002A [mscorlib]System.Math method float64 Sqrt(float64)
+0x0A000022 parent=0x0100002B [mscorlib]System.Reflection.DefaultMemberAttribute method instance void .ctor(string)
+0x0A000023 parent=0x1B000004 class Peregrine.Fixture.Box`1<!0> field class [mscorlib]System.Collections.Generic.List`1<!0> _items
+0x0A000024 parent=0x1B000005 class [mscorlib]System.Collections.Generic.List`1<!0> method instance !0 get_Item(int32)
+0x0A000025 parent=0x1B000005 class [mscorlib]System.Collections.Generic.List`1<!0> method instance void set_Item(int32, !0)
+0x0A000026 parent=0x0100002C [mscorlib]System.Activator method !!0 CreateInstance<`1>()
+0x0A000027 parent=0x1B000005 class [mscorlib]System.Collections.Generic.List`1<!0> method instance void Add(!0)
+0x0A000028 parent=0x1B000006 class [mscorlib]System.Func`2<!0,!!0> method instance !1 Invoke(!0)
+0x0A000029 parent=0x1B000005 class [mscorlib]System.Collections.Generic.List`1<!0> method instance void .ctor()
+0x0A00002A parent=0x0100002D [mscorlib]System.Runtime.InteropServices.StructLayoutAttribute method instance void .ctor(valuetype [mscorlib]System.Runtime.InteropServices.LayoutKind)
+0x0A00002B parent=0x01000027 [mscorlib]System.String method string Format(string, object, object)
+0x0A00002C parent=0x01000030 [mscorlib]System.Runtime.InteropServices.FieldOffsetAttribute method instance void .ctor(int32)
+0x0A00002D parent=0x01000031 [mscorlib]System.Runtime.CompilerServices.FixedBufferAttribute method instance void .ctor(class [mscorlib]System.Type, int32)
+0x0A00002E parent=0x01000032 [mscorlib]System.Runtime.CompilerServices.UnsafeValueTypeAttribute method instance void .ctor()
+0x0A00002F parent=0x01000033 [mscorlib]System.Runtime.InteropServices.DllImportAttribute method instance void .ctor(string)
+0x0A000030 parent=0x01000007 [mscorlib]System.EventHandler method instance void .ctor(object, native int)
+0x0A000031 parent=0x01000034 [mscorlib]System.Console method void WriteLine(string)
+0x0A000032 parent=0x1B000007 class [mscorlib]System.Collections.Generic.IEnumerable`1<int32> method instance class [mscorlib]System.Collections.Generic.IEnumerator`1<!0> GetEnumerator()
+0x0A000033 parent=0x1B000008 class [mscorlib]System.Collections.Generic.IEnumerator`1<int32> method instance !0 get_Current()
+0x0A000034 parent=0x01000036 [mscorlib]System.Collections.IEnumerator method instance bool MoveNext()
+0x0A000035 parent=0x01000037 [mscorlib]System.IDisposable method instance void Dispose()
+0x0A000036 parent=0x01000027 [mscorlib]System.String method string Concat(object, object, object)
+0x0A000037 parent=0x1B000009 class [mscorlib]System.Threading.Tasks.Task`1<int32> method instance !0 get_Result()
+0x0A000038 parent=0x01000034 [mscorlib]System.Console method void WriteLine(int32)
+0x0A000039 parent=0x1B00000A class [mscorlib]System.Collections.Generic.Dictionary`2<string,int32> method instance void .ctor(int32)
+0x0A00003A parent=0x1B00000A class [mscorlib]System.Collections.Generic.Dictionary`2<string,int32> method instance void Add(!0, !1)
+0x0A00003B parent=0x1B00000A class [mscorlib]System.Collections.Generic.Dictionary`2<string,int32> method instance bool TryGetValue(!0, !1&)
+0x0A00003C parent=0x01000039 [mscorlib]System.Collections.IEnumerable method instance class [mscorlib]System.Collections.IEnumerator GetEnumerator()
+0x0A00003D parent=0x01000036 [mscorlib]System.Collections.IEnumerator method instance void Reset()
+0x0A00003E parent=0x01000036 [mscorlib]System.Collections.IEnumerator method instance object get_Current()
+0x0A00003F parent=0x0100003A [mscorlib]System.Diagnostics.DebuggerHiddenAttribute method instance void .ctor()
+0x0A000040 parent=0x0100003B [mscorlib]System.Environment method int32 get_CurrentManagedThreadId()
+0x0A000041 parent=0x0100003C [mscorlib]System.NotSupportedException method instance void .ctor()
+0x0A000042 parent=0x0100003D [mscorlib]System.Diagnostics.DebuggerStepThroughAttribute method instance void .ctor()
+0x0A000043 parent=0x0100003F [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine method instance void MoveNext()
+0x0A000044 parent=0x0100003F [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine method instance void SetStateMachine(class [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine)
+0x0A000045 parent=0x01000043 [mscorlib]System.Threading.Tasks.Task method class [mscorlib]System.Threading.Tasks.Task Delay(int32)
+0x0A000046 parent=0x01000043 [mscorlib]System.Threading.Tasks.Task method instance valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter GetAwaiter()
+0x0A000047 parent=0x01000041 [mscorlib]System.Runtime.CompilerServices.TaskAwaiter method instance bool get_IsCompleted()
+0x0A000048 parent=0x1B00000B valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> method instance void AwaitUnsafeOnCompleted<`2>(!!0&, !!1&)
+0x0A000049 parent=0x01000041 [mscorlib]System.Runtime.CompilerServices.TaskAwaiter method instance void GetResult()
+0x0A00004A parent=0x1B00000C class [mscorlib]System.Func`1<int32> method instance void .ctor(object, native int)
+0x0A00004B parent=0x01000043 [mscorlib]System.Threading.Tasks.Task method class [mscorlib]System.Threading.Tasks.Task`1<!!0> Run<`1>(class [mscorlib]System.Func`1<!!0>)
+0x0A00004C parent=0x1B000009 class [mscorlib]System.Threading.Tasks.Task`1<int32> method instance valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<!0> GetAwaiter()
+0x0A00004D parent=0x1B00000D valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32> method instance bool get_IsCompleted()
+0x0A00004E parent=0x1B00000D valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32> method instance !0 GetResult()
+0x0A00004F parent=0x1B00000B valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> method instance void SetException(class [mscorlib]System.Exception)
+0x0A000050 parent=0x1B00000B valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> method instance void SetResult(!0)
+0x0A000051 parent=0x1B00000B valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> method instance void SetStateMachine(class [mscorlib]System.Runtime.CompilerServices.IAsyncStateMachine)
+0x0A000052 parent=0x01000045 [mscorlib]System.Runtime.CompilerServices.AsyncStateMachineAttribute method instance void .ctor(class [mscorlib]System.Type)
+0x0A000053 parent=0x1B00000B valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> method valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<!0> Create()
+0x0A000054 parent=0x1B00000B valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> method instance void Start<`1>(!!0&)
+0x0A000055 parent=0x1B00000B valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> method instance class [mscorlib]System.Threading.Tasks.Task`1<!0> get_Task()
+0x0A000056 parent=0x01000003 [mscorlib]System.Object method instance string ToString()
+0x0A000057 parent=0x01000027 [mscorlib]System.String method string Concat(object, object)
+0x0A000058 parent=0x01000003 [mscorlib]System.Object method instance int32 GetHashCode()
+0x0A000059 parent=0x1B00000F class [mscorlib]System.Collections.Generic.Dictionary`2<string,class [mscorlib]System.Collections.Generic.List`1<!!0>> method instance void .ctor()
+0x0A00005A parent=0x1B000010 class [mscorlib]System.Collections.Generic.List`1<!!0> method instance void .ctor()
+0x0A00005B parent=0x1B000010 class [mscorlib]System.Collections.Generic.List`1<!!0> method instance void Add(!0)
+0x0A00005C parent=0x1B00000F class [mscorlib]System.Collections.Generic.Dictionary`2<string,class [mscorlib]System.Collections.Generic.List`1<!!0>> method instance void set_Item(!0, !1)
+0x0A00005D parent=0x1B000011 class [mscorlib]System.Func`2<!!0,string> method instance void .ctor(object, native int)
+0x0A00005E parent=0x1B000012 class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter> method instance void .ctor()
+0x0A00005F parent=0x1B000012 class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter> method instance !0 Produce()
+0x0A000060 parent=0x1B000011 class [mscorlib]System.Func`2<!!0,string> method instance !1 Invoke(!0)
+0x0A000061 parent=0x1B00000F class [mscorlib]System.Collections.Generic.Dictionary`2<string,class [mscorlib]System.Collections.Generic.List`1<!!0>> method instance int32 get_Count()
+0x0A000062 parent=0x1B000013 class [mscorlib]System.Func`2<class [mscorlib]System.IO.StringWriter,int32> method instance void .ctor(object, native int)
+0x0A000063 parent=0x1B000012 class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter> method instance !!0 Map<`1>(class [mscorlib]System.Func`2<!0,!!0>)
+0x0A000064 parent=0x01000044 [mscorlib]System.Exception method instance string get_Message()
+0x0A000065 parent=0x01000027 [mscorlib]System.String method instance int32 get_Length()
+0x0A000066 parent=0x01000047 [mscorlib]System.InvalidOperationException method instance void .ctor(string, class [mscorlib]System.Exception)
+0x0A000067 parent=0x01000048 [mscorlib]System.Threading.Monitor method void Enter(object, bool&)
+0x0A000068 parent=0x01000049 [mscorlib]System.IO.MemoryStream method instance void .ctor()
+0x0A000069 parent=0x0100004A [mscorlib]System.IO.Stream method instance void WriteByte(uint8)
+0x0A00006A parent=0x01000048 [mscorlib]System.Threading.Monitor method void Exit(object)
+0x0A00006B parent=0x01000006 [mscorlib]System.Type method class [mscorlib]System.Type GetTypeFromHandle(valuetype [mscorlib]System.RuntimeTypeHandle)
+0x0A00006C parent=0x01000006 [mscorlib]System.Type method instance class [mscorlib]System.Reflection.Assembly get_Assembly()
+0x0A00006D parent=0x0100004E [mscorlib]System.Resources.ResourceManager method instance void .ctor(string, class [mscorlib]System.Reflection.Assembly)
+0x0A00006E parent=0x0100004D [mscorlib]System.Reflection.Assembly method instance class [mscorlib]System.IO.Stream GetManifestResourceStream(string)
+0x0A00006F parent=0x0100004E [mscorlib]System.Resources.ResourceManager method instance string GetString(string)
+0x0A000070 parent=0x0100004A [mscorlib]System.IO.Stream method instance int64 get_Length()
+0x0A000071 parent=0x01000050 [mscorlib]System.Decimal method instance void .ctor(int32, int32, int32, bool, uint8)
+0x0A000072 parent=0x01000027 [mscorlib]System.String method string Concat(object[])
+0x0A000073 parent=0x01000051 [mscorlib]System.Security.UnverifiableCodeAttribute method instance void .ctor()
+## methodspecs
+0x2B000001 method=0x0A00001D [mscorlib]System.Threading.Interlocked::CompareExchange args=<class [mscorlib]System.EventHandler>
+0x2B000002 method=0x0A000026 [mscorlib]System.Activator::CreateInstance args=<!0>
+0x2B000003 method=0x06000032 Peregrine.Fixture.Program::Generic args=<string>
+0x2B000004 method=0x0A000048 valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted args=<valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter,valuetype Peregrine.Fixture.Program/<RunAsync>d__b>
+0x2B000005 method=0x0A00004B [mscorlib]System.Threading.Tasks.Task::Run args=<int32>
+0x2B000006 method=0x0A000048 valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted args=<valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>,valuetype Peregrine.Fixture.Program/<RunAsync>d__b>
+0x2B000007 method=0x0A000054 valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::Start args=<valuetype Peregrine.Fixture.Program/<RunAsync>d__b>
+0x2B000008 method=0x06000038 Peregrine.Fixture.Program::<Generic>b__11 args=<!!0>
+0x2B000009 method=0x06000039 Peregrine.Fixture.Program::<Generic>b__12 args=<!!0>
+0x2B00000A method=0x0A000063 class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter>::Map args=<int32>
+## standalonesigs
+0x11000001 locals (float64)
+0x11000002 locals (class [mscorlib]System.EventHandler, class [mscorlib]System.EventHandler, class [mscorlib]System.EventHandler)
+0x11000003 locals (class [mscorlib]System.EventHandler)
+0x11000004 locals (!0)
+0x11000005 locals (class Peregrine.Fixture.Circle, int32, class [mscorlib]System.Collections.Generic.IEnumerator`1<int32>)
+0x11000006 locals (string, int32)
+0x11000007 locals (int32)
+0x11000008 locals (class Peregrine.Fixture.Program/<Fibs>d__2)
+0x11000009 locals (bool, int32, class [mscorlib]System.Exception, int32, valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter, valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter, valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>, valuetype [mscorlib]System.Runtime.CompilerServices.TaskAwaiter`1<int32>, int32)
+0x1100000A locals (valuetype Peregrine.Fixture.Program/<RunAsync>d__b, valuetype [mscorlib]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>)
+0x1100000B locals (class [mscorlib]System.Collections.Generic.Dictionary`2<string,class [mscorlib]System.Collections.Generic.List`1<!!0>>, class [mscorlib]System.Func`2<!!0,string>, class Peregrine.Fixture.Box`1<class [mscorlib]System.IO.StringWriter>, class [mscorlib]System.Collections.Generic.List`1<!!0>)
+0x1100000C locals (int32, class [mscorlib]System.DivideByZeroException, class [mscorlib]System.IO.MemoryStream, bool, object)
+0x1100000D locals (int32*, int32, valuetype Peregrine.Fixture.Native, int32& pinned, int32, int32[])
+0x1100000E locals (class [mscorlib]System.Reflection.Assembly, class [mscorlib]System.Resources.ResourceManager, class [mscorlib]System.IO.Stream, string, object[])
+
+## customattributes (parent ctor fixed-args named-args)
+0x0C000001 parent=0x00000001 ctor=0x0A000073 [mscorlib]System.Security.UnverifiableCodeAttribute::.ctor () blob=01000000
+0x0C000002 parent=0x20000001 ctor=0x0A00000B [mscorlib]System.Runtime.InteropServices.ComVisibleAttribute::.ctor (bool(false)) blob=0100000000
+0x0C000003 parent=0x20000001 ctor=0x0A000009 [mscorlib]System.Runtime.Versioning.TargetFrameworkAttribute::.ctor (string(".NETFramework,Version=v4.8")) {property FrameworkDisplayName=string(".NET Framework 4.8")} blob=01001A2E4E45544672616D65776F726B2C56657273696F6E3D76342E380100540E144672616D65776F726B446973706C61794E616D65122E4E4554204672616D65776F726B20342E38
+0x0C000004 parent=0x20000001 ctor=0x0A00000E [mscorlib]System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor (int32(8)) blob=0100080000000000
+0x0C000005 parent=0x20000001 ctor=0x0A00000F [mscorlib]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor () {property WrapNonExceptionThrows=bool(true)} blob=01000100540216577261704E6F6E457863657074696F6E5468726F777301
+0x0C000006 parent=0x20000001 ctor=0x0A000008 [mscorlib]System.Reflection.AssemblyInformationalVersionAttribute::.ctor (string("1.2.3-fixture")) blob=01000D312E322E332D666978747572650000
+0x0C000007 parent=0x20000001 ctor=0x0A00000A [mscorlib]System.Runtime.CompilerServices.InternalsVisibleToAttribute::.ctor (string("Peregrine.Tests")) blob=01000F506572656772696E652E54657374730000
+0x0C000008 parent=0x20000001 ctor=0x0A000007 [mscorlib]System.Reflection.AssemblyFileVersionAttribute::.ctor (string("1.2.3.5")) blob=010007312E322E332E350000
+0x0C000009 parent=0x20000001 ctor=0x0A000005 [mscorlib]System.Reflection.AssemblyTitleAttribute::.ctor (string("Peregrine CIL fixture")) blob=010015506572656772696E652043494C20666978747572650000
+0x0C00000A parent=0x20000001 ctor=0x0A00000C [mscorlib]System.Runtime.InteropServices.GuidAttribute::.ctor (string("6f1c3a52-6d3e-4a0b-9b8e-2b1d9a7e4c11")) blob=01002436663163336135322D366433652D346130622D396238652D3262316439613765346331310000
+0x0C00000B parent=0x06000003 Peregrine.Fixture.InfoAttribute::get_Name ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00000C parent=0x02000003 Peregrine.Fixture.Options ctor=0x0A000010 [mscorlib]System.FlagsAttribute::.ctor () blob=01000000
+0x0C00000D parent=0x06000004 Peregrine.Fixture.InfoAttribute::set_Name ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00000E parent=0x02000004 Peregrine.Fixture.InfoAttribute ctor=0x0A000011 [mscorlib]System.AttributeUsageAttribute::.ctor ([mscorlib]System.AttributeTargets(32767)) {property AllowMultiple=bool(true)} blob=0100FF7F0000010054020D416C6C6F774D756C7469706C6501
+0x0C00000F parent=0x06000005 Peregrine.Fixture.InfoAttribute::get_Opts ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000010 parent=0x06000006 Peregrine.Fixture.InfoAttribute::set_Opts ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000011 parent=0x08000006 ctor=0x0A000002 [mscorlib]System.ParamArrayAttribute::.ctor () blob=01000000
+0x0C000012 parent=0x06000007 Peregrine.Fixture.InfoAttribute::get_Types ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000013 parent=0x06000008 Peregrine.Fixture.InfoAttribute::set_Types ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000014 parent=0x02000008 Peregrine.Fixture.Shape ctor=0x06000001 Peregrine.Fixture.InfoAttribute::.ctor (string("shape"), int32(42), Peregrine.Fixture.Level(200), [mscorlib]System.Type("System.Collections.Generic.List`1[[System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]], mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"), float64(3.5), string[]{string("a"), string("b")}) {field Ratio=float64(0.25), property Opts=Peregrine.Fixture.Options(1099511627777), property Types=[System.Runtime]System.Type[]{[System.Runtime]System.Type("System.String, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"), [System.Runtime]System.Type("System.Collections.Generic.Dictionary`2, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089")}, field Ch=char('x')} blob=01000573686170652A000000C880CB53797374656D2E436F6C6C656374696F6E732E47656E657269632E4C69737460315B5B53797374656D2E496E7433322C206D73636F726C69622C2056657273696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B656E3D623737613563353631393334653038395D5D2C206D73636F726C69622C2056657273696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B656E3D623737613563353631393334653038390D0000000000000C4002000000016101620400530D05526174696F000000000000D03F545519506572656772696E652E466978747572652E4F7074696F6E73044F7074730100000000010000541D50055479706573020000005A53797374656D2E537472696E672C206D73636F726C69622C2056657273696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B656E3D623737613563353631393334653038397453797374656D2E436F6C6C656374696F6E732E47656E657269632E44696374696F6E61727960322C206D73636F726C69622C2056657273696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B656E3D6237376135633536313933346530383953030243687800
+0x0C000015 parent=0x0200000A Peregrine.Fixture.Box`1 ctor=0x0A000022 [mscorlib]System.Reflection.DefaultMemberAttribute::.ctor (string("Item")) blob=0100044974656D0000
+0x0C000016 parent=0x0400000C Peregrine.Fixture.InfoAttribute::<Name>k__BackingField ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000017 parent=0x0400000D Peregrine.Fixture.InfoAttribute::<Opts>k__BackingField ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000018 parent=0x0400000E Peregrine.Fixture.InfoAttribute::<Types>k__BackingField ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000019 parent=0x02000010 Peregrine.Fixture.Native/<Buffer>e__FixedBuffer0 ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00001A parent=0x02000010 Peregrine.Fixture.Native/<Buffer>e__FixedBuffer0 ctor=0x0A00002E [mscorlib]System.Runtime.CompilerServices.UnsafeValueTypeAttribute::.ctor () blob=01000000
+0x0C00001B parent=0x02000013 <PrivateImplementationDetails>{GUID} ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00001C parent=0x02000015 Peregrine.Fixture.Program/<Fibs>d__2 ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00001D parent=0x02000016 Peregrine.Fixture.Program/<RunAsync>d__b ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C00001E parent=0x04000024 Peregrine.Fixture.Native::Buffer ctor=0x0A00002D [mscorlib]System.Runtime.CompilerServices.FixedBufferAttribute::.ctor ([mscorlib]System.Type("System.Byte, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"), int32(16)) blob=01005853797374656D2E427974652C206D73636F726C69622C2056657273696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B656E3D62373761356335363139333465303839100000000000
+0x0C00001F parent=0x04000028 Peregrine.Fixture.Program::CS$<>9__CachedAnonymousMethodDelegate1 ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000020 parent=0x04000029 Peregrine.Fixture.Program::CS$<>9__CachedAnonymousMethodDelegatea ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000021 parent=0x06000031 Peregrine.Fixture.Program::RunAsync ctor=0x0A000042 [mscorlib]System.Diagnostics.DebuggerStepThroughAttribute::.ctor () blob=01000000
+0x0C000022 parent=0x06000031 Peregrine.Fixture.Program::RunAsync ctor=0x0A000052 [mscorlib]System.Runtime.CompilerServices.AsyncStateMachineAttribute::.ctor ([mscorlib]System.Type("Peregrine.Fixture.Program+<RunAsync>d__b")) blob=010028506572656772696E652E466978747572652E50726F6772616D2B3C52756E4173796E633E645F5F620000
+0x0C000023 parent=0x06000036 Peregrine.Fixture.Program::<Main>b__0 ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000024 parent=0x06000037 Peregrine.Fixture.Program::<RunAsync>b__9 ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000025 parent=0x06000038 Peregrine.Fixture.Program::<Generic>b__11 ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000026 parent=0x06000039 Peregrine.Fixture.Program::<Generic>b__12 ctor=0x0A000013 [mscorlib]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor () blob=01000000
+0x0C000027 parent=0x0600003B Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.Generic.IEnumerable<System.Int32>.GetEnumerator ctor=0x0A00003F [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor () blob=01000000
+0x0C000028 parent=0x0600003C Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.IEnumerable.GetEnumerator ctor=0x0A00003F [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor () blob=01000000
+0x0C000029 parent=0x0600003E Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.Generic.IEnumerator<System.Int32>.get_Current ctor=0x0A00003F [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor () blob=01000000
+0x0C00002A parent=0x0600003F Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.IEnumerator.Reset ctor=0x0A00003F [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor () blob=01000000
+0x0C00002B parent=0x06000041 Peregrine.Fixture.Program/<Fibs>d__2::System.Collections.IEnumerator.get_Current ctor=0x0A00003F [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor () blob=01000000
+0x0C00002C parent=0x06000042 Peregrine.Fixture.Program/<Fibs>d__2::.ctor ctor=0x0A00003F [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor () blob=01000000
+0x0C00002D parent=0x06000044 Peregrine.Fixture.Program/<RunAsync>d__b::SetStateMachine ctor=0x0A00003F [mscorlib]System.Diagnostics.DebuggerHiddenAttribute::.ctor () blob=01000000
+## declsecurity
+parent=0x20000001 action=RequestMinimum blob=2E01808453797374656D2E53656375726974792E5065726D697373696F6E732E53656375726974795065726D697373696F6E4174747269627574652C206D73636F726C69622C2056657273696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B656E3D623737613563353631393334653038391501540210536B6970566572696669636174696F6E01
+
+## manifestresources (name flags offset implementation [size sha256-prefix of embedded data])
+0x28000001 "Peregrine.Fixture.Strings.resources" flags=0x1 offset=0x0 impl=nil size=897 sha256=4f01ecc1382b06ce
+0x28000002 "Peregrine.Fixture.payload.bin" flags=0x1 offset=0x388 impl=nil size=300 sha256=9b854f0a59eabeac

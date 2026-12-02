@@ -20,6 +20,7 @@ struct FileDialogSpec {
     const wchar_t* filter;      // OPENFILENAME filter (double-NUL terminated)
     const wchar_t* ext;         // default extension for save dialogs, or null
     bool save;
+    bool folder;                // pick a folder (FD_EXTRACT_ALL); `filter` / `ext` unused
 };
 u8 views_take_file_dialog();                // FileDialogKind (app/ui.h), 0 = none
 const FileDialogSpec* views_file_dialog_spec(u8 kind);
@@ -34,6 +35,7 @@ void views_save_settings();                 // copy view state into g_settings (
 // Dev: scripted input for testing (--keys "Ctrl+End @ G type:main Enter @", --state-out, --exit). Tokens: key
 // chords, "@" (state line), "wait" / "wait:N" (frames), "type:<text>", "open:<path>", "mouse:<x>,<y>", "click",
 // "dclick", "wheel:<n>", "theme:<id>", "diff:<path>", "search:<b|t|r|i|p|n|s>:<query>", "asm:<text>", "file:<kind>:<path>",
+// "member:<path>" (select it in the Members tree), "mdtable:<name>" (show that Metadata table),
 // "shot:<file.png>" (PrintWindow capture of the app window); "%20" in a payload is a space.
 void views_script(const char* keys, const char* state_out, bool exit_when_done);
 bool views_script_running();                // the shell keeps rendering frames while true

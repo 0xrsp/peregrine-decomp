@@ -1,11 +1,8 @@
 // Loading (M9 / M10 formats): the "Open as" dialog (format / arch / base / entry / member, raw-kind defaults and base
-// guesses), the Members panel (zip, UEFI firmware volumes / capsules, option ROMs, ar archives, fat Mach-O slices of
-// the current file; opening one opens a new tab with LoadOptions.member) and the memory map editor.
+// guesses) and the memory map editor. The Members panel is members_view.cpp.
 #include "app/theme.h"
 #include "app/ui.h"
 #include "core/file.h"
-#include "fmt/container.h"
-#include "fmt/macho.h"
 #include "fmt/memmap.h"
 #include "fmt/raw.h"
 #include "imgui.h"
@@ -13,8 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-static f32 em_width(f32 chars) { return ImGui::GetFontSize() * 0.6f * chars; }
 
 // ---- Open as ---------------------------------------------------------------------------------------
 
@@ -25,7 +20,7 @@ struct OpenAs {
     char why[300];                  // why the normal open failed ("" when opened from the menu)
     int format;                     // Format (0 = detect)
     int arch;                       // 0 = from the file, 1 x86-16, 2 x86, 3 x86-64
-    char base[32], entry[32], member[256];
+    char base[32], entry[32], member[1024];
     char detected[160];
     BaseCandidate guesses[5];
     u32 guess_count;
@@ -63,6 +58,11 @@ void load_ui_open(const char* path8, const char* err) {
     s_oa.request = true;
     detect_defaults();
     if (err && !s_oa.format) s_oa.format = FMT_RAW;     // detection failed: offer a flat binary
+}
+
+void load_ui_open_member(const char* path8, const char* member) {
+    load_ui_open(path8, nullptr);
+    strncpy_s(s_oa.member, member ? member : "", _TRUNCATE);
 }
 
 const char* load_ui_state() {
@@ -114,11 +114,11 @@ void load_ui_draw() {
     if (s_oa.why[0]) ImGui::TextColored(g_pal.warn, "Normal open failed: %s", s_oa.why);
     ImGui::TextDisabled("%s", s_oa.detected);
     ImGui::PopTextWrapPos();
-    static const char* const formats[FMT_COUNT] = { "Detect", "PE", "TE", "ELF", "Mach-O", "COFF object", "ELF object",
-                                                    "Mach-O object", "Raw / firmware" };
+    static const char* const formats[] = { "Detect", "PE", "TE", "ELF", "Mach-O", "COFF object", "ELF object",
+                                           "Mach-O object", "Raw / firmware" };     // native formats (bytecode: detected)
     static const char* const arches[] = { "From the file", "x86-16 (real mode)", "x86 (32-bit)", "x86-64" };
     ImGui::SetNextItemWidth(em * 14.0f);
-    ImGui::Combo("Format", &s_oa.format, formats, FMT_COUNT);
+    ImGui::Combo("Format", &s_oa.format, formats, (int)ARRAY_COUNT(formats));
     ImGui::SetNextItemWidth(em * 14.0f);
     ImGui::Combo("Architecture", &s_oa.arch, arches, 4);
     ImGui::SetNextItemWidth(em * 14.0f);
@@ -153,112 +153,6 @@ void load_ui_draw() {
         s_oa.open = false;
     }
     ImGui::EndPopup();
-}
-
-// ---- Members ---------------------------------------------------------------------------------------
-
-namespace {
-struct Members {
-    u32 generation;             // session generation the list was made for (0 = none)
-    const void* src;            // file bytes it was made from
-    Arena arena;
-    bool arena_ok;
-    ContainerList list;
-    bool have_list;
-    MachoSlice slices[16];
-    u32 slice_count;
-    char err[200];
-};
-}  // namespace
-static Members s_m;
-
-static void refresh_members(const Session* s) {
-    if (s_m.src == s->prog.file.data) return;
-    s_m.src = s->prog.file.data;
-    if (s_m.arena_ok) arena_reset(&s_m.arena);
-    else s_m.arena_ok = arena_init(&s_m.arena, 1ull << 32);
-    s_m.have_list = false;
-    s_m.slice_count = 0;
-    s_m.err[0] = 0;
-    const u8* d = s->prog.file.data;
-    const u64 n = s->prog.file.size;
-    if (s_m.arena_ok && container_detect(d, n) != CT_NONE)
-        s_m.have_list = container_list(d, n, &s_m.arena, &s_m.list, s_m.err, sizeof(s_m.err));
-    s_m.slice_count = macho_list_slices(d, n, s_m.slices, ARRAY_COUNT(s_m.slices));
-    if (s_m.slice_count > ARRAY_COUNT(s_m.slices)) s_m.slice_count = ARRAY_COUNT(s_m.slices);
-}
-
-static void open_member(const Session* s, const char* member) {
-    wchar_t w[1024];
-    wide_from_utf8(w, 1024, s->prog.path);
-    LoadOptions o = {};
-    o.member = member;
-    ui_open_as(w, &o);
-}
-
-void members_view_draw() {
-    if (!ui_begin_panel(PANEL_MEMBERS)) return;
-    Session* s = ui_ses();
-    if (!s || !s->loaded) { ui_waiting_text(); ImGui::End(); return; }
-    refresh_members(s);
-    if (!s_m.have_list && !s_m.slice_count) {
-        ImGui::TextDisabled("%s is not a container (zip, UEFI volume / capsule, option ROM, archive, fat Mach-O).", s->prog.path);
-        if (s_m.err[0]) ImGui::TextColored(g_pal.warn, "%s", s_m.err);
-        ImGui::End();
-        return;
-    }
-    if (s->member[0]) ImGui::TextDisabled("This tab: member %s", s->member);
-    if (s_m.slice_count) {
-        ImGui::TextUnformatted("Fat / universal slices");
-        for (u32 i = 0; i < s_m.slice_count; ++i) {
-            ImGui::PushID((int)i);
-            char label[128];
-            snprintf(label, sizeof(label), "%s  (%llu bytes at %llX)", s_m.slices[i].name ? s_m.slices[i].name : "?",
-                     (unsigned long long)s_m.slices[i].size, (unsigned long long)s_m.slices[i].offset);
-            if (ImGui::Selectable(label, false, ImGuiSelectableFlags_AllowDoubleClick) && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
-                s_m.slices[i].name)
-                open_member(s, s_m.slices[i].name);
-            ImGui::PopID();
-        }
-    }
-    if (s_m.have_list) {
-        const ContainerList& l = s_m.list;
-        ImGui::Text("%s, %u entries    double-click an image to open it", container_kind_name(l.kind), l.count);
-        if (l.warnings[0]) ImGui::TextColored(g_pal.warn, "%s", l.warnings);
-        if (ImGui::BeginTable("##members", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("Entry", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, em_width(8));
-            ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, em_width(10));
-            theme_table_headers();
-            ImGuiListClipper clip;
-            clip.Begin((int)l.count);
-            while (clip.Step())
-                for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
-                    const ContainerEntry& e = l.entries[i];
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    ImGui::PushID(i);
-                    const char* leaf = strrchr(e.path, '/');
-                    char label[400];
-                    snprintf(label, sizeof(label), "%*s%s%s%s%s", e.depth * 2, "", leaf ? leaf + 1 : e.path, e.label ? "  " : "",
-                             e.label ? e.label : "", (e.flags & CE_IMAGE) ? "  [image]" : "");
-                    const bool current = !strcmp(s->member, e.path);
-                    if (ImGui::Selectable(label, current, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick) &&
-                        ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !(e.flags & CE_DIR))
-                        open_member(s, e.path);
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", e.path);
-                    ImGui::PopID();
-                    ImGui::TableNextColumn();
-                    ImGui::Text("%llu", (unsigned long long)e.size);
-                    ImGui::TableNextColumn();
-                    ImGui::TextDisabled("%s%s%s", (e.flags & CE_DIR) ? "folder" : (e.flags & CE_IMAGE) ? "image" : "file",
-                                        (e.flags & CE_ENCRYPTED) ? ", encrypted" : "", (e.flags & CE_UNSUPPORTED) ? ", unsupported" : "");
-                }
-            ImGui::EndTable();
-        }
-    }
-    ImGui::End();
 }
 
 // ---- Memory map ------------------------------------------------------------------------------------

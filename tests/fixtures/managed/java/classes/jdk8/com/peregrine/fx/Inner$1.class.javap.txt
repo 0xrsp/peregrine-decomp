@@ -1,0 +1,88 @@
+Classfile /com/peregrine/fx/Inner$1.class
+  SHA-256 checksum 4d35a8dd985d276793dface140b30b851baa93854a1617a14a072a1e8fedf94e
+  Compiled from "Inner.java"
+class com.peregrine.fx.Inner$1 implements java.lang.Runnable
+  minor version: 0
+  major version: 52
+  flags: (0x0020) ACC_SUPER
+  this_class: #4                          // com/peregrine/fx/Inner$1
+  super_class: #5                         // java/lang/Object
+  interfaces: 1, fields: 1, methods: 2, attributes: 3
+Constant pool:
+   #1 = Fieldref           #4.#24         // com/peregrine/fx/Inner$1.this$0:Lcom/peregrine/fx/Inner;
+   #2 = Methodref          #5.#25         // java/lang/Object."<init>":()V
+   #3 = Methodref          #22.#26        // com/peregrine/fx/Inner.access$008:(Lcom/peregrine/fx/Inner;)I
+   #4 = Class              #27            // com/peregrine/fx/Inner$1
+   #5 = Class              #28            // java/lang/Object
+   #6 = Class              #29            // java/lang/Runnable
+   #7 = Utf8               this$0
+   #8 = Utf8               Lcom/peregrine/fx/Inner;
+   #9 = Utf8               <init>
+  #10 = Utf8               (Lcom/peregrine/fx/Inner;)V
+  #11 = Utf8               Code
+  #12 = Utf8               LineNumberTable
+  #13 = Utf8               LocalVariableTable
+  #14 = Utf8               this
+  #15 = Utf8               InnerClasses
+  #16 = Utf8               Lcom/peregrine/fx/Inner$1;
+  #17 = Utf8               run
+  #18 = Utf8               ()V
+  #19 = Utf8               SourceFile
+  #20 = Utf8               Inner.java
+  #21 = Utf8               EnclosingMethod
+  #22 = Class              #30            // com/peregrine/fx/Inner
+  #23 = NameAndType        #31:#32        // outerCall:()Ljava/lang/String;
+  #24 = NameAndType        #7:#8          // this$0:Lcom/peregrine/fx/Inner;
+  #25 = NameAndType        #9:#18         // "<init>":()V
+  #26 = NameAndType        #33:#34        // access$008:(Lcom/peregrine/fx/Inner;)I
+  #27 = Utf8               com/peregrine/fx/Inner$1
+  #28 = Utf8               java/lang/Object
+  #29 = Utf8               java/lang/Runnable
+  #30 = Utf8               com/peregrine/fx/Inner
+  #31 = Utf8               outerCall
+  #32 = Utf8               ()Ljava/lang/String;
+  #33 = Utf8               access$008
+  #34 = Utf8               (Lcom/peregrine/fx/Inner;)I
+{
+  final com.peregrine.fx.Inner this$0;
+    descriptor: Lcom/peregrine/fx/Inner;
+    flags: (0x1010) ACC_FINAL, ACC_SYNTHETIC
+
+  com.peregrine.fx.Inner$1(com.peregrine.fx.Inner);
+    descriptor: (Lcom/peregrine/fx/Inner;)V
+    flags: (0x0000)
+    Code:
+      stack=2, locals=2, args_size=2
+         0: aload_0
+         1: aload_1
+         2: putfield      #1                  // Field this$0:Lcom/peregrine/fx/Inner;
+         5: aload_0
+         6: invokespecial #2                  // Method java/lang/Object."<init>":()V
+         9: return
+      LineNumberTable:
+        line 21: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      10     0  this   Lcom/peregrine/fx/Inner$1;
+            0      10     1 this$0   Lcom/peregrine/fx/Inner;
+
+  public void run();
+    descriptor: ()V
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: getfield      #1                  // Field this$0:Lcom/peregrine/fx/Inner;
+         4: invokestatic  #3                  // Method com/peregrine/fx/Inner.access$008:(Lcom/peregrine/fx/Inner;)I
+         7: pop
+         8: return
+      LineNumberTable:
+        line 23: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       9     0  this   Lcom/peregrine/fx/Inner$1;
+}
+SourceFile: "Inner.java"
+EnclosingMethod: #22.#23                // com.peregrine.fx.Inner.outerCall
+InnerClasses:
+  #4;                                     // class com/peregrine/fx/Inner$1

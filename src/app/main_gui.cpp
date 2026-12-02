@@ -20,6 +20,7 @@
 #include <dxgi.h>
 #include <dwmapi.h>
 #include <wincodec.h>
+#include <shobjidl.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -123,10 +124,38 @@ static void set_title() {
     SetWindowTextW(s_hwnd, title);
 }
 
-// The other file dialogs (Diff with, Open as, Export, Import symbols, ...): one file, opened or saved.
+// Folder picker (the common item dialog with FOS_PICKFOLDERS; COM is initialized in wWinMain).
+static bool pick_folder(const wchar_t* title, wchar_t* out, u32 cap) {
+    IFileOpenDialog* d = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
+    DWORD opts = 0;
+    d->GetOptions(&opts);
+    d->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    d->SetTitle(title);
+    bool ok = false;
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(d->Show(s_hwnd)) && SUCCEEDED(d->GetResult(&item))) {
+        PWSTR p = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
+            ok = wcslen(p) < cap;
+            if (ok) wcscpy_s(out, cap, p);
+            CoTaskMemFree(p);
+        }
+        item->Release();
+    }
+    d->Release();
+    return ok;
+}
+
+// The other file dialogs (Diff with, Open as, Export, Import symbols, ...): one file, opened or saved, or a folder.
 static void run_file_dialog(u8 kind) {
     const FileDialogSpec* spec = views_file_dialog_spec(kind);
     if (!spec->title) return;
+    if (spec->folder) {
+        wchar_t dir[1024] = {};
+        if (pick_folder(spec->title, dir, ARRAY_COUNT(dir))) views_file_chosen(kind, dir);
+        return;
+    }
     wchar_t path[1024] = {};
     views_file_dialog_initial(kind, path, ARRAY_COUNT(path));      // e.g. the project's default folder + name
     OPENFILENAMEW ofn = { sizeof(ofn) };

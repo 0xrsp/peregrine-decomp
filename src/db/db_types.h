@@ -51,6 +51,10 @@ bool db_proto_info(Database* db, Rva rva, ProtoInfo* out);
 // DecompOptions.user = the Database*. Looks up `target` (function / import slot), then `name`.
 struct DecompProto;
 bool db_decomp_proto(void* db, Rva target, const char* name, DecompProto* out);
+// decomp.h DecompFieldFn backed by the database's type table (user = the Database*): `p->path` for a typed pointer.
+bool db_decomp_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap);
+// The program the types were built for (null before db_bind).
+const Program* db_types_program(Database* db);
 // Constant naming for the decompiler / listing, shaped as a callback (decomp.h has no hook yet; proposed:
 //   typedef const char* (*DecompConstFn)(void* user, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap);
 // in DecompOptions, called for each immediate operand of an instruction at `insn`). Returns the name of the user's

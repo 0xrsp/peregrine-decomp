@@ -1,0 +1,76 @@
+Manifest-Version: 1.0
+Main-Class: com.peregrine.fx.Main
+Class-Path: lib/dep-a.jar lib/dep-b.jar
+Implementation-Title: peregrine-fixture
+Implementation-Version: 1.2.3
+Launcher-Agent-Class: com.peregrine.fx.Main
+Add-Opens: java.base/java.lang
+Created-By: 17.0.21.1 (Eclipse Adoptium)
+
+Name: com/peregrine/fx/Switches$Color.class
+SHA-256-Digest: O4lQyKY887YoMcNZ8/Rttlv1CA2yx9hZ9sB8W76f6C4=
+
+Name: com/peregrine/fx/Flow$Info.class
+SHA-256-Digest: N56HqLz2uZDX7SyDnph2+jZCHXDCcW2TwwQ+y2T18s0=
+
+Name: com/peregrine/fx/Inner$1Local.class
+SHA-256-Digest: sk2zW1+wp8IpKClOpRtf5gQuu/z6hrivkTBpTb/s+kM=
+
+Name: com/peregrine/fx/
+Sealed: true
+SHA-256-Digest: 47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+
+Name: res/config.properties
+SHA-256-Digest: Z6zUpb/EZ8PqAct0JuKtyDXUmzkCKsJd9HZDoKn57hI=
+
+Name: com/peregrine/fx/Inner$1.class
+SHA-256-Digest: TTWo3ZhdJ2eT36zhQLMLhRuqk4VKFhehSgcqHo/t+U4=
+
+Name: com/peregrine/fx/Inner$Nested.class
+SHA-256-Digest: gPBXnoMABR0Sn0qv5G2tedyTMGy349Aatc6BsxiKdt4=
+
+Name: com/peregrine/fx/Inner$Member.class
+SHA-256-Digest: RD9jNwdxmf9MHt7qaEpe6C699rPulcDmaY0gm4JoYuk=
+
+Name: com/peregrine/fx/Inner$Nested$Deeper.class
+SHA-256-Digest: rZOBAWUXIREhfFLSSkrXUXQ3pNPDG/M0zKNfoubdAOI=
+
+Name: com/peregrine/fx/Inner.class
+SHA-256-Digest: zgokyejZ7r8fReATypEbAQermvWdRj/sYhNNX2XYV00=
+
+Name: com/peregrine/fx/Inner$Visitor.class
+SHA-256-Digest: JiRiYuifdx5W+YZASpda7pZztpDBcQW9gMFOBLos5yk=
+
+Name: com/peregrine/fx/Switches$Color$1.class
+SHA-256-Digest: utiVOCAc9RxxxW59ooUqHVJtV3dXGlVlLsb3gX/bO20=
+
+Name: com/peregrine/fx/Switches$1.class
+SHA-256-Digest: 3LWDyEzX/pJjIKcKIj53iTD9ZxPKtBbsi6b1+s/L3mk=
+
+Name: com/peregrine/fx/Strings.class
+SHA-256-Digest: EzGkyLpQsvcxjZlCNbXI1Ss/IhFnyViaIHss6O1hCNs=
+
+Name: com/peregrine/fx/Main.class
+SHA-256-Digest: 0m19tIHzYBu/6ZYUSrbsNCgfgrdNC7fjQekMWFEtIu0=
+
+Name: META-INF/services/java.lang.Runnable
+SHA-256-Digest: 1Sr/DXRWb7idSQjQqFoYQVhikg1VcCbu/5j/NO/8dgM=
+
+Name: com/peregrine/fx/Flow$Tag.class
+SHA-256-Digest: mupQF3toDzI0DSgR+faCyn/nmp4zoCRHG6qGlXbMgEA=
+
+Name: com/peregrine/fx/Lambdas$TriFunction.class
+SHA-256-Digest: Fu1ysY/xY3vH6PecF0iab3zogx8ORmp8DzLtMs4P6XY=
+
+Name: com/peregrine/fx/Flow.class
+SHA-256-Digest: iBb/EeZa86YOFF/4JSlLliAFXnfUuagaUlNXZpw0y7k=
+
+Name: com/peregrine/fx/Lambdas.class
+SHA-256-Digest: 1zlBr6/6EZjpXb9d945w4GmVe2rk43SdVpV0iDO8b+E=
+
+Name: com/peregrine/fx/Generics.class
+SHA-256-Digest: 57X6GpKMoAvn3SEi1+uqoQlFw60rDVjn6N2myYusGYs=
+
+Name: com/peregrine/fx/Switches.class
+SHA-256-Digest: cOeHLtJ80wRuZkwfwTVNCt3Wu8qoICyPcIGz26mWgTE=
+

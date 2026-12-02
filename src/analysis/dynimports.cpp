@@ -62,6 +62,7 @@ struct Scan {
     Analysis* a;
     const Image* img;
     bool x64, sysv;
+    bool vm;                            // the image also holds bytecode (Func.isa): x86 only is scanned
     ZydisDecoder dec;
     u32* preds;                         // single predecessor per block, NONE
     Vec<Target> targets;                // import slots / stubs / thunks of the resolvers
@@ -672,8 +673,10 @@ const Dict* dict() {
     return &g_dict;
 }
 
+bool x86_code(const Scan* S, Rva rva) { return !S->vm || !an_is_vm_code(S->a, rva); }
+
 bool has_fnv_prime(const Scan* S, const Insn& in) {
-    if (in.mnemonic != ZYDIS_MNEMONIC_IMUL) return false;
+    if (in.mnemonic != ZYDIS_MNEMONIC_IMUL || !x86_code(S, in.rva)) return false;
     const u32 n = avail_at(S->img, in.rva);
     u64 v[4];
     const u32 k = n ? x86_imm_values(S->img->arch, S->img->mem + in.rva, n, v, 4) : 0;
@@ -874,6 +877,7 @@ bool dynimport_scan(Analysis* a) {
     S.img = img;
     S.x64 = img->arch == ARCH_X64;
     S.sysv = S.x64 && img->format != FMT_PE && img->format != FMT_TE;
+    S.vm = img->vm != nullptr;
     zyd_decoder(&S.dec, img->arch);
     S.preds = single_preds(a);
     if (!S.preds) return false;
@@ -886,6 +890,7 @@ bool dynimport_scan(Analysis* a) {
     for (u32 i = 0; S.targets.count && i < a->insn_count; ++i) {
         const Insn& in = a->insns[i];
         if (!is_call(in.flow) && in.flow != FLOW_JMP && in.flow != FLOW_JMP_IND) continue;
+        if (!x86_code(&S, in.rva)) continue;
         const Resolver* w;
         const u8 k = callee_kind(&S, i, &w);
         if (k) vec_push(&sites, Site{ i, k });

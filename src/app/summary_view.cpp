@@ -1,15 +1,23 @@
 // Summary panel (triage): format / arch / ABI, sections with entropy, what the bytes are (code / data / strings /
 // unexplored), imports per DLL, export and analysis counts, timings and loader warnings.
+#include "analysis/aot.h"
 #include "app/listing.h"
+#include "app/mg_ui.h"
 #include "app/theme.h"
 #include "app/ui.h"
 #include "imgui.h"
+#include "fmt/ct.h"
+#include "fmt/il2cpp/il2.h"
 #include "fmt/pe_extra.h"
+#include "fmt/vm/isa.h"
+#include "fmt/vm/module.h"
 #include "imgui_internal.h"
 #include "sig/sig.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+static constexpr u32 SUMMARY_SEGS = 48;     // sections shown in the table (the Segments panel lists all)
 
 static void kv(const char* key, const char* fmt, ...) IM_FMTARGS(2);
 static void kv(const char* key, const char* fmt, ...) {
@@ -236,9 +244,35 @@ void summary_view_draw() {
         kv("Symbols", "%u, function starts %u", img->sym_count, img->func_start_count);
     }
     if (img->debug.present) kv("PDB", "%s", img->debug.pdb_path);
+    if (!isa_is_x86(img->isa) || img->isa_range_count) kv("ISA", "%s%s", isa_name(img->isa), img->isa_range_count ? " + bytecode ranges" : "");
+    if (const VmModule* m = img->vm)
+        kv("Module", "%s: %u types, %u methods, %u refs, %u literals", isa_name(m->isa), m->type_count, m->method_count, m->ref_count,
+           m->string_count);
+    for (u32 i = 0; i < p->payload_count; ++i) {     // docs/MANAGED.md §2.2: "Contains: PyInstaller 6.x (Python 3.12), 214 members"
+        char what[200], label[260];
+        ct_describe(&p->payloads[i], what, sizeof(what));
+        if (p->payloads[i].offset) snprintf(label, sizeof(label), "%s at 0x%llX##contains%u", what, (unsigned long long)p->payloads[i].offset, i);
+        else snprintf(label, sizeof(label), "%s##contains%u", what, i);
+        ImGui::TextDisabled("Contains");
+        ImGui::SameLine(ImGui::GetFontSize() * 7.5f);
+        ImGui::PushStyleColor(ImGuiCol_Text, g_pal.primary);
+        if (ImGui::Selectable(label, false, ImGuiSelectableFlags_None, ImVec2(ImGui::CalcTextSize(label, nullptr, true).x, 0.0f)))
+            ui_focus_panel(PANEL_MEMBERS);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Show the members");
+    }
+    if (const Il2Info* il = p->il2) {
+        char v[16];
+        kv("Unity IL2CPP", "metadata %s, Unity %s, %u images, %u types, %u methods named, %u usage globals",
+           il2_ver_text(il->ver, v, sizeof(v)), il->unity_version[0] ? il->unity_version : "?", il->meta.image_count,
+           il->meta.type_count, il->named_methods, il->usage_count);
+    }
+    char rt[256];
+    if (aot_summary(p, rt, sizeof(rt))) kv("Runtime", "%s", rt);      // NativeAOT / GraalVM native-image
     theme_group_end();
 
     pe_extra_group(p);
+    mg_summary_manifest(s);
 
     theme_group_begin("Sections");
     if (ImGui::BeginTable("##secs", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
@@ -248,12 +282,12 @@ void summary_view_draw() {
         ImGui::TableSetupColumn("Flags");
         ImGui::TableSetupColumn("Entropy", ImGuiTableColumnFlags_WidthStretch);
         theme_table_headers();
-        for (u32 i = 0; i < img->seg_count; ++i) {
+        for (u32 i = 0; i < img->seg_count && i < SUMMARY_SEGS; ++i) {     // bundle images: one segment per member
             const Segment& sg = img->segs[i];
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::PushID((int)i);
-            if (ImGui::Selectable(sg.name, false, ImGuiSelectableFlags_SpanAllColumns)) ui_navigate(sg.rva);
+            if (ImGui::Selectable(seg_display_name(&sg), false, ImGuiSelectableFlags_SpanAllColumns)) ui_navigate(sg.rva);
             ImGui::PopID();
             ImGui::TableNextColumn();
             ImGui::Text("%llX", (unsigned long long)ui_va(sg.rva));
@@ -266,6 +300,7 @@ void summary_view_draw() {
         }
         ImGui::EndTable();
     }
+    if (img->seg_count > SUMMARY_SEGS) ImGui::TextDisabled("... %u more (Segments panel)", img->seg_count - SUMMARY_SEGS);
     theme_group_end();
 
     if (ix) {

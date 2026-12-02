@@ -1,0 +1,483 @@
+# Python 3.12.16, magic cb0d0d0a, marshal version 4, 6 code objects
+
+## code mg_py311
+name: <module>
+qualname: <module>
+filename: mg_py311.py
+firstlineno: 1
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 6
+flags: 0x00000000 0x0
+consts: 12
+  0: 'Peregrine pyc fixture: Python 3.11+ syntax (except*, variadic generics).'
+  1: 0
+  2: ('TypeVarTuple',)
+  3: 'Ts'
+  4: <code groups line 7>
+  5: <code raise_group line 21>
+  6: 'args'
+  7: 'return'
+  8: <code variadic line 25>
+  9: <code nested_handlers line 29>
+  10: <code tasks line 41>
+  11: None
+names: 10 __doc__ typing TypeVarTuple Ts groups raise_group tuple variadic nested_handlers tasks
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 92 bytes 970064005a00640164026c016d025a020100020065026403ab010000000000005a03640484005a04640584005a05640665035c0100006407650667006503a201ad06190000006604640884045a07640984005a08640a84005a09790b
+exceptiontable: 
+linetable: f003010101d9004edd001fe105119024d305178002f2060b011cf21c01014001f0080101109052f2000101109845a023a032a123994af300010110f208090111f31804010e
+dis:
+  0           0 RESUME                   0
+
+  1           2 LOAD_CONST               0 ('Peregrine pyc fixture: Python 3.11+ syntax (except*, variadic generics).')
+              4 STORE_NAME               0 (__doc__)
+
+  2           6 LOAD_CONST               1 (0)
+              8 LOAD_CONST               2 (('TypeVarTuple',))
+             10 IMPORT_NAME              1 (typing)
+             12 IMPORT_FROM              2 (TypeVarTuple)
+             14 STORE_NAME               2 (TypeVarTuple)
+             16 POP_TOP
+
+  4          18 PUSH_NULL
+             20 LOAD_NAME                2 (TypeVarTuple)
+             22 LOAD_CONST               3 ('Ts')
+             24 CALL                     1
+             32 STORE_NAME               3 (Ts)
+
+  7          34 LOAD_CONST               4 (<code object groups at 0x0, file "mg_py311.py", line 7>)
+             36 MAKE_FUNCTION            0
+             38 STORE_NAME               4 (groups)
+
+ 21          40 LOAD_CONST               5 (<code object raise_group at 0x0, file "mg_py311.py", line 21>)
+             42 MAKE_FUNCTION            0
+             44 STORE_NAME               5 (raise_group)
+
+ 25          46 LOAD_CONST               6 ('args')
+             48 LOAD_NAME                3 (Ts)
+             50 UNPACK_SEQUENCE          1
+             54 LOAD_CONST               7 ('return')
+             56 LOAD_NAME                6 (tuple)
+             58 BUILD_LIST               0
+             60 LOAD_NAME                3 (Ts)
+             62 LIST_EXTEND              1
+             64 CALL_INTRINSIC_1         6 (INTRINSIC_LIST_TO_TUPLE)
+             66 BINARY_SUBSCR
+             70 BUILD_TUPLE              4
+             72 LOAD_CONST               8 (<code object variadic at 0x0, file "mg_py311.py", line 25>)
+             74 MAKE_FUNCTION            4 (annotations)
+             76 STORE_NAME               7 (variadic)
+
+ 29          78 LOAD_CONST               9 (<code object nested_handlers at 0x0, file "mg_py311.py", line 29>)
+             80 MAKE_FUNCTION            0
+             82 STORE_NAME               8 (nested_handlers)
+
+ 41          84 LOAD_CONST              10 (<code object tasks at 0x0, file "mg_py311.py", line 41>)
+             86 MAKE_FUNCTION            0
+             88 STORE_NAME               9 (tasks)
+             90 RETURN_CONST            11 (None)
+
+## code mg_py311/groups
+name: groups
+qualname: groups
+filename: mg_py311.py
+firstlineno: 7
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 4
+stacksize: 7
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 2
+  0: None
+  1: True
+names: 5 ValueError exceptions TypeError KeyError OSError
+varnames: 4 fn eg handled cleanup
+cellvars: 0 
+freevars: 0 
+code: 216 bytes 9700090002007c00ab00000000000000010064017d037f027c0366025300230067007802740000000000000000002500780181187d017c016a020000000000000000000000000000000000007d0264007d017e016e0664007d017e01910301006e026e01010074040000000000000000740600000000000000006602250078018108010064007d026e03910301006e026e0101007408000000000000000025007801810501008200910301006e0101009101ae0178018003010059008c56630259007700780359007701230064017d037700780359007701
+exceptiontable: 82070f008f0c4122039b0c2b09a71b412203c10202410509c1040f412203c11301411409c11409412203c11d08412500c12504412903
+linetable: 8000f002090517d9080a8c04f0100013178807d80b129047d00b1bd0041bf8f1110105208c4af300010520d81214972d912d8c07fd8807f003010520e40d169c08d00c21f300010517d812168907fa8807f003010517e40c13f30001050ed8080dfaf00301050efffdf0060013178907fa
+dis:
+  7           0 RESUME                   0
+
+  8           2 NOP
+
+  9           4 PUSH_NULL
+              6 LOAD_FAST                0 (fn)
+              8 CALL                     0
+             16 POP_TOP
+
+ 17     >>   18 LOAD_CONST               1 (True)
+             20 STORE_FAST               3 (cleanup)
+
+ 18          22 LOAD_FAST_CHECK          2 (handled)
+             24 LOAD_FAST                3 (cleanup)
+             26 BUILD_TUPLE              2
+             28 RETURN_VALUE
+        >>   30 PUSH_EXC_INFO
+
+ 10          32 BUILD_LIST               0
+             34 COPY                     2
+             36 LOAD_GLOBAL              0 (ValueError)
+             46 CHECK_EG_MATCH
+             48 COPY                     1
+             50 POP_JUMP_IF_NONE        24 (to 100)
+             52 STORE_FAST               1 (eg)
+
+ 11          54 LOAD_FAST                1 (eg)
+             56 LOAD_ATTR                2 (exceptions)
+             76 STORE_FAST               2 (handled)
+             78 LOAD_CONST               0 (None)
+             80 STORE_FAST               1 (eg)
+             82 DELETE_FAST              1 (eg)
+             84 JUMP_FORWARD             6 (to 98)
+        >>   86 LOAD_CONST               0 (None)
+             88 STORE_FAST               1 (eg)
+             90 DELETE_FAST              1 (eg)
+             92 LIST_APPEND              3
+             94 POP_TOP
+             96 JUMP_FORWARD             2 (to 102)
+        >>   98 JUMP_FORWARD             1 (to 102)
+
+ 10     >>  100 POP_TOP
+
+ 12     >>  102 LOAD_GLOBAL              4 (TypeError)
+            112 LOAD_GLOBAL              6 (KeyError)
+            122 BUILD_TUPLE              2
+            124 CHECK_EG_MATCH
+            126 COPY                     1
+            128 POP_JUMP_IF_NONE         8 (to 146)
+            130 POP_TOP
+
+ 13         132 LOAD_CONST               0 (None)
+            134 STORE_FAST               2 (handled)
+            136 JUMP_FORWARD             3 (to 144)
+        >>  138 LIST_APPEND              3
+            140 POP_TOP
+            142 JUMP_FORWARD             2 (to 148)
+        >>  144 JUMP_FORWARD             1 (to 148)
+
+ 12     >>  146 POP_TOP
+
+ 14     >>  148 LOAD_GLOBAL              8 (OSError)
+            158 CHECK_EG_MATCH
+            160 COPY                     1
+            162 POP_JUMP_IF_NONE         5 (to 174)
+            164 POP_TOP
+
+ 15         166 RAISE_VARARGS            0
+        >>  168 LIST_APPEND              3
+            170 POP_TOP
+            172 JUMP_FORWARD             1 (to 176)
+
+ 14     >>  174 POP_TOP
+        >>  176 LIST_APPEND              1
+            178 CALL_INTRINSIC_2         1 (INTRINSIC_PREP_RERAISE_STAR)
+            180 COPY                     1
+            182 POP_JUMP_IF_NOT_NONE     3 (to 190)
+            184 POP_TOP
+            186 POP_EXCEPT
+            188 JUMP_BACKWARD           86 (to 18)
+        >>  190 SWAP                     2
+            192 POP_EXCEPT
+            194 RERAISE                  0
+        >>  196 COPY                     3
+            198 POP_EXCEPT
+            200 RERAISE                  1
+        >>  202 PUSH_EXC_INFO
+
+ 17         204 LOAD_CONST               1 (True)
+            206 STORE_FAST               3 (cleanup)
+            208 RERAISE                  0
+        >>  210 COPY                     3
+            212 POP_EXCEPT
+            214 RERAISE                  1
+ExceptionTable:
+  4 to 16 -> 30 [0]
+  30 to 52 -> 196 [1] lasti
+  54 to 76 -> 86 [4] lasti
+  78 to 130 -> 196 [1] lasti
+  132 to 134 -> 138 [4] lasti
+  136 to 164 -> 196 [1] lasti
+  166 to 166 -> 168 [4] lasti
+  168 to 184 -> 196 [1] lasti
+  186 to 200 -> 202 [0]
+  202 to 208 -> 210 [1] lasti
+
+## code mg_py311/raise_group
+name: raise_group
+qualname: raise_group
+filename: mg_py311.py
+firstlineno: 21
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 7
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 4
+  0: None
+  1: 'many'
+  2: 1
+  3: 2
+names: 3 ExceptionGroup ValueError TypeError
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 66 bytes 9700740100000000000000006401740300000000000000006402ab01000000000000740500000000000000006403ab010000000000006702ab020000000000008201
+exceptiontable: 
+linetable: 8000dc0a189816a42aa851a32db419b831b31cd0213ed30a3fd0043f
+dis:
+ 21           0 RESUME                   0
+
+ 22           2 LOAD_GLOBAL              1 (NULL + ExceptionGroup)
+             12 LOAD_CONST               1 ('many')
+             14 LOAD_GLOBAL              3 (NULL + ValueError)
+             24 LOAD_CONST               2 (1)
+             26 CALL                     1
+             34 LOAD_GLOBAL              5 (NULL + TypeError)
+             44 LOAD_CONST               3 (2)
+             46 CALL                     1
+             54 BUILD_LIST               2
+             56 CALL                     2
+             64 RAISE_VARARGS            1
+
+## code mg_py311/variadic
+name: variadic
+qualname: variadic
+filename: mg_py311.py
+firstlineno: 25
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 1
+flags: 0x00000007 OPTIMIZED, NEWLOCALS, VARARGS
+consts: 1
+  0: None
+names: 0 
+varnames: 1 args
+cellvars: 0 
+freevars: 0 
+code: 6 bytes 97007c005300
+exceptiontable: 
+linetable: 8000d80b0f804b
+dis:
+ 25           0 RESUME                   0
+
+ 26           2 LOAD_FAST                0 (args)
+              4 RETURN_VALUE
+
+## code mg_py311/nested_handlers
+name: nested_handlers
+qualname: nested_handlers
+filename: mg_py311.py
+firstlineno: 29
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 4
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 2
+  0: None
+  1: 0
+names: 2 ZeroDivisionError BaseException
+varnames: 2 fn e
+cellvars: 0 
+freevars: 0 
+code: 120 bytes 97000900090002007c00ab0000000000000064007d005300230074000000000000000000240072050100590064007d0079017700780359007701230064007d0077007803590077012300740200000000000000002400720c7d017c016302590064007d017e01530064007d017e0177017700780359007701
+exceptiontable: 83060c00890224008c091a0395011d009602240099011a039a031d009d042103a1032400a4093903ad013403ae013903b4053903
+linetable: 8000f002080511f002050916d913159334f0080012168942f8f407001021f200010915d81314e011158942f007010915fbf0060012168942fbdc0b18f200010511d80f108d08fbf003010511fa
+dis:
+ 29           0 RESUME                   0
+
+ 30           2 NOP
+
+ 31           4 NOP
+
+ 32           6 PUSH_NULL
+              8 LOAD_FAST                0 (fn)
+             10 CALL                     0
+
+ 36          18 LOAD_CONST               0 (None)
+             20 STORE_FAST               0 (fn)
+             22 RETURN_VALUE
+        >>   24 PUSH_EXC_INFO
+
+ 33          26 LOAD_GLOBAL              0 (ZeroDivisionError)
+             36 CHECK_EXC_MATCH
+             38 POP_JUMP_IF_FALSE        5 (to 50)
+             40 POP_TOP
+
+ 34          42 POP_EXCEPT
+
+ 36          44 LOAD_CONST               0 (None)
+             46 STORE_FAST               0 (fn)
+             48 RETURN_CONST             1 (0)
+
+ 33     >>   50 RERAISE                  0
+        >>   52 COPY                     3
+             54 POP_EXCEPT
+             56 RERAISE                  1
+        >>   58 PUSH_EXC_INFO
+
+ 36          60 LOAD_CONST               0 (None)
+             62 STORE_FAST               0 (fn)
+             64 RERAISE                  0
+        >>   66 COPY                     3
+             68 POP_EXCEPT
+             70 RERAISE                  1
+        >>   72 PUSH_EXC_INFO
+
+ 37          74 LOAD_GLOBAL              2 (BaseException)
+             84 CHECK_EXC_MATCH
+             86 POP_JUMP_IF_FALSE       12 (to 112)
+             88 STORE_FAST               1 (e)
+
+ 38          90 LOAD_FAST                1 (e)
+             92 SWAP                     2
+             94 POP_EXCEPT
+             96 LOAD_CONST               0 (None)
+             98 STORE_FAST               1 (e)
+            100 DELETE_FAST              1 (e)
+            102 RETURN_VALUE
+        >>  104 LOAD_CONST               0 (None)
+            106 STORE_FAST               1 (e)
+            108 DELETE_FAST              1 (e)
+            110 RERAISE                  1
+
+ 37     >>  112 RERAISE                  0
+        >>  114 COPY                     3
+            116 POP_EXCEPT
+            118 RERAISE                  1
+ExceptionTable:
+  6 to 16 -> 24 [0]
+  18 to 20 -> 72 [0]
+  24 to 40 -> 52 [1] lasti
+  42 to 42 -> 58 [0]
+  44 to 46 -> 72 [0]
+  50 to 50 -> 52 [1] lasti
+  52 to 56 -> 58 [0]
+  58 to 64 -> 66 [1] lasti
+  66 to 70 -> 72 [0]
+  72 to 88 -> 114 [1] lasti
+  90 to 90 -> 104 [1] lasti
+  92 to 92 -> 114 [1] lasti
+  104 to 112 -> 114 [1] lasti
+
+## code mg_py311/tasks
+name: tasks
+qualname: tasks
+filename: mg_py311.py
+firstlineno: 41
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 4
+stacksize: 7
+flags: 0x00000083 OPTIMIZED, NEWLOCALS, COROUTINE
+consts: 1
+  0: None
+names: 1 create_task
+varnames: 4 tg_factory coros tg c
+cellvars: 0 
+freevars: 0 
+code: 178 bytes 4b000100970002007c00ab000000000000003400830164007b03000096029703860505007d027c0144005d1300007d037c026a010000000000000000000000000000000000007c03ab0100000000000001008c150400640064006400ab02000000000000830264007b030000960297038605050001007c02530037008c2e37008c0823003100830264007b040000960397038605370005007301770201005900010001007f025300780359007701ad037701
+exceptiontable: 820c4117018e013d068f034117019219410103ab0b411701b6013f04b707411701bf01411701c10106411407c10701410a0cc10807411407c10f08411701
+linetable: e800f88000d90f198f7c8c7c9872db11168841d80c0e8f4e894e9831d50c1df003001217f70300101c8f7cf006000c0e8049f00700101cf8887cf88f7c8f7c887cf006000c0e8049fc
+dis:
+ 41           0 RETURN_GENERATOR
+              2 POP_TOP
+              4 RESUME                   0
+
+ 42           6 PUSH_NULL
+              8 LOAD_FAST                0 (tg_factory)
+             10 CALL                     0
+             18 BEFORE_ASYNC_WITH
+             20 GET_AWAITABLE            1
+             22 LOAD_CONST               0 (None)
+        >>   24 SEND                     3 (to 34)
+             28 YIELD_VALUE              2
+             30 RESUME                   3
+             32 JUMP_BACKWARD_NO_INTERRUPT     5 (to 24)
+        >>   34 END_SEND
+             36 STORE_FAST               2 (tg)
+
+ 43          38 LOAD_FAST                1 (coros)
+             40 GET_ITER
+        >>   42 FOR_ITER                19 (to 84)
+             46 STORE_FAST               3 (c)
+
+ 44          48 LOAD_FAST                2 (tg)
+             50 LOAD_ATTR                1 (NULL|self + create_task)
+             70 LOAD_FAST                3 (c)
+             72 CALL                     1
+             80 POP_TOP
+             82 JUMP_BACKWARD           21 (to 42)
+
+ 43     >>   84 END_FOR
+
+ 42          86 LOAD_CONST               0 (None)
+             88 LOAD_CONST               0 (None)
+             90 LOAD_CONST               0 (None)
+             92 CALL                     2
+            100 GET_AWAITABLE            2
+            102 LOAD_CONST               0 (None)
+        >>  104 SEND                     3 (to 114)
+            108 YIELD_VALUE              2
+            110 RESUME                   3
+            112 JUMP_BACKWARD_NO_INTERRUPT     5 (to 104)
+        >>  114 END_SEND
+            116 POP_TOP
+
+ 45         118 LOAD_FAST                2 (tg)
+            120 RETURN_VALUE
+
+ 42     >>  122 CLEANUP_THROW
+            124 JUMP_BACKWARD           46 (to 34)
+        >>  126 CLEANUP_THROW
+            128 JUMP_BACKWARD            8 (to 114)
+        >>  130 PUSH_EXC_INFO
+            132 WITH_EXCEPT_START
+            134 GET_AWAITABLE            2
+            136 LOAD_CONST               0 (None)
+        >>  138 SEND                     4 (to 150)
+            142 YIELD_VALUE              3
+            144 RESUME                   3
+            146 JUMP_BACKWARD_NO_INTERRUPT     5 (to 138)
+        >>  148 CLEANUP_THROW
+        >>  150 END_SEND
+            152 POP_JUMP_IF_TRUE         1 (to 156)
+            154 RERAISE                  2
+        >>  156 POP_TOP
+            158 POP_EXCEPT
+            160 POP_TOP
+            162 POP_TOP
+
+ 45         164 LOAD_FAST_CHECK          2 (tg)
+            166 RETURN_VALUE
+        >>  168 COPY                     3
+            170 POP_EXCEPT
+            172 RERAISE                  1
+        >>  174 CALL_INTRINSIC_1         3 (INTRINSIC_STOPITERATION_ERROR)
+            176 RERAISE                  1
+ExceptionTable:
+  4 to 26 -> 174 [0] lasti
+  28 to 28 -> 122 [3]
+  30 to 34 -> 174 [0] lasti
+  36 to 84 -> 130 [1] lasti
+  86 to 106 -> 174 [0] lasti
+  108 to 108 -> 126 [2]
+  110 to 122 -> 174 [0] lasti
+  126 to 126 -> 174 [0] lasti
+  130 to 140 -> 168 [3] lasti
+  142 to 142 -> 148 [6]
+  144 to 156 -> 168 [3] lasti
+  158 to 172 -> 174 [0] lasti

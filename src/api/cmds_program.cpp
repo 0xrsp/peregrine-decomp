@@ -19,7 +19,7 @@ static void write_segments(CmdCtx* ctx, CmdOut* o) {
         segment_flags(s, flags, sizeof(flags));
         out_obj_begin(o, nullptr);
         out_text(o, "  ");
-        out_str(o, "name", s->name, -8);
+        out_str(o, "name", seg_display_name(s), -8);
         out_text(o, "  ");
         out_hex(o, "va", ctx_va(ctx, s->rva));
         out_text(o, "  0x%08X  0x%08X  0x%08X  ", s->vsize, s->file_off, s->file_size);
@@ -307,6 +307,7 @@ static const ArgDesc s_open_args[] = {
     { "no_debug_info", ARG_BOOL, 0, "Don't load PDB / DWARF / separate debug files" },
     { "pdb", ARG_STRING, 0, "PDB file to load instead of searching by the image's RSDS record" },
     { "no_pdb", ARG_BOOL, 0, "Don't load a PDB" },
+    { "metadata", ARG_STRING, 0, "Unity IL2CPP global-metadata.dat to use instead of searching next to the binary" },
     { "project", ARG_STRING, 0, "Project (.pgproj) the binary belongs to, for cross-program navigation (resolve_import, "
                                 "xrefs project=true)" },
 };
@@ -318,7 +319,7 @@ static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     if (ctx->db && ctx->db->dirty && ctx->db_path[0] && !db_save(ctx->db, ctx->db_path, err, sizeof(err)))
         return out_error(o, "%s", err);
     ctx->load = {};                                     // load options apply to this open only
-    static const char* const load_args[] = { "member", "format", "arch", "base", "entry", "pdb" };
+    static const char* const load_args[] = { "member", "format", "arch", "base", "entry", "pdb", "metadata" };
     for (const char* name : load_args)
         if (arg_has(args, name) && !ctx_load_option(ctx, name, arg_str(args, name), err, sizeof(err))) return out_error(o, "%s", err);
     if (arg_bool(args, "no_debug_info")) ctx->load.no_debug_info = true;

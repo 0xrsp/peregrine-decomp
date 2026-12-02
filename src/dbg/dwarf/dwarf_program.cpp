@@ -10,6 +10,7 @@
 #include "dbg/pdb/pdb.h"
 #include "fmt/ldutil.h"
 #include "fmt/macho.h"
+#include "fmt/vm/wasm.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,18 +62,23 @@ static Rva* freeze(Program* p, Vec<Rva>* v, u32* count) {
 }
 
 static bool exec_rva(const Image* img, u64 va, Rva* out) {
+    if (img->format == FMT_WASM) {          // code addresses relative to the code section (fmt/vm/wasm.h)
+        *out = wasm_dwarf_rva(img, va);
+        return *out != RVA_NONE && image_is_exec(img, *out);
+    }
     *out = image_rva(img, va);
     return va && *out != RVA_NONE && image_is_exec(img, *out);
 }
 
 // Formats whose debug info uses final addresses (objects keep section-relative, unrelocated DWARF).
 static bool linked_image(const Image* img) {
-    return img->format == FMT_ELF || img->format == FMT_MACHO || img->format == FMT_PE;
+    return img->format == FMT_ELF || img->format == FMT_MACHO || img->format == FMT_PE || img->format == FMT_WASM;
 }
 
 static bool load_sections(Program* p, const u8* data, u64 size) {
     DwarfSections* secs = arena_push_array<DwarfSections>(&p->arena, 1);
-    if (!secs || !dwarf_sections_from_file(secs, data, size, &p->arena)) return false;
+    const bool wasm = p->img.format == FMT_WASM && data == p->img.file;    // .debug_* custom sections
+    if (!secs || !(wasm ? wasm_dwarf_sections(&p->img, secs) : dwarf_sections_from_file(secs, data, size, &p->arena))) return false;
     if (!secs->sec[DWS_INFO].data) return false;
     p->dwarf_secs = secs;
     return true;
@@ -208,7 +214,7 @@ bool program_line_at(const Program* p, Rva rva, const char** file, u32* line) {
             return true;
         }
     }
-    const u64 va = p->img.base + rva;
+    const u64 va = p->img.base + rva - wasm_dwarf_bias(&p->img);
     if (p->dwarf) {
         DwLine l;
         if (dwarf_line_at(p->dwarf, va, &l)) {

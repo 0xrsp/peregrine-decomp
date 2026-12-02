@@ -1,0 +1,41 @@
+Classfile /com/peregrine/fx/Inner$Nested.class
+  SHA-256 checksum a708a2f52e727de1f82a609129d1693515932fb6115de1242c3063ed4f107016
+class com.peregrine.fx.Inner$Nested
+  minor version: 0
+  major version: 61
+  flags: (0x0020) ACC_SUPER
+  this_class: #7                          // com/peregrine/fx/Inner$Nested
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 0, methods: 1, attributes: 2
+Constant pool:
+   #1 = Methodref          #2.#3          // java/lang/Object."<init>":()V
+   #2 = Class              #4             // java/lang/Object
+   #3 = NameAndType        #5:#6          // "<init>":()V
+   #4 = Utf8               java/lang/Object
+   #5 = Utf8               <init>
+   #6 = Utf8               ()V
+   #7 = Class              #8             // com/peregrine/fx/Inner$Nested
+   #8 = Utf8               com/peregrine/fx/Inner$Nested
+   #9 = Utf8               Code
+  #10 = Utf8               NestHost
+  #11 = Class              #12            // com/peregrine/fx/Inner
+  #12 = Utf8               com/peregrine/fx/Inner
+  #13 = Utf8               InnerClasses
+  #14 = Utf8               Nested
+  #15 = Class              #16            // com/peregrine/fx/Inner$Nested$Deeper
+  #16 = Utf8               com/peregrine/fx/Inner$Nested$Deeper
+  #17 = Utf8               Deeper
+{
+  com.peregrine.fx.Inner$Nested();
+    descriptor: ()V
+    flags: (0x0000)
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+}
+NestHost: class com/peregrine/fx/Inner
+InnerClasses:
+  static #14= #7 of #11;                  // Nested=class com/peregrine/fx/Inner$Nested of class com/peregrine/fx/Inner
+  static #17= #15 of #7;                  // Deeper=class com/peregrine/fx/Inner$Nested$Deeper of class com/peregrine/fx/Inner$Nested

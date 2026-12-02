@@ -9,7 +9,9 @@
 #include "analysis_build_id.h"
 #include "core/timer.h"
 #include "db/db.h"
+#include "fmt/il2cpp/il2.h"
 #include "sig/sig.h"
+#include "analysis/aot.h"
 #include <windows.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -51,7 +53,7 @@ static_assert(sizeof(AnalysisStats) == 232, "AnalysisStats changed: update the t
 
 namespace {
 
-constexpr u32 CACHE_VERSION = 1;
+constexpr u32 CACHE_VERSION = 2;          // 2: Func.isa (bytecode functions, docs/MANAGED.md)
 constexpr u64 ARENA_RESERVE = 64 * GiB;
 const char CACHE_MAGIC[8] = { 'P', 'G', 'A', 'N', 'C', '\r', '\n', 0x1A };
 
@@ -257,7 +259,7 @@ bool validate(const Analysis* a, u32 mem) {
         if (a->edges[i].from >= a->block_count || a->edges[i].to >= a->block_count) return false;
     for (u32 i = 0; i < a->func_count; ++i) {
         const Func& f = a->funcs[i];
-        if ((u64)f.first_block + f.block_count > a->block_count || f.start >= mem || f.end > mem) return false;
+        if ((u64)f.first_block + f.block_count > a->block_count || f.start >= mem || f.end > mem || f.isa >= ISA_COUNT) return false;
         if (f.block_count && f.entry_block >= a->block_count) return false;
     }
     for (u32 i = 0; i < a->xref_count; ++i)
@@ -363,6 +365,7 @@ void an_cache_key(const Program* p, const AnalysisOptions* opts, u8 out[32]) {
             char err[300];
             add_set(&k, o->sig_files[i] ? sig_cache_open(o->sig_files[i], err, sizeof(err)) : nullptr);
         }
+        if (!o->no_default_sigs) add_set(&k, aot_signature_set(p));     // NativeAOT runtime helpers (analysis/aot.h)
     }
     if (!sha256(k.m.data, k.m.count, out)) memset(out, 0, 32);
     vec_free(&k.m);
@@ -590,6 +593,7 @@ void an_cache_types_key(const Program* p, const u8 input_sha256[32], u8 out[32])
     k.val(p->pdb != nullptr);
     k.val(p->dwarf != nullptr);
     k.val(p->go != nullptr);
+    k.val(p->il2 ? il2_types_key(p->il2) : 0);     // IL2CPP classes / prototypes (fmt/il2cpp/il2_types.cpp)
     k.val(p->img.debug.present);
     k.add(p->img.debug.guid, 16);
     k.val(p->img.debug.age);

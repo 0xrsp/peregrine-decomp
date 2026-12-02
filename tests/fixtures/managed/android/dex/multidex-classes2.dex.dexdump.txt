@@ -1,0 +1,3839 @@
+Processing 'multidex-classes2.dex'...
+Opened 'multidex-classes2.dex', DEX version '037'
+DEX file header:
+magic               : 'dex\n037\0'
+checksum            : 8090f484
+signature           : 4edd...4f6d
+file_size           : 22372
+header_size         : 112
+link_size           : 0
+link_off            : 0 (0x000000)
+string_ids_size     : 436
+string_ids_off      : 112 (0x000070)
+type_ids_size       : 112
+type_ids_off        : 1856 (0x000740)
+proto_ids_size      : 88
+proto_ids_off       : 2304 (0x000900)
+field_ids_size      : 39
+field_ids_off       : 3360 (0x000d20)
+method_ids_size     : 172
+method_ids_off      : 3672 (0x000e58)
+class_defs_size     : 34
+class_defs_off      : 5048 (0x0013b8)
+data_size           : 16236
+data_off            : 6136 (0x0017f8)
+
+Class #0 header:
+class_idx           : 6
+access_flags        : 13825 (0x3601)
+superclass_idx      : 69
+interfaces_off      : 12224 (0x002fc0)
+source_file_idx     : 64
+annotations_off     : 21460 (0x0053d4)
+class_data_off      : 20137 (0x004ea9)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 0
+virtual_methods_size: 3
+
+Class #0            -
+  Class descriptor  : 'Lcom/android/tools/r8/annotations/LambdaMethod;'
+  Access flags      : 0x3601 (PUBLIC INTERFACE ABSTRACT SYNTHETIC ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'holder'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 0
+      code          : (none)
+
+    #1              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'method'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 1
+      code          : (none)
+
+    #2              : (in Lcom/android/tools/r8/annotations/LambdaMethod;)
+      name          : 'proto'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 2
+      code          : (none)
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #1 header:
+class_idx           : 7
+access_flags        : 9729 (0x2601)
+superclass_idx      : 69
+interfaces_off      : 12224 (0x002fc0)
+source_file_idx     : 72
+annotations_off     : 21476 (0x0053e4)
+class_data_off      : 20153 (0x004eb9)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 0
+virtual_methods_size: 13
+
+Class #1            -
+  Class descriptor  : 'Lcom/peregrine/fx/Flow$Info;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'b'
+      type          : '()B'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 3
+      code          : (none)
+
+    #1              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'big'
+      type          : '()J'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 4
+      code          : (none)
+
+    #2              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'ch'
+      type          : '()C'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 5
+      code          : (none)
+
+    #3              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'f'
+      type          : '()F'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 6
+      code          : (none)
+
+    #4              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'flag'
+      type          : '()Z'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 7
+      code          : (none)
+
+    #5              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'kind'
+      type          : '()Ljava/lang/annotation/ElementType;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 8
+      code          : (none)
+
+    #6              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'level'
+      type          : '()I'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 9
+      code          : (none)
+
+    #7              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'name'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 10
+      code          : (none)
+
+    #8              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'nested'
+      type          : '()Lcom/peregrine/fx/Flow$Tag;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 11
+      code          : (none)
+
+    #9              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'ratio'
+      type          : '()D'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 12
+      code          : (none)
+
+    #10              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 's'
+      type          : '()S'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 13
+      code          : (none)
+
+    #11              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'tags'
+      type          : '()[Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 14
+      code          : (none)
+
+    #12              : (in Lcom/peregrine/fx/Flow$Info;)
+      name          : 'type'
+      type          : '()Ljava/lang/Class;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 15
+      code          : (none)
+
+  source_file_idx   : 72 (Flow.java)
+
+Class #2 header:
+class_idx           : 8
+access_flags        : 9729 (0x2601)
+superclass_idx      : 69
+interfaces_off      : 12224 (0x002fc0)
+source_file_idx     : 72
+annotations_off     : 21500 (0x0053fc)
+class_data_off      : 20209 (0x004ef1)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 0
+virtual_methods_size: 1
+
+Class #2            -
+  Class descriptor  : 'Lcom/peregrine/fx/Flow$Tag;'
+  Access flags      : 0x2601 (PUBLIC INTERFACE ABSTRACT ANNOTATION)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/annotation/Annotation;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Flow$Tag;)
+      name          : 'value'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 16
+      code          : (none)
+
+  source_file_idx   : 72 (Flow.java)
+
+Class #3 header:
+class_idx           : 9
+access_flags        : 1 (0x0001)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 72
+annotations_off     : 21516 (0x00540c)
+class_data_off      : 20217 (0x004ef9)
+static_fields_size  : 1
+instance_fields_size: 1
+direct_methods_size : 7
+virtual_methods_size: 1
+
+Class #3            -
+  Class descriptor  : 'Lcom/peregrine/fx/Flow;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'sharedCounter'
+      type          : 'I'
+      access        : 0x0049 (PUBLIC STATIC VOLATILE)
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'lock'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x0082 (PRIVATE TRANSIENT)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Flow;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      method_idx    : 17
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+001afc:                                        |[001afc] com.peregrine.fx.Flow.<init>:()V
+001b0c: 7010 8400 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0084
+001b12: 2200 4500                              |0003: new-instance v0, Ljava/lang/Object; // type@0045
+001b16: 7010 8400 0000                         |0005: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001b1c: 5b10 0000                              |0008: iput-object v0, v1, Lcom/peregrine/fx/Flow;.lock:Ljava/lang/Object; // field@0000
+001b20: 0e00                                   |000a: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+        0x0003 line=42
+      locals        :
+        0x0000 - 0x000b reg=1 this Lcom/peregrine/fx/Flow;
+
+    #1              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'arrays'
+      type          : '(I)[[I'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 18
+      code          -
+      registers     : 10
+      ins           : 1
+      outs          : 2
+      insns size    : 92 16-bit code units
+001928:                                        |[001928] com.peregrine.fx.Flow.arrays:(I)[[I
+001938: d800 0901                              |0000: add-int/lit8 v0, v9, #int 1 // #01
+00193c: 1221                                   |0002: const/4 v1, #int 2 // #2
+00193e: 2312 6700                              |0003: new-array v2, v1, [I // type@0067
+001942: 1213                                   |0005: const/4 v3, #int 1 // #1
+001944: 4b00 0203                              |0006: aput v0, v2, v3
+001948: 1200                                   |0008: const/4 v0, #int 0 // #0
+00194a: 4b09 0200                              |0009: aput v9, v2, v0
+00194e: 6204 2000                              |000b: sget-object v4, Ljava/lang/Integer;.TYPE:Ljava/lang/Class; // field@0020
+001952: 7120 9600 2400                         |000d: invoke-static {v4, v2}, Ljava/lang/reflect/Array;.newInstance:(Ljava/lang/Class;[I)Ljava/lang/Object; // method@0096
+001958: 0c02                                   |0010: move-result-object v2
+00195a: 1f02 6f00                              |0011: check-cast v2, [[I // type@006f
+00195e: 2394 6c00                              |0013: new-array v4, v9, [Ljava/lang/Object; // type@006c
+001962: 1235                                   |0015: const/4 v5, #int 3 // #3
+001964: 2355 6800                              |0016: new-array v5, v5, [J // type@0068
+001968: 2605 3400 0000                         |0018: fill-array-data v5, 0000004c // +00000034
+00196e: 2311 6e00                              |001b: new-array v1, v1, [Z // type@006e
+001972: 4600 0200                              |001d: aget-object v0, v2, v0
+001976: 2146                                   |001f: array-length v6, v4
+001978: 2157                                   |0020: array-length v7, v5
+00197a: b076                                   |0021: add-int/2addr v6, v7
+00197c: 4707 0103                              |0022: aget-boolean v7, v1, v3
+001980: b076                                   |0024: add-int/2addr v6, v7
+001982: 4b06 0003                              |0025: aput v6, v0, v3
+001986: 0720                                   |0027: move-object v0, v2
+001988: 2003 6f00                              |0028: instance-of v3, v0, [[I // type@006f
+00198c: 3803 0500                              |002a: if-eqz v3, 002f // +0005
+001990: 0702                                   |002c: move-object v2, v0
+001992: 1f02 6f00                              |002d: check-cast v2, [[I // type@006f
+001996: 1203                                   |002f: const/4 v3, #int 0 // #0
+001998: 3593 1b00                              |0030: if-ge v3, v9, 004b // +001b
+00199c: 1206                                   |0032: const/4 v6, #int 0 // #0
+00199e: 3596 1500                              |0033: if-ge v6, v9, 0048 // +0015
+0019a2: 9207 0306                              |0035: mul-int v7, v3, v6
+0019a6: 1308 0a00                              |0037: const/16 v8, #int 10 // #a
+0019aa: 3787 0300                              |0039: if-le v7, v8, 003c // +0003
+0019ae: 2810                                   |003b: goto 004b // +0010
+0019b0: 3736 0300                              |003c: if-le v6, v3, 003f // +0003
+0019b4: 280a                                   |003e: goto 0048 // +000a
+0019b6: 4607 0203                              |003f: aget-object v7, v2, v3
+0019ba: 9708 0306                              |0041: xor-int v8, v3, v6
+0019be: 4b08 0706                              |0043: aput v8, v7, v6
+0019c2: d806 0601                              |0045: add-int/lit8 v6, v6, #int 1 // #01
+0019c6: 28ec                                   |0047: goto 0033 // -0014
+0019c8: d803 0301                              |0048: add-int/lit8 v3, v3, #int 1 // #01
+0019cc: 28e6                                   |004a: goto 0030 // -001a
+0019ce: 1102                                   |004b: return-object v2
+0019d0: 0003 0800 0300 0000 0100 0000 0000 ... |004c: array-data (16 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=104
+        0x0013 line=105
+        0x0015 line=106
+        0x001b line=107
+        0x001d line=108
+        0x0027 line=109
+        0x0028 line=110
+        0x002f line=112
+        0x0032 line=113
+        0x0035 line=114
+        0x003c line=115
+        0x003f line=116
+        0x0045 line=113
+        0x0048 line=112
+        0x004b line=119
+      locals        :
+        0x0033 - 0x0048 reg=6 j I
+        0x0030 - 0x004b reg=3 i I
+        0x0028 - 0x005c reg=0 o Ljava/lang/Object;
+        0x001d - 0x005c reg=1 flags [Z
+        0x0013 - 0x005c reg=2 grid [[I
+        0x0015 - 0x005c reg=4 objs [Ljava/lang/Object;
+        0x001b - 0x005c reg=5 longs [J
+        0x0000 - 0x005c reg=9 n I
+
+    #2              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'primitives'
+      type          : '(IJFDBSC)J'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 20
+      code          -
+      registers     : 29
+      ins           : 9
+      outs          : 4
+      insns size    : 126 16-bit code units
+0019f0:                                        |[0019f0] com.peregrine.fx.Flow.primitives:(IJFDBSC)J
+001a00: 0200 1700                              |0000: move/from16 v0, v23
+001a04: 0201 1400                              |0002: move/from16 v1, v20
+001a08: 8112                                   |0004: int-to-long v2, v1
+001a0a: 9b02 0215                              |0005: add-long v2, v2, v21
+001a0e: 8904                                   |0007: float-to-double v4, v0
+001a10: ad04 0418                              |0008: mul-double v4, v4, v24
+001a14: 8b44                                   |000a: double-to-long v4, v4
+001a16: bc42                                   |000b: sub-long/2addr v2, v4
+001a18: 0204 1a00                              |000c: move/from16 v4, v26
+001a1c: 8145                                   |000e: int-to-long v5, v4
+001a1e: bd52                                   |000f: mul-long/2addr v2, v5
+001a20: 1215                                   |0010: const/4 v5, #int 1 // #1
+001a22: 391b 0400                              |0011: if-nez v27, 0015 // +0004
+001a26: 0156                                   |0013: move v6, v5
+001a28: 2803                                   |0014: goto 0017 // +0003
+001a2a: 0206 1b00                              |0015: move/from16 v6, v27
+001a2e: 8166                                   |0017: int-to-long v6, v6
+001a30: be62                                   |0018: div-long/2addr v2, v6
+001a32: 1706 4342 0f00                         |0019: const-wide/32 v6, #float 1.4013e-39 // #000f4243
+001a38: bf62                                   |001c: rem-long/2addr v2, v6
+001a3a: 0206 1c00                              |001d: move/from16 v6, v28
+001a3e: 8167                                   |001f: int-to-long v7, v6
+001a40: c272                                   |0020: xor-long/2addr v2, v7
+001a42: 1237                                   |0021: const/4 v7, #int 3 // #3
+001a44: c372                                   |0022: shl-long/2addr v2, v7
+001a46: c452                                   |0023: shr-long/2addr v2, v5
+001a48: c552                                   |0024: ushr-long/2addr v2, v5
+001a4a: 8427                                   |0025: long-to-int v7, v2
+001a4c: 1408 ffff 0000                         |0026: const v8, #float 9.18341e-41 // #0000ffff
+001a52: b578                                   |0029: and-int/2addr v8, v7
+001a54: 1509 0100                              |002a: const/high16 v9, #int 65536 // #1
+001a58: 9607 0809                              |002c: or-int v7, v8, v9
+001a5c: 8278                                   |002e: int-to-float v8, v7
+001a5e: 8989                                   |002f: float-to-double v9, v8
+001a60: 8099                                   |0030: neg-double v9, v9
+001a62: 8d7b                                   |0031: int-to-byte v11, v7
+001a64: 8f7c                                   |0032: int-to-short v12, v7
+001a66: 8e7d                                   |0033: int-to-char v13, v7
+001a68: 8b9e                                   |0034: double-to-long v14, v9
+001a6a: 7dee                                   |0035: neg-long v14, v14
+001a6c: 1905 f03f                              |0036: const-wide/high16 v5, #long 4607182418800017408 // #3ff0
+001a70: 7140 7800 a965                         |0038: invoke-static {v9, v10, v5, v6}, Ljava/lang/Double;.compare:(DD)I // method@0078
+001a76: 0a05                                   |003b: move-result v5
+001a78: 1506 803f                              |003c: const/high16 v6, #int 1065353216 // #3f80
+001a7c: 2e06 0006                              |003e: cmpg-float v6, v0, v6
+001a80: 1311 0000                              |0040: const/16 v17, #int 0 // #0
+001a84: 3b06 0400                              |0042: if-gez v6, 0046 // +0004
+001a88: 1216                                   |0044: const/4 v6, #int 1 // #1
+001a8a: 2803                                   |0045: goto 0048 // +0003
+001a8c: 0206 1100                              |0046: move/from16 v6, v17
+001a90: b065                                   |0048: add-int/2addr v5, v6
+001a92: 1912 0040                              |0049: const-wide/high16 v18, #long 4611686018427387904 // #4000
+001a96: 2f06 1812                              |004b: cmpl-double v6, v24, v18
+001a9a: 3d06 0400                              |004d: if-lez v6, 0051 // +0004
+001a9e: 1216                                   |004f: const/4 v6, #int 1 // #1
+001aa0: 2803                                   |0050: goto 0053 // +0003
+001aa2: 0206 1100                              |0051: move/from16 v6, v17
+001aa6: b065                                   |0053: add-int/2addr v5, v6
+001aa8: 1612 0000                              |0054: const-wide/16 v18, #int 0 // #0
+001aac: 3106 1512                              |0056: cmp-long v6, v21, v18
+001ab0: 3d06 0500                              |0058: if-lez v6, 005d // +0005
+001ab4: 1310 0100                              |005a: const/16 v16, #int 1 // #1
+001ab8: 2803                                   |005c: goto 005f // +0003
+001aba: 0210 1100                              |005d: move/from16 v16, v17
+001abe: 9005 0510                              |005f: add-int v5, v5, v16
+001ac2: d077 e803                              |0061: add-int/lit16 v7, v7, #int 1000 // #03e8
+001ac6: 1406 7011 0100                         |0063: const v6, #float 9.80909e-41 // #00011170
+001acc: b167                                   |0066: sub-int/2addr v7, v6
+001ace: 81b0                                   |0067: int-to-long v0, v11
+001ad0: bbe0                                   |0068: add-long/2addr v0, v14
+001ad2: 0510 0000                              |0069: move-wide/from16 v16, v0
+001ad6: 81c0                                   |006b: int-to-long v0, v12
+001ad8: 9b00 1000                              |006c: add-long v0, v16, v0
+001adc: 0510 0000                              |006e: move-wide/from16 v16, v0
+001ae0: 81d0                                   |0070: int-to-long v0, v13
+001ae2: 9b00 1000                              |0071: add-long v0, v16, v0
+001ae6: 0510 0000                              |0073: move-wide/from16 v16, v0
+001aea: 8150                                   |0075: int-to-long v0, v5
+001aec: 9b00 1000                              |0076: add-long v0, v16, v0
+001af0: 0510 0000                              |0078: move-wide/from16 v16, v0
+001af4: 8170                                   |007a: int-to-long v0, v7
+001af6: 9b00 1000                              |007b: add-long v0, v16, v0
+001afa: 1000                                   |007d: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=78
+        0x0007 line=79
+        0x000c line=80
+        0x0010 line=81
+        0x0019 line=82
+        0x001d line=83
+        0x0021 line=84
+        0x0023 line=85
+        0x0024 line=86
+        0x0025 line=87
+        0x0026 line=88
+        0x002e line=89
+        0x002f line=90
+        0x0030 line=91
+        0x0031 line=92
+        0x0032 line=93
+        0x0033 line=94
+        0x0034 line=95
+        0x0035 line=96
+        0x0036 line=97
+        0x0061 line=98
+        0x0063 line=99
+        0x0067 line=100
+      locals        :
+        0x0007 - 0x007e reg=2 r J
+        0x0061 - 0x007e reg=5 cmp I
+        0x0026 - 0x007e reg=7 ii I
+        0x002f - 0x007e reg=8 ff F
+        0x0030 - 0x007e reg=9 dd D
+        0x0032 - 0x007e reg=11 bb B
+        0x0033 - 0x007e reg=12 ss S
+        0x0034 - 0x007e reg=13 cc C
+        0x0035 - 0x007e reg=14 ll J
+        0x0000 - 0x007e reg=20 i I
+        0x0000 - 0x007e reg=21 l J
+        0x0000 - 0x007e reg=23 f F
+        0x0000 - 0x007e reg=24 d D
+        0x0000 - 0x007e reg=26 b B
+        0x0000 - 0x007e reg=27 s S
+        0x0000 - 0x007e reg=28 c C
+
+    #3              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'resources'
+      type          : '([B)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 21
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 2
+      insns size    : 46 16-bit code units
+0017f8:                                        |[0017f8] com.peregrine.fx.Flow.resources:([B)I
+001808: 2200 3000                              |0000: new-instance v0, Ljava/io/ByteArrayInputStream; // type@0030
+00180c: 7020 7100 4000                         |0002: invoke-direct {v0, v4}, Ljava/io/ByteArrayInputStream;.<init>:([B)V // method@0071
+001812: 2201 3000                              |0005: new-instance v1, Ljava/io/ByteArrayInputStream; // type@0030
+001816: 7020 7100 4100                         |0007: invoke-direct {v1, v4}, Ljava/io/ByteArrayInputStream;.<init>:([B)V // method@0071
+00181c: 6e10 7400 0000                         |000a: invoke-virtual {v0}, Ljava/io/InputStream;.read:()I // method@0074
+001822: 0a02                                   |000d: move-result v2
+001824: 6e10 7400 0100                         |000e: invoke-virtual {v1}, Ljava/io/InputStream;.read:()I // method@0074
+00182a: 0a03                                   |0011: move-result v3
+00182c: b032                                   |0012: add-int/2addr v2, v3
+00182e: 6e10 7300 0100                         |0013: invoke-virtual {v1}, Ljava/io/InputStream;.close:()V // method@0073
+001834: 6e10 7300 0000                         |0016: invoke-virtual {v0}, Ljava/io/InputStream;.close:()V // method@0073
+00183a: 0f02                                   |0019: return v2
+00183c: 0d02                                   |001a: move-exception v2
+00183e: 6e10 7300 0100                         |001b: invoke-virtual {v1}, Ljava/io/InputStream;.close:()V // method@0073
+001844: 2805                                   |001e: goto 0023 // +0005
+001846: 0d03                                   |001f: move-exception v3
+001848: 6e20 9500 3200                         |0020: invoke-virtual {v2, v3}, Ljava/lang/Throwable;.addSuppressed:(Ljava/lang/Throwable;)V // method@0095
+00184e: 2702                                   |0023: throw v2
+001850: 0d01                                   |0024: move-exception v1
+001852: 6e10 7300 0000                         |0025: invoke-virtual {v0}, Ljava/io/InputStream;.close:()V // method@0073
+001858: 2805                                   |0028: goto 002d // +0005
+00185a: 0d02                                   |0029: move-exception v2
+00185c: 6e20 9500 2100                         |002a: invoke-virtual {v1, v2}, Ljava/lang/Throwable;.addSuppressed:(Ljava/lang/Throwable;)V // method@0095
+001862: 2701                                   |002d: throw v1
+      catches       : 6
+        0x0005 - 0x000a
+          <any> -> 0x0024
+        0x000a - 0x0012
+          <any> -> 0x001a
+        0x0013 - 0x0016
+          <any> -> 0x0024
+        0x001b - 0x001e
+          <any> -> 0x001f
+        0x0020 - 0x0024
+          <any> -> 0x0024
+        0x0025 - 0x0028
+          <any> -> 0x0029
+      positions     :
+        0x0000 line=60
+        0x000a line=61
+        0x0013 line=62
+        0x0019 line=61
+        0x001a line=60
+      locals        :
+        0x0005 - 0x0023 reg=0 a Ljava/io/InputStream;
+        0x0000 - 0x0023 reg=4 data [B
+        0x000a - 0x0024 reg=1 b Ljava/io/InputStream;
+        0x0024 - 0x002e reg=0 a Ljava/io/InputStream;
+        0x0024 - 0x002e reg=4 data [B
+
+    #4              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'sync'
+      type          : '(Ljava/util/List;)V'
+      access        : 0x20009 (PUBLIC STATIC DECLARED_SYNCHRONIZED)
+      method_idx    : 22
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 18 16-bit code units
+001b5c:                                        |[001b5c] com.peregrine.fx.Flow.sync:(Ljava/util/List;)V
+001b6c: 1c00 0900                              |0000: const-class v0, Lcom/peregrine/fx/Flow; // type@0009
+001b70: 1d00                                   |0002: monitor-enter v0
+001b72: 1d02                                   |0003: monitor-enter v2
+001b74: 1a01 9901                              |0004: const-string v1, "synced" // string@0199
+001b78: 7220 9f00 1200                         |0006: invoke-interface {v2, v1}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+001b7e: 1e02                                   |0009: monitor-exit v2
+001b80: 1e00                                   |000a: monitor-exit v0
+001b82: 0e00                                   |000b: return-void
+001b84: 0d01                                   |000c: move-exception v1
+001b86: 1e02                                   |000d: monitor-exit v2
+001b88: 2701                                   |000e: throw v1
+001b8a: 0d02                                   |000f: move-exception v2
+001b8c: 1e00                                   |0010: monitor-exit v0
+001b8e: 2702                                   |0011: throw v2
+      catches       : 4
+        0x0003 - 0x0004
+          <any> -> 0x000f
+        0x0004 - 0x000a
+          <any> -> 0x000c
+        0x000d - 0x000e
+          <any> -> 0x000c
+        0x000e - 0x0011
+          <any> -> 0x000f
+      positions     :
+        0x0003 line=66
+        0x0004 line=67
+        0x0009 line=68
+        0x000a line=69
+        0x000c line=68
+        0x000f line=65
+      locals        :
+        0x0000 - 0x000f reg=2 out Ljava/util/List; Ljava/util/List<Ljava/lang/String;>;
+
+    #5              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'thrower'
+      type          : '(I)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 23
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 21 16-bit code units
+001bb8:                                        |[001bb8] com.peregrine.fx.Flow.thrower:(I)V
+001bc8: 1210                                   |0000: const/4 v0, #int 1 // #1
+001bca: 3202 0c00                              |0001: if-eq v2, v0, 000d // +000c
+001bce: 1220                                   |0003: const/4 v0, #int 2 // #2
+001bd0: 3202 0300                              |0004: if-eq v2, v0, 0007 // +0003
+001bd4: 0e00                                   |0006: return-void
+001bd6: 2200 4100                              |0007: new-instance v0, Ljava/lang/InterruptedException; // type@0041
+001bda: 7010 8000 0000                         |0009: invoke-direct {v0}, Ljava/lang/InterruptedException;.<init>:()V // method@0080
+001be0: 2700                                   |000c: throw v0
+001be2: 2200 3100                              |000d: new-instance v0, Ljava/io/IOException; // type@0031
+001be6: 1a01 5001                              |000f: const-string v1, "io" // string@0150
+001bea: 7020 7200 1000                         |0011: invoke-direct {v0, v1}, Ljava/io/IOException;.<init>:(Ljava/lang/String;)V // method@0072
+001bf0: 2700                                   |0014: throw v0
+      catches       : (none)
+      positions     :
+        0x0000 line=123
+        0x0003 line=124
+        0x0006 line=125
+        0x0007 line=124
+        0x000d line=123
+      locals        :
+        0x0000 - 0x0015 reg=2 code I
+
+    #6              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'tryFinally'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 24
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 3
+      insns size    : 46 16-bit code units
+0018a0:                                        |[0018a0] com.peregrine.fx.Flow.tryFinally:(I)I
+0018b0: 1200                                   |0000: const/4 v0, #int 0 // #0
+0018b2: 3d04 0b00                              |0001: if-lez v4, 000c // +000b
+0018b6: da01 0402                              |0003: mul-int/lit8 v1, v4, #int 2 // #02
+0018ba: 6002 0100                              |0005: sget v2, Lcom/peregrine/fx/Flow;.sharedCounter:I // field@0001
+0018be: d802 0201                              |0007: add-int/lit8 v2, v2, #int 1 // #01
+0018c2: 6702 0100                              |0009: sput v2, Lcom/peregrine/fx/Flow;.sharedCounter:I // field@0001
+0018c6: 0f01                                   |000b: return v1
+0018c8: 1301 6400                              |000c: const/16 v1, #int 100 // #64
+0018cc: b341                                   |000e: div-int/2addr v1, v4
+0018ce: 6000 0100                              |000f: sget v0, Lcom/peregrine/fx/Flow;.sharedCounter:I // field@0001
+0018d2: d800 0001                              |0011: add-int/lit8 v0, v0, #int 1 // #01
+0018d6: 6700 0100                              |0013: sput v0, Lcom/peregrine/fx/Flow;.sharedCounter:I // field@0001
+0018da: 2818                                   |0015: goto 002d // +0018
+0018dc: 0d01                                   |0016: move-exception v1
+0018de: 280a                                   |0017: goto 0021 // +000a
+0018e0: 0d01                                   |0018: move-exception v1
+0018e2: 2202 3e00                              |0019: new-instance v2, Ljava/lang/IllegalArgumentException; // type@003e
+0018e6: 1a03 ae01                              |001b: const-string v3, "wrapped" // string@01ae
+0018ea: 7030 7b00 3201                         |001d: invoke-direct {v2, v3, v1}, Ljava/lang/IllegalArgumentException;.<init>:(Ljava/lang/String;Ljava/lang/Throwable;)V // method@007b
+0018f0: 2702                                   |0020: throw v2
+0018f2: 6002 0100                              |0021: sget v2, Lcom/peregrine/fx/Flow;.sharedCounter:I // field@0001
+0018f6: d802 0201                              |0023: add-int/lit8 v2, v2, #int 1 // #01
+0018fa: 6702 0100                              |0025: sput v2, Lcom/peregrine/fx/Flow;.sharedCounter:I // field@0001
+0018fe: 2701                                   |0027: throw v1
+001900: 0d01                                   |0028: move-exception v1
+001902: 2802                                   |0029: goto 002b // +0002
+001904: 0d01                                   |002a: move-exception v1
+001906: 12f1                                   |002b: const/4 v1, #int -1 // #ff
+001908: 28e3                                   |002c: goto 000f // -001d
+00190a: 0f01                                   |002d: return v1
+      catches       : 2
+        0x000e - 0x000f
+          Ljava/lang/ArithmeticException; -> 0x002a
+          Ljava/lang/IllegalStateException; -> 0x0028
+          Ljava/lang/RuntimeException; -> 0x0018
+          <any> -> 0x0016
+        0x0019 - 0x0021
+          <any> -> 0x0016
+      positions     :
+        0x0000 line=45
+        0x0001 line=47
+        0x0005 line=54
+        0x000b line=47
+        0x000c line=48
+        0x000f line=54
+        0x0015 line=55
+        0x0016 line=54
+        0x0018 line=51
+        0x0019 line=52
+        0x0021 line=54
+        0x0027 line=55
+        0x0028 line=49
+        0x002b line=50
+        0x002d line=56
+      locals        :
+        0x0001 - 0x000f reg=0 r I
+        0x000f - 0x0016 reg=1 r I
+        0x0016 - 0x0020 reg=0 r I
+        0x0000 - 0x0020 reg=4 x I
+        0x0019 - 0x0021 reg=1 e Ljava/lang/RuntimeException;
+        0x0021 - 0x002c reg=0 r I
+        0x002b - 0x002c reg=1 e Ljava/lang/RuntimeException;
+        0x002c - 0x002e reg=1 r I
+        0x0021 - 0x002e reg=4 x I
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Flow;)
+      name          : 'instanceSync'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      method_idx    : 19
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 0
+      insns size    : 14 16-bit code units
+001b24:                                        |[001b24] com.peregrine.fx.Flow.instanceSync:()V
+001b34: 5420 0000                              |0000: iget-object v0, v2, Lcom/peregrine/fx/Flow;.lock:Ljava/lang/Object; // field@0000
+001b38: 1d00                                   |0002: monitor-enter v0
+001b3a: 6001 0100                              |0003: sget v1, Lcom/peregrine/fx/Flow;.sharedCounter:I // field@0001
+001b3e: d011 e803                              |0005: add-int/lit16 v1, v1, #int 1000 // #03e8
+001b42: 6701 0100                              |0007: sput v1, Lcom/peregrine/fx/Flow;.sharedCounter:I // field@0001
+001b46: 1e00                                   |0009: monitor-exit v0
+001b48: 0e00                                   |000a: return-void
+001b4a: 0d01                                   |000b: move-exception v1
+001b4c: 1e00                                   |000c: monitor-exit v0
+001b4e: 2701                                   |000d: throw v1
+      catches       : 1
+        0x0003 - 0x000d
+          <any> -> 0x000b
+      positions     :
+        0x0000 line=72
+        0x0003 line=73
+        0x0009 line=74
+        0x000a line=75
+        0x000b line=74
+      locals        :
+        0x0000 - 0x000e reg=2 this Lcom/peregrine/fx/Flow;
+
+  source_file_idx   : 72 (Flow.java)
+
+Class #4 header:
+class_idx           : 10
+access_flags        : 1 (0x0001)
+superclass_idx      : 69
+interfaces_off      : 12232 (0x002fc8)
+source_file_idx     : 75
+annotations_off     : 21564 (0x00543c)
+class_data_off      : 20262 (0x004f26)
+static_fields_size  : 0
+instance_fields_size: 2
+direct_methods_size : 5
+virtual_methods_size: 3
+
+Class #4            -
+  Class descriptor  : 'Lcom/peregrine/fx/Generics;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Comparable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'key'
+      type          : 'Ljava/lang/Comparable;'
+      access        : 0x0002 (PRIVATE)
+    #1              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'map'
+      type          : 'Ljava/util/Map;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Generics;)
+      name          : '<init>'
+      type          : '(Ljava/util/Map;)V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      method_idx    : 25
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001d00:                                        |[001d00] com.peregrine.fx.Generics.<init>:(Ljava/util/Map;)V
+001d10: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001d16: 5b01 0300                              |0003: iput-object v1, v0, Lcom/peregrine/fx/Generics;.map:Ljava/util/Map; // field@0003
+001d1a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Generics; Lcom/peregrine/fx/Generics<TK;TV;>;
+        0x0000 - 0x0006 reg=1 map Ljava/util/Map; Ljava/util/Map<TK;Ljava/util/List<+TV;>;>;
+
+    #1              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'fill'
+      type          : '(Ljava/util/List;I)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 28
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 14 16-bit code units
+001d1c:                                        |[001d1c] com.peregrine.fx.Generics.fill:(Ljava/util/List;I)V
+001d2c: 1200                                   |0000: const/4 v0, #int 0 // #0
+001d2e: 3530 0c00                              |0001: if-ge v0, v3, 000d // +000c
+001d32: 7110 7f00 0000                         |0003: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+001d38: 0c01                                   |0006: move-result-object v1
+001d3a: 7220 9f00 1200                         |0007: invoke-interface {v2, v1}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+001d40: d800 0001                              |000a: add-int/lit8 v0, v0, #int 1 // #01
+001d44: 28f5                                   |000c: goto 0001 // -000b
+001d46: 0e00                                   |000d: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=29
+        0x000d line=30
+      locals        :
+        0x0001 - 0x000d reg=0 i I
+        0x0000 - 0x000e reg=2 out Ljava/util/List; Ljava/util/List<-Ljava/lang/Integer;>;
+        0x0000 - 0x000e reg=3 n I
+
+    #2              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'listOf'
+      type          : '([Ljava/lang/Object;)Ljava/util/List;'
+      access        : 0x0089 (PUBLIC STATIC VARARGS)
+      method_idx    : 29
+      code          -
+      registers     : 5
+      ins           : 1
+      outs          : 2
+      insns size    : 18 16-bit code units
+001cb4:                                        |[001cb4] com.peregrine.fx.Generics.listOf:([Ljava/lang/Object;)Ljava/util/List;
+001cc4: 2200 5300                              |0000: new-instance v0, Ljava/util/ArrayList; // type@0053
+001cc8: 7010 9700 0000                         |0002: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@0097
+001cce: 2141                                   |0005: array-length v1, v4
+001cd0: 1202                                   |0006: const/4 v2, #int 0 // #0
+001cd2: 3512 0a00                              |0007: if-ge v2, v1, 0011 // +000a
+001cd6: 4603 0402                              |0009: aget-object v3, v4, v2
+001cda: 7220 9f00 3000                         |000b: invoke-interface {v0, v3}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+001ce0: d802 0201                              |000e: add-int/lit8 v2, v2, #int 1 // #01
+001ce4: 28f7                                   |0010: goto 0007 // -0009
+001ce6: 1100                                   |0011: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=34
+        0x0005 line=35
+        0x0011 line=36
+      locals        :
+        0x000b - 0x000e reg=3 t Ljava/lang/Object; TT;
+        0x0005 - 0x0012 reg=0 l Ljava/util/List; Ljava/util/List<TT;>;
+        0x0000 - 0x0012 reg=4 items [Ljava/lang/Object; [TT;
+
+    #3              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'max'
+      type          : '([Ljava/lang/Comparable;)Ljava/lang/Comparable;'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 31
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 2
+      insns size    : 19 16-bit code units
+001c7c:                                        |[001c7c] com.peregrine.fx.Generics.max:([Ljava/lang/Comparable;)Ljava/lang/Comparable;
+001c8c: 1200                                   |0000: const/4 v0, #int 0 // #0
+001c8e: 4601 0500                              |0001: aget-object v1, v5, v0
+001c92: 2152                                   |0003: array-length v2, v5
+001c94: 3520 0e00                              |0004: if-ge v0, v2, 0012 // +000e
+001c98: 4603 0500                              |0006: aget-object v3, v5, v0
+001c9c: 7220 7700 1300                         |0008: invoke-interface {v3, v1}, Ljava/lang/Comparable;.compareTo:(Ljava/lang/Object;)I // method@0077
+001ca2: 0a04                                   |000b: move-result v4
+001ca4: 3d04 0300                              |000c: if-lez v4, 000f // +0003
+001ca8: 0731                                   |000e: move-object v1, v3
+001caa: d800 0001                              |000f: add-int/lit8 v0, v0, #int 1 // #01
+001cae: 28f3                                   |0011: goto 0004 // -000d
+001cb0: 1101                                   |0012: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+        0x0003 line=18
+        0x0012 line=19
+      locals        :
+        0x0008 - 0x000f reg=3 t Ljava/lang/Comparable; TT;
+        0x0003 - 0x0013 reg=1 best Ljava/lang/Comparable; TT;
+        0x0000 - 0x0013 reg=5 items [Ljava/lang/Comparable; [TT;
+
+    #4              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'sum'
+      type          : '(Ljava/util/Collection;)D'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 32
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 1
+      insns size    : 25 16-bit code units
+001bf4:                                        |[001bf4] com.peregrine.fx.Generics.sum:(Ljava/util/Collection;)D
+001c04: 1600 0000                              |0000: const-wide/16 v0, #int 0 // #0
+001c08: 7210 9900 0600                         |0002: invoke-interface {v6}, Ljava/util/Collection;.iterator:()Ljava/util/Iterator; // method@0099
+001c0e: 0c02                                   |0005: move-result-object v2
+001c10: 7210 9d00 0200                         |0006: invoke-interface {v2}, Ljava/util/Iterator;.hasNext:()Z // method@009d
+001c16: 0a03                                   |0009: move-result v3
+001c18: 3803 0e00                              |000a: if-eqz v3, 0018 // +000e
+001c1c: 7210 9e00 0200                         |000c: invoke-interface {v2}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@009e
+001c22: 0c03                                   |000f: move-result-object v3
+001c24: 1f03 4400                              |0010: check-cast v3, Ljava/lang/Number; // type@0044
+001c28: 6e10 8300 0300                         |0012: invoke-virtual {v3}, Ljava/lang/Number;.doubleValue:()D // method@0083
+001c2e: 0b04                                   |0015: move-result-wide v4
+001c30: cb40                                   |0016: add-double/2addr v0, v4
+001c32: 28ef                                   |0017: goto 0006 // -0011
+001c34: 1000                                   |0018: return-wide v0
+      catches       : (none)
+      positions     :
+        0x0000 line=23
+        0x0002 line=24
+        0x0018 line=25
+      locals        :
+        0x0012 - 0x0017 reg=3 n Ljava/lang/Number;
+        0x0002 - 0x0019 reg=0 s D
+        0x0000 - 0x0019 reg=6 nums Ljava/util/Collection; Ljava/util/Collection<+Ljava/lang/Number;>;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'compareTo'
+      type          : '(Lcom/peregrine/fx/Generics;)I'
+      access        : 0x0001 (PUBLIC)
+      method_idx    : 26
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 9 16-bit code units
+001c38:                                        |[001c38] com.peregrine.fx.Generics.compareTo:(Lcom/peregrine/fx/Generics;)I
+001c48: 5420 0200                              |0000: iget-object v0, v2, Lcom/peregrine/fx/Generics;.key:Ljava/lang/Comparable; // field@0002
+001c4c: 5431 0200                              |0002: iget-object v1, v3, Lcom/peregrine/fx/Generics;.key:Ljava/lang/Comparable; // field@0002
+001c50: 7220 7700 1000                         |0004: invoke-interface {v0, v1}, Ljava/lang/Comparable;.compareTo:(Ljava/lang/Object;)I // method@0077
+001c56: 0a00                                   |0007: move-result v0
+001c58: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=41
+      locals        :
+        0x0000 - 0x0009 reg=2 this Lcom/peregrine/fx/Generics; Lcom/peregrine/fx/Generics<TK;TV;>;
+        0x0000 - 0x0009 reg=3 o Lcom/peregrine/fx/Generics; Lcom/peregrine/fx/Generics<TK;TV;>;
+
+    #1              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'compareTo'
+      type          : '(Ljava/lang/Object;)I'
+      access        : 0x1041 (PUBLIC BRIDGE SYNTHETIC)
+      method_idx    : 27
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 2
+      insns size    : 7 16-bit code units
+001c5c:                                        |[001c5c] com.peregrine.fx.Generics.compareTo:(Ljava/lang/Object;)I
+001c6c: 1f01 0a00                              |0000: check-cast v1, Lcom/peregrine/fx/Generics; // type@000a
+001c70: 6e20 1a00 1000                         |0002: invoke-virtual {v0, v1}, Lcom/peregrine/fx/Generics;.compareTo:(Lcom/peregrine/fx/Generics;)I // method@001a
+001c76: 0a01                                   |0005: move-result v1
+001c78: 0f01                                   |0006: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lcom/peregrine/fx/Generics; Lcom/peregrine/fx/Generics<TK;TV;>;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/Object;
+
+    #2              : (in Lcom/peregrine/fx/Generics;)
+      name          : 'map'
+      type          : '()Ljava/util/Map;'
+      access        : 0x0001 (PUBLIC)
+      method_idx    : 30
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001ce8:                                        |[001ce8] com.peregrine.fx.Generics.map:()Ljava/util/Map;
+001cf8: 5410 0300                              |0000: iget-object v0, v1, Lcom/peregrine/fx/Generics;.map:Ljava/util/Map; // field@0003
+001cfc: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=44
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lcom/peregrine/fx/Generics; Lcom/peregrine/fx/Generics<TK;TV;>;
+
+  source_file_idx   : 75 (Generics.java)
+
+Class #5 header:
+class_idx           : 11
+access_flags        : 0 (0x0000)
+superclass_idx      : 69
+interfaces_off      : 12240 (0x002fd0)
+source_file_idx     : 84
+annotations_off     : 21660 (0x00549c)
+class_data_off      : 20306 (0x004f52)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #5            -
+  Class descriptor  : 'Lcom/peregrine/fx/Inner$1;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Inner$1;)
+      name          : 'this$0'
+      type          : 'Lcom/peregrine/fx/Inner;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Inner$1;)
+      name          : '<init>'
+      type          : '(Lcom/peregrine/fx/Inner;)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      method_idx    : 33
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001d88:                                        |[001d88] com.peregrine.fx.Inner$1.<init>:(Lcom/peregrine/fx/Inner;)V
+001d98: 5b01 0400                              |0000: iput-object v1, v0, Lcom/peregrine/fx/Inner$1;.this$0:Lcom/peregrine/fx/Inner; // field@0004
+001d9c: 7010 8400 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001da2: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Inner$1;
+        0x0000 - 0x0006 reg=1 this$0 Lcom/peregrine/fx/Inner;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Inner$1;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0001 (PUBLIC)
+      method_idx    : 34
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 12 16-bit code units
+001da4:                                        |[001da4] com.peregrine.fx.Inner$1.run:()V
+001db4: 5420 0400                              |0000: iget-object v0, v2, Lcom/peregrine/fx/Inner$1;.this$0:Lcom/peregrine/fx/Inner; // field@0004
+001db8: 7110 2f00 0000                         |0002: invoke-static {v0}, Lcom/peregrine/fx/Inner;.-$$Nest$fgetsecret:(Lcom/peregrine/fx/Inner;)I // method@002f
+001dbe: 0a01                                   |0005: move-result v1
+001dc0: d801 0101                              |0006: add-int/lit8 v1, v1, #int 1 // #01
+001dc4: 7120 3000 1000                         |0008: invoke-static {v0, v1}, Lcom/peregrine/fx/Inner;.-$$Nest$fputsecret:(Lcom/peregrine/fx/Inner;I)V // method@0030
+001dca: 0e00                                   |000b: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=23
+      locals        :
+        0x0000 - 0x000c reg=2 this Lcom/peregrine/fx/Inner$1;
+
+  source_file_idx   : 84 (Inner.java)
+
+Class #6 header:
+class_idx           : 12
+access_flags        : 0 (0x0000)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 84
+annotations_off     : 21684 (0x0054b4)
+class_data_off      : 20323 (0x004f63)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #6            -
+  Class descriptor  : 'Lcom/peregrine/fx/Inner$1Local;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Inner$1Local;)
+      name          : 'this$0'
+      type          : 'Lcom/peregrine/fx/Inner;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Inner$1Local;)
+      name          : '<init>'
+      type          : '(Lcom/peregrine/fx/Inner;)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      method_idx    : 35
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001d6c:                                        |[001d6c] com.peregrine.fx.Inner$1Local.<init>:(Lcom/peregrine/fx/Inner;)V
+001d7c: 5b01 0500                              |0000: iput-object v1, v0, Lcom/peregrine/fx/Inner$1Local;.this$0:Lcom/peregrine/fx/Inner; // field@0005
+001d80: 7010 8400 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001d86: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=26
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Inner$1Local;
+        0x0000 - 0x0006 reg=1 this$0 Lcom/peregrine/fx/Inner;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Inner$1Local;)
+      name          : 'twice'
+      type          : '()I'
+      access        : 0x0000 ()
+      method_idx    : 36
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 9 16-bit code units
+001d48:                                        |[001d48] com.peregrine.fx.Inner$1Local.twice:()I
+001d58: 5410 0500                              |0000: iget-object v0, v1, Lcom/peregrine/fx/Inner$1Local;.this$0:Lcom/peregrine/fx/Inner; // field@0005
+001d5c: 7110 2f00 0000                         |0002: invoke-static {v0}, Lcom/peregrine/fx/Inner;.-$$Nest$fgetsecret:(Lcom/peregrine/fx/Inner;)I // method@002f
+001d62: 0a00                                   |0005: move-result v0
+001d64: da00 0002                              |0006: mul-int/lit8 v0, v0, #int 2 // #02
+001d68: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=27
+      locals        :
+        0x0000 - 0x0009 reg=1 this Lcom/peregrine/fx/Inner$1Local;
+
+  source_file_idx   : 84 (Inner.java)
+
+Class #7 header:
+class_idx           : 13
+access_flags        : 0 (0x0000)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 84
+annotations_off     : 21708 (0x0054cc)
+class_data_off      : 20340 (0x004f74)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #7            -
+  Class descriptor  : 'Lcom/peregrine/fx/Inner$Member;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Inner$Member;)
+      name          : 'this$0'
+      type          : 'Lcom/peregrine/fx/Inner;'
+      access        : 0x1010 (FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Inner$Member;)
+      name          : '<init>'
+      type          : '(Lcom/peregrine/fx/Inner;)V'
+      access        : 0x10000 (CONSTRUCTOR)
+      method_idx    : 37
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001df0:                                        |[001df0] com.peregrine.fx.Inner$Member.<init>:(Lcom/peregrine/fx/Inner;)V
+001e00: 5b01 0600                              |0000: iput-object v1, v0, Lcom/peregrine/fx/Inner$Member;.this$0:Lcom/peregrine/fx/Inner; // field@0006
+001e04: 7010 8400 0000                         |0002: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001e0a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=9
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Inner$Member;
+        0x0000 - 0x0006 reg=1 this$0 Lcom/peregrine/fx/Inner;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Inner$Member;)
+      name          : 'read'
+      type          : '()I'
+      access        : 0x0000 ()
+      method_idx    : 38
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 9 16-bit code units
+001dcc:                                        |[001dcc] com.peregrine.fx.Inner$Member.read:()I
+001ddc: 5410 0600                              |0000: iget-object v0, v1, Lcom/peregrine/fx/Inner$Member;.this$0:Lcom/peregrine/fx/Inner; // field@0006
+001de0: 7110 2f00 0000                         |0002: invoke-static {v0}, Lcom/peregrine/fx/Inner;.-$$Nest$fgetsecret:(Lcom/peregrine/fx/Inner;)I // method@002f
+001de6: 0a00                                   |0005: move-result v0
+001de8: d800 0001                              |0006: add-int/lit8 v0, v0, #int 1 // #01
+001dec: 0f00                                   |0008: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=10
+      locals        :
+        0x0000 - 0x0009 reg=1 this Lcom/peregrine/fx/Inner$Member;
+
+  source_file_idx   : 84 (Inner.java)
+
+Class #8 header:
+class_idx           : 14
+access_flags        : 0 (0x0000)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 84
+annotations_off     : 21732 (0x0054e4)
+class_data_off      : 20357 (0x004f85)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #8            -
+  Class descriptor  : 'Lcom/peregrine/fx/Inner$Nested$Deeper;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Inner$Nested$Deeper;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      method_idx    : 39
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001e28:                                        |[001e28] com.peregrine.fx.Inner$Nested$Deeper.<init>:()V
+001e38: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001e3e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Inner$Nested$Deeper;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Inner$Nested$Deeper;)
+      name          : 'name'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0000 ()
+      method_idx    : 40
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 5 16-bit code units
+001e0c:                                        |[001e0c] com.peregrine.fx.Inner$Nested$Deeper.name:()Ljava/lang/String;
+001e1c: 7100 3100 0000                         |0000: invoke-static {}, Lcom/peregrine/fx/Inner;.-$$Nest$smhidden:()Ljava/lang/String; // method@0031
+001e22: 0c00                                   |0003: move-result-object v0
+001e24: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0005 reg=1 this Lcom/peregrine/fx/Inner$Nested$Deeper;
+
+  source_file_idx   : 84 (Inner.java)
+
+Class #9 header:
+class_idx           : 15
+access_flags        : 0 (0x0000)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 84
+annotations_off     : 21748 (0x0054f4)
+class_data_off      : 20371 (0x004f93)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 0
+
+Class #9            -
+  Class descriptor  : 'Lcom/peregrine/fx/Inner$Nested;'
+  Access flags      : 0x0000 ()
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Inner$Nested;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10000 (CONSTRUCTOR)
+      method_idx    : 41
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001e40:                                        |[001e40] com.peregrine.fx.Inner$Nested.<init>:()V
+001e50: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001e56: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Inner$Nested;
+
+  Virtual methods   -
+  source_file_idx   : 84 (Inner.java)
+
+Class #10 header:
+class_idx           : 17
+access_flags        : 1537 (0x0601)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 84
+annotations_off     : 21764 (0x005504)
+class_data_off      : 20381 (0x004f9d)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 2
+virtual_methods_size: 1
+
+Class #10            -
+  Class descriptor  : 'Lcom/peregrine/fx/Inner$Visitor;'
+  Access flags      : 0x0601 (PUBLIC INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Inner$Visitor;)
+      name          : 'constant'
+      type          : '(Ljava/lang/Object;)Lcom/peregrine/fx/Inner$Visitor;'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 44
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+001e94:                                        |[001e94] com.peregrine.fx.Inner$Visitor.constant:(Ljava/lang/Object;)Lcom/peregrine/fx/Inner$Visitor;
+001ea4: 2200 1000                              |0000: new-instance v0, Lcom/peregrine/fx/Inner$Visitor$0; // type@0010
+001ea8: 7020 2a00 1000                         |0002: invoke-direct {v0, v1}, Lcom/peregrine/fx/Inner$Visitor$0;.<init>:(Ljava/lang/Object;)V // method@002a
+001eae: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=35
+      locals        :
+        0x0000 - 0x0006 reg=1 r Ljava/lang/Object; TR;
+
+    #1              : (in Lcom/peregrine/fx/Inner$Visitor;)
+      name          : 'lambda$constant$0'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      method_idx    : 45
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 1 16-bit code units
+001eb0:                                        |[001eb0] com.peregrine.fx.Inner$Visitor.lambda$constant$0:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+001ec0: 1100                                   |0000: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=35
+      locals        :
+        0x0000 - 0x0001 reg=0 r Ljava/lang/Object;
+        0x0000 - 0x0001 reg=1 o Ljava/lang/Object;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Inner$Visitor;)
+      name          : 'visit'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 46
+      code          : (none)
+
+  source_file_idx   : 84 (Inner.java)
+
+Class #11 header:
+class_idx           : 16
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12248 (0x002fd8)
+source_file_idx     : 64
+annotations_off     : 21796 (0x005524)
+class_data_off      : 20398 (0x004fae)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #11            -
+  Class descriptor  : 'Lcom/peregrine/fx/Inner$Visitor$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lcom/peregrine/fx/Inner$Visitor;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Inner$Visitor$0;)
+      name          : 'f$0'
+      type          : 'Ljava/lang/Object;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Inner$Visitor$0;)
+      name          : '<init>'
+      type          : '(Ljava/lang/Object;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 42
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+001e78:                                        |[001e78] com.peregrine.fx.Inner$Visitor$0.<init>:(Ljava/lang/Object;)V
+001e88: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001e8e: 5b01 0700                              |0003: iput-object v1, v0, Lcom/peregrine/fx/Inner$Visitor$0;.f$0:Ljava/lang/Object; // field@0007
+001e92: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Inner$Visitor$0;
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/Object;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Inner$Visitor$0;)
+      name          : 'visit'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 43
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 7 16-bit code units
+001e58:                                        |[001e58] com.peregrine.fx.Inner$Visitor$0.visit:(Ljava/lang/Object;)Ljava/lang/Object;
+001e68: 5410 0700                              |0000: iget-object v0, v1, Lcom/peregrine/fx/Inner$Visitor$0;.f$0:Ljava/lang/Object; // field@0007
+001e6c: 7120 2d00 2000                         |0002: invoke-static {v0, v2}, Lcom/peregrine/fx/Inner$Visitor;.lambda$constant$0:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@002d
+001e72: 0c02                                   |0005: move-result-object v2
+001e74: 1102                                   |0006: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lcom/peregrine/fx/Inner$Visitor$0;
+        0x0000 - 0x0007 reg=2 (null) Ljava/lang/Object;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #12 header:
+class_idx           : 18
+access_flags        : 1 (0x0001)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 84
+annotations_off     : 21812 (0x005534)
+class_data_off      : 20415 (0x004fbf)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 5
+virtual_methods_size: 1
+
+Class #12            -
+  Class descriptor  : 'Lcom/peregrine/fx/Inner;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Inner;)
+      name          : 'secret'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Inner;)
+      name          : '-$$Nest$fgetsecret'
+      type          : '(Lcom/peregrine/fx/Inner;)I'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      method_idx    : 47
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+001ec4:                                        |[001ec4] com.peregrine.fx.Inner.-$$Nest$fgetsecret:(Lcom/peregrine/fx/Inner;)I
+001ed4: 5200 0800                              |0000: iget v0, v0, Lcom/peregrine/fx/Inner;.secret:I // field@0008
+001ed8: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lcom/peregrine/fx/Inner;)
+      name          : '-$$Nest$fputsecret'
+      type          : '(Lcom/peregrine/fx/Inner;I)V'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      method_idx    : 48
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+001fa8:                                        |[001fa8] com.peregrine.fx.Inner.-$$Nest$fputsecret:(Lcom/peregrine/fx/Inner;I)V
+001fb8: 5901 0800                              |0000: iput v1, v0, Lcom/peregrine/fx/Inner;.secret:I // field@0008
+001fbc: 0e00                                   |0002: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #2              : (in Lcom/peregrine/fx/Inner;)
+      name          : '-$$Nest$smhidden'
+      type          : '()Ljava/lang/String;'
+      access        : 0x1048 (STATIC BRIDGE SYNTHETIC)
+      method_idx    : 49
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 5 16-bit code units
+001edc:                                        |[001edc] com.peregrine.fx.Inner.-$$Nest$smhidden:()Ljava/lang/String;
+001eec: 7100 3300 0000                         |0000: invoke-static {}, Lcom/peregrine/fx/Inner;.hidden:()Ljava/lang/String; // method@0033
+001ef2: 0c00                                   |0003: move-result-object v0
+001ef4: 1100                                   |0004: return-object v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #3              : (in Lcom/peregrine/fx/Inner;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      method_idx    : 50
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+001fc0:                                        |[001fc0] com.peregrine.fx.Inner.<init>:()V
+001fd0: 7010 8400 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0084
+001fd6: 1270                                   |0003: const/4 v0, #int 7 // #7
+001fd8: 5910 0800                              |0004: iput v0, v1, Lcom/peregrine/fx/Inner;.secret:I // field@0008
+001fdc: 0e00                                   |0006: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+        0x0003 line=5
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lcom/peregrine/fx/Inner;
+
+    #4              : (in Lcom/peregrine/fx/Inner;)
+      name          : 'hidden'
+      type          : '()Ljava/lang/String;'
+      access        : 0x000a (PRIVATE STATIC)
+      method_idx    : 51
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 0
+      insns size    : 3 16-bit code units
+001ef8:                                        |[001ef8] com.peregrine.fx.Inner.hidden:()Ljava/lang/String;
+001f08: 1a00 4901                              |0000: const-string v0, "hidden" // string@0149
+001f0c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Inner;)
+      name          : 'outerCall'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0001 (PUBLIC)
+      method_idx    : 52
+      code          -
+      registers     : 7
+      ins           : 1
+      outs          : 2
+      insns size    : 67 16-bit code units
+001f10:                                        |[001f10] com.peregrine.fx.Inner.outerCall:()Ljava/lang/String;
+001f20: 2200 0d00                              |0000: new-instance v0, Lcom/peregrine/fx/Inner$Member; // type@000d
+001f24: 7020 2500 6000                         |0002: invoke-direct {v0, v6}, Lcom/peregrine/fx/Inner$Member;.<init>:(Lcom/peregrine/fx/Inner;)V // method@0025
+001f2a: 2201 0b00                              |0005: new-instance v1, Lcom/peregrine/fx/Inner$1; // type@000b
+001f2e: 7020 2100 6100                         |0007: invoke-direct {v1, v6}, Lcom/peregrine/fx/Inner$1;.<init>:(Lcom/peregrine/fx/Inner;)V // method@0021
+001f34: 7210 8500 0100                         |000a: invoke-interface {v1}, Ljava/lang/Runnable;.run:()V // method@0085
+001f3a: 6e10 2600 0000                         |000d: invoke-virtual {v0}, Lcom/peregrine/fx/Inner$Member;.read:()I // method@0026
+001f40: 0a02                                   |0010: move-result v2
+001f42: 2203 0c00                              |0011: new-instance v3, Lcom/peregrine/fx/Inner$1Local; // type@000c
+001f46: 7020 2300 6300                         |0013: invoke-direct {v3, v6}, Lcom/peregrine/fx/Inner$1Local;.<init>:(Lcom/peregrine/fx/Inner;)V // method@0023
+001f4c: 6e10 2400 0300                         |0016: invoke-virtual {v3}, Lcom/peregrine/fx/Inner$1Local;.twice:()I // method@0024
+001f52: 0a03                                   |0019: move-result v3
+001f54: 2204 0e00                              |001a: new-instance v4, Lcom/peregrine/fx/Inner$Nested$Deeper; // type@000e
+001f58: 7010 2700 0400                         |001c: invoke-direct {v4}, Lcom/peregrine/fx/Inner$Nested$Deeper;.<init>:()V // method@0027
+001f5e: 6e10 2800 0400                         |001f: invoke-virtual {v4}, Lcom/peregrine/fx/Inner$Nested$Deeper;.name:()Ljava/lang/String; // method@0028
+001f64: 0c04                                   |0022: move-result-object v4
+001f66: 2205 4a00                              |0023: new-instance v5, Ljava/lang/StringBuilder; // type@004a
+001f6a: 7010 8d00 0500                         |0025: invoke-direct {v5}, Ljava/lang/StringBuilder;.<init>:()V // method@008d
+001f70: 6e20 9000 2500                         |0028: invoke-virtual {v5, v2}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0090
+001f76: 0c02                                   |002b: move-result-object v2
+001f78: 1a05 2200                              |002c: const-string v5, ":" // string@0022
+001f7c: 6e20 9200 5200                         |002e: invoke-virtual {v2, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+001f82: 0c02                                   |0031: move-result-object v2
+001f84: 6e20 9000 3200                         |0032: invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0090
+001f8a: 0c02                                   |0035: move-result-object v2
+001f8c: 6e20 9200 5200                         |0036: invoke-virtual {v2, v5}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+001f92: 0c02                                   |0039: move-result-object v2
+001f94: 6e20 9200 4200                         |003a: invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+001f9a: 0c02                                   |003d: move-result-object v2
+001f9c: 6e10 9400 0200                         |003e: invoke-virtual {v2}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0094
+001fa2: 0c02                                   |0041: move-result-object v2
+001fa4: 1102                                   |0042: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+        0x0005 line=21
+        0x000a line=25
+        0x000d line=29
+      locals        :
+        0x0005 - 0x0043 reg=0 m Lcom/peregrine/fx/Inner$Member;
+        0x000a - 0x0043 reg=1 anon Ljava/lang/Runnable;
+        0x0000 - 0x0043 reg=6 this Lcom/peregrine/fx/Inner;
+
+  source_file_idx   : 84 (Inner.java)
+
+Class #13 header:
+class_idx           : 19
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12240 (0x002fd0)
+source_file_idx     : 64
+annotations_off     : 21828 (0x005544)
+class_data_off      : 20450 (0x004fe2)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #13            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/lang/Runnable;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$0;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 53
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+001fe0:                                        |[001fe0] com.peregrine.fx.Lambdas$0.<init>:()V
+001ff0: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+001ff6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$0;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$0;)
+      name          : 'run'
+      type          : '()V'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 54
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 0
+      insns size    : 4 16-bit code units
+001ff8:                                        |[001ff8] com.peregrine.fx.Lambdas$0.run:()V
+002008: 7100 5400 0000                         |0000: invoke-static {}, Lcom/peregrine/fx/Lambdas;.lambda$run$0:()V // method@0054
+00200e: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$0;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #14 header:
+class_idx           : 20
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12256 (0x002fe0)
+source_file_idx     : 64
+annotations_off     : 21844 (0x005554)
+class_data_off      : 20464 (0x004ff0)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #14            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$10;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Supplier;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$10;)
+      name          : 'f$0'
+      type          : 'Lcom/peregrine/fx/Lambdas;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$10;)
+      name          : '<init>'
+      type          : '(Lcom/peregrine/fx/Lambdas;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 55
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+002030:                                        |[002030] com.peregrine.fx.Lambdas$10.<init>:(Lcom/peregrine/fx/Lambdas;)V
+002040: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+002046: 5b01 0900                              |0003: iput-object v1, v0, Lcom/peregrine/fx/Lambdas$10;.f$0:Lcom/peregrine/fx/Lambdas; // field@0009
+00204a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Lambdas$10;
+        0x0000 - 0x0006 reg=1 (null) Lcom/peregrine/fx/Lambdas;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$10;)
+      name          : 'get'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 56
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+002010:                                        |[002010] com.peregrine.fx.Lambdas$10.get:()Ljava/lang/Object;
+002020: 5410 0900                              |0000: iget-object v0, v1, Lcom/peregrine/fx/Lambdas$10;.f$0:Lcom/peregrine/fx/Lambdas; // field@0009
+002024: 6e10 5300 0000                         |0002: invoke-virtual {v0}, Lcom/peregrine/fx/Lambdas;.lambda$instanceValue$4$com-peregrine-fx-Lambdas:()Ljava/lang/Integer; // method@0053
+00202a: 0c00                                   |0005: move-result-object v0
+00202c: 1100                                   |0006: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lcom/peregrine/fx/Lambdas$10;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #15 header:
+class_idx           : 21
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12264 (0x002fe8)
+source_file_idx     : 64
+annotations_off     : 21860 (0x005564)
+class_data_off      : 20481 (0x005001)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #15            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$1;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Function;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$1;)
+      name          : 'f$0'
+      type          : 'I'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$1;)
+      name          : '<init>'
+      type          : '(I)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 57
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+002070:                                        |[002070] com.peregrine.fx.Lambdas$1.<init>:(I)V
+002080: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+002086: 5901 0a00                              |0003: iput v1, v0, Lcom/peregrine/fx/Lambdas$1;.f$0:I // field@000a
+00208a: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Lambdas$1;
+        0x0000 - 0x0006 reg=1 (null) I
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$1;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 58
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 2
+      insns size    : 9 16-bit code units
+00204c:                                        |[00204c] com.peregrine.fx.Lambdas$1.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+00205c: 5210 0a00                              |0000: iget v0, v1, Lcom/peregrine/fx/Lambdas$1;.f$0:I // field@000a
+002060: 1f02 4000                              |0002: check-cast v2, Ljava/lang/Integer; // type@0040
+002064: 7120 5500 2000                         |0004: invoke-static {v0, v2}, Lcom/peregrine/fx/Lambdas;.lambda$run$1:(ILjava/lang/Integer;)Ljava/lang/Integer; // method@0055
+00206a: 0c02                                   |0007: move-result-object v2
+00206c: 1102                                   |0008: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0009 reg=1 this Lcom/peregrine/fx/Lambdas$1;
+        0x0000 - 0x0009 reg=2 (null) Ljava/lang/Object;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #16 header:
+class_idx           : 22
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12272 (0x002ff0)
+source_file_idx     : 64
+annotations_off     : 21876 (0x005574)
+class_data_off      : 20498 (0x005012)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #16            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$2;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/IntBinaryOperator;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$2;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 59
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0020a8:                                        |[0020a8] com.peregrine.fx.Lambdas$2.<init>:()V
+0020b8: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+0020be: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$2;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$2;)
+      name          : 'applyAsInt'
+      type          : '(II)I'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 60
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 5 16-bit code units
+00208c:                                        |[00208c] com.peregrine.fx.Lambdas$2.applyAsInt:(II)I
+00209c: 7120 5600 2100                         |0000: invoke-static {v1, v2}, Lcom/peregrine/fx/Lambdas;.lambda$run$2:(II)I // method@0056
+0020a2: 0a01                                   |0003: move-result v1
+0020a4: 0f01                                   |0004: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0005 reg=0 this Lcom/peregrine/fx/Lambdas$2;
+        0x0000 - 0x0005 reg=1 (null) I
+        0x0000 - 0x0005 reg=2 (null) I
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #17 header:
+class_idx           : 23
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12256 (0x002fe0)
+source_file_idx     : 64
+annotations_off     : 21892 (0x005584)
+class_data_off      : 20512 (0x005020)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #17            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$3;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Supplier;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$3;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 61
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0020dc:                                        |[0020dc] com.peregrine.fx.Lambdas$3.<init>:()V
+0020ec: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+0020f2: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$3;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$3;)
+      name          : 'get'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 62
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 6 16-bit code units
+0020c0:                                        |[0020c0] com.peregrine.fx.Lambdas$3.get:()Ljava/lang/Object;
+0020d0: 2200 4a00                              |0000: new-instance v0, Ljava/lang/StringBuilder; // type@004a
+0020d4: 7010 8d00 0000                         |0002: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@008d
+0020da: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lcom/peregrine/fx/Lambdas$3;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #18 header:
+class_idx           : 24
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12264 (0x002fe8)
+source_file_idx     : 64
+annotations_off     : 21908 (0x005594)
+class_data_off      : 20526 (0x00502e)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #18            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$4;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Function;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$4;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 63
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00211c:                                        |[00211c] com.peregrine.fx.Lambdas$4.<init>:()V
+00212c: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+002132: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$4;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$4;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 64
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 11 16-bit code units
+0020f4:                                        |[0020f4] com.peregrine.fx.Lambdas$4.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+002104: 1f01 4900                              |0000: check-cast v1, Ljava/lang/String; // type@0049
+002108: 7110 7d00 0100                         |0002: invoke-static {v1}, Ljava/lang/Integer;.parseInt:(Ljava/lang/String;)I // method@007d
+00210e: 0a01                                   |0005: move-result v1
+002110: 7110 7f00 0100                         |0006: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+002116: 0c01                                   |0009: move-result-object v1
+002118: 1101                                   |000a: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000b reg=0 this Lcom/peregrine/fx/Lambdas$4;
+        0x0000 - 0x000b reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #19 header:
+class_idx           : 25
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12280 (0x002ff8)
+source_file_idx     : 64
+annotations_off     : 21924 (0x0055a4)
+class_data_off      : 20540 (0x00503c)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #19            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$5;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/BiFunction;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$5;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 65
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002160:                                        |[002160] com.peregrine.fx.Lambdas$5.<init>:()V
+002170: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+002176: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$5;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$5;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 66
+      code          -
+      registers     : 3
+      ins           : 3
+      outs          : 2
+      insns size    : 13 16-bit code units
+002134:                                        |[002134] com.peregrine.fx.Lambdas$5.apply:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+002144: 1f01 4900                              |0000: check-cast v1, Ljava/lang/String; // type@0049
+002148: 1f02 4900                              |0002: check-cast v2, Ljava/lang/String; // type@0049
+00214c: 6e20 8600 2100                         |0004: invoke-virtual {v1, v2}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@0086
+002152: 0a01                                   |0007: move-result v1
+002154: 7110 7600 0100                         |0008: invoke-static {v1}, Ljava/lang/Boolean;.valueOf:(Z)Ljava/lang/Boolean; // method@0076
+00215a: 0c01                                   |000b: move-result-object v1
+00215c: 1101                                   |000c: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000d reg=0 this Lcom/peregrine/fx/Lambdas$5;
+        0x0000 - 0x000d reg=1 (null) Ljava/lang/Object;
+        0x0000 - 0x000d reg=2 (null) Ljava/lang/Object;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #20 header:
+class_idx           : 26
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12256 (0x002fe0)
+source_file_idx     : 64
+annotations_off     : 21940 (0x0055b4)
+class_data_off      : 20554 (0x00504a)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #20            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$6;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Supplier;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$6;)
+      name          : 'f$0'
+      type          : 'Lcom/peregrine/fx/Lambdas;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$6;)
+      name          : '<init>'
+      type          : '(Lcom/peregrine/fx/Lambdas;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 67
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+0021a0:                                        |[0021a0] com.peregrine.fx.Lambdas$6.<init>:(Lcom/peregrine/fx/Lambdas;)V
+0021b0: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+0021b6: 5b01 0b00                              |0003: iput-object v1, v0, Lcom/peregrine/fx/Lambdas$6;.f$0:Lcom/peregrine/fx/Lambdas; // field@000b
+0021ba: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Lambdas$6;
+        0x0000 - 0x0006 reg=1 (null) Lcom/peregrine/fx/Lambdas;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$6;)
+      name          : 'get'
+      type          : '()Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 68
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 11 16-bit code units
+002178:                                        |[002178] com.peregrine.fx.Lambdas$6.get:()Ljava/lang/Object;
+002188: 5410 0b00                              |0000: iget-object v0, v1, Lcom/peregrine/fx/Lambdas$6;.f$0:Lcom/peregrine/fx/Lambdas; // field@000b
+00218c: 7110 5000 0000                         |0002: invoke-static {v0}, Lcom/peregrine/fx/Lambdas;.$r8$lambda$79F2FUM0kWBD-Bsgex3kKrPoDWU:(Lcom/peregrine/fx/Lambdas;)I // method@0050
+002192: 0a00                                   |0005: move-result v0
+002194: 7110 7f00 0000                         |0006: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+00219a: 0c00                                   |0009: move-result-object v0
+00219c: 1100                                   |000a: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000b reg=1 this Lcom/peregrine/fx/Lambdas$6;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #21 header:
+class_idx           : 27
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12264 (0x002fe8)
+source_file_idx     : 64
+annotations_off     : 21956 (0x0055c4)
+class_data_off      : 20571 (0x00505b)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #21            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$7;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Function;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$7;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 69
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0021e4:                                        |[0021e4] com.peregrine.fx.Lambdas$7.<init>:()V
+0021f4: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+0021fa: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$7;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$7;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 70
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 11 16-bit code units
+0021bc:                                        |[0021bc] com.peregrine.fx.Lambdas$7.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+0021cc: 1f01 4900                              |0000: check-cast v1, Ljava/lang/String; // type@0049
+0021d0: 6e10 8900 0100                         |0002: invoke-virtual {v1}, Ljava/lang/String;.length:()I // method@0089
+0021d6: 0a01                                   |0005: move-result v1
+0021d8: 7110 7f00 0100                         |0006: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+0021de: 0c01                                   |0009: move-result-object v1
+0021e0: 1101                                   |000a: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x000b reg=0 this Lcom/peregrine/fx/Lambdas$7;
+        0x0000 - 0x000b reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #22 header:
+class_idx           : 28
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12288 (0x003000)
+source_file_idx     : 64
+annotations_off     : 21972 (0x0055d4)
+class_data_off      : 20585 (0x005069)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #22            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$8;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Predicate;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$8;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 71
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+00221c:                                        |[00221c] com.peregrine.fx.Lambdas$8.<init>:()V
+00222c: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+002232: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$8;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$8;)
+      name          : 'test'
+      type          : '(Ljava/lang/Object;)Z'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 72
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 7 16-bit code units
+0021fc:                                        |[0021fc] com.peregrine.fx.Lambdas$8.test:(Ljava/lang/Object;)Z
+00220c: 1f01 4900                              |0000: check-cast v1, Ljava/lang/String; // type@0049
+002210: 7110 5700 0100                         |0002: invoke-static {v1}, Lcom/peregrine/fx/Lambdas;.lambda$run$3:(Ljava/lang/String;)Z // method@0057
+002216: 0a01                                   |0005: move-result v1
+002218: 0f01                                   |0006: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lcom/peregrine/fx/Lambdas$8;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #23 header:
+class_idx           : 29
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12264 (0x002fe8)
+source_file_idx     : 64
+annotations_off     : 21988 (0x0055e4)
+class_data_off      : 20599 (0x005077)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #23            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$9;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Ljava/util/function/Function;'
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$9;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 73
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002254:                                        |[002254] com.peregrine.fx.Lambdas$9.<init>:()V
+002264: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+00226a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Lambdas$9;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$9;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 74
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 7 16-bit code units
+002234:                                        |[002234] com.peregrine.fx.Lambdas$9.apply:(Ljava/lang/Object;)Ljava/lang/Object;
+002244: 1f01 4900                              |0000: check-cast v1, Ljava/lang/String; // type@0049
+002248: 6e10 8a00 0100                         |0002: invoke-virtual {v1}, Ljava/lang/String;.toUpperCase:()Ljava/lang/String; // method@008a
+00224e: 0c01                                   |0005: move-result-object v1
+002250: 1101                                   |0006: return-object v1
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0007 reg=0 this Lcom/peregrine/fx/Lambdas$9;
+        0x0000 - 0x0007 reg=1 (null) Ljava/lang/Object;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #24 header:
+class_idx           : 31
+access_flags        : 1536 (0x0600)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 99
+annotations_off     : 22004 (0x0055f4)
+class_data_off      : 20613 (0x005085)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 2
+
+Class #24            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$TriFunction;'
+  Access flags      : 0x0600 (INTERFACE ABSTRACT)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$TriFunction;)
+      name          : 'lambda$describe$0'
+      type          : '(Lcom/peregrine/fx/Lambdas$TriFunction;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      method_idx    : 79
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 4
+      insns size    : 9 16-bit code units
+0022c4:                                        |[0022c4] com.peregrine.fx.Lambdas$TriFunction.lambda$describe$0:(Lcom/peregrine/fx/Lambdas$TriFunction;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;
+0022d4: 7240 4d00 2143                         |0000: invoke-interface {v1, v2, v3, v4}, Lcom/peregrine/fx/Lambdas$TriFunction;.apply:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@004d
+0022da: 0c00                                   |0003: move-result-object v0
+0022dc: 7110 8c00 0000                         |0004: invoke-static {v0}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@008c
+0022e2: 0c00                                   |0007: move-result-object v0
+0022e4: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+      locals        :
+        0x0000 - 0x0009 reg=1 this Lcom/peregrine/fx/Lambdas$TriFunction; Lcom/peregrine/fx/Lambdas$TriFunction<TA;TB;TC;TR;>;
+        0x0000 - 0x0009 reg=2 a Ljava/lang/Object;
+        0x0000 - 0x0009 reg=3 b Ljava/lang/Object;
+        0x0000 - 0x0009 reg=4 c Ljava/lang/Object;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$TriFunction;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0401 (PUBLIC ABSTRACT)
+      method_idx    : 77
+      code          : (none)
+
+    #1              : (in Lcom/peregrine/fx/Lambdas$TriFunction;)
+      name          : 'describe'
+      type          : '()Lcom/peregrine/fx/Lambdas$TriFunction;'
+      access        : 0x0001 (PUBLIC)
+      method_idx    : 78
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 6 16-bit code units
+0022a8:                                        |[0022a8] com.peregrine.fx.Lambdas$TriFunction.describe:()Lcom/peregrine/fx/Lambdas$TriFunction;
+0022b8: 2200 1e00                              |0000: new-instance v0, Lcom/peregrine/fx/Lambdas$TriFunction$0; // type@001e
+0022bc: 7020 4b00 1000                         |0002: invoke-direct {v0, v1}, Lcom/peregrine/fx/Lambdas$TriFunction$0;.<init>:(Lcom/peregrine/fx/Lambdas$TriFunction;)V // method@004b
+0022c2: 1100                                   |0005: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=46
+      locals        :
+        0x0000 - 0x0006 reg=1 this Lcom/peregrine/fx/Lambdas$TriFunction; Lcom/peregrine/fx/Lambdas$TriFunction<TA;TB;TC;TR;>;
+
+  source_file_idx   : 99 (Lambdas.java)
+
+Class #25 header:
+class_idx           : 30
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 12296 (0x003008)
+source_file_idx     : 64
+annotations_off     : 22036 (0x005614)
+class_data_off      : 20630 (0x005096)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 1
+virtual_methods_size: 1
+
+Class #25            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas$TriFunction$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+    #0              : 'Lcom/peregrine/fx/Lambdas$TriFunction;'
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$TriFunction$0;)
+      name          : 'f$0'
+      type          : 'Lcom/peregrine/fx/Lambdas$TriFunction;'
+      access        : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas$TriFunction$0;)
+      name          : '<init>'
+      type          : '(Lcom/peregrine/fx/Lambdas$TriFunction;)V'
+      access        : 0x11001 (PUBLIC SYNTHETIC CONSTRUCTOR)
+      method_idx    : 75
+      code          -
+      registers     : 2
+      ins           : 2
+      outs          : 1
+      insns size    : 6 16-bit code units
+00228c:                                        |[00228c] com.peregrine.fx.Lambdas$TriFunction$0.<init>:(Lcom/peregrine/fx/Lambdas$TriFunction;)V
+00229c: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+0022a2: 5b01 0c00                              |0003: iput-object v1, v0, Lcom/peregrine/fx/Lambdas$TriFunction$0;.f$0:Lcom/peregrine/fx/Lambdas$TriFunction; // field@000c
+0022a6: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Lambdas$TriFunction$0;
+        0x0000 - 0x0006 reg=1 (null) Lcom/peregrine/fx/Lambdas$TriFunction;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas$TriFunction$0;)
+      name          : 'apply'
+      type          : '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+      access        : 0x0011 (PUBLIC FINAL)
+      method_idx    : 76
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 4
+      insns size    : 7 16-bit code units
+00226c:                                        |[00226c] com.peregrine.fx.Lambdas$TriFunction$0.apply:(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+00227c: 5410 0c00                              |0000: iget-object v0, v1, Lcom/peregrine/fx/Lambdas$TriFunction$0;.f$0:Lcom/peregrine/fx/Lambdas$TriFunction; // field@000c
+002280: 7140 4f00 2043                         |0002: invoke-static {v0, v2, v3, v4}, Lcom/peregrine/fx/Lambdas$TriFunction;.lambda$describe$0:(Lcom/peregrine/fx/Lambdas$TriFunction;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String; // method@004f
+002286: 0c02                                   |0005: move-result-object v2
+002288: 1102                                   |0006: return-object v2
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0007 reg=1 this Lcom/peregrine/fx/Lambdas$TriFunction$0;
+        0x0000 - 0x0007 reg=2 (null) Ljava/lang/Object;
+        0x0000 - 0x0007 reg=3 (null) Ljava/lang/Object;
+        0x0000 - 0x0007 reg=4 (null) Ljava/lang/Object;
+
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #26 header:
+class_idx           : 32
+access_flags        : 1 (0x0001)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 99
+annotations_off     : 22052 (0x005624)
+class_data_off      : 20647 (0x0050a7)
+static_fields_size  : 0
+instance_fields_size: 1
+direct_methods_size : 8
+virtual_methods_size: 1
+
+Class #26            -
+  Class descriptor  : 'Lcom/peregrine/fx/Lambdas;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : 'base'
+      type          : 'I'
+      access        : 0x0002 (PRIVATE)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : '$r8$lambda$79F2FUM0kWBD-Bsgex3kKrPoDWU'
+      type          : '(Lcom/peregrine/fx/Lambdas;)I'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      method_idx    : 80
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 5 16-bit code units
+002308:                                        |[002308] com.peregrine.fx.Lambdas.$r8$lambda$79F2FUM0kWBD-Bsgex3kKrPoDWU:(Lcom/peregrine/fx/Lambdas;)I
+002318: 7010 5200 0000                         |0000: invoke-direct {v0}, Lcom/peregrine/fx/Lambdas;.instanceValue:()I // method@0052
+00231e: 0a00                                   |0003: move-result v0
+002320: 0f00                                   |0004: return v0
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #1              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      method_idx    : 81
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 8 16-bit code units
+002580:                                        |[002580] com.peregrine.fx.Lambdas.<init>:()V
+002590: 7010 8400 0100                         |0000: invoke-direct {v1}, Ljava/lang/Object;.<init>:()V // method@0084
+002596: 1300 0a00                              |0003: const/16 v0, #int 10 // #a
+00259a: 5910 0d00                              |0005: iput v0, v1, Lcom/peregrine/fx/Lambdas;.base:I // field@000d
+00259e: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+        0x0003 line=14
+      locals        :
+        0x0000 - 0x0008 reg=1 this Lcom/peregrine/fx/Lambdas;
+
+    #2              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : 'instanceValue'
+      type          : '()I'
+      access        : 0x0002 (PRIVATE)
+      method_idx    : 82
+      code          -
+      registers     : 3
+      ins           : 1
+      outs          : 2
+      insns size    : 16 16-bit code units
+002324:                                        |[002324] com.peregrine.fx.Lambdas.instanceValue:()I
+002334: 2200 1400                              |0000: new-instance v0, Lcom/peregrine/fx/Lambdas$10; // type@0014
+002338: 7020 3700 2000                         |0002: invoke-direct {v0, v2}, Lcom/peregrine/fx/Lambdas$10;.<init>:(Lcom/peregrine/fx/Lambdas;)V // method@0037
+00233e: 7210 a600 0000                         |0005: invoke-interface {v0}, Ljava/util/function/Supplier;.get:()Ljava/lang/Object; // method@00a6
+002344: 0c01                                   |0008: move-result-object v1
+002346: 1f01 4000                              |0009: check-cast v1, Ljava/lang/Integer; // type@0040
+00234a: 6e10 7c00 0100                         |000b: invoke-virtual {v1}, Ljava/lang/Integer;.intValue:()I // method@007c
+002350: 0a01                                   |000e: move-result v1
+002352: 0f01                                   |000f: return v1
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+        0x0005 line=38
+      locals        :
+        0x0005 - 0x0010 reg=0 s Ljava/util/function/Supplier; Ljava/util/function/Supplier<Ljava/lang/Integer;>;
+        0x0000 - 0x0010 reg=2 this Lcom/peregrine/fx/Lambdas;
+
+    #3              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : 'lambda$run$0'
+      type          : '()V'
+      access        : 0x1008 (STATIC SYNTHETIC)
+      method_idx    : 84
+      code          -
+      registers     : 2
+      ins           : 0
+      outs          : 2
+      insns size    : 8 16-bit code units
+0025a0:                                        |[0025a0] com.peregrine.fx.Lambdas.lambda$run$0:()V
+0025b0: 6200 2100                              |0000: sget-object v0, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0021
+0025b4: 1a01 8d01                              |0002: const-string v1, "run" // string@018d
+0025b8: 6e20 7500 1000                         |0004: invoke-virtual {v0, v1}, Ljava/io/PrintStream;.println:(Ljava/lang/String;)V // method@0075
+0025be: 0e00                                   |0007: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+      locals        :
+
+    #4              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : 'lambda$run$1'
+      type          : '(ILjava/lang/Integer;)Ljava/lang/Integer;'
+      access        : 0x1008 (STATIC SYNTHETIC)
+      method_idx    : 85
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 1
+      insns size    : 10 16-bit code units
+002390:                                        |[002390] com.peregrine.fx.Lambdas.lambda$run$1:(ILjava/lang/Integer;)Ljava/lang/Integer;
+0023a0: 6e10 7c00 0200                         |0000: invoke-virtual {v2}, Ljava/lang/Integer;.intValue:()I // method@007c
+0023a6: 0a00                                   |0003: move-result v0
+0023a8: b010                                   |0004: add-int/2addr v0, v1
+0023aa: 7110 7f00 0000                         |0005: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+0023b0: 0c00                                   |0008: move-result-object v0
+0023b2: 1100                                   |0009: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=20
+      locals        :
+        0x0000 - 0x000a reg=1 captured I
+        0x0000 - 0x000a reg=2 x Ljava/lang/Integer;
+
+    #5              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : 'lambda$run$2'
+      type          : '(II)I'
+      access        : 0x1008 (STATIC SYNTHETIC)
+      method_idx    : 86
+      code          -
+      registers     : 3
+      ins           : 2
+      outs          : 0
+      insns size    : 3 16-bit code units
+002354:                                        |[002354] com.peregrine.fx.Lambdas.lambda$run$2:(II)I
+002364: 9200 0102                              |0000: mul-int v0, v1, v2
+002368: 0f00                                   |0002: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+      locals        :
+        0x0000 - 0x0003 reg=1 a I
+        0x0000 - 0x0003 reg=2 b I
+
+    #6              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : 'lambda$run$3'
+      type          : '(Ljava/lang/String;)Z'
+      access        : 0x1008 (STATIC SYNTHETIC)
+      method_idx    : 87
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 7 16-bit code units
+0022e8:                                        |[0022e8] com.peregrine.fx.Lambdas.lambda$run$3:(Ljava/lang/String;)Z
+0022f8: 6e10 8800 0100                         |0000: invoke-virtual {v1}, Ljava/lang/String;.isEmpty:()Z // method@0088
+0022fe: 0a00                                   |0003: move-result v0
+002300: df00 0001                              |0004: xor-int/lit8 v0, v0, #int 1 // #01
+002304: 0f00                                   |0006: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=30
+      locals        :
+        0x0000 - 0x0007 reg=1 w Ljava/lang/String;
+
+    #7              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : 'run'
+      type          : '([Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 88
+      code          -
+      registers     : 20
+      ins           : 1
+      outs          : 3
+      insns size    : 222 16-bit code units
+0023b4:                                        |[0023b4] com.peregrine.fx.Lambdas.run:([Ljava/lang/String;)Ljava/lang/String;
+0023c4: 2200 1300                              |0000: new-instance v0, Lcom/peregrine/fx/Lambdas$0; // type@0013
+0023c8: 7010 3500 0000                         |0002: invoke-direct {v0}, Lcom/peregrine/fx/Lambdas$0;.<init>:()V // method@0035
+0023ce: 7210 8500 0000                         |0005: invoke-interface {v0}, Ljava/lang/Runnable;.run:()V // method@0085
+0023d4: 0801 1300                              |0008: move-object/from16 v1, v19
+0023d8: 2112                                   |000a: array-length v2, v1
+0023da: 2203 1500                              |000b: new-instance v3, Lcom/peregrine/fx/Lambdas$1; // type@0015
+0023de: 7020 3900 2300                         |000d: invoke-direct {v3, v2}, Lcom/peregrine/fx/Lambdas$1;.<init>:(I)V // method@0039
+0023e4: 2204 1600                              |0010: new-instance v4, Lcom/peregrine/fx/Lambdas$2; // type@0016
+0023e8: 7010 3b00 0400                         |0012: invoke-direct {v4}, Lcom/peregrine/fx/Lambdas$2;.<init>:()V // method@003b
+0023ee: 2205 1700                              |0015: new-instance v5, Lcom/peregrine/fx/Lambdas$3; // type@0017
+0023f2: 7010 3d00 0500                         |0017: invoke-direct {v5}, Lcom/peregrine/fx/Lambdas$3;.<init>:()V // method@003d
+0023f8: 2206 1800                              |001a: new-instance v6, Lcom/peregrine/fx/Lambdas$4; // type@0018
+0023fc: 7010 3f00 0600                         |001c: invoke-direct {v6}, Lcom/peregrine/fx/Lambdas$4;.<init>:()V // method@003f
+002402: 2207 1900                              |001f: new-instance v7, Lcom/peregrine/fx/Lambdas$5; // type@0019
+002406: 7010 4100 0700                         |0021: invoke-direct {v7}, Lcom/peregrine/fx/Lambdas$5;.<init>:()V // method@0041
+00240c: 2208 2000                              |0024: new-instance v8, Lcom/peregrine/fx/Lambdas; // type@0020
+002410: 7010 5100 0800                         |0026: invoke-direct {v8}, Lcom/peregrine/fx/Lambdas;.<init>:()V // method@0051
+002416: 7110 a200 0800                         |0029: invoke-static {v8}, Ljava/util/Objects;.requireNonNull:(Ljava/lang/Object;)Ljava/lang/Object; // method@00a2
+00241c: 2209 1a00                              |002c: new-instance v9, Lcom/peregrine/fx/Lambdas$6; // type@001a
+002420: 7020 4300 8900                         |002e: invoke-direct {v9, v8}, Lcom/peregrine/fx/Lambdas$6;.<init>:(Lcom/peregrine/fx/Lambdas;)V // method@0043
+002426: 220a 1b00                              |0031: new-instance v10, Lcom/peregrine/fx/Lambdas$7; // type@001b
+00242a: 7010 4500 0a00                         |0033: invoke-direct {v10}, Lcom/peregrine/fx/Lambdas$7;.<init>:()V // method@0045
+002430: 7110 9a00 0a00                         |0036: invoke-static {v10}, Ljava/util/Comparator;.comparing:(Ljava/util/function/Function;)Ljava/util/Comparator; // method@009a
+002436: 0c0a                                   |0039: move-result-object v10
+002438: 1a0b 1701                              |003a: const-string v11, "bb" // string@0117
+00243c: 1a0c 1f01                              |003c: const-string v12, "ccc" // string@011f
+002440: 1a0d 0901                              |003e: const-string v13, "a" // string@0109
+002444: 2430 6d00 dc0b                         |0040: filled-new-array {v12, v13, v11}, [Ljava/lang/String; // type@006d
+00244a: 0c0b                                   |0043: move-result-object v11
+00244c: 7110 9800 0b00                         |0044: invoke-static {v11}, Ljava/util/Arrays;.asList:([Ljava/lang/Object;)Ljava/util/List; // method@0098
+002452: 0c0b                                   |0047: move-result-object v11
+002454: 7100 9b00 0000                         |0048: invoke-static {}, Ljava/util/Comparator;.reverseOrder:()Ljava/util/Comparator; // method@009b
+00245a: 0c0c                                   |004b: move-result-object v12
+00245c: 7220 9c00 ca00                         |004c: invoke-interface {v10, v12}, Ljava/util/Comparator;.thenComparing:(Ljava/util/Comparator;)Ljava/util/Comparator; // method@009c
+002462: 0c0c                                   |004f: move-result-object v12
+002464: 7220 a000 cb00                         |0050: invoke-interface {v11, v12}, Ljava/util/List;.sort:(Ljava/util/Comparator;)V // method@00a0
+00246a: 7210 a100 0b00                         |0053: invoke-interface {v11}, Ljava/util/List;.stream:()Ljava/util/stream/Stream; // method@00a1
+002470: 0c0c                                   |0056: move-result-object v12
+002472: 220e 1c00                              |0057: new-instance v14, Lcom/peregrine/fx/Lambdas$8; // type@001c
+002476: 7010 4700 0e00                         |0059: invoke-direct {v14}, Lcom/peregrine/fx/Lambdas$8;.<init>:()V // method@0047
+00247c: 7220 a900 ec00                         |005c: invoke-interface {v12, v14}, Ljava/util/stream/Stream;.filter:(Ljava/util/function/Predicate;)Ljava/util/stream/Stream; // method@00a9
+002482: 0c0c                                   |005f: move-result-object v12
+002484: 220e 1d00                              |0060: new-instance v14, Lcom/peregrine/fx/Lambdas$9; // type@001d
+002488: 7010 4900 0e00                         |0062: invoke-direct {v14}, Lcom/peregrine/fx/Lambdas$9;.<init>:()V // method@0049
+00248e: 7220 aa00 ec00                         |0065: invoke-interface {v12, v14}, Ljava/util/stream/Stream;.map:(Ljava/util/function/Function;)Ljava/util/stream/Stream; // method@00aa
+002494: 0c0c                                   |0068: move-result-object v12
+002496: 1a0e 1900                              |0069: const-string v14, "-" // string@0019
+00249a: 7110 a700 0e00                         |006b: invoke-static {v14}, Ljava/util/stream/Collectors;.joining:(Ljava/lang/CharSequence;)Ljava/util/stream/Collector; // method@00a7
+0024a0: 0c0e                                   |006e: move-result-object v14
+0024a2: 7220 a800 ec00                         |006f: invoke-interface {v12, v14}, Ljava/util/stream/Stream;.collect:(Ljava/util/stream/Collector;)Ljava/lang/Object; // method@00a8
+0024a8: 0c0c                                   |0072: move-result-object v12
+0024aa: 1f0c 4900                              |0073: check-cast v12, Ljava/lang/String; // type@0049
+0024ae: 121e                                   |0075: const/4 v14, #int 1 // #1
+0024b0: 7110 7f00 0e00                         |0076: invoke-static {v14}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+0024b6: 0c0e                                   |0079: move-result-object v14
+0024b8: 7220 a400 e300                         |007a: invoke-interface {v3, v14}, Ljava/util/function/Function;.apply:(Ljava/lang/Object;)Ljava/lang/Object; // method@00a4
+0024be: 0c0e                                   |007d: move-result-object v14
+0024c0: 7110 8c00 0e00                         |007e: invoke-static {v14}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@008c
+0024c6: 0c0e                                   |0081: move-result-object v14
+0024c8: 122f                                   |0082: const/4 v15, #int 2 // #2
+0024ca: 0810 0000                              |0083: move-object/from16 v16, v0
+0024ce: 1230                                   |0085: const/4 v0, #int 3 // #3
+0024d0: 7230 a500 f400                         |0086: invoke-interface {v4, v15, v0}, Ljava/util/function/IntBinaryOperator;.applyAsInt:(II)I // method@00a5
+0024d6: 0a00                                   |0089: move-result v0
+0024d8: 7210 a600 0500                         |008a: invoke-interface {v5}, Ljava/util/function/Supplier;.get:()Ljava/lang/Object; // method@00a6
+0024de: 0c0f                                   |008d: move-result-object v15
+0024e0: 1f0f 4a00                              |008e: check-cast v15, Ljava/lang/StringBuilder; // type@004a
+0024e4: 1a01 af01                              |0090: const-string v1, "x" // string@01af
+0024e8: 6e20 9200 1f00                         |0092: invoke-virtual {v15, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+0024ee: 0c01                                   |0095: move-result-object v1
+0024f0: 7110 8c00 0100                         |0096: invoke-static {v1}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@008c
+0024f6: 0c01                                   |0099: move-result-object v1
+0024f8: 1a0f 2100                              |009a: const-string v15, "5" // string@0021
+0024fc: 7220 a400 f600                         |009c: invoke-interface {v6, v15}, Ljava/util/function/Function;.apply:(Ljava/lang/Object;)Ljava/lang/Object; // method@00a4
+002502: 0c0f                                   |009f: move-result-object v15
+002504: 7110 8c00 0f00                         |00a0: invoke-static {v15}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@008c
+00250a: 0c0f                                   |00a3: move-result-object v15
+00250c: 7230 a300 d70d                         |00a4: invoke-interface {v7, v13, v13}, Ljava/util/function/BiFunction;.apply:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object; // method@00a3
+002512: 0c0d                                   |00a7: move-result-object v13
+002514: 7110 8c00 0d00                         |00a8: invoke-static {v13}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@008c
+00251a: 0c0d                                   |00ab: move-result-object v13
+00251c: 7210 a600 0900                         |00ac: invoke-interface {v9}, Ljava/util/function/Supplier;.get:()Ljava/lang/Object; // method@00a6
+002522: 0c11                                   |00af: move-result-object v17
+002524: 0212 0200                              |00b0: move/from16 v18, v2
+002528: 7701 8c00 1100                         |00b2: invoke-static/range {v17}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@008c
+00252e: 0c02                                   |00b5: move-result-object v2
+002530: 0811 0300                              |00b6: move-object/from16 v17, v3
+002534: 2203 4a00                              |00b8: new-instance v3, Ljava/lang/StringBuilder; // type@004a
+002538: 7010 8d00 0300                         |00ba: invoke-direct {v3}, Ljava/lang/StringBuilder;.<init>:()V // method@008d
+00253e: 6e20 9200 c300                         |00bd: invoke-virtual {v3, v12}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+002544: 0c03                                   |00c0: move-result-object v3
+002546: 6e20 9200 e300                         |00c1: invoke-virtual {v3, v14}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+00254c: 0c03                                   |00c4: move-result-object v3
+00254e: 6e20 9000 0300                         |00c5: invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0090
+002554: 0c00                                   |00c8: move-result-object v0
+002556: 6e20 9200 1000                         |00c9: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+00255c: 0c00                                   |00cc: move-result-object v0
+00255e: 6e20 9200 f000                         |00cd: invoke-virtual {v0, v15}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+002564: 0c00                                   |00d0: move-result-object v0
+002566: 6e20 9200 d000                         |00d1: invoke-virtual {v0, v13}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+00256c: 0c00                                   |00d4: move-result-object v0
+00256e: 6e20 9200 2000                         |00d5: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+002574: 0c00                                   |00d8: move-result-object v0
+002576: 6e10 9400 0000                         |00d9: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0094
+00257c: 0c00                                   |00dc: move-result-object v0
+00257e: 1100                                   |00dd: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+        0x0005 line=18
+        0x0008 line=19
+        0x000b line=20
+        0x0010 line=21
+        0x0015 line=22
+        0x001a line=23
+        0x001f line=24
+        0x0024 line=25
+        0x0029 line=26
+        0x0031 line=27
+        0x003a line=28
+        0x0048 line=29
+        0x0053 line=30
+        0x0069 line=31
+        0x0075 line=32
+        0x00a4 line=33
+        0x00dd line=32
+      locals        :
+        0x0005 - 0x0085 reg=0 r Ljava/lang/Runnable;
+        0x000b - 0x00b2 reg=2 captured I
+        0x0010 - 0x00b8 reg=3 addCaptured Ljava/util/function/Function; Ljava/util/function/Function<Ljava/lang/Integer;Ljava/lang/Integer;>;
+        0x0015 - 0x00de reg=4 mul Ljava/util/function/IntBinaryOperator;
+        0x001a - 0x00de reg=5 ctor Ljava/util/function/Supplier; Ljava/util/function/Supplier<Ljava/lang/StringBuilder;>;
+        0x001f - 0x00de reg=6 parse Ljava/util/function/Function; Ljava/util/function/Function<Ljava/lang/String;Ljava/lang/Integer;>;
+        0x0024 - 0x00de reg=7 eq Ljava/util/function/BiFunction; Ljava/util/function/BiFunction<Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;>;
+        0x0029 - 0x00de reg=8 self Lcom/peregrine/fx/Lambdas;
+        0x0031 - 0x00de reg=9 bound Ljava/util/function/Supplier; Ljava/util/function/Supplier<Ljava/lang/Integer;>;
+        0x003a - 0x00de reg=10 byLen Ljava/util/Comparator; Ljava/util/Comparator<Ljava/lang/String;>;
+        0x0048 - 0x00de reg=11 words Ljava/util/List; Ljava/util/List<Ljava/lang/String;>;
+        0x0075 - 0x00de reg=12 joined Ljava/lang/String;
+        0x0085 - 0x00de reg=16 r Ljava/lang/Runnable;
+        0x00b8 - 0x00de reg=17 addCaptured Ljava/util/function/Function; Ljava/util/function/Function<Ljava/lang/Integer;Ljava/lang/Integer;>;
+        0x00b2 - 0x00de reg=18 captured I
+        0x0000 - 0x00de reg=19 args [Ljava/lang/String;
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Lambdas;)
+      name          : 'lambda$instanceValue$4$com-peregrine-fx-Lambdas'
+      type          : '()Ljava/lang/Integer;'
+      access        : 0x1000 (SYNTHETIC)
+      method_idx    : 83
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 1
+      insns size    : 9 16-bit code units
+00236c:                                        |[00236c] com.peregrine.fx.Lambdas.lambda$instanceValue$4$com-peregrine-fx-Lambdas:()Ljava/lang/Integer;
+00237c: 5210 0d00                              |0000: iget v0, v1, Lcom/peregrine/fx/Lambdas;.base:I // field@000d
+002380: da00 0002                              |0002: mul-int/lit8 v0, v0, #int 2 // #02
+002384: 7110 7f00 0000                         |0004: invoke-static {v0}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+00238a: 0c00                                   |0007: move-result-object v0
+00238c: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=37
+      locals        :
+        0x0000 - 0x0009 reg=1 this Lcom/peregrine/fx/Lambdas;
+
+  source_file_idx   : 99 (Lambdas.java)
+
+Class #27 header:
+class_idx           : 33
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 64
+annotations_off     : 0 (0x000000)
+class_data_off      : 20697 (0x0050d9)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 1
+virtual_methods_size: 0
+
+Class #27            -
+  Class descriptor  : 'Lcom/peregrine/fx/Main$0;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Main$0;)
+      name          : 'm'
+      type          : '(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;'
+      access        : 0x1009 (PUBLIC STATIC SYNTHETIC)
+      method_idx    : 89
+      code          -
+      registers     : 4
+      ins           : 2
+      outs          : 2
+      insns size    : 49 16-bit code units
+0025c0:                                        |[0025c0] com.peregrine.fx.Main$0.m:(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;
+0025d0: 3802 2900                              |0000: if-eqz v2, 0029 // +0029
+0025d4: 2200 4a00                              |0002: new-instance v0, Ljava/lang/StringBuilder; // type@004a
+0025d8: 7010 8d00 0000                         |0004: invoke-direct {v0}, Ljava/lang/StringBuilder;.<init>:()V // method@008d
+0025de: 7210 8100 0300                         |0007: invoke-interface {v3}, Ljava/lang/Iterable;.iterator:()Ljava/util/Iterator; // method@0081
+0025e4: 0c03                                   |000a: move-result-object v3
+0025e6: 7210 9d00 0300                         |000b: invoke-interface {v3}, Ljava/util/Iterator;.hasNext:()Z // method@009d
+0025ec: 0a01                                   |000e: move-result v1
+0025ee: 3801 1500                              |000f: if-eqz v1, 0024 // +0015
+0025f2: 7210 9e00 0300                         |0011: invoke-interface {v3}, Ljava/util/Iterator;.next:()Ljava/lang/Object; // method@009e
+0025f8: 0c01                                   |0014: move-result-object v1
+0025fa: 1f01 3600                              |0015: check-cast v1, Ljava/lang/CharSequence; // type@0036
+0025fe: 6e20 9100 1000                         |0017: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/CharSequence;)Ljava/lang/StringBuilder; // method@0091
+002604: 7210 9d00 0300                         |001a: invoke-interface {v3}, Ljava/util/Iterator;.hasNext:()Z // method@009d
+00260a: 0a01                                   |001d: move-result v1
+00260c: 3801 0600                              |001e: if-eqz v1, 0024 // +0006
+002610: 6e20 9100 2000                         |0020: invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/CharSequence;)Ljava/lang/StringBuilder; // method@0091
+002616: 28ee                                   |0023: goto 0011 // -0012
+002618: 6e10 9400 0000                         |0024: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0094
+00261e: 0c02                                   |0027: move-result-object v2
+002620: 1102                                   |0028: return-object v2
+002622: 2202 4300                              |0029: new-instance v2, Ljava/lang/NullPointerException; // type@0043
+002626: 1a03 3201                              |002b: const-string v3, "delimiter" // string@0132
+00262a: 7020 8200 3200                         |002d: invoke-direct {v2, v3}, Ljava/lang/NullPointerException;.<init>:(Ljava/lang/String;)V // method@0082
+002630: 2702                                   |0030: throw v2
+      catches       : (none)
+      positions     :
+        0x0000 line=0
+      locals        :
+        0x0000 - 0x0031 reg=2 (null) Ljava/lang/CharSequence;
+        0x0000 - 0x0031 reg=3 (null) Ljava/lang/Iterable;
+
+  Virtual methods   -
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #28 header:
+class_idx           : 34
+access_flags        : 1 (0x0001)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 218
+annotations_off     : 22068 (0x005634)
+class_data_off      : 20706 (0x0050e2)
+static_fields_size  : 6
+instance_fields_size: 0
+direct_methods_size : 2
+virtual_methods_size: 0
+
+Class #28            -
+  Class descriptor  : 'Lcom/peregrine/fx/Main;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lcom/peregrine/fx/Main;)
+      name          : 'ANSWER'
+      type          : 'I'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 42
+    #1              : (in Lcom/peregrine/fx/Main;)
+      name          : 'BIG'
+      type          : 'J'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 81985529216486895
+    #2              : (in Lcom/peregrine/fx/Main;)
+      name          : 'GREETING'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : "hello"
+    #3              : (in Lcom/peregrine/fx/Main;)
+      name          : 'HALF'
+      type          : 'F'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 0.5
+    #4              : (in Lcom/peregrine/fx/Main;)
+      name          : 'PI_ISH'
+      type          : 'D'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 3.14159
+    #5              : (in Lcom/peregrine/fx/Main;)
+      name          : 'counter'
+      type          : 'I'
+      access        : 0x0008 (STATIC)
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Main;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      method_idx    : 90
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002634:                                        |[002634] com.peregrine.fx.Main.<init>:()V
+002644: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+00264a: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=7
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Main;
+
+    #1              : (in Lcom/peregrine/fx/Main;)
+      name          : 'main'
+      type          : '([Ljava/lang/String;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 91
+      code          -
+      registers     : 9
+      ins           : 1
+      outs          : 7
+      insns size    : 141 16-bit code units
+00264c:                                        |[00264c] com.peregrine.fx.Main.main:([Ljava/lang/String;)V
+00265c: 2200 5300                              |0000: new-instance v0, Ljava/util/ArrayList; // type@0053
+002660: 7010 9700 0000                         |0002: invoke-direct {v0}, Ljava/util/ArrayList;.<init>:()V // method@0097
+002666: 1216                                   |0005: const/4 v6, #int 1 // #1
+002668: 1207                                   |0006: const/4 v7, #int 0 // #0
+00266a: 1a01 0901                              |0007: const-string v1, "a" // string@0109
+00266e: 1212                                   |0009: const/4 v2, #int 1 // #1
+002670: 1903 0440                              |000a: const-wide/high16 v3, #long 4612811918334230528 // #4004
+002674: 1305 6300                              |000c: const/16 v5, #int 99 // #63
+002678: 7707 5d00 0100                         |000e: invoke-static/range {v1, v2, v3, v4, v5, v6, v7}, Lcom/peregrine/fx/Strings;.concat:(Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String; // method@005d
+00267e: 0c01                                   |0011: move-result-object v1
+002680: 7220 9f00 1000                         |0012: invoke-interface {v0, v1}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+002686: 2181                                   |0015: array-length v1, v8
+002688: 3d01 0600                              |0016: if-lez v1, 001c // +0006
+00268c: 1201                                   |0018: const/4 v1, #int 0 // #0
+00268e: 4601 0801                              |0019: aget-object v1, v8, v1
+002692: 2803                                   |001b: goto 001e // +0003
+002694: 1a01 a601                              |001c: const-string v1, "two" // string@01a6
+002698: 7110 5f00 0100                         |001e: invoke-static {v1}, Lcom/peregrine/fx/Strings;.switchOnString:(Ljava/lang/String;)Ljava/lang/String; // method@005f
+00269e: 0c01                                   |0021: move-result-object v1
+0026a0: 7220 9f00 1000                         |0022: invoke-interface {v0, v1}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+0026a6: 6201 1d00                              |0025: sget-object v1, Lcom/peregrine/fx/Switches$Color;.GREEN:Lcom/peregrine/fx/Switches$Color; // field@001d
+0026aa: 7110 6f00 0100                         |0027: invoke-static {v1}, Lcom/peregrine/fx/Switches;.onEnum:(Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String; // method@006f
+0026b0: 0c01                                   |002a: move-result-object v1
+0026b2: 7220 9f00 1000                         |002b: invoke-interface {v0, v1}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+0026b8: 1231                                   |002e: const/4 v1, #int 3 // #3
+0026ba: 7110 6d00 0100                         |002f: invoke-static {v1}, Lcom/peregrine/fx/Switches;.dense:(I)I // method@006d
+0026c0: 0a02                                   |0032: move-result v2
+0026c2: 1303 e803                              |0033: const/16 v3, #int 1000 // #3e8
+0026c6: 7110 7000 0300                         |0035: invoke-static {v3}, Lcom/peregrine/fx/Switches;.sparse:(I)I // method@0070
+0026cc: 0a03                                   |0038: move-result v3
+0026ce: b032                                   |0039: add-int/2addr v2, v3
+0026d0: 7110 8b00 0200                         |003a: invoke-static {v2}, Ljava/lang/String;.valueOf:(I)Ljava/lang/String; // method@008b
+0026d6: 0c02                                   |003d: move-result-object v2
+0026d8: 7220 9f00 2000                         |003e: invoke-interface {v0, v2}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+0026de: 7110 5800 0800                         |0041: invoke-static {v8}, Lcom/peregrine/fx/Lambdas;.run:([Ljava/lang/String;)Ljava/lang/String; // method@0058
+0026e4: 0c02                                   |0044: move-result-object v2
+0026e6: 7220 9f00 2000                         |0045: invoke-interface {v0, v2}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+0026ec: 2202 1200                              |0048: new-instance v2, Lcom/peregrine/fx/Inner; // type@0012
+0026f0: 7010 3200 0200                         |004a: invoke-direct {v2}, Lcom/peregrine/fx/Inner;.<init>:()V // method@0032
+0026f6: 6e10 3400 0200                         |004d: invoke-virtual {v2}, Lcom/peregrine/fx/Inner;.outerCall:()Ljava/lang/String; // method@0034
+0026fc: 0c02                                   |0050: move-result-object v2
+0026fe: 7220 9f00 2000                         |0051: invoke-interface {v0, v2}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+002704: 7110 7f00 0100                         |0054: invoke-static {v1}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+00270a: 0c01                                   |0057: move-result-object v1
+00270c: 1212                                   |0058: const/4 v2, #int 1 // #1
+00270e: 7110 7f00 0200                         |0059: invoke-static {v2}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+002714: 0c03                                   |005c: move-result-object v3
+002716: 1224                                   |005d: const/4 v4, #int 2 // #2
+002718: 7110 7f00 0400                         |005e: invoke-static {v4}, Ljava/lang/Integer;.valueOf:(I)Ljava/lang/Integer; // method@007f
+00271e: 0c04                                   |0061: move-result-object v4
+002720: 2430 6b00 3104                         |0062: filled-new-array {v1, v3, v4}, [Ljava/lang/Integer; // type@006b
+002726: 0c01                                   |0065: move-result-object v1
+002728: 7110 1f00 0100                         |0066: invoke-static {v1}, Lcom/peregrine/fx/Generics;.max:([Ljava/lang/Comparable;)Ljava/lang/Comparable; // method@001f
+00272e: 0c01                                   |0069: move-result-object v1
+002730: 1f01 4000                              |006a: check-cast v1, Ljava/lang/Integer; // type@0040
+002734: 6e10 7e00 0100                         |006c: invoke-virtual {v1}, Ljava/lang/Integer;.toString:()Ljava/lang/String; // method@007e
+00273a: 0c01                                   |006f: move-result-object v1
+00273c: 7220 9f00 1000                         |0070: invoke-interface {v0, v1}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+002742: 7110 1800 0200                         |0073: invoke-static {v2}, Lcom/peregrine/fx/Flow;.tryFinally:(I)I // method@0018
+002748: 0a01                                   |0076: move-result v1
+00274a: 7110 8b00 0100                         |0077: invoke-static {v1}, Ljava/lang/String;.valueOf:(I)Ljava/lang/String; // method@008b
+002750: 0c01                                   |007a: move-result-object v1
+002752: 7220 9f00 1000                         |007b: invoke-interface {v0, v1}, Ljava/util/List;.add:(Ljava/lang/Object;)Z // method@009f
+002758: 7110 1600 0000                         |007e: invoke-static {v0}, Lcom/peregrine/fx/Flow;.sync:(Ljava/util/List;)V // method@0016
+00275e: 6201 2100                              |0081: sget-object v1, Ljava/lang/System;.out:Ljava/io/PrintStream; // field@0021
+002762: 1a02 1800                              |0083: const-string v2, "," // string@0018
+002766: 7120 5900 0200                         |0085: invoke-static {v2, v0}, Lcom/peregrine/fx/Main$0;.m:(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String; // method@0059
+00276c: 0c02                                   |0088: move-result-object v2
+00276e: 6e20 7500 2100                         |0089: invoke-virtual {v1, v2}, Ljava/io/PrintStream;.println:(Ljava/lang/String;)V // method@0075
+002774: 0e00                                   |008c: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=16
+        0x0005 line=17
+        0x0015 line=18
+        0x0025 line=19
+        0x002e line=20
+        0x0041 line=21
+        0x0048 line=22
+        0x0054 line=23
+        0x0073 line=24
+        0x007e line=25
+        0x0081 line=26
+        0x008c line=27
+      locals        :
+        0x0005 - 0x008d reg=0 out Ljava/util/List; Ljava/util/List<Ljava/lang/String;>;
+        0x0000 - 0x008d reg=8 args [Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 218 (Main.java)
+
+Class #29 header:
+class_idx           : 35
+access_flags        : 17 (0x0011)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 227
+annotations_off     : 0 (0x000000)
+class_data_off      : 20732 (0x0050fc)
+static_fields_size  : 7
+instance_fields_size: 0
+direct_methods_size : 4
+virtual_methods_size: 0
+
+Class #29            -
+  Class descriptor  : 'Lcom/peregrine/fx/Strings;'
+  Access flags      : 0x0011 (PUBLIC FINAL)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'CHAR_CONST'
+      type          : 'C'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 9731
+    #1              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'DOUBLE_CONST'
+      type          : 'D'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : 1e+300
+    #2              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'EMOJI'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : "���� smile"
+    #3              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'EMPTY'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : ""
+    #4              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'LONG_CONST'
+      type          : 'J'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : -9000000000
+    #5              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'NUL_INSIDE'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : "nul��inside"
+    #6              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'UNICODE'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0019 (PUBLIC STATIC FINAL)
+      value         : "ünïcöde €"
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Strings;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      method_idx    : 92
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+0028e0:                                        |[0028e0] com.peregrine.fx.Strings.<init>:()V
+0028f0: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+0028f6: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=14
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Strings;
+
+    #1              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'concat'
+      type          : '(Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 93
+      code          -
+      registers     : 10
+      ins           : 7
+      outs          : 3
+      insns size    : 50 16-bit code units
+0027a8:                                        |[0027a8] com.peregrine.fx.Strings.concat:(Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+0027b8: 7110 8c00 0900                         |0000: invoke-static {v9}, Ljava/lang/String;.valueOf:(Ljava/lang/Object;)Ljava/lang/String; // method@008c
+0027be: 0c00                                   |0003: move-result-object v0
+0027c0: 2201 4a00                              |0004: new-instance v1, Ljava/lang/StringBuilder; // type@004a
+0027c4: 7010 8d00 0100                         |0006: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@008d
+0027ca: 6e20 9200 3100                         |0009: invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+0027d0: 0c01                                   |000c: move-result-object v1
+0027d2: 6e20 9000 4100                         |000d: invoke-virtual {v1, v4}, Ljava/lang/StringBuilder;.append:(I)Ljava/lang/StringBuilder; // method@0090
+0027d8: 0c01                                   |0010: move-result-object v1
+0027da: 1a02 b001                              |0011: const-string v2, "|" // string@01b0
+0027de: 6e20 9200 2100                         |0013: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+0027e4: 0c01                                   |0016: move-result-object v1
+0027e6: 6e30 8f00 5106                         |0017: invoke-virtual {v1, v5, v6}, Ljava/lang/StringBuilder;.append:(D)Ljava/lang/StringBuilder; // method@008f
+0027ec: 0c01                                   |001a: move-result-object v1
+0027ee: 6e20 8e00 7100                         |001b: invoke-virtual {v1, v7}, Ljava/lang/StringBuilder;.append:(C)Ljava/lang/StringBuilder; // method@008e
+0027f4: 0c01                                   |001e: move-result-object v1
+0027f6: 6e20 9300 8100                         |001f: invoke-virtual {v1, v8}, Ljava/lang/StringBuilder;.append:(Z)Ljava/lang/StringBuilder; // method@0093
+0027fc: 0c01                                   |0022: move-result-object v1
+0027fe: 6e20 9200 0100                         |0023: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+002804: 0c00                                   |0026: move-result-object v0
+002806: 1a01 1d00                              |0027: const-string v1, "-90000000001.0E300\001tag" // string@001d
+00280a: 6e20 9200 1000                         |0029: invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+002810: 0c00                                   |002c: move-result-object v0
+002812: 6e10 9400 0000                         |002d: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0094
+002818: 0c00                                   |0030: move-result-object v0
+00281a: 1100                                   |0031: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=17
+      locals        :
+        0x0000 - 0x0032 reg=3 s Ljava/lang/String;
+        0x0000 - 0x0032 reg=4 i I
+        0x0000 - 0x0032 reg=5 d D
+        0x0000 - 0x0032 reg=7 c C
+        0x0000 - 0x0032 reg=8 b Z
+        0x0000 - 0x0032 reg=9 o Ljava/lang/Object;
+
+    #2              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'lengths'
+      type          : '([Ljava/lang/String;)I'
+      access        : 0x0089 (PUBLIC STATIC VARARGS)
+      method_idx    : 94
+      code          -
+      registers     : 6
+      ins           : 1
+      outs          : 1
+      insns size    : 16 16-bit code units
+002778:                                        |[002778] com.peregrine.fx.Strings.lengths:([Ljava/lang/String;)I
+002788: 1200                                   |0000: const/4 v0, #int 0 // #0
+00278a: 2151                                   |0001: array-length v1, v5
+00278c: 1202                                   |0002: const/4 v2, #int 0 // #0
+00278e: 3512 0c00                              |0003: if-ge v2, v1, 000f // +000c
+002792: 4603 0502                              |0005: aget-object v3, v5, v2
+002796: 6e10 8900 0300                         |0007: invoke-virtual {v3}, Ljava/lang/String;.length:()I // method@0089
+00279c: 0a04                                   |000a: move-result v4
+00279e: b040                                   |000b: add-int/2addr v0, v4
+0027a0: d802 0201                              |000c: add-int/lit8 v2, v2, #int 1 // #01
+0027a4: 28f5                                   |000e: goto 0003 // -000b
+0027a6: 0f00                                   |000f: return v0
+      catches       : (none)
+      positions     :
+        0x0000 line=35
+        0x0001 line=36
+        0x000f line=37
+      locals        :
+        0x0007 - 0x000c reg=3 p Ljava/lang/String;
+        0x0001 - 0x0010 reg=0 n I
+        0x0000 - 0x0010 reg=5 parts [Ljava/lang/String;
+
+    #3              : (in Lcom/peregrine/fx/Strings;)
+      name          : 'switchOnString'
+      type          : '(Ljava/lang/String;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 95
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 90 16-bit code units
+00281c:                                        |[00281c] com.peregrine.fx.Strings.switchOnString:(Ljava/lang/String;)Ljava/lang/String;
+00282c: 6e10 8700 0100                         |0000: invoke-virtual {v1}, Ljava/lang/String;.hashCode:()I // method@0087
+002832: 0a00                                   |0003: move-result v0
+002834: 2c00 3c00 0000                         |0004: sparse-switch v0, 00000040 // +0000003c
+00283a: 2829                                   |0007: goto 0030 // +0029
+00283c: 1a00 a601                              |0008: const-string v0, "two" // string@01a6
+002840: 6e20 8600 0100                         |000a: invoke-virtual {v1, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@0086
+002846: 0a00                                   |000d: move-result v0
+002848: 3800 f9ff                              |000e: if-eqz v0, 0007 // -0007
+00284c: 1210                                   |0010: const/4 v0, #int 1 // #1
+00284e: 2820                                   |0011: goto 0031 // +0020
+002850: 1a00 7b01                              |0012: const-string v0, "one" // string@017b
+002854: 6e20 8600 0100                         |0014: invoke-virtual {v1, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@0086
+00285a: 0a00                                   |0017: move-result v0
+00285c: 3800 efff                              |0018: if-eqz v0, 0007 // -0011
+002860: 1200                                   |001a: const/4 v0, #int 0 // #0
+002862: 2816                                   |001b: goto 0031 // +0016
+002864: 1a00 3700                              |001c: const-string v0, "BB" // string@0037
+002868: 6e20 8600 0100                         |001e: invoke-virtual {v1, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@0086
+00286e: 0a00                                   |0021: move-result v0
+002870: 3800 0400                              |0022: if-eqz v0, 0026 // +0004
+002874: 1230                                   |0024: const/4 v0, #int 3 // #3
+002876: 280c                                   |0025: goto 0031 // +000c
+002878: 1a00 3300                              |0026: const-string v0, "Aa" // string@0033
+00287c: 6e20 8600 0100                         |0028: invoke-virtual {v1, v0}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z // method@0086
+002882: 0a00                                   |002b: move-result v0
+002884: 3800 dbff                              |002c: if-eqz v0, 0007 // -0025
+002888: 1220                                   |002e: const/4 v0, #int 2 // #2
+00288a: 2802                                   |002f: goto 0031 // +0002
+00288c: 12f0                                   |0030: const/4 v0, #int -1 // #ff
+00288e: 2b00 1d00 0000                         |0031: packed-switch v0, 0000004e // +0000001d
+002894: 1a00 3100                              |0034: const-string v0, "?" // string@0031
+002898: 1100                                   |0036: return-object v0
+00289a: 1a00 2601                              |0037: const-string v0, "collision" // string@0126
+00289e: 1100                                   |0039: return-object v0
+0028a0: 1a00 2000                              |003a: const-string v0, "2" // string@0020
+0028a4: 1100                                   |003c: return-object v0
+0028a6: 1a00 1f00                              |003d: const-string v0, "1" // string@001f
+0028aa: 1100                                   |003f: return-object v0
+0028ac: 0002 0300 4008 0000 66ae 0100 4cc2 ... |0040: sparse-switch-data (14 units)
+0028c8: 0001 0400 0000 0000 0c00 0000 0900 ... |004e: packed-switch-data (12 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=21
+        0x0034 line=30
+        0x0037 line=28
+        0x003a line=25
+        0x003d line=23
+      locals        :
+        0x0000 - 0x005a reg=1 key Ljava/lang/String;
+
+  Virtual methods   -
+  source_file_idx   : 227 (Strings.java)
+
+Class #30 header:
+class_idx           : 37
+access_flags        : 16385 (0x4001)
+superclass_idx      : 59
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 228
+annotations_off     : 22092 (0x00564c)
+class_data_off      : 20769 (0x005121)
+static_fields_size  : 4
+instance_fields_size: 1
+direct_methods_size : 6
+virtual_methods_size: 1
+
+Class #30            -
+  Class descriptor  : 'Lcom/peregrine/fx/Switches$Color;'
+  Access flags      : 0x4001 (PUBLIC ENUM)
+  Superclass        : 'Ljava/lang/Enum;'
+  Interfaces        -
+  Static fields     -
+    #0              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : '$VALUES'
+      type          : '[Lcom/peregrine/fx/Switches$Color;'
+      access        : 0x101a (PRIVATE STATIC FINAL SYNTHETIC)
+    #1              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : 'BLUE'
+      type          : 'Lcom/peregrine/fx/Switches$Color;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #2              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : 'GREEN'
+      type          : 'Lcom/peregrine/fx/Switches$Color;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+    #3              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : 'RED'
+      type          : 'Lcom/peregrine/fx/Switches$Color;'
+      access        : 0x4019 (PUBLIC STATIC FINAL ENUM)
+  Instance fields   -
+    #0              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : 'tag'
+      type          : 'Ljava/lang/String;'
+      access        : 0x0012 (PRIVATE FINAL)
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : '$values'
+      type          : '()[Lcom/peregrine/fx/Switches$Color;'
+      access        : 0x100a (PRIVATE STATIC SYNTHETIC)
+      method_idx    : 99
+      code          -
+      registers     : 3
+      ins           : 0
+      outs          : 3
+      insns size    : 11 16-bit code units
+002968:                                        |[002968] com.peregrine.fx.Switches$Color.$values:()[Lcom/peregrine/fx/Switches$Color;
+002978: 6200 1e00                              |0000: sget-object v0, Lcom/peregrine/fx/Switches$Color;.RED:Lcom/peregrine/fx/Switches$Color; // field@001e
+00297c: 6201 1d00                              |0002: sget-object v1, Lcom/peregrine/fx/Switches$Color;.GREEN:Lcom/peregrine/fx/Switches$Color; // field@001d
+002980: 6202 1c00                              |0004: sget-object v2, Lcom/peregrine/fx/Switches$Color;.BLUE:Lcom/peregrine/fx/Switches$Color; // field@001c
+002984: 2430 6900 1002                         |0006: filled-new-array {v0, v1, v2}, [Lcom/peregrine/fx/Switches$Color; // type@0069
+00298a: 0c00                                   |0009: move-result-object v0
+00298c: 1100                                   |000a: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+      locals        :
+
+    #1              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : '<clinit>'
+      type          : '()V'
+      access        : 0x10008 (STATIC CONSTRUCTOR)
+      method_idx    : 100
+      code          -
+      registers     : 5
+      ins           : 0
+      outs          : 5
+      insns size    : 44 16-bit code units
+0029cc:                                        |[0029cc] com.peregrine.fx.Switches$Color.<clinit>:()V
+0029dc: 2200 2500                              |0000: new-instance v0, Lcom/peregrine/fx/Switches$Color; // type@0025
+0029e0: 1201                                   |0002: const/4 v1, #int 0 // #0
+0029e2: 1a02 8601                              |0003: const-string v2, "r" // string@0186
+0029e6: 1a03 e000                              |0005: const-string v3, "RED" // string@00e0
+0029ea: 7040 6500 3021                         |0007: invoke-direct {v0, v3, v1, v2}, Lcom/peregrine/fx/Switches$Color;.<init>:(Ljava/lang/String;ILjava/lang/String;)V // method@0065
+0029f0: 6900 1e00                              |000a: sput-object v0, Lcom/peregrine/fx/Switches$Color;.RED:Lcom/peregrine/fx/Switches$Color; // field@001e
+0029f4: 2200 2500                              |000c: new-instance v0, Lcom/peregrine/fx/Switches$Color; // type@0025
+0029f8: 1211                                   |000e: const/4 v1, #int 1 // #1
+0029fa: 1a02 4201                              |000f: const-string v2, "g" // string@0142
+0029fe: 1a03 4900                              |0011: const-string v3, "GREEN" // string@0049
+002a02: 7040 6500 3021                         |0013: invoke-direct {v0, v3, v1, v2}, Lcom/peregrine/fx/Switches$Color;.<init>:(Ljava/lang/String;ILjava/lang/String;)V // method@0065
+002a08: 6900 1d00                              |0016: sput-object v0, Lcom/peregrine/fx/Switches$Color;.GREEN:Lcom/peregrine/fx/Switches$Color; // field@001d
+002a0c: 2200 2400                              |0018: new-instance v0, Lcom/peregrine/fx/Switches$Color$1; // type@0024
+002a10: 1a01 1501                              |001a: const-string v1, "b" // string@0115
+002a14: 1202                                   |001c: const/4 v2, #int 0 // #0
+002a16: 1a03 3900                              |001d: const-string v3, "BLUE" // string@0039
+002a1a: 1224                                   |001f: const/4 v4, #int 2 // #2
+002a1c: 7052 6100 3014                         |0020: invoke-direct {v0, v3, v4, v1, v2}, Lcom/peregrine/fx/Switches$Color$1;.<init>:(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches-IA;)V // method@0061
+002a22: 6900 1c00                              |0023: sput-object v0, Lcom/peregrine/fx/Switches$Color;.BLUE:Lcom/peregrine/fx/Switches$Color; // field@001c
+002a26: 7100 6300 0000                         |0025: invoke-static {}, Lcom/peregrine/fx/Switches$Color;.$values:()[Lcom/peregrine/fx/Switches$Color; // method@0063
+002a2c: 0c00                                   |0028: move-result-object v0
+002a2e: 6900 1b00                              |0029: sput-object v0, Lcom/peregrine/fx/Switches$Color;.$VALUES:[Lcom/peregrine/fx/Switches$Color; // field@001b
+002a32: 0e00                                   |002b: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+        0x0025 line=5
+      locals        :
+
+    #2              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;ILjava/lang/String;)V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      method_idx    : 101
+      code          -
+      registers     : 4
+      ins           : 4
+      outs          : 3
+      insns size    : 6 16-bit code units
+002a34:                                        |[002a34] com.peregrine.fx.Switches$Color.<init>:(Ljava/lang/String;ILjava/lang/String;)V
+002a44: 7030 7900 1002                         |0000: invoke-direct {v0, v1, v2}, Ljava/lang/Enum;.<init>:(Ljava/lang/String;I)V // method@0079
+002a4a: 5b03 1f00                              |0003: iput-object v3, v0, Lcom/peregrine/fx/Switches$Color;.tag:Ljava/lang/String; // field@001f
+002a4e: 0e00                                   |0005: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=13
+      locals        :
+        0x0000 - 0x0006 reg=0 this Lcom/peregrine/fx/Switches$Color;
+        0x0000 - 0x0006 reg=1 (null) Ljava/lang/String;
+        0x0000 - 0x0006 reg=2 (null) I
+        0x0000 - 0x0006 reg=3 tag Ljava/lang/String;
+
+    #3              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches-IA;)V'
+      access        : 0x11000 (SYNTHETIC CONSTRUCTOR)
+      method_idx    : 102
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 4
+      insns size    : 4 16-bit code units
+002a50:                                        |[002a50] com.peregrine.fx.Switches$Color.<init>:(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches-IA;)V
+002a60: 7040 6500 1032                         |0000: invoke-direct {v0, v1, v2, v3}, Lcom/peregrine/fx/Switches$Color;.<init>:(Ljava/lang/String;ILjava/lang/String;)V // method@0065
+002a66: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+    #4              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : 'valueOf'
+      type          : '(Ljava/lang/String;)Lcom/peregrine/fx/Switches$Color;'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 106
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 2
+      insns size    : 9 16-bit code units
+002944:                                        |[002944] com.peregrine.fx.Switches$Color.valueOf:(Ljava/lang/String;)Lcom/peregrine/fx/Switches$Color;
+002954: 1c00 2500                              |0000: const-class v0, Lcom/peregrine/fx/Switches$Color; // type@0025
+002958: 7120 7a00 1000                         |0002: invoke-static {v0, v1}, Ljava/lang/Enum;.valueOf:(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum; // method@007a
+00295e: 0c00                                   |0005: move-result-object v0
+002960: 1f00 2500                              |0006: check-cast v0, Lcom/peregrine/fx/Switches$Color; // type@0025
+002964: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+      locals        :
+        0x0000 - 0x0009 reg=1 name Ljava/lang/String;
+
+    #5              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : 'values'
+      type          : '()[Lcom/peregrine/fx/Switches$Color;'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 107
+      code          -
+      registers     : 1
+      ins           : 0
+      outs          : 1
+      insns size    : 9 16-bit code units
+002990:                                        |[002990] com.peregrine.fx.Switches$Color.values:()[Lcom/peregrine/fx/Switches$Color;
+0029a0: 6200 1b00                              |0000: sget-object v0, Lcom/peregrine/fx/Switches$Color;.$VALUES:[Lcom/peregrine/fx/Switches$Color; // field@001b
+0029a4: 6e10 ab00 0000                         |0002: invoke-virtual {v0}, [Lcom/peregrine/fx/Switches$Color;.clone:()Ljava/lang/Object; // method@00ab
+0029aa: 0c00                                   |0005: move-result-object v0
+0029ac: 1f00 6900                              |0006: check-cast v0, [Lcom/peregrine/fx/Switches$Color; // type@0069
+0029b0: 1100                                   |0008: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=5
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Switches$Color;)
+      name          : 'code'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0000 ()
+      method_idx    : 103
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0029b4:                                        |[0029b4] com.peregrine.fx.Switches$Color.code:()Ljava/lang/String;
+0029c4: 5410 1f00                              |0000: iget-object v0, v1, Lcom/peregrine/fx/Switches$Color;.tag:Ljava/lang/String; // field@001f
+0029c8: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=15
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lcom/peregrine/fx/Switches$Color;
+
+  source_file_idx   : 228 (Switches.java)
+
+Class #31 header:
+class_idx           : 36
+access_flags        : 16400 (0x4010)
+superclass_idx      : 37
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 228
+annotations_off     : 22124 (0x00566c)
+class_data_off      : 20825 (0x005159)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 2
+virtual_methods_size: 1
+
+Class #31            -
+  Class descriptor  : 'Lcom/peregrine/fx/Switches$Color$1;'
+  Access flags      : 0x4010 (FINAL ENUM)
+  Superclass        : 'Lcom/peregrine/fx/Switches$Color;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Switches$Color$1;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;ILjava/lang/String;)V'
+      access        : 0x10002 (PRIVATE CONSTRUCTOR)
+      method_idx    : 96
+      code          -
+      registers     : 5
+      ins           : 4
+      outs          : 5
+      insns size    : 5 16-bit code units
+002910:                                        |[002910] com.peregrine.fx.Switches$Color$1.<init>:(Ljava/lang/String;ILjava/lang/String;)V
+002920: 1200                                   |0000: const/4 v0, #int 0 // #0
+002922: 7050 6600 2143                         |0001: invoke-direct {v1, v2, v3, v4, v0}, Lcom/peregrine/fx/Switches$Color;.<init>:(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches-IA;)V // method@0066
+002928: 0e00                                   |0004: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=6
+      locals        :
+        0x0000 - 0x0005 reg=1 this Lcom/peregrine/fx/Switches$Color$1;
+        0x0000 - 0x0005 reg=2 (null) Ljava/lang/String;
+        0x0000 - 0x0005 reg=3 (null) I
+        0x0000 - 0x0005 reg=4 tag Ljava/lang/String;
+
+    #1              : (in Lcom/peregrine/fx/Switches$Color$1;)
+      name          : '<init>'
+      type          : '(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches-IA;)V'
+      access        : 0x11000 (SYNTHETIC CONSTRUCTOR)
+      method_idx    : 97
+      code          -
+      registers     : 5
+      ins           : 5
+      outs          : 4
+      insns size    : 4 16-bit code units
+00292c:                                        |[00292c] com.peregrine.fx.Switches$Color$1.<init>:(Ljava/lang/String;ILjava/lang/String;Lcom/peregrine/fx/Switches-IA;)V
+00293c: 7040 6000 1032                         |0000: invoke-direct {v0, v1, v2, v3}, Lcom/peregrine/fx/Switches$Color$1;.<init>:(Ljava/lang/String;ILjava/lang/String;)V // method@0060
+002942: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+      locals        :
+
+  Virtual methods   -
+    #0              : (in Lcom/peregrine/fx/Switches$Color$1;)
+      name          : 'code'
+      type          : '()Ljava/lang/String;'
+      access        : 0x0000 ()
+      method_idx    : 98
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 3 16-bit code units
+0028f8:                                        |[0028f8] com.peregrine.fx.Switches$Color$1.code:()Ljava/lang/String;
+002908: 1a00 3500                              |0000: const-string v0, "B!" // string@0035
+00290c: 1100                                   |0002: return-object v0
+      catches       : (none)
+      positions     :
+        0x0000 line=8
+      locals        :
+        0x0000 - 0x0003 reg=1 this Lcom/peregrine/fx/Switches$Color$1;
+
+  source_file_idx   : 228 (Switches.java)
+
+Class #32 header:
+class_idx           : 38
+access_flags        : 4113 (0x1011)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 64
+annotations_off     : 0 (0x000000)
+class_data_off      : 0 (0x000000)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 0
+virtual_methods_size: 0
+
+Class #32            -
+  Class descriptor  : 'Lcom/peregrine/fx/Switches-IA;'
+  Access flags      : 0x1011 (PUBLIC FINAL SYNTHETIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+  Virtual methods   -
+  source_file_idx   : 64 (D8$$SyntheticClass)
+
+Class #33 header:
+class_idx           : 39
+access_flags        : 1 (0x0001)
+superclass_idx      : 69
+interfaces_off      : 0 (0x000000)
+source_file_idx     : 228
+annotations_off     : 22148 (0x005684)
+class_data_off      : 20845 (0x00516d)
+static_fields_size  : 0
+instance_fields_size: 0
+direct_methods_size : 5
+virtual_methods_size: 0
+
+Class #33            -
+  Class descriptor  : 'Lcom/peregrine/fx/Switches;'
+  Access flags      : 0x0001 (PUBLIC)
+  Superclass        : 'Ljava/lang/Object;'
+  Interfaces        -
+  Static fields     -
+  Instance fields   -
+  Direct methods    -
+    #0              : (in Lcom/peregrine/fx/Switches;)
+      name          : '<init>'
+      type          : '()V'
+      access        : 0x10001 (PUBLIC CONSTRUCTOR)
+      method_idx    : 108
+      code          -
+      registers     : 1
+      ins           : 1
+      outs          : 1
+      insns size    : 4 16-bit code units
+002be4:                                        |[002be4] com.peregrine.fx.Switches.<init>:()V
+002bf4: 7010 8400 0000                         |0000: invoke-direct {v0}, Ljava/lang/Object;.<init>:()V // method@0084
+002bfa: 0e00                                   |0003: return-void
+      catches       : (none)
+      positions     :
+        0x0000 line=4
+      locals        :
+        0x0000 - 0x0004 reg=0 this Lcom/peregrine/fx/Switches;
+
+    #1              : (in Lcom/peregrine/fx/Switches;)
+      name          : 'dense'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 109
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 42 16-bit code units
+002a68:                                        |[002a68] com.peregrine.fx.Switches.dense:(I)I
+002a78: 2b01 1800 0000                         |0000: packed-switch v1, 00000018 // +00000018
+002a7e: 12f0                                   |0003: const/4 v0, #int -1 // #ff
+002a80: 0f00                                   |0004: return v0
+002a82: 1300 1000                              |0005: const/16 v0, #int 16 // #10
+002a86: 0f00                                   |0007: return v0
+002a88: 1300 0e00                              |0008: const/16 v0, #int 14 // #e
+002a8c: 0f00                                   |000a: return v0
+002a8e: 1300 0d00                              |000b: const/16 v0, #int 13 // #d
+002a92: 0f00                                   |000d: return v0
+002a94: 1300 0c00                              |000e: const/16 v0, #int 12 // #c
+002a98: 0f00                                   |0010: return v0
+002a9a: 1300 0b00                              |0011: const/16 v0, #int 11 // #b
+002a9e: 0f00                                   |0013: return v0
+002aa0: 1300 0a00                              |0014: const/16 v0, #int 10 // #a
+002aa4: 0f00                                   |0016: return v0
+002aa6: 0000                                   |0017: nop // spacer
+002aa8: 0001 0700 0000 0000 1400 0000 1100 ... |0018: packed-switch-data (18 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=30
+        0x0003 line=37
+        0x0005 line=36
+        0x0008 line=35
+        0x000b line=34
+        0x000e line=33
+        0x0011 line=32
+        0x0014 line=31
+      locals        :
+        0x0000 - 0x002a reg=1 x I
+
+    #2              : (in Lcom/peregrine/fx/Switches;)
+      name          : 'onChar'
+      type          : '(C)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 110
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 30 16-bit code units
+002acc:                                        |[002acc] com.peregrine.fx.Switches.onChar:(C)I
+002adc: 2c01 0800 0000                         |0000: sparse-switch v1, 00000008 // +00000008
+002ae2: 1200                                   |0003: const/4 v0, #int 0 // #0
+002ae4: 0f00                                   |0004: return v0
+002ae6: 1210                                   |0005: const/4 v0, #int 1 // #1
+002ae8: 0f00                                   |0006: return v0
+002aea: 0000                                   |0007: nop // spacer
+002aec: 0002 0500 6100 0000 6500 0000 6900 ... |0008: sparse-switch-data (22 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=53
+        0x0003 line=57
+        0x0005 line=55
+      locals        :
+        0x0000 - 0x001e reg=1 c C
+
+    #3              : (in Lcom/peregrine/fx/Switches;)
+      name          : 'onEnum'
+      type          : '(Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String;'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 111
+      code          -
+      registers     : 4
+      ins           : 1
+      outs          : 2
+      insns size    : 48 16-bit code units
+002b74:                                        |[002b74] com.peregrine.fx.Switches.onEnum:(Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String;
+002b84: 6e10 6900 0300                         |0000: invoke-virtual {v3}, Lcom/peregrine/fx/Switches$Color;.ordinal:()I // method@0069
+002b8a: 0a00                                   |0003: move-result v0
+002b8c: 2b00 2400 0000                         |0004: packed-switch v0, 00000028 // +00000024
+002b92: 6e10 6800 0300                         |0007: invoke-virtual {v3}, Lcom/peregrine/fx/Switches$Color;.name:()Ljava/lang/String; // method@0068
+002b98: 0c00                                   |000a: move-result-object v0
+002b9a: 1100                                   |000b: return-object v0
+002b9c: 6e10 6700 0300                         |000c: invoke-virtual {v3}, Lcom/peregrine/fx/Switches$Color;.code:()Ljava/lang/String; // method@0067
+002ba2: 0c00                                   |000f: move-result-object v0
+002ba4: 2201 4a00                              |0010: new-instance v1, Ljava/lang/StringBuilder; // type@004a
+002ba8: 7010 8d00 0100                         |0012: invoke-direct {v1}, Ljava/lang/StringBuilder;.<init>:()V // method@008d
+002bae: 1a02 4401                              |0015: const-string v2, "green " // string@0144
+002bb2: 6e20 9200 2100                         |0017: invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+002bb8: 0c01                                   |001a: move-result-object v1
+002bba: 6e20 9200 0100                         |001b: invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;.append:(Ljava/lang/String;)Ljava/lang/StringBuilder; // method@0092
+002bc0: 0c00                                   |001e: move-result-object v0
+002bc2: 6e10 9400 0000                         |001f: invoke-virtual {v0}, Ljava/lang/StringBuilder;.toString:()Ljava/lang/String; // method@0094
+002bc8: 0c00                                   |0022: move-result-object v0
+002bca: 1100                                   |0023: return-object v0
+002bcc: 1a00 8901                              |0024: const-string v0, "red" // string@0189
+002bd0: 1100                                   |0026: return-object v0
+002bd2: 0000                                   |0027: nop // spacer
+002bd4: 0001 0200 0000 0000 2000 0000 0800 ... |0028: packed-switch-data (8 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=19
+        0x0007 line=25
+        0x000c line=23
+        0x0024 line=21
+      locals        :
+        0x0000 - 0x0030 reg=3 c Lcom/peregrine/fx/Switches$Color;
+
+    #4              : (in Lcom/peregrine/fx/Switches;)
+      name          : 'sparse'
+      type          : '(I)I'
+      access        : 0x0009 (PUBLIC STATIC)
+      method_idx    : 112
+      code          -
+      registers     : 2
+      ins           : 1
+      outs          : 0
+      insns size    : 38 16-bit code units
+002b18:                                        |[002b18] com.peregrine.fx.Switches.sparse:(I)I
+002b28: 2c01 1000 0000                         |0000: sparse-switch v1, 00000010 // +00000010
+002b2e: 1200                                   |0003: const/4 v0, #int 0 // #0
+002b30: 0f00                                   |0004: return v0
+002b32: 1250                                   |0005: const/4 v0, #int 5 // #5
+002b34: 0f00                                   |0006: return v0
+002b36: 1240                                   |0007: const/4 v0, #int 4 // #4
+002b38: 0f00                                   |0008: return v0
+002b3a: 1230                                   |0009: const/4 v0, #int 3 // #3
+002b3c: 0f00                                   |000a: return v0
+002b3e: 1220                                   |000b: const/4 v0, #int 2 // #2
+002b40: 0f00                                   |000c: return v0
+002b42: 1210                                   |000d: const/4 v0, #int 1 // #1
+002b44: 0f00                                   |000e: return v0
+002b46: 0000                                   |000f: nop // spacer
+002b48: 0002 0500 6079 feff 0700 0000 e803 ... |0010: sparse-switch-data (22 units)
+      catches       : (none)
+      positions     :
+        0x0000 line=42
+        0x0003 line=48
+        0x0005 line=47
+        0x0007 line=46
+        0x0009 line=45
+        0x000b line=44
+        0x000d line=43
+      locals        :
+        0x0000 - 0x0026 reg=1 x I
+
+  Virtual methods   -
+  source_file_idx   : 228 (Switches.java)
+

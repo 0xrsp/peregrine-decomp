@@ -1,0 +1,276 @@
+Classfile /com/peregrine/fx/Switches.class
+  SHA-256 checksum 551f91093efe3f5365654d47ce70ff0db966b180c7f36dee7ea9fc8ed5b54d23
+  Compiled from "Switches.java"
+public class com.peregrine.fx.Switches
+  minor version: 0
+  major version: 65
+  flags: (0x0021) ACC_PUBLIC, ACC_SUPER
+  this_class: #26                         // com/peregrine/fx/Switches
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 0, methods: 5, attributes: 4
+Constant pool:
+   #1 = Methodref          #2.#3          // java/lang/Object."<init>":()V
+   #2 = Class              #4             // java/lang/Object
+   #3 = NameAndType        #5:#6          // "<init>":()V
+   #4 = Utf8               java/lang/Object
+   #5 = Utf8               <init>
+   #6 = Utf8               ()V
+   #7 = Methodref          #8.#9          // com/peregrine/fx/Switches$Color.ordinal:()I
+   #8 = Class              #10            // com/peregrine/fx/Switches$Color
+   #9 = NameAndType        #11:#12        // ordinal:()I
+  #10 = Utf8               com/peregrine/fx/Switches$Color
+  #11 = Utf8               ordinal
+  #12 = Utf8               ()I
+  #13 = String             #14            // red
+  #14 = Utf8               red
+  #15 = Methodref          #8.#16         // com/peregrine/fx/Switches$Color.code:()Ljava/lang/String;
+  #16 = NameAndType        #17:#18        // code:()Ljava/lang/String;
+  #17 = Utf8               code
+  #18 = Utf8               ()Ljava/lang/String;
+  #19 = InvokeDynamic      #0:#20         // #0:makeConcatWithConstants:(Ljava/lang/String;)Ljava/lang/String;
+  #20 = NameAndType        #21:#22        // makeConcatWithConstants:(Ljava/lang/String;)Ljava/lang/String;
+  #21 = Utf8               makeConcatWithConstants
+  #22 = Utf8               (Ljava/lang/String;)Ljava/lang/String;
+  #23 = Methodref          #8.#24         // com/peregrine/fx/Switches$Color.name:()Ljava/lang/String;
+  #24 = NameAndType        #25:#18        // name:()Ljava/lang/String;
+  #25 = Utf8               name
+  #26 = Class              #27            // com/peregrine/fx/Switches
+  #27 = Utf8               com/peregrine/fx/Switches
+  #28 = Utf8               Code
+  #29 = Utf8               LineNumberTable
+  #30 = Utf8               LocalVariableTable
+  #31 = Utf8               this
+  #32 = Utf8               Lcom/peregrine/fx/Switches;
+  #33 = Utf8               onEnum
+  #34 = Utf8               (Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String;
+  #35 = Utf8               c
+  #36 = Utf8               Lcom/peregrine/fx/Switches$Color;
+  #37 = Utf8               StackMapTable
+  #38 = Utf8               MethodParameters
+  #39 = Utf8               dense
+  #40 = Utf8               (I)I
+  #41 = Utf8               x
+  #42 = Utf8               I
+  #43 = Utf8               sparse
+  #44 = Utf8               onChar
+  #45 = Utf8               (C)I
+  #46 = Utf8               C
+  #47 = Utf8               SourceFile
+  #48 = Utf8               Switches.java
+  #49 = Utf8               NestMembers
+  #50 = Class              #51            // com/peregrine/fx/Switches$Color$1
+  #51 = Utf8               com/peregrine/fx/Switches$Color$1
+  #52 = Utf8               BootstrapMethods
+  #53 = String             #54            // green \u0001
+  #54 = Utf8               green \u0001
+  #55 = MethodHandle       6:#56          // REF_invokeStatic java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #56 = Methodref          #57.#58        // java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #57 = Class              #59            // java/lang/invoke/StringConcatFactory
+  #58 = NameAndType        #21:#60        // makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #59 = Utf8               java/lang/invoke/StringConcatFactory
+  #60 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #61 = Utf8               InnerClasses
+  #62 = Utf8               Color
+  #63 = Class              #64            // java/lang/invoke/MethodHandles$Lookup
+  #64 = Utf8               java/lang/invoke/MethodHandles$Lookup
+  #65 = Class              #66            // java/lang/invoke/MethodHandles
+  #66 = Utf8               java/lang/invoke/MethodHandles
+  #67 = Utf8               Lookup
+{
+  public com.peregrine.fx.Switches();
+    descriptor: ()V
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+      LineNumberTable:
+        line 4: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       5     0  this   Lcom/peregrine/fx/Switches;
+
+  public static java.lang.String onEnum(com.peregrine.fx.Switches$Color);
+    descriptor: (Lcom/peregrine/fx/Switches$Color;)Ljava/lang/String;
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokevirtual #7                  // Method com/peregrine/fx/Switches$Color.ordinal:()I
+         4: lookupswitch  { // 2
+                       0: 32
+                       1: 35
+                 default: 45
+            }
+        32: ldc           #13                 // String red
+        34: areturn
+        35: aload_0
+        36: invokevirtual #15                 // Method com/peregrine/fx/Switches$Color.code:()Ljava/lang/String;
+        39: invokedynamic #19,  0             // InvokeDynamic #0:makeConcatWithConstants:(Ljava/lang/String;)Ljava/lang/String;
+        44: areturn
+        45: aload_0
+        46: invokevirtual #23                 // Method com/peregrine/fx/Switches$Color.name:()Ljava/lang/String;
+        49: areturn
+      LineNumberTable:
+        line 19: 0
+        line 21: 32
+        line 23: 35
+        line 25: 45
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      50     0     c   Lcom/peregrine/fx/Switches$Color;
+      StackMapTable: number_of_entries = 3
+        frame_type = 32 /* same */
+        frame_type = 2 /* same */
+        frame_type = 9 /* same */
+    MethodParameters:
+      Name                           Flags
+      c
+
+  public static int dense(int);
+    descriptor: (I)I
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: iload_0
+         1: tableswitch   { // 0 to 6
+                       0: 44
+                       1: 47
+                       2: 50
+                       3: 53
+                       4: 56
+                       5: 62
+                       6: 59
+                 default: 62
+            }
+        44: bipush        10
+        46: ireturn
+        47: bipush        11
+        49: ireturn
+        50: bipush        12
+        52: ireturn
+        53: bipush        13
+        55: ireturn
+        56: bipush        14
+        58: ireturn
+        59: bipush        16
+        61: ireturn
+        62: iconst_m1
+        63: ireturn
+      LineNumberTable:
+        line 30: 0
+        line 31: 44
+        line 32: 47
+        line 33: 50
+        line 34: 53
+        line 35: 56
+        line 36: 59
+        line 37: 62
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      64     0     x   I
+      StackMapTable: number_of_entries = 7
+        frame_type = 44 /* same */
+        frame_type = 2 /* same */
+        frame_type = 2 /* same */
+        frame_type = 2 /* same */
+        frame_type = 2 /* same */
+        frame_type = 2 /* same */
+        frame_type = 2 /* same */
+    MethodParameters:
+      Name                           Flags
+      x
+
+  public static int sparse(int);
+    descriptor: (I)I
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: iload_0
+         1: lookupswitch  { // 5
+                 -100000: 52
+                       7: 54
+                    1000: 56
+                   65536: 58
+              2147483647: 60
+                 default: 62
+            }
+        52: iconst_1
+        53: ireturn
+        54: iconst_2
+        55: ireturn
+        56: iconst_3
+        57: ireturn
+        58: iconst_4
+        59: ireturn
+        60: iconst_5
+        61: ireturn
+        62: iconst_0
+        63: ireturn
+      LineNumberTable:
+        line 42: 0
+        line 43: 52
+        line 44: 54
+        line 45: 56
+        line 46: 58
+        line 47: 60
+        line 48: 62
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      64     0     x   I
+      StackMapTable: number_of_entries = 6
+        frame_type = 52 /* same */
+        frame_type = 1 /* same */
+        frame_type = 1 /* same */
+        frame_type = 1 /* same */
+        frame_type = 1 /* same */
+        frame_type = 1 /* same */
+    MethodParameters:
+      Name                           Flags
+      x
+
+  public static int onChar(char);
+    descriptor: (C)I
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: iload_0
+         1: lookupswitch  { // 5
+                      97: 52
+                     101: 52
+                     105: 52
+                     111: 52
+                     117: 52
+                 default: 54
+            }
+        52: iconst_1
+        53: ireturn
+        54: iconst_0
+        55: ireturn
+      LineNumberTable:
+        line 53: 0
+        line 55: 52
+        line 57: 54
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      56     0     c   C
+      StackMapTable: number_of_entries = 2
+        frame_type = 52 /* same */
+        frame_type = 1 /* same */
+    MethodParameters:
+      Name                           Flags
+      c
+}
+SourceFile: "Switches.java"
+NestMembers:
+  com/peregrine/fx/Switches$Color
+  com/peregrine/fx/Switches$Color$1
+BootstrapMethods:
+  0: #55 REF_invokeStatic java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #53 green \u0001
+InnerClasses:
+  public static #62= #8 of #26;           // Color=class com/peregrine/fx/Switches$Color of class com/peregrine/fx/Switches
+  final #50;                              // class com/peregrine/fx/Switches$Color$1
+  public static final #67= #63 of #65;    // Lookup=class java/lang/invoke/MethodHandles$Lookup of class java/lang/invoke/MethodHandles

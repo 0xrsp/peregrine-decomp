@@ -16,6 +16,7 @@ bool in_exec(const Image* img, ExecRange* cache, Rva rva) {
 }
 
 void add_seed(Builder* b, Rva rva, u32 flags) {
+    if (b->img->isa_range_count && !isa_is_x86(image_isa_at(b->img, rva))) return;     // bytecode: vm_pass.cpp
     vec_push(&b->seeds, Seed{ rva, flags });
 }
 
@@ -157,7 +158,10 @@ static void dc_init(Builder* b) {
     for (u32 i = 0; i < img->seg_count; ++i) {
         const Segment& s = img->segs[i];
         if (!(s.flags & (SEG_EXEC | SEG_CODE))) continue;
-        const u64 end = (u64)s.rva + s.vsize > img->mem_size ? img->mem_size : (u64)s.rva + s.vsize;
+        u64 end = (u64)s.rva + s.vsize > img->mem_size ? img->mem_size : (u64)s.rva + s.vsize;
+        // Only the bytes the file supplies (+ a page): the zero-fill tail of a section with a huge VirtualSize cost
+        // 8 bytes of cache per byte (GiBs for a corrupt header). Code decoded past the span is simply not cached.
+        if (s.file_size && s.file_size < s.vsize && (u64)s.rva + s.file_size + 4096 < end) end = (u64)s.rva + s.file_size + 4096;
         if (s.rva < lo) lo = s.rva;
         if (end > hi) hi = (Rva)end;
     }
@@ -509,6 +513,13 @@ static void mark_known_data(Builder* b) {
         if (d.rva >= img->mem_size) continue;
         const u32 n = d.size < img->mem_size - d.rva ? d.size : img->mem_size - d.rva;
         for (u32 k = 0; k < n; ++k) b->bytes[d.rva + k] |= BF_DATA;
+    }
+    // Bytecode inside the image (IL bodies of mixed .NET images): data to the x86 passes.
+    for (u32 i = 0; i < img->isa_range_count; ++i) {
+        const IsaRange& r = img->isa_ranges[i];
+        if (isa_is_x86(r.isa) || r.rva >= img->mem_size) continue;
+        const u32 n = r.size < img->mem_size - r.rva ? r.size : img->mem_size - r.rva;
+        for (u32 k = 0; k < n; ++k) b->bytes[r.rva + k] |= BF_DATA;
     }
 }
 

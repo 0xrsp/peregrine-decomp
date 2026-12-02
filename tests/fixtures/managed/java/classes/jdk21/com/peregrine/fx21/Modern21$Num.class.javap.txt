@@ -1,0 +1,176 @@
+Classfile /com/peregrine/fx21/Modern21$Num.class
+  SHA-256 checksum 3daa91116042042174e0bd8d1ea18b915510e00dae82eb79ed68bf79d8a0e167
+  Compiled from "Modern21.java"
+final class com.peregrine.fx21.Modern21$Num extends java.lang.Record implements com.peregrine.fx21.Modern21$Expr
+  minor version: 0
+  major version: 65
+  flags: (0x0030) ACC_FINAL, ACC_SUPER
+  this_class: #8                          // com/peregrine/fx21/Modern21$Num
+  super_class: #2                         // java/lang/Record
+  interfaces: 1, fields: 1, methods: 5, attributes: 5
+Constant pool:
+   #1 = Methodref          #2.#3          // java/lang/Record."<init>":()V
+   #2 = Class              #4             // java/lang/Record
+   #3 = NameAndType        #5:#6          // "<init>":()V
+   #4 = Utf8               java/lang/Record
+   #5 = Utf8               <init>
+   #6 = Utf8               ()V
+   #7 = Fieldref           #8.#9          // com/peregrine/fx21/Modern21$Num.value:I
+   #8 = Class              #10            // com/peregrine/fx21/Modern21$Num
+   #9 = NameAndType        #11:#12        // value:I
+  #10 = Utf8               com/peregrine/fx21/Modern21$Num
+  #11 = Utf8               value
+  #12 = Utf8               I
+  #13 = InvokeDynamic      #0:#14         // #0:toString:(Lcom/peregrine/fx21/Modern21$Num;)Ljava/lang/String;
+  #14 = NameAndType        #15:#16        // toString:(Lcom/peregrine/fx21/Modern21$Num;)Ljava/lang/String;
+  #15 = Utf8               toString
+  #16 = Utf8               (Lcom/peregrine/fx21/Modern21$Num;)Ljava/lang/String;
+  #17 = InvokeDynamic      #0:#18         // #0:hashCode:(Lcom/peregrine/fx21/Modern21$Num;)I
+  #18 = NameAndType        #19:#20        // hashCode:(Lcom/peregrine/fx21/Modern21$Num;)I
+  #19 = Utf8               hashCode
+  #20 = Utf8               (Lcom/peregrine/fx21/Modern21$Num;)I
+  #21 = InvokeDynamic      #0:#22         // #0:equals:(Lcom/peregrine/fx21/Modern21$Num;Ljava/lang/Object;)Z
+  #22 = NameAndType        #23:#24        // equals:(Lcom/peregrine/fx21/Modern21$Num;Ljava/lang/Object;)Z
+  #23 = Utf8               equals
+  #24 = Utf8               (Lcom/peregrine/fx21/Modern21$Num;Ljava/lang/Object;)Z
+  #25 = Class              #26            // com/peregrine/fx21/Modern21$Expr
+  #26 = Utf8               com/peregrine/fx21/Modern21$Expr
+  #27 = Utf8               (I)V
+  #28 = Utf8               Code
+  #29 = Utf8               LineNumberTable
+  #30 = Utf8               LocalVariableTable
+  #31 = Utf8               this
+  #32 = Utf8               Lcom/peregrine/fx21/Modern21$Num;
+  #33 = Utf8               MethodParameters
+  #34 = Utf8               ()Ljava/lang/String;
+  #35 = Utf8               ()I
+  #36 = Utf8               (Ljava/lang/Object;)Z
+  #37 = Utf8               o
+  #38 = Utf8               Ljava/lang/Object;
+  #39 = Utf8               SourceFile
+  #40 = Utf8               Modern21.java
+  #41 = Utf8               NestHost
+  #42 = Class              #43            // com/peregrine/fx21/Modern21
+  #43 = Utf8               com/peregrine/fx21/Modern21
+  #44 = Utf8               Record
+  #45 = Utf8               BootstrapMethods
+  #46 = String             #11            // value
+  #47 = MethodHandle       1:#7           // REF_getField com/peregrine/fx21/Modern21$Num.value:I
+  #48 = MethodHandle       6:#49          // REF_invokeStatic java/lang/runtime/ObjectMethods.bootstrap:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;
+  #49 = Methodref          #50.#51        // java/lang/runtime/ObjectMethods.bootstrap:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;
+  #50 = Class              #52            // java/lang/runtime/ObjectMethods
+  #51 = NameAndType        #53:#54        // bootstrap:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;
+  #52 = Utf8               java/lang/runtime/ObjectMethods
+  #53 = Utf8               bootstrap
+  #54 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;
+  #55 = Utf8               InnerClasses
+  #56 = Utf8               Num
+  #57 = Utf8               Expr
+  #58 = Class              #59            // java/lang/invoke/MethodHandles$Lookup
+  #59 = Utf8               java/lang/invoke/MethodHandles$Lookup
+  #60 = Class              #61            // java/lang/invoke/MethodHandles
+  #61 = Utf8               java/lang/invoke/MethodHandles
+  #62 = Utf8               Lookup
+{
+  private final int value;
+    descriptor: I
+    flags: (0x0012) ACC_PRIVATE, ACC_FINAL
+
+  com.peregrine.fx21.Modern21$Num(int);
+    descriptor: (I)V
+    flags: (0x0000)
+    Code:
+      stack=2, locals=2, args_size=2
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Record."<init>":()V
+         4: aload_0
+         5: iload_1
+         6: putfield      #7                  // Field value:I
+         9: return
+      LineNumberTable:
+        line 12: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      10     0  this   Lcom/peregrine/fx21/Modern21$Num;
+            0      10     1 value   I
+    MethodParameters:
+      Name                           Flags
+      value
+
+  public final java.lang.String toString();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x0011) ACC_PUBLIC, ACC_FINAL
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokedynamic #13,  0             // InvokeDynamic #0:toString:(Lcom/peregrine/fx21/Modern21$Num;)Ljava/lang/String;
+         6: areturn
+      LineNumberTable:
+        line 12: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       7     0  this   Lcom/peregrine/fx21/Modern21$Num;
+
+  public final int hashCode();
+    descriptor: ()I
+    flags: (0x0011) ACC_PUBLIC, ACC_FINAL
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokedynamic #17,  0             // InvokeDynamic #0:hashCode:(Lcom/peregrine/fx21/Modern21$Num;)I
+         6: ireturn
+      LineNumberTable:
+        line 12: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       7     0  this   Lcom/peregrine/fx21/Modern21$Num;
+
+  public final boolean equals(java.lang.Object);
+    descriptor: (Ljava/lang/Object;)Z
+    flags: (0x0011) ACC_PUBLIC, ACC_FINAL
+    Code:
+      stack=2, locals=2, args_size=2
+         0: aload_0
+         1: aload_1
+         2: invokedynamic #21,  0             // InvokeDynamic #0:equals:(Lcom/peregrine/fx21/Modern21$Num;Ljava/lang/Object;)Z
+         7: ireturn
+      LineNumberTable:
+        line 12: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       8     0  this   Lcom/peregrine/fx21/Modern21$Num;
+            0       8     1     o   Ljava/lang/Object;
+    MethodParameters:
+      Name                           Flags
+      o
+
+  public int value();
+    descriptor: ()I
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: getfield      #7                  // Field value:I
+         4: ireturn
+      LineNumberTable:
+        line 12: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       5     0  this   Lcom/peregrine/fx21/Modern21$Num;
+}
+SourceFile: "Modern21.java"
+NestHost: class com/peregrine/fx21/Modern21
+Record:
+  int value;
+    descriptor: I
+
+BootstrapMethods:
+  0: #48 REF_invokeStatic java/lang/runtime/ObjectMethods.bootstrap:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;
+    Method arguments:
+      #8 com/peregrine/fx21/Modern21$Num
+      #46 value
+      #47 REF_getField com/peregrine/fx21/Modern21$Num.value:I
+InnerClasses:
+  static final #56= #8 of #42;            // Num=class com/peregrine/fx21/Modern21$Num of class com/peregrine/fx21/Modern21
+  static #57= #25 of #42;                 // Expr=class com/peregrine/fx21/Modern21$Expr of class com/peregrine/fx21/Modern21
+  public static final #62= #58 of #60;    // Lookup=class java/lang/invoke/MethodHandles$Lookup of class java/lang/invoke/MethodHandles

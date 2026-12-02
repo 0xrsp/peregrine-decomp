@@ -1,0 +1,172 @@
+# Python 3.13.18, magic f30d0d0a, marshal version 4, 12 code objects
+# offset opcode opname arg ->jump_target argrepr (tab-separated; dis.get_instructions, caches hidden)
+
+## code mg_py313
+0	149	RESUME	0		
+2	83	LOAD_CONST	0		'Peregrine pyc fixture: Python 3.13+ syntax (PEP 696 type parameter defaults).'
+4	114	STORE_NAME	0		__doc__
+6	83	LOAD_CONST	1		<code object <generic parameters of with_default> at 0x0, file "mg_py313.py", line 4>
+8	26	MAKE_FUNCTION	-		
+10	34	PUSH_NULL	-		
+12	53	CALL	0		
+20	114	STORE_NAME	1		with_default
+22	83	LOAD_CONST	2		<code object <generic parameters of Container> at 0x0, file "mg_py313.py", line 8>
+24	26	MAKE_FUNCTION	-		
+26	34	PUSH_NULL	-		
+28	53	CALL	0		
+36	114	STORE_NAME	2		Container
+38	83	LOAD_CONST	3		<code object <generic parameters of Mapping> at 0x0, file "mg_py313.py", line 13>
+40	26	MAKE_FUNCTION	-		
+42	34	PUSH_NULL	-		
+44	53	CALL	0		
+52	114	STORE_NAME	3		Mapping
+54	103	RETURN_CONST	4		None
+
+## code mg_py313/<generic parameters of with_default>
+0	149	RESUME	0		
+2	83	LOAD_CONST	0		'T'
+4	55	CALL_INTRINSIC_1	7		INTRINSIC_TYPEVAR
+6	83	LOAD_CONST	1		<code object T at 0x0, file "mg_py313.py", line 4>
+8	26	MAKE_FUNCTION	-		
+10	56	CALL_INTRINSIC_2	5		INTRINSIC_SET_TYPEPARAM_DEFAULT
+12	61	COPY	1		
+14	110	STORE_FAST	1		T
+16	52	BUILD_TUPLE	1		
+18	83	LOAD_CONST	2		'x'
+20	85	LOAD_FAST	1		T
+22	83	LOAD_CONST	3		'return'
+24	85	LOAD_FAST	1		T
+26	52	BUILD_TUPLE	4		
+28	83	LOAD_CONST	4		<code object with_default at 0x0, file "mg_py313.py", line 4>
+30	26	MAKE_FUNCTION	-		
+32	106	SET_FUNCTION_ATTRIBUTE	4		annotations
+34	115	SWAP	2		
+36	56	CALL_INTRINSIC_2	4		INTRINSIC_SET_FUNCTION_TYPE_PARAMS
+38	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of with_default>/T
+0	149	RESUME	0		
+2	91	LOAD_GLOBAL	0		int
+12	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of with_default>/with_default
+0	149	RESUME	0		
+2	85	LOAD_FAST	0		x
+4	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>
+0	94	MAKE_CELL	2		.type_params
+2	94	MAKE_CELL	3		K
+4	149	RESUME	0		
+6	83	LOAD_CONST	0		'K'
+8	55	CALL_INTRINSIC_1	7		INTRINSIC_TYPEVAR
+10	83	LOAD_CONST	1		<code object K at 0x0, file "mg_py313.py", line 8>
+12	26	MAKE_FUNCTION	-		
+14	56	CALL_INTRINSIC_2	5		INTRINSIC_SET_TYPEPARAM_DEFAULT
+16	61	COPY	1		
+18	109	STORE_DEREF	3		K
+20	83	LOAD_CONST	2		'Ts'
+22	55	CALL_INTRINSIC_1	9		INTRINSIC_TYPEVARTUPLE
+24	83	LOAD_CONST	3		<code object Ts at 0x0, file "mg_py313.py", line 8>
+26	26	MAKE_FUNCTION	-		
+28	56	CALL_INTRINSIC_2	5		INTRINSIC_SET_TYPEPARAM_DEFAULT
+30	61	COPY	1		
+32	110	STORE_FAST	0		Ts
+34	52	BUILD_TUPLE	2		
+36	109	STORE_DEREF	2		.type_params
+38	24	LOAD_BUILD_CLASS	-		
+40	34	PUSH_NULL	-		
+42	85	LOAD_FAST	2		.type_params
+44	85	LOAD_FAST	3		K
+46	52	BUILD_TUPLE	2		
+48	83	LOAD_CONST	4		<code object Container at 0x0, file "mg_py313.py", line 8>
+50	26	MAKE_FUNCTION	-		
+52	106	SET_FUNCTION_ATTRIBUTE	8		closure
+54	83	LOAD_CONST	5		'Container'
+56	84	LOAD_DEREF	2		.type_params
+58	55	CALL_INTRINSIC_1	10		INTRINSIC_SUBSCRIPT_GENERIC
+60	111	STORE_FAST_LOAD_FAST	17		.generic_base, .generic_base
+62	53	CALL	3		
+70	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>/K
+0	149	RESUME	0		
+2	91	LOAD_GLOBAL	0		str
+12	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>/Ts
+0	149	RESUME	0		
+2	91	LOAD_GLOBAL	0		tuple
+12	91	LOAD_GLOBAL	2		int
+22	83	LOAD_CONST	0		Ellipsis
+24	52	BUILD_TUPLE	2		
+26	5	BINARY_SUBSCR	-		
+30	117	UNPACK_SEQUENCE	1		
+34	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>/Container
+0	62	COPY_FREE_VARS	2		
+2	149	RESUME	0		
+4	92	LOAD_NAME	0		__name__
+6	114	STORE_NAME	1		__module__
+8	83	LOAD_CONST	0		'Container'
+10	114	STORE_NAME	2		__qualname__
+12	83	LOAD_CONST	1		8
+14	114	STORE_NAME	3		__firstlineno__
+16	25	LOAD_LOCALS	-		
+18	89	LOAD_FROM_DICT_OR_DEREF	0		.type_params
+20	114	STORE_NAME	4		__type_params__
+22	83	LOAD_CONST	2		'return'
+24	92	LOAD_NAME	5		list
+26	25	LOAD_LOCALS	-		
+28	89	LOAD_FROM_DICT_OR_DEREF	1		K
+30	5	BINARY_SUBSCR	-		
+34	52	BUILD_TUPLE	2		
+36	83	LOAD_CONST	3		<code object keys at 0x0, file "mg_py313.py", line 9>
+38	26	MAKE_FUNCTION	-		
+40	106	SET_FUNCTION_ATTRIBUTE	4		annotations
+42	114	STORE_NAME	6		keys
+44	83	LOAD_CONST	4		()
+46	114	STORE_NAME	7		__static_attributes__
+48	103	RETURN_CONST	5		None
+
+## code mg_py313/<generic parameters of Container>/Container/keys
+0	149	RESUME	0		
+2	47	BUILD_LIST	0		
+4	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Mapping>
+0	94	MAKE_CELL	0		V
+2	149	RESUME	0		
+4	83	LOAD_CONST	0		'Mapping'
+6	83	LOAD_CONST	1		'V'
+8	55	CALL_INTRINSIC_1	7		INTRINSIC_TYPEVAR
+10	83	LOAD_CONST	2		<code object V at 0x0, file "mg_py313.py", line 13>
+12	26	MAKE_FUNCTION	-		
+14	56	CALL_INTRINSIC_2	5		INTRINSIC_SET_TYPEPARAM_DEFAULT
+16	61	COPY	1		
+18	109	STORE_DEREF	0		V
+20	52	BUILD_TUPLE	1		
+22	85	LOAD_FAST	0		V
+24	52	BUILD_TUPLE	1		
+26	83	LOAD_CONST	3		<code object Mapping at 0x0, file "mg_py313.py", line 13>
+28	26	MAKE_FUNCTION	-		
+30	106	SET_FUNCTION_ATTRIBUTE	8		closure
+32	52	BUILD_TUPLE	3		
+34	55	CALL_INTRINSIC_1	11		INTRINSIC_TYPEALIAS
+36	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Mapping>/V
+0	149	RESUME	0		
+2	91	LOAD_GLOBAL	0		bytes
+12	36	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Mapping>/Mapping
+0	62	COPY_FREE_VARS	1		
+2	149	RESUME	0		
+4	91	LOAD_GLOBAL	0		dict
+14	91	LOAD_GLOBAL	2		str
+24	84	LOAD_DEREF	0		V
+26	52	BUILD_TUPLE	2		
+28	5	BINARY_SUBSCR	-		
+32	36	RETURN_VALUE	-		

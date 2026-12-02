@@ -1,0 +1,190 @@
+Classfile /com/peregrine/fx/Inner.class
+  SHA-256 checksum e6482d3c864a600438273e3efe9a4f2da5a4512fcce3c137ba48b9323b644b67
+  Compiled from "Inner.java"
+public class com.peregrine.fx.Inner
+  minor version: 0
+  major version: 65
+  flags: (0x0021) ACC_PUBLIC, ACC_SUPER
+  this_class: #8                          // com/peregrine/fx/Inner
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 1, methods: 3, attributes: 4
+Constant pool:
+   #1 = Methodref          #2.#3          // java/lang/Object."<init>":()V
+   #2 = Class              #4             // java/lang/Object
+   #3 = NameAndType        #5:#6          // "<init>":()V
+   #4 = Utf8               java/lang/Object
+   #5 = Utf8               <init>
+   #6 = Utf8               ()V
+   #7 = Fieldref           #8.#9          // com/peregrine/fx/Inner.secret:I
+   #8 = Class              #10            // com/peregrine/fx/Inner
+   #9 = NameAndType        #11:#12        // secret:I
+  #10 = Utf8               com/peregrine/fx/Inner
+  #11 = Utf8               secret
+  #12 = Utf8               I
+  #13 = String             #14            // hidden
+  #14 = Utf8               hidden
+  #15 = Class              #16            // com/peregrine/fx/Inner$Member
+  #16 = Utf8               com/peregrine/fx/Inner$Member
+  #17 = Methodref          #15.#18        // com/peregrine/fx/Inner$Member."<init>":(Lcom/peregrine/fx/Inner;)V
+  #18 = NameAndType        #5:#19         // "<init>":(Lcom/peregrine/fx/Inner;)V
+  #19 = Utf8               (Lcom/peregrine/fx/Inner;)V
+  #20 = Class              #21            // com/peregrine/fx/Inner$1
+  #21 = Utf8               com/peregrine/fx/Inner$1
+  #22 = Methodref          #20.#18        // com/peregrine/fx/Inner$1."<init>":(Lcom/peregrine/fx/Inner;)V
+  #23 = InterfaceMethodref #24.#25        // java/lang/Runnable.run:()V
+  #24 = Class              #26            // java/lang/Runnable
+  #25 = NameAndType        #27:#6         // run:()V
+  #26 = Utf8               java/lang/Runnable
+  #27 = Utf8               run
+  #28 = Methodref          #15.#29        // com/peregrine/fx/Inner$Member.read:()I
+  #29 = NameAndType        #30:#31        // read:()I
+  #30 = Utf8               read
+  #31 = Utf8               ()I
+  #32 = Class              #33            // com/peregrine/fx/Inner$1Local
+  #33 = Utf8               com/peregrine/fx/Inner$1Local
+  #34 = Methodref          #32.#18        // com/peregrine/fx/Inner$1Local."<init>":(Lcom/peregrine/fx/Inner;)V
+  #35 = Methodref          #32.#36        // com/peregrine/fx/Inner$1Local.twice:()I
+  #36 = NameAndType        #37:#31        // twice:()I
+  #37 = Utf8               twice
+  #38 = Class              #39            // com/peregrine/fx/Inner$Nested$Deeper
+  #39 = Utf8               com/peregrine/fx/Inner$Nested$Deeper
+  #40 = Methodref          #38.#3         // com/peregrine/fx/Inner$Nested$Deeper."<init>":()V
+  #41 = Methodref          #38.#42        // com/peregrine/fx/Inner$Nested$Deeper.name:()Ljava/lang/String;
+  #42 = NameAndType        #43:#44        // name:()Ljava/lang/String;
+  #43 = Utf8               name
+  #44 = Utf8               ()Ljava/lang/String;
+  #45 = InvokeDynamic      #0:#46         // #0:makeConcatWithConstants:(IILjava/lang/String;)Ljava/lang/String;
+  #46 = NameAndType        #47:#48        // makeConcatWithConstants:(IILjava/lang/String;)Ljava/lang/String;
+  #47 = Utf8               makeConcatWithConstants
+  #48 = Utf8               (IILjava/lang/String;)Ljava/lang/String;
+  #49 = Utf8               Code
+  #50 = Utf8               LineNumberTable
+  #51 = Utf8               LocalVariableTable
+  #52 = Utf8               this
+  #53 = Utf8               Lcom/peregrine/fx/Inner;
+  #54 = Utf8               outerCall
+  #55 = Utf8               m
+  #56 = Utf8               Lcom/peregrine/fx/Inner$Member;
+  #57 = Utf8               anon
+  #58 = Utf8               Ljava/lang/Runnable;
+  #59 = Utf8               SourceFile
+  #60 = Utf8               Inner.java
+  #61 = Utf8               NestMembers
+  #62 = Class              #63            // com/peregrine/fx/Inner$Visitor
+  #63 = Utf8               com/peregrine/fx/Inner$Visitor
+  #64 = Class              #65            // com/peregrine/fx/Inner$Nested
+  #65 = Utf8               com/peregrine/fx/Inner$Nested
+  #66 = Utf8               BootstrapMethods
+  #67 = String             #68            // \u0001:\u0001:\u0001
+  #68 = Utf8               \u0001:\u0001:\u0001
+  #69 = MethodHandle       6:#70          // REF_invokeStatic java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #70 = Methodref          #71.#72        // java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #71 = Class              #73            // java/lang/invoke/StringConcatFactory
+  #72 = NameAndType        #47:#74        // makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #73 = Utf8               java/lang/invoke/StringConcatFactory
+  #74 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+  #75 = Utf8               InnerClasses
+  #76 = Utf8               Member
+  #77 = Utf8               Local
+  #78 = Utf8               Nested
+  #79 = Utf8               Deeper
+  #80 = Utf8               Visitor
+  #81 = Class              #82            // java/lang/invoke/MethodHandles$Lookup
+  #82 = Utf8               java/lang/invoke/MethodHandles$Lookup
+  #83 = Class              #84            // java/lang/invoke/MethodHandles
+  #84 = Utf8               java/lang/invoke/MethodHandles
+  #85 = Utf8               Lookup
+{
+  private int secret;
+    descriptor: I
+    flags: (0x0002) ACC_PRIVATE
+
+  public com.peregrine.fx.Inner();
+    descriptor: ()V
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=2, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: aload_0
+         5: bipush        7
+         7: putfield      #7                  // Field secret:I
+        10: return
+      LineNumberTable:
+        line 4: 0
+        line 5: 4
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      11     0  this   Lcom/peregrine/fx/Inner;
+
+  private static java.lang.String hidden();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x000a) ACC_PRIVATE, ACC_STATIC
+    Code:
+      stack=1, locals=0, args_size=0
+         0: ldc           #13                 // String hidden
+         2: areturn
+      LineNumberTable:
+        line 7: 0
+
+  public java.lang.String outerCall();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x0001) ACC_PUBLIC
+    Code:
+      stack=4, locals=3, args_size=1
+         0: new           #15                 // class com/peregrine/fx/Inner$Member
+         3: dup
+         4: aload_0
+         5: invokespecial #17                 // Method com/peregrine/fx/Inner$Member."<init>":(Lcom/peregrine/fx/Inner;)V
+         8: astore_1
+         9: new           #20                 // class com/peregrine/fx/Inner$1
+        12: dup
+        13: aload_0
+        14: invokespecial #22                 // Method com/peregrine/fx/Inner$1."<init>":(Lcom/peregrine/fx/Inner;)V
+        17: astore_2
+        18: aload_2
+        19: invokeinterface #23,  1           // InterfaceMethod java/lang/Runnable.run:()V
+        24: aload_1
+        25: invokevirtual #28                 // Method com/peregrine/fx/Inner$Member.read:()I
+        28: new           #32                 // class com/peregrine/fx/Inner$1Local
+        31: dup
+        32: aload_0
+        33: invokespecial #34                 // Method com/peregrine/fx/Inner$1Local."<init>":(Lcom/peregrine/fx/Inner;)V
+        36: invokevirtual #35                 // Method com/peregrine/fx/Inner$1Local.twice:()I
+        39: new           #38                 // class com/peregrine/fx/Inner$Nested$Deeper
+        42: dup
+        43: invokespecial #40                 // Method com/peregrine/fx/Inner$Nested$Deeper."<init>":()V
+        46: invokevirtual #41                 // Method com/peregrine/fx/Inner$Nested$Deeper.name:()Ljava/lang/String;
+        49: invokedynamic #45,  0             // InvokeDynamic #0:makeConcatWithConstants:(IILjava/lang/String;)Ljava/lang/String;
+        54: areturn
+      LineNumberTable:
+        line 20: 0
+        line 21: 9
+        line 25: 18
+        line 29: 24
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0      55     0  this   Lcom/peregrine/fx/Inner;
+            9      46     1     m   Lcom/peregrine/fx/Inner$Member;
+           18      37     2  anon   Ljava/lang/Runnable;
+}
+SourceFile: "Inner.java"
+NestMembers:
+  com/peregrine/fx/Inner$Visitor
+  com/peregrine/fx/Inner$Nested
+  com/peregrine/fx/Inner$Nested$Deeper
+  com/peregrine/fx/Inner$Member
+  com/peregrine/fx/Inner$1Local
+  com/peregrine/fx/Inner$1
+BootstrapMethods:
+  0: #69 REF_invokeStatic java/lang/invoke/StringConcatFactory.makeConcatWithConstants:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #67 \u0001:\u0001:\u0001
+InnerClasses:
+  #76= #15 of #8;                         // Member=class com/peregrine/fx/Inner$Member of class com/peregrine/fx/Inner
+  #20;                                    // class com/peregrine/fx/Inner$1
+  #77= #32;                               // Local=class com/peregrine/fx/Inner$1Local
+  static #78= #64 of #8;                  // Nested=class com/peregrine/fx/Inner$Nested of class com/peregrine/fx/Inner
+  static #79= #38 of #64;                 // Deeper=class com/peregrine/fx/Inner$Nested$Deeper of class com/peregrine/fx/Inner$Nested
+  public static #80= #62 of #8;           // Visitor=class com/peregrine/fx/Inner$Visitor of class com/peregrine/fx/Inner
+  public static final #85= #81 of #83;    // Lookup=class java/lang/invoke/MethodHandles$Lookup of class java/lang/invoke/MethodHandles

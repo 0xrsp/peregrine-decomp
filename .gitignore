@@ -1,4 +1,5 @@
 build/
+!tests/fixtures/managed/dotnet/build/
 out/
 .vs/
 .vscode/
@@ -11,3 +12,4 @@ imgui.ini
 *.pgdb
 *.pgdb.tmp
 .toolchains/
+.corpus/

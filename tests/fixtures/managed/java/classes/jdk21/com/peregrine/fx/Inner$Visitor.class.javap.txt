@@ -1,0 +1,116 @@
+Classfile /com/peregrine/fx/Inner$Visitor.class
+  SHA-256 checksum 3a30022a82ac7d946d75c13398ab34c5659491bacc758a4c82a962c1882259de
+  Compiled from "Inner.java"
+public interface com.peregrine.fx.Inner$Visitor<R extends java.lang.Object>
+  minor version: 0
+  major version: 65
+  flags: (0x0601) ACC_PUBLIC, ACC_INTERFACE, ACC_ABSTRACT
+  this_class: #5                          // com/peregrine/fx/Inner$Visitor
+  super_class: #7                         // java/lang/Object
+  interfaces: 0, fields: 0, methods: 3, attributes: 5
+Constant pool:
+   #1 = InvokeDynamic      #0:#2          // #0:visit:(Ljava/lang/Object;)Lcom/peregrine/fx/Inner$Visitor;
+   #2 = NameAndType        #3:#4          // visit:(Ljava/lang/Object;)Lcom/peregrine/fx/Inner$Visitor;
+   #3 = Utf8               visit
+   #4 = Utf8               (Ljava/lang/Object;)Lcom/peregrine/fx/Inner$Visitor;
+   #5 = Class              #6             // com/peregrine/fx/Inner$Visitor
+   #6 = Utf8               com/peregrine/fx/Inner$Visitor
+   #7 = Class              #8             // java/lang/Object
+   #8 = Utf8               java/lang/Object
+   #9 = Utf8               (Ljava/lang/Object;)Ljava/lang/Object;
+  #10 = Utf8               MethodParameters
+  #11 = Utf8               o
+  #12 = Utf8               Signature
+  #13 = Utf8               (Ljava/lang/Object;)TR;
+  #14 = Utf8               constant
+  #15 = Utf8               Code
+  #16 = Utf8               LineNumberTable
+  #17 = Utf8               LocalVariableTable
+  #18 = Utf8               r
+  #19 = Utf8               Ljava/lang/Object;
+  #20 = Utf8               LocalVariableTypeTable
+  #21 = Utf8               TR;
+  #22 = Utf8               <R:Ljava/lang/Object;>(TR;)Lcom/peregrine/fx/Inner$Visitor<TR;>;
+  #23 = Utf8               lambda$constant$0
+  #24 = Utf8               (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #25 = Utf8               <R:Ljava/lang/Object;>Ljava/lang/Object;
+  #26 = Utf8               SourceFile
+  #27 = Utf8               Inner.java
+  #28 = Utf8               NestHost
+  #29 = Class              #30            // com/peregrine/fx/Inner
+  #30 = Utf8               com/peregrine/fx/Inner
+  #31 = Utf8               BootstrapMethods
+  #32 = MethodType         #9             //  (Ljava/lang/Object;)Ljava/lang/Object;
+  #33 = MethodHandle       6:#34          // REF_invokeStatic com/peregrine/fx/Inner$Visitor.lambda$constant$0:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #34 = InterfaceMethodref #5.#35         // com/peregrine/fx/Inner$Visitor.lambda$constant$0:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #35 = NameAndType        #23:#24        // lambda$constant$0:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+  #36 = MethodHandle       6:#37          // REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #37 = Methodref          #38.#39        // java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #38 = Class              #40            // java/lang/invoke/LambdaMetafactory
+  #39 = NameAndType        #41:#42        // metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #40 = Utf8               java/lang/invoke/LambdaMetafactory
+  #41 = Utf8               metafactory
+  #42 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #43 = Utf8               InnerClasses
+  #44 = Utf8               Visitor
+  #45 = Class              #46            // java/lang/invoke/MethodHandles$Lookup
+  #46 = Utf8               java/lang/invoke/MethodHandles$Lookup
+  #47 = Class              #48            // java/lang/invoke/MethodHandles
+  #48 = Utf8               java/lang/invoke/MethodHandles
+  #49 = Utf8               Lookup
+{
+  public abstract R visit(java.lang.Object);
+    descriptor: (Ljava/lang/Object;)Ljava/lang/Object;
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+    MethodParameters:
+      Name                           Flags
+      o
+    Signature: #13                          // (Ljava/lang/Object;)TR;
+
+  public static <R extends java.lang.Object> com.peregrine.fx.Inner$Visitor<R> constant(R);
+    descriptor: (Ljava/lang/Object;)Lcom/peregrine/fx/Inner$Visitor;
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokedynamic #1,  0              // InvokeDynamic #0:visit:(Ljava/lang/Object;)Lcom/peregrine/fx/Inner$Visitor;
+         6: areturn
+      LineNumberTable:
+        line 35: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       7     0     r   Ljava/lang/Object;
+      LocalVariableTypeTable:
+        Start  Length  Slot  Name   Signature
+            0       7     0     r   TR;
+    MethodParameters:
+      Name                           Flags
+      r
+    Signature: #22                          // <R:Ljava/lang/Object;>(TR;)Lcom/peregrine/fx/Inner$Visitor<TR;>;
+
+  private static java.lang.Object lambda$constant$0(java.lang.Object, java.lang.Object);
+    descriptor: (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    flags: (0x100a) ACC_PRIVATE, ACC_STATIC, ACC_SYNTHETIC
+    Code:
+      stack=1, locals=2, args_size=2
+         0: aload_0
+         1: areturn
+      LineNumberTable:
+        line 35: 0
+      LocalVariableTable:
+        Start  Length  Slot  Name   Signature
+            0       2     0     r   Ljava/lang/Object;
+            0       2     1     o   Ljava/lang/Object;
+}
+Signature: #25                          // <R:Ljava/lang/Object;>Ljava/lang/Object;
+SourceFile: "Inner.java"
+NestHost: class com/peregrine/fx/Inner
+BootstrapMethods:
+  0: #36 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #32 (Ljava/lang/Object;)Ljava/lang/Object;
+      #33 REF_invokeStatic com/peregrine/fx/Inner$Visitor.lambda$constant$0:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+      #32 (Ljava/lang/Object;)Ljava/lang/Object;
+InnerClasses:
+  public static #44= #5 of #29;           // Visitor=class com/peregrine/fx/Inner$Visitor of class com/peregrine/fx/Inner
+  public static final #49= #45 of #47;    // Lookup=class java/lang/invoke/MethodHandles$Lookup of class java/lang/invoke/MethodHandles

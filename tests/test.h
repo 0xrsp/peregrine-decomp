@@ -43,12 +43,77 @@ struct TestAutoReg {
 
 // Fixture directory (built by CMake) and a helper to build paths inside it.
 const char* fixture_path(const char* file, char* buf, u32 cap);
+// Large generated fixtures live in the uncommitted corpus (%PEREGRINE_CORPUS%, e.g. K:\...\.corpus): the path of
+// `rel` inside it, or null when the variable isn't set or the file is missing (tests then skip with a printed note).
+const char* corpus_path(const char* rel, char* buf, u32 cap);
+
+// Mutation-fuzz targets (one per parser, docs/MANAGED.md §5): `seed` returns a malloc'd valid input; `run` parses a
+// mutated copy (null = the default: program_open_buffer + analysis + formatting every instruction + manifest /
+// metadata / resources). `peregrine-tests --fuzz N` and the quick fuzz pass run every registered target.
+//     static u8* my_seed(u64* size) { ... }
+//     FUZZ_TARGET(fuzz_dex, "dex", my_seed, nullptr);
+struct FuzzTarget {
+    const char* name;
+    u8* (*seed)(u64* size);
+    void (*run)(const u8* data, u64 size);
+    FuzzTarget* next;
+    bool long_only;         // large seeds: only in `--fuzz N` runs, not in the quick pass (FUZZ_TARGET_LONG)
+};
+void fuzz_register(FuzzTarget* t);
+FuzzTarget* fuzz_targets();
+struct FuzzAutoReg {
+    FuzzAutoReg(FuzzTarget* t) { fuzz_register(t); }
+};
+#define FUZZ_TARGET(var, label, seed_fn, run_fn)                       \
+    static FuzzTarget var = { label, seed_fn, run_fn, nullptr };       \
+    static FuzzAutoReg var##_auto(&var)
+#define FUZZ_TARGET_LONG(var, label, seed_fn, run_fn)                  \
+    static FuzzTarget var = { label, seed_fn, run_fn, nullptr, true }; \
+    static FuzzAutoReg var##_auto(&var)
+// The default fuzz body (also usable from a custom `run`): open + analyse + format + providers. Never crashes.
+void fuzz_default_run(const u8* data, u64 size);
+
+// Stored (uncompressed) zip built in memory (tests/test_util_zip.cpp); free() the result.
+struct TestZipEntry {
+    const char* name;
+    const u8* data;
+    u64 size;
+};
+u8* test_zip_build(const TestZipEntry* entries, u32 count, u64* size);
 
 // Tests defined in the other files.
 void test_fixtures();
 void test_fuzz_quick();
-// Mutation fuzzing of the loader + analysis over the fixtures. Returns the number of crashes.
+// Mutation fuzzing of the loader + analysis over the fixtures. Returns the number of crashes (+ hangs, which end the
+// process, + inputs over the allocation limit).
 u32 run_fuzz(u32 iterations, u64 seed);
+// Options of long fuzz runs (test_main.cpp: `--fuzz N [seed] [--only a,b] [--hang-ms T] [--alloc-mib M]`).
+struct HdFuzzOptions {
+    const char* only[32];   // run only the fixtures / targets whose name contains one of these (case-insensitive)
+    u32 only_count;
+    u32 hang_ms;            // one input running longer: saved as fuzz_hang_*.bin, the process exits with code 3
+    u32 alloc_mib;          // commit growth during one input above this: saved as fuzz_alloc_*.bin, counted as a failure
+    bool stats;             // per-target time / slowest input / peak commit
+    bool keep_current;      // --keep-current: each input written to fuzz_current.bin before it runs
+};
+extern HdFuzzOptions g_hd_fuzz;
+// Watchdog around one input (fuzz and corpus runs; a thread started on first use): when it runs longer than
+// g_hd_fuzz.hang_ms (0 = no limit), `data` (may be null) is saved as fuzz_hang_<what>_<iteration>.bin in the fixture
+// directory and the process exits with code 3. hd_watch_end returns the peak commit growth (bytes) seen meanwhile.
+void hd_watch_begin(const char* what, u32 iteration, const u8* data, u64 size);
+u64 hd_watch_end();
+u64 hd_commit_now();        // process private commit (bytes)
+bool hd_limit_memory(u64 bytes);    // caps this process's commit (job object); long fuzz / corpus runs
+// Sampling profiler of the calling thread when %HD_PROFILE% names an output file (tests/test_hd_prof.cpp).
+void hd_prof_start();
+void hd_prof_stop();
+// Fuzz target names, one per line.
+void fuzz_list();
+// Runs the first target whose name contains `target` (no match: the default body) once on a saved input.
+u32 fuzz_replay(const char* target, const char* file);
+// `--corpus [dir]`: loads + analyses every file below %PEREGRINE_CORPUS% (or `dir`) and prints one line per file
+// (tests/test_hd_corpus.cpp). Returns the number of crashes / hangs.
+u32 run_corpus(const char* dir, const char* only, const char* tsv_out);
 
 // ---- lld /MAP files (tests/mapfile.cpp) ----
 

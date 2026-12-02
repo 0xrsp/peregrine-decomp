@@ -1,10 +1,12 @@
 #include "app/views.h"
 #include "app/calltree_view.h"
+#include "app/emu_ui.h"
 #include "export/patch.h"
 #include "mcp/host.h"
 #include "app/goto_ui.h"
 #include "app/graph_canvas.h"
 #include "app/graph_view.h"
+#include "app/mg_ui.h"
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/ui.h"
@@ -34,7 +36,7 @@ static f64 s_panels_ms_max;             // dev: slowest panel pass since the las
 
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Call graph", "Calls",
-    "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame", "Project",
+    "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame", "Project", "Manifest", "Metadata",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
 
@@ -138,10 +140,11 @@ void ui_focus_panel(u8 p) {
 static u8 layout_sibling(u8 panel) {
     if (panel_is_listing(panel)) return PANEL_LISTING;
     switch (panel) {
-        case PANEL_SUMMARY: case PANEL_SEGMENTS: case PANEL_MEMBERS: case PANEL_MEMMAP: case PANEL_TYPES: return PANEL_SUMMARY;
+        case PANEL_SUMMARY: case PANEL_SEGMENTS: case PANEL_MEMBERS: case PANEL_MEMMAP: case PANEL_TYPES: case PANEL_MANIFEST:
+            return PANEL_SUMMARY;
         case PANEL_FUNCTIONS: case PANEL_SYMBOLS: case PANEL_STRINGS: case PANEL_IMPORTS: case PANEL_EXPORTS: case PANEL_PROJECT:
             return PANEL_FUNCTIONS;
-        case PANEL_GRAPH: case PANEL_CALLGRAPH: case PANEL_DECOMP: case PANEL_IL: return PANEL_LISTING;
+        case PANEL_GRAPH: case PANEL_CALLGRAPH: case PANEL_DECOMP: case PANEL_IL: case PANEL_METADATA: return PANEL_LISTING;
         case PANEL_HEX: case PANEL_FRAME: return PANEL_HEX;
         default: return PANEL_XREFS;        // Xrefs, Calls, Bookmarks, Search
     }
@@ -233,6 +236,7 @@ static Rva start_address(const Image* img) {
 
 static void doc_destroy(Doc* d) {
     if (!d) return;
+    emu_ui_doc_closing(d->ses);
     session_destroy(d->ses);
     free(d);
 }
@@ -273,6 +277,7 @@ void views_close_all() {
     clisting_shutdown();
     project_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);
+    emu_ui_shutdown();
     decomp_ui_shutdown();
     types_ui_shutdown();
 }
@@ -385,6 +390,7 @@ static void reload() {
     if (d->ses->db.dirty) save_doc(d, true);        // the edits come back with the database
     char err[256];
     const LoadOptions load = d->ses->load;     // session_open copies the member string first
+    emu_ui_doc_closing(d->ses);                // the emulator's image goes away
     if (!session_open(d->ses, path, db8, &load, err, sizeof(err))) {
         open_error(d->ses->prog.path[0] ? d->ses->prog.path : d->name, err);
         close_doc(g_ui.cur);
@@ -394,7 +400,7 @@ static void reload() {
 }
 
 bool views_poll() {
-    bool any = false;
+    bool any = emu_ui_poll();
     for (u32 i = 0; i < g_ui.doc_count; ++i) {
         Doc* d = g_ui.docs[i];
         const bool first = d->ses->an == nullptr;
@@ -431,6 +437,7 @@ void views_file_dialog_initial(u8 kind, wchar_t* path, u32 cap) {
     if (cap) path[0] = 0;
     char p8[1024];
     if (kind == FD_SAVE_PROJECT && project_ui_default_path(p8, sizeof(p8))) wide_from_utf8(path, cap, p8);
+    if (kind == FD_EXTRACT_MEMBER || kind == FD_EXTRACT_ALL) mg_members_dialog_initial(kind, path, cap);
 }
 
 const FileDialogSpec* views_file_dialog_spec(u8 kind) {
@@ -445,6 +452,8 @@ const FileDialogSpec* views_file_dialog_spec(u8 kind) {
         { L"Import symbols", L"Symbol maps (*.map, *.txt, *.sym)\0*.map;*.txt;*.sym\0All files\0*.*\0", nullptr, false },
         { L"Add a block from a file", L"All files\0*.*\0", nullptr, false },
         { L"Save project as", L"Projects (*.pgproj)\0*.pgproj\0All files\0*.*\0", L"pgproj", true },
+        { L"Extract member", L"All files\0*.*\0", nullptr, true },
+        { L"Extract every member into a folder", nullptr, nullptr, false, true },
     };
     return kind < FD_COUNT ? &specs[kind] : &specs[0];
 }
@@ -468,6 +477,7 @@ void views_file_chosen(u8 kind, const wchar_t* path) {
         case FD_EXPORT_LISTING: case FD_EXPORT_JSON: case FD_EXPORT_BINEXPORT: case FD_EXPORT_PATCHED: case FD_IMPORT_SYMBOLS:
             export_ui_save(kind, path);
             break;
+        case FD_EXTRACT_MEMBER: case FD_EXTRACT_ALL: mg_members_file_chosen(kind, path); break;
         default: break;
     }
 }
@@ -558,18 +568,20 @@ static bool scope_active(u8 scope) {
     switch (scope) {
         case KS_GLOBAL: return true;
         case KS_LISTING: return panel_is_listing(f) || f == PANEL_GRAPH || f == PANEL_DECOMP;
-        case KS_LIST: return panel_is_list(f);
-        case KS_NAV: return panel_is_listing(f) || f == PANEL_GRAPH || f == PANEL_DECOMP || panel_is_list(f) || f == PANEL_HEX;
-        case KS_CODE: return panel_is_listing(f) || f == PANEL_DECOMP || f == PANEL_HEX;
+        case KS_LIST: return panel_is_list(f) || mg_ui_panel(f);
+        case KS_NAV: return panel_is_listing(f) || f == PANEL_GRAPH || f == PANEL_DECOMP || panel_is_list(f) || f == PANEL_HEX || mg_ui_panel(f);
+        case KS_CODE: return panel_is_listing(f) || f == PANEL_DECOMP || f == PANEL_HEX || mg_ui_panel(f);
         case KS_GRAPH: return panel_is_graph(f);
         default: return false;
     }
 }
 
 static void run_command(u8 cmd) {
+    if (emu_ui_command(cmd)) return;
     Session* s = ui_ses();
     if (g_ui.focus == PANEL_DECOMP && decomp_ui_command(cmd)) return;     // its own cursor, names and comments
     if (panel_is_listing(g_ui.focus) && clisting_command(ui_nav(), cmd)) return;     // a listing in C mode
+    if (mg_ui_panel(g_ui.focus) && mg_ui_command(g_ui.focus, cmd)) return;            // Members / Manifest / Metadata
     switch (cmd) {
         case CMD_OPEN: s_open_dialog = true; break;
         case CMD_CLOSE: if (g_ui.doc_count) close_doc(g_ui.cur); break;
@@ -642,6 +654,9 @@ static void run_command(u8 cmd) {
         case CMD_SHOW_TYPES: ui_focus_panel(PANEL_TYPES); break;
         case CMD_SET_TYPE: types_ui_set_type(); break;
         case CMD_SHOW_PROJECT: ui_focus_panel(PANEL_PROJECT); break;
+        case CMD_SHOW_MEMBERS: ui_focus_panel(PANEL_MEMBERS); break;
+        case CMD_SHOW_MANIFEST: ui_focus_panel(PANEL_MANIFEST); break;
+        case CMD_SHOW_METADATA: ui_focus_panel(PANEL_METADATA); break;
         case CMD_LISTING_C: listing_view_toggle_c(); break;
         case CMD_MAKE_ARRAY: types_ui_make_array(); break;
         case CMD_EQUATE: types_ui_equate(); break;
@@ -817,9 +832,10 @@ static void draw_menu(bool* quit) {
             { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLGRAPH, CMD_SHOW_CALLGRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
             { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS }, { PANEL_DECOMP, CMD_SHOW_DECOMP },
             { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES }, { PANEL_FRAME, CMD_SHOW_FRAME }, { PANEL_PROJECT, CMD_SHOW_PROJECT },
+            { PANEL_MEMBERS, CMD_SHOW_MEMBERS }, { PANEL_MANIFEST, CMD_SHOW_MANIFEST }, { PANEL_METADATA, CMD_SHOW_METADATA },
         };
         for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1], true, *ui_panel_open(pc[0]));     // ✓ = open
-        static const u8 extra[] = { PANEL_SEARCH, PANEL_MEMBERS, PANEL_MEMMAP };
+        static const u8 extra[] = { PANEL_SEARCH, PANEL_MEMMAP };
         for (u8 p : extra)
             if (ImGui::MenuItem(panel_name(p), nullptr, *ui_panel_open(p))) ui_focus_panel(p);
 
@@ -836,6 +852,7 @@ static void draw_menu(bool* quit) {
         ImGui::MenuItem("ImGui demo", nullptr, &s_show_demo);
         ImGui::EndMenu();
     }
+    emu_ui_menu();
     if (ImGui::BeginMenu("Help")) {
         menu_item("Keyboard shortcuts", CMD_HELP);
         if (ImGui::MenuItem("About")) s_show_about = true;
@@ -895,7 +912,7 @@ static void draw_status_bar() {
                 const Nav* nv = ui_nav();
                 const Segment* seg = image_segment_at(&s->prog.img, nv->cursor);
                 const u32 f = s->an ? an_func_containing(s->an, nv->cursor) : NONE;
-                ImGui::Text("%0*llX  %s  %s", s->lix ? (int)s->lix->addr_digits : 16, (unsigned long long)ui_va(nv->cursor), seg ? seg->name : "",
+                ImGui::Text("%0*llX  %s  %s", s->lix ? (int)s->lix->addr_digits : 16, (unsigned long long)ui_va(nv->cursor), seg ? seg_display_name(seg) : "",
                             f != NONE ? db_func_name(&s->db, s->an, f, name, sizeof(name)) : "");
                 if (s->an) {
                     ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
@@ -980,7 +997,10 @@ static void draw_help() {
                 { "Drop files", "Open them (one tab each)", "anywhere" },
                 { "Right-click", "Edit / patch menu of the line (rename, comment, assemble, NOP, branches, revert)", "listing" },
                 { "Type hex digits", "Patch the byte at the cursor (two digits each)", "hex" },
-                { "Double-click", "Open the member in a new tab", "Members" },
+                { "Double-click", "Open the member in a new tab (folders: open / close)", "Members" },
+                { "Right-click", "Open, open as, extract, extract all, copy the member path", "Members" },
+                { "Click a header", "Sort by the column (again: descending, then file order)", "Metadata" },
+                { "Double-click", "Go to the row's address", "Metadata" },
             };
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -1031,6 +1051,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_SEGMENTS), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_MEMBERS), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_MEMMAP), left_top);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_MANIFEST), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_FUNCTIONS), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_SYMBOLS), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_STRINGS), left_bottom);
@@ -1041,6 +1062,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLGRAPH), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_DECOMP), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_IL), main);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_METADATA), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_TYPES), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_FRAME), bottom_right);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_PROJECT), left_bottom);
@@ -1146,6 +1168,7 @@ static void script_state_line(u32 step) {
                 host_ui_requests(), diff_ui_state());
         fprintf(s_script.out, "  %s  %s  project: %s\n", decomp_ui_state(), decomp_options_state(), project_ui_state());
         fprintf(s_script.out, "  c: %s\n", clisting_state(nv));
+        fprintf(s_script.out, "  emu: %s\n", emu_ui_state());
         // The cursor line's text and the next few (typed data fields, equates).
         fprintf(s_script.out, "  types: %s datatypes=%u equates=%u stackvars=%u expanded=%u\n", types_ui_state(),
                 s && s->loaded ? s->db.tables[UT_DATATYPE].count : 0, s && s->loaded ? s->db.tables[UT_EQUATE].count : 0,
@@ -1167,6 +1190,7 @@ static void script_state_line(u32 step) {
     fprintf(s_script.out, "  %s\n", graph);
     callgraph_view_state(graph, sizeof(graph));
     fprintf(s_script.out, "  %s\n", graph);
+    fprintf(s_script.out, "  %s\n", mg_ui_state());
     const ImGuiContext& g = *GImGui;
     fprintf(s_script.out, "  mouse=%.0f,%.0f hovered_window=\"%s\" analysis_ms=%.1f index_ms=%.1f items=%u chunks=%u panels_ms_max=%.2f\n", g.IO.MousePos.x,
             g.IO.MousePos.y, g.HoveredWindow ? g.HoveredWindow->Name : "-", s && s->gen ? s->gen->analysis_ms : 0.0,
@@ -1189,7 +1213,7 @@ static const char* script_text(const char* in) {
 
 static void script_frame(bool* quit) {
     Script& sc = s_script;
-    if (!sc.active || views_busy()) return;     // wait for the analyses
+    if (!sc.active || views_busy() || emu_ui_running()) return;     // wait for the analyses and emulator runs
     for (u32 i = 0; i < g_ui.doc_count; ++i)
         if (g_ui.docs[i]->ses->loaded && !g_ui.docs[i]->ses->an) return;
     ImGuiIO& io = ImGui::GetIO();
@@ -1237,7 +1261,8 @@ static void script_frame(bool* quit) {
         return;
     }
     if (!strncmp(tok, "file:", 5)) {               // file:<kind>:<path>, what a file dialog would pick
-        static const char* const kinds[FD_COUNT] = { "", "diff", "openas", "listing", "json", "binexport", "patched", "symbols", "memmap", "project" };
+        static const char* const kinds[FD_COUNT] = { "", "diff", "openas", "listing", "json", "binexport", "patched", "symbols", "memmap", "project",
+                                                     "extract", "extractall" };
         const char* colon = strchr(tok + 5, ':');
         for (u8 k = 1; colon && k < FD_COUNT; ++k)
             if (!strncmp(tok + 5, kinds[k], colon - (tok + 5)) && strlen(kinds[k]) == (size_t)(colon - (tok + 5))) {
@@ -1245,6 +1270,16 @@ static void script_frame(bool* quit) {
                 wide_from_utf8(path, 1024, colon + 1);
                 views_file_chosen(k, path);
             }
+        sc.wait = 2;
+        return;
+    }
+    if (!strncmp(tok, "member:", 7)) {             // member:<path>: select it in the Members tree (levels expanded)
+        if (!mg_members_reveal(script_text(tok + 7)) && sc.out) fprintf(sc.out, "member not found: %s\n", tok + 7);
+        sc.wait = 2;
+        return;
+    }
+    if (!strncmp(tok, "mdtable:", 8)) {            // mdtable:<name>: show that Metadata table
+        if (!mg_metadata_select(script_text(tok + 8)) && sc.out) fprintf(sc.out, "no metadata table: %s\n", tok + 8);
         sc.wait = 2;
         return;
     }
@@ -1358,6 +1393,8 @@ void views_draw(bool* quit) {
     frame_view_draw();
     project_view_draw();
     members_view_draw();
+    mg_manifest_view_draw();
+    mg_metadata_view_draw();
     memmap_view_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);
     static bool s_started;
@@ -1365,6 +1402,7 @@ void views_draw(bool* quit) {
     s_started = true;
     listing_view_draw(0);
     draw_graph_panels();
+    emu_ui_draw();
     const f64 panels_ms = (timer_now() - t0) * 1000.0;
     if (panels_ms > s_panels_ms_max) s_panels_ms_max = panels_ms;
     Rva target = RVA_NONE;

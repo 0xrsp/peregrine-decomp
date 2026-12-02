@@ -1,0 +1,4016 @@
+# Python 3.14.10, magic 2b0e0d0a, marshal version 5, 38 code objects
+
+## code mg_py35
+name: <module>
+qualname: <module>
+filename: mg_py35.py
+firstlineno: 1
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 8
+flags: 0x00000000 0x0
+consts: 50
+  0: 'Peregrine pyc fixture: syntax valid on every Python 3.5+ (module docstring).'
+  1: None
+  2: ('OrderedDict', 'namedtuple')
+  3: ('*',)
+  4: ('sibling',)
+  5: ('parent',)
+  6: 1267650600228229401496703205376
+  7: 3.25
+  8: b'\x00\x01peregrine\xff'
+  9: 'ünïcöde € 😀'
+  10: True
+  11: 'Point'
+  12: 'x y'
+  13: 'e'
+  14: <code arith line 22>
+  15: <code compare line 44>
+  16: <code containers line 63>
+  17: <code comprehensions line 81>
+  18: <code generators line 91>
+  19: <code make_counter line 99>
+  20: <code make_adders line 113>
+  21: <code use_global line 120>
+  22: <code decorator line 128>
+  23: <code decorator_factory line 134>
+  24: 't'
+  25: <code decorated line 141>
+  26: <code Meta line 148>
+  27: 'Meta'
+  28: <code Base line 153>
+  29: 'Base'
+  30: <code Derived line 160>
+  31: 'Derived'
+  32: ('metaclass', 'flag')
+  33: <code exceptions line 193>
+  34: <code loops line 216>
+  35: <code calls line 244>
+  36: <code formatting line 256>
+  37: <code coroutine line 263>
+  38: <code conditional line 272>
+  39: <code many_consts line 283>
+  40: '__main__'
+  41: ('d',)
+  42: -7
+  43: -340282366920938463463374607431768211456
+  44: (2-3j)
+  45: (1, 2.5, 'three', (4, b'five'), None, True, False, Ellipsis)
+  46: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+  47: (3,)
+  48: (0,)
+  49: (2,)
+names: 50 __doc__ os sys system collections OrderedDict OD namedtuple os.path  sibling parent par CONST_INT CONST_NEG CONST_BIG CONST_HUGE_NEG CONST_FLOAT CONST_COMPLEX CONST_BYTES CONST_STR CONST_TUPLE CONST_LONG_STR Point arith compare containers comprehensions generators make_counter make_adders _g use_global decorator decorator_factory decorated type Meta object Base Derived exceptions loops calls formatting coroutine conditional many_consts __name__ print
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 452 bytes 8000520074005e005201490174015e005201490274035e005202490448057406480774071f005e005203490835021f005e0152044909480a740a1f005e0252054909480b740c1f005e2a740d522a740e5206740f522b741052077411522c74125208741352097414522d7415522e74165d072100520b520c34020000000000007417522f520d5e052f01520e17006c026c017418520f1700741952101700741a52111700741b52121700741c5230521317006c01741d52141700741e5e00731f5215170074205216170074215217170074225d215d222100521834010000000000005231521917006c0134000000000000003400000000000000742315002100521a1700521b5d243403000000000000742515002100521c1700521d5d263403000000000000742715002100521e1700521f5d275d25520a52203705000000000000742852211700742952221700742a52231700742b52241700742c52251700742d52261700742e52271700742f5d30522838580000642300001c005d3121005d1821005e015e025e04522937030000000000005d1921005e015e0234020000000000005d1a21005e03340100000000000034030000000000001f005201230052012300
+exceptiontable: 
+linetable: f003010101d90052db0009db0014df0035dc0015dd0015dd001ce00c0e8009d80c0e8009d80c2b8009d81139800ed80e12800bd81016800dd80e26800bd80c278009d80e45800bd81119800ed9081290379845d308228005f10613011ea011f50013011ef22c10010df2260f0138f224070134f21405010df4100b0115f21c010134f0080006078002f20605010ef210030113f20c040110f00e00020bd901129033d30117f302020111f303000218f30300020bf004020111f40a0201358834f400020135f40a0401138836f400040113f40e1e012488649864a814f5001e0124f2420114010df22e190111f23809012df218040115f20e060121f21208012ff21644020110f04e0400040c887ad40319d904098925900190319801d40a1a9947a041a0719b4da93ab061ab3dd60439f10300041a
+dis:
+  0          0       RESUME                   0
+
+  1          2       LOAD_CONST               0 ('Peregrine pyc fixture: syntax valid on every Python 3.5+ (module docstring).')
+             4       STORE_NAME               0 (__doc__)
+
+  2          6       LOAD_SMALL_INT           0
+             8       LOAD_CONST               1 (None)
+            10       IMPORT_NAME              1 (os)
+            12       STORE_NAME               1 (os)
+
+  3         14       LOAD_SMALL_INT           0
+            16       LOAD_CONST               1 (None)
+            18       IMPORT_NAME              2 (sys)
+            20       STORE_NAME               3 (system)
+
+  4         22       LOAD_SMALL_INT           0
+            24       LOAD_CONST               2 (('OrderedDict', 'namedtuple'))
+            26       IMPORT_NAME              4 (collections)
+            28       IMPORT_FROM              5 (OrderedDict)
+            30       STORE_NAME               6 (OD)
+            32       IMPORT_FROM              7 (namedtuple)
+            34       STORE_NAME               7 (namedtuple)
+            36       POP_TOP
+
+  5         38       LOAD_SMALL_INT           0
+            40       LOAD_CONST               3 (('*',))
+            42       IMPORT_NAME              8 (os.path)
+            44       CALL_INTRINSIC_1         2 (INTRINSIC_IMPORT_STAR)
+            46       POP_TOP
+
+  6         48       LOAD_SMALL_INT           1
+            50       LOAD_CONST               4 (('sibling',))
+            52       IMPORT_NAME              9
+            54       IMPORT_FROM             10 (sibling)
+            56       STORE_NAME              10 (sibling)
+            58       POP_TOP
+
+  7         60       LOAD_SMALL_INT           2
+            62       LOAD_CONST               5 (('parent',))
+            64       IMPORT_NAME              9
+            66       IMPORT_FROM             11 (parent)
+            68       STORE_NAME              12 (par)
+            70       POP_TOP
+
+  9         72       LOAD_SMALL_INT          42
+            74       STORE_NAME              13 (CONST_INT)
+
+ 10         76       LOAD_CONST              42 (-7)
+            78       STORE_NAME              14 (CONST_NEG)
+
+ 11         80       LOAD_CONST               6 (1267650600228229401496703205376)
+            82       STORE_NAME              15 (CONST_BIG)
+
+ 12         84       LOAD_CONST              43 (-340282366920938463463374607431768211456)
+            86       STORE_NAME              16 (CONST_HUGE_NEG)
+
+ 13         88       LOAD_CONST               7 (3.25)
+            90       STORE_NAME              17 (CONST_FLOAT)
+
+ 14         92       LOAD_CONST              44 ((2-3j))
+            94       STORE_NAME              18 (CONST_COMPLEX)
+
+ 15         96       LOAD_CONST               8 (b'\x00\x01peregrine\xff')
+            98       STORE_NAME              19 (CONST_BYTES)
+
+ 16        100       LOAD_CONST               9 ('ünïcöde € 😀')
+           102       STORE_NAME              20 (CONST_STR)
+
+ 17        104       LOAD_CONST              45 ((1, 2.5, 'three', (4, b'five'), None, True, False, Ellipsis))
+           106       STORE_NAME              21 (CONST_TUPLE)
+
+ 18        108       LOAD_CONST              46 ('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')
+           110       STORE_NAME              22 (CONST_LONG_STR)
+
+ 19        112       LOAD_NAME                7 (namedtuple)
+           114       PUSH_NULL
+           116       LOAD_CONST              11 ('Point')
+           118       LOAD_CONST              12 ('x y')
+           120       CALL                     2
+           128       STORE_NAME              23 (Point)
+
+ 22        130       LOAD_CONST              47 ((3,))
+           132       LOAD_CONST              13 ('e')
+           134       LOAD_SMALL_INT           5
+           136       BUILD_MAP                1
+           138       LOAD_CONST              14 (<code object arith at 0x0, file "mg_py35.py", line 22>)
+           140       MAKE_FUNCTION
+           142       SET_FUNCTION_ATTRIBUTE   2 (kwdefaults)
+           144       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+           146       STORE_NAME              24 (arith)
+
+ 44        148       LOAD_CONST              15 (<code object compare at 0x0, file "mg_py35.py", line 44>)
+           150       MAKE_FUNCTION
+           152       STORE_NAME              25 (compare)
+
+ 63        154       LOAD_CONST              16 (<code object containers at 0x0, file "mg_py35.py", line 63>)
+           156       MAKE_FUNCTION
+           158       STORE_NAME              26 (containers)
+
+ 81        160       LOAD_CONST              17 (<code object comprehensions at 0x0, file "mg_py35.py", line 81>)
+           162       MAKE_FUNCTION
+           164       STORE_NAME              27 (comprehensions)
+
+ 91        166       LOAD_CONST              18 (<code object generators at 0x0, file "mg_py35.py", line 91>)
+           168       MAKE_FUNCTION
+           170       STORE_NAME              28 (generators)
+
+ 99        172       LOAD_CONST              48 ((0,))
+           174       LOAD_CONST              19 (<code object make_counter at 0x0, file "mg_py35.py", line 99>)
+           176       MAKE_FUNCTION
+           178       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+           180       STORE_NAME              29 (make_counter)
+
+113        182       LOAD_CONST              20 (<code object make_adders at 0x0, file "mg_py35.py", line 113>)
+           184       MAKE_FUNCTION
+           186       STORE_NAME              30 (make_adders)
+
+117        188       LOAD_SMALL_INT           0
+           190       STORE_GLOBAL            31 (_g)
+
+120        192       LOAD_CONST              21 (<code object use_global at 0x0, file "mg_py35.py", line 120>)
+           194       MAKE_FUNCTION
+           196       STORE_NAME              32 (use_global)
+
+128        198       LOAD_CONST              22 (<code object decorator at 0x0, file "mg_py35.py", line 128>)
+           200       MAKE_FUNCTION
+           202       STORE_NAME              33 (decorator)
+
+134        204       LOAD_CONST              23 (<code object decorator_factory at 0x0, file "mg_py35.py", line 134>)
+           206       MAKE_FUNCTION
+           208       STORE_NAME              34 (decorator_factory)
+
+141        210       LOAD_NAME               33 (decorator)
+
+142        212       LOAD_NAME               34 (decorator_factory)
+           214       PUSH_NULL
+           216       LOAD_CONST              24 ('t')
+           218       CALL                     1
+
+143        226       LOAD_CONST              49 ((2,))
+           228       LOAD_CONST              25 (<code object decorated at 0x0, file "mg_py35.py", line 141>)
+           230       MAKE_FUNCTION
+           232       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+
+142        234       CALL                     0
+
+141        242       CALL                     0
+
+143        250       STORE_NAME              35 (decorated)
+
+148        252       LOAD_BUILD_CLASS
+           254       PUSH_NULL
+           256       LOAD_CONST              26 (<code object Meta at 0x0, file "mg_py35.py", line 148>)
+           258       MAKE_FUNCTION
+           260       LOAD_CONST              27 ('Meta')
+           262       LOAD_NAME               36 (type)
+           264       CALL                     3
+           272       STORE_NAME              37 (Meta)
+
+153        274       LOAD_BUILD_CLASS
+           276       PUSH_NULL
+           278       LOAD_CONST              28 (<code object Base at 0x0, file "mg_py35.py", line 153>)
+           280       MAKE_FUNCTION
+           282       LOAD_CONST              29 ('Base')
+           284       LOAD_NAME               38 (object)
+           286       CALL                     3
+           294       STORE_NAME              39 (Base)
+
+160        296       LOAD_BUILD_CLASS
+           298       PUSH_NULL
+           300       LOAD_CONST              30 (<code object Derived at 0x0, file "mg_py35.py", line 160>)
+           302       MAKE_FUNCTION
+           304       LOAD_CONST              31 ('Derived')
+           306       LOAD_NAME               39 (Base)
+           308       LOAD_NAME               37 (Meta)
+           310       LOAD_CONST              10 (True)
+           312       LOAD_CONST              32 (('metaclass', 'flag'))
+           314       CALL_KW                  5
+           322       STORE_NAME              40 (Derived)
+
+193        324       LOAD_CONST              33 (<code object exceptions at 0x0, file "mg_py35.py", line 193>)
+           326       MAKE_FUNCTION
+           328       STORE_NAME              41 (exceptions)
+
+216        330       LOAD_CONST              34 (<code object loops at 0x0, file "mg_py35.py", line 216>)
+           332       MAKE_FUNCTION
+           334       STORE_NAME              42 (loops)
+
+244        336       LOAD_CONST              35 (<code object calls at 0x0, file "mg_py35.py", line 244>)
+           338       MAKE_FUNCTION
+           340       STORE_NAME              43 (calls)
+
+256        342       LOAD_CONST              36 (<code object formatting at 0x0, file "mg_py35.py", line 256>)
+           344       MAKE_FUNCTION
+           346       STORE_NAME              44 (formatting)
+
+263        348       LOAD_CONST              37 (<code object coroutine at 0x0, file "mg_py35.py", line 263>)
+           350       MAKE_FUNCTION
+           352       STORE_NAME              45 (coroutine)
+
+272        354       LOAD_CONST              38 (<code object conditional at 0x0, file "mg_py35.py", line 272>)
+           356       MAKE_FUNCTION
+           358       STORE_NAME              46 (conditional)
+
+283        360       LOAD_CONST              39 (<code object many_consts at 0x0, file "mg_py35.py", line 283>)
+           362       MAKE_FUNCTION
+           364       STORE_NAME              47 (many_consts)
+
+418        366       LOAD_NAME               48 (__name__)
+           368       LOAD_CONST              40 ('__main__')
+           370       COMPARE_OP              88 (bool(==))
+           374       POP_JUMP_IF_FALSE       35 (to L1)
+           378       NOT_TAKEN
+
+419        380       LOAD_NAME               49 (print)
+           382       PUSH_NULL
+           384       LOAD_NAME               24 (arith)
+           386       PUSH_NULL
+           388       LOAD_SMALL_INT           1
+           390       LOAD_SMALL_INT           2
+           392       LOAD_SMALL_INT           4
+           394       LOAD_CONST              41 (('d',))
+           396       CALL_KW                  3
+           404       LOAD_NAME               25 (compare)
+           406       PUSH_NULL
+           408       LOAD_SMALL_INT           1
+           410       LOAD_SMALL_INT           2
+           412       CALL                     2
+           420       LOAD_NAME               26 (containers)
+           422       PUSH_NULL
+           424       LOAD_SMALL_INT           3
+           426       CALL                     1
+           434       CALL                     3
+           442       POP_TOP
+           444       LOAD_CONST               1 (None)
+           446       RETURN_VALUE
+
+418   L1:  448       LOAD_CONST               1 (None)
+           450       RETURN_VALUE
+
+## code mg_py35/arith
+name: arith
+qualname: arith
+filename: mg_py35.py
+firstlineno: 22
+argcount: 3
+posonlyargcount: 0
+kwonlyargcount: 2
+nlocals: 9
+stacksize: 4
+flags: 0x0000000f OPTIMIZED, NEWLOCALS, VARARGS, VARKEYWORDS
+consts: 4
+  0: 2
+  1: '__matmul__'
+  2: None
+  3: 65535
+names: 2 int hasattr
+varnames: 9 a b c d e args kwargs x y
+cellvars: 0 
+freevars: 0 
+code: 462 bytes 800057012c000000000000000000000057232c050000000000000000000056042c0b000000000000000000005e022c02000000000000000000005e312c06000000000000000000002c0a00000000000000000000700756075e012c03000000000000000000005e012c09000000000000000000005eff2c01000000000000000000005e112c070000000000000000000070075607290070075607350570075c01000000000000000056073401000000000000280070075c0300000000000000005600520134020000000000002700000000000000640900001c0057012c04000000000000000000004d015202700856075e012c0d00000000000000000000700756075e012c1700000000000000000000700756075e022c1200000000000000000000700756075e022c1800000000000000000000700756075e012c0f00000000000000000000700756075e642c1300000000000000000000700756075e012c1500000000000000000000700756075e012c1000000000000000000000700756075e012c16000000000000000000007007560752032c0e00000000000000000000700756075e002c1400000000000000000000700756075e002c190000000000000000000070075778575633042300
+exceptiontable: 
+linetable: 8000d808098d0590019505980195099851950ea016d51027d508278041d8080988518d0690218d0b9064d5081a985bd508288041d8090a88028041d8090a88028041dc090c88518b1688078041dc11189811984cd71129d2112988018e05a8748041d80405881185468041d80405881185468041d80405881185468041d80405881185468041d80405882185478041d80405881385488041d80405882185478041d80405882185478041d80405882185478041d804058816854b8041d80405881185468041d80405881185468041d80b0c9014d00b1dd0041d
+dis:
+ 22          0       RESUME                   0
+
+ 23          2       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+             4       BINARY_OP                0 (+)
+            16       LOAD_FAST_BORROW_LOAD_FAST_BORROW 35 (c, d)
+            18       BINARY_OP                5 (*)
+            30       LOAD_FAST_BORROW         4 (e)
+            32       BINARY_OP               11 (/)
+            44       LOAD_SMALL_INT           2
+            46       BINARY_OP                2 (//)
+            58       LOAD_SMALL_INT          49
+            60       BINARY_OP                6 (%)
+            72       BINARY_OP               10 (-)
+            84       STORE_FAST               7 (x)
+
+ 24         86       LOAD_FAST_BORROW         7 (x)
+            88       LOAD_SMALL_INT           1
+            90       BINARY_OP                3 (<<)
+           102       LOAD_SMALL_INT           1
+           104       BINARY_OP                9 (>>)
+           116       LOAD_SMALL_INT         255
+           118       BINARY_OP                1 (&)
+           130       LOAD_SMALL_INT          17
+           132       BINARY_OP                7 (|)
+           144       STORE_FAST               7 (x)
+
+ 25        146       LOAD_FAST_BORROW         7 (x)
+           148       UNARY_NEGATIVE
+           150       STORE_FAST               7 (x)
+
+ 26        152       LOAD_FAST_BORROW         7 (x)
+           154       CALL_INTRINSIC_1         5 (INTRINSIC_UNARY_POSITIVE)
+           156       STORE_FAST               7 (x)
+
+ 27        158       LOAD_GLOBAL              1 (int + NULL)
+           168       LOAD_FAST_BORROW         7 (x)
+           170       CALL                     1
+           178       UNARY_INVERT
+           180       STORE_FAST               7 (x)
+
+ 28        182       LOAD_GLOBAL              3 (hasattr + NULL)
+           192       LOAD_FAST_BORROW         0 (a)
+           194       LOAD_CONST               1 ('__matmul__')
+           196       CALL                     2
+           204       TO_BOOL
+           212       POP_JUMP_IF_FALSE        9 (to L1)
+           216       NOT_TAKEN
+           218       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+           220       BINARY_OP                4 (@)
+           232       JUMP_FORWARD             1 (to L2)
+      L1:  234       LOAD_CONST               2 (None)
+      L2:  236       STORE_FAST               8 (y)
+
+ 29        238       LOAD_FAST_BORROW         7 (x)
+           240       LOAD_SMALL_INT           1
+           242       BINARY_OP               13 (+=)
+           254       STORE_FAST               7 (x)
+
+ 30        256       LOAD_FAST_BORROW         7 (x)
+           258       LOAD_SMALL_INT           1
+           260       BINARY_OP               23 (-=)
+           272       STORE_FAST               7 (x)
+
+ 31        274       LOAD_FAST_BORROW         7 (x)
+           276       LOAD_SMALL_INT           2
+           278       BINARY_OP               18 (*=)
+           290       STORE_FAST               7 (x)
+
+ 32        292       LOAD_FAST_BORROW         7 (x)
+           294       LOAD_SMALL_INT           2
+           296       BINARY_OP               24 (/=)
+           308       STORE_FAST               7 (x)
+
+ 33        310       LOAD_FAST_BORROW         7 (x)
+           312       LOAD_SMALL_INT           1
+           314       BINARY_OP               15 (//=)
+           326       STORE_FAST               7 (x)
+
+ 34        328       LOAD_FAST_BORROW         7 (x)
+           330       LOAD_SMALL_INT         100
+           332       BINARY_OP               19 (%=)
+           344       STORE_FAST               7 (x)
+
+ 35        346       LOAD_FAST_BORROW         7 (x)
+           348       LOAD_SMALL_INT           1
+           350       BINARY_OP               21 (**=)
+           362       STORE_FAST               7 (x)
+
+ 36        364       LOAD_FAST_BORROW         7 (x)
+           366       LOAD_SMALL_INT           1
+           368       BINARY_OP               16 (<<=)
+           380       STORE_FAST               7 (x)
+
+ 37        382       LOAD_FAST_BORROW         7 (x)
+           384       LOAD_SMALL_INT           1
+           386       BINARY_OP               22 (>>=)
+           398       STORE_FAST               7 (x)
+
+ 38        400       LOAD_FAST_BORROW         7 (x)
+           402       LOAD_CONST               3 (65535)
+           404       BINARY_OP               14 (&=)
+           416       STORE_FAST               7 (x)
+
+ 39        418       LOAD_FAST_BORROW         7 (x)
+           420       LOAD_SMALL_INT           0
+           422       BINARY_OP               20 (|=)
+           434       STORE_FAST               7 (x)
+
+ 40        436       LOAD_FAST_BORROW         7 (x)
+           438       LOAD_SMALL_INT           0
+           440       BINARY_OP               25 (^=)
+           452       STORE_FAST               7 (x)
+
+ 41        454       LOAD_FAST_BORROW_LOAD_FAST_BORROW 120 (x, y)
+           456       LOAD_FAST_BORROW_LOAD_FAST_BORROW 86 (args, kwargs)
+           458       BUILD_TUPLE              4
+           460       RETURN_VALUE
+
+## code mg_py35/compare
+name: compare
+qualname: compare
+filename: mg_py35.py
+firstlineno: 44
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 3
+  0: 1
+  1: (1, 2, 3)
+  2: frozenset([1, 2, 3])
+names: 1 append
+varnames: 3 a b r
+cellvars: 0 
+freevars: 0 
+code: 660 bytes 80002e0070025602500100000000000000000000000000000000000057013802000034010000000000001f00560250010000000000000000000000000000000000005701382a000034010000000000001f005602500100000000000000000000000000000000000057013848000034010000000000001f005602500100000000000000000000000000000000000057013867000034010000000000001f005602500100000000000000000000000000000000000057013884000034010000000000001f0056025001000000000000000000000000000000000000570138ac000034010000000000001f005602500100000000000000000000000000000000000057014a0034010000000000001f005602500100000000000000000000000000000000000057014a0134010000000000001f0056025001000000000000000000000000000000000000560052013900000034010000000000001f0056025001000000000000000000000000000000000000570133013901000034010000000000001f0056025001000000000000000000000000000000000000560052023900000034010000000000001f00540250010000000000000000000000000000000000005e00540075023b02380200003b012700000000000000641400001c001f00540175023b02380200003b012700000000000000640600001c001f005e0a382a00004d0275021f0034010000000000001f0056025001000000000000000000000000000000000000560027000000000000002a0034010000000000001f005402500100000000000000000000000000000000000054003b012700000000000000640b00001c001f0054013b012700000000000000670800001c001f00560027000000000000002a0034010000000000001f0056022300
+exceptiontable: 
+linetable: 8000d8080a8041d804058748814888518955844fd804058748814888518956d40414d804058748814888518956d40414d804058748814888518956d40414d804058748814888518955844fd804058748814888518956d40414d804058748814888518856d40414d80405874881488851885ad40418d804058748814888519029895ed4041cd804058748814888519063895cd4041ad804058748814888519029895ed4041cd8040587488148885190118f5f8c5f90518f5f8c5f98228c5fd4041dd804058748814890118c55844fd804058748814888518f5788579031d70d1dd00d1d98419c05d4041ed80b0c8048
+dis:
+ 44          0       RESUME                   0
+
+ 45          2       BUILD_LIST               0
+             4       STORE_FAST               2 (r)
+
+ 46          6       LOAD_FAST_BORROW         2 (r)
+             8       LOAD_ATTR                1 (append + NULL|self)
+            28       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+            30       COMPARE_OP               2 (<)
+            34       CALL                     1
+            42       POP_TOP
+
+ 47         44       LOAD_FAST_BORROW         2 (r)
+            46       LOAD_ATTR                1 (append + NULL|self)
+            66       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+            68       COMPARE_OP              42 (<=)
+            72       CALL                     1
+            80       POP_TOP
+
+ 48         82       LOAD_FAST_BORROW         2 (r)
+            84       LOAD_ATTR                1 (append + NULL|self)
+           104       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+           106       COMPARE_OP              72 (==)
+           110       CALL                     1
+           118       POP_TOP
+
+ 49        120       LOAD_FAST_BORROW         2 (r)
+           122       LOAD_ATTR                1 (append + NULL|self)
+           142       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+           144       COMPARE_OP             103 (!=)
+           148       CALL                     1
+           156       POP_TOP
+
+ 50        158       LOAD_FAST_BORROW         2 (r)
+           160       LOAD_ATTR                1 (append + NULL|self)
+           180       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+           182       COMPARE_OP             132 (>)
+           186       CALL                     1
+           194       POP_TOP
+
+ 51        196       LOAD_FAST_BORROW         2 (r)
+           198       LOAD_ATTR                1 (append + NULL|self)
+           218       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+           220       COMPARE_OP             172 (>=)
+           224       CALL                     1
+           232       POP_TOP
+
+ 52        234       LOAD_FAST_BORROW         2 (r)
+           236       LOAD_ATTR                1 (append + NULL|self)
+           256       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+           258       IS_OP                    0 (is)
+           260       CALL                     1
+           268       POP_TOP
+
+ 53        270       LOAD_FAST_BORROW         2 (r)
+           272       LOAD_ATTR                1 (append + NULL|self)
+           292       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+           294       IS_OP                    1 (is not)
+           296       CALL                     1
+           304       POP_TOP
+
+ 54        306       LOAD_FAST_BORROW         2 (r)
+           308       LOAD_ATTR                1 (append + NULL|self)
+           328       LOAD_FAST_BORROW         0 (a)
+           330       LOAD_CONST               1 ((1, 2, 3))
+           332       CONTAINS_OP              0 (in)
+           336       CALL                     1
+           344       POP_TOP
+
+ 55        346       LOAD_FAST_BORROW         2 (r)
+           348       LOAD_ATTR                1 (append + NULL|self)
+           368       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)
+           370       BUILD_TUPLE              1
+           372       CONTAINS_OP              1 (not in)
+           376       CALL                     1
+           384       POP_TOP
+
+ 56        386       LOAD_FAST_BORROW         2 (r)
+           388       LOAD_ATTR                1 (append + NULL|self)
+           408       LOAD_FAST_BORROW         0 (a)
+           410       LOAD_CONST               2 (frozenset({1, 2, 3}))
+           412       CONTAINS_OP              0 (in)
+           416       CALL                     1
+           424       POP_TOP
+
+ 57        426       LOAD_FAST                2 (r)
+           428       LOAD_ATTR                1 (append + NULL|self)
+           448       LOAD_SMALL_INT           0
+           450       LOAD_FAST                0 (a)
+           452       SWAP                     2
+           454       COPY                     2
+           456       COMPARE_OP               2 (<)
+           460       COPY                     1
+           462       TO_BOOL
+           470       POP_JUMP_IF_FALSE       20 (to L1)
+           474       NOT_TAKEN
+           476       POP_TOP
+           478       LOAD_FAST                1 (b)
+           480       SWAP                     2
+           482       COPY                     2
+           484       COMPARE_OP               2 (<)
+           488       COPY                     1
+           490       TO_BOOL
+           498       POP_JUMP_IF_FALSE        6 (to L1)
+           502       NOT_TAKEN
+           504       POP_TOP
+           506       LOAD_SMALL_INT          10
+           508       COMPARE_OP              42 (<=)
+           512       JUMP_FORWARD             2 (to L2)
+      L1:  514       SWAP                     2
+           516       POP_TOP
+      L2:  518       CALL                     1
+           526       POP_TOP
+
+ 58        528       LOAD_FAST_BORROW         2 (r)
+           530       LOAD_ATTR                1 (append + NULL|self)
+           550       LOAD_FAST_BORROW         0 (a)
+           552       TO_BOOL
+           560       UNARY_NOT
+           562       CALL                     1
+           570       POP_TOP
+
+ 59        572       LOAD_FAST                2 (r)
+           574       LOAD_ATTR                1 (append + NULL|self)
+           594       LOAD_FAST                0 (a)
+           596       COPY                     1
+           598       TO_BOOL
+           606       POP_JUMP_IF_FALSE       11 (to L3)
+           610       NOT_TAKEN
+           612       POP_TOP
+           614       LOAD_FAST                1 (b)
+           616       COPY                     1
+           618       TO_BOOL
+           626       POP_JUMP_IF_TRUE         8 (to L4)
+           630       NOT_TAKEN
+      L3:  632       POP_TOP
+           634       LOAD_FAST_BORROW         0 (a)
+           636       TO_BOOL
+           644       UNARY_NOT
+      L4:  646       CALL                     1
+           654       POP_TOP
+
+ 60        656       LOAD_FAST_BORROW         2 (r)
+           658       RETURN_VALUE
+
+## code mg_py35/containers
+name: containers
+qualname: containers
+filename: mg_py35.py
+firstlineno: 63
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 14
+stacksize: 11
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 12
+  0: 1
+  1: 'a'
+  2: 'b'
+  3: 'c'
+  4: 'z'
+  5: slice(1, 2, None)
+  6: slice(None, None, 2)
+  7: slice(1, None, None)
+  8: None
+  9: slice(1, 3, 1)
+  10: (1, 2)
+  11: -1
+names: 0 
+varnames: 14 n lst tup st dct lst2 dct2 st2 a rest b c d s
+cellvars: 0 
+freevars: 0 
+code: 268 bytes 80005e015e0256002e03700157005e012c00000000000000000000003302700257005e022c05000000000000000000003002700352015600520256005e012c0000000000000000000000560052032f0370042e0056014f0156024f0170052f005604430152045e1a2f0143017006300056036d0156016d017007560576017289520a5e0375027702000072ab700c5601520b2c1a0000000000000000000056015e00260000005e095e092e02560152052600000056015e000800560452010800560552062c1a00000000000000000000560552072c1a0000000000000000000056055208520b0100560552092c1a000000000000000000003304700d571257365778579a57bc560d330b2300
+exceptiontable: 
+linetable: 8000d80b0c8861901188298043d80b0c90218d65882a8043d80a0b90118d55881a8042d80b0e90019033980198419d059871a023d00a268043d80b178853883c9033883c8044d80b1b8863d00b1b90339802d10b1b8044d80a158842882b9013882b8043d80f1380488041d8101698018049814680518841d80d1090128d57804388018146d8101190318876804388038148d8080b88418806d8080b88438808d8080c88538d099034980295389854a023a0329859a804a855ad0bd008338041d80b0e90529873a074b001b061d00b37d00437
+dis:
+ 63          0       RESUME                   0
+
+ 64          2       LOAD_SMALL_INT           1
+             4       LOAD_SMALL_INT           2
+             6       LOAD_FAST_BORROW         0 (n)
+             8       BUILD_LIST               3
+            10       STORE_FAST               1 (lst)
+
+ 65         12       LOAD_FAST_BORROW_LOAD_FAST_BORROW 0 (n, n)
+            14       LOAD_SMALL_INT           1
+            16       BINARY_OP                0 (+)
+            28       BUILD_TUPLE              2
+            30       STORE_FAST               2 (tup)
+
+ 66         32       LOAD_FAST_BORROW_LOAD_FAST_BORROW 0 (n, n)
+            34       LOAD_SMALL_INT           2
+            36       BINARY_OP                5 (*)
+            48       BUILD_SET                2
+            50       STORE_FAST               3 (st)
+
+ 67         52       LOAD_CONST               1 ('a')
+            54       LOAD_FAST_BORROW         0 (n)
+            56       LOAD_CONST               2 ('b')
+            58       LOAD_FAST_BORROW         0 (n)
+            60       LOAD_SMALL_INT           1
+            62       BINARY_OP                0 (+)
+            74       LOAD_FAST_BORROW         0 (n)
+            76       LOAD_CONST               3 ('c')
+            78       BUILD_MAP                3
+            80       STORE_FAST               4 (dct)
+
+ 68         82       BUILD_LIST               0
+            84       LOAD_FAST_BORROW         1 (lst)
+            86       LIST_EXTEND              1
+            88       LOAD_FAST_BORROW         2 (tup)
+            90       LIST_EXTEND              1
+            92       STORE_FAST               5 (lst2)
+
+ 69         94       BUILD_MAP                0
+            96       LOAD_FAST_BORROW         4 (dct)
+            98       DICT_UPDATE              1
+           100       LOAD_CONST               4 ('z')
+           102       LOAD_SMALL_INT          26
+           104       BUILD_MAP                1
+           106       DICT_UPDATE              1
+           108       STORE_FAST               6 (dct2)
+
+ 70        110       BUILD_SET                0
+           112       LOAD_FAST_BORROW         3 (st)
+           114       SET_UPDATE               1
+           116       LOAD_FAST_BORROW         1 (lst)
+           118       SET_UPDATE               1
+           120       STORE_FAST               7 (st2)
+
+ 71        122       LOAD_FAST_BORROW         5 (lst2)
+           124       UNPACK_EX                1
+           126       STORE_FAST_STORE_FAST  137 (a, rest)
+
+ 72        128       LOAD_CONST              10 ((1, 2))
+           130       LOAD_SMALL_INT           3
+           132       SWAP                     2
+           134       UNPACK_SEQUENCE          2
+           138       STORE_FAST_STORE_FAST  171 (b, c)
+           140       STORE_FAST              12 (d)
+
+ 73        142       LOAD_FAST_BORROW         1 (lst)
+           144       LOAD_CONST              11 (-1)
+           146       BINARY_OP               26 ([])
+           158       LOAD_FAST_BORROW         1 (lst)
+           160       LOAD_SMALL_INT           0
+           162       STORE_SUBSCR
+
+ 74        166       LOAD_SMALL_INT           9
+           168       LOAD_SMALL_INT           9
+           170       BUILD_LIST               2
+           172       LOAD_FAST_BORROW         1 (lst)
+           174       LOAD_CONST               5 (slice(1, 2, None))
+           176       STORE_SUBSCR
+
+ 75        180       LOAD_FAST_BORROW         1 (lst)
+           182       LOAD_SMALL_INT           0
+           184       DELETE_SUBSCR
+
+ 76        186       LOAD_FAST_BORROW         4 (dct)
+           188       LOAD_CONST               1 ('a')
+           190       DELETE_SUBSCR
+
+ 77        192       LOAD_FAST_BORROW         5 (lst2)
+           194       LOAD_CONST               6 (slice(None, None, 2))
+           196       BINARY_OP               26 ([])
+           208       LOAD_FAST_BORROW         5 (lst2)
+           210       LOAD_CONST               7 (slice(1, None, None))
+           212       BINARY_OP               26 ([])
+           224       LOAD_FAST_BORROW         5 (lst2)
+           226       LOAD_CONST               8 (None)
+           228       LOAD_CONST              11 (-1)
+           230       BINARY_SLICE
+           232       LOAD_FAST_BORROW         5 (lst2)
+           234       LOAD_CONST               9 (slice(1, 3, 1))
+           236       BINARY_OP               26 ([])
+           248       BUILD_TUPLE              4
+           250       STORE_FAST              13 (s)
+
+ 78        252       LOAD_FAST_BORROW_LOAD_FAST_BORROW 18 (lst, tup)
+           254       LOAD_FAST_BORROW_LOAD_FAST_BORROW 54 (st, dct2)
+           256       LOAD_FAST_BORROW_LOAD_FAST_BORROW 120 (st2, a)
+           258       LOAD_FAST_BORROW_LOAD_FAST_BORROW 154 (rest, b)
+           260       LOAD_FAST_BORROW_LOAD_FAST_BORROW 188 (c, d)
+           262       LOAD_FAST_BORROW        13 (s)
+           264       BUILD_TUPLE             11
+           266       RETURN_VALUE
+
+## code mg_py35/comprehensions
+name: comprehensions
+qualname: comprehensions
+filename: mg_py35.py
+firstlineno: 81
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 10
+stacksize: 8
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 2
+  0: 2
+  1: <code <genexpr> line 86>
+names: 3 enumerate sum range
+varnames: 10 data x squares y pairs uniq i index gen nested
+cellvars: 0 
+freevars: 0 
+code: 456 bytes 800056001000550175022e007502461b000071115e022c06000000000000000000002700000000000000670300001c004b13000057112c05000000000000000000004e024b1d000009001e0070027001560010005501550375032e0075024616000071101000460e00007131560338770000670300001c004b0b0000571333024e034b10000009001e004b18000009001e00700470017003560010005501750230007502460b000071115e032c06000000000000000000006b024b0d000009001e00700570015c0100000000000000005600340100000000000010005506550175032f00750246070000770200007261571662024b09000009001e007007700670015c0300000000000000005201170056001000340000000000000034010000000000007008560010005501550375032e007502461d000070015c050000000000000000560134010000000000001000550375022e0075024604000071334e024b06000009001e00750270034e024b1f000009001e007009700170035724575757893306230075021f0075027001690075021f00750370037001690075021f0075027001690075021f00750370017006690075021f0075027003690075021f007503700370016900
+exceptiontable: 85104303049a0c430304ad0c430806be0b430806c11011430e04c1310d431306c21812431e06c22a0a43190cc23407431e06c31905431e06
+linetable: 8000d91e22d30e2c99649811a821a765a1658c7588718f75887599648047d00e2cd91d21d40c3a99549801aa34a061b801b1368c5688618b56a934895699548045d10c3ad91b1fd30b209934906190018f45884599348044d00b20dc1e27a8049c6fd40c2e996f9164906188518a54996f8045d10c2edc0a0dd10d1e9914d30d1ed30a1e8043d92d31d40d32a954a8019c25a0019c28d30e23992890518a719928d40e23a9548046d10d32d80b129834a803d00b33d00433f9f20d000f2df9db0c3af9da0b20f9db0c2ef9e20e23f9d30d32
+dis:
+  81           0       RESUME                   0
+
+  82           2       LOAD_FAST_BORROW         0 (data)
+               4       GET_ITER
+               6       LOAD_FAST_AND_CLEAR      1 (x)
+               8       SWAP                     2
+        L1:   10       BUILD_LIST               0
+              12       SWAP                     2
+        L2:   14       FOR_ITER                27 (to L5)
+              18       STORE_FAST_LOAD_FAST    17 (x, x)
+              20       LOAD_SMALL_INT           2
+              22       BINARY_OP                6 (%)
+              34       TO_BOOL
+        L3:   42       POP_JUMP_IF_TRUE         3 (to L4)
+              46       NOT_TAKEN
+              48       JUMP_BACKWARD           19 (to L2)
+        L4:   52       LOAD_FAST_BORROW_LOAD_FAST_BORROW 17 (x, x)
+              54       BINARY_OP                5 (*)
+              66       LIST_APPEND              2
+              68       JUMP_BACKWARD           29 (to L2)
+        L5:   72       END_FOR
+              74       POP_ITER
+        L6:   76       STORE_FAST               2 (squares)
+              78       STORE_FAST               1 (x)
+
+  83          80       LOAD_FAST_BORROW         0 (data)
+              82       GET_ITER
+              84       LOAD_FAST_AND_CLEAR      1 (x)
+              86       LOAD_FAST_AND_CLEAR      3 (y)
+              88       SWAP                     3
+        L7:   90       BUILD_LIST               0
+              92       SWAP                     2
+        L8:   94       FOR_ITER                22 (to L13)
+              98       STORE_FAST_LOAD_FAST    16 (x, data)
+             100       GET_ITER
+        L9:  102       FOR_ITER                14 (to L12)
+             106       STORE_FAST_LOAD_FAST    49 (y, x)
+             108       LOAD_FAST_BORROW         3 (y)
+             110       COMPARE_OP             119 (bool(!=))
+       L10:  114       POP_JUMP_IF_TRUE         3 (to L11)
+             118       NOT_TAKEN
+             120       JUMP_BACKWARD           11 (to L9)
+       L11:  124       LOAD_FAST_BORROW_LOAD_FAST_BORROW 19 (x, y)
+             126       BUILD_TUPLE              2
+             128       LIST_APPEND              3
+             130       JUMP_BACKWARD           16 (to L9)
+       L12:  134       END_FOR
+             136       POP_ITER
+             138       JUMP_BACKWARD           24 (to L8)
+       L13:  142       END_FOR
+             144       POP_ITER
+       L14:  146       STORE_FAST               4 (pairs)
+             148       STORE_FAST               1 (x)
+             150       STORE_FAST               3 (y)
+
+  84         152       LOAD_FAST_BORROW         0 (data)
+             154       GET_ITER
+             156       LOAD_FAST_AND_CLEAR      1 (x)
+             158       SWAP                     2
+       L15:  160       BUILD_SET                0
+             162       SWAP                     2
+       L16:  164       FOR_ITER                11 (to L17)
+             168       STORE_FAST_LOAD_FAST    17 (x, x)
+             170       LOAD_SMALL_INT           3
+             172       BINARY_OP                6 (%)
+             184       SET_ADD                  2
+             186       JUMP_BACKWARD           13 (to L16)
+       L17:  190       END_FOR
+             192       POP_ITER
+       L18:  194       STORE_FAST               5 (uniq)
+             196       STORE_FAST               1 (x)
+
+  85         198       LOAD_GLOBAL              1 (enumerate + NULL)
+             208       LOAD_FAST_BORROW         0 (data)
+             210       CALL                     1
+             218       GET_ITER
+             220       LOAD_FAST_AND_CLEAR      6 (i)
+             222       LOAD_FAST_AND_CLEAR      1 (x)
+             224       SWAP                     3
+       L19:  226       BUILD_MAP                0
+             228       SWAP                     2
+       L20:  230       FOR_ITER                 7 (to L21)
+             234       UNPACK_SEQUENCE          2
+             238       STORE_FAST_STORE_FAST   97 (i, x)
+             240       LOAD_FAST_BORROW_LOAD_FAST_BORROW 22 (x, i)
+             242       MAP_ADD                  2
+             244       JUMP_BACKWARD            9 (to L20)
+       L21:  248       END_FOR
+             250       POP_ITER
+       L22:  252       STORE_FAST               7 (index)
+             254       STORE_FAST               6 (i)
+             256       STORE_FAST               1 (x)
+
+  86         258       LOAD_GLOBAL              3 (sum + NULL)
+             268       LOAD_CONST               1 (<code object <genexpr> at 0x0, file "mg_py35.py", line 86>)
+             270       MAKE_FUNCTION
+             272       LOAD_FAST_BORROW         0 (data)
+             274       GET_ITER
+             276       CALL                     0
+             284       CALL                     1
+             292       STORE_FAST               8 (gen)
+
+  87         294       LOAD_FAST_BORROW         0 (data)
+             296       GET_ITER
+             298       LOAD_FAST_AND_CLEAR      1 (x)
+             300       LOAD_FAST_AND_CLEAR      3 (y)
+             302       SWAP                     3
+       L23:  304       BUILD_LIST               0
+             306       SWAP                     2
+       L24:  308       FOR_ITER                29 (to L29)
+             312       STORE_FAST               1 (x)
+             314       LOAD_GLOBAL              5 (range + NULL)
+             324       LOAD_FAST_BORROW         1 (x)
+             326       CALL                     1
+             334       GET_ITER
+             336       LOAD_FAST_AND_CLEAR      3 (y)
+             338       SWAP                     2
+       L25:  340       BUILD_LIST               0
+             342       SWAP                     2
+       L26:  344       FOR_ITER                 4 (to L27)
+             348       STORE_FAST_LOAD_FAST    51 (y, y)
+             350       LIST_APPEND              2
+             352       JUMP_BACKWARD            6 (to L26)
+       L27:  356       END_FOR
+             358       POP_ITER
+       L28:  360       SWAP                     2
+             362       STORE_FAST               3 (y)
+             364       LIST_APPEND              2
+             366       JUMP_BACKWARD           31 (to L24)
+       L29:  370       END_FOR
+             372       POP_ITER
+       L30:  374       STORE_FAST               9 (nested)
+             376       STORE_FAST               1 (x)
+             378       STORE_FAST               3 (y)
+
+  88         380       LOAD_FAST_BORROW_LOAD_FAST_BORROW 36 (squares, pairs)
+             382       LOAD_FAST_BORROW_LOAD_FAST_BORROW 87 (uniq, index)
+             384       LOAD_FAST_BORROW_LOAD_FAST_BORROW 137 (gen, nested)
+             386       BUILD_TUPLE              6
+             388       RETURN_VALUE
+
+  --   L31:  390       SWAP                     2
+             392       POP_TOP
+
+  82         394       SWAP                     2
+             396       STORE_FAST               1 (x)
+             398       RERAISE                  0
+
+  --   L32:  400       SWAP                     2
+             402       POP_TOP
+
+  83         404       SWAP                     3
+             406       STORE_FAST               3 (y)
+             408       STORE_FAST               1 (x)
+             410       RERAISE                  0
+
+  --   L33:  412       SWAP                     2
+             414       POP_TOP
+
+  84         416       SWAP                     2
+             418       STORE_FAST               1 (x)
+             420       RERAISE                  0
+
+  --   L34:  422       SWAP                     2
+             424       POP_TOP
+
+  85         426       SWAP                     3
+             428       STORE_FAST               1 (x)
+             430       STORE_FAST               6 (i)
+             432       RERAISE                  0
+
+  --   L35:  434       SWAP                     2
+             436       POP_TOP
+
+  87         438       SWAP                     2
+             440       STORE_FAST               3 (y)
+             442       RERAISE                  0
+
+  --   L36:  444       SWAP                     2
+             446       POP_TOP
+
+  87         448       SWAP                     3
+             450       STORE_FAST               3 (y)
+             452       STORE_FAST               1 (x)
+             454       RERAISE                  0
+ExceptionTable:
+  L1 to L3 -> L31 [2]
+  L4 to L6 -> L31 [2]
+  L7 to L10 -> L32 [3]
+  L11 to L14 -> L32 [3]
+  L15 to L18 -> L33 [2]
+  L19 to L22 -> L34 [3]
+  L23 to L25 -> L36 [3]
+  L25 to L28 -> L35 [6]
+  L28 to L30 -> L36 [3]
+  L35 to L36 -> L36 [3]
+
+## code mg_py35/comprehensions/<genexpr>
+name: <genexpr>
+qualname: comprehensions.<locals>.<genexpr>
+filename: mg_py35.py
+firstlineno: 86
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 2
+flags: 0x00000033 OPTIMIZED, NEWLOCALS, NESTED, GENERATOR
+consts: 1
+  0: None
+names: 0 
+varnames: 2 .0 x
+cellvars: 0 
+freevars: 0 
+code: 36 bytes 22001f0080005400460600007111780080051f004b08000009001e005200230035036901
+exceptiontable: 820e1001
+linetable: e9008000d00d1e991490418c619b14f9
+dis:
+  86          0       RETURN_GENERATOR
+              2       POP_TOP
+       L1:    4       RESUME                   0
+              6       LOAD_FAST                0 (.0)
+       L2:    8       FOR_ITER                 6 (to L3)
+             12       STORE_FAST_LOAD_FAST    17 (x, x)
+             14       YIELD_VALUE              0
+             16       RESUME                   5
+             18       POP_TOP
+             20       JUMP_BACKWARD            8 (to L2)
+       L3:   24       END_FOR
+             26       POP_ITER
+             28       LOAD_CONST               0 (None)
+             30       RETURN_VALUE
+
+  --   L4:   32       CALL_INTRINSIC_1         3 (INTRINSIC_STOPITERATION_ERROR)
+             34       RERAISE                  1
+ExceptionTable:
+  L1 to L4 -> L4 [0] lasti
+
+## code mg_py35/generators
+name: generators
+qualname: generators
+filename: mg_py35.py
+firstlineno: 91
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 3
+flags: 0x00000023 OPTIMIZED, NEWLOCALS, GENERATOR
+consts: 2
+  0: 3
+  1: None
+names: 1 range
+varnames: 3 n i x
+cellvars: 0 
+freevars: 0 
+code: 108 bytes 22001f0080005c0100000000000000005600340100000000000010004607000070015601780080051f004b09000009001e005c0100000000000000005e033401000000000000130052016a030000780180024c050a001f0052017800800570025602230007004c0a35036901
+exceptiontable: 82253401a7013204a80b3401
+linetable: e9008000dc0d1290318e588801d80e0f8c07f103000e16e40f1490518b78d70417d00417da080d8041d80b0c8048f105000518f9
+dis:
+  91           0       RETURN_GENERATOR
+               2       POP_TOP
+        L1:    4       RESUME                   0
+
+  92           6       LOAD_GLOBAL              1 (range + NULL)
+              16       LOAD_FAST_BORROW         0 (n)
+              18       CALL                     1
+              26       GET_ITER
+        L2:   28       FOR_ITER                 7 (to L3)
+              32       STORE_FAST               1 (i)
+
+  93          34       LOAD_FAST_BORROW         1 (i)
+              36       YIELD_VALUE              0
+              38       RESUME                   5
+              40       POP_TOP
+              42       JUMP_BACKWARD            9 (to L2)
+
+  92    L3:   46       END_FOR
+              48       POP_ITER
+
+  94          50       LOAD_GLOBAL              1 (range + NULL)
+              60       LOAD_SMALL_INT           3
+              62       CALL                     1
+              70       GET_YIELD_FROM_ITER
+              72       LOAD_CONST               1 (None)
+        L4:   74       SEND                     3 (to L7)
+        L5:   78       YIELD_VALUE              1
+        L6:   80       RESUME                   2
+              82       JUMP_BACKWARD_NO_INTERRUPT 5 (to L4)
+        L7:   84       END_SEND
+              86       POP_TOP
+
+  95          88       LOAD_CONST               1 (None)
+              90       YIELD_VALUE              0
+              92       RESUME                   5
+              94       STORE_FAST               2 (x)
+
+  96          96       LOAD_FAST_BORROW         2 (x)
+              98       RETURN_VALUE
+
+  94    L8:  100       CLEANUP_THROW
+        L9:  102       JUMP_BACKWARD_NO_INTERRUPT 10 (to L7)
+
+  --   L10:  104       CALL_INTRINSIC_1         3 (INTRINSIC_STOPITERATION_ERROR)
+             106       RERAISE                  1
+ExceptionTable:
+  L1 to L5 -> L10 [0] lasti
+  L5 to L6 -> L8 [2]
+  L6 to L9 -> L10 [0] lasti
+
+## code mg_py35/make_counter
+name: make_counter
+qualname: make_counter
+filename: mg_py35.py
+firstlineno: 99
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 3
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 4
+  0: 1
+  1: <code inc line 102>
+  2: <code peek line 107>
+  3: (1,)
+names: 0 
+varnames: 3 start inc peek
+cellvars: 1 count
+freevars: 0 
+code: 42 bytes 6103800056006f03520356033301520117006c086c01700156033301520217006c087002571233022300
+exceptiontable: 
+linetable: f88000d80c118045f704030515f50a010515f006000c0f8839d00414
+dis:
+  --          0       MAKE_CELL                3 (count)
+
+  99          2       RESUME                   0
+
+ 100          4       LOAD_FAST_BORROW         0 (start)
+              6       STORE_DEREF              3 (count)
+
+ 102          8       LOAD_CONST               3 ((1,))
+             10       LOAD_FAST_BORROW         3 (count)
+             12       BUILD_TUPLE              1
+             14       LOAD_CONST               1 (<code object inc at 0x0, file "mg_py35.py", line 102>)
+             16       MAKE_FUNCTION
+             18       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             20       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+             22       STORE_FAST               1 (inc)
+
+ 107         24       LOAD_FAST_BORROW         3 (count)
+             26       BUILD_TUPLE              1
+             28       LOAD_CONST               2 (<code object peek at 0x0, file "mg_py35.py", line 107>)
+             30       MAKE_FUNCTION
+             32       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             34       STORE_FAST               2 (peek)
+
+ 110         36       LOAD_FAST_BORROW_LOAD_FAST_BORROW 18 (inc, peek)
+             38       BUILD_TUPLE              2
+             40       RETURN_VALUE
+
+## code mg_py35/make_counter/inc
+name: inc
+qualname: make_counter.<locals>.inc
+filename: mg_py35.py
+firstlineno: 102
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: None
+names: 0 
+varnames: 1 step
+cellvars: 0 
+freevars: 1 count
+code: 26 bytes 3c018000530156002c0d000000000000000000006f0153012300
+exceptiontable: 
+linetable: f88000e0080d90148d0d8805d80f14880c
+dis:
+  --          0       COPY_FREE_VARS           1
+
+ 102          2       RESUME                   0
+
+ 104          4       LOAD_DEREF               1 (count)
+              6       LOAD_FAST_BORROW         0 (step)
+              8       BINARY_OP               13 (+=)
+             20       STORE_DEREF              1 (count)
+
+ 105         22       LOAD_DEREF               1 (count)
+             24       RETURN_VALUE
+
+## code mg_py35/make_counter/peek
+name: peek
+qualname: make_counter.<locals>.peek
+filename: mg_py35.py
+firstlineno: 107
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 1
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: None
+names: 0 
+varnames: 0 
+cellvars: 0 
+freevars: 1 count
+code: 8 bytes 3c01800053002300
+exceptiontable: 
+linetable: f88000d80f14880c
+dis:
+  --          0       COPY_FREE_VARS           1
+
+ 107          2       RESUME                   0
+
+ 108          4       LOAD_DEREF               0 (count)
+              6       RETURN_VALUE
+
+## code mg_py35/make_adders
+name: make_adders
+qualname: make_adders
+filename: mg_py35.py
+firstlineno: 113
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 2
+  0: 3
+  1: <code <lambda> line 114>
+names: 1 range
+varnames: 1 i
+cellvars: 0 
+freevars: 0 
+code: 72 bytes 80005c0100000000000000005e0334010000000000001000550075022e0075024608000071003301520117006c014e024b0a000009001e0075027000230075021f00750270006900
+exceptiontable: 8e0e1f04
+linetable: 8000dc2a2fb001ac28d30b33a928a051d60c20a928d10b33d00433f9d20b33
+dis:
+ 113          0       RESUME                   0
+
+ 114          2       LOAD_GLOBAL              1 (range + NULL)
+             12       LOAD_SMALL_INT           3
+             14       CALL                     1
+             22       GET_ITER
+             24       LOAD_FAST_AND_CLEAR      0 (i)
+             26       SWAP                     2
+       L1:   28       BUILD_LIST               0
+             30       SWAP                     2
+       L2:   32       FOR_ITER                 8 (to L3)
+             36       STORE_FAST_LOAD_FAST     0 (i, i)
+             38       BUILD_TUPLE              1
+             40       LOAD_CONST               1 (<code object <lambda> at 0x0, file "mg_py35.py", line 114>)
+             42       MAKE_FUNCTION
+             44       SET_FUNCTION_ATTRIBUTE   1 (defaults)
+             46       LIST_APPEND              2
+             48       JUMP_BACKWARD           10 (to L2)
+       L3:   52       END_FOR
+             54       POP_ITER
+       L4:   56       SWAP                     2
+             58       STORE_FAST               0 (i)
+             60       RETURN_VALUE
+
+  --   L5:   62       SWAP                     2
+             64       POP_TOP
+
+ 114         66       SWAP                     2
+             68       STORE_FAST               0 (i)
+             70       RERAISE                  0
+ExceptionTable:
+  L1 to L4 -> L5 [2]
+
+## code mg_py35/make_adders/<lambda>
+name: <lambda>
+qualname: make_adders.<locals>.<lambda>
+filename: mg_py35.py
+firstlineno: 114
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 2
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: None
+names: 0 
+varnames: 2 x i
+cellvars: 0 
+freevars: 0 
+code: 18 bytes 800057012c00000000000000000000002300
+exceptiontable: 
+linetable: 800098319e35
+dis:
+114          0       RESUME                   0
+             2       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (x, i)
+             4       BINARY_OP                0 (+)
+            16       RETURN_VALUE
+
+## code mg_py35/use_global
+name: use_global
+qualname: use_global
+filename: mg_py35.py
+firstlineno: 120
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: 1
+names: 1 _g
+varnames: 1 del_me
+cellvars: 0 
+freevars: 0 
+code: 46 bytes 80005c0000000000000000005e012c0d0000000000000000000073005e0170003f005c0000000000000000002300
+exceptiontable: 
+linetable: 8000e40406882185478042d80d0e8046d8080edc0b0d8049
+dis:
+120          0       RESUME                   0
+
+122          2       LOAD_GLOBAL              0 (_g)
+            12       LOAD_SMALL_INT           1
+            14       BINARY_OP               13 (+=)
+            26       STORE_GLOBAL             0 (_g)
+
+123         28       LOAD_SMALL_INT           1
+            30       STORE_FAST               0 (del_me)
+
+124         32       DELETE_FAST              0 (del_me)
+
+125         34       LOAD_GLOBAL              0 (_g)
+            44       RETURN_VALUE
+
+## code mg_py35/decorator
+name: decorator
+qualname: decorator
+filename: mg_py35.py
+firstlineno: 128
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: <code wrapper line 129>
+names: 0 
+varnames: 2 fn wrapper
+cellvars: 1 fn
+freevars: 0 
+code: 20 bytes 6100800056003301520017006c08700156012300
+exceptiontable: 
+linetable: f88000f50201051be00b12804e
+dis:
+  --          0       MAKE_CELL                0 (fn)
+
+ 128          2       RESUME                   0
+
+ 129          4       LOAD_FAST_BORROW         0 (fn)
+              6       BUILD_TUPLE              1
+              8       LOAD_CONST               0 (<code object wrapper at 0x0, file "mg_py35.py", line 129>)
+             10       MAKE_FUNCTION
+             12       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             14       STORE_FAST               1 (wrapper)
+
+ 131         16       LOAD_FAST_BORROW         1 (wrapper)
+             18       RETURN_VALUE
+
+## code mg_py35/decorator/wrapper
+name: wrapper
+qualname: decorator.<locals>.wrapper
+filename: mg_py35.py
+firstlineno: 129
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 5
+flags: 0x0000001f OPTIMIZED, NEWLOCALS, VARARGS, VARKEYWORDS, NESTED
+consts: 1
+  0: None
+names: 0 
+varnames: 2 a k
+cellvars: 0 
+freevars: 1 fn
+code: 20 bytes 3c0180005302210056002f005601420104002300
+exceptiontable: 
+linetable: f88000d90f119031887b9801897bd0081a
+dis:
+  --          0       COPY_FREE_VARS           1
+
+ 129          2       RESUME                   0
+
+ 130          4       LOAD_DEREF               2 (fn)
+              6       PUSH_NULL
+              8       LOAD_FAST_BORROW         0 (a)
+             10       BUILD_MAP                0
+             12       LOAD_FAST_BORROW         1 (k)
+             14       DICT_MERGE               1
+             16       CALL_FUNCTION_EX
+             18       RETURN_VALUE
+
+## code mg_py35/decorator_factory
+name: decorator_factory
+qualname: decorator_factory
+filename: mg_py35.py
+firstlineno: 134
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: <code deco line 135>
+names: 0 
+varnames: 2 tag deco
+cellvars: 1 tag
+freevars: 0 
+code: 20 bytes 6100800056003301520017006c08700156012300
+exceptiontable: 
+linetable: f88000f502020512f006000c10804b
+dis:
+  --          0       MAKE_CELL                0 (tag)
+
+ 134          2       RESUME                   0
+
+ 135          4       LOAD_FAST_BORROW         0 (tag)
+              6       BUILD_TUPLE              1
+              8       LOAD_CONST               0 (<code object deco at 0x0, file "mg_py35.py", line 135>)
+             10       MAKE_FUNCTION
+             12       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             14       STORE_FAST               1 (deco)
+
+ 138         16       LOAD_FAST_BORROW         1 (deco)
+             18       RETURN_VALUE
+
+## code mg_py35/decorator_factory/deco
+name: deco
+qualname: decorator_factory.<locals>.deco
+filename: mg_py35.py
+firstlineno: 135
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000013 OPTIMIZED, NEWLOCALS, NESTED
+consts: 1
+  0: None
+names: 1 tag
+varnames: 1 fn
+cellvars: 0 
+freevars: 1 tag
+code: 22 bytes 3c018000530156006e00000000000000000056002300
+exceptiontable: 
+linetable: f88000d8111488028c06d80f118809
+dis:
+  --          0       COPY_FREE_VARS           1
+
+ 135          2       RESUME                   0
+
+ 136          4       LOAD_DEREF               1 (tag)
+              6       LOAD_FAST_BORROW         0 (fn)
+              8       STORE_ATTR               0 (tag)
+
+ 137         18       LOAD_FAST_BORROW         0 (fn)
+             20       RETURN_VALUE
+
+## code mg_py35/decorated
+name: decorated
+qualname: decorated
+filename: mg_py35.py
+firstlineno: 141
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 2
+flags: 0x04000003 OPTIMIZED, NEWLOCALS, HAS_DOCSTRING
+consts: 1
+  0: 'Docstring of decorated.'
+names: 0 
+varnames: 2 x y
+cellvars: 0 
+freevars: 0 
+code: 18 bytes 800057012c05000000000000000000002300
+exceptiontable: 
+linetable: 8000f008000c0d8d35804c
+dis:
+141          0       RESUME                   0
+
+145          2       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (x, y)
+             4       BINARY_OP                5 (*)
+            16       RETURN_VALUE
+
+## code mg_py35/Meta
+name: Meta
+qualname: Meta
+filename: mg_py35.py
+firstlineno: 148
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 2
+flags: 0x00000000 0x0
+consts: 3
+  0: 'Meta'
+  1: <code __new__ line 149>
+  2: ()
+names: 8 __name__ __module__ __qualname__ __firstlineno__ __new__ __static_attributes__ __classdictcell__ __classcell__
+varnames: 0 
+cellvars: 2 __class__ __classdict__
+freevars: 0 
+code: 50 bytes 6100610180005d007401520074025e94740316006f0156003301520117006c087404520274055601740656003b0174072300
+exceptiontable: 
+linetable: f987008000f702010535f500010535
+dis:
+  --          0       MAKE_CELL                0 (__class__)
+              2       MAKE_CELL                1 (__classdict__)
+
+ 148          4       RESUME                   0
+              6       LOAD_NAME                0 (__name__)
+              8       STORE_NAME               1 (__module__)
+             10       LOAD_CONST               0 ('Meta')
+             12       STORE_NAME               2 (__qualname__)
+             14       LOAD_SMALL_INT         148
+             16       STORE_NAME               3 (__firstlineno__)
+             18       LOAD_LOCALS
+             20       STORE_DEREF              1 (__classdict__)
+
+ 149         22       LOAD_FAST_BORROW         0 (__class__)
+             24       BUILD_TUPLE              1
+             26       LOAD_CONST               1 (<code object __new__ at 0x0, file "mg_py35.py", line 149>)
+             28       MAKE_FUNCTION
+             30       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             32       STORE_NAME               4 (__new__)
+             34       LOAD_CONST               2 (())
+             36       STORE_NAME               5 (__static_attributes__)
+             38       LOAD_FAST_BORROW         1 (__classdict__)
+             40       STORE_NAME               6 (__classdictcell__)
+             42       LOAD_FAST_BORROW         0 (__class__)
+             44       COPY                     1
+             46       STORE_NAME               7 (__classcell__)
+             48       RETURN_VALUE
+
+## code mg_py35/Meta/__new__
+name: __new__
+qualname: Meta.__new__
+filename: mg_py35.py
+firstlineno: 149
+argcount: 4
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 5
+stacksize: 6
+flags: 0x0800000b OPTIMIZED, NEWLOCALS, VARKEYWORDS, METHOD
+consts: 1
+  0: None
+names: 2 super __new__
+varnames: 5 mcs name bases ns kw
+cellvars: 0 
+freevars: 1 __class__
+code: 36 bytes 3c0180005c00000000000000000053055600600500005701572334040000000000002300
+exceptiontable: 
+linetable: f88000dc0f148977897f9873a825d30f34d00834
+dis:
+  --          0       COPY_FREE_VARS           1
+
+ 149          2       RESUME                   0
+
+ 150          4       LOAD_GLOBAL              0 (super)
+             14       LOAD_DEREF               5 (__class__)
+             16       LOAD_FAST_BORROW         0 (mcs)
+             18       LOAD_SUPER_ATTR          5 (__new__ + NULL|self)
+             22       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (mcs, name)
+             24       LOAD_FAST_BORROW_LOAD_FAST_BORROW 35 (bases, ns)
+             26       CALL                     4
+             34       RETURN_VALUE
+
+## code mg_py35/Base
+name: Base
+qualname: Base
+filename: mg_py35.py
+firstlineno: 153
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 1
+flags: 0x00000000 0x0
+consts: 4
+  0: 'Base'
+  1: <code __init__ line 156>
+  2: ('a',)
+  3: None
+names: 8 __name__ __module__ __qualname__ __firstlineno__ __slots__ __init__ __static_attributes__ __classdictcell__
+varnames: 0 
+cellvars: 1 __classdict__
+freevars: 0 
+code: 42 bytes 610080005d007401520074025e99740316006f0052027404520117007405520274065600740752032300
+exceptiontable: 
+linetable: f887008000d810168049f704010513f000010513
+dis:
+  --          0       MAKE_CELL                0 (__classdict__)
+
+ 153          2       RESUME                   0
+              4       LOAD_NAME                0 (__name__)
+              6       STORE_NAME               1 (__module__)
+              8       LOAD_CONST               0 ('Base')
+             10       STORE_NAME               2 (__qualname__)
+             12       LOAD_SMALL_INT         153
+             14       STORE_NAME               3 (__firstlineno__)
+             16       LOAD_LOCALS
+             18       STORE_DEREF              0 (__classdict__)
+
+ 154         20       LOAD_CONST               2 (('a',))
+             22       STORE_NAME               4 (__slots__)
+
+ 156         24       LOAD_CONST               1 (<code object __init__ at 0x0, file "mg_py35.py", line 156>)
+             26       MAKE_FUNCTION
+             28       STORE_NAME               5 (__init__)
+             30       LOAD_CONST               2 (('a',))
+             32       STORE_NAME               6 (__static_attributes__)
+             34       LOAD_FAST_BORROW         0 (__classdict__)
+             36       STORE_NAME               7 (__classdictcell__)
+             38       LOAD_CONST               3 (None)
+             40       RETURN_VALUE
+
+## code mg_py35/Base/__init__
+name: __init__
+qualname: Base.__init__
+filename: mg_py35.py
+firstlineno: 156
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 2
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: None
+names: 1 a
+varnames: 2 self a
+cellvars: 0 
+freevars: 0 
+code: 18 bytes 800057106e00000000000000000052002300
+exceptiontable: 
+linetable: 8000d811128e06
+dis:
+156          0       RESUME                   0
+
+157          2       LOAD_FAST_BORROW_LOAD_FAST_BORROW 16 (a, self)
+             4       STORE_ATTR               0 (a)
+            14       LOAD_CONST               0 (None)
+            16       RETURN_VALUE
+
+## code mg_py35/Derived
+name: Derived
+qualname: Derived
+filename: mg_py35.py
+firstlineno: 160
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 4
+flags: 0x00000000 0x0
+consts: 11
+  0: 'Derived'
+  1: 'Class docstring.'
+  2: <code __init__ line 165>
+  3: <code total line 169>
+  4: <code total line 173>
+  5: <code static line 177>
+  6: <code create line 181>
+  7: <code __private line 185>
+  8: <code Inner line 188>
+  9: 'Inner'
+  10: ('b',)
+names: 20 __name__ __module__ __qualname__ __firstlineno__ __doc__ cls_attr __slots__ __init__ property total setter staticmethod static classmethod create _Derived__private Inner __static_attributes__ __classdictcell__ __classcell__
+varnames: 0 
+cellvars: 2 __class__ __classdict__
+freevars: 0 
+code: 176 bytes 6100610180005d007401520074025ea0740316006f01520174045e015e022e027405520a740656003301520217006c0874075d0852031700340000000000000074095d09501400000000000000000000000000000000000052041700340000000000000074095d0b520517003400000000000000740c5d0d520617003400000000000000740e52071700740f1500210052081700520934020000000000007410520a74115601741256003b0174132300
+exceptiontable: 
+linetable: f987008000d9041ad81011903188768048d810168049f504020513f00800060ef10201051ff30300060ef00201051ff00600060b875c815cf10201051cf303000612f00201051cf006000612f102010511f303000612f002010511f006000611f102010519f303000611f002010519f20601051ef706020524f700020524f100020524
+dis:
+  --          0       MAKE_CELL                0 (__class__)
+              2       MAKE_CELL                1 (__classdict__)
+
+ 160          4       RESUME                   0
+              6       LOAD_NAME                0 (__name__)
+              8       STORE_NAME               1 (__module__)
+             10       LOAD_CONST               0 ('Derived')
+             12       STORE_NAME               2 (__qualname__)
+             14       LOAD_SMALL_INT         160
+             16       STORE_NAME               3 (__firstlineno__)
+             18       LOAD_LOCALS
+             20       STORE_DEREF              1 (__classdict__)
+
+ 161         22       LOAD_CONST               1 ('Class docstring.')
+             24       STORE_NAME               4 (__doc__)
+
+ 162         26       LOAD_SMALL_INT           1
+             28       LOAD_SMALL_INT           2
+             30       BUILD_LIST               2
+             32       STORE_NAME               5 (cls_attr)
+
+ 163         34       LOAD_CONST              10 (('b',))
+             36       STORE_NAME               6 (__slots__)
+
+ 165         38       LOAD_FAST_BORROW         0 (__class__)
+             40       BUILD_TUPLE              1
+             42       LOAD_CONST               2 (<code object __init__ at 0x0, file "mg_py35.py", line 165>)
+             44       MAKE_FUNCTION
+             46       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             48       STORE_NAME               7 (__init__)
+
+ 169         50       LOAD_NAME                8 (property)
+
+ 170         52       LOAD_CONST               3 (<code object total at 0x0, file "mg_py35.py", line 169>)
+             54       MAKE_FUNCTION
+
+ 169         56       CALL                     0
+
+ 170         64       STORE_NAME               9 (total)
+
+ 173         66       LOAD_NAME                9 (total)
+             68       LOAD_ATTR               20 (setter)
+
+ 174         88       LOAD_CONST               4 (<code object total at 0x0, file "mg_py35.py", line 173>)
+             90       MAKE_FUNCTION
+
+ 173         92       CALL                     0
+
+ 174        100       STORE_NAME               9 (total)
+
+ 177        102       LOAD_NAME               11 (staticmethod)
+
+ 178        104       LOAD_CONST               5 (<code object static at 0x0, file "mg_py35.py", line 177>)
+            106       MAKE_FUNCTION
+
+ 177        108       CALL                     0
+
+ 178        116       STORE_NAME              12 (static)
+
+ 181        118       LOAD_NAME               13 (classmethod)
+
+ 182        120       LOAD_CONST               6 (<code object create at 0x0, file "mg_py35.py", line 181>)
+            122       MAKE_FUNCTION
+
+ 181        124       CALL                     0
+
+ 182        132       STORE_NAME              14 (create)
+
+ 185        134       LOAD_CONST               7 (<code object __private at 0x0, file "mg_py35.py", line 185>)
+            136       MAKE_FUNCTION
+            138       STORE_NAME              15 (_Derived__private)
+
+ 188        140       LOAD_BUILD_CLASS
+            142       PUSH_NULL
+            144       LOAD_CONST               8 (<code object Inner at 0x0, file "mg_py35.py", line 188>)
+            146       MAKE_FUNCTION
+            148       LOAD_CONST               9 ('Inner')
+            150       CALL                     2
+            158       STORE_NAME              16 (Inner)
+            160       LOAD_CONST              10 (('b',))
+            162       STORE_NAME              17 (__static_attributes__)
+            164       LOAD_FAST_BORROW         1 (__classdict__)
+            166       STORE_NAME              18 (__classdictcell__)
+            168       LOAD_FAST_BORROW         0 (__class__)
+            170       COPY                     1
+            172       STORE_NAME              19 (__classcell__)
+            174       RETURN_VALUE
+
+## code mg_py35/Derived/__init__
+name: __init__
+qualname: Derived.__init__
+filename: mg_py35.py
+firstlineno: 165
+argcount: 3
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 3
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: None
+names: 3 super __init__ b
+varnames: 3 self a b
+cellvars: 0 
+freevars: 1 __class__
+code: 50 bytes 3c0180005c0000000000000000005303560060050000560134010000000000001f0057206e02000000000000000052002300
+exceptiontable: 
+linetable: f88000dc080d8907d108189811d4081bd811128e06
+dis:
+  --          0       COPY_FREE_VARS           1
+
+ 165          2       RESUME                   0
+
+ 166          4       LOAD_GLOBAL              0 (super)
+             14       LOAD_DEREF               3 (__class__)
+             16       LOAD_FAST_BORROW         0 (self)
+             18       LOAD_SUPER_ATTR          5 (__init__ + NULL|self)
+             22       LOAD_FAST_BORROW         1 (a)
+             24       CALL                     1
+             32       POP_TOP
+
+ 167         34       LOAD_FAST_BORROW_LOAD_FAST_BORROW 32 (b, self)
+             36       STORE_ATTR               2 (b)
+             46       LOAD_CONST               0 (None)
+             48       RETURN_VALUE
+
+## code mg_py35/Derived/total
+name: total
+qualname: Derived.total
+filename: mg_py35.py
+firstlineno: 169
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: None
+names: 2 a b
+varnames: 1 self
+cellvars: 0 
+freevars: 0 
+code: 60 bytes 800056005000000000000000000000000000000000000000560050020000000000000000000000000000000000002c00000000000000000000002300
+exceptiontable: 
+linetable: 8000e00f138f76897698049f0699068d7fd0081e
+dis:
+169          0       RESUME                   0
+
+171          2       LOAD_FAST_BORROW         0 (self)
+             4       LOAD_ATTR                0 (a)
+            24       LOAD_FAST_BORROW         0 (self)
+            26       LOAD_ATTR                2 (b)
+            46       BINARY_OP                0 (+)
+            58       RETURN_VALUE
+
+## code mg_py35/Derived/total
+name: total
+qualname: Derived.total
+filename: mg_py35.py
+firstlineno: 173
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 2
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: None
+names: 2 a b
+varnames: 2 self v
+cellvars: 0 
+freevars: 0 
+code: 52 bytes 8000571050000000000000000000000000000000000000002c0a0000000000000000000056006e01000000000000000052002300
+exceptiontable: 
+linetable: 8000e0111297569156951a88048e06
+dis:
+173          0       RESUME                   0
+
+175          2       LOAD_FAST_BORROW_LOAD_FAST_BORROW 16 (v, self)
+             4       LOAD_ATTR                0 (a)
+            24       BINARY_OP               10 (-)
+            36       LOAD_FAST_BORROW         0 (self)
+            38       STORE_ATTR               1 (b)
+            48       LOAD_CONST               0 (None)
+            50       RETURN_VALUE
+
+## code mg_py35/Derived/static
+name: static
+qualname: Derived.static
+filename: mg_py35.py
+firstlineno: 177
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 1
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: None
+names: 0 
+varnames: 1 x
+cellvars: 0 
+freevars: 0 
+code: 6 bytes 800056002300
+exceptiontable: 
+linetable: 8000e00f108808
+dis:
+177          0       RESUME                   0
+
+179          2       LOAD_FAST_BORROW         0 (x)
+             4       RETURN_VALUE
+
+## code mg_py35/Derived/create
+name: create
+qualname: Derived.create
+filename: mg_py35.py
+firstlineno: 181
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 4
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: 1
+names: 0 
+varnames: 1 cls
+cellvars: 0 
+freevars: 0 
+code: 20 bytes 8000560021005e015e0234020000000000002300
+exceptiontable: 
+linetable: 8000e10f12903190618b79d00818
+dis:
+181          0       RESUME                   0
+
+183          2       LOAD_FAST_BORROW         0 (cls)
+             4       PUSH_NULL
+             6       LOAD_SMALL_INT           1
+             8       LOAD_SMALL_INT           2
+            10       CALL                     2
+            18       RETURN_VALUE
+
+## code mg_py35/Derived/__private
+name: __private
+qualname: Derived.__private
+filename: mg_py35.py
+firstlineno: 185
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 1
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: None
+names: 1 __class__
+varnames: 1 self
+cellvars: 0 
+freevars: 0 
+code: 26 bytes 8000560050000000000000000000000000000000000000002300
+exceptiontable: 
+linetable: 8000d80f138f7e897ed0081d
+dis:
+185          0       RESUME                   0
+
+186          2       LOAD_FAST_BORROW         0 (self)
+             4       LOAD_ATTR                0 (__class__)
+            24       RETURN_VALUE
+
+## code mg_py35/Derived/Inner
+name: Inner
+qualname: Derived.Inner
+filename: mg_py35.py
+firstlineno: 188
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 1
+flags: 0x00000000 0x0
+consts: 4
+  0: 'Derived.Inner'
+  1: <code method line 189>
+  2: ()
+  3: None
+names: 7 __name__ __module__ __qualname__ __firstlineno__ method __static_attributes__ __classdictcell__
+varnames: 0 
+cellvars: 1 __classdict__
+freevars: 0 
+code: 38 bytes 610080005d007401520074025ebc740316006f00520117007404520274055600740652032300
+exceptiontable: 
+linetable: f887008000f702010924f000010924
+dis:
+  --          0       MAKE_CELL                0 (__classdict__)
+
+ 188          2       RESUME                   0
+              4       LOAD_NAME                0 (__name__)
+              6       STORE_NAME               1 (__module__)
+              8       LOAD_CONST               0 ('Derived.Inner')
+             10       STORE_NAME               2 (__qualname__)
+             12       LOAD_SMALL_INT         188
+             14       STORE_NAME               3 (__firstlineno__)
+             16       LOAD_LOCALS
+             18       STORE_DEREF              0 (__classdict__)
+
+ 189         20       LOAD_CONST               1 (<code object method at 0x0, file "mg_py35.py", line 189>)
+             22       MAKE_FUNCTION
+             24       STORE_NAME               4 (method)
+             26       LOAD_CONST               2 (())
+             28       STORE_NAME               5 (__static_attributes__)
+             30       LOAD_FAST_BORROW         0 (__classdict__)
+             32       STORE_NAME               6 (__classdictcell__)
+             34       LOAD_CONST               3 (None)
+             36       RETURN_VALUE
+
+## code mg_py35/Derived/Inner/method
+name: method
+qualname: Derived.Inner.method
+filename: mg_py35.py
+firstlineno: 189
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 1
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: None
+names: 2 Derived cls_attr
+varnames: 1 self
+cellvars: 0 
+freevars: 0 
+code: 34 bytes 80005c00000000000000000050020000000000000000000000000000000000002300
+exceptiontable: 
+linetable: 8000dc131ad71323d11323d00c23
+dis:
+189          0       RESUME                   0
+
+190          2       LOAD_GLOBAL              0 (Derived)
+            12       LOAD_ATTR                2 (cls_attr)
+            32       RETURN_VALUE
+
+## code mg_py35/exceptions
+name: exceptions
+qualname: exceptions
+filename: mg_py35.py
+firstlineno: 193
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 6
+stacksize: 9
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 6
+  0: 2
+  1: None
+  2: 'wrapped'
+  3: '.bak'
+  4: 'w'
+  5: 'v must be set'
+names: 10 ValueError TypeError str KeyError Exception RuntimeError open write read OSError
+varnames: 6 f path v e fh out
+cellvars: 0 
+freevars: 0 
+code: 542 bytes 80001b00560021003400000000000000700256025e022c05000000000000000000007002520170001b005c0d0000000000000000540134010000000000003b015f01750275035f00340000000000000070045c0d0000000000000000540152032c0000000000000000000000520434020000000000003b015f01750275035f00340000000000000070055405500f00000000000000000000000000000000000054045011000000000000000000000000000000000000340000000000000034010000000000001f0052015201520134030000000000001f0052015201520134030000000000001f005402660800001c0051005205340000000000000068015402230020005c0000000000000000005c02000000000000000033020600641600001c0070035c0500000000000000005403340100000000000070021d00520170033f034c90520170033f0369015c0600000000000000000600640500001c001f005201700268005c0800000000000000000600641200001c0070035c0b00000000000000005202340100000000000054036802520170033f03690169003b031d00690120005201700069003b031d00690120002b002700000000000000670200001c0069021f001d001f001f001f004c7c3b031d00690120002b002700000000000000670200001c0069021f001d001f001f001f004c873b031d00690120005c1200000000000000000600640400001c001f001d004c9769003b031d006901
+exceptiontable: 820742010089094311009513433e00a81c432b05c10420431809c12408432b05c12c08433e00c20111430e03c2120b422203c21d05431100c2220c430e03c22f0c430e03c23c01430e03c23d0c430903c30905430e03c30e03431100c31104431503c3180b43280dc32308432b05c32b0b433b09c33604433e00c33b03433e00c33e0b440c03c40b01440c03
+linetable: 8000f0020c0511d90c0d8b438801f012000d0e90018d458801e00c108801f00204050ddc0d1190248f5a8c5a98329c74a044a836a54db033d71f37d41f37b833d80c0f8f4989499062976791679369d40c20f7030020388f5af008000c0d8a3dd00429982fd30429883dd80b0c8048f8f423000d179c09d00b22f400010513dc0c0f90018b468d01fbdc0b13f40002050ed80c108801d8080ddc0b14f40001052ddc0e1a9839d30e25a831d0082cfbf00301052dfbf00a000d118901fae71f37d71f37fa8f5a8f5afbe40b12f40001050dd9080cf00301050dfa
+dis:
+ 193           0       RESUME                   0
+
+ 194           2       NOP
+
+ 195    L1:    4       LOAD_FAST_BORROW         0 (f)
+               6       PUSH_NULL
+               8       CALL                     0
+              16       STORE_FAST               2 (v)
+
+ 204    L2:   18       LOAD_FAST_BORROW         2 (v)
+              20       LOAD_SMALL_INT           2
+              22       BINARY_OP                5 (*)
+              34       STORE_FAST               2 (v)
+
+ 206    L3:   36       LOAD_CONST               1 (None)
+              38       STORE_FAST               0 (f)
+
+ 207          40       NOP
+
+ 208    L4:   42       LOAD_GLOBAL             13 (open + NULL)
+              52       LOAD_FAST                1 (path)
+              54       CALL                     1
+              62       COPY                     1
+              64       LOAD_SPECIAL             1 (__exit__)
+              66       SWAP                     2
+              68       SWAP                     3
+              70       LOAD_SPECIAL             0 (__enter__)
+              72       CALL                     0
+        L5:   80       STORE_FAST               4 (fh)
+              82       LOAD_GLOBAL             13 (open + NULL)
+              92       LOAD_FAST                1 (path)
+              94       LOAD_CONST               3 ('.bak')
+              96       BINARY_OP                0 (+)
+             108       LOAD_CONST               4 ('w')
+             110       CALL                     2
+             118       COPY                     1
+             120       LOAD_SPECIAL             1 (__exit__)
+             122       SWAP                     2
+             124       SWAP                     3
+             126       LOAD_SPECIAL             0 (__enter__)
+             128       CALL                     0
+        L6:  136       STORE_FAST               5 (out)
+
+ 209         138       LOAD_FAST                5 (out)
+             140       LOAD_ATTR               15 (write + NULL|self)
+             160       LOAD_FAST                4 (fh)
+             162       LOAD_ATTR               17 (read + NULL|self)
+             182       CALL                     0
+             190       CALL                     1
+             198       POP_TOP
+
+ 208    L7:  200       LOAD_CONST               1 (None)
+             202       LOAD_CONST               1 (None)
+             204       LOAD_CONST               1 (None)
+             206       CALL                     3
+             214       POP_TOP
+        L8:  216       LOAD_CONST               1 (None)
+             218       LOAD_CONST               1 (None)
+             220       LOAD_CONST               1 (None)
+             222       CALL                     3
+             230       POP_TOP
+
+ 212    L9:  232       LOAD_FAST                2 (v)
+             234       POP_JUMP_IF_NOT_NONE     8 (to L10)
+             238       NOT_TAKEN
+             240       LOAD_COMMON_CONSTANT     0 (AssertionError)
+             242       LOAD_CONST               5 ('v must be set')
+             244       CALL                     0
+             252       RAISE_VARARGS            1
+
+ 213   L10:  254       LOAD_FAST                2 (v)
+             256       RETURN_VALUE
+
+  --   L11:  258       PUSH_EXC_INFO
+
+ 196         260       LOAD_GLOBAL              0 (ValueError)
+             270       LOAD_GLOBAL              2 (TypeError)
+             280       BUILD_TUPLE              2
+             282       CHECK_EXC_MATCH
+             284       POP_JUMP_IF_FALSE       22 (to L15)
+             288       NOT_TAKEN
+             290       STORE_FAST               3 (e)
+
+ 197   L12:  292       LOAD_GLOBAL              5 (str + NULL)
+             302       LOAD_FAST                3 (e)
+             304       CALL                     1
+             312       STORE_FAST               2 (v)
+       L13:  314       POP_EXCEPT
+             316       LOAD_CONST               1 (None)
+             318       STORE_FAST               3 (e)
+             320       DELETE_FAST              3 (e)
+             322       JUMP_BACKWARD_NO_INTERRUPT 144 (to L3)
+
+  --   L14:  324       LOAD_CONST               1 (None)
+             326       STORE_FAST               3 (e)
+             328       DELETE_FAST              3 (e)
+             330       RERAISE                  1
+
+ 198   L15:  332       LOAD_GLOBAL              6 (KeyError)
+             342       CHECK_EXC_MATCH
+             344       POP_JUMP_IF_FALSE        5 (to L18)
+       L16:  348       NOT_TAKEN
+       L17:  350       POP_TOP
+
+ 199         352       LOAD_CONST               1 (None)
+             354       STORE_FAST               2 (v)
+
+ 200         356       RAISE_VARARGS            0
+
+ 201   L18:  358       LOAD_GLOBAL              8 (Exception)
+             368       CHECK_EXC_MATCH
+             370       POP_JUMP_IF_FALSE       18 (to L23)
+       L19:  374       NOT_TAKEN
+       L20:  376       STORE_FAST               3 (e)
+
+ 202   L21:  378       LOAD_GLOBAL             11 (RuntimeError + NULL)
+             388       LOAD_CONST               2 ('wrapped')
+             390       CALL                     1
+             398       LOAD_FAST                3 (e)
+             400       RAISE_VARARGS            2
+
+  --   L22:  402       LOAD_CONST               1 (None)
+             404       STORE_FAST               3 (e)
+             406       DELETE_FAST              3 (e)
+             408       RERAISE                  1
+
+ 201   L23:  410       RERAISE                  0
+
+  --   L24:  412       COPY                     3
+             414       POP_EXCEPT
+             416       RERAISE                  1
+       L25:  418       PUSH_EXC_INFO
+
+ 206         420       LOAD_CONST               1 (None)
+             422       STORE_FAST               0 (f)
+             424       RERAISE                  0
+
+  --   L26:  426       COPY                     3
+             428       POP_EXCEPT
+             430       RERAISE                  1
+
+ 208   L27:  432       PUSH_EXC_INFO
+             434       WITH_EXCEPT_START
+             436       TO_BOOL
+             444       POP_JUMP_IF_TRUE         2 (to L28)
+             448       NOT_TAKEN
+             450       RERAISE                  2
+       L28:  452       POP_TOP
+       L29:  454       POP_EXCEPT
+             456       POP_TOP
+             458       POP_TOP
+             460       POP_TOP
+             462       JUMP_BACKWARD_NO_INTERRUPT 124 (to L8)
+
+  --   L30:  464       COPY                     3
+             466       POP_EXCEPT
+             468       RERAISE                  1
+
+ 208   L31:  470       PUSH_EXC_INFO
+             472       WITH_EXCEPT_START
+             474       TO_BOOL
+             482       POP_JUMP_IF_TRUE         2 (to L32)
+             486       NOT_TAKEN
+             488       RERAISE                  2
+       L32:  490       POP_TOP
+       L33:  492       POP_EXCEPT
+             494       POP_TOP
+             496       POP_TOP
+             498       POP_TOP
+       L34:  500       JUMP_BACKWARD_NO_INTERRUPT 135 (to L9)
+
+  --   L35:  502       COPY                     3
+             504       POP_EXCEPT
+             506       RERAISE                  1
+       L36:  508       PUSH_EXC_INFO
+
+ 210         510       LOAD_GLOBAL             18 (OSError)
+             520       CHECK_EXC_MATCH
+             522       POP_JUMP_IF_FALSE        4 (to L38)
+             526       NOT_TAKEN
+             528       POP_TOP
+
+ 211   L37:  530       POP_EXCEPT
+             532       JUMP_BACKWARD_NO_INTERRUPT 151 (to L9)
+
+ 210   L38:  534       RERAISE                  0
+
+  --   L39:  536       COPY                     3
+             538       POP_EXCEPT
+             540       RERAISE                  1
+ExceptionTable:
+  L1 to L2 -> L11 [0]
+  L2 to L3 -> L25 [0]
+  L4 to L5 -> L36 [0]
+  L5 to L6 -> L31 [2] lasti
+  L6 to L7 -> L27 [4] lasti
+  L7 to L8 -> L31 [2] lasti
+  L8 to L9 -> L36 [0]
+  L11 to L12 -> L24 [1] lasti
+  L12 to L13 -> L14 [1] lasti
+  L13 to L14 -> L25 [0]
+  L14 to L16 -> L24 [1] lasti
+  L17 to L19 -> L24 [1] lasti
+  L20 to L21 -> L24 [1] lasti
+  L21 to L22 -> L22 [1] lasti
+  L22 to L24 -> L24 [1] lasti
+  L24 to L25 -> L25 [0]
+  L25 to L26 -> L26 [1] lasti
+  L27 to L29 -> L30 [6] lasti
+  L29 to L31 -> L31 [2] lasti
+  L31 to L33 -> L35 [4] lasti
+  L33 to L34 -> L36 [0]
+  L35 to L36 -> L36 [0]
+  L36 to L37 -> L39 [1] lasti
+  L38 to L39 -> L39 [1] lasti
+
+## code mg_py35/loops
+name: loops
+qualname: loops
+filename: mg_py35.py
+firstlineno: 216
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 4
+stacksize: 4
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 3
+  0: 0
+  1: 1000
+  2: -1
+names: 0 
+varnames: 4 items total x i
+cellvars: 0 
+freevars: 0 
+code: 282 bytes 80005e00700156001000461d0000700256025e0038120000640300001c004b0c000056025e6438940000640300001c001f004d0e57122c0d0000000000000000000070014b1f000009001e00520270015e00700356035e0a38120000642a00001c0056035e012c0d0000000000000000000070031b0056035e0538580000640d00001c001b0056015e012c0d0000000000000000000070014b2400001b0056015e012c0d0000000000000000000070014b300000560152012c0d0000000000000000000070011b001b001b0056015e012c1700000000000000000000700156012300200054015e012c0d00000000000000000000700169003b031d006901200054015e012c1700000000000000000000700169003b031d006901
+exceptiontable: bb07413100c1310b413c03c13f0b420a03
+linetable: 8000d80c0d8045db0d128801d80b0c88718c35d90c14d80b0c88738c37d90c11d8080d8d0a8a05f10b000e13f00e0011138805d808098041d80a0b88628c26d8080988518d068801f002040917d80f1090418c76d81018e00c1190518d4a8a45f007001016f006000d1290518d4a8a45e0080d90148d0d8805d80a0ef002030917d80c11e00c1190518d4a8845d80b10804cf8f011000d1290518d4a8945fbf00e000d1290518d4a8945fa
+dis:
+ 216           0       RESUME                   0
+
+ 217           2       LOAD_SMALL_INT           0
+               4       STORE_FAST               1 (total)
+
+ 218           6       LOAD_FAST_BORROW         0 (items)
+               8       GET_ITER
+        L1:   10       FOR_ITER                29 (to L4)
+              14       STORE_FAST               2 (x)
+
+ 219          16       LOAD_FAST_BORROW         2 (x)
+              18       LOAD_SMALL_INT           0
+              20       COMPARE_OP              18 (bool(<))
+              24       POP_JUMP_IF_FALSE        3 (to L2)
+              28       NOT_TAKEN
+
+ 220          30       JUMP_BACKWARD           12 (to L1)
+
+ 221    L2:   34       LOAD_FAST_BORROW         2 (x)
+              36       LOAD_SMALL_INT         100
+              38       COMPARE_OP             148 (bool(>))
+              42       POP_JUMP_IF_FALSE        3 (to L3)
+              46       NOT_TAKEN
+
+ 222          48       POP_TOP
+              50       JUMP_FORWARD            14 (to L5)
+
+ 223    L3:   52       LOAD_FAST_BORROW_LOAD_FAST_BORROW 18 (total, x)
+              54       BINARY_OP               13 (+=)
+              66       STORE_FAST               1 (total)
+              68       JUMP_BACKWARD           31 (to L1)
+
+ 218    L4:   72       END_FOR
+              74       POP_ITER
+
+ 225          76       LOAD_CONST               2 (-1)
+              78       STORE_FAST               1 (total)
+
+ 226    L5:   80       LOAD_SMALL_INT           0
+              82       STORE_FAST               3 (i)
+
+ 227    L6:   84       LOAD_FAST_BORROW         3 (i)
+              86       LOAD_SMALL_INT          10
+              88       COMPARE_OP              18 (bool(<))
+              92       POP_JUMP_IF_FALSE       42 (to L10)
+              96       NOT_TAKEN
+
+ 228          98       LOAD_FAST_BORROW         3 (i)
+             100       LOAD_SMALL_INT           1
+             102       BINARY_OP               13 (+=)
+             114       STORE_FAST               3 (i)
+
+ 229         116       NOP
+
+ 230    L7:  118       LOAD_FAST_BORROW         3 (i)
+             120       LOAD_SMALL_INT           5
+             122       COMPARE_OP              88 (bool(==))
+             126       POP_JUMP_IF_FALSE       13 (to L9)
+             130       NOT_TAKEN
+
+ 231    L8:  132       NOP
+
+ 233         134       LOAD_FAST_BORROW         1 (total)
+             136       LOAD_SMALL_INT           1
+             138       BINARY_OP               13 (+=)
+             150       STORE_FAST               1 (total)
+             152       JUMP_BACKWARD           36 (to L6)
+
+ 230    L9:  156       NOP
+
+ 233         158       LOAD_FAST_BORROW         1 (total)
+             160       LOAD_SMALL_INT           1
+             162       BINARY_OP               13 (+=)
+             174       STORE_FAST               1 (total)
+             176       JUMP_BACKWARD           48 (to L6)
+
+ 235   L10:  180       LOAD_FAST_BORROW         1 (total)
+             182       LOAD_CONST               1 (1000)
+             184       BINARY_OP               13 (+=)
+             196       STORE_FAST               1 (total)
+
+ 236         198       NOP
+
+ 237         200       NOP
+
+ 238         202       NOP
+
+ 240         204       LOAD_FAST_BORROW         1 (total)
+             206       LOAD_SMALL_INT           1
+             208       BINARY_OP               23 (-=)
+             220       STORE_FAST               1 (total)
+
+ 241         222       LOAD_FAST_BORROW         1 (total)
+             224       RETURN_VALUE
+
+  --   L11:  226       PUSH_EXC_INFO
+
+ 233         228       LOAD_FAST                1 (total)
+             230       LOAD_SMALL_INT           1
+             232       BINARY_OP               13 (+=)
+             244       STORE_FAST               1 (total)
+             246       RERAISE                  0
+
+  --   L12:  248       COPY                     3
+             250       POP_EXCEPT
+             252       RERAISE                  1
+       L13:  254       PUSH_EXC_INFO
+
+ 240         256       LOAD_FAST                1 (total)
+             258       LOAD_SMALL_INT           1
+             260       BINARY_OP               23 (-=)
+             272       STORE_FAST               1 (total)
+             274       RERAISE                  0
+
+  --   L14:  276       COPY                     3
+             278       POP_EXCEPT
+             280       RERAISE                  1
+ExceptionTable:
+  L7 to L8 -> L11 [0]
+  L11 to L12 -> L12 [1] lasti
+  L13 to L14 -> L14 [1] lasti
+
+## code mg_py35/calls
+name: calls
+qualname: calls
+filename: mg_py35.py
+firstlineno: 244
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 3
+stacksize: 5
+flags: 0x0000000f OPTIMIZED, NEWLOCALS, VARARGS, VARKEYWORDS
+consts: 5
+  0: 1
+  1: ('x',)
+  2: 'x'
+  3: None
+  4: ()
+names: 6 getattr system getsizeof os sep OD
+varnames: 3 f a k
+cellvars: 0 
+freevars: 0 
+code: 260 bytes 80005600210034000000000000001f00560021005e015e0234020000000000001f00560021005e015e02520137020000000000001f00560021005601210004001f005600210052042f005602420104001f00560021005e012e0156014f015e024e0135062f005602420104001f00560021002e0056014f0156014f0135062f00560242015602420104001f005c01000000000000000056005202520334030000000000001f005c02000000000000000050040000000000000000000000000000000000002100560034010000000000005c06000000000000000050080000000000000000000000000000000000005c0b0000000000000000340000000000000033032300
+exceptiontable: 
+linetable: 8000d904058443d90405806188118447d90405806188318549d9040580718245d90405814688018246d904058061d004148821d004148851d204149021d20414d90405d004178071d004178831d204179001d004179051d20417dc040b884188739044d40419dc0b11d70b1bd20b1b9841d30b1ea402a706a106ac02ab04d00b2cd0042c
+dis:
+244          0       RESUME                   0
+
+245          2       LOAD_FAST_BORROW         0 (f)
+             4       PUSH_NULL
+             6       CALL                     0
+            14       POP_TOP
+
+246         16       LOAD_FAST_BORROW         0 (f)
+            18       PUSH_NULL
+            20       LOAD_SMALL_INT           1
+            22       LOAD_SMALL_INT           2
+            24       CALL                     2
+            32       POP_TOP
+
+247         34       LOAD_FAST_BORROW         0 (f)
+            36       PUSH_NULL
+            38       LOAD_SMALL_INT           1
+            40       LOAD_SMALL_INT           2
+            42       LOAD_CONST               1 (('x',))
+            44       CALL_KW                  2
+            52       POP_TOP
+
+248         54       LOAD_FAST_BORROW         0 (f)
+            56       PUSH_NULL
+            58       LOAD_FAST_BORROW         1 (a)
+            60       PUSH_NULL
+            62       CALL_FUNCTION_EX
+            64       POP_TOP
+
+249         66       LOAD_FAST_BORROW         0 (f)
+            68       PUSH_NULL
+            70       LOAD_CONST               4 (())
+            72       BUILD_MAP                0
+            74       LOAD_FAST_BORROW         2 (k)
+            76       DICT_MERGE               1
+            78       CALL_FUNCTION_EX
+            80       POP_TOP
+
+250         82       LOAD_FAST_BORROW         0 (f)
+            84       PUSH_NULL
+            86       LOAD_SMALL_INT           1
+            88       BUILD_LIST               1
+            90       LOAD_FAST_BORROW         1 (a)
+            92       LIST_EXTEND              1
+            94       LOAD_SMALL_INT           2
+            96       LIST_APPEND              1
+            98       CALL_INTRINSIC_1         6 (INTRINSIC_LIST_TO_TUPLE)
+           100       BUILD_MAP                0
+           102       LOAD_FAST_BORROW         2 (k)
+           104       DICT_MERGE               1
+           106       CALL_FUNCTION_EX
+           108       POP_TOP
+
+251        110       LOAD_FAST_BORROW         0 (f)
+           112       PUSH_NULL
+           114       BUILD_LIST               0
+           116       LOAD_FAST_BORROW         1 (a)
+           118       LIST_EXTEND              1
+           120       LOAD_FAST_BORROW         1 (a)
+           122       LIST_EXTEND              1
+           124       CALL_INTRINSIC_1         6 (INTRINSIC_LIST_TO_TUPLE)
+           126       BUILD_MAP                0
+           128       LOAD_FAST_BORROW         2 (k)
+           130       DICT_MERGE               1
+           132       LOAD_FAST_BORROW         2 (k)
+           134       DICT_MERGE               1
+           136       CALL_FUNCTION_EX
+           138       POP_TOP
+
+252        140       LOAD_GLOBAL              1 (getattr + NULL)
+           150       LOAD_FAST_BORROW         0 (f)
+           152       LOAD_CONST               2 ('x')
+           154       LOAD_CONST               3 (None)
+           156       CALL                     3
+           164       POP_TOP
+
+253        166       LOAD_GLOBAL              2 (system)
+           176       LOAD_ATTR                4 (getsizeof)
+           196       PUSH_NULL
+           198       LOAD_FAST_BORROW         0 (f)
+           200       CALL                     1
+           208       LOAD_GLOBAL              6 (os)
+           218       LOAD_ATTR                8 (sep)
+           238       LOAD_GLOBAL             11 (OD + NULL)
+           248       CALL                     0
+           256       BUILD_TUPLE              3
+           258       RETURN_VALUE
+
+## code mg_py35/formatting
+name: formatting
+qualname: formatting
+filename: mg_py35.py
+firstlineno: 256
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 5
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 5
+  0: '%s has %d items (%.2f%%)'
+  1: '{} {name} {0!r:>10}'
+  2: ('name',)
+  3: '%(k)s'
+  4: 'k'
+names: 1 format
+varnames: 5 name n a b c
+cellvars: 0 
+freevars: 0 
+code: 126 bytes 80005200570156015e032c0b0000000000000000000033032c060000000000000000000070025201500100000000000000000000000000000000000057005202370200000000000070035203520456002f012c0600000000000000000000700457232c000000000000000000000056042c00000000000000000000002300
+exceptiontable: 
+linetable: 8000d80822a064a871b031ad75d02535d508358041d8081dd70824d10824a054d00824d308358041d8080f90339804902bd5081d8041d80b0c8d3590318d39d00414
+dis:
+256          0       RESUME                   0
+
+257          2       LOAD_CONST               0 ('%s has %d items (%.2f%%)')
+             4       LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (name, n)
+             6       LOAD_FAST_BORROW         1 (n)
+             8       LOAD_SMALL_INT           3
+            10       BINARY_OP               11 (/)
+            22       BUILD_TUPLE              3
+            24       BINARY_OP                6 (%)
+            36       STORE_FAST               2 (a)
+
+258         38       LOAD_CONST               1 ('{} {name} {0!r:>10}')
+            40       LOAD_ATTR                1 (format + NULL|self)
+            60       LOAD_FAST_BORROW_LOAD_FAST_BORROW 0 (name, name)
+            62       LOAD_CONST               2 (('name',))
+            64       CALL_KW                  2
+            72       STORE_FAST               3 (b)
+
+259         74       LOAD_CONST               3 ('%(k)s')
+            76       LOAD_CONST               4 ('k')
+            78       LOAD_FAST_BORROW         0 (name)
+            80       BUILD_MAP                1
+            82       BINARY_OP                6 (%)
+            94       STORE_FAST               4 (c)
+
+260         96       LOAD_FAST_BORROW_LOAD_FAST_BORROW 35 (a, b)
+            98       BINARY_OP                0 (+)
+           110       LOAD_FAST_BORROW         4 (c)
+           112       BINARY_OP                0 (+)
+           124       RETURN_VALUE
+
+## code mg_py35/coroutine
+name: coroutine
+qualname: coroutine
+filename: mg_py35.py
+firstlineno: 263
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 5
+stacksize: 8
+flags: 0x00000083 OPTIMIZED, NEWLOCALS, COROUTINE
+consts: 1
+  0: None
+names: 3 get print close
+varnames: 5 session urls s u item
+cellvars: 0 
+freevars: 0 
+code: 322 bytes 22001f00800054003b015f03750275035f023400000000000000470152006a030000780180034c050a00700256011000461c000070035602500100000000000000000000000000000000000056033401000000000000470052006a030000780180034c050a001f004b1e000009001e005200520052003403000000000000470252006a030000780180034c050a001f0056000e000f0052006a030000780180034c050a001c0070045c030000000000000000560434010000000000001f004b17000007004c4f07004c3307004c2120002b00470252006a040000780180034c0507000a002700000000000000670200001c0069021f001d001f001f001f004c383b031d00690107004c344435540050050000000000000000000000000000000000003400000000000000470052006a040000780180034c0507000a00230035036901
+exceptiontable: 820f421f0191014121089203421f01951a412705af0141230ab008412705b80b421f01c10301412504c10406421f01c10a04420502c10e01420306c10f03420502c11210421f01c12301412705c12501421f01c12706420009c12d0141300ec12e0a420009c13902420009c13b08421f01c20301420502c20514421f01c21901421c04c21a05421f01
+linetable: e9008000df0f168f7789779821db11158841d8121397259125980193288f4e8a4ef103001216f7030010178f77f10600171ef700010514f0000105148864dc080d88648e0bf109001017e10c1af7050010178f778f778a77faf1060105149067e01118971d911d931fd70b20d00b20d00420f9
+dis:
+ 263           0       RETURN_GENERATOR
+               2       POP_TOP
+        L1:    4       RESUME                   0
+
+ 264           6       LOAD_FAST                0 (session)
+               8       COPY                     1
+              10       LOAD_SPECIAL             3 (__aexit__)
+              12       SWAP                     2
+              14       SWAP                     3
+              16       LOAD_SPECIAL             2 (__aenter__)
+              18       CALL                     0
+              26       GET_AWAITABLE            1
+              28       LOAD_CONST               0 (None)
+        L2:   30       SEND                     3 (to L5)
+        L3:   34       YIELD_VALUE              1
+        L4:   36       RESUME                   3
+              38       JUMP_BACKWARD_NO_INTERRUPT 5 (to L2)
+        L5:   40       END_SEND
+        L6:   42       STORE_FAST               2 (s)
+
+ 265          44       LOAD_FAST_BORROW         1 (urls)
+              46       GET_ITER
+        L7:   48       FOR_ITER                28 (to L12)
+              52       STORE_FAST               3 (u)
+
+ 266          54       LOAD_FAST_BORROW         2 (s)
+              56       LOAD_ATTR                1 (get + NULL|self)
+              76       LOAD_FAST_BORROW         3 (u)
+              78       CALL                     1
+              86       GET_AWAITABLE            0
+              88       LOAD_CONST               0 (None)
+        L8:   90       SEND                     3 (to L11)
+        L9:   94       YIELD_VALUE              1
+       L10:   96       RESUME                   3
+              98       JUMP_BACKWARD_NO_INTERRUPT 5 (to L8)
+       L11:  100       END_SEND
+             102       POP_TOP
+             104       JUMP_BACKWARD           30 (to L7)
+
+ 265   L12:  108       END_FOR
+             110       POP_ITER
+
+ 264   L13:  112       LOAD_CONST               0 (None)
+             114       LOAD_CONST               0 (None)
+             116       LOAD_CONST               0 (None)
+             118       CALL                     3
+             126       GET_AWAITABLE            2
+             128       LOAD_CONST               0 (None)
+       L14:  130       SEND                     3 (to L17)
+       L15:  134       YIELD_VALUE              1
+       L16:  136       RESUME                   3
+             138       JUMP_BACKWARD_NO_INTERRUPT 5 (to L14)
+       L17:  140       END_SEND
+             142       POP_TOP
+
+ 267   L18:  144       LOAD_FAST_BORROW         0 (session)
+             146       GET_AITER
+       L19:  148       GET_ANEXT
+             150       LOAD_CONST               0 (None)
+       L20:  152       SEND                     3 (to L23)
+       L21:  156       YIELD_VALUE              1
+       L22:  158       RESUME                   3
+             160       JUMP_BACKWARD_NO_INTERRUPT 5 (to L20)
+       L23:  162       END_SEND
+       L24:  164       NOT_TAKEN
+             166       STORE_FAST               4 (item)
+
+ 268         168       LOAD_GLOBAL              3 (print + NULL)
+             178       LOAD_FAST_BORROW         4 (item)
+             180       CALL                     1
+             188       POP_TOP
+             190       JUMP_BACKWARD           23 (to L19)
+
+ 264   L25:  194       CLEANUP_THROW
+       L26:  196       JUMP_BACKWARD_NO_INTERRUPT 79 (to L5)
+
+ 266   L27:  198       CLEANUP_THROW
+       L28:  200       JUMP_BACKWARD_NO_INTERRUPT 51 (to L11)
+
+ 264   L29:  202       CLEANUP_THROW
+       L30:  204       JUMP_BACKWARD_NO_INTERRUPT 33 (to L17)
+       L31:  206       PUSH_EXC_INFO
+             208       WITH_EXCEPT_START
+             210       GET_AWAITABLE            2
+             212       LOAD_CONST               0 (None)
+       L32:  214       SEND                     4 (to L36)
+       L33:  218       YIELD_VALUE              1
+       L34:  220       RESUME                   3
+             222       JUMP_BACKWARD_NO_INTERRUPT 5 (to L32)
+       L35:  224       CLEANUP_THROW
+       L36:  226       END_SEND
+             228       TO_BOOL
+             236       POP_JUMP_IF_TRUE         2 (to L39)
+       L37:  240       NOT_TAKEN
+       L38:  242       RERAISE                  2
+       L39:  244       POP_TOP
+       L40:  246       POP_EXCEPT
+             248       POP_TOP
+             250       POP_TOP
+             252       POP_TOP
+             254       JUMP_BACKWARD_NO_INTERRUPT 56 (to L18)
+
+  --   L41:  256       COPY                     3
+             258       POP_EXCEPT
+             260       RERAISE                  1
+
+ 267   L42:  262       CLEANUP_THROW
+       L43:  264       JUMP_BACKWARD_NO_INTERRUPT 52 (to L23)
+       L44:  266       END_ASYNC_FOR           53 (from L23)
+
+ 269         268       LOAD_FAST                0 (session)
+             270       LOAD_ATTR                5 (close + NULL|self)
+             290       CALL                     0
+             298       GET_AWAITABLE            0
+             300       LOAD_CONST               0 (None)
+       L45:  302       SEND                     4 (to L49)
+       L46:  306       YIELD_VALUE              1
+       L47:  308       RESUME                   3
+             310       JUMP_BACKWARD_NO_INTERRUPT 5 (to L45)
+       L48:  312       CLEANUP_THROW
+       L49:  314       END_SEND
+             316       RETURN_VALUE
+
+  --   L50:  318       CALL_INTRINSIC_1         3 (INTRINSIC_STOPITERATION_ERROR)
+             320       RERAISE                  1
+ExceptionTable:
+  L1 to L3 -> L50 [0] lasti
+  L3 to L4 -> L25 [4]
+  L4 to L6 -> L50 [0] lasti
+  L6 to L9 -> L31 [2] lasti
+  L9 to L10 -> L27 [5]
+  L10 to L13 -> L31 [2] lasti
+  L13 to L15 -> L50 [0] lasti
+  L15 to L16 -> L29 [2]
+  L16 to L19 -> L50 [0] lasti
+  L19 to L21 -> L44 [1]
+  L21 to L22 -> L42 [3]
+  L22 to L24 -> L44 [1]
+  L24 to L26 -> L50 [0] lasti
+  L27 to L28 -> L31 [2] lasti
+  L29 to L30 -> L50 [0] lasti
+  L31 to L33 -> L41 [4] lasti
+  L33 to L34 -> L35 [7]
+  L34 to L37 -> L41 [4] lasti
+  L38 to L40 -> L41 [4] lasti
+  L40 to L42 -> L50 [0] lasti
+  L42 to L43 -> L44 [1]
+  L44 to L46 -> L50 [0] lasti
+  L46 to L47 -> L48 [2]
+  L47 to L50 -> L50 [0] lasti
+
+## code mg_py35/conditional
+name: conditional
+qualname: conditional
+filename: mg_py35.py
+firstlineno: 272
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 7
+  0: 0
+  1: 'zero'
+  2: 'one'
+  3: 'two or three'
+  4: 'many'
+  5: 'negative'
+  6: (2, 3)
+names: 0 
+varnames: 1 x
+cellvars: 0 
+freevars: 0 
+code: 78 bytes 800056005e0038580000640300001c005201230056005e0138580000640300001c00520223005600520639000000640300001c005203230056005e0338940000640300001c005204230052052300
+exceptiontable: 
+linetable: 8000d8070888418476d90f15d8090a88618c16d90f14d8090a88668c1bd90f1de0191a98519c158876d0082ea04ad0082e
+dis:
+272          0       RESUME                   0
+
+273          2       LOAD_FAST_BORROW         0 (x)
+             4       LOAD_SMALL_INT           0
+             6       COMPARE_OP              88 (bool(==))
+            10       POP_JUMP_IF_FALSE        3 (to L1)
+            14       NOT_TAKEN
+
+274         16       LOAD_CONST               1 ('zero')
+            18       RETURN_VALUE
+
+275   L1:   20       LOAD_FAST_BORROW         0 (x)
+            22       LOAD_SMALL_INT           1
+            24       COMPARE_OP              88 (bool(==))
+            28       POP_JUMP_IF_FALSE        3 (to L2)
+            32       NOT_TAKEN
+
+276         34       LOAD_CONST               2 ('one')
+            36       RETURN_VALUE
+
+277   L2:   38       LOAD_FAST_BORROW         0 (x)
+            40       LOAD_CONST               6 ((2, 3))
+            42       CONTAINS_OP              0 (in)
+            46       POP_JUMP_IF_FALSE        3 (to L3)
+            50       NOT_TAKEN
+
+278         52       LOAD_CONST               3 ('two or three')
+            54       RETURN_VALUE
+
+280   L3:   56       LOAD_FAST_BORROW         0 (x)
+            58       LOAD_SMALL_INT           3
+            60       COMPARE_OP             148 (bool(>))
+            64       POP_JUMP_IF_FALSE        3 (to L4)
+            68       NOT_TAKEN
+            70       LOAD_CONST               4 ('many')
+            72       RETURN_VALUE
+      L4:   74       LOAD_CONST               5 ('negative')
+            76       RETURN_VALUE
+
+## code mg_py35/many_consts
+name: many_consts
+qualname: many_consts
+filename: mg_py35.py
+firstlineno: 283
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 2
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 132
+  0: 0
+  1: 'k0'
+  2: 'k1'
+  3: 'k2'
+  4: 'k3'
+  5: 'k4'
+  6: 'k5'
+  7: 'k6'
+  8: 'k7'
+  9: 'k8'
+  10: 'k9'
+  11: 'k10'
+  12: 'k11'
+  13: 'k12'
+  14: 'k13'
+  15: 'k14'
+  16: 'k15'
+  17: 'k16'
+  18: 'k17'
+  19: 'k18'
+  20: 'k19'
+  21: 'k20'
+  22: 'k21'
+  23: 'k22'
+  24: 'k23'
+  25: 'k24'
+  26: 'k25'
+  27: 'k26'
+  28: 'k27'
+  29: 'k28'
+  30: 'k29'
+  31: 'k30'
+  32: 'k31'
+  33: 'k32'
+  34: 'k33'
+  35: 'k34'
+  36: 'k35'
+  37: 'k36'
+  38: 'k37'
+  39: 'k38'
+  40: 'k39'
+  41: 'k40'
+  42: 'k41'
+  43: 'k42'
+  44: 'k43'
+  45: 'k44'
+  46: 'k45'
+  47: 'k46'
+  48: 'k47'
+  49: 'k48'
+  50: 'k49'
+  51: 'k50'
+  52: 'k51'
+  53: 'k52'
+  54: 'k53'
+  55: 'k54'
+  56: 'k55'
+  57: 'k56'
+  58: 'k57'
+  59: 'k58'
+  60: 'k59'
+  61: 'k60'
+  62: 'k61'
+  63: 'k62'
+  64: 'k63'
+  65: 'k64'
+  66: 'k65'
+  67: 'k66'
+  68: 'k67'
+  69: 'k68'
+  70: 'k69'
+  71: 'k70'
+  72: 'k71'
+  73: 'k72'
+  74: 'k73'
+  75: 'k74'
+  76: 'k75'
+  77: 'k76'
+  78: 'k77'
+  79: 'k78'
+  80: 'k79'
+  81: 'k80'
+  82: 'k81'
+  83: 'k82'
+  84: 'k83'
+  85: 'k84'
+  86: 'k85'
+  87: 'k86'
+  88: 'k87'
+  89: 'k88'
+  90: 'k89'
+  91: 'k90'
+  92: 'k91'
+  93: 'k92'
+  94: 'k93'
+  95: 'k94'
+  96: 'k95'
+  97: 'k96'
+  98: 'k97'
+  99: 'k98'
+  100: 'k99'
+  101: 'k100'
+  102: 'k101'
+  103: 'k102'
+  104: 'k103'
+  105: 'k104'
+  106: 'k105'
+  107: 'k106'
+  108: 'k107'
+  109: 'k108'
+  110: 'k109'
+  111: 'k110'
+  112: 'k111'
+  113: 'k112'
+  114: 'k113'
+  115: 'k114'
+  116: 'k115'
+  117: 'k116'
+  118: 'k117'
+  119: 'k118'
+  120: 'k119'
+  121: 'k120'
+  122: 'k121'
+  123: 'k122'
+  124: 'k123'
+  125: 'k124'
+  126: 'k125'
+  127: 'k126'
+  128: 'k127'
+  129: 'k128'
+  130: 'k129'
+  131: None
+names: 0 
+varnames: 1 x
+cellvars: 0 
+freevars: 0 
+code: 2346 bytes 800056005e0038580000640300001c005201230056005e0138580000640300001c005202230056005e0238580000640300001c005203230056005e0338580000640300001c005204230056005e0438580000640300001c005205230056005e0538580000640300001c005206230056005e0638580000640300001c005207230056005e0738580000640300001c005208230056005e0838580000640300001c005209230056005e0938580000640300001c00520a230056005e0a38580000640300001c00520b230056005e0b38580000640300001c00520c230056005e0c38580000640300001c00520d230056005e0d38580000640300001c00520e230056005e0e38580000640300001c00520f230056005e0f38580000640300001c005210230056005e1038580000640300001c005211230056005e1138580000640300001c005212230056005e1238580000640300001c005213230056005e1338580000640300001c005214230056005e1438580000640300001c005215230056005e1538580000640300001c005216230056005e1638580000640300001c005217230056005e1738580000640300001c005218230056005e1838580000640300001c005219230056005e1938580000640300001c00521a230056005e1a38580000640300001c00521b230056005e1b38580000640300001c00521c230056005e1c38580000640300001c00521d230056005e1d38580000640300001c00521e230056005e1e38580000640300001c00521f230056005e1f38580000640300001c005220230056005e2038580000640300001c005221230056005e2138580000640300001c005222230056005e2238580000640300001c005223230056005e2338580000640300001c005224230056005e2438580000640300001c005225230056005e2538580000640300001c005226230056005e2638580000640300001c005227230056005e2738580000640300001c005228230056005e2838580000640300001c005229230056005e2938580000640300001c00522a230056005e2a38580000640300001c00522b230056005e2b38580000640300001c00522c230056005e2c38580000640300001c00522d230056005e2d38580000640300001c00522e230056005e2e38580000640300001c00522f230056005e2f38580000640300001c005230230056005e3038580000640300001c005231230056005e3138580000640300001c005232230056005e3238580000640300001c005233230056005e3338580000640300001c005234230056005e3438580000640300001c005235230056005e3538580000640300001c005236230056005e3638580000640300001c005237230056005e3738580000640300001c005238230056005e3838580000640300001c005239230056005e3938580000640300001c00523a230056005e3a38580000640300001c00523b230056005e3b38580000640300001c00523c230056005e3c38580000640300001c00523d230056005e3d38580000640300001c00523e230056005e3e38580000640300001c00523f230056005e3f38580000640300001c005240230056005e4038580000640300001c005241230056005e4138580000640300001c005242230056005e4238580000640300001c005243230056005e4338580000640300001c005244230056005e4438580000640300001c005245230056005e4538580000640300001c005246230056005e4638580000640300001c005247230056005e4738580000640300001c005248230056005e4838580000640300001c005249230056005e4938580000640300001c00524a230056005e4a38580000640300001c00524b230056005e4b38580000640300001c00524c230056005e4c38580000640300001c00524d230056005e4d38580000640300001c00524e230056005e4e38580000640300001c00524f230056005e4f38580000640300001c005250230056005e5038580000640300001c005251230056005e5138580000640300001c005252230056005e5238580000640300001c005253230056005e5338580000640300001c005254230056005e5438580000640300001c005255230056005e5538580000640300001c005256230056005e5638580000640300001c005257230056005e5738580000640300001c005258230056005e5838580000640300001c005259230056005e5938580000640300001c00525a230056005e5a38580000640300001c00525b230056005e5b38580000640300001c00525c230056005e5c38580000640300001c00525d230056005e5d38580000640300001c00525e230056005e5e38580000640300001c00525f230056005e5f38580000640300001c005260230056005e6038580000640300001c005261230056005e6138580000640300001c005262230056005e6238580000640300001c005263230056005e6338580000640300001c005264230056005e6438580000640300001c005265230056005e6538580000640300001c005266230056005e6638580000640300001c005267230056005e6738580000640300001c005268230056005e6838580000640300001c005269230056005e6938580000640300001c00526a230056005e6a38580000640300001c00526b230056005e6b38580000640300001c00526c230056005e6c38580000640300001c00526d230056005e6d38580000640300001c00526e230056005e6e38580000640300001c00526f230056005e6f38580000640300001c005270230056005e7038580000640300001c005271230056005e7138580000640300001c005272230056005e7238580000640300001c005273230056005e7338580000640300001c005274230056005e7438580000640300001c005275230056005e7538580000640300001c005276230056005e7638580000640300001c005277230056005e7738580000640300001c005278230056005e7838580000640300001c005279230056005e7938580000640300001c00527a230056005e7a38580000640300001c00527b230056005e7b38580000640300001c00527c230056005e7c38580000640300001c00527d230056005e7d38580000640300001c00527e230056005e7e38580000640300001c00527f230056005e7f38580000640300001c005280230056005e8038580000640300001c005281230056005e8138580000640300001c005282230052832300
+exceptiontable: 
+linetable: 8000e00708884184769164d80708884184769164d80708884184769164d80708884184769164d80708884184769164d80708884184769164d80708884184769164d80708884184769164d80708884184769164d80708884184769164d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884284779175d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d80708884384789906d90b0f
+dis:
+283            0       RESUME                   0
+
+285            2       LOAD_FAST_BORROW         0 (x)
+               4       LOAD_SMALL_INT           0
+               6       COMPARE_OP              88 (bool(==))
+              10       POP_JUMP_IF_FALSE        3 (to L1)
+              14       NOT_TAKEN
+              16       LOAD_CONST               1 ('k0')
+              18       RETURN_VALUE
+
+286     L1:   20       LOAD_FAST_BORROW         0 (x)
+              22       LOAD_SMALL_INT           1
+              24       COMPARE_OP              88 (bool(==))
+              28       POP_JUMP_IF_FALSE        3 (to L2)
+              32       NOT_TAKEN
+              34       LOAD_CONST               2 ('k1')
+              36       RETURN_VALUE
+
+287     L2:   38       LOAD_FAST_BORROW         0 (x)
+              40       LOAD_SMALL_INT           2
+              42       COMPARE_OP              88 (bool(==))
+              46       POP_JUMP_IF_FALSE        3 (to L3)
+              50       NOT_TAKEN
+              52       LOAD_CONST               3 ('k2')
+              54       RETURN_VALUE
+
+288     L3:   56       LOAD_FAST_BORROW         0 (x)
+              58       LOAD_SMALL_INT           3
+              60       COMPARE_OP              88 (bool(==))
+              64       POP_JUMP_IF_FALSE        3 (to L4)
+              68       NOT_TAKEN
+              70       LOAD_CONST               4 ('k3')
+              72       RETURN_VALUE
+
+289     L4:   74       LOAD_FAST_BORROW         0 (x)
+              76       LOAD_SMALL_INT           4
+              78       COMPARE_OP              88 (bool(==))
+              82       POP_JUMP_IF_FALSE        3 (to L5)
+              86       NOT_TAKEN
+              88       LOAD_CONST               5 ('k4')
+              90       RETURN_VALUE
+
+290     L5:   92       LOAD_FAST_BORROW         0 (x)
+              94       LOAD_SMALL_INT           5
+              96       COMPARE_OP              88 (bool(==))
+             100       POP_JUMP_IF_FALSE        3 (to L6)
+             104       NOT_TAKEN
+             106       LOAD_CONST               6 ('k5')
+             108       RETURN_VALUE
+
+291     L6:  110       LOAD_FAST_BORROW         0 (x)
+             112       LOAD_SMALL_INT           6
+             114       COMPARE_OP              88 (bool(==))
+             118       POP_JUMP_IF_FALSE        3 (to L7)
+             122       NOT_TAKEN
+             124       LOAD_CONST               7 ('k6')
+             126       RETURN_VALUE
+
+292     L7:  128       LOAD_FAST_BORROW         0 (x)
+             130       LOAD_SMALL_INT           7
+             132       COMPARE_OP              88 (bool(==))
+             136       POP_JUMP_IF_FALSE        3 (to L8)
+             140       NOT_TAKEN
+             142       LOAD_CONST               8 ('k7')
+             144       RETURN_VALUE
+
+293     L8:  146       LOAD_FAST_BORROW         0 (x)
+             148       LOAD_SMALL_INT           8
+             150       COMPARE_OP              88 (bool(==))
+             154       POP_JUMP_IF_FALSE        3 (to L9)
+             158       NOT_TAKEN
+             160       LOAD_CONST               9 ('k8')
+             162       RETURN_VALUE
+
+294     L9:  164       LOAD_FAST_BORROW         0 (x)
+             166       LOAD_SMALL_INT           9
+             168       COMPARE_OP              88 (bool(==))
+             172       POP_JUMP_IF_FALSE        3 (to L10)
+             176       NOT_TAKEN
+             178       LOAD_CONST              10 ('k9')
+             180       RETURN_VALUE
+
+295    L10:  182       LOAD_FAST_BORROW         0 (x)
+             184       LOAD_SMALL_INT          10
+             186       COMPARE_OP              88 (bool(==))
+             190       POP_JUMP_IF_FALSE        3 (to L11)
+             194       NOT_TAKEN
+             196       LOAD_CONST              11 ('k10')
+             198       RETURN_VALUE
+
+296    L11:  200       LOAD_FAST_BORROW         0 (x)
+             202       LOAD_SMALL_INT          11
+             204       COMPARE_OP              88 (bool(==))
+             208       POP_JUMP_IF_FALSE        3 (to L12)
+             212       NOT_TAKEN
+             214       LOAD_CONST              12 ('k11')
+             216       RETURN_VALUE
+
+297    L12:  218       LOAD_FAST_BORROW         0 (x)
+             220       LOAD_SMALL_INT          12
+             222       COMPARE_OP              88 (bool(==))
+             226       POP_JUMP_IF_FALSE        3 (to L13)
+             230       NOT_TAKEN
+             232       LOAD_CONST              13 ('k12')
+             234       RETURN_VALUE
+
+298    L13:  236       LOAD_FAST_BORROW         0 (x)
+             238       LOAD_SMALL_INT          13
+             240       COMPARE_OP              88 (bool(==))
+             244       POP_JUMP_IF_FALSE        3 (to L14)
+             248       NOT_TAKEN
+             250       LOAD_CONST              14 ('k13')
+             252       RETURN_VALUE
+
+299    L14:  254       LOAD_FAST_BORROW         0 (x)
+             256       LOAD_SMALL_INT          14
+             258       COMPARE_OP              88 (bool(==))
+             262       POP_JUMP_IF_FALSE        3 (to L15)
+             266       NOT_TAKEN
+             268       LOAD_CONST              15 ('k14')
+             270       RETURN_VALUE
+
+300    L15:  272       LOAD_FAST_BORROW         0 (x)
+             274       LOAD_SMALL_INT          15
+             276       COMPARE_OP              88 (bool(==))
+             280       POP_JUMP_IF_FALSE        3 (to L16)
+             284       NOT_TAKEN
+             286       LOAD_CONST              16 ('k15')
+             288       RETURN_VALUE
+
+301    L16:  290       LOAD_FAST_BORROW         0 (x)
+             292       LOAD_SMALL_INT          16
+             294       COMPARE_OP              88 (bool(==))
+             298       POP_JUMP_IF_FALSE        3 (to L17)
+             302       NOT_TAKEN
+             304       LOAD_CONST              17 ('k16')
+             306       RETURN_VALUE
+
+302    L17:  308       LOAD_FAST_BORROW         0 (x)
+             310       LOAD_SMALL_INT          17
+             312       COMPARE_OP              88 (bool(==))
+             316       POP_JUMP_IF_FALSE        3 (to L18)
+             320       NOT_TAKEN
+             322       LOAD_CONST              18 ('k17')
+             324       RETURN_VALUE
+
+303    L18:  326       LOAD_FAST_BORROW         0 (x)
+             328       LOAD_SMALL_INT          18
+             330       COMPARE_OP              88 (bool(==))
+             334       POP_JUMP_IF_FALSE        3 (to L19)
+             338       NOT_TAKEN
+             340       LOAD_CONST              19 ('k18')
+             342       RETURN_VALUE
+
+304    L19:  344       LOAD_FAST_BORROW         0 (x)
+             346       LOAD_SMALL_INT          19
+             348       COMPARE_OP              88 (bool(==))
+             352       POP_JUMP_IF_FALSE        3 (to L20)
+             356       NOT_TAKEN
+             358       LOAD_CONST              20 ('k19')
+             360       RETURN_VALUE
+
+305    L20:  362       LOAD_FAST_BORROW         0 (x)
+             364       LOAD_SMALL_INT          20
+             366       COMPARE_OP              88 (bool(==))
+             370       POP_JUMP_IF_FALSE        3 (to L21)
+             374       NOT_TAKEN
+             376       LOAD_CONST              21 ('k20')
+             378       RETURN_VALUE
+
+306    L21:  380       LOAD_FAST_BORROW         0 (x)
+             382       LOAD_SMALL_INT          21
+             384       COMPARE_OP              88 (bool(==))
+             388       POP_JUMP_IF_FALSE        3 (to L22)
+             392       NOT_TAKEN
+             394       LOAD_CONST              22 ('k21')
+             396       RETURN_VALUE
+
+307    L22:  398       LOAD_FAST_BORROW         0 (x)
+             400       LOAD_SMALL_INT          22
+             402       COMPARE_OP              88 (bool(==))
+             406       POP_JUMP_IF_FALSE        3 (to L23)
+             410       NOT_TAKEN
+             412       LOAD_CONST              23 ('k22')
+             414       RETURN_VALUE
+
+308    L23:  416       LOAD_FAST_BORROW         0 (x)
+             418       LOAD_SMALL_INT          23
+             420       COMPARE_OP              88 (bool(==))
+             424       POP_JUMP_IF_FALSE        3 (to L24)
+             428       NOT_TAKEN
+             430       LOAD_CONST              24 ('k23')
+             432       RETURN_VALUE
+
+309    L24:  434       LOAD_FAST_BORROW         0 (x)
+             436       LOAD_SMALL_INT          24
+             438       COMPARE_OP              88 (bool(==))
+             442       POP_JUMP_IF_FALSE        3 (to L25)
+             446       NOT_TAKEN
+             448       LOAD_CONST              25 ('k24')
+             450       RETURN_VALUE
+
+310    L25:  452       LOAD_FAST_BORROW         0 (x)
+             454       LOAD_SMALL_INT          25
+             456       COMPARE_OP              88 (bool(==))
+             460       POP_JUMP_IF_FALSE        3 (to L26)
+             464       NOT_TAKEN
+             466       LOAD_CONST              26 ('k25')
+             468       RETURN_VALUE
+
+311    L26:  470       LOAD_FAST_BORROW         0 (x)
+             472       LOAD_SMALL_INT          26
+             474       COMPARE_OP              88 (bool(==))
+             478       POP_JUMP_IF_FALSE        3 (to L27)
+             482       NOT_TAKEN
+             484       LOAD_CONST              27 ('k26')
+             486       RETURN_VALUE
+
+312    L27:  488       LOAD_FAST_BORROW         0 (x)
+             490       LOAD_SMALL_INT          27
+             492       COMPARE_OP              88 (bool(==))
+             496       POP_JUMP_IF_FALSE        3 (to L28)
+             500       NOT_TAKEN
+             502       LOAD_CONST              28 ('k27')
+             504       RETURN_VALUE
+
+313    L28:  506       LOAD_FAST_BORROW         0 (x)
+             508       LOAD_SMALL_INT          28
+             510       COMPARE_OP              88 (bool(==))
+             514       POP_JUMP_IF_FALSE        3 (to L29)
+             518       NOT_TAKEN
+             520       LOAD_CONST              29 ('k28')
+             522       RETURN_VALUE
+
+314    L29:  524       LOAD_FAST_BORROW         0 (x)
+             526       LOAD_SMALL_INT          29
+             528       COMPARE_OP              88 (bool(==))
+             532       POP_JUMP_IF_FALSE        3 (to L30)
+             536       NOT_TAKEN
+             538       LOAD_CONST              30 ('k29')
+             540       RETURN_VALUE
+
+315    L30:  542       LOAD_FAST_BORROW         0 (x)
+             544       LOAD_SMALL_INT          30
+             546       COMPARE_OP              88 (bool(==))
+             550       POP_JUMP_IF_FALSE        3 (to L31)
+             554       NOT_TAKEN
+             556       LOAD_CONST              31 ('k30')
+             558       RETURN_VALUE
+
+316    L31:  560       LOAD_FAST_BORROW         0 (x)
+             562       LOAD_SMALL_INT          31
+             564       COMPARE_OP              88 (bool(==))
+             568       POP_JUMP_IF_FALSE        3 (to L32)
+             572       NOT_TAKEN
+             574       LOAD_CONST              32 ('k31')
+             576       RETURN_VALUE
+
+317    L32:  578       LOAD_FAST_BORROW         0 (x)
+             580       LOAD_SMALL_INT          32
+             582       COMPARE_OP              88 (bool(==))
+             586       POP_JUMP_IF_FALSE        3 (to L33)
+             590       NOT_TAKEN
+             592       LOAD_CONST              33 ('k32')
+             594       RETURN_VALUE
+
+318    L33:  596       LOAD_FAST_BORROW         0 (x)
+             598       LOAD_SMALL_INT          33
+             600       COMPARE_OP              88 (bool(==))
+             604       POP_JUMP_IF_FALSE        3 (to L34)
+             608       NOT_TAKEN
+             610       LOAD_CONST              34 ('k33')
+             612       RETURN_VALUE
+
+319    L34:  614       LOAD_FAST_BORROW         0 (x)
+             616       LOAD_SMALL_INT          34
+             618       COMPARE_OP              88 (bool(==))
+             622       POP_JUMP_IF_FALSE        3 (to L35)
+             626       NOT_TAKEN
+             628       LOAD_CONST              35 ('k34')
+             630       RETURN_VALUE
+
+320    L35:  632       LOAD_FAST_BORROW         0 (x)
+             634       LOAD_SMALL_INT          35
+             636       COMPARE_OP              88 (bool(==))
+             640       POP_JUMP_IF_FALSE        3 (to L36)
+             644       NOT_TAKEN
+             646       LOAD_CONST              36 ('k35')
+             648       RETURN_VALUE
+
+321    L36:  650       LOAD_FAST_BORROW         0 (x)
+             652       LOAD_SMALL_INT          36
+             654       COMPARE_OP              88 (bool(==))
+             658       POP_JUMP_IF_FALSE        3 (to L37)
+             662       NOT_TAKEN
+             664       LOAD_CONST              37 ('k36')
+             666       RETURN_VALUE
+
+322    L37:  668       LOAD_FAST_BORROW         0 (x)
+             670       LOAD_SMALL_INT          37
+             672       COMPARE_OP              88 (bool(==))
+             676       POP_JUMP_IF_FALSE        3 (to L38)
+             680       NOT_TAKEN
+             682       LOAD_CONST              38 ('k37')
+             684       RETURN_VALUE
+
+323    L38:  686       LOAD_FAST_BORROW         0 (x)
+             688       LOAD_SMALL_INT          38
+             690       COMPARE_OP              88 (bool(==))
+             694       POP_JUMP_IF_FALSE        3 (to L39)
+             698       NOT_TAKEN
+             700       LOAD_CONST              39 ('k38')
+             702       RETURN_VALUE
+
+324    L39:  704       LOAD_FAST_BORROW         0 (x)
+             706       LOAD_SMALL_INT          39
+             708       COMPARE_OP              88 (bool(==))
+             712       POP_JUMP_IF_FALSE        3 (to L40)
+             716       NOT_TAKEN
+             718       LOAD_CONST              40 ('k39')
+             720       RETURN_VALUE
+
+325    L40:  722       LOAD_FAST_BORROW         0 (x)
+             724       LOAD_SMALL_INT          40
+             726       COMPARE_OP              88 (bool(==))
+             730       POP_JUMP_IF_FALSE        3 (to L41)
+             734       NOT_TAKEN
+             736       LOAD_CONST              41 ('k40')
+             738       RETURN_VALUE
+
+326    L41:  740       LOAD_FAST_BORROW         0 (x)
+             742       LOAD_SMALL_INT          41
+             744       COMPARE_OP              88 (bool(==))
+             748       POP_JUMP_IF_FALSE        3 (to L42)
+             752       NOT_TAKEN
+             754       LOAD_CONST              42 ('k41')
+             756       RETURN_VALUE
+
+327    L42:  758       LOAD_FAST_BORROW         0 (x)
+             760       LOAD_SMALL_INT          42
+             762       COMPARE_OP              88 (bool(==))
+             766       POP_JUMP_IF_FALSE        3 (to L43)
+             770       NOT_TAKEN
+             772       LOAD_CONST              43 ('k42')
+             774       RETURN_VALUE
+
+328    L43:  776       LOAD_FAST_BORROW         0 (x)
+             778       LOAD_SMALL_INT          43
+             780       COMPARE_OP              88 (bool(==))
+             784       POP_JUMP_IF_FALSE        3 (to L44)
+             788       NOT_TAKEN
+             790       LOAD_CONST              44 ('k43')
+             792       RETURN_VALUE
+
+329    L44:  794       LOAD_FAST_BORROW         0 (x)
+             796       LOAD_SMALL_INT          44
+             798       COMPARE_OP              88 (bool(==))
+             802       POP_JUMP_IF_FALSE        3 (to L45)
+             806       NOT_TAKEN
+             808       LOAD_CONST              45 ('k44')
+             810       RETURN_VALUE
+
+330    L45:  812       LOAD_FAST_BORROW         0 (x)
+             814       LOAD_SMALL_INT          45
+             816       COMPARE_OP              88 (bool(==))
+             820       POP_JUMP_IF_FALSE        3 (to L46)
+             824       NOT_TAKEN
+             826       LOAD_CONST              46 ('k45')
+             828       RETURN_VALUE
+
+331    L46:  830       LOAD_FAST_BORROW         0 (x)
+             832       LOAD_SMALL_INT          46
+             834       COMPARE_OP              88 (bool(==))
+             838       POP_JUMP_IF_FALSE        3 (to L47)
+             842       NOT_TAKEN
+             844       LOAD_CONST              47 ('k46')
+             846       RETURN_VALUE
+
+332    L47:  848       LOAD_FAST_BORROW         0 (x)
+             850       LOAD_SMALL_INT          47
+             852       COMPARE_OP              88 (bool(==))
+             856       POP_JUMP_IF_FALSE        3 (to L48)
+             860       NOT_TAKEN
+             862       LOAD_CONST              48 ('k47')
+             864       RETURN_VALUE
+
+333    L48:  866       LOAD_FAST_BORROW         0 (x)
+             868       LOAD_SMALL_INT          48
+             870       COMPARE_OP              88 (bool(==))
+             874       POP_JUMP_IF_FALSE        3 (to L49)
+             878       NOT_TAKEN
+             880       LOAD_CONST              49 ('k48')
+             882       RETURN_VALUE
+
+334    L49:  884       LOAD_FAST_BORROW         0 (x)
+             886       LOAD_SMALL_INT          49
+             888       COMPARE_OP              88 (bool(==))
+             892       POP_JUMP_IF_FALSE        3 (to L50)
+             896       NOT_TAKEN
+             898       LOAD_CONST              50 ('k49')
+             900       RETURN_VALUE
+
+335    L50:  902       LOAD_FAST_BORROW         0 (x)
+             904       LOAD_SMALL_INT          50
+             906       COMPARE_OP              88 (bool(==))
+             910       POP_JUMP_IF_FALSE        3 (to L51)
+             914       NOT_TAKEN
+             916       LOAD_CONST              51 ('k50')
+             918       RETURN_VALUE
+
+336    L51:  920       LOAD_FAST_BORROW         0 (x)
+             922       LOAD_SMALL_INT          51
+             924       COMPARE_OP              88 (bool(==))
+             928       POP_JUMP_IF_FALSE        3 (to L52)
+             932       NOT_TAKEN
+             934       LOAD_CONST              52 ('k51')
+             936       RETURN_VALUE
+
+337    L52:  938       LOAD_FAST_BORROW         0 (x)
+             940       LOAD_SMALL_INT          52
+             942       COMPARE_OP              88 (bool(==))
+             946       POP_JUMP_IF_FALSE        3 (to L53)
+             950       NOT_TAKEN
+             952       LOAD_CONST              53 ('k52')
+             954       RETURN_VALUE
+
+338    L53:  956       LOAD_FAST_BORROW         0 (x)
+             958       LOAD_SMALL_INT          53
+             960       COMPARE_OP              88 (bool(==))
+             964       POP_JUMP_IF_FALSE        3 (to L54)
+             968       NOT_TAKEN
+             970       LOAD_CONST              54 ('k53')
+             972       RETURN_VALUE
+
+339    L54:  974       LOAD_FAST_BORROW         0 (x)
+             976       LOAD_SMALL_INT          54
+             978       COMPARE_OP              88 (bool(==))
+             982       POP_JUMP_IF_FALSE        3 (to L55)
+             986       NOT_TAKEN
+             988       LOAD_CONST              55 ('k54')
+             990       RETURN_VALUE
+
+340    L55:  992       LOAD_FAST_BORROW         0 (x)
+             994       LOAD_SMALL_INT          55
+             996       COMPARE_OP              88 (bool(==))
+            1000       POP_JUMP_IF_FALSE        3 (to L56)
+            1004       NOT_TAKEN
+            1006       LOAD_CONST              56 ('k55')
+            1008       RETURN_VALUE
+
+341    L56: 1010       LOAD_FAST_BORROW         0 (x)
+            1012       LOAD_SMALL_INT          56
+            1014       COMPARE_OP              88 (bool(==))
+            1018       POP_JUMP_IF_FALSE        3 (to L57)
+            1022       NOT_TAKEN
+            1024       LOAD_CONST              57 ('k56')
+            1026       RETURN_VALUE
+
+342    L57: 1028       LOAD_FAST_BORROW         0 (x)
+            1030       LOAD_SMALL_INT          57
+            1032       COMPARE_OP              88 (bool(==))
+            1036       POP_JUMP_IF_FALSE        3 (to L58)
+            1040       NOT_TAKEN
+            1042       LOAD_CONST              58 ('k57')
+            1044       RETURN_VALUE
+
+343    L58: 1046       LOAD_FAST_BORROW         0 (x)
+            1048       LOAD_SMALL_INT          58
+            1050       COMPARE_OP              88 (bool(==))
+            1054       POP_JUMP_IF_FALSE        3 (to L59)
+            1058       NOT_TAKEN
+            1060       LOAD_CONST              59 ('k58')
+            1062       RETURN_VALUE
+
+344    L59: 1064       LOAD_FAST_BORROW         0 (x)
+            1066       LOAD_SMALL_INT          59
+            1068       COMPARE_OP              88 (bool(==))
+            1072       POP_JUMP_IF_FALSE        3 (to L60)
+            1076       NOT_TAKEN
+            1078       LOAD_CONST              60 ('k59')
+            1080       RETURN_VALUE
+
+345    L60: 1082       LOAD_FAST_BORROW         0 (x)
+            1084       LOAD_SMALL_INT          60
+            1086       COMPARE_OP              88 (bool(==))
+            1090       POP_JUMP_IF_FALSE        3 (to L61)
+            1094       NOT_TAKEN
+            1096       LOAD_CONST              61 ('k60')
+            1098       RETURN_VALUE
+
+346    L61: 1100       LOAD_FAST_BORROW         0 (x)
+            1102       LOAD_SMALL_INT          61
+            1104       COMPARE_OP              88 (bool(==))
+            1108       POP_JUMP_IF_FALSE        3 (to L62)
+            1112       NOT_TAKEN
+            1114       LOAD_CONST              62 ('k61')
+            1116       RETURN_VALUE
+
+347    L62: 1118       LOAD_FAST_BORROW         0 (x)
+            1120       LOAD_SMALL_INT          62
+            1122       COMPARE_OP              88 (bool(==))
+            1126       POP_JUMP_IF_FALSE        3 (to L63)
+            1130       NOT_TAKEN
+            1132       LOAD_CONST              63 ('k62')
+            1134       RETURN_VALUE
+
+348    L63: 1136       LOAD_FAST_BORROW         0 (x)
+            1138       LOAD_SMALL_INT          63
+            1140       COMPARE_OP              88 (bool(==))
+            1144       POP_JUMP_IF_FALSE        3 (to L64)
+            1148       NOT_TAKEN
+            1150       LOAD_CONST              64 ('k63')
+            1152       RETURN_VALUE
+
+349    L64: 1154       LOAD_FAST_BORROW         0 (x)
+            1156       LOAD_SMALL_INT          64
+            1158       COMPARE_OP              88 (bool(==))
+            1162       POP_JUMP_IF_FALSE        3 (to L65)
+            1166       NOT_TAKEN
+            1168       LOAD_CONST              65 ('k64')
+            1170       RETURN_VALUE
+
+350    L65: 1172       LOAD_FAST_BORROW         0 (x)
+            1174       LOAD_SMALL_INT          65
+            1176       COMPARE_OP              88 (bool(==))
+            1180       POP_JUMP_IF_FALSE        3 (to L66)
+            1184       NOT_TAKEN
+            1186       LOAD_CONST              66 ('k65')
+            1188       RETURN_VALUE
+
+351    L66: 1190       LOAD_FAST_BORROW         0 (x)
+            1192       LOAD_SMALL_INT          66
+            1194       COMPARE_OP              88 (bool(==))
+            1198       POP_JUMP_IF_FALSE        3 (to L67)
+            1202       NOT_TAKEN
+            1204       LOAD_CONST              67 ('k66')
+            1206       RETURN_VALUE
+
+352    L67: 1208       LOAD_FAST_BORROW         0 (x)
+            1210       LOAD_SMALL_INT          67
+            1212       COMPARE_OP              88 (bool(==))
+            1216       POP_JUMP_IF_FALSE        3 (to L68)
+            1220       NOT_TAKEN
+            1222       LOAD_CONST              68 ('k67')
+            1224       RETURN_VALUE
+
+353    L68: 1226       LOAD_FAST_BORROW         0 (x)
+            1228       LOAD_SMALL_INT          68
+            1230       COMPARE_OP              88 (bool(==))
+            1234       POP_JUMP_IF_FALSE        3 (to L69)
+            1238       NOT_TAKEN
+            1240       LOAD_CONST              69 ('k68')
+            1242       RETURN_VALUE
+
+354    L69: 1244       LOAD_FAST_BORROW         0 (x)
+            1246       LOAD_SMALL_INT          69
+            1248       COMPARE_OP              88 (bool(==))
+            1252       POP_JUMP_IF_FALSE        3 (to L70)
+            1256       NOT_TAKEN
+            1258       LOAD_CONST              70 ('k69')
+            1260       RETURN_VALUE
+
+355    L70: 1262       LOAD_FAST_BORROW         0 (x)
+            1264       LOAD_SMALL_INT          70
+            1266       COMPARE_OP              88 (bool(==))
+            1270       POP_JUMP_IF_FALSE        3 (to L71)
+            1274       NOT_TAKEN
+            1276       LOAD_CONST              71 ('k70')
+            1278       RETURN_VALUE
+
+356    L71: 1280       LOAD_FAST_BORROW         0 (x)
+            1282       LOAD_SMALL_INT          71
+            1284       COMPARE_OP              88 (bool(==))
+            1288       POP_JUMP_IF_FALSE        3 (to L72)
+            1292       NOT_TAKEN
+            1294       LOAD_CONST              72 ('k71')
+            1296       RETURN_VALUE
+
+357    L72: 1298       LOAD_FAST_BORROW         0 (x)
+            1300       LOAD_SMALL_INT          72
+            1302       COMPARE_OP              88 (bool(==))
+            1306       POP_JUMP_IF_FALSE        3 (to L73)
+            1310       NOT_TAKEN
+            1312       LOAD_CONST              73 ('k72')
+            1314       RETURN_VALUE
+
+358    L73: 1316       LOAD_FAST_BORROW         0 (x)
+            1318       LOAD_SMALL_INT          73
+            1320       COMPARE_OP              88 (bool(==))
+            1324       POP_JUMP_IF_FALSE        3 (to L74)
+            1328       NOT_TAKEN
+            1330       LOAD_CONST              74 ('k73')
+            1332       RETURN_VALUE
+
+359    L74: 1334       LOAD_FAST_BORROW         0 (x)
+            1336       LOAD_SMALL_INT          74
+            1338       COMPARE_OP              88 (bool(==))
+            1342       POP_JUMP_IF_FALSE        3 (to L75)
+            1346       NOT_TAKEN
+            1348       LOAD_CONST              75 ('k74')
+            1350       RETURN_VALUE
+
+360    L75: 1352       LOAD_FAST_BORROW         0 (x)
+            1354       LOAD_SMALL_INT          75
+            1356       COMPARE_OP              88 (bool(==))
+            1360       POP_JUMP_IF_FALSE        3 (to L76)
+            1364       NOT_TAKEN
+            1366       LOAD_CONST              76 ('k75')
+            1368       RETURN_VALUE
+
+361    L76: 1370       LOAD_FAST_BORROW         0 (x)
+            1372       LOAD_SMALL_INT          76
+            1374       COMPARE_OP              88 (bool(==))
+            1378       POP_JUMP_IF_FALSE        3 (to L77)
+            1382       NOT_TAKEN
+            1384       LOAD_CONST              77 ('k76')
+            1386       RETURN_VALUE
+
+362    L77: 1388       LOAD_FAST_BORROW         0 (x)
+            1390       LOAD_SMALL_INT          77
+            1392       COMPARE_OP              88 (bool(==))
+            1396       POP_JUMP_IF_FALSE        3 (to L78)
+            1400       NOT_TAKEN
+            1402       LOAD_CONST              78 ('k77')
+            1404       RETURN_VALUE
+
+363    L78: 1406       LOAD_FAST_BORROW         0 (x)
+            1408       LOAD_SMALL_INT          78
+            1410       COMPARE_OP              88 (bool(==))
+            1414       POP_JUMP_IF_FALSE        3 (to L79)
+            1418       NOT_TAKEN
+            1420       LOAD_CONST              79 ('k78')
+            1422       RETURN_VALUE
+
+364    L79: 1424       LOAD_FAST_BORROW         0 (x)
+            1426       LOAD_SMALL_INT          79
+            1428       COMPARE_OP              88 (bool(==))
+            1432       POP_JUMP_IF_FALSE        3 (to L80)
+            1436       NOT_TAKEN
+            1438       LOAD_CONST              80 ('k79')
+            1440       RETURN_VALUE
+
+365    L80: 1442       LOAD_FAST_BORROW         0 (x)
+            1444       LOAD_SMALL_INT          80
+            1446       COMPARE_OP              88 (bool(==))
+            1450       POP_JUMP_IF_FALSE        3 (to L81)
+            1454       NOT_TAKEN
+            1456       LOAD_CONST              81 ('k80')
+            1458       RETURN_VALUE
+
+366    L81: 1460       LOAD_FAST_BORROW         0 (x)
+            1462       LOAD_SMALL_INT          81
+            1464       COMPARE_OP              88 (bool(==))
+            1468       POP_JUMP_IF_FALSE        3 (to L82)
+            1472       NOT_TAKEN
+            1474       LOAD_CONST              82 ('k81')
+            1476       RETURN_VALUE
+
+367    L82: 1478       LOAD_FAST_BORROW         0 (x)
+            1480       LOAD_SMALL_INT          82
+            1482       COMPARE_OP              88 (bool(==))
+            1486       POP_JUMP_IF_FALSE        3 (to L83)
+            1490       NOT_TAKEN
+            1492       LOAD_CONST              83 ('k82')
+            1494       RETURN_VALUE
+
+368    L83: 1496       LOAD_FAST_BORROW         0 (x)
+            1498       LOAD_SMALL_INT          83
+            1500       COMPARE_OP              88 (bool(==))
+            1504       POP_JUMP_IF_FALSE        3 (to L84)
+            1508       NOT_TAKEN
+            1510       LOAD_CONST              84 ('k83')
+            1512       RETURN_VALUE
+
+369    L84: 1514       LOAD_FAST_BORROW         0 (x)
+            1516       LOAD_SMALL_INT          84
+            1518       COMPARE_OP              88 (bool(==))
+            1522       POP_JUMP_IF_FALSE        3 (to L85)
+            1526       NOT_TAKEN
+            1528       LOAD_CONST              85 ('k84')
+            1530       RETURN_VALUE
+
+370    L85: 1532       LOAD_FAST_BORROW         0 (x)
+            1534       LOAD_SMALL_INT          85
+            1536       COMPARE_OP              88 (bool(==))
+            1540       POP_JUMP_IF_FALSE        3 (to L86)
+            1544       NOT_TAKEN
+            1546       LOAD_CONST              86 ('k85')
+            1548       RETURN_VALUE
+
+371    L86: 1550       LOAD_FAST_BORROW         0 (x)
+            1552       LOAD_SMALL_INT          86
+            1554       COMPARE_OP              88 (bool(==))
+            1558       POP_JUMP_IF_FALSE        3 (to L87)
+            1562       NOT_TAKEN
+            1564       LOAD_CONST              87 ('k86')
+            1566       RETURN_VALUE
+
+372    L87: 1568       LOAD_FAST_BORROW         0 (x)
+            1570       LOAD_SMALL_INT          87
+            1572       COMPARE_OP              88 (bool(==))
+            1576       POP_JUMP_IF_FALSE        3 (to L88)
+            1580       NOT_TAKEN
+            1582       LOAD_CONST              88 ('k87')
+            1584       RETURN_VALUE
+
+373    L88: 1586       LOAD_FAST_BORROW         0 (x)
+            1588       LOAD_SMALL_INT          88
+            1590       COMPARE_OP              88 (bool(==))
+            1594       POP_JUMP_IF_FALSE        3 (to L89)
+            1598       NOT_TAKEN
+            1600       LOAD_CONST              89 ('k88')
+            1602       RETURN_VALUE
+
+374    L89: 1604       LOAD_FAST_BORROW         0 (x)
+            1606       LOAD_SMALL_INT          89
+            1608       COMPARE_OP              88 (bool(==))
+            1612       POP_JUMP_IF_FALSE        3 (to L90)
+            1616       NOT_TAKEN
+            1618       LOAD_CONST              90 ('k89')
+            1620       RETURN_VALUE
+
+375    L90: 1622       LOAD_FAST_BORROW         0 (x)
+            1624       LOAD_SMALL_INT          90
+            1626       COMPARE_OP              88 (bool(==))
+            1630       POP_JUMP_IF_FALSE        3 (to L91)
+            1634       NOT_TAKEN
+            1636       LOAD_CONST              91 ('k90')
+            1638       RETURN_VALUE
+
+376    L91: 1640       LOAD_FAST_BORROW         0 (x)
+            1642       LOAD_SMALL_INT          91
+            1644       COMPARE_OP              88 (bool(==))
+            1648       POP_JUMP_IF_FALSE        3 (to L92)
+            1652       NOT_TAKEN
+            1654       LOAD_CONST              92 ('k91')
+            1656       RETURN_VALUE
+
+377    L92: 1658       LOAD_FAST_BORROW         0 (x)
+            1660       LOAD_SMALL_INT          92
+            1662       COMPARE_OP              88 (bool(==))
+            1666       POP_JUMP_IF_FALSE        3 (to L93)
+            1670       NOT_TAKEN
+            1672       LOAD_CONST              93 ('k92')
+            1674       RETURN_VALUE
+
+378    L93: 1676       LOAD_FAST_BORROW         0 (x)
+            1678       LOAD_SMALL_INT          93
+            1680       COMPARE_OP              88 (bool(==))
+            1684       POP_JUMP_IF_FALSE        3 (to L94)
+            1688       NOT_TAKEN
+            1690       LOAD_CONST              94 ('k93')
+            1692       RETURN_VALUE
+
+379    L94: 1694       LOAD_FAST_BORROW         0 (x)
+            1696       LOAD_SMALL_INT          94
+            1698       COMPARE_OP              88 (bool(==))
+            1702       POP_JUMP_IF_FALSE        3 (to L95)
+            1706       NOT_TAKEN
+            1708       LOAD_CONST              95 ('k94')
+            1710       RETURN_VALUE
+
+380    L95: 1712       LOAD_FAST_BORROW         0 (x)
+            1714       LOAD_SMALL_INT          95
+            1716       COMPARE_OP              88 (bool(==))
+            1720       POP_JUMP_IF_FALSE        3 (to L96)
+            1724       NOT_TAKEN
+            1726       LOAD_CONST              96 ('k95')
+            1728       RETURN_VALUE
+
+381    L96: 1730       LOAD_FAST_BORROW         0 (x)
+            1732       LOAD_SMALL_INT          96
+            1734       COMPARE_OP              88 (bool(==))
+            1738       POP_JUMP_IF_FALSE        3 (to L97)
+            1742       NOT_TAKEN
+            1744       LOAD_CONST              97 ('k96')
+            1746       RETURN_VALUE
+
+382    L97: 1748       LOAD_FAST_BORROW         0 (x)
+            1750       LOAD_SMALL_INT          97
+            1752       COMPARE_OP              88 (bool(==))
+            1756       POP_JUMP_IF_FALSE        3 (to L98)
+            1760       NOT_TAKEN
+            1762       LOAD_CONST              98 ('k97')
+            1764       RETURN_VALUE
+
+383    L98: 1766       LOAD_FAST_BORROW         0 (x)
+            1768       LOAD_SMALL_INT          98
+            1770       COMPARE_OP              88 (bool(==))
+            1774       POP_JUMP_IF_FALSE        3 (to L99)
+            1778       NOT_TAKEN
+            1780       LOAD_CONST              99 ('k98')
+            1782       RETURN_VALUE
+
+384    L99: 1784       LOAD_FAST_BORROW         0 (x)
+            1786       LOAD_SMALL_INT          99
+            1788       COMPARE_OP              88 (bool(==))
+            1792       POP_JUMP_IF_FALSE        3 (to L100)
+            1796       NOT_TAKEN
+            1798       LOAD_CONST             100 ('k99')
+            1800       RETURN_VALUE
+
+385   L100: 1802       LOAD_FAST_BORROW         0 (x)
+            1804       LOAD_SMALL_INT         100
+            1806       COMPARE_OP              88 (bool(==))
+            1810       POP_JUMP_IF_FALSE        3 (to L101)
+            1814       NOT_TAKEN
+            1816       LOAD_CONST             101 ('k100')
+            1818       RETURN_VALUE
+
+386   L101: 1820       LOAD_FAST_BORROW         0 (x)
+            1822       LOAD_SMALL_INT         101
+            1824       COMPARE_OP              88 (bool(==))
+            1828       POP_JUMP_IF_FALSE        3 (to L102)
+            1832       NOT_TAKEN
+            1834       LOAD_CONST             102 ('k101')
+            1836       RETURN_VALUE
+
+387   L102: 1838       LOAD_FAST_BORROW         0 (x)
+            1840       LOAD_SMALL_INT         102
+            1842       COMPARE_OP              88 (bool(==))
+            1846       POP_JUMP_IF_FALSE        3 (to L103)
+            1850       NOT_TAKEN
+            1852       LOAD_CONST             103 ('k102')
+            1854       RETURN_VALUE
+
+388   L103: 1856       LOAD_FAST_BORROW         0 (x)
+            1858       LOAD_SMALL_INT         103
+            1860       COMPARE_OP              88 (bool(==))
+            1864       POP_JUMP_IF_FALSE        3 (to L104)
+            1868       NOT_TAKEN
+            1870       LOAD_CONST             104 ('k103')
+            1872       RETURN_VALUE
+
+389   L104: 1874       LOAD_FAST_BORROW         0 (x)
+            1876       LOAD_SMALL_INT         104
+            1878       COMPARE_OP              88 (bool(==))
+            1882       POP_JUMP_IF_FALSE        3 (to L105)
+            1886       NOT_TAKEN
+            1888       LOAD_CONST             105 ('k104')
+            1890       RETURN_VALUE
+
+390   L105: 1892       LOAD_FAST_BORROW         0 (x)
+            1894       LOAD_SMALL_INT         105
+            1896       COMPARE_OP              88 (bool(==))
+            1900       POP_JUMP_IF_FALSE        3 (to L106)
+            1904       NOT_TAKEN
+            1906       LOAD_CONST             106 ('k105')
+            1908       RETURN_VALUE
+
+391   L106: 1910       LOAD_FAST_BORROW         0 (x)
+            1912       LOAD_SMALL_INT         106
+            1914       COMPARE_OP              88 (bool(==))
+            1918       POP_JUMP_IF_FALSE        3 (to L107)
+            1922       NOT_TAKEN
+            1924       LOAD_CONST             107 ('k106')
+            1926       RETURN_VALUE
+
+392   L107: 1928       LOAD_FAST_BORROW         0 (x)
+            1930       LOAD_SMALL_INT         107
+            1932       COMPARE_OP              88 (bool(==))
+            1936       POP_JUMP_IF_FALSE        3 (to L108)
+            1940       NOT_TAKEN
+            1942       LOAD_CONST             108 ('k107')
+            1944       RETURN_VALUE
+
+393   L108: 1946       LOAD_FAST_BORROW         0 (x)
+            1948       LOAD_SMALL_INT         108
+            1950       COMPARE_OP              88 (bool(==))
+            1954       POP_JUMP_IF_FALSE        3 (to L109)
+            1958       NOT_TAKEN
+            1960       LOAD_CONST             109 ('k108')
+            1962       RETURN_VALUE
+
+394   L109: 1964       LOAD_FAST_BORROW         0 (x)
+            1966       LOAD_SMALL_INT         109
+            1968       COMPARE_OP              88 (bool(==))
+            1972       POP_JUMP_IF_FALSE        3 (to L110)
+            1976       NOT_TAKEN
+            1978       LOAD_CONST             110 ('k109')
+            1980       RETURN_VALUE
+
+395   L110: 1982       LOAD_FAST_BORROW         0 (x)
+            1984       LOAD_SMALL_INT         110
+            1986       COMPARE_OP              88 (bool(==))
+            1990       POP_JUMP_IF_FALSE        3 (to L111)
+            1994       NOT_TAKEN
+            1996       LOAD_CONST             111 ('k110')
+            1998       RETURN_VALUE
+
+396   L111: 2000       LOAD_FAST_BORROW         0 (x)
+            2002       LOAD_SMALL_INT         111
+            2004       COMPARE_OP              88 (bool(==))
+            2008       POP_JUMP_IF_FALSE        3 (to L112)
+            2012       NOT_TAKEN
+            2014       LOAD_CONST             112 ('k111')
+            2016       RETURN_VALUE
+
+397   L112: 2018       LOAD_FAST_BORROW         0 (x)
+            2020       LOAD_SMALL_INT         112
+            2022       COMPARE_OP              88 (bool(==))
+            2026       POP_JUMP_IF_FALSE        3 (to L113)
+            2030       NOT_TAKEN
+            2032       LOAD_CONST             113 ('k112')
+            2034       RETURN_VALUE
+
+398   L113: 2036       LOAD_FAST_BORROW         0 (x)
+            2038       LOAD_SMALL_INT         113
+            2040       COMPARE_OP              88 (bool(==))
+            2044       POP_JUMP_IF_FALSE        3 (to L114)
+            2048       NOT_TAKEN
+            2050       LOAD_CONST             114 ('k113')
+            2052       RETURN_VALUE
+
+399   L114: 2054       LOAD_FAST_BORROW         0 (x)
+            2056       LOAD_SMALL_INT         114
+            2058       COMPARE_OP              88 (bool(==))
+            2062       POP_JUMP_IF_FALSE        3 (to L115)
+            2066       NOT_TAKEN
+            2068       LOAD_CONST             115 ('k114')
+            2070       RETURN_VALUE
+
+400   L115: 2072       LOAD_FAST_BORROW         0 (x)
+            2074       LOAD_SMALL_INT         115
+            2076       COMPARE_OP              88 (bool(==))
+            2080       POP_JUMP_IF_FALSE        3 (to L116)
+            2084       NOT_TAKEN
+            2086       LOAD_CONST             116 ('k115')
+            2088       RETURN_VALUE
+
+401   L116: 2090       LOAD_FAST_BORROW         0 (x)
+            2092       LOAD_SMALL_INT         116
+            2094       COMPARE_OP              88 (bool(==))
+            2098       POP_JUMP_IF_FALSE        3 (to L117)
+            2102       NOT_TAKEN
+            2104       LOAD_CONST             117 ('k116')
+            2106       RETURN_VALUE
+
+402   L117: 2108       LOAD_FAST_BORROW         0 (x)
+            2110       LOAD_SMALL_INT         117
+            2112       COMPARE_OP              88 (bool(==))
+            2116       POP_JUMP_IF_FALSE        3 (to L118)
+            2120       NOT_TAKEN
+            2122       LOAD_CONST             118 ('k117')
+            2124       RETURN_VALUE
+
+403   L118: 2126       LOAD_FAST_BORROW         0 (x)
+            2128       LOAD_SMALL_INT         118
+            2130       COMPARE_OP              88 (bool(==))
+            2134       POP_JUMP_IF_FALSE        3 (to L119)
+            2138       NOT_TAKEN
+            2140       LOAD_CONST             119 ('k118')
+            2142       RETURN_VALUE
+
+404   L119: 2144       LOAD_FAST_BORROW         0 (x)
+            2146       LOAD_SMALL_INT         119
+            2148       COMPARE_OP              88 (bool(==))
+            2152       POP_JUMP_IF_FALSE        3 (to L120)
+            2156       NOT_TAKEN
+            2158       LOAD_CONST             120 ('k119')
+            2160       RETURN_VALUE
+
+405   L120: 2162       LOAD_FAST_BORROW         0 (x)
+            2164       LOAD_SMALL_INT         120
+            2166       COMPARE_OP              88 (bool(==))
+            2170       POP_JUMP_IF_FALSE        3 (to L121)
+            2174       NOT_TAKEN
+            2176       LOAD_CONST             121 ('k120')
+            2178       RETURN_VALUE
+
+406   L121: 2180       LOAD_FAST_BORROW         0 (x)
+            2182       LOAD_SMALL_INT         121
+            2184       COMPARE_OP              88 (bool(==))
+            2188       POP_JUMP_IF_FALSE        3 (to L122)
+            2192       NOT_TAKEN
+            2194       LOAD_CONST             122 ('k121')
+            2196       RETURN_VALUE
+
+407   L122: 2198       LOAD_FAST_BORROW         0 (x)
+            2200       LOAD_SMALL_INT         122
+            2202       COMPARE_OP              88 (bool(==))
+            2206       POP_JUMP_IF_FALSE        3 (to L123)
+            2210       NOT_TAKEN
+            2212       LOAD_CONST             123 ('k122')
+            2214       RETURN_VALUE
+
+408   L123: 2216       LOAD_FAST_BORROW         0 (x)
+            2218       LOAD_SMALL_INT         123
+            2220       COMPARE_OP              88 (bool(==))
+            2224       POP_JUMP_IF_FALSE        3 (to L124)
+            2228       NOT_TAKEN
+            2230       LOAD_CONST             124 ('k123')
+            2232       RETURN_VALUE
+
+409   L124: 2234       LOAD_FAST_BORROW         0 (x)
+            2236       LOAD_SMALL_INT         124
+            2238       COMPARE_OP              88 (bool(==))
+            2242       POP_JUMP_IF_FALSE        3 (to L125)
+            2246       NOT_TAKEN
+            2248       LOAD_CONST             125 ('k124')
+            2250       RETURN_VALUE
+
+410   L125: 2252       LOAD_FAST_BORROW         0 (x)
+            2254       LOAD_SMALL_INT         125
+            2256       COMPARE_OP              88 (bool(==))
+            2260       POP_JUMP_IF_FALSE        3 (to L126)
+            2264       NOT_TAKEN
+            2266       LOAD_CONST             126 ('k125')
+            2268       RETURN_VALUE
+
+411   L126: 2270       LOAD_FAST_BORROW         0 (x)
+            2272       LOAD_SMALL_INT         126
+            2274       COMPARE_OP              88 (bool(==))
+            2278       POP_JUMP_IF_FALSE        3 (to L127)
+            2282       NOT_TAKEN
+            2284       LOAD_CONST             127 ('k126')
+            2286       RETURN_VALUE
+
+412   L127: 2288       LOAD_FAST_BORROW         0 (x)
+            2290       LOAD_SMALL_INT         127
+            2292       COMPARE_OP              88 (bool(==))
+            2296       POP_JUMP_IF_FALSE        3 (to L128)
+            2300       NOT_TAKEN
+            2302       LOAD_CONST             128 ('k127')
+            2304       RETURN_VALUE
+
+413   L128: 2306       LOAD_FAST_BORROW         0 (x)
+            2308       LOAD_SMALL_INT         128
+            2310       COMPARE_OP              88 (bool(==))
+            2314       POP_JUMP_IF_FALSE        3 (to L129)
+            2318       NOT_TAKEN
+            2320       LOAD_CONST             129 ('k128')
+            2322       RETURN_VALUE
+
+414   L129: 2324       LOAD_FAST_BORROW         0 (x)
+            2326       LOAD_SMALL_INT         129
+            2328       COMPARE_OP              88 (bool(==))
+            2332       POP_JUMP_IF_FALSE        3 (to L130)
+            2336       NOT_TAKEN
+            2338       LOAD_CONST             130 ('k129')
+            2340       RETURN_VALUE
+
+415   L130: 2342       LOAD_CONST             131 (None)
+            2344       RETURN_VALUE

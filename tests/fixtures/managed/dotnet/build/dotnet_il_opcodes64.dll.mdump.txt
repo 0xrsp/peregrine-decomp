@@ -1,0 +1,245 @@
+# mdump meta dotnet_il_opcodes64.dll (System.Reflection.Metadata 10.0.0.0)
+
+## pe
+machine: 0x8664 characteristics: 0x2022 magic: PE32Plus subsystem: WindowsCui dllcharacteristics: 0x8540
+section .text rva=0x2000 vsize=0xE0A raw=0x200 rawsize=0x1000
+section .sdata rva=0x4000 vsize=0x10 raw=0x1200 rawsize=0x200
+section .reloc rva=0x6000 vsize=0xC raw=0x1400 rawsize=0x200
+cor: runtime 2.5 flags=0x1 entrypoint=0x00000000
+cor: metadata rva=0x2750 size=0x654 resources rva=0x0 size=0x0 strongname size=0x0 r2r(managednativeheader) size=0x0
+metadata: version="v4.0.30319" kind=Ecma335 size=0x654
+
+## tables (index name rows rowsize offset-in-metadata)
+00 Module 1 10 0xC8
+01 TypeRef 9 6 0xD2
+02 TypeDef 5 14 0x108
+04 Field 6 6 0x14E
+06 MethodDef 16 14 0x172
+08 Param 28 6 0x252
+0A MemberRef 8 6 0x2FA
+0F ClassLayout 1 8 0x32A
+11 StandAloneSig 6 2 0x332
+1A ModuleRef 2 2 0x33E
+1B TypeSpec 1 2 0x342
+1C ImplMap 2 8 0x344
+1D FieldRva 1 6 0x354
+20 Assembly 1 22 0x35A
+23 AssemblyRef 1 20 0x370
+2A GenericParam 2 8 0x384
+2B MethodSpec 1 4 0x394
+## heaps (name size offset-in-metadata)
+UserString 68 0x54C
+String 431 0x39C
+Blob 180 0x5A0
+Guid 16 0x590
+
+## #Strings (offset value)
+0x1 "<Module>"
+0xA "System"
+0x11 "ValueType"
+0x1B "Object"
+0x22 ".ctor"
+0x28 "ArgIterator"
+0x34 "RuntimeArgumentHandle"
+0x4A "String"
+0x51 "Value"
+0x57 "Int32"
+0x5D "Ident"
+0x63 "ToString"
+0x6C "DivideByZeroException"
+0x82 "ArgumentException"
+0x94 "Exception"
+0x9E "il_opcodes.dll"
+0xAD "kernel32.dll"
+0xBA "msvcrt.dll"
+0xC5 "mscorlib"
+0xCE "Pt"
+0xD1 "Gen`1"
+0xD7 "T"
+0xD9 "$Blob16"
+0xE1 "Ops"
+0xE5 "X"
+0xE7 "Y"
+0xE9 "M"
+0xEB "x"
+0xED "s_field"
+0xF5 "i_field"
+0xFD "s_blob"
+0x104 "GetTickCount"
+0x111 "StrLen"
+0x118 "strlen"
+0x11F "s"
+0x121 "Tiny"
+0x126 "a"
+0x128 "VarArgs"
+0x130 "fixedArg"
+0x139 "Loads"
+0x13F "b"
+0x141 "c"
+0x143 "d"
+0x145 "o"
+0x147 "e"
+0x149 "f"
+0x14B "g"
+0x14D "Branches"
+0x156 "Indirect"
+0x15F "p"
+0x161 "Arith"
+0x167 "Conversions"
+0x173 "Objects"
+0x17B "pp"
+0x17E "rp"
+0x181 "Calls"
+0x187 "JumpTo"
+0x18E "Prefixes"
+0x197 "q"
+0x199 "n"
+0x19B "Handlers"
+0x1A4 "il_opcodes"
+## #US (offset value)
+0x1 "plain string"
+0x1B "unicode \u00c3\u00bc\u00e2\u201a\u00ac"
+0x37 "\ud83d\ude00\u0000A"
+0x41 ""
+0x42 ""
+0x43 ""
+
+## module "il_opcodes.dll" generation 0
+## assembly il_opcodes 0.1.2.3 culture="" flags=0x0 hash=None publickey=
+assemblyref 0x23000001 mscorlib 4.0.0.0 culture="" flags=0x0 key=B77A5C561934E089
+moduleref 0x1A000001 .module kernel32.dll
+moduleref 0x1A000002 .module msvcrt.dll
+
+## typedefs
+
+type 0x02000001 <Module> flags=0x00000000 extends=nil
+
+type 0x02000002 Pt flags=0x00100109 extends=0x01000001 [mscorlib]System.ValueType
+  field 0x04000001 flags=0x0006 int32 X
+  field 0x04000002 flags=0x0006 int32 Y
+
+type 0x02000003 Gen`1 flags=0x00100001 extends=0x01000002 [mscorlib]System.Object generic<T#0 flags=0x0>
+  field 0x04000003 flags=0x0006 !0 Value
+  method 0x06000001 flags=0x1886 impl=0x0000 instance void .ctor()
+    body rva=0x2060 header=tiny maxstack=8 initlocals=False codesize=7 totalsize=8
+    il 02280100000A2A
+  method 0x06000002 flags=0x0096 impl=0x0000 !!0 Ident<`1>(!!0) generic<M#0 flags=0x0>
+    param 0x08000001 seq=1 flags=0x0 "x"
+    body rva=0x2068 header=tiny maxstack=8 initlocals=False codesize=2 totalsize=3
+    il 022A
+
+type 0x02000004 $Blob16 flags=0x00000110 extends=0x01000001 [mscorlib]System.ValueType
+  layout pack=1 size=16
+
+type 0x02000005 Ops flags=0x00100181 extends=0x01000002 [mscorlib]System.Object
+  field 0x04000004 flags=0x0016 int32 s_field
+  field 0x04000005 flags=0x0006 int32 i_field
+  field 0x04000006 flags=0x0116 valuetype $Blob16 s_blob rva=0x4000 data=000102030405060708090A0B0C0D0E0F
+  method 0x06000003 flags=0x2096 impl=0x0080 uint32 GetTickCount()
+    pinvoke module=kernel32.dll entry="GetTickCount" flags=0x0100
+  method 0x06000004 flags=0x2096 impl=0x0080 native int StrLen(string)
+    pinvoke module=msvcrt.dll entry="strlen" flags=0x0200
+    param 0x08000002 seq=1 flags=0x0 "s"
+  method 0x06000005 flags=0x0096 impl=0x0000 int32 Tiny(int32)
+    param 0x08000003 seq=1 flags=0x0 "a"
+    body rva=0x206C header=fat maxstack=2 initlocals=True codesize=4 totalsize=16
+    il 0217582A
+  method 0x06000006 flags=0x0096 impl=0x0000 varargs void VarArgs(int32)
+    param 0x08000004 seq=1 flags=0x0 "fixedArg"
+    body rva=0x207C header=fat maxstack=2 initlocals=True codesize=10 totalsize=22 locals=0x11000002 (valuetype [mscorlib]System.ArgIterator)
+    il 1200FE00280200000A2A
+  method 0x06000007 flags=0x0096 impl=0x0000 int32 Loads(int32, int64, float32, float64, object, int32, int32, int32)
+    param 0x08000005 seq=1 flags=0x0 "a"
+    param 0x08000006 seq=2 flags=0x0 "b"
+    param 0x08000007 seq=3 flags=0x0 "c"
+    param 0x08000008 seq=4 flags=0x0 "d"
+    param 0x08000009 seq=5 flags=0x0 "o"
+    param 0x0800000A seq=6 flags=0x0 "e"
+    param 0x0800000B seq=7 flags=0x0 "f"
+    param 0x0800000C seq=8 flags=0x0 "g"
+    body rva=0x2094 header=fat maxstack=16 initlocals=True codesize=119 totalsize=131 locals=0x11000003 (int32, int64, float32, float64, object)
+    il 0001020304050E040F051006FE090700FE0A0700FE0B070006070809110412041304FE0C0400FE0D0400FE0E04000A0B0C0D1415161718191A1B1C1D1E1F9C207856341221F0DEBC9A78563412220000C03F2300000000000002C023000000000000F87F25267201000070721B0000707237000070262A
+  method 0x06000008 flags=0x0096 impl=0x0000 void Branches(int32, int32)
+    param 0x0800000D seq=1 flags=0x0 "a"
+    param 0x0800000E seq=2 flags=0x0 "b"
+    body rva=0x2118 header=fat maxstack=4 initlocals=False codesize=176 totalsize=188
+    il 022CFD022DFA02032EF602032FF2020330EE020331EA020332E6020333E2020334DE020335DA020336D6020337D22B00023951000000023A4B00000002033B4400000002033C3D00000002033D3600000002033E2F00000002033F28000000020340210000000203411A000000020342130000000203430C000000020344050000003800000000024505000000050000000600000007000000E6FFFFFF0500000038090000000000000245000000002A
+  method 0x06000009 flags=0x0096 impl=0x0000 void Indirect(native int, object)
+    param 0x0800000F seq=1 flags=0x0 "p"
+    param 0x08000010 seq=2 flags=0x0 "o"
+    body rva=0x21D4 header=fat maxstack=4 initlocals=False codesize=78 totalsize=90
+    il 024626024726024826024926024A26024B26024C26024D26024E26024F26025026020351021752021753021754022101000000000000005502220000803F560223000000000000F03F570202DF2A
+  method 0x0600000A flags=0x0096 impl=0x0000 int64 Arith(int32, int32)
+    param 0x08000011 seq=1 flags=0x0 "a"
+    param 0x08000012 seq=2 flags=0x0 "b"
+    body rva=0x2230 header=fat maxstack=4 initlocals=False codesize=114 totalsize=126
+    il 020358260203592602035A2602035B2602035C2602035D2602035E2602035F2602036026020361260203622602036326020364260265260266260203D6260203D7260203D8260203D9260203DA260203DB260203FE01260203FE02260203FE03260203FE04260203FE0526026CC326026A2A
+  method 0x0600000B flags=0x0096 impl=0x0000 void Conversions(int32)
+    param 0x08000013 seq=1 flags=0x0 "a"
+    body rva=0x22B0 header=fat maxstack=2 initlocals=False codesize=100 totalsize=112
+    il 026726026826026926026A26026B26026C26026D26026E26027626028226028326028426028526028626028726028826028926028A26028B2602B32602B42602B52602B62602B72602B82602B92602BA2602D12602D22602D32602D42602D52602E0262A
+  method 0x0600000C flags=0x0096 impl=0x0000 object Objects(object, valuetype Pt*, valuetype Pt&)
+    param 0x08000014 seq=1 flags=0x0 "o"
+    param 0x08000015 seq=2 flags=0x0 "pp"
+    param 0x08000016 seq=3 flags=0x0 "rp"
+    body rva=0x2320 header=fat maxstack=6 initlocals=True codesize=284 totalsize=296 locals=0x11000004 (valuetype Pt, int32[], typedref, class Gen`1<string>)
+    il 030370020000020371020000022603068102000002730300000A0D02740500000126027505000001260279020000022602A50200000226068C0200000226097B0400000A26097C0400000A2609147D0400000A7E04000004267F04000004261680040000041E8D060000010B078E2607168F06000001260716902607169126071692260716932607169426071695260716962607169726071698260716992607169A260716179B0716179C0716179D0716179E07162101000000000000009F0716220000803FA0071623000000000000F03FA1071614A20716A30600000126071617A40600000104C6020000020C08C2020000022608FE1D26D00200000226D00100002B26D004000004261200FE1502000002FE1C0200000226027A
+  method 0x0600000D flags=0x0096 impl=0x0000 void Calls(object)
+    param 0x08000017 seq=1 flags=0x0 "o"
+    body rva=0x2448 header=fat maxstack=8 initlocals=True codesize=79 totalsize=91 locals=0x11000005 (int32, class Gen`1<int32>)
+    il 17280100002B26026F0600000A261718280800000AFE06050000062602FE070600000A261BFE06050000062901000011261200FE16060000016F0600000A2617FE142805000006262803000006262A
+  method 0x0600000E flags=0x0096 impl=0x0000 void JumpTo(int32)
+    param 0x08000018 seq=1 flags=0x0 "a"
+    body rva=0x24A3 header=tiny maxstack=8 initlocals=False codesize=5 totalsize=6
+    il 2705000006
+  method 0x0600000F flags=0x0096 impl=0x0000 void Prefixes(native int, native int, int32)
+    param 0x08000019 seq=1 flags=0x0 "p"
+    param 0x0800001A seq=2 flags=0x0 "q"
+    param 0x0800001B seq=3 flags=0x0 "n"
+    body rva=0x24AC header=fat maxstack=4 initlocals=True codesize=49 totalsize=61
+    il 020304FE1201FE17021604FE13FE1802FE1202FE134A2604FE0F26178D0200000116FE1E8F020000012602FE19014A262A
+  method 0x06000010 flags=0x0096 impl=0x0000 int32 Handlers(int32)
+    param 0x0800001C seq=1 flags=0x0 "a"
+    body rva=0x24EC header=fat maxstack=4 initlocals=True codesize=473 totalsize=612 locals=0x11000006 (int32, object)
+    il 02165B0ADE030BFE1ADD12000000750800000114FE03FE1126150ADD000000000217580ADE0506185A0ADC022D06730700000A7ADD03000000160ADC21010000000000000026210200000000000000262103000000000000002621040000000000000026210500000000000000262106000000000000002621070000000000000026210800000000000000262101000000000000002621020000000000000026210300000000000000262104000000000000002621050000000000000026210600000000000000262107000000000000002621080000000000000026210100000000000000262102000000000000002621030000000000000026210400000000000000262105000000000000002621060000000000000026210700000000000000262108000000000000002621010000000000000026210200000000000000262103000000000000002621040000000000000026210500000000000000262106000000000000002621070000000000000026210800000000000000262101000000000000002621020000000000000026210300000000000000262104000000000000002621050000000000000026210600000000000000262107000000000000002621080000000000000026DD0600000026DD00000000062A
+    eh catch try=0x0+0x6 handler=0x6+0x3 catch=0x01000007 [mscorlib]System.DivideByZeroException
+    eh filter try=0x0+0xE handler=0x18+0x8 filter=0xE
+    eh finally try=0x20+0x6 handler=0x26+0x5
+    eh fault try=0x2B+0xE handler=0x39+0x3
+    eh catch try=0x3C+0x195 handler=0x1D1+0x6 catch=0x01000002 [mscorlib]System.Object
+
+## typerefs
+0x01000001 [mscorlib]System.ValueType
+0x01000002 [mscorlib]System.Object
+0x01000003 [mscorlib]System.ArgIterator
+0x01000004 [mscorlib]System.RuntimeArgumentHandle
+0x01000005 [mscorlib]System.String
+0x01000006 [mscorlib]System.Int32
+0x01000007 [mscorlib]System.DivideByZeroException
+0x01000008 [mscorlib]System.ArgumentException
+0x01000009 [mscorlib]System.Exception
+## typespecs
+0x1B000001 class Gen`1<string>
+## memberrefs
+0x0A000001 parent=0x01000002 [mscorlib]System.Object method instance void .ctor()
+0x0A000002 parent=0x01000003 [mscorlib]System.ArgIterator method instance void .ctor(valuetype [mscorlib]System.RuntimeArgumentHandle)
+0x0A000003 parent=0x1B000001 class Gen`1<string> method instance void .ctor()
+0x0A000004 parent=0x1B000001 class Gen`1<string> field !0 Value
+0x0A000005 parent=0x1B000001 class Gen`1<string> method !!0 Ident<`1>(!!0)
+0x0A000006 parent=0x01000002 [mscorlib]System.Object method instance string ToString()
+0x0A000007 parent=0x01000009 [mscorlib]System.Exception method instance void .ctor()
+0x0A000008 parent=0x06000006 Ops::VarArgs method varargs void VarArgs(int32, ..., int32)
+## methodspecs
+0x2B000001 method=0x0A000005 class Gen`1<string>::Ident args=<int32>
+## standalonesigs
+0x11000001 method int32 (int32)
+0x11000002 locals (valuetype [mscorlib]System.ArgIterator)
+0x11000003 locals (int32, int64, float32, float64, object)
+0x11000004 locals (valuetype Pt, int32[], typedref, class Gen`1<string>)
+0x11000005 locals (int32, class Gen`1<int32>)
+0x11000006 locals (int32, object)
+
+## customattributes (parent ctor fixed-args named-args)
+## declsecurity
+
+## manifestresources (name flags offset implementation [size sha256-prefix of embedded data])

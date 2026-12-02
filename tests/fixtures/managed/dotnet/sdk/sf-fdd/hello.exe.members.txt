@@ -1,0 +1,4 @@
+# members of hello.exe: relative path, size, sha256[:16], offset in the bundle (or 'compressed / not stored')
+hello.deps.json	463	b299c6986e02174c	0x29FF8
+hello.dll	7680	1de67f914feebc5a	0x28000
+hello.runtimeconfig.json	504	75e1cc0b04079860	0x29E00

@@ -1,0 +1,45 @@
+Classfile /com/peregrine/fx17/Modern17$Shape.class
+  SHA-256 checksum 8800a32bee70df5fb5c643798133aa629ab54afba4ee5d1e395160b29b315b53
+  Compiled from "Modern17.java"
+public interface com.peregrine.fx17.Modern17$Shape
+  minor version: 0
+  major version: 69
+  flags: (0x0601) ACC_PUBLIC, ACC_INTERFACE, ACC_ABSTRACT
+  this_class: #1                          // com/peregrine/fx17/Modern17$Shape
+  super_class: #3                         // java/lang/Object
+  interfaces: 0, fields: 0, methods: 0, attributes: 4
+Constant pool:
+   #1 = Class              #2             // com/peregrine/fx17/Modern17$Shape
+   #2 = Utf8               com/peregrine/fx17/Modern17$Shape
+   #3 = Class              #4             // java/lang/Object
+   #4 = Utf8               java/lang/Object
+   #5 = Utf8               SourceFile
+   #6 = Utf8               Modern17.java
+   #7 = Utf8               NestHost
+   #8 = Class              #9             // com/peregrine/fx17/Modern17
+   #9 = Utf8               com/peregrine/fx17/Modern17
+  #10 = Utf8               PermittedSubclasses
+  #11 = Class              #12            // com/peregrine/fx17/Modern17$Circle
+  #12 = Utf8               com/peregrine/fx17/Modern17$Circle
+  #13 = Class              #14            // com/peregrine/fx17/Modern17$Square
+  #14 = Utf8               com/peregrine/fx17/Modern17$Square
+  #15 = Class              #16            // com/peregrine/fx17/Modern17$Poly
+  #16 = Utf8               com/peregrine/fx17/Modern17$Poly
+  #17 = Utf8               InnerClasses
+  #18 = Utf8               Shape
+  #19 = Utf8               Circle
+  #20 = Utf8               Square
+  #21 = Utf8               Poly
+{
+}
+SourceFile: "Modern17.java"
+NestHost: class com/peregrine/fx17/Modern17
+PermittedSubclasses:
+  com/peregrine/fx17/Modern17$Circle
+  com/peregrine/fx17/Modern17$Square
+  com/peregrine/fx17/Modern17$Poly
+InnerClasses:
+  public static #18= #1 of #8;            // Shape=class com/peregrine/fx17/Modern17$Shape of class com/peregrine/fx17/Modern17
+  public static final #19= #11 of #8;     // Circle=class com/peregrine/fx17/Modern17$Circle of class com/peregrine/fx17/Modern17
+  public static final #20= #13 of #8;     // Square=class com/peregrine/fx17/Modern17$Square of class com/peregrine/fx17/Modern17
+  public static #21= #15 of #8;           // Poly=class com/peregrine/fx17/Modern17$Poly of class com/peregrine/fx17/Modern17

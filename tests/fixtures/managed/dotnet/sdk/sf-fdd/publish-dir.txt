@@ -1,0 +1,2 @@
+# files next to the bundle after publish (name size)
+hello.exe	172678

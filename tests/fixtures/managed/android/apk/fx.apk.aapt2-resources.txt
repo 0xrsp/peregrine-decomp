@@ -1,0 +1,67 @@
+Binary APK
+Package name=com.peregrine.apk id=7f
+  type array id=01 entryCount=2
+    resource 0x7f010000 array/planets
+      () (array) size=2
+        ["Mercury", "Venus"]
+    resource 0x7f010001 array/primes
+      () (array) size=3
+        [2, 3, 5]
+  type bool id=02 entryCount=1
+    resource 0x7f020000 bool/enabled
+      () true
+  type color id=03 entryCount=2
+    resource 0x7f030000 color/accent
+      () #ff336699
+    resource 0x7f030001 color/translucent
+      () #80ff0000
+  type dimen id=04 entryCount=3
+    resource 0x7f040000 dimen/fraction_like
+      () 1.500000px
+    resource 0x7f040001 dimen/margin
+      () 16.000000dp
+      (land) 32.000000dp
+    resource 0x7f040002 dimen/text
+      () 14.000000sp
+  type drawable id=05 entryCount=1
+    resource 0x7f050000 drawable/icon
+      () (file) res/drawable/icon.xml type=XML
+  type fraction id=06 entryCount=1
+    resource 0x7f060000 fraction/ratio
+      () 0.250000%
+  type id id=07 entryCount=2
+    resource 0x7f070000 id/button
+      () (id)
+    resource 0x7f070001 id/label
+      () (id)
+  type integer id=08 entryCount=1
+    resource 0x7f080000 integer/count
+      () 42
+  type layout id=09 entryCount=1
+    resource 0x7f090000 layout/main
+      () (file) res/layout/main.xml type=XML
+  type plurals id=0a entryCount=1
+    resource 0x7f0a0000 plurals/items
+      () (plurals) size=2
+        one="%d item"
+        other="%d items"
+  type raw id=0b entryCount=1
+    resource 0x7f0b0000 raw/data
+      () (file) res/raw/data.txt
+  type string id=0c entryCount=4
+    resource 0x7f0c0000 string/app_name
+      () "Peregrine Fixture"
+    resource 0x7f0c0001 string/formatted
+      () "Hello %1$s, you have %2$d items"
+    resource 0x7f0c0002 string/styled
+      () (styled string) "bold and italic" b:0,3 i:9,14
+    resource 0x7f0c0003 string/unicode
+      () "ünïcöde € 😀"
+  type style id=0d entryCount=1
+    resource 0x7f0d0000 style/AppTheme
+      () (style) size=2 parent=0x01030237
+        0x01010056=true
+        0x01010435=@color/accent
+  type xml id=0e entryCount=1
+    resource 0x7f0e0000 xml/config
+      () (file) res/xml/config.xml type=XML

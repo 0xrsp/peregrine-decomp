@@ -5,6 +5,10 @@
 #include "analysis/gopclntab.h"
 #include "dbg/dwarf/dwarf.h"
 #include "fmt/container.h"
+#include "api/cmds_il2cpp.h"
+#include "fmt/ct.h"
+#include "fmt/vm/isa.h"
+#include "fmt/vm/module.h"
 #include "fmt/elf.h"
 #include "fmt/macho.h"
 #include <stdio.h>
@@ -62,6 +66,11 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
         o->pdb_path = ctx->load_pdb;
         return true;
     }
+    if (name_is(name, "metadata")) {
+        strncpy_s(ctx->load_metadata, value, _TRUNCATE);
+        o->il2cpp_metadata = ctx->load_metadata;
+        return true;
+    }
     if (name_is(name, "sigs")) {
         if (!ctx_add_sigs(ctx, value)) { snprintf(err, err_cap, "too many --sigs files"); return false; }
         return true;
@@ -76,7 +85,7 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
 }
 
 int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err_cap) {
-    static const char* const names[] = { "format", "arch", "base", "entry", "member", "pdb", "sigs" };
+    static const char* const names[] = { "format", "arch", "base", "entry", "member", "pdb", "metadata", "sigs" };
     int n = 0;
     for (int i = 0; i < argc; ++i) {
         const char* s = argv[i];
@@ -223,6 +232,7 @@ static void debug_details(const CmdCtx* ctx, CmdOut* o) {
             jw_key(w, "functions"); jw_u64(w, p->go->func_count);
             jw_obj_end(w);
         }
+        il2_info_lines(p, o);
         jw_key(w, "debug_seeds"); jw_u64(w, p->dbg_func_count);
         return;
     }
@@ -230,6 +240,7 @@ static void debug_details(const CmdCtx* ctx, CmdOut* o) {
     if (p->dwarf)
         out_text(o, "dwarf       %u units, %u functions, %u line rows%s%s\n", p->dwarf->cu_count, p->dwarf->func_count,
                  p->dwarf->line_count, p->debug_path[0] ? " from " : "", p->debug_path);
+    il2_info_lines(p, o);
     if (p->go) {
         static const char* const vers[] = { "?", "1.2", "1.16", "1.18", "1.20+" };
         out_text(o, "go          pclntab %s, %u functions\n", p->go->version < ARRAY_COUNT(vers) ? vers[p->go->version] : "?",
@@ -237,65 +248,153 @@ static void debug_details(const CmdCtx* ctx, CmdOut* o) {
     }
 }
 
+// Bytecode modules (ISA, layout, module table counts) and the containers in the file ("Contains:" lines).
+static void vm_details(const CmdCtx* ctx, CmdOut* o) {
+    const Program* p = ctx->prog;
+    const Image* img = &p->img;
+    const VmModule* m = img->vm;
+    static const char* const layouts[] = { "image", "flat file", "bundle image" };
+    const char* layout = img->layout < 3 ? layouts[img->layout] : "?";
+    if (o->json) {
+        JsonWriter* w = &o->jw;
+        jw_key(w, "isa"); jw_str(w, isa_name(img->isa));
+        if (img->layout != LAYOUT_REAL) { jw_key(w, "layout"); jw_str(w, layout); jw_key(w, "layout_version"); jw_u64(w, img->layout_version); }
+        if (img->isa_range_count) { jw_key(w, "isa_ranges"); jw_u64(w, img->isa_range_count); }
+        if (m) {
+            jw_key(w, "module"); jw_obj_begin(w);
+            jw_key(w, "isa"); jw_str(w, isa_name(m->isa));
+            jw_key(w, "types"); jw_u64(w, m->type_count);
+            jw_key(w, "methods"); jw_u64(w, m->method_count);
+            jw_key(w, "methods_with_code"); jw_u64(w, m->by_code_count);
+            jw_key(w, "fields"); jw_u64(w, m->field_count);
+            jw_key(w, "refs"); jw_u64(w, m->ref_count);
+            jw_key(w, "literals"); jw_u64(w, m->string_count);
+            jw_key(w, "resources"); jw_u64(w, m->res_count);
+            if (m->producer) { jw_key(w, "producer"); jw_str(w, m->producer); }
+            jw_obj_end(w);
+        }
+        if (p->payload_count) {
+            jw_key(w, "contains"); jw_arr_begin(w);
+            for (u32 i = 0; i < p->payload_count; ++i) {
+                const ContainerList& l = p->payloads[i];
+                jw_obj_begin(w);
+                jw_key(w, "kind"); jw_str(w, container_kind_name(l.kind));
+                if (l.subkind) { jw_key(w, "holds"); jw_str(w, container_subkind_name(l.subkind)); }
+                if (l.version[0]) { jw_key(w, "version"); jw_str(w, l.version); }
+                jw_key(w, "offset"); jw_u64(w, l.offset);
+                jw_key(w, "members"); jw_u64(w, l.count);
+                jw_obj_end(w);
+            }
+            jw_arr_end(w);
+        }
+        return;
+    }
+    if (!isa_is_x86(img->isa) || img->isa_range_count || img->layout != LAYOUT_REAL)
+        out_text(o, "isa         %s%s%s, %s layout v%u\n", isa_name(img->isa), img->isa_range_count ? " + " : "",
+                 img->isa_range_count ? "bytecode ranges" : "", layout, img->layout_version);
+    if (m)
+        out_text(o, "module      %s: %u types, %u methods (%u with code), %u fields, %u refs, %u literals%s%s\n", isa_name(m->isa),
+                 m->type_count, m->method_count, m->by_code_count, m->field_count, m->ref_count, m->string_count,
+                 m->producer ? ", " : "", m->producer ? m->producer : "");
+    for (u32 i = 0; i < p->payload_count; ++i) {
+        char what[200];
+        ct_describe(&p->payloads[i], what, sizeof(what));
+        out_text(o, "contains    %s (at 0x%llX)\n", what, (unsigned long long)p->payloads[i].offset);
+    }
+}
+
 void info_format_details(CmdCtx* ctx, CmdOut* o) {
     const Image* img = &ctx->prog->img;
+    vm_details(ctx, o);
     if (img->elf) elf_details(ctx, o);
     if (img->macho) macho_details(ctx, o);
     debug_details(ctx, o);
+    info_aot_details(ctx, o);       // NativeAOT / GraalVM runtime metadata (cmds_aot.cpp)
 }
 
 // ---- members ----
 
 static const ArgDesc s_members_args[] = {
-    { "path", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "Archive (.a / .lib), fat Mach-O, zip or firmware file" },
+    { "path", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL,
+      "Archive (.a / .lib), fat Mach-O, zip, firmware file, installer or wrapped program" },
+    { "member", ARG_STRING, 0, "List the members of this nested container ('!' between levels: a.xapk!base.apk)" },
     PAGING_ARGS,
 };
 
 static bool cmd_members(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     const char* path = arg_str(args, "path");
+    const char* member = arg_str(args, "member");
+    if ((!member || !*member) && ctx->load.member && ctx->load.member[0]) member = ctx->load.member;   // CLI --member
     wchar_t w[1024];
     wide_from_utf8(w, ARRAY_COUNT(w), path);
     MappedFile f = {};
     if (!file_map(&f, w)) return out_error(o, "%s: can't open the file", path);
     Arena arena;
-    if (!arena_init(&arena, 4 * GiB)) { file_unmap(&f); return out_error(o, "out of address space"); }
-    ContainerList list;
-    char err[256];
-    bool ok = container_list(f.data, f.size, &arena, &list, err, sizeof(err));
+    if (!arena_init(&arena, 64 * GiB)) { file_unmap(&f); return out_error(o, "out of address space"); }
+    ContainerList lists[8];
+    char err[512];
+    const u32 nl = ct_lists_at(f.data, f.size, member, &arena, lists, ARRAY_COUNT(lists), err, sizeof(err));
+    const bool ok = nl != 0;
     if (!ok) {
         out_error(o, "%s: %s", path, err);
     } else {
-        out_json_str(o, "kind", container_kind_name(list.kind));
-        out_text(o, "%s: %s, %u entries\n", path, container_kind_name(list.kind), list.count);
+        out_json_str(o, "kind", container_kind_name(lists[0].kind));
+        u32 total = 0;
+        out_list_begin(o, "containers");
+        for (u32 li = 0; li < nl; ++li) {
+            const ContainerList& l = lists[li];
+            char what[200];
+            ct_describe(&l, what, sizeof(what));
+            if (nl == 1 && !l.offset && !l.version[0] && !l.subkind) out_text(o, "%s: %s, %u entries\n", path, container_kind_name(l.kind), l.count);
+            else out_text(o, "%s%s%s: %s (at 0x%llX)\n", path, member ? "!" : "", member ? member : "", what, (unsigned long long)l.offset);
+            out_obj_begin(o, nullptr);
+            out_json_str(o, "kind", container_kind_name(l.kind));
+            if (l.subkind) out_json_str(o, "holds", container_subkind_name(l.subkind));
+            if (l.version[0]) out_json_str(o, "version", l.version);
+            out_json_u64(o, "offset", l.offset);
+            out_json_u64(o, "count", l.count);
+            out_obj_end(o);
+            total += l.count;
+        }
+        out_list_end(o);
         Pager pg;
         pager_init(&pg, ctx, args);
         out_list_begin(o, "members");
-        for (u32 i = 0; i < list.count; ++i) {
-            const ContainerEntry& e = list.entries[i];
-            if (!pager_take(&pg, o)) continue;
-            out_obj_begin(o, nullptr);
-            out_text(o, "  #");
-            out_u64(o, "index", i, -4);
-            out_text(o, "  ");
-            out_u64(o, "size", e.size, 10);
-            out_text(o, "  %s  ", (e.flags & CE_IMAGE) ? "image" : (e.flags & CE_DIR) ? "dir  " : "     ");
-            out_bool(o, "image", (e.flags & CE_IMAGE) != 0);
-            out_text(o, "%*s", (int)e.depth * 2, "");
-            out_str(o, "path", e.path ? e.path : "");
-            if (e.label) {
-                out_text(o, "  (");
-                out_str(o, "label", e.label);
-                out_text(o, ")");
+        for (u32 li = 0; li < nl; ++li) {
+            const ContainerList& list = lists[li];
+            for (u32 i = 0; i < list.count; ++i) {
+                const ContainerEntry& e = list.entries[i];
+                if (!pager_take(&pg, o)) continue;
+                out_obj_begin(o, nullptr);
+                out_text(o, "  #");
+                out_u64(o, "index", i, -4);
+                if (nl > 1) out_json_u64(o, "container", li);
+                out_text(o, "  ");
+                out_u64(o, "size", e.size, 10);
+                const char* tag = (e.flags & CE_IMAGE) ? "image" : (e.flags & CE_VM) ? "code " : (e.flags & CE_CONTAINER) ? "cont " :
+                                  (e.flags & CE_DIR) ? "dir  " : (e.flags & CE_ENCRYPTED) ? "encr " : "     ";
+                out_text(o, "  %s  ", tag);
+                out_bool(o, "image", (e.flags & CE_IMAGE) != 0);
+                if (e.flags & CE_ENCRYPTED) out_bool(o, "encrypted", true);
+                out_text(o, "%*s", (int)e.depth * 2, "");
+                out_str(o, "path", e.path ? e.path : "");
+                if (e.label) {
+                    out_text(o, "  (");
+                    out_str(o, "label", e.label);
+                    out_text(o, ")");
+                }
+                out_text(o, "\n");
+                out_obj_end(o);
             }
-            out_text(o, "\n");
-            out_obj_end(o);
         }
         out_list_end(o);
-        pager_end(&pg, o, "members", "open one with --member <path | #index>");
-        if (list.warnings[0]) {
-            out_text(o, "warning: %s\n", list.warnings);
-            out_json_str(o, "warning", list.warnings);
-        }
+        pager_end(&pg, o, "members", "open one with --member <path | #index> ('!' for nested containers)");
+        for (u32 li = 0; li < nl; ++li)
+            if (lists[li].warnings[0]) {
+                out_text(o, "warning: %s\n", lists[li].warnings);
+                out_json_str(o, "warning", lists[li].warnings);
+            }
+        (void)total;
     }
     arena_free(&arena);
     file_unmap(&f);
@@ -303,7 +402,8 @@ static bool cmd_members(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
 }
 
 static const CmdDesc s_members = { "list_members", "members",
-                                   "Members of an archive (.a / .lib), fat Mach-O, zip or firmware container", CG_PROGRAM,
+                                   "Members of an archive, fat Mach-O, zip, firmware container, installer or wrapped program "
+                                   "(payloads in PE / ELF / Mach-O files too)", CG_PROGRAM,
                                    CMD_ARGS(s_members_args), CMD_NO_PROGRAM | CMD_PAGED, cmd_members };
 CMD_REGISTER(s_members);
 

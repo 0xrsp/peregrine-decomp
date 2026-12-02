@@ -1,0 +1,261 @@
+# Python 3.14.10, magic 2b0e0d0a, marshal version 5, 14 code objects
+# offset opcode opname arg ->jump_target argrepr (tab-separated; dis.get_instructions, caches hidden)
+
+## code mg_py313
+0	128	RESUME	0		
+2	82	LOAD_CONST	0		'Peregrine pyc fixture: Python 3.13+ syntax (PEP 696 type parameter defaults).'
+4	116	STORE_NAME	0		__doc__
+6	82	LOAD_CONST	1		<code object <generic parameters of with_default> at 0x0, file "mg_py313.py", line 4>
+8	23	MAKE_FUNCTION	-		
+10	33	PUSH_NULL	-		
+12	52	CALL	0		
+20	116	STORE_NAME	1		with_default
+22	82	LOAD_CONST	2		<code object <generic parameters of Container> at 0x0, file "mg_py313.py", line 8>
+24	23	MAKE_FUNCTION	-		
+26	33	PUSH_NULL	-		
+28	52	CALL	0		
+36	116	STORE_NAME	2		Container
+38	82	LOAD_CONST	3		<code object <generic parameters of Mapping> at 0x0, file "mg_py313.py", line 13>
+40	23	MAKE_FUNCTION	-		
+42	33	PUSH_NULL	-		
+44	52	CALL	0		
+52	116	STORE_NAME	3		Mapping
+54	82	LOAD_CONST	4		None
+56	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of with_default>
+0	97	MAKE_CELL	1		T
+2	128	RESUME	0		
+4	82	LOAD_CONST	0		'T'
+6	53	CALL_INTRINSIC_1	7		INTRINSIC_TYPEVAR
+8	82	LOAD_CONST	1		(1,)
+10	82	LOAD_CONST	2		<code object T at 0x0, file "mg_py313.py", line 4>
+12	23	MAKE_FUNCTION	-		
+14	108	SET_FUNCTION_ATTRIBUTE	1		defaults
+16	54	CALL_INTRINSIC_2	5		INTRINSIC_SET_TYPEPARAM_DEFAULT
+18	59	COPY	1		
+20	111	STORE_DEREF	1		T
+22	51	BUILD_TUPLE	1		
+24	86	LOAD_FAST_BORROW	1		T
+26	51	BUILD_TUPLE	1		
+28	82	LOAD_CONST	3		<code object __annotate__ at 0x0, file "mg_py313.py", line 4>
+30	23	MAKE_FUNCTION	-		
+32	108	SET_FUNCTION_ATTRIBUTE	8		closure
+34	82	LOAD_CONST	4		<code object with_default at 0x0, file "mg_py313.py", line 4>
+36	23	MAKE_FUNCTION	-		
+38	108	SET_FUNCTION_ATTRIBUTE	16		annotate
+40	117	SWAP	2		
+42	54	CALL_INTRINSIC_2	4		INTRINSIC_SET_FUNCTION_TYPE_PARAMS
+44	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of with_default>/T
+0	128	RESUME	0		
+2	86	LOAD_FAST_BORROW	0		.format
+4	94	LOAD_SMALL_INT	2		
+6	56	COMPARE_OP	132		>
+10	100	POP_JUMP_IF_FALSE	3	->20	to L1
+14	28	NOT_TAKEN	-		
+16	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+18	104	RAISE_VARARGS	1		
+20	92	LOAD_GLOBAL	0		int
+30	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of with_default>/__annotate__
+0	60	COPY_FREE_VARS	1		
+2	128	RESUME	0		
+4	86	LOAD_FAST_BORROW	0		format
+6	94	LOAD_SMALL_INT	2		
+8	56	COMPARE_OP	132		>
+12	100	POP_JUMP_IF_FALSE	3	->22	to L1
+16	28	NOT_TAKEN	-		
+18	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+20	104	RAISE_VARARGS	1		
+22	82	LOAD_CONST	1		'x'
+24	83	LOAD_DEREF	1		T
+26	82	LOAD_CONST	2		'return'
+28	83	LOAD_DEREF	1		T
+30	47	BUILD_MAP	2		
+32	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of with_default>/with_default
+0	128	RESUME	0		
+2	86	LOAD_FAST_BORROW	0		x
+4	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>
+0	97	MAKE_CELL	2		.type_params
+2	97	MAKE_CELL	3		K
+4	128	RESUME	0		
+6	82	LOAD_CONST	0		'K'
+8	53	CALL_INTRINSIC_1	7		INTRINSIC_TYPEVAR
+10	82	LOAD_CONST	1		(1,)
+12	82	LOAD_CONST	2		<code object K at 0x0, file "mg_py313.py", line 8>
+14	23	MAKE_FUNCTION	-		
+16	108	SET_FUNCTION_ATTRIBUTE	1		defaults
+18	54	CALL_INTRINSIC_2	5		INTRINSIC_SET_TYPEPARAM_DEFAULT
+20	59	COPY	1		
+22	111	STORE_DEREF	3		K
+24	82	LOAD_CONST	3		'Ts'
+26	53	CALL_INTRINSIC_1	9		INTRINSIC_TYPEVARTUPLE
+28	82	LOAD_CONST	1		(1,)
+30	82	LOAD_CONST	4		<code object Ts at 0x0, file "mg_py313.py", line 8>
+32	23	MAKE_FUNCTION	-		
+34	108	SET_FUNCTION_ATTRIBUTE	1		defaults
+36	54	CALL_INTRINSIC_2	5		INTRINSIC_SET_TYPEPARAM_DEFAULT
+38	59	COPY	1		
+40	112	STORE_FAST	0		Ts
+42	51	BUILD_TUPLE	2		
+44	111	STORE_DEREF	2		.type_params
+46	21	LOAD_BUILD_CLASS	-		
+48	33	PUSH_NULL	-		
+50	86	LOAD_FAST_BORROW	2		.type_params
+52	86	LOAD_FAST_BORROW	3		K
+54	51	BUILD_TUPLE	2		
+56	82	LOAD_CONST	5		<code object Container at 0x0, file "mg_py313.py", line 8>
+58	23	MAKE_FUNCTION	-		
+60	108	SET_FUNCTION_ATTRIBUTE	8		closure
+62	82	LOAD_CONST	6		'Container'
+64	83	LOAD_DEREF	2		.type_params
+66	53	CALL_INTRINSIC_1	10		INTRINSIC_SUBSCRIPT_GENERIC
+68	113	STORE_FAST_LOAD_FAST	17		.generic_base, .generic_base
+70	52	CALL	3		
+78	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>/K
+0	128	RESUME	0		
+2	86	LOAD_FAST_BORROW	0		.format
+4	94	LOAD_SMALL_INT	2		
+6	56	COMPARE_OP	132		>
+10	100	POP_JUMP_IF_FALSE	3	->20	to L1
+14	28	NOT_TAKEN	-		
+16	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+18	104	RAISE_VARARGS	1		
+20	92	LOAD_GLOBAL	0		str
+30	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>/Ts
+0	128	RESUME	0		
+2	86	LOAD_FAST_BORROW	0		.format
+4	94	LOAD_SMALL_INT	2		
+6	56	COMPARE_OP	132		>
+10	100	POP_JUMP_IF_FALSE	3	->20	to L1
+14	28	NOT_TAKEN	-		
+16	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+18	104	RAISE_VARARGS	1		
+20	92	LOAD_GLOBAL	0		tuple
+30	92	LOAD_GLOBAL	2		int
+40	82	LOAD_CONST	1		Ellipsis
+42	51	BUILD_TUPLE	2		
+44	44	BINARY_OP	26		[]
+56	119	UNPACK_SEQUENCE	1		
+60	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>/Container
+0	60	COPY_FREE_VARS	2		
+2	97	MAKE_CELL	0		__classdict__
+4	128	RESUME	0		
+6	93	LOAD_NAME	0		__name__
+8	116	STORE_NAME	1		__module__
+10	82	LOAD_CONST	0		'Container'
+12	116	STORE_NAME	2		__qualname__
+14	94	LOAD_SMALL_INT	8		
+16	116	STORE_NAME	3		__firstlineno__
+18	22	LOAD_LOCALS	-		
+20	90	LOAD_FROM_DICT_OR_DEREF	1		.type_params
+22	116	STORE_NAME	4		__type_params__
+24	22	LOAD_LOCALS	-		
+26	111	STORE_DEREF	0		__classdict__
+28	86	LOAD_FAST_BORROW	2		K
+30	86	LOAD_FAST_BORROW	0		__classdict__
+32	51	BUILD_TUPLE	2		
+34	82	LOAD_CONST	1		<code object __annotate__ at 0x0, file "mg_py313.py", line 9>
+36	23	MAKE_FUNCTION	-		
+38	108	SET_FUNCTION_ATTRIBUTE	8		closure
+40	82	LOAD_CONST	2		<code object keys at 0x0, file "mg_py313.py", line 9>
+42	23	MAKE_FUNCTION	-		
+44	108	SET_FUNCTION_ATTRIBUTE	16		annotate
+46	116	STORE_NAME	5		keys
+48	82	LOAD_CONST	3		()
+50	116	STORE_NAME	6		__static_attributes__
+52	86	LOAD_FAST_BORROW	0		__classdict__
+54	116	STORE_NAME	7		__classdictcell__
+56	82	LOAD_CONST	4		None
+58	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>/Container/__annotate__
+0	60	COPY_FREE_VARS	2		
+2	128	RESUME	0		
+4	86	LOAD_FAST_BORROW	0		format
+6	94	LOAD_SMALL_INT	2		
+8	56	COMPARE_OP	132		>
+12	100	POP_JUMP_IF_FALSE	3	->22	to L1
+16	28	NOT_TAKEN	-		
+18	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+20	104	RAISE_VARARGS	1		
+22	82	LOAD_CONST	1		'return'
+24	83	LOAD_DEREF	2		__classdict__
+26	91	LOAD_FROM_DICT_OR_GLOBALS	0		list
+28	83	LOAD_DEREF	2		__classdict__
+30	90	LOAD_FROM_DICT_OR_DEREF	1		K
+32	44	BINARY_OP	26		[]
+44	47	BUILD_MAP	1		
+46	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Container>/Container/keys
+0	128	RESUME	0		
+2	46	BUILD_LIST	0		
+4	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Mapping>
+0	97	MAKE_CELL	0		V
+2	128	RESUME	0		
+4	82	LOAD_CONST	0		'Mapping'
+6	82	LOAD_CONST	1		'V'
+8	53	CALL_INTRINSIC_1	7		INTRINSIC_TYPEVAR
+10	82	LOAD_CONST	2		(1,)
+12	82	LOAD_CONST	3		<code object V at 0x0, file "mg_py313.py", line 13>
+14	23	MAKE_FUNCTION	-		
+16	108	SET_FUNCTION_ATTRIBUTE	1		defaults
+18	54	CALL_INTRINSIC_2	5		INTRINSIC_SET_TYPEPARAM_DEFAULT
+20	59	COPY	1		
+22	111	STORE_DEREF	0		V
+24	51	BUILD_TUPLE	1		
+26	82	LOAD_CONST	2		(1,)
+28	86	LOAD_FAST_BORROW	0		V
+30	51	BUILD_TUPLE	1		
+32	82	LOAD_CONST	4		<code object Mapping at 0x0, file "mg_py313.py", line 13>
+34	23	MAKE_FUNCTION	-		
+36	108	SET_FUNCTION_ATTRIBUTE	8		closure
+38	108	SET_FUNCTION_ATTRIBUTE	1		defaults
+40	51	BUILD_TUPLE	3		
+42	53	CALL_INTRINSIC_1	11		INTRINSIC_TYPEALIAS
+44	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Mapping>/V
+0	128	RESUME	0		
+2	86	LOAD_FAST_BORROW	0		.format
+4	94	LOAD_SMALL_INT	2		
+6	56	COMPARE_OP	132		>
+10	100	POP_JUMP_IF_FALSE	3	->20	to L1
+14	28	NOT_TAKEN	-		
+16	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+18	104	RAISE_VARARGS	1		
+20	92	LOAD_GLOBAL	0		bytes
+30	35	RETURN_VALUE	-		
+
+## code mg_py313/<generic parameters of Mapping>/Mapping
+0	60	COPY_FREE_VARS	1		
+2	128	RESUME	0		
+4	86	LOAD_FAST_BORROW	0		.format
+6	94	LOAD_SMALL_INT	2		
+8	56	COMPARE_OP	132		>
+12	100	POP_JUMP_IF_FALSE	3	->22	to L1
+16	28	NOT_TAKEN	-		
+18	81	LOAD_COMMON_CONSTANT	1		NotImplementedError
+20	104	RAISE_VARARGS	1		
+22	92	LOAD_GLOBAL	0		dict
+32	92	LOAD_GLOBAL	2		str
+42	83	LOAD_DEREF	1		V
+44	51	BUILD_TUPLE	2		
+46	44	BINARY_OP	26		[]
+58	35	RETURN_VALUE	-		

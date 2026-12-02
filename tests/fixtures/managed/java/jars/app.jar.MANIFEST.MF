@@ -1,0 +1,12 @@
+Manifest-Version: 1.0
+Main-Class: com.peregrine.fx.Main
+Class-Path: lib/dep-a.jar lib/dep-b.jar
+Implementation-Title: peregrine-fixture
+Implementation-Version: 1.2.3
+Launcher-Agent-Class: com.peregrine.fx.Main
+Add-Opens: java.base/java.lang
+Created-By: 17.0.21.1 (Eclipse Adoptium)
+
+Name: com/peregrine/fx/
+Sealed: true
+

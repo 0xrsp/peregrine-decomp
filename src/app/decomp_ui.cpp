@@ -106,6 +106,14 @@ void ui_db_unlock() {
     ReleaseSRWLockExclusive(&s_db_lock);
 }
 
+// Worker: typed member paths under the database lock.
+static bool worker_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
+    AcquireSRWLockExclusive(&s_db_lock);
+    const bool ok = db_decomp_field(db, ptr_type, off, size, path, cap);
+    ReleaseSRWLockExclusive(&s_db_lock);
+    return ok;
+}
+
 // Worker: db_decomp_proto under the database lock; names are copied (the database's are valid until a type edit).
 static bool worker_proto(void* db, Rva target, const char* name, DecompProto* out) {
     AcquireSRWLockExclusive(&s_db_lock);
@@ -316,6 +324,7 @@ static DWORD WINAPI worker(void*) {
                     opt.const_name = worker_const_name;
                     opt.const_user = db;
                     opt.inline_choice = worker_inline;
+                    opt.field = worker_field;
                     opt.user = db;
                 }
                 s_vars_prog = an->prog;

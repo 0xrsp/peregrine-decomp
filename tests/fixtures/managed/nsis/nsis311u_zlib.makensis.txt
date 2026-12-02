@@ -1,0 +1,29 @@
+MakeNSIS v3.11 - Copyright 1999-2025 Contributors
+See the file COPYING for license details.
+Credits can be found in the Users Manual.
+
+Command line defined: "COMP=zlib"
+Command line defined: "OUTFILE=<work>\nsis\nsis311u_zlib.exe"
+Command line defined: "PAYLOAD=<work>\native\payload32.exe"
+Command line defined: "FILESDIR=<src>\files"
+Command line defined: "PLUGDIR=<work>\nsis\plug_u"
+Command line defined: "UNI"
+Processing config: <toolchains>\nsis\3.11\nsisconf.nsh
+Processing script file: "<src>\nsis\demo.nsi" (ACP)
+
+Processed 1 file, writing output (x86-unicode):
+
+Output: "<work>\nsis\nsis311u_zlib.exe"
+Install: 4 pages (256 bytes), 4 sections (1 required) (8288 bytes), 69 instructions (1932 bytes), 123 strings (5186 bytes), 1 language table (266 bytes).
+Uninstall: 2 pages (192 bytes), 1 section (2072 bytes), 14 instructions (392 bytes), 68 strings (2286 bytes), 1 language table (218 bytes).
+Datablock optimizer saved 407 bytes (~0.7%).
+
+Using zlib compression.
+
+EXE header size:               40448 / 39936 bytes
+Install code:                   2540 / 16320 bytes
+Install data:                  11991 / 27487 bytes
+Uninstall code+data:            1437 / 1936 bytes
+CRC (0x657A0CC8):                  4 / 4 bytes
+
+Total size:                    56420 / 85683 bytes (65.8%)

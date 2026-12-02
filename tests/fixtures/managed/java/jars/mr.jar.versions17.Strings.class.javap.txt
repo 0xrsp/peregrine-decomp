@@ -1,0 +1,344 @@
+Classfile /META-INF/versions/17/com/peregrine/fx/Strings.class
+  SHA-256 checksum 8cb43bfc446bc663e643e4e3f8dc8fbd8abcfeb86fb74dc7244ea66f8d4fab6a
+  Compiled from "Strings.java"
+public final class com.peregrine.fx.Strings
+  minor version: 0
+  major version: 61
+  flags: (0x0031) ACC_PUBLIC, ACC_FINAL, ACC_SUPER
+  this_class: #81                         // com/peregrine/fx/Strings
+  super_class: #2                         // java/lang/Object
+  interfaces: 0, fields: 7, methods: 4, attributes: 3
+Constant pool:
+    #1 = Methodref          #2.#3         // java/lang/Object."<init>":()V
+    #2 = Class              #4            // java/lang/Object
+    #3 = NameAndType        #5:#6         // "<init>":()V
+    #4 = Utf8               java/lang/Object
+    #5 = Utf8               <init>
+    #6 = Utf8               ()V
+    #7 = String             #8            // %s%d|%s%c%b%s (release 17)
+    #8 = Utf8               %s%d|%s%c%b%s (release 17)
+    #9 = Methodref          #10.#11       // java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+   #10 = Class              #12           // java/lang/Integer
+   #11 = NameAndType        #13:#14       // valueOf:(I)Ljava/lang/Integer;
+   #12 = Utf8               java/lang/Integer
+   #13 = Utf8               valueOf
+   #14 = Utf8               (I)Ljava/lang/Integer;
+   #15 = Methodref          #16.#17       // java/lang/Double.valueOf:(D)Ljava/lang/Double;
+   #16 = Class              #18           // java/lang/Double
+   #17 = NameAndType        #13:#19       // valueOf:(D)Ljava/lang/Double;
+   #18 = Utf8               java/lang/Double
+   #19 = Utf8               (D)Ljava/lang/Double;
+   #20 = Methodref          #21.#22       // java/lang/Character.valueOf:(C)Ljava/lang/Character;
+   #21 = Class              #23           // java/lang/Character
+   #22 = NameAndType        #13:#24       // valueOf:(C)Ljava/lang/Character;
+   #23 = Utf8               java/lang/Character
+   #24 = Utf8               (C)Ljava/lang/Character;
+   #25 = Methodref          #26.#27       // java/lang/Boolean.valueOf:(Z)Ljava/lang/Boolean;
+   #26 = Class              #28           // java/lang/Boolean
+   #27 = NameAndType        #13:#29       // valueOf:(Z)Ljava/lang/Boolean;
+   #28 = Utf8               java/lang/Boolean
+   #29 = Utf8               (Z)Ljava/lang/Boolean;
+   #30 = Methodref          #31.#32       // java/lang/String.formatted:([Ljava/lang/Object;)Ljava/lang/String;
+   #31 = Class              #33           // java/lang/String
+   #32 = NameAndType        #34:#35       // formatted:([Ljava/lang/Object;)Ljava/lang/String;
+   #33 = Utf8               java/lang/String
+   #34 = Utf8               formatted
+   #35 = Utf8               ([Ljava/lang/Object;)Ljava/lang/String;
+   #36 = Methodref          #31.#37       // java/lang/String.hashCode:()I
+   #37 = NameAndType        #38:#39       // hashCode:()I
+   #38 = Utf8               hashCode
+   #39 = Utf8               ()I
+   #40 = String             #41           // one
+   #41 = Utf8               one
+   #42 = Methodref          #31.#43       // java/lang/String.equals:(Ljava/lang/Object;)Z
+   #43 = NameAndType        #44:#45       // equals:(Ljava/lang/Object;)Z
+   #44 = Utf8               equals
+   #45 = Utf8               (Ljava/lang/Object;)Z
+   #46 = String             #47           // two
+   #47 = Utf8               two
+   #48 = String             #49           // BB
+   #49 = Utf8               BB
+   #50 = String             #51           // Aa
+   #51 = Utf8               Aa
+   #52 = String             #53           // 1
+   #53 = Utf8               1
+   #54 = String             #55           // 2
+   #55 = Utf8               2
+   #56 = String             #57           // collision
+   #57 = Utf8               collision
+   #58 = String             #59           // ?
+   #59 = Utf8               ?
+   #60 = Methodref          #61.#62       // java/util/Arrays.stream:([Ljava/lang/Object;)Ljava/util/stream/Stream;
+   #61 = Class              #63           // java/util/Arrays
+   #62 = NameAndType        #64:#65       // stream:([Ljava/lang/Object;)Ljava/util/stream/Stream;
+   #63 = Utf8               java/util/Arrays
+   #64 = Utf8               stream
+   #65 = Utf8               ([Ljava/lang/Object;)Ljava/util/stream/Stream;
+   #66 = InvokeDynamic      #0:#67        // #0:applyAsInt:()Ljava/util/function/ToIntFunction;
+   #67 = NameAndType        #68:#69       // applyAsInt:()Ljava/util/function/ToIntFunction;
+   #68 = Utf8               applyAsInt
+   #69 = Utf8               ()Ljava/util/function/ToIntFunction;
+   #70 = InterfaceMethodref #71.#72       // java/util/stream/Stream.mapToInt:(Ljava/util/function/ToIntFunction;)Ljava/util/stream/IntStream;
+   #71 = Class              #73           // java/util/stream/Stream
+   #72 = NameAndType        #74:#75       // mapToInt:(Ljava/util/function/ToIntFunction;)Ljava/util/stream/IntStream;
+   #73 = Utf8               java/util/stream/Stream
+   #74 = Utf8               mapToInt
+   #75 = Utf8               (Ljava/util/function/ToIntFunction;)Ljava/util/stream/IntStream;
+   #76 = InterfaceMethodref #77.#78       // java/util/stream/IntStream.sum:()I
+   #77 = Class              #79           // java/util/stream/IntStream
+   #78 = NameAndType        #80:#39       // sum:()I
+   #79 = Utf8               java/util/stream/IntStream
+   #80 = Utf8               sum
+   #81 = Class              #82           // com/peregrine/fx/Strings
+   #82 = Utf8               com/peregrine/fx/Strings
+   #83 = Utf8               NUL_INSIDE
+   #84 = Utf8               Ljava/lang/String;
+   #85 = Utf8               ConstantValue
+   #86 = String             #87           // nul\u0000inside
+   #87 = Utf8               nul\u0000inside
+   #88 = Utf8               UNICODE
+   #89 = String             #90           // �n�c�de �
+   #90 = Utf8               �n�c�de �
+   #91 = Utf8               EMOJI
+   #92 = String             #93           // ? smile
+   #93 = Utf8               ? smile
+   #94 = Utf8               EMPTY
+   #95 = String             #96           //
+   #96 = Utf8
+   #97 = Utf8               LONG_CONST
+   #98 = Utf8               J
+   #99 = Long               -9000000000l
+  #101 = Utf8               DOUBLE_CONST
+  #102 = Utf8               D
+  #103 = Double             1.0E300d
+  #105 = Utf8               CHAR_CONST
+  #106 = Utf8               C
+  #107 = Integer            9731
+  #108 = Utf8               Code
+  #109 = Utf8               LineNumberTable
+  #110 = Utf8               concat
+  #111 = Utf8               (Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+  #112 = Utf8               switchOnString
+  #113 = Utf8               (Ljava/lang/String;)Ljava/lang/String;
+  #114 = Utf8               StackMapTable
+  #115 = Utf8               lengths
+  #116 = Utf8               ([Ljava/lang/String;)I
+  #117 = Utf8               SourceFile
+  #118 = Utf8               Strings.java
+  #119 = Utf8               BootstrapMethods
+  #120 = MethodHandle       6:#121        // REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #121 = Methodref          #122.#123     // java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #122 = Class              #124          // java/lang/invoke/LambdaMetafactory
+  #123 = NameAndType        #125:#126     // metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #124 = Utf8               java/lang/invoke/LambdaMetafactory
+  #125 = Utf8               metafactory
+  #126 = Utf8               (Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+  #127 = MethodType         #128          //  (Ljava/lang/Object;)I
+  #128 = Utf8               (Ljava/lang/Object;)I
+  #129 = MethodHandle       5:#130        // REF_invokeVirtual java/lang/String.length:()I
+  #130 = Methodref          #31.#131      // java/lang/String.length:()I
+  #131 = NameAndType        #132:#39      // length:()I
+  #132 = Utf8               length
+  #133 = MethodType         #134          //  (Ljava/lang/String;)I
+  #134 = Utf8               (Ljava/lang/String;)I
+  #135 = Utf8               InnerClasses
+  #136 = Class              #137          // java/lang/invoke/MethodHandles$Lookup
+  #137 = Utf8               java/lang/invoke/MethodHandles$Lookup
+  #138 = Class              #139          // java/lang/invoke/MethodHandles
+  #139 = Utf8               java/lang/invoke/MethodHandles
+  #140 = Utf8               Lookup
+{
+  public static final java.lang.String NUL_INSIDE;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String nul\u0000inside
+
+  public static final java.lang.String UNICODE;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String �n�c�de �
+
+  public static final java.lang.String EMOJI;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String ? smile
+
+  public static final java.lang.String EMPTY;
+    descriptor: Ljava/lang/String;
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: String
+
+  public static final long LONG_CONST;
+    descriptor: J
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: long -9000000000l
+
+  public static final double DOUBLE_CONST;
+    descriptor: D
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: double 1.0E300d
+
+  public static final char CHAR_CONST;
+    descriptor: C
+    flags: (0x0019) ACC_PUBLIC, ACC_STATIC, ACC_FINAL
+    ConstantValue: int 9731
+
+  private com.peregrine.fx.Strings();
+    descriptor: ()V
+    flags: (0x0002) ACC_PRIVATE
+    Code:
+      stack=1, locals=1, args_size=1
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+      LineNumberTable:
+        line 13: 0
+
+  public static java.lang.String concat(java.lang.String, int, double, char, boolean, java.lang.Object);
+    descriptor: (Ljava/lang/String;IDCZLjava/lang/Object;)Ljava/lang/String;
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=6, locals=7, args_size=6
+         0: ldc           #7                  // String %s%d|%s%c%b%s (release 17)
+         2: bipush        6
+         4: anewarray     #2                  // class java/lang/Object
+         7: dup
+         8: iconst_0
+         9: aload_0
+        10: aastore
+        11: dup
+        12: iconst_1
+        13: iload_1
+        14: invokestatic  #9                  // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+        17: aastore
+        18: dup
+        19: iconst_2
+        20: dload_2
+        21: invokestatic  #15                 // Method java/lang/Double.valueOf:(D)Ljava/lang/Double;
+        24: aastore
+        25: dup
+        26: iconst_3
+        27: iload         4
+        29: invokestatic  #20                 // Method java/lang/Character.valueOf:(C)Ljava/lang/Character;
+        32: aastore
+        33: dup
+        34: iconst_4
+        35: iload         5
+        37: invokestatic  #25                 // Method java/lang/Boolean.valueOf:(Z)Ljava/lang/Boolean;
+        40: aastore
+        41: dup
+        42: iconst_5
+        43: aload         6
+        45: aastore
+        46: invokevirtual #30                 // Method java/lang/String.formatted:([Ljava/lang/Object;)Ljava/lang/String;
+        49: areturn
+      LineNumberTable:
+        line 16: 0
+
+  public static java.lang.String switchOnString(java.lang.String);
+    descriptor: (Ljava/lang/String;)Ljava/lang/String;
+    flags: (0x0009) ACC_PUBLIC, ACC_STATIC
+    Code:
+      stack=2, locals=3, args_size=1
+         0: aload_0
+         1: astore_1
+         2: iconst_m1
+         3: istore_2
+         4: aload_1
+         5: invokevirtual #36                 // Method java/lang/String.hashCode:()I
+         8: lookupswitch  { // 3
+                    2112: 72
+                  110182: 44
+                  115276: 58
+                 default: 97
+            }
+        44: aload_1
+        45: ldc           #40                 // String one
+        47: invokevirtual #42                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        50: ifeq          97
+        53: iconst_0
+        54: istore_2
+        55: goto          97
+        58: aload_1
+        59: ldc           #46                 // String two
+        61: invokevirtual #42                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        64: ifeq          97
+        67: iconst_1
+        68: istore_2
+        69: goto          97
+        72: aload_1
+        73: ldc           #48                 // String BB
+        75: invokevirtual #42                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        78: ifeq          86
+        81: iconst_3
+        82: istore_2
+        83: goto          97
+        86: aload_1
+        87: ldc           #50                 // String Aa
+        89: invokevirtual #42                 // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        92: ifeq          97
+        95: iconst_2
+        96: istore_2
+        97: iload_2
+        98: tableswitch   { // 0 to 3
+                       0: 128
+                       1: 133
+                       2: 138
+                       3: 138
+                 default: 143
+            }
+       128: ldc           #52                 // String 1
+       130: goto          145
+       133: ldc           #54                 // String 2
+       135: goto          145
+       138: ldc           #56                 // String collision
+       140: goto          145
+       143: ldc           #58                 // String ?
+       145: areturn
+      LineNumberTable:
+        line 20: 0
+        line 21: 128
+        line 22: 133
+        line 23: 138
+        line 24: 143
+        line 20: 145
+      StackMapTable: number_of_entries = 10
+        frame_type = 253 /* append */
+          offset_delta = 44
+          locals = [ class java/lang/String, int ]
+        frame_type = 13 /* same */
+        frame_type = 13 /* same */
+        frame_type = 13 /* same */
+        frame_type = 10 /* same */
+        frame_type = 30 /* same */
+        frame_type = 4 /* same */
+        frame_type = 4 /* same */
+        frame_type = 4 /* same */
+        frame_type = 255 /* full_frame */
+          offset_delta = 1
+          locals = [ class java/lang/String ]
+          stack = [ class java/lang/String ]
+
+  public static int lengths(java.lang.String...);
+    descriptor: ([Ljava/lang/String;)I
+    flags: (0x0089) ACC_PUBLIC, ACC_STATIC, ACC_VARARGS
+    Code:
+      stack=2, locals=1, args_size=1
+         0: aload_0
+         1: invokestatic  #60                 // Method java/util/Arrays.stream:([Ljava/lang/Object;)Ljava/util/stream/Stream;
+         4: invokedynamic #66,  0             // InvokeDynamic #0:applyAsInt:()Ljava/util/function/ToIntFunction;
+         9: invokeinterface #70,  2           // InterfaceMethod java/util/stream/Stream.mapToInt:(Ljava/util/function/ToIntFunction;)Ljava/util/stream/IntStream;
+        14: invokeinterface #76,  1           // InterfaceMethod java/util/stream/IntStream.sum:()I
+        19: ireturn
+      LineNumberTable:
+        line 29: 0
+}
+SourceFile: "Strings.java"
+BootstrapMethods:
+  0: #120 REF_invokeStatic java/lang/invoke/LambdaMetafactory.metafactory:(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;
+    Method arguments:
+      #127 (Ljava/lang/Object;)I
+      #129 REF_invokeVirtual java/lang/String.length:()I
+      #133 (Ljava/lang/String;)I
+InnerClasses:
+  public static final #140= #136 of #138; // Lookup=class java/lang/invoke/MethodHandles$Lookup of class java/lang/invoke/MethodHandles

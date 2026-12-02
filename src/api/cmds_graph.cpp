@@ -63,6 +63,7 @@ static const char* edge_kind_name(u8 kind) {
         case EDGE_COND_TAKEN: return "taken";
         case EDGE_COND_FALL: return "not_taken";
         case EDGE_SWITCH: return "case";
+        case EDGE_EH: return "eh";
         default: return "?";
     }
 }
@@ -90,6 +91,46 @@ static void block_flags(u16 f, char* buf, u32 cap) {
     buf[0] = 0;
     for (const auto& x : names)
         if ((f & x.bit) && n + strlen(x.name) + 2 < cap) n += (u32)snprintf(buf + n, cap - n, "%s%s", n ? "," : "", x.name);
+}
+
+// A local block index, "-" (text) / omitted (JSON) when there is none.
+static void blk_ref(CmdOut* o, const char* key, u32 b) {
+    if (b == NONE) out_text(o, "-");
+    else out_u64(o, key, b);
+}
+
+// Exception clauses of a bytecode function: guarded block range, handler (and filter) block, kind and caught type.
+static void cfg_ehs(CmdCtx* ctx, const FlowGraph* g, CmdOut* o) {
+    if (!g->eh_count) return;
+    static const char* const kinds[] = { "catch", "finally", "fault", "filter" };
+    out_list_begin(o, "eh");
+    for (u32 i = 0; i < g->eh_count && !out_full(o); ++i) {
+        const FlowEh& e = g->ehs[i];
+        out_obj_begin(o, nullptr);
+        out_text(o, "  eh ");
+        out_str(o, "kind", e.kind < ARRAY_COUNT(kinds) ? kinds[e.kind] : "?");
+        out_text(o, " ");
+        out_hex(o, "try_start", ctx_va(ctx, e.try_start));
+        out_text(o, "..");
+        out_hex(o, "try_end", ctx_va(ctx, e.try_end));
+        out_text(o, "  blocks ");
+        blk_ref(o, "try_block", e.try_block);
+        out_text(o, "..");
+        blk_ref(o, "last_block", e.last_block);
+        out_text(o, " -> handler ");
+        blk_ref(o, "handler", e.handler);
+        if (e.filter != NONE) {
+            out_text(o, ", filter ");
+            blk_ref(o, "filter", e.filter);
+        }
+        if (e.type && e.type[0]) {
+            out_text(o, "  ");
+            out_str(o, "type", e.type);
+        }
+        out_text(o, "\n");
+        out_obj_end(o);
+    }
+    out_list_end(o);
 }
 
 static bool cfg_impl(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, Arena* scratch) {
@@ -150,8 +191,8 @@ static bool cfg_impl(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, Arena* scratch
         }
         for (u32 e = 0; e < g.edge_count; ++e) {
             const u8 k = g.kinds[e];
-            const char* color = k == EDGE_COND_TAKEN ? "darkgreen" : k == EDGE_COND_FALL ? "red" : "blue";
-            buf_printf(&b, "  b%u -> b%u [color=%s];\n", g.edges[e].from, g.edges[e].to, color);
+            const char* color = k == EDGE_COND_TAKEN ? "darkgreen" : k == EDGE_COND_FALL ? "red" : k == EDGE_EH ? "gray" : "blue";
+            buf_printf(&b, "  b%u -> b%u [color=%s%s];\n", g.edges[e].from, g.edges[e].to, color, k == EDGE_EH ? " style=dashed" : "");
         }
         buf_printf(&b, "}\n");
         vec_push(&b, '\0');
@@ -236,6 +277,7 @@ static bool cfg_impl(CmdCtx* ctx, const CmdArgs* args, CmdOut* o, Arena* scratch
         out_obj_end(o);
     }
     out_list_end(o);
+    cfg_ehs(ctx, &g, o);
     if (o->json) {
         out_list_begin(o, "edges");
         for (u32 e = 0; e < g.edge_count; ++e) {

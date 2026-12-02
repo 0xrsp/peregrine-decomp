@@ -1,0 +1,414 @@
+# Python 3.14.10, magic 2b0e0d0a, marshal version 5, 9 code objects
+
+## code mg_py314
+name: <module>
+qualname: <module>
+filename: mg_py314.py
+firstlineno: 1
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 4
+flags: 0x00000000 0x0
+consts: 8
+  0: 'Peregrine pyc fixture: Python 3.14+ syntax (template strings, unparenthesized except, deferred annotations).'
+  1: <code templates line 4>
+  2: <code handlers line 10>
+  3: <code Lazy line 17>
+  4: 'Lazy'
+  5: <code __annotate__ line 25>
+  6: <code annotated line 25>
+  7: None
+names: 5 __doc__ templates handlers Lazy annotated
+varnames: 0 
+cellvars: 0 
+freevars: 0 
+code: 54 bytes 800052007400520117007401520217007402150021005203170052043402000000000000740352051700520617006c10740452072300
+exceptiontable: 
+linetable: f003010101d90072f206030112f20c040114f70e050114f100050114f71001010d
+dis:
+  0          0       RESUME                   0
+
+  1          2       LOAD_CONST               0 ('Peregrine pyc fixture: Python 3.14+ syntax (template strings, unparenthesized except, deferred annotations).')
+             4       STORE_NAME               0 (__doc__)
+
+  4          6       LOAD_CONST               1 (<code object templates at 0x0, file "mg_py314.py", line 4>)
+             8       MAKE_FUNCTION
+            10       STORE_NAME               1 (templates)
+
+ 10         12       LOAD_CONST               2 (<code object handlers at 0x0, file "mg_py314.py", line 10>)
+            14       MAKE_FUNCTION
+            16       STORE_NAME               2 (handlers)
+
+ 17         18       LOAD_BUILD_CLASS
+            20       PUSH_NULL
+            22       LOAD_CONST               3 (<code object Lazy at 0x0, file "mg_py314.py", line 17>)
+            24       MAKE_FUNCTION
+            26       LOAD_CONST               4 ('Lazy')
+            28       CALL                     2
+            36       STORE_NAME               3 (Lazy)
+
+ 25         38       LOAD_CONST               5 (<code object __annotate__ at 0x0, file "mg_py314.py", line 25>)
+            40       MAKE_FUNCTION
+            42       LOAD_CONST               6 (<code object annotated at 0x0, file "mg_py314.py", line 25>)
+            44       MAKE_FUNCTION
+            46       SET_FUNCTION_ATTRIBUTE  16 (annotate)
+            48       STORE_NAME               4 (annotated)
+            50       LOAD_CONST               7 (None)
+            52       RETURN_VALUE
+
+## code mg_py314/templates
+name: templates
+qualname: templates
+filename: mg_py314.py
+firstlineno: 4
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 4
+stacksize: 5
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 6
+  0: 'Hello '
+  1: 'name'
+  2: 'value'
+  3: '.2f'
+  4: ('Hello ', '! ', ' ', '')
+  5: ('raw \\n ', '')
+names: 0 
+varnames: 4 name value t raw
+cellvars: 0 
+freevars: 0 
+code: 50 bytes 80005204560052012d025601520252032d03560052012d0a3303020070025205560052012d02330102007003572333022300
+exceptiontable: 
+linetable: 8000d8082d901491069815980b9873980ba054a148d1082d8041d80a1b90549146d10a1b8043d80b0c8836804d
+dis:
+  4          0       RESUME                   0
+
+  5          2       LOAD_CONST               4 (('Hello ', '! ', ' ', ''))
+             4       LOAD_FAST_BORROW         0 (name)
+             6       LOAD_CONST               1 ('name')
+             8       BUILD_INTERPOLATION      2
+            10       LOAD_FAST_BORROW         1 (value)
+            12       LOAD_CONST               2 ('value')
+            14       LOAD_CONST               3 ('.2f')
+            16       BUILD_INTERPOLATION      3
+            18       LOAD_FAST_BORROW         0 (name)
+            20       LOAD_CONST               1 ('name')
+            22       BUILD_INTERPOLATION     10
+            24       BUILD_TUPLE              3
+            26       BUILD_TEMPLATE
+            28       STORE_FAST               2 (t)
+
+  6         30       LOAD_CONST               5 (('raw \\n ', ''))
+            32       LOAD_FAST_BORROW         0 (name)
+            34       LOAD_CONST               1 ('name')
+            36       BUILD_INTERPOLATION      2
+            38       BUILD_TUPLE              1
+            40       BUILD_TEMPLATE
+            42       STORE_FAST               3 (raw)
+
+  7         44       LOAD_FAST_BORROW_LOAD_FAST_BORROW 35 (t, raw)
+            46       BUILD_TUPLE              2
+            48       RETURN_VALUE
+
+## code mg_py314/handlers
+name: handlers
+qualname: handlers
+filename: mg_py314.py
+firstlineno: 10
+argcount: 1
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 4
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: None
+names: 2 ValueError TypeError
+varnames: 1 fn
+cellvars: 0 
+freevars: 0 
+code: 66 bytes 80001b00560021003400000000000000230020005c0000000000000000005c02000000000000000033020600640500001c001f001d005200230069003b031d006901
+exceptiontable: 8206090089111e039d011e03
+linetable: 8000f002030514d90f118b74880bf8dc0b159479d00b20f400010514da0f13f003010514fa
+dis:
+  10          0       RESUME                   0
+
+  11          2       NOP
+
+  12   L1:    4       LOAD_FAST_BORROW         0 (fn)
+              6       PUSH_NULL
+              8       CALL                     0
+       L2:   16       RETURN_VALUE
+
+  --   L3:   18       PUSH_EXC_INFO
+
+  13         20       LOAD_GLOBAL              0 (ValueError)
+             30       LOAD_GLOBAL              2 (TypeError)
+             40       BUILD_TUPLE              2
+             42       CHECK_EXC_MATCH
+             44       POP_JUMP_IF_FALSE        5 (to L5)
+             48       NOT_TAKEN
+             50       POP_TOP
+
+  14   L4:   52       POP_EXCEPT
+             54       LOAD_CONST               0 (None)
+             56       RETURN_VALUE
+
+  13   L5:   58       RERAISE                  0
+
+  --   L6:   60       COPY                     3
+             62       POP_EXCEPT
+             64       RERAISE                  1
+ExceptionTable:
+  L1 to L2 -> L3 [0]
+  L3 to L4 -> L6 [1] lasti
+  L5 to L6 -> L6 [1] lasti
+
+## code mg_py314/Lazy
+name: Lazy
+qualname: Lazy
+filename: mg_py314.py
+firstlineno: 17
+argcount: 0
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 0
+stacksize: 2
+flags: 0x00000000 0x0
+consts: 6
+  0: 'Lazy'
+  1: <code __annotate__ line 21>
+  2: <code method line 21>
+  3: <code __annotate__ line 17>
+  4: ()
+  5: None
+names: 8 __name__ __module__ __qualname__ __firstlineno__ method __annotate_func__ __static_attributes__ __classdictcell__
+varnames: 0 
+cellvars: 1 __classdict__
+freevars: 0 
+code: 62 bytes 610080005d007401520074025e11740316006f0056003301520117006c08520217006c10740456003301520317006c087405520474065600740752052300
+exceptiontable: 
+linetable: f887008000f708010514f000010514f7090001018300
+dis:
+  --          0       MAKE_CELL                0 (__classdict__)
+
+  17          2       RESUME                   0
+              4       LOAD_NAME                0 (__name__)
+              6       STORE_NAME               1 (__module__)
+              8       LOAD_CONST               0 ('Lazy')
+             10       STORE_NAME               2 (__qualname__)
+             12       LOAD_SMALL_INT          17
+             14       STORE_NAME               3 (__firstlineno__)
+             16       LOAD_LOCALS
+             18       STORE_DEREF              0 (__classdict__)
+
+  21         20       LOAD_FAST_BORROW         0 (__classdict__)
+             22       BUILD_TUPLE              1
+             24       LOAD_CONST               1 (<code object __annotate__ at 0x0, file "mg_py314.py", line 21>)
+             26       MAKE_FUNCTION
+             28       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             30       LOAD_CONST               2 (<code object method at 0x0, file "mg_py314.py", line 21>)
+             32       MAKE_FUNCTION
+             34       SET_FUNCTION_ATTRIBUTE  16 (annotate)
+             36       STORE_NAME               4 (method)
+
+  17         38       LOAD_FAST_BORROW         0 (__classdict__)
+             40       BUILD_TUPLE              1
+             42       LOAD_CONST               3 (<code object __annotate__ at 0x0, file "mg_py314.py", line 17>)
+             44       MAKE_FUNCTION
+             46       SET_FUNCTION_ATTRIBUTE   8 (closure)
+             48       STORE_NAME               5 (__annotate_func__)
+             50       LOAD_CONST               4 (())
+             52       STORE_NAME               6 (__static_attributes__)
+             54       LOAD_FAST_BORROW         0 (__classdict__)
+             56       STORE_NAME               7 (__classdictcell__)
+             58       LOAD_CONST               5 (None)
+             60       RETURN_VALUE
+
+## code mg_py314/Lazy/__annotate__
+name: __annotate__
+qualname: Lazy.__annotate__
+filename: mg_py314.py
+firstlineno: 21
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 4
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 3
+  0: 2
+  1: 'x'
+  2: 'return'
+names: 2 AlsoUndefined Lazy
+varnames: 1 format
+cellvars: 0 
+freevars: 1 __classdict__
+code: 38 bytes 3c01800056005e0238840000640300001c0051016801520153015b00520253015b012f022300
+exceptiontable: 
+linetable: f88000f700010514f100010514990df000010514a924f100010514
+dis:
+  --          0       COPY_FREE_VARS           1
+
+  21          2       RESUME                   0
+              4       LOAD_FAST_BORROW         0 (format)
+              6       LOAD_SMALL_INT           2
+              8       COMPARE_OP             132 (>)
+             12       POP_JUMP_IF_FALSE        3 (to L1)
+             16       NOT_TAKEN
+             18       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+             20       RAISE_VARARGS            1
+       L1:   22       LOAD_CONST               1 ('x')
+             24       LOAD_DEREF               1 (__classdict__)
+             26       LOAD_FROM_DICT_OR_GLOBALS 0 (AlsoUndefined)
+             28       LOAD_CONST               2 ('return')
+             30       LOAD_DEREF               1 (__classdict__)
+             32       LOAD_FROM_DICT_OR_GLOBALS 1 (Lazy)
+             34       BUILD_MAP                2
+             36       RETURN_VALUE
+
+## code mg_py314/Lazy/method
+name: method
+qualname: Lazy.method
+filename: mg_py314.py
+firstlineno: 21
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 1
+flags: 0x08000003 OPTIMIZED, NEWLOCALS, METHOD
+consts: 1
+  0: None
+names: 0 
+varnames: 2 self x
+cellvars: 0 
+freevars: 0 
+code: 6 bytes 800056002300
+exceptiontable: 
+linetable: 8000d80f13880b
+dis:
+ 21          0       RESUME                   0
+
+ 22          2       LOAD_FAST_BORROW         0 (self)
+             4       RETURN_VALUE
+
+## code mg_py314/Lazy/__annotate__
+name: __annotate__
+qualname: Lazy.__annotate__
+filename: mg_py314.py
+firstlineno: 17
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 4
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 4
+  0: 2
+  1: 'attr'
+  2: 'str'
+  3: 'other'
+names: 1 UndefinedYet
+varnames: 1 format
+cellvars: 0 
+freevars: 1 __classdict__
+code: 48 bytes 3c01800056005e0238840000640300001c00510168012f0053015b003b0252012600000052023b025203260000002300
+exceptiontable: 
+linetable: f887008200d90a16d10416f103000101e00b10814cf205000101
+dis:
+  --          0       COPY_FREE_VARS           1
+
+  17          2       RESUME                   0
+              4       LOAD_FAST_BORROW         0 (format)
+              6       LOAD_SMALL_INT           2
+              8       COMPARE_OP             132 (>)
+             12       POP_JUMP_IF_FALSE        3 (to L1)
+             16       NOT_TAKEN
+             18       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+             20       RAISE_VARARGS            1
+       L1:   22       BUILD_MAP                0
+
+  18         24       LOAD_DEREF               1 (__classdict__)
+             26       LOAD_FROM_DICT_OR_GLOBALS 0 (UndefinedYet)
+             28       COPY                     2
+             30       LOAD_CONST               1 ('attr')
+
+  17         32       STORE_SUBSCR
+
+  19         36       LOAD_CONST               2 ('str')
+             38       COPY                     2
+             40       LOAD_CONST               3 ('other')
+
+  17         42       STORE_SUBSCR
+             46       RETURN_VALUE
+
+## code mg_py314/__annotate__
+name: __annotate__
+qualname: __annotate__
+filename: mg_py314.py
+firstlineno: 25
+argcount: 1
+posonlyargcount: 1
+kwonlyargcount: 0
+nlocals: 1
+stacksize: 6
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 4
+  0: 2
+  1: 'a'
+  2: 'b'
+  3: 'return'
+names: 2 int Forward
+varnames: 1 format
+cellvars: 0 
+freevars: 0 
+code: 60 bytes 800056005e0238840000640300001c005101680152015c00000000000000000052025c02000000000000000052035c0200000000000000002f032300
+exceptiontable: 
+linetable: 8000f70001010df10001010d9413f00001010d9c17f00001010da457f10001010d
+dis:
+ 25          0       RESUME                   0
+             2       LOAD_FAST_BORROW         0 (format)
+             4       LOAD_SMALL_INT           2
+             6       COMPARE_OP             132 (>)
+            10       POP_JUMP_IF_FALSE        3 (to L1)
+            14       NOT_TAKEN
+            16       LOAD_COMMON_CONSTANT     1 (NotImplementedError)
+            18       RAISE_VARARGS            1
+      L1:   20       LOAD_CONST               1 ('a')
+            22       LOAD_GLOBAL              0 (int)
+            32       LOAD_CONST               2 ('b')
+            34       LOAD_GLOBAL              2 (Forward)
+            44       LOAD_CONST               3 ('return')
+            46       LOAD_GLOBAL              2 (Forward)
+            56       BUILD_MAP                3
+            58       RETURN_VALUE
+
+## code mg_py314/annotated
+name: annotated
+qualname: annotated
+filename: mg_py314.py
+firstlineno: 25
+argcount: 2
+posonlyargcount: 0
+kwonlyargcount: 0
+nlocals: 2
+stacksize: 1
+flags: 0x00000003 OPTIMIZED, NEWLOCALS
+consts: 1
+  0: None
+names: 0 
+varnames: 2 a b
+cellvars: 0 
+freevars: 0 
+code: 6 bytes 800056012300
+exceptiontable: 
+linetable: 8000d80b0c8048
+dis:
+ 25          0       RESUME                   0
+
+ 26          2       LOAD_FAST_BORROW         1 (b)
+             4       RETURN_VALUE

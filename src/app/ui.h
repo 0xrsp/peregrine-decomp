@@ -16,6 +16,7 @@ enum Panel : u8 {
     PANEL_SUMMARY, PANEL_HEX,
     PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS,      // M5: graph_view.cpp, calltree_view.cpp (they Begin their windows)
     PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES, PANEL_FRAME, PANEL_PROJECT,
+    PANEL_MANIFEST, PANEL_METADATA,                 // managed formats: mg_ui.h (Members is PANEL_MEMBERS)
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF
@@ -164,14 +165,15 @@ void listing_context_menu(Rva item);    // right-click menu of a listing line (p
 // ---- import / export (export_ui.cpp) and loading (load_ui.cpp) ----
 enum FileDialogKind : u8 {
     FD_NONE, FD_DIFF, FD_OPEN_AS, FD_EXPORT_LISTING, FD_EXPORT_JSON, FD_EXPORT_BINEXPORT, FD_EXPORT_PATCHED,
-    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_SAVE_PROJECT, FD_COUNT
+    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_SAVE_PROJECT, FD_EXTRACT_MEMBER, FD_EXTRACT_ALL /* a folder */, FD_COUNT
 };
 void ui_request_file_dialog(u8 kind);   // the shell runs the OS dialog between frames, then views_file_chosen
 bool export_ui_save(u8 kind, const wchar_t* path);      // FD_EXPORT_* / FD_IMPORT_SYMBOLS
 void load_ui_open(const char* path8, const char* err);  // "Open as" dialog (err: why the normal open failed, or null)
+void load_ui_open_member(const char* path8, const char* member);    // the same with a container member filled in
 void load_ui_draw();
 const char* load_ui_state();            // dev
-void members_view_draw();               // container / archive / fat / UEFI members of the current file
+void members_view_draw();               // containers of the current file as one tree (members_view.cpp, mg_ui.h)
 void memmap_view_draw();                // memory map editor
 void memmap_ui_add_file(const wchar_t* path);       // FD_MEMMAP_FILE result
 void symtree_view_draw();               // symbol tree

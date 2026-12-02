@@ -120,6 +120,7 @@ struct CmdCtx {
     LoadOptions load;
     char load_member[512];
     char load_pdb[1024];            // --pdb <path>
+    char load_metadata[1024];       // --metadata <path> (Unity IL2CPP global-metadata.dat)
     // Library signatures for the analysis (CLI --sigs <file|none>, apply_sigs): extra .pgsig files on top of the
     // bundled sets; no_default_sigs drops the bundled ones.
     char sig_files[8][520];
@@ -137,6 +138,8 @@ bool ctx_add_sigs(CmdCtx* ctx, const char* path);
 bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err, u32 err_cap);
 // Format-specific part of `info` (ELF / Mach-O side data, archive member, DWARF / Go): text lines or JSON members.
 void info_format_details(CmdCtx* ctx, CmdOut* o);
+// NativeAOT / GraalVM native-image part of `info` (cmds_aot.cpp).
+void info_aot_details(CmdCtx* ctx, CmdOut* o);
 // PDB line(s) of `info`: loaded file and match status (matched / mismatch / not found / disabled / none). cmds_pdb.cpp.
 void info_pdb_status(CmdCtx* ctx, CmdOut* o);
 // Takes the load options out of a CLI argv (in place); returns the remaining count, or -1 with a message.

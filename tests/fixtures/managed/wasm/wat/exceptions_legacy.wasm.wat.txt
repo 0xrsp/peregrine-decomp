@@ -1,0 +1,31 @@
+(module $eh_legacy
+  (type (;0;) (func))
+  (type (;1;) (func (param i32)))
+  (type (;2;) (func (param i32) (result i32)))
+  (import "env" "may_throw" (func $may_throw (type 0)))
+  (func $legacy (type 2) (param $x i32) (result i32)
+    try (result i32)  ;; label = @1
+      call $may_throw
+      local.get $x
+      i32.eqz
+      if  ;; label = @2
+        local.get $x
+        throw $e1
+      end
+      i32.const 0
+    catch $e1
+      i32.const 1
+      i32.add
+    catch_all
+      i32.const -1
+    end
+    try  ;; label = @1
+      try  ;; label = @2
+        call $may_throw
+      delegate 0
+    catch $e0
+      rethrow 0 (;@1;)
+    end)
+  (tag $e0 (type 0))
+  (tag $e1 (type 1) (param i32))
+  (@custom "name" "\00\0a\09eh_legacy\01\14\02\00\09may_throw\01\06legacy\02\08\02\00\00\01\01\00\01x\0b\09\02\00\02e0\01\02e1"))

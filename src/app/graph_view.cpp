@@ -1,6 +1,7 @@
 // CFG graph panel (graph_view.h): block text (the listing's tokens, user names and comments), layout cache, node
 // dragging, saved view per function, drawing, click / double-click, cursor sync with the listing.
 #include "app/graph_view.h"
+#include "app/emu_ui.h"
 #include "app/graph_canvas.h"
 #include "app/hotkeys.h"
 #include "app/listing.h"
@@ -110,12 +111,14 @@ static const ImU32 COL_NODE_CURRENT = IM_COL32(255, 196, 90, 255);
 static const ImU32 COL_EDGE_TRUE = IM_COL32(80, 190, 95, 255);
 static const ImU32 COL_EDGE_FALSE = IM_COL32(220, 85, 80, 255);
 static const ImU32 COL_EDGE_JUMP = IM_COL32(95, 140, 235, 255);
+static const ImU32 COL_EDGE_EH = IM_COL32(150, 150, 150, 200);     // bytecode try -> handler
 
 static ImU32 edge_color(u8 kind, bool lit) {
     ImU32 c;
     switch (kind) {
         case EDGE_COND_TAKEN: c = COL_EDGE_TRUE; break;
         case EDGE_COND_FALL: c = COL_EDGE_FALSE; break;
+        case EDGE_EH: c = COL_EDGE_EH; break;
         default: c = COL_EDGE_JUMP; break;
     }
     if (!lit) return c;
@@ -622,6 +625,8 @@ bool graph_view_draw(const char* title, bool* p_open, const Analysis* a, u32 gen
             const f32 y = top + (f32)(l - first) * lh;
             const GLine& ln = e->lines[l];
             if (l == cur_line) dl->AddRectFilled(ImVec2(p0.x + 1, y), ImVec2(p1.x - 1, y + lh), g_syn.cursor_bg);
+            if (ln.kind == LN_INSN)     // emulator: pc, breakpoints, executed instructions
+                if (const u8 mk = emu_ui_mark(ln.rva)) emu_ui_draw_marks(dl, p0.x + 1, y, p1.x - 1, lh, mk);
             if (text) {
                 draw_line(dl, font, text_px, adv, ImVec2(x0, y), e, ln);
             } else if (lh >= 1.5f) {

@@ -73,6 +73,9 @@ struct Database {
     u64 input_size;
     char input_path[1024];  // UTF-8
     char warning[256];      // non-fatal problems from db_load (input changed, tables skipped)
+    // Address layout the user records are keyed to (ImageLayout << 16 | layout_version, docs/MANAGED.md §2.3): 0 for
+    // real images; bytecode flat / bundle images are placed by our code, so a layout change must be noticed.
+    u32 layout_stamp;
     u32 types_version;      // bumped when UT_TYPE / UT_PROTO change (the type table is rebuilt from them)
     struct DbTypes* types;  // type table, libraries and caches of the program (db/db_types.cpp), null until used
     // Names / prototypes from other programs of a project (db/workspace.h ws_install_hooks), consulted for addresses
@@ -92,6 +95,7 @@ void db_types_bind(Database* db, const Program* p);
 void db_types_free(Database* db);
 
 bool db_init(Database* db);
+inline u32 db_layout_stamp(const Image* img) { return img->layout == LAYOUT_REAL ? 0 : (u32)img->layout << 16 | img->layout_version; }
 void db_free(Database* db);
 // Records the input's path, size and SHA-256 (for .pgdb identity checks).
 void db_bind(Database* db, const Program* p);

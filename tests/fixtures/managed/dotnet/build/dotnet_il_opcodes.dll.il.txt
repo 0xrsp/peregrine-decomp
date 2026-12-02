@@ -1,0 +1,1075 @@
+// IL code: il_opcodes
+.class private auto ansi '<Module>'
+{
+} // end of class <Module>
+
+.class public sequential ansi sealed beforefieldinit Pt
+	extends [mscorlib]System.ValueType
+{
+	// Fields
+	.field public int32 X
+	.field public int32 Y
+
+} // end of class Pt
+
+.class public auto ansi beforefieldinit Gen`1<T>
+	extends [mscorlib]System.Object
+{
+	// Fields
+	.field public !T Value
+
+	// Methods
+	.method public hidebysig specialname rtspecialname 
+		instance void .ctor () cil managed 
+	{
+		// Method begins at RVA 0x2050
+		// Header size: 1
+		// Code size: 7 (0x7)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: call instance void [mscorlib]System.Object::.ctor()
+		IL_0006: ret
+	} // end of method Gen`1::.ctor
+
+	.method public hidebysig static 
+		!!M Ident<M> (
+			!!M x
+		) cil managed 
+	{
+		// Method begins at RVA 0x2058
+		// Header size: 1
+		// Code size: 2 (0x2)
+		.maxstack 8
+
+		IL_0000: ldarg.0
+		IL_0001: ret
+	} // end of method Gen`1::Ident
+
+} // end of class Gen`1
+
+.class private explicit ansi sealed $Blob16
+	extends [mscorlib]System.ValueType
+{
+	.pack 1
+	.size 16
+
+} // end of class $Blob16
+
+.class public auto ansi abstract sealed beforefieldinit Ops
+	extends [mscorlib]System.Object
+{
+	// Fields
+	.field public static int32 s_field
+	.field public int32 i_field
+	.field public static valuetype $Blob16 s_blob at D_00004000
+	.data /* .sdata */ D_00004000 = bytearray (
+		00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f
+	)
+
+	// Methods
+	.method public hidebysig static pinvokeimpl("kernel32.dll" winapi) 
+		uint32 GetTickCount () cil managed preservesig 
+	{
+	} // end of method Ops::GetTickCount
+
+	.method public hidebysig static pinvokeimpl("msvcrt.dll" as "strlen" cdecl) 
+		native int StrLen (
+			string s
+		) cil managed preservesig 
+	{
+	} // end of method Ops::StrLen
+
+	.method public hidebysig static 
+		int32 Tiny (
+			int32 a
+		) cil managed 
+	{
+		// Method begins at RVA 0x205c
+		// Header size: 12
+		// Code size: 4 (0x4)
+		.maxstack 2
+
+		IL_0000: ldarg.0
+		IL_0001: ldc.i4.1
+		IL_0002: add
+		IL_0003: ret
+	} // end of method Ops::Tiny
+
+	.method public hidebysig static 
+		vararg void VarArgs (
+			int32 fixedArg
+		) cil managed 
+	{
+		// Method begins at RVA 0x206c
+		// Header size: 12
+		// Code size: 10 (0xa)
+		.maxstack 2
+		.locals init (
+			[0] valuetype [mscorlib]System.ArgIterator
+		)
+
+		IL_0000: ldloca.s 0
+		IL_0002: arglist
+		IL_0004: call instance void [mscorlib]System.ArgIterator::.ctor(valuetype [mscorlib]System.RuntimeArgumentHandle)
+		IL_0009: ret
+	} // end of method Ops::VarArgs
+
+	.method public hidebysig static 
+		int32 Loads (
+			int32 a,
+			int64 b,
+			float32 c,
+			float64 d,
+			object o,
+			int32 e,
+			int32 f,
+			int32 g
+		) cil managed 
+	{
+		// Method begins at RVA 0x2084
+		// Header size: 12
+		// Code size: 119 (0x77)
+		.maxstack 16
+		.locals init (
+			[0] int32,
+			[1] int64,
+			[2] float32,
+			[3] float64,
+			[4] object
+		)
+
+		IL_0000: nop
+		IL_0001: break
+		IL_0002: ldarg.0
+		IL_0003: ldarg.1
+		IL_0004: ldarg.2
+		IL_0005: ldarg.3
+		IL_0006: ldarg.s o
+		IL_0008: ldarga.s e
+		IL_000a: starg.s f
+		IL_000c: ldarg g
+		IL_0010: ldarga g
+		IL_0014: starg g
+		IL_0018: ldloc.0
+		IL_0019: ldloc.1
+		IL_001a: ldloc.2
+		IL_001b: ldloc.3
+		IL_001c: ldloc.s 4
+		IL_001e: ldloca.s 4
+		IL_0020: stloc.s 4
+		IL_0022: ldloc 4
+		IL_0026: ldloca 4
+		IL_002a: stloc 4
+		IL_002e: stloc.0
+		IL_002f: stloc.1
+		IL_0030: stloc.2
+		IL_0031: stloc.3
+		IL_0032: ldnull
+		IL_0033: ldc.i4.m1
+		IL_0034: ldc.i4.0
+		IL_0035: ldc.i4.1
+		IL_0036: ldc.i4.2
+		IL_0037: ldc.i4.3
+		IL_0038: ldc.i4.4
+		IL_0039: ldc.i4.5
+		IL_003a: ldc.i4.6
+		IL_003b: ldc.i4.7
+		IL_003c: ldc.i4.8
+		IL_003d: ldc.i4.s -100
+		IL_003f: ldc.i4 305419896
+		IL_0044: ldc.i8 1311768467463790320
+		IL_004d: ldc.r4 1.5
+		IL_0052: ldc.r8 -2.25
+		IL_005b: ldc.r8 (00 00 00 00 00 00 F8 7F)
+		IL_0064: dup
+		IL_0065: pop
+		IL_0066: ldstr "plain string"
+		IL_006b: ldstr "unicode A��,�"
+		IL_0070: ldstr "\ud83d\ude00\0A"
+		IL_0075: pop
+		IL_0076: ret
+	} // end of method Ops::Loads
+
+	.method public hidebysig static 
+		void Branches (
+			int32 a,
+			int32 b
+		) cil managed 
+	{
+		// Method begins at RVA 0x2108
+		// Header size: 12
+		// Code size: 176 (0xb0)
+		.maxstack 4
+
+		// loop start
+			IL_0000: ldarg.0
+			IL_0001: brfalse.s IL_0000
+
+			IL_0003: ldarg.0
+			IL_0004: brtrue.s IL_0000
+
+			IL_0006: ldarg.0
+			IL_0007: ldarg.1
+			IL_0008: beq.s IL_0000
+
+			IL_000a: ldarg.0
+			IL_000b: ldarg.1
+			IL_000c: bge.s IL_0000
+
+			IL_000e: ldarg.0
+			IL_000f: ldarg.1
+			IL_0010: bgt.s IL_0000
+
+			IL_0012: ldarg.0
+			IL_0013: ldarg.1
+			IL_0014: ble.s IL_0000
+
+			IL_0016: ldarg.0
+			IL_0017: ldarg.1
+			IL_0018: blt.s IL_0000
+
+			IL_001a: ldarg.0
+			IL_001b: ldarg.1
+			IL_001c: bne.un.s IL_0000
+
+			IL_001e: ldarg.0
+			IL_001f: ldarg.1
+			IL_0020: bge.un.s IL_0000
+
+			IL_0022: ldarg.0
+			IL_0023: ldarg.1
+			IL_0024: bgt.un.s IL_0000
+
+			IL_0026: ldarg.0
+			IL_0027: ldarg.1
+			IL_0028: ble.un.s IL_0000
+
+			IL_002a: ldarg.0
+			IL_002b: ldarg.1
+			IL_002c: blt.un.s IL_0000
+		// end loop
+		IL_002e: br.s IL_0030
+
+		IL_0030: ldarg.0
+		IL_0031: brfalse IL_0087
+
+		IL_0036: ldarg.0
+		IL_0037: brtrue IL_0087
+
+		IL_003c: ldarg.0
+		IL_003d: ldarg.1
+		IL_003e: beq IL_0087
+
+		IL_0043: ldarg.0
+		IL_0044: ldarg.1
+		IL_0045: bge IL_0087
+
+		IL_004a: ldarg.0
+		IL_004b: ldarg.1
+		IL_004c: bgt IL_0087
+
+		IL_0051: ldarg.0
+		IL_0052: ldarg.1
+		IL_0053: ble IL_0087
+
+		IL_0058: ldarg.0
+		IL_0059: ldarg.1
+		IL_005a: blt IL_0087
+
+		IL_005f: ldarg.0
+		IL_0060: ldarg.1
+		IL_0061: bne.un IL_0087
+
+		IL_0066: ldarg.0
+		IL_0067: ldarg.1
+		IL_0068: bge.un IL_0087
+
+		IL_006d: ldarg.0
+		IL_006e: ldarg.1
+		IL_006f: bgt.un IL_0087
+
+		IL_0074: ldarg.0
+		IL_0075: ldarg.1
+		IL_0076: ble.un IL_0087
+
+		IL_007b: ldarg.0
+		IL_007c: ldarg.1
+		IL_007d: blt.un IL_0087
+
+		IL_0082: br IL_0087
+		// loop start (head: IL_0087)
+			IL_0087: ldarg.0
+			IL_0088: switch (IL_00a6, IL_00a7, IL_00a8, IL_0087, IL_00a6)
+		// end loop
+
+		IL_00a1: br IL_00af
+
+		IL_00a6: nop
+
+		IL_00a7: nop
+
+		IL_00a8: nop
+		IL_00a9: ldarg.0
+		IL_00aa: switch ()
+
+		IL_00af: ret
+	} // end of method Ops::Branches
+
+	.method public hidebysig static 
+		void Indirect (
+			native int p,
+			object o
+		) cil managed 
+	{
+		// Method begins at RVA 0x21c4
+		// Header size: 12
+		// Code size: 78 (0x4e)
+		.maxstack 4
+
+		IL_0000: ldarg.0
+		IL_0001: ldind.i1
+		IL_0002: pop
+		IL_0003: ldarg.0
+		IL_0004: ldind.u1
+		IL_0005: pop
+		IL_0006: ldarg.0
+		IL_0007: ldind.i2
+		IL_0008: pop
+		IL_0009: ldarg.0
+		IL_000a: ldind.u2
+		IL_000b: pop
+		IL_000c: ldarg.0
+		IL_000d: ldind.i4
+		IL_000e: pop
+		IL_000f: ldarg.0
+		IL_0010: ldind.u4
+		IL_0011: pop
+		IL_0012: ldarg.0
+		IL_0013: ldind.i8
+		IL_0014: pop
+		IL_0015: ldarg.0
+		IL_0016: ldind.i
+		IL_0017: pop
+		IL_0018: ldarg.0
+		IL_0019: ldind.r4
+		IL_001a: pop
+		IL_001b: ldarg.0
+		IL_001c: ldind.r8
+		IL_001d: pop
+		IL_001e: ldarg.0
+		IL_001f: ldind.ref
+		IL_0020: pop
+		IL_0021: ldarg.0
+		IL_0022: ldarg.1
+		IL_0023: stind.ref
+		IL_0024: ldarg.0
+		IL_0025: ldc.i4.1
+		IL_0026: stind.i1
+		IL_0027: ldarg.0
+		IL_0028: ldc.i4.1
+		IL_0029: stind.i2
+		IL_002a: ldarg.0
+		IL_002b: ldc.i4.1
+		IL_002c: stind.i4
+		IL_002d: ldarg.0
+		IL_002e: ldc.i8 1
+		IL_0037: stind.i8
+		IL_0038: ldarg.0
+		IL_0039: ldc.r4 1
+		IL_003e: stind.r4
+		IL_003f: ldarg.0
+		IL_0040: ldc.r8 1
+		IL_0049: stind.r8
+		IL_004a: ldarg.0
+		IL_004b: ldarg.0
+		IL_004c: stind.i
+		IL_004d: ret
+	} // end of method Ops::Indirect
+
+	.method public hidebysig static 
+		int64 Arith (
+			int32 a,
+			int32 b
+		) cil managed 
+	{
+		// Method begins at RVA 0x2220
+		// Header size: 12
+		// Code size: 114 (0x72)
+		.maxstack 4
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: add
+		IL_0003: pop
+		IL_0004: ldarg.0
+		IL_0005: ldarg.1
+		IL_0006: sub
+		IL_0007: pop
+		IL_0008: ldarg.0
+		IL_0009: ldarg.1
+		IL_000a: mul
+		IL_000b: pop
+		IL_000c: ldarg.0
+		IL_000d: ldarg.1
+		IL_000e: div
+		IL_000f: pop
+		IL_0010: ldarg.0
+		IL_0011: ldarg.1
+		IL_0012: div.un
+		IL_0013: pop
+		IL_0014: ldarg.0
+		IL_0015: ldarg.1
+		IL_0016: rem
+		IL_0017: pop
+		IL_0018: ldarg.0
+		IL_0019: ldarg.1
+		IL_001a: rem.un
+		IL_001b: pop
+		IL_001c: ldarg.0
+		IL_001d: ldarg.1
+		IL_001e: and
+		IL_001f: pop
+		IL_0020: ldarg.0
+		IL_0021: ldarg.1
+		IL_0022: or
+		IL_0023: pop
+		IL_0024: ldarg.0
+		IL_0025: ldarg.1
+		IL_0026: xor
+		IL_0027: pop
+		IL_0028: ldarg.0
+		IL_0029: ldarg.1
+		IL_002a: shl
+		IL_002b: pop
+		IL_002c: ldarg.0
+		IL_002d: ldarg.1
+		IL_002e: shr
+		IL_002f: pop
+		IL_0030: ldarg.0
+		IL_0031: ldarg.1
+		IL_0032: shr.un
+		IL_0033: pop
+		IL_0034: ldarg.0
+		IL_0035: neg
+		IL_0036: pop
+		IL_0037: ldarg.0
+		IL_0038: not
+		IL_0039: pop
+		IL_003a: ldarg.0
+		IL_003b: ldarg.1
+		IL_003c: add.ovf
+		IL_003d: pop
+		IL_003e: ldarg.0
+		IL_003f: ldarg.1
+		IL_0040: add.ovf.un
+		IL_0041: pop
+		IL_0042: ldarg.0
+		IL_0043: ldarg.1
+		IL_0044: mul.ovf
+		IL_0045: pop
+		IL_0046: ldarg.0
+		IL_0047: ldarg.1
+		IL_0048: mul.ovf.un
+		IL_0049: pop
+		IL_004a: ldarg.0
+		IL_004b: ldarg.1
+		IL_004c: sub.ovf
+		IL_004d: pop
+		IL_004e: ldarg.0
+		IL_004f: ldarg.1
+		IL_0050: sub.ovf.un
+		IL_0051: pop
+		IL_0052: ldarg.0
+		IL_0053: ldarg.1
+		IL_0054: ceq
+		IL_0056: pop
+		IL_0057: ldarg.0
+		IL_0058: ldarg.1
+		IL_0059: cgt
+		IL_005b: pop
+		IL_005c: ldarg.0
+		IL_005d: ldarg.1
+		IL_005e: cgt.un
+		IL_0060: pop
+		IL_0061: ldarg.0
+		IL_0062: ldarg.1
+		IL_0063: clt
+		IL_0065: pop
+		IL_0066: ldarg.0
+		IL_0067: ldarg.1
+		IL_0068: clt.un
+		IL_006a: pop
+		IL_006b: ldarg.0
+		IL_006c: conv.r8
+		IL_006d: ckfinite
+		IL_006e: pop
+		IL_006f: ldarg.0
+		IL_0070: conv.i8
+		IL_0071: ret
+	} // end of method Ops::Arith
+
+	.method public hidebysig static 
+		void Conversions (
+			int32 a
+		) cil managed 
+	{
+		// Method begins at RVA 0x22a0
+		// Header size: 12
+		// Code size: 100 (0x64)
+		.maxstack 2
+
+		IL_0000: ldarg.0
+		IL_0001: conv.i1
+		IL_0002: pop
+		IL_0003: ldarg.0
+		IL_0004: conv.i2
+		IL_0005: pop
+		IL_0006: ldarg.0
+		IL_0007: conv.i4
+		IL_0008: pop
+		IL_0009: ldarg.0
+		IL_000a: conv.i8
+		IL_000b: pop
+		IL_000c: ldarg.0
+		IL_000d: conv.r4
+		IL_000e: pop
+		IL_000f: ldarg.0
+		IL_0010: conv.r8
+		IL_0011: pop
+		IL_0012: ldarg.0
+		IL_0013: conv.u4
+		IL_0014: pop
+		IL_0015: ldarg.0
+		IL_0016: conv.u8
+		IL_0017: pop
+		IL_0018: ldarg.0
+		IL_0019: conv.r.un
+		IL_001a: pop
+		IL_001b: ldarg.0
+		IL_001c: conv.ovf.i1.un
+		IL_001d: pop
+		IL_001e: ldarg.0
+		IL_001f: conv.ovf.i2.un
+		IL_0020: pop
+		IL_0021: ldarg.0
+		IL_0022: conv.ovf.i4.un
+		IL_0023: pop
+		IL_0024: ldarg.0
+		IL_0025: conv.ovf.i8.un
+		IL_0026: pop
+		IL_0027: ldarg.0
+		IL_0028: conv.ovf.u1.un
+		IL_0029: pop
+		IL_002a: ldarg.0
+		IL_002b: conv.ovf.u2.un
+		IL_002c: pop
+		IL_002d: ldarg.0
+		IL_002e: conv.ovf.u4.un
+		IL_002f: pop
+		IL_0030: ldarg.0
+		IL_0031: conv.ovf.u8.un
+		IL_0032: pop
+		IL_0033: ldarg.0
+		IL_0034: conv.ovf.i.un
+		IL_0035: pop
+		IL_0036: ldarg.0
+		IL_0037: conv.ovf.u.un
+		IL_0038: pop
+		IL_0039: ldarg.0
+		IL_003a: conv.ovf.i1
+		IL_003b: pop
+		IL_003c: ldarg.0
+		IL_003d: conv.ovf.u1
+		IL_003e: pop
+		IL_003f: ldarg.0
+		IL_0040: conv.ovf.i2
+		IL_0041: pop
+		IL_0042: ldarg.0
+		IL_0043: conv.ovf.u2
+		IL_0044: pop
+		IL_0045: ldarg.0
+		IL_0046: conv.ovf.i4
+		IL_0047: pop
+		IL_0048: ldarg.0
+		IL_0049: conv.ovf.u4
+		IL_004a: pop
+		IL_004b: ldarg.0
+		IL_004c: conv.ovf.i8
+		IL_004d: pop
+		IL_004e: ldarg.0
+		IL_004f: conv.ovf.u8
+		IL_0050: pop
+		IL_0051: ldarg.0
+		IL_0052: conv.u2
+		IL_0053: pop
+		IL_0054: ldarg.0
+		IL_0055: conv.u1
+		IL_0056: pop
+		IL_0057: ldarg.0
+		IL_0058: conv.i
+		IL_0059: pop
+		IL_005a: ldarg.0
+		IL_005b: conv.ovf.i
+		IL_005c: pop
+		IL_005d: ldarg.0
+		IL_005e: conv.ovf.u
+		IL_005f: pop
+		IL_0060: ldarg.0
+		IL_0061: conv.u
+		IL_0062: pop
+		IL_0063: ret
+	} // end of method Ops::Conversions
+
+	.method public hidebysig static 
+		object Objects (
+			object o,
+			valuetype Pt* pp,
+			valuetype Pt& rp
+		) cil managed 
+	{
+		// Method begins at RVA 0x2310
+		// Header size: 12
+		// Code size: 284 (0x11c)
+		.maxstack 6
+		.locals init (
+			[0] valuetype Pt,
+			[1] int32[],
+			[2] typedref,
+			[3] class Gen`1<string>
+		)
+
+		IL_0000: ldarg.1
+		IL_0001: ldarg.1
+		IL_0002: cpobj Pt
+		IL_0007: ldarg.1
+		IL_0008: ldobj Pt
+		IL_000d: pop
+		IL_000e: ldarg.1
+		IL_000f: ldloc.0
+		IL_0010: stobj Pt
+		IL_0015: newobj instance void class Gen`1<string>::.ctor()
+		IL_001a: stloc.3
+		IL_001b: ldarg.0
+		IL_001c: castclass [mscorlib]System.String
+		IL_0021: pop
+		IL_0022: ldarg.0
+		IL_0023: isinst [mscorlib]System.String
+		IL_0028: pop
+		IL_0029: ldarg.0
+		IL_002a: unbox Pt
+		IL_002f: pop
+		IL_0030: ldarg.0
+		IL_0031: unbox.any Pt
+		IL_0036: pop
+		IL_0037: ldloc.0
+		IL_0038: box Pt
+		IL_003d: pop
+		IL_003e: ldloc.3
+		IL_003f: ldfld !0 class Gen`1<string>::Value
+		IL_0044: pop
+		IL_0045: ldloc.3
+		IL_0046: ldflda !0 class Gen`1<string>::Value
+		IL_004b: pop
+		IL_004c: ldloc.3
+		IL_004d: ldnull
+		IL_004e: stfld !0 class Gen`1<string>::Value
+		IL_0053: ldsfld int32 Ops::s_field
+		IL_0058: pop
+		IL_0059: ldsflda int32 Ops::s_field
+		IL_005e: pop
+		IL_005f: ldc.i4.0
+		IL_0060: stsfld int32 Ops::s_field
+		IL_0065: ldc.i4.8
+		IL_0066: newarr [mscorlib]System.Int32
+		IL_006b: stloc.1
+		IL_006c: ldloc.1
+		IL_006d: ldlen
+		IL_006e: pop
+		IL_006f: ldloc.1
+		IL_0070: ldc.i4.0
+		IL_0071: ldelema [mscorlib]System.Int32
+		IL_0076: pop
+		IL_0077: ldloc.1
+		IL_0078: ldc.i4.0
+		IL_0079: ldelem.i1
+		IL_007a: pop
+		IL_007b: ldloc.1
+		IL_007c: ldc.i4.0
+		IL_007d: ldelem.u1
+		IL_007e: pop
+		IL_007f: ldloc.1
+		IL_0080: ldc.i4.0
+		IL_0081: ldelem.i2
+		IL_0082: pop
+		IL_0083: ldloc.1
+		IL_0084: ldc.i4.0
+		IL_0085: ldelem.u2
+		IL_0086: pop
+		IL_0087: ldloc.1
+		IL_0088: ldc.i4.0
+		IL_0089: ldelem.i4
+		IL_008a: pop
+		IL_008b: ldloc.1
+		IL_008c: ldc.i4.0
+		IL_008d: ldelem.u4
+		IL_008e: pop
+		IL_008f: ldloc.1
+		IL_0090: ldc.i4.0
+		IL_0091: ldelem.i8
+		IL_0092: pop
+		IL_0093: ldloc.1
+		IL_0094: ldc.i4.0
+		IL_0095: ldelem.i
+		IL_0096: pop
+		IL_0097: ldloc.1
+		IL_0098: ldc.i4.0
+		IL_0099: ldelem.r4
+		IL_009a: pop
+		IL_009b: ldloc.1
+		IL_009c: ldc.i4.0
+		IL_009d: ldelem.r8
+		IL_009e: pop
+		IL_009f: ldloc.1
+		IL_00a0: ldc.i4.0
+		IL_00a1: ldelem.ref
+		IL_00a2: pop
+		IL_00a3: ldloc.1
+		IL_00a4: ldc.i4.0
+		IL_00a5: ldc.i4.1
+		IL_00a6: stelem.i
+		IL_00a7: ldloc.1
+		IL_00a8: ldc.i4.0
+		IL_00a9: ldc.i4.1
+		IL_00aa: stelem.i1
+		IL_00ab: ldloc.1
+		IL_00ac: ldc.i4.0
+		IL_00ad: ldc.i4.1
+		IL_00ae: stelem.i2
+		IL_00af: ldloc.1
+		IL_00b0: ldc.i4.0
+		IL_00b1: ldc.i4.1
+		IL_00b2: stelem.i4
+		IL_00b3: ldloc.1
+		IL_00b4: ldc.i4.0
+		IL_00b5: ldc.i8 1
+		IL_00be: stelem.i8
+		IL_00bf: ldloc.1
+		IL_00c0: ldc.i4.0
+		IL_00c1: ldc.r4 1
+		IL_00c6: stelem.r4
+		IL_00c7: ldloc.1
+		IL_00c8: ldc.i4.0
+		IL_00c9: ldc.r8 1
+		IL_00d2: stelem.r8
+		IL_00d3: ldloc.1
+		IL_00d4: ldc.i4.0
+		IL_00d5: ldnull
+		IL_00d6: stelem.ref
+		IL_00d7: ldloc.1
+		IL_00d8: ldc.i4.0
+		IL_00d9: ldelem [mscorlib]System.Int32
+		IL_00de: pop
+		IL_00df: ldloc.1
+		IL_00e0: ldc.i4.0
+		IL_00e1: ldc.i4.1
+		IL_00e2: stelem [mscorlib]System.Int32
+		IL_00e7: ldarg.2
+		IL_00e8: mkrefany Pt
+		IL_00ed: stloc.2
+		IL_00ee: ldloc.2
+		IL_00ef: refanyval Pt
+		IL_00f4: pop
+		IL_00f5: ldloc.2
+		IL_00f6: refanytype
+		IL_00f8: pop
+		IL_00f9: ldtoken Pt
+		IL_00fe: pop
+		IL_00ff: ldtoken !!0 class Gen`1<string>::Ident<int32>(!!0)
+		IL_0104: pop
+		IL_0105: ldtoken field int32 Ops::s_field
+		IL_010a: pop
+		IL_010b: ldloca.s 0
+		IL_010d: initobj Pt
+		IL_0113: sizeof Pt
+		IL_0119: pop
+		IL_011a: ldarg.0
+		IL_011b: throw
+	} // end of method Ops::Objects
+
+	.method public hidebysig static 
+		void Calls (
+			object o
+		) cil managed 
+	{
+		// Method begins at RVA 0x2438
+		// Header size: 12
+		// Code size: 79 (0x4f)
+		.maxstack 8
+		.locals init (
+			[0] int32,
+			[1] class Gen`1<int32>
+		)
+
+		IL_0000: ldc.i4.1
+		IL_0001: call !!0 class Gen`1<string>::Ident<int32>(!!0)
+		IL_0006: pop
+		IL_0007: ldarg.0
+		IL_0008: callvirt instance string [mscorlib]System.Object::ToString()
+		IL_000d: pop
+		IL_000e: ldc.i4.1
+		IL_000f: ldc.i4.2
+		IL_0010: call vararg void Ops::VarArgs(int32, ..., int32)
+		IL_0015: ldftn int32 Ops::Tiny(int32)
+		IL_001b: pop
+		IL_001c: ldarg.0
+		IL_001d: ldvirtftn instance string [mscorlib]System.Object::ToString()
+		IL_0023: pop
+		IL_0024: ldc.i4.5
+		IL_0025: ldftn int32 Ops::Tiny(int32)
+		IL_002b: calli int32(int32)
+		IL_0030: pop
+		IL_0031: ldloca.s 0
+		IL_0033: constrained. [mscorlib]System.Int32
+		IL_0039: callvirt instance string [mscorlib]System.Object::ToString()
+		IL_003e: pop
+		IL_003f: ldc.i4.1
+		IL_0040: tail.
+		IL_0042: call int32 Ops::Tiny(int32)
+		IL_0047: pop
+		IL_0048: call uint32 Ops::GetTickCount()
+		IL_004d: pop
+		IL_004e: ret
+	} // end of method Ops::Calls
+
+	.method public hidebysig static 
+		void JumpTo (
+			int32 a
+		) cil managed 
+	{
+		// Method begins at RVA 0x2493
+		// Header size: 1
+		// Code size: 5 (0x5)
+		.maxstack 8
+
+		IL_0000: jmp int32 Ops::Tiny(int32)
+	} // end of method Ops::JumpTo
+
+	.method public hidebysig static 
+		void Prefixes (
+			native int p,
+			native int q,
+			int32 n
+		) cil managed 
+	{
+		// Method begins at RVA 0x249c
+		// Header size: 12
+		// Code size: 49 (0x31)
+		.maxstack 4
+
+		IL_0000: ldarg.0
+		IL_0001: ldarg.1
+		IL_0002: ldarg.2
+		IL_0003: unaligned. 1
+		IL_0006: cpblk
+		IL_0008: ldarg.0
+		IL_0009: ldc.i4.0
+		IL_000a: ldarg.2
+		IL_000b: volatile.
+		IL_000d: initblk
+		IL_000f: ldarg.0
+		IL_0010: unaligned. 2
+		IL_0013: volatile.
+		IL_0015: ldind.i4
+		IL_0016: pop
+		IL_0017: ldarg.2
+		IL_0018: localloc
+		IL_001a: pop
+		IL_001b: ldc.i4.1
+		IL_001c: newarr [mscorlib]System.Object
+		IL_0021: ldc.i4.0
+		IL_0022: readonly.
+		IL_0024: ldelema [mscorlib]System.Object
+		IL_0029: pop
+		IL_002a: ldarg.0
+		IL_002b: .emitbyte 0xfe
+		IL_002c: .emitbyte 0x19
+		IL_002d: break
+		IL_002e: ldind.i4
+		IL_002f: pop
+		IL_0030: ret
+	} // end of method Ops::Prefixes
+
+	.method public hidebysig static 
+		int32 Handlers (
+			int32 a
+		) cil managed 
+	{
+		// Method begins at RVA 0x24dc
+		// Header size: 12
+		// Code size: 473 (0x1d9)
+		.maxstack 4
+		.locals init (
+			[0] int32,
+			[1] object
+		)
+
+		.try
+		{
+			.try
+			{
+				IL_0000: ldarg.0
+				IL_0001: ldc.i4.0
+				IL_0002: div
+				IL_0003: stloc.0
+				IL_0004: leave.s IL_0009
+			} // end .try
+			catch [mscorlib]System.DivideByZeroException
+			{
+				IL_0006: stloc.1
+				IL_0007: rethrow
+			} // end handler
+
+			IL_0009: leave IL_0020
+		} // end .try
+		filter
+		{
+			IL_000e: isinst [mscorlib]System.ArgumentException
+			IL_0013: ldnull
+			IL_0014: cgt.un
+			IL_0016: endfilter
+		} // end filter
+		{
+			IL_0018: pop
+			IL_0019: ldc.i4.m1
+			IL_001a: stloc.0
+			IL_001b: leave IL_0020
+		} // end handler
+		.try
+		{
+			IL_0020: ldarg.0
+			IL_0021: ldc.i4.1
+			IL_0022: add
+			IL_0023: stloc.0
+			IL_0024: leave.s IL_002b
+		} // end .try
+		finally
+		{
+			IL_0026: ldloc.0
+			IL_0027: ldc.i4.2
+			IL_0028: mul
+			IL_0029: stloc.0
+			IL_002a: endfinally
+		} // end handler
+		.try
+		{
+			IL_002b: ldarg.0
+			IL_002c: brtrue.s IL_0034
+
+			IL_002e: newobj instance void [mscorlib]System.Exception::.ctor()
+			IL_0033: throw
+
+			IL_0034: leave IL_003c
+		} // end .try
+		fault
+		{
+			IL_0039: ldc.i4.0
+			IL_003a: stloc.0
+			IL_003b: endfinally
+		} // end handler
+		.try
+		{
+			IL_003c: ldc.i8 1
+			IL_0045: pop
+			IL_0046: ldc.i8 2
+			IL_004f: pop
+			IL_0050: ldc.i8 3
+			IL_0059: pop
+			IL_005a: ldc.i8 4
+			IL_0063: pop
+			IL_0064: ldc.i8 5
+			IL_006d: pop
+			IL_006e: ldc.i8 6
+			IL_0077: pop
+			IL_0078: ldc.i8 7
+			IL_0081: pop
+			IL_0082: ldc.i8 8
+			IL_008b: pop
+			IL_008c: ldc.i8 1
+			IL_0095: pop
+			IL_0096: ldc.i8 2
+			IL_009f: pop
+			IL_00a0: ldc.i8 3
+			IL_00a9: pop
+			IL_00aa: ldc.i8 4
+			IL_00b3: pop
+			IL_00b4: ldc.i8 5
+			IL_00bd: pop
+			IL_00be: ldc.i8 6
+			IL_00c7: pop
+			IL_00c8: ldc.i8 7
+			IL_00d1: pop
+			IL_00d2: ldc.i8 8
+			IL_00db: pop
+			IL_00dc: ldc.i8 1
+			IL_00e5: pop
+			IL_00e6: ldc.i8 2
+			IL_00ef: pop
+			IL_00f0: ldc.i8 3
+			IL_00f9: pop
+			IL_00fa: ldc.i8 4
+			IL_0103: pop
+			IL_0104: ldc.i8 5
+			IL_010d: pop
+			IL_010e: ldc.i8 6
+			IL_0117: pop
+			IL_0118: ldc.i8 7
+			IL_0121: pop
+			IL_0122: ldc.i8 8
+			IL_012b: pop
+			IL_012c: ldc.i8 1
+			IL_0135: pop
+			IL_0136: ldc.i8 2
+			IL_013f: pop
+			IL_0140: ldc.i8 3
+			IL_0149: pop
+			IL_014a: ldc.i8 4
+			IL_0153: pop
+			IL_0154: ldc.i8 5
+			IL_015d: pop
+			IL_015e: ldc.i8 6
+			IL_0167: pop
+			IL_0168: ldc.i8 7
+			IL_0171: pop
+			IL_0172: ldc.i8 8
+			IL_017b: pop
+			IL_017c: ldc.i8 1
+			IL_0185: pop
+			IL_0186: ldc.i8 2
+			IL_018f: pop
+			IL_0190: ldc.i8 3
+			IL_0199: pop
+			IL_019a: ldc.i8 4
+			IL_01a3: pop
+			IL_01a4: ldc.i8 5
+			IL_01ad: pop
+			IL_01ae: ldc.i8 6
+			IL_01b7: pop
+			IL_01b8: ldc.i8 7
+			IL_01c1: pop
+			IL_01c2: ldc.i8 8
+			IL_01cb: pop
+			IL_01cc: leave IL_01d7
+		} // end .try
+		catch [mscorlib]System.Object
+		{
+			IL_01d1: pop
+			IL_01d2: leave IL_01d7
+		} // end handler
+
+		IL_01d7: ldloc.0
+		IL_01d8: ret
+	} // end of method Ops::Handlers
+
+} // end of class Ops
+

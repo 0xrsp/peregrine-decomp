@@ -17,7 +17,8 @@ enum Cmd : u8 {
     CMD_SHOW_LISTING, CMD_SHOW_FUNCTIONS, CMD_SHOW_STRINGS, CMD_SHOW_XREFS, CMD_SHOW_IMPORTS, CMD_SHOW_EXPORTS,
     CMD_SHOW_SEGMENTS, CMD_SHOW_SUMMARY, CMD_SHOW_HEX, CMD_SHOW_BOOKMARKS, CMD_NEW_LISTING,
     CMD_TOGGLE_GRAPH, CMD_SHOW_GRAPH, CMD_SHOW_CALLGRAPH, CMD_SHOW_CALLS, CMD_SHOW_SYMBOLS, CMD_SHOW_DECOMP, CMD_TOGGLE_DECOMP,
-    CMD_SHOW_IL, CMD_SHOW_TYPES, CMD_SHOW_FRAME, CMD_SHOW_PROJECT, CMD_PALETTE, CMD_FILTER,
+    CMD_SHOW_IL, CMD_SHOW_TYPES, CMD_SHOW_FRAME, CMD_SHOW_PROJECT, CMD_SHOW_MEMBERS, CMD_SHOW_MANIFEST, CMD_SHOW_METADATA,
+    CMD_PALETTE, CMD_FILTER,
     CMD_CLEAR_FILTER,
     // Edit
     CMD_COPY, CMD_COPY_ADDRESS, CMD_RENAME, CMD_COMMENT, CMD_COMMENT_PRE, CMD_BOOKMARK, CMD_UNDO, CMD_REDO,
@@ -26,14 +27,18 @@ enum Cmd : u8 {
     // View
     CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, CMD_TOGGLE_BYTES, CMD_LISTING_C, CMD_GRAPH_FIT, CMD_GRAPH_ZOOM_IN, CMD_GRAPH_ZOOM_OUT,
     CMD_GRAPH_ZOOM_100, CMD_RESET_LAYOUT, CMD_HELP,
+    // Emulator (emu_ui.cpp)
+    CMD_EMU_START, CMD_EMU_RUN, CMD_EMU_STEP, CMD_EMU_STEP_OVER, CMD_EMU_STEP_OUT, CMD_EMU_RUN_TO, CMD_EMU_BREAK,
+    CMD_EMU_TOGGLE_BP, CMD_EMU_SNAPSHOT, CMD_EMU_SHOW,
     CMD_COUNT
 };
 
-enum UiCmdGroup : u8 { GROUP_FILE, GROUP_NAVIGATE, GROUP_MOVE, GROUP_PANELS, GROUP_EDIT, GROUP_VIEW, GROUP_COUNT };
+enum UiCmdGroup : u8 { GROUP_FILE, GROUP_NAVIGATE, GROUP_MOVE, GROUP_PANELS, GROUP_EDIT, GROUP_VIEW, GROUP_EMU, GROUP_COUNT };
 
 // Where a hotkey works: anywhere; with a listing (or the Graph, its other face) focused; in a list panel
-// (Functions, Strings, Xrefs, Imports, Exports, Segments, Bookmarks); in a listing / graph / hex / list; in a
-// listing or the hex view; in a graph (Graph, Call graph).
+// (Functions, Strings, Xrefs, Imports, Exports, Segments, Bookmarks, and the Members / Manifest / Metadata panels);
+// in a listing / graph / hex / list; in a listing, the hex view or the Members / Metadata panels (Left / Right:
+// collapse / expand, previous / next table); in a graph (Graph, Call graph).
 enum KeyScope : u8 { KS_GLOBAL, KS_LISTING, KS_LIST, KS_NAV, KS_CODE, KS_GRAPH };
 
 enum HotkeyFlags : u8 {

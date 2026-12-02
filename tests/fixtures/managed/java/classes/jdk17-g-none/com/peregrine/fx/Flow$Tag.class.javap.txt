@@ -1,0 +1,40 @@
+Classfile /com/peregrine/fx/Flow$Tag.class
+  SHA-256 checksum 62202353998606bdcc6acb61302b279f4ea4c74468d4984d7d7cb3f114034b2b
+public interface com.peregrine.fx.Flow$Tag extends java.lang.annotation.Annotation
+  minor version: 0
+  major version: 61
+  flags: (0x2601) ACC_PUBLIC, ACC_INTERFACE, ACC_ABSTRACT, ACC_ANNOTATION
+  this_class: #1                          // com/peregrine/fx/Flow$Tag
+  super_class: #3                         // java/lang/Object
+  interfaces: 1, fields: 0, methods: 1, attributes: 3
+Constant pool:
+   #1 = Class              #2             // com/peregrine/fx/Flow$Tag
+   #2 = Utf8               com/peregrine/fx/Flow$Tag
+   #3 = Class              #4             // java/lang/Object
+   #4 = Utf8               java/lang/Object
+   #5 = Class              #6             // java/lang/annotation/Annotation
+   #6 = Utf8               java/lang/annotation/Annotation
+   #7 = Utf8               value
+   #8 = Utf8               ()Ljava/lang/String;
+   #9 = Utf8               RuntimeVisibleAnnotations
+  #10 = Utf8               Ljava/lang/annotation/Retention;
+  #11 = Utf8               Ljava/lang/annotation/RetentionPolicy;
+  #12 = Utf8               CLASS
+  #13 = Utf8               NestHost
+  #14 = Class              #15            // com/peregrine/fx/Flow
+  #15 = Utf8               com/peregrine/fx/Flow
+  #16 = Utf8               InnerClasses
+  #17 = Utf8               Tag
+{
+  public abstract java.lang.String value();
+    descriptor: ()Ljava/lang/String;
+    flags: (0x0401) ACC_PUBLIC, ACC_ABSTRACT
+}
+RuntimeVisibleAnnotations:
+  0: #10(#7=e#11.#12)
+    java.lang.annotation.Retention(
+      value=Ljava/lang/annotation/RetentionPolicy;.CLASS
+    )
+NestHost: class com/peregrine/fx/Flow
+InnerClasses:
+  public static #17= #1 of #14;           // Tag=class com/peregrine/fx/Flow$Tag of class com/peregrine/fx/Flow

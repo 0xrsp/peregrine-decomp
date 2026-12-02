@@ -4975,6 +4975,18 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
     for (u32 k = 0; k < nh; ++k) {
         const VmHandler& h = O->vmh.data[t.vm_first + k];
         const u32 entry = h.filter != NONE ? h.filter : h.block;
+        // a handler that is also ordinary code (d8: an empty catch shares the block after the try): `catch { goto }`
+        if (h.filter == NONE && h.kind == VEH_CATCH && O->f->vm->isa != ISA_CIL) {
+            const PirFunc* f = O->f;
+            const PirBlock& HB = f->blocks.data[entry];
+            bool normal = false;
+            for (u32 p = 0; p < HB.npred && !normal; ++p) {
+                const u32 pb = f->preds.data[HB.pred + p];
+                const PirBlock& P = f->blocks.data[pb];
+                for (u32 s = 0; s + P.neh < P.nsucc && !normal; ++s) normal = f->succs.data[P.succ + s] == entry && succ_live(f, pb, s);
+            }
+            if (normal) { hstart[k] = hend[k] = NONE; continue; }
+        }
         if (at >= hi || (O->order.data[at] != entry && !vm_gather_handler(O, at, hi, entry))) return NONE;
         if (h.filter != NONE && h.block != NONE) vm_gather_handler(O, vm_handler_end(O, at, hi, entry), hi, h.block);
         hstart[k] = at;
@@ -5028,7 +5040,11 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
         });
         nend(O, hn);
         ct_push(T, hn);
-        emit_range(O, fcond != NONE ? hstart[k] + 1 : hstart[k], hend[k], exit, false);
+        if (hstart[k] == NONE) {                                 // shared with ordinary code: jump there
+            if (h.block != exit) gotoblk(O, h.block);
+        } else {
+            emit_range(O, fcond != NONE ? hstart[k] + 1 : hstart[k], hend[k], exit, false);
+        }
         ct_pop(T);
     }
     O->tries.data[r].open = 0;

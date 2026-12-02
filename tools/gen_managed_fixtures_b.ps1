@@ -40,6 +40,7 @@ $CommitCap = 6MB
 # The tools write their temporary directory into the output (cx_Freeze BUILD_CONSTANTS, linker command lines):
 # a neutral one under the toolchains instead of the user's profile.
 $NeutralTmp = Join-Path $TCDir "cache\fx\tmp"
+$UserTmp = [IO.Path]::GetTempPath().TrimEnd('\')       # still sanitized out of tool logs (Copy-Sanitized)
 New-Item -ItemType Directory -Force $Fix, $Corpus, $Work, $NeutralTmp | Out-Null
 $env:TEMP = $NeutralTmp; $env:TMP = $NeutralTmp
 $Log = Join-Path $Root ("build\managed_fixtures_b_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".log")
@@ -88,7 +89,8 @@ function Get-Sha256([string]$Path) { (Get-FileHash -Algorithm SHA256 $Path).Hash
 # Copies a tool log into the fixtures with machine-specific paths replaced (<work>, <src>, <toolchains>, <root>).
 function Copy-Sanitized([string]$From, [string]$To) {
     $t = [IO.File]::ReadAllText($From)
-    foreach ($p in @(@($Work, "<work>"), @($Src, "<src>"), @($TCDir, "<toolchains>"), @($Root, "<root>"))) {
+    foreach ($p in @(@($Work, "<work>"), @($Src, "<src>"), @($TCDir, "<toolchains>"), @($Root, "<root>"), @($UserTmp, "<tmp>"),
+                     @((New-Object IO.DirectoryInfo $UserTmp).FullName, "<tmp>"))) {
         foreach ($form in @($p[0], ($p[0] -replace "\\", "/"))) {
             $t = $t.Replace($form, $p[1]).Replace($form.ToLowerInvariant(), $p[1])
         }
@@ -186,11 +188,21 @@ function Get-ToolVersion([string[]]$Opts, [string[]]$ArgList) {
 
 function Gen-PyInstaller {
     $k = "pyinstaller"; $w = Reset-Kind $k
+    # Onefile builds leave out the extension modules the app never imports (and the OpenSSL / Tcl DLLs they pull
+    # in): the archive is then python3XY.dll + the C runtime + base_library.zip + the PYZ, small enough to commit.
+    $slim = @()
+    foreach ($m in "_hashlib", "hashlib", "_ssl", "ssl", "unicodedata", "_decimal", "decimal", "_lzma", "lzma", "_bz2", "bz2",
+                   "_socket", "socket", "select", "selectors", "_ctypes", "ctypes", "_multiprocessing", "multiprocessing",
+                   "_asyncio", "asyncio", "_overlapped", "_queue", "pyexpat", "xml", "_elementtree", "_uuid", "uuid",
+                   "_sqlite3", "sqlite3", "_tkinter", "tkinter", "_wmi") {
+        $slim += @("--exclude-module", $m)
+    }
     $specs = @(
-        @{ name = "pyi6_onefile"; py = "3.12"; mode = "--onefile"; extra = @() },
+        @{ name = "pyi6_onefile"; py = "3.12"; mode = "--onefile"; extra = $slim },
         @{ name = "pyi6_onedir"; py = "3.12"; mode = "--onedir"; extra = @() },
-        @{ name = "pyi513_onefile"; py = "3.10"; mode = "--onefile"; extra = @() },
-        @{ name = "pyi513_onefile_key"; py = "3.10"; mode = "--onefile"; extra = @("--key", "PgFixtureKey0123") })
+        # The plain 5.13 build differs from the --key one only in the PYZ encryption: corpus only.
+        @{ name = "pyi513_onefile"; py = "3.10"; mode = "--onefile"; extra = $slim; corpus = $true },
+        @{ name = "pyi513_onefile_key"; py = "3.10"; mode = "--onefile"; extra = $slim + @("--key", "PgFixtureKey0123") })
     foreach ($s in $specs) {
         $n = $s.name
         try {
@@ -214,7 +226,7 @@ function Gen-PyInstaller {
             Tc @("-Python", $s.py) @("python", "-I", $GtPy, "pyi-toc", $exe, $toc) | Out-Null
             $note = if ($s.extra -contains "--key") { "PYZ entries AES-encrypted, key 'PgFixtureKey0123' (CArchive member pyimod00_crypto_key)" } else { "" }
             if ($s.mode -eq "--onefile") {
-                Publish $k $exe "$n.exe" $tool "$n.toc.txt" $note
+                Publish $k $exe "$n.exe" $tool "$n.toc.txt" $note -ForceCorpus:($s.ContainsKey("corpus"))
             } else {
                 Tc @("-Python", $s.py) @("python", "-I", $GtPy, "tree", (Join-Path $w "dist\$n"), (Join-Path $Fix "$k\$n.tree.txt")) | Out-Null
                 Publish-Dir $k (Join-Path $w "dist\$n") $n $tool "$n.toc.txt, $n.tree.txt" "exe at $n/$n.exe, runtime in $n/_internal"

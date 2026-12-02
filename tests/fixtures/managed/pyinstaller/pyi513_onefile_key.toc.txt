@@ -1,186 +1,166 @@
 # pyinstaller CArchive TOC (PyInstaller.archive.readers.CArchiveReader)
 # pyinstaller_version	5.13.2
-# file_size	6874314
-# cookie_offset	6874226
+# file_size	4554892
+# cookie_offset	4554804
 # cookie_format	!8sIIii64s
 # pkg_start	320000
-# pkg_length	6554314
-# toc_offset	6550482
-# toc_length	3744
+# pkg_length	4234892
+# toc_offset	4231492
+# toc_length	3312
 # python_version	310
 # python_libname	python310.dll
 [carchive]	name	typecode	offset	length	uncompressed_length	compressed
-pyimod00_crypto_key	m	0	210	267	1
-struct	m	210	205	271	1
-pyimod01_archive	m	415	2553	4803	1
-pyimod02_importers	m	2968	7271	16504	1
-pyimod03_ctypes	m	10239	1775	3639	1
-pyimod04_pywin32	m	12014	670	1104	1
-pyiboot01_bootstrap	s	12684	595	849	1
-pyi_rth_inspect	s	13279	547	863	1
-hello_app	s	13826	491	684	1
-VCRUNTIME140.dll	b	14317	60521	124544	1
-_bz2.pyd	b	74838	36682	72704	1
-_decimal.pyd	b	111520	113538	243200	1
-_hashlib.pyd	b	225058	20879	51200	1
-_lzma.pyd	b	245937	83653	151040	1
-_socket.pyd	b	329590	29584	67584	1
-_ssl.pyd	b	359174	58224	151040	1
-api-ms-win-core-console-l1-1-0.dll	b	417398	7702	22072	1
-api-ms-win-core-datetime-l1-1-0.dll	b	425100	7519	22056	1
-api-ms-win-core-debug-l1-1-0.dll	b	432619	7411	21944	1
-api-ms-win-core-errorhandling-l1-1-0.dll	b	440030	7601	22096	1
-api-ms-win-core-fibers-l1-1-0.dll	b	447631	7542	22072	1
-api-ms-win-core-fibers-l1-1-1.dll	b	455173	7497	22072	1
-api-ms-win-core-file-l1-1-0.dll	b	462670	8676	26152	1
-api-ms-win-core-file-l1-2-0.dll	b	471346	7555	22056	1
-api-ms-win-core-file-l2-1-0.dll	b	478901	7557	21960	1
-api-ms-win-core-handle-l1-1-0.dll	b	486458	7434	21944	1
-api-ms-win-core-heap-l1-1-0.dll	b	493892	7740	22072	1
-api-ms-win-core-interlocked-l1-1-0.dll	b	501632	7605	22072	1
-api-ms-win-core-kernel32-legacy-l1-1-1.dll	b	509237	7834	22080	1
-api-ms-win-core-libraryloader-l1-1-0.dll	b	517071	7881	22056	1
-api-ms-win-core-localization-l1-2-0.dll	b	524952	8434	22080	1
-api-ms-win-core-memory-l1-1-0.dll	b	533386	7716	22056	1
-api-ms-win-core-namedpipe-l1-1-0.dll	b	541102	7658	22096	1
-api-ms-win-core-processenvironment-l1-1-0.dll	b	548760	7688	21968	1
-api-ms-win-core-processthreads-l1-1-0.dll	b	556448	8326	22096	1
-api-ms-win-core-processthreads-l1-1-1.dll	b	564774	7768	22072	1
-api-ms-win-core-profile-l1-1-0.dll	b	572542	7521	22080	1
-api-ms-win-core-rtlsupport-l1-1-0.dll	b	580063	7639	21960	1
-api-ms-win-core-string-l1-1-0.dll	b	587702	7606	22056	1
-api-ms-win-core-synch-l1-1-0.dll	b	595308	8128	22056	1
-api-ms-win-core-synch-l1-2-0.dll	b	603436	7804	22080	1
-api-ms-win-core-sysinfo-l1-1-0.dll	b	611240	7853	22072	1
-api-ms-win-core-sysinfo-l1-2-0.dll	b	619093	7685	22080	1
-api-ms-win-core-timezone-l1-1-0.dll	b	626778	7713	22056	1
-api-ms-win-core-util-l1-1-0.dll	b	634491	7415	21944	1
-api-ms-win-crt-conio-l1-1-0.dll	b	641906	7869	22056	1
-api-ms-win-crt-convert-l1-1-0.dll	b	649775	8832	26056	1
-api-ms-win-crt-environment-l1-1-0.dll	b	658607	7725	22080	1
-api-ms-win-crt-filesystem-l1-1-0.dll	b	666332	8332	22056	1
-api-ms-win-crt-heap-l1-1-0.dll	b	674664	7869	22096	1
-api-ms-win-crt-locale-l1-1-0.dll	b	682533	7836	22080	1
-api-ms-win-crt-math-l1-1-0.dll	b	690369	10831	30248	1
-api-ms-win-crt-process-l1-1-0.dll	b	701200	7917	22096	1
-api-ms-win-crt-runtime-l1-1-0.dll	b	709117	9134	26152	1
-api-ms-win-crt-stdio-l1-1-0.dll	b	718251	9583	26168	1
-api-ms-win-crt-string-l1-1-0.dll	b	727834	9752	26176	1
-api-ms-win-crt-time-l1-1-0.dll	b	737586	8414	22096	1
-api-ms-win-crt-utility-l1-1-0.dll	b	746000	7741	21952	1
-libcrypto-1_1-x64.dll	b	753741	1222844	4100608	1
-libssl-1_1-x64.dll	b	1976585	231846	842240	1
-python310.dll	b	2208431	2009188	4546048	1
-select.pyd	b	4217619	8807	18944	1
-tinyaes.cp310-win_amd64.pyd	b	4226426	25743	52736	1
-ucrtbase.dll	b	4252169	650297	1361448	1
-unicodedata.pyd	b	4902466	400896	1112576	1
-base_library.zip	x	5303362	333650	1068620	1
-pgdemo\data.txt	x	5637012	56	52	1
-PYZ-00.pyz	z	5637068	913414	913414	0
+pyimod00_crypto_key	m	0	214	273	1
+struct	m	214	205	271	1
+pyimod01_archive	m	419	2553	4803	1
+pyimod02_importers	m	2972	7271	16504	1
+pyimod03_ctypes	m	10243	1775	3639	1
+pyimod04_pywin32	m	12018	670	1104	1
+pyiboot01_bootstrap	s	12688	595	849	1
+pyi_rth_inspect	s	13283	547	863	1
+hello_app	s	13830	491	684	1
+VCRUNTIME140.dll	b	14321	60521	124544	1
+api-ms-win-core-console-l1-1-0.dll	b	74842	7702	22072	1
+api-ms-win-core-datetime-l1-1-0.dll	b	82544	7519	22056	1
+api-ms-win-core-debug-l1-1-0.dll	b	90063	7411	21944	1
+api-ms-win-core-errorhandling-l1-1-0.dll	b	97474	7601	22096	1
+api-ms-win-core-fibers-l1-1-0.dll	b	105075	7542	22072	1
+api-ms-win-core-fibers-l1-1-1.dll	b	112617	7497	22072	1
+api-ms-win-core-file-l1-1-0.dll	b	120114	8676	26152	1
+api-ms-win-core-file-l1-2-0.dll	b	128790	7555	22056	1
+api-ms-win-core-file-l2-1-0.dll	b	136345	7557	21960	1
+api-ms-win-core-handle-l1-1-0.dll	b	143902	7434	21944	1
+api-ms-win-core-heap-l1-1-0.dll	b	151336	7740	22072	1
+api-ms-win-core-interlocked-l1-1-0.dll	b	159076	7605	22072	1
+api-ms-win-core-kernel32-legacy-l1-1-1.dll	b	166681	7834	22080	1
+api-ms-win-core-libraryloader-l1-1-0.dll	b	174515	7881	22056	1
+api-ms-win-core-localization-l1-2-0.dll	b	182396	8434	22080	1
+api-ms-win-core-memory-l1-1-0.dll	b	190830	7716	22056	1
+api-ms-win-core-namedpipe-l1-1-0.dll	b	198546	7658	22096	1
+api-ms-win-core-processenvironment-l1-1-0.dll	b	206204	7688	21968	1
+api-ms-win-core-processthreads-l1-1-0.dll	b	213892	8326	22096	1
+api-ms-win-core-processthreads-l1-1-1.dll	b	222218	7768	22072	1
+api-ms-win-core-profile-l1-1-0.dll	b	229986	7521	22080	1
+api-ms-win-core-rtlsupport-l1-1-0.dll	b	237507	7639	21960	1
+api-ms-win-core-string-l1-1-0.dll	b	245146	7606	22056	1
+api-ms-win-core-synch-l1-1-0.dll	b	252752	8128	22056	1
+api-ms-win-core-synch-l1-2-0.dll	b	260880	7804	22080	1
+api-ms-win-core-sysinfo-l1-1-0.dll	b	268684	7853	22072	1
+api-ms-win-core-sysinfo-l1-2-0.dll	b	276537	7685	22080	1
+api-ms-win-core-timezone-l1-1-0.dll	b	284222	7713	22056	1
+api-ms-win-core-util-l1-1-0.dll	b	291935	7415	21944	1
+api-ms-win-crt-conio-l1-1-0.dll	b	299350	7869	22056	1
+api-ms-win-crt-convert-l1-1-0.dll	b	307219	8832	26056	1
+api-ms-win-crt-environment-l1-1-0.dll	b	316051	7725	22080	1
+api-ms-win-crt-filesystem-l1-1-0.dll	b	323776	8332	22056	1
+api-ms-win-crt-heap-l1-1-0.dll	b	332108	7869	22096	1
+api-ms-win-crt-locale-l1-1-0.dll	b	339977	7836	22080	1
+api-ms-win-crt-math-l1-1-0.dll	b	347813	10831	30248	1
+api-ms-win-crt-process-l1-1-0.dll	b	358644	7917	22096	1
+api-ms-win-crt-runtime-l1-1-0.dll	b	366561	9134	26152	1
+api-ms-win-crt-stdio-l1-1-0.dll	b	375695	9583	26168	1
+api-ms-win-crt-string-l1-1-0.dll	b	385278	9752	26176	1
+api-ms-win-crt-time-l1-1-0.dll	b	395030	8414	22096	1
+python310.dll	b	403444	2009188	4546048	1
+tinyaes.cp310-win_amd64.pyd	b	2412632	25743	52736	1
+ucrtbase.dll	b	2438375	650297	1361448	1
+base_library.zip	x	3088672	333651	1068620	1
+pgdemo\data.txt	x	3422323	56	52	1
+PYZ-00.pyz	z	3422379	809113	809113	0
 [options]
 [pyz PYZ-00.pyz]	name	typecode	offset	length
-_compat_pickle	0	17	2954
-_compression	0	2971	2228
-_py_abc	0	5199	2435
-_pydecimal	0	7634	51177
-_strptime	0	58811	7859
-_threading_local	0	66670	2879
-argparse	0	69549	25286
-ast	0	94835	22416
-base64	0	117251	7708
-bisect	0	124959	1001
-bz2	0	125960	4747
-calendar	0	130707	10230
-contextlib	0	140937	7258
-contextvars	0	148195	175
-copy	0	148370	3557
-csv	0	151927	5942
-dataclasses	0	157869	11655
-datetime	0	169524	22498
-decimal	0	192022	241
-dis	0	192263	7641
-email	1	199904	652
-email._encoded_words	0	200556	3016
-email._header_value_parser	0	203572	29384
-email._parseaddr	0	232956	5902
-email._policybase	0	238858	6059
-email.base64mime	0	244917	1785
-email.charset	0	246702	4882
-email.contentmanager	0	251584	3778
-email.encoders	0	255362	844
-email.errors	0	256206	2195
-email.feedparser	0	258401	5149
-email.generator	0	263550	6168
-email.header	0	269718	7620
-email.headerregistry	0	277338	8663
-email.iterators	0	286001	1151
-email.message	0	287152	14890
-email.parser	0	302042	1943
-email.policy	0	303985	4061
-email.quoprimime	0	308046	3766
-email.utils	0	311812	6303
-fractions	0	318115	7651
-ftplib	0	325766	12780
-getopt	0	338546	3173
-getpass	0	341719	2381
-gettext	0	344100	8205
-gzip	0	352305	8368
-hashlib	0	360673	3564
-http	1	364237	3443
-http.client	0	367680	16049
-http.cookiejar	0	383729	23494
-importlib	1	407223	2103
-importlib._abc	0	409326	1003
-importlib._bootstrap	0	410329	12882
-importlib._bootstrap_external	0	423211	18626
-importlib.abc	0	441837	5785
-importlib.machinery	0	447622	569
-importlib.metadata	1	448191	14064
-importlib.metadata._adapters	0	462255	1315
-importlib.metadata._collections	0	463570	822
-importlib.metadata._functools	0	464392	1448
-importlib.metadata._itertools	0	465840	399
-importlib.metadata._meta	0	466239	1019
-importlib.metadata._text	0	467258	1317
-importlib.readers	0	468575	2358
-importlib.util	0	470933	4337
-inspect	0	475270	35783
-ipaddress	0	511053	21594
-json	1	532647	4205
-json.decoder	0	536852	4568
-json.encoder	0	541420	4982
-json.scanner	0	546402	1178
-logging	1	547580	25466
-lzma	0	573046	5219
-mimetypes	0	578265	7605
-netrc	0	585870	2271
-nturl2path	0	588141	1043
-numbers	0	589184	4020
-opcode	0	593204	2632
-optparse	0	595836	18946
-pgdemo	1	614782	326
-pgdemo.util	0	615108	708
-pickle	0	615816	19321
-pprint	0	635137	7845
-py_compile	0	642982	3593
-quopri	0	646575	3122
-random	0	649697	10484
-selectors	0	660181	6754
-shlex	0	666935	4087
-shutil	0	671022	17458
-signal	0	688480	1348
-socket	0	689828	13166
-ssl	0	702994	19007
-statistics	0	722001	14242
-string	0	736243	3550
-stringprep	0	739793	13767
-subprocess	0	753560	20252
-tarfile	0	773812	32493
-tempfile	0	806305	10349
-textwrap	0	816654	6128
-threading	0	822782	16587
-tracemalloc	0	839369	6796
-typing	0	846165	33117
-uu	0	879282	2320
-zipfile	0	881602	28478
+_compat_pickle	0	17	2955
+_compression	0	2972	2228
+_py_abc	0	5200	2435
+_strptime	0	7635	7861
+_threading_local	0	15496	2879
+argparse	0	18375	25286
+ast	0	43661	22416
+base64	0	66077	7708
+bisect	0	73785	1001
+calendar	0	74786	10230
+contextlib	0	85016	7258
+copy	0	92274	3557
+csv	0	95831	5942
+dataclasses	0	101773	11655
+datetime	0	113428	22498
+dis	0	135926	7641
+email	1	143567	652
+email._encoded_words	0	144219	3016
+email._header_value_parser	0	147235	29384
+email._parseaddr	0	176619	5902
+email._policybase	0	182521	6059
+email.base64mime	0	188580	1785
+email.charset	0	190365	4882
+email.contentmanager	0	195247	3778
+email.encoders	0	199025	844
+email.errors	0	199869	2195
+email.feedparser	0	202064	5149
+email.generator	0	207213	6168
+email.header	0	213381	7620
+email.headerregistry	0	221001	8663
+email.iterators	0	229664	1151
+email.message	0	230815	14888
+email.parser	0	245703	1943
+email.policy	0	247646	4061
+email.quoprimime	0	251707	3766
+email.utils	0	255473	6303
+fractions	0	261776	7655
+ftplib	0	269431	12782
+getopt	0	282213	3173
+getpass	0	285386	2381
+gettext	0	287767	8205
+gzip	0	295972	8368
+http	1	304340	3443
+http.client	0	307783	16049
+http.cookiejar	0	323832	23494
+importlib	1	347326	2103
+importlib._abc	0	349429	1003
+importlib._bootstrap	0	350432	12882
+importlib._bootstrap_external	0	363314	18626
+importlib.abc	0	381940	5785
+importlib.machinery	0	387725	569
+importlib.metadata	1	388294	14064
+importlib.metadata._adapters	0	402358	1315
+importlib.metadata._collections	0	403673	822
+importlib.metadata._functools	0	404495	1448
+importlib.metadata._itertools	0	405943	399
+importlib.metadata._meta	0	406342	1019
+importlib.metadata._text	0	407361	1317
+importlib.readers	0	408678	2358
+importlib.util	0	411036	4337
+inspect	0	415373	35783
+ipaddress	0	451156	21594
+json	1	472750	4205
+json.decoder	0	476955	4568
+json.encoder	0	481523	4982
+json.scanner	0	486505	1178
+logging	1	487683	25466
+mimetypes	0	513149	7605
+netrc	0	520754	2272
+nturl2path	0	523026	1043
+numbers	0	524069	4020
+opcode	0	528089	2632
+optparse	0	530721	18946
+pgdemo	1	549667	326
+pgdemo.util	0	549993	708
+pickle	0	550701	19321
+pprint	0	570022	7845
+py_compile	0	577867	3593
+quopri	0	581460	3122
+random	0	584582	10484
+shlex	0	595066	4087
+shutil	0	599153	17458
+signal	0	616611	1348
+statistics	0	617959	14241
+string	0	632200	3550
+stringprep	0	635750	13767
+subprocess	0	649517	20252
+tarfile	0	669769	32493
+tempfile	0	702262	10349
+textwrap	0	712611	6128
+threading	0	718739	16587
+tracemalloc	0	735326	6796
+typing	0	742122	33111
+uu	0	775233	2320
+zipfile	0	777553	28475

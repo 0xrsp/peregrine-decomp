@@ -73,6 +73,8 @@ FIXTURES = [
     # Python: py2exe appends the library zip (pycs) to a small stub; the stub reads nothing else.
     ("py2exe/py2exe_appended/py2exe_app.exe", "zst", {}),
     ("nuitka/nuitka_onefile.exe", "copy", {}),
+    # PyOxidizer: the packed resources are in .rdata (Rust's panic strings there carry the cargo home: scrubbed).
+    ("pyoxidizer/pyox_app.exe", "slim", {"keep": [".rdata", ".data", ".rsrc"]}),
     ("cx_freeze/cxfreeze_app/cxfreeze_app.exe", "copy", {}),
     ("cx_freeze/cxfreeze_app/lib/library.zip", "copy", {}),
     ("pyinstaller/pyi6_onedir/pyi6_onedir.exe", "copy", {}),

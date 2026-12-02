@@ -91,12 +91,12 @@ Ground-truth formats (tab-separated, `#` lines are comments):
 | pkg | `pkg_source_gzip.exe` | @yao-pkg/pkg 6.26.1 (node22-win-x64) | corpus | 55.0 MB | node_app.tree.txt | sources, GZip compressed; /snapshot virtual FS |
 | py2exe | `py2exe_appended/` | py2exe 0.14.2.0 / Python 3.12.16 | corpus | 25.2 MB | py2exe_appended.tree.txt, py2exe_appended.zip.txt | exe py2exe_appended/py2exe_app.exe (PYTHONSCRIPT resource); bundle_files=3, zipfile=none |
 | py2exe | `py2exe_libzip/` | py2exe 0.14.2.0 / Python 3.12.16 | corpus | 25.2 MB | py2exe_libzip.tree.txt, py2exe_libzip.zip.txt | exe py2exe_libzip/py2exe_app.exe (PYTHONSCRIPT resource); bundle_files=3, zipfile=library.zip |
-| pyinstaller | `pyi513_onefile.exe` | PyInstaller 5.13.2 / Python 3.10.22 | corpus | 6.5 MB | pyi513_onefile.toc.txt |  |
-| pyinstaller | `pyi513_onefile_key.exe` | PyInstaller 5.13.2 / Python 3.10.22 | corpus | 6.6 MB | pyi513_onefile_key.toc.txt | PYZ entries AES-encrypted, key 'PgFixtureKey0123' (CArchive member pyimod00_crypto_key) |
+| pyinstaller | `pyi513_onefile.exe` | PyInstaller 5.13.2 / Python 3.10.22 | corpus | 4.3 MB | pyi513_onefile.toc.txt |  |
+| pyinstaller | `pyi513_onefile_key.exe` | PyInstaller 5.13.2 / Python 3.10.22 | committed | 4.3 MB | pyi513_onefile_key.toc.txt | PYZ entries AES-encrypted, key 'PgFixtureKey0123' (CArchive member pyimod00_crypto_key) |
 | pyinstaller | `pyi513_synthetic.exe` | PyInstaller 5.13.2 / Python 3.10.22 writers (pyi_synth.py) | committed | 17 KB | pyi513_synthetic.toc.txt | synthetic: real CArchive / PYZ format, minimal entries, 2 KB stub instead of the bootloader (not runnable) |
 | pyinstaller | `pyi6_onedir/` | PyInstaller 6.22.3 / Python 3.12.16 | corpus | 21.0 MB | pyi6_onedir.toc.txt, pyi6_onedir.tree.txt | exe at pyi6_onedir/pyi6_onedir.exe, runtime in pyi6_onedir/_internal |
-| pyinstaller | `pyi6_onefile.exe` | PyInstaller 6.22.3 / Python 3.12.16 | corpus | 8.0 MB | pyi6_onefile.toc.txt |  |
+| pyinstaller | `pyi6_onefile.exe` | PyInstaller 6.22.3 / Python 3.12.16 | committed | 5.3 MB | pyi6_onefile.toc.txt |  |
 | pyinstaller | `pyi6_synthetic.exe` | PyInstaller 6.22.3 / Python 3.12.16 writers (pyi_synth.py) | committed | 25 KB | pyi6_synthetic.toc.txt | synthetic: real CArchive / PYZ format, minimal entries, 2 KB stub instead of the bootloader (not runnable) |
-| pyoxidizer | `pyox_app.exe` | PyOxidizer 0.24.0 commit: 42513bf0417cf61bf879be7360d55ae3d3bf2637 source: https://github.com/indygreg/PyOxidizer.git pyembed crate location: version = "0.24.0" | corpus | 37.2 MB | pyoxidizer.bzl, pyox_app.resources.txt | pyembed packed resources (in-memory) |
+| pyoxidizer | `pyox_app.exe` | PyOxidizer 0.24.0 commit: 42513bf0417cf61bf879be7360d55ae3d3bf2637 source: https://github.com/indygreg/PyOxidizer.git pyembed crate location: version = "0.24.0" | corpus | 12.6 MB | pyoxidizer.bzl, pyox_app.resources.txt | pyembed packed resources (in-memory) |
 | pyz | `app.pyz` | zipapp (Python 3.12.16) | committed | 2 KB | app.zip.txt | #! line + zip (stored) |
 | pyz | `app_compressed.pyz` | zipapp (Python 3.12.16) | committed | 1 KB | app_compressed.zip.txt | #! line + zip (deflate) |

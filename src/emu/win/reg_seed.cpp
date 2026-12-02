@@ -28,7 +28,7 @@ const char s_seed[] = R"SEED(
 "CurrentType"="Multiprocessor Free"
 "SystemRoot"="C:\\Windows"
 "PathName"="C:\\Windows"
-"RegisteredOwner"="user"
+"RegisteredOwner"="User"
 "RegisteredOrganization"=""
 "ProductId"="00330-80000-00000-AA000"
 "InstallDate"=dword:0x67748580
@@ -38,7 +38,7 @@ const char s_seed[] = R"SEED(
 "Default"=expand:"%SystemDrive%\\Users\\Default"
 "Public"=expand:"%SystemDrive%\\Users\\Public"
 [\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList\{SID}]
-"ProfileImagePath"="C:\\Users\\user"
+"ProfileImagePath"="C:\\Users\\User"
 [\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\Windows]
 "LoadAppInit_DLLs"=dword:0
 "AppInit_DLLs"=""
@@ -68,9 +68,9 @@ const char s_seed[] = R"SEED(
 "ProductType"="WinNT"
 "ProductSuite"=multi:"Terminal Server"
 [\Registry\Machine\System\CurrentControlSet\Control\ComputerName\ComputerName]
-"ComputerName"="DESKTOP-SANDBOX"
+"ComputerName"="DESKTOP-PG01"
 [\Registry\Machine\System\CurrentControlSet\Control\ComputerName\ActiveComputerName]
-"ComputerName"="DESKTOP-SANDBOX"
+"ComputerName"="DESKTOP-PG01"
 [\Registry\Machine\System\CurrentControlSet\Control\Session Manager]
 "SafeDllSearchMode"=dword:1
 "CWDIllegalInDllSearch"=dword:0
@@ -125,9 +125,9 @@ const char s_seed[] = R"SEED(
 "DaylightName"="Coordinated Universal Time"
 "DynamicDaylightTimeDisabled"=dword:0
 [\Registry\Machine\System\CurrentControlSet\Services\Tcpip\Parameters]
-"Hostname"="DESKTOP-SANDBOX"
+"Hostname"="DESKTOP-PG01"
 "Domain"=""
-"NV Hostname"="DESKTOP-SANDBOX"
+"NV Hostname"="DESKTOP-PG01"
 [\Registry\Machine\Hardware\Description\System\CentralProcessor\0]
 "ProcessorNameString"="Peregrine Virtual CPU"
 "Identifier"="Intel64 Family 6 Model 85 Stepping 7"
@@ -145,13 +145,13 @@ const char s_seed[] = R"SEED(
 "TMP"=expand:"%USERPROFILE%\\AppData\\Local\\Temp"
 "Path"=expand:"%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps;"
 [\Registry\User\{SID}\Volatile Environment]
-"USERNAME"="user"
-"USERDOMAIN"="DESKTOP-SANDBOX"
-"USERPROFILE"="C:\\Users\\user"
+"USERNAME"="User"
+"USERDOMAIN"="DESKTOP-PG01"
+"USERPROFILE"="C:\\Users\\User"
 "HOMEDRIVE"="C:"
-"HOMEPATH"="\\Users\\user"
-"APPDATA"="C:\\Users\\user\\AppData\\Roaming"
-"LOCALAPPDATA"="C:\\Users\\user\\AppData\\Local"
+"HOMEPATH"="\\Users\\User"
+"APPDATA"="C:\\Users\\User\\AppData\\Roaming"
+"LOCALAPPDATA"="C:\\Users\\User\\AppData\\Local"
 [\Registry\User\{SID}\Control Panel\International]
 "Locale"="00000409"
 "LocaleName"="en-US"
@@ -166,10 +166,10 @@ const char s_seed[] = R"SEED(
 [\Registry\User\{SID}\Control Panel\Desktop]
 "PreferredUILanguages"=multi:"en-US"
 [\Registry\User\{SID}\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders]
-"Desktop"="C:\\Users\\user\\Desktop"
-"Personal"="C:\\Users\\user\\Documents"
-"AppData"="C:\\Users\\user\\AppData\\Roaming"
-"Local AppData"="C:\\Users\\user\\AppData\\Local"
+"Desktop"="C:\\Users\\User\\Desktop"
+"Personal"="C:\\Users\\User\\Documents"
+"AppData"="C:\\Users\\User\\AppData\\Roaming"
+"Local AppData"="C:\\Users\\User\\AppData\\Local"
 [\Registry\User\{SID}\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders]
 "Desktop"=expand:"%USERPROFILE%\\Desktop"
 "Personal"=expand:"%USERPROFILE%\\Documents"

@@ -204,6 +204,10 @@ TEST(test_emu_win_vfs, "emu: win VFS") {
     CHECK(win_vfs_open(v, L"C:\\New", 6, WIN_FILE_CREATE, WIN_FILE_DIRECTORY_FILE, &node, &action) == 0);
     CHECK(win_vfs_query(v, node, &info) == 0 && info.is_dir);
     CHECK(win_vfs_open(v, L"D:\\x", 4, WIN_FILE_CREATE, 0, &node, &action) == WIN_STATUS_OBJECT_PATH_NOT_FOUND);
+    // created through a rewritten prefix (the name lives in a temporary buffer while the path is walked)
+    const wchar_t* dev = L"\\Device\\HarddiskVolume3\\Users\\user\\Desktop\\dev.txt";
+    CHECK(win_vfs_open(v, dev, (u32)wcslen(dev), WIN_FILE_CREATE, 0, &node, &action) == 0);
+    CHECK(win_vfs_path(v, node, path, 260) && !wcscmp(path, L"C:\\Users\\user\\Desktop\\dev.txt"));
 
     // change log: b.txt created + written + renamed + deleted (original a.txt replaced -> deleted), C:\New created
     CHECK(win_vfs_changed_count(v) >= 3);
@@ -749,7 +753,7 @@ TEST(test_emu_win_info, "emu: win process / system / token info") {
     CHECK(sys(&t, "NtQuerySystemInformation", 35, b, 2, rl) == 0 && (gu32(&t, b) & 0xFFFF) == 0x0100);
     CHECK(sys(&t, "NtQuerySystemInformation", 5, b, 4096, rl) == 0 && gu32(&t, b) != 0);
     const u32 rel = 0xFFFF;
-    CHECK(sys(&t, "NtQuerySystemInformationEx", 107, gput(&t, &rel, 4), 4, b, 4096, rl) == 0 && gu32(&t, rl) == 0x30 * 3 + 0x50);
+    CHECK(sys(&t, "NtQuerySystemInformationEx", 107, gput(&t, &rel, 4), 4, b, 4096, rl) == 0 && gu32(&t, rl) == 0x30 * 3 + 0x38 * 3 + 0x50);
     // thread / time
     CHECK(sys(&t, "NtQueryInformationThread", WIN_CURRENT_THREAD, 0, b, 0x30, 0) == 0 && gu64(&t, b + 0x18) == 0x1A8);
     const u64 c = galloc(&t, 8), f = galloc(&t, 8);
@@ -811,6 +815,150 @@ TEST(test_emu_win_dummies, "emu: win dummy programs") {
         file_unmap(&mf);
     }
     sys_teardown(&t);
+}
+
+// The dummy programs run in the sandbox from LdrInitializeThunk to exit on the host's real DLLs: exit code, exact
+// standard output, the temp file created and deleted again. Skipped (not failed) while the instruction set of this
+// build can't get there yet (EMU_STOP_UNIMPLEMENTED), so the test is meaningful once every emulator part is merged.
+TEST(test_emu_win_programs, "emu: win sandbox runs the dummy programs") {
+    for (const EmuWinExpect& x : g_emu_win_expect) {
+        char path[512];
+        wchar_t wpath[512], wname[64];
+        fixture_path(x.exe, path, sizeof(path));
+        wide_from_utf8(wpath, 512, path);
+        wide_from_utf8(wname, 64, x.exe);
+        MappedFile mf = {};
+        if (!file_map(&mf, wpath)) {
+            CHECKF(false, "%s missing", path);
+            continue;
+        }
+        Emu e;
+        WinProcess p = {};
+        char err[300];
+        CHECK(emu_init(&e, nullptr));
+        const bool ok = win_process_create(&p, &e, mf.data, mf.size, wname, nullptr, err, sizeof(err));
+        CHECKF(ok, "%s: %s", x.exe, err);
+        if (ok) {
+            CHECK(p.sys && p.vfs && p.reg);
+            CHECK(win_sys_set_sample(&p, mf.data, mf.size));
+            WinRunOpts ro = {};
+            ro.max_insns = 200000000;
+            ro.time_ms = 60000;
+            const u8 why = win_process_run(&p, &ro);
+            if (why == EMU_STOP_UNIMPLEMENTED) {
+                printf("  %s: skipped, %s\n", x.exe, p.boot->stop_msg);
+            } else {
+                CHECKF(p.exited && p.exit_code == x.exit_code, "%s: %s, exit %u", x.exe, p.boot->stop_msg, p.exit_code);
+                u32 n;
+                const u8* out = win_console_output(p.sys->con, WIN_CON_STDOUT, &n);
+                CHECKF(n == x.out_len && out && !memcmp(out, x.out, n), "%s: stdout %u bytes: %.*s", x.exe, n, (int)n,
+                       out ? (const char*)out : "");
+                if (x.temp_file) {
+                    bool gone = false;
+                    for (u32 i = 0; i < win_vfs_changed_count(p.vfs); ++i) {
+                        WinVfsReport r;
+                        win_vfs_report_at(p.vfs, i, &r);
+                        if (wcsstr(r.path, x.temp_file))
+                            gone = (r.change & WIN_VFS_CREATED) && (r.change & WIN_VFS_DELETED) && !r.exists;
+                    }
+                    CHECKF(gone, "%s: %ls not created + deleted", x.exe, x.temp_file);
+                }
+                if (g_verbose) printf("  %s: %llu instructions\n", x.exe, (unsigned long long)e.icount);
+            }
+        }
+        win_process_free(&p);
+        emu_free(&e);
+        file_unmap(&mf);
+    }
+}
+
+// Every handler bound to the host ntdll's numbers, called with hostile arguments (random values, null / unmapped /
+// read-only / scratch pointers, scratch memory full of random bytes): no host crash, no hang. Deterministic seed.
+TEST(test_emu_win_sys_fuzz, "emu: win syscall argument fuzz") {
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!GetSystemDirectoryW(dir, MAX_PATH)) return;
+    _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\ntdll.dll", dir);
+    MappedFile mf = {};
+    if (!file_map(&mf, path)) return;
+    Arena arena;
+    CHECK(arena_init(&arena, 256 * MiB));
+    Image nt;
+    char err[256];
+    if (!image_load(&nt, &arena, mf.data, mf.size, nullptr, err, sizeof(err))) {
+        arena_free(&arena);
+        file_unmap(&mf);
+        return;
+    }
+    SysT t;
+    CHECK(sys_setup(&t));
+    win_syscalls_bind(&t.p, &nt, nullptr);
+    emu_mem_map(&t.e.mem, 0x30000000, 0x1000, EMU_PROT_R);         // read-only page
+    u64 seed = 0x5EED5EED12345ull;
+    auto rnd = [&]() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return seed;
+    };
+    u32 calls = 0;
+    for (u32 round = 0; round < 48; ++round) {
+        // scratch: random bytes, with some plausible UNICODE_STRINGs / OBJECT_ATTRIBUTES / handles mixed in
+        u8 junk[4096];
+        for (u64 off = 0; off < SCRATCH_SIZE / 4; off += sizeof(junk)) {
+            for (u32 i = 0; i < sizeof(junk); i += 8) {
+                u64 v = rnd();
+                switch (v & 7) {
+                    case 0: v = SCRATCH + (v >> 8) % (SCRATCH_SIZE / 4); break;     // pointer into scratch
+                    case 1: v = (v >> 8) & 0xFF; break;                             // small (handles, lengths)
+                    case 2: v = 0; break;
+                    default: break;
+                }
+                memcpy(junk + i, &v, 8);
+            }
+            emu_mem_poke(&t.e.mem, SCRATCH + off, junk, sizeof(junk));
+        }
+        const u64 oa = goa(&t, L"\\??\\C:\\Users\\User\\AppData\\Local\\Temp\\fuzz.txt");
+        const u64 okey = goa(&t, L"\\Registry\\Machine\\Software\\Fuzz");
+        for (u32 nr = 0; nr < t.p.sys_count; ++nr) {
+            const WinSyscallFn fn = t.p.sys_fn[nr];
+            const char* name = t.p.sys_name[nr];
+            if (!fn || !strcmp(name, "NtTerminateProcess") || !strcmp(name, "NtTerminateThread") ||
+                !strcmp(name, "NtCreateThreadEx") || !strcmp(name, "NtContinue") || !strcmp(name, "NtContinueEx") ||
+                !strcmp(name, "NtRaiseException"))
+                continue;
+            u64 a[12];
+            for (u32 i = 0; i < 12; ++i) {
+                const u64 r = rnd();
+                switch (r % 9) {
+                    case 0: a[i] = 0; break;
+                    case 1: a[i] = SCRATCH + (r >> 8) % SCRATCH_SIZE; break;
+                    case 2: a[i] = 0x30000000 + ((r >> 8) & 0xFFF); break;              // read-only
+                    case 3: a[i] = 0x40000000 + ((r >> 8) & 0xFFFFF); break;            // unmapped
+                    case 4: a[i] = (r >> 8) & 0x3C; break;                              // handle-like
+                    case 5: a[i] = i == 2 ? oa : okey; break;
+                    case 6: a[i] = ~0ull - ((r >> 8) & 7); break;                       // pseudo handles, -1
+                    case 7: a[i] = (r >> 8) & 0xFFFF; break;                            // lengths / classes
+                    default: a[i] = r; break;
+                }
+            }
+            t.e.cpu.rip = 0x2002;
+            t.p.cur = 0;
+            t.p.exited = false;
+            t.p.threads.data[0].state = WIN_THREAD_RUNNING;
+            t.p.boot->tb.data[0].wait_fn = nullptr;
+            sys_call(&t, name, 12, a);
+            ++calls;
+        }
+        // keep the tables from filling up with leaked handles: close everything
+        for (u32 h = 1; h <= t.p.handles.count; ++h) win_sys_close(&t.p, (u64)h * 4);
+    }
+    CHECKF(calls > 4000, "%u calls", calls);
+    if (g_verbose) printf("  %u hostile calls\n", calls);
+    win_syscalls_free(&t.p);
+    sys_teardown(&t);
+    image_free(&nt);
+    arena_free(&arena);
+    file_unmap(&mf);
 }
 
 // How much of the host ntdll's system-call surface has a handler (informational; the bring-up part runs programs).

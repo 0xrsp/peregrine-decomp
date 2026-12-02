@@ -276,14 +276,14 @@ u32 strip_prefix(const wchar_t* p, u32 len, wchar_t* buf, u32 cap, const wchar_t
 
 // Walks `path` from `root` (or the tree root for absolute paths). On success *node is the final node (or 0 when only
 // the last component is missing: *parent / *last name it).
-u32 walk(WinVfs* v, u32 root, const wchar_t* path, u32 len, u32* node, u32* parent, const wchar_t** last,
+u32 walk(WinVfs* v, u32 root, const wchar_t* path, u32 len, u32* node, u32* parent, wchar_t* last,
          u32* last_len) {
     wchar_t tmp[1100];
     const wchar_t* p;
     u32 n;
     *node = 0;
     *parent = 0;
-    *last = nullptr;
+    last[0] = 0;
     *last_len = 0;
     u32 cur = root;
     if (!root) {
@@ -320,8 +320,10 @@ u32 walk(WinVfs* v, u32 root, const wchar_t* path, u32 len, u32* node, u32* pare
         const u32 next = find_child(v, cur, c, cl);
         if (!next) {
             if (!final) return WIN_STATUS_OBJECT_PATH_NOT_FOUND;
+            if (cl > 255) return WIN_STATUS_OBJECT_NAME_INVALID;
             *parent = cur;
-            *last = c;
+            memcpy(last, c, cl * sizeof(wchar_t));      // `c` may point into this function's prefix buffer
+            last[cl] = 0;
             *last_len = cl;
             return WIN_STATUS_SUCCESS;
         }
@@ -475,8 +477,8 @@ void win_vfs_set_read_only(WinVfs* v, u32 node, bool ro) {
 
 u32 win_vfs_lookup_at(WinVfs* v, u32 root, const wchar_t* path, u32 len, u32* status) {
     u32 node, parent, ll;
-    const wchar_t* last;
-    u32 st = v ? walk(v, root, path, len, &node, &parent, &last, &ll) : WIN_STATUS_UNSUCCESSFUL;
+    wchar_t last[256];
+    u32 st = v ? walk(v, root, path, len, &node, &parent, last, &ll) : WIN_STATUS_UNSUCCESSFUL;
     if (st == WIN_STATUS_SUCCESS && !node) st = WIN_STATUS_OBJECT_NAME_NOT_FOUND;
     if (status) *status = st;
     return st == WIN_STATUS_SUCCESS ? node : 0;
@@ -491,8 +493,8 @@ u32 win_vfs_open_at(WinVfs* v, u32 root, const wchar_t* path, u32 len, u32 dispo
     if (!v) return WIN_STATUS_UNSUCCESSFUL;
     if (root && (!node_at(v, root) || !v->nodes.data[root].is_dir)) return WIN_STATUS_INVALID_HANDLE;
     u32 node, parent, ll;
-    const wchar_t* last;
-    const u32 st = walk(v, root, path, len, &node, &parent, &last, &ll);
+    wchar_t last[256];
+    const u32 st = walk(v, root, path, len, &node, &parent, last, &ll);
     if (st) return st;
     const bool want_dir = (options & WIN_FILE_DIRECTORY_FILE) != 0;
     const bool want_file = (options & WIN_FILE_NON_DIRECTORY_FILE) != 0;
@@ -527,7 +529,7 @@ u32 win_vfs_open_at(WinVfs* v, u32 root, const wchar_t* path, u32 len, u32 dispo
         }
         return WIN_STATUS_INVALID_PARAMETER;
     }
-    if (!last) return WIN_STATUS_OBJECT_NAME_INVALID;          // the root itself
+    if (!ll) return WIN_STATUS_OBJECT_NAME_INVALID;            // the root itself
     if (disposition == WIN_FILE_OPEN || disposition == WIN_FILE_OVERWRITE) return WIN_STATUS_OBJECT_NAME_NOT_FOUND;
     if (disposition > WIN_FILE_OVERWRITE_IF) return WIN_STATUS_INVALID_PARAMETER;
     VfsNode* p = &v->nodes.data[parent];
@@ -659,8 +661,8 @@ u32 win_vfs_rename(WinVfs* v, u32 node, const wchar_t* new_path, u32 len, bool r
     if (!n || node == 1 || n->deleted) return WIN_STATUS_INVALID_HANDLE;
     if (n->read_only) return WIN_STATUS_ACCESS_DENIED;
     u32 target, parent, ll;
-    const wchar_t* last;
-    const u32 st = walk(v, 0, new_path, len, &target, &parent, &last, &ll);
+    wchar_t last[256];
+    const u32 st = walk(v, 0, new_path, len, &target, &parent, last, &ll);
     if (st) return st;
     if (target == node) return WIN_STATUS_SUCCESS;
     if (target) {
@@ -669,12 +671,11 @@ u32 win_vfs_rename(WinVfs* v, u32 node, const wchar_t* new_path, u32 len, bool r
         if (t->is_dir || n->is_dir) return WIN_STATUS_ACCESS_DENIED;
         const u32 dst = win_vfs_delete(v, target);
         if (dst) return dst;
-        parent = v->nodes.data[target].parent ? v->nodes.data[target].parent : parent;
-        // the replaced node is gone: rename into its parent under its name
+        // the replaced node is gone: walk again to get its parent and name
         u32 dummy;
-        walk(v, 0, new_path, len, &dummy, &parent, &last, &ll);
+        if (const u32 st2 = walk(v, 0, new_path, len, &dummy, &parent, last, &ll)) return st2;
     }
-    if (!parent || !last || parent == 1) return WIN_STATUS_ACCESS_DENIED;
+    if (!parent || !ll || parent == 1) return WIN_STATUS_ACCESS_DENIED;
     if (v->nodes.data[parent].read_only) return WIN_STATUS_ACCESS_DENIED;
     for (u32 a = parent; a; a = v->nodes.data[a].parent)
         if (a == node) return WIN_STATUS_INVALID_PARAMETER;    // into itself

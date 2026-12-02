@@ -6,7 +6,7 @@
 //
 // Byte-exact outputs were captured from native runs on Windows 11 (2026-12-01) with these environment values, which
 // the sandbox's process environment must provide too:
-//   SystemRoot=C:\Windows   TEMP=TMP=C:\Users\user\AppData\Local\Temp   (the native run printed C:\WINDOWS)
+//   SystemRoot=C:\Windows   TEMP=TMP=C:\Users\User\AppData\Local\Temp   (the native run printed C:\WINDOWS)
 // and the default registry hive (CurrentMajorVersionNumber = 10). Each program creates one file in TEMP and deletes it
 // again: the VFS report lists it as created + written + deleted, nothing else changes.
 #include "core/types.h"

@@ -165,24 +165,26 @@ WIN_SYSCALL(NtSetInformationProcess) {
     const u32 cls = (u32)win_sys_arg(sc, 1), len = (u32)win_sys_arg(sc, 3);
     const u64 buf = win_sys_arg(sc, 2);
     if (cls == 35) {
-        // ProcessTlsInformation { Flags, OperationType, ThreadDataCount, TlsIndex / PreviousCount, pad,
-        //                         { Flags, NewTlsData, OldTlsData, ThreadId } [] }: what the kernel does for ntdll
-        // when a DLL with TLS loads: install the new data in every thread's TEB.
+        // ProcessTlsInformation { Flags, OperationType, ThreadDataCount, TlsIndex / TlsVectorLength,
+        //                         { Flags, NewTlsData / OldTlsData, ThreadId } [ThreadDataCount] } (16 + 24 n bytes,
+        // the layout ntdll 26100 builds): when a DLL with TLS loads, the kernel installs the new data in every thread's
+        // TEB, hands back the old data and sets Flags bit 1 on each entry it used.
         u32 hdr[4];
         if (len < 16 || !win_read(p, buf, hdr, 16)) return WIN_STATUS_ACCESS_VIOLATION;
         const u32 op = hdr[1], count = hdr[2], index = hdr[3];
-        if (count > 4096 || len < 24 + 32ull * count) return WIN_STATUS_INFO_LENGTH_MISMATCH;
+        if (count > 4096 || len < 16 + 24ull * count) return WIN_STATUS_INFO_LENGTH_MISMATCH;
+        if (op > 1) return WIN_STATUS_INVALID_PARAMETER;
         u32 k = 0;
         for (u32 t = 0; t < p->threads.count && k < count; ++t) {
             const WinThread& th = p->threads.data[t];
             if (th.state == WIN_THREAD_TERMINATED || !th.teb) continue;
-            const u64 e = buf + 24 + 32ull * k;
-            u64 rec[4];
-            if (!win_read(p, e, rec, 32)) return WIN_STATUS_ACCESS_VIOLATION;
+            const u64 e = buf + 16 + 24ull * k;
+            u64 rec[3];
+            if (!win_read(p, e, rec, 24)) return WIN_STATUS_ACCESS_VIOLATION;
             u64 vec = 0;
             emu_mem_peek(&sc->e->mem, th.teb + TEB_TLS_POINTER, &vec, 8);
             u64 old = 0;
-            if (op == 1) {          // ProcessTlsReplaceVector: copy the first `index` slots, swap the vector
+            if (op == 1) {          // ProcessTlsReplaceVector: copy the first `index` slots, swap the vectors
                 for (u32 i = 0; i < index && vec && i < 1088; ++i) {
                     u64 slot = 0;
                     emu_mem_peek(&sc->e->mem, vec + 8ull * i, &slot, 8);
@@ -190,14 +192,15 @@ WIN_SYSCALL(NtSetInformationProcess) {
                 }
                 old = vec;
                 emu_mem_poke(&sc->e->mem, th.teb + TEB_TLS_POINTER, &rec[1], 8);
-            } else if (vec) {       // ProcessTlsReplaceIndex
+            } else {                // ProcessTlsReplaceIndex
+                if (!vec) continue;
                 emu_mem_peek(&sc->e->mem, vec + 8ull * index, &old, 8);
                 emu_mem_poke(&sc->e->mem, vec + 8ull * index, &rec[1], 8);
             }
-            rec[2] = old;
-            rec[3] = th.tid;
-            rec[0] = 2;             // THREAD_TLS_INFORMATION Flags: done
-            if (!win_write(p, e, rec, 32)) return WIN_STATUS_ACCESS_VIOLATION;
+            rec[0] = (rec[0] & 0xFFFFFFFF00000000ull) | ((u32)rec[0] | 2);
+            rec[1] = old;
+            rec[2] = th.tid;
+            if (!win_write(p, e, rec, 24)) return WIN_STATUS_ACCESS_VIOLATION;
             ++k;
         }
         return WIN_STATUS_SUCCESS;
@@ -417,10 +420,13 @@ u32 put_process(Out* o, u64 buf, u32 at, u64 pid, u64 ppid, const wchar_t* name,
     return size;
 }
 
+// SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX record of relationship `rel` for one processor; returns its size (0 = none).
 u32 put_lpi_ex(Out* o, u32 at, u32 rel) {
     switch (rel) {
         case 0:     // RelationProcessorCore
         case 3:     // RelationProcessorPackage
+        case 5:     // RelationProcessorDie
+        case 7:     // RelationProcessorModule
             o->u32_(at, rel);
             o->u32_(at + 4, 0x30);
             o->u16_(at + 8 + 22, 1);        // GroupCount
@@ -428,12 +434,30 @@ u32 put_lpi_ex(Out* o, u32 at, u32 rel) {
             o->zero(at + 0x30);
             return 0x30;
         case 1:     // RelationNumaNode
+        case 6:     // RelationNumaNodeEx
             o->u32_(at, rel);
             o->u32_(at + 4, 0x30);
             o->u16_(at + 8 + 22, 1);
             o->u64_(at + 8 + 24, 1);
             o->zero(at + 0x30);
             return 0x30;
+        case 2: {   // RelationCache: L1 data, L2, L3
+            const u32 sizes[3] = { 32 * 1024, 1024 * 1024, 8 * 1024 * 1024 };
+            for (u32 i = 0; i < 3; ++i) {
+                const u32 r = at + 0x38 * i;
+                o->u32_(r, 2);
+                o->u32_(r + 4, 0x38);
+                o->u8_(r + 8, (u8)(i + 1));         // Level
+                o->u8_(r + 9, 8);                   // Associativity
+                o->u16_(r + 10, 64);                // LineSize
+                o->u32_(r + 12, sizes[i]);
+                o->u32_(r + 16, i ? 0 : 2);         // CacheUnified / CacheData
+                o->u16_(r + 8 + 30, 1);             // GroupCount
+                o->u64_(r + 8 + 32, 1);
+                o->zero(r + 0x38);
+            }
+            return 0x38 * 3;
+        }
         case 4:     // RelationGroup
             o->u32_(at, rel);
             o->u32_(at + 4, 0x50);
@@ -489,7 +513,17 @@ u32 query_system(WinSyscall* sc, u32 cls, const u8* in, u32 in_len, u64 buf, u32
         case 35: o->u8_(0, 0); o->u8_(1, 1); break;     // SystemKernelDebuggerInformation: off, not present
         case 44: put_tz(o, 0); break;                   // SystemCurrentTimeZoneInformation
         case 50: o->u64_(0, 0xFFFF800000000000ull); break;     // SystemRangeStartInformation
+        case 55:                                        // SystemNumaProcessorMap: node 0 = processor 0
+            o->u32_(0, 0);
+            o->u64_(8, 1);
+            o->zero(len >= 0x408 ? 0x408 : 24);
+            break;
         case 58: o->u32_(0, 64); break;                 // SystemRecommendedSharedDataAlignment
+        case 60:                                        // SystemNumaAvailableMemory
+            o->u32_(0, 0);
+            o->u64_(8, 2ull << 30);
+            o->zero(len >= 0x408 ? 0x408 : 16);
+            break;
         case 64: o->zero(16); break;                    // SystemExtendedHandleInformation: none
         case 73:                                        // SystemLogicalProcessorInformation (core, numa, package)
             o->u64_(0, 1); o->u32_(8, 0); o->u8_(16, 1);
@@ -517,10 +551,14 @@ u32 query_system(WinSyscall* sc, u32 cls, const u8* in, u32 in_len, u64 buf, u32
             u32 rel = 0xFFFF;
             if (in && in_len >= 4) memcpy(&rel, in, 4);
             u32 at = 0;
-            const u32 rels[] = { 0, 1, 3, 4 };
-            for (u32 r : rels)
-                if (rel == 0xFFFF || rel == r) at += put_lpi_ex(o, at, r);
-            if (!at) st = WIN_STATUS_INVALID_PARAMETER;
+            const u32 rels[] = { 0, 1, 2, 3, 4 };       // RelationAll: these, as Windows lists them
+            if (rel == 0xFFFF) {
+                for (u32 r : rels) at += put_lpi_ex(o, at, r);
+            } else if (rel <= 7) {
+                at += put_lpi_ex(o, at, rel);
+            } else {
+                st = WIN_STATUS_INVALID_PARAMETER;
+            }
             break;
         }
         case 149: o->u8_(0, 0); o->u8_(1, 0); o->u8_(2, 1); break;    // SystemKernelDebuggerInformationEx
@@ -608,6 +646,7 @@ u32 put_langid(WinSyscall* sc, u64 va) {
 WIN_SYSCALL(NtQueryDefaultUILanguage) { return put_langid(sc, win_sys_arg(sc, 0)); }
 WIN_SYSCALL(NtQueryInstallUILanguage) { return put_langid(sc, win_sys_arg(sc, 0)); }
 WIN_SYSCALL(NtSetDefaultUILanguage) { return WIN_STATUS_SUCCESS; }
+WIN_SYSCALL(NtIsUILanguageComitted) { return WIN_STATUS_SUCCESS; }     // en-US is installed and committed
 WIN_SYSCALL(NtSetDefaultHardErrorPort) { return WIN_STATUS_PRIVILEGE_NOT_HELD; }
 
 // NtQueryLicenseValue(*ValueName, *Type, Data, DataSize, *ResultDataSize): no licensing data
@@ -771,6 +810,14 @@ WIN_SYSCALL(NtQueryInformationToken) {
     if (ret) win_sys_put_u32(sc, ret, o.n);
     if (len < o.n) return WIN_STATUS_BUFFER_TOO_SMALL;
     return win_write(p, buf, o.b, o.n) ? WIN_STATUS_SUCCESS : WIN_STATUS_ACCESS_VIOLATION;
+}
+
+// NtQuerySecurityAttributesToken(TokenHandle, Attributes, NumberOfAttributes, Buffer, Length, *ReturnLength): the
+// token has no security attributes (TOKEN_SECURITY_ATTRIBUTES_INFORMATION v1 with no entries).
+WIN_SYSCALL(NtQuerySecurityAttributesToken) {
+    if (!token_handle(sc, win_sys_arg(sc, 0))) return WIN_STATUS_INVALID_HANDLE;
+    const u8 b[16] = { 1, 0 };
+    return win_sys_put_info(sc, win_sys_arg(sc, 3), (u32)win_sys_arg(sc, 4), win_sys_arg(sc, 5), b, sizeof(b));
 }
 
 WIN_SYSCALL(NtSetInformationToken) { return token_handle(sc, win_sys_arg(sc, 0)) ? WIN_STATUS_SUCCESS : WIN_STATUS_INVALID_HANDLE; }

@@ -89,6 +89,11 @@ u32 win_console_write(WinConsole* c, u32 stream, const void* data, u32 size) {
     return size;            // the guest always sees its write succeed
 }
 
+void win_console_put(WinProcess* p, u32 stream, const void* data, u32 size) {
+    if (p->sys) win_console_write(p->sys->con, stream, data, size);
+    if (p->boot) win_console_capture(p, stream - 1, data, size);       // what emu_run prints
+}
+
 u32 win_console_read(WinConsole* c, void* buf, u32 size) {
     if (!c) return 0;
     const u32 left = c->in_size - c->in_pos;
@@ -205,9 +210,9 @@ u32 win_console_ioctl(WinSyscall* sc, WinSysFile* f, u32 code, u64 in, u32 in_le
                                 u8buf[o++] = (char)(0x80 | (ch & 0x3F));
                             }
                         }
-                        win_console_write(c, dev == WIN_DEV_CON_ERR ? WIN_CON_STDERR : WIN_CON_STDOUT, u8buf, o);
+                        win_console_put(p, dev == WIN_DEV_CON_ERR ? WIN_CON_STDERR : WIN_CON_STDOUT, u8buf, o);
                     } else {
-                        win_console_write(c, dev == WIN_DEV_CON_ERR ? WIN_CON_STDERR : WIN_CON_STDOUT, buf, k);
+                        win_console_put(p, dev == WIN_DEV_CON_ERR ? WIN_CON_STDERR : WIN_CON_STDOUT, buf, k);
                     }
                     at += k;
                     left -= k;

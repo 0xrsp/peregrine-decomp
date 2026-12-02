@@ -15,12 +15,16 @@ namespace {
 constexpr u32 SEC_IMAGE = 0x1000000, SEC_RESERVE = 0x4000000, SEC_IMAGE_NO_EXECUTE = 0x11000000;
 constexpr u64 USER_LO = 0x10000, USER_HI = 0x7FFFFFFF0000ull;
 
-WinSysSection* section_of(WinProcess* p, u64 h, u32* index) {
+}  // namespace
+
+WinSysSection* win_sys_section(WinProcess* p, u64 h, u32* index) {
     WinObject* o = win_handle_get(p, h, WIN_OBJ_SECTION);
     if (!o || !o->data || o->data > p->sys->sections.count) return nullptr;
     if (index) *index = o->data - 1;
     return &p->sys->sections.data[o->data - 1];
 }
+
+namespace {
 
 WinSysView* view_at(WinProcess* p, u64 alloc_base) {
     for (u32 i = 0; i < p->sys->views.count; ++i)
@@ -74,6 +78,7 @@ u32 create_section(WinSyscall* sc, u64 out_handle, u32 access, u64 oa_va, u64 ma
     if (slot == s->sections.count && !vec_push(&s->sections)) return WIN_STATUS_NO_MEMORY;
     sec.live = 1;
     sec.obj_refs = 1;
+    free(s->sections.data[slot].init);     // a reused slot's old contents
     s->sections.data[slot] = sec;
     const u64 h = win_handle_new(p, WIN_OBJ_SECTION, slot + 1, access);
     if (!h) {
@@ -89,7 +94,9 @@ u32 create_section(WinSyscall* sc, u64 out_handle, u32 access, u64 oa_va, u64 ma
 }
 
 // Maps a view of section `index`. *base 0 = anywhere; offset / size for data views (size 0 = to the end).
-u32 map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size, u32 win_prot, u32 alloc_type) {
+}  // namespace
+
+u32 win_sys_map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size, u32 win_prot, u32 alloc_type) {
     WinProcess* p = sc->proc;
     WinSysSection* sec = &p->sys->sections.data[index];
     EmuMem* m = &sc->e->mem;
@@ -122,8 +129,12 @@ u32 map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size, u32 wi
     const u8 prot = win_prot_to_emu(win_prot ? win_prot : sec->prot, &ok);
     if (!ok) return WIN_STATUS_INVALID_PAGE_PROTECTION;
     u64 b = *base;
+    u64 probe;
     if (b) {
         b &= ~0xFFFFull;
+    } else if (sec->prefer_base && emu_mem_find_free(m, sec->prefer_base, sec->prefer_base + n, n, 0x10000, false, &probe) &&
+               probe == sec->prefer_base) {
+        b = sec->prefer_base;
     } else if (!emu_mem_find_free(m, USER_LO, USER_HI, n, 0x10000, (alloc_type & 0x100000) != 0, &b)) {
         return WIN_STATUS_NO_MEMORY;
     }
@@ -135,6 +146,8 @@ u32 map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size, u32 wi
             u64 fsize;
             const u8* bytes = win_sys_node_bytes(p, sec->node, &fsize);
             if (bytes && offset < fsize) emu_mem_poke(m, b, bytes + offset, fsize - offset < n ? fsize - offset : n);
+        } else if (sec->init && offset < sec->size) {
+            emu_mem_poke(m, b, sec->init + offset, sec->size - offset < n ? sec->size - offset : n);
         }
         emu_mem_protect(m, b, n, prot, nullptr);
     }
@@ -144,6 +157,8 @@ u32 map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size, u32 wi
     *size = n;
     return WIN_STATUS_SUCCESS;
 }
+
+namespace {
 
 u32 unmap_view(WinSyscall* sc, u64 va) {
     WinProcess* p = sc->proc;
@@ -192,7 +207,11 @@ WIN_SYSCALL(NtOpenSection) {
     if (!oa.len) return WIN_STATUS_OBJECT_NAME_INVALID;
     if (oa.root) return WIN_STATUS_OBJECT_NAME_NOT_FOUND;       // relative to a directory (\KnownDlls): empty
     const u32 obj = win_sys_name_find(p, oa.name, oa.len);
-    if (!obj) return WIN_STATUS_OBJECT_NAME_NOT_FOUND;
+    if (!obj) {
+        const u32 st = win_sys_csr_open_section(sc, &oa, (u32)win_sys_arg(sc, 1), win_sys_arg(sc, 0));
+        if (st == WIN_STATUS_OBJECT_NAME_NOT_FOUND) win_sys_note(p, "NtOpenSection %.80ls: not found", oa.name);
+        return st;
+    }
     if (win_sys_obj(p, obj)->type != WIN_OBJ_SECTION) return WIN_STATUS_OBJECT_TYPE_MISMATCH;
     const u64 h = win_handle_add(p, obj, (u32)win_sys_arg(sc, 1));
     if (!h) return WIN_STATUS_NO_MEMORY;
@@ -204,13 +223,13 @@ WIN_SYSCALL(NtOpenSection) {
 WIN_SYSCALL(NtMapViewOfSection) {
     WinProcess* p = sc->proc;
     u32 index;
-    if (!section_of(p, win_sys_arg(sc, 0), &index)) return WIN_STATUS_INVALID_HANDLE;
+    if (!win_sys_section(p, win_sys_arg(sc, 0), &index)) return WIN_STATUS_INVALID_HANDLE;
     if (!win_sys_is_self(p, win_sys_arg(sc, 1))) return WIN_STATUS_ACCESS_DENIED;
     const u64 pbase = win_sys_arg(sc, 2), poff = win_sys_arg(sc, 5), psize = win_sys_arg(sc, 6);
     u64 base, off = 0, size;
     if (!win_sys_get_u64(sc, pbase, &base) || !win_sys_get_u64(sc, psize, &size)) return WIN_STATUS_ACCESS_VIOLATION;
     if (poff && !win_sys_get_u64(sc, poff, &off)) return WIN_STATUS_ACCESS_VIOLATION;
-    const u32 st = map_view(sc, index, &base, off, &size, (u32)win_sys_arg(sc, 9), (u32)win_sys_arg(sc, 8));
+    const u32 st = win_sys_map_view(sc, index, &base, off, &size, (u32)win_sys_arg(sc, 9), (u32)win_sys_arg(sc, 8));
     if (st & 0x80000000u) return st;
     if (!win_sys_put_u64(sc, pbase, base) || !win_sys_put_u64(sc, psize, size)) return WIN_STATUS_ACCESS_VIOLATION;
     return st;
@@ -221,13 +240,13 @@ WIN_SYSCALL(NtMapViewOfSection) {
 WIN_SYSCALL(NtMapViewOfSectionEx) {
     WinProcess* p = sc->proc;
     u32 index;
-    if (!section_of(p, win_sys_arg(sc, 0), &index)) return WIN_STATUS_INVALID_HANDLE;
+    if (!win_sys_section(p, win_sys_arg(sc, 0), &index)) return WIN_STATUS_INVALID_HANDLE;
     if (!win_sys_is_self(p, win_sys_arg(sc, 1))) return WIN_STATUS_ACCESS_DENIED;
     const u64 pbase = win_sys_arg(sc, 2), poff = win_sys_arg(sc, 3), psize = win_sys_arg(sc, 4);
     u64 base, off = 0, size;
     if (!win_sys_get_u64(sc, pbase, &base) || !win_sys_get_u64(sc, psize, &size)) return WIN_STATUS_ACCESS_VIOLATION;
     if (poff && !win_sys_get_u64(sc, poff, &off)) return WIN_STATUS_ACCESS_VIOLATION;
-    const u32 st = map_view(sc, index, &base, off, &size, (u32)win_sys_arg(sc, 6), (u32)win_sys_arg(sc, 5));
+    const u32 st = win_sys_map_view(sc, index, &base, off, &size, (u32)win_sys_arg(sc, 6), (u32)win_sys_arg(sc, 5));
     if (st & 0x80000000u) return st;
     if (!win_sys_put_u64(sc, pbase, base) || !win_sys_put_u64(sc, psize, size)) return WIN_STATUS_ACCESS_VIOLATION;
     return st;
@@ -271,7 +290,7 @@ void win_sys_image_info(u8* b, const WinImageInfo& f, u64 base) {
 // NtQuerySection(SectionHandle, Class, Info, Length, *ReturnLength)
 WIN_SYSCALL(NtQuerySection) {
     WinProcess* p = sc->proc;
-    WinSysSection* sec = section_of(p, win_sys_arg(sc, 0), nullptr);
+    WinSysSection* sec = win_sys_section(p, win_sys_arg(sc, 0), nullptr);
     if (!sec) return WIN_STATUS_INVALID_HANDLE;
     const u32 cls = (u32)win_sys_arg(sc, 1);
     const u64 buf = win_sys_arg(sc, 2), ret = win_sys_arg(sc, 4);
@@ -291,7 +310,7 @@ WIN_SYSCALL(NtQuerySection) {
 }
 
 WIN_SYSCALL(NtExtendSection) {
-    WinSysSection* sec = section_of(sc->proc, win_sys_arg(sc, 0), nullptr);
+    WinSysSection* sec = win_sys_section(sc->proc, win_sys_arg(sc, 0), nullptr);
     if (!sec) return WIN_STATUS_INVALID_HANDLE;
     u64 n;
     if (!win_sys_get_u64(sc, win_sys_arg(sc, 1), &n)) return WIN_STATUS_ACCESS_VIOLATION;

@@ -220,7 +220,7 @@ WIN_SYSCALL(NtWriteFile) {
             const u32 k = len - total < sizeof(tmp) ? len - total : (u32)sizeof(tmp);
             if (!win_read(p, buf + total, tmp, k)) return WIN_STATUS_ACCESS_VIOLATION;
             if (f->device != WIN_DEV_NULL)
-                win_console_write(p->sys->con, f->device == WIN_DEV_CON_ERR ? WIN_CON_STDERR : WIN_CON_STDOUT, tmp, k);
+                win_console_put(p, f->device == WIN_DEV_CON_ERR ? WIN_CON_STDERR : WIN_CON_STDOUT, tmp, k);
             total += k;
         }
     } else if (f->device != WIN_DEV_NONE) {

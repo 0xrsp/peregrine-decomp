@@ -1276,7 +1276,10 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     if (!setup_vars(&L, &dc->arena)) { pir_warn(f, "bad signature / locals"); return false; }
     find_escapes(&L);
     for (u32 i = 0; i < L.nargs + L.nlocals; ++i)
-        if (!L.vars[i].esc || i < L.nargs) L.vars[i].loc = pir_loc(f, LS_VAR, 0, kind_size(&L, L.vars[i].k), (i32)i);
+        if (!L.vars[i].esc || i < L.nargs) {
+            L.vars[i].loc = pir_loc(f, LS_VAR, 0, kind_size(&L, L.vars[i].k), (i32)i);
+            if (kind_float(L.vars[i].k)) f->vals.data[f->locs.data[L.vars[i].loc].val].vf |= VF_FLOAT;    // float variables
+        }
     const u32 nv = L.nargs + L.nlocals;
     // PirVmInfo
     PirVmInfo* vm = arena_push_array<PirVmInfo>(&dc->arena, 1);

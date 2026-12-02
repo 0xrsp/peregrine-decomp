@@ -50,6 +50,7 @@ u32 stub_hook(Emu* e, u64 va, void* user) {
     EmuImport* imp = find_stub(f, va);
     if (!imp) return EMU_HOOK_CONTINUE;
     ++imp->calls;
+    if (f->on_import) f->on_import(f, imp, f->on_import_user);
     u32 r;
     if (imp->fn) {
         r = imp->fn(e, imp, imp->user);
@@ -235,8 +236,7 @@ u64 emu_func_arg(Emu* e, u8 abi, u32 i) {
     return v;
 }
 
-bool emu_func_call(EmuFunc* f, u64 fn, const EmuCallArgs* a, EmuCallResult* r) {
-    memset(r, 0, sizeof(*r));
+void emu_func_prepare(EmuFunc* f, u64 fn, const EmuCallArgs* a) {
     Emu* e = f->e;
     const u8 abi = a->abi ? a->abi : ABI_WIN64;
     const u32 argc = a->argc < 16 ? a->argc : 16;
@@ -255,23 +255,39 @@ bool emu_func_call(EmuFunc* f, u64 fn, const EmuCallArgs* a, EmuCallResult* r) {
     e->cpu.rflags = EMU_FLAGS_INIT;
     e->cpu.rip = fn;
     e->cpu.gs_base = f->teb;
+    e->resume_va = EMU_NO_ADDR;     // a breakpoint at the entry fires
 
     f->writes.count = 0;
-    if (a->log_writes && !f->write_hook) f->write_hook = emu_hook_mem(e, 0, EMU_VA_LIMIT, EMU_ACC_WRITE, on_write, f);
-    const u64 start = e->icount;
-    EmuRunOpts o = {};
-    o.max_insns = a->max_insns;
-    o.time_ms = a->time_ms;
-    r->stop = emu_run(e, &o);
     if (f->write_hook) {
         emu_hook_mem_remove(e, f->write_hook);
         f->write_hook = 0;
     }
+    if (a->log_writes) f->write_hook = emu_hook_mem(e, 0, EMU_VA_LIMIT, EMU_ACC_WRITE, on_write, f);
+    f->call_start = e->icount;
+}
+
+void emu_func_collect(EmuFunc* f, EmuCallResult* r) {
+    Emu* e = f->e;
+    memset(r, 0, sizeof(*r));
+    if (f->write_hook) {
+        emu_hook_mem_remove(e, f->write_hook);
+        f->write_hook = 0;
+    }
+    r->stop = e->stop.reason;
     r->ret = e->cpu.gpr[EMU_RAX];
     r->ret2 = e->cpu.gpr[EMU_RDX];
     r->xmm0 = e->cpu.xmm[0];
-    r->insns = e->icount - start;
+    r->insns = e->icount - f->call_start;
     r->writes = f->writes.data;
     r->write_count = f->writes.count;
+}
+
+bool emu_func_call(EmuFunc* f, u64 fn, const EmuCallArgs* a, EmuCallResult* r) {
+    emu_func_prepare(f, fn, a);
+    EmuRunOpts o = {};
+    o.max_insns = a->max_insns;
+    o.time_ms = a->time_ms;
+    emu_run(f->e, &o);
+    emu_func_collect(f, r);
     return r->stop == EMU_STOP_RETURNED;
 }

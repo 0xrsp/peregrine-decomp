@@ -53,6 +53,10 @@ struct EmuFunc {
     u64 unhooked_ret;
     Vec<EmuWriteRange> writes;
     u32 write_hook;
+    // Observer (target model, traces): called when an import / address stub is reached, before it is answered.
+    void (*on_import)(EmuFunc* f, EmuImport* imp, void* user);
+    void* on_import_user;
+    u64 call_start;         // e->icount when the current call was prepared
 };
 
 // Maps `img` (x64) at `base` (0 = its preferred base) into e's memory and prepares stubs, stack and TEB.
@@ -88,3 +92,8 @@ struct EmuCallResult {
 };
 
 bool emu_func_call(EmuFunc* f, u64 fn, const EmuCallArgs* a, EmuCallResult* r);
+// emu_func_call in parts, for callers that run the call themselves (stepping, breakpoints: the target model):
+// prepare sets registers / stack / rip (and the write log when a->log_writes); run with emu_run until the stop is
+// EMU_STOP_RETURNED; collect fills `r` (stop = e->stop.reason) and ends the write log.
+void emu_func_prepare(EmuFunc* f, u64 fn, const EmuCallArgs* a);
+void emu_func_collect(EmuFunc* f, EmuCallResult* r);

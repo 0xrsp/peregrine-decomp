@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="96" alt="Peregrine logo">
+
 # peregrine-decomp
 
 A small, fast, native Windows reverse-engineering tool for x86 code (16 / 32 / 64-bit): loaders, disassembly,

@@ -18,7 +18,8 @@
 namespace {
 struct MdTable {
     u32 provider;               // index into Metadata.providers
-    u32 table;                  // index into the provider's tables
+    const MfTableDesc* desc;    // a static table of the provider or one of its file-defined (dyn_tables) ones
+    void* state;                // provider state, or the dynamic table's own
     u32 rows;
 };
 
@@ -50,10 +51,9 @@ static Metadata s_md;
 
 static const MfTableDesc* table_desc(u32 i) {
     if (i >= s_md.tables.count) return nullptr;
-    const MdTable& t = s_md.tables.data[i];
-    return &s_md.providers.data[t.provider].p->tables[t.table];
+    return s_md.tables.data[i].desc;
 }
-static void* table_state(u32 i) { return s_md.providers.data[s_md.tables.data[i].provider].state; }
+static void* table_state(u32 i) { return s_md.tables.data[i].state; }
 
 static void table_name(u32 i, char* buf, u32 cap) {
     const MdTable& t = s_md.tables.data[i];
@@ -93,7 +93,14 @@ static void refresh(Session* s) {
         if (!vec_push(&s_md.providers, mp)) break;
         for (u32 ti = 0; ti < p->table_count; ++ti) {
             const MfTableDesc* t = &p->tables[ti];
-            MdTable mt = { s_md.providers.count - 1, ti, t->rows ? t->rows(&s_md.src, mp.state) : 0 };
+            MdTable mt = { s_md.providers.count - 1, t, mp.state, t->rows ? t->rows(&s_md.src, mp.state) : 0 };
+            vec_push(&s_md.tables, mt);
+        }
+        const MfDynTable* dyn = nullptr;
+        const u32 ndyn = p->dyn_tables ? p->dyn_tables(&s_md.src, mp.state, &dyn) : 0;
+        for (u32 di = 0; di < ndyn && dyn; ++di) {
+            const MfTableDesc* t = &dyn[di].desc;
+            MdTable mt = { s_md.providers.count - 1, t, dyn[di].state, t->rows ? t->rows(&s_md.src, dyn[di].state) : 0 };
             vec_push(&s_md.tables, mt);
         }
     }

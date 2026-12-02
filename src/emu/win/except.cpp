@@ -102,10 +102,16 @@ void win_context_from_cpu(const EmuCpu* c, u32 flags, u8* ctx) {
     win_put32(ctx, WIN_CTX_EFLAGS, (u32)c->rflags);
     for (u32 i = 0; i < EMU_GPR_COUNT; ++i) win_put64(ctx, WIN_CTX_RAX + 8 * i, c->gpr[i]);
     win_put64(ctx, WIN_CTX_RIP, c->rip);
-    // XMM_SAVE_AREA32: x87 is not modeled, so its fields hold the FNINIT state.
-    win_put16(ctx, WIN_CTX_FLTSAVE + 0x00, 0x027F);         // ControlWord
+    // XMM_SAVE_AREA32 in the fxsave64 layout (x87 / MMX state is stored, not computed: cpu.h)
+    win_put16(ctx, WIN_CTX_FLTSAVE + 0x00, c->fcw);         // ControlWord
+    win_put16(ctx, WIN_CTX_FLTSAVE + 0x02, c->fsw);         // StatusWord
+    ctx[WIN_CTX_FLTSAVE + 0x04] = c->ftw;                   // TagWord (abridged)
+    win_put16(ctx, WIN_CTX_FLTSAVE + 0x06, c->fop);         // ErrorOpcode
+    win_put64(ctx, WIN_CTX_FLTSAVE + 0x08, c->fip);         // ErrorOffset / ErrorSelector (64-bit FIP)
+    win_put64(ctx, WIN_CTX_FLTSAVE + 0x10, c->fdp);         // DataOffset / DataSelector (64-bit FDP)
     win_put32(ctx, WIN_CTX_FLTSAVE + 0x18, c->mxcsr);       // MxCsr
     win_put32(ctx, WIN_CTX_FLTSAVE + 0x1C, 0xFFFF);         // MxCsr_Mask
+    memcpy(ctx + WIN_CTX_FLTSAVE + 0x20, c->st, sizeof(c->st));     // FloatRegisters
     memcpy(ctx + WIN_CTX_XMM0, c->xmm, sizeof(c->xmm));
 }
 
@@ -121,6 +127,14 @@ void win_cpu_from_context(EmuCpu* c, const u8* ctx) {
         for (u32 i = 0; i < EMU_GPR_COUNT; ++i)
             if (i != EMU_RSP) c->gpr[i] = win_get64(ctx, WIN_CTX_RAX + 8 * i);
     if ((flags & WIN_CONTEXT_FLOATING_POINT) == WIN_CONTEXT_FLOATING_POINT) {
+        const u8* f = ctx + WIN_CTX_FLTSAVE;
+        memcpy(&c->fcw, f + 0x00, 2);
+        memcpy(&c->fsw, f + 0x02, 2);
+        c->ftw = f[0x04];
+        memcpy(&c->fop, f + 0x06, 2);
+        c->fip = win_get64(f, 0x08);
+        c->fdp = win_get64(f, 0x10);
+        memcpy(c->st, f + 0x20, sizeof(c->st));
         c->mxcsr = win_get32(ctx, WIN_CTX_FLTSAVE + 0x18) & 0xFFFF;
         memcpy(c->xmm, ctx + WIN_CTX_XMM0, sizeof(c->xmm));
     }

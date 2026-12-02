@@ -253,7 +253,7 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     return true;
 }
 
-const CmdDesc s_emu_run = { "emu_run", "emu_run",
+const CmdDesc s_emu_run = { "emu_run", "emu-run",
                             "Run an x64 Windows executable in the emulator sandbox (real DLLs, emulated system calls)",
                             CG_CODE, CMD_ARGS(s_emu_run_args), CMD_NO_PROGRAM | CMD_SLOW, cmd_emu_run };
 CMD_REGISTER(s_emu_run);

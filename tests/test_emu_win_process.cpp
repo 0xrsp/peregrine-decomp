@@ -617,7 +617,7 @@ TEST(test_emu_win_fixtures, "emu: win bring-up of the emu fixtures") {
             emu_hook_code(&e, p.boot->image_entry, p.boot->image_entry + 1,
                           [](Emu*, u64, void* u) { ((Hit*)u)->hit = true; return (u32)EMU_HOOK_STOP; }, &hit);
             WinRunOpts ro = {};
-            ro.max_insns = 5000000;
+            ro.max_insns = 12000000;               // the fixtures exit after 6 to 8.4 M instructions
             ro.time_ms = 20000;
             const u8 why = win_process_run(&p, &ro);
             CHECK(why != EMU_STOP_ERROR);

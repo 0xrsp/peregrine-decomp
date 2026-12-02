@@ -41,6 +41,12 @@ bool setup_sys(WinProcess* p, char* err, u32 err_cap) {
     cfg.os_minor = b->version[1];
     cfg.os_build = b->version[2];
     cfg.os_ubr = b->version[3];
+    // the caller's options (emu_run --stdin / --console) and the sample's own file
+    cfg.image_data = b->image_data;
+    cfg.image_size = b->image_size;
+    cfg.stdin_data = b->opts.stdin_data;
+    cfg.stdin_size = b->opts.stdin_size;
+    cfg.console_mode = b->opts.console_mode;
     if (win_sys_init(p, &cfg)) return true;
     snprintf(err, err_cap, "out of memory (VFS / registry)");
     return false;

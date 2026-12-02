@@ -90,8 +90,7 @@ u32 win_console_write(WinConsole* c, u32 stream, const void* data, u32 size) {
 }
 
 void win_console_put(WinProcess* p, u32 stream, const void* data, u32 size) {
-    if (p->sys) win_console_write(p->sys->con, stream, data, size);
-    if (p->boot) win_console_capture(p, stream - 1, data, size);       // what emu_run prints
+    if (p->sys) win_console_write(p->sys->con, stream, data, size);     // emu_run prints it from win_console_output
 }
 
 u32 win_console_read(WinConsole* c, void* buf, u32 size) {

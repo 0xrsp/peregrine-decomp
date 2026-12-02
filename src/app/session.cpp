@@ -24,6 +24,46 @@ Session* session_create() {
     return mem ? new (mem) Session() : nullptr;     // atomics constructed in place
 }
 
+// Frees a generation that was never adopted by the UI (no UI callbacks, safe on any thread).
+static void free_unadopted(Generation* g) {
+    if (!g) return;
+    listing_free(&g->lix);
+    analysis_free(&g->an);
+    free(g);
+}
+
+static void on_analysis_preview(void* user, Analysis* pv, u32 stage) {
+    Session* s = (Session*)user;
+    if (s->progress.cancel.load(std::memory_order_relaxed)) {
+        analysis_free(pv);
+        return;
+    }
+    Generation* g = (Generation*)calloc(1, sizeof(Generation));
+    if (!g) { analysis_free(pv); return; }
+    g->an = *pv;
+    *pv = {};
+    g->preview_stage = stage;
+    const f64 t1 = timer_now();
+    g->analysis_ms = (t1 - s->started) * 1000.0;
+    if (!listing_build(&g->lix, &g->an, &s->progress.cancel)) {
+        analysis_free(&g->an);
+        free(g);
+        return;
+    }
+    g->index_ms = (timer_now() - t1) * 1000.0;
+    free_unadopted(s->ready.exchange(g, std::memory_order_acq_rel));
+    session_notify();
+}
+
+static f64 preview_delay_s() {
+    char env[32] = {};
+    if (GetEnvironmentVariableA("PEREGRINE_PREVIEW_MS", env, sizeof(env)) && env[0]) {
+        const f64 ms = atof(env);
+        return ms < 0.0 ? -1.0 : ms * 0.001;
+    }
+    return 0.20;
+}
+
 static DWORD WINAPI analysis_thread(void* param) {
     Session* s = (Session*)param;
     Generation* g = (Generation*)calloc(1, sizeof(Generation));
@@ -43,9 +83,10 @@ static DWORD WINAPI analysis_thread(void* param) {
         }
     }
     if (ok) {
-        s->ready.store(g, std::memory_order_release);
+        free_unadopted(s->ready.exchange(g, std::memory_order_acq_rel));
     } else {
         free(g);
+        free_unadopted(s->ready.exchange(nullptr, std::memory_order_acq_rel));
         s->progress.phase.store(AP_IDLE, std::memory_order_relaxed);
     }
     session_notify();
@@ -75,7 +116,7 @@ static void stop_worker(Session* s) {
     if (!s->worker) return;
     s->progress.cancel.store(true, std::memory_order_relaxed);
     join_worker(s);
-    free_generation(s->ready.exchange(nullptr));
+    free_unadopted(s->ready.exchange(nullptr));
 }
 
 static void start_worker(Session* s) {
@@ -83,6 +124,12 @@ static void start_worker(Session* s) {
     s->progress.round.store(0, std::memory_order_relaxed);
     s->progress.insns.store(0, std::memory_order_relaxed);
     s->progress.cancel.store(false, std::memory_order_relaxed);
+    // Publish partial previews during initial analysis (not when re-analysing over an already complete generation).
+    const f64 delay = preview_delay_s();
+    const bool want_preview = delay >= 0.0 && (!s->gen || s->gen->preview_stage != APV_NONE);
+    s->progress.on_preview = want_preview ? on_analysis_preview : nullptr;
+    s->progress.preview_user = s;
+    s->progress.preview_after_s = delay;
     db_analysis_options(&s->db, &s->opts);      // a copy: the worker never reads the database
     s->db.analysis_dirty = false;
     s->started = timer_now();
@@ -224,7 +271,7 @@ bool session_reanalyze(Session* s) {
 
 bool session_save(Session* s, char* err, u32 err_cap) {
     if (!s->loaded) return false;
-    db_set_analysis(&s->db, s->an);     // the current generation goes into the .pgdb's analysis cache
+    db_set_analysis(&s->db, session_is_preview(s) ? nullptr : s->an);     // never cache a partial preview in .pgcache
     const bool ok = db_save(&s->db, s->ctx.db_path, err, err_cap);
     db_set_analysis(&s->db, nullptr);
     return ok;
@@ -263,7 +310,7 @@ bool session_poll(Session* s) {
         if (s->worker && WaitForSingleObject((HANDLE)s->worker, 0) == WAIT_OBJECT_0) join_worker(s);   // failed / cancelled
         return false;
     }
-    if (s->worker) join_worker(s);  // already past the analysis: returns at once
+    if (!g->preview_stage && s->worker) join_worker(s);  // final generation: worker is done, returns at once
     free_generation(s->gen);        // nothing reads it between frames
     s->gen = g;
     s->an = &g->an;
@@ -282,9 +329,13 @@ bool session_busy(const Session* s) {
     return s->worker != nullptr;
 }
 
+bool session_is_preview(const Session* s) {
+    return s && s->gen && s->gen->preview_stage != APV_NONE;
+}
+
 f32 session_progress(const Session* s) {
     if (!session_busy(s)) return 1.0f;
-    if (s->indexing.load(std::memory_order_relaxed)) return 0.95f;
+    if (s->indexing.load(std::memory_order_relaxed)) return 0.96f;
     const u32 phase = s->progress.phase.load(std::memory_order_relaxed);
     // Discovery dominates; its rounds get most of the bar.
     switch (phase) {
@@ -294,7 +345,8 @@ f32 session_progress(const Session* s) {
         }
         case AP_CFG: return 0.75f;
         case AP_XREFS: return 0.82f;
-        case AP_STRINGS: return 0.90f;
+        case AP_STRINGS: return 0.88f;
+        case AP_LATE: return 0.92f;
         default: return 0.05f;
     }
 }

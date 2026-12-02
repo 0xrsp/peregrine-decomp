@@ -614,37 +614,55 @@ static void infer_noreturn(Builder* b) {
 
 // Export names (display form: demangled), and "j_<import>" for functions that are a single jump through an import
 // slot.
-void name_functions(Builder* b) {
-    for (u32 f = 0; f < b->funcs.count; ++f) {
-        Func* fn = &b->funcs.data[f];
-        const Symbol* s = program_symbol_at(b->prog, fn->start);
+static const SigHit* find_sig_hit(const SigHit* hits, u32 count, Rva rva) {
+    u32 lo = 0, hi = count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (hits[mid].rva < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < count && hits[lo].rva == rva ? &hits[lo] : nullptr;
+}
+
+void name_functions_tables(const Program* prog, Arena* arena, Func* funcs, u32 func_count, const Block* blocks,
+                           const Insn* insns, const SigHit* sig_hits, u32 sig_hit_count) {
+    const Image* img = &prog->img;
+    for (u32 f = 0; f < func_count; ++f) {
+        Func* fn = &funcs[f];
+        const Symbol* s = program_symbol_at(prog, fn->start);
         if (s && (s->kind == SYM_EXPORT || s->kind == SYM_FILE)) fn->name = s->display;    // file names beat j_ (name@plt)
-        for (const Symbol* e = b->prog->syms + b->prog->sym_count; !fn->name && s && s < e && s->rva == fn->start; ++s)
+        for (const Symbol* e = prog->syms + prog->sym_count; !fn->name && s && s < e && s->rva == fn->start; ++s)
             if (s->kind == SYM_PDB || s->kind == SYM_DEBUG) fn->name = s->display;  // debug-info name when there is no other
         if (!fn->name) {                                    // library signature: never over a file / debug name
-            const SigHit* h = sig_hit_at(b, fn->start);
+            const SigHit* h = find_sig_hit(sig_hits, sig_hit_count, fn->start);
             if (h) {
                 fn->name = h->display;
                 fn->flags |= FN_SIG;
             }
         }
+        if (!fn->block_count) continue;
         // One jump through an import slot, optionally behind endbr64 / endbr32 (IBT PLT stubs).
-        const u32 first = b->blocks.data[fn->first_block].first_insn;
-        const u8* code = b->img->mem + fn->start;
-        const bool endbr = fn->insn_count == 2 && b->blocks.data[fn->first_block].insn_count == 2 &&
-                           b->img->mem_size - fn->start >= 4 && code[0] == 0xF3 && code[1] == 0x0F && code[2] == 0x1E &&
+        const u32 first = blocks[fn->first_block].first_insn;
+        const u8* code = img->mem + fn->start;
+        const bool endbr = fn->insn_count == 2 && blocks[fn->first_block].insn_count == 2 &&
+                           img->mem_size - fn->start >= 4 && code[0] == 0xF3 && code[1] == 0x0F && code[2] == 0x1E &&
                            (code[3] == 0xFA || code[3] == 0xFB);
         if (fn->insn_count != 1 && !endbr) continue;
-        const Insn& in = b->insns.data[first + (endbr ? 1 : 0)];
+        const Insn& in = insns[first + (endbr ? 1 : 0)];
         if (in.flow != FLOW_JMP_IND || in.target == RVA_NONE) continue;
-        const Symbol* imp = program_symbol_at(b->prog, in.target);
+        const Symbol* imp = program_symbol_at(prog, in.target);
         if (!imp || imp->kind != SYM_IMPORT) continue;
         fn->flags |= FN_THUNK;
         if (fn->name) continue;
         char tmp[300];
         const int len = snprintf(tmp, sizeof(tmp), "j_%s", imp->display);
-        fn->name = arena_strdup(&b->a->arena, tmp, (u64)(len < (int)sizeof(tmp) ? len : (int)sizeof(tmp) - 1));
+        fn->name = arena_strdup(arena, tmp, (u64)(len < (int)sizeof(tmp) ? len : (int)sizeof(tmp) - 1));
     }
+}
+
+void name_functions(Builder* b) {
+    name_functions_tables(b->prog, &b->a->arena, b->funcs.data, b->funcs.count, b->blocks.data, b->insns.data,
+                          b->sig_hits.data, b->sig_hits.count);
 }
 
 namespace {

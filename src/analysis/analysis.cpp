@@ -53,7 +53,7 @@ void pass_time(Builder* b, u32 pass, f64 t0) {
 
 const char* analysis_phase_name(u32 phase) {
     static const char* const names[AP_COUNT] = { "idle", "discovering code", "building functions", "cross references",
-                                                 "strings", "done" };
+                                                 "strings", "late passes", "done" };
     return phase < AP_COUNT ? names[phase] : "?";
 }
 
@@ -73,13 +73,17 @@ struct CopyPlan {
 
 static constexpr u64 COPY_PIECE = 1 * MiB;
 
-template <class T> static T* copy_out(CopyPlan* plan, const Vec<T>& v) {
-    T* p = arena_push_array<T>(plan->arena, v.count ? v.count : 1);
-    if (!p || !v.count) return p;
-    const u64 size = (u64)v.count * sizeof(T);
-    if (plan->count < ARRAY_COUNT(plan->items)) plan->items[plan->count++] = { p, v.data, size };
-    else memcpy(p, v.data, size);
+template <class T> static T* copy_raw(CopyPlan* plan, const T* src, u32 count) {
+    T* p = arena_push_array<T>(plan->arena, count ? count : 1);
+    if (!p || !count) return p;
+    const u64 size = (u64)count * sizeof(T);
+    if (plan->count < ARRAY_COUNT(plan->items)) plan->items[plan->count++] = { p, src, size };
+    else memcpy(p, src, size);
     return p;
+}
+
+template <class T> static T* copy_out(CopyPlan* plan, const Vec<T>& v) {
+    return copy_raw(plan, v.data, v.count);
 }
 
 static void copy_pieces(void* arg) {
@@ -170,6 +174,173 @@ static bool same(const Vec<Rva>& x, const Vec<Rva>& y) {
     return x.count == y.count && (!x.count || !memcmp(x.data, y.data, (size_t)x.count * sizeof(Rva)));
 }
 
+// Copies a string into `dst` when it lives inside `src` (so a preview Analysis owns all of its strings and never
+// dangles if the worker's in-progress Analysis is cancelled or freed). Strings in Program / SigSet stay shared.
+static bool clone_str_into(const Arena* src, Arena* dst, const char** slot) {
+    const char* s = *slot;
+    if (!s || !src->base) return true;
+    const uintptr_t p = (uintptr_t)s, lo = (uintptr_t)src->base;
+    if (p < lo || p >= lo + src->used) return true;
+    const char* copy = arena_strdup(dst, s, strlen(s));
+    if (!copy) return false;
+    *slot = copy;
+    return true;
+}
+
+static bool clone_rtti_and_labels(const Arena* src, Analysis* pv) {
+    for (u32 i = 0; i < pv->rtti.class_count; ++i)
+        if (!clone_str_into(src, &pv->arena, &pv->rtti.classes[i].name) ||
+            !clone_str_into(src, &pv->arena, &pv->rtti.classes[i].display))
+            return false;
+    for (u32 i = 0; i < pv->rtti.vtable_count; ++i)
+        if (!clone_str_into(src, &pv->arena, &pv->rtti.vtables[i].name) ||
+            !clone_str_into(src, &pv->arena, &pv->rtti.vtables[i].display))
+            return false;
+    for (u32 i = 0; i < pv->label_count; ++i)
+        if (!clone_str_into(src, &pv->arena, &pv->labels[i].name)) return false;
+    return true;
+}
+
+// Self-contained preview after round 1 (instructions, CFG, functions, switches, RTTI, signatures; no xrefs / strings /
+// frames / EH / late passes yet). Never mutates `b`.
+static bool snapshot_round(const Builder* b, Analysis* pv) {
+    *pv = {};
+    pv->prog = b->prog;
+    if (!arena_init(&pv->arena, ARENA_RESERVE)) return false;
+    CopyPlan plan = { &pv->arena, {}, 0, {} };
+    const u32 mem = b->img->mem_size ? b->img->mem_size : 1;
+    pv->bytes = copy_raw(&plan, b->bytes, mem);
+    pv->insns = copy_out(&plan, b->insns);
+    pv->blocks = copy_out(&plan, b->blocks);
+    pv->edges = copy_out(&plan, b->edges);
+    pv->funcs = copy_out(&plan, b->funcs);
+    pv->xrefs = arena_push_array<Xref>(&pv->arena, 1);
+    pv->xrefs_by_from = arena_push_array<u32>(&pv->arena, 1);
+    pv->strings = arena_push_array<StrLit>(&pv->arena, 1);
+    pv->sig_hits = copy_out(&plan, b->sig_hits);
+    pv->sig_hit_count = b->sig_hits.count;
+    pv->seg_runs = copy_out(&plan, b->seg_runs);
+    pv->seg_run_count = pv->seg_runs ? b->seg_runs.count : 0;
+    pv->overlaps = b->overlaps.count ? copy_out(&plan, b->overlaps) : nullptr;
+    pv->overlap_count = pv->overlaps ? b->overlaps.count : 0;
+    const DepthState& d = b->d;
+    pv->switches = copy_out(&plan, d.switches);
+    pv->switch_count = d.switches.count;
+    pv->eh = { arena_push_array<EhFunc>(&pv->arena, 1), 0, arena_push_array<EhScope>(&pv->arena, 1), 0,
+               arena_push_array<EhTry>(&pv->arena, 1), 0, arena_push_array<EhCatch>(&pv->arena, 1), 0,
+               arena_push_array<EhUnwind>(&pv->arena, 1), 0, arena_push_array<EhIpState>(&pv->arena, 1), 0,
+               arena_push_array<EhFunclet>(&pv->arena, 1), 0, arena_push_array<EhCallSite>(&pv->arena, 1), 0 };
+    pv->rtti = { copy_out(&plan, d.classes), d.classes.count, copy_out(&plan, d.bases), d.bases.count,
+                 copy_out(&plan, d.vtables), d.vtables.count };
+    pv->labels = copy_out(&plan, d.labels);
+    pv->label_count = d.labels.count;
+    bool ok = pv->bytes && pv->insns && pv->blocks && pv->edges && pv->funcs && pv->xrefs && pv->xrefs_by_from &&
+              pv->strings && pv->sig_hits && pv->seg_runs && (!b->overlaps.count || pv->overlaps) && pv->switches &&
+              pv->eh.funcs && pv->eh.scopes && pv->eh.tries && pv->eh.catches && pv->eh.unwinds && pv->eh.ips &&
+              pv->eh.funclets && pv->eh.sites && pv->rtti.classes && pv->rtti.bases && pv->rtti.vtables && pv->labels;
+    if (!ok) { analysis_free(pv); return false; }
+    run_copies(&plan);
+    pv->insn_count = b->insns.count;
+    pv->block_count = b->blocks.count;
+    pv->edge_count = b->edges.count;
+    pv->func_count = b->funcs.count;
+    if (pv->switch_count > 1) {
+        SwitchTable* tmp = (SwitchTable*)malloc((size_t)pv->switch_count * sizeof(SwitchTable));
+        if (!tmp) { analysis_free(pv); return false; }
+        radix_sort(pv->switches, tmp, pv->switch_count, [](const SwitchTable& t) { return t.jmp; });
+        free(tmp);
+    }
+    if (pv->overlap_count > 1) {
+        OverlapInsn* tmp = (OverlapInsn*)malloc((size_t)pv->overlap_count * sizeof(OverlapInsn));
+        if (!tmp) { analysis_free(pv); return false; }
+        radix_sort(pv->overlaps, tmp, pv->overlap_count, [](const OverlapInsn& x) { return x.rva; });
+        free(tmp);
+    }
+    if (pv->label_count > 1) {
+        MetaLabel* tmp = (MetaLabel*)malloc((size_t)pv->label_count * sizeof(MetaLabel));
+        if (!tmp) { analysis_free(pv); return false; }
+        radix_sort(pv->labels, tmp, pv->label_count, [](const MetaLabel& l) { return l.rva; });
+        free(tmp);
+        u32 n = 0;
+        for (u32 i = 0; i < pv->label_count; ++i)
+            if (!n || pv->labels[n - 1].rva != pv->labels[i].rva) pv->labels[n++] = pv->labels[i];
+        pv->label_count = n;
+    }
+    if (!clone_rtti_and_labels(&b->a->arena, pv)) { analysis_free(pv); return false; }
+    name_functions_tables(pv->prog, &pv->arena, pv->funcs, pv->func_count, pv->blocks, pv->insns, pv->sig_hits,
+                          pv->sig_hit_count);
+    pv->stats = b->a->stats;
+    pv->stats.sig_sets = b->sig_count;
+    pv->stats.sig_matches = b->sig_hits.count;
+    pv->stats.noreturn_funcs = 0;
+    for (u32 f = 0; f < pv->func_count; ++f) pv->stats.noreturn_funcs += (pv->funcs[f].flags & FN_NORETURN) != 0;
+    pv->stats.indirect_jumps = b->indirect_jumps;
+    pv->stats.switches = b->switches;
+    pv->stats.computed_jumps = b->d.computed_jumps;
+    pv->stats.bad_paths = b->bad_paths;
+    return true;
+}
+
+// Self-contained preview of `src` right after PASS_FINISH (all core tables complete; late passes objc / crypto /
+// syscalls / vm / dynimports still to run on `src`).
+static bool snapshot_analysis(const Analysis* src, Analysis* pv) {
+    *pv = {};
+    pv->prog = src->prog;
+    if (!arena_init(&pv->arena, ARENA_RESERVE)) return false;
+    CopyPlan plan = { &pv->arena, {}, 0, {} };
+    const u32 mem = src->prog->img.mem_size ? src->prog->img.mem_size : 1;
+    pv->bytes = copy_raw(&plan, src->bytes, mem);
+    pv->insns = copy_raw(&plan, src->insns, src->insn_count);
+    pv->blocks = copy_raw(&plan, src->blocks, src->block_count);
+    pv->edges = copy_raw(&plan, src->edges, src->edge_count);
+    pv->funcs = copy_raw(&plan, src->funcs, src->func_count);
+    pv->xrefs = copy_raw(&plan, src->xrefs, src->xref_count);
+    pv->xrefs_by_from = copy_raw(&plan, src->xrefs_by_from, src->xref_count);
+    pv->strings = copy_raw(&plan, src->strings, src->string_count);
+    pv->sig_hits = copy_raw(&plan, src->sig_hits, src->sig_hit_count);
+    pv->seg_runs = copy_raw(&plan, src->seg_runs, src->seg_run_count);
+    pv->overlaps = src->overlap_count ? copy_raw(&plan, src->overlaps, src->overlap_count) : nullptr;
+    pv->switches = copy_raw(&plan, src->switches, src->switch_count);
+    pv->eh = { copy_raw(&plan, src->eh.funcs, src->eh.func_count), src->eh.func_count,
+               copy_raw(&plan, src->eh.scopes, src->eh.scope_count), src->eh.scope_count,
+               copy_raw(&plan, src->eh.tries, src->eh.try_count), src->eh.try_count,
+               copy_raw(&plan, src->eh.catches, src->eh.catch_count), src->eh.catch_count,
+               copy_raw(&plan, src->eh.unwinds, src->eh.unwind_count), src->eh.unwind_count,
+               copy_raw(&plan, src->eh.ips, src->eh.ip_count), src->eh.ip_count,
+               copy_raw(&plan, src->eh.funclets, src->eh.funclet_count), src->eh.funclet_count,
+               copy_raw(&plan, src->eh.sites, src->eh.site_count), src->eh.site_count };
+    pv->rtti = { copy_raw(&plan, src->rtti.classes, src->rtti.class_count), src->rtti.class_count,
+                 copy_raw(&plan, src->rtti.bases, src->rtti.base_count), src->rtti.base_count,
+                 copy_raw(&plan, src->rtti.vtables, src->rtti.vtable_count), src->rtti.vtable_count };
+    pv->frames = { src->frames.frames ? copy_raw(&plan, src->frames.frames, src->func_count) : nullptr,
+                   src->frames.slots ? copy_raw(&plan, src->frames.slots, src->frames.slot_count) : nullptr,
+                   src->frames.slot_count };
+    pv->labels = copy_raw(&plan, src->labels, src->label_count);
+    bool ok = pv->bytes && pv->insns && pv->blocks && pv->edges && pv->funcs && pv->xrefs && pv->xrefs_by_from &&
+              pv->strings && pv->sig_hits && pv->seg_runs && (!src->overlap_count || pv->overlaps) && pv->switches &&
+              pv->eh.funcs && pv->eh.scopes && pv->eh.tries && pv->eh.catches && pv->eh.unwinds && pv->eh.ips &&
+              pv->eh.funclets && pv->eh.sites && pv->rtti.classes && pv->rtti.bases && pv->rtti.vtables &&
+              (!src->frames.frames || pv->frames.frames) && (!src->frames.slots || pv->frames.slots) && pv->labels;
+    if (!ok) { analysis_free(pv); return false; }
+    run_copies(&plan);
+    pv->insn_count = src->insn_count;
+    pv->block_count = src->block_count;
+    pv->edge_count = src->edge_count;
+    pv->func_count = src->func_count;
+    pv->xref_count = src->xref_count;
+    pv->string_count = src->string_count;
+    pv->sig_hit_count = src->sig_hit_count;
+    pv->seg_run_count = src->seg_run_count;
+    pv->overlap_count = src->overlap_count;
+    pv->switch_count = src->switch_count;
+    pv->label_count = src->label_count;
+    pv->stats = src->stats;
+    for (u32 i = 0; i < pv->func_count; ++i)
+        if (!clone_str_into(&src->arena, &pv->arena, &pv->funcs[i].name)) { analysis_free(pv); return false; }
+    if (!clone_rtti_and_labels(&src->arena, pv)) { analysis_free(pv); return false; }
+    return true;
+}
+
 bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, const AnalysisOptions* opts) {
     static const AnalysisOptions no_opts = {};
     *a = {};
@@ -215,6 +386,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     // Discovery depends on which calls return, and that is only known once functions exist: repeat until the
     // set of noreturn targets stops changing (usually 2-3 rounds).
     bool ok = true;
+    f64 preview_s = 0.0;
     Vec<Rva> next = {};
     for (u32 round = 0; ok && round < MAX_ROUNDS; ++round) {
         if (progress) progress->round.store(round + 1, std::memory_order_relaxed);
@@ -233,15 +405,24 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.ms_sigs += (timer_now() - t5) * 1000.0;
         pass_time(&b, PASS_SIGS, t5);
         collect_noreturn(&b, &next);
-        if (same(next, b.noret)) break;
-        // The confirmation round would reproduce this one exactly: adopt its result without running it (it still
-        // counts as a round, as it would have run).
-        const bool replay = !noreturn_change_reached(&b, b.noret, next);
-        Vec<Rva> t = b.noret; b.noret = next; next = t;
-        if (replay) {
-            if (round + 1 < MAX_ROUNDS) a->stats.rounds = round + 2;
-            break;
+        const bool done_rounds = same(next, b.noret);
+        bool replay = false;
+        if (!done_rounds) {
+            // The confirmation round would reproduce this one exactly: adopt its result without running it (it still
+            // counts as a round, as it would have run).
+            replay = !noreturn_change_reached(&b, b.noret, next);
+            Vec<Rva> t = b.noret; b.noret = next; next = t;
+            if (replay && round + 1 < MAX_ROUNDS) a->stats.rounds = round + 2;
         }
+        if (round == 0 && b.progress && b.progress->on_preview && !cancelled(&b) &&
+            timer_now() - t0 - preview_s >= b.progress->preview_after_s) {
+            const f64 tpv = timer_now();
+            Analysis pv = {};
+            if (snapshot_round(&b, &pv)) b.progress->on_preview(b.progress->preview_user, &pv, APV_ROUND1);
+            preview_s += timer_now() - tpv;
+            if (cancelled(&b)) { ok = false; break; }
+        }
+        if (done_rounds || replay) break;
     }
     vec_free(&next);
     // Stack frames only read the finished functions / blocks / instructions: they run on a job next to names,
@@ -343,6 +524,15 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     Job free_job;
     job_start(&free_job, [](void* p) { free_builder((Builder*)p); }, &b);
     a->stats.ms_pass[PASS_FINISH] = (timer_now() - t7) * 1000.0;
+    if (ok && b.progress && b.progress->on_preview && !cancelled(&b) &&
+        timer_now() - t0 - preview_s >= b.progress->preview_after_s) {
+        const f64 tpv = timer_now();
+        Analysis pv = {};
+        if (snapshot_analysis(a, &pv)) b.progress->on_preview(b.progress->preview_user, &pv, APV_CORE);
+        preview_s += timer_now() - tpv;
+        if (cancelled(&b)) ok = false;
+    }
+    set_phase(&b, AP_LATE);
     f64 tp = timer_now();
     ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
     a->stats.ms_pass[PASS_OBJC] = (timer_now() - tp) * 1000.0;
@@ -392,7 +582,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         analysis_free(a);
         return false;
     }
-    a->stats.ms_total = (timer_now() - t0) * 1000.0;
+    a->stats.ms_total = (timer_now() - t0 - preview_s) * 1000.0;
     set_phase(&b, AP_DONE);
     return true;
 }

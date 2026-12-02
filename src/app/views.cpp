@@ -925,8 +925,9 @@ static void draw_status_bar() {
                 const AnalysisProgress& pr = s->progress;
                 theme_progress(session_progress(s), floorf(ImGui::GetFontSize() * 0.45f), ImGui::GetFontSize() * 8.0f);
                 ImGui::SameLine();
-                ImGui::Text("Analyzing: %s (round %u, %u instructions)  %.1f s", session_phase(s), pr.round.load(), pr.insns.load(),
-                            timer_now() - s->started);
+                ImGui::Text("%s: %s (round %u, %u instructions)  %.1f s",
+                            session_is_preview(s) ? "Preview — analyzing" : "Analyzing",
+                            session_phase(s), pr.round.load(), pr.insns.load(), timer_now() - s->started);
             } else if (s && s->loaded) {
                 char name[256];
                 const Nav* nv = ui_nav();

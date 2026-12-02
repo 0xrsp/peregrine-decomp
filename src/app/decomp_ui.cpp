@@ -834,9 +834,9 @@ void decomp_view_draw() {
     char name[256];
     decomp_options_button();
     ImGui::SameLine();
-    ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out.stats.ms_total,
-                        r->out.stats.insns, r->out.stats.vars, r->out.stats.inlined ? ", calls inlined" : "", r->out.warn[0] ? "  " : "",
-                        r->out.warn);
+    ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out.stats.ms_total,
+                        r->out.stats.insns, r->out.stats.vars, r->out.stats.inlined ? ", calls inlined" : "",
+                        session_is_preview(s) ? "  [preview]" : "", r->out.warn[0] ? "  " : "", r->out.warn);
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     const Nav* nv = ui_nav();

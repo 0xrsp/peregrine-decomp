@@ -15,6 +15,7 @@ struct Generation {                     // everything one analysis run produced
     Analysis an;
     ListingIndex lix;
     f64 analysis_ms, index_ms;
+    u32 preview_stage;                  // APV_NONE (0) = final, APV_ROUND1 / APV_CORE = partial preview
 };
 
 struct Session {
@@ -68,7 +69,8 @@ void session_stop_analysis(Session* s);     // stops the worker and drops the ge
 void session_close(Session* s);
 bool session_reanalyze(Session* s);     // restart the worker with the database's analysis options
 bool session_save(Session* s, char* err, u32 err_cap);     // database to ctx.db_path
-bool session_poll(Session* s);          // between frames: adopts a finished generation; true when one was adopted
+bool session_poll(Session* s);          // between frames: adopts a finished or preview generation; true when adopted
 bool session_busy(const Session* s);    // analysis running
+bool session_is_preview(const Session* s);  // current generation is a partial preview while analysis continues
 f32 session_progress(const Session* s); // 0..1 estimate for the status bar
 const char* session_phase(const Session* s);

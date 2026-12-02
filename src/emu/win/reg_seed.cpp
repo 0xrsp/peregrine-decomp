@@ -136,6 +136,21 @@ const char s_seed[] = R"SEED(
 "Hostname"="DESKTOP-PG01"
 "Domain"=""
 "NV Hostname"="DESKTOP-PG01"
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters]
+"WinSock_Registry_Version"="2.0"
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9]
+"Num_Catalog_Entries64"=dword:0
+"Num_Catalog_Entries"=dword:0
+"Next_Catalog_Entry_ID"=dword:0x3e9
+"Serial_Access_Num"=dword:1
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9\Catalog_Entries64]
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9\Catalog_Entries]
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\NameSpace_Catalog5]
+"Num_Catalog_Entries64"=dword:0
+"Num_Catalog_Entries"=dword:0
+"Serial_Access_Num"=dword:1
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\NameSpace_Catalog5\Catalog_Entries64]
+[\Registry\Machine\System\CurrentControlSet\Services\WinSock2\Parameters\NameSpace_Catalog5\Catalog_Entries]
 [\Registry\Machine\Hardware\Description\System\CentralProcessor\0]
 "ProcessorNameString"="Peregrine Virtual CPU"
 "Identifier"="Intel64 Family 6 Model 85 Stepping 7"

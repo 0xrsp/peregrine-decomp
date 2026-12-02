@@ -3,6 +3,7 @@
 // continues at ntdll!KiUserExceptionDispatcher. NtContinue / NtContinueEx / NtRaiseException / NtTestAlert, CONTEXT
 // conversion and the automatic growth of thread stacks through their guard pages (boot.h).
 #include "emu/win/process_int.h"
+#include "emu/win/sandbox.h"
 #include "emu/emu_ops.h"
 #include <stdio.h>
 
@@ -187,6 +188,7 @@ bool win_exception_deliver(WinProcess* p, const WinExceptionRecord* r, const Emu
     ++b->exceptions;
     b->last_exception_code = r->code;
     b->last_exception_address = r->address;
+    win_sandbox_on_exception(p, r);     // run report
     return true;
 }
 

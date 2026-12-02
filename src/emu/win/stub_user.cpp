@@ -3,7 +3,9 @@
 // (IDOK for MB_OK / MB_OKCANCEL, IDYES for the yes / no styles, IDABORT -> IDIGNORE... see below), and its caption and
 // text go to the system call notes, which is what an analyst wants from a sample's message box.
 #include "emu/win/apistub.h"
+#include "emu/win/sandbox.h"
 #include "emu/win/sys.h"
+#include <stdio.h>
 #include <string.h>
 
 namespace {
@@ -37,6 +39,12 @@ bool message_box(WinApiCallCtx* c, u64 text, u64 caption, u32 type, bool wide) {
     read_text(c->proc, caption, wide, cap, sizeof(cap));
     win_sys_note(c->proc, "MessageBox \"%s\": %s", cap, t);
     c->ret = default_button(type);
+    if (WinSbEvent* ev = win_sb_event(c->proc, WIN_SB_MSGBOX)) {     // run report (sandbox.h)
+        char line[260];
+        snprintf(line, sizeof(line), "%s: %s", cap, t);
+        ev->text = win_sb_text(c->proc, line);
+        ev->value = c->ret;
+    }
     return true;
 }
 

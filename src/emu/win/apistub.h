@@ -46,3 +46,5 @@ void win_api_stubs_detach(WinProcess* p, u64 base);
 void win_api_set_last_error(WinApiCallCtx* c, u32 err);
 // Calls handled so far (statistics for tools).
 u64 win_api_stub_calls(const WinProcess* p);
+// Every registered stub (a list; tests call them with hostile arguments).
+const WinApiStubReg* win_api_stub_list();

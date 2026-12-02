@@ -1,6 +1,7 @@
 // DLL-boundary stubs (apistub.h): registry, hooks on mapped images, the call convention.
 #include "emu/win/apistub.h"
 #include "emu/win/boot.h"
+#include "emu/win/sandbox.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,6 +47,7 @@ u32 on_stub(Emu* e, u64 va, void* user) {
     c.arg[3] = e->cpu.gpr[EMU_R9];
     if (!win_read(h->p, rsp, &c.ret_addr, 8)) return EMU_HOOK_CONTINUE;    // let the real code fault
     for (u32 i = 4; i < 8; ++i) win_read(h->p, rsp + 0x28 + 8 * (u64)(i - 4), &c.arg[i], 8);
+    win_sandbox_on_stub(h->p, e, va);           // the API trace records the call (the stub may skip the export)
     if (!h->reg->fn(&c)) return EMU_HOOK_CONTINUE;
     if (WinApiStubState* s = state(h->p, false)) ++s->calls;
     e->cpu.gpr[EMU_RAX] = c.ret;
@@ -117,5 +119,7 @@ void win_api_set_last_error(WinApiCallCtx* c, u32 err) {
     const u64 teb = c->emu->cpu.gs_base;
     if (teb) win_write(c->proc, teb + WIN_TEB_LAST_ERROR, &err, 4);
 }
+
+const WinApiStubReg* win_api_stub_list() { return s_first; }
 
 u64 win_api_stub_calls(const WinProcess* p) { return p->boot && p->boot->api_stubs ? p->boot->api_stubs->calls : 0; }

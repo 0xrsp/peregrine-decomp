@@ -5427,6 +5427,13 @@ static u32 call_target_func(OutState* O, u32 call) {
 static u8 inline_tier(OutState* O, u32 call, u32 fn) {
     Decompiler* d = O->dc;
     if (O->il || d->nest || fn == NONE || fn == O->f->func) return INL_NO;
+    // a virtual call names the declared method, an override may run instead (CIL: MethodDef virtual, not final)
+    const PirOp& cop = O->f->ops.data[call];
+    if (cop.kind == P_MCALL && (cop.aux == VCK_VIRTUAL || cop.aux == VCK_INTERFACE) && O->f->an->funcs[fn].isa == ISA_CIL) {
+        const VmModule* vm = O->f->prog->img.vm;
+        const u32 m = vm ? vm_method_starting(vm, O->f->an->funcs[fn].start) : VM_NONE;
+        if (m != VM_NONE && m < vm->method_count && (vm->methods[m].flags & 0x40) && !(vm->methods[m].flags & 0x20)) return INL_NO;
+    }
     const DecompOptions& opt = d->opt;
     u8 tier = opt.inline_mode == DINL_NONE ? INL_NO : opt.inline_mode == DINL_SMALL ? INL_SMALL : INL_AUTO;
     if (opt.inline_choice) {

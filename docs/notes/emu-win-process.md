@@ -25,7 +25,7 @@ see "Joined with the system call part" for the duplicates to clean up.
 | `src/emu/win/peb_tls.cpp` | `NtSetInformationProcess(ProcessTlsInformation)` on the TEBs; other classes forward to the registered handler |
 | `src/emu/win/except.cpp` | Hardware exception -> NTSTATUS record, delivery to `KiUserExceptionDispatcher`, `NtContinue`, `NtContinueEx`, `NtRaiseException`, CONTEXT conversion, stack growth through guard pages |
 | `src/emu/win/sched.cpp` | Clock (KUSER time fields), threads (`win_thread_create` ...), waits, the scheduler (`win_process_run`), the syscall entry wrapper |
-| `src/api/cmds_emu_run.cpp` | `emu_run <exe> [--dlls dir] [--max-insns N] [--time-ms N] [--trace syscalls\|api] [--trace-limit N] [--args "..."] [--stdin "..."] [--console] [--stop-on-unknown]` |
+| `src/api/cmds_emu_run.cpp` | `emu-run <exe> [--dlls dir] [--max-insns N] [--time-ms N] [--trace syscalls\|api] [--trace-limit N] [--args "..."] [--stdin "..."] [--console] [--stop-on-unknown]` (MCP `emu_run`) |
 | `tests/test_emu_win_process.cpp` | 10 tests: layouts vs SDK headers and vs the host kernel's own structures, mapping / relocation, exceptions, stack growth, NLS, TLS info, scheduler / clock, fixtures, a run into ntdll |
 | `tests/fixtures/emu_win.cmake`, `emu_nocrt.c`, `emu_hello.c` | Sandbox targets: no-CRT (kernel32 only: console write, file round trip, exit 42) and static-CRT hello world (printf, stdio file, exit 7) |
 
@@ -109,9 +109,8 @@ WinThread.wake_at, win_now in instructions (100 per 100 ns tick), `win_thread_cr
     wrapper for that class (peb_tls.cpp) and forwards every other class to the registered handler. Recommendation:
     delete class 35 from `sys_proc.cpp`.
   - `NtTestAlert` is registered here (except.cpp); the system call part has none since b2dea2f.
-- `WinBoot.opts` (image_host, stdin, console_mode) and `WinBoot.image_data / image_size` exist for the system call
-  part's setup hook; it does not read them yet (its VFS gets the sample only through its own paths, `emu_run
-  --stdin / --console` have no effect until it does).
+- `WinBoot.opts` (stdin, console_mode) and `WinBoot.image_data / image_size` are read by the system call part's
+  setup hook (`setup_sys`, integration merge): the sample's file is in the VFS and `emu-run --stdin / --console` apply.
 
 ## Duplicate type names / ODR
 
@@ -212,10 +211,8 @@ None: bring-up types are `Win*` names not used by the system call part (`WinImag
    Needs: a named SharedSection object with that content, `NtConnectPort` / `NtAlpcConnectPort` for ApiPort,
    probably `NtRequestWaitReplyPort` / `NtAlpcSendWaitReceivePort` answers for CsrClientCallServer messages.
 2. The two scratch patches above (system call part).
-3. After the CPU parts merge, `win_context_from_cpu` / `win_cpu_from_context` should also copy the x87 / MMX state
-   now in `EmuCpu` (fcw, fsw, ftw, fop, fip, fdp, st[8]) into / from CONTEXT.FltSave (offsets: XMM_SAVE_AREA32 at
-   0x100: ControlWord +0, StatusWord +2, TagWord +4 (abridged), ErrorOpcode +6, ErrorOffset +8, DataOffset +0x10,
-   FloatRegisters +0x20).
+3. Done in the integration merge: `win_context_from_cpu` / `win_cpu_from_context` copy the x87 / MMX state of
+   `EmuCpu` (fcw, fsw, ftw, fop, fip, fdp, st[8]) into / from CONTEXT.FltSave in the fxsave64 layout.
 
 ## Known gaps
 

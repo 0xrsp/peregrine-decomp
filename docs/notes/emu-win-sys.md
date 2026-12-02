@@ -43,7 +43,7 @@ the std handles go into the process parameters). Afterwards, so the program can 
 win_process_create(&p, &e, exe, size, L"sample.exe", &opts, err, sizeof(err));
 win_sys_set_sample(&p, exe, size);                 // the sample's bytes at its image path in the VFS
 win_process_run(&p, &ro);
-win_console_output(p.sys->con, WIN_CON_STDOUT, &n);      // also in p.boot->con_out (emu_run prints that)
+win_console_output(p.sys->con, WIN_CON_STDOUT, &n);      // emu-run prints this
 for (i < win_vfs_changed_count(p.vfs)) win_vfs_report_at(p.vfs, i, &r);  // path, change bits, size, sha256, head
 for (i < win_reg_changed_count(p.reg)) win_reg_changed_at(p.reg, i, &c);
 for (i; win_sys_note_at(&p, i); ++i) ...           // unimplemented info classes, unknown ports / sections ...
@@ -161,8 +161,5 @@ threads, cookie). The unit tests give such a process a bare `WinBoot` so waits u
   strings come from `en-US\hostname.exe.mui` next to the image, and the sample lives on the Desktop
   (`NtGetMUIRegistryInfo` is also unimplemented); `whoami.exe` / `where.exe` fail DLL initialization on ALPC
   (`NtAlpcSendWaitReceivePort`: RPC / combase, plan step 4's DLL-boundary stubs).
-- The bring-up's own test ("bring-up of the emu fixtures") uses a 5 M instruction limit that the fixtures now exceed
-  (they reach exit at 6–8 M): the integrator should raise it.
-- Merge conflicts the integrator will meet combining all branches (seen in a scratch merge, not caused by this part):
-  `src/emu/cpu.h` (`fcw, fsw` added by both flow and SSE: keep one), `src/emu/cpu.cpp` (initial `fcw` 0x27F vs 0x37F:
-  Windows threads use 0x27F), `tests/emu_diff.h` (`ED_OWN_UNDEF` vs `ED_ALIGN16` / `ED_MXCSR_EXC` share values).
+- Integration merge: the bring-up fixture test's limit is 12 M; `EmuCpu` keeps the SSE part's x87 fields with reset
+  fcw 0x27F; `ED_OWN_UNDEF` is 128.

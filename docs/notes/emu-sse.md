@@ -14,7 +14,7 @@ integrator: fold "Decisions" into DESIGN.md §12, "Measured" into §14, "How it 
 | `src/emu/ops_sse_int.cpp` | Packed integer / logical / shuffle / unpack / blend / insert / extract: one `op_vec` with an operation switch (aux) + ptest, pinsr*, pextr*, extractps |
 | `src/emu/ops_sse_fp.cpp` | Floating point through the host SSE unit (below): add sub mul div min max sqrt rcp rsqrt (ps ss pd sd), hadd / hsub / addsub, cmp* (imm8 0..7), round* (imm8 0..15), cvt* (all xmm / GPR forms, truncating ones), comis / ucomis, dpps / dppd |
 | `src/emu/ops_sse_str.cpp` | pcmpestri / pcmpestrm / pcmpistri / pcmpistrm, every imm8 mode (software, from the SDM's definition) |
-| `src/emu/cpu.h` / `cpu.cpp` | +x87 / MMX state as fxsave stores it (`fcw fsw ftw fop fip fdp st[8][16]`), `fcw = 0x037F` on reset |
+| `src/emu/cpu.h` / `cpu.cpp` | +x87 / MMX state as fxsave stores it (`fcw fsw ftw fop fip fdp st[8][16]`), `fcw = 0x027F` on reset (Windows x64 threads; integration merge) |
 | `tests/test_emu_sse.cpp` | 530 differential forms, pcmpXstrX vs host intrinsics for all 128 imm8 values with structured strings, fxsave / fxrstor, #XM, alignment, speed |
 | `tests/emu_diff.h/.cpp` | +`ED_ALIGN16`, +`ED_MXCSR_EXC` (unmasked exceptions; compares MXCSR and XMM from the fault context after #XM), Windows' single-exception `STATUS_FLOAT_*` codes count as #XM |
 

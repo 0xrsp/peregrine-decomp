@@ -27,7 +27,7 @@ and "How to" to §6.18.
   model's `rand_seed` and `icount`, CF = 1); `int n` (moved here from the core, see decisions); privileged instructions
   as #GP; unreported features as #UD; `lfence` / `mfence` / `sfence` / every `prefetch*` / `fnop` as no-ops;
   `clflush` / `clflushopt` / `clwb` checked like a byte load.
-- **x87 control** (`EmuCpu.fcw`, `EmuCpu.fsw` in the former `pad0` slot, layout unchanged): `fninit` (0x37F / 0),
+- **x87 control** (`EmuCpu.fcw`, `EmuCpu.fsw`: the SSE part's fxsave fields after the integration merge): `fninit` (0x37F / 0),
   `fnstcw`, `fldcw` (bit 6 reads 1, bits 7 and 13–15 read 0, as the host does), `fnstsw ax / m16`, `fnclex`, `fwait`
   (#MF when an unmasked exception is pending: never, until the x87 arithmetic exists). Reset value 0x27F (Windows x64
   initial control word); register table rows `fcw` / `fsw`.
@@ -46,7 +46,7 @@ and "How to" to §6.18.
 | `src/emu/cpuid.h/.cpp` | CPUID model (table of leaves), feature bits, lookup |
 | `src/emu/emu.h` | + `EMU_EX_REPEAT`, `Emu.run_limit`, `Emu.cpuid` |
 | `src/emu/run.cpp` | + `run_limit`, `EMU_EX_REPEAT` handling, `resume_va` kept when stopping while skipping |
-| `src/emu/cpu.h/.cpp` | `pad0` -> `fcw, fsw`; reset fcw = 0x27F; register rows `fcw` / `fsw` |
+| `src/emu/cpu.h/.cpp` | reset fcw = 0x27F; register rows `fcw` / `fsw` (the fields are the SSE part's fxsave state; `pad0` stays) |
 | `src/emu/ops_core.cpp` | `int n` row and `op_int` removed (now in ops_system.cpp) |
 | `tests/emu_diff.h/.cpp` | run-to-end, `emu_diff_snippet` |
 | `tests/test_emu_flow.cpp` | 100 diff forms, 58 snippets, unit tests (cpuid, time / rand, int / privileged, fs / gs / 0x67, rep interruption, guard pages, speed) |

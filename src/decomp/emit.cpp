@@ -726,9 +726,20 @@ static void stack_slot_name(char* nb, u32 cap, i64 off, u32 copy) {
 // "s<offset>" stack slot, "r<def rva>.<reg>" register value, "in.<reg>" register input.
 static u32 new_var(OutState* O, const char* name, u32 size, u8 kind, const char* key = nullptr) {
     const DecompOptions& opt = O->dc->opt;
+    bool user_named = false;
     if (opt.var_name && key)
         if (const char* user = opt.var_name(opt.user, O->f->an->funcs[O->f->func].start, key))
-            if (user[0]) name = user;
+            if (user[0]) { name = user; user_named = true; }
+    // a generated name another variable already has (a parameter called v1): the next free suffix
+    char base[128], uniq[160];
+    snprintf(base, sizeof(base), "%s", name);
+    for (u32 n = 2; !user_named && n < 1000; ++n) {
+        bool taken = false;
+        for (u32 i = 0; i < O->vars.count && !taken; ++i) taken = !strcmp(O->names.data + O->vars.data[i].name, name);
+        if (!taken) break;
+        snprintf(uniq, sizeof(uniq), "%s_%u", base, n);
+        name = uniq;
+    }
     const u32 koff = key ? add_name(O, key) : NONE;
     OutVar* v = vec_push(&O->vars);
     if (!v) return 0;

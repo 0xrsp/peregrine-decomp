@@ -660,9 +660,23 @@ u32 parse_primary(VeParser* P) {
             N(X, n).num = v;
             return n;
         }
+        // C literal types (the text is C: `x >= 0xFFFFFF9C` is an unsigned compare): decimal int / long long, hex /
+        // octal int / unsigned int / long long / unsigned long long, suffixes u / l / ll / i64
         const u32 n = node(P, E_NUM);
-        N(X, n).num = (i64)strtoull(s, nullptr, 0);
-        // integer suffixes (u, ll, i64) carry no type for us
+        char* end = nullptr;
+        const u64 v = strtoull(s, &end, 0);
+        bool uns = false, ll = false;
+        for (const char* q = end; q && *q; ++q) {
+            if (*q == 'u' || *q == 'U') uns = true;
+            if (*q == 'l' || *q == 'L' || *q == '6') ll = (q[0] == 'l' || q[0] == 'L') ? (q[1] == 'l' || q[1] == 'L' || ll) : true;
+        }
+        const bool dec = !(s[0] == '0' && s[1]);
+        u8 bits = 32;
+        if (ll || v > 0xFFFFFFFFull || (dec && !uns && v > 0x7FFFFFFFull)) bits = 64;
+        if (bits == 32 && !uns && !dec && v > 0x7FFFFFFFull) uns = true;
+        if (bits == 64 && !uns && !dec && v > 0x7FFFFFFFFFFFFFFFull) uns = true;
+        N(X, n).num = (i64)v;
+        N(X, n).type = type_int(X, bits, uns);
         return n;
     }
     if (t->kind == DTK_STRING) {
@@ -1356,7 +1370,8 @@ u32 global_type(VeCtx* X, u32 tok) {
 
 // wasm locals that live in linear memory: arrays, structs and scalars whose address is taken.
 bool local_in_memory(VeCtx* X, const VeLocal& lc) {
-    return X->isa == ISA_WASM && (lc.arr || X->types.data[lc.type].k == TY_STRUCT || lc.addressed);
+    // (var_<offset> names are frame slots: all of them, since one slot's address reaches the others)
+    return X->isa == ISA_WASM && (lc.arr || X->types.data[lc.type].k == TY_STRUCT || lc.addressed || !strncmp(lc.name, "var_", 4));
 }
 
 VeVal mem_load(VeCtx* X, i64 addr, u32 t) {
@@ -2407,7 +2422,11 @@ VeVal eval(VeCtx* X, u32 n) {
     if (++X->steps > STEP_LIMIT) { abortf(X, "step limit"); return {}; }
     const VeNode e = N(X, n);
     switch (e.kind) {
-        case E_NUM: return vint(e.num, 0);
+        case E_NUM: {
+            if (!e.type) return vint(e.num, 32);                 // char literals / true / false: int
+            const VeType& t = X->types.data[e.type];
+            return vint(e.num, t.bits, t.uns);
+        }
         case E_FNUM: return vfloat(e.fnum, e.op == 1);
         case E_NULL: return vref(0);
         case E_STR: {
@@ -2609,7 +2628,7 @@ VeVal eval(VeCtx* X, u32 n) {
         case E_AS: { VeVal v = eval(X, e.a); CHK(X); return instance_of(X, v, e.type) ? v : vref(0); }
         case E_ADDR: {
             const VeNode& in = N(X, e.a);
-            if (X->isa == ISA_WASM && in.kind == E_GLOBAL) return vint((i64)in.num - X->fr->fn->mem_bias, 32, true);
+            if (in.kind == E_GLOBAL) return vint((i64)in.num - X->fr->fn->mem_bias, 32, true);
             VeLval lv;
             if (!lval(X, e.a, &lv)) return {};
             VeVal r = {};
@@ -2697,7 +2716,10 @@ VeFlow exec(VeCtx* X, u32 n) {
             if (s.a != NONE) {
                 const VeVal v = eval(X, s.a);
                 if (stopped(X)) return X->exc.k ? F_THROW : F_ABORT;
-                X->cells.data[cell] = convert(X, copy_value(X, v), fn->locals.data[s.num].type);
+                const VeLocal& lc = fn->locals.data[s.num];
+                if (local_in_memory(X, lc)) mem_store(X, X->cells.data[cell].i, lc.type, v);      // the cell holds its address
+                else X->cells.data[cell] = convert(X, copy_value(X, v), lc.type);
+                if (stopped(X)) return X->exc.k ? F_THROW : F_ABORT;
             }
             return F_NORMAL;
         }
@@ -2873,13 +2895,36 @@ VeVal call_func(VeCtx* X, u32 f, const VeVal* args, u32 nargs, bool* ok) {
     fr.fn = fn;
     fr.cells = X->cells.count;
     const u32 sp0 = X->sp;
+    // `var_<hex>` locals in memory are the frame slots at that offset below the frame base, laid out as the names say
+    // (a struct passed by address spans adjacent slots); other locals in memory get their own space below the frame
+    u32 frame = 0;
+    for (u32 i = 0; i < fn->locals.count; ++i) {
+        const VeLocal& lc = fn->locals.data[i];
+        if (local_in_memory(X, lc) && !strncmp(lc.name, "var_", 4)) {
+            const u32 off = (u32)strtoul(lc.name + 4, nullptr, 16);
+            if (off > frame) frame = off;
+        }
+    }
+    frame = (frame + 15) & ~15u;
+    if (frame) {
+        if (frame > 1024 * 1024 || X->sp < frame + 16 || X->sp - frame < X->mem_size - 8 * MiB) { abortf(X, "stack overflow"); return {}; }
+        X->sp -= frame;
+        memset(X->mem + X->sp, 0, frame);
+    }
+    const u32 frame_base = X->sp + frame;
     for (u32 i = 0; i < fn->locals.count; ++i) {
         const VeLocal& lc = fn->locals.data[i];
         const VeType& t = X->types.data[lc.type];
         VeVal z = !lc.type ? vint(0, 0) : t.k == TY_F32 || t.k == TY_F64 ? vfloat(0, t.k == TY_F32) : t.k == TY_REF ? vref(0)
                   : vint(0, t.bits ? t.bits : 32, t.uns);
         VeVal v = i < nargs ? convert(X, args[i], lc.type) : z;
-        if (local_in_memory(X, lc)) {                            // a frame slot in linear memory: the cell holds its address
+        if (local_in_memory(X, lc) && !strncmp(lc.name, "var_", 4) && frame) {
+            const u32 at_ = frame_base - (u32)strtoul(lc.name + 4, nullptr, 16);
+            if (i < nargs) mem_store(X, at_, lc.type, v);
+            VeVal a = vint(at_, 32, true);
+            a.ptr = lc.type;
+            v = a;
+        } else if (local_in_memory(X, lc)) {                     // a frame slot in linear memory: the cell holds its address
             const u32 es = t.size ? t.size : 4;
             const u32 size = (lc.arr ? lc.arr : 1) * es;
             if (size > 1024 * 1024 || X->sp < size + 16 || X->sp - size - 16 < X->mem_size - 8 * MiB) { abortf(X, "stack overflow"); X->sp = sp0; return {}; }

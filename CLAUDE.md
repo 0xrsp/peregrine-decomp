@@ -50,7 +50,8 @@ questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them w
   run two heavy builds at once.
 - Keep both presets warning-free.
 - Tests: `build/release/peregrine-tests.exe` (unit checks, fixture accuracy vs PDB procedures, quick fuzz;
-  `-v` lists every missed / extra function, `--fuzz N [seed]` for a long fuzz run). Fixtures in
+  `-v` lists every missed / extra function, `--fuzz N [seed]` for a long fuzz run). Tests run in parallel, one
+  process each (`-j 1`: in-process): no dependence on other tests, unique names for files they write. Fixtures in
   `tests/fixtures/` are compiled by the build (x64 / x86, /O2 / /Od) with maps and PDB symbol dumps
   (`llvm-pdbutil`). When analysis accuracy changes, update the thresholds in `tests/test_fixtures.cpp` and the
   numbers in DESIGN.md §14. Must pass before committing finished work.

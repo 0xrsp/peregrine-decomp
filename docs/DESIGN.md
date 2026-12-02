@@ -1549,6 +1549,11 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 ## 11. Testing
 
 - `peregrine-tests.exe`: a table of test functions (no framework), run by the build in CI-like mode.
+- **Parallel runs** (`tests/test_parallel.cpp`): each test in a process of its own (`--run-test <index>`), `-j N` at a
+  time (default: half the processors, at most 8), output in table order, then the slowest and the failed tests. A test
+  process that ends without reporting its result (crash, hang watchdog, `exit`) is one failed test. `-j 1`, `-v`
+  without `-j`, a single selected test and a debugger run in-process. So a test must not depend on an earlier one,
+  files it writes need the process id or a name no other test uses, and timing limits must tolerate a busy machine.
 - **Fixture corpus** `tests/fixtures/*.c|cpp`, compiled *by the build* (custom commands calling clang-cl
   directly, x64 and x86, `/O2` and `/Od`, `/Z7 /DEBUG /OPT:REF /OPT:ICF /MAP`): switch tables, recursion, tail
   calls, noreturn paths, SEH, TLS callback, delay import, C++ vtables + RTTI + exceptions, function pointer
@@ -2542,6 +2547,8 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 - 2026-12-01 — Text selection is our own module, not ImGui's text box: the listings are virtual (up to millions of
   lines) and token-colored. The C listing keeps selection ends as (block, line) like its cursor and remaps an end
   through its address when that block switches between assembly and C. One copy is capped at 64 MB.
+- 2026-12-02 — Parallel tests are processes, not threads: tests share counters, environment variables and the fuzz
+  watchdog, and a crash then costs one test instead of the run. No ctest: the runner already filters and reports.
 
 ## 13. Open questions
 
@@ -2665,6 +2672,9 @@ Verification:
   or ERROR stop.
 - Test suite: 888 774 checks in ~48 s release (of it the bring-up tests ~10 s, the sandbox tests ~4.4 s), 888 773 in
   ~2 min 24 s debug.
+- Parallel test runs (2026-12-02, 16 logical processors, 943 419 checks): release 60 s at `-j 1`, 13.5–17 s at the
+  default `-j 8`, 12.7 s at `-j 16` (bounded by `fuzz (quick)` and the bring-up replay); debug 54 s at `-j 8`. Peak
+  commit is almost all one process: ~8 GB release at `-j 8`, ~16 GB debug at `-j 8` and `-j 1` alike.
 
 ### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
 

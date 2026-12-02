@@ -107,6 +107,11 @@ bool hd_limit_memory(u64 bytes);    // caps this process's commit (job object); 
 // Sampling profiler of the calling thread when %HD_PROFILE% names an output file (tests/test_hd_prof.cpp).
 void hd_prof_start();
 void hd_prof_stop();
+// Parallel runs (tests/test_parallel.cpp): the tests `index[i]` (named names[i]) in one process each, `jobs` at a time;
+// adds to g_checks / g_failures. A child ends its output with par_child_result().
+void par_run(const char* const* names, const u32* index, u32 count, u32 jobs);
+void par_child_result();
+u32 par_default_jobs();
 // Fuzz target names, one per line.
 void fuzz_list();
 // Runs the first target whose name contains `target` (no match: the default body) once on a saved input.

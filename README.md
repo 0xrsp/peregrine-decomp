@@ -88,7 +88,8 @@ running GUI instead; agent edits are undoable there like any other.
 
 ```
 build\release\peregrine-tests.exe        unit checks, fixture accuracy, golden outputs, quick fuzz
-build\release\peregrine-tests.exe -v     also list every missed / extra function
+build\release\peregrine-tests.exe -j N   N tests at a time (default: half the processors, at most 8)
+build\release\peregrine-tests.exe -v     also list every missed / extra function (one test at a time)
 ```
 
 The build compiles the test programs in `tests/fixtures/` (x64 / x86, several compilers and formats); function

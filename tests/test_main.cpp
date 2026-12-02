@@ -1,5 +1,7 @@
 // peregrine-tests: unit checks, fixture accuracy against the linker maps, and loader / analysis fuzzing.
 //   peregrine-tests                 run all tests (with a short fuzz pass)
+//   peregrine-tests -j N            N test processes at a time (default: half the processors, at most 8); -j 1 runs
+//                                   everything in this process, as do -v without -j, one selected test and a debugger
 //   peregrine-tests -v              also list every missed / extra function
 //   peregrine-tests --fuzz N [S] [--only a,-b] [--hang-ms T] [--alloc-mib M] [--mem-mib L] [--keep-current]
 //                                   only fuzz: N mutations per fixture / target, seed S (docs/DESIGN.md §11)
@@ -189,23 +191,56 @@ int main(int argc, char** argv) {
     }
     const char* filters[32];
     u32 filter_count = 0;
-    for (int i = 1; i < argc; ++i)
-        if (argv[i][0] != '-' && filter_count < ARRAY_COUNT(filters)) filters[filter_count++] = argv[i];
+    u32 jobs = g_verbose || IsDebuggerPresent() ? 1 : par_default_jobs();      // -v prints timings: keep them undisturbed
+    u32 only = ~0u;                                                            // --run-test: child of a parallel run
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--run-test") && i + 1 < argc) {
+            only = (u32)strtoul(argv[++i], nullptr, 10);
+        } else if (!strncmp(argv[i], "-j", 2)) {
+            const char* n = argv[i][2] ? argv[i] + 2 : i + 1 < argc ? argv[++i] : "";
+            jobs = (u32)strtoul(n, nullptr, 10);
+            if (!jobs || jobs > 64) {
+                printf("-j needs a number from 1 to 64\n");
+                return 2;
+            }
+        } else if (argv[i][0] != '-' && filter_count < ARRAY_COUNT(filters)) {
+            filters[filter_count++] = argv[i];
+        }
+    }
     auto selected = [&](const char* name) {
         if (!filter_count) return true;
         for (u32 f = 0; f < filter_count; ++f)
             if (strstr(name, filters[f])) return true;
         return false;
     };
-    auto run = [&](const char* name, void (*fn)()) {
-        if (!selected(name)) return;
+    auto run = [&](const TestDesc& t) {
         const u32 before = g_failures;
-        printf("[%s]\n", name);
-        fn();
+        printf("[%s]\n", t.name);
+        t.fn();
         if (g_failures == before) printf("  ok\n");
     };
-    for (u32 i = 0; i < ARRAY_COUNT(s_tests); ++i) run(s_tests[i].name, s_tests[i].fn);
-    for (TestReg* r = s_reg_first; r; r = r->next) run(r->name, r->fn);
+    Vec<TestDesc> all = {};
+    for (u32 i = 0; i < ARRAY_COUNT(s_tests); ++i) vec_push(&all, s_tests[i]);
+    for (TestReg* r = s_reg_first; r; r = r->next) vec_push(&all, TestDesc{ r->name, r->fn });
+    if (only != ~0u) {
+        if (only >= all.count) return 2;
+        setvbuf(stdout, nullptr, _IONBF, 0);        // a crash must not lose the output before it
+        run(all.data[only]);
+        par_child_result();
+        return g_failures ? 1 : 0;
+    }
+    Vec<u32> picked = {};
+    Vec<const char*> names = {};
+    for (u32 i = 0; i < all.count; ++i) {
+        if (!selected(all.data[i].name)) continue;
+        vec_push(&picked, i);
+        vec_push(&names, all.data[i].name);
+    }
+    if (jobs > 1 && picked.count > 1) {
+        par_run(names.data, picked.data, picked.count, jobs);
+    } else {
+        for (u32 i = 0; i < picked.count; ++i) run(all.data[picked.data[i]]);
+    }
     printf("\n%u checks, %u failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

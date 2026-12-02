@@ -23,6 +23,8 @@ struct SwitchCase {
     Rva target;
 };
 
+constexpr u32 PREDECODE_JOBS = 16;    // decode cache parts filled on jobs (discover.cpp predecode)
+
 struct Builder {
     const Program* prog;
     const Image* img;
@@ -54,10 +56,17 @@ struct Builder {
     // dc_parts[part], 0 = not decoded yet. Part 0 is filled by discovery, parts 1.. by predecode() jobs.
     u32* dc_index;
     Rva dc_lo, dc_hi;
-    Vec<Insn> dc_parts[9];
+    Vec<Insn> dc_parts[1 + PREDECODE_JOBS];
     // Per round: insns index + 1 of the instruction decoded at each address of the same span (0 = none), so
-    // build_cfg gathers the instructions in address order instead of sorting them.
+    // build_cfg gathers the instructions in address order instead of sorting them. Once they are sorted
+    // (pos_sorted) it holds the sorted index + 1: insn_index_of() is a lookup.
     u32* ins_pos;
+    bool pos_sorted;
+    Vec<Insn> insns_spare;            // build_cfg: the other buffer of the instruction sort
+    Vec<Block> blocks_spare;          // build_cfg: the other buffers of the block reordering
+    Vec<Edge> edges_spare;
+    Vec<Edge> edge_parts[8];          // build_cfg: edges of each job's block range
+    Arena scratch;                    // build_cfg: per-round temporaries (reset every round, pages kept)
 
     DepthState d;                     // switch tables, EH, RTTI, frames, labels (depth_internal.h)
     const SigSet* sigs[32];           // signature sets for this image (bundled + AnalysisOptions.sig_files)
@@ -90,6 +99,7 @@ bool is_user_deleted(const Builder* b, Rva rva);   // user deleted the function 
 void collect_fixed_seeds(Builder* b);         // discover.cpp: entry, exports, .pdata, TLS, CFG, SafeSEH
 bool discover(Builder* b);                    // discover.cpp: one recursive-descent round over all seeds
 bool build_cfg(Builder* b);                   // cfg.cpp: sorted insns -> blocks, edges, functions, noreturn
+u32 insn_index_of(const Builder* b, Rva rva); // cfg.cpp: sorted instruction starting at rva (after build_cfg), or NONE
 void resolve_pic(Builder* b);                 // pic.cpp: x86 PIC base registers -> absolute operand targets
 void collect_noreturn(Builder* b, Vec<Rva>* out);   // cfg.cpp: noreturn import slots + function starts, sorted
 void name_functions(Builder* b);              // cfg.cpp: export names, j_<import> thunks (final round only)

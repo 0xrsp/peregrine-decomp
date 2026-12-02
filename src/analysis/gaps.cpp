@@ -135,7 +135,17 @@ u32 gap_seed(Builder* b) {
             hi = seg->rva + seg->file_size + 4096;
         Rva i = lo;
         while (i < hi) {
-            if (claimed(b, i)) { ++i; continue; }
+            if (claimed(b, i)) {
+                ++i;
+                // Skip claimed bytes eight at a time: no zero byte among the masked flags.
+                constexpr u64 ones = 0x0101010101010101ull, claim_bits = ones * (BF_CODE | BF_CODE_TAIL | BF_DATA);
+                for (u64 w; hi - i >= 8; i += 8) {
+                    memcpy(&w, b->bytes + i, 8);
+                    w &= claim_bits;
+                    if ((w - ones) & ~w & (ones * 0x80)) break;
+                }
+                continue;
+            }
             Rva e = i;
             while (e < hi && !claimed(b, e)) ++e;
             // Unclaimed run [i, e).

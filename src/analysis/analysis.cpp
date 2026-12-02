@@ -61,10 +61,53 @@ static void set_phase(Builder* b, u32 phase) {
     if (b->progress) b->progress->phase.store(phase, std::memory_order_relaxed);
 }
 
-template <class T> static T* copy_out(Arena* arena, const Vec<T>& v) {
-    T* p = arena_push_array<T>(arena, v.count ? v.count : 1);
-    if (p && v.count) memcpy(p, v.data, (size_t)v.count * sizeof(T));
+// Final tables: allocated in the generation arena one by one, copied together on jobs (MiB pieces).
+namespace {
+struct CopyPlan {
+    Arena* arena;
+    struct Item { void* dst; const void* src; u64 size; } items[48];
+    u32 count;
+    std::atomic<u32> next;
+};
+}  // namespace
+
+static constexpr u64 COPY_PIECE = 1 * MiB;
+
+template <class T> static T* copy_out(CopyPlan* plan, const Vec<T>& v) {
+    T* p = arena_push_array<T>(plan->arena, v.count ? v.count : 1);
+    if (!p || !v.count) return p;
+    const u64 size = (u64)v.count * sizeof(T);
+    if (plan->count < ARRAY_COUNT(plan->items)) plan->items[plan->count++] = { p, v.data, size };
+    else memcpy(p, v.data, size);
     return p;
+}
+
+static void copy_pieces(void* arg) {
+    CopyPlan* plan = (CopyPlan*)arg;
+    for (;;) {
+        u64 k = plan->next.fetch_add(1, std::memory_order_relaxed);
+        u32 i = 0;
+        for (; i < plan->count; ++i) {
+            const u64 pieces = (plan->items[i].size + COPY_PIECE - 1) / COPY_PIECE;
+            if (k < pieces) break;
+            k -= pieces;
+        }
+        if (i == plan->count) return;
+        const CopyPlan::Item& it = plan->items[i];
+        const u64 at = k * COPY_PIECE;
+        memcpy((u8*)it.dst + at, (const u8*)it.src + at, it.size - at < COPY_PIECE ? it.size - at : COPY_PIECE);
+    }
+}
+
+static void run_copies(CopyPlan* plan) {
+    u64 total = 0;
+    for (u32 i = 0; i < plan->count; ++i) total += plan->items[i].size;
+    const u32 threads = total < 4 * COPY_PIECE ? 1 : job_threads(8);
+    Job jobs[8] = {};
+    plan->next.store(0, std::memory_order_relaxed);
+    for (u32 t = 1; t < threads; ++t) job_start(&jobs[t], copy_pieces, plan);
+    copy_pieces(plan);
+    for (u32 t = 1; t < threads; ++t) job_wait(&jobs[t]);
 }
 
 static void free_builder(Builder* b) {
@@ -75,6 +118,11 @@ static void free_builder(Builder* b) {
     vec_free(&b->work_cs);
     vec_free(&b->seg_runs);
     vec_free(&b->insns);
+    vec_free(&b->insns_spare);
+    vec_free(&b->blocks_spare);
+    vec_free(&b->edges_spare);
+    for (u32 i = 0; i < ARRAY_COUNT(b->edge_parts); ++i) vec_free(&b->edge_parts[i]);
+    arena_free(&b->scratch);
     vec_free(&b->blocks);
     vec_free(&b->edges);
     vec_free(&b->funcs);
@@ -239,41 +287,43 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     ok = ok && frames_ok;
     a->stats.ms_depth += a->stats.ms_pass[PASS_FRAMES];
     const f64 t7 = timer_now();
+    CopyPlan plan = { &a->arena, {}, 0, {} };
     if (ok) {
-        a->insns = copy_out(&a->arena, b.insns);
-        a->blocks = copy_out(&a->arena, b.blocks);
-        a->edges = copy_out(&a->arena, b.edges);
-        a->funcs = copy_out(&a->arena, b.funcs);
-        a->xrefs = copy_out(&a->arena, b.xrefs);
-        a->xrefs_by_from = copy_out(&a->arena, b.xrefs_from);
-        a->strings = copy_out(&a->arena, b.strings);
-        a->sig_hits = copy_out(&a->arena, b.sig_hits);
+        a->insns = copy_out(&plan, b.insns);
+        a->blocks = copy_out(&plan, b.blocks);
+        a->edges = copy_out(&plan, b.edges);
+        a->funcs = copy_out(&plan, b.funcs);
+        a->xrefs = copy_out(&plan, b.xrefs);
+        a->xrefs_by_from = copy_out(&plan, b.xrefs_from);
+        a->strings = copy_out(&plan, b.strings);
+        a->sig_hits = copy_out(&plan, b.sig_hits);
         a->sig_hit_count = b.sig_hits.count;
         a->stats.sig_sets = b.sig_count;
         a->stats.sig_matches = b.sig_hits.count;
-        a->seg_runs = copy_out(&a->arena, b.seg_runs);
+        a->seg_runs = copy_out(&plan, b.seg_runs);
         a->seg_run_count = a->seg_runs ? b.seg_runs.count : 0;
         ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings;
         const DepthState& d = b.d;
-        a->switches = copy_out(&a->arena, d.switches);
+        a->switches = copy_out(&plan, d.switches);
         a->switch_count = d.switches.count;
-        a->eh = { copy_out(&a->arena, d.eh_funcs), d.eh_funcs.count, copy_out(&a->arena, d.eh_scopes), d.eh_scopes.count,
-                  copy_out(&a->arena, d.eh_tries), d.eh_tries.count, copy_out(&a->arena, d.eh_catches), d.eh_catches.count,
-                  copy_out(&a->arena, d.eh_unwinds), d.eh_unwinds.count, copy_out(&a->arena, d.eh_ips), d.eh_ips.count,
-                  copy_out(&a->arena, d.eh_funclets), d.eh_funclets.count, copy_out(&a->arena, d.eh_sites_it),
+        a->eh = { copy_out(&plan, d.eh_funcs), d.eh_funcs.count, copy_out(&plan, d.eh_scopes), d.eh_scopes.count,
+                  copy_out(&plan, d.eh_tries), d.eh_tries.count, copy_out(&plan, d.eh_catches), d.eh_catches.count,
+                  copy_out(&plan, d.eh_unwinds), d.eh_unwinds.count, copy_out(&plan, d.eh_ips), d.eh_ips.count,
+                  copy_out(&plan, d.eh_funclets), d.eh_funclets.count, copy_out(&plan, d.eh_sites_it),
                   d.eh_sites_it.count };
-        a->rtti = { copy_out(&a->arena, d.classes), d.classes.count, copy_out(&a->arena, d.bases), d.bases.count,
-                    copy_out(&a->arena, d.vtables), d.vtables.count };
-        a->frames = { copy_out(&a->arena, d.frames), copy_out(&a->arena, d.slots), d.slots.count };
+        a->rtti = { copy_out(&plan, d.classes), d.classes.count, copy_out(&plan, d.bases), d.bases.count,
+                    copy_out(&plan, d.vtables), d.vtables.count };
+        a->frames = { copy_out(&plan, d.frames), copy_out(&plan, d.slots), d.slots.count };
         if (b.overlaps.count > 1) {
             OverlapInsn* tmp = (OverlapInsn*)malloc((size_t)b.overlaps.count * sizeof(OverlapInsn));
             if (tmp) radix_sort(b.overlaps.data, tmp, b.overlaps.count, [](const OverlapInsn& x) { return x.rva; });
             free(tmp);
         }
-        a->overlaps = b.overlaps.count ? copy_out(&a->arena, b.overlaps) : nullptr;
+        a->overlaps = b.overlaps.count ? copy_out(&plan, b.overlaps) : nullptr;
         a->overlap_count = a->overlaps ? b.overlaps.count : 0;
-        a->labels = copy_out(&a->arena, d.labels);
+        a->labels = copy_out(&plan, d.labels);
         a->label_count = d.labels.count;
+        run_copies(&plan);
         ok = ok && a->switches && a->eh.funcs && a->eh.scopes && a->eh.tries && a->eh.catches && a->eh.unwinds && a->eh.ips &&
              a->eh.funclets && a->eh.sites && a->rtti.classes && a->rtti.bases && a->rtti.vtables && a->frames.frames && a->frames.slots &&
              a->labels;
@@ -289,7 +339,9 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.computed_jumps = b.d.computed_jumps;
         a->stats.bad_paths = b.bad_paths;
     }
-    free_builder(&b);
+    // The builder's tables are freed meanwhile: nothing below uses them.
+    Job free_job;
+    job_start(&free_job, [](void* p) { free_builder((Builder*)p); }, &b);
     a->stats.ms_pass[PASS_FINISH] = (timer_now() - t7) * 1000.0;
     f64 tp = timer_now();
     ok = ok && objc_resolve_sends(a);       // Mach-O with ObjC metadata only
@@ -306,6 +358,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     tp = timer_now();
     ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API hashes (dynimport.h); keeps func ids: after vm
     a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
+    job_wait(&free_job);
     if (!ok) {
         analysis_free(a);
         return false;

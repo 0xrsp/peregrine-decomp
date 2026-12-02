@@ -8,6 +8,7 @@
 #include "core/bzip2.h"
 #include "core/decompress.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -162,10 +163,24 @@ bool read_block(const u8* d, u64 n, u64 off, u64 want_cap, Arena* a, const u8** 
                 u32 err_cap) {
     if (off > n || n - off < 9) { snprintf(err, err_cap, "compressed block at 0x%llX truncated", (unsigned long long)off); return false; }
     const u8* h = d + off;
-    if (crc32_ieee(0, h + 4, 5) != rd32(h)) { snprintf(err, err_cap, "block header CRC mismatch at 0x%llX", (unsigned long long)off); return false; }
-    const u64 stored = rd32(h + 4);
-    const bool compressed = h[8] != 0;
-    if (stored > n - off - 9) { snprintf(err, err_cap, "block at 0x%llX exceeds the file", (unsigned long long)off); return false; }
+    // Header: CRC-32 of {StoredSize u32, Compressed u8}; newer versions (6.5+) have a 64-bit StoredSize. The CRC tells.
+    u64 stored;
+    bool compressed;
+    u64 hl;
+    if (crc32_ieee(0, h + 4, 5) == rd32(h)) {
+        stored = rd32(h + 4);
+        compressed = h[8] != 0;
+        hl = 9;
+    } else if (n - off >= 13 && crc32_ieee(0, h + 4, 9) == rd32(h)) {
+        stored = rd64(h + 4);
+        compressed = h[12] != 0;
+        hl = 13;
+    } else {
+        snprintf(err, err_cap, "block header CRC mismatch at 0x%llX", (unsigned long long)off);
+        return false;
+    }
+    if (stored > n - off - hl) { snprintf(err, err_cap, "block at 0x%llX exceeds the file", (unsigned long long)off); return false; }
+    off += hl - 9;          // the chunk loop below starts at off + 9
     u8* raw = (u8*)arena_push(a, stored ? stored : 1, 1);
     if (!raw) { snprintf(err, err_cap, "out of memory"); return false; }
     u64 rn = 0;
@@ -234,8 +249,9 @@ u32 parse_id_version(const char* id, bool* unicode) {
     const char* p = strchr(id, '(');
     u32 a = 0, b = 0, c = 0;
     if (!p || sscanf(p + 1, "%u.%u.%u", &a, &b, &c) < 2) return 0;
-    *unicode = strstr(id, "(u)") || strstr(id, "(U)");
     if (a > 255 || b > 255 || c > 255) return 0;
+    // 6.x is Unicode only; the " (u)" suffix was dropped at some point after 6.0.
+    *unicode = strstr(id, "(u)") || strstr(id, "(U)") || a >= 6;
     return INNO_VER(a, b, c);
 }
 
@@ -289,10 +305,11 @@ bool parse_lists(InnoScript* s, Arena* a) {
     if (!read_record(&r, L->header, s->unicode, a, &s->header)) { warn(s, "TSetupHeader truncated"); return false; }
     static const char* counts[IL_COUNT] = { "NumLanguageEntries", "NumCustomMessageEntries", "NumPermissionEntries",
                                             "NumTypeEntries", "NumComponentEntries", "NumTaskEntries", "NumDirEntries",
-                                            "NumFileEntries", "NumIconEntries", "NumIniEntries", "NumRegistryEntries",
-                                            "NumInstallDeleteEntries", "NumUninstallDeleteEntries", "NumRunEntries",
-                                            "NumUninstallRunEntries", "NumFileLocationEntries" };
+                                            "NumISSigKeyEntries", "NumFileEntries", "NumIconEntries", "NumIniEntries",
+                                            "NumRegistryEntries", "NumInstallDeleteEntries", "NumUninstallDeleteEntries",
+                                            "NumRunEntries", "NumUninstallRunEntries", "NumFileLocationEntries" };
     for (u32 li = 0; li < IL_LOCATION; ++li) {
+        if (!L->lists[li]) continue;            // list not in this version
         u64 c = inno_num(s, L->header, s->header, counts[li]);
         if (c > MAX_RECORDS || c * 4 > r.n - r.pos) { warn(s, "entry count out of range"); return false; }
         s->lists[li] = arena_push_array<InnoRec>(a, c ? c : 1);
@@ -311,13 +328,14 @@ bool parse_lists(InnoScript* s, Arena* a) {
     s->entries_end = r.pos;
     s->compress = (u8)inno_num(s, L->header, s->header, "CompressMethod");
     const u64 opts = inno_num(s, L->header, s->header, "Options");
-    s->password = L->opt_password >= 0 && (opts >> L->opt_password) & 1;
-    s->encrypted = L->opt_encryption >= 0 && (opts >> L->opt_encryption) & 1;
+    s->password |= L->opt_password >= 0 && (opts >> L->opt_password) & 1;
+    s->encrypted |= L->opt_encryption >= 0 && (opts >> L->opt_encryption) & 1;
     return true;
 }
 
 void parse_locations(InnoScript* s, const u8* b1, u64 n1, Arena* a) {
-    const InnoLayout* L = s->layouts ? s->layouts->lists[IL_LOCATION] : inno_layouts_for(INNO_VER(6, 0, 0))->lists[IL_LOCATION];
+    const InnoVersionLayouts* V = s->layouts ? s->layouts : inno_layouts_nearest(s->version);
+    const InnoLayout* L = V->lists[IL_LOCATION];
     u64 rec = 0;
     for (u32 i = 0; i < L->count; ++i) rec += field_size(L->fields[i]);
     u64 count = s->layouts ? inno_num(s, s->layouts->header, s->header, "NumFileLocationEntries") : (rec ? n1 / rec : 0);
@@ -335,10 +353,15 @@ void parse_locations(InnoScript* s, const u8* b1, u64 n1, Arena* a) {
         lo.suboffset = inno_num(s, L, rr, "ChunkSuboffset");
         lo.size = inno_num(s, L, rr, "OriginalSize");
         lo.packed = inno_num(s, L, rr, "ChunkCompressedSize");
-        lo.flags = (u32)inno_num(s, L, rr, "Flags");
+        const u64 fl = inno_num(s, L, rr, "Flags");
+        lo.flags = (((fl >> V->loc_call) & 1) ? ILF_CALL_OPT : 0) | (((fl >> V->loc_encrypted) & 1) ? ILF_ENCRYPTED : 0) |
+                   (((fl >> V->loc_compressed) & 1) ? ILF_COMPRESSED : 0);
         lo.filetime = inno_num(s, L, rr, "SourceTimeStamp");
-        const u32 hi = inno_field_index(L, "SHA1Sum", s->unicode);
-        if (hi != 0xFFFFFFFFu && rr.v[hi].str) memcpy(lo.sha1, rr.v[hi].str, 20);
+        u32 hi = inno_field_index(L, "SHA256Sum", s->unicode);
+        lo.hash_len = 32;
+        if (hi == 0xFFFFFFFFu) { hi = inno_field_index(L, "SHA1Sum", s->unicode); lo.hash_len = 20; }
+        if (hi != 0xFFFFFFFFu && rr.v[hi].str) memcpy(lo.hash, rr.v[hi].str, lo.hash_len);
+        else lo.hash_len = 0;
     }
     s->loc_count = k;
     s->list_count[IL_LOCATION] = k;
@@ -430,8 +453,21 @@ bool inno_parse(const u8* d, u64 n, Arena* a, InnoScript* s, char* err, u32 err_
     const u32 v = s->version;
     snprintf(s->version_text, sizeof(s->version_text), "%u.%u.%u%s", v >> 16, (v >> 8) & 0xFF, v & 0xFF,
              s->unicode ? " (Unicode)" : "");
+    // 6.4+: CRC-32 + TSetupEncryptionHeader (EncryptionUse u8, KDF salt 16, iterations u32, base nonce 24,
+    // password test u32) before the first block.
+    u64 first = s->off0 + 64;
+    const bool enc_header = s->layouts ? s->layouts->enc_header : s->version >= INNO_VER(6, 4, 0);
+    if (enc_header) {
+        if (n - first < 4 + 49 || crc32_ieee(0, d + first + 4, 49) != rd32(d + first)) {
+            snprintf(err, err_cap, "encryption header CRC mismatch");
+            return false;
+        }
+        s->encrypted = d[first + 4] != 0;
+        s->password = s->encrypted;
+        first += 4 + 49;
+    }
     u64 next;
-    if (!read_block(d, n, s->off0 + 64, MAX_BLOCK, a, &s->block0, &s->block0_size, &next, err, err_cap)) return false;
+    if (!read_block(d, n, first, MAX_BLOCK, a, &s->block0, &s->block0_size, &next, err, err_cap)) return false;
     bool lists_ok = false;
     if (s->layouts) lists_ok = parse_lists(s, a);
     else warn(s, "unknown setup data version: file locations only");
@@ -498,111 +534,54 @@ bool inno_file_bytes(const InnoScript* s, u32 i, Arena* a, u64 cap, const u8** o
     if (lo.suboffset > ~0ull - want) { snprintf(err, err_cap, "bad chunk offset"); return false; }
     const u8* data;
     u64 dn;
-    DecBuf b = {};
     if (lo.flags & ILF_COMPRESSED) {
-        if (!decode_chunk(s, src, packed, ct_budget_cap(lo.suboffset + want), &b)) {
-            dec_free(&b);
-            snprintf(err, err_cap, "chunk at 0x%llX could not be decompressed", (unsigned long long)at);
-            return false;
+        // Solid chunks hold many files: decode the whole chunk (up to its last file) once and keep it in a one-entry
+        // per-thread cache keyed by the compressed bytes (pointer, size, CRC), so extracting every file stays linear.
+        struct ChunkCache {
+            const u8* src;
+            u64 packed;
+            u32 crc;
+            u8 method;
+            DecBuf buf;
+        };
+        static thread_local ChunkCache t_cache;
+        u64 need = lo.suboffset + want;
+        for (u32 k = 0; k < s->loc_count; ++k)
+            if (s->locs[k].start == lo.start && s->locs[k].suboffset <= (1ull << 40) && s->locs[k].size <= (1ull << 40) &&
+                s->locs[k].suboffset + s->locs[k].size > need)
+                need = s->locs[k].suboffset + s->locs[k].size;
+        const u64 probe = packed < 65536 ? packed : 65536;     // head + tail identify the bytes cheaply
+        const u32 crc = crc32_ieee(crc32_ieee(0, src, probe), src + packed - probe, probe);
+        ChunkCache& c = t_cache;
+        if (!(c.src == src && c.packed == packed && c.crc == crc && c.method == s->compress && c.buf.size >= lo.suboffset + want)) {
+            dec_free(&c.buf);
+            c = {};
+            if (!decode_chunk(s, src, packed, ct_budget_cap(need), &c.buf)) {
+                dec_free(&c.buf);
+                c = {};
+                snprintf(err, err_cap, "chunk at 0x%llX could not be decompressed", (unsigned long long)at);
+                return false;
+            }
+            c.src = src;
+            c.packed = packed;
+            c.crc = crc;
+            c.method = s->compress;
         }
-        data = b.data;
-        dn = b.size;
+        data = c.buf.data;
+        dn = c.buf.size;
     } else {
         data = src;
         dn = packed;
     }
-    if (lo.suboffset > dn) { dec_free(&b); snprintf(err, err_cap, "file outside its chunk"); return false; }
+    if (lo.suboffset > dn) { snprintf(err, err_cap, "file outside its chunk"); return false; }
     const u64 k = dn - lo.suboffset < want ? dn - lo.suboffset : want;
     u8* o = (u8*)arena_push(a, k ? k : 1, 16);
-    if (!o) { dec_free(&b); snprintf(err, err_cap, "out of memory"); return false; }
+    if (!o) { snprintf(err, err_cap, "out of memory"); return false; }
     memcpy(o, data + lo.suboffset, k);
-    dec_free(&b);
     if (lo.flags & ILF_CALL_OPT) untransform_calls(o, k, 0x10000);   // per 64 KiB: verified with calls straddling the boundaries
     *out = o;
     *out_size = k;
     return true;
-}
-
-// ---- IFPS ([Code]) ----
-
-namespace {
-
-struct IfRd {
-    const u8* p;
-    u64 n, pos;
-    bool bad;
-};
-bool if_u8(IfRd* r, u8* v) { if (r->pos + 1 > r->n) { r->bad = true; return false; } *v = r->p[r->pos++]; return true; }
-bool if_u32(IfRd* r, u32* v) { if (r->pos + 4 > r->n) { r->bad = true; return false; } *v = rd32(r->p + r->pos); r->pos += 4; return true; }
-bool if_skip(IfRd* r, u64 k) { if (k > r->n - r->pos) { r->bad = true; return false; } r->pos += k; return true; }
-
-}  // namespace
-
-u32 inno_ifps_procs(const u8* p, u64 n, Arena* a, const char*** out) {
-    *out = nullptr;
-    if (n < 28 || memcmp(p, "IFPS", 4)) return 0;
-    IfRd r = { p, n, 4, false };
-    u32 build, types, procs, vars, main_proc, import_size;
-    if_u32(&r, &build); if_u32(&r, &types); if_u32(&r, &procs); if_u32(&r, &vars); if_u32(&r, &main_proc); if_u32(&r, &import_size);
-    if (r.bad || types > 100000 || procs > 100000) return 0;
-    // Types: base type (bit 7 = exported name follows), per-type data, then attributes (build >= 21).
-    for (u32 t = 0; t < types && !r.bad; ++t) {
-        u8 bt;
-        if (!if_u8(&r, &bt)) break;
-        const bool named = bt & 0x80;
-        bt &= 0x7F;
-        u32 k;
-        switch (bt) {
-        case 25: case 21:           // btClass: class name; btProcPtr: declaration
-            if (if_u32(&r, &k)) if_skip(&r, k);
-            break;
-        case 26: if_skip(&r, 16); break;                    // btInterface: GUID
-        case 23: if_u32(&r, &k); break;                     // btSet: bit size
-        case 22: if_u32(&r, &k); if_u32(&r, &k); if (build >= 23) if_u32(&r, &k); break;   // btStaticArray
-        case 12: if_u32(&r, &k); break;                     // btArray: element type
-        case 11: {                                          // btRecord: field count + field types
-            u32 c;
-            if (if_u32(&r, &c)) { if (c > 100000) r.bad = true; else if_skip(&r, (u64)c * 4); }
-            break;
-        }
-        default: break;
-        }
-        if (named && if_u32(&r, &k)) if_skip(&r, k);
-        if (build >= 21) {
-            u32 attrs;
-            if (if_u32(&r, &attrs) && attrs) r.bad = true;  // attribute values are type-dependent: not decoded
-        }
-    }
-    if (r.bad) return 0;
-    const char** names = arena_push_array<const char*>(a, procs ? procs : 1);
-    if (!names) return 0;
-    u32 count = 0;
-    for (u32 i = 0; i < procs && !r.bad; ++i) {
-        u8 flags;
-        if (!if_u8(&r, &flags)) break;
-        if (flags & 1) {            // external (imported) function: name (u8 length) + declaration when exported
-            u8 nl;
-            if (!if_u8(&r, &nl) || !if_skip(&r, nl)) break;
-            u32 k;
-            if (flags & 2) { if (if_u32(&r, &k)) if_skip(&r, k); }
-        } else {
-            u32 off, len;
-            if (!if_u32(&r, &off) || !if_u32(&r, &len)) break;
-            if (flags & 2) {        // exported: name + declaration
-                u32 nl, dl;
-                if (!if_u32(&r, &nl) || nl > n - r.pos) { r.bad = true; break; }
-                if (nl && p[r.pos] != '!') names[count++] = arena_strdup(a, (const char*)p + r.pos, nl);   // "!MAIN": the main body
-                r.pos += nl;
-                if (!if_u32(&r, &dl) || !if_skip(&r, dl)) break;
-            }
-        }
-        if (flags & 4) {            // attributes
-            u32 attrs;
-            if (if_u32(&r, &attrs) && attrs) break;
-        }
-    }
-    *out = names;
-    return count;
 }
 
 // ---- container row ----

@@ -598,10 +598,12 @@ void check_sha1(const char* rel) {
             if (s.files[i].location >= s.loc_count) continue;
             const u8* b;
             u64 bn;
-            u8 h[20];
+            u8 h[32];
+            const InnoLocation& lo = s.locs[s.files[i].location];
             const bool x = inno_file_bytes(&s, i, &a, DEC_DEFAULT_CAP, &b, &bn, err, sizeof(err));
-            CHECKF(x && bcr_hash(BCR_SHA1, b, bn, h) && !memcmp(h, s.locs[s.files[i].location].sha1, 20), "%s: %s SHA-1",
-                   rel, s.files[i].path);
+            CHECKF(x && (lo.hash_len == 20 || lo.hash_len == 32) &&
+                       bcr_hash(lo.hash_len == 20 ? BCR_SHA1 : BCR_SHA256, b, bn, h) && !memcmp(h, lo.hash, lo.hash_len),
+                   "%s: %s hash (%s)", rel, s.files[i].path, x ? "differs" : err);
             ++checked;
         }
         CHECKF(checked > 0, "%s: no files", rel);
@@ -624,6 +626,35 @@ TEST(test_inno_fixtures, "Inno Setup: ISCC 5.5.9 / 5.6.1 / 6.0.5 fixtures vs dem
     }
     // Calls straddling 64 KiB boundaries (tools/installers/gen_inno_callfilter.ps1).
     check_sha1("inno/inno605_callfilter.exe");
+    // Real installers: Inno Setup's own (copies of .toolchains/_dl/innosetup-*.exe in the corpus): ~90-120 files each,
+    // solid LZMA2, many call-filtered binaries; 6.7.4 = setup data 6.7.0 (SHA-256, 64-bit block sizes, encryption header).
+    check_sha1("inno/real/innosetup-5.5.9-unicode.exe");
+    check_sha1("inno/real/innosetup-5.6.1-unicode.exe");
+    check_sha1("inno/real/innosetup-6.0.5.exe");
+    check_sha1("inno/real/innosetup-6.7.4.exe");
+    char p[1024];
+    if (corpus_path("inno/real/innosetup-6.7.4.exe", p, sizeof(p))) {
+        u64 n = 0;
+        u8* d = in_read(p, &n);
+        Arena a;
+        if (d && arena_init(&a, 8 * GiB)) {
+            InnoScript s;
+            char err[160];
+            const bool ok = inno_parse(d, n, &a, &s, err, sizeof(err));
+            CHECKF(ok && s.layouts && s.version == INNO_VER(6, 7, 0) && s.unicode && !s.warnings[0], "6.7.4: %s %s", err, s.warnings);
+            if (ok && s.layouts) {
+                const InnoLayout* H = s.layouts->header;
+                CHECK(!strcmp(inno_str(&s, H, s.header, "AppName"), "Inno Setup") &&
+                      !strcmp(inno_str(&s, H, s.header, "AppVersion"), "6.7.4") && s.compress == 4);
+                CHECK(s.file_count == 123 && s.list_count[IL_LANGUAGE] == 30 && s.size_exe > 1000000);
+                bool event = false;
+                for (u32 i = 0; i < s.proc_count; ++i) event |= strstr(s.procs[i], "(event InitializeWizard)") != nullptr;
+                CHECK(s.proc_count >= 5 && event);
+            }
+            arena_free(&a);
+        }
+        free(d);
+    }
 }
 
 // ---- fuzz ----

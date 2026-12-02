@@ -239,7 +239,7 @@ template <u32 LI> bool list_cell(const MfSource*, void* st, u32 row, u32 col, Mf
     const InnoScript* s = (const InnoScript*)st;
     if (!s || row >= s->list_count[LI] || col >= s_lt[LI].count) return false;
     if (col == 0) { out->num = row; return true; }
-    const InnoLayout* l = s->layouts ? s->layouts->lists[LI] : inno_layouts_for(INNO_VER(6, 0, 0))->lists[LI];
+    const InnoLayout* l = (s->layouts ? s->layouts : inno_layouts_nearest(s->version))->lists[LI];
     const u32 fi = inno_field_index(l, s_lt[LI].field[col], s->unicode);
     if (fi == 0xFFFFFFFFu) return false;
     format_value(s, l, s->lists[LI][row], fi, out, buf, cap);
@@ -266,19 +266,25 @@ bool hdr_cell(const MfSource*, void* st, u32 row, u32 col, MfCell* out, char* bu
     return true;
 }
 
+// Columns: the union of the list's fields over every known version (newest first), so one static table serves all;
+// a field a version lacks shows as an empty cell.
 template <u32 LI> void fill_list() {
-    const InnoVersionLayouts* v = inno_layouts_for(INNO_VER(6, 0, 0));
-    const InnoLayout* l = v->lists[LI];
     ListTable& t = s_lt[LI];
     t.cols[0] = { "index", MFC_U64, 5 };
     t.field[0] = "";
     t.count = 1;
-    for (u32 i = 0; i < l->count && t.count < MAX_COLS; ++i) {
-        const InnoField& f = l->fields[i];
-        if (f.build == IFB_ANSI) continue;      // shown under the Unicode layout's names; ANSI-only fields omitted
-        t.cols[t.count] = { f.name, col_type(f), 0 };
-        t.field[t.count] = f.name;
-        ++t.count;
+    for (u32 vi = inno_layouts_count(); vi-- > 0;) {
+        const InnoLayout* l = inno_layouts_at(vi)->lists[LI];
+        for (u32 i = 0; l && i < l->count && t.count < MAX_COLS; ++i) {
+            const InnoField& f = l->fields[i];
+            if (f.build == IFB_ANSI) continue;      // ANSI-only fields omitted (Unicode names)
+            bool have = false;
+            for (u32 k = 1; k < t.count && !have; ++k) have = !strcmp(t.field[k], f.name);
+            if (have) continue;
+            t.cols[t.count] = { f.name, col_type(f), 0 };
+            t.field[t.count] = f.name;
+            ++t.count;
+        }
     }
     static char help[64];
     snprintf(help, sizeof(help), "Inno Setup %s entries", inno_list_name((u8)LI));
@@ -293,7 +299,7 @@ template <u32 H, u32... T> struct FillAll<H, T...> {
 
 struct TablesInit {
     TablesInit() {
-        FillAll<IL_LANGUAGE, IL_CUSTOMMSG, IL_PERMISSION, IL_TYPE, IL_COMPONENT, IL_TASK, IL_DIR, IL_FILE, IL_ICON,
+        FillAll<IL_LANGUAGE, IL_CUSTOMMSG, IL_PERMISSION, IL_TYPE, IL_COMPONENT, IL_TASK, IL_DIR, IL_ISSIGKEY, IL_FILE, IL_ICON,
                 IL_INI, IL_REGISTRY, IL_INSTALLDELETE, IL_UNINSTALLDELETE, IL_RUN, IL_UNINSTALLRUN, IL_LOCATION>::run();
         s_tables[IL_COUNT] = { "setup_header", "Inno Setup TSetupHeader fields", MF_COLS(s_hdr_cols), hdr_rows, hdr_cell };
     }

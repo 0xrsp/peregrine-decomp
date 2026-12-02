@@ -198,18 +198,138 @@ const InnoLayout s_l_urun = L("UninstallRun", s_run);
 const InnoLayout s_l_location = L("FileLocations", s_location);
 
 #define LISTS_55 { &s_l_language, &s_l_custommsg, &s_l_permission, &s_l_type, &s_l_component, &s_l_task, &s_l_dir,  \
-                   &s_l_file, &s_l_icon, &s_l_ini, &s_l_registry, &s_l_delete, &s_l_udelete, &s_l_run, &s_l_urun,    \
-                   &s_l_location }
+                   nullptr, &s_l_file, &s_l_icon, &s_l_ini, &s_l_registry, &s_l_delete, &s_l_udelete, &s_l_run,      \
+                   &s_l_urun, &s_l_location }
 
-// Versions are the setup-data version in the setup-0 id (5.5.9 writes 5.5.7, 5.6.1 writes 5.6.0, 6.0.5 writes 6.0.0).
+// ---- 6.7.x (setup data 6.7.0): string-typed architectures / UsePrevious*, wizard colors, ISSig keys, SHA-256 ----
+
+const char* const s_hdr_opts_67[] = {
+    "disablestartupprompt", "createappdir", "allownoicons", "alwaysrestart", "alwaysusepersonalgroup",
+    "enabledirdoesntexistwarning", "password", "allowrootdirectory", "disablefinishedpage", "updateuninstalllogappname",
+    "disablereadymemo", "alwaysshowcomponentslist", "flatcomponentslist", "showcomponentsizes", "disablereadypage",
+    "alwaysshowdironreadypage", "alwaysshowgrouponreadypage", "allowuncpath", "userinfopage", "uninstallrestartcomputer",
+    "restartifneededbyrun", "showtaskstreelines", "allowcancelduringinstall", "wizardimagestretch",
+    "appenddefaultdirname", "appenddefaultgroupname", "setuplogging", "signeduninstaller", "usepreviouslanguage",
+    "disablewelcomepage", "closeapplications", "restartapplications", "allownetworkdrive", "forcecloseapplications",
+    "appnamehasconsts", "usepreviousprivileges", "uninstalllogging", "wizardmodern", "wizardborderstyled",
+    "wizardkeepaspectratio", "redirectionguard", "wizardbevelshidden", nullptr,
+};
+const char* const s_file_opts_67[] = {
+    "confirmoverwrite", "uninsneveruninstall", "restartreplace", "deleteafterinstall", "regserver", "regtypelib",
+    "sharedfile", "comparetimestamp", "fontisnttruetype", "skipifsourcedoesntexist", "overwritereadonly",
+    "replacesameversion", "customdestname", "onlyifdestfileexists", "noregerror", "uninsrestartdelete",
+    "onlyifdoesntexist", "ignoreversion", "promptifolder", "dontcopy", "uninsremovereadonly", "recursesubdirs",
+    "replacesameversionifcontentsdiffer", "dontverifychecksum", "uninsnosharedfileprompt", "createallsubdirs", "32bit",
+    "64bit", "externalsizepreset", "setntfscompression", "unsetntfscompression", "gacinstall", "download",
+    "extractarchive", nullptr,
+};
+const char* const s_icon_opts_67[] = { "uninsneveruninstall", "createonlyiffileexists", "useapppaths",
+                                       "excludefromshowinnewinstall", "preventpinning", "hastoastactivatorclsid", nullptr };
+const char* const s_run_opts_67[] = { "shellexec", "skipifdoesntexist", "postinstall", "unchecked", "skipifsilent",
+                                      "skipifnotsilent", "hidewizard", "32bit", "64bit", "runasoriginaluser",
+                                      "dontlogparameters", "logoutput", nullptr };
+const char* const s_loc_flags_67[] = { "versioninfovalid", "timestampinutc", "callinstructionoptimized", "chunkencrypted",
+                                       "chunkcompressed", nullptr };
+
+const InnoField s_hdr_67[] = {
+    HDR_STRINGS_55, F("ChangesEnvironment", IF_STR), F("ChangesAssociations", IF_STR), F("ArchitecturesAllowed", IF_STR),
+    F("ArchitecturesInstallIn64BitMode", IF_STR), F("CloseApplicationsFilterExcludes", IF_STR),
+    F("SevenZipLibraryName", IF_STR), F("UsePreviousAppDir", IF_STR), F("UsePreviousGroup", IF_STR),
+    F("UsePreviousSetupType", IF_STR), F("UsePreviousTasks", IF_STR), F("UsePreviousUserInfo", IF_STR),
+    F("LicenseText", IF_ANSI), F("InfoBeforeText", IF_ANSI), F("InfoAfterText", IF_ANSI), F("CompiledCodeText", IF_ANSI),
+    F("NumLanguageEntries", IF_U32), F("NumCustomMessageEntries", IF_U32), F("NumPermissionEntries", IF_U32),
+    F("NumTypeEntries", IF_U32), F("NumComponentEntries", IF_U32), F("NumTaskEntries", IF_U32),
+    F("NumDirEntries", IF_U32), F("NumISSigKeyEntries", IF_U32), F("NumFileEntries", IF_U32),
+    F("NumFileLocationEntries", IF_U32), F("NumIconEntries", IF_U32), F("NumIniEntries", IF_U32),
+    F("NumRegistryEntries", IF_U32), F("NumInstallDeleteEntries", IF_U32), F("NumUninstallDeleteEntries", IF_U32),
+    F("NumRunEntries", IF_U32), F("NumUninstallRunEntries", IF_U32), VERS, F("WizardSizePercentX", IF_U32),
+    F("WizardSizePercentY", IF_U32), F("WizardDarkStyle", IF_U8), F("WizardImageAlphaFormat", IF_U8),
+    F("WizardImageBackColor", IF_U32), F("WizardSmallImageBackColor", IF_U32), F("WizardBackColor", IF_U32),
+    F("WizardImageBackColorDynamicDark", IF_U32), F("WizardSmallImageBackColorDynamicDark", IF_U32),
+    F("WizardBackColorDynamicDark", IF_U32), F("WizardImageOpacity", IF_U8), F("WizardBackImageOpacity", IF_U8),
+    F("WizardLightControlStyling", IF_U8), F("ExtraDiskSpaceRequired", IF_U64), F("SlicesPerDisk", IF_U32),
+    F("UninstallLogMode", IF_U8), F("DirExistsWarning", IF_U8), F("PrivilegesRequired", IF_U8),
+    FS("PrivilegesRequiredOverridesAllowed", 2, s_priv_over), F("ShowLanguageDialog", IF_U8),
+    F("LanguageDetectionMethod", IF_U8), F("CompressMethod", IF_U8), F("DisableDirPage", IF_U8),
+    F("DisableProgramGroupPage", IF_U8), F("UninstallDisplaySize", IF_U64),
+    FS("Options", 57, s_hdr_opts_67),   // padded to 57 members: 8 bytes
+};
+const InnoField s_language_67[] = {
+    F("Name", IF_STR), F("LanguageName", IF_STR), F("DialogFontName", IF_STR), F("WelcomeFontName", IF_STR),
+    F("Data", IF_ANSI), F("LicenseText", IF_ANSI), F("InfoBeforeText", IF_ANSI), F("InfoAfterText", IF_ANSI),
+    F("LanguageID", IF_U16), F("DialogFontSize", IF_U32), F("DialogFontBaseScaleHeight", IF_U32),
+    F("DialogFontBaseScaleWidth", IF_U32), F("WelcomeFontSize", IF_U32), F("RightToLeft", IF_U8),
+};
+const InnoField s_type_67[] = {
+    F("Name", IF_STR), F("Description", IF_STR), F("Languages", IF_STR), F("CheckOnce", IF_STR), VERS,
+    FS("Options", 1, s_type_opts), F("Typ", IF_U8), F("Size", IF_U64),
+};
+const InnoField s_component_67[] = {
+    F("Name", IF_STR), F("Description", IF_STR), F("Types", IF_STR), F("Languages", IF_STR), F("CheckOnce", IF_STR),
+    F("ExtraDiskSpaceRequired", IF_U64), F("Level", IF_U8), F("Used", IF_U8), VERS, FS("Options", 5, s_comp_opts),
+    F("Size", IF_U64),
+};
+const InnoField s_task_67[] = {
+    F("Name", IF_STR), F("Description", IF_STR), F("GroupDescription", IF_STR), F("Components", IF_STR),
+    F("Languages", IF_STR), F("Check", IF_STR), F("Level", IF_U8), F("Used", IF_U8), VERS, FS("Options", 5, s_task_opts),
+};
+const InnoField s_issigkey_67[] = { F("PublicX", IF_STR), F("PublicY", IF_STR), F("RuntimeID", IF_STR) };
+const InnoField s_file_67[] = {
+    F("SourceFilename", IF_STR), F("DestName", IF_STR), F("InstallFontName", IF_STR), F("StrongAssemblyName", IF_STR),
+    COND_STRINGS, F("Excludes", IF_STR), F("DownloadISSigSource", IF_STR), F("DownloadUserName", IF_STR),
+    F("DownloadPassword", IF_STR), F("ExtractArchivePassword", IF_STR),
+    F("ISSigAllowedKeys", IF_ANSI),                         // TSetupFileVerification: its AnsiString comes first
+    FA("VerificationHash", IF_BYTES, 32), F("VerificationType", IF_U8), VERS, F("LocationEntry", IF_U32),
+    F("Attribs", IF_U32), F("ExternalSize", IF_U64), F("PermissionsEntry", IF_U16), FS("Options", 57, s_file_opts_67),
+    F("FileType", IF_U8),
+};
+const InnoField s_icon_67[] = {
+    F("IconName", IF_STR), F("Filename", IF_STR), F("Parameters", IF_STR), F("WorkingDir", IF_STR),
+    F("IconFilename", IF_STR), F("Comment", IF_STR), COND_STRINGS, F("AppUserModelID", IF_STR),
+    FA("AppUserModelToastActivatorCLSID", IF_BYTES, 16), VERS, F("IconIndex", IF_U32), F("ShowCmd", IF_U32),
+    F("CloseOnExit", IF_U8), F("HotKey", IF_U16), FS("Options", 6, s_icon_opts_67),
+};
+const InnoField s_run_67[] = {
+    F("Name", IF_STR), F("Parameters", IF_STR), F("WorkingDir", IF_STR), F("RunOnceId", IF_STR), F("StatusMsg", IF_STR),
+    F("Verb", IF_STR), F("Description", IF_STR), COND_STRINGS, VERS, F("ShowCmd", IF_U32), F("Wait", IF_U8),
+    FS("Options", 12, s_run_opts_67),
+};
+const InnoField s_location_67[] = {
+    F("FirstSlice", IF_U32), F("LastSlice", IF_U32), F("StartOffset", IF_U64), F("ChunkSuboffset", IF_U64),
+    F("OriginalSize", IF_U64), F("ChunkCompressedSize", IF_U64), FA("SHA256Sum", IF_BYTES, 32),
+    F("SourceTimeStamp", IF_U64), F("FileVersionMS", IF_U32), F("FileVersionLS", IF_U32),
+    FS("Flags", 5, s_loc_flags_67),
+};
+
+const InnoLayout s_l_hdr67 = L("TSetupHeader", s_hdr_67);
+const InnoLayout s_l_language67 = L("Languages", s_language_67);
+const InnoLayout s_l_type67 = L("Types", s_type_67);
+const InnoLayout s_l_component67 = L("Components", s_component_67);
+const InnoLayout s_l_task67 = L("Tasks", s_task_67);
+const InnoLayout s_l_issigkey67 = L("ISSigKeys", s_issigkey_67);
+const InnoLayout s_l_file67 = L("Files", s_file_67);
+const InnoLayout s_l_icon67 = L("Icons", s_icon_67);
+const InnoLayout s_l_run67 = L("Run", s_run_67);
+const InnoLayout s_l_urun67 = L("UninstallRun", s_run_67);
+const InnoLayout s_l_location67 = L("FileLocations", s_location_67);
+
+#define LISTS_67 { &s_l_language67, &s_l_custommsg, &s_l_permission, &s_l_type67, &s_l_component67, &s_l_task67,     \
+                   &s_l_dir, &s_l_issigkey67, &s_l_file67, &s_l_icon67, &s_l_ini, &s_l_registry, &s_l_delete,         \
+                   &s_l_udelete, &s_l_run67, &s_l_urun67, &s_l_location67 }
+
+// Versions are the setup-data version in the setup-0 id (5.5.9 writes 5.5.7, 5.6.1 writes 5.5.7 too, 6.0.5 writes 6.0.0,
+// 6.7.4 writes 6.7.0). Columns: options bits of shPassword / shEncryptionUsed, location flag bits (call filter,
+// encrypted, compressed), encryption header.
 const InnoVersionLayouts s_versions[] = {
-    { INNO_VER(5, 5, 7), INNO_VER(6, 0, 0), "5.5.7 - 5.6.x", &s_l_hdr55, LISTS_55, 10, 37 },
-    { INNO_VER(6, 0, 0), INNO_VER(6, 1, 0), "6.0.x", &s_l_hdr60, LISTS_55, 10, 36 },
+    { INNO_VER(5, 5, 7), INNO_VER(6, 0, 0), "5.5.7 - 5.6.x", &s_l_hdr55, LISTS_55, 10, 37, 4, 6, 7, false },
+    { INNO_VER(6, 0, 0), INNO_VER(6, 1, 0), "6.0.x", &s_l_hdr60, LISTS_55, 10, 36, 4, 6, 7, false },
+    { INNO_VER(6, 7, 0), INNO_VER(6, 8, 0), "6.7.x", &s_l_hdr67, LISTS_67, 6, -1, 2, 3, 4, true },
 };
 
 const char* const s_list_names[IL_COUNT] = { "languages", "custom_messages", "permissions", "types", "components",
-                                             "tasks", "dirs", "files", "icons", "ini", "registry", "install_delete",
-                                             "uninstall_delete", "run", "uninstall_run", "file_locations" };
+                                             "tasks", "dirs", "issig_keys", "files", "icons", "ini", "registry",
+                                             "install_delete", "uninstall_delete", "run", "uninstall_run",
+                                             "file_locations" };
 
 }  // namespace
 
@@ -217,6 +337,16 @@ const InnoVersionLayouts* inno_layouts_for(u32 v) {
     for (const InnoVersionLayouts& l : s_versions)
         if (v >= l.min && v < l.max) return &l;
     return nullptr;
+}
+
+u32 inno_layouts_count() { return (u32)ARRAY_COUNT(s_versions); }
+const InnoVersionLayouts* inno_layouts_at(u32 i) { return i < ARRAY_COUNT(s_versions) ? &s_versions[i] : nullptr; }
+
+const InnoVersionLayouts* inno_layouts_nearest(u32 v) {
+    const InnoVersionLayouts* best = &s_versions[0];
+    for (const InnoVersionLayouts& l : s_versions)
+        if (l.min <= v) best = &l;
+    return best;
 }
 
 u32 inno_field_index(const InnoLayout* l, const char* name, bool unicode) {

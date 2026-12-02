@@ -36,8 +36,8 @@ struct InnoLayout {
 
 // Entry lists in stream order (after TSetupHeader in the first block; locations are the second block).
 enum InnoList : u8 {
-    IL_LANGUAGE, IL_CUSTOMMSG, IL_PERMISSION, IL_TYPE, IL_COMPONENT, IL_TASK, IL_DIR, IL_FILE, IL_ICON, IL_INI,
-    IL_REGISTRY, IL_INSTALLDELETE, IL_UNINSTALLDELETE, IL_RUN, IL_UNINSTALLRUN, IL_LOCATION,
+    IL_LANGUAGE, IL_CUSTOMMSG, IL_PERMISSION, IL_TYPE, IL_COMPONENT, IL_TASK, IL_DIR, IL_ISSIGKEY, IL_FILE, IL_ICON,
+    IL_INI, IL_REGISTRY, IL_INSTALLDELETE, IL_UNINSTALLDELETE, IL_RUN, IL_UNINSTALLRUN, IL_LOCATION,
     IL_COUNT
 };
 
@@ -45,14 +45,20 @@ struct InnoVersionLayouts {
     u32 min, max;       // INNO_VER(a, b, c) range [min, max)
     const char* label;
     const InnoLayout* header;
-    const InnoLayout* lists[IL_COUNT];
-    i8 opt_password, opt_encryption;    // header Options bit (Unicode order) of shPassword / shEncryptionUsed
+    const InnoLayout* lists[IL_COUNT];  // null: the list does not exist in this version
+    i8 opt_password, opt_encryption;    // header Options bit of shPassword / shEncryptionUsed (-1: none)
+    u8 loc_call, loc_encrypted, loc_compressed;     // TSetupFileLocationEntry.Flags bits
+    bool enc_header;    // 6.4+: CRC + TSetupEncryptionHeader between the setup-0 id and the first block
 };
 
 #define INNO_VER(a, b, c) (((u32)(a) << 16) | ((u32)(b) << 8) | (u32)(c))
 
 // Layout set for a setup-data version (null = unknown).
 const InnoVersionLayouts* inno_layouts_for(u32 version);
+// The closest known layout set (highest min <= version, else the oldest): file locations of unknown versions.
+const InnoVersionLayouts* inno_layouts_nearest(u32 version);
+u32 inno_layouts_count();
+const InnoVersionLayouts* inno_layouts_at(u32 i);
 // Index of a field by name in a layout for the given build (0xFFFFFFFF if absent).
 u32 inno_field_index(const InnoLayout* l, const char* name, bool unicode);
 const char* inno_list_name(u8 list);
@@ -75,13 +81,12 @@ struct InnoFile {
 struct InnoLocation {
     u64 start;          // StartOffset (relative to setup-1)
     u64 suboffset, size, packed;
-    u32 flags;          // TSetupFileLocationEntry.Flags bits
-    u8 sha1[20];
+    u32 flags;          // InnoLocFlags (normalized from the version's flag set)
+    u8 hash[32];        // SHA-1 (up to 6.x) or SHA-256 (6.4+)
+    u8 hash_len;        // 20 / 32
     u64 filetime;
 };
-enum InnoLocFlags : u32 {
-    ILF_CALL_OPT = 1u << 4, ILF_ENCRYPTED = 1u << 6, ILF_COMPRESSED = 1u << 7,
-};
+enum InnoLocFlags : u32 { ILF_CALL_OPT = 1, ILF_ENCRYPTED = 2, ILF_COMPRESSED = 4 };
 
 struct InnoScript {
     const u8* file; u64 file_size;

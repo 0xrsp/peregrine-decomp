@@ -7,6 +7,7 @@
 #include "decomp/internal.h"
 #include "decomp/ctree.h"
 #include "decomp/order.h"
+#include "ir/x86_code.h"
 #include "analysis/depth.h"
 #include "analysis/dynimport.h"
 #include "analysis/objc.h"
@@ -106,6 +107,7 @@ struct OutState {
     Vec<TryReg> tries;              // EH regions of the function (collect_tries)
     Vec<VmHandler> vmh;             // TRY_VM handlers
     Rva line_lo, line_hi;           // instruction range of the statement being built
+    u32 insn_hint;                  // analysis instruction of the last note_addr (a guess for the next one)
     Vec<u64> live_in, live_out, live_up, live_df;
     u32 words;
     Vec<u8> need_label;
@@ -142,6 +144,73 @@ void out_free(OutState* o) {
     vec_free(&o->pos_of); vec_free(&o->elem); vec_free(&o->swroot);
     ct_free(&o->T);
     free(o);
+}
+
+// ---- formatting ----
+
+// printf for the conversions the emitter uses (%s %c %d %u %X, also with ll; no flags, widths or precision): written
+// out here, the CRT's printf machinery was a large share of the emitter's time. Anything else goes to vsnprintf.
+// Same result and return value as vsnprintf (the length of the whole text; truncated to cap - 1 bytes).
+static bool fmt_simple(const char* f) {
+    for (; *f; ++f) {
+        if (*f != '%') continue;
+        if (f[1] == 'l' && f[2] == 'l') f += 2;
+        ++f;
+        if (*f != 's' && *f != 'c' && *f != 'd' && *f != 'u' && *f != 'X' && *f != '%') return false;
+    }
+    return true;
+}
+
+static int vfmt(char* buf, size_t cap, const char* f, va_list ap) {
+    if (!fmt_simple(f)) return vsnprintf(buf, cap, f, ap);
+    size_t n = 0;
+    auto put = [&](char c) {
+        if (n + 1 < cap) buf[n] = c;
+        ++n;
+    };
+    for (; *f; ++f) {
+        if (*f != '%') { put(*f); continue; }
+        const bool ll = f[1] == 'l' && f[2] == 'l';
+        f += ll ? 3 : 1;
+        char t[24];
+        u32 k = 0;
+        u64 u = 0;
+        switch (*f) {
+            case 's': {
+                const char* x = va_arg(ap, const char*);
+                for (x = x ? x : "(null)"; *x; ++x) put(*x);
+                continue;
+            }
+            case 'c': put((char)va_arg(ap, int)); continue;
+            case '%': put('%'); continue;
+            case 'd': {
+                const i64 v = ll ? (i64)va_arg(ap, long long) : (i64)va_arg(ap, int);
+                if (v < 0) put('-');
+                u = v < 0 ? 0 - (u64)v : (u64)v;
+                do { t[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+                break;
+            }
+            case 'u':
+                u = ll ? (u64)va_arg(ap, unsigned long long) : (u64)va_arg(ap, unsigned);
+                do { t[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+                break;
+            default:                                // 'X'
+                u = ll ? (u64)va_arg(ap, unsigned long long) : (u64)va_arg(ap, unsigned);
+                do { t[k++] = "0123456789ABCDEF"[u & 15]; u >>= 4; } while (u);
+                break;
+        }
+        while (k) put(t[--k]);
+    }
+    if (cap) buf[n < cap ? n : cap - 1] = 0;
+    return (int)n;
+}
+
+static int sfmt(char* buf, size_t cap, const char* f, ...) {
+    va_list ap;
+    va_start(ap, f);
+    const int n = vfmt(buf, cap, f, ap);
+    va_end(ap);
+    return n;
 }
 
 template <class T> static bool vresize(Vec<T>* v, u32 n, u8 fill) {
@@ -755,13 +824,13 @@ static void stack_slot_name(char* nb, u32 cap, i64 off, u32 copy) {
     char base[32];
     if (const u32 z = sp_zone_of(off)) {
         const i64 d = off - sp_zone_base(z);
-        if (z == 1) snprintf(base, sizeof(base), d < 0 ? "out_m%llX" : "out_%llX", (unsigned long long)(d < 0 ? -d : d));
-        else snprintf(base, sizeof(base), d < 0 ? "out%u_m%llX" : "out%u_%llX", z, (unsigned long long)(d < 0 ? -d : d));
+        if (z == 1) sfmt(base, sizeof(base), d < 0 ? "out_m%llX" : "out_%llX", (unsigned long long)(d < 0 ? -d : d));
+        else sfmt(base, sizeof(base), d < 0 ? "out%u_m%llX" : "out%u_%llX", z, (unsigned long long)(d < 0 ? -d : d));
     } else {
-        snprintf(base, sizeof(base), off < 0 ? "var_%llX" : "arg_%llX", (unsigned long long)(off < 0 ? -off : off));
+        sfmt(base, sizeof(base), off < 0 ? "var_%llX" : "arg_%llX", (unsigned long long)(off < 0 ? -off : off));
     }
-    if (copy > 1) snprintf(nb, cap, "%s_%u", base, copy);
-    else snprintf(nb, cap, "%s", base);
+    if (copy > 1) sfmt(nb, cap, "%s_%u", base, copy);
+    else sfmt(nb, cap, "%s", base);
 }
 
 // `key` identifies the variable across runs, with or without debug info (rename storage): "p<i>" parameter,
@@ -919,15 +988,15 @@ static void assign_vars(OutState* O) {
     char buf[64];
     for (u32 i = 0; i < O->nparams; ++i) {
         if (O->no_names) buf[0] = 0;
-        else if (has_proto && i < 16 && proto.arg_names[i]) snprintf(buf, sizeof(buf), "%s", proto.arg_names[i]);
-        else if (i < ndv_params && dv[i].name[0]) snprintf(buf, sizeof(buf), "%s", dv[i].name);
-        else snprintf(buf, sizeof(buf), "a%u", i + 1);
+        else if (has_proto && i < 16 && proto.arg_names[i]) sfmt(buf, sizeof(buf), "%s", proto.arg_names[i]);
+        else if (i < ndv_params && dv[i].name[0]) sfmt(buf, sizeof(buf), "%s", dv[i].name);
+        else sfmt(buf, sizeof(buf), "a%u", i + 1);
         const u32 size = pv[i] != NONE                                ? psize[i]
                          : has_proto && i < 16 && proto.arg_size[i]  ? proto.arg_size[i]
                          : sum && i < 6 && sum->int_width[i]         ? sum->int_width[i]
                                                                      : f->ptr;
         char key[16];
-        if (!O->no_names) snprintf(key, sizeof(key), "p%u", i);
+        if (!O->no_names) sfmt(key, sizeof(key), "p%u", i);
         const u32 var = new_var(O, buf, size, VK_PARAM, O->no_names ? nullptr : key);
         O->param_var[i] = var;
         if (pv[i] != NONE) {
@@ -960,11 +1029,11 @@ static void assign_vars(OutState* O) {
             const i32 idx = f->locs.data[loc].off;
             const u32 n = ++O->loc_names.data[loc];
             const char* nm = (u32)idx < f->vm->nvars && f->vm->names ? f->vm->names[idx] : nullptr;
-            if (nm && n == 1) snprintf(nb, sizeof(nb), "%s", nm);
-            else if (nm) snprintf(nb, sizeof(nb), "%s_%u", nm, n);
-            else snprintf(nb, sizeof(nb), "v%u", ++nlocal);
-            if (n == 1) snprintf(key, sizeof(key), "l%d", idx);
-            else snprintf(key, sizeof(key), "l%d.%u", idx, n);
+            if (nm && n == 1) sfmt(nb, sizeof(nb), "%s", nm);
+            else if (nm) sfmt(nb, sizeof(nb), "%s_%u", nm, n);
+            else sfmt(nb, sizeof(nb), "v%u", ++nlocal);
+            if (n == 1) sfmt(key, sizeof(key), "l%d", idx);
+            else sfmt(key, sizeof(key), "l%d.%u", idx, n);
             vmvar = idx;
         } else if (loc != NONE && f->locs.data[loc].space == LS_STACK) {
             const i32 off = f->locs.data[loc].off;
@@ -973,20 +1042,20 @@ static void assign_vars(OutState* O) {
             for (u32 k = 0; k < ndv && !debug; ++k)
                 if ((dv[k].flags & DV_STACK) && dv[k].frame_off == off && dv[k].name[0]) debug = dv[k].name;
             if (debug) {
-                if (n == 1) snprintf(nb, sizeof(nb), "%s", debug);
-                else snprintf(nb, sizeof(nb), "%s_%u", debug, n);
+                if (n == 1) sfmt(nb, sizeof(nb), "%s", debug);
+                else sfmt(nb, sizeof(nb), "%s_%u", debug, n);
             } else stack_slot_name(nb, sizeof(nb), off, n);
-            if (n == 1) snprintf(key, sizeof(key), "s%d", off);
-            else snprintf(key, sizeof(key), "s%d.%u", off, n);
+            if (n == 1) sfmt(key, sizeof(key), "s%d", off);
+            else sfmt(key, sizeof(key), "s%d.%u", off, n);
             kind = VK_STACK;
         } else if (x.def == NONE && loc != NONE) {
             const PirLoc& l = f->locs.data[loc];
-            if (l.space == LS_REG && l.reg < 48) snprintf(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
-            else snprintf(nb, sizeof(nb), "in_%u", loc);
-            snprintf(key, sizeof(key), "in.%u", l.space == LS_REG ? l.reg : loc);
+            if (l.space == LS_REG && l.reg < 48) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
+            else sfmt(nb, sizeof(nb), "in_%u", loc);
+            sfmt(key, sizeof(key), "in.%u", l.space == LS_REG ? l.reg : loc);
             kind = VK_INPUT;
         } else {
-            snprintf(nb, sizeof(nb), "v%u", ++nlocal);
+            sfmt(nb, sizeof(nb), "v%u", ++nlocal);
             // the first definition of the web: instruction address + register (stable across PDB / no PDB)
             Rva at = RVA_NONE;
             for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
@@ -994,7 +1063,7 @@ static void assign_vars(OutState* O) {
                 if (mv.def != NONE && f->ops.data[mv.def].addr < at) at = f->ops.data[mv.def].addr;
             }
             const u32 reg = loc != NONE && f->locs.data[loc].space == LS_REG ? f->locs.data[loc].reg : 0xFFFF;
-            snprintf(key, sizeof(key), "r%X.%u", at, reg);
+            sfmt(key, sizeof(key), "r%X.%u", at, reg);
         }
         const u32 var = new_var(O, nb, web_width(O, r), kind, O->no_names ? nullptr : key);
         O->vars.data[var].isf = O->isf.data[r];
@@ -1054,16 +1123,22 @@ static void tokf(OutState* O, u8 kind, u32 ref, const char* fmt, ...) {
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
+    const int n = vfmt(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    tok(O, kind, buf, ref);
+    ct_tok_n(&O->T, kind, buf, n < 0 ? (u32)strlen(buf) : n < (int)sizeof(buf) ? (u32)n : (u32)sizeof(buf) - 1, ref);
 }
 
 static void sp(OutState* O) { tok(O, DTK_SPACE, " "); }
 // Statement -> instruction range: everything printed for a statement widens its range (the line map).
 static void note_addr(OutState* O, Rva a) {
     if (a == RVA_NONE) return;
-    const u32 ii = an_insn_at(O->f->an, a);
+    // statements come in address order mostly: the instruction after the last one looked up, else a search
+    const Analysis* an = O->f->an;
+    u32 ii = NONE;
+    for (u32 h = O->insn_hint; h < an->insn_count && h < O->insn_hint + 4 && an->insns[h].rva <= a; ++h)
+        if (an->insns[h].rva == a) { ii = h; break; }
+    if (ii == NONE) ii = an_insn_at(an, a);
+    if (ii != NONE) O->insn_hint = ii;
     const Rva end = ii != NONE ? a + O->f->an->insns[ii].len : a + 1;
     if (O->line_lo == RVA_NONE || a < O->line_lo) O->line_lo = a;
     if (end > O->line_hi) O->line_hi = end;
@@ -1089,7 +1164,7 @@ static void nend(OutState* O, u32 n) {
     if (O->inl_note != RVA_NONE && c.tail == NONE) {
         char nb[160], buf[220];
         const char* name = decomp_name(O->dc, O->f->an->funcs[O->inl_callee].start, true, nb, sizeof(nb));
-        snprintf(buf, sizeof(buf), "// inlined from %s()", name ? name : "?");
+        sfmt(buf, sizeof(buf), "// inlined from %s()", name ? name : "?");
         const u32 m = ct_mark(&O->T);
         tok(O, DTK_COMMENT, buf, O->f->an->funcs[O->inl_callee].start, O->inl_note);   // ref: the callee, site: the call
         O->T.nodes.data[n].tail = ct_run(&O->T, m);
@@ -1431,7 +1506,7 @@ static void struct_defs(OutState* O) {
     for (u32 si = 0; si < O->sprops.count; ++si) {
         const SProp& p = O->sprops.data[si];
         char buf[160];
-        snprintf(buf, sizeof(buf), "struct struct_%u {   // from accesses through %s\n", si + 1, var_name(O, p.var));
+        sfmt(buf, sizeof(buf), "struct struct_%u {   // from accesses through %s\n", si + 1, var_name(O, p.var));
         line(buf);
         raw(0, [&] {
             tok(O, DTK_KEYWORD, "struct");
@@ -1444,7 +1519,7 @@ static void struct_defs(OutState* O) {
         for (u32 k = 0; k < p.count; ++k) {
             const SField& fl = O->sfields.data[p.first + k];
             if (fl.off > at) {
-                snprintf(buf, sizeof(buf), "    char gap_%X[%u];\n", at, fl.off - at);
+                sfmt(buf, sizeof(buf), "    char gap_%X[%u];\n", at, fl.off - at);
                 line(buf);
                 raw(1, [&] {
                     tok(O, DTK_TYPE, "char");
@@ -1454,7 +1529,7 @@ static void struct_defs(OutState* O) {
                 });
             }
             const char* ty = type_name(fl.size, fl.isf, fl.uns);
-            snprintf(buf, sizeof(buf), "    %s field_%X;\n", ty, fl.off);
+            sfmt(buf, sizeof(buf), "    %s field_%X;\n", ty, fl.off);
             line(buf);
             raw(1, [&] {
                 tok(O, DTK_TYPE, ty);
@@ -1496,26 +1571,25 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
     if (fn != NONE) {
         const char* n = decomp_name(O->dc, rva, true, buf, cap);
         if (!n) return false;
-        if (n != buf) snprintf(buf, cap, "%s", n);
+        if (n != buf) sfmt(buf, cap, "%s", n);
         *kind = DTK_FUNC;
         return true;
     }
-    for (u32 i = 0; i < f->prog->img.import_count; ++i) {
-        const Import& imp = f->prog->img.imports[i];
-        if (imp.iat != rva) continue;
+    if (const Import* ip = import_at(f->prog, rva)) {
+        const Import& imp = *ip;
         if (imp.name && f->vm) {                                         // bytecode import slot: the import itself
             const size_t dl = imp.dll ? strlen(imp.dll) : 0;            // without its module (wasm "env.")
             const bool strip = dl && !strncmp(imp.name, imp.dll, dl) && imp.name[dl] == '.' && imp.name[dl + 1];
-            snprintf(buf, cap, "%s", strip ? imp.name + dl + 1 : imp.name);
+            sfmt(buf, cap, "%s", strip ? imp.name + dl + 1 : imp.name);
         }
-        else if (imp.name) snprintf(buf, cap, "__imp_%s", imp.name);
-        else snprintf(buf, cap, "__imp_%s_%u", imp.dll ? imp.dll : "ord", imp.ordinal);
+        else if (imp.name) sfmt(buf, cap, "__imp_%s", imp.name);
+        else sfmt(buf, cap, "__imp_%s_%u", imp.dll ? imp.dll : "ord", imp.ordinal);
         *kind = DTK_GLOBAL;
         return true;
     }
     const char* n = decomp_name(O->dc, rva, false, buf, cap);
     if (n) {
-        if (n != buf) snprintf(buf, cap, "%s", n);
+        if (n != buf) sfmt(buf, cap, "%s", n);
         *kind = DTK_GLOBAL;
         return true;
     }
@@ -1525,8 +1599,7 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
 static const char* import_name(OutState* O, u64 slot_va) {
     const Rva rva = image_rva(&O->f->prog->img, slot_va);
     if (rva == RVA_NONE) return nullptr;
-    for (u32 i = 0; i < O->f->prog->img.import_count; ++i)
-        if (O->f->prog->img.imports[i].iat == rva) return O->f->prog->img.imports[i].name;
+    if (const Import* imp = import_at(O->f->prog, rva)) return imp->name;
     if (const DynImport* d = an_dynimport_slot(O->f->an, rva))       // a GetProcAddress result kept in a global
         if (d->kind != DI_MODULE) return d->name;
     return nullptr;
@@ -1613,7 +1686,7 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
         if (x.size == 4) { f32 s; u32 b = (u32)x.c; memcpy(&s, &b, 4); d = s; }
         else memcpy(&d, &x.c, 8);
         char buf[64];
-        snprintf(buf, sizeof(buf), "%.17g", d);
+        sfmt(buf, sizeof(buf), "%.17g", d);
         if (!strpbrk(buf, ".eEn")) strcat(buf, ".0");
         if (x.size == 4) strcat(buf, "f");
         tok(O, DTK_NUMBER, buf);
@@ -1652,10 +1725,10 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
     }
     const i64 s = pir_sext(x.c, x.size);
     char buf[40];
-    if (want != W_UNSIGNED && s < 0 && s > -4096) snprintf(buf, sizeof(buf), "%lld", (long long)s);
-    else if (want == W_SIGNED && s < 0) snprintf(buf, sizeof(buf), "-0x%llX", (unsigned long long)(0 - (u64)s));    // a signed compare
-    else if (x.c < 4096) snprintf(buf, sizeof(buf), "%llu", (unsigned long long)x.c);
-    else snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)x.c);
+    if (want != W_UNSIGNED && s < 0 && s > -4096) sfmt(buf, sizeof(buf), "%lld", (long long)s);
+    else if (want == W_SIGNED && s < 0) sfmt(buf, sizeof(buf), "-0x%llX", (unsigned long long)(0 - (u64)s));    // a signed compare
+    else if (x.c < 4096) sfmt(buf, sizeof(buf), "%llu", (unsigned long long)x.c);
+    else sfmt(buf, sizeof(buf), "0x%llX", (unsigned long long)x.c);
     tok(O, DTK_NUMBER, buf, x.var);     // ref: the instruction of an immediate operand (GUI equate picker), else NONE
 }
 
@@ -1666,11 +1739,11 @@ static bool char_lit(OutState* O, u32 v) {
     const u64 c = x.c & 0xFF;
     if (x.c != c) return false;
     char buf[8];
-    if (c == '\'' || c == '\\') snprintf(buf, sizeof(buf), "'\\%c'", (char)c);
-    else if (c >= 0x20 && c < 0x7F) snprintf(buf, sizeof(buf), "'%c'", (char)c);
-    else if (c == '\n') snprintf(buf, sizeof(buf), "'\\n'");
-    else if (c == '\t') snprintf(buf, sizeof(buf), "'\\t'");
-    else if (c == '\r') snprintf(buf, sizeof(buf), "'\\r'");
+    if (c == '\'' || c == '\\') sfmt(buf, sizeof(buf), "'\\%c'", (char)c);
+    else if (c >= 0x20 && c < 0x7F) sfmt(buf, sizeof(buf), "'%c'", (char)c);
+    else if (c == '\n') sfmt(buf, sizeof(buf), "'\\n'");
+    else if (c == '\t') sfmt(buf, sizeof(buf), "'\\t'");
+    else if (c == '\r') sfmt(buf, sizeof(buf), "'\\r'");
     else return false;
     if (O->dc->opt.const_name && x.var != NONE) {         // the user's equate wins
         char nb[160];
@@ -1718,7 +1791,7 @@ static bool charish(OutState* O, u32 v) {
 // Pointee size of a pointer type text ("const char *" 1, "LPCWSTR" 2, "int **" pointer size), 0 = not known.
 static u32 pointee_size(const char* ty, u32 ptr) {
     char b[48];
-    snprintf(b, sizeof(b), "%s", ty);
+    sfmt(b, sizeof(b), "%s", ty);
     u32 n = (u32)strlen(b);
     while (n && b[n - 1] == ' ') b[--n] = 0;
     static const struct { const char* name; u8 size; } typedefs[] = {
@@ -1844,7 +1917,7 @@ static bool index_expr(OutState* O, u32 addr, u32 size) {
         u8 kind;
         Rva r;
         if (!global_name(O, va, buf, sizeof(buf), &kind, &r) || kind == DTK_FUNC) {
-            snprintf(buf, sizeof(buf), "%s_%llX", sized_prefix(size), (unsigned long long)va);
+            sfmt(buf, sizeof(buf), "%s_%llX", sized_prefix(size), (unsigned long long)va);
             r = (Rva)(va - f->prog->img.base);
         }
         tok(O, DTK_GLOBAL, buf, r);
@@ -1952,7 +2025,7 @@ static void elem_types(OutState* O) {
         const char* t = isf.data[i] ? (z == 4 ? "float" : z == 8 ? "double" : nullptr) : (z <= 8 ? int_type(z, uns.data[i]) : nullptr);
         if (!t) continue;
         char buf[40];
-        snprintf(buf, sizeof(buf), "%s *", t);
+        sfmt(buf, sizeof(buf), "%s *", t);
         O->elem.data[i] = z;
         O->vars.data[i].tytext = add_name(O, buf);
     }
@@ -1995,7 +2068,7 @@ static bool typed_field(OutState* O, u32 var, i64 off, u32 size, char* path, u32
 static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
     const PirFunc* f = O->f;
     char as_buf[64];                            // for this load only, not the ones in its address
-    const char* as_ty = O->deref_ty ? (snprintf(as_buf, sizeof(as_buf), "%s", O->deref_ty), as_buf) : nullptr;
+    const char* as_ty = O->deref_ty ? (sfmt(as_buf, sizeof(as_buf), "%s", O->deref_ty), as_buf) : nullptr;
     O->deref_ty = nullptr;
     {
         u32 bv;
@@ -2069,7 +2142,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
             if (j > m + 1 && is(j, "(") && j + 1 < T->toks.count && T->toks.data[j + 1].kind == DTK_TYPE &&
                 (is(j + 2, " *)") || is(j + 2, "*)"))) {
                 char buf[96];
-                const u32 n = (u32)snprintf(buf, sizeof(buf), "%s%s", ty, ty[strlen(ty) - 1] == '*' ? "" : " ");
+                const u32 n = (u32)sfmt(buf, sizeof(buf), "%s%s", ty, ty[strlen(ty) - 1] == '*' ? "" : " ");
                 for (u32 k = 0; k < j - m - 1 && n + k + 1 < sizeof(buf); ++k) { buf[n + k] = '*'; buf[n + k + 1] = 0; }
                 T->toks.data[j + 1].text = ct_text(T, buf);
                 T->toks.data[j + 2].text = ct_text(T, "*)");
@@ -2554,8 +2627,8 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
         if (x.kind == V_SSA && x.loc != NONE) {
             char nb[32];
             const PirLoc& l = f->locs.data[x.loc];
-            if (l.space == LS_REG && l.reg < 48) snprintf(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
-            else snprintf(nb, sizeof(nb), "in_%u", x.loc);
+            if (l.space == LS_REG && l.reg < 48) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
+            else sfmt(nb, sizeof(nb), "in_%u", x.loc);
             tok(O, DTK_VAR, nb);
         } else {
             tokf(O, DTK_VAR, NONE, "t%u", v);
@@ -2629,7 +2702,7 @@ static const char* ptr_type_text(OutState* O, u32 var) {
     const OutVar& v = O->vars.data[var];
     if (v.size != O->f->ptr || v.isf || !fold_on(O, DFO_INDEX)) return nullptr;
     if (v.strct != NONE) {
-        snprintf(O->deref_buf, sizeof(O->deref_buf), "struct struct_%u *", v.strct + 1);
+        sfmt(O->deref_buf, sizeof(O->deref_buf), "struct struct_%u *", v.strct + 1);
         return O->deref_buf;
     }
     if (v.tytext != NONE && strchr(O->names.data + v.tytext, '*')) return O->names.data + v.tytext;
@@ -3167,7 +3240,7 @@ static bool compound(OutState* O, u32 n, u32 var, const PirOp& d) {
         }
     }
     char buf[8];
-    snprintf(buf, sizeof(buf), "%s=", o);
+    sfmt(buf, sizeof(buf), "%s=", o);
     run_of(O, n, 1, [&] { sp(O); tok(O, DTK_PUNCT, buf); sp(O); });
     run_of(O, n, 2, [&] { ex(O, other, PR_ASSIGN, want_of(d.kind, false)); });
     return true;
@@ -3219,7 +3292,7 @@ static bool store_compound(OutState* O, u32 n, const PirOp& st) {
         }
     }
     char buf[8];
-    snprintf(buf, sizeof(buf), "%s=", o);
+    sfmt(buf, sizeof(buf), "%s=", o);
     run_of(O, n, 1, [&] { sp(O); tok(O, DTK_PUNCT, buf); sp(O); });
     run_of(O, n, 2, [&] { ex(O, other, PR_ASSIGN, want_of(d->kind, false)); });
     return true;
@@ -3284,7 +3357,7 @@ static void edge_copies(OutState* O, u32 p, u32 s) {
         if (dv == NONE) continue;
         if (clash) {
             char nb[16];
-            snprintf(nb, sizeof(nb), "t%u", ++O->ntemp);
+            sfmt(nb, sizeof(nb), "t%u", ++O->ntemp);
             tmpv[i] = new_var(O, nb, O->vars.data[dv].size, VK_TEMP);
             O->vars.data[tmpv[i]].isf = O->vars.data[dv].isf;
             assign(O, tmpv[i], c.src);
@@ -3520,19 +3593,19 @@ static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt) {
     tok(O, DTK_PUNCT, ":");
     sp(O);
     char buf[128];
-    u32 len = (u32)snprintf(buf, sizeof(buf), "//");
+    u32 len = (u32)sfmt(buf, sizeof(buf), "//");
     for (u32 i = 0; i < n;) {
         if (tgt[i] != dflt) { ++i; continue; }
         u32 j = i;
         while (j + 1 < n && tgt[j + 1] == dflt) ++j;
         if (len > 72) {
-            snprintf(buf + len, sizeof(buf) - len, " ...");
+            sfmt(buf + len, sizeof(buf) - len, " ...");
             break;
         }
         const char* sep = len > 2 ? ", " : " ";
-        if (j == i) len += (u32)snprintf(buf + len, sizeof(buf) - len, "%s%u", sep, i);
-        else if (j == i + 1) len += (u32)snprintf(buf + len, sizeof(buf) - len, "%s%u, %u", sep, i, j);
-        else len += (u32)snprintf(buf + len, sizeof(buf) - len, "%s%u..%u", sep, i, j);
+        if (j == i) len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%u", sep, i);
+        else if (j == i + 1) len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%u, %u", sep, i, j);
+        else len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%u..%u", sep, i, j);
         i = j + 1;
     }
     if (len > 2) tok(O, DTK_COMMENT, buf);              // an explicit default (bytecode switch) no index goes to
@@ -3737,9 +3810,9 @@ static void collect_escaped(OutState* O) {
         if (f->vm && f->vm->esc_stride && off < 0 && (-off) % f->vm->esc_stride == 0) {
             vmk = -off / f->vm->esc_stride - 1;
             if ((u32)vmk >= f->vm->nvars) vmk = -1;
-            else if (f->vm->names && f->vm->names[vmk] && (u32)vmk < f->vm->nparams) snprintf(nb, sizeof(nb), "%s_local", f->vm->names[vmk]);   // a parameter's copy in memory
-            else if (f->vm->names && f->vm->names[vmk]) snprintf(nb, sizeof(nb), "%s", f->vm->names[vmk]);
-            else snprintf(nb, sizeof(nb), "l%d", vmk);
+            else if (f->vm->names && f->vm->names[vmk] && (u32)vmk < f->vm->nparams) sfmt(nb, sizeof(nb), "%s_local", f->vm->names[vmk]);   // a parameter's copy in memory
+            else if (f->vm->names && f->vm->names[vmk]) sfmt(nb, sizeof(nb), "%s", f->vm->names[vmk]);
+            else sfmt(nb, sizeof(nb), "l%d", vmk);
             if (vmk >= 0 && !size) size = f->ptr;
         }
         bool arr = false;
@@ -3750,7 +3823,7 @@ static void collect_escaped(OutState* O) {
             arr = true;
         }
         char key[24];
-        snprintf(key, sizeof(key), "s%d", off);
+        sfmt(key, sizeof(key), "s%d", off);
         const u32 var = new_var(O, nb, size, VK_ESC, key);
         O->vars.data[var].off = off;
         O->vars.data[var].arr = arr || (size != 1 && size != 2 && size != 4 && size != 8 && size != 16);
@@ -3780,7 +3853,7 @@ static void header_toks(OutState* O) {
     if (!name) name = "?";
     char nb[160];
     if (f->vm && strchr(name, '(') && name[0] != '(') {      // JVM display names carry the parameter list: printed below
-        snprintf(nb, sizeof(nb), "%.*s", (int)(strchr(name, '(') - name), name);
+        sfmt(nb, sizeof(nb), "%.*s", (int)(strchr(name, '(') - name), name);
         name = nb;
     }
     const u8 rk = f->ret_kind;
@@ -4109,14 +4182,14 @@ static bool in_try(const OutState* O, const TryReg& r, u32 b) {
 
 // "std::exception" from "class std::exception `RTTI Type Descriptor'" / "typeinfo for std::exception".
 static void catch_type(const OutState* O, Rva td, char* out, u32 cap) {
-    if (td == RVA_NONE) { snprintf(out, cap, "..."); return; }
+    if (td == RVA_NONE) { sfmt(out, cap, "..."); return; }
     char nb[160];
     const char* n = an_name_at(O->f->an, td, nb, sizeof(nb));
-    if (!n) { snprintf(out, cap, "type_%llX", (unsigned long long)(O->f->prog->img.base + td)); return; }
+    if (!n) { sfmt(out, cap, "type_%llX", (unsigned long long)(O->f->prog->img.base + td)); return; }
     static const char* const prefixes[] = { "typeinfo for ", "class ", "struct " };
     for (const char* pre : prefixes)
         if (!strncmp(n, pre, strlen(pre))) n += strlen(pre);
-    snprintf(out, cap, "%s", n);
+    sfmt(out, cap, "%s", n);
     if (char* tail = strstr(out, " `RTTI")) *tail = 0;
 }
 
@@ -4170,7 +4243,7 @@ static bool inline_funclet(OutState* O, Rva h) {
     ok = ok && open != NONE && close != NONE && close > open + 1;
     if (ok) {
         char nb[160], buf[220];
-        snprintf(buf, sizeof(buf), "// %s (inlined; a1 = exception, a2 = the parent's frame)", decomp_name(O->dc, h, true, nb, sizeof(nb)));
+        sfmt(buf, sizeof(buf), "// %s (inlined; a1 = exception, a2 = the parent's frame)", decomp_name(O->dc, h, true, nb, sizeof(nb)));
         const u32 cn = nbegin(O, CS_COMMENT);
         run_of(O, cn, 0, [&] { tok(O, DTK_COMMENT, buf); });
         nend(O, cn);
@@ -4218,8 +4291,8 @@ static void handler_ref(OutState* O, Rva h) {
     if (inline_funclet(O, h)) return;
     char nb[160], buf[220];
     const u32 fn = h != RVA_NONE ? an_func_at(O->f->an, h) : NONE;
-    if (fn != NONE) snprintf(buf, sizeof(buf), "// handler: %s", decomp_name(O->dc, h, true, nb, sizeof(nb)));
-    else snprintf(buf, sizeof(buf), "// handler: loc_%llX", (unsigned long long)(O->f->prog->img.base + h));
+    if (fn != NONE) sfmt(buf, sizeof(buf), "// handler: %s", decomp_name(O->dc, h, true, nb, sizeof(nb)));
+    else sfmt(buf, sizeof(buf), "// handler: loc_%llX", (unsigned long long)(O->f->prog->img.base + h));
     const u32 n = nbegin(O, CS_COMMENT);
     run_of(O, n, 0, [&] { tok(O, DTK_COMMENT, buf); });
     nend(O, n);
@@ -4284,7 +4357,7 @@ static void collect_vm_tries(OutState* O) {
                 VmHandler& x = O->vmh.data[q.vm_first + k];
                 if (x.block != vh.block || x.kind != vh.kind || x.filter != vh.filter) continue;
                 const size_t n = strlen(x.type);
-                if (vh.type[0] && x.type[0] && n + strlen(vh.type) + 4 < sizeof(x.type)) snprintf(x.type + n, sizeof(x.type) - n, " | %s", vh.type);
+                if (vh.type[0] && x.type[0] && n + strlen(vh.type) + 4 < sizeof(x.type)) sfmt(x.type + n, sizeof(x.type) - n, " | %s", vh.type);
                 joined = true;
             }
         }
@@ -4960,12 +5033,12 @@ static bool tree_region_ok(OutState* O, u32 lo, u32 hi, u32 tlo, u32 thi, u32 ex
 static void case_tok(OutState* O, i64 v, bool chr) {
     char buf[40];
     if (chr && fold_on(O, DFO_CHAR) && v >= 0x20 && v < 0x7F) {
-        if (v == '\'' || v == '\\') snprintf(buf, sizeof(buf), "'\\%c'", (char)v);
-        else snprintf(buf, sizeof(buf), "'%c'", (char)v);
+        if (v == '\'' || v == '\\') sfmt(buf, sizeof(buf), "'\\%c'", (char)v);
+        else sfmt(buf, sizeof(buf), "'%c'", (char)v);
     } else if (v > -4096 && v < 4096) {
-        snprintf(buf, sizeof(buf), "%lld", (long long)v);
+        sfmt(buf, sizeof(buf), "%lld", (long long)v);
     } else {
-        snprintf(buf, sizeof(buf), "0x%llX", (unsigned long long)v);
+        sfmt(buf, sizeof(buf), "0x%llX", (unsigned long long)v);
     }
     tok(O, DTK_KEYWORD, "case");
     sp(O);
@@ -5437,11 +5510,11 @@ static u32 map_var(OutState* O, const DcInlineBody* b, InlMap* m, u32 cv) {
     const char* name = (u64)cv * 2 + 1 < o->var_keys.count && o->var_keys.data[cv * 2 + 1] != NONE ? o->pool.data + o->var_keys.data[cv * 2 + 1] : "v";
     char nb[96];
     const bool vn = name[0] == 'v' && name[1] >= '0' && name[1] <= '9';
-    if (vn) snprintf(nb, sizeof(nb), "v%u", ++O->nlocal);
-    else snprintf(nb, sizeof(nb), "%s", name);
+    if (vn) sfmt(nb, sizeof(nb), "v%u", ++O->nlocal);
+    else sfmt(nb, sizeof(nb), "%s", name);
     for (u32 k = 2; name_taken(O, nb) && k < 100; ++k) {
-        if (vn) snprintf(nb, sizeof(nb), "v%u", ++O->nlocal);
-        else snprintf(nb, sizeof(nb), "%s_%u", name, k);
+        if (vn) sfmt(nb, sizeof(nb), "v%u", ++O->nlocal);
+        else sfmt(nb, sizeof(nb), "%s_%u", name, k);
     }
     const u32 var = new_var(O, nb, O->f->ptr, VK_TEMP);
     O->vars.data[var].predecl = 1;
@@ -5546,7 +5619,7 @@ static bool inline_stmt(OutState* O, u32 call, u32 var, bool is_return) {
     const Rva site = f->ops.data[call].addr;
     char nb[160], buf[220];
     const char* name = decomp_name(O->dc, f->an->funcs[fn].start, true, nb, sizeof(nb));
-    snprintf(buf, sizeof(buf), "// inlined from %s()", name ? name : "?");
+    sfmt(buf, sizeof(buf), "// inlined from %s()", name ? name : "?");
     const u32 cn = nbegin(O, CS_COMMENT);
     note_addr(O, site);
     run_of(O, cn, 0, [&] { tok(O, DTK_COMMENT, buf, f->an->funcs[fn].start, site); });
@@ -5568,8 +5641,8 @@ static bool inline_stmt(OutState* O, u32 call, u32 var, bool is_return) {
             const char* pn = k < o->nparams && (u64)k * 2 + 1 < o->var_keys.count && o->var_keys.data[k * 2 + 1] != NONE
                                  ? o->pool.data + o->var_keys.data[k * 2 + 1] : "arg";
             char vn[96];
-            snprintf(vn, sizeof(vn), "%s", pn);
-            for (u32 j = 2; name_taken(O, vn) && j < 100; ++j) snprintf(vn, sizeof(vn), "%s_%u", pn, j);
+            sfmt(vn, sizeof(vn), "%s", pn);
+            for (u32 j = 2; name_taken(O, vn) && j < 100; ++j) sfmt(vn, sizeof(vn), "%s_%u", pn, j);
             const u32 v = new_var(O, vn, vsz(O, args[k]), VK_TEMP);
             O->vars.data[v].isf = O->isf.data[args[k]];
             O->vars.data[v].uns = value_uns(O, args[k]);

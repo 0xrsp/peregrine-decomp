@@ -9,6 +9,10 @@ void ct_reset(CTree* t, Vec<char>* pool, bool il) {
     t->nodes.count = t->runs.count = t->toks.count = t->vars.count = t->phi_blocks.count = 0;
     t->pool = pool;
     t->il = il;
+    if (++t->gen == 0) {                        // (wrapped: entries of generation 0 must not look current)
+        memset(t->intern, 0, sizeof(t->intern));
+        t->gen = 1;
+    }
     t->root = ct_new(t, CS_ROOT);
     t->cur = t->root;
     t->body = NONE;
@@ -24,17 +28,30 @@ void ct_free(CTree* t) {
 
 // ---- building ----
 
-u32 ct_text(CTree* t, const char* s) {
-    const u32 n = (u32)strlen(s);
+static u32 pool_add(CTree* t, const char* s, u32 n) {
     const u32 at = t->pool->count;
     if (!vec_reserve(t->pool, at + n + 1)) return 0;
-    memcpy(t->pool->data + at, s, n + 1);
+    memcpy(t->pool->data + at, s, n);
+    t->pool->data[at + n] = 0;
     t->pool->count += n + 1;
     return at;
 }
 
-void ct_tok(CTree* t, u8 kind, const char* s, u32 ref, Rva site) {
-    const u32 text = ct_text(t, s);
+u32 ct_text_n(CTree* t, const char* s, u32 n) {
+    if (n > 7) return pool_add(t, s, n);
+    u64 key = 0;
+    memcpy(&key, s, n);
+    CtIntern& e = t->intern[(key * 0x9E3779B97F4A7C15ull) >> 56];
+    if (e.gen == t->gen && e.key == key) return e.off;
+    const u32 at = pool_add(t, s, n);
+    e.key = key;
+    e.off = at;
+    e.gen = t->gen;
+    return at;
+}
+
+void ct_tok_n(CTree* t, u8 kind, const char* s, u32 n, u32 ref, Rva site) {
+    const u32 text = ct_text_n(t, s, n);
     DcTok* k = vec_push(&t->toks);
     if (k) { k->kind = kind; k->text = text; k->ref = ref; k->site = site; }
 }
@@ -142,28 +159,6 @@ void ct_move_children(CTree* t, u32 from, u32 to_parent, u32 after) {
     }
 }
 
-static bool dead(const CTree* t, u32 n) { return (t->nodes.data[n].flags & CSF_DEAD) != 0; }
-
-u32 ct_first_live(const CTree* t, u32 parent) {
-    u32 c = t->nodes.data[parent].first;
-    while (c != NONE && dead(t, c)) c = t->nodes.data[c].next;
-    return c;
-}
-u32 ct_last_live(const CTree* t, u32 parent) {
-    u32 c = t->nodes.data[parent].last;
-    while (c != NONE && dead(t, c)) c = t->nodes.data[c].prev;
-    return c;
-}
-u32 ct_next_live(const CTree* t, u32 n) {
-    u32 c = t->nodes.data[n].next;
-    while (c != NONE && dead(t, c)) c = t->nodes.data[c].next;
-    return c;
-}
-u32 ct_prev_live(const CTree* t, u32 n) {
-    u32 c = t->nodes.data[n].prev;
-    while (c != NONE && dead(t, c)) c = t->nodes.data[c].prev;
-    return c;
-}
 u32 ct_live_count(const CTree* t, u32 parent) {
     u32 n = 0;
     for (u32 c = ct_first_live(t, parent); c != NONE; c = ct_next_live(t, c)) ++n;
@@ -894,7 +889,6 @@ static void mark_labels(Printer* p, u32 n) {
     const CTree* t = p->t;
     for (u32 c = t->nodes.data[n].first; c != NONE; c = t->nodes.data[c].next) {
         const CNode& cn = t->nodes.data[c];
-        if (cn.flags & CSF_DEAD) continue;
         if (cn.kind == CS_GOTO && cn.target != NONE) {
             if (cn.target >= p->label_used.count) {
                 const u32 old = p->label_used.count;

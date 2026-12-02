@@ -28,7 +28,6 @@ enum CsKind : u8 {
 };
 
 enum CsFlags : u16 {
-    CSF_DEAD = 1,                   // removed from the tree's output
     CSF_SET = 2,                    // STMT: `var = e2`, the lhs is exactly the variable
     CSF_STEP = 4,                   // STMT: var++ / var-- / var += c / var -= c
     CSF_NORET = 8,                  // STMT: a call that does not return (ends the path like a jump)
@@ -76,6 +75,12 @@ struct CVar {
     u32 phi_first, phi_count;       // CTree.phi_blocks: blocks where the variable's web has a live phi
 };
 
+struct CtIntern {                   // a short text already in the pool (CTree.intern)
+    u64 key;                        // its bytes, zero-padded (at most 7)
+    u32 off;                        // pool offset
+    u32 gen;                        // CTree.gen it belongs to (older ones are stale)
+};
+
 struct CTree {
     Vec<CNode> nodes;
     Vec<CRun> runs;
@@ -86,14 +91,20 @@ struct CTree {
     u32 root, body;                 // CS_ROOT, the function body (CS_BLOCK)
     u32 cur;                        // building: the node new children go to
     bool il;                        // IL text: flat, every label printed, address column
+    u32 gen;                        // bumped by ct_reset: the pool may be another one
+    CtIntern intern[256];           // short token texts (punctuation, keywords, small numbers) shared in the pool
 };
 
 void ct_reset(CTree* t, Vec<char>* pool, bool il);
 void ct_free(CTree* t);
 
 // ---- building ----
-u32 ct_text(CTree* t, const char* s);                                   // pool offset of a new string
-void ct_tok(CTree* t, u8 kind, const char* s, u32 ref = NONE, Rva site = RVA_NONE);
+u32 ct_text_n(CTree* t, const char* s, u32 n);                          // pool offset of the n bytes at s (short ones shared)
+void ct_tok_n(CTree* t, u8 kind, const char* s, u32 n, u32 ref = NONE, Rva site = RVA_NONE);
+inline u32 ct_text(CTree* t, const char* s) { return ct_text_n(t, s, (u32)strlen(s)); }
+inline void ct_tok(CTree* t, u8 kind, const char* s, u32 ref = NONE, Rva site = RVA_NONE) {
+    ct_tok_n(t, kind, s, (u32)strlen(s), ref, site);
+}
 u32 ct_add(CTree* t, u8 kind);                                          // new last child of t->cur
 u32 ct_new(CTree* t, u8 kind);                                          // detached node
 void ct_push(CTree* t, u32 node);                                       // children go to `node`
@@ -107,11 +118,12 @@ void ct_insert_before(CTree* t, u32 at, u32 n);
 void ct_insert_after(CTree* t, u32 at, u32 n);
 void ct_append(CTree* t, u32 parent, u32 n);
 void ct_move_children(CTree* t, u32 from, u32 to_parent, u32 after);   // after = NONE: at the front
-u32 ct_live_count(const CTree* t, u32 parent);                           // children not CSF_DEAD
-u32 ct_first_live(const CTree* t, u32 parent);
-u32 ct_next_live(const CTree* t, u32 n);
-u32 ct_prev_live(const CTree* t, u32 n);
-u32 ct_last_live(const CTree* t, u32 parent);
+// Children in order (removed nodes are unlinked: every linked node is live).
+inline u32 ct_first_live(const CTree* t, u32 parent) { return t->nodes.data[parent].first; }
+inline u32 ct_last_live(const CTree* t, u32 parent) { return t->nodes.data[parent].last; }
+inline u32 ct_next_live(const CTree* t, u32 n) { return t->nodes.data[n].next; }
+inline u32 ct_prev_live(const CTree* t, u32 n) { return t->nodes.data[n].prev; }
+u32 ct_live_count(const CTree* t, u32 parent);
 
 // ---- run queries ----
 inline u32 ct_run_len(const CTree* t, u32 run) { return run == NONE ? 0 : t->runs.data[run].t1 - t->runs.data[run].t0; }

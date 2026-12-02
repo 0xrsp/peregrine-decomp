@@ -2084,6 +2084,8 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     looks for the same text near the same line, else the statement's address.
   - The decompiler callbacks' buffers are per thread now, and parameter names live in an arena as long as the
     Decompiler (they were dropped once 16 KB were used).
+- 2026-12-02 — Listings open as C by default (`ListingC` in the settings): what the user last picked with the toolbar or
+  Ctrl+F5, for every listing opened after. Switches the find bar makes to show a match don't count.
 - 2026-12-02 — Imports in C read as in the listing: C++ ones demangled (`CMiniDumpComment::AppendComment(a3, ...)`, was
   the mangled `?AppendComment@...`), and `mov reg, [__imp_X]` ... `call reg` in one block is a call of X (name and
   prototype; compilers keep an import called twice in a register).

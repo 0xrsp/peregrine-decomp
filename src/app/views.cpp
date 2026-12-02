@@ -222,6 +222,8 @@ static void doc_reset_navs(Doc* d, Rva at) {
         d->nav[i].cursor = at;
         d->nav[i].scroll = SCROLL_CENTER;
         d->nav[i].token = -1;
+        d->nav[i].c_mode = g_settings.listing_c;       // the C view looks the cursor up (not in sync)
+        d->nav[i].c_synced = at + 1;
     }
     d->synced_func = NONE;
     d->hex_seen = RVA_NONE;
@@ -550,6 +552,8 @@ static void new_listing() {
         d->nav[inst].scroll = SCROLL_CENTER;
         d->nav[inst].token = -1;
         d->nav[inst].hl = from.hl;
+        d->nav[inst].c_mode = g_settings.listing_c;
+        d->nav[inst].c_synced = from.cursor + 1;
     }
     // Dock it next to the main listing (split right) the first time it appears.
     ImGuiWindow* main = ImGui::FindWindowByName(panel_name(PANEL_LISTING));

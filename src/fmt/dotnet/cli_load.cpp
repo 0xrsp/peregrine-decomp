@@ -420,12 +420,31 @@ void scan_framework(CliModule* m) {
 
 template <class T> T* arr(Arena* a, u32 n) { return arena_push_array<T>(a, n ? n : 1); }
 
+// The PE loader's import / export names point into img->mem, which moves when segments are appended (.meta here,
+// .extern in vm_module_finish): copy them into the arena first.
+bool detach_mem_strings(Image* img, Arena* arena) {
+    const u8* lo = img->mem;
+    const u8* hi = img->mem + img->mem_size;
+    auto fix = [&](const char** s) {
+        if (!*s || (const u8*)*s < lo || (const u8*)*s >= hi) return true;
+        *s = arena_strdup(arena, *s, strnlen(*s, (size_t)(hi - (const u8*)*s)));
+        return *s != nullptr;
+    };
+    for (u32 i = 0; i < img->import_count; ++i)
+        if (!fix(&img->imports[i].dll) || !fix(&img->imports[i].name) || !fix(&img->imports[i].version)) return false;
+    for (u32 i = 0; i < img->export_count; ++i)
+        if (!fix(&img->exports[i].name) || !fix(&img->exports[i].forward)) return false;
+    for (u32 i = 0; i < img->sym_count; ++i)
+        if (!fix(&img->syms[i].name) || !fix(&img->syms[i].display)) return false;
+    return true;
+}
+
 bool clr_load(VmLoadCtx* c) {
     Image* img = c->img;
     Arena* arena = c->arena;
     VmModule* mod = c->mod;
     CliModule* m = arena_push_array<CliModule>(arena, 1);
-    if (!m) return false;
+    if (!m || !detach_mem_strings(img, arena)) return false;
     if (!cli_header(img, &m->hdr)) { vm_warn(c, ".NET: CLR header without metadata"); return false; }
     const u8* root = at(img, m->hdr.md_rva, m->hdr.md_size);
     if (!root) { vm_warn(c, ".NET: metadata outside the image"); return false; }

@@ -448,7 +448,10 @@ u32 pop_as(CL* L, u8 k) {
     return vb_resize(&L->b, e.v, want, e.k == CK4);
 }
 
+// One location per stack depth and kind; references, pointers and value types share one (a join may see a value-type
+// local on one path and a `newobj` of it on the other).
 u32 slot_loc(CL* L, u32 depth, u8 k) {
+    if (k == CKVT || k == CKPTR) k = CKREF;
     const u32 key = depth * CK_COUNT + k;
     while (L->slots.count <= key) vec_push(&L->slots, NONE);
     if (L->slots.data[key] == NONE)

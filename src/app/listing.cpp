@@ -602,6 +602,69 @@ Rva listing_rva_of_offset(const ListingIndex* ix, u64 off) {
     return ix->ranges[lo].start + (Rva)(off - ix->range_offset[lo]);
 }
 
+// ---- regions ----
+
+// Alignment filler: int3 / nop runs, zeros, and the bytes of the multi-byte nops compilers pad with
+// (0F 1F /0, 66 prefixes, 2E in `66 2E 0F 1F 84 00 ...`). Only asked about bytes nothing references.
+static bool padding_bytes(const Image* img, Rva r, u32 size) {
+    if (!size || (u64)r + size > img->mem_size) return false;
+    for (u32 i = 0; i < size; ++i) {
+        switch (img->mem[r + i]) {
+            case 0xCC: case 0x90: case 0x00: case 0x0F: case 0x1F: case 0x66: case 0x2E:
+            case 0x40: case 0x44: case 0x80: case 0x84: break;
+            default: return false;
+        }
+    }
+    return true;
+}
+
+static u8 item_region(const ListingIndex* ix, const LsLine& l) {
+    const Analysis* a = ix->an;
+    const Image* img = &a->prog->img;
+    switch (l.kind) {
+        case LK_INSN: case LK_OVERLAP: {
+            const u32 f = an_func_containing(a, l.rva);
+            if (f != NONE) return listing_func_region(f);
+            return padding_bytes(img, l.rva, l.size < 16 ? l.size : 16) ? LR_PAD : LR_CODE;
+        }
+        case LK_STRING: return LR_STRING;
+        case LK_IMPORT: return LR_IMPORT;
+        case LK_UNINIT: return LR_UNINIT;
+        case LK_PTR: case LK_DATA: case LK_TYPED: case LK_FIELD: return LR_DATA;
+        case LK_BYTES: case LK_DUP: {
+            if (!image_is_exec(img, l.rva) || (a->bytes[l.rva] & (BF_XREF_TO | BF_DATA))) return LR_DATA;
+            // A dup run repeats its first byte: one byte says it all.
+            return padding_bytes(img, l.rva, l.kind == LK_DUP ? 1 : l.size) ? LR_PAD : LR_UNEXPLORED;
+        }
+        default: return LR_NONE;
+    }
+}
+
+u8 listing_region(ListingIndex* ix, u32 line) {
+    const LsLine* l = listing_line(ix, line);
+    if (!l) return LR_NONE;
+    if (l->kind == LK_SEGMENT || (l->kind == LK_BLANK && l->sub == 0)) return LR_NONE;
+    if (l->kind == LK_BLANK) {      // the gap after a flow end: its instruction's
+        LsLine insn = *l;
+        insn.kind = LK_INSN;
+        return item_region(ix, insn);
+    }
+    if (lk_is_item(l->kind) || l->kind == LK_FIELD || l->kind == LK_OVERLAP) return item_region(ix, *l);
+    // Header lines (rule, label, xrefs, comments): the item line below them, in the same chunk.
+    for (u32 k = 1; k <= LISTING_ITEM_MAX_LINES; ++k) {
+        const LsLine* n = listing_line(ix, line + k);
+        if (!n) break;
+        if (lk_is_item(n->kind)) return item_region(ix, *n);
+    }
+    return LR_NONE;
+}
+
+const char* listing_region_name(u8 region) {
+    static const char* const names[LR_COUNT] = { "none", "function", "function", "code", "padding", "data",
+                                                 "string", "import", "uninitialized", "unexplored" };
+    return region < LR_COUNT ? names[region] : "?";
+}
+
 const char* byte_class_name(u8 cls) {
     static const char* const names[BC_COUNT] = { "unexplored", "code", "data", "string", "uninitialized" };
     return cls < BC_COUNT ? names[cls] : "?";

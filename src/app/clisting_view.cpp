@@ -712,6 +712,10 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     for (u32 r = 0; r < rows && b < d->block_count; ++r) {
         const f32 y = p0.y + r * lh;
         const bool at_cursor = b == nv->c_block && l == nv->c_line;
+        if (g_ui.region_colors && !at_cursor) {     // C text: its function's tint (not the blank line above it)
+            const u8 reg = is_c(d, b) ? (l ? listing_func_region(d->blocks[b].func) : LR_NONE) : listing_region(ix, d->blocks[b].first + l);
+            if (const ImU32 bg = g_syn.region_bg[reg]) dl->AddRectFilled(ImVec2(p0.x, y), ImVec2(p0.x + text_w, y + lh), bg);
+        }
         if (at_cursor) dl->AddRectFilled(ImVec2(p0.x, y), ImVec2(p0.x + text_w, y + lh), g_syn.cursor_bg);
         const bool row_hovered = hovered && mouse.y >= y && mouse.y < y + lh;
         if (row_hovered) { hit_b = b; hit_l = l; }

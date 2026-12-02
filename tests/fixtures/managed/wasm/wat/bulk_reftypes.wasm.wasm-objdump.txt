@@ -1,0 +1,150 @@
+
+bulk_reftypes.wasm:	file format wasm 0x1
+module name: <bulk_ref>
+
+Sections:
+
+     Type start=0x0000000a end=0x00000018 (size=0x0000000e) count: 3
+   Import start=0x0000001a end=0x0000002e (size=0x00000014) count: 1
+ Function start=0x00000030 end=0x00000036 (size=0x00000006) count: 5
+    Table start=0x00000038 end=0x00000040 (size=0x00000008) count: 2
+   Memory start=0x00000042 end=0x00000045 (size=0x00000003) count: 1
+     Elem start=0x00000047 end=0x00000062 (size=0x0000001b) count: 4
+DataCount start=0x00000064 end=0x00000065 (size=0x00000001) count: 2
+     Code start=0x00000068 end=0x000000ed (size=0x00000085) count: 5
+     Data start=0x000000ef end=0x00000112 (size=0x00000023) count: 2
+   Custom start=0x00000115 end=0x000001aa (size=0x00000095) "name"
+
+Section Details:
+
+Type[3]:
+ - type[0] () -> nil
+ - type[1] (i32, i32) -> nil
+ - type[2] (externref) -> i32
+Import[1]:
+ - table[0] type=externref initial=1 <- env.host_table
+Function[5]:
+ - func[0] sig=0 <f1>
+ - func[1] sig=0 <f2>
+ - func[2] sig=0 <f3>
+ - func[3] sig=1 <bulk>
+ - func[4] sig=2 <refs>
+Table[2]:
+ - table[1] type=funcref initial=4 <funcs>
+ - table[2] type=externref initial=2 max=10 <refs>
+Memory[1]:
+ - memory[0] pages: initial=1
+Elem[4]:
+ - segment[0] flags=1 table=0 count=2
+  - elem[0] = ref.func:0 <f1>
+  - elem[1] = ref.func:1 <f2>
+ - segment[1] flags=3 table=0 count=1
+  - elem[0] = ref.func:2 <f3>
+ - segment[2] flags=5 table=0 count=2
+  - elem[0] = ref.func:0 <f1>
+  - elem[1] = ref.null funcref
+ - segment[3] flags=2 table=1 count=1 - init i32=0
+  - elem[0] = ref.func:0 <f1>
+DataCount:
+ - data count: 2
+Code[5]:
+ - func[0] size=2 <f1>
+ - func[1] size=2 <f2>
+ - func[2] size=2 <f3>
+ - func[3] size=59 <bulk>
+ - func[4] size=62 <refs>
+Data[2]:
+ - segment[0] <passive> passive size=20
+  - 0000000: 7061 7373 6976 6520 6461 7461 2073 6567  passive data seg
+  - 0000010: 6d65 6e74                                ment
+ - segment[1] <active> memory=0 size=6 - init i32=64
+  - 0000040: 6163 7469 7665                           active
+Custom:
+ - name: "name"
+ - module <bulk_ref>
+ - func[0] <f1>
+ - func[1] <f2>
+ - func[2] <f3>
+ - func[3] <bulk>
+ - func[4] <refs>
+ - func[3] local[0] <dst>
+ - func[3] local[1] <n>
+ - func[4] local[0] <e>
+ - func[4] local[1] <f>
+ - type[0] <v>
+ - table[0] <ext>
+ - table[1] <funcs>
+ - table[2] <refs>
+ - memory[0] <mem>
+ - elemseg[0] <pelem>
+ - elemseg[1] <delem>
+ - elemseg[2] <exprs>
+ - dataseg[0] <passive>
+ - dataseg[1] <active>
+
+Code Disassembly:
+
+00006a func[0] <f1>:
+ 00006b: 0b                         | end
+00006d func[1] <f2>:
+ 00006e: 0b                         | end
+000070 func[2] <f3>:
+ 000071: 0b                         | end
+000073 func[3] <bulk>:
+ 000074: 20 00                      | local.get 0 <dst>
+ 000076: 41 00                      | i32.const 0
+ 000078: 20 01                      | local.get 1 <n>
+ 00007a: fc 08 00 00                | memory.init 0 0 <passive>
+ 00007e: fc 09 00                   | data.drop 0 <passive>
+ 000081: 20 00                      | local.get 0 <dst>
+ 000083: 41 c0 00                   | i32.const 64
+ 000086: 20 01                      | local.get 1 <n>
+ 000088: fc 0a 00 00                | memory.copy 0 0
+ 00008c: 20 00                      | local.get 0 <dst>
+ 00008e: 41 aa 01                   | i32.const 170
+ 000091: 20 01                      | local.get 1 <n>
+ 000093: fc 0b 00                   | memory.fill 0
+ 000096: 41 01                      | i32.const 1
+ 000098: 41 00                      | i32.const 0
+ 00009a: 41 02                      | i32.const 2
+ 00009c: fc 0c 00 01                | table.init 0 1
+ 0000a0: fc 0d 00                   | elem.drop 0
+ 0000a3: 41 02                      | i32.const 2
+ 0000a5: 41 00                      | i32.const 0
+ 0000a7: 41 01                      | i32.const 1
+ 0000a9: fc 0e 01 01                | table.copy 1 1
+ 0000ad: 0b                         | end
+0000af func[4] <refs>:
+ 0000b0: 01 70                      | local[1] type=funcref
+ 0000b2: d2 02                      | ref.func 2
+ 0000b4: 21 01                      | local.set 1 <f>
+ 0000b6: 20 01                      | local.get 1 <f>
+ 0000b8: d1                         | ref.is_null
+ 0000b9: 1a                         | drop
+ 0000ba: d0 6f                      | ref.null extern
+ 0000bc: d1                         | ref.is_null
+ 0000bd: 1a                         | drop
+ 0000be: 41 00                      | i32.const 0
+ 0000c0: 20 00                      | local.get 0 <e>
+ 0000c2: 26 02                      | table.set 2
+ 0000c4: 41 01                      | i32.const 1
+ 0000c6: 25 02                      | table.get 2
+ 0000c8: 1a                         | drop
+ 0000c9: 20 00                      | local.get 0 <e>
+ 0000cb: 41 03                      | i32.const 3
+ 0000cd: fc 0f 02                   | table.grow 2
+ 0000d0: 1a                         | drop
+ 0000d1: 41 00                      | i32.const 0
+ 0000d3: 20 00                      | local.get 0 <e>
+ 0000d5: 41 02                      | i32.const 2
+ 0000d7: fc 11 02                   | table.fill 2
+ 0000da: 41 00                      | i32.const 0
+ 0000dc: 25 00                      | table.get 0
+ 0000de: 1a                         | drop
+ 0000df: 20 00                      | local.get 0 <e>
+ 0000e1: d0 6f                      | ref.null extern
+ 0000e3: 41 01                      | i32.const 1
+ 0000e5: 1c 01 6f                   | select externref
+ 0000e8: 1a                         | drop
+ 0000e9: fc 10 01                   | table.size 1
+ 0000ec: 0b                         | end

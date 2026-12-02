@@ -1,0 +1,42 @@
+
+exceptions_legacy.wasm:	file format wasm
+
+Sections:
+Idx Name          Size     VMA      Type
+  0 TYPE          0000000d 0000000a 
+  1 IMPORT        00000011 00000019 
+  2 FUNCTION      00000002 0000002c 
+  3 TAG           00000005 00000030 
+  4 CODE          0000002a 00000037 TEXT
+  5 name          00000037 00000063 
+
+Disassembly of section CODE:
+
+00000037 <CODE>:
+        # 1 functions in section.
+
+00000038 <legacy>:
+
+      3a: 06 7f        	try     	i32
+      3c: 10 00        	call	0
+      3e: 20 00        	local.get	0
+      40: 45           	i32.eqz
+      41: 04 40        	if    	
+      43: 20 00        	local.get	0
+      45: 08 01        	throw   	1
+      47: 0b           	end
+      48: 41 00        	i32.const	0
+      4a: 07 01        	catch   	1                       # catch0:
+      4c: 41 01        	i32.const	1
+      4e: 6a           	i32.add 
+      4f: 19           	catch_all
+      50: 41 7f        	i32.const	-1
+      52: 0b           	end
+      53: 06 40        	try     	
+      55: 06 40        	try     	
+      57: 10 00        	call	0
+      59: 18 00        	delegate 	 0              # label/catch2: down to catch1
+      5b: 07 00        	catch   	0                       # catch1:
+      5d: 09 00        	rethrow 	0                       # to caller
+      5f: 0b           	end
+      60: 0b           	end

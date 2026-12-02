@@ -1,0 +1,85 @@
+
+tail_multivalue.wasm:	file format wasm
+
+Sections:
+Idx Name          Size     VMA      Type
+  0 TYPE          0000001f 0000000a 
+  1 FUNCTION      00000006 0000002b 
+  2 TABLE         00000004 00000033 
+  3 GLOBAL        0000000d 00000039 
+  4 ELEM          00000008 00000048 
+  5 CODE          0000005f 00000052 TEXT
+  6 name          00000053 000000b3 
+
+Disassembly of section CODE:
+
+00000052 <CODE>:
+        # 5 functions in section.
+
+00000053 <even>:
+
+      55: 20 00        	local.get	0
+      57: 45           	i32.eqz
+      58: 04 7f        	if    	i32
+      5a: 41 01        	i32.const	1
+      5c: 05           	else
+      5d: 20 00        	local.get	0
+      5f: 41 01        	i32.const	1
+      61: 6b           	i32.sub 
+      62: 12 01        	return_call	1
+      64: 0b           	end
+      65: 0b           	end
+
+00000066 <odd>:
+
+      68: 20 00        	local.get	0
+      6a: 45           	i32.eqz
+      6b: 04 7f        	if    	i32
+      6d: 41 00        	i32.const	0
+      6f: 05           	else
+      70: 20 00        	local.get	0
+      72: 41 01        	i32.const	1
+      74: 6b           	i32.sub 
+      75: 41 00        	i32.const	0
+      77: 13 01 00     	return_call_indirect	 1
+      7a: 0b           	end
+      7b: 0b           	end
+
+0000007c <swap>:
+
+      7e: 20 01        	local.get	1
+      80: 20 00        	local.get	0
+      82: 0b           	end
+
+00000083 <divmod>:
+
+      85: 20 00        	local.get	0
+      87: 20 01        	local.get	1
+      89: 6e           	i32.div_u
+      8a: 20 00        	local.get	0
+      8c: 20 01        	local.get	1
+      8e: 70           	i32.rem_u
+      8f: 42 07        	i64.const	7
+      91: 0b           	end
+
+00000092 <use>:
+
+      94: 41 03        	i32.const	3
+      96: 41 04        	i32.const	4
+      98: 02 00        	block   	unknown_type
+      9a: 10 02        	call	2
+      9c: 0b           	end
+      9d: 6a           	i32.add 
+      9e: 41 0a        	i32.const	10
+      a0: 41 03        	i32.const	3
+      a2: 10 03        	call	3
+      a4: 1a           	drop
+      a5: 6a           	i32.add 
+      a6: 6a           	i32.add 
+      a7: 41 01        	i32.const	1
+      a9: 41 02        	i32.const	2
+      ab: 03 04        	loop    	unknown_type            # label1:
+      ad: 6a           	i32.add 
+      ae: 0b           	end
+      af: 6a           	i32.add 
+      b0: 0b           	end

@@ -205,6 +205,57 @@ void type_tok_name(const CliMeta* m, u32 tok, char* buf, u32 cap, u32 depth);
 // decompilations may run on several threads.
 thread_local u32 t_gen_type, t_gen_method;
 
+// Instantiation of the member being named (a call of `List<int>::Add`, `Volatile.Read<object>`): !N / !!N print as the
+// N-th type argument of the parent TypeSpec / the MethodSpec instead of a placeholder.
+struct GenInst {
+    const u8* targs[16];
+    const u8* tend;
+    u32 tn;
+    const u8* margs[16];
+    const u8* mend;
+    u32 mn;
+};
+thread_local GenInst t_inst;
+
+bool skip_type(const u8** p, const u8* end, u32 depth);
+
+// Type arguments of a GENERICINST type blob (0x15 kind type count args...) or a MethodSpec instantiation (0x0A count
+// args...): pointers to each argument.
+u32 inst_args(const u8* p, const u8* end, const u8** args, u32 cap) {
+    if (p >= end) return 0;
+    if (*p == 0x15) {
+        p += 2;                                         // GENERICINST, CLASS / VALUETYPE
+        u32 coded;
+        if (!cli_uncompress(&p, end, &coded)) return 0;
+    } else if (*p == 0x0A) {
+        ++p;
+    } else {
+        return 0;
+    }
+    u32 n;
+    if (!cli_uncompress(&p, end, &n) || n > cap) return 0;
+    for (u32 i = 0; i < n; ++i) {
+        args[i] = p;
+        if (!skip_type(&p, end, 0)) return 0;
+    }
+    return n;
+}
+
+// The instantiation context of member token `tok` (MemberRef with a TypeSpec parent, MethodSpec), as written.
+void set_inst(const CliMeta* m, u32 tok) {
+    t_inst = {};
+    const u8* p;
+    u32 n;
+    if (cli_tok_table(tok) == CLT_METHODSPEC && cli_tok_valid(m, tok)) {
+        if (cli_blob(m, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(tok), 1), &p, &n)) { t_inst.mend = p + n; t_inst.mn = inst_args(p, p + n, t_inst.margs, 16); }
+        tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(tok), 0));
+    }
+    if (cli_tok_table(tok) != CLT_MEMBERREF || !cli_tok_valid(m, tok)) return;
+    const u32 parent = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(tok), 0));
+    if (cli_tok_table(parent) != CLT_TYPESPEC || !cli_tok_valid(m, parent)) return;
+    if (cli_blob(m, cli_cell(m, CLT_TYPESPEC, cli_tok_rid(parent), 0), &p, &n)) { t_inst.tend = p + n; t_inst.tn = inst_args(p, p + n, t_inst.targs, 16); }
+}
+
 // Name of generic parameter `number` of a TypeDef / MethodDef token (GenericParam rows, sorted by owner), null.
 const char* generic_name(const CliMeta* m, u32 owner_tok, u32 number) {
     const u32 coded = cli_coded_value(CLC_TYPEORMETHODDEF, owner_tok);
@@ -246,6 +297,16 @@ bool type_text(const CliMeta* m, const u8** p, const u8* end, CliOut* o, u32 dep
         }
         case 0x13: case 0x1E: {
             if (!cli_uncompress(p, end, &x)) return false;
+            // an argument of the instance being named, in the caller's own generic context
+            const bool tv = e == 0x13;
+            if (tv ? x < t_inst.tn : x < t_inst.mn) {
+                const GenInst saved = t_inst;
+                const u8* q = tv ? saved.targs[x] : saved.margs[x];
+                t_inst = {};
+                const bool ok = type_text(m, &q, tv ? saved.tend : saved.mend, o, depth + 1);
+                t_inst = saved;
+                return ok;
+            }
             // the generic parameter's name in the current context (the method being decompiled / named), else T0 / M0
             const u32 owner = e == 0x13 ? (t_gen_type ? cli_tok(CLT_TYPEDEF, t_gen_type) : 0) : (t_gen_method ? cli_tok(CLT_METHODDEF, t_gen_method) : 0);
             const char* gn = owner ? generic_name(m, owner, x) : nullptr;
@@ -1409,7 +1470,12 @@ static u32 vl_cil_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     if (cli_tok_table(tok) == CLT_METHODSPEC) tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(tok), 0));
     if (in.op != 0x8D && in.op != 0x74 && in.op != 0x75 && in.op != 0xA5 && in.op != 0xA3 && !cli_tok_valid(m, tok)) return 0;
     const u32 rid = cli_tok_rid(tok);
-    if (what == VIN_VTYPE) return value_type_name(m, c, in, tok, buf, cap);
+    if (what == VIN_VTYPE) {
+        set_inst(m, in.tok);                            // T0 / M0 of a generic instance: its type arguments
+        const u32 n = value_type_name(m, c, in, tok, buf, cap);
+        t_inst = {};
+        return n;
+    }
     if (what == VIN_TYPE) {
         if (in.op == 0x73) {                            // newobj: the constructor's type
             what = VIN_OWNER;
@@ -1467,6 +1533,8 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
     if (!tok) return false;
     CliMethodSig s;
     if (!method_sig(m, tok, &s)) return false;
+    set_inst(m, tok);                                   // a member of a generic instance: its type arguments
+    struct ClearInst { ~ClearInst() { t_inst = {}; } } clear_inst;
     memset(out, 0, sizeof(*out));
     out->stack_pop = 0xFFFF;
     const bool hasthis = (s.conv & CLI_CC_HASTHIS) && !(s.conv & CLI_CC_EXPLICITTHIS);

@@ -3,6 +3,7 @@
 // output, exit status, stop reason and (optionally) the system call trace.
 #include "api/api.h"
 #include "emu/win/boot.h"
+#include "emu/win/sys.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,8 @@ const ArgDesc s_emu_run_args[] = {
     { "trace_limit", ARG_U32, 0, "Maximum trace lines (default 2000)" },
     { "args", ARG_STRING, 0, "Command-line arguments after the program name" },
     { "stop_on_unknown", ARG_BOOL, 0, "Stop at the first system call that has no implementation" },
+    { "console", ARG_BOOL, 0, "Standard handles are a console (ConDrv) instead of pipes" },
+    { "stdin", ARG_STRING, 0, "Text served as standard input" },
 };
 
 struct EmuRunTraceRec {
@@ -48,18 +51,21 @@ void on_syscall(WinProcess* p, const WinSyscall* sc, u32 status) {
 
 // "module+0x1234" for an address (or the bare hex).
 void where(WinProcess* p, u64 va, char* buf, u32 cap) {
-    const WinModule* m = win_module_at(p, va);
-    if (m) snprintf(buf, cap, "%ls+0x%llX", m->name, (unsigned long long)(va - m->base));
+    char name[64];
+    u64 base;
+    if (win_image_name_at(p, va, name, sizeof(name), &base)) snprintf(buf, cap, "%s+0x%llX", name, (unsigned long long)(va - base));
     else snprintf(buf, cap, "0x%llX", (unsigned long long)va);
 }
 
-void out_console(CmdOut* o, const char* key, const Vec<char>& v) {
-    char* s = (char*)malloc(v.count + 1);
+void out_console(CmdOut* o, const char* key, WinProcess* p, u32 stream) {
+    u32 n = 0;
+    const u8* data = p->sys && p->sys->con ? win_console_output(p->sys->con, stream, &n) : nullptr;
+    char* s = (char*)malloc(n + 1);
     if (!s) return;
-    if (v.count) memcpy(s, v.data, v.count);
-    s[v.count] = 0;
+    if (n) memcpy(s, data, n);
+    s[n] = 0;
     out_json_str(o, key, s);
-    if (v.count) out_text(o, "---- %s (%u bytes) ----\n%s%s", key, v.count, s, s[v.count - 1] == '\n' ? "" : "\n");
+    if (n) out_text(o, "---- %s (%u bytes) ----\n%s%s", key, n, s, s[n - 1] == '\n' ? "" : "\n");
     free(s);
 }
 
@@ -85,6 +91,13 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     WinProcessOpts po = {};
     po.dll_dir = dlls ? wdlls : nullptr;
     po.stop_on_unknown_syscall = arg_bool(args, "stop_on_unknown");
+    po.image_host = wpath;
+    po.console_mode = arg_bool(args, "console");
+    const char* in = arg_str(args, "stdin");
+    if (in) {
+        po.stdin_data = in;
+        po.stdin_size = (u32)strlen(in);
+    }
     const char* a = arg_str(args, "args");
     if (a) {
         if (!wide_from_utf8(wargs, ARRAY_COUNT(wargs), a)) return out_error(o, "bad --args");
@@ -150,8 +163,8 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         where(&p, b->last_exception_address, w, sizeof(w));
         out_text(o, "last exception 0x%08X at %s\n", b->last_exception_code, w);
     }
-    out_console(o, "stdout", b->con_out[0]);
-    out_console(o, "stderr", b->con_out[1]);
+    out_console(o, "stdout", &p, WIN_CON_STDOUT);
+    out_console(o, "stderr", &p, WIN_CON_STDERR);
 
     if (tracing) {
         out_text(o, "---- system calls (%llu, %u shown) ----\n", (unsigned long long)tr.total, tr.recs.count);
@@ -185,6 +198,17 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             out_text(o, " 0x%04X  ", s.nr);
             out_u64(o, "calls", s.calls);
             out_text(o, " calls\n");
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
+    if (p.sys && p.sys->note_count) {
+        out_text(o, "---- unimplemented requests (system call notes) ----\n");
+        out_list_begin(o, "notes");
+        for (u32 i = 0; i < p.sys->note_count; ++i) {
+            out_obj_begin(o, nullptr);
+            out_str(o, "note", win_sys_note_at(&p, i));
+            out_text(o, "\n");
             out_obj_end(o);
         }
         out_list_end(o);

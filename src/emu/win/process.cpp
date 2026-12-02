@@ -2,6 +2,7 @@
 // numbers bound, KUSER_SHARED_DATA, LdrSystemDllInitBlock, ApiSet map, PEB, setup hooks of the other parts (VFS,
 // registry, console), process parameters and the main thread.
 #include "emu/win/process_int.h"
+#include "emu/win/sys.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -125,6 +126,27 @@ bool win_process_create(WinProcess* p, Emu* e, const u8* exe, u64 exe_size, cons
         return fail(err, err_cap, "ntdll.dll has no version resource");
     bind_syscalls(p);
     if (!p->sys_count) return fail(err, err_cap, "out of memory (system call table)");
+    // NLS views come from the bring-up (peb_nls.cpp: the section types current ntdll asks for, cached per process).
+    win_nls_bind(p);
+
+    // The system call part (sys.h): VFS (DLL folder as C:\Windows\System32, the sample), registry, console, objects,
+    // and the clock shared with KUSER_SHARED_DATA.
+    WinSysConfig sc = {};
+    sc.dll_dir = b->dll_dir;
+    sc.image_path = b->image_path;
+    sc.image_host = o->image_host;
+    sc.command_line = o->command_line;
+    sc.stdin_data = o->stdin_data;
+    sc.stdin_size = o->stdin_size;
+    sc.boot_time = b->start_time;
+    sc.insns_per_tick = (u32)WIN_INSNS_PER_TICK;
+    sc.os_major = b->version[0];
+    sc.os_minor = b->version[1];
+    sc.os_build = b->version[2];
+    sc.os_ubr = b->version[3];
+    sc.console_mode = o->console_mode;
+    if (!win_sys_init(p, &sc)) return fail(err, err_cap, "system call layer (VFS / registry / console) init failed");
+    win_sched_attach_sys(p);
 
     if (!win_kusd_init(p, err, err_cap)) return false;
     u32 st = win_map_image(p, exe, exe_size, 0, b->image_name, &b->image_info);
@@ -151,17 +173,13 @@ bool win_process_create(WinProcess* p, Emu* e, const u8* exe, u64 exe_size, cons
                                   "KiUserExceptionDispatcher / LdrSystemDllInitBlock");
     if (!win_init_block_write(p, err, err_cap) || !win_apiset_init(p, err, err_cap) || !win_peb_init(p, err, err_cap))
         return false;
+    // Standard handles from the system call part's console: ConDrv-style in console mode (ConsoleHandle = the server
+    // connection), pipe-like otherwise (ConsoleHandle = CONSOLE_DETACHED_PROCESS, -1).
+    u64 server = 0;
+    if (!win_console_std_handles(p, &b->std_handle[0], &b->std_handle[1], &b->std_handle[2], &server))
+        return fail(err, err_cap, "console handles");
+    b->console_handle = server ? server : ~0ull;
     if (!run_setup_hooks(p, err, err_cap)) return false;
-    if (!b->console_handle && !b->std_handle[0] && !b->std_handle[1] && !b->std_handle[2]) {
-        // No console implementation registered: placeholder device handles (WIN_OBJ_DEVICE, data 'CON', data2 = 0
-        // console / 1 input / 2 output / 3 error) so the process parameters look like a console process.
-        b->console_handle = win_handle_new(p, WIN_OBJ_DEVICE, 0x434F4E, 0x12019F);
-        for (u32 i = 0; i < 3; ++i) {
-            b->std_handle[i] = win_handle_new(p, WIN_OBJ_DEVICE, 0x434F4E, 0x12019F);
-            const u32 obj = win_handle_obj(p, b->std_handle[i]);
-            if (obj) p->objects.data[obj - 1].data2 = i + 1;
-        }
-    }
     if (!win_params_init(p, o, err, err_cap)) return false;
     const u32 t = win_thread_create(p, b->image_entry, p->peb, b->image_info.stack_reserve, b->image_info.stack_commit, false);
     if (t == ~0u) return fail(err, err_cap, "no room for the main thread's stack / TEB");
@@ -184,14 +202,13 @@ void win_process_free(WinProcess* p) {
         vec_free(&b->tb);
         vec_free(&b->nls);
         vec_free(&b->unimplemented);
-        vec_free(&b->con_out[0]);
-        vec_free(&b->con_out[1]);
         if (b->ntdll_loaded) image_free(&b->ntdll_img);
         if (b->ntdll_file.data) file_unmap(&b->ntdll_file);
         arena_free(&b->arena);
         free(b);
         p->boot = nullptr;
     }
+    win_sys_free(p);
     win_syscalls_free(p);
     win_handles_free(p);
     vec_free(&p->threads);

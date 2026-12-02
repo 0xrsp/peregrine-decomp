@@ -6,6 +6,8 @@
 #include "core/file.h"
 #include "emu/emu.h"
 #include "emu/win/boot.h"
+#include "emu/win/process_int.h"
+#include "emu/win/sys.h"
 #include <windows.h>
 #include <winternl.h>
 #include <stddef.h>
@@ -396,7 +398,7 @@ TEST(test_emu_win_nls, "emu: win NLS section views") {
         return;
     }
     Emu* e = &t.e;
-    WinSyscallFn get = win_syscall_find("NtGetNlsSectionPtr"), init = win_syscall_find("NtInitializeNlsFiles");
+    WinSyscallFn get = win_nls_handler("NtGetNlsSectionPtr"), init = win_nls_handler("NtInitializeNlsFiles");
     CHECK(get && init);
     const u64 out = 0x20000000;
     CHECK(emu_mem_map(&e->mem, out, 0x1000, EMU_PROT_RW) == EMU_MEM_OK);
@@ -447,21 +449,30 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     }
     Emu* e = &t.e;
     WinProcess* p = &t.p;
-    // Clock: 100 instructions per 100 ns tick, KUSER time fields follow it.
-    CHECK(win_system_time(p) == 134116992000000000ull && win_interrupt_time(p) == 600000000ull);
-    CHECK(win_deadline(p, -10) == win_now(p) + 1000 && win_deadline(p, (i64)win_system_time(p) + 5) == win_now(p) + 500);
-    CHECK(win_deadline(p, 1) == (win_now(p) ? win_now(p) : 1));
+    // Clock: 10 instructions per 100 ns tick from boot at instruction 0; KUSER time fields follow it.
+    CHECK(win_system_time(p) == 134116992000000000ull && win_interrupt_time(p) == 0 && win_now(p) == 0);
+    CHECK(win_deadline(p, -10) == win_now(p) + 10 && win_deadline(p, (i64)win_system_time(p) + 5) == win_now(p) + 5);
+    CHECK(win_deadline(p, 1) == 1);
+    WinSyscall sc = {};
+    sc.proc = p;
+    sc.e = e;
+    auto wait_until = [&](u32 i, u64 deadline) {
+        p->cur = i;
+        sc.block = false;
+        win_wait_begin(&sc, deadline, nullptr, nullptr, 0);
+    };
     // Two threads counting in rbx, one waiting with a timeout.
     CHECK(put_code(e, "again:\ninc rbx\njmp again\n"));
     const u32 t1 = win_thread_create(p, 0, 0, 0, 0, false);
     const u32 t2 = win_thread_create(p, 0, 0, 0, 0, false);
     CHECK(t1 == 1 && t2 == 2 && p->threads.data[1].tid == p->threads.data[0].tid + 4);
+    CHECK(p->threads.data[1].obj && p->objects.data[p->threads.data[1].obj - 1].type == WIN_OBJ_THREAD);
     for (u32 i = 0; i < 3; ++i) {
         p->threads.data[i].ctx.rip = CODE;
         p->threads.data[i].ctx.gpr[EMU_RBX] = 0;
     }
-    p->threads.data[2].state = WIN_THREAD_WAITING;
-    p->threads.data[2].wake_at = win_now(p) + 5000;
+    wait_until(2, win_now(p) + 500);                         // 500 ticks = 5000 instructions
+    p->cur = 0;
     WinRunOpts ro = {};
     ro.max_insns = 20000;
     const u8 why = win_process_run(p, &ro);
@@ -471,14 +482,11 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     CHECKF(a + bb + c == 10000 && a >= 3000 && bb >= 3000 && c >= 1000, "%llu %llu %llu", a, bb, c);
     CHECK(p->threads.data[2].ctx.gpr[EMU_RAX] == WIN_STATUS_TIMEOUT && p->threads.data[2].state != WIN_THREAD_WAITING);
     CHECK(p->boot->switches >= 10);
-    // KUSER time after the run: InterruptTime = boot time + icount / 100.
+    // KUSER time after the run: InterruptTime = icount / 10 (+ skipped idle time).
     const u64 it = gv<u32>(e, WIN_KUSD_VA + WIN_KUSD_INTERRUPT_TIME) | (u64)gv<u32>(e, WIN_KUSD_VA + WIN_KUSD_INTERRUPT_TIME + 4) << 32;
-    CHECK(it == win_interrupt_time(p) && it == 600000000ull + e->icount / 100);
+    CHECK(it == win_interrupt_time(p) && it == e->icount / 10);
     // Every thread waits with a deadline: the clock skips ahead instead of spinning.
-    for (u32 i = 0; i < 3; ++i) {
-        p->threads.data[i].state = WIN_THREAD_WAITING;
-        p->threads.data[i].wake_at = win_now(p) + 1000000000ull * (i + 1);    // 1 s, 2 s, 3 s
-    }
+    for (u32 i = 0; i < 3; ++i) wait_until(i, win_now(p) + 10000000ull * (i + 1));    // 1 s, 2 s, 3 s
     const u64 sys0 = win_system_time(p), ic0 = e->icount;
     ro.max_insns = 3000;
     CHECK(win_process_run(p, &ro) == EMU_STOP_INSN_LIMIT);
@@ -487,13 +495,7 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     // A wait with a condition: polled at slice boundaries, the condition writes the result.
     static bool s_go;
     s_go = false;
-    for (u32 i = 0; i < 3; ++i) {
-        p->threads.data[i].state = WIN_THREAD_READY;
-        p->threads.data[i].wake_at = 0;
-    }
-    WinSyscall sc = {};
-    sc.proc = p;
-    sc.e = e;
+    for (u32 i = 0; i < 3; ++i) win_thread_wake(p, i, 0);
     p->cur = 1;
     const u64 data[1] = { 0x77 };
     win_wait_begin(&sc, 0, [](WinProcess*, WinThread* th, const u64* d) {
@@ -518,10 +520,7 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     p->threads.data[0].ctx.gpr[EMU_RAX] = 1;
     CHECK(win_process_run(p, &ro) == EMU_STOP_INSN_LIMIT && p->threads.data[0].ctx.gpr[EMU_RAX] == WIN_STATUS_SUCCESS);
     // Nobody can run and nobody has a timeout: deadlock is reported, not spun on.
-    for (u32 i = 0; i < 3; ++i) {
-        p->threads.data[i].state = WIN_THREAD_WAITING;
-        p->threads.data[i].wake_at = 0;
-    }
+    for (u32 i = 0; i < 3; ++i) wait_until(i, 0);
     CHECK(win_process_run(p, &ro) == EMU_STOP_HOOK && strstr(p->boot->stop_msg, "deadlock"));
     // All threads terminated: the process exits.
     for (u32 i = 0; i < 3; ++i) win_thread_exit(p, i, 42);

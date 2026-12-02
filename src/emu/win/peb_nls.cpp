@@ -67,8 +67,11 @@ u32 nls_view(WinProcess* p, u32 type, u32 data, u64* va, u64* size) {
 
 }  // namespace
 
+
+namespace {
+
 // NtGetNlsSectionPtr(SectionType, SectionData, ContextData, *SectionPointer, *SectionSize)
-WIN_SYSCALL(NtGetNlsSectionPtr) {
+u32 sys_get_nls_section_ptr(WinSyscall* sc) {
     WinProcess* p = sc->proc;
     if (!p->boot) return WIN_STATUS_NOT_IMPLEMENTED;
     const u32 type = (u32)win_sys_arg(sc, 0), data = (u32)win_sys_arg(sc, 1);
@@ -83,7 +86,7 @@ WIN_SYSCALL(NtGetNlsSectionPtr) {
 }
 
 // NtInitializeNlsFiles(*BaseAddress, *DefaultLocaleId, *DefaultCasingTableSize, [*CurrentNLSVersion])
-WIN_SYSCALL(NtInitializeNlsFiles) {
+u32 sys_initialize_nls_files(WinSyscall* sc) {
     WinProcess* p = sc->proc;
     if (!p->boot) return WIN_STATUS_NOT_IMPLEMENTED;
     const u64 out_base = win_sys_arg(sc, 0), out_lcid = win_sys_arg(sc, 1), out_size = win_sys_arg(sc, 2);
@@ -95,4 +98,23 @@ WIN_SYSCALL(NtInitializeNlsFiles) {
     if (out_lcid && !win_write(p, out_lcid, &lcid, 4)) return WIN_STATUS_ACCESS_VIOLATION;
     if (out_size && !win_write(p, out_size, &size, 8)) return WIN_STATUS_ACCESS_VIOLATION;
     return WIN_STATUS_SUCCESS;
+}
+
+}  // namespace
+
+// These two are bound by name into a bring-up process's table (not WIN_SYSCALL rows: the system call part registers
+// simpler versions under the same names, used by processes without the bring-up).
+void win_nls_bind(WinProcess* p) {
+    for (u32 nr = 0; nr < p->sys_count; ++nr) {
+        const char* n = p->sys_name[nr];
+        if (!n) continue;
+        if (!strcmp(n, "NtGetNlsSectionPtr")) p->sys_fn[nr] = sys_get_nls_section_ptr;
+        else if (!strcmp(n, "NtInitializeNlsFiles")) p->sys_fn[nr] = sys_initialize_nls_files;
+    }
+}
+
+WinSyscallFn win_nls_handler(const char* name) {
+    if (!strcmp(name, "NtGetNlsSectionPtr")) return sys_get_nls_section_ptr;
+    if (!strcmp(name, "NtInitializeNlsFiles")) return sys_initialize_nls_files;
+    return nullptr;
 }

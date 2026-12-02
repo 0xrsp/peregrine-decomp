@@ -5,8 +5,7 @@
 
 constexpr u64 WIN_GRAN = 0x10000;               // allocation granularity
 constexpr u64 WIN_LOW = 0x10000;                // lowest address handed out
-constexpr u64 WIN_INSNS_PER_TICK = 100;         // 1 instruction = 1 ns; ticks are 100 ns
-constexpr u64 WIN_BOOT_INTERRUPT_TIME = 600000000ull;     // the guest "booted" 60 s before instruction 0
+constexpr u64 WIN_INSNS_PER_TICK = 10;          // 1 instruction = 10 ns (as the system call part's default)
 constexpr u64 WIN_DEFAULT_START_TIME = 134116992000000000ull;     // 2026-01-01 00:00:00 UTC (FILETIME)
 constexpr u32 WIN_DEFAULT_QUANTUM = 100000;
 constexpr u32 WIN_PID = 0x1000;                 // process id; thread ids from 0x1004 up in steps of 4
@@ -26,11 +25,16 @@ bool win_kusd_init(WinProcess* p, char* err, u32 err_cap);
 bool win_apiset_init(WinProcess* p, char* err, u32 err_cap);
 bool win_peb_init(WinProcess* p, char* err, u32 err_cap);
 bool win_params_init(WinProcess* p, const WinProcessOpts* o, char* err, u32 err_cap);
+// peb_nls.cpp: NtGetNlsSectionPtr / NtInitializeNlsFiles of the bring-up, put into p->sys_fn by name.
+void win_nls_bind(WinProcess* p);
+WinSyscallFn win_nls_handler(const char* name);        // the handler itself (tests)
 // TEB for a thread with the given stack; `initial` sets SameTebFlags.InitialThread. 0 on failure.
 u64 win_teb_create(WinProcess* p, u32 tid, u64 stack_base, u64 stack_limit, u64 dealloc, bool initial);
 
 // sched.cpp: the Emu syscall hook of a bring-up process (clock, statistics, dispatch, thread switches).
 u32 win_boot_syscall_entry(Emu* e, void* user);
+// Connects the system call part's seams (thread creation) to the scheduler.
+void win_sched_attach_sys(WinProcess* p);
 
 // process.cpp
 bool win_init_block_write(WinProcess* p, char* err, u32 err_cap);

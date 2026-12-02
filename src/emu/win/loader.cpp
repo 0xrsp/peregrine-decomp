@@ -298,6 +298,34 @@ const WinModule* win_module_at(const WinProcess* p, u64 va) {
     return nullptr;
 }
 
+bool win_image_name_at(WinProcess* p, u64 va, char* name, u32 cap, u64* base) {
+    if (!cap) return false;
+    if (const WinModule* m = win_module_at(p, va)) {
+        snprintf(name, cap, "%ls", m->name);
+        *base = m->base;
+        return true;
+    }
+    EmuMemInfo mi;
+    if (!emu_mem_query(&p->emu->mem, emu_page_down(va), &mi) || mi.state == EMU_PAGE_FREE || mi.type != EMU_MEM_IMAGE)
+        return false;
+    EmuMem* m = &p->emu->mem;
+    const u64 b = mi.alloc_base;
+    *base = b;
+    snprintf(name, cap, "image@%llX", (unsigned long long)b);
+    IMAGE_DOS_HEADER dos;
+    IMAGE_NT_HEADERS64 nt;
+    if (emu_mem_peek(m, b, &dos, sizeof(dos)) != sizeof(dos) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        emu_mem_peek(m, b + (u32)dos.e_lfanew, &nt, sizeof(nt)) != sizeof(nt) || nt.OptionalHeader.NumberOfRvaAndSizes < 1)
+        return true;
+    const IMAGE_DATA_DIRECTORY d = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    IMAGE_EXPORT_DIRECTORY ed;
+    if (!d.VirtualAddress || emu_mem_peek(m, b + d.VirtualAddress, &ed, sizeof(ed)) != sizeof(ed) || !ed.Name) return true;
+    char buf[64] = {};
+    emu_mem_peek(m, b + ed.Name, buf, sizeof(buf) - 1);
+    if (buf[0]) snprintf(name, cap, "%s", buf);
+    return true;
+}
+
 u64 win_export_find(WinProcess* p, u64 image_base, const char* name) {
     EmuMem* m = &p->emu->mem;
     IMAGE_DOS_HEADER dos;

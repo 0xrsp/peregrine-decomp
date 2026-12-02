@@ -194,6 +194,7 @@ struct VeCtx {
     VeVal exc;                      // the exception in flight (F_THROW)
     VeVal caught[32];               // exceptions of the catch blocks running (innermost last): 	hrow;/ rethrow
     u32 ncaught;
+    bool filtering;                 // in the filter part of a when (/* filter below */) handler
     char unsup[256];                // why the case can't run (F_ABORT)
     VeFrame* fr;                    // current frame
 };
@@ -1091,9 +1092,13 @@ u32 parse_stmt(VeParser* P) {
                 if (at(P, "when")) {
                     ++P->pos;
                     expect(P, "(");
-                    if (pk(P)->kind == DTK_COMMENT || at(P, ")")) { fail(P, "filter without a condition"); return n; }
-                    N(X, h).c = parse_expr(P, 0);
-                    expect(P, ")");
+                    if (at(P, ")")) {                       // when (/* filter below */): the body runs the filter
+                        ++P->pos;                               // up to __endfilter(v), then the handler
+                        N(X, h).op = 1;                          // c stays NONE
+                    } else {
+                        N(X, h).c = parse_expr(P, 0);
+                        expect(P, ")");
+                    }
                 }
                 N(X, h).a = parse_block(P);
                 if (last == NONE) N(X, n).first = h;
@@ -2415,6 +2420,51 @@ bool builtin_net_lib(VeCtx* X, const VeArgs& c, VeVal* r) {
         }
     }
     if (!strcmp(ow, "Environment") && !strcmp(pn, "CurrentManagedThreadId") && !c.n) { *r = vint(1, 32); return true; }
+    // Visual Basic runtime: binary string compare (Option Compare Binary; Nothing = ""), error-object bookkeeping
+    if (!strcmp(ow, "Operators") && !strcmp(nm, "CompareString") && c.n == 3) {
+        if (truthy(c.a[2])) return abortf(X, "CompareString with text compare"), true;
+        VeObj* a = str_of(X, c.a[0]);
+        VeObj* b = str_of(X, c.a[1]);
+        const u32 na = a ? a->str.count : 0, nb = b ? b->str.count : 0;
+        int v = 0;
+        for (u32 i = 0; i < na && i < nb && !v; ++i) v = a->str.data[i] < b->str.data[i] ? -1 : a->str.data[i] > b->str.data[i] ? 1 : 0;
+        if (!v) v = na < nb ? -1 : na > nb ? 1 : 0;
+        *r = vint(v, 32);
+        return true;
+    }
+    if (!strcmp(ow, "ProjectData") && (!strcmp(nm, "SetProjectError") || !strcmp(nm, "ClearProjectError"))) return true;
+    // F# core: failwith's exception and the Failure pattern (Some message for a plain System.Exception)
+    if (!strcmp(ow, "Operators") && !strcmp(nm, "Failure") && c.n == 1) {
+        const u32 id = heap_new(X, OB_OBJ, "Exception");
+        store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$message", true) }, c.a[0]);
+        *r = vref(id);
+        return true;
+    }
+    if (!strcmp(ow, "Operators") && !strcmp(nm, "FailurePattern") && c.n == 1) {
+        VeObj* e = obj(X, c.a[0]);
+        if (!e || strcmp(e->cls, "Exception")) { *r = vref(0); return true; }
+        const u32 cell = field_cell(X, &e->fields, "$message", false);
+        const VeVal msg = cell != NONE ? X->cells.data[cell] : vref(0);
+        const u32 id = heap_new(X, OB_OBJ, "FSharpOption<string>");
+        store(X, VeLval{ 0, field_cell(X, &X->heap.data[id].fields, "$val", true) }, msg);
+        *r = vref(id);
+        return true;
+    }
+    if (ro && ro->kind == OB_OBJ && !strncmp(ro->cls, "FSharpOption<", 13) && !strcmp(pn, "Value") && !c.n) {
+        const u32 cell = field_cell(X, &ro->fields, "$val", false);
+        *r = cell != NONE ? X->cells.data[cell] : vref(0);
+        return true;
+    }
+    if (!strcmp(ow, "ArrayModule") && !strncmp(nm, "ZeroCreate<", 11) && c.n == 1) {        // Array.zeroCreate<T> n
+        char tn[96];
+        snprintf(tn, sizeof(tn), "%s", nm + 11);
+        if (char* e = strrchr(tn, '>')) *e = 0;
+        if (c.a[0].i < 0) { throw_new(X, "ArgumentException"); return true; }
+        char an[100];
+        snprintf(an, sizeof(an), "%s[]", tn);
+        *r = vref(arr_new(X, type_parse(X, tn), c.a[0].i, an));
+        return true;
+    }
     if (!strcmp(ow, "Monitor") && (!strcmp(nm, "Enter") || !strcmp(nm, "Exit"))) {
         if (c.n >= 1 && c.a[0].k == VK_REF && !c.a[0].i) { throw_new(X, "ArgumentNullException"); return true; }
         if (c.n == 2) net_store_addr(X, c.a[1], vint(1, 8, true));
@@ -2431,8 +2481,13 @@ bool builtin_net(VeCtx* X, const VeArgs& c, VeVal* r) {
     if (!strncmp(nm, "__conv_ovf_", 11)) return c.n == 1 ? net_conv_ovf(X, nm, c, r) : false;
     if (!strcmp(nm, "__ckfinite") && c.n == 1) {
         const f64 d = fval(c.a[0]);
-        if (d != d || isinf(d)) { X->exc = vref(heap_new(X, OB_OBJ, "ArithmeticException_NET")); return true; }
+        if (d != d || isinf(d)) { throw_overflow(X); return true; }      // the CLR throws OverflowException
         *r = c.a[0];
+        return true;
+    }
+    if (!strcmp(nm, "__endfilter") && c.n == 1) {                // the filter's verdict; false: the next handler
+        X->filtering = false;
+        if (!truthy(c.a[0])) X->exc = vref(heap_new(X, OB_OBJ, "$filter_reject"));
         return true;
     }
     if ((!strcmp(nm, "fmod") || !strcmp(nm, "fmodf")) && c.n == 2) {
@@ -3466,6 +3521,17 @@ VeFlow run_handlers(VeCtx* X, u32 tryn, VeFlow f) {
             if (!match) continue;
             const VeVal ex = X->exc;
             if (hn.num != NONE) X->cells.data[X->fr->cells + (u32)hn.num] = ex;
+            if (hn.kind == N_CATCH && hn.op == 1) {                            // filter code in the body: __endfilter(0) rejects
+                if (X->ncaught < 32) X->caught[X->ncaught++] = ex;
+                X->exc = {};
+                X->filtering = true;
+                f = exec(X, hn.a);
+                X->filtering = false;
+                if (X->ncaught) --X->ncaught;
+                VeObj* fo = obj(X, X->exc);
+                if (f == F_THROW && fo && !strcmp(fo->cls, "$filter_reject")) { X->exc = ex; f = F_THROW; continue; }
+                break;
+            }
             if (hn.c != NONE) {                                    // when (cond)
                 X->exc = {};
                 const VeVal c = eval(X, hn.c);
@@ -3738,8 +3804,13 @@ VeStats ve_run_truth_on(const char* label, VlLoaded* l, const char* truth_path) 
     X->l = l;
     X->m = l->p.img.vm;
     X->isa = X->m ? X->m->isa : (u8)ISA_X64;
-    for (u32 i = 0; X->isa == ISA_CIL && i < X->m->ref_count; ++i)
-        if (!strcmp(vm_str(X->m, X->m->refs[i].scope), "mscorlib")) X->netfx = true;
+    bool core = false;                                            // .NET Core / 5+ reference assemblies win over mscorlib
+    for (u32 i = 0; X->isa == ISA_CIL && i < X->m->ref_count; ++i) {
+        const char* sc = vm_str(X->m, X->m->refs[i].scope);
+        if (!strcmp(sc, "mscorlib")) X->netfx = true;
+        if (!strcmp(sc, "System.Runtime") || !strcmp(sc, "netstandard") || !strcmp(sc, "System.Private.CoreLib")) core = true;
+    }
+    if (core) X->netfx = false;
     vec_push(&X->types);                                          // type 0 = none
     X->dc_ok = decomp_init(&X->dc, &l->a, nullptr);
     CHECKF(X->dc_ok, "%s: decompiler init", label);

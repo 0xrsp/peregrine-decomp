@@ -253,14 +253,13 @@ bool load_class(VmLoadCtx* c, Rva base, u32 size) {
         }
         if (vm_add_method(m, x) == VM_NONE) return false;
     }
-    // CONSTANT_String literals (one per Utf8, the characters right after the u2 length).
+    // CONSTANT_String literals: the Utf8's characters right after its u2 length (two String entries naming one Utf8
+    // give the same rva; vm_module_finish keeps one).
     for (u32 i = 1; i < cf.cp_count; ++i) {
         if (cf.cp[i].tag != JCP_STRING) continue;
         const u16 u = jvm_cp_name_index(&cf, d, i);
-        bool dup = false;
-        for (u32 k = 1; k < i && !dup; ++k) dup = cf.cp[k].tag == JCP_STRING && jvm_cp_name_index(&cf, d, k) == u;
         u32 len;
-        if (dup || !jvm_cp_utf8(&cf, d, u, &len)) continue;
+        if (!jvm_cp_utf8(&cf, d, u, &len)) continue;
         vm_add_string(m, VmString{ base + cf.cp[u].off + 3, len, VSE_MUTF8 });
     }
     s->classes[s->class_count++] = ci;

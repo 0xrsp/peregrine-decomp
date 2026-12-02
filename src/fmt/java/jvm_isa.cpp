@@ -447,7 +447,8 @@ void put_local(const IsaCtx* c, const Cp& cp, const VmInsn* in, u32 slot, VmTokB
     if (with_number) vt_put(t, VT_REG, "%u", slot);
     char name[128];
     const u32 pc = in->rva - code_start(c, in->rva);
-    if (local_name(c, cp, slot, pc, name, sizeof(name)) && name[0]) vt_put(t, VT_COMMENT, "  // %s", name);
+    if (local_name(c, cp, slot, pc, name, sizeof(name)) && name[0])
+        vt_put(t, VT_COMMENT, "%s// %s", t->count == 1 ? " " : "  ", name);     // a space follows the mnemonic already
 }
 
 // Short text of a bootstrap argument.
@@ -617,6 +618,10 @@ u32 jvm_format(const IsaCtx* c, const VmInsn* in, VmTokBuf* t) {
     const Cp cp = cp_of(c);
     char tmp[768];
     switch (form) {
+        case JF_NONE:                               // xload_N / xstore_N: the local's name when known
+            if (op >= 0x1A && op <= 0x2D) put_local(c, cp, in, (op - 0x1A) & 3, t, false);
+            else if (op >= 0x3B && op <= 0x4E) put_local(c, cp, in, (op - 0x3B) & 3, t, false);
+            break;
         case JF_S1: case JF_S2: vt_put(t, VT_NUM, "%d", (i32)in->ops[0]); break;
         case JF_LOCAL: put_local(c, cp, in, in->ops[0], t, true); break;
         case JF_IINC:

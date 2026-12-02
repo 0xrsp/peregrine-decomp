@@ -11,6 +11,7 @@
 #include "fmt/java/jvm_module.h"
 #include "fmt/vm/isa.h"
 #include "fmt/vm/vm_format.h"
+#include "fmt/mf.h"
 #include "core/arena.h"
 #include <windows.h>
 #include <stdio.h>
@@ -563,6 +564,56 @@ TEST(test_jvm_synthetic, "jvm: switch padding, wide, truncated code") {
             program_close(&p);
         } else CHECKF(false, "truncated: %s", err);
     }
+}
+
+TEST(test_jvm_kotlin, "jvm: Kotlin @Metadata in the manifest") {
+    // class Foo with @kotlin.Metadata(k = 1, mv = {2, 0, 0}, d2 = {"Foo", "bar"})
+    ClassBuf b;
+    b.n = 0;
+    b.u4(0xCAFEBABE); b.u2(0); b.u2(52); b.u2(15);
+    b.utf8("Foo"); b.u1(7); b.u2(1); b.utf8("java/lang/Object"); b.u1(7); b.u2(3);
+    b.utf8("RuntimeVisibleAnnotations"); b.utf8("Lkotlin/Metadata;"); b.utf8("k");
+    b.u1(3); b.u4(1);                               // #8 Integer 1
+    b.utf8("mv");
+    b.u1(3); b.u4(2); b.u1(3); b.u4(0);             // #10, #11
+    b.utf8("d2"); b.utf8("Foo"); b.utf8("bar");     // #12 .. #14
+    b.u2(0x31); b.u2(2); b.u2(4); b.u2(0); b.u2(0); b.u2(0);
+    b.u2(1);                                        // class attributes
+    b.u2(5); b.u4(36);
+    b.u2(1); b.u2(6); b.u2(3);
+    b.u2(7); b.u1('I'); b.u2(8);
+    b.u2(9); b.u1('['); b.u2(3); b.u1('I'); b.u2(10); b.u1('I'); b.u2(11); b.u1('I'); b.u2(11);
+    b.u2(12); b.u1('['); b.u2(2); b.u1('s'); b.u2(13); b.u1('s'); b.u2(14);
+    Program p;
+    char err[256];
+    if (!program_open_buffer(&p, b.d, b.n, "Foo.class", err, sizeof(err))) { CHECKF(false, "kotlin class: %s", err); return; }
+    Arena arena;
+    CHECK(arena_init(&arena, 256 * MiB));
+    MfSource src = { &p.img, p.payloads, p.payload_count, "Foo.class", &arena };
+    MfDoc doc;
+    mf_init(&doc, &arena);
+    mf_build_manifest(&src, &doc);
+    const u32 java = mf_find(&doc, MF_ROOT, "Java");
+    const u32 cls = java != MF_NONE ? mf_find(&doc, java, "Class") : MF_NONE;
+    const u32 kt = cls != MF_NONE ? mf_find(&doc, cls, "Kotlin") : MF_NONE;
+    CHECK(kt != MF_NONE);
+    if (kt != MF_NONE) {
+        const u32 kind = mf_find(&doc, kt, "kind");
+        const u32 mv = mf_find(&doc, kt, "metadata version");
+        const u32 names = mf_find(&doc, kt, "names");
+        CHECK(kind != MF_NONE && !strcmp(doc.nodes.data[kind].value, "class"));
+        CHECK(mv != MF_NONE && !strcmp(doc.nodes.data[mv].value, "2.0.0"));
+        u32 count = 0;
+        bool bar = false;
+        for (u32 c = names != MF_NONE ? doc.nodes.data[names].first_child : MF_NONE; c != MF_NONE; c = doc.nodes.data[c].next) {
+            ++count;
+            bar |= !strcmp(doc.nodes.data[c].value, "bar");
+        }
+        CHECK(count == 2 && bar);
+    }
+    mf_free(&doc);
+    arena_free(&arena);
+    program_close(&p);
 }
 
 // ---- fuzz targets ----

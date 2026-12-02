@@ -1,0 +1,7 @@
+\assets
+\assets\data.txt
+\index.js
+\lib
+\lib\util.js
+\lib\util_esm.js
+\package.json

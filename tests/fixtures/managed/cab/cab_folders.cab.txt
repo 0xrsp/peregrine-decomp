@@ -1,0 +1,7 @@
+# cabinet members in 'expand -D' order; stored path (as 'expand -F:*' recreates it), size, sha256
+# member_count	4
+[cab]	name	size	sha256
+docs\text.txt	156234	f6832b471e39c6e4d4856bcc399180911c5d2f1dcacc4c2d7bf6fed7f099b675
+readme.txt	233	b7f1281a2194ab3cc33e64f2f6868b0a101e98395123e069bc973c668030ebae
+data\noise.bin	40000	bc1e67d001c30122d8e5417ec0b06eba05cd6adf4541989363d2c1027bbc4585
+app.exe	2048	a3fd0b242018a0e06b0c8427b8d5c67e6b06d209f5bf0c2395a82ab0a193fb78

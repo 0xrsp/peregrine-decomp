@@ -1,0 +1,2 @@
+# Fixtures and ground truth are byte-exact (hashes in index_b.tsv): no line-ending conversion.
+* -text

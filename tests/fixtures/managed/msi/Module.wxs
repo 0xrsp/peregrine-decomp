@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merge module fixture (.msm, docs/MANAGED.md 3.11), built with WiX 5 and also merged into Product.wxs.
+     Defines: CaDll64. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Module Id="PgMergeModule" Language="1033" Version="1.0.0.0" Guid="3F2A1B4C-5D6E-4F70-8192-A3B4C5D6E7F8">
+    <SummaryInformation Manufacturer="Peregrine fixtures" Description="Peregrine merge module fixture" />
+    <Directory Id="MergeRedirectFolder">
+      <Component Id="MmComp" Guid="6B1D2E3F-4A5B-4C6D-8E7F-9012A3B4C5D6">
+        <File Id="MmHelper" Source="$(var.CaDll64)" Name="mmhelper.dll" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\PeregrineMsiFixture\MergeModule" Name="Helper" Type="string" Value="[#MmHelper]" />
+      </Component>
+    </Directory>
+    <Binary Id="MmCaDll" SourceFile="$(var.CaDll64)" />
+    <CustomAction Id="MmCaImmediate" BinaryRef="MmCaDll" DllEntry="CaImmediate" Execute="immediate" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="MmCaImmediate" After="CostFinalize" />
+    </InstallExecuteSequence>
+  </Module>
+</Wix>

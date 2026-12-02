@@ -1,0 +1,31 @@
+MakeNSIS v3.11 - Copyright 1999-2025 Contributors
+See the file COPYING for license details.
+Credits can be found in the Users Manual.
+
+Command line defined: "COMP=lzma"
+Command line defined: "OUTFILE=K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\nsis\nsis311u_lzma_solid.exe"
+Command line defined: "PAYLOAD=K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\native\payload32.exe"
+Command line defined: "FILESDIR=K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\tools\managed_fixtures_b\files"
+Command line defined: "PLUGDIR=K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\nsis\plug_u"
+Command line defined: "SOLID"
+Command line defined: "UNI"
+Processing config: K:\source\peregrine-decomp\.toolchains\nsis\3.11\nsisconf.nsh
+Processing script file: "K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\tools\managed_fixtures_b\nsis\demo.nsi" (ACP)
+
+Processed 1 file, writing output (x86-unicode):
+
+Output: "K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\nsis\nsis311u_lzma_solid.exe"
+Install: 4 pages (256 bytes), 4 sections (1 required) (8288 bytes), 69 instructions (1932 bytes), 123 strings (5186 bytes), 1 language table (266 bytes).
+Uninstall: 2 pages (192 bytes), 1 section (2072 bytes), 14 instructions (392 bytes), 68 strings (2286 bytes), 1 language table (218 bytes).
+Datablock optimizer saved 2564 bytes (~3.7%).
+
+Using lzma (compress whole) compression.
+
+EXE header size:               39424 / 38912 bytes
+Install code:                          (16320 bytes)
+Install data:                          (24915 bytes)
+Uninstall code+data:                   (6280 bytes)
+Compressed data:               13885 / 47515 bytes
+CRC (0x43988F92):                  4 / 4 bytes
+
+Total size:                    53313 / 86431 bytes (61.6%)

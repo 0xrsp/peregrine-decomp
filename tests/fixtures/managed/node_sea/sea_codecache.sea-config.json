@@ -1,0 +1,8 @@
+{
+  "main": "K:/source/peregrine-decomp/.claude/worktrees/wf_c3a4e4a7-b61-6/build/managed_fixtures_b/node_sea/bundle.js",
+  "output": "K:/source/peregrine-decomp/.claude/worktrees/wf_c3a4e4a7-b61-6/build/managed_fixtures_b/node_sea/sea_codecache.blob",
+  "disableExperimentalSEAWarning": true,
+  "useSnapshot": false,
+  "useCodeCache": true,
+  "assets": { "data.txt": "K:/source/peregrine-decomp/.claude/worktrees/wf_c3a4e4a7-b61-6/tools/managed_fixtures_b/node/app/assets/data.txt" }
+}

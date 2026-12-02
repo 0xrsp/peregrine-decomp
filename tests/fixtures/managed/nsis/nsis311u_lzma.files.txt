@@ -1,0 +1,46 @@
+# expected members (written from the source script; size / sha256 of the file that goes in)
+# makensis 3.11 Unicode, SetCompressor lzma
+[files]	path	size	sha256	source
+$INSTDIR\app.exe	2560	78ddfb8166fbe84a6188ffdc688092177d9df1dc8f4808471276f8b1297fb093	payload32.exe
+$INSTDIR\readme.txt	233	b7f1281a2194ab3cc33e64f2f6868b0a101e98395123e069bc973c668030ebae	readme.txt
+$INSTDIR\data\config.ini	82	07b6a31d4a2a8204b9b2ad28b74e157590a28f2acb13886a37a37f20be63aa38	config.ini
+$INSTDIR\extras\extra.exe	2560	78ddfb8166fbe84a6188ffdc688092177d9df1dc8f4808471276f8b1297fb093	payload32.exe
+$PLUGINSDIR\nsExec.dll	7168	b121689861b506dbc9c3797b49bc8a90d555cb7db58cb959165cc758391c00bb	NSIS 3.11 plugin
+$PLUGINSDIR\System.dll	12288	8b4c47c4cf5e76ec57dd5a050d5acd832a0d532ee875d7b44f6cdaf68f90d37c	NSIS 3.11 plugin
+$PLUGINSDIR\pgplug.dll	2560	29b934f162ce225e882fe874846ed9a876db80189b8a918eaafa6bdc0cdaeede	pgplug_u.dll (tools/managed_fixtures_b/src/nsplug.c)
+[installer]	key	value
+name	Peregrine NSIS fixture
+install_dir	$PROGRAMFILES\PeregrineFixture
+install_dir_regkey	HKCU\Software\PeregrineFixture\InstallDir
+install_types	Full, Minimal
+pages	license, components, directory, instfiles
+uninstall_pages	uninstConfirm, instfiles
+[sections]	index	name	flags	install_types
+0	Core files	selected, read-only	Full, Minimal
+1	Shortcuts	selected	Full
+2	Run and plugins	selected	Full
+3	Optional extras	unselected	-
+4	Uninstall	uninstaller	-
+[registry]	op	root	key	value_name	data
+WriteRegStr	HKCU	Software\PeregrineFixture	InstallDir	$INSTDIR
+WriteRegDWORD	HKCU	Software\PeregrineFixture	Version	0x00010203
+WriteRegStr	HKCU	Software\Microsoft\Windows\CurrentVersion\Uninstall\PeregrineFixture	DisplayName	Peregrine NSIS fixture
+WriteRegStr	HKCU	Software\Microsoft\Windows\CurrentVersion\Uninstall\PeregrineFixture	UninstallString	"$INSTDIR\uninstall.exe"
+DeleteRegKey	HKCU	Software\PeregrineFixture	-	(uninstaller)
+DeleteRegKey	HKCU	Software\Microsoft\Windows\CurrentVersion\Uninstall\PeregrineFixture	-	(uninstaller)
+[ini]	file	section	key	value
+$INSTDIR\data\config.ini	runtime	installed_by	nsis
+[shortcuts]	link	target	parameters
+$SMPROGRAMS\PeregrineFixture\App.lnk	$INSTDIR\app.exe	--from-shortcut
+$DESKTOP\PeregrineFixture.lnk	$INSTDIR\app.exe
+[exec]	op	command
+Exec	"$INSTDIR\app.exe" --exec
+ExecWait	"$INSTDIR\app.exe" --execwait
+ExecShell	open $INSTDIR\readme.txt
+[plugins]	dll	function	arguments
+nsExec.dll	ExecToLog	"$INSTDIR\app.exe" --nsexec
+System.dll	Call	kernel32::GetTickCount() i .r2
+System.dll	Call	kernel32::SetEnvironmentVariable(t "PG_FIXTURE", t "nsis") i .r3
+pgplug.dll	Hello	from section
+[uninstaller]	path
+$INSTDIR\uninstall.exe

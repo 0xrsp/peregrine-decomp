@@ -1,0 +1,88 @@
+MakeNSIS v2.46 - Copyright 1995-2009 Contributors
+See the file COPYING for license details.
+Credits can be found in the Users Manual.
+
+Processing plugin dlls: "K:\source\peregrine-decomp\.toolchains\nsis\2.46\Plugins\*.dll"
+ - AdvSplash::show
+ - Banner::destroy
+ - Banner::getWindow
+ - Banner::show
+ - BgImage::AddImage
+ - BgImage::AddText
+ - BgImage::Clear
+ - BgImage::Destroy
+ - BgImage::Redraw
+ - BgImage::SetBg
+ - BgImage::SetReturn
+ - BgImage::Sound
+ - Dialer::AttemptConnect
+ - Dialer::AutodialHangup
+ - Dialer::AutodialOnline
+ - Dialer::AutodialUnattended
+ - Dialer::GetConnectedState
+ - InstallOptions::dialog
+ - InstallOptions::initDialog
+ - InstallOptions::show
+ - LangDLL::LangDialog
+ - Math::Script
+ - NSISdl::download
+ - NSISdl::download_quiet
+ - Splash::show
+ - StartMenu::Init
+ - StartMenu::Select
+ - StartMenu::Show
+ - System::Alloc
+ - System::Call
+ - System::Copy
+ - System::Free
+ - System::Get
+ - System::Int64Op
+ - System::Store
+ - TypeLib::GetLibVersion
+ - TypeLib::Register
+ - TypeLib::UnRegister
+ - UserInfo::GetAccountType
+ - UserInfo::GetName
+ - UserInfo::GetOriginalAccountType
+ - VPatch::GetFileCRC32
+ - VPatch::GetFileMD5
+ - VPatch::vpatchfile
+ - nsDialogs::Create
+ - nsDialogs::CreateControl
+ - nsDialogs::CreateItem
+ - nsDialogs::CreateTimer
+ - nsDialogs::GetUserData
+ - nsDialogs::KillTimer
+ - nsDialogs::OnBack
+ - nsDialogs::OnChange
+ - nsDialogs::OnClick
+ - nsDialogs::OnNotify
+ - nsDialogs::SelectFileDialog
+ - nsDialogs::SelectFolderDialog
+ - nsDialogs::SetRTL
+ - nsDialogs::SetUserData
+ - nsDialogs::Show
+ - nsExec::Exec
+ - nsExec::ExecToLog
+ - nsExec::ExecToStack
+
+ - pgplug::Hello
+
+Processed 1 file, writing output:
+
+Output: "K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\nsis\nsis246_zlib_solid.exe"
+Install: 5 pages (320 bytes), 4 sections (4192 bytes), 64 instructions (1792 bytes), 121 strings (2622 bytes), 1 language table (266 bytes).
+Uninstall: 3 pages (192 bytes), 
+1 section (1048 bytes), 14 instructions (392 bytes), 68 strings (1168 bytes), 1 language table (218 bytes).
+Datablock optimizer saved 2564 bytes (~3.9%).
+
+Using zlib (compress whole) compression.
+
+EXE header size:               36352 / 35840 bytes
+Install code:                          (9520 bytes)
+Install data:                          (23379 bytes)
+Uninstall code+data:                   (4138 bytes)
+Compressed data:               13266 / 37037 bytes
+CRC (0x467F4B86):                  4 / 4 bytes
+
+Total size:                    49622 / 72881 bytes (68.0%)

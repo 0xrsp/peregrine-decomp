@@ -6,6 +6,7 @@
 #include "arch/asm.h"
 #include "emu/emu.h"
 #include <nmmintrin.h>
+#include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -439,4 +440,48 @@ TEST(test_emu_sse_misc, "emu: SSE unit checks") {
     // emms exists (no MMX state to clear but the tag word)
     CHECK(sse_step_asm(&e, "emms") == EMU_STOP_INSN_LIMIT);
     emu_free(&e);
+}
+
+namespace {
+
+// Runs `text` (a loop counted down in rcx, ending in int3) and prints the instruction rate.
+void sse_speed(const char* label, const char* text, u64 iterations) {
+    Emu e;
+    CHECK(sse_machine(&e));
+    u8 buf[512];
+    AsmOpts o;
+    o.va = CODE;
+    AsmResult r;
+    if (!asm_assemble(&o, text, buf, sizeof(buf), &r)) {
+        CHECKF(false, "asm line %u: %s", r.err_line, r.err);
+        emu_free(&e);
+        return;
+    }
+    emu_mem_poke(&e.mem, CODE, buf, r.size);
+    e.cpu.rip = CODE;
+    e.cpu.gpr[EMU_RBX] = DATA;
+    e.cpu.gpr[EMU_RCX] = iterations;
+    for (u32 i = 0; i < 16; ++i)
+        for (u32 j = 0; j < 4; ++j) e.cpu.xmm[i].f[j] = 1.0f + (f32)i;
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    const u8 why = emu_run(&e, nullptr);
+    QueryPerformanceCounter(&t1);
+    CHECKF(why == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_BP, "%s: %s", label, e.stop.msg);
+    const f64 s = (f64)(t1.QuadPart - t0.QuadPart) / (f64)f.QuadPart;
+    printf("  %s: %llu instructions in %.0f ms: %.0f M instructions/s\n", label, (unsigned long long)e.icount, s * 1000,
+           (f64)e.icount / s / 1e6);
+    emu_free(&e);
+}
+
+}  // namespace
+
+TEST(test_emu_sse_speed, "emu: SSE interpreter speed") {
+    // strlen-style scan: load, compare, mask, or, store, test, loop (8 instructions per iteration)
+    sse_speed("integer", "l: movdqa xmm1, [rbx]\npcmpeqb xmm1, xmm0\npmovmskb eax, xmm1\npor xmm2, xmm1\n"
+                         "movdqa [rbx + 16], xmm2\ntest eax, eax\ndec rcx\njnz l\nint3", 1000000);
+    // float kernel: packed multiply / add / min, scalar sqrt, conversion (7 instructions per iteration)
+    sse_speed("float", "l: mulps xmm1, xmm2\naddps xmm1, xmm3\nsqrtss xmm4, xmm1\ncvttss2si eax, xmm4\nminps xmm1, xmm5\n"
+                       "dec rcx\njnz l\nint3", 1000000);
 }

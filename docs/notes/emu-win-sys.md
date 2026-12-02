@@ -157,6 +157,10 @@ threads, cookie). The unit tests give such a process a bare `WinBoot` so waits u
 - Information classes outside the lists above return STATUS_INVALID_INFO_CLASS + a note (seen in runs: system classes
   192, 197, 250 — harmless so far).
 - Child processes (`NtCreateUserProcess`) are refused (ACCESS_DENIED + note).
+- Real System32 tools tried in the full merge: `hostname.exe` runs to exit but prints nothing (exit 1): its message
+  strings come from `en-US\hostname.exe.mui` next to the image, and the sample lives on the Desktop
+  (`NtGetMUIRegistryInfo` is also unimplemented); `whoami.exe` / `where.exe` fail DLL initialization on ALPC
+  (`NtAlpcSendWaitReceivePort`: RPC / combase, plan step 4's DLL-boundary stubs).
 - The bring-up's own test ("bring-up of the emu fixtures") uses a 5 M instruction limit that the fixtures now exceed
   (they reach exit at 6–8 M): the integrator should raise it.
 - Merge conflicts the integrator will meet combining all branches (seen in a scratch merge, not caused by this part):

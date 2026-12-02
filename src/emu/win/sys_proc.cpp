@@ -646,6 +646,7 @@ u32 put_langid(WinSyscall* sc, u64 va) {
 WIN_SYSCALL(NtQueryDefaultUILanguage) { return put_langid(sc, win_sys_arg(sc, 0)); }
 WIN_SYSCALL(NtQueryInstallUILanguage) { return put_langid(sc, win_sys_arg(sc, 0)); }
 WIN_SYSCALL(NtSetDefaultUILanguage) { return WIN_STATUS_SUCCESS; }
+WIN_SYSCALL(NtIsUILanguageComitted) { return WIN_STATUS_SUCCESS; }     // en-US is installed and committed
 WIN_SYSCALL(NtSetDefaultHardErrorPort) { return WIN_STATUS_PRIVILEGE_NOT_HELD; }
 
 // NtQueryLicenseValue(*ValueName, *Type, Data, DataSize, *ResultDataSize): no licensing data

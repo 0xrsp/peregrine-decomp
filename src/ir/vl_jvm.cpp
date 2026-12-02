@@ -51,7 +51,8 @@ struct JL {
     Vec<u8> kpool;
     Vec<u32> work;
     u32 nblocks;
-    u32 alloc_slot_val;         // the value of the last `new` (for <init>), NONE
+    u32 allocs[16];             // values of `new` not constructed yet (nested: new A(new B())), for <init>
+    u32 nallocs;
 };
 
 // Can the instruction throw (opcode; `wide` resolved)? Integer division, array / field / monitor access, calls,
@@ -398,7 +399,9 @@ void lift_invoke(JL* L, const JIns& in) {
     for (u32 i = np; i-- > 0;) tmp[i] = vb_resize(&L->b, pop(L), ksize(pk[i]), false);
     const u32 recv = stat ? NONE : pop(L);
     // new T; dup; <args>; invokespecial <init> -> new T(args): the receiver is the `new` value
-    if (op == 0xB7 && !strcmp(name, "<init>") && recv != NONE && recv == L->alloc_slot_val) {
+    u32 ai = NONE;
+    for (u32 i = 0; i < L->nallocs && recv != NONE; ++i) if (L->allocs[i] == recv) ai = i;
+    if (op == 0xB7 && !strcmp(name, "<init>") && ai != NONE) {
         args[na++] = cp_const(L, in.idx);
         args[na++] = L->b.mem;
         for (u32 i = 0; i < np; ++i) args[na++] = tmp[i];
@@ -408,7 +411,7 @@ void lift_invoke(JL* L, const JIns& in) {
         const u32 obj = vb_tmp_aux(&L->b, P_CALLOUT, 4, CO_INT, 0, 1, L->b.mem);
         for (u32 i = 0; i < L->stk.count; ++i)              // the dup'ed reference on the stack is the new object
             if (L->stk.data[i].v == recv) L->stk.data[i].v = obj;
-        L->alloc_slot_val = NONE;
+        L->allocs[ai] = L->allocs[--L->nallocs];
         return;
     }
     args[na++] = cp_const(L, in.idx);
@@ -728,9 +731,10 @@ void lift_insn(JL* L, u32 pc, bool term, u32 blk, u32* extra, u32* nextra) {
         case 0xB2: case 0xB3: case 0xB4: case 0xB5: lift_field(L, in); break;
         case 0xB6: case 0xB7: case 0xB8: case 0xB9: case 0xBA: lift_invoke(L, in); break;
         case 0xBB: {                                        // new: constructed by the <init> call
-            const u32 a[1] = { cp_const(L, in.idx) };
-            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 1, false);
-            L->alloc_slot_val = v;
+            // (the site's address as a second operand: two allocations never fold into one; not printed)
+            const u32 a[2] = { cp_const(L, in.idx), vb_const(&L->b, rva, 4) };
+            const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 2, false);
+            if (L->nallocs < 16) L->allocs[L->nallocs++] = v;
             push(L, v, JK_REF);
             break;
         }
@@ -800,7 +804,7 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
     L.fn = &a->funcs[func];
     L.func = func;
     L.ok = true;
-    L.alloc_slot_val = NONE;
+    L.nallocs = 0;
     if (!jvm_state(L.mod)) { pir_warn(f, "no JVM module"); return false; }
     L.vmm = vm_method_starting(L.mod, L.fn->start);
     if (L.vmm == VM_NONE) { pir_warn(f, "no method"); return false; }
@@ -976,7 +980,7 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
             const Block& blk = a->blocks[L.fn->first_block + b];
             vb_begin_block(&L.b, b);
             L.b.at = blk.start;
-            L.alloc_slot_val = NONE;
+            L.nallocs = 0;
             if (b == entry && pro == NONE) prologue();
             L.stk.count = 0;
             bool handler = false;

@@ -65,11 +65,12 @@ struct Fx {
 const Fx FIXTURES[] = {
     { true, "wasm_basic_o0.wasm", 13 },  { true, "wasm_basic_o2.wasm", 9 },  { true, "wasm_basic_g.wasm", 12 },
     { true, "wasm_basic64_o2.wasm", 9 }, { true, "wasm_basic_stripped.wasm", 9 }, { true, "wasm_tail_mv_o2.wasm", 6 },
-    { true, "wasm_atomics_o2.wasm", 4 }, { true, "wasm_simd_o2.wasm", 0 },
+    { true, "wasm_atomics_o2.wasm", 4 }, { true, "wasm_simd_o2.wasm", 4 },
     { false, "wasm/wat/mvp.wasm", 9 },    { false, "wasm/wat/bulk_reftypes.wasm", 5 },
     { false, "wasm/wat/exceptions_legacy.wasm", 1 }, { false, "wasm/wat/exceptions_exnref.wasm", 1 },
     { false, "wasm/wat/memory64_multi.wasm", 1 },     { false, "wasm/wat/tail_multivalue.wasm", 5 },
-    { false, "wasm/wat/threads.wasm", 1 },            { false, "wasm/wat/simd.wasm", 0 },
+    { false, "wasm/wat/threads.wasm", 1 },            { false, "wasm/wat/simd.wasm", 3 },
+    { false, "wasm/wat/relaxed_simd.wasm", 1 },
 };
 
 }  // namespace
@@ -173,6 +174,17 @@ TEST(test_vl_wasm_wat, "wasm decompile: .wat fixtures (globals, bulk memory, ato
         decomp_free(&r.d);
     }
     vl_unload(&l);
+    if (vl_load(&l, fixture_path("wasm_simd_o2.wasm", path, sizeof(path)), "simd.wasm")) {
+        DcRun r = {};
+        CHECK(decomp_init(&r.d, &l.a, nullptr));
+        if (dc(&l.a, vl_func(&l.a, "add4"), &r))
+            CHECKF(has(r, "f32x4.add(f32x4.mul(") && has(r, "v128.store(") && has(r, "v128_t "), "add4: %s", r.text.data);
+        if (dc(&l.a, vl_func(&l.a, "dot"), &r)) CHECKF(has(r, "i32x4.dot_i16x8_s(") && has(r, "i32x4.extract_lane("), "dot: %s", r.text.data);
+        decomp_out_free(&r.out);
+        vec_free(&r.text);
+        decomp_free(&r.d);
+    }
+    vl_unload(&l);
 }
 
 namespace {
@@ -205,3 +217,12 @@ void wasm_dc_run(const u8* data, u64 size) {
 }  // namespace
 
 FUZZ_TARGET(s_fuzz_vl_wasm, "wasm decompile", wasm_seed, wasm_dc_run);
+
+namespace {
+u8* wasm_simd_seed(u64* size) {
+    char path[512];
+    return mgfx_read(fixture_path("wasm_simd_o2.wasm", path, sizeof(path)), size);
+}
+}  // namespace
+
+FUZZ_TARGET(s_fuzz_vl_wasm_simd, "wasm decompile (SIMD)", wasm_simd_seed, wasm_dc_run);

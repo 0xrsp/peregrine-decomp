@@ -1137,6 +1137,9 @@ static void proto_types(OutState* O) {
             if (k >= 0 && (u32)k < f->vm->nvars && f->vm->types[k] && f->vm->types[k][0])
                 set_type_text(O, i, f->vm->types[k], O->vars.data[i].size);
         }
+    if (f->vm && f->vm->isa == ISA_WASM)        // wasm vectors
+        for (u32 i = 0; i < O->vars.count; ++i)
+            if (O->vars.data[i].size == 16 && O->vars.data[i].tytext == NONE) set_type_text(O, i, "v128_t", 16);
     if (f->vm && f->vm->insn_name)              // bytecode temporaries: the type of what their instruction produces
         for (u32 oi = 0; oi < f->ops.count; ++oi) {
             if (!live_op(f, oi)) continue;

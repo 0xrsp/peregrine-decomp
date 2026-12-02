@@ -585,6 +585,87 @@ bool atomic_op(WL* L, const WasmOp& op) {
     return false;
 }
 
+// SIMD (0xFD): each instruction is an intrinsic named after it (`i32x4.add(a, b)`), its operand / result types from
+// the name: shape prefix (v128 / i8x16 ... f64x2) and operation (load / store / splat / extract_lane / replace_lane /
+// shifts / tests / unary / binary / ternary).
+bool simd_op(WL* L, const WasmOp& op, const u8* p) {
+    const char* name = wasm_op_name(op.op);
+    if (!name) return false;
+    const char* dot = strchr(name, '.');
+    if (!dot) return false;
+    const char* o = dot + 1;
+    auto starts = [&](const char* s) { return !strncmp(o, s, strlen(s)); };
+    auto has = [&](const char* s) { return strstr(o, s) != nullptr; };
+    // scalar type of a lane of the shape
+    u8 lane = WT_I32;
+    if (!strncmp(name, "i64x2", 5)) lane = WT_I64;
+    else if (!strncmp(name, "f32x4", 5)) lane = WT_F32;
+    else if (!strncmp(name, "f64x2", 5)) lane = WT_F64;
+    const u8 at = L->ptr == 8 ? WT_I64 : WT_I32;
+    if (starts("load") || starts("store")) {
+        const bool store = starts("store");
+        const bool lane_op = has("_lane");
+        u32 v = NONE;
+        if (store || lane_op) v = pop(L, WT_V128);
+        const u32 addr = mem_addr(L, pop(L, at), op.b, false);
+        u32 a[3] = { addr, v, vb_const(&L->b, (u64)op.bt, 4) };
+        const u32 n = lane_op ? 3 : (v != NONE ? 2 : 1);
+        if (store) vb_intrin_void(&L->b, name, a, n);
+        else push(L, vb_intrin(&L->b, name, 16, a, n, true), WT_V128);
+        return true;
+    }
+    if (starts("const") || starts("shuffle")) {
+        u64 lo = 0, hi = 0;
+        if (op.vec_off + 16 <= op.len) { memcpy(&lo, p + op.vec_off, 8); memcpy(&hi, p + op.vec_off + 8, 8); }
+        if (starts("const")) {
+            const u32 a[2] = { vb_const(&L->b, lo, 8), vb_const(&L->b, hi, 8) };
+            push(L, vb_intrin(&L->b, name, 16, a, 2, false), WT_V128);
+            return true;
+        }
+        const u32 b = pop(L, WT_V128), a0 = pop(L, WT_V128);
+        const u32 a[4] = { a0, b, vb_const(&L->b, lo, 8), vb_const(&L->b, hi, 8) };
+        push(L, vb_intrin(&L->b, name, 16, a, 4, false), WT_V128);
+        return true;
+    }
+    if (starts("splat")) {
+        const u32 a[1] = { pop(L, lane) };
+        push(L, vb_intrin(&L->b, name, 16, a, 1, false), WT_V128);
+        return true;
+    }
+    if (starts("extract_lane")) {
+        const u32 a[2] = { pop(L, WT_V128), vb_const(&L->b, op.a, 4) };
+        push(L, vb_intrin(&L->b, name, wty_size(lane), a, 2, false), lane);
+        return true;
+    }
+    if (starts("replace_lane")) {
+        const u32 x = pop(L, lane), v = pop(L, WT_V128);
+        const u32 a[3] = { v, vb_const(&L->b, op.a, 4), x };
+        push(L, vb_intrin(&L->b, name, 16, a, 3, false), WT_V128);
+        return true;
+    }
+    if (starts("any_true") || starts("all_true") || starts("bitmask")) {
+        const u32 a[1] = { pop(L, WT_V128) };
+        push(L, vb_intrin(&L->b, name, 4, a, 1, false), WT_I32);
+        return true;
+    }
+    if (starts("shl") || starts("shr_")) {
+        const u32 c = pop(L, WT_I32), v = pop(L, WT_V128);
+        const u32 a[2] = { v, c };
+        push(L, vb_intrin(&L->b, name, 16, a, 2, false), WT_V128);
+        return true;
+    }
+    const bool ternary = starts("bitselect") || has("madd") || has("nmadd") || has("laneselect") || has("_add");
+    const bool unary = !ternary && (starts("not") || starts("abs") || starts("neg") || starts("popcnt") || starts("sqrt") ||
+                                    starts("ceil") || starts("floor") || starts("trunc") || starts("nearest") ||
+                                    starts("extend") || starts("convert") || starts("demote") || starts("promote") ||
+                                    starts("extadd") || starts("relaxed_trunc"));
+    const u32 n = ternary ? 3 : unary ? 1 : 2;
+    u32 a[3];
+    for (u32 i = n; i-- > 0;) a[i] = pop(L, WT_V128);
+    push(L, vb_intrin(&L->b, name, 16, a, n, false), WT_V128);
+    return true;
+}
+
 // ---- control ----
 
 // Branch to label depth `depth`: spills the values it carries.
@@ -921,6 +1002,7 @@ void lift_insn(WL* L, Rva rva, u32 avail, u8 flow, bool block_start) {
     }
     if (numeric(L, op.op)) return;
     if (op.op >= WOP_FE && op.op < WOP_FE + 0x50 && atomic_op(L, op)) return;
+    if (op.op >= WOP_FD && op.op < WOP_FD + WOP_FD_MAX && simd_op(L, op, p)) return;
     const char* name = wasm_op_name(op.op);
     fail(L, "unsupported instruction %s", name ? name : "?", rva);
 }

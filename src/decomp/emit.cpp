@@ -5539,6 +5539,9 @@ static u32 call_target_func(OutState* O, u32 call) {
 static u8 inline_tier(OutState* O, u32 call, u32 fn) {
     Decompiler* d = O->dc;
     if (O->il || d->nest || fn == NONE || fn == O->f->func) return INL_NO;
+    // a virtual / interface call runs the receiver's override: the body found at the named method is only one of them
+    const PirOp& cop = O->f->ops.data[call];
+    if (cop.kind == P_MCALL && (cop.aux == VCK_VIRTUAL || cop.aux == VCK_INTERFACE)) return INL_NO;
     const DecompOptions& opt = d->opt;
     u8 tier = opt.inline_mode == DINL_NONE ? INL_NO : opt.inline_mode == DINL_SMALL ? INL_SMALL : INL_AUTO;
     if (opt.inline_choice) {

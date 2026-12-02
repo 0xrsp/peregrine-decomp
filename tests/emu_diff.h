@@ -34,6 +34,9 @@ enum EdFlags : u32 {
     ED_ALIGN16 = 32,        // memory operands 16-byte aligned in 7 of 8 iterations (legacy SSE m128 forms)
     ED_MXCSR_EXC = 64,      // random MXCSR exception masks (unmasked SIMD exceptions: #XM compared, with MXCSR /
                             // XMM from the fault context)
+    ED_CROSS = 256,         // memory operands straddle a page boundary in half the iterations: the guard page
+                            // (fault) or the boundary between the two data pages (split access)
+    ED_RWX = 512,           // snippets: the code page is writable in the emulator too (self-modifying code)
 };
 
 struct EdForm {
@@ -72,3 +75,7 @@ u32 emu_diff_snippet(const char* text, u32 iterations, u32 flags = 0, u64 undef 
 // Every registered form `iterations` times (the long mode). Returns the number of failing forms.
 u32 run_emu_diff(u32 iterations, u64 seed);
 u32 emu_diff_form_count();
+// tests/test_emu_verify.cpp: generated forms (random registers, addressing, prefixes) `forms` times, and the system
+// DLL mnemonic coverage report. Return the number of failing forms / unimplemented mnemonics.
+u32 run_emu_fuzz(u32 forms, u64 seed);
+u32 run_emu_coverage(const char* dll_dir);

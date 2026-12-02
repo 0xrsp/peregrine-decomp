@@ -142,6 +142,15 @@ bool writes_rip(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand* zo
     }
 }
 
+// The handler row of a decoded instruction (operands already filled), or null when unimplemented.
+const EmuOpRow* select_row(const EmuInsn* in, const ZydisDecodedInstruction* zi, const ZydisDecodedOperand* zo) {
+    const EmuOpRow* row = emu_ops_lookup(zi, zo);
+    if (row && !row->match)         // catch-all rows never see register classes they don't model
+        for (u32 i = 0; i < in->opcount; ++i)
+            if (in->op[i].kind == EMU_OPK_OTHER) return nullptr;
+    return row;
+}
+
 bool hooked(const Emu* e, u64 va) {
     for (u32 i = 0; i < e->code_hooks.count; ++i)
         if (va >= e->code_hooks.data[i].lo && va < e->code_hooks.data[i].hi) return true;
@@ -164,6 +173,7 @@ void emu_blocks_flush(Emu* e) {
     hm_clear(&bc->by_va);
     hm_clear(&bc->by_page);
     bc->flush_pending = false;
+    for (u32 i = 0; i < EMU_JC_SIZE; ++i) bc->jc[i].va = EMU_NO_ADDR;
     ++bc->flushes;
     e->attention = 1;
 }
@@ -192,8 +202,14 @@ const EmuInsn* emu_block_insns(const Emu*, const EmuBlock* b) { return b->insns;
 const EmuBlock* emu_block_get(Emu* e, u64 va) {
     EmuBlockCache* bc = &e->bc;
     if (bc->flush_pending) emu_blocks_flush(e);
+    EmuJcEntry* j = &bc->jc[(va ^ (va >> 12)) & (EMU_JC_SIZE - 1)];
+    if (j->va == va && !bc->blocks.data[j->id].dead) return &bc->blocks.data[j->id];
     u32 id;
-    if (hm_get(&bc->by_va, va, &id)) return &bc->blocks.data[id];
+    if (hm_get(&bc->by_va, va, &id)) {
+        j->va = va;
+        j->id = id;
+        return &bc->blocks.data[id];
+    }
 
     ZydisDecoder dec;
     ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
@@ -241,14 +257,13 @@ const EmuBlock* emu_block_get(Emu* e, u64 va) {
         in->seg = (zi.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_FS) ? EMU_FS
                 : (zi.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_GS) ? EMU_GS : EMU_NOSEG;
         const bool ops_ok = fill_ops(in, &zi, zo);
-        const EmuOpRow* row = ops_ok ? emu_ops_lookup(&zi, zo) : nullptr;
-        if (row && !row->match)         // catch-all rows never see register classes they don't model
-            for (u32 i = 0; i < in->opcount; ++i)
-                if (in->op[i].kind == EMU_OPK_OTHER) row = nullptr;
+        const EmuOpRow* row = ops_ok ? select_row(in, &zi, zo) : nullptr;
         if (row) {
             in->fn = row->fn;
             in->aux = row->aux;
             if (row->setup) row->setup(in, &zi, zo);
+            if (!row->match && !e->no_fast_paths)
+                if (const EmuOpFn f = emu_fast_pick(in)) in->fn = f;      // ops_fast.cpp: fixed-form handlers
         } else {
             in->fn = op_unimplemented;
         }
@@ -281,6 +296,7 @@ const EmuBlock* emu_block_get(Emu* e, u64 va) {
     b->end = cur;
     b->insns = store;
     b->count = (u16)n;
+    for (u32 i = 0; i < n; ++i) b->hooks |= store[i].flags & EMU_IF_HOOK;
     page_link(bc, id, 0, va >> 12);
     emu_mem_mark_code(&e->mem, va);
     if (((cur - 1) >> 12) != (va >> 12)) {
@@ -288,6 +304,8 @@ const EmuBlock* emu_block_get(Emu* e, u64 va) {
         emu_mem_mark_code(&e->mem, cur - 1);
     }
     ++bc->decoded;
+    j->va = va;
+    j->id = id;
     return &bc->blocks.data[id];
 }
 
@@ -301,6 +319,11 @@ bool emu_insn_info(const u8* code, u32 len, u64 va, EmuInsnInfo* out) {
     out->mnemonic = (u16)zi.mnemonic;
     out->len = zi.length;
     out->writes_rip = writes_rip(&zi, zo);
+    out->vex = zi.encoding != ZYDIS_INSTRUCTION_ENCODING_LEGACY;
+    EmuInsn tmp = {};
+    tmp.va = va;
+    tmp.len = zi.length;
+    out->handled = fill_ops(&tmp, &zi, zo) && select_row(&tmp, &zi, zo) != nullptr;
     if (zi.cpu_flags) {
         out->flags_tested = zi.cpu_flags->tested;
         out->flags_modified = zi.cpu_flags->modified | zi.cpu_flags->set_0 | zi.cpu_flags->set_1;

@@ -120,6 +120,7 @@ bool cr_dr_operand(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand*
 u32 op_fninit(Emu* e, const EmuInsn*) {
     e->cpu.fcw = 0x37F;
     e->cpu.fsw = 0;
+    e->cpu.ftw = 0;                         // every register empty (ops_x87.cpp)
     return EMU_EX_NEXT;
 }
 
@@ -171,14 +172,6 @@ const EmuOpRow s_system_rows[] = {
     { ZYDIS_MNEMONIC_PREFETCHWT1, op_nop },
     { ZYDIS_MNEMONIC_PREFETCHIT0, op_nop },
     { ZYDIS_MNEMONIC_PREFETCHIT1, op_nop },
-    // CET shadow stacks are off (no mitigation in the init block, cpuid reports no CET_SS): rdssp sits in the reserved-
-    // NOP space and leaves its destination unchanged (callers preset 0 and skip incssp, e.g. ucrtbase's longjmp), the
-    // other shadow-stack instructions are #UD, setssbsy / clrssbsy privileged.
-    { ZYDIS_MNEMONIC_RDSSPD, op_nop }, { ZYDIS_MNEMONIC_RDSSPQ, op_nop },
-    { ZYDIS_MNEMONIC_INCSSPD, op_ud }, { ZYDIS_MNEMONIC_INCSSPQ, op_ud }, { ZYDIS_MNEMONIC_SAVEPREVSSP, op_ud },
-    { ZYDIS_MNEMONIC_RSTORSSP, op_ud }, { ZYDIS_MNEMONIC_WRSSD, op_ud }, { ZYDIS_MNEMONIC_WRSSQ, op_ud },
-    { ZYDIS_MNEMONIC_WRUSSD, op_ud }, { ZYDIS_MNEMONIC_WRUSSQ, op_ud },
-    { ZYDIS_MNEMONIC_SETSSBSY, op_gp }, { ZYDIS_MNEMONIC_CLRSSBSY, op_gp },
     { ZYDIS_MNEMONIC_CLFLUSH, op_clflush },
     { ZYDIS_MNEMONIC_CLFLUSHOPT, op_clflush },
     { ZYDIS_MNEMONIC_CLWB, op_clflush },

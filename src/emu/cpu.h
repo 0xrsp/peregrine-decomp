@@ -60,10 +60,11 @@ struct EmuCpu {
     u32 mxcsr;
     u64 fs_base, gs_base;
     alignas(16) EmuXmm xmm[16];
-    // x87 / MMX state as fxsave lays it out: kept so fxsave / fxrstor (CONTEXT.FltSave) round-trip it; there is no
-    // x87 / MMX arithmetic yet (DESIGN.md §6.18 "AVX / x87 come later"). AVX state: later.
-    u16 fcw, fsw;                       // control word (reset 0x027F as Windows x64 threads; fninit 0x037F) / status word
-    u8 ftw;                             // abridged tag word (fxsave format: bit i = ST(i) valid)
+    // x87 / MMX state as fxsave lays it out: fxsave / fxrstor (CONTEXT.FltSave) round-trip it; ops_x87.cpp has the
+    // loads / stores / fprem subset (no x87 arithmetic yet, no MMX). AVX state: later.
+    u16 fcw, fsw;                       // control word (reset 0x027F as Windows x64 threads; fninit 0x037F) / status
+                                        // word (TOP in bits 11..13)
+    u8 ftw;                             // abridged tag word (fxsave format: bit i = physical register i valid)
     u8 pad1;
     u16 fop;
     u64 fip, fdp;

@@ -98,6 +98,8 @@ struct OutState {
     Vec<u32> term;                  // per block: its terminator op, NONE
     Vec<i8> cbranch;                // per block: const_branch
     Vec<u32> copy_first;            // per block: first edge copy from it (EdgeCopy.next chains them in order), NONE
+    Vec<u32> last_member;           // per web root: the end of its member list
+    bool widths_stale;              // webs linked since web_widths ran
     Vec<u32> parent, next_member, webn, rootvar, user, width;
     Vec<u8> inl, isf;
     Vec<i32> sign;
@@ -113,6 +115,9 @@ struct OutState {
     Vec<VmHandler> vmh;             // TRY_VM handlers
     Rva line_lo, line_hi;           // instruction range of the statement being built
     u32 insn_hint;                  // analysis instruction of the last note_addr (a guess for the next one)
+    const Import* imp_list;         // import_slot: the image's imports the range below is of
+    u32 imp_count;
+    Rva imp_lo, imp_hi;             // lowest / highest IAT slot
     Vec<u64> live_in, live_out, live_up, live_df;
     u32 words;
     Vec<u8> need_label;
@@ -133,6 +138,7 @@ struct OutState {
     u8 ret_uns;                     // ... and signedness
     const char* deref_ty;           // next deref() falling back to `*(T *)p` loads this pointer type instead (pointer
     char deref_buf[64];             // variable assigned from memory: `v = *(struct struct_1 **)p`), nullptr = by size
+    char ret_ty[sizeof(DecompProto::ret_type)];    // value_type_text: a prototype's return type
 };
 
 OutState* out_new() { return (OutState*)calloc(1, sizeof(OutState)); }
@@ -143,7 +149,7 @@ void out_free(OutState* o) {
     vec_free(&o->width); vec_free(&o->inl); vec_free(&o->isf); vec_free(&o->sign); vec_free(&o->pos);
     vec_free(&o->callout); vec_free(&o->vars); vec_free(&o->names); vec_free(&o->copies); vec_free(&o->cand);
     vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->sfields); vec_free(&o->sprops); vec_free(&o->tries);
-    vec_free(&o->vmh); vec_free(&o->live); vec_free(&o->inputs); vec_free(&o->slots); vec_free(&o->es_size); vec_free(&o->es_ause); vec_free(&o->es_bad);
+    vec_free(&o->vmh); vec_free(&o->live); vec_free(&o->last_member); vec_free(&o->inputs); vec_free(&o->slots); vec_free(&o->es_size); vec_free(&o->es_ause); vec_free(&o->es_bad);
     vec_free(&o->es_uns); vec_free(&o->es_isf); vec_free(&o->has_stmts); vec_free(&o->flow); vec_free(&o->alive); vec_free(&o->addr_only); vec_free(&o->term);
     vec_free(&o->cbranch); vec_free(&o->copy_first);
     vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->live_up); vec_free(&o->live_df); vec_free(&o->need_label); vec_free(&o->order);
@@ -489,11 +495,11 @@ static void web_widths(OutState* O);
 
 // rd's member list appended to ra's; ra stays the root.
 static void link_webs(OutState* O, u32 ra, u32 rd) {
-    u32 t = ra;
-    while (O->next_member.data[t] != NONE) t = O->next_member.data[t];
-    O->next_member.data[t] = rd;
+    O->next_member.data[O->last_member.data[ra]] = rd;
+    O->last_member.data[ra] = O->last_member.data[rd];
     O->parent.data[rd] = ra;
     O->webn.data[ra] += O->webn.data[rd];
+    O->widths_stale = true;
 }
 
 // COPY of the same size, or TRUNC to the low part: the destination may share the source's variable.
@@ -510,7 +516,9 @@ static void build_webs(OutState* O) {
     vec_reserve(&O->next_member, nv + 1);
     vec_reserve(&O->webn, nv + 1);
     O->parent.count = O->next_member.count = O->webn.count = nv;
-    for (u32 v = 0; v < nv; ++v) { O->parent.data[v] = v; O->next_member.data[v] = NONE; O->webn.data[v] = 1; }
+    vec_reserve(&O->last_member, nv + 1);
+    O->last_member.count = nv;
+    for (u32 v = 0; v < nv; ++v) { O->parent.data[v] = v; O->next_member.data[v] = NONE; O->webn.data[v] = 1; O->last_member.data[v] = v; }
     vresize(&O->cand_of, nv, 0xFF);
     O->cand.count = 0;
     auto add_cand = [&](u32 v) {
@@ -861,6 +869,7 @@ static u32 new_var(OutState* O, const char* name, u32 size, u8 kind, const char*
 
 // Narrowed width of each web: every use is TRUNC(member, 0, w) with one w.
 static void web_widths(OutState* O) {
+    O->widths_stale = false;
     PirFunc* f = O->f;
     vresize(&O->width, O->nvals, 0);
     for (u32 li = 0; li < O->live.count; ++li) {
@@ -1367,8 +1376,11 @@ static const char* value_type_text(OutState* O, u32 v, u32 depth) {
         const PirOp* call = pir_def(f, d->src[0]);
         if (!call || !pir_is_call(call->kind) || !pir_is_int(f, pir_srcs(f, call)[0])) return "";
         const Rva target = image_rva(&f->prog->img, f->vals.data[pir_srcs(f, call)[0]].c);
-        static thread_local DecompProto p;          // the text must outlive this call
-        if (decomp_proto(O->dc, target, &p) && p.ret == RET_INT && p.ret_type[0]) return p.ret_type;
+        DecompProto p;
+        if (decomp_proto(O->dc, target, &p) && p.ret == RET_INT && p.ret_type[0]) {
+            memcpy(O->ret_ty, p.ret_type, sizeof(O->ret_ty));     // the text must outlive this call
+            return O->ret_ty;
+        }
         const u32 fn = an_func_at(f->an, target);
         return fn != NONE && O->dc->opt.types ? decomp_inferred_ret(O->dc, fn) : "";
     }
@@ -1575,6 +1587,23 @@ static bool const_va(const OutState* O, u32 v, u64* va) {
     return false;
 }
 
+// The import whose IAT slot is at rva (import_at), after a check against the range of all slots: most constants are none.
+static const Import* import_slot(OutState* O, Rva rva) {
+    const Image& img = O->f->prog->img;
+    if (O->imp_list != img.imports || O->imp_count != img.import_count) {
+        O->imp_list = img.imports;
+        O->imp_count = img.import_count;
+        O->imp_lo = RVA_NONE;
+        O->imp_hi = 0;
+        for (u32 i = 0; i < img.import_count; ++i) {
+            if (img.imports[i].iat < O->imp_lo) O->imp_lo = img.imports[i].iat;
+            if (img.imports[i].iat > O->imp_hi) O->imp_hi = img.imports[i].iat;
+        }
+    }
+    if (rva < O->imp_lo || rva > O->imp_hi) return nullptr;
+    return import_at(O->f->prog, rva);
+}
+
 static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* rva_out) {
     const PirFunc* f = O->f;
     const Rva rva = image_rva(&f->prog->img, va);
@@ -1588,7 +1617,7 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
         *kind = DTK_FUNC;
         return true;
     }
-    if (const Import* ip = import_at(f->prog, rva)) {
+    if (const Import* ip = import_slot(O, rva)) {
         const Import& imp = *ip;
         if (imp.name && f->vm) {                                         // bytecode import slot: the import itself
             const size_t dl = imp.dll ? strlen(imp.dll) : 0;            // without its module (wasm "env.")
@@ -1612,7 +1641,7 @@ static bool global_name(OutState* O, u64 va, char* buf, u32 cap, u8* kind, Rva* 
 static const char* import_name(OutState* O, u64 slot_va) {
     const Rva rva = image_rva(&O->f->prog->img, slot_va);
     if (rva == RVA_NONE) return nullptr;
-    if (const Import* imp = import_at(O->f->prog, rva)) return imp->name;
+    if (const Import* imp = import_slot(O, rva)) return imp->name;
     if (const DynImport* d = an_dynimport_slot(O->f->an, rva))       // a GetProcAddress result kept in a global
         if (d->kind != DI_MODULE) return d->name;
     return nullptr;
@@ -5806,7 +5835,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
     pir_count_uses(f);
     prepare(O);
     build_webs(O);
-    web_widths(O);
+    if (O->widths_stale) web_widths(O);         // (unchanged since build_webs' own call otherwise)
     decide_inline(O);
     collect_tries(O);
     O->no_names = types_only && !has_funclets(O);

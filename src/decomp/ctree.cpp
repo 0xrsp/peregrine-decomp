@@ -47,7 +47,7 @@ static u32 pool_add(CTree* t, const char* s, u32 n) {
 u32 ct_text_n(CTree* t, const char* s, u32 n) {
     if (n > 7) return pool_add(t, s, n);
     u64 key = 0;
-    memcpy(&key, s, n);
+    for (u32 i = 0; i < n; ++i) key |= (u64)(u8)s[i] << (8 * i);
     CtIntern& e = t->intern[(key * 0x9E3779B97F4A7C15ull) >> 56];
     if (e.gen == t->gen && e.key == key) return e.off;
     const u32 at = pool_add(t, s, n);

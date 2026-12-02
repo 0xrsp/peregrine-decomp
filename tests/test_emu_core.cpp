@@ -201,6 +201,31 @@ TEST(test_emu_faults, "emu: faults, stops, limits") {
           e.cpu.rip == 0x5000000);
     emu_free(&e);
 
+    // a single step that retires the branch stops there; the target's fetch fault is the next step's (found by the
+    // lockstep harness: emu_step reported the target's #PF after retiring the branch, and a retry ran it twice)
+    if (!setup(&e, "mov rax, 0x5000000\njmp rax")) return;
+    CHECK(emu_step(&e) == EMU_STOP_INSN_LIMIT);
+    why = emu_step(&e);
+    CHECK(why == EMU_STOP_INSN_LIMIT && e.cpu.rip == 0x5000000 && e.icount == 2);
+    why = emu_step(&e);
+    CHECK(why == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_PF && e.stop.exc.access == EMU_ACC_EXEC &&
+          e.icount == 2);
+    emu_free(&e);
+    // the same for the last instruction of a page followed by an unmapped page (block ends at the page boundary)
+    if (!setup(&e, "nop")) return;
+    {
+        const u8 tail[] = { 0xF0, 0x48, 0x0F, 0xB1, 0x0B };         // lock cmpxchg [rbx], rcx: the page's last bytes
+        CHECK(emu_mem_protect(&e.mem, CODE, 0x1000, EMU_PROT_RWX, nullptr) == EMU_MEM_OK);
+        CHECK(emu_mem_poke(&e.mem, CODE + 0x1000 - sizeof(tail), tail, sizeof(tail)) == sizeof(tail));
+        e.cpu.rip = CODE + 0x1000 - sizeof(tail);
+        e.cpu.gpr[EMU_RBX] = DATA;
+        e.cpu.gpr[EMU_RCX] = 7;
+        e.cpu.gpr[EMU_RAX] = 0;
+        why = emu_step(&e);
+        CHECK(why == EMU_STOP_INSN_LIMIT && e.cpu.rip == CODE + 0x1000 && peek64(&e, DATA) == 7);
+    }
+    emu_free(&e);
+
     // syscall without a hook: stop past it with rcx / r11 set
     if (!setup(&e, "mov eax, 0x55\nsyscall\nnop")) return;
     why = emu_run(&e, nullptr);

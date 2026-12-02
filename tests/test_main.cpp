@@ -13,9 +13,12 @@
 //   peregrine-tests --emu-diff N [S] only the emulator differential test: N random states per form, seed S
 //   peregrine-tests --emu-fuzz N [S] generated operand / prefix / addressing forms vs the host (N forms, seed S)
 //   peregrine-tests --emu-coverage [dir]  mnemonics the system DLLs use that the emulator lacks
+//   peregrine-tests --emu-lockstep <exe|fixture> [args...] [--count N] [--ms N] [--from initbp|entry|<hexva>] [--free]
+//                   [--host-cpuid] [--reports N]   a real process stepped natively and in the emulator side by side
 //   peregrine-tests <substr>...     only run tests whose name contains one of the substrings
 #include "test.h"
 #include "emu_diff.h"
+#include "emu_lockstep.h"
 #include "core/arena.h"
 #include "core/sort.h"
 #include "core/vec.h"
@@ -140,6 +143,7 @@ int main(int argc, char** argv) {
             const u64 seed = i + 2 < argc ? strtoull(argv[i + 2], nullptr, 10) : GetTickCount64();
             return run_emu_fuzz(n, seed) ? 1 : 0;
         }
+        if (!strcmp(argv[i], "--emu-lockstep")) return run_emu_lockstep(argc - i - 1, argv + i + 1);
         if (!strcmp(argv[i], "--emu-coverage")) return run_emu_coverage(i + 1 < argc ? argv[i + 1] : nullptr) ? 1 : 0;
         if (!strcmp(argv[i], "--fuzz") && i + 1 < argc) {
             const u32 n = (u32)strtoul(argv[i + 1], nullptr, 10);

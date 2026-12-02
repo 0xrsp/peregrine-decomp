@@ -17,6 +17,17 @@ Designed in DESIGN.md §6.16, §6.18, §6.19.
 - **Emulator step 6**: WHPX backend, 32-bit x86 (SysWOW64 DLLs, trap `Wow64Transition`), Linux ELF personality.
 - **Network symbol lookups**: Microsoft symbol server, debuginfod (today only local paths).
 
+## Emulator lockstep harness leftovers (branch `emu-tests`)
+
+Tracer, comparer and tests are built (DESIGN.md §11, §14; contract `tests/emu_lockstep.h`). Left:
+
+- **AVX in ntdll**: ~0.4 % of the steps of every program are unimplemented VEX instructions (vmovups, vzeroupper,
+  vpcmpeqw, vpmovmskb, ...) that ntdll takes because KUSER_SHARED_DATA reports AVX / XState; the cpuid rewrite
+  can't hide them. Gone once AVX lands (emulator leftovers below), or by patching the shared page in the debuggee.
+- **An Intel host run**: undefined-flag behaviour, x87 FIP / FDP and rcpps / rsqrtps differ by vendor; only one AMD
+  Zen host has been traced.
+- **Other threads**: only the main thread is stepped (worker threads run natively).
+
 ## Emulator sandbox leftovers
 
 Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen host with the 26100 DLLs only.

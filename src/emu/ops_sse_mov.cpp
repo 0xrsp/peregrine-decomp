@@ -171,12 +171,11 @@ u32 op_fxsave(Emu* e, const EmuInsn* in) {
         memcpy(a + 8, &c->fip, 8);
         memcpy(a + 16, &c->fdp, 8);
     } else {
+        // FCS / FDS (bytes 12 / 20) stay 0: current CPUs deprecate them (Intel CPUID.7.0:EBX[13]) and AMD keeps the
+        // x87 pointers only while an x87 exception is pending (lockstep on the AMD host: ntdll's fxsave stores zeros)
         const u32 ip = (u32)c->fip, dp = (u32)c->fdp;
-        const u16 cs = c->seg[EMU_CS], ds = c->seg[EMU_DS];
         memcpy(a + 8, &ip, 4);
-        memcpy(a + 12, &cs, 2);
         memcpy(a + 16, &dp, 4);
-        memcpy(a + 20, &ds, 2);
     }
     const u32 mask = EMU_MXCSR_WRITABLE;
     memcpy(a + 24, &c->mxcsr, 4);

@@ -1696,6 +1696,20 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   mutations, filtered so the host never touches its own memory) and `--emu-coverage [dir]` (unhandled mnemonics in the
   analysed System32 DLLs). `PG_EMU_REPLAY=N` replays every distinct encoding the real DLLs executed against the host.
   Fixed-form handlers are compared with the generic ones on random programs (`Emu.no_fast_paths`).
+- **Emulator lockstep** (`tests/emu_lockstep*`, contract in `emu_lockstep.h`): a real process is single-stepped
+  (TF) on its main thread by a small Win32 debugger; before every host step the emulator's raw core gets the host's
+  registers and runs the same instruction (one rep iteration = one step on both sides), memory being a cache of the
+  live process (pages fetched on first use with the host's protection, the instruction's bytes and every operand
+  byte refreshed before each step, other threads suspended for steps touching non-stack memory). Compared: GPRs,
+  rip, RFLAGS minus TF / RF / the instruction's undefined flags, XMM, MXCSR, x87 control / status / tags / ST, the
+  memory written (emulator write hook + operand ranges), faults (kind + address) and traps. Sync points take the
+  host's results: syscall, cpuid / xgetbv (rewritten to the emulator's CPUID model so programs take its code paths;
+  `--host-cpuid` keeps the host's), rdtsc / rdrand family, KUSER_SHARED_DATA clock reads, the TEB lock-owner slots,
+  exception dispatch.
+  `free_run` carries the emulator's own registers between steps. Tests run the emulator fixtures in bounded
+  segments with 0 mismatches required and planted differences that must be reported;
+  `peregrine-tests --emu-lockstep <exe|fixture> [args] [--count N] [--from initbp|entry|<va>] [--free]
+  [--host-cpuid]` for long runs (§14).
 - **Emulator fixtures**: `emu_func.c` (function mode, x64 `/O2` + `/Od`, `/GS-`: decryption, jump table, function
   pointers, CRC-32, recursion, imports); dummy Windows programs run from `LdrInitializeThunk` to exit with exact
   expected stdout / exit code / VFS effects: `emu_nocrt`, `emu_hello` (+ `/MD`), `emu_sys_{nocrt,hello,files}`
@@ -2753,6 +2767,19 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 - 2026-12-02 — Listing region backgrounds are computed per visible line from the analysis tables (no stored region
   table): a function lookup per line is a binary search, padding is an unreferenced byte run in an executable
   segment made only of int3 / nop / zero / multi-byte-nop bytes (a heuristic: never decoded, so no Zydis pass).
+- 2026-12-02 — Emulator lockstep against real processes (§11): per-instruction comparison from the host's exact
+  pre-state (no cascades) rather than a free-running emulator; the emulator's memory is a cache refreshed per
+  instruction from the live process instead of a snapshot (other threads and the kernel never make it stale), and
+  steps touching non-stack memory suspend the other threads. Not compared, by decision: undefined flags (Zydis
+  tables; `free_run` adopts the host's), x87 FIP / FDP / FOP (the emulator doesn't model them; the AMD host keeps them
+  only with a pending x87 exception, Intel keeps the last x87 instruction), fxsave's MXCSR_MASK (vendor value).
+  Host artifacts found and documented in `tests/emu_lockstep.h`: the kernel flips bit 63 of the TEB lock-owner slots
+  on its own (accesses to them are sync points, like KUSER_SHARED_DATA clock reads), closing an invalid handle raises
+  0xC0000008 only under a debugger (continued as handled, else sort.exe dies of it), CONTEXT EFlags without bit 1,
+  the kernel's selectors in the CONTEXT FltSave. Emulator fixes
+  it found: `emu_step` reported the next block's fetch fault after retiring the last instruction (the run loop now
+  stops at the instruction limit before fetching), legacy `fxsave` stored CS / DS as FCS / FDS (now 0, as
+  current CPUs store them).
 
 ## 13. Open questions
 
@@ -2966,6 +2993,31 @@ Verification:
 - Parallel test runs (2026-12-02, 16 logical processors, 943 419 checks): release 60 s at `-j 1`, 13.5–17 s at the
   default `-j 8`, 12.7 s at `-j 16` (bounded by `fuzz (quick)` and the bring-up replay); debug 54 s at `-j 8`. Peak
   commit is almost all one process: ~8 GB release at `-j 8`, ~16 GB debug at `-j 8` and `-j 1` alike.
+
+### Emulator lockstep (2026-12-02, release, AMD Zen host, Windows 11 26300 with 10.0.26100 DLLs)
+
+`peregrine-tests --emu-lockstep <exe>` per instruction from the initial breakpoint (§11): every run 0 mismatches.
+~40–60 k steps/s (debugger and debuggee pinned to one logical processor). Synced: syscalls, cpuid, clock reads,
+TEB lock-slot accesses (~0.3 %); unimplemented (~0.4 %): only the VEX code ntdll takes because KUSER_SHARED_DATA
+reports AVX (vmovaps, vmovups, vpcmpeqw, vpmovmskb, vzeroupper, vinsertf128, vpxor), which the cpuid rewrite can't hide.
+
+| Program | Steps | Matched | Unimplemented | Synced | Exit |
+|---|---|---|---|---|---|
+| emu_nocrt | 86 173 | 85 321 | 206 | 645 | 42 |
+| emu_hello | 1 954 521 | 1 941 613 | 7 641 | 5 266 | 7 |
+| emu_hello_md | 2 029 086 | 2 014 253 | 8 484 | 6 348 | 7 |
+| emu_cppeh | 2 008 521 | 1 995 431 | 7 756 | 5 333 | 9 |
+| emu_behave | 2 579 887 | 2 558 838 | 10 765 | 10 283 | 11 |
+| emu_threads (main thread) | 1 897 230 | 1 884 492 | 7 779 | 4 958 | 5 |
+| emu_tpool (main thread) | 1 900 415 | 1 887 536 | 7 661 | 5 217 | 13 |
+| emu_sys_nocrt / hello / files | 0.64 / 1.78 / 2.88 M | all compared | 1 876 / 7 574 / 10 603 | 2 641 / 4 861 / 9 182 | 42 / 7 / 3 |
+| sort.exe (stdin NUL) | 1 230 595 | 1 222 194 | 3 569 | 4 831 | 0 |
+| findstr /?, where notepad.exe, cmd /c echo hi | 3 M each (budget) | 2.97–2.98 M | 10 796 / 14 451 / 13 529 | 8–16 k | — |
+
+`--host-cpuid` adds only the CRT's own AVX paths (emu_hello: +49 — vmovdqu, vmovdqa, vpcmpeqb; findstr: +9). `--free`
+on emu_cppeh: 0 mismatches with the host's undefined flags adopted; they differ from the emulator's in ~1.4 % of the
+matched steps (sort.exe) (AF after shifts, flags after div / imul / bsr: the AMD host's choices). The test segments (250 k
+steps, sys 2 x 120 k) take 6–9 s each, ~11 s for all ten at `-j 8`.
 
 ### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
 

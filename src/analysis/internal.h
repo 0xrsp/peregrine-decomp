@@ -94,6 +94,8 @@ void resolve_pic(Builder* b);                 // pic.cpp: x86 PIC base registers
 void collect_noreturn(Builder* b, Vec<Rva>* out);   // cfg.cpp: noreturn import slots + function starts, sorted
 void name_functions(Builder* b);              // cfg.cpp: export names, j_<import> thunks (final round only)
 bool build_xrefs(Builder* b);                 // xrefs.cpp
+// `mov reg, imm32` / `mov r/m, imm32` / `push imm32` (immrefs.cpp): the immediate is the instruction's last 4 bytes.
+bool x86_imm_opcode(const u8* p, u32 avail, bool x64);
 bool add_imm_xrefs(Builder* b);               // immrefs.cpp: immediates that are addresses (no relocations)
 bool find_strings(Builder* b);                // strings.cpp
 void prepare_signatures(Builder* b);          // sigpass.cpp: the sets for this image

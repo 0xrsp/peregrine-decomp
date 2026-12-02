@@ -403,14 +403,17 @@ static bool resolve_dynamic(Workspace* ws, u32 id, const Analysis* a, u32 di, Pr
     if (d.kind != DI_HASH) return false;
     u32 bases[32];
     const u32 nb = dyn_hash_bases(a, d.func, bases, ARRAY_COUNT(bases));
+    const u32 inv = d.hash * FNV1A_PRIME;      // gcc compares `x == H * prime^-1`
     for (u32 p = 0; p < ws->progs.count; ++p) {
         const Program* tp = p != id ? ws_program(ws, p) : nullptr;
         if (!tp) continue;
         for (u32 e = 0; e < tp->img.export_count; ++e) {
             const char* n = tp->img.exports[e].name;
             if (!n || !n[0]) continue;
-            for (u32 b = 0; b < nb; ++b)
-                if (dyn_fnv1a(n, bases[b], false) == d.hash || dyn_fnv1a(n, bases[b], true) == d.hash) return finish(p, e);
+            for (u32 b = 0; b < nb; ++b) {
+                const u32 h = dyn_fnv1a(n, bases[b], false), hn = dyn_fnv1a(n, bases[b], true);
+                if (h == d.hash || hn == d.hash || h == inv || hn == inv) return finish(p, e);
+            }
         }
     }
     return false;

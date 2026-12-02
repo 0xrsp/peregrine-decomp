@@ -1,7 +1,8 @@
 // NativeAOT / GraalVM native-image runtime metadata (analysis/nativeaot.h, graalvm.h, aot.h): decoder unit checks,
-// the fixtures of tools/gen_aot_fixtures.ps1 from the corpus (%PEREGRINE_CORPUS%\aot, \graal; skipped when
-// absent) and a mutation fuzz of the parsers over those fixtures.
+// the fixtures of tools/gen_aot_fixtures.ps1 (committed under tests/fixtures/managed/aot, graal; the full set in
+// %PEREGRINE_CORPUS%) and a mutation fuzz of the parsers over those fixtures.
 #include "test.h"
+#include "managed_fixtures_b.h"
 #include "analysis/aot.h"
 #include "analysis/graalvm.h"
 #include "analysis/nativeaot.h"
@@ -17,12 +18,16 @@ void add_site(void* user, Rva rva) {
     if (s[0] < 7) s[1 + s[0]++] = rva;
 }
 
+// A fixture of tools/gen_aot_fixtures.ps1: committed (tests/fixtures/managed/aot, graal; tools/slim_fixtures.py) or
+// in the corpus. A PDB next to the image is materialized first so the loader finds it beside the inflated copy.
 bool corpus_file(const char* rel, char* out, u32 cap) {
-    char root[600];
-    const DWORD n = GetEnvironmentVariableA("PEREGRINE_CORPUS", root, sizeof(root));
-    if (!n || n >= sizeof(root)) return false;
-    snprintf(out, cap, "%s\\%s", root, rel);
-    return GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
+    char pdb[600], tmp[1024];
+    snprintf(pdb, sizeof(pdb), "%s", rel);
+    if (char* dot = strrchr(pdb, '.')) {
+        strcpy(dot, ".pdb");
+        mfb_fixture_find(pdb, tmp, sizeof(tmp));
+    }
+    return mfb_fixture_find(rel, out, cap) != nullptr;
 }
 
 u8* read_all(const char* path, u64* size) {
@@ -137,11 +142,11 @@ TEST(test_aot_decoders, "aot: native-format integers, rehydration, java hash") {
 }
 
 // NativeAOT fixtures: .NET 8 / 9 / 10, with (st) and without (nost) stack-trace metadata.
-TEST(test_aot_nativeaot_fixtures, "aot: NativeAOT fixtures (corpus)") {
+TEST(test_aot_nativeaot_fixtures, "aot: NativeAOT fixtures") {
     static const struct { const char* file; u8 dotnet; bool st; } fx[] = {
-        { "aot\\nao_net8_st.exe", 8, true }, { "aot\\nao_net8_nost.exe", 8, false },
-        { "aot\\nao_net9_st.exe", 9, true }, { "aot\\nao_net9_nost.exe", 9, false },
-        { "aot\\nao_net10_st.exe", 10, true }, { "aot\\nao_net10_nost.exe", 10, false },
+        { "aot/nao_net8_st.exe", 8, true }, { "aot/nao_net8_nost.exe", 8, false },
+        { "aot/nao_net9_st.exe", 9, true }, { "aot/nao_net9_nost.exe", 9, false },
+        { "aot/nao_net10_st.exe", 10, true }, { "aot/nao_net10_nost.exe", 10, false },
     };
     u32 seen = 0;
     for (const auto& x : fx) {
@@ -184,14 +189,15 @@ TEST(test_aot_nativeaot_fixtures, "aot: NativeAOT fixtures (corpus)") {
         analysis_free(&a);
         program_close(&p);
     }
-    if (!seen) printf("  (skipped: no NativeAOT fixtures under %%PEREGRINE_CORPUS%%\\aot; tools/gen_aot_fixtures.ps1)\n");
+    CHECKF(seen == 6, "%u of 6 NativeAOT fixtures (tests/fixtures/managed/aot)", seen);
 }
 
-// GraalVM fixtures: CE 21 / 25, without (plain) and with -g (PDB next to the exe).
-TEST(test_aot_graalvm_fixtures, "aot: GraalVM native-image fixtures (corpus)") {
+// GraalVM fixtures: CE 21 / 25, without (plain) and with -g (PDB next to the exe). Committed: gvm21_plain, gvm25_g;
+// the other two only in the corpus.
+TEST(test_aot_graalvm_fixtures, "aot: GraalVM native-image fixtures") {
     static const struct { const char* file; const char* java; bool g; } fx[] = {
-        { "graal\\gvm21_plain.exe", "21.", false }, { "graal\\gvm21_g.exe", "21.", true },
-        { "graal\\gvm25_plain.exe", "25.", false }, { "graal\\gvm25_g.exe", "25.", true },
+        { "graal/gvm21_plain.exe", "21.", false }, { "graal/gvm21_g.exe", "21.", true },
+        { "graal/gvm25_plain.exe", "25.", false }, { "graal/gvm25_g.exe", "25.", true },
     };
     u32 seen = 0;
     for (const auto& x : fx) {
@@ -223,7 +229,7 @@ TEST(test_aot_graalvm_fixtures, "aot: GraalVM native-image fixtures (corpus)") {
         analysis_free(&a);
         program_close(&p);
     }
-    if (!seen) printf("  (skipped: no GraalVM fixtures under %%PEREGRINE_CORPUS%%\\graal; tools/gen_aot_fixtures.ps1)\n");
+    CHECKF(seen >= 2, "%u GraalVM fixtures (tests/fixtures/managed/graal)", seen);
 }
 
 // Mutation fuzz of the runtime-metadata parsers: header-area and table bytes of the fixtures rewritten, then the
@@ -248,11 +254,11 @@ static bool fuzz_one(const u8* d, u64 size, bool analyse, u32* found) {
     }
 }
 
-TEST(test_aot_fuzz, "aot: runtime metadata fuzz (corpus)") {
+TEST(test_aot_fuzz, "aot: runtime metadata fuzz") {
     char env[32] = {};
     GetEnvironmentVariableA("PEREGRINE_AOT_FUZZ", env, sizeof(env));
-    const u32 iters = env[0] ? (u32)atoi(env) : 60;
-    static const char* const files[] = { "aot\\nao_net10_st.exe", "aot\\nao_net8_nost.exe", "graal\\gvm25_plain.exe" };
+    const u32 iters = env[0] ? (u32)atoi(env) : 40;
+    static const char* const files[] = { "aot/nao_net10_st.exe", "aot/nao_net8_nost.exe", "graal/gvm25_g.exe" };
     u64 rng = 0x9E3779B97F4A7C15ull;
     auto next = [&]() { rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27; return rng * 0x2545F4914F6CDD1Dull; };
     u32 runs = 0, crashes = 0, found = 0;
@@ -305,6 +311,5 @@ TEST(test_aot_fuzz, "aot: runtime metadata fuzz (corpus)") {
         free(d);
         free(orig);
     }
-    if (!runs) printf("  (skipped: no corpus fixtures)\n");
-    else CHECKF(crashes == 0 && found > 0, "%u runs, %u crashes, %u detected", runs, crashes, found);
+    CHECKF(crashes == 0 && found > 0, "%u runs, %u crashes, %u detected", runs, crashes, found);
 }

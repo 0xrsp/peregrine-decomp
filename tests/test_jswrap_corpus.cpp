@@ -22,10 +22,7 @@ struct Opened {
 bool open_kind(const char* rel, u8 kind, Arena* a, Opened* o) {
     *o = {};
     char buf[512];
-    if (!corpus_path(rel, buf, sizeof(buf))) {
-        printf("  [skip] corpus %s not found (set PEREGRINE_CORPUS)\n", rel);
-        return false;
-    }
+    if (!mfb_fixture_path(rel, buf, sizeof(buf))) return false;
     o->data = jw_read_file(buf, &o->size);
     CHECKF(o->data != nullptr, "read %s", rel);
     if (!o->data) return false;

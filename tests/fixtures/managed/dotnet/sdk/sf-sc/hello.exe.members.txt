@@ -1,0 +1,28 @@
+# members of hello.exe: relative path, size, sha256[:16], offset in the bundle (or 'compressed / not stored')
+Microsoft.DiaSymReader.Native.amd64.dll	2387256	ad3e85687b8d2d2e	compressed / not stored
+System.Collections.Concurrent.dll	20992	aa1e71a3a319b05c	0x98B000
+System.Collections.Immutable.dll	17920	f440a8b8c9f7913f	0x991000
+System.Console.dll	25088	8e1d58901b89afbf	0x996000
+System.Diagnostics.DiagnosticSource.dll	106496	c08985652484a94f	0x99D000
+System.Diagnostics.StackTrace.dll	9216	bc12ec4cb4d6b655	0x9B7000
+System.IO.Compression.Native.dll	937256	68d68e5aad374703	compressed / not stored
+System.IO.Compression.dll	24576	17016f210bf9cf98	0x9BA000
+System.IO.MemoryMappedFiles.dll	19968	33c972ec62ab6b6a	0x9C0000
+System.Private.CoreLib.dll	2131968	99eb2ccafe0c6ce6	0x9C5000
+System.Reflection.Metadata.dll	93184	8445e857cd44bb95	0xBCE000
+clretwrc.dll	317736	f25a11d20b069b3b	compressed / not stored
+clrgc.dll	674600	20a907670cdf3162	compressed / not stored
+clrgcexp.dll	712488	b574745f1cebab1a	compressed / not stored
+clrjit.dll	2096464	22231ec740134103	compressed / not stored
+coreclr.dll	4613416	a6988fc77326c245	compressed / not stored
+createdump.exe	71512	5161f24ccbe3af9f	compressed / not stored
+hello.deps.json	3724	82c98448613f2945	compressed / not stored
+hello.dll	6656	df8b81ebf55d25cf	0x989000
+hello.runtimeconfig.json	1875	5d504bf9c4b78e11	0x987C00
+hostfxr.dll	379688	2c14e9b4a540d989	compressed / not stored
+hostpolicy.dll	378664	20405152b719ccb8	compressed / not stored
+mscordaccore.dll	1356120	3eb536b8bd054c0b	0x8349D8
+mscordaccore_amd64_amd64_10.0.1526.53008.dll	1356120	3eb536b8bd054c0b	0x8349D8
+mscordbi.dll	1237384	d3c09b90b6599b15	compressed / not stored
+mscorrc.dll	133928	41ee8d8da7be9005	compressed / not stored
+msquic.dll	540480	d363de7b6b08b3c6	compressed / not stored

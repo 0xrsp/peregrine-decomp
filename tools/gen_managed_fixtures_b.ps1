@@ -4,8 +4,9 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\gen_managed_fixtures_b.ps1 [-Only kind,kind] [-Keep]
 #
 # Every fixture tool runs through the main checkout's tools\toolchains.ps1 (.toolchains/ is only there). Output:
-#   tests/fixtures/managed/<kind>/<file>      fixtures <= 256 KiB and every ground-truth file (committed)
-#   %PEREGRINE_CORPUS%/<kind>/<file>          larger fixtures (default: <main checkout>\.corpus, not committed)
+#   tests/fixtures/managed/<kind>/<file>      fixtures <= 6 MiB and every ground-truth file (committed)
+#   %PEREGRINE_CORPUS%/<kind>/<file>          larger fixtures (default: <main checkout>\.corpus, not committed);
+#                                             tools/slim_fixtures.py then commits <file>.zst copies of them
 #   tests/fixtures/managed/index_b.tsv        one row per fixture: where it is, the tool, its ground truth
 #   tests/fixtures/managed/README_b.md        the same as a table (generated)
 # A fixture path in the index is relative to both roots: a test looks in tests/fixtures/managed first, then in
@@ -34,8 +35,13 @@ if (-not (Test-Path $TCDir)) { throw "no toolchains at $TCDir" }
 if (-not $Corpus) { $Corpus = if ($env:PEREGRINE_CORPUS) { $env:PEREGRINE_CORPUS } else { Join-Path $Main ".corpus" } }
 $Fix = Join-Path $Root "tests\fixtures\managed"
 $Work = Join-Path $Root "build\managed_fixtures_b"
-$CommitCap = 256KB
-New-Item -ItemType Directory -Force $Fix, $Corpus, $Work | Out-Null
+# Fixtures up to 6 MiB are committed; larger ones get a committed slim / compressed copy (tools/slim_fixtures.py).
+$CommitCap = 6MB
+# The tools write their temporary directory into the output (cx_Freeze BUILD_CONSTANTS, linker command lines):
+# a neutral one under the toolchains instead of the user's profile.
+$NeutralTmp = Join-Path $TCDir "cache\fx\tmp"
+New-Item -ItemType Directory -Force $Fix, $Corpus, $Work, $NeutralTmp | Out-Null
+$env:TEMP = $NeutralTmp; $env:TMP = $NeutralTmp
 $Log = Join-Path $Root ("build\managed_fixtures_b_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".log")
 Set-Content -Encoding utf8 $Log ""
 

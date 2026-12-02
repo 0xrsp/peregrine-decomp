@@ -340,6 +340,10 @@ TEST(test_dex_multidex_bundle, "dex: apk multidex bundle resolves across members
     CHECK(p.img.format == FMT_BUNDLE && p.img.isa == ISA_DALVIK && dm && dm->file_count == 2);
     CHECK(p.img.seg_count >= 2 && p.img.segs[0].long_name && !strcmp(p.img.segs[0].long_name, "classes.dex") &&
           p.img.segs[1].long_name && !strcmp(p.img.segs[1].long_name, "classes2.dex"));
+    // Entry: onCreate of the manifest's launcher activity.
+    const u32 em = m ? vm_method_starting(m, p.img.entry) : VM_NONE;
+    CHECK(em != VM_NONE && !strcmp(vm_str(m, m->methods[em].name), "onCreate") &&
+          !strcmp(vm_str(m, m->types[m->methods[em].type].name), "Lcom/peregrine/apk/MainActivity;"));
     if (dm && dm->file_count == 2) {
         // A method_id of one file that names a class defined in the other maps to the definition.
         u32 cross = 0;
@@ -403,6 +407,82 @@ TEST(test_dex_insn_formats, "dex: instruction formats and payloads") {
     CHECK(!dex_insn_parse((const u8*)big_payload, 8, &in));
     const u16 six_args[3] = { 0x606E, 0x0000, 0x0000 };
     CHECK(!dex_insn_parse((const u8*)six_args, 6, &in));
+}
+
+// Hidden-api flags (dex 039+, written by `hiddenapi` for the boot classpath; not in build-tools): a fixture copy
+// gets a hiddenapi_class_data_item for one class appended, plus a new map list naming it.
+TEST(test_dex_hiddenapi, "dex: hidden-api flags") {
+    char path[512];
+    u64 n;
+    u8* src = mgfx_read(mgfx_path("android/dex/fx-api36.dex", path, sizeof(path)), &n);
+    if (!src) { CHECK(false); return; }
+    auto r32 = [&](u64 at) { u32 v; memcpy(&v, src + at, 4); return v; };
+    const u32 map_off = r32(0x34), classes = r32(0x60), class_off = r32(0x64);
+    // A class with fields and methods.
+    u32 ci = 0, members = 0, nsf = 0, nif = 0;
+    for (; ci < classes; ++ci) {
+        const u32 cd = r32(class_off + ci * 32 + 24);
+        if (!cd) continue;
+        VmReader r = vr_make(src, n, cd);
+        nsf = vr_uleb32(&r); nif = vr_uleb32(&r);
+        const u32 ndm = vr_uleb32(&r), nvm = vr_uleb32(&r);
+        if (nsf + nif && ndm + nvm > 1) { members = nsf + nif + ndm + nvm; break; }
+    }
+    CHECK(members > 0);
+    const u32 map_items = r32(map_off);
+    const u64 hid = (n + 3) & ~3ull;
+    const u32 hid_size = 4 + classes * 4 + members;          // flags < 0x80: one uleb byte each
+    const u64 new_map = (hid + hid_size + 3) & ~3ull;
+    const u64 total = new_map + 4 + (map_items + 1) * 12ull;
+    u8* d = (u8*)calloc(1, total);
+    memcpy(d, src, n);
+    auto w32 = [&](u64 at, u32 v) { memcpy(d + at, &v, 4); };
+    w32(hid, hid_size);
+    w32(hid + 4 + ci * 4, 4 + classes * 4);                 // offset from the section start
+    for (u32 i = 0; i < members; ++i) d[hid + 4 + classes * 4 + i] = (u8)(i % 7);
+    w32(new_map, map_items + 1);
+    memcpy(d + new_map + 4, src + map_off + 4, map_items * 12ull);
+    const u8 item[12] = { 0x00, 0xF0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+    memcpy(d + new_map + 4 + map_items * 12ull, item, 12);
+    w32(new_map + 4 + map_items * 12ull + 8, (u32)hid);
+    w32(0x34, (u32)new_map);
+    w32(0x20, (u32)total);
+    Program p;
+    char err[256];
+    if (!program_open_buffer(&p, d, total, "hidden.dex", err, sizeof(err))) { CHECKF(false, "%s", err); free(d); free(src); return; }
+    const DexModule* dm = dex_module(p.img.vm);
+    CHECK(dm && dm->files[0].hiddenapi_off == hid && dm->files[0].hiddenapi_size == hid_size);
+    if (dm) {
+        u32 fields = 0, methods = 0;
+        bool ok = true;
+        for (u32 i = 0; i < dm->field_count; ++i)
+            if (dm->fields[i].class_def == ci && dm->fields[i].file == 0) { ok &= dm->fields[i].hiddenapi == fields % 7; ++fields; }
+            else ok &= dm->fields[i].hiddenapi == DEX_NONE;
+        for (u32 i = 0; i < dm->method_count; ++i)
+            if (dm->methods[i].class_def == ci && dm->methods[i].file == 0) { ok &= dm->methods[i].hiddenapi == (fields + methods) % 7; ++methods; }
+            else ok &= dm->methods[i].hiddenapi == DEX_NONE;
+        CHECKF(ok && fields + methods == members, "%u fields + %u methods of %u members", fields, methods, members);
+        CHECK(!strcmp(dex_hiddenapi_name(3), "greylist-max-o"));
+    }
+    program_close(&p);
+    free(d);
+    free(src);
+}
+
+// dex 041 container headers: container_size / header_offset after the 0x70-byte header.
+TEST(test_dex_v41_header, "dex: 041 container header") {
+    u8 h[0x78] = {};
+    memcpy(h, "dex\n041\0", 8);
+    const u32 vals[][2] = { { 0x20, 0x78 + 0x100 }, { 0x24, 0x78 }, { 0x28, 0x12345678 }, { 0x70, 0x1000 }, { 0x74, 0x40 } };
+    for (const auto& v : vals) memcpy(h + v[0], &v[1], 4);
+    DexHeader dh;
+    char err[64];
+    CHECK(dex_detect(h, sizeof(h)) && dex_read_header(h, sizeof(h), 0, &dh, err, sizeof(err)) && dh.version == 41 &&
+          dh.container_size == 0x1000 && dh.header_offset == 0x40);
+    memcpy(h, "dex\n042\0", 8);
+    CHECK(!dex_detect(h, sizeof(h)));
+    memcpy(h, "dex\n034\0", 8);
+    CHECK(!dex_detect(h, sizeof(h)));
 }
 
 // ---- fuzz ----

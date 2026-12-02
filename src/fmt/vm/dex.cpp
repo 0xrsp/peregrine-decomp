@@ -9,6 +9,7 @@
 #include "fmt/vm/vm_format.h"
 #include "fmt/vm/reader.h"
 #include "fmt/ldutil.h"
+#include "fmt/android/apk.h"
 #include "core/arena.h"
 #include "core/hashmap.h"
 #include <stdio.h>
@@ -724,6 +725,37 @@ void find_producer(Loader* L, const DexFile* f) {
     }
 }
 
+// Entry of an apk bundle: onCreate of the launcher activity (else of the Application class) named by the
+// manifest of the container the bundle came from (Image.file = the apk bytes).
+void set_apk_entry(Loader* L) {
+    Arena tmp;
+    if (!L->img->file || !arena_init(&tmp, 1 * GiB)) return;
+    ApkView v;
+    char cls[300] = "";
+    if (apk_view_from_bytes(L->img->file, L->img->file_size, &tmp, &v)) {
+        struct C { char* out; };
+        C c = { cls };
+        apk_components(&v, [](void* user, const ApkComponent* x) {
+            C* c = (C*)user;
+            if (!c->out[0] && !strncmp(x->kind, "activity", 8) && strstr(x->filters, "MAIN/LAUNCHER")) snprintf(c->out, 300, "%s", x->name);
+        }, &c);
+    }
+    arena_free(&tmp);
+    if (!cls[0]) return;
+    char desc[320];
+    u32 k = 0;
+    desc[k++] = 'L';
+    for (const char* p = cls; *p && k + 2 < sizeof(desc); ++p) desc[k++] = *p == '.' ? '/' : *p;
+    desc[k++] = ';';
+    desc[k] = 0;
+    const u32 sid = vm_intern(L->m, desc), name = vm_intern(L->m, "onCreate");
+    for (u32 i = 0; i < L->b->method_key_count; ++i)
+        if (L->b->method_keys[i].a == sid && L->b->method_keys[i].b == name && L->dm->methods[i].code_off) {
+            L->m->entry_method = i;
+            return;
+        }
+}
+
 bool dex_prefinish(VmModule* m, Image* img, Arena* arena) {
     DexModule* dm = (DexModule*)m->user;
     if (!dm || dm->magic != DEX_MODULE_MAGIC || !dm->build) return true;
@@ -763,6 +795,7 @@ bool dex_prefinish(VmModule* m, Image* img, Arena* arena) {
     for (u32 fi = 0; fi < dm->file_count; ++fi)
         if (!resolve_file(&L, &dm->files[fi])) ok = false;
     dm->resolved = ok;
+    if (img->format == FMT_BUNDLE && m->entry_method == VM_NONE) set_apk_entry(&L);
     if (L.warned > 8) img_warn(img, "dex: %u more problems", L.warned - 8);
     return ok;
 }

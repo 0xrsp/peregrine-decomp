@@ -2838,6 +2838,10 @@ static bool expr_uns(OutState* O, u32 v, u32 depth) {
                 }
                 case P_SHR: return true;
                 case P_SAR: return false;
+                // Java values read from arrays / fields / calls print with their declared type: signed
+                case P_ALOAD: case P_FLOAD: case P_CALLOUT:
+                    if (f->vm && f->vm->managed && f->vm->isa != ISA_CIL) return false;
+                    break;
                 case P_SHL: case P_NEG: case P_NOT:
                     if (!pir_is_int(f, d->src[0]) && vsz(O, d->src[0]) == d->size) return expr_uns(O, d->src[0], depth + 1);
                     break;

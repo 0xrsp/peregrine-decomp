@@ -565,6 +565,11 @@ u32 query_system(WinSyscall* sc, u32 cls, const u8* in, u32 in_len, u64 buf, u32
         case 149: o->u8_(0, 0); o->u8_(1, 0); o->u8_(2, 1); break;    // SystemKernelDebuggerInformationEx
         // SystemFlushInformation { SupportedFlushMethods, ProcessorCacheFlushSize, Capabilities, Reserved[2] }: what
         // the 26300 kernel reports (3 methods, 64-byte lines); every process's ntdll queries it at start
+        case 182:   // SystemMemoryUsageInformation (GlobalMemoryStatusEx): total, available, resident available,
+                    // committed, shared committed, commit limit, peak commitment; an 8 GiB machine like KUSER's
+            o->u64_(0x00, 8ull << 30); o->u64_(0x08, 5ull << 30); o->u64_(0x10, 11ull << 29); o->u64_(0x18, 3ull << 30);
+            o->u64_(0x20, 1ull << 29); o->u64_(0x28, 12ull << 30); o->u64_(0x30, 4ull << 30);
+            break;
         case 192: o->u32_(0, 7); o->u32_(4, 0x40); o->zero(32); break;
         case 250: o->zero(16); break;                   // queried by every process at start; the host returns zeros
         case 175:                                       // SystemCpuSetInformation: one set

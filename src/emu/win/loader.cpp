@@ -1,5 +1,6 @@
 // SEC_IMAGE mapping of PE files into guest memory (what NtMapViewOfSection does for an image section), the module
 // list, export lookup in guest memory, the DLL folder and version resources (boot.h).
+#include "emu/win/apistub.h"
 #include "emu/win/boot.h"
 #include <windows.h>
 #include <stdio.h>
@@ -276,10 +277,12 @@ u32 win_map_image(WinProcess* p, const u8* file, u64 size, u64 base, const wchar
             }
         }
     }
+    win_api_stubs_attach(p, base, info.size);
     return WIN_STATUS_SUCCESS;
 }
 
 void win_module_unmapped(WinProcess* p, u64 base) {
+    win_api_stubs_detach(p, base);
     if (!p->boot) return;
     Vec<WinModule>& v = p->boot->modules;
     for (u32 i = 0; i < v.count; ++i)

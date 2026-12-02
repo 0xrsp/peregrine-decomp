@@ -242,6 +242,7 @@ u32 win_exception_hook(Emu* e, EmuException* x, void* user) {
         case EMU_EXC_DB:
             r.code = WIN_EXC_SINGLE_STEP;
             if (x->flags & EMU_EXCF_SOFT) state.rip = e->cpu.rip;   // int1: reported after the instruction
+            else state.rflags &= ~EMU_TF;   // trap flag: the kernel clears TF in the trap frame (one step per set)
             r.address = state.rip;
             break;
         case EMU_EXC_AC: r.code = WIN_EXC_DATATYPE_MISALIGNMENT; break;

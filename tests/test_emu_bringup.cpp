@@ -50,6 +50,13 @@ const BuProgram s_programs[] = {
       0, false, nullptr, 0, 1000000, 40000000 },
     { "emu_hello_md_x64.exe", L"first second", 7, BU_TEXT("hello, world (3 args, first)\r\nread back: sandbox\r\n"),
       L"emu_hello.txt", WIN_VFS_CREATED | WIN_VFS_WRITTEN, true, "sandbox", 0, 1000000, 40000000 },
+    // GetVersionExW reports 10.0 where Windows reports 6.2 to a program without a manifest (no SxS compatibility
+    // context in the sandbox; docs/notes/emu-bringup.md); one exception per int3 / guard page / single step
+    { "emu_behave_x64.exe", nullptr, 11,
+      BU_TEXT("generated code 42 (old protection 0x4)\r\nvectored 111 guard value 5\r\nuser User\r\ncomputer DESKTOP-PG01\r\n"
+              "registry 0 disposition 1 value 0x1234 type 4\r\nmapping mapped\r\n"
+              "page 4096 processors 1 memory ok debugger 0/0\r\nwindows C:\\Windows version 10.0\r\n"),
+      nullptr, 0, false, nullptr, 3, 1000000, 40000000 },
 };
 
 struct BuResult {
@@ -373,6 +380,11 @@ TEST(test_emu_bringup_cpu, "emu: bring-up CPU regressions") {
     emu_free(&e);
     static const u8 incssp[] = { 0xF3, 0x48, 0x0F, 0xAE, 0xE8, 0xCC };
     bu_snippet(&e, incssp, sizeof(incssp), 6, 0);
+    emu_free(&e);
+    // Trap flag (emu_behave's single step): pushfq; or qword [rsp], 0x100; popfq; nop; nop; int3 -> #DB after the
+    // instruction following popfq, reported at the next one (offset 11)
+    static const u8 tf[] = { 0x9C, 0x48, 0x81, 0x0C, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9D, 0x90, 0x90, 0xCC };
+    bu_snippet(&e, tf, sizeof(tf), 1, 11);
     emu_free(&e);
 }
 

@@ -103,6 +103,12 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
         e->attention = 0;
         const EmuInsn* in = b->insns;
         const EmuInsn* end = in + b->count;
+        // Trap flag: an instruction that starts with TF = 1 is followed by a #DB single-step trap (rip = the next
+        // instruction) once it completes. popf ends its block when it sets TF, iretq / NtContinue end blocks anyway,
+        // so checking at block entry and running one instruction is enough.
+        const bool single_step = (e->cpu.rflags & EMU_TF) != 0;
+        if (single_step && b->count) end = in + 1;
+        bool stepped = false;
         for (; in < end; ++in) {
             e->cpu.rip = in->va;
             if (e->icount >= limit) return finish(e, EMU_STOP_INSN_LIMIT);
@@ -124,15 +130,18 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
             if (r == EMU_EX_NEXT) {
                 e->cpu.rip = in->va + in->len;
                 ++e->icount;
+                stepped = true;
                 if (e->attention) break;
                 continue;
             }
             if (r == EMU_EX_JUMP) {
                 ++e->icount;
+                stepped = true;
                 break;
             }
             if (r == EMU_EX_REPEAT) {
                 ++e->icount;
+                stepped = true;
                 skip = in->va;
                 if (e->icount >= limit) {
                     e->resume_va = in->va;
@@ -147,6 +156,14 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
             }
             if (r == EMU_EX_STOP) ++e->icount;
             return finish(e, e->stop.reason ? e->stop.reason : EMU_STOP_HOOK);
+        }
+        if (single_step && stepped) {
+            e->exc = {};
+            e->exc.vector = EMU_EXC_DB;
+            e->exc.code = 0x4000;                       // DR6.BS
+            e->exc.rip = e->cpu.rip;
+            skip = EMU_NO_ADDR;
+            if (!deliver(e)) return finish(e, e->stop.reason);
         }
     }
 }

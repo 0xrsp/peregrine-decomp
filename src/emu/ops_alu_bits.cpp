@@ -195,6 +195,7 @@ u32 op_popf(Emu* e, const EmuInsn* in) {
     if (!emu_pop(e, &v, size)) return emu_fault_mem(e);
     const u64 mask = POPF_MASK & emu_mask(size);
     e->cpu.rflags = ((e->cpu.rflags & ~mask & ~RF) | (v & mask)) | EMU_FLAGS_FIXED;
+    if (e->cpu.rflags & EMU_TF) e->attention = 1;   // end the block: single stepping starts at the next instruction
     return EMU_EX_NEXT;
 }
 

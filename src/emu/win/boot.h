@@ -240,6 +240,7 @@ struct WinNlsView {
 };
 
 struct WinSetupReg;
+struct WinApiStubState;
 
 struct WinBoot {
     wchar_t dll_dir[260];
@@ -282,6 +283,7 @@ struct WinBoot {
     bool switch_pending;            // the running thread blocked / exited: pick another
     char stop_msg[256];
     u32 next_tid;
+    WinApiStubState* api_stubs;     // DLL-boundary stub hooks (apistub.cpp)
 };
 
 bool win_process_create(WinProcess* p, Emu* e, const u8* exe, u64 exe_size, const wchar_t* exe_name,

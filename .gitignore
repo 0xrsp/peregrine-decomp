@@ -1,4 +1,5 @@
 build/
+!tests/fixtures/managed/dotnet/build/
 out/
 .vs/
 .vscode/

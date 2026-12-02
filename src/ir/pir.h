@@ -256,12 +256,14 @@ struct PirOptState {
     Vec<u8> in_copies;              // per op: listed in copies
     Vec<u32> dvis;                  // per op: DCE search stamp
     Vec<u32> dstack, dmet;          // DCE search scratch
-    Vec<u32> note_srcs;             // sources of note_op before its change (pir_opt_note)
+    PirOp note;                     // note_op before its change (pir_opt_note)
+    Vec<u32> note_srcs;             // its sources when more than 3
     Vec<u32> tmp;                   // scratch
     Vec<u8> flag;                   // scratch
-    u32 note_op, note_n;
-    bool note_live, note_root;
+    u32 note_op;
     bool rc_ok;
+    u32 quiet_chg, quiet_kill;      // nchg / nkill after the last sweep that changed nothing
+    u32 snap_chg, snap_kill;        // nchg / nkill when snap was taken
     u32 dvis_ep;
     u32 sweep;
     u32 cur;                        // seq index of the op being simplified (NONE outside the sweep loop)

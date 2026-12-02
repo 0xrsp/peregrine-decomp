@@ -36,7 +36,7 @@ $Fix = Join-Path $Root "tests\fixtures\managed"
 $Work = Join-Path $Root "build\managed_fixtures_b"
 $CommitCap = 256KB
 New-Item -ItemType Directory -Force $Fix, $Corpus, $Work | Out-Null
-$Log = Join-Path $Root "build\managed_fixtures_b.log"
+$Log = Join-Path $Root ("build\managed_fixtures_b_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".log")
 Set-Content -Encoding utf8 $Log ""
 
 $script:Rows = New-Object System.Collections.ArrayList
@@ -83,7 +83,9 @@ function Get-Sha256([string]$Path) { (Get-FileHash -Algorithm SHA256 $Path).Hash
 function Copy-Sanitized([string]$From, [string]$To) {
     $t = [IO.File]::ReadAllText($From)
     foreach ($p in @(@($Work, "<work>"), @($Src, "<src>"), @($TCDir, "<toolchains>"), @($Root, "<root>"))) {
-        $t = $t.Replace($p[0], $p[1]).Replace($p[0].ToLowerInvariant(), $p[1])
+        foreach ($form in @($p[0], ($p[0] -replace "\\", "/"))) {
+            $t = $t.Replace($form, $p[1]).Replace($form.ToLowerInvariant(), $p[1])
+        }
     }
     [IO.File]::WriteAllText($To, $t, (New-Object Text.UTF8Encoding $false))
 }
@@ -343,6 +345,11 @@ foreach ($f in (Get-ChildItem (Join-Path $Src "steps") -Filter *.ps1 | Sort-Obje
 
 $Steps = [ordered]@{
     pyinstaller = { Gen-PyInstaller }
+    py2exe = { Gen-Py2exe }
+    cx_freeze = { Gen-CxFreeze }
+    nuitka = { Gen-Nuitka }
+    pyoxidizer = { Gen-PyOxidizer }
+    pyz = { Gen-Pyz }
     nsis = { Gen-Nsis }
     inno = { Gen-Inno }
     msi = { Gen-Msi }
@@ -353,6 +360,9 @@ $Steps = [ordered]@{
     bun = { Gen-NodeBun }
     deno = { Gen-NodeDeno }
     asar = { Gen-NodeAsar }
+    par = { Gen-Par }
+    ocran = { Gen-Ocran }
+    jar_exe = { Gen-JarExe }
 }
 
 $IndexPath = Join-Path $Fix "index_b.tsv"

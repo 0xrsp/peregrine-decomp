@@ -1,0 +1,6 @@
+# PyOxidizer user resources (in-memory, from pyoxidizer.bzl): the app modules; the stdlib is embedded too
+[resources]	name	kind
+hello_app	module
+pgdemo	package
+pgdemo.util	module
+pgdemo/data.txt	package resource

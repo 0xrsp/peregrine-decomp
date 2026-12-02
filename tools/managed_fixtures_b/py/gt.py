@@ -80,10 +80,21 @@ def pyi_toc(exe, out):
 
 def zip_list(path, out, header=None):
     lines = list(header or [])
+    with open(path, "rb") as fp:
+        # End of central directory as zipfile reads it: where it is and the raw (unadjusted) directory offset.
+        # zip_shift = bytes in front of the archive that its own offsets do not count (a stub the zip was
+        # appended to without fixing offsets); 0 when offsets are absolute file offsets.
+        endrec = zipfile._EndRecData(fp)
+    eocd_at = endrec[zipfile._ECD_LOCATION]
+    cd_size, cd_off = endrec[zipfile._ECD_SIZE], endrec[zipfile._ECD_OFFSET]
     with zipfile.ZipFile(path) as zf:
         infos = zf.infolist()
         lines.append("# zip members (python zipfile); header_offset is the absolute file offset of the local header")
         lines.append("# file_size\t%d" % os.path.getsize(path))
+        lines.append("# eocd_offset\t%d" % eocd_at)
+        lines.append("# central_directory_offset_raw\t%d" % cd_off)
+        lines.append("# central_directory_size\t%d" % cd_size)
+        lines.append("# zip_shift\t%d" % (eocd_at - cd_size - cd_off))
         lines.append("# member_count\t%d" % len(infos))
         lines.append("[zip]\tname\tsize\tcompressed_size\tmethod\tcrc32\theader_offset")
         for i in infos:  # central directory order

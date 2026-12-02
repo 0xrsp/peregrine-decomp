@@ -192,6 +192,8 @@ struct VeCtx {
     u64 steps;
     u32 depth;
     VeVal exc;                      // the exception in flight (F_THROW)
+    VeVal caught[32];               // exceptions of the catch blocks running (innermost last): 	hrow;/ rethrow
+    u32 ncaught;
     char unsup[256];                // why the case can't run (F_ABORT)
     VeFrame* fr;                    // current frame
 };
@@ -695,7 +697,7 @@ u32 parse_primary(VeParser* P) {
     if (t->kind == DTK_KEYWORD) {
         if (is(t, "null")) { ++P->pos; return node(P, E_NULL); }
         if (is(t, "true") || is(t, "false")) { const u32 n = node(P, E_NUM); N(X, n).num = is(t, "true"); ++P->pos; return n; }
-        if (is(t, "super")) { ++P->pos; return node(P, E_SUPER); }
+        if (is(t, "super") || is(t, "base")) { ++P->pos; return node(P, E_SUPER); }
         if (is(t, "this")) { const u32 n = node(P, E_VAR); N(X, n).num = local_get(P->fn, "this", 0); ++P->pos; return n; }
         if (is(t, "new")) {
             ++P->pos;
@@ -1716,7 +1718,7 @@ void append_str(VeCtx* X, Vec<u16>* s, VeVal v, const char* ty) {
     char b[64];
     if (v.k == VK_REF) {
         VeObj* o = obj(X, v);
-        if (!o) { for (const char* p = "null"; *p; ++p) vec_push(s, (u16)*p); return; }
+        if (!o) { if (X->isa != ISA_CIL) for (const char* p = "null"; *p; ++p) vec_push(s, (u16)*p); return; }   // .NET: ""
         if (o->kind == OB_STR || o->kind == OB_SB) { for (u32 i = 0; i < o->str.count; ++i) vec_push(s, o->str.data[i]); return; }
         if (o->kind == OB_BOX && o->items.count) { append_str(X, s, o->items.data[0], o->cls); return; }
         abortf(X, "toString of a %s", o->cls);
@@ -1989,6 +1991,11 @@ bool builtin_net_lib(VeCtx* X, const VeArgs& c, VeVal* r) {
             return true;
         }
         if (!strcmp(nm, "GetHashCode") && !c.n && v.k == VK_INT) { *r = vint(v.bits == 64 ? (i32)(v.i ^ (v.i >> 32)) : (i32)v.i, 32); return true; }
+    }
+    if (ro && ro->kind == OB_OBJ && !strcmp(nm, "get_Message") && !c.n) {       // exceptions
+        const u32 cell = field_cell(X, &ro->fields, "$message", false);
+        *r = cell != NONE ? X->cells.data[cell] : vref(0);
+        return true;
     }
     // Nullable<T>
     if (ro && ro->kind == OB_OBJ && !strncmp(ro->cls, "Nullable<", 9)) {
@@ -3343,7 +3350,11 @@ VeFlow exec(VeCtx* X, u32 n) {
         }
         case N_THROW: {
             if (seek) return F_NORMAL;
-            if (s.a == NONE) { abortf(X, "rethrow without an exception"); return F_ABORT; }
+            if (s.a == NONE) {                                   // throw; : the exception of the innermost catch
+                if (!X->ncaught) { abortf(X, "rethrow without an exception"); return F_ABORT; }
+                X->exc = X->caught[X->ncaught - 1];
+                return F_THROW;
+            }
             const VeVal v = eval(X, s.a);
             if (stopped(X)) return X->unsup[0] ? F_ABORT : F_THROW;
             if (!obj(X, v)) return throw_new(X, "NullPointerException");
@@ -3471,7 +3482,9 @@ VeFlow run_handlers(VeCtx* X, u32 tryn, VeFlow f) {
             }
             X->exc = {};
             // the caught exception is also available as `ex` / through __exception() when the handler names none
+            if (X->ncaught < 32) X->caught[X->ncaught++] = ex;
             f = exec(X, hn.a);
+            if (X->ncaught) --X->ncaught;
             break;
         }
     }
@@ -3653,6 +3666,7 @@ void reset_case(VeCtx* X) {
     X->steps = 0;
     X->depth = 0;
     X->exc = {};
+    X->ncaught = 0;
     X->unsup[0] = 0;
     X->fr = nullptr;
     // wasm: linear memory from the image (bias: linear address 0 = image rva mem_bias)

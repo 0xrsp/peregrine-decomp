@@ -660,9 +660,23 @@ u32 parse_primary(VeParser* P) {
             N(X, n).num = v;
             return n;
         }
+        // C literal types (the text is C: `x >= 0xFFFFFF9C` is an unsigned compare): decimal int / long long, hex /
+        // octal int / unsigned int / long long / unsigned long long, suffixes u / l / ll / i64
         const u32 n = node(P, E_NUM);
-        N(X, n).num = (i64)strtoull(s, nullptr, 0);
-        // integer suffixes (u, ll, i64) carry no type for us
+        char* end = nullptr;
+        const u64 v = strtoull(s, &end, 0);
+        bool uns = false, ll = false;
+        for (const char* q = end; q && *q; ++q) {
+            if (*q == 'u' || *q == 'U') uns = true;
+            if (*q == 'l' || *q == 'L' || *q == '6') ll = (q[0] == 'l' || q[0] == 'L') ? (q[1] == 'l' || q[1] == 'L' || ll) : true;
+        }
+        const bool dec = !(s[0] == '0' && s[1]);
+        u8 bits = 32;
+        if (ll || v > 0xFFFFFFFFull || (dec && !uns && v > 0x7FFFFFFFull)) bits = 64;
+        if (bits == 32 && !uns && !dec && v > 0x7FFFFFFFull) uns = true;
+        if (bits == 64 && !uns && !dec && v > 0x7FFFFFFFFFFFFFFFull) uns = true;
+        N(X, n).num = (i64)v;
+        N(X, n).type = type_int(X, bits, uns);
         return n;
     }
     if (t->kind == DTK_STRING) {
@@ -2407,7 +2421,11 @@ VeVal eval(VeCtx* X, u32 n) {
     if (++X->steps > STEP_LIMIT) { abortf(X, "step limit"); return {}; }
     const VeNode e = N(X, n);
     switch (e.kind) {
-        case E_NUM: return vint(e.num, 0);
+        case E_NUM: {
+            if (!e.type) return vint(e.num, 32);                 // char literals / true / false: int
+            const VeType& t = X->types.data[e.type];
+            return vint(e.num, t.bits, t.uns);
+        }
         case E_FNUM: return vfloat(e.fnum, e.op == 1);
         case E_NULL: return vref(0);
         case E_STR: {
@@ -2609,7 +2627,7 @@ VeVal eval(VeCtx* X, u32 n) {
         case E_AS: { VeVal v = eval(X, e.a); CHK(X); return instance_of(X, v, e.type) ? v : vref(0); }
         case E_ADDR: {
             const VeNode& in = N(X, e.a);
-            if (X->isa == ISA_WASM && in.kind == E_GLOBAL) return vint((i64)in.num - X->fr->fn->mem_bias, 32, true);
+            if (in.kind == E_GLOBAL) return vint((i64)in.num - X->fr->fn->mem_bias, 32, true);
             VeLval lv;
             if (!lval(X, e.a, &lv)) return {};
             VeVal r = {};

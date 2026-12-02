@@ -46,6 +46,16 @@ bool vl_lift(PirFunc* f, Decompiler* dc, u32 func) {
     return true;
 }
 
+bool vl_proto_first(const Analysis* a, Rva target) {
+    const Image* img = &a->prog->img;
+    if (!img->vm || target == RVA_NONE) return false;
+    u8 isa = img->vm->isa;
+    const u32 fn = an_func_at(a, target);
+    if (fn != NONE) isa = a->funcs[fn].isa;
+    const VlLifterDesc* row = isa_is_x86(isa) ? nullptr : vl_lifter(isa);
+    return row && row->proto_first;
+}
+
 bool vl_proto(const Analysis* a, Rva target, DecompProto* out) {
     const Image* img = &a->prog->img;
     if (!img->vm || target == RVA_NONE) return false;

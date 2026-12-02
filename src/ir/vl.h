@@ -22,6 +22,9 @@ struct VlLifterDesc {
     bool (*proto)(const Analysis* a, Rva target, DecompProto* out);
     // Object-model passes after SSA + optimization (managed front ends), may be null.
     void (*post_ssa)(PirFunc* f);
+    // The module's signatures win over the decompiler's prototype callback (type libraries match C names; managed
+    // metadata is exact). False (wasm): DWARF / user prototypes first.
+    bool proto_first;
 };
 
 struct VlReg {
@@ -41,6 +44,8 @@ const VlLifterDesc* vl_lifter(u8 isa);                       // null when the IS
 bool vl_lift(PirFunc* f, Decompiler* dc, u32 func);
 // Prototype from the module tables of the image's VM (method / import signatures), false when unknown.
 bool vl_proto(const Analysis* a, Rva target, DecompProto* out);
+// The ISA of `target` has proto_first set (managed metadata): vl_proto before any callback.
+bool vl_proto_first(const Analysis* a, Rva target);
 // The calling convention row bytecode functions use (no registers, no stack: arguments are LS_VAR / exact lists).
 const CallConvDesc* vl_cc(u8 ptr_size);
 

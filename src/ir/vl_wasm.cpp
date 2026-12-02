@@ -1145,7 +1145,7 @@ bool wasm_proto(const Analysis* a, Rva target, DecompProto* out) {
     return true;
 }
 
-const VlLifterDesc s_vl_wasm = { ISA_WASM, "wasm", wasm_lift, wasm_proto, nullptr };
+const VlLifterDesc s_vl_wasm = { ISA_WASM, "wasm", wasm_lift, wasm_proto, nullptr, false };
 VL_LIFTER_REGISTER(s_vl_wasm);
 
 }  // namespace

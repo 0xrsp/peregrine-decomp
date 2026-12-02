@@ -142,6 +142,7 @@ static const char* const s_kind_names[P_KIND_COUNT] = {
     "fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "fmin", "fmax", "feq", "fne", "flt", "fle", "funord",
     "i2f", "f2i", "f2ir", "f2f", "flags", "cond", "stackaddr", "phi", "call", "callout", "undef", "intrin",
     "branch", "cbranch", "switch", "jmpind", "ret",
+    "mcall", "new", "fload", "fstore", "aload", "astore", "alen", "cast", "instof", "box", "unbox", "throw", "monitor",
 };
 
 const char* pir_kind_name(u16 kind) { return kind < P_KIND_COUNT ? s_kind_names[kind] : "?"; }
@@ -159,6 +160,7 @@ bool pir_is_terminator(u16 k) { return k >= P_BRANCH && k <= P_RET; }
 bool pir_has_side_effects(const PirOp* op) {
     switch (op->kind) {
         case P_STORE: case P_CALL: case P_BRANCH: case P_CBRANCH: case P_SWITCH: case P_JMPIND: case P_RET:
+        case P_MCALL: case P_NEW: case P_FSTORE: case P_ASTORE: case P_THROW: case P_MONITOR:
             return true;
         case P_INTRIN: return (op->flags & OPF_SIDE) != 0;
         default: return false;

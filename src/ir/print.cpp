@@ -87,7 +87,8 @@ void pir_print_op(const PirFunc* f, u32 oi, PirText* t) {
     const PirOp* op = &f->ops.data[oi];
     if (op->addr != RVA_NONE) pir_textf(t, "  %08X  ", op->addr);
     else pir_textf(t, "            ");
-    if (op->dst != NONE && op->kind != P_STORE && op->kind != P_CALL && !(op->kind == P_INTRIN && (op->flags & OPF_SIDE) && op->size == 0)) {
+    if (op->dst != NONE && op->kind != P_STORE && !pir_is_call(op->kind) && op->kind != P_FSTORE && op->kind != P_ASTORE &&
+        op->kind != P_MONITOR && !(op->kind == P_INTRIN && (op->flags & OPF_SIDE) && op->size == 0)) {
         pir_print_val(f, op->dst, t);
         pir_textf(t, " = ");
     }
@@ -113,6 +114,13 @@ void pir_print_op(const PirFunc* f, u32 oi, PirText* t) {
         case P_FLAGS: pir_textf(t, "flags.%s ", pir_flag_name(op->aux)); args(f, op, 0, t); break;
         case P_COND: pir_textf(t, "cond.%s ", pir_cond_name(op->aux)); args(f, op, 0, t); break;
         case P_CALLOUT: pir_textf(t, "callout.%u ", op->aux); args(f, op, 0, t); break;
+        case P_MCALL: case P_NEW:
+            pir_textf(t, "%s.%u ", pir_kind_name(op->kind), op->aux);
+            pir_print_val(f, s[0], t);
+            pir_textf(t, "(");
+            if (op->nsrc > 2) args(f, op, 2, t);
+            pir_textf(t, ")");
+            break;
         case P_CALL:
             pir_textf(t, "call%s ", op->flags & OPF_TAIL ? ".tail" : op->flags & OPF_NORET ? ".noret" : "");
             pir_print_val(f, s[0], t);

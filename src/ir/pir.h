@@ -53,6 +53,7 @@ enum ValFlags : u8 {
     VF_RVA = 2,                     // bytecode: constant is an image address (VA) to name (function, literal, global slot)
     VF_MEM = 4,                     // bytecode: constant is a linear-memory address (wasm): VA = base + PirVmInfo.mem_bias + c
     VF_FLOAT = 8,                   // bytecode: the value has a floating-point type (typed VMs: float constants, loads)
+    VF_NULL = 16,                   // bytecode: the null reference
 };
 
 struct PirVal {
@@ -103,8 +104,32 @@ enum PirKind : u16 {
     P_SWITCH,                       // jump table on s0 (successors from analysis / VSA)
     P_JMPIND,                       // goto *s0
     P_RET,                          // return [s0]
+    // Object model + exceptions (MANAGED.md §2.8; bytecode only, ir/vl_cil.cpp). Member / type identity is a VF_RVA
+    // constant operand (its address in the image: method code, import slot, .meta slot) so CSE and xrefs see it; the
+    // emitter names it through PirVmInfo.insn_name (re-decoding the op's instruction).
+    P_MCALL,                        // like P_CALL (s0 method, s1 memory, s2.. args, `this` first; dst = memory out,
+                                    // result via P_CALLOUT); aux = VmCallKind
+    P_NEW,                          // like P_MCALL: s0 constructor (aux VNEW_ARRAY: element type, s2 = length); result
+                                    // via P_CALLOUT = the new object
+    P_FLOAD,                        // dst = s1.field s0 (s1 = object, NONE / const 0 for static); s2 = memory;
+                                    // aux = VFA_* (VFA_ADDR: the field's address)
+    P_FSTORE,                       // s1.field s0 = s2; s3 = memory in; dst = memory out (4 sources)
+    P_ALOAD,                        // dst = s0[s1]; s2 = memory; aux = VFA_ADDR: &s0[s1]
+    P_ASTORE,                       // s0[s1] = s2; s3 = memory in; dst = memory out (4 sources)
+    P_ALEN,                         // dst = length of array s0
+    P_CAST,                         // dst = (type s0) s1  (checked cast)
+    P_INSTOF,                       // dst = s1 as type s0 (null when it isn't one)
+    P_BOX,                          // dst = boxed s1 (value type s0)
+    P_UNBOX,                        // dst = unboxed s1 (type s0); aux = VFA_ADDR: its address
+    P_THROW,                        // throw s0 (NONE: rethrow); s1 = memory; ends the path
+    P_MONITOR,                      // monitor enter (aux 0) / exit (1) of s0; s1 = memory in; dst = memory out
     P_KIND_COUNT
 };
+
+enum VmCallKind : u8 { VCK_STATIC, VCK_INSTANCE /* call of an instance method */, VCK_VIRTUAL, VCK_INTERFACE, VCK_SPECIAL };
+enum VmFieldAccess : u8 { VFA_INSTANCE, VFA_STATIC, VFA_ADDR = 2 /* bit */ };
+enum : u8 { VNEW_OBJECT, VNEW_ARRAY };
+inline bool pir_is_call(u16 k) { return k == 0 + P_CALL || k == 0 + P_MCALL || k == 0 + P_NEW; }
 
 enum PirOpFlags : u8 {
     OPF_DEAD = 1,                   // removed
@@ -165,6 +190,8 @@ struct PirBlock {
     u32 rpo;                        // index in reverse post order, NONE = unreachable
     u32 dom_pre, dom_post;          // dominator tree DFS numbering (dominance test in O(1))
     u16 flags;
+    u16 neh;                        // bytecode: the last `neh` successors are exception edges (try -> handler); the
+                                    // structurer ignores them, SSA sees the handler reached from the try's first block
 };
 
 // Resolved indirect jump / call (value-set analysis, §6.5 "later passes"): analysis may add these edges.
@@ -178,6 +205,8 @@ struct PirIndirect {
     Rva dflt;
 };
 
+struct PirFunc;
+
 // Bytecode functions (MANAGED.md §2.8, ir/vl.h): what the emitter needs beyond the ops. Null for native code.
 struct PirVmInfo {
     u32 nparams;                    // LS_VAR [0, nparams): the parameters, in order (the `this` argument included)
@@ -187,6 +216,17 @@ struct PirVmInfo {
     i64 mem_bias;                   // VF_MEM constants: VA = image base + mem_bias + c
     u8 isa;                         // Isa of the function
     u8 managed;                     // object model (CIL / JVM / Dalvik): managed call syntax in the output
+    i32 esc_stride;                 // variables whose address is taken live in memory at frame offset -esc_stride * (k + 1)
+                                    // (k = variable index; 0 = none): the emitter names / types them like LS_VAR k
+    // Names for the object-model ops of instruction `insn` (re-decoded by the front end): what = VIN_*. Returns the
+    // length written (0: unknown, the emitter falls back to the operand's address name).
+    u32 (*insn_name)(const PirFunc* f, Rva insn, u8 what, char* buf, u32 cap);
+};
+enum VmInsnName : u8 {
+    VIN_MEMBER,                     // method / field name
+    VIN_OWNER,                      // its declaring type
+    VIN_TYPE,                       // type operand
+    VIN_VTYPE,                      // type of the value the instruction produces (field / return / cast type)
 };
 
 struct Decompiler;

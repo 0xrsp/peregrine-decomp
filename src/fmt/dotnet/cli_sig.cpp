@@ -210,6 +210,9 @@ bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const Cl
         case ET_SENTINEL:
             cli_put(o, "...");
             return true;
+        case 0x3E:                          // ReadyToRun ELEMENT_TYPE_CANON_ZAPSIG: shared code's canonical type
+            cli_put(o, "__Canon");
+            return true;
         default:
             cli_putf(o, "<et 0x%02X>", et);
             return false;

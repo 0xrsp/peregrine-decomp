@@ -102,6 +102,10 @@ extern HdFuzzOptions g_hd_fuzz;
 void hd_watch_begin(const char* what, u32 iteration, const u8* data, u64 size);
 u64 hd_watch_end();
 u64 hd_commit_now();        // process private commit (bytes)
+bool hd_limit_memory(u64 bytes);    // caps this process's commit (job object); long fuzz / corpus runs
+// Sampling profiler of the calling thread when %HD_PROFILE% names an output file (tests/test_hd_prof.cpp).
+void hd_prof_start();
+void hd_prof_stop();
 // Fuzz target names, one per line.
 void fuzz_list();
 // Runs the first target whose name contains `target` (no match: the default body) once on a saved input.

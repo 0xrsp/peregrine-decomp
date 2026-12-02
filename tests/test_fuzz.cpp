@@ -93,6 +93,18 @@ DWORD WINAPI watch_main(void*) {
 
 }  // namespace
 
+bool hd_limit_memory(u64 bytes) {
+    // A job object caps this process's commit: on a shared machine a bomb that slips through fails its allocations
+    // (reported as a crash / ALLOC) instead of paging everything else out.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) return false;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
+    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    li.ProcessMemoryLimit = (SIZE_T)bytes;
+    return SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li)) &&
+           AssignProcessToJobObject(job, GetCurrentProcess());
+}
+
 void hd_watch_begin(const char* what, u32 iteration, const u8* data, u64 size) {
     if (!s_watch_thread) s_watch_thread = CreateThread(nullptr, 64 * 1024, watch_main, nullptr, 0, nullptr);
     strncpy_s(s_watch.what, what, _TRUNCATE);

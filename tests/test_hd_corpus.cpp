@@ -296,7 +296,10 @@ u32 run_corpus(const char* dir, const char* only, const char* tsv_out) {
                            "strings\ttypes\tmethods\tpayloads\tmembers\textracted\textracted_bytes\twarnings\twhat\twarning_text\n");
     }
     printf("status   load_ms    an_ms  fmt_ms   mf_ms    ex_ms  peakM   funcs   insns types/methods pl:members exfail file\n");
+    fflush(stdout);
+    hd_prof_start();
     hc_walk(&w, root, 0);
+    hd_prof_stop();
     if (w.tsv) fclose(w.tsv);
     printf("\ncorpus: %u files, %u loaded, %u not loaded, %u skipped (text / empty / > 2 GiB), %u crashed, %.1f s\n",
            w.tot.files, w.tot.loaded, w.tot.failed, w.tot.skipped, w.tot.crashed, w.tot.ms / 1000.0);

@@ -1,11 +1,11 @@
 // peregrine-tests: unit checks, fixture accuracy against the linker maps, and loader / analysis fuzzing.
 //   peregrine-tests                 run all tests (with a short fuzz pass)
 //   peregrine-tests -v              also list every missed / extra function
-//   peregrine-tests --fuzz N [S] [--only a,-b] [--hang-ms T] [--alloc-mib M]   (-b: exclude)
+//   peregrine-tests --fuzz N [S] [--only a,-b] [--hang-ms T] [--alloc-mib M] [--mem-mib L]   (-b: exclude)
 //                                   only fuzz: N mutations per fixture / target, seed S (docs/notes/mg-harden.md)
 //   peregrine-tests --fuzz-list     fuzz target names
 //   peregrine-tests --fuzz-replay <target> <file>   one saved input through a target's body
-//   peregrine-tests --corpus [dir] [--only S] [--tsv file]
+//   peregrine-tests --corpus [dir] [--only S] [--tsv file] [--mem-mib L]
 //                                   load + analyse every file of %PEREGRINE_CORPUS% (or dir), one line per file
 //   peregrine-tests <substr>...     only run tests whose name contains one of the substrings
 #include "test.h"
@@ -131,6 +131,7 @@ int main(int argc, char** argv) {
             g_hd_fuzz.stats = true;
             g_hd_fuzz.hang_ms = 30000;
             g_hd_fuzz.alloc_mib = 1024;
+            u32 mem_mib = 6144;
             for (; k < argc; ++k) {
                 if (!strcmp(argv[k], "--only") && k + 1 < argc) {
                     // Comma-separated substrings; the argv string is ours to split.
@@ -144,8 +145,11 @@ int main(int argc, char** argv) {
                     g_hd_fuzz.hang_ms = (u32)strtoul(argv[++k], nullptr, 10);
                 } else if (!strcmp(argv[k], "--alloc-mib") && k + 1 < argc) {
                     g_hd_fuzz.alloc_mib = (u32)strtoul(argv[++k], nullptr, 10);
+                } else if (!strcmp(argv[k], "--mem-mib") && k + 1 < argc) {
+                    mem_mib = (u32)strtoul(argv[++k], nullptr, 10);
                 }
             }
+            if (mem_mib && !hd_limit_memory((u64)mem_mib * MiB)) printf("fuzz: can't set the %u MiB commit limit\n", mem_mib);
             const u32 crashes = run_fuzz(n, seed);
             return crashes ? 1 : 0;
         }
@@ -153,12 +157,15 @@ int main(int argc, char** argv) {
             const char* dir = nullptr;
             const char* only = nullptr;
             const char* tsv = nullptr;
+            u32 mem_mib = 12288;
             for (int k = i + 1; k < argc; ++k) {
                 if (!strcmp(argv[k], "--only") && k + 1 < argc) only = argv[++k];
                 else if (!strcmp(argv[k], "--tsv") && k + 1 < argc) tsv = argv[++k];
                 else if (!strcmp(argv[k], "--hang-ms") && k + 1 < argc) g_hd_fuzz.hang_ms = (u32)strtoul(argv[++k], nullptr, 10);
+                else if (!strcmp(argv[k], "--mem-mib") && k + 1 < argc) mem_mib = (u32)strtoul(argv[++k], nullptr, 10);
                 else if (argv[k][0] != '-') dir = argv[k];
             }
+            if (mem_mib && !hd_limit_memory((u64)mem_mib * MiB)) printf("corpus: can't set the %u MiB commit limit\n", mem_mib);
             return run_corpus(dir, only, tsv) ? 1 : 0;
         }
     }

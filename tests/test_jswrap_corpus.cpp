@@ -1,6 +1,6 @@
-// JS / Perl / Ruby wrappers on the real packer outputs (mg-fix-b's corpus: %PEREGRINE_CORPUS%/<kind>/): members vs the
-// input trees the fixtures were built from, member counts vs the packers' own listings, manifest keys. Skips with a
-// note when the corpus is absent.
+// JS / Perl / Ruby wrappers on the real packer outputs (tools/gen_managed_fixtures_b.ps1; the slim copies committed
+// under tests/fixtures/managed, tools/slim_fixtures.py; the full builds in %PEREGRINE_CORPUS%): members vs the input
+// trees the fixtures were built from, member counts vs the packers' own listings, manifest keys.
 #include "test.h"
 #include "test_jswrap.h"
 #include "managed_fixtures_b.h"
@@ -43,7 +43,7 @@ const char* const APP_FILES[] = { "assets/data.txt", "index.js", "lib/util.js", 
 
 }   // namespace
 
-TEST(test_jswrap_corpus_node, "jswrap: corpus Node SEA / pkg / nexe / Bun / Deno") {
+TEST(test_jswrap_corpus_node, "jswrap: real Node SEA / pkg / nexe / Bun / Deno") {
     Arena a;
     if (!arena_init(&a, 8 * GiB)) return;
     char tr[512];
@@ -110,7 +110,7 @@ TEST(test_jswrap_corpus_node, "jswrap: corpus Node SEA / pkg / nexe / Bun / Deno
     arena_free(&a);
 }
 
-TEST(test_jswrap_corpus_perl_ruby, "jswrap: corpus PAR / OCRAN") {
+TEST(test_jswrap_corpus_perl_ruby, "jswrap: real PAR / OCRAN") {
     Arena a;
     if (!arena_init(&a, 8 * GiB)) return;
     char tr[512];

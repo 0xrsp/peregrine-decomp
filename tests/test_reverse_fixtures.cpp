@@ -192,17 +192,24 @@ TEST(test_reverse_r2r_bundle, "reverse: ReadyToRun bodies and .NET bundle member
         // The x64 body (pdata) of each method, not the IL body that carries the same name.
         const Analysis* a = ctx.an;
         char buf[512];
-        RvCase cases[2] = {};
-        char at[2][32] = {};
-        static const char* const names[] = { "Peregrine.Hello.Program::Sum", "Peregrine.Hello.Program::Divide" };
+        RvCase cases[4] = {};
+        char at[4][32] = {};
+        static const char* const names[] = { "Peregrine.Hello.Program::Sum", "Peregrine.Hello.Program::Divide",
+                                             "Peregrine.Hello.Greeter::Greet", "Peregrine.Hello.Program::Main" };
         for (u32 f = 0; f < a->func_count; ++f)
-            for (u32 k = 0; k < 2; ++k)
+            for (u32 k = 0; k < 4; ++k)
                 if ((a->funcs[f].flags & FN_PDATA) && !strcmp(an_func_name(a, f, buf, sizeof(buf)), names[k]))
                     snprintf(at[k], sizeof(at[k]), "0x%llX", (unsigned long long)(ctx.prog->img.base + a->funcs[f].start));
-        CHECKF(at[0][0] && at[1][0], "r2r: native bodies of Sum / Divide");
+        CHECKF(at[0][0] && at[1][0] && at[2][0] && at[3][0], "r2r: native bodies of Sum / Divide / Greet / Main");
         cases[0] = { at[0], nullptr, { "__int64 Peregrine.Hello.Program::Sum(int n)", "< n", " * " } };
         cases[1] = { at[1], nullptr, { "int Peregrine.Hello.Program::Divide(int a, int b)", "return a / b;" } };
-        if (at[0][0] && at[1][0]) rv_check(&ctx, "r2r/hello.dll", cases, 2);
+        // Calls through the import cells, named from their fixup signatures (cli_r2r.cpp).
+        cases[2] = { at[2], nullptr, { "System.String::Concat)(", "this_ + 8" } };
+        cases[3] = { at[3], nullptr,
+                     { "(System.Collections.Generic.List`1<Peregrine.Hello.Person>::Add)(", "(Peregrine.Hello.Person::$NewObject)()",
+                       "= 36;", "(Peregrine.Hello.Program::Sum)(", "(System.Console::WriteLine)(", "*(__int64 *)aPeregrineHelloFixture",
+                       "Peregrine.Hello.Native::GetTickCount::$PInvokeTarget", "10 / " } };
+        if (at[0][0] && at[1][0] && at[2][0] && at[3][0]) rv_check(&ctx, "r2r/hello.dll", cases, 4);
     }
     ctx_free(&ctx);
     static const RvCase il[] = {
@@ -222,11 +229,23 @@ TEST(test_reverse_wrapped_bytecode, "reverse: bytecode members nested in wrapper
         { "load_data", "disasm --func", { "('data.txt')", "('pgdemo')", "+ exists)", "+ dirname)", "(__file__)" } },
     };
     rv_fixture("pyinstaller/pyi6_onedir/pyi6_onedir.exe", "PYZ.pyz!pgdemo.util", util, 2);
+    rv_fixture("pyinstaller/pyi6_onefile.exe", "PYZ.pyz!pgdemo.util", util, 2);
+    // PyInstaller 5.13 / Python 3.10, AES-encrypted PYZ (the key from the archive's crypto-key module).
+    static const RvCase util310[] = {
+        { "checksum", "disasm --func", { "LOAD_GLOBAL 0 (zlib)", "LOAD_METHOD 1 (crc32)", "LOAD_CONST 1 (4294967295)", "BINARY_AND" } },
+    };
+    rv_fixture("pyinstaller/pyi513_onefile_key.exe", "PYZ-00.pyz!pgdemo.util", util310, 1);
+    rv_fixture("pyoxidizer/pyox_app.exe", "pgdemo/util.pyc", util310, 1);       // PyOxidizer 0.24 / Python 3.10
+    static const RvCase greet310[] = {
+        { "greet", "disasm --func", { "('hello, %s (pgdemo %s)')", "(VERSION)", "BINARY_MODULO" } },
+    };
+    rv_fixture("pyinstaller/pyi513_onefile_key.exe", "PYZ-00.pyz!pgdemo", greet310, 1);
     static const RvCase app[] = {
         { "main", "disasm --func", { "(NULL + load_data)", "('peregrine')", "(NULL + checksum)", "(NULL + json)", "(dumps)",
                                      "(('indent',))" } },
     };
     rv_fixture("py2exe/py2exe_appended/py2exe_app.exe", "hello_app.pyc", app, 1);
+    rv_fixture("pyinstaller/pyi6_onefile.exe", "hello_app", app, 1);
     rv_fixture("cx_freeze/cxfreeze_app/lib/library.zip", "__main__cxfreeze_app.pyc", app, 1);
     static const RvCase java[] = {
         // h = 0x811c9dc5; h ^= s.charAt(i); h *= 16777619 (FNV-1a)

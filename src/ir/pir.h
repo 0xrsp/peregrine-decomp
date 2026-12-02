@@ -231,6 +231,32 @@ enum VmInsnName : u8 {
 
 struct Decompiler;
 
+// pir_optimize's incremental state (opt.cpp). A sweep revisits only the ops that changed, or whose sources' defining
+// ops changed, since it last looked: the others would find nothing to do again. A pass that found nothing is skipped
+// until something changes. Changes made between pir_optimize calls (other passes) are found by comparing the ops
+// with a snapshot taken when the previous call ended.
+struct PirOptState {
+    Vec<PirOp> snap;                // ops as the last pir_optimize left them
+    Vec<u32> snap_ext;
+    Vec<u32> mark;                  // per op: revisit it in sweeps mark and mark + 1 (NONE: in every sweep)
+    Vec<u32> uhead;                 // per op: newest node of the list of ops that read its value
+    Vec<u32> unode;                 // (reader op, next node) pairs; stale readers only cost a revisit
+    Vec<u32> seq;                   // live ops in sweep order (blocks in reverse post order)
+    Vec<u32> seq_blk;               // per reachable block (rpo index): its first entry in seq; one more at the end
+    Vec<u32> alive;                 // ops not dead at the last DCE, ascending; ops from alive_ops on are not in it
+    Vec<u32> tmp;                   // scratch
+    Vec<u8> flag;                   // scratch
+    u32 alive_ops;
+    u32 sweep;
+    u32 nchg, nkill;                // rewrites (new ops included) / removals so far
+    u32 seq_ver, seq_chg, seq_kill; // order_ver, nchg, nkill when seq was built
+    u32 order_ver;                  // bumped whenever PirFunc.order is rebuilt
+    u32 cse_clean, phi_clean, demand_clean;     // nchg when the pass last found nothing to do
+    u32 dce_chg, count_chg, count_kill;         // nchg (nkill) at the last DCE / use count
+    bool valid;                     // snap holds the ops of this function
+    bool has_trunc;                 // seq has a TRUNC (simplify needs use counts)
+};
+
 struct PirFunc {
     const Analysis* an;
     const Program* prog;
@@ -265,6 +291,7 @@ struct PirFunc {
     bool ssa;
     u32 warnings;
     char warn[256];
+    PirOptState opt;
 };
 
 // ---- building ----
@@ -325,7 +352,9 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func);       // lift.cpp: blocks +
 void pir_build_cfg_info(PirFunc* f);                         // ssa.cpp: preds, RPO, dominators
 bool pir_build_ssa(PirFunc* f);                              // ssa.cpp
 bool pir_dominates(const PirFunc* f, u32 a, u32 b);          // block a dominates block b
-void pir_optimize(PirFunc* f);                               // opt.cpp: fixpoint of the data-flow passes
+bool pir_optimize(PirFunc* f);                               // opt.cpp: fixpoint of the data-flow passes; true: changed
+void pir_opt_reset(PirFunc* f);                              // opt.cpp: forget the incremental state (op tables rebuilt)
+void pir_opt_touch(PirFunc* f, u32 op);                      // opt.cpp: a pass run by pir_optimize changed `op`
 void pir_count_uses(PirFunc* f);
 void pir_dce(PirFunc* f);
 bool pir_demand_narrow(PirFunc* f);                          // demand.cpp: sub-register writes nobody fully reads

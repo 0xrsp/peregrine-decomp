@@ -131,6 +131,7 @@ struct Pair {
 }  // namespace
 
 bool pir_build_ssa(PirFunc* f) {
+    pir_opt_reset(f);                                       // every op is rewritten
     pir_build_cfg_info(f);
     const u32 nb = f->blocks.count;
     const u32 nl = f->locs.count;

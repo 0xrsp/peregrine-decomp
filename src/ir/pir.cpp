@@ -18,6 +18,7 @@ void pir_reset(PirFunc* f) {
     f->ssa = false;
     f->warnings = 0;
     f->warn[0] = 0;
+    pir_opt_reset(f);
 }
 
 void pir_free(PirFunc* f) {
@@ -25,6 +26,10 @@ void pir_free(PirFunc* f) {
     vec_free(&f->ops); vec_free(&f->vals); vec_free(&f->locs); vec_free(&f->ext); vec_free(&f->names);
     vec_free(&f->indirect); vec_free(&f->ind_targets); vec_free(&f->escapes);
     vec_free(&f->esc_ranges); vec_free(&f->end_addrs); vec_free(&f->pending); vec_free(&f->call_masks); vec_free(&f->blk_wmask);
+    PirOptState& o = f->opt;
+    vec_free(&o.snap); vec_free(&o.snap_ext); vec_free(&o.mark); vec_free(&o.uhead); vec_free(&o.unode); vec_free(&o.seq);
+    vec_free(&o.seq_blk);
+    vec_free(&o.alive); vec_free(&o.tmp); vec_free(&o.flag);
 }
 
 u32 pir_new_val(PirFunc* f, u8 kind, u8 size, u32 loc) {

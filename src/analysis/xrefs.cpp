@@ -1,6 +1,7 @@
 // Cross references (DESIGN.md §6.5 step 8): code -> code from branch / call targets, code -> data from rip-relative
 // and absolute memory operands, and pointers found through base relocations (in code: address immediates; in
 // data: vtables, function pointer tables, pointer-to-string tables).
+#include "analysis/aot.h"
 #include "analysis/internal.h"
 #include "core/sort.h"
 
@@ -66,6 +67,8 @@ bool build_xrefs(Builder* b) {
         }
         if (!vec_push(&b->xrefs, Xref{ from, to, kind })) return false;
     }
+
+    if (!aot_add_xrefs(b)) return false;      // runtime string literals (NativeAOT / GraalVM)
 
     // Sort by (to, from); duplicates (same site seen as a memory operand and as a relocation) keep the lowest kind.
     const u32 n = b->xrefs.count;

@@ -1,6 +1,7 @@
 // Analysis driver (rounds until the noreturn set is stable, then xrefs and strings), finalization into the
 // generation arena, and the read-only queries / naming used by CLI and GUI.
 #include "analysis/internal.h"
+#include "analysis/aot.h"
 #include "analysis/crypto.h"
 #include "analysis/objc.h"
 #include "core/sort.h"
@@ -213,6 +214,8 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         const f64 t4 = timer_now();
         set_phase(&b, AP_STRINGS);
         ok = ok && find_strings(&b);
+        ok = ok && aot_add_strings(&b);     // runtime string literals with exact lengths (aot.h)
+        if (ok) aot_add_labels(&b);
         a->stats.ms_xrefs = (t4 - t3) * 1000.0;
         a->stats.ms_strings = (timer_now() - t4) * 1000.0;
         a->stats.ms_pass[PASS_XREFS] = a->stats.ms_xrefs;

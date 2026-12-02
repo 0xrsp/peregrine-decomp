@@ -1,4 +1,5 @@
 #include "analysis/program.h"
+#include "analysis/aot.h"
 #include "fmt/il2cpp/il2.h"
 #include "core/timer.h"
 #include "demangle/demangle.h"
@@ -151,6 +152,7 @@ bool program_open(Program* p, const wchar_t* path, char* err, u32 err_cap, const
     char dw_err[256];
     program_attach_dwarf(p, !opts || !opts->no_debug_info, true, dw_err, sizeof(dw_err));
     program_attach_il2cpp(p, opts ? opts->il2cpp_metadata : nullptr);     // after DWARF: extends its seeds
+    program_attach_aot(p);
     p->load_ms = (timer_now() - t0) * 1000.0;
     return true;
 }
@@ -174,12 +176,14 @@ bool program_open_buffer(Program* p, const u8* data, u64 size, const char* name,
     find_payloads(p, opts);
     char dw_err[256];
     program_attach_dwarf(p, !opts || !opts->no_debug_info, false, dw_err, sizeof(dw_err));
+    program_attach_aot(p);
     p->load_ms = (timer_now() - t0) * 1000.0;
     return true;
 }
 
 void program_close(Program* p) {
     program_detach_il2cpp(p);
+    program_detach_aot(p);
     program_detach_dwarf(p);
     program_detach_pdb(p);
     image_free(&p->img);

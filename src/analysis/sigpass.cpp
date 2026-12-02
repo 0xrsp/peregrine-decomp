@@ -1,6 +1,7 @@
 // Library signatures as an analysis pass (DESIGN.md §6.13): after each discovery round's CFG, every function start
 // without a name of its own is matched against the signature sets; matches name the function (name_functions) and
 // noreturn library functions (exit, abort, ...) join the noreturn set before the next round.
+#include "analysis/aot.h"
 #include "analysis/internal.h"
 #include "core/sort.h"
 #include <stdlib.h>
@@ -19,6 +20,7 @@ void prepare_signatures(Builder* b) {
         for (u32 k = 0; k < b->sig_count; ++k) dup |= b->sigs[k] == s;
         if (!dup) b->sigs[b->sig_count++] = s;
     }
+    if (!o->no_default_sigs) aot_add_signature_sets(b);     // NativeAOT runtime helpers (aot.h)
 }
 
 const SigHit* sig_hit_at(const Builder* b, Rva rva) {

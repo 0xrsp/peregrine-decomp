@@ -15,6 +15,8 @@ struct Dwarf;
 struct DwarfSections;
 struct GoPcln;
 struct Il2Info;
+struct NaoInfo;
+struct GvmInfo;
 
 struct Symbol {
     Rva rva;
@@ -38,6 +40,8 @@ struct Program {
     Dwarf* dwarf;                                 // DWARF of the image or its separate debug file, null when none
     DwarfSections* dwarf_secs;
     GoPcln* go;                                   // Go pclntab, null for non-Go binaries
+    NaoInfo* nao;                                 // .NET NativeAOT runtime metadata (analysis/nativeaot.h), or null
+    GvmInfo* gvm;                                 // GraalVM native-image heap (analysis/graalvm.h), or null
     MappedFile debug_file;                        // separate debug file (.gnu_debuglink / build-id), if used
     char debug_path[1024];                        // its path (UTF-8), "" when the image's own sections were used
     Rva* dbg_funcs; u32 dbg_func_count;           // DWARF subprograms, Go functions, Mach-O __eh_frame (sorted): seeds

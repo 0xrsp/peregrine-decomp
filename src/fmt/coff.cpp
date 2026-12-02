@@ -225,6 +225,15 @@ static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
             u32 width = 4;
             u64 add = 0;                    // subtracted P-relative bias (REL32_x: P + 4 + x)
             bool pc = false, rva = false, ptr_site = false;
+            // SECTION (0x0A, 16-bit section index) / SECREL (0x0B, offset in the section: TLS variables): their
+            // final values depend on the link, so the bytes stay as they are and only the fixup is recorded (the
+            // signature generator wildcards it; the NativeAOT allocation helpers address TLS this way).
+            if (type == 0x0A || type == 0x0B) {
+                width = type == 0x0A ? 2 : 4;
+                if ((u64)off + width <= s.raw_size && sym < c->nsyms)
+                    vec_push(&fixups, ObjFixup{ s.rva + off, RVA_NONE, (u8)width, 0 });
+                continue;
+            }
             if (x64) {
                 if (type == 0) continue;
                 if (type == 1) { width = 8; ptr_site = true; }

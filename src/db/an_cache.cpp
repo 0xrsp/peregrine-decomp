@@ -10,6 +10,7 @@
 #include "db/db.h"
 #include "fmt/il2cpp/il2.h"
 #include "sig/sig.h"
+#include "analysis/aot.h"
 #include <windows.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -355,6 +356,7 @@ void an_cache_key(const Program* p, const AnalysisOptions* opts, u8 out[32]) {
             char err[300];
             add_set(&k, o->sig_files[i] ? sig_cache_open(o->sig_files[i], err, sizeof(err)) : nullptr);
         }
+        if (!o->no_default_sigs) add_set(&k, aot_signature_set(p));     // NativeAOT runtime helpers (analysis/aot.h)
     }
     if (!sha256(k.m.data, k.m.count, out)) memset(out, 0, 32);
     vec_free(&k.m);

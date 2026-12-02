@@ -18,6 +18,8 @@ static const char* const NORETURN_IMPORTS[] = {
     "__fortify_fail", "__chk_fail", "__longjmp_chk", "siglongjmp", "pthread_exit", "err", "errx", "verr", "verrx",
     "__cxa_throw", "__cxa_rethrow", "__cxa_bad_cast", "__cxa_bad_typeid", "__cxa_pure_virtual", "__cxa_call_unexpected",
     "_Unwind_Resume", "_ZSt9terminatev", "__ubsan_handle_builtin_unreachable", "panic", "do_exit",
+    // .NET NativeAOT runtime helpers (named by the nativeaot signature set, analysis/aot_program.cpp)
+    "RhpThrowEx", "RhpThrowHwEx", "RhpRethrow", "RhpFallbackFailFast",
 };
 
 static bool is_noreturn_import(const char* name) {

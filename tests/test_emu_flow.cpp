@@ -124,6 +124,13 @@ const FlowSnippet s_snippets[] = {
     { "lea rsi, [r15 + 0x1080]\nlea rdi, [r15 + 0x1084]\nmov ecx, 0x60\nrep movsd", ED_DF },
     { "mov rdi, rsi\nmov ecx, 0x100\nxor eax, eax\nrep stosb\nmov ecx, 0x100\nrepe scasb" },
     { "mov ecx, 0x200\nlea rdi, [r15 + 0x100]\nmov rsi, rdi\nrepe cmpsq" },
+    { "mov ecx, 0x300\nrepne scasb" },
+    { "mov ecx, 0x100\nmov ax, word ptr [rdi + 0x80]\nrepne scasw" },
+    { "mov ecx, 0x100\nrepe cmpsb" },
+    { "lea rsi, [r15 + 0x1000]\nmov rdi, r15\nmov ecx, 0x200\nrep movsq\nlea rsi, [r15 + 0x1000]\nmov rdi, r15\n"
+      "mov ecx, 0x200\nrepe cmpsq\nmov byte ptr [r15 + 0x1FFD], 0x5A\nlea rsi, [r15 + 4]\nlea rdi, [r15 + 0x1003]\n"
+      "mov ecx, 0x1000\nrepe cmpsb" },
+    { "lea rdi, [r15 + 0x10]\nmov byte ptr [r15 + 0x1F00], 0xC3\nmov al, 0xC3\nmov ecx, 0x2000\nrepne scasb" },
 };
 
 }  // namespace
@@ -487,6 +494,23 @@ TEST(test_emu_rep_interrupt, "emu: rep string ops are interruptible") {
         CHECK(e.cpu.gpr[EMU_RCX] == 100 - 41 && e.cpu.gpr[EMU_RDI] == FL_DATA + 41 && (e.cpu.rflags & EMU_ZF) &&
               e.icount == 3 + 2 + 41 + 1);
     emu_free(&e);
+
+    // guard pages fire once, at the first element touching them, also on the bulk paths; resuming completes the op
+    const char* const guarded[] = { "mov ecx, 0x1100\nmov edi, 0x20000\nrep stosb\nint3",
+                                    "mov ecx, 0x1100\nmov edi, 0x20000\nmov esi, 0x30000\nrep movsb\nint3",
+                                    "mov ecx, 0x1100\nmov edi, 0x20000\nmov al, 1\nrepne scasb\nint3",
+                                    "mov ecx, 0x1100\nmov edi, 0x20000\nmov esi, 0x30000\nrepe cmpsb\nint3" };
+    for (u32 i = 0; i < ARRAY_COUNT(guarded); ++i) {
+        if (!fl_setup(&e, guarded[i])) return;
+        CHECK(emu_mem_protect(&e.mem, FL_DATA + 0x1000, 0x1000, EMU_PROT_RW | EMU_PROT_GUARD, nullptr) == EMU_MEM_OK);
+        why = emu_run(&e, nullptr);
+        CHECKF(why == EMU_STOP_EXCEPTION && e.stop.exc.vector == EMU_EXC_PF && e.stop.exc.fault_kind == EMU_FAULT_GUARD &&
+               e.stop.exc.va == FL_DATA + 0x1000 && e.cpu.gpr[EMU_RDI] == FL_DATA + 0x1000 && e.cpu.gpr[EMU_RCX] == 0x100,
+               "%s: %s rdi %llX rcx %llX", guarded[i], e.stop.msg, (unsigned long long)e.cpu.gpr[EMU_RDI],
+               (unsigned long long)e.cpu.gpr[EMU_RCX]);
+        CHECKF(fl_run_to(&e, EMU_EXC_BP) && e.cpu.gpr[EMU_RCX] == 0 && e.cpu.gpr[EMU_RDI] == FL_DATA + 0x1100, "%s", guarded[i]);
+        emu_free(&e);
+    }
 }
 
 TEST(test_emu_rep_speed, "emu: rep movs / stos / scas speed") {

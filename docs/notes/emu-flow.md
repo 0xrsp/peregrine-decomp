@@ -13,7 +13,8 @@ and "How to" to §6.18.
   memory, `[rsp]`, fs / gs, call / ret / indirect branches as snippets).
 - **String ops** (`ops_string.cpp`): `movs` / `stos` / `lods` / `cmps` / `scas` in b / w / d / q with `rep` / `repe` /
   `repne`, DF, 0x67 (esi / edi / ecx; results zero-extend), fs / gs override on the rsi operand (rdi is always ES = 0),
-  `xlat` (with override and 0x67). Bulk paths for `rep movs` / `rep stos` (DF = 0): page-sized pieces at once.
+  `xlat` (with override and 0x67). Bulk paths for `rep movs` / `stos` / `cmps` / `scas` (DF = 0): page-sized pieces at once (`memchr` for
+  `repne scasb`).
 - **Interruptible rep**: each iteration counts as one retired instruction; a handler call runs at most the run's
   remaining budget (`e->run_limit - e->icount`) and 16 384 iterations, then returns the new `EMU_EX_REPEAT`: rip stays
   at the instruction with rcx / rsi / rdi updated, as an interrupt leaves it. The run loop continues it without
@@ -48,7 +49,7 @@ and "How to" to §6.18.
 | `src/emu/cpu.h/.cpp` | `pad0` -> `fcw, fsw`; reset fcw = 0x27F; register rows `fcw` / `fsw` |
 | `src/emu/ops_core.cpp` | `int n` row and `op_int` removed (now in ops_system.cpp) |
 | `tests/emu_diff.h/.cpp` | run-to-end, `emu_diff_snippet` |
-| `tests/test_emu_flow.cpp` | 100 diff forms, 53 snippets, unit tests (cpuid, time / rand, int / privileged, fs / gs / 0x67, rep interruption, speed) |
+| `tests/test_emu_flow.cpp` | 100 diff forms, 58 snippets, unit tests (cpuid, time / rand, int / privileged, fs / gs / 0x67, rep interruption, guard pages, speed) |
 
 ## CPUID model (default)
 
@@ -103,9 +104,12 @@ Windows layer should put in the PEB / KUSER_SHARED_DATA / SYSTEM_BASIC_INFORMATI
 - **Every rep iteration is one retired instruction** (the clock and the instruction limit advance with the work, so a
   1 GiB memset can't hide behind "1 instruction"), and the instruction limit is exact mid-rep. The core's run loop got
   `EMU_EX_REPEAT` + `run_limit` for this (two small edits) instead of re-firing hooks per chunk.
-- **Bulk rep movs / stos only for DF = 0, 64-bit addressing, no forward overlap, within one page on each side**;
-  everything else (and any fault) goes element by element, so the bulk path can never change results. Memory hooks see
-  one access per piece instead of one per element.
+- **Bulk rep movs / stos / cmps / scas only for DF = 0, 64-bit addressing, no forward overlap, within one page on each
+  side**; everything else (and any fault) goes element by element, so the bulk path can never change results. One
+  exception to "retry element by element": a guard page fires once and loses its guard bit, so a bulk access that hits
+  one reports the fault right away (it is the first element's fault: the piece starts at the current element, same
+  address). Memory hooks see one access per piece instead of one per element; the scan paths read the whole piece, so
+  read hooks also see bytes past the terminating element (no architectural effect: same page).
 - **`int n` follows the Windows x64 IDT**: vectors 3, 4, 0x29 (`__fastfail`), 0x2C (assertion), 0x2D (debug service)
   trap with the vector (the Windows layer maps them: e.g. 0x2D skips a byte, 0x29 terminates); 0x2E goes to the
   syscall hook like `syscall` but leaves rcx / r11 alone; every other vector raises #GP with error code
@@ -133,16 +137,17 @@ Windows layer should put in the PEB / KUSER_SHARED_DATA / SYSTEM_BASIC_INFORMATI
 
 ## Measured (2026-12-01, release, machine shared with ~15 agent builds)
 
-- Differential: 240 registered forms (core 140 + this part's 100) x 3 000 random states, seed 777: 0
-  failing. 53 snippets x 48 states: 0 failing. Host: AMD (Zen) CPU, Windows 11 26300.
-- `rep movsb` 32 MiB (bulk): ~6 ms (~5.7 GB/s); `rep stosq` 32 MiB: ~10 ms (~3.2 GB/s, demand-zero pages getting
-  frames); `repne scasb` 4 Mi elements (element loop): ~43 ms (~98 M iterations/s). "emu: rep movs / stos / scas speed"
+- Differential: 240 registered forms (core 140 + this part's 100) x 3 000 random states, seeds 777 and 4242: 0
+  failing. 58 snippets x 48 states: 0 failing. Host: AMD (Zen) CPU, Windows 11 26300.
+- `rep movsb` 32 MiB (bulk): ~6 ms (~5.5 GB/s); `rep stosq` 32 MiB: ~11 ms (~3 GB/s, demand-zero pages getting
+  frames); `repne scasb` 4 Mi elements: ~43 ms element by element (~98 M iterations/s), < 1 ms with the bulk scan
+  (`memchr` over page pieces of zero pages); element loops in general ~100 M iterations/s. "emu: rep movs / stos / scas speed"
   prints them with `-v`.
 
 ## Known gaps
 
-- Element loops for `cmps` / `scas` / `lods` and DF = 1 copies run ~100 M iterations/s; bulk compare / scan paths
-  (memchr-style within a page) would help `repne scasb` strlen loops.
+- Element loops (`lods`, DF = 1, 0x67, page-crossing elements) run ~100 M iterations/s; no bulk path for DF = 1
+  (`std; rep movsb` memmove tails) yet.
 - 32-bit address wrap inside one rep piece (esi crossing 4 GiB) is handled per element only (bulk is off for 0x67).
 - Loading FS / GS selectors (`mov gs, ax`, `pop fs`) writes only the selector; on hardware it also reloads the base
   from the GDT. Windows user code doesn't do this; left as is.

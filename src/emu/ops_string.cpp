@@ -5,8 +5,8 @@
 // Long rep loops are interruptible: every iteration counts as one retired instruction, a handler call runs at most
 // the run's remaining instruction budget (e->run_limit) and CHUNK iterations, then returns EMU_EX_REPEAT with rip
 // still at the instruction and rcx / rsi / rdi updated, exactly as an interrupt or single-step trap leaves it on
-// hardware. A fault mid-loop leaves the completed iterations done. rep movs / stos with DF = 0 move page-sized pieces
-// at once (the element loop takes over for overlap, page crossings and faults, so results never differ).
+// hardware. A fault mid-loop leaves the completed iterations done. With DF = 0, rep movs / stos / cmps / scas work on
+// page-sized pieces at once (the element loop takes over for overlap, page crossings and faults: same results).
 #include "emu/emu_ops.h"
 
 namespace {
@@ -73,9 +73,15 @@ bool str_step(Emu* e, const StrCtx& c) {
 // Elements from `va` to the end of its page.
 u64 page_room(u64 va, u32 size) { return (EMU_PAGE - (va & (EMU_PAGE - 1))) / size; }
 
-// Bulk rep stos / movs (DF = 0, 64-bit addressing): up to `max` elements inside one page on each side. Returns the
-// elements done; 0 when the element loop must do the next one (piece too small, overlap, a fault to locate).
-u64 str_bulk(Emu* e, const StrCtx& c, u64 max) {
+// Bulk paths (DF = 0, 64-bit addressing): up to `max` elements inside one page on each side, moved / compared on the
+// host at once. Return the elements done; 0 when the element loop must do the next one (piece too small, overlap, a
+// fault to locate); BULK_FAULT when a guard page fired (the guard bit is gone, so the fault is reported now: it is the
+// first element's fault, same address, since the piece starts at the current element).
+constexpr i64 BULK_FAULT = -1;
+
+i64 bulk_failed(Emu* e) { return e->mem.fault.kind == EMU_FAULT_GUARD ? BULK_FAULT : 0; }
+
+i64 str_bulk_move(Emu* e, const StrCtx& c, u64 max) {
     u8 buf[EMU_PAGE];
     const u64 dst = e->cpu.gpr[EMU_RDI];
     u64 n = page_room(dst, c.size);
@@ -84,19 +90,62 @@ u64 str_bulk(Emu* e, const StrCtx& c, u64 max) {
         if (n < 2) return 0;
         const u64 v = e->cpu.gpr[EMU_RAX];
         for (u64 i = 0; i < n; ++i) memcpy(buf + i * c.size, &v, c.size);
-        if (!emu_mem_write(&e->mem, dst, buf, n * c.size)) return 0;
+        if (!emu_mem_write(&e->mem, dst, buf, n * c.size)) return bulk_failed(e);
         e->cpu.gpr[EMU_RDI] = dst + n * c.size;
-        return n;
+        return (i64)n;
     }
     const u64 src = e->cpu.gpr[EMU_RSI] + c.src_base;
     const u64 rs = page_room(src, c.size);
     if (n > rs) n = rs;
     const u64 bytes = n * c.size;
     if (n < 2 || (dst > src && dst < src + bytes)) return 0;    // forward overlap repeats the pattern: element loop
-    if (!emu_mem_read(&e->mem, src, buf, bytes) || !emu_mem_write(&e->mem, dst, buf, bytes)) return 0;
+    if (!emu_mem_read(&e->mem, src, buf, bytes) || !emu_mem_write(&e->mem, dst, buf, bytes)) return bulk_failed(e);
     e->cpu.gpr[EMU_RSI] += bytes;
     e->cpu.gpr[EMU_RDI] = dst + bytes;
-    return n;
+    return (i64)n;
+}
+
+u64 elem(const u8* p, u32 size) {
+    u64 v = 0;
+    memcpy(&v, p, size);
+    return v;
+}
+
+// repe / repne cmps / scas: reads the piece, finds the terminating element, sets the flags of its compare. *stop =
+// the condition ended the loop. Memory read hooks see the whole piece (also bytes past the terminating element).
+i64 str_bulk_scan(Emu* e, const StrCtx& c, u64 max, bool repne, bool* stop) {
+    u8 dbuf[EMU_PAGE], sbuf[EMU_PAGE];
+    const u64 dst = e->cpu.gpr[EMU_RDI];
+    u64 n = page_room(dst, c.size);
+    if (n > max) n = max;
+    u64 src = 0;
+    if (c.kind == S_CMPS) {
+        src = e->cpu.gpr[EMU_RSI] + c.src_base;
+        const u64 rs = page_room(src, c.size);
+        if (n > rs) n = rs;
+    }
+    if (n < 2) return 0;
+    const u64 bytes = n * c.size;
+    // the element loop reads [rsi] before [rdi]: keep that order so the first fault is the same one
+    if (c.kind == S_CMPS && !emu_mem_read(&e->mem, src, sbuf, bytes)) return bulk_failed(e);
+    if (!emu_mem_read(&e->mem, dst, dbuf, bytes)) return bulk_failed(e);
+    const u64 m = emu_mask(c.size), ax = e->cpu.gpr[EMU_RAX] & m;
+    u64 k = 0, a = 0, b = 0;
+    *stop = false;
+    if (c.kind == S_SCAS && c.size == 1 && repne) {        // strlen / memchr loops
+        const u8* hit = (const u8*)memchr(dbuf, (int)ax, n);
+        k = hit ? (u64)(hit - dbuf) : n - 1;
+    }
+    while (k < n) {
+        a = c.kind == S_CMPS ? elem(sbuf + k * c.size, c.size) : ax;
+        b = elem(dbuf + k * c.size, c.size);
+        ++k;
+        if ((a == b) == repne) { *stop = true; break; }
+    }
+    emu_flags_sub(&e->cpu, a, b, a - b, c.size);
+    e->cpu.gpr[EMU_RDI] = dst + k * c.size;
+    if (c.kind == S_CMPS) e->cpu.gpr[EMU_RSI] += k * c.size;
+    return (i64)k;
 }
 
 u32 op_string(Emu* e, const EmuInsn* in) {
@@ -116,17 +165,23 @@ u32 op_string(Emu* e, const EmuInsn* in) {
     if (budget > CHUNK) budget = CHUNK;
     const bool conditional = c.kind == S_CMPS || c.kind == S_SCAS;
     const bool repne = (in->prefix & EMU_PFX_REPNE) != 0;
-    const bool bulk = (c.kind == S_MOVS || c.kind == S_STOS) && c.step > 0 && c.asize == 8;
+    const bool bulk = c.kind != S_LODS && c.step > 0 && c.asize == 8;
     u64 n = 0;
     bool done = false;
     while (n < budget) {
         if (bulk) {
-            const u64 k = str_bulk(e, c, count < budget - n ? count : budget - n);
+            const u64 max = count < budget - n ? count : budget - n;
+            bool stop = false;
+            const i64 k = conditional ? str_bulk_scan(e, c, max, repne, &stop) : str_bulk_move(e, c, max);
+            if (k == BULK_FAULT) {
+                e->icount += n;
+                return emu_fault_mem(e);
+            }
             if (k) {
-                n += k;
-                count -= k;
+                n += (u64)k;
+                count -= (u64)k;
                 e->cpu.gpr[EMU_RCX] = count;
-                if (!count) { done = true; break; }
+                if (!count || stop) { done = true; break; }
                 continue;
             }
         }

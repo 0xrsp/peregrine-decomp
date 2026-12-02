@@ -1590,6 +1590,8 @@ static bool has_call(OutState* O, u32 v);
 // the signedness the variable-typing votes prefer: `a1 * 0x19660D + 0x3C6EF35F` with `int a1` is an int, so a logical
 // shift of it needs `(unsigned int)(...) >> 8`. 1 unsigned, 0 signed, 2 a literal that takes the other side's type,
 // -1 not known from the text (the votes decide).
+static u32 elem_of(OutState* O, u32 var);
+
 static int printed_uns(OutState* O, u32 v, u32 depth) {
     PirFunc* f = O->f;
     if (v == NONE || depth > 12) return -1;
@@ -1622,6 +1624,25 @@ static int printed_uns(OutState* O, u32 v, u32 depth) {
             if (d.size < 4) return 0;
             const int l = printed_uns(O, s[0], depth + 1);
             return l == 2 ? 0 : l;
+        }
+        case P_LOAD: {
+            // p[i] / *p through a typed pointer variable prints with the pointee's type (`int *` -> int)
+            if (d.aux || d.size < 4) return -1;
+            u32 pv = plain_var(O, s[0]);
+            if (pv == NONE && is_ssa(O, s[0]) && O->inl.data[s[0]]) {
+                const PirOp* ad = pir_def(f, s[0]);
+                if (ad && ad->kind == P_ADD && ad->nsrc >= 2) {
+                    pv = plain_var(O, ad->src[0]);
+                    if (pv == NONE || !elem_of(O, pv)) pv = plain_var(O, ad->src[1]);
+                }
+            }
+            if (pv == NONE || elem_of(O, pv) != d.size || O->vars.data[pv].tytext == NONE) return -1;
+            char t[64];
+            snprintf(t, sizeof(t), "%s", O->names.data + O->vars.data[pv].tytext);
+            size_t n = strlen(t);
+            while (n && (t[n - 1] == '*' || t[n - 1] == ' ')) t[--n] = 0;
+            const int k = int_type_text(t);
+            return k == (int)d.size ? 0 : k == -(int)d.size ? 1 : -1;
         }
         case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: {
             if (d.size < 4) return 0;                           // promoted to int

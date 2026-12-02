@@ -5,10 +5,12 @@
 #include "analysis/analysis.h"
 #include "core/arena.h"
 #include "core/file.h"
+#include "core/jobs.h"
 #include "core/sort.h"
 #include "core/vec.h"
 #include "fmt/image.h"
 #include <windows.h>
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +28,7 @@ enum Fin : u8 { FIN_NONE, FIN_ROT, FIN_ADD, FIN_XOR, FIN_NOT, FIN_MASK, FIN_MUL 
 // Byte folds the algorithms apply themselves (ported as written: `c >= 0x61 ? c - 0x20` also hits `{|}~`).
 enum Fold : u8 {
     FO_NONE, FO_UP_GE61, FO_UP_AZ, FO_LOW_AZ, FO_OR20, FO_OR21, FO_OR23, FO_OR60, FO_AND_DF, FO_XOR2, FO_XORF4,
-    FO_LOW_41_60, FO_LOW_41_5B, FO_LOW_LT61,
+    FO_LOW_41_60, FO_LOW_41_5B, FO_LOW_LT61, FO_COUNT
 };
 enum HintType : u8 { HN_NONE, HN_IMM, HN_ROT, HN_SHL, HN_SHR, HN_CRC32I, HN_CRCTAB, HN_OBF2 };
 enum RowFlags : u8 {
@@ -182,7 +184,7 @@ static_assert(ROW_COUNT <= 128, "rows are u8 ids and fit ApiHashSeed.rows");
 
 inline u32 ror32(u32 v, u32 r) { r &= 31; return r ? (v >> r) | (v << (32 - r)) : v; }
 
-inline u32 fold(u8 f, u32 c) {
+constexpr u32 fold_byte(u8 f, u32 c) {
     switch (f) {
     case FO_UP_GE61: return c >= 0x61 ? c - 0x20 : c;
     case FO_UP_AZ: return c >= 'a' && c <= 'z' ? c - 32 : c;
@@ -200,6 +202,22 @@ inline u32 fold(u8 f, u32 c) {
     default: return c;
     }
 }
+
+// Every fold maps a byte to a byte: one table per fold (hash_bytes) instead of a switch per hashed byte.
+struct FoldTables { u8 t[FO_COUNT][256]; };
+constexpr FoldTables make_fold_tables() {
+    FoldTables ft = {};
+    for (u32 f = 0; f < FO_COUNT; ++f)
+        for (u32 c = 0; c < 256; ++c) ft.t[f][c] = (u8)fold_byte((u8)f, c);
+    return ft;
+}
+constexpr FoldTables FOLDS = make_fold_tables();
+static_assert([] {
+    for (u32 f = 0; f < FO_COUNT; ++f)
+        for (u32 c = 0; c < 256; ++c)
+            if (fold_byte((u8)f, c) > 0xFF) return false;
+    return true;
+}(), "folds stay bytes");
 
 u32 crc_reflected(const u8* p, u32 n, u32 poly, u32 h) {
     for (u32 i = 0; i < n; ++i) {
@@ -284,27 +302,28 @@ u64 finish(const Row& r, u64 h) {
 // The hash of bytes for rows of a single name (module + function rows hash their parts with this too).
 u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
     u64 h = seed;
+    const u8* fl = FOLDS.t[r.fold];         // the row's byte fold (identity for FO_NONE)
     switch (r.kind) {
     case K_ROT:
     case K_MSF:
     case K_MSF_IV:
     case K_LOCKBIT3_MOD: {
         u32 x = (u32)h;
-        for (u32 i = 0; i < n; ++i) x = rot_step(r, x, fold(r.fold, p[i]));
+        for (u32 i = 0; i < n; ++i) x = rot_step(r, x, fl[p[i]]);
         h = x;
         break;
     }
     case K_MUL: {
         if (r.width == 64) {
             for (u32 i = 0; i < n; ++i) {
-                const u64 c = fold(r.fold, p[i]);
+                const u64 c = fl[p[i]];
                 h = r.order == 0 ? (r.op == OP_ADD ? h * r.k + c : (h * r.k) ^ c) : (r.op == OP_ADD ? (h + c) * r.k : (h ^ c) * r.k);
             }
         } else {
             u32 x = (u32)h;
             const u32 k = (u32)r.k;
             for (u32 i = 0; i < n; ++i) {
-                const u32 c = fold(r.fold, p[i]);
+                const u32 c = fl[p[i]];
                 x = r.order == 0 ? (r.op == OP_ADD ? x * k + c : (x * k) ^ c) : (r.op == OP_ADD ? (x + c) * k : (x ^ c) * k);
                 if (r.flags & RF_STEPXOR) x ^= (u32)r.fin_k;
             }
@@ -315,7 +334,7 @@ u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
     case K_CRC: {
         u32 x = (u32)h;
         for (u32 i = 0; i < n; ++i) {
-            const u8 c = (u8)fold(r.fold, p[i]);
+            const u8 c = (u8)fl[p[i]];
             x = crc_reflected(&c, 1, (u32)r.k, x);
         }
         h = x;
@@ -324,7 +343,7 @@ u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
     case K_CRC_PRE: {
         u32 x = (u32)h;
         for (u32 i = 0; i < n; ++i) {
-            x ^= fold(r.fold, p[i]);
+            x ^= fl[p[i]];
             for (u32 b = 0; b < 8; ++b) {
                 if (x & 1) x ^= (u32)r.k;
                 x >>= 1;
@@ -336,7 +355,7 @@ u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
     case K_CRC_MSB: {
         u32 x = (u32)h;
         for (u32 i = 0; i < n; ++i) {
-            x ^= fold(r.fold, p[i]) << 24;
+            x ^= (u32)fl[p[i]] << 24;
             for (u32 b = 0; b < 8; ++b) x = (x & 0x80000000u) ? (x << 1) ^ (u32)r.k : x << 1;
         }
         h = x;
@@ -347,7 +366,7 @@ u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
         u32 v = (u32)h;
         auto same = [&](u32 a) { return (((a >> 1) ^ (P * (a & 1))) >> 1) ^ (P * (((a >> 1) ^ (0x78 * (a & 1))) & 1)); };
         for (u32 i = 0; i < n; ++i) {
-            const u32 x = fold(r.fold, p[i]) ^ v;
+            const u32 x = fl[p[i]] ^ v;
             const u32 v1 = (x >> 1) ^ (P * (x & 1));
             const u32 v4 = same(same(same(v1)));
             v = (v4 >> 1) ^ (P * (v4 & 1));
@@ -466,7 +485,7 @@ u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
     case K_DEEDRAT: {
         u32 x = (u32)h;
         for (u32 i = 0; i < n; ++i) {
-            const u32 e = fold(r.fold, p[i]);
+            const u32 e = fl[p[i]];
             const u32 v = ((i + 1) & 1) ? (x << 5) ^ (x >> 1) ^ e : ~((x << 9) ^ (x >> 3) ^ e);
             x ^= v;
         }
@@ -476,7 +495,7 @@ u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
     case K_LOCKBIT4: {
         u32 x = (u32)h;
         for (u32 i = 0; i < n; ++i) {
-            const u32 c = fold(r.fold, p[i]);
+            const u32 c = fl[p[i]];
             const u32 m = i == 0 ? 0 : (i ^ 0x14BFu);
             x = m * ((i + 0x14BFu) * c + (x ^ c)) + c;
         }
@@ -631,27 +650,43 @@ BOOL CALLBACK dict_build(PINIT_ONCE, PVOID, PVOID*) {
 
 constexpr u32 OBF2_FIRST = 288, OBF2_LAST = 326;
 
-// Candidate lookup: a 64 Ki-bit filter on the low 16 bits, then a binary search.
+// Candidate lookup: a filter on the low bits (64 Ki to 16 Mi bits, about 64 per candidate so that it stays sparse: most
+// probes are misses), then a binary search.
 struct Lookup {
     struct Ent { u64 v; u32 cand; };
     Vec<Ent> ents;
-    u64 filter[1024];
-    void build(const ApiHashCand* c, u32 n, bool wide) {
-        memset(filter, 0, sizeof(filter));
+    u64* filter;
+    u64 mask;                       // filter bits - 1
+    bool build(const ApiHashCand* c, u32 n, bool wide) {
+        u32 count = 0;
+        for (u32 i = 0; i < n; ++i) count += c[i].wide == wide;
+        u32 log2 = 16;
+        while (log2 < 24 && (1ull << log2) < (u64)count * 64) ++log2;
+        mask = (1ull << log2) - 1;
+        filter = (u64*)calloc((size_t)1 << (log2 - 6), sizeof(u64));
+        if (!filter) return false;
         for (u32 i = 0; i < n; ++i) {
             if (c[i].wide != wide) continue;
             vec_push(&ents, Ent{ c[i].value, i });
-            filter[(c[i].value & 0xFFFF) >> 6] |= 1ull << (c[i].value & 63);
+            const u64 b = c[i].value & mask;
+            filter[b >> 6] |= 1ull << (b & 63);
         }
         if (ents.count > 1)
             qsort(ents.data, ents.count, sizeof(Ent), [](const void* x, const void* y) {
                 const u64 a = ((const Ent*)x)->v, b = ((const Ent*)y)->v;
                 return a < b ? -1 : a > b;
             });
+        return true;
+    }
+    void free_all() {
+        vec_free(&ents);
+        free(filter);
+        filter = nullptr;
     }
     // First entry with value v, NONE.
     u32 find(u64 v) const {
-        if (!(filter[(v & 0xFFFF) >> 6] & (1ull << (v & 63)))) return NONE;
+        const u64 b = v & mask;
+        if (!(filter[b >> 6] & (1ull << (b & 63)))) return NONE;
         u32 lo = 0, hi = ents.count;
         while (lo < hi) {
             const u32 mid = (lo + hi) / 2;
@@ -670,6 +705,48 @@ struct Hit {
     bool module;
 };
 
+// Dictionary names in one form (apihash_form), made once per crack and shared by every row / seed / key.
+struct FormedNames {
+    u8* bytes;
+    u32* off;               // name d: bytes + off[d], len[d] bytes (0: empty or too long, skipped)
+    u16* len;
+};
+
+bool formed_build(FormedNames* F, const ApiDict* D, u8 form) {
+    F->off = (u32*)malloc((size_t)(D->name_count ? D->name_count : 1) * sizeof(u32));
+    F->len = (u16*)malloc((size_t)(D->name_count ? D->name_count : 1) * sizeof(u16));
+    if (!F->off || !F->len) return false;
+    Vec<u8> b = {};
+    u8 buf[600];
+    for (u32 d = 0; d < D->name_count; ++d) {
+        const u32 n = apihash_form(D->names[d].name, form, buf, sizeof(buf));
+        F->off[d] = b.count;
+        F->len[d] = (u16)n;
+        if (!n) continue;
+        if (!vec_reserve(&b, b.count + n)) { vec_free(&b); return false; }
+        memcpy(b.data + b.count, buf, n);
+        b.count += n;
+    }
+    F->bytes = b.data;
+    return true;
+}
+
+void formed_free(FormedNames* F) {
+    free(F->bytes);
+    free(F->off);
+    free(F->len);
+    *F = FormedNames{};
+}
+
+// One piece of the search: a row x seed x form over the dictionary's names (or, `modules`, its module spellings
+// alone), with schemes base .. base + nk - 1 (XOR key k - 1 for k > 0).
+struct CrackUnit {
+    u64 seed;
+    u32 base, nk;
+    u8 row, form;
+    bool modules, custom;
+};
+
 struct Cracker {
     const ApiHashCand* c;
     Lookup l32, l64;
@@ -678,6 +755,8 @@ struct Cracker {
     const u32* keys; u32 key_count;             // distinct XOR keys (tried with the standard seed only)
     Vec<ApiHashScheme> schemes;
     Vec<Hit> hits;
+    const ApiDict* dict;
+    FormedNames formed[64];                     // by form (| the row's form0), the ones the units use
 
     // Is constant v one of group g's (or a constant of every group)?
     static bool applies(const ApiHashSeed* t, u32 n, u64 v, u32 g) {
@@ -694,8 +773,8 @@ struct Cracker {
 
     // h under the scheme at scheme_base (+ k for XOR key k): candidates it equals, when the seed (custom_seed) and the
     // key belong to their group.
-    void probe(u64 h, u8 width, u32 scheme_base, const char* name, const char* lib, bool module, u32 nkeys,
-               bool custom_seed, u64 seed) {
+    void probe(Vec<Hit>* out, u64 h, u8 width, u32 scheme_base, const char* name, const char* lib, bool module, u32 nkeys,
+               bool custom_seed, u64 seed) const {
         const Lookup& L = width == 64 ? l64 : l32;
         for (u32 k = 0; k < nkeys; ++k) {
             const u64 v = k ? h ^ keys[k - 1] : h;
@@ -703,11 +782,51 @@ struct Cracker {
                 const u32 ci = L.ents.data[e].cand;
                 if (custom_seed && !applies(seeds, seed_count, seed, c[ci].group)) continue;
                 if (k && !applies(kents, kent_count, keys[k - 1], c[ci].group)) continue;
-                vec_push(&hits, Hit{ ci, scheme_base + k, name, lib, module });
+                vec_push(out, Hit{ ci, scheme_base + k, name, lib, module });
             }
         }
     }
+
+    void run(const CrackUnit& u, Vec<Hit>* out) const {
+        const Row& r = ROWS[u.row];
+        const ApiDict* D = dict;
+        if (u.modules) {
+            u8 buf[600];
+            for (u32 m = 0; m < D->mod_count; ++m) {
+                const u32 len = apihash_form(D->mods[m], u.form, buf, sizeof(buf));
+                if (!len) continue;
+                probe(out, hash_bytes(r, buf, len, u.seed), r.width, u.base, nullptr, D->mods[m], true, u.nk, u.custom, u.seed);
+            }
+            return;
+        }
+        if (module_kind(r.kind)) {
+            for (u32 d = 0; d < D->name_count; ++d)
+                probe(out, module_hash(r, D->names[d].name, D->names[d].lib, u.seed), r.width, u.base, D->names[d].name,
+                      D->names[d].lib, false, u.nk, u.custom, u.seed);
+            return;
+        }
+        const FormedNames& F = formed[(u.form | r.form0) & 63];
+        for (u32 d = 0; d < D->name_count; ++d) {
+            if (!F.len[d]) continue;
+            probe(out, hash_bytes(r, F.bytes + F.off[d], F.len[d], u.seed), r.width, u.base, D->names[d].name, D->names[d].lib,
+                  false, u.nk, u.custom, u.seed);
+        }
+    }
 };
+
+// Workers take units in turn; each keeps its own hits (sorted together afterwards, so the order they come in is free).
+struct CrackWork {
+    const Cracker* K;
+    const CrackUnit* units;
+    u32 unit_count;
+    std::atomic<u32>* next;
+    Vec<Hit> hits;
+};
+
+void crack_worker(void* p) {
+    CrackWork* w = (CrackWork*)p;
+    for (u32 i; (i = w->next->fetch_add(1, std::memory_order_relaxed)) < w->unit_count;) w->K->run(w->units[i], &w->hits);
+}
 
 const u8 NAME_FORMS[] = { 0, AHN_NUL, AHN_UPPER, AHN_LOWER };
 const u8 SEEDED_FORMS[] = { 0, AHN_LOWER };     // with a custom seed (lazy_importer's basis, nocase option)
@@ -860,11 +979,14 @@ u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_c
     const ApiDict* D = apihash_dict();
     Cracker K = {};
     K.c = c;
-    K.l32.build(c, n, false);
-    K.l64.build(c, n, true);
     // Seeds first, keys behind them, each part sorted by (value, group).
     ApiHashSeed* ss = (ApiHashSeed*)malloc((size_t)(seed_count ? seed_count : 1) * sizeof(ApiHashSeed));
-    if (!ss) return 0;
+    if (!ss || !K.l32.build(c, n, false) || !K.l64.build(c, n, true)) {
+        free(ss);
+        K.l32.free_all();
+        K.l64.free_all();
+        return 0;
+    }
     u32 nseed = 0;
     for (u32 i = 0; i < seed_count; ++i)
         if (!seeds[i].key) ss[nseed++] = seeds[i];
@@ -898,7 +1020,9 @@ u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_c
         if (i == nseed || ss[i].value != ss[i - 1].value) vec_push(&keys, (u32)ss[i].value);
     K.keys = keys.data;
     K.key_count = keys.count;
-    u8 buf[600];
+    K.dict = D;
+    // The units in scheme order (scheme ids are what ties are decided by), then the work.
+    Vec<CrackUnit> units = {};
     Vec<u64> sl = {};
     for (u32 ri = 0; ri < nrows; ++ri) {
         const Row& r = ROWS[rows[ri]];
@@ -928,38 +1052,52 @@ u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_c
                                : custom ? (folded ? 1 : ARRAY_COUNT(SEEDED_FORMS))
                                : folded ? ARRAY_COUNT(FOLDED_FORMS) : ARRAY_COUNT(NAME_FORMS);
             for (u32 fi = 0; fi < nforms; ++fi) {
-                const u32 base = K.schemes.count;
+                vec_push(&units, CrackUnit{ sl.data[si], K.schemes.count, nk, rows[ri], forms[fi], false, custom });
                 for (u32 k = 0; k < nk; ++k)
                     vec_push(&K.schemes, ApiHashScheme{ rows[ri], forms[fi], sl.data[si], k ? keys.data[k - 1] : 0u });
-                for (u32 d = 0; d < D->name_count; ++d) {
-                    u64 h;
-                    if (mod_row) {
-                        h = module_hash(r, D->names[d].name, D->names[d].lib, sl.data[si]);
-                    } else {
-                        const u32 len = apihash_form(D->names[d].name, (u8)(forms[fi] | r.form0), buf, sizeof(buf));
-                        if (!len) continue;
-                        h = hash_bytes(r, buf, len, sl.data[si]);
-                    }
-                    K.probe(h, r.width, base, D->names[d].name, D->names[d].lib, false, nk, custom, sl.data[si]);
-                }
             }
             // Module names alone (LI_MODULE, ReflectiveLoader's KERNEL32DLL_HASH), once per row and seed.
             if (mod_row) continue;
             for (u32 fi = 0; fi < ARRAY_COUNT(MODULE_FORMS); ++fi) {
-                const u32 base = K.schemes.count;
+                vec_push(&units, CrackUnit{ sl.data[si], K.schemes.count, nk, rows[ri], MODULE_FORMS[fi], true, custom });
                 for (u32 k = 0; k < nk; ++k)
                     vec_push(&K.schemes, ApiHashScheme{ rows[ri], MODULE_FORMS[fi], sl.data[si], k ? keys.data[k - 1] : 0u });
-                for (u32 m = 0; m < D->mod_count; ++m) {
-                    const u32 len = apihash_form(D->mods[m], MODULE_FORMS[fi], buf, sizeof(buf));
-                    if (!len) continue;
-                    K.probe(hash_bytes(r, buf, len, sl.data[si]), r.width, base, nullptr, D->mods[m], true, nk, custom,
-                            sl.data[si]);
-                }
             }
         }
     }
     vec_free(&sl);
     vec_free(&uniq);
+    bool ok = true;
+    for (u32 i = 0; i < units.count && ok; ++i) {
+        const CrackUnit& u = units.data[i];
+        if (u.modules || module_kind(ROWS[u.row].kind)) continue;
+        FormedNames& F = K.formed[(u.form | ROWS[u.row].form0) & 63];
+        if (!F.off) ok = formed_build(&F, D, (u8)(u.form | ROWS[u.row].form0));
+    }
+    // Each unit hashes the whole dictionary: split them over workers when there are a few.
+    std::atomic<u32> next{ 0 };
+    const u32 nthreads = !ok ? 0 : units.count < 2 ? 1 : job_threads(units.count < 32 ? units.count : 32);
+    CrackWork* work = (CrackWork*)calloc(nthreads ? nthreads : 1, sizeof(CrackWork));
+    Job* jobs = (Job*)calloc(nthreads ? nthreads : 1, sizeof(Job));
+    if (work && jobs && nthreads) {
+        for (u32 t = 0; t < nthreads; ++t) work[t] = CrackWork{ &K, units.data, units.count, &next, {} };
+        for (u32 t = 1; t < nthreads; ++t) job_start(&jobs[t], crack_worker, &work[t]);
+        crack_worker(&work[0]);
+        for (u32 t = 1; t < nthreads; ++t) job_wait(&jobs[t]);
+        u32 total = 0;
+        for (u32 t = 0; t < nthreads; ++t) total += work[t].hits.count;
+        if (vec_reserve(&K.hits, total)) {
+            for (u32 t = 0; t < nthreads; ++t) {
+                if (work[t].hits.count) memcpy(K.hits.data + K.hits.count, work[t].hits.data, (size_t)work[t].hits.count * sizeof(Hit));
+                K.hits.count += work[t].hits.count;
+            }
+        }
+        for (u32 t = 0; t < nthreads; ++t) vec_free(&work[t].hits);
+    }
+    free(work);
+    free(jobs);
+    for (FormedNames& F : K.formed) formed_free(&F);
+    vec_free(&units);
     // Believe a scheme with two cracks, or one strong one without a key; candidates take the best believed scheme.
     struct Score { u32 count; bool strong; };
     Score* sc = (Score*)calloc(K.schemes.count ? K.schemes.count : 1, sizeof(Score));
@@ -1009,7 +1147,7 @@ u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_c
     vec_free(&keys);
     vec_free(&K.hits);
     vec_free(&K.schemes);
-    vec_free(&K.l32.ents);
-    vec_free(&K.l64.ents);
+    K.l32.free_all();
+    K.l64.free_all();
     return cracked;
 }

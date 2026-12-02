@@ -419,6 +419,10 @@ The pass runs last, after the bytecode pass (it keeps function ids), and scans x
     are tried, with name forms (as is, NUL, upper, lower; UTF-16 for module names), the standard seed plus the hash
     functions' `mov` / `xor` / `push` constants for seeded rows (only the rows their own function hints), and their
     `xor` / `cmp` imm32 as XOR keys (RecycledGate's `h == enc ^ key` compiles to `cmp h ^ enc, key`).
+  - Cracking (`apihash_crack`): each row x seed x form is a unit that hashes the whole dictionary; units run on up
+    to 32 workers. Scheme ids are handed out in the serial order and the hits are sorted before scoring, so results
+    don't depend on the threads. The dictionary's names are formed once per form, the byte folds are tables, and the
+    candidate filter has ~64 bits per candidate (16 Mi at most) so most probes of XOR keys miss without a search.
   - Belief: a scheme is believed with two cracks, or one strong one without a key; each candidate takes the
     believed scheme with the most cracks. Records keep the scheme (algorithm, form, seed, key); uncracked strong
     candidates keep the program's best scheme, and the workspace cracks them against a project's exports with it
@@ -2758,6 +2762,12 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   scroll), 1 px panel seams, taller centered table headers on a faint strip (`theme_table_headers` everywhere).
   Panel toolbars use `theme_segmented` (Disassembly | C, IL levels), `theme_tool_button` and `theme_tool_toggle`
   (one frame tall, so a row lines up) instead of radio buttons, SmallButton and checkboxes; shortcuts go in tooltips.
+- 2026-12-02 — API-hash cracking made parallel with identical output, not narrowed: libcef.dll (Chromium, 243 MB)
+  looked like API hashing (its own PE export parser, many hash loops) and the crack tried 1.03 M schemes (40 rows,
+  12 660 XOR keys, 126 k seeds, 62 588 candidates) for 142 s of a 181 s analysis (§14). The search is unchanged:
+  threads, forms built once, fold tables and a sparser candidate filter. Its ~16 k "lookups" there are chance matches
+  (two cracks believe a scheme, and with a million schemes some reach two by chance); a belief threshold that
+  grows with the number of schemes tried is in PLAN.md.
 
 ## 13. Open questions
 
@@ -2791,6 +2801,24 @@ With `PG_NO_JOBS=1` (one thread): export-pseudo-c 29.7 s (1.32x from the single-
 (2.6x). Peak working set of the bench run 0.4 → 1.1 GiB (parallel decompile). Baseline profile of export-pseudo-c
 (where the time went): emitter 33 % (of it 13 % in nested type decompiles), `pir_optimize` 25 %, `pir_lift` 22 %
 (code loads 7 %, summaries 7 %, prototypes 5 %), idioms 9 %, SSA 6 %; 40 % of all time in nested decompiles for types.
+
+### Parallel API-hash cracking (2026-12-02, release, 16 logical processors)
+
+Overwatch's `BlizzardBrowser\libcef.dll` (243 MB, 578 k functions): 40 rows hinted, 126 229 seeds (12 660 XOR keys),
+62 588 candidates (37 627 64-bit), 19 133 dictionary names → 190 k units, 1.03 M schemes, 4.05 G keyed probes and
+0.6 G seeded hashes. The crack input was captured once and replayed:
+
+| | Before | After, one thread (`PG_NO_JOBS=1`) | After |
+|---|---|---|---|
+| `apihash_crack` (replay) | 129.3 s | 45.6 s | 5.1–5.4 s |
+| `dynimports` pass | 142 s | | 10.3 s |
+| whole analysis (`info` total) | 181 s | | 25.4 s |
+
+The rest of `dynimports` there (~5 s) is finding hash functions (decodes for `hash_loop`, `hash_features`, ...). The
+results are identical: the replay's 62 588 results, and `dynimports` output before / after on libcef, System32
+ntdll / kernelbase / shell32 / mshtml, SysWOW64 ntdll / kernelbase, Deadlock client.dll / v8.dll and the dynimp /
+hashimp fixtures. Deadlock client.dll (58 MB, 185 k functions) has no walker: its 0.85 s is the call sweep.
+
 ### API hashing (2026-12-02, release, shared machine, 3 runs each, `dynimports` pass ms: dev before / this change)
 
 | Binary | Before | After | Notes |

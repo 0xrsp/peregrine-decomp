@@ -1361,6 +1361,9 @@ bool hash_loop(const Scan* S, u32 f, u32* mixer) {
 
 // `mov reg, gs:[60h]` (x64) / `mov reg, fs:[30h]` (x86): the PEB.
 bool peb_read(const Scan* S, const Insn& in) {
+    // Screen: the segment override byte (65h gs / 64h fs) is in the instruction, else it can't be one.
+    const u32 n = avail_at(S->img, in.rva);
+    if (!memchr(S->img->mem + in.rva, S->x64 ? 0x65 : 0x64, n < in.len ? n : in.len)) return false;
     Dec d;
     if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2) return false;
     const ZydisDecodedOperand& o = d.op[1];

@@ -2,6 +2,7 @@
 // ordinal, handle and pointer globals, resolver wrappers, lazy_importer-style FNV-1a export hashes cracked against
 // System32 and against a project's programs; projects of unrelated binaries (project_add_spec, project-new).
 #include "test.h"
+#include "analysis/apihash.h"
 #include "analysis/dynimport.h"
 #include "analysis/lowlevel.h"
 #include "api/api.h"
@@ -103,7 +104,8 @@ TEST(test_dynimport_sites, "dynimports: sites") {
                         a->dynimports[i].use != RVA_NONE;
         CHECKF(mul_hash == 1, "%s: uncracked hash with its call site", exe);
         const DynImport* t64 = find_dyn(a, DI_HASH, "GetTickCount64");
-        CHECKF(t64 && t64->basis == 0x5D21E0A3u && t64->hash == 0x6FA16531u && t64->use != RVA_NONE, "%s: cracked hash", exe);
+        CHECKF(t64 && t64->seed == 0x5D21E0A3u && t64->hash == 0x6FA16531u && t64->use != RVA_NONE &&
+                   t64->algo == apihash_algo_find("fnv1a") && (t64->flags & DIF_STRONG), "%s: cracked hash", exe);
 
         // load_via(): through a looked-up lookup function (its result, its global) and an imported one (wgl: one argument)
         const char* via[] = { "fx_via_result", "fx_via_global", "glFxture" };
@@ -137,7 +139,7 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         n = mul ? an_auto_comment(a, mul->use, buf, sizeof(buf)) : nullptr;
         CHECKF(n && strstr(n, "fx_exported_mul"), "%s: use comment", exe);
         n = t64 ? an_auto_comment(a, t64->site, buf, sizeof(buf)) : nullptr;
-        CHECKF(n && strstr(n, "GetTickCount64") && strstr(n, "FNV-1a"), "%s: hash comment", exe);
+        CHECKF(n && strstr(n, "GetTickCount64") && strstr(n, "fnv1a"), "%s: hash comment %s", exe, n ? n : "-");
 
         // Decompiler: calls through the global and right after GetProcAddress print the export's name.
         CmdOut o;

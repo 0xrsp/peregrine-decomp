@@ -58,8 +58,17 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen hos
 - **Analysis**: feed VSA results back into the analysis (indirect jumps / calls); jump-reached fragments that analysis
   splits into their own function (deadlock.exe sub_140011B60) should belong to their parent.
 - **Run-time imports** (DESIGN.md §6.5):
-  - Other API-hash schemes: ROR13 (shellcode), CRC32, djb2, FNV-1a 64, and hashes computed through shift-add
-    sequences instead of `imul`.
+  - API hashing left over (the catalog covers the rest, DESIGN.md §12 2026-12-02):
+    - Algorithms outside the catalog: run the walker in the emulator's function mode (x64) against a fake PEB whose
+      loader list holds the real System32 DLLs mapped at their bases; the export address table read it makes
+      names the export, whatever the hash. Would also run SysWhispers / RecycledGate stubs up to the `syscall`.
+    - Data-only hashes: donut's instance (`iv`, then `maru(api) ^ maru(dll)` per API, plaintext before the encrypted
+      part); hash arrays walked by a loop (a table of dwords passed to the resolver).
+    - SysWhispers 1: per-build SSN chains (`cmp [rax+120h], build` ... `mov eax, ssn`) against j00ru's tables.
+    - Hell's Gate `HellDescent(...)` calls named through `HellsGate(table.X.wSystemCall)` (the entry's hash).
+    - Plain-string walkers (peb_lookup, FreshyCalls' `CallSyscall("NtX")`, BananaPhone's `GetSysID("NtX")`) as
+      resolvers by name; HashDB rows not ported (chrysalis, d0nut, danabot, single_camper, murmur2_lummas, crc64).
+    - CallObfuscator (`.cobf` TLS callback rewriting the IAT) and VMProtect / Themida import stubs.
   - Names held in a table and resolved in a loop (`try_get_function_slow`, CRT `module_names` arrays).
   - Names from stack strings or decrypted at run time (xorstr): needs the emulator's function mode.
   - `LdrGetProcedureAddress` / `MmGetSystemRoutineAddress` (`ANSI_STRING` / `UNICODE_STRING` arguments).

@@ -3,6 +3,7 @@
 // pool and stored as offsets; everything else is POD copied as is.
 #include "db/an_cache.h"
 #include "analysis/crypto.h"
+#include "analysis/apihash.h"
 #include "analysis/dynimport.h"
 #include "analysis/lowlevel.h"
 #include "analysis/objc.h"
@@ -34,7 +35,7 @@ static_assert(sizeof(SegRun) == 12, "SegRun changed: update the table rows in db
 static_assert(sizeof(CryptoHit) == 40, "CryptoHit changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(SyscallSite) == 24, "SyscallSite changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(OverlapInsn) == 16, "OverlapInsn changed: update the table rows in db/an_cache.cpp");
-static_assert(sizeof(DynImport) == 48, "DynImport changed: update the table rows in db/an_cache.cpp");
+static_assert(sizeof(DynImport) == 64, "DynImport changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(SwitchTable) == 32, "SwitchTable changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(EhFunc) == 60, "EhFunc changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(EhScope) == 28, "EhScope changed: update the table rows in db/an_cache.cpp");
@@ -298,7 +299,7 @@ bool validate(const Analysis* a, u32 mem) {
     for (u32 i = 0; i < a->dynimport_count; ++i) {
         const DynImport& d = a->dynimports[i];
         if ((d.func != NONE && d.func >= a->func_count) || d.site >= mem || (d.slot != RVA_NONE && d.slot >= mem) ||
-            (d.use != RVA_NONE && d.use >= mem))
+            (d.use != RVA_NONE && d.use >= mem) || d.algo >= apihash_algo_count())
             return false;
     }
     return true;

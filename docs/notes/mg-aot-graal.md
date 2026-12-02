@@ -16,7 +16,7 @@ no `an_cache.cpp` row were needed.
 | Types | MethodTables: seeds from frozen objects' types and the TypeMap, closure over base / interface pointers, then a strict scan of the hydrated region (base type known, ≥ 1 code slot, ≤ 2 data slots for generic dictionaries, nulls ≤ code slots); names from the reflection metadata via the TypeMap hashtable + CommonFixupsTable; arrays as `Elem[]` | Hubs (`java.lang.Class` / `DynamicHub` objects: header decodes to the Class hub) with `DynamicHub.name` |
 | Strings | Frozen `System.String` objects in `FrozenObjectRegion` (206) → exact-length UTF-16 `StrLit`s at the characters, xrefs copied from the object, object labelled IDA-style | `java.lang.String` objects (byte[] + coder: Latin-1 / UTF-16), verified with the stored hash code → `StrLit`s + xrefs, objects labelled |
 | Code refs | ordinary rip-relative operands / relocations | `[r14 + disp]` (heap base register) and, in GraalVM 21, `mov reg, imm` heap offsets that are then added to r14 → xrefs to known objects only |
-| Method names | Stack-trace map (blob 27) + metadata (blob 13) → `SYM_DEBUG` `Namespace.Type::Method` + seeds | `-g`: CodeView in a PDB next to the exe → the existing PDB reader (nothing new needed) |
+| Method names | Stack-trace map (blob 27) + metadata (blob 13) → `SYM_DEBUG` `Namespace.Type::Method` + seeds; virtual methods still unnamed (all of them on trimmed builds) from the MethodTable that introduces / overrides the slot: `Type::ToString` / `Equals` / `GetHashCode` for System.Object's slots 0–2, else `Type::vslot_N` | `-g`: CodeView in a PDB next to the exe → the existing PDB reader (nothing new needed) |
 | Runtime helpers | `data/sigs/runtime/nativeaot_x64.pgsig` from the runtime libraries of .NET 8.0.34 / 9.0.23 / 10.0.15 (`Runtime.WorkstationGC.lib` + `bootstrapper.obj`), loaded only for NativeAOT images; `RhpThrowEx`, `RhpThrowHwEx`, `RhpRethrow`, `RhpFallbackFailFast` in the noreturn list | — |
 | Front ends | `info` lines, Summary panel "Runtime" row, new `runtime` command (`sections` / `types` / `strings` / `methods`, `--filter`, paging, JSON) | same |
 
@@ -96,6 +96,8 @@ Fixtures: `tools/aot/nao/Program.cs` (class hierarchy, interface, generic, excep
   whose slots are all null (`ArrayPool<Bool>`, …).
 - Method names (.NET 10 st): 1 631 names, all at PDB symbol addresses; the PDB has 2 902 managed + native code publics
   (the rest: `GetFieldHelper`s, compiler stubs, C++ runtime — the latter partly named by the signature set).
+- Functions with a `Type::` name: .NET 10 st 2 219 (48 of them `vslot_`); nost builds 1 098 / 876 / 812 for .NET 8 / 9 / 10
+  (452 / 261 / 237 `vslot_` names, the rest from the signature set and Object's three slots, e.g. `Shape::ToString`).
 - Signature set: 2 333 signatures (5 919 functions; 2 242 duplicates across the three versions); 776–826 functions
   named per image incl. `RhpNewFast`, `RhpNewArrayFast` (10), `RhpThrowEx` / `RhpRethrow` (noreturn), write barriers
   (`RhpAssignRef`, `RhpCheckedAssignRef`, …), `RhpPInvoke`, `RhpStackProbe`, GC internals.
@@ -158,7 +160,8 @@ Fixtures: `tools/aot/nao/Program.cs` (class hierarchy, interface, generic, excep
 
 - NativeAOT: generic instantiation MethodTables have no names (the TypeMap maps definitions only; names would need
   GenericDefinition / GenericComposition optional fields); method names on `nost` builds only for runtime helpers
-  (signatures) — reflection `InvokeMap` names and vtable-slot naming (`Type::vslot_N`) not done; MethodTables are not
+  (signatures) and virtual slots (`Type::vslot_N`; abstract-method throw stubs shared by several slots get the first
+  type's name) — reflection `InvokeMap` names not done; MethodTables are not
   turned into `types/` records / vtables for virtual-call naming (MANAGED.md "Later"); x86 (win-x86) NativeAOT
   untested (code is pointer-size generic); .NET 7 (module header 8) mapped but untested (no fixture).
 - GraalVM: stripped images get no method names — SubstrateVM keeps method names for stack traces in its CodeInfo

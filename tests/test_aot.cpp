@@ -172,6 +172,8 @@ TEST(test_aot_nativeaot_fixtures, "aot: NativeAOT fixtures (corpus)") {
         const u32 lit = find_string(&a, " with area ");
         CHECKF(lit != NONE && a.strings[lit].enc == STR_UTF16, "%s: short literal", x.file);
         if (x.st) CHECKF(func_named(&a, "PeregrineFixture.Circle::Area") != NONE, "%s: method names", x.file);
+        else CHECKF(func_named(&a, "PeregrineFixture.Circle::vslot_3") != NONE && func_named(&a, "PeregrineFixture.Shape::ToString") != NONE,
+                    "%s: virtual methods named from the MethodTables", x.file);
         // Runtime helpers named by the signature set; the throw helpers never return.
         const u32 newfast = func_named(&a, "RhpNewFast"), thr = func_named(&a, "RhpThrowEx");
         CHECKF(newfast != NONE, "%s: RhpNewFast", x.file);

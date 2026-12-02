@@ -55,6 +55,70 @@ Rva* merge_rvas(Program* p, const Rva* old, u32 old_count, Vec<Rva>* add, u32* c
     return out;
 }
 
+// Virtual methods without a stack-trace name (trimmed builds, hidden entries) get one from the MethodTable that
+// introduces or overrides them: Type::ToString / Equals / GetHashCode for System.Object's three slots, else
+// Type::vslot_N. Base types first, so an inherited slot keeps the name of the type that defined it.
+void name_vtable_slots(Program* p, const NaoInfo* n, Vec<AotName>* names, Vec<Rva>* seeds) {
+    const Image* img = &p->img;
+    const u32 ptr = image_ptr_size(img);
+    Vec<Rva> named = {};
+    for (u32 i = 0; i < names->count; ++i) vec_push(&named, names->data[i].rva);
+    for (u32 i = 0; i < p->sym_count; ++i) vec_push(&named, p->syms[i].rva);
+    if (named.count > 1) {
+        Rva* tmp = (Rva*)malloc((size_t)named.count * sizeof(Rva));
+        if (tmp) radix_sort_u32(named.data, tmp, named.count);
+        free(tmp);
+        vec_unique(&named);
+    }
+    auto is_named = [&](Rva r) {
+        u32 lo = 0, hi = named.count;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (named.data[mid] < r) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo < named.count && named.data[lo] == r;
+    };
+    auto slot = [&](const NaoMethodTable* mt, u32 i) -> Rva {
+        u64 va = 0;
+        const u64 at = (u64)mt->rva + 16 + ptr + (u64)i * ptr;
+        if (i >= mt->slots || at + ptr > img->mem_size) return RVA_NONE;
+        memcpy(&va, img->mem + at, ptr);
+        return image_rva(img, va);
+    };
+    // Depth of each MethodTable in its base chain (capped: crafted cycles).
+    Vec<u32> order = {};
+    for (u32 i = 0; i < n->mt_count; ++i) {
+        u32 depth = 0;
+        for (const NaoMethodTable* m = &n->mts[i]; m && depth < 64; ++depth)
+            m = m->related != RVA_NONE && (m->flags & NAO_MT_KIND_MASK) == 0 ? nao_mt_at(n, m->related) : nullptr;
+        vec_push(&order, depth << 20 | i);
+    }
+    if (order.count > 1) {
+        u32* tmp = (u32*)malloc((size_t)order.count * sizeof(u32));
+        if (tmp) radix_sort_u32(order.data, tmp, order.count);
+        free(tmp);
+    }
+    static const char* const object_slots[] = { "ToString", "Equals", "GetHashCode" };
+    char buf[600];
+    for (u32 k = 0; k < order.count; ++k) {
+        const NaoMethodTable* mt = &n->mts[order.data[k] & 0xFFFFF];
+        if (!mt->name || (mt->flags & NAO_MT_KIND_MASK)) continue;
+        const NaoMethodTable* base = mt->related != RVA_NONE ? nao_mt_at(n, mt->related) : nullptr;
+        for (u32 i = 0; i < mt->slots && i < 4096; ++i) {
+            const Rva t = slot(mt, i);
+            if (t == RVA_NONE || !image_is_exec(img, t) || is_named(t)) continue;
+            if (base && slot(base, i) == t) continue;
+            if (i < 3) snprintf(buf, sizeof(buf), "%s::%s", mt->name, object_slots[i]);
+            else snprintf(buf, sizeof(buf), "%s::vslot_%u", mt->name, i);
+            vec_push(names, AotName{ t, arena_strdup(&p->arena, buf, strlen(buf)) });
+            vec_push(seeds, t);     // a target reached from several types keeps the first (base-most) name
+        }
+    }
+    vec_free(&order);
+    vec_free(&named);
+}
+
 void attach_nao(Program* p) {
     NaoInfo* n = arena_push_array<NaoInfo>(&p->arena, 1);
     if (!n || !nao_open(n, &p->arena, &p->img)) return;
@@ -75,6 +139,7 @@ void attach_nao(Program* p) {
         vec_push(&names, AotName{ n->methods[i].rva, n->methods[i].name });
         vec_push(&seeds, n->methods[i].rva);
     }
+    name_vtable_slots(p, n, &names, &seeds);
     merge_symbols(p, &names);
     p->dbg_funcs = merge_rvas(p, p->dbg_funcs, p->dbg_func_count, &seeds, &p->dbg_func_count);
     vec_free(&names);

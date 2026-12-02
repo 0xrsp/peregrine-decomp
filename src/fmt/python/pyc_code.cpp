@@ -479,7 +479,7 @@ void py_dis_code(PyOut* o, const PyMarshal* m, u32 code_index, u32 ver) {
         }
         offset_width = dec_width(n >= 2 && n - 2 > 9999 ? n - 2 : 9999);
         label_width = 4 + dec_width(labels.count);
-    } else if (ver >= 0x0308) {
+    } else if (ver >= 0x0307) {              // 3.7+: widths grow for line numbers >= 1000 / offsets >= 10000
         if (ver < 0x030B || nls) {
             i64 maxl = 0;
             for (u32 i = 0; i < nls; ++i) if (ls[i].line > maxl) maxl = ls[i].line;
@@ -494,7 +494,6 @@ void py_dis_code(PyOut* o, const PyMarshal* m, u32 code_index, u32 ver) {
     i64 ext = 0;
     bool first_line = true;
     i32 cur_line = -1;
-    char argbuf[4096];
     for (u32 off = 0; off < n;) {
         PyIns in;
         i64 next;
@@ -546,9 +545,13 @@ void py_dis_code(PyOut* o, const PyMarshal* m, u32 code_index, u32 ver) {
             snprintf(tmp, sizeof(tmp), "%lld", (long long)in.arg);
             const u32 excess = ver >= 0x030D && nl > 20 ? nl - 20 : 0;
             pad_left(o, tmp, 5 > excess ? 5 - excess : 0);
-            PyOut a = py_out(argbuf, sizeof(argbuf));
-            py_argrepr(&a, t, ver, m, c, &in, py_label_of, &labels);
-            if (a.len) { py_puts(o, " ("); py_put(o, a.buf, a.len); py_putc(o, ')'); }
+            // argrepr straight into the output (constants can be long): " (" is taken back when it is empty.
+            const u32 mark = o->len;
+            py_puts(o, " (");
+            const u32 at = o->len;
+            py_argrepr(o, t, ver, m, c, &in, py_label_of, &labels);
+            if (o->len == at && !o->full) { o->len = mark; o->buf[mark] = 0; }
+            else py_putc(o, ')');
         }
         // rstrip
         while (o->len > line_begin && o->buf[o->len - 1] == ' ') o->buf[--o->len] = 0;

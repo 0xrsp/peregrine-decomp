@@ -56,7 +56,7 @@ struct PyObj {
 // One code object as written (object ids; PY_NO_OBJ = absent in this version). For 3.11+ the varnames / cellvars /
 // freevars tuples are synthesized from co_localsplusnames / co_localspluskinds (like CPython's accessors).
 struct PyCode {
-    u32 obj;                    // the PYT_CODE object
+    u32 obj;                    // the PYT_CODE object; PY_NO_OBJ = incomplete (the read failed inside it): skip it
     u32 parent;                 // enclosing code index (the code whose co_consts holds this one), PY_NO_OBJ = root
     i32 argcount, posonlyargcount, kwonlyargcount, nlocals, stacksize, firstlineno;
     u32 flags;

@@ -25,9 +25,13 @@ struct Text {
     u64 n;
 };
 
+// Fixture root: the committed fixtures (tests/fixtures/managed/python) or the stdlib corpus.
+char g_root[600];
+
 bool read_text(const char* rel, Text* t) {
-    char p[600];
-    t->s = (char*)mgfx_read(mgfx_path(rel, p, sizeof(p)), &t->n);
+    char p[800];
+    snprintf(p, sizeof(p), "%s/%s", g_root, rel);
+    t->s = (char*)mgfx_read(p, &t->n);
     if (!t->s) return false;
     t->s = (char*)realloc(t->s, t->n + 1);
     t->s[t->n] = 0;
@@ -144,7 +148,6 @@ void insn_text(PyOut* o, const PyMarshal* m, u32 ci, u32 ver, const char* path) 
     u32 n;
     const u8* code = (const u8*)py_str(m, c.code, &n);
     i64 ext = 0;
-    char arb[4096];
     for (u32 off = 0; off < n;) {
         PyIns in;
         i64 next;
@@ -158,9 +161,7 @@ void insn_text(PyOut* o, const PyMarshal* m, u32 ci, u32 ver, const char* path) 
             else py_puts(o, "->None");
         }
         py_putc(o, '\t');
-        PyOut a = py_out(arb, sizeof(arb));
-        py_argrepr(&a, t, ver, m, &c, &in, py_label_of, &labels);
-        py_put(o, a.buf, a.len);
+        py_argrepr(o, t, ver, m, &c, &in, py_label_of, &labels);
         py_putc(o, '\n');
         ext = next;
         off += in.size;
@@ -168,24 +169,82 @@ void insn_text(PyOut* o, const PyMarshal* m, u32 ci, u32 ver, const char* path) 
     py_labels_free(&labels);
 }
 
-// Compares `mine` against `truth` line by line; prints the first difference. Returns true when equal.
+// The elements of every "frozenset({...})" sorted: CPython prints a frozenset in hash order, and string hashes
+// depend on the interpreter's hash seed, so the order is not a property of the pyc (we print marshal order).
+void canon_frozensets(char* s) {
+    for (char* p = strstr(s, "frozenset({"); p; p = strstr(p + 1, "frozenset({")) {
+        char* body = p + 11;
+        // Split at top-level ", " up to the matching '}'.
+        char* parts[512];
+        u32 np = 0, depth = 0;
+        char q = 0;
+        char* start = body;
+        char* e = body;
+        for (; *e; ++e) {
+            if (q) { if (*e == '\\' && e[1]) ++e; else if (*e == q) q = 0; continue; }
+            if (*e == '\'' || *e == '"') q = *e;
+            else if (*e == '(' || *e == '[' || *e == '{') ++depth;
+            else if (*e == ')' || *e == ']') --depth;
+            else if (*e == '}') { if (!depth) break; --depth; }
+            else if (*e == ',' && !depth && e[1] == ' ' && np < 511) { *e = 0; parts[np++] = start; start = e + 2; }
+        }
+        if (!*e) return;
+        const char saved = *e;
+        *e = 0;
+        if (np < 512) parts[np++] = start;
+        qsort(parts, np, sizeof(char*), cmp_str);
+        const size_t len = (size_t)(e - body);
+        char* tmp = (char*)malloc(len + 1);
+        size_t at = 0;
+        for (u32 k = 0; k < np; ++k) {
+            const size_t l = strlen(parts[k]);
+            memcpy(tmp + at, parts[k], l);
+            at += l;
+            if (k + 1 < np) { tmp[at++] = ','; tmp[at++] = ' '; }
+        }
+        memcpy(body, tmp, at);
+        free(tmp);
+        *e = saved;
+    }
+}
+
+bool same_line(const char* a, u32 an, const char* b, u32 bn) {
+    if (an == bn && !memcmp(a, b, an)) return true;
+    if (an != bn || !strstr(a, "frozenset({")) return false;
+    char* x = (char*)malloc(an + 1);
+    char* y = (char*)malloc(bn + 1);
+    memcpy(x, a, an); x[an] = 0;
+    memcpy(y, b, bn); y[bn] = 0;
+    canon_frozensets(x);
+    canon_frozensets(y);
+    const bool same = !strcmp(x, y);
+    free(x);
+    free(y);
+    return same;
+}
+
+// Compares `mine` against `truth` line by line (frozenset element order ignored); prints the first difference.
 bool same_text(const char* what, const char* mine, const char* truth, u32 truth_len, bool print) {
     u32 line = 1;
     const char* a = mine;
     const char* b = truth;
     const char* be = truth + truth_len;
-    while (*a && b < be && *a == *b) { if (*a == '\n') ++line; ++a; ++b; }
-    if (!*a && b == be) return true;
-    if (!print) return false;
-    const char* al = a;
-    while (al > mine && al[-1] != '\n') --al;
-    const char* bl = b;
-    while (bl > truth && bl[-1] != '\n') --bl;
-    const char* ae = strchr(al, '\n');
-    const char* bee = (const char*)memchr(bl, '\n', (size_t)(be - bl));
-    printf("    %s: line %u differs\n      mine:  %.*s\n      truth: %.*s\n", what, line, (int)(ae ? ae - al : (int)strlen(al)), al,
-           (int)(bee ? bee - bl : be - bl), bl);
-    return false;
+    for (;;) {
+        const char* ae = strchr(a, '\n');
+        const u32 al = ae ? (u32)(ae - a) : (u32)strlen(a);
+        const char* bee = (const char*)memchr(b, '\n', (size_t)(be - b));
+        const u32 bl = bee ? (u32)(bee - b) : (u32)(be - b);
+        if (!same_line(a, al, b, bl) || (!ae) != (!bee)) {
+            if (print)
+                printf("    %s: line %u differs\n      mine:  %.*s\n      truth: %.*s\n", what, line, (int)(al > 400 ? 400 : al), a,
+                       (int)(bl > 400 ? 400 : bl), b);
+            return false;
+        }
+        if (!ae) return true;
+        a = ae + 1;
+        b = bee + 1;
+        ++line;
+    }
 }
 
 struct PycFile {
@@ -196,8 +255,9 @@ struct PycFile {
 };
 
 bool open_pyc(const char* rel, Arena* a, PycFile* f) {
-    char p[600];
-    f->data = mgfx_read(mgfx_path(rel, p, sizeof(p)), &f->size);
+    char p[800];
+    snprintf(p, sizeof(p), "%s/%s", g_root, rel);
+    f->data = mgfx_read(p, &f->size);
     if (!f->data) return false;
     if (!py_pyc_detect(f->data, f->size)) return false;
     bool exact;
@@ -219,21 +279,25 @@ const char* next_section(const Text* t, const char** cur, const char* path, u32*
     return s;
 }
 
-void check_pyc(const char* dir, const char* stem, const char* pyc_name, Arena* a, Big* big, u32* files, u32* objs) {
+struct Tally {
+    u32 files, objs, bad_files;
+};
+
+void check_pyc(const char* dir, const char* stem, const char* pyc_name, Arena* a, Big* big, Tally* tally) {
     char rel[300];
-    snprintf(rel, sizeof(rel), "python/%s/%s", dir, pyc_name);
+    snprintf(rel, sizeof(rel), "%s/%s", dir, pyc_name);
     PycFile f = {};
     arena_reset(a);
     const bool ok = open_pyc(rel, a, &f);
     CHECKF(ok, "pyc %s opens (%s)", rel, f.m.err);
-    if (!ok) { free(f.data); return; }
+    if (!ok) { free(f.data); ++tally->bad_files; return; }
     Text ins = {}, dis = {};
-    snprintf(rel, sizeof(rel), "python/%s/%s.insns.txt", dir, stem);
+    snprintf(rel, sizeof(rel), "%s/%s.insns.txt", dir, stem);
     const bool have_ins = read_text(rel, &ins);
-    snprintf(rel, sizeof(rel), "python/%s/%s.dis.txt", dir, stem);
+    snprintf(rel, sizeof(rel), "%s/%s.dis.txt", dir, stem);
     const bool have_dis = read_text(rel, &dis);
     CHECKF(have_ins && have_dis, "ground truth for %s/%s", dir, stem);
-    ++*files;
+    ++tally->files;
     // Code object count from the dis header ("..., N code objects").
     const char* nco = have_dis ? strstr(dis.s, "marshal version") : nullptr;
     u32 expect = 0;
@@ -248,8 +312,8 @@ void check_pyc(const char* dir, const char* stem, const char* pyc_name, Arena* a
         u32 slen;
         const char* sec = next_section(&ins, &ins_cur, path, &slen);
         CHECKF(sec != nullptr, "%s/%s: section %s in insns.txt", dir, stem, path);
-        if (!sec) continue;
-        ++*objs;
+        if (!sec) { ++bad_ins; break; }
+        ++tally->objs;
         PyOut o = big_out(big);
         insn_text(&o, &f.m, ci, f.ver, path);
         char what[1200];
@@ -262,7 +326,7 @@ void check_pyc(const char* dir, const char* stem, const char* pyc_name, Arena* a
         if (!same_text(what, o.buf, sec, tl, !bad_ins)) ++bad_ins;
 
         sec = next_section(&dis, &dis_cur, path, &slen);
-        if (!sec) { CHECKF(false, "%s/%s: section %s in dis.txt", dir, stem, path); continue; }
+        if (!sec) { CHECKF(false, "%s/%s: section %s in dis.txt", dir, stem, path); ++bad_dis; break; }
         const char* dpos = strstr(sec, "\ndis:\n");
         if (!dpos || dpos > sec + slen) { CHECKF(false, "%s: dis section", path); continue; }
         o = big_out(big);
@@ -291,9 +355,31 @@ void check_pyc(const char* dir, const char* stem, const char* pyc_name, Arena* a
     }
     CHECKF(!bad_ins && !bad_hdr && !bad_dis, "%s/%s: %u / %u / %u of %u code objects differ (insns / header / dis)", dir,
            pyc_name, bad_ins, bad_hdr, bad_dis, f.m.code_count);
+    if (bad_ins || bad_hdr || bad_dis) ++tally->bad_files;
     free(ins.s);
     free(dis.s);
     free(f.data);
+}
+
+// Every <root>/<version>/*.pyc with its ground truth.
+Tally check_tree(Arena* a, Big* big) {
+    Tally t = {};
+    for (const char* v : VERSIONS) {
+        char pat[800];
+        snprintf(pat, sizeof(pat), "%s/%s/*.pyc", g_root, v);
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(pat, &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            char stem[260];
+            strcpy_s(stem, fd.cFileName);
+            char* dot = strchr(stem, '.');
+            if (dot) *dot = 0;
+            check_pyc(v, stem, fd.cFileName, a, big, &t);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    return t;
 }
 
 }  // namespace
@@ -302,24 +388,27 @@ TEST(test_pyc_fixtures, "pyc: dis ground truth, every CPython 3.5 - 3.14 fixture
     Arena a;
     if (!arena_init(&a, 1 * GiB)) { CHECK(false); return; }
     Big big = { (char*)malloc(8 << 20), 8 << 20 };
-    u32 files = 0, objs = 0;
-    for (const char* v : VERSIONS) {
-        char pat[600], rel[64];
-        snprintf(rel, sizeof(rel), "python/%s/*.pyc", v);
-        WIN32_FIND_DATAA fd;
-        HANDLE h = FindFirstFileA(mgfx_path(rel, pat, sizeof(pat)), &fd);
-        CHECKF(h != INVALID_HANDLE_VALUE, "pyc fixtures for %s", v);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            char stem[260];
-            strcpy_s(stem, fd.cFileName);
-            char* dot = strchr(stem, '.');
-            if (dot) *dot = 0;
-            check_pyc(v, stem, fd.cFileName, &a, &big, &files, &objs);
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
+    mgfx_path("python", g_root, sizeof(g_root));
+    const Tally t = check_tree(&a, &big);
+    CHECKF(t.files == 49 && t.objs == 818 && !t.bad_files, "pyc fixtures: %u files (%u differ), %u code objects (49 / 818 expected)",
+           t.files, t.bad_files, t.objs);
+    free(big.buf);
+    arena_free(&a);
+}
+
+// CPython's standard library compiled by every interpreter (tools/pyc/gen_stdlib_corpus.py): ~300 modules, ~25k code
+// objects. Skipped without PEREGRINE_CORPUS.
+TEST(test_pyc_stdlib_corpus, "pyc: stdlib corpus (PEREGRINE_CORPUS)") {
+    if (!mgfx_corpus_path("python/stdlib", g_root, sizeof(g_root)) || GetFileAttributesA(g_root) == INVALID_FILE_ATTRIBUTES) {
+        printf("  note: %%PEREGRINE_CORPUS%%/python/stdlib missing (tools/pyc/gen_stdlib_corpus.py), skipped\n");
+        return;
     }
-    CHECKF(files == 49 && objs == 818, "pyc fixtures: %u files, %u code objects (49 / 818 expected)", files, objs);
+    Arena a;
+    if (!arena_init(&a, 4 * GiB)) { CHECK(false); return; }
+    Big big = { (char*)malloc(64 << 20), 64 << 20 };
+    const Tally t = check_tree(&a, &big);
+    printf("  stdlib corpus: %u files, %u code objects, %u files differ\n", t.files, t.objs, t.bad_files);
+    CHECKF(t.files > 0 && !t.bad_files, "stdlib corpus: %u of %u files differ", t.bad_files, t.files);
     free(big.buf);
     arena_free(&a);
 }

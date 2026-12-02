@@ -65,7 +65,8 @@ void repr_long(PyOut* o, const PyMarshal* m, const PyObj* x, bool py2) {
     const u32 n = x->n;
     if ((u64)x->at + 2ull * n > m->size) { py_puts(o, "<long>"); return; }
     if (n == 0) { py_puts(o, py2 ? "0L" : "0"); return; }
-    constexpr u32 MAX_DIGITS = 16384;       // 15-bit digits (~74k decimal digits)
+    // 15-bit digits: 1000 = ~4500 decimal digits (CPython refuses str() beyond 4300 digits; conversion is quadratic).
+    constexpr u32 MAX_DIGITS = 1000;
     if (n > MAX_DIGITS) { py_putf(o, "<int of %u digits>", n * 15); return; }
     // Little-endian base 2^15 -> repeated division by 10^4 (digits stay < 2^15, remainder * 2^15 + d fits in u32).
     u16* d = (u16*)malloc((size_t)n * sizeof(u16));

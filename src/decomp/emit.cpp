@@ -2588,6 +2588,37 @@ static bool narrow_wrap_cast(OutState* O, u32 v) {
     }
 }
 
+// Signedness of the C type the inlined expression v prints with: int-or-wider arithmetic follows the usual arithmetic
+// conversions of its operands (a constant takes the other operand's type), a shift its left operand (>> of a logical
+// shift prints that operand unsigned); the sign votes otherwise.
+static bool expr_uns(OutState* O, u32 v, u32 depth) {
+    PirFunc* f = O->f;
+    if (depth < 6 && is_ssa(O, v) && v < O->nvals && O->inl.data[v] && !O->isf.data[v]) {
+        const PirOp* d = pir_def(f, v);
+        if (d && d->size >= 4 && d->nsrc >= 1) {
+            switch (d->kind) {
+                case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: {
+                    if (d->nsrc != 2) break;
+                    const u32 a = d->src[0], b = d->src[1];
+                    const bool ac = pir_is_int(f, a), bc = pir_is_int(f, b);
+                    if (ac && bc) break;
+                    if (ac) return expr_uns(O, b, depth + 1);
+                    if (bc) return expr_uns(O, a, depth + 1);
+                    if (vsz(O, a) != d->size || vsz(O, b) != d->size) break;
+                    return expr_uns(O, a, depth + 1) || expr_uns(O, b, depth + 1);
+                }
+                case P_SHR: return true;
+                case P_SAR: return false;
+                case P_SHL: case P_NEG: case P_NOT:
+                    if (!pir_is_int(f, d->src[0]) && vsz(O, d->src[0]) == d->size) return expr_uns(O, d->src[0], depth + 1);
+                    break;
+                default: break;
+            }
+        }
+    }
+    return value_uns(O, v);
+}
+
 static void ex(OutState* O, u32 v, int ctx, u8 want) {
     PirFunc* f = O->f;
     if (v == NONE) { tok(O, DTK_PUNCT, "?"); return; }
@@ -2606,7 +2637,7 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
         }
         // sign-sensitive use of an expression with the other signedness, or narrow arithmetic (C computes it in int)
         // whose user needs the wrapped value: cast
-        if ((want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != value_uns(O, v)) || narrow_wrap_cast(O, v)) {
+        if ((want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != expr_uns(O, v, 0)) || narrow_wrap_cast(O, v)) {
             if (want == W_ANY) want = value_uns(O, v) ? W_UNSIGNED : W_SIGNED;
             const bool p = ctx < PR_UNARY;
             open(O, p);

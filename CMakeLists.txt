@@ -21,6 +21,13 @@ target_compile_options(pg_flags INTERFACE /EHs-c- /GR- /clang:-march=x86-64-v2 /
 target_compile_definitions(pg_flags INTERFACE
     _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 
+# Debug info for the sampling profiler (`profile` preset, DESIGN.md §6.20); code generation stays that of Release.
+option(PG_PROFILE "Release build with a PDB for --profile" OFF)
+if(PG_PROFILE)
+    add_compile_options(/Z7)
+    add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+endif()
+
 add_library(pg_warnings INTERFACE)
 target_compile_options(pg_warnings INTERFACE /W4 -Wno-missing-field-initializers -Wno-unused-parameter)
 

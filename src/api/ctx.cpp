@@ -222,6 +222,7 @@ bool ctx_reanalyze(CmdCtx* ctx) {
 void ctx_close(CmdCtx* ctx) {
     drop_workspace(ctx);
     if (ctx->owned) {
+        api_decomp_reset();
         analysis_free(&ctx->own_an);
         db_free(&ctx->own_db);
         program_close(&ctx->own_prog);

@@ -150,6 +150,7 @@ void ctx_init(CmdCtx* ctx, u8 source);
 // null = the first). With use_db the database next to the binary (<file>.pgdb) is loaded when it exists.
 bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, char* err, u32 err_cap);
 void ctx_close(CmdCtx* ctx);
+void api_decomp_reset();                                // drops the decompiler's type cache (its analysis goes away)
 void ctx_free(CmdCtx* ctx);
 bool ctx_reanalyze(CmdCtx* ctx);                        // owned contexts: analysis_run with the user edits
 // Attaches a project to the open program (CLI --project, MCP open_binary { project }): the program joins it (in

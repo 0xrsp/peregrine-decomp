@@ -1,6 +1,7 @@
 // Console front end over the command table (src/api/, DESIGN.md §9): every registered row is a subcommand,
 // plus `mcp` (MCP server on stdio, or --attach to a running GUI) and `help`.
 #include "api/api.h"
+#include "core/profile.h"
 #include "db/store.h"
 #include "mcp/host.h"
 #include "mcp/mcp.h"
@@ -24,6 +25,8 @@ static const char* GLOBAL_OPTIONS =
     "  --base X        base address, hex (raw files, objects)\n"
     "  --entry X       entry point VA, hex (raw files)\n"
     "  --no-debug-info don't load PDB / DWARF / separate debug files\n"
+    "  --profile F     sample the CPU while the command runs; F: .toon report or .folded stacks (`profile` build preset)\n"
+    "  --profile-hz N  samples per second (default 1000)\n"
     "  --metadata F    Unity IL2CPP global-metadata.dat (default: found next to GameAssembly.dll / libil2cpp.so)\n";
 
 static void print_usage(FILE* f) {
@@ -73,6 +76,8 @@ struct Globals {
     const char* program;
     const char* project;
     const char* attach_target;
+    const char* profile;
+    u32 profile_hz;
 };
 }  // namespace
 
@@ -85,12 +90,23 @@ static int take_globals(int argc, char** argv, Globals* g) {
         else if (!strcmp(s, "--no-save")) g->no_save = true;
         else if (!strcmp(s, "--program") && i + 1 < argc) g->program = argv[++i];
         else if (!strcmp(s, "--project") && i + 1 < argc && is_project_file(argv[i + 1])) g->project = argv[++i];   // else xrefs --project
+        else if (!strcmp(s, "--profile") && i + 1 < argc) g->profile = argv[++i];
+        else if (!strcmp(s, "--profile-hz") && i + 1 < argc) g->profile_hz = (u32)strtoul(argv[++i], nullptr, 10);
         else if (!strcmp(s, "--attach")) {
             g->attach = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') g->attach_target = argv[++i];
         } else argv[n++] = argv[i];
     }
     return n;
+}
+
+static void stop_profile(const Globals& g, const char* command) {
+    if (!prof_running()) return;
+    wchar_t path[1024];
+    wide_from_utf8(path, ARRAY_COUNT(path), g.profile);
+    char err[256];
+    if (!prof_stop(path, command, err, sizeof(err))) fprintf(stderr, "error: --profile: %s\n", err);
+    else fprintf(stderr, "wrote profile: %s\n", g.profile);
 }
 
 static int run_mcp(int argc, char** argv, const Globals& g) {
@@ -142,6 +158,8 @@ int wmain(int argc, wchar_t** wargv) {
     store_init(store_ini_central());        // same place as the GUI
     Globals g = {};
     int rest = take_globals(argc - 2, argv + 2, &g);
+    if (g.profile && strcmp(argv[1], "mcp") && !prof_start(g.profile_hz ? g.profile_hz : PROF_DEFAULT_HZ))
+        fprintf(stderr, "error: --profile: cannot start the profiler\n");
     if (!strcmp(argv[1], "mcp")) return run_mcp(rest, argv + 2, g);
 
     const CmdDesc* c = cmd_find(argv[1]);
@@ -192,6 +210,7 @@ int wmain(int argc, wchar_t** wargv) {
     CmdOut out;
     out_init(&out, g.json, 0);
     const bool ok = cmd_invoke(&ctx, c, &cargs, &out);
+    stop_profile(g, c->name);
     if (g.json) buf_append(&out.buf, "\n", 1);
     if (ok || g.json) write_out(stdout, out.buf);
     if (!ok) fprintf(stderr, "error: %s\n", out.err);

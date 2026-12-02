@@ -139,6 +139,11 @@ static DecompTypeCache* types_cache(CmdCtx* ctx) {
     return s_types;
 }
 
+void api_decomp_reset() {
+    decomp_types_free(s_types);
+    s_types = nullptr;
+}
+
 static const char* var_name_from_db(void* user, Rva func, const char* key) {
     const DecompEnv* e = (const DecompEnv*)user;
     return e->ctx->db ? db_var_name(e->ctx->db, func, key) : nullptr;

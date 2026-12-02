@@ -35,6 +35,7 @@ struct LoadOptions {
     bool no_debug_info;             // don't look for / load separate debug info (PDB, DWARF files)
     bool no_pdb;                    // don't look for / load a PDB (DWARF still loads)
     const char* pdb_path;           // UTF-8: load this PDB instead of searching (even when its GUID / age differ)
+    const char* il2cpp_metadata;    // UTF-8: Unity global-metadata.dat to use instead of searching next to the binary
     // Companion files of a container, any order (split dyld shared cache: the .01 / .02 ... sub-caches and
     // .symbols, matched by UUID). program_open maps them next to the main file (macho_cache_subfile_suffixes).
     const u8* const* subfiles; const u64* subfile_sizes; u32 subfile_count;

@@ -13,6 +13,7 @@ struct Pdb;
 struct Dwarf;
 struct DwarfSections;
 struct GoPcln;
+struct Il2Info;
 
 struct Symbol {
     Rva rva;
@@ -40,6 +41,7 @@ struct Program {
     char debug_path[1024];                        // its path (UTF-8), "" when the image's own sections were used
     Rva* dbg_funcs; u32 dbg_func_count;           // DWARF subprograms, Go functions, Mach-O __eh_frame (sorted): seeds
     Rva* dbg_noreturn; u32 dbg_noreturn_count;    // DW_AT_noreturn functions (sorted)
+    Il2Info* il2;                                 // Unity IL2CPP metadata + registrations (fmt/il2cpp/il2.h), or null
 };
 
 // Attaches DWARF (`dwarf`: own sections, with `separate_files` also a debug file found by build-id / .gnu_debuglink

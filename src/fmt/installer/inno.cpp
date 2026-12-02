@@ -517,7 +517,7 @@ bool inno_file_bytes(const InnoScript* s, u32 i, Arena* a, u64 cap, const u8** o
     if (!o) { dec_free(&b); snprintf(err, err_cap, "out of memory"); return false; }
     memcpy(o, data + lo.suboffset, k);
     dec_free(&b);
-    if (lo.flags & ILF_CALL_OPT) untransform_calls(o, k, 0x10000);
+    if (lo.flags & ILF_CALL_OPT) untransform_calls(o, k, 0x10000);   // per 64 KiB: verified with calls straddling the boundaries
     *out = o;
     *out_size = k;
     return true;

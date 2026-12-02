@@ -578,10 +578,52 @@ TEST(test_inno_synthetic, "Inno Setup: synthetic installers (6.0 Unicode, 5.5 AN
     }
 }
 
+namespace {
+
+// Every member with a file location decodes to the SHA-1 the installer stores for it (call filter included).
+void check_sha1(const char* rel) {
+    char path[1024];
+    if (!corpus_path(rel, path, sizeof(path))) { printf("  [skip] %s not in %%PEREGRINE_CORPUS%%\n", rel); return; }
+    u64 n = 0;
+    u8* d = in_read(path, &n);
+    if (!d) return;
+    Arena a;
+    if (arena_init(&a, 8 * GiB)) {
+        InnoScript s;
+        char err[160];
+        const bool ok = inno_parse(d, n, &a, &s, err, sizeof(err));
+        CHECKF(ok, "%s: %s", rel, err);
+        u32 checked = 0;
+        for (u32 i = 0; ok && i < s.file_count; ++i) {
+            if (s.files[i].location >= s.loc_count) continue;
+            const u8* b;
+            u64 bn;
+            u8 h[20];
+            const bool x = inno_file_bytes(&s, i, &a, DEC_DEFAULT_CAP, &b, &bn, err, sizeof(err));
+            CHECKF(x && bcr_hash(BCR_SHA1, b, bn, h) && !memcmp(h, s.locs[s.files[i].location].sha1, 20), "%s: %s SHA-1",
+                   rel, s.files[i].path);
+            ++checked;
+        }
+        CHECKF(checked > 0, "%s: no files", rel);
+        arena_free(&a);
+    }
+    free(d);
+}
+
+}  // namespace
+
 TEST(test_inno_fixtures, "Inno Setup: ISCC 5.5.9 / 5.6.1 / 6.0.5 fixtures vs demo.iss (corpus)") {
     static const char* f[] = { "inno559_lzma2_solid", "inno559_zip", "inno561_bzip", "inno561_lzma2_solid", "inno561_zip",
                                "inno605_lzma", "inno605_lzma2_solid", "inno605_zip" };
-    for (const char* x : f) check_fixture(x);
+    for (const char* x : f) {
+        check_fixture(x);
+        char rel[128];
+        snprintf(rel, sizeof(rel), "inno/%s.exe", x);
+        char p[1024];
+        if (corpus_path(rel, p, sizeof(p))) check_sha1(rel);
+    }
+    // Calls straddling 64 KiB boundaries (tools/installers/gen_inno_callfilter.ps1).
+    check_sha1("inno/inno605_callfilter.exe");
 }
 
 // ---- fuzz ----

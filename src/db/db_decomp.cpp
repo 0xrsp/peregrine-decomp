@@ -1,8 +1,20 @@
 // The decompiler's callbacks (decomp.h) backed by the database's types: prototypes and operand equates.
 #include "db/db_types.h"
 #include "decomp/decomp.h"
+#include <windows.h>
 #include <stdio.h>
 #include <string.h>
+
+// The callbacks are called by decompilers on several threads at once (one root decompiler per worker): lookups fill
+// caches and copy library types into the database's table, so they take turns. Database records are only read.
+static SRWLOCK s_types_lock = SRWLOCK_INIT;
+
+namespace {
+struct TypesLock {
+    TypesLock() { AcquireSRWLockExclusive(&s_types_lock); }
+    ~TypesLock() { ReleaseSRWLockExclusive(&s_types_lock); }
+};
+}  // namespace
 
 // Declared calling convention (types/) -> ABI row (arch/abi.h).
 static u8 acc_of(u8 cc, Abi abi, bool x64) {
@@ -35,6 +47,7 @@ static void decomp_type_text(const TypeTable* t, u32 type, char* buf, u32 cap, b
 bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
     Database* db = (Database*)user;
     if (!db || !ptr_type || !cap) return false;
+    TypesLock lock;
     path[0] = 0;
     char err[128];
     const u32 pt = db_parse_type(db, ptr_type, err, sizeof(err));
@@ -52,6 +65,7 @@ bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* 
 bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out) {
     Database* db = (Database*)user;
     if (!db) return false;
+    TypesLock lock;
     u32 f = target != RVA_NONE ? db_proto_of(db, target) : 0;
     if (!f && name && name[0]) f = db_proto_by_name(db, name);
     const TypeTable* t = db_types(db);
@@ -71,7 +85,7 @@ bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out)
         // Win64 passes records larger than 8 bytes by reference (a pointer argument).
         const bool by_ref = v.vclass == VC_STRUCT && x64 && !sysv && v.size > 8;
         out->arg_size[i] = (u8)(by_ref || v.vclass == VC_PTR || v.size > 255 ? 0 : v.size);
-        out->arg_names[i] = v.name ? types_str(t, v.name) : nullptr;
+        out->arg_names[i] = v.name ? db_types_stable_str(db, v.name) : nullptr;     // the pool moves on the next copy
         decomp_type_text(t, v.type, out->arg_type[i], sizeof(out->arg_type[i]), records);
     }
     decomp_type_text(t, pi.ret.type, out->ret_type, sizeof(out->ret_type), records);
@@ -89,7 +103,9 @@ bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out)
 
 const char* db_decomp_const_name(void* user, Rva insn, u8 operand, u64 value, u8 width, char* buf, u32 cap) {
     Database* db = (Database*)user;
-    return db ? db_equate_for(db, insn, operand, value, width, buf, cap) : nullptr;
+    if (!db || !db->tables[UT_EQUATE].count) return nullptr;      // no equates: nothing to look up (the common case)
+    TypesLock lock;
+    return db_equate_for(db, insn, operand, value, width, buf, cap);
 }
 
 u8 db_decomp_inline(void* user, Rva at, bool func) {

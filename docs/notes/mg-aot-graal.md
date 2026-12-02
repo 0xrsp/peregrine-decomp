@@ -46,6 +46,11 @@ u8 entry_type;` then `count` rows `{ i32 id; i32 flags; ptr start; ptr end }` (e
 200–213 (frozen objects 206, dehydrated data 207, …), 300 + n = ReflectionMapBlob n (TypeMap 1, CommonFixupsTable 8,
 EmbeddedMetadata 13, StackTraceMethodRvaToTokenMapping 27). Ids and blob numbers are the same in 8 / 9 / 10.
 
+**Sections** (MANAGED.md asked to verify): .NET 8 images have separate `.managed` (managed code) and `hydrated`
+(bss destination of the rehydration) PE sections; .NET 9 and 10 merge them into `.text` / `.data` (the hydrated
+region is the uninitialized tail of `.data`). Detection therefore never relies on section names, only on the module
+header.
+
 **Dehydrated data**: first i32 = relative pointer to the destination, then commands `b & 7` with payload `b >> 3`
 (payload > 28: 1–3 extra little-endian bytes, + 28): 0 copy, 1 zero fill, 2 rel32 through fixup, 3 pointer through
 fixup, 4 inline rel32s, 5 inline pointers; the fixup table (rel32s) follows the stream (`StartupCodeHelpers.RehydrateData`).

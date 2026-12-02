@@ -8,6 +8,7 @@
 #include "analysis_build_id.h"
 #include "core/timer.h"
 #include "db/db.h"
+#include "fmt/il2cpp/il2.h"
 #include "sig/sig.h"
 #include <windows.h>
 #include <stddef.h>
@@ -581,6 +582,7 @@ void an_cache_types_key(const Program* p, const u8 input_sha256[32], u8 out[32])
     k.val(p->pdb != nullptr);
     k.val(p->dwarf != nullptr);
     k.val(p->go != nullptr);
+    k.val(p->il2 ? il2_types_key(p->il2) : 0);     // IL2CPP classes / prototypes (fmt/il2cpp/il2_types.cpp)
     k.val(p->img.debug.present);
     k.add(p->img.debug.guid, 16);
     k.val(p->img.debug.age);

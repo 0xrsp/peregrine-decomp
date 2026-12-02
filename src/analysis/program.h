@@ -14,6 +14,7 @@ struct ContainerList;
 struct Dwarf;
 struct DwarfSections;
 struct GoPcln;
+struct Il2Info;
 
 struct Symbol {
     Rva rva;
@@ -45,6 +46,7 @@ struct Program {
     // opened through a member) or the payloads of a native program (PyInstaller, NSIS, a zip in the overlay ...).
     // Listed at open into the arena; the Summary / `info` "Contains:" lines and `members` come from them.
     ContainerList* payloads; u32 payload_count;
+    Il2Info* il2;                                 // Unity IL2CPP metadata + registrations (fmt/il2cpp/il2.h), or null
 };
 
 // Attaches DWARF (`dwarf`: own sections, with `separate_files` also a debug file found by build-id / .gnu_debuglink

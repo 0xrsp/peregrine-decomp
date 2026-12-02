@@ -5,6 +5,7 @@
 #include "analysis/gopclntab.h"
 #include "dbg/dwarf/dwarf.h"
 #include "fmt/container.h"
+#include "api/cmds_il2cpp.h"
 #include "fmt/ct.h"
 #include "fmt/vm/isa.h"
 #include "fmt/vm/module.h"
@@ -65,6 +66,11 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
         o->pdb_path = ctx->load_pdb;
         return true;
     }
+    if (name_is(name, "metadata")) {
+        strncpy_s(ctx->load_metadata, value, _TRUNCATE);
+        o->il2cpp_metadata = ctx->load_metadata;
+        return true;
+    }
     if (name_is(name, "sigs")) {
         if (!ctx_add_sigs(ctx, value)) { snprintf(err, err_cap, "too many --sigs files"); return false; }
         return true;
@@ -79,7 +85,7 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
 }
 
 int ctx_take_load_options(CmdCtx* ctx, int argc, char** argv, char* err, u32 err_cap) {
-    static const char* const names[] = { "format", "arch", "base", "entry", "member", "pdb", "sigs" };
+    static const char* const names[] = { "format", "arch", "base", "entry", "member", "pdb", "metadata", "sigs" };
     int n = 0;
     for (int i = 0; i < argc; ++i) {
         const char* s = argv[i];
@@ -226,6 +232,7 @@ static void debug_details(const CmdCtx* ctx, CmdOut* o) {
             jw_key(w, "functions"); jw_u64(w, p->go->func_count);
             jw_obj_end(w);
         }
+        il2_info_lines(p, o);
         jw_key(w, "debug_seeds"); jw_u64(w, p->dbg_func_count);
         return;
     }
@@ -233,6 +240,7 @@ static void debug_details(const CmdCtx* ctx, CmdOut* o) {
     if (p->dwarf)
         out_text(o, "dwarf       %u units, %u functions, %u line rows%s%s\n", p->dwarf->cu_count, p->dwarf->func_count,
                  p->dwarf->line_count, p->debug_path[0] ? " from " : "", p->debug_path);
+    il2_info_lines(p, o);
     if (p->go) {
         static const char* const vers[] = { "?", "1.2", "1.16", "1.18", "1.20+" };
         out_text(o, "go          pclntab %s, %u functions\n", p->go->version < ARRAY_COUNT(vers) ? vers[p->go->version] : "?",

@@ -2,6 +2,7 @@
 #include "db/db_types.h"
 #include "core/hashmap.h"
 #include "fmt/dotnet/cli_module.h"
+#include "fmt/il2cpp/il2.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,6 +100,7 @@ static void ensure_base(DbTypes* s) {
     if (p && p->pdb) converted = types_from_pdb(&s->base, p->pdb, &dt);
     else if (p && p->dwarf) converted = types_from_dwarf(&s->base, p->dwarf, p->img.base, p->img.mem_size, &dt);
     else if (p) converted = cli_r2r_types(&s->base, &p->img, &dt);     // .NET ReadyToRun bodies (docs/MANAGED.md §3.2)
+    if (p && p->il2) converted |= il2_types_build(&s->base, p->il2, &dt);     // Unity IL2CPP classes + method prototypes
     debug_types_free(&s->debug);
     if (converted) s->debug = dt;
     s->base_ok = true;
@@ -192,6 +194,11 @@ TypeTable* db_types(Database* db) {
         return &empty;
     }
     return &s->table;
+}
+
+const Program* db_types_program(Database* db) {
+    DbTypes* s = state(db);
+    return s ? s->prog : nullptr;
 }
 
 TypeLibSet* db_typelibs(Database* db) {

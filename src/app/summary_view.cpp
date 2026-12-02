@@ -6,6 +6,7 @@
 #include "app/ui.h"
 #include "imgui.h"
 #include "fmt/ct.h"
+#include "fmt/il2cpp/il2.h"
 #include "fmt/pe_extra.h"
 #include "fmt/vm/isa.h"
 #include "fmt/vm/module.h"
@@ -258,6 +259,12 @@ void summary_view_draw() {
             ui_focus_panel(PANEL_MEMBERS);
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Show the members");
+    }
+    if (const Il2Info* il = p->il2) {
+        char v[16];
+        kv("Unity IL2CPP", "metadata %s, Unity %s, %u images, %u types, %u methods named, %u usage globals",
+           il2_ver_text(il->ver, v, sizeof(v)), il->unity_version[0] ? il->unity_version : "?", il->meta.image_count,
+           il->meta.type_count, il->named_methods, il->usage_count);
     }
     theme_group_end();
 

@@ -120,6 +120,7 @@ struct CmdCtx {
     LoadOptions load;
     char load_member[512];
     char load_pdb[1024];            // --pdb <path>
+    char load_metadata[1024];       // --metadata <path> (Unity IL2CPP global-metadata.dat)
     // Library signatures for the analysis (CLI --sigs <file|none>, apply_sigs): extra .pgsig files on top of the
     // bundled sets; no_default_sigs drops the bundled ones.
     char sig_files[8][520];

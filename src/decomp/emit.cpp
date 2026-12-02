@@ -1079,7 +1079,7 @@ static void var_type_tok(OutState* O, u32 var) {
 static bool base_offset(OutState* O, u32 addr, u32* var, i64* off);
 
 static void set_type_text(OutState* O, u32 var, const char* text, u32 size, bool inferred = false) {
-    if (var == NONE || !text || !text[0] || strlen(text) >= 39) return;     // truncated / missing
+    if (var == NONE || !text || !text[0] || strlen(text) >= sizeof(DecompProto::ret_type) - 1) return;     // truncated / missing
     OutVar& v = O->vars.data[var];
     if (v.tytext != NONE || v.kind == VK_ESC || v.kind == VK_TEMP || (size && size != v.size)) return;
     const u32 t = add_name(O, text);
@@ -1831,6 +1831,17 @@ static bool base_offset(OutState* O, u32 addr, u32* var, i64* off) {
     return ov.size == f->ptr && !ov.isf && ov.kind != VK_ESC;
 }
 
+// A member of a variable whose declared type (a prototype's, not an inferred one) points at a known struct.
+static bool typed_field(OutState* O, u32 var, i64 off, u32 size, char* path, u32 cap) {
+    const DecompFieldFn fn = O->dc->opt.field;
+    if (!fn || off < 0 || off >= 0x100000) return false;
+    const OutVar& v = O->vars.data[var];
+    if (v.tytext == NONE || v.tyinf || v.strct != NONE) return false;
+    const char* ty = O->names.data + v.tytext;
+    if (!strchr(ty, '*') || (strncmp(ty, "struct ", 7) && strncmp(ty, "union ", 6))) return false;
+    return fn(O->dc->opt.user, ty, (u32)off, size, path, cap) && path[0];
+}
+
 static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
     const PirFunc* f = O->f;
     char as_buf[64];                            // for this load only, not the ones in its address
@@ -1839,6 +1850,13 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
     {
         u32 bv;
         i64 bo;
+        char path[128];
+        if (!seg && base_offset(O, addr, &bv, &bo) && typed_field(O, bv, bo, size, path, sizeof(path))) {
+            tok(O, O->vars.data[bv].kind == VK_PARAM ? DTK_PARAM : DTK_VAR, var_name(O, bv), bv);
+            tok(O, DTK_PUNCT, "->");
+            tok(O, DTK_VAR, path);
+            return;
+        }
         if (!seg && base_offset(O, addr, &bv, &bo))
             if (const SField* fl = struct_field(O, bv, bo, size)) {
                 tok(O, O->vars.data[bv].kind == VK_PARAM ? DTK_PARAM : DTK_VAR, var_name(O, bv), bv);

@@ -21,12 +21,32 @@ static u8 acc_of(u8 cc, Abi abi, bool x64) {
 
 // Type text for the decompiler. Records and pointers to records stay empty: the decompiler only gets a name, not the
 // layout, and would print field accesses as raw offsets off a typed pointer; it infers its own struct instead.
-static void decomp_type_text(const TypeTable* t, u32 type, char* buf, u32 cap) {
+// Exception: programs with IL2CPP metadata (fmt/il2cpp) keep `struct X_o *` parameters, whose accesses the decompiler
+// names through db_decomp_field (`__this->fields.hp`). Enabling it for every program (PDB types) is left for later.
+static void decomp_type_text(const TypeTable* t, u32 type, char* buf, u32 cap, bool records) {
     buf[0] = 0;
     const Type* r = type_get(t, types_resolve(t, type));
-    if (r && r->kind == TK_POINTER) r = type_get(t, types_resolve(t, r->base));
-    if (r && (r->kind == TK_STRUCT || r->kind == TK_UNION)) return;
+    const bool ptr = r && r->kind == TK_POINTER;
+    if (ptr) r = type_get(t, types_resolve(t, r->base));
+    if (r && (r->kind == TK_STRUCT || r->kind == TK_UNION) && !(records && ptr && !(r->flags & TF_FORWARD))) return;
     types_print(t, type, nullptr, buf, cap);
+}
+
+bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
+    Database* db = (Database*)user;
+    if (!db || !ptr_type || !cap) return false;
+    path[0] = 0;
+    char err[128];
+    const u32 pt = db_parse_type(db, ptr_type, err, sizeof(err));
+    const TypeTable* t = db_types(db);
+    const Type* p = type_get(t, types_resolve(t, pt));
+    if (!pt || p->kind != TK_POINTER) return false;
+    const u32 rec = types_resolve(t, p->base);
+    const u8 k = type_get(t, rec)->kind;
+    if (k != TK_STRUCT && k != TK_UNION) return false;
+    u32 field_off = 0;
+    const u32 ft = types_field_at(t, rec, off, size, path, cap, &field_off);
+    return ft && field_off == off && type_size(t, ft) == size && path[0];
 }
 
 bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out) {
@@ -39,6 +59,8 @@ bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out)
     if (!f || !types_proto_info(t, f, &pi)) return false;
     memset(out, 0, sizeof(*out));
     const bool x64 = types_pointer_size(t->abi) == 8;
+    const Program* prog = db_types_program(db);
+    const bool records = prog && prog->il2;
     const bool sysv = t->abi == ABI_SYSV64 || t->abi == ABI_DARWIN64;
     const Type* ft = type_get(t, types_resolve(t, f));
     out->cc = acc_of(ft->kind == TK_FUNC ? ft->extra : CC_DEFAULT, t->abi, x64);
@@ -50,9 +72,9 @@ bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out)
         const bool by_ref = v.vclass == VC_STRUCT && x64 && !sysv && v.size > 8;
         out->arg_size[i] = (u8)(by_ref || v.vclass == VC_PTR || v.size > 255 ? 0 : v.size);
         out->arg_names[i] = v.name ? types_str(t, v.name) : nullptr;
-        decomp_type_text(t, v.type, out->arg_type[i], sizeof(out->arg_type[i]));
+        decomp_type_text(t, v.type, out->arg_type[i], sizeof(out->arg_type[i]), records);
     }
-    decomp_type_text(t, pi.ret.type, out->ret_type, sizeof(out->ret_type));
+    decomp_type_text(t, pi.ret.type, out->ret_type, sizeof(out->ret_type), records);
     switch (pi.ret.vclass) {
     case VC_VOID: out->ret = RET_VOID; break;
     case VC_FLOAT: out->ret = !x64 || pi.ret.size > 8 ? RET_X87 : RET_FLOAT; break;

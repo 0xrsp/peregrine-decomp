@@ -496,6 +496,52 @@ TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     proc_close(&t);
 }
 
+TEST(test_emu_win_fixtures, "emu: win bring-up of the emu fixtures") {
+    // Our own targets (tests/fixtures/emu_win.cmake): mapped at their preferred base, entry and image path wired.
+    static const char* const names[] = { "emu_nocrt_x64.exe", "emu_hello_x64.exe" };
+    for (const char* n : names) {
+        char path[600];
+        wchar_t wpath[600], wname[64];
+        fixture_path(n, path, sizeof(path));
+        wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
+        wide_from_utf8(wname, ARRAY_COUNT(wname), n);
+        MappedFile f;
+        if (!file_map(&f, wpath)) {
+            CHECKF(false, "fixture %s missing", n);
+            continue;
+        }
+        Emu e;
+        CHECK(emu_init(&e, nullptr));
+        WinProcess p = {};
+        char err[300];
+        const bool ok = win_process_create(&p, &e, f.data, f.size, wname, nullptr, err, sizeof(err));
+        CHECKF(ok, "%s: %s", n, err);
+        if (ok) {
+            WinImageInfo info;
+            CHECK(win_image_parse(f.data, f.size, &info) == WIN_STATUS_SUCCESS);
+            CHECK(p.boot->image_base == info.preferred_base && !p.boot->image_info.relocated);
+            CHECK(p.boot->image_entry == info.preferred_base + info.entry_rva);
+            const u64 ctx = e.cpu.gpr[EMU_RCX];
+            CHECK(gv<u64>(&e, ctx + WIN_CTX_RAX + 8 * EMU_RCX) == p.boot->image_entry);
+            // A code hook on the entry point tells whether the loader got there (needs the CPU + system call parts).
+            struct Hit { bool hit; } hit = {};
+            emu_hook_code(&e, p.boot->image_entry, p.boot->image_entry + 1,
+                          [](Emu*, u64, void* u) { ((Hit*)u)->hit = true; return (u32)EMU_HOOK_STOP; }, &hit);
+            WinRunOpts ro = {};
+            ro.max_insns = 5000000;
+            ro.time_ms = 20000;
+            const u8 why = win_process_run(&p, &ro);
+            CHECK(why != EMU_STOP_ERROR);
+            if (g_verbose)
+                printf("  %s: %s after %llu instructions, entry %s (%s)\n", n, p.exited ? "exited" : emu_stop_name(why),
+                       (unsigned long long)e.icount, hit.hit ? "reached" : "not reached", p.boot->stop_msg);
+        }
+        win_process_free(&p);
+        emu_free(&e);
+        file_unmap(&f);
+    }
+}
+
 TEST(test_emu_win_boot_run, "emu: win bring-up runs into ntdll") {
     // The real LdrInitializeThunk starts executing; how far it gets depends on the instruction set and system calls
     // implemented so far. It must stop cleanly (no host crash, a reason, rip inside ntdll or the sample).

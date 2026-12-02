@@ -489,16 +489,6 @@ u32 run_generated(VfRng* g, u32 iterations, VfStats* st) {
 
 }  // namespace
 
-u32 run_emu_fuzz(u32 forms, u64 seed) {
-    build_allowed();
-    VfRng g = { seed ? seed : 1 };
-    VfStats st = {};
-    for (u32 i = 0; i < forms; ++i) run_generated(&g, 48, &st);
-    printf("emu-fuzz: %u generated forms (%u with mutated prefixes, %u skipped) x 48 states, %u failing (seed %llu)\n",
-           st.forms, st.mutated, st.skipped, st.failing, (unsigned long long)seed);
-    return st.failing;
-}
-
 TEST(test_emu_verify_gen, "emu-verify: generated operand / addressing / prefix forms vs host") {
     build_allowed();
     VfRng g = { 0xE11E5EEDull };
@@ -640,35 +630,38 @@ const VfSnippet s_smc_snippets[] = {
     { "test bl, 1\njz f10\ndb 0xEB, 0x01\nf10: db 0x66, 0x05, 0x34, 0x12, 0x90, 0x90", 0 },
 };
 
-// x87 (the stack is balanced at the end: the native side runs on the host's own x87 state)
+// x87 (the stack is balanced at the end: the native side runs on the host's own x87 state). Each starts with fninit
+// under the side's own control word: the condition codes are not cleared by fnclex and many instructions leave them
+// undefined (unchanged), so both sides need the same starting status word.
+#define X87_START "fnstcw word ptr [r15 + 0x18]\nfninit\nfldcw word ptr [r15 + 0x18]\n"
 const VfSnippet s_x87_snippets[] = {
     // ucrtbase fmod / remainder
-    { "fnclex\nfld qword ptr [rbx + 8]\nfld qword ptr [rbx]\nl1: fprem\nfnstsw ax\ntest ah, 4\njnz l1\n"
+    { X87_START "fld qword ptr [rbx + 8]\nfld qword ptr [rbx]\nl1: fprem\nfnstsw ax\ntest ah, 4\njnz l1\n"
       "fstp qword ptr [rsi]\nfstp qword ptr [rsi + 8]\nfnstsw ax", 0 },
-    { "fnclex\nfld qword ptr [rbx + 8]\nfld qword ptr [rbx]\nl2: fprem1\nfnstsw ax\ntest ah, 4\njnz l2\n"
+    { X87_START "fld qword ptr [rbx + 8]\nfld qword ptr [rbx]\nl2: fprem1\nfnstsw ax\ntest ah, 4\njnz l2\n"
       "fstp qword ptr [rsi]\nfstp qword ptr [rsi + 8]\nfnstsw ax", 0 },
-    { "fnclex\nfld tbyte ptr [rbx + 16]\nfld tbyte ptr [rbx]\nl3: fprem\nfnstsw ax\ntest ah, 4\njnz l3\n"
+    { X87_START "fld tbyte ptr [rbx + 16]\nfld tbyte ptr [rbx]\nl3: fprem\nfnstsw ax\ntest ah, 4\njnz l3\n"
       "fstp tbyte ptr [rsi]\nfstp tbyte ptr [rsi + 16]\nfnstsw ax", 0 },
     // conversions under a random precision / rounding control (exceptions masked)
-    { "fnstcw word ptr [r15 + 0x10]\nmov ax, word ptr [rbx + 40]\nand ax, 0x0F00\nor ax, 0x7F\nmov word ptr [r15 + 0x12], ax\n"
+    { X87_START "fnstcw word ptr [r15 + 0x10]\nmov ax, word ptr [rbx + 40]\nand ax, 0x0F00\nor ax, 0x7F\nmov word ptr [r15 + 0x12], ax\n"
       "fldcw word ptr [r15 + 0x12]\nfnclex\nfld qword ptr [rbx]\nfst dword ptr [rsi]\nfist dword ptr [rsi + 4]\n"
       "fnstsw word ptr [rsi + 60]\nfld dword ptr [rbx + 8]\nfxch st1\nfistp qword ptr [rsi + 8]\nfisttp word ptr [rsi + 16]\n"
       "fild word ptr [rbx + 24]\nfild dword ptr [rbx + 28]\nfild qword ptr [rbx + 32]\nfchs\nfstp tbyte ptr [rsi + 32]\n"
       "fabs\nfstp qword ptr [rsi + 48]\nfist word ptr [rsi + 18]\nfstp st0\nfnstsw ax\nfldcw word ptr [r15 + 0x10]", 0 },
     // small integers that fit (fist / fisttp results rather than the indefinite value)
-    { "fnclex\nmov eax, dword ptr [rbx]\nand eax, 0xFFFFF\nmov dword ptr [rsi + 40], eax\nfild dword ptr [rsi + 40]\n"
+    { X87_START "mov eax, dword ptr [rbx]\nand eax, 0xFFFFF\nmov dword ptr [rsi + 40], eax\nfild dword ptr [rsi + 40]\n"
       "fld1\nfld st1\nfstp qword ptr [rsi]\nfstp dword ptr [rsi + 8]\nfistp word ptr [rsi + 12]\nfnstsw ax", 0 },
     // constants and register moves, rounding control random
-    { "fnstcw word ptr [r15 + 0x10]\nmov ax, word ptr [rbx]\nand ax, 0x0F00\nor ax, 0x7F\nmov word ptr [r15 + 0x12], ax\n"
+    { X87_START "fnstcw word ptr [r15 + 0x10]\nmov ax, word ptr [rbx]\nand ax, 0x0F00\nor ax, 0x7F\nmov word ptr [r15 + 0x12], ax\n"
       "fldcw word ptr [r15 + 0x12]\nfnclex\nfld1\nfldpi\nfldl2e\nfldl2t\nfldlg2\nfldln2\nfldz\nfld st4\nfxch st3\n"
       "fstp tbyte ptr [rsi]\nfstp tbyte ptr [rsi + 10]\nfstp tbyte ptr [rsi + 20]\nfst qword ptr [rsi + 30]\nfstp st2\n"
       "fstp tbyte ptr [rsi + 40]\nfstp tbyte ptr [rsi + 50]\nfstp tbyte ptr [rsi + 60]\nfstp tbyte ptr [rsi + 70]\n"
       "fnstsw ax\nfldcw word ptr [r15 + 0x10]", 0 },
     // stack underflow and overflow (masked: the indefinite value), TOP restored with fdecstp / fincstp
-    { "fnclex\nfstp qword ptr [rsi]\nfnstsw word ptr [rsi + 8]\nfdecstp\nfnclex\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\n"
+    { X87_START "fstp qword ptr [rsi]\nfnstsw word ptr [rsi + 8]\nfdecstp\nfnclex\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\nfld1\n"
       "fld1\nfld qword ptr [rbx]\nfnstsw word ptr [rsi + 10]\nfstp qword ptr [rsi + 16]\nfstp st0\nfstp st0\nfstp st0\n"
       "fstp st0\nfstp st0\nfstp st0\nfstp st0\nfincstp\nfnstsw ax", 0 },
-    { "fnclex\nfld qword ptr [rbx]\nffree st0\nfld st0\nfnstsw word ptr [rsi]\nfstp qword ptr [rsi + 8]\nfincstp\nfnstsw ax", 0 },
+    { X87_START "fld qword ptr [rbx]\nffree st0\nfld st0\nfnstsw word ptr [rsi]\nfstp qword ptr [rsi + 8]\nfincstp\nfnstsw ax", 0 },
 };
 
 u32 run_snippets(const VfSnippet* s, u32 n, u32 iters) {
@@ -1077,4 +1070,158 @@ TEST(test_emu_verify_speed, "emu-verify: interpreter speed on compiled code") {
     speed_run("emu_func_x64_o2.exe", &fib, 4, 46368);
     speed_run("emu_func_x64_od.exe", &fib, 2, 46368);
     speed_run("emu_func_x64_o2.exe", &xr, 4, ~0ull);
+}
+
+// ---- fixed-form handlers vs the generic ones ----
+
+namespace {
+
+// Registers random programs may use: rbx (data base) and rsi (index 0..15) stay fixed, rsp is the stack.
+const u8 FREE_REGS[] = { EMU_RAX, EMU_RCX, EMU_RDX, EMU_RBP, EMU_RDI, EMU_R8, EMU_R9, EMU_R10, EMU_R11, EMU_R12,
+                         EMU_R13, EMU_R14, EMU_R15 };
+
+const char* free_reg(VfRng* g, u32 size) {
+    const u8 r = FREE_REGS[g->below(ARRAY_COUNT(FREE_REGS))];
+    return size == 8 ? R64[r] : size == 4 ? R32[r] : size == 2 ? R16[r] : R8[r];
+}
+
+void prog_mem(VfRng* g, u32 size, char* out, u32 cap) {
+    switch (g->below(4)) {
+        case 0: snprintf(out, cap, "%s[rbx + 0x%X]", ptr_name(size), g->below(0x700)); break;
+        case 1: snprintf(out, cap, "%s[rbx + rsi*%u + 0x%X]", ptr_name(size), 1u << g->below(4), g->below(0x600)); break;
+        case 2: snprintf(out, cap, "%s[rip - 0x%X]", ptr_name(size), 16 + g->below(64)); break;    // code bytes (read)
+        default: snprintf(out, cap, "%s[rbx - 0x%X]", ptr_name(size), 8 + g->below(0x700)); break;
+    }
+}
+
+// One random instruction of the forms ops_fast.cpp specializes (and their 8 / 16-bit neighbours, which stay generic).
+void prog_insn(VfRng* g, u32 idx, char* out, u32 cap) {
+    static const char* const alu[] = { "add", "sub", "and", "or", "xor", "cmp", "test" };
+    static const char* const sh[] = { "shl", "shr", "sar" };
+    static const char* const jcc[] = { "jo", "jno", "jb", "jnb", "jz", "jnz", "jbe", "jnbe", "js", "jns", "jp", "jnp",
+                                       "jl", "jnl", "jle", "jnle" };
+    const u32 size = g->below(8) == 0 ? (g->below(2) ? 1 : 2) : g->below(2) ? 4 : 8;
+    char m[96], i[32];
+    rnd_imm(g, size, i, sizeof(i));
+    switch (g->below(11)) {
+        case 0: snprintf(out, cap, "mov %s, %s", free_reg(g, size), free_reg(g, size)); return;
+        case 1: snprintf(out, cap, "mov %s, %s", free_reg(g, size), i); return;
+        case 2:
+            prog_mem(g, size, m, sizeof(m));
+            if (g->below(2) || strstr(m, "rip")) snprintf(out, cap, "mov %s, %s", free_reg(g, size), m);
+            else snprintf(out, cap, "mov %s, %s", m, g->below(2) ? free_reg(g, size) : i);
+            return;
+        case 3: {
+            const char* op = alu[g->below(ARRAY_COUNT(alu))];
+            prog_mem(g, size, m, sizeof(m));
+            const u32 k = g->below(5);
+            if (k == 0) snprintf(out, cap, "%s %s, %s", op, free_reg(g, size), free_reg(g, size));
+            else if (k == 1) snprintf(out, cap, "%s %s, %s", op, free_reg(g, size), i);
+            else if (k == 2 && strcmp(op, "test")) snprintf(out, cap, "%s %s, %s", op, free_reg(g, size), m);
+            else if (strstr(m, "rip")) snprintf(out, cap, "%s %s, %s", op, free_reg(g, size), i);
+            else snprintf(out, cap, "%s %s, %s", op, m, k == 3 ? free_reg(g, size) : i);
+            return;
+        }
+        case 4: snprintf(out, cap, "%s %s", g->below(2) ? "inc" : "dec", free_reg(g, size)); return;
+        case 5: snprintf(out, cap, "%s %s, %u", sh[g->below(3)], free_reg(g, size), g->below(4) ? g->below(70) : 1); return;
+        case 6:
+            prog_mem(g, 0, m, sizeof(m));
+            snprintf(out, cap, "lea %s, %s", free_reg(g, size == 1 ? 8 : size), m);
+            return;
+        case 7:
+            prog_mem(g, g->below(2) ? 1 : 2, m, sizeof(m));
+            if (g->below(2)) snprintf(out, cap, "movzx %s, %s", free_reg(g, g->below(2) ? 4 : 8), m);
+            else snprintf(out, cap, "movzx %s, %s", free_reg(g, g->below(2) ? 4 : 8), free_reg(g, g->below(2) ? 1 : 2));
+            return;
+        case 8: {
+            const char* r = free_reg(g, 8);
+            snprintf(out, cap, "push %s\npop %s", r, g->below(2) ? r : free_reg(g, 8));
+            return;
+        }
+        case 9: snprintf(out, cap, "%s s%u", jcc[g->below(16)], idx); return;       // skips the next instruction
+        default: snprintf(out, cap, "%s %s, %s", alu[g->below(5)], free_reg(g, size), free_reg(g, size)); return;
+    }
+}
+
+struct ProgState {
+    EmuCpu cpu;
+    u8 data[0x2000];
+    u8 stop;
+    u8 vector;
+    u64 icount;
+};
+
+void prog_run(const char* text, const EmuCpu* start, bool fast, ProgState* out) {
+    Emu e;
+    memset(out, 0, sizeof(*out));
+    if (!vm_setup(&e, text)) return;
+    e.no_fast_paths = !fast;
+    e.cpu = *start;
+    e.cpu.rip = CODE;
+    u8 init[0x2000];
+    for (u32 i = 0; i < sizeof(init); ++i) init[i] = (u8)(i * 37 + 11);
+    emu_mem_poke(&e.mem, DATA, init, sizeof(init));
+    EmuRunOpts o = {};
+    o.max_insns = 100000;
+    out->stop = emu_run(&e, &o);
+    out->vector = e.stop.exc.vector;
+    out->cpu = e.cpu;
+    out->icount = e.icount;
+    emu_mem_peek(&e.mem, DATA, out->data, sizeof(out->data));
+    emu_free(&e);
+}
+
+}  // namespace
+
+TEST(test_emu_verify_fastpath, "emu-verify: fixed-form handlers vs generic handlers (random programs)") {
+    VfRng g = { 0xFA57FA57ull };
+    u32 bad = 0;
+    static char text[32768];
+    static ProgState a, b;
+    for (u32 p = 0; p < 150; ++p) {
+        u32 len = 0;
+        for (u32 k = 0; k < 80; ++k) len += (u32)snprintf(text + len, sizeof(text) - len, "nop\n");     // [rip - x] stays in code
+        const u32 n = 60 + g.below(60);
+        for (u32 k = 0; k < n; ++k) {
+            char one[160];
+            prog_insn(&g, k, one, sizeof(one));
+            len += (u32)snprintf(text + len, sizeof(text) - len, "%s\nnop\ns%u:\n", one, k);
+        }
+        snprintf(text + len, sizeof(text) - len, "int3\n");
+        EmuCpu start;
+        emu_cpu_reset(&start);
+        for (u32 r = 0; r < 16; ++r) start.gpr[r] = g.below(3) ? g.next() : (u64)(i64)((i32)g.below(512) - 256);
+        start.gpr[EMU_RBX] = DATA + 0x800;
+        start.gpr[EMU_RSI] = g.below(16);
+        start.gpr[EMU_RSP] = STACK + 0x8000;
+        start.rflags = EMU_FLAGS_INIT | (g.next() & EMU_STATUS_FLAGS);
+        prog_run(text, &start, true, &a);
+        prog_run(text, &start, false, &b);
+        const bool same = a.stop == b.stop && a.vector == b.vector && a.icount == b.icount &&
+                          !memcmp(a.cpu.gpr, b.cpu.gpr, sizeof(a.cpu.gpr)) && a.cpu.rip == b.cpu.rip &&
+                          (a.cpu.rflags & EMU_STATUS_FLAGS) == (b.cpu.rflags & EMU_STATUS_FLAGS) &&
+                          !memcmp(a.data, b.data, sizeof(a.data));
+        if (!same && bad++ < 3)
+            CHECKF(false, "program %u: fast %s at %llX (icount %llu) vs generic %s at %llX (icount %llu)", p,
+                   emu_stop_name(a.stop), (unsigned long long)a.cpu.rip, (unsigned long long)a.icount,
+                   emu_stop_name(b.stop), (unsigned long long)b.cpu.rip, (unsigned long long)b.icount);
+        CHECKF(a.stop == EMU_STOP_EXCEPTION && a.vector == EMU_EXC_BP, "program %u stopped: %s", p, emu_stop_name(a.stop));
+    }
+}
+
+// ---- long mode (peregrine-tests --emu-fuzz N [seed]) ----
+
+u32 run_emu_fuzz(u32 forms, u64 seed) {
+    build_allowed();
+    VfRng g = { seed ? seed : 1 };
+    VfStats st = {};
+    for (u32 i = 0; i < forms; ++i) run_generated(&g, 48, &st);
+    printf("emu-fuzz: %u generated forms (%u with mutated prefixes, %u skipped) x 48 states, %u failing (seed %llu)\n",
+           st.forms, st.mutated, st.skipped, st.failing, (unsigned long long)seed);
+    const u32 iters = forms / 10 > 64 ? forms / 10 : 64;
+    const u32 smc = run_snippets(s_smc_snippets, ARRAY_COUNT(s_smc_snippets), iters);
+    const u32 x87 = run_snippets(s_x87_snippets, ARRAY_COUNT(s_x87_snippets), iters);
+    printf("emu-fuzz: %u self-modifying / overlapping and %u x87 snippets x %u states, %u failing\n",
+           (u32)ARRAY_COUNT(s_smc_snippets), (u32)ARRAY_COUNT(s_x87_snippets), iters, smc + x87);
+    return st.failing + smc + x87;
 }

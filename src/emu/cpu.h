@@ -56,11 +56,18 @@ struct EmuCpu {
     u64 rip;
     u64 rflags;
     u16 seg[EMU_SEG_COUNT];             // selectors (long mode: only FS / GS bases matter)
-    u16 fcw, fsw;                       // x87 control / status word (control ops only so far: ops_system.cpp)
+    u16 pad0;
     u32 mxcsr;
     u64 fs_base, gs_base;
     alignas(16) EmuXmm xmm[16];
-    // x87 / MMX / AVX state: later (DESIGN.md §6.18 "AVX / x87 come later").
+    // x87 / MMX state as fxsave lays it out: kept so fxsave / fxrstor (CONTEXT.FltSave) round-trip it; there is no
+    // x87 / MMX arithmetic yet (DESIGN.md §6.18 "AVX / x87 come later"). AVX state: later.
+    u16 fcw, fsw;                       // control word (reset 0x027F as Windows x64 threads; fninit 0x037F) / status word
+    u8 ftw;                             // abridged tag word (fxsave format: bit i = ST(i) valid)
+    u8 pad1;
+    u16 fop;
+    u64 fip, fdp;
+    alignas(16) u8 st[8][16];           // ST0-7 / MM0-7 slots of the fxsave area (80 bits + 6 reserved bytes)
 };
 
 void emu_cpu_reset(EmuCpu* c);          // zero registers, rflags = 0x202, mxcsr = 0x1F80, Windows user selectors

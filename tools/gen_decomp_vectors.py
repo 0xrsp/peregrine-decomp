@@ -1,7 +1,9 @@
 # Generates the committed test vectors of the managed-format decompressors (tests/data/vec_mg_*; docs/MANAGED.md
 # section 2.9): bzip2 (Python bz2), NSIS bzip2 streams (makensis 2.46 / 3.x), CAB folders with MSZIP and LZX
 # (Windows makecab.exe). One-off tooling, never run by the build. Run from the repo root:
-#   python -I tools/gen_decomp_vectors.py tests/data [--only bzip2|nsis|cab] [--makensis2 PATH] [--makensis3 PATH]
+#   python -I tools/gen_decomp_vectors.py tests/data [--only bzip2|nsis|cab|brotli] [--makensis2 PATH]
+#       [--makensis3 PATH] [--node PATH]
+# Brotli vectors come from google/brotli through Node's zlib (tools/brotli_compress.js; Bun works too).
 # The makensis paths default to the portable NSIS in .toolchains/nsis (tools/toolchains.ps1). The plaintexts come
 # from gen_text() (same as tools/gen_test_vectors.py and test_gen_text() in tests/test_decompress.cpp) and
 # mg_big_text() below, mirrored in tests/test_decomp_bzip2.cpp.
@@ -182,18 +184,108 @@ def gen_cab(out_dir):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---- Brotli (google/brotli through Node's zlib: tools/brotli_compress.js) ----
+
+PROSE = """The peregrine falcon is the fastest member of the animal kingdom. When it dives from a great height to
+catch a pigeon or a duck, the bird folds its wings and reaches more than three hundred kilometres per hour. It
+lives on every continent except Antarctica, and in many cities it now nests on the ledges of tall buildings, on
+bridges and on the towers of cathedrals. This is the story of how a nearly extinct species came back.
+
+In the middle of the twentieth century the population collapsed. Pesticides such as DDT made the shells of the
+eggs thin, so that they broke under the weight of the parents. After the use of these chemicals was restricted,
+people started to breed falcons in captivity and to release the young birds into the wild. The programme was a
+success: today there are more peregrines than at any time since records began.
+
+<html><head><title>Peregrine Falcon - Facts and Information</title></head>
+<body><div class="article" id="main"><h1>Peregrine Falcon</h1>
+<p>For more information, see <a href="https://www.example.com/birds/falcon">the falcon page</a> or the
+<a href="https://www.example.org/">home page</a>.</p><ul><li>Length: 34-58 cm</li><li>Wingspan: 74-120 cm</li>
+<li>Weight: 330-1500 g</li></ul></div></body></html>
+
+Falken: Der Wanderfalke ist der schnellste Vogel der Welt. Le faucon pèlerin est un oiseau rapide et élégant.
+Сапсан — самая быстрая птица на Земле. Он живёт почти на всех континентах.
+शाहीन बाज़ दुनिया का सबसे तेज़ पक्षी है। यह लगभग हर महाद्वीप पर पाया जाता है।
+游隼是世界上飞得最快的鸟类之一。它们生活在除南极洲以外的各大洲。
+ハヤブサは世界で最も速い鳥です。
+"""
+
+
+def gen_brotli(out_dir, node):
+    import hashlib
+    js = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brotli_compress.js")
+    prose = PROSE.encode("utf-8")
+    cases = [  # name, plaintext, quality, lgwin, mode
+        ("text_q11", gen_text(6000, 0x1234567), 11, 22, "generic"),
+        ("prose_q11", prose * 3, 11, 22, "text"),
+        ("prose_q5", prose, 5, 18, "text"),
+        ("bin_q11", records(30000, 0x8888) + x86_like(20000, 0xE8E8), 11, 20, "generic"),
+        ("bin_q9", x86_like(30000, 0xE8E9), 9, 16, "generic"),
+        ("fast_q0", mg_big_text()[:120000], 0, 16, "generic"),
+        ("fast_q2", mg_big_text()[:120000], 2, 18, "generic"),
+        ("noise_q11", gen_text(3000, 5) + noise(6000, 0x4444) + gen_text(3000, 6), 11, 22, "generic"),
+        ("far_q5", gen_text(70000, 0xFA) * 2, 5, 24, "generic"),
+        ("small_w10", gen_text(5000, 0x10), 7, 10, "generic"),
+        ("font_q11", records(8000, 0x1234), 11, 16, "font"),
+        ("empty", b"", 11, 22, "generic"),
+    ]
+    tmp = tempfile.mkdtemp(prefix="pg_br_")
+    try:
+        for name, data, q, w, mode in cases:
+            src = os.path.join(tmp, name + ".bin")
+            dst = os.path.join(tmp, name + ".br")
+            with open(src, "wb") as f:
+                f.write(data)
+            subprocess.run([node, js, src, dst, str(q), str(w), mode], check=True)
+            with open(dst, "rb") as f:
+                write(out_dir, f"vec_mg_{name}.br", f.read())
+            print(f'    {{ "vec_mg_{name}.br", {len(data)}, "{hashlib.sha256(data).hexdigest()}" }},')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def gen_brotli_crafted(out_dir, node):
+    """tools/brotli_craft.py streams; google/brotli (Node) must decode each to exactly the predicted bytes."""
+    import hashlib
+    import brotli_craft
+    here = os.path.dirname(os.path.abspath(__file__))
+    dic = brotli_craft.load_dict(os.path.join(here, "..", "src", "core", "brotli_dict.inc"))
+    js = os.path.join(here, "brotli_compress.js")
+    tmp = tempfile.mkdtemp(prefix="pg_brc_")
+    try:
+        for which in ("dict", "transforms", "modes"):
+            stream, want = brotli_craft.build(dic, which)
+            src = os.path.join(tmp, which + ".br")
+            dst = os.path.join(tmp, which + ".out")
+            with open(src, "wb") as f:
+                f.write(stream)
+            subprocess.run([node, js, "--decode", src, dst], check=True)
+            with open(dst, "rb") as f:
+                got = f.read()
+            if got != want:
+                raise SystemExit(f"crafted brotli '{which}': reference decoder output differs from the prediction")
+            write(out_dir, f"vec_mg_craft_{which}.br", stream)
+            print(f'    {{ "vec_mg_craft_{which}.br", {len(want)}, "{hashlib.sha256(want).hexdigest()}" }},')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     args = sys.argv[1:]
     out_dir = args[0]
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     tc = os.path.join(root, ".toolchains", "nsis")
     makensis2 = os.path.join(tc, "2.46", "makensis.exe")
     makensis3 = os.path.join(tc, "3.11", "makensis.exe")
+    node = shutil.which("node") or "node"
     only = None
     i = 1
     while i < len(args):
         if args[i] == "--only":
             only = args[i + 1]
+            i += 2
+        elif args[i] == "--node":
+            node = args[i + 1]
             i += 2
         elif args[i] == "--makensis2":
             makensis2 = args[i + 1]
@@ -209,6 +301,9 @@ def main():
         gen_nsis(out_dir, makensis2, makensis3)
     if only in (None, "cab"):
         gen_cab(out_dir)
+    if only in (None, "brotli"):
+        gen_brotli(out_dir, node)
+        gen_brotli_crafted(out_dir, node)
 
 
 if __name__ == "__main__":

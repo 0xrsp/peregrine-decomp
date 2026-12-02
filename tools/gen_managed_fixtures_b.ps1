@@ -218,6 +218,18 @@ function Gen-PyInstaller {
             Add-Gap $k $n "PyInstaller" "$_"
         }
     }
+    # Small committed twins: PyInstaller's own archive writers, minimal entries, a 2 KB stub (py/pyi_synth.py).
+    $bin = Get-NativeBins
+    foreach ($py in "3.12", "3.10") {
+        $n = "pyi$(if ($py -eq '3.12') { '6' } else { '513' })_synthetic"
+        try {
+            $ver = Get-ToolVersion @("-Python", $py) @("python", "-I", "-c", "import PyInstaller,sys;print(PyInstaller.__version__, sys.version.split()[0])")
+            $exe = Join-Path $w "$n.exe"
+            Tc @("-Python", $py) @("python", "-I", (Join-Path $Src "py\pyi_synth.py"), (Join-Path $bin "payload64.exe"), $PyApp, (Join-Path $bin "cadll64.dll"), $exe) | Out-Null
+            Tc @("-Python", $py) @("python", "-I", $GtPy, "pyi-toc", $exe, (Join-Path $Fix "$k\$n.toc.txt")) | Out-Null
+            Publish $k $exe "$n.exe" "PyInstaller $($ver -replace ' ', ' / Python ') writers (pyi_synth.py)" "$n.toc.txt" "synthetic: real CArchive / PYZ format, minimal entries, 2 KB stub instead of the bootloader (not runnable)"
+        } catch { Add-Gap $k $n "PyInstaller writers" "$_" }
+    }
 }
 
 # ---- NSIS (MANAGED.md 3.9) -----------------------------------------------------------------------------------------
@@ -286,7 +298,7 @@ function Get-InnoCompiler([string]$Ver, [string]$W, [switch]$Crypt) {
     $app = Join-Path $TCDir "inno\$Ver\app"
     if (-not $Crypt -or (Test-Path (Join-Path $app "ISCrypt.dll"))) { return (Join-Path $app "ISCC.exe") }
     if (-not $env:PG_ISCRYPT -or -not (Test-Path $env:PG_ISCRYPT)) {
-        throw "Encryption=yes needs ISCrypt.dll (Inno < 6.4): not in $app and env PG_ISCRYPT not set"
+        throw "Encryption=yes needs ISCrypt.dll (Inno < 6.4): not in .toolchains\inno\$Ver\app and env PG_ISCRYPT not set (never downloaded by the generator)"
     }
     $dst = Join-Path $W "inno_$Ver"
     if (-not (Test-Path $dst)) { Copy-Item -Recurse $app $dst }
@@ -373,7 +385,9 @@ foreach ($s in $selected) { if (-not $Steps.Contains($s)) { throw "unknown kind 
 Say "root=$Root toolchains=$TCDir corpus=$Corpus"
 foreach ($s in $selected) {
     Say "== $s"
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try { & $Steps[$s] } catch { Add-Gap $s "*" $s "$_" }
+    Say ("   {0} took {1:N0} s" -f $s, $sw.Elapsed.TotalSeconds)
 }
 
 # Merge with the rows of kinds not regenerated this run.

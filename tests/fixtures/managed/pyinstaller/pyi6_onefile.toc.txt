@@ -1,11 +1,11 @@
 # pyinstaller CArchive TOC (PyInstaller.archive.readers.CArchiveReader)
 # pyinstaller_version	6.22.3
-# file_size	8422967
-# cookie_offset	8422879
+# file_size	8423112
+# cookie_offset	8423024
 # cookie_format	!8sIIII64s
 # pkg_start	373248
-# pkg_length	8049719
-# toc_offset	8045999
+# pkg_length	8049864
+# toc_offset	8046144
 # toc_length	3632
 # python_version	312
 # python_libname	python312.dll
@@ -66,14 +66,14 @@ api-ms-win-crt-stdio-l1-1-0.dll	b	675153	9583	26168	1
 api-ms-win-crt-string-l1-1-0.dll	b	684736	9752	26176	1
 api-ms-win-crt-time-l1-1-0.dll	b	694488	8414	22096	1
 api-ms-win-crt-utility-l1-1-0.dll	b	702902	7741	21952	1
-base_library.zip	b	710643	397504	1333525	1
-libcrypto-3-x64.dll	b	1108147	1997870	7856640	1
-pgdemo\data.txt	b	3106017	56	52	1
-python312.dll	b	3106073	2556803	6970880	1
-select.pyd	b	5662876	9001	18944	1
-ucrtbase.dll	b	5671877	650297	1361448	1
-unicodedata.pyd	b	6322174	409771	1127936	1
-PYZ.pyz	z	6731945	1314054	1314054	0
+base_library.zip	b	710643	397649	1333525	1
+libcrypto-3-x64.dll	b	1108292	1997870	7856640	1
+pgdemo\data.txt	b	3106162	56	52	1
+python312.dll	b	3106218	2556803	6970880	1
+select.pyd	b	5663021	9001	18944	1
+ucrtbase.dll	b	5672022	650297	1361448	1
+unicodedata.pyd	b	6322319	409771	1127936	1
+PYZ.pyz	z	6732090	1314054	1314054	0
 [options]
 pyi-contents-directory _internal
 [pyz PYZ.pyz]	name	typecode	offset	length

@@ -1,5 +1,9 @@
 # zip members (python zipfile); header_offset is the absolute file offset of the local header
 # file_size	11151493
+# eocd_offset	11151413
+# central_directory_offset_raw	11118029
+# central_directory_size	33384
+# zip_shift	0
 # member_count	484
 [zip]	name	size	compressed_size	method	crc32	header_offset
 lib/	0	0	0	00000000	8304957

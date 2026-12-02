@@ -8,8 +8,8 @@
 6	Comments	This merge module contains the logic and data required to install PgMergeModule.
 7	Template	x64;1033
 9	RevisionNumber	{3F2A1B4C-5D6E-4F70-8192-A3B4C5D6E7F8}
-12	CreateTime	2026-12-01 16:16:50
-13	LastSaveTime	2026-12-01 16:16:50
+12	CreateTime	2026-12-01 16:42:38
+13	LastSaveTime	2026-12-01 16:42:38
 14	PageCount	500
 15	WordCount	0
 18	AppName	WiX Toolset (5.0.2.0)
@@ -138,7 +138,7 @@ WriteRegistryValues	5000
 PgMergeModule.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	1033	1.0.0.0
 [table MsiFileHash]	File_	Options	HashPart1	HashPart2	HashPart3	HashPart4
 #types	s72	i2	i4	i4	i4	i4
-MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	0	-1131003738	1377706461	1008339852	366272039
+MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	0	1982803640	1887428121	-872718156	-1712215609
 [table Registry]	Registry	Root	Key	Name	Value	Component_
 #types	s72	i2	l255	L255	L0	s72
 regeizmD9u_8RTcKx5IUJORPWNmsVk.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	2	Software\PeregrineMsiFixture\MergeModule	Helper	[#MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8]	MmComp.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8

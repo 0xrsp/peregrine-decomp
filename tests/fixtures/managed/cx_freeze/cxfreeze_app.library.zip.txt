@@ -1,8 +1,12 @@
 # zip members (python zipfile); header_offset is the absolute file offset of the local header
 # file_size	915357
+# eocd_offset	915335
+# central_directory_offset_raw	911689
+# central_directory_size	3646
+# zip_shift	0
 # member_count	63
 [zip]	name	size	compressed_size	method	crc32	header_offset
-BUILD_CONSTANTS.pyc	422	338	8	d55623c6	0
+BUILD_CONSTANTS.pyc	422	338	8	7863d316	0
 __init__cxfreeze_app.pyc	1910	1119	8	01425920	387
 __main__cxfreeze_app.pyc	1047	737	8	41a0beaf	1560
 _compat_pickle.pyc	7262	3919	8	e71e0aea	2351

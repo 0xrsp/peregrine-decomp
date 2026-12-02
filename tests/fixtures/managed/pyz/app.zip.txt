@@ -1,6 +1,10 @@
 # shebang	#!/usr/bin/env python3
 # zip members (python zipfile); header_offset is the absolute file offset of the local header
 # file_size	1972
+# eocd_offset	1950
+# central_directory_offset_raw	1597
+# central_directory_size	353
+# zip_shift	0
 # member_count	6
 [zip]	name	size	compressed_size	method	crc32	header_offset
 __main__.py	63	63	0	6c3835aa	23

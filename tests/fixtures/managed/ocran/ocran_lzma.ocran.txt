@@ -456,7 +456,7 @@ end
 Gem.clear_paths if ocran_gem_paths && defined?(Gem.clear_paths)
 ocran_original = $LOAD_PATH.map(&ocran_feature).find { |file| File.file?(file) && !ocran_this.call(file) }
 require ocran_original if ocran_original
-cp C:/Users/ZZ_8MU~1/AppData/Local/Temp/ocran-operating_system20261201-43260-238loj.rb lib/ruby/site_ruby/4.0.0/rubygems/defaults/operating_system.rb
+cp C:/Users/ZZ_8MU~1/AppData/Local/Temp/ocran-operating_system20261201-24116-1hj4lu.rb lib/ruby/site_ruby/4.0.0/rubygems/defaults/operating_system.rb
 exec bin/ruby.exe src/hello.rb 
 === Finished building <work>/ocran/ocran_lzma.exe (5068190 bytes)
 === After decompression, the data will expand to 25459223 bytes.

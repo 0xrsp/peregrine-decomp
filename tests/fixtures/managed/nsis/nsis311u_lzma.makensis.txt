@@ -3,17 +3,17 @@ See the file COPYING for license details.
 Credits can be found in the Users Manual.
 
 Command line defined: "COMP=lzma"
-Command line defined: "OUTFILE=K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\nsis\nsis311u_lzma.exe"
-Command line defined: "PAYLOAD=K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\native\payload32.exe"
-Command line defined: "FILESDIR=K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\tools\managed_fixtures_b\files"
-Command line defined: "PLUGDIR=K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\nsis\plug_u"
+Command line defined: "OUTFILE=<work>\nsis\nsis311u_lzma.exe"
+Command line defined: "PAYLOAD=<work>\native\payload32.exe"
+Command line defined: "FILESDIR=<src>\files"
+Command line defined: "PLUGDIR=<work>\nsis\plug_u"
 Command line defined: "UNI"
-Processing config: K:\source\peregrine-decomp\.toolchains\nsis\3.11\nsisconf.nsh
-Processing script file: "K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\tools\managed_fixtures_b\nsis\demo.nsi" (ACP)
+Processing config: <toolchains>\nsis\3.11\nsisconf.nsh
+Processing script file: "<src>\nsis\demo.nsi" (ACP)
 
 Processed 1 file, writing output (x86-unicode):
 
-Output: "K:\source\peregrine-decomp\.claude\worktrees\wf_c3a4e4a7-b61-6\build\managed_fixtures_b\nsis\nsis311u_lzma.exe"
+Output: "<work>\nsis\nsis311u_lzma.exe"
 Install: 4 pages (256 bytes), 4 sections (1 required) (8288 bytes), 69 instructions (1932 bytes), 123 strings (5186 bytes), 1 language table (266 bytes).
 Uninstall: 2 pages (192 bytes), 1 section (2072 bytes), 14 instructions (392 bytes), 68 strings (2286 bytes), 1 language table (218 bytes).
 Datablock optimizer saved 393 bytes (~0.7%).
@@ -24,6 +24,6 @@ EXE header size:               38912 / 38400 bytes
 Install code:                   2124 / 16320 bytes
 Install data:                  11422 / 27487 bytes
 Uninstall code+data:            1280 / 1781 bytes
-CRC (0x431EA9E9):                  4 / 4 bytes
+CRC (0x850AB013):                  4 / 4 bytes
 
 Total size:                    53742 / 83992 bytes (63.9%)

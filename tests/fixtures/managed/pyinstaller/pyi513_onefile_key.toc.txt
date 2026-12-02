@@ -1,11 +1,11 @@
 # pyinstaller CArchive TOC (PyInstaller.archive.readers.CArchiveReader)
 # pyinstaller_version	5.13.2
-# file_size	6874315
-# cookie_offset	6874227
+# file_size	6874314
+# cookie_offset	6874226
 # cookie_format	!8sIIii64s
 # pkg_start	320000
-# pkg_length	6554315
-# toc_offset	6550483
+# pkg_length	6554314
+# toc_offset	6550482
 # toc_length	3744
 # python_version	310
 # python_libname	python310.dll
@@ -75,9 +75,9 @@ select.pyd	b	4217619	8807	18944	1
 tinyaes.cp310-win_amd64.pyd	b	4226426	25743	52736	1
 ucrtbase.dll	b	4252169	650297	1361448	1
 unicodedata.pyd	b	4902466	400896	1112576	1
-base_library.zip	x	5303362	333652	1068620	1
-pgdemo\data.txt	x	5637014	56	52	1
-PYZ-00.pyz	z	5637070	913413	913413	0
+base_library.zip	x	5303362	333650	1068620	1
+pgdemo\data.txt	x	5637012	56	52	1
+PYZ-00.pyz	z	5637068	913414	913414	0
 [options]
 [pyz PYZ-00.pyz]	name	typecode	offset	length
 _compat_pickle	0	17	2954
@@ -115,72 +115,72 @@ email.generator	0	263550	6168
 email.header	0	269718	7620
 email.headerregistry	0	277338	8663
 email.iterators	0	286001	1151
-email.message	0	287152	14888
-email.parser	0	302040	1943
-email.policy	0	303983	4061
-email.quoprimime	0	308044	3766
-email.utils	0	311810	6303
-fractions	0	318113	7651
-ftplib	0	325764	12783
-getopt	0	338547	3173
-getpass	0	341720	2381
-gettext	0	344101	8207
-gzip	0	352308	8368
-hashlib	0	360676	3564
-http	1	364240	3443
-http.client	0	367683	16049
-http.cookiejar	0	383732	23494
-importlib	1	407226	2103
-importlib._abc	0	409329	1003
-importlib._bootstrap	0	410332	12882
-importlib._bootstrap_external	0	423214	18626
-importlib.abc	0	441840	5785
-importlib.machinery	0	447625	569
-importlib.metadata	1	448194	14064
-importlib.metadata._adapters	0	462258	1315
-importlib.metadata._collections	0	463573	822
-importlib.metadata._functools	0	464395	1448
-importlib.metadata._itertools	0	465843	399
-importlib.metadata._meta	0	466242	1019
-importlib.metadata._text	0	467261	1317
-importlib.readers	0	468578	2358
-importlib.util	0	470936	4337
-inspect	0	475273	35783
-ipaddress	0	511056	21594
-json	1	532650	4205
-json.decoder	0	536855	4568
-json.encoder	0	541423	4982
-json.scanner	0	546405	1178
-logging	1	547583	25466
-lzma	0	573049	5219
-mimetypes	0	578268	7605
-netrc	0	585873	2272
-nturl2path	0	588145	1043
-numbers	0	589188	4020
-opcode	0	593208	2632
-optparse	0	595840	18946
-pgdemo	1	614786	326
-pgdemo.util	0	615112	708
-pickle	0	615820	19321
-pprint	0	635141	7845
-py_compile	0	642986	3593
-quopri	0	646579	3122
-random	0	649701	10484
-selectors	0	660185	6754
-shlex	0	666939	4087
-shutil	0	671026	17458
-signal	0	688484	1348
-socket	0	689832	13166
-ssl	0	702998	19007
-statistics	0	722005	14242
-string	0	736247	3550
-stringprep	0	739797	13767
-subprocess	0	753564	20252
-tarfile	0	773816	32493
-tempfile	0	806309	10349
-textwrap	0	816658	6128
-threading	0	822786	16587
-tracemalloc	0	839373	6796
-typing	0	846169	33115
-uu	0	879284	2320
-zipfile	0	881604	28475
+email.message	0	287152	14890
+email.parser	0	302042	1943
+email.policy	0	303985	4061
+email.quoprimime	0	308046	3766
+email.utils	0	311812	6303
+fractions	0	318115	7651
+ftplib	0	325766	12780
+getopt	0	338546	3173
+getpass	0	341719	2381
+gettext	0	344100	8205
+gzip	0	352305	8368
+hashlib	0	360673	3564
+http	1	364237	3443
+http.client	0	367680	16049
+http.cookiejar	0	383729	23494
+importlib	1	407223	2103
+importlib._abc	0	409326	1003
+importlib._bootstrap	0	410329	12882
+importlib._bootstrap_external	0	423211	18626
+importlib.abc	0	441837	5785
+importlib.machinery	0	447622	569
+importlib.metadata	1	448191	14064
+importlib.metadata._adapters	0	462255	1315
+importlib.metadata._collections	0	463570	822
+importlib.metadata._functools	0	464392	1448
+importlib.metadata._itertools	0	465840	399
+importlib.metadata._meta	0	466239	1019
+importlib.metadata._text	0	467258	1317
+importlib.readers	0	468575	2358
+importlib.util	0	470933	4337
+inspect	0	475270	35783
+ipaddress	0	511053	21594
+json	1	532647	4205
+json.decoder	0	536852	4568
+json.encoder	0	541420	4982
+json.scanner	0	546402	1178
+logging	1	547580	25466
+lzma	0	573046	5219
+mimetypes	0	578265	7605
+netrc	0	585870	2271
+nturl2path	0	588141	1043
+numbers	0	589184	4020
+opcode	0	593204	2632
+optparse	0	595836	18946
+pgdemo	1	614782	326
+pgdemo.util	0	615108	708
+pickle	0	615816	19321
+pprint	0	635137	7845
+py_compile	0	642982	3593
+quopri	0	646575	3122
+random	0	649697	10484
+selectors	0	660181	6754
+shlex	0	666935	4087
+shutil	0	671022	17458
+signal	0	688480	1348
+socket	0	689828	13166
+ssl	0	702994	19007
+statistics	0	722001	14242
+string	0	736243	3550
+stringprep	0	739793	13767
+subprocess	0	753560	20252
+tarfile	0	773812	32493
+tempfile	0	806305	10349
+textwrap	0	816654	6128
+threading	0	822782	16587
+tracemalloc	0	839369	6796
+typing	0	846165	33117
+uu	0	879282	2320
+zipfile	0	881602	28478

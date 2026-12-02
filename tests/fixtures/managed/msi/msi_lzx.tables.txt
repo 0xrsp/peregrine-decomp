@@ -7,9 +7,9 @@
 5	Keywords	peregrine;fixture
 6	Comments	This installer database contains the logic and data required to install Peregrine MSI fixture.
 7	Template	x64;1033
-9	RevisionNumber	{DBD61053-DD15-473F-9ACE-6DA14BFCDBA2}
-12	CreateTime	2026-12-01 16:16:56
-13	LastSaveTime	2026-12-01 16:16:56
+9	RevisionNumber	{49464136-ABB5-4605-9E66-B559BE691BD5}
+12	CreateTime	2026-12-01 16:42:46
+13	LastSaveTime	2026-12-01 16:42:46
 14	PageCount	500
 15	WordCount	2
 18	AppName	WiX Toolset (5.0.2.0)
@@ -296,19 +296,19 @@ MmComp.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	PgMergeModule.3F2A1B4C_5D6E_4F70_819
 PgMergeModule.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	1033	1.0.0.0
 [table MsiFileHash]	File_	Options	HashPart1	HashPart2	HashPart3	HashPart4
 #types	s72	i2	i4	i4	i4	i4
-AppExe	0	1837588106	-2124065349	-88617595	-533546058
+AppExe	0	1576817299	-1939004757	343895359	-1086879142
 Config	0	-610121186	-1830892298	2134162150	448748103
 Manual	0	-1164591373	-1581867869	-1496184441	-1801904019
-MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	0	-1131003738	1377706461	1008339852	366272039
+MmHelper.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	0	1982803640	1887428121	-872718156	-1712215609
 Readme	0	482117811	-2052801752	741313507	-1387278679
-SvcExe	0	1837588106	-2124065349	-88617595	-533546058
+SvcExe	0	1576817299	-1939004757	343895359	-1086879142
 [table Property]	Property	Value
 #types	s72	l0
 ALLUSERS	1
 ARPCOMMENTS	Peregrine MSI fixture
 Manufacturer	Peregrine fixtures
 PG_MARKER	PG_MSI_PROPERTY_MARKER_2e61
-ProductCode	{8FE71E98-6A98-41BA-8A19-A8F517140A4E}
+ProductCode	{BC3A5789-A582-4160-A125-539E7275223D}
 ProductLanguage	1033
 ProductName	Peregrine MSI fixture
 ProductVersion	1.2.3.0
@@ -335,5 +335,5 @@ Binary.CaExe	<stream 2048 bytes>
 Binary.CaJs	<stream 268 bytes>
 Binary.CaVbs	<stream 288 bytes>
 Binary.MmCaDll.3F2A1B4C_5D6E_4F70_8192_A3B4C5D6E7F8	<stream 2048 bytes>
-cab1.cab	<stream 14399 bytes>
+cab1.cab	<stream 14403 bytes>
 SummaryInformation	<stream 564 bytes>

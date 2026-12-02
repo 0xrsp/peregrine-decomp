@@ -398,13 +398,35 @@ The pass runs last, after the bytecode pass (it keeps function ids), and scans x
   and the global the handle is stored in (named `hmod_<lib>`).
 - `DI_PROC`: `GetProcAddress` / `dlsym` with a constant name or ordinal. The module comes from the handle argument: a
   `LoadLibrary` / `GetModuleHandle` result in a register, a handle global, or a wrapper's argument.
-- `DI_HASH`: FNV-1a export hashing (lazy_importer and similar PEB walkers). A function multiplying by `0x01000193`
-  is a hash function. Each of its `cmp reg32, imm32` (imm outside ±0xFFFF) is a candidate. Bases are its 32-bit
-  `mov` / `xor` immediates plus the standard `0x811C9DC5`, because lazy_importer randomizes the basis per call site
-  (`LAZY_IMPORTER_KHASH` over `__TIME__ __DATE__ __LINE__ __COUNTER__`). Candidates are cracked against the export
-  names of ~40 local System32 DLLs: one pass over the dictionary per distinct basis, case-sensitive then folded
-  (`LAZY_IMPORTER_CASE_INSENSITIVE`), plus module-name hashes for `LI_MODULE` / `forwarded()`. The rest are cracked
-  by the workspace against the project's exports.
+- `DI_HASH`: export lookups by name hash (`analysis/apihash.h`): lazy_importer, Metasploit block_api (classic and
+  the 2026-04 chained form with a random IV), ReflectiveLoader, SysWhispers2/3, Hell's / Tartarus / RecycledGate,
+  inline_syscall, obfusheader.h 2.0 and the OALabs HashDB algorithms. How it finds them:
+  - Walkers: code that reads `e_lfanew` (`[base+3Ch]`) and, through that value within 16 instructions, the optional
+    header's export entry (`+78h` PE32, `+88h` PE32+). Every scheme parses export directories; struct fields at
+    those offsets alone don't count. A program without a walker costs one sweep (decodes only loads holding a 3Ch).
+  - Hash functions: within two calls (either way) of a walker, a back edge whose loop holds a mixing step (rotate,
+    multiply, shift, crc32) and a character load. String hashing elsewhere (hash tables, the CRT) is ignored.
+  - Candidates: `cmp` immediates inside hash functions (strong), other `mov` / `push` constants of hash functions,
+    walkers and direct callers of hash functions (Hell's Gate's djb2-64 table), constant arguments of calls to them
+    and to small functions above them (up to 3 levels: SysWhispers stub -> dispatcher -> lookup -> hash), `push
+    hash; call ebp` style calls when a ror13 loop exists (Metasploit), and the dwords of a `_sysc` section
+    (inline_syscall).
+  - Groups: each hash function / walker is a group, merged (union-find) when one calls into the other. A seed or
+    XOR key only counts for candidates of its own group: lazy_importer's basis differs per call site.
+  - Catalog: ~95 rows, each an algorithm with its standard seed, the byte fold it applies itself (ported as written:
+    `c >= 0x61 ? c - 0x20` also changes `{|}~`) and hints (rotate counts, shifts, multipliers, polynomials, CRC tables
+    from the crypto pass, obfusheader's 39 possible multipliers). Only rows hinted by the hash functions' features
+    are tried, with name forms (as is, NUL, upper, lower; UTF-16 for module names), the standard seed plus the hash
+    functions' `mov` / `xor` / `push` constants for seeded rows (only the rows their own function hints), and their
+    `xor` / `cmp` imm32 as XOR keys (RecycledGate's `h == enc ^ key` compiles to `cmp h ^ enc, key`).
+  - Belief: a scheme is believed with two cracks, or one strong one without a key; each candidate takes the
+    believed scheme with the most cracks. Records keep the scheme (algorithm, form, seed, key); uncracked strong
+    candidates keep the program's best scheme, and the workspace cracks them against a project's exports with it
+    and the function's constants as seeds.
+  - Syscalls: cracked `Nt*` / `Zw*` names of ntdll / win32u are flagged; a stub that only passes the hash on to its
+    dispatcher (SysWhispers' `mov [currentHash], h; jmp WhisperMain`, at most 32 instructions, no symbol) is named
+    after it (`NtClose`).
+  - The dictionary: the export names of ~50 local System32 DLLs and their module spellings, built once per process.
 
 How values are found:
 
@@ -445,7 +467,7 @@ Consumers:
 - The Imports panel and the Symbol tree list them after the import table, marked `(run time)`, at the pointer's
   global (else the call through it, else the lookup).
 - Listing names and auto comments (`resolves user32.dll!MessageBoxA`, `calls ... (resolved at run time)`,
-  `FNV-1a hash of ...`).
+  `API hash of kernel32.dll!Beep (metasploit)`, `syscall hash of ntdll.dll!ZwClose (syswhispers seed 0x5C2F8A1D)`).
 - The decompiler names calls through slots (with the type-library prototype by name) and calls of the result.
 - The `dynimports` command lists the records.
 - Workspace links (§6.15) use them across programs.
@@ -2609,6 +2631,22 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 - 2026-12-02 — Decompiler role names: flag words are `fl<n>` with their own counter (not `v<n>` renamed after the
   fact), chosen from PIR uses before naming; a `DecompFold` bit (`names`) so `--no-fold` output is unchanged; only
   automatic register / bytecode names change (stack slots keep `var_<off>`, which carries the frame offset).
+- 2026-12-02 — API hashing beyond FNV-1a (§6.5 "Run-time imports", `analysis/apihash.*`), from the libraries'
+  sources (lazy_importer, Metasploit block_api + rex-text, ReflectiveLoader, SysWhispers 1-3, Hell's / Halo's /
+  Tartarus / RecycledGate, FreshyCalls, inline_syscall, BananaPhone, obfusheader.h, donut) and OALabs HashDB's
+  algorithm files:
+  - A catalog of rows with hints instead of one hard-coded hash: real code compiles a scheme's constants and rotate
+    counts into the hash loop, so the features of the loop choose the few rows worth hashing the dictionary with.
+    Row ids are stored in `.pgcache` records: rows are appended, never reordered.
+  - Walkers are export-directory parsers found by data flow (e_lfanew feeding the +78h / +88h read), not PEB reads:
+    system DLLs read the PEB / TEB everywhere and hash strings for their own tables. The first version (PEB reads,
+    any hash loop) took 84 s on kernelbase; gated on walkers it adds ~2 ms (§14).
+  - Seeds and XOR keys are scoped to their hash function (union-find groups) and to the rows that function hints;
+    seed and key together are not searched. obfusheader 2.0's salt depends only on the `__TIME__` digit sum: all 39
+    are tried when one of their multipliers appears.
+  - Not done (PLAN.md): data-only hashes (donut's Maru-hashed instance), SysWhispers 1's per-build SSN tables,
+    plain-string PEB walkers (peb_lookup, FreshyCalls, BananaPhone), naming Hell's Gate's `HellDescent` calls, and
+    algorithms outside the catalog (the emulator could run a walker against a fake PEB holding the real DLLs).
 
 ## 13. Open questions
 
@@ -2622,6 +2660,23 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### API hashing (2026-12-02, release, shared machine, 3 runs each, `dynimports` pass ms: dev before / this change)
+
+| Binary | Before | After | Notes |
+|---|---|---|---|
+| kernelbase.dll | 2.5–2.9 | 4.3–4.9 | walkers found, no hash loop near them: no dictionary |
+| ntdll.dll | 0.7 | 2.5–3.1 | |
+| shell32.dll | 9.5–10.0 | 16.6–17.3 | |
+| dynimp_x64_o2 (lazy_importer only) | 44–47 | 63–69 | 3 rows (fnv1a, fnv1, inline_syscall) x 4 forms, dictionary ~45 ms |
+| hashimp_x64 / x86_o2 (9 schemes) | 0.2 | 316–344 | 29 rows hinted at once; ~10 ms per row and form set |
+
+- hashimp: every scheme cracked on both architectures, 22 records (x86 keeps Hell's Gate's 64-bit hashes in two
+  halves: the low one cracks as djb2 with the seed's low half). All 25 HashDB `TEST_1` vectors the catalog covers
+  match, including the rotate-add rows HashDB computes without masking (the alphabet never carries out).
+- The first version took 84 s on kernelbase, 150 s on ntdll: PEB reads as walkers and every hash loop as a hash
+  function gave ~2 000 seeds x every row. Export-directory walkers by data flow and the two-call gate bring it to the
+  table above.
 
 ### Program main (2026-12-02, release)
 

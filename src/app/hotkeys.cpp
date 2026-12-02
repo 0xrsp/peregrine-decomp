@@ -95,6 +95,17 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Graph: 100 %", GROUP_VIEW },
     { "Reset the panel layout", GROUP_VIEW },
     { "Keyboard shortcuts", GROUP_VIEW },
+
+    { "Emulate the cursor's function (arguments, stubs; then run / step with the keys below)", GROUP_EMU },
+    { "Emulator: run / continue", GROUP_EMU },
+    { "Emulator: step into", GROUP_EMU },
+    { "Emulator: step over", GROUP_EMU },
+    { "Emulator: step out (run until the function returns)", GROUP_EMU },
+    { "Emulator: run to the cursor", GROUP_EMU },
+    { "Emulator: break (stop the run)", GROUP_EMU },
+    { "Emulator: toggle a breakpoint at the cursor", GROUP_EMU },
+    { "Emulator: take a snapshot", GROUP_EMU },
+    { "Emulator panels", GROUP_EMU },
 };
 
 // Order matters only for display: the first key of a command is the one the menus show.
@@ -204,11 +215,22 @@ const Hotkey g_hotkeys[] = {
     { ImGuiKey_KeypadSubtract, CMD_GRAPH_ZOOM_OUT, KS_GRAPH, HK_REPEAT },
     { ImGuiKey_1, CMD_GRAPH_ZOOM_100, KS_GRAPH, 0 },
     { ImGuiKey_F1, CMD_HELP, KS_GLOBAL, HK_IN_TEXT },
+
+    { ImGuiMod_Shift | ImGuiKey_F9, CMD_EMU_START, KS_GLOBAL, 0 },
+    { ImGuiKey_F9, CMD_EMU_RUN, KS_GLOBAL, 0 },
+    { ImGuiKey_F7, CMD_EMU_STEP, KS_GLOBAL, HK_REPEAT },
+    { ImGuiKey_F8, CMD_EMU_STEP_OVER, KS_GLOBAL, HK_REPEAT },
+    { ImGuiMod_Ctrl | ImGuiKey_F9, CMD_EMU_STEP_OUT, KS_GLOBAL, 0 },
+    { ImGuiKey_F4, CMD_EMU_RUN_TO, KS_GLOBAL, 0 },
+    { ImGuiKey_F12, CMD_EMU_BREAK, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiKey_F2, CMD_EMU_TOGGLE_BP, KS_GLOBAL, 0 },
+    { ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_F9, CMD_EMU_SNAPSHOT, KS_GLOBAL, 0 },
+    { ImGuiMod_Alt | ImGuiKey_F9, CMD_EMU_SHOW, KS_GLOBAL, HK_IN_TEXT },
 };
 const u32 g_hotkey_count = ARRAY_COUNT(g_hotkeys);
 
 const char* group_name(u8 group) {
-    static const char* const names[GROUP_COUNT] = { "File", "Navigate", "Move", "Panels", "Edit", "View" };
+    static const char* const names[GROUP_COUNT] = { "File", "Navigate", "Move", "Panels", "Edit", "View", "Emulator" };
     return group < GROUP_COUNT ? names[group] : "?";
 }
 

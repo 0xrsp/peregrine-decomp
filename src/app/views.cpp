@@ -1,5 +1,6 @@
 #include "app/views.h"
 #include "app/calltree_view.h"
+#include "app/emu_ui.h"
 #include "export/patch.h"
 #include "mcp/host.h"
 #include "app/goto_ui.h"
@@ -233,6 +234,7 @@ static Rva start_address(const Image* img) {
 
 static void doc_destroy(Doc* d) {
     if (!d) return;
+    emu_ui_doc_closing(d->ses);
     session_destroy(d->ses);
     free(d);
 }
@@ -273,6 +275,7 @@ void views_close_all() {
     clisting_shutdown();
     project_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);
+    emu_ui_shutdown();
     decomp_ui_shutdown();
     types_ui_shutdown();
 }
@@ -367,6 +370,7 @@ static void reload() {
     if (d->ses->db.dirty) save_doc(d, true);        // the edits come back with the database
     char err[256];
     const LoadOptions load = d->ses->load;     // session_open copies the member string first
+    emu_ui_doc_closing(d->ses);                // the emulator's image goes away
     if (!session_open(d->ses, path, db8, &load, err, sizeof(err))) {
         open_error(d->ses->prog.path[0] ? d->ses->prog.path : d->name, err);
         close_doc(g_ui.cur);
@@ -376,7 +380,7 @@ static void reload() {
 }
 
 bool views_poll() {
-    bool any = false;
+    bool any = emu_ui_poll();
     for (u32 i = 0; i < g_ui.doc_count; ++i) {
         Doc* d = g_ui.docs[i];
         const bool first = d->ses->an == nullptr;
@@ -549,6 +553,7 @@ static bool scope_active(u8 scope) {
 }
 
 static void run_command(u8 cmd) {
+    if (emu_ui_command(cmd)) return;
     Session* s = ui_ses();
     if (g_ui.focus == PANEL_DECOMP && decomp_ui_command(cmd)) return;     // its own cursor, names and comments
     if (panel_is_listing(g_ui.focus) && clisting_command(ui_nav(), cmd)) return;     // a listing in C mode
@@ -818,6 +823,7 @@ static void draw_menu(bool* quit) {
         ImGui::MenuItem("ImGui demo", nullptr, &s_show_demo);
         ImGui::EndMenu();
     }
+    emu_ui_menu();
     if (ImGui::BeginMenu("Help")) {
         menu_item("Keyboard shortcuts", CMD_HELP);
         if (ImGui::MenuItem("About")) s_show_about = true;
@@ -1128,6 +1134,7 @@ static void script_state_line(u32 step) {
                 host_ui_requests(), diff_ui_state());
         fprintf(s_script.out, "  %s  %s  project: %s\n", decomp_ui_state(), decomp_options_state(), project_ui_state());
         fprintf(s_script.out, "  c: %s\n", clisting_state(nv));
+        fprintf(s_script.out, "  emu: %s\n", emu_ui_state());
         // The cursor line's text and the next few (typed data fields, equates).
         fprintf(s_script.out, "  types: %s datatypes=%u equates=%u stackvars=%u expanded=%u\n", types_ui_state(),
                 s && s->loaded ? s->db.tables[UT_DATATYPE].count : 0, s && s->loaded ? s->db.tables[UT_EQUATE].count : 0,
@@ -1171,7 +1178,7 @@ static const char* script_text(const char* in) {
 
 static void script_frame(bool* quit) {
     Script& sc = s_script;
-    if (!sc.active || views_busy()) return;     // wait for the analyses
+    if (!sc.active || views_busy() || emu_ui_running()) return;     // wait for the analyses and emulator runs
     for (u32 i = 0; i < g_ui.doc_count; ++i)
         if (g_ui.docs[i]->ses->loaded && !g_ui.docs[i]->ses->an) return;
     ImGuiIO& io = ImGui::GetIO();
@@ -1347,6 +1354,7 @@ void views_draw(bool* quit) {
     s_started = true;
     listing_view_draw(0);
     draw_graph_panels();
+    emu_ui_draw();
     const f64 panels_ms = (timer_now() - t0) * 1000.0;
     if (panels_ms > s_panels_ms_max) s_panels_ms_max = panels_ms;
     Rva target = RVA_NONE;

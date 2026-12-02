@@ -289,6 +289,44 @@ TEST(test_nsis_fixtures, "NSIS: makensis 2.46 / 3.11 fixtures vs demo.nsi") {
     for (const char* f : s_fixtures) check_fixture(f);
 }
 
+TEST(test_nsis_ansi3, "NSIS: 3.11 ANSI build (tools/installers/nsis3_ansi.nsi)") {
+    char path[1024];
+    if (!mfb_fixture_path("nsis_extra/nsis311ansi_lzma.exe", path, sizeof(path))) return;
+    u64 n = 0;
+    u8* d = ns_read(path, &n);
+    Arena a;
+    if (!d || !arena_init(&a, 1 * GiB)) { free(d); return; }
+    ContainerList l[2];
+    const u32 nl = ct_lists_of(d, n, &a, l, 2);
+    const NsisScript* s = nl ? nsis_of_list(&l[0]) : nullptr;
+    CHECK(s && s->str_style == NSS_ANSI3 && !s->unicode && s->variant == NSV_NSIS && s->method == NSM_LZMA && !s->solid);
+    if (s) {
+        char b[256];
+        CHECK(!strcmp(nsis_string(s, -3, b, sizeof(b)), "Peregrine NSIS3 ANSI") &&
+              !strcmp(nsis_string(s, s->install_dir, b, sizeof(b)), "$LOCALAPPDATA\\PeregrineAnsi"));
+        CHECK(s->file_count == 3 && !strcmp(s->files[0].path, "$INSTDIR\\docs\\readme.txt") && s->files[1].plugin &&
+              s->files[2].uninstaller && s->uninst && s->uninst->str_style == NSS_ANSI3);
+        const u8* r;
+        u64 rn;
+        char err[128];
+        u8 h[32];
+        char hex[65];
+        CHECK(ct_open_member(d, n, "$INSTDIR/docs/readme.txt", &a, &r, &rn, err, sizeof(err)) && rn == 233 &&
+              bcr_hash(BCR_SHA256, r, rn, h));
+        bcr_hex(h, 32, hex);
+        CHECK(!strcmp(hex, "b7f1281a2194ab3cc33e64f2f6868b0a101e98395123e069bc973c668030ebae"));
+        bool plugin = false, reg = false;
+        for (u32 i = 0; i < s->entry_count; ++i) {
+            nsis_format_entry(s, i, b, sizeof(b));
+            plugin |= !strcmp(b, "CallPlugin System.dll::Call");
+            reg |= !strcmp(b, "WriteRegStr HKCU \"Software\\PeregrineAnsi\" \"Path\" \"$INSTDIR\"");
+        }
+        CHECK(plugin && reg);
+    }
+    arena_free(&a);
+    free(d);
+}
+
 TEST(test_nsis_strings, "NSIS: variables, commands, firstheader scan") {
     char b[64];
     CHECK(!strcmp(nsis_var_name(0, b, sizeof(b)), "$0") && !strcmp(nsis_var_name(13, b, sizeof(b)), "$R3") &&

@@ -297,8 +297,12 @@ static bool pyox_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char
         if (c->bad || !name) continue;
         (void)shared;
         if (bc[0] || has_src) { if (pkg) ++st->packages; else ++st->modules; }
-        static const char* const bc_suffix[3][2] = { { ".pyc", "/__init__.pyc" }, { ".opt-1.pyc", "/__init__.opt-1.pyc" },
-                                                     { ".opt-2.pyc", "/__init__.opt-2.pyc" } };
+        // Header-less marshal data stays ".code" when the version (so the pyc magic) is unknown.
+        static const char* const pyc_suffix[3][2] = { { ".pyc", "/__init__.pyc" }, { ".opt-1.pyc", "/__init__.opt-1.pyc" },
+                                                      { ".opt-2.pyc", "/__init__.opt-2.pyc" } };
+        static const char* const raw_suffix[3][2] = { { ".code", "/__init__.code" }, { ".opt-1.code", "/__init__.opt-1.code" },
+                                                      { ".opt-2.code", "/__init__.opt-2.code" } };
+        const char* const (*bc_suffix)[2] = st->have_magic ? pyc_suffix : raw_suffix;
         const char* label = arena_strdup(arena, name, nl);
         if (has_src) add(make_path(arena, name, nl, true, pkg ? "/__init__.py" : ".py"), label, src_at, src_len, POX_SOURCE);
         for (u32 k = 0; k < 3; ++k)

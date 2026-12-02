@@ -58,6 +58,7 @@ bool ar_container_list(const u8* d, u64 n, Arena* arena, ContainerList* out, cha
 
 bool fat_container_detect(const u8* d, u64 n) {
     if (n < 8 || d[0] != 0xCA || d[1] != 0xFE || d[2] != 0xBA || (d[3] != 0xBE && d[3] != 0xBF)) return false;
+    if (image_detect(d, n) != FMT_MACHO) return false;     // CAFEBABE is also the Java class magic (MANAGED.md §3.4)
     return macho_list_slices(d, n, nullptr, 0) > 0;
 }
 

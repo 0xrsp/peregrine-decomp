@@ -463,6 +463,39 @@ static bool ipt_proto(void* user, Rva target, const char*, DecompProto* out) {
     return true;
 }
 
+// Role names (DFO_NAMES): dc_flags' flag word is fl<n> with its masks in hex, the counter beside it stays v<n>; off,
+// the old names and decimal constants.
+TEST(test_decomp_roles, "decomp role names") {
+    static const char* const files[] = { "decomp_x64_o2", "decomp_x86_o2", "decomp_x64_od", "decomp_x86_od" };
+    for (const char* base : files) {
+        char exe[512], map[512], tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s.exe", base);
+        fixture_path(tmp, exe, sizeof(exe));
+        snprintf(tmp, sizeof(tmp), "%s.map", base);
+        fixture_path(tmp, map, sizeof(map));
+        DcFile f;
+        if (!dc_open(&f, exe, map) || !f.has_map) { CHECKF(false, "cannot open %s", exe); dc_close(&f); continue; }
+        const bool o2 = strstr(base, "o2") != nullptr;
+        DecompOut out = {};
+        Vec<char> t = {};
+        Decompiler d;
+        CHECK(decomp_init(&d, &f.a, nullptr));
+        if (dc_text(&f, &d, "dc_flags", &out, &t)) {
+            CHECKF(has(t, "0x200") && has(t, "& ~0x10") && !has(t, "| 512"), "%s dc_flags: masks not in hex", base);
+            if (o2) CHECKF(has(t, "fl1") && has(t, "v3") && !has(t, "fl1 = (v"), "%s dc_flags: no fl1 / counter named fl", base);
+        }
+        decomp_free(&d);
+        DecompOptions opt = {};
+        opt.fold_off = DFO_NAMES;
+        CHECK(decomp_init(&d, &f.a, &opt));
+        if (dc_text(&f, &d, "dc_flags", &out, &t)) CHECKF(!has(t, "fl1") && !has(t, "0x200"), "%s dc_flags: names pass off", base);
+        decomp_free(&d);
+        vec_free(&t);
+        decomp_out_free(&out);
+        dc_close(&f);
+    }
+}
+
 TEST(test_decomp_ipt, "decomp interprocedural types") {
     static const char* const files[] = { "decomp_x64_o2", "decomp_x86_o2" };
     for (const char* base : files) {

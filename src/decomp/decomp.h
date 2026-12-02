@@ -77,7 +77,8 @@ enum DecompFold : u32 {
     DFO_CHAR = 1 << 9,              // 'c' where a value is compared to / stored into a char
     DFO_GOTO = 1 << 10,             // fewer gotos: jumps to returns duplicated, gotos over code made ifs, dead code dropped
     DFO_BOOL = 1 << 11,             // && / || / ! simplification
-    DFO_ALL = (1 << 12) - 1,
+    DFO_NAMES = 1 << 12,            // locals named by role: fl1.. for words of bit flags (v |= 4, v & 8) instead of v<n>
+    DFO_ALL = (1 << 13) - 1,
 };
 enum DecompDecls : u8 { DDECL_SCOPE, DDECL_TOP };            // declarations where used / all at the top
 enum DecompInlineMode : u8 { DINL_AUTO, DINL_NONE, DINL_SMALL };  // thunks / wrappers / getters; nothing; small callees too
@@ -104,7 +105,7 @@ struct DecompOptions {
 };
 
 // Option text (CLI / MCP / settings): "--decls top|scope", "--inline none|auto|small", fold names
-// ("temps,const,compound,for,ternary,elseif,guard,dead,index,char,goto,bool"). False on an unknown word.
+// ("temps,const,compound,for,ternary,elseif,guard,dead,index,char,goto,bool,names"). False on an unknown word.
 bool decomp_parse_fold(const char* list, u32* bits);
 const char* decomp_fold_name(u32 bit);      // one DecompFold bit -> its name
 bool decomp_parse_decls(const char* s, u8* out);

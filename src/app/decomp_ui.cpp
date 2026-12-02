@@ -763,6 +763,7 @@ void decomp_options_button() {
         { DFO_INDEX, "Array indexing p[i]" },
         { DFO_CHAR, "Character literals 'c'" },
         { DFO_GOTO, "Fewer gotos" },
+        { DFO_NAMES, "Role names for locals (fl1.. for bit flags)" },
     };
     for (const auto& p : passes) {
         bool on = !(g_settings.dc_fold_off & p.bit);

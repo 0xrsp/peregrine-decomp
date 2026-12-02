@@ -202,8 +202,9 @@ CryptoAPI), tzutil (time zone id API), regsvr32 / msiexec / mshta (GUI).
   mapped natively), `[rsp + large disp]` and `[rsp + index]` (the harness syncs only +-512 bytes around rsp), segment
   register writes / wrfsbase / wrgsbase (would corrupt the host thread).
 - **Edits in other units' files** (all small, for bugs found by running): ops_system.cpp, ops_alu_bits.cpp, run.cpp,
-  sys_csr.cpp, sys_file.cpp, sys_proc.cpp, sys_util.cpp, reg.cpp, reg_seed.cpp, sched.cpp, except.cpp, loader.cpp,
-  boot.h (one field), sys.h (two fields, two enum values, one declaration), cmds_emu_run.cpp, tests/emu_diff.*,
+  sys_csr.cpp, sys_file.cpp, sys_proc.cpp, sys_util.cpp, objects.cpp, reg.cpp, reg_seed.cpp, sched.cpp, except.cpp, loader.cpp,
+  boot.h (one field), sys.h (three WinSys fields, WinSysWaitPacket, two device enum values, one declaration),
+  cmds_emu_run.cpp, tests/emu_diff.*,
   tests/test_emu_win_sys.cpp (registry status), tests/test_emu_alu.cpp (popf + TF).
 
 ## Measured (2026-12-01, release, machine shared with ~15 agent builds)

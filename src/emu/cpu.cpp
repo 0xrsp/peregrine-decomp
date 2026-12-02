@@ -59,6 +59,7 @@ void emu_cpu_reset(EmuCpu* c) {
     memset(c, 0, sizeof(*c));
     c->rflags = EMU_FLAGS_INIT;
     c->mxcsr = 0x1F80;
+    c->fcw = 0x037F;
     // Windows x64 user mode selectors.
     c->seg[EMU_CS] = 0x33;
     c->seg[EMU_SS] = c->seg[EMU_DS] = c->seg[EMU_ES] = c->seg[EMU_GS] = 0x2B;

@@ -212,6 +212,9 @@ u8 native_kind(u32 code, u64 info0, u64 info1) {
         case EXCEPTION_BREAKPOINT: return EK_BP;
         case EXCEPTION_SINGLE_STEP: return EK_DB;
         case 0xC00002B4: case 0xC00002B5: return EK_XM;     // STATUS_FLOAT_MULTIPLE_FAULTS / TRAPS
+        // #XM with one exception: Windows names it (DENORMAL_OPERAND .. UNDERFLOW, no x87 code runs in the stub)
+        case 0xC000008D: case 0xC000008E: case 0xC000008F: case 0xC0000090: case 0xC0000091: case 0xC0000093:
+            return EK_XM;
     }
     return EK_OTHER;
 }
@@ -318,6 +321,9 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
     in.rflags = EMU_FLAGS_INIT | (rng->next() & EMU_STATUS_FLAGS) | ((r->flags & ED_DF) && rng->below(2) ? EMU_DF : 0);
     in.mxcsr = 0x1F80;
     if (r->flags & ED_MXCSR) in.mxcsr |= (rng->below(4) << 13) | (rng->below(2) << 15) | (rng->below(2) << 6);
+    if ((r->flags & ED_MXCSR_EXC) && rng->below(2))
+        for (u32 b = 7; b < 13; ++b)
+            if (rng->below(3) == 0) in.mxcsr &= ~(1u << b);
     for (u32 i = 0; i < 16; ++i) rnd_xmm(rng, in.xmm[i], (r->flags & ED_FLOAT) != 0);
 
     // memory operands: inside the data buffer, sometimes across / into the guard page
@@ -328,6 +334,7 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
         if (!(r->flags & (ED_NO_FAULTS | ED_SMALL_RCX)) && m.access && rng->below(16) == 0) off = DATA_SIZE - size + 1 + rng->below((u32)size);
         else if (r->flags & ED_SMALL_RCX) off = 0x800 + rng->below(0x800);
         else off = rng->below((u32)(DATA_SIZE - size + 1));
+        if ((r->flags & ED_ALIGN16) && rng->below(8) && off + size <= DATA_SIZE) off &= ~(u64)15;
         aim(&in, m, (u64)g_host.data + off, rng);
     }
 
@@ -388,6 +395,17 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
                        (unsigned long long)cg[i], (unsigned long long)e->cpu.gpr[i]);
                 return true;
             }
+        if (nk == EK_XM) {
+            // unmasked SIMD exception: MXCSR flags set, destination unchanged
+            if (c.MxCsr != e->cpu.mxcsr) {
+                report(r, iter, in, "after #XM: mxcsr native %X vs emulator %X", (u32)c.MxCsr, e->cpu.mxcsr);
+                return true;
+            }
+            if (memcmp(&c.Xmm0, e->cpu.xmm, 256)) {
+                report(r, iter, in, "after #XM: xmm registers differ");
+                return true;
+            }
+        }
     } else {
         for (u32 i = 0; i < 16; ++i)
             if (nat.gpr[i] != e->cpu.gpr[i]) {

@@ -28,6 +28,9 @@ enum EdFlags : u32 {
     ED_MXCSR = 4,           // random rounding mode / FTZ / DAZ (exceptions stay masked)
     ED_NO_FAULTS = 8,       // never aim memory operands at the guard page
     ED_FLOAT = 16,          // XMM inputs biased to float / double special values (SSE arithmetic)
+    ED_ALIGN16 = 32,        // memory operands 16-byte aligned in 7 of 8 iterations (legacy SSE m128 forms)
+    ED_MXCSR_EXC = 64,      // random MXCSR exception masks (unmasked SIMD exceptions: #XM compared, with MXCSR /
+                            // XMM from the fault context)
 };
 
 struct EdForm {

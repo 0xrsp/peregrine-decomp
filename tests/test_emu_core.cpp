@@ -83,8 +83,9 @@ TEST(test_emu_mem_regions, "emu: memory regions") {
     CHECK(emu_mem_find_free(&m, 0x100000, 0x200000, 0x10000, 0x10000, true, &at) && at == 0x1F0000);
     CHECK(!emu_mem_find_free(&m, 0x100000, 0x110000, 0x1000, 0x1000, false, &at));
 
-    // non-canonical
-    CHECK(!emu_mem_read(&m, 0xFFFF800000000000ull, &b, 1) && m.fault.kind == EMU_FAULT_NONCANON);
+    // non-canonical (#GP); the kernel half is canonical: a protection fault (#PF), as the host reports it
+    CHECK(!emu_mem_read(&m, 0xFFFF800000000000ull, &b, 1) && m.fault.kind == EMU_FAULT_PROT);
+    CHECK(!emu_mem_read(&m, 0x0000800000000000ull, &b, 1) && m.fault.kind == EMU_FAULT_NONCANON);
     CHECK(!emu_mem_read(&m, EMU_VA_LIMIT - 4, &w, 8) && m.fault.kind == EMU_FAULT_NONCANON);
 
     CHECK(emu_mem_decommit(&m, 0x102000, 0x2000) == EMU_MEM_OK);

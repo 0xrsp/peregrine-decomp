@@ -142,6 +142,15 @@ bool writes_rip(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand* zo
     }
 }
 
+// The handler row of a decoded instruction (operands already filled), or null when unimplemented.
+const EmuOpRow* select_row(const EmuInsn* in, const ZydisDecodedInstruction* zi, const ZydisDecodedOperand* zo) {
+    const EmuOpRow* row = emu_ops_lookup(zi, zo);
+    if (row && !row->match)         // catch-all rows never see register classes they don't model
+        for (u32 i = 0; i < in->opcount; ++i)
+            if (in->op[i].kind == EMU_OPK_OTHER) return nullptr;
+    return row;
+}
+
 bool hooked(const Emu* e, u64 va) {
     for (u32 i = 0; i < e->code_hooks.count; ++i)
         if (va >= e->code_hooks.data[i].lo && va < e->code_hooks.data[i].hi) return true;
@@ -241,10 +250,7 @@ const EmuBlock* emu_block_get(Emu* e, u64 va) {
         in->seg = (zi.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_FS) ? EMU_FS
                 : (zi.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_GS) ? EMU_GS : EMU_NOSEG;
         const bool ops_ok = fill_ops(in, &zi, zo);
-        const EmuOpRow* row = ops_ok ? emu_ops_lookup(&zi, zo) : nullptr;
-        if (row && !row->match)         // catch-all rows never see register classes they don't model
-            for (u32 i = 0; i < in->opcount; ++i)
-                if (in->op[i].kind == EMU_OPK_OTHER) row = nullptr;
+        const EmuOpRow* row = ops_ok ? select_row(in, &zi, zo) : nullptr;
         if (row) {
             in->fn = row->fn;
             in->aux = row->aux;
@@ -301,6 +307,11 @@ bool emu_insn_info(const u8* code, u32 len, u64 va, EmuInsnInfo* out) {
     out->mnemonic = (u16)zi.mnemonic;
     out->len = zi.length;
     out->writes_rip = writes_rip(&zi, zo);
+    out->vex = zi.encoding != ZYDIS_INSTRUCTION_ENCODING_LEGACY;
+    EmuInsn tmp = {};
+    tmp.va = va;
+    tmp.len = zi.length;
+    out->handled = fill_ops(&tmp, &zi, zo) && select_row(&tmp, &zi, zo) != nullptr;
     if (zi.cpu_flags) {
         out->flags_tested = zi.cpu_flags->tested;
         out->flags_modified = zi.cpu_flags->modified | zi.cpu_flags->set_0 | zi.cpu_flags->set_1;

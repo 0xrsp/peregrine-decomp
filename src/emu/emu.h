@@ -326,6 +326,8 @@ struct EmuInsnInfo {
     u8 len;
     u8 mem_count;
     bool writes_rip;        // any branch, call, ret, syscall, int
+    bool vex;               // not a legacy encoding (VEX / EVEX / XOP / 3DNow!)
+    bool handled;           // the emulator has a handler for this operand form
     u32 flags_tested, flags_modified, flags_undefined;     // RFLAGS bits (Zydis tables)
     EmuMemOpInfo mem[4];
 };

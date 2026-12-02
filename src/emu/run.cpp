@@ -64,6 +64,8 @@ bool deliver(Emu* e) {
     return false;
 }
 
+bool canonical(u64 va) { return (u64)((i64)(va << 16) >> 16) == va; }
+
 u32 run_code_hooks(Emu* e, u64 va) {
     for (u32 i = 0; i < e->code_hooks.count; ++i) {
         const EmuCodeHook h = e->code_hooks.data[i];        // copy: hooks may add / remove hooks
@@ -120,6 +122,7 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
                 if (e->attention) { skip = in->va; break; }    // a hook changed code / hooks: re-decode, don't re-fire
             }
             skip = EMU_NO_ADDR;
+            const u64 sp = e->cpu.gpr[EMU_RSP], cx = e->cpu.gpr[EMU_RCX];
             const u32 r = in->fn(e, in);
             if (r == EMU_EX_NEXT) {
                 e->cpu.rip = in->va + in->len;
@@ -128,6 +131,20 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
                 continue;
             }
             if (r == EMU_EX_JUMP) {
+                if (!canonical(e->cpu.rip)) {
+                    // a branch to a non-canonical address faults on the branch itself (#GP, nothing retired, as the
+                    // host shows); undo what the branch changed (call / ret: rsp, loop: rcx)
+                    const u64 target = e->cpu.rip;
+                    e->cpu.gpr[EMU_RSP] = sp;
+                    e->cpu.gpr[EMU_RCX] = cx;
+                    e->cpu.rip = in->va;
+                    emu_raise(e, EMU_EXC_GP);
+                    e->exc.va = target;
+                    e->exc.access = EMU_ACC_READ;
+                    e->exc.fault_kind = EMU_FAULT_NONCANON;
+                    if (!deliver(e)) return finish(e, e->stop.reason);
+                    break;
+                }
                 ++e->icount;
                 break;
             }

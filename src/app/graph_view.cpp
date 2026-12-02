@@ -1,6 +1,7 @@
 // CFG graph panel (graph_view.h): block text (the listing's tokens, user names and comments), layout cache, node
 // dragging, saved view per function, drawing, click / double-click, cursor sync with the listing.
 #include "app/graph_view.h"
+#include "app/emu_ui.h"
 #include "app/graph_canvas.h"
 #include "app/hotkeys.h"
 #include "app/listing.h"
@@ -624,6 +625,8 @@ bool graph_view_draw(const char* title, bool* p_open, const Analysis* a, u32 gen
             const f32 y = top + (f32)(l - first) * lh;
             const GLine& ln = e->lines[l];
             if (l == cur_line) dl->AddRectFilled(ImVec2(p0.x + 1, y), ImVec2(p1.x - 1, y + lh), g_syn.cursor_bg);
+            if (ln.kind == LN_INSN)     // emulator: pc, breakpoints, executed instructions
+                if (const u8 mk = emu_ui_mark(ln.rva)) emu_ui_draw_marks(dl, p0.x + 1, y, p1.x - 1, lh, mk);
             if (text) {
                 draw_line(dl, font, text_px, adv, ImVec2(x0, y), e, ln);
             } else if (lh >= 1.5f) {

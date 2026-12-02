@@ -27,10 +27,13 @@ enum Cmd : u8 {
     // View
     CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, CMD_TOGGLE_BYTES, CMD_LISTING_C, CMD_GRAPH_FIT, CMD_GRAPH_ZOOM_IN, CMD_GRAPH_ZOOM_OUT,
     CMD_GRAPH_ZOOM_100, CMD_RESET_LAYOUT, CMD_HELP,
+    // Emulator (emu_ui.cpp)
+    CMD_EMU_START, CMD_EMU_RUN, CMD_EMU_STEP, CMD_EMU_STEP_OVER, CMD_EMU_STEP_OUT, CMD_EMU_RUN_TO, CMD_EMU_BREAK,
+    CMD_EMU_TOGGLE_BP, CMD_EMU_SNAPSHOT, CMD_EMU_SHOW,
     CMD_COUNT
 };
 
-enum UiCmdGroup : u8 { GROUP_FILE, GROUP_NAVIGATE, GROUP_MOVE, GROUP_PANELS, GROUP_EDIT, GROUP_VIEW, GROUP_COUNT };
+enum UiCmdGroup : u8 { GROUP_FILE, GROUP_NAVIGATE, GROUP_MOVE, GROUP_PANELS, GROUP_EDIT, GROUP_VIEW, GROUP_EMU, GROUP_COUNT };
 
 // Where a hotkey works: anywhere; with a listing (or the Graph, its other face) focused; in a list panel
 // (Functions, Strings, Xrefs, Imports, Exports, Segments, Bookmarks, and the Members / Manifest / Metadata panels);

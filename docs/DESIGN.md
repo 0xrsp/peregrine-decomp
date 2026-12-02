@@ -14,8 +14,8 @@ Binary Ninja for x86 code** (16 / 32 / 64-bit) in native binary formats (§1.1):
   and decompile functions to readable C-like pseudocode.
 - Keep the user's work (renames, comments, types, function edits) in a project database that survives
   re-analysis and reopening; several binaries per project, linked through their imports.
-- Beyond static analysis: patching, diffing / version tracking. Later (§1.3): an emulator sandbox (x64
-  Windows first), a debugger (local Win32, gdb-remote), a C API with plugins and Python bindings.
+- Beyond static analysis: patching, diffing / version tracking, an emulator sandbox (x64 Windows user mode, §6.18).
+  Later (§1.3): a debugger (local Win32, gdb-remote), a C API with plugins and Python bindings.
 - Three front ends over one core, all with the same capabilities:
   - **GUI** `peregrine.exe` — Win32 + D3D11 + Dear ImGui (docking), Ghidra CodeBrowser-style panels.
   - **CLI** `peregrine-cli.exe` — one subcommand per operation, text or `--json` output; scripting and CI.
@@ -55,7 +55,7 @@ Decided 2026-12-01 (§12). Milestones in §8.
 | **Scripting / plugins** | Java + Python, Binja Python / C++ / Rust APIs, headless | Stable C API (`peregrine_core.dll`), plugin DLLs (commands, passes, loaders, type libraries, views), Python package over the C API via `ctypes` (no embedded interpreter), headless batch through the CLI | Later |
 | **Agents** | (plugins / third-party MCP servers) | Built-in MCP server over the command table, agent edits undoable and reviewable | 3 |
 | **Diffing** | Version Tracking, Program Diff, BSim | Function matching (hash, CFG shape, call graph, names, strings), annotation porting between versions, diff views; local similarity corpus | 12 |
-| **Emulation** | P-code emulator | Own x86-64 CPU core on Zydis; function mode (run a function / range with hooks: decryption, unpacking stubs) and a sandbox that runs whole x64 Windows programs on the real system DLLs with emulated NT syscalls and a virtual file system / registry / network (§6.18) | Later |
+| **Emulation** | P-code emulator | Own x86-64 CPU core on Zydis; function mode (run a function / range with hooks: decryption, unpacking stubs) and a sandbox that runs whole x64 Windows programs on the real system DLLs with emulated NT syscalls and a virtual file system / registry / network (§6.18) | done (x64 Windows) |
 | **Debugging** | Debugger (dbgeng / gdb / lldb), Binja debugger | Local Win32 debugger (Debug API: x86 + x64 processes, breakpoints, stepping, registers, memory, modules, threads), gdb-remote client (Linux gdbserver, QEMU, Bochs / VMware for firmware), synced with the static views | Later |
 | **Collaboration** | Ghidra Server, Binja Enterprise | Export / import / merge of annotation op logs between users (no server) | 12 |
 
@@ -83,8 +83,9 @@ Decided 2026-12-01 (§12). Milestones in §8.
 
 ### 1.3 Later (in scope, not scheduled)
 
-Scripting + plugins, the emulator, the debugger and network symbol lookups: designed here (§6.16, §6.18, §6.19),
-not built yet. The list and its decisions are in [PLAN.md](PLAN.md).
+Scripting + plugins, the debugger backends and network symbol lookups: designed here (§6.16, §6.19), not built yet.
+The emulator sandbox (§6.18) and the target model (§6.19) are built; their leftovers, the list and its decisions are
+in [PLAN.md](PLAN.md).
 
 ## 2. Reference project
 
@@ -184,9 +185,12 @@ src/
   db/        Program database: auto tables + user tables, undo log, .pgdb save / load, projects (several programs)
   ir/        PIR: lifting, SSA, data-flow passes, value-set analysis
   decomp/    structuring, variables, types, C token emitter
-  emu/       emulator: guest memory, CPU backends (x86 interpreter, WHPX), OS personalities
-             (win: process, syscalls, virtual FS / registry / network), function mode       [Later]
-  debugger/  Win32 Debug API backend, gdb-remote client, common target model           [Later]
+  emu/       emulator: guest memory, x86-64 interpreter (WHPX later), function mode, OS personality
+             win/ (process bring-up, syscalls, virtual FS / registry / console, DLL-boundary stubs, fake
+             network, API trace, run report)
+  target/    target model shared by the emulator and the debugger: tables, stepping, breakpoints, unwinding,
+             dumps; emulator backends (function mode, sandbox)
+  debugger/  Win32 Debug API backend, gdb-remote client                                [Later]
   diff/      function matching, annotation porting
   export/    listing / C / headers / JSON / BinExport2 writers, patched-file writers, symbol-map import
   api/       command table: every operation as fn(Program*, Args, Out) used by CLI, MCP, GUI and the C API
@@ -532,7 +536,7 @@ Commands come from the command table (§9): `info`, `segments`, `imports`, `expo
 `disasm <addr|name> [--count N | --func]`, `xrefs <addr|name>`, `strings [--min N] [--filter S]`,
 `decompile <func>`, `analyze --save out.pgdb`, `rename`, `comment`, `search`, `mcp`. Exit code ≠ 0 on error.
 The CLI is the primary verification tool during development (golden-output tests run it). Later rows:
-`il`, `types`, `apply-type`, `sigs make / apply`, `patch`, `export`, `diff`, `emulate`, `batch <script.txt>`
+`il`, `types`, `apply-type`, `sigs make / apply`, `patch`, `export`, `diff`, `emu-call` / `emu-run` (§6.18), `batch <script.txt>`
 (headless: run a list of commands over many files). Loading options for every format: `--format`, `--arch`,
 `--base`, `--entry`, `--member <name>` (archives / containers / fat slices).
 
@@ -552,8 +556,8 @@ The CLI is the primary verification tool during development (golden-output tests
   output size with a "truncated, use cursor X" note.
 - All mutations go through the same undo log with source = AGENT.
 - Grows with the command table: `get_il`, `list_types` / `get_type` / `define_type` / `apply_type`,
-  `search_*`, `patch_bytes` / `assemble`, `diff_functions`, `emulate_function`, debugger tools (attach, break,
-  step, read registers / memory) once the debugger exists (Later) — every command row becomes a tool unless flagged GUI-only.
+  `search_*`, `patch_bytes` / `assemble`, `diff_functions`, `emu_call` / `emu_run` and the emulator session tools
+  (`emu_start` ... `emu_close`, §6.18: break, step, registers / memory), Win32 debugger tools once that backend exists (Later) — every command row becomes a tool unless flagged GUI-only.
 - Later (decision pending, §12): the GUI hosts the same server on a named pipe and
   `peregrine-cli mcp --attach` bridges stdio ↔ pipe, so an agent works in the session the user is looking at.
 
@@ -713,85 +717,322 @@ Listing follow / double-click tries `ws_resolve` (the token's target, then the i
 - Collaboration without a server: export / import of annotation op logs, merged by (rva, kind) with conflicts
   listed for the user.
 
-### 6.18 Emulator and sandbox (emu/) — Later
+### 6.18 Emulator and sandbox (emu/, target/) — built 2026-12-02
 
-Runs code without executing anything on the host: a function or range with hooks (function mode), or a whole
-x64 Windows program in a virtual environment (sandbox). First target x64 Windows user mode; other architectures
-and systems only through the seams below. Decided 2026-12-01 (§12).
+Runs code without executing anything of it on the host: a function or range with hooks (function mode), or a whole
+x64 Windows program in a virtual environment (sandbox). x64 Windows user mode first; other architectures and systems
+only through the seams at the end. Design decided 2026-12-01, built 2026-12-02 (§12); what is left: PLAN.md.
 
-**CPU: own interpreter on Zydis, not PIR.** PIR is built for decompiling and drops what an emulator needs (flags
-left unknown by `FK_RESULT`, SIMD as named intrinsics, the stack as offsets of one frame). The emulator needs
-exact semantics, self-modifying code and jumps into instructions, so it has its own core:
+**Why an own core.** PIR is built for decompiling and drops what an emulator needs (flags left unknown by
+`FK_RESULT`, SIMD as named intrinsics, the stack as offsets of one frame); the emulator needs exact semantics,
+self-modifying code and jumps into instructions. Unicorn / Qiling / Sogen: GPL, large, and hooks, determinism and
+snapshots must be built in anyway. Optional later backend: **WHPX** (`WinHvPlatform.h`, no new dependency).
 
-- Decode each basic block once into a cached array of compact records (handler pointer + decoded operands);
-  writes to a page drop its cached blocks (self-modifying code, unpackers).
-- CPUID is under our control: start by reporting up to SSE4.2 without AVX so system DLLs and the CRT take their
-  SSE2 paths; AVX / x87 (80-bit) come later.
-- Differential tests against the host CPU: run each instruction natively (scratch page, random registers and
-  flags) and compare registers / flags / memory with the interpreter, in the fuzz harness. Undefined flags follow
-  the host.
-- Why not Unicorn / Qiling / Sogen: GPL (Peregrine is MIT; check Sogen's), large dependencies, and instruction
-  hooks, determinism and snapshots must be built in.
-- Optional later backend: **WHPX** (Windows Hypervisor Platform, `WinHvPlatform.h` from the Windows SDK, no new
-  dependency): guest code at native speed with our page tables and the syscall entry trapped. x64 host only, needs
-  the Hypervisor Platform feature, tracing is slow.
+**Files.**
 
-**Guest model.** `u64` guest addresses everywhere (`Rva` stays a static-analysis concept); sparse page table
-with protections and copy-on-write pages; a CPU backend is a plain table of function pointers plus a register
-table (name, offset, size) so views stay generic; instruction / memory / time limits on every run; every guest
-pointer is untrusted.
+| Area | Files |
+|---|---|
+| Core API / authoring | `emu/emu.h` (no Zydis: `Emu`, records, hooks, stops, snapshots), `emu_ops.h` (handler API: rows, operand / flag helpers), `ops_table.cpp` (row registry) |
+| Core | `cpu.*` (`EmuCpu` + register table), `cpuid.*` (CPUID model), `mem.*` (guest memory), `block.cpp` (decoder + block cache), `run.cpp` (interpreter backend, hooks, exceptions, snapshots) |
+| Instructions | `ops_core` (mov / ALU basics / push / pop / near branches / jcc setcc cmovcc), `ops_alu`, `ops_alu_bits`, `ops_alu_bmi`, `ops_flow`, `ops_string`, `ops_system`, `ops_sse.h` + `ops_sse_{mov,int,fp,str}`, `ops_x87`, `ops_misc` (CET, monitorx, lsl / lar), `ops_fast` (fixed-form handlers) |
+| Function mode | `func.*`; target backend `emu_backend.cpp` + recorder `emu_backend_rec.cpp` |
+| Windows interface | `emu/win/win.h` (`WinProcess` / `WinThread` / handles, `WIN_SYSCALL`), `syscall.cpp` (registry, number binding, dispatch, handle table, guest-memory helpers) |
+| Bring-up | `boot.h` (public API), `process_int.h`, `process.cpp`, `loader.cpp`, `peb.cpp`, `peb_nls.cpp`, `peb_tls.cpp`, `except.cpp`, `sched.cpp` |
+| System calls | `sys.h` (`WinSys`), `sys_util.cpp`, `objects.cpp`, `sys_mem.cpp`, `sys_section.cpp`, `sys_file.cpp`, `sys_reg.cpp`, `sys_proc.cpp`, `sys_csr.cpp` (csrss client side), `sys_user.cpp` (win32k data stand-in), `vfs.*`, `reg.*` + `reg_seed.cpp`, `console.*` |
+| Sandbox | `sandbox.h` + `report.cpp` (state, events), `apistub.*` (DLL-boundary stubs), `stub_identity`, `stub_user`, `stubs_{win32k,com,proc,svc}`, `net_int.h` + `net.cpp` + `net_http.cpp`, `apitrace.*` (typed API trace) |
+| Target model | `target/target.*`, `tg_emu.h`, `feed.cpp`, `tg_sandbox.*`, `tg_unwind.*`, `tg_dump.*`, `tg_names.*` (§6.19) |
+| Commands / app | `api/cmds_emu.cpp`, `cmds_emu_run.cpp`, `cmds_emu_report.cpp` + `emu_report.h`, `emu_args.*`, `emu_app.*` (sessions), `cmds_emu_app.cpp`; `app/emu_ui*.{h,cpp}`, `emu_panels.cpp`, `emu_mem_view.cpp` |
 
-**Windows: real DLLs, emulated syscalls.** Stubbing Win32 APIs (Speakeasy / Qiling style) never ends and is
-easy to detect. Instead load the real `ntdll`, `kernel32`, `kernelbase` and CRT DLLs from a DLL folder (default:
-the host's System32, used locally, never shipped) and start at `LdrInitializeThunk`: the real loader, heap, TLS
-and exception dispatch run unchanged and only `Nt*` syscalls are implemented (~100–150 for console programs).
+`cmake/emu.cmake` globs `src/emu/**` and `src/target/**` into `peregrine_core`. Tests: §11.
 
-- Process setup: PEB / TEB, `KUSER_SHARED_DATA`, ApiSet schema map, NLS tables, process parameters.
-- Syscall numbers change per Windows build: read them from the `ntdll` stubs (as `analysis/syscalls.cpp`).
-- Exceptions as the kernel delivers them: `EXCEPTION_RECORD` + `CONTEXT` on the guest stack, then
-  `KiUserExceptionDispatcher`.
-- Kernel interfaces too large for syscall level are stubbed at the DLL boundary instead: win32k (`user32` /
-  `win32u`, minimal GUI), AFD sockets (`ws2_32` / `wininet`), ALPC (`combase` / `rpcrt4`); the console is a fake
-  device answering kernelbase's console requests.
+**CPU core.** An interpreter over decoded blocks, no JIT.
 
-**Sandbox environment.** Nothing reaches the host: an in-memory virtual file system (the sample, the DLLs, a fake
-user profile; writes recorded), a virtual registry hive, a fake network (DNS to a sinkhole, connections logged).
-Deterministic runs: the clock counts instructions and a scheduler switches threads every N instructions, so a
-run reproduces exactly; copy-on-write snapshots give cheap "go back", later fuzzing and run diffs.
+- `EmuCpu`: 16 GPRs, rip, rflags, selectors, fs / gs base, xmm0–15, mxcsr, and the x87 / MMX state as fxsave stores it
+  (fcw fsw ftw fop fip fdp st[8]; fcw resets to 0x27F, the Windows x64 thread value). A register table (name, offset,
+  size, kind; sub-registers by name with the x86 write rules) serves views, the target model and the debugger.
+- Blocks are decoded once with Zydis into `EmuInsn` records (handler pointer + aux, operands with the memory form
+  precomputed, relative targets and rip-relative addresses resolved). A block ends at any instruction writing rip,
+  `syscall` / `int` / `hlt` / `ud`, an unimplemented instruction, 64 instructions or the first page boundary (so it
+  touches at most two pages). Records live in a 64 MiB arena reset when full; lookup = 4 096-entry direct-mapped jump
+  cache in front of a hash map by start address. No block chaining.
+- Self-modifying code per page: a write to a page holding decoded code (or losing execute) drops its blocks; the
+  running block is left after the writing instruction.
+- Handlers self-register: `EMU_OPS_REGISTER(rows)` maps a mnemonic (+ optional operand-form predicate, + decode-time
+  setup) to a handler; two catch-all rows for one mnemonic fail the "register table" test. Catch-all rows never see
+  unmodeled register classes (cr, dr, ymm, mmx ...): those forms stop as "unimplemented instruction X at 0x..." (or #UD
+  with `ud_on_unimplemented`).
+- Flags are eager, computed through helpers (`emu_flags_add/sub/logic/inc/dec/shl/shr/sar`, `emu_cond`); handlers never
+  touch rflags bits, so lazy flags stay possible later. Undefined flags are our own fixed choice (AF = 0 after logic,
+  SDM masks in the tests); undefined *results* follow the dev host (AMD Zen): bswap r16 clears, bsf / bsr with a zero
+  source leave the destination, 16-bit shld / shrd counts 17..31 as AMD.
+- Fixed-form handlers (`ops_fast.cpp`) are picked at decode time for 32 / 64-bit mov, movzx, lea, add / sub / and / or /
+  xor / cmp / test, inc / dec, shifts by imm, push / pop r64 and jcc; same helpers and fault order as the generic ones,
+  off with `Emu.no_fast_paths`. The run loop skips the per-instruction checks (limit, until, hooks, resume address) in
+  blocks where none can apply (`EmuBlock.hooks`).
+- Faults vs traps: faults leave rip at the instruction with state unchanged; traps (int3, int n, int1, #DB after TF)
+  retire. Read-modify-write memory operands fault as writes (`EMU_OPF_RMW`). Non-canonical addresses are #GP (a branch
+  to one faults on the branch, rip / rsp / rcx restored), kernel-half addresses #PF. The trap flag is checked once per
+  block (a block entered with TF runs one instruction; popf setting TF ends its block).
+- Interruptible rep: each iteration is one retired instruction and the instruction limit is exact mid-rep; a handler
+  runs a bounded chunk and returns `EMU_EX_REPEAT` (rip stays, rcx / rsi / rdi updated; hooks and `until` don't fire
+  again). Bulk paths (`memcpy` / `memset` / `memchr` per page piece) only for DF = 0, 64-bit addressing, no forward
+  overlap, one page per side; anything else and any fault go element by element.
 
-**In Peregrine.**
+**Instruction set.** All general-purpose integer instructions incl. BMI1 / BMI2 / ADX / movbe / crc32 / cmpxchg16b
+(lock trivially atomic: guest threads never run concurrently; an illegal lock is #UD from Zydis); every control
+transfer within the code segment (a far transfer to another segment, e.g. 0x23 "heaven's gate", stops with
+"mode switch"); string ops with rep / repe / repne, DF, 0x67 and fs / gs; legacy SSE through SSE4.2 + pclmulqdq,
+ldmxcsr / stmxcsr, fxsave / fxrstor(64); x87 control (fninit fnstcw fldcw fnstsw fnclex fwait), loads / stores of every
+format, fxch, ffree, fincstp / fdecstp, fchs, fabs, constants, fprem / fprem1 (what ucrtbase's fmod / remainder use);
+CET as on a CPU without shadow stacks (rdssp NOP, the rest #UD); lsl / lar from the measured Windows x64 GDT
+(selector 0x53 = processor 0 of group 0). Not implemented: x87 arithmetic / compares / transcendentals, MMX register
+forms, AVX / VEX (except BMI), AES-NI, SHA, SSE4a.
 
-- The emulator is a backend of the §6.19 target model (processes, threads, modules, breakpoints, registers,
-  memory): debugger panels, rebasing of the static views and MCP tools serve both.
-- Results feed static analysis: resolved indirect calls / jumps, a coverage overlay in listing and graph,
-  decrypted strings as annotations, unpacked memory dumped as a new program in the project.
-- API trace at export boundaries with arguments typed from the Win32 type libraries (§6.12).
-- Function mode (same core, no OS, hooks: stubs return values or call script callbacks) replaces the earlier
-  PIR-emulator plan: string decryption, computed jump targets, unpacking stubs, checking decompiler output.
-- Commands in `src/api/` (run, step, break, memory, trace, snapshot, dump), so CLI and MCP get them; agents may
-  drive it freely since nothing runs on the host.
+- Floating point runs on the host's SSE / x87 unit: the same fixed host instruction, register to register, inside one
+  asm statement that loads the guest MXCSR / control word, runs it and stores the flags back. Results, flags, NaN rules,
+  DAZ / FTZ are bit-exact by construction; rcpps / rsqrtps are vendor-specific (Intel and AMD tables differ). Unmasked
+  exceptions run the host instruction under SEH and become guest #XM with the destination unchanged. No guest code
+  ever runs on the host.
+- Legacy 16-byte SSE memory operands must be aligned (#GP before any page fault) except the unaligned forms.
+- `int n` follows the Windows x64 IDT: 3, 4, 0x29, 0x2C, 0x2D trap with their vector, 0x2E goes to the syscall hook,
+  others #GP(n*8+2). Privileged instructions #GP (sgdt / sidt / sldt / str / smsw as with UMIP on); unreported
+  features #UD; fences / prefetch / fnop no-ops; rdtsc(p) from the clock; rdrand / rdseed deterministic when a model
+  reports them.
+- CPUID model (`cpuid.h`, `e->cpuid` overrides per machine): GenuineIntel family 6 model 0x2C (Westmere-like): SSE3,
+  SSSE3, SSE4.1, SSE4.2, POPCNT, CX16, LAHF64, LZCNT, PREFETCHW, RDTSCP, ERMS (MSVC memcpy / memset then use
+  `rep movsb / stosb`, which the bulk path makes fast); no AVX / XSAVE / OSXSAVE / AES / PCLMULQDQ / MOVBE / BMI /
+  RDRAND, hypervisor bit clear, brand "Peregrine Emulated x86-64 CPU", 4 logical processors in leaves 1 / 4 / 0xB
+  (the OS layer reports 1: PLAN.md). Out-of-range leaves return the highest basic leaf (Intel behaviour).
 
-**Later seams.** 32-bit x86: load the SysWOW64 DLLs and trap `Wow64Transition` rather than emulating WoW64.
-Linux next (~100 syscalls; static ELF first, dynamic with `ld.so` from a sysroot), UEFI / bare metal by stubbing the
-boot services table, macOS last (dyld, Mach traps). Other architectures need a decoder + semantics per
-architecture or a dependency (Icicle): discuss then.
+**Guest memory.** A 3-level sparse page table over the 47-bit user half, 4 KiB pages with R / W / X / guard,
+allocations with base / initial protection / type in the `NtAllocate / Protect / QueryVirtualMemory` model
+(reserve / commit / map / decommit / release / protect / query / find_free; Windows specifics such as 64 KiB
+granularity are the personality's). Frames are reference counted, shared copy-on-write by clones; committed pages
+share one zero frame until written. Software TLB (256 read + 256 write entries; write entries only for private,
+writable, non-code, unhooked pages). Page-crossing accesses check every page first. Limits: frames touched
+(default 1 GiB) and reserved address space (64 GiB; 12 bytes of page table per reserved page). `peek / poke` for
+debugger and loader access, `fetch` checks execute.
 
-**Order.** (1) CPU core (integer, control flow, string ops, SSE2) + differential tests, ship function mode;
-(2) target model shared with the debugger; (3) Windows process bring-up until a console hello world reaches
-`main`; (4) sandbox environment (VFS, registry, network, clock, threads, API trace); (5) app integration (panels,
-coverage, dump to project, CLI / MCP, snapshots); (6) WHPX, WoW64, Linux.
+**Run loop.** `emu_run` for N instructions, until an address, single step, with wall-time and memory limits and
+`emu_request_stop` (the only thread-safe call). Stop reasons: INSN_LIMIT, TIME_LIMIT, MEM_LIMIT, UNTIL, HOOK,
+REQUESTED, SYSCALL, EXCEPTION, UNIMPLEMENTED, RETURNED, ERROR (+ HALT for a future kernel personality). Hooks: code
+(address ranges, CONTINUE / STOP / JUMP; flagged in the decoded records, adding one flushes blocks lazily; resuming
+where a hook or `until` stopped does not stop again), memory (observers), exception (the OS personality delivers),
+syscall. The backend is a plain `EmuBackend` function table. Snapshots: `emu_snapshot_take / restore` (CPU + memory
+copy-on-write + clock).
 
-### 6.19 Debugger (debugger/) — Later
+**Determinism.** The instruction count is the only clock: rdtsc = `tsc_offset + icount * tsc_per_insn`, OS time
+derives from it, the wall-time limit only decides where a run pauses. One `Emu` per host thread; guest threads are
+`EmuCpu` contexts swapped by the scheduler at instruction-count boundaries. No host time or randomness reaches the
+guest (KsecDD bytes, UUIDs, rdrand are seeded from the sandbox cookie / counters).
 
-- Common target model: processes, threads, modules, breakpoints (software / hardware), registers, memory,
-  events; the static program is rebased to the module's load address and views follow the instruction pointer.
+**Function mode** (`func.h`). Maps an x64 `Image` at its base or relocated (DIR64), section protections, every IAT
+slot a 16-byte stub answered by one code hook, 1 MiB stack, a TEB page (stack bounds + self, so `__chkstk` works).
+Imports hooked by `dll!name` / `name` / `#ord` or callback, internal functions by address; unanswered imports stop
+the run (resume runs the stub's `ret` with the rax you set) unless `unhooked_returns`. Win64 or SysV calls return to a
+sentinel; results: rax / rdx / xmm0, instruction count, write ranges outside the stack (sorted, merged, capped at
+64 Ki). GPRs are zeroed before each call.
+
+**Windows bring-up** (`boot.h`). `win_process_create` builds what the NT kernel builds before the first user-mode
+instruction, from the real DLLs of a DLL folder (default the host's System32, only read, never shipped), then the real
+`ntdll!LdrInitializeThunk` runs the loader, heap, NLS, TLS, CRT init and the program unchanged:
+
+1. ntdll's version resource gives the OS version (10.0.26100.9974 on the dev host although its kernel says 26300);
+   system call numbers are bound from the `mov r10, rcx; mov eax, N` stubs of ntdll and win32u (dispatch table
+   indexed by number below 0x3000; unbound numbers STATUS_INVALID_SYSTEM_SERVICE, bound but unimplemented
+   STATUS_NOT_IMPLEMENTED or a stop with `stop_on_unknown_syscall`).
+2. KUSER_SHARED_DATA at 0x7FFE0000: versions, `C:\Windows`, processor features matching the CPUID model (no RDRAND:
+   ntdll executes `rdrand` when the flag is set), XState off, QPC through the system call (bypass off), time fields
+   from the clock, rewritten before every slice.
+3. The sample at its preferred base (static addresses stay valid), ntdll and later DLLs top-down from 0x7FFF00000000;
+   SEC_IMAGE mapping relocates at map time and updates the mapped ImageBase (ntdll never relocates twice).
+4. `ntdll!LdrSystemDllInitBlock` (size per build, NativeRelocation, no mitigations, CfgBitMap 0 = CFG off, SCP fields
+   0), the ApiSet map from `apisetschema.dll`'s `.apiset`, PEB / TEB / process parameters with environment, values
+   matched field by field against a suspended child of the host (PEB NLS pointers stay null: ntdll fetches NLS through
+   `NtGetNlsSectionPtr` / `NtInitializeNlsFiles`). LoaderThreads = 1.
+5. Setup hooks (`WIN_PROCESS_SETUP(name, order)`, no list): VFS / registry / objects (ENV), std handles (CONSOLE),
+   the sandbox state (LATE).
+6. Main thread: image-sized stack with 3 guard pages, TEB, CONTEXT { rip = RtlUserThreadStart, rcx = entry, rdx = PEB,
+   rsp = StackBase - 0x158 } below the initial rsp; rip = LdrInitializeThunk entered like a called function.
+
+- Exceptions as `KiDispatchException` delivers them: machine frame, EXCEPTION_RECORD, CONTEXT + CONTEXT_EX on the
+  guest stack, rip = `KiUserExceptionDispatcher`. Vectors map to NTSTATUS like Windows (#PF access violation with
+  read / write / execute and address, guard pages outside stacks GUARD_PAGE_VIOLATION, #GP access violation at -1,
+  #UD ILLEGAL_INSTRUCTION, #DE divide vs overflow, int3 BREAKPOINT, #DB SINGLE_STEP with TF cleared in the dispatched
+  context, #XM the FLOAT_* code of the highest unmasked flag, int 0x2C ASSERTION_FAILURE, int 0x2D BREAKPOINT past
+  it, int 0x29 ends the process with STACK_BUFFER_OVERRUN). `NtContinue(Ex)`, `NtRaiseException` (second chance ends
+  the process), CONTEXT.FltSave round-trips the x87 / SSE state. Stacks grow through the guard pages like the kernel
+  (STATUS_STACK_OVERFLOW once at the end).
+- Scheduler: round robin, quantum 100 000 instructions (`--quantum`), waits polled at slice boundaries, idle time
+  skipped to the earliest deadline, deadlock detection. Clock: 100 instructions per 100 ns tick (a 1 GHz guest),
+  boot at instruction 0, start 2026-01-01 UTC.
+- Identity (fixed, deterministic): user `User` with a fixed SID, medium integrity, not elevated, computer
+  `DESKTOP-PG01`, 1 processor, 8 GiB, en-US, UTC, profile `C:\Users\User`, the sample on its Desktop.
+
+**System calls.** 216 of the 489 `Nt*` stubs of ntdll 26100 have a handler (`WIN_SYSCALL(NtX)` in any `.cpp` under
+`emu/win/`, first registration wins; the bring-up binds its NLS / TLS handlers by name): virtual memory (incl.
+partial MEM_RELEASE: the kept parts become reservations of their own), sections and views (copies: no shared memory between views), objects and handles (events, mutants, semaphores, timers 1 / 2,
+keyed events, alert-by-thread-id, I/O completion ports, wait completion packets that fire when their object is
+signalled, worker factories with real worker threads, directories, symbolic links), threads (NtCreateThreadEx,
+suspend / resume / terminate), files over the VFS, the registry, process / thread / system / token information,
+time, locale, LUIDs / UUIDs; ETW, apphelp, hot patch, WNF, job stubs. Unknown information classes return
+STATUS_INVALID_INFO_CLASS and a note (`PG_EMU_SYS_NOTES=1` echoes notes). Every guest pointer goes through
+`win_read / win_write` (fail = ACCESS_VIOLATION), host buffers are capped, and a fuzz test calls every handler with
+hostile arguments.
+
+- VFS: in-memory tree, case-insensitive lookup by hashed (parent, name); NT, DOS and `\Device\HarddiskVolumeN`
+  paths; `C:\Windows\System32` a read-only view of the DLL folder (listed and read lazily); user profile / temp
+  folders; the sample's own file and its `<lang>\<name>.mui` next to its guest path; fixed timestamps; changes logged
+  (path, change bits, size, SHA-256, first bytes). Caps: 2 GiB per file, 1 GiB of contents, 1 M nodes.
+- Registry: one hive from a text seed (`reg_seed.cpp`, CurrentVersion numbers from the DLL folder's ntdll, user hive
+  under the token's SID), sorted subkey enumeration, change log; missing keys NAME_NOT_FOUND at any depth (as the real
+  NtOpenKey). No symbolic links, notifications, transactions or security descriptors.
+- Console: pipe-mode std handles by default (`GetFileType` = pipe, ConsoleHandle detached: kernelbase and the CRT only
+  call NtWriteFile / NtReadFile); `--console` answers ConDrv user-IO messages end to end. Output captured per stream.
+- csrss and win32k at the data level: the `\Sessions\1\Windows\SharedSection` with BASE_STATIC_SERVER_DATA, ApiPort
+  connects (NtConnectPort and ALPC), CSR calls over NtRequestWaitReplyPort and NtAlpcSendWaitReceivePort (SxS
+  activation contexts answered "no manifest"); a read-only win32k shared view with SERVERINFO (ANSI / OEM tables
+  from code pages 1252 / 437), an empty handle table and one 1920x1080 96-DPI monitor, so user32's DllMain runs.
+  NtUser* / NtGdi* stay unimplemented. KnownDlls is empty (every DLL is mapped from its file). Devices: KsecDD
+  (deterministic random stream), CMApi (no devices). Child processes (`NtCreateUserProcess`) are refused.
+
+**Sandbox environment.** Nothing reaches the host. Kernel interfaces too large for the system call level are
+answered at the DLL boundary (`WIN_API_STUB(id, "dll", "Export")`: a code hook on the export address, attached when
+`win_map_image` maps the DLL, forwarders resolve naturally; Win64 arguments in, rax out, or decline to run the real
+code). Per-process state behind `WinBoot.sandbox` (config through `WinProcessOpts.sandbox`): an event log for the run
+report, a text pool, a 1 MiB guest heap for stub results.
+
+- Network (ws2_32 / mswsock / dnsapi / iphlpapi / wininet / winhttp / urlmon): the real WSAStartup runs (empty
+  Winsock catalog seeded), everything that would reach AFD or the DNS client is stubbed. Each name resolves to its own
+  sinkhole address in 192.0.2.0/24 (`--sinkhole` for one address), connects / sends / receives are logged, canned
+  replies (`--net-reply SPEC=TEXT;;...`) are served on receive regardless of what was sent, the default TCP reply is a
+  tiny HTTP 200; listen is logged and accept fails; UDP/53 queries and ICMP echo are answered; HTTPS is seen in plain
+  text; URLDownloadToFile writes into the VFS; overlapped operations complete synchronously.
+- user32 / win32k (classes register, windows and dialogs fail, GetMessage = WM_QUIT, FindWindow NULL and logged,
+  1920x1080 metrics, the cursor moves with the clock, hooks logged and never fire), message boxes press the default
+  button, COM apartments work but activation fails REGDB_E_CLASSNOTREG and is logged, deterministic UuidCreate,
+  CreateProcess / ShellExecute refused and logged, remote threads observed, the service control manager keeps
+  services created in the run (logged), lsass name lookups (user / SID / privilege names) answered from the identity.
+- API trace (`apitrace.*`): one code hook over the user range records every entry into an export of another module
+  (sample mode: calls from the sample or from code outside images; all mode: every cross-module call), arguments typed
+  from the bundled Win32 / UCRT type libraries (strings only behind const pointers, `sockaddr`, GUIDs, enums,
+  floats), return values caught at the return address with the entry stack, stub-answered calls included.
+- Run report (`emu-run --report`, text + JSON through one `CmdOut` path): stop reason, network, files and registry
+  written, processes / services, threads, COM / windows / hooks / message boxes, exceptions, typed API calls.
+
+**App integration** (results back to analysis, sessions, GUI).
+
+- Resolved indirect call / jump targets: function mode records (site, target) pairs with a per-instruction hook
+  and a flow-class cache; the sandbox evaluates each indirect branch operand in a hook over the sample's range only
+  (DLLs run at full speed). `tg_resolved_options` turns them into `AnalysisOptions` seeds; `emu_apply_targets` writes
+  them as one undo step (`UT_FUNC` for call targets, `UT_DEFINE` code for jump targets, `emu: -> target` comments at
+  sites without one; DLL targets named by export).
+- Coverage from the decoded-block cache after every run (1 bit per byte of the program image, a block stopped inside
+  counts up to rip), shown in listing and graph.
+- Dumps: `tg_dump_pe` writes target memory as a PE32+ with ImageBase = the dump address (mapped images keep memory
+  layout as file layout; other memory one RWX section; imports not rebuilt), added to the project and opened in a tab.
+- Sessions (`api/emu_app.h`): one live target per `CmdCtx` (GUI tab, the GUI's MCP pipe, an MCP server; registry of
+  16 inside `api/`, stale when the program is reopened), function mode or the open PE as a sandboxed process stopped
+  at `LdrInitializeThunk`; runs block with `busy` set, `emu_app_interrupt` from any thread; snapshots in function mode
+  (the Windows personality's tables are not snapshotted yet).
+- GUI: Emulator menu + Emulate popup, panels Emulator, Registers, Emu memory, Call stack, Breakpoints, Emu trace (API
+  calls, system calls, imports, indirect targets), Emu threads, Snapshots, Console (own windows outside the `Panel`
+  enum; the first open docks a column right of the listing); runs on a worker thread; listing / graph follow pc
+  (rebased) and mark pc / breakpoints / executed lines. Keys (group Emulator): Shift+F9 emulate, F9 run, F7 step,
+  F8 over, Ctrl+F9 out, F4 run to cursor, F12 break, F2 breakpoint, Ctrl+Shift+F9 snapshot, Alt+F9 panels.
+
+**Commands** (§9). One-shot, CLI + MCP (each maps the image afresh, deterministic, no session):
+
+```
+emu-call <file> <fn> [--args a,b,...] [--abi win64|sysv] [--stub name=v,...] [--unhooked stop|N] [--max-insns N]
+                     [--time-ms N] [--base VA] [--trace [--limit N]]      result, writes, strings, imports, targets
+emu-trace <file> <fn> [run options] [--blocks] [--limit N]                instruction / block trace
+emu-regions <file> [<fn>] [run options] [--free]                          memory map after setup or a run
+emu-run [<exe>] [--args ..] [--stdin ..] [--console] [--dlls dir] [--max-insns N] [--time-ms N] [--quantum N]
+        [--trace syscalls|api|api-all] [--trace-limit N] [--itrace FROM:COUNT] [--stop-on-unknown]
+        [--report] [--sinkhole a.b.c.d] [--net-reply SPEC=TEXT;;...]    a whole program in the sandbox
+```
+
+Arguments: numbers, program names / addresses, `buf:N`, `str:`, `wstr:`, `hex:` (`\,` escapes a comma); stubs
+`name=value`, `dll!name=value`, `#ord=value`, or a program function. Session commands (MCP and palette only, a CLI
+process ends after one command): `emu_start <fn>`, `emu_start_process [--api sample|all|off]`, `emu_continue`,
+`emu_step [--count N]`, `emu_step_over`, `emu_step_out`, `emu_run_to <addr>`, `emu_bp`, `emu_state`, `emu_read`,
+`emu_write`, `emu_set_reg`, `emu_snapshot`, `emu_dump`, `emu_apply_targets`, `emu_coverage`, `emu_calls`,
+`emu_console`, `emu_close`; addresses are expressions (`rsp+0x20`, `decrypt_str+4`, a target VA). Limits: function
+mode 10 M instructions / 10 s / 256 MiB, processes 100 M / 30 s / 1 GiB, time capped at 120 s per run.
+
+**How to extend.**
+
+- Instruction: `u32 op_x(Emu*, const EmuInsn*)` in an `ops_*.cpp`; read with `EMU_RD`, write memory before registers
+  (`EMU_WR`) so a fault leaves state unchanged; flags only through the helpers; return `EMU_EX_NEXT` / `EMU_EX_JUMP` /
+  `EMU_EX_REPEAT`, `emu_raise` / `emu_trap`; a row in the file's `EMU_OPS_REGISTER` table; a differential form in the
+  matching test (`EMU_DIFF_REGISTER`). Feature-gated groups check `emu_cpu_has` at execution time and report the bit
+  in the model only when the instructions exist.
+- System call: `WIN_SYSCALL(NtX) { ... return WIN_STATUS_...; }`, arguments `win_sys_arg(sc, i)`; `sc->no_result` when
+  the handler set rax / rip itself, waits through `win_wait_begin` (deadline + polled function).
+- DLL-boundary stub: `WIN_API_STUB(...)` in a `stubs_*.cpp`; report events with `win_sb_event`; the stub fuzz test
+  picks it up. Registry content: lines in `reg_seed.cpp`. Process state at creation: a `WIN_PROCESS_SETUP` hook.
+- Debugging a run that stops: `emu-run` (stop reason as `module+offset`, unimplemented system calls, notes) →
+  `--trace syscalls` (for STATUS_DLL_INIT_FAILED read the calls before `NtRaiseHardError`) → `--trace api` →
+  `--itrace FROM:COUNT` → static reading of the DLL (`disasm --func`, `xrefs`) → a CPU suspect as an
+  `emu_diff_check` form.
+
+**Bring-up knowledge** (Windows 11 DLLs 10.0.26100, found by running ~60 System32 tools): ntdll 26100's
+CsrClientCallServer uses `NtAlpcSendWaitReceivePort` with ALPC_MSGFLG_SYNC_REQUEST, not NtRequestWaitReplyPort;
+user32's DllMain copies USERCONNECT.siClient and reads SERVERINFO flags, and CharToOemA / OemToCharA go through
+SERVERINFO's code-page tables (+0x564 / +0x664); comctl32's DllMain needs `DISPLAYINFO.pMonitorPrimary`;
+bcryptprimitives seeds its PRNG from `\Device\KsecDD`, cfgmgr32 opens `\Device\DeviceApi\CMApi`, mpr reads the
+NetworkProvider `ProviderOrder` key; kernelbase opens ConDrv `\Connect` with FILE_CREATE; whoami needs token classes
+33 / 34 / 39 (empty claim attributes); GlobalMemoryStatusEx uses system class 182; ProcessTlsInformation on 26100 is
+a 16-byte header with 24-byte entries (not phnt's layout); `NtQueryVirtualMemory` class 14 must be NOT_SUPPORTED
+(INVALID_INFO_CLASS fails process init). System32 tools that run to a sensible exit: cmd, findstr, sort, reg, tar,
+curl, where, whoami (/groups, /all up to claims), xcopy, robocopy, icacls, nslookup, netsh, ping, ipconfig, attrib,
+fc, find, choice, expand, help, cipher, compact, klist, clip, takeown, forfiles, w32tm, route print, timeout (console
+mode), sc create; COM / WMI / RPC tools, child-process starters and GUI tools stop by design (PLAN.md).
+
+**Order** (source comments cite the steps): (1) CPU core + differential tests + function mode; (2) target model;
+(3) Windows process bring-up; (4) sandbox environment; (5) app integration — all built; (6) WHPX, AVX / x87
+arithmetic, WoW64, Linux — later.
+
+**Later seams.** 32-bit x86: load the SysWOW64 DLLs and trap `Wow64Transition` rather than emulating WoW64. Linux
+next (~100 syscalls; static ELF first, dynamic with `ld.so` from a sysroot), UEFI / bare metal by stubbing the boot
+services table, macOS last (dyld, Mach traps). Other architectures need a decoder + semantics per architecture or a
+dependency (Icicle): discuss then.
+
+### 6.19 Debugger (debugger/) — target model built, backends Later
+
+**Target model** (`src/target/`, built 2026-12-02 with the emulator as its first backends):
+
+- `TgTarget` holds flat tables (processes, threads, modules, breakpoints, last event, state, current pid / tid, run
+  defaults); backends fill and refresh them, views read them directly. A backend is a `TgOps` table: read / write
+  (debugger access), query (region in `NtQueryVirtualMemory` shape + a label), registers through the emulator's
+  `EmuRegDesc` table (a debugger maps the same descriptors onto `CONTEXT`), resume (run or step, optional run-to,
+  instruction / time limits, blocks until the next event), interrupt (any thread), bp_arm / bp_disarm, close.
+- Generic layer: `tg_run`, `tg_step`, `tg_step_over` (calls and rep string ops; runs to the next instruction in the
+  same frame, comparing rsp so recursion doesn't stop early), `tg_step_out`, `tg_run_to` (a `TgResume.until`
+  field; a debugger backend uses a temporary breakpoint), `tg_interrupt`, breakpoints (software, hw exec / write /
+  read / access with size 1..8, hit counts, temporary), `tg_regions`, registers by name incl. sub-registers.
+- Events: STEP, STOPPED (why: run-to, limits, interrupt, unimplemented, unanswered import, ...), BREAKPOINT (data ones
+  with address / access), EXCEPTION (NTSTATUS as Windows reports it + vector + address), MODULE_LOAD / UNLOAD,
+  THREAD_CREATE / EXIT, PROCESS_EXIT, RETURNED (function mode), ERROR.
+- Modules link to a project program (`prog`, `static_base`): `tg_to_static` / `tg_from_static` rebase static views
+  onto the running image and back.
+- Backends: function mode (`tg_emu.h`: one process / thread / module, recording of imports, indirect targets,
+  instruction and block traces) and the sandbox (`tg_sandbox.h`: per-thread registers, process-wide breakpoints and
+  run-to as hooks, threads + modules refreshed after every stop, console, system call trace, typed API trace).
+- Shared tools: `tg_unwind` (x64 call stacks from `.pdata` / UNWIND_INFO read from target memory: chained entries,
+  epilog emulation, machine frames; works for every mapped DLL and modified code), `tg_dump_pe`, `tg_export_at`
+  (nearest export of a mapped image: `kernel32!CreateFileW+0x12`).
+
+**Backends still to build** (PLAN.md):
+
 - **Win32 backend**: `CreateProcess(DEBUG_ONLY_THIS_PROCESS)` / `DebugActiveProcess`, `WaitForDebugEventEx`,
   `Get/SetThreadContext` (Wow64 contexts for x86 targets), step / step over / run to cursor, module load events
   map to project programs, exception handling choices.
 - **gdb-remote client**: Linux `gdbserver`, QEMU (`-s`, incl. 16-bit firmware), Bochs / VMware gdb stubs —
   covers ELF targets and firmware without platform-specific code.
-- Debugger panels in the GUI; MCP tools so agents can drive a debugging session, every action allowed without
-  a GUI confirmation.
+- The emulator's panels, sessions and MCP tools (§6.18) serve them unchanged; agents may use every debugger action
+  through MCP without a GUI confirmation.
 
 ## 7. Performance targets (dev laptop: Ryzen 7 250, 8C/16T, NVMe)
 
@@ -887,8 +1128,8 @@ Parity scope per area: §1.1. Numbers for every milestone: §14. Open items per 
   MinHash-LSH corpus, op-log export / import / merge (`diff/`), Diff window in the GUI, commands `diff`,
   `diff_function`, `port_annotations`, `corpus`, `oplog`.
 
-Managed / bytecode / packaged formats ([MANAGED.md](MANAGED.md) §4; status as of 2026-12-02, merged on
-`int/managed`):
+Managed / bytecode / packaged formats ([MANAGED.md](MANAGED.md) §4; status as of 2026-12-02, merged into
+`dev`):
 
 - **M13 — Managed foundations** — *done*. ISA table (`fmt/vm/isa.*`, x86 rows wrap Zydis) + `IsaRange` + `Func.isa`,
   bytecode pass merged after the x86 pipeline (`analysis/vm_pass.cpp`), module tables (`fmt/vm/module.*`) mapped to
@@ -915,7 +1156,16 @@ Managed / bytecode / packaged formats ([MANAGED.md](MANAGED.md) §4; status as o
 - **Hardening** — fuzz harness with watchdog / commit cap / replay, 55 more targets, bomb tests, `--corpus` mode,
   sampling profiler (`tests/test_hd_*.cpp`); fixes in zip, PE resources / `SizeOfImage`, dex, Inno, inflate.
 
-- **Later**: scripting + plugins, emulator, debugger, network symbol lookups ([PLAN.md](PLAN.md)).
+- **Emulator sandbox** — *done* (2026-12-02, steps 1–5 of §6.18; leftovers in PLAN.md). x86-64 interpreter on Zydis
+  (integer, BMI, control flow, string ops, SSE–SSE4.2, x87 loads / stores) verified against the host CPU, function
+  mode, target model with function-mode and sandbox backends (§6.19), Windows bring-up on the real System32 DLLs from
+  `LdrInitializeThunk` to exit, 216 `Nt*` system calls, VFS / registry / console, csrss / win32k data stand-ins,
+  DLL-boundary stubs (fake network, user32, COM, processes, services, lsass names), typed API trace, run report,
+  deterministic clock and scheduler; app integration (sessions, debugger-style panels, coverage overlay, resolved
+  targets into the database, dumps as programs, snapshots); commands `emu-call`, `emu-trace`, `emu-regions`, `emu-run`
+  and the `emu_*` session tools.
+- **Later**: scripting + plugins, debugger backends (Win32, gdb-remote), network symbol lookups, emulator step 6
+  (WHPX, AVX / x87 arithmetic, WoW64, Linux) ([PLAN.md](PLAN.md)).
 
 Each milestone ends warning-free in both presets, with CLI golden tests passing and the fixture accuracy
 thresholds (§11) at or above the previous level.
@@ -989,6 +1239,12 @@ Rows added by the managed formats ([MANAGED.md](MANAGED.md) §2.7), CLI name (MC
 Existing rows dispatch on the ISA and module tables (`funcs`, `disasm`, `xrefs`, `strings`, `imports`, `classes`,
 `cfg` with EH edges, `decompile`); `info` gains isa / module / contains / il2cpp / nativeaot / graalvm lines. Load
 options `--member <path>` and `--metadata <global-metadata.dat>` (also `open_binary` arguments).
+**Emulator rows** (§6.18, group `CG_CODE`): `src/api/cmds_emu.cpp` (`emu_call` / `emu-call`, `emu_trace`,
+`emu_regions`: stateless, map + run per call, shared run options `EMU_RUN_ARGS` from `emu_args.h`),
+`cmds_emu_run.cpp` (`emu_run`: a whole program in the sandbox; `--report` output in `cmds_emu_report.cpp`),
+`cmds_emu_app.cpp` (19 session rows `emu_start` ... `emu_close`, `CMD_CLI_HIDDEN`: MCP and palette only, since a CLI
+process ends after one command; the session lives in `emu_app.cpp`'s registry keyed by `CmdCtx`). MCP names use
+underscores, CLI names hyphens; `cmd_find` accepts both.
 
 ## 10. Knowledge / pitfalls
 
@@ -1228,7 +1484,27 @@ options `--member <path>` and `--metadata <global-metadata.dat>` (also `open_bin
   values, truncation) and runs load + analysis + formatting under SEH; crashes are saved for reproduction.
   Every test run does a quick 60-per-file pass.
 - Decompiler (M7+): semantic checks on fixtures (expected variable / call counts, structured shapes);
-  recompile-and-run equivalence for leaf functions, and emulator-vs-native checks once the emulator exists (Later).
+  recompile-and-run equivalence for leaf functions, and emulator-vs-native checks of decompiled code (not yet).
+- **Emulator differential tests** (`tests/emu_diff.*`): each registered form (`EMU_DIFF_REGISTER` tables in
+  `test_emu_{diff,alu,flow,sse}.cpp`, 1 037 forms) runs natively in an RWX stub and in the emulator from the same random
+  state (GPRs with edge values, RFLAGS, XMM with float specials, MXCSR masks / rounding), memory operands aimed into
+  two data pages before a guard page (sometimes straddling them); registers, flags (minus the form's undefined mask),
+  memory and fault kind / address are compared. Flags: `ED_SMALL_RCX`, `ED_DF`, `ED_FLOAT`, `ED_MXCSR(_EXC)`,
+  `ED_ALIGN16`, `ED_OWN_UNDEF`, `ED_CROSS`, `ED_RWX`. `emu_diff_snippet` compares multi-instruction snippets with
+  labels and branches. Every run does 64 states per form; long modes `--emu-diff N [seed]` (registered forms),
+  `--emu-fuzz N [seed]` (~190 generated templates with random registers, addressing forms, immediates and prefix
+  mutations, filtered so the host never touches its own memory) and `--emu-coverage [dir]` (unhandled mnemonics in the
+  analysed System32 DLLs). `PG_EMU_REPLAY=N` replays every distinct encoding the real DLLs executed against the host.
+  Fixed-form handlers are compared with the generic ones on random programs (`Emu.no_fast_paths`).
+- **Emulator fixtures**: `emu_func.c` (function mode, x64 `/O2` + `/Od`, `/GS-`: decryption, jump table, function
+  pointers, CRC-32, recursion, imports); dummy Windows programs run from `LdrInitializeThunk` to exit with exact
+  expected stdout / exit code / VFS effects: `emu_nocrt`, `emu_hello` (+ `/MD`), `emu_sys_{nocrt,hello,files}`
+  (`tests/emu_win_expect.h`), `emu_threads`, `emu_tpool`, `emu_cppeh`, `emu_behave`, `emu_net`, `emu_inet`, `emu_sched`
+  (cmake files `emu_func`, `emu_win`, `emu_sys`, `emu_bringup`, `emu_sandbox`). Host System32 tools (cmd, findstr,
+  sort, reg, tar, curl, ping, nslookup, hostname, sc) are checked by stable output prefixes and exit codes; tests that
+  need the host's ntdll skip when it is missing. Hostile input: system call and stub argument fuzz, mutated samples
+  (`PG_EMU_FUZZ=N`, `PG_EMU_STUB_FUZZ=N`), random guest memory for the unwinder / dumper. Determinism: two runs hash
+  identically (stdout, clock, API calls, events).
 - Other formats (M9+): the same fixture sources built as ELF32 / ELF64 (`ld.lld`), Mach-O x86-64 (`ld64.lld`),
   `.obj` / `.lib` / `.o` / `.a` (`llvm-ar`), fat binaries (`llvm-lipo`) and raw images (`llvm-objcopy -O binary`,
   Intel HEX). Ground truth from DWARF (`llvm-dwarfdump`) and symbols (`llvm-nm`) until our own readers can be
@@ -2061,6 +2337,94 @@ options `--member <path>` and `--metadata <global-metadata.dat>` (also `open_bin
 - 2026-12-02 — Large fixtures (SDK bundles, AOT images, real installers, perf samples) live in the uncommitted
   corpus (`%PEREGRINE_CORPUS%`, `.corpus/`); tests print a skip note without it. Committed managed fixtures are
   `binary` in `.gitattributes`; `!tests/fixtures/managed/dotnet/build/` un-ignores their ground truth.
+- 2026-12-02 — Emulator built in parallel parts (core, ALU, flow + string, SSE, target model, Windows bring-up,
+  Windows system calls; then verification, bring-up of real programs, sandbox environment, app integration), merged
+  into `int/emu`. Ownership by new files, self-registering rows (handlers, diff forms, system calls, stubs, setup
+  hooks, commands, tests); part-specific Windows state behind `WinProcess.boot` (`WinBoot`) and `WinProcess.sys`
+  (`WinSys`) so the parts never edit one struct. Details: §6.18.
+- 2026-12-02 — Emulator CPU: eager flags through helpers (no lazy flags: six authors writing exact flag semantics
+  in parallel was the risk; the helpers keep lazy flags possible). Speed came instead from fixed-form handlers
+  picked at decode time, per-block check skipping, a jump cache and no locked exchange per block (2.5–4x on compiled
+  code, §14), checked against the generic handlers on random programs. Self-modifying code tracked per page; blocks
+  stop at the first page boundary. Software TLB with write entries only for plain private pages.
+- 2026-12-02 — Emulator semantics: undefined flags are our own fixed choice, masked per the SDM in the tests
+  (`ED_OWN_UNDEF`) because Intel and AMD differ; undefined results follow the dev host (AMD Zen: bswap r16 clears,
+  bsf / bsr zero source keep the destination, 16-bit shld / shrd counts > 16 as AMD). Read-modify-write operands fault
+  as writes; hlt and privileged instructions #GP; catch-all rows never see unmodeled register classes; kernel-half
+  addresses #PF, non-canonical #GP on the branch itself; bt with a register offset accesses the operand-sized word
+  holding the bit; div 128 / 64 by a bit loop (no compiler-rt under clang-cl); popf user-mode rules; the trap flag
+  checked once per block.
+- 2026-12-02 — Every rep iteration is one retired instruction; the instruction limit is exact mid-rep through
+  `EMU_EX_REPEAT` + `Emu.run_limit` (hooks and `until` don't re-fire); bulk paths only where they cannot change results
+  (DF = 0, 64-bit addressing, no forward overlap, one page per side).
+- 2026-12-02 — CPUID model: GenuineIntel family 6 model 0x2C (Westmere-like, SSE4.2 + POPCNT, no AVX / XSAVE),
+  plus ERMS (MSVC memcpy / memset take `rep movsb`), LZCNT, PREFETCHW (Windows 8.1+ needs it), CX16, LAHF64, RDTSCP;
+  RDRAND / RDSEED off (deterministic when a model enables them); out-of-range leaves = the highest basic leaf; honest
+  brand string. `int n` follows the Windows IDT (3, 4, 0x29, 0x2C, 0x2D trap; 0x2E = syscall; others #GP(n*8+2));
+  sgdt & co. #GP as with UMIP; far transfers only within the segment ("mode switch" stop otherwise); enter probes the
+  final rsp first (AMD host behaviour).
+- 2026-12-02 — Floating point (SSE and x87) runs on the host FPU, one fixed host instruction per guest instruction
+  inside one asm statement (not intrinsics: compilers move them across `ldmxcsr`), with unmasked exceptions caught by
+  SEH: bit-exact with the host by construction instead of a soft-float model; rcpps / rsqrtps stay vendor-specific.
+  `EmuCpu` carries the fxsave x87 / MMX state so CONTEXT.FltSave round-trips; reset FCW 0x27F (Windows x64 threads),
+  fninit 0x37F. MXCSR_MASK 0xFFFF. MMX register forms stop as unimplemented. x87: loads / stores / constants / fprem
+  only (what the System32 DLLs use), no arithmetic yet. CET as without shadow stacks (rdssp NOP); lsl / lar from the
+  measured Windows GDT.
+- 2026-12-02 — Differential harness: a stub that loads all state rip-relatively, a vectored handler redirecting
+  faults to its exit, memory operands aimed into a 2-page buffer with a guard page; refuses branches / syscall /
+  fs / gs / rip-relative / addr32 and by-design differences (cpuid, rdtsc, rdrand). Generated forms are filtered so
+  the host never touches its own memory. The DLL coverage report is a test-runner mode (`--emu-coverage`), not a test
+  (counts depend on the Windows build).
+- 2026-12-02 — Guest memory: 47-bit user half, memory limit counts frames touched (default 1 GiB), reservations capped
+  at 64 GiB (page table 12 bytes per reserved page), guard pages fault once and lose the bit; partial MEM_RELEASE
+  re-creates the kept parts as their own reservations; section views are copies (no aliasing of frames).
+- 2026-12-02 — Determinism: the instruction count is the only clock (rdtsc, KUSER time, QPC through the system call,
+  timeouts); 100 instructions per 100 ns tick, boot at 0, start 2026-01-01; scheduler round robin with a 100 000
+  instruction quantum, idle time skipped to the next deadline; KsecDD bytes, UUIDs and rdrand are seeded, host file
+  times never shown. Proven end to end: identical hashes of output + clock + API calls + events over two runs.
+- 2026-12-02 — Target model: generic tables in `TgTarget`, backends only implement operations (`TgOps`); run-to is a
+  resume field; step over compares rsp; exceptions as NTSTATUS + vector; registers through the emulator's
+  `EmuRegDesc`. One-shot commands are stateless (map + run per call); interactive sessions live in a registry of 16
+  inside `api/` keyed by `CmdCtx` (no edit to `CmdCtx`), MCP / palette only. Unanswered imports stop the run by
+  default (silent zeros give plausible wrong results).
+- 2026-12-02 — Windows bring-up: real DLLs from a DLL folder, start at `LdrInitializeThunk` with the CONTEXT below the
+  observed initial rsp (StackBase - 0x158); OS version from ntdll's version resource (26100 although the host kernel
+  says 26300); structure values copied from a suspended child of the host (research only); CFG off via
+  `CfgBitMap = 0`, no mitigations, XState off; KUSER processor features match the CPUID model (no RDRAND); the sample
+  at its preferred base, DLLs top-down from 0x7FFF00000000, relocated at map time; ApiSet = the file's `.apiset`;
+  LoaderThreads = 1; NLS / TLS handlers bound by name per process; exception frames as `KiDispatchException`, second
+  chance ends the process, stacks grow like the kernel.
+- 2026-12-02 — Windows system calls: std handles in pipe mode by default (`--console` for ConDrv); csrss and win32k
+  answered at the data level (shared section, ApiPort, CSR over ALPC, SxS = "no manifest", SERVERINFO code-page tables,
+  one monitor) instead of emulating NtUser* / NtGdi*; KnownDlls empty so every DLL maps from its file; ETW
+  NOT_SUPPORTED, `NtQueryVirtualMemory` class 14 NOT_SUPPORTED; missing registry keys NAME_NOT_FOUND at any depth;
+  thread-pool worker threads on; wait completion packets fire when signalled; child processes refused; identity
+  `User` / `DESKTOP-PG01` / 1 CPU / en-US / UTC; the sample on the Desktop with its MUI files next to it.
+- 2026-12-02 — Sandbox: kernel interfaces too large for system calls are DLL-boundary stubs (code hooks on export
+  addresses attached at map time, may decline). Network: real WSAStartup with an empty catalog, one sinkhole address per
+  name in 192.0.2.0/24, canned replies served on receive regardless of the request, default HTTP 200, accept fails,
+  UDP/53 and ICMP answered, overlapped calls synchronous, HTTPS in plain text. win32k: windows and dialogs fail, message
+  loops end, FindWindow logged; message boxes press the default button; COM activation fails and is logged; child
+  processes refused and logged (no fake child); services created in the run exist for its rest; lsass name lookups
+  from the identity. API trace typed from the type libraries, strings only behind const pointers, returns at the
+  return address. Report written once through `CmdOut` (text = JSON).
+- 2026-12-02 — App: emulator panels are own windows outside the `Panel` enum (no conflicts with the managed-format
+  panels, not in every layout); coverage from the block cache; resolved targets go into existing user tables (UT_FUNC,
+  UT_DEFINE, comments) as one undo step, no "dynamic xref" table; dumps are PE files with ImageBase = the dump address
+  (projects store paths only); call stacks read `.pdata` from target memory; snapshots function mode only; F-keys
+  global; sandbox indirect targets by evaluating the branch operand in a hook over the sample only. Integration: the
+  typed API trace is on in sandbox sessions (`emu_start_process --api sample|all|off`, default sample; GUI on).
+- 2026-12-02 — Emulator integration merges: `EmuCpu` keeps the SSE part's fxsave x87 block (the flow part's duplicate
+  fcw / fsw dropped, `pad0` restored); diff-harness flags get one bit each (`ED_OWN_UNDEF` = 128); the bring-up fixture
+  limit is 12 M instructions; the CLI spelling is `emu-run` like `emu-call`; CONTEXT.FltSave copies the x87 state;
+  the system call part's setup hook reads `WinBoot.image_data` / `opts` so the sample's file, `--stdin` and
+  `--console` apply; the ProcessTlsInformation duplicate stays (the bring-up's per-process binding wins). The
+  processor identity the OS layer reports (registry ProcessorNameString / Identifier, `PROCESSOR_IDENTIFIER` /
+  `PROCESSOR_REVISION`, system classes 1 and 105) now matches the CPUID model (brand "Peregrine Emulated x86-64 CPU",
+  family 6 model 0x2C stepping 2) instead of "Peregrine Virtual CPU" / model 85.
+- 2026-12-02 — Left as is for the user to decide: the CPUID model reports 4 logical processors while PEB / KUSER /
+  NtQuerySystemInformation report 1 (a detection vector); the fingerprint (`User`, `DESKTOP-PG01`, the honest brand
+  string, GetVersionEx 10.0 for manifest-less programs because SxS is answered "no manifest").
 
 ## 13. Open questions
 
@@ -2099,6 +2463,62 @@ Per-format detail: [MANAGED.md](MANAGED.md) §3 / §5.
   uninitialized `DecBuf`, decode-cache / gap scan on huge VirtualSize).
 - Strings pass: skipping unterminated printable runs in one step took a 750 KB MSI from 10.3 s to 1.25 ms (same
   output on every image).
+### Emulator sandbox (2026-12-02, release, AMD Zen host, Windows 11 26300 with 10.0.26100.9974 DLLs, shared machine)
+
+Interpreter speed (`peregrine-tests -v emu`; ranges over the unit runs and the integrated tree):
+
+| Code | Before speed pass | After |
+|---|---|---|
+| core loop (load / add / store / xor / dec / jnz) | 95–110 M instr/s | 228–304 M/s |
+| crc32_buf 256 KiB /O2 (52 M instructions) | 95 M/s | 376–390 M/s |
+| crc32_buf /Od (71 M) | 95 M/s | 249–270 M/s |
+| fib(24) /O2 (call / ret / push / pop) | 122 M/s | 277–300 M/s |
+| fib(24) /Od | 101 M/s | 189–225 M/s |
+| xor_buf 1 MiB /O2 (SSE2) | 90 M/s | 121–155 M/s |
+| SSE integer loop / float loop (host FP, two MXCSR switches) | 135 / 111 M/s | 141 / 106 M/s |
+
+`rep movsb` 32 MiB bulk ~6 ms (~5.5 GB/s), `rep stosq` 32 MiB ~11 ms, element loops ~100 M iterations/s. Function-mode
+recording: a per-instruction hook costs ~1.5x (108 → 72 M/s on a spin loop); the typed API trace ~3–4x on a whole
+process (one hook over the user range; the core walks its code-hook list, 156 hooks with the stubs).
+
+Whole programs from `LdrInitializeThunk` to exit (`peregrine-tests -v bring-up`; process creation + run + teardown):
+
+| Program | Instructions | Wall |
+|---|---|---|
+| emu_nocrt_x64 (no CRT) | 5.99 M | 71 ms |
+| emu_hello_x64 (static CRT, 2 args) | 7.15 M | 82 ms |
+| emu_sys_files (2 SEH exceptions) | 7.30 M | 84 ms |
+| emu_threads_x64 (5 threads) | 7.40 M | 84 ms |
+| emu_cppeh_x64 | 7.21 M | 84 ms |
+| emu_hello_md_x64 (/MD) | 8.02 M | 86 ms |
+| emu_behave_x64 | 9.11 M | 104 ms |
+| emu_tpool_x64 | 7.15 M | 81 ms |
+| cmd /c echo hi · findstr · sort · reg query · tar --version | 11.4 · 10.3 · 8.8 · 8.0 · 10.9 M | 85–127 ms |
+| emu_net / emu_inet / emu_sched (CLI incl. startup) | 14.7 / 9.7 / 7.9 M | 304 / 230 / 233 ms |
+| emu_net `--report` (434 typed API calls) | 14.7 M | 0.88 s |
+| where notepad.exe (lists System32 through the VFS) | 299 M | 3.9 s |
+
+About 85–95 M instructions/s on real system code. ntdll + kernel32 + kernelbase initialization is ~5.3 M of the
+no-CRT program's 6 M; the static CRT adds ~1.2 M, the dynamic CRT ~2 M. A run stopping at `--max-insns 1` takes
+88 ms of CLI wall (ntdll load + binding, process setup, teardown).
+
+Verification:
+
+- Registered differential forms: 1 037 (core, ALU, flow + string, SSE), 64 states each in every
+  test run; long runs over seeds 1, 2, 3, 7, 11, 12, 41, 777, 4242, 77777, 31337, 424242 at 1 000–20 000 states: 0
+  mismatches. pcmpXstrX vs host intrinsics: 76 800 checks, 0 mismatches.
+- Generated forms (`--emu-fuzz`): ~130 000 forms (seeds 1–4, 21–23, 31, 32) at 48 states, ~27 000 with mutated
+  prefixes; 18 self-modifying / overlapping / x87 snippets at 1 500 states: 0 mismatches.
+- Replay of every distinct encoding the real DLLs executed (`PG_EMU_REPLAY=8`): 69.8 M instructions, 43 928
+  encodings, 21 152 testable x 8 states, 0 mismatches (11 s); the default run samples ~1 000 (~2 s).
+- System DLL coverage (`--emu-coverage`): ntdll, kernelbase, kernel32, ucrtbase, vcruntime140, msvcrt, user32,
+  advapi32: 0 legacy mnemonics without a handler (10 before); 102 VEX mnemonics / 5 077 instructions sit behind
+  CPUID checks.
+- System calls: 216 of 489 ntdll stubs handled; hostile-argument fuzz 48 rounds x ~210 handlers in ~0.1 s (84 000
+  calls once), stubs 49 x 24 rounds (78 400 once), 400 mutated samples (376 created, 372 ran to exit): no crash, hang
+  or ERROR stop.
+- Test suite: 888 774 checks in ~48 s release (of it the bring-up tests ~10 s, the sandbox tests ~4.4 s), 888 773 in
+  ~2 min 24 s debug.
 
 ### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
 

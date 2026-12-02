@@ -3,6 +3,7 @@
 // frame costs the same for any binary size. Tokens are colored by kind; clicking one (or Left / Right) highlights
 // every use of it, hovering a name / address previews its target, double-click / Enter follows it. The overview
 // bar on the right shows the whole address space (code / data / strings / unexplored + entropy) and navigates.
+#include "app/emu_ui.h"
 #include "app/listing.h"
 #include "app/settings.h"
 #include "app/theme.h"
@@ -449,6 +450,8 @@ void listing_view_draw(u32 inst) {
         const f32 y = p0.y + i * m.lh;
         const bool is_cur = line == cur_line;
         if (is_cur) dl->AddRectFilled(ImVec2(p0.x, y), ImVec2(p0.x + text_w, y + m.lh), g_syn.cursor_bg);
+        if (ln->kind == LK_INSN)        // emulator: pc, breakpoints, executed instructions
+            if (const u8 mk = emu_ui_mark(ln->rva)) emu_ui_draw_marks(dl, p0.x, y, p0.x + text_w, m.lh, mk);
         if (i == mouse_row) {
             hit_line = line;
             for (u32 k = 0; k < t.tok_count; ++k) {

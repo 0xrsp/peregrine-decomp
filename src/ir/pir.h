@@ -244,6 +244,7 @@ struct PirOptState {
     Vec<u32> seq;                   // live ops in sweep order (blocks in reverse post order)
     Vec<u32> seq_blk;               // per reachable block (rpo index): its first entry in seq; one more at the end
     Vec<u32> pos;                   // per op: its index in seq, NONE when not in it
+    Vec<u64> seq_key;               // per seq entry: the op's ckey
     Vec<u64> ckey;                  // per op: its CSE key, as of the last CSE run that saw it change
     Vec<u32> logep;                 // per op: cse_ep when it was put in clog
     Vec<u32> clog;                  // ops changed since the last CSE run

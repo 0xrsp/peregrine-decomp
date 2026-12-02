@@ -1134,8 +1134,9 @@ void pir_opt_touch(PirFunc* f, u32 oi) {
         if (S.note_op == oi) {
             const PirOp& b = S.note;
             rc_change(f, oi, b.nsrc > 3 ? S.note_srcs.data : b.src, b.nsrc, !(b.flags & OPF_DEAD), is_root(b));
+        } else {
+            S.rc_ok = false;                            // sources unknown: the next DCE counts again
         }
-        else S.rc_ok = false;                           // sources unknown: the next DCE counts again
     }
     S.note_op = NONE;
     mark_changed(f, oi);
@@ -1161,7 +1162,6 @@ static void mark_changed(PirFunc* f, u32 oi) {
     link_srcs(f, oi);
     log_change(S, oi);
 }
-
 
 // Start of pir_optimize: what changed since the previous call ended (other passes rewrote, added or removed ops).
 static void opt_begin(PirFunc* f) {
@@ -1228,7 +1228,9 @@ static void build_seq(PirFunc* f) {
     const u32 nr = f->rpo.count;
     S.has_trunc = false;
     if (S.seq_ver != S.order_ver) {
-        if (!vec_reserve(&S.seq, f->order.count + 1) || !vec_reserve(&S.seq_blk, nr + 1)) return;
+        if (!vec_reserve(&S.seq, f->order.count + 1) || !vec_reserve(&S.seq_key, f->order.count + 1) ||
+            !vec_reserve(&S.seq_blk, nr + 1))
+            return;
         for (u32 j = 0; j < S.seq.count; ++j)
             if (S.seq.data[j] < S.pos.count) S.pos.data[S.seq.data[j]] = NONE;
         u32 w = 0;
@@ -1241,6 +1243,7 @@ static void build_seq(PirFunc* f) {
                 if (op.flags & OPF_DEAD) continue;
                 S.has_trunc |= op.kind == P_TRUNC;
                 if (oi < S.pos.count) S.pos.data[oi] = w;
+                S.seq_key.data[w] = oi < S.ckey.count ? S.ckey.data[oi] : 0;
                 S.seq.data[w++] = oi;
             }
         }
@@ -1261,6 +1264,7 @@ static void build_seq(PirFunc* f) {
                 }
                 S.has_trunc |= op.kind == P_TRUNC;
                 if (oi < S.pos.count) S.pos.data[oi] = w;
+                S.seq_key.data[w] = S.seq_key.data[j];
                 S.seq.data[w++] = oi;
             }
             from = to;
@@ -1394,13 +1398,16 @@ static bool cse(PirFunc* f) {
     u64* keys = S.kset.data;                            // the changed ops' keys (0 = empty slot)
     memset(keys, 0, sizeof(u64) * cap);
     bool has_zero = false, any = false;
+    u64 bloom = 0;                                      // bit (key >> 58) of each key
     for (u32 i = 0; i < nlog; ++i) {
         const u32 c = S.clog.data[i];
         const PirOp& op = f->ops.data[c];
         if ((op.flags & OPF_DEAD) || !cse_pure(op)) continue;
         const u64 k = op_key(f, op);
         S.ckey.data[c] = k;
+        if (S.pos.data[c] != NONE) S.seq_key.data[S.pos.data[c]] = k;
         any = true;
+        bloom |= 1ull << (k >> 58);
         if (!k) { has_zero = true; continue; }
         u32 slot = (u32)(k ^ (k >> 32)) & (cap - 1);
         while (keys[slot] && keys[slot] != k) slot = (slot + 1) & (cap - 1);
@@ -1423,8 +1430,9 @@ static bool cse(PirFunc* f) {
     u32 nc = 0;
     for (u32 r = 0; r < f->rpo.count; ++r)
         for (u32 j = S.seq_blk.data[r]; j < S.seq_blk.data[r + 1]; ++j) {
+            const u64 k = S.seq_key.data[j];
+            if (!((bloom >> (k >> 58)) & 1) || !in_set(k)) continue;
             const u32 oi = S.seq.data[j];
-            if (!in_set(S.ckey.data[oi])) continue;
             cand[2 * nc] = oi;
             cand[2 * nc + 1] = f->rpo.data[r];
             ++nc;

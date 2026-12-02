@@ -171,7 +171,8 @@ bool pir_build_ssa(PirFunc* f) {
     // Global names and definition sites.
     u8* global = arr<u8>(f, nl + 1);
     u32* stamp = arr<u32>(f, nl + 1);
-    Vec<Pair> defs = {};
+    Pair* defs = arr<Pair>(f, f->order.count + 1);      // at most one per op
+    u32 ndefs = 0;
     for (u32 l = 0; l < nl; ++l) stamp[l] = NONE;
     for (u32 b = 0; b < nb; ++b) {
         if (B[b].rpo == NONE) continue;
@@ -185,13 +186,13 @@ bool pir_build_ssa(PirFunc* f) {
             }
             if (op->dst != NONE && f->vals.data[op->dst].kind == V_LOC) {
                 const u32 l = f->vals.data[op->dst].loc;
-                if (stamp[l] != b) vec_push(&defs, Pair{ l, b });
+                if (stamp[l] != b) defs[ndefs++] = Pair{ l, b };
                 stamp[l] = b;
             }
         }
     }
-    tmp = arr<Pair>(f, defs.count + 1);
-    radix_sort(defs.data, tmp, defs.count, [](const Pair& p) { return p.a; });
+    tmp = arr<Pair>(f, ndefs + 1);
+    radix_sort(defs, tmp, ndefs, [](const Pair& p) { return p.a; });
 
     // Phi placement.
     Vec<Pair> phis = {};           // (block, loc)
@@ -199,13 +200,13 @@ bool pir_build_ssa(PirFunc* f) {
     u32* in_work = arr<u32>(f, nb);
     u32* work = arr<u32>(f, nb + 1);
     for (u32 b = 0; b < nb; ++b) has_phi[b] = in_work[b] = NONE;
-    for (u32 i = 0; i < defs.count;) {
-        const u32 l = defs.data[i].a;
+    for (u32 i = 0; i < ndefs;) {
+        const u32 l = defs[i].a;
         u32 j = i;
-        while (j < defs.count && defs.data[j].a == l) ++j;
+        while (j < ndefs && defs[j].a == l) ++j;
         if (global[l]) {
             u32 nw = 0;
-            for (u32 k = i; k < j; ++k) { work[nw++] = defs.data[k].b; in_work[defs.data[k].b] = l; }
+            for (u32 k = i; k < j; ++k) { work[nw++] = defs[k].b; in_work[defs[k].b] = l; }
             while (nw) {
                 const u32 x = work[--nw];
                 for (u32 d = df_first[x]; d < df_first[x + 1]; ++d) {
@@ -235,7 +236,7 @@ bool pir_build_ssa(PirFunc* f) {
     }
     if (phis.count) {
         Vec<u32> order = {};
-        vec_reserve(&order, f->order.count + phis.count);
+        if (!vec_reserve(&order, f->order.count + phis.count)) { A->used = mark; return false; }
         u32* cursor = arr<u32>(f, nb + 1);
         u32 at = base_ops;
         // phis were appended in `phis` order; collect per block
@@ -246,8 +247,8 @@ bool pir_build_ssa(PirFunc* f) {
         for (u32 i = 0; i < phis.count; ++i) byblock[cursor[phis.data[i].a]++] = at++;
         for (u32 b = 0; b < nb; ++b) {
             const u32 first = order.count;
-            for (u32 k = 0; k < nphi[b]; ++k) vec_push(&order, byblock[first_phi[b] + k]);
-            for (u32 k = 0; k < B[b].count; ++k) vec_push(&order, f->order.data[B[b].first + k]);
+            for (u32 k = 0; k < nphi[b]; ++k) order.data[order.count++] = byblock[first_phi[b] + k];
+            for (u32 k = 0; k < B[b].count; ++k) order.data[order.count++] = f->order.data[B[b].first + k];
             B[b].first = first;
             B[b].count = order.count - first;
         }
@@ -260,7 +261,8 @@ bool pir_build_ssa(PirFunc* f) {
     u32* input = arr<u32>(f, nl + 1);
     u16* ver = arr<u16>(f, nl + 1);
     for (u32 l = 0; l < nl; ++l) cur[l] = input[l] = NONE;
-    Vec<Pair> undo = {};            // (loc, previous value)
+    Pair* undo = arr<Pair>(f, f->order.count + 1);      // (loc, previous value), at most one per op
+    u32 nundo = 0;
     // dominator tree children
     u32* cfirst = arr<u32>(f, nb + 2);
     u32* child = arr<u32>(f, nb + 1);
@@ -291,7 +293,7 @@ bool pir_build_ssa(PirFunc* f) {
         Frame& fr = st[sp - 1];
         const u32 b = fr.b;
         if (fr.i == NONE) {
-            fr.mark = undo.count;
+            fr.mark = nundo;
             fr.i = 0;
             for (u32 k = 0; k < B[b].count; ++k) {
                 const u32 oi = f->order.data[B[b].first + k];
@@ -312,7 +314,7 @@ bool pir_build_ssa(PirFunc* f) {
                     f->vals.data[nv].def = oi;
                     f->vals.data[nv].ver = ++ver[l];
                     op->dst = nv;
-                    vec_push(&undo, Pair{ l, cur[l] });
+                    undo[nundo++] = Pair{ l, cur[l] };
                     cur[l] = nv;
                 }
             }
@@ -337,8 +339,8 @@ bool pir_build_ssa(PirFunc* f) {
             st[sp++] = Frame{ c, NONE, 0 };
             continue;
         }
-        while (undo.count > fr.mark) {
-            const Pair p = undo.data[--undo.count];
+        while (nundo > fr.mark) {
+            const Pair p = undo[--nundo];
             cur[p.a] = p.b;
         }
         --sp;
@@ -354,6 +356,6 @@ bool pir_build_ssa(PirFunc* f) {
     f->ssa = true;
 
     A->used = mark;
-    vec_free(&df); vec_free(&defs); vec_free(&phis); vec_free(&undo);
+    vec_free(&df); vec_free(&phis);
     return true;
 }

@@ -1149,7 +1149,7 @@ static void proto_types(OutState* O) {
                 src_op = f->vals.data[op.src[0]].def;
                 if (src_op == NONE || (f->ops.data[src_op].kind != P_MCALL && f->ops.data[src_op].kind != P_NEW)) continue;
             } else if (!((op.kind == P_FLOAD || op.kind == P_ALOAD || op.kind == P_UNBOX) && !(op.aux & VFA_ADDR)) &&
-                       op.kind != P_CAST && op.kind != P_INSTOF) {
+                       op.kind != P_CAST && op.kind != P_INSTOF && op.kind != P_INTRIN) {
                 continue;
             }
             const u32 var = var_of(O, op.dst);

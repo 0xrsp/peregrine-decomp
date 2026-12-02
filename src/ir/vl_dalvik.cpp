@@ -921,6 +921,8 @@ static u32 vl_dex_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
             return (u32)strlen(buf);
         }
         case DI_TYPE: {
+            if (what == VIN_VTYPE && in.op == 0x1C) return (u32)snprintf(buf, cap, "Class");     // const-class
+            if (what == VIN_VTYPE && in.op == 0x20) return (u32)snprintf(buf, cap, "bool");      // instance-of
             if (!dex_type_text(mem, df, in.index, t, sizeof(t))) return 0;
             const bool arr = in.op == 0x23 || in.op == 0x24 || in.op == 0x25;
             if (arr && t[0] == '[') desc_text(t + 1, buf, cap);     // new-array / filled-new-array: the element type

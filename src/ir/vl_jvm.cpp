@@ -286,7 +286,8 @@ void lift_invoke(JL* L, const JIns& in) {
     const u16 op = in.op;
     if (op == 0xBA) {                                       // invokedynamic
         u32 args[64];
-        for (u32 i = np; i-- > 0;) args[i] = vb_resize(&L->b, pop(L), ksize(pk[i]), false);
+        u32 first = 0;
+        for (u32 i = np; i-- > 0;) args[1 + i] = vb_resize(&L->b, pop(L), ksize(pk[i]), false);
         // which bootstrap: the first static argument's / handle's text names the factory
         const char* nm = "__indy";
         u16 bsm, nat;
@@ -300,9 +301,17 @@ void lift_invoke(JL* L, const JIns& in) {
                 else if (strstr(t, "LambdaMetafactory")) nm = "__lambda";
                 else if (strstr(t, "SwitchBootstraps")) nm = "__type_switch";
                 else if (strstr(t, "ObjectMethods")) nm = "__record_method";
+                // a lambda: its implementation method (bootstrap argument 1, a MethodHandle) as the first argument
+                u16 kind, ref;
+                if (!strcmp(nm, "__lambda") && nargs >= 2 && (u64)args_off + 4 <= L->ci->cf.size &&
+                    jvm_cp_pair(&L->ci->cf, L->d, jvm_be16(L->d + args_off + 2), &kind, &ref)) {
+                    args[0] = cp_const(L, ref);
+                    first = 1;
+                }
             }
         }
-        const u32 r = vb_intrin(&L->b, nm, rk == 0xFF ? 4 : ksize(rk), args, np < 15 ? np : 15, true);
+        const u32 cnt = (np < 14 ? np : 14) + first;
+        const u32 r = vb_intrin(&L->b, nm, rk == 0xFF ? 4 : ksize(rk), args + 1 - first, cnt, true);
         if (rk != 0xFF) push(L, r, rk);
         return;
     }
@@ -1000,6 +1009,11 @@ static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
         return (u32)snprintf(buf, cap, what == VIN_VTYPE ? "%s[]" : "%s", e) < cap ? (u32)strlen(buf) : 0;
     }
     const u8 tag = jvm_cp_tag(cf, in.idx);
+    if (what == VIN_VTYPE && (in.op == 0x12 || in.op == 0x13)) {   // ldc of a class / method type / handle
+        if (tag == JCP_STRING) return (u32)snprintf(buf, cap, "String");
+        return tag == JCP_CLASS ? (u32)snprintf(buf, cap, "Class") : 0;
+    }
+    if (what == VIN_VTYPE && in.op == 0xC1) return (u32)snprintf(buf, cap, "bool");     // instanceof
     if (tag == JCP_CLASS) {                                 // new / anewarray / checkcast / instanceof / multianewarray
         jvm_cp_str(cf, d, jvm_cp_name_index(cf, d, in.idx), t, sizeof(t));
         if (t[0] == '[') type_text(t, buf, cap, false);

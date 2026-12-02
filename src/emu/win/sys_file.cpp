@@ -118,9 +118,9 @@ u32 open_file(WinSyscall* sc, u64 out_handle, u32 access, u64 oa_va, u64 iosb, u
         WinVfsInfo info;
         win_vfs_query(p->vfs, node, &info);
         if (info.read_only && wants_write(access)) return WIN_STATUS_ACCESS_DENIED;     // the DLL folder
-    } else if (disposition == WIN_FILE_CREATE) {
+    } else if (disposition == WIN_FILE_CREATE && dev < WIN_DEV_CON_IN) {
         return WIN_STATUS_OBJECT_NAME_COLLISION;
-    }
+    }   // ConDrv objects are opened with FILE_CREATE (kernelbase's "\Connect" relative to the ConsoleHandle)
     u64 h;
     if (const u32 st = new_file_handle(p, node, dev, access, options, &h)) return st;
     if (!win_sys_put_u64(sc, out_handle, h)) {

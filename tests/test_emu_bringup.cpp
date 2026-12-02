@@ -265,6 +265,47 @@ TEST(test_emu_bringup_tools, "emu: bring-up runs System32 console tools") {
     for (const BuTool& t : s_tools) run_tool(t, sysdir);
 }
 
+// Console mode (std handles are ConDrv objects, kernelbase connects through "\Connect" with FILE_CREATE): the no-CRT
+// program's WriteFile output and the static CRT's printf reach the capture as in pipe mode.
+TEST(test_emu_bringup_console, "emu: bring-up in console mode") {
+    if (!host_dlls_present()) return;
+    for (u32 k = 0; k < 2; ++k) {
+        const BuProgram& x = s_programs[k];
+        char path[512];
+        wchar_t wpath[512], wname[64];
+        fixture_path(x.exe, path, sizeof(path));
+        wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
+        wide_from_utf8(wname, ARRAY_COUNT(wname), x.exe);
+        MappedFile mf = {};
+        if (!file_map(&mf, wpath)) continue;
+        WinProcessOpts o = {};
+        o.console_mode = true;
+        Emu e;
+        WinProcess p = {};
+        char err[300];
+        CHECK(emu_init(&e, nullptr));
+        if (win_process_create(&p, &e, mf.data, mf.size, wname, &o, err, sizeof(err))) {
+            WinRunOpts ro = {};
+            ro.max_insns = x.max_insns;
+            ro.time_ms = 60000;
+            const u8 why = win_process_run(&p, &ro);
+            CHECKF(p.exited && p.exit_code == x.exit_code, "%s: %s (%s)", x.exe, emu_stop_name(why), p.boot->stop_msg);
+            u32 n = 0;
+            const u8* out = win_console_output(p.sys->con, WIN_CON_STDOUT, &n);
+            // emu_hello runs without arguments here: its first line differs from the table's
+            const char* want = k == 0 ? x.out : "hello, world (1 args, -)\r\nread back: sandbox\r\n";
+            const u32 wl = (u32)strlen(want);
+            CHECKF(n == wl && out && !memcmp(out, want, n), "%s: stdout %u bytes: %.*s", x.exe, n, (int)n,
+                   out ? (const char*)out : "");
+        } else {
+            CHECKF(false, "%s: %s", x.exe, err);
+        }
+        win_process_free(&p);
+        emu_free(&e);
+        file_unmap(&mf);
+    }
+}
+
 // Instructions the bring-up of real programs needed (docs/notes/emu-bringup.md, blocker log).
 TEST(test_emu_bringup_cpu, "emu: bring-up CPU regressions") {
     Emu e;

@@ -99,7 +99,7 @@ u32 open_file(WinSyscall* sc, u64 out_handle, u32 access, u64 oa_va, u64 iosb, u
         if (rf->device != WIN_DEV_NONE) rel_console = rf->device >= WIN_DEV_CON_IN;
         else root = rf->node;
     }
-    win_vfs_set_now(p->vfs, win_sys_now(p));
+    win_vfs_set_now(p->vfs, win_system_time(p));
     u8 dev = (rel_console || !oa.root) ? device_of(oa.name, oa.len, rel_console) : WIN_DEV_NONE;
     u32 node = 0, action = WIN_FILE_OPENED;
     if (dev == WIN_DEV_NONE) {
@@ -134,7 +134,7 @@ void signal_event(WinSyscall* sc, u64 event) {
     WinObject* o = win_handle_get(sc->proc, event, WIN_OBJ_EVENT);
     if (o) {
         o->signaled = 1;
-        win_sys_wake(sc->proc);
+        
     }
 }
 
@@ -239,7 +239,7 @@ WIN_SYSCALL(NtWriteFile) {
             else if (v != USE_POSITION) off = v;
         }
         if (append) off = info.size;
-        win_vfs_set_now(p->vfs, win_sys_now(p));
+        win_vfs_set_now(p->vfs, win_system_time(p));
         while (total < len) {
             const u32 k = len - total < sizeof(tmp) ? len - total : (u32)sizeof(tmp);
             if (!win_read(p, buf + total, tmp, k)) return WIN_STATUS_ACCESS_VIOLATION;
@@ -528,7 +528,7 @@ WIN_SYSCALL(NtSetInformationFile) {
     WinObject* o;
     WinSysFile* f = win_sys_file(p, h, &o);
     if (!f) return WIN_STATUS_INVALID_HANDLE;
-    win_vfs_set_now(p->vfs, win_sys_now(p));
+    win_vfs_set_now(p->vfs, win_system_time(p));
     u8 b[4096];
     const u32 n = len < sizeof(b) ? len : (u32)sizeof(b);
     if (n && !win_read(p, buf, b, n)) return WIN_STATUS_ACCESS_VIOLATION;
@@ -875,7 +875,7 @@ WIN_SYSCALL(NtQueryVolumeInformationFile) {
     const bool disk = f->device == WIN_DEV_NONE;
     switch (cls) {
         case 1:     // FileFsVolumeInformation
-            ib.u64_(0, p->sys->cfg.boot_time);
+            ib.u64_(0, win_sys_start_time(p));
             ib.u32_(8, VOLUME_SERIAL);
             ib.u32_(12, 0);
             ib.n = 0x18;
@@ -1015,6 +1015,6 @@ WIN_SYSCALL(NtDeleteFile) {
     u32 st;
     const u32 node = win_vfs_lookup_at(p->vfs, root, oa.name, oa.len, &st);
     if (!node) return st;
-    win_vfs_set_now(p->vfs, win_sys_now(p));
+    win_vfs_set_now(p->vfs, win_system_time(p));
     return win_vfs_delete(p->vfs, node);
 }

@@ -2,6 +2,7 @@
 // clock, guest-structure helpers shared by the Nt* handlers, protections, names and last-close actions.
 #include "emu/win/sys.h"
 #include "core/file.h"
+#include "emu/win/process_int.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -11,18 +12,17 @@
 
 namespace {
 
-constexpr u64 DEFAULT_BOOT_TIME = 133801632000000000ull;     // 2025-01-01 00:00:00 UTC as FILETIME
 constexpr u32 MAX_NOTES = 256;
 
 void mkdirs(WinVfs* v) {
     static const wchar_t* const dirs[] = {
         L"C:\\Windows\\Temp",
         L"C:\\Windows\\Fonts",
-        L"C:\\Users\\user\\Desktop",
-        L"C:\\Users\\user\\Documents",
-        L"C:\\Users\\user\\Downloads",
-        L"C:\\Users\\user\\AppData\\Local\\Temp",
-        L"C:\\Users\\user\\AppData\\Roaming",
+        L"C:\\Users\\User\\Desktop",
+        L"C:\\Users\\User\\Documents",
+        L"C:\\Users\\User\\Downloads",
+        L"C:\\Users\\User\\AppData\\Local\\Temp",
+        L"C:\\Users\\User\\AppData\\Roaming",
         L"C:\\Users\\Public",
         L"C:\\ProgramData",
         L"C:\\Program Files\\Common Files",
@@ -31,37 +31,45 @@ void mkdirs(WinVfs* v) {
     for (const wchar_t* d : dirs) win_vfs_mkdir(v, d);
 }
 
-}  // namespace
-
-bool win_sys_file_version(const wchar_t* host_path, u16* major, u16* minor, u16* build, u16* ubr) {
-    MappedFile mf = {};
-    if (!file_map(&mf, host_path)) return false;
-    bool found = false;
-    // VS_FIXEDFILEINFO: dwSignature 0xFEEF04BD, dwStrucVersion, dwFileVersionMS, dwFileVersionLS ...
-    for (u64 i = 0; i + 16 <= mf.size && !found; i += 4) {
-        u32 sig;
-        memcpy(&sig, mf.data + i, 4);
-        if (sig != 0xFEEF04BD) continue;
-        u32 ms, ls;
-        memcpy(&ms, mf.data + i + 8, 4);
-        memcpy(&ls, mf.data + i + 12, 4);
-        *major = (u16)(ms >> 16);
-        *minor = (u16)ms;
-        *build = (u16)(ls >> 16);
-        *ubr = (u16)ls;
-        found = true;
-    }
-    file_unmap(&mf);
-    return found;
+// Bring-up setup hooks (boot.h): the environment before the process parameters are written, then the std handles.
+bool setup_sys(WinProcess* p, char* err, u32 err_cap) {
+    const WinBoot* b = p->boot;
+    WinSysConfig cfg = {};
+    cfg.dll_dir = b->dll_dir;
+    cfg.image_path = b->image_path;
+    cfg.os_major = b->version[0];
+    cfg.os_minor = b->version[1];
+    cfg.os_build = b->version[2];
+    cfg.os_ubr = b->version[3];
+    if (win_sys_init(p, &cfg)) return true;
+    snprintf(err, err_cap, "out of memory (VFS / registry)");
+    return false;
 }
+
+bool setup_console(WinProcess* p, char* err, u32 err_cap) {
+    WinBoot* b = p->boot;
+    u64 server = 0;
+    if (!p->sys || !win_console_std_handles(p, &b->std_handle[0], &b->std_handle[1], &b->std_handle[2], &server)) {
+        snprintf(err, err_cap, "no console handles");
+        return false;
+    }
+    // pipe mode: ConsoleHandle = CONSOLE_DETACHED_PROCESS ((HANDLE)-1), kernelbase neither attaches nor allocates one
+    b->console_handle = server ? server : ~0ull;
+    return true;
+}
+
+WinSetupReg s_setup_sys = { "sys", WIN_SETUP_ENV, setup_sys, win_sys_free, nullptr };
+WinSetupReg s_setup_console = { "console", WIN_SETUP_CONSOLE, setup_console, nullptr, nullptr };
+WinSetupAutoReg s_setup_sys_auto(&s_setup_sys);
+WinSetupAutoReg s_setup_console_auto(&s_setup_console);
+
+}  // namespace
 
 bool win_sys_init(WinProcess* p, const WinSysConfig* cfg) {
     win_sys_free(p);
     WinSys* s = (WinSys*)calloc(1, sizeof(WinSys));
     if (!s) return false;
     if (cfg) s->cfg = *cfg;
-    if (!s->cfg.boot_time) s->cfg.boot_time = DEFAULT_BOOT_TIME;
-    if (!s->cfg.insns_per_tick) s->cfg.insns_per_tick = 10;
     if (!s->cfg.cookie) s->cfg.cookie = 0x5EED0C00;
     s->next_luid = 0x10000;
     if (s->cfg.dll_dir)
@@ -69,50 +77,59 @@ bool win_sys_init(WinProcess* p, const WinSysConfig* cfg) {
     else if (!GetSystemDirectoryW(s->dll_dir, ARRAY_COUNT(s->dll_dir)))
         wcscpy_s(s->dll_dir, ARRAY_COUNT(s->dll_dir), L"C:\\Windows\\System32");
     if (s->cfg.image_path) wcsncpy_s(s->image_path, ARRAY_COUNT(s->image_path), s->cfg.image_path, _TRUNCATE);
-    else wcscpy_s(s->image_path, ARRAY_COUNT(s->image_path), L"C:\\Users\\user\\Desktop\\sample.exe");
+    else wcscpy_s(s->image_path, ARRAY_COUNT(s->image_path), L"C:\\Users\\User\\Desktop\\sample.exe");
     if (!s->cfg.os_major) {
         wchar_t nt[300];
-        u16 ma = 10, mi = 0, bu = 19045, ub = 0;
-        if (_snwprintf_s(nt, ARRAY_COUNT(nt), _TRUNCATE, L"%s\\ntdll.dll", s->dll_dir) > 0)
-            win_sys_file_version(nt, &ma, &mi, &bu, &ub);
-        s->cfg.os_major = ma;
-        s->cfg.os_minor = mi;
-        s->cfg.os_build = bu;
-        s->cfg.os_ubr = ub;
+        u16 ver[4] = { 10, 0, 19045, 0 };
+        MappedFile mf = {};
+        if (_snwprintf_s(nt, ARRAY_COUNT(nt), _TRUNCATE, L"%s\\ntdll.dll", s->dll_dir) > 0 && file_map(&mf, nt)) {
+            u16 v[4];
+            if (win_pe_version(mf.data, mf.size, v)) memcpy(ver, v, sizeof(ver));
+            file_unmap(&mf);
+        }
+        s->cfg.os_major = ver[0];
+        s->cfg.os_minor = ver[1];
+        s->cfg.os_build = ver[2];
+        s->cfg.os_ubr = ver[3];
     }
+    s->cfg.dll_dir = nullptr;           // the strings may not outlive the call: the copies above are used
+    s->cfg.image_path = nullptr;
+    s->cfg.image_data = nullptr;
     p->sys = s;
 
     WinVfs* v = win_vfs_create();
     WinReg* r = win_reg_create();
-    s->con = win_console_create(s->cfg.stdin_data, s->cfg.stdin_size, s->cfg.console_mode);
+    s->con = win_console_create(cfg ? cfg->stdin_data : nullptr, cfg ? cfg->stdin_size : 0, s->cfg.console_mode);
+    s->cfg.stdin_data = nullptr;
     p->vfs = v;
     p->reg = r;
     if (!v || !r || !s->con) {
         win_sys_free(p);
         return false;
     }
-    const u64 now = win_sys_now(p);
+    const u64 now = win_system_time(p);
     win_vfs_set_now(v, now);
     win_reg_set_now(r, now);
     mkdirs(v);
     win_vfs_add_host_dir(v, L"C:\\Windows\\System32", s->dll_dir);
-    // the sample's folder (writable) and the sample itself (read from the host on first access)
-    if (s->cfg.image_host) {
-        if (!win_vfs_add_host_file(v, s->image_path, s->cfg.image_host)) win_sys_note(p, "sample not added to the VFS");
-    } else {
-        wchar_t dir[260];
-        wcscpy_s(dir, ARRAY_COUNT(dir), s->image_path);
-        wchar_t* cut = wcsrchr(dir, '\\');
-        if (cut) {
-            *cut = 0;
-            win_vfs_mkdir(v, dir);
-        }
+    // the sample's folder (writable) and the sample itself
+    wchar_t dir[260];
+    wcscpy_s(dir, ARRAY_COUNT(dir), s->image_path);
+    if (wchar_t* cut = wcsrchr(dir, '\\')) {
+        *cut = 0;
+        win_vfs_mkdir(v, dir);
     }
+    if (cfg && cfg->image_data) win_sys_set_sample(p, cfg->image_data, cfg->image_size);
     if (!win_reg_seed_default(r, s->cfg.os_major, s->cfg.os_minor, s->cfg.os_build, s->cfg.os_ubr, WIN_SYS_USER_SID)) {
         win_sys_free(p);
         return false;
     }
     return true;
+}
+
+bool win_sys_set_sample(WinProcess* p, const void* data, u64 size) {
+    if (!p->sys || !p->vfs) return false;
+    return win_vfs_add_file(p->vfs, p->sys->image_path, data, size) != 0;
 }
 
 void win_sys_free(WinProcess* p) {
@@ -125,6 +142,7 @@ void win_sys_free(WinProcess* p) {
         vec_free(&s->names);
         vec_free(&s->files);
         vec_free(&s->sections);
+        vec_free(&s->views);
         vec_free(&s->iocps);
         vec_free(&s->workers);
         vec_free(&s->notes);
@@ -143,28 +161,7 @@ u32 win_sys_syscall_call(WinSyscall* sc, const char* name) {
     return fn ? fn(sc) : WIN_STATUS_NOT_IMPLEMENTED;
 }
 
-// ---- clock ----
-
-u64 win_sys_uptime(const WinProcess* p) {
-    const WinSys* s = p->sys;
-    const u64 ipt = s && s->cfg.insns_per_tick ? s->cfg.insns_per_tick : 10;
-    return (p->emu ? p->emu->icount / ipt : 0) + (s ? s->skew : 0);
-}
-
-u64 win_sys_now(const WinProcess* p) {
-    return (p->sys ? p->sys->cfg.boot_time : DEFAULT_BOOT_TIME) + win_sys_uptime(p);
-}
-
-u64 win_sys_deadline(const WinProcess* p, u64 t, bool has_timeout) {
-    if (!has_timeout) return ~0ull;
-    const i64 v = (i64)t;
-    const u64 now = win_sys_now(p);
-    if (v < 0) {
-        const u64 rel = (u64)(-(v + 1)) + 1;    // no overflow for INT64_MIN
-        return rel > ~0ull - 1 - now ? ~0ull - 1 : now + rel;
-    }
-    return (u64)v;          // absolute (0 = now: polls)
-}
+u64 win_sys_start_time(const WinProcess* p) { return win_system_time(p) - win_now(p) / WIN_INSNS_PER_TICK; }
 
 // ---- notes ----
 
@@ -339,7 +336,7 @@ void last_close(WinProcess* p, u32 obj) {
     if (o->type == WIN_OBJ_FILE && o->data2 && o->data2 <= s->files.count) {
         WinSysFile* f = &s->files.data[o->data2 - 1];
         if (f->delete_on_close && f->node) {
-            win_vfs_set_now(p->vfs, win_sys_now(p));
+            win_vfs_set_now(p->vfs, win_system_time(p));
             win_vfs_delete(p->vfs, f->node);
         }
         free(f->pattern);

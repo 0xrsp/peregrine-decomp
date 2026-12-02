@@ -69,35 +69,6 @@ u32 sid_bytes(const char* s, u8* out) {
     return 8 + 4u * count;
 }
 
-// Process image's SECTION_IMAGE_INFORMATION from the mapped headers.
-bool main_image_facts(WinSyscall* sc, WinSysImageFacts* f) {
-    WinProcess* p = sc->proc;
-    if (!p->image_base) return false;
-    u8 hdr[4096];
-    const u64 got = emu_mem_peek(&sc->e->mem, p->image_base, hdr, sizeof(hdr));
-    u32 st;
-    return got >= 0x200 && win_image_facts(hdr, got, f, &st);
-}
-
-void put_image_info(Out* o, const WinSysImageFacts& f, u64 base) {
-    o->u64_(0x00, base + f.entry_rva);
-    o->u64_(0x10, f.stack_reserve);
-    o->u64_(0x18, f.stack_commit);
-    o->u32_(0x20, f.subsystem);
-    o->u16_(0x24, f.subsystem_minor);
-    o->u16_(0x26, f.subsystem_major);
-    o->u16_(0x28, f.os_major);
-    o->u16_(0x2A, f.os_minor);
-    o->u16_(0x2C, f.characteristics);
-    o->u16_(0x2E, f.dll_characteristics);
-    o->u16_(0x30, f.machine);
-    o->u8_(0x32, f.has_code);
-    o->u8_(0x33, (f.dll_characteristics & 0x40) ? 0x04 : 0);
-    o->u32_(0x34, f.loader_flags);
-    o->u32_(0x38, f.file_size);
-    o->u32_(0x3C, f.checksum);
-}
-
 }  // namespace
 
 // ---- process ----
@@ -122,9 +93,9 @@ WIN_SYSCALL(NtQueryInformationProcess) {
         case 2: o.zero(0x30); break;                    // ProcessIoCounters
         case 3: o.zero(len >= 0x68 ? 0x68 : 0x58); break;  // ProcessVmCounters(Ex)
         case 4:                                         // ProcessTimes
-            o.u64_(0, p->sys->cfg.boot_time);
+            o.u64_(0, win_sys_start_time(p));
             o.u64_(16, 0);
-            o.u64_(24, win_sys_uptime(p));
+            o.u64_(24, win_interrupt_time(p));
             break;
         case 7: o.u64_(0, 0); break;                    // ProcessDebugPort: no debugger
         case 12: o.u32_(0, 1); break;                   // ProcessDefaultHardErrorMode
@@ -154,9 +125,10 @@ WIN_SYSCALL(NtQueryInformationProcess) {
         case 34: o.u32_(0, 0x9); break;                 // ProcessExecuteFlags: DEP on, permanent
         case 36: o.u32_(0, p->sys->cfg.cookie); break;  // ProcessCookie
         case 37: {                                      // ProcessImageInformation
-            WinSysImageFacts f;
-            if (!main_image_facts(sc, &f)) return WIN_STATUS_UNSUCCESSFUL;
-            put_image_info(&o, f, p->image_base);
+            if (!p->boot) return WIN_STATUS_UNSUCCESSFUL;
+            u8 b[0x40];
+            win_sys_image_info(b, p->boot->image_info, p->boot->image_info.base);
+            o.put(0, b, sizeof(b));
             break;
         }
         case 38: o.u64_(0, sc->e->icount); o.u64_(8, sc->e->icount); break;     // ProcessCycleTime
@@ -325,9 +297,9 @@ WIN_SYSCALL(NtQueryInformationThread) {
             o.u32_(0x2C, 8);
             break;
         case 1:     // ThreadTimes
-            o.u64_(0, p->sys->cfg.boot_time);
+            o.u64_(0, win_sys_start_time(p));
             o.u64_(16, 0);
-            o.u64_(24, win_sys_uptime(p));
+            o.u64_(24, win_interrupt_time(p));
             break;
         case 9: o.u64_(0, 0); break;                    // ThreadQuerySetWin32StartAddress
         case 12: {                                      // ThreadAmILastThread
@@ -422,7 +394,7 @@ u32 put_process(Out* o, u64 buf, u32 at, u64 pid, u64 ppid, const wchar_t* name,
     const u32 size = 0x100 + 0x50 * threads + ((name_len + 1) * 2 + 7) / 8 * 8;
     if (at + size > sizeof(o->b)) return 0;
     o->u32_(at + 0x04, threads);
-    o->u64_(at + 0x20, p->sys->cfg.boot_time);
+    o->u64_(at + 0x20, win_sys_start_time(p));
     const u32 str = at + 0x100 + 0x50 * threads;
     o->u16_(at + 0x38, (u16)(name_len * 2));
     o->u16_(at + 0x3A, (u16)(name_len * 2 + 2));
@@ -486,8 +458,8 @@ u32 query_system(WinSyscall* sc, u32 cls, const u8* in, u32 in_len, u64 buf, u32
         case 1: case 63: put_processor(o); break;       // SystemProcessorInformation / Emulation...
         case 2: o->zero(len >= 0x158 ? 0x158 : 0x138); break;      // SystemPerformanceInformation
         case 3:                                         // SystemTimeOfDayInformation
-            o->u64_(0, p->sys->cfg.boot_time);
-            o->u64_(8, win_sys_now(p));
+            o->u64_(0, win_sys_start_time(p));
+            o->u64_(8, win_system_time(p));
             o->u64_(16, 0);
             o->u32_(24, 0);
             o->zero(0x30);
@@ -596,13 +568,13 @@ WIN_SYSCALL(NtSetSystemInformation) { return WIN_STATUS_PRIVILEGE_NOT_HELD; }
 
 // NtQueryPerformanceCounter(*Counter, *Frequency): 10 MHz, from the instruction clock
 WIN_SYSCALL(NtQueryPerformanceCounter) {
-    if (!win_sys_put_u64(sc, win_sys_arg(sc, 0), win_sys_uptime(sc->proc))) return WIN_STATUS_ACCESS_VIOLATION;
+    if (!win_sys_put_u64(sc, win_sys_arg(sc, 0), win_interrupt_time(sc->proc))) return WIN_STATUS_ACCESS_VIOLATION;
     if (win_sys_arg(sc, 1) && !win_sys_put_u64(sc, win_sys_arg(sc, 1), 10000000)) return WIN_STATUS_ACCESS_VIOLATION;
     return WIN_STATUS_SUCCESS;
 }
 
 WIN_SYSCALL(NtQuerySystemTime) {
-    return win_sys_put_u64(sc, win_sys_arg(sc, 0), win_sys_now(sc->proc)) ? WIN_STATUS_SUCCESS : WIN_STATUS_ACCESS_VIOLATION;
+    return win_sys_put_u64(sc, win_sys_arg(sc, 0), win_system_time(sc->proc)) ? WIN_STATUS_SUCCESS : WIN_STATUS_ACCESS_VIOLATION;
 }
 
 WIN_SYSCALL(NtSetSystemTime) { return WIN_STATUS_PRIVILEGE_NOT_HELD; }
@@ -857,7 +829,7 @@ WIN_SYSCALL(NtAllocateLocallyUniqueId) {
 // NtAllocateUuids(*Time, *Range, *Sequence, *Seed)
 WIN_SYSCALL(NtAllocateUuids) {
     WinProcess* p = sc->proc;
-    win_sys_put_u64(sc, win_sys_arg(sc, 0), win_sys_now(p) + p->sys->next_luid++ * 10000);
+    win_sys_put_u64(sc, win_sys_arg(sc, 0), win_system_time(p) + p->sys->next_luid++ * 10000);
     win_sys_put_u32(sc, win_sys_arg(sc, 1), 10000);
     win_sys_put_u32(sc, win_sys_arg(sc, 2), 0x1234);
     if (win_sys_arg(sc, 3)) {

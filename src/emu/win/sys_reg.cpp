@@ -25,7 +25,7 @@ u32 open_key(WinSyscall* sc, u64 out, u32 access, u64 oa_va, bool create, u64 di
     } else if (!oa.len) {
         return WIN_STATUS_OBJECT_PATH_SYNTAX_BAD;
     }
-    win_reg_set_now(p->reg, win_sys_now(p));
+    win_reg_set_now(p->reg, win_system_time(p));
     u32 key;
     bool created = false;
     u32 st = win_reg_open(p->reg, parent, oa.name, oa.len, create, &key, &created);
@@ -263,7 +263,7 @@ WIN_SYSCALL(NtSetValueKey) {
     u8* data = (u8*)malloc(size ? size : 1);
     if (!data) return WIN_STATUS_NO_MEMORY;
     u32 st = size && !win_read(p, win_sys_arg(sc, 4), data, size) ? WIN_STATUS_ACCESS_VIOLATION : WIN_STATUS_SUCCESS;
-    win_reg_set_now(p->reg, win_sys_now(p));
+    win_reg_set_now(p->reg, win_system_time(p));
     if (!st) st = win_reg_set_value(p->reg, key, name, nlen, (u32)win_sys_arg(sc, 3), data, size);
     free(data);
     return st;
@@ -276,7 +276,7 @@ WIN_SYSCALL(NtDeleteValueKey) {
     wchar_t name[16384];
     u32 nlen;
     if (!value_name(sc, win_sys_arg(sc, 1), name, ARRAY_COUNT(name), &nlen)) return WIN_STATUS_ACCESS_VIOLATION;
-    win_reg_set_now(sc->proc->reg, win_sys_now(sc->proc));
+    win_reg_set_now(sc->proc->reg, win_system_time(sc->proc));
     return win_reg_delete_value(sc->proc->reg, key, name, nlen);
 }
 

@@ -1,6 +1,6 @@
 // Object / handle system calls and synchronization (sys.h): NtClose / NtDuplicateObject / NtQueryObject, events,
 // mutants, semaphores, timers, keyed events, alert-by-thread-id, I/O completion ports, worker factories, the wait
-// engine with the scheduler seam (win_sys_wake / win_sys_idle), object-manager directories and symbolic links, thread
+// engine on the bring-up scheduler (win_wait_begin + a polled wait function), object-manager directories and links, thread
 // and process termination.
 //
 // WinObject fields per type: EVENT value bit0 = synchronization (auto-reset); MUTANT data = owner tid, value =
@@ -70,13 +70,15 @@ u32 open_obj(WinSyscall* sc, u64 out_handle, u32 access, u64 oa_va, u8 type) {
 
 // ---- waits ----
 
+constexpr u64 INSNS_PER_MS = 1000000;       // the bring-up clock: 1 instruction = 1 ns
+
 void timer_update(WinProcess* p, WinObject* o) {
     if (o->type != WIN_OBJ_TIMER || !o->value) return;
-    const u64 now = win_sys_now(p);
+    const u64 now = win_now(p);
     if (now < o->value) return;
     o->signaled = 1;
     if (o->data2) {
-        const u64 period = (u64)o->data2 * 10000;
+        const u64 period = (u64)o->data2 * INSNS_PER_MS;
         while (o->value <= now) o->value += period;
     } else {
         o->value = 0;
@@ -139,7 +141,7 @@ bool iocp_take(WinProcess* p, WinSysThread* w, u32* status) {
     return true;
 }
 
-// Completes the wait if it can be now. Returns true with *status.
+// Completes the wait if it can be satisfied now (timeouts are the scheduler's). Returns true with *status.
 bool try_complete(WinProcess* p, u32 index, WinSysThread* w, u32* status) {
     const u32 tid = index < p->threads.count ? p->threads.data[index].tid : 1;
     switch (w->kind) {
@@ -147,7 +149,7 @@ bool try_complete(WinProcess* p, u32 index, WinSysThread* w, u32* status) {
             if (w->all) {
                 for (u32 i = 0; i < w->count; ++i) {
                     WinObject* o = win_sys_obj(p, w->objs[i]);
-                    if (!o || !win_sys_signaled(p, o, tid)) goto timeout;
+                    if (!o || !win_sys_signaled(p, o, tid)) return false;
                 }
                 bool abandoned = false;
                 for (u32 i = 0; i < w->count; ++i) {
@@ -170,42 +172,47 @@ bool try_complete(WinProcess* p, u32 index, WinSysThread* w, u32* status) {
                 *status = (abandoned ? WIN_STATUS_ABANDONED_WAIT_0 : WIN_STATUS_WAIT_0) + i;
                 return true;
             }
-            break;
+            return false;
         }
         case WIN_WAIT_ALERT:
-            if (w->alerted) {
-                w->alerted = 0;
-                *status = WIN_STATUS_ALERTED;
-                return true;
-            }
-            break;
-        case WIN_WAIT_IOCP:
-            if (iocp_take(p, w, status)) return true;
-            break;
-        default: break;
+            if (!w->alerted) return false;
+            w->alerted = 0;
+            *status = WIN_STATUS_ALERTED;
+            return true;
+        case WIN_WAIT_IOCP: return iocp_take(p, w, status);
+        default: return false;
     }
-timeout:
-    if (w->deadline != ~0ull && win_sys_now(p) >= w->deadline) {
-        *status = w->kind == WIN_WAIT_DELAY ? WIN_STATUS_SUCCESS : WIN_STATUS_TIMEOUT;
-        return true;
-    }
-    return false;
 }
 
-// Earliest time something waited on by `w` may change by itself (deadline or a timer's due time).
-u64 next_event(WinProcess* p, const WinSysThread* w) {
-    u64 t = w->deadline;
-    if (w->kind == WIN_WAIT_OBJECTS)
-        for (u32 i = 0; i < w->count; ++i) {
-            const WinObject* o = win_sys_obj(p, w->objs[i]);
-            if (o && o->type == WIN_OBJ_TIMER && o->value && o->value < t) t = o->value;
-        }
-    return t;
+// WinWaitFn polled by the bring-up scheduler: data[0] = the thread index.
+bool wait_poll(WinProcess* p, WinThread* t, const u64* data) {
+    const u32 idx = (u32)data[0];
+    if (!p->sys || idx >= p->sys->threads.count) return false;
+    WinSysThread* w = &p->sys->threads.data[idx];
+    u32 st;
+    if (!try_complete(p, idx, w, &st)) return false;
+    w->kind = WIN_WAIT_NONE;
+    t->ctx.gpr[EMU_RAX] = st;
+    return true;
 }
 
-// The current thread waits as described by `w`: completes now, blocks (scheduler), advances the clock when it is
-// the only thread, or stops the run on a deadlock. Returns the status for rax (ignored when blocked).
-u32 do_wait(WinSyscall* sc, WinSysThread* w) {
+// Completes the waits an object signal satisfied right away (the scheduler would only see them at its next pass;
+// NtPulseEvent needs it now).
+void wake_waiters(WinProcess* p) {
+    if (!p->sys) return;
+    for (u32 i = 0; i < p->threads.count && i < p->sys->threads.count; ++i) {
+        WinThread* t = &p->threads.data[i];
+        if (t->state != WIN_THREAD_WAITING || p->sys->threads.data[i].kind == WIN_WAIT_NONE) continue;
+        const u64 data[1] = { i };
+        if (wait_poll(p, t, data)) win_thread_wake(p, i, (u32)t->ctx.gpr[EMU_RAX]);
+    }
+}
+
+// The current thread waits as described by `w` until `deadline` (win_now units, 0 = none; `poll` = a zero timeout):
+// completes now, or blocks through win_wait_begin (the scheduler runs other threads, skips idle time, reports
+// deadlocks). Without the bring-up scheduler a wait that can't complete times out at once, or stops the run when it
+// has no timeout. Returns the status for rax (ignored when blocked).
+u32 do_wait(WinSyscall* sc, WinSysThread* w, u64 deadline, bool poll, u32 timeout_status = WIN_STATUS_TIMEOUT) {
     WinProcess* p = sc->proc;
     const u32 idx = cur_index(sc);
     u32 st;
@@ -213,30 +220,27 @@ u32 do_wait(WinSyscall* sc, WinSysThread* w) {
         w->kind = WIN_WAIT_NONE;
         return st;
     }
-    if (win_sys_others_ready(p)) {
-        if (idx < p->threads.count) p->threads.data[idx].state = WIN_THREAD_WAITING;
-        if (idx < p->threads.count) p->threads.data[idx].wake_at = w->deadline;
-        sc->block = true;
-        emu_stop_set(sc->e, EMU_STOP_HOOK, "thread %u waits (%s)", cur_tid(sc), sc->name);
+    if (poll) {
+        w->kind = WIN_WAIT_NONE;
+        return timeout_status;
+    }
+    if (!win_thread_boot(p, idx)) {
+        w->kind = WIN_WAIT_NONE;
+        if (deadline) return timeout_status;
+        sc->no_result = true;
+        sc->e->cpu.rip -= 2;            // stop at the syscall: resuming retries it
+        emu_stop_set(sc->e, EMU_STOP_HOOK, "deadlock: thread %u waits forever (%s)", cur_tid(sc), sc->name);
         return WIN_STATUS_PENDING;
     }
-    // alone: only time can change anything
-    const u64 t = next_event(p, w);
-    if (t != ~0ull) {
-        const u64 now = win_sys_now(p);
-        if (t > now) p->sys->skew += t - now;
-        if (try_complete(p, idx, w, &st)) {
-            w->kind = WIN_WAIT_NONE;
-            return st;
+    // timers among the objects fire by themselves: wake up at their due time (the poll sees them signaled first)
+    u64 d = deadline;
+    if (w->kind == WIN_WAIT_OBJECTS)
+        for (u32 i = 0; i < w->count; ++i) {
+            const WinObject* o = win_sys_obj(p, w->objs[i]);
+            if (o && o->type == WIN_OBJ_TIMER && o->value && (!d || o->value < d)) d = o->value;
         }
-        w->kind = WIN_WAIT_NONE;
-        return WIN_STATUS_TIMEOUT;
-    }
-    w->kind = WIN_WAIT_NONE;
-    // deadlock: stop at the syscall so resuming retries it
-    sc->no_result = true;
-    sc->e->cpu.rip -= 2;
-    emu_stop_set(sc->e, EMU_STOP_HOOK, "deadlock: thread %u waits forever (%s)", cur_tid(sc), sc->name);
+    const u64 data[1] = { idx };
+    win_wait_begin(sc, d, wait_poll, data, 1, timeout_status);
     return WIN_STATUS_PENDING;
 }
 
@@ -250,15 +254,15 @@ WinSysThread* cur_wait(WinSyscall* sc) {
     return w;
 }
 
-// Timeout argument (PLARGE_INTEGER, may be null) as a deadline.
-bool read_timeout(WinSyscall* sc, u64 ptr, u64* deadline) {
-    if (!ptr) {
-        *deadline = ~0ull;
-        return true;
-    }
+// Timeout argument (PLARGE_INTEGER, may be null = none): deadline in win_now units, *poll for a zero timeout.
+bool read_timeout(WinSyscall* sc, u64 ptr, u64* deadline, bool* poll) {
+    *deadline = 0;
+    *poll = false;
+    if (!ptr) return true;
     u64 v;
     if (!win_sys_get_u64(sc, ptr, &v)) return false;
-    *deadline = win_sys_deadline(sc->proc, v, true);
+    *poll = v == 0;
+    *deadline = win_deadline(sc->proc, (i64)v);
     return true;
 }
 
@@ -272,22 +276,25 @@ u32 wait_objects(WinSyscall* sc, const u64* handles, u32 n, bool all, bool alert
     for (u32 i = 0; i < n; ++i) {
         u32 obj;
         if (handles[i] == WIN_CURRENT_PROCESS) {
-            return WIN_STATUS_TIMEOUT;         // waiting on itself: never signaled while running
+            obj = 0;
+            w->kind = WIN_WAIT_DELAY;   // the own process never ends while a thread waits on it: time only
         } else if (handles[i] == WIN_CURRENT_THREAD) {
-            obj = sc->thread ? sc->thread->obj : 0;
-            if (!obj) return WIN_STATUS_TIMEOUT;
+            w->kind = WIN_WAIT_DELAY;
+            obj = 0;
         } else {
             obj = win_handle_obj(p, handles[i]);
+            if (!obj || !win_sys_obj(p, obj)) return WIN_STATUS_INVALID_HANDLE;
+            const u8 t = win_sys_obj(p, obj)->type;
+            if (t == WIN_OBJ_KEY || t == WIN_OBJ_SECTION || t == WIN_OBJ_TOKEN || t == WIN_OBJ_DIRECTORY)
+                return WIN_STATUS_OBJECT_TYPE_MISMATCH;
         }
-        if (!obj || !win_sys_obj(p, obj)) return WIN_STATUS_INVALID_HANDLE;
-        const u8 t = win_sys_obj(p, obj)->type;
-        if (t == WIN_OBJ_KEY || t == WIN_OBJ_SECTION || t == WIN_OBJ_TOKEN || t == WIN_OBJ_DIRECTORY)
-            return WIN_STATUS_OBJECT_TYPE_MISMATCH;
         w->objs[i] = obj;
     }
     w->count = n;
-    if (!read_timeout(sc, timeout_ptr, &w->deadline)) return WIN_STATUS_ACCESS_VIOLATION;
-    return do_wait(sc, w);
+    u64 deadline;
+    bool poll;
+    if (!read_timeout(sc, timeout_ptr, &deadline, &poll)) return WIN_STATUS_ACCESS_VIOLATION;
+    return do_wait(sc, w, deadline, poll);
 }
 
 u32 keyed_obj(WinSyscall* sc, u64 h, u32* obj) {
@@ -308,11 +315,9 @@ bool keyed_match(WinProcess* p, u8 kind, u32 obj, u64 key, u32 self) {
     for (u32 i = 0; i < s->threads.count && i < p->threads.count; ++i) {
         WinSysThread* w = &s->threads.data[i];
         if (i == self || w->kind != kind || w->keyed_obj != obj || w->key != key) continue;
-        WinThread* t = &p->threads.data[i];
-        if (t->state != WIN_THREAD_WAITING) continue;
+        if (p->threads.data[i].state != WIN_THREAD_WAITING) continue;
         w->kind = WIN_WAIT_NONE;
-        t->ctx.gpr[EMU_RAX] = WIN_STATUS_SUCCESS;
-        t->state = WIN_THREAD_READY;
+        win_thread_wake(p, i, WIN_STATUS_SUCCESS);
         return true;
     }
     return false;
@@ -320,7 +325,7 @@ bool keyed_match(WinProcess* p, u8 kind, u32 obj, u64 key, u32 self) {
 
 }  // namespace
 
-// ---- scheduler seam ----
+// ---- threads / process ----
 
 WinSysThread* win_sys_thread(WinProcess* p, u32 index) {
     WinSys* s = p->sys;
@@ -330,19 +335,14 @@ WinSysThread* win_sys_thread(WinProcess* p, u32 index) {
     return &s->threads.data[index];
 }
 
-bool win_sys_others_ready(const WinProcess* p) {
-    for (u32 i = 0; i < p->threads.count; ++i)
-        if (i != p->cur && (p->threads.data[i].state == WIN_THREAD_READY || p->threads.data[i].state == WIN_THREAD_RUNNING))
-            return true;
-    return false;
-}
-
 bool win_sys_signaled(WinProcess* p, WinObject* o, u32 tid) {
     switch (o->type) {
         case WIN_OBJ_MUTANT: return o->value == 0 || o->data == tid;
         case WIN_OBJ_SEMAPHORE: return o->value != 0;
         case WIN_OBJ_TIMER: timer_update(p, o); return o->signaled != 0;
         case WIN_OBJ_PROCESS: return p->exited;
+        case WIN_OBJ_THREAD:
+            return o->signaled || (o->data < p->threads.count && p->threads.data[o->data].state == WIN_THREAD_TERMINATED);
         case WIN_OBJ_FILE: return true;             // synchronous I/O: always complete
         case WIN_OBJ_IOCP: {
             WinSysIocp* q = iocp_of(p, o);
@@ -352,41 +352,6 @@ bool win_sys_signaled(WinProcess* p, WinObject* o, u32 tid) {
     }
 }
 
-u32 win_sys_wake(WinProcess* p) {
-    u32 woke = 0;
-    WinSys* s = p->sys;
-    if (!s) return 0;
-    for (u32 i = 0; i < p->threads.count && i < s->threads.count; ++i) {
-        WinThread* t = &p->threads.data[i];
-        WinSysThread* w = &s->threads.data[i];
-        if (t->state != WIN_THREAD_WAITING || w->kind == WIN_WAIT_NONE) continue;
-        u32 st;
-        if (!try_complete(p, i, w, &st)) continue;
-        w->kind = WIN_WAIT_NONE;
-        t->ctx.gpr[EMU_RAX] = st;
-        t->state = WIN_THREAD_READY;
-        t->wake_at = 0;
-        ++woke;
-    }
-    return woke;
-}
-
-bool win_sys_idle(WinProcess* p) {
-    WinSys* s = p->sys;
-    if (!s) return false;
-    u64 t = ~0ull;
-    for (u32 i = 0; i < p->threads.count && i < s->threads.count; ++i) {
-        if (p->threads.data[i].state != WIN_THREAD_WAITING || s->threads.data[i].kind == WIN_WAIT_NONE) continue;
-        const u64 e = next_event(p, &s->threads.data[i]);
-        if (e < t) t = e;
-    }
-    if (t == ~0ull) return false;
-    const u64 now = win_sys_now(p);
-    if (t > now) s->skew += t - now;
-    win_sys_wake(p);
-    return true;
-}
-
 void win_sys_process_exit(WinProcess* p, u32 code) {
     if (!p->exited) {
         p->exited = true;
@@ -394,9 +359,9 @@ void win_sys_process_exit(WinProcess* p, u32 code) {
     }
     for (u32 i = 0; i < p->threads.count; ++i)
         if (p->threads.data[i].state != WIN_THREAD_TERMINATED) {
+            if (p->boot) win_thread_exit(p, i, code);
             p->threads.data[i].state = WIN_THREAD_TERMINATED;
             p->threads.data[i].exit_code = code;
-            if (WinObject* o = win_sys_obj(p, p->threads.data[i].obj)) o->signaled = 1;
         }
     if (p->emu) emu_stop_set(p->emu, EMU_STOP_HOOK, "process exited with code %u (0x%X)", code, code);
 }
@@ -406,6 +371,7 @@ void win_sys_thread_exit(WinProcess* p, u32 index, u32 code) {
         win_sys_process_exit(p, code);
         return;
     }
+    if (p->boot) win_thread_exit(p, index, code);
     WinThread* t = &p->threads.data[index];
     t->state = WIN_THREAD_TERMINATED;
     t->exit_code = code;
@@ -420,6 +386,7 @@ void win_sys_thread_exit(WinProcess* p, u32 index, u32 code) {
             o->signaled = 1;
         }
     }
+    // the last thread ends the process (the bring-up's run loop does the same for its threads)
     bool any = false;
     for (u32 i = 0; i < p->threads.count; ++i)
         if (p->threads.data[i].state != WIN_THREAD_TERMINATED) any = true;
@@ -628,10 +595,10 @@ u32 event_set(WinSyscall* sc, int op) {     // 1 set, 0 reset, 2 pulse
     const u32 prev = o->signaled;
     const u64 prev_ptr = win_sys_arg(sc, 1);
     o->signaled = op == 1 ? 1 : 0;
-    if (op == 1) win_sys_wake(sc->proc);
+    if (op == 1) wake_waiters(sc->proc);
     if (op == 2) {
         o->signaled = 1;
-        win_sys_wake(sc->proc);
+        wake_waiters(sc->proc);
         o->signaled = 0;
     }
     if (op != 3 && prev_ptr && !win_sys_put_u32(sc, prev_ptr, prev)) return WIN_STATUS_ACCESS_VIOLATION;
@@ -690,7 +657,7 @@ WIN_SYSCALL(NtReleaseMutant) {
     if (--o->value == 0) {
         o->data = 0;
         o->signaled = 1;
-        win_sys_wake(sc->proc);
+        wake_waiters(sc->proc);
     }
     if (win_sys_arg(sc, 1) && !win_sys_put_u32(sc, win_sys_arg(sc, 1), (u32)prev)) return WIN_STATUS_ACCESS_VIOLATION;
     return WIN_STATUS_SUCCESS;
@@ -732,7 +699,7 @@ WIN_SYSCALL(NtReleaseSemaphore) {
     const u32 prev = (u32)o->value;
     o->value += (u32)n;
     o->signaled = 1;
-    win_sys_wake(sc->proc);
+    wake_waiters(sc->proc);
     if (win_sys_arg(sc, 2) && !win_sys_put_u32(sc, win_sys_arg(sc, 2), prev)) return WIN_STATUS_ACCESS_VIOLATION;
     return WIN_STATUS_SUCCESS;
 }
@@ -780,7 +747,7 @@ WIN_SYSCALL(NtSignalAndWaitForSingleObject) {
     } else {
         return WIN_STATUS_OBJECT_TYPE_MISMATCH;
     }
-    win_sys_wake(p);
+    wake_waiters(p);
     const u64 h = win_sys_arg(sc, 1);
     return wait_objects(sc, &h, 1, false, (u8)win_sys_arg(sc, 2) != 0, win_sys_arg(sc, 3));
 }
@@ -789,26 +756,24 @@ WIN_SYSCALL(NtSignalAndWaitForSingleObject) {
 WIN_SYSCALL(NtDelayExecution) {
     WinSysThread* w = cur_wait(sc);
     if (!w) return WIN_STATUS_NO_MEMORY;
+    if (!win_sys_arg(sc, 1)) return WIN_STATUS_ACCESS_VIOLATION;     // the interval is not optional
     w->kind = WIN_WAIT_DELAY;
-    if (!read_timeout(sc, win_sys_arg(sc, 1), &w->deadline)) return WIN_STATUS_ACCESS_VIOLATION;
-    if (w->deadline == ~0ull) {
+    u64 deadline;
+    bool poll;
+    if (!read_timeout(sc, win_sys_arg(sc, 1), &deadline, &poll)) return WIN_STATUS_ACCESS_VIOLATION;
+    if (poll) {             // Sleep(0): a yield point
         w->kind = WIN_WAIT_NONE;
-        return WIN_STATUS_ACCESS_VIOLATION;     // the interval is not optional
+        win_yield(sc);
+        return WIN_STATUS_SUCCESS;
     }
-    // Sleep(0) / a zero delay: a yield point
-    const u32 st = do_wait(sc, w);
-    return st == WIN_STATUS_TIMEOUT ? WIN_STATUS_SUCCESS : st;
+    return do_wait(sc, w, deadline, false, WIN_STATUS_SUCCESS);
 }
 
 WIN_SYSCALL(NtYieldExecution) {
-    if (win_sys_others_ready(sc->proc)) {
-        emu_stop_set(sc->e, EMU_STOP_HOOK, "thread %u yields", cur_tid(sc));
-        return WIN_STATUS_SUCCESS;
-    }
-    return 0x40000024;      // STATUS_NO_YIELD_PERFORMED
+    if (!sc->proc->boot) return 0x40000024;     // STATUS_NO_YIELD_PERFORMED
+    win_yield(sc);
+    return WIN_STATUS_SUCCESS;
 }
-
-WIN_SYSCALL(NtTestAlert) { return WIN_STATUS_SUCCESS; }
 
 // NtWaitForAlertByThreadId(Address, *Timeout)
 WIN_SYSCALL(NtWaitForAlertByThreadId) {
@@ -816,8 +781,10 @@ WIN_SYSCALL(NtWaitForAlertByThreadId) {
     if (!w) return WIN_STATUS_NO_MEMORY;
     w->kind = WIN_WAIT_ALERT;
     w->key = win_sys_arg(sc, 0);
-    if (!read_timeout(sc, win_sys_arg(sc, 1), &w->deadline)) return WIN_STATUS_ACCESS_VIOLATION;
-    return do_wait(sc, w);
+    u64 deadline;
+    bool poll;
+    if (!read_timeout(sc, win_sys_arg(sc, 1), &deadline, &poll)) return WIN_STATUS_ACCESS_VIOLATION;
+    return do_wait(sc, w, deadline, poll);
 }
 
 // NtAlertThreadByThreadId(ThreadId)
@@ -829,7 +796,7 @@ WIN_SYSCALL(NtAlertThreadByThreadId) {
         WinSysThread* w = win_sys_thread(p, i);
         if (!w) return WIN_STATUS_NO_MEMORY;
         w->alerted = 1;
-        win_sys_wake(p);
+        wake_waiters(p);
         return WIN_STATUS_SUCCESS;
     }
     if (p->threads.count == 0 && tid == cur_tid(sc)) {      // no thread table (unit tests): alert the caller
@@ -852,7 +819,7 @@ WIN_SYSCALL(NtAlertMultipleThreadByThreadId) {
             if (p->threads.data[i].tid == tid)
                 if (WinSysThread* w = win_sys_thread(p, i)) w->alerted = 1;
     }
-    win_sys_wake(p);
+    wake_waiters(p);
     return WIN_STATUS_SUCCESS;
 }
 
@@ -898,8 +865,10 @@ u32 keyed(WinSyscall* sc, bool release) {
     w->keyed_obj = obj;
     w->key = key;
     w->alertable = (u8)win_sys_arg(sc, 2);
-    if (!read_timeout(sc, win_sys_arg(sc, 3), &w->deadline)) return WIN_STATUS_ACCESS_VIOLATION;
-    return do_wait(sc, w);
+    u64 deadline;
+    bool poll;
+    if (!read_timeout(sc, win_sys_arg(sc, 3), &deadline, &poll)) return WIN_STATUS_ACCESS_VIOLATION;
+    return do_wait(sc, w, deadline, poll);
 }
 }  // namespace
 
@@ -937,7 +906,7 @@ u32 timer_set(WinSyscall* sc, u64 due_ptr, u32 period_ms, u64 prev_ptr) {
     u64 due;
     if (!win_sys_get_u64(sc, due_ptr, &due)) return WIN_STATUS_ACCESS_VIOLATION;
     const u32 prev = o->signaled;
-    o->value = win_sys_deadline(sc->proc, due, true);
+    o->value = win_deadline(sc->proc, (i64)due);     // win_now units
     if (!o->value) o->value = 1;
     o->data2 = period_ms;
     o->signaled = 0;
@@ -979,9 +948,9 @@ WIN_SYSCALL(NtQueryTimer) {
     WinObject* o = win_handle_get(sc->proc, win_sys_arg(sc, 0), WIN_OBJ_TIMER);
     if (!o) return WIN_STATUS_INVALID_HANDLE;
     timer_update(sc->proc, o);
-    const u64 now = win_sys_now(sc->proc);
+    const u64 now = win_now(sc->proc);
     u8 b[16] = {};
-    const i64 remaining = o->value ? (i64)(o->value - now) : 0;
+    const i64 remaining = o->value && o->value > now ? (i64)((o->value - now) / 100) : 0;   // 100 ns ticks
     memcpy(b, &remaining, 8);
     b[8] = o->signaled;
     return win_sys_put_info(sc, win_sys_arg(sc, 2), (u32)win_sys_arg(sc, 3), win_sys_arg(sc, 4), b, 16);
@@ -1019,7 +988,7 @@ u32 iocp_post(WinSyscall* sc, u64 h, u64 key, u64 apc, u32 status, u64 info) {
     if (q->q.count >= 1u << 20) return WIN_STATUS_NO_MEMORY;
     const WinSysPacket pk = { key, apc, info, status };
     if (!vec_push(&q->q, pk)) return WIN_STATUS_NO_MEMORY;
-    win_sys_wake(p);
+    wake_waiters(p);
     return WIN_STATUS_SUCCESS;
 }
 }  // namespace
@@ -1050,8 +1019,10 @@ WIN_SYSCALL(NtRemoveIoCompletion) {
     w->out[0] = win_sys_arg(sc, 1);
     w->out[1] = win_sys_arg(sc, 2);
     w->out[2] = win_sys_arg(sc, 3);
-    if (!read_timeout(sc, win_sys_arg(sc, 4), &w->deadline)) return WIN_STATUS_ACCESS_VIOLATION;
-    return do_wait(sc, w);
+    u64 deadline;
+    bool poll;
+    if (!read_timeout(sc, win_sys_arg(sc, 4), &deadline, &poll)) return WIN_STATUS_ACCESS_VIOLATION;
+    return do_wait(sc, w, deadline, poll);
 }
 
 // NtRemoveIoCompletionEx(Handle, Entries, Count, *NumEntriesRemoved, *Timeout, Alertable)
@@ -1070,8 +1041,10 @@ WIN_SYSCALL(NtRemoveIoCompletionEx) {
     w->out[0] = win_sys_arg(sc, 1);
     w->out[1] = count;
     w->out[2] = win_sys_arg(sc, 3);
-    if (!read_timeout(sc, win_sys_arg(sc, 4), &w->deadline)) return WIN_STATUS_ACCESS_VIOLATION;
-    return do_wait(sc, w);
+    u64 deadline;
+    bool poll;
+    if (!read_timeout(sc, win_sys_arg(sc, 4), &deadline, &poll)) return WIN_STATUS_ACCESS_VIOLATION;
+    return do_wait(sc, w, deadline, poll);
 }
 
 WIN_SYSCALL(NtQueryIoCompletion) {
@@ -1150,8 +1123,8 @@ WinSysWorker* worker_of(WinSyscall* sc, u64 h) {
 void worker_spawn(WinSyscall* sc, WinSysWorker* w) {
     WinProcess* p = sc->proc;
     WinSys* s = p->sys;
-    if (!s->cfg.worker_threads || !s->hooks.create_thread || w->threads >= (w->max_threads ? w->max_threads : 1)) return;
-    const u32 t = s->hooks.create_thread(p, w->start, w->param, w->stack_commit, w->stack_reserve, false, s->hooks.user);
+    if (!s->cfg.worker_threads || !p->boot || w->threads >= (w->max_threads ? w->max_threads : 1)) return;
+    const u32 t = win_thread_create(p, w->start, w->param, w->stack_reserve, w->stack_commit, false);
     if (t != ~0u) ++w->threads;
 }
 }  // namespace
@@ -1214,9 +1187,8 @@ WIN_SYSCALL(NtWaitForWorkViaWorkerFactory) {
     w->out[0] = win_sys_arg(sc, 1);
     w->out[1] = count;
     w->out[2] = win_sys_arg(sc, 3);
-    w->deadline = ~0ull;
     (void)p;
-    return do_wait(sc, w);
+    return do_wait(sc, w, 0, false);
 }
 
 // ---- object manager namespace ----
@@ -1338,15 +1310,17 @@ WIN_SYSCALL(NtQuerySymbolicLinkObject) {
 //                  ZeroBits, StackSize, MaximumStackSize, AttributeList)
 WIN_SYSCALL(NtCreateThreadEx) {
     WinProcess* p = sc->proc;
-    WinSys* s = p->sys;
     if (!win_sys_is_self(p, win_sys_arg(sc, 3))) return WIN_STATUS_ACCESS_DENIED;
-    if (!s->hooks.create_thread) {
-        win_sys_note(p, "NtCreateThreadEx without a create_thread hook");
+    if (!p->boot) {
+        win_sys_note(p, "NtCreateThreadEx without the bring-up scheduler");
         return WIN_STATUS_NOT_SUPPORTED;
     }
     const u32 flags = (u32)win_sys_arg(sc, 6);
-    const u32 idx = s->hooks.create_thread(p, win_sys_arg(sc, 4), win_sys_arg(sc, 5), win_sys_arg(sc, 8),
-                                           win_sys_arg(sc, 9), (flags & 1) != 0, s->hooks.user);
+    // StackSize (commit) / MaximumStackSize (reserve); 0 = the image's defaults
+    u64 reserve = win_sys_arg(sc, 9), commit = win_sys_arg(sc, 8);
+    if (!reserve) reserve = p->boot->image_info.stack_reserve;
+    if (!commit) commit = p->boot->image_info.stack_commit;
+    const u32 idx = win_thread_create(p, win_sys_arg(sc, 4), win_sys_arg(sc, 5), reserve, commit, (flags & 1) != 0);
     if (idx == ~0u || idx >= p->threads.count) return WIN_STATUS_NO_MEMORY;
     WinThread* t = &p->threads.data[idx];
     u64 h;
@@ -1403,7 +1377,8 @@ WIN_SYSCALL(NtTerminateThread) {
     win_sys_thread_exit(p, idx, code);
     if (idx == p->cur) {
         sc->no_result = true;
-        if (!p->exited) emu_stop_set(sc->e, EMU_STOP_HOOK, "thread %u exited with code %u", cur_tid(sc), code);
+        // the bring-up's syscall entry switches threads when the current one ended; alone, the run stops here
+        if (!p->exited && !p->boot) emu_stop_set(sc->e, EMU_STOP_HOOK, "thread %u exited with code %u", cur_tid(sc), code);
     }
     return WIN_STATUS_SUCCESS;
 }
@@ -1424,32 +1399,28 @@ WIN_SYSCALL(NtTerminateProcess) {
     return WIN_STATUS_SUCCESS;
 }
 
-// NtSuspendThread / NtResumeThread(Handle, *PreviousSuspendCount): resume makes a created-suspended thread READY.
-WIN_SYSCALL(NtResumeThread) {
+// NtSuspendThread / NtResumeThread(Handle, *PreviousSuspendCount): the bring-up's suspend count
+// (WinThreadBoot.suspend; the scheduler skips suspended threads).
+namespace {
+u32 suspend_change(WinSyscall* sc, int delta) {
     WinProcess* p = sc->proc;
     u32 idx;
     if (const u32 st = thread_index(sc, win_sys_arg(sc, 0), &idx)) return st;
-    if (idx >= p->threads.count) return win_sys_arg(sc, 1) && !win_sys_put_u32(sc, win_sys_arg(sc, 1), 0) ? WIN_STATUS_ACCESS_VIOLATION : WIN_STATUS_SUCCESS;
-    WinThread* t = &p->threads.data[idx];
-    WinSysThread* w = win_sys_thread(p, idx);
-    u32 prev = t->state == WIN_THREAD_WAITING && w && w->kind == WIN_WAIT_NONE ? 1 : 0;
-    if (prev) t->state = WIN_THREAD_READY;
+    WinThreadBoot* tb = win_thread_boot(p, idx);
+    u32 prev = 0;
+    if (tb) {
+        prev = tb->suspend;
+        if (delta > 0 && tb->suspend < 127) ++tb->suspend;
+        if (delta < 0 && tb->suspend) --tb->suspend;
+        if (delta > 0 && idx == p->cur) win_yield(sc);
+    }
     if (win_sys_arg(sc, 1) && !win_sys_put_u32(sc, win_sys_arg(sc, 1), prev)) return WIN_STATUS_ACCESS_VIOLATION;
     return WIN_STATUS_SUCCESS;
 }
+}  // namespace
 
-WIN_SYSCALL(NtSuspendThread) {
-    WinProcess* p = sc->proc;
-    u32 idx;
-    if (const u32 st = thread_index(sc, win_sys_arg(sc, 0), &idx)) return st;
-    if (idx < p->threads.count && idx != p->cur && p->threads.data[idx].state == WIN_THREAD_READY) {
-        WinSysThread* w = win_sys_thread(p, idx);
-        if (w) w->kind = WIN_WAIT_NONE;
-        p->threads.data[idx].state = WIN_THREAD_WAITING;
-    }
-    if (win_sys_arg(sc, 1)) win_sys_put_u32(sc, win_sys_arg(sc, 1), 0);
-    return WIN_STATUS_SUCCESS;
-}
+WIN_SYSCALL(NtResumeThread) { return suspend_change(sc, -1); }
+WIN_SYSCALL(NtSuspendThread) { return suspend_change(sc, 1); }
 
 WIN_SYSCALL(NtAlertThread) { return WIN_STATUS_SUCCESS; }
 WIN_SYSCALL(NtAlertResumeThread) { return win_sys_syscall_call(sc, "NtResumeThread"); }

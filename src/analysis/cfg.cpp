@@ -62,10 +62,6 @@ void collect_noreturn(Builder* b, Vec<Rva>* out) {
 
 // Instruction starting exactly at `rva` (sorted instructions), or NONE.
 u32 insn_index_of(const Builder* b, Rva rva) {
-    if (b->pos_sorted && rva >= b->dc_lo && rva < b->dc_hi) {
-        const u32 p = b->ins_pos[rva - b->dc_lo];
-        return p ? p - 1 : NONE;
-    }
     u32 lo = 0, hi = b->insns.count;
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
@@ -75,13 +71,40 @@ u32 insn_index_of(const Builder* b, Rva rva) {
     return lo < b->insns.count && b->insns.data[lo].rva == rva ? lo : NONE;
 }
 
-// Block starting exactly at `rva`, or NONE: the block of the instruction there, if it starts with it. Valid while
-// insns[].block indexes b->blocks.
+// Block starting exactly at `rva`, or NONE. Uses an L2/L3-resident 64-byte page directory over blk_starts[] (~2-3
+// u32 comparisons on one cache line instead of random misses into a 68 MB per-byte table).
 static u32 block_at(const Builder* b, Rva rva) {
-    const u32 i = insn_index_of(b, rva);
-    if (i == NONE) return NONE;
-    const u32 bi = b->insns.data[i].block;
-    return bi < b->blocks.count && b->blocks.data[bi].start == rva ? bi : NONE;
+    if (b->blk_page && rva >= b->dc_lo && rva < b->dc_hi) {
+        const u32 p = (rva - b->dc_lo) >> 6;
+        const Rva* starts = b->blk_starts;
+        u32 lo = b->blk_page[p];
+        const u32 hi = b->blk_page[p + 1];
+        for (; lo < hi; ++lo) {
+            const Rva s = starts[lo];
+            if (s >= rva) return s == rva ? lo : NONE;
+        }
+        return NONE;
+    }
+    u32 lo = 0, hi = b->blocks.count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (b->blocks.data[mid].start < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < b->blocks.count && b->blocks.data[lo].start == rva ? lo : NONE;
+}
+
+// Block containing instruction starting at `rva` (start-sorted blocks, before reorder), or NONE.
+static u32 block_containing(const Builder* b, Rva rva) {
+    u32 lo = 0, hi = b->blocks.count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (b->blocks.data[mid].start <= rva) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) return NONE;
+    const Block& blk = b->blocks.data[lo - 1];
+    return rva < blk.start + blk.size ? lo - 1 : NONE;
 }
 
 static u32 func_at(const Func* funcs, u32 n, Rva rva) {
@@ -95,14 +118,19 @@ static u32 func_at(const Func* funcs, u32 n, Rva rva) {
 }
 
 // func_at over all functions once blocks are reordered: every function start carries BF_FUNC_START (assign_blocks),
-// and the function of the block starting there is almost always the one (else the search decides).
+// and fn_page/fn_starts form an L2-resident 256-byte page directory.
 static u32 func_start_at(const Builder* b, Rva rva) {
     if (rva < b->img->mem_size && !(b->bytes[rva] & BF_FUNC_START)) return NONE;
-    const u32 i = insn_index_of(b, rva);
-    if (i != NONE) {
-        const u32 bi = b->insns.data[i].block;
-        const u32 f = bi < b->blocks.count ? b->blocks.data[bi].func : NONE;
-        if (f < b->funcs.count && b->funcs.data[f].start == rva) return f;
+    if (b->fn_page && rva >= b->dc_lo && rva < b->dc_hi) {
+        const u32 p = (rva - b->dc_lo) >> 8;
+        const Rva* starts = b->fn_starts;
+        u32 lo = b->fn_page[p];
+        const u32 hi = b->fn_page[p + 1];
+        for (; lo < hi; ++lo) {
+            const Rva s = starts[lo];
+            if (s >= rva) return s == rva ? lo : NONE;
+        }
+        return NONE;
     }
     return func_at(b->funcs.data, b->funcs.count, rva);
 }
@@ -118,30 +146,32 @@ static u32 case_lower_bound(const Builder* b, Rva jmp) {
     return lo;
 }
 
-static bool block_starts(const Builder* b, u32 i) {
-    const Insn* insns = b->insns.data;
-    if (i == 0 || (b->bytes[insns[i].rva] & BF_BLOCK_START)) return true;
+static inline bool block_starts(const Insn* insns, const u8* bytes, u32 i) {
+    if (i == 0) return true;
     const Insn& prev = insns[i - 1];
-    return prev.rva + prev.len != insns[i].rva || flow_ends_block(prev.flow);
+    const Rva rva = insns[i].rva;
+    if (prev.rva + prev.len != rva || flow_ends_block(prev.flow)) return true;
+    return (bytes[rva] & BF_BLOCK_START) != 0;
 }
 
 namespace {
 struct SplitJob {
     Builder* b;
     u32 lo, hi;                         // instructions, then blocks
-    u32 base;                           // count pass: blocks starting in the range; fill pass: id of the first one
     u32 head;                           // first instruction of the range that starts a block (hi if none)
-    u8 pass;                            // 0 count, 1 fill blocks, 2 edges
+    u8 pass;                            // 0 build blocks in local vec, 1 edges
+    Vec<Block>* blocks;
     Vec<Edge>* edges;                   // edge pass: this range's edges (first_edge relative to them)
 };
 }  // namespace
 
-// Successor edges and end flags of blocks [lo, hi); every insns[].block is set.
+// Successor edges and end flags of blocks [lo, hi).
 static void block_edges(Builder* b, u32 lo, u32 hi, Vec<Edge>* edges) {
     const Insn* insns = b->insns.data;
     Block* blocks = b->blocks.data;
     const u32 nb = b->blocks.count;
     edges->count = 0;
+    vec_reserve(edges, (hi - lo) * 2 + 64);
     for (u32 bi = lo; bi < hi; ++bi) {
         Block* blk = &blocks[bi];
         const Insn& last = insns[blk->first_insn + blk->insn_count - 1];
@@ -149,7 +179,10 @@ static void block_edges(Builder* b, u32 lo, u32 hi, Vec<Edge>* edges) {
         const u32 next = bi + 1 < nb && blocks[bi + 1].start == end ? bi + 1 : NONE;
         blk->first_edge = edges->count;
         auto edge = [&](u32 to, u8 kind) {
-            if (to != NONE) vec_push(edges, Edge{ bi, to, kind });
+            if (to != NONE) {
+                if (edges->count < edges->cap) edges->data[edges->count++] = Edge{ bi, to, kind };
+                else vec_push(edges, Edge{ bi, to, kind });
+            }
         };
         switch (last.flow) {
             case FLOW_NONE: case FLOW_CALL: case FLOW_CALL_IND: edge(next, EDGE_FALL); break;
@@ -185,38 +218,36 @@ static void block_edges(Builder* b, u32 lo, u32 hi, Vec<Edge>* edges) {
 static void split_range(void* p) {
     SplitJob* j = (SplitJob*)p;
     Builder* b = j->b;
-    Insn* insns = b->insns.data;
-    if (j->pass == 0) {
-        u32 count = 0;
-        j->head = j->hi;
-        for (u32 i = j->lo; i < j->hi; ++i)
-            if (block_starts(b, i)) {
-                if (!count) j->head = i;
-                ++count;
-            }
-        j->base = count;
-        return;
-    }
-    if (j->pass == 2) {
+    if (j->pass == 1) {
         block_edges(b, j->lo, j->hi, j->edges);
         return;
     }
-    // Instructions before `head` continue the block of the range before (split_blocks finishes that block).
-    u32 bi = j->base - 1;
-    for (u32 i = j->lo; i < j->hi; ++i) {
-        const Insn& in = insns[i];
-        if (i >= j->head && block_starts(b, i)) b->blocks.data[++bi] = Block{ in.rva, 0, i, 0, 0, 0, 0, NONE };
-        if (i >= j->head) {
-            Block* blk = &b->blocks.data[bi];
-            ++blk->insn_count;
-            blk->size = in.rva + in.len - blk->start;
+    const Insn* insns = b->insns.data;
+    const u8* bytes = b->bytes;
+    Vec<Block>* out = j->blocks;
+    out->count = 0;
+    vec_reserve(out, (j->hi - j->lo) / 4 + 64);
+    j->head = j->hi;
+    u32 i = j->lo;
+    while (i < j->hi && !block_starts(insns, bytes, i)) ++i;
+    j->head = i;
+    while (i < j->hi) {
+        const Rva start = insns[i].rva;
+        const u32 first = i;
+        Rva end = start + insns[i].len;
+        ++i;
+        while (i < j->hi && !block_starts(insns, bytes, i)) {
+            end = insns[i].rva + insns[i].len;
+            ++i;
         }
-        insns[i].block = bi;
+        const Block blk = { start, end - start, first, i - first, 0, 0, 0, NONE };
+        if (out->count < out->cap) out->data[out->count++] = blk;
+        else vec_push(out, blk);
     }
 }
 
-// Splits the sorted instructions into blocks and links them (blocks sorted by start at this point). Large programs
-// run it on jobs over instruction ranges (count, fill, edges per block range), with the result of one pass.
+// Splits the sorted instructions into blocks and links them (blocks sorted by start at this point). Single-pass per
+// slice into local vectors avoids scanning insns/bytes twice and avoids dirtying insns[].block before reorder().
 static bool split_blocks(Builder* b) {
     const u32 n = b->insns.count;
     b->blocks.count = 0;
@@ -231,31 +262,65 @@ static bool split_blocks(Builder* b) {
         for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
     };
     for (u32 i = 0; i < parts; ++i)
-        jobs[i] = { b, (u32)((u64)n * i / parts), (u32)((u64)n * (i + 1) / parts), 0, 0, 0, &b->edge_parts[i] };
+        jobs[i] = { b, (u32)((u64)n * i / parts), (u32)((u64)n * (i + 1) / parts), 0, 0, &b->block_parts[i], &b->edge_parts[i] };
     run(0);
     u32 nb = 0;
-    for (u32 i = 0; i < parts; ++i) {
-        const u32 c = jobs[i].base;
-        jobs[i].base = nb;
-        nb += c;
-    }
+    for (u32 i = 0; i < parts; ++i) nb += b->block_parts[i].count;
     if (!vec_reserve(&b->blocks, nb + 1)) return false;
-    b->blocks.count = nb;
-    run(1);
-    for (u32 i = 1; i < parts; ++i) {           // instructions continuing the block before the range
+    u32 off = 0;
+    for (u32 i = 0; i < parts; ++i) {
         const SplitJob& j = jobs[i];
-        if (j.head == j.lo || !j.base) continue;
-        Block* blk = &b->blocks.data[j.base - 1];
-        const Insn& last = b->insns.data[j.head - 1];
-        blk->insn_count += j.head - j.lo;
-        blk->size = last.rva + last.len - blk->start;
+        if (i && j.head > j.lo && off) {          // instructions continuing the block before the range
+            Block* blk = &b->blocks.data[off - 1];
+            const Insn& last = b->insns.data[j.head - 1];
+            blk->insn_count += j.head - j.lo;
+            blk->size = last.rva + last.len - blk->start;
+        }
+        const Vec<Block>& bp = b->block_parts[i];
+        if (bp.count) memcpy(b->blocks.data + off, bp.data, (size_t)bp.count * sizeof(Block));
+        off += bp.count;
+    }
+    b->blocks.count = nb;
+    b->blk_page = nullptr;
+    b->blk_starts = nullptr;
+    b->blk_page_count = 0;
+    if (nb && b->dc_hi > b->dc_lo) {
+        const u32 span = b->dc_hi - b->dc_lo;
+        const u32 np = ((span - 1) >> 6) + 1;
+        u32* page = arena_push_array_raw<u32>(&b->scratch, (u64)np + 1);
+        Rva* starts = arena_push_array_raw<Rva>(&b->scratch, nb);
+        if (page && starts) {
+            const Block* blocks = b->blocks.data;
+            const Rva lo = b->dc_lo, hi = b->dc_hi;
+            u32 cur_p = 0;
+            page[0] = 0;
+            for (u32 bi = 0; bi < nb; ++bi) {
+                const Rva r = blocks[bi].start;
+                starts[bi] = r;
+                if (r < lo) {
+                    page[0] = bi + 1;
+                    continue;
+                }
+                if (r >= hi) {
+                    while (cur_p < np) page[++cur_p] = bi;
+                    for (u32 k = bi + 1; k < nb; ++k) starts[k] = blocks[k].start;
+                    break;
+                }
+                const u32 p = (r - lo) >> 6;
+                while (cur_p < p) page[++cur_p] = bi;
+            }
+            while (cur_p < np) page[++cur_p] = nb;
+            b->blk_page = page;
+            b->blk_starts = starts;
+            b->blk_page_count = np;
+        }
     }
     // Edges by block ranges, joined in block order.
     for (u32 i = 0; i < parts; ++i) {
         jobs[i].lo = (u32)((u64)nb * i / parts);
         jobs[i].hi = (u32)((u64)nb * (i + 1) / parts);
     }
-    run(2);
+    run(1);
     u32 ne = 0;
     for (u32 i = 0; i < parts; ++i) ne += b->edge_parts[i].count;
     if (!vec_reserve(&b->edges, ne + 1)) return false;
@@ -350,9 +415,9 @@ static u32* assign_blocks(Builder* b) {
     for (u32 i = 0; i < b->d.links.count * 2; ++i) {      // twice: a link may be anchored in another linked chunk
         const ChunkLink& l = b->d.links.data[i % b->d.links.count];
         const u32 bi = block_at(b, l.chunk);
-        const u32 ai = insn_index_of(b, l.anchor);
-        if (bi == NONE || ai == NONE || owner[bi] != NONE) continue;
-        const u32 parent = owner[b->insns.data[ai].block];
+        const u32 ab = block_containing(b, l.anchor);
+        if (bi == NONE || ab == NONE || owner[bi] != NONE) continue;
+        const u32 parent = owner[ab];
         if (parent != NONE) claim(b, owner, &stack, parent, bi);
     }
     for (u32 bi = 0; bi < nb; ++bi) {
@@ -476,6 +541,39 @@ static bool reorder(Builder* b, const u32* owner) {
     });
     for (u32 f = 0; f < nf; ++f) funcs[f].entry_block = bmap[funcs[f].entry_block];
     memcpy(b->funcs.data, funcs, (size_t)nf * sizeof(Func));
+    b->fn_page = nullptr;
+    b->fn_starts = nullptr;
+    b->fn_page_count = 0;
+    if (nf && b->dc_hi > b->dc_lo) {
+        const u32 span = b->dc_hi - b->dc_lo;
+        const u32 np = ((span - 1) >> 8) + 1;
+        u32* page = arena_push_array_raw<u32>(sa, (u64)np + 1);
+        Rva* starts = arena_push_array_raw<Rva>(sa, nf);
+        if (page && starts) {
+            const Rva lo = b->dc_lo, hi = b->dc_hi;
+            u32 cur_p = 0;
+            page[0] = 0;
+            for (u32 f = 0; f < nf; ++f) {
+                const Rva r = funcs[f].start;
+                starts[f] = r;
+                if (r < lo) {
+                    page[0] = f + 1;
+                    continue;
+                }
+                if (r >= hi) {
+                    while (cur_p < np) page[++cur_p] = f;
+                    for (u32 k = f + 1; k < nf; ++k) starts[k] = funcs[k].start;
+                    break;
+                }
+                const u32 p = (r - lo) >> 8;
+                while (cur_p < p) page[++cur_p] = f;
+            }
+            while (cur_p < np) page[++cur_p] = nf;
+            b->fn_page = page;
+            b->fn_starts = starts;
+            b->fn_page_count = np;
+        }
+    }
     const Vec<Block> tb = b->blocks_spare;     // the reordered tables become the live ones
     b->blocks_spare = b->blocks;
     b->blocks = tb;
@@ -665,86 +763,193 @@ void name_functions(Builder* b) {
                           b->sig_hits.data, b->sig_hits.count);
 }
 
-namespace {
-struct GatherJob {
-    Builder* b;
-    Insn* out;
-    u32 lo, hi;                         // map slice
-    u32 at;                             // count: entries in the slice; gather: their first sorted index
-    bool fill, bad;
-};
-}  // namespace
-
-// Map slice: counts its entries, or gathers their instructions and stores the sorted positions.
-static void gather_slice(void* p) {
-    GatherJob* j = (GatherJob*)p;
-    u32* pos = j->b->ins_pos;
-    const Insn* insns = j->b->insns.data;
-    const u32 n = j->b->insns.count;
-    if (!j->fill) {
-        u32 count = 0;
-        for (u32 i = j->lo; i < j->hi; ++i) {
-            const u32 v = pos[i];
-            if (!v) continue;
-            j->bad |= v > n;
-            ++count;
+// Parallel 512-bucket MSD sort of instructions by rva. Each bucket (~50-140 KB) fits in L2 cache, has at most
+// 16 bits of variation (at most 2 radix passes for binaries <= 32 MB), and uses the matching slice of the original
+// buffer as scratch.
+static void sort_bucket_l2(Insn* a, Insn* tmp, u32 n) {
+    if (n <= 1) return;
+    bool sorted = true;
+    u32 diff = 0;
+    const Rva first = a[0].rva;
+    for (u32 i = 1; i < n; ++i) {
+        if (a[i].rva < a[i - 1].rva) sorted = false;
+        diff |= a[i].rva ^ first;
+    }
+    if (sorted) return;
+    if (n <= 32) {
+        for (u32 i = 1; i < n; ++i) {
+            const Insn v = a[i];
+            u32 j = i;
+            while (j && a[j - 1].rva > v.rva) { a[j] = a[j - 1]; --j; }
+            a[j] = v;
         }
-        j->at = count;
         return;
     }
-    u32 k = j->at;
-    for (u32 i = j->lo; i < j->hi; ++i) {
-        const u32 v = pos[i];
-        if (!v) continue;
-        j->out[k++] = insns[v - 1];
-        pos[i] = k;
-    }
-}
-
-// Gathers the instructions through the map on jobs (slices of the span: count, then copy). False when the map doesn't
-// hold exactly the n instructions.
-static bool gather_insns(Builder* b, Insn* out) {
-    const u32 span = b->dc_hi - b->dc_lo, n = b->insns.count;
-    const u32 parts = n < 100000 ? 1 : job_threads(8);
-    GatherJob jobs[8];
-    Job handles[8] = {};
-    for (u32 i = 0; i < parts; ++i)
-        jobs[i] = { b, out, (u32)((u64)span * i / parts), (u32)((u64)span * (i + 1) / parts), 0, false, false };
-    for (u32 pass = 0; pass < 2; ++pass) {
-        for (u32 i = 1; i < parts; ++i) job_start(&handles[i], gather_slice, &jobs[i]);
-        gather_slice(&jobs[0]);
-        for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
-        if (pass) break;
-        u64 total = 0;
-        for (u32 i = 0; i < parts; ++i) {
-            if (jobs[i].bad) return false;
-            const u32 c = jobs[i].at;
-            jobs[i].at = (u32)total;
-            jobs[i].fill = true;
-            total += c;
+    Insn *src = a, *dst = tmp;
+    for (u32 shift = 0; shift < 32; shift += 8) {
+        if (!((diff >> shift) & 0xFFu)) continue;
+        u32 count[256] = {};
+        for (u32 i = 0; i < n; ++i) ++count[(src[i].rva >> shift) & 0xFFu];
+        u32 sum = 0;
+        for (u32 b = 0; b < 256; ++b) {
+            const u32 c = count[b];
+            count[b] = sum;
+            sum += c;
         }
-        if (total != n) return false;
+        for (u32 i = 0; i < n; ++i) dst[count[(src[i].rva >> shift) & 0xFFu]++] = src[i];
+        Insn* sw = src; src = dst; dst = sw;
     }
-    return true;
+    if (src != a) memcpy(a, src, (size_t)n * sizeof(Insn));
 }
 
-// Instructions in address order. Every decoded address is unique; with the per-round position map (discover.cpp)
-// they are gathered by one scan of the map, else radix-sorted. Same order either way. The map then holds the
-// sorted positions; the other buffer is kept for the next round.
 static bool sort_insns(Builder* b) {
     const u32 n = b->insns.count;
-    if (!vec_reserve(&b->insns_spare, n ? n : 1)) return false;
-    Insn* tmp = b->insns_spare.data;
-    b->pos_sorted = b->ins_pos && gather_insns(b, tmp);
-    if (b->pos_sorted) {
+    if (n < 2) return true;
+    const u32 pref = b->insns_sorted_prefix;
+    if (pref == n) return true;
+    if (!vec_reserve(&b->insns_spare, n)) return false;
+    Insn* in = b->insns.data;
+    Insn* out = b->insns_spare.data;
+    // Fast path: parallel discovery already sorted [0, pref) in L2 cache; sort only the small unsorted tail
+    // [pref, n) and merge the two sorted runs in parallel into b->insns_spare (1 streaming pass instead of 3).
+    if (pref > 0 && pref < n && n - pref < pref / 2) {
+        const u32 tail_n = n - pref;
+        sort_bucket_l2(in + pref, out, tail_n);
+        const Insn* A = in;
+        const Insn* B = in + pref;
+        const u32 threads = n < 65536 ? 1 : job_threads(8);
+        struct MergeJob { const Insn *A, *B; u32 a0, a1, b0, b1; Insn* dst; };
+        MergeJob mj[8];
+        Job handles[8] = {};
+        auto lb_rva = [](const Insn* arr, u32 len, Rva key) {
+            u32 lo = 0, hi = len;
+            while (lo < hi) {
+                const u32 mid = (lo + hi) / 2;
+                if (arr[mid].rva < key) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+        for (u32 t = 0; t < threads; ++t) {
+            const u32 a0 = (u32)((u64)pref * t / threads);
+            const u32 a1 = (u32)((u64)pref * (t + 1) / threads);
+            const u32 b0 = t == 0 ? 0 : lb_rva(B, tail_n, A[a0].rva);
+            const u32 b1 = t + 1 == threads ? tail_n : lb_rva(B, tail_n, A[a1].rva);
+            mj[t] = { A, B, a0, a1, b0, b1, out + a0 + b0 };
+        }
+        auto merge_fn = [](void* p) {
+            const MergeJob* j = (const MergeJob*)p;
+            const Insn *a = j->A + j->a0, *ae = j->A + j->a1;
+            const Insn *b = j->B + j->b0, *be = j->B + j->b1;
+            Insn* d = j->dst;
+            while (a < ae && b < be) *d++ = (a->rva <= b->rva) ? *a++ : *b++;
+            if (a < ae) { memcpy(d, a, (size_t)(ae - a) * sizeof(Insn)); d += ae - a; }
+            if (b < be) memcpy(d, b, (size_t)(be - b) * sizeof(Insn));
+        };
+        for (u32 t = 1; t < threads; ++t) job_start(&handles[t], merge_fn, &mj[t]);
+        merge_fn(&mj[0]);
+        for (u32 t = 1; t < threads; ++t) job_wait(&handles[t]);
         const Vec<Insn> sorted = b->insns_spare;
         b->insns_spare = b->insns;
         b->insns = sorted;
         b->insns.count = n;
         b->insns_spare.count = 0;
-    } else {
-        radix_sort(b->insns.data, tmp, n, [](const Insn& in) { return in.rva; });
+        return true;
     }
+    const u32 threads = n < 65536 ? 1 : job_threads(8);
+    if (threads < 2) {
+        sort_bucket_l2(in, out, n);
+        return true;
+    }
+    constexpr u32 NB = 512;
+    Rva mins[8], maxs[8];
+    for (u32 t = 0; t < threads; ++t) { mins[t] = RVA_NONE; maxs[t] = 0; }
+    struct RangeJob { const Insn* in; u32 lo, hi; Rva* mn; Rva* mx; };
+    RangeJob rj[8];
+    Job handles[8] = {};
+    for (u32 t = 0; t < threads; ++t)
+        rj[t] = { in, (u32)((u64)n * t / threads), (u32)((u64)n * (t + 1) / threads), &mins[t], &maxs[t] };
+    auto range_fn = [](void* p) {
+        RangeJob* j = (RangeJob*)p;
+        Rva mn = RVA_NONE, mx = 0;
+        for (u32 i = j->lo; i < j->hi; ++i) {
+            const Rva r = j->in[i].rva;
+            if (r < mn) mn = r;
+            if (r > mx) mx = r;
+        }
+        *j->mn = mn;
+        *j->mx = mx;
+    };
+    for (u32 t = 1; t < threads; ++t) job_start(&handles[t], range_fn, &rj[t]);
+    range_fn(&rj[0]);
+    for (u32 t = 1; t < threads; ++t) job_wait(&handles[t]);
+    Rva mn = RVA_NONE, mx = 0;
+    for (u32 t = 0; t < threads; ++t) {
+        if (mins[t] < mn) mn = mins[t];
+        if (maxs[t] > mx) mx = maxs[t];
+    }
+    u32 shift = 0;
+    const u32 span = mx - mn;
+    while ((span >> shift) >= NB) ++shift;
+
+    // Pass 1: per-thread 512-bucket histogram (2 KB per thread -> L1 resident).
+    u32 hist[8][NB] = {};
+    struct HistJob { const Insn* in; u32 lo, hi; Rva mn; u32 shift; u32* h; };
+    HistJob hj[8];
+    for (u32 t = 0; t < threads; ++t) hj[t] = { in, rj[t].lo, rj[t].hi, mn, shift, hist[t] };
+    auto hist_fn = [](void* p) {
+        HistJob* j = (HistJob*)p;
+        u32* h = j->h;
+        const Rva base = j->mn;
+        const u32 sh = j->shift;
+        for (u32 i = j->lo; i < j->hi; ++i) ++h[(j->in[i].rva - base) >> sh];
+    };
+    for (u32 t = 1; t < threads; ++t) job_start(&handles[t], hist_fn, &hj[t]);
+    hist_fn(&hj[0]);
+    for (u32 t = 1; t < threads; ++t) job_wait(&handles[t]);
+
+    // Prefix sum into per-thread scatter offsets and bucket boundaries.
+    u32 b_off[NB + 1];
+    u32 total = 0;
+    for (u32 bk = 0; bk < NB; ++bk) {
+        b_off[bk] = total;
+        for (u32 t = 0; t < threads; ++t) {
+            const u32 c = hist[t][bk];
+            hist[t][bk] = total;
+            total += c;
+        }
+    }
+    b_off[NB] = total;
+
+    // Pass 2: scatter into b->insns_spare by bucket.
+    struct ScatterJob { const Insn* in; Insn* out; u32 lo, hi; Rva mn; u32 shift; u32* off; };
+    ScatterJob sj[8];
+    for (u32 t = 0; t < threads; ++t) sj[t] = { in, out, rj[t].lo, rj[t].hi, mn, shift, hist[t] };
+    auto scatter_fn = [](void* p) {
+        ScatterJob* j = (ScatterJob*)p;
+        u32* off = j->off;
+        const Rva base = j->mn;
+        const u32 sh = j->shift;
+        Insn* dst = j->out;
+        const Insn* src = j->in;
+        for (u32 i = j->lo; i < j->hi; ++i) dst[off[(src[i].rva - base) >> sh]++] = src[i];
+    };
+    for (u32 t = 1; t < threads; ++t) job_start(&handles[t], scatter_fn, &sj[t]);
+    scatter_fn(&sj[0]);
+    for (u32 t = 1; t < threads; ++t) job_wait(&handles[t]);
+
+    // Pass 3: sort each L2-sized bucket using the matching slice of `in` as scratch.
+    job_for(NB, 2, threads, [&](u32 lo, u32 hi) {
+        for (u32 bk = lo; bk < hi; ++bk) {
+            const u32 s = b_off[bk], e = b_off[bk + 1];
+            if (e - s > 1) sort_bucket_l2(out + s, in + s, e - s);
+        }
+    });
+    const Vec<Insn> sorted = b->insns_spare;
+    b->insns_spare = b->insns;
+    b->insns = sorted;
+    b->insns.count = n;
+    b->insns_spare.count = 0;
     return true;
 }
 
@@ -752,6 +957,12 @@ bool build_cfg(Builder* b) {
     const f64 t_cfg = timer_now();
     if (!b->scratch.base && !arena_init(&b->scratch, 64 * GiB)) return false;
     arena_reset(&b->scratch);           // per-round tables of the passes below
+    b->blk_page = nullptr;
+    b->blk_starts = nullptr;
+    b->blk_page_count = 0;
+    b->fn_page = nullptr;
+    b->fn_starts = nullptr;
+    b->fn_page_count = 0;
     if (!sort_insns(b)) return false;
     resolve_pic(b);
     SwitchCase* ctmp = (SwitchCase*)malloc((size_t)(b->cases.count ? b->cases.count : 1) * sizeof(SwitchCase));

@@ -3,14 +3,47 @@
 // data: vtables, function pointer tables, pointer-to-string tables).
 #include "analysis/aot.h"
 #include "analysis/internal.h"
+#include "arch/zyd.h"
 #include "core/jobs.h"
 #include "core/sort.h"
+#include <xmmintrin.h>
 
 static u8 code_xref_kind(const Image* img, const Insn& in) {
     switch (in.flow) {
         case FLOW_CALL: case FLOW_CALL_IND: case FLOW_CALL_NORET: return XREF_CALL;
         case FLOW_JMP: case FLOW_JCC: case FLOW_JMP_IND: return XREF_JUMP;
         case FLOW_JMP_TABLE: return XREF_READ;       // reads the table; the cases are added separately
+        default: break;
+    }
+    // Fast-path common mnemonics directly from Insn.mnemonic / opcode bytes instead of re-decoding with Zydis.
+    switch ((ZydisMnemonic)in.mnemonic) {
+        case ZYDIS_MNEMONIC_LEA:
+            return XREF_OFFSET;
+        case ZYDIS_MNEMONIC_CMP: case ZYDIS_MNEMONIC_TEST: case ZYDIS_MNEMONIC_PUSH:
+        case ZYDIS_MNEMONIC_MOVZX: case ZYDIS_MNEMONIC_MOVSX: case ZYDIS_MNEMONIC_MOVSXD:
+        case ZYDIS_MNEMONIC_COMISS: case ZYDIS_MNEMONIC_COMISD:
+        case ZYDIS_MNEMONIC_UCOMISS: case ZYDIS_MNEMONIC_UCOMISD:
+        case ZYDIS_MNEMONIC_BT: case ZYDIS_MNEMONIC_BSF: case ZYDIS_MNEMONIC_BSR:
+        case ZYDIS_MNEMONIC_IMUL: case ZYDIS_MNEMONIC_MUL: case ZYDIS_MNEMONIC_DIV: case ZYDIS_MNEMONIC_IDIV:
+            return XREF_READ;
+        case ZYDIS_MNEMONIC_MOV: {
+            const u8* p = img->mem + in.rva;
+            const u32 avail = img->mem_size - in.rva < in.len ? img->mem_size - in.rva : in.len;
+            u32 i = 0;
+            while (i < avail) {
+                const u8 c = p[i];
+                if (c == 0x66 || c == 0x67 || c == 0xF0 || c == 0xF2 || c == 0xF3 || c == 0x2E || c == 0x36 ||
+                    c == 0x3E || c == 0x26 || c == 0x64 || c == 0x65) ++i;
+                else break;
+            }
+            if (img->arch == ARCH_X64 && i < avail && (p[i] & 0xF0) == 0x40) ++i;
+            if (i < avail) {
+                const u8 op = p[i];
+                if (op == 0x8A || op == 0x8B) return XREF_READ;
+                if (op == 0x88 || op == 0x89 || op == 0xC6 || op == 0xC7) return XREF_WRITE;
+            }
+            break;
+        }
         default: break;
     }
     const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
@@ -77,9 +110,10 @@ static bool insn_kinds(const Builder* b, u8* kinds) {
 static bool sort_xrefs(Builder* b, u32 sorted) {
     const u32 n = b->xrefs.count;
     Xref* x = b->xrefs.data;
-    Xref* s = (Xref*)malloc((size_t)(n ? n : 1) * sizeof(Xref));      // sort scratch, then the (from, to) order
-    XrefPos* pos = (XrefPos*)malloc((size_t)(n ? n : 1) * sizeof(XrefPos) * 2);
-    if (!s || !pos || !vec_reserve(&b->xrefs_from, n + 1)) { free(s); free(pos); return false; }
+    arena_reset(&b->scratch);
+    Xref* s = arena_push_array_raw<Xref>(&b->scratch, n ? n : 1);      // sort scratch, then the (from, to) order
+    XrefPos* pos = arena_push_array_raw<XrefPos>(&b->scratch, (u64)(n ? n : 1) * 2);
+    if (!s || !pos || !vec_reserve(&b->xrefs_from, n + 1)) return false;
     auto key = [](const Xref& r) { return ((u64)r.from << 32) | r.to; };
     radix_sort(x + sorted, s, n - sorted, key);
     // Merge both runs in (from, to) order, merging duplicates.
@@ -92,18 +126,29 @@ static bool sort_xrefs(Builder* b, u32 sorted) {
         }
         s[m++] = r;
     }
-    // Stable by `to`: (to, from) order.
+    // Stable by `to`: (to, from) order. Prefetch ahead to hide DRAM latency on the gather/scatter.
     for (u32 k = 0; k < m; ++k) pos[k] = { s[k].to, k };
     radix_sort(pos, pos + m, m, [](const XrefPos& p) { return p.to; });
+    u32* xf = b->xrefs_from.data;
+    u8* bytes = b->bytes;
+    Rva prev_to = RVA_NONE;
     for (u32 k = 0; k < m; ++k) {
-        x[k] = s[pos[k].at];
-        b->xrefs_from.data[pos[k].at] = k;
-        b->bytes[x[k].to] |= BF_XREF_TO;
+        if (k + 16 < m) {
+            const u32 pf = pos[k + 16].at;
+            _mm_prefetch((const char*)&s[pf], _MM_HINT_T0);
+            _mm_prefetch((const char*)&xf[pf], _MM_HINT_T0);
+        }
+        const u32 at = pos[k].at;
+        const Xref r = s[at];
+        x[k] = r;
+        xf[at] = k;
+        if (r.to != prev_to) {
+            bytes[r.to] |= BF_XREF_TO;
+            prev_to = r.to;
+        }
     }
     b->xrefs.count = m;
     b->xrefs_from.count = m;
-    free(s);
-    free(pos);
     return true;
 }
 

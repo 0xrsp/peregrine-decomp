@@ -4,17 +4,22 @@
 #include "analysis/internal.h"
 #include "arch/zyd.h"
 #include "core/jobs.h"
+#include "core/sort.h"
 #include "core/timer.h"
 #include <stdlib.h>
 #include <xmmintrin.h>
 
-bool in_exec(const Image* img, ExecRange* cache, Rva rva) {
+static inline bool in_exec_fast(const Image* img, ExecRange* cache, Rva rva) {
     if (rva >= cache->lo && rva < cache->hi) return true;
     const Segment* s = image_segment_at(img, rva);
     if (!s || !(s->flags & (SEG_EXEC | SEG_CODE))) return false;
     cache->lo = s->rva;
     cache->hi = s->rva + s->vsize;
     return true;
+}
+
+bool in_exec(const Image* img, ExecRange* cache, Rva rva) {
+    return in_exec_fast(img, cache, rva);
 }
 
 void add_seed(Builder* b, Rva rva, u32 flags) {
@@ -67,12 +72,15 @@ bool is_nop_padding(const u8* p, u32 avail) {
 }
 
 void push_work(Builder* b, Rva rva, u32 cs) {
-    b->bytes[rva] |= BF_BLOCK_START;
-    // Work is popped soon (LIFO) and lands anywhere in the image: start loading what decoding it reads.
-    if (rva >= b->dc_lo && rva < b->dc_hi) {
-        _mm_prefetch((const char*)&b->dc_index[rva - b->dc_lo], _MM_HINT_T0);
-        if (b->ins_pos) _mm_prefetch((const char*)&b->ins_pos[rva - b->dc_lo], _MM_HINT_T0);
+    const u8 f = b->bytes[rva];
+    if (!(f & BF_BLOCK_START)) b->bytes[rva] = f | BF_BLOCK_START;
+    const bool rm = b->img->arch == ARCH_X86_16;
+    if (!rm) {
+        if (f & (BF_CODE | BF_BLOCK_START)) return;
+        vec_push(&b->work, rva);
+        return;
     }
+    if (f & BF_CODE) return;
     vec_push(&b->work, rva);
     vec_push(&b->work_cs, cs);
 }
@@ -86,13 +94,18 @@ static u32 seed_cs(const Image* img, Rva rva) {
 // Starts right after inter-function padding: 16-byte aligned with int3 (CC) before it, or at the segment start.
 // Compilers pad between functions with CC and align loops inside functions with NOPs, so this marks jump
 // targets that are really other (tail-called) functions. .pdata chunks of a function are excluded.
+static inline bool after_padding_in_seg(const Image* img, Rva seg_lo, Rva t) {
+    if (t & 15) return false;
+    if (t != seg_lo && img->mem[t - 1] != 0xCC) return false;
+    const RtFunc* rt = image_rtfunc_at(img, t);
+    return !rt || rt->root == rt->begin;
+}
+
 bool after_padding(const Image* img, Rva t) {
     if (t & 15) return false;
     const Segment* s = image_segment_at(img, t);
     if (!s) return false;
-    if (t != s->rva && img->mem[t - 1] != 0xCC) return false;
-    const RtFunc* rt = image_rtfunc_at(img, t);
-    return !rt || rt->root == rt->begin;
+    return after_padding_in_seg(img, s->rva, t);
 }
 
 bool has_reloc(const Image* img, Rva site) {
@@ -175,7 +188,6 @@ static void dc_init(Builder* b) {
     b->dc_hi = 1;                                       // tried (stays without a cache if allocation fails)
     if (lo < hi) {
         b->dc_index = (u32*)calloc((size_t)(hi - lo), sizeof(u32));
-        b->ins_pos = b->dc_index ? (u32*)calloc((size_t)(hi - lo), sizeof(u32)) : nullptr;
         if (b->dc_index) { b->dc_lo = lo; b->dc_hi = hi; }
     }
 }
@@ -190,17 +202,37 @@ static bool dc_store(Builder* b, u32 part, u32* slot, const Insn& in) {
 }
 
 // Raw decode at `rva` through the cross-round cache (protected / long mode only: real mode depends on CS).
-static u32 decode_cached(Builder* b, Rva rva, u32 avail, Insn* in) {
-    const Image* img = b->img;
-    if (!b->dc_index && b->dc_hi == 0) dc_init(b);
+// Uses a sequential cursor (dc_part, dc_idx) so linear basic-block walks stream straight out of dc_parts in L1
+// without touching the large dc_index table on every instruction.
+static u32 decode_cached(Builder* b, Rva rva, u32 avail, Insn* in, u32* dc_part, u32* dc_idx) {
+    const u32 p = *dc_part;
+    if (p != NONE) {
+        const u32 ni = *dc_idx + 1;
+        const Vec<Insn>& pv = b->dc_parts[p];
+        if (ni < pv.count && pv.data[ni].rva == rva) {
+            *dc_idx = ni;
+            *in = pv.data[ni];
+            return in->flow == FLOW_INVALID ? 0 : in->len;
+        }
+    }
     u32* slot = b->dc_index && rva >= b->dc_lo && rva < b->dc_hi ? &b->dc_index[rva - b->dc_lo] : nullptr;
     if (slot && *slot) {
         const u32 v = *slot - 1;
-        *in = b->dc_parts[v >> DC_INDEX_BITS].data[v & ((1u << DC_INDEX_BITS) - 1)];
+        const u32 part = v >> DC_INDEX_BITS;
+        const u32 idx = v & ((1u << DC_INDEX_BITS) - 1);
+        *dc_part = part;
+        *dc_idx = idx;
+        *in = b->dc_parts[part].data[idx];
         return in->flow == FLOW_INVALID ? 0 : in->len;
     }
+    const Image* img = b->img;
     const u32 len = x86_decode(img->arch, img->mem + rva, avail, img->base, rva, in);
-    if (slot) dc_store(b, 0, slot, *in);
+    if (slot && dc_store(b, 0, slot, *in)) {
+        *dc_part = 0;
+        *dc_idx = b->dc_parts[0].count - 1;
+    } else {
+        *dc_part = NONE;
+    }
     return len;
 }
 
@@ -293,8 +325,359 @@ void predecode(Builder* b) {
     vec_free(&ranges);
 }
 
-static void note_insn_pos(Builder* b, Rva rva) {
-    if (b->ins_pos && rva >= b->dc_lo && rva < b->dc_hi) b->ins_pos[rva - b->dc_lo] = b->insns.count;
+namespace {
+struct SliceCtx {
+    const Builder* b;
+    u8* bytes;
+    Rva lo, hi;
+    Vec<Rva> work;
+    Vec<Rva> call_work;
+    Vec<Rva> escape_targets;    // cross-slice branch / call targets (need BF_BLOCK_START + push_work)
+    Vec<Rva> escape_resume;     // uncached / overlap / boundary-crossing insns (resume without BF_BLOCK_START)
+    Vec<Insn>* insns;           // persistent per-slice buffer in Builder
+    Vec<Insn>* tmp;             // persistent per-slice sort scratch in Builder
+    Vec<Seed> seeds;
+    Vec<u32> ind_jumps;         // RVAs of indirect jumps (resolved after in-slice sort)
+    u32 bad_paths;
+    u32 indirect_jumps;
+    bool oom;
+};
+}  // namespace
+
+// Sorts one slice's instructions in place while hot in L2/L3 cache (64-bucket MSD + 2-pass LSD inside each L2 bucket).
+static void sort_slice_insns(Insn* a, Insn* tmp, u32 n, Rva lo, Rva hi) {
+    if (n <= 1) return;
+    bool sorted = true;
+    for (u32 i = 1; i < n; ++i)
+        if (a[i].rva < a[i - 1].rva) { sorted = false; break; }
+    if (sorted) return;
+    constexpr u32 NB = 64;
+    const u32 span = hi > lo ? hi - lo : 1;
+    u32 shift = 0;
+    while ((span >> shift) >= NB) ++shift;
+    u32 count[NB] = {}, off[NB + 1];
+    for (u32 i = 0; i < n; ++i) ++count[(a[i].rva - lo) >> shift];
+    u32 sum = 0;
+    for (u32 bk = 0; bk < NB; ++bk) { off[bk] = sum; sum += count[bk]; count[bk] = off[bk]; }
+    off[NB] = sum;
+    for (u32 i = 0; i < n; ++i) tmp[count[(a[i].rva - lo) >> shift]++] = a[i];
+    // Sort each L2-sized bucket from tmp into a.
+    for (u32 bk = 0; bk < NB; ++bk) {
+        const u32 s = off[bk], e = off[bk + 1], m = e - s;
+        if (!m) continue;
+        if (m == 1) { a[s] = tmp[s]; continue; }
+        bool bs = true;
+        u32 diff = 0;
+        const Rva f0 = tmp[s].rva;
+        for (u32 i = 1; i < m; ++i) {
+            if (tmp[s + i].rva < tmp[s + i - 1].rva) bs = false;
+            diff |= tmp[s + i].rva ^ f0;
+        }
+        if (bs) { memcpy(a + s, tmp + s, (size_t)m * sizeof(Insn)); continue; }
+        if (m <= 32) {
+            memcpy(a + s, tmp + s, (size_t)m * sizeof(Insn));
+            for (u32 i = 1; i < m; ++i) {
+                const Insn v = a[s + i];
+                u32 j = i;
+                while (j && a[s + j - 1].rva > v.rva) { a[s + j] = a[s + j - 1]; --j; }
+                a[s + j] = v;
+            }
+            continue;
+        }
+        Insn *src = tmp + s, *dst = a + s;
+        for (u32 sh = 0; sh < 32; sh += 8) {
+            if (!((diff >> sh) & 0xFFu)) continue;
+            u32 c2[256] = {};
+            for (u32 i = 0; i < m; ++i) ++c2[(src[i].rva >> sh) & 0xFFu];
+            u32 sm = 0;
+            for (u32 k = 0; k < 256; ++k) { const u32 v = c2[k]; c2[k] = sm; sm += v; }
+            for (u32 i = 0; i < m; ++i) dst[c2[(src[i].rva >> sh) & 0xFFu]++] = src[i];
+            Insn* sw = src; src = dst; dst = sw;
+        }
+        if (src != a + s) memcpy(a + s, src, (size_t)m * sizeof(Insn));
+    }
+}
+
+static inline bool decode_cached_ro(const Builder* b, Rva rva, Insn* in, u32* dc_part, u32* dc_idx) {
+    const u32 p = *dc_part;
+    if (p != NONE) {
+        const u32 ni = *dc_idx + 1;
+        const Vec<Insn>& pv = b->dc_parts[p];
+        if (ni < pv.count && pv.data[ni].rva == rva) {
+            *dc_idx = ni;
+            *in = pv.data[ni];
+            return true;
+        }
+    }
+    const u32 s = b->dc_index[rva - b->dc_lo];
+    if (!s) return false;
+    const u32 v = s - 1;
+    const u32 part = v >> DC_INDEX_BITS;
+    const u32 idx = v & ((1u << DC_INDEX_BITS) - 1);
+    *dc_part = part;
+    *dc_idx = idx;
+    *in = b->dc_parts[part].data[idx];
+    return true;
+}
+
+static void slice_worker(void* arg) {
+    SliceCtx* sc = (SliceCtx*)arg;
+    const Builder* b = sc->b;
+    const Image* img = b->img;
+    u8* bytes = sc->bytes;
+    const Rva slo = sc->lo, shi = sc->hi;
+    ExecRange ex = {};
+    u32 since_check = 0;
+    u32 dc_part = NONE, dc_idx = 0;
+    Vec<Insn>* insns = sc->insns;
+    insns->count = 0;
+    const u64 est = (u64)(shi - slo) / 4 + 256;
+    if (!vec_reserve(insns, (u32)(est < (16u << 20) ? est : (16u << 20)))) { sc->oom = true; return; }
+    for (;;) {
+        if (!sc->work.count) {
+            if (!sc->call_work.count) break;
+            const u32 n = sc->call_work.count;
+            Rva* cw = sc->call_work.data;
+            if (n > 1) {
+                Rva* tmp = (Rva*)malloc((size_t)n * sizeof(Rva));
+                if (tmp) { radix_sort_u32(cw, tmp, n); free(tmp); }
+            }
+            for (u32 i = n; i-- > 0;) {
+                const Rva r = cw[i];
+                if ((i + 1 == n || cw[i + 1] != r) && !(bytes[r] & BF_CODE)) vec_push(&sc->work, r);
+            }
+            sc->call_work.count = 0;
+            if (!sc->work.count) break;
+        }
+        Rva rva = sc->work.data[--sc->work.count];
+        for (;;) {
+            if (++since_check >= 65536) {
+                since_check = 0;
+                if (cancelled(b)) return;
+            }
+            if (rva < slo || rva >= shi) { vec_push(&sc->escape_resume, rva); break; }
+            if (!in_exec_fast(img, &ex, rva)) { ++sc->bad_paths; break; }
+            const u8 f = bytes[rva];
+            if (f & BF_CODE) break;
+            if (f & (BF_CODE_TAIL | BF_DATA)) {
+                if (f & BF_DATA) ++sc->bad_paths;
+                else vec_push(&sc->escape_resume, rva);
+                break;
+            }
+            Insn in;
+            if (!decode_cached_ro(b, rva, &in, &dc_part, &dc_idx)) {
+                vec_push(&sc->escape_resume, rva);
+                break;
+            }
+            if (in.flow == FLOW_INVALID || !in.len) { ++sc->bad_paths; break; }
+            const u32 len = in.len;
+            if (in.flow == FLOW_JMP_TABLE || (u64)rva + len > shi) {
+                vec_push(&sc->escape_resume, rva);
+                break;
+            }
+            if (len == 1) {
+                bytes[rva] = f | BF_CODE;
+            } else if (len <= 8 && (u64)rva + 8 <= shi) {
+                u64 w;
+                memcpy(&w, bytes + rva, 8);
+                const u64 tail_mask = ~0ull >> (64 - (len - 1) * 8);
+                const u64 hit = (w >> 8) & tail_mask & 0x4343434343434343ull;
+                if (hit) {
+                    if (hit & 0x4040404040404040ull) ++sc->bad_paths;
+                    else vec_push(&sc->escape_resume, rva);
+                    break;
+                }
+                w |= (u64)BF_CODE | ((0x0202020202020202ull & tail_mask) << 8);
+                memcpy(bytes + rva, &w, 8);
+            } else {
+                u8 mask = 0;
+                for (u32 k = 1; k < len; ++k) mask |= bytes[rva + k];
+                if (mask & (BF_CODE | BF_CODE_TAIL | BF_DATA)) {
+                    if (mask & BF_DATA) ++sc->bad_paths;
+                    else vec_push(&sc->escape_resume, rva);
+                    break;
+                }
+                bytes[rva] = f | BF_CODE;
+                for (u32 k = 1; k < len; ++k) bytes[rva + k] |= BF_CODE_TAIL;
+            }
+            if (in.flow == FLOW_TRAP && img->mem[rva] == 0xCC && len == 1 && rva + 1 < ex.hi && img->mem[rva + 1] != 0xCC &&
+                !is_nop_padding(img->mem + rva + 1, ex.hi - rva - 1))
+                in.flow = FLOW_NONE;
+            const Rva t = in.target;
+            const bool code_target = t != RVA_NONE && in_exec_fast(img, &ex, t);
+            bool stop = false;
+            switch (in.flow) {
+                case FLOW_CALL:
+                    if (t == rva + len) {
+                        in.flow = FLOW_NONE;
+                        in.target = RVA_NONE;
+                        break;
+                    }
+                    if (code_target) {
+                        if (!img->isa_range_count || isa_is_x86(image_isa_at(img, t))) vec_push(&sc->seeds, Seed{ t, FN_CALL });
+                        if (t >= slo && t < shi) {
+                            const u8 tf = bytes[t];
+                            if (!(tf & BF_BLOCK_START)) bytes[t] = tf | BF_BLOCK_START;
+                            if (!(tf & (BF_CODE | BF_BLOCK_START))) vec_push(&sc->call_work, t);
+                        } else {
+                            vec_push(&sc->escape_targets, t);
+                        }
+                    }
+                    if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
+                    break;
+                case FLOW_CALL_IND:
+                    if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
+                    break;
+                case FLOW_JCC:
+                case FLOW_JMP:
+                    if (code_target) {
+                        if (after_padding_in_seg(img, ex.lo, t) && (!img->isa_range_count || isa_is_x86(image_isa_at(img, t))))
+                            vec_push(&sc->seeds, Seed{ t, FN_JUMP });
+                        if (t >= slo && t < shi) {
+                            const u8 tf = bytes[t];
+                            if (!(tf & BF_BLOCK_START)) bytes[t] = tf | BF_BLOCK_START;
+                            if (!(tf & (BF_CODE | BF_BLOCK_START))) vec_push(&sc->work, t);
+                        } else {
+                            vec_push(&sc->escape_targets, t);
+                        }
+                    }
+                    if (in.flow == FLOW_JMP) {
+                        stop = true;
+                    } else if (rva + len < shi) {
+                        bytes[rva + len] |= BF_BLOCK_START;
+                    } else if (rva + len < ex.hi) {
+                        vec_push(&sc->escape_targets, rva + len);
+                        stop = true;
+                    }
+                    break;
+                case FLOW_JMP_IND:
+                    if (t == RVA_NONE) {
+                        ++sc->indirect_jumps;
+                        vec_push(&sc->ind_jumps, rva);
+                    }
+                    stop = true;
+                    break;
+                case FLOW_NONE:
+                    break;
+                default:
+                    stop = true;
+                    break;
+            }
+            if (in.flow == FLOW_CALL_NORET) stop = true;
+            if (insns->count < insns->cap) insns->data[insns->count++] = in;
+            else if (!vec_push(insns, in)) { sc->oom = true; return; }
+            if (stop) break;
+            rva += len;
+        }
+    }
+    // Sort this slice in place while still hot in L2/L3 cache so b->insns starts out sorted across slices.
+    if (insns->count > 1) {
+        if (!vec_reserve(sc->tmp, insns->count)) { sc->oom = true; return; }
+        sort_slice_insns(insns->data, sc->tmp->data, insns->count, slo, shi);
+    }
+    // Map recorded indirect-jump RVAs to their post-sort local indices.
+    for (u32 k = 0; k < sc->ind_jumps.count; ++k) {
+        const Rva r = sc->ind_jumps.data[k];
+        u32 l = 0, h = insns->count;
+        while (l < h) {
+            const u32 m = (l + h) / 2;
+            if (insns->data[m].rva < r) l = m + 1;
+            else h = m;
+        }
+        sc->ind_jumps.data[k] = l;
+    }
+}
+
+static bool run_worklist_parallel(Builder* b) {
+    const u32 max_t = job_threads(8);
+    const u32 span = b->dc_hi - b->dc_lo;
+    if (max_t < 2 || span < 65536) return true;
+    SliceCtx ctx[8] = {};
+    Rva cuts[9];
+    cuts[0] = b->dc_lo;
+    for (u32 t = 1; t < max_t; ++t) cuts[t] = (b->dc_lo + (Rva)((u64)span * t / max_t)) & ~63u;
+    cuts[max_t] = b->dc_hi;
+    u32 parts = 0;
+    for (u32 t = 0; t < max_t; ++t) {
+        if (cuts[t] >= cuts[t + 1]) continue;
+        ctx[parts].b = b;
+        ctx[parts].bytes = b->bytes;
+        ctx[parts].lo = cuts[t];
+        ctx[parts].hi = cuts[t + 1];
+        ctx[parts].insns = &b->slice_insns[parts];
+        ctx[parts].tmp = &b->slice_tmp[parts];
+        ++parts;
+    }
+    if (parts < 2) return true;
+    // Partition initial work across the disjoint 64-byte-aligned slices (preserving descending push order).
+    Vec<Rva> leftover = {};
+    for (u32 i = 0; i < b->work.count; ++i) {
+        const Rva r = b->work.data[i];
+        if (r < b->dc_lo || r >= b->dc_hi) {
+            vec_push(&leftover, r);
+            continue;
+        }
+        u32 s = (u32)((u64)(r - b->dc_lo) * parts / span);
+        if (s >= parts) s = parts - 1;
+        while (s > 0 && r < ctx[s].lo) --s;
+        while (s + 1 < parts && r >= ctx[s].hi) ++s;
+        vec_push(&ctx[s].work, r);
+    }
+    b->work.count = 0;
+    Job handles[8] = {};
+    for (u32 i = 1; i < parts; ++i) job_start(&handles[i], slice_worker, &ctx[i]);
+    slice_worker(&ctx[0]);
+    for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
+
+    bool ok = !cancelled(b);
+    u64 total_insns = b->insns.count;
+    u32 bases[8];
+    for (u32 i = 0; i < parts; ++i) {
+        if (ctx[i].oom) ok = false;
+        bases[i] = (u32)total_insns;
+        total_insns += ctx[i].insns->count;
+    }
+    if (ok && total_insns <= 0x7FFFFFFFu && vec_reserve(&b->insns, (u32)total_insns + 1024)) {
+        // Copy sorted slices into b->insns in parallel.
+        struct CopySlice { Insn* dst; const Insn* src; u32 n; };
+        CopySlice cs[8];
+        for (u32 i = 0; i < parts; ++i)
+            cs[i] = { b->insns.data + bases[i], ctx[i].insns->data, ctx[i].insns->count };
+        auto copy_fn = [](void* p) {
+            const CopySlice* c = (const CopySlice*)p;
+            if (c->n) memcpy(c->dst, c->src, (size_t)c->n * sizeof(Insn));
+        };
+        for (u32 i = 1; i < parts; ++i) job_start(&handles[i], copy_fn, &cs[i]);
+        copy_fn(&cs[0]);
+        for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
+        b->insns.count = (u32)total_insns;
+        b->insns_sorted_prefix = (u32)total_insns;
+
+        for (u32 i = 0; i < parts; ++i) {
+            SliceCtx& sc = ctx[i];
+            for (u32 k = 0; k < sc.ind_jumps.count; ++k) vec_push(&b->d.ind_jumps, bases[i] + sc.ind_jumps.data[k]);
+            for (u32 k = 0; k < sc.seeds.count; ++k) vec_push(&b->seeds, sc.seeds.data[k]);
+            b->bad_paths += sc.bad_paths;
+            b->indirect_jumps += sc.indirect_jumps;
+        }
+        for (u32 i = 0; i < leftover.count; ++i) vec_push(&b->work, leftover.data[i]);
+        for (u32 i = 0; i < parts; ++i) {
+            for (u32 k = 0; k < ctx[i].escape_targets.count; ++k) push_work(b, ctx[i].escape_targets.data[k]);
+            for (u32 k = 0; k < ctx[i].escape_resume.count; ++k) vec_push(&b->work, ctx[i].escape_resume.data[k]);
+        }
+    } else {
+        ok = false;
+    }
+    vec_free(&leftover);
+    for (u32 i = 0; i < parts; ++i) {
+        vec_free(&ctx[i].work);
+        vec_free(&ctx[i].call_work);
+        vec_free(&ctx[i].escape_targets);
+        vec_free(&ctx[i].escape_resume);
+        vec_free(&ctx[i].seeds);
+        vec_free(&ctx[i].ind_jumps);
+    }
+    return ok;
 }
 
 static bool run_worklist_impl(Builder* b) {
@@ -303,9 +686,38 @@ static bool run_worklist_impl(Builder* b) {
     ExecRange ex = {};
     u32 since_check = 0;
     const bool rm = img->arch == ARCH_X86_16;
-    while (b->work.count) {
+    if (!rm && !b->dc_index && b->dc_hi == 0) dc_init(b);
+    if (!rm && b->dc_index && b->dc_hi > b->dc_lo && b->insns.count == 0 && b->work.count >= 512) {
+        if (!run_worklist_parallel(b)) return false;
+    }
+    if (b->insns.cap == 0 && b->dc_hi > b->dc_lo) {
+        u64 est = (u64)(b->dc_hi - b->dc_lo) / 4 + 1024;
+        if (est > (16u << 20)) est = 16u << 20;
+        vec_reserve(&b->insns, (u32)est);
+    }
+    u32 dc_part = NONE, dc_idx = 0;
+    for (;;) {
+        if (!b->work.count) {
+            if (!b->call_work.count) break;
+            // Drain deferred call targets in ascending address order (LIFO pops from the back -> sort descending).
+            const u32 n = b->call_work.count;
+            Rva* cw = b->call_work.data;
+            if (n > 1) {
+                Rva* tmp = (Rva*)malloc((size_t)n * sizeof(Rva));
+                if (tmp) {
+                    radix_sort_u32(cw, tmp, n);
+                    free(tmp);
+                }
+            }
+            for (u32 i = n; i-- > 0;) {
+                const Rva r = cw[i];
+                if ((i + 1 == n || cw[i + 1] != r) && !(bytes[r] & BF_CODE)) vec_push(&b->work, r);
+            }
+            b->call_work.count = 0;
+            if (!b->work.count) break;
+        }
         Rva rva = b->work.data[--b->work.count];
-        u32 cs = b->work_cs.data[--b->work_cs.count];
+        u32 cs = rm ? b->work_cs.data[--b->work_cs.count] : NO_CS;
         if (rm && cs == NO_CS) cs = seed_cs(img, rva);
         const Rva run_start = rva;
         Rva run_end = rva;
@@ -315,7 +727,7 @@ static bool run_worklist_impl(Builder* b) {
                 if (cancelled(b)) return false;
                 if (b->progress) b->progress->insns.store(b->insns.count, std::memory_order_relaxed);
             }
-            if (!in_exec(img, &ex, rva)) { ++b->bad_paths; break; }
+            if (!in_exec_fast(img, &ex, rva)) { ++b->bad_paths; break; }
             const u8 f = bytes[rva];
             if (f & BF_CODE) break;                                 // already decoded from here
             if (f & (BF_CODE_TAIL | BF_DATA)) {                     // inside an instruction / jump table
@@ -326,20 +738,33 @@ static bool run_worklist_impl(Builder* b) {
             Insn in;
             const u32 avail = ex.hi - rva < 15 ? ex.hi - rva : 15;
             const u32 len = rm ? x86_decode_cs(img->arch, img->mem + rva, avail, img->base, rva, cs, &in)
-                               : decode_cached(b, rva, avail, &in);
+                               : decode_cached(b, rva, avail, &in, &dc_part, &dc_idx);
             if (!len) { ++b->bad_paths; break; }
-            bool overlap = false, data = false;
-            for (u32 k = 1; k < len; ++k) {
-                overlap |= (bytes[rva + k] & (BF_CODE | BF_CODE_TAIL | BF_DATA)) != 0;
-                data |= (bytes[rva + k] & BF_DATA) != 0;
+            if (len == 1) {
+                bytes[rva] = f | BF_CODE;
+            } else if (len <= 8 && (u64)rva + 8 <= img->mem_size) {
+                u64 w;
+                memcpy(&w, bytes + rva, 8);
+                const u64 tail_mask = ~0ull >> (64 - (len - 1) * 8);
+                const u64 hit = (w >> 8) & tail_mask & 0x4343434343434343ull;
+                if (hit) {
+                    ++b->bad_paths;
+                    if (!(hit & 0x4040404040404040ull)) decode_overlap(b, rva);
+                    break;
+                }
+                w |= (u64)BF_CODE | ((0x0202020202020202ull & tail_mask) << 8);
+                memcpy(bytes + rva, &w, 8);
+            } else {
+                u8 mask = 0;
+                for (u32 k = 1; k < len; ++k) mask |= bytes[rva + k];
+                if (mask & (BF_CODE | BF_CODE_TAIL | BF_DATA)) {
+                    ++b->bad_paths;
+                    if (!(mask & BF_DATA)) decode_overlap(b, rva);  // runs into decoded code: keep it as the other stream
+                    break;
+                }
+                bytes[rva] = f | BF_CODE;
+                for (u32 k = 1; k < len; ++k) bytes[rva + k] |= BF_CODE_TAIL;
             }
-            if (overlap) {
-                ++b->bad_paths;
-                if (!data) decode_overlap(b, rva);              // runs into decoded code: keep it as the other stream
-                break;
-            }
-            bytes[rva] |= BF_CODE;
-            for (u32 k = 1; k < len; ++k) bytes[rva + k] |= BF_CODE_TAIL;
             run_end = rva + len;
             // Real mode: far jmp / call load CS from the instruction; far jmp / call [slot] from memory (seg:off).
             u32 target_cs = cs;
@@ -354,7 +779,7 @@ static bool run_worklist_impl(Builder* b) {
                     u16 slot_seg = 0;
                     memcpy(&slot_seg, img->mem + in.target + 2, 2);
                     const Rva t = image_rva(img, linear);
-                    if (t != RVA_NONE && in_exec(img, &ex, t)) {        // resolved: a direct far transfer
+                    if (t != RVA_NONE && in_exec_fast(img, &ex, t)) {        // resolved: a direct far transfer
                         in.target = t;
                         in.flow = in.flow == FLOW_JMP_IND ? FLOW_JMP : FLOW_CALL;
                         target_cs = (u32)slot_seg << 4;
@@ -368,7 +793,7 @@ static bool run_worklist_impl(Builder* b) {
                 !is_nop_padding(img->mem + rva + 1, ex.hi - rva - 1))
                 in.flow = FLOW_NONE;
             const Rva t = in.target;
-            const bool code_target = t != RVA_NONE && in_exec(img, &ex, t);
+            const bool code_target = t != RVA_NONE && in_exec_fast(img, &ex, t);
             bool stop = false;
             switch (in.flow) {
                 case FLOW_CALL:
@@ -379,7 +804,13 @@ static bool run_worklist_impl(Builder* b) {
                     }
                     if (code_target) {
                         add_seed(b, t, FN_CALL);
-                        push_work(b, t, target_cs);
+                        if (rm) {
+                            push_work(b, t, target_cs);
+                        } else {
+                            const u8 tf = bytes[t];
+                            if (!(tf & BF_BLOCK_START)) bytes[t] = tf | BF_BLOCK_START;
+                            if (!(tf & (BF_CODE | BF_BLOCK_START))) vec_push(&b->call_work, t);
+                        }
                     }
                     // Also direct calls to import slots (relocated objects call their undefined symbols' slots).
                     if (t != RVA_NONE && is_noreturn_target(b, t)) in.flow = FLOW_CALL_NORET;
@@ -390,7 +821,7 @@ static bool run_worklist_impl(Builder* b) {
                 case FLOW_JCC:
                 case FLOW_JMP:
                     if (code_target) {
-                        if (after_padding(img, t)) add_seed(b, t, FN_JUMP);
+                        if (after_padding_in_seg(img, ex.lo, t)) add_seed(b, t, FN_JUMP);
                         push_work(b, t, target_cs);
                     }
                     if (in.flow == FLOW_JMP) stop = true;
@@ -398,7 +829,6 @@ static bool run_worklist_impl(Builder* b) {
                     break;
                 case FLOW_JMP_TABLE:
                     if (!vec_push(&b->insns, in)) return false;     // before the table walk: it looks at the guard
-                    note_insn_pos(b, rva);
                     if (!resolve_table_now(b, b->insns.count - 1)) recover_table(b, &ex, rva, t, cs);
                     goto next_work;
                 case FLOW_JMP_IND:
@@ -416,8 +846,8 @@ static bool run_worklist_impl(Builder* b) {
                     break;
             }
             if (in.flow == FLOW_CALL_NORET) stop = true;
-            if (!vec_push(&b->insns, in)) return false;
-            note_insn_pos(b, rva);
+            if (b->insns.count < b->insns.cap) b->insns.data[b->insns.count++] = in;
+            else if (!vec_push(&b->insns, in)) return false;
             if (stop) break;
             rva += len;
         }
@@ -593,10 +1023,10 @@ bool discover(Builder* b) {
     mark_known_data(b);
     mark_user_data(b);
     b->insns.count = 0;
-    if (b->ins_pos) memset(b->ins_pos, 0, (size_t)(b->dc_hi - b->dc_lo) * sizeof(u32));
-    b->pos_sorted = false;
+    b->insns_sorted_prefix = 0;
     b->seeds.count = b->fixed_seeds;
     b->work.count = 0;
+    b->call_work.count = 0;
     b->work_cs.count = 0;
     b->seg_runs.count = 0;
     b->bad_paths = 0;
@@ -618,9 +1048,26 @@ bool discover(Builder* b) {
     b->d.cxx_refs.count = 0;
     b->d.eh_pushes.count = 0;
     b->overlaps.count = 0;
-    // Pop order is LIFO: push in reverse so low addresses are decoded first (deterministic, cache friendly).
-    for (u32 i = b->code_seeds.count; i-- > 0;) push_work(b, b->code_seeds.data[i]);
-    for (u32 i = b->fixed_seeds; i-- > 0;) push_work(b, b->seeds.data[i].rva);
+    // Pop order is LIFO: push sorted seeds in reverse so discovery sweeps strictly left-to-right through the image.
+    const u32 ninit = b->code_seeds.count + b->fixed_seeds;
+    if (b->img->arch != ARCH_X86_16 && ninit > 1) {
+        Rva* init = (Rva*)malloc((size_t)ninit * sizeof(Rva) * 2);
+        if (init) {
+            u32 k = 0;
+            for (u32 i = 0; i < b->code_seeds.count; ++i) init[k++] = b->code_seeds.data[i];
+            for (u32 i = 0; i < b->fixed_seeds; ++i) init[k++] = b->seeds.data[i].rva;
+            radix_sort_u32(init, init + ninit, ninit);
+            for (u32 i = ninit; i-- > 0;)
+                if (i + 1 == ninit || init[i + 1] != init[i]) push_work(b, init[i]);
+            free(init);
+        } else {
+            for (u32 i = b->code_seeds.count; i-- > 0;) push_work(b, b->code_seeds.data[i]);
+            for (u32 i = b->fixed_seeds; i-- > 0;) push_work(b, b->seeds.data[i].rva);
+        }
+    } else {
+        for (u32 i = b->code_seeds.count; i-- > 0;) push_work(b, b->code_seeds.data[i]);
+        for (u32 i = b->fixed_seeds; i-- > 0;) push_work(b, b->seeds.data[i].rva);
+    }
     if (!run_worklist(b) || !drain_switches(b)) return false;
     // Metadata that points at code: EH scope tables / FuncInfo, vftable slots. EH first: its data words are not
     // function pointers for the data-pointer seeding below.

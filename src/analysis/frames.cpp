@@ -26,7 +26,9 @@ struct FrameCtx {
     u32 ptr;
     u8 fp_reg;              // rbp / ebp, or the unwind frame register
     Vec<FrameSlot> tmp;
+    Vec<FrameSlot> sort_tmp;
     Vec<SpState> in;        // per block of the function (index - first_block)
+    Vec<u8> seen;
     Vec<u32> work;
     Vec<FrameSlot> out;     // slots of this context's functions (first_slot relative to it until merged)
     u32 first, end;         // function range [first, end)
@@ -244,15 +246,15 @@ static void frame_of(FrameCtx* c, u32 fi) {
     c->tmp.count = 0;
     c->in.count = 0;
     c->work.count = 0;
-    if (!vec_reserve(&c->in, f.block_count + 1)) return;
+    if (!vec_reserve(&c->in, f.block_count + 1) || !vec_reserve(&c->seen, f.block_count + 1)) return;
     for (u32 i = 0; i < f.block_count; ++i) c->in.data[i] = { UNKNOWN, UNKNOWN };
     c->in.count = f.block_count;
     const u32 entry = f.entry_block - f.first_block;
     if (entry >= f.block_count) return;
     c->in.data[entry] = { 0, UNKNOWN };
     vec_push(&c->work, entry);
-    u8* seen = (u8*)calloc(f.block_count, 1);
-    if (!seen) return;
+    u8* seen = c->seen.data;
+    memset(seen, 0, f.block_count);
     i32 established_fp = UNKNOWN;
     // Reachable blocks first (worklist, first state wins), then blocks only EH metadata reaches (with the frame
     // pointer the function established, the stack pointer unknown).
@@ -272,6 +274,13 @@ static void frame_of(FrameCtx* c, u32 fi) {
             u8 cookie_gpr = GPR_NONE;
             for (u32 k = 0; k < blk.insn_count; ++k) {
                 const Insn& ci = b->insns.data[blk.first_insn + k];
+                // Direct x64 calls preserve eax_const and have no explicit stack operand; ret clears eax_const and is a no-op.
+                if (ci.flow == FLOW_RET) {
+                    eax_const = UNKNOWN;
+                    continue;
+                }
+                if (c->ptr == 8 && (ci.flow == FLOW_CALL || (ci.flow == FLOW_CALL_NORET && img->mem[ci.rva] == 0xE8)))
+                    continue;
                 // Most instructions never touch rsp / rbp: a cheap decode screens them out before the full one.
                 if (ci.target != img->security_cookie && !x86_may_use_stack(img->arch, img->mem + ci.rva, ci.len)) {
                     eax_const = UNKNOWN;
@@ -292,7 +301,6 @@ static void frame_of(FrameCtx* c, u32 fi) {
             }
         }
     }
-    free(seen);
     if (established_fp != UNKNOWN) {
         fr->frame_reg = c->fp_reg;
         fr->frame_reg_offset = established_fp;
@@ -328,10 +336,8 @@ static void frame_of(FrameCtx* c, u32 fi) {
 
     // Slots: sort by offset, merge, classify.
     Vec<FrameSlot>& t = c->tmp;
-    if (t.count > 1) {
-        FrameSlot* tmp = (FrameSlot*)malloc((size_t)t.count * sizeof(FrameSlot));
-        if (tmp) radix_sort(t.data, tmp, t.count, [](const FrameSlot& s) { return (u32)s.offset ^ 0x80000000u; });
-        free(tmp);
+    if (t.count > 1 && vec_reserve(&c->sort_tmp, t.count)) {
+        radix_sort(t.data, c->sort_tmp.data, t.count, [](const FrameSlot& s) { return (u32)s.offset ^ 0x80000000u; });
     }
     fr->first_slot = c->out.count;
     i32 min_off = -(i32)(fr->saved_size + fr->alloc);
@@ -404,7 +410,9 @@ bool build_frames(Builder* b) {
             for (u32 k = c.first; k < c.end; ++k) b->d.frames.data[k].first_slot += base;
         }
         vec_free(&c.tmp);
+        vec_free(&c.sort_tmp);
         vec_free(&c.in);
+        vec_free(&c.seen);
         vec_free(&c.work);
         vec_free(&c.out);
     }

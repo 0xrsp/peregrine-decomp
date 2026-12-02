@@ -338,6 +338,7 @@ bool merge(Analysis* a, VmBuild* v) {
     a->insns = I; a->insn_count = ni;
     a->edges = E; a->edge_count = ne_out;
     a->frames.frames = FR;
+    an_build_lookup(a);
 
     // Xrefs: both sets, sorted by (to, from), duplicates keep the lowest kind; then the by-from index.
     const u32 nx = a->xref_count + v->xrefs.count;

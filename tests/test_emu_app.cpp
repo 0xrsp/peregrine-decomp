@@ -5,6 +5,7 @@
 #include "api/api.h"
 #include "api/emu_app.h"
 #include "target/tg_dump.h"
+#include "target/tg_names.h"
 #include "target/tg_sandbox.h"
 #include "target/tg_unwind.h"
 #include <stdio.h>
@@ -424,6 +425,66 @@ TEST(test_emu_app_results, "emu app: resolved targets, dumps, commands") {
         }
         fx_close(&fx);
     }
+}
+
+// Guest memory is untrusted: the unwinder, the export-name reader and the dumper read headers and tables from it.
+// Corrupt the mapped image's headers, exception directory and stack with random bytes, point the registers anywhere:
+// every call must end (bounded) without crashing.
+TEST(test_emu_app_hostile, "emu app: hostile guest memory") {
+    Fx fx;
+    if (!fx_open(&fx, "emu_func_x64_o2.exe")) {
+        fx_close(&fx);
+        return;
+    }
+    EmuAppSess* s = start(&fx, "fib", "5");
+    if (!s) {
+        fx_close(&fx);
+        return;
+    }
+    const TgModule m = s->t.modules.data[0];
+    const Image& img = fx.ctx.prog->img;
+    u64 seed = 0x9E3779B97F4A7C15ull;
+    auto rnd = [&seed]() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return seed;
+    };
+    u64 sp = tg_sp(&s->t);
+    u32 frames_total = 0;
+    for (u32 it = 0; it < 300; ++it) {
+        // A few random bytes into the headers, the .pdata / unwind data, the export / data area, or the stack.
+        for (u32 k = 0; k < 8; ++k) {
+            u64 at;
+            switch (rnd() % 4) {
+                case 0: at = m.base + rnd() % 0x400; break;
+                case 1: at = m.base + (img.rtfunc_count ? img.rtfuncs[rnd() % img.rtfunc_count].unwind : 0) + rnd() % 16; break;
+                case 2: at = m.base + rnd() % img.mem_size; break;
+                default: at = sp - 0x100 + rnd() % 0x400; break;
+            }
+            const u64 v = rnd();
+            tg_write(&s->t, at, &v, 1 + rnd() % 8);
+        }
+        tg_reg_set(&s->t, 0, "rsp", it % 3 ? sp - 8 * (rnd() % 64) : rnd());
+        tg_reg_set(&s->t, 0, "rip", it % 2 ? m.base + rnd() % img.mem_size : rnd());
+        tg_reg_set(&s->t, 0, "rbp", rnd());
+        TgFrame f[64];
+        const u32 n = tg_unwind(&s->t, 0, f, 64);
+        CHECK(n <= 64);
+        frames_total += n;
+        char name[128];
+        u64 at;
+        tg_export_at(&s->t, 0, m.base + rnd() % img.mem_size, name, sizeof(name), &at);
+        char where[200];
+        emu_app_where(s, tg_pc(&s->t), where, sizeof(where));
+        Vec<u8> pe = {};
+        TgDumpInfo info;
+        char err[200];
+        if (it % 10 == 0 && tg_dump_pe(&s->t, m.base, m.size, 0, &pe, &info, err, sizeof(err))) CHECK(pe.count >= 0x200);
+        vec_free(&pe);
+    }
+    CHECK(frames_total >= 300);
+    fx_close(&fx);
 }
 
 // Sandbox sessions: the static-CRT hello world as a process on the host's real DLLs (skipped without them).

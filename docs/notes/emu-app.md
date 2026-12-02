@@ -18,11 +18,12 @@ step 5 can be removed except the items under "Left".
 | `src/api/emu_args.h/.cpp` | Argument / stub lists (`buf:64,str:x,...`, `GetTickCount=5,...`) and `EMU_RUN_ARGS`, moved out of `cmds_emu.cpp` (now shared with `emu_start` and the GUI) |
 | `src/target/tg_unwind.h/.cpp` | `tg_unwind`: x64 call stacks from the exception directory of every image mapped in the target (UNWIND_INFO codes, chained entries, epilog emulation, machine frames), generic over `TgTarget` (debugger-ready) |
 | `src/target/tg_dump.h/.cpp` | `tg_dump_pe`: target memory -> PE32+ that loads at the same address (mapped images: memory layout as file layout; anything else wrapped in a one-section PE) |
-| `src/target/tg_sandbox.h/.cpp` | Sandbox backend of the target model: `TgOps` over a `WinProcess` (per-thread registers, breakpoints / run-to as hooks, threads + modules synced after every stop, console, system call trace) |
+| `src/target/tg_sandbox.h/.cpp` | Sandbox backend of the target model: `TgOps` over a `WinProcess` (per-thread registers, breakpoints / run-to as hooks, threads + modules synced after every stop, console, system call trace, the sample's indirect branch targets) |
+| `src/target/tg_names.h/.cpp` | `tg_export_at`: nearest export at or below an address of a mapped image, from its export directory in target memory (`kernel32!CreateFileW+0x12`) |
 | `src/app/emu_ui.h`, `emu_ui_int.h`, `emu_ui.cpp` | GUI state, worker thread, hotkey commands, Emulator menu, Emulate popup, follow pc, listing / graph overlay, first-time docking |
 | `src/app/emu_panels.cpp` | Panels: Emulator, Registers, Call stack, Breakpoints, Emu trace, Emu threads, Snapshots, Console |
 | `src/app/emu_mem_view.cpp` | Emu memory: hex view over target memory, data breakpoint, Dump region |
-| `tests/test_emu_app.cpp` | 3 tests (both fixture builds + the sandbox): sessions, coverage, unwinding at every step of a recursion, snapshots, resolved targets, dumps that load back, interrupt from another thread, 31 command lines, a sandbox session of `emu_hello_x64` |
+| `tests/test_emu_app.cpp` | 4 tests (both fixture builds + the sandbox): sessions, coverage, unwinding at every step of a recursion, snapshots, resolved targets, dumps that load back, interrupt from another thread, 31 command lines, a sandbox session of `emu_hello_x64` (main breakpoint, stack through kernel32 / ntdll, exit code, stdout, system calls, indirect targets to DLL exports, 7 command lines), hostile guest memory (random bytes in headers / unwind data / stack, random registers: unwinder, export names, dumper stay bounded) |
 | small edits | `views.cpp` (+12 lines: menu, draw, poll, doc closing, dispatch, script wait, state line), `hotkeys.h/.cpp` (10 commands, group "Emulator"), `listing_view.cpp` / `graph_view.cpp` (+3 lines each: marks), `cmds_emu.cpp` (argument parsing moved to emu_args.cpp, behavior unchanged) |
 
 ## Sessions (api/emu_app.h)
@@ -43,8 +44,10 @@ step 5 can be removed except the items under "Left".
 - `emu_app_eval`: address expressions for commands and the GUI: register (`rsp+0x20`), name / VA of the program
   (`decrypt_str+4`), raw hex address of the target.
 - Snapshots: `emu_app_snap_take / restore / delete / find` (function mode).
-- `emu_app_apply_targets`, `emu_app_allocation`, `emu_app_where` (`decrypt_str+0x1A`, `KERNEL32!GetTickCount`,
-  `ntdll.dll+0xDFF50`, `stack (thread 4100)`), `emu_app_disasm`.
+- `emu_app_apply_targets`, `emu_app_indirect`, `emu_app_allocation`, `emu_app_where` (`decrypt_str+0x1A`,
+  `KERNEL32!GetTickCount` (function-mode stub), `ntdll!RtlUserThreadStart+0x2C` (nearest export of a mapped DLL),
+  `stack (thread 4100)`; a return address past its function, after a call that never returns, is named by the call),
+  `emu_app_disasm`.
 
 ## Commands (MCP tools and palette; not CLI subcommands: a CLI process ends with its command)
 
@@ -111,10 +114,12 @@ functions, 100 M / 30 s for processes; per-run `--max-insns` / `--time-ms`, time
   up to rip (single steps would otherwise mark the rest of the block). Known approximation: an instruction-limit stop
   inside a block that already ran fully in the same run under-marks its tail until execution continues (resuming
   there decodes a new block). Coverage is cumulative over runs and snapshot restores; `emu_coverage --clear` resets.
-- **Resolved targets -> existing user tables, one undo step** (least intrusive path): call targets that are not
-  functions -> `UT_FUNC` create (function seed), jump targets not decoded -> `UT_DEFINE` code, each site without an
-  end-of-line comment -> `emu: -> target, ...` (sites with a comment keep theirs). No new table, no analysis change;
-  they re-run the analysis like the user's own edits. Not xrefs: analysis xrefs come from the analysis only; a
+- **Resolved targets -> existing user tables, one undo step** (least intrusive path): call targets inside the
+  program that are not functions -> `UT_FUNC` create (function seed), jump targets not decoded -> `UT_DEFINE` code,
+  each site without an end-of-line comment -> `emu: -> target, ...` with targets anywhere (sandbox: DLL exports by name,
+  so dynamically resolved APIs show up at their call sites; sites whose instruction already names an import slot and
+  function-mode import stubs are skipped; sites with a comment keep theirs). No new table, no analysis change; they
+  re-run the analysis like the user's own edits. Not xrefs: analysis xrefs come from the analysis only; a
   "dynamic xref" table would be a new `Analysis` / database table (left for later if wanted).
 - **Dumps as PE files that load at the dump address**: projects store paths only (no load options), so a raw dump could
   not be reopened at the right base; a PE with ImageBase = the address can. Mapped images keep their headers with
@@ -129,6 +134,11 @@ functions, 100 M / 30 s for processes; per-run `--max-insns` / `--time-ms`, time
   Restore keeps breakpoints, coverage and the trace; resuming at a breakpoint after a restore doesn't re-trigger it.
 - **A session starts "stopped at the entry"**: a breakpoint set at the entry right after the start does not fire when
   the run starts (as when continuing from a breakpoint).
+- **Sandbox indirect targets by evaluating the operand before the branch** (code hook over the sample's range only):
+  `call rax` / `jmp [rip+x]` / `jmp [table+reg*8]` targets are computed from the registers and memory at the hook, so
+  targets outside the sample (DLL exports, heap) are caught without hooking the DLLs, which run at full speed.
+- **DLL addresses named by the nearest export** read from target memory (no symbols for system DLLs): exact for
+  exported functions, an approximation ("nearest export + offset") inside internal ones.
 - **Sandbox backend written here** (`tg_sandbox.cpp`, new file in `src/target/`): none existed and the bring-up
   agent did not add one; it uses only the int/emu Windows API (`win_process_create / run / free`, `on_syscall`,
   `win_image_name_at`, console). Breakpoints / run-to are emulator hooks, so they are process-wide (any thread);
@@ -151,8 +161,7 @@ functions, 100 M / 30 s for processes; per-run `--max-insns` / `--time-ms`, time
 
 ## Left / known gaps
 
-- Sandbox: snapshots (needs the personality's tables copied), resolved indirect targets (the function-mode recorder is
-  `TgEmu`-only: a recorder hook on the sandbox's Emu would add them), DLL-boundary API trace (emu-bringup's
+- Sandbox: snapshots (needs the personality's tables copied), DLL-boundary API trace (emu-bringup's
   `WinApiTrace` is on `wt/emu-bringup`, not in int/emu yet: expose it next to the system call trace), first-chance
   exception events (exceptions go to the guest's handlers; an unhandled one ends the process), module-load / thread
   events, per-thread stepping.

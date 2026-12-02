@@ -129,6 +129,29 @@ bool derive_layout(const Heap& h, Layout* out, char* why, u32 why_cap) {
     return false;
 }
 
+// String.coder sits after value / hash, sometimes behind padding (GraalVM 21: +24 after value at +16). Votes over
+// the String objects: the offset whose byte, read as the coder, makes the stored hash codes match.
+void vote_coder(const Heap& h, Layout* l) {
+    const u32 first = (l->value_off > l->hash_off ? l->value_off : l->hash_off) + 4;
+    u32 best = first, best_score = 0;
+    for (u32 k = first; k < first + 16; ++k) {
+        Layout t = *l;
+        t.coder_off = k;
+        u32 score = 0, seen = 0;
+        for (Rva r = (h.lo + 7) & ~7u; r + 8 <= h.hi && seen < 4000; r += 8) {
+            if (!same_hub(t, rd32(h, r), t.string_hub)) continue;
+            GvmString s;
+            if (!read_string(h, t, r, &s)) continue;
+            const i32 stored = (i32)rd32(h, r + t.hash_off);
+            if (!stored) continue;
+            ++seen;
+            score += stored == gvm_java_hash(h.mem + s.data, s.len, s.utf16) ? (s.utf16 ? 4 : 1) : 0;
+        }
+        if (score > best_score) best_score = score, best = k;
+    }
+    l->coder_off = best;
+}
+
 void find_versions(GvmInfo* g, const Heap& h) {
     static const char jv[] = "-jvmci-";
     auto ok = [](u8 c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '+' || c == '-'; };
@@ -204,6 +227,7 @@ bool gvm_open(GvmInfo* g, Arena* arena, const Image* img) {
         warn(g, why);
         return true;
     }
+    vote_coder(h, &l);
     g->heap_base = l.base;
     g->hub_shift = (u8)l.hub_shift;
     g->ref_shift = (u8)l.ref_shift;

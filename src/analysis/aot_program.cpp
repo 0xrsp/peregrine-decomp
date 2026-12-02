@@ -125,13 +125,24 @@ bool add_heap_base_xrefs(Builder* b, const GvmInfo* g) {
     for (u32 i = 0; i < n; ++i) {
         const Insn& in = b->insns.data[i];
         const u8* code = img->mem + in.rva;
-        // Cheap filter: a REX prefix with the B bit (r8-r15 as base) in the first bytes.
-        bool rex_b = false;
-        for (u32 k = 0; k < 4 && k < in.len && !rex_b; ++k) rex_b = (code[k] & 0xF1) == 0x41;
-        if (!rex_b) continue;
+        // Cheap filter: a REX prefix with the B bit (r14 as base), or mov reg, imm (B8+r / C7) for the heap
+        // offsets older releases materialize as constants (movabs r8, off; then added to r14).
+        bool want = false;
+        for (u32 k = 0; k < 4 && k < in.len && !want; ++k) want = (code[k] & 0xF1) == 0x41;
+        for (u32 k = 0; k < 2 && k < in.len && !want; ++k) want = (code[k] & 0xF8) == 0xB8 || code[k] == 0xC7;
+        if (!want) continue;
         ZydisDecodedInstruction zi;
         ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
         if (ZYAN_FAILED(ZydisDecoderDecodeFull(&dec, code, in.len, &zi, ops))) continue;
+        if (zi.mnemonic == ZYDIS_MNEMONIC_MOV && zi.operand_count_visible == 2 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            const u64 imm = ops[1].imm.value.u & (zi.operand_width == 64 ? ~0ull : 0xFFFFFFFFull);
+            const i64 t = g->heap_base + (i64)(imm << g->ref_shift);
+            if (imm && imm < g->heap_size + 0x200000ull && t >= (i64)g->heap && t < (i64)g->heap + g->heap_size &&
+                (gvm_string_at(g, (Rva)t) || gvm_hub_at(g, (Rva)t)) && !vec_push(&b->xrefs, Xref{ in.rva, (Rva)t, XREF_OFFSET }))
+                return false;
+            continue;
+        }
         for (u32 k = 0; k < zi.operand_count_visible; ++k) {
             const ZydisDecodedOperand& op = ops[k];
             if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.base != ZYDIS_REGISTER_R14 ||

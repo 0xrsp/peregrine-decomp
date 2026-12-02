@@ -1,7 +1,7 @@
 // peregrine-tests: unit checks, fixture accuracy against the linker maps, and loader / analysis fuzzing.
 //   peregrine-tests                 run all tests (with a short fuzz pass)
 //   peregrine-tests -v              also list every missed / extra function
-//   peregrine-tests --fuzz N [S] [--only a,-b] [--hang-ms T] [--alloc-mib M] [--mem-mib L]   (-b: exclude)
+//   peregrine-tests --fuzz N [S] [--only a,-b] [--hang-ms T] [--alloc-mib M] [--mem-mib L] [--keep-current]
 //                                   only fuzz: N mutations per fixture / target, seed S (docs/notes/mg-harden.md)
 //   peregrine-tests --fuzz-list     fuzz target names
 //   peregrine-tests --fuzz-replay <target> <file>   one saved input through a target's body
@@ -145,6 +145,8 @@ int main(int argc, char** argv) {
                     g_hd_fuzz.hang_ms = (u32)strtoul(argv[++k], nullptr, 10);
                 } else if (!strcmp(argv[k], "--alloc-mib") && k + 1 < argc) {
                     g_hd_fuzz.alloc_mib = (u32)strtoul(argv[++k], nullptr, 10);
+                } else if (!strcmp(argv[k], "--keep-current")) {
+                    g_hd_fuzz.keep_current = true;
                 } else if (!strcmp(argv[k], "--mem-mib") && k + 1 < argc) {
                     mem_mib = (u32)strtoul(argv[++k], nullptr, 10);
                 }

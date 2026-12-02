@@ -196,7 +196,7 @@ bool read_block(const u8* d, u64 n, u64 off, u64 want_cap, Arena* a, const u8** 
     *next = off + 9 + stored;
     if (!crc_ok) { snprintf(err, err_cap, "block chunk CRC mismatch at 0x%llX", (unsigned long long)off); return false; }
     if (!compressed) { *out = raw; *out_n = rn; return true; }
-    DecBuf b;
+    DecBuf b = {};          // stays empty when the block is too short to decode (was read uninitialized)
     const u64 cap = ct_budget_cap(want_cap);
     u8 st = rn >= 5 ? lzma_raw_decode(raw, raw + 5, rn - 5, ~0ull, cap, &b) : (u8)DEC_BAD;
     if ((st == DEC_BAD || st == DEC_NOMEM) && !b.size) {

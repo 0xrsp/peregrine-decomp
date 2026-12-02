@@ -94,6 +94,7 @@ struct HdFuzzOptions {
     u32 hang_ms;            // one input running longer: saved as fuzz_hang_*.bin, the process exits with code 3
     u32 alloc_mib;          // commit growth during one input above this: saved as fuzz_alloc_*.bin, counted as a failure
     bool stats;             // per-target time / slowest input / peak commit
+    bool keep_current;      // --keep-current: each input written to fuzz_current.bin before it runs
 };
 extern HdFuzzOptions g_hd_fuzz;
 // Watchdog around one input (fuzz and corpus runs; a thread started on first use): when it runs longer than

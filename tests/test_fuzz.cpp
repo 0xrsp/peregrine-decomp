@@ -215,6 +215,30 @@ void fuzz_default_run(const u8* d, u64 size) {
     program_close(&p);
 }
 
+// Last exception caught by run_one: code and exe-relative address (symbolize with llvm-symbolizer, see the notes).
+static u32 s_exc_code;
+static u64 s_exc_rva;
+static u64 s_exc_stack[8];          // callers (exe-relative, 0 = outside the exe)
+static int exc_filter(EXCEPTION_POINTERS* e) {
+    const u64 base = (u64)GetModuleHandleW(nullptr);
+    s_exc_code = e->ExceptionRecord->ExceptionCode;
+    s_exc_rva = (u64)e->ExceptionRecord->ExceptionAddress - base;
+    CONTEXT ctx = *e->ContextRecord;
+    memset(s_exc_stack, 0, sizeof(s_exc_stack));
+    for (u32 i = 0; i < 8 && ctx.Rip && s_exc_code != EXCEPTION_STACK_OVERFLOW; ++i) {
+        DWORD64 image = 0;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &image, nullptr);
+        if (!fn) { ctx.Rip = *(const DWORD64*)ctx.Rsp; ctx.Rsp += 8; }
+        else {
+            void* hd = nullptr;
+            DWORD64 est = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, ctx.Rip, fn, &ctx, &hd, &est, nullptr);
+        }
+        s_exc_stack[i] = ctx.Rip >= base ? ctx.Rip - base : 0;
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 // Separate function: __try can't share a frame with C++ objects that need unwinding.
 static bool run_one(const u8* d, u64 size, u32* funcs, void (*fn)(const u8*, u64) = nullptr) {
     __try {
@@ -236,7 +260,7 @@ static bool run_one(const u8* d, u64 size, u32* funcs, void (*fn)(const u8*, u64
             program_close(&p);
         }
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (exc_filter(GetExceptionInformation())) {
         if (GetExceptionCode() == EXCEPTION_STACK_OVERFLOW) _resetstkoflw();
         return false;
     }
@@ -255,6 +279,12 @@ static bool run_watched(const char* what, u32 it, const u8* d, u64 len, u32* fun
     LARGE_INTEGER f, t0, t1;
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t0);
+    if (g_hd_fuzz.keep_current) {
+        // Failures SEH can't catch (/GS cookie, __fastfail) end the process: the input is on disk beforehand.
+        char path[1200];
+        snprintf(path, sizeof(path), "%s/fuzz_current.bin", PG_FIXTURE_DIR);
+        if (FILE* o = fopen(path, "wb")) { fwrite(d, 1, (size_t)len, o); fclose(o); }
+    }
     hd_watch_begin(what, it, d, len);
     const bool ok = run_one(d, len, funcs, fn);
     const u64 peak = hd_watch_end();
@@ -382,6 +412,11 @@ u32 fuzz_replay(const char* target, const char* file) {
     u32 funcs = 0;
     HdTargetStats st = {};
     const bool ok = run_watched(name, 0, d, size, &funcs, fn, &st, "replay_crash.bin");
+    if (!ok) {
+        printf("exception %08X at exe+0x%llX, called from", s_exc_code, (unsigned long long)s_exc_rva);
+        for (u64 r : s_exc_stack) if (r) printf(" 0x%llX", (unsigned long long)r);
+        printf("\n");
+    }
     printf("replay %s on %s: %s, %.1f ms, commit peak +%llu MiB\n", name, file, ok ? "ok" : "FAILED", st.ms,
            (unsigned long long)(st.peak / MiB));
     free(d);

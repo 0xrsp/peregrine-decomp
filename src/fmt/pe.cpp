@@ -515,6 +515,26 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
     if (oh.subsystem >= 10 && oh.subsystem <= 13) img->abi = ABI_UEFI;       // EFI application / drivers / ROM
 
     img->mem_size = align_up(oh.size_of_image, 4096);
+    {
+        // SizeOfImage far past the last section maps nothing but zeros: clamp it (a corrupt / hostile header would
+        // otherwise commit up to 2 GiB here and as much again in the analysis byte map).
+        u64 need = oh.size_of_headers ? oh.size_of_headers : 4096;
+        const u32 align = 4096;         // pages (a garbage SectionAlignment must not inflate the bound)
+        const u32 nsec_scan = fh.NumberOfSections < MAX_SECTIONS ? fh.NumberOfSections : MAX_SECTIONS;
+        for (u32 i = 0; i < nsec_scan; ++i) {
+            IMAGE_SECTION_HEADER sh;
+            if (!file_read(data, size, opt_off + fh.SizeOfOptionalHeader + (u64)i * sizeof(sh), &sh, sizeof(sh))) break;
+            const u64 vs = sh.Misc.VirtualSize ? sh.Misc.VirtualSize : sh.SizeOfRawData;
+            const u64 end = (u64)sh.VirtualAddress + ((vs + align - 1) / align) * align;
+            if (sh.VirtualAddress < img->mem_size && end > need) need = end;
+        }
+        need = (need + 4095) & ~4095ull;
+        if (need + 16 * MiB < img->mem_size) {
+            warn(img, "SizeOfImage 0x%X far past the last section (0x%llX): clamped", oh.size_of_image,
+                 (unsigned long long)need);
+            img->mem_size = (u32)need;
+        }
+    }
     img->mem = (u8*)VirtualAlloc(nullptr, img->mem_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!img->mem) {
         snprintf(err, err_cap, "out of memory for a 0x%X byte image", img->mem_size);

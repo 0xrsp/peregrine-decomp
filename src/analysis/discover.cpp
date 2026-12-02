@@ -158,7 +158,10 @@ static void dc_init(Builder* b) {
     for (u32 i = 0; i < img->seg_count; ++i) {
         const Segment& s = img->segs[i];
         if (!(s.flags & (SEG_EXEC | SEG_CODE))) continue;
-        const u64 end = (u64)s.rva + s.vsize > img->mem_size ? img->mem_size : (u64)s.rva + s.vsize;
+        u64 end = (u64)s.rva + s.vsize > img->mem_size ? img->mem_size : (u64)s.rva + s.vsize;
+        // Only the bytes the file supplies (+ a page): the zero-fill tail of a section with a huge VirtualSize cost
+        // 8 bytes of cache per byte (GiBs for a corrupt header). Code decoded past the span is simply not cached.
+        if (s.file_size && s.file_size < s.vsize && (u64)s.rva + s.file_size + 4096 < end) end = (u64)s.rva + s.file_size + 4096;
         if (s.rva < lo) lo = s.rva;
         if (end > hi) hi = (Rva)end;
     }

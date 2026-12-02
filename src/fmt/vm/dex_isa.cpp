@@ -378,7 +378,8 @@ void put_index(const IsaCtx* c, const DexFile* f, const DexInsn& in, const VmIns
             const u32 n = dex_string_text(mem, f, in.index, s, sizeof(s));
             u32 k = 0;
             buf[k++] = '"';
-            for (u32 i = 0; i < n && k + 8 < sizeof(buf); ++i) {
+            // Room for the longest escape (6), the "..." and the closing quote: a long literal overflowed by one.
+            for (u32 i = 0; i < n && i < sizeof(s) && k + 12 < sizeof(buf); ++i) {
                 const u8 ch = (u8)s[i];
                 if (ch == '"' || ch == '\\') { buf[k++] = '\\'; buf[k++] = (char)ch; }
                 else if (ch == '\n') { buf[k++] = '\\'; buf[k++] = 'n'; }

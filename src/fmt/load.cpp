@@ -49,7 +49,8 @@ static thread_local u32 t_depth;        // nested image_load calls (members of m
 // (ar members, fat slices, zip / UEFI members by name keep their loaders): '!' paths, and payloads of native programs.
 static bool member_via_ct(const u8* data, u64 size, const char* member) {
     if (strchr(member, '!')) return true;
-    if (container_detect(data, size) != CT_NONE) return false;
+    const u8 kind = container_detect(data, size);
+    if (kind != CT_NONE) return kind > CT_FAT;      // registry rows (fmt/ct.h) have no member loader of their own
     if (size >= 16 && !memcmp(data, "dyld_v1", 7)) return false;          // dyld shared cache images: macho_load
     const Format f = image_detect(data, size);
     if (f == FMT_MACHO && size >= 4 && (rd32(data) == 0xBEBAFECA || rd32(data) == 0xBFBAFECA)) return false;

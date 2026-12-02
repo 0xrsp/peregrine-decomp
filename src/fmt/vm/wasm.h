@@ -231,6 +231,8 @@ u32 wasm_local_name(const WasmInfo* w, u32 func, u32 index);
 bool wasm_dwarf_sections(const Image* img, DwarfSections* out);
 // Bias to add to a DWARF address to get an Rva (code_off), 0 for other images.
 u64 wasm_dwarf_bias(const Image* img);
+// Rva of a DWARF code address; a function's low_pc (its body start: size + locals) snaps to the first instruction.
+Rva wasm_dwarf_rva(const Image* img, u64 addr);
 
 // ---- JS embedding (wasm_js.cpp) ----
 

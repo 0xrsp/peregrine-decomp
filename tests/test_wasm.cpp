@@ -376,3 +376,100 @@ u8* seed_wasm_simd(u64* size) {
 
 FUZZ_TARGET(s_fuzz_wasm, "wasm module (mvp)", seed_wasm, nullptr);
 FUZZ_TARGET(s_fuzz_wasm_eh, "wasm module (exceptions)", seed_wasm_simd, nullptr);
+
+namespace {
+u32 b64_encode(const u8* d, u32 n, char* out) {
+    static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    u32 o = 0;
+    for (u32 i = 0; i < n; i += 3) {
+        const u32 v = (u32)d[i] << 16 | (i + 1 < n ? (u32)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+        out[o++] = A[v >> 18 & 63];
+        out[o++] = A[v >> 12 & 63];
+        out[o++] = i + 1 < n ? A[v >> 6 & 63] : '=';
+        out[o++] = i + 2 < n ? A[v & 63] : '=';
+    }
+    out[o] = 0;
+    return o;
+}
+
+char* js_with_wasm(const u8* mod, u64 size, int* len) {
+    char* js = (char*)malloc(size * 2 + 512);
+    char* b64 = (char*)malloc(size * 2 + 8);
+    if (!js || !b64) { free(js); free(b64); return nullptr; }
+    b64_encode(mod, (u32)size, b64);
+    *len = sprintf(js, "const a=1;\nconst w = \"data:application/wasm;base64,%s\";\n"
+                       "const b = Uint8Array.from([ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 ]);\n"
+                       "const c = [0,97,115,108,1,0,0,0]; // not wasm\n", b64);
+    free(b64);
+    return js;
+}
+
+u8* seed_js(u64* size) {
+    char path[512];
+    mgfx_path("wasm/wat/tail_multivalue.wasm", path, sizeof(path));
+    u64 n;
+    u8* mod = mgfx_read(path, &n);
+    if (!mod) return nullptr;
+    int len = 0;
+    char* js = js_with_wasm(mod, n, &len);
+    free(mod);
+    *size = (u64)len;
+    return (u8*)js;
+}
+
+void run_js(const u8* d, u64 n) {
+    WasmJsHit hits[16];
+    const u32 nh = wasm_js_scan(d, n, hits, 16);
+    u8 buf[4096];
+    for (u32 i = 0; i < nh; ++i) wasm_js_decode(d, n, &hits[i], buf, sizeof(buf));
+    LoadOptions lo = {};
+    lo.member = "wasm_0.wasm";
+    Program p;
+    char err[256];
+    if (program_open_buffer(&p, d, n, "fuzz.js", err, sizeof(err), &lo)) program_close(&p);
+}
+}  // namespace
+
+FUZZ_TARGET(s_fuzz_wasm_js, "wasm in JS", seed_js, run_js);
+
+TEST(test_wasm_js_embed, "wasm: modules embedded in JS (base64, arrays), nested in a zip") {
+    char path[512];
+    mgfx_path("wasm/wat/tail_multivalue.wasm", path, sizeof(path));
+    u64 size;
+    u8* mod = mgfx_read(path, &size);
+    if (!mod) { CHECK(false); return; }
+    int n = 0;
+    char* js = js_with_wasm(mod, size, &n);
+    if (!js) { free(mod); return; }
+    WasmJsHit hits[8];
+    const u32 nh = wasm_js_scan((const u8*)js, (u64)n, hits, 8);
+    CHECKF(nh == 2 && hits[0].kind == 0 && hits[1].kind == 2, "%u hits", nh);
+    if (nh >= 1) {
+        u8* back = (u8*)malloc(size + 16);
+        CHECK(back && wasm_js_decode((const u8*)js, (u64)n, &hits[0], back, size + 16) == size && !memcmp(back, mod, size));
+        free(back);
+    }
+    // opened as a member, directly and through a zip
+    const TestZipEntry es[] = { { "dist/app.js", (const u8*)js, (u64)n } };
+    u64 zsize;
+    u8* zip = test_zip_build(es, 1, &zsize);
+    const struct { const u8* d; u64 n; const char* member; bool full; } opens[] = {
+        { (const u8*)js, (u64)n, "wasm_0.wasm", true }, { zip, zsize, "dist/app.js!wasm_0.wasm", true },
+        { zip, zsize, "dist/app.js!wasm_1.wasm", false } };
+    for (const auto& o : opens) {
+        LoadOptions lo = {};
+        lo.member = o.member;
+        Program p;
+        char err[256];
+        const bool ok = program_open_buffer(&p, o.d, o.n, "app", err, sizeof(err), &lo);
+        CHECKF(ok, "%s: %s", o.member, err);
+        if (!ok) continue;
+        const WasmInfo* w = wasm_info_of(&p.img);
+        CHECK(p.img.format == FMT_WASM && w);
+        if (w && o.full) CHECKF(w->func_count == 5 && p.img.vm->by_code_count == 5, "%s: %u functions", o.member, w->func_count);
+        program_close(&p);
+    }
+    free(zip);
+    free(js);
+    free(mod);
+}

@@ -1171,3 +1171,20 @@ u64 wasm_dwarf_bias(const Image* img) {
     const WasmInfo* w = wasm_info_of(img);
     return w ? w->code_off : 0;
 }
+
+Rva wasm_dwarf_rva(const Image* img, u64 addr) {
+    const WasmInfo* w = wasm_info_of(img);
+    if (!w || addr > 0xFFFFFFFFull - w->code_off) return RVA_NONE;
+    const Rva rva = (Rva)(addr + w->code_off);
+    u32 lo = w->func_imports, hi = w->func_count;      // last defined function whose body starts at or before rva
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (w->funcs[mid].body <= rva) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo > w->func_imports) {
+        const WasmFunc& f = w->funcs[lo - 1];
+        if (f.blk_count && f.first_blk < w->blk_count && rva < w->blks[f.first_blk].start) return w->blks[f.first_blk].start;
+    }
+    return rva < img->mem_size ? rva : RVA_NONE;
+}

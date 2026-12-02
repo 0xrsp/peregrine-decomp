@@ -329,6 +329,22 @@ u32 lk_compare(LkRun* k, const EmuCpu& pre, const EmuCpu& nat, const EmuCpu& emu
             lk_xmm_str(c, sizeof(c), emu.xmm[i]);
             lk_diff(d, "xmm%u: pre %s host %s emu %s", i, a, b, c);
         }
+    // bits 128..511 of zmm0-15, zmm16-31 and k0-7 (zero when the host has no AVX / AVX-512 state)
+    for (u32 i = 0; i < 16; ++i) {
+        if (memcmp(&nat.ymmh[i], &emu.ymmh[i], 16)) {
+            char a[40], b[40], c[40];
+            lk_xmm_str(a, sizeof(a), pre.ymmh[i]);
+            lk_xmm_str(b, sizeof(b), nat.ymmh[i]);
+            lk_xmm_str(c, sizeof(c), emu.ymmh[i]);
+            lk_diff(d, "ymm%u[255:128]: pre %s host %s emu %s", i, a, b, c);
+        }
+        if (memcmp(nat.zmmh[i], emu.zmmh[i], 32)) lk_diff(d, "zmm%u[511:256] differs", i);
+        if (memcmp(&nat.hi16[i], &emu.hi16[i], 64)) lk_diff(d, "zmm%u differs", i + 16);
+    }
+    for (u32 i = 0; i < 8; ++i)
+        if (nat.k[i] != emu.k[i])
+            lk_diff(d, "k%u: pre %llx host %llx emu %llx", i, (unsigned long long)pre.k[i], (unsigned long long)nat.k[i],
+                    (unsigned long long)emu.k[i]);
     if (nat.mxcsr != emu.mxcsr) lk_diff(d, "mxcsr: pre %x host %x emu %x", pre.mxcsr, nat.mxcsr, emu.mxcsr);
     if (nat.fcw != emu.fcw) lk_diff(d, "fcw: pre %x host %x emu %x", pre.fcw, nat.fcw, emu.fcw);
     if (nat.fsw != emu.fsw) lk_diff(d, "fsw: pre %x host %x emu %x", pre.fsw, nat.fsw, emu.fsw);

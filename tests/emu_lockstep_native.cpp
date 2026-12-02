@@ -832,6 +832,42 @@ const char* lk_native_error(const LkNative* n) {
     return n ? n->err : "";
 }
 
+namespace {
+
+// The AVX / AVX-512 state beyond the CONTEXT's xmm registers: ymm / zmm upper parts, zmm16-31, k0-7 (XSTATE features
+// the OS enabled; a feature missing from the context's mask is in its init state, all zero).
+bool lk_get_xstate(LkNative* n, EmuCpu* out) {
+    static const DWORD64 want = XSTATE_MASK_AVX | XSTATE_MASK_AVX512;
+    static DWORD64 mask = ~0ull;
+    if (mask == ~0ull) mask = GetEnabledXStateFeatures() & want;
+    if (!mask) return true;
+    alignas(64) static u8 buf[16384];
+    DWORD len = sizeof(buf);
+    CONTEXT* c = nullptr;
+    if (!InitializeContext2(buf, CONTEXT_XSTATE, &c, &len, mask) || !SetXStateFeaturesMask(c, mask) ||
+        !GetThreadContext(n->pi.hThread, c)) {
+        lk_fail(n, "GetThreadContext (XSTATE) failed (%lu)", GetLastError());
+        return false;
+    }
+    DWORD64 have = 0;
+    if (!GetXStateFeaturesMask(c, &have)) have = 0;
+    auto feature = [&](DWORD id, void* dst, DWORD size) {
+        DWORD l = 0;
+        const void* p = (have >> id) & 1 ? LocateXStateFeature(c, id, &l) : nullptr;
+        if (p && l >= size) memcpy(dst, p, size);
+        else memset(dst, 0, size);
+    };
+    if (mask & XSTATE_MASK_AVX) feature(XSTATE_AVX, out->ymmh, sizeof(out->ymmh));
+    if (mask & XSTATE_MASK_AVX512) {
+        feature(XSTATE_AVX512_KMASK, out->k, sizeof(out->k));
+        feature(XSTATE_AVX512_ZMM_H, out->zmmh, sizeof(out->zmmh));
+        feature(XSTATE_AVX512_ZMM, out->hi16, sizeof(out->hi16));
+    }
+    return true;
+}
+
+}  // namespace
+
 bool lk_native_get(LkNative* n, EmuCpu* out) {
     if (n->main_gone || !lk_get_ctx(n)) return false;
     const CONTEXT* c = &n->ctx;
@@ -859,7 +895,7 @@ bool lk_native_get(LkNative* n, EmuCpu* out) {
     out->fip = (u64)f->ErrorOffset | (u64)f->ErrorSelector << 32;
     out->fdp = (u64)f->DataOffset | (u64)f->DataSelector << 32;
     memcpy(out->st, f->FloatRegisters, sizeof(out->st));
-    return true;
+    return lk_get_xstate(n, out);
 }
 
 bool lk_native_set(LkNative* n, const EmuCpu* in) {

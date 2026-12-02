@@ -31,7 +31,8 @@ constexpr u32 ST_RFLAGS = 128, ST_MXCSR = 136, ST_K = 144, ST_ZMM = 256, ST_FX =
 // Stub region: code (prefix, instruction, suffix) in the first two pages, the shared exit at OFF_EXIT, then the
 // input / output state blocks and the host save area.
 constexpr u64 CODE_SIZE = 0x2000;
-constexpr u64 OFF_EXIT = 0x1E00;                // restore + return (also the fault landing pad)
+constexpr u64 OFF_FSTORE = 0x1A00;             // fault landing pad: store the vector / opmask registers, then exit
+constexpr u64 OFF_EXIT = 0x1E00;                // restore + return
 constexpr u64 OFF_IN = 0x2000, OFF_OUT = 0x3000, OFF_HOST = 0x4000, STUB_SIZE = 0x5000;
 constexpr u64 HOST_RSP = 0, HOST_MXCSR = 8, HOST_XMM = 0x10, HOST_FX = 0x200;
 constexpr u64 DATA_SIZE = 0x2000;               // two RW pages, then a no-access guard page
@@ -205,7 +206,7 @@ LONG CALLBACK ed_veh(EXCEPTION_POINTERS* ep) {
     g_fault.info0 = x->NumberParameters > 0 ? x->ExceptionInformation[0] : 0;
     g_fault.info1 = x->NumberParameters > 1 ? x->ExceptionInformation[1] : 0;
     g_fault.ctx = *c;
-    c->Rip = s + OFF_EXIT;
+    c->Rip = s + OFF_FSTORE;
     c->Rsp = *(u64*)(g_host.stub + OFF_HOST + HOST_RSP);
     c->EFlags &= ~(u32)(EMU_TF | EMU_DF);
     return EXCEPTION_CONTINUE_EXECUTION;
@@ -286,7 +287,7 @@ u64 build_stub(const u8* insn, u32 insn_len) {
     for (u32 i = 0; i < 16; ++i)
         if (i != 4) APPEND("mov %s, qword ptr [0x%llX]\n", GPR_NAMES[i], in + i * 8);
     const u32 p = put_asm(s, buf);
-    if (!p || p + insn_len >= OFF_EXIT) return 0;
+    if (!p || p + insn_len >= OFF_FSTORE) return 0;
     const u64 at = s + p;
     memcpy(g_host.stub + p, insn, insn_len);
     // suffix: store the guest state, back to the host stack, shared exit
@@ -299,7 +300,12 @@ u64 build_stub(const u8* insn, u32 insn_len) {
     APPEND("fxsave64 [0x%llX]\n", out + ST_FX);
     APPEND("jmp 0x%llX\n", s + OFF_EXIT);
     const u32 q = put_asm(at + insn_len, buf);
-    if (!q || at + insn_len + q > s + OFF_EXIT) return 0;
+    if (!q || at + insn_len + q > s + OFF_FSTORE) return 0;
+    // fault landing pad: the vector / opmask registers as the fault left them (gathers / scatters complete elements)
+    len = 0;
+    append_vec(buf, len, sizeof(buf), out, true);
+    APPEND("jmp 0x%llX\n", s + OFF_EXIT);
+    if (!put_asm(s + OFF_FSTORE, buf)) return 0;
     // exit: restore the host state
     len = 0;
     APPEND("fxrstor64 [0x%llX]\n", host + HOST_FX);
@@ -486,6 +492,31 @@ bool fx_differs(EdRun* r, u32 iter, const EdState& in, const u8* nat, const u8* 
     return false;
 }
 
+// Compares the vector registers (host width) and k0-7.
+bool vec_differs(EdRun* r, u32 iter, const EdState& in, const EdState& nat, const EmuCpu* c, const char* when) {
+    for (u32 i = 0; i < g_cpu.vec_count; ++i) {
+        EmuZmm z;
+        emu_vreg_get(c, i, &z);
+        if (memcmp(nat.zmm[i], z.b, g_cpu.vec_bytes)) {
+            char a[160], b[160], p[160];
+            hex_bytes(a, sizeof(a), nat.zmm[i], g_cpu.vec_bytes);
+            hex_bytes(b, sizeof(b), z.b, g_cpu.vec_bytes);
+            hex_bytes(p, sizeof(p), in.zmm[i], g_cpu.vec_bytes);
+            report(r, iter, in, "%s%cmm%u native %s vs emulator %s (input %s)", when,
+                   g_cpu.avx512 ? 'z' : g_cpu.avx ? 'y' : 'x', i, a, b, p);
+            return true;
+        }
+    }
+    if (g_cpu.avx512)
+        for (u32 i = 0; i < 8; ++i)
+            if (nat.k[i] != c->k[i]) {
+                report(r, iter, in, "%sk%u native %llX vs emulator %llX (input %llX)", when, i,
+                       (unsigned long long)nat.k[i], (unsigned long long)c->k[i], (unsigned long long)in.k[i]);
+                return true;
+            }
+    return false;
+}
+
 // One random state, both sides, compare. Returns false when the form must stop (unimplemented / setup failure).
 bool iterate(EdRun* r, EdRng* rng, u32 iter) {
     Emu* e = &r->emu;
@@ -619,6 +650,8 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
             emu_fx(&e->cpu, efx);
             if (fx_differs(r, iter, in, nfx, efx, "after #XM / #MF: ")) return true;
         }
+        // vector / opmask registers from the fault landing pad (unchanged, or the elements a gather completed)
+        if (vec_differs(r, iter, in, nat, &e->cpu, "after fault: ")) return true;
     } else {
         for (u32 i = 0; i < 16; ++i)
             if (nat.gpr[i] != e->cpu.gpr[i]) {
@@ -634,26 +667,7 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
                    (unsigned long long)mask, (unsigned long long)(in.rflags & COMPARED_FLAGS));
             return true;
         }
-        for (u32 i = 0; i < g_cpu.vec_count; ++i) {
-            EmuZmm z;
-            emu_vreg_get(&e->cpu, i, &z);
-            if (memcmp(nat.zmm[i], z.b, g_cpu.vec_bytes)) {
-                char a[160], b[160], p[160];
-                hex_bytes(a, sizeof(a), nat.zmm[i], g_cpu.vec_bytes);
-                hex_bytes(b, sizeof(b), z.b, g_cpu.vec_bytes);
-                hex_bytes(p, sizeof(p), in.zmm[i], g_cpu.vec_bytes);
-                report(r, iter, in, "%cmm%u native %s vs emulator %s (input %s)", g_cpu.avx512 ? 'z' : g_cpu.avx ? 'y' : 'x',
-                       i, a, b, p);
-                return true;
-            }
-        }
-        if (g_cpu.avx512)
-            for (u32 i = 0; i < 8; ++i)
-                if (nat.k[i] != e->cpu.k[i]) {
-                    report(r, iter, in, "k%u native %llX vs emulator %llX (input %llX)", i, (unsigned long long)nat.k[i],
-                           (unsigned long long)e->cpu.k[i], (unsigned long long)in.k[i]);
-                    return true;
-                }
+        if (vec_differs(r, iter, in, nat, &e->cpu, "")) return true;
         if (nat.mxcsr != e->cpu.mxcsr) {
             report(r, iter, in, "mxcsr native %X vs emulator %X", nat.mxcsr, e->cpu.mxcsr);
             return true;

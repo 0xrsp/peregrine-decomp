@@ -142,8 +142,11 @@ u32 op_stmxcsr(Emu* e, const EmuInsn* in) {
     return EMU_EX_NEXT;
 }
 
-// No MMX state: emms only has to exist (it empties the x87 tag word).
+// emms: #MF while an unmasked x87 exception is pending (it waits like other x87 instructions; measured on Zen 4),
+// else TOP = 0 (the MMX transition) and every register tagged empty.
 u32 op_emms(Emu* e, const EmuInsn*) {
+    if (e->cpu.fsw & ~e->cpu.fcw & 0x3F) return emu_raise(e, EMU_EXC_MF);
+    emu_mmx_enter(&e->cpu);
     e->cpu.ftw = 0;
     return EMU_EX_NEXT;
 }
@@ -247,8 +250,11 @@ const EmuOpRow s_sse_mov_rows[] = {
     { ZYDIS_MNEMONIC_MOVMSKPD, op_movmsk, 8 },
     { ZYDIS_MNEMONIC_PMOVMSKB, op_movmsk, 1 },
     { ZYDIS_MNEMONIC_MASKMOVDQU, op_maskmovdqu },
+    { ZYDIS_MNEMONIC_VMASKMOVDQU, op_maskmovdqu },      // VEX.128: the same (no register written)
     { ZYDIS_MNEMONIC_LDMXCSR, op_ldmxcsr },
     { ZYDIS_MNEMONIC_STMXCSR, op_stmxcsr },
+    { ZYDIS_MNEMONIC_VLDMXCSR, op_ldmxcsr },
+    { ZYDIS_MNEMONIC_VSTMXCSR, op_stmxcsr },
     { ZYDIS_MNEMONIC_EMMS, op_emms },
     { ZYDIS_MNEMONIC_FXSAVE, op_fxsave, 0 },
     { ZYDIS_MNEMONIC_FXSAVE64, op_fxsave, 1 },

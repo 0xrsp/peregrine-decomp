@@ -1709,6 +1709,21 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
             tok(O, DTK_PUNCT, "]");
             return;
         }
+        // inside a bytecode variable whose address is taken (collect_escaped): ((char *)&x + n)
+        const auto* vmi = O->f->vm;
+        if (vmi && vmi->esc_stride && off < 0)
+            for (u32 i = 0; i < O->vars.count; ++i) {
+                const OutVar& ev = O->vars.data[i];
+                if (ev.kind != VK_ESC || off <= ev.off || off >= ev.off + (i64)vmi->esc_stride) continue;
+                tok(O, DTK_PUNCT, "((");
+                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_PUNCT, " *)&");
+                tok(O, DTK_VAR, var_name(O, i), i);
+                sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
+                tokf(O, DTK_NUMBER, NONE, "%lld", (long long)(off - ev.off));
+                tok(O, DTK_PUNCT, ")");
+                return;
+            }
         char nb[48];
         stack_slot_name(nb, sizeof(nb), off, 1);
         tokf(O, DTK_VAR, NONE, "&%s", nb);
@@ -3905,6 +3920,13 @@ static void collect_escaped(OutState* O) {
             is_end_addr(f, off)) {
             i = j;
             continue;
+        }
+        // bytecode: bytes inside the slot of a variable whose address is taken (`*((byte *)&x + 1)`) belong to it
+        if (f->vm && f->vm->esc_stride && off < 0 && (-off) % f->vm->esc_stride) {
+            const i32 st = (i32)f->vm->esc_stride, base = -(((-off) + st - 1) / st) * st;
+            bool has_base = false;
+            for (u32 k = 0; k < O->vars.count && !has_base; ++k) has_base = O->vars.data[k].kind == VK_ESC && O->vars.data[k].off == base;
+            if (has_base) { i = j; continue; }
         }
         char nb[48];
         stack_slot_name(nb, sizeof(nb), off, 1);

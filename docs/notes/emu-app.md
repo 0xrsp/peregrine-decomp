@@ -83,6 +83,8 @@ functions, 100 M / 30 s for processes; per-run `--max-insns` / `--time-ms`, time
 - The first time the panels open without a saved place, a column right of the listing is split off (Emulator /
   Registers above, Call stack / Breakpoints / Snapshots / Emu threads below); memory / trace / console join the Hex
   view. ImGui's ini keeps the places afterwards.
+- A session started elsewhere (palette, an agent on the GUI's MCP pipe) opens the panels too, and runs made there move
+  the listing like the GUI's own.
 - When a run stops, the active listing moves to pc (rebased; no history entry) and the graph follows it. Listing and
   graph rows get marks: pc (yellow row, orange gutter bar), breakpoint (red row and bar; disabled: red outline),
   executed (green gutter bar).

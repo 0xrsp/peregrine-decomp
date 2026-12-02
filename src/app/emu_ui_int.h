@@ -51,6 +51,9 @@ struct EmuUiState {
     // snapshots panel
     char snap_name[48];
     char last_event[300];
+    // sessions started / runs made elsewhere (palette, an agent on the MCP pipe): show them
+    u32 seen_serial;
+    u32 seen_runs;
 };
 extern EmuUiState g_emu_ui;
 

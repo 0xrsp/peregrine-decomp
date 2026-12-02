@@ -60,6 +60,8 @@ EmuAppSess* sess_new(CmdCtx* ctx, CmdOut* o, u32* slot_out) {
     s->prog = ctx->prog;
     s->img_mem = img->mem;
     s->next_snap = 1;
+    static u32 s_serial;
+    s->serial = ++s_serial;
     s->cov_bytes = img->mem_size;
     s->cov = (u8*)calloc(1, (img->mem_size >> 3) + 1);
     if (!s->cov) {

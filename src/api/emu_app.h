@@ -80,6 +80,7 @@ struct EmuAppSess {
     u64 insns_total;        // instructions retired by every run of the session
     u32 runs;
     u32 version;            // bumped by every change of the session (views cache by it)
+    u32 serial;             // unique per session started in this process (views tell sessions apart by it)
     Vec<EmuAppSnap> snaps;
     u32 next_snap;
 };

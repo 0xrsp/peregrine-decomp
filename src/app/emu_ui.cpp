@@ -459,7 +459,31 @@ void emu_ui_menu() {
     ImGui::EndMenu();
 }
 
+// A session the panels haven't seen (started from the palette or by an agent on the GUI's MCP pipe) opens the panels;
+// runs made there move the listing to pc like the GUI's own.
+void watch_session() {
+    EmuUiState& u = g_emu_ui;
+    EmuAppSess* s = emu_ui_sess();
+    if (!s) return;
+    if (s->serial != u.seen_serial) {
+        u.seen_serial = s->serial;
+        u.seen_runs = s->runs;
+        static const u8 panels[] = { EMP_MAIN, EMP_REGS, EMP_STACK, EMP_MEM, EMP_BPS, EMP_TRACE };
+        for (u8 p : panels) emu_ui_open(p, false);
+        if (s->mode == EMU_APP_SANDBOX) {
+            emu_ui_open(EMP_CONSOLE, false);
+            emu_ui_open(EMP_THREADS, false);
+        }
+        if (!u.last_event[0] || u.prev_sess != s) snprintf(u.last_event, sizeof(u.last_event), "%s", s->t.last.msg);
+        follow_pc(s);
+    } else if (s->runs != u.seen_runs) {
+        u.seen_runs = s->runs;
+        follow_pc(s);
+    }
+}
+
 void emu_ui_draw() {
+    watch_session();
     draw_popup();
     emu_panels_draw();
     emu_mem_view_draw();

@@ -1,7 +1,7 @@
 // Bytecode decompilation over large real-world modules from the local corpus (%PEREGRINE_CORPUS%; skipped with a
 // note when absent): System.Private.CoreLib (CIL), a d8 dex of build-tools' own classes, rt.jar (JVM). Every function
 // of a sample (every n-th method) must decompile or fail with a reason; failure count, timings and the slowest
-// function are printed for docs/notes/mg-t4.md.
+// function are printed for docs/MANAGED.md §3.
 #include "test_vl.h"
 #include "core/timer.h"
 #include "decomp/decomp.h"

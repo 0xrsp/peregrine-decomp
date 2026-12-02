@@ -1,4 +1,4 @@
-// Java class files and jars as VM modules (docs/MANAGED.md §3.4, notes/mg-found.md §2): the "Java class" format row.
+// Java class files and jars as VM modules (docs/MANAGED.md §3.4, §2.12): the "Java class" format row.
 // A flat .class file or every *.class member of a jar / war / ear / Spring Boot jar (one bundle image) fills one
 // VmModule: a VmType per class, its fields and methods (code = the Code attribute's bytes), exception tables as VmEh
 // clauses, CONSTANT_String literals. When the last member is loaded, every class's constant pool is resolved against

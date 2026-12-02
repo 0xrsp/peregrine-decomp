@@ -1,4 +1,4 @@
-// More mutation-fuzz targets (docs/MANAGED.md §2.10 / §5, docs/notes/mg-harden.md): every parser that had no target
+// More mutation-fuzz targets (docs/MANAGED.md §2.10 / §5, DESIGN.md §11): every parser that had no target
 // seeded from a real fixture gets one here. Two run bodies:
 //  - hd_run_all: the default body (open + analyse + format + every provider) plus every member of every container
 //    extracted, and one level of nested containers listed and extracted (CFB chains, cabinets, solid blocks ...).

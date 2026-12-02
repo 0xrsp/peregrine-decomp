@@ -1,4 +1,4 @@
-// Decompiling bytecode functions (docs/MANAGED.md §2.8, notes docs/notes/mg-t4.md): the ISA's front end (ir/vl.h)
+// Decompiling bytecode functions (docs/MANAGED.md §2.8): the ISA's front end (ir/vl.h)
 // builds pre-SSA PIR with exact call arguments and return values, then the shared pipeline runs without the native
 // call / return recovery (pruning, return-register guessing, register joins, value-set analysis): SSA, the data-flow
 // passes, idioms (magic divisions in wasm), readability folds and the C emitter.

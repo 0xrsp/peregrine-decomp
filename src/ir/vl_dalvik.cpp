@@ -1,4 +1,4 @@
-// Dalvik front end of the decompiler (docs/MANAGED.md §2.8 / §3.3 T4, notes docs/notes/mg-t4.md). Dalvik is register
+// Dalvik front end of the decompiler (docs/MANAGED.md §2.8 / §3.3 T4). Dalvik is register
 // based, so there is no stack to simulate: every register is an LS_VAR location per width (a 32-bit view and a 64-bit
 // view of the pair starting there: verified code never reads a register at the other width than it wrote), the
 // parameters (the last `ins` registers) are LS_VAR [0, nparams) copied into their registers at entry. Registers are

@@ -1,5 +1,5 @@
 #pragma once
-// GraalVM native-image runtime metadata (docs/notes/mg-aot-graal.md, MANAGED.md §3.7): the image heap
+// GraalVM native-image runtime metadata (docs/MANAGED.md §3.7): the image heap
 // (.svm_heap, PE ".svm_hea"), its object layout (header / hub encoding, reference compression, String fields),
 // hubs (DynamicHub = java.lang.Class objects) with their class names, and java.lang.String literals (Latin-1 /
 // UTF-16 coder). The layout is not read from version tables: it is derived from the heap itself, anchored on the

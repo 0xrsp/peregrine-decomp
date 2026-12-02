@@ -2,7 +2,7 @@
 //   peregrine-tests                 run all tests (with a short fuzz pass)
 //   peregrine-tests -v              also list every missed / extra function
 //   peregrine-tests --fuzz N [S] [--only a,-b] [--hang-ms T] [--alloc-mib M] [--mem-mib L] [--keep-current]
-//                                   only fuzz: N mutations per fixture / target, seed S (docs/notes/mg-harden.md)
+//                                   only fuzz: N mutations per fixture / target, seed S (docs/DESIGN.md §11)
 //   peregrine-tests --fuzz-list     fuzz target names
 //   peregrine-tests --fuzz-replay <target> <file>   one saved input through a target's body
 //   peregrine-tests --corpus [dir] [--only S] [--tsv file] [--mem-mib L]

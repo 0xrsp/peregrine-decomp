@@ -1,4 +1,4 @@
-# Builds the NativeAOT and GraalVM native-image fixtures (docs/notes/mg-aot-graal.md) into the uncommitted corpus:
+# Builds the NativeAOT and GraalVM native-image fixtures (docs/MANAGED.md §3.6 / §3.7) into the uncommitted corpus:
 #   .corpus\aot\nao_net{8,9,10}_{st,nost}.exe      .NET NativeAOT, with / without stack-trace metadata (StackTraceSupport)
 #   .corpus\graal\gvm{21,25}_{plain,g}.exe (+ .pdb) GraalVM CE native-image, without / with -g
 # The images are 0.8-15 MB (over the 256 KiB commit cap); tests find them through %PEREGRINE_CORPUS% and skip

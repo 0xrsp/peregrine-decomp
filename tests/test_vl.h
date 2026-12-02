@@ -1,5 +1,5 @@
 #pragma once
-// Helpers shared by the bytecode CFG / lifting tests (test_vl_*.cpp, docs/notes/mg-t4.md): load a fixture into a
+// Helpers shared by the bytecode CFG / lifting tests (test_vl_*.cpp): load a fixture into a
 // program + analysis, find a function by name.
 #include "test.h"
 #include "analysis/program.h"

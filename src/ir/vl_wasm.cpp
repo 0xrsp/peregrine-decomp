@@ -1,4 +1,4 @@
-// WebAssembly front end of the decompiler (docs/MANAGED.md §2.8, notes docs/notes/mg-t4.md). One linear pass over the
+// WebAssembly front end of the decompiler (docs/MANAGED.md §2.8). One linear pass over the
 // function in analysis block order, as the wasm validation algorithm does it: an operand stack of PIR temporaries and
 // a control stack of frames (function / block / loop / if / try). Locals are LS_VAR locations (parameters first,
 // declared locals zero-initialized at entry); values a branch carries to a label (block results, loop parameters) go

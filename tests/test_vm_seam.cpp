@@ -1,7 +1,7 @@
 // The ISA / module / format seam (docs/MANAGED.md §2.3-2.5) proved with a toy bytecode: a format row (flat file +
 // bundle members), an ISA row (decoder, formatter, switch targets), an image hook for a mixed image, and what the
 // rest of the tool makes of them (functions with exact extents, blocks / edges, xrefs, imports, strings, listing
-// text). This file is also the worked example of docs/notes/mg-found.md.
+// text). This file is also the worked example of docs/MANAGED.md §2.12.
 //
 // Toy file ("TOYB"), little-endian:
 //   0  "TOYB"   4 u16 methods   6 u16 strings   8 u16 refs   10 u16 entry method (0xFFFF none)

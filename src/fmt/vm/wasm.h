@@ -1,7 +1,7 @@
 #pragma once
 // WebAssembly (docs/MANAGED.md §3.1, M17): module reader (wasm_load.cpp), instruction decoder + text-format style
 // formatter (wasm_ops.cpp, the ISA_WASM row), manifest / metadata providers (wasm_mf.cpp) and wasm modules embedded
-// in JS / HTML (wasm_js.cpp, CT_JS_EMBED). Notes: docs/notes/mg-wasm.md.
+// in JS / HTML (wasm_js.cpp, CT_JS_EMBED).
 //
 // Address model (flat layout, MANAGED.md §2.3): Rva = file offset for the module bytes; then a ".memory" segment
 // holding linear memory 0 (active data segments with constant offsets copied in at mem_base + offset), a ".globals"

@@ -1,4 +1,4 @@
-# Large dex corpus for the Dalvik loader / decoder timings (docs/notes/mg-dalvik.md): d8 compiles build-tools' own
+# Large dex corpus for the Dalvik loader / decoder timings (docs/MANAGED.md §3.3): d8 compiles build-tools' own
 # d8.jar (~20 MB of classes) to multidex, and the dex files are zipped as an apk-like bundle (classes*.dex at the root).
 # Output goes to the uncommitted corpus (%PEREGRINE_CORPUS%\android\, default <checkout>\.corpus\android\).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\gen_dex_corpus.ps1 [-Toolchains <main checkout>\tools\toolchains.ps1] [-Corpus <dir>]

@@ -1,4 +1,4 @@
-// Dalvik decompilation (docs/MANAGED.md §2.8 / §3.3 T4, notes docs/notes/mg-t4.md): the Dalvik front end
+// Dalvik decompilation (docs/MANAGED.md §2.8 / §3.3 T4): the Dalvik front end
 // (ir/vl_dalvik.cpp) on the committed d8 fixtures (api 21 / 26 / 28 release / 36, multidex), content checks, and a
 // mutation-fuzz target that decompiles every method of a mutated dex.
 #include "test_vl.h"

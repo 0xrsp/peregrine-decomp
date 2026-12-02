@@ -1,5 +1,5 @@
 #pragma once
-// .NET NativeAOT runtime metadata (docs/notes/mg-aot-graal.md, MANAGED.md §3.6): the ReadyToRun module header and
+// .NET NativeAOT runtime metadata (docs/MANAGED.md §3.6): the ReadyToRun module header and
 // its sections, rehydration of the dehydrated data (MethodTables, frozen objects) into the image, MethodTables,
 // frozen string literals, type names from the reflection metadata and method names from the stack-trace map.
 // Layouts are pinned per .NET major version (8 / 9 / 10) through the module header's major version.

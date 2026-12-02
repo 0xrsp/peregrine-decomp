@@ -4,8 +4,9 @@ A small, fast, native Windows reverse-engineering tool for x86 code (16 / 32 / 6
 auto-analysis, a decompiler, types, debug info, library signatures, patching and diffing — as a GUI, a command line
 and an MCP server for agents, all over one command table.
 
-Milestones M0–M12 are done: relative feature parity with Ghidra / Binary Ninja for x86 in native formats. What is
-left (scripting, emulator, debugger, open items): [docs/PLAN.md](docs/PLAN.md). Design and measurements:
+Milestones M0–M12 are done: relative feature parity with Ghidra / Binary Ninja for x86 in native formats. Managed,
+bytecode and packaged formats (M13–M18) are built too: [docs/MANAGED.md](docs/MANAGED.md). What is left (scripting,
+emulator, debugger, open items): [docs/PLAN.md](docs/PLAN.md). Design and measurements:
 [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What it does
@@ -13,6 +14,12 @@ left (scripting, emulator, debugger, open items): [docs/PLAN.md](docs/PLAN.md). 
 - **Formats**: PE / PE32+ (incl. resources, Rich, Authenticode, CFG), TE, ELF (executables, shared objects, `.o`,
   `.ko`), COFF `.obj` / `.lib`, `ar` archives, Mach-O (fat, chained fixups, ObjC, dSYM, dyld shared cache), raw
   images and firmware (Intel HEX, S-records, boot sectors, option ROMs, UEFI volumes / capsules, x86-16), zip.
+- **Managed / bytecode**: .NET (CIL, metadata, ReadyToRun, single-file bundles), Java class / jar, Android dex /
+  apk (binary XML, resources, signatures), WebAssembly — disassembly and decompilation; Python `.pyc` (exact `dis`
+  output); Unity IL2CPP, .NET NativeAOT and GraalVM native-image metadata on the x86 analysis.
+- **Wrappers / installers**: PyInstaller (incl. encrypted), py2exe, cx_Freeze, Nuitka, PyOxidizer, NSIS, Inno Setup,
+  MSI / CAB / MSIX, Node SEA / pkg / nexe / Bun / Deno / asar, PAR, OCRA — nested members (`--member a!b`),
+  `extract`, `manifest`, `metadata`.
 - **Analysis**: functions, CFG, xrefs, strings, switch tables, noreturn, thunks, tail calls, SEH / C++ EH, RTTI /
   vtables, stack frames, ObjC, syscalls, crypto constants, library signatures (MSVC CRT / STL). ntdll in ~0.15 s.
 - **Debug info**: own PDB and DWARF 2–5 readers, Go pclntab, MSVC / Itanium / Rust demanglers.

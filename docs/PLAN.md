@@ -1,8 +1,9 @@
 # peregrine-decomp — What's left
 
-Milestones M0–M12 are done (relative parity with Ghidra / Binary Ninja for x86 in native formats). This file lists
+Milestones M0–M12 are done (relative parity with Ghidra / Binary Ninja for x86 in native formats), and so are the
+managed / bytecode / packaged formats M13–M18 + T4 for group A (as built: [MANAGED.md](MANAGED.md)). This file lists
 only the work that remains; remove items as they land. Architecture, decisions and measurements:
-[DESIGN.md](DESIGN.md). Managed / bytecode formats: the draft in [MANAGED.md](MANAGED.md).
+[DESIGN.md](DESIGN.md).
 
 ## Later (in scope, not started)
 
@@ -43,6 +44,74 @@ Designed in DESIGN.md §6.16, §6.18, §6.19.
   (mnemonic) matching.
 - **Diffing**: graph and decompiler side-by-side diffs.
 
+## Managed formats
+
+Leftovers of M13–M18 + T4 ([MANAGED.md](MANAGED.md) §3 per format; units' notes folded 2026-12-02).
+
+- **Foundations**: bundle layout migration by `(member, offset)` (only a warning today); `vm_add_segment` /
+  `vm_module_finish` reallocate `Image.mem` and leave PE import / export name pointers dangling — the .NET hook copies
+  them (`detach_mem_strings`), pyc re-reads through `py_file_marshal`: move the copy into `vm_run_image_hooks` /
+  `vm_module_finish`; user analysis edits (create / delete function, define data) are ignored for bytecode
+  functions; `resources --out`; `extract --prefix` (one folder of a container, also for the GUI); `extract --member
+  "#5"` writes a file named `#5`; MSI names starting with `#` clash with the `#index` member syntax; literal strings
+  ending exactly at the image end fail the analysis-cache bounds check (cache rebuilt); config split apks (no
+  `classes.dex`) are labelled `jar` (`zip_subkind` needs an `AndroidManifest.xml` rule); two marshal readers (pyc
+  loader, wrapper TOC reader) to unify.
+- **Flat images**: a PE section's VirtualSize still commits `Image.mem` + the analysis byte map (~2× VirtualSize):
+  lazily committed image memory + sparse byte map.
+- **Decoders**: bzip2 randomised blocks (≤ 0.9.0); streaming bzip2 / Brotli; LZX DELTA / WIM / CHM; Quantum; CAB
+  `CFDATA` checksums; `brotli_dict.inc` regeneration needs a binary embedding the dictionary.
+- **.NET**: portable-PDB sequence points into `program_line_at` / listing lines; R2R InstanceMethodEntryPoints,
+  import cells / fixups / delay-load thunks, hidden generic-context argument in prototypes; linked manifest
+  resources; external-enum custom-attribute args assumed int32; fixtures for mixed-mode C++/CLI, real obfuscated
+  assemblies, compiler-written `#-`, external portable PDB, `.resources` v1 / serialized types, bundle v1–2,
+  non-Windows / composite R2R.
+- **JVM**: real Launch4j / exe4j / JSmooth / WinRun4J samples (WinRun4J type 688 unverified), exe4j encrypted jars;
+  StackMapTable decoding; jar signature verification; Kotlin `d1` / Scala / Groovy metadata; optionally merge Spring
+  Boot `BOOT-INF/lib` / war `WEB-INF/lib` classes into the outer bundle; record components printed without a space.
+- **Dalvik / Android**: dex 040 / 041 fixtures (041 containers only tested at header level); APK signature
+  verification, SourceStamp, v3.1 lineage, multi-signer v4; Kotlin `@Metadata`, `dalvik.annotation.Signature` in
+  symbols; odex-only opcodes decode as invalid (by design).
+- **Wasm**: `call_indirect` targets from element segments; data segments with non-constant offsets / other memories /
+  passive segments; `.memory` sized from `__heap_base`; external DWARF / source maps; DWARF globals into `.memory`,
+  DWARF locals; component model (nested modules, WIT); GC field names, stringref / stack switching; escaped
+  `"\x00asm"` JS literals, `fetch` URL following; opening a whole-file registry container (`.js`) without `--member`.
+- **Python**: no 2.7 / 3.0–3.4 interpreters for ground truth; pre-release magics decode with the final table; 3.14
+  `show_positions`; Nuitka onefile < 4.x and module names of Nuitka-compiled code; PyInstaller 3.x CFB8 only on
+  crafted archives; Python 2 wrappers untested; py2exe `bundle_files` 1 / 2 python DLL as a member.
+- **NSIS**: BCJ-filtered LZMA; NSIS 1.x / 2.0 betas; non-default header layouts (install types / dir); strings of
+  languages other than the first; non-linear `$OUTDIR` tracking.
+- **Inno**: 6.1–6.6 layouts (no installers to verify), < 5.5.7, disk spanning (`setup-1` slices), wizard images /
+  ISCrypt / decompressor DLLs as members, hash mismatch report in `extract`, ANSI ISCC builds only synthetic,
+  encrypted fixtures (need `ISCrypt.dll` in `.toolchains` or `PG_ISCRYPT`).
+- **MSI / CAB / MSIX**: transform (`.mst`) row decoding and applying transforms / patches; multi-cabinet spans;
+  external cabinets opened from disk; MSIX block-map / signature verification, `.appinstaller` / `.emsix`; IExpress /
+  SFX version label overridden by the cabinet's method text.
+- **Node / Perl / Ruby**: real fixtures for SEA on ELF / Mach-O, Bun appended trailer and < 1.1 layouts, Deno 1.x eszip
+  (listed raw) and the 2.0 VFS spelling, nexe 2–4, vercel pkg, classic OCRA 1.3, perl2exe / PerlApp / Tebako / Ruby
+  Packer markers (unverified); Bun module-format names; `manifest` / `info` on big runtimes wait for the x86
+  analysis of the runtime (minutes) — a manifest without analysis.
+- **IL2CPP**: metadata 104+ and < 24; encrypted metadata (warned only); `il2cpp_init` xref fallback; runtime idioms
+  (`il2cpp_codegen_initialize_runtime_metadata`, null / bounds checks, helper names); field / global types of loaded
+  values in the decompiler; enum constants; typed struct-pointer parameters for PDB / DWARF programs (changes
+  goldens); fixture rebuild on `il2cpp_model.h` changes.
+- **NativeAOT / GraalVM**: generic-instantiation MethodTable names, reflection `InvokeMap` names, MethodTables →
+  types / vtables (virtual-call naming), win-x86 / .NET 7 fixtures; GraalVM method names of stripped images
+  (CodeInfo), Linux ELF / shared libraries / uncompressed references, vtables via hubs; runtime idioms.
+- **T4 (group A)**: wasm EH arms / `try_table`, SIMD folding, stripped `__stack_pointer`; CIL generic substitution
+  of callees, `lock` / `using` / `foreach`, multi-block filters, `stobj` / `initobj` intrinsics; Dalvik / JVM
+  `__concat` recipes, lambdas as `() -> …`, javac / d8 idioms (duplicated `finally`, string / enum switches,
+  try-with-resources, synthetic accessors), `synchronized` regions starting mid-block, StackMapTable / Kotlin types,
+  Dalvik register typing; JVM `jsr` / `ret`; EH approximation (handlers see values as of the try entry).
+- **GUI**: Resources panel; Members expansions forgotten on tab switch, no listing-cursor → member-row sync; check the
+  Members tree on NSIS / Inno / MSI / PyInstaller nesting and the Types tree on jar / apk / pyc; no automated GUI tests.
+- **CLI cosmetics**: `disasm` repeats `ldc` / `const-string` literals as a string comment; `xrefs <file> add` parses a
+  hex-like name as an address; `an_resolve` doesn't search MetaLabels (`xrefs aWithArea`); `strings` prints UTF-16
+  characters above 0xFF as single bytes.
+- **Tests**: no ASan preset (recipe in DESIGN.md §11), longer ASan fuzz runs; bomb tests for NSIS /
+  Inno / CAB streams; IL2CPP / NativeAOT / GraalVM have no `test_hd_fuzz` targets; the debug `fixtures` test peaks
+  at ~16 GB working set.
+
 ## Decompiler leftovers
 
 From the two sweeps over deadlock.exe (DESIGN.md §14: gotos 1 540 → 523, `__insert` 233 → 18, `in_` reads 235 → 10).
@@ -73,5 +142,6 @@ From the two sweeps over deadlock.exe (DESIGN.md §14: gotos 1 540 → 523, `__i
 
 - GitHub remote: same account as ez-pc-bench, public or private? (All work stays on `dev`; `main` only on request.)
 - Icon / branding (ez-pc-bench has `assets/icon.svg` + `tools/make_icon.ps1`).
-- Managed / bytecode / packaged formats: adopt, trim or drop the draft in [MANAGED.md](MANAGED.md) (DESIGN.md §1.2
-  lists these formats as left out)?
+- Managed formats: build the bundle layout migration (user records by `(member, offset)`) before the first
+  `VM_LAYOUT_VERSION` change, or keep the warning? Rename the IL2CPP `--metadata` load option (same name as the
+  `metadata` command) to `--il2cpp-metadata`?

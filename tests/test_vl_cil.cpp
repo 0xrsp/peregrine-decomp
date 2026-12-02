@@ -1,4 +1,4 @@
-// .NET CIL decompilation (docs/MANAGED.md §2.8 / §3.2 T4, notes docs/notes/mg-t4.md): the CIL front end
+// .NET CIL decompilation (docs/MANAGED.md §2.8 / §3.2 T4): the CIL front end
 // (ir/vl_cil.cpp) + object-model PIR ops + the emitter's managed syntax and try / catch / finally regions, on the C#
 // and ilasm fixtures built by the build; a mutation-fuzz target decompiles every method of a mutated assembly.
 #include "test_vl.h"

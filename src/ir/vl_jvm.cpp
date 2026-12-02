@@ -1,4 +1,4 @@
-// JVM front end of the decompiler (docs/MANAGED.md §2.8 / §3.4 T4, notes docs/notes/mg-t4.md). A stack machine like
+// JVM front end of the decompiler (docs/MANAGED.md §2.8 / §3.4 T4). A stack machine like
 // CIL (vl_cil.cpp): blocks lifted in worklist order from the entry and the handlers (every JVM handler starts with the
 // exception on the stack), the operand stack crossing a block boundary through LS_VAR slots per (depth, kind). Local
 // variable slots are LS_VAR locations per (slot, width) like Dalvik registers (long / double take two slots), the

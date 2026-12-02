@@ -1,5 +1,5 @@
 #pragma once
-// Shared helpers for the script-runtime wrappers (docs/MANAGED.md §3.12–3.14, notes in docs/notes/mg-jsmisc.md):
+// Shared helpers for the script-runtime wrappers (docs/MANAGED.md §3.12–3.14):
 // Node SEA, pkg, nexe, Bun, Deno, Electron asar (node_*.cpp, asar.cpp), Perl PAR::Packer (par.cpp) and Ruby OCRA /
 // OCRAN (ocra.cpp). Each format is one file with a CT_REGISTER row (+ a manifest provider); this header holds the entry
 // list builder, member classification, the PE runtime version lookup and the package.json manifest section they share.

@@ -1,4 +1,4 @@
-// A poor man's sampling profiler for corpus runs (docs/notes/mg-harden.md): with HD_PROFILE=<file>, a thread suspends
+// A poor man's sampling profiler for corpus runs (docs/DESIGN.md §11): with HD_PROFILE=<file>, a thread suspends
 // the main thread every millisecond, unwinds its stack (x64 unwind data, RtlVirtualUnwind) and writes one line per
 // sample: the frames as exe-relative RVAs in hex, innermost first. tools/hd_prof.py symbolizes them with
 // llvm-symbolizer (build with debug info: see the notes) and prints self / inclusive tops.

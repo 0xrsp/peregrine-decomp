@@ -1,5 +1,5 @@
 # Symbolizes a sample file written by peregrine-tests with HD_PROFILE=<file> (tests/test_hd_prof.cpp) and prints the
-# top functions by self and inclusive samples. Needs an exe with debug info (docs/notes/mg-harden.md: "profiling") and
+# top functions by self and inclusive samples. Needs an exe with debug info (docs/DESIGN.md §11) and
 # llvm-symbolizer on PATH.
 #   python -I tools/hd_prof.py <peregrine-tests.exe> <samples.txt> [top]
 import subprocess

@@ -1,4 +1,4 @@
-# Decompression-bomb vectors for tests/test_hd_bomb.cpp (docs/notes/mg-harden.md): 200 MiB of zeros as an LZMA
+# Decompression-bomb vectors for tests/test_hd_bomb.cpp (docs/DESIGN.md §11): 200 MiB of zeros as an LZMA
 # "alone" stream and as bzip2. Both are tiny (a few KiB) and committed in tests/data; rerun to regenerate:
 #   python -I tools/gen_bomb_vectors.py
 import bz2

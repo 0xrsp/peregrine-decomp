@@ -1,4 +1,4 @@
-// `peregrine-tests --corpus [dir] [--only S] [--tsv file]` (docs/MANAGED.md §5, docs/notes/mg-harden.md): walks the
+// `peregrine-tests --corpus [dir] [--only S] [--tsv file]` (docs/MANAGED.md §5, DESIGN.md §11): walks the
 // local, uncommitted corpus (%PEREGRINE_CORPUS% or `dir`) and, per file, opens it like the CLI does, runs the
 // analysis, formats every instruction (T3 output), builds the manifest and every metadata table, lists the payload
 // members and extracts each of them once (T1). One line per file: status, timings, commit peak, counts, warnings.

@@ -64,8 +64,10 @@ Decided 2026-12-01 (§12). Milestones in §8.
 - **Other architectures** (ARM / ARM64 / ARM64EC, MIPS, PPC, RISC-V, AVR, 8051, ...) and a processor-spec
   language (SLEIGH / arch plugins). Seams stay arch-neutral. The emulator keeps a CPU backend and OS personality
   seam (§6.18) for other architectures / systems later; adding one is a scope decision of its own.
-- **Managed / bytecode formats**: .NET IL + metadata, Java / Dalvik / APK, WebAssembly, Python bytecode. A draft
-  plan for them exists in [MANAGED.md](MANAGED.md); it is not part of the agreed scope (§13).
+- **Managed / bytecode / packaged formats** are **in scope since 2026-12-02** (no longer left out): .NET, JVM,
+  Dalvik, WebAssembly, Python bytecode, IL2CPP / NativeAOT / GraalVM metadata, and the wrappers / installers
+  around them (PyInstaller, NSIS, Inno, MSI, Node, PAR, OCRA). As-built design, status per format and their own
+  out-of-scope list (no Python / installer-script decompilers, no deobfuscation, no ARM code): [MANAGED.md](MANAGED.md).
 - **Other native formats**: DOS MZ (`.COM` works as raw), NE, LE / LX, OMF, a.out, XCOFF; memory dumps
   (minidump, ELF core): their sparse > 4 GiB address spans don't fit the `u32` `Rva` model.
 - **Cross-platform GUI** (macOS / Linux builds), installer, localization, accessibility work.
@@ -579,6 +581,9 @@ The CLI is the primary verification tool during development (golden-output tests
   compressed with Tiano / LZMA) and capsules → PE32 / TE modules opened as programs of the project; UEFI GUID
   database names protocols / GUIDs and types boot / runtime services tables.
 - **Containers**: zip (inflate), fat Mach-O, `ar`, firmware volumes: one tree in the GUI, `--member` in the CLI.
+  Since M13 every container kind is a self-registered row (`CT_REGISTER`, `fmt/ct.*`) with payload probing, `!`
+  nested member paths and a decompression budget; bytecode formats are `VM_FORMAT_REGISTER` rows detected before
+  Mach-O ([MANAGED.md](MANAGED.md) §2).
 - PE additions (M4): resources (tree + decoders for version info, manifest, string tables, icons, dialogs),
   Rich header (tool ids), overlay, Authenticode certificate listing, TE images, CLR header (flag managed code).
 
@@ -881,6 +886,35 @@ Parity scope per area: §1.1. Numbers for every milestone: §14. Open items per 
 - **M12 — Diffing** — *done*. Function features + matching rounds, block / instruction diff, annotation porting,
   MinHash-LSH corpus, op-log export / import / merge (`diff/`), Diff window in the GUI, commands `diff`,
   `diff_function`, `port_annotations`, `corpus`, `oplog`.
+
+Managed / bytecode / packaged formats ([MANAGED.md](MANAGED.md) §4; status as of 2026-12-02, merged on
+`int/managed`):
+
+- **M13 — Managed foundations** — *done*. ISA table (`fmt/vm/isa.*`, x86 rows wrap Zydis) + `IsaRange` + `Func.isa`,
+  bytecode pass merged after the x86 pipeline (`analysis/vm_pass.cpp`), module tables (`fmt/vm/module.*`) mapped to
+  symbols / imports (`.extern` slots) / classes / strings, flat + bundle layouts with long segment names and a layout
+  stamp in `.pgdb`, container registry (`CT_REGISTER`) with payload probing, `!` member paths, depth 8 and one
+  decompression budget, whole-file containers as data images, manifest / table / resource providers (`fmt/mf.*`),
+  rows `extract`, `manifest`, `metadata`, `resources`, `members`; Members tree, Manifest and Metadata panels; own
+  bzip2, LZX + MSZIP, Brotli decoders and BCrypt wrappers (`core/`).
+- **M14 — .NET** — *done*. ECMA-335 + portable-PDB metadata, CIL in ildasm syntax, P/Invoke imports, resources,
+  single-file bundles, ReadyToRun bodies + prototypes (`fmt/dotnet/`).
+- **M15 — Wrappers and installers** — *done*. PyInstaller (incl. `--key`), PYZ, py2exe, cx_Freeze, Nuitka 4.x,
+  PyOxidizer, zipapp (`fmt/python/wrap*`); NSIS, Inno 5.5.7–6.0 / 6.7, MSI / MSM / MSP / MST / CAB / MSIX
+  (`fmt/installer/`); Node SEA, pkg, nexe, Bun, Deno 2, asar, PAR, OCRA(N) (`fmt/wrap/`); jar exe wrappers.
+- **M16 — Java family** — *done*. Class / jar / module-info + JVM (`fmt/java/`); dex 035–041, apk / xapk / apks,
+  AXML, arsc, signing blocks + Dalvik (`fmt/vm/dex*`, `fmt/android/`), `xml` row.
+- **M17 — Wasm + Python bytecode** — *done*. Wasm module + all proposals' opcodes + DWARF + linear-memory segment
+  (`fmt/vm/wasm*`); marshal + `dis`-exact disassembly for 2.7 / 3.0–3.14 (`fmt/python/pyc*`).
+- **M18 — Native runtimes** — *done* (GraalVM partial). IL2CPP metadata 24–39 (`fmt/il2cpp/`, `il2cpp` row,
+  `--metadata`); NativeAOT MethodTables / strings / stack-trace names / helper signatures and GraalVM hubs /
+  strings (`analysis/nativeaot.*`, `graalvm.*`, `runtime` row). Stripped GraalVM images: no method names.
+- **T4 (group A)** — *done* for CFG + decompilation: `EDGE_EH` in flow graphs; Wasm, CIL, Dalvik, JVM front ends
+  (`ir/vl_*.cpp`) with object-model PIR ops and managed member syntax in the emitter. Javac / d8 idioms, wasm EH
+  arms and group B runtime idioms are open ([PLAN.md](PLAN.md)).
+- **Hardening** — fuzz harness with watchdog / commit cap / replay, 55 more targets, bomb tests, `--corpus` mode,
+  sampling profiler (`tests/test_hd_*.cpp`); fixes in zip, PE resources / `SizeOfImage`, dex, Inno, inflate.
+
 - **Later**: scripting + plugins, emulator, debugger, network symbol lookups ([PLAN.md](PLAN.md)).
 
 Each milestone ends warning-free in both presets, with CLI golden tests passing and the fixture accuracy
@@ -938,6 +972,23 @@ give `next_cursor`. Edits go through the `db_*` functions with `ctx->source`, so
 `history`. Rows register at static init; `cmake/api.cmake` links `peregrine_core` with `/WHOLEARCHIVE` so rows in
 otherwise unreferenced objects are kept. Golden outputs (`tests/test_api.cpp`, `tests/golden/`) pin the text of
 the main commands; new rows can add a `GOLDEN[]` line.
+
+Rows added by the managed formats ([MANAGED.md](MANAGED.md) §2.7), CLI name (MCP name):
+
+| Row | What |
+|---|---|
+| `members` (`list_members`) | Members of a container / installer / wrapper, nested with `--member a!b`, payloads of native programs |
+| `extract` (`extract_members`) | Write members to disk: `--member` or `--all`, `--out` required on every front end (`CMD_WRITES`), paths sanitized, budgeted |
+| `manifest` | `MfDoc` of every applying provider (module, .NET, Java, Android, Python, NSIS, Inno, MSI, Node, ...) |
+| `metadata` | Raw tables (`--table T`, `--filter S`, paged): static column descriptors or file-defined tables (MSI) |
+| `resources` (`list_resources`) | PE / module / .NET `.resources` / arsc / jar / MSI resources |
+| `xml` (`android_xml`) | Android binary XML as text (`--member`, `--tree`) |
+| `il2cpp` (`il2cpp_info`) | IL2CPP summary, images / classes / methods / strings / usages |
+| `runtime` (`runtime_metadata`) | NativeAOT / GraalVM sections, types, strings, methods |
+
+Existing rows dispatch on the ISA and module tables (`funcs`, `disasm`, `xrefs`, `strings`, `imports`, `classes`,
+`cfg` with EH edges, `decompile`); `info` gains isa / module / contains / il2cpp / nativeaot / graalvm lines. Load
+options `--member <path>` and `--metadata <global-metadata.dat>` (also `open_binary` arguments).
 
 ## 10. Knowledge / pitfalls
 
@@ -1185,6 +1236,21 @@ the main commands; new rows can add a `GOLDEN[]` line.
 - PDB / DWARF readers: cross-checked against `llvm-pdbutil` / `llvm-dwarfdump` output on the fixtures and on
   system PDBs; diffing: /O2 vs /Od and two compiler
   versions of the same fixture.
+- Managed formats ([MANAGED.md](MANAGED.md) §5): committed fixtures in `tests/fixtures/managed/` (offline
+  generators `tools/gen_managed_fixtures.ps1`, `tools/gen_managed_fixtures_b.ps1`, run through the main checkout's
+  `tools/toolchains.ps1`; `-Only <kinds>`, `-Toolchains <path>` from a worktree), build-built `dotnet_*` / `wasm_*` /
+  `il2fx_*`; large samples in `%PEREGRINE_CORPUS%` (tests skip with a note). Helpers `corpus_path`,
+  `mgfx_path` / `mgfx_corpus_path`, `mfb_fixture_path`.
+- Fuzz harness options: `FUZZ_TARGET` / `FUZZ_TARGET_LONG` (corpus-seeded, long runs only), `--only a,-b`,
+  `--hang-ms`, `--alloc-mib`, `--mem-mib` (job-object commit cap), `--keep-current`, `--fuzz-list`,
+  `--fuzz-replay <target> <file>` (exception code, address, callers); saved inputs `fuzz_{crash,hang,alloc,slow}_*`.
+  `--corpus [--only S] [tsv]` loads, analyses, formats, builds every manifest / table / resource and extracts every
+  member of each corpus file. `HD_PROFILE=<file>` samples the runner (symbolize with `tools/hd_prof.py`).
+- ASan (not a preset): separate build dir with `-O1 -Z7 -fsanitize=address` for C and C++, link
+  `clang_rt.asan_dynamic-x86_64.lib` + `clang_rt.asan_static_runtime_thunk-x86_64.lib` from
+  `<llvm>/lib/clang/<v>/lib/windows`, copy `clang_rt.asan_dynamic-x86_64.dll` next to `peregrine-tests.exe`, run
+  `--fuzz N S --only "-.exe,-.dll,-Hd corpus" --keep-current --mem-mib 0 --alloc-mib 0`. Run the debug suite too
+  for new parsers: its stack / heap checks caught bugs the release run missed.
 
 ## 12. Decision log
 
@@ -1687,7 +1753,7 @@ the main commands; new rows can add a `GOLDEN[]` line.
   by a `.pgproj` path, so `xrefs --project` stays a flag.
 - 2026-12-01 — A plan for managed / bytecode / packaged formats (Wasm, CIL, Dalvik, JVM, IL2CPP, installers; M13–M18)
   was drafted in [MANAGED.md](MANAGED.md). It is **not part of the agreed scope**: §1.2 stands until it is decided
-  (§13).
+  (§13). Superseded 2026-12-02: adopted and built.
 - 2026-12-01 — Graph commands share `--format` with the CLI's load option: `ctx_take_load_options` leaves
   `--format text|json|dot` to the command (no loader format has those names). `--format json` switches the output to
   JSON like `--json`; DOT goes out as one string (`"dot"` member in JSON). `cfg --layout` exports the GUI's layered
@@ -1955,18 +2021,84 @@ the main commands; new rows can add a `GOLDEN[]` line.
   interpreter on Zydis (PIR is lossy: flags, SIMD intrinsics, per-frame stack), x64 Windows first with the real
   system DLLs and emulated NT syscalls, virtual FS / registry / network, deterministic clock, a backend of the
   debugger's target model. No Unicorn / Qiling (GPL, size); WHPX as an optional fast backend later.
+- 2026-12-02 — **MANAGED.md adopted**: managed / bytecode / packaged formats are in scope (§1.2), built as M13–M18
+  + T4 for group A by parallel agents and integrated on `int/managed`. Details and per-format decisions:
+  MANAGED.md §6.
+- 2026-12-02 — Managed seam: an ISA table (`ISA_REGISTER`, x86 rows wrap Zydis) dispatches decode / format /
+  switch targets; bytecode is analysed by its own pass (linear decode, exact method extents) **merged after** the
+  x86 pipeline instead of gating each x86 pass; IsaRanges are data to x86 discovery. `Insn.len` stays u8.
+- 2026-12-02 — Module tables are flat id tables (`Vm*`); every reference gets a 4-byte slot in an appended
+  `.extern` segment and becomes an `Import`, definitions without an address get `.meta` / `.globals` slots, so
+  xrefs, names and the Imports list work unchanged. Literal strings = strings the code loads, not whole pools.
+- 2026-12-02 — Address model: real image / flat file (Rva = file offset) / bundle image (jar / apk / PYZ members
+  back to back, 16-aligned, one segment each, `Segment.long_name`); layout stamp in `PgdbMeta.reserved[0]`, a
+  mismatch only warns. One program per bundle (rt.jar and a 33 MB-dex apk open + analyse in ~1 s).
+- 2026-12-02 — Containers: every row self-registers (`CT_REGISTER`), probes PE / ELF / Mach-O overlays, resources,
+  sections and trailers; `!` member paths, depth 8, one thread-local decompression budget per opened file (4 GiB,
+  1100:1 above 64 MiB, failed members charged); whole-file containers without a loader open as a read-only data
+  image so `members` / `manifest` / `metadata` work on `.msi` / `.cab` / `.asar`.
+- 2026-12-02 — `image_detect` runs VM rows before Mach-O; the class row requires major 45–90 and a valid
+  constant-pool tag walk, and fat Mach-O container detection requires `image_detect == FMT_MACHO` (CAFEBABE).
+- 2026-12-02 — Own bzip2 (incl. the NSIS variant), LZX + MSZIP and Brotli decoders; Brotli's dictionary is data taken
+  from a local binary and checked by SHA-256 (no source copied). Crypto / digests through Win32 BCrypt
+  pseudo-handles (no dependency).
+- 2026-12-02 — Group B (IL2CPP, NativeAOT, GraalVM) attaches at program level after PDB / DWARF like the Go
+  pclntab: names, seeds, strings, labels into existing tables, no new `Analysis` tables. Layouts are chosen by
+  validating candidates against the file (IL2CPP) or derived from the data (GraalVM heap), not by version branches.
+  NativeAOT dehydrated data is rehydrated into the image at open, as the runtime does.
+- 2026-12-02 — COFF `SECREL` / `SECTION` relocations are recorded as fixups (bytes untouched) so the signature
+  generator wildcards them; the bundled MSVC sets were not regenerated.
+- 2026-12-02 — T4 for group A: C-like output with managed member syntax (no C# / Java printer: "C output only"
+  stands); front ends per ISA (`VL_LIFTER_REGISTER`), PIR blocks = analysis blocks, stack values across blocks via
+  `LS_VAR` slots, object-model ops `P_MCALL` … `P_MONITOR` keeping the `P_CALL` shape, member identity as a
+  `VF_RVA` operand, exception edges from the try's first block. `EDGE_EH` lives only in `FlowGraph`.
+- 2026-12-02 — IL2CPP decompiler members through `DecompOptions.field` (`__this->fields.hp`); struct-pointer
+  parameter types reach the decompiler only for IL2CPP programs so PDB / DWARF output (goldens) does not change.
+- 2026-12-02 — Fuzzing: watchdog thread in the fuzz process (hang / commit peak / slowest input saved,
+  `--fuzz-replay`), commit as the allocation measure, job-object cap for long runs; the quick pass in every
+  `peregrine-tests` stays lenient (4 GiB / 120 s) and skips corpus-seeded targets. Flat images still commit their
+  VirtualSize (lazy commit not done).
+- 2026-12-02 — Large fixtures (SDK bundles, AOT images, real installers, perf samples) live in the uncommitted
+  corpus (`%PEREGRINE_CORPUS%`, `.corpus/`); tests print a skip note without it. Committed managed fixtures are
+  `binary` in `.gitattributes`; `!tests/fixtures/managed/dotnet/build/` un-ignores their ground truth.
 
 ## 13. Open questions
 
 Open questions are in [PLAN.md](PLAN.md).
 
 Closed: MCP attach to the running GUI (named pipe, done in M3, §12); PDB via an own MSF / PDB reader, not
-DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §12).
+DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §12); managed / bytecode formats
+(MANAGED.md adopted 2026-12-02, §12).
 
 ## 14. Measured notes
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Managed formats M13–M18 + T4 (2026-12-01 / 02, release, 16-thread machine shared with ~15 agents)
+
+Per-format detail: [MANAGED.md](MANAGED.md) §3 / §5.
+
+- `peregrine-tests` after the final integration (`int/managed`, `PEREGRINE_CORPUS` set): **462 469 checks, 0
+  failed**, 47 s (dev before the managed work: 373 238). Release and debug presets warning-free.
+- Ground truth, all exact: .NET 2 950 mdump facts + 3 881 IL instructions / 740 operands vs ILSpy; javap 137
+  classes / 6 690 insns / 10 342 cp entries; `dexdump -d` 942 code blocks; wasm 1 440 (wasm-objdump) + 2 543
+  (llvm-objdump) insns; `dis` 49 pyc / 818 code objects + stdlib corpus 31 705 code objects; aapt2 xmltree / arsc,
+  apksigner; MSI tables vs the Windows Installer API; CAB / PyInstaller / Nuitka / NSIS / Inno members by SHA-256.
+- Open + T3: CoreLib .NET 10 (15.3 MB) 0.53 s; big.apk (33 MB dex) 1.02 s; rt.jar (60 MB, 19 513 classes) 1.07 s,
+  extract-all 25 ms; 7.8 MB wasm 253 ms; 575-member PyInstaller `members` 114 ms; LibreOffice MSI (376 MB, 21 265
+  members) `members` 143 ms.
+- Decoders: MSZIP ~230 MB/s, LZX ~430 MB/s (byte-identical to `expand`), bzip2 42 MB/s, Brotli 157–237 MB/s.
+- Decompilation (T4) sampled from corpus modules: CoreLib 5 727 / 5 727 in 224 ms, d8 classes.dex 4 425 / 4 425 in
+  174 ms, rt.jar 6 728 / 6 731 (3 `jsr` / `ret`) in ~350 ms; slowest single method 2.8 ms. Decompiled wasm `fib` /
+  `sum_matrix` recompiled natively match the C on every input.
+- IL2CPP on real games (read-only): 712 339 bodies (Rust, metadata 39) located in 191 ms; NativeAOT MethodTables
+  421 / 440 vs the PDB, 0 false; GraalVM CE 21 heap: 3 210 classes, 31 160 strings.
+- Robustness: ~3.6 M fuzz inputs + 214 K under ASan, `--corpus` over 1 139 files (77.5 s) with 0 crashes after the
+  fixes (zip over-decoding, PE resources 16.7 GiB commit, `SizeOfImage`, dex annotation amplification, Inno
+  uninitialized `DecBuf`, decode-cache / gap scan on huge VirtualSize).
+- Strings pass: skipping unterminated printable runs in one step took a 750 KB MSI from 10.3 s to 1.25 ms (same
+  output on every image).
 
 ### Decompiler speed pass (2026-12-01, release, machine shared with other builds: ranges of alternating runs)
 

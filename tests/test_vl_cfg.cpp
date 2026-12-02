@@ -1,4 +1,4 @@
-// Control-flow graphs of bytecode functions (docs/MANAGED.md §2.8 first step, docs/notes/mg-t4.md): blocks and edges
+// Control-flow graphs of bytecode functions (docs/MANAGED.md §2.8 first step): blocks and edges
 // from the ISA decoders' flow (vm_pass.cpp), switch cases, and exception clauses as EDGE_EH edges + FlowEh regions
 // (graph/callgraph.cpp) for CIL / JVM / Dalvik / Wasm / pyc fixtures. Also the shared helpers of test_vl.h.
 #include "test_vl.h"

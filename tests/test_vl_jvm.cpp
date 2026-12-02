@@ -1,4 +1,4 @@
-// JVM decompilation (docs/MANAGED.md §2.8 / §3.4 T4, notes docs/notes/mg-t4.md): the JVM front end (ir/vl_jvm.cpp)
+// JVM decompilation (docs/MANAGED.md §2.8 / §3.4 T4): the JVM front end (ir/vl_jvm.cpp)
 // on the committed class files (JDK 8 / 17 / 21 / 25) and jars, content checks, and a mutation-fuzz target.
 #include "test_vl.h"
 #include "managed_fixtures.h"

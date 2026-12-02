@@ -1,4 +1,4 @@
-// WebAssembly decompilation (docs/MANAGED.md §2.8 / §3.1 T4, notes docs/notes/mg-t4.md): every function of the wasm
+// WebAssembly decompilation (docs/MANAGED.md §2.8 / §3.1 T4): every function of the wasm
 // fixtures goes through the wasm front end (ir/vl_wasm.cpp) and the shared pipeline; content checks on the C fixture
 // (wasm_basic.c built at -O0 / -O1 -g / -O2 / wasm64), the .wat fixtures, and a mutation-fuzz target that decompiles
 // every function of a mutated module.

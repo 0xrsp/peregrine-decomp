@@ -1,4 +1,4 @@
-# Large samples for the docs/MANAGED.md §5 performance targets (docs/notes/mg-harden.md), written to
+# Large samples for the docs/MANAGED.md §5 performance targets (docs/DESIGN.md §11), written to
 # <corpus>\perf (uncommitted, regenerable): big .NET assemblies (System.Private.CoreLib from the .NET SDK in
 # .toolchains, the in-box .NET Framework mscorlib / System.Windows.Forms), JDK 8 rt.jar, android.jar, and an apk built
 # by d8 from rt.jar + android.jar (multidex, ~33 MB of dex).

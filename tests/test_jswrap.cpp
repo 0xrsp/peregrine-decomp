@@ -1,4 +1,4 @@
-// JS / Perl / Ruby wrappers (src/fmt/wrap/: Node SEA, pkg, nexe, Bun, Deno, asar, PAR, OCRA; docs/notes/mg-jsmisc.md).
+// JS / Perl / Ruby wrappers (src/fmt/wrap/: Node SEA, pkg, nexe, Bun, Deno, asar, PAR, OCRA; docs/MANAGED.md §3.12–3.14).
 // Committed fixtures (asar, SEA blobs) + synthetic payloads built here (on the basic_x64_o2.exe stub) + mutation fuzz
 // targets. The real packer outputs live in the corpus: tests/test_jswrap_corpus.cpp.
 #include "test.h"

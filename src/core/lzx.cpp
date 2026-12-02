@@ -1,6 +1,6 @@
 // LZX (CAB flavour) and MSZIP decoders, written from the published format descriptions (Microsoft's "LZX Data
 // Compression Format" for cabinets, [MS-PATCH] for the shared LZX parts, [MS-MCI] for MSZIP; see
-// docs/notes/mg-decomp.md). LZX in short:
+// docs/MANAGED.md §2.9). LZX in short:
 //   stream  = e8:1 [e8_size:32]  then blocks; bits come MSB-first out of 16-bit little-endian words
 //   block   = type:3 size:24, then
 //             verbatim (1):     main tree (256 literals + 8 * slots) and length tree (249), as deltas

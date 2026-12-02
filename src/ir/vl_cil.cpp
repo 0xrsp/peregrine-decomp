@@ -1,4 +1,4 @@
-// .NET CIL front end of the decompiler (docs/MANAGED.md §2.8 / §3.2 T4, notes docs/notes/mg-t4.md). The evaluation
+// .NET CIL front end of the decompiler (docs/MANAGED.md §2.8 / §3.2 T4). The evaluation
 // stack is simulated per block: values are PIR temporaries inside a block, and the stack that crosses a block boundary
 // goes through LS_VAR slot locations per (depth, kind), written before the branch and read at the start of the
 // successor (CIL guarantees one stack shape per join). Blocks are lifted in worklist order from the entry and the

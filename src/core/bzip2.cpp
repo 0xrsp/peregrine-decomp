@@ -1,4 +1,4 @@
-// bzip2 decoder, written from the format description (Seward's bzip2 file format; docs/notes/mg-decomp.md):
+// bzip2 decoder, written from the format description (Seward's bzip2 file format; docs/MANAGED.md §2.9):
 //   stream  = "BZh" level('1'..'9') block* end
 //   block   = 0x314159265359 crc32 rand:1 origPtr:24 used-map selectors code-tables huffman-data
 //   end     = 0x177245385090 combined-crc32, then zero bits to a byte boundary

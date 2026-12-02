@@ -1,5 +1,5 @@
 #pragma once
-// Bytecode lifting to PIR (docs/MANAGED.md §2.8, T4; notes: docs/notes/mg-t4.md). One front end per VM ISA (vl_wasm.cpp,
+// Bytecode lifting to PIR (docs/MANAGED.md §2.8, T4). One front end per VM ISA (vl_wasm.cpp,
 // vl_cil.cpp, ...) registers with VL_LIFTER_REGISTER; the decompiler (decomp/vl_decomp.cpp) dispatches on Func.isa.
 // A front end builds pre-SSA PIR for one function:
 //   - blocks = the analysis blocks of the function (bytecode CFG from analysis/vm_pass.cpp), same starts, successors

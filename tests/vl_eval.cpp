@@ -368,7 +368,7 @@ u32 str_new8(VeCtx* X, const char* s) {
     return id;
 }
 // UTF-8 of a string object into buf (messages, truth comparison).
-void str_utf8(const VeObj* o, char* buf, u32 cap) {
+u32 str_utf8(const VeObj* o, char* buf, u32 cap) {          // (returns the length: U+0000 is a byte too)
     u32 n = 0;
     for (u32 i = 0; i < o->str.count && n + 5 < cap; ++i) {
         u32 c = o->str.data[i];
@@ -379,6 +379,7 @@ void str_utf8(const VeObj* o, char* buf, u32 cap) {
         else { buf[n++] = (char)(0xF0 | c >> 18); buf[n++] = (char)(0x80 | (c >> 12 & 0x3F)); buf[n++] = (char)(0x80 | (c >> 6 & 0x3F)); buf[n++] = (char)(0x80 | (c & 0x3F)); }
     }
     buf[n] = 0;
+    return n;
 }
 
 // The literal at `rva` as a string object (interned: the same literal is the same object, as in both VMs).
@@ -1496,13 +1497,22 @@ VeVal load(VeCtx* X, const VeLval& lv) {
 
 VeVal copy_value(VeCtx* X, VeVal v);
 
+bool value_class(const char* n);
+
 void store(VeCtx* X, const VeLval& lv, VeVal v) {
     v = copy_value(X, v);
     switch (lv.kind) {
         case 0: X->cells.data[lv.cell] = convert(X, v, lv.type); return;
         case 1: {
             VeObj& a = X->heap.data[lv.arr];
-            a.items.data[lv.index] = convert(X, v, a.elem);
+            // Java's array store check, for the runtime value classes (String[] given an Integer)
+            if (java_vm(X) && v.k == VK_REF && v.i && a.elem < X->types.count && X->types.data[a.elem].k == TY_REF) {
+                const char* en = short_name(X->types.data[a.elem].name);
+                VeObj* o = obj(X, v);
+                const char* vn = !o ? "" : o->kind == OB_STR ? "String" : o->kind == OB_SB ? "StringBuilder" : o->kind == OB_BOX ? o->cls : "";
+                if (o && value_class(en) && strcmp(en, vn)) { throw_new(X, "ArrayStoreException"); return; }
+            }
+            X->heap.data[lv.arr].items.data[lv.index] = convert(X, v, X->heap.data[lv.arr].elem);
             return;
         }
         case 2: mem_store(X, lv.addr, lv.type, v); return;
@@ -1953,6 +1963,69 @@ bool builtin_java(VeCtx* X, const VeArgs& c, VeVal* r) {
     auto is = [&](const char* s) { return !strcmp(nm, s); };
     // C runtime calls the lifters use for frem / drem (Java % on floats is C's fmod)
     if ((is("fmod") || is("fmodf")) && n == 2) { *r = vfloat(fmod(fval(c.a[0]), fval(c.a[1])), nm[4] == 'f'); return true; }
+    // records (javac ObjectMethods): __record_<method>("a;b", this[, other]) over the component fields
+    if (!strncmp(nm, "__record_", 9) && n >= 2) {
+        VeObj* names = str_of(X, c.a[0]);
+        if (!names) return abortf(X, "record component names"), true;
+        char nb[256];
+        u32 nl = 0;
+        for (u32 i = 0; i < names->str.count && nl + 1 < sizeof(nb); ++i) nb[nl++] = (char)names->str.data[i];
+        nb[nl] = 0;
+        if (!obj(X, c.a[1])) return throw_new(X, "NullPointerException"), true;
+        auto comp = [&](VeVal self, const char* field) {
+            VeObj* o = obj(X, self);
+            const u32 cell = o ? field_cell(X, &o->fields, field, false) : NONE;
+            return cell != NONE ? X->cells.data[cell] : VeVal{};
+        };
+        auto hash = [&](VeVal v) -> i32 {
+            if (v.k == VK_F64) { i64 b; memcpy(&b, &v.d, 8); return (i32)(b ^ (i64)((u64)b >> 32)); }
+            if (v.k == VK_F32) { const f32 fv = (f32)v.d; i32 b; memcpy(&b, &fv, 4); return b; }
+            if (v.k == VK_INT) return v.bits == 64 ? (i32)(v.i ^ (i64)((u64)v.i >> 32)) : (i32)v.i;
+            VeObj* o = obj(X, v);
+            if (!o) return 0;
+            if (o->kind == OB_STR) return java_hash(o);
+            if (o->kind == OB_BOX && o->items.count) return (i32)o->items.data[0].i;
+            return 0;
+        };
+        const bool eq = !strcmp(nm, "__record_equals"), hc = !strcmp(nm, "__record_hashCode");
+        if (eq && n < 3) return false;
+        VeObj* self = obj(X, c.a[1]);
+        VeObj* other = eq ? obj(X, c.a[2]) : nullptr;
+        bool same = eq && other && !strcmp(other->cls, self->cls);
+        i32 h = 0;
+        Vec<u16> s = {};
+        if (!eq && !hc) {                                         // Simple[a=1, b=2]
+            const char* cl = strrchr(self->cls, '$') ? strrchr(self->cls, '$') + 1 : self->cls;
+            for (const char* p = cl; *p; ++p) vec_push(&s, (u16)*p);
+            vec_push(&s, (u16)'[');
+        }
+        u32 k = 0;
+        for (char* save = nullptr, *f = strtok_s(nb, ";", &save); f; f = strtok_s(nullptr, ";", &save), ++k) {
+            const VeVal v = comp(c.a[1], f);
+            if (hc) h = h * 31 + hash(v);
+            else if (eq && same) {
+                const VeVal w = comp(c.a[2], f);
+                if (v.k == VK_REF) {
+                    VeObj* a = obj(X, v);
+                    VeObj* b = obj(X, w);
+                    same = a == b || (a && b && a->kind == OB_STR && b->kind == OB_STR && a->str.count == b->str.count &&
+                                      !memcmp(a->str.data, b->str.data, a->str.count * 2));
+                } else {
+                    same = v.k == w.k && (v.k == VK_INT ? v.i == w.i : v.d == w.d || (v.d != v.d && w.d != w.d));
+                }
+            } else if (!eq) {
+                if (k) { vec_push(&s, (u16)','); vec_push(&s, (u16)' '); }
+                for (const char* p = f; *p; ++p) vec_push(&s, (u16)*p);
+                vec_push(&s, (u16)'=');
+                append_str(X, &s, v, nullptr);
+            }
+        }
+        if (hc) *r = vint(h, 32);
+        else if (eq) *r = vint(same, 8, true);
+        else { vec_push(&s, (u16)']'); *r = jstr(X, s.data, s.count); }
+        vec_free(&s);
+        return true;
+    }
     // lambdas: their functional method, Function.andThen / compose
     if (ro && ro->kind == OB_LAMBDA) {
         if ((is("andThen") || is("compose")) && n == 1) {
@@ -3045,7 +3118,7 @@ VeVal do_call(VeCtx* X, u32 n) {
         u32 fnode = e.first;
         if (N(X, fnode).kind == E_ADDR) fnode = N(X, fnode).a;
         const VeNode fn_ = N(X, fnode);
-        if (fn_.kind == E_CALL || fn_.kind == E_FUNCREF || fn_.kind == E_FIELD) {
+        if (fn_.kind == E_CALL || fn_.kind == E_FUNCREF || fn_.kind == E_FIELD || fn_.kind == E_GLOBAL) {
             const VeTok& ft = fn->toks.data[fn_.tok];
             const u32 l = lambda_new(X, LK_CALL);
             if (!l) { abortf(X, "out of memory"); return {}; }
@@ -3061,7 +3134,15 @@ VeVal do_call(VeCtx* X, u32 n) {
             }
             lo->lparams = (u8)np;
             snprintf(lo->mname, sizeof(lo->mname), "%.*s", paren ? (int)(paren - ft.text) : (int)strlen(ft.text), ft.text);
-            if (fn_.a != NONE && N(X, fn_.a).kind == E_TYPE) snprintf(lo->cls, sizeof(lo->cls), "%s", type_text(X, N(X, fn_.a).type));
+            if (fn_.kind == E_GLOBAL) {                          // &Owner.method(params): a runtime method's slot
+                char* dot = strrchr(lo->mname, '.');
+                if (dot) {
+                    *dot = 0;
+                    snprintf(lo->cls, sizeof(lo->cls), "%s", lo->mname);
+                    memmove(lo->mname, dot + 1, strlen(dot + 1) + 1);
+                }
+            }
+            if (fn_.kind != E_GLOBAL && fn_.a != NONE && N(X, fn_.a).kind == E_TYPE) snprintf(lo->cls, sizeof(lo->cls), "%s", type_text(X, N(X, fn_.a).type));
             for (u32 a = N(X, e.first).next; a != NONE; a = N(X, a).next) {
                 const VeVal v = copy_value(X, eval(X, a));
                 CHK(X);
@@ -3882,9 +3963,9 @@ void format_value(VeCtx* X, VeVal v, char want_kind, char* out, u32 cap) {
     if (v.k == VK_REF && !o) { snprintf(out, cap, "n:"); return; }
     if (o && (o->kind == OB_STR || o->kind == OB_SB)) {
         char u8s[700];
-        str_utf8(o, u8s, sizeof(u8s));
+        const u32 un = str_utf8(o, u8s, sizeof(u8s));
         u32 n = (u32)snprintf(out, cap, "s:");
-        for (const u8* p = (const u8*)u8s; *p && n + 3 < cap; ++p) n += (u32)snprintf(out + n, cap - n, "%02X", *p);
+        for (u32 i = 0; i < un && n + 3 < cap; ++i) n += (u32)snprintf(out + n, cap - n, "%02X", (u8)u8s[i]);
         return;
     }
     if (o && o->kind == OB_ARR) {
@@ -3993,7 +4074,7 @@ VeStats ve_run_truth_on(const char* label, VlLoaded* l, const char* truth_path) 
     vec_push(&X->types);                                          // type 0 = none
     X->dc_ok = decomp_init(&X->dc, &l->a, nullptr);
     CHECKF(X->dc_ok, "%s: decompiler init", label);
-    Vec<u32> seen = {};
+    Vec<u32> seen = {}, shown_funcs = {};
     u32 shown = 0;
     char* save = nullptr;
     u32 line_no = 0;
@@ -4045,12 +4126,16 @@ VeStats ve_run_truth_on(const char* label, VlLoaded* l, const char* truth_path) 
         if (!X->unsup[0] && !strcmp(got, want)) { ++st.pass; continue; }
         if (!X->unsup[0]) ++st.wrong;
         VeFunc* fn = get_func(X, f);
-        const bool first_of_func = shown < 40 && !known;
+        bool text_shown = false;                                  // the text once per function, with its first failure
+        for (u32 i = 0; i < shown_funcs.count; ++i) text_shown |= shown_funcs.data[i] == f;
+        const bool first_of_func = shown < 40 && !text_shown;
+        if (first_of_func) vec_push(&shown_funcs, f);
         CHECKF(false, "%s: %s(%s): want %s, got %s%s%s", label, fname, shown_args, want, got, first_of_func && fn && fn->text.count ? "\n" : "",
                first_of_func && fn && fn->text.count ? fn->text.data : "");
         if (first_of_func) ++shown;
     }
     vec_free(&seen);
+    vec_free(&shown_funcs);
     ctx_free(X);
     free(X);
     free(text);

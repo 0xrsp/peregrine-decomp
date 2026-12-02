@@ -753,7 +753,10 @@ bool nsis_read_data(const NsisScript* s, u32 off, Arena* arena, u64 cap, const u
     if (!cap) { *out_size = 0; return true; }
     DecBuf b;
     const u64 c = ct_budget_cap(cap);
-    const u8 st = dec_stream(s->method, s->lzma_filter, src, len, c, &b);
+    bool filter = s->lzma_filter;
+    // A stored header says nothing about the method of the compressed blocks: recognize it from their bytes.
+    const u8 m = s->method == NSM_STORED ? method_of(src, len, &filter) : s->method;
+    const u8 st = dec_stream(m, filter, src, len, c, &b);
     if (!ct_budget_charge(b.size, len)) { dec_free(&b); snprintf(err, err_cap, "decompression budget exceeded"); return false; }
     if (st == DEC_NOMEM || (st == DEC_BAD && !b.size)) {
         dec_free(&b);

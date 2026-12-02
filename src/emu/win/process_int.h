@@ -28,6 +28,9 @@ bool win_params_init(WinProcess* p, const WinProcessOpts* o, char* err, u32 err_
 // peb_nls.cpp: NtGetNlsSectionPtr / NtInitializeNlsFiles of the bring-up, put into p->sys_fn by name.
 void win_nls_bind(WinProcess* p);
 WinSyscallFn win_nls_handler(const char* name);        // the handler itself (tests)
+// peb_tls.cpp: NtSetInformationProcess(ProcessTlsInformation) on the TEBs; other classes go to the registered handler.
+void win_tls_bind(WinProcess* p);
+WinSyscallFn win_tls_handler();
 // TEB for a thread with the given stack; `initial` sets SameTebFlags.InitialThread. 0 on failure.
 u64 win_teb_create(WinProcess* p, u32 tid, u64 stack_base, u64 stack_limit, u64 dealloc, bool initial);
 

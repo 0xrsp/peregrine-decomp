@@ -128,6 +128,7 @@ bool win_process_create(WinProcess* p, Emu* e, const u8* exe, u64 exe_size, cons
     if (!p->sys_count) return fail(err, err_cap, "out of memory (system call table)");
     // NLS views come from the bring-up (peb_nls.cpp: the section types current ntdll asks for, cached per process).
     win_nls_bind(p);
+    win_tls_bind(p);
 
     // The system call part (sys.h): VFS (DLL folder as C:\Windows\System32, the sample), registry, console, objects,
     // and the clock shared with KUSER_SHARED_DATA.

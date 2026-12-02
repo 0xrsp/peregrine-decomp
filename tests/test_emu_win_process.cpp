@@ -439,6 +439,63 @@ TEST(test_emu_win_nls, "emu: win NLS section views") {
     proc_close(&t);
 }
 
+TEST(test_emu_win_tls_info, "emu: win ProcessTlsInformation on the TEBs") {
+    TestProc t;
+    if (!proc_open(&t)) {
+        proc_close(&t);
+        return;
+    }
+    Emu* e = &t.e;
+    WinProcess* p = &t.p;
+    CHECK(win_thread_create(p, 0, 0, 0, 0, false) == 1);
+    const u64 mem = 0x20000000;
+    CHECK(emu_mem_map(&e->mem, mem, 0x10000, EMU_PROT_RW) == EMU_MEM_OK);
+    // Thread 0 has a 2-slot vector at mem + 0x1000, thread 1 none yet.
+    const u64 v0 = mem + 0x1000, slots[2] = { 0x1111, 0x2222 };
+    emu_mem_poke(&e->mem, v0, slots, sizeof(slots));
+    emu_mem_poke(&e->mem, p->threads.data[0].teb + WIN_TEB_TLS_POINTER, &v0, 8);
+    // Replace vector, 3 entries (one more than threads): new vectors at +0x2000 / +0x3000 / +0x4000.
+    const u64 info = mem;
+    u8 b[16 + 3 * 24] = {};
+    win_put32(b, 4, 1);
+    win_put32(b, 8, 3);
+    win_put32(b, 12, 2);
+    for (u32 i = 0; i < 3; ++i) win_put64(b, 16 + 24 * i + 8, mem + 0x2000 + 0x1000 * i);
+    emu_mem_poke(&e->mem, info, b, sizeof(b));
+    WinSyscall sc = {};
+    sc.proc = p;
+    sc.e = e;
+    e->cpu.gpr[EMU_R10] = WIN_CURRENT_PROCESS;
+    e->cpu.gpr[EMU_RDX] = 35;
+    e->cpu.gpr[EMU_R8] = info;
+    e->cpu.gpr[EMU_R9] = sizeof(b);
+    const WinSyscallFn fn = win_tls_handler();
+    CHECK(fn(&sc) == WIN_STATUS_SUCCESS);
+    CHECK(gv<u32>(e, info + 16) == 2 && gv<u64>(e, info + 16 + 8) == v0 && gv<u64>(e, info + 16 + 16) == p->threads.data[0].tid);
+    CHECK(gv<u64>(e, p->threads.data[0].teb + WIN_TEB_TLS_POINTER) == mem + 0x2000);
+    CHECK(gv<u64>(e, mem + 0x2000) == 0x1111 && gv<u64>(e, mem + 0x2008) == 0x2222);     // slots copied over
+    CHECK(gv<u32>(e, info + 40) == 2 && gv<u64>(e, info + 40 + 8) == 0);                 // thread 1 had none
+    CHECK(gv<u64>(e, p->threads.data[1].teb + WIN_TEB_TLS_POINTER) == mem + 0x3000);
+    CHECK(gv<u32>(e, info + 64) == 0 && gv<u64>(e, info + 64 + 8) == mem + 0x4000);      // no third thread
+    // Replace index 1 on both threads.
+    memset(b, 0, sizeof(b));
+    win_put32(b, 4, 0);
+    win_put32(b, 8, 2);
+    win_put32(b, 12, 1);
+    win_put64(b, 16 + 8, 0xAAAA);
+    win_put64(b, 40 + 8, 0xBBBB);
+    emu_mem_poke(&e->mem, info, b, sizeof(b));
+    e->cpu.gpr[EMU_R9] = 16 + 2 * 24;
+    CHECK(fn(&sc) == WIN_STATUS_SUCCESS);
+    CHECK(gv<u64>(e, mem + 0x2008) == 0xAAAA && gv<u64>(e, info + 16 + 8) == 0x2222 && gv<u64>(e, mem + 0x3008) == 0xBBBB);
+    // Malformed: too short / too many entries for the length.
+    e->cpu.gpr[EMU_R9] = 8;
+    CHECK(fn(&sc) == WIN_STATUS_INFO_LENGTH_MISMATCH);
+    e->cpu.gpr[EMU_R9] = 16 + 24;
+    CHECK(fn(&sc) == WIN_STATUS_INVALID_PARAMETER);
+    proc_close(&t);
+}
+
 TEST(test_emu_win_sched, "emu: win scheduler + clock") {
     WinProcessOpts o = {};
     o.quantum = 1000;

@@ -35,32 +35,43 @@ bool host_dlls() {
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
-// Creates and runs a fixture in the sandbox; the caller inspects r->p and calls sb_free.
-bool sb_run(SbRun* r, const char* exe, const WinSandboxConfig* cfg, u32 quantum = 0) {
+// Creates and runs a host executable in the sandbox (args: the command line after the program name, may be null).
+bool sb_run_host(SbRun* r, const wchar_t* wpath, const wchar_t* args, const WinSandboxConfig* cfg, u32 quantum = 0) {
     memset(r, 0, sizeof(*r));
-    char path[512];
-    wchar_t wpath[512], wname[64];
-    fixture_path(exe, path, sizeof(path));
-    wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
-    wide_from_utf8(wname, ARRAY_COUNT(wname), exe);
-    if (!file_map(&r->mf, wpath)) {
-        CHECKF(false, "fixture %s missing", path);
-        return false;
-    }
+    if (!file_map(&r->mf, wpath)) return false;
+    const wchar_t* wname = wcsrchr(wpath, L'\\');
+    const wchar_t* fs = wcsrchr(wpath, L'/');
+    wname = fs > wname ? fs + 1 : wname ? wname + 1 : wpath;
     WinProcessOpts o = {};
     o.image_host = wpath;
     o.sandbox = cfg;
     o.quantum = quantum;
+    wchar_t cmd[600];
+    if (args) {
+        swprintf(cmd, ARRAY_COUNT(cmd), L"\"C:\\Users\\User\\Desktop\\%ls\" %ls", wname, args);
+        o.command_line = cmd;
+    }
     char err[300];
     if (!emu_init(&r->e, nullptr)) return false;
     r->created = win_process_create(&r->p, &r->e, r->mf.data, r->mf.size, wname, &o, err, sizeof(err));
-    CHECKF(r->created, "%s: %s", exe, err);
+    CHECKF(r->created, "%ls: %s", wname, err);
     if (!r->created) return false;
     WinRunOpts ro = {};
     ro.max_insns = 60000000;
     ro.time_ms = 60000;
     r->why = win_process_run(&r->p, &ro);
     return true;
+}
+
+// Creates and runs a fixture in the sandbox; the caller inspects r->p and calls sb_free.
+bool sb_run(SbRun* r, const char* exe, const WinSandboxConfig* cfg, u32 quantum = 0) {
+    char path[512];
+    wchar_t wpath[512];
+    fixture_path(exe, path, sizeof(path));
+    wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
+    const bool ok = sb_run_host(r, wpath, nullptr, cfg, quantum);
+    CHECKF(ok, "fixture %s missing or not run", path);
+    return ok;
 }
 
 void sb_free(SbRun* r) {
@@ -354,7 +365,7 @@ TEST(test_emu_sandbox_stub_fuzz, "emu: sandbox stubs survive hostile arguments")
                 WinApiCallCtx c = {};
                 c.proc = p;
                 c.emu = &r->e;
-                for (u32 i = 0; i < 8; ++i) {
+                for (u32 i = 0; i < ARRAY_COUNT(c.arg); ++i) {
                     const u64 pick = rnd() % 10;
                     c.arg[i] = pick == 0 ? 0 : pick == 1 ? ~0ull : pick == 2 ? 0x1000 : pick == 3 ? 0xFFFF800000000000ull
                              : pick == 4 ? buf + rnd() % 4096 : pick == 5 ? rnd() % 0x100 : pick == 6 ? 0x7FFFFFFF
@@ -391,4 +402,45 @@ TEST(test_emu_sandbox_reply_parse, "emu: --net-reply parser") {
     CHECK(!emu_parse_net_replies("no-equals-sign", &out, &mem, err, sizeof(err)) && err[0]);
     vec_free(&out);
     vec_free(&mem);
+}
+
+// Real System32 network tools against the fake network (stable facts only: they change with Windows updates). A tool
+// missing from the host is skipped.
+TEST(test_emu_sandbox_tools, "emu: sandbox System32 network tools (curl, ping, nslookup, hostname)") {
+    if (!host_dlls()) return;
+    struct Tool {
+        const wchar_t* exe;
+        const wchar_t* args;
+        u32 exit_code;
+        const char* out;            // substring of stdout
+        u8 kind;                    // an event that must be there
+        const char* text;
+    };
+    static const Tool tools[] = {
+        { L"curl.exe", L"-s http://example.com/", 0, "OK", WIN_SB_CONNECT, "example.com" },
+        { L"ping.exe", L"-n 1 example.com", 0, "Reply from 192.0.2.1: bytes=32 time=1ms TTL=128", WIN_SB_DNS, "example.com" },
+        { L"nslookup.exe", L"example.com", 0, "Name:    example.com\r\nAddress:  192.0.2.1", WIN_SB_DNS, "example.com" },
+        { L"hostname.exe", nullptr, 0, "DESKTOP-PG01", WIN_SB_KIND_COUNT, nullptr },
+    };
+    wchar_t dir[MAX_PATH];
+    if (!GetSystemDirectoryW(dir, MAX_PATH)) return;
+    SbRun* r = (SbRun*)calloc(1, sizeof(SbRun));
+    WinSandboxConfig cfg = {};
+    for (const Tool& t : tools) {
+        wchar_t path[MAX_PATH + 32];
+        swprintf(path, ARRAY_COUNT(path), L"%ls\\%ls", dir, t.exe);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) continue;
+        if (sb_run_host(r, path, t.args, &cfg)) {
+            u32 n;
+            const char* out = sb_stdout(r, &n);
+            char buf[2048] = "";
+            if (out) memcpy(buf, out, n < sizeof(buf) - 1 ? n : sizeof(buf) - 1);
+            CHECKF(r->p.exited && r->p.exit_code == t.exit_code && strstr(buf, t.out), "%ls: exit %u (%s), stdout %s", t.exe,
+                   r->p.exit_code, r->p.boot->stop_msg, buf);
+            const WinSandbox* s = win_sandbox(&r->p);
+            if (t.text) CHECKF(s && find_event(s, t.kind, t.text), "%ls: no %s event for %s", t.exe, win_sb_kind_name(t.kind), t.text);
+        }
+        sb_free(r);
+    }
+    free(r);
 }

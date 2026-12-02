@@ -58,7 +58,7 @@ enum WinSbEventKind : u8 {
     WIN_SB_KIND_COUNT
 };
 
-enum WinSbProto : u8 { WIN_SB_TCP, WIN_SB_UDP, WIN_SB_HTTP_PLAIN, WIN_SB_HTTPS };
+enum WinSbProto : u8 { WIN_SB_TCP, WIN_SB_UDP, WIN_SB_HTTP_PLAIN, WIN_SB_HTTPS, WIN_SB_ICMP };
 
 struct WinSbEvent {
     u8 kind;                    // WinSbEventKind

@@ -6,7 +6,7 @@
 // real implementation needs a service process the sandbox does not have (lsass over RPC for account names ...).
 //
 //   WIN_API_STUB(sspicli_GetUserNameExW, "sspicli.dll", "GetUserNameExW") {
-//       ... c->arg[0..7], win_read / win_write on c->proc ...
+//       ... c->arg[0..11], win_read / win_write on c->proc ...
 //       c->ret = TRUE;  return true;          // handled: back to the caller; false = run the real export
 //   }
 // Stubs set the thread's last error with win_api_set_last_error. Every guest pointer is untrusted (win_read / write).
@@ -15,7 +15,7 @@
 struct WinApiCallCtx {
     WinProcess* proc;
     Emu* emu;
-    u64 arg[8];             // rcx rdx r8 r9, then the stack arguments
+    u64 arg[12];            // rcx rdx r8 r9, then the stack arguments (0 when unreadable)
     u64 ret;                // rax when handled
     u64 ret_addr;           // the caller's return address
 };

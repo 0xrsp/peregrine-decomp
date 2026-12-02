@@ -22,6 +22,8 @@ struct WinNetSock {
     u32 name;               // the DNS name of `ip` (text offset, 0 = none)
     const u8* reply;        // canned reply (sandbox-owned) and how much of it was served
     u32 reply_size, reply_pos;
+    bool reply_inline;      // the reply is `dns` (a synthesized DNS answer; the socket table may move)
+    u8 dns[320];
     u64 sent, received;
     u64 event;              // WSAEventSelect event handle
     u32 event_mask;

@@ -37,6 +37,7 @@ const char* proto_name(u8 p) {
     case WIN_SB_UDP: return "udp";
     case WIN_SB_HTTP_PLAIN: return "http";
     case WIN_SB_HTTPS: return "https";
+    case WIN_SB_ICMP: return "icmp";
     default: return "?";
     }
 }
@@ -61,11 +62,13 @@ void event_line(WinProcess* p, const WinSandbox* s, const WinSbEvent& ev, char* 
         break;
     case WIN_SB_LISTEN: snprintf(out, cap, "%s port %u", proto_name(ev.proto), ev.port); break;
     case WIN_SB_SEND:
-    case WIN_SB_RECV:
-        snprintf(out, cap, "%s %s:%u%s%s%s %u bytes %s", proto_name(ev.proto), *text && ev.proto >= WIN_SB_HTTP_PLAIN ? text : ip,
-                 ev.port, *text && ev.proto < WIN_SB_HTTP_PLAIN ? " (" : "", ev.proto < WIN_SB_HTTP_PLAIN ? text : "",
-                 *text && ev.proto < WIN_SB_HTTP_PLAIN ? ")" : "", ev.bytes, data);
+    case WIN_SB_RECV: {
+        // HTTP events carry the host name instead of an address; socket / ICMP events the address (+ its DNS name)
+        const bool http = ev.proto == WIN_SB_HTTP_PLAIN || ev.proto == WIN_SB_HTTPS;
+        snprintf(out, cap, "%s %s:%u%s%s%s %u bytes %s", proto_name(ev.proto), http && *text ? text : ip, ev.port,
+                 !http && *text ? " (" : "", !http ? text : "", !http && *text ? ")" : "", ev.bytes, data);
         break;
+    }
     case WIN_SB_HTTP:
         snprintf(out, cap, "%s -> %llu, request body %u bytes %s", text, (unsigned long long)ev.value, ev.bytes, data);
         break;

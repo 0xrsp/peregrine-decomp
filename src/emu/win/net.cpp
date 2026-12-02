@@ -30,6 +30,8 @@ bool fail(WinApiCallCtx* c, u32 err, u64 ret) {
     return true;
 }
 
+bool done(WinApiCallCtx* c, u64 ret) { return fail(c, 0, ret); }
+
 u32 lower_text(WinProcess* p, const char* s) {
     char buf[256];
     u32 n = 0;
@@ -90,7 +92,59 @@ void attach_reply(WinProcess* p, WinNetSock* s) {
     s->name = win_net_name_of(p, s->ip);
     s->reply = win_net_reply(p, s->name, s->port, s->type == SOCK_DGRAM_, &s->reply_size);
     s->reply_pos = 0;
+    s->reply_inline = false;
 }
+
+// A DNS query sent over UDP to port 53 without a configured reply: answered from the fake DNS (A records: the
+// sinkhole address; other types: no answer, NOERROR). The answer is served to the next receives.
+void answer_dns(WinProcess* p, WinNetSock* s, u64 buf, u32 len) {
+    u8 q[300];
+    if (len < 17 || len > 512) return;
+    const u32 n = len < sizeof(q) ? len : (u32)sizeof(q);
+    if (!win_read(p, buf, q, n)) return;
+    if ((q[2] & 0x80) || q[4] != 0 || q[5] != 1) return;            // a query with one question
+    char name[256];
+    u32 at = 12, nl = 0;
+    while (at < n && q[at]) {
+        const u32 l = q[at];
+        if (l > 63 || at + 1 + l >= n || nl + l + 1 >= sizeof(name)) return;
+        if (nl) name[nl++] = '.';
+        memcpy(name + nl, q + at + 1, l);
+        nl += l;
+        at += 1 + l;
+    }
+    if (at + 5 > n || !nl) return;
+    name[nl] = 0;
+    const u32 qend = at + 5;                                        // terminating 0, type, class
+    const u16 qtype = (u16)(q[at + 1] << 8 | q[at + 2]);
+    u32 ip;
+    if (!win_net_parse_ip(name, &ip)) ip = win_net_resolve(p, name, "dns over udp");
+    const bool a = qtype == 1 && ip;
+    u8* r = s->dns;
+    if (qend + 16 > sizeof(s->dns)) return;
+    memcpy(r, q, qend);
+    r[2] = 0x81;                                                    // response, recursion desired + available
+    r[3] = 0x80;
+    r[6] = 0;
+    r[7] = a ? 1 : 0;
+    memset(r + 8, 0, 4);
+    u32 o = qend;
+    if (a) {
+        static const u8 rr[] = { 0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0x01, 0x2C, 0, 4 };   // name ptr, A, IN, TTL 300
+        memcpy(r + o, rr, sizeof(rr));
+        o += sizeof(rr);
+        r[o++] = (u8)(ip >> 24);
+        r[o++] = (u8)(ip >> 16);
+        r[o++] = (u8)(ip >> 8);
+        r[o++] = (u8)ip;
+    }
+    s->reply_inline = true;
+    s->reply = nullptr;
+    s->reply_size = o;
+    s->reply_pos = 0;
+}
+
+const u8* reply_data(const WinNetSock* s) { return s->reply_inline ? s->dns : s->reply; }
 
 WinSbEvent* net_event(WinProcess* p, u8 kind, const WinNetSock* s) {
     WinSbEvent* ev = win_sb_event(p, kind);
@@ -107,28 +161,31 @@ WinSbEvent* net_event(WinProcess* p, u8 kind, const WinNetSock* s) {
 void log_send(WinProcess* p, WinNetSock* s, u64 buf, u32 len) {
     WinSbEvent* ev = net_event(p, WIN_SB_SEND, s);
     s->sent += len;
-    if (!ev) return;
-    ev->bytes = len;
-    u8 head[WIN_SB_DATA_HEAD];
-    const u32 n = len < sizeof(head) ? len : (u32)sizeof(head);
-    if (n && win_read(p, buf, head, n)) win_sb_data(p, ev, head, n);
+    if (ev) {
+        ev->bytes = len;
+        u8 head[WIN_SB_DATA_HEAD];
+        const u32 n = len < sizeof(head) ? len : (u32)sizeof(head);
+        if (n && win_read(p, buf, head, n)) win_sb_data(p, ev, head, n);
+    }
+    if (s->type == SOCK_DGRAM_ && s->port == 53 && !s->reply) answer_dns(p, s, buf, len);
 }
 
 // Serves up to `len` bytes of the reply into buf; returns the count (0 = closed / nothing).
 u32 serve(WinProcess* p, WinNetSock* s, u64 buf, u32 len, bool peek, bool* fault) {
     *fault = false;
-    if (!s->reply || s->reply_pos >= s->reply_size) return 0;
+    const u8* data = reply_data(s);
+    if (!data || s->reply_pos >= s->reply_size) return 0;
     u32 n = s->reply_size - s->reply_pos;
     if (n > len) n = len;
     if (!n) return 0;
-    if (!win_write(p, buf, s->reply + s->reply_pos, n)) {
+    if (!win_write(p, buf, data + s->reply_pos, n)) {
         *fault = true;
         return 0;
     }
     WinSbEvent* ev = net_event(p, WIN_SB_RECV, s);
     if (ev) {
         ev->bytes = n;
-        win_sb_data(p, ev, s->reply + s->reply_pos, n);
+        win_sb_data(p, ev, data + s->reply_pos, n);
     }
     if (!peek) {
         s->reply_pos += n;
@@ -386,7 +443,7 @@ bool do_recv(WinApiCallCtx* c, WinNetSock* s, u64 buf, i32 len, u32 flags, u64* 
     const u32 n = serve(c->proc, s, buf, (u32)len, (flags & 2) != 0, &fault);
     if (fault) return fail(c, WSAEFAULT, SOCKET_ERROR_);
     if (!n && s->type == SOCK_DGRAM_) return fail(c, WSAETIMEDOUT, SOCKET_ERROR_);
-    if (!n && s->nonblock && s->reply && s->reply_pos < s->reply_size) return fail(c, WSAEWOULDBLOCK, SOCKET_ERROR_);
+    if (!n && s->nonblock && reply_data(s) && s->reply_pos < s->reply_size) return fail(c, WSAEWOULDBLOCK, SOCKET_ERROR_);
     *got = n;
     return false;
 }
@@ -494,7 +551,7 @@ WIN_API_STUB(ws2_ioctlsocket, "ws2_32.dll", "ioctlsocket") {
         if (!win_read(p, c->arg[2], &v, 4)) return fail(c, WSAEFAULT, SOCKET_ERROR_);
         s->nonblock = v != 0;
     } else if (cmd == 0x4004667F) {                                // FIONREAD
-        v = s->reply && s->reply_pos < s->reply_size ? s->reply_size - s->reply_pos : 0;
+        v = reply_data(s) && s->reply_pos < s->reply_size ? s->reply_size - s->reply_pos : 0;
         if (!win_write(p, c->arg[2], &v, 4)) return fail(c, WSAEFAULT, SOCKET_ERROR_);
     }
     c->ret = 0;
@@ -595,7 +652,7 @@ WIN_API_STUB(ws2_WSAEnumNetworkEvents, "ws2_32.dll", "WSAEnumNetworkEvents") {
     WinProcess* p = c->proc;
     WinNetSock* s = sock_of(p, c->arg[0]);
     if (!s) return fail(c, WSAENOTSOCK, SOCKET_ERROR_);
-    const bool data = s->reply && s->reply_pos < s->reply_size;
+    const bool data = reply_data(s) && s->reply_pos < s->reply_size;
     u32 ev = 0x2 | 0x10;                                            // FD_WRITE | FD_CONNECT
     ev |= data ? 0x1 : s->state == WIN_SOCK_CONNECTED ? 0x20 : 0;    // FD_READ, else FD_CLOSE
     u8 rec[44] = {};
@@ -684,6 +741,58 @@ WIN_API_STUB(ws2_gethostbyname, "ws2_32.dll", "gethostbyname") {
 }
 
 WIN_API_STUB(ws2_gethostbyaddr, "ws2_32.dll", "gethostbyaddr") { return fail(c, WSAHOST_NOT_FOUND, 0); }
+
+// Writes `s` (ANSI or UTF-16) into a guest buffer of `cap` characters; false when it doesn't fit / faults.
+bool put_text(WinProcess* p, u64 va, u32 cap, const char* s, bool wide) {
+    const u32 n = (u32)strlen(s);
+    if (!va || cap <= n) return false;
+    for (u32 i = 0; i <= n; ++i) {
+        const u16 ch = (u8)s[i];
+        if (!win_write(p, va + (u64)i * (wide ? 2 : 1), &ch, wide ? 2 : 1)) return false;
+    }
+    return true;
+}
+
+// getnameinfo / GetNameInfoW(sockaddr, length, host, host chars, service, service chars, flags): the fake DNS name
+// of the address (numeric with NI_NUMERICHOST or when the name is not known), the port as a number.
+bool name_info(WinApiCallCtx* c, bool wide) {
+    WinProcess* p = c->proc;
+    u16 fam, port;
+    u32 ip;
+    if (!read_sockaddr(p, c->arg[0], (u32)c->arg[1], &fam, &ip, &port)) return fail(c, WSAEFAULT, WSAEFAULT);
+    if (fam != AF_INET_) return fail(c, WSAEAFNOSUPPORT, WSAEAFNOSUPPORT);
+    const u32 flags = (u32)c->arg[6];
+    char host[300], serv[16];
+    const u32 name = flags & 2 ? 0 : win_net_name_of(p, ip);
+    if (!name && (flags & 4)) return fail(c, WSAHOST_NOT_FOUND, WSAHOST_NOT_FOUND);       // NI_NAMEREQD
+    if (name) snprintf(host, sizeof(host), "%s", win_sb_str(win_sandbox(p), name));
+    else snprintf(host, sizeof(host), "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    snprintf(serv, sizeof(serv), "%u", port);
+    if (c->arg[2] && !put_text(p, c->arg[2], (u32)c->arg[3], host, wide)) return fail(c, WSAEFAULT, WSAEFAULT);
+    if (c->arg[4] && !put_text(p, c->arg[4], (u32)c->arg[5], serv, wide)) return fail(c, WSAEFAULT, WSAEFAULT);
+    return done(c, 0);
+}
+WIN_API_STUB(ws2_getnameinfo, "ws2_32.dll", "getnameinfo") { return name_info(c, false); }
+WIN_API_STUB(ws2_GetNameInfoW, "ws2_32.dll", "GetNameInfoW") { return name_info(c, true); }
+
+// WSAAddressToString(A|W)(sockaddr, length, protocol info, buffer, *length in chars): "a.b.c.d[:port]".
+bool addr_to_string(WinApiCallCtx* c, bool wide) {
+    WinProcess* p = c->proc;
+    u16 fam, port;
+    u32 ip, cap = 0;
+    if (!read_sockaddr(p, c->arg[0], (u32)c->arg[1], &fam, &ip, &port) || !c->arg[4] || !win_read(p, c->arg[4], &cap, 4))
+        return fail(c, WSAEFAULT, SOCKET_ERROR_);
+    if (fam != AF_INET_) return fail(c, WSAEINVAL, SOCKET_ERROR_);
+    char s[32];
+    if (port) snprintf(s, sizeof(s), "%u.%u.%u.%u:%u", ip >> 24, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, port);
+    else snprintf(s, sizeof(s), "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    const u32 need = (u32)strlen(s) + 1;
+    win_write(p, c->arg[4], &need, 4);
+    if (!put_text(p, c->arg[3], cap, s, wide)) return fail(c, WSAEFAULT, SOCKET_ERROR_);
+    return done(c, 0);
+}
+WIN_API_STUB(ws2_WSAAddressToStringW, "ws2_32.dll", "WSAAddressToStringW") { return addr_to_string(c, true); }
+WIN_API_STUB(ws2_WSAAddressToStringA, "ws2_32.dll", "WSAAddressToStringA") { return addr_to_string(c, false); }
 
 WIN_API_STUB(ws2_gethostname, "ws2_32.dll", "gethostname") {
     static const char k[] = "DESKTOP-PG01";
@@ -783,6 +892,60 @@ WIN_API_STUB(dnsapi_DnsFree, "dnsapi.dll", "DnsFree") {
     c->ret = 0;
     return true;
 }
+
+// iphlpapi ICMP echo (ping): every echo is logged and answered at once by the target (1 ms, TTL 128, the request data
+// echoed). ICMP_ECHO_REPLY (x64): Address 0, Status 4, RoundTripTime 8, DataSize 12, Data 16, Options 24 (Ttl ...),
+// 40 bytes, the data after it.
+constexpr u64 ICMP_HANDLE = 0xCD0004;
+WIN_API_STUB(iphlpapi_IcmpCreateFile, "iphlpapi.dll", "IcmpCreateFile") { return done(c, ICMP_HANDLE); }
+WIN_API_STUB(iphlpapi_IcmpCloseHandle, "iphlpapi.dll", "IcmpCloseHandle") { return done(c, 1); }
+
+bool icmp_echo(WinApiCallCtx* c, u64 event, u32 dest, u64 data, u32 size, u64 reply, u32 reply_size) {
+    WinProcess* p = c->proc;
+    if (c->arg[0] != ICMP_HANDLE) return fail(c, 6, 0);                // ERROR_INVALID_HANDLE
+    const u32 ip = (dest & 0xFF) << 24 | (dest & 0xFF00) << 8 | (dest >> 8 & 0xFF00) | dest >> 24;
+    if (WinSbEvent* ev = win_sb_event(p, WIN_SB_SEND)) {
+        ev->proto = WIN_SB_ICMP;
+        ev->ip = ip;
+        ev->bytes = size;
+        ev->text = win_net_name_of(p, ip);
+    }
+    if (size > 65500 || reply_size < 40 + size + 8) return fail(c, 122, 0);          // ERROR_INSUFFICIENT_BUFFER
+    u8 rec[40] = {};
+    const u32 status = 0, rtt = 1;
+    const u16 ds = (u16)size;
+    const u64 dva = reply + 40;
+    memcpy(rec, &dest, 4);
+    memcpy(rec + 4, &status, 4);
+    memcpy(rec + 8, &rtt, 4);
+    memcpy(rec + 12, &ds, 2);
+    memcpy(rec + 16, &dva, 8);
+    rec[24] = 128;                                                      // TTL
+    if (!win_write(p, reply, rec, sizeof(rec))) return fail(c, 998, 0);
+    for (u32 o = 0; o < size; o += 256) {                               // echo the request data
+        u8 chunk[256];
+        const u32 n = size - o < sizeof(chunk) ? size - o : (u32)sizeof(chunk);
+        if (!win_read(p, data + o, chunk, n) || !win_write(p, dva + o, chunk, n)) return fail(c, 998, 0);
+    }
+    if (event) {                                                        // asynchronous form: done already
+        if (WinObject* o = win_handle_get(p, event, WIN_OBJ_EVENT)) o->signaled = 1;
+        return fail(c, 997, 0);                                         // ERROR_IO_PENDING
+    }
+    return done(c, 1);
+}
+// IcmpSendEcho(handle, dest, data, size, options, reply, reply size, timeout)
+WIN_API_STUB(iphlpapi_IcmpSendEcho, "iphlpapi.dll", "IcmpSendEcho") {
+    return icmp_echo(c, 0, (u32)c->arg[1], c->arg[2], (u16)c->arg[3], c->arg[5], (u32)c->arg[6]);
+}
+// IcmpSendEcho2(handle, event, apc, apc context, dest, data, size, options, reply, reply size, timeout)
+WIN_API_STUB(iphlpapi_IcmpSendEcho2, "iphlpapi.dll", "IcmpSendEcho2") {
+    return icmp_echo(c, c->arg[1], (u32)c->arg[4], c->arg[5], (u16)c->arg[6], c->arg[8], (u32)c->arg[9]);
+}
+// IcmpSendEcho2Ex(handle, event, apc, apc context, source, dest, data, size, options, reply, reply size, timeout)
+WIN_API_STUB(iphlpapi_IcmpSendEcho2Ex, "iphlpapi.dll", "IcmpSendEcho2Ex") {
+    return icmp_echo(c, c->arg[1], (u32)c->arg[5], c->arg[6], (u16)c->arg[7], c->arg[9], (u32)c->arg[10]);
+}
+WIN_API_STUB(iphlpapi_IcmpParseReplies, "iphlpapi.dll", "IcmpParseReplies") { return done(c, 1); }
 
 }  // namespace
 

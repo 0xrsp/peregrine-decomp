@@ -46,7 +46,7 @@ u32 on_stub(Emu* e, u64 va, void* user) {
     c.arg[2] = e->cpu.gpr[EMU_R8];
     c.arg[3] = e->cpu.gpr[EMU_R9];
     if (!win_read(h->p, rsp, &c.ret_addr, 8)) return EMU_HOOK_CONTINUE;    // let the real code fault
-    for (u32 i = 4; i < 8; ++i) win_read(h->p, rsp + 0x28 + 8 * (u64)(i - 4), &c.arg[i], 8);
+    for (u32 i = 4; i < ARRAY_COUNT(c.arg); ++i) win_read(h->p, rsp + 0x28 + 8 * (u64)(i - 4), &c.arg[i], 8);
     win_sandbox_on_stub(h->p, e, va);           // the API trace records the call (the stub may skip the export)
     if (!h->reg->fn(&c)) return EMU_HOOK_CONTINUE;
     if (WinApiStubState* s = state(h->p, false)) ++s->calls;

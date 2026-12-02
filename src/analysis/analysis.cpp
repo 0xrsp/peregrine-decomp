@@ -430,12 +430,26 @@ const char* xref_kind_name(u8 kind) {
 
 static u64 va_of(const Analysis* a, Rva rva) { return a->prog->img.base + rva; }
 
+// snprintf(buf, cap, "<prefix>%llX", va) without printf: the listing and the formatter name every label this way.
+static const char* hex_name(char* buf, u32 cap, const char* prefix, u64 va) {
+    const u32 plen = (u32)strlen(prefix);
+    if (cap < plen + 17) {
+        snprintf(buf, cap, "%s%llX", prefix, (unsigned long long)va);
+        return buf;
+    }
+    memcpy(buf, prefix, plen);
+    u32 digits = 1;
+    while (digits < 16 && va >> (digits * 4)) ++digits;
+    for (u32 i = plen + digits; i-- > plen; va >>= 4) buf[i] = "0123456789ABCDEF"[va & 15];
+    buf[plen + digits] = 0;
+    return buf;
+}
+
 const char* an_func_name(const Analysis* a, u32 func, char* buf, u32 cap) {
     const Func& f = a->funcs[func];
     if (f.name) return f.name;
     if (const Symbol* s = program_symbol_at(a->prog, f.start)) return s->display;
-    snprintf(buf, cap, "sub_%llX", (unsigned long long)va_of(a, f.start));
-    return buf;
+    return hex_name(buf, cap, "sub_", va_of(a, f.start));
 }
 
 static u32 string_char(const Analysis* a, const StrLit& s, u32 i) {
@@ -483,18 +497,12 @@ const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
             }
             return buf;
         }
-    if ((flags & BF_CODE) && (flags & BF_BLOCK_START)) {
-        snprintf(buf, cap, "loc_%llX", (unsigned long long)va_of(a, rva));
-        return buf;
-    }
+    if ((flags & BF_CODE) && (flags & BF_BLOCK_START)) return hex_name(buf, cap, "loc_", va_of(a, rva));
     if (flags & BF_STRING) {
         const u32 s = an_string_at(a, rva);
         if (s != NONE) return string_name(a, a->strings[s], buf, cap);
     }
-    if (flags & BF_XREF_TO) {
-        snprintf(buf, cap, "data_%llX", (unsigned long long)va_of(a, rva));
-        return buf;
-    }
+    if (flags & BF_XREF_TO) return hex_name(buf, cap, "data_", va_of(a, rva));
     return nullptr;
 }
 

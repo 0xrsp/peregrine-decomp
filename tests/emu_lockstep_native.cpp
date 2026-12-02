@@ -57,7 +57,11 @@ LONG g_lk_counter;
 }  // namespace
 
 struct LkNative {
-    CONTEXT ctx;                // cached registers of the traced thread (CONTEXT_ALL), valid when ctx_valid
+    CONTEXT* ctx;               // cached registers of the traced thread (CONTEXT_ALL [| CONTEXT_XSTATE])
+    alignas(64) CONTEXT ctx_legacy;
+    u8* ctx_buf;                // InitializeContext2 backing buffer when XState is enabled (VirtualAlloc)
+    u64 xstate_mask;            // AVX / AVX-512 feature mask captured via CONTEXT_XSTATE (0: legacy only)
+    DWORD ctx_flags;            // flags passed to GetThreadContext
     PROCESS_INFORMATION pi;     // our handles (closed by lk_native_close)
     DWORD pid, tid;
     u64 exe_base, entry, teb;
@@ -316,8 +320,8 @@ bool lk_bookkeep(LkNative* n, const DEBUG_EVENT* ev) {
 
 bool lk_get_ctx(LkNative* n) {
     if (n->ctx_valid) return true;
-    n->ctx.ContextFlags = CONTEXT_ALL;
-    if (!GetThreadContext(n->pi.hThread, &n->ctx)) {
+    n->ctx->ContextFlags = n->ctx_flags;
+    if (!GetThreadContext(n->pi.hThread, n->ctx)) {
         lk_fail(n, "GetThreadContext failed (%lu)", GetLastError());
         return false;
     }
@@ -326,12 +330,19 @@ bool lk_get_ctx(LkNative* n) {
 }
 
 bool lk_set_ctx(LkNative* n, DWORD flags) {
-    const DWORD keep = n->ctx.ContextFlags;
-    n->ctx.ContextFlags = flags;
-    const bool ok = SetThreadContext(n->pi.hThread, &n->ctx) != 0;
-    n->ctx.ContextFlags = keep;
+    const DWORD keep = n->ctx->ContextFlags;
+    n->ctx->ContextFlags = flags;
+    const bool ok = SetThreadContext(n->pi.hThread, n->ctx) != 0;
+    n->ctx->ContextFlags = keep;
     if (!ok) lk_fail(n, "SetThreadContext failed (%lu)", GetLastError());
     return ok;
+}
+
+bool lk_any_nz(const void* p, u32 n) {
+    const u8* b = (const u8*)p;
+    for (u32 i = 0; i < n; ++i)
+        if (b[i]) return true;
+    return false;
 }
 
 // The opcode byte of the instruction `code` after its prefixes (-1: none in `len` bytes); REX.W / 0x66 reported.
@@ -353,8 +364,8 @@ int lk_loaded_tf(LkNative* n, const u8* code, u32 len) {
     bool w, o16;
     const int op = lk_opcode(code, len, &w, &o16);
     u64 at;
-    if (op == 0x9D) at = n->ctx.Rsp;                                           // popf: flags at [rsp]
-    else if (op == 0xCF) at = n->ctx.Rsp + 2 * (w ? 8 : o16 ? 2 : 4);          // iret: rip, cs, rflags
+    if (op == 0x9D) at = n->ctx->Rsp;                                           // popf: flags at [rsp]
+    else if (op == 0xCF) at = n->ctx->Rsp + 2 * (w ? 8 : o16 ? 2 : 4);          // iret: rip, cs, rflags
     else return -1;
     u8 hi;
     if (!lk_read_exact(n, at + 1, &hi, 1)) return -1;
@@ -426,11 +437,11 @@ void lk_plan_landing(LkNative* n, const u8* code, u32 len) {
     n->land_ctx_rip = 0;
     if (len < 2 || code[0] != 0x0F || code[1] != 0x05) return;
     for (u32 i = 0; i < LK_KI_COUNT; ++i) lk_bp_add(n, n->ki[i], LK_BP_LAND);
-    const u32 svc = (u32)n->ctx.Rax;
+    const u32 svc = (u32)n->ctx->Rax;
     u64 ctx = 0;
-    if (svc == n->svc_continue || svc == n->svc_continue_ex) ctx = n->ctx.R10;
-    else if (svc == n->svc_raise) ctx = n->ctx.Rdx;
-    else if (svc == n->svc_set_context && n->ctx.R10 == ~0ull - 1) ctx = n->ctx.Rdx;     // NtCurrentThread()
+    if (svc == n->svc_continue || svc == n->svc_continue_ex) ctx = n->ctx->R10;
+    else if (svc == n->svc_raise) ctx = n->ctx->Rdx;
+    else if (svc == n->svc_set_context && n->ctx->R10 == ~0ull - 1) ctx = n->ctx->Rdx;     // NtCurrentThread()
     if (svc == LK_SVC_NONE || !ctx) return;
     u64 rip = 0;
     u32 fl = 0;
@@ -469,7 +480,7 @@ LkEvent lk_resume(LkNative* n, bool step) {
     if (step) {
         u8 code[16];
         SIZE_T got = 0;
-        ReadProcessMemory(n->pi.hProcess, (LPCVOID)n->ctx.Rip, code, sizeof(code), &got);
+        ReadProcessMemory(n->pi.hProcess, (LPCVOID)n->ctx->Rip, code, sizeof(code), &got);
         const int tf = lk_loaded_tf(n, code, (u32)got);
         if (tf >= 0) n->prog_tf = tf != 0;
         bool w, o16;
@@ -480,14 +491,14 @@ LkEvent lk_resume(LkNative* n, bool step) {
             // passed to the program: the kernel enters KiUserExceptionDispatcher without TF (the landing int3 takes
             // over there); a TF here would only end up in the exception's CONTEXT
             lk_bp_add(n, n->ki[LK_KI_EXCEPTION], LK_BP_LAND);
-            n->ctx.EFlags &= ~0x100u;
-            if (prog_trap) n->ctx.EFlags |= 0x100;
+            n->ctx->EFlags &= ~0x100u;
+            if (prog_trap) n->ctx->EFlags |= 0x100;
         } else {
-            n->ctx.EFlags |= 0x100;
+            n->ctx->EFlags |= 0x100;
         }
     } else {
-        n->ctx.EFlags &= ~0x100u;
-        if (prog_trap) n->ctx.EFlags |= 0x100;
+        n->ctx->EFlags &= ~0x100u;
+        if (prog_trap) n->ctx->EFlags |= 0x100;
     }
     if (!lk_set_ctx(n, CONTEXT_CONTROL)) {
         lk_bp_clear(n, LK_BP_LAND);
@@ -551,9 +562,9 @@ LkEvent lk_resume(LkNative* n, bool step) {
         n->cont = DBG_CONTINUE;
         if (r->ExceptionCode == EXCEPTION_SINGLE_STEP && !prog_trap && step) {
             lk_bp_clear(n, LK_BP_LAND);
-            if (pushf && lk_get_ctx(n)) lk_scrub_tf(n, n->ctx.Rsp);
-            if (syscall && lk_get_ctx(n) && (n->ctx.R11 & 0x100)) {
-                n->ctx.R11 &= ~0x100ull;
+            if (pushf && lk_get_ctx(n)) lk_scrub_tf(n, n->ctx->Rsp);
+            if (syscall && lk_get_ctx(n) && (n->ctx->R11 & 0x100)) {
+                n->ctx->R11 &= ~0x100ull;
                 lk_set_ctx(n, CONTEXT_INTEGER);
             }
             out.kind = LK_EV_STEP;
@@ -562,8 +573,8 @@ LkEvent lk_resume(LkNative* n, bool step) {
         if (bi >= 0) {      // ours: the instruction at addr has not run; rip back to it
             const u8 kind = n->bps[bi].kind;
             lk_bp_clear(n, kind);
-            if (lk_get_ctx(n) && n->ctx.Rip != addr) {
-                n->ctx.Rip = addr;
+            if (lk_get_ctx(n) && n->ctx->Rip != addr) {
+                n->ctx->Rip = addr;
                 lk_set_ctx(n, CONTEXT_CONTROL);
             }
             if (kind == LK_BP_LAND) {   // the syscall / exception entered user mode elsewhere: one step there
@@ -572,9 +583,9 @@ LkEvent lk_resume(LkNative* n, bool step) {
                 const bool saved_ctx = addr == n->ki[LK_KI_EXCEPTION] || addr == n->ki[LK_KI_APC];
                 u32 cflags = 0;
                 if (saved_ctx && !prog_trap && lk_get_ctx(n) &&
-                    lk_read_exact(n, n->ctx.Rsp + offsetof(CONTEXT, ContextFlags), &cflags, 4) &&
+                    lk_read_exact(n, n->ctx->Rsp + offsetof(CONTEXT, ContextFlags), &cflags, 4) &&
                     (cflags & CONTEXT_AMD64))
-                    lk_scrub_tf(n, n->ctx.Rsp + offsetof(CONTEXT, EFlags));
+                    lk_scrub_tf(n, n->ctx->Rsp + offsetof(CONTEXT, EFlags));
                 n->prog_tf = addr == n->land_ctx_rip && n->land_ctx_tf;
                 out = {};
                 out.kind = LK_EV_STEP;
@@ -718,6 +729,22 @@ LkNative* lk_native_start(const LkNativeOpts* o, char* err, u32 cap) {
         if (err && cap) snprintf(err, cap, "out of memory");
         return nullptr;
     }
+    n->ctx = &n->ctx_legacy;
+    n->ctx_flags = CONTEXT_ALL;
+    const u64 xmask = GetEnabledXStateFeatures() & (XSTATE_MASK_AVX | XSTATE_MASK_AVX512);
+    if (xmask) {
+        DWORD xlen = 0;
+        InitializeContext2(nullptr, CONTEXT_ALL | CONTEXT_XSTATE, nullptr, &xlen, xmask);
+        if (xlen) {
+            n->ctx_buf = (u8*)VirtualAlloc(nullptr, xlen + 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            PCONTEXT xc = nullptr;
+            if (n->ctx_buf && InitializeContext2(n->ctx_buf, CONTEXT_ALL | CONTEXT_XSTATE, &xc, &xlen, xmask)) {
+                n->ctx = xc;
+                n->xstate_mask = xmask;
+                n->ctx_flags = CONTEXT_ALL | CONTEXT_XSTATE;
+            }
+        }
+    }
     bool ok = false;
     HANDLE nul = INVALID_HANDLE_VALUE;
     wchar_t* cmd = nullptr;
@@ -767,8 +794,8 @@ LkNative* lk_native_start(const LkNativeOpts* o, char* err, u32 cap) {
         // A breakpoint event's context already has rip after the int3 (ExceptionAddress is the int3); checked anyway.
         if (!lk_get_ctx(n)) break;
         u8 b = 0;
-        if (lk_read_exact(n, n->ctx.Rip, &b, 1) && b == 0xCC) {
-            n->ctx.Rip += 1;
+        if (lk_read_exact(n, n->ctx->Rip, &b, 1) && b == 0xCC) {
+            n->ctx->Rip += 1;
             if (!lk_set_ctx(n, CONTEXT_CONTROL)) break;
         }
         n->teb = lk_query_teb(n->pi.hThread);
@@ -825,6 +852,7 @@ void lk_native_close(LkNative* n) {
     if (n->pi.hThread) CloseHandle(n->pi.hThread);
     if (n->old_affinity) SetThreadAffinityMask(GetCurrentThread(), n->old_affinity);
     if (n->own_dir) lk_remove_tree(n->dir, 0);
+    if (n->ctx_buf) VirtualFree(n->ctx_buf, 0, MEM_RELEASE);
     VirtualFree(n, 0, MEM_RELEASE);
 }
 
@@ -832,45 +860,9 @@ const char* lk_native_error(const LkNative* n) {
     return n ? n->err : "";
 }
 
-namespace {
-
-// The AVX / AVX-512 state beyond the CONTEXT's xmm registers: ymm / zmm upper parts, zmm16-31, k0-7 (XSTATE features
-// the OS enabled; a feature missing from the context's mask is in its init state, all zero).
-bool lk_get_xstate(LkNative* n, EmuCpu* out) {
-    static const DWORD64 want = XSTATE_MASK_AVX | XSTATE_MASK_AVX512;
-    static DWORD64 mask = ~0ull;
-    if (mask == ~0ull) mask = GetEnabledXStateFeatures() & want;
-    if (!mask) return true;
-    alignas(64) static u8 buf[16384];
-    DWORD len = sizeof(buf);
-    CONTEXT* c = nullptr;
-    if (!InitializeContext2(buf, CONTEXT_XSTATE, &c, &len, mask) || !SetXStateFeaturesMask(c, mask) ||
-        !GetThreadContext(n->pi.hThread, c)) {
-        lk_fail(n, "GetThreadContext (XSTATE) failed (%lu)", GetLastError());
-        return false;
-    }
-    DWORD64 have = 0;
-    if (!GetXStateFeaturesMask(c, &have)) have = 0;
-    auto feature = [&](DWORD id, void* dst, DWORD size) {
-        DWORD l = 0;
-        const void* p = (have >> id) & 1 ? LocateXStateFeature(c, id, &l) : nullptr;
-        if (p && l >= size) memcpy(dst, p, size);
-        else memset(dst, 0, size);
-    };
-    if (mask & XSTATE_MASK_AVX) feature(XSTATE_AVX, out->ymmh, sizeof(out->ymmh));
-    if (mask & XSTATE_MASK_AVX512) {
-        feature(XSTATE_AVX512_KMASK, out->k, sizeof(out->k));
-        feature(XSTATE_AVX512_ZMM_H, out->zmmh, sizeof(out->zmmh));
-        feature(XSTATE_AVX512_ZMM, out->hi16, sizeof(out->hi16));
-    }
-    return true;
-}
-
-}  // namespace
-
 bool lk_native_get(LkNative* n, EmuCpu* out) {
     if (n->main_gone || !lk_get_ctx(n)) return false;
-    const CONTEXT* c = &n->ctx;
+    const CONTEXT* c = n->ctx;
     memset(out, 0, sizeof(*out));
     const DWORD64* g = &c->Rax;     // Rax Rcx Rdx Rbx Rsp Rbp Rsi Rdi R8 .. R15: the x86 encoding order
     for (u32 i = 0; i < EMU_GPR_COUNT; ++i) out->gpr[i] = g[i];
@@ -895,12 +887,35 @@ bool lk_native_get(LkNative* n, EmuCpu* out) {
     out->fip = (u64)f->ErrorOffset | (u64)f->ErrorSelector << 32;
     out->fdp = (u64)f->DataOffset | (u64)f->DataSelector << 32;
     memcpy(out->st, f->FloatRegisters, sizeof(out->st));
-    return lk_get_xstate(n, out);
+    // Extended vector / opmask state (YMM upper halves, k0-7, ZMM upper halves, ZMM16-31).
+    if (n->xstate_mask) {
+        DWORD64 xmask = 0;
+        if (GetXStateFeaturesMask(n->ctx, &xmask)) {
+            DWORD len = 0;
+            if (xmask & XSTATE_MASK_AVX) {
+                const void* p = LocateXStateFeature(n->ctx, XSTATE_AVX, &len);
+                if (p && len >= sizeof(out->ymmh)) memcpy(out->ymmh, p, sizeof(out->ymmh));
+            }
+            if (xmask & (1ull << XSTATE_AVX512_KMASK)) {
+                const void* p = LocateXStateFeature(n->ctx, XSTATE_AVX512_KMASK, &len);
+                if (p && len >= sizeof(out->k)) memcpy(out->k, p, sizeof(out->k));
+            }
+            if (xmask & (1ull << XSTATE_AVX512_ZMM_H)) {
+                const void* p = LocateXStateFeature(n->ctx, XSTATE_AVX512_ZMM_H, &len);
+                if (p && len >= sizeof(out->zmmh)) memcpy(out->zmmh, p, sizeof(out->zmmh));
+            }
+            if (xmask & (1ull << XSTATE_AVX512_ZMM)) {
+                const void* p = LocateXStateFeature(n->ctx, XSTATE_AVX512_ZMM, &len);
+                if (p && len >= sizeof(out->hi16)) memcpy(out->hi16, p, sizeof(out->hi16));
+            }
+        }
+    }
+    return true;
 }
 
 bool lk_native_set(LkNative* n, const EmuCpu* in) {
     if (n->main_gone || !lk_get_ctx(n)) return false;
-    CONTEXT* c = &n->ctx;
+    CONTEXT* c = n->ctx;
     DWORD64* g = &c->Rax;
     for (u32 i = 0; i < EMU_GPR_COUNT; ++i) g[i] = in->gpr[i];
     c->Rip = in->rip;
@@ -918,7 +933,36 @@ bool lk_native_set(LkNative* n, const EmuCpu* in) {
     f->DataSelector = (WORD)(in->fdp >> 32);
     f->MxCsr = in->mxcsr;
     memcpy(f->FloatRegisters, in->st, sizeof(in->st));
-    const bool ok = lk_set_ctx(n, CONTEXT_FULL | CONTEXT_FLOATING_POINT);
+    DWORD flags = CONTEXT_FULL | CONTEXT_FLOATING_POINT;
+    if (n->xstate_mask) {
+        u64 sm = 0;
+        if (lk_any_nz(in->ymmh, sizeof(in->ymmh))) sm |= XSTATE_MASK_AVX;
+        if (lk_any_nz(in->k, sizeof(in->k))) sm |= 1ull << XSTATE_AVX512_KMASK;
+        if (lk_any_nz(in->zmmh, sizeof(in->zmmh))) sm |= 1ull << XSTATE_AVX512_ZMM_H;
+        if (lk_any_nz(in->hi16, sizeof(in->hi16))) sm |= 1ull << XSTATE_AVX512_ZMM;
+        sm &= n->xstate_mask;
+        if (SetXStateFeaturesMask(c, sm)) {
+            DWORD len = 0;
+            if (sm & XSTATE_MASK_AVX) {
+                void* p = LocateXStateFeature(c, XSTATE_AVX, &len);
+                if (p && len >= sizeof(in->ymmh)) memcpy(p, in->ymmh, sizeof(in->ymmh));
+            }
+            if (sm & (1ull << XSTATE_AVX512_KMASK)) {
+                void* p = LocateXStateFeature(c, XSTATE_AVX512_KMASK, &len);
+                if (p && len >= sizeof(in->k)) memcpy(p, in->k, sizeof(in->k));
+            }
+            if (sm & (1ull << XSTATE_AVX512_ZMM_H)) {
+                void* p = LocateXStateFeature(c, XSTATE_AVX512_ZMM_H, &len);
+                if (p && len >= sizeof(in->zmmh)) memcpy(p, in->zmmh, sizeof(in->zmmh));
+            }
+            if (sm & (1ull << XSTATE_AVX512_ZMM)) {
+                void* p = LocateXStateFeature(c, XSTATE_AVX512_ZMM, &len);
+                if (p && len >= sizeof(in->hi16)) memcpy(p, in->hi16, sizeof(in->hi16));
+            }
+            flags |= CONTEXT_XSTATE;
+        }
+    }
+    const bool ok = lk_set_ctx(n, flags);
     n->ctx_valid = false;       // read back what the kernel kept (it sanitizes flags / selectors)
     return ok;
 }
@@ -944,7 +988,7 @@ u32 lk_native_threads(const LkNative* n) {
 
 LkEvent lk_native_run_to(LkNative* n, u64 va) {
     if (n->main_gone || n->exited) return lk_exit_event(n);
-    if (lk_get_ctx(n) && n->ctx.Rip == va) {
+    if (lk_get_ctx(n) && n->ctx->Rip == va) {
         LkEvent e = {};
         e.kind = LK_EV_BREAKPOINT;
         e.code = EXCEPTION_BREAKPOINT;

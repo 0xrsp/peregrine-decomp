@@ -4,6 +4,7 @@
 // (the x87 control ops are in ops_x87.cpp).
 #include "emu/cpuid.h"
 #include "emu/emu_ops.h"
+#include "emu/ops_xsave.h"
 
 namespace {
 
@@ -34,11 +35,15 @@ u32 op_rdtscp(Emu* e, const EmuInsn* in) {
     return EMU_EX_NEXT;
 }
 
-// xgetbv needs CR4.OSXSAVE, which the OS sets only when cpuid reports XSAVE. ecx 0: XCR0 (emu_xcr0).
+// xgetbv needs CR4.OSXSAVE, which the OS sets only when cpuid reports XSAVE. ecx 0: XCR0 (emu_xcr0); ecx 1: XINUSE
+// (ops_xsave.h, by content; bit 1 also for MXCSR != 0x1F80 as the host reports it) when the model has XGETBV1; other
+// ecx #GP. xsetbv (CPL 0) and the xsave family: ops_xsave.cpp.
 u32 op_xgetbv(Emu* e, const EmuInsn*) {
     if (!emu_cpu_has(e, EMU_FEAT_OSXSAVE)) return emu_raise(e, EMU_EXC_UD);
-    if ((u32)e->cpu.gpr[EMU_RCX] != 0) return emu_raise(e, EMU_EXC_GP);
-    const u64 xcr0 = emu_xcr0(e);
+    const u32 n = (u32)e->cpu.gpr[EMU_RCX];
+    u64 xcr0 = emu_xcr0(e);
+    if (n == 1 && emu_cpu_has(e, EMU_FEAT_XGETBV1)) xcr0 = emu_xinuse(&e->cpu, xcr0, true);
+    else if (n != 0) return emu_raise(e, EMU_EXC_GP);
     e->cpu.gpr[EMU_RAX] = (u32)xcr0;
     e->cpu.gpr[EMU_RDX] = xcr0 >> 32;
     return EMU_EX_NEXT;
@@ -155,15 +160,11 @@ const EmuOpRow s_system_rows[] = {
     { ZYDIS_MNEMONIC_INVPCID, op_gp }, { ZYDIS_MNEMONIC_RDMSR, op_gp }, { ZYDIS_MNEMONIC_WRMSR, op_gp },
     { ZYDIS_MNEMONIC_RDPMC, op_gp }, { ZYDIS_MNEMONIC_SWAPGS, op_gp }, { ZYDIS_MNEMONIC_SYSRET, op_gp },
     { ZYDIS_MNEMONIC_SYSEXIT, op_gp }, { ZYDIS_MNEMONIC_SYSENTER, op_gp },
-    // features the default model doesn't report (CR4.FSGSBASE / OSXSAVE clear, no MONITOR / WAITPKG / RDPID ...)
+    // features the default model doesn't report (CR4.FSGSBASE clear, no MONITOR / WAITPKG / RDPID ...)
     { ZYDIS_MNEMONIC_MONITOR, op_ud }, { ZYDIS_MNEMONIC_MWAIT, op_ud }, { ZYDIS_MNEMONIC_UMONITOR, op_ud },
     { ZYDIS_MNEMONIC_UMWAIT, op_ud }, { ZYDIS_MNEMONIC_TPAUSE, op_ud }, { ZYDIS_MNEMONIC_SERIALIZE, op_ud },
     { ZYDIS_MNEMONIC_RDPID, op_ud }, { ZYDIS_MNEMONIC_RDFSBASE, op_ud }, { ZYDIS_MNEMONIC_RDGSBASE, op_ud },
     { ZYDIS_MNEMONIC_WRFSBASE, op_ud }, { ZYDIS_MNEMONIC_WRGSBASE, op_ud },
-    { ZYDIS_MNEMONIC_XSAVE, op_ud }, { ZYDIS_MNEMONIC_XSAVE64, op_ud }, { ZYDIS_MNEMONIC_XSAVEC, op_ud },
-    { ZYDIS_MNEMONIC_XSAVEC64, op_ud }, { ZYDIS_MNEMONIC_XSAVEOPT, op_ud }, { ZYDIS_MNEMONIC_XSAVEOPT64, op_ud },
-    { ZYDIS_MNEMONIC_XSAVES, op_ud }, { ZYDIS_MNEMONIC_XSAVES64, op_ud }, { ZYDIS_MNEMONIC_XRSTOR, op_ud },
-    { ZYDIS_MNEMONIC_XRSTOR64, op_ud }, { ZYDIS_MNEMONIC_XRSTORS, op_ud }, { ZYDIS_MNEMONIC_XRSTORS64, op_ud },
 };
 
 }  // namespace

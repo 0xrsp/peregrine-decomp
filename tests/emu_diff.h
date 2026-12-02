@@ -9,7 +9,8 @@
 // Compared: the 16 GPRs, OF SF ZF AF PF CF DF (minus the instruction's undefined flags from Zydis' tables and the
 // form's `undef`), XMM0-15, MXCSR, the data buffer, the stack window, and rip for the emulator.
 // Not supported (refused with a failure): branches, syscall / int n, fs / gs / 32-bit-address forms, cpuid / rdtsc
-// style instructions whose results differ by design — test those with unit tests.
+// style instructions whose results differ by design — test those with unit tests, or branches with emu_diff_snippet.
+// The emulator runs until the instruction's end (a rep string op is several steps of the run loop).
 //
 // Group files register their forms once (tests/test_emu_<group>.cpp, no other file to edit):
 //     static const EdForm s_forms[] = {
@@ -55,6 +56,11 @@ constexpr u32 ED_DEFAULT_ITERS = 64;
 // Runs `text` `iterations` times; failures go through check_failed (tests/test.h). seed 0 = derived from the text
 // (reproducible). Returns the number of mismatching iterations.
 u32 emu_diff_check(const char* text, u32 iterations, u32 flags = 0, u64 undef = 0, u64 seed = 0);
+// A multi-instruction snippet (asm text with labels; branches allowed as long as it ends by falling off its end), run
+// natively and in the emulator until its end. Registers start random except: r15 = the data buffer's base, rbx / rsi /
+// rdi = somewhere in its middle (0x800..0xC00), rcx in [0, 32] with ED_SMALL_RCX. The snippet must terminate for
+// every input (it runs natively). Compared like single forms (faults included); flags: ED_DF, ED_SMALL_RCX, ED_MXCSR.
+u32 emu_diff_snippet(const char* text, u32 iterations, u32 flags = 0, u64 undef = 0, u64 seed = 0);
 // Every registered form `iterations` times (the long mode). Returns the number of failing forms.
 u32 run_emu_diff(u32 iterations, u64 seed);
 u32 emu_diff_form_count();

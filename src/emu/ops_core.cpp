@@ -1,6 +1,6 @@
 // First instruction set of the emulator core (proves the framework end to end; docs/notes/emu-core.md lists it):
 // mov movzx movsx movsxd lea add sub and or xor cmp test inc dec neg not push pop call ret jmp jcc nop endbr pause
-// xchg cmovcc setcc syscall int3 int int1 ud0 ud1 ud2 hlt.
+// xchg cmovcc setcc syscall int3 int1 ud0 ud1 ud2 hlt (int n: ops_system.cpp).
 #include "emu/emu_ops.h"
 
 namespace {
@@ -195,7 +195,6 @@ u32 op_syscall(Emu* e, const EmuInsn* in) {
 
 u32 op_int3(Emu* e, const EmuInsn* in) { return emu_trap(e, in, EMU_EXC_BP); }
 u32 op_int1(Emu* e, const EmuInsn* in) { return emu_trap(e, in, EMU_EXC_DB); }
-u32 op_int(Emu* e, const EmuInsn* in) { return emu_trap(e, in, (u8)in->op[0].val); }
 u32 op_ud(Emu* e, const EmuInsn*) { return emu_raise(e, EMU_EXC_UD); }
 u32 op_hlt(Emu* e, const EmuInsn*) { return emu_raise(e, EMU_EXC_GP); }   // privileged in user mode
 
@@ -252,7 +251,6 @@ const EmuOpRow s_core_rows[] = {
     { ZYDIS_MNEMONIC_SYSCALL, op_syscall },
     { ZYDIS_MNEMONIC_INT3, op_int3 },
     { ZYDIS_MNEMONIC_INT1, op_int1 },
-    { ZYDIS_MNEMONIC_INT, op_int },
     { ZYDIS_MNEMONIC_UD0, op_ud },
     { ZYDIS_MNEMONIC_UD1, op_ud },
     { ZYDIS_MNEMONIC_UD2, op_ud },

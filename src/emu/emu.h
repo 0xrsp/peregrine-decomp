@@ -65,6 +65,9 @@ enum EmuExec : u32 {
     EMU_EX_TRAP,            // retired: exception in e->exc, cpu.rip already set past the instruction (int3, int n)
     EMU_EX_STOP,            // retired: e->stop set (emu_stop_set), cpu.rip set by the handler (syscall without hook)
     EMU_EX_STOP_HERE,       // not retired: e->stop set, rip stays at the instruction (unimplemented, hlt)
+    EMU_EX_REPEAT,          // part retired (rep string op: some iterations, e->icount advanced by the handler for all
+                            // but one); rip stays at the instruction, which continues without re-firing code hooks /
+                            // `until` (as RF does on hardware)
 };
 
 typedef u32 (*EmuOpFn)(Emu* e, const EmuInsn* in);
@@ -246,6 +249,8 @@ struct Emu {
     u8 attention;           // same-thread: leave the current block (code written, a hook asked to stop)
     u8 stop_pending;        // a hook called emu_stop_set mid-instruction
     u64 resume_va;          // skip the hook / until check once when resuming at this address
+    u64 run_limit;          // icount at which the current run stops (handlers that retire several steps: rep ops)
+    const struct EmuCpuidModel* cpuid;     // what cpuid reports (emu/cpuid.h); null = the default model
     std::atomic<u32> stop_request;
 };
 

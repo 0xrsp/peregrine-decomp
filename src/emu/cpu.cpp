@@ -19,6 +19,8 @@ const EmuRegDesc s_regs[] = {
     { "fs_base", (u16)offsetof(EmuCpu, fs_base), 8, EMU_REGK_BASE },
     { "gs_base", (u16)offsetof(EmuCpu, gs_base), 8, EMU_REGK_BASE },
     { "mxcsr", (u16)offsetof(EmuCpu, mxcsr), 4, EMU_REGK_CTRL },
+    { "fcw", (u16)offsetof(EmuCpu, fcw), 2, EMU_REGK_CTRL },
+    { "fsw", (u16)offsetof(EmuCpu, fsw), 2, EMU_REGK_CTRL },
     XMM("xmm0", 0), XMM("xmm1", 1), XMM("xmm2", 2), XMM("xmm3", 3), XMM("xmm4", 4), XMM("xmm5", 5), XMM("xmm6", 6),
     XMM("xmm7", 7), XMM("xmm8", 8), XMM("xmm9", 9), XMM("xmm10", 10), XMM("xmm11", 11), XMM("xmm12", 12),
     XMM("xmm13", 13), XMM("xmm14", 14), XMM("xmm15", 15),
@@ -59,6 +61,7 @@ void emu_cpu_reset(EmuCpu* c) {
     memset(c, 0, sizeof(*c));
     c->rflags = EMU_FLAGS_INIT;
     c->mxcsr = 0x1F80;
+    c->fcw = 0x27F;                     // Windows x64 initial x87 control word (53-bit precision, all masked)
     // Windows x64 user mode selectors.
     c->seg[EMU_CS] = 0x33;
     c->seg[EMU_SS] = c->seg[EMU_DS] = c->seg[EMU_ES] = c->seg[EMU_GS] = 0x2B;

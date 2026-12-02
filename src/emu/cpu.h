@@ -56,7 +56,7 @@ struct EmuCpu {
     u64 rip;
     u64 rflags;
     u16 seg[EMU_SEG_COUNT];             // selectors (long mode: only FS / GS bases matter)
-    u16 pad0;
+    u16 fcw, fsw;                       // x87 control / status word (control ops only so far: ops_system.cpp)
     u32 mxcsr;
     u64 fs_base, gs_base;
     alignas(16) EmuXmm xmm[16];

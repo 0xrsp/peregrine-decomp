@@ -38,14 +38,17 @@ bool dec_reserve(DecBuf* b, u64 want, u64 cap) {
 // ---- checksums ----
 
 namespace {
+// Slicing-by-8: s[k][i] = CRC of byte i followed by k zero bytes (8 bytes per step; zip members are checked whole).
 struct Crc32Table {
-    u32 t[256];
-    constexpr Crc32Table() : t() {
+    u32 s[8][256];
+    constexpr Crc32Table() : s() {
         for (u32 i = 0; i < 256; ++i) {
             u32 c = i;
             for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[i] = c;
+            s[0][i] = c;
         }
+        for (u32 i = 0; i < 256; ++i)
+            for (u32 k = 1; k < 8; ++k) s[k][i] = s[0][s[k - 1][i] & 0xFF] ^ (s[k - 1][i] >> 8);
     }
 };
 }  // namespace
@@ -53,7 +56,15 @@ static constexpr Crc32Table CRC32;
 
 u32 crc32_ieee(u32 crc, const u8* p, u64 n) {
     crc = ~crc;
-    for (u64 i = 0; i < n; ++i) crc = CRC32.t[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
+    for (; n >= 8; n -= 8, p += 8) {
+        u32 lo, hi;
+        memcpy(&lo, p, 4);
+        memcpy(&hi, p + 4, 4);
+        lo ^= crc;
+        crc = CRC32.s[7][lo & 0xFF] ^ CRC32.s[6][(lo >> 8) & 0xFF] ^ CRC32.s[5][(lo >> 16) & 0xFF] ^ CRC32.s[4][lo >> 24] ^
+              CRC32.s[3][hi & 0xFF] ^ CRC32.s[2][(hi >> 8) & 0xFF] ^ CRC32.s[1][(hi >> 16) & 0xFF] ^ CRC32.s[0][hi >> 24];
+    }
+    for (; n; --n, ++p) crc = CRC32.s[0][(crc ^ *p) & 0xFF] ^ (crc >> 8);
     return ~crc;
 }
 

@@ -15,8 +15,13 @@ u64 s_base, s_end;
 
 DWORD WINAPI prof_main(void*) {
     CONTEXT ctx;
+    // Sleep(1) wakes every ~15.6 ms at the default timer resolution; a high-resolution waitable timer gives ~1 ms.
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     while (!s_stop) {
-        Sleep(1);
+        LARGE_INTEGER due;
+        due.QuadPart = -10000;                          // 1 ms, relative
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE);
+        else Sleep(1);
         if (SuspendThread(s_target) == (DWORD)-1) continue;
         ctx = {};
         ctx.ContextFlags = CONTEXT_FULL;
@@ -42,6 +47,7 @@ DWORD WINAPI prof_main(void*) {
         for (u32 i = 0; i < n; ++i) fprintf(s_out, i ? " %llx" : "%llx", (unsigned long long)frames[i]);
         if (n) fputc('\n', s_out);
     }
+    if (timer) CloseHandle(timer);
     return 0;
 }
 

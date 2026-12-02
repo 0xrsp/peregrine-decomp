@@ -174,6 +174,37 @@ bool zip_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
     return true;
 }
 
+// Central-directory record of entry `index` (its CRC). Records are walked from the last one found on this thread
+// (extract-all goes in order), so extracting every member of a big jar is linear, not quadratic.
+static const u8* zip_cd_record(const ContainerList* list, u32 index) {
+    struct Hint { const u8* src; u64 src_size; u32 index; u64 q; };
+    static thread_local Hint t_hint;
+    ZipEocd eo;
+    if (!find_eocd(list->src, list->src_size, &eo) || eo.cd_off > list->src_size) return nullptr;
+    const u8* d = list->src;
+    const u64 end = eo.cd_size <= list->src_size - eo.cd_off ? eo.cd_off + eo.cd_size : list->src_size;
+    auto walk = [&](u32 i, u64 q) -> const u8* {
+        for (; q + 46 <= end; ++i) {
+            if (memcmp(d + q, "PK\x01\x02", 4)) return nullptr;
+            if (i == index) return d + q;
+            q += 46ull + rd16(d + q + 28) + rd16(d + q + 30) + rd16(d + q + 32);
+        }
+        return nullptr;
+    };
+    // The hint is only a start position: the record found from it must name the entry's local header, else the
+    // buffer was reused for another zip and the walk restarts at the directory start.
+    const u8* c = nullptr;
+    if (t_hint.src == d && t_hint.src_size == list->src_size && t_hint.index <= index && t_hint.q >= eo.cd_off &&
+        t_hint.q < end) {
+        c = walk(t_hint.index, t_hint.q);
+        const u32 local = c ? rd32(c + 42) : 0;
+        if (c && local != (u32)list->entries[index].offset && local != 0xFFFFFFFFu) c = nullptr;
+    }
+    if (!c) c = walk(0, eo.cd_off);
+    if (c) t_hint = { d, list->src_size, index, (u64)(c - d) };
+    return c;
+}
+
 bool zip_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, const u8** out, u64* out_size, char* err,
                  u32 err_cap) {
     *out = nullptr;
@@ -185,41 +216,38 @@ bool zip_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
     const u8* p = nullptr;
     u64 n = 0;
     if (!member_data(list, e, &p, &n)) { snprintf(err, err_cap, "%s: local header / data outside the file", e->path); return false; }
-    if (e->method == 0) {
-        *out = p;
-        *out_size = n < cap ? n : cap;
-    } else {
-        DecBuf b = {};
-        const u8 st = zip_decode(e, p, n, cap, &b);
+    const u8* bytes = p;
+    u64 size = n < cap ? n : cap;
+    DecBuf b = {};
+    if (e->method != 0) {
+        // Never past the central directory's size: a member lying about it can't unpack more than it declares.
+        const u8 st = zip_decode(e, p, n, e->size < cap ? e->size : cap, &b);
         if (st != DEC_OK && st != DEC_LIMIT) {
+            ct_budget_charge(b.size, n);            // what a corrupt member unpacked still counts (bombs)
             dec_free(&b);
             snprintf(err, err_cap, "%s: %s", e->path, dec_status_name(st));
             return false;
         }
-        *out_size = b.size;
-        *out = to_arena(arena, &b);
-        if (!*out) { snprintf(err, err_cap, "out of memory"); return false; }
+        bytes = b.data;
+        size = b.size;
     }
-    // CRC-32 from the central directory, when the whole member was produced.
-    if (*out_size == e->size) {
-        const u8* c = nullptr;
-        // The CRC lives in the central directory; re-find this entry's record by its local offset.
-        ZipEocd eo;
-        if (find_eocd(list->src, list->src_size, &eo) && eo.cd_off <= list->src_size) {
-            const u8* d = list->src;
-            u64 q = eo.cd_off;
-            const u64 end = eo.cd_size <= list->src_size - eo.cd_off ? eo.cd_off + eo.cd_size : list->src_size;
-            for (u32 i = 0; i <= index && q + 46 <= end; ++i) {
-                if (memcmp(d + q, "PK\x01\x02", 4)) break;
-                if (i == index) c = d + q;
-                q += 46ull + rd16(d + q + 28) + rd16(d + q + 30) + rd16(d + q + 32);
-            }
-        }
-        if (c && crc32_ieee(0, *out, *out_size) != rd32(c + 16)) {
+    // CRC-32 from the central directory, when the whole member was produced (checked before the arena copy).
+    if (size == e->size) {
+        const u8* c = zip_cd_record(list, index);
+        if (c && crc32_ieee(0, bytes, size) != rd32(c + 16)) {
+            if (e->method != 0) ct_budget_charge(b.size, n);
+            dec_free(&b);
             snprintf(err, err_cap, "%s: CRC-32 mismatch", e->path);
             return false;
         }
     }
+    *out_size = size;
+    if (e->method == 0) {
+        *out = p;
+        return true;
+    }
+    *out = to_arena(arena, &b);
+    if (!*out) { snprintf(err, err_cap, "out of memory"); return false; }
     return true;
 }
 

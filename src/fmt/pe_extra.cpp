@@ -13,6 +13,9 @@ static u32 rol32(u32 v, u32 n) { n &= 31; return n ? (v << n) | (v >> (32 - n)) 
 
 static constexpr u32 MAX_RES_LEAVES = 1u << 16;
 static constexpr u32 MAX_RES_VISITS = 1u << 20;
+// String-table entries + icon entries + dialog controls of all leaves together (a hostile tree repeats one large leaf
+// 64K times: tens of GiB of rows without this).
+static constexpr u32 MAX_RES_ITEMS = 1u << 18;
 
 static void xwarn(PeExtra* x, const char* fmt, ...) {
     const size_t len = strlen(x->warnings);
@@ -360,7 +363,12 @@ struct ResWalk {
     u32 size;
     Vec<PeResource> out;
     u32 visits;
+    // Names are shared by many entries in hostile trees (1M visits x 1 KiB strings): cached by offset, capped in all.
+    u32 name_off[256];              // offset + 1, 0 = empty
+    const char* name_str[256];
+    u64 name_bytes;
 };
+constexpr u64 MAX_RES_NAME_BYTES = 16 * MiB;
 }  // namespace
 
 static const char* res_string(ResWalk* w, u32 off);
@@ -392,10 +400,18 @@ static const char* utf16_arena(Arena* arena, const u8* p, u64 chars) {
 
 static const char* res_string(ResWalk* w, u32 off) {        // IMAGE_RESOURCE_DIR_STRING_U
     if ((u64)off + 2 > w->size) return "?";
+    const u32 slot = (off * 2654435761u) >> 24;
+    if (w->name_off[slot] == off + 1) return w->name_str[slot];
+    if (w->name_bytes > MAX_RES_NAME_BYTES) return "?";
     const u8* p = w->img->mem + w->base + off;
     u64 len = rd16(p);
     if (2 + len * 2 > w->size - off) len = (w->size - off - 2) / 2;
-    return utf16_arena(w->arena, p + 2, len);
+    const char* s = utf16_arena(w->arena, p + 2, len);
+    if (!s) return "?";
+    w->name_bytes += strlen(s) + 1;
+    w->name_off[slot] = off + 1;
+    w->name_str[slot] = s;
+    return s;
 }
 
 static void walk_dir(ResWalk* w, u32 off, u32 level, PeResource cur) {
@@ -586,7 +602,7 @@ static void parse_dialog(const Image* img, const PeResource* r, Arena* arena, Ve
         g.font = sz_or_ord(d, size, &p, arena, false);
     }
     g.first = ctls->count;
-    for (u32 i = 0; i < items && i < 4096; ++i) {
+    for (u32 i = 0; i < items && i < 4096 && ctls->count < MAX_RES_ITEMS; ++i) {
         p = (p + 3) & ~3ull;
         PeDlgControl c = {};
         if (g.extended) {
@@ -624,7 +640,11 @@ static void parse_resources(const Image* img, const PeHeaders* h, Arena* arena, 
     u32 size = h->dir_size[2];
     if (!base || !size || base >= img->mem_size) return;
     if (size > img->mem_size - base) size = img->mem_size - base;
-    ResWalk w = { img, arena, base, size, {}, 0 };
+    ResWalk w = {};
+    w.img = img;
+    w.arena = arena;
+    w.base = base;
+    w.size = size;
     walk_dir(&w, 0, 0, PeResource{});
     if (w.visits > MAX_RES_VISITS) xwarn(x, "resource tree too large: truncated");
     x->res = to_arena(arena, w.out, &x->res_count);
@@ -639,6 +659,10 @@ static void parse_resources(const Image* img, const PeHeaders* h, Arena* arena, 
     for (u32 i = 0; i < x->res_count; ++i) {
         const PeResource* r = &x->res[i];
         if (r->type_name || !r->size) continue;
+        if ((u64)strs.count + icons.count + ctls.count + groups.count + dlgs.count >= MAX_RES_ITEMS) {
+            xwarn(x, "resource items past %u not parsed", MAX_RES_ITEMS);
+            break;
+        }
         switch (r->type_id) {
             case PRES_VERSION:
                 if (!x->version.present) parse_version(img, r, arena, x);
@@ -659,7 +683,7 @@ static void parse_resources(const Image* img, const PeHeaders* h, Arena* arena, 
                 if (r->size < 6) break;
                 const u32 n = rd16(p + 4);
                 PeIconGroup g = { r->name_id, r->name, r->lang, icons.count, 0 };
-                for (u32 k = 0; k < n && 6 + (u64)k * 14 + 14 <= r->size; ++k) {
+                for (u32 k = 0; k < n && 6 + (u64)k * 14 + 14 <= r->size && icons.count < MAX_RES_ITEMS; ++k) {
                     const u8* e = p + 6 + k * 14;
                     vec_push(&icons, PeIconEntry{ e[0], e[1], e[2], rd16(e + 4), rd16(e + 6), rd32(e + 8), rd16(e + 12) });
                 }

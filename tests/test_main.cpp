@@ -1,7 +1,7 @@
 // peregrine-tests: unit checks, fixture accuracy against the linker maps, and loader / analysis fuzzing.
 //   peregrine-tests                 run all tests (with a short fuzz pass)
 //   peregrine-tests -v              also list every missed / extra function
-//   peregrine-tests --fuzz N [S] [--only a,b] [--hang-ms T] [--alloc-mib M]
+//   peregrine-tests --fuzz N [S] [--only a,-b] [--hang-ms T] [--alloc-mib M]   (-b: exclude)
 //                                   only fuzz: N mutations per fixture / target, seed S (docs/notes/mg-harden.md)
 //   peregrine-tests --fuzz-list     fuzz target names
 //   peregrine-tests --fuzz-replay <target> <file>   one saved input through a target's body

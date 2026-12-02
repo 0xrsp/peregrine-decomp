@@ -112,15 +112,22 @@ u64 hd_watch_end() {
     return peak > s_watch.base ? peak - s_watch.base : 0;
 }
 
+// --only items: substrings (case-insensitive); an item starting with '-' excludes. Only exclusions: everything else.
 static bool hd_selected(const char* name) {
     if (!g_hd_fuzz.only_count) return true;
+    bool any_include = false, included = false;
     for (u32 i = 0; i < g_hd_fuzz.only_count; ++i) {
         const char* f = g_hd_fuzz.only[i];
+        const bool exclude = f[0] == '-';
+        if (exclude) ++f;
+        else any_include = true;
         const u64 fl = strlen(f);
-        for (const char* p = name; *p; ++p)
-            if (!_strnicmp(p, f, fl)) return true;
+        bool hit = false;
+        for (const char* p = name; *p && !hit; ++p) hit = !_strnicmp(p, f, fl);
+        if (hit && exclude) return false;
+        included |= hit;
     }
-    return false;
+    return included || !any_include;
 }
 
 // Header-heavy mutations: most structure lives in the first pages, so bias writes there.

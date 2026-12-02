@@ -14,6 +14,7 @@
 #include "core/decompress.h"
 #include "fmt/container.h"
 #include "fmt/ct.h"
+#include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -126,6 +127,13 @@ void hd_focus_run(HdFocus* f, const u8* d, u64 n) {
             at = n - 1 - hd_rand(&rng) % win;
         }
         b[at] = (u8)hd_rand(&rng);
+    }
+    // Replaying a saved input: HD_FOCUS_DUMP=<file> writes the bytes the body actually sees (for the CLI).
+    char dump[1024];
+    if (GetEnvironmentVariableA("HD_FOCUS_DUMP", dump, sizeof(dump)) - 1u < sizeof(dump) - 1) {
+        if (FILE* f = fopen(dump, "wb")) { fwrite(b, 1, (size_t)n, f); fclose(f); }
+        free(b);
+        return;
     }
     hd_run_all(b, n);
     free(b);

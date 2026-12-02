@@ -77,11 +77,11 @@ const OpDesc s_ops[NSO_COUNT] = {
     { "ExecShell", "sssifs" }, { "Exec", "svi" }, { "GetFileTime", "svv" }, { "GetDLLVersion", "svv" },
     { "RegDLL", "sssii" }, { "CreateShortcut", "ssssf" }, { "CopyFiles", "ssf" }, { "Reboot", "" },
     { "WriteINIStr", "ssss" }, { "ReadINIStr", "vsss" }, { "DeleteReg", "irssi" }, { "WriteReg", "rsssii" },
-    { "ReadRegStr", "vrssi" }, { "EnumReg", "vrssi" }, { "FileClose", "s" }, { "FileOpen", "vsff" },
-    { "FileWrite", "ssi" }, { "FileRead", "svsi" }, { "FileWriteUTF16LE", "ssi" }, { "FileReadUTF16LE", "svsi" },
-    { "FileSeek", "sssv" }, { "FindClose", "s" }, { "FindNext", "vs" }, { "FindFirst", "svv" },
+    { "ReadRegStr", "vrssi" }, { "EnumReg", "vrssi" }, { "FileClose", "v" }, { "FileOpen", "vsii" },
+    { "FileWrite", "vsi" }, { "FileRead", "vvsi" }, { "FileWriteUTF16LE", "vsi" }, { "FileReadUTF16LE", "vvsi" },
+    { "FileSeek", "vssv" }, { "FindClose", "v" }, { "FindNext", "vv" }, { "FindFirst", "vvs" },
     { "WriteUninstaller", "sdis" }, { "LogText", "is" }, { "SectionSet", "sis" }, { "InstTypeSet", "sis" },
-    { "GetOsInfo", "i" }, { "Reserved", "" }, { "LockWindow", "s" },
+    { "GetOsInfo", "i" }, { "Reserved", "" }, { "LockWindow", "i" },
 };
 
 // Raw opcode numbering of release builds (NSIS 2.x and 3.x share it; 3.x adds GetOsInfo / FPUTWS at the end).
@@ -317,9 +317,9 @@ i32 score_entry(const NsisScript* s, const NsisEntry& e, u8 op) {
         const char kind = k < na ? a[k] : '-';
         bool st;
         switch (kind) {
-        case 's': sc += str_ptr_ok(s, v, &st) ? (st ? 2 : 1) : -3; break;
+        case 's': sc += str_ptr_ok(s, v, &st) ? (st ? 2 : 0) : -3; break;     // mid-string pointers are usually ints
         case 'j': sc += v >= 0 && (u32)v <= s->entry_count + 1 ? 1 : -3; break;
-        case 'v': sc += v >= -1 && v < 0x4000 ? 0 : -2; break;
+        case 'v': sc += v >= 0 && v < 0x400 ? 1 : v == -1 ? 0 : -2; break;
         case 'r': sc += (v == 0 || (v >= (i32)0x80000000 && v <= (i32)0x80000006) || v == -1) ? 2 : -3; break;
         case '-': sc += v == 0 ? 0 : -1; break;
         default: break;
@@ -363,11 +363,19 @@ void pick_variant(NsisScript* s) {
     for (u8 v = 0; v < NSV_COUNT; ++v) {
         const OpMap m = build_map(v);
         i64 sc = 0;
+        bool log_seen = false;
         for (u32 i = 0; i < s->entry_count; ++i) {
             const NsisEntry& e = s->entries[i];
-            sc += score_entry(s, e, e.raw < m.count ? m.op[e.raw] : NSO_INVALID);
+            const u8 op = e.raw < m.count ? m.op[e.raw] : NSO_INVALID;
+            const i32 es = score_entry(s, e, op);
+            sc += es;
+            if (op == NSO_LOG && (e.p[0] == 0 || e.p[0] == 1) && es >= 3) log_seen = true;
         }
-        if ((v == NSV_PARK || v == NSV_PARK_LOG) && s->str_style != NSS_PARK) sc -= 4;
+        // Priors: Park's fork is recognized by its string codes (0xE000..), never by opcode scores alone; log builds
+        // (rare special builds) need at least one plausible LogText / LogSet. Measured on real installers: without
+        // these, NSIS 3.10+ GetOsInfo / LockWindow opcodes score better under the shifted tables.
+        if ((v == NSV_PARK || v == NSV_PARK_LOG) && s->str_style != NSS_PARK) sc = -0x7FFFFFFF;
+        if ((v == NSV_LOG || v == NSV_PARK_LOG) && !log_seen) sc = -0x7FFFFFFF;
         if (sc > 0x7FFFFFFF) sc = 0x7FFFFFFF;
         if (sc < -0x7FFFFFFF) sc = -0x7FFFFFFF;
         s->variant_score[v] = (i32)sc;

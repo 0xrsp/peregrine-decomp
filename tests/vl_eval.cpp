@@ -77,6 +77,7 @@ struct VeType {
 struct VeField {
     char name[48];
     u32 off, type;
+    u32 count;                      // `T name[count]`, 0 = not an array
 };
 struct VeStruct {
     char name[48];
@@ -197,6 +198,7 @@ struct VeCtx {
 };
 
 const u64 STEP_LIMIT = 50000000;
+bool g_ve_trace;                    // PG_VE_TRACE set: assignments are printed (debugging a wrong case)
 
 bool abortf(VeCtx* X, const char* fmt, ...) {
     if (X->unsup[0]) return false;
@@ -292,13 +294,15 @@ u32 type_parse(VeCtx* X, const char* text) {
             if (!strcmp(X->structs.data[i].name, p + 7)) {
                 t.k = TY_STRUCT;
                 t.strct = i;
-                u32 sz = 0;
+                u32 sz = 0, align = 1;                          // C layout: padded to the widest member's alignment
                 for (u32 f = 0; f < X->structs.data[i].fields.count; ++f) {
                     const VeField& fl = X->structs.data[i].fields.data[f];
-                    const u32 e = fl.off + type_size(X, fl.type);
+                    const u32 fs = type_size(X, fl.type);
+                    const u32 e = fl.off + fs * (fl.count ? fl.count : 1);
                     if (e > sz) sz = e;
+                    if (fs > align && fs <= 8) align = fs;
                 }
-                t.size = sz;
+                t.size = (sz + align - 1) / align * align;
                 return type_add(X, t);
             }
     }
@@ -1151,14 +1155,20 @@ void parse_struct(VeParser* P) {
         const u32 ty = parse_type(P);
         const VeTok* f = pk(P);
         ++P->pos;
-        u32 arr = 1;
+        u32 arr = 0;
         if (at(P, "[")) { arr = (u32)strtoul(pk(P, 1)->text, nullptr, 0); P->pos += 3; }
-        (void)arr;
-        VeField* fl = vec_push(&X->structs.data[X->structs.count - 1].fields);
+        Vec<VeField>* fields = &X->structs.data[X->structs.count - 1].fields;
+        u32 next = 0;                                           // members follow each other (padding has its own names)
+        if (fields->count) {
+            const VeField& pv = fields->data[fields->count - 1];
+            next = pv.off + type_size(X, pv.type) * (pv.count ? pv.count : 1);
+        }
+        VeField* fl = vec_push(fields);
         if (fl) {
             snprintf(fl->name, sizeof(fl->name), "%s", f->text);
             fl->type = ty;
-            fl->off = !strncmp(f->text, "field_", 6) ? (u32)strtoul(f->text + 6, nullptr, 16) : 0;
+            fl->count = arr;
+            fl->off = !strncmp(f->text, "field_", 6) ? (u32)strtoul(f->text + 6, nullptr, 16) : next;
         }
         expect(P, ";");
     }
@@ -1368,10 +1378,18 @@ u32 global_type(VeCtx* X, u32 tok) {
     return 0;
 }
 
+// `var_<hex>` exactly: a frame slot at that offset (`var_8_2` is another variable the decompiler split off it).
+bool frame_slot(const char* name) {
+    if (strncmp(name, "var_", 4) || !name[4]) return false;
+    for (const char* p = name + 4; *p; ++p)
+        if (!isxdigit((u8)*p)) return false;
+    return true;
+}
+
 // wasm locals that live in linear memory: arrays, structs and scalars whose address is taken.
 bool local_in_memory(VeCtx* X, const VeLocal& lc) {
     // (var_<offset> names are frame slots: all of them, since one slot's address reaches the others)
-    return X->isa == ISA_WASM && (lc.arr || X->types.data[lc.type].k == TY_STRUCT || lc.addressed || !strncmp(lc.name, "var_", 4));
+    return X->isa == ISA_WASM && (lc.arr || X->types.data[lc.type].k == TY_STRUCT || lc.addressed || frame_slot(lc.name));
 }
 
 VeVal mem_load(VeCtx* X, i64 addr, u32 t) {
@@ -2578,6 +2596,12 @@ VeVal eval(VeCtx* X, u32 n) {
             }
             store(X, lv, v);
             CHK(X);
+            if (g_ve_trace) {                                     // PG_VE_TRACE=1: every assignment
+                const VeVal r = load(X, lv);
+                const VeNode ln = N(X, e.a);
+                printf("    [%s] %s = %lld / %g\n", X->l->a.funcs[X->fr->fn->func].name ? X->l->a.funcs[X->fr->fn->func].name : "?",
+                       ln.kind == E_VAR ? X->fr->fn->locals.data[ln.num].name : "(lvalue)", (long long)r.i, r.d);
+            }
             return load(X, lv);
         }
         case E_PREINC: case E_POSTINC: {
@@ -2900,7 +2924,7 @@ VeVal call_func(VeCtx* X, u32 f, const VeVal* args, u32 nargs, bool* ok) {
     u32 frame = 0;
     for (u32 i = 0; i < fn->locals.count; ++i) {
         const VeLocal& lc = fn->locals.data[i];
-        if (local_in_memory(X, lc) && !strncmp(lc.name, "var_", 4)) {
+        if (local_in_memory(X, lc) && frame_slot(lc.name)) {
             const u32 off = (u32)strtoul(lc.name + 4, nullptr, 16);
             if (off > frame) frame = off;
         }
@@ -2918,7 +2942,7 @@ VeVal call_func(VeCtx* X, u32 f, const VeVal* args, u32 nargs, bool* ok) {
         VeVal z = !lc.type ? vint(0, 0) : t.k == TY_F32 || t.k == TY_F64 ? vfloat(0, t.k == TY_F32) : t.k == TY_REF ? vref(0)
                   : vint(0, t.bits ? t.bits : 32, t.uns);
         VeVal v = i < nargs ? convert(X, args[i], lc.type) : z;
-        if (local_in_memory(X, lc) && !strncmp(lc.name, "var_", 4) && frame) {
+        if (local_in_memory(X, lc) && frame_slot(lc.name) && frame) {
             const u32 at_ = frame_base - (u32)strtoul(lc.name + 4, nullptr, 16);
             if (i < nargs) mem_store(X, at_, lc.type, v);
             VeVal a = vint(at_, 32, true);
@@ -3151,6 +3175,8 @@ VeStats ve_run_truth_on(const char* label, VlLoaded* l, const char* truth_path) 
     VeCtx* X = (VeCtx*)calloc(1, sizeof(VeCtx));
     if (!X) { free(text); return st; }
     X->l = l;
+    g_ve_trace = getenv("PG_VE_TRACE") != nullptr;
+    const char* only = getenv("PG_VE_ONLY");             // debugging: only the cases of this function
     X->m = l->p.img.vm;
     X->isa = X->m ? X->m->isa : (u8)ISA_X64;
     vec_push(&X->types);                                          // type 0 = none
@@ -3171,6 +3197,7 @@ VeStats ve_run_truth_on(const char* label, VlLoaded* l, const char* truth_path) 
         *bar1 = 0;
         *bar2 = 0;
         const char* fname = line;
+        if (only && strcmp(only, fname)) continue;
         char shown_args[512];
         snprintf(shown_args, sizeof(shown_args), "%s", bar1 + 1);
         char* args = bar1 + 1;

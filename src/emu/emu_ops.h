@@ -105,6 +105,23 @@ inline bool emu_load(Emu* e, u64 va, u32 size, u64* v) {
 }
 inline bool emu_store(Emu* e, u64 va, u32 size, u64 v) { return emu_mem_write(&e->mem, va, &v, size <= 8 ? size : 8); }
 
+// ---- x87 (ops_x87.cpp) ----
+// A waiting x87 instruction (and fwait, every MMX instruction, fldcw / fldenv / frstor) raises #MF first while an
+// unmasked exception flag is set. The status word's ES / B bits are derived: hardware recomputes them from the flags
+// and masks whenever fsw / fcw are loaded (fldenv, frstor, fxrstor, fldcw; measured): emu_x87_sync_es after a load.
+inline bool emu_x87_pending(const EmuCpu* c) { return (c->fsw & ~c->fcw & 0x3F) != 0; }
+inline void emu_x87_sync_es(EmuCpu* c) {
+    c->fsw = (u16)(emu_x87_pending(c) ? c->fsw | 0x8080 : c->fsw & ~0x8080);
+}
+// FOP / FIP / FDP / FCS / FDS as fxsave (and the 32-bit fxsave's selectors) store them, by the CPUID model's vendor:
+// AMD stores them only while an unmasked exception is pending (ES), zeros otherwise; Intel always (FCS / FDS 0 where
+// CPUID.7.0:EBX[13] deprecates them).
+struct EmuX87Ptrs {
+    u16 fop, fcs, fds;
+    u64 fip, fdp;
+};
+void emu_x87_fx_ptrs(const Emu* e, EmuX87Ptrs* p);
+
 // ---- MMX registers ----
 // mm i is the mantissa of physical x87 register R_i; EmuCpu.st[] is stored relative to TOP (st[j] = ST(j) =
 // R_(TOP+j)), so mm i lives in st[(i - TOP) & 7]. Every MMX instruction except emms sets TOP = 0 and tags all registers

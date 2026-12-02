@@ -1,7 +1,7 @@
 // System-ish instructions (DESIGN.md §6.18): cpuid from the model in cpuid.h, rdtsc / rdtscp from the
 // instruction counter, xgetbv / rdrand / rdseed gated on what cpuid reports, int n with the Windows IDT's user-callable
-// vectors, privileged instructions as #GP and unreported features as #UD, fences / prefetches / cache flushes, and the
-// x87 control ops CRT startup uses (fninit fnstcw fldcw fnstsw fnclex fwait; full x87 later).
+// vectors, privileged instructions as #GP and unreported features as #UD, fences / prefetches / cache flushes
+// (the x87 control ops are in ops_x87.cpp).
 #include "emu/cpuid.h"
 #include "emu/emu_ops.h"
 
@@ -116,43 +116,6 @@ bool cr_dr_operand(const ZydisDecodedInstruction* zi, const ZydisDecodedOperand*
     return false;
 }
 
-// ---- x87 control (status word: exception flags 0-5, SF 6, ES 7, B 15) ----
-
-u32 op_fninit(Emu* e, const EmuInsn*) {
-    e->cpu.fcw = 0x37F;
-    e->cpu.fsw = 0;
-    e->cpu.ftw = 0;                         // every register empty (ops_x87.cpp)
-    return EMU_EX_NEXT;
-}
-
-u32 op_fnstcw(Emu* e, const EmuInsn* in) {
-    EMU_WR(&in->op[0], e->cpu.fcw);
-    return EMU_EX_NEXT;
-}
-
-u32 op_fldcw(Emu* e, const EmuInsn* in) {
-    u64 v;
-    EMU_RD(&in->op[0], v);
-    e->cpu.fcw = (u16)((v & 0x1F3F) | 0x40);  // reserved: bit 6 reads 1, bits 7 and 13-15 read 0 (as the host shows)
-    return EMU_EX_NEXT;
-}
-
-u32 op_fnstsw(Emu* e, const EmuInsn* in) {
-    EMU_WR(&in->op[0], e->cpu.fsw);
-    return EMU_EX_NEXT;
-}
-
-u32 op_fnclex(Emu* e, const EmuInsn*) {
-    e->cpu.fsw &= (u16)~0x80FFu;
-    return EMU_EX_NEXT;
-}
-
-// fwait: #MF when an unmasked x87 exception is pending (nothing sets one until the x87 arithmetic exists).
-u32 op_fwait(Emu* e, const EmuInsn*) {
-    if (e->cpu.fsw & ~e->cpu.fcw & 0x3F) return emu_raise(e, EMU_EXC_MF);
-    return EMU_EX_NEXT;
-}
-
 const EmuOpRow s_system_rows[] = {
     { ZYDIS_MNEMONIC_CPUID, op_cpuid },
     { ZYDIS_MNEMONIC_RDTSC, op_rdtsc },
@@ -201,14 +164,6 @@ const EmuOpRow s_system_rows[] = {
     { ZYDIS_MNEMONIC_XSAVEC64, op_ud }, { ZYDIS_MNEMONIC_XSAVEOPT, op_ud }, { ZYDIS_MNEMONIC_XSAVEOPT64, op_ud },
     { ZYDIS_MNEMONIC_XSAVES, op_ud }, { ZYDIS_MNEMONIC_XSAVES64, op_ud }, { ZYDIS_MNEMONIC_XRSTOR, op_ud },
     { ZYDIS_MNEMONIC_XRSTOR64, op_ud }, { ZYDIS_MNEMONIC_XRSTORS, op_ud }, { ZYDIS_MNEMONIC_XRSTORS64, op_ud },
-    // x87 control
-    { ZYDIS_MNEMONIC_FNINIT, op_fninit },
-    { ZYDIS_MNEMONIC_FNSTCW, op_fnstcw },
-    { ZYDIS_MNEMONIC_FLDCW, op_fldcw },
-    { ZYDIS_MNEMONIC_FNSTSW, op_fnstsw },
-    { ZYDIS_MNEMONIC_FNCLEX, op_fnclex },
-    { ZYDIS_MNEMONIC_FWAIT, op_fwait },
-    { ZYDIS_MNEMONIC_FNOP, op_nop },
 };
 
 }  // namespace

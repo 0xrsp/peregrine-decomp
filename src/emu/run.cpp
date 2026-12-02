@@ -226,6 +226,39 @@ void emu_stop_set(Emu* e, u8 reason, const char* fmt, ...) {
     e->attention = 1;
 }
 
+bool emu_snapshot_take(Emu* e, EmuSnapshot* s) {
+    s->valid = false;
+    if (!emu_mem_clone(&s->mem, &e->mem)) return false;
+    s->cpu = e->cpu;
+    s->icount = e->icount;
+    s->valid = true;
+    return true;
+}
+
+bool emu_snapshot_restore(Emu* e, EmuSnapshot* s) {
+    if (!s->valid) return false;
+    EmuMem fresh;
+    if (!emu_mem_clone(&fresh, &s->mem)) return false;
+    // the machine's memory hooks and code-write callback carry over
+    fresh.hooks = e->mem.hooks;
+    fresh.next_hook_id = e->mem.next_hook_id;
+    fresh.on_code_write = e->mem.on_code_write;
+    fresh.code_user = e->mem.code_user;
+    e->mem.hooks = {};
+    emu_mem_free(&e->mem);
+    e->mem = fresh;
+    e->cpu = s->cpu;
+    e->icount = s->icount;
+    e->resume_va = EMU_NO_ADDR;
+    emu_blocks_flush(e);
+    return true;
+}
+
+void emu_snapshot_free(EmuSnapshot* s) {
+    if (s->valid) emu_mem_free(&s->mem);
+    s->valid = false;
+}
+
 u32 emu_hook_code(Emu* e, u64 lo, u64 hi, EmuCodeHookFn fn, void* user) {
     if (!fn || lo >= hi) return 0;
     EmuCodeHook* h = vec_push(&e->code_hooks);

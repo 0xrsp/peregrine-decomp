@@ -3,6 +3,7 @@
 #include "arch/asm.h"
 #include "emu/emu.h"
 #include "emu/func.h"
+#include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -308,6 +309,45 @@ TEST(test_emu_hooks, "emu: code / memory / exception / syscall hooks") {
     CHECKF(why == EMU_STOP_UNTIL, "%s %s", emu_stop_name(why), e.stop.msg);
     CHECK(c.writes == 1 && c.syscalls == 1 && c.excs == 1);
     CHECK(e.cpu.gpr[EMU_RAX] == 0xC0000001 && e.cpu.gpr[EMU_RDX] == 0xBEEF);
+    emu_free(&e);
+}
+
+TEST(test_emu_snapshot, "emu: snapshots + determinism") {
+    Emu e;
+    if (!setup(&e, "mov ebx, 0x20000\nl: add qword ptr [rbx], rcx\ninc rcx\nmov [rbx + 8], rcx\njmp l")) return;
+    EmuRunOpts o = {};
+    o.max_insns = 1001;
+    emu_run(&e, &o);
+    EmuSnapshot s;
+    CHECK(emu_snapshot_take(&e, &s));
+    const u64 sum_at_snap = peek64(&e, DATA), rcx_at_snap = e.cpu.gpr[EMU_RCX], ic = e.icount;
+    o.max_insns = 5000;
+    emu_run(&e, &o);
+    const u64 sum_after = peek64(&e, DATA), rcx_after = e.cpu.gpr[EMU_RCX];
+    CHECK(sum_after != sum_at_snap);
+    CHECK(emu_snapshot_restore(&e, &s));
+    CHECK(peek64(&e, DATA) == sum_at_snap && e.cpu.gpr[EMU_RCX] == rcx_at_snap && e.icount == ic);
+    emu_run(&e, &o);                                       // the same run again gives the same state
+    CHECK(peek64(&e, DATA) == sum_after && e.cpu.gpr[EMU_RCX] == rcx_after);
+    CHECK(emu_snapshot_restore(&e, &s) && peek64(&e, DATA) == sum_at_snap);
+    emu_snapshot_free(&s);
+    emu_free(&e);
+}
+
+TEST(test_emu_speed, "emu: interpreter speed") {
+    // A loop with a load, a store, ALU ops and a taken branch: 6 instructions per iteration.
+    Emu e;
+    if (!setup(&e, "mov ebx, 0x20000\nl: mov rax, [rbx]\nadd rax, rcx\nmov [rbx + 8], rax\nxor rdx, rax\ndec rcx\njnz l\nint3")) return;
+    e.cpu.gpr[EMU_RCX] = 5000000;
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    const u8 why = emu_run(&e, nullptr);
+    QueryPerformanceCounter(&t1);
+    CHECK(why == EMU_STOP_EXCEPTION && e.icount == 1 + 6 * 5000000ull + 1);
+    const f64 s = (f64)(t1.QuadPart - t0.QuadPart) / (f64)f.QuadPart;
+    printf("  %llu instructions in %.0f ms: %.0f M instructions/s\n", (unsigned long long)e.icount, s * 1000,
+           (f64)e.icount / s / 1e6);
     emu_free(&e);
 }
 

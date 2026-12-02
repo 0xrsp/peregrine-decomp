@@ -121,7 +121,8 @@ u32 win_syscall_dispatch(Emu* e, void* user) {
             emu_stop_set(e, EMU_STOP_SYSCALL, "unimplemented system call %s (0x%X)", sc.name, nr);
             return EMU_HOOK_STOP;
         }
-        st = nr < p->sys_count ? WIN_STATUS_NOT_IMPLEMENTED : WIN_STATUS_INVALID_SYSTEM_SERVICE;
+        // a number ntdll has a stub for vs one no stub uses (the kernel's answer for numbers past its table)
+        st = nr < p->sys_count && p->sys_name[nr] ? WIN_STATUS_NOT_IMPLEMENTED : WIN_STATUS_INVALID_SYSTEM_SERVICE;
     }
     if (!sc.no_result && !sc.block) e->cpu.gpr[EMU_RAX] = st;
     if (p->on_syscall) p->on_syscall(p, &sc, st);

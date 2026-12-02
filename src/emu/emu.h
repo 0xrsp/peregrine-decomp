@@ -266,6 +266,18 @@ void emu_stop_set(Emu* e, u8 reason, const char* fmt, ...);
 
 inline u64 emu_tsc(const Emu* e) { return e->tsc_offset + e->icount * e->tsc_per_insn; }
 
+// Copy-on-write snapshots: CPU state, guest memory (frames shared until written) and the clock. Restoring keeps the
+// machine's hooks and configuration; OS personality state (handles, threads) is the personality's to snapshot.
+struct EmuSnapshot {
+    EmuCpu cpu;
+    EmuMem mem;
+    u64 icount;
+    bool valid;
+};
+bool emu_snapshot_take(Emu* e, EmuSnapshot* s);
+bool emu_snapshot_restore(Emu* e, EmuSnapshot* s);    // the snapshot stays valid (restore again later)
+void emu_snapshot_free(EmuSnapshot* s);
+
 u32 emu_hook_code(Emu* e, u64 lo, u64 hi, EmuCodeHookFn fn, void* user);   // id (never 0); [lo, hi)
 bool emu_hook_code_remove(Emu* e, u32 id);
 u32 emu_hook_mem(Emu* e, u64 lo, u64 hi, u8 access, EmuMemHookFn fn, void* user);  // EmuAccess read / write

@@ -1564,6 +1564,15 @@ static const char* import_name(OutState* O, u64 slot_va) {
     return nullptr;
 }
 
+// The analysis' automatic labels of xref targets ("data_<va>", a segment start such as ".rodata") say nothing about
+// the access: loads / stores of such a global print by size instead (`byte_<va>`, `dword_<va>[i]`), as unnamed ones do.
+static bool auto_data_name(const char* name, u64 va) {
+    if (name[0] == '.') return true;
+    char buf[40];
+    snprintf(buf, sizeof(buf), "data_%llX", (unsigned long long)va);
+    return !strcmp(name, buf);
+}
+
 static const char* sized_prefix(u32 size) {
     switch (size) {
         case 1: return "byte";
@@ -1590,9 +1599,63 @@ static u32 plain_var(OutState* O, u32 v);
 static bool inline_expr(OutState* O, u32 call, int ctx);
 static bool has_call(OutState* O, u32 v);
 
+// Signedness C gives an inlined expression as it is printed (operand types and the usual arithmetic conversions), not
+// the signedness the variable-typing votes prefer: `a1 * 0x19660D + 0x3C6EF35F` with `int a1` is an int, so a logical
+// shift of it needs `(unsigned int)(...) >> 8`. 1 unsigned, 0 signed, 2 a literal that takes the other side's type,
+// -1 not known from the text (the votes decide).
+static int printed_uns(OutState* O, u32 v, u32 depth) {
+    PirFunc* f = O->f;
+    if (v == NONE || depth > 12) return -1;
+    const u32 var = var_of(O, v);
+    if (var != NONE) return O->vars.data[var].isf ? -1 : O->vars.data[var].uns ? 1 : 0;
+    const PirVal& x = f->vals.data[v];
+    if (x.kind == V_CONST) {
+        if (x.vf & (VF_STACK | VF_RVA | VF_MEM | VF_FLOAT | VF_NULL) || x.size < 4 || x.size > 8) return -1;
+        const u64 m = x.c & pir_mask(x.size);
+        const i64 s = pir_sext(x.c, x.size);
+        if (s < 0 && s > -4096) return 2;                       // printed as -n: int
+        return m > (x.size == 4 ? 0x7FFFFFFFull : 0x7FFFFFFFFFFFFFFFull) ? 1 : 2;
+    }
+    if (x.kind != V_SSA || x.def == NONE || v >= O->nvals || !O->inl.data[v] || O->isf.data[v]) return -1;
+    const PirOp& d = f->ops.data[x.def];
+    const u32* s = pir_srcs(f, &d);
+    switch (d.kind) {
+        case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_SLT: case P_SLE: case P_SGT: case P_SGE: case P_EQ: case P_NE:
+        case P_LAND: case P_LOR: case P_LNOT:
+            return 0;                                           // int
+        case P_UDIV: case P_UREM: return 1;                     // operands cast to unsigned as needed
+        case P_SDIV: case P_SREM: case P_SAR: return 0;
+        case P_SHR: return 1;
+        case P_SHL: {
+            if (d.size < 4) return 0;
+            const int l = printed_uns(O, s[0], depth + 1);
+            return l == 2 ? 0 : l;
+        }
+        case P_NEG: case P_NOT: {
+            if (d.size < 4) return 0;
+            const int l = printed_uns(O, s[0], depth + 1);
+            return l == 2 ? 0 : l;
+        }
+        case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: {
+            if (d.size < 4) return 0;                           // promoted to int
+            if (d.nsrc < 2) return -1;
+            const int l = printed_uns(O, s[0], depth + 1), r = printed_uns(O, s[1], depth + 1);
+            if (l < 0 || r < 0) return -1;
+            if (vsz(O, s[0]) != d.size || vsz(O, s[1]) != d.size) return -1;
+            if (l == 1 || r == 1) return 1;
+            return 0;
+        }
+        default: return -1;
+    }
+}
+
 static bool value_uns(OutState* O, u32 v) {
     const u32 var = var_of(O, v);
     if (var != NONE) return O->vars.data[var].uns;
+    if (v < O->nvals && is_ssa(O, v) && O->inl.data[v]) {
+        const int p = printed_uns(O, v, 0);
+        if (p == 0 || p == 1) return p == 1;
+    }
     return v < O->nvals && O->sign.data[v] < 0;
 }
 
@@ -1600,6 +1663,17 @@ static bool value_uns(OutState* O, u32 v) {
 static bool is_end_addr(const PirFunc* f, i64 off) {
     for (u32 i = 0; i < f->end_addrs.count; ++i)
         if (f->end_addrs.data[i] == off) return true;
+    return false;
+}
+
+// A stack address constant printed as `&v` of a variable wider than a byte (const_tok): adding a byte offset to it
+// needs a (char *) cast. Arrays print as their (char) name and need none.
+static bool wide_stack_addr(OutState* O, u32 v) {
+    const PirFunc* f = O->f;
+    if (v == NONE || !pir_is_stack_const(f, v)) return false;
+    const i64 off = (i64)f->vals.data[v].c;
+    for (u32 i = 0; i < O->vars.count; ++i)
+        if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) return !O->vars.data[i].arr && O->vars.data[i].size > 1;
     return false;
 }
 
@@ -1879,7 +1953,7 @@ static bool index_expr(OutState* O, u32 addr, u32 size) {
         char buf[128];
         u8 kind;
         Rva r;
-        if (!global_name(O, va, buf, sizeof(buf), &kind, &r) || kind == DTK_FUNC) {
+        if (!global_name(O, va, buf, sizeof(buf), &kind, &r) || kind == DTK_FUNC || auto_data_name(buf, va)) {
             snprintf(buf, sizeof(buf), "%s_%llX", sized_prefix(size), (unsigned long long)va);
             r = (Rva)(va - f->prog->img.base);
         }
@@ -2079,7 +2153,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
         char buf[128];
         u8 kind;
         Rva r;
-        if (global_name(O, cva, buf, sizeof(buf), &kind, &r) && kind != DTK_FUNC) {
+        if (global_name(O, cva, buf, sizeof(buf), &kind, &r) && kind != DTK_FUNC && !auto_data_name(buf, cva)) {
             tok(O, DTK_GLOBAL, buf, r);
             return;
         }
@@ -2894,7 +2968,7 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             const bool p = prec > ctx;
             open(O, p);
             const u32 av = var_of(O, a);
-            if (av != NONE && (O->vars.data[av].strct != NONE || elem_of(O, av) > 1)) {
+            if ((av != NONE && (O->vars.data[av].strct != NONE || elem_of(O, av) > 1)) || wide_stack_addr(O, a)) {
                 tok(O, DTK_PUNCT, "(");                     // byte offset from a typed pointer
                 tok(O, DTK_TYPE, "char");
                 tok(O, DTK_PUNCT, " *)");
@@ -2919,9 +2993,11 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
         }
         const bool p = prec > ctx;
         open(O, p);
-        // byte offsets from a struct / element pointer: (char *)ptr + n
-        if ((op.kind == P_ADD || op.kind == P_SUB) && var_of(O, a) != NONE &&
-            (O->vars.data[var_of(O, a)].strct != NONE || elem_of(O, var_of(O, a)) > 1)) {
+        // byte offsets from a struct / element pointer or from the address of a wider stack variable (`&var_120` is an
+        // int *): (char *)ptr + n
+        if ((op.kind == P_ADD || op.kind == P_SUB) &&
+            ((var_of(O, a) != NONE && (O->vars.data[var_of(O, a)].strct != NONE || elem_of(O, var_of(O, a)) > 1)) ||
+             wide_stack_addr(O, a))) {
             tok(O, DTK_PUNCT, "(");
             tok(O, DTK_TYPE, "char");
             tok(O, DTK_PUNCT, " *)");

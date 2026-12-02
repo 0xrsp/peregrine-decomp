@@ -518,10 +518,12 @@ bool numeric(WL* L, u16 op) {
         case 0xB9: convert(L, WT_I64, WT_F64, P_I2F); return true;
         case 0xBA: convert_u(L, WT_I64, WT_F64); return true;
         case 0xBB: convert(L, WT_F32, WT_F64, P_F2F); return true;
-        case 0xBC: convert(L, WT_F32, WT_I32, P_COPY); return true;     // reinterpret: same bits
-        case 0xBD: convert(L, WT_F64, WT_I64, P_COPY); return true;
-        case 0xBE: convert(L, WT_I32, WT_F32, P_COPY); return true;
-        case 0xBF: convert(L, WT_I64, WT_F64, P_COPY); return true;
+        // reinterpret: the same bits as the other type. A plain copy would let the float value flow into integer ops
+        // and print as arithmetic on the float itself (`a1 >> 16` of a float parameter).
+        case 0xBC: intrin1(L, WT_F32, WT_I32, "__float_as_int"); return true;
+        case 0xBD: intrin1(L, WT_F64, WT_I64, "__double_as_longlong"); return true;
+        case 0xBE: intrin1(L, WT_I32, WT_F32, "__int_as_float"); return true;
+        case 0xBF: intrin1(L, WT_I64, WT_F64, "__longlong_as_double"); return true;
         case 0xC0: sext_from(L, WT_I32, 1); return true;
         case 0xC1: sext_from(L, WT_I32, 2); return true;
         case 0xC2: sext_from(L, WT_I64, 1); return true;

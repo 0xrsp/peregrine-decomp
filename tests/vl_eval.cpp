@@ -12,6 +12,7 @@
 #include "decomp/decomp.h"
 #include "fmt/vm/module.h"
 #include "fmt/vm/wasm.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -141,7 +142,9 @@ struct VeTok {
 
 struct VeLocal {
     char name[64];
-    u32 type;                       // declared type, 0 = none
+    u32 type;                       // declared type, 0 = none (arrays: the element type)
+    u32 arr;                        // declared as `T name[arr]` (product of the dimensions), 0 = not an array
+    bool addressed;                 // `&name` appears
 };
 
 // One decompiled + parsed function.
@@ -189,6 +192,7 @@ struct VeCtx {
     Vec<u32> interned;              // literal rva -> string object (pairs)
     u8* mem;                        // wasm linear memory (a copy of the image from the bias), per case
     u32 mem_size;
+    u32 sp;                         // wasm: simulated stack for locals in memory (top 8 MiB of `mem`, growing down)
     u64 steps;
     u32 depth;
     VeVal exc;                      // the exception in flight (F_THROW)
@@ -577,6 +581,11 @@ u32 parse_type(VeParser* P) {
         if (at(P, "[") && at(P, "]", 1)) { n += (u32)snprintf(buf + n, sizeof(buf) - n, "[]"); P->pos += 2; continue; }
         break;
     }
+    if (!strncmp(buf, "struct ", 7)) {                          // the function's own struct_N (parse_struct)
+        char t[96];
+        snprintf(t, sizeof(t), "struct F%u_%s", P->fn->func, buf + 7);
+        return type_parse(P->X, t);
+    }
     return type_parse(P->X, buf);
 }
 
@@ -659,9 +668,23 @@ u32 parse_primary(VeParser* P) {
             N(X, n).num = v;
             return n;
         }
+        // C literal types (the text is C: `x >= 0xFFFFFF9C` is an unsigned compare): decimal int / long long, hex /
+        // octal int / unsigned int / long long / unsigned long long, suffixes u / l / ll / i64
         const u32 n = node(P, E_NUM);
-        N(X, n).num = (i64)strtoull(s, nullptr, 0);
-        // integer suffixes (u, ll, i64) carry no type for us
+        char* end = nullptr;
+        const u64 v = strtoull(s, &end, 0);
+        bool uns = false, ll = false;
+        for (const char* q = end; q && *q; ++q) {
+            if (*q == 'u' || *q == 'U') uns = true;
+            if (*q == 'l' || *q == 'L' || *q == '6') ll = (q[0] == 'l' || q[0] == 'L') ? (q[1] == 'l' || q[1] == 'L' || ll) : true;
+        }
+        const bool dec = !(s[0] == '0' && s[1]);
+        u8 bits = 32;
+        if (ll || v > 0xFFFFFFFFull || (dec && !uns && v > 0x7FFFFFFFull)) bits = 64;
+        if (bits == 32 && !uns && !dec && v > 0x7FFFFFFFull) uns = true;
+        if (bits == 64 && !uns && !dec && v > 0x7FFFFFFFFFFFFFFFull) uns = true;
+        N(X, n).num = (i64)v;
+        N(X, n).type = type_int(X, bits, uns);
         return n;
     }
     if (t->kind == DTK_STRING) {
@@ -811,6 +834,7 @@ u32 parse_unary(VeParser* P) {
             const u32 n = node(P, u.k);
             N(X, n).op = dec;
             N(X, n).a = parse_unary(P);
+            if (u.k == E_ADDR && N(X, N(X, n).a).kind == E_VAR) P->fn->locals.data[N(X, N(X, n).a).num].addressed = true;
             return n;
         }
     if (at(P, "+")) { ++P->pos; return parse_unary(P); }
@@ -904,9 +928,16 @@ u32 parse_decl(VeParser* P, u32 type, bool need_semi) {
         ++P->pos;
         u32 vt = type;
         // `char name[16]`: an escaped array; not used by the managed front ends
-        if (at(P, "[")) { fail(P, "array declaration"); return first; }
+        u32 count = 0;                                          // `T name[N]` (escaped stack arrays)
+        while (at(P, "[")) {
+            if (pk(P, 1)->kind != DTK_NUMBER || !is(pk(P, 2), "]")) { fail(P, "array size"); return first; }
+            const u32 d = (u32)strtoul(pk(P, 1)->text, nullptr, 0);
+            count = count ? count * d : d;
+            P->pos += 3;
+        }
         const u32 n = node(P, N_DECL);
         N(X, n).num = local_get(P->fn, v->text, vt);
+        if (count) P->fn->locals.data[N(X, n).num].arr = count;
         N(X, n).type = vt;
         if (at(P, "=")) {
             ++P->pos;
@@ -1125,7 +1156,7 @@ void parse_struct(VeParser* P) {
     ++P->pos;                                                   // struct
     VeStruct* s = vec_push(&X->structs);
     if (!s) { P->bad = true; return; }
-    snprintf(s->name, sizeof(s->name), "%s", pk(P)->text);
+    snprintf(s->name, sizeof(s->name), "F%u_%s", P->fn->func, pk(P)->text);        // struct_N is per function
     ++P->pos;
     if (!expect(P, "{")) return;
     while (!P->bad && !at(P, "}")) {
@@ -1175,30 +1206,41 @@ VeFunc* get_func(VeCtx* X, u32 f) {
     vec_push(&fn->text, '\0');
     // copy the tokens (the decompiler's buffers are reused)
     for (u32 i = 0; i < X->out.pool.count; ++i) vec_push(&fn->pool, X->out.pool.data[i]);
-    // punctuation runs the printer joins (`;;`, `);`, ` *)&`) split into single operators (longest match first)
-    static const char* const OPS[] = { "<<=", ">>=", "...", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=",
-                                       "-=", "*=", "/=", "%=", "&=", "|=", "^=", "::" };
     for (u32 i = 0; i < X->out.toks.count; ++i) {
         const DcTok& t = X->out.toks.data[i];
         if (t.kind == DTK_SPACE || t.kind == DTK_NEWLINE || t.kind == DTK_COMMENT) continue;
-        const char* s = X->out.pool.data + t.text;
         if (t.kind != DTK_PUNCT) {
             VeTok* v = vec_push(&fn->toks);
             if (!v) return fn;
-            *v = VeTok{ t.kind, (const char*)(uintptr_t)t.text, t.ref, t.site };   // text: an offset, fixed up below
+            v->kind = t.kind;
+            v->text = (const char*)(uintptr_t)t.text;          // offset, fixed up below
+            v->ref = t.ref;
+            v->site = t.site;
             continue;
         }
-        for (const char* p = s; *p;) {
+        // punctuation tokens may hold several C tokens (" *)", ");", "[64];", ";;"): split them
+        static const char* const PUNCTS[] = { ">>=", "<<=", "...", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
+                                              "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=" };
+        for (const char* p = X->out.pool.data + t.text; *p;) {
             if (*p == ' ') { ++p; continue; }
             u32 len = 1;
-            for (const char* op : OPS)
-                if (!strncmp(p, op, strlen(op))) { len = (u32)strlen(op); break; }
+            u8 kind = DTK_PUNCT;
+            if (*p >= '0' && *p <= '9') {
+                kind = DTK_NUMBER;
+                while (isalnum((u8)p[len])) ++len;
+            } else {
+                for (const char* q : PUNCTS)
+                    if (!strncmp(p, q, strlen(q))) { len = (u32)strlen(q); break; }
+            }
             const u32 off = fn->pool.count;
             for (u32 k = 0; k < len; ++k) vec_push(&fn->pool, p[k]);
             vec_push(&fn->pool, '\0');
             VeTok* v = vec_push(&fn->toks);
             if (!v) return fn;
-            *v = VeTok{ t.kind, (const char*)(uintptr_t)off, t.ref, t.site };
+            v->kind = kind;
+            v->text = (const char*)(uintptr_t)off;
+            v->ref = NONE;
+            v->site = RVA_NONE;
             p += len;
         }
     }
@@ -1338,8 +1380,29 @@ bool stopped(VeCtx* X) { return X->unsup[0] || X->exc.k; }
 // Reads / writes of linear memory (wasm).
 bool mem_ok(VeCtx* X, i64 addr, u32 size) { return addr >= 0 && (u64)addr + size <= X->mem_size; }
 
+// Access type of a global by its name: byte_ / word_ / dword_ / qword_ (the emitter names globals without a
+// declared type by access size); 0 when the name doesn't say.
+u32 global_type(VeCtx* X, u32 tok) {
+    const char* s = X->fr->fn->toks.data[tok].text;
+    static const struct { const char* p; u8 bits; } SZ[] = { { "byte_", 8 }, { "word_", 16 }, { "dword_", 32 }, { "qword_", 64 } };
+    for (const auto& z : SZ)
+        if (!strncmp(s, z.p, strlen(z.p))) return type_int(X, z.bits, true);
+    return 0;
+}
+
+// wasm locals that live in linear memory: arrays, structs and scalars whose address is taken.
+bool local_in_memory(VeCtx* X, const VeLocal& lc) {
+    // (var_<offset> names are frame slots: all of them, since one slot's address reaches the others)
+    return X->isa == ISA_WASM && (lc.arr || X->types.data[lc.type].k == TY_STRUCT || lc.addressed || !strncmp(lc.name, "var_", 4));
+}
+
 VeVal mem_load(VeCtx* X, i64 addr, u32 t) {
     const VeType& ty = X->types.data[t];
+    if (ty.k == TY_STRUCT) {                                     // a struct "value" is its address (members are read from it)
+        VeVal r = vint(addr, 32, true);
+        r.ptr = t;
+        return r;
+    }
     const u32 size = ty.size ? ty.size : 4;
     if (!mem_ok(X, addr, size)) { throw_new(X, "out of bounds memory access"); return {}; }
     u64 raw = 0;
@@ -1352,6 +1415,11 @@ VeVal mem_load(VeCtx* X, i64 addr, u32 t) {
 
 void mem_store(VeCtx* X, i64 addr, u32 t, VeVal v) {
     const VeType& ty = X->types.data[t];
+    if (ty.k == TY_STRUCT) {                                     // struct assignment: copy the bytes from the source's address
+        if (v.k != VK_INT || !mem_ok(X, addr, ty.size) || !mem_ok(X, v.i, ty.size)) { abortf(X, "struct copy"); return; }
+        memmove(X->mem + addr, X->mem + v.i, ty.size);
+        return;
+    }
     const u32 size = ty.size ? ty.size : 4;
     if (!mem_ok(X, addr, size)) { throw_new(X, "out of bounds memory access"); return; }
     v = convert(X, v, t);
@@ -1444,9 +1512,16 @@ bool lval(VeCtx* X, u32 n, VeLval* out) {
     switch (e.kind) {
         case E_VAR: {
             const VeFrame* fr = X->fr;
+            const VeLocal& lc = fr->fn->locals.data[e.num];
+            if (local_in_memory(X, lc)) {                        // its bytes are on the (simulated) wasm stack
+                out->kind = 2;
+                out->addr = X->cells.data[fr->cells + (u32)e.num].i;
+                out->type = lc.type;
+                return true;
+            }
             out->kind = 0;
             out->cell = fr->cells + (u32)e.num;
-            out->type = fr->fn->locals.data[e.num].type;
+            out->type = lc.type;
             return true;
         }
         case E_FIELD: case E_ARROW: {
@@ -1482,9 +1557,10 @@ bool lval(VeCtx* X, u32 n, VeLval* out) {
         }
         case E_INDEX: {
             VeVal av;
-            if (N(X, e.a).kind == E_GLOBAL) {                    // data_X[i]: the global is an array (decays to its address)
+            if (N(X, e.a).kind == E_GLOBAL) {                    // dword_X[i]: the global is an array (decays to its address)
                 av = vint((i64)N(X, e.a).num - X->fr->fn->mem_bias, 32, true);
-                av.ptr = type_int(X, 32, false);                 // element type unknown: pointer-sized
+                av.ptr = global_type(X, N(X, e.a).tok);
+                if (!av.ptr) return abortf(X, "indexing global %s of unknown element size", X->fr->fn->toks.data[N(X, e.a).tok].text);
             } else av = eval(X, e.a);
             if (stopped(X)) return false;
             VeVal iv = eval(X, e.b);
@@ -1535,7 +1611,8 @@ bool lval(VeCtx* X, u32 n, VeLval* out) {
             const Rva rva = (Rva)e.num;
             out->kind = 2;
             out->addr = (i64)rva - X->fr->fn->mem_bias;
-            out->type = type_int(X, 32, false);
+            out->type = global_type(X, e.tok);
+            if (!out->type) return abortf(X, "global %s of unknown size", X->fr->fn->toks.data[e.tok].text);
             return true;
         }
         default: return abortf(X, "not an lvalue (node %u)", e.kind);
@@ -2770,6 +2847,65 @@ bool builtin(VeCtx* X, const VeArgs& c, VeVal* r) {
         *r = c.a[0];
         return true;
     }
+    if (c.n == 1 && (!strcmp(nm, "__float_as_int") || !strcmp(nm, "__double_as_longlong"))) {
+        if (nm[2] == 'f') { const f32 f = (f32)fval(c.a[0]); u32 b; memcpy(&b, &f, 4); *r = vint((i32)b, 32); }
+        else { const f64 d = fval(c.a[0]); i64 b; memcpy(&b, &d, 8); *r = vint(b, 64); }
+        return true;
+    }
+    if (c.n == 1 && (!strcmp(nm, "__int_as_float") || !strcmp(nm, "__longlong_as_double"))) {
+        if (nm[2] == 'i') { const u32 b = (u32)c.a[0].i; f32 f; memcpy(&f, &b, 4); *r = vfloat(f, true); }
+        else { const u64 b = (u64)c.a[0].i; f64 d; memcpy(&d, &b, 8); *r = vfloat(d, false); }
+        return true;
+    }
+    if (c.n == 1 && (!strcmp(nm, "__u64_to_f64") || !strcmp(nm, "__u64_to_f32"))) {
+        const u64 u = (u64)c.a[0].i;
+        *r = nm[11] == '3' ? vfloat((f32)u, true) : vfloat((f64)u, false);
+        return true;
+    }
+    if (c.n == 1 && !strcmp(nm, "abs") && c.a[0].k == VK_INT) {      // integer abs (wraps at the minimum)
+        const u8 bits = c.a[0].bits ? c.a[0].bits : 32;
+        *r = vint(c.a[0].i < 0 ? (i64)(0 - (u64)c.a[0].i) : c.a[0].i, bits < 32 ? 32 : bits);
+        return true;
+    }
+    if (c.n == 2 && (!strcmp(nm, "min") || !strcmp(nm, "max")) && c.a[0].k == VK_INT && c.a[1].k == VK_INT) {   // signed select idioms
+        VeVal a = c.a[0], b = c.a[1];
+        balance(&a, &b);
+        const bool lt = a.uns ? (u64)a.i < (u64)b.i : a.i < b.i;
+        *r = nm[1] == 'i' ? (lt ? a : b) : (lt ? b : a);
+        return true;
+    }
+    {   // float intrinsics (wasm f32 / f64 ops; `f` suffix = single precision)
+        static const char* const F1[] = { "fabs", "floor", "ceil", "trunc", "nearbyint", "rint", "sqrt" };
+        static const char* const F2[] = { "min", "max", "fmin", "fmax", "copysign" };
+        char base[32];
+        snprintf(base, sizeof(base), "%s", nm);
+        const size_t bl = strlen(base);
+        const bool fsuf = bl > 1 && base[bl - 1] == 'f' && strcmp(base, "fabsf") != 0 ? true : !strcmp(base, "fabsf");
+        if (fsuf && strcmp(base, "fabs")) base[bl - 1] = 0;
+        bool is1 = false, is2 = false;
+        for (const char* f : F1) is1 |= !strcmp(base, f);
+        for (const char* f : F2) is2 |= !strcmp(base, f);
+        if ((is1 && c.n == 1) || (is2 && c.n == 2)) {
+            const bool single = fsuf || (c.a[0].k == VK_F32 && (c.n == 1 || c.a[1].k == VK_F32));
+            const f64 x = fval(c.a[0]), y = c.n > 1 ? fval(c.a[1]) : 0;
+            f64 v = 0;
+            if (!strcmp(base, "fabs")) v = fabs(x);
+            else if (!strcmp(base, "floor")) v = floor(x);
+            else if (!strcmp(base, "ceil")) v = ceil(x);
+            else if (!strcmp(base, "trunc")) v = trunc(x);
+            else if (!strcmp(base, "nearbyint") || !strcmp(base, "rint")) v = nearbyint(x);
+            else if (!strcmp(base, "sqrt")) v = single ? (f64)sqrtf((f32)x) : sqrt(x);
+            else if (!strcmp(base, "copysign")) v = copysign(x, y);
+            else {                                                // wasm min / max: NaN propagates, -0 < +0
+                const bool mn = base[1] == 'i' || base[2] == 'i';
+                if (x != x || y != y) v = NAN;
+                else if (x == y) v = mn ? (signbit(x) ? x : y) : (signbit(x) ? y : x);
+                else v = mn ? (x < y ? x : y) : (x > y ? x : y);
+            }
+            *r = vfloat(v, single);
+            return true;
+        }
+    }
     if (!strcmp(nm, "__table_get") && c.n == 2) {                // wasm: funcref from an active element segment
         const WasmInfo* w = wasm_info(X->m);
         if (!w) { abortf(X, "__table_get without a wasm module"); return true; }
@@ -3088,7 +3224,11 @@ VeVal eval(VeCtx* X, u32 n) {
     if (++X->steps > STEP_LIMIT) { abortf(X, "step limit"); return {}; }
     const VeNode e = N(X, n);
     switch (e.kind) {
-        case E_NUM: return vint(e.num, 0);
+        case E_NUM: {
+            if (!e.type) return vint(e.num, 32);                 // char literals / true / false: int
+            const VeType& t = X->types.data[e.type];
+            return vint(e.num, t.bits, t.uns);
+        }
         case E_FNUM: return vfloat(e.fnum, e.op == 1);
         case E_NULL: return vref(0);
         case E_STR: {
@@ -3096,6 +3236,10 @@ VeVal eval(VeCtx* X, u32 n) {
             return vref(str_literal(X, (Rva)e.num));
         }
         case E_VAR: case E_FIELD: case E_ARROW: case E_INDEX: case E_DEREF: case E_GLOBAL: {
+            if (e.kind == E_VAR) {                                    // an array local decays to its address
+                const VeLocal& lc = X->fr->fn->locals.data[e.num];
+                if (lc.arr && local_in_memory(X, lc)) return X->cells.data[X->fr->cells + (u32)e.num];
+            }
             if (e.kind == E_FIELD) {
                 const VeTok& mt = X->fr->fn->toks.data[e.tok];
                 const VeNode o = N(X, e.a);
@@ -3298,7 +3442,7 @@ VeVal eval(VeCtx* X, u32 n) {
         case E_AS: { VeVal v = eval(X, e.a); CHK(X); return instance_of(X, v, e.type) ? v : vref(0); }
         case E_ADDR: {
             const VeNode& in = N(X, e.a);
-            if (X->isa == ISA_WASM && in.kind == E_GLOBAL) return vint((i64)in.num - X->fr->fn->mem_bias, 32, true);
+            if (in.kind == E_GLOBAL) return vint((i64)in.num - X->fr->fn->mem_bias, 32, true);
             VeLval lv;
             if (!lval(X, e.a, &lv)) return {};
             VeVal r = {};
@@ -3386,7 +3530,10 @@ VeFlow exec(VeCtx* X, u32 n) {
             if (s.a != NONE) {
                 const VeVal v = eval(X, s.a);
                 if (stopped(X)) return X->exc.k ? F_THROW : F_ABORT;
-                X->cells.data[cell] = convert(X, copy_value(X, v), fn->locals.data[s.num].type);
+                const VeLocal& lc = fn->locals.data[s.num];
+                if (local_in_memory(X, lc)) mem_store(X, X->cells.data[cell].i, lc.type, v);      // the cell holds its address
+                else X->cells.data[cell] = convert(X, copy_value(X, v), lc.type);
+                if (stopped(X)) return X->exc.k ? F_THROW : F_ABORT;
             }
             return F_NORMAL;
         }
@@ -3578,12 +3725,49 @@ VeVal call_func(VeCtx* X, u32 f, const VeVal* args, u32 nargs, bool* ok) {
     VeFrame fr = {};
     fr.fn = fn;
     fr.cells = X->cells.count;
+    const u32 sp0 = X->sp;
+    // `var_<hex>` locals in memory are the frame slots at that offset below the frame base, laid out as the names say
+    // (a struct passed by address spans adjacent slots); other locals in memory get their own space below the frame
+    u32 frame = 0;
     for (u32 i = 0; i < fn->locals.count; ++i) {
-        const VeType& t = X->types.data[fn->locals.data[i].type];
-        VeVal z = !fn->locals.data[i].type ? vint(0, 0) : t.k == TY_F32 || t.k == TY_F64 ? vfloat(0, t.k == TY_F32) : t.k == TY_REF ? vref(0)
+        const VeLocal& lc = fn->locals.data[i];
+        if (local_in_memory(X, lc) && !strncmp(lc.name, "var_", 4)) {
+            const u32 off = (u32)strtoul(lc.name + 4, nullptr, 16);
+            if (off > frame) frame = off;
+        }
+    }
+    frame = (frame + 15) & ~15u;
+    if (frame) {
+        if (frame > 1024 * 1024 || X->sp < frame + 16 || X->sp - frame < X->mem_size - 8 * MiB) { abortf(X, "stack overflow"); return {}; }
+        X->sp -= frame;
+        memset(X->mem + X->sp, 0, frame);
+    }
+    const u32 frame_base = X->sp + frame;
+    for (u32 i = 0; i < fn->locals.count; ++i) {
+        const VeLocal& lc = fn->locals.data[i];
+        const VeType& t = X->types.data[lc.type];
+        VeVal z = !lc.type ? vint(0, 0) : t.k == TY_F32 || t.k == TY_F64 ? vfloat(0, t.k == TY_F32) : t.k == TY_REF ? vref(0)
                   : vint(0, t.bits ? t.bits : 32, t.uns);
-        if (X->isa == ISA_CIL && i >= nargs) z = default_of(X, fn->locals.data[i].type);    // structs: a zeroed object
-        cell_new(X, i < nargs ? convert(X, args[i], fn->locals.data[i].type) : z);
+        if (X->isa == ISA_CIL && i >= nargs) z = default_of(X, lc.type);         // structs: a zeroed object
+        VeVal v = i < nargs ? convert(X, args[i], lc.type) : z;
+        if (local_in_memory(X, lc) && !strncmp(lc.name, "var_", 4) && frame) {
+            const u32 at_ = frame_base - (u32)strtoul(lc.name + 4, nullptr, 16);
+            if (i < nargs) mem_store(X, at_, lc.type, v);
+            VeVal a = vint(at_, 32, true);
+            a.ptr = lc.type;
+            v = a;
+        } else if (local_in_memory(X, lc)) {                     // a frame slot in linear memory: the cell holds its address
+            const u32 es = t.size ? t.size : 4;
+            const u32 size = (lc.arr ? lc.arr : 1) * es;
+            if (size > 1024 * 1024 || X->sp < size + 16 || X->sp - size - 16 < X->mem_size - 8 * MiB) { abortf(X, "stack overflow"); X->sp = sp0; return {}; }
+            X->sp = (X->sp - size) & ~15u;
+            memset(X->mem + X->sp, 0, size);
+            if (i < nargs) mem_store(X, X->sp, lc.type, v);
+            VeVal a = vint(X->sp, 32, true);
+            a.ptr = lc.type;
+            v = a;
+        }
+        cell_new(X, v);
     }
     VeFrame* saved = X->fr;
     X->fr = &fr;
@@ -3591,6 +3775,7 @@ VeVal call_func(VeCtx* X, u32 f, const VeVal* args, u32 nargs, bool* ok) {
     const VeFlow fl = exec(X, fn->body);
     --X->depth;
     X->fr = saved;
+    X->sp = sp0;
     if (fl == F_ABORT || X->unsup[0]) return {};
     if (fl == F_THROW) return {};
     if (fl == F_GOTO) { abortf(X, "goto out of the function"); return {}; }
@@ -3737,20 +3922,17 @@ void reset_case(VeCtx* X) {
     X->fr = nullptr;
     // wasm: linear memory from the image (bias: linear address 0 = image rva mem_bias)
     if (X->isa == ISA_WASM) {
+        // linear memory: [0, mem_mapped) of the module is mapped at image rva mem_base (= the decompiler's bias for
+        // VF_MEM constants); a fresh 64 MiB copy per case, the top 8 MiB of it the evaluator's stack
         const Image* img = &X->l->p.img;
-        const Segment* mseg = nullptr;
-        for (u32 i = 0; i < img->seg_count; ++i)
-            if (!strcmp(img->segs[i].name, ".memory")) mseg = &img->segs[i];
+        const WasmInfo* w = wasm_info(X->m);
         free(X->mem);
-        X->mem = nullptr;
-        X->mem_size = 0;
-        if (mseg) {
-            // linear memory [0, size) lives at rva mseg->rva (the decompiler's bias for VF_MEM constants)
-            const u32 sz = mseg->vsize < 64 * MiB ? 64 * MiB : mseg->vsize;
-            X->mem = (u8*)calloc(1, sz);
-            X->mem_size = X->mem ? sz : 0;
-            if (X->mem) memcpy(X->mem, img->mem + mseg->rva, mseg->vsize);
-        }
+        const u64 mapped = w && w->mem_base != RVA_NONE ? w->mem_mapped : 0;
+        const u32 sz = mapped + 16 * MiB > 64 * MiB ? (u32)(mapped + 16 * MiB) : 64 * MiB;
+        X->mem = (u8*)calloc(1, sz);
+        X->mem_size = X->mem ? sz : 0;
+        if (X->mem && mapped && (u64)w->mem_base + mapped <= img->mem_size) memcpy(X->mem, img->mem + w->mem_base, (size_t)mapped);
+        X->sp = X->mem_size;
     }
 }
 

@@ -1,7 +1,12 @@
 // peregrine-tests: unit checks, fixture accuracy against the linker maps, and loader / analysis fuzzing.
 //   peregrine-tests                 run all tests (with a short fuzz pass)
 //   peregrine-tests -v              also list every missed / extra function
-//   peregrine-tests --fuzz N [S]    only fuzz: N mutations per fixture, seed S
+//   peregrine-tests --fuzz N [S] [--only a,b] [--hang-ms T] [--alloc-mib M]
+//                                   only fuzz: N mutations per fixture / target, seed S (docs/notes/mg-harden.md)
+//   peregrine-tests --fuzz-list     fuzz target names
+//   peregrine-tests --fuzz-replay <target> <file>   one saved input through a target's body
+//   peregrine-tests --corpus [dir] [--only S] [--tsv file]
+//                                   load + analyse every file of %PEREGRINE_CORPUS% (or dir), one line per file
 //   peregrine-tests <substr>...     only run tests whose name contains one of the substrings
 #include "test.h"
 #include "core/arena.h"
@@ -110,11 +115,51 @@ int main(int argc, char** argv) {
     x86_init();
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "-v")) g_verbose = true;
+        if (!strcmp(argv[i], "--fuzz-replay") && i + 2 < argc) {
+            g_hd_fuzz.stats = true;
+            return (int)fuzz_replay(argv[i + 1], argv[i + 2]);
+        }
+        if (!strcmp(argv[i], "--fuzz-list")) {
+            fuzz_list();
+            return 0;
+        }
         if (!strcmp(argv[i], "--fuzz") && i + 1 < argc) {
             const u32 n = (u32)strtoul(argv[i + 1], nullptr, 10);
-            const u64 seed = i + 2 < argc ? strtoull(argv[i + 2], nullptr, 10) : GetTickCount64();
+            u64 seed = GetTickCount64();
+            int k = i + 2;
+            if (k < argc && argv[k][0] >= '0' && argv[k][0] <= '9') seed = strtoull(argv[k++], nullptr, 10);
+            g_hd_fuzz.stats = true;
+            g_hd_fuzz.hang_ms = 30000;
+            g_hd_fuzz.alloc_mib = 1024;
+            for (; k < argc; ++k) {
+                if (!strcmp(argv[k], "--only") && k + 1 < argc) {
+                    // Comma-separated substrings; the argv string is ours to split.
+                    for (char* s = argv[++k]; s && *s && g_hd_fuzz.only_count < ARRAY_COUNT(g_hd_fuzz.only);) {
+                        g_hd_fuzz.only[g_hd_fuzz.only_count++] = s;
+                        char* c = strchr(s, ',');
+                        if (c) *c++ = 0;
+                        s = c;
+                    }
+                } else if (!strcmp(argv[k], "--hang-ms") && k + 1 < argc) {
+                    g_hd_fuzz.hang_ms = (u32)strtoul(argv[++k], nullptr, 10);
+                } else if (!strcmp(argv[k], "--alloc-mib") && k + 1 < argc) {
+                    g_hd_fuzz.alloc_mib = (u32)strtoul(argv[++k], nullptr, 10);
+                }
+            }
             const u32 crashes = run_fuzz(n, seed);
             return crashes ? 1 : 0;
+        }
+        if (!strcmp(argv[i], "--corpus")) {
+            const char* dir = nullptr;
+            const char* only = nullptr;
+            const char* tsv = nullptr;
+            for (int k = i + 1; k < argc; ++k) {
+                if (!strcmp(argv[k], "--only") && k + 1 < argc) only = argv[++k];
+                else if (!strcmp(argv[k], "--tsv") && k + 1 < argc) tsv = argv[++k];
+                else if (!strcmp(argv[k], "--hang-ms") && k + 1 < argc) g_hd_fuzz.hang_ms = (u32)strtoul(argv[++k], nullptr, 10);
+                else if (argv[k][0] != '-') dir = argv[k];
+            }
+            return run_corpus(dir, only, tsv) ? 1 : 0;
         }
     }
     const char* filters[32];

@@ -566,7 +566,7 @@ u32 outer_name(Loader* L, const DexFile* f, u32 ci, u32 name_sid) {
         if (!e || (u32)(e - p + 1) >= sizeof(c->out)) return;
         memcpy(c->out, p, (size_t)(e - p + 1));
         c->out[e - p + 1] = 0;
-    }, &c);
+    }, &c, true);
     if (c.out[0]) return vm_intern(L->m, c.out);
     const char* nm = vm_str(L->m, name_sid);
     const char* dollar = strrchr(nm, '$');

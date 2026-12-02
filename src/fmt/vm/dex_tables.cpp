@@ -15,7 +15,10 @@ enum Tab : u8 { T_HEADER, T_MAP, T_STRINGS, T_TYPES, T_PROTOS, T_FIELDS, T_METHO
 
 constexpr u32 HEADER_ROWS = 24;
 
-struct AnnRow { u32 file; DexAnnotation a; };
+// Compact (the element text lives in the arena): a hostile dex can point every set at the same annotations.
+struct AnnRow { u32 file; u8 target_kind, visibility; u32 target, param, type_idx; const char* text; };
+constexpr u32 ANN_ROWS_MAX = 1u << 18;
+constexpr u64 ANN_TEXT_MAX = 32 * MiB;          // element text kept for the table; later rows show "..."
 
 struct State {
     const DexModule* dm;
@@ -68,14 +71,15 @@ void* open_state(const MfSource* src) {
     s->dm = dex_module(src->img->vm);
     s->mem = src->img->mem;
     // Annotations: collected once (they are spread over the annotation directories).
-    struct C { State* s; Arena* a; u32 file, cap; };
-    C c = { s, src->arena, 0, 0 };
-    for (u32 fi = 0; fi < s->dm->file_count && s->ann_count < 200000; ++fi) {
+    struct C { State* s; Arena* a; u32 file, cap; u64 text; };
+    C c = { s, src->arena, 0, 0, 0 };
+    for (u32 fi = 0; fi < s->dm->file_count && s->ann_count < ANN_ROWS_MAX; ++fi) {
         c.file = fi;
         const DexFile* f = &s->dm->files[fi];
         for (u32 ci = 0; ci < f->class_count; ++ci)
             dex_class_annotations(s->mem, f, ci, [](void* user, const DexAnnotation* a) {
                 C* c = (C*)user;
+                if (c->s->ann_count >= ANN_ROWS_MAX) return;
                 if (c->s->ann_count == c->cap) {
                     const u32 n = c->cap ? c->cap * 2 : 64;
                     AnnRow* p = arena_push_array<AnnRow>(c->a, n);
@@ -84,7 +88,13 @@ void* open_state(const MfSource* src) {
                     c->s->anns = p;
                     c->cap = n;
                 }
-                c->s->anns[c->s->ann_count++] = AnnRow{ c->file, *a };
+                const u64 len = strlen(a->text);
+                const char* prev = c->s->ann_count ? c->s->anns[c->s->ann_count - 1].text : nullptr;
+                const char* text = prev && !strcmp(prev, a->text) ? prev
+                                   : c->text + len < ANN_TEXT_MAX ? arena_strdup(c->a, a->text, len) : "...";
+                if (!text) return;
+                if (text != prev) c->text += len + 1;
+                c->s->anns[c->s->ann_count++] = AnnRow{ c->file, a->target_kind, a->visibility, a->target, a->param, a->type_idx, text };
             }, &c);
     }
     u32 n = 0;
@@ -319,21 +329,21 @@ bool cell_annotations(const MfSource*, void* st, u32 row, u32 col, MfCell* out, 
     switch (col) {
         case 0: out->num = r.file; return true;
         case 1:
-            if (r.a.target_kind == 0) {
+            if (r.target_kind == 0) {
                 u32 ci;
-                memcpy(&ci, s->mem + f->base + f->h.class_defs_off + r.a.target * 32, 4);
+                memcpy(&ci, s->mem + f->base + f->h.class_defs_off + r.target * 32, 4);
                 dex_type_text(s->mem, f, ci, buf, cap);
-            } else if (r.a.target_kind == 1) {
-                dex_field_text(s->mem, f, r.a.target, false, buf, cap);
+            } else if (r.target_kind == 1) {
+                dex_field_text(s->mem, f, r.target, false, buf, cap);
             } else {
-                const u32 n = dex_method_text(s->mem, f, r.a.target, false, buf, cap);
-                if (r.a.target_kind == 3 && n + 16 < cap) snprintf(buf + n, cap - n, " param %u", r.a.param);
+                const u32 n = dex_method_text(s->mem, f, r.target, false, buf, cap);
+                if (r.target_kind == 3 && n + 16 < cap) snprintf(buf + n, cap - n, " param %u", r.param);
             }
             out->str = buf;
             return true;
-        case 2: out->str = r.a.visibility < 3 ? vis[r.a.visibility] : "?"; return true;
-        case 3: dex_type_text(s->mem, f, r.a.type_idx, buf, cap); out->str = buf; return true;
-        case 4: out->str = r.a.text; return true;
+        case 2: out->str = r.visibility < 3 ? vis[r.visibility] : "?"; return true;
+        case 3: dex_type_text(s->mem, f, r.type_idx, buf, cap); out->str = buf; return true;
+        case 4: out->str = r.text; return true;
         default: return false;
     }
 }

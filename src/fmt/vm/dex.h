@@ -139,9 +139,10 @@ struct DexAnnotation {
     u32 type_idx;
     char text[512];             // elements: "name=value, ..."
 };
-// Every annotation of a class def (class, fields, methods, parameters). Returns how many were reported (capped).
+// Every annotation of a class def (class, fields, methods, parameters; `class_only`: the class's own). Returns how
+// many were reported (capped).
 u32 dex_class_annotations(const u8* mem, const DexFile* f, u32 class_def, void (*fn)(void* user, const DexAnnotation* a),
-                          void* user);
+                          void* user, bool class_only = false);
 
 // ---- code: tries, debug info ----
 

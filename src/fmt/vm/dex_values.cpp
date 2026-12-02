@@ -229,7 +229,7 @@ void report_set(AnnCtx* c, u32 set_off, u8 kind, u32 target, u32 param) {
 }  // namespace
 
 u32 dex_class_annotations(const u8* mem, const DexFile* f, u32 class_def, void (*fn)(void* user, const DexAnnotation* a),
-                          void* user) {
+                          void* user, bool class_only) {
     if (class_def >= f->h.class_defs_size) return 0;
     VmReader cd = container(mem, f, f->h.class_defs_off + class_def * 32 + 20);
     const u32 dir = vr_u32(&cd);
@@ -239,6 +239,7 @@ u32 dex_class_annotations(const u8* mem, const DexFile* f, u32 class_def, void (
     const u32 class_ann = vr_u32(&r), nf = vr_u32(&r), nm = vr_u32(&r), np = vr_u32(&r);
     if (r.bad) return 0;
     report_set(&c, class_ann, 0, class_def, 0);
+    if (class_only) return c.count;
     for (u32 i = 0; i < nf && !r.bad && i < 65536; ++i) {
         const u32 idx = vr_u32(&r), off = vr_u32(&r);
         if (!r.bad) report_set(&c, off, 1, idx, 0);

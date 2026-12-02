@@ -2303,14 +2303,13 @@ bool builtin_java(VeCtx* X, const VeArgs& c, VeVal* r) {
         if (is("hashCode") && n == 1) { *r = vint(I64 ? (i32)(x ^ (x >> 32)) : (i32)x, 32); return true; }
         if (is("signum") && n == 1) { *r = vint(A(0) < 0 ? -1 : A(0) > 0 ? 1 : 0, 32); return true; }
         if ((is("sum") || is("max") || is("min")) && n == 2) {
-            VeVal a = c.a[0], b = c.a[1];
-            balance(&a, &b);
+            const VeVal a = vint(c.a[0].i, (u8)bits), b = vint(c.a[1].i, (u8)bits);     // (int / long parameters)
             *r = is("sum") ? vint(a.i + b.i, bits) : is("max") ? (a.i > b.i ? a : b) : (a.i < b.i ? a : b);
             return true;
         }
         char t[80];
-        if (is("toString") && n == 2) { jradix(A(0), (u32)A(1), false, bits, t, sizeof(t)); *r = vref(str_new8(X, t)); return true; }
-        if (is("toString") && n == 1) { jradix(A(0), 10, false, bits, t, sizeof(t)); *r = vref(str_new8(X, t)); return true; }
+        if (is("toString") && n == 2) { jradix(I64 ? A(0) : (i64)(i32)A(0), (u32)A(1), false, bits, t, sizeof(t)); *r = vref(str_new8(X, t)); return true; }
+        if (is("toString") && n == 1) { jradix(I64 ? A(0) : (i64)(i32)A(0), 10, false, bits, t, sizeof(t)); *r = vref(str_new8(X, t)); return true; }
         if ((is("toHexString") || is("toBinaryString") || is("toOctalString")) && n == 1) {
             jradix(A(0), is("toHexString") ? 16 : is("toBinaryString") ? 2 : 8, true, bits, t, sizeof(t));
             *r = vref(str_new8(X, t));
@@ -2850,8 +2849,11 @@ bool builtin(VeCtx* X, const VeArgs& c, VeVal* r) {
         }
     }
     if ((!strcmp(ow, "Integer") || !strcmp(ow, "Long") || !strcmp(ow, "Short") || !strcmp(ow, "Byte") || !strcmp(ow, "Character")) && !strcmp(nm, "compare") && c.n == 2) {
-        VeVal a = c.a[0], b = c.a[1];
-        balance(&a, &b);
+        // the parameters are the class's own type (a C unsigned argument converts): Character unsigned 16, Long 64, ...
+        const u8 pb = !strcmp(ow, "Long") ? 64 : !strcmp(ow, "Integer") ? 32 : !strcmp(ow, "Byte") ? 8 : 16;
+        const bool pu = !strcmp(ow, "Character");
+        const VeVal a = vint(c.a[0].i, pb, pu), b = vint(c.a[1].i, pb, pu);
+
         *r = vint(a.i < b.i ? -1 : a.i > b.i ? 1 : 0, 32);
         return true;
     }

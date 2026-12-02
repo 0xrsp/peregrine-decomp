@@ -718,14 +718,12 @@ void conv(CL* L, u8 size, bool sign, u8 k) {
     u32 v = a.v;
     if (kind_float(k)) {
         if (kind_float(a.k)) v = kind_size(L, a.k) == size ? v : vb_tmp(&L->b, P_F2F, size, 1, v);
-        else {
-            if (!sign) v = vb_resize(&L->b, v, 8, false);
-            v = vb_tmp(&L->b, P_I2F, size, 1, v);
-        }
+        else v = vb_tmp_aux(&L->b, P_I2F, size, sign ? 0 : PIR_CVT_UNSIGNED, 0, 1, v);    // conv.r.un: unsigned source
         push(L, v, k);
         return;
     }
-    if (kind_float(a.k)) v = vb_tmp(&L->b, P_F2I, size > 4 ? size : 4, 1, v);
+    // float -> int: small and signed targets through int32 / int64 (saturating), unsigned 32 / 64-bit ones directly
+    if (kind_float(a.k)) v = vb_tmp_aux(&L->b, P_F2I, size > 4 ? size : 4, size >= 4 && !sign ? PIR_CVT_UNSIGNED : 0, 0, 1, v);
     if (size < 4) {
         v = vb_resize(&L->b, v, size, false);
         v = vb_resize(&L->b, v, 4, sign);
@@ -733,6 +731,42 @@ void conv(CL* L, u8 size, bool sign, u8 k) {
         v = vb_resize(&L->b, v, size, a.k == CK4 ? sign : false);
     }
     push(L, v, k);
+}
+
+// add.ovf / sub.ovf / mul.ovf (.un): `__add_ovf(a, b)`, ... an OverflowException out of range (a side effect).
+void ovf_binop(CL* L, const char* name, bool un) {
+    const Ent b = pop_ent(L), a = pop_ent(L);
+    u8 k = CK4;
+    if (a.k == CK8 || b.k == CK8) k = CK8;
+    else if (a.k == CKPTR || b.k == CKPTR || a.k == CKREF || b.k == CKREF) k = CKPTR;
+    const u8 sz = kind_size(L, k);
+    const u32 args[2] = { vb_resize(&L->b, a.v, sz, a.k == CK4 && !un), vb_resize(&L->b, b.v, sz, b.k == CK4 && !un) };
+    push(L, vb_intrin(&L->b, name, sz, args, 2, true), k);
+}
+
+// conv.ovf.<to>[.un]: `__conv_ovf_i1(x)`, ... of the value at its own type (.un: an integer source is unsigned); an
+// OverflowException out of the target's range (a side effect). size 0: native int.
+void conv_ovf(CL* L, u16 op) {
+    struct C { u16 op; const char* name; u8 size; bool sign; };
+    static const C T[] = {
+        { 0xB3, "__conv_ovf_i1", 1, true }, { 0xB4, "__conv_ovf_u1", 1, false }, { 0xB5, "__conv_ovf_i2", 2, true },
+        { 0xB6, "__conv_ovf_u2", 2, false }, { 0xB7, "__conv_ovf_i4", 4, true }, { 0xB8, "__conv_ovf_u4", 4, false },
+        { 0xB9, "__conv_ovf_i8", 8, true }, { 0xBA, "__conv_ovf_u8", 8, false }, { 0xD4, "__conv_ovf_i", 0, true },
+        { 0xD5, "__conv_ovf_u", 0, false }, { 0x82, "__conv_ovf_i1_un", 1, true }, { 0x83, "__conv_ovf_i2_un", 2, true },
+        { 0x84, "__conv_ovf_i4_un", 4, true }, { 0x85, "__conv_ovf_i8_un", 8, true }, { 0x86, "__conv_ovf_u1_un", 1, false },
+        { 0x87, "__conv_ovf_u2_un", 2, false }, { 0x88, "__conv_ovf_u4_un", 4, false }, { 0x89, "__conv_ovf_u8_un", 8, false },
+        { 0x8A, "__conv_ovf_i_un", 0, true }, { 0x8B, "__conv_ovf_u_un", 0, false },
+    };
+    const C* c = nullptr;
+    for (const C& e : T)
+        if (e.op == op) c = &e;
+    if (!c) { L->ok = false; return; }
+    const Ent a = pop_ent(L);
+    const u8 sz = c->size ? c->size : L->ptr;
+    const u32 args[1] = { a.v };
+    u32 v = vb_intrin(&L->b, c->name, sz, args, 1, true);
+    if (sz < 4) v = vb_resize(&L->b, v, 4, c->sign);
+    push(L, v, !c->size ? CKPTR : sz == 8 ? CK8 : CK4);
 }
 
 // The exception object at the start of a catch / filter handler.
@@ -856,9 +890,15 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
         case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57: case 0xDF:
             lift_ind(L, op);
             break;
-        case 0x58: case 0xD6: case 0xD7: binop(L, P_ADD, P_FADD); break;
-        case 0x59: case 0xDA: case 0xDB: binop(L, P_SUB, P_FSUB); break;
-        case 0x5A: case 0xD8: case 0xD9: binop(L, P_MUL, P_FMUL); break;
+        case 0x58: binop(L, P_ADD, P_FADD); break;
+        case 0x59: binop(L, P_SUB, P_FSUB); break;
+        case 0x5A: binop(L, P_MUL, P_FMUL); break;
+        case 0xD6: ovf_binop(L, "__add_ovf", false); break;
+        case 0xD7: ovf_binop(L, "__add_ovf_un", true); break;
+        case 0xD8: ovf_binop(L, "__mul_ovf", false); break;
+        case 0xD9: ovf_binop(L, "__mul_ovf_un", true); break;
+        case 0xDA: ovf_binop(L, "__sub_ovf", false); break;
+        case 0xDB: ovf_binop(L, "__sub_ovf_un", true); break;
         case 0x5B: binop(L, P_SDIV, P_FDIV); break;
         case 0x5C: binop(L, P_UDIV, P_FDIV); break;
         case 0x5D: binop(L, P_SREM, 0); break;
@@ -871,16 +911,20 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
         case 0x64: shift(L, P_SHR); break;
         case 0x65: { const Ent a = pop_ent(L); push(L, vb_tmp(&L->b, kind_float(a.k) ? P_FNEG : P_NEG, kind_size(L, a.k), 1, a.v), a.k); break; }
         case 0x66: { const Ent a = pop_ent(L); push(L, vb_tmp(&L->b, P_NOT, kind_size(L, a.k), 1, a.v), a.k); break; }
-        case 0x67: case 0xB3: case 0x82: conv(L, 1, true, CK4); break;
-        case 0xD2: case 0xB4: case 0x86: conv(L, 1, false, CK4); break;
-        case 0x68: case 0xB5: case 0x83: conv(L, 2, true, CK4); break;
-        case 0xD1: case 0xB6: case 0x87: conv(L, 2, false, CK4); break;
-        case 0x69: case 0xB7: case 0x84: conv(L, 4, true, CK4); break;
-        case 0x6D: case 0xB8: case 0x88: conv(L, 4, false, CK4); break;
-        case 0x6A: case 0xB9: case 0x85: conv(L, 8, true, CK8); break;
-        case 0x6E: case 0xBA: case 0x89: conv(L, 8, false, CK8); break;
-        case 0xD3: case 0xD4: case 0x8A: conv(L, L->ptr, true, CKPTR); break;
-        case 0xE0: case 0xD5: case 0x8B: conv(L, L->ptr, false, CKPTR); break;
+        case 0x67: conv(L, 1, true, CK4); break;
+        case 0xD2: conv(L, 1, false, CK4); break;
+        case 0x68: conv(L, 2, true, CK4); break;
+        case 0xD1: conv(L, 2, false, CK4); break;
+        case 0x69: conv(L, 4, true, CK4); break;
+        case 0x6D: conv(L, 4, false, CK4); break;
+        case 0x6A: conv(L, 8, true, CK8); break;
+        case 0x6E: conv(L, 8, false, CK8); break;
+        case 0xD3: conv(L, L->ptr, true, CKPTR); break;
+        case 0xE0: conv(L, L->ptr, false, CKPTR); break;
+        case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7: case 0xB8: case 0xB9: case 0xBA: case 0xD4: case 0xD5:
+        case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87: case 0x88: case 0x89: case 0x8A: case 0x8B:
+            conv_ovf(L, op);
+            break;
         case 0x6B: conv(L, 4, true, CKR4); break;
         case 0x6C: conv(L, 8, true, CKR8); break;
         case 0x76: conv(L, 8, false, CKR8); break;
@@ -963,7 +1007,12 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
             push(L, vb_intrin(&L->b, "__reftype", L->ptr, a, 1, false), CKVT);
             break;
         }
-        case 0xC3: { const Ent e = pop_ent(L); push(L, e.v, e.k); break; }   // ckfinite
+        case 0xC3: {                                    // ckfinite: ArithmeticException for NaN / infinity
+            const Ent e = pop_ent(L);
+            const u32 a[1] = { e.v };
+            push(L, vb_intrin(&L->b, "__ckfinite", kind_size(L, e.k), a, 1, true), e.k);
+            break;
+        }
         case 0xD0: {                                    // ldtoken
             const u32 a[1] = { tok_const(L, in.tok) };
             push(L, vb_intrin(&L->b, "__ldtoken", L->ptr, a, 1, false), CKVT);

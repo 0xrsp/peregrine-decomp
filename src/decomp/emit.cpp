@@ -211,10 +211,12 @@ static void prepare(OutState* O) {
             case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_UDIV: case P_UREM: vote(s[0], -1); vote(s[1], -1); break;
             case P_SAR: case P_SEXT: vote(s[0], 1); break;
             case P_SHR: case P_ZEXT: vote(s[0], -1); break;
+            case P_I2F: if (op.aux & PIR_CVT_UNSIGNED) vote(s[0], -1); break;
             default: break;
         }
         if (op.dst != NONE && op.dst < nv) {
             if (op.kind == P_SHR || op.kind == P_UDIV || op.kind == P_UREM || op.kind == P_ZEXT) O->sign.data[op.dst] -= 1;
+            if (op.kind == P_F2I && (op.aux & PIR_CVT_UNSIGNED)) O->sign.data[op.dst] -= 1;
             if (op.kind == P_SAR || op.kind == P_SDIV || op.kind == P_SREM || op.kind == P_SEXT) O->sign.data[op.dst] += 1;
         }
     }
@@ -3006,8 +3008,9 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
         case P_I2F: case P_F2I: case P_F2F: {
             const bool p = PR_UNARY > ctx;
             open(O, p);
-            cast_tok(O, op.size, op.kind != P_F2I, false);
-            ex(O, a, PR_UNARY, op.kind == P_I2F ? W_SIGNED : W_ANY);
+            const bool uns = (op.aux & PIR_CVT_UNSIGNED) != 0;
+            cast_tok(O, op.size, op.kind != P_F2I, op.kind == P_F2I && uns);
+            ex(O, a, PR_UNARY, op.kind == P_I2F ? (uns ? W_UNSIGNED : W_SIGNED) : W_ANY);
             close(O, p);
             return;
         }

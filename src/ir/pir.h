@@ -87,8 +87,8 @@ enum PirKind : u16 {
     P_SELECT,                       // s0 ? s1 : s2
     P_FADD, P_FSUB, P_FMUL, P_FDIV, P_FNEG, P_FABS, P_FSQRT, P_FMIN, P_FMAX,
     P_FEQ, P_FNE, P_FLT, P_FLE, P_FUNORD,
-    P_I2F,                          // signed integer s0 -> float (size)
-    P_F2I,                          // float s0 -> integer, truncating
+    P_I2F,                          // signed integer s0 -> float (size); aux PIR_CVT_UNSIGNED: s0 is unsigned
+    P_F2I,                          // float s0 -> integer, truncating; aux PIR_CVT_UNSIGNED: to an unsigned integer
     P_F2IR,                         // float s0 -> integer, current rounding mode
     P_F2F,                          // float s0 -> float of another size
     P_FLAGS,                        // flags = producer aux (FlagKind) of s0, s1; s2 = previous flags (partial)
@@ -129,6 +129,7 @@ enum PirKind : u16 {
 enum VmCallKind : u8 { VCK_STATIC, VCK_INSTANCE /* call of an instance method */, VCK_VIRTUAL, VCK_INTERFACE, VCK_SPECIAL };
 enum VmFieldAccess : u8 { VFA_INSTANCE, VFA_STATIC, VFA_ADDR = 2 /* bit */ };
 enum : u8 { VNEW_OBJECT, VNEW_ARRAY };
+enum : u8 { PIR_CVT_UNSIGNED = 1 };   // P_I2F / P_F2I aux: the integer side is unsigned
 inline bool pir_is_call(u16 k) { return k == 0 + P_CALL || k == 0 + P_MCALL || k == 0 + P_NEW; }
 
 enum PirOpFlags : u8 {

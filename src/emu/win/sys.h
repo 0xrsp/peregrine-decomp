@@ -148,7 +148,7 @@ struct WinSysImageFacts {   // SECTION_IMAGE_INFORMATION source
     u16 characteristics, dll_characteristics, machine;
     u32 loader_flags, checksum, file_size;
     bool has_code;
-    bool has_relocs;
+    bool relocatable;       // may map at another base (IMAGE_FILE_RELOCS_STRIPPED clear)
 };
 
 struct WinSysSection {

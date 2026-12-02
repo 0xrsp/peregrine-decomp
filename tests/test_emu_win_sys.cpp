@@ -2,6 +2,9 @@
 // and image mapping, files, console, process / system / token information. Handlers are called directly with their
 // arguments placed like the syscall stub leaves them (r10 rdx r8 r9, then the stack), guest memory from a scratch area.
 #include "test.h"
+#include "emu_win_expect.h"
+#include "core/arena.h"
+#include "core/file.h"
 #include "emu/emu.h"
 #include "emu/win/sys.h"
 #include <windows.h>
@@ -731,6 +734,44 @@ TEST(test_emu_win_info, "emu: win process / system / token info") {
     sys_teardown(&t);
 }
 
+// The dummy programs exist, are x64, emu_nocrt imports nothing but kernel32 / advapi32, and each maps through the
+// sandbox's image mapper (relocated: the exes are ASLR images).
+TEST(test_emu_win_dummies, "emu: win dummy programs") {
+    SysT t;
+    CHECK(sys_setup(&t));
+    for (const EmuWinExpect& x : g_emu_win_expect) {
+        char path[512];
+        wchar_t wpath[512];
+        fixture_path(x.exe, path, sizeof(path));
+        wide_from_utf8(wpath, 512, path);
+        MappedFile mf = {};
+        CHECKF(file_map(&mf, wpath), "%s", path);
+        if (!mf.data) continue;
+        Arena arena;
+        CHECK(arena_init(&arena, 64 * MiB));
+        Image img;
+        char err[256];
+        CHECK(image_load(&img, &arena, mf.data, mf.size, nullptr, err, sizeof(err)));
+        CHECK(img.arch == ARCH_X64 && !img.is_dll);
+        if (!strcmp(x.exe, "emu_nocrt.exe"))
+            for (u32 i = 0; i < img.import_count; ++i)
+                CHECKF(!_stricmp(img.imports[i].dll, "kernel32.dll") || !_stricmp(img.imports[i].dll, "advapi32.dll"), "%s",
+                       img.imports[i].dll);
+        u64 base = 0x50000000ull + 0x1000000ull * (u64)(&x - g_emu_win_expect), size = 0;
+        const u32 mst = win_image_map(&t.p, mf.data, mf.size, &base, &size, 0);
+        CHECKF(mst == 0 && size >= img.mem_size, "%s: 0x%X size 0x%llX mem 0x%X", x.exe, mst, (unsigned long long)size, img.mem_size);
+        u8 entry[16];
+        CHECK(emu_mem_peek(&t.e.mem, base + img.entry, entry, 16) == 16 && !memcmp(entry, img.mem + img.entry, 4));
+        EmuMemInfo mi;
+        CHECK(emu_mem_query(&t.e.mem, base + img.entry, &mi) && (mi.prot & EMU_PROT_X) && mi.type == EMU_MEM_IMAGE);
+        CHECK(x.out_len > 10 && x.exit_code);
+        image_free(&img);
+        arena_free(&arena);
+        file_unmap(&mf);
+    }
+    sys_teardown(&t);
+}
+
 // How much of the host ntdll's system-call surface has a handler (informational; the bring-up part runs programs).
 TEST(test_emu_win_coverage, "emu: win syscall coverage") {
     u32 handled = 0;
@@ -744,4 +785,27 @@ TEST(test_emu_win_coverage, "emu: win syscall coverage") {
         else printf("  missing %s\n", n);
     }
     CHECK(handled == ARRAY_COUNT(names));
+    // against the host's ntdll stubs
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    if (!GetSystemDirectoryW(dir, MAX_PATH)) return;
+    _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\ntdll.dll", dir);
+    MappedFile mf = {};
+    if (!file_map(&mf, path)) return;
+    Arena arena;
+    CHECK(arena_init(&arena, 256 * MiB));
+    Image nt;
+    char err[256];
+    if (image_load(&nt, &arena, mf.data, mf.size, nullptr, err, sizeof(err))) {
+        WinProcess p = {};
+        const u32 bound = win_syscalls_bind(&p, &nt, nullptr);
+        u32 impl = 0;
+        for (u32 i = 0; i < p.sys_count; ++i)
+            if (p.sys_fn[i]) ++impl;
+        if (g_verbose) printf("  %u of %u ntdll system calls have handlers\n", impl, bound);
+        CHECKF(impl >= 200, "%u of %u handled", impl, bound);
+        win_syscalls_free(&p);
+        image_free(&nt);
+    }
+    arena_free(&arena);
+    file_unmap(&mf);
 }

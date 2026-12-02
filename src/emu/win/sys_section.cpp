@@ -98,7 +98,7 @@ bool win_image_facts(const u8* f, u64 size, WinSysImageFacts* out, u32* status) 
     out->stack_commit = h.pe64 ? rd64(o + 80) : rd32(o + 76);
     out->loader_flags = rd32(o + (h.pe64 ? 104 : 88));
     out->file_size = (u32)(size > 0xFFFFFFFF ? 0xFFFFFFFF : size);
-    out->has_relocs = h.reloc_rva && h.reloc_size && !(out->characteristics & 1);
+    out->relocatable = !(out->characteristics & 1);    // not IMAGE_FILE_RELOCS_STRIPPED (no .reloc = nothing to fix)
     for (u32 i = 0; i < h.nsec; ++i) {
         const u32 ch = rd32(f + h.sec + 40 * i + 36);
         if (ch & (0x20 | 0x20000000)) out->has_code = true;
@@ -145,7 +145,7 @@ u32 win_image_map(WinProcess* p, const u8* f, u64 fsize, u64* base_io, u64* size
             emu_mem_find_free(m, h.image_base, h.image_base + img_size, img_size, 0x10000, false, &cand) &&
             cand == h.image_base) {
             base = cand;
-        } else if (!facts.has_relocs && h.image_base) {
+        } else if (!facts.relocatable && h.image_base) {
             free(img);
             return WIN_STATUS_CONFLICTING_ADDRESSES;
         } else if (!emu_mem_find_free(m, DLL_LO, DLL_HI, img_size, 0x10000, true, &base) &&
@@ -157,7 +157,7 @@ u32 win_image_map(WinProcess* p, const u8* f, u64 fsize, u64* base_io, u64* size
     // relocate (the kernel does it for ASLR images; the header ImageBase then names the new base)
     const i64 delta = (i64)(base - h.image_base);
     if (delta) {
-        if (!facts.has_relocs) {
+        if (!facts.relocatable) {
             free(img);
             return WIN_STATUS_CONFLICTING_ADDRESSES;
         }

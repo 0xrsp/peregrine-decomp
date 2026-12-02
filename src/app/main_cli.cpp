@@ -22,7 +22,8 @@ static const char* GLOBAL_OPTIONS =
     "  --arch A        x86-16, x86 or x64 (raw files)\n"
     "  --base X        base address, hex (raw files, objects)\n"
     "  --entry X       entry point VA, hex (raw files)\n"
-    "  --no-debug-info don't load PDB / DWARF / separate debug files\n";
+    "  --no-debug-info don't load PDB / DWARF / separate debug files\n"
+    "  --metadata F    Unity IL2CPP global-metadata.dat (default: found next to GameAssembly.dll / libil2cpp.so)\n";
 
 static void print_usage(FILE* f) {
     fprintf(f, "Usage: peregrine-cli <command> <file> [arguments] [options]\n"

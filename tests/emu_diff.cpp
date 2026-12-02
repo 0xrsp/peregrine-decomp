@@ -235,8 +235,9 @@ struct EdRun {
     const char* text;
     u32 flags;
     u64 undef;
-    u8 insn[16];
+    u8 insn[1024];          // the instruction, or a snippet's code
     u32 len;
+    bool snippet;
     u64 at;                 // instruction address (host stub == emulator)
     EmuInsnInfo info;
     Emu emu;
@@ -316,6 +317,12 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
     const u64 rsp = (u64)g_host.stack + STACK_SIZE / 2 + (rng->below(64) * 8);
     in.gpr[EMU_RSP] = rsp;
     in.rflags = EMU_FLAGS_INIT | (rng->next() & EMU_STATUS_FLAGS) | ((r->flags & ED_DF) && rng->below(2) ? EMU_DF : 0);
+    if (r->snippet) {
+        in.gpr[EMU_R15] = (u64)g_host.data;
+        in.gpr[EMU_RBX] = (u64)g_host.data + 0x800 + rng->below(0x400);
+        in.gpr[EMU_RSI] = (u64)g_host.data + 0x800 + rng->below(0x400);
+        in.gpr[EMU_RDI] = (u64)g_host.data + 0x800 + rng->below(0x400);
+    }
     in.mxcsr = 0x1F80;
     if (r->flags & ED_MXCSR) in.mxcsr |= (rng->below(4) << 13) | (rng->below(2) << 15) | (rng->below(2) << 6);
     for (u32 i = 0; i < 16; ++i) rnd_xmm(rng, in.xmm[i], (r->flags & ED_FLOAT) != 0);
@@ -356,14 +363,18 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
     e->cpu.mxcsr = in.mxcsr;
     memcpy(e->cpu.xmm, in.xmm, sizeof(in.xmm));
     e->cpu.rip = r->at;
-    const u8 why = emu_step(e);
+    // run to the end: one step for most instructions, several for a rep string op, the whole snippet
+    EmuRunOpts ro = {};
+    ro.max_insns = 1u << 22;
+    ro.until = r->at + r->len;
+    const u8 why = emu_run(e, &ro);
     if (why == EMU_STOP_UNIMPLEMENTED) {
         report(r, iter, in, "%s", e->stop.msg);
         return false;
     }
     u8 ek = EK_NONE;
     if (why == EMU_STOP_EXCEPTION) ek = emu_kind(e->stop.exc);
-    else if (why != EMU_STOP_INSN_LIMIT) {
+    else if (why != EMU_STOP_UNTIL) {
         report(r, iter, in, "emulator stopped: %s (%s)", emu_stop_name(why), e->stop.msg);
         return true;
     }
@@ -438,7 +449,7 @@ bool iterate(EdRun* r, EdRng* rng, u32 iter) {
     return true;
 }
 
-u32 run_form(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed) {
+u32 run_form(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed, bool snippet = false) {
     ++g_checks;
     if (!host_init()) {
         check_failed(__FILE__, __LINE__, "emu-diff: host scratch setup failed");
@@ -449,19 +460,32 @@ u32 run_form(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed) {
     r.text = text;
     r.flags = flags;
     r.undef = undef;
+    r.snippet = snippet;
     char err[192];
     // assemble at the address the instruction will have in the stub (rip-relative / branch encodings depend on it)
     const u64 guess = (u64)g_host.stub + 0x100;
-    r.len = asm_one(ARCH_X64, guess, text, r.insn, sizeof(r.insn), err, sizeof(err));
+    if (snippet) {
+        // position independent (labels encode relative): assembled anywhere, placed where the stub puts it
+        AsmOpts ao;
+        ao.va = guess;
+        AsmResult ar;
+        if (!asm_assemble(&ao, text, r.insn, sizeof(r.insn), &ar)) {
+            check_failed(__FILE__, __LINE__, "emu-diff snippet '%s': line %u: %s", text, ar.err_line, ar.err);
+            return 1;
+        }
+        r.len = ar.size;
+    } else {
+        r.len = asm_one(ARCH_X64, guess, text, r.insn, sizeof(r.insn), err, sizeof(err));
+    }
     if (!r.len) {
         check_failed(__FILE__, __LINE__, "emu-diff '%s': does not assemble: %s", text, err);
         return 1;
     }
-    if (!emu_insn_info(r.insn, r.len, guess, &r.info)) {
+    if (!snippet && !emu_insn_info(r.insn, r.len, guess, &r.info)) {
         check_failed(__FILE__, __LINE__, "emu-diff '%s': does not decode", text);
         return 1;
     }
-    if (form_refused(&r, err, sizeof(err))) {
+    if (!snippet && form_refused(&r, err, sizeof(err))) {
         check_failed(__FILE__, __LINE__, "emu-diff '%s': %s", text, err);
         return 1;
     }
@@ -494,6 +518,10 @@ void emu_diff_register(EdFormReg* r) {
 
 u32 emu_diff_check(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed) {
     return run_form(text, iterations, flags, undef, seed);
+}
+
+u32 emu_diff_snippet(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed) {
+    return run_form(text, iterations, flags, undef, seed, true);
 }
 
 u32 emu_diff_form_count() {

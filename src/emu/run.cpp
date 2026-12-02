@@ -85,11 +85,14 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
     e->resume_va = EMU_NO_ADDR;
     e->stop = {};
     e->stop_pending = 0;
+    e->run_limit = limit;
     u32 blocks = 0;
     for (;;) {
+        if (skip == e->cpu.rip) e->resume_va = skip;    // stopping mid rep op / after a hook: don't re-fire on resume
         if (e->stop_pending) return finish(e, e->stop.reason);
         if (e->stop_request.exchange(0, std::memory_order_relaxed)) return finish(e, EMU_STOP_REQUESTED);
         if ((++blocks & 255) == 0 && GetTickCount64() >= deadline) return finish(e, EMU_STOP_TIME_LIMIT);
+        e->resume_va = EMU_NO_ADDR;
         const EmuBlock* b = emu_block_get(e, e->cpu.rip);
         if (!b) {
             if (e->stop_pending) return finish(e, e->stop.reason);
@@ -126,6 +129,15 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
             }
             if (r == EMU_EX_JUMP) {
                 ++e->icount;
+                break;
+            }
+            if (r == EMU_EX_REPEAT) {
+                ++e->icount;
+                skip = in->va;
+                if (e->icount >= limit) {
+                    e->resume_va = in->va;
+                    return finish(e, EMU_STOP_INSN_LIMIT);
+                }
                 break;
             }
             if (r == EMU_EX_FAULT || r == EMU_EX_TRAP) {

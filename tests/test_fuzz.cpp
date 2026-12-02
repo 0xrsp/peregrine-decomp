@@ -411,7 +411,9 @@ u32 fuzz_replay(const char* target, const char* file) {
         if (hd_selected(t->name)) { fn = t->run ? t->run : fuzz_default_run; name = t->name; }
     u32 funcs = 0;
     HdTargetStats st = {};
-    const bool ok = run_watched(name, 0, d, size, &funcs, fn, &st, "replay_crash.bin");
+    char crash[1100];
+    snprintf(crash, sizeof(crash), "%s/fuzz_replay_crash.bin", PG_FIXTURE_DIR);
+    const bool ok = run_watched(name, 0, d, size, &funcs, fn, &st, crash);
     if (!ok) {
         printf("exception %08X at exe+0x%llX, called from", s_exc_code, (unsigned long long)s_exc_rva);
         for (u64 r : s_exc_stack) if (r) printf(" 0x%llX", (unsigned long long)r);

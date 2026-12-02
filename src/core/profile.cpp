@@ -26,6 +26,13 @@ struct Sampler {
     HANDLE thread, stop;
     u32 hz;
     u64 start_ticks, start_tsc;
+    u64 start_faults;
+    u64 phase_ticks;
+    u64 phase_faults;
+    u64 phase_ws;
+    SRWLOCK meta_lock;
+    u32 phase_stack[16];
+    u32 phase_depth;
     NtGetNextThreadFn next_thread;
     ProfModule modules[256];
     u32 module_count;
@@ -38,6 +45,7 @@ struct Sampler {
 
 static Sampler s_prof;
 static bool s_running;
+bool g_prof_active;
 
 static void read_modules() {
     HMODULE mods[256];
@@ -121,7 +129,7 @@ static u64 take_cycles(HANDLE h) {
     return now;
 }
 
-static void sample_thread(HANDLE h) {
+static void sample_thread(HANDLE h, DWORD tid) {
     static u64 frames[PROF_MAX_FRAMES];
     if (SuspendThread(h) == (DWORD)-1) return;
     CONTEXT c;
@@ -137,6 +145,7 @@ static void sample_thread(HANDLE h) {
     if (!s) return;
     s->cycles = cycles;
     s->phase = (u32)s_prof.phase;
+    s->tid = tid;
     if (copy) {
         memcpy(copy, frames, n * sizeof(u64));
         s->first = (u64)(copy - (const u64*)d.frames.base);
@@ -147,12 +156,16 @@ static void sample_thread(HANDLE h) {
 
 static void sample_all(bool baseline) {
     const ACCESS_MASK access = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION;
+    const DWORD self_tid = GetCurrentThreadId();
     HANDLE prev = nullptr, h = nullptr;
     while (s_prof.next_thread(GetCurrentProcess(), prev, access, 0, 0, &h) >= 0) {
         if (prev) CloseHandle(prev);
         prev = h;
         if (baseline) take_cycles(h);
-        else if (GetThreadId(h) != GetCurrentThreadId()) sample_thread(h);
+        else {
+            const DWORD tid = GetThreadId(h);
+            if (tid != self_tid) sample_thread(h, tid);
+        }
     }
     if (prev) CloseHandle(prev);
 }
@@ -174,11 +187,54 @@ static DWORD WINAPI sampler_thread(void*) {
     return 0;
 }
 
+static void mem_snap(u64* faults, u64* ws, u64* peak_ws) {
+    PROCESS_MEMORY_COUNTERS m = {};
+    m.cb = sizeof(m);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof(m))) {
+        *faults = m.PageFaultCount;
+        *ws = m.WorkingSetSize;
+        if (peak_ws) *peak_ws = m.PeakWorkingSetSize;
+    } else {
+        *faults = 0;
+        *ws = 0;
+        if (peak_ws) *peak_ws = 0;
+    }
+}
+
+static void close_current_phase_locked() {
+    const u64 now_t = timer_ticks();
+    u64 now_f = 0, now_ws = 0;
+    mem_snap(&now_f, &now_ws, nullptr);
+    const u32 cur = (u32)s_prof.phase;
+    if (cur < s_prof.d.phase_count) {
+        ProfPhaseInfo& p = s_prof.d.phases[cur];
+        p.wall_ticks += now_t - s_prof.phase_ticks;
+        if (now_f >= s_prof.phase_faults) p.page_faults += now_f - s_prof.phase_faults;
+        p.ws_delta_bytes += (i64)now_ws - (i64)s_prof.phase_ws;
+    }
+    s_prof.phase_ticks = now_t;
+    s_prof.phase_faults = now_f;
+    s_prof.phase_ws = now_ws;
+}
+
+static u32 find_or_add_phase_locked(const char* name) {
+    ProfData& d = s_prof.d;
+    u32 i = 0;
+    while (i < d.phase_count && strcmp(d.phases[i].name, name)) ++i;
+    if (i == d.phase_count) {
+        if (i == PROF_MAX_PHASES) return (u32)s_prof.phase;
+        strncpy_s(d.phases[i].name, name, _TRUNCATE);
+        d.phase_count++;
+    }
+    return i;
+}
+
 bool prof_running() { return s_running; }
 
 bool prof_start(u32 hz) {
     if (s_running) return false;
     memset(&s_prof, 0, sizeof(s_prof));
+    InitializeSRWLock(&s_prof.meta_lock);
     s_prof.hz = hz < 10 ? 10 : hz > 10000 ? 10000 : hz;
     s_prof.next_thread = (NtGetNextThreadFn)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtGetNextThread");
     if (!s_prof.next_thread || !arena_init(&s_prof.d.samples, 4 * GiB)) return false;
@@ -186,29 +242,73 @@ bool prof_start(u32 hz) {
         arena_free(&s_prof.d.samples);
         return false;
     }
-    strcpy_s(s_prof.d.phases[0], "run");
+    strcpy_s(s_prof.d.phases[0].name, "run");
+    s_prof.d.phases[0].entries = 1;
     s_prof.d.phase_count = 1;
     read_modules();
     sample_all(true);
     s_prof.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     s_prof.start_ticks = timer_ticks();
     s_prof.start_tsc = __rdtsc();
+    s_prof.phase_ticks = s_prof.start_ticks;
+    mem_snap(&s_prof.start_faults, &s_prof.phase_ws, nullptr);
+    s_prof.phase_faults = s_prof.start_faults;
     s_prof.thread = CreateThread(nullptr, 0, sampler_thread, nullptr, 0, nullptr);
     s_running = s_prof.thread != nullptr;
+    g_prof_active = s_running;
     return s_running;
 }
 
 void prof_phase(const char* name) {
     if (!s_running) return;
+    AcquireSRWLockExclusive(&s_prof.meta_lock);
+    close_current_phase_locked();
+    const u32 i = find_or_add_phase_locked(name);
+    s_prof.d.phases[i].entries++;
+    s_prof.phase_depth = 0;
+    InterlockedExchange(&s_prof.phase, (LONG)i);
+    ReleaseSRWLockExclusive(&s_prof.meta_lock);
+}
+
+void prof_phase_push(const char* name) {
+    if (!s_running) return;
+    AcquireSRWLockExclusive(&s_prof.meta_lock);
+    close_current_phase_locked();
+    if (s_prof.phase_depth < ARRAY_COUNT(s_prof.phase_stack))
+        s_prof.phase_stack[s_prof.phase_depth++] = (u32)s_prof.phase;
+    const u32 i = find_or_add_phase_locked(name);
+    s_prof.d.phases[i].entries++;
+    InterlockedExchange(&s_prof.phase, (LONG)i);
+    ReleaseSRWLockExclusive(&s_prof.meta_lock);
+}
+
+void prof_phase_pop() {
+    if (!s_running) return;
+    AcquireSRWLockExclusive(&s_prof.meta_lock);
+    close_current_phase_locked();
+    if (s_prof.phase_depth > 0) {
+        const u32 prev = s_prof.phase_stack[--s_prof.phase_depth];
+        InterlockedExchange(&s_prof.phase, (LONG)prev);
+    }
+    ReleaseSRWLockExclusive(&s_prof.meta_lock);
+}
+
+void prof_count_add(const char* name, u64 delta) {
+    if (!s_running || !delta) return;
+    AcquireSRWLockExclusive(&s_prof.meta_lock);
     ProfData& d = s_prof.d;
     u32 i = 0;
-    while (i < d.phase_count && strcmp(d.phases[i], name)) ++i;
-    if (i == d.phase_count) {
-        if (i == PROF_MAX_PHASES) return;
-        strncpy_s(d.phases[i], name, _TRUNCATE);
-        d.phase_count++;
+    while (i < d.counter_count && strcmp(d.counters[i].name, name)) ++i;
+    if (i == d.counter_count) {
+        if (i < PROF_MAX_COUNTERS) {
+            strncpy_s(d.counters[i].name, name, _TRUNCATE);
+            d.counters[i].value = delta;
+            d.counter_count++;
+        }
+    } else {
+        d.counters[i].value += delta;
     }
-    InterlockedExchange(&s_prof.phase, (LONG)i);
+    ReleaseSRWLockExclusive(&s_prof.meta_lock);
 }
 
 bool prof_stop(const wchar_t* path, const char* what, char* err, u32 err_cap) {
@@ -216,15 +316,22 @@ bool prof_stop(const wchar_t* path, const char* what, char* err, u32 err_cap) {
         snprintf(err, err_cap, "the profiler is not running");
         return false;
     }
+    g_prof_active = false;
     SetEvent(s_prof.stop);
     WaitForSingleObject(s_prof.thread, INFINITE);
     CloseHandle(s_prof.thread);
     CloseHandle(s_prof.stop);
     s_running = false;
+    close_current_phase_locked();
+    u64 end_faults = 0, end_ws = 0, peak_ws = 0;
+    mem_snap(&end_faults, &end_ws, &peak_ws);
     ProfData& d = s_prof.d;
     d.hz = s_prof.hz;
-    d.wall_ms = (f64)(timer_ticks() - s_prof.start_ticks) * timer_tick_seconds() * 1000.0;
+    d.tick_ms = timer_tick_seconds() * 1000.0;
+    d.wall_ms = (f64)(timer_ticks() - s_prof.start_ticks) * d.tick_ms;
     d.ms_per_cycle = d.wall_ms / (f64)(__rdtsc() - s_prof.start_tsc);      // thread cycle times count at the TSC rate
+    d.total_faults = end_faults >= s_prof.start_faults ? end_faults - s_prof.start_faults : 0;
+    d.peak_ws_bytes = peak_ws;
     const bool ok = prof_report(&d, path, what, err, err_cap);
     arena_free(&d.samples);
     arena_free(&d.frames);

@@ -78,6 +78,11 @@ TEST(test_profile, "sampling profiler") {
     CHECK(!prof_start(1000));
     prof_phase("first");
     burn(0.1);
+    {
+        ProfScope ps("nested");
+        burn(0.05);
+        prof_count("cache_hits", 42);
+    }
     prof_phase("second");
     burn(0.1);
     char err[256] = "";
@@ -95,6 +100,7 @@ TEST(test_profile, "sampling profiler") {
     if (!buf) return;
     f64 cpu = 0, tree = 0;
     u32 roots = 0;
+    bool saw_cat = false, saw_counter = false, saw_nested = false;
     char table[64] = "";
     const char *s, *e;
     u32 indent;
@@ -106,8 +112,11 @@ TEST(test_profile, "sampling profiler") {
             if (!strcmp(l.key, "cpu_ms")) cpu = atof(l.value);
             continue;
         }
-        char c[8][TOON_CELL];
-        const u32 n = toon_split(s, e, c, 8);
+        char c[12][TOON_CELL];
+        const u32 n = toon_split(s, e, c, 12);
+        if (!strcmp(table, "phases") && n >= 10 && !strcmp(c[0], "nested")) saw_nested = atof(c[1]) > 10.0;
+        if (!strcmp(table, "categories") && n == 4) saw_cat = true;
+        if (!strcmp(table, "counters") && n == 2 && !strcmp(c[0], "cache_hits") && atof(c[1]) == 42.0) saw_counter = true;
         if (strcmp(table, "tree")) continue;
         CHECK(n == 4);
         if (strcmp(c[0], "0")) continue;
@@ -116,6 +125,9 @@ TEST(test_profile, "sampling profiler") {
     }
     toon_free_file(buf);
     DeleteFileW(path);
-    CHECKF(cpu > 60 && cpu < 400, "%.1f ms of CPU sampled, expected about 200", cpu);       // loaded machines get less
-    CHECKF(roots >= 2 && tree > cpu * 0.9 && tree < cpu * 1.01, "%u roots, %.1f ms in the tree, %.1f ms sampled", roots, tree, cpu);
+    CHECK(saw_nested);
+    CHECK(saw_cat);
+    CHECK(saw_counter);
+    CHECKF(cpu > 80 && cpu < 500, "%.1f ms of CPU sampled, expected about 250", cpu);       // loaded machines get less
+    CHECKF(roots >= 3 && tree > cpu * 0.9 && tree < cpu * 1.01, "%u roots, %.1f ms in the tree, %.1f ms sampled", roots, tree, cpu);
 }

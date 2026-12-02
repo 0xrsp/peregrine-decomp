@@ -1653,6 +1653,17 @@ static bool is_end_addr(const PirFunc* f, i64 off) {
     return false;
 }
 
+// A stack address constant printed as `&v` of a variable wider than a byte (const_tok): adding a byte offset to it
+// needs a (char *) cast. Arrays print as their (char) name and need none.
+static bool wide_stack_addr(OutState* O, u32 v) {
+    const PirFunc* f = O->f;
+    if (v == NONE || !pir_is_stack_const(f, v)) return false;
+    const i64 off = (i64)f->vals.data[v].c;
+    for (u32 i = 0; i < O->vars.count; ++i)
+        if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) return !O->vars.data[i].arr && O->vars.data[i].size > 1;
+    return false;
+}
+
 // as_size: print the constant at that (smaller) width, the low bytes in the signedness `want` asks for (a constant
 // returned from an `int` function / assigned to a narrower variable: -1, not 0xFFFFFFFF).
 static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
@@ -2907,7 +2918,7 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             const bool p = prec > ctx;
             open(O, p);
             const u32 av = var_of(O, a);
-            if (av != NONE && (O->vars.data[av].strct != NONE || elem_of(O, av) > 1)) {
+            if ((av != NONE && (O->vars.data[av].strct != NONE || elem_of(O, av) > 1)) || wide_stack_addr(O, a)) {
                 tok(O, DTK_PUNCT, "(");                     // byte offset from a typed pointer
                 tok(O, DTK_TYPE, "char");
                 tok(O, DTK_PUNCT, " *)");
@@ -2932,9 +2943,11 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
         }
         const bool p = prec > ctx;
         open(O, p);
-        // byte offsets from a struct / element pointer: (char *)ptr + n
-        if ((op.kind == P_ADD || op.kind == P_SUB) && var_of(O, a) != NONE &&
-            (O->vars.data[var_of(O, a)].strct != NONE || elem_of(O, var_of(O, a)) > 1)) {
+        // byte offsets from a struct / element pointer or from the address of a wider stack variable (`&var_120` is an
+        // int *): (char *)ptr + n
+        if ((op.kind == P_ADD || op.kind == P_SUB) &&
+            ((var_of(O, a) != NONE && (O->vars.data[var_of(O, a)].strct != NONE || elem_of(O, var_of(O, a)) > 1)) ||
+             wide_stack_addr(O, a))) {
             tok(O, DTK_PUNCT, "(");
             tok(O, DTK_TYPE, "char");
             tok(O, DTK_PUNCT, " *)");

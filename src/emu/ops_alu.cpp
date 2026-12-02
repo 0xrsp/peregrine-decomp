@@ -115,7 +115,7 @@ u32 op_shift(Emu* e, const EmuInsn* in) {
 }
 
 // shld / shrd dest, src, count (aux 0 = left, 1 = right). Count masked to 5 bits (6 for 64-bit); a 16-bit operand
-// with a count above 16 has an undefined result: we shift through dest:src:dest as Intel cores do.
+// with a count above 16 has an undefined result: we do what AMD cores do (measured on the dev host).
 u32 op_shxd(Emu* e, const EmuInsn* in) {
     const EmuOp* d = &in->op[0];
     const u32 size = d->size, bits = size * 8;
@@ -128,14 +128,17 @@ u32 op_shxd(Emu* e, const EmuInsn* in) {
     if (!count) return count_zero(e, d);
     u64 r, cf;
     if (size == 2) {
-        const u64 t = (a << 32) | (b << 16) | a;        // 48-bit dest:src:dest
+        // 48-bit window: dest:src:src (shld) / src:src:dest (shrd); identical to the defined result up to 16
         if (in->aux == 0) {
+            const u64 t = (a << 32) | (b << 16) | b;
             r = (t >> (32 - count)) & m;
             cf = (t >> (48 - count)) & 1;
         } else {
+            const u64 t = (b << 32) | (b << 16) | a;
             r = (t >> count) & m;
             cf = (t >> (count - 1)) & 1;
         }
+        if (count > 16) cf = 0;
     } else if (in->aux == 0) {
         r = ((a << count) | (b >> (bits - count))) & m;
         cf = (a >> (bits - count)) & 1;

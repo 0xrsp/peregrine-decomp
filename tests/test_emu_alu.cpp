@@ -5,6 +5,7 @@
 #include "test.h"
 #include "arch/asm.h"
 #include "emu/emu.h"
+#include <intrin.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -385,4 +386,16 @@ TEST(test_emu_alu_misc, "emu-alu: crc32 vector, lock on a register, registered m
         "adox", "lahf", "sahf", "pushf", "pushfq", "popf", "popfq", "clc", "stc", "cmc", "cld", "std", "andn", "bextr",
         "blsi", "blsmsk", "blsr", "bzhi", "pdep", "pext", "rorx", "sarx", "shlx", "shrx", "mulx" };
     for (u32 i = 0; i < ARRAY_COUNT(names); ++i) CHECKF(emu_ops_has(emu_mnemonic_find(names[i])), "%s has no handler", names[i]);
+}
+
+TEST(test_emu_alu_amd, "emu-alu: undefined results as AMD cores produce them (AMD hosts only)") {
+    // 16-bit shld / shrd with counts 17..31: undefined per the SDM; we follow AMD (dest:src:src / src:src:dest
+    // window, CF = 0), so this only runs where the host is AMD.
+    int r[4];
+    __cpuid(r, 0);
+    if (!(r[1] == 0x68747541 && r[3] == 0x69746E65 && r[2] == 0x444D4163)) return;     // "AuthenticAMD"
+    static const char* const forms[] = { "shld ax, bx, cl", "shrd ax, bx, cl", "shld word ptr [rbx], dx, cl",
+                                         "shrd word ptr [rbx], si, cl" };
+    for (u32 i = 0; i < ARRAY_COUNT(forms); ++i)
+        CHECK(emu_diff_check(forms[i], 1000, ED_OWN_UNDEF | ED_SMALL_RCX, OF | AF) == 0);
 }

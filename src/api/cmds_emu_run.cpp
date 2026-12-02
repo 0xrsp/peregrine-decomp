@@ -2,6 +2,7 @@
 // real DLLs of a DLL folder, emulated NT system calls, nothing executed on the host. Prints the captured console
 // output, exit status, stop reason and (optionally) the system call trace.
 #include "api/api.h"
+#include "emu/win/apitrace.h"
 #include "emu/win/boot.h"
 #include "emu/win/sys.h"
 #include <stdio.h>
@@ -15,12 +16,13 @@ const ArgDesc s_emu_run_args[] = {
     { "dlls", ARG_STRING, 0, "Folder with the real system DLLs, only read (default: the host's System32)" },
     { "max_insns", ARG_STRING, 0, "Instruction limit for the whole run (default 100000000)" },
     { "time_ms", ARG_U32, 0, "Wall-clock limit in milliseconds (default 30000)" },
-    { "trace", ARG_STRING, 0, "syscalls: list every system call; api: same (DLL-boundary API trace comes later)" },
+    { "trace", ARG_STRING, 0, "syscalls: every system call; api: also calls from the sample into DLL exports; api-all: every cross-module export call" },
     { "trace_limit", ARG_U32, 0, "Maximum trace lines (default 2000)" },
     { "args", ARG_STRING, 0, "Command-line arguments after the program name" },
     { "stop_on_unknown", ARG_BOOL, 0, "Stop at the first system call that has no implementation" },
     { "console", ARG_BOOL, 0, "Standard handles are a console (ConDrv) instead of pipes" },
     { "stdin", ARG_STRING, 0, "Text served as standard input" },
+    { "itrace", ARG_STRING, 0, "Instruction trace FROM:COUNT (instruction counts): every instruction with the GPRs" },
 };
 
 struct EmuRunTraceRec {
@@ -80,6 +82,29 @@ void on_syscall(WinProcess* p, const WinSyscall* sc, u32 status) {
     object_name(p, &copy, r->object, sizeof(r->object));
 }
 
+// --itrace FROM:COUNT: instructions with icount in [from, from + count), recorded by a code hook over the user range.
+struct EmuRunItraceRec {
+    u64 icount, va;
+    u64 gpr[16];
+    u64 rflags;
+};
+struct EmuRunItrace {
+    u64 from, count;
+    Vec<EmuRunItraceRec> recs;
+};
+
+u32 on_itrace(Emu* e, u64 va, void* user) {
+    EmuRunItrace* t = (EmuRunItrace*)user;
+    if (e->icount < t->from || e->icount - t->from >= t->count || t->recs.count >= 100000) return EMU_HOOK_CONTINUE;
+    EmuRunItraceRec* r = vec_push(&t->recs);
+    if (!r) return EMU_HOOK_CONTINUE;
+    r->icount = e->icount;
+    r->va = va;
+    memcpy(r->gpr, e->cpu.gpr, sizeof(r->gpr));
+    r->rflags = e->cpu.rflags;
+    return EMU_HOOK_CONTINUE;
+}
+
 // "module+0x1234" for an address (or the bare hex).
 void where(WinProcess* p, u64 va, char* buf, u32 cap) {
     char name[64];
@@ -112,8 +137,10 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     const char* maxs = arg_str(args, "max_insns");
     const u64 max_insns = maxs ? strtoull(maxs, nullptr, 0) : 100000000ull;
     const char* trace = arg_str(args, "trace");
-    const bool tracing = trace && (!strcmp(trace, "syscalls") || !strcmp(trace, "api"));
-    if (trace && !tracing) return out_error(o, "--trace takes syscalls or api");
+    const bool api_all = trace && !strcmp(trace, "api-all");
+    const bool api = trace && (api_all || !strcmp(trace, "api"));
+    const bool tracing = trace && (api || !strcmp(trace, "syscalls"));
+    if (trace && !tracing) return out_error(o, "--trace takes syscalls, api or api-all");
 
     const wchar_t* slash = wcsrchr(wpath, L'\\');
     const wchar_t* fslash = wcsrchr(wpath, L'/');
@@ -169,6 +196,17 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     out_text(o, "\n");
     out_json_u64(o, "os_build", b->version[2]);
 
+    WinApiTrace at = {};
+    if (api && !win_api_trace_start(&p, &at, tr.limit, !api_all)) out_text(o, "(API trace not available)\n");
+    EmuRunItrace it = {};
+    u32 it_hook = 0;
+    if (const char* its = arg_str(args, "itrace")) {
+        char* end = nullptr;
+        it.from = strtoull(its, &end, 0);
+        it.count = end && *end == ':' ? strtoull(end + 1, nullptr, 0) : 100;
+        it_hook = emu_hook_code(&e, 0x10000, 0x800000000000ull, on_itrace, &it);
+    }
+
     WinRunOpts ro = {};
     ro.max_insns = max_insns;
     ro.time_ms = arg_u32(args, "time_ms", 30000);
@@ -220,6 +258,44 @@ bool cmd_emu_run(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             out_obj_end(o);
         }
         out_list_end(o);
+    }
+    if (api) {
+        out_text(o, "---- API calls (%llu, %u shown) ----\n", (unsigned long long)at.total, at.calls.count);
+        out_list_begin(o, "api");
+        for (u32 i = 0; i < at.calls.count; ++i) {
+            const WinApiCall& c = at.calls.data[i];
+            where(&p, c.ret, w, sizeof(w));
+            out_obj_begin(o, nullptr);
+            out_text(o, "%5u %10llu ", c.tid, (unsigned long long)c.icount);
+            out_json_u64(o, "tid", c.tid);
+            out_json_u64(o, "icount", c.icount);
+            out_str(o, "name", c.name);
+            out_text(o, "(%llX, %llX, %llX, %llX)", (unsigned long long)c.args[0], (unsigned long long)c.args[1],
+                     (unsigned long long)c.args[2], (unsigned long long)c.args[3]);
+            out_text(o, "  from %s\n", w);
+            out_json_str(o, "from", w);
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
+    win_api_trace_free(&p, &at);
+    if (it_hook) {
+        emu_hook_code_remove(&e, it_hook);
+        out_text(o, "---- instructions (%u) ----\n", it.recs.count);
+        static const char* const rn[16] = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+                                            "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15" };
+        for (u32 i = 0; i < it.recs.count; ++i) {
+            const EmuRunItraceRec& r = it.recs.data[i];
+            char dis[128] = "?";
+            emu_format_insn(&e, r.va, dis, sizeof(dis));
+            where(&p, r.va, w, sizeof(w));
+            out_text(o, "%llu %s  %-40s fl=%llX", (unsigned long long)r.icount, w, dis, (unsigned long long)r.rflags);
+            // registers that changed since the previous record (all on the first)
+            for (u32 k = 0; k < 16; ++k)
+                if (!i || r.gpr[k] != it.recs.data[i - 1].gpr[k]) out_text(o, " %s=%llX", rn[k], (unsigned long long)r.gpr[k]);
+            out_text(o, "\n");
+        }
+        vec_free(&it.recs);
     }
     if (b->unimplemented.count) {
         out_text(o, "---- system calls without an implementation ----\n");

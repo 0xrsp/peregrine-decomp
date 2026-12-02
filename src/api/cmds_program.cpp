@@ -48,6 +48,8 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
         snprintf(guid, sizeof(guid), "{%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X}", g[3], g[2],
                  g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
     }
+    EntryMain em;
+    const bool has_main = an_find_main(a, &em);
     const Database* db = ctx->db;
     u32 user = 0;
     for (u32 t = 0; t < UT_COUNT; ++t) user += db->tables[t].count;
@@ -62,6 +64,8 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
         jw_key(w, "subsystem"); jw_u64(w, img->subsystem);
         jw_key(w, "base"); jw_hex(w, img->base);
         jw_key(w, "entry"); if (img->entry != RVA_NONE) jw_hex(w, ctx_va(ctx, img->entry)); else jw_null(w);
+        jw_key(w, "main"); if (has_main) jw_hex(w, ctx_va(ctx, em.rva)); else jw_null(w);
+        jw_key(w, "main_kind"); if (has_main) jw_str(w, entry_main_name(em.kind)); else jw_null(w);
         jw_key(w, "mem_size"); jw_u64(w, img->mem_size);
         jw_key(w, "file_size"); jw_u64(w, img->file_size);
         jw_key(w, "timestamp"); jw_u64(w, img->timestamp);
@@ -128,6 +132,11 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
     out_text(o, "base        %016llX\n", (unsigned long long)img->base);
     if (img->entry != RVA_NONE) out_text(o, "entry       %016llX\n", (unsigned long long)ctx_va(ctx, img->entry));
     else out_text(o, "entry       none\n");
+    if (has_main) {
+        char nb[300];
+        out_text(o, "main        %016llX %s (%s)\n", (unsigned long long)ctx_va(ctx, em.rva),
+                 an_func_name(a, an_func_at(a, em.rva), nb, sizeof(nb)), entry_main_name(em.kind));
+    }
     out_text(o, "size        0x%X in memory, %llu bytes on disk\n", img->mem_size, (unsigned long long)img->file_size);
     if (pe) out_text(o, "timestamp   0x%08X\n", img->timestamp);
     out_text(o, "imports     %u (%u delay-loaded)\nexports     %u\n", img->import_count, delayed, img->export_count);

@@ -448,6 +448,33 @@ Consumers:
 - The `dynimports` command lists the records.
 - Workspace links (§6.15) use them across programs.
 
+**Program main** (`analysis/entry_main.cpp`, `an_find_main`). The program's own entry function behind the runtime
+startup code is named `main` / `wmain` / `WinMain` / `wWinMain` when no symbol, PDB, signature or other function has
+that name. It runs last, on the finished tables, and is recomputed from them (no table of its own). `info` prints it.
+
+- PE (not DLLs): candidates are the signature-named `__scrt_common_main_seh` / `__tmainCRTStartup`, the entry stub's
+  tail-jump target, the entry function, and (stubs of ≤ 16 instructions, MinGW) its direct callees. In each one, the
+  main call is the single direct call whose arguments look like main's and whose result is kept for exit.
+  - WinMain's arguments: hInstance is the image base (`lea rcx, [__ImageBase]` / `push 0x400000`) and hPrevInstance
+    is 0. On x64, r8 and r9 must also be set.
+  - main's arguments on x64: ecx, rdx and r8 all written since the previous call. On x86: `add esp, 0Ch` after the
+    call.
+  - The result is kept: the next instruction moves eax to a callee-saved register or a global, or hands it straight to
+    the next call (`exit(main(...))`). That instruction is decoded from the bytes, because a main that ends in exit
+    is noreturn and nothing after its call was decoded.
+- Narrow or wide, from the first source that says, else narrow:
+  1. The CRT helper names called before main: imports with /MD (`__p___wargv`, `_get_wide_winmain_command_line`,
+     `__wgetmainargs`) or signature names.
+  2. With /MT, the names of what those helpers call (`common_initialize_environment_nolock<wchar_t>`).
+  3. Older CRTs load argv from a global: the calls in the functions that reference that global (`__wgetmainargs`).
+  4. For WinMain only, the command-line helper's code: word or byte reads while it skips the program name.
+- ELF: `_start` passes main to `__libc_start_main` / `__uClibc_main` (rdi, or the last push; i386 PIE through the GOT
+  slot).
+
+The name pulls in the type library's prototype, so the decompiler prints deadlock.exe's `sub_1400046C0` as `int
+WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd)`. main / wmain have no
+prototype in the bundled libraries yet.
+
 Accuracy is measured, not guessed: the fixture corpus has PDBs, so function-start recall / precision and
 block counts vs the PDB are reported by `peregrine-tests` and tracked in §14 (ELF / Mach-O: DWARF and `nm`).
 
@@ -2564,6 +2591,11 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   through its address when that block switches between assembly and C. One copy is capped at 64 MB.
 - 2026-12-02 — Parallel tests are processes, not threads: tests share counters, environment variables and the fuzz
   watchdog, and a crash then costs one test instead of the run. No ctest: the runner already filters and reports.
+- 2026-12-02 — Program main is found from the shape of the CRT's call to it (arguments + result kept for exit), not
+  from signatures of the startup code. Signatures miss newer CRT builds (deadlock.exe's `__scrt_common_main_seh` has
+  no match), and the call shape has been the same since VS2015. The result goes into `Func.name` like a signature
+  name, so it reaches the listing, Go to, the decompiler prototype and the cache without a new table. It never
+  replaces a symbol, PDB or signature name.
 
 ## 13. Open questions
 
@@ -2577,6 +2609,19 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Program main (2026-12-02, release)
+
+- Fixtures, without debug info: all 81 PE fixtures whose map has a main are found with the right name and kind, 0
+  wrong. That covers the 13 `entrymain_*` variants (WinMain / wWinMain / wmain × /MT / /MD × x64 / x86, plus /Od).
+  The dynamic ELF fixtures (x64, x86 PIE, IBT, and their stripped copies) also give the right main.
+- deadlock.exe: `sub_1400046C0` → `WinMain` (no signature names `__scrt_common_main_seh`; narrow, from the
+  command-line helper's byte reads). cs2.exe and steam.exe → `WinMain`. The Unity players (RustClient, PEAK) →
+  `wWinMain`.
+- System32: notepad and taskmgr → `wWinMain`; calc → `WinMain`; cmd, sort and findstr → `main`; whoami, ping,
+  ipconfig and tasklist → `wmain` (x64 and SysWOW64; msvcrt's `__wgetmainargs` through the argv global).
+- Cost: a scan of a few CRT functions after the tables exist. It is not timed separately; deadlock.exe's analysis
+  total stayed in its usual range.
 
 ### Run-time imports (2026-12-01, release, shared machine, 3 runs)
 

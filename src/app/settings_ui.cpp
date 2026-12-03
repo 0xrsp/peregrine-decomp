@@ -26,6 +26,11 @@ struct RamSliderState {
     u32 drag_gb;
 };
 
+struct ZoomSliderState {
+    bool dragging;
+    int drag_pct;
+};
+
 struct FooterRamCache {
     int frame;
     char label[48];
@@ -42,6 +47,7 @@ static bool s_focus_window;
 static u8 s_tab;
 static RamSliderState s_footer_slider;
 static RamSliderState s_panel_slider;
+static ZoomSliderState s_zoom_slider;
 static FooterRamCache s_footer_cache = { -1 };
 static f32 s_ram_tip_w;
 
@@ -94,6 +100,7 @@ void settings_ui_apply_all() {
     theme_find(g_settings.theme, &t);
     theme_set_mode(t);
     g_ui.zoom = g_settings.zoom;
+    s_zoom_slider.dragging = false;
     g_ui.show_bytes = g_settings.show_bytes;
     g_ui.region_colors = g_settings.region_colors;
     store_set_central(g_settings.central_store);
@@ -510,15 +517,35 @@ static void draw_tab_appearance() {
 
     theme_group_begin("Interface");
     {
-        int zoom_pct = (int)(g_ui.zoom * 100.0f + 0.5f);
+        // Defer applying UI zoom until drag release / edit commit so changing FontScaleMain
+        // mid-drag does not resize and shift the slider underneath the cursor.
+        const int cur_pct = (int)(g_ui.zoom * 100.0f + 0.5f);
+        int zoom_pct = s_zoom_slider.dragging ? s_zoom_slider.drag_pct : cur_pct;
         ImGui::SetNextItemWidth(fs * 16.0f);
-        if (ImGui::SliderInt("UI Zoom", &zoom_pct, 50, 300, "%d%%")) {
-            g_ui.zoom = (f32)zoom_pct / 100.0f;
-            g_settings.zoom = g_ui.zoom;
-            settings_dirty();
+        const bool changed = ImGui::SliderInt("UI Zoom", &zoom_pct, 50, 300, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        const bool active = ImGui::IsItemActive();
+        const bool deactivated_edit = ImGui::IsItemDeactivatedAfterEdit();
+        if (changed && active) {
+            s_zoom_slider.dragging = true;
+            s_zoom_slider.drag_pct = zoom_pct;
         }
+        if (deactivated_edit || (changed && !active)) {
+            s_zoom_slider.dragging = false;
+            if (zoom_pct < 50) zoom_pct = 50;
+            if (zoom_pct > 300) zoom_pct = 300;
+            if (zoom_pct != cur_pct) {
+                g_ui.zoom = (f32)zoom_pct / 100.0f;
+                g_settings.zoom = g_ui.zoom;
+                settings_dirty();
+            }
+        } else if (!active) {
+            s_zoom_slider.dragging = false;
+        }
+        if (s_zoom_slider.dragging && !ImGui::GetIO().WantTextInput)
+            ImGui::SetTooltip("Release to apply %d%%", zoom_pct);
         ImGui::SameLine();
         if (theme_button("Reset (100%)")) {
+            s_zoom_slider.dragging = false;
             g_ui.zoom = 1.0f;
             g_settings.zoom = 1.0f;
             settings_dirty();
@@ -620,7 +647,10 @@ static void draw_tab_storage() {
 // ---- Settings window -------------------------------------------------------------------------------
 
 void settings_ui_draw() {
-    if (!s_open) return;
+    if (!s_open) {
+        s_zoom_slider.dragging = false;
+        return;
+    }
     const f32 fs = ImGui::GetFontSize();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowSize(ImVec2(fs * 52.0f, fs * 36.0f), ImGuiCond_FirstUseEver);
@@ -655,6 +685,7 @@ void settings_ui_draw() {
 
         ImGui::SameLine();
 
+        if (s_tab != STAB_APPEARANCE) s_zoom_slider.dragging = false;
         if (ImGui::BeginChild("##settings_body", ImVec2(0.0f, 0.0f))) {
             switch (s_tab) {
                 case STAB_MEMORY: draw_tab_memory(); break;

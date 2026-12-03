@@ -803,29 +803,6 @@ static void menu_item(const char* label, u8 cmd, bool enabled = true, bool check
 
 // ---- menu, file tabs, status bar -------------------------------------------------------------------
 
-static void theme_menu() {
-    if (!ImGui::BeginMenu("Theme")) return;
-    // Each entry: its swatch, then the name, pushed right with spaces past the swatch (MenuItem draws the label).
-    const f32 h = ImGui::GetTextLineHeight();
-    const f32 swatch_w = floorf((h - 2.0f) * 1.9f), space = ImGui::CalcTextSize(" ").x;
-    const int pad = space > 0.0f ? (int)ceilf((swatch_w + h * 0.5f) / space) : 8;
-    for (u32 i = 0; i < theme_count(); ++i) {
-        const ThemeMode t = (ThemeMode)i;
-        ImGui::PushID((int)i);
-        const ImVec2 pos = ImGui::GetCursorScreenPos();
-        char label[96];
-        snprintf(label, sizeof(label), "%*s%s", pad < 40 ? pad : 40, "", theme_name(t));
-        if (ImGui::MenuItem(label, nullptr, theme_mode() == t)) {
-            theme_set_mode(t);
-            strncpy_s(g_settings.theme, theme_id(t), _TRUNCATE);       // --theme / scripts don't persist
-            settings_dirty();
-        }
-        theme_swatch(ImGui::GetWindowDrawList(), ImVec2(pos.x, pos.y + 1.0f), h - 2.0f, t);
-        ImGui::PopID();
-    }
-    ImGui::EndMenu();
-}
-
 static void draw_menu(bool* quit) {
     if (!ImGui::BeginMainMenuBar()) return;
     const Session* s = ui_ses();
@@ -944,7 +921,6 @@ static void draw_menu(bool* quit) {
         menu_item("Opcode bytes", CMD_TOGGLE_BYTES, true, g_ui.show_bytes);
         menu_item("Region backgrounds", CMD_TOGGLE_REGIONS, true, g_ui.region_colors);
         menu_item("Listing as C", CMD_LISTING_C, ui_nav() != nullptr, ui_nav() && ui_nav()->c_mode);
-        theme_menu();
         menu_item("Zoom in", CMD_ZOOM_IN);
         menu_item("Zoom out", CMD_ZOOM_OUT);
         menu_item("Reset zoom", CMD_ZOOM_RESET);

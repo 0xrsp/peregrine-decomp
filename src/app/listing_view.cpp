@@ -374,7 +374,7 @@ void listing_view_draw(u32 inst) {
     const u32 visible = (u32)(avail.y / m.lh) ? (u32)(avail.y / m.lh) : 1;
     nv->page = visible > 2 ? visible - 2 : 1;
     const u32 total = ix->line_count;
-    u32 cur_line = listing_line_of(ix, nv->cursor);
+    const u32 cur_line = listing_line_of(ix, nv->cursor);
     const u32 layout = sel_key(ix);
     sel_check(&nv->sel, nv->cursor, layout);
 
@@ -394,14 +394,12 @@ void listing_view_draw(u32 inst) {
     // Mouse wheel (the window itself doesn't scroll).
     ImGuiIO& io = ImGui::GetIO();
     const bool hovered_win = ImGui::IsWindowHovered();
-    bool wheeled = false;
     if (hovered_win && !io.KeyCtrl) {
         const f32 wheel_y = io.KeyShift ? 0.0f : io.MouseWheel;
         const f32 wheel_x = io.KeyShift ? io.MouseWheel : io.MouseWheelH;
         if (wheel_y != 0.0f) {
             const i64 t = (i64)nv->top - (i64)(wheel_y * 3.0f);
             nv->top = t < 0 ? 0 : (u32)t;
-            wheeled = true;
         }
         if (wheel_x != 0.0f) nv->scroll_x -= wheel_x * m.cw * 8.0f;
     }
@@ -411,23 +409,6 @@ void listing_view_draw(u32 inst) {
     }
     const u32 max_top = total > visible ? total - visible + 1 : 0;
     if (nv->top > max_top) nv->top = max_top;
-    // The wheel keeps the cursor on screen: pushed past an edge, it moves to the nearest item line inside the view.
-    if (wheeled && cur_line != NONE && total) {
-        const u32 last = nv->top + visible - 1 < total ? nv->top + visible - 1 : total - 1;
-        if (cur_line < nv->top || cur_line > last) {
-            const bool from_top = cur_line < nv->top;
-            for (u32 k = 0; k <= last - nv->top; ++k) {
-                const u32 line = from_top ? nv->top + k : last - k;
-                const LsLine* ln = listing_line(ix, line);
-                if (!ln || !lk_is_item(ln->kind)) continue;
-                nv->cursor = ln->rva;
-                nv->token = -1;
-                cur_line = listing_line_of(ix, nv->cursor);
-                nv->sel.cursor = nv->cursor;        // scrolling keeps the selection
-                break;
-            }
-        }
-    }
     if (nv->scroll_x < 0.0f) nv->scroll_x = 0.0f;
 
     // Lines.

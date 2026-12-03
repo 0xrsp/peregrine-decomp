@@ -20,8 +20,14 @@ void* arena_push_raw(Arena* a, u64 size, u64 align = 16);
 char* arena_strdup(Arena* a, const char* s, u64 len);     // copies len bytes + NUL
 
 template <class T> inline T* arena_push_array(Arena* a, u64 count) {
+    if constexpr (sizeof(T) > 1) {
+        if (count > ~0ull / sizeof(T)) return nullptr;
+    }
     return (T*)arena_push(a, count * sizeof(T), alignof(T) < 16 ? 16 : alignof(T));
 }
 template <class T> inline T* arena_push_array_raw(Arena* a, u64 count) {
+    if constexpr (sizeof(T) > 1) {
+        if (count > ~0ull / sizeof(T)) return nullptr;
+    }
     return (T*)arena_push_raw(a, count * sizeof(T), alignof(T) < 16 ? 16 : alignof(T));
 }

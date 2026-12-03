@@ -11,10 +11,14 @@ struct LayoutCtx {
     u32 max;
     u32 n;
     u32 max_elems;
+    u32 steps;
+    u32 max_steps;
 };
 }   // namespace
 
 static void walk(LayoutCtx* c, u32 type, u32 off, u32 name, u32 index, u16 depth, u8 bo, u8 bw) {
+    if (c->steps >= c->max_steps || (c->max && c->n >= c->max)) return;
+    ++c->steps;
     const TypeTable* t = c->t;
     const u32 r = types_resolve(t, type);
     const Type* x = type_get(t, r);
@@ -28,7 +32,7 @@ static void walk(LayoutCtx* c, u32 type, u32 off, u32 name, u32 index, u16 depth
             expand = elem->kind == TK_STRUCT || elem->kind == TK_UNION || elem->kind == TK_ARRAY;
         }
     }
-    if (at < c->max) {
+    if (at < c->max && c->out) {
         DataField& f = c->out[at];
         f = {};
         f.offset = off;
@@ -42,15 +46,20 @@ static void walk(LayoutCtx* c, u32 type, u32 off, u32 name, u32 index, u16 depth
         f.kind = x->kind;
         f.expanded = expand;
     }
-    if (!expand) return;
+    if (!expand || (c->max && c->n >= c->max)) return;
     if (x->kind == TK_ARRAY) {
         const u32 es = type_size(t, x->base);
         const u32 n = x->count < c->max_elems ? x->count : c->max_elems;
-        for (u32 i = 0; i < n; ++i) walk(c, x->base, off + i * es, 0, i, (u16)(depth + 1), 0, 0);
+        for (u32 i = 0; i < n; ++i) {
+            if (c->steps >= c->max_steps || (c->max && c->n >= c->max)) return;
+            walk(c, x->base, off + i * es, 0, i, (u16)(depth + 1), 0, 0);
+        }
         return;
     }
+    if ((u64)x->first + x->count > t->members.count) return;
     const Member* ms = type_members(t, x);
     for (u32 i = 0; i < x->count; ++i) {
+        if (c->steps >= c->max_steps || (c->max && c->n >= c->max)) return;
         const Member& m = ms[i];
         walk(c, m.type, off + m.offset, m.name, ~0u, (u16)(depth + 1), m.bit_offset,
              (m.flags & MF_BITFIELD) ? m.bit_width : 0);
@@ -59,7 +68,9 @@ static void walk(LayoutCtx* c, u32 type, u32 off, u32 name, u32 index, u16 depth
 
 u32 types_data_layout(const TypeTable* t, u32 type, DataField* out, u32 max, u32 max_elems) {
     if (!type || type >= t->types.count) return 0;
-    LayoutCtx c = { t, out, max, 0, max_elems ? max_elems : 1 };
+    const u64 budget = (u64)max * 16 + 1024;
+    const u32 max_steps = budget > 0xFFFFFFFFull ? 0xFFFFFFFFu : (u32)budget;
+    LayoutCtx c = { t, out, max, 0, max_elems ? max_elems : 1, 0, max_steps };
     walk(&c, type, 0, 0, ~0u, 0, 0, 0);
     return c.n;
 }
@@ -85,6 +96,7 @@ u32 types_field_at(const TypeTable* t, u32 type, u32 offset, u32 size, char* pat
         const Type* x = type_get(t, types_resolve(t, cur));
         const u32 rel = offset - base;
         if (x->kind == TK_STRUCT || x->kind == TK_UNION) {
+            if ((u64)x->first + x->count > t->members.count) break;
             const Member* ms = type_members(t, x);
             const Member* best = nullptr;
             for (u32 i = 0; i < x->count; ++i) {

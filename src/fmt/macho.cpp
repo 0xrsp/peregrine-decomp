@@ -2,6 +2,7 @@
 // exports trie, function starts, compact unwind, data in code. Fixups and relocations: macho_fixups.cpp;
 // ObjC metadata: macho_objc.cpp. Every offset comes from the file and is checked before use.
 #include "fmt/macho_internal.h"
+#include "fmt/ldutil.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 static constexpr u32 MAX_CMDS = 1u << 16;
 static constexpr u32 MAX_SECTS = 1u << 14;
 static constexpr u32 MAX_SYMS = 1u << 24;
+static constexpr u32 MAX_UNWIND = 1u << 20;
 static constexpr u64 MAX_SPAN = 0xFFFFF000ull;      // Rva is u32: the mapped span must fit in 4 GiB
 static constexpr u32 MAX_FAT_ARCHS = 64;
 
@@ -488,22 +490,26 @@ static bool layout(MachoLoader* L, u32 extra, char* err, u32 err_cap) {
         if (s->mapped && s->vmaddr < lo) lo = s->vmaddr;
     }
     if (lo == ~0ull) { snprintf(err, err_cap, "Mach-O file has no mapped segments"); return false; }
+    const u64 limit = ld_span_limit(L->size);
+    const u64 max_span = limit < MAX_SPAN ? limit : MAX_SPAN;
     u64 hi = lo;
     for (u32 i = 0; i < mi->seg_count; ++i) {
         MachoSegment* s = &mi->segs[i];
         if (!s->mapped) continue;
-        if (s->vmaddr + s->vmsize - lo > MAX_SPAN) {
-            mwarn(img, "segment %s outside the 4 GiB span, dropped", s->name);
+        const u64 rel = s->vmaddr - lo;
+        if (rel > max_span || s->vmsize > max_span - rel) {
+            mwarn(img, "segment %s outside the span limit, dropped", s->name);
             s->mapped = false;
             continue;
         }
         if (s->vmaddr + s->vmsize > hi) hi = s->vmaddr + s->vmsize;
     }
+    if (hi == lo && !extra) { snprintf(err, err_cap, "Mach-O image too large"); return false; }
     u64 span = (hi - lo + 15) & ~15ull;
     L->extra_rva = (Rva)span;
     L->extra_size = extra;
     span += extra;
-    if (span > MAX_SPAN) { snprintf(err, err_cap, "Mach-O image too large"); return false; }
+    if (span > max_span) { snprintf(err, err_cap, "Mach-O image too large"); return false; }
     img->base = lo;
     img->mem_size = (u32)((span + 4095) & ~4095ull);
     img->mem = (u8*)VirtualAlloc(nullptr, img->mem_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -734,33 +740,36 @@ static void unwind_info(MachoLoader* L, Vec<MachoUnwind>* out) {
         mwarn(L->img, "bad __unwind_info header");
         return;
     }
-    for (u32 i = 0; i + 1 < index_n; ++i) {             // the last index entry is a sentinel (end of text)
-        const u8* ix = u + index_off + i * 12;
+    for (u32 i = 0; i + 1 < index_n && out->count < MAX_UNWIND; ++i) {  // the last index entry is a sentinel (end of text)
+        const u8* ix = u + index_off + (u64)i * 12;
         const u32 func_base = rd32(ix), page = rd32(ix + 4);
         if (!page || page > size - 8) continue;
         const u8* pg = u + page;
         const u32 kind = rd32(pg);
-        const u32 entry_off = page + rd16(pg + 4), count = rd16(pg + 6);
+        const u64 entry_off = (u64)page + rd16(pg + 4);
+        const u32 count = rd16(pg + 6);
         if (kind == 2) {                                // UNWIND_SECOND_LEVEL_REGULAR
             if (entry_off > size || count > (size - entry_off) / 8) continue;
-            for (u32 k = 0; k < count; ++k) {
-                const u8* e = u + entry_off + k * 8;
+            for (u32 k = 0; k < count && out->count < MAX_UNWIND; ++k) {
+                const u8* e = u + entry_off + (u64)k * 8;
                 vec_push(out, MachoUnwind{ hdr_rva(L, rd32(e)), rd32(e + 4) });
             }
         } else if (kind == 3) {                         // UNWIND_SECOND_LEVEL_COMPRESSED
             if (page > size - 12) continue;
-            const u32 enc_off = page + rd16(pg + 8), enc_n = rd16(pg + 10);
+            const u64 enc_off = (u64)page + rd16(pg + 8);
+            const u32 enc_n = rd16(pg + 10);
             if (entry_off > size || count > (size - entry_off) / 4 || enc_off > size || enc_n > (size - enc_off) / 4) continue;
-            for (u32 k = 0; k < count; ++k) {
-                const u32 e = rd32(u + entry_off + k * 4);
+            for (u32 k = 0; k < count && out->count < MAX_UNWIND; ++k) {
+                const u32 e = rd32(u + entry_off + (u64)k * 4);
                 const u32 idx = e >> 24;
                 u32 enc = 0;
-                if (idx < common_n) enc = rd32(u + common_off + idx * 4);
-                else if (idx - common_n < enc_n) enc = rd32(u + enc_off + (idx - common_n) * 4);
+                if (idx < common_n) enc = rd32(u + common_off + (u64)idx * 4);
+                else if (idx - common_n < enc_n) enc = rd32(u + enc_off + (u64)(idx - common_n) * 4);
                 vec_push(out, MachoUnwind{ hdr_rva(L, (u64)func_base + (e & 0xFFFFFF)), enc });
             }
         }
     }
+    if (out->count >= MAX_UNWIND) mwarn(L->img, "__unwind_info truncated at %u entries", MAX_UNWIND);
     // Entries with an encoding are function starts (ld merges neighbours with the same encoding, so this is a
     // subset); encoding 0 marks ranges without unwind info (padding, data) and is not a start.
     for (u32 i = 0; i < out->count; ++i)

@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -91,8 +92,10 @@ void db_member_path(const char* input, const char* member, char* out, u32 cap) {
     }
     char base[1400];
     snprintf(base, sizeof(base), "%s#%s", input, member);
-    for (char* p = base + strlen(input); *p; ++p)
-        if (strchr("/\\:*?\"<>|", *p)) *p = '_';
+    const size_t in_len = strlen(input);
+    const size_t base_len = strlen(base);
+    for (size_t i = in_len < base_len ? in_len : base_len; i < base_len; ++i)
+        if (strchr("/\\:*?\"<>|", base[i])) base[i] = '_';
     db_default_path(base, out, cap);
 }
 
@@ -221,6 +224,27 @@ struct Reader {
     const PgdbHeader* hdr;
     const PgdbTable* dir;
 };
+
+struct UserRecOrd {
+    UserRec rec;
+    u32 ord;
+};
+
+int cmp_user_rec_ord(const void* a, const void* b) {
+    const UserRecOrd* x = (const UserRecOrd*)a;
+    const UserRecOrd* y = (const UserRecOrd*)b;
+    if (x->rec.rva != y->rec.rva) return x->rec.rva < y->rec.rva ? -1 : 1;
+    if (x->rec.sub != y->rec.sub) return x->rec.sub < y->rec.sub ? -1 : 1;
+    return x->ord < y->ord ? -1 : x->ord > y->ord ? 1 : 0;
+}
+
+int cmp_user_rec(const void* a, const void* b) {
+    const UserRec* x = (const UserRec*)a;
+    const UserRec* y = (const UserRec*)b;
+    if (x->rva != y->rva) return x->rva < y->rva ? -1 : 1;
+    if (x->sub != y->sub) return x->sub < y->sub ? -1 : 1;
+    return 0;
+}
 }  // namespace
 
 static bool open_reader(Reader* r, const MappedFile* f, char* err, u32 err_cap) {
@@ -365,25 +389,30 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
             sorted = v->data[i - 1].rva < v->data[i].rva || (v->data[i - 1].rva == v->data[i].rva && v->data[i - 1].sub < v->data[i].sub);
         if (!sorted) {
             add_warning(&tmp, "unsorted user table repaired");
-            Vec<UserRec> fixed = {};
-            for (u32 i = 0; i < v->count; ++i) {
-                const UserRec& x = v->data[i];
-                Vec<UserRec>* dst = &fixed;
-                u32 lo = 0, hi = dst->count;
-                while (lo < hi) {
-                    const u32 mid = (lo + hi) / 2;
-                    const UserRec& m = dst->data[mid];
-                    if (m.rva < x.rva || (m.rva == x.rva && m.sub < x.sub)) lo = mid + 1;
-                    else hi = mid;
+            UserRecOrd* ord = (UserRecOrd*)malloc((size_t)v->count * sizeof(UserRecOrd));
+            if (ord) {
+                for (u32 i = 0; i < v->count; ++i) { ord[i].rec = v->data[i]; ord[i].ord = i; }
+                qsort(ord, v->count, sizeof(UserRecOrd), cmp_user_rec_ord);
+                u32 kept_recs = 0;
+                for (u32 i = 0; i < v->count; ++i) {
+                    if (kept_recs && v->data[kept_recs - 1].rva == ord[i].rec.rva &&
+                        v->data[kept_recs - 1].sub == ord[i].rec.sub)
+                        continue;
+                    v->data[kept_recs++] = ord[i].rec;
                 }
-                if (lo < dst->count && dst->data[lo].rva == x.rva && dst->data[lo].sub == x.sub) continue;
-                if (!vec_reserve(dst, dst->count + 1)) break;
-                memmove(dst->data + lo + 1, dst->data + lo, (size_t)(dst->count - lo) * sizeof(UserRec));
-                dst->data[lo] = x;
-                ++dst->count;
+                v->count = kept_recs;
+                free(ord);
+            } else {
+                qsort(v->data, v->count, sizeof(UserRec), cmp_user_rec);
+                u32 kept_recs = 0;
+                for (u32 i = 0; i < v->count; ++i) {
+                    if (kept_recs && v->data[kept_recs - 1].rva == v->data[i].rva &&
+                        v->data[kept_recs - 1].sub == v->data[i].sub)
+                        continue;
+                    v->data[kept_recs++] = v->data[i];
+                }
+                v->count = kept_recs;
             }
-            vec_free(v);
-            *v = fixed;
         }
     }
     u32 kept = 0;

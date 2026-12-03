@@ -157,6 +157,7 @@ static u8 codes(BitIn* s, Out* o, const Huff* lens, const Huff* dists) {
         DecBuf* b = o->b;
         if (dist > b->size) return DEC_BAD;             // before the start of the output
         // The whole match at once (was one put() per byte: the hot loop of jar / apk loading).
+        if (b->size >= o->cap) { o->limited = true; return DEC_LIMIT; }
         const u64 room = o->cap - b->size;
         const u32 n = len <= room ? len : (u32)room;
         if (b->size + n > b->cap && !dec_reserve(b, b->size + n, o->cap)) return DEC_NOMEM;

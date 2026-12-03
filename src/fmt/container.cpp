@@ -274,7 +274,7 @@ static bool uefi_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char
     out->src = d;
     out->src_size = n;
     UefiTree t;
-    if (!uefi_parse(d, n, arena, &t)) {
+    if (!uefi_parse(d, n, arena, &t, ct_budget_cap(DEC_DEFAULT_CAP))) {
         snprintf(err, err_cap, "no UEFI firmware volume or capsule found");
         return false;
     }
@@ -398,9 +398,17 @@ static bool optrom_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
             if (pe >= end) { e->flags = CE_UNSUPPORTED; e->data = nullptr; }
             else if (rd16(p + 0xC) == 1) {
                 DecBuf b = {};
-                u8 st = efi_decompress(p + pe, end - pe, false, DEC_DEFAULT_CAP, &b);
-                if (st != DEC_OK) { dec_free(&b); st = efi_decompress(p + pe, end - pe, true, DEC_DEFAULT_CAP, &b); }
-                if (st == DEC_OK) {
+                const u64 src_len = end - pe;
+                u64 cap = ct_budget_cap(DEC_DEFAULT_CAP);
+                u8 st = cap ? efi_decompress(p + pe, src_len, false, cap, &b) : DEC_LIMIT;
+                bool ok = ct_budget_charge(b.size ? b.size : b.cap, src_len);
+                if (st != DEC_OK && ok) {
+                    dec_free(&b);
+                    cap = ct_budget_cap(DEC_DEFAULT_CAP);
+                    st = cap ? efi_decompress(p + pe, src_len, true, cap, &b) : DEC_LIMIT;
+                    ok = ct_budget_charge(b.size ? b.size : b.cap, src_len);
+                }
+                if (st == DEC_OK && ok) {
                     e->size = b.size;
                     e->data = to_arena(arena, &b);
                 } else {

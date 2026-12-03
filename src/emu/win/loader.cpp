@@ -372,7 +372,7 @@ u64 win_export_find(WinProcess* p, u64 image_base, const char* name) {
 
 bool win_dll_read(const WinProcess* p, const wchar_t* name, MappedFile* out) {
     memset(out, 0, sizeof(*out));
-    if (!p->boot || !name || !*name || wcschr(name, L'\\') || wcschr(name, L'/') || wcsstr(name, L".."))
+    if (!p->boot || !name || !*name || wcschr(name, L'\\') || wcschr(name, L'/') || wcschr(name, L':') || wcsstr(name, L".."))
         return false;
     wchar_t path[600];
     if (_snwprintf_s(path, ARRAY_COUNT(path), _TRUNCATE, L"%s\\%s", p->boot->dll_dir, name) < 0) return false;

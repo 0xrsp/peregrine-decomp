@@ -101,7 +101,7 @@ static u8 lzma_loop(Dec* d, CLzmaDec* lz, DecodeFn decode_fn, const u8* src, u64
     for (;;) {
         if (lz->dicPos == out->cap) {
             if (out->cap >= limit) return known && unpacked <= cap ? DEC_OK : DEC_LIMIT;
-            u64 want = out->cap ? out->cap * 2 : (known ? limit : 64 * KiB);
+            u64 want = out->cap ? (out->cap > limit / 2 ? limit : out->cap * 2) : (limit < 64 * KiB ? limit : 64 * KiB);
             if (want > limit) want = limit;
             if (!dec_reserve(out, want, limit)) return DEC_NOMEM;
             lz->dic = out->data;

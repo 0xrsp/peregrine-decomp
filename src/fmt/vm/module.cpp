@@ -183,7 +183,8 @@ u32 vm_name_display(const VmModule* m, const char* written, char* buf, u32 cap) 
     return o.n;
 }
 
-u32 vm_type_display(const VmModule* m, u32 type, char* buf, u32 cap) {
+namespace {
+u32 vm_type_display_rec(const VmModule* m, u32 type, char* buf, u32 cap, u32 depth) {
     if (!cap) return 0;
     buf[0] = 0;
     if (!m || type >= m->type_count) return 0;
@@ -191,9 +192,9 @@ u32 vm_type_display(const VmModule* m, u32 type, char* buf, u32 cap) {
     const VmType& t = m->types[type];
     if (m->style == VNS_JAVA) return vm_name_display(m, vm_str(m, t.name), buf, cap);
     Out o = { buf, cap, 0 };
-    if (m->style == VNS_DOTNET && t.outer < m->type_count && t.outer != type) {
+    if (m->style == VNS_DOTNET && t.outer < m->type_count && t.outer != type && depth < 32) {
         char outer[256];
-        vm_type_display(m, t.outer, outer, sizeof(outer));   // nesting depth is bounded by the buffer
+        vm_type_display_rec(m, t.outer, outer, sizeof(outer), depth + 1);
         o.str(outer);
         o.str("/");
     } else if (t.ns) {
@@ -202,6 +203,11 @@ u32 vm_type_display(const VmModule* m, u32 type, char* buf, u32 cap) {
     }
     o.str(vm_str(m, t.name));
     return o.n;
+}
+}  // namespace
+
+u32 vm_type_display(const VmModule* m, u32 type, char* buf, u32 cap) {
+    return vm_type_display_rec(m, type, buf, cap, 0);
 }
 
 u32 vm_method_display(const VmModule* m, u32 method, char* buf, u32 cap) {

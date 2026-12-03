@@ -21,6 +21,7 @@ struct CabState {                               // ContainerList.user
     CabInfo info;
     const u8* src; u64 n;
     u8** cache; u64* cached;                    // per folder: decoded prefix
+    u8* failed;                                 // per folder: decode failed
 };
 
 // NUL-terminated string at `off` (at most 256 bytes); null when it runs past the end.
@@ -159,8 +160,9 @@ bool cab_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
     const CabInfo& c = s->info;
     s->cache = arena_push_array<u8*>(arena, (u64)c.folder_count + 1);
     s->cached = arena_push_array<u64>(arena, (u64)c.folder_count + 1);
+    s->failed = arena_push_array<u8>(arena, (u64)c.folder_count + 1);
     out->entries = arena_push_array<ContainerEntry>(arena, (u64)c.file_count + 1);
-    if (!s->cache || !s->cached || !out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
+    if (!s->cache || !s->cached || !s->failed || !out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
     out->src = d;
     out->src_size = n;
     out->user = s;
@@ -200,9 +202,11 @@ bool cab_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
         char m[24];
         cab_method_text(c.folders[i].type, m, sizeof(m));
         if (o && strstr(out->version, m)) continue;
-        o += (u32)snprintf(out->version + o, sizeof(out->version) - o, "%s%s", o ? " + " : "", m);
+        const int w = snprintf(out->version + o, sizeof(out->version) - o, "%s%s", o ? " + " : "", m);
+        if (w > 0) o = (u32)w < sizeof(out->version) - o ? o + (u32)w : (u32)sizeof(out->version) - 1;
     }
-    if (c.prev_cab || c.next_cab) snprintf(out->version + o, sizeof(out->version) - o, ", set %u #%u", c.set_id, c.index);
+    if ((c.prev_cab || c.next_cab) && o < sizeof(out->version))
+        snprintf(out->version + o, sizeof(out->version) - o, ", set %u #%u", c.set_id, c.index);
     snprintf(out->warnings, sizeof(out->warnings), "%s", c.warnings);
     return true;
 }
@@ -222,6 +226,10 @@ bool cab_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
     const u64 want_len = f.size < cap ? f.size : cap;
     const u64 need = (u64)f.offset + want_len;
     if (s->cached[f.folder] < need) {
+        if (s->failed[f.folder]) {
+            snprintf(err, err_cap, "%s: folder %u decode failed", e.path, f.folder);
+            return false;
+        }
         LzxBlockRef* blocks = arena_push_array<LzxBlockRef>(arena, (u64)fo.blocks + 1);
         if (!blocks) { snprintf(err, err_cap, "out of memory"); return false; }
         u32 nb = folder_blocks(s, fo, blocks, fo.blocks);
@@ -236,20 +244,26 @@ bool cab_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
         const u64 allowed = ct_budget_cap(sum);
         if (allowed < need) { snprintf(err, err_cap, "decompression budget exceeded"); return false; }
         DecBuf b = {};
-        const u8 st = cab_folder_decode(fo.type, blocks, use, sum, &b);
+        const u8 st = cab_folder_decode(fo.type, blocks, use, allowed, &b);
+        const bool within_budget = ct_budget_charge(b.size, packed);
         if (st != DEC_OK && st != DEC_LIMIT) {
+            s->failed[f.folder] = 1;
             dec_free(&b);
             snprintf(err, err_cap, "%s: %s data in folder %u", e.path, dec_status_name(st), f.folder);
             return false;
         }
-        if (!ct_budget_charge(b.size, packed)) { dec_free(&b); snprintf(err, err_cap, "decompression budget exceeded"); return false; }
+        if (!within_budget) { dec_free(&b); snprintf(err, err_cap, "decompression budget exceeded"); return false; }
         u8* keep = (u8*)arena_push(arena, b.size ? b.size : 1, 16);
         if (!keep) { dec_free(&b); snprintf(err, err_cap, "out of memory"); return false; }
         memcpy(keep, b.data, (size_t)b.size);
         s->cache[f.folder] = keep;
         s->cached[f.folder] = b.size;
         dec_free(&b);
-        if (s->cached[f.folder] < need) { snprintf(err, err_cap, "%s: folder %u ends early", e.path, f.folder); return false; }
+        if (s->cached[f.folder] < need) {
+            s->failed[f.folder] = 1;
+            snprintf(err, err_cap, "%s: folder %u ends early", e.path, f.folder);
+            return false;
+        }
     }
     *out = s->cache[f.folder] + f.offset;
     *out_size = want_len;

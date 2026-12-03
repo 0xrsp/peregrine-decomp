@@ -49,7 +49,7 @@ static bool bcr_begin(BcrHash* h, u8 alg, const void* key, u32 key_len, bool hma
 bool bcr_hash_begin(BcrHash* h, u8 alg) { return bcr_begin(h, alg, nullptr, 0, false); }
 
 bool bcr_hash_update(BcrHash* h, const void* p, u64 n) {
-    if (!h->handle) return false;
+    if (!h || !h->handle || (n && !p)) return false;
     const u8* q = (const u8*)p;
     while (n) {
         const u64 k = n < BCR_CHUNK ? n : BCR_CHUNK;
@@ -61,7 +61,7 @@ bool bcr_hash_update(BcrHash* h, const void* p, u64 n) {
 }
 
 bool bcr_hash_end(BcrHash* h, u8* digest) {
-    if (!h->handle) return false;
+    if (!h || !h->handle || !digest) return false;
     const bool ok =
         BCRYPT_SUCCESS(BCryptFinishHash((BCRYPT_HASH_HANDLE)h->handle, digest, bcr_hash_size(h->alg), 0));
     bcr_hash_abort(h);
@@ -202,6 +202,8 @@ static bool bcr_cfb128_enc(BCRYPT_KEY_HANDLE k, const u8* iv, const u8* src, u64
 
 static bool bcr_aes(u8 mode, bool enc, const u8* key, u32 key_len, const u8* iv, const u8* src, u64 n, u8* dst) {
     if (!n) return true;
+    if (!key || !src || !dst) return false;
+    if (mode != BCR_AES_ECB && !iv) return false;
     BCRYPT_ALG_HANDLE alg = BCRYPT_AES_ECB_ALG_HANDLE;
     u32 cfb_block = 0;
     if (mode == BCR_AES_CBC) alg = BCRYPT_AES_CBC_ALG_HANDLE;
@@ -231,7 +233,7 @@ bool bcr_aes_encrypt(u8 mode, const u8* key, u32 key_len, const u8* iv, const u8
 }
 
 u64 bcr_pkcs7_unpad(const u8* p, u64 n) {
-    if (!n) return ~0ull;
+    if (!p || !n) return ~0ull;
     const u8 k = p[n - 1];
     if (k < 1 || k > 16 || k > n) return ~0ull;
     for (u64 i = n - k; i < n; ++i)

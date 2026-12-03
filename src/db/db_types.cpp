@@ -154,6 +154,13 @@ static void parse_protos(Database* db, DbTypes* s) {
     s->protos_pending = false;
 }
 
+static bool is_unsafe_path(const char* p) {
+    if (!p || !p[0]) return false;
+    if ((p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/')) return true;
+    if ((p[0] == '\\' || p[0] == '/') && p[1] == '?' && p[2] == '?' && (p[3] == '\\' || p[3] == '/')) return true;
+    return false;
+}
+
 static void rebuild(Database* db, DbTypes* s) {
     ensure_base(s);
     ensure_libs(s);
@@ -170,10 +177,11 @@ static void rebuild(Database* db, DbTypes* s) {
     s->table_ok = true;
     const Vec<UserRec>& defs = db->tables[UT_TYPE];
     for (u32 i = 0; i < defs.count; ++i) {
-        ParseOptions o = lib_options(s, PARSE_REPLACE);
+        // Untrusted .pgdb UT_TYPE records must never follow #include directives on disk or UNC shares.
+        ParseOptions o = lib_options(s, PARSE_REPLACE | PARSE_NO_INCLUDES);
         const char* text = db_str(db, defs.data[i].v0);
-        // A stored header keeps its path in the record's v1 (pool offset) for relative includes.
-        o.filename = defs.data[i].v1 ? db_str(db, defs.data[i].v1) : nullptr;
+        const char* fname = defs.data[i].v1 ? db_str(db, defs.data[i].v1) : nullptr;
+        o.filename = fname && !is_unsafe_path(fname) ? fname : nullptr;
         ParseResult res;
         types_parse(&s->table, text, (u32)strlen(text), &o, &res);
         if (res.errors) add_message(s, res.messages);
@@ -367,6 +375,10 @@ bool db_proto_info(Database* db, Rva rva, ProtoInfo* out) {
 bool db_define_type(Database* db, const char* text, const char* filename, u8 src, char* err, u32 err_cap) {
     if (err && err_cap) err[0] = 0;
     if (!text || !text[0]) return false;
+    if (filename && is_unsafe_path(filename)) {
+        if (err && err_cap) snprintf(err, err_cap, "unsafe header path");
+        return false;
+    }
     DbTypes* s = ready(db);
     if (!s) return false;
     // Check on a scratch copy first: a text that doesn't parse is rejected instead of stored.
@@ -378,7 +390,7 @@ bool db_define_type(Database* db, const char* text, const char* filename, u8 src
         return false;
     }
     vec_free(&blob);
-    ParseOptions o = lib_options(s, PARSE_REPLACE);
+    ParseOptions o = lib_options(s, PARSE_REPLACE | (!filename || !filename[0] ? PARSE_NO_INCLUDES : 0));
     o.filename = filename;
     ParseResult res;
     types_parse(&scratch, text, (u32)strlen(text), &o, &res);

@@ -9,6 +9,7 @@
 namespace {
 
 constexpr u8 FLAG_REF = 0x80;
+constexpr u32 MAX_ITEMS = 1u << 24;
 
 struct Rd {
     const u8* d;
@@ -101,8 +102,13 @@ u32 read_obj(Rd* r);
 // Reads `n` objects (n pairs when dict-like is handled by the caller) into r->stack, then moves them to items.
 bool finish_items(Rd* r, u32 id, u32 base) {
     const u32 n = r->stack.count - base;
+    if (n > MAX_ITEMS || r->items.count > MAX_ITEMS - n) {
+        r->stack.count = base;
+        fail(r, "too many items");
+        return false;
+    }
     const u32 at = r->items.count;
-    if (!vec_reserve(&r->items, r->items.count + n)) { fail(r, "out of memory"); return false; }
+    if (!vec_reserve(&r->items, r->items.count + n)) { r->stack.count = base; fail(r, "out of memory"); return false; }
     if (n) memcpy(r->items.data + at, r->stack.data + base, (size_t)n * sizeof(u32));
     r->items.count += n;
     r->stack.count = base;
@@ -115,6 +121,7 @@ bool finish_items(Rd* r, u32 id, u32 base) {
 
 u32 read_seq(Rd* r, u8 kind, u32 n, bool ref) {
     if (n > r->size - r->pos) { fail(r, "sequence longer than the data"); return PY_NO_OBJ; }   // each item >= 1 byte
+    if (n > MAX_ITEMS || r->items.count > MAX_ITEMS - n) { fail(r, "too many items"); return PY_NO_OBJ; }
     const u32 id = new_obj(r, kind, ref);
     if (id == PY_NO_OBJ) return id;
     r->objs.data[id].flags |= PYF_BUSY;
@@ -125,7 +132,7 @@ u32 read_seq(Rd* r, u8 kind, u32 n, bool ref) {
         if (!vec_push(&r->stack, c)) { fail(r, "out of memory"); break; }
     }
     if (r->failed) { r->stack.count = base; return PY_NO_OBJ; }
-    finish_items(r, id, base);
+    if (!finish_items(r, id, base)) return PY_NO_OBJ;
     return id;
 }
 
@@ -158,15 +165,19 @@ u32 localsplus_tuple(Rd* r, const PyCode& c, u8 mask, i32* count) {
     const PyObj* kinds = c.localspluskinds < r->objs.count ? &r->objs.data[c.localspluskinds] : nullptr;
     i32 n = 0;
     if (names && kinds && names->kind == PYT_TUPLE && kinds->kind == PYT_BYTES) {
-        for (u32 i = 0; i < names->n && i < kinds->n; ++i) {
+        const u32 limit = names->n < kinds->n ? names->n : kinds->n;
+        for (u32 i = 0; i < limit; ++i) {
+            if ((u64)kinds->at + i >= r->size || (u64)names->at + i >= r->items.count) break;
             const u8 k = r->d[kinds->at + i];
             if (!(k & mask)) continue;
+            if (r->stack.count - base >= MAX_ITEMS - r->items.count) { fail(r, "too many items"); break; }
             if (!vec_push(&r->stack, r->items.data[names->at + i])) { fail(r, "out of memory"); break; }
             ++n;
         }
     }
+    if (r->failed) { r->stack.count = base; return PY_NO_OBJ; }
     if (count) *count = n;
-    finish_items(r, id, base);
+    if (!finish_items(r, id, base)) return PY_NO_OBJ;
     return id;
 }
 
@@ -217,6 +228,7 @@ u32 read_code(Rd* r, bool ref) {
         c.varnames = localsplus_tuple(r, c, 0x20, &c.nlocals);
         c.cellvars = localsplus_tuple(r, c, 0x40, nullptr);
         c.freevars = localsplus_tuple(r, c, 0x80, nullptr);
+        if (r->failed) return PY_NO_OBJ;
     }
     const PyObj* code = c.code < r->objs.count ? &r->objs.data[c.code] : nullptr;
     if (!code || code->kind != PYT_BYTES) { fail(r, "co_code is not bytes"); return PY_NO_OBJ; }
@@ -346,7 +358,7 @@ u32 read_obj(Rd* r) {
                 if (!vec_push(&r->stack, k) || !vec_push(&r->stack, v)) { fail(r, "out of memory"); break; }
             }
             if (r->failed) { r->stack.count = base; id = PY_NO_OBJ; break; }
-            finish_items(r, id, base);
+            if (!finish_items(r, id, base)) id = PY_NO_OBJ;
             break;
         }
         case 'c': id = read_code(r, ref); break;
@@ -360,7 +372,7 @@ u32 read_obj(Rd* r) {
                 if (!vec_push(&r->stack, c)) fail(r, "out of memory");
             }
             if (r->failed) { r->stack.count = base; id = PY_NO_OBJ; break; }
-            finish_items(r, id, base);
+            if (!finish_items(r, id, base)) { id = PY_NO_OBJ; break; }
             r->objs.data[id].n = 3;
             break;
         }

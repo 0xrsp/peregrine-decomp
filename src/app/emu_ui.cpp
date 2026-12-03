@@ -62,9 +62,11 @@ void migrate_layout() {
 
 DWORD WINAPI worker_main(void*) {
     EmuUiState& u = g_emu_ui;
-    u.run_ok = emu_app_exec(u.run_sess, u.run_op, u.run_arg, u.max_insns ? u.max_insns : GUI_MAX_INSNS, GUI_TIME_MS, &u.run_ev);
-    u.run_sess->busy = false;      // also when emu_app_exec refused the run
-    u.done = true;
+    // keep_busy = true: s->busy stays true until the UI thread joins u.worker (emu_ui_poll / wait_worker), so no
+    // command can free u.run_sess while this thread is still alive.
+    u.run_ok = emu_app_exec(u.run_sess, u.run_op, u.run_arg, u.max_insns ? u.max_insns : GUI_MAX_INSNS, GUI_TIME_MS,
+                            &u.run_ev, true);
+    u.done.store(true, std::memory_order_release);
     session_notify();
     return 0;
 }
@@ -72,12 +74,35 @@ DWORD WINAPI worker_main(void*) {
 void wait_worker() {
     EmuUiState& u = g_emu_ui;
     if (!u.worker) return;
-    if (u.run_sess) emu_app_interrupt(u.run_sess);
+    EmuAppSess* s = u.run_sess;
+    if (s) emu_app_interrupt(s);
     WaitForSingleObject((HANDLE)u.worker, INFINITE);
     CloseHandle((HANDLE)u.worker);
     u.worker = nullptr;
     u.run_sess = nullptr;
-    u.done = false;
+    u.done.store(false, std::memory_order_release);
+    if (s) s->busy.store(false, std::memory_order_release);
+}
+
+// Per-frame cache of what the overlay needs (pc / breakpoints as static RVAs).
+struct MarkCache {
+    const EmuAppSess* s;
+    u32 serial;
+    u32 version;
+    Rva pc;
+    Rva bps[64];
+    bool bp_on[64];
+    u32 bp_count;
+};
+MarkCache s_marks;
+
+void clear_cached_sess(const EmuAppSess* only = nullptr) {
+    if (!only || g_emu_ui.prev_sess == only) g_emu_ui.prev_sess = nullptr;
+    if (!only || g_emu_ui.mem_sess == only) g_emu_ui.mem_sess = nullptr;
+    if (!only || s_marks.s == only) {
+        s_marks.s = nullptr;
+        s_marks.serial = 0;
+    }
 }
 
 EmuAppSess* cur_sess_any() {          // the current tab's session, also while it runs
@@ -135,8 +160,7 @@ void start_from_popup(bool restart) {
     if (!s) snprintf(u.popup_err, sizeof(u.popup_err), "%s", o.err);
     out_free(&o);
     if (!s) return;
-    u.prev_sess = nullptr;
-    u.mem_sess = nullptr;
+    clear_cached_sess();
     snprintf(u.last_event, sizeof(u.last_event), "%s", s->t.last.msg);
     ui_status("Emulator: %s %s", restart ? "restarted" : "prepared", s->desc);
     if (!restart) {
@@ -260,17 +284,6 @@ void menu_cmd(const char* label, u8 cmd, bool enabled) {
     if (ImGui::MenuItem(label, cmd_keys(cmd, keys, sizeof(keys)), false, enabled)) emu_ui_command(cmd);
 }
 
-// Per-frame cache of what the overlay needs (pc / breakpoints as static RVAs).
-struct MarkCache {
-    const EmuAppSess* s;
-    u32 version;
-    Rva pc;
-    Rva bps[64];
-    bool bp_on[64];
-    u32 bp_count;
-};
-MarkCache s_marks;
-
 }  // namespace
 
 // ---- shared helpers (emu_ui_int.h) ----
@@ -306,11 +319,11 @@ bool emu_ui_exec(u8 op, u64 arg) {
     u.run_sess = s;
     u.run_op = op;
     u.run_arg = arg;
-    u.done = false;
-    s->busy = true;         // until the worker's emu_app_exec clears it (the panels stop reading now)
+    u.done.store(false, std::memory_order_release);
+    s->busy.store(true, std::memory_order_release);         // cleared only after u.worker is joined (emu_ui_poll / wait_worker)
     u.worker = CreateThread(nullptr, 0, worker_main, nullptr, 0, nullptr);
     if (!u.worker) {
-        s->busy = false;
+        s->busy.store(false, std::memory_order_release);
         u.run_sess = nullptr;
         ui_status("Emulator: can't start a thread");
         return false;
@@ -415,13 +428,14 @@ void emu_ui_layout_reset() {
 bool emu_ui_poll() {
     EmuUiState& u = g_emu_ui;
     if (u.layout_pending) place_panels();
-    if (!u.worker || !u.done) return false;
+    if (!u.worker || !u.done.load(std::memory_order_acquire)) return false;
     WaitForSingleObject((HANDLE)u.worker, INFINITE);
     CloseHandle((HANDLE)u.worker);
     u.worker = nullptr;
     EmuAppSess* s = u.run_sess;
     u.run_sess = nullptr;
-    u.done = false;
+    u.done.store(false, std::memory_order_release);
+    if (s) s->busy.store(false, std::memory_order_release);
     char text[300];
     tg_event_text(&u.run_ev, text, sizeof(text));
     if (!u.run_ok && u.run_ev.kind != TG_EV_ERROR) snprintf(text, sizeof(text), "%s", u.run_ev.msg);
@@ -434,16 +448,16 @@ bool emu_ui_poll() {
 bool emu_ui_running() { return g_emu_ui.worker != nullptr; }
 
 void emu_ui_doc_closing(Session* s) {
-    EmuAppSess* e = s && s->loaded ? emu_app_get(&s->ctx) : nullptr;
-    if (e && g_emu_ui.worker && g_emu_ui.run_sess == e) wait_worker();
-    if (g_emu_ui.prev_sess == e) g_emu_ui.prev_sess = nullptr;
-    if (g_emu_ui.mem_sess == e) g_emu_ui.mem_sess = nullptr;
-    if (s_marks.s == e) s_marks.s = nullptr;
-    if (s) emu_app_close(&s->ctx);
+    if (!s) return;
+    if (g_emu_ui.worker && g_emu_ui.run_sess && g_emu_ui.run_sess->ctx == &s->ctx) wait_worker();
+    EmuAppSess* e = emu_app_get(&s->ctx);
+    clear_cached_sess(e);       // when e is null (stale session just freed), clears all cached session pointers
+    emu_app_close(&s->ctx);
 }
 
 void emu_ui_shutdown() {
     wait_worker();
+    clear_cached_sess();
     emu_app_close_all();
 }
 
@@ -498,7 +512,10 @@ void emu_ui_menu() {
     menu_cmd("Take snapshot", CMD_EMU_SNAPSHOT, s != nullptr);
     if (ImGui::MenuItem("Apply resolved targets to the program", nullptr, false, s != nullptr)) ui_run("emu_apply_targets");
     if (ImGui::MenuItem("Clear coverage", nullptr, false, s != nullptr)) ui_run("emu_coverage --clear --limit 1");
-    if (ImGui::MenuItem("Close session", nullptr, false, s != nullptr)) ui_run("emu_close");
+    if (ImGui::MenuItem("Close session", nullptr, false, s != nullptr)) {
+        clear_cached_sess(s);
+        ui_run("emu_close");
+    }
     ImGui::Separator();
     menu_cmd("Show the emulator panels", CMD_EMU_SHOW, true);
     if (ImGui::BeginMenu("Panels")) {
@@ -515,8 +532,12 @@ void emu_ui_menu() {
 void watch_session() {
     EmuUiState& u = g_emu_ui;
     EmuAppSess* s = emu_ui_sess();
-    if (!s) return;
+    if (!s) {
+        if (!u.worker) clear_cached_sess();
+        return;
+    }
     if (s->serial != u.seen_serial) {
+        clear_cached_sess();
         u.seen_serial = s->serial;
         u.seen_runs = s->runs;
         static const u8 panels[] = { EMP_MAIN, EMP_REGS, EMP_STACK, EMP_MEM, EMP_BPS, EMP_TRACE };
@@ -553,8 +574,9 @@ void emu_ui_draw() {
 u8 emu_ui_mark(Rva rva) {
     EmuAppSess* s = emu_ui_sess();
     if (!s) return 0;
-    if (s_marks.s != s || s_marks.version != s->version) {
+    if (s_marks.s != s || s_marks.serial != s->serial || s_marks.version != s->version) {
         s_marks.s = s;
+        s_marks.serial = s->serial;
         s_marks.version = s->version;
         if (!emu_app_to_static(s, tg_pc(&s->t), &s_marks.pc) || s->t.last.kind == TG_EV_RETURNED) s_marks.pc = RVA_NONE;
         s_marks.bp_count = 0;

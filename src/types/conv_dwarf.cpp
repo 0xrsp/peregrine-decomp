@@ -49,8 +49,8 @@ static u32 base_type(DwConv* c, const DwType& x) {
     }
 }
 
-static void fill_record(DwConv* c, u32 id) {
-    if (c->filled[id]) return;
+static void fill_record(DwConv* c, u32 id, u32 depth) {
+    if (depth > 200 || c->filled[id]) return;
     c->filled[id] = 1;
     const DwType& x = c->d->types[id];
     const u32 tid = c->map[id];
@@ -67,10 +67,12 @@ static void fill_record(DwConv* c, u32 id) {
             vec_push(&cs, k);
         }
         u32 under = 0;
-        if (x.target != DW_NONE) under = conv(c, x.target, true, 1);
-        else if (x.size && x.size != 4) under = x.size == 1 ? T_UCHAR : x.size == 2 ? T_USHORT : T_ULLONG;
-        types_define_enum(c->t, tid, cs.data, cs.count, under);
-        ++c->st->enums;
+        if (x.target != DW_NONE) {
+            under = conv(c, x.target, true, depth + 1);
+            if (under == tid || !type_is_integer(c->t, under)) under = 0;
+        }
+        if (!under && x.size && x.size != 4) under = x.size == 1 ? T_UCHAR : x.size == 2 ? T_USHORT : T_ULLONG;
+        if (types_define_enum(c->t, tid, cs.data, cs.count, under)) ++c->st->enums;
         vec_free(&cs);
         return;
     }
@@ -79,7 +81,7 @@ static void fill_record(DwConv* c, u32 id) {
         const DwMember& m = c->d->members[x.first + i];
         if (m.flags & DWM_STATIC) continue;
         Member mm = {};
-        mm.type = conv(c, m.type, true, 1);
+        mm.type = conv(c, m.type, true, depth + 1);
         if (!mm.type) mm.type = T_UCHAR;
         const char* n = dwarf_str(c->d, m.name);
         if (m.flags & DWM_BASE) {
@@ -114,7 +116,7 @@ static u32 conv(DwConv* c, u32 id, bool complete, u32 depth) {
     const DwType& x = c->d->types[id];
     const bool record = x.kind == DWT_STRUCT || x.kind == DWT_CLASS || x.kind == DWT_UNION || x.kind == DWT_ENUM;
     if (c->map[id]) {
-        if (complete && record) fill_record(c, id);
+        if (complete && record) fill_record(c, id, depth);
         return c->map[id];
     }
     u32 r = T_VOID;
@@ -194,7 +196,7 @@ static u32 conv(DwConv* c, u32 id, bool complete, u32 depth) {
             tid = types_new_record(c->t, kind, 0);
         }
         c->map[id] = tid;
-        if (complete || kind == TK_ENUM || !n[0]) fill_record(c, id);
+        if (complete || kind == TK_ENUM || !n[0]) fill_record(c, id, depth);
         else vec_push(&c->queue, id);
         return tid;
     }
@@ -205,7 +207,7 @@ static u32 conv(DwConv* c, u32 id, bool complete, u32 depth) {
 }
 
 static void drain(DwConv* c) {
-    while (c->queue.count) fill_record(c, c->queue.data[--c->queue.count]);
+    while (c->queue.count) fill_record(c, c->queue.data[--c->queue.count], 0);
 }
 
 bool types_from_dwarf(TypeTable* t, const Dwarf* d, u64 image_base, u32 image_size, DebugTypes* out) {

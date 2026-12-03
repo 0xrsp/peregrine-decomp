@@ -6,9 +6,11 @@
 namespace {
 
 constexpr u32 FRAMES_PER_CHUNK = 256;                   // 1 MiB of frames per VirtualAlloc
-constexpr u64 L1_COUNT = 8192, L2_COUNT = 2048, LEAF_COUNT = 2048;
+constexpr u64 L1_COUNT = EMU_PT_L1_COUNT, L2_COUNT = EMU_PT_L2_COUNT, LEAF_COUNT = EMU_PT_LEAF_COUNT;
 constexpr u64 PN_LIMIT = EMU_VA_LIMIT >> 12;
-constexpr u64 MAX_RESERVED_PAGES = (64 * GiB) >> 12;    // page-table size cap (12 bytes per reserved page)
+constexpr u64 MAX_RESERVED_PAGES = (64 * GiB) >> 12;    // reserved virtual-page cap
+constexpr u64 MAX_PT_BYTES = 256 * MiB;                 // L2 + leaf page-table byte cap
+constexpr u32 MAX_ALLOCS = 262144;                      // tracked reservation slot cap
 
 alignas(4096) const u8 s_zero_frame[EMU_PAGE] = {};
 
@@ -73,20 +75,91 @@ void pool_release(EmuFramePool* p) {
 
 EmuPte* pte_get(const EmuMem* m, u64 pn) {
     if (!m->root || pn >= PN_LIMIT) return nullptr;
-    EmuPte** l2 = m->root[pn >> 22];
+    EmuPtL2* l2 = m->root[pn >> 22];
     if (!l2) return nullptr;
-    EmuPte* leaf = l2[(pn >> 11) & (L2_COUNT - 1)];
-    return leaf ? &leaf[pn & (LEAF_COUNT - 1)] : nullptr;
+    EmuPtLeaf* leaf = l2->leaves[(pn >> 11) & (L2_COUNT - 1)];
+    return leaf ? &leaf->ptes[pn & (LEAF_COUNT - 1)] : nullptr;
 }
 
-EmuPte* pte_make(EmuMem* m, u64 pn) {
+EmuPte* pte_reserve(EmuMem* m, u64 pn, u32 alloc_id) {
     if (pn >= PN_LIMIT) return nullptr;
-    if (!m->root && !(m->root = (EmuPte***)calloc(L1_COUNT, sizeof(EmuPte**)))) return nullptr;
-    EmuPte**& l2 = m->root[pn >> 22];
-    if (!l2 && !(l2 = (EmuPte**)calloc(L2_COUNT, sizeof(EmuPte*)))) return nullptr;
-    EmuPte*& leaf = l2[(pn >> 11) & (L2_COUNT - 1)];
-    if (!leaf && !(leaf = (EmuPte*)calloc(LEAF_COUNT, sizeof(EmuPte)))) return nullptr;
-    return &leaf[pn & (LEAF_COUNT - 1)];
+    if (!m->root && !(m->root = (EmuPtL2**)calloc(L1_COUNT, sizeof(EmuPtL2*)))) return nullptr;
+    const u64 i1 = pn >> 22;
+    const u64 i2 = (pn >> 11) & (L2_COUNT - 1);
+    const u64 i3 = pn & (LEAF_COUNT - 1);
+    EmuPtL2* l2 = m->root[i1];
+    EmuPtLeaf* leaf = l2 ? l2->leaves[i2] : nullptr;
+    if (!leaf) {
+        const u64 need = (l2 ? 0 : sizeof(EmuPtL2)) + sizeof(EmuPtLeaf);
+        if (m->pt_bytes > MAX_PT_BYTES || need > MAX_PT_BYTES - m->pt_bytes) return nullptr;
+        bool new_l2 = false;
+        if (!l2) {
+            l2 = (EmuPtL2*)calloc(1, sizeof(EmuPtL2));
+            if (!l2) return nullptr;
+            new_l2 = true;
+        }
+        leaf = (EmuPtLeaf*)calloc(1, sizeof(EmuPtLeaf));
+        if (!leaf) {
+            if (new_l2) free(l2);
+            return nullptr;
+        }
+        if (new_l2) {
+            m->root[i1] = l2;
+            m->pt_bytes += sizeof(EmuPtL2);
+        }
+        l2->leaves[i2] = leaf;
+        ++l2->live;
+        m->pt_bytes += sizeof(EmuPtLeaf);
+    }
+    EmuPte* e = &leaf->ptes[i3];
+    if (e->state == EMU_PAGE_FREE) ++leaf->live;
+    *e = { 0, alloc_id, EMU_PAGE_RESERVED, 0, 0, 0 };
+    return e;
+}
+
+void pte_clear(EmuMem* m, u64 pn) {
+    if (!m->root || pn >= PN_LIMIT) return;
+    const u64 i1 = pn >> 22;
+    EmuPtL2* l2 = m->root[i1];
+    if (!l2) return;
+    const u64 i2 = (pn >> 11) & (L2_COUNT - 1);
+    EmuPtLeaf* leaf = l2->leaves[i2];
+    if (!leaf) return;
+    EmuPte* e = &leaf->ptes[pn & (LEAF_COUNT - 1)];
+    if (e->state == EMU_PAGE_FREE) return;
+    *e = {};
+    if (--leaf->live == 0) {
+        free(leaf);
+        l2->leaves[i2] = nullptr;
+        m->pt_bytes -= sizeof(EmuPtLeaf);
+        if (--l2->live == 0) {
+            free(l2);
+            m->root[i1] = nullptr;
+            m->pt_bytes -= sizeof(EmuPtL2);
+        }
+    }
+}
+
+u32 alloc_acquire(EmuMem* m, EmuAlloc** out) {
+    if (m->alloc_free_head) {
+        const u32 id = m->alloc_free_head;
+        EmuAlloc* a = &m->allocs.data[id - 1];
+        m->alloc_free_head = a->tag;
+        *out = a;
+        return id;
+    }
+    if (m->allocs.count >= MAX_ALLOCS) return 0;
+    EmuAlloc* a = vec_push(&m->allocs);
+    if (!a) return 0;
+    *out = a;
+    return m->allocs.count;
+}
+
+void alloc_release(EmuMem* m, u32 id) {
+    EmuAlloc* a = &m->allocs.data[id - 1];
+    *a = {};
+    a->tag = m->alloc_free_head;
+    m->alloc_free_head = id;
 }
 
 // Pages that are free can be skipped a whole missing node at a time: returns the first page number >= pn that might
@@ -94,9 +167,9 @@ EmuPte* pte_make(EmuMem* m, u64 pn) {
 u64 next_populated(const EmuMem* m, u64 pn) {
     while (pn < PN_LIMIT) {
         if (!m->root) return PN_LIMIT;
-        EmuPte** l2 = m->root[pn >> 22];
+        const EmuPtL2* l2 = m->root[pn >> 22];
         if (!l2) { pn = ((pn >> 22) + 1) << 22; continue; }
-        if (!l2[(pn >> 11) & (L2_COUNT - 1)]) { pn = ((pn >> 11) + 1) << 11; continue; }
+        if (!l2->leaves[(pn >> 11) & (L2_COUNT - 1)]) { pn = ((pn >> 11) + 1) << 11; continue; }
         return pn;
     }
     return PN_LIMIT;
@@ -110,23 +183,45 @@ u64 first_used(const EmuMem* m, u64 lo, u64 hi) {
     while (pn < hi) {
         pn = next_populated(m, pn);
         if (pn >= hi) return hi;
+        const EmuPtLeaf* leaf = m->root[pn >> 22]->leaves[(pn >> 11) & (L2_COUNT - 1)];
         const u64 leaf_end = ((pn >> 11) + 1) << 11;
         for (; pn < hi && pn < leaf_end; ++pn)
-            if (!pte_free(pte_get(m, pn))) return pn;
+            if (!pte_free(&leaf->ptes[pn & (LEAF_COUNT - 1)])) return pn;
     }
     return hi;
 }
 
 // Last non-free page in [lo, hi), or ~0.
 u64 last_used(const EmuMem* m, u64 lo, u64 hi) {
-    u64 found = ~0ull;
-    u64 pn = lo;
-    while (pn < hi) {           // forward walk keeping the last hit (node skipping makes this cheap)
-        pn = first_used(m, pn, hi);
-        if (pn >= hi) break;
-        found = pn++;
+    if (!m->root || lo >= hi) return ~0ull;
+    if (hi > PN_LIMIT) hi = PN_LIMIT;
+    if (lo >= hi) return ~0ull;
+    u64 pn = hi - 1;
+    for (;;) {
+        const u64 i1 = pn >> 22;
+        const EmuPtL2* l2 = m->root[i1];
+        if (!l2) {
+            const u64 l2_base = i1 << 22;
+            if (l2_base <= lo) return ~0ull;
+            pn = l2_base - 1;
+            continue;
+        }
+        const u64 i2 = (pn >> 11) & (L2_COUNT - 1);
+        const EmuPtLeaf* leaf = l2->leaves[i2];
+        const u64 leaf_base = (pn >> 11) << 11;
+        if (!leaf) {
+            if (leaf_base <= lo) return ~0ull;
+            pn = leaf_base - 1;
+            continue;
+        }
+        const u64 stop = lo > leaf_base ? lo : leaf_base;
+        for (u64 q = pn; ; --q) {
+            if (!pte_free(&leaf->ptes[q & (LEAF_COUNT - 1)])) return q;
+            if (q == stop) break;
+        }
+        if (stop == lo) return ~0ull;
+        pn = leaf_base - 1;
     }
-    return found;
 }
 
 void tlb_drop(EmuMem* m, u64 pn) {
@@ -241,13 +336,13 @@ void emu_mem_free(EmuMem* m) {
     if (!m->pool) return;
     if (m->root) {
         for (u64 i = 0; i < L1_COUNT; ++i) {
-            EmuPte** l2 = m->root[i];
+            EmuPtL2* l2 = m->root[i];
             if (!l2) continue;
             for (u64 j = 0; j < L2_COUNT; ++j) {
-                EmuPte* leaf = l2[j];
+                EmuPtLeaf* leaf = l2->leaves[j];
                 if (!leaf) continue;
                 for (u64 k = 0; k < LEAF_COUNT; ++k)
-                    if (leaf[k].state == EMU_PAGE_COMMITTED) frame_release(m->pool, leaf[k].frame);
+                    if (leaf->ptes[k].state == EMU_PAGE_COMMITTED) frame_release(m->pool, leaf->ptes[k].frame);
                 free(leaf);
             }
             free(l2);
@@ -267,6 +362,7 @@ bool emu_mem_clone(EmuMem* dst, EmuMem* src) {
     dst->next_hook_id = 1;
     dst->committed_pages = src->committed_pages;
     dst->reserved_pages = src->reserved_pages;
+    dst->alloc_free_head = src->alloc_free_head;
     emu_mem_tlb_flush(dst);
     emu_mem_tlb_flush(src);     // src's frames are shared now: its write entries must take the copy-on-write path
     if (src->allocs.count) {
@@ -275,23 +371,28 @@ bool emu_mem_clone(EmuMem* dst, EmuMem* src) {
         dst->allocs.count = src->allocs.count;
     }
     if (!src->root) return true;
-    if (!(dst->root = (EmuPte***)calloc(L1_COUNT, sizeof(EmuPte**)))) { emu_mem_free(dst); return false; }
+    if (!(dst->root = (EmuPtL2**)calloc(L1_COUNT, sizeof(EmuPtL2*)))) { emu_mem_free(dst); return false; }
     for (u64 i = 0; i < L1_COUNT; ++i) {
-        EmuPte** l2 = src->root[i];
+        EmuPtL2* l2 = src->root[i];
         if (!l2) continue;
-        EmuPte** d2 = (EmuPte**)calloc(L2_COUNT, sizeof(EmuPte*));
+        EmuPtL2* d2 = (EmuPtL2*)calloc(1, sizeof(EmuPtL2));
         if (!d2) { emu_mem_free(dst); return false; }
         dst->root[i] = d2;
+        dst->pt_bytes += sizeof(EmuPtL2);
         for (u64 j = 0; j < L2_COUNT; ++j) {
-            if (!l2[j]) continue;
-            EmuPte* leaf = (EmuPte*)malloc(LEAF_COUNT * sizeof(EmuPte));
+            EmuPtLeaf* src_leaf = l2->leaves[j];
+            if (!src_leaf) continue;
+            EmuPtLeaf* leaf = (EmuPtLeaf*)malloc(sizeof(EmuPtLeaf));
             if (!leaf) { emu_mem_free(dst); return false; }
-            memcpy(leaf, l2[j], LEAF_COUNT * sizeof(EmuPte));
+            memcpy(leaf, src_leaf, sizeof(EmuPtLeaf));
             for (u64 k = 0; k < LEAF_COUNT; ++k) {
-                leaf[k].flags &= ~EMU_PTE_CODE;
-                if (leaf[k].state == EMU_PAGE_COMMITTED && leaf[k].frame) ++src->pool->refs[leaf[k].frame];
+                leaf->ptes[k].flags &= ~EMU_PTE_CODE;
+                if (leaf->ptes[k].state == EMU_PAGE_COMMITTED && leaf->ptes[k].frame)
+                    ++src->pool->refs[leaf->ptes[k].frame];
             }
-            d2[j] = leaf;
+            d2->leaves[j] = leaf;
+            ++d2->live;
+            dst->pt_bytes += sizeof(EmuPtLeaf);
         }
     }
     return true;
@@ -314,18 +415,16 @@ u8 emu_mem_reserve(EmuMem* m, u64 va, u64 size, u8 prot, u8 type, u32 tag) {
     const u64 p0 = va >> 12, p1 = (va + size) >> 12;
     if (first_used(m, p0, p1) != p1) return EMU_MEM_E_CONFLICT;
     if (m->reserved_pages + (p1 - p0) > MAX_RESERVED_PAGES) return EMU_MEM_E_LIMIT;
-    EmuAlloc* a = vec_push(&m->allocs);
-    if (!a) return EMU_MEM_E_LIMIT;
+    EmuAlloc* a = nullptr;
+    const u32 id = alloc_acquire(m, &a);
+    if (!id) return EMU_MEM_E_LIMIT;
     *a = { va, size, prot, type, 1, 0, tag };
-    const u32 id = m->allocs.count;
     for (u64 pn = p0; pn < p1; ++pn) {
-        EmuPte* e = pte_make(m, pn);
-        if (!e) {
-            for (u64 q = p0; q < pn; ++q) *pte_get(m, q) = {};
-            a->live = 0;
+        if (!pte_reserve(m, pn, id)) {
+            for (u64 q = p0; q < pn; ++q) pte_clear(m, q);
+            alloc_release(m, id);
             return EMU_MEM_E_LIMIT;
         }
-        *e = { 0, id, EMU_PAGE_RESERVED, 0, 0, 0 };
     }
     m->reserved_pages += p1 - p0;
     return EMU_MEM_OK;
@@ -389,7 +488,8 @@ u8 emu_mem_decommit(EmuMem* m, u64 va, u64 size) {
 u8 emu_mem_release(EmuMem* m, u64 alloc_base) {
     const EmuPte* first = pte_get(m, alloc_base >> 12);
     if (pte_free(first) || (alloc_base & EMU_PAGE_MASK)) return EMU_MEM_E_FREE;
-    EmuAlloc* a = &m->allocs.data[first->alloc - 1];
+    const u32 id = first->alloc;
+    EmuAlloc* a = &m->allocs.data[id - 1];
     if (a->base != alloc_base || !a->live) return EMU_MEM_E_NOT_BASE;
     const u64 p0 = a->base >> 12, p1 = (a->base + a->size) >> 12;
     for (u64 pn = p0; pn < p1; ++pn) {
@@ -400,15 +500,16 @@ u8 emu_mem_release(EmuMem* m, u64 alloc_base) {
             frame_release(m->pool, e->frame);
             --m->committed_pages;
         }
-        *e = {};
+        pte_clear(m, pn);
     }
-    a->live = 0;
+    alloc_release(m, id);
     m->reserved_pages -= p1 - p0;
     emu_mem_tlb_flush(m);
     return EMU_MEM_OK;
 }
 
 u8 emu_mem_protect(EmuMem* m, u64 va, u64 size, u8 prot, u8* old_prot) {
+    if (!size || va >= EMU_VA_LIMIT || size > EMU_VA_LIMIT - va) return EMU_MEM_E_ARGS;
     const u64 end = emu_page_up(va + size);
     va = emu_page_down(va);
     if (end <= va || !range_ok(va, end - va)) return EMU_MEM_E_ARGS;

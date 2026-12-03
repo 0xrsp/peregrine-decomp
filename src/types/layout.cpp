@@ -50,19 +50,57 @@ static bool align_attr(const TypeTable* t, u32 id) {
     return false;
 }
 
+namespace {
+struct ReqAlignCache {
+    static constexpr u32 CAP = 1024;    // power of two
+    static constexpr u32 MAX_STEPS = 8192;
+    u32 key[CAP];                       // type id (0 = empty)
+    u32 val[CAP];                       // cached required alignment when state == 2
+    u8 state[CAP];                      // 0 = empty, 1 = visiting, 2 = done
+    u32 count;
+    u32 steps;
+};
+}   // namespace
+
 // MSVC "required alignment" of a record (its own attribute or one of a member, recursively); 0 = none.
-static u32 required_align(const TypeTable* t, u32 id, u32 depth) {
+static u32 required_align(const TypeTable* t, u32 id, u32 depth, ReqAlignCache* cache) {
     for (u32 guard = 0; guard < 64 && id && id < t->types.count && depth < 64; ++guard) {
         const Type& ty = t->types.data[id];
         if (ty.kind == TK_TYPEDEF || ty.kind == TK_QUAL || ty.kind == TK_ARRAY) { id = ty.base; continue; }
         if ((ty.kind != TK_STRUCT && ty.kind != TK_UNION) || !(ty.flags & TF_REQALIGN)) return 0;
+        if ((u64)ty.first + ty.count > t->members.count) return ty.base;
+        u32 slot = ~0u;
+        if (cache) {
+            if (cache->steps >= ReqAlignCache::MAX_STEPS) return ty.base;
+            u32 h = tt_hash_u32(id) & (ReqAlignCache::CAP - 1);
+            for (u32 probe = 0; probe < ReqAlignCache::CAP; ++probe) {
+                const u32 k = cache->key[h];
+                if (k == id) return cache->state[h] == 2 ? cache->val[h] : 0;
+                if (!k) {
+                    if (cache->count < ReqAlignCache::CAP * 3 / 4) {
+                        cache->key[h] = id;
+                        cache->state[h] = 1;
+                        ++cache->count;
+                        slot = h;
+                    }
+                    break;
+                }
+                h = (h + 1) & (ReqAlignCache::CAP - 1);
+            }
+            ++cache->steps;
+        }
         u32 r = ty.base;
         const Member* ms = t->members.data + ty.first;
         for (u32 i = 0; i < ty.count; ++i) {
+            if (cache && cache->steps >= ReqAlignCache::MAX_STEPS) break;
             if (ms[i].flags & MF_BITFIELD) continue;
-            if (ms[i].align) r = max_u32(r, 1u << (ms[i].align - 1));
+            if (ms[i].align && ms[i].align <= 17) r = max_u32(r, 1u << (ms[i].align - 1));
             if (align_attr(t, ms[i].type)) r = max_u32(r, type_align(t, ms[i].type));
-            r = max_u32(r, required_align(t, ms[i].type, depth + 1));
+            r = max_u32(r, required_align(t, ms[i].type, depth + 1, cache));
+        }
+        if (cache && slot != ~0u) {
+            cache->val[slot] = r;
+            cache->state[slot] = 2;
         }
         return r;
     }
@@ -71,23 +109,24 @@ static u32 required_align(const TypeTable* t, u32 id, u32 depth) {
 
 static void layout_ms(TypeTable* t, Type* ty, Member* ms) {
     const bool uni = ty->kind == TK_UNION;
-    u32 max_field = ty->extra ? 1u << (ty->extra - 1) : 0;
+    u32 max_field = ty->extra && ty->extra <= 17 ? 1u << (ty->extra - 1) : 0;
     if (ty->flags & TF_PACKED) max_field = 1;
     u64 size = 0;
     u32 align = 1, req = ty->base, cur_bf_size = 0, remaining = 0;
     bool last_bf = false;
+    ReqAlignCache req_cache = {};
     for (u32 i = 0; i < ty->count; ++i) {
         Member& m = ms[i];
         const u32 tsz = type_size(t, m.type);
         const u32 tal = type_align(t, m.type);
-        u32 freq = m.align ? 1u << (m.align - 1) : 0;
+        u32 freq = m.align && m.align <= 17 ? 1u << (m.align - 1) : 0;
         if (align_attr(t, m.type)) freq = max_u32(freq, tal);
         const bool bf = (m.flags & MF_BITFIELD) != 0;
         u32 al = tal;
         if (bf) {
             al = max_u32(al, freq);
         } else {
-            freq = max_u32(freq, required_align(t, m.type, 0));
+            freq = max_u32(freq, required_align(t, m.type, 0, &req_cache));
             req = max_u32(req, freq);
         }
         if (max_field) al = min_u32(al, max_field);
@@ -151,14 +190,14 @@ static void layout_ms(TypeTable* t, Type* ty, Member* ms) {
 static void layout_sysv(TypeTable* t, Type* ty, Member* ms) {
     const bool uni = ty->kind == TK_UNION;
     const bool packed = (ty->flags & TF_PACKED) != 0;
-    const u32 pack = ty->extra ? 1u << (ty->extra - 1) : 0;
+    const u32 pack = ty->extra && ty->extra <= 17 ? 1u << (ty->extra - 1) : 0;
     u64 bits = 0;               // exact end of the data so far
     u32 align = 1;
     for (u32 i = 0; i < ty->count; ++i) {
         Member& m = ms[i];
         const u32 tsz = type_size(t, m.type);
         const u32 tal = type_align(t, m.type);
-        const u32 explicit_align = m.align ? 1u << (m.align - 1) : 0;
+        const u32 explicit_align = m.align && m.align <= 17 ? 1u << (m.align - 1) : 0;
         if (m.flags & MF_BITFIELD) {
             // Alignments in bits: a packed bitfield has a 1-bit alignment (never padded).
             const u32 w = m.bit_width;
@@ -200,7 +239,7 @@ bool types_layout_record(TypeTable* t, u32 id) {
     Type* ty = &t->types.data[id];
     if (ty->kind != TK_STRUCT && ty->kind != TK_UNION) return false;
     if (ty->flags & TF_FORWARD) return true;
-    if (ty->first + ty->count > t->members.count) return false;
+    if ((u64)ty->first + ty->count > t->members.count) return false;
     if (tt_is_msvc(t->abi)) layout_ms(t, ty, t->members.data + ty->first);
     else layout_sysv(t, ty, t->members.data + ty->first);
     return true;

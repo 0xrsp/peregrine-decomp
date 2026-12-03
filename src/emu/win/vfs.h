@@ -50,7 +50,9 @@ u32 win_vfs_mkdir(WinVfs* v, const wchar_t* path);
 u32 win_vfs_add_file(WinVfs* v, const wchar_t* path, const void* data, u64 size);
 u32 win_vfs_add_host_file(WinVfs* v, const wchar_t* path, const wchar_t* host_path);    // read-only backing
 // A read-only directory whose entries come from a host folder (listed on first use, subfolders likewise).
-u32 win_vfs_add_host_dir(WinVfs* v, const wchar_t* path, const wchar_t* host_path);
+// When `system_filter` is true (or `host_path` is the host System32 directory), only safe system binaries/resources
+// and non-sensitive subdirectories are exposed.
+u32 win_vfs_add_host_dir(WinVfs* v, const wchar_t* path, const wchar_t* host_path, bool system_filter = false);
 void win_vfs_set_read_only(WinVfs* v, u32 node, bool ro);
 
 // Guest operations (NTSTATUS results). `disposition` / `options` as NtCreateFile (FILE_OPEN, FILE_CREATE ...,

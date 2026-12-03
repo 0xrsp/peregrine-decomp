@@ -58,7 +58,7 @@ bool msf_open(Msf* m, const u8* data, u64 size, Arena* arena, char* err, u32 err
     // The block map lists the directory's blocks; the directory itself is a stream spread over them.
     const u32 dir_bytes = sb.directory_bytes;
     const u64 dir_blocks = ((u64)dir_bytes + bs - 1) / bs;
-    if (dir_bytes < 4 || dir_blocks * 4 > bs * 64ull) {
+    if (dir_bytes < 4 || dir_bytes > m->size || dir_blocks > m->block_count || dir_blocks * 4 > bs * 64ull) {
         snprintf(err, err_cap, "bad MSF directory size %u", dir_bytes);
         return false;
     }
@@ -123,8 +123,12 @@ const u8* msf_stream(const Msf* m, u32 stream, Arena* arena, u32* size) {
     }
     *size = sz;
     if (consecutive) return m->data + (u64)list[0] * bs;
+    const u64 scaled = m->size > (~0ull / 4) ? ~0ull : m->size * 4;
+    const u64 budget = scaled > 64 * MiB ? scaled : 64 * MiB;
+    if (sz > budget || m->copied_bytes > budget - sz) { *size = 0; return nullptr; }
     u8* out = (u8*)arena_push(arena, sz, 16);
     if (!out) { *size = 0; return nullptr; }
+    m->copied_bytes += sz;
     for (u32 i = 0; i < count; ++i) {
         const u32 take = i + 1 < count ? bs : sz - i * bs;
         memcpy(out + (u64)i * bs, m->data + (u64)list[i] * bs, take);

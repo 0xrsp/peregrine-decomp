@@ -10,6 +10,7 @@
 
 const char* inst_to_utf8(const u8* s, u32 n, u32 cp, Arena* arena, u32* out_len) {
     if (out_len) *out_len = 0;
+    if (!s || !n || n > 0x7FFFFFFFu) return "";
     bool ascii = true;
     for (u32 i = 0; i < n && ascii; ++i) ascii = s[i] < 0x80;
     if (ascii || cp == 65001) {

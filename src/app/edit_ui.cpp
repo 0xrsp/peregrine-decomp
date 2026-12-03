@@ -60,7 +60,9 @@ static bool run_line(const char* line, bool keep_output) {
     if (keep_output) {
         s_output.count = 0;
         char head[600];
-        const int hn = snprintf(head, sizeof(head), "> %s\n", line);
+        int hn = snprintf(head, sizeof(head), "> %s\n", line);
+        if (hn < 0) hn = 0;
+        if (hn >= (int)sizeof(head)) hn = (int)sizeof(head) - 1;
         for (int i = 0; i < hn; ++i) vec_push(&s_output, head[i]);
         if (!ok) {
             for (const char* p = out.err; *p; ++p) vec_push(&s_output, *p);
@@ -326,22 +328,27 @@ static void choose(const CmdDesc* c) {
 
 // The form as a CLI line: positional arguments in order, then --name value / --flag.
 static void build_line(char* line, u32 cap) {
+    if (!cap) return;
     const CmdDesc* c = s_e.cmd;
-    u32 n = (u32)snprintf(line, cap, "%s", cmd_cli_name(c));
+    int w = snprintf(line, cap, "%s", cmd_cli_name(c));
+    u32 n = w < 0 ? 0 : (u32)w >= cap ? cap - 1 : (u32)w;
     char q[1200];
     for (u32 pass = 0; pass < 2; ++pass)
-        for (u32 i = 0; i < c->arg_count && i < MAX_ARGS && n < cap; ++i) {
+        for (u32 i = 0; i < c->arg_count && i < MAX_ARGS && n + 1 < cap; ++i) {
             const ArgDesc& a = c->args[i];
             const bool pos = (a.flags & ARGF_POSITIONAL) != 0;
             if ((pass == 0) != pos) continue;
             if (a.type == ARG_BOOL) {
-                if (s_e.flags[i]) n += (u32)snprintf(line + n, cap - n, " --%s", a.name);
+                if (s_e.flags[i]) {
+                    w = snprintf(line + n, cap - n, " --%s", a.name);
+                    if (w > 0) n = (u32)w >= cap - n ? cap - 1 : n + (u32)w;
+                }
                 continue;
             }
             if (!s_e.args[i][0] && !(pos && (a.flags & ARGF_REQUIRED))) continue;
             ui_quote(s_e.args[i], q, sizeof(q));
-            if (pos) n += (u32)snprintf(line + n, cap - n, " %s", q);
-            else n += (u32)snprintf(line + n, cap - n, " --%s %s", a.name, q);
+            w = pos ? snprintf(line + n, cap - n, " %s", q) : snprintf(line + n, cap - n, " --%s %s", a.name, q);
+            if (w > 0) n = (u32)w >= cap - n ? cap - 1 : n + (u32)w;
         }
 }
 

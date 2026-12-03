@@ -178,7 +178,7 @@ bool sea_elf_note(CtProbeIn* in, const u8** data, u64* size) {
         if (s.type != 7 /* SHT_NOTE */ || s.offset >= in->size || s.size > in->size - s.offset) continue;
         const u8* p = in->file + s.offset;
         u64 q = 0;
-        while (s.size - q >= 12) {
+        while (q <= s.size && s.size - q >= 12) {
             const u32 namesz = node_rd32(p + q), descsz = node_rd32(p + q + 4);
             const u64 name_off = q + 12, desc_off = name_off + ((namesz + 3ull) & ~3ull);
             if (desc_off > s.size || descsz > s.size - desc_off) break;
@@ -187,7 +187,9 @@ bool sea_elf_note(CtProbeIn* in, const u8** data, u64* size) {
                 *size = descsz;
                 return true;
             }
-            q = desc_off + ((descsz + 3ull) & ~3ull);
+            const u64 pad = (descsz + 3ull) & ~3ull;
+            if (pad > s.size - desc_off) break;
+            q = desc_off + pad;
         }
     }
     return false;

@@ -24,13 +24,14 @@ namespace {
 struct Tiano {
     const u8* src;
     u64 in_pos, in_end;
-    u8* dst;
+    DecBuf* out;
     u32 out_pos, out_size;
     u32 bit_buf, sub_bit_buf;
     u32 bit_count;
     u32 pad_bytes;                  // zero bytes supplied past the end of the input
     u32 block_size;
     bool bad;
+    bool nomem;
     u8 pbit;
     u16 left[NODES], right[NODES];
     u8 c_len[NC];
@@ -193,7 +194,7 @@ static bool read_c_len(Tiano* t) {
 static u32 decode_c(Tiano* t) {
     if (t->block_size == 0) {
         t->block_size = get_bits(t, 16);
-        if (!read_pt_len(t, NT, TBIT, 3) || !read_c_len(t) || !read_pt_len(t, MAXNP, t->pbit, ~0u)) {
+        if (t->block_size == 0 || !read_pt_len(t, NT, TBIT, 3) || !read_c_len(t) || !read_pt_len(t, MAXNP, t->pbit, ~0u)) {
             t->bad = true;
             return 0;
         }
@@ -216,15 +217,26 @@ static void decode(Tiano* t) {
         const u32 c = decode_c(t);
         if (t->bad) return;
         if (c < 256) {
-            t->dst[t->out_pos++] = (u8)c;
+            if (t->out_pos >= t->out->cap && !dec_reserve(t->out, (u64)t->out_pos + 1, t->out_size)) {
+                t->nomem = true;
+                return;
+            }
+            t->out->data[t->out_pos++] = (u8)c;
             continue;
         }
         const u32 len = c - (256 - THRESHOLD);
         const u32 dist = decode_p(t) + 1;
         if (t->bad) return;
         if (dist > t->out_pos) { t->bad = true; return; }
+        const u32 rem = t->out_size - t->out_pos;
+        const u32 take = len < rem ? len : rem;
+        if ((u64)t->out_pos + take > t->out->cap && !dec_reserve(t->out, (u64)t->out_pos + take, t->out_size)) {
+            t->nomem = true;
+            return;
+        }
+        u8* dst = t->out->data;
         u32 from = t->out_pos - dist;
-        for (u32 k = 0; k < len && t->out_pos < t->out_size; ++k) t->dst[t->out_pos++] = t->dst[from++];
+        for (u32 k = 0; k < take; ++k) dst[t->out_pos++] = dst[from++];
     }
 }
 
@@ -242,22 +254,24 @@ u8 efi_decompress(const u8* src, u64 n, bool tiano, u64 cap, DecBuf* out) {
     if (!efi_decompress_info(src, n, &orig)) return DEC_BAD;
     u32 comp = 0;
     memcpy(&comp, src, 4);
+    if (comp == 0 && orig > 0) return DEC_BAD;
     const u64 want = orig < cap ? orig : cap;
-    if (want && !dec_reserve(out, want, want)) return DEC_NOMEM;
     if (want == 0) return orig == 0 ? DEC_OK : DEC_LIMIT;
     Tiano* t = (Tiano*)calloc(1, sizeof(Tiano));
     if (!t) return DEC_NOMEM;
     t->src = src + 8;
     t->in_pos = 0;
     t->in_end = comp;
-    t->dst = out->data;
+    t->out = out;
     t->out_size = (u32)want;
     t->pbit = tiano ? 5 : 4;
     fill_buf(t, BITBUFSIZ);
     decode(t);
     out->size = t->out_pos;
     const bool bad = t->bad;
+    const bool nomem = t->nomem;
     free(t);
+    if (nomem) return DEC_NOMEM;
     if (bad) return DEC_BAD;
     return want < orig ? DEC_LIMIT : DEC_OK;
 }

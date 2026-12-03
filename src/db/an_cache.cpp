@@ -264,6 +264,7 @@ bool validate(const Analysis* a, u32 mem) {
         if ((u64)f.first_block + f.block_count > a->block_count || f.start >= mem || f.end > mem || f.isa >= ISA_COUNT) return false;
         if (f.block_count && f.entry_block >= a->block_count) return false;
     }
+    if (a->xref_count && !a->xrefs_by_from) return false;
     for (u32 i = 0; i < a->xref_count; ++i)
         if (a->xrefs_by_from[i] >= a->xref_count || a->xrefs[i].from >= mem || a->xrefs[i].to >= mem) return false;
     for (u32 i = 0; i < a->string_count; ++i) {
@@ -516,10 +517,15 @@ bool an_cache_read(const Program* p, const u8* data, u64 size, const u8 key[32],
             memcpy((u8*)out + r.arr_off, data + d.offset, r.elem);
             continue;
         }
-        if (r.count_kind == CNT_MEM && d.present && n != p->img.mem_size) return fail("cached analysis is for another image size");
-        if (r.count_kind == CNT_SHARED && d.present && n != field<u32>(out, r.count_off)) return fail("corrupt cached analysis counts");
+        if (!d.present) {
+            if (n != 0) return fail("corrupt cached analysis table");
+            if (r.count_kind == CNT_SHARED && r.id == 7 && field<u32>(out, r.count_off) != 0)
+                return fail("corrupt cached analysis counts");
+            continue;
+        }
+        if (r.count_kind == CNT_MEM && n != p->img.mem_size) return fail("cached analysis is for another image size");
+        if (r.count_kind == CNT_SHARED && n != field<u32>(out, r.count_off)) return fail("corrupt cached analysis counts");
         if (r.count_kind == CNT_FIELD) field<u32>(out, r.count_off) = n;
-        if (!d.present) continue;
         u8* dst = (u8*)arena_push(&out->arena, (u64)(n ? n : 1) * r.elem, 16);
         if (!dst) return fail("out of memory");
         memcpy(dst, data + d.offset, (size_t)n * r.elem);

@@ -337,6 +337,8 @@ int ct_run_prec(const CTree* t, u32 run) {
 // ---- declaration placement ----
 
 namespace {
+constexpr u32 CT_MAX_DEPTH = 256;
+
 struct DeclWalk {
     CTree* t;
     Vec<u32> pre, post;             // per node: preorder number, end of its subtree
@@ -345,13 +347,14 @@ struct DeclWalk {
 };
 }  // namespace
 
-static void number(DeclWalk* w, u32 n, u8 eh) {
+static void number(DeclWalk* w, u32 n, u8 eh, u32 depth = 0) {
     w->pre.data[n] = w->order.count;
     w->eh.data[n] = eh;
     vec_push(&w->order, n);
     const u8 k = w->t->nodes.data[n].kind;
     const u8 inner = eh | (k == CS_TRY ? 1 : 0) | (k == CS_HANDLER ? 2 : 0);
-    for (u32 c = w->t->nodes.data[n].first; c != NONE; c = w->t->nodes.data[c].next) number(w, c, inner);
+    if (depth < CT_MAX_DEPTH)
+        for (u32 c = w->t->nodes.data[n].first; c != NONE; c = w->t->nodes.data[c].next) number(w, c, inner, depth + 1);
     w->post.data[n] = w->order.count;
 }
 
@@ -367,7 +370,7 @@ static u32 lca(const DeclWalk* w, u32 a, u32 b) {
     const CTree* t = w->t;
     if (a == NONE) return b;
     if (b == NONE) return a;
-    while (!(w->pre.data[a] <= w->pre.data[b] && w->post.data[b] <= w->post.data[a])) a = t->nodes.data[a].parent;
+    while (a != NONE && !(w->pre.data[a] <= w->pre.data[b] && w->post.data[b] <= w->post.data[a])) a = t->nodes.data[a].parent;
     return a;
 }
 
@@ -678,6 +681,7 @@ static bool is_jump(const CNode& c) {
 static void p_node(Printer* p, u32 n, u32 depth, bool first);
 
 static void p_children(Printer* p, u32 n, u32 depth) {
+    if (depth > CT_MAX_DEPTH) return;
     bool first = true;
     for (u32 c = ct_first_live(p->t, n); c != NONE; c = ct_next_live(p->t, c)) {
         const CNode& cn = p->t->nodes.data[c];
@@ -739,56 +743,61 @@ static void p_open(Printer* p) { p_tok(p, DTK_SPACE, p->s_sp); p_tok(p, DTK_PUNC
 
 // if (c) ... with its else chain; `depth` is the indentation of the `if` line, already printed up to "if".
 static void p_if_chain(Printer* p, u32 n, u32 depth) {
+    if (depth > CT_MAX_DEPTH) return;
     CTree* t = p->t;
-    const CNode& c = t->nodes.data[n];
-    p_str(p, DTK_KEYWORD, "if");
-    p_tok(p, DTK_SPACE, p->s_sp);
-    p_str(p, DTK_PUNCT, "(");
-    p_run(p, c.e[0]);
-    p_str(p, DTK_PUNCT, ")");
-    p_range(p, c.lo, c.hi);
-    const u32 els = ct_next_live(t, n);
-    const bool has_else = els != NONE && t->nodes.data[els].kind == CS_ELSE;
-    const u32 only = ct_live_count(t, n) == 1 ? ct_first_live(t, n) : NONE;
-    if (!has_else && only != NONE && is_jump(t->nodes.data[only]) && !(c.flags & CSF_BRACES) && !t->il) {
+    for (;;) {
+        const CNode& c = t->nodes.data[n];
+        p_str(p, DTK_KEYWORD, "if");
         p_tok(p, DTK_SPACE, p->s_sp);
-        p_simple(p, only);
-        p_nl(p);
-        return;
-    }
-    if (t->il && !has_else && only != NONE && t->nodes.data[only].kind == CS_GOTO) {
-        p_tok(p, DTK_SPACE, p->s_sp);
-        p_simple(p, only);
-        p_nl(p);
-        return;
-    }
-    p_open(p);
-    p_children(p, n, depth + 1);
-    p_ind(p, depth);
-    p_tok(p, DTK_PUNCT, p->s_close);
-    if (has_else) {
-        p_tok(p, DTK_SPACE, p->s_sp);
-        p_str(p, DTK_KEYWORD, "else");
-        // else { if ... [else ...] } -> else if
-        const u32 e0 = ct_first_live(t, els);
-        const u32 e1 = e0 != NONE ? ct_next_live(t, e0) : NONE;
-        const bool chain = (t->nodes.data[els].flags & CSF_CHAIN) && e0 != NONE && t->nodes.data[e0].kind == CS_IF &&
-                           (e1 == NONE || (t->nodes.data[e1].kind == CS_ELSE && ct_next_live(t, e1) == NONE));
-        if (chain) {
+        p_str(p, DTK_PUNCT, "(");
+        p_run(p, c.e[0]);
+        p_str(p, DTK_PUNCT, ")");
+        p_range(p, c.lo, c.hi);
+        const u32 els = ct_next_live(t, n);
+        const bool has_else = els != NONE && t->nodes.data[els].kind == CS_ELSE;
+        const u32 only = ct_live_count(t, n) == 1 ? ct_first_live(t, n) : NONE;
+        if (!has_else && only != NONE && is_jump(t->nodes.data[only]) && !(c.flags & CSF_BRACES) && !t->il) {
             p_tok(p, DTK_SPACE, p->s_sp);
-            t->nodes.data[e0].flags |= CSF_BRACES;
-            p_if_chain(p, e0, depth);
+            p_simple(p, only);
+            p_nl(p);
+            return;
+        }
+        if (t->il && !has_else && only != NONE && t->nodes.data[only].kind == CS_GOTO) {
+            p_tok(p, DTK_SPACE, p->s_sp);
+            p_simple(p, only);
+            p_nl(p);
             return;
         }
         p_open(p);
-        p_children(p, els, depth + 1);
+        p_children(p, n, depth + 1);
         p_ind(p, depth);
         p_tok(p, DTK_PUNCT, p->s_close);
+        if (has_else) {
+            p_tok(p, DTK_SPACE, p->s_sp);
+            p_str(p, DTK_KEYWORD, "else");
+            // else { if ... [else ...] } -> else if
+            const u32 e0 = ct_first_live(t, els);
+            const u32 e1 = e0 != NONE ? ct_next_live(t, e0) : NONE;
+            const bool chain = (t->nodes.data[els].flags & CSF_CHAIN) && e0 != NONE && t->nodes.data[e0].kind == CS_IF &&
+                               (e1 == NONE || (t->nodes.data[e1].kind == CS_ELSE && ct_next_live(t, e1) == NONE));
+            if (chain) {
+                p_tok(p, DTK_SPACE, p->s_sp);
+                t->nodes.data[e0].flags |= CSF_BRACES;
+                n = e0;
+                continue;
+            }
+            p_open(p);
+            p_children(p, els, depth + 1);
+            p_ind(p, depth);
+            p_tok(p, DTK_PUNCT, p->s_close);
+        }
+        p_nl(p);
+        return;
     }
-    p_nl(p);
 }
 
 static void p_node(Printer* p, u32 n, u32 depth, bool first) {
+    if (depth > CT_MAX_DEPTH) return;
     CTree* t = p->t;
     const CNode& c = t->nodes.data[n];
     if ((c.flags & CSF_BLANK) && !first && !t->il) p_nl(p);
@@ -937,20 +946,21 @@ static void p_node(Printer* p, u32 n, u32 depth, bool first) {
     }
 }
 
-static void mark_labels(Printer* p, u32 n) {
+static void mark_labels(Printer* p, u32 n, u32 depth = 0) {
+    if (depth > CT_MAX_DEPTH) return;
     const CTree* t = p->t;
     for (u32 c = t->nodes.data[n].first; c != NONE; c = t->nodes.data[c].next) {
         const CNode& cn = t->nodes.data[c];
         if (cn.kind == CS_GOTO && cn.target != NONE) {
             if (cn.target >= p->label_used.count) {
                 const u32 old = p->label_used.count;
-                vec_reserve(&p->label_used, cn.target + 1);
+                if (!vec_reserve(&p->label_used, cn.target + 1)) continue;
                 memset(p->label_used.data + old, 0, cn.target + 1 - old);
                 p->label_used.count = cn.target + 1;
             }
             p->label_used.data[cn.target] = 1;
         }
-        mark_labels(p, c);
+        mark_labels(p, c, depth + 1);
     }
 }
 

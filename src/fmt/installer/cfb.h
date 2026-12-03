@@ -37,6 +37,7 @@ struct CfbFile {
     const u8* ministream; u64 ministream_size;
     CfbEntry* entries; u32 entry_count;
     u32* order; u32 order_count;    // reachable entries: each storage's children in tree order, storages expanded after
+    mutable u64 copy_used;          // cumulative bytes copied for non-contiguous / mini chains
     char warnings[256];
 };
 

@@ -13,6 +13,9 @@
 #include <string.h>
 
 static constexpr u32 MAX_FUNCS = 4u << 20;
+static constexpr u32 MAX_FUNC_NAME = 4096;
+static constexpr u32 MAX_POOL_BYTES = 128u << 20;
+static constexpr u32 MAX_SCAN_CANDIDATES = 16;
 
 static u8 version_of(u32 magic) {
     switch (magic) {
@@ -88,12 +91,17 @@ static bool pcvalue(const GoPcln* g, u64 off, u64 entry, u64 target, i32* out) {
     return false;
 }
 
-// NUL-terminated string at data[off], or null.
-static const char* table_str(const GoPcln* g, u64 off, u32* len) {
+// NUL-terminated string at data[off], or null. When max_len > 0, scans at most max_len bytes and truncates if longer.
+static const char* table_str(const GoPcln* g, u64 off, u32* len, u32 max_len = 0) {
     if (off >= g->size) return nullptr;
     const u8* p = g->data + off;
-    const u8* nul = (const u8*)memchr(p, 0, (size_t)(g->size - off));
-    if (!nul) return nullptr;
+    const u64 rem = g->size - off;
+    const u64 scan = max_len && rem > max_len ? (u64)max_len : rem;
+    const u8* nul = (const u8*)memchr(p, 0, (size_t)scan);
+    if (!nul) {
+        if (max_len && rem > max_len) { *len = max_len; return (const char*)p; }
+        return nullptr;
+    }
     *len = (u32)(nul - p);
     return (const char*)p;
 }
@@ -126,7 +134,8 @@ struct Pool {
 }  // namespace
 
 static u32 pool_add(Pool* p, const char* s, u32 len) {
-    if (!len) return 0;
+    if (!len || p->oom) return 0;
+    if (len >= 0xFFFFFFFFu - p->s.count || p->s.count + len + 1 > MAX_POOL_BYTES) { p->oom = true; return 0; }
     if (!vec_reserve(&p->s, p->s.count + len + 1)) { p->oom = true; return 0; }
     const u32 off = p->s.count;
     memcpy(p->s.data + off, s, len);
@@ -135,11 +144,13 @@ static u32 pool_add(Pool* p, const char* s, u32 len) {
     return off;
 }
 
-static u32 pool_add_cached(Pool* p, const GoPcln* g, u64 off) {
+static u32 pool_add_cached(Pool* p, const GoPcln* g, u64 off, u32 max_len = MAX_FUNC_NAME) {
+    if (p->oom || off >= g->size) return 0;
     if (p->count * 2 >= p->cap) {
+        if (p->cap >= (1u << 28)) { p->oom = true; return 0; }
         const u32 cap = p->cap ? p->cap * 2 : 1024;
         u64* k = (u64*)calloc(cap, sizeof(u64));
-        u32* v = (u32*)malloc(cap * sizeof(u32));
+        u32* v = (u32*)malloc((size_t)cap * sizeof(u32));
         if (!k || !v) { free(k); free(v); p->oom = true; return 0; }
         for (u32 i = 0; i < p->cap; ++i) {
             if (!p->keys[i]) continue;
@@ -161,7 +172,7 @@ static u32 pool_add_cached(Pool* p, const GoPcln* g, u64 off) {
         h = (h + 1) & (p->cap - 1);
     }
     u32 len = 0;
-    const char* s = table_str(g, off, &len);
+    const char* s = table_str(g, off, &len, max_len);
     const u32 v = s ? pool_add(p, s, len) : 0;
     p->keys[h] = key;
     p->vals[h] = v;
@@ -216,6 +227,21 @@ bool gopcln_parse(GoPcln* g, const u8* data, u64 size, u64 va, u64 text_start) {
     const u64 name_base = g->version == GOPCLN_12 ? 0 : g->funcname_off;
     g->end_pc = entry_base + rdN(data + functab + nfunc * entry_size, esz);
 
+    const u32 fe = g->version >= GOPCLN_118 ? 4 : ps;
+    const u64 need = fe + 4 * 7 + (g->version >= GOPCLN_116 ? 4 : 0) + (g->version >= GOPCLN_120 ? 4 : 0) + 4;
+    // Validate the first _func entries before committing large allocations for nfunc entries.
+    const u64 probe = nfunc < 64 ? nfunc : 64;
+    bool probe_ok = false;
+    for (u64 i = 0; i < probe; ++i) {
+        const u8* e = data + functab + i * entry_size;
+        const u64 raw_fo = rdN(e + esz, esz);
+        if (raw_fo > size || func_base > size - raw_fo) continue;
+        const u64 fo = func_base + raw_fo;
+        if (size - fo < need) continue;
+        if (rdN(data + fo, fe) == rdN(e, esz)) { probe_ok = true; break; }
+    }
+    if (!probe_ok) return false;
+
     if (!arena_init(&g->arena, 4 * GiB)) return false;
     GoFunc* funcs = arena_push_array<GoFunc>(&g->arena, nfunc);
     Pool pool = {};
@@ -226,12 +252,12 @@ bool gopcln_parse(GoPcln* g, const u8* data, u64 size, u64 va, u64 text_start) {
         GoFunc f = {};
         f.entry = entry_base + rdN(e, esz);
         f.end = entry_base + rdN(e + entry_size, esz);
-        const u64 fo = func_base + rdN(e + esz, esz);
+        const u64 raw_fo = rdN(e + esz, esz);
+        if (raw_fo > size || func_base > size - raw_fo) { ++bad; continue; }
+        const u64 fo = func_base + raw_fo;
         // _func: entry (ptr-size, 1.18+: u32), nameoff, args, frame / deferreturn, pcsp, pcfile, pcln, npcdata,
         // [1.16+] cuOffset, [1.20+] startLine, funcID, flag, pad, nfuncdata.
-        const u32 fe = g->version >= GOPCLN_118 ? 4 : ps;
-        const u64 need = fe + 4 * 7 + (g->version >= GOPCLN_116 ? 4 : 0) + (g->version >= GOPCLN_120 ? 4 : 0) + 4;
-        if (fo > size || size - fo < need) { ++bad; continue; }
+        if (size - fo < need) { ++bad; continue; }
         const u8* p = data + fo;
         if (rdN(p, fe) != rdN(e, esz)) { ++bad; continue; }      // _func.entry must match the functab
         const i32 nameoff = (i32)rdN(p + fe, 4);
@@ -245,15 +271,14 @@ bool gopcln_parse(GoPcln* g, const u8* data, u64 size, u64 va, u64 text_start) {
         if (g->version >= GOPCLN_120) { f.start_line = (u32)rdN(p + tail, 4); tail += 4; }
         if (g->version >= GOPCLN_116) { f.func_id = p[tail]; f.flag = p[tail + 1]; }
         if (nameoff >= 0) {
-            u32 len = 0;
-            const char* s = table_str(g, name_base + (u64)nameoff, &len);
-            if (s) f.name = pool_add(&pool, s, len);
+            const u64 noff = name_base + (u64)nameoff;
+            if (noff >= name_base && noff < size) f.name = pool_add_cached(&pool, g, noff, MAX_FUNC_NAME);
         }
         i32 v;
         if (pcvalue(g, f.pcln, f.entry, f.entry, &v) && v > 0) f.line = (u32)v;
         if (pcvalue(g, f.pcfile, f.entry, f.entry, &v)) {
             const u64 fo2 = file_off(g, &f, v);
-            if (fo2 != ~0ull) f.file = pool_add_cached(&pool, g, fo2);
+            if (fo2 != ~0ull) f.file = pool_add_cached(&pool, g, fo2, MAX_FUNC_NAME);
         }
         if (n && f.entry < funcs[n - 1].entry) ++bad;         // must be sorted
         funcs[n++] = f;
@@ -315,14 +340,20 @@ bool gopcln_open_file(GoPcln* g, const u8* file, u64 size) {
     }
     // No dedicated section (PE, stripped section names): scan the read-only data sections for the magic.
     static const char* const names[] = { ".rdata", ".rodata", ".data.rel.ro", ".noptrdata", ".data", ".text" };
+    u32 attempts = 0;
     for (const char* name : names) {
+        if (attempts >= MAX_SCAN_CANDIDATES) break;
         DwSection s;
         if (!dwarf_find_section(file, size, name, &s)) continue;
-        for (u64 o = gopcln_find(s.data, s.size); o != ~0ull; o = gopcln_find(s.data, s.size, o + 4))
+        for (u64 o = gopcln_find(s.data, s.size); o != ~0ull && attempts < MAX_SCAN_CANDIDATES; o = gopcln_find(s.data, s.size, o + 4)) {
+            ++attempts;
             if (gopcln_parse(g, s.data + o, s.size - o, s.addr + o, text)) return true;
+        }
     }
-    for (u64 o = gopcln_find(file, size); o != ~0ull; o = gopcln_find(file, size, o + 4))
+    for (u64 o = gopcln_find(file, size); o != ~0ull && attempts < MAX_SCAN_CANDIDATES; o = gopcln_find(file, size, o + 4)) {
+        ++attempts;
         if (gopcln_parse(g, file + o, size - o, 0, text)) return true;
+    }
     return false;
 }
 

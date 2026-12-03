@@ -14,6 +14,7 @@ u32 rd32(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 
 template <class T> bool apush(Arena* a, T** data, u32* count, u32* cap, const T& x) {
     if (*count == *cap) {
+        if (*cap > 0x7FFFFFFFu) return false;
         const u32 n = *cap ? *cap * 2 : 64;
         T* p = arena_push_array<T>(a, n);
         if (!p) return false;
@@ -26,6 +27,7 @@ template <class T> bool apush(Arena* a, T** data, u32* count, u32* cap, const T&
 }
 
 constexpr u32 MAX_ENTRIES = 1u << 22;
+constexpr u32 MAX_MAPS = 1u << 22;
 
 struct Parse {
     ArscTable* t;
@@ -49,6 +51,7 @@ u32 config_index(Parse* P, const char* name) {
 }
 
 void read_entry(Parse* P, const u8* c, u32 size, u32 at, u32 id, u32 cfg, u32 pkg) {
+    if (P->t->entry_count >= MAX_ENTRIES) return;
     if (at + 8 > size) { P->warn("entry past its chunk", at); return; }
     const u8* e = c + at;
     ArscEntry x = {};
@@ -70,6 +73,7 @@ void read_entry(Parse* P, const u8* c, u32 size, u32 at, u32 id, u32 cfg, u32 pk
             const u32 count = rd32(e + 12);
             x.first_map = P->t->map_count;
             for (u32 i = 0; i < count && i < 65536; ++i) {
+                if (P->t->map_count >= MAX_MAPS) break;
                 const u64 m = (u64)at + esize + (u64)i * 12;
                 if (m + 12 > size) { P->warn("bag past its chunk", at); break; }
                 ArscMap mp = {};
@@ -86,7 +90,7 @@ void read_entry(Parse* P, const u8* c, u32 size, u32 at, u32 id, u32 cfg, u32 pk
             x.value.data = rd32(c + v + 4);
         }
     }
-    if (P->t->entry_count < MAX_ENTRIES) apush(P->arena, &P->t->entries, &P->t->entry_count, &P->entry_cap, x);
+    apush(P->arena, &P->t->entries, &P->t->entry_count, &P->entry_cap, x);
 }
 
 void read_type(Parse* P, const u8* c, u32 size, u32 pkg_index, u32 pkg_id) {
@@ -100,7 +104,7 @@ void read_type(Parse* P, const u8* c, u32 size, u32 pkg_index, u32 pkg_id) {
     const bool sparse = flags & 1, off16 = (flags & 2) != 0;
     const u32 item = sparse ? 4 : off16 ? 2 : 4;
     if ((u64)hsize + (u64)count * item > size || entries_start > size) { P->warn("type entry table past its chunk", 0); return; }
-    for (u32 i = 0; i < count && i < 65536; ++i) {
+    for (u32 i = 0; i < count && i < 65536 && P->t->entry_count < MAX_ENTRIES; ++i) {
         const u8* o = c + hsize + (u64)i * item;
         u32 idx = i, off;
         if (sparse) { idx = rd16(o); off = rd16(o + 2) * 4u; }

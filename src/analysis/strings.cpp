@@ -43,7 +43,10 @@ static u32 utf16_len(const u8* mem, Rva rva, Rva end) {
 }
 
 static bool add_string(Builder* b, Rva rva, u32 len, u8 enc) {
-    const u32 bytes = (len + 1) * (enc == STR_UTF16 ? 2 : 1);
+    if (rva >= b->img->mem_size) return false;
+    const u64 need = ((u64)len + 1) * (enc == STR_UTF16 ? 2u : 1u);
+    const u32 avail = b->img->mem_size - rva;
+    const u32 bytes = need > avail ? avail : (u32)need;
     for (u32 k = 0; k < bytes; ++k) b->bytes[rva + k] |= BF_STRING;
     return vec_push(&b->strings, StrLit{ rva, len, enc });
 }
@@ -70,7 +73,7 @@ static bool add_user_strings(Builder* b) {
         if (wide) while (r + n * 2 + 1 < end && n < MAX_CHARS && (mem[r + n * 2] | mem[r + n * 2 + 1])) ++n;
         else while (r + n < end && n < MAX_CHARS && mem[r + n]) ++n;
         u32 bytes = (n + 1) * (wide ? 2 : 1);
-        if (r + bytes > end) bytes = end - r;           // no terminator inside the given size
+        if (bytes > end - r) bytes = end - r;           // no terminator inside the given size
         if (n && !any_string(b->bytes, r, bytes) && !add_string(b, r, n, wide ? STR_UTF16 : STR_ASCII)) return false;
     }
     return true;

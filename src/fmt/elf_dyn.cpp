@@ -17,6 +17,9 @@ enum : u64 {
 };
 
 static constexpr u32 MAX_DYNSYMS = 1u << 24;
+static constexpr u32 MAX_RELOCS = 1u << 22;
+static constexpr u32 MAX_SYMTAB_SYMS = 1u << 22;
+static constexpr u32 MAX_STARTS = 1u << 22;
 static constexpr u32 MAX_NEEDED = 4096;
 
 namespace {
@@ -312,9 +315,9 @@ static void apply_dyn_rel(ElfCtx* c, const ElfRel& r, bool rela, View syms, View
     }
 }
 
-static void apply_rel_table(ElfCtx* c, View tab, bool rela, View syms, View strs) {
+static void apply_rel_table(ElfCtx* c, View tab, bool rela, View syms, View strs, u32* total) {
     const u64 esz = elf_rel_size(c, rela), n = tab.n / esz;
-    for (u64 i = 0; i < n && i < (1u << 26); ++i) {
+    for (u64 i = 0; i < n && *total < MAX_RELOCS; ++i, ++*total) {
         ElfRel r;
         if (!elf_read_rel(c, tab, i, rela, &r)) break;
         apply_dyn_rel(c, r, rela, syms, strs);
@@ -322,37 +325,41 @@ static void apply_rel_table(ElfCtx* c, View tab, bool rela, View syms, View strs
 }
 
 // DT_RELR: packed relative relocations (addresses and bitmaps of following words).
-static void apply_relr(ElfCtx* c, View tab) {
+static void apply_relr(ElfCtx* c, View tab, u32* total) {
     const u32 w = c->ptr;
     u64 where = 0;
-    for (u64 off = 0; off + w <= tab.n; off += w) {
+    for (u64 off = 0; off + w <= tab.n && *total < MAX_RELOCS; off += w) {
         const u64 e = w == 8 ? rd_u64(tab, off) : rd_u32(tab, off);
         if (!(e & 1)) {
             const Rva r = image_rva(c->img, e);
             if (r != RVA_NONE) vec_push(&c->relocs, r);
+            ++*total;
             where = e + w;
             continue;
         }
-        for (u32 bit = 1; bit < w * 8; ++bit)
+        for (u32 bit = 1; bit < w * 8 && *total < MAX_RELOCS; ++bit)
             if ((e >> bit) & 1) {
                 const Rva r = image_rva(c->img, where + (u64)(bit - 1) * w);
                 if (r != RVA_NONE) vec_push(&c->relocs, r);
+                ++*total;
             }
         where += (u64)(w * 8 - 1) * w;
     }
 }
 
 static void load_relocs(ElfCtx* c, const Dyn* d, bool have_dyn) {
+    u32 total = 0;
     if (have_dyn) {
-        if (d->has[DT_RELA]) apply_rel_table(c, mem_va(c, d->v[DT_RELA], d->v[DT_RELASZ]), true, c->dynsym, c->dynstr);
-        if (d->has[DT_REL]) apply_rel_table(c, mem_va(c, d->v[DT_REL], d->v[DT_RELSZ]), false, c->dynsym, c->dynstr);
+        if (d->has[DT_RELA]) apply_rel_table(c, mem_va(c, d->v[DT_RELA], d->v[DT_RELASZ]), true, c->dynsym, c->dynstr, &total);
+        if (d->has[DT_REL]) apply_rel_table(c, mem_va(c, d->v[DT_REL], d->v[DT_RELSZ]), false, c->dynsym, c->dynstr, &total);
         if (d->has[DT_JMPREL])
-            apply_rel_table(c, mem_va(c, d->v[DT_JMPREL], d->v[DT_PLTRELSZ]), d->v[DT_PLTREL] == DT_RELA, c->dynsym, c->dynstr);
-        if (d->has[DT_RELR]) apply_relr(c, mem_va(c, d->v[DT_RELR], d->v[DT_RELRSZ]));
+            apply_rel_table(c, mem_va(c, d->v[DT_JMPREL], d->v[DT_PLTRELSZ]), d->v[DT_PLTREL] == DT_RELA, c->dynsym, c->dynstr, &total);
+        if (d->has[DT_RELR]) apply_relr(c, mem_va(c, d->v[DT_RELR], d->v[DT_RELRSZ]), &total);
+        if (total >= MAX_RELOCS) img_warn(c->img, "relocations truncated at %u", MAX_RELOCS);
         return;
     }
     // No dynamic section (static executables): allocated relocation sections, e.g. .rela.plt with IRELATIVE.
-    for (u32 i = 1; i < c->shnum; ++i) {
+    for (u32 i = 1; i < c->shnum && total < MAX_RELOCS; ++i) {
         const ElfSh& s = c->sh[i];
         if ((s.type != SHT_RELA && s.type != SHT_REL) || !(s.flags & SHF_ALLOC)) continue;
         View syms = {}, strs = {};
@@ -360,8 +367,9 @@ static void load_relocs(ElfCtx* c, const Dyn* d, bool have_dyn) {
             syms = elf_section_view(c, s.link);
             if (c->sh[s.link].link < c->shnum) strs = elf_section_view(c, c->sh[s.link].link);
         }
-        apply_rel_table(c, elf_section_view(c, i), s.type == SHT_RELA, syms, strs);
+        apply_rel_table(c, elf_section_view(c, i), s.type == SHT_RELA, syms, strs, &total);
     }
+    if (total >= MAX_RELOCS) img_warn(c->img, "relocations truncated at %u", MAX_RELOCS);
 }
 
 // ---- PLT stubs ------------------------------------------------------------------------------------------------
@@ -444,8 +452,8 @@ static void add_start_va(ElfCtx* c, u64 va) {
     if (va && r != RVA_NONE && image_is_exec(c->img, r)) vec_push(&c->starts, r);
 }
 
-static void add_ptr_array(ElfCtx* c, Rva at, u64 size) {
-    for (u64 off = 0; off + c->ptr <= size && off < (1u << 24); off += c->ptr) {
+static void add_ptr_array(ElfCtx* c, Rva at, u64 size, u32* total) {
+    for (u64 off = 0; off + c->ptr <= size && *total < MAX_STARTS; off += c->ptr, ++*total) {
         u64 va = 0;
         if (!image_read_ptr(c->img, (Rva)(at + off), &va)) break;
         if (c->ptr == 4) va &= 0xFFFFFFFFull;
@@ -454,19 +462,20 @@ static void add_ptr_array(ElfCtx* c, Rva at, u64 size) {
 }
 
 static void load_init_fini(ElfCtx* c, const Dyn* d) {
+    u32 total = 0;
     if (d->has[DT_INIT]) add_start_va(c, d->v[DT_INIT]);
     if (d->has[DT_FINI]) add_start_va(c, d->v[DT_FINI]);
     const u64 arrays[3][2] = { { DT_INIT_ARRAY, DT_INIT_ARRAYSZ }, { DT_FINI_ARRAY, DT_FINI_ARRAYSZ }, { DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ } };
     for (const auto& a : arrays) {
-        if (!d->has[a[0]]) continue;
+        if (!d->has[a[0]] || total >= MAX_STARTS) continue;
         const Rva r = image_rva(c->img, d->v[a[0]]);
-        if (r != RVA_NONE) add_ptr_array(c, r, d->v[a[1]]);
+        if (r != RVA_NONE) add_ptr_array(c, r, d->v[a[1]], &total);
     }
-    for (u32 i = 1; i < c->shnum; ++i) {
+    for (u32 i = 1; i < c->shnum && total < MAX_STARTS; ++i) {
         const ElfSh& s = c->sh[i];
         if (s.type != SHT_INIT_ARRAY && s.type != SHT_FINI_ARRAY && s.type != SHT_PREINIT_ARRAY) continue;
         const Rva r = image_rva(c->img, s.addr);
-        if (r != RVA_NONE) add_ptr_array(c, r, s.size);
+        if (r != RVA_NONE) add_ptr_array(c, r, s.size, &total);
     }
 }
 
@@ -502,13 +511,15 @@ void elf_load_dynamic(ElfCtx* c) {
 // ---- .symtab --------------------------------------------------------------------------------------------------
 
 void elf_load_symtabs(ElfCtx* c) {
-    for (u32 t = 1; t < c->shnum; ++t) {
+    u32 total = 0;
+    for (u32 t = 1; t < c->shnum && total < MAX_SYMTAB_SYMS; ++t) {
         if (c->sh[t].type != SHT_SYMTAB) continue;
         const View tab = elf_section_view(c, t);
         const View strs = c->sh[t].link < c->shnum ? elf_section_view(c, c->sh[t].link) : View{};
         const u64 n = tab.n / elf_sym_size(c);
-        c->info->symtab_count += (u32)n;
-        for (u64 i = 1; i < n && i < MAX_DYNSYMS; ++i) {
+        const u64 add = n < MAX_SYMTAB_SYMS ? n : MAX_SYMTAB_SYMS;
+        c->info->symtab_count += (u32)(add < (0xFFFFFFFFu - c->info->symtab_count) ? add : (0xFFFFFFFFu - c->info->symtab_count));
+        for (u64 i = 1; i < n && total < MAX_SYMTAB_SYMS; ++i, ++total) {
             ElfSym s;
             if (!elf_read_sym(c, tab, i, &s)) break;
             const u8 type = s.info & 15, bind = s.info >> 4;
@@ -524,6 +535,7 @@ void elf_load_symtabs(ElfCtx* c) {
             elf_add_sym(c, rva, (u32)s.size, view_str(strs, s.name, 4096), kind, global);
         }
     }
+    if (total >= MAX_SYMTAB_SYMS) img_warn(c->img, "symbol table truncated at %u entries", MAX_SYMTAB_SYMS);
 }
 
 // ---- main from _start ------------------------------------------------------------------------------------------

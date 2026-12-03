@@ -116,18 +116,31 @@ const Vtable* an_vtable_at(const Analysis* a, Rva rva) {
     return lo < a->rtti.vtable_count && a->rtti.vtables[lo].rva == rva ? &a->rtti.vtables[lo] : nullptr;
 }
 
-static bool rtti_is_base_rec(const RttiTables& r, u32 derived, u32 base, u32 depth) {
+static bool rtti_is_base_rec(const RttiTables& r, u32 derived, u32 base, u32 depth, u32* budget, u32* visited, u32* nvisited) {
     if (derived == base || depth > 16 || derived >= r.class_count || base >= r.class_count) return false;
+    if (!*budget) return false;
+    for (u32 v = 0; v < *nvisited; ++v)
+        if (visited[v] == derived) return false;
+    --(*budget);
+    if (*nvisited < 512) visited[(*nvisited)++] = derived;
     const RttiClass& k = r.classes[derived];
-    for (u32 i = 1; i < k.base_count && k.first_base + i < r.base_count; ++i) {
+    for (u32 i = 1; i < k.base_count && (u64)k.first_base + i < r.base_count && *budget; ++i) {
         const u32 bc = r.bases[k.first_base + i].cls;
-        if (bc == base || rtti_is_base_rec(r, bc, base, depth + 1)) return true;
+        if (bc == base) return true;
+        if (bc == derived) continue;
+        if (rtti_is_base_rec(r, bc, base, depth + 1, budget, visited, nvisited)) return true;
     }
     return false;
 }
 
+static bool rtti_is_base(const RttiTables& r, u32 derived, u32 base) {
+    u32 budget = 512, nvisited = 0;
+    u32 visited[512];
+    return rtti_is_base_rec(r, derived, base, 0, &budget, visited, &nvisited);
+}
+
 bool an_rtti_is_base(const Analysis* a, u32 derived, u32 base) {
-    return a && rtti_is_base_rec(a->rtti, derived, base, 0);
+    return a && rtti_is_base(a->rtti, derived, base);
 }
 
 // Extracts the bare class name from a C type string ("const struct geo::Shape *" -> "geo::Shape").
@@ -265,20 +278,20 @@ bool an_rtti_method_name(const Analysis* a, Rva target, char* out, u32 cap) {
 
 static bool derived_at_offset(const RttiTables& r, u32 derived, u32 base, u32 voff) {
     if (derived == base) return voff == 0;
-    if (!rtti_is_base_rec(r, derived, base, 0)) return false;
+    if (!rtti_is_base(r, derived, base)) return false;
     if (voff == 0) {
         // Primary base chain: base sits at +0 inside derived (direct or transitive).
         const RttiClass& k = r.classes[derived];
         for (u32 i = 1; i < k.base_count && k.first_base + i < r.base_count; ++i) {
             const RttiBase& rb = r.bases[k.first_base + i];
-            if (rb.pdisp == -1 && rb.mdisp == 0 && (rb.cls == base || rtti_is_base_rec(r, rb.cls, base, 0))) return true;
+            if (rb.pdisp == -1 && rb.mdisp == 0 && (rb.cls == base || rtti_is_base(r, rb.cls, base))) return true;
         }
         return false;
     }
     const RttiClass& k = r.classes[derived];
     for (u32 i = 1; i < k.base_count && k.first_base + i < r.base_count; ++i) {
         const RttiBase& rb = r.bases[k.first_base + i];
-        if (rb.pdisp == -1 && (u32)rb.mdisp == voff && (rb.cls == base || rtti_is_base_rec(r, rb.cls, base, 0))) return true;
+        if (rb.pdisp == -1 && (u32)rb.mdisp == voff && (rb.cls == base || rtti_is_base(r, rb.cls, base))) return true;
     }
     return false;
 }

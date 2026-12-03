@@ -68,7 +68,8 @@ struct PPFile {
 struct PPSrc {
     const char* p;
     const char* end;
-    u32 file;
+    u32 file;               // diagnostic filename (index into PP.files, updated by #line)
+    u32 real_file;          // real filesystem path (index into PP.files, never changed by #line)
     u32 line;
     u32 cond_base;          // cond stack depth when the file was entered
     bool bol;
@@ -99,6 +100,7 @@ struct PP {
     Vec<PpTok> save_names;
     u32 pack;
     u32 out_count;          // tokens emitted so far (for PackMark positions)
+    u32 expand_depth;       // recursive macro expansion depth
     u64 expanded;           // tokens produced by macro expansion (budget against exponential macros)
     Vec<PackMark>* packs;
 };

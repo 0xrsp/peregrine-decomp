@@ -322,7 +322,7 @@ u32 emu_vf_host_disable(u32 mask) {
 }
 
 u32 emu_vf_exec(Emu* e, EmuVfFn fn, EmuZmm* d, const EmuZmm* a, const EmuZmm* b, u64 k, u32 csr, u32 keep) {
-    csr &= ~(u32)EMU_MXCSR_FLAGS;
+    csr &= EMU_MXCSR_WRITABLE & ~(u32)EMU_MXCSR_FLAGS;
     if ((csr & EMU_MXCSR_MASKS) == EMU_MXCSR_MASKS) {
         fn(d, a, b, k, &csr);
     } else if (!host_guarded(fn, d, a, b, k, &csr)) {

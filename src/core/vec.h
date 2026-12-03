@@ -13,17 +13,22 @@ template <class T> struct Vec {
 
 template <class T> inline bool vec_reserve(Vec<T>* v, u32 cap) {
     if (cap <= v->cap) return true;
-    u32 n = v->cap ? v->cap : 64;
-    while (n < cap) n = n > 0x7FFFFFFFu ? 0xFFFFFFFFu : n * 2;
+    u64 n = v->cap ? v->cap : 64;
+    while (n < cap) n *= 2;
+    if (n > 0xFFFFFFFFu) n = 0xFFFFFFFFu;
+    if constexpr (sizeof(T) > 1) {
+        if ((size_t)n > ~(size_t)0 / sizeof(T)) return false;
+    }
     T* p = (T*)realloc(v->data, (size_t)n * sizeof(T));
     if (!p) return false;
     v->data = p;
-    v->cap = n;
+    v->cap = (u32)n;
     return true;
 }
 
 // Appends one element; returns null when out of memory (the vector keeps its old contents).
 template <class T> inline T* vec_push(Vec<T>* v) {
+    if (v->count == 0xFFFFFFFFu) return nullptr;
     if (v->count == v->cap && !vec_reserve(v, v->count + 1)) return nullptr;
     T* p = &v->data[v->count++];
     memset(p, 0, sizeof(T));
@@ -37,6 +42,7 @@ template <class T> FORCE_INLINE bool vec_push(Vec<T>* v, const T& x) {
         *p = x;
         return true;
     }
+    if (v->count == 0xFFFFFFFFu) return false;
     const T copy = x;
     if (!vec_reserve(v, v->count + 1)) return false;
     T* p = &v->data[v->count++];

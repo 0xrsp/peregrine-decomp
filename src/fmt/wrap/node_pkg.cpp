@@ -144,8 +144,11 @@ bool stat_size(const PkgCtx* c, u64 off, u64 len, u64* size) {
     DecBuf b = {};
     if (c->compress) {
         if (len > 64 * KiB) return false;
-        const u8 st = pkg_decode(c->compress, p, len, 64 * KiB, &b);
-        if (st != DEC_OK || !ct_budget_charge(b.size, len)) { dec_free(&b); return false; }
+        const u64 lim = ct_budget_cap(64 * KiB);
+        if (!lim) return false;
+        const u8 st = pkg_decode(c->compress, p, len, lim, &b);
+        const bool charged = ct_budget_charge(b.size, len);
+        if (st != DEC_OK || !charged) { dec_free(&b); return false; }
         p = b.data;
         n = b.size;
     }
@@ -159,9 +162,12 @@ bool stat_size(const PkgCtx* c, u64 off, u64 len, u64* size) {
 // Member flags from the first bytes (decoded when compressed).
 u8 peek_flags(const PkgCtx* c, u64 off, u64 len) {
     if (!c->compress) return node_classify(c->d + off, len);
+    const u64 lim = ct_budget_cap(256);
+    if (!lim) return 0;
     DecBuf b = {};
-    const u8 st = pkg_decode(c->compress, c->d + off, len, 256, &b);
-    const u8 f = st == DEC_OK || st == DEC_LIMIT ? node_classify(b.data, b.size) : 0;
+    const u8 st = pkg_decode(c->compress, c->d + off, len, lim, &b);
+    const bool charged = ct_budget_charge(b.size, len);
+    const u8 f = charged && (st == DEC_OK || st == DEC_LIMIT) ? node_classify(b.data, b.size) : 0;
     dec_free(&b);
     return f;
 }
@@ -286,7 +292,10 @@ bool pkg_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
     c.d = d + base;
     c.payload_size = max_end;
     u32 bad = 0;
+    bool budget_hit = false;
     for (u32 k = json_node(&vfs, 0)->first; k != JSON_NONE; k = json_node(&vfs, k)->next) {
+        if (l.e.count >= NODE_MAX_ENTRIES) break;
+        if (const CtBudget* bg = ct_budget_current(); bg && bg->exceeded) { budget_hit = true; break; }
         if (json_kind(&vfs, k) != JSON_OBJECT || !decode_key(&c, json_key(&vfs, k), path, sizeof(path))) { ++bad; continue; }
         const u32 pl = (u32)strlen(path);
         u64 off, len, soff, slen, size = 0;
@@ -295,7 +304,8 @@ bool pkg_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
         if (has_content) {
             if (!c.compress) size = len;
             else if (!has_stat || !stat_size(&c, soff, slen, &size)) size = 0;
-            node_add(&l, path, pl, size, len, base + off, peek_flags(&c, off, len), nullptr, nullptr);
+            const u8 flags = (ct_budget_current() && ct_budget_current()->exceeded) ? 0 : peek_flags(&c, off, len);
+            node_add(&l, path, pl, size, len, base + off, flags, nullptr, nullptr);
             ++info->files;
         }
         if (chunk(&vfs, k, "0", max_end, &off, &len)) {
@@ -317,7 +327,8 @@ bool pkg_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
     // Store the compression in each entry's method so extract needs only the list.
     for (u32 i = 0; i < out->count; ++i) out->entries[i].method = c.compress;
     out->user = info;
-    if (bad) snprintf(out->warnings, sizeof(out->warnings), "pkg: %u virtual file system entries skipped", bad);
+    if (budget_hit) snprintf(out->warnings, sizeof(out->warnings), "pkg: decompression budget exceeded");
+    else if (bad) snprintf(out->warnings, sizeof(out->warnings), "pkg: %u virtual file system entries skipped", bad);
     return true;
 }
 
@@ -346,12 +357,13 @@ bool pkg_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
     DecBuf b = {};
     const u8 st = pkg_decode((u8)e.method, p, e.packed, cap, &b);
     if (st != DEC_OK && st != DEC_LIMIT) {
+        ct_budget_charge(b.size, e.packed);
         dec_free(&b);
         snprintf(err, err_cap, "%s: %s", e.path, dec_status_name(st));
         return false;
     }
     u8* o = (u8*)arena_push(arena, b.size ? b.size : 1, 16);
-    if (!o) { dec_free(&b); snprintf(err, err_cap, "out of memory"); return false; }
+    if (!o) { ct_budget_charge(b.size, e.packed); dec_free(&b); snprintf(err, err_cap, "out of memory"); return false; }
     if (b.size) memcpy(o, b.data, b.size);
     *out = o;
     *out_size = b.size;

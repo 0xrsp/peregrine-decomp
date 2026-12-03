@@ -194,11 +194,11 @@ static bool item_expanded(const ListingIndex* ix, Rva r) {
 
 // db_data_lines of the typed item at r, cached for the last item (formatting asks once per field line).
 static const DataLine* typed_lines(const ListingIndex* ix, Rva r, u32* count) {
-    static DataLine lines[LISTING_FIELD_LINES + 1];
-    static const Database* c_db;
-    static const Analysis* c_an;
-    static u32 c_ver, c_n;
-    static Rva c_rva = RVA_NONE;
+    static thread_local DataLine lines[LISTING_FIELD_LINES + 1];
+    static thread_local const Database* c_db;
+    static thread_local const Analysis* c_an;
+    static thread_local u32 c_ver, c_n;
+    static thread_local Rva c_rva = RVA_NONE;
     if (!ix->db) { *count = 0; return lines; }
     if (c_db != ix->db || c_an != ix->an || c_ver != ix->db->version || c_rva != r) {
         const u32 n = db_data_lines((Database*)ix->db, ix->an, r, lines, LISTING_FIELD_LINES + 1);
@@ -266,7 +266,7 @@ static u32 item_lines(const Walker* w, const ListingRange* rg, Rva r, Item it, L
         if (ends_flow(a->insns[w->insn].flow)) emit(LK_BLANK, 1);
     }
     if (it.kind == LK_TYPED && item_expanded(w->ix, r)) {      // its fields
-        static DataLine one[1];
+        static thread_local DataLine one[1];
         const u32 nf = db_data_lines((Database*)db, a, r, one, 0);
         for (u32 i = 1; i < nf && i <= LISTING_FIELD_LINES; ++i) {
             if (out) out[n] = { r, it.size, LK_FIELD, 0, (u16)i };
@@ -1592,7 +1592,7 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             put(t, "(?)", 3, LT_PUNCT);
             break;
         case LK_TYPED: {
-            static DataLine head;       // the item's own line (the fields are rendered only when expanded)
+            static thread_local DataLine head;       // the item's own line (the fields are rendered only when expanded)
             Database* db = (Database*)ix->db;
             const u32 nl = db ? db_data_lines(db, a, r, &head, 1) : 0;
             if (!nl) { put(t, "?", 1, LT_PUNCT); break; }

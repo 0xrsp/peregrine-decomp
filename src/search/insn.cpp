@@ -1,9 +1,27 @@
 // Instruction searches: scalar operand values and text patterns over the analysed instructions; name search.
 #include "arch/zyd.h"
+#include "core/jobs.h"
+#include "core/ram_budget.h"
 #include "search/internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+namespace {
+constexpr u32 PAR_THRESHOLD = 32768;
+constexpr u32 PAR_BLOCK = 8192;
+constexpr u32 MAX_SEARCH_WORKERS = 16;
+
+struct ScalarJobArg {
+    const Analysis* a;
+    const ScalarQuery* q;
+    const SearchOpts* o;
+    u32 lo;
+    u32 hi;
+    u32 need;
+    Vec<SearchHit>* out;
+};
+}  // namespace
 
 // ---- scalars ----
 
@@ -21,47 +39,107 @@ static bool imm_matches(const ScalarQuery* q, u64 raw, u32 bits) {
     return in_range(q, u) || in_range(q, s);
 }
 
-bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o, SearchResult* r) {
-    HitSink sink = sink_begin(r, o);
+static bool scalar_match_insn(const Image* img, const ZydisDecoder* dec, ZydisDecodedInstruction* in,
+                              ZydisDecodedOperand* ops, const ScalarQuery* q, const SearchOpts* o,
+                              const Insn& ins, u32* out_op) {
+    if (ins.flow == FLOW_INVALID || !search_scope_ok(img, ins.rva, o->scope)) return false;
+    const u32 avail = img->mem_size - ins.rva;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(dec, img->mem + ins.rva, avail < 15 ? avail : 15, in, ops))) return false;
+    const u64 va = img->base + ins.rva;
+    for (u32 k = 0; k < in->operand_count_visible; ++k) {
+        const ZydisDecodedOperand& op = ops[k];
+        bool hit = false;
+        if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            if (op.imm.is_relative) {
+                ZyanU64 t;
+                hit = (q->what & SCALAR_ADDR) && ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(in, &op, va, &t)) && in_range(q, t);
+            } else {
+                hit = (q->what & SCALAR_IMM) && imm_matches(q, op.imm.value.u, op.size ? op.size : in->operand_width);
+            }
+        } else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.disp.has_displacement) {
+            const bool riprel = op.mem.base == ZYDIS_REGISTER_RIP || op.mem.base == ZYDIS_REGISTER_EIP;
+            const bool absolute = op.mem.base == ZYDIS_REGISTER_NONE && op.mem.index == ZYDIS_REGISTER_NONE;
+            if (riprel || absolute) {
+                ZyanU64 t;
+                hit = (q->what & SCALAR_ADDR) && ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(in, &op, va, &t)) && in_range(q, t);
+                if (!hit && absolute && (q->what & SCALAR_DISP)) hit = in_range(q, (u64)op.mem.disp.value);
+            } else if (q->what & SCALAR_DISP) {
+                hit = in_range(q, (u64)op.mem.disp.value);
+            }
+        }
+        if (hit) {
+            *out_op = k;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void scalar_worker(void* p) {
+    ScalarJobArg* w = (ScalarJobArg*)p;
+    const Analysis* a = w->a;
     const Image* img = &a->prog->img;
     ZydisDecoder dec;
     zyd_decoder(&dec, img->arch);
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    for (u32 i = an_insn_lower_bound(a, search_start(o)); i < a->insn_count && !sink.full; ++i) {
+    for (u32 i = w->lo; i < w->hi && w->out->count < w->need; ++i) {
         const Insn& ins = a->insns[i];
-        if (ins.rva >= o->to) break;
-        if (ins.flow == FLOW_INVALID || !search_scope_ok(img, ins.rva, o->scope)) continue;
-        if (ins.rva >= img->mem_size) break;
-        const u32 avail = img->mem_size - ins.rva;
-        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, img->mem + ins.rva, avail < 15 ? avail : 15, &in, ops))) continue;
-        const u64 va = img->base + ins.rva;
-        for (u32 k = 0; k < in.operand_count_visible; ++k) {
-            const ZydisDecodedOperand& op = ops[k];
-            bool hit = false;
-            if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
-                if (op.imm.is_relative) {
-                    ZyanU64 t;
-                    hit = (q->what & SCALAR_ADDR) && ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&in, &op, va, &t)) && in_range(q, t);
-                } else {
-                    hit = (q->what & SCALAR_IMM) && imm_matches(q, op.imm.value.u, op.size ? op.size : in.operand_width);
-                }
-            } else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.disp.has_displacement) {
-                const bool riprel = op.mem.base == ZYDIS_REGISTER_RIP || op.mem.base == ZYDIS_REGISTER_EIP;
-                const bool absolute = op.mem.base == ZYDIS_REGISTER_NONE && op.mem.index == ZYDIS_REGISTER_NONE;
-                if (riprel || absolute) {
-                    ZyanU64 t;
-                    hit = (q->what & SCALAR_ADDR) && ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&in, &op, va, &t)) && in_range(q, t);
-                    if (!hit && absolute && (q->what & SCALAR_DISP)) hit = in_range(q, (u64)op.mem.disp.value);
-                } else if (q->what & SCALAR_DISP) {
-                    hit = in_range(q, (u64)op.mem.disp.value);
-                }
+        if (ins.rva >= w->o->to || ins.rva >= img->mem_size) break;
+        u32 op_idx = 0;
+        if (scalar_match_insn(img, &dec, &in, ops, w->q, w->o, ins, &op_idx))
+            vec_push(w->out, SearchHit{ ins.rva, ins.len, op_idx, HIT_SCALAR });
+    }
+}
+
+bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o, SearchResult* r) {
+    HitSink sink = sink_begin(r, o);
+    const Image* img = &a->prog->img;
+    const u32 start_idx = an_insn_lower_bound(a, search_start(o));
+    const u32 end_idx = an_insn_lower_bound(a, o->to);
+    const u32 rem = end_idx > start_idx ? end_idx - start_idx : 0;
+    const u32 threads = ram_budget_search_threads();
+    const u32 nw = threads < MAX_SEARCH_WORKERS ? threads : MAX_SEARCH_WORKERS;
+    if (rem >= PAR_THRESHOLD && nw > 1) {
+        Vec<SearchHit> local[MAX_SEARCH_WORKERS] = {};
+        ScalarJobArg args[MAX_SEARCH_WORKERS];
+        Job jobs[MAX_SEARCH_WORKERS];
+        u32 cur = start_idx;
+        while (cur < end_idx && !sink.full) {
+            const u32 left = sink.max > r->hits.count ? sink.max - r->hits.count : 0;
+            const u32 need = left < 0xFFFFFFFFu ? left + 1 : 0xFFFFFFFFu;
+            u32 chunks = 0;
+            while (chunks < nw && cur < end_idx) {
+                const u32 lo = cur;
+                const u32 hi = end_idx - cur < PAR_BLOCK ? end_idx : cur + PAR_BLOCK;
+                cur = hi;
+                local[chunks].count = 0;
+                args[chunks] = { a, q, o, lo, hi, need, &local[chunks] };
+                ++chunks;
             }
-            if (hit) {
-                sink_add(&sink, ins.rva, ins.len, k, HIT_SCALAR, ins.rva);
-                break;
+            for (u32 w = 1; w < chunks; ++w) job_start(&jobs[w], scalar_worker, &args[w]);
+            scalar_worker(&args[0]);
+            for (u32 w = 1; w < chunks; ++w) job_wait(&jobs[w]);
+            for (u32 w = 0; w < chunks && !sink.full; ++w) {
+                for (u32 k = 0; k < local[w].count && !sink.full; ++k) {
+                    const SearchHit& h = local[w].data[k];
+                    sink_add(&sink, h.rva, h.len, h.aux, h.kind, h.rva);
+                }
             }
         }
+        for (u32 w = 0; w < nw; ++w) vec_free(&local[w]);
+        return true;
+    }
+    ZydisDecoder dec;
+    zyd_decoder(&dec, img->arch);
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    for (u32 i = start_idx; i < end_idx && !sink.full; ++i) {
+        const Insn& ins = a->insns[i];
+        if (ins.rva >= o->to || ins.rva >= img->mem_size) break;
+        u32 op_idx = 0;
+        if (scalar_match_insn(img, &dec, &in, ops, q, o, ins, &op_idx))
+            sink_add(&sink, ins.rva, ins.len, op_idx, HIT_SCALAR, ins.rva);
     }
     return true;
 }
@@ -210,6 +288,16 @@ struct PatFmt {
     ZydisFormatter fmt;
     ZydisFormatterFunc print_abs;
 };
+struct PatJobArg {
+    const Analysis* a;
+    const InsnPattern* pat;
+    const SearchOpts* o;
+    const char* mn;
+    u32 lo;
+    u32 hi;
+    u32 need;
+    Vec<SearchHit>* out;
+};
 }  // namespace
 static thread_local PatFmt* t_fmt;
 
@@ -241,9 +329,13 @@ static ZyanStatus print_abs(const ZydisFormatter* f, ZydisFormatterBuffer* buf, 
     return t_fmt->print_abs(f, buf, ctx);
 }
 
-bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const SearchOpts* o, SearchResult* r) {
-    HitSink sink = sink_begin(r, o);
+static void pat_worker(void* p) {
+    PatJobArg* w = (PatJobArg*)p;
+    const Analysis* a = w->a;
     const Image* img = &a->prog->img;
+    const InsnPattern* pat = w->pat;
+    const SearchOpts* o = w->o;
+    const char* mn = w->mn;
     PatFmt pf;
     ZydisFormatterInit(&pf.fmt, ZYDIS_FORMATTER_STYLE_INTEL);
     ZydisFormatterSetProperty(&pf.fmt, ZYDIS_FORMATTER_PROP_FORCE_RELATIVE_RIPREL, ZYAN_TRUE);
@@ -264,6 +356,26 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
         return ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&pf.fmt, &in, ops, in.operand_count_visible, text,
                                                             sizeof(text), img->base + ins.rva, (void*)a));
     };
+    for (u32 i = w->lo; i < w->hi && w->out->count < w->need; ++i) {
+        const Insn& first = a->insns[i];
+        if (first.rva >= o->to) break;
+        if (mn[0] && strcmp(x86_mnemonic_name(first.mnemonic), mn)) continue;
+        if (!search_scope_ok(img, first.rva, o->scope)) continue;
+        u32 k = 0, len = 0;
+        for (; k < pat->seq_len && i + k < a->insn_count; ++k) {
+            const Insn& ins = a->insns[i + k];
+            if (k && ins.rva != a->insns[i + k - 1].rva + a->insns[i + k - 1].len) break;    // not contiguous
+            if (!format(ins) || !insn_pattern_match(pat, k, text)) break;
+            len += ins.len;
+        }
+        if (k == pat->seq_len) vec_push(w->out, SearchHit{ first.rva, len, 0, HIT_INSN });
+    }
+    t_fmt = saved;
+}
+
+bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const SearchOpts* o, SearchResult* r) {
+    HitSink sink = sink_begin(r, o);
+    const Image* img = &a->prog->img;
     // Literal first mnemonic (no glob, not a prefix): skip other instructions without formatting them.
     char mn[32] = "";
     {
@@ -276,7 +388,62 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
             literal = !(strlen(prefixes[k]) == n && !memcmp(prefixes[k], t, n));
         if (literal) { memcpy(mn, t, n); mn[n] = 0; }
     }
-    for (u32 i = an_insn_lower_bound(a, search_start(o)); i < a->insn_count && !sink.full; ++i) {
+    const u32 start_idx = an_insn_lower_bound(a, search_start(o));
+    const u32 end_idx = an_insn_lower_bound(a, o->to);
+    const u32 rem = end_idx > start_idx ? end_idx - start_idx : 0;
+    const u32 threads = ram_budget_search_threads();
+    const u32 nw = threads < MAX_SEARCH_WORKERS ? threads : MAX_SEARCH_WORKERS;
+    if (rem >= PAR_THRESHOLD && nw > 1) {
+        Vec<SearchHit> local[MAX_SEARCH_WORKERS] = {};
+        PatJobArg args[MAX_SEARCH_WORKERS];
+        Job jobs[MAX_SEARCH_WORKERS];
+        u32 cur = start_idx;
+        while (cur < end_idx && !sink.full) {
+            const u32 left = sink.max > r->hits.count ? sink.max - r->hits.count : 0;
+            const u32 need = left < 0xFFFFFFFFu ? left + 1 : 0xFFFFFFFFu;
+            u32 chunks = 0;
+            while (chunks < nw && cur < end_idx) {
+                const u32 lo = cur;
+                const u32 hi = end_idx - cur < PAR_BLOCK ? end_idx : cur + PAR_BLOCK;
+                cur = hi;
+                local[chunks].count = 0;
+                args[chunks] = { a, pat, o, mn, lo, hi, need, &local[chunks] };
+                ++chunks;
+            }
+            for (u32 w = 1; w < chunks; ++w) job_start(&jobs[w], pat_worker, &args[w]);
+            pat_worker(&args[0]);
+            for (u32 w = 1; w < chunks; ++w) job_wait(&jobs[w]);
+            for (u32 w = 0; w < chunks && !sink.full; ++w) {
+                for (u32 k = 0; k < local[w].count && !sink.full; ++k) {
+                    const SearchHit& h = local[w].data[k];
+                    sink_add(&sink, h.rva, h.len, h.aux, h.kind, h.rva);
+                }
+            }
+        }
+        for (u32 w = 0; w < nw; ++w) vec_free(&local[w]);
+        return true;
+    }
+    PatFmt pf;
+    ZydisFormatterInit(&pf.fmt, ZYDIS_FORMATTER_STYLE_INTEL);
+    ZydisFormatterSetProperty(&pf.fmt, ZYDIS_FORMATTER_PROP_FORCE_RELATIVE_RIPREL, ZYAN_TRUE);
+    ZydisFormatterSetProperty(&pf.fmt, ZYDIS_FORMATTER_PROP_FORCE_SIZE, ZYAN_TRUE);    // "qword ptr" patterns can match
+    pf.print_abs = (ZydisFormatterFunc)&print_abs;
+    ZydisFormatterSetHook(&pf.fmt, ZYDIS_FORMATTER_FUNC_PRINT_ADDRESS_ABS, (const void**)&pf.print_abs);
+    PatFmt* saved = t_fmt;
+    t_fmt = &pf;
+    ZydisDecoder dec;
+    zyd_decoder(&dec, img->arch);
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    char text[256];
+    auto format = [&](const Insn& ins) -> bool {
+        if (ins.flow == FLOW_INVALID || ins.rva >= img->mem_size) return false;
+        const u32 avail = img->mem_size - ins.rva;
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, img->mem + ins.rva, avail < 15 ? avail : 15, &in, ops))) return false;
+        return ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&pf.fmt, &in, ops, in.operand_count_visible, text,
+                                                            sizeof(text), img->base + ins.rva, (void*)a));
+    };
+    for (u32 i = start_idx; i < end_idx && !sink.full; ++i) {
         const Insn& first = a->insns[i];
         if (first.rva >= o->to) break;
         if (mn[0] && strcmp(x86_mnemonic_name(first.mnemonic), mn)) continue;

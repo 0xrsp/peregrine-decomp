@@ -297,9 +297,13 @@ void decomp_ui_reset_scratch() {
     if (t_names.base) arena_reset(&t_names);
 }
 
-void decomp_ui_thread_end() {
+void decomp_ui_release_scratch() {
     if (t_names.base) arena_free(&t_names);
     t_names = {};
+}
+
+void decomp_ui_thread_end() {
+    decomp_ui_release_scratch();
 }
 
 static void before_free(const Analysis* a) {
@@ -560,11 +564,9 @@ static const char* line_text(const Session* s, const DcResult* r, u32 line, u32*
 
 // ---- options ----
 
-// The Options button and its popup (Decompiler panel, C listing): output options, persisted in the ini. A change
-// changes the cache key, so the shown function is decompiled again.
-void decomp_options_button() {
-    if (theme_tool_button("Options")) ImGui::OpenPopup("##dcopts");
-    if (!ImGui::BeginPopup("##dcopts")) return;
+// Output options (Declarations, Inline callees, Readability passes; persisted in the ini): shared between the
+// Decompiler/C-listing Options popup and the Settings window's Decompiler tab.
+void decomp_draw_options_body() {
     bool changed = false;
     ImGui::TextDisabled("Declarations");
     int decls = g_settings.dc_decls;
@@ -610,6 +612,14 @@ void decomp_options_button() {
         g_settings.dc_inline = (u8)inl;
         settings_dirty();
     }
+}
+
+// The Options button and its popup (Decompiler panel, C listing): output options, persisted in the ini. A change
+// changes the cache key, so the shown function is decompiled again.
+void decomp_options_button() {
+    if (theme_tool_button("Options")) ImGui::OpenPopup("##dcopts");
+    if (!ImGui::BeginPopup("##dcopts")) return;
+    decomp_draw_options_body();
     ImGui::EndPopup();
 }
 

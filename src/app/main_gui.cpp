@@ -10,6 +10,7 @@
 #include "app/views.h"
 #include "arch/x86.h"
 #include "core/file.h"
+#include "core/ram_budget.h"
 #include "db/store.h"
 #include "core/timer.h"
 #include "imgui.h"
@@ -361,6 +362,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // hotkey table (app/hotkeys.cpp). Tab / Ctrl+Tab still work.
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     settings_init(ini_arg[0] ? ini_arg : nullptr, script_keys[0] != 0);
+    ram_budget_set_gb(g_settings.ram_limit_gb);
+    ram_budget_set_unload_distant(g_settings.unload_distant);
     if (!script_keys[0] || ini_arg[0]) store_init(g_settings.central_store);     // scripted runs: next to the binary
     ThemeMode theme = THEME_SYSTEM;
     theme_find(g_settings.theme, &theme);

@@ -15,7 +15,7 @@ struct SpCache {
 };
 }  // namespace
 
-static SpCache s_sp = { nullptr, NONE, {} };
+static thread_local SpCache s_sp = { nullptr, NONE, {} };
 
 // Effect of one instruction on sp (entry relative); `fp` = frame register value - entry sp (or SP_UNKNOWN).
 static i32 sp_step(const X86Ins& in, i32 sp, u8 fp_reg, i32 fp, u32 ptr) {

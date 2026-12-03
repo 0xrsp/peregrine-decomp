@@ -338,7 +338,7 @@ void find_ui_draw(Nav* nv, u32 inst) {
         const u32 done = fs.c_done + fs.c_failed;
         at += snprintf(text + at, sizeof(text) - at, "%s%u / %u functions decompiled", at ? "    " : "", done, fs.c_total);
         if (fs.c_failed) at += snprintf(text + at, sizeof(text) - at, " (%u failed)", fs.c_failed);
-        if (fs.c_full) snprintf(text + at, sizeof(text) - at, " (stopped: text limit)");
+        if (fs.c_full) snprintf(text + at, sizeof(text) - at, " (stopped: RAM limit)");
         ImGui::TextDisabled("%s", text);
         if (done < fs.c_total) {
             ImGui::SameLine();

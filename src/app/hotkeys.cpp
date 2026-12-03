@@ -11,6 +11,7 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Next file tab", GROUP_FILE },
     { "Previous file tab", GROUP_FILE },
     { "Diff with another file", GROUP_FILE },
+    { "Settings", GROUP_FILE },
 
     { "Go to an address or name", GROUP_NAVIGATE },
     { "Back", GROUP_NAVIGATE },
@@ -121,6 +122,7 @@ const Hotkey g_hotkeys[] = {
     { ImGuiMod_Ctrl | ImGuiKey_S, CMD_SAVE, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_PageDown, CMD_NEXT_FILE, KS_GLOBAL, HK_IN_TEXT },
     { ImGuiMod_Ctrl | ImGuiKey_PageUp, CMD_PREV_FILE, KS_GLOBAL, HK_IN_TEXT },
+    { ImGuiMod_Ctrl | ImGuiKey_Comma, CMD_SETTINGS, KS_GLOBAL, HK_IN_TEXT },
 
     { ImGuiKey_G, CMD_GOTO, KS_GLOBAL, 0 },
     { ImGuiMod_Ctrl | ImGuiKey_G, CMD_GOTO, KS_GLOBAL, HK_IN_TEXT },
@@ -267,6 +269,7 @@ static const char* key_name(ImGuiKey key) {
         case ImGuiKey_PageUp: return "PageUp";
         case ImGuiKey_PageDown: return "PageDown";
         case ImGuiKey_Semicolon: return ";";
+        case ImGuiKey_Comma: return ",";
         default: return ImGui::GetKeyName(key);
     }
 }

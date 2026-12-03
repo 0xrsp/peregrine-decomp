@@ -2,8 +2,8 @@
 // Shared background decompile pool for the GUI (clisting_view, decomp_ui, find, status bar).
 //
 // Worker threads decompile functions off the UI thread. Each open analysis gets a DcPoolStore holding:
-// - compact rendered C text (for Ctrl+F search across all functions, bounded by POOL_TEXT_MAX), and
-// - full DecompOut tokens/lines/var_keys (for C listing, Decompiler panel, hover preview, bounded by POOL_OUT_MAX LRU).
+// - compact rendered C text (for Ctrl+F search across all functions, bounded by dynamic RAM budget), and
+// - full DecompOut tokens/lines/var_keys (for C listing, Decompiler panel, hover preview, bounded by dynamic LRU).
 //
 // Scheduling has two speeds:
 // - Max speed (all workers, no throttle): while there are pending priority ("hot") functions — cursor, hover preview,
@@ -32,10 +32,14 @@ struct DcPoolStatus {
     u32 total;                  // total functions in the analysis
     u32 hot_pending;            // prioritized functions still waiting / running
     u32 active_workers;         // workers currently decompiling
+    u32 worker_limit;           // current active worker cap derived from RAM limit
+    u32 unloaded;               // total distant functions unloaded to stay within RAM budget
     u64 text_bytes;             // compact C text kept across all open analyses
     u64 out_bytes;              // full DecompOut kept across all open analyses
+    u64 text_budget;            // current dynamic compact C text budget
+    u64 out_budget;             // current dynamic full DecompOut budget
     bool max_speed;             // currently running in max-speed mode (hot work or Ctrl+F)
-    bool full;                  // stopped at POOL_TEXT_MAX memory limit
+    bool full;                  // stopped at dynamic RAM/text budget limit
     bool preview;               // active analysis is a preview generation (background sweep deferred)
 };
 
@@ -88,6 +92,8 @@ bool decomp_pool_busy();                        // active session is still decom
 bool decomp_pool_c_busy(const Analysis* an);    // `an` still has unfinished functions or pending sync (for find_busy)
 void decomp_pool_wait_cv(u32 ms);               // wait on the pool's CV under ui_db_lock_bg (for find.cpp scan_thread)
 void decomp_pool_wake();                        // wake pool and scan waiters under ui_db_lock
+void decomp_pool_on_budget_changed();           // called when RAM limit or unload setting changes; enforces budget & wakes/trims workers
+u32 decomp_pool_trim_distant();                 // immediately unloads all non-near-view DecompOut & compact C text; returns count unloaded
 void decomp_pool_before_free(const Analysis* a);
 void decomp_pool_shutdown();
 const char* decomp_pool_state();                // dev script state string

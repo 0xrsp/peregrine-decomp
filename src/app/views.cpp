@@ -46,7 +46,7 @@ static f64 s_close_ms;                  // dev: last close_doc duration on the U
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Calls",
     "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame", "Project", "Manifest", "Metadata",
-    "Changes",
+    "Changes", "Classes",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
 
@@ -132,7 +132,44 @@ bool* ui_panel_open(u8 p) {
     return panel_is_listing(p) ? &g_ui.listing_open[p - PANEL_LISTING] : &g_ui.panel_open[p];
 }
 
+bool ui_java_mode() {
+    const Session* s = ui_ses();
+    return s && s->loaded && view_lang_program(&s->prog) == VLANG_JAVA;
+}
+
+bool ui_panel_available(u8 panel) {
+    if (panel >= PANEL_COUNT) return false;
+    const Session* s = ui_ses();
+    const ViewLangInfo* li = s && s->loaded ? view_lang_info(view_lang_program(&s->prog)) : nullptr;
+    if (panel == PANEL_DECOMP) return !li || li->has_decomp_panel;
+    const bool java = li && li->lang == VLANG_JAVA;
+    if (panel == PANEL_CLASSES) return java;
+    if (java) {
+        switch (panel) {
+            case PANEL_FUNCTIONS: case PANEL_SYMBOLS: case PANEL_IMPORTS: case PANEL_EXPORTS: case PANEL_PROJECT:
+                return false;
+            default: break;
+        }
+    }
+    return true;
+}
+
+void ui_focus_decomp() {
+    if (ui_panel_available(PANEL_DECOMP)) {
+        ui_focus_panel(PANEL_DECOMP);
+        return;
+    }
+    if (Nav* nv = ui_nav()) listing_view_set_c(nv, true);
+    const Doc* d = ui_doc();
+    ui_focus_panel((u8)(PANEL_LISTING + (d && g_ui.listing_open[d->active] ? d->active : 0)));
+}
+
 void ui_focus_panel(u8 p) {
+    if (!ui_panel_available(p)) {
+        if (p == PANEL_DECOMP) { ui_focus_decomp(); return; }
+        if (ui_java_mode() && (p == PANEL_FUNCTIONS || p == PANEL_SYMBOLS)) p = PANEL_CLASSES;
+        else return;
+    }
     bool* open = ui_panel_open(p);
     if (!open) return;
     if (!*open) {
@@ -152,6 +189,8 @@ static u8 layout_sibling(u8 panel) {
     switch (panel) {
         case PANEL_SUMMARY: case PANEL_SEGMENTS: case PANEL_MEMBERS: case PANEL_MEMMAP: case PANEL_TYPES: case PANEL_MANIFEST:
             return PANEL_SUMMARY;
+        case PANEL_CLASSES:
+            return PANEL_STRINGS;
         case PANEL_FUNCTIONS: case PANEL_SYMBOLS: case PANEL_STRINGS: case PANEL_IMPORTS: case PANEL_EXPORTS: case PANEL_PROJECT:
             return PANEL_FUNCTIONS;
         case PANEL_GRAPH: case PANEL_DECOMP: case PANEL_IL: case PANEL_METADATA: return PANEL_LISTING;
@@ -196,6 +235,7 @@ static void place_panel(u8 panel) {
 }
 
 bool ui_panel_prepare(u8 p) {
+    if (!ui_panel_available(p)) return false;
     bool* open = ui_panel_open(p);
     if (!open || !*open) return false;
     place_panel(p);
@@ -234,13 +274,15 @@ void ui_waiting_text() {
 // ---- documents -------------------------------------------------------------------------------------
 
 static void doc_reset_navs(Doc* d, Rva at) {
-    const bool allow_c = !d->ses || !d->ses->loaded || view_lang_info(view_lang_program(&d->ses->prog))->has_decomp;
+    const ViewLangInfo* li = d->ses && d->ses->loaded ? view_lang_info(view_lang_program(&d->ses->prog)) : nullptr;
+    const bool allow_c = !li || li->has_decomp;
+    const bool open_c = (li && li->lang == VLANG_JAVA) ? true : (g_settings.listing_c && allow_c);
     for (u32 i = 0; i < MAX_LISTINGS; ++i) {
         d->nav[i] = {};
         d->nav[i].cursor = at;
         d->nav[i].scroll = SCROLL_CENTER;
         d->nav[i].token = -1;
-        d->nav[i].c_mode = g_settings.listing_c && allow_c; // the decompiled view looks the cursor up (not in sync)
+        d->nav[i].c_mode = open_c; // the decompiled view looks the cursor up (not in sync)
         d->nav[i].c_synced = at + 1;
     }
     d->synced_func = NONE;
@@ -378,6 +420,7 @@ void views_close_all() {
     emu_ui_shutdown();
     decomp_pool_shutdown();
     decomp_ui_shutdown();
+    java_tree_shutdown();
     types_ui_shutdown();
 }
 
@@ -736,8 +779,9 @@ static void new_listing() {
         d->nav[inst].scroll = SCROLL_CENTER;
         d->nav[inst].token = -1;
         d->nav[inst].hl = from.hl;
-        const bool allow_c = !d->ses || !d->ses->loaded || view_lang_info(view_lang_program(&d->ses->prog))->has_decomp;
-        d->nav[inst].c_mode = g_settings.listing_c && allow_c;
+        const ViewLangInfo* li = d->ses && d->ses->loaded ? view_lang_info(view_lang_program(&d->ses->prog)) : nullptr;
+        const bool allow_c = !li || li->has_decomp;
+        d->nav[inst].c_mode = (li && li->lang == VLANG_JAVA) ? true : (g_settings.listing_c && allow_c);
         d->nav[inst].c_synced = from.cursor + 1;
     }
     // Dock it next to the main listing (split right) the first time it appears.
@@ -800,6 +844,12 @@ static void run_command(u8 cmd) {
         case CMD_NEW_LISTING: new_listing(); break;
         case CMD_FILTER: {
             if (panel_is_listing(g_ui.focus)) { find_ui_open((u32)(g_ui.focus - PANEL_LISTING)); break; }
+            if (g_ui.focus == PANEL_CLASSES) { java_tree_filter_focus(); break; }
+            if (ui_java_mode() && !list_has_filter(g_ui.focus)) {
+                ui_focus_panel(PANEL_CLASSES);
+                java_tree_filter_focus();
+                break;
+            }
             const u8 p = list_has_filter(g_ui.focus) ? g_ui.focus : (u8)PANEL_FUNCTIONS;
             ui_focus_panel(p);
             list_filter_focus(p);
@@ -849,8 +899,15 @@ static void run_command(u8 cmd) {
         case CMD_SEARCH_NEXT: if (!find_ui_step(1)) search_ui_step(1); break;
         case CMD_SEARCH_PREV: if (!find_ui_step(-1)) search_ui_step(-1); break;
         case CMD_SHOW_SYMBOLS: ui_focus_panel(PANEL_SYMBOLS); break;
-        case CMD_SHOW_DECOMP: ui_focus_panel(PANEL_DECOMP); break;
-        case CMD_TOGGLE_DECOMP: ui_focus_panel(PANEL_DECOMP); break;     // from the decompiler: decomp_ui_command
+        case CMD_SHOW_DECOMP: ui_focus_decomp(); break;
+        case CMD_TOGGLE_DECOMP:
+            if (ui_panel_available(PANEL_DECOMP)) ui_focus_panel(PANEL_DECOMP);     // from the decompiler: decomp_ui_command
+            else {
+                listing_view_toggle_c();
+                const Doc* d = ui_doc();
+                ui_focus_panel((u8)(PANEL_LISTING + (d && g_ui.listing_open[d->active] ? d->active : 0)));
+            }
+            break;
         case CMD_SHOW_IL: ui_focus_panel(PANEL_IL); break;
         case CMD_SHOW_TYPES: ui_focus_panel(PANEL_TYPES); break;
         case CMD_SET_TYPE: types_ui_set_type(); break;
@@ -1015,10 +1072,10 @@ static void draw_menu(bool* quit) {
     }
     if (ImGui::BeginMenu("View")) {
         static const u8 panel_cmds[][2] = {
-            { PANEL_LISTING, CMD_SHOW_LISTING }, { PANEL_FUNCTIONS, CMD_SHOW_FUNCTIONS }, { PANEL_STRINGS, CMD_SHOW_STRINGS },
-            { PANEL_XREFS, CMD_SHOW_XREFS }, { PANEL_IMPORTS, CMD_SHOW_IMPORTS }, { PANEL_EXPORTS, CMD_SHOW_EXPORTS },
-            { PANEL_SEGMENTS, CMD_SHOW_SEGMENTS }, { PANEL_SUMMARY, CMD_SHOW_SUMMARY }, { PANEL_HEX, CMD_SHOW_HEX },
-            { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
+            { PANEL_LISTING, CMD_SHOW_LISTING }, { PANEL_CLASSES, CMD_SHOW_FUNCTIONS }, { PANEL_FUNCTIONS, CMD_SHOW_FUNCTIONS },
+            { PANEL_STRINGS, CMD_SHOW_STRINGS }, { PANEL_XREFS, CMD_SHOW_XREFS }, { PANEL_IMPORTS, CMD_SHOW_IMPORTS },
+            { PANEL_EXPORTS, CMD_SHOW_EXPORTS }, { PANEL_SEGMENTS, CMD_SHOW_SEGMENTS }, { PANEL_SUMMARY, CMD_SHOW_SUMMARY },
+            { PANEL_HEX, CMD_SHOW_HEX }, { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
             { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS }, { PANEL_DECOMP, CMD_SHOW_DECOMP },
             { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES }, { PANEL_FRAME, CMD_SHOW_FRAME }, { PANEL_PROJECT, CMD_SHOW_PROJECT },
             { PANEL_MEMBERS, CMD_SHOW_MEMBERS }, { PANEL_MANIFEST, CMD_SHOW_MANIFEST }, { PANEL_METADATA, CMD_SHOW_METADATA },
@@ -1026,6 +1083,7 @@ static void draw_menu(bool* quit) {
         };
         const ViewLangInfo* li = s && s->loaded ? view_lang_info(view_lang_program(&s->prog)) : view_lang_info(VLANG_NATIVE);
         for (const auto& pc : panel_cmds) {
+            if (!ui_panel_available(pc[0])) continue;
             if (pc[0] == PANEL_DECOMP && s && s->loaded) {
                 char dlabel[48];
                 snprintf(dlabel, sizeof(dlabel), "Decompiler (%s)", li->decomp_name ? li->decomp_name : "Python");
@@ -1036,7 +1094,7 @@ static void draw_menu(bool* quit) {
         }
         static const u8 extra[] = { PANEL_SEARCH, PANEL_MEMMAP };
         for (u8 p : extra)
-            if (ImGui::MenuItem(panel_name(p), nullptr, *ui_panel_open(p))) ui_focus_panel(p);
+            if (ui_panel_available(p) && ImGui::MenuItem(panel_name(p), nullptr, *ui_panel_open(p))) ui_focus_panel(p);
 
         menu_item("New listing view", CMD_NEW_LISTING, !g_ui.listing_open[MAX_LISTINGS - 1]);
         ImGui::Separator();
@@ -1430,6 +1488,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_MEMBERS), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_MEMMAP), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_MANIFEST), left_top);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_CLASSES), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_FUNCTIONS), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_SYMBOLS), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_STRINGS), left_bottom);
@@ -1781,6 +1840,7 @@ void views_draw(bool* quit) {
     }
     const f64 t0 = timer_now();
     summary_view_draw();
+    java_tree_view_draw();
     lists_draw();
     hex_view_draw();
     search_view_draw();

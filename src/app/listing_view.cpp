@@ -725,13 +725,16 @@ static void toggle_c(Nav* nv) {
 // don't change it.
 static void user_toggle_c(Nav* nv) {
     const Session* s = ui_ses();
-    if (s && s->loaded && !nv->c_mode && !view_lang_info(view_lang_program(&s->prog))->has_decomp) {
-        ui_status("Decompiler view is not available for %s.", view_lang_info(view_lang_program(&s->prog))->disasm_name);
+    const ViewLangInfo* li = s && s->loaded ? view_lang_info(view_lang_program(&s->prog)) : nullptr;
+    if (li && !nv->c_mode && !li->has_decomp) {
+        ui_status("Decompiler view is not available for %s.", li->disasm_name);
         return;
     }
     toggle_c(nv);
-    g_settings.listing_c = nv->c_mode;
-    settings_dirty();
+    if (!li || li->lang != VLANG_JAVA) {
+        g_settings.listing_c = nv->c_mode;
+        settings_dirty();
+    }
 }
 
 void listing_view_set_c(Nav* nv, bool c) {

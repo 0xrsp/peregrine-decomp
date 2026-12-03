@@ -34,6 +34,7 @@ struct ViewLangInfo {
     const char* find_hint;          // Ctrl+F placeholder in decompiled mode
     const char* find_tip;           // Ctrl+F mode toggle tooltip
     bool has_decomp;
+    bool has_decomp_panel;          // standalone PANEL_DECOMP tab (false for Java: Listing already has Java view)
     bool has_classes;               // Java, Dalvik, C# (class-structured decompiler view)
     bool has_module_header;         // WebAssembly (module declarations header)
 };
@@ -88,6 +89,7 @@ Rva cf_type_rva(const Analysis* a, u32 type_id);
 // Canonical RVA of a VmField (data / .meta slot / class base), or RVA_NONE.
 Rva cf_field_rva(const Analysis* a, u32 field_id);
 
-// Readable short member labels for the Symbols tree (e.g. "Point(int, int)", "dot(Point) : int", "int x").
+// Readable short member labels for the Symbols / Java hierarchy trees (e.g. "Point(int, int)", "dot(Point) : int", "x : int").
 u32 cf_method_tree_label(const VmModule* m, u32 method_id, char* buf, u32 cap);
 u32 cf_field_tree_label(const VmModule* m, u32 field_id, char* buf, u32 cap);
+u32 cf_ref_tree_label(const VmModule* m, u32 ref_id, char* buf, u32 cap);

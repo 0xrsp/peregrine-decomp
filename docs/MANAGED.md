@@ -174,15 +174,20 @@ Caps: 2^24 rows per table, 65 536 bundle members, image ≤ 2 GiB − 64 KiB. Sh
   `--metadata <global-metadata.dat>`.
 - GUI: listing / hex / xrefs / graph / decompiler work on bytecode through the generic code, with first-class
   per-language presentation (`decomp/class_fmt.h`): dynamic view/panel/menu/find labels (`JVM Bytecode | Java`,
-  `Dalvik | Java`, `CIL | C#`, `Wasm | C`, `Python Bytecode` disassembly-only), class-structured listing and
-  Decompiler panel (`[Class | Method]`) for Java / Dalvik / C# (package/namespace, annotations/attributes, records,
-  sealed/permits, fields with constant initializers, .NET properties/events/enums/P-Invoke, abstract/native methods,
-  indented methods with language-native signatures), WebAssembly module header + export comments, Python code-object
-  summary, Members panel (one nested tree, open / extract / extract all through the `extract` row), Manifest panel
-  (`MfDoc` tree), Metadata panel (every applying table incl. dynamic ones: sort, filter, hide / reorder columns,
-  `MFC_RVA` cells navigate), Symbols "Types" tree (namespace / package → type → fields + methods with readable
-  signatures), clickable Summary "Contains" lines, "Unity IL2CPP" and "Runtime" Summary rows. Keys Ctrl+Alt+M / F / T
-  (Members / Manifest / Metadata).
+  `Dalvik | Java`, `CIL | C#`, `Wasm | C`, `Python Bytecode` disassembly-only), class-structured listing for
+  Java / Dalvik / C# (and Decompiler panel `[Class | Method]` for Dalvik / C#; Java omits the redundant
+  `Decompiler (Java)` panel because Listing opens directly in Java mode), package/namespace, annotations/attributes,
+  records, sealed/permits, fields with constant initializers, .NET properties/events/enums/P-Invoke, abstract/native
+  methods, indented methods with language-native signatures, WebAssembly module header + export comments, Python
+  code-object summary. In Java mode (`VLANG_JAVA`), `Functions` / `Symbols` / `Imports` / `Exports` / `Project` are
+  hidden in favor of `Strings` and the dedicated `Classes` hierarchy panel (`decomp/java_tree.*`,
+  `app/java_tree_view.cpp`) with both the JAR archive tree (compactable nested packages → classes → inner classes /
+  fields / methods, `module-info`, non-class resources) and a `Dependencies` folder (bundled nested JARs,
+  `module-info` requires, `MANIFEST.MF` `Class-Path`, and external referenced packages → classes → members with xref
+  navigation). Other managed panels: Members (one nested tree, open / extract / extract all through the `extract`
+  row), Manifest (`MfDoc` tree), Metadata (every applying table incl. dynamic ones: sort, filter, hide / reorder
+  columns, `MFC_RVA` cells navigate), Symbols "Types" tree for Dalvik / .NET, clickable Summary "Contains" lines,
+  "Unity IL2CPP" and "Runtime" Summary rows. Keys Ctrl+Alt+M / F / T (Members / Manifest / Metadata).
 
 ### 2.8 Lifting to PIR (T4, group A; `ir/vl*.cpp`, `decomp/vl_decomp.cpp`)
 

@@ -20,6 +20,7 @@ enum Panel : u8 {
     PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES, PANEL_FRAME, PANEL_PROJECT,
     PANEL_MANIFEST, PANEL_METADATA,                 // managed formats: mg_ui.h (Members is PANEL_MEMBERS)
     PANEL_CHANGES,                                  // patch history mini-VCS (changes_view.h)
+    PANEL_CLASSES,                                  // Java class / package hierarchy + dependencies (java_tree_view.cpp)
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF
@@ -114,6 +115,9 @@ void ui_navigate_forward();
 void ui_copy_text(const char* text);
 void ui_focus_panel(u8 panel);         // opens the panel if it was closed, then focuses it
 bool* ui_panel_open(u8 panel);          // the panel's open flag (the tab's close button writes it)
+bool ui_java_mode();                    // current document is a JVM (.jar / .class) program
+bool ui_panel_available(u8 panel);      // false for panels hidden in the current document's language mode
+void ui_focus_decomp();                 // focuses PANEL_DECOMP when available, else active listing in decompiled mode
 u32 ui_dockspace();                     // main ImGui dock space id (0 before the first frame)
 void ui_reset_layout();                 // rebuild the default docking layout on the next frame
 // Begins a docked panel window with a close button (focus tracking). Returns false when closed or collapsed (End
@@ -189,6 +193,11 @@ void members_view_draw();               // containers of the current file as one
 void memmap_view_draw();                // memory map editor
 void memmap_ui_add_file(const wchar_t* path);       // FD_MEMMAP_FILE result
 void symtree_view_draw();               // symbol tree
+void java_tree_view_draw();             // Java class / package hierarchy + dependencies (java_tree_view.cpp)
+bool java_tree_command(u8 cmd);
+void java_tree_filter_focus();
+const char* java_tree_state(char* buf, u32 cap);
+void java_tree_shutdown();
 // Opens `path` with load options (container member, raw format / arch / base / entry) in a new tab.
 bool ui_open_as(const wchar_t* path, const LoadOptions* opts);
 // Drops the current analysis and re-runs it after the image itself changed (memory map edits).

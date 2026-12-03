@@ -786,6 +786,9 @@ static void cursor_moved(Nav* nv, const CDoc* d, u32 visible) {
 // from the top like the disassembly's SCROLL_CENTER.
 static void follow_cursor(Nav* nv, const CDoc* d, u32 visible) {
     nv->c_synced = nv->cursor;
+    if (d->has_classes && an_func_containing(d->an, nv->cursor) == NONE &&
+        cf_type_of_rva(d->an, nv->cursor) == VM_NONE)
+        return;
     place(d, nv->cursor, &nv->c_block, &nv->c_line);
     nv->c_tok = -1;
     const u32 lead = visible / 4 > 1 ? visible / 4 : 1;

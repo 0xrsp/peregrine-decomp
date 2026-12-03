@@ -20,22 +20,22 @@
 static const ViewLangInfo s_lang_info[VLANG_COUNT] = {
     { VLANG_NATIVE, "Disassembly", "C", "C###Decompiler",
       "Find in the C code", "Search the C code: every function is decompiled in the background, results appear as it goes",
-      true, false, false },
+      true, true, false, false },
     { VLANG_JAVA, "JVM Bytecode", "Java", "Java###Decompiler",
       "Find in the Java code", "Search the Java code: every method is decompiled in the background, results appear as it goes",
-      true, true, false },
+      true, false, true, false },
     { VLANG_DALVIK, "Dalvik", "Java", "Java###Decompiler",
       "Find in the Java code", "Search the Java code: every method is decompiled in the background, results appear as it goes",
-      true, true, false },
+      true, true, true, false },
     { VLANG_CSHARP, "CIL", "C#", "C# ###Decompiler",
       "Find in the C# code", "Search the C# code: every method is decompiled in the background, results appear as it goes",
-      true, true, false },
+      true, true, true, false },
     { VLANG_WASM, "Wasm", "C", "C###Decompiler",
       "Find in the C code", "Search the C code: every function is decompiled in the background, results appear as it goes",
-      true, false, true },
+      true, true, false, true },
     { VLANG_PYTHON, "Python Bytecode", nullptr, "Python###Decompiler",
       "Find in the Python bytecode", "Python bytecode is disassembly-only",
-      false, false, false },
+      false, true, false, false },
 };
 
 static u8 lang_from_isa(u8 isa) {
@@ -1988,4 +1988,59 @@ u32 cf_field_tree_label(const VmModule* m, u32 field_id, char* buf, u32 cap) {
         }
     }
     return (u32)snprintf(buf, cap, "%s", name);
+}
+
+u32 cf_ref_tree_label(const VmModule* m, u32 ref_id, char* buf, u32 cap) {
+    if (!cap) return 0;
+    buf[0] = 0;
+    if (!m || ref_id >= m->ref_count) return 0;
+    const VmRef& r = m->refs[ref_id];
+    const char* name = vm_str(m, r.name);
+    const char* sig = vm_str(m, r.sig);
+    if (r.kind == VREF_FIELD) {
+        if ((m->isa == ISA_JVM || m->isa == ISA_DALVIK) && sig[0]) {
+            char ty[96];
+            java_short_desc(sig, ty, sizeof(ty));
+            return (u32)snprintf(buf, cap, "%s : %s", name, ty);
+        }
+        return (u32)snprintf(buf, cap, "%s", name);
+    }
+    if (r.kind == VREF_METHOD) {
+        char display_name[128];
+        bool is_ctor = false;
+        if (!strcmp(name, "<init>")) {
+            const char* owner = dotted_simple(vm_str(m, r.owner));
+            const char* dollar = strrchr(owner, '$');
+            snprintf(display_name, sizeof(display_name), "%s", dollar && dollar[1] ? dollar + 1 : owner);
+            is_ctor = true;
+        } else if (!strcmp(name, "<clinit>")) {
+            return (u32)snprintf(buf, cap, "static { }");
+        } else {
+            snprintf(display_name, sizeof(display_name), "%s", name);
+        }
+        if ((m->isa == ISA_JVM || m->isa == ISA_DALVIK) && sig[0] == '(') {
+            char params[192] = "";
+            u32 pn = 0;
+            const char* p = sig + 1;
+            while (*p && *p != ')') {
+                const char* s = p;
+                while (*p == '[') ++p;
+                if (*p == 'L') { while (*p && *p != ';') ++p; if (*p) ++p; }
+                else if (*p) ++p;
+                char one[96], ty[96];
+                const u32 len = (u32)(p - s) < sizeof(one) - 1 ? (u32)(p - s) : (u32)sizeof(one) - 1;
+                memcpy(one, s, len);
+                one[len] = 0;
+                java_short_desc(one, ty, sizeof(ty));
+                pn += (u32)snprintf(params + pn, sizeof(params) - pn, "%s%s", pn ? ", " : "", ty);
+                if (pn >= sizeof(params) - 4) break;
+            }
+            if (is_ctor) return (u32)snprintf(buf, cap, "%s(%s)", display_name, params);
+            char rt[64];
+            java_short_desc(*p == ')' ? p + 1 : "V", rt, sizeof(rt));
+            return (u32)snprintf(buf, cap, "%s(%s) : %s", display_name, params, rt);
+        }
+        return (u32)snprintf(buf, cap, "%s", display_name);
+    }
+    return (u32)snprintf(buf, cap, "%s", dotted_simple(name));
 }

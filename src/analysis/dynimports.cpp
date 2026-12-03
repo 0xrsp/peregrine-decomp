@@ -174,7 +174,7 @@ struct Dec {
 
 bool decode(const Scan* S, Rva rva, Dec* d) {
     const u32 n = avail_at(S->img, rva);
-    return n && ZYAN_SUCCESS(ZydisDecoderDecodeFull(&S->dec, S->img->mem + rva, n, &d->in, d->op));
+    return zyd_decode_ops(&S->dec, S->img->mem + rva, n, &d->in, d->op);
 }
 
 // 32-bit x86 frame `push ebp; mov ebp, esp` at the function start: [ebp + 8 + 4k] is argument k.
@@ -2183,7 +2183,7 @@ u32 dyn_hash_seeds(const Analysis* a, u32 func, u64* out, u32 max) {
                 continue;
             const u32 left = avail_at(img, in.rva);
             Dec d;
-            if (!left || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, img->mem + in.rva, left, &d.in, d.op))) continue;
+            if (!zyd_decode_ops(&dec, img->mem + in.rva, left, &d.in, d.op)) continue;
             u64 v;
             bool wide;
             if (!insn_imm(d, &v, &wide) || v < 0x20) continue;
@@ -2339,6 +2339,7 @@ bool dynimport_scan(Analysis* a) {
         if (!a->dynimports) { vec_free(&S.out); return false; }
         memcpy(a->dynimports, S.out.data, (size_t)S.out.count * sizeof(DynImport));
         a->dynimport_count = S.out.count;
+        an_build_dynimport_lookup(a);
     }
     vec_free(&S.out);
     return true;
@@ -2357,7 +2358,8 @@ const DynImport* an_dynimport_at(const Analysis* a, Rva site) {
 }
 
 const DynImport* an_dynimport_slot(const Analysis* a, Rva slot) {
-    if (slot == RVA_NONE) return nullptr;
+    if (slot == RVA_NONE || !a->dynimport_count) return nullptr;
+    if (a->lookup) return an_lookup_dynimport_slot(a, slot);
     for (u32 i = 0; i < a->dynimport_count; ++i)
         if (a->dynimports[i].slot == slot && (a->dynimports[i].name || a->dynimports[i].kind == DI_MODULE)) return &a->dynimports[i];
     return nullptr;

@@ -2759,6 +2759,26 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   every function including inlined ones, and the output is a text file an agent can read. `dbghelp.dll` (a Windows
   component) is loaded at run time only to write a report; our own PDB reader has no inline-site queries. TOON writer /
   reader ported from ez-pc-bench.
+- 2026-12-02 — **x86-64 fast-path decode/format & hot-path pass (`perf-decode-hotpaths`)**, numbers in §14, 100%
+  bit-identical across 5 System32/SysWOW64 DLLs and all 486 tests (incl. `tests/test_x86_fast.cpp`):
+  - **x86-64 fast-path in front of Zydis** (`arch/x86_fast.*`): handles legacy-prefix-free 64-bit instructions with an
+    optional REX byte (`mov`, `lea`, `push`/`pop`, ALU r/m+r/imm, `test`, `movzx`/`movsx`/`movsxd`, `cmovcc`, `setcc`,
+    `shl`/`shr`/`sar`, `inc`/`dec`, `call`/`jmp`/`jcc`/`ret`/`nop`/`int3`) directly for `x86_decode_cs`, `x86_decode_ops`,
+    and `x86_format_cs`; everything else falls back to Zydis. Cuts `Zydis.c` CPU share to < 3% in analysis and listing.
+  - **Eliminated `ZydisDecoderDecodeFull` zero-fill overhead** (`arch/zyd.h`: `zyd_decode_ops` / `zyd_decode_visible`):
+    replaces `ZydisDecoderDecodeFull`'s ~1 KiB unused-operand `memset` across hot callers (`x86.cpp`, `x86_ops.cpp`,
+    `dynimports.cpp`, `dynhash.cpp`, `search/insn.cpp`), decoding only `operand_count_visible` when formatting/searching.
+  - **Analysis & listing hot paths**: exact-length `bytes[]` writes in `slice_worker` (eliminating store-to-load
+    forwarding stalls on consecutive instructions) + 256-bucket L1 `sort_slice_insns` (`discover.cpp`), mark-on-push
+    `claim` + parallel call gathering in `infer_noreturn` (`cfg.cpp`), O(1) `AnDynSlot` hash table in `AnLookup` for
+    `an_dynimport_slot` (`analysis.cpp` / `dynimports.cpp`), `BF_FUNC_START` early-out in `an_func_at` and `listing.cpp`,
+    empty-table early-out in `db_find` + VM/CS fast-guards in `db_format_insn` (`db.cpp`), and 256-entry `HEX2` LUT +
+    piece buffer pre-reserve in `export/listing.cpp`.
+  - **Decompiler IR / emit**: `df.count == 0` fast-skip of global-name/phi placement + single-block linear rename in
+    `pir_build_ssa` (`ssa.cpp`), fused `grow` (1 pass over sources for `link_srcs` + `rc_srcs` + `clog` + `susp`),
+    small-`nuniq` (<= 4) flat `cse` without hash table/bloom, and hoisted `pir_find_escapes` (`opt.cpp`), plus
+    `par[v] == v` fast-path in `web_widths` (`emit.cpp`). Reverted `par.cpp` `PAR_MAX_REDO=3` after A/B showed extra
+    speculative redo CPU on COM-heavy DLLs (`combase.dll`).
 - 2026-12-02 — **Cache-locality & temporality pass (`perf-locality`)**, guided by the expanded sampling profiler (§6.20,
   numbers in §14), 100% bit-identical `analysis-digest` and `export-pseudo-c` hashes with and without `PG_NO_JOBS=1`:
   - **Profiler expansion** (`core/profile*`): added `ProfScope` sub-phases (`an:prepare`..`an:late`), `prof_count`
@@ -2941,6 +2961,21 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### x86-64 fast-path decode/format & hot-path pass (2026-12-02, `perf-decode-hotpaths`, profile preset, 5 System32/SysWOW64 DLLs, `PEREGRINE_NO_ANALYSIS_CACHE=1`)
+
+`peregrine-cli bench` (`--repeat 2` on `ntdll.dll`, `shell32.dll`, `windows.storage.dll`, `combase.dll`, SysWOW64 `ntdll.dll`),
+100% bit-identical hashes vs `dev` (`643ef4a`):
+
+| Operation (5-DLL total) | Before (ms / cpu ms) | After (ms / cpu ms) | Speedup (wall / cpu) |
+|---|---:|---:|---:|
+| `open` | 963.8 / 3229.9 | 718.8 / 2366.6 | **1.34x / 1.36x** |
+| `export-listing` | 215.7 / 2408.2 | 111.0 / 1370.4 | **1.94x / 1.76x** |
+| `export-pseudo-c` | 7499.5 / 66582.5 | 5775.3 / 61420.6 | **1.30x / 1.08x** |
+| `export-json` | 84.9 / 84.2 | 76.1 / 75.8 | 1.12x (baseline noise ref) |
+
+- Post-fast-path profile (`ntdll` + `shell32` + `windows.storage` + `combase`): `Zydis.c` CPU share dropped from 24.5–34.8% → **2.2%** in `an:prepare`, 34.0–39.3% → **0.8%** in `an:xrefs`, and 28.6% → **2.8%** in `export-listing`.
+- Verified with `tests/test_x86_fast.cpp` (0 mismatches across 200k random/biased fuzz sequences + `basic_x64_o2.exe`) and all 486 release tests (1 153 736 checks, 0 failed).
 
 ### Cache-locality & temporality pass (2026-12-02, `perf-locality`, profile preset, System32 DLLs, `PEREGRINE_NO_ANALYSIS_CACHE=1`)
 

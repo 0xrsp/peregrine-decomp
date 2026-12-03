@@ -1,7 +1,8 @@
 // Operand-level decode on top of Zydis (see x86_ops.h). Own decoders: initialized once on first use (C++ magic
 // statics are thread-safe), read-only afterwards.
 #include "arch/x86_ops.h"
-#include <Zydis.h>
+#include "arch/x86_fast.h"
+#include "arch/zyd.h"
 #include <string.h>
 
 namespace {
@@ -94,13 +95,13 @@ static u8 kind_of(ZydisMnemonic m, u8* cond) {
     }
 }
 
-bool x86_decode_ops(Arch arch, const u8* code, u32 avail, u64 va, X86Ins* out) {
+static bool x86_decode_ops_zydis(Arch arch, const u8* code, u32 avail, u64 va, X86Ins* out) {
     memset(out, 0, sizeof(*out));
     if (!avail) return false;
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     const bool x64 = arch == ARCH_X64;
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoders()->dec[x64], code, avail, &in, ops))) return false;
+    if (!zyd_decode_ops(&decoders()->dec[x64], code, avail, &in, ops)) return false;
     out->len = in.length;
     out->mnemonic = (u16)in.mnemonic;
     out->kind = kind_of(in.mnemonic, &out->cond);
@@ -151,6 +152,15 @@ bool x86_decode_ops(Arch arch, const u8* code, u32 avail, u64 va, X86Ins* out) {
     }
     out->op_count = (u8)n;
     return true;
+}
+
+bool x86_decode_ops(Arch arch, const u8* code, u32 avail, u64 va, X86Ins* out) {
+    if (arch == ARCH_X64 && x86_fast_decode_ops64(code, avail, va, out)) return true;
+    return x86_decode_ops_zydis(arch, code, avail, va, out);
+}
+
+bool x86_decode_ops64_zydis(const u8* code, u32 avail, u64 va, X86Ins* out) {
+    return x86_decode_ops_zydis(ARCH_X64, code, avail, va, out);
 }
 
 bool x86_decode_at(const Image* img, Rva rva, X86Ins* out) {

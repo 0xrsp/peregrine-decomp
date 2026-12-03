@@ -2040,6 +2040,46 @@ static void build_structs(OutState* O) {
         if (O->vars.data[v].strct == NONE - 1) O->vars.data[v].strct = NONE;
     vec_free(&acc);
     name_table_fields(O);
+    // Deduplicate identical struct proposals so repeated allocations of the same layout share one `struct_N`.
+    if (O->sprops.count > 1) {
+        auto same_struct = [&](const SProp& a, const SProp& b) -> bool {
+            if (a.count != b.count || a.size != b.size) return false;
+            for (u32 k = 0; k < a.count; ++k) {
+                const SField& fa = O->sfields.data[a.first + k];
+                const SField& fb = O->sfields.data[b.first + k];
+                if (fa.off != fb.off || fa.size != fb.size || fa.isf != fb.isf || fa.uns != fb.uns) return false;
+                if ((fa.name == NONE) != (fb.name == NONE)) return false;
+                if (fa.name != NONE && fa.name != fb.name && strcmp(O->names.data + fa.name, O->names.data + fb.name) != 0)
+                    return false;
+            }
+            return true;
+        };
+        Vec<u32> remap = {};
+        if (vec_reserve(&remap, O->sprops.count)) {
+            u32 kept = 0;
+            for (u32 si = 0; si < O->sprops.count; ++si) {
+                u32 match = NONE;
+                for (u32 k = 0; k < kept; ++k) {
+                    if (same_struct(O->sprops.data[k], O->sprops.data[si])) { match = k; break; }
+                }
+                if (match != NONE) {
+                    vec_push(&remap, match);
+                } else {
+                    vec_push(&remap, kept);
+                    if (kept != si) O->sprops.data[kept] = O->sprops.data[si];
+                    ++kept;
+                }
+            }
+            if (kept < O->sprops.count) {
+                O->sprops.count = kept;
+                for (u32 v = 0; v < O->vars.count; ++v) {
+                    const u32 s = O->vars.data[v].strct;
+                    if (s != NONE) O->vars.data[v].strct = remap.data[s];
+                }
+            }
+        }
+        vec_free(&remap);
+    }
 }
 
 // sizeof the printed definition of struct proposal s (its size rounded up to the largest field alignment), 0 when a

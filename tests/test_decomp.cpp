@@ -694,6 +694,54 @@ TEST(test_decomp_line_for_rva, "decomp line for rva (xref offset / folded ops)")
     dc_close(&f);
 }
 
+TEST(test_decomp_struct_dedup, "decomp struct proposal deduplication") {
+    // Win64 function where a1 (rcx) and a2 (rdx) share an identical struct layout ({0: i64, 0x34: i32, 0x58: i64})
+    // while a3 (r8) uses a distinct layout ({0: i32, 0x10: i64}): must emit struct_1 + struct_2, never struct_3.
+    static const u8 code[] = {
+        0x48, 0x8B, 0x01,             // mov rax, [rcx]
+        0x4C, 0x63, 0x49, 0x34,       // movsxd r9, dword ptr [rcx+0x34]
+        0x4C, 0x01, 0xC8,             // add rax, r9
+        0x48, 0x03, 0x41, 0x58,       // add rax, [rcx+0x58]
+        0x48, 0x03, 0x02,             // add rax, [rdx]
+        0x4C, 0x63, 0x4A, 0x34,       // movsxd r9, dword ptr [rdx+0x34]
+        0x4C, 0x01, 0xC8,             // add rax, r9
+        0x48, 0x03, 0x42, 0x58,       // add rax, [rdx+0x58]
+        0x4D, 0x63, 0x08,             // movsxd r9, dword ptr [r8]
+        0x4C, 0x01, 0xC8,             // add rax, r9
+        0x49, 0x03, 0x40, 0x10,       // add rax, [r8+0x10]
+        0xC3,                         // ret
+    };
+    LoadOptions lo = {};
+    lo.format = FMT_RAW;
+    lo.arch = ARCH_X64;
+    lo.has_base = true;
+    lo.base = 0x140001000ull;
+    lo.has_entry = true;
+    lo.entry = 0x140001000ull;
+    Program p = {};
+    char err[128] = "";
+    CHECK(program_open_buffer(&p, code, sizeof(code), "sdedup.bin", err, sizeof(err), &lo));
+    Analysis a = {};
+    CHECK(analysis_run(&p, &a, nullptr));
+    CHECK(a.func_count == 1);
+    Decompiler d;
+    decomp_init(&d, &a, nullptr);
+    DecompOut out = {};
+    Vec<char> txt = {};
+    CHECK(decomp_function(&d, 0, 0, &out));
+    decomp_join(&out, &txt);
+    CHECKF(txt.data && strstr(txt.data, "struct struct_1 {"), "missing struct_1:\n%s", txt.data ? txt.data : "");
+    CHECKF(txt.data && strstr(txt.data, "struct struct_2 {"), "missing struct_2:\n%s", txt.data ? txt.data : "");
+    CHECKF(txt.data && !strstr(txt.data, "struct_3"), "duplicate struct_3 emitted:\n%s", txt.data ? txt.data : "");
+    CHECKF(txt.data && strstr(txt.data, "struct struct_1 * a1, struct struct_1 * a2, struct struct_2 * a3"),
+           "expected a1/a2 to share struct_1 and a3 to use struct_2:\n%s", txt.data ? txt.data : "");
+    vec_free(&txt);
+    decomp_out_free(&out);
+    decomp_free(&d);
+    analysis_free(&a);
+    program_close(&p);
+}
+
 TEST(test_decomp_system, "decomp system dlls") {
     static const char* const files[] = { "C:\\Windows\\System32\\ntdll.dll", "C:\\Windows\\System32\\kernel32.dll",
                                          "C:\\Windows\\SysWOW64\\ntdll.dll", "C:\\Windows\\SysWOW64\\kernel32.dll" };

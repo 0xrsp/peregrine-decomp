@@ -2,6 +2,7 @@
 // caps, and mutation fuzzing of every decoder.
 #include "test.h"
 #include "core/decompress.h"
+#include "core/embedded.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -167,4 +168,166 @@ TEST(test_decompress_fuzz, "decompress fuzz") {
         for (const Vector& v : VECTORS) crashes += fuzz_one(v.fn, noise, 1 + next_rand(&rng) % sizeof(noise)) ? 0 : 1;
     }
     CHECKF(crashes == 0, "%u decompressor crashes", crashes);
+}
+
+// Build a single valid zstd raw-block frame (RFC 8878) with or without Frame_Content_Size (n <= 128 KiB).
+static u64 build_zstd_raw_frame(u8* dst, const u8* payload, u32 n, bool with_fcs) {
+    u64 pos = 0;
+    static const u8 MAGIC[4] = { 0x28, 0xB5, 0x2F, 0xFD };
+    memcpy(dst + pos, MAGIC, 4);
+    pos += 4;
+    if (with_fcs) {
+        dst[pos++] = 0xA0;                      // Single_Segment=1, FCS_Flag=2 (4-byte LE exact content size)
+        memcpy(dst + pos, &n, 4);
+        pos += 4;
+    } else {
+        dst[pos++] = 0x00;                      // Single_Segment=0, FCS_Flag=0 (unknown content size)
+        dst[pos++] = 0x40;                      // Window_Descriptor: 256 KiB window (128 KiB max block)
+    }
+    const u32 bh = 1u | (n << 3);               // Last_Block=1, Block_Type=0 (Raw), Block_Size=n
+    dst[pos++] = (u8)bh;
+    dst[pos++] = (u8)(bh >> 8);
+    dst[pos++] = (u8)(bh >> 16);
+    if (n) {
+        memcpy(dst + pos, payload, n);
+        pos += n;
+    }
+    return pos;
+}
+
+static u64 build_zstd_skippable(u8* dst, const u8* user, u32 n) {
+    static const u8 MAGIC[4] = { 0x50, 0x2A, 0x4D, 0x18 };
+    memcpy(dst, MAGIC, 4);
+    memcpy(dst + 4, &n, 4);
+    if (n) memcpy(dst + 8, user, n);
+    return 8 + (u64)n;
+}
+
+TEST(test_zstd_fast_path_and_exact, "zstd fast path + exact + embedded") {
+    static u8 plain1[5000], plain2[300], want_multi[5300];
+    test_gen_text(plain1, sizeof(plain1), 0x51A7);
+    test_gen_text(plain2, sizeof(plain2), 0xBEEF);
+    memcpy(want_multi, plain1, sizeof(plain1));
+    memcpy(want_multi + sizeof(plain1), plain2, sizeof(plain2));
+
+    static u8 f_fcs[5032], f_nofcs[5032], f_multi[5400], f_skip_and_frame[5100];
+    const u64 n_fcs = build_zstd_raw_frame(f_fcs, plain1, sizeof(plain1), true);
+    const u64 n_nofcs = build_zstd_raw_frame(f_nofcs, plain1, sizeof(plain1), false);
+
+    // 1. zstd_decode single-shot fast path: single frame WITH content size allocates exact size once.
+    {
+        DecBuf out = {};
+        CHECK(zstd_decode(f_fcs, n_fcs, DEC_DEFAULT_CAP, &out) == DEC_OK);
+        CHECK(out.size == sizeof(plain1) && out.cap == sizeof(plain1) && !memcmp(out.data, plain1, sizeof(plain1)));
+        dec_free(&out);
+    }
+
+    // 2. zstd_decode empty single frame (fcs == 0), including cap == 0.
+    {
+        u8 f_empty[32];
+        const u64 n_empty = build_zstd_raw_frame(f_empty, nullptr, 0, true);
+        DecBuf out = {};
+        CHECK(zstd_decode(f_empty, n_empty, DEC_DEFAULT_CAP, &out) == DEC_OK && out.size == 0);
+        dec_free(&out);
+        CHECK(zstd_decode(f_empty, n_empty, 0, &out) == DEC_OK && out.size == 0);
+        dec_free(&out);
+    }
+
+    // 3. zstd_decode multi-frame fallback (two concatenated frames with content size).
+    {
+        u64 pos = build_zstd_raw_frame(f_multi, plain1, sizeof(plain1), true);
+        pos += build_zstd_raw_frame(f_multi + pos, plain2, sizeof(plain2), true);
+        DecBuf out = {};
+        CHECK(zstd_decode(f_multi, pos, DEC_DEFAULT_CAP, &out) == DEC_OK);
+        CHECK(out.size == sizeof(want_multi) && !memcmp(out.data, want_multi, sizeof(want_multi)));
+        dec_free(&out);
+    }
+
+    // 4. zstd_decode skippable frame (standalone and prefixed before a data frame).
+    {
+        static const u8 META[6] = { 'P', 'G', 'S', 'K', 'I', 'P' };
+        u8 skip_only[32];
+        const u64 n_skip = build_zstd_skippable(skip_only, META, sizeof(META));
+        DecBuf out = {};
+        CHECK(zstd_decode(skip_only, n_skip, DEC_DEFAULT_CAP, &out) == DEC_OK && out.size == 0);
+        dec_free(&out);
+
+        u64 pos = build_zstd_skippable(f_skip_and_frame, META, sizeof(META));
+        pos += build_zstd_raw_frame(f_skip_and_frame + pos, plain1, sizeof(plain1), true);
+        CHECK(zstd_decode(f_skip_and_frame, pos, DEC_DEFAULT_CAP, &out) == DEC_OK);
+        CHECK(out.size == sizeof(plain1) && !memcmp(out.data, plain1, sizeof(plain1)));
+        dec_free(&out);
+    }
+
+    // 5. zstd_decode DEC_LIMIT when cap < content size.
+    {
+        DecBuf out = {};
+        CHECK(zstd_decode(f_fcs, n_fcs, 1234, &out) == DEC_LIMIT);
+        CHECK(out.size == 1234 && !memcmp(out.data, plain1, 1234));
+        dec_free(&out);
+    }
+
+    // 6. zstd_decode corrupt / truncated / crafted bomb-header frames.
+    {
+        DecBuf out = {};
+        CHECK(zstd_decode(f_fcs, n_fcs - 1, DEC_DEFAULT_CAP, &out) == DEC_BAD);
+        dec_free(&out);
+        CHECK(zstd_decode(f_fcs, n_fcs / 2, DEC_DEFAULT_CAP, &out) == DEC_BAD);
+        dec_free(&out);
+
+        // Header FCS disagrees with block payload length -> fast path catches via ZSTD_decompressDCtx.
+        static u8 bad_fcs[5032];
+        memcpy(bad_fcs, f_fcs, n_fcs);
+        const u32 wrong_len = sizeof(plain1) + 1;
+        memcpy(bad_fcs + 5, &wrong_len, 4);
+        CHECK(zstd_decode(bad_fcs, n_fcs, DEC_DEFAULT_CAP, &out) == DEC_BAD);
+        dec_free(&out);
+
+        // Crafted bomb FCS (128 MiB claimed in a 5 KiB frame) -> skips fast path, stays bounded, returns DEC_BAD.
+        const u32 bomb_len = 128u * 1024u * 1024u;
+        memcpy(bad_fcs + 5, &bomb_len, 4);
+        CHECK(zstd_decode(bad_fcs, n_fcs, DEC_DEFAULT_CAP, &out) == DEC_BAD);
+        CHECK(out.cap < 1 * MiB);
+        dec_free(&out);
+    }
+
+    // 7. zstd_decode_exact on streams without and with Frame_Content_Size.
+    {
+        DecBuf out = {};
+        CHECK(zstd_decode_exact(f_nofcs, n_nofcs, sizeof(plain1), &out) == DEC_OK);
+        CHECK(out.size == sizeof(plain1) && out.cap == sizeof(plain1) && !memcmp(out.data, plain1, sizeof(plain1)));
+        dec_free(&out);
+
+        CHECK(zstd_decode_exact(f_fcs, n_fcs, sizeof(plain1), &out) == DEC_OK);
+        CHECK(out.size == sizeof(plain1) && out.cap == sizeof(plain1) && !memcmp(out.data, plain1, sizeof(plain1)));
+        dec_free(&out);
+
+        // Wrong expected size (both smaller and larger) returns DEC_BAD.
+        CHECK(zstd_decode_exact(f_nofcs, n_nofcs, sizeof(plain1) - 1, &out) == DEC_BAD);
+        dec_free(&out);
+        CHECK(zstd_decode_exact(f_nofcs, n_nofcs, sizeof(plain1) + 1, &out) == DEC_BAD);
+        dec_free(&out);
+
+        // Truncated stream returns DEC_BAD.
+        CHECK(zstd_decode_exact(f_nofcs, n_nofcs - 1, sizeof(plain1), &out) == DEC_BAD);
+        dec_free(&out);
+        CHECK(zstd_decode_exact(f_nofcs, n_nofcs / 2, sizeof(plain1), &out) == DEC_BAD);
+        dec_free(&out);
+
+        // Empty frame with exact_size == 0.
+        u8 f_empty[32];
+        const u64 n_empty = build_zstd_raw_frame(f_empty, nullptr, 0, false);
+        CHECK(zstd_decode_exact(f_empty, n_empty, 0, &out) == DEC_OK && out.size == 0);
+        dec_free(&out);
+    }
+
+    // 8. Embedded RT_RCDATA resource loads via exact-sized single-shot decode.
+    {
+        DecBuf b = {};
+        CHECK(embedded_data_load("PGDATA_TL_UEFI_X64", &b));
+        CHECK(b.data != nullptr && b.size >= 8 && b.cap == b.size && !memcmp(b.data, "PGTYPES", 7));
+        dec_free(&b);
+        CHECK(!embedded_data_load("PGDATA_DOES_NOT_EXIST", &b));
+        dec_free(&b);
+    }
 }

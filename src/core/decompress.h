@@ -44,6 +44,9 @@ u8 lzma_raw_decode(const u8 props[5], const u8* src, u64 n, u64 unpacked, u64 ca
 u8 lzma2_decode(u8 prop, const u8* src, u64 n, u64 cap, DecBuf* out);
 // zstd: one or more frames (skippable frames are skipped). The window is limited to 128 MiB.
 u8 zstd_decode(const u8* src, u64 n, u64 cap, DecBuf* out);
+// Single-shot zstd decode for trusted/known-size streams (e.g. build-time RT_RCDATA without Frame_Content_Size).
+// Allocates exact_size once and fails with DEC_BAD unless the decoded byte count equals exact_size.
+u8 zstd_decode_exact(const u8* src, u64 n, u64 exact_size, DecBuf* out);
 
 // UEFI "EFI Compression Algorithm" (tiano = false, 4-bit position set) and the Tiano variant (tiano = true, 5 bits):
 // 8-byte header (compressed size, original size) + LZ77 / Huffman blocks.

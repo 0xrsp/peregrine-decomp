@@ -70,6 +70,50 @@ TEST(test_an_cache_roundtrip, "analysis cache: round trip") {
         analysis_free(&b);
         vec_free(&again);
 
+        // Verify LZ4 compression on larger fixtures (and multi-chunk parallel LZ4 on go_linux_amd64.elf).
+        if (!strcmp(files[f], "cpp_x64_o2.exe") || !strcmp(files[f], "go_linux_amd64.elf")) {
+            CHECK(blob.count >= 156);
+            u32 flags = 0, chunk_size = 0, chunk_count = 0;
+            u64 raw_size = 0;
+            memcpy(&flags, blob.data + 60, 4);
+            memcpy(&chunk_size, blob.data + 128, 4);
+            memcpy(&chunk_count, blob.data + 132, 4);
+            memcpy(&raw_size, blob.data + 136, 8);
+            CHECKF((flags & 1u) != 0, "%s: expected CACHE_FLAG_LZ4 to be set", files[f]);
+            CHECKF(blob.count < 128 + raw_size, "%s: expected compressed size %u < raw %llu", files[f], blob.count,
+                   (unsigned long long)(128 + raw_size));
+            if (!strcmp(files[f], "go_linux_amd64.elf")) {
+                CHECKF(chunk_count > 1, "%s: expected multi-chunk LZ4 (got %u chunks, chunk_size=%u, raw=%llu)",
+                       files[f], chunk_count, chunk_size, (unsigned long long)raw_size);
+            }
+
+            // Crafted LZ4 metadata mutations with recomputed hash must all be rejected cleanly.
+            auto reject_edit = [&](auto&& edit_fn) {
+                Vec<u8> m = {};
+                vec_reserve(&m, blob.count);
+                memcpy(m.data, blob.data, blob.count);
+                m.count = blob.count;
+                edit_fn(m.data);
+                an_cache_rehash(m.data, m.count);
+                Analysis c = {};
+                CHECK(!an_cache_read(&p, m.data, m.count, a.input_key, &c, err, sizeof(err)));
+                analysis_free(&c);
+                vec_free(&m);
+            };
+            reject_edit([](u8* d) { u32 fl = 3u; memcpy(d + 60, &fl, 4); });                     // unknown flag
+            reject_edit([](u8* d) { u32 cs = 1024u; memcpy(d + 128, &cs, 4); });                 // chunk_size < 4096
+            reject_edit([](u8* d) { u32 cs = (u32)(32 * MiB); memcpy(d + 128, &cs, 4); });       // chunk_size > 16 MiB
+            reject_edit([](u8* d) {                                                              // raw_size bomb
+                const u64 bomb = 3 * GiB;
+                const u32 cc = (u32)(bomb / (1 * MiB));
+                memcpy(d + 132, &cc, 4);
+                memcpy(d + 136, &bomb, 8);
+            });
+            reject_edit([&](u8* d) { u32 cc = chunk_count + 1; memcpy(d + 132, &cc, 4); });      // chunk_count mismatch
+            reject_edit([](u8* d) { u64 res = 1; memcpy(d + 144, &res, 8); });                   // non-zero reserved
+            reject_edit([](u8* d) { u32 z = 0; memcpy(d + 152, &z, 4); });                       // comp_sizes[0] == 0
+        }
+
         // Other inputs: a user function, or another key altogether, are not adopted.
         u8 key2[32];
         UserFuncHint h = { a.funcs[a.func_count / 2].start + 1, RVA_NONE };
@@ -149,7 +193,7 @@ TEST(test_an_cache_reopen, "analysis cache: reopen") {
     snprintf(dbp, sizeof(dbp), "%s.pgdb", bin);
     an_cache_path(dbp, cache, sizeof(cache));
     CHECK(strstr(cache, ".exe.pgcache") != nullptr);
-    CHECK(file_size(cache) > 100000 && file_size(dbp) > 0);
+    CHECK(file_size(cache) > 32000 && file_size(dbp) > 0);
     const u64 t_cache = write_time(cache);
 
     ctx_init(&ctx, SRC_CLI);

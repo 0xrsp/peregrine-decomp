@@ -113,7 +113,13 @@ u32 lz4_compress(const u8* src, u32 src_len, u8* dst, u32 dst_cap) {
             }
             if (lit_len > (u32)(oend - op)) return 0;
             if (lit_len) {
-                memcpy(op, src + anchor, lit_len);
+                if (lit_len <= 8 && (size_t)(oend - op) >= 8) {
+                    memcpy(op, src + anchor, 8);
+                } else if (lit_len <= 16 && (size_t)(oend - op) >= 16) {
+                    memcpy(op, src + anchor, 16);
+                } else {
+                    memcpy(op, src + anchor, lit_len);
+                }
                 op += lit_len;
             }
 
@@ -186,61 +192,114 @@ bool lz4_decompress(const u8* src, u32 src_len, u8* dst, u32 dst_len) {
 
         // Literals.
         u32 lit_len = (u32)(token >> 4);
-        const u32 orem = (u32)(oend - op);
-        if (lit_len > orem) return false;
-        if (lit_len == 15) {
-            for (;;) {
-                if (ip >= iend) return false;
-                const u8 s = *ip++;
-                if (s > orem - lit_len) return false;
-                lit_len += s;
-                if (s != 255) break;
+        if (lit_len != 15 && (size_t)(iend - ip) >= 16 && (size_t)(oend - op) >= 16) {
+            if (lit_len <= 8) {
+                memcpy(op, ip, 8);
+            } else {
+                memcpy(op, ip, 16);
             }
-        }
-        if (lit_len > (u32)(iend - ip)) return false;
-        if (lit_len) {
-            memcpy(op, ip, lit_len);
             ip += lit_len;
             op += lit_len;
+        } else {
+            if (lit_len == 15) {
+                const u32 rem_out = (u32)(oend - op);
+                if (lit_len > rem_out) return false;
+                for (;;) {
+                    if (ip >= iend) return false;
+                    const u8 s = *ip++;
+                    if (s > rem_out - lit_len) return false;
+                    lit_len += s;
+                    if (s != 255) break;
+                }
+            }
+            if (lit_len > (u32)(iend - ip) || lit_len > (u32)(oend - op)) return false;
+            if (lit_len) {
+                if (lit_len <= 8 && (size_t)(iend - ip) >= 8 && (size_t)(oend - op) >= 8) {
+                    memcpy(op, ip, 8);
+                } else {
+                    memcpy(op, ip, lit_len);
+                }
+                ip += lit_len;
+                op += lit_len;
+            }
+            if (ip == iend) return op == oend;
         }
-        if (ip == iend) return op == oend;
 
         // Match offset (16-bit LE).
-        if ((u32)(iend - ip) < 2) return false;
-        const u32 offset = (u32)ip[0] | ((u32)ip[1] << 8);
+        if ((size_t)(iend - ip) < 2) return false;
+        u16 off16;
+        memcpy(&off16, ip, sizeof(off16));
+        const u32 offset = off16;
         ip += 2;
         if (offset == 0 || offset > (u32)(op - dst)) return false;
 
         // Match length.
         u32 match_len = (u32)(token & 0x0Fu) + LZ4_MIN_MATCH;
-        const u32 mrem = (u32)(oend - op);
-        if (match_len > mrem) return false;
+        const u32 rem_out = (u32)(oend - op);
+        if (match_len > rem_out) return false;
         if ((token & 0x0Fu) == 15) {
             for (;;) {
                 if (ip >= iend) return false;
                 const u8 s = *ip++;
-                if (s > mrem - match_len) return false;
+                if (s > rem_out - match_len) return false;
                 match_len += s;
                 if (s != 255) break;
             }
         }
 
         const u8* match = op - offset;
-        if (offset >= match_len) {
-            memcpy(op, match, match_len);
-            op += match_len;
+        if (offset >= 8) {
+            if (match_len <= 8 && (size_t)(oend - op) >= 8) {
+                memcpy(op, match, 8);
+                op += match_len;
+            } else if (match_len <= 16 && (size_t)(oend - op) >= 16) {
+                if (offset >= 16) {
+                    memcpy(op, match, 16);
+                } else {
+                    memcpy(op, match, 8);
+                    memcpy(op + 8, match + 8, 8);
+                }
+                op += match_len;
+            } else if (offset >= match_len) {
+                memcpy(op, match, match_len);
+                op += match_len;
+            } else {
+                u32 rem = match_len;
+                while (rem >= 8) {
+                    memcpy(op, match, 8);
+                    op += 8;
+                    match += 8;
+                    rem -= 8;
+                }
+                if (rem) {
+                    if ((size_t)(oend - op) >= 8) {
+                        memcpy(op, match, 8);
+                        op += rem;
+                    } else {
+                        while (rem--) *op++ = *match++;
+                    }
+                }
+            }
         } else if (offset == 1) {
             memset(op, *match, match_len);
             op += match_len;
-        } else if (offset >= 8) {
+        } else if (offset == 4) {
+            u32 v;
+            memcpy(&v, match, 4);
+            const u64 v8 = (u64)v | ((u64)v << 32);
             u32 rem = match_len;
             while (rem >= 8) {
-                memcpy(op, match, 8);
+                memcpy(op, &v8, 8);
                 op += 8;
-                match += 8;
                 rem -= 8;
             }
-            while (rem--) *op++ = *match++;
+            if (rem >= 4) {
+                memcpy(op, &v, 4);
+                op += 4;
+                rem -= 4;
+            }
+            for (u32 i = 0; i < rem; ++i) op[i] = match[i];
+            op += rem;
         } else {
             for (u32 i = 0; i < match_len; ++i) op[i] = match[i];
             op += match_len;

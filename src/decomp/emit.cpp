@@ -146,6 +146,9 @@ struct OutState {
     const char* deref_ty;           // next deref() falling back to `*(T *)p` loads this pointer type instead (pointer
     char deref_buf[64];             // variable assigned from memory: `v = *(struct struct_1 **)p`), nullptr = by size
     char ret_ty[sizeof(DecompProto::ret_type)];    // value_type_text: a prototype's return type
+    // Reusable emit_function scratch (avoids per-function heap allocs).
+    Vec<u32> ef_work, ef_group, ef_key;
+    Vec<u8> ef_live;
 };
 
 OutState* out_new() { return (OutState*)calloc(1, sizeof(OutState)); }
@@ -161,6 +164,7 @@ void out_free(OutState* o) {
     vec_free(&o->cbranch); vec_free(&o->copy_first);
     vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->live_up); vec_free(&o->live_df); vec_free(&o->need_label); vec_free(&o->order);
     vec_free(&o->pos_of); vec_free(&o->elem); vec_free(&o->swroot); vec_free(&o->role);
+    vec_free(&o->ef_work); vec_free(&o->ef_group); vec_free(&o->ef_key); vec_free(&o->ef_live);
     ct_free(&o->T);
     free(o);
 }
@@ -517,6 +521,10 @@ static void liveness(OutState* O) {
             if (op.dst != NONE && op.dst < O->nvals && O->cand_of.data[op.dst] != NONE) bit(df, b, O->cand_of.data[op.dst]);
         }
     }
+    if (nb == 1 && !f->blocks.data[0].nsucc) {
+        memcpy(O->live_in.data, up, n * sizeof(u64));
+        return;
+    }
     // a phi argument is live out of the predecessor it comes from
     for (u32 r = 0; r < f->rpo.count; ++r) {
         const u32 b = f->rpo.data[r];
@@ -620,7 +628,7 @@ static void build_webs(OutState* O) {
     const PirOp* ops = f->ops.data;
     const u32* live = O->live.data;
     const u32 nlive = O->live.count;
-    bool has_phi = false, has_coal = false;
+    bool has_phi = false, has_coal = false, has_trunc_coal = false;
     for (u32 li = 0; li < nlive; ++li) {
         const PirOp& op = ops[live[li]];
         if (op.kind == P_PHI) {
@@ -631,6 +639,7 @@ static void build_webs(OutState* O) {
             for (u32 k = 0; k < op.nsrc; ++k) add_cand(s[k]);
         } else if (coalesce_kind(O, op)) {
             has_coal = true;
+            has_trunc_coal |= (op.kind == P_TRUNC);
             add_cand(op.dst);
             add_cand(op.src[0]);
         }
@@ -638,7 +647,7 @@ static void build_webs(OutState* O) {
     if (!O->cand.count) {
         O->words = 0;
         O->live_in.count = O->live_out.count = 0;
-        web_widths(O);
+        O->widths_stale = true;
         O->copies.count = 0;
         vresize(&O->copy_first, f->blocks.count, 0xFF);
         return;
@@ -670,8 +679,9 @@ static void build_webs(OutState* O) {
         }
     }
     // Copy coalescing: `d = s` (or `d = low part of s` when s is only ever read at that width) puts d into s's
-    // variable when their live ranges don't interfere.
-    web_widths(O);
+    // variable when their live ranges don't interfere. Only compute web_widths here when a P_TRUNC coalesce exists.
+    if (has_trunc_coal) web_widths(O);
+    else O->widths_stale = true;
     if (has_coal) {
         for (u32 li = 0; li < nlive; ++li) {
             const PirOp& op = ops[live[li]];
@@ -1219,13 +1229,16 @@ static bool flagish(OutState* O, u32 v, u32 depth) {
 static void local_roles(OutState* O) {
     PirFunc* f = O->f;
     vresize(&O->role, O->nvals, 0);
-    if (!fold_on(O, DFO_NAMES)) return;
+    if (O->no_names || !fold_on(O, DFO_NAMES)) return;
     u8* sc = O->role.data;
     auto hit = [&](u32 r) { if (sc[r] < RS_COUNT - 1) ++sc[r]; };
     auto bad = [&](u32 v) { if (is_ssa(O, v)) sc[role_root(O, v)] = RS_BAD; };
-    for (u32 oi = 0; oi < f->ops.count; ++oi) {
-        if (!op_live_now(f, oi)) continue;
-        const PirOp& op = f->ops.data[oi];
+    const PirOp* ops = f->ops.data;
+    const u32* live = O->live.data;
+    const u32 nlive = O->live.count;
+    bool has_select = false;
+    for (u32 li = 0; li < nlive; ++li) {
+        const PirOp& op = ops[live[li]];
         const u32* s = pir_srcs(f, &op);
         switch (op.kind) {
         case P_AND: case P_OR: case P_XOR: {
@@ -1236,6 +1249,9 @@ static void local_roles(OutState* O) {
             if (is_ssa(O, op.dst) && find(O, op.dst) != r) hit(find(O, op.dst));   // v = x | 4: made as flags
             break;
         }
+        case P_SELECT:
+            has_select = true;
+            break;
         case P_ADD: case P_SUB: case P_MUL: case P_UDIV: case P_SDIV: case P_UREM: case P_SREM: case P_NEG:
             bad(op.dst);                        // counted / computed
             for (u32 k = 0; k < op.nsrc; ++k) bad(s[k]);
@@ -1249,19 +1265,26 @@ static void local_roles(OutState* O) {
         default: break;
         }
     }
-    for (u32 v = 0; v < O->nvals; ++v)
-        if (O->parent.data[v] == v && sc[v] != RS_BAD && sc[v] >= 2) sc[v] |= RS_FLAGS;
+    bool has_one = false;
+    for (u32 v = 0; v < O->nvals; ++v) {
+        if (O->parent.data[v] != v) continue;
+        if (sc[v] != RS_BAD && sc[v] >= 2) sc[v] |= RS_FLAGS;
+        else if (sc[v] == 1) has_one = true;
+    }
     // webs with one flag operation that a select makes from flag words (chains of them: a few rounds)
-    for (u32 round = 0; round < 4; ++round) {
-        bool changed = false;
-        for (u32 oi = 0; oi < f->ops.count; ++oi) {
-            if (!op_live_now(f, oi) || f->ops.data[oi].kind != P_SELECT || !is_ssa(O, f->ops.data[oi].dst)) continue;
-            const u32 r = find(O, f->ops.data[oi].dst);
-            if (sc[r] & RS_FLAGS || sc[r] == RS_BAD || !sc[r] || !flagish(O, f->ops.data[oi].dst, 4)) continue;
-            sc[r] |= RS_FLAGS;
-            changed = true;
+    if (has_select && has_one) {
+        for (u32 round = 0; round < 4; ++round) {
+            bool changed = false;
+            for (u32 li = 0; li < nlive; ++li) {
+                const PirOp& op = ops[live[li]];
+                if (op.kind != P_SELECT || !is_ssa(O, op.dst)) continue;
+                const u32 r = find(O, op.dst);
+                if ((sc[r] & RS_FLAGS) || sc[r] == RS_BAD || !sc[r] || !flagish(O, op.dst, 4)) continue;
+                sc[r] |= RS_FLAGS;
+                changed = true;
+            }
+            if (!changed) break;
         }
-        if (!changed) break;
     }
     for (u32 v = 0; v < O->nvals; ++v) {
         bool ok = O->parent.data[v] == v && (sc[v] & RS_FLAGS) && vsz(O, v) <= 8;
@@ -1346,9 +1369,9 @@ static void assign_vars(OutState* O) {
         }
         if (pos > O->nparams && ns) O->nparams = pos;
     }
-    DecompProto proto;
-    const bool has_proto = decomp_proto(O->dc, f->an->funcs[f->func].start, &proto) && proto.nargs != 0xFF;
-    if (has_proto && proto.nargs <= 32 && proto.nargs > O->nparams) O->nparams = proto.nargs;
+    const DecompProto* proto = decomp_proto_ref(O->dc, f->an->funcs[f->func].start);
+    const bool has_proto = proto && proto->nargs != 0xFF;
+    if (has_proto && proto->nargs <= 32 && proto->nargs > O->nparams) O->nparams = proto->nargs;
     // Win64: the registers the callers pass (the summary they use) are parameters even when only dead code reads them
     // (`mov [rsp+10h], dl` read by a filter funclet, debugger notification stores), so call sites and the signature
     // agree; variadic functions keep their own count.
@@ -1366,13 +1389,13 @@ static void assign_vars(OutState* O) {
     char buf[64];
     for (u32 i = 0; i < O->nparams; ++i) {
         if (O->no_names) buf[0] = 0;
-        else if (has_proto && i < 16 && proto.arg_names[i]) sfmt(buf, sizeof(buf), "%s", proto.arg_names[i]);
+        else if (has_proto && i < 16 && proto->arg_names[i]) sfmt(buf, sizeof(buf), "%s", proto->arg_names[i]);
         else if (i < ndv_params && dv[i].name[0]) sfmt(buf, sizeof(buf), "%s", dv[i].name);
         else sfmt(buf, sizeof(buf), "a%u", i + 1);
-        const u32 size = pv[i] != NONE                                ? psize[i]
-                         : has_proto && i < 16 && proto.arg_size[i]  ? proto.arg_size[i]
-                         : sum && i < 6 && sum->int_width[i]         ? sum->int_width[i]
-                                                                     : f->ptr;
+        const u32 size = pv[i] != NONE                                 ? psize[i]
+                         : has_proto && i < 16 && proto->arg_size[i]  ? proto->arg_size[i]
+                         : sum && i < 6 && sum->int_width[i]          ? sum->int_width[i]
+                                                                      : f->ptr;
         char key[16];
         if (!O->no_names) sfmt(key, sizeof(key), "p%u", i);
         const u32 var = new_var(O, buf, size, VK_PARAM, O->no_names ? nullptr : key);
@@ -1381,7 +1404,7 @@ static void assign_vars(OutState* O) {
             O->rootvar.data[find(O, pv[i])] = var;
             O->vars.data[var].isf = O->isf.data[pv[i]];
             O->vars.data[var].uns = O->sign.data[pv[i]] < 0;
-        } else if (has_proto && i < 16 && proto.arg_kind[i] == ARGK_FLOAT) {
+        } else if (has_proto && i < 16 && proto->arg_kind[i] == ARGK_FLOAT) {
             O->vars.data[var].isf = 1;
         }
     }
@@ -2804,10 +2827,12 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
             if (j > m + 1 && is(j, "(") && j + 1 < T->toks.count && T->toks.data[j + 1].kind == DTK_TYPE &&
                 (is(j + 2, " *)") || is(j + 2, "*)"))) {
                 char buf[96];
-                const u32 n = (u32)sfmt(buf, sizeof(buf), "%s%s", ty, ty[strlen(ty) - 1] == '*' ? "" : " ");
-                for (u32 k = 0; k < j - m - 1 && n + k + 1 < sizeof(buf); ++k) { buf[n + k] = '*'; buf[n + k + 1] = 0; }
-                T->toks.data[j + 1].text = ct_text(T, buf);
-                T->toks.data[j + 2].text = ct_text(T, "*)");
+                u32 blen = (u32)sfmt(buf, sizeof(buf), "%s%s", ty, ty[strlen(ty) - 1] == '*' ? "" : " ");
+                for (u32 k = 0; k < j - m - 1 && blen + 1 < sizeof(buf); ++k) { buf[blen++] = '*'; buf[blen] = 0; }
+                T->toks.data[j + 1].text = ct_text_n(T, buf, blen);
+                T->toks.data[j + 1].len = blen < 0xFFFFu ? (u16)blen : 0xFFFFu;
+                T->toks.data[j + 2].text = ct_text_n(T, "*)", 2);
+                T->toks.data[j + 2].len = 2;
                 return;
             }
             T->toks.count = m;
@@ -4758,21 +4783,31 @@ static void terminator(OutState* O, u32 b, u32 next) {
 // Escaped stack variables (accessed through memory): one per accessed / address-taken offset.
 static void collect_escaped(OutState* O) {
     PirFunc* f = O->f;
-    struct Acc { i32 off; u32 size; };
+    struct Acc { i32 off; u32 size; u32 load_dst; };
     Vec<Acc> acc = {};
-    for (u32 li = 0; li < O->live.count; ++li) {
-        const u32 oi = O->live.data[li];
-        const PirOp& op = f->ops.data[oi];
+    const PirOp* ops = f->ops.data;
+    const PirVal* vals = f->vals.data;
+    const u32* live = O->live.data;
+    const u32 nlive = O->live.count;
+    for (u32 li = 0; li < nlive; ++li) {
+        const PirOp& op = ops[live[li]];
         const u32* s = pir_srcs(f, &op);
         for (u32 k = 0; k < op.nsrc; ++k) {
             if (!pir_is_stack_const(f, s[k])) continue;
-            const i64 off = (i64)f->vals.data[s[k]].c;
+            const i64 off = (i64)vals[s[k]].c;
             if (off < -0x1000000 || off > 0x1000000) continue;
             u32 size = 0;
-            if ((op.kind == P_LOAD && k == 0) || (op.kind == P_STORE && k == 0)) size = op.kind == P_LOAD ? op.size : vsz(O, s[1]);
-            vec_push(&acc, Acc{ (i32)off, size });
+            u32 ldst = NONE;
+            if (op.kind == P_LOAD && k == 0) {
+                size = op.size;
+                if (op.dst != NONE && op.dst < O->nvals) ldst = op.dst;
+            } else if (op.kind == P_STORE && k == 0) {
+                size = vsz(O, s[1]);
+            }
+            vec_push(&acc, Acc{ (i32)off, size, ldst });
         }
     }
+    if (!acc.count) return;
     // sort by offset (insertion sort; small)
     for (u32 i = 1; i < acc.count; ++i) {
         const Acc x = acc.data[i];
@@ -4822,15 +4857,11 @@ static void collect_escaped(OutState* O) {
         const u32 var = new_var(O, nb, size, VK_ESC, key);
         O->vars.data[var].off = off;
         O->vars.data[var].arr = arr || (size != 1 && size != 2 && size != 4 && size != 8 && size != 16);
-        // signedness from how its loads are used (a byte read zero-extended is an unsigned char, not a char)
+        // signedness from how its loads are used (computed in O(k) from acc[i..j) instead of scanning all f->ops)
         if (!O->vars.data[var].arr && size <= 8) {
             int vote = 0;
-            for (u32 oi = 0; oi < f->ops.count; ++oi) {
-                const PirOp& op = f->ops.data[oi];
-                if (op.kind != P_LOAD || (op.flags & OPF_DEAD) || op.size != size || op.dst == NONE || op.dst >= O->nvals) continue;
-                const u32 a = pir_srcs(f, &op)[0];
-                if (pir_is_stack_const(f, a) && (i64)f->vals.data[a].c == off) vote += O->sign.data[op.dst];
-            }
+            for (u32 k = i; k < j; ++k)
+                if (acc.data[k].load_dst != NONE && acc.data[k].size == size) vote += O->sign.data[acc.data[k].load_dst];
             if (vote < 0) O->vars.data[var].uns = 1;
         }
         if (vmk >= 0) {
@@ -7062,7 +7093,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
     DecompOut tmp_out = {};
     O->out = il ? &tmp_out : out;
     ct_reset(&O->T, &O->out->pool, il);
-    pir_count_uses(f);
+    if (f->opt.count_chg != f->opt.nchg || f->opt.count_kill != f->opt.nkill) pir_count_uses(f);
     prepare(O);
     build_webs(O);
     if (O->widths_stale) web_widths(O);         // (unchanged since build_webs' own call otherwise)
@@ -7092,7 +7123,8 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
     O->order.count = 0;
     // reachability without the never-taken edges of constant branches (inlined cookie checks, folded conditions)
     {
-        Vec<u32> work = {};
+        Vec<u32>& work = O->ef_work;
+        work.count = 0;
         vresize(&O->need_label, nb, 0);
         O->need_label.data[f->entry] = 1;
         vec_push(&work, f->entry);
@@ -7107,7 +7139,6 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
                 vec_push(&work, s);
             }
         }
-        vec_free(&work);
     }
     for (u32 b = 0; b < nb; ++b)
         if (f->blocks.data[b].rpo != NONE && O->need_label.data[b]) vec_push(&O->order, b);
@@ -7121,8 +7152,9 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
     vresize(&O->swroot, nb, 0);
     // C: a loop-aware topological order instead (joins after their branches, loop bodies contiguous, EH regions together)
     if (!il && (O->fold & DFO_GOTO) && O->order.count > 2 && O->order.data[0] == f->entry) {
-        Vec<u8> live = {};
-        Vec<u32> group = {}, key = {};
+        Vec<u8>& live = O->ef_live;
+        Vec<u32>& group = O->ef_group;
+        Vec<u32>& key = O->ef_key;
         vresize(&live, f->succs.count, 0);
         vresize(&group, nb, 0);
         vresize(&key, nb, 0xFF);
@@ -7161,9 +7193,6 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
                 if (in_vm_handler(O, O->tries.data[r], O->order.data[i])) group.data[O->order.data[i]] |= 1u << (16 + r);
             }
         dc_structure_order(f, live.data, O->tries.count ? group.data : nullptr, key.data, &O->order);
-        vec_free(&live);
-        vec_free(&group);
-        vec_free(&key);
     }
     // labels: blocks that are entered other than by falling through from the previous block in this order (the
     // printer keeps the ones some goto still targets)

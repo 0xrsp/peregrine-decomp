@@ -5,7 +5,7 @@
 #include <string.h>
 
 static constexpr u32 MAX_BITS = 15;
-static constexpr u32 FAST_BITS = 9;
+static constexpr u32 FAST_BITS = 10;
 static constexpr u32 MAX_LCODES = 286, MAX_DCODES = 30;
 
 namespace {
@@ -18,7 +18,16 @@ struct BitIn {
 };
 }  // namespace
 
-static void refill(BitIn* s) {
+FORCE_INLINE void refill(BitIn* s) {
+    if (s->pos + 8 <= s->n) {
+        u64 w;
+        memcpy(&w, s->src + s->pos, 8);
+        s->buf |= w << s->cnt;
+        const u32 add = (63u - s->cnt) & ~7u;
+        s->pos += add >> 3;
+        s->cnt += add;
+        return;
+    }
     while (s->cnt <= 56) {
         if (s->pos < s->n) s->buf |= (u64)s->src[s->pos++] << s->cnt;
         else s->over += 8;                  // zero padding
@@ -27,7 +36,7 @@ static void refill(BitIn* s) {
 }
 
 // Reads `k` (<= 32) bits LSB-first. Running past the input sets `over`, checked by the callers.
-static u32 bits(BitIn* s, u32 k) {
+FORCE_INLINE u32 bits(BitIn* s, u32 k) {
     if (k == 0) return 0;
     if (s->cnt < k) refill(s);
     const u32 v = (u32)(s->buf & ((1ull << k) - 1));
@@ -37,7 +46,7 @@ static u32 bits(BitIn* s, u32 k) {
 }
 
 // True when more bits were consumed than the input holds (the padding sits on top of the buffer).
-static bool overrun(const BitIn* s) {
+FORCE_INLINE bool overrun(const BitIn* s) {
     return s->over > s->cnt;
 }
 
@@ -84,7 +93,7 @@ static int build(Huff* h, const u8* len, u32 n) {
 }
 
 // Decodes one symbol, or returns -1 for an invalid code.
-static int decode(BitIn* s, const Huff* h) {
+FORCE_INLINE int decode(BitIn* s, const Huff* h) {
     if (s->cnt < MAX_BITS) refill(s);
     const u16 e = h->fast[s->buf & ((1u << FAST_BITS) - 1)];
     if (e) {
@@ -250,6 +259,13 @@ static u8 inflate_into(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed
 u8 inflate_raw(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {
     *out = {};
     return inflate_into(src, n, cap, out, consumed);
+}
+
+u8 inflate_raw_fixed(const u8* src, u64 n, u8* dst, u64 cap, u64* out_n) {
+    DecBuf b = { dst, 0, cap };
+    const u8 st = inflate_into(src, n, cap, &b, nullptr);
+    if (out_n) *out_n = b.size;
+    return st;
 }
 
 u8 inflate_raw_append(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {

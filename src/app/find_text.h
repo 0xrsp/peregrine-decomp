@@ -43,6 +43,8 @@ u32 find_canon(const char* s, u32 len, bool match_case, char* out, u32* map);
 bool find_match(const FindQuery* q, const char* canon, u32 n, u32 from, u32* at, u32* mlen);
 // Does the line hold a match?
 bool find_in_line(const FindQuery* q, const char* s, u32 len);
+// Fast SIMD anchor check across an arbitrary-length buffer (used to skip entire decompressed text chunks).
+bool find_anchor_in_buf(const FindQuery* q, const char* s, u32 len);
 // Scans a contiguous multi-line text buffer where line `i` spans [off(i), off(i+1)) and `off(i)` is the leading u32
 // at `(const u8*)lines + i * line_stride`. Appends matching line indices to `out` (up to `max`); returns count written.
 u32 find_in_lines(const FindQuery* q, const char* text, u32 text_len, const void* lines, u32 line_stride,

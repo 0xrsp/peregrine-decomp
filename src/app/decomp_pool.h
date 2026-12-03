@@ -99,6 +99,8 @@ void decomp_pool_store_reset_order(DcPoolStore* st);
 bool decomp_pool_store_sync(DcPoolStore* st, f64 until);
 bool decomp_pool_store_sync_pending(const DcPoolStore* st);
 // Parallel readers under ui_db_lock_shared must pass a thread-private `cache`; exclusive/UI callers may pass null.
+bool decomp_pool_store_chunk_may_match(const DcPoolStore* st, u32 func, const FindQuery* q, u64 qhash,
+                                       DcTextCache* cache);
 bool decomp_pool_store_text(const DcPoolStore* st, u32 func, const DcPoolLine** lines, u32* line_count,
                             const char** text, DcTextCache* cache = nullptr);
 bool decomp_pool_store_has_stream_hits(const DcPoolStore* st);

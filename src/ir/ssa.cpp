@@ -6,8 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Scratch arrays from the decompiler's arena (zeroed), released by restoring its mark when the pass ends.
+// Scratch arrays from the decompiler's arena, released by restoring its mark when the pass ends.
 template <class T> static T* arr(PirFunc* f, u64 n) { return arena_push_array<T>(&f->dc->arena, n ? n : 1); }
+template <class T> static T* arr_raw(PirFunc* f, u64 n) { return arena_push_array_raw<T>(&f->dc->arena, n ? n : 1); }
 
 void pir_build_cfg_info(PirFunc* f) {
     const u32 nb = f->blocks.count;
@@ -32,11 +33,21 @@ void pir_build_cfg_info(PirFunc* f) {
     // reverse post order (iterative DFS)
     f->rpo.count = 0;
     if (!nb) return;
+    if (nb == 1 && !B[0].nsucc) {
+        vec_reserve(&f->rpo, 1);
+        f->rpo.data[0] = 0;
+        f->rpo.count = 1;
+        B[0].rpo = 0;
+        B[0].idom = NONE;
+        B[0].dom_pre = 0;
+        B[0].dom_post = 1;
+        return;
+    }
     Arena* A = &f->dc->arena;
     const u64 mark = A->used;
-    u32* stack = arr<u32>(f, 2 * (nb + 1));
+    u32* stack = arr_raw<u32>(f, 2 * (nb + 1));
     u8* seen = arr<u8>(f, nb);
-    u32* post = arr<u32>(f, nb);
+    u32* post = arr_raw<u32>(f, nb);
     if (!stack || !seen || !post) { A->used = mark; return; }
     u32 sp = 0, np = 0;
     stack[sp++] = f->entry;
@@ -83,7 +94,7 @@ void pir_build_cfg_info(PirFunc* f) {
     }
     // dominator tree numbering: children via a counting pass
     u32* nchild = arr<u32>(f, nb + 1);
-    u32* child = arr<u32>(f, nb + 1);
+    u32* child = arr_raw<u32>(f, nb + 1);
     if (nchild && child) {
         for (u32 i = 1; i < np; ++i) ++nchild[B[f->rpo.data[i]].idom + 1];
         for (u32 b = 0; b < nb; ++b) nchild[b + 1] += nchild[b];
@@ -228,11 +239,24 @@ bool pir_build_ssa(PirFunc* f) {
         }
     }
     const u32 base_ops = f->ops.count;
+    const u32 base_vals = f->vals.count;
+    // Compact L1-resident table mapping pre-SSA value id -> location id (0xFFFF = not V_LOC),
+    // avoiding 24-byte PirVal random loads during global-names scan and SSA renaming.
+    u16* val_loc = (nl < 0xFFFFu && base_vals) ? arr_raw<u16>(f, base_vals) : nullptr;
+    if (val_loc) {
+        memset(val_loc, 0xFF, (size_t)base_vals * sizeof(u16));
+        const PirLoc* locs0 = f->locs.data;
+        for (u32 l = 0; l < nl; ++l) {
+            const u32 lv = locs0[l].val;
+            if (lv < base_vals) val_loc[lv] = (u16)l;
+        }
+    }
+
     if (df.count) {
         for (u32 b = 0; b < nb; ++b) df_first[b + 1] += df_first[b];
-        u32* df_dst = arr<u32>(f, df.count + 1);
+        u32* df_dst = arr_raw<u32>(f, df.count + 1);
         {
-            u32* df_cur = arr<u32>(f, nb + 1);
+            u32* df_cur = arr_raw<u32>(f, nb + 1);
             memcpy(df_cur, df_first, (size_t)nb * sizeof(u32));
             for (u32 i = 0; i < df.count; ++i) df_dst[df_cur[df.data[i].a]++] = df.data[i].b;
         }
@@ -240,9 +264,9 @@ bool pir_build_ssa(PirFunc* f) {
 
         // Global names and definition sites, grouped by location via 1-pass stable counting sort.
         u8* global = arr<u8>(f, nl + 1);
-        u32* stamp = arr<u32>(f, nl + 1);
+        u32* stamp = arr_raw<u32>(f, nl + 1);
         u32* def_first = arr<u32>(f, nl + 1);
-        Pair* defs = arr<Pair>(f, f->order.count + 1);      // at most one per op
+        Pair* defs = arr_raw<Pair>(f, f->order.count + 1);      // at most one per op
         u32 ndefs = 0;
         memset(stamp, 0xFF, (size_t)nl * sizeof(u32));
         const PirVal* vals_ro = f->vals.data;
@@ -256,23 +280,41 @@ bool pir_build_ssa(PirFunc* f) {
                 const PirOp* op = &ops_ro[order_ro[idx]];
                 const u32* s = op->nsrc <= 3 ? op->src : ext_ro + op->src[0];
                 const u32 nsrc = op->nsrc;
-                for (u32 k = 0; k < nsrc; ++k) {
-                    const u32 sv = s[k];
-                    if (sv == NONE) continue;
-                    const PirVal& v = vals_ro[sv];
-                    if (v.kind == V_LOC && stamp[v.loc] != b) global[v.loc] = 1;
-                }
-                if (op->dst != NONE && vals_ro[op->dst].kind == V_LOC) {
-                    const u32 l = vals_ro[op->dst].loc;
-                    if (stamp[l] != b) { defs[ndefs++] = Pair{ l, b }; ++def_first[l + 1]; }
-                    stamp[l] = b;
+                if (val_loc) {
+                    for (u32 k = 0; k < nsrc; ++k) {
+                        const u32 sv = s[k];
+                        if (sv < base_vals) {
+                            const u16 l = val_loc[sv];
+                            if (l != 0xFFFFu && stamp[l] != b) global[l] = 1;
+                        }
+                    }
+                    const u32 dst = op->dst;
+                    if (dst < base_vals) {
+                        const u16 l = val_loc[dst];
+                        if (l != 0xFFFFu) {
+                            if (stamp[l] != b) { defs[ndefs++] = Pair{ l, b }; ++def_first[l + 1]; }
+                            stamp[l] = b;
+                        }
+                    }
+                } else {
+                    for (u32 k = 0; k < nsrc; ++k) {
+                        const u32 sv = s[k];
+                        if (sv == NONE) continue;
+                        const PirVal& v = vals_ro[sv];
+                        if (v.kind == V_LOC && stamp[v.loc] != b) global[v.loc] = 1;
+                    }
+                    if (op->dst != NONE && vals_ro[op->dst].kind == V_LOC) {
+                        const u32 l = vals_ro[op->dst].loc;
+                        if (stamp[l] != b) { defs[ndefs++] = Pair{ l, b }; ++def_first[l + 1]; }
+                        stamp[l] = b;
+                    }
                 }
             }
         }
         for (u32 l = 0; l < nl; ++l) def_first[l + 1] += def_first[l];
-        u32* def_blk = arr<u32>(f, ndefs + 1);
+        u32* def_blk = arr_raw<u32>(f, ndefs + 1);
         {
-            u32* def_cur = arr<u32>(f, nl + 1);
+            u32* def_cur = arr_raw<u32>(f, nl + 1);
             memcpy(def_cur, def_first, (size_t)nl * sizeof(u32));
             for (u32 i = 0; i < ndefs; ++i) def_blk[def_cur[defs[i].a]++] = defs[i].b;
         }
@@ -280,9 +322,9 @@ bool pir_build_ssa(PirFunc* f) {
         // Phi placement.
         SmallPairs<256> phis;          // (block, loc)
         phis.init();
-        u32* has_phi = arr<u32>(f, nb);
-        u32* in_work = arr<u32>(f, nb);
-        u32* work = arr<u32>(f, nb + 1);
+        u32* has_phi = arr_raw<u32>(f, nb);
+        u32* in_work = arr_raw<u32>(f, nb);
+        u32* work = arr_raw<u32>(f, nb + 1);
         memset(has_phi, 0xFF, (size_t)nb * sizeof(u32));
         memset(in_work, 0xFF, (size_t)nb * sizeof(u32));
         for (u32 l = 0; l < nl; ++l) {
@@ -317,20 +359,20 @@ bool pir_build_ssa(PirFunc* f) {
         }
         if (phis.count) {
             const u32 old_n = f->order.count;
-            u32* old_order = arr<u32>(f, old_n + 1);
+            u32* old_order = arr_raw<u32>(f, old_n + 1);
             if (!old_order || !vec_reserve(&f->order, old_n + phis.count)) {
                 phis.release();
                 A->used = mark;
                 return false;
             }
             if (old_n) memcpy(old_order, f->order.data, (size_t)old_n * sizeof(u32));
-            u32* cursor = arr<u32>(f, nb + 1);
+            u32* cursor = arr_raw<u32>(f, nb + 1);
             u32 at = base_ops;
             // phis were appended in `phis` order; collect per block
-            u32* first_phi = arr<u32>(f, nb + 1);
+            u32* first_phi = arr_raw<u32>(f, nb + 1);
             u32 sum = 0;
             for (u32 b = 0; b < nb; ++b) { first_phi[b] = sum; sum += nphi[b]; cursor[b] = first_phi[b]; }
-            u32* byblock = arr<u32>(f, phis.count + 1);
+            u32* byblock = arr_raw<u32>(f, phis.count + 1);
             for (u32 i = 0; i < phis.count; ++i) byblock[cursor[phis.data[i].a]++] = at++;
             u32 out_n = 0;
             u32* dst_order = f->order.data;
@@ -361,25 +403,12 @@ bool pir_build_ssa(PirFunc* f) {
         A->used = mark;
         return false;
     }
-    LocRename* lr = arr<LocRename>(f, nl + 1);
+    LocRename* lr = arr_raw<LocRename>(f, nl + 1);
     const PirLoc* locs = f->locs.data;
     for (u32 l = 0; l < nl; ++l) {
         const u32 sz = locs[l].size;
         lr[l] = LocRename{ NONE, NONE, 0, (u8)(sz > 255 ? 255 : sz), 0 };
     }
-    Pair* undo = arr<Pair>(f, f->order.count + 1);      // (loc, previous value), at most one per op
-    u32 nundo = 0;
-    // dominator tree children
-    u32* cfirst = arr<u32>(f, nb + 2);
-    u32* child = arr<u32>(f, nb + 1);
-    for (u32 b = 0; b < nb; ++b)
-        if (B[b].rpo != NONE && B[b].idom != NONE) ++cfirst[B[b].idom + 1];
-    for (u32 b = 0; b < nb; ++b) cfirst[b + 1] += cfirst[b];
-    u32* fill = arr<u32>(f, nb + 1);
-    memcpy(fill, cfirst, (size_t)(nb + 1) * sizeof(u32));
-    for (u32 b = 0; b < nb; ++b)
-        if (B[b].rpo != NONE && B[b].idom != NONE) child[fill[B[b].idom]++] = b;
-
     PirVal* vals = f->vals.data;
     PirOp* ops = f->ops.data;
     const u32* order = f->order.data;
@@ -390,11 +419,10 @@ bool pir_build_ssa(PirFunc* f) {
         v.loc = l;
         v.def = def_op;
         v.uses = 0;
-        v.var = NONE;
         v.ver = ver;
         v.kind = V_SSA;
-        v.size = lr[l].size;
         v.vf = 0;
+        v.size = lr[l].size;
         return nv;
     };
 
@@ -405,7 +433,7 @@ bool pir_build_ssa(PirFunc* f) {
         return r.input;
     };
 
-    // Single-block leaf function: rename linearly in one pass without dominator-tree stack or undo log.
+    // Single-block leaf function: rename linearly in one pass without dominator-tree arrays, stack, or undo log.
     if (nb == 1 && !B[0].nsucc) {
         u32* ext_m = f->ext.data;
         const u32 bend = B[0].first + B[0].count;
@@ -414,30 +442,65 @@ bool pir_build_ssa(PirFunc* f) {
             PirOp* op = &ops[oi];
             u32* s = op->nsrc <= 3 ? op->src : ext_m + op->src[0];
             const u32 nsrc = op->nsrc;
-            for (u32 j = 0; j < nsrc; ++j) {
-                const u32 sv = s[j];
-                if (sv == NONE) continue;
-                const PirVal& v = vals[sv];
-                if (v.kind == V_LOC) s[j] = current(v.loc);
-            }
-            if (op->dst != NONE && vals[op->dst].kind == V_LOC) {
-                const u32 l = vals[op->dst].loc;
-                LocRename& r = lr[l];
-                const u32 nv = new_ssa(l, oi, ++r.ver);
-                op->dst = nv;
-                r.cur = nv;
+            if (val_loc) {
+                for (u32 j = 0; j < nsrc; ++j) {
+                    const u32 sv = s[j];
+                    if (sv < base_vals) {
+                        const u16 l = val_loc[sv];
+                        if (l != 0xFFFFu) s[j] = current(l);
+                    }
+                }
+                const u32 dst = op->dst;
+                if (dst < base_vals) {
+                    const u16 l = val_loc[dst];
+                    if (l != 0xFFFFu) {
+                        LocRename& r = lr[l];
+                        const u32 nv = new_ssa(l, oi, ++r.ver);
+                        op->dst = nv;
+                        r.cur = nv;
+                    }
+                }
+            } else {
+                for (u32 j = 0; j < nsrc; ++j) {
+                    const u32 sv = s[j];
+                    if (sv == NONE) continue;
+                    const PirVal& v = vals[sv];
+                    if (v.kind == V_LOC) s[j] = current(v.loc);
+                }
+                if (op->dst != NONE && vals[op->dst].kind == V_LOC) {
+                    const u32 l = vals[op->dst].loc;
+                    LocRename& r = lr[l];
+                    const u32 nv = new_ssa(l, oi, ++r.ver);
+                    op->dst = nv;
+                    r.cur = nv;
+                }
             }
         }
+        f->ssa = true;
         A->used = mark;
         return true;
     }
 
+    Pair* undo = arr_raw<Pair>(f, f->order.count + 1);      // (loc, previous value), at most one per op
+    u32 nundo = 0;
+    // dominator tree children
+    u32* cfirst = arr<u32>(f, nb + 2);
+    u32* child = arr_raw<u32>(f, nb + 1);
+    for (u32 b = 0; b < nb; ++b)
+        if (B[b].rpo != NONE && B[b].idom != NONE) ++cfirst[B[b].idom + 1];
+    for (u32 b = 0; b < nb; ++b) cfirst[b + 1] += cfirst[b];
+    u32* fill = arr_raw<u32>(f, nb + 1);
+    memcpy(fill, cfirst, (size_t)(nb + 1) * sizeof(u32));
+    for (u32 b = 0; b < nb; ++b)
+        if (B[b].rpo != NONE && B[b].idom != NONE) child[fill[B[b].idom]++] = b;
+
     struct Frame {
         u32 b, i, mark;
     };
-    Frame* st = arr<Frame>(f, nb + 1);
+    Frame* st = arr_raw<Frame>(f, nb + 1);
     u32 sp = 0;
     st[sp++] = Frame{ f->entry, NONE, 0 };
+    u32* ext_m = f->ext.data;
     while (sp) {
         Frame& fr = st[sp - 1];
         const u32 b = fr.b;
@@ -448,22 +511,47 @@ bool pir_build_ssa(PirFunc* f) {
             for (u32 idx = B[b].first; idx < bend; ++idx) {
                 const u32 oi = order[idx];
                 PirOp* op = &ops[oi];
-                if (op->kind != P_PHI) {
-                    u32* s = pir_srcs_mut(f, op);
-                    for (u32 j = 0; j < op->nsrc; ++j) {
-                        const u32 sv = s[j];
-                        if (sv == NONE) continue;
-                        const PirVal& v = vals[sv];
-                        if (v.kind == V_LOC) s[j] = current(v.loc);
+                if (val_loc) {
+                    if (op->kind != P_PHI) {
+                        u32* s = op->nsrc <= 3 ? op->src : ext_m + op->src[0];
+                        const u32 nsrc = op->nsrc;
+                        for (u32 j = 0; j < nsrc; ++j) {
+                            const u32 sv = s[j];
+                            if (sv < base_vals) {
+                                const u16 l = val_loc[sv];
+                                if (l != 0xFFFFu) s[j] = current(l);
+                            }
+                        }
                     }
-                }
-                if (op->dst != NONE && vals[op->dst].kind == V_LOC) {
-                    const u32 l = vals[op->dst].loc;
-                    LocRename& r = lr[l];
-                    const u32 nv = new_ssa(l, oi, ++r.ver);
-                    op->dst = nv;
-                    undo[nundo++] = Pair{ l, r.cur };
-                    r.cur = nv;
+                    const u32 dst = op->dst;
+                    if (dst < base_vals) {
+                        const u16 l = val_loc[dst];
+                        if (l != 0xFFFFu) {
+                            LocRename& r = lr[l];
+                            const u32 nv = new_ssa(l, oi, ++r.ver);
+                            op->dst = nv;
+                            undo[nundo++] = Pair{ l, r.cur };
+                            r.cur = nv;
+                        }
+                    }
+                } else {
+                    if (op->kind != P_PHI) {
+                        u32* s = op->nsrc <= 3 ? op->src : ext_m + op->src[0];
+                        for (u32 j = 0; j < op->nsrc; ++j) {
+                            const u32 sv = s[j];
+                            if (sv == NONE) continue;
+                            const PirVal& v = vals[sv];
+                            if (v.kind == V_LOC) s[j] = current(v.loc);
+                        }
+                    }
+                    if (op->dst != NONE && vals[op->dst].kind == V_LOC) {
+                        const u32 l = vals[op->dst].loc;
+                        LocRename& r = lr[l];
+                        const u32 nv = new_ssa(l, oi, ++r.ver);
+                        op->dst = nv;
+                        undo[nundo++] = Pair{ l, r.cur };
+                        r.cur = nv;
+                    }
                 }
             }
             // phi arguments of the successors
@@ -478,7 +566,7 @@ bool pir_build_ssa(PirFunc* f) {
                         if (op->kind != P_PHI) break;
                         if (p >= op->nsrc) continue;
                         const u32 l = vals[op->dst].loc;
-                        pir_srcs_mut(f, op)[p] = current(l);
+                        (op->nsrc <= 3 ? op->src : ext_m + op->src[0])[p] = current(l);
                     }
                 }
             }

@@ -539,6 +539,96 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
         CHECK(found_rename);
     }
 
+    // Whole-chunk SIMD anchor pre-screen parity: matching query finds all hits, absent query skips every compressed chunk.
+    dc_text_seal(&store, &comp_scratch);
+    {
+        DcTextCache scan_cache = {};
+        FindQuery miss_q = {};
+        CHECK(find_compile(&miss_q, "zzzz_never_present_token_999", false));
+        u32 hit_via_prescreen = 0, skipped_miss = 0, checked_miss = 0;
+        for (u32 f = 0; f < a->func_count; ++f) {
+            if (!dc_text_has(&store, f)) continue;
+            ++checked_miss;
+            if (!dc_text_chunk_may_match(&store, f, &scan_cache, &miss_q, 0x1111ull)) ++skipped_miss;
+        }
+        CHECK(skipped_miss == checked_miss);
+        for (u32 f = 0; f < a->func_count; ++f) {
+            if (!dc_text_has(&store, f)) continue;
+            if (dc_text_chunk_may_match(&store, f, &scan_cache, &q, 0x2222ull)) {
+                const DcPoolLine* gln = nullptr;
+                const char* gtx = nullptr;
+                u32 glc = 0;
+                if (dc_text_get(&store, f, &scan_cache, &gln, &glc, &gtx)) {
+                    for (u32 i = 0; i < glc; ++i)
+                        if (find_in_line(&q, gtx + gln[i].off, gln[i + 1].off - gln[i].off)) ++hit_via_prescreen;
+                }
+            }
+        }
+        CHECK(hit_via_prescreen == full_hits.count);
+        dc_text_cache_free(&scan_cache);
+    }
+
+    // Off-lock chunk compression workflow (detach -> compress_raw -> commit_compressed).
+    {
+        DcTextStore async_st = {};
+        CHECK(dc_text_store_init(&async_st, a->func_count));
+        u32 inserted = 0;
+        for (u32 f = 0; f < a->func_count && inserted < 60; ++f) {
+            const DcPoolLine* gln = nullptr;
+            const Rva* grf = nullptr;
+            const char* gtx = nullptr;
+            u32 glc = 0, grc = 0;
+            if (!dc_text_get(&store, f, &cache, &gln, &glc, &gtx, &grf, &grc)) continue;
+            lines.count = refs.count = text.count = 0;
+            vec_reserve(&lines, glc + 1);
+            memcpy(lines.data, gln, (size_t)(glc + 1) * sizeof(DcPoolLine));
+            lines.count = glc + 1;
+            if (grc) { vec_reserve(&refs, grc); memcpy(refs.data, grf, (size_t)grc * sizeof(Rva)); refs.count = grc; }
+            const u32 tl = gln[glc].off;
+            if (tl) { vec_reserve(&text, tl); memcpy(text.data, gtx, tl); text.count = tl; }
+            Vec<u8> packed = {};
+            u32 poff = 0;
+            const u32 psz = dc_text_pack_entry(lines, refs, text, &packed, &poff);
+            CHECK(psz > 0);
+            CHECK(dc_text_install_entry(&async_st, f, packed.data + poff, psz, 123u, &cache, nullptr, 1, true));
+            vec_free(&packed);
+            ++inserted;
+        }
+        DcTextPendingChunk pending = {};
+        CHECK(dc_text_detach_open(&async_st, &pending));
+        CHECK(pending.raw_copy != nullptr && pending.raw_size > 0);
+        // Must already be readable before off-lock compression completes!
+        u32 readable_before = 0;
+        for (u32 f = 0; f < a->func_count; ++f) {
+            const DcPoolLine* gln = nullptr; const char* gtx = nullptr; u32 glc = 0;
+            if (dc_text_get(&async_st, f, &cache, &gln, &glc, &gtx)) ++readable_before;
+        }
+        CHECK(readable_before == inserted);
+        Vec<u8> cbuf = {};
+        CHECK(dc_text_compress_raw(pending.raw_copy, pending.raw_size, &cbuf));
+        free(pending.raw_copy);
+        void* old_buf = nullptr;
+        CHECK(dc_text_commit_compressed(&async_st, pending, cbuf.data, cbuf.count, &cache, &old_buf));
+        CHECK(old_buf != nullptr);
+        free(old_buf);
+        vec_free(&cbuf);
+        // Still matches store byte-for-byte after compression commit!
+        u32 readable_after = 0;
+        for (u32 f = 0; f < a->func_count; ++f) {
+            const DcPoolLine *aln = nullptr, *bln = nullptr;
+            const char *atx = nullptr, *btx = nullptr;
+            u32 alc = 0, blc = 0;
+            if (!dc_text_get(&async_st, f, &cache, &aln, &alc, &atx)) continue;
+            CHECK(dc_text_get(&store, f, &cache, &bln, &blc, &btx));
+            CHECK(alc == blc);
+            CHECK(memcmp(aln, bln, (size_t)(alc + 1) * sizeof(DcPoolLine)) == 0);
+            if (aln[alc].off) CHECK(memcmp(atx, btx, aln[alc].off) == 0);
+            ++readable_after;
+        }
+        CHECK(readable_after == inserted);
+        dc_text_store_free(&async_st, &cache);
+    }
+
     // Drop every function one-by-one: stored_bytes & raw_bytes must reclaim back to exact 0.
     for (u32 f = 0; f < a->func_count; ++f) dc_text_drop(&store, f, &cache);
     CHECK(store.stored_bytes == 0 && store.raw_bytes == 0);
@@ -550,7 +640,7 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
     for (u32 f = 0; f < a->func_count; ++f) CHECK(!dc_text_has(&tiny, f));
 
     if (g_verbose) {
-        printf("  cpp_x64_o2: %u funcs, old=%llu B, raw=%llu B, lz4=%llu B (%.2fx LZ4, %.2fx vs old), tiny cached=%u streamed=%u, hits=%u\n",
+        printf("  cpp_x64_o2: %u funcs, old=%llu B, raw=%llu B, deflate=%llu B (%.2fx, %.2fx vs old), tiny cached=%u streamed=%u, hits=%u\n",
                ok_count, (unsigned long long)old_uncompressed_bytes, (unsigned long long)sealed_raw,
                (unsigned long long)sealed_stored, ratio, vs_old, cached_tiny, streamed_tiny, full_hits.count);
     }

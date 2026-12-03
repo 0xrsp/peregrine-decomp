@@ -331,6 +331,11 @@ bool find_match(const FindQuery* q, const char* canon, u32 n, u32 from, u32* at,
     return true;
 }
 
+bool find_anchor_in_buf(const FindQuery* q, const char* s, u32 len) {
+    if (!q->anchor_len) return true;
+    return len >= q->anchor_len && find_anchor(q, s, len, 0) != ~0u;
+}
+
 bool find_in_line(const FindQuery* q, const char* s, u32 len) {
     if (len > LINE_MAX) len = LINE_MAX;
     if (q->anchor_len) {

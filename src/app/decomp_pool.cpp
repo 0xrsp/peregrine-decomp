@@ -1,6 +1,7 @@
 #include "app/decomp_pool.h"
 #include "app/find.h"
 #include "app/ui.h"
+#include "core/deflate.h"
 #include "core/ram_budget.h"
 #include "core/timer.h"
 #include <windows.h>
@@ -38,19 +39,25 @@ struct DcPoolShared {
     std::atomic<u32> refs;
 };
 
-struct DcPoolFunc {
-    // Full interactive DecompOut for C listing, Decompiler panel, hover preview.
-    // Compact rendered C text for Ctrl+F search lives in DcPoolStore::text (64 KiB delta+LZ4 chunks).
-    DecompOut* out;
-    u64 out_bytes;
-    u64 out_stamp;                              // LRU timestamp
-    u32 out_key;                                // decomp_ui_key `out` was built with
-    u32 il_key;                                 // decomp_ui_key `il` was built with
+// Heap-allocated interactive DecompOut plus its LRU/IL metadata (only present for hot/visible functions).
+struct DcPoolOut {
+    DecompOut out;
+    u64 bytes;
+    u64 stamp;                                  // LRU timestamp
     u64 il_stamp;
+    u32 key;                                    // decomp_ui_key `out` was built with
+    u32 il_key;                                 // decomp_ui_key `il` was built with
     u8 has_il;
+};
+
+struct DcPoolFunc {
+    // Full interactive DecompOut for C listing, Decompiler panel, hover preview (null for >99% of functions).
+    // Compact rendered C text for Ctrl+F search lives in DcPoolStore::text (128 KiB columnar Deflate chunks).
+    DcPoolOut* out;
     u8 state;                                   // DcPoolState (for compact C text cache)
     u8 refreshing;                              // already DPS_DONE, currently being refreshed for `out` or `il`
 };
+static_assert(sizeof(DcPoolFunc) == 16, "DcPoolFunc must stay 16 bytes");
 
 struct StreamMatch {
     u32 line;
@@ -106,12 +113,12 @@ struct DcPoolDone {
     u32 render_db_ver;
     u32 smatch_first;                           // [smatch_first, smatch_first + smatch_count) in worker's `smatches`
     u32 smatch_count;
-    DecompOut* cloned;
-    u64 cloned_bytes;
+    DcPoolOut* cloned;
 };
 
 struct DcPoolTrash {
-    Vec<DecompOut*> outs;
+    Vec<DcPoolOut*> outs;
+    Vec<void*> raw_bufs;
 };
 
 bool same_find_query(const FindQuery& a, const FindQuery& b) {
@@ -267,19 +274,27 @@ static void shared_release(DcPoolShared* sh) {
     }
 }
 
-static void trash_push_out(DcPoolTrash* tr, DecompOut* o) {
+static void trash_push_out(DcPoolTrash* tr, DcPoolOut* o) {
     if (!o) return;
     if (tr && vec_push(&tr->outs, o)) return;
-    decomp_out_free(o);
+    decomp_out_free(&o->out);
     free(o);
+}
+
+static void trash_push_raw(DcPoolTrash* tr, void* p) {
+    if (!p) return;
+    if (tr && vec_push(&tr->raw_bufs, p)) return;
+    free(p);
 }
 
 static void trash_free(DcPoolTrash* tr) {
     for (u32 i = 0; i < tr->outs.count; ++i) {
-        decomp_out_free(tr->outs.data[i]);
+        decomp_out_free(&tr->outs.data[i]->out);
         free(tr->outs.data[i]);
     }
     tr->outs.count = 0;
+    for (u32 i = 0; i < tr->raw_bufs.count; ++i) free(tr->raw_bufs.data[i]);
+    tr->raw_bufs.count = 0;
 }
 
 static void run_pending_heapmin() {
@@ -354,61 +369,58 @@ template <class T> static bool vec_clone_exact(Vec<T>* dst, const Vec<T>& src) {
 
 static u64 out_byte_size(const DecompOut* o) {
     if (!o) return 0;
-    return sizeof(DecompOut) + (u64)o->lines.cap * sizeof(DecompLine) + (u64)o->toks.cap * sizeof(DcTok) + o->pool.cap +
+    return sizeof(DcPoolOut) + (u64)o->lines.cap * sizeof(DecompLine) + (u64)o->toks.cap * sizeof(DcTok) + o->pool.cap +
            (u64)o->var_keys.cap * sizeof(u32) + o->il[0].cap + o->il[1].cap + o->il[2].cap;
 }
 
-static DecompOut* out_clone_compact(const DecompOut* src, bool with_il, u64* bytes_out) {
-    DecompOut* dst = (DecompOut*)calloc(1, sizeof(DecompOut));
-    if (!dst) return nullptr;
+static DcPoolOut* out_clone_compact(const DecompOut* src, bool with_il) {
+    DcPoolOut* wrap = (DcPoolOut*)calloc(1, sizeof(DcPoolOut));
+    if (!wrap) return nullptr;
+    DecompOut* dst = &wrap->out;
     bool ok = vec_clone_exact(&dst->lines, src->lines) && vec_clone_exact(&dst->toks, src->toks) &&
               vec_clone_exact(&dst->pool, src->pool) && vec_clone_exact(&dst->var_keys, src->var_keys);
     if (ok && with_il)
         for (u32 i = 0; i < 3 && ok; ++i) ok = vec_clone_exact(&dst->il[i], src->il[i]);
     if (!ok) {
         decomp_out_free(dst);
-        free(dst);
+        free(wrap);
         return nullptr;
     }
     dst->stats = src->stats;
     dst->nparams = src->nparams;
     dst->ret = src->ret;
     memcpy(dst->warn, src->warn, sizeof(dst->warn));
-    *bytes_out = out_byte_size(dst);
-    return dst;
+    wrap->bytes = out_byte_size(dst);
+    return wrap;
 }
 
 static void drop_il_only(DcPoolStore* st, DcPoolFunc* fn) {
-    if (!fn->has_il) return;
-    if (fn->out) {
-        const u64 il_b = (u64)fn->out->il[0].cap + fn->out->il[1].cap + fn->out->il[2].cap;
-        for (u32 i = 0; i < 3; ++i) vec_free(&fn->out->il[i]);
-        fn->out_bytes -= il_b;
-        st->out_bytes -= il_b;
-        s_out_bytes -= il_b;
-        s_freed_since_heapmin += il_b;
-    }
-    fn->has_il = 0;
-    fn->il_key = 0;
+    if (!fn->out || !fn->out->has_il) return;
+    DcPoolOut* o = fn->out;
+    const u64 il_b = (u64)o->out.il[0].cap + o->out.il[1].cap + o->out.il[2].cap;
+    for (u32 i = 0; i < 3; ++i) vec_free(&o->out.il[i]);
+    o->bytes -= il_b;
+    st->out_bytes -= il_b;
+    s_out_bytes -= il_b;
+    s_freed_since_heapmin += il_b;
+    o->has_il = 0;
+    o->il_key = 0;
     if (st->il_count) --st->il_count;
     if (s_il_count) --s_il_count;
 }
 
 static void drop_out(DcPoolStore* st, u32 f, bool record_event, DcPoolTrash* tr = nullptr) {
     DcPoolFunc& fn = st->funcs[f];
-    if (!fn.out) return;
-    if (fn.has_il) {
+    DcPoolOut* old = fn.out;
+    if (!old) return;
+    if (old->has_il) {
         if (st->il_count) --st->il_count;
         if (s_il_count) --s_il_count;
     }
-    st->out_bytes -= fn.out_bytes;
-    s_out_bytes -= fn.out_bytes;
-    s_freed_since_heapmin += fn.out_bytes;
-    DecompOut* old = fn.out;
+    st->out_bytes -= old->bytes;
+    s_out_bytes -= old->bytes;
+    s_freed_since_heapmin += old->bytes;
     fn.out = nullptr;
-    fn.out_bytes = 0;
-    fn.has_il = 0;
-    fn.il_key = 0;
     trash_push_out(tr, old);
     if (record_event) {
         if (st->out_events.count > st->count * 2 + 1024) {
@@ -453,10 +465,11 @@ static void evict_old_il(const DcPoolStore* keep_st, u32 keep_f) {
         for (DcPoolStore& st : s_stores) {
             if (!st.an || !st.funcs) continue;
             for (u32 f = 0; f < st.count; ++f) {
-                if (!st.funcs[f].has_il) continue;
+                const DcPoolOut* o = st.funcs[f].out;
+                if (!o || !o->has_il) continue;
                 if (&st == keep_st && f == keep_f) continue;
-                if (st.funcs[f].il_stamp < best_stamp) {
-                    best_stamp = st.funcs[f].il_stamp;
+                if (o->il_stamp < best_stamp) {
+                    best_stamp = o->il_stamp;
                     best_st = &st;
                     best_f = f;
                 }
@@ -488,9 +501,10 @@ static void evict_outs(u64 target_out, bool tight, DcPoolTrash* tr = nullptr) {
         for (DcPoolStore& st : s_stores) {
             if (!st.an || !st.funcs) continue;
             for (u32 f = 0; f < st.count; ++f) {
-                if (!st.funcs[f].out) continue;
+                const DcPoolOut* o = st.funcs[f].out;
+                if (!o) continue;
                 if (tight ? is_near_pinned(&st, f) : is_soft_pinned(&st, f)) continue;
-                const u64 s = st.funcs[f].out_stamp;
+                const u64 s = o->stamp;
                 if (s < min_s) min_s = s;
                 if (s > max_s) max_s = s;
                 ++evictable;
@@ -501,9 +515,10 @@ static void evict_outs(u64 target_out, bool tight, DcPoolTrash* tr = nullptr) {
         for (DcPoolStore& st : s_stores) {
             if (!st.an || !st.funcs || s_out_bytes <= goal) continue;
             for (u32 f = 0; f < st.count && s_out_bytes > goal; ++f) {
-                if (!st.funcs[f].out) continue;
+                const DcPoolOut* o = st.funcs[f].out;
+                if (!o) continue;
                 if (tight ? is_near_pinned(&st, f) : is_soft_pinned(&st, f)) continue;
-                if (st.funcs[f].out_stamp <= cutoff) drop_out(&st, f, true, tr);
+                if (o->stamp <= cutoff) drop_out(&st, f, true, tr);
             }
         }
     }
@@ -525,7 +540,7 @@ static u32 evict_store_text(DcPoolStore* victim, u64* freed_out, DcPoolTrash* tr
     for (u32 f = 0; f < victim->count; ++f) {
         DcPoolFunc& fn = victim->funcs[f];
         if (fn.out && fn.state != DPS_RUNNING && !fn.refreshing) {
-            out_freed += fn.out_bytes;
+            out_freed += fn.out->bytes;
             drop_out(victim, f, true, tr);
         }
         if (fn.state == DPS_DONE) {
@@ -627,7 +642,7 @@ static u32 evict_texts(u64 target_text, u64 min_free_bytes, DcPoolTrash* tr = nu
                         DcPoolFunc& fn = st.funcs[f];
                         if (fn.state == DPS_RUNNING || fn.refreshing) continue;
                         if (fn.out) {
-                            freed += fn.out_bytes;
+                            freed += fn.out->bytes;
                             drop_out(&st, f, true, tr);
                         }
                         dc_text_drop(&st.text, f, &s_text_cache);
@@ -806,15 +821,14 @@ static DcPoolStore* store_get_or_create(Session* s) {
     empty->funcs = (DcPoolFunc*)calloc(n, sizeof(DcPoolFunc));
     empty->hot_mark = (u32*)calloc(n, sizeof(u32));
     empty->hot_prio = (u8*)calloc(n, sizeof(u8));
-    empty->stream_mark = (u32*)calloc(n, sizeof(u32));
+    empty->stream_mark = nullptr;               // allocated lazily only if streaming search past RAM budget starts
     empty->shared = shared_new(s->an);
-    if (!empty->funcs || !empty->hot_mark || !empty->hot_prio || !empty->stream_mark || !empty->shared ||
+    if (!empty->funcs || !empty->hot_mark || !empty->hot_prio || !empty->shared ||
         !dc_text_store_init(&empty->text, n)) {
         dc_text_store_free(&empty->text, &s_text_cache);
         free(empty->funcs);
         free(empty->hot_mark);
         free(empty->hot_prio);
-        free(empty->stream_mark);
         shared_release(empty->shared);
         *empty = {};
         return nullptr;
@@ -911,7 +925,7 @@ static void shrink_worker_scratch(DecompOut* scratch, Vec<DcPoolLine>* lines, Ve
 static bool hot_func_pending(const DcPoolStore* st, u32 f) {
     const DcPoolFunc& fn = st->funcs[f];
     if (fn.state == DPS_RUNNING || fn.state == DPS_FAILED || fn.refreshing) return false;
-    return !fn.out || fn.out_key != st->key;
+    return !fn.out || fn.out->key != st->key;
 }
 
 static bool il_func_pending(const DcPoolStore* st) {
@@ -919,7 +933,7 @@ static bool il_func_pending(const DcPoolStore* st) {
     if (f == NONE || f >= st->count) return false;
     const DcPoolFunc& fn = st->funcs[f];
     if (fn.state == DPS_RUNNING || fn.state == DPS_FAILED || fn.refreshing) return false;
-    return !fn.out || fn.out_key != st->key || !fn.has_il || fn.il_key != st->key;
+    return !fn.out || fn.out->key != st->key || !fn.out->has_il || fn.out->il_key != st->key;
 }
 
 static u32 count_hot_pending(const DcPoolStore* st) {
@@ -930,7 +944,7 @@ static u32 count_hot_pending(const DcPoolStore* st) {
         if (f >= st->count) continue;
         const DcPoolFunc& fn = st->funcs[f];
         if (fn.state == DPS_FAILED) continue;
-        if (fn.state == DPS_RUNNING || fn.refreshing || !fn.out || fn.out_key != st->key) ++n;
+        if (fn.state == DPS_RUNNING || fn.refreshing || !fn.out || fn.out->key != st->key) ++n;
     }
     return n;
 }
@@ -946,7 +960,11 @@ static u32 pick_sweep(DcPoolStore* st) {
 }
 
 static u32 pick_stream(DcPoolStore* st) {
-    if (!st->todo || !st->stream_mark || !st->stream_gen) return NONE;
+    if (!st->todo || !st->stream_gen) return NONE;
+    if (!st->stream_mark) {
+        st->stream_mark = (u32*)calloc(st->count, sizeof(u32));
+        if (!st->stream_mark) return NONE;
+    }
     for (u32 n = 0; n < st->count; ++n) {
         const u32 f = st->stream_pick;
         st->stream_pick = f + 1 < st->count ? f + 1 : 0;
@@ -1099,20 +1117,20 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
             return;
         }
         if (batch.is_hot || batch.need_il) {
-            const u64 target = s_out_budget > r->cloned_bytes ? s_out_budget - r->cloned_bytes : 0;
+            const u64 target = s_out_budget > r->cloned->bytes ? s_out_budget - r->cloned->bytes : 0;
             evict_outs(target, s_target_bytes != 0 && s_proc_bytes >= s_target_bytes, tr);
         }
         if (fn.out) drop_out(st, r->func, false, tr);
-        fn.out = r->cloned;
-        fn.out_bytes = r->cloned_bytes;
-        fn.out_stamp = ++s_lru_clock;
-        fn.out_key = batch.key;
-        st->out_bytes += r->cloned_bytes;
-        s_out_bytes += r->cloned_bytes;
+        DcPoolOut* co = r->cloned;
+        co->stamp = ++s_lru_clock;
+        co->key = batch.key;
+        fn.out = co;
+        st->out_bytes += co->bytes;
+        s_out_bytes += co->bytes;
         if (batch.need_il) {
-            fn.has_il = 1;
-            fn.il_key = batch.key;
-            fn.il_stamp = s_lru_clock;
+            co->has_il = 1;
+            co->il_key = batch.key;
+            co->il_stamp = s_lru_clock;
             ++st->il_count;
             ++s_il_count;
             evict_old_il(st, r->func);
@@ -1155,25 +1173,25 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
 
     // Full DecompOut for C listing / Decompiler / IL panel.
     if (r->ok && r->cloned) {
-        const bool under_cap = s_out_bytes + r->cloned_bytes <= s_out_budget &&
+        const bool under_cap = s_out_bytes + r->cloned->bytes <= s_out_budget &&
                                (!s_target_bytes || s_proc_bytes < s_target_bytes);
         const bool keep = batch.is_hot || batch.need_il || under_cap;
         if (keep) {
             if (batch.is_hot || batch.need_il) {
-                const u64 target = s_out_budget > r->cloned_bytes ? s_out_budget - r->cloned_bytes : 0;
+                const u64 target = s_out_budget > r->cloned->bytes ? s_out_budget - r->cloned->bytes : 0;
                 evict_outs(target, s_target_bytes != 0 && s_proc_bytes >= s_target_bytes, tr);
             }
             if (fn.out) drop_out(st, r->func, false, tr);
-            fn.out = r->cloned;
-            fn.out_bytes = r->cloned_bytes;
-            fn.out_stamp = ++s_lru_clock;
-            fn.out_key = batch.key;
-            st->out_bytes += r->cloned_bytes;
-            s_out_bytes += r->cloned_bytes;
+            DcPoolOut* co = r->cloned;
+            co->stamp = ++s_lru_clock;
+            co->key = batch.key;
+            fn.out = co;
+            st->out_bytes += co->bytes;
+            s_out_bytes += co->bytes;
             if (batch.need_il) {
-                fn.has_il = 1;
-                fn.il_key = batch.key;
-                fn.il_stamp = s_lru_clock;
+                co->has_il = 1;
+                co->il_key = batch.key;
+                co->il_stamp = s_lru_clock;
                 ++st->il_count;
                 ++s_il_count;
                 evict_old_il(st, r->func);
@@ -1187,7 +1205,7 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
         if (!r->ok && fn.out) drop_out(st, r->func, true, tr);
     }
 
-    // Compact C text for Ctrl+F search (chunked LZ4, bounded by dynamic RAM/text budget).
+    // Compact C text for Ctrl+F search (128 KiB columnar Deflate chunks; sealing deferred off-lock by worker).
     const Database* db = &st->ses->db;
     if (r->ok && r->entry_size) {
         const bool db_clean = (!batch.has_db_text && !db->tables[UT_NAME].count && !db->tables[UT_COMMENT].count) ||
@@ -1196,8 +1214,7 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
         if (ensure_text_budget(st, tr)) {
             const u64 ps = st->text.stored_bytes, pr = st->text.raw_bytes;
             const bool installed = dc_text_install_entry(&st->text, r->func, entries.data + r->entry_off, r->entry_size,
-                                                         r->line_count, r->ref_count, r->text_len, sig, &s_text_cache,
-                                                         &s_comp_scratch, ++s_lru_clock);
+                                                         sig, &s_text_cache, &s_comp_scratch, ++s_lru_clock, true);
             account_text_delta(st, ps, pr);
             if (!db_clean) st->sync = 0;
             if (installed) {
@@ -1208,7 +1225,6 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
                 fn.state = DPS_DONE;
                 ++st->done;
                 vec_push(&st->order, r->func);
-                if (!st->todo && !st->running && st->text.open_buf.count) seal_store_open_buf(st);
                 return;
             }
         } else {
@@ -1241,6 +1257,8 @@ static DWORD WINAPI pool_worker_main(void* param) {
     Vec<u32> line_hits = {};
     Vec<StreamMatch> smatches = {};
     Vec<char> stext = {};
+    Vec<u8> comp_buf = {};
+    DeflateState* deflate_st = deflate_state_new();
     DcPoolDone done[POOL_BATCH_MAX];
     DcPoolTrash trash = {};
 
@@ -1383,7 +1401,7 @@ static DWORD WINAPI pool_worker_main(void* param) {
                 }
             }
             if (r.ok && !batch.is_stream && batch.want_clone)
-                r.cloned = out_clone_compact(&scratch, batch.need_il, &r.cloned_bytes);
+                r.cloned = out_clone_compact(&scratch, batch.need_il);
         }
         const f64 now = timer_now();
         const f64 dt = now - t0;
@@ -1392,6 +1410,35 @@ static DWORD WINAPI pool_worker_main(void* param) {
         --s_active_workers;
         w->last_work = now;
         for (u32 i = 0; i < batch.count; ++i) publish_one(batch, &done[i], batch_entries, smatches, stext, &trash);
+
+        // Detach full (or final) staging buffer under lock (~5 us), then Deflate-compress off-lock in parallel.
+        DcTextPendingChunk pending = {};
+        if (DcPoolStore* pst = store_find(batch.an)) {
+            if (pst->text.open_buf.count >= DC_TEXT_CHUNK_RAW ||
+                (!pst->todo && !pst->running && pst->text.open_buf.count)) {
+                const u64 ps = pst->text.stored_bytes, pr = pst->text.raw_bytes;
+                dc_text_detach_open(&pst->text, &pending);
+                account_text_delta(pst, ps, pr);
+            }
+        }
+        if (pending.raw_copy) {
+            ui_db_unlock_bg();
+            const bool comp_ok = dc_text_compress_raw(pending.raw_copy, pending.raw_size, &comp_buf, deflate_st);
+            free(pending.raw_copy);
+            pending.raw_copy = nullptr;
+            ui_db_lock_bg();
+            if (comp_ok) {
+                if (DcPoolStore* pst = store_find(batch.an)) {
+                    const u64 ps = pst->text.stored_bytes, pr = pst->text.raw_bytes;
+                    void* old_buf = nullptr;
+                    if (dc_text_commit_compressed(&pst->text, pending, comp_buf.data, comp_buf.count, &s_text_cache, &old_buf)) {
+                        account_text_delta(pst, ps, pr);
+                        trash_push_raw(&trash, old_buf);
+                    }
+                }
+            }
+        }
+
         enforce_budget(false, &trash);
 
         if (batch.is_bg && s_bg_throttle) {
@@ -1420,6 +1467,9 @@ static DWORD WINAPI pool_worker_main(void* param) {
     ui_db_unlock_bg();
     trash_free(&trash);
     vec_free(&trash.outs);
+    vec_free(&trash.raw_bufs);
+    vec_free(&comp_buf);
+    deflate_state_free(deflate_st);
     run_pending_heapmin();
 
     free_worker_scratch(&scratch, &lines, &refs, &text, &batch_entries, &line_hits, &smatches, &stext);
@@ -1617,25 +1667,25 @@ const DecompOut* decomp_pool_get_out(const Session* s, u32 func, u32* out_key, b
     if (!s || !s->an) return nullptr;
     DcPoolStore* st = store_find(s->an);
     if (!st || func >= st->count) return nullptr;
-    DcPoolFunc& fn = st->funcs[func];
-    if (!fn.out) return nullptr;
-    fn.out_stamp = ++s_lru_clock;
-    dc_text_touch(&st->text, func, fn.out_stamp);
-    if (fn.has_il) fn.il_stamp = fn.out_stamp;
-    if (out_key) *out_key = fn.out_key;
-    if (has_il) *has_il = fn.has_il != 0;
-    if (il_key) *il_key = fn.il_key;
-    return fn.out;
+    DcPoolOut* o = st->funcs[func].out;
+    if (!o) return nullptr;
+    o->stamp = ++s_lru_clock;
+    dc_text_touch(&st->text, func, o->stamp);
+    if (o->has_il) o->il_stamp = o->stamp;
+    if (out_key) *out_key = o->key;
+    if (has_il) *has_il = o->has_il != 0;
+    if (il_key) *il_key = o->il_key;
+    return &o->out;
 }
 
 const DecompOut* decomp_pool_peek_out(const Session* s, u32 func, u32* out_key) {
     if (!s || !s->an) return nullptr;
     const DcPoolStore* st = store_find(s->an);
     if (!st || func >= st->count) return nullptr;
-    const DcPoolFunc& fn = st->funcs[func];
-    if (!fn.out) return nullptr;
-    if (out_key) *out_key = fn.out_key;
-    return fn.out;
+    const DcPoolOut* o = st->funcs[func].out;
+    if (!o) return nullptr;
+    if (out_key) *out_key = o->key;
+    return &o->out;
 }
 
 u8 decomp_pool_func_state(const Session* s, u32 func) {
@@ -1704,9 +1754,9 @@ bool decomp_pool_store_sync(DcPoolStore* st, f64 until) {
             if (!dc_text_get(&st->text, f, &s_text_cache, &ln, &nlines, &tx, &rf, &nrefs)) continue;
             const u32 sig = dc_text_sig(db, rf, nrefs, ln, nlines);
             if (sig == st->text.slots[f].sig) continue;
-            if (t.out && t.out_key == st->key) {
+            if (t.out && t.out->key == st->key) {
                 // Fast path: re-render compact C text from the cached DecompOut without re-decompiling.
-                dc_text_render(t.out, db, st->an->funcs[f].start, &s_sync_lines, &s_sync_refs, &s_sync_text);
+                dc_text_render(&t.out->out, db, st->an->funcs[f].start, &s_sync_lines, &s_sync_refs, &s_sync_text);
                 const u64 ps = st->text.stored_bytes, pr = st->text.raw_bytes;
                 dc_text_install(&st->text, f, s_sync_lines, s_sync_refs, s_sync_text, sig, &s_text_cache, &s_comp_scratch,
                                 ++s_lru_clock);
@@ -1722,6 +1772,12 @@ bool decomp_pool_store_sync(DcPoolStore* st, f64 until) {
         if (st->todo) WakeAllConditionVariable(&s_cv);
     }
     return st->sync < st->count;
+}
+
+bool decomp_pool_store_chunk_may_match(const DcPoolStore* st, u32 func, const FindQuery* q, u64 qhash,
+                                       DcTextCache* cache) {
+    if (!st || !st->funcs || func >= st->count) return false;
+    return dc_text_chunk_may_match(&st->text, func, cache ? cache : &s_text_cache, q, qhash);
 }
 
 bool decomp_pool_store_text(const DcPoolStore* st, u32 func, const DcPoolLine** lines, u32* line_count,
@@ -1888,7 +1944,7 @@ void decomp_pool_free_detached(DcPoolStore* st) {
     if (st->funcs) {
         for (u32 i = 0; i < st->count; ++i) {
             if (st->funcs[i].out) {
-                decomp_out_free(st->funcs[i].out);
+                decomp_out_free(&st->funcs[i].out->out);
                 free(st->funcs[i].out);
             }
         }

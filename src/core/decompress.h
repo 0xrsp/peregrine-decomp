@@ -25,6 +25,8 @@ constexpr u64 DEC_DEFAULT_CAP = 256 * MiB;
 
 // Raw deflate (RFC 1951). `consumed` (may be null) receives the input bytes used, rounded up to a whole byte.
 u8 inflate_raw(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed);
+// Raw deflate into a caller-owned fixed buffer (zero heap allocations). Returns DEC_OK on exact/bounded decode.
+u8 inflate_raw_fixed(const u8* src, u64 n, u8* dst, u64 cap, u64* out_n);
 // Raw deflate appended to `out`: its existing bytes are history that back-references may reach (CAB MSZIP).
 // `cap` bounds out->size as a whole.
 u8 inflate_raw_append(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed);

@@ -194,7 +194,10 @@ static u32 replay(Decompiler* d, const DcTrace* t, u32 node) {
         const DcEvent* e = &t->ev.data[i];
         switch (e->kind) {
             case DEV_SUM: {
-                const FuncSummary* s = decomp_summary(d, e->func);
+                const FuncSummary* s = (d->tr_mode == DTM_REPLAY && d->sums && e->func < d->an->func_count &&
+                                        d->sums[e->func].state == 2)
+                                           ? &d->sums[e->func]
+                                           : decomp_summary(d, e->func);
                 if (!sum_equal(s, e->a == NONE ? nullptr : &t->sums.data[e->a])) return i;
                 break;
             }

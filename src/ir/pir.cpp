@@ -27,25 +27,27 @@ void pir_free(PirFunc* f) {
     vec_free(&f->indirect); vec_free(&f->ind_targets); vec_free(&f->escapes);
     vec_free(&f->esc_ranges); vec_free(&f->end_addrs); vec_free(&f->pending); vec_free(&f->call_masks); vec_free(&f->blk_wmask);
     PirOptState& o = f->opt;
-    vec_free(&o.snap); vec_free(&o.snap_ext); vec_free(&o.mark); vec_free(&o.uhead); vec_free(&o.unode); vec_free(&o.seq);
-    vec_free(&o.seq_blk); vec_free(&o.seq_key); vec_free(&o.pos); vec_free(&o.ckey); vec_free(&o.logep);
+    vec_free(&o.snap); vec_free(&o.snap_ext); vec_free(&o.meta); vec_free(&o.unode); vec_free(&o.seq);
+    vec_free(&o.seq_blk); vec_free(&o.seq_key); vec_free(&o.ckey);
     vec_free(&o.clog); vec_free(&o.kset);
-    vec_free(&o.rcop); vec_free(&o.rcval); vec_free(&o.susp); vec_free(&o.copies); vec_free(&o.in_copies);
-    vec_free(&o.dvis); vec_free(&o.dstack); vec_free(&o.dmet); vec_free(&o.note_srcs); vec_free(&o.tmp); vec_free(&o.flag);
+    vec_free(&o.dce); vec_free(&o.rcval); vec_free(&o.susp); vec_free(&o.copies); vec_free(&o.in_copies);
+    vec_free(&o.dstack); vec_free(&o.dmet); vec_free(&o.note_srcs); vec_free(&o.tmp); vec_free(&o.flag);
 }
 
 u32 pir_new_val(PirFunc* f, u8 kind, u8 size, u32 loc) {
     PirVal* v = vec_push(&f->vals);
     if (!v) return NONE;
     v->kind = kind;
+    v->vf = 0;
     v->size = size;
     if (kind == V_CONST) {
         v->c = 0;
+        v->var = NONE;
     } else {
         v->loc = loc;
         v->def = NONE;
+        v->uses = 0;
     }
-    v->var = NONE;
     return f->vals.count - 1;
 }
 
@@ -160,6 +162,55 @@ static const char* const s_kind_names[P_KIND_COUNT] = {
     "branch", "cbranch", "switch", "jmpind", "ret",
     "mcall", "new", "fload", "fstore", "aload", "astore", "alen", "cast", "instof", "box", "unbox", "throw", "monitor",
 };
+
+static constexpr u8 make_kind_flags(u16 k) {
+    u8 f = 0;
+    if (k == P_STORE || k == P_CALL || k == P_BRANCH || k == P_CBRANCH || k == P_SWITCH || k == P_JMPIND || k == P_RET ||
+        k == P_MCALL || k == P_NEW || k == P_FSTORE || k == P_ASTORE || k == P_THROW || k == P_MONITOR)
+        f |= PKF_SIDE | PKF_NO_CSE;
+    if (k == P_INTRIN || k == P_SDIV || k == P_UDIV || k == P_SREM || k == P_UREM)
+        f |= PKF_SIDE_FLAG;
+    if (k == P_UNDEF || k == P_PHI || k == P_NOP || k == P_BOX)
+        f |= PKF_NO_CSE;
+    if (k == P_LOAD || k == P_COND || k == P_TRUNC || k == P_EQ || k == P_NE)
+        f |= PKF_ALWAYS;
+    return f;
+}
+
+template <u16... Is>
+struct KindFlagTable {
+    u8 v[sizeof...(Is)];
+};
+static constexpr auto make_kind_table() {
+    struct Tbl { u8 v[P_KIND_COUNT]; } t = {};
+    for (u16 i = 0; i < P_KIND_COUNT; ++i) t.v[i] = make_kind_flags(i);
+    return t;
+}
+static constexpr auto s_kind_flags_tbl = make_kind_table();
+const u8 g_pir_kind_flags[P_KIND_COUNT] = {
+    s_kind_flags_tbl.v[0],  s_kind_flags_tbl.v[1],  s_kind_flags_tbl.v[2],  s_kind_flags_tbl.v[3],
+    s_kind_flags_tbl.v[4],  s_kind_flags_tbl.v[5],  s_kind_flags_tbl.v[6],  s_kind_flags_tbl.v[7],
+    s_kind_flags_tbl.v[8],  s_kind_flags_tbl.v[9],  s_kind_flags_tbl.v[10], s_kind_flags_tbl.v[11],
+    s_kind_flags_tbl.v[12], s_kind_flags_tbl.v[13], s_kind_flags_tbl.v[14], s_kind_flags_tbl.v[15],
+    s_kind_flags_tbl.v[16], s_kind_flags_tbl.v[17], s_kind_flags_tbl.v[18], s_kind_flags_tbl.v[19],
+    s_kind_flags_tbl.v[20], s_kind_flags_tbl.v[21], s_kind_flags_tbl.v[22], s_kind_flags_tbl.v[23],
+    s_kind_flags_tbl.v[24], s_kind_flags_tbl.v[25], s_kind_flags_tbl.v[26], s_kind_flags_tbl.v[27],
+    s_kind_flags_tbl.v[28], s_kind_flags_tbl.v[29], s_kind_flags_tbl.v[30], s_kind_flags_tbl.v[31],
+    s_kind_flags_tbl.v[32], s_kind_flags_tbl.v[33], s_kind_flags_tbl.v[34], s_kind_flags_tbl.v[35],
+    s_kind_flags_tbl.v[36], s_kind_flags_tbl.v[37], s_kind_flags_tbl.v[38], s_kind_flags_tbl.v[39],
+    s_kind_flags_tbl.v[40], s_kind_flags_tbl.v[41], s_kind_flags_tbl.v[42], s_kind_flags_tbl.v[43],
+    s_kind_flags_tbl.v[44], s_kind_flags_tbl.v[45], s_kind_flags_tbl.v[46], s_kind_flags_tbl.v[47],
+    s_kind_flags_tbl.v[48], s_kind_flags_tbl.v[49], s_kind_flags_tbl.v[50], s_kind_flags_tbl.v[51],
+    s_kind_flags_tbl.v[52], s_kind_flags_tbl.v[53], s_kind_flags_tbl.v[54], s_kind_flags_tbl.v[55],
+    s_kind_flags_tbl.v[56], s_kind_flags_tbl.v[57], s_kind_flags_tbl.v[58], s_kind_flags_tbl.v[59],
+    s_kind_flags_tbl.v[60], s_kind_flags_tbl.v[61], s_kind_flags_tbl.v[62], s_kind_flags_tbl.v[63],
+    s_kind_flags_tbl.v[64], s_kind_flags_tbl.v[65], s_kind_flags_tbl.v[66], s_kind_flags_tbl.v[67],
+    s_kind_flags_tbl.v[68], s_kind_flags_tbl.v[69], s_kind_flags_tbl.v[70], s_kind_flags_tbl.v[71],
+    s_kind_flags_tbl.v[72], s_kind_flags_tbl.v[73], s_kind_flags_tbl.v[74], s_kind_flags_tbl.v[75],
+    s_kind_flags_tbl.v[76], s_kind_flags_tbl.v[77], s_kind_flags_tbl.v[78], s_kind_flags_tbl.v[79],
+    s_kind_flags_tbl.v[80], s_kind_flags_tbl.v[81], s_kind_flags_tbl.v[82], s_kind_flags_tbl.v[83],
+};
+static_assert(P_KIND_COUNT == 84, "update g_pir_kind_flags initializer when PirKind changes");
 
 const char* pir_kind_name(u16 kind) { return kind < P_KIND_COUNT ? s_kind_names[kind] : "?"; }
 

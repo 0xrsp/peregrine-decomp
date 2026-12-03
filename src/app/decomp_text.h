@@ -2,18 +2,27 @@
 // Compact, chunk-compressed rendered C text store for Ctrl+F search (used by app/decomp_pool.cpp, tested directly).
 //
 // No per-character token kind array is stored (displayed Find rows are syntax-colored on the fly by find_c_color_line).
-// Completed functions append their lines[], refs[], and text[] into an uncompressed staging buffer; once the staging
-// buffer reaches DC_TEXT_CHUNK_RAW (64 KiB), it is sealed and LZ4-compressed into a DcTextChunk (~3.5-5x compression
-// on pseudo-C, zero per-function heap allocations). Reads go through a caller-owned LRU decompressed-chunk cache keyed
-// by monotonic (store_id, chunk_id, chunk_gen), making concurrent reads under ui_db_lock_shared lock-free and ABA-safe.
+// Completed functions append into an uncompressed staging buffer (`open_buf`); once it reaches DC_TEXT_CHUNK_RAW
+// (128 KiB), it is sealed into a columnar two-stream RFC 1951 Deflate chunk:
+//   - Stream A: `\n`-delimited line text (zero per-line offset storage; lossless fallback if any line contains `\n`)
+//   - Stream B: columnar varints (line/ref counts, zigzag-delta RVAs with 0 = RVA_NONE, sorted/deduped delta refs)
+// On libcef.dll (631,950 functions, 1.16 GiB raw), this achieves ~6x compression (~195 MiB total, ~2.3x smaller than
+// LZ4) with zero external dependencies, reusing core/inflate.cpp for fast decompression.
+//
+// Reads go through a caller-owned LRU decompressed-chunk cache keyed by monotonic (store_id, chunk_id, chunk_gen),
+// making concurrent reads under ui_db_lock_shared lock-free and ABA-safe. Ctrl+F scans inflate Stream A first and run
+// a whole-chunk SIMD anchor check, skipping Stream B decompression and per-line decoding on non-matching chunks.
 #include "core/types.h"
 #include "db/db.h"
 #include "decomp/decomp.h"
 
-constexpr u32 DC_TEXT_CHUNK_RAW = 64 * KiB;     // seal & LZ4-compress staging buffer at 64 KiB raw
+struct DeflateState;
+struct FindQuery;
+
+constexpr u32 DC_TEXT_CHUNK_RAW = 128 * KiB;    // seal & Deflate-compress staging buffer at 128 KiB raw
 constexpr u32 DC_TEXT_CHUNK_NONE = NONE;        // no compact C text stored for this function
 constexpr u32 DC_TEXT_CHUNK_OPEN = 0xFFFFFFFEu; // currently in DcTextStore.open_buf (uncompressed)
-constexpr u32 DC_TEXT_CACHE_SLOTS = 8;          // LRU decompressed chunks (~512 KiB max per cache)
+constexpr u32 DC_TEXT_CACHE_SLOTS = 8;          // LRU decompressed chunks (~1 MiB max per cache)
 
 // One line of compact rendered C text (for find.cpp).
 struct DcPoolLine {
@@ -21,23 +30,22 @@ struct DcPoolLine {
     Rva lo;                     // first instruction of the statement, or RVA_NONE
 };
 
+// Slim 12-byte per-function slot (7.2 MiB on 632k-function libcef.dll; was 24 bytes / 14.5 MiB).
 struct DcTextSlot {
     u32 chunk_id;               // DC_TEXT_CHUNK_NONE, DC_TEXT_CHUNK_OPEN, or index into DcTextStore.chunks
-    u32 chunk_off;              // 4-byte aligned byte offset within chunk's raw payload
-    u32 text_len;               // bytes of text (== lines[line_count].off)
-    u32 line_count;
-    u32 ref_count;
+    u32 slot_ref;               // OPEN or uncompressed chunk: byte offset; sealed compressed chunk: entry index
     u32 sig;                    // user names + comments the rendered text was built with
 };
+static_assert(sizeof(DcTextSlot) == 12, "DcTextSlot must stay 12 bytes");
 
 struct DcTextChunk {
-    u8* data;                   // compressed (or raw if !compressed) bytes; null if freed
+    u8* data;                   // compressed columnar chunk (compressed==1) or raw open_buf format (compressed==0)
     u32 stored_size;            // bytes in `data`
-    u32 raw_size;               // uncompressed bytes
+    u32 raw_size;               // uncompressed staging bytes represented by this chunk
     u32 live_count;             // live functions referencing this chunk
-    u32 gen;                    // monotonically bumped on reuse/free to invalidate cache slots
+    u32 gen;                    // monotonically bumped on reuse/free/compress to invalidate cache slots
     u64 stamp;                  // LRU timestamp for distant chunk unloading
-    u8 compressed;              // 1 = LZ4 raw block, 0 = raw
+    u8 compressed;              // 1 = columnar Deflate wire format, 0 = raw staging format
 };
 
 struct DcTextCacheSlot {
@@ -45,12 +53,31 @@ struct DcTextCacheSlot {
     u32 chunk_id;
     u32 chunk_gen;
     u64 stamp;
-    Vec<u8> raw;
+    Vec<u8> raw;                // reconstructed flat entries (DcTextHdr + DcPoolLine + Rva + text)
+    Vec<u32> entry_off;         // [n_entries]: byte offset of each entry in `raw`
 };
 
 struct DcTextCache {
     DcTextCacheSlot slots[DC_TEXT_CACHE_SLOTS];
     u64 clock;
+    // Reusable scratch for chunk inflation + whole-chunk Ctrl+F anchor pre-screening.
+    Vec<u8> text_tmp;
+    Vec<u8> meta_tmp;
+    u64 skip_store_id;          // last chunk checked by dc_text_chunk_may_match
+    u32 skip_chunk_id;
+    u32 skip_chunk_gen;
+    u64 skip_qhash;
+    bool skip_matched;          // true = text_tmp holds inflated text for this chunk; false = 0 matches in chunk
+    bool skip_has_text;         // true = text_tmp currently holds valid inflated text of (skip_store_id, skip_chunk_id, skip_chunk_gen)
+};
+
+// Descriptor for compressing a sealed chunk off-lock on a pool worker thread.
+struct DcTextPendingChunk {
+    u64 store_id;
+    u32 chunk_id;
+    u32 gen;
+    u8* raw_copy;               // heap copy of raw staging bytes to compress off-lock (freed by caller)
+    u32 raw_size;
 };
 
 struct DcTextStore {
@@ -75,7 +102,7 @@ void dc_text_store_clear(DcTextStore* ts, DcTextCache* cache);
 void dc_text_cache_free(DcTextCache* cache);
 void dc_text_cache_invalidate_store(DcTextCache* cache, const DcTextStore* ts);
 
-// Renders `o` into compact line offsets, address refs, and plain text (no per-char kinds).
+// Renders `o` into compact line offsets, sorted+deduplicated address refs, and plain text (no per-char kinds).
 void dc_text_render(const DecompOut* o, const Database* db, Rva start,
                     Vec<DcPoolLine>* lines, Vec<Rva>* refs, Vec<char>* text);
 // Signature over user names and comments referenced by a rendered function.
@@ -86,23 +113,41 @@ u32 dc_text_sig(const Database* db, const Rva* refs, u32 nrefs, const DcPoolLine
 u32 dc_text_pack_entry(const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
                        Vec<u8>* dst, u32* off_out);
 
-// Seals and LZ4-compresses `ts->open_buf` into a chunk (if non-empty). Updates `ts->stored_bytes` / `ts->raw_bytes`.
-void dc_text_seal(DcTextStore* ts, Vec<u8>* comp_scratch);
+// Synchronously seals and columnar-Deflate-compresses `ts->open_buf` into a chunk (if non-empty).
+void dc_text_seal(DcTextStore* ts, Vec<u8>* comp_scratch, DeflateState* dst = nullptr);
+
+// Off-lock compression workflow (for decomp_pool.cpp workers):
+// 1. Under lock (O(N_open), microseconds): detaches `open_buf` into an immediately-readable uncompressed chunk and
+//    hands back a live-filtered raw staging copy in `out` for off-lock compression.
+bool dc_text_detach_open(DcTextStore* ts, DcTextPendingChunk* out);
+// 2. Off-lock: encodes raw staging buffer into columnar Deflate wire format (`comp_out`).
+bool dc_text_compress_raw(const u8* raw, u32 raw_size, Vec<u8>* comp_out, DeflateState* dst = nullptr);
+// 3. Under lock (O(1)): installs `comp_out` into chunk `p.chunk_id` iff `p.gen` still matches; returns old raw buffer
+//    in `*old_buf_out` so caller can free it off-lock.
+bool dc_text_commit_compressed(DcTextStore* ts, const DcTextPendingChunk& p, const u8* comp_data, u32 comp_size,
+                               DcTextCache* cache, void** old_buf_out);
 
 // Drops a single function's stored text; reclaims its chunk when `live_count` hits 0.
 void dc_text_drop(DcTextStore* ts, u32 func, DcTextCache* cache);
 
-// Stores rendered text for `func`, sealing `open_buf` into an LZ4 chunk whenever it reaches DC_TEXT_CHUNK_RAW.
+// Stores rendered text for `func`, sealing `open_buf` into a compressed chunk whenever it reaches DC_TEXT_CHUNK_RAW.
 bool dc_text_install(DcTextStore* ts, u32 func, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs,
-                     const Vec<char>& text, u32 sig, DcTextCache* cache, Vec<u8>* comp_scratch, u64 stamp = 0);
+                     const Vec<char>& text, u32 sig, DcTextCache* cache, Vec<u8>* comp_scratch, u64 stamp = 0,
+                     DeflateState* dst = nullptr);
 
-// Installs a pre-packed entry produced by `dc_text_pack_entry`.
-bool dc_text_install_entry(DcTextStore* ts, u32 func, const u8* entry, u32 entry_size, u32 line_count,
-                           u32 ref_count, u32 text_len, u32 sig, DcTextCache* cache, Vec<u8>* comp_scratch,
-                           u64 stamp = 0);
+// Installs a pre-packed entry produced by `dc_text_pack_entry`. If `defer_seal` is true, does NOT run Deflate
+// inline when `open_buf` hits DC_TEXT_CHUNK_RAW (caller calls `dc_text_detach_open` and compresses off-lock).
+bool dc_text_install_entry(DcTextStore* ts, u32 func, const u8* entry, u32 entry_size, u32 sig,
+                           DcTextCache* cache, Vec<u8>* comp_scratch, u64 stamp = 0, bool defer_seal = false,
+                           DeflateState* dst = nullptr);
 
 // Updates LRU stamp of the chunk holding `func`.
 void dc_text_touch(DcTextStore* ts, u32 func, u64 stamp);
+
+// Fast whole-chunk SIMD anchor pre-screen for Ctrl+F: returns false when `func`'s sealed compressed chunk is proven
+// to contain zero matches for `q` (skipping Stream B decompression and per-line scanning for every function in the
+// chunk). `qhash` uniquely identifies `q` for per-chunk caching inside `cache`.
+bool dc_text_chunk_may_match(const DcTextStore* ts, u32 func, DcTextCache* cache, const FindQuery* q, u64 qhash);
 
 // Retrieves lines, text, and optional refs for `func` (decompressing its chunk through `cache` if needed).
 // Returned pointers stay valid until the next `dc_text_get` on the same `cache` or a store mutation.

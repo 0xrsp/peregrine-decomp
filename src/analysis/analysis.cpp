@@ -480,6 +480,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         const f64 t5 = timer_now();
         ok = eh_build(&b);
         pass_time(&b, PASS_EH_TABLES, t5);
+        rtti_scan_no_rtti(&b);
         sort_labels(&b);
         Vec<SwitchTable>* sw = &b.d.switches;
         if (sw->count > 1) {

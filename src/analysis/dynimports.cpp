@@ -1051,6 +1051,17 @@ bool any_str(const Scan* S, const Val& v, char* out, u32 cap, bool deref = false
     return false;
 }
 
+bool joined_slot_str(const Scan* S, u32 ci, u8 base, i64 disp, char* out, u32 cap);
+
+bool has_lib_ext(const char* buf) {
+    static const char* const ext[] = { ".dll", ".exe", ".so", ".dylib", ".ocx", ".drv", ".asi" };
+    const char* dot = strrchr(buf, '.');
+    if (strstr(buf, ".so.") != nullptr) return true;
+    for (const char* e : ext)
+        if (dot && dot != buf && !_stricmp(dot, e)) return true;
+    return false;
+}
+
 // Like any_str, also unwrapping a stack string_view (`{ptr, len}`) or UNICODE_STRING (`{len, max, ptr}`) at V_FRAME.
 bool any_str_at(const Scan* S, u32 ci, const Val& v, char* out, u32 cap) {
     if (any_str(S, v, out, cap, true)) return true;
@@ -1059,6 +1070,7 @@ bool any_str_at(const Scan* S, u32 ci, const Val& v, char* out, u32 cap) {
         for (u32 off = 0; off <= 1; ++off) {
             const Val sv = slot_load(S, ci, (u8)v.x, (i64)v.c + off * ps, 0, false);
             if (any_str(S, sv, out, cap)) return true;
+            if (sv.kind == V_UNK && joined_slot_str(S, ci, (u8)v.x, (i64)v.c + off * ps, out, cap)) return true;
         }
     }
     return false;
@@ -1284,17 +1296,14 @@ const char* lib_name(Scan* S, u32 ci, const Val& name, u8 kind) {
         return any_str(S, name, buf, sizeof(buf), true) ? keep(S, buf) : nullptr;
     }
     const i64 ps = S->x64 ? 8 : 4;
+    char buf[MAX_NAME];
     for (u32 off = 0; off <= 1; ++off) {
         const Val sv = slot_load(S, ci, (u8)name.x, (i64)name.c + off * ps, 0, false);
         if (const char* s = str_arg(S, sv, is_wide_lib(kind))) return s;
+        if (sv.kind == V_UNK && joined_slot_str(S, ci, (u8)name.x, (i64)name.c + off * ps, buf, sizeof(buf))) return keep(S, buf);
     }
-    char buf[MAX_NAME];
     if (!built_name(S, ci, name, buf, sizeof(buf), 0)) return nullptr;
-    static const char* const ext[] = { ".dll", ".exe", ".so", ".dylib", ".ocx", ".drv", ".asi" };
-    const char* dot = strrchr(buf, '.');
-    bool ok = strstr(buf, ".so.") != nullptr;
-    for (const char* e : ext) ok |= dot && dot != buf && !_stricmp(dot, e);
-    return ok ? keep(S, buf) : nullptr;
+    return has_lib_ext(buf) ? keep(S, buf) : nullptr;
 }
 
 u8 kind_of_mod_mode(u8 mode) {
@@ -1532,6 +1541,7 @@ void add_mod_wrapper_site(Scan* S, u32 i, const ModWrapper* mw) {
 const char* joined_module(Scan* S, u32 ii, u8 reg, u32* marg_out = nullptr, u8* mmode_out = nullptr);
 Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2 = nullptr);
 const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off);
+const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 expected_mode, u32 depth = 0);
 
 // A GetProcAddress / dlsym call (or a wrapper's): a record, and a new wrapper when the name is an argument or the
 // function hands the result to its callers (`return GetProcAddress(h, "X")`, also as a tail jump).
@@ -1598,6 +1608,8 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
         vec_push(&S->resolvers, r);
         return;
     }
+    if (!lib && mmode != MOD_NONE && marg != NONE)
+        lib = caller_arg_lib(S, f, marg, mmode);
     DynImport d = {};
     d.site = in.rva;
     d.func = f;
@@ -1637,6 +1649,7 @@ struct Sources {                        // what a register can hold: one address
     Val* vals;                          // optional: the values themselves (null left out, call results included)
     u32 nvals, cap;
     bool saw_add2;                      // saw `add reg, 2` along a path (e.g. Crashpad "::" prefix skip)
+    bool prefer_first;                  // cmovz puts the flag==0 default value in the first source
 };
 
 void add_source(const Scan* S, Sources* r, const Val& v) {
@@ -1862,6 +1875,7 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
             const bool cmov = d.in.meta.category == ZYDIS_CATEGORY_CMOV;
             const bool from_reg = d.in.operand_count_visible == 2 && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER;
             if (cmov && from_reg && moves_null(S, j, d, gpr_of(S, d.op[1].reg.value))) continue;
+            if (cmov && d.in.mnemonic == ZYDIS_MNEMONIC_CMOVZ) r->prefer_first = true;
             if (from_reg && (cmov || d.in.mnemonic == ZYDIS_MNEMONIC_MOV)) sources(S, j, gpr_of(S, d.op[1].reg.value), depth + 1, r);
             else if (cmov) r->bad = true;
             else if (r->vals && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.in.operand_count_visible >= 2 &&
@@ -1925,6 +1939,40 @@ Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2) {
         if (b.kind == V_ARG && a.kind == V_ARG_FIELD && a.x == b.x && a.c == 0) return b;
     }
     return UNK;
+}
+
+// Constant library string reaching `[base + disp]` across a `cmov` or join: accepts one string, or two constant
+// library filenames (preferring the `flag == 0` default path of `cmovnz`/`cmovz`, e.g. vulkan-1.dll over fallback).
+bool pick_joined_str(const Scan* S, const Sources& r, const Val* vals, char* out, u32 cap) {
+    if (r.bad || !r.nvals) return false;
+    if (r.nvals == 1) return any_str(S, vals[0], out, cap, true);
+    if (r.nvals == 2) {
+        char s0[MAX_NAME], s1[MAX_NAME];
+        if (!any_str(S, vals[0], s0, sizeof(s0), true) || !any_str(S, vals[1], s1, sizeof(s1), true)) return false;
+        const char* pick = !_stricmp(s0, s1) ? s0
+                         : (has_lib_ext(base_name(s0)) && has_lib_ext(base_name(s1))) ? (r.prefer_first ? s0 : s1)
+                         : nullptr;
+        if (!pick) return false;
+        const size_t n = strlen(pick);
+        if (n + 1 > cap) return false;
+        memcpy(out, pick, n + 1);
+        return true;
+    }
+    return false;
+}
+
+bool joined_slot_str(const Scan* S, u32 ci, u8 base, i64 disp, char* out, u32 cap) {
+    Val vals[16];
+    Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false, false };
+    slot_sources(S, ci, base, disp, 0, &r);
+    return pick_joined_str(S, r, vals, out, cap);
+}
+
+bool joined_reg_str(const Scan* S, u32 ii, u8 reg, char* out, u32 cap) {
+    Val vals[16];
+    Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false, false };
+    sources(S, ii, reg, 0, &r);
+    return pick_joined_str(S, r, vals, out, cap);
 }
 
 Val call_arg_joined(const Scan* S, u32 ci, u32 k, bool* saw_add2) {
@@ -2013,6 +2061,68 @@ const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off) {
         else return nullptr;
         if (r.bad || !r.nvals) return nullptr;
         const char* cl = vals_module(S, vals, r.nvals, nullptr, nullptr);
+        if (!cl || (lib && (lib == SELF_MOD || cl == SELF_MOD ? lib != cl : _stricmp(cl, lib) != 0))) return nullptr;
+        lib = cl;
+    }
+    return lib;
+}
+
+// When a function takes a module handle (MOD_ARG) or library path (MOD_LIB_* / MOD_MOD_*) as argument `arg_k`,
+// inspect its direct callers (1..8) and follow through wrapper layers (up to depth 4) if every caller agrees on
+// the same library.
+const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 expected_mode, u32 depth) {
+    const Analysis* a = S->a;
+    if (depth >= 4 || f >= a->func_count || !S->x64 || expected_mode == MOD_NONE || expected_mode == MOD_FIXED) return nullptr;
+    u32 first;
+    const u32 nx = an_xrefs_to(a, a->funcs[f].start, &first);
+    u32 callers[8];
+    u32 nc = 0;
+    for (u32 x = 0; x < nx; ++x) {
+        const Xref& xr = a->xrefs[first + x];
+        if (xr.kind != XREF_CALL && xr.kind != XREF_JUMP) continue;
+        const u32 ci = an_insn_at(a, xr.from);
+        if (ci >= a->insn_count || func_of(a, ci) == f) continue;
+        if (nc == ARRAY_COUNT(callers)) return nullptr;
+        callers[nc++] = ci;
+    }
+    if (!nc) return nullptr;
+    const char* lib = nullptr;
+    for (u32 c = 0; c < nc; ++c) {
+        const u32 ci = callers[c];
+        const u32 cf = func_of(a, ci);
+        const char* cl = nullptr;
+        if (expected_mode == MOD_ARG) {
+            ArgReg mfrom;
+            const Val mv = call_arg(S, ci, arg_k, 0, &mfrom);
+            u32 cmarg = NONE;
+            u8 cmmode = MOD_NONE;
+            cl = module_lib(S, mv, &cmarg, &cmmode);
+            if (!cl && cmmode == MOD_NONE && (mv.kind == V_UNK || mv.kind == V_ARG_FIELD) && mfrom.at != NONE)
+                cl = joined_module(S, mfrom.at, mfrom.reg, &cmarg, &cmmode);
+            if (!cl && cmmode == MOD_NONE) {
+                const Val fv = mv.kind == V_ARG_FIELD ? mv : mfrom.at != NONE ? joined_val(S, mfrom.at, mfrom.reg) : UNK;
+                if (fv.kind == V_ARG_FIELD) cl = caller_field_lib(S, cf, fv.x, (i64)fv.c);
+            }
+            if (!cl && cmmode != MOD_NONE && cmarg != NONE)
+                cl = caller_arg_lib(S, cf, cmarg, cmmode, depth + 1);
+        } else {
+            ArgReg from;
+            Val v = call_arg(S, ci, arg_k, 0, &from);
+            if (v.kind == V_UNK && from.at != NONE) v = joined_val(S, from.at, from.reg);
+            if (v.kind == V_ARG) cl = caller_arg_lib(S, cf, v.x, expected_mode, depth + 1);
+            else {
+                const u8 lk = kind_of_mod_mode(expected_mode);
+                cl = lib_name(S, ci, v, lk);
+                if (!cl && v.kind == V_UNK && from.at != NONE) {
+                    char buf[MAX_NAME];
+                    if (joined_reg_str(S, from.at, from.reg, buf, sizeof(buf))) cl = keep(S, buf);
+                }
+                if (!cl && v.kind == V_FRAME) {
+                    const Val ba = built_arg(S, ci, v, 0);
+                    if (ba.kind == V_ARG) cl = caller_arg_lib(S, cf, ba.x, expected_mode, depth + 1);
+                }
+            }
+        }
         if (!cl || (lib && (lib == SELF_MOD || cl == SELF_MOD ? lib != cl : _stricmp(cl, lib) != 0))) return nullptr;
         lib = cl;
     }

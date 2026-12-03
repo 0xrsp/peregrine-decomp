@@ -140,6 +140,75 @@ __declspec(noinline) static int use_joined_handle(void) {
     return g_numa[5] != NULL;
 }
 
+// Chromium / ANGLE Vulkan loader pattern: string_view -> FilePath (SSO wstring) -> 2-level LoadLibraryExW wrapper ->
+// *a1 out-param reload across destructor -> GetProcAddress("vkGetInstanceProcAddr") -> *a2 calls to vk* functions.
+struct fx_wview { const wchar_t* data; size_t len; };
+struct fx_fpath { union { wchar_t buf[8]; wchar_t* ptr; } u; size_t len; size_t cap; };
+typedef FARPROC(*vk_get_fn)(void*, const char*);
+typedef int(*vk_ver_fn)(unsigned int*);
+
+static volatile wchar_t* g_sink_w;
+static HMODULE g_vk_mod;
+static vk_get_fn g_vk_get;
+static vk_get_fn g_vk_dev_get;
+static FARPROC g_vk_create;
+static FARPROC g_vk_cmd_draw;
+
+// Non-static so clang keeps the real ABI: &sv stack string_view, *a1 / *a2 pointer-param reloads across dtor.
+__declspec(noinline) void fx_fpath_init(struct fx_fpath* dst, const struct fx_wview* sv) {
+    dst->u.ptr = (wchar_t*)sv->data;
+    dst->len = sv->len;
+    dst->cap = sv->len + 1;
+}
+
+__declspec(noinline) void fx_fpath_dtor(struct fx_fpath* p) {
+    g_sink_w = p->u.ptr;
+    p->len = 0;
+}
+
+__declspec(noinline) HMODULE fx_load_native_helper(const struct fx_fpath* path, DWORD* err, DWORD flags) {
+    const wchar_t* p = path->cap >= 8 ? path->u.ptr : path->u.buf;
+    HMODULE h = LoadLibraryExW(p, NULL, flags);
+    if (!h && err) *err = GetLastError();
+    return h;
+}
+
+__declspec(noinline) HMODULE fx_load_native(const struct fx_fpath* path, DWORD* err) {
+    return fx_load_native_helper(path, err, 0);
+}
+
+__declspec(noinline) int use_vulkan_loader(HMODULE* a1, vk_get_fn* a2, FARPROC* a3, unsigned int* a4) {
+    *a4 = 0;
+    struct fx_wview sv;
+    sv.data = L"vulkan-1.dll";
+    sv.len = 12;
+    struct fx_fpath fp;
+    fx_fpath_init(&fp, &sv);
+    DWORD err = 0;
+    *a1 = fx_load_native(&fp, &err);
+    fx_fpath_dtor(&fp);
+    if (*a1 != NULL) {
+        *a2 = (vk_get_fn)GetProcAddress(*a1, "vkGetInstanceProcAddr");
+        if (*a2 != NULL) {
+            *a4 = 0x400000;
+            vk_ver_fn v4 = (vk_ver_fn)(*a2)(NULL, "vkEnumerateInstanceVersion");
+            if (!v4) return 0;
+            if (v4(a4) == 0 && *a4 >= 0x401000) {
+                *a3 = (*a2)(NULL, "vkCreateInstance");
+                return *a3 != NULL;
+            }
+        }
+    }
+    return 0;
+}
+
+__declspec(noinline) static int use_vulkan_device(void* dev) {
+    g_vk_dev_get = (vk_get_fn)g_vk_get(NULL, "vkGetDeviceProcAddr");
+    if (!g_vk_dev_get) return 0;
+    g_vk_cmd_draw = g_vk_dev_get(dev, "vkCmdDraw");
+    return g_vk_cmd_draw != NULL;
+}
+
 // ---- lazy_importer style ----
 
 struct li_ustr { unsigned short len, max; wchar_t* buf; };
@@ -256,6 +325,8 @@ int main(int argc, char** argv) {
     argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_process_module() + use_process_ex() +
             use_unknown_path() + use_joined_handle() + use_struct_handle(&mh, argc) + use_mod_wrapper() +
             use_caller_field(&mh) + use_env_path() + use_colon_wrapper();
+    unsigned int vk_ver = 0;
+    if (use_vulkan_loader(&g_vk_mod, &g_vk_get, &g_vk_create, &vk_ver)) argc += use_vulkan_device(argv);
     if (load_via()) argc += g_via1(argc, 3) + g_via2(argc, 4) + g_gl(argc, 5);
     return g_add(argc, 2) + use_direct(argc) + use_ordinal(argc) + use_wrapper(argc) + (int)use_system() + use_lazy(argc) +
            (int)use_lazy_system();

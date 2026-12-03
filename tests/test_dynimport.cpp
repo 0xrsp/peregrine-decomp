@@ -76,7 +76,9 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         const char* dll = strstr(exe, "x64") ? "dll_x64_o2.dll" : "dll_x86_o2.dll";
         const DynImport* mod = nullptr;         // load(): the one with the handle global
         for (u32 i = 0; i < a->dynimport_count && !mod; ++i)
-            if (a->dynimports[i].kind == DI_MODULE && a->dynimports[i].slot != RVA_NONE) mod = &a->dynimports[i];
+            if (a->dynimports[i].kind == DI_MODULE && a->dynimports[i].slot != RVA_NONE &&
+                a->dynimports[i].lib && !strcmp(a->dynimports[i].lib, dll))
+                mod = &a->dynimports[i];
         CHECKF(mod && mod->lib && !strcmp(mod->lib, dll) && mod->slot != RVA_NONE, "%s: LoadLibrary + handle global", exe);
         // load(): g_add = GetProcAddress(g_fx, "fx_exported_add") -> pointer global
         const DynImport* add = find_dyn(a, DI_PROC, "fx_exported_add");
@@ -163,6 +165,18 @@ TEST(test_dynimport_sites, "dynimports: sites") {
             if (t.x64_only && !is_x64) continue;
             const DynImport* g = find_dyn(a, DI_PROC, t.fn);
             CHECKF(g && g->lib && !_stricmp(g->lib, t.lib), "%s: %s library %s", exe, t.fn, g && g->lib ? g->lib : "-");
+        }
+
+        // use_vulkan_loader() + use_vulkan_device(): string_view -> FilePath -> 2-level LoadLibraryExW wrapper ->
+        // out-param *a1 reload across destructor -> GetProcAddress("vkGetInstanceProcAddr") -> *a2 calls & globals.
+        const char* vk_fns[] = {
+            "vkGetInstanceProcAddr", "vkEnumerateInstanceVersion", "vkCreateInstance",
+            "vkGetDeviceProcAddr", "vkCmdDraw",
+        };
+        for (const char* fn : vk_fns) {
+            const DynImport* g = find_dyn(a, DI_PROC, fn);
+            CHECKF(g && g->lib && !_stricmp(g->lib, "vulkan-1.dll"), "%s: %s library %s", exe, fn,
+                   g && g->lib ? g->lib : "-");
         }
 
         // Names: the pointer global is dyn_<name>, the handle global hmod_<lib>; comments at sites and uses.

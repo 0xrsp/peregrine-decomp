@@ -491,7 +491,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         ui_db_unlock();
     }
 
-    if (IsWindow(s_hwnd)) save_placement();
+    if (IsWindow(s_hwnd)) {
+        save_placement();
+        ShowWindow(s_hwnd, SW_HIDE);
+    }
     views_save_settings();
     settings_save();
     host_ui_stop();             // before the sessions go: a client may be waiting for a job

@@ -93,16 +93,29 @@ static DWORD WINAPI analysis_thread(void* param) {
     return 0;
 }
 
-void (*g_before_free_analysis)(const Analysis* a);
+void (*g_detach_analysis)(const Analysis* a, const Session* closing, SessionDetached* out);
+void (*g_free_detached)(SessionDetached* d);
+bool (*g_ui_db_unlock_if_held)();
+void (*g_ui_db_relock)();
 
-static void free_generation(Generation* g) {
-    if (!g) return;
-    if (g_before_free_analysis) g_before_free_analysis(&g->an);
-    decomp_cmd_forget(&g->an);
-    listing_free(&g->lix);
-    analysis_free(&g->an);
-    free(g);
-}
+namespace {
+struct ReapNode {
+    ReapNode* next;
+    Session* ses;                       // non-null: close and free the whole session (incl. its gen)
+    Generation* gen;                    // non-null when ses == null: free only this retired generation
+    SessionDetached det;
+    bool save_cache;                    // write .pgcache for ses->gen (if final) before freeing
+};
+}  // namespace
+
+static SRWLOCK s_reap_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE s_reap_cv = CONDITION_VARIABLE_INIT;
+static CONDITION_VARIABLE s_reap_idle_cv = CONDITION_VARIABLE_INIT;
+static ReapNode* s_reap_head;
+static ReapNode* s_reap_tail;
+static HANDLE s_reap_thread;
+static bool s_reap_busy;
+static bool s_reap_quit;
 
 static void join_worker(Session* s) {
     WaitForSingleObject((HANDLE)s->worker, INFINITE);
@@ -116,7 +129,169 @@ static void stop_worker(Session* s) {
     if (!s->worker) return;
     s->progress.cancel.store(true, std::memory_order_relaxed);
     join_worker(s);
-    free_unadopted(s->ready.exchange(nullptr));
+    free_unadopted(s->ready.exchange(nullptr, std::memory_order_acq_rel));
+}
+
+static SessionDetached detach_for(const Analysis* a, const Session* closing) {
+    SessionDetached det = {};
+    if (g_detach_analysis) g_detach_analysis(a, closing, &det);
+    if (a) det.cmd_types = decomp_cmd_detach(a);
+    return det;
+}
+
+static void finish_detached(SessionDetached* det) {
+    if (g_free_detached) g_free_detached(det);
+    decomp_cmd_free_detached(det->cmd_types);
+    det->cmd_types = nullptr;
+}
+
+// Runs on the background reaper thread (or synchronously without the UI DB lock held).
+static void reap_item(ReapNode* n) {
+    if (n->ses) {
+        Session* s = n->ses;
+        stop_worker(s);
+        finish_detached(&n->det);
+        if (n->save_cache && s->gen && !s->gen->preview_stage && s->ctx.db_path[0]) {
+            char cerr[256];
+            an_cache_save(s->ctx.db_path, &s->gen->an, cerr, sizeof(cerr));
+        }
+        if (s->gen) {
+            listing_free(&s->gen->lix);
+            analysis_free(&s->gen->an);
+            free(s->gen);
+            s->gen = nullptr;
+        }
+        s->an = nullptr;
+        s->lix = nullptr;
+        vec_free(&s->applied);
+        vec_free(&s->memmap_applied);
+        vec_free(&s->expanded);
+        if (s->loaded) {
+            ctx_free(&s->ctx);
+            db_free(&s->db);
+            program_close(&s->prog);
+        }
+        s->~Session();
+        free(s);
+    } else if (n->gen) {
+        finish_detached(&n->det);
+        listing_free(&n->gen->lix);
+        analysis_free(&n->gen->an);
+        free(n->gen);
+    } else {
+        finish_detached(&n->det);
+    }
+}
+
+static DWORD WINAPI reaper_thread(void*) {
+    AcquireSRWLockExclusive(&s_reap_lock);
+    for (;;) {
+        ReapNode* n = s_reap_head;
+        if (!n) {
+            s_reap_busy = false;
+            WakeAllConditionVariable(&s_reap_idle_cv);
+            if (s_reap_quit) break;
+            SleepConditionVariableSRW(&s_reap_cv, &s_reap_lock, INFINITE, 0);
+            continue;
+        }
+        s_reap_head = n->next;
+        if (!s_reap_head) s_reap_tail = nullptr;
+        s_reap_busy = true;
+        ReleaseSRWLockExclusive(&s_reap_lock);
+
+        reap_item(n);
+        free(n);
+
+        AcquireSRWLockExclusive(&s_reap_lock);
+    }
+    ReleaseSRWLockExclusive(&s_reap_lock);
+    return 0;
+}
+
+static void reap_enqueue(Session* ses, Generation* gen, SessionDetached det, bool save_cache) {
+    ReapNode* n = (ReapNode*)calloc(1, sizeof(ReapNode));
+    if (!n) {
+        ReapNode tmp = { nullptr, ses, gen, det, save_cache };
+        const bool relock = g_ui_db_unlock_if_held ? g_ui_db_unlock_if_held() : false;
+        reap_item(&tmp);
+        if (relock && g_ui_db_relock) g_ui_db_relock();
+        return;
+    }
+    n->ses = ses;
+    n->gen = gen;
+    n->det = det;
+    n->save_cache = save_cache;
+    AcquireSRWLockExclusive(&s_reap_lock);
+    if (!s_reap_thread) {
+        s_reap_quit = false;
+        s_reap_thread = CreateThread(nullptr, 0, reaper_thread, nullptr, 0, nullptr);
+        if (s_reap_thread) SetThreadPriority(s_reap_thread, THREAD_PRIORITY_BELOW_NORMAL);
+    }
+    if (!s_reap_thread) {
+        ReleaseSRWLockExclusive(&s_reap_lock);
+        const bool relock = g_ui_db_unlock_if_held ? g_ui_db_unlock_if_held() : false;
+        reap_item(n);
+        free(n);
+        if (relock && g_ui_db_relock) g_ui_db_relock();
+        return;
+    }
+    if (s_reap_tail) s_reap_tail->next = n;
+    else s_reap_head = n;
+    s_reap_tail = n;
+    WakeConditionVariable(&s_reap_cv);
+    ReleaseSRWLockExclusive(&s_reap_lock);
+}
+
+static void retire_generation(Generation* g) {
+    if (!g) return;
+    SessionDetached det = detach_for(&g->an, nullptr);
+    reap_enqueue(nullptr, g, det, false);
+}
+
+static void free_generation(Generation* g) {
+    if (!g) return;
+    SessionDetached det = detach_for(&g->an, nullptr);
+    const bool relock = g_ui_db_unlock_if_held ? g_ui_db_unlock_if_held() : false;
+    finish_detached(&det);
+    listing_free(&g->lix);
+    analysis_free(&g->an);
+    free(g);
+    if (relock && g_ui_db_relock) g_ui_db_relock();
+}
+
+void session_reaper_drain() {
+    AcquireSRWLockExclusive(&s_reap_lock);
+    if (!s_reap_head && !s_reap_busy) {
+        ReleaseSRWLockExclusive(&s_reap_lock);
+        return;
+    }
+    ReleaseSRWLockExclusive(&s_reap_lock);
+    const bool relock = g_ui_db_unlock_if_held ? g_ui_db_unlock_if_held() : false;
+    AcquireSRWLockExclusive(&s_reap_lock);
+    while (s_reap_head || s_reap_busy)
+        SleepConditionVariableSRW(&s_reap_idle_cv, &s_reap_lock, INFINITE, 0);
+    ReleaseSRWLockExclusive(&s_reap_lock);
+    if (relock && g_ui_db_relock) g_ui_db_relock();
+}
+
+void session_reaper_shutdown() {
+    AcquireSRWLockExclusive(&s_reap_lock);
+    HANDLE th = s_reap_thread;
+    if (!th) {
+        ReleaseSRWLockExclusive(&s_reap_lock);
+        return;
+    }
+    s_reap_quit = true;
+    WakeAllConditionVariable(&s_reap_cv);
+    ReleaseSRWLockExclusive(&s_reap_lock);
+    const bool relock = g_ui_db_unlock_if_held ? g_ui_db_unlock_if_held() : false;
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    AcquireSRWLockExclusive(&s_reap_lock);
+    s_reap_thread = nullptr;
+    s_reap_quit = false;
+    ReleaseSRWLockExclusive(&s_reap_lock);
+    if (relock && g_ui_db_relock) g_ui_db_relock();
 }
 
 static void start_worker(Session* s) {
@@ -243,6 +418,7 @@ bool session_sync_patches(Session* s) {
 void session_stop_analysis(Session* s) {
     stop_worker(s);
     free_generation(s->gen);
+    session_reaper_drain();     // retired generations of `s` still reference &s->prog
     s->gen = nullptr;
     s->an = nullptr;
     s->lix = nullptr;
@@ -254,6 +430,7 @@ void session_image_changed(Session* s) {
     if (!s->loaded) return;
     stop_worker(s);
     free_generation(s->gen);
+    session_reaper_drain();
     s->gen = nullptr;
     s->an = nullptr;
     s->lix = nullptr;
@@ -280,6 +457,7 @@ bool session_save(Session* s, char* err, u32 err_cap) {
 void session_close(Session* s) {
     stop_worker(s);
     free_generation(s->gen);
+    session_reaper_drain();
     s->gen = nullptr;
     s->an = nullptr;
     s->lix = nullptr;
@@ -304,6 +482,14 @@ void session_destroy(Session* s) {
     free(s);
 }
 
+void session_destroy_async(Session* s, bool save_cache) {
+    if (!s) return;
+    s->progress.cancel.store(true, std::memory_order_relaxed);
+    const Analysis* a = s->gen ? &s->gen->an : nullptr;
+    SessionDetached det = detach_for(a, s);
+    reap_enqueue(s, nullptr, det, save_cache);
+}
+
 bool session_poll(Session* s) {
     Generation* g = s->ready.exchange(nullptr, std::memory_order_acquire);
     if (!g) {
@@ -311,7 +497,7 @@ bool session_poll(Session* s) {
         return false;
     }
     if (!g->preview_stage && s->worker) join_worker(s);  // final generation: worker is done, returns at once
-    free_generation(s->gen);        // nothing reads it between frames
+    retire_generation(s->gen);      // detached immediately, freed off the UI thread
     s->gen = g;
     s->an = &g->an;
     s->lix = &g->lix;

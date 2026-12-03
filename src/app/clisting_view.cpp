@@ -84,6 +84,14 @@ static ClView s_views[MAX_LISTINGS] = {};
 
 // ---- document ---------------------------------------------------------------------------------------------
 
+namespace {
+struct ClDetached {
+    ClFunc* funcs;
+    ClBlock* blocks;
+    u32* start;
+};
+}  // namespace
+
 static void doc_free(CDoc* d) {
     free(d->funcs);
     free(d->blocks);
@@ -91,10 +99,38 @@ static void doc_free(CDoc* d) {
     memset(d, 0, sizeof(*d));
 }
 
-void clisting_before_free(const Analysis* a) {
-    for (u32 i = 0; i < CL_DOCS; ++i)
-        if (s_docs[i].an == a) doc_free(&s_docs[i]);
+void* clisting_detach(const Analysis* a) {
+    if (!a) return nullptr;
+    ClDetached* out = nullptr;
+    for (u32 i = 0; i < CL_DOCS; ++i) {
+        if (s_docs[i].an != a) continue;
+        if (!out && (s_docs[i].funcs || s_docs[i].blocks || s_docs[i].start)) {
+            out = (ClDetached*)malloc(sizeof(ClDetached));
+            if (out) {
+                out->funcs = s_docs[i].funcs;
+                out->blocks = s_docs[i].blocks;
+                out->start = s_docs[i].start;
+                memset(&s_docs[i], 0, sizeof(s_docs[i]));
+                continue;
+            }
+        }
+        doc_free(&s_docs[i]);
+    }
     if (s_goto.an == a) s_goto.an = nullptr;
+    return out;
+}
+
+void clisting_free_detached(void* detached) {
+    ClDetached* d = (ClDetached*)detached;
+    if (!d) return;
+    free(d->funcs);
+    free(d->blocks);
+    free(d->start);
+    free(d);
+}
+
+void clisting_before_free(const Analysis* a) {
+    clisting_free_detached(clisting_detach(a));
 }
 
 // Cuts the listing into blocks: per function from its header lines to the next function (or its end), and the runs

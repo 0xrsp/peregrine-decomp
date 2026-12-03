@@ -217,7 +217,7 @@ bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompType
 u32 decomp_ui_opts();
 void decomp_ui_reset_scratch();
 void decomp_ui_thread_end();
-void decomp_ui_hook();                          // g_before_free_analysis for the decompiler pool & find threads
+void decomp_ui_hook();                          // session detach / free hooks for the decompiler pool & find threads
 void ui_db_unlock();
 const char* decomp_ui_state();          // dev
 // Output options (declarations, inlining, readability passes; persisted in the ini): the Options button + popup of the
@@ -265,6 +265,8 @@ bool clisting_preview(Rva rva);                // C in the hover preview; false 
 bool clisting_command(Nav* nv, u8 cmd);        // keys while that listing is in C mode; false = not handled there
 const char* clisting_state(const Nav* nv);     // dev
 void clisting_before_free(const Analysis* a);
+void* clisting_detach(const Analysis* a);       // detaches CDoc buffers without freeing them on the UI thread
+void clisting_free_detached(void* detached);
 void clisting_shutdown();
 // Puts the C cursor on a line of a function's C once it is shown (after a jump to rva, the line's address). `text`: how
 // it reads, in case the C differs from the one it was found in.

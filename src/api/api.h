@@ -155,6 +155,8 @@ bool ctx_reanalyze(CmdCtx* ctx);                        // owned contexts: analy
 // Drops the process-wide caches built for an analysis that is about to be freed (the decompile commands'
 // interprocedural type cache): the next analysis may live at the same address (cmds_decomp.cpp).
 void decomp_cmd_forget(const Analysis* a);
+void* decomp_cmd_detach(const Analysis* a);             // detaches without freeing (caller frees via decomp_cmd_free_detached)
+void decomp_cmd_free_detached(void* detached);
 // Attaches a project to the open program (CLI --project, MCP open_binary { project }): the program joins it (in
 // memory) if it isn't listed. Replaces an implicit workspace.
 bool ctx_attach_project(CmdCtx* ctx, const char* project_path, char* err, u32 err_cap);

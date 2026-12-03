@@ -35,6 +35,7 @@ static bool s_show_help;
 static bool s_show_about;
 static u32 s_next_doc_id = 1;
 static f64 s_panels_ms_max;             // dev: slowest panel pass since the last state line
+static f64 s_close_ms;                  // dev: last close_doc duration on the UI thread
 
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Call graph", "Calls",
@@ -240,10 +241,11 @@ static Rva start_address(const Image* img) {
     return img->seg_count ? img->segs[0].rva : 0;
 }
 
-static void doc_destroy(Doc* d) {
+static void doc_destroy(Doc* d, bool async = false, bool save_cache = false) {
     if (!d) return;
     emu_ui_doc_closing(d->ses);
-    session_destroy(d->ses);
+    if (async) session_destroy_async(d->ses, save_cache);
+    else session_destroy(d->ses);
     free(d);
 }
 
@@ -268,14 +270,25 @@ static void save_doc(Doc* d, bool quiet) {
 
 static void close_doc(u32 i) {
     if (i >= g_ui.doc_count) return;
-    if (!g_ui.scripted && g_ui.docs[i]->ses->loaded && g_ui.docs[i]->ses->db.dirty) save_doc(g_ui.docs[i], true);
-    project_ui_doc_closing(g_ui.docs[i]->ses);
-    doc_destroy(g_ui.docs[i]);
+    const f64 t0 = timer_now();
+    Session* s = g_ui.docs[i]->ses;
+    bool save_cache = false;
+    if (!g_ui.scripted && s->loaded && s->db.dirty) {
+        // Persist user edits (.pgdb) right away; the large .pgcache write runs on the background reaper thread.
+        char err[300];
+        if (!db_save(&s->db, s->ctx.db_path, err, sizeof(err)))
+            ui_status("Can't save %s: %s", s->ctx.db_path, err);
+        else if (s->an && !session_is_preview(s))
+            save_cache = true;
+    }
+    project_ui_doc_closing(s);
+    doc_destroy(g_ui.docs[i], true, save_cache);
     memmove(&g_ui.docs[i], &g_ui.docs[i + 1], (g_ui.doc_count - i - 1) * sizeof(Doc*));
     --g_ui.doc_count;
     if (g_ui.cur > i || g_ui.cur >= g_ui.doc_count) g_ui.cur = g_ui.cur ? g_ui.cur - 1 : 0;
     g_ui.select_tab = true;
     s_title_dirty = true;
+    s_close_ms = (timer_now() - t0) * 1000.0;
 }
 
 void views_close_all() {
@@ -284,6 +297,7 @@ void views_close_all() {
     clisting_shutdown();
     project_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);
+    session_reaper_shutdown();
     emu_ui_shutdown();
     decomp_pool_shutdown();
     decomp_ui_shutdown();
@@ -391,16 +405,33 @@ static bool open_doc(const wchar_t* path, const LoadOptions* opts, bool offer_op
 static void reload() {
     Doc* d = ui_doc();
     if (!d) return;
+    Session* old = d->ses;
+    Session* ns = session_create();
+    if (!ns) {
+        open_error(old->prog.path[0] ? old->prog.path : d->name, "Out of memory.");
+        return;
+    }
+    char path8[1024];
+    strncpy_s(path8, old->prog.path[0] ? old->prog.path : d->name, _TRUNCATE);
     wchar_t path[1024];
-    wide_from_utf8(path, 1024, d->ses->prog.path);
+    wide_from_utf8(path, 1024, old->prog.path);
     char db8[1024];
-    strncpy_s(db8, d->ses->ctx.db_path, _TRUNCATE);
-    if (d->ses->db.dirty) save_doc(d, true);        // the edits come back with the database
+    strncpy_s(db8, old->ctx.db_path, _TRUNCATE);
+    if (!g_ui.scripted && old->loaded && old->db.dirty) {
+        char serr[300];
+        if (!db_save(&old->db, old->ctx.db_path, serr, sizeof(serr)))
+            ui_status("Can't save %s: %s", old->ctx.db_path, serr);
+    }
+    LoadOptions load = old->load;
+    char member[512] = {};
+    if (load.member) { strncpy_s(member, load.member, _TRUNCATE); load.member = member; }
+    project_ui_doc_closing(old);
+    emu_ui_doc_closing(old);                    // the emulator's image goes away
+    session_destroy_async(old, false);
+    d->ses = ns;
     char err[256];
-    const LoadOptions load = d->ses->load;     // session_open copies the member string first
-    emu_ui_doc_closing(d->ses);                // the emulator's image goes away
-    if (!session_open(d->ses, path, db8, &load, err, sizeof(err))) {
-        open_error(d->ses->prog.path[0] ? d->ses->prog.path : d->name, err);
+    if (!session_open(ns, path, db8, &load, err, sizeof(err))) {
+        open_error(path8, err);
         close_doc(g_ui.cur);
         return;
     }
@@ -523,6 +554,7 @@ void views_zoom(int dir) {
 }
 
 void views_init() {
+    decomp_ui_hook();
     g_ui.zoom = g_settings.zoom;
     g_ui.show_bytes = g_settings.show_bytes;
     g_ui.region_colors = g_settings.region_colors;
@@ -1264,10 +1296,11 @@ static void script_state_line(u32 step) {
     fprintf(s_script.out, "  %s\n", graph);
     fprintf(s_script.out, "  %s\n", mg_ui_state());
     const ImGuiContext& g = *GImGui;
-    fprintf(s_script.out, "  mouse=%.0f,%.0f hovered_window=\"%s\" analysis_ms=%.1f index_ms=%.1f items=%u chunks=%u panels_ms_max=%.2f\n", g.IO.MousePos.x,
+    fprintf(s_script.out, "  mouse=%.0f,%.0f hovered_window=\"%s\" analysis_ms=%.1f index_ms=%.1f items=%u chunks=%u panels_ms_max=%.2f close_ms=%.2f\n", g.IO.MousePos.x,
             g.IO.MousePos.y, g.HoveredWindow ? g.HoveredWindow->Name : "-", s && s->gen ? s->gen->analysis_ms : 0.0,
-            s && s->gen ? s->gen->index_ms : 0.0, ix ? ix->item_count : 0, ix ? ix->chunk_count : 0, s_panels_ms_max);
+            s && s->gen ? s->gen->index_ms : 0.0, ix ? ix->item_count : 0, ix ? ix->chunk_count : 0, s_panels_ms_max, s_close_ms);
     s_panels_ms_max = 0.0;
+    s_close_ms = 0.0;
     fflush(s_script.out);
 }
 

@@ -95,6 +95,11 @@ struct DcPoolStore {
     // Change notification stream for clisting_view.
     u32 out_gen;
     Vec<u32> out_events;
+
+    // Per-store byte / IL accounting (so detach updates globals in O(1)).
+    u64 text_bytes;
+    u64 out_bytes;
+    u32 il_count;
 };
 
 static CONDITION_VARIABLE s_cv = CONDITION_VARIABLE_INIT;
@@ -104,7 +109,6 @@ static u32 s_worker_count;
 static u32 s_active_workers;
 static DcPoolStore s_stores[MAX_DOCS];
 static DcPoolStore* s_active;                   // active tab's store
-static const Analysis* s_drop;                  // analysis about to be freed
 static u64 s_text_bytes;
 static u64 s_out_bytes;
 static u64 s_lru_clock;
@@ -127,8 +131,9 @@ static Rva* ct_refs(const DcPoolFunc& t) { return (Rva*)(t.block + (u64)(t.line_
 static const char* ct_text(const DcPoolFunc& t) { return (const char*)(ct_refs(t) + t.ref_count); }
 static const u8* ct_kinds(const DcPoolFunc& t) { return (const u8*)ct_text(t) + ct_lines(t)[t.line_count].off; }
 
-static void ct_drop(DcPoolFunc* t) {
+static void ct_drop(DcPoolStore* st, DcPoolFunc* t) {
     if (!t->block) return;
+    st->text_bytes -= t->text_size;
     s_text_bytes -= t->text_size;
     free(t->block);
     t->block = nullptr;
@@ -184,9 +189,9 @@ static void ct_render(const DecompOut* o, const Database* db, Rva start, Vec<DcP
     vec_push(lines, DcPoolLine{ text->count, RVA_NONE });
 }
 
-static void ct_install(DcPoolFunc* t, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
-                       const Vec<u8>& kinds, u32 sig) {
-    ct_drop(t);
+static void ct_install(DcPoolStore* st, DcPoolFunc* t, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs,
+                       const Vec<char>& text, const Vec<u8>& kinds, u32 sig) {
+    ct_drop(st, t);
     if (!lines.count) return;
     const u64 size = (u64)lines.count * sizeof(DcPoolLine) + (u64)refs.count * sizeof(Rva) + (u64)text.count * 2ull;
     u8* b = size < 0x7FFFFFFF ? (u8*)malloc((size_t)size) : nullptr;
@@ -200,6 +205,7 @@ static void ct_install(DcPoolFunc* t, const Vec<DcPoolLine>& lines, const Vec<Rv
     if (refs.count) memcpy(ct_refs(*t), refs.data, refs.count * sizeof(Rva));
     if (text.count) memcpy((char*)ct_text(*t), text.data, text.count);
     if (kinds.count) memcpy((u8*)ct_kinds(*t), kinds.data, kinds.count);
+    st->text_bytes += size;
     s_text_bytes += size;
 }
 
@@ -242,23 +248,29 @@ static DecompOut* out_clone_compact(const DecompOut* src, bool with_il, u64* byt
     return dst;
 }
 
-static void drop_il_only(DcPoolFunc* fn) {
+static void drop_il_only(DcPoolStore* st, DcPoolFunc* fn) {
     if (!fn->has_il) return;
     if (fn->out) {
         const u64 il_b = (u64)fn->out->il[0].cap + fn->out->il[1].cap + fn->out->il[2].cap;
         for (u32 i = 0; i < 3; ++i) vec_free(&fn->out->il[i]);
         fn->out_bytes -= il_b;
+        st->out_bytes -= il_b;
         s_out_bytes -= il_b;
     }
     fn->has_il = 0;
     fn->il_key = 0;
+    if (st->il_count) --st->il_count;
     if (s_il_count) --s_il_count;
 }
 
 static void drop_out(DcPoolStore* st, u32 f, bool record_event) {
     DcPoolFunc& fn = st->funcs[f];
     if (!fn.out) return;
-    if (fn.has_il && s_il_count) --s_il_count;
+    if (fn.has_il) {
+        if (st->il_count) --st->il_count;
+        if (s_il_count) --s_il_count;
+    }
+    st->out_bytes -= fn.out_bytes;
     s_out_bytes -= fn.out_bytes;
     decomp_out_free(fn.out);
     free(fn.out);
@@ -307,7 +319,7 @@ static void evict_old_il(const DcPoolStore* keep_st, u32 keep_f) {
             }
         }
         if (!best_st) break;
-        drop_il_only(&best_st->funcs[best_f]);
+        drop_il_only(best_st, &best_st->funcs[best_f]);
     }
 }
 
@@ -345,7 +357,7 @@ static void evict_outs(u64 need) {
 static void store_free(DcPoolStore* st) {
     if (st->funcs) {
         for (u32 i = 0; i < st->count; ++i) {
-            ct_drop(&st->funcs[i]);
+            ct_drop(st, &st->funcs[i]);
             drop_out(st, i, false);
         }
         free(st->funcs);
@@ -472,7 +484,7 @@ static u32 pick_sweep(DcPoolStore* st) {
 static bool pick_job(DcPoolWorker* w, DcPoolJob* out, u32* wait_ms) {
     *wait_ms = w->an ? WORKER_IDLE_MS : INFINITE;
     DcPoolStore* st = s_active;
-    if (!st || !st->an || st->an == s_drop || !st->funcs) return false;
+    if (!st || !st->an || !st->funcs) return false;
 
     auto claim = [&](u32 f, bool is_hot, bool need_il, bool is_bg) -> bool {
         DcPoolFunc& fn = st->funcs[f];
@@ -539,11 +551,13 @@ static void publish_job(const DcPoolJob& job, const DecompOut* scratch, bool ok,
         fn.out_bytes = cloned_bytes;
         fn.out_stamp = ++s_lru_clock;
         fn.out_key = job.key;
+        st->out_bytes += cloned_bytes;
         s_out_bytes += cloned_bytes;
         if (job.need_il) {
             fn.has_il = 1;
             fn.il_key = job.key;
             fn.il_stamp = s_lru_clock;
+            ++st->il_count;
             ++s_il_count;
             evict_old_il(st, job.func);
         }
@@ -565,10 +579,10 @@ static void publish_job(const DcPoolJob& job, const DecompOut* scratch, bool ok,
     if (ok && lines->count) {
         const u32 sig = ct_sig(db, refs->data, refs->count, lines->data, lines->count - 1);
         if (sig != 2166136261u) ct_render(scratch, db, st->an->funcs[job.func].start, lines, refs, text, kinds);
-        ct_install(&fn, *lines, *refs, *text, *kinds, sig);
+        ct_install(st, &fn, *lines, *refs, *text, *kinds, sig);
         text_ok = fn.block != nullptr;
     } else {
-        ct_drop(&fn);
+        ct_drop(st, &fn);
     }
 
     // Full DecompOut for C listing / Decompiler / IL panel.
@@ -581,11 +595,13 @@ static void publish_job(const DcPoolJob& job, const DecompOut* scratch, bool ok,
             fn.out_bytes = cloned_bytes;
             fn.out_stamp = ++s_lru_clock;
             fn.out_key = job.key;
+            st->out_bytes += cloned_bytes;
             s_out_bytes += cloned_bytes;
             if (job.need_il) {
                 fn.has_il = 1;
                 fn.il_key = job.key;
                 fn.il_stamp = s_lru_clock;
+                ++st->il_count;
                 ++s_il_count;
                 evict_old_il(st, job.func);
             }
@@ -619,7 +635,7 @@ static DWORD WINAPI pool_worker_main(void* param) {
 
     ui_db_lock_bg();
     for (;;) {
-        const bool must_drop = w->an && (s_quit || w->an == s_drop || !s_active || s_active->an != w->an);
+        const bool must_drop = w->an && (s_quit || !s_active || s_active->an != w->an || !store_find(w->an));
         if (must_drop) {
             ui_db_unlock_bg();
             worker_release(w);
@@ -932,7 +948,7 @@ bool decomp_pool_store_sync(DcPoolStore* st, f64 until) {
             if (t.out && t.out_key == st->key) {
                 // Fast path: re-render compact C text from the cached DecompOut without re-decompiling.
                 ct_render(t.out, db, st->an->funcs[f].start, &s_sync_lines, &s_sync_refs, &s_sync_text, &s_sync_kinds);
-                ct_install(&t, s_sync_lines, s_sync_refs, s_sync_text, s_sync_kinds, sig);
+                ct_install(st, &t, s_sync_lines, s_sync_refs, s_sync_text, s_sync_kinds, sig);
                 vec_push(&st->order, f);
             } else {
                 store_requeue_one(st, f);
@@ -980,7 +996,7 @@ DcPoolStatus decomp_pool_status(const Session* s) {
 }
 
 bool decomp_pool_busy() {
-    if (!s_active || !s_active->an || s_active->an == s_drop) return false;
+    if (!s_active || !s_active->an) return false;
     if (s_active_workers > 0 || s_active->running > 0) return true;
     if (count_hot_pending(s_active) > 0) return true;
     if (s_find_open && s_find_an == s_active->an && s_active->todo > 0 && s_text_bytes < POOL_TEXT_MAX) return true;
@@ -996,24 +1012,83 @@ bool decomp_pool_c_busy(const Analysis* an) {
 void decomp_pool_wait_cv(u32 ms) { ui_db_wait(&s_cv, ms); }
 void decomp_pool_wake() { WakeAllConditionVariable(&s_cv); }
 
-void decomp_pool_before_free(const Analysis* a) {
-    if (!s_started) return;
+DcPoolStore* decomp_pool_detach(const Analysis* a) {
+    if (!a || !s_started) return nullptr;
     const bool held = ui_db_held();
     if (!held) ui_db_lock();
-    s_drop = a;
-    if (s_active && s_active->an == a) s_active = nullptr;
-    if (s_find_an == a) { s_find_an = nullptr; s_find_open = false; }
-    WakeAllConditionVariable(&s_cv);
-    for (;;) {
-        bool used = false;
-        for (u32 i = 0; i < s_worker_count; ++i) used |= s_workers[i].an == a;
-        if (!used) break;
-        ui_db_wait(&s_cv, 50);
+    if (s_active && s_active->an == a) {
+        s_active = nullptr;
+        s_max_speed = false;
     }
-    for (DcPoolStore& st : s_stores)
-        if (st.an == a) store_free(&st);
-    s_drop = nullptr;
+    if (s_find_an == a) {
+        s_find_an = nullptr;
+        s_find_open = false;
+    }
+    DcPoolStore* detached = nullptr;
+    for (DcPoolStore& st : s_stores) {
+        if (st.an != a) continue;
+        s_text_bytes -= st.text_bytes;
+        s_out_bytes -= st.out_bytes;
+        s_il_count -= st.il_count;
+        detached = (DcPoolStore*)malloc(sizeof(DcPoolStore));
+        if (detached) {
+            *detached = st;
+            st = {};
+        } else {
+            // OOM fallback: restore accounting and free synchronously.
+            s_text_bytes += st.text_bytes;
+            s_out_bytes += st.out_bytes;
+            s_il_count += st.il_count;
+            store_free(&st);
+        }
+        break;
+    }
+    WakeAllConditionVariable(&s_cv);
     if (!held) ui_db_unlock();
+    return detached;
+}
+
+void decomp_pool_wait_unused(const Analysis* a) {
+    if (!a) return;
+    ui_db_lock_bg();
+    if (s_started) {
+        for (;;) {
+            bool used = false;
+            for (u32 i = 0; i < s_worker_count; ++i) used |= s_workers[i].an == a;
+            if (!used) break;
+            WakeAllConditionVariable(&s_cv);
+            ui_db_wait(&s_cv, 50);
+        }
+    }
+    ui_db_unlock_bg();
+}
+
+void decomp_pool_free_detached(DcPoolStore* st) {
+    if (!st) return;
+    if (st->funcs) {
+        for (u32 i = 0; i < st->count; ++i) {
+            free(st->funcs[i].block);
+            if (st->funcs[i].out) {
+                decomp_out_free(st->funcs[i].out);
+                free(st->funcs[i].out);
+            }
+        }
+        free(st->funcs);
+    }
+    free(st->hot_mark);
+    vec_free(&st->order);
+    vec_free(&st->out_events);
+    free(st);
+}
+
+void decomp_pool_before_free(const Analysis* a) {
+    if (!a || !s_started) return;
+    DcPoolStore* st = decomp_pool_detach(a);
+    const bool held = ui_db_held();
+    if (held) ui_db_unlock();
+    decomp_pool_wait_unused(a);
+    decomp_pool_free_detached(st);
+    if (held) ui_db_lock();
 }
 
 void decomp_pool_shutdown() {

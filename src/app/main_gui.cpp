@@ -158,19 +158,37 @@ static void run_file_dialog(u8 kind) {
     if (spec->folder) {
         wchar_t dir[1024] = {};
         if (pick_folder(spec->title, dir, ARRAY_COUNT(dir))) views_file_chosen(kind, dir);
+        else views_file_cancelled(kind);
         return;
     }
     wchar_t path[1024] = {};
-    views_file_dialog_initial(kind, path, ARRAY_COUNT(path));      // e.g. the project's default folder + name
+    wchar_t init_dir[1024] = {};
+    views_file_dialog_initial(kind, path, ARRAY_COUNT(path));      // e.g. Desktop\<name>.patched.exe or project path
+    const wchar_t* sep = wcsrchr(path, L'\\');
+    const wchar_t* fsep = wcsrchr(path, L'/');
+    if (fsep && (!sep || fsep > sep)) sep = fsep;
+    if (sep) {
+        const size_t dlen = (size_t)(sep - path);
+        const size_t copy_len = (dlen == 2 && path[1] == L':') ? 3 : dlen;
+        if (copy_len > 0 && copy_len < ARRAY_COUNT(init_dir)) {
+            wmemcpy(init_dir, path, copy_len);
+            init_dir[copy_len] = 0;
+        }
+        wchar_t base[1024] = {};
+        wcsncpy_s(base, sep + 1, _TRUNCATE);
+        wcsncpy_s(path, base, _TRUNCATE);
+    }
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = s_hwnd;
     ofn.lpstrTitle = spec->title;
     ofn.lpstrFilter = spec->filter;
     ofn.lpstrDefExt = spec->ext;
+    ofn.lpstrInitialDir = init_dir[0] ? init_dir : nullptr;
     ofn.lpstrFile = path;
     ofn.nMaxFile = ARRAY_COUNT(path);
     ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (spec->save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if (spec->save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn)) views_file_chosen(kind, path);
+    else views_file_cancelled(kind);
 }
 
 static void run_open_dialog() {

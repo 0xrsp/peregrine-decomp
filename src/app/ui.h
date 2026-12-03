@@ -19,6 +19,7 @@ enum Panel : u8 {
     PANEL_GRAPH, PANEL_CALLS,                       // M5: graph_view.cpp (CFG / Calls / Refs), calltree_view.cpp (Calls tree)
     PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES, PANEL_FRAME, PANEL_PROJECT,
     PANEL_MANIFEST, PANEL_METADATA,                 // managed formats: mg_ui.h (Members is PANEL_MEMBERS)
+    PANEL_CHANGES,                                  // patch history mini-VCS (changes_view.h)
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF
@@ -167,11 +168,16 @@ void patch_ui_revert();                 // revert patches of the cursor's item
 bool patch_ui_write_byte(Rva rva, u8 value);       // hex editing
 bool patch_ui_assemble_text(Rva rva, const char* text);     // assemble + patch (dev scripts too)
 void patch_ui_draw();                   // the assemble popup
-void listing_context_menu(Rva item);    // right-click menu of a listing line (patches, edits)
+bool patch_ui_request_edit_func(u32 func_idx);
+void patch_ui_output_chosen(const wchar_t* path);
+void patch_ui_output_cancelled();
+bool ui_save_patched_binary();
+void listing_context_menu(Rva item, bool c_view = false);    // right-click menu of a listing line (patches, edits)
 // ---- import / export (export_ui.cpp) and loading (load_ui.cpp) ----
 enum FileDialogKind : u8 {
     FD_NONE, FD_DIFF, FD_OPEN_AS, FD_EXPORT_LISTING, FD_EXPORT_JSON, FD_EXPORT_BINEXPORT, FD_EXPORT_PATCHED,
-    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_SAVE_PROJECT, FD_EXTRACT_MEMBER, FD_EXTRACT_ALL /* a folder */, FD_COUNT
+    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_SAVE_PROJECT, FD_EXTRACT_MEMBER, FD_EXTRACT_ALL /* a folder */,
+    FD_CHOOSE_PATCH_OUTPUT, FD_COUNT
 };
 void ui_request_file_dialog(u8 kind);   // the shell runs the OS dialog between frames, then views_file_chosen
 bool export_ui_save(u8 kind, const wchar_t* path);      // FD_EXPORT_* / FD_IMPORT_SYMBOLS
@@ -193,6 +199,7 @@ void decomp_view_draw();
 void il_view_draw();
 bool decomp_ui_command(u8 cmd);         // keys with the Decompiler focused; false = not handled there
 void decomp_ui_shutdown();
+bool decomp_ui_function_text(Session* s, u32 func, Vec<char>* out);
 struct DecompOut;
 struct DcTok;
 u32 decomp_ui_key(const Session* s);           // results are current while this stays the same (types, renames)

@@ -52,8 +52,12 @@ enum PgdbTableId : u32 {
     TBL_TYPES = 5,          // u8: the program's type table as a .pgtypes archive (db_types.h; rebuilt when missing)
     TBL_TYPE_FUNCS = 6,     // DebugTyped: debug-info procedure types by rva
     TBL_TYPE_DATA = 7,      // DebugTyped: debug-info global variable types by rva
-    TBL_USER = 16,          // TBL_USER + UserTableId: UserRec
     TBL_TYPES_STAMP = 8,    // u8[32]: an_cache_types_key of the cached tables 5-7; they load only when it matches
+    TBL_PATCH_CHANGES = 9,  // PatchChange: structured patch VCS history
+    TBL_PATCH_BLOBS = 10,   // u8: blob pool for patch VCS strings and byte arrays
+    TBL_PATCH_META = 11,    // PatchVcsMeta: growth state and output binary path
+    TBL_PATCH_RELOCS = 12,  // PatchRelocRec: ASLR relocations for grown patch payloads
+    TBL_USER = 16,          // TBL_USER + UserTableId: UserRec
     // 100: cached auto-analysis of early builds (now in <file>.pgcache, db/an_cache.h); skipped like any unknown id.
 };
 
@@ -101,7 +105,7 @@ void db_member_path(const char* input, const char* member, char* out, u32 cap) {
 namespace {
 struct Writer {
     Vec<u8> buf;
-    PgdbTable dir[32];
+    PgdbTable dir[48];
     u32 count;
     bool failed;            // out of memory: nothing is written
 };
@@ -113,6 +117,7 @@ static void align64(Writer* w) {
 }
 
 static void put_table(Writer* w, u32 id, const void* data, u32 elem_size, u64 count) {
+    if (w->count >= ARRAY_COUNT(w->dir)) { w->failed = true; return; }
     align64(w);
     PgdbTable* t = &w->dir[w->count++];
     t->id = id;
@@ -167,6 +172,36 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
         put_table(&w, TBL_TYPES_STAMP, db->types_key, 1, sizeof(db->types_key));     // drops them on a mismatch
     }
     vec_free(&types);
+    if (db->vcs.changes.count > 0 || db->vcs.output_path[0]) {
+        const size_t path_len = strlen(db->vcs.output_path);
+        const u64 blob_need = (u64)(db->vcs.blobs.count ? db->vcs.blobs.count : 1u) + (path_len ? path_len + 1u : 0u);
+        Vec<u8> blobs_copy = {};
+        if (blob_need > 0x7FFFFFFFull || !vec_reserve(&blobs_copy, (u32)blob_need)) {
+            w.failed = true;
+        } else {
+            if (db->vcs.blobs.count > 0) {
+                memcpy(blobs_copy.data, db->vcs.blobs.data, db->vcs.blobs.count);
+                blobs_copy.count = db->vcs.blobs.count;
+            } else {
+                blobs_copy.data[0] = 0;
+                blobs_copy.count = 1;
+            }
+            PatchVcsMeta pmeta = {};
+            pmeta.grow_base = db->vcs.grow_base;
+            pmeta.grow_cursor = db->vcs.grow_cursor;
+            pmeta.next_id = db->vcs.next_id ? db->vcs.next_id : 1;
+            if (path_len > 0) {
+                pmeta.output_path_off = blobs_copy.count;
+                memcpy(blobs_copy.data + blobs_copy.count, db->vcs.output_path, path_len + 1u);
+                blobs_copy.count += (u32)(path_len + 1u);
+            }
+            put_table(&w, TBL_PATCH_CHANGES, db->vcs.changes.data, sizeof(PatchChange), db->vcs.changes.count);
+            put_table(&w, TBL_PATCH_BLOBS, blobs_copy.data, 1, blobs_copy.count);
+            put_table(&w, TBL_PATCH_META, &pmeta, sizeof(pmeta), 1);
+            put_table(&w, TBL_PATCH_RELOCS, db->vcs.relocs.data, sizeof(PatchRelocRec), db->vcs.relocs.count);
+        }
+        vec_free(&blobs_copy);
+    }
     align64(&w);
     memcpy(hdr.magic, PGDB_MAGIC, sizeof(hdr.magic));
     hdr.version = PGDB_VERSION;
@@ -350,6 +385,114 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
         if (stamp_ok && tt && tf && td && tf->elem_size == sizeof(DebugTyped) && td->elem_size == sizeof(DebugTyped))
             db_types_load_blobs(&tmp, r.data + tt->offset, tt->count, (const DebugTyped*)(r.data + tf->offset), tf->count,
                                 (const DebugTyped*)(r.data + td->offset), td->count);
+
+        // Patch VCS tables (optional; absent in older .pgdb files).
+        const PgdbTable* p_ch = find_table(&r, TBL_PATCH_CHANGES, sizeof(PatchChange));
+        const PgdbTable* p_bl = find_table(&r, TBL_PATCH_BLOBS, 1);
+        const PgdbTable* p_mt = find_table(&r, TBL_PATCH_META, sizeof(PatchVcsMeta));
+        const PgdbTable* p_rl = find_table(&r, TBL_PATCH_RELOCS, sizeof(PatchRelocRec));
+        if ((!p_ch && find_table(&r, TBL_PATCH_CHANGES, 1)) ||
+            (!p_mt && find_table(&r, TBL_PATCH_META, 1)) ||
+            (!p_rl && find_table(&r, TBL_PATCH_RELOCS, 1)))
+            add_warning(&tmp, "patch history table was unreadable");
+
+        u32 loaded_output_off = 0;
+        if (p_bl && p_bl->count > 0) {
+            if (p_bl->count < 0x7FFFFFF0ull && vec_reserve(&tmp.vcs.blobs, (u32)p_bl->count + 1)) {
+                memcpy(tmp.vcs.blobs.data, r.data + p_bl->offset, (size_t)p_bl->count);
+                tmp.vcs.blobs.count = (u32)p_bl->count;
+                if (tmp.vcs.blobs.data[0] != 0) {
+                    tmp.vcs.blobs.data[0] = 0;
+                    add_warning(&tmp, "corrupt patch blob pool");
+                }
+            } else {
+                add_warning(&tmp, "patch blob pool too large");
+            }
+        }
+        if (p_rl && !load_records(&r, TBL_PATCH_RELOCS, &tmp.vcs.relocs))
+            add_warning(&tmp, "patch relocs table was unreadable");
+        if (p_mt && p_mt->count >= 1) {
+            PatchVcsMeta pmeta;
+            memcpy(&pmeta, r.data + p_mt->offset, sizeof(pmeta));
+            tmp.vcs.grow_base = pmeta.grow_base;
+            tmp.vcs.grow_cursor = pmeta.grow_cursor;
+            tmp.vcs.next_id = pmeta.next_id ? pmeta.next_id : 1;
+            if (pmeta.output_path_off != 0) {
+                if (pmeta.output_path_off < tmp.vcs.blobs.count &&
+                    memchr(tmp.vcs.blobs.data + pmeta.output_path_off, 0, tmp.vcs.blobs.count - pmeta.output_path_off)) {
+                    strncpy_s(tmp.vcs.output_path, (const char*)(tmp.vcs.blobs.data + pmeta.output_path_off), _TRUNCATE);
+                    loaded_output_off = pmeta.output_path_off;
+                } else {
+                    add_warning(&tmp, "corrupt patch output path");
+                }
+            }
+        }
+        if (p_ch && !load_records(&r, TBL_PATCH_CHANGES, &tmp.vcs.changes))
+            add_warning(&tmp, "patch history table was unreadable");
+
+        // Validate loaded PatchChange entries against blobs and relocs (untrusted file data).
+        if (tmp.vcs.changes.count > 0) {
+            const u32 bsz = tmp.vcs.blobs.count;
+            const u8* bdata = tmp.vcs.blobs.data;
+            const u32 rsz = tmp.vcs.relocs.count;
+            auto str_ok = [&](u32 off) {
+                return off == 0 || (off < bsz && memchr(bdata + off, 0, bsz - off) != nullptr);
+            };
+            auto str_len_ok = [&](u32 off, u32 len) {
+                if (off == 0) return len == 0;
+                return off < bsz && len < bsz - off && bdata[off + len] == 0;
+            };
+            auto bytes_ok = [&](u32 off, u32 len) {
+                return len == 0 || (off <= bsz && len <= bsz - off);
+            };
+            u32 kept_ch = 0;
+            u32 max_blob_used = 1;
+            auto note_blob = [&](u32 off, u32 len) {
+                if (off && len <= bsz - off && off + len > max_blob_used) max_blob_used = off + len;
+            };
+            for (u32 i = 0; i < tmp.vcs.changes.count; ++i) {
+                PatchChange ch = tmp.vcs.changes.data[i];
+                bool good = ch.id != 0 && ch.kind < PCHG_KIND_COUNT &&
+                            str_ok(ch.title_off) &&
+                            bytes_ok(ch.orig_bytes_off, ch.orig_bytes_len) &&
+                            bytes_ok(ch.new_bytes_off, ch.new_bytes_len) &&
+                            bytes_ok(ch.alloc_bytes_off, ch.alloc_bytes_len) &&
+                            str_len_ok(ch.src_orig_off, ch.src_orig_len) &&
+                            str_len_ok(ch.src_new_off, ch.src_new_len) &&
+                            (ch.reloc_count == 0 || (ch.reloc_first <= rsz && ch.reloc_count <= rsz - ch.reloc_first));
+                if (good && ch.grew && ch.alloc_rva != RVA_NONE) {
+                    if (tmp.vcs.grow_base == RVA_NONE || ch.alloc_rva < tmp.vcs.grow_base ||
+                        (u64)(ch.alloc_rva - tmp.vcs.grow_base) + ch.alloc_bytes_len > 0x10000000ull)
+                        good = false;
+                }
+                if (good && ch.reloc_count > 0) {
+                    for (u32 k = 0; k < ch.reloc_count && good; ++k) {
+                        const u8 w = tmp.vcs.relocs.data[ch.reloc_first + k].width;
+                        if (w != 4 && w != 8) good = false;
+                    }
+                }
+                if (!good) continue;
+                ch.enabled = ch.enabled ? 1 : 0;
+                ch.grew = ch.grew ? 1 : 0;
+                if (ch.id < 0xFFFFFFFFu && ch.id >= tmp.vcs.next_id) tmp.vcs.next_id = ch.id + 1;
+                if (ch.title_off) note_blob(ch.title_off, (u32)strlen((const char*)(bdata + ch.title_off)) + 1u);
+                note_blob(ch.orig_bytes_off, ch.orig_bytes_len);
+                note_blob(ch.new_bytes_off, ch.new_bytes_len);
+                note_blob(ch.alloc_bytes_off, ch.alloc_bytes_len);
+                if (ch.src_orig_off) note_blob(ch.src_orig_off, ch.src_orig_len + 1u);
+                if (ch.src_new_off) note_blob(ch.src_new_off, ch.src_new_len + 1u);
+                tmp.vcs.changes.data[kept_ch++] = ch;
+            }
+            if (kept_ch != tmp.vcs.changes.count) {
+                add_warning(&tmp, "corrupt patch history entry dropped");
+                tmp.vcs.changes.count = kept_ch;
+            }
+            if (loaded_output_off > 0 && loaded_output_off >= max_blob_used && loaded_output_off < tmp.vcs.blobs.count)
+                tmp.vcs.blobs.count = loaded_output_off;
+        } else if (loaded_output_off > 0 && loaded_output_off < tmp.vcs.blobs.count) {
+            tmp.vcs.blobs.count = loaded_output_off;
+        }
+        tmp.vcs.binary_dirty = false;
     }
     file_unmap(&f);
     if (!ok) {

@@ -10,6 +10,8 @@
 #include "analysis/analysis.h"
 #include "api/api.h"
 #include "app/listing.h"
+#include "export/grow.h"
+#include "export/patch.h"
 
 struct Generation {                     // everything one analysis run produced
     Analysis an;
@@ -33,6 +35,14 @@ struct Session {
     Vec<UserRec> applied;               // patch records currently written into prog.img.mem
     Vec<UserRec> memmap_applied;        // memory map edits the image was built with
     u32 patch_version;                  // db.version the patches were synced at
+    u32 vcs_version;                    // db.vcs.version the VCS patches were synced at
+    u32 vcs_orig_mem_size;              // prog.img.mem_size before any .pgpatch growth
+    bool vcs_has_growth;                // .pgpatch segment is currently appended to prog.img
+    u64 vcs_effective_hash;             // fingerprint of enabled VCS changes currently applied
+    PatchSet vcs_applied;               // effective in-place/trampoline patches over unmodified original bytes
+    Rva vcs_grow_rva;                   // RVA_NONE if no active growth
+    Vec<u8> vcs_grow_sec;               // effective .pgpatch section payload
+    Vec<GrowReloc> vcs_relocs;          // effective PE ASLR base relocations
     Vec<Rva> expanded;                  // typed data items whose fields the listing shows (lix->expanded)
     AnalysisProgress progress;
     std::atomic<bool> indexing;         // the worker is building the listing index
@@ -75,9 +85,18 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, const Lo
 // Writes the database's byte patches into the image (restoring removed ones) and re-runs the analysis when they
 // changed. Call when db.version changed (cheap otherwise). True when the bytes changed.
 bool session_sync_patches(Session* s);
+// Replays enabled PatchVcs changes (including .pgpatch growth) into the image and re-runs analysis when they
+// changed. Called automatically by session_sync_image. True when the image changed.
+bool session_sync_vcs(Session* s);
 // Same for memory map edits (UT_MEMMAP): when they changed, the program is reopened and every edit replayed, then the
-// analysis re-runs. Includes session_sync_patches. Call every frame (cheap when db.version is unchanged).
+// analysis re-runs. Includes session_sync_patches and session_sync_vcs. Call every frame (cheap when unchanged).
 bool session_sync_image(Session* s);
+// Reads unmodified source-binary bytes for [rva, rva + len) (reversing applied VCS and legacy UT_PATCH edits).
+bool session_original_bytes(const Session* s, Rva rva, u8* out, u32 len);
+// Exports the patched (and optionally grown) binary to `path` (merging legacy UT_PATCH and PatchVcs).
+bool session_export_patched_binary(const Session* s, const wchar_t* path, char* err, u32 err_cap, char* warn, u32 warn_cap);
+// Writes the patched binary to `s->db.vcs.output_path` and clears `s->db.vcs.binary_dirty` on success.
+bool session_save_patched_binary(Session* s, char* err, u32 err_cap, char* warn, u32 warn_cap);
 // The image itself changed (memory map edits): drops the current generation (its Rvas may be stale) and re-analyses.
 void session_image_changed(Session* s);
 void session_stop_analysis(Session* s);     // stops the worker and drops the generation (before editing the image)

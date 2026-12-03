@@ -2,6 +2,8 @@
 #include "app/find.h"
 #include "app/views.h"
 #include "app/calltree_view.h"
+#include "app/changes_view.h"
+#include "app/crecompile_ui.h"
 #include "app/emu_ui.h"
 #include "export/patch.h"
 #include "mcp/host.h"
@@ -20,6 +22,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <windows.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +44,7 @@ static f64 s_close_ms;                  // dev: last close_doc duration on the U
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Calls",
     "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame", "Project", "Manifest", "Metadata",
+    "Changes",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
 
@@ -150,7 +154,7 @@ static u8 layout_sibling(u8 panel) {
             return PANEL_FUNCTIONS;
         case PANEL_GRAPH: case PANEL_DECOMP: case PANEL_IL: case PANEL_METADATA: return PANEL_LISTING;
         case PANEL_HEX: case PANEL_FRAME: return PANEL_HEX;
-        default: return PANEL_XREFS;        // Xrefs, Calls, Bookmarks, Search
+        default: return PANEL_XREFS;        // Xrefs, Calls, Bookmarks, Search, Changes
     }
 }
 
@@ -268,6 +272,32 @@ static void save_doc(Doc* d, bool quiet) {
     } else {
         ui_status("Can't save %s: %s", s->ctx.db_path, err);
     }
+}
+
+bool ui_save_patched_binary() {
+    Session* s = ui_ses();
+    if (!s || !s->loaded) return false;
+    if (!s->db.vcs.output_path[0] && s->db.vcs.changes.count > 0) {
+        ui_request_file_dialog(FD_CHOOSE_PATCH_OUTPUT);
+        return false;
+    }
+    char err[300] = {};
+    if (!session_save(s, err, sizeof(err))) {
+        ui_status("Can't save %s: %s", s->ctx.db_path, err);
+        return false;
+    }
+    if (!s->db.vcs.output_path[0]) {
+        ui_status("Saved %s", s->ctx.db_path);
+        return true;
+    }
+    char warn[300] = {};
+    err[0] = 0;
+    if (session_save_patched_binary(s, err, sizeof(err), warn, sizeof(warn))) {
+        ui_status("Saved patched binary to %s%s%s", s->db.vcs.output_path, warn[0] ? " — " : "", warn);
+        return true;
+    }
+    ui_status("Patched binary save failed: %s", err);
+    return false;
 }
 
 static void close_doc(u32 i) {
@@ -511,6 +541,31 @@ void views_file_dialog_initial(u8 kind, wchar_t* path, u32 cap) {
     char p8[1024];
     if (kind == FD_SAVE_PROJECT && project_ui_default_path(p8, sizeof(p8))) wide_from_utf8(path, cap, p8);
     if (kind == FD_EXTRACT_MEMBER || kind == FD_EXTRACT_ALL) mg_members_dialog_initial(kind, path, cap);
+    if (kind == FD_CHOOSE_PATCH_OUTPUT && cap) {
+        const Doc* d = ui_doc();
+        const Session* s = ui_ses();
+        const char* src = (s && s->prog.path[0]) ? s->prog.path : (d && d->name[0] ? d->name : "binary");
+        const char* b1 = strrchr(src, '\\');
+        const char* b2 = strrchr(src, '/');
+        const char* base = (b1 && b2) ? (b1 > b2 ? b1 + 1 : b2 + 1) : b1 ? b1 + 1 : b2 ? b2 + 1 : src;
+        if (!base[0]) base = "binary";
+        const size_t blen = strlen(base);
+        char def8[512];
+        if (blen >= 4 && !_stricmp(base + blen - 4, ".exe"))
+            snprintf(def8, sizeof(def8), "%.*s.patched.exe", (int)(blen - 4), base);
+        else
+            snprintf(def8, sizeof(def8), "%s.patched.exe", base);
+        wchar_t defw[512];
+        wide_from_utf8(defw, ARRAY_COUNT(defw), def8);
+        PWSTR desk = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk)) && desk && desk[0]) {
+            swprintf(path, cap, L"%s\\%s", desk, defw);
+            CoTaskMemFree(desk);
+        } else {
+            if (desk) CoTaskMemFree(desk);
+            wcsncpy_s(path, cap, defw, _TRUNCATE);
+        }
+    }
 }
 
 // Shared OPENFILENAMEW filters: All files first so extensionless binaries (ELF, Mach-O, dyld caches, raw dumps) are
@@ -551,6 +606,7 @@ const FileDialogSpec* views_file_dialog_spec(u8 kind) {
         { L"Save project as", L"Projects (*.pgproj)\0*.pgproj\0All files\0*.*\0", L"pgproj", true },
         { L"Extract member", L"All files\0*.*\0", nullptr, true },
         { L"Extract every member into a folder", nullptr, nullptr, false, true },
+        { L"Save patched binary as", L"Executables (*.exe;*.dll)\0*.exe;*.dll\0All files\0*.*\0", L"exe", true },
     };
     return kind < FD_COUNT ? &specs[kind] : &specs[0];
 }
@@ -584,8 +640,13 @@ void views_file_chosen(u8 kind, const wchar_t* path) {
             export_ui_save(kind, path);
             break;
         case FD_EXTRACT_MEMBER: case FD_EXTRACT_ALL: mg_members_file_chosen(kind, path); break;
+        case FD_CHOOSE_PATCH_OUTPUT: patch_ui_output_chosen(path); break;
         default: break;
     }
+}
+
+void views_file_cancelled(u8 kind) {
+    if (kind == FD_CHOOSE_PATCH_OUTPUT) patch_ui_output_cancelled();
 }
 
 void ui_image_changed() {
@@ -761,7 +822,12 @@ static void run_command(u8 cmd) {
         case CMD_RESET_LAYOUT: ui_reset_layout(); break;
         case CMD_HELP: s_show_help = !s_show_help; break;
         case CMD_SETTINGS: settings_ui_toggle(); break;
-        case CMD_SAVE: if (ui_doc() && s && s->loaded) save_doc(ui_doc(), false); break;
+        case CMD_SAVE:
+            if (ui_doc() && s && s->loaded) {
+                if (s->db.vcs.output_path[0] || s->db.vcs.changes.count > 0) ui_save_patched_binary();
+                else save_doc(ui_doc(), false);
+            }
+            break;
         case CMD_DIFF: if (s && s->loaded) s_file_dialog = FD_DIFF; break;
         case CMD_SEARCH_BYTES: search_ui_open(SM_BYTES); break;
         case CMD_SEARCH_TEXT: search_ui_open(SM_TEXT); break;
@@ -778,6 +844,7 @@ static void run_command(u8 cmd) {
         case CMD_SHOW_MEMBERS: ui_focus_panel(PANEL_MEMBERS); break;
         case CMD_SHOW_MANIFEST: ui_focus_panel(PANEL_MANIFEST); break;
         case CMD_SHOW_METADATA: ui_focus_panel(PANEL_METADATA); break;
+        case CMD_SHOW_CHANGES: ui_focus_panel(PANEL_CHANGES); break;
         case CMD_LISTING_C: listing_view_toggle_c(); break;
         case CMD_MAKE_ARRAY: types_ui_make_array(); break;
         case CMD_EQUATE: types_ui_equate(); break;
@@ -797,13 +864,13 @@ static void run_command(u8 cmd) {
             break;
         }
         case CMD_SHOW_FRAME: ui_focus_panel(PANEL_FRAME); break;
+        case CMD_EDIT_FUNC: if (Nav* nv = ui_nav()) crecompile_ui_open_at(nv->cursor); break;
         case CMD_ASSEMBLE: patch_ui_assemble(); break;
         case CMD_PATCH_NOP: patch_ui_quick(QP_NOP); break;
         case CMD_REVERT_PATCH: patch_ui_revert(); break;
         case CMD_SHOW_BOOKMARKS: ui_focus_panel(PANEL_BOOKMARKS); break;
         case CMD_PALETTE: case CMD_RENAME: case CMD_COMMENT: case CMD_COMMENT_PRE: case CMD_BOOKMARK: case CMD_UNDO:
-        case CMD_REDO: case CMD_DEFINE_CODE: case CMD_DEFINE_DATA: case CMD_DEFINE_STRING: case CMD_UNDEFINE:
-        case CMD_CREATE_FUNCTION:
+        case CMD_REDO:
             edit_ui_command(cmd);
             break;
         default:        // movement / follow / copy: the focused listing, hex view or list
@@ -859,7 +926,8 @@ static void draw_menu(bool* quit) {
             if (ImGui::MenuItem("Clear recent files")) settings_clear_recent();
             ImGui::EndMenu();
         }
-        menu_item("Save database", CMD_SAVE, loaded);
+        const bool has_patch_out = loaded && (s->db.vcs.output_path[0] != 0 || s->db.vcs.changes.count > 0);
+        menu_item(has_patch_out ? "Save (database & patched binary)" : "Save database", CMD_SAVE, loaded);
         if (ImGui::MenuItem("Keep databases in the user folder", nullptr, &g_settings.central_store)) {
             store_set_central(g_settings.central_store);
             settings_dirty();
@@ -875,7 +943,9 @@ static void draw_menu(bool* quit) {
             if (ImGui::MenuItem("Listing text...")) s_file_dialog = FD_EXPORT_LISTING;
             if (ImGui::MenuItem("Project JSON...")) s_file_dialog = FD_EXPORT_JSON;
             if (ImGui::MenuItem("BinExport2 (BinDiff)...")) s_file_dialog = FD_EXPORT_BINEXPORT;
-            if (ImGui::MenuItem("Patched file...", nullptr, false, s->db.tables[UT_PATCH].count > 0)) s_file_dialog = FD_EXPORT_PATCHED;
+            if (ImGui::MenuItem("Patched file...", nullptr, false,
+                                s->db.tables[UT_PATCH].count > 0 || s->db.vcs.changes.count > 0))
+                s_file_dialog = FD_EXPORT_PATCHED;
             ImGui::EndMenu();
         }
         menu_item("Close", CMD_CLOSE, g_ui.doc_count > 0);
@@ -908,12 +978,7 @@ static void draw_menu(bool* quit) {
         menu_item("Comment above...", CMD_COMMENT_PRE, ready);
         menu_item("Bookmark", CMD_BOOKMARK, ready);
         ImGui::Separator();
-        menu_item("Define code", CMD_DEFINE_CODE, ready);
-        menu_item("Define data", CMD_DEFINE_DATA, ready);
-        menu_item("Define string", CMD_DEFINE_STRING, ready);
-        menu_item("Undefine", CMD_UNDEFINE, ready);
-        menu_item("Create function", CMD_CREATE_FUNCTION, ready);
-        ImGui::Separator();
+        menu_item("Edit function (C)...", CMD_EDIT_FUNC, ready);
         menu_item("Assemble...", CMD_ASSEMBLE, ready);
         menu_item("NOP out", CMD_PATCH_NOP, ready);
         if (ImGui::MenuItem("Invert branch", nullptr, false, ready)) patch_ui_quick(QP_INVERT);
@@ -943,6 +1008,7 @@ static void draw_menu(bool* quit) {
             { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS }, { PANEL_DECOMP, CMD_SHOW_DECOMP },
             { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES }, { PANEL_FRAME, CMD_SHOW_FRAME }, { PANEL_PROJECT, CMD_SHOW_PROJECT },
             { PANEL_MEMBERS, CMD_SHOW_MEMBERS }, { PANEL_MANIFEST, CMD_SHOW_MANIFEST }, { PANEL_METADATA, CMD_SHOW_METADATA },
+            { PANEL_CHANGES, CMD_SHOW_CHANGES },
         };
         for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1], true, *ui_panel_open(pc[0]));     // ✓ = open
         static const u8 extra[] = { PANEL_SEARCH, PANEL_MEMMAP };
@@ -1134,6 +1200,19 @@ static void draw_status_bar() {
             } else {
                 ImGui::SetCursorPosY(base_y);
                 ImGui::TextDisabled("Ready");
+            }
+            if (s && s->loaded && s->db.vcs.changes.count > 0) {
+                ImGui::SameLine(0.0f, fs * 1.5f);
+                ImGui::SetCursorPosY(base_y);
+                ImGui::TextColored(s->db.vcs.binary_dirty ? g_pal.warn : g_pal.primary, "Changes: %u%s",
+                                   s->db.vcs.changes.count, s->db.vcs.binary_dirty ? "*" : "");
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip(s->db.vcs.binary_dirty
+                                          ? "Unwritten patch changes (click to open Changes, Ctrl+S to save patched binary)"
+                                          : "Patch changes saved (click to open Changes)");
+                }
+                if (ImGui::IsItemClicked()) ui_focus_panel(PANEL_CHANGES);
             }
             if (const char* msg = ui_status_text(); msg[0]) {
                 ImGui::SameLine(0.0f, fs * 2.0f);
@@ -1341,6 +1420,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_BOOKMARKS), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_SEARCH), bottom_left);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_CHANGES), bottom_left);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_HEX), bottom_right);
     ImGui::DockBuilderFinish(dock);
     emu_ui_layout_reset();
@@ -1546,7 +1626,7 @@ static void script_frame(bool* quit) {
     }
     if (!strncmp(tok, "file:", 5)) {               // file:<kind>:<path>, what a file dialog would pick
         static const char* const kinds[FD_COUNT] = { "", "diff", "openas", "listing", "json", "binexport", "patched", "symbols", "memmap", "project",
-                                                     "extract", "extractall" };
+                                                     "extract", "extractall", "patchout" };
         const char* colon = strchr(tok + 5, ':');
         for (u8 k = 1; colon && k < FD_COUNT; ++k)
             if (!strncmp(tok + 5, kinds[k], colon - (tok + 5)) && strlen(kinds[k]) == (size_t)(colon - (tok + 5))) {
@@ -1687,6 +1767,7 @@ void views_draw(bool* quit) {
     mg_manifest_view_draw();
     mg_metadata_view_draw();
     memmap_view_draw();
+    changes_view_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);
     static bool s_started;
     if (fresh_layout || !s_started) ImGui::SetNextWindowFocus();  // keyboard focus starts in the listing
@@ -1703,6 +1784,7 @@ void views_draw(bool* quit) {
         ui_navigate(target);
     edit_ui_draw();
     patch_ui_draw();
+    crecompile_ui_draw();
     types_ui_draw();
     load_ui_draw();
     diff_ui_draw();

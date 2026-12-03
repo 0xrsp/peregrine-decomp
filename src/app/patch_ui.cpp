@@ -1,37 +1,156 @@
 // Patching from the GUI (M11): assemble at the cursor, quick patches (NOP, invert / force / never branch), hex
-// editing, revert. Patched bytes are database ops (UT_PATCH, undoable with the rest); the session writes them into
-// the image and re-runs the analysis (session_sync_patches), so the listing, hex view and graphs show the new code.
+// editing, C function recompilation entry point, and revert. Edits are recorded in the database's PatchVcs
+// (db/patch_vcs.h); the session replays them into the image and re-runs analysis (session_sync_vcs), while the
+// source binary on disk stays untouched until the user explicitly saves to their chosen patched output path.
+#include "app/crecompile_ui.h"
 #include "app/listing.h"
 #include "app/theme.h"
 #include "app/ui.h"
 #include "arch/asm.h"
+#include "core/file.h"
+#include "db/patch_vcs.h"
 #include "export/patch.h"
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>
 
-// Original bytes of [rva, rva + len): the database keeps the first original of every patched byte.
-static void original_bytes(const Session* s, Rva rva, u8* out, u32 len) {
-    const Image* img = &s->prog.img;
-    for (u32 i = 0; i < len; ++i) {
-        u8 o;
-        out[i] = db_patch_original(&s->db, rva + i, &o) ? o : rva + i < img->mem_size ? img->mem[rva + i] : 0;
+namespace {
+
+enum PendingEditKind : u8 {
+    PE_NONE = 0,
+    PE_ASSEMBLE_POPUP,
+    PE_ASSEMBLE_TEXT,
+    PE_QUICK,
+    PE_HEX,
+    PE_EDIT_FUNC,
+};
+
+struct PendingEdit {
+    u8 kind;
+    Rva rva;
+    u8 quick_kind;
+    u8 hex_val;
+    u32 func_idx;
+    char asm_text[256];
+};
+
+}  // namespace
+
+static PendingEdit s_pending;
+
+static bool ensure_output_path(const PendingEdit& pe) {
+    Session* s = ui_ses();
+    if (!s || !s->loaded) return false;
+    if (s->db.vcs.output_path[0] || g_ui.scripted) return true;
+    s_pending = pe;
+    ui_request_file_dialog(FD_CHOOSE_PATCH_OUTPUT);
+    return false;
+}
+
+void patch_ui_output_chosen(const wchar_t* path) {
+    Session* s = ui_ses();
+    const PendingEdit pe = s_pending;
+    s_pending = {};
+    if (!s || !s->loaded || !path || !path[0]) return;
+    char path8[1024];
+    if (!utf8_from_wide(path8, sizeof(path8), path)) {
+        ui_status("Invalid patched output path.");
+        return;
+    }
+    vcs_set_output_path(&s->db.vcs, path8);
+    s->db.dirty = true;
+    ++s->db.version;
+    switch (pe.kind) {
+        case PE_NONE:
+            ui_status("Patched output path set to %s", path8);
+            break;
+        case PE_ASSEMBLE_POPUP:
+            patch_ui_assemble();
+            break;
+        case PE_ASSEMBLE_TEXT:
+            patch_ui_assemble_text(pe.rva, pe.asm_text);
+            break;
+        case PE_QUICK:
+            patch_ui_quick(pe.quick_kind);
+            break;
+        case PE_HEX:
+            patch_ui_write_byte(pe.rva, pe.hex_val);
+            break;
+        case PE_EDIT_FUNC:
+            crecompile_ui_open_confirmed(pe.func_idx);
+            break;
+        default:
+            break;
     }
 }
 
-static bool write_patch(Rva rva, const u8* data, u32 len, const char* what) {
+void patch_ui_output_cancelled() {
+    if (s_pending.kind != PE_NONE) {
+        s_pending = {};
+        ui_status("Edit cancelled: no patched output path chosen.");
+    }
+}
+
+bool patch_ui_request_edit_func(u32 func_idx) {
+    PendingEdit pe = {};
+    pe.kind = PE_EDIT_FUNC;
+    pe.func_idx = func_idx;
+    if (!ensure_output_path(pe)) return false;
+    crecompile_ui_open_confirmed(func_idx);
+    return true;
+}
+
+static bool write_patch(Rva rva, const u8* data, u32 len, u8 chg_kind, const char* title, const char* src_text) {
     Session* s = ui_ses();
-    if (!s || !s->loaded || !len || (u64)rva + len > s->prog.img.mem_size) { ui_status("Can't patch there."); return false; }
+    if (!s || !s->loaded || !len) { ui_status("Can't patch there."); return false; }
+    const u32 lim = s->vcs_orig_mem_size ? s->vcs_orig_mem_size : s->prog.img.mem_size;
+    if ((u64)rva + len > lim) {
+        ui_status(rva >= lim && rva < s->prog.img.mem_size
+                      ? "Can't raw-patch inside .pgpatch; edit the function's C source instead."
+                      : "Can't patch there.");
+        return false;
+    }
     u8 orig[256];
     if (len > sizeof(orig)) { ui_status("Patch too long."); return false; }
-    original_bytes(s, rva, orig, len);
-    if (!db_patch_bytes(&s->db, rva, data, orig, len, SRC_GUI)) { ui_status("Patch failed (out of memory?)"); return false; }
-    ui_status("%s at %llX: %u byte%s", what, (unsigned long long)ui_va(rva), len, len == 1 ? "" : "s");
+    if (!session_original_bytes(s, rva, orig, len)) { ui_status("Can't patch there."); return false; }
+
+    PatchChangeInput in = {};
+    in.kind = chg_kind;
+    in.rva = rva;
+    in.alloc_rva = RVA_NONE;
+    in.grew = false;
+    in.title = title;
+    in.orig_bytes = orig;
+    in.orig_bytes_len = len;
+    in.new_bytes = data;
+    in.new_bytes_len = len;
+    in.src_new = src_text;
+    if (!vcs_add_change(&s->db.vcs, &in)) { ui_status("Patch failed (out of memory?)"); return false; }
+    s->db.dirty = true;
+    ++s->db.version;
+    ui_status("%s at %llX: %u byte%s (Ctrl+S to write patched exe)", title ? title : "Patched",
+              (unsigned long long)ui_va(rva), len, len == 1 ? "" : "s");
     return true;
 }
 
 bool patch_ui_write_byte(Rva rva, u8 value) {
-    return write_patch(rva, &value, 1, "Patched");
+    Session* s = ui_ses();
+    if (!s || !s->loaded) { ui_status("Can't patch there."); return false; }
+    const u32 lim = s->vcs_orig_mem_size ? s->vcs_orig_mem_size : s->prog.img.mem_size;
+    if (rva >= lim) {
+        ui_status(rva < s->prog.img.mem_size
+                      ? "Can't raw-patch inside .pgpatch; edit the function's C source instead."
+                      : "Can't patch there.");
+        return false;
+    }
+    PendingEdit pe = {};
+    pe.kind = PE_HEX;
+    pe.rva = rva;
+    pe.hex_val = value;
+    if (!ensure_output_path(pe)) return false;
+    char title[32];
+    snprintf(title, sizeof(title), "Hex edit %02X", (unsigned)value);
+    return write_patch(rva, &value, 1, PCHG_HEX, title, nullptr);
 }
 
 static Rva cursor_insn(const Session* s, u32* len) {
@@ -54,8 +173,18 @@ bool patch_ui_quick(u8 kind) {
     const u32 n = quick_patch_bytes(&none, &s->prog.img, rva, kind, out, err, sizeof(err));
     patch_free(&none);
     if (!n) { ui_status("%s", err); return false; }
-    static const char* const names[] = { "NOP", "Inverted branch", "Always jump", "Never jump" };
-    return write_patch(rva, out, n, kind < ARRAY_COUNT(names) ? names[kind] : "Patched");
+
+    PendingEdit pe = {};
+    pe.kind = PE_QUICK;
+    pe.rva = rva;
+    pe.quick_kind = kind;
+    if (!ensure_output_path(pe)) return false;
+
+    static const u8 kinds[] = { PCHG_NOP, PCHG_INVERT, PCHG_ALWAYS, PCHG_NEVER };
+    static const char* const names[] = { "NOP", "Invert branch", "Always jump", "Never jump" };
+    const u8 chg_kind = kind < ARRAY_COUNT(kinds) ? kinds[kind] : (u8)PCHG_NOP;
+    const char* title = kind < ARRAY_COUNT(names) ? names[kind] : "Patched";
+    return write_patch(rva, out, n, chg_kind, title, nullptr);
 }
 
 void patch_ui_revert() {
@@ -64,10 +193,26 @@ void patch_ui_revert() {
     if (!s || !s->loaded || !nv) return;
     Rva start = nv->cursor;
     u32 size = 1;
-    if (s->lix) listing_item_at(s->lix, nv->cursor, &start, &size);
+    if (nv->c_mode && s->an) {
+        const u32 f = an_func_containing(s->an, nv->cursor);
+        if (f != NONE) {
+            const Func& fn = s->an->funcs[f];
+            start = fn.start;
+            size = fn.end > fn.start ? fn.end - fn.start : 1;
+        }
+    } else if (s->lix) {
+        listing_item_at(s->lix, nv->cursor, &start, &size);
+    }
+    if (!size) size = 1;
+    const u32 vcs_removed = vcs_remove_range(&s->db.vcs, start, size);
     const u32 before = s->db.tables[UT_PATCH].count;
-    db_revert_patch(&s->db, start, size ? size : 1, SRC_GUI);
-    ui_status(before != s->db.tables[UT_PATCH].count ? "Patch reverted." : "No patch here.");
+    db_revert_patch(&s->db, start, size, SRC_GUI);
+    const bool legacy_removed = before != s->db.tables[UT_PATCH].count;
+    if (vcs_removed) {
+        s->db.dirty = true;
+        ++s->db.version;
+    }
+    ui_status(vcs_removed || legacy_removed ? "Patch reverted." : "No patch here.");
 }
 
 static bool asm_resolve(void* user, const char* name, u64* va) {
@@ -91,6 +236,13 @@ bool patch_ui_assemble_text(Rva rva, const char* text) {
     u8 code[256];
     AsmResult r = {};
     if (!asm_assemble(&o, text, code, 128, &r)) { ui_status("Assembler: %s", r.err); return false; }
+
+    PendingEdit pe = {};
+    pe.kind = PE_ASSEMBLE_TEXT;
+    pe.rva = rva;
+    if (text) strncpy_s(pe.asm_text, text, _TRUNCATE);
+    if (!ensure_output_path(pe)) return false;
+
     u32 len = r.size;
     const u32 first = an_insn_containing(s->an, rva);
     u32 end = first != NONE ? s->an->insns[first].rva + s->an->insns[first].len - rva : len;
@@ -102,7 +254,7 @@ bool patch_ui_assemble_text(Rva rva, const char* text) {
         nop_fill(code + len, end - len);
         len = end;
     }
-    return write_patch(rva, code, len, "Assembled");
+    return write_patch(rva, code, len, PCHG_ASSEMBLE, "Assemble", text);
 }
 
 // ---- assemble popup ----
@@ -115,6 +267,9 @@ void patch_ui_assemble() {
     Session* s = ui_ses();
     Nav* nv = ui_nav();
     if (!s || !s->an || !nv) return;
+    PendingEdit pe = {};
+    pe.kind = PE_ASSEMBLE_POPUP;
+    if (!ensure_output_path(pe)) return;
     u32 len = 0;
     const Rva at = cursor_insn(s, &len);
     s_target = at != RVA_NONE ? at : nv->cursor;
@@ -155,11 +310,44 @@ void patch_ui_draw() {
 
 // ---- listing context menu ----
 
-void listing_context_menu(Rva item) {
+static bool has_patch_at(const Session* s, Rva rva) {
+    if (!s || !s->loaded) return false;
+    u8 o;
+    if (db_patch_original(&s->db, rva, &o)) return true;
+    if (patch_find(&s->vcs_applied, rva) != 0xFFFFFFFFu) return true;
+    for (u32 i = 0; i < s->db.vcs.changes.count; ++i) {
+        const PatchChange& ch = s->db.vcs.changes.data[i];
+        if (!ch.enabled) continue;
+        const u32 n = ch.new_bytes_len ? ch.new_bytes_len : (ch.orig_size ? ch.orig_size : 1u);
+        if (rva >= ch.rva && rva - ch.rva < n) return true;
+        if (ch.grew && ch.alloc_rva != RVA_NONE && ch.alloc_bytes_len > 0 &&
+            rva >= ch.alloc_rva && rva - ch.alloc_rva < ch.alloc_bytes_len) return true;
+    }
+    return false;
+}
+
+static bool func_has_patch(const Session* s, u32 func_idx) {
+    if (!s || !s->an || func_idx == NONE || func_idx >= s->an->func_count) return false;
+    const Func& fn = s->an->funcs[func_idx];
+    const u32 flen = fn.end > fn.start ? fn.end - fn.start : 1u;
+    const u64 fn_end = (u64)fn.start + flen;
+    for (u32 i = 0; i < s->db.vcs.changes.count; ++i) {
+        const PatchChange& ch = s->db.vcs.changes.data[i];
+        if (!ch.enabled) continue;
+        const u32 n = ch.new_bytes_len ? ch.new_bytes_len : (ch.orig_size ? ch.orig_size : 1u);
+        if ((u64)ch.rva < fn_end && (u64)fn.start < (u64)ch.rva + n) return true;
+        if (ch.grew && ch.alloc_rva != RVA_NONE && ch.alloc_bytes_len > 0 &&
+            (u64)ch.alloc_rva < fn_end && (u64)fn.start < (u64)ch.alloc_rva + ch.alloc_bytes_len) return true;
+    }
+    const u32 lb = db_lower_bound(&s->db, UT_PATCH, fn.start);
+    if (lb < s->db.tables[UT_PATCH].count && (u64)s->db.tables[UT_PATCH].data[lb].rva < fn_end) return true;
+    return false;
+}
+
+void listing_context_menu(Rva item, bool c_view) {
     Session* s = ui_ses();
     if (!s || !s->an) return;
     char keys[64];
-    const bool insn = an_insn_at(s->an, item) != NONE;
     auto text_command = [](u8 cmd) { if (!clisting_command(ui_nav(), cmd)) listing_view_command(cmd); };
     if (ImGui::MenuItem("Copy", cmd_keys(CMD_COPY, keys, sizeof(keys)))) text_command(CMD_COPY);
     if (ImGui::MenuItem("Select function", cmd_keys(CMD_SELECT_FUNC, keys, sizeof(keys)))) text_command(CMD_SELECT_FUNC);
@@ -168,18 +356,20 @@ void listing_context_menu(Rva item) {
     if (ImGui::MenuItem("Comment...", cmd_keys(CMD_COMMENT, keys, sizeof(keys)))) edit_ui_command(CMD_COMMENT);
     if (ImGui::MenuItem("Bookmark", cmd_keys(CMD_BOOKMARK, keys, sizeof(keys)))) edit_ui_command(CMD_BOOKMARK);
     ImGui::Separator();
-    if (ImGui::MenuItem("Assemble...", cmd_keys(CMD_ASSEMBLE, keys, sizeof(keys)), false, insn)) patch_ui_assemble();
-    if (ImGui::MenuItem("NOP out", cmd_keys(CMD_PATCH_NOP, keys, sizeof(keys)), false, insn)) patch_ui_quick(QP_NOP);
-    if (ImGui::MenuItem("Invert branch", nullptr, false, insn)) patch_ui_quick(QP_INVERT);
-    if (ImGui::MenuItem("Always jump", nullptr, false, insn)) patch_ui_quick(QP_ALWAYS);
-    if (ImGui::MenuItem("Never jump", nullptr, false, insn)) patch_ui_quick(QP_NEVER);
-    u8 o;
-    if (ImGui::MenuItem("Revert patch", cmd_keys(CMD_REVERT_PATCH, keys, sizeof(keys)), false, db_patch_original(&s->db, item, &o)))
-        patch_ui_revert();
-    ImGui::Separator();
-    if (ImGui::MenuItem("Define code", "C")) edit_ui_command(CMD_DEFINE_CODE);
-    if (ImGui::MenuItem("Define data", "D")) edit_ui_command(CMD_DEFINE_DATA);
-    if (ImGui::MenuItem("Define string", "A")) edit_ui_command(CMD_DEFINE_STRING);
-    if (ImGui::MenuItem("Undefine", "U")) edit_ui_command(CMD_UNDEFINE);
-    if (ImGui::MenuItem("Create function", "P")) edit_ui_command(CMD_CREATE_FUNCTION);
+    if (c_view) {
+        const u32 f = an_func_containing(s->an, item);
+        if (ImGui::MenuItem("Edit function...", nullptr, false, f != NONE)) crecompile_ui_open(f);
+        const bool can_revert = has_patch_at(s, item) || func_has_patch(s, f);
+        if (ImGui::MenuItem("Revert patch", cmd_keys(CMD_REVERT_PATCH, keys, sizeof(keys)), false, can_revert))
+            patch_ui_revert();
+    } else {
+        const bool insn = an_insn_at(s->an, item) != NONE;
+        if (ImGui::MenuItem("Assemble...", cmd_keys(CMD_ASSEMBLE, keys, sizeof(keys)), false, insn)) patch_ui_assemble();
+        if (ImGui::MenuItem("NOP out", cmd_keys(CMD_PATCH_NOP, keys, sizeof(keys)), false, insn)) patch_ui_quick(QP_NOP);
+        if (ImGui::MenuItem("Invert branch", nullptr, false, insn)) patch_ui_quick(QP_INVERT);
+        if (ImGui::MenuItem("Always jump", nullptr, false, insn)) patch_ui_quick(QP_ALWAYS);
+        if (ImGui::MenuItem("Never jump", nullptr, false, insn)) patch_ui_quick(QP_NEVER);
+        if (ImGui::MenuItem("Revert patch", cmd_keys(CMD_REVERT_PATCH, keys, sizeof(keys)), false, has_patch_at(s, item)))
+            patch_ui_revert();
+    }
 }

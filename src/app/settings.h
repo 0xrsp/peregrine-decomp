@@ -32,6 +32,8 @@ struct Settings {
     bool find_c, find_case;     // find bar toggles: C code, match case
     u32 ram_limit_gb;           // global RAM budget in GiB (RAM_LIMIT_MIN_GB..RAM_LIMIT_MAX_GB)
     bool unload_distant;        // unload decompiled functions outside near listing views to stay at RAM limit
+    u8 compiler_backend;        // RecompileBackend (export/crecompile.h): 0 = RECOMP_AUTO
+    char compiler_path[512];    // optional custom compiler executable path (UTF-8)
 };
 extern Settings g_settings;
 

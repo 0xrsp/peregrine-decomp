@@ -6,6 +6,7 @@
 #include "analysis/analysis.h"
 #include "core/strpool.h"
 #include "core/vec.h"
+#include "db/patch_vcs.h"
 
 enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_MEMMAP,
                         UT_TYPE, UT_DATATYPE, UT_EQUATE, UT_VARNAME, UT_STACKVAR, UT_INLINE, UT_COUNT };
@@ -90,6 +91,7 @@ struct Database {
     // analysis (db_set_analysis) and cleared before that generation is freed. Kept across db_load.
     const Analysis* cache_an;
     u8 types_key[32];       // an_cache_types_key of the bound program: stamps the cached type tables in the .pgdb
+    PatchVcs vcs;           // structured patch history + grown .pgpatch state (db/patch_vcs.h)
 };
 
 // db_types.cpp: binds the program whose debug info / ABI the type table uses; frees the type state.

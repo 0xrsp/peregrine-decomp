@@ -7,6 +7,7 @@
 // DecompOut.lines (lo / hi) for C and LsLine.rva for assembly: the listing cursor (Nav.cursor) follows the C cursor,
 // and go to / back / forward / xrefs move the C cursor to the line holding the address. Edits on assembly lines
 // (rename, comment, patch, ...) are the disassembly's own commands.
+#include "app/crecompile_ui.h"
 #include "app/decomp_pool.h"
 #include "app/listing.h"
 #include "app/theme.h"
@@ -578,6 +579,13 @@ void clisting_view_draw(Nav* nv, u32 inst) {
 
     ImGui::SameLine();                      // on the toolbar row: the decompiler's output options
     decomp_options_button();
+    const u32 cur_func = nv->c_block < d->block_count && is_c(d, nv->c_block)
+                             ? d->blocks[nv->c_block].func
+                             : an_func_containing(d->an, nv->cursor);
+    if (cur_func != NONE) {
+        ImGui::SameLine();
+        if (theme_tool_button("Edit function")) crecompile_ui_open(cur_func);
+    }
     find_ui_draw(nv, inst);
     if (!nv->c_mode) return;                // it went to a match in the disassembly
     ImGui::PushFont(ui_mono(), 0.0f);
@@ -826,7 +834,7 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         listing_preview_tooltip(hit_ref, nv);
     }
     if (ImGui::BeginPopup("##clisting_menu")) {     // right-click: edits and patches for the line's item
-        listing_context_menu(nv->cursor);
+        listing_context_menu(nv->cursor, nv->c_block < d->block_count && is_c(d, nv->c_block));
         ImGui::EndPopup();
     }
 

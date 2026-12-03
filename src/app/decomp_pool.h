@@ -47,6 +47,8 @@ struct DcPoolStatus {
     u64 out_bytes;              // full DecompOut kept across all open analyses
     u64 text_budget;            // current dynamic compact C text budget
     u64 out_budget;             // current dynamic full DecompOut budget
+    f64 wall_sec;               // total wall time spent actively decompiling this analysis
+    f64 cpu_sec;                // total worker CPU time spent decompiling this analysis
     bool max_speed;             // currently running in max-speed mode (hot work or Ctrl+F)
     bool full;                  // stopped at dynamic RAM/text budget limit
     bool streaming;             // currently streaming search past RAM/text budget limit

@@ -64,8 +64,19 @@ bool read_chain(const CfbFile* f, u32 start, u64 want, Arena* arena, const u8** 
         *got = want;
         return true;
     }
-    const u64 cap_bytes = (u64)f->sector_count << f->sector_shift;
-    const u64 alloc = want < cap_bytes ? want : cap_bytes;
+    // Count actual bytes reachable along the FAT chain before allocating so corrupt large sizes can't OOM.
+    u64 chain_bytes = 0;
+    s = start;
+    for (u32 n = 0; chain_bytes < want; ++n) {
+        u32 avail = 0;
+        const u8* p = s <= MAXREGSECT ? sector_ptr(f, s, &avail) : nullptr;
+        if (!p || n > f->sector_count) break;
+        const u64 take = want - chain_bytes < avail ? want - chain_bytes : avail;
+        chain_bytes += take;
+        if (avail < f->sector_size) break;
+        s = fat_next(f, s);
+    }
+    const u64 alloc = chain_bytes;
     u8* buf = (u8*)arena_push(arena, alloc ? alloc : 1, 8);
     if (!buf) return false;
     u64 pos = 0;

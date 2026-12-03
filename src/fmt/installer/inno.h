@@ -79,10 +79,11 @@ struct InnoFile {
 };
 
 struct InnoLocation {
+    u32 first_slice, last_slice;
     u64 start;          // StartOffset (relative to setup-1)
     u64 suboffset, size, packed;
     u32 flags;          // InnoLocFlags (normalized from the version's flag set)
-    u8 hash[32];        // SHA-1 (up to 6.x) or SHA-256 (6.4+)
+    u8 hash[32];        // SHA-1 (up to 6.3.x) or SHA-256 (6.4+)
     u8 hash_len;        // 20 / 32
     u64 filetime;
 };

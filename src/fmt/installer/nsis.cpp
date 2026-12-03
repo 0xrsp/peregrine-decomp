@@ -7,6 +7,9 @@
 #include "core/arena.h"
 #include "core/bzip2.h"
 #include "core/decompress.h"
+#include "core/hashmap.h"
+#include <windows.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -127,23 +130,78 @@ u8 method_of(const u8* s, u64 n, bool* filter) {
     return NSM_DEFLATE;
 }
 
+// x86 BCJ inverse filter (LZMA SDK Bra86.c, ip=0, state=0) used by NSIS LZMA streams when filter flag == 1.
+void nsis_bcj_x86_decode(u8* data, u64 size) {
+    if (!data || size < 5) return;
+    const auto ms_byte = [](u8 b) { return ((b + 1) & 0xFE) == 0; };
+    u32 mask = 0;
+    u64 pos = 0;
+    const u64 limit = size - 4;
+    const u32 ip = 5;
+    for (;;) {
+        u64 p = pos;
+        while (p < limit && (data[p] & 0xFE) != 0xE8) ++p;
+        const u64 d = p - pos;
+        pos = p;
+        if (p >= limit) return;
+        if (d > 2) {
+            mask = 0;
+        } else {
+            mask >>= (u32)d;
+            if (mask != 0 && (mask > 4 || mask == 3 || ms_byte(data[p + (mask >> 1) + 1]))) {
+                mask = (mask >> 1) | 4;
+                ++pos;
+                continue;
+            }
+        }
+        if (ms_byte(data[p + 4])) {
+            u32 v = (u32)data[p + 4] << 24 | (u32)data[p + 3] << 16 | (u32)data[p + 2] << 8 | data[p + 1];
+            const u32 cur = ip + (u32)pos;
+            pos += 5;
+            v -= cur;
+            if (mask != 0) {
+                const u32 sh = (mask & 6) << 2;
+                if (ms_byte((u8)(v >> sh))) {
+                    v ^= ((u32)0x100 << sh) - 1;
+                    v -= cur;
+                }
+                mask = 0;
+            }
+            data[p + 1] = (u8)v;
+            data[p + 2] = (u8)(v >> 8);
+            data[p + 3] = (u8)(v >> 16);
+            data[p + 4] = (u8)(0 - ((v >> 24) & 1));
+        } else {
+            mask = (mask >> 1) | 4;
+            ++pos;
+        }
+    }
+}
+
 // One compressed stream. DEC_BAD with output is normal at the end of NSIS LZMA streams (no end marker): callers
 // check that what they need was produced.
 u8 dec_stream(u8 method, bool filter, const u8* s, u64 n, u64 cap, DecBuf* out) {
     *out = {};
+    bool bcj = false;
     if (filter) {
-        if (!n || s[0] != 0) return DEC_BAD;    // flag 1 = x86 BCJ filtered: not supported
+        if (!n || s[0] > 1) return DEC_BAD;
+        bcj = s[0] == 1;
         ++s; --n;
     }
+    const u64 dcap = (bcj && cap < ~0ull - 4) ? cap + 4 : cap;
+    u8 st = DEC_BAD;
     switch (method) {
-    case NSM_DEFLATE: return inflate_raw(s, n, cap, out, nullptr);
-    case NSM_BZIP2: return bzip2_decode_nsis(s, n, cap, out, nullptr);
+    case NSM_DEFLATE: st = inflate_raw(s, n, dcap, out, nullptr); break;
+    case NSM_BZIP2: st = bzip2_decode_nsis(s, n, dcap, out, nullptr); break;
     case NSM_LZMA:
         if (n < 5) return DEC_BAD;
-        return lzma_raw_decode(s, s + 5, n - 5, ~0ull, cap, out);
+        st = lzma_raw_decode(s, s + 5, n - 5, ~0ull, dcap, out);
+        break;
     default: break;
     }
-    return DEC_BAD;
+    if (bcj && out->data && out->size >= 5) nsis_bcj_x86_decode(out->data, out->size);
+    if (out->size > cap) out->size = cap;
+    return st;
 }
 
 // Decodes and charges the budget; true when at least `need` bytes came out.
@@ -232,6 +290,31 @@ void put_var(u32 v, Txt* t) {
     tx_str(t, nsis_var_name(v, b, sizeof(b)));
 }
 
+void flush_ansi(const NsisScript* s, const u8* buf, u32 n, Txt* t) {
+    if (!n || t->n + 1 >= t->cap) return;
+    bool ascii = true;
+    for (u32 i = 0; i < n && ascii; ++i) ascii = buf[i] < 0x80;
+    if (ascii) {
+        for (u32 i = 0; i < n; ++i) tx_ch(t, (char)buf[i]);
+        return;
+    }
+    const u32 cp = s->codepage ? s->codepage : 1252;
+    wchar_t wbuf[256];
+    const int wn = MultiByteToWideChar(cp, 0, (const char*)buf, (int)n, wbuf, (int)ARRAY_COUNT(wbuf));
+    if (wn <= 0) {
+        for (u32 i = 0; i < n; ++i) tx_cp(t, buf[i]);
+        return;
+    }
+    for (int i = 0; i < wn; ++i) {
+        u32 cp_out = wbuf[i];
+        if (wbuf[i] >= 0xD800 && wbuf[i] < 0xDC00 && i + 1 < wn && wbuf[i + 1] >= 0xDC00 && wbuf[i + 1] < 0xE000) {
+            cp_out = 0x10000 + (((u32)wbuf[i] - 0xD800) << 10) + ((u32)wbuf[i + 1] - 0xDC00);
+            ++i;
+        }
+        tx_cp(t, cp_out);
+    }
+}
+
 void expand(const NsisScript* s, i32 ptr, Txt* t, u32 depth) {
     if (ptr < 0) {
         expand_lang(s, (u32)(-(ptr + 1)), t, depth);
@@ -244,6 +327,8 @@ void expand(const NsisScript* s, i32 ptr, Txt* t, u32 depth) {
     const u8* h = s->hdr;
     if (p >= end) { tx_fmt(t, "<bad string %d>", ptr); return; }
     u32 guard = 0;
+    u8 abuf[256];
+    u32 an = 0;
     while (p + unit <= end && ++guard < 65536 && t->n + 1 < t->cap) {
         if (!s->unicode) {
             const u8 c = h[p++];
@@ -251,8 +336,19 @@ void expand(const NsisScript* s, i32 ptr, Txt* t, u32 depth) {
             u8 code = 0;            // 1 lang, 2 shell, 3 var, 4 skip
             if (s->str_style == NSS_ANSI2) code = c == 255 ? 1 : c == 254 ? 2 : c == 253 ? 3 : c == 252 ? 4 : 0;
             else code = c <= 4 ? c : 0;
-            if (!code) { tx_cp(t, c); continue; }
-            if (code == 4) { if (p < end && h[p]) tx_cp(t, h[p++]); continue; }
+            if (!code) {
+                if (an == sizeof(abuf)) { flush_ansi(s, abuf, an, t); an = 0; }
+                abuf[an++] = c;
+                continue;
+            }
+            if (code == 4) {
+                if (p < end && h[p]) {
+                    if (an == sizeof(abuf)) { flush_ansi(s, abuf, an, t); an = 0; }
+                    abuf[an++] = h[p++];
+                }
+                continue;
+            }
+            if (an) { flush_ansi(s, abuf, an, t); an = 0; }
             if (p + 2 > end) break;
             const u8 b0 = h[p], b1 = h[p + 1];
             p += 2;
@@ -287,6 +383,7 @@ void expand(const NsisScript* s, i32 ptr, Txt* t, u32 depth) {
             else expand_lang(s, s->str_style == NSS_PARK ? (u32)(w & 0x7FFF) : v, t, depth);
         }
     }
+    if (an) flush_ansi(s, abuf, an, t);
 }
 
 // ---- plausibility scoring ----
@@ -336,7 +433,9 @@ void detect_str_style(NsisScript* s) {
     u64 zero_odd = 0, pairs = 0;
     for (u64 i = 0; i + 1 < n && pairs < 8192; i += 2, ++pairs)
         if (h[start + i + 1] == 0) ++zero_odd;
-    s->unicode = pairs >= 4 && zero_odd * 2 > pairs;
+    // Empty string at offset 0 is 0x00 in ANSI vs 0x00 0x00 in Unicode; check that for short or CJK tables too.
+    const bool lead_utf16 = n >= 4 && h[start] == 0 && h[start + 1] == 0 && h[start + 2] != 0 && h[start + 3] == 0;
+    s->unicode = (pairs >= 4 && zero_odd * 2 > pairs) || (pairs >= 2 && lead_utf16);
     if (s->unicode) {
         u64 c3 = 0, park = 0;
         for (u64 i = 0; i + 3 < n; i += 2) {
@@ -417,8 +516,12 @@ bool parse_header(NsisScript* s, Arena* arena, char* err, u32 err_cap) {
     }
     // Fields after the blocks: default builds (all options) have langtable_size at 100 and the header ends at 300.
     const u32 first_block = s->block_off[NB_PAGES] ? s->block_off[NB_PAGES] : s->block_off[NB_SECTIONS];
-    const u32 lt_gap = (s->block_off[NB_CTLCOLORS] > s->block_off[NB_LANGTABLES] && s->block_num[NB_LANGTABLES])
-                           ? (s->block_off[NB_CTLCOLORS] - s->block_off[NB_LANGTABLES]) / s->block_num[NB_LANGTABLES] : 0;
+    u32 lt_end = n;
+    for (u32 b = 0; b < 8; ++b)
+        if (b != NB_LANGTABLES && s->block_off[b] > s->block_off[NB_LANGTABLES] && s->block_off[b] < lt_end)
+            lt_end = s->block_off[b];
+    const u32 lt_gap = (lt_end > s->block_off[NB_LANGTABLES] && s->block_num[NB_LANGTABLES])
+                           ? (lt_end - s->block_off[NB_LANGTABLES]) / s->block_num[NB_LANGTABLES] : 0;
     s->std_layout = first_block >= 300 && n >= 300 && rd32(h + 100) >= 10 && rd32(h + 100) < 0x100000 &&
                     (!lt_gap || rd32(h + 100) == lt_gap);
     s->langtable_size = s->std_layout ? rd32(h + 100) : lt_gap;
@@ -426,6 +529,15 @@ bool parse_header(NsisScript* s, Arena* arena, char* err, u32 err_cap) {
     if (s->langtable_size < 10 || (u64)s->langtable_size * s->lang_count > n - s->block_off[NB_LANGTABLES]) {
         s->lang_count = 0;
         s->langtable_size = 0;
+    }
+    if (s->lang_count && s->block_off[NB_LANGTABLES] + 2 <= n) {
+        const u16 lang_id = rd16(h + s->block_off[NB_LANGTABLES]);
+        DWORD cp = 0;
+        if (lang_id && GetLocaleInfoW(MAKELCID(lang_id, SORT_DEFAULT),
+                                      LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                                      (LPWSTR)&cp, sizeof(cp) / sizeof(wchar_t)) && cp && IsValidCodePage(cp)) {
+            s->codepage = cp;
+        }
     }
     if (n >= 80) {
         s->reg_root = rdi32(h + 68);
@@ -459,10 +571,14 @@ bool parse_header(NsisScript* s, Arena* arena, char* err, u32 err_cap) {
         for (u32 k = 0; k < 6; ++k) s->entries[i].p[k] = rdi32(p + 4 + k * 4);
         s->entry_section[i] = NSIS_NONE;
     }
-    for (u32 k = 0; k < s->block_num[NB_SECTIONS]; ++k) {
+    u64 sec_work = 0;
+    const u64 sec_budget = (u64)en * 4 + 65536;
+    for (u32 k = 0; k < s->block_num[NB_SECTIONS] && sec_work < sec_budget; ++k) {
         const u8* p = h + s->block_off[NB_SECTIONS] + (u64)k * s->section_size;
         const u32 code = rd32(p + 12), size = rd32(p + 16);
-        for (u32 i = code; i < en && i - code < size; ++i) s->entry_section[i] = k;
+        if (code >= en) continue;
+        const u32 end_i = size < en - code ? code + size : en;
+        for (u32 i = code; i < end_i && sec_work < sec_budget; ++i, ++sec_work) s->entry_section[i] = k;
     }
     detect_str_style(s);
     pick_variant(s);
@@ -475,10 +591,21 @@ bool is_abs_path(const char* p) {
     return p[0] == '$' || (p[0] && p[1] == ':') || (p[0] == '\\' && p[1] == '\\');
 }
 
+u64 hash_path_ci(const char* s) {
+    u64 h = 0xCBF29CE484222325ull;
+    for (; *s; ++s) {
+        h ^= (u8)tolower((u8)*s);
+        h *= 0x100000001B3ull;
+    }
+    return h == HM_EMPTY ? 1 : h;
+}
+
 void collect_files(NsisScript* s, Arena* arena) {
     NsisFile* f = arena_push_array<NsisFile>(arena, s->entry_count + 1);
     if (!f) return;
     u32 n = 0;
+    HashMap seen_exact = {};
+    HashMap path_counts = {};
     char outdir[1024] = "$OUTDIR";
     char name[1024], path[2100];
     for (u32 i = 0; i < s->entry_count; ++i) {
@@ -494,16 +621,22 @@ void collect_files(NsisScript* s, Arena* arena) {
         if (is_abs_path(name)) snprintf(path, sizeof(path), "%s", name);
         else snprintf(path, sizeof(path), "%s\\%s", outdir, name);
         const u32 off = (u32)(un ? e.p[1] : e.p[2]);
-        bool dup = false;
-        for (u32 k = 0; k < n && !dup; ++k) dup = f[k].data_off == off && f[k].uninstaller == un && !_stricmp(f[k].path, path);
-        if (dup) continue;
+        const u64 ph = hash_path_ci(path);
+        const u64 exact_key = ph ^ ((u64)off * 0x9E3779B97F4A7C15ull) ^ (un ? 0xD6E8FEB86659FD93ull : 0ull);
+        const u64 ek = exact_key == HM_EMPTY ? 1 : exact_key;
+        u32 idx = 0;
+        if (hm_get(&seen_exact, ek, &idx) && idx < n && f[idx].data_off == off && f[idx].uninstaller == un &&
+            !_stricmp(f[idx].path, path))
+            continue;
         // Same path, different data (a file replaced later): keep both, the later one with a "~N" suffix.
         u32 same = 0;
-        for (u32 k = 0; k < n; ++k) same += !_strnicmp(f[k].path, path, strlen(path)) && (f[k].path[strlen(path)] == 0 || f[k].path[strlen(path)] == '~');
+        hm_get(&path_counts, ph, &same);
+        hm_put(&path_counts, ph, same + 1);
         if (same) {
             const u64 l = strlen(path);
             snprintf(path + l, sizeof(path) - l, "~%u", same + 1);
         }
+        hm_put(&seen_exact, ek, n);
         NsisFile& o = f[n++];
         o.path = arena_strdup(arena, path, strlen(path));
         o.entry = i;
@@ -512,6 +645,8 @@ void collect_files(NsisScript* s, Arena* arena) {
         o.uninstaller = un;
         o.plugin = !_strnicmp(path, "$PLUGINSDIR\\", 12);
     }
+    hm_free(&seen_exact);
+    hm_free(&path_counts);
     s->files = f;
     s->file_count = n;
 }
@@ -536,29 +671,39 @@ bool decode_body(NsisScript* s, Arena* arena, char* err, u32 err_cap) {
         const bool try_solid = (attempt == 0) == solid_first;
         if (try_solid) {
             bool f = false;
-            const u8 m = method_of(d + p, n, &f);
-            if (f && d[p] != 0) { s->lzma_filter = true; continue; }
-            DecBuf b;
-            const bool eager = n <= SOLID_EAGER_MAX;
-            const u64 need = 4 + (u64)hl;
-            if (!dec_budgeted(m, f, d + p, n, eager ? 4 * GiB : need, need, &b) || rd32(b.data) != hl) { dec_free(&b); continue; }
-            s->solid = true;
-            s->method = m;
-            s->lzma_filter = f;
-            s->data_base = need;
-            if (eager) {
-                const u64 sz = b.size;
-                s->solid_buf = to_arena(arena, &b, sz);
-                s->solid_size = s->solid_buf ? sz : 0;
-                if (!s->solid_buf) { snprintf(err, err_cap, "out of memory"); return false; }
-                s->hdr = s->solid_buf + 4;
-            } else {
-                const u8* hb = to_arena(arena, &b, need);
-                if (!hb) { snprintf(err, err_cap, "out of memory"); return false; }
-                s->hdr = hb + 4;
+            const u8 m0 = method_of(d + p, n, &f);
+            const u8 methods[2] = { m0, (u8)(m0 == NSM_BZIP2 ? NSM_DEFLATE : m0) };
+            const u32 mcnt = m0 == NSM_BZIP2 ? 2 : 1;
+            for (u32 mi = 0; mi < mcnt; ++mi) {
+                const u8 m = methods[mi];
+                const bool mf = mi == 0 ? f : false;
+                DecBuf b;
+                const bool eager = n <= SOLID_EAGER_MAX;
+                const u64 need = 4 + (u64)hl;
+                const u64 eager_cap = need > 256 * MiB ? need : 256 * MiB;
+                if (!dec_budgeted(m, mf, d + p, n, eager ? eager_cap : need, need, &b) || rd32(b.data) != hl) {
+                    dec_free(&b);
+                    continue;
+                }
+                s->solid = true;
+                s->method = m;
+                s->lzma_filter = mf;
+                s->data_base = need;
+                if (eager) {
+                    const u64 sz = b.size;
+                    s->solid_buf = to_arena(arena, &b, sz);
+                    s->solid_size = s->solid_buf ? sz : 0;
+                    if (!s->solid_buf) { snprintf(err, err_cap, "out of memory"); return false; }
+                    s->hdr = s->solid_buf + 4;
+                } else {
+                    const u8* hb = to_arena(arena, &b, need);
+                    if (!hb) { snprintf(err, err_cap, "out of memory"); return false; }
+                    s->hdr = hb + 4;
+                }
+                s->hdr_size = hl;
+                return true;
             }
-            s->hdr_size = hl;
-            return true;
+            continue;
         }
         // Per-block: header block first.
         const u32 len = first & 0x7FFFFFFF;
@@ -572,20 +717,24 @@ bool decode_body(NsisScript* s, Arena* arena, char* err, u32 err_cap) {
             return true;
         }
         bool f = false;
-        const u8 m = method_of(d + p + 4, len, &f);
-        if (f && d[p + 4] != 0) { s->lzma_filter = true; continue; }
-        DecBuf b;
-        if (!dec_budgeted(m, f, d + p + 4, len, hl, hl, &b)) { dec_free(&b); continue; }
-        s->method = m;
-        s->lzma_filter = f;
-        s->hdr = to_arena(arena, &b, hl);
-        if (!s->hdr) { snprintf(err, err_cap, "out of memory"); return false; }
-        s->hdr_size = hl;
-        s->data_base = p + 4 + len;
-        return true;
+        const u8 m0 = method_of(d + p + 4, len, &f);
+        const u8 methods[2] = { m0, (u8)(m0 == NSM_BZIP2 ? NSM_DEFLATE : m0) };
+        const u32 mcnt = m0 == NSM_BZIP2 ? 2 : 1;
+        for (u32 mi = 0; mi < mcnt; ++mi) {
+            const u8 m = methods[mi];
+            const bool mf = mi == 0 ? f : false;
+            DecBuf b;
+            if (!dec_budgeted(m, mf, d + p + 4, len, hl, hl, &b)) { dec_free(&b); continue; }
+            s->method = m;
+            s->lzma_filter = mf;
+            s->hdr = to_arena(arena, &b, hl);
+            if (!s->hdr) { snprintf(err, err_cap, "out of memory"); return false; }
+            s->hdr_size = hl;
+            s->data_base = p + 4 + len;
+            return true;
+        }
     }
-    snprintf(err, err_cap, s->lzma_filter ? "NSIS LZMA stream with the x86 BCJ filter (not supported)"
-                                          : "NSIS header block could not be decompressed");
+    snprintf(err, err_cap, "NSIS header block could not be decompressed");
     return false;
 }
 
@@ -806,23 +955,26 @@ bool nsis_file_bytes(const NsisScript* s, u32 i, Arena* arena, u64 cap, const u8
     if (!nsis_read_data(s, f.data_off, arena, 16 * MiB, &icon, &icon_n, err, err_cap)) return false;
     u32 next;
     if (!next_block(s, f.data_off, arena, &next)) { snprintf(err, err_cap, "uninstaller data missing"); return false; }
-    const u8* body;
-    u64 body_n;
-    if (!nsis_read_data(s, next, arena, cap, &body, &body_n, err, err_cap)) return false;
     const u64 stub = s->fh_off;
+    const u64 body_cap = cap > stub ? cap - stub : 0;
+    const u8* body = nullptr;
+    u64 body_n = 0;
+    if (body_cap && !nsis_read_data(s, next, arena, body_cap, &body, &body_n, err, err_cap)) return false;
     const u64 total = stub + body_n;
-    u8* o = (u8*)arena_push(arena, total ? total : 1, 16);
+    const u64 out_n = total < cap ? total : cap;
+    u8* o = (u8*)arena_push(arena, out_n ? out_n : 1, 16);
     if (!o) { snprintf(err, err_cap, "out of memory"); return false; }
-    memcpy(o, s->file, stub);
+    const u64 stub_copy = stub < out_n ? stub : out_n;
+    if (stub_copy) memcpy(o, s->file, stub_copy);
     for (u64 k = 0; k + 8 <= icon_n;) {
         const u32 sz = rd32(icon + k), at = rd32(icon + k + 4);
         if (!sz || sz > icon_n - k - 8) break;
-        if ((u64)at + sz <= stub) memcpy(o + at, icon + k + 8, sz);
+        if ((u64)at + sz <= stub_copy) memcpy(o + at, icon + k + 8, sz);
         k += 8ull + sz;
     }
-    memcpy(o + stub, body, body_n);
+    if (out_n > stub && body && body_n) memcpy(o + stub, body, out_n - stub);
     *out = o;
-    *out_size = total < cap ? total : cap;
+    *out_size = out_n;
     return true;
 }
 
@@ -921,8 +1073,8 @@ bool ns_detect(const u8* d, u64 n) {
 
 bool ns_probe(CtProbeIn* in, CtSpan* out) {
     if (in->overlay_off >= in->size) return false;
-    const u64 fh = nsis_find_firstheader(in->file, in->size, in->overlay_off);
-    if (fh == ~0ull) return false;
+    const bool direct = ns_detect(in->file + in->overlay_off, in->size - in->overlay_off);
+    if (!direct && nsis_find_firstheader(in->file, in->size, in->overlay_off) == ~0ull) return false;
     out->data = in->file;               // the stub is part of the payload: the uninstaller is rebuilt from it
     out->size = in->size;
     return true;
@@ -942,6 +1094,22 @@ bool ns_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u3
         ok = nsis_parse(d, n, fh, arena, s, err, err_cap);
         from = fh + 512;
     }
+    if (!ok) {
+        // Fallback for non-512-aligned overlays (e.g. unaligned PE sections or repacked stubs).
+        const u64 limit = n < 16 * MiB ? n : 16 * MiB;
+        u32 tries = 0;
+        for (u64 pos = 8; !ok && pos + 20 <= limit && tries < 4;) {
+            const u8* hit = (const u8*)memchr(d + pos, 'N', (size_t)(limit - pos - 19));
+            if (!hit) break;
+            const u64 o = (u64)(hit - d) - 8;
+            if ((o & 511ull) && rd32(d + o + 4) == FH_SIG && !memcmp(hit, "NullsoftInst", 12) &&
+                (rd32(d + o) & ~15u) == 0) {
+                ++tries;
+                ok = nsis_parse(d, n, o, arena, s, err, err_cap);
+            }
+            pos = (u64)(hit - d) + 1;
+        }
+    }
     if (!ok) return false;
     out->user = s;
     memcpy(out->version, s->version, sizeof(out->version) < sizeof(s->version) ? sizeof(out->version) : sizeof(s->version));
@@ -960,7 +1128,6 @@ bool ns_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u3
         e->parent = CE_NONE;
         e->method = s->method;
         e->offset = s->solid ? s->fh_off + 28 : s->data_base + f.data_off;
-        if (s->lzma_filter) { e->flags |= CE_UNSUPPORTED; continue; }
         if (f.uninstaller) { e->flags |= CE_IMAGE | CE_CONTAINER; continue; }
         if (s->solid_buf) {
             const u64 at = s->data_base + f.data_off;
@@ -971,7 +1138,9 @@ bool ns_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u3
                 e->packed = e->size;
                 e->flags |= classify(e->data, e->size < PEEK ? e->size : PEEK);
             }
-        } else if (!s->solid && s->data_base + f.data_off + 4 <= n) {
+        } else if (s->solid) {
+            e->flags |= classify_ext(f.path);
+        } else if (s->data_base + f.data_off + 4 <= n) {
             const u32 raw = rd32(d + s->data_base + f.data_off);
             e->packed = raw & 0x7FFFFFFF;
             if (!(raw & 0x80000000)) e->size = e->packed;
@@ -988,7 +1157,6 @@ bool ns_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u3
 bool ns_extract(const ContainerList* l, u32 i, Arena* arena, u64 cap, const u8** out, u64* out_size, char* err, u32 err_cap) {
     const NsisScript* s = nsis_of_list(l);
     if (!s || i >= s->file_count) { snprintf(err, err_cap, "no such member"); return false; }
-    if (s->lzma_filter) { snprintf(err, err_cap, "LZMA + BCJ filter not supported"); return false; }
     return nsis_file_bytes(s, i, arena, cap, out, out_size, err, err_cap);
 }
 

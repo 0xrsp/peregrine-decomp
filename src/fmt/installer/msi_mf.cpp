@@ -102,10 +102,15 @@ void sequences_of(const MsiDb* db, const char* action, char* buf, u32 cap) {
             cell(db, t, r, "BaseAction", base, sizeof(base));
             i32 after = 0;
             const bool has_after = cell_int(db, t, r, "After", &after);
-            o += (u32)snprintf(buf + o, cap - o, "%s%s", o ? "; " : "", name);
-            if (seq[0]) o += (u32)snprintf(buf + o, cap - o, " %s", seq);
-            if (base[0] && o < cap) o += (u32)snprintf(buf + o, cap - o, " %s %s", has_after && after ? "after" : "before", base);
-            if (cond[0] && o < cap) o += (u32)snprintf(buf + o, cap - o, " if %s", cond);
+            auto append = [&](const char* fmt, auto... args) {
+                if (o + 1 >= cap) return;
+                const int w = snprintf(buf + o, cap - o, fmt, args...);
+                if (w > 0) o += (u32)w < cap - o ? (u32)w : cap - o - 1;
+            };
+            append("%s%s", o ? "; " : "", name);
+            if (seq[0]) append(" %s", seq);
+            if (base[0]) append(" %s %s", has_after && after ? "after" : "before", base);
+            if (cond[0]) append(" if %s", cond);
         }
     }
     if (o >= cap) buf[cap - 1] = 0;
@@ -332,7 +337,8 @@ bool man_msi(const MfSource* src, MfDoc* doc) {
             const char* text = script_text(db, t, r, arena, &len);
             if (!text) continue;
             if (ss == MF_NONE) ss = mf_section_get(doc, MF_ROOT, "Scripts");
-            const u32 l = mf_list(doc, ss, msi_str(db, t, r, 0));
+            const char* aname = msi_str(db, t, r, 0);
+            const u32 l = mf_list(doc, ss, aname ? aname : "?");
             const char* p = text;
             const char* end = text + (len < SCRIPT_CAP ? len : SCRIPT_CAP);
             for (u32 lines = 0; p < end && lines < SCRIPT_LINES; ++lines) {

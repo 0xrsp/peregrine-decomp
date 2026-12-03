@@ -68,7 +68,8 @@ struct NsisScript {
     u64 body_len;                       // length_of_all_following_data (clipped to the file)
     u8 method;                          // NsisMethod
     bool solid;
-    bool lzma_filter;                   // LZMA with the x86 BCJ filter flag byte (not decoded)
+    bool lzma_filter;                   // LZMA stream prefixed by 1-byte filter flag (0 = raw, 1 = x86 BCJ)
+    u32 codepage;                       // ANSI Windows codepage from first language table (0 / 1252 fallback)
     // decoded header
     const u8* hdr; u32 hdr_size;
     u32 hdr_flags;

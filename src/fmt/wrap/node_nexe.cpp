@@ -35,21 +35,44 @@ bool trailer(const u8* d, u64 n, u64* code, u64* res) {
 
 bool nexe_probe(CtProbeIn* in, CtSpan* out) {
     u64 code, res;
-    if (!trailer(in->file, in->size, &code, &res)) return false;
-    const u64 start = in->size - 32 - code - res;
+    u64 end = in->size;
+    if (!trailer(in->file, end, &code, &res)) {
+        end = ct_pe_signed_end(in->file, in->size);
+        if (end >= in->size || !trailer(in->file, end, &code, &res)) return false;
+    }
+    const u64 start = end - 32 - code - res;
     out->data = in->file + start;
-    out->size = in->size - start;
+    out->size = end - start;
     char v[32];
     if (node_pe_version(in, v, sizeof(v))) snprintf(out->version, sizeof(out->version), "Node %s", v);
     return true;
 }
 
-// nexe 2–4: {"resources": {...}} after "process.__nexe = " in the code.
+const u8* find_nexe_obj(const u8* buf, u64 len) {
+    static const char key[] = "process.__nexe";
+    const u32 klen = sizeof(key) - 1;
+    const u8* end = buf + len;
+    for (u64 off = 0; off + klen < len;) {
+        const u8* h = node_memmem(buf + off, len - off, key, klen);
+        if (!h) return nullptr;
+        const u8* p = h + klen;
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
+        if (p < end && *p == '=') {
+            ++p;
+            while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
+            if (p < end && *p == '{') return p;
+        }
+        off = (u64)(h - buf) + klen;
+    }
+    return nullptr;
+}
+
+// nexe 2–4: {"resources": {...}} after "process.__nexe = " (or minified "process.__nexe=") in the code.
 bool indexed_resources(const u8* code, u64 code_n, const u8* res, u64 res_n, u64 res_off, NodeListBuf* l) {
-    static const char key[] = "process.__nexe = ";
-    const u8* p = node_memmem(code, code_n < 4 * MiB ? code_n : 4 * MiB, key, sizeof(key) - 1);
+    const u64 win = code_n < 4 * MiB ? code_n : 4 * MiB;
+    const u8* p = find_nexe_obj(code, win);
+    if (!p && code_n > win) p = find_nexe_obj(code + code_n - win, win);
     if (!p) return false;
-    p += sizeof(key) - 1;
     // The object ends at the matching brace (strings may contain braces: track quotes).
     const u8* end = code + code_n;
     u32 depth = 0;
@@ -101,7 +124,7 @@ bool nexe_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, 
     node_list_init(&l, arena);
     node_add(&l, "code.js", 7, code, code, 0, 0, d, "nexe bootstrap + application bundle");
     const u8* r = d + code;
-    if (res >= 22 && r[0] == 'P' && r[1] == 'K' && r[2] == 3 && r[3] == 4) {
+    if (res >= 22 && r[0] == 'P' && r[1] == 'K' && ((r[2] == 3 && r[3] == 4) || (r[2] == 5 && r[3] == 6))) {
         ContainerList* z = arena_push_array<ContainerList>(arena, 1);
         char zerr[128];
         if (z && zip_list(r, res, arena, z, zerr, sizeof(zerr))) {

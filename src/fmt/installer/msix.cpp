@@ -91,7 +91,7 @@ bool is_name_char(char c) {
 template <class F>
 void xml_walk(const char* x, u32 n, Arena* arena, F&& fn) {
     const char* stack[MAX_DEPTH + 2];
-    u32 depth = 0;
+    u32 depth = 0, overflow_depth = 0;
     u32 i = 0;
     while (i < n) {
         const char* lt = (const char*)memchr(x + i, '<', n - i);
@@ -105,6 +105,14 @@ void xml_walk(const char* x, u32 n, Arena* arena, F&& fn) {
             i = (u32)(e - x) + 3;
             continue;
         }
+        if (n - i >= 9 && !memcmp(x + i, "<![CDATA[", 9)) {
+            const char* e = nullptr;
+            for (u32 k = i + 9; k + 3 <= n; ++k)
+                if (!memcmp(x + k, "]]>", 3)) { e = x + k; break; }
+            if (!e) break;
+            i = (u32)(e - x) + 3;
+            continue;
+        }
         if (n - i >= 2 && (x[i + 1] == '?' || x[i + 1] == '!')) {
             const char* gt = (const char*)memchr(x + i, '>', n - i);
             if (!gt) break;
@@ -114,7 +122,8 @@ void xml_walk(const char* x, u32 n, Arena* arena, F&& fn) {
         if (n - i >= 2 && x[i + 1] == '/') {
             const char* gt = (const char*)memchr(x + i, '>', n - i);
             if (!gt) break;
-            if (depth) --depth;
+            if (overflow_depth) --overflow_depth;
+            else if (depth) --depth;
             i = (u32)(gt - x) + 1;
             continue;
         }
@@ -166,23 +175,31 @@ void xml_walk(const char* x, u32 n, Arena* arena, F&& fn) {
         e.grandparent = depth > 1 ? stack[depth - 2] : "";
         fn(&e);
         if (!self_close) {
-            if (depth < MAX_DEPTH) stack[depth] = e.local;
-            ++depth;
-            if (depth > MAX_DEPTH) depth = MAX_DEPTH;
+            if (depth < MAX_DEPTH) stack[depth++] = e.local;
+            else ++overflow_depth;
         }
         i = k;
     }
 }
 
-// Manifest bytes as UTF-8 (UTF-16 manifests converted, BOMs dropped).
+// Manifest bytes as UTF-8 (UTF-16LE / UTF-16BE manifests converted, BOMs dropped).
 const char* as_utf8(const u8* d, u64 n, Arena* arena, u32* out_n) {
     *out_n = 0;
     if (n > MAX_XML) n = MAX_XML;
-    if (n >= 2 && d[0] == 0xFF && d[1] == 0xFE) {
+    if (n >= 2 && ((d[0] == 0xFF && d[1] == 0xFE) || (d[0] == 0xFE && d[1] == 0xFF))) {
+        const bool be = d[0] == 0xFE;
         const int wn = (int)((n - 2) / 2);
-        const int un = WideCharToMultiByte(CP_UTF8, 0, (const wchar_t*)(d + 2), wn, nullptr, 0, nullptr, nullptr);
+        if (!wn) return "";
+        const wchar_t* wp = (const wchar_t*)(d + 2);
+        if (be) {
+            wchar_t* swapped = arena_push_array<wchar_t>(arena, (u64)wn + 1);
+            if (!swapped) return nullptr;
+            for (int i = 0; i < wn; ++i) swapped[i] = (wchar_t)((u16)d[2 + 2 * i] << 8 | d[3 + 2 * i]);
+            wp = swapped;
+        }
+        const int un = WideCharToMultiByte(CP_UTF8, 0, wp, wn, nullptr, 0, nullptr, nullptr);
         char* o = un > 0 ? (char*)arena_push(arena, (u64)un + 1, 1) : nullptr;
-        if (!o || WideCharToMultiByte(CP_UTF8, 0, (const wchar_t*)(d + 2), wn, o, un, nullptr, nullptr) != un) return nullptr;
+        if (!o || WideCharToMultiByte(CP_UTF8, 0, wp, wn, o, un, nullptr, nullptr) != un) return nullptr;
         *out_n = (u32)un;
         return o;
     }
@@ -202,7 +219,7 @@ bool man_msix(const MfSource* src, MfDoc* doc) {
     if (!l) return false;
     u32 mi = container_find(l, "AppxManifest.xml");
     bool bundle = false;
-    if (mi == CE_NONE || strcmp(l->entries[mi].path, "AppxManifest.xml")) {
+    if (mi == CE_NONE || _stricmp(l->entries[mi].path, "AppxManifest.xml")) {
         mi = container_find(l, "AppxMetadata/AppxBundleManifest.xml");
         bundle = mi != CE_NONE;
     }
@@ -219,9 +236,15 @@ bool man_msix(const MfSource* src, MfDoc* doc) {
     const char* x = as_utf8(d, n, src->arena, &xn);
     if (!x) return true;
     u32 caps = MF_NONE, apps = MF_NONE, ext = MF_NONE, deps = MF_NONE, fams = MF_NONE, pkgs = MF_NONE;
+    char rescap_pre[32] = "rescap:";
     Arena* arena = src->arena;
     xml_walk(x, xn, arena, [&](const MsixElem* e) {
         const char* L = e->local;
+        if (!e->depth) {
+            for (u32 i = 0; i < e->attr_count; ++i)
+                if (!strncmp(e->attrs[i].name, "xmlns:", 6) && strstr(e->attrs[i].value, "restrictedcapabilities"))
+                    snprintf(rescap_pre, sizeof(rescap_pre), "%s:", e->attrs[i].name + 6);
+        }
         const bool top = !strcmp(e->parent, "Package") || !strcmp(e->parent, "Bundle");
         if (!strcmp(L, "Identity") && top) {
             static const char* const keys[] = { "Name", "Publisher", "Version", "ProcessorArchitecture", "ResourceId" };
@@ -239,8 +262,7 @@ bool man_msix(const MfSource* src, MfDoc* doc) {
                      !strcmp(L, "MainPackageDependency") ? " (main package)" : "");
         } else if (!strcmp(e->parent, "Capabilities") && attr(e, "Name")) {
             if (caps == MF_NONE) caps = mf_list(doc, s, "capabilities");
-            const char* pre = strchr(e->name, ':') ? e->name : nullptr;
-            const bool restricted = pre && !strncmp(e->name, "rescap:", 7);
+            const bool restricted = !strncmp(e->name, rescap_pre, strlen(rescap_pre));
             mf_itemf(doc, caps, "%s%s%s", attr(e, "Name"), restricted ? " (restricted)" : "",
                      !strcmp(L, "DeviceCapability") ? " (device)" : "");
         } else if (!strcmp(L, "Application") && !strcmp(e->parent, "Applications")) {

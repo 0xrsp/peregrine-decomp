@@ -4,6 +4,7 @@
 #include "fmt/installer/nsis.h"
 #include "fmt/mf.h"
 #include "core/arena.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -47,25 +48,34 @@ bool section_at(const NsisScript* s, u32 k, NsSection* o) {
     return true;
 }
 
+void append_fmt(char* out, u32 cap, u32* n, const char* fmt, ...) {
+    if (*n + 1 >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(out + *n, cap - *n, fmt, ap);
+    va_end(ap);
+    if (k > 0) *n = (u32)k < cap - *n ? *n + (u32)k : cap - 1;
+}
+
 void section_flags(u32 f, bool uninst, char* out, u32 cap) {
     static const char* names[] = { "selected", "group", "group end", "bold", "read-only", "expand", "partially selected",
                                    "toggled", "name changed" };
     u32 n = 0;
-    out[0] = 0;
-    if (uninst) n += (u32)snprintf(out + n, cap - n, "uninstaller");
-    else if (!(f & 1)) n += (u32)snprintf(out + n, cap - n, "unselected");
-    for (u32 b = 0; b < 9 && n < cap; ++b)
-        if (f & (1u << b)) n += (u32)snprintf(out + n, cap - n, "%s%s", n ? ", " : "", names[b]);
+    if (cap) out[0] = 0;
+    if (uninst) append_fmt(out, cap, &n, "uninstaller");
+    else if (!(f & 1)) append_fmt(out, cap, &n, "unselected");
+    for (u32 b = 0; b < 9 && n + 1 < cap; ++b)
+        if (f & (1u << b)) append_fmt(out, cap, &n, "%s%s", n ? ", " : "", names[b]);
 }
 
 void type_names(const NsisScript* s, u32 mask, char* out, u32 cap) {
     u32 n = 0;
-    out[0] = 0;
+    if (cap) out[0] = 0;
     char buf[256];
-    for (u32 b = 0; b < 32 && n < cap; ++b)
+    for (u32 b = 0; b < 32 && n + 1 < cap; ++b)
         if ((mask & (1u << b)) && s->install_types[b]) {
             nsis_string(s, s->install_types[b], buf, sizeof(buf));
-            n += (u32)snprintf(out + n, cap - n, "%s%s", n ? ", " : "", buf);
+            append_fmt(out, cap, &n, "%s%s", n ? ", " : "", buf);
         }
     if (!n) snprintf(out, cap, "-");
 }
@@ -131,10 +141,12 @@ bool action_text(const NsisScript* s, u32 i, u8* kind, char* out, u32 cap) {
         while (first > 0 && i - first < 32 && s->entries[first - 1].op == NSO_PUSHPOP && !s->entries[first - 1].p[1] &&
                !s->entries[first - 1].p[2])
             --first;
-        u32 n = (u32)snprintf(out, cap, "%s::%s", dll, b);
-        for (u32 k = i; k > first && n < cap; --k) {
+        u32 n = 0;
+        if (cap) out[0] = 0;
+        append_fmt(out, cap, &n, "%s::%s", dll, b);
+        for (u32 k = i; k > first && n + 1 < cap; --k) {
             nsis_string(s, s->entries[k - 1].p[0], c, sizeof(c));
-            n += (u32)snprintf(out + n, cap - n, " %s", c);
+            append_fmt(out, cap, &n, " %s", c);
         }
         return true;
     }

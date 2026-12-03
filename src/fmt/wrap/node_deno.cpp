@@ -10,6 +10,7 @@
 //   Deno 1.x: appended eszip + metadata with the trailer "d3n0l4nd" + u64 BE eszip pos + u64 BE metadata pos:
 //     listed raw ("payload found, layout unknown"), the eszip format is not decoded.
 #include "fmt/wrap/node_wrap.h"
+#include "fmt/elf.h"
 #include "core/arena.h"
 #include "core/json.h"
 #include <stdio.h>
@@ -39,21 +40,30 @@ bool is_new_layout(const u8* d, u64 n) {
     return ml <= n - 24 && d[16] == '{';
 }
 
-bool deno_probe(CtProbeIn* in, CtSpan* out) {
-    const u8* d;
-    u64 n;
-    const bool found = ct_find_resource(in, 10 /* RT_RCDATA */, nullptr, 0, "D3N0L4ND", &d, &n) ||
-                       ct_find_section(in, "d3n0l4nd", &d, &n) || ct_find_section(in, "__SUI,__d3n0l4nd", &d, &n) ||
-                       ct_find_section(in, "__d3n0l4nd", &d, &n);
-    if (found && is_new_layout(d, n)) {
-        out->data = d;
-        out->size = n;
-        snprintf(out->version, sizeof(out->version), "2.x");
-        return true;
+bool deno_elf_note(CtProbeIn* in, const u8** data, u64* size) {
+    const Image* img = in->img;
+    if (!img || !img->elf) return false;
+    for (u32 i = 0; i < img->elf->section_count; ++i) {
+        const ElfSection& s = img->elf->sections[i];
+        if (s.type != 7 /* SHT_NOTE */ || s.offset >= in->size || s.size > in->size - s.offset) continue;
+        const u8* p = in->file + s.offset;
+        u64 q = 0;
+        while (s.size - q >= 12) {
+            const u32 namesz = node_rd32(p + q), descsz = node_rd32(p + q + 4);
+            const u64 name_off = q + 12, desc_off = name_off + ((namesz + 3ull) & ~3ull);
+            if (desc_off > s.size || descsz > s.size - desc_off) break;
+            if (namesz >= 8 && (!memcmp(p + name_off, "d3n0l4nd", 8) || !memcmp(p + name_off, "D3N0L4ND", 8))) {
+                *data = p + desc_off;
+                *size = descsz;
+                return true;
+            }
+            q = desc_off + ((descsz + 3ull) & ~3ull);
+        }
     }
-    // Deno 1.x trailer at the end of the file.
-    const u8* f = in->file;
-    const u64 s = in->size;
+    return false;
+}
+
+bool deno_probe_legacy(const u8* f, u64 s, CtSpan* out) {
     if (s < 24 || memcmp(f + s - 24, MAGIC, 8)) return false;
     const u64 eszip = be64(f + s - 16), meta = be64(f + s - 8);
     if (eszip >= s - 24 || meta >= s - 24 || meta < eszip) return false;
@@ -63,13 +73,31 @@ bool deno_probe(CtProbeIn* in, CtSpan* out) {
     return true;
 }
 
+bool deno_probe(CtProbeIn* in, CtSpan* out) {
+    const u8* d;
+    u64 n;
+    const bool found = ct_find_resource(in, 10 /* RT_RCDATA */, nullptr, 0, "D3N0L4ND", &d, &n) ||
+                       ct_find_section(in, "d3n0l4nd", &d, &n) || ct_find_section(in, "__SUI,__d3n0l4nd", &d, &n) ||
+                       ct_find_section(in, "__d3n0l4nd", &d, &n) || deno_elf_note(in, &d, &n);
+    if (found && is_new_layout(d, n)) {
+        out->data = d;
+        out->size = n;
+        snprintf(out->version, sizeof(out->version), "2.x");
+        return true;
+    }
+    // Deno 1.x trailer at the end of the file (or before Authenticode cert table).
+    if (deno_probe_legacy(in->file, in->size, out)) return true;
+    const u64 se = ct_pe_signed_end(in->file, in->size);
+    return se < in->size && deno_probe_legacy(in->file, se, out);
+}
+
 struct DenoWalk {
     const JsonDoc* j;
     const u8* d;
     u64 data_off, data_len;
     NodeListBuf* out;
     DenoInfo* info;
-    char path[1024];
+    char path[4096];
 };
 
 bool span_of(const JsonDoc* j, u32 node, u64 data_len, u64* off, u64* len) {
@@ -79,7 +107,7 @@ bool span_of(const JsonDoc* j, u32 node, u64 data_len, u64* off, u64* len) {
 }
 
 void add_file(DenoWalk* w, u32 plen, u64 off, u64 len, const char* suffix, const char* label) {
-    char p[1100];
+    char p[4200];
     const int pl = snprintf(p, sizeof(p), "%.*s%s", (int)plen, w->path, suffix);
     if (pl <= 0 || (u32)pl >= sizeof(p)) return;
     const u8* b = w->d + w->data_off + off;
@@ -111,16 +139,25 @@ void walk(DenoWalk* w, u32 entries, u32 plen, u32 depth) {
         } else if (!strcmp(kind, "File")) {
             u64 off = 0, sz = 0;
             ++w->info->files;
+            bool any_span = false;
             if (span_of(j, json_get(j, inner, "o"), w->data_len, &off, &sz)) {
                 add_file(w, len, off, sz, "", nullptr);
-                if (span_of(j, json_get(j, inner, "m"), w->data_len, &off, &sz))
-                    add_file(w, len, off, sz, ".transpiled.js", "transpiled module");
-                if (span_of(j, json_get(j, inner, "s"), w->data_len, &off, &sz))
-                    add_file(w, len, off, sz, ".map", "source map");
-            } else if (json_u64(j, json_get(j, inner, "offset"), &off) && json_u64(j, json_get(j, inner, "len"), &sz) &&
-                       off <= w->data_len && sz <= w->data_len - off) {
+                any_span = true;
+            }
+            if (span_of(j, json_get(j, inner, "m"), w->data_len, &off, &sz)) {
+                add_file(w, len, off, sz, any_span ? ".transpiled.js" : "", "transpiled module");
+                any_span = true;
+            }
+            if (span_of(j, json_get(j, inner, "s"), w->data_len, &off, &sz)) {
+                add_file(w, len, off, sz, ".map", "source map");
+                any_span = true;
+            }
+            if (!any_span && json_u64(j, json_get(j, inner, "offset"), &off) && json_u64(j, json_get(j, inner, "len"), &sz) &&
+                off <= w->data_len && sz <= w->data_len - off) {
                 add_file(w, len, off, sz, "", nullptr);
-            } else {
+                any_span = true;
+            }
+            if (!any_span) {
                 node_add(w->out, w->path, len, 0, 0, 0, CE_UNSUPPORTED, nullptr, "data outside the file section");
             }
         } else if (!strcmp(kind, "Symlink")) {
@@ -128,6 +165,21 @@ void walk(DenoWalk* w, u32 entries, u32 plen, u32 depth) {
             node_add(w->out, w->path, len, 0, 0, 0, CE_UNSUPPORTED, nullptr, "symlink");
         }
     }
+}
+
+bool is_deno_vfs(const JsonDoc* j) {
+    if (json_kind(j, 0) == JSON_ARRAY) {
+        const u32 c = json_node(j, 0)->first;
+        if (c == JSON_NONE) return true;
+        if (json_kind(j, c) != JSON_OBJECT || !json_node(j, c)->count) return false;
+        const char* k = json_key(j, json_node(j, c)->first);
+        return !strcmp(k, "Dir") || !strcmp(k, "File") || !strcmp(k, "Symlink");
+    }
+    if (json_kind(j, 0) == JSON_OBJECT) {
+        return json_kind(j, json_get(j, 0, "entries")) == JSON_ARRAY ||
+               json_kind(j, json_get(j, 0, "e")) == JSON_ARRAY;
+    }
+    return false;
 }
 
 bool deno_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {
@@ -152,14 +204,17 @@ bool deno_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, 
     u64 p = 16 + info->meta_len;
     if (n - 8 - p >= 8) {
         const u64 npm = node_rd64(d + p);
-        if (npm <= n - 8 - p - 8) info->npm_len = npm;
+        if (npm <= n - 8 - p - 8) {
+            info->npm_len = npm;
+            p += 8 + npm;
+        }
     }
-    // The VFS section: u64 L + '[' / '{' ... + u64 F with F bytes reaching exactly ... the end, or followed by more
-    // sections; take the first position whose chain fits and whose JSON parses.
+    // The VFS section: u64 L + '[' / '{' ... + u64 F with F bytes reaching the end or more sections;
+    // validate that the parsed JSON actually matches a Deno VFS structure.
     bool found = false;
     JsonDoc j = {};
     u32 attempts = 0;
-    for (u64 q = p; !found && q + 16 <= n - 8 && attempts < 32; ++q) {
+    for (u64 q = p; !found && q + 16 <= n - 8 && attempts < 128; ++q) {
         const u8 c = d[q + 8];
         if (c != '[' && c != '{') continue;
         const u64 vl = node_rd64(d + q);
@@ -170,7 +225,11 @@ bool deno_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, 
         const u64 fl = node_rd64(d + fpos);
         if (fl > n - 8 - fpos - 8) continue;
         ++attempts;
-        if (vl > 0xFFFFFFFFull || !json_parse(&j, (const char*)d + q + 8, (u32)vl)) { json_free(&j); j = {}; continue; }
+        if (vl > 0xFFFFFFFFull || !json_parse(&j, (const char*)d + q + 8, (u32)vl) || !is_deno_vfs(&j)) {
+            json_free(&j);
+            j = {};
+            continue;
+        }
         info->vfs_off = q + 8;
         info->vfs_len = vl;
         info->data_off = fpos + 8;
@@ -241,8 +300,10 @@ bool deno_manifest(const MfSource* src, MfDoc* doc) {
                     if (k == JSON_ARRAY) {
                         char buf[512] = {};
                         u32 o = 0;
-                        for (u32 x = json_node(&j, c)->first; x != JSON_NONE && o + 2 < sizeof(buf); x = json_node(&j, x)->next)
-                            o += snprintf(buf + o, sizeof(buf) - o, "%s%s", o ? ", " : "", json_str(&j, x));
+                        for (u32 x = json_node(&j, c)->first; x != JSON_NONE && o + 2 < sizeof(buf); x = json_node(&j, x)->next) {
+                            const int k = snprintf(buf + o, sizeof(buf) - o, "%s%s", o ? ", " : "", json_str(&j, x));
+                            if (k > 0) o = (u32)k < sizeof(buf) - o ? o + (u32)k : (u32)sizeof(buf) - 1;
+                        }
                         mf_itemf(doc, li, "%s: [%s]", json_key(&j, c), buf);
                     } else {
                         mf_itemf(doc, li, "%s: %s", json_key(&j, c), k == JSON_TRUE ? "true" : json_str(&j, c));

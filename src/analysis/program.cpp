@@ -39,33 +39,63 @@ static void find_payloads(Program* p, const LoadOptions* opts) {
     p->payload_count = count;
 }
 
+static const char* demangle_display(Program* p, const char* name, bool windows, char* buf, u32 cap) {
+    if (!name || !name[0]) return name;
+    const DemangleKind k = demangle_kind(name);
+    if (k == DEM_NONE || (k == DEM_MSVC_C && !windows)) return name;
+    if (!demangle(name, buf, cap, DEM_NAME_ONLY | DEM_TRUNCATE) || !buf[0]) return name;
+    if (!strcmp(buf, name)) return name;
+    const char* d = arena_strdup(&p->arena, buf, strlen(buf));
+    return d ? d : name;
+}
+
 static void build_symbols(Program* p) {
-    const Image* img = &p->img;
+    Image* img = &p->img;
+    // x86 C decorations (_f@8) only mean something in Windows binaries; elsewhere '@' is a symbol version.
+    const Format f = img->format;
+    const bool windows = f == FMT_PE || f == FMT_COFF_OBJ || f == FMT_TE;
+    char buf[1024];
+    for (u32 i = 0; i < img->export_count; ++i) {
+        Export* e = &img->exports[i];
+        if (!e->display && e->name) e->display = demangle_display(p, e->name, windows, buf, sizeof(buf));
+    }
+    for (u32 i = 0; i < img->import_count; ++i) {
+        Import* im = &img->imports[i];
+        if (!im->display && im->name && !im->by_ordinal)
+            im->display = demangle_display(p, im->name, windows, buf, sizeof(buf));
+    }
     const u32 cap = img->import_count + img->export_count + img->sym_count + 1;
     p->syms = arena_push_array<Symbol>(&p->arena, cap);
-    if (!p->syms) return;
+    if (!p->syms) {
+        demangle_thread_release();
+        return;
+    }
     u32 n = 0;
     if (img->entry != RVA_NONE) p->syms[n++] = { img->entry, SYM_ENTRY, "entry" };
     for (u32 i = 0; i < img->export_count; ++i) {
         const Export* e = &img->exports[i];
         if (e->rva == RVA_NONE) continue;
         const char* name = e->name;
+        const char* display = e->display;
         if (!name) {
             char tmp[32];
             const int len = snprintf(tmp, sizeof(tmp), "ord_%u", e->ordinal);
             name = arena_strdup(&p->arena, tmp, (u64)len);
+            display = name;
         }
-        p->syms[n++] = { e->rva, SYM_EXPORT, name };
+        p->syms[n++] = { e->rva, SYM_EXPORT, name, display };
     }
     for (u32 i = 0; i < img->import_count; ++i) {
         const Import* im = &img->imports[i];
         const char* name = im->name;
+        const char* display = im->display;
         if (!name || im->by_ordinal) {
             char tmp[300];
             const int len = snprintf(tmp, sizeof(tmp), "%s#%u", im->dll, im->ordinal);
             name = arena_strdup(&p->arena, tmp, (u64)(len < (int)sizeof(tmp) ? len : (int)sizeof(tmp) - 1));
+            display = name;
         }
-        p->syms[n++] = { im->iat, SYM_IMPORT, name };
+        p->syms[n++] = { im->iat, SYM_IMPORT, name, display };
     }
     for (u32 i = 0; i < img->sym_count; ++i) {
         const ImgSym* s = &img->syms[i];
@@ -82,15 +112,19 @@ void program_demangle_symbols(Program* p) {
     const Format f = p->img.format;
     const bool windows = f == FMT_PE || f == FMT_COFF_OBJ || f == FMT_TE;
     char buf[1024];
+    for (u32 i = 0; i < p->img.export_count; ++i) {
+        Export* e = &p->img.exports[i];
+        if (!e->display && e->name) e->display = demangle_display(p, e->name, windows, buf, sizeof(buf));
+    }
+    for (u32 i = 0; i < p->img.import_count; ++i) {
+        Import* im = &p->img.imports[i];
+        if (!im->display && im->name && !im->by_ordinal)
+            im->display = demangle_display(p, im->name, windows, buf, sizeof(buf));
+    }
     for (u32 i = 0; i < p->sym_count; ++i) {
         Symbol* s = &p->syms[i];
         if (s->display) continue;
-        s->display = s->name;
-        const DemangleKind k = demangle_kind(s->name);
-        if (k == DEM_NONE || (k == DEM_MSVC_C && !windows)) continue;
-        if (!demangle(s->name, buf, sizeof(buf), DEM_NAME_ONLY | DEM_TRUNCATE) || !buf[0]) continue;
-        if (!strcmp(buf, s->name)) continue;
-        if (const char* d = arena_strdup(&p->arena, buf, strlen(buf))) s->display = d;
+        s->display = demangle_display(p, s->name, windows, buf, sizeof(buf));
     }
     demangle_thread_release();      // program loads run on short-lived worker threads
 }

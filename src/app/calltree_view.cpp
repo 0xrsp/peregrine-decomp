@@ -156,7 +156,8 @@ static bool fill_refs(CgLayout* l, const Analysis* a) {
         const ProxNode& n = g.nodes[i];
         const char* nm = nullptr;
         if (n.kind == PX_FUNC) nm = db ? db_func_name(db, a, n.id, name, sizeof(name)) : an_func_name(a, n.id, name, sizeof(name));
-        else if (n.kind == PX_IMPORT && a->prog->img.imports[n.id].name) nm = a->prog->img.imports[n.id].name;
+        else if (n.kind == PX_IMPORT && a->prog->img.imports[n.id].name && !a->prog->img.imports[n.id].by_ordinal)
+            nm = import_display_name(&a->prog->img.imports[n.id]);
         else nm = db ? db_name_at(db, a, n.rva, name, sizeof(name)) : an_name_at(a, n.rva, name, sizeof(name));
         if (!nm) { snprintf(name, sizeof(name), "data_%llX", (unsigned long long)program_va(a->prog, n.rva)); nm = name; }
         if (n.kind == PX_STRING) {

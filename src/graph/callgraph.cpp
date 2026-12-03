@@ -200,7 +200,7 @@ const char* cg_node_name(const CallGraph* cg, const Analysis* a, u32 node, char*
     if (node < cg->func_count) return an_func_name(a, node, buf, cap);
     if (node >= cg->node_count) return "?";
     const Import& im = a->prog->img.imports[node - cg->func_count];
-    if (im.name && !im.by_ordinal) return im.name;
+    if (im.name && !im.by_ordinal) return import_display_name(&im);
     snprintf(buf, cap, "%s#%u", im.dll ? im.dll : "?", im.ordinal);
     return buf;
 }

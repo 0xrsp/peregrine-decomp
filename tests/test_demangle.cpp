@@ -3,6 +3,7 @@
 // Rust legacy / C decoration cases, a mutation fuzz pass (never crash or hang) and a throughput measurement.
 #include "test.h"
 #include "analysis/names.h"
+#include "api/api.h"
 #include "core/timer.h"
 #include "demangle/demangle.h"
 #include <windows.h>
@@ -371,6 +372,82 @@ TEST(test_demangle_program, "demangle program symbols") {
     names_free(&x);
     analysis_free(&a);
     program_close(&p);
+}
+
+// Imports and exports carry precomputed demangled display names; `imports` / `exports` display them, accept either
+// form in filters, and include raw names with --mangled or --json.
+TEST(test_demangle_imports_exports, "demangle imports and exports") {
+    CmdCtx ctx;
+    ctx_init(&ctx, SRC_CLI);
+    char path[1024], err[256];
+    if (!ctx_open(&ctx, fixture_path("libfxcpp_x64.so", path, sizeof(path)), nullptr, false, err, sizeof(err))) {
+        CHECKF(false, "%s: %s", path, err);
+        ctx_close(&ctx);
+        return;
+    }
+    ctx.db_path[0] = 0;
+    const Image* img = &ctx.prog->img;
+    u32 imp_dem = 0, exp_dem = 0;
+    for (u32 i = 0; i < img->import_count; ++i) {
+        const Import& im = img->imports[i];
+        if (!im.by_ordinal && im.name) {
+            CHECK(im.display != nullptr);
+            imp_dem += im.display != im.name;
+        }
+    }
+    for (u32 i = 0; i < img->export_count; ++i) {
+        const Export& e = img->exports[i];
+        if (e.name) {
+            CHECK(e.display != nullptr);
+            exp_dem += e.display != e.name;
+        }
+    }
+    CHECKF(imp_dem >= 4 && exp_dem >= 10, "%u demangled imports, %u demangled exports", imp_dem, exp_dem);
+
+    auto run_cmd = [&](const char* line, bool json, CmdOut* o) {
+        out_init(o, json, ctx.out_cap);
+        return cmd_run_line(&ctx, line, o);
+    };
+    CmdOut o;
+    CHECK(run_cmd("imports __class_type_info", false, &o) &&
+          strstr(o.buf.data, "vtable for __cxxabiv1::__class_type_info") &&
+          !strstr(o.buf.data, "_ZTVN10__cxxabiv117__class_type_infoE"));
+    out_free(&o);
+    CHECK(run_cmd("imports _ZTVN10__cxxabiv117__class_type_infoE --mangled", false, &o) &&
+          strstr(o.buf.data, "vtable for __cxxabiv1::__class_type_info") &&
+          strstr(o.buf.data, "[_ZTVN10__cxxabiv117__class_type_infoE]"));
+    out_free(&o);
+    CHECK(run_cmd("imports __class_type_info --json", true, &o) &&
+          strstr(o.buf.data, "\"name\":\"vtable for __cxxabiv1::__class_type_info\"") &&
+          strstr(o.buf.data, "\"mangled\":\"_ZTVN10__cxxabiv117__class_type_infoE\""));
+    out_free(&o);
+    CHECK(run_cmd("exports FxRect::~FxRect", false, &o) &&
+          strstr(o.buf.data, "FxRect::~FxRect") && !strstr(o.buf.data, "_ZN6FxRect"));
+    out_free(&o);
+    CHECK(run_cmd("exports _ZN6FxRect --mangled", false, &o) &&
+          strstr(o.buf.data, "FxRect::~FxRect") && strstr(o.buf.data, "[_ZN6FxRect"));
+    out_free(&o);
+    CHECK(run_cmd("exports FxRect::~FxRect --json", true, &o) &&
+          strstr(o.buf.data, "\"name\":\"FxRect::~FxRect\"") && strstr(o.buf.data, "\"mangled\":\"_ZN6FxRect"));
+    out_free(&o);
+    ctx_close(&ctx);
+
+    // MSVC C++ imports (PE): demangled in-place by program_demangle_symbols, plain C names unchanged.
+    Program mp = {};
+    CHECK(arena_init(&mp.arena, 1 * MiB));
+    mp.img.format = FMT_PE;
+    Import imps[3] = {
+        { 0x1000, "gpgmepp.dll", "?clearSigningKeys@Context@GpgME@@QEAAXXZ", 0, 0, 0, nullptr, nullptr },
+        { 0x1008, "gpgmepp.dll", "??1KeyListResult@GpgME@@QEAA@XZ", 0, 0, 0, nullptr, nullptr },
+        { 0x1010, "KERNEL32.dll", "CreateFileW", 0, 0, 0, nullptr, nullptr },
+    };
+    mp.img.imports = imps;
+    mp.img.import_count = 3;
+    program_demangle_symbols(&mp);
+    CHECK(imps[0].display && !strcmp(imps[0].display, "GpgME::Context::clearSigningKeys"));
+    CHECK(imps[1].display && !strcmp(imps[1].display, "GpgME::KeyListResult::~KeyListResult"));
+    CHECK(imps[2].display == imps[2].name);
+    arena_free(&mp.arena);
 }
 
 // Mutates corpus names (byte flips, splices, duplication, truncation, deep nesting) and demangles each with

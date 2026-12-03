@@ -84,14 +84,18 @@ struct Import {
     u8 by_ordinal;
     u8 delayed;                     // from the delay-load directory (the slot holds a stub until first call)
     const char* version;            // ELF symbol version ("GLIBC_2.2.5"), null otherwise
+    const char* display;            // demangled name for display (DEM_NAME_ONLY); == name when not mangled, null if unnamed
 };
+inline const char* import_display_name(const Import* im) { return im->display ? im->display : im->name; }
 
 struct Export {
     Rva rva;                        // RVA_NONE for forwarders
     const char* name;               // null for ordinal-only exports
     const char* forward;            // "DLL.Function" or null
     u16 ordinal;
+    const char* display;            // demangled name for display (DEM_NAME_ONLY); == name when not mangled, null if unnamed
 };
+inline const char* export_display_name(const Export* e) { return e->display ? e->display : e->name; }
 
 // x64 exception directory entry (.pdata). Chained entries (UNW_FLAG_CHAININFO) describe a chunk of the function
 // whose primary entry starts at `root`; for primary entries root == begin.

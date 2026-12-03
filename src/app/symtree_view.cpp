@@ -112,7 +112,8 @@ static void rebuild(const Session* s) {
         const Import& im = img->imports[i];
         char ord[32];
         snprintf(ord, sizeof(ord), "#%u", im.ordinal);
-        vec_push(&s_t.items[SC_IMPORTS], SymItem{ im.iat, add_str(im.name ? im.name : ord), add_str(im.dll ? im.dll : "?"), false });
+        const char* iname = (im.by_ordinal || !im.name) ? ord : import_display_name(&im);
+        vec_push(&s_t.items[SC_IMPORTS], SymItem{ im.iat, add_str(iname), add_str(im.dll ? im.dll : "?"), false });
     }
     for (u32 i = 0; i < a->dynimport_count; ++i) {      // GetProcAddress & co.: one group after the DLLs
         const DynImport& di = a->dynimports[i];
@@ -125,7 +126,7 @@ static void rebuild(const Session* s) {
         if (e.rva == RVA_NONE) continue;
         char ord[32];
         snprintf(ord, sizeof(ord), "#%u", e.ordinal);
-        vec_push(&s_t.items[SC_EXPORTS], SymItem{ e.rva, add_str(e.name ? pretty(e.name, dem, sizeof(dem)) : ord), 0, false });
+        vec_push(&s_t.items[SC_EXPORTS], SymItem{ e.rva, add_str(e.name ? export_display_name(&e) : ord), 0, false });
     }
     const Vec<UserRec>& un = s->db.tables[UT_NAME];
     for (u32 i = 0; i < un.count; ++i)

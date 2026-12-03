@@ -6,6 +6,7 @@
 #include "app/theme.h"
 #include "app/ui.h"
 #include "core/vec.h"
+#include "demangle/demangle.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <stdio.h>
@@ -212,6 +213,26 @@ static void draw_segments(Doc* d) {
     ImGui::End();
 }
 
+// Demangles a dynamic import name for display; returns `name` unchanged when not mangled.
+static const char* demangle_dyn_name(const char* name, bool windows, char* buf, u32 cap) {
+    if (!name || !name[0]) return name;
+    const DemangleKind k = demangle_kind(name);
+    if (k == DEM_NONE || (k == DEM_MSVC_C && !windows)) return name;
+    if (demangle(name, buf, cap, DEM_NAME_ONLY | DEM_TRUNCATE) && buf[0]) return buf;
+    return name;
+}
+
+// On hover over a demangled row, show the full signature (when longer) and the raw mangled name.
+static void mangled_tooltip(const char* raw, const char* disp) {
+    if (!raw || !disp || disp == raw || !strcmp(raw, disp)) return;
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) return;
+    char full[512];
+    if (demangle(raw, full, sizeof(full), DEM_TRUNCATE) && full[0] && strcmp(full, disp))
+        ImGui::SetTooltip("%s\n%s", full, raw);
+    else
+        ImGui::SetTooltip("%s", raw);
+}
+
 static void draw_imports(Doc* d) {
     if (!ui_begin_panel(PANEL_IMPORTS)) return;
     const Session* s = d ? d->ses : nullptr;
@@ -223,29 +244,35 @@ static void draw_imports(Doc* d) {
             const u8 w[] = { (u8)(addr_digits(s) + 1), 16, 0 };
             table_setup(cols, w, 3, 2);
             ImGui::PushFont(ui_mono(), 0.0f);
+            const Format fmt = s->prog.img.format;
+            const bool windows = fmt == FMT_PE || fmt == FMT_COFF_OBJ || fmt == FMT_TE;
             u32 row = 0;                // not clipped (imports are few): the count is known after the loop
             for (u32 i = 0; i < s->prog.img.import_count; ++i) {
                 const Import* im = &s->prog.img.imports[i];
-                const char* name = im->name ? im->name : "";
-                if (!s_imp_filter.PassFilter(name) && !s_imp_filter.PassFilter(im->dll)) continue;
+                const char* dll = im->dll ? im->dll : "";
+                char ord[16];
+                const bool by_ord = im->by_ordinal || !im->name;
+                const char* raw = by_ord ? "" : im->name;
+                const char* disp = by_ord ? (snprintf(ord, sizeof(ord), "#%u", im->ordinal), ord) : import_display_name(im);
+                if (!s_imp_filter.PassFilter(disp) && (!raw[0] || disp == raw || !s_imp_filter.PassFilter(raw)) && !s_imp_filter.PassFilter(dll)) continue;
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 char addr[24];
                 snprintf(addr, sizeof(addr), "%0*llX", addr_digits(s), (unsigned long long)ui_va(im->iat));
                 // Selecting an import puts the cursor on its IAT slot: the Xrefs panel lists its callers.
                 const u32 ev = list_row(l, row++, addr);
+                if (!by_ord) mangled_tooltip(raw, disp);
                 if (ev & RF_SELECTED) ui_select(im->iat);
                 if (ev & RF_OPEN) { ui_select(im->iat); ui_focus_panel(PANEL_XREFS); }
                 if (ev & RF_COPY) {
                     char text[600];
-                    snprintf(text, sizeof(text), "%s!%s", im->dll, name);
+                    snprintf(text, sizeof(text), "%s!%s", dll, disp);
                     ui_copy_text(text);
                 }
                 ImGui::TableNextColumn();
-                ImGui::TextUnformatted(im->dll);
+                ImGui::TextUnformatted(dll);
                 ImGui::TableNextColumn();
-                if (im->by_ordinal || !im->name) ImGui::Text("#%u", im->ordinal);
-                else ImGui::TextUnformatted(name);
+                ImGui::TextUnformatted(disp);
             }
             // Functions looked up at run time (GetProcAddress, export hashes), at the global holding the pointer.
             for (u32 i = 0; s->an && i < s->an->dynimport_count; ++i) {
@@ -253,16 +280,17 @@ static void draw_imports(Doc* d) {
                 if (!dynimport_is_function(di)) continue;
                 const char* shown = dynimport_lib(di);
                 const char* lib = shown ? shown : "?";
-                char name[300];
-                if (di.name) snprintf(name, sizeof(name), "%s", di.name);
-                else snprintf(name, sizeof(name), "#%u", di.ordinal);
-                if (!s_imp_filter.PassFilter(name) && !s_imp_filter.PassFilter(lib)) continue;
+                char dem[512], ord[16];
+                const char* raw = di.name ? di.name : "";
+                const char* disp = di.name ? demangle_dyn_name(di.name, windows, dem, sizeof(dem)) : (snprintf(ord, sizeof(ord), "#%u", di.ordinal), ord);
+                if (!s_imp_filter.PassFilter(disp) && (!raw[0] || disp == raw || !s_imp_filter.PassFilter(raw)) && !s_imp_filter.PassFilter(lib)) continue;
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 const Rva at = dynimport_addr(di);
                 char addr[24];
                 snprintf(addr, sizeof(addr), "%0*llX", addr_digits(s), (unsigned long long)ui_va(at));
                 const u32 ev = list_row(l, row++, addr);
+                if (di.name) mangled_tooltip(raw, disp);
                 if (ev & RF_SELECTED) ui_select(at);
                 if (ev & RF_OPEN) { ui_select(at); if (di.slot != RVA_NONE) ui_focus_panel(PANEL_XREFS); }
                 if (ev & RF_COPY) {
@@ -273,7 +301,7 @@ static void draw_imports(Doc* d) {
                 if (di.lib) ImGui::TextUnformatted(di.lib);
                 else ImGui::TextDisabled("%s", lib);
                 ImGui::TableNextColumn();
-                ImGui::TextUnformatted(name);
+                ImGui::TextUnformatted(disp);
                 ImGui::SameLine();
                 ImGui::TextDisabled("(run time)");
             }
@@ -302,8 +330,9 @@ static void draw_exports(Doc* d) {
             u32 row = 0;
             for (u32 i = 0; i < s->prog.img.export_count; ++i) {
                 const Export* e = &s->prog.img.exports[i];
-                const char* name = e->name ? e->name : "";
-                if (!s_exp_filter.PassFilter(name)) continue;
+                const char* raw = e->name ? e->name : "";
+                const char* disp = e->name ? export_display_name(e) : "";
+                if (!s_exp_filter.PassFilter(disp) && (disp == raw || !s_exp_filter.PassFilter(raw))) continue;
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 char addr[32];
@@ -315,14 +344,14 @@ static void draw_exports(Doc* d) {
                 if ((ev & (RF_CLICK | RF_OPEN)) && !e->forward) ui_navigate(e->rva);
                 if (ev & RF_COPY) {
                     char text[600];
-                    snprintf(text, sizeof(text), "%s %s", addr, e->forward ? e->forward : name);
+                    snprintf(text, sizeof(text), "%s %s", addr, e->forward ? e->forward : disp);
                     ui_copy_text(text);
                 }
                 ImGui::TableNextColumn();
                 ImGui::Text("%u", e->ordinal);
                 ImGui::TableNextColumn();
-                if (e->forward) ImGui::Text("%s -> %s", name, e->forward);
-                else ImGui::TextUnformatted(name);
+                if (e->forward) ImGui::Text("%s -> %s", disp, e->forward);
+                else ImGui::TextUnformatted(disp);
             }
             l->count = row;
             l->page = (u32)(ImGui::GetWindowHeight() / row_height());

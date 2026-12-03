@@ -1606,7 +1606,7 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
                 if (im.iat != r) continue;
                 pad(comment_col);
                 put(t, "; import ", 9, tok(LT_COMMENT));
-                if (im.name) putf(t, tok(LT_IMPORT), r, "%s!%s", im.dll ? im.dll : "?", im.name);
+                if (im.name && !im.by_ordinal) putf(t, tok(LT_IMPORT), r, "%s!%s", im.dll ? im.dll : "?", import_display_name(&im));
                 else putf(t, tok(LT_IMPORT), r, "%s#%u", im.dll ? im.dll : "?", im.ordinal);
                 if (im.delayed) put(t, " (delay-load)", 13, tok(LT_COMMENT));
                 break;

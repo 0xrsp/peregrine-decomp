@@ -2075,6 +2075,7 @@ static const Import* import_slot(OutState* O, Rva rva) { return import_at(O->dc,
 
 // An import as the listing shows it: C++ names demangled ("CMiniDumpComment::AppendComment"), others as they are.
 static const char* import_display(const Program* p, const Import& imp) {
+    if (imp.display && imp.display[0]) return imp.display;
     const Symbol* s = program_symbol_at(p, imp.iat);
     return s && s->kind == SYM_IMPORT && s->name == imp.name && s->display && s->display[0] ? s->display : imp.name;
 }

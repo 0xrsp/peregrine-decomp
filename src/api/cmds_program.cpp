@@ -184,18 +184,21 @@ CMD_REGISTER(s_segments);
 
 static const ArgDesc s_filter_args[] = {
     { "filter", ARG_STRING, ARGF_POSITIONAL, "Only items whose name contains this text (case-insensitive)" },
+    { "mangled", ARG_BOOL, 0, "Text output: also show the raw (mangled) name of demangled symbols (JSON always has it)" },
     PAGING_ARGS,
 };
 
 static bool cmd_imports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     const Image* img = &ctx->prog->img;
     const char* filter = arg_str(args, "filter");
+    const bool mangled = arg_bool(args, "mangled");
     Pager pg;
     pager_init(&pg, ctx, args);
     out_list_begin(o, "imports");
     for (u32 i = 0; i < img->import_count; ++i) {
         const Import* im = &img->imports[i];
-        if (!text_matches(im->name, filter) && !text_matches(im->dll, filter)) continue;
+        const char* disp = (!im->by_ordinal && im->name) ? import_display_name(im) : nullptr;
+        if (!text_matches(disp, filter) && !text_matches(im->name, filter) && !text_matches(im->dll, filter)) continue;
         if (!pager_take(&pg, o)) continue;
         out_obj_begin(o, nullptr);
         out_hex(o, "iat", ctx_va(ctx, im->iat));
@@ -206,7 +209,11 @@ static bool cmd_imports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             out_text(o, "#");
             out_u64(o, "ordinal", im->ordinal);
         } else {
-            out_str(o, "name", im->name);
+            out_str(o, "name", disp);
+            if (disp != im->name) {
+                out_json_str(o, "mangled", im->name);
+                if (mangled) out_text(o, "  [%s]", im->name);
+            }
         }
         if (im->delayed) out_text(o, "  (delay)");
         out_bool(o, "delayed", im->delayed != 0);
@@ -225,13 +232,15 @@ CMD_REGISTER(s_imports);
 static bool cmd_exports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     const Image* img = &ctx->prog->img;
     const char* filter = arg_str(args, "filter");
+    const bool mangled = arg_bool(args, "mangled");
     Pager pg;
     pager_init(&pg, ctx, args);
     out_list_begin(o, "exports");
     for (u32 i = 0; i < img->export_count; ++i) {
         const Export* e = &img->exports[i];
-        const char* name = e->name ? e->name : "";
-        if (!text_matches(name, filter)) continue;
+        const char* raw = e->name ? e->name : "";
+        const char* disp = e->name ? export_display_name(e) : "";
+        if (!text_matches(disp, filter) && !text_matches(raw, filter)) continue;
         if (!pager_take(&pg, o)) continue;
         out_obj_begin(o, nullptr);
         if (e->forward) out_text(o, "%-16s", "forward");
@@ -239,7 +248,11 @@ static bool cmd_exports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         out_text(o, "  ");
         out_u64(o, "ordinal", e->ordinal, 5);
         out_text(o, "  ");
-        out_str(o, "name", name);
+        out_str(o, "name", disp);
+        if (e->name && disp != e->name) {
+            out_json_str(o, "mangled", e->name);
+            if (mangled) out_text(o, "  [%s]", e->name);
+        }
         if (e->forward) {
             out_text(o, " -> ");
             out_str(o, "forward", e->forward);

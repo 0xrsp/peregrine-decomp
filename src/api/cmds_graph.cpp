@@ -521,7 +521,7 @@ static const char* prox_name(CmdCtx* ctx, const ProxNode& n, char* buf, u32 cap)
     if (n.kind == PX_FUNC) return db_func_name(ctx->db, a, n.id, buf, cap);
     if (n.kind == PX_IMPORT) {
         const Import& im = a->prog->img.imports[n.id];
-        if (im.name && !im.by_ordinal) return im.name;
+        if (im.name && !im.by_ordinal) return import_display_name(&im);
         snprintf(buf, cap, "%s#%u", im.dll ? im.dll : "?", im.ordinal);
         return buf;
     }

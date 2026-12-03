@@ -457,9 +457,9 @@ bool detach_mem_strings(Image* img, Arena* arena) {
         return *s != nullptr;
     };
     for (u32 i = 0; i < img->import_count; ++i)
-        if (!fix(&img->imports[i].dll) || !fix(&img->imports[i].name) || !fix(&img->imports[i].version)) return false;
+        if (!fix(&img->imports[i].dll) || !fix(&img->imports[i].name) || !fix(&img->imports[i].version) || !fix(&img->imports[i].display)) return false;
     for (u32 i = 0; i < img->export_count; ++i)
-        if (!fix(&img->exports[i].name) || !fix(&img->exports[i].forward)) return false;
+        if (!fix(&img->exports[i].name) || !fix(&img->exports[i].forward) || !fix(&img->exports[i].display)) return false;
     for (u32 i = 0; i < img->sym_count; ++i)
         if (!fix(&img->syms[i].name) || !fix(&img->syms[i].display)) return false;
     return true;

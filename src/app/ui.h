@@ -16,7 +16,7 @@ constexpr u32 HISTORY_MAX = 256;
 enum Panel : u8 {
     PANEL_FUNCTIONS, PANEL_STRINGS, PANEL_XREFS, PANEL_IMPORTS, PANEL_EXPORTS, PANEL_SEGMENTS, PANEL_BOOKMARKS,  // lists
     PANEL_SUMMARY, PANEL_HEX,
-    PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS,      // M5: graph_view.cpp, calltree_view.cpp (they Begin their windows)
+    PANEL_GRAPH, PANEL_CALLS,                       // M5: graph_view.cpp (CFG / Calls / Refs), calltree_view.cpp (Calls tree)
     PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES, PANEL_FRAME, PANEL_PROJECT,
     PANEL_MANIFEST, PANEL_METADATA,                 // managed formats: mg_ui.h (Members is PANEL_MEMBERS)
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
@@ -24,7 +24,7 @@ enum Panel : u8 {
     PANEL_NONE = 0xFF
 };
 inline bool panel_is_list(u8 p) { return p <= PANEL_BOOKMARKS; }
-inline bool panel_is_graph(u8 p) { return p == PANEL_GRAPH || p == PANEL_CALLGRAPH; }
+inline bool panel_is_graph(u8 p) { return p == PANEL_GRAPH; }
 inline bool panel_is_listing(u8 p) { return p >= PANEL_LISTING && p < PANEL_COUNT; }
 const char* panel_name(u8 p);           // ImGui window name ("Listing", "Listing 2", "Hex", ...)
 

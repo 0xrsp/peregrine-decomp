@@ -869,7 +869,14 @@ bool layout_graph(Layout* out, Arena* arena, const LayoutSize* sizes, u32 node_c
     c.p = params ? *params : layout_default_params();
     c.n = node_count;
     c.m = edge_count;
-    c.size = sizes;
+    if (c.p.horizontal) {
+        LayoutSize* tsz = alloc<LayoutSize>(arena, node_count);
+        if (!tsz) return false;
+        for (u32 i = 0; i < node_count; ++i) tsz[i] = { sizes[i].h, sizes[i].w };
+        c.size = tsz;
+    } else {
+        c.size = sizes;
+    }
     c.in = edges;
     c.eflag = alloc<u8>(arena, edge_count);
     out->nodes = alloc<LayoutRect>(arena, node_count);
@@ -907,6 +914,20 @@ bool layout_graph(Layout* out, Arena* arena, const LayoutSize* sizes, u32 node_c
     out->node_layer = alloc<u32>(arena, node_count);
     if (!out->points || !out->node_layer) return false;
     if (!route(&c, out)) return false;
+    if (c.p.horizontal) {
+        const f32 w = out->width;
+        out->width = out->height;
+        out->height = w;
+        for (u32 v = 0; v < node_count; ++v) {
+            const LayoutRect r = out->nodes[v];
+            out->nodes[v] = { r.y, r.x, r.h, r.w };
+        }
+        for (u32 i = 0; i < out->point_count; ++i) {
+            const LayoutPoint pt = out->points[i];
+            out->points[i] = { pt.y, pt.x };
+        }
+        out->horizontal = true;
+    }
     memcpy(out->node_layer, c.layer, (size_t)node_count * sizeof(u32));
     out->layer_count = c.K;
     out->dummy_count = c.vn - c.n;

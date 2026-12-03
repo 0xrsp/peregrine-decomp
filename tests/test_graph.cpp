@@ -46,18 +46,33 @@ static const char* layout_problem(const Layout* L, const LayoutSize* sizes, u32 
         const LayoutPoint* p = L->points + le.first_point;
         const LayoutRect& s = L->nodes[le.from];
         const LayoutRect& d = L->nodes[le.to];
-        if (fabsf(p[0].y - (s.y + s.h)) > EPS || p[0].x < s.x - EPS || p[0].x > s.x + s.w + EPS) {
-            snprintf(buf, cap, "edge %u (%u->%u) doesn't start on the source's bottom", e, le.from, le.to);
-            return buf;
-        }
         const LayoutPoint& q = p[le.point_count - 1];
-        if (fabsf(q.y - d.y) > EPS || q.x < d.x - EPS || q.x > d.x + d.w + EPS) {
-            snprintf(buf, cap, "edge %u (%u->%u) doesn't end on the target's top", e, le.from, le.to);
-            return buf;
-        }
-        if (p[le.point_count - 2].y > q.y + EPS) {
-            snprintf(buf, cap, "edge %u enters its target from below", e);
-            return buf;
+        if (!L->horizontal) {
+            if (fabsf(p[0].y - (s.y + s.h)) > EPS || p[0].x < s.x - EPS || p[0].x > s.x + s.w + EPS) {
+                snprintf(buf, cap, "edge %u (%u->%u) doesn't start on the source's bottom", e, le.from, le.to);
+                return buf;
+            }
+            if (fabsf(q.y - d.y) > EPS || q.x < d.x - EPS || q.x > d.x + d.w + EPS) {
+                snprintf(buf, cap, "edge %u (%u->%u) doesn't end on the target's top", e, le.from, le.to);
+                return buf;
+            }
+            if (p[le.point_count - 2].y > q.y + EPS) {
+                snprintf(buf, cap, "edge %u enters its target from below", e);
+                return buf;
+            }
+        } else {
+            if (fabsf(p[0].x - (s.x + s.w)) > EPS || p[0].y < s.y - EPS || p[0].y > s.y + s.h + EPS) {
+                snprintf(buf, cap, "edge %u (%u->%u) doesn't start on the source's right", e, le.from, le.to);
+                return buf;
+            }
+            if (fabsf(q.x - d.x) > EPS || q.y < d.y - EPS || q.y > d.y + d.h + EPS) {
+                snprintf(buf, cap, "edge %u (%u->%u) doesn't end on the target's left", e, le.from, le.to);
+                return buf;
+            }
+            if (p[le.point_count - 2].x > q.x + EPS) {
+                snprintf(buf, cap, "edge %u enters its target from the right", e);
+                return buf;
+            }
         }
         for (u32 i = 1; i < le.point_count; ++i) {
             if (fabsf(p[i].x - p[i - 1].x) > EPS && fabsf(p[i].y - p[i - 1].y) > EPS) {
@@ -156,6 +171,16 @@ TEST(test_layout_basic, "layout basics") {
     CHECK(layout_graph(&L2, &arena2, g.sizes, g.n, g.edges, g.m, 0, nullptr));
     CHECK(!memcmp(L.nodes, L2.nodes, g.n * sizeof(LayoutRect)));
     CHECK(L.point_count == L2.point_count && !memcmp(L.points, L2.points, L.point_count * sizeof(LayoutPoint)));
+    // Horizontal (left-to-right) layout on the same mixed graph.
+    arena_reset(&arena2);
+    LayoutParams hp = layout_default_params();
+    hp.horizontal = true;
+    Layout LH;
+    CHECK(layout_graph(&LH, &arena2, g.sizes, g.n, g.edges, g.m, 0, &hp));
+    CHECK(LH.horizontal);
+    char hbuf[160];
+    const char* hprob = layout_problem(&LH, g.sizes, g.n, g.edges, g.m, true, hbuf, sizeof(hbuf));
+    CHECKF(!hprob, "horizontal mixed: %s", hprob);
     arena_free(&arena2);
     arena_free(&arena);
 }
@@ -382,7 +407,11 @@ TEST(test_callgraph, "call graph") {
             if (sg.nodes[i] == fatal) has_fatal = sg.dist_down[i] == 1;
         }
         CHECK(has_main && has_fatal);
-        for (u32 i = 0; i < sg.edge_count; ++i) CHECK(sg.edges[i].from < sg.node_count && sg.edges[i].to < sg.node_count);
+        for (u32 i = 0; i < sg.edge_count; ++i) {
+            CHECK(sg.edges[i].from < sg.node_count && sg.edges[i].to < sg.node_count);
+            CHECK(sg.edge_sites[i] >= 1);
+        }
+        // Horizontal call-graph layout invariants.
         Layout L;
         LayoutSize sizes[64];
         for (u32 i = 0; i < sg.node_count; ++i) sizes[i] = { 120, 24 };
@@ -390,6 +419,19 @@ TEST(test_callgraph, "call graph") {
         char buf[160];
         const char* problem = layout_problem(&L, sizes, sg.node_count, sg.edges, sg.edge_count, true, buf, sizeof(buf));
         CHECKF(!problem, "%s call graph layout: %s", file, problem);
+        LayoutParams hp = layout_default_params();
+        hp.horizontal = true;
+        Layout LH;
+        CHECK(layout_graph(&LH, &arena, sizes, sg.node_count, sg.edges, sg.edge_count, NONE, &hp));
+        problem = layout_problem(&LH, sizes, sg.node_count, sg.edges, sg.edge_count, true, buf, sizeof(buf));
+        CHECKF(!problem, "%s horizontal call graph layout: %s", file, problem);
+
+        // Filtering out imports excludes ExitProcess from fx_die's neighbourhood.
+        if (die != NONE) {
+            CallSubgraph no_imp;
+            CHECK(callgraph_neighbourhood(&no_imp, &cg, die, 1, 2, 64, &arena, false));
+            for (u32 i = 0; i < no_imp.node_count; ++i) CHECK(!cg_is_import(&cg, no_imp.nodes[i]));
+        }
 
         arena_free(&arena);
         map_free(&map);

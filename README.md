@@ -60,8 +60,8 @@ override them), plus `peregrine-tests.exe`. Use the `debug` preset for a debug b
 ## Use
 
 **GUI**: `peregrine.exe [file]`, or open / drop files on the window. Each file gets a tab and is analysed in the
-background; panels (listing, graph, call graph, hex, decompiler, IL, types, stack frame, symbols, search, diff,
-project, ...) dock freely. Main keys — `F1` lists all of them:
+background; panels (listing, unified graph [CFG / calls / refs], hex, decompiler, IL, types, stack frame, symbols,
+search, diff, project, ...) dock freely. Main keys — `F1` lists all of them:
 
 | Key | Action |
 |---|---|

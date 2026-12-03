@@ -690,9 +690,13 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   functions alternate two steps (by function index, so neighbours differ), padding is the strongest, unexplored code
   bytes next, data / strings / imports / code outside functions share a middle step, .bss the faintest; header lines
   take their item's region, and the C mode shades a function's C text like its disassembly.
-- **Graph**: CFG of the current function. Layered layout (Sugiyama: cycle removal by DFS back edges, layer
-  assignment by longest path then network-simplex refinement, crossing reduction by barycenter sweeps,
-  Brandes-Köpf x coordinates), orthogonal edge routing; cached per function; ImDrawList with zoom / pan.
+- **Graph**: Unified graph panel (`app/graph_view.*`, `app/graph_canvas.*`) with three segmented modes — **CFG**
+  (control flow of the current function), **Calls** (call graph neighbourhood), and **Refs** (cross-reference
+  proximity graph) — over one Sugiyama layered layout engine (`graph/layout.*`, vertical TB and horizontal LR) with
+  rounded orthogonal routing, direction-aware arrowheads, adaptive background grid, theme-aware minimap, node
+  dragging in all modes, inline search (`Ctrl+F`), token / call-chain highlighting, hover previews, edge inspection,
+  and right-click cross-mode pivoting (`Space` toggles Listing ↔ Graph CFG, `Ctrl+Shift+G` opens Graph in Calls mode;
+  `Calls` remains the separate bottom-left caller/callee tree panel).
 - **Decompiler**: token view synced with the listing (cursor both ways), rename / retype in place.
 - **Text selection** (`app/text_sel.*`, disassembly, C listing, Decompiler panel): drag or Shift+click, Ctrl+A = the
   function, Ctrl+C copies what is shown (C lines without the address gutter). Positions are (block, line, byte column);
@@ -3027,6 +3031,20 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     `SetCursorPosX` (fixing `SameLine(x)` double-counting `WindowPadding.x`) and vertically centers the compact RAM
     slider; Decompiling and RAM tooltips anchor above the status bar with a high-water latched minimum width to prevent
     horizontal clamping jitter while numbers update.
+- 2026-12-02 — **Unified Graph panel** (`app/graph_view.*`, `app/graph_canvas.*`, `app/calltree_view.*`, `graph/layout.*`, `graph/callgraph.*`):
+  - Merged the separate `Graph` (CFG) and `Call graph` (Calls / Refs) panels into one `PANEL_GRAPH` with a segmented
+    `CFG | Calls | Refs` toolbar switch and per-mode pan/zoom canvases (`PANEL_CALLGRAPH` removed; `LAYOUT_VERSION`
+    bumped to 4 with `closed_panels` bitmask migration; `Ctrl+Shift+G` focuses `Graph` in Calls mode; `Calls` tree
+    panel stays in the bottom-left dock with context menus to pivot into Graph).
+  - Added horizontal (left-to-right) layout via clean coordinate transposition in `layout_graph` (`LayoutParams.horizontal`),
+    defaulted Calls/Refs to LR with a toolbar toggle, added `CallSubgraph.edge_sites` and `include_imports` filtering.
+  - Upgraded `GraphCanvas` and rendering across all themes (Light/Dark/named): adaptive subtle grid, rounded-corner
+    orthogonal edges with two-pass foreground drawing, dashed edges (EH / tail calls / data refs), direction-aware
+    arrowheads, multi-site midpoint pills (`xN`), edge hit-testing + double-click endpoint jump, theme-aware minimap
+    with topology edges, bottom-left HUD legend + zoom pill, CFG block header bands + semantic role tags (`entry`,
+    `loop`, `switch`, `tail`, `ret`, `trap`, `catch`), clicked-token highlighting, call/reference ancestor+descendant
+    chain highlighting, delayed `listing_preview_tooltip` hover previews, node dragging in all 3 modes, inline `Ctrl+F`
+    search, and full right-click context menus.
 
 ## 13. Open questions
 

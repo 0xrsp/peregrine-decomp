@@ -38,7 +38,7 @@ enum UiCmdGroup : u8 { GROUP_FILE, GROUP_NAVIGATE, GROUP_MOVE, GROUP_PANELS, GRO
 // Where a hotkey works: anywhere; with a listing (or the Graph, its other face) focused; in a list panel
 // (Functions, Strings, Xrefs, Imports, Exports, Segments, Bookmarks, and the Members / Manifest / Metadata panels);
 // in a listing / graph / hex / list; in a listing, the hex view or the Members / Metadata panels (Left / Right:
-// collapse / expand, previous / next table); in a graph (Graph, Call graph).
+// collapse / expand, previous / next table); in the Graph panel (CFG / Calls / Refs).
 enum KeyScope : u8 { KS_GLOBAL, KS_LISTING, KS_LIST, KS_NAV, KS_CODE, KS_GRAPH };
 
 enum HotkeyFlags : u8 {

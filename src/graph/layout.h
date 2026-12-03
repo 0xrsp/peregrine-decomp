@@ -19,11 +19,12 @@ struct LayoutInEdge {
 };
 
 struct LayoutParams {
-    f32 node_gap;                   // min horizontal space between nodes of one layer
-    f32 layer_gap;                  // min vertical space between layers
+    f32 node_gap;                   // min horizontal space between nodes of one layer (vertical when horizontal)
+    f32 layer_gap;                  // min vertical space between layers (horizontal when horizontal)
     f32 track_gap;                  // space between parallel edge tracks / lanes / ports
     f32 margin;                     // around the drawing
     u32 sweeps;                     // max crossing-reduction sweeps (0 = default)
+    bool horizontal;                // false: top-to-bottom (CFG), true: left-to-right (call graph)
 };
 LayoutParams layout_default_params();
 
@@ -56,6 +57,7 @@ struct Layout {
     u32 dummy_count;                            // virtual nodes inserted for long / back edges
     u32 crossings;                              // edge crossings between adjacent layers after reduction
     f32 width, height;                          // drawing size, margins included
+    bool horizontal;                            // true: layers run left-to-right (edges exit right, enter left)
 };
 
 // Lays out `node_count` nodes with `sizes` and directed `edges`. `root` (or NONE = 0xFFFFFFFF) is where the DFS for

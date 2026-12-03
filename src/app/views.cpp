@@ -479,10 +479,34 @@ void views_file_dialog_initial(u8 kind, wchar_t* path, u32 cap) {
     if (kind == FD_EXTRACT_MEMBER || kind == FD_EXTRACT_ALL) mg_members_dialog_initial(kind, path, cap);
 }
 
+// Shared OPENFILENAMEW filters: All files first so extensionless binaries (ELF, Mach-O, dyld caches, raw dumps) are
+// never hidden, followed by All supported files and grouped format filters.
+#define PG_EXT_NATIVE   L"*.exe;*.dll;*.sys;*.ocx;*.efi;*.cpl;*.scr;*.drv;*.pyd;*.elf;*.so;*.so.*;*.ko;*.dylib;*.bundle;*.kext;*.o;*.obj;*.lib;*.a"
+#define PG_EXT_MANAGED  L"*.netmodule;*.winmd;*.class;*.jar;*.war;*.ear;*.jmod;*.apk;*.apks;*.xapk;*.aab;*.aar;*.dex;*.wasm;*.pyc;*.pyo;*.pyz"
+#define PG_EXT_PACKAGES L"*.msi;*.msm;*.msp;*.mst;*.cab;*.msix;*.appx;*.msixbundle;*.appxbundle;*.zip;*.nupkg;*.asar;*.par;*.resources"
+#define PG_EXT_FIRMWARE L"*.bin;*.rom;*.fd;*.fv;*.cap;*.te;*.img;*.hex;*.ihex;*.srec;*.s19;*.s28;*.s37;*.mot"
+#define PG_EXT_PROJECTS L"*.pgproj;*.pgdb"
+#define PG_FILTER_GROUPS                                                                                           \
+    L"Native binaries (PE, ELF, Mach-O, COFF)\0" PG_EXT_NATIVE L"\0"                                               \
+    L"Managed & bytecode (.NET, Java, Android, Wasm, Python)\0" L"*.dll;*.exe;" PG_EXT_MANAGED L"\0"               \
+    L"Installers & packages (MSI, CAB, MSIX, ZIP, ASAR)\0" PG_EXT_PACKAGES L"\0"                                   \
+    L"Firmware & raw (UEFI, ROM, HEX, S-record)\0" L"*.efi;" PG_EXT_FIRMWARE L"\0"
+#define PG_FILTER_OPEN                                                                                             \
+    L"All files (*.*)\0*.*\0"                                                                                      \
+    L"All supported files\0" PG_EXT_NATIVE L";" PG_EXT_MANAGED L";" PG_EXT_PACKAGES L";" PG_EXT_FIRMWARE L";" PG_EXT_PROJECTS L"\0" \
+    PG_FILTER_GROUPS                                                                                               \
+    L"Projects & databases (*.pgproj, *.pgdb)\0" PG_EXT_PROJECTS L"\0"
+#define PG_FILTER_DIFF                                                                                             \
+    L"All files (*.*)\0*.*\0"                                                                                      \
+    L"All supported files\0" PG_EXT_NATIVE L";" PG_EXT_MANAGED L";" PG_EXT_PACKAGES L";" PG_EXT_FIRMWARE L"\0"     \
+    PG_FILTER_GROUPS
+
+const wchar_t* views_open_dialog_filter() { return PG_FILTER_OPEN; }
+
 const FileDialogSpec* views_file_dialog_spec(u8 kind) {
     static const FileDialogSpec specs[FD_COUNT] = {
         {},
-        { L"Diff with", L"Executables\0*.exe;*.dll;*.sys;*.ocx;*.efi;*.so;*.dylib;*.o;*.obj\0All files\0*.*\0", nullptr, false },
+        { L"Diff with", PG_FILTER_DIFF, nullptr, false },
         { L"Open as", L"All files\0*.*\0", nullptr, false },
         { L"Export listing", L"Text\0*.txt\0All files\0*.*\0", L"txt", true },
         { L"Export project JSON", L"JSON\0*.json\0All files\0*.*\0", L"json", true },
@@ -496,6 +520,15 @@ const FileDialogSpec* views_file_dialog_spec(u8 kind) {
     };
     return kind < FD_COUNT ? &specs[kind] : &specs[0];
 }
+
+#undef PG_FILTER_DIFF
+#undef PG_FILTER_OPEN
+#undef PG_FILTER_GROUPS
+#undef PG_EXT_PROJECTS
+#undef PG_EXT_FIRMWARE
+#undef PG_EXT_PACKAGES
+#undef PG_EXT_MANAGED
+#undef PG_EXT_NATIVE
 
 void views_file_chosen(u8 kind, const wchar_t* path) {
     switch (kind) {

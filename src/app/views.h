@@ -13,6 +13,7 @@ void views_close_all();
 bool views_poll();                          // between frames: adopt finished analyses; true when one was adopted
 bool views_busy();                          // some file is being analyzed
 bool views_take_open_dialog();              // true once after File > Open (the shell runs the OS dialog)
+const wchar_t* views_open_dialog_filter();  // OPENFILENAME filter for File > Open (double-NUL terminated)
 // Other file dialogs (Diff with, Open as, Export, Import symbols, ...): the shell asks views which one was requested,
 // runs it with this spec and hands back the path.
 struct FileDialogSpec {

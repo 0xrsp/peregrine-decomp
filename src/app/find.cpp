@@ -858,13 +858,27 @@ const char* find_c_line(const FindHit& h, u32* len, const u8** kinds) {
 }
 
 void find_before_free(const Analysis* a) {
-    if (!s_started) return;
+    if (!s_started || !a) return;
     const bool held = ui_db_held();
     if (!held) ui_db_lock();
     if (s_scan.an == a) scan_clear();
     if (s_bloom.an == a) bloom_free(&s_bloom);
     if (s_c_an == a) s_c_an = nullptr;
     if (s_find_ses && s_find_ses->an == a) s_find_ses = nullptr;
+    decomp_pool_wake();
+    if (!held) ui_db_unlock();
+}
+
+void find_before_close_session(const Session* s) {
+    if (!s_started || !s) return;
+    const bool held = ui_db_held();
+    if (!held) ui_db_lock();
+    if (s_scan.ses == s) scan_clear();
+    if (s_find_ses == s) {
+        s_find_ses = nullptr;
+        s_c_an = nullptr;
+        decomp_pool_set_find(nullptr, false, RVA_NONE);
+    }
     decomp_pool_wake();
     if (!held) ui_db_unlock();
 }

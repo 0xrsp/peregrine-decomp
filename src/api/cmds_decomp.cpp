@@ -130,11 +130,20 @@ static DecompTypeCache* s_types;
 static const Analysis* s_types_an;
 static u32 s_types_funcs, s_types_db_version;
 
-void decomp_cmd_forget(const Analysis* a) {
-    if (!s_types || s_types_an != a) return;
-    decomp_types_free(s_types);
+void* decomp_cmd_detach(const Analysis* a) {
+    if (!s_types || s_types_an != a) return nullptr;
+    DecompTypeCache* t = s_types;
     s_types = nullptr;
     s_types_an = nullptr;
+    return t;
+}
+
+void decomp_cmd_free_detached(void* detached) {
+    if (detached) decomp_types_free((DecompTypeCache*)detached);
+}
+
+void decomp_cmd_forget(const Analysis* a) {
+    decomp_cmd_free_detached(decomp_cmd_detach(a));
 }
 
 static DecompTypeCache* types_cache(CmdCtx* ctx) {

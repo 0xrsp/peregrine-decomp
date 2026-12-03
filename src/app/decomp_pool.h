@@ -89,6 +89,9 @@ bool decomp_pool_busy();                        // active session is still decom
 bool decomp_pool_c_busy(const Analysis* an);    // `an` still has unfinished functions or pending sync (for find_busy)
 void decomp_pool_wait_cv(u32 ms);               // wait on the pool's CV under ui_db_lock_bg (for find.cpp scan_thread)
 void decomp_pool_wake();                        // wake pool and scan waiters under ui_db_lock
+DcPoolStore* decomp_pool_detach(const Analysis* a);     // UI thread, O(1): detaches store without waiting or freeing
+void decomp_pool_wait_unused(const Analysis* a);        // background thread: waits until no worker holds `a`
+void decomp_pool_free_detached(DcPoolStore* st);        // background thread, no lock: frees a detached store
 void decomp_pool_before_free(const Analysis* a);
 void decomp_pool_shutdown();
 const char* decomp_pool_state();                // dev script state string

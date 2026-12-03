@@ -346,6 +346,15 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
   drop to up to half the logical CPUs (max 8) at `THREAD_PRIORITY_LOWEST` in the background for the rest of a final
   analysis. Results (compact C text for Ctrl+F up to 1 GiB, interactive `DecompOut` LRU up to 256 MiB) are shared
   across the Decompiler panel, IL panel, C listing, hover previews and Ctrl+F. MCP requests run on the UI thread.
+- **Async teardown (reaper thread).** Closing a tab (`session_destroy_async`), reloading, or replacing a generation
+  in `session_poll` detaches UI caches (`find`, `decomp_ui`, `clisting_view`, `cmds_decomp`) and the `decomp_pool`
+  store (`decomp_pool_detach`, updating per-store and global byte/IL counters in O(1)) synchronously on the UI thread,
+  sets the analysis worker's cancel flag, and hands the detached buffers + `Generation`/`Session` to a FIFO
+  `THREAD_PRIORITY_BELOW_NORMAL` reaper thread (`app/session.cpp`). The reaper joins the analysis worker, waits for
+  any in-flight `decomp_pool` workers to release the analysis (`decomp_pool_wait_unused` under `ui_db_lock_bg`),
+  writes `.pgcache` when a dirty tab was closed, and frees the pool store, C-listing arrays, arenas (`VirtualFree`),
+  mapped files, and database off the UI thread. Synchronous image reloads (`session_stop_analysis` / `session_close`)
+  and app shutdown (`session_reaper_shutdown`) drain the reaper (dropping `ui_db_lock` while waiting).
 - Formatter / decoder: `ZydisDecoder` and `ZydisFormatter` are initialized once and only read afterwards,
   so they are shared by all threads.
 
@@ -2950,6 +2959,15 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     `xgetbv 1` and `xsavec`, not `xsave`/`xsaveopt`, matching Zen 4) and drives `KUSER_SHARED_DATA.ProcessorFeatures[]`,
     `KUSER_SHARED_DATA.XState`, and `CONTEXT_XSTATE` in `KiUserExceptionDispatcher` / `NtContinue` / `NtGet/SetContextThread`
     dynamically from `e->cpuid`.
+- 2026-12-02 — Non-blocking binary close & generation retirement (`async-close`, §6.4):
+  - Closing a large binary previously froze the UI thread (~100–315 ms on 116 MB `amd_comgr_2.dll`, ~1 s on larger
+    binaries / heavy decompile caches) due to synchronous `decomp_pool_before_free` worker waits + per-function `free()`
+    loops, `analysis_free`/`listing_free`/`program_close` `VirtualFree`/`UnmapViewOfFile` teardown, analysis-worker
+    joins, and `.pgcache` writes on dirty close.
+  - Added a FIFO background reaper thread in `app/session.cpp` (`session_destroy_async`, `retire_generation`,
+    `session_reaper_drain`, `session_reaper_shutdown`), per-store accounting + O(1) `decomp_pool_detach` /
+    `decomp_pool_wait_unused` / `decomp_pool_free_detached`, `clisting_detach`, and `decomp_cmd_detach`. Dirty closes
+    persist `.pgdb` synchronously and defer `.pgcache` writing to the reaper; app exit hides the window before draining.
 
 ## 13. Open questions
 
@@ -2963,6 +2981,16 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Async binary close (2026-12-02, `async-close`, release, `C:\Windows\System32\amd_comgr_2.dll`, 116 MB, 120 334 funcs, 28.5 M lines)
+
+GUI scripted close (`peregrine.exe amd_comgr_2.dll --keys "..." --state-out ... --exit`, `close_ms` on UI thread):
+
+| Scenario | Before | After | Notes |
+|---|---:|---:|---|
+| Immediate `Ctrl+W` after analysis | 96.34 ms | 0.02 ms | 8/8 pool workers active; detached in O(1) |
+| `Ctrl+W` after 4 s Ctrl+F sweep (1 197–1 343 funcs decompiled) | 312.73 ms | 0.03 ms | pool store + arenas + worker wait moved to reaper |
+| `edgehtml.dll` (24.8 MB) close / reopen / multi-tab / `Ctrl+R` | — | 0.01–0.02 ms | verified clean reopen and shutdown |
 
 ### x86-64 fast-path decode/format & hot-path pass (2026-12-02, `perf-decode-hotpaths`, profile preset, 5 System32/SysWOW64 DLLs, `PEREGRINE_NO_ANALYSIS_CACHE=1`)
 

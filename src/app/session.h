@@ -42,13 +42,32 @@ struct Session {
     f64 analysis_ms;                    // wall time of the last finished analysis (incl. the index)
 };
 
-// Called on the UI thread right before a generation's Analysis is freed (other threads that read it must let go).
-extern void (*g_before_free_analysis)(const Analysis* a);
+// Resources detached from UI caches / worker pools on the UI thread, to be awaited and freed on the reaper thread.
+struct SessionDetached {
+    const Analysis* an;                 // analysis whose background pool readers must finish before freeing
+    void* pool_store;                   // detached DcPoolStore*
+    void* clisting;                     // detached CDoc buffers (clisting_view)
+    void* cmd_types;                    // detached DecompTypeCache* (cmds_decomp)
+};
+
+// Called on the UI thread to immediately detach UI caches / pool stores referencing `a` (and optionally `closing`)
+// without blocking or freeing large buffers.
+extern void (*g_detach_analysis)(const Analysis* a, const Session* closing, SessionDetached* out);
+// Called off the UI thread (without the UI database lock held) to wait for background readers and free detached buffers.
+extern void (*g_free_detached)(SessionDetached* d);
+// Temporarily releases / reacquires the UI database lock when the UI thread must wait for the background reaper.
+extern bool (*g_ui_db_unlock_if_held)();
+extern void (*g_ui_db_relock)();
 
 void session_init(void* notify_hwnd);   // the worker posts WM_NULL to this window when it finishes
 void session_notify();                  // wakes the UI thread (WM_NULL)
 Session* session_create();              // zeroed, not loaded
-void session_destroy(Session* s);       // closes and frees (does not save)
+void session_destroy(Session* s);       // closes and frees synchronously (does not save)
+// Detaches UI references immediately and finishes worker cancellation / pool wait / memory freeing on a background
+// reaper thread. With `save_cache`, writes <db_path>.pgcache for a final generation before freeing it.
+void session_destroy_async(Session* s, bool save_cache = false);
+void session_reaper_drain();            // waits until all queued background teardowns complete
+void session_reaper_shutdown();         // drains and stops the background reaper thread (app shutdown)
 // Opens `path` (a binary) and its database: `db_path` when given, else <path>.pgdb (a container member:
 // <path>#<member>.pgdb) when it exists. `opts` (may be null): format / arch / base / entry / member.
 bool session_open(Session* s, const wchar_t* path, const char* db_path, const LoadOptions* opts, char* err, u32 err_cap);

@@ -41,5 +41,6 @@ const FindQuery* find_query();                  // the running query, null if th
 // Text of a C hit's line ("" when it is gone); `kinds` (may be null): its DcTokKind per byte.
 const char* find_c_line(const FindHit& h, u32* len, const u8** kinds = nullptr);
 
-void find_before_free(const Analysis* a);       // called by decomp_ui's g_before_free_analysis hook
+void find_before_free(const Analysis* a);       // called by decomp_ui's detach hook
+void find_before_close_session(const Session* s);
 void find_shutdown();

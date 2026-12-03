@@ -1,7 +1,7 @@
 // Decompiler and IL panels (M7, decomp/decomp.h). Results come from the shared multi-threaded decompile pool
 // (app/decomp_pool.h); this file also hosts the GUI database lock (ui_db_lock) and the thread-safe Database callbacks
-// used by pool workers. Before the UI frees a generation, g_before_free_analysis waits for pool / find threads to let
-// go.
+// used by pool workers. When a generation or session is retired, g_detach_analysis detaches UI / pool state on the UI
+// thread in O(1) and g_free_detached waits for pool workers and frees buffers on the background reaper thread.
 //
 // Decompiler panel: Tab / F5 from the listing, C tokens colored by kind, click a token to highlight its uses
 // (variables by id, names by address), double-click / Enter follows names, N renames functions / globals (variables:
@@ -327,19 +327,42 @@ bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompType
 void decomp_ui_reset_scratch() {}
 void decomp_ui_thread_end() {}
 
-static void before_free(const Analysis* a) {
-    find_before_free(a);
-    decomp_pool_before_free(a);
-    clisting_before_free(a);
-    if (s_res.an == a) {
-        result_clear(&s_res);
-        s_v.shown = nullptr;
-        s_v.shown_out = nullptr;
+static void detach_analysis(const Analysis* a, const Session* closing, SessionDetached* out) {
+    if (closing) find_before_close_session(closing);
+    if (a) {
+        find_before_free(a);
+        out->an = a;
+        out->pool_store = decomp_pool_detach(a);
+        out->clisting = clisting_detach(a);
+        if (s_res.an == a) {
+            result_clear(&s_res);
+            s_v.shown = nullptr;
+            s_v.shown_out = nullptr;
+        }
     }
 }
 
+static void free_detached(SessionDetached* d) {
+    if (!d) return;
+    decomp_pool_wait_unused(d->an);
+    decomp_pool_free_detached((DcPoolStore*)d->pool_store);
+    clisting_free_detached(d->clisting);
+    d->an = nullptr;
+    d->pool_store = nullptr;
+    d->clisting = nullptr;
+}
+
+static bool unlock_db_if_held() {
+    if (!ui_db_held()) return false;
+    ui_db_unlock();
+    return true;
+}
+
 void decomp_ui_hook() {
-    g_before_free_analysis = before_free;
+    g_detach_analysis = detach_analysis;
+    g_free_detached = free_detached;
+    g_ui_db_unlock_if_held = unlock_db_if_held;
+    g_ui_db_relock = ui_db_lock;
     g_decomp_rename_var = rename_var;
 }
 
@@ -349,7 +372,10 @@ void decomp_ui_shutdown() {
     for (u32 i = 0; i < 3; ++i) vec_free(&s_res.il_lines[i]);
     s_res = {};
     s_v = { -1, -1 };
-    g_before_free_analysis = nullptr;
+    g_detach_analysis = nullptr;
+    g_free_detached = nullptr;
+    g_ui_db_unlock_if_held = nullptr;
+    g_ui_db_relock = nullptr;
     vec_free(&s_line);
 }
 

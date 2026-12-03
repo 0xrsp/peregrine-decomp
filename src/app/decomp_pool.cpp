@@ -168,6 +168,7 @@ struct DcPoolStore {
     u32 pick;                                   // background / Ctrl+F sweep cursor
     u64 active_stamp;                           // LRU timestamp for inactive-tab eviction
     bool is_preview;                            // session_is_preview(ses)
+    bool analyzing;                             // session_busy(ses) || is_preview: defer full-binary sweeps
     Vec<u32> order;                             // finished / updated cached functions for find.cpp scan_thread
 
     // Streaming search state when RAM/text budget is full and Ctrl+F C-mode has an active query.
@@ -377,7 +378,7 @@ static void seal_store_open_buf(DcPoolStore* st) {
 }
 
 static bool is_streaming_store(const DcPoolStore* st) {
-    return st && s_find_open && s_find_an == st->an && s_find_has_q;
+    return st && !st->analyzing && s_find_open && s_find_an == st->an && s_find_has_q;
 }
 
 static void store_reset_stream(DcPoolStore* st) {
@@ -937,6 +938,7 @@ static DcPoolStore* store_get_or_create(Session* s) {
     empty->opts = decomp_ui_opts();
     empty->db_version = s->db.version;
     empty->is_preview = session_is_preview(s);
+    empty->analyzing = session_busy(s) || empty->is_preview;
     empty->il_func = NONE;
     empty->out_gen = 1;
     empty->timing_gen = 1;
@@ -1191,8 +1193,9 @@ static bool pick_batch(DcPoolWorker* w, DcPoolBatch* out, u32* wait_ms) {
         if (f < st->count && hot_func_pending(st, f)) return claim_one(f, true, f == st->il_func, false);
     }
 
-    // 3. Ctrl+F C-mode open: sweep all functions at max speed across all workers (streaming past RAM/text cap).
-    if (s_find_open && s_find_an == st->an) {
+    // 3. Ctrl+F C-mode open: sweep all functions at max speed across all workers (streaming past RAM/text cap),
+    //    only once analysis is complete (during previews / re-analysis, only hot on-screen functions decompile).
+    if (!st->analyzing && s_find_open && s_find_an == st->an) {
         if (!st->stream_latched && claim_sweep(false)) return true;
         if (s_find_has_q) {
             if (!st->stream_latched) {
@@ -1208,7 +1211,7 @@ static bool pick_batch(DcPoolWorker* w, DcPoolBatch* out, u32* wait_ms) {
     }
 
     // 4. Background sweep: up to half the logical CPUs (max 8, capped by RAM budget) at LOWEST priority, final analysis only.
-    if (!s_bg_paused && w->id < s_bg_workers && !st->is_preview && st->todo && can_cache_more(st)) {
+    if (!s_bg_paused && w->id < s_bg_workers && !st->analyzing && st->todo && can_cache_more(st)) {
         if (s_bg_throttle) {
             const f64 now = timer_now();
             if (now < w->bg_resume_at) {
@@ -1707,8 +1710,9 @@ void decomp_pool_frame_end() {
     if (!st) return;
 
     const bool switched = s_active != st;
-    const bool was_preview = st->is_preview;
+    const bool was_analyzing = st->analyzing;
     st->is_preview = session_is_preview(s);
+    st->analyzing = session_busy(s) || st->is_preview;
     if (switched) {
         const u32 cf = s_frame_cursor != RVA_NONE ? an_func_containing(s->an, s_frame_cursor) : NONE;
         if (cf != NONE) st->pick = cf;
@@ -1722,7 +1726,8 @@ void decomp_pool_frame_end() {
     }
     s_active = st;
 
-    bool wake = switched || (was_preview && !st->is_preview);
+    if (!was_analyzing && st->analyzing) s_hot_epoch.fetch_add(1, std::memory_order_release);
+    bool wake = switched || (was_analyzing && !st->analyzing);
 
     // Check if decompile key / options / db changed.
     const u32 key = decomp_ui_key(s);
@@ -1765,10 +1770,10 @@ void decomp_pool_frame_end() {
 
     const u32 hp = count_hot_pending(st);
     const bool prev_max = s_max_speed;
-    s_max_speed = hp > 0 || (s_find_open && s_find_an == st->an);
+    s_max_speed = hp > 0 || (!st->analyzing && s_find_open && s_find_an == st->an);
     if (hp > 0 && !prev_max) s_hot_epoch.fetch_add(1, std::memory_order_release);
     if (hp > 0 || (s_max_speed && !prev_max)) wake = true;
-    if (!s_bg_paused && !st->is_preview && st->todo && can_cache_more(st) && s_active_workers < s_bg_workers) wake = true;
+    if (!s_bg_paused && !st->analyzing && st->todo && can_cache_more(st) && s_active_workers < s_bg_workers) wake = true;
     if (wake) WakeAllConditionVariable(&s_cv);
 }
 
@@ -1782,8 +1787,9 @@ void decomp_pool_set_paused(bool paused) {
 void decomp_pool_set_find(Session* s, bool open, Rva near_rva) {
     const bool prev = s_find_open;
     const Analysis* prev_an = s_find_an;
-    s_find_open = open && s && s->an;
-    s_find_an = s_find_open ? s->an : nullptr;
+    const bool allow = open && s && s->an && !session_busy(s) && !session_is_preview(s);
+    s_find_open = allow;
+    s_find_an = allow ? s->an : nullptr;
     if (!s_find_open) s_find_has_q = false;
     if (s_find_open) {
         ensure_started();
@@ -1812,7 +1818,7 @@ void decomp_pool_set_find(Session* s, bool open, Rva near_rva) {
 }
 
 void decomp_pool_set_find_query(Session* s, const FindQuery* q) {
-    if (!q || !s || !s->an) {
+    if (!q || !s || !s->an || session_busy(s) || session_is_preview(s)) {
         s_find_has_q = false;
         return;
     }
@@ -2033,16 +2039,17 @@ bool decomp_pool_busy() {
     if (!s_active || !s_active->an) return false;
     if (s_active_workers > 0 || s_active->running > 0) return true;
     if (count_hot_pending(s_active) > 0) return true;
+    if (s_active->analyzing) return false;
     if (s_find_open && s_find_an == s_active->an) {
         if (!s_active->stream_latched && s_active->todo > 0 && can_cache_more(s_active)) return true;
         if (s_find_has_q && s_active->done + s_active->stream_done + s_active->failed < s_active->count) return true;
     }
-    return !s_bg_paused && !s_active->is_preview && s_active->todo > 0 && can_cache_more(s_active);
+    return !s_bg_paused && s_active->todo > 0 && can_cache_more(s_active);
 }
 
 bool decomp_pool_c_busy(const Analysis* an) {
     const DcPoolStore* st = store_find(an);
-    if (!st) return false;
+    if (!st || st->analyzing) return false;
     if (st->sync < st->count || st->running > 0 || decomp_pool_store_has_stream_hits(st)) return true;
     if (is_streaming_store(st)) return st->done + st->stream_done + st->failed < st->count;
     return st->done + st->failed < st->count && can_cache_more(st);

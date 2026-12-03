@@ -342,8 +342,11 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
   `ui_db_lock_shared()` for database lookups so the UI thread is never starved. Workers claim sweep jobs in small
   instruction-capped batches (up to 8 functions / 512 instructions). All workers run at max speed while prioritized
   functions (cursor, hover preview, visible listing, functions within ±3 scroll screens, and clickable functions on
-  screen across listings/decompiler/lists/graphs) are pending or while Ctrl+F is open, and drop to up to half the
-  logical CPUs (max 8) at `THREAD_PRIORITY_LOWEST` in the background for the rest of a final analysis. Results (chunked
+  screen across listings/decompiler/lists/graphs) are pending or while Ctrl+F C-mode is open on a finished analysis,
+  and drop to up to half the logical CPUs (max 8) at `THREAD_PRIORITY_LOWEST` in the background for the rest of a
+  final analysis. While initial analysis is still running (preview stages `APV_ROUND1` / `APV_CORE`), only hot
+  on-screen functions decompile; Ctrl+F search and full-binary decompile sweeps wait until analysis finishes so
+  progress never resets across preview generations. Results (chunked
   LZ4 compact C text for Ctrl+F bounded by dynamic RAM budget with LRU eviction and streaming search past budget,
   interactive `DecompOut` LRU bounded by dynamic RAM budget) are shared across the Decompiler panel, IL panel, C
   listing, hover previews and Ctrl+F. MCP requests run on the UI thread.

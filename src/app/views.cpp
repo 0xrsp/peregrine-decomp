@@ -1068,8 +1068,8 @@ static void draw_status_bar() {
             // always keeps comfortable padding from the right edge of the window.
             const DcPoolStatus ds = s && s->an ? decomp_pool_status(s) : DcPoolStatus{};
             const u32 dc_done = ds.done + ds.failed;
-            const bool show_dc = s && s->an && !session_is_preview(s) && ds.total > 0 && dc_done < ds.total && !ds.full;
-            const bool show_dc_done = !show_dc && s && s->an && !session_is_preview(s) && dc_done > 0;
+            const bool show_dc = s && s->an && !session_is_preview(s) && !session_busy(s) && ds.total > 0 && dc_done < ds.total && !ds.full;
+            const bool show_dc_done = !show_dc && s && s->an && !session_is_preview(s) && !session_busy(s) && dc_done > 0;
             const bool show_zoom = g_ui.zoom != 1.0f;
             const f32 gap = fs * 1.5f;
             const f32 bar_w = floorf(fs * 7.5f), dc_bar_h = floorf(fs * 0.50f);

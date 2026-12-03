@@ -12,7 +12,7 @@
 // Scheduling has two speeds:
 // - Max speed (all workers, BELOW_NORMAL priority): while there are pending priority ("hot") functions — cursor, hover
 //   preview, visible screen, functions within a few scroll screens, and clickable functions on screen — OR while Ctrl+F
-//   is open.
+//   C-mode is open on a finished analysis. During preview / in-progress analysis, only hot functions decompile.
 // - Background (half the logical CPUs up to 8 workers, LOWEST priority): when idle of hot work and Ctrl+F is closed,
 //   decompiles the remaining functions of the active session's final analysis in the background without starving the UI.
 //

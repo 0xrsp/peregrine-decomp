@@ -913,7 +913,7 @@ void find_update(Session* s, const char* query, bool match_case, bool c, Rva nea
     const bool opened = !s_open;
     s_open = true;
     s_find_ses = s;
-    if (!s || !s->an || !s->lix) {
+    if (!s || !s->an || !s->lix || session_is_preview(s)) {
         if (j.active) scan_clear();
         s_c_an = nullptr;
         decomp_pool_set_find(nullptr, false, RVA_NONE);

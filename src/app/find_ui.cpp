@@ -118,7 +118,8 @@ bool find_ui_close() {
 bool find_ui_step(int dir) {
     if (s_f.inst == NONE) return false;
     Nav* nv = find_nav();
-    s_f.pending = nv && !step(nv, dir) && find_busy() ? dir : 0;
+    const Session* s = ui_ses();
+    s_f.pending = nv && !step(nv, dir) && (find_busy() || session_is_preview(s)) ? dir : 0;
     return true;
 }
 
@@ -322,42 +323,47 @@ void find_ui_draw(Nav* nv, u32 inst) {
     update_pin(s);
 
     // Status: "3 of 120" and how far the search / the decompiling is.
+    const bool waiting_an = session_is_preview(s);
     const FindStatus fs = find_status();
     char text[256] = "";
     u32 at = 0;
     const bool has_q = find_query() != nullptr;
-    if (has_q) {
-        u32 n;
-        const FindHit* h = find_hits(&n);
-        const u32 i = s_f.has_cur ? find_hit_lower_bound(s_f.cur) : n;
-        if (i < n && is_hit(h[i], s_f.cur)) at += snprintf(text, sizeof(text), "%u of ", i + 1);
-        at += snprintf(text + at, sizeof(text) - at, "%u match%s", n + fs.more, n + fs.more == 1 ? "" : "es");
-        if (fs.more) at += snprintf(text + at, sizeof(text) - at, " (first %u listed)", n);
-        if (fs.pos < fs.total) at += snprintf(text + at, sizeof(text) - at, ", searching %u%%", (u32)((u64)fs.pos * 100 / fs.total));
-    }
-    if (g_settings.find_c && fs.c_total) {
-        const u32 done = fs.c_done + fs.c_failed;
-        if (done < fs.c_total) {
-            const u32 pct = (u32)((u64)done * 100 / fs.c_total);
-            const bool paused = fs.c_full && !fs.c_streaming;
-            at += snprintf(text + at, sizeof(text) - at, "%s%s %u%%",
-                           at ? ", " : "",
-                           paused ? (at ? "decompiled" : "Decompiled") : (at ? "decompiling" : "Decompiling"),
-                           pct);
+    if (waiting_an) {
+        snprintf(text, sizeof(text), "Waiting for analysis to finish...");
+    } else {
+        if (has_q) {
+            u32 n;
+            const FindHit* h = find_hits(&n);
+            const u32 i = s_f.has_cur ? find_hit_lower_bound(s_f.cur) : n;
+            if (i < n && is_hit(h[i], s_f.cur)) at += snprintf(text, sizeof(text), "%u of ", i + 1);
+            at += snprintf(text + at, sizeof(text) - at, "%u match%s", n + fs.more, n + fs.more == 1 ? "" : "es");
+            if (fs.more) at += snprintf(text + at, sizeof(text) - at, " (first %u listed)", n);
+            if (fs.pos < fs.total) at += snprintf(text + at, sizeof(text) - at, ", searching %u%%", (u32)((u64)fs.pos * 100 / fs.total));
         }
-        if (fs.c_failed && (at || has_q))
-            at += snprintf(text + at, sizeof(text) - at, " (%u failed)", fs.c_failed);
-        if (fs.c_streaming)
-            at += snprintf(text + at, sizeof(text) - at, "%s(streaming: RAM limit)", at ? " " : "");
-        else if (fs.c_full && (at || has_q || done < fs.c_total))
-            at += snprintf(text + at, sizeof(text) - at, "%s%s", at ? " " : "",
-                           done >= fs.c_total ? "(RAM limit)" : "(RAM limit: type to search all)");
+        if (g_settings.find_c && fs.c_total) {
+            const u32 done = fs.c_done + fs.c_failed;
+            if (done < fs.c_total) {
+                const u32 pct = (u32)((u64)done * 100 / fs.c_total);
+                const bool paused = fs.c_full && !fs.c_streaming;
+                at += snprintf(text + at, sizeof(text) - at, "%s%s %u%%",
+                               at ? ", " : "",
+                               paused ? (at ? "decompiled" : "Decompiled") : (at ? "decompiling" : "Decompiling"),
+                               pct);
+            }
+            if (fs.c_failed && (at || has_q))
+                at += snprintf(text + at, sizeof(text) - at, " (%u failed)", fs.c_failed);
+            if (fs.c_streaming)
+                at += snprintf(text + at, sizeof(text) - at, "%s(streaming: RAM limit)", at ? " " : "");
+            else if (fs.c_full && (at || has_q || done < fs.c_total))
+                at += snprintf(text + at, sizeof(text) - at, "%s%s", at ? " " : "",
+                               done >= fs.c_total ? "(RAM limit)" : "(RAM limit: type to search all)");
+        }
     }
     if (text[0]) ImGui::TextDisabled("%s", text);
     if (dir) s_f.pending = dir;
-    if (s_f.pending && (step(nv, s_f.pending) || !find_busy())) s_f.pending = 0;
-    if (find_query() && (fs.hits || s_f.pin != RVA_NONE)) {
-        const u32 rows = fs.hits + (s_f.pin != RVA_NONE);
+    if (s_f.pending && !waiting_an && (step(nv, s_f.pending) || !find_busy())) s_f.pending = 0;
+    if ((has_q && fs.hits) || s_f.pin != RVA_NONE) {
+        const u32 rows = (has_q ? fs.hits : 0u) + (s_f.pin != RVA_NONE);
         const f32 row = ImGui::GetTextLineHeight() + st.CellPadding.y * 2.0f;
         const f32 want = (rows < 10 ? rows : 10) * row + 2.0f, most = ImGui::GetContentRegionAvail().y * 0.4f;
         draw_list(nv, s, want < most ? want : most > row ? most : row);

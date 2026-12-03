@@ -1247,17 +1247,21 @@ u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_c
     K.kent_count = nkent - nseed;
     // Distinct seed values with the rows any of their functions hints; distinct keys.
     struct Uniq { u64 v; u64 rows[2]; };
+    constexpr u32 MAX_CUSTOM_SEEDS = 256;
+    constexpr u32 MAX_XOR_KEYS = 256;
     Vec<Uniq> uniq = {};
     Vec<u32> keys = {};
     for (u32 i = 0; i < nseed; ++i) {
         if (i && ss[i].value == ss[i - 1].value) {
-            uniq.data[uniq.count - 1].rows[0] |= ss[i].rows[0];
-            uniq.data[uniq.count - 1].rows[1] |= ss[i].rows[1];
+            if (uniq.count) {
+                uniq.data[uniq.count - 1].rows[0] |= ss[i].rows[0];
+                uniq.data[uniq.count - 1].rows[1] |= ss[i].rows[1];
+            }
             continue;
         }
-        vec_push(&uniq, Uniq{ ss[i].value, { ss[i].rows[0], ss[i].rows[1] } });
+        if (uniq.count < MAX_CUSTOM_SEEDS) vec_push(&uniq, Uniq{ ss[i].value, { ss[i].rows[0], ss[i].rows[1] } });
     }
-    for (u32 i = nseed; i < nkent; ++i)
+    for (u32 i = nseed; i < nkent && keys.count < MAX_XOR_KEYS; ++i)
         if (i == nseed || ss[i].value != ss[i - 1].value) vec_push(&keys, (u32)ss[i].value);
     K.keys = keys.data;
     K.key_count = keys.count;

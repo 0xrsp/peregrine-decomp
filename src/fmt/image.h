@@ -143,6 +143,7 @@ struct Image {
 
     Segment* segs; u32 seg_count;
     Import* imports; u32 import_count;      // normal imports first, then delay-load imports
+    Rva iat_rva; u32 iat_size;              // PE IAT data directory range (runtime-patched slots, never read-only)
     Export* exports; u32 export_count;
     RtFunc* rtfuncs; u32 rtfunc_count;      // sorted by begin
     Rva* relocs; u32 reloc_count;           // sorted sites of absolute pointers (DIR64 / HIGHLOW)

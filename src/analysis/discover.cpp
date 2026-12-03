@@ -22,8 +22,15 @@ bool in_exec(const Image* img, ExecRange* cache, Rva rva) {
     return in_exec_fast(img, cache, rva);
 }
 
+static inline bool rtfunc_interior(const Image* img, Rva rva) {
+    if (!img->rtfunc_count) return false;
+    const RtFunc* rt = image_rtfunc_at(img, rva);
+    return rt && rt->root != rva;
+}
+
 void add_seed(Builder* b, Rva rva, u32 flags) {
     if (b->img->isa_range_count && !isa_is_x86(image_isa_at(b->img, rva))) return;     // bytecode: vm_pass.cpp
+    if ((flags == FN_CALL || flags == FN_JUMP) && rtfunc_interior(b->img, rva)) return;
     vec_push(&b->seeds, Seed{ rva, flags });
 }
 
@@ -98,7 +105,7 @@ static inline bool after_padding_in_seg(const Image* img, Rva seg_lo, Rva t) {
     if (t & 15) return false;
     if (t != seg_lo && img->mem[t - 1] != 0xCC) return false;
     const RtFunc* rt = image_rtfunc_at(img, t);
-    return !rt || rt->root == rt->begin;
+    return !rt || rt->root == t;
 }
 
 bool after_padding(const Image* img, Rva t) {
@@ -570,7 +577,8 @@ static void slice_worker(void* arg) {
                         break;
                     }
                     if (code_target) {
-                        if (!img->isa_range_count || isa_is_x86(image_isa_at(img, t))) vec_push(&sc->seeds, Seed{ t, FN_CALL });
+                        if ((!img->isa_range_count || isa_is_x86(image_isa_at(img, t))) && !rtfunc_interior(img, t))
+                            vec_push(&sc->seeds, Seed{ t, FN_CALL });
                         if (t >= slo && t < shi) {
                             const u8 tf = bytes[t];
                             if (!(tf & BF_BLOCK_START)) bytes[t] = tf | BF_BLOCK_START;

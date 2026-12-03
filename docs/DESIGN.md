@@ -3165,6 +3165,21 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   Added a lazy `HashMap overlap_seen` on `Builder` (cleared each round in `discover()`, freed in `free_builder()`),
   short-circuited by `BF_OVERLAP` before probing (`Overwatch_loader.dll` total analysis: hang -> 2.1 s across 4 rounds;
   regression test: `test_overlaps_scale`).
+- 2026-12-03 — `.pdata` function isolation, hoisted jump-table bases, PE IAT range, and API-hash seed caps
+  (`analysis/cfg.cpp`, `analysis/discover.cpp`, `analysis/switch.cpp`, `fmt/pe.cpp`, `ir/x86_code.cpp`,
+  `analysis/apihash.cpp`):
+  - `claim()` in `cfg.cpp` now respects `.pdata` (`RtFunc`) ownership boundaries so bogus cross-function branches in
+    obfuscated binaries cannot steal blocks from other `.pdata` functions, and `FN_CALL`/`FN_JUMP` in `discover.cpp`
+    reject targets inside a `.pdata` entry's interior (`rt && rt->root != rva`). Fixes blank decompilations of
+    `_DllMainCRTStartup` callees (`dllmain_dispatch`, `__security_init_cookie`, `ord_1`) in `Overwatch_loader.dll`
+    (functions: 74 272 -> 6 886; `dll_x64_o2.dll` PDB recall: 99.3% -> 99.8%).
+  - `resolve_one()` in `switch.cpp` now runs `const_reaching()` on indexed memory base registers when a slice stops at
+    a merge point (e.g. loop-hoisted `lea rbx, [table]` before a loop header / CFF dispatcher), recovering all 4
+    `DllMain` switch cases in `Overwatch_loader.dll`.
+  - Stored PE `IMAGE_DIRECTORY_ENTRY_IAT` (`iat_rva`, `iat_size`) on `Image` and excluded it in `import_overlaps()` so
+    runtime-patched IAT slots without parsed `Import` descriptors aren't constant-folded into raw hint/name RVAs.
+  - Capped distinct custom seeds / XOR keys in `apihash_crack()` at 256 each (preventing 14 s blowups on obfuscated
+    binaries with thousands of random constants). Regression tests: `tests/test_pdata_decomp.cpp`.
 
 ## 13. Open questions
 

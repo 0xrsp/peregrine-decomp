@@ -191,11 +191,71 @@ __declspec(noinline) static ULONGLONG use_lazy_system(void) {
     return ((tick64_fn)li_find(LI_TICK_BASIS, LI_TICK_HASH))() + 6;
 }
 
+// Struct-field handle reload across calls / zero-init branch, multi-round module-loader wrappers, caller field
+// propagation, %ENV% path building, and leading "::" prefix stripping (Crashpad style).
+typedef struct {
+    HMODULE h;
+    FARPROC f1, f2;
+} ModHolder;
+
+__declspec(noinline) static int use_struct_handle(ModHolder* m, int cond) {
+    m->h = NULL;
+    if (cond) m->h = LoadLibraryW(L"fx_struct.dll");
+    m->f1 = GetProcAddress(m->h, "fx_from_struct1");
+    m->f2 = GetProcAddress(m->h, "fx_from_struct2");
+    return m->f1 != NULL && m->f2 != NULL;
+}
+
+static HMODULE g_cached_mod;
+__declspec(noinline) static HMODULE load_mod_helper(const wchar_t* name) {
+    HMODULE h = NULL;
+    if (!GetModuleHandleExW(0, name, &h)) h = LoadLibraryExW(name, NULL, 8);
+    return h;
+}
+__declspec(noinline) static HMODULE get_cached_mod(void) {
+    if (!g_cached_mod) g_cached_mod = load_mod_helper(L"fx_wrapped_mod.dll");
+    return g_cached_mod;
+}
+__declspec(noinline) static FARPROC resolve_cached(const char* name) {
+    HMODULE h = get_cached_mod();
+    return h ? GetProcAddress(h, name) : NULL;
+}
+__declspec(noinline) static int use_mod_wrapper(void) {
+    return resolve_cached("fx_from_mod_wrapper") != NULL;
+}
+
+__declspec(noinline) static int use_caller_field_inner(ModHolder* m) {
+    m->f1 = GetProcAddress(m->h, "fx_from_caller_field");
+    return m->f1 != NULL;
+}
+__declspec(noinline) static int use_caller_field(ModHolder* m) {
+    m->h = LoadLibraryW(L"fx_caller_field.dll");
+    return use_caller_field_inner(m);
+}
+
+__declspec(noinline) static int use_env_path(void) {
+    wchar_t path[MAX_PATH];
+    ExpandEnvironmentStringsW(L"%SystemRoot%\\system32\\fx_env.dll", path, MAX_PATH);
+    return GetProcAddress(LoadLibraryExW(path, NULL, 8), "fx_from_env") != NULL;
+}
+
+__declspec(noinline) static FARPROC resolve_colon(const wchar_t* dll, const char* name) {
+    HMODULE h = LoadLibraryW(dll);
+    if (!h) return NULL;
+    if (name[0] == ':' && name[1] == ':') name += 2;
+    return GetProcAddress(h, name);
+}
+__declspec(noinline) static int use_colon_wrapper(void) {
+    return resolve_colon(L"fx_colon.dll", "::fx_from_colon") != NULL;
+}
+
 int main(int argc, char** argv) {
     (void)argv;
+    ModHolder mh = { 0 };
     load();
     argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_process_module() + use_process_ex() +
-            use_unknown_path() + use_joined_handle();
+            use_unknown_path() + use_joined_handle() + use_struct_handle(&mh, argc) + use_mod_wrapper() +
+            use_caller_field(&mh) + use_env_path() + use_colon_wrapper();
     if (load_via()) argc += g_via1(argc, 3) + g_via2(argc, 4) + g_gl(argc, 5);
     return g_add(argc, 2) + use_direct(argc) + use_ordinal(argc) + use_wrapper(argc) + (int)use_system() + use_lazy(argc) +
            (int)use_lazy_system();

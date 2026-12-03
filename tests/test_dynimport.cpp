@@ -149,6 +149,22 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         const DynImport* cor = find_dyn(a, DI_PROC, "CorExitProcess");      // the CRT's, both architectures
         CHECKF(cor && cor->lib && !strcmp(cor->lib, "mscoree.dll"), "%s: CorExitProcess library", exe);
 
+        // Struct-field handle reload, multi-round module-loader wrappers, caller field propagation, %ENV% paths, "::" skip.
+        const bool is_x64 = strstr(exe, "x64") != nullptr;
+        const struct { const char* fn; const char* lib; bool x64_only; } extended[] = {
+            { "fx_from_struct1", "fx_struct.dll", false },
+            { "fx_from_struct2", "fx_struct.dll", true },       // x86 pushes [esi] directly across join
+            { "fx_from_mod_wrapper", "fx_wrapped_mod.dll", false },
+            { "fx_from_caller_field", "fx_caller_field.dll", true },
+            { "fx_from_env", "fx_env.dll", false },
+            { "fx_from_colon", "fx_colon.dll", true },
+        };
+        for (const auto& t : extended) {
+            if (t.x64_only && !is_x64) continue;
+            const DynImport* g = find_dyn(a, DI_PROC, t.fn);
+            CHECKF(g && g->lib && !_stricmp(g->lib, t.lib), "%s: %s library %s", exe, t.fn, g && g->lib ? g->lib : "-");
+        }
+
         // Names: the pointer global is dyn_<name>, the handle global hmod_<lib>; comments at sites and uses.
         char buf[256];
         const char* n = add ? an_name_at(a, add->slot, buf, sizeof(buf)) : nullptr;

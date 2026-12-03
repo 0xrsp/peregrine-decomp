@@ -298,6 +298,7 @@ void listing_view_set_c(Nav* nv, bool c);       // C / disassembly mode, keeping
 void listing_view_draw(u32 instance);
 void listing_view_command(u8 cmd);      // movement / follow / copy in the focused listing
 void listing_view_toggle_c();           // the active listing: disassembly <-> C, same function and statement
+void listing_view_shutdown();
 // Hover preview of a target: its first listing lines, or its C while the listing is in C mode (nv: the listing hovered,
 // null: the active one decides).
 void listing_preview_tooltip(Rva rva, const Nav* nv = nullptr);
@@ -310,6 +311,9 @@ const LsLineText* listing_draw_asm_line(ListingIndex* ix, u32 line, f32 x, f32 y
 // on screen (RVA_NONE: no thumb). Clicks jump and drags move the cursor; true while the thumb is dragged, with
 // *thumb_rva the address under its top edge for the caller to scroll to.
 bool listing_overview(Nav* nv, ListingIndex* ix, f32 x0, f32 y0, f32 x1, f32 y1, Rva view_lo, Rva view_hi, Rva* thumb_rva);
+// Horizontal scrollbar of a listing (either mode) in x0,y0 - x1,y1. Clamps *scroll_x to [0, content_w - view_w]
+// (in integer pixels) and draws the scrollbar when `draw` is true and content overflows.
+void listing_hscrollbar(f32 x0, f32 y0, f32 x1, f32 y1, f32 view_w, f32 content_w, f32* scroll_x, bool draw);
 // Library of a signature match ("C:\...\libcmt.lib(obj)" -> "libcmt.lib"): start and length in `lib`.
 inline const char* sig_lib_name(const char* lib, u32* len) {
     if (!lib || !lib[0]) { *len = 1; return "?"; }

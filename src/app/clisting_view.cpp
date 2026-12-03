@@ -581,26 +581,31 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     find_ui_draw(nv, inst);
     if (!nv->c_mode) return;                // it went to a match in the disassembly
     ImGui::PushFont(ui_mono(), 0.0f);
+    const f32 sc = theme_scale();
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
-    const f32 ov_w = floorf(18.0f * theme_scale()), gap = floorf(4.0f * theme_scale());
+    const f32 ov_w = floorf(18.0f * sc), gap = floorf(4.0f * sc);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const f32 text_w = avail.x - ov_w - gap;        // the overview bar is the scrollbar, as in the disassembly
     if (text_w < 20.0f || avail.y < lh) { ImGui::PopFont(); return; }
-    const u32 visible = (u32)(avail.y / lh) ? (u32)(avail.y / lh) : 1;
-    nv->page = visible > 2 ? visible - 2 : 1;
+    const f32 sb_h = ImGui::GetStyle().ScrollbarSize;
+    const f32 sb_total = sb_h + gap;
+    const bool fits_hbar = avail.y >= lh + sb_total;
+    const u32 full_visible = (u32)(avail.y / lh) ? (u32)(avail.y / lh) : 1;
+    const u32 hbar_visible = fits_hbar && (u32)((avail.y - sb_total) / lh) ? (u32)((avail.y - sb_total) / lh) : 1;
     if (nv->c_block >= d->block_count) nv->c_block = 0;
     if (nv->c_top_block >= d->block_count) nv->c_top_block = 0;
 
     // Follow the listing cursor when something else moved it; else keep positions valid across layout changes.
-    if (nv->cursor != nv->c_synced) follow_cursor(nv, d, visible);
-    else remap(nv, v, d, visible);
+    const bool want_scroll = nv->scroll != SCROLL_NONE;
+    if (nv->cursor != nv->c_synced) follow_cursor(nv, d, full_visible);
+    else remap(nv, v, d, full_visible);
     remap_selection(nv, v, d);
-    apply_goto(s, nv, d, visible);
-    if (nv->scroll) {       // the disassembly asked for its cursor to be visible: same here
+    apply_goto(s, nv, d, full_visible);
+    if (want_scroll) {       // the disassembly asked for its cursor to be visible: same here
         const u32 cur = abs_line(d, nv->c_block, nv->c_line), top = abs_line(d, nv->c_top_block, nv->c_top_line);
-        if (cur < top || cur >= top + visible) {
-            const u32 lead = visible / 4 > 1 ? visible / 4 : 1;
+        if (cur < top || cur >= top + full_visible) {
+            const u32 lead = full_visible / 4 > 1 ? full_visible / 4 : 1;
             set_from_abs(d, cur > lead ? cur - lead : 0, &nv->c_top_block, &nv->c_top_line);
         }
         nv->scroll = SCROLL_NONE;
@@ -609,7 +614,7 @@ void clisting_view_draw(Nav* nv, u32 inst) {
     // Wheel (whole lines); the overview bar scrolls after the lines are drawn.
     ImGuiIO& io = ImGui::GetIO();
     const u32 total = doc_lines(d);
-    const u32 max_top = total > visible ? total - visible + 1 : 0;
+    const u32 max_top_lo = total > hbar_visible ? total - hbar_visible + 1 : 0;
     u32 top = abs_line(d, nv->c_top_block, nv->c_top_line);
     if (ImGui::IsWindowHovered() && !io.KeyCtrl) {
         if (!io.KeyShift && io.MouseWheel != 0.0f) {
@@ -623,19 +628,77 @@ void clisting_view_draw(Nav* nv, u32 inst) {
         const i64 t = (i64)top + by;
         top = t < 0 ? 0 : (u32)t;
     }
-    if (top > max_top) top = max_top;
-    if (nv->c_scroll_x < 0.0f) nv->c_scroll_x = 0.0f;
+    if (top > max_top_lo) top = max_top_lo;
     set_from_abs(d, top, &nv->c_top_block, &nv->c_top_line);
+
+    // Widest line across the full viewport span so horizontal overflow is known before drawing (no bottom-line flicker).
+    auto measure_max_cols = [&]() -> u32 {
+        u32 max_cols = 0;
+        u32 mb = nv->c_top_block, ml = nv->c_top_line;
+        const u32 addr_w = ix->addr_digits + 2;
+        for (u32 r = 0; r <= full_visible && mb < d->block_count; ++r) {
+            const ClBlock& blk = d->blocks[mb];
+            u32 cols = 0;
+            if (!is_c(d, mb)) {
+                const u32 al = blk.first + ml;
+                const LsLine* ln = listing_line(ix, al);
+                if (ln && ln->kind != LK_RULE)
+                    if (const LsLineText* t = listing_format_line(ix, al)) cols = t->len;
+            } else if (ml) {
+                const DecompOut* o = out_of(d, blk.func);
+                if (o) {
+                    if (ml == 1) {
+                        u32 len;
+                        line_text(s, d, mb, 1, &len);
+                        cols = addr_w + len;
+                    } else if (ml >= CL_HEAD && ml - CL_HEAD < o->lines.count) {
+                        const DecompLine& ln = o->lines.data[ml - CL_HEAD];
+                        u32 len = 0;
+                        for (u32 i = ln.first_tok; i < ln.first_tok + ln.tok_count && i < o->toks.count; ++i) {
+                            const DcTok& tk = o->toks.data[i];
+                            if (tk.kind == DTK_NEWLINE) break;
+                            len += (u32)strlen(decomp_ui_token_text(s, o, tk));
+                        }
+                        if (const char* c = line_comment(s, d, mb, ml)) len += 5 + (u32)strlen(c);
+                        cols = addr_w + len;
+                    }
+                }
+            }
+            if (cols > max_cols) max_cols = cols;
+            if (++ml >= block_lines(d, mb)) { ++mb; ml = 0; }
+        }
+        return max_cols;
+    };
+    u32 max_cols = measure_max_cols();
+    f32 content_w = max_cols ? (f32)(max_cols + 2) * cw : 0.0f;
+    const bool has_hbar = fits_hbar && (ImS64)ceilf(content_w) > (ImS64)floorf(text_w);
+    const f32 text_h = has_hbar ? avail.y - sb_total : avail.y;
+    const u32 visible = (u32)(text_h / lh) ? (u32)(text_h / lh) : 1;
+    nv->page = visible > 2 ? visible - 2 : 1;
+    const u32 max_top = total > visible ? total - visible + 1 : 0;
+    u32 adj_top = top;
+    if (want_scroll) {
+        const u32 cur = abs_line(d, nv->c_block, nv->c_line);
+        if (cur >= adj_top + visible) adj_top = cur - visible + 1;
+    }
+    if (adj_top > max_top) adj_top = max_top;
+    if (adj_top != top) {
+        top = adj_top;
+        set_from_abs(d, top, &nv->c_top_block, &nv->c_top_line);
+        max_cols = measure_max_cols();
+        content_w = max_cols ? (f32)(max_cols + 2) * cw : 0.0f;
+    }
+    listing_hscrollbar(p0.x, p0.y + text_h + gap, p0.x + text_w, p0.y + avail.y, text_w, content_w, &nv->c_scroll_x, has_hbar);
 
     // Lines.
     ImGui::SetCursorScreenPos(p0);
-    ImGui::InvisibleButton("##clines", ImVec2(text_w, avail.y), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    ImGui::InvisibleButton("##clines", ImVec2(text_w, text_h), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool rclicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) || rclicked;
     const bool dclicked = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PushClipRect(p0, ImVec2(p0.x + text_w, p0.y + avail.y), true);
+    dl->PushClipRect(p0, ImVec2(p0.x + text_w, p0.y + text_h), true);
     const ImVec2 mouse = io.MousePos;
     const u32 rows = visible + 1;
     // Text selection: the gap between characters nearest to the mouse.

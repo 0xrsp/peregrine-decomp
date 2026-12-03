@@ -328,6 +328,7 @@ void views_flush_for_exit() {
 void views_close_all() {
     find_shutdown();
     diff_ui_close();
+    listing_view_shutdown();
     clisting_shutdown();
     project_ui_close();
     while (g_ui.doc_count) close_doc(g_ui.doc_count - 1);

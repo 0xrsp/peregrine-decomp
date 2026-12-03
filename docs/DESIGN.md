@@ -340,12 +340,13 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
   `THREAD_PRIORITY_BELOW_NORMAL`, sharing a per-generation lock-free `DecompTypeCache` and `DecompSumCache` across
   workers with `DecompOptions.frozen` prototype caching and skipped empty-table callbacks) taking `ui_db_lock_bg()` /
   `ui_db_lock_shared()` for database lookups so the UI thread is never starved. Workers claim sweep jobs in small
-  instruction-capped batches (up to 8 functions / 512 instructions) and pack compact C text off-lock. All workers run
-  at max speed while prioritized functions (cursor, hover preview, visible listing, functions within ±3 scroll screens,
-  and clickable functions on screen across listings/decompiler/lists/graphs) are pending or while Ctrl+F is open, and
-  drop to up to half the logical CPUs (max 8) at `THREAD_PRIORITY_LOWEST` in the background for the rest of a final
-  analysis. Results (compact C text for Ctrl+F up to 1 GiB, interactive `DecompOut` LRU up to 256 MiB) are shared
-  across the Decompiler panel, IL panel, C listing, hover previews and Ctrl+F. MCP requests run on the UI thread.
+  instruction-capped batches (up to 8 functions / 512 instructions). All workers run at max speed while prioritized
+  functions (cursor, hover preview, visible listing, functions within ±3 scroll screens, and clickable functions on
+  screen across listings/decompiler/lists/graphs) are pending or while Ctrl+F is open, and drop to up to half the
+  logical CPUs (max 8) at `THREAD_PRIORITY_LOWEST` in the background for the rest of a final analysis. Results (chunked
+  LZ4 compact C text for Ctrl+F bounded by dynamic RAM budget with LRU eviction and streaming search past budget,
+  interactive `DecompOut` LRU bounded by dynamic RAM budget) are shared across the Decompiler panel, IL panel, C
+  listing, hover previews and Ctrl+F. MCP requests run on the UI thread.
 - **Async teardown (reaper thread).** Closing a tab (`session_destroy_async`), reloading, or replacing a generation
   in `session_poll` detaches UI caches (`find`, `decomp_ui`, `clisting_view`, `cmds_decomp`) and the `decomp_pool`
   store (`decomp_pool_detach`, updating per-store and global byte/IL counters in O(1)) synchronously on the UI thread,
@@ -2985,6 +2986,24 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   - Exposed on the right of the GUI status bar via a compact log2-scaled `1–64 GB` slider (commits on drag release to
     avoid mid-drag eviction) and unified in a standalone Settings window (`app/settings_ui.cpp`, `File > Settings...`,
     `Ctrl+,`) consolidating Memory & Performance, Appearance, Listing & Search, Decompiler output options, and Storage.
+- 2026-12-02 — **Decompile pool text budget: drop per-char kinds, chunked LZ4 + delta store, inactive-tab eviction, and streaming C search** (`core/lz4.*`, `app/decomp_text.*`, `app/decomp_pool.*`, `app/find_text.*`, `app/find.*`, `app/find_ui.cpp`).
+  - Previously `DcPoolFunc` stored 1 byte of `DcTokKind` per character alongside rendered C text (`text.count * 2`),
+    kept uncompressed per-function heap blocks across all open tabs with no eviction, and halted background/Ctrl+F
+    decompilation at the text/RAM budget (`(stopped: text limit)`).
+  - Removed stored `kinds` completely; `find_c_color_line()` (`app/find_text.*`) syntax-colors only the ~10–30 visible
+    C rows rendered by the Find popup clipper on the fly (~1.8x immediate reduction).
+  - Added a self-contained zero-allocation LZ4 raw block codec (`core/lz4.*`) and chunked store (`app/decomp_text.*`):
+    completed functions pack into a 64 KiB raw staging buffer, lossless-delta-encode `DcPoolLine` offsets/RVAs (bit 31
+    of line length marks `RVA_NONE`) and address refs, and seal into LZ4-compressed chunks read through thread-private
+    8-slot LRU decompression caches keyed by monotonic `(store_id, chunk_id, chunk_gen)` (~5.1–5.4x total memory
+    reduction vs the old layout, ~527 MB/s ingest, ~421 MB/s decompress+scan, lock-free under `ui_db_lock_shared`).
+  - Inactive tabs' compact C text is evicted LRU when the shared RAM/text budget fills (`evict_texts` / `ensure_text_budget`),
+    resetting evicted functions cleanly to `DPS_TODO` without disturbing the active tab or Ctrl+F target.
+  - When the active tab alone still exceeds the RAM/text budget while Ctrl+F C-mode has an active query, workers switch
+    to streaming mode: they decompile remaining uncached functions in batches, scan rendered lines against the active
+    `FindQuery` directly on the worker threads with `find_in_lines`, deliver matching lines into `find.cpp`'s hit buffer
+    for display and jump, and discard the full function text — letting Ctrl+F search 100% of functions regardless of
+    binary size.
 
 ## 13. Open questions
 
@@ -2998,6 +3017,16 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Decompile pool compact C-text budget (`decomp-pool-text-budget`, 2026-12-02, release build)
+
+- `cpp_x64_o2.exe` (716 decompiled functions): old layout (`lines + refs + text + kinds`) 2.69 MiB -> no-kinds raw
+  1.52 MiB -> 64 KiB delta+LZ4 chunks **537 KiB** (**2.89x** LZ4, **5.13x** vs old); streaming under a 4 KiB budget
+  (23 cached, 693 streamed) produces 100% identical hits (1,684/1,684 lines & RVAs).
+- `C:\Windows\System32\shell32.dll` (8,000-function sample of 32,695 functions): old layout 24.78 MiB (~101.3 MiB full)
+  -> no-kinds raw 13.89 MiB (~56.8 MiB full) -> 64 KiB delta+LZ4 chunks **4.56 MiB** (~**18.6 MiB** full; **3.05x** LZ4,
+  **5.44x** vs old); ingest+compress **527 MB/s** raw, full decompress+`find_in_line` scan **421 MB/s** raw (~35 ms for
+  8,000 functions).
 
 ### Async binary close (2026-12-02, `async-close`, release, `C:\Windows\System32\amd_comgr_2.dll`, 116 MB, 120 334 funcs, 28.5 M lines)
 

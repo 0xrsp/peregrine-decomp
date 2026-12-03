@@ -1,6 +1,7 @@
 // The listing's find bar: the matcher (app/find_text.h) on its own, contiguous block scan, Bloom filter,
 // search_text equivalence and parallel scanning over fixtures.
 #include "test.h"
+#include "app/decomp_text.h"
 #include "app/find_text.h"
 #include "app/listing.h"
 #include "core/file.h"
@@ -8,6 +9,8 @@
 #include "core/sort.h"
 #include "core/timer.h"
 #include "core/vec.h"
+#include "db/db.h"
+#include "decomp/decomp.h"
 #include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
@@ -166,6 +169,40 @@ TEST(test_find_lines_block, "find: contiguous C block scan") {
     vec_free(&offs);
 }
 
+TEST(test_find_c_color, "find: on-the-fly C line syntax coloring") {
+    const char* line = "    if (sub_140001000(a1, g_state, 0x1A2B, \"hi \\\"x\\\"\") != (DWORD)v1) goto L_100;  // note";
+    const u32 len = (u32)strlen(line);
+    u8 kinds[256] = {};
+    find_c_color_line(line, len, kinds);
+
+    auto at = [&](const char* sub) -> u8 {
+        const char* p = strstr(line, sub);
+        return p ? kinds[p - line] : 0xFF;
+    };
+    CHECK(kinds[0] == DTK_SPACE);
+    CHECK(at("if") == DTK_KEYWORD);
+    CHECK(at("sub_140001000") == DTK_FUNC);
+    CHECK(at("a1") == DTK_PARAM);
+    CHECK(at("g_state") == DTK_GLOBAL);
+    CHECK(at("0x1A2B") == DTK_NUMBER);
+    CHECK(at("\"hi") == DTK_STRING);
+    CHECK(at("DWORD") == DTK_TYPE);
+    CHECK(at("v1") == DTK_VAR);
+    CHECK(at("goto") == DTK_KEYWORD);
+    CHECK(at("L_100") == DTK_LABEL);
+    CHECK(at("// note") == DTK_COMMENT);
+    CHECK(kinds[len - 1] == DTK_COMMENT);
+
+    const char* line2 = "struct MyNode *p = CreateFileW(L\"abc\", 42ULL);";
+    const u32 len2 = (u32)strlen(line2);
+    find_c_color_line(line2, len2, kinds);
+    CHECK(kinds[0] == DTK_KEYWORD);
+    CHECK(kinds[strstr(line2, "MyNode") - line2] == DTK_TYPE);
+    CHECK(kinds[strstr(line2, "CreateFileW") - line2] == DTK_FUNC);
+    CHECK(kinds[strstr(line2, "L\"abc\"") - line2] == DTK_STRING);
+    CHECK(kinds[strstr(line2, "42ULL") - line2] == DTK_NUMBER);
+}
+
 TEST(test_find_bloom_parallel, "find: bloom filter and parallel listing scan") {
     char path8[512], err[256];
     wchar_t path[512];
@@ -308,5 +345,234 @@ TEST(test_find_bloom_parallel, "find: bloom filter and parallel listing scan") {
     analysis_free(a);
     program_close(&p);
     free(ix);
+    free(a);
+}
+
+TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming search parity") {
+    char path8[512], err[256];
+    wchar_t path[512];
+    wide_from_utf8(path, 512, fixture_path("cpp_x64_o2.exe", path8, sizeof(path8)));
+    Program p;
+    CHECK(program_open(&p, path, err, sizeof(err)));
+    Analysis* a = (Analysis*)calloc(1, sizeof(Analysis));
+    CHECK(analysis_run(&p, a, nullptr));
+    CHECK(a->func_count > 50);
+
+    Database db = {};
+    CHECK(db_init(&db));
+
+    Decompiler dc = {};
+    DecompOptions opt = {};
+    CHECK(decomp_init(&dc, a, &opt));
+
+    DcTextStore store = {}, tab2 = {};
+    DcTextCache cache = {};
+    Vec<u8> comp_scratch = {};
+    CHECK(dc_text_store_init(&store, a->func_count));
+    CHECK(dc_text_store_init(&tab2, a->func_count));
+
+    // Render all functions, store in `store`, and also compare against streaming under a tight 4 KiB budget.
+    constexpr u64 TINY_BUDGET = 4 * KiB;
+    DcTextStore tiny = {};
+    CHECK(dc_text_store_init(&tiny, a->func_count));
+
+    FindQuery q = {};
+    CHECK(find_compile(&q, "return", false));
+
+    struct RefHit { u32 func, line; Rva rva; u32 off, len; };
+    Vec<RefHit> full_hits = {}, stream_hits = {};
+    Vec<char> full_text = {}, stream_text = {};
+
+    DecompOut out = {};
+    Vec<DcPoolLine> lines = {};
+    Vec<Rva> refs = {};
+    Vec<char> text = {};
+
+    u32 ok_count = 0, cached_tiny = 0, streamed_tiny = 0;
+    u64 old_uncompressed_bytes = 0;
+    u32 first_with_ref = NONE;
+    Rva first_ref_rva = RVA_NONE;
+
+    for (u32 f = 0; f < a->func_count; ++f) {
+        if (!decomp_function(&dc, f, 0, &out)) continue;
+        const Rva fstart = a->funcs[f].start;
+        dc_text_render(&out, &db, fstart, &lines, &refs, &text);
+        if (!lines.count) continue;
+        ++ok_count;
+
+        // Baseline: old layout stored lines + refs + text * 2 (text + 1-byte-per-char kinds).
+        old_uncompressed_bytes += (u64)lines.count * sizeof(DcPoolLine) + (u64)refs.count * sizeof(Rva) + (u64)text.count * 2ull;
+
+        const u32 sig = dc_text_sig(&db, refs.data, refs.count, lines.data, lines.count - 1);
+        CHECK(dc_text_install(&store, f, lines, refs, text, sig, &cache, &comp_scratch));
+
+        if (first_with_ref == NONE && refs.count > 0) {
+            first_with_ref = f;
+            first_ref_rva = refs.data[0];
+        }
+
+        // Verify immediate retrieval matches rendered output byte-for-byte.
+        const DcPoolLine* gln = nullptr;
+        const Rva* grf = nullptr;
+        const char* gtx = nullptr;
+        u32 glc = 0, grc = 0;
+        CHECK(dc_text_get(&store, f, &cache, &gln, &glc, &gtx, &grf, &grc));
+        CHECK(glc == lines.count - 1 && grc == refs.count);
+        CHECK(memcmp(gln, lines.data, (size_t)lines.count * sizeof(DcPoolLine)) == 0);
+        if (grc) CHECK(memcmp(grf, refs.data, (size_t)grc * sizeof(Rva)) == 0);
+        if (text.count) CHECK(memcmp(gtx, text.data, text.count) == 0);
+
+        // Tiny-budget store + streaming fallback.
+        if (tiny.stored_bytes >= TINY_BUDGET && tiny.open_buf.count) dc_text_seal(&tiny, &comp_scratch);
+        if (tiny.stored_bytes < TINY_BUDGET) {
+            CHECK(dc_text_install(&tiny, f, lines, refs, text, sig, &cache, &comp_scratch));
+            ++cached_tiny;
+        } else {
+            ++streamed_tiny;
+            const u32 nl = lines.count - 1;
+            for (u32 i = 0; i < nl; ++i) {
+                const u32 a0 = lines.data[i].off, b0 = lines.data[i + 1].off;
+                if (find_in_line(&q, text.data + a0, b0 - a0)) {
+                    const u32 toff = stream_text.count;
+                    if (b0 > a0 && vec_reserve(&stream_text, toff + (b0 - a0))) {
+                        memcpy(stream_text.data + toff, text.data + a0, b0 - a0);
+                        stream_text.count = toff + (b0 - a0);
+                    }
+                    vec_push(&stream_hits, RefHit{ f, i, lines.data[i].lo != RVA_NONE ? lines.data[i].lo : fstart, toff, b0 - a0 });
+                }
+            }
+        }
+    }
+
+    // Seal trailing open staging buffer so everything is LZ4-compressed.
+    dc_text_seal(&store, &comp_scratch);
+    const u64 sealed_raw = store.raw_bytes, sealed_stored = store.stored_bytes;
+    CHECK(ok_count > 50);
+    CHECK(store.chunks.count >= 1);
+    CHECK(sealed_stored > 0 && sealed_raw > sealed_stored);
+    const f64 ratio = (f64)sealed_raw / (f64)sealed_stored;
+    const f64 vs_old = (f64)old_uncompressed_bytes / (f64)sealed_stored;
+    CHECKF(ratio > 2.0, "expected >2x LZ4 ratio on fixture C chunks, got %.2fx (%llu -> %llu)", ratio,
+           (unsigned long long)sealed_raw, (unsigned long long)sealed_stored);
+    CHECKF(vs_old > 3.5, "expected >3.5x reduction vs old text+kinds, got %.2fx (%llu -> %llu)", vs_old,
+           (unsigned long long)old_uncompressed_bytes, (unsigned long long)sealed_stored);
+
+    // Scan `store` (all cached) vs `tiny` (cached subset + streamed remainder) and verify 100% parity!
+    CHECK(cached_tiny > 0 && streamed_tiny > 0);
+    Vec<RefHit> tiny_all = {};
+    Vec<char> tiny_all_text = {};
+    for (u32 f = 0; f < a->func_count; ++f) {
+        const DcPoolLine* gln = nullptr;
+        const char* gtx = nullptr;
+        u32 glc = 0;
+        const Rva fstart = a->funcs[f].start;
+        if (dc_text_get(&store, f, &cache, &gln, &glc, &gtx)) {
+            for (u32 i = 0; i < glc; ++i) {
+                const u32 a0 = gln[i].off, b0 = gln[i + 1].off;
+                if (find_in_line(&q, gtx + a0, b0 - a0)) {
+                    const u32 toff = full_text.count;
+                    if (b0 > a0 && vec_reserve(&full_text, toff + (b0 - a0))) {
+                        memcpy(full_text.data + toff, gtx + a0, b0 - a0);
+                        full_text.count = toff + (b0 - a0);
+                    }
+                    vec_push(&full_hits, RefHit{ f, i, gln[i].lo != RVA_NONE ? gln[i].lo : fstart, toff, b0 - a0 });
+                }
+            }
+        }
+        if (dc_text_get(&tiny, f, &cache, &gln, &glc, &gtx)) {
+            for (u32 i = 0; i < glc; ++i) {
+                const u32 a0 = gln[i].off, b0 = gln[i + 1].off;
+                if (find_in_line(&q, gtx + a0, b0 - a0)) {
+                    const u32 toff = tiny_all_text.count;
+                    if (b0 > a0 && vec_reserve(&tiny_all_text, toff + (b0 - a0))) {
+                        memcpy(tiny_all_text.data + toff, gtx + a0, b0 - a0);
+                        tiny_all_text.count = toff + (b0 - a0);
+                    }
+                    vec_push(&tiny_all, RefHit{ f, i, gln[i].lo != RVA_NONE ? gln[i].lo : fstart, toff, b0 - a0 });
+                }
+            }
+        }
+    }
+    // Append streamed hits (which are strictly after cached functions in function order).
+    for (u32 i = 0; i < stream_hits.count; ++i) {
+        const RefHit& h = stream_hits.data[i];
+        const u32 toff = tiny_all_text.count;
+        if (h.len && vec_reserve(&tiny_all_text, toff + h.len)) {
+            memcpy(tiny_all_text.data + toff, stream_text.data + h.off, h.len);
+            tiny_all_text.count = toff + h.len;
+        }
+        vec_push(&tiny_all, RefHit{ h.func, h.line, h.rva, toff, h.len });
+    }
+
+    CHECKF(full_hits.count > 20 && full_hits.count == tiny_all.count, "hits mismatch: full=%u tiny+stream=%u",
+           full_hits.count, tiny_all.count);
+    for (u32 i = 0; i < full_hits.count && i < tiny_all.count; ++i) {
+        const RefHit& x = full_hits.data[i];
+        const RefHit& y = tiny_all.data[i];
+        CHECK(x.func == y.func && x.line == y.line && x.rva == y.rva && x.len == y.len);
+        if (x.len && x.len == y.len)
+            CHECK(memcmp(full_text.data + x.off, tiny_all_text.data + y.off, x.len) == 0);
+    }
+
+    // DB rename invalidates signature & overwrite updates text cleanly.
+    if (first_with_ref != NONE) {
+        CHECK(db_set_name(&db, first_ref_rva, "my_renamed_sym", SRC_GUI));
+        const DcPoolLine* gln = nullptr;
+        const Rva* grf = nullptr;
+        const char* gtx = nullptr;
+        u32 glc = 0, grc = 0;
+        CHECK(dc_text_get(&store, first_with_ref, &cache, &gln, &glc, &gtx, &grf, &grc));
+        const u32 new_sig = dc_text_sig(&db, grf, grc, gln, glc);
+        CHECK(new_sig != store.slots[first_with_ref].sig);
+        CHECK(decomp_function(&dc, first_with_ref, 0, &out));
+        dc_text_render(&out, &db, a->funcs[first_with_ref].start, &lines, &refs, &text);
+        CHECK(dc_text_install(&store, first_with_ref, lines, refs, text, new_sig, &cache, &comp_scratch));
+        CHECK(dc_text_get(&store, first_with_ref, &cache, &gln, &glc, &gtx));
+        // Confirm renamed symbol appears in stored text.
+        bool found_rename = false;
+        for (u32 i = 0; i < glc; ++i) {
+            const u32 a0 = gln[i].off, b0 = gln[i + 1].off;
+            FindQuery rq = {};
+            find_compile(&rq, "my_renamed_sym", true);
+            if (find_in_line(&rq, gtx + a0, b0 - a0)) { found_rename = true; break; }
+        }
+        CHECK(found_rename);
+    }
+
+    // Drop every function one-by-one: stored_bytes & raw_bytes must reclaim back to exact 0.
+    for (u32 f = 0; f < a->func_count; ++f) dc_text_drop(&store, f, &cache);
+    CHECK(store.stored_bytes == 0 && store.raw_bytes == 0);
+
+    // Inactive-tab eviction via dc_text_store_clear.
+    CHECK(tiny.stored_bytes > 0);
+    dc_text_store_clear(&tiny, &cache);
+    CHECK(tiny.stored_bytes == 0 && tiny.raw_bytes == 0);
+    for (u32 f = 0; f < a->func_count; ++f) CHECK(!dc_text_has(&tiny, f));
+
+    if (g_verbose) {
+        printf("  cpp_x64_o2: %u funcs, old=%llu B, raw=%llu B, lz4=%llu B (%.2fx LZ4, %.2fx vs old), tiny cached=%u streamed=%u, hits=%u\n",
+               ok_count, (unsigned long long)old_uncompressed_bytes, (unsigned long long)sealed_raw,
+               (unsigned long long)sealed_stored, ratio, vs_old, cached_tiny, streamed_tiny, full_hits.count);
+    }
+
+    vec_free(&full_hits);
+    vec_free(&full_text);
+    vec_free(&stream_hits);
+    vec_free(&stream_text);
+    vec_free(&tiny_all);
+    vec_free(&tiny_all_text);
+    vec_free(&lines);
+    vec_free(&refs);
+    vec_free(&text);
+    vec_free(&comp_scratch);
+    decomp_out_free(&out);
+    dc_text_store_free(&store, &cache);
+    dc_text_store_free(&tab2, &cache);
+    dc_text_store_free(&tiny, &cache);
+    dc_text_cache_free(&cache);
+    decomp_free(&dc);
+    db_free(&db);
+    analysis_free(a);
+    program_close(&p);
     free(a);
 }

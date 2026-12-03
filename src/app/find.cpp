@@ -22,6 +22,7 @@ constexpr u64 BLOOM_BUDGET = 64 * MiB;          // cap for per-chunk trigram Blo
 constexpr u32 BLOOM_BLOCK_BYTES = FIND_BLOOM_WORDS * sizeof(u64);
 constexpr u32 BLOOM_MAX_BLOCKS = (u32)(BLOOM_BUDGET / BLOOM_BLOCK_BYTES);
 constexpr u32 C_WAVE_FUNCS = 1024;              // max functions per C scan wave
+constexpr u32 STREAM_LINE_BUF_CAP = 32 * MiB;   // retained line text cap for streamed hits past RAM/text budget
 
 // Per-chunk trigram Bloom index for the active listing layout; built lazily during the first scan.
 struct BloomIndex {
@@ -53,12 +54,14 @@ struct Scan {
     bool done;
     u32 more, next_more;
     Vec<FindHit> hits, next, from;
+    Vec<char> stream_text;                      // retained line text for streamed hits past RAM/text budget
 };
 
 struct WorkerBuf {
     Vec<FindHit> hits;
     Vec<u32> line_hits;
     char* str_buf;                              // STR_TEXT scratch for long strings
+    DcTextCache text_cache;                     // thread-private LRU decompression cache for parallel C waves
     u32 more;
 };
 
@@ -67,6 +70,9 @@ struct WaveScratch {
     Vec<FindHit> hits, sort_tmp, merged;
     Vec<u32> funcs, funcs_tmp;
     Vec<u8> byte_chunks;                        // 1 per chunk that contains a raw byte match
+    Vec<DcPoolStreamHit> stream_hits;
+    Vec<char> stream_text;
+    Vec<FindHit> stream_found;
     u32 byte_gen;
     bool has_byte_chunks;
     u32 wave_more;
@@ -81,6 +87,7 @@ static const Analysis* s_c_an;                  // analysis being C-searched (nu
 static u32 s_scan_gen;                          // bumped whenever a scan starts, changes, stops, or clears
 static Scan s_scan;
 static BloomIndex s_bloom;
+static Vec<u8> s_line_kinds;                    // on-the-fly DcTokKind scratch for displayed C lines (UI thread)
 
 // ---- hits -----------------------------------------------------------------------------------------------------
 
@@ -102,6 +109,23 @@ static void sort_hits(Vec<FindHit>* v, Vec<FindHit>* tmp) {
     if (v->count < 2) return;
     if (!vec_reserve(tmp, v->count)) return;
     radix_sort(v->data, tmp->data, v->count, hit_sort_key);
+}
+
+static void replace_func_hits(u32 f, const Vec<FindHit>& found) {
+    Scan& j = s_scan;
+    const u32 a = lower_bound(j.hits, FindHit{ f, 0, 0, {}, NONE, 0 });
+    u32 b = a;
+    while (b < j.hits.count && j.hits.data[b].func == f) ++b;
+    u32 n = found.count;
+    const u32 rest = j.hits.count - (b - a);
+    if (rest + n > FIND_HITS_MAX) {
+        j.more += rest + n - FIND_HITS_MAX;
+        n = FIND_HITS_MAX - rest;
+    }
+    if (!vec_reserve(&j.hits, rest + n)) return;
+    memmove(j.hits.data + a + n, j.hits.data + b, (size_t)(j.hits.count - b) * sizeof(FindHit));
+    if (n) memcpy(j.hits.data + a, found.data, n * sizeof(FindHit));
+    j.hits.count = rest + n;
 }
 
 static void collect_worker_hits(WaveScratch* sc, u32 nw, u32 hit_cap) {
@@ -136,6 +160,7 @@ static void wave_scratch_free(WaveScratch* sc) {
         vec_free(&sc->workers[t].line_hits);
         free(sc->workers[t].str_buf);
         sc->workers[t].str_buf = nullptr;
+        dc_text_cache_free(&sc->workers[t].text_cache);
     }
     vec_free(&sc->hits);
     vec_free(&sc->sort_tmp);
@@ -143,6 +168,9 @@ static void wave_scratch_free(WaveScratch* sc) {
     vec_free(&sc->funcs);
     vec_free(&sc->funcs_tmp);
     vec_free(&sc->byte_chunks);
+    vec_free(&sc->stream_hits);
+    vec_free(&sc->stream_text);
+    vec_free(&sc->stream_found);
     *sc = {};
 }
 
@@ -340,7 +368,7 @@ static void listing_wave_worker(void* arg) {
                 for (u32 i = 0; i < n; ++i) {
                     const LsLine& ln = lines[i];
                     if (match_line(&local, q, ln, check_bytes, bbits, &t, wb->str_buf)) {
-                        if (wb->hits.count < w->hit_cap) vec_push(&wb->hits, FindHit{ NONE, first_line + i, ln.rva, ln });
+                        if (wb->hits.count < w->hit_cap) vec_push(&wb->hits, FindHit{ NONE, first_line + i, ln.rva, ln, NONE, 0 });
                         else ++wb->more;
                     }
                 }
@@ -477,7 +505,7 @@ static void c_wave_worker(void* arg) {
             const DcPoolLine* ln = nullptr;
             const char* text = nullptr;
             u32 line_count = 0;
-            if (!decomp_pool_store_text(w->st, f, &ln, &line_count, &text, nullptr) || !line_count) continue;
+            if (!decomp_pool_store_text(w->st, f, &ln, &line_count, &text, &wb->text_cache) || !line_count) continue;
             if (!vec_reserve(&wb->line_hits, line_count)) continue;
             const u32 text_len = ln[line_count].off;
             const u32 nh = find_in_lines(w->q, text, text_len, ln, sizeof(DcPoolLine), line_count, wb->line_hits.data, line_count);
@@ -486,7 +514,7 @@ static void c_wave_worker(void* arg) {
             for (u32 k = 0; k < nh; ++k) {
                 const u32 li = wb->line_hits.data[k];
                 if (wb->hits.count < FIND_HITS_MAX)
-                    vec_push(&wb->hits, FindHit{ f, li, ln[li].lo != RVA_NONE ? ln[li].lo : start, {} });
+                    vec_push(&wb->hits, FindHit{ f, li, ln[li].lo != RVA_NONE ? ln[li].lo : start, {}, NONE, 0 });
                 else
                     ++wb->more;
             }
@@ -579,6 +607,36 @@ static void commit_wave_refine(u32 advanced, const WaveScratch& sc) {
     if (j.pos >= j.from.count) finish_listing_scan(j);
 }
 
+static void drain_stream_hits(DcPoolStore* st, WaveScratch* sc) {
+    Scan& j = s_scan;
+    u32 smore = 0;
+    decomp_pool_store_take_stream_hits(st, &sc->stream_hits, &sc->stream_text, &smore);
+    j.more += smore;
+    u32 i = 0;
+    while (i < sc->stream_hits.count) {
+        const u32 f = sc->stream_hits.data[i].func;
+        u32 k = i + 1;
+        while (k < sc->stream_hits.count && sc->stream_hits.data[k].func == f) ++k;
+        sc->stream_found.count = 0;
+        for (u32 m = i; m < k; ++m) {
+            const DcPoolStreamHit& h = sc->stream_hits.data[m];
+            u32 toff = NONE;
+            if (h.text_len && h.text_off + h.text_len <= sc->stream_text.count &&
+                j.stream_text.count + h.text_len <= STREAM_LINE_BUF_CAP) {
+                const u32 dst_off = j.stream_text.count;
+                if (vec_reserve(&j.stream_text, dst_off + h.text_len)) {
+                    memcpy(j.stream_text.data + dst_off, sc->stream_text.data + h.text_off, h.text_len);
+                    j.stream_text.count = dst_off + h.text_len;
+                    toff = dst_off;
+                }
+            }
+            vec_push(&sc->stream_found, FindHit{ f, h.line, h.rva, {}, toff, toff != NONE ? h.text_len : 0u });
+        }
+        replace_func_hits(f, sc->stream_found);
+        i = k;
+    }
+}
+
 // Linear O(old + new) merge: drops old hits belonging to functions in sorted `sc.funcs` and merges `sc.hits`.
 static void commit_wave_c(const DcPoolStore* st, u32 advanced, WaveScratch* sc) {
     Scan& j = s_scan;
@@ -618,7 +676,7 @@ static void commit_wave_c(const DcPoolStore* st, u32 advanced, WaveScratch* sc) 
     }
     u32 norder = 0;
     decomp_pool_store_order(st, &norder);
-    j.done = j.pos >= norder && !decomp_pool_store_sync_pending(st);
+    j.done = j.pos >= norder && !decomp_pool_store_has_stream_hits(st) && !decomp_pool_store_sync_pending(st);
 }
 
 // ---- coordinator thread ---------------------------------------------------------------------------------------
@@ -632,7 +690,8 @@ static DWORD WINAPI scan_thread(void*) {
         const bool sync = st && decomp_pool_store_sync_pending(st);
         u32 norder = 0;
         if (st && j.c) decomp_pool_store_order(st, &norder);
-        const bool more_c = j.active && j.c && st && s_c_an == j.an && j.pos < norder;
+        const bool more_stream = j.active && j.c && st && s_c_an == j.an && decomp_pool_store_has_stream_hits(st);
+        const bool more_c = j.active && j.c && st && s_c_an == j.an && (j.pos < norder || more_stream);
         const bool work = s_open && (sync || more_c || (j.active && !j.done && (j.c ? st != nullptr && s_c_an == j.an : listing_current(j))));
         if (!work) { decomp_pool_wait_cv(100); continue; }        // 100 ms: the listing catches up on the UI thread
 
@@ -649,7 +708,11 @@ static DWORD WINAPI scan_thread(void*) {
 
         if (j.c) {
             if (!j.active || !st || s_c_an != j.an) continue;
-            if (j.pos >= norder) { j.done = !decomp_pool_store_sync_pending(st); continue; }
+            if (decomp_pool_store_has_stream_hits(st)) drain_stream_hits(st, &sc);
+            if (j.pos >= norder) {
+                j.done = !decomp_pool_store_has_stream_hits(st) && !decomp_pool_store_sync_pending(st);
+                continue;
+            }
         } else {
             if (!j.active || j.done || !listing_current(j)) continue;
             if (!j.refine) {
@@ -720,6 +783,7 @@ static void scan_clear() {
     vec_free(&s_scan.hits);
     vec_free(&s_scan.next);
     vec_free(&s_scan.from);
+    vec_free(&s_scan.stream_text);
     s_scan = {};
 }
 
@@ -757,6 +821,7 @@ void find_update(Session* s, const char* query, bool match_case, bool c, Rva nea
     }
     FindQuery q;
     const bool any = find_compile(&q, query, match_case);
+    decomp_pool_set_find_query(s, c && any ? &q : nullptr);
     const bool same = j.active == any && j.ses == s && j.an == s->an && j.c == c && (!any || same_query(q, j.q));
     if (!same) {
         const bool refine = any && !c && !j.c && j.ses == s && j.an == s->an && listing_current(j) && refines(j, q);
@@ -812,7 +877,7 @@ bool find_busy() {
             if (const DcPoolStore* st = decomp_pool_store_of(j.an)) {
                 u32 norder = 0;
                 decomp_pool_store_order(st, &norder);
-                if (j.pos < norder) return true;
+                if (j.pos < norder || decomp_pool_store_has_stream_hits(st)) return true;
             }
         }
     }
@@ -829,11 +894,12 @@ FindStatus find_status() {
     r.pos = j.pos < r.total ? j.pos : r.total;
     if (s_c_an && s_find_ses && s_find_ses->an == s_c_an) {
         const DcPoolStatus ds = decomp_pool_status(s_find_ses);
-        r.c_done = ds.done;
+        r.c_done = ds.done + ds.streamed;
         r.c_failed = ds.failed;
         r.c_total = ds.total;
         r.c_bytes = ds.text_bytes;
         r.c_full = ds.full;
+        r.c_streaming = ds.streaming;
     }
     return r;
 }
@@ -850,15 +916,31 @@ const char* find_c_line(const FindHit& h, u32* len, const u8** kinds) {
     *len = 0;
     if (kinds) *kinds = nullptr;
     if (!s_c_an || s_c_an != s_scan.an) return "";
-    const DcPoolStore* st = decomp_pool_store_of(s_c_an);
-    const DcPoolLine* ln = nullptr;
-    const char* text = nullptr;
-    const u8* k = nullptr;
-    u32 line_count = 0;
-    if (!decomp_pool_store_text(st, h.func, &ln, &line_count, &text, &k) || h.line >= line_count) return "";
-    *len = ln[h.line + 1].off - ln[h.line].off;
-    if (kinds) *kinds = k + ln[h.line].off;
-    return text + ln[h.line].off;
+    const char* line_ptr = nullptr;
+    u32 line_len = 0;
+    if (const DcPoolStore* st = decomp_pool_store_of(s_c_an)) {
+        const DcPoolLine* ln = nullptr;
+        const char* text = nullptr;
+        u32 line_count = 0;
+        if (decomp_pool_store_text(st, h.func, &ln, &line_count, &text) && h.line < line_count) {
+            line_ptr = text + ln[h.line].off;
+            line_len = ln[h.line + 1].off - ln[h.line].off;
+        }
+    }
+    if (!line_ptr && h.text_off != NONE && h.text_off + h.text_len <= s_scan.stream_text.count) {
+        line_ptr = s_scan.stream_text.data + h.text_off;
+        line_len = h.text_len;
+    }
+    if (!line_ptr) return "";
+    *len = line_len;
+    if (kinds && line_len) {
+        if (vec_reserve(&s_line_kinds, line_len)) {
+            s_line_kinds.count = line_len;
+            find_c_color_line(line_ptr, line_len, s_line_kinds.data);
+            *kinds = s_line_kinds.data;
+        }
+    }
+    return line_ptr;
 }
 
 void find_before_free(const Analysis* a) {
@@ -902,6 +984,7 @@ void find_shutdown() {
     WaitForSingleObject(s_scan_thread, INFINITE);
     CloseHandle(s_scan_thread);
     scan_clear();
+    vec_free(&s_line_kinds);
     bloom_free(&s_bloom);
     s_started = false;
     if (held) ui_db_lock();

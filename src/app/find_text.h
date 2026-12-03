@@ -54,3 +54,5 @@ bool find_in_bytes(const FindQuery* q, const u8* mem, u32 mem_size, u32 start, u
 // Trigram Bloom filter (bits: FIND_BLOOM_WORDS u64s). Sound for both case-insensitive and case-sensitive queries.
 void find_bloom_add_line(u64* bits, const char* s, u32 len);
 bool find_bloom_may_match(const FindQuery* q, const u64* bits);
+// Lightweight C line syntax colorizer for displayed Find matches: fills `kinds[0, len)` with DcTokKind values.
+void find_c_color_line(const char* s, u32 len, u8* kinds);

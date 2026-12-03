@@ -18,6 +18,8 @@ struct FindHit {
     u32 line;                   // listing line, or line of the function's C
     Rva rva;                    // the line's address (C: its first instruction, else the function's start)
     LsLine ln;                  // listing line
+    u32 text_off;               // streamed C hit: byte offset in find's streamed line buffer, else NONE
+    u32 text_len;               // streamed C hit: line length in bytes
 };
 
 struct FindStatus {
@@ -25,9 +27,10 @@ struct FindStatus {
     u32 more;                   // found beyond FIND_HITS_MAX
     bool done;                  // the whole text was searched
     u32 pos, total;             // listing lines searched / all
-    u32 c_done, c_failed, c_total;      // functions decompiled, failed, all
-    u64 c_bytes;                // C text kept
-    bool c_full;                // stopped at the memory limit
+    u32 c_done, c_failed, c_total;      // functions searched (cached + streamed), failed, all
+    u64 c_bytes;                // compressed C text kept
+    bool c_full;                // text cache reached budget
+    bool c_streaming;           // streaming uncached functions past budget
 };
 
 // Once per frame while the bar is open (UI thread): what to search. Restarts only when something changed.

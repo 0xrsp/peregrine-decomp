@@ -1,4 +1,5 @@
 #include "app/find_text.h"
+#include "decomp/decomp.h"
 #include "search/search.h"
 #include <immintrin.h>
 #include <intrin.h>
@@ -437,4 +438,202 @@ bool find_bloom_may_match(const FindQuery* q, const u64* bits) {
         if (!((bits[b >> 6] >> (b & 63)) & 1ull)) return false;
     }
     return true;
+}
+
+namespace {
+
+bool is_ident_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+bool is_ident_char(char c) {
+    return is_ident_start(c) || (c >= '0' && c <= '9');
+}
+
+bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+bool is_hex_char(char c) {
+    return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool word_eq(const char* s, u32 n, const char* lit) {
+    u32 i = 0;
+    while (i < n && lit[i] && s[i] == lit[i]) ++i;
+    return i == n && !lit[i];
+}
+
+bool word_starts(const char* s, u32 n, const char* pfx) {
+    u32 i = 0;
+    while (pfx[i]) {
+        if (i >= n || s[i] != pfx[i]) return false;
+        ++i;
+    }
+    return n > i;
+}
+
+bool is_c_keyword(const char* s, u32 n) {
+    static const char* const KW[] = {
+        "if", "else", "for", "while", "do", "switch", "case", "default",
+        "break", "continue", "return", "goto", "sizeof", "struct", "union",
+        "enum", "const", "volatile", "static", "extern", "inline", "typedef",
+        "true", "false", "nullptr", "NULL", "register", "restrict", "auto",
+    };
+    for (const char* k : KW)
+        if (word_eq(s, n, k)) return true;
+    return false;
+}
+
+bool is_c_type(const char* s, u32 n) {
+    static const char* const TY[] = {
+        "void", "bool", "char", "short", "int", "long", "float", "double",
+        "signed", "unsigned", "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t", "size_t", "ssize_t",
+        "intptr_t", "uintptr_t", "ptrdiff_t", "wchar_t", "char16_t", "char32_t",
+        "__int8", "__int16", "__int32", "__int64", "__m128", "__m128i", "__m128d",
+        "__m256", "__m256i", "__m256d",
+        "BYTE", "WORD", "DWORD", "QWORD", "BOOL", "BOOLEAN", "CHAR", "WCHAR",
+        "SHORT", "USHORT", "INT", "UINT", "LONG", "ULONG", "LONGLONG", "ULONGLONG",
+        "HRESULT", "NTSTATUS", "HANDLE", "HWND", "HMODULE", "HINSTANCE", "HDC",
+        "HKEY", "PVOID", "LPVOID", "LPCVOID", "LPSTR", "LPCSTR", "LPWSTR", "LPCWSTR",
+        "PSTR", "PCSTR", "PWSTR", "PCWSTR", "SIZE_T", "ULONG_PTR", "LONG_PTR",
+        "DWORD_PTR", "UINT_PTR", "INT_PTR", "WPARAM", "LPARAM", "LRESULT",
+        "GUID", "REFIID", "REFCLSID", "IUnknown", "IDispatch",
+    };
+    for (const char* t : TY)
+        if (word_eq(s, n, t)) return true;
+    return false;
+}
+
+bool is_param_name(const char* s, u32 n) {
+    if (n < 2 || s[0] != 'a') return false;
+    for (u32 i = 1; i < n; ++i)
+        if (!is_digit(s[i])) return false;
+    return true;
+}
+
+bool is_global_name(const char* s, u32 n) {
+    static const char* const PFX[] = {
+        "g_", "dat_", "off_", "unk_", "str_", "qword_", "dword_", "word_", "byte_", "flt_", "dbl_", "xmm_", "imp_",
+    };
+    for (const char* p : PFX)
+        if (word_starts(s, n, p)) return true;
+    return false;
+}
+
+}  // namespace
+
+void find_c_color_line(const char* s, u32 len, u8* kinds) {
+    if (!len || !kinds) return;
+    u32 i = 0;
+    u8 after_kw = 0;                    // 1 = struct/union/enum (next ident is type), 2 = goto (next ident is label)
+    bool line_start = true;             // only whitespace seen so far on this line
+
+    while (i < len) {
+        const char c = s[i];
+
+        // Whitespace.
+        if (c == ' ' || c == '\t') {
+            kinds[i++] = DTK_SPACE;
+            continue;
+        }
+
+        // Line comment `// ...`.
+        if (c == '/' && i + 1 < len && s[i + 1] == '/') {
+            memset(kinds + i, DTK_COMMENT, len - i);
+            return;
+        }
+
+        // Block comment `/* ... */`.
+        if (c == '/' && i + 1 < len && s[i + 1] == '*') {
+            const u32 a = i;
+            i += 2;
+            while (i + 1 < len && !(s[i] == '*' && s[i + 1] == '/')) ++i;
+            i = i + 1 < len ? i + 2 : len;
+            memset(kinds + a, DTK_COMMENT, i - a);
+            line_start = false;
+            continue;
+        }
+
+        // String or char literal (including optional L / u / U prefix).
+        if (c == '"' || c == '\'' || ((c == 'L' || c == 'u' || c == 'U') && i + 1 < len && (s[i + 1] == '"' || s[i + 1] == '\''))) {
+            const u32 a = i;
+            if (c != '"' && c != '\'') ++i;
+            const char q = s[i++];
+            while (i < len) {
+                if (s[i] == '\\' && i + 1 < len) { i += 2; continue; }
+                const char ch = s[i++];
+                if (ch == q) break;
+            }
+            memset(kinds + a, DTK_STRING, i - a);
+            after_kw = 0;
+            line_start = false;
+            continue;
+        }
+
+        // Number literal (hex, binary, decimal, float).
+        if (is_digit(c)) {
+            const u32 a = i;
+            if (c == '0' && i + 1 < len && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
+                i += 2;
+                while (i < len && is_hex_char(s[i])) ++i;
+            } else if (c == '0' && i + 1 < len && (s[i + 1] == 'b' || s[i + 1] == 'B')) {
+                i += 2;
+                while (i < len && (s[i] == '0' || s[i] == '1')) ++i;
+            } else {
+                while (i < len && is_digit(s[i])) ++i;
+                if (i < len && s[i] == '.') {
+                    ++i;
+                    while (i < len && is_digit(s[i])) ++i;
+                }
+                if (i < len && (s[i] == 'e' || s[i] == 'E')) {
+                    ++i;
+                    if (i < len && (s[i] == '+' || s[i] == '-')) ++i;
+                    while (i < len && is_digit(s[i])) ++i;
+                }
+            }
+            while (i < len && (s[i] == 'u' || s[i] == 'U' || s[i] == 'l' || s[i] == 'L' || s[i] == 'f' || s[i] == 'F')) ++i;
+            memset(kinds + a, DTK_NUMBER, i - a);
+            after_kw = 0;
+            line_start = false;
+            continue;
+        }
+
+        // Identifier / keyword / type / function / label / param / global.
+        if (is_ident_start(c)) {
+            const u32 a = i++;
+            while (i < len && is_ident_char(s[i])) ++i;
+            const u32 n = i - a;
+            u8 k = DTK_VAR;
+            u8 next_after = 0;
+            if (is_c_keyword(s + a, n)) {
+                k = DTK_KEYWORD;
+                if (word_eq(s + a, n, "struct") || word_eq(s + a, n, "union") || word_eq(s + a, n, "enum")) next_after = 1;
+                else if (word_eq(s + a, n, "goto")) next_after = 2;
+            } else if (after_kw == 1) {
+                k = DTK_TYPE;
+            } else if (after_kw == 2) {
+                k = DTK_LABEL;
+            } else if (is_c_type(s + a, n)) {
+                k = DTK_TYPE;
+            } else {
+                u32 j = i;
+                while (j < len && (s[j] == ' ' || s[j] == '\t')) ++j;
+                if (j < len && s[j] == '(') k = DTK_FUNC;
+                else if (line_start && j < len && s[j] == ':' && (j + 1 >= len || s[j + 1] != ':')) k = DTK_LABEL;
+                else if (word_starts(s + a, n, "sub_")) k = DTK_FUNC;
+                else if (word_starts(s + a, n, "L_")) k = DTK_LABEL;
+                else if (is_param_name(s + a, n)) k = DTK_PARAM;
+                else if (is_global_name(s + a, n)) k = DTK_GLOBAL;
+            }
+            memset(kinds + a, k, n);
+            after_kw = next_after;
+            line_start = false;
+            continue;
+        }
+
+        // Punctuation.
+        kinds[i++] = DTK_PUNCT;
+        after_kw = 0;
+        line_start = false;
+    }
 }

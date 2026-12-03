@@ -108,6 +108,26 @@ static void rebuild(const Session* s) {
             vec_push(&s_t.items[SC_CLASSES], SymItem{ a->funcs[f].start, add_str(last + 2), cls, lib });
         }
     }
+    // RTTI vtables (primary and secondary) and RTTI-only classes (e.g. abstract bases / exception types).
+    for (u32 vi = 0; vi < a->rtti.vtable_count; ++vi) {
+        const Vtable& v = a->rtti.vtables[vi];
+        if (v.cls == NONE || v.cls >= a->rtti.class_count) continue;
+        const RttiClass& k = a->rtti.classes[v.cls];
+        const char* cname = k.display && k.display[0] ? k.display : k.name;
+        if (!cname || !cname[0]) continue;
+        char vlabel[96];
+        if (v.offset) snprintf(vlabel, sizeof(vlabel), "vftable{+0x%X} (%u slots)", v.offset, v.slot_count);
+        else snprintf(vlabel, sizeof(vlabel), "vftable (%u slots)", v.slot_count);
+        vec_push(&s_t.items[SC_CLASSES], SymItem{ v.rva, add_str(vlabel), add_str(cname), false });
+    }
+    for (u32 ci = 0; ci < a->rtti.class_count; ++ci) {
+        const RttiClass& k = a->rtti.classes[ci];
+        const char* cname = k.display && k.display[0] ? k.display : k.name;
+        if (!cname || !cname[0]) continue;
+        bool has_vt = false;
+        for (u32 vi = 0; vi < a->rtti.vtable_count && !has_vt; ++vi) has_vt = a->rtti.vtables[vi].cls == ci;
+        if (!has_vt) vec_push(&s_t.items[SC_CLASSES], SymItem{ k.type_desc, add_str("typeinfo"), add_str(cname), false });
+    }
     for (u32 i = 0; i < img->import_count; ++i) {
         const Import& im = img->imports[i];
         char ord[32];
@@ -169,16 +189,42 @@ static void flat(u8 c) {
         for (int r = clip.DisplayStart; r < clip.DisplayEnd; ++r) leaf(s_t.items[c].data[s_t.shown[c].data[r]], (u32)r);
 }
 
+// Appends direct base classes (" : Base1, Base2") to a class group header when RTTI knows its hierarchy.
+static void append_rtti_bases(const Analysis* a, const char* cname, char* out, u32 cap) {
+    if (!a || !a->rtti.class_count) return;
+    const u32 cls = an_rtti_class_by_name(a, cname);
+    if (cls == NONE) return;
+    const RttiClass& k = a->rtti.classes[cls];
+    if (k.base_count <= 1) return;
+    u32 pos = (u32)strlen(out);
+    bool first = true;
+    for (u32 j = 1; j < k.base_count && k.first_base + j < a->rtti.base_count;) {
+        const RttiBase& rb = a->rtti.bases[k.first_base + j];
+        if (rb.cls < a->rtti.class_count) {
+            const char* bn = a->rtti.classes[rb.cls].display;
+            if (bn && bn[0]) {
+                const int w = snprintf(out + pos, cap > pos ? cap - pos : 0, "%s%s", first ? " : " : ", ", bn);
+                if (w > 0 && pos + (u32)w < cap) pos += (u32)w;
+                first = false;
+            }
+        }
+        j += 1u + rb.contained;
+    }
+}
+
 // Grouped category (sorted by group): one tree node per group.
-static void grouped(u8 c, bool open_all) {
+static void grouped(const Analysis* a, u8 c, bool open_all) {
     const Vec<u32>& v = s_t.shown[c];
     for (u32 i = 0; i < v.count;) {
         const u32 g = s_t.items[c].data[v.data[i]].group;
         u32 n = 1;
         while (i + n < v.count && !strcmp(str_at(s_t.items[c].data[v.data[i + n]].group), str_at(g))) ++n;
         if (open_all) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-        char label[300];
-        snprintf(label, sizeof(label), "%s (%u)###g%u", str_at(g), n, i);
+        char title[260];
+        snprintf(title, sizeof(title), "%s", str_at(g));
+        if (c == SC_CLASSES) append_rtti_bases(a, str_at(g), title, sizeof(title));
+        char label[320];
+        snprintf(label, sizeof(label), "%s (%u)###g%u", title, n, i);
         if (ImGui::TreeNode(label)) {
             for (u32 k = 0; k < n; ++k) leaf(s_t.items[c].data[v.data[i + k]], i + k);
             ImGui::TreePop();
@@ -210,9 +256,9 @@ void symtree_view_draw() {
             if (filtering && s_t.shown[c].count && s_t.shown[c].count < 200) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
             if (!ImGui::TreeNode(label)) continue;
             if (c == SC_IMPORTS) {      // imports are in DLL order already
-                grouped(c, filtering && s_t.shown[c].count < 200);
+                grouped(s->an, c, filtering && s_t.shown[c].count < 200);
             } else if (c == SC_CLASSES || c == SC_LIBRARY) {
-                grouped(c, filtering && s_t.shown[c].count < 200);
+                grouped(s->an, c, filtering && s_t.shown[c].count < 200);
             } else {
                 flat(c);
             }

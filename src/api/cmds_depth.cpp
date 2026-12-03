@@ -2,7 +2,10 @@
 // of a function.
 #include "api/api.h"
 #include "arch/x86_ops.h"
+#include "db/db_types.h"
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char* const SWITCH_KINDS[] = { "abs", "image-rel", "table-rel", "rel" };
@@ -149,9 +152,444 @@ static bool cmd_classes(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     return true;
 }
 
-static const CmdDesc s_classes = { "list_classes", "classes", "C++ classes from MSVC RTTI with their base classes (bytecode modules: their types)", CG_LISTS,
+static const CmdDesc s_classes = { "list_classes", "classes", "C++ classes from RTTI (MSVC / Itanium) with their base classes (bytecode modules: their types)", CG_LISTS,
                                    CMD_ARGS(s_class_args), CMD_PAGED, cmd_classes };
 CMD_REGISTER(s_classes);
+
+// Sanitizes a C++ class or method name into a valid C identifier (e.g. "geo::Rect" -> "geo__Rect").
+static void sanitize_c_ident(const char* in, char* out, u32 cap, const char* fallback) {
+    if (!cap) return;
+    u32 n = 0;
+    if (in) {
+        for (const char* p = in; *p && n + 1 < cap; ++p) {
+            const char c = *p;
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+            if (ok) {
+                if (n == 0 && c >= '0' && c <= '9' && n + 2 < cap) out[n++] = '_';
+                out[n++] = c;
+            } else if (c == '~' && n == 0 && n + 4 < cap) {
+                memcpy(out + n, "dtor", 4);
+                n += 4;
+                break;
+            } else if (c == ':') {
+                out[n++] = '_';
+            } else if (n > 0 && out[n - 1] != '_') {
+                out[n++] = '_';
+            }
+        }
+    }
+    while (n > 1 && out[n - 1] == '_') --n;
+    out[n] = 0;
+    if (!n) snprintf(out, cap, "%s", fallback ? fallback : "_unnamed");
+}
+
+// ---- class_info ----
+
+static const ArgDesc s_class_info_args[] = {
+    { "name", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "Class name (exact or substring match)" },
+};
+
+static bool cmd_class_info(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    const Analysis* a = ctx->an;
+    const Image* img = &ctx->prog->img;
+    const RttiTables& r = a->rtti;
+    const char* q = arg_str(args, "name");
+    if (!q || !q[0]) return out_error(o, "class name required");
+    u32 cls = an_rtti_class_by_name(a, q);
+    if (cls == NONE) {
+        for (u32 i = 0; i < r.class_count; ++i) {
+            const char* dn = r.classes[i].display ? r.classes[i].display : r.classes[i].name;
+            if (text_matches(dn, q) || text_matches(r.classes[i].name, q)) { cls = i; break; }
+        }
+    }
+    if (cls == NONE) return out_error(o, "no RTTI class matching '%s'", q);
+    const RttiClass& k = r.classes[cls];
+    const char* name = k.display ? k.display : k.name;
+    const u32 ptr = img->arch == ARCH_X64 ? 8u : 4u;
+
+    out_str(o, "name", name);
+    out_text(o, "\n");
+    out_json_str(o, "decorated", k.name ? k.name : "");
+    out_text(o, "  type_descriptor  ");
+    out_hex(o, "type_descriptor", ctx_va(ctx, k.type_desc));
+    out_text(o, "\n");
+    if (k.hierarchy != RVA_NONE) {
+        out_text(o, "  hierarchy        ");
+        out_hex(o, "hierarchy", ctx_va(ctx, k.hierarchy));
+        out_text(o, "\n");
+    }
+
+    out_list_begin(o, "bases");
+    if (k.base_count > 1) out_text(o, "  bases:\n");
+    for (u32 j = 1; j < k.base_count && k.first_base + j < r.base_count; ++j) {
+        const RttiBase& rb = r.bases[k.first_base + j];
+        const RttiClass& bk = r.classes[rb.cls];
+        out_obj_begin(o, nullptr);
+        out_text(o, "    : ");
+        out_str(o, "name", bk.display ? bk.display : bk.name);
+        out_text(o, "  at +%d", rb.mdisp);
+        out_json_u64(o, "offset", (u64)(i64)rb.mdisp);
+        if (rb.pdisp != -1) out_text(o, " (virtual, vbtable +%d [%d])", rb.pdisp, rb.vdisp);
+        out_bool(o, "virtual", rb.pdisp != -1);
+        out_text(o, "\n");
+        out_obj_end(o);
+    }
+    out_list_end(o);
+
+    out_list_begin(o, "derived");
+    bool any_derived = false;
+    for (u32 i = 0; i < r.class_count; ++i) {
+        if (i == cls || !an_rtti_is_base(a, i, cls)) continue;
+        if (!any_derived) { out_text(o, "  derived:\n"); any_derived = true; }
+        const RttiClass& dk = r.classes[i];
+        out_obj_begin(o, nullptr);
+        out_text(o, "    ");
+        out_str(o, "name", dk.display ? dk.display : dk.name);
+        out_text(o, "\n");
+        out_obj_end(o);
+    }
+    out_list_end(o);
+
+    out_list_begin(o, "vtables");
+    for (u32 vi = 0; vi < r.vtable_count; ++vi) {
+        const Vtable& v = r.vtables[vi];
+        if (v.cls != cls) continue;
+        out_obj_begin(o, nullptr);
+        out_text(o, "  vtable  ");
+        out_hex(o, "address", ctx_va(ctx, v.rva));
+        out_text(o, "  offset +%u  (%u slots)  ", v.offset, v.slot_count);
+        out_json_u64(o, "offset", v.offset);
+        out_json_u64(o, "slots", v.slot_count);
+        out_str(o, "name", v.display ? v.display : v.name ? v.name : "");
+        out_text(o, "\n");
+        out_list_begin(o, "functions");
+        for (u32 s = 0; s < v.slot_count; ++s) {
+            u64 va = 0;
+            if (!image_read_ptr(img, v.rva + s * ptr, &va)) break;
+            out_obj_begin(o, nullptr);
+            out_text(o, "    [%2u] ", s);
+            write_addr_name(ctx, o, "function", image_rva(img, va));
+            out_text(o, "\n");
+            out_obj_end(o);
+        }
+        out_list_end(o);
+        // Code xrefs to this vtable (constructors, destructors, factories storing the vptr).
+        u32 xfirst = 0;
+        const u32 xcnt = an_xrefs_to(a, v.rva, &xfirst);
+        const Xref* xrs = a->xrefs + xfirst;
+        out_list_begin(o, "refs");
+        u32 shown_funcs[32];
+        u32 nshown = 0;
+        for (u32 xi = 0; xi < xcnt && nshown < ARRAY_COUNT(shown_funcs); ++xi) {
+            const u32 fn = func_of(a, xrs[xi].from);
+            if (fn == NONE) continue;
+            bool dup = false;
+            for (u32 m = 0; m < nshown; ++m) dup |= shown_funcs[m] == fn;
+            if (dup) continue;
+            shown_funcs[nshown++] = fn;
+            if (nshown == 1) out_text(o, "    referenced by:\n");
+            out_obj_begin(o, nullptr);
+            out_text(o, "      ");
+            write_addr_name(ctx, o, "func", a->funcs[fn].start);
+            out_text(o, "\n");
+            out_obj_end(o);
+        }
+        out_list_end(o);
+        out_obj_end(o);
+    }
+    out_list_end(o);
+
+    // Show the database's struct layout if defined (PDB / DWARF / user / rtti_types).
+    const TypeTable* t = ctx->db ? db_types(ctx->db) : nullptr;
+    u32 tid = t ? types_find_tag(t, name) : 0;
+    if (!tid && t) {
+        char san[256];
+        sanitize_c_ident(name, san, sizeof(san), "");
+        if (san[0]) tid = types_find_tag(t, san);
+    }
+    if (tid && !(type_get(t, tid)->flags & TF_FORWARD)) {
+        Vec<char> def = {};
+        types_print_def(t, tid, &def);
+        vec_push(&def, '\0');
+        out_text(o, "  type (size %u):\n%s", type_size(t, tid), def.data ? def.data : "");
+        out_json_u64(o, "type_size", type_size(t, tid));
+        out_json_str(o, "type_def", def.data ? def.data : "");
+        vec_free(&def);
+    }
+    return true;
+}
+
+static const CmdDesc s_class_info = { "class_info", "class", "Detailed view of one C++ class: hierarchy, derived classes, vtables, refs and struct layout", CG_LISTS,
+                                      CMD_ARGS(s_class_info_args), 0, cmd_class_info };
+CMD_REGISTER(s_class_info);
+
+// ---- rtti_types ----
+
+static const ArgDesc s_rtti_types_args[] = {
+    { "filter", ARG_STRING, ARGF_POSITIONAL, "Only synthesize classes whose name contains this text (and their bases)" },
+};
+
+static void append_str(Vec<char>* out, const char* s) {
+    const u32 n = (u32)strlen(s);
+    if (!n || !vec_reserve(out, out->count + n + 1)) return;
+    memcpy(out->data + out->count, s, n);
+    out->count += n;
+    out->data[out->count] = 0;
+}
+
+static void append_fmt(Vec<char>* out, const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0) append_str(out, buf);
+}
+
+static bool cmd_rtti_types(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    const Analysis* a = ctx->an;
+    const RttiTables& r = a->rtti;
+    if (!r.class_count) return out_error(o, "no RTTI classes found in this binary");
+    const char* filter = arg_str(args, "filter");
+    const u32 ptr = ctx->prog->img.arch == ARCH_X64 ? 8u : 4u;
+
+    // Select matching classes and pull in their transitive non-virtual bases so layouts stay complete.
+    u8* sel = (u8*)calloc(r.class_count, 1);
+    u8* emitted = (u8*)calloc(r.class_count, 1);
+    u32* est_size = (u32*)calloc(r.class_count, sizeof(u32));
+    if (!sel || !emitted || !est_size) { free(sel); free(emitted); free(est_size); return out_error(o, "out of memory"); }
+
+    for (u32 i = 0; i < r.class_count; ++i) {
+        const char* dn = r.classes[i].display ? r.classes[i].display : r.classes[i].name;
+        if (!filter || !filter[0] || text_matches(dn, filter) || text_matches(r.classes[i].name, filter)) sel[i] = 1;
+    }
+    bool grew = true;
+    while (grew) {
+        grew = false;
+        for (u32 i = 0; i < r.class_count; ++i) {
+            if (!sel[i]) continue;
+            const RttiClass& k = r.classes[i];
+            for (u32 j = 1; j < k.base_count && k.first_base + j < r.base_count; ++j) {
+                const u32 bc = r.bases[k.first_base + j].cls;
+                if (bc < r.class_count && !sel[bc]) { sel[bc] = 1; grew = true; }
+            }
+        }
+    }
+
+    // Build sanitized C identifiers for every selected class (deduplicating collisions with _<idx>).
+    char (*idents)[160] = (char (*)[160])calloc(r.class_count, 160);
+    if (!idents) { free(sel); free(emitted); free(est_size); return out_error(o, "out of memory"); }
+    for (u32 i = 0; i < r.class_count; ++i) {
+        if (!sel[i]) continue;
+        const char* dn = r.classes[i].display ? r.classes[i].display : r.classes[i].name;
+        char base_id[140];
+        sanitize_c_ident(dn, base_id, sizeof(base_id), "RttiClass");
+        snprintf(idents[i], 160, "%s", base_id);
+        for (u32 p = 0; p < i; ++p) {
+            if (sel[p] && !strcmp(idents[p], idents[i])) {
+                snprintf(idents[i], 160, "%s_%u", base_id, i);
+                break;
+            }
+        }
+    }
+
+    const TypeTable* existing_t = db_types(ctx->db);
+    Vec<char> hdr = {};
+    u32 nclasses = 0, nvtables = 0;
+
+    // 1. Forward declarations so self/mutual pointers in vtable slots always parse.
+    for (u32 i = 0; i < r.class_count; ++i) {
+        if (!sel[i]) continue;
+        append_fmt(&hdr, "struct %s;\n", idents[i]);
+    }
+    // 2. Vtable structs.
+    for (u32 vi = 0; vi < r.vtable_count; ++vi) {
+        const Vtable& v = r.vtables[vi];
+        if (v.cls == NONE || v.cls >= r.class_count || !sel[v.cls] || !v.slot_count) continue;
+        char vt_name[200];
+        if (v.offset == 0) snprintf(vt_name, sizeof(vt_name), "%s_vftable", idents[v.cls]);
+        else snprintf(vt_name, sizeof(vt_name), "%s_vftable_%X", idents[v.cls], v.offset);
+        if (u32 ex = types_find_tag(existing_t, vt_name); ex && !(type_get(existing_t, ex)->flags & TF_FORWARD)) continue;
+        append_fmt(&hdr, "struct %s {\n", vt_name);
+        // Track used member names within this vtable to avoid duplicate fields (e.g., Itanium complete + deleting dtor).
+        Vec<char> used_names = {};
+        for (u32 s = 0; s < v.slot_count; ++s) {
+            const Rva t = an_vtable_slot(a, &v, s);
+            char mraw[128] = {};
+            char mname[144] = {};
+            if (t != RVA_NONE && an_rtti_method_name(a, t, mraw, sizeof(mraw))) {
+                sanitize_c_ident(mraw, mname, sizeof(mname), "vfunc");
+            } else {
+                snprintf(mname, sizeof(mname), "vfunc_%u", s);
+            }
+            char needle[160];
+            snprintf(needle, sizeof(needle), "\n%s\n", mname);
+            if (used_names.count && strstr(used_names.data, needle)) {
+                char uniq[160];
+                snprintf(uniq, sizeof(uniq), "%s_%u", mname, s);
+                snprintf(mname, sizeof(mname), "%s", uniq);
+                snprintf(needle, sizeof(needle), "\n%s\n", mname);
+            }
+            if (!used_names.count) append_str(&used_names, "\n");
+            append_str(&used_names, mname);
+            append_str(&used_names, "\n");
+            append_fmt(&hdr, "    void (*%s)(struct %s *self);\n", mname, idents[v.cls]);
+        }
+        vec_free(&used_names);
+        append_str(&hdr, "};\n");
+        ++nvtables;
+    }
+
+    // Helper: direct non-virtual bases of class `ci` (works for both MSVC BaseClassArray via `contained` and Itanium).
+    auto direct_bases = [&](u32 ci, u32* bcls, u32* boff, u32 max) {
+        u32 n = 0;
+        const RttiClass& k = r.classes[ci];
+        for (u32 j = 1; j < k.base_count && k.first_base + j < r.base_count;) {
+            const RttiBase& rb = r.bases[k.first_base + j];
+            if (rb.pdisp == -1 && rb.cls < r.class_count && rb.cls != ci && n < max) {
+                bcls[n] = rb.cls;
+                boff[n] = (u32)(rb.mdisp >= 0 ? rb.mdisp : 0);
+                ++n;
+            }
+            j += 1u + rb.contained;
+        }
+        // Sort by offset ascending.
+        for (u32 a1 = 0; a1 < n; ++a1)
+            for (u32 b1 = a1 + 1; b1 < n; ++b1)
+                if (boff[b1] < boff[a1]) {
+                    const u32 tc = bcls[a1]; bcls[a1] = bcls[b1]; bcls[b1] = tc;
+                    const u32 to = boff[a1]; boff[a1] = boff[b1]; boff[b1] = to;
+                }
+        return n;
+    };
+
+    // Pre-mark already-defined classes from PDB / DWARF / user types so derived classes know their real sizes.
+    for (u32 i = 0; i < r.class_count; ++i) {
+        if (!sel[i]) continue;
+        const u32 ex = types_find_tag(existing_t, idents[i]);
+        if (ex && !(type_get(existing_t, ex)->flags & TF_FORWARD)) {
+            emitted[i] = 1;
+            est_size[i] = type_size(existing_t, ex);
+        }
+    }
+
+    // Helper: true when `ci` is polymorphic (has its own primary vtable, or is a base of a class with a vtable).
+    auto is_polymorphic = [&](u32 ci) {
+        if (an_rtti_vtable_of(a, ci, 0)) return true;
+        for (u32 vi = 0; vi < r.vtable_count; ++vi) {
+            const Vtable& v = r.vtables[vi];
+            if (v.cls != NONE && v.cls < r.class_count && an_rtti_is_base(a, v.cls, ci)) return true;
+        }
+        return false;
+    };
+
+    // 3. Emit class structs in base-before-derived topological order.
+    Vec<u32> synth_ids = {};
+    for (u32 pass = 0; pass < r.class_count + 1; ++pass) {
+        bool progress = false;
+        for (u32 i = 0; i < r.class_count; ++i) {
+            if (!sel[i] || emitted[i]) continue;
+            u32 bcls[32], boff[32];
+            const u32 nb = direct_bases(i, bcls, boff, 32);
+            bool ready = true;
+            for (u32 b = 0; b < nb; ++b)
+                if (!emitted[bcls[b]]) { ready = false; break; }
+            if (!ready && pass < r.class_count) continue;
+
+            append_fmt(&hdr, "struct %s {\n", idents[i]);
+            u32 cur_off = 0;
+            u32 align = 1;
+            bool any_member = false;
+            const bool base_at_zero = nb > 0 && boff[0] == 0;
+            const Vtable* prim = an_rtti_vtable_of(a, i, 0);
+            if (!base_at_zero && prim) {
+                append_fmt(&hdr, "    struct %s_vftable *__vfptr;\n", idents[i]);
+                cur_off = ptr;
+                align = ptr;
+                any_member = true;
+            } else if (!base_at_zero && is_polymorphic(i)) {
+                append_str(&hdr, "    void **__vfptr;\n");
+                cur_off = ptr;
+                align = ptr;
+                any_member = true;
+            }
+            for (u32 b = 0; b < nb; ++b) {
+                if (!emitted[bcls[b]] || est_size[bcls[b]] == 0) continue;
+                if (boff[b] > cur_off) {
+                    append_fmt(&hdr, "    unsigned char __pad_%X[%u];\n", cur_off, boff[b] - cur_off);
+                    cur_off = boff[b];
+                }
+                if (boff[b] == cur_off) {
+                    append_fmt(&hdr, "    struct %s __base_%s;\n", idents[bcls[b]], idents[bcls[b]]);
+                    cur_off += est_size[bcls[b]];
+                    if (est_size[bcls[b]] >= ptr && align < ptr) align = ptr;
+                    any_member = true;
+                }
+            }
+            // Secondary vtables not already covered by a base at the same offset.
+            for (u32 vi = 0; vi < r.vtable_count; ++vi) {
+                const Vtable& v = r.vtables[vi];
+                if (v.cls != i || v.offset == 0 || v.offset < cur_off) continue;
+                if (v.offset > cur_off) {
+                    append_fmt(&hdr, "    unsigned char __pad_%X[%u];\n", cur_off, v.offset - cur_off);
+                    cur_off = v.offset;
+                }
+                append_fmt(&hdr, "    struct %s_vftable_%X *__vfptr_%X;\n", idents[i], v.offset, v.offset);
+                cur_off += ptr;
+                align = ptr;
+                any_member = true;
+            }
+            if (!any_member) {
+                append_str(&hdr, "    unsigned char __opaque;\n");
+                cur_off = 1;
+            }
+            append_str(&hdr, "};\n");
+            emitted[i] = 1;
+            est_size[i] = (cur_off + align - 1) / align * align;
+            vec_push(&synth_ids, i);
+            ++nclasses;
+            progress = true;
+        }
+        if (!progress) break;
+    }
+
+    bool ok = true;
+    if (hdr.count && (nclasses || nvtables)) {
+        char err[512] = {};
+        ok = db_define_type(ctx->db, hdr.data, nullptr, ctx->source, err, sizeof(err));
+        if (!ok) {
+            out_error(o, "failed to define synthesized RTTI types: %s", err[0] ? err : "parse error");
+        }
+    }
+    if (ok) {
+        out_u64(o, "classes", nclasses);
+        out_text(o, " classes, ");
+        out_u64(o, "vtables", nvtables);
+        out_text(o, " vtable structs synthesized\n");
+        out_list_begin(o, "defined");
+        for (u32 k = 0; k < synth_ids.count; ++k) {
+            out_obj_begin(o, nullptr);
+            out_text(o, "  struct ");
+            out_str(o, "name", idents[synth_ids.data[k]]);
+            out_text(o, "  (size %u)\n", est_size[synth_ids.data[k]]);
+            out_json_u64(o, "size", est_size[synth_ids.data[k]]);
+            out_obj_end(o);
+        }
+        out_list_end(o);
+    }
+
+    vec_free(&synth_ids);
+    vec_free(&hdr);
+    free(idents);
+    free(est_size);
+    free(emitted);
+    free(sel);
+    return ok;
+}
+
+static const CmdDesc s_rtti_types = { "rtti_types", "synth-classes", "Synthesize C struct and vtable definitions in the type table from RTTI", CG_EDIT,
+                                      CMD_ARGS(s_rtti_types_args), CMD_MUTATES, cmd_rtti_types };
+CMD_REGISTER(s_rtti_types);
 
 // ---- list_vtables ----
 

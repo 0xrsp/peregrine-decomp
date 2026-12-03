@@ -154,8 +154,7 @@ Leftovers of M13–M18 + T4 ([MANAGED.md](MANAGED.md) §3 per format; units' not
   analysis of the runtime (minutes) — a manifest without analysis.
 - **IL2CPP**: metadata 104+ and < 24; encrypted metadata (warned only); `il2cpp_init` xref fallback; runtime idioms
   (`il2cpp_codegen_initialize_runtime_metadata`, null / bounds checks, helper names); field / global types of loaded
-  values in the decompiler; enum constants; typed struct-pointer parameters for PDB / DWARF programs (changes
-  goldens); fixture rebuild on `il2cpp_model.h` changes.
+  values in the decompiler; enum constants; fixture rebuild on `il2cpp_model.h` changes.
 - **NativeAOT / GraalVM**: generic-instantiation MethodTable names, reflection `InvokeMap` names (methods with
   reflection metadata, e.g. `Program::Main`, are not in the stack-trace map), MethodTables → types / vtables
   (virtual-call naming), win-x86 / .NET 7 fixtures; GraalVM method names of stripped images (CodeInfo), Linux ELF /

@@ -47,6 +47,8 @@ bool ct_find_resource(CtProbeIn* in, u32 type_id, const char* type_name, u32 nam
                       u64* size);
 // File bytes of a section / segment by name (PE section, ELF section, Mach-O "__SEG,__sect" or segment name).
 bool ct_find_section(const CtProbeIn* in, const char* name, const u8** data, u64* size);
+// Effective end of a PE file before any trailing Authenticode certificate table (returns `size` if none at EOF).
+u64 ct_pe_signed_end(const u8* file, u64 size);
 
 struct CtFormatDesc {
     u8 kind;                    // ContainerKind

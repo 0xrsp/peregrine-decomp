@@ -45,6 +45,7 @@ static void load_relocs(Image* img, Arena* arena, Rva dir, u32 size) {
             for (u32 k = 8; k + 2 <= bsize; k += 2) {
                 const u16 e = rd16(blk + k);
                 const u32 type = e >> 12;
+                if (type == 4) { k += 2; continue; }                // IMAGE_REL_BASED_HIGHADJ extra word
                 if (type != 3 && type != 10) continue;              // HIGHLOW / DIR64
                 const u64 site = (u64)page + (e & 0xFFF);
                 if (site + (type == 10 ? 8 : 4) > img->mem_size) continue;
@@ -65,15 +66,20 @@ static void load_relocs(Image* img, Arena* arena, Rva dir, u32 size) {
     qsort(img->relocs, img->reloc_count, sizeof(Rva), cmp_rva);
 }
 
-static void load_debug(Image* img, Rva dir, u32 size) {
+static void load_debug(Image* img, Rva dir, u32 size, u32 shift) {
     if (!dir || size < 28 || (u64)dir + size > img->mem_size) return;
     for (u32 off = 0; off + 28 <= size; off += 28) {
         const u8* e = img->mem + dir + off;
         if (rd32(e + 12) != 2) continue;                            // IMAGE_DEBUG_TYPE_CODEVIEW
-        const u32 len = rd32(e + 16), at = rd32(e + 20);
-        if (len < 24 || (u64)at + len > img->mem_size) continue;
-        const u8* cv = img->mem + at;
-        if (memcmp(cv, "RSDS", 4)) continue;
+        const u32 len = rd32(e + 16), at = rd32(e + 20), raw = rd32(e + 24);
+        if (len < 24) continue;
+        const u8* cv = nullptr;
+        if (at && (u64)at + len <= img->mem_size) {
+            cv = img->mem + at;
+        } else if (raw >= shift && (u64)(raw - shift) + len <= img->file_size) {
+            cv = img->file + (raw - shift);
+        }
+        if (!cv || memcmp(cv, "RSDS", 4)) continue;
         img->debug.present = true;
         memcpy(img->debug.guid, cv + 4, 16);
         img->debug.age = rd32(cv + 20);
@@ -170,6 +176,6 @@ bool te_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptio
     if (entry && entry < img->mem_size) img->entry = entry;
     else if (entry) img_warn(img, "entry point 0x%X outside the image", entry);
     load_relocs(img, arena, reloc_dir, reloc_size);
-    load_debug(img, debug_dir, debug_size);
+    load_debug(img, debug_dir, debug_size, shift);
     return true;
 }

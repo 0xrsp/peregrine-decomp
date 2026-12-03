@@ -6,6 +6,7 @@
 #include "fmt/vm/vm_format.h"
 #include "fmt/uefi.h"
 #include "core/arena.h"
+#include "core/bzip2.h"
 #include "core/decompress.h"
 #include "core/vec.h"
 #include <stdio.h>
@@ -28,36 +29,58 @@ static const u8* to_arena(Arena* arena, DecBuf* b) {
 
 // ---- zip ----
 
-static bool zip_detect(const u8* d, u64 n) {
-    return n >= 22 && d[0] == 'P' && d[1] == 'K' && ((d[2] == 3 && d[3] == 4) || (d[2] == 5 && d[3] == 6));
-}
-
 namespace {
 struct ZipEocd {
-    u64 entries, cd_size, cd_off;
+    u64 entries, cd_size, cd_off, eocd_pos, pre_cd_end;
 };
 }  // namespace
+
+static bool parse_eocd_at(const u8* d, u64 n, u64 p, ZipEocd* e) {
+    e->entries = rd16(d + p + 10);
+    e->cd_size = rd32(d + p + 12);
+    e->cd_off = rd32(d + p + 16);
+    e->eocd_pos = p;
+    e->pre_cd_end = p;
+    // zip64: locator right before the EOCD points at the zip64 EOCD record.
+    if ((e->entries == 0xFFFF || e->cd_size == 0xFFFFFFFF || e->cd_off == 0xFFFFFFFF) && p >= 20 &&
+        !memcmp(d + p - 20, "PK\x06\x07", 4)) {
+        const u64 z = rd64(d + p - 20 + 8);
+        if (z <= p - 20 && p - 20 - z >= 56 && !memcmp(d + z, "PK\x06\x06", 4)) {
+            e->entries = rd64(d + z + 32);
+            e->cd_size = rd64(d + z + 40);
+            e->cd_off = rd64(d + z + 48);
+            e->pre_cd_end = z;
+        }
+    }
+    return true;
+}
 
 static bool find_eocd(const u8* d, u64 n, ZipEocd* e) {
     if (n < 22) return false;
     const u64 lowest = n > 65557 ? n - 65557 : 0;
+    // First pass: exact EOCD comment length matching EOF and plausible CD location.
     for (u64 p = n - 22 + 1; p-- > lowest;) {
         if (d[p] != 'P' || d[p + 1] != 'K' || d[p + 2] != 5 || d[p + 3] != 6) continue;
-        e->entries = rd16(d + p + 10);
-        e->cd_size = rd32(d + p + 12);
-        e->cd_off = rd32(d + p + 16);
-        // zip64: locator right before the EOCD points at the zip64 EOCD record.
-        if ((e->entries == 0xFFFF || e->cd_size == 0xFFFFFFFF || e->cd_off == 0xFFFFFFFF) && p >= 20 &&
-            !memcmp(d + p - 20, "PK\x06\x07", 4)) {
-            const u64 z = rd64(d + p - 20 + 8);
-            if (z <= n && n - z >= 56 && !memcmp(d + z, "PK\x06\x06", 4)) {
-                e->entries = rd64(d + z + 32);
-                e->cd_size = rd64(d + z + 40);
-                e->cd_off = rd64(d + z + 48);
-            }
-        }
+        if (p + 22 + rd16(d + p + 20) != n) continue;
+        ZipEocd c;
+        parse_eocd_at(d, n, p, &c);
+        if (c.cd_off > n || c.cd_size > n - c.cd_off) continue;
+        if (c.entries && c.cd_size >= 4 && memcmp(d + c.cd_off, "PK\x01\x02", 4)) continue;
+        *e = c;
         return true;
     }
+    // Second pass: tolerate trailing bytes / shifted offsets (overlays, signed wrappers).
+    for (u64 p = n - 22 + 1; p-- > lowest;) {
+        if (d[p] != 'P' || d[p + 1] != 'K' || d[p + 2] != 5 || d[p + 3] != 6) continue;
+        parse_eocd_at(d, n, p, e);
+        return true;
+    }
+    return false;
+}
+
+static bool zip_detect(const u8* d, u64 n) {
+    if (n < 22) return false;
+    if (d[0] == 'P' && d[1] == 'K' && ((d[2] == 3 && d[3] == 4) || (d[2] == 5 && d[3] == 6))) return true;
     return false;
 }
 
@@ -87,6 +110,7 @@ static bool member_data(const ContainerList* list, const ContainerEntry* e, cons
 static u8 zip_decode(const ContainerEntry* e, const u8* p, u64 n, u64 cap, DecBuf* out) {
     switch (e->method) {
         case 8: return inflate_raw(p, n, cap, out, nullptr);
+        case 12: return bzip2_decode(p, n, cap, out);
         case 14: {                                  // version (2) + props size (2) + props (5) + raw LZMA
             if (n < 9 || rd16(p + 2) != 5) return DEC_BAD;
             return lzma_raw_decode(p + 4, p + 9, n - 9, e->size ? e->size : ~0ull, cap, out);
@@ -153,7 +177,7 @@ bool zip_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
         e->method = method;
         if (nl && c[46 + nl - 1] == '/') e->flags |= CE_DIR;
         if (flags & 1) e->flags |= CE_ENCRYPTED;
-        if (method != 0 && method != 8 && method != 14 && method != 93) e->flags |= CE_UNSUPPORTED;
+        if (method != 0 && method != 8 && method != 12 && method != 14 && method != 93) e->flags |= CE_UNSUPPORTED;
         for (u32 k = 0; k < nl; ++k) if (c[46 + k] == '/') ++e->depth;
         if (e->flags & CE_DIR && e->depth) --e->depth;
         // Recognize program images from the first bytes of the member.
@@ -219,25 +243,26 @@ bool zip_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
     const u8* bytes = p;
     u64 size = n < cap ? n : cap;
     DecBuf b = {};
+    u8 dec_st = DEC_OK;
     if (e->method != 0) {
         // Never past the central directory's size: a member lying about it can't unpack more than it declares.
-        const u8 st = zip_decode(e, p, n, e->size < cap ? e->size : cap, &b);
-        if (st != DEC_OK && st != DEC_LIMIT) {
+        dec_st = zip_decode(e, p, n, e->size < cap ? e->size : cap, &b);
+        if (dec_st != DEC_OK && dec_st != DEC_LIMIT) {
             ct_budget_charge(b.size, n);            // what a corrupt member unpacked still counts (bombs)
             dec_free(&b);
-            snprintf(err, err_cap, "%s: %s", e->path, dec_status_name(st));
+            snprintf(err, err_cap, "%s: %s", e->path, dec_status_name(dec_st));
             return false;
         }
         bytes = b.data;
         size = b.size;
     }
-    // CRC-32 from the central directory, when the whole member was produced (checked before the arena copy).
-    if (size == e->size) {
+    // CRC-32 from the central directory, when decoding was not capped (catches truncated streams too).
+    if ((e->method == 0 && size == e->size) || (e->method != 0 && dec_st == DEC_OK)) {
         const u8* c = zip_cd_record(list, index);
-        if (c && crc32_ieee(0, bytes, size) != rd32(c + 16)) {
+        if (c && (size != e->size || crc32_ieee(0, bytes, size) != rd32(c + 16))) {
             if (e->method != 0) ct_budget_charge(b.size, n);
             dec_free(&b);
-            snprintf(err, err_cap, "%s: CRC-32 mismatch", e->path);
+            snprintf(err, err_cap, "%s: %s", e->path, size != e->size ? "truncated stream" : "CRC-32 mismatch");
             return false;
         }
     }
@@ -255,7 +280,7 @@ bool zip_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
 
 static bool uefi_detect(const u8* d, u64 n) {
     if (uefi_is_volume(d, n) || uefi_is_capsule(d, n)) return true;
-    if (n > 64 * MiB || n < 0x48) return false;
+    if (n > 256 * MiB || n < 0x48) return false;
     // Volumes have signature "_FVH" at offset +40 on an 8-byte aligned base: jump straight to '_' via memchr.
     const u64 end = n - 0x48 + 41;
     for (u64 q = 40; q < end;) {
@@ -342,7 +367,7 @@ static u32 rom_images(const u8* d, u64 n, RomImage* out, u32 max) {
     while (count < max && off + 0x1A <= n && d[off] == 0x55 && d[off + 1] == 0xAA) {
         const u64 pcir = off + rd16(d + off + 0x18);
         RomImage im = { off, (u64)d[off + 2] * 512, 0, true };
-        if (pcir + 0x18 <= n && !memcmp(d + pcir, "PCIR", 4)) {
+        if (pcir + 0x18 <= n && !memcmp(d + pcir, "PCIR", 4) && rd16(d + pcir + 0x0A) >= 0x18) {
             const u64 len = (u64)rd16(d + pcir + 0x10) * 512;
             if (len) im.size = len;
             im.code_type = d[pcir + 0x14];
@@ -395,12 +420,14 @@ static bool optrom_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
             const u64 init = (u64)rd16(p + 2) * 512;
             const u64 end = init && init <= im[i].size ? init : im[i].size;
             snprintf(name, sizeof(name), "image%u.efi", i);
-            if (pe >= end) { e->flags = CE_UNSUPPORTED; e->data = nullptr; }
-            else if (rd16(p + 0xC) == 1) {
+            const u16 ctype = rd16(p + 0xC);
+            if (pe >= end || ctype > 1) { e->flags = CE_UNSUPPORTED; e->data = nullptr; }
+            else if (ctype == 1) {
+                const u64 cap = ct_budget_cap(DEC_DEFAULT_CAP);
                 DecBuf b = {};
-                u8 st = efi_decompress(p + pe, end - pe, false, DEC_DEFAULT_CAP, &b);
-                if (st != DEC_OK) { dec_free(&b); st = efi_decompress(p + pe, end - pe, true, DEC_DEFAULT_CAP, &b); }
-                if (st == DEC_OK) {
+                u8 st = efi_decompress(p + pe, end - pe, false, cap, &b);
+                if (st != DEC_OK) { dec_free(&b); st = efi_decompress(p + pe, end - pe, true, cap, &b); }
+                if (st == DEC_OK && ct_budget_charge(b.size, end - pe)) {
                     e->size = b.size;
                     e->data = to_arena(arena, &b);
                 } else {
@@ -450,6 +477,7 @@ static u8 zip_subkind(const ContainerList* l) {
     }
     if (axml && dex) return CTS_APK;
     if (axml && aar) return CTS_AAR;
+    if (axml) return CTS_APK;                                       // config split APKs have AndroidManifest.xml without classes.dex
     if (apks) {
         for (u32 i = 0; i < l->count; ++i)
             if (l->entries[i].path && !strcmp(l->entries[i].path, "manifest.json")) return CTS_XAPK;
@@ -483,19 +511,33 @@ static bool zip_overlay_probe(CtProbeIn* in, CtSpan* out) {
     const u8* ov;
     u64 ov_size;
     if (!ct_overlay(in, &ov, &ov_size)) return false;
+    const u64 eff_end = ct_pe_signed_end(in->file, in->size);
+    if (eff_end <= in->overlay_off) return false;
+    const u64 ov_eff = eff_end - in->overlay_off;
     ZipEocd eo;
-    if (!find_eocd(ov, ov_size, &eo)) return false;
-    // Locate the EOCD (find_eocd scans from the end) to compute where offset 0 of the zip is.
-    u64 eocd = ov_size;
-    const u64 lowest = ov_size > 65557 ? ov_size - 65557 : 0;
-    for (u64 p = ov_size >= 22 ? ov_size - 22 + 1 : 0; p-- > lowest;)
-        if (ov[p] == 'P' && ov[p + 1] == 'K' && ov[p + 2] == 5 && ov[p + 3] == 6) { eocd = p; break; }
-    if (eocd == ov_size || eo.cd_size > eocd) return false;
-    const u64 cd_file = in->overlay_off + eocd - eo.cd_size;     // where the central directory really is
+    if (!find_eocd(in->file, eff_end, &eo)) return false;
+    if (eo.eocd_pos < in->overlay_off || eo.cd_size > eo.pre_cd_end) return false;
+    u64 pre_cd = eo.pre_cd_end;
+    // Shifted ZIP64 overlay: if locator points relative to zip base rather than file start, locate PK\x06\x06 before locator.
+    if (pre_cd == eo.eocd_pos && (eo.entries == 0xFFFF || eo.cd_size == 0xFFFFFFFF || eo.cd_off == 0xFFFFFFFF) &&
+        eo.eocd_pos >= 76 && !memcmp(in->file + eo.eocd_pos - 20, "PK\x06\x07", 4)) {
+        for (u64 z = eo.eocd_pos - 20 - 56 + 1; z-- > in->overlay_off && eo.eocd_pos - z <= 4096;) {
+            if (!memcmp(in->file + z, "PK\x06\x06", 4)) {
+                eo.entries = rd64(in->file + z + 32);
+                eo.cd_size = rd64(in->file + z + 40);
+                eo.cd_off = rd64(in->file + z + 48);
+                pre_cd = z;
+                break;
+            }
+        }
+    }
+    if (eo.cd_size > pre_cd) return false;
+    const u64 cd_file = pre_cd - eo.cd_size;             // where the central directory really is
     if (eo.cd_off > cd_file) return false;
-    const u64 base = cd_file - eo.cd_off;               // file offset of the zip's offset 0
+    const u64 base = cd_file - eo.cd_off;                // file offset of the zip's offset 0
+    if (ov_eff < 22 || base >= eff_end) return false;
     out->data = in->file + base;
-    out->size = in->size - base;
+    out->size = eff_end - base;
     return out->size >= 22;
 }
 

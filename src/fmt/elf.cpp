@@ -9,7 +9,7 @@
 
 ElfDecompressFn g_elf_decompress = nullptr;
 
-static constexpr u32 MAX_SECTIONS = 1u << 16;
+static constexpr u32 MAX_SECTIONS = 1u << 20;
 static constexpr u32 MAX_PHDRS = 1u << 12;
 
 // ---- record readers -------------------------------------------------------------------------------------
@@ -146,14 +146,12 @@ static void parse_notes(ElfCtx* c, View v, u32 align) {
 }
 
 static void load_notes(ElfCtx* c) {
-    bool any = false;
     for (u32 i = 0; i < c->phnum; ++i) {
         const ElfPh& p = c->ph[i];
-        if (p.type != PT_NOTE) continue;
+        if (p.type != PT_NOTE || !p.filesz) continue;
         parse_notes(c, view_sub(c->file, p.offset, p.filesz), (u32)p.align);
-        any = true;
     }
-    if (any) return;
+    if (c->img->build_id_len && c->info->abi_tag[0]) return;
     for (u32 i = 0; i < c->shnum; ++i)
         if (c->sh[i].type == SHT_NOTE) parse_notes(c, elf_section_view(c, i), (u32)c->sh[i].align);
 }
@@ -177,10 +175,16 @@ static void build_section_table(ElfCtx* c) {
         if (s.type == SHT_NOBITS) continue;
         const View d = elf_section_view(c, i);
         if (s.flags & SHF_COMPRESSED) {
-            const u32 ct = rd_u32(d, 0);
-            o->compress = ct == 1 ? ELF_ZLIB : ct == 2 ? ELF_ZSTD : ELF_RAW;
-            o->raw_size = c->is64 ? rd_u64(d, 8) : rd_u32(d, 4);
-            if (o->compress != ELF_RAW) ++info->compressed_count;
+            const u64 hdr = c->is64 ? 24 : 12;
+            if (d.n >= hdr) {
+                const u32 ct = rd_u32(d, 0);
+                o->compress = ct == 1 ? ELF_ZLIB : ct == 2 ? ELF_ZSTD : ELF_UNKNOWN_COMP;
+                o->raw_size = c->is64 ? rd_u64(d, 8) : rd_u32(d, 4);
+                ++info->compressed_count;
+            } else {
+                o->compress = ELF_UNKNOWN_COMP;
+                o->raw_size = 0;
+            }
         } else if (!strncmp(o->name, ".zdebug", 7) && d.n >= 12 && !memcmp(d.p, "ZLIB", 4)) {
             u64 n = 0;
             for (u32 k = 0; k < 8; ++k) n = (n << 8) | d.p[4 + k];      // big-endian size
@@ -213,6 +217,7 @@ const u8* elf_section_data(const Image* img, const ElfSection* s, Arena* arena, 
     if (!s || s->type == SHT_NOBITS || s->offset > img->file_size || s->size > img->file_size - s->offset) return nullptr;
     const u8* src = img->file + s->offset;
     if (s->compress == ELF_RAW) { *size = s->size; return src; }
+    if (s->compress == ELF_UNKNOWN_COMP) return nullptr;
     const u64 hdr = s->compress == ELF_ZDEBUG ? 12 : (img->elf && img->elf->elf_class == 2 ? 24 : 12);
     if (!g_elf_decompress || !arena || s->size < hdr || s->raw_size > 1 * GiB) return nullptr;
     u8* dst = (u8*)arena_push(arena, s->raw_size ? s->raw_size : 1, 16);
@@ -324,10 +329,13 @@ static bool layout_exec(ElfCtx* c, char* err, u32 err_cap) {
             g->rva = (Rva)from;
             g->vsize = (u32)(to - from);
             const u64 in_file = from - a;
-            const u64 at = p.offset + in_file;
-            u64 n = in_file < p.filesz && at < c->file.n ? p.filesz - in_file : 0;
-            if (n > to - from) n = to - from;
-            if (n > c->file.n - at) n = c->file.n - at;
+            u64 at = 0, n = 0;
+            if (in_file < p.filesz && p.offset < c->file.n && in_file < c->file.n - p.offset) {
+                at = p.offset + in_file;
+                n = p.filesz - in_file;
+                if (n > to - from) n = to - from;
+                if (n > c->file.n - at) n = c->file.n - at;
+            }
             g->file_off = n ? (u32)at : 0;
             g->file_size = (u32)n;
             g->flags = load_seg_flags(p.flags);
@@ -486,6 +494,8 @@ bool elf_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
             if (phnum == 0xFFFF) phnum = s0.info;
         }
         if (shnum > MAX_SECTIONS) { img_warn(img, "%u sections, only %u read", shnum, MAX_SECTIONS); shnum = MAX_SECTIONS; }
+        const u64 max_fit = shoff < size ? (size - shoff) / shentsize : 0;
+        if (shnum > max_fit) shnum = (u32)max_fit;
         c.sh = arena_push_array<ElfSh>(arena, shnum ? shnum : 1);
         for (u32 i = 0; c.sh && i < shnum; ++i) {
             if (!read_shdr(&c, view_sub(file, shoff + (u64)i * shentsize, shentsize), &c.sh[i])) {

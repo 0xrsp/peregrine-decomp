@@ -82,6 +82,7 @@ bool coff_import_image(Image* img, Arena* arena, const ArMember* imps, u32 count
     img->imports = arena_push_array<Import>(arena, count);
     img->segs = arena_push_array<Segment>(arena, 1);
     if (!img->mem || !img->imports || !img->segs) {
+        image_free(img);
         snprintf(err, err_cap, "out of memory");
         return false;
     }
@@ -192,7 +193,9 @@ static u32 sec_align(u32 ch) {
 
 static bool laid_out(const CoffSec& s, const char* name) {
     if (s.ch & (SCN_LNK_REMOVE | SCN_LNK_INFO)) return false;
-    if (!strncmp(name, ".debug$", 7) || !strcmp(name, ".llvm_addrsig")) return false;
+    if (!strncmp(name, ".debug$", 7) || !strncmp(name, ".debug_", 7) || !strncmp(name, ".zdebug_", 8) ||
+        !strcmp(name, ".llvm_addrsig"))
+        return false;
     return s.raw_size != 0;
 }
 
@@ -334,15 +337,19 @@ bool coff_obj_load(Image* img, Arena* arena, const u8* data, u64 size, const Loa
     if (size < 20) { snprintf(err, err_cap, "truncated COFF header"); return false; }
     u16 machine;
     u64 sec_off;
-    if (rd_u16(c.file, 0) == 0 && rd_u16(c.file, 2) == 0xFFFF && rd_u16(c.file, 4) >= 2 && size >= 56 &&
-        !memcmp(data + 12, BIGOBJ_CLASSID, 16)) {
-        c.bigobj = true;
-        machine = rd_u16(c.file, 6);
-        c.nsec = rd_u32(c.file, 44);
-        c.symptr = rd_u32(c.file, 48);
-        c.nsyms = rd_u32(c.file, 52);
-        c.symsize = 20;
-        sec_off = 56;
+    if (rd_u16(c.file, 0) == 0 && rd_u16(c.file, 2) == 0xFFFF) {
+        if (rd_u16(c.file, 4) >= 2 && size >= 56 && !memcmp(data + 12, BIGOBJ_CLASSID, 16)) {
+            c.bigobj = true;
+            machine = rd_u16(c.file, 6);
+            c.nsec = rd_u32(c.file, 44);
+            c.symptr = rd_u32(c.file, 48);
+            c.nsyms = rd_u32(c.file, 52);
+            c.symsize = 20;
+            sec_off = 56;
+        } else {
+            snprintf(err, err_cap, "anonymous / LTCG COFF object (not executable code)");
+            return false;
+        }
     } else {
         machine = rd_u16(c.file, 0);
         c.nsec = rd_u16(c.file, 2);
@@ -353,6 +360,7 @@ bool coff_obj_load(Image* img, Arena* arena, const u8* data, u64 size, const Loa
     }
     if (!set_arch(img, machine, err, err_cap)) return false;
     const u32 ptr = img->arch == ARCH_X64 ? 8 : 4;
+    const u32 orig_nsyms = c.nsyms;
     if (c.nsec > MAX_SECTIONS) { img_warn(img, "%u sections, only %u read", c.nsec, MAX_SECTIONS); c.nsec = MAX_SECTIONS; }
     if (c.nsyms > MAX_SYMS) { img_warn(img, "%u symbols, only %u read", c.nsyms, MAX_SYMS); c.nsyms = MAX_SYMS; }
     if (c.symptr && (c.symptr > size || (u64)c.nsyms * c.symsize > size - c.symptr)) {
@@ -360,7 +368,7 @@ bool coff_obj_load(Image* img, Arena* arena, const u8* data, u64 size, const Loa
         c.nsyms = c.symptr < size ? (u32)((size - c.symptr) / c.symsize) : 0;
     }
     if (!c.symptr) c.nsyms = 0;
-    const u64 str_off = c.symptr + (u64)c.nsyms * c.symsize;
+    const u64 str_off = c.symptr + (u64)(c.symptr && (u64)orig_nsyms * c.symsize <= size - c.symptr ? orig_nsyms : c.nsyms) * c.symsize;
     if (c.nsyms) {
         const u32 str_size = rd_u32(c.file, str_off);
         c.strtab = view_sub(c.file, str_off, str_size >= 4 ? str_size : 0);

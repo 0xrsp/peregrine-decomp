@@ -2,6 +2,7 @@
 // exports trie, function starts, compact unwind, data in code. Fixups and relocations: macho_fixups.cpp;
 // ObjC metadata: macho_objc.cpp. Every offset comes from the file and is checked before use.
 #include "fmt/macho_internal.h"
+#include "fmt/ldutil.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -17,7 +18,8 @@ enum : u32 {
     LC_SEGMENT = 0x1, LC_SYMTAB = 0x2, LC_THREAD = 0x4, LC_UNIXTHREAD = 0x5, LC_DYSYMTAB = 0xB, LC_LOAD_DYLIB = 0xC,
     LC_ID_DYLIB = 0xD, LC_LOAD_DYLINKER = 0xE, LC_ROUTINES = 0x11, LC_SEGMENT_64 = 0x19, LC_ROUTINES_64 = 0x1A,
     LC_UUID = 0x1B, LC_CODE_SIGNATURE = 0x1D, LC_LAZY_LOAD_DYLIB = 0x20, LC_DYLD_INFO = 0x22,
-    LC_VERSION_MIN_MACOSX = 0x24, LC_FUNCTION_STARTS = 0x26, LC_DATA_IN_CODE = 0x29, LC_BUILD_VERSION = 0x32,
+    LC_VERSION_MIN_MACOSX = 0x24, LC_VERSION_MIN_IPHONEOS = 0x25, LC_FUNCTION_STARTS = 0x26, LC_DATA_IN_CODE = 0x29,
+    LC_VERSION_MIN_TVOS = 0x2F, LC_VERSION_MIN_WATCHOS = 0x30, LC_BUILD_VERSION = 0x32,
     LC_REQ_DYLD = 0x80000000u, LC_LOAD_WEAK_DYLIB = 0x18 | LC_REQ_DYLD, LC_RPATH = 0x1C | LC_REQ_DYLD,
     LC_REEXPORT_DYLIB = 0x1F | LC_REQ_DYLD, LC_DYLD_INFO_ONLY = 0x22 | LC_REQ_DYLD,
     LC_LOAD_UPWARD_DYLIB = 0x23 | LC_REQ_DYLD, LC_MAIN = 0x28 | LC_REQ_DYLD,
@@ -340,14 +342,14 @@ static void parse_segment(MachoLoader* L, CmdTables* t, u32 off, u32 cmdsize, bo
 }
 
 // x86 thread state in LC_UNIXTHREAD: rip (x86_THREAD_STATE64) / eip (x86_THREAD_STATE32).
-static void parse_thread(MachoLoader* L, u32 off, u32 cmdsize) {
-    u32 at = 8;
+static void parse_thread(MachoLoader* L, u64 off, u32 cmdsize) {
+    u64 at = 8;
     while (at + 8 <= cmdsize) {
         u32 flavor = rd32(L->d + off + at);
         u32 count = rd32(L->d + off + at + 4);           // in u32 words
-        u32 state = at + 8;
+        u64 state = at + 8;
         if (count > (cmdsize - state) / 4) break;
-        const u32 end = state + count * 4;
+        const u64 end = state + (u64)count * 4;
         if (flavor == 7 && count >= 2) {                // x86_THREAD_STATE: { flavor, count } header + state
             flavor = rd32(L->d + off + state);
             state += 8;
@@ -372,16 +374,16 @@ static void parse_commands(MachoLoader* L, CmdTables* t, u32 hdr_size, u32 ncmds
     if (end > L->size) { mwarn(L->img, "load commands past the end of the file"); end = L->size; }
     if (end > 0xFFFFFFFFull) end = 0xFFFFFFFFull;
     if (ncmds > MAX_CMDS) { mwarn(L->img, "%u load commands, only %u read", ncmds, MAX_CMDS); ncmds = MAX_CMDS; }
-    u32 off = (u32)(L->hdr_off + hdr_size);
+    u64 off = L->hdr_off + hdr_size;
     for (u32 i = 0; i < ncmds; ++i) {
-        if (off + 8 > end) { mwarn(L->img, "load command %u past sizeofcmds", i); break; }
+        if (off > end || end - off < 8) { mwarn(L->img, "load command %u past sizeofcmds", i); break; }
         const u8* p = L->d + off;
         const u32 cmd = rd32(p), cmdsize = rd32(p + 4);
         if (cmdsize < 8 || cmdsize > end - off) { mwarn(L->img, "bad size of load command %u", i); break; }
-        vec_push(&t->cmds, MachoLoadCmd{ cmd, cmdsize, off });
+        vec_push(&t->cmds, MachoLoadCmd{ cmd, cmdsize, (u32)off });
         switch (cmd) {
-            case LC_SEGMENT: parse_segment(L, t, off, cmdsize, false); break;
-            case LC_SEGMENT_64: parse_segment(L, t, off, cmdsize, true); break;
+            case LC_SEGMENT: parse_segment(L, t, (u32)off, cmdsize, false); break;
+            case LC_SEGMENT_64: parse_segment(L, t, (u32)off, cmdsize, true); break;
             case LC_SYMTAB:
                 if (cmdsize < 24) break;
                 L->symoff = rd32(p + 8); L->nsyms = rd32(p + 12); L->stroff = rd32(p + 16); L->strsize = rd32(p + 20);
@@ -411,7 +413,7 @@ static void parse_commands(MachoLoader* L, CmdTables* t, u32 hdr_size, u32 ncmds
             case LC_FUNCTION_STARTS: if (cmdsize >= 16) linkedit_ok(L, p, &L->fstarts_off, &L->fstarts_size, "function starts"); break;
             case LC_DATA_IN_CODE: if (cmdsize >= 16) linkedit_ok(L, p, &L->dic_off, &L->dic_size, "data in code"); break;
             case LC_CODE_SIGNATURE:
-                if (cmdsize >= 16) { L->mi->codesig_off = rd32(p + 8); L->mi->codesig_size = rd32(p + 12); }
+                if (cmdsize >= 16) linkedit_ok(L, p, &L->mi->codesig_off, &L->mi->codesig_size, "code signature");
                 break;
             case LC_MAIN:
                 if (cmdsize >= 24) { L->entry_off = rd64(p + 8); L->has_main = true; }
@@ -428,7 +430,7 @@ static void parse_commands(MachoLoader* L, CmdTables* t, u32 hdr_size, u32 ncmds
                 if (cmdsize < 24) break;
                 MachoDylib* dl = vec_push(&t->dylibs);
                 if (!dl) break;
-                dl->path = lc_str(L, off, cmdsize, rd32(p + 8));
+                dl->path = lc_str(L, (u32)off, cmdsize, rd32(p + 8));
                 dl->leaf = path_leaf(dl->path);
                 dl->current_version = rd32(p + 16);
                 dl->compat_version = rd32(p + 20);
@@ -436,11 +438,11 @@ static void parse_commands(MachoLoader* L, CmdTables* t, u32 hdr_size, u32 ncmds
                          : cmd == LC_LAZY_LOAD_DYLIB ? DYLIB_LAZY : cmd == LC_LOAD_UPWARD_DYLIB ? DYLIB_UPWARD : DYLIB_LOAD;
                 break;
             }
-            case LC_ID_DYLIB: if (cmdsize >= 24) L->mi->id_dylib = lc_str(L, off, cmdsize, rd32(p + 8)); break;
-            case LC_LOAD_DYLINKER: if (cmdsize >= 12) L->mi->dylinker = lc_str(L, off, cmdsize, rd32(p + 8)); break;
+            case LC_ID_DYLIB: if (cmdsize >= 24) L->mi->id_dylib = lc_str(L, (u32)off, cmdsize, rd32(p + 8)); break;
+            case LC_LOAD_DYLINKER: if (cmdsize >= 12) L->mi->dylinker = lc_str(L, (u32)off, cmdsize, rd32(p + 8)); break;
             case LC_RPATH:
                 if (cmdsize >= 12) {
-                    const char* r = lc_str(L, off, cmdsize, rd32(p + 8));
+                    const char* r = lc_str(L, (u32)off, cmdsize, rd32(p + 8));
                     if (r) vec_push(&t->rpaths, r);
                 }
                 break;
@@ -451,7 +453,13 @@ static void parse_commands(MachoLoader* L, CmdTables* t, u32 hdr_size, u32 ncmds
                 if (cmdsize >= 24) { L->mi->platform = rd32(p + 8); L->mi->minos = rd32(p + 12); L->mi->sdk = rd32(p + 16); }
                 break;
             case LC_VERSION_MIN_MACOSX:
-                if (cmdsize >= 16) { L->mi->platform = 1; L->mi->minos = rd32(p + 8); L->mi->sdk = rd32(p + 12); }
+            case LC_VERSION_MIN_IPHONEOS:
+            case LC_VERSION_MIN_TVOS:
+            case LC_VERSION_MIN_WATCHOS:
+                if (cmdsize >= 16) {
+                    L->mi->platform = cmd == LC_VERSION_MIN_MACOSX ? 1 : cmd == LC_VERSION_MIN_IPHONEOS ? 2 : cmd == LC_VERSION_MIN_TVOS ? 3 : 4;
+                    L->mi->minos = rd32(p + 8); L->mi->sdk = rd32(p + 12);
+                }
                 break;
             default: break;
         }
@@ -488,12 +496,14 @@ static bool layout(MachoLoader* L, u32 extra, char* err, u32 err_cap) {
         if (s->mapped && s->vmaddr < lo) lo = s->vmaddr;
     }
     if (lo == ~0ull) { snprintf(err, err_cap, "Mach-O file has no mapped segments"); return false; }
+    const u64 span_limit = L->in_cache ? MAX_SPAN : ld_span_limit(L->size);
+    const u64 max_span = span_limit < MAX_SPAN ? span_limit : MAX_SPAN;
     u64 hi = lo;
     for (u32 i = 0; i < mi->seg_count; ++i) {
         MachoSegment* s = &mi->segs[i];
         if (!s->mapped) continue;
-        if (s->vmaddr + s->vmsize - lo > MAX_SPAN) {
-            mwarn(img, "segment %s outside the 4 GiB span, dropped", s->name);
+        if (s->vmaddr + s->vmsize - lo > max_span) {
+            mwarn(img, "segment %s outside the 0x%llX byte span, dropped", s->name, (unsigned long long)max_span);
             s->mapped = false;
             continue;
         }
@@ -503,7 +513,7 @@ static bool layout(MachoLoader* L, u32 extra, char* err, u32 err_cap) {
     L->extra_rva = (Rva)span;
     L->extra_size = extra;
     span += extra;
-    if (span > MAX_SPAN) { snprintf(err, err_cap, "Mach-O image too large"); return false; }
+    if (span > max_span) { snprintf(err, err_cap, "Mach-O image too large"); return false; }
     img->base = lo;
     img->mem_size = (u32)((span + 4095) & ~4095ull);
     img->mem = (u8*)VirtualAlloc(nullptr, img->mem_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -638,14 +648,15 @@ static void read_symbols(MachoLoader* L) {
 u32 macho_trie_walk(const u8* t, u32 tsize, TrieFn fn, void* ctx) {
     if (!tsize) return 0;
     const u8* end = t + tsize;
-    struct Frame { u32 node; u16 parent_len; u16 edge_len; const char* edge; };
+    struct Frame { u32 node; u16 parent_len; u16 edge_len; u16 depth; const char* edge; };
     static constexpr u32 MAX_DEPTH = 256;
-    Frame stack[MAX_DEPTH];
-    char name[1024];
-    u32 sp = 0, visits = 0, status = 0;
-    stack[sp++] = { 0, 0, 0, nullptr };
-    while (sp) {
-        const Frame f = stack[--sp];
+    static constexpr u32 MAX_FRAMES = 65536;
+    Vec<Frame> stack = {};
+    char name[4096];
+    u32 visits = 0, status = 0;
+    vec_push(&stack, Frame{ 0, 0, 0, 0, nullptr });
+    while (stack.count) {
+        const Frame f = stack.data[--stack.count];
         if (++visits > tsize) { status |= TRIE_CYCLE; break; }
         if (f.node >= tsize) continue;
         if (f.edge_len) memcpy(name + f.parent_len, f.edge, f.edge_len);
@@ -675,10 +686,11 @@ u32 macho_trie_walk(const u8* t, u32 tsize, TrieFn fn, void* ctx) {
             const u64 child = read_uleb(&p, end, &ok);
             if (!ok) break;
             if (len + elen >= sizeof(name) || child >= tsize) continue;
-            if (sp == MAX_DEPTH) { status |= TRIE_TOO_DEEP; continue; }
-            stack[sp++] = { (u32)child, (u16)len, (u16)elen, edge };
+            if (f.depth >= MAX_DEPTH || stack.count >= MAX_FRAMES) { status |= TRIE_TOO_DEEP; continue; }
+            vec_push(&stack, Frame{ (u32)child, (u16)len, (u16)elen, (u16)(f.depth + 1), edge });
         }
     }
+    vec_free(&stack);
     return status;
 }
 

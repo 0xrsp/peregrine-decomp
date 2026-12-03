@@ -46,8 +46,11 @@ static u32 find_section(const ElfCtx* c, u32 type) {
 
 static bool read_dynamic(ElfCtx* c, Dyn* d) {
     View tab = {};
-    for (u32 i = 0; i < c->phnum; ++i)
-        if (c->ph[i].type == PT_DYNAMIC) tab = mem_va(c, c->ph[i].vaddr, c->ph[i].memsz);
+    for (u32 i = 0; i < c->phnum; ++i) {
+        if (c->ph[i].type != PT_DYNAMIC) continue;
+        tab = mem_va(c, c->ph[i].vaddr, c->ph[i].memsz ? c->ph[i].memsz : c->ph[i].filesz);
+        if (!tab.p && c->ph[i].filesz) tab = view_sub(c->file, c->ph[i].offset, c->ph[i].filesz);
+    }
     if (!tab.p) {
         const u32 s = find_section(c, SHT_DYNAMIC);
         if (s) tab = elf_section_view(c, s);
@@ -76,26 +79,30 @@ static bool read_dynamic(ElfCtx* c, Dyn* d) {
 static u32 dynsym_count_from_hash(const ElfCtx* c, const Dyn* d) {
     if (d->has[DT_HASH]) {
         const View h = mem_va(c, d->v[DT_HASH], 8);
-        if (h.p) return rd_u32(h, 4);
+        if (h.p) {
+            const u32 nchain = rd_u32(h, 4);
+            if (nchain) return nchain;
+        }
     }
     if (!d->gnu_hash) return 0;
     const View h = mem_va_open(c, d->gnu_hash);
+    if (!view_ok(h, 0, 16)) return 0;
     const u32 nbuckets = rd_u32(h, 0), symoffset = rd_u32(h, 4), bloom = rd_u32(h, 8);
     const u64 buckets = 16 + (u64)bloom * c->ptr;
     const u64 chains = buckets + (u64)nbuckets * 4;
     if (!view_ok(h, buckets, (u64)nbuckets * 4)) return 0;
-    u32 last = 0;
+    u64 last = 0;
     for (u32 b = 0; b < nbuckets; ++b) {
         const u32 s = rd_u32(h, buckets + (u64)b * 4);
         if (s > last) last = s;
     }
     if (last < symoffset) return symoffset;
-    for (u32 guard = 0; guard < MAX_DYNSYMS; ++guard, ++last) {
-        const u64 at = chains + (u64)(last - symoffset) * 4;
-        if (!view_ok(h, at, 4)) return last;
-        if (rd_u32(h, at) & 1) return last + 1;
+    for (u32 guard = 0; guard < MAX_DYNSYMS && last < MAX_DYNSYMS; ++guard, ++last) {
+        const u64 at = chains + (last - symoffset) * 4;
+        if (!view_ok(h, at, 4)) return (u32)last;
+        if (rd_u32(h, at) & 1) return (u32)(last + 1);
     }
-    return last;
+    return (u32)(last < MAX_DYNSYMS ? last : MAX_DYNSYMS);
 }
 
 // Version index -> name / library tables from verneed and verdef.
@@ -173,13 +180,14 @@ static void load_dynsyms(ElfCtx* c, const Dyn* d) {
         c->dynsym_count = (u32)(c->dynsym.n / elf_sym_size(c));
         if (c->sh[s].link < c->shnum) c->dynstr = elf_section_view(c, c->sh[s].link);
         if (const u32 v = find_section(c, SHT_GNU_VERSYM)) c->versym = elf_section_view(c, v);
-    } else if (d->has[DT_SYMTAB]) {
+    }
+    if (!c->dynsym_count && d->has[DT_SYMTAB]) {
         c->dynsym = mem_va_open(c, d->v[DT_SYMTAB]);
         u32 n = dynsym_count_from_hash(c, d);
         const u64 fit = c->dynsym.n / elf_sym_size(c);
         if (n > fit) n = (u32)fit;
         c->dynsym_count = n;
-        if (d->versym) c->versym = mem_va(c, d->versym, (u64)n * 2);
+        if (!c->versym.p && d->versym) c->versym = mem_va(c, d->versym, (u64)n * 2);
     }
     if (!c->dynstr.p && d->has[DT_STRTAB]) c->dynstr = mem_va(c, d->v[DT_STRTAB], d->v[DT_STRSZ]);
     if (!c->dynstr.p && d->has[DT_STRTAB]) c->dynstr = mem_va_open(c, d->v[DT_STRTAB]);
@@ -261,8 +269,8 @@ static void apply_dyn_rel(ElfCtx* c, const ElfRel& r, bool rela, View syms, View
     if (kind == RK_SKIP) return;
     if (kind == RK_UNKNOWN) { ++c->info->reloc_unsupported; return; }
     const Rva site = image_rva(img, r.offset);
-    if (site == RVA_NONE || site + c->ptr > img->mem_size) { ++c->info->reloc_unsupported; return; }
     const u32 width = kind == RK_ABS32 || kind == RK_PC32 ? 4 : c->ptr;
+    if (site == RVA_NONE || width > img->mem_size - site) { ++c->info->reloc_unsupported; return; }
     u64 inplace = 0;
     memcpy(&inplace, img->mem + site, width);
     const u64 A = rela ? (u64)r.addend : inplace;
@@ -321,22 +329,25 @@ static void apply_rel_table(ElfCtx* c, View tab, bool rela, View syms, View strs
     }
 }
 
-// DT_RELR: packed relative relocations (addresses and bitmaps of following words).
+// DT_RELR / SHT_RELR: packed relative relocations (addresses and bitmaps of following words).
 static void apply_relr(ElfCtx* c, View tab) {
     const u32 w = c->ptr;
     u64 where = 0;
+    bool have_where = false;
     for (u64 off = 0; off + w <= tab.n; off += w) {
         const u64 e = w == 8 ? rd_u64(tab, off) : rd_u32(tab, off);
         if (!(e & 1)) {
             const Rva r = image_rva(c->img, e);
-            if (r != RVA_NONE) vec_push(&c->relocs, r);
+            if (r != RVA_NONE && w <= c->img->mem_size - r) vec_push(&c->relocs, r);
             where = e + w;
+            have_where = true;
             continue;
         }
+        if (!have_where) continue;
         for (u32 bit = 1; bit < w * 8; ++bit)
             if ((e >> bit) & 1) {
                 const Rva r = image_rva(c->img, where + (u64)(bit - 1) * w);
-                if (r != RVA_NONE) vec_push(&c->relocs, r);
+                if (r != RVA_NONE && w <= c->img->mem_size - r) vec_push(&c->relocs, r);
             }
         where += (u64)(w * 8 - 1) * w;
     }
@@ -346,15 +357,22 @@ static void load_relocs(ElfCtx* c, const Dyn* d, bool have_dyn) {
     if (have_dyn) {
         if (d->has[DT_RELA]) apply_rel_table(c, mem_va(c, d->v[DT_RELA], d->v[DT_RELASZ]), true, c->dynsym, c->dynstr);
         if (d->has[DT_REL]) apply_rel_table(c, mem_va(c, d->v[DT_REL], d->v[DT_RELSZ]), false, c->dynsym, c->dynstr);
-        if (d->has[DT_JMPREL])
-            apply_rel_table(c, mem_va(c, d->v[DT_JMPREL], d->v[DT_PLTRELSZ]), d->v[DT_PLTREL] == DT_RELA, c->dynsym, c->dynstr);
+        if (d->has[DT_JMPREL]) {
+            const bool plt_rela = d->has[DT_PLTREL] ? (d->v[DT_PLTREL] == DT_RELA) : c->is64;
+            apply_rel_table(c, mem_va(c, d->v[DT_JMPREL], d->v[DT_PLTRELSZ]), plt_rela, c->dynsym, c->dynstr);
+        }
         if (d->has[DT_RELR]) apply_relr(c, mem_va(c, d->v[DT_RELR], d->v[DT_RELRSZ]));
         return;
     }
-    // No dynamic section (static executables): allocated relocation sections, e.g. .rela.plt with IRELATIVE.
+    // No dynamic section (static executables / static PIE): allocated relocation sections.
     for (u32 i = 1; i < c->shnum; ++i) {
         const ElfSh& s = c->sh[i];
-        if ((s.type != SHT_RELA && s.type != SHT_REL) || !(s.flags & SHF_ALLOC)) continue;
+        if (!(s.flags & SHF_ALLOC)) continue;
+        if (s.type == SHT_RELR) {
+            apply_relr(c, elf_section_view(c, i));
+            continue;
+        }
+        if (s.type != SHT_RELA && s.type != SHT_REL) continue;
         View syms = {}, strs = {};
         if (s.link && s.link < c->shnum) {
             syms = elf_section_view(c, s.link);
@@ -446,9 +464,9 @@ static void add_start_va(ElfCtx* c, u64 va) {
 
 static void add_ptr_array(ElfCtx* c, Rva at, u64 size) {
     for (u64 off = 0; off + c->ptr <= size && off < (1u << 24); off += c->ptr) {
+        if (at + off + c->ptr > c->img->mem_size) break;
         u64 va = 0;
-        if (!image_read_ptr(c->img, (Rva)(at + off), &va)) break;
-        if (c->ptr == 4) va &= 0xFFFFFFFFull;
+        memcpy(&va, c->img->mem + at + off, c->ptr);
         if (va != (c->ptr == 8 ? ~0ull : 0xFFFFFFFFull)) add_start_va(c, va);
     }
 }

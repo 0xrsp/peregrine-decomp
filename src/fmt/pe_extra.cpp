@@ -112,12 +112,16 @@ static bool read_headers(const Image* img, PeHeaders* h) {
     h->sec_off = opt + opt_size;
     if (opt + 2 > n) return false;
     const u16 magic = rd16(d + opt);
+    if (magic != 0x10B && magic != 0x20B) return false;
     const u64 nd_off = opt + (magic == 0x20B ? 108 : 92);
     const u64 dirs = nd_off + 4;
-    if (nd_off + 4 > n || nd_off + 4 > opt + opt_size) return false;
+    for (u32 i = 0; i < 16; ++i) h->dir_rva[i] = h->dir_size[i] = 0;
+    if (nd_off + 4 > n || nd_off + 4 > opt + opt_size) {
+        h->ndirs = 0;
+        return true;
+    }
     h->ndirs = rd32(d + nd_off);
     if (h->ndirs > 16) h->ndirs = 16;
-    for (u32 i = 0; i < 16; ++i) h->dir_rva[i] = h->dir_size[i] = 0;
     for (u32 i = 0; i < h->ndirs; ++i) {
         if (dirs + i * 8 + 8 > n || dirs + i * 8 + 8 > opt + opt_size) break;
         h->dir_rva[i] = rd32(d + dirs + i * 8);
@@ -132,12 +136,12 @@ static void parse_rich(const Image* img, const PeHeaders* h, Arena* arena, PeExt
     const u8* d = img->file;
     const u64 end = h->nt_off < img->file_size ? h->nt_off : img->file_size;
     u64 rich = 0;
-    for (u64 p = 0x80; p + 8 <= end; p += 4)
+    for (u64 p = 0x40; p + 8 <= end; p += 4)
         if (!memcmp(d + p, "Rich", 4)) { rich = p; break; }
     if (!rich) return;
     const u32 key = rd32(d + rich + 4);
     u64 start = 0;
-    for (u64 p = rich; p >= 0x80 + 4;) {
+    for (u64 p = rich; p >= 0x40 + 4;) {
         p -= 4;
         if ((rd32(d + p) ^ key) == 0x536E6144) { start = p; break; }           // "DanS"
     }
@@ -172,7 +176,9 @@ static void parse_overlay(const Image* img, const PeHeaders* h, PeExtra* x) {
     for (u32 i = 0; i < h->nsec && h->sec_off + (u64)i * 40 + 40 <= img->file_size; ++i) {
         const u8* s = d + h->sec_off + (u64)i * 40;
         const u64 raw = rd32(s + 20), rsize = rd32(s + 16);
-        if (rsize && raw + rsize > end) end = raw + rsize;
+        if (!rsize || raw >= img->file_size) continue;
+        const u64 se = rsize <= img->file_size - raw ? raw + rsize : img->file_size;
+        if (se > end) end = se;
     }
     if (end < img->file_size) {
         x->overlay_offset = end;
@@ -596,7 +602,7 @@ static void parse_dialog(const Image* img, const PeResource* r, Arena* arena, Ve
     sz_or_ord(d, size, &p, arena, false);                       // menu
     sz_or_ord(d, size, &p, arena, true);                        // window class
     g.title = sz_or_ord(d, size, &p, arena, false);
-    if (g.style & 0x48) {                                       // DS_SETFONT / DS_SHELLFONT
+    if (g.style & 0x40) {                                       // DS_SETFONT (DS_SHELLFONT includes DS_SETFONT)
         if (p + 2 <= size) g.font_size = rd16(d + p);
         p += g.extended ? 6 : 2;
         g.font = sz_or_ord(d, size, &p, arena, false);
@@ -729,6 +735,7 @@ bool pe_icon_file(const Image* img, const PeExtra* x, u32 group, Arena* arena, c
     const PeResource* imgs[256];
     u32 n = g->count < 256 ? g->count : 256;
     u64 total = 6 + (u64)n * 16;
+    constexpr u64 MAX_ICO_BYTES = 64 * MiB;
     for (u32 k = 0; k < n; ++k) {
         const PeIconEntry* e = &x->icons[g->first + k];
         imgs[k] = nullptr;
@@ -737,7 +744,10 @@ bool pe_icon_file(const Image* img, const PeExtra* x, u32 group, Arena* arena, c
             if (r->type_name || r->type_id != PRES_ICON || r->name || r->name_id != e->icon_id) continue;
             if (!imgs[k] || r->lang == g->lang) imgs[k] = r;
         }
-        if (imgs[k]) total += imgs[k]->size;
+        if (imgs[k]) {
+            if (imgs[k]->size > MAX_ICO_BYTES - total) return false;
+            total += imgs[k]->size;
+        }
     }
     u8* f = (u8*)arena_push(arena, total, 16);
     if (!f) return false;
@@ -745,16 +755,17 @@ bool pe_icon_file(const Image* img, const PeExtra* x, u32 group, Arena* arena, c
     f[2] = 1;
     f[4] = (u8)n;
     f[5] = (u8)(n >> 8);
-    u32 at = 6 + n * 16;
+    u64 at = 6 + (u64)n * 16;
     for (u32 k = 0; k < n; ++k) {
         const PeIconEntry* e = &x->icons[g->first + k];
         u8* d = f + 6 + k * 16;
         const u32 bytes = imgs[k] ? imgs[k]->size : 0;
+        const u32 at32 = (u32)at;
         d[0] = e->width; d[1] = e->height; d[2] = e->colors; d[3] = 0;
         memcpy(d + 4, &e->planes, 2);
         memcpy(d + 6, &e->bpp, 2);
         memcpy(d + 8, &bytes, 4);
-        memcpy(d + 12, &at, 4);
+        memcpy(d + 12, &at32, 4);
         if (bytes) memcpy(f + at, img->mem + imgs[k]->rva, bytes);
         at += bytes;
     }

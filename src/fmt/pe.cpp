@@ -73,9 +73,11 @@ static bool read_opt_header(const u8* data, u64 size, u64 off, u32 opt_size, boo
     u16 magic = 0;
     if (!file_read(data, size, off, &magic, 2)) return false;
     *oh = {};
+    const u64 avail = size - off;
     if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
         IMAGE_OPTIONAL_HEADER64 h = {};
-        const u32 n = opt_size < sizeof(h) ? opt_size : (u32)sizeof(h);
+        u32 n = opt_size < sizeof(h) ? opt_size : (u32)sizeof(h);
+        if (n > avail) n = (u32)avail;
         if (!file_read(data, size, off, &h, n)) return false;
         *pe64 = true;
         oh->base = h.ImageBase;
@@ -89,7 +91,8 @@ static bool read_opt_header(const u8* data, u64 size, u64 off, u32 opt_size, boo
         memcpy(oh->dirs, h.DataDirectory, sizeof(oh->dirs));
     } else if (magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
         IMAGE_OPTIONAL_HEADER32 h = {};
-        const u32 n = opt_size < sizeof(h) ? opt_size : (u32)sizeof(h);
+        u32 n = opt_size < sizeof(h) ? opt_size : (u32)sizeof(h);
+        if (n > avail) n = (u32)avail;
         if (!file_read(data, size, off, &h, n)) return false;
         *pe64 = false;
         oh->base = h.ImageBase;
@@ -143,10 +146,9 @@ static bool read_imp_desc(const Image* img, Rva dir, u32 d, bool delayed, ImpDes
     if (!desc.DllNameRVA && !desc.ImportAddressTableRVA) return false;
     *out = { desc.DllNameRVA, desc.ImportNameTableRVA, desc.ImportAddressTableRVA };
     if (!(desc.Attributes.AllAttributes & 1)) {     // old VC6-style descriptors hold VAs, not RVAs
-        out->name -= img->base;
-        out->lookup -= img->base;
-        out->iat -= img->base;
-        out->name &= 0xFFFFFFFF; out->lookup &= 0xFFFFFFFF; out->iat &= 0xFFFFFFFF;
+        if (out->name && out->name >= img->base) out->name = (out->name - img->base) & 0xFFFFFFFFull;
+        if (out->lookup && out->lookup >= img->base) out->lookup = (out->lookup - img->base) & 0xFFFFFFFFull;
+        if (out->iat && out->iat >= img->base) out->iat = (out->iat - img->base) & 0xFFFFFFFFull;
     }
     return true;
 }
@@ -158,6 +160,7 @@ static u32 walk_imports(Image* img, Rva dir, bool pe64, bool delayed, Import* ou
     u32 n = 0;
     ImpDesc desc;
     for (u32 d = 0; d < MAX_IMPORT_DLLS && read_imp_desc(img, dir, d, delayed, &desc); ++d) {
+        if (!desc.lookup) continue;
         const char* dll = mem_str(img, desc.name);
         if (!dll) dll = "?";
         for (u32 i = 0; n < max; ++i) {
@@ -174,8 +177,9 @@ static u32 walk_imports(Image* img, Rva dir, bool pe64, bool delayed, Import* ou
                     im->by_ordinal = 1;
                     im->ordinal = (u16)thunk;
                 } else {
-                    u64 hint_name = thunk & 0x7FFFFFFF;
+                    u64 hint_name = thunk & ~ord_flag;
                     if (delayed && hint_name >= img->base && hint_name - img->base < img->mem_size) hint_name -= img->base;
+                    else if (!pe64) hint_name &= 0x7FFFFFFFull;
                     rd(img, hint_name, &im->ordinal);
                     im->name = mem_str(img, hint_name + 2, 1024);
                 }
@@ -223,9 +227,11 @@ static u32 walk_relocs(const Image* img, Rva dir, u32 size, Rva* out) {
             u16 e = 0;
             if (!rd(img, at + 8 + (u64)i * 2, &e)) break;
             const u32 type = e >> 12;
+            if (type == IMAGE_REL_BASED_HIGHADJ) { ++i; continue; }     // consumes an extra 16-bit parameter word
             if (type != IMAGE_REL_BASED_DIR64 && type != IMAGE_REL_BASED_HIGHLOW) continue;
+            const u32 width = type == IMAGE_REL_BASED_DIR64 ? 8 : 4;
             const u64 site = (u64)blk.VirtualAddress + (e & 0xFFF);
-            if (site >= img->mem_size) continue;
+            if (site + width > img->mem_size) continue;
             if (out) out[n] = (Rva)site;
             ++n;
         }
@@ -433,7 +439,7 @@ static void load_exports(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& d
     if (!rd(img, dir.VirtualAddress, &ed)) { warn(img, "export directory outside the image"); return; }
     u32 nf = ed.NumberOfFunctions, nn = ed.NumberOfNames;
     if (nf > MAX_EXPORTS || !range_ok(img, ed.AddressOfFunctions, (u64)nf * 4)) { warn(img, "bad export address table"); return; }
-    if (nn > nf || !range_ok(img, ed.AddressOfNames, (u64)nn * 4) || !range_ok(img, ed.AddressOfNameOrdinals, (u64)nn * 2)) {
+    if (nn > MAX_EXPORTS || !range_ok(img, ed.AddressOfNames, (u64)nn * 4) || !range_ok(img, ed.AddressOfNameOrdinals, (u64)nn * 2)) {
         warn(img, "bad export name table");
         nn = 0;
     }
@@ -442,29 +448,44 @@ static void load_exports(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& d
     const u32* names = (const u32*)(img->mem + ed.AddressOfNames);
     const u16* ords = (const u16*)(img->mem + ed.AddressOfNameOrdinals);
 
-    u32* name_of = arena_push_array<u32>(arena, nf);     // function index -> name index (scratch)
-    if (!name_of) return;
-    memset(name_of, 0xFF, (size_t)nf * 4);
-    for (u32 j = 0; j < nn; ++j)
-        if (ords[j] < nf) name_of[ords[j]] = j;
+    // Linked list of name indices per function index (preserves aliased exports and allows NumberOfNames > NumberOfFunctions).
+    u32* head = arena_push_array<u32>(arena, nf);
+    u32* next = nn ? arena_push_array<u32>(arena, nn) : nullptr;
+    if (!head || (nn && !next)) return;
+    memset(head, 0xFF, (size_t)nf * 4);
+    for (u32 j = nn; j-- > 0;) {
+        if (ords[j] < nf) {
+            next[j] = head[ords[j]];
+            head[ords[j]] = j;
+        }
+    }
 
     u32 count = 0;
-    for (u32 i = 0; i < nf; ++i) count += funcs[i] != 0;
+    for (u32 i = 0; i < nf; ++i) {
+        if (!funcs[i]) continue;
+        if (head[i] == 0xFFFFFFFFu) { ++count; continue; }
+        for (u32 j = head[i]; j != 0xFFFFFFFFu; j = next[j]) ++count;
+    }
+    if (!count || count > MAX_EXPORTS * 2) return;
     img->exports = arena_push_array<Export>(arena, count);
     if (!img->exports) return;
     const u64 dir_lo = dir.VirtualAddress, dir_hi = dir_lo + dir.Size;
-    for (u32 i = 0; i < nf; ++i) {
+    auto emit = [&](u32 i, const char* name) {
         const u32 rva = funcs[i];
-        if (!rva) continue;
         Export* e = &img->exports[img->export_count++];
         e->ordinal = (u16)(ed.Base + i);
-        e->name = name_of[i] != 0xFFFFFFFFu ? mem_str(img, names[name_of[i]], 1024) : nullptr;
+        e->name = name;
         if (rva >= dir_lo && rva < dir_hi) {       // forwarder: the "RVA" points at "DLL.Function"
             e->forward = mem_str(img, rva, 1024);
             e->rva = RVA_NONE;
         } else {
             e->rva = rva < img->mem_size ? rva : RVA_NONE;
         }
+    };
+    for (u32 i = 0; i < nf; ++i) {
+        if (!funcs[i]) continue;
+        if (head[i] == 0xFFFFFFFFu) emit(i, nullptr);
+        else for (u32 j = head[i]; j != 0xFFFFFFFFu; j = next[j]) emit(i, mem_str(img, names[j], 1024));
     }
 }
 
@@ -518,7 +539,8 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
     {
         // SizeOfImage far past the last section maps nothing but zeros: clamp it (a corrupt / hostile header would
         // otherwise commit up to 2 GiB here and as much again in the analysis byte map).
-        u64 need = oh.size_of_headers ? oh.size_of_headers : 4096;
+        u64 need = oh.size_of_headers && oh.size_of_headers <= size ? oh.size_of_headers : (size < 4096 ? 4096 : (size < 16 * MiB ? size : 4096));
+        if (need < 4096) need = 4096;
         const u32 align = 4096;         // pages (a garbage SectionAlignment must not inflate the bound)
         const u32 nsec_scan = fh.NumberOfSections < MAX_SECTIONS ? fh.NumberOfSections : MAX_SECTIONS;
         for (u32 i = 0; i < nsec_scan; ++i) {
@@ -544,14 +566,19 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
     // Headers, then sections (later sections win where they overlap, like the loader).
     u32 nsec = fh.NumberOfSections;
     if (nsec > MAX_SECTIONS) { warn(img, "%u sections, only the first %u loaded", nsec, MAX_SECTIONS); nsec = MAX_SECTIONS; }
+    const bool low_align = oh.sect_align > 0 && oh.sect_align < 4096;     // file alignment == section alignment: mapped 1:1
     const u64 sec_off = opt_off + fh.SizeOfOptionalHeader;
-    u64 hdr = oh.size_of_headers ? oh.size_of_headers : sec_off + (u64)nsec * sizeof(IMAGE_SECTION_HEADER);
+    u64 hdr = low_align ? size : (oh.size_of_headers ? oh.size_of_headers : sec_off + (u64)nsec * sizeof(IMAGE_SECTION_HEADER));
     if (hdr > size) hdr = size;
     if (hdr > img->mem_size) hdr = img->mem_size;
     memcpy(img->mem, data, hdr);
 
     img->segs = arena_push_array<Segment>(arena, nsec ? nsec : 1);
-    const bool low_align = oh.sect_align < 4096;     // file alignment == section alignment: mapped 1:1
+    if (!img->segs) {
+        image_free(img);
+        snprintf(err, err_cap, "out of memory");
+        return false;
+    }
     for (u32 i = 0; i < nsec; ++i) {
         IMAGE_SECTION_HEADER sh;
         if (!file_read(data, size, sec_off + (u64)i * sizeof(sh), &sh, sizeof(sh))) {
@@ -571,21 +598,22 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
         }
         s->vsize = vsize;
 
-        // The loader rounds the raw pointer down to 512 bytes and maps at most the aligned virtual size.
+        // The loader rounds the raw pointer down to 512 bytes (for standard 4K+ alignment) and maps up to the aligned virtual size.
         u32 raw_off = sh.PointerToRawData;
-        if (!low_align && oh.file_align >= 0x200) raw_off &= ~0x1FFu;
+        if (!low_align) raw_off &= ~0x1FFu;
         u64 raw_size = sh.SizeOfRawData;
         const u32 vsize_aligned = align_up(vsize, oh.sect_align ? oh.sect_align : 1);
-        if (raw_size > vsize_aligned) raw_size = vsize_aligned;
+        const u32 max_mem = s->rva < img->mem_size ? img->mem_size - s->rva : 0;
+        const u32 map_limit = vsize_aligned < max_mem ? vsize_aligned : max_mem;
+        if (raw_size > map_limit) raw_size = map_limit;
         if (raw_off > size) raw_size = 0;
         else if (raw_size > size - raw_off) {
             warn(img, "section %s raw data runs past the end of the file", s->name);
             raw_size = size - raw_off;
         }
-        if (raw_size > vsize) raw_size = vsize;
         s->file_off = raw_off;
-        s->file_size = (u32)raw_size;
-        if (raw_size) memcpy(img->mem + s->rva, data + raw_off, raw_size);
+        s->file_size = (u32)(raw_size < vsize ? raw_size : vsize);
+        if (raw_size && !low_align) memcpy(img->mem + s->rva, data + raw_off, raw_size);
     }
 
     if (oh.entry) {

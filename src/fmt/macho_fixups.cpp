@@ -70,7 +70,14 @@ static void bind_stream(MachoLoader* L, const u8* p, const u8* end, bool lazy, b
     auto emit = [&](void) {
         const Rva r = seg_offset_rva(L, seg, off);
         if (r == RVA_NONE) bad = true;
-        else if (name && !weak && type == 1) add_import(L, r, name, dylib_name(L, (i32)ord));
+        else if (name && type == 1) {
+            bool exists = false;
+            if (weak) {
+                for (u32 k = 0; k < L->imports.count; ++k)
+                    if (L->imports.data[k].iat == r) { exists = true; break; }
+            }
+            if (!exists) add_import(L, r, name, weak && !ord ? "" : dylib_name(L, (i32)ord));
+        }
         off += ptr;
         ++done;
     };
@@ -175,6 +182,11 @@ static u32 chained_one(MachoLoader* L, Rva r, u16 fmt, u32 max_valid, const Chai
         }
         return next;
     }
+    if (fmt == PTR_32_CACHE) {
+        put_ptr(L, r, v & 0x3FFFFFFF);
+        vec_push(&L->relocs, r);
+        return (v >> 30) & 3;
+    }
     if (fmt == PTR_32_FIRMWARE) {
         put_ptr(L, r, v & 0x3FFFFFF);
         vec_push(&L->relocs, r);
@@ -188,13 +200,13 @@ static u32 chain_stride(u16 fmt) { return fmt == PTR_X86_64_KERNEL_CACHE ? 1 : 4
 
 static bool chained_format_ok(u16 fmt, bool is64) {
     if (is64) return fmt == PTR_64 || fmt == PTR_64_OFFSET || fmt == PTR_64_KERNEL_CACHE || fmt == PTR_X86_64_KERNEL_CACHE;
-    return fmt == PTR_32 || fmt == PTR_32_FIRMWARE;
+    return fmt == PTR_32 || fmt == PTR_32_CACHE || fmt == PTR_32_FIRMWARE;
 }
 
 static void walk_chain(MachoLoader* L, u64 vmoff, u16 fmt, u32 max_valid, u32 limit, const ChainedImport* imps,
                        u32 nimp, bool* bad) {
     const u32 stride = chain_stride(fmt);
-    const u32 psize = L->is64 && fmt != PTR_32 && fmt != PTR_32_FIRMWARE ? 8 : 4;
+    const u32 psize = L->is64 && fmt != PTR_32 && fmt != PTR_32_CACHE && fmt != PTR_32_FIRMWARE ? 8 : 4;
     for (u32 n = 0; n < limit; ++n) {
         const Rva r = hdr_rva(L, vmoff);
         if (r == RVA_NONE || !in_mem(L->img, r, psize)) { *bad = true; return; }
@@ -357,8 +369,15 @@ void macho_classic_relocs(MachoLoader* L) {
             const u8* r = L->d + L->locreloff + (u64)i * 8;
             u32 addr = rd32(r);
             const u32 info = rd32(r + 4);
-            if (addr & 0x80000000u) addr &= 0xFFFFFF;    // scattered
-            else if ((info >> 24) & 1) continue;         // pcrel
+            if (addr & 0x80000000u) {                    // scattered relocation
+                const bool pcrel = ((addr >> 30) & 1) != 0;
+                const u8 type = (u8)((addr >> 24) & 0xF);
+                if (type == 2 || type == 4 || type == 5) { ++i; continue; }   // SECTDIFF / PB_LA_PTR / LOCAL_SECTDIFF (+ PAIR)
+                if (pcrel || type == 1) continue;        // pcrel / PAIR
+                addr &= 0xFFFFFF;
+            } else if ((info >> 24) & 1) {
+                continue;                                // pcrel
+            }
             const Rva site = va_rva(L, base + addr);
             if (site != RVA_NONE && in_mem(L->img, site, L->ptr)) vec_push(&L->relocs, site);
         }
@@ -366,11 +385,15 @@ void macho_classic_relocs(MachoLoader* L) {
     if (L->nextrel && in_slice(L, L->extreloff, (u64)L->nextrel * 8)) {
         for (u32 i = 0; i < L->nextrel; ++i) {
             const u8* r = L->d + L->extreloff + (u64)i * 8;
+            const u32 addr = rd32(r);
+            if (addr & 0x80000000u) continue;            // scattered: not a plain external symbol pointer
             const u32 info = rd32(r + 4);
+            if ((info >> 24) & 1) continue;              // pcrel
             NList nl;
             if (!nlist_at(L, info & 0xFFFFFF, &nl)) continue;
-            const Rva site = va_rva(L, base + rd32(r));
-            add_import(L, site, strtab_name(L, nl.strx), dylib_name(L, (i32)(i8)(u8)(nl.desc >> 8)));
+            const Rva site = va_rva(L, base + addr);
+            if (site != RVA_NONE)
+                add_import(L, site, strtab_name(L, nl.strx), dylib_name(L, (i32)(i8)(u8)(nl.desc >> 8)));
         }
     }
 }

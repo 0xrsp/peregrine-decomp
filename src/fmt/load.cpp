@@ -14,7 +14,10 @@ static u16 rd16(const u8* p) { u16 v; memcpy(&v, p, 2); return v; }
 
 Format image_detect(const u8* data, u64 size) {
     if (size >= 2 && data[0] == 'M' && data[1] == 'Z') return FMT_PE;
-    if (size >= 2 && data[0] == 'V' && data[1] == 'Z') return FMT_TE;
+    if (size >= 40 && data[0] == 'V' && data[1] == 'Z') {
+        const u16 m = rd16(data + 2), stripped = rd16(data + 6);
+        if ((m == 0x14C || m == 0x8664) && stripped >= 40) return FMT_TE;
+    }
     if (size >= 4 && !memcmp(data, "\x7F" "ELF", 4)) {
         const u16 type = size >= 18 ? rd16(data + 16) : 0;
         return type == 1 ? FMT_ELF_REL : FMT_ELF;                  // ET_REL
@@ -31,10 +34,12 @@ Format image_detect(const u8* data, u64 size) {
         if (m == 0xBEBAFECA || m == 0xBFBAFECA) return FMT_MACHO; // fat header (big-endian CAFEBABE / CAFEBABF)
         if (size >= 16 && !memcmp(data, "dyld_v1", 7)) return FMT_MACHO;     // dyld shared cache
     }
-    if (size >= 8 && !memcmp(data, "!<arch>\n", 8)) return FMT_COFF_OBJ;   // ar archive (.lib / .a): coff_load
+    if (size >= 8 && (!memcmp(data, "!<arch>\n", 8) || !memcmp(data, "!<thin>\n", 8))) return FMT_COFF_OBJ;   // ar archive (.lib / .a): coff_load
     if (size >= 20) {
         const u16 machine = rd16(data);
-        if (machine == 0x14C || machine == 0x8664) return FMT_COFF_OBJ;
+        if ((machine == 0x14C || machine == 0x8664) && rd16(data + 16) == 0 && rd16(data + 2) > 0 &&
+            20 + (u64)rd16(data + 2) * 40 <= size)
+            return FMT_COFF_OBJ;
         if (rd16(data) == 0 && rd16(data + 2) == 0xFFFF) return FMT_COFF_OBJ;  // bigobj / import object header
     }
     // Intel HEX, S-records, boot sectors, option ROMs, flash images, zip, UEFI volumes / capsules (fmt/raw.cpp).

@@ -1314,7 +1314,7 @@ static void draw_cfg_mode(const Analysis* a, u32 generation, ImFont* mono, Graph
                 const Doc* d = ui_doc();
                 ui_focus_panel((u8)(PANEL_LISTING + (d ? d->active : 0)));
             }
-            if (ImGui::MenuItem("Open in Decompiler")) {
+            if (ui_panel_available(PANEL_DECOMP) && ImGui::MenuItem("Open in Decompiler")) {
                 nav->select = v.ctx.rva;
                 ui_focus_panel(PANEL_DECOMP);
             }
@@ -1783,7 +1783,7 @@ static void draw_net_mode(const Analysis* a, u32 generation, ImFont* mono, Graph
                 const Doc* d = ui_doc();
                 ui_focus_panel((u8)(PANEL_LISTING + (d ? d->active : 0)));
             }
-            if (v.ctx.func_id != NONE && ImGui::MenuItem("Open in Decompiler")) {
+            if (v.ctx.func_id != NONE && ui_panel_available(PANEL_DECOMP) && ImGui::MenuItem("Open in Decompiler")) {
                 nav->jump = v.ctx.rva;
                 ui_focus_panel(PANEL_DECOMP);
             }

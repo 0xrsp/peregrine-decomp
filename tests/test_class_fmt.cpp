@@ -50,12 +50,12 @@ TEST(test_class_fmt_view_lang, "class_fmt: ViewLang info and ImGui panel title s
     const ViewLangInfo* wsm = view_lang_info(VLANG_WASM);
     const ViewLangInfo* py  = view_lang_info(VLANG_PYTHON);
 
-    CHECK(!strcmp(nat->disasm_name, "Disassembly") && !strcmp(nat->decomp_name, "C") && nat->has_decomp && !nat->has_classes);
-    CHECK(!strcmp(jav->disasm_name, "JVM Bytecode") && !strcmp(jav->decomp_name, "Java") && jav->has_decomp && jav->has_classes);
-    CHECK(!strcmp(dlv->disasm_name, "Dalvik") && !strcmp(dlv->decomp_name, "Java") && dlv->has_decomp && dlv->has_classes);
-    CHECK(!strcmp(cs->disasm_name, "CIL") && !strcmp(cs->decomp_name, "C#") && cs->has_decomp && cs->has_classes);
-    CHECK(!strcmp(wsm->disasm_name, "Wasm") && !strcmp(wsm->decomp_name, "C") && wsm->has_decomp && wsm->has_module_header);
-    CHECK(!strcmp(py->disasm_name, "Python Bytecode") && py->decomp_name == nullptr && !py->has_decomp && !py->has_classes);
+    CHECK(!strcmp(nat->disasm_name, "Disassembly") && !strcmp(nat->decomp_name, "C") && nat->has_decomp && nat->has_decomp_panel && !nat->has_classes);
+    CHECK(!strcmp(jav->disasm_name, "JVM Bytecode") && !strcmp(jav->decomp_name, "Java") && jav->has_decomp && !jav->has_decomp_panel && jav->has_classes);
+    CHECK(!strcmp(dlv->disasm_name, "Dalvik") && !strcmp(dlv->decomp_name, "Java") && dlv->has_decomp && dlv->has_decomp_panel && dlv->has_classes);
+    CHECK(!strcmp(cs->disasm_name, "CIL") && !strcmp(cs->decomp_name, "C#") && cs->has_decomp && cs->has_decomp_panel && cs->has_classes);
+    CHECK(!strcmp(wsm->disasm_name, "Wasm") && !strcmp(wsm->decomp_name, "C") && wsm->has_decomp && wsm->has_decomp_panel && wsm->has_module_header);
+    CHECK(!strcmp(py->disasm_name, "Python Bytecode") && py->decomp_name == nullptr && !py->has_decomp && py->has_decomp_panel && !py->has_classes);
 
     // Every panel_title must end with "###Decompiler" without an adjacent '#' before "###" (C# gotcha).
     for (u8 l = 0; l < VLANG_COUNT; ++l) {

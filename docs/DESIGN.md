@@ -358,7 +358,15 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
   any in-flight `decomp_pool` workers to release the analysis (`decomp_pool_wait_unused` under `ui_db_lock_bg`),
   writes `.pgcache` when a dirty tab was closed, and frees the pool store, C-listing arrays, arenas (`VirtualFree`),
   mapped files, and database off the UI thread. Synchronous image reloads (`session_stop_analysis` / `session_close`)
-  and app shutdown (`session_reaper_shutdown`) drain the reaper (dropping `ui_db_lock` while waiting).
+  and clean teardown (`PEREGRINE_CLEAN_EXIT=1`, `session_reaper_shutdown`) drain the reaper (dropping `ui_db_lock`
+  while waiting).
+- **Fast GUI shutdown.** By default (`main_gui.cpp`, unless `PEREGRINE_CLEAN_EXIT=1`), closing the app hides the window,
+  saves `peregrine.ini`, flushes all persistent state via `views_flush_for_exit()` (closes any `--state-out` file,
+  saves dirty owned workspace `.pgdb`s via `project_ui_save_dirty()` and dirty open tabs' `.pgdb`s under `ui_db_lock()`,
+  waits only for pending `.pgcache` writes on the reaper via `session_reaper_flush_saves()` in FIFO order before writing
+  still-open tabs' `.pgcache`s), destroys the HWND if still alive, flushes stdio, and calls
+  `TerminateProcess(GetCurrentProcess(), 0)` so the OS kernel reclaims all heap blocks, arenas, mapped files, D3D11
+  resources, handles, and worker threads in bulk instead of walking free lists on a background reaper thread.
 - Formatter / decoder: `ZydisDecoder` and `ZydisFormatter` are initialized once and only read afterwards,
   so they are shared by all threads.
 
@@ -3120,6 +3128,17 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     - Combined lazy per-chunk trigram Bloom filters (`DcTextChunk::bloom`) with two-stream Stream A inflation +
       whole-chunk SIMD `find_has_anchor` in both `dc_text_scan_chunk()` and `dc_text_chunk_may_match()`, skipping Stream B
       decompression and per-line decoding on non-matching chunks.
+- 2026-12-03 — Fast OS-reclaimed GUI shutdown (`fast-shutdown`, §6.4):
+  - After hiding the window on exit, the GUI previously ran `views_close_all()` → `session_reaper_shutdown()` /
+    `decomp_pool_shutdown()` / `find_shutdown()` / `diff_ui_close()`, keeping the process alive while joining background
+    workers and walking millions of heap blocks (`free()` / `VirtualFree` / `UnmapViewOfFile`) on a below-normal
+    priority reaper thread.
+  - Added `views_flush_for_exit()`, `project_ui_save_dirty()`, and `session_reaper_flush_saves()` (plus moving
+    `an_cache_save` ahead of worker waits/frees in `reap_item` with `s_reap_saving` / `s_reap_fast_exit`). Default GUI
+    exit now persists settings (`peregrine.ini`), dirty workspace/tab `.pgdb`s, and pending `.pgcache` writes, flushes
+    stdio, destroys the window if still open, and calls `TerminateProcess(GetCurrentProcess(), 0)` so the OS reclaims all
+    memory, handles, named pipes, GPU resources, and threads in bulk. Set `PEREGRINE_CLEAN_EXIT=1` to run the full
+    user-mode teardown path instead (e.g. for leak checking).
 
 ## 13. Open questions
 
@@ -3133,6 +3152,22 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Fast GUI shutdown (`fast-shutdown`, 2026-12-03, release)
+
+Scripted GUI runs (`--keys "... @" --state-out ... --ini ... --exit`, timing from `@` state write to process exit,
+which includes one ~16 ms vsync frame before `--exit` triggers):
+
+| Scenario | Working Set | Clean exit (`PEREGRINE_CLEAN_EXIT=1`) | Fast exit (default) |
+|---|---:|---:|---:|
+| `amd_comgr_2.dll` (116 MB), immediate exit after analysis | 1.3–1.4 GB | 298.9 ms | **37.9 ms** |
+| `amd_comgr_2.dll`, Ctrl+F C-mode sweep (~20k funcs decompiled, 15/16 pool workers active) | 2.3–2.5 GB | 296.5 ms | **16.6 ms** |
+| `amd_comgr_2.dll` + `amd_comgr.dll` (216 MB total), Ctrl+F C-mode sweep (~23k funcs decompiled) | 2.8–3.1 GB | 360.4 ms | **29.1 ms** |
+| `amd_comgr_2.dll`, `Ctrl+W` (reaper active) + immediate exit | 1.2 GB | 109.5 ms | **33.2 ms** |
+
+Also verified real `WM_CLOSE` on `edgehtml.dll` with an attached `peregrine-cli mcp --attach` client: GUI exits with
+code 0 (60.1 ms including idle wait wakeup), saves window placement to `.ini`, and the attached MCP bridge exits cleanly
+with code 0.
 
 ### Decompiler speed + columnar Deflate compact C-text storage (`perf-decomp-speed-and-compression`, 2026-12-03)
 

@@ -14,6 +14,7 @@
 #include "app/ui.h"
 #include "core/file.h"
 #include "core/timer.h"
+#include "db/an_cache.h"
 #include "db/store.h"
 #include "decomp/decomp.h"
 #include "imgui.h"
@@ -290,6 +291,38 @@ static void close_doc(u32 i) {
     g_ui.select_tab = true;
     s_title_dirty = true;
     s_close_ms = (timer_now() - t0) * 1000.0;
+}
+
+static void script_close_out();
+
+void views_flush_for_exit() {
+    script_close_out();
+    if (g_ui.scripted) return;
+    // Save dirty databases under ui_db_lock (decomp_pool workers may still be reading Database), then persist any
+    // pending .pgcache files without waiting for background worker joins or in-memory frees.
+    const char* cache_paths[MAX_DOCS];
+    const Analysis* cache_ans[MAX_DOCS];
+    u32 cache_count = 0;
+    ui_db_lock();
+    project_ui_save_dirty();
+    for (u32 i = 0; i < g_ui.doc_count; ++i) {
+        Session* s = g_ui.docs[i]->ses;
+        if (!s->loaded || !s->db.dirty) continue;
+        char err[300];
+        if (db_save(&s->db, s->ctx.db_path, err, sizeof(err)) && s->an && !session_is_preview(s) && s->ctx.db_path[0] &&
+            cache_count < MAX_DOCS) {
+            cache_paths[cache_count] = s->ctx.db_path;
+            cache_ans[cache_count] = s->an;
+            ++cache_count;
+        }
+    }
+    ui_db_unlock();
+    // Finish previously-closed tabs' .pgcache writes first (FIFO), then write the still-open tabs' caches.
+    session_reaper_flush_saves();
+    for (u32 i = 0; i < cache_count; ++i) {
+        char cerr[256];
+        an_cache_save(cache_paths[i], cache_ans[i], cerr, sizeof(cerr));
+    }
 }
 
 void views_close_all() {
@@ -1332,6 +1365,13 @@ struct Script {
 };
 }  // namespace
 static Script s_script;
+
+static void script_close_out() {
+    if (s_script.out) {
+        fclose(s_script.out);
+        s_script.out = nullptr;
+    }
+}
 
 void views_script(const char* keys, const char* state_out, bool exit_when_done) {
     s_script = {};

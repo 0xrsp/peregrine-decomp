@@ -507,6 +507,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     views_save_settings();
     settings_save();
+    char clean_env[8] = {};
+    const bool clean_exit = GetEnvironmentVariableA("PEREGRINE_CLEAN_EXIT", clean_env, sizeof(clean_env)) && clean_env[0] == '1';
+    if (!clean_exit) {
+        // Persist dirty databases / analysis caches, then let the OS reclaim all address space, heap blocks,
+        // mapped files, D3D11 resources, handles, and worker threads in bulk (DESIGN.md §6.4).
+        views_flush_for_exit();
+        if (IsWindow(s_hwnd)) DestroyWindow(s_hwnd);
+        fflush(nullptr);
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
     host_ui_stop();             // before the sessions go: a client may be waiting for a job
     views_close_all();
     ImGui_ImplDX11_Shutdown();

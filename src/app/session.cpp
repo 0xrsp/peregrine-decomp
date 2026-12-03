@@ -111,11 +111,14 @@ struct ReapNode {
 static SRWLOCK s_reap_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE s_reap_cv = CONDITION_VARIABLE_INIT;
 static CONDITION_VARIABLE s_reap_idle_cv = CONDITION_VARIABLE_INIT;
+static CONDITION_VARIABLE s_reap_save_cv = CONDITION_VARIABLE_INIT;
 static ReapNode* s_reap_head;
 static ReapNode* s_reap_tail;
 static HANDLE s_reap_thread;
 static bool s_reap_busy;
+static bool s_reap_saving;
 static bool s_reap_quit;
+static std::atomic<bool> s_reap_fast_exit;
 
 static void join_worker(Session* s) {
     WaitForSingleObject((HANDLE)s->worker, INFINITE);
@@ -146,15 +149,22 @@ static void finish_detached(SessionDetached* det) {
 }
 
 // Runs on the background reaper thread (or synchronously without the UI DB lock held).
-static void reap_item(ReapNode* n) {
+static void reap_item(ReapNode* n, bool signal_save_done) {
     if (n->ses) {
         Session* s = n->ses;
-        stop_worker(s);
-        finish_detached(&n->det);
         if (n->save_cache && s->gen && !s->gen->preview_stage && s->ctx.db_path[0]) {
             char cerr[256];
             an_cache_save(s->ctx.db_path, &s->gen->an, cerr, sizeof(cerr));
         }
+        if (signal_save_done) {
+            AcquireSRWLockExclusive(&s_reap_lock);
+            s_reap_saving = false;
+            WakeAllConditionVariable(&s_reap_save_cv);
+            ReleaseSRWLockExclusive(&s_reap_lock);
+        }
+        if (s_reap_fast_exit.load(std::memory_order_acquire)) return;
+        stop_worker(s);
+        finish_detached(&n->det);
         if (s->gen) {
             listing_free(&s->gen->lix);
             analysis_free(&s->gen->an);
@@ -174,11 +184,13 @@ static void reap_item(ReapNode* n) {
         s->~Session();
         free(s);
     } else if (n->gen) {
+        if (s_reap_fast_exit.load(std::memory_order_acquire)) return;
         finish_detached(&n->det);
         listing_free(&n->gen->lix);
         analysis_free(&n->gen->an);
         free(n->gen);
     } else {
+        if (s_reap_fast_exit.load(std::memory_order_acquire)) return;
         finish_detached(&n->det);
     }
 }
@@ -186,6 +198,11 @@ static void reap_item(ReapNode* n) {
 static DWORD WINAPI reaper_thread(void*) {
     AcquireSRWLockExclusive(&s_reap_lock);
     for (;;) {
+        if (s_reap_fast_exit.load(std::memory_order_acquire)) {
+            s_reap_busy = false;
+            WakeAllConditionVariable(&s_reap_idle_cv);
+            break;
+        }
         ReapNode* n = s_reap_head;
         if (!n) {
             s_reap_busy = false;
@@ -197,10 +214,12 @@ static DWORD WINAPI reaper_thread(void*) {
         s_reap_head = n->next;
         if (!s_reap_head) s_reap_tail = nullptr;
         s_reap_busy = true;
+        const bool saving = n->ses && n->save_cache;
+        if (saving) s_reap_saving = true;
         ReleaseSRWLockExclusive(&s_reap_lock);
 
-        reap_item(n);
-        free(n);
+        reap_item(n, saving);
+        if (!s_reap_fast_exit.load(std::memory_order_acquire)) free(n);
 
         AcquireSRWLockExclusive(&s_reap_lock);
     }
@@ -213,7 +232,7 @@ static void reap_enqueue(Session* ses, Generation* gen, SessionDetached det, boo
     if (!n) {
         ReapNode tmp = { nullptr, ses, gen, det, save_cache };
         const bool relock = g_ui_db_unlock_if_held ? g_ui_db_unlock_if_held() : false;
-        reap_item(&tmp);
+        reap_item(&tmp, false);
         if (relock && g_ui_db_relock) g_ui_db_relock();
         return;
     }
@@ -230,7 +249,7 @@ static void reap_enqueue(Session* ses, Generation* gen, SessionDetached det, boo
     if (!s_reap_thread) {
         ReleaseSRWLockExclusive(&s_reap_lock);
         const bool relock = g_ui_db_unlock_if_held ? g_ui_db_unlock_if_held() : false;
-        reap_item(n);
+        reap_item(n, false);
         free(n);
         if (relock && g_ui_db_relock) g_ui_db_relock();
         return;
@@ -292,6 +311,39 @@ void session_reaper_shutdown() {
     s_reap_quit = false;
     ReleaseSRWLockExclusive(&s_reap_lock);
     if (relock && g_ui_db_relock) g_ui_db_relock();
+}
+
+void session_reaper_flush_saves() {
+    AcquireSRWLockExclusive(&s_reap_lock);
+    s_reap_fast_exit.store(true, std::memory_order_release);
+    // Steal queued nodes that still need .pgcache persisted (FIFO); drop pure in-memory frees for OS exit.
+    ReapNode* save_head = nullptr;
+    ReapNode* save_tail = nullptr;
+    for (ReapNode* n = s_reap_head; n; ) {
+        ReapNode* next = n->next;
+        if (n->ses && n->save_cache) {
+            n->next = nullptr;
+            if (save_tail) save_tail->next = n;
+            else save_head = n;
+            save_tail = n;
+        }
+        n = next;
+    }
+    s_reap_head = s_reap_tail = nullptr;
+    if (s_reap_saving && s_reap_thread) SetThreadPriority(s_reap_thread, THREAD_PRIORITY_NORMAL);
+    WakeAllConditionVariable(&s_reap_cv);
+    // Wait only if the reaper is currently inside an_cache_save (never wait for in-memory freeing).
+    while (s_reap_saving)
+        SleepConditionVariableSRW(&s_reap_save_cv, &s_reap_lock, INFINITE, 0);
+    ReleaseSRWLockExclusive(&s_reap_lock);
+
+    for (ReapNode* n = save_head; n; n = n->next) {
+        Session* s = n->ses;
+        if (s->gen && !s->gen->preview_stage && s->ctx.db_path[0]) {
+            char cerr[256];
+            an_cache_save(s->ctx.db_path, &s->gen->an, cerr, sizeof(cerr));
+        }
+    }
 }
 
 static void start_worker(Session* s) {

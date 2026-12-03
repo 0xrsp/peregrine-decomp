@@ -10,6 +10,7 @@ bool views_open(const wchar_t* path);       // open (or switch to) a file + star
 // Several files at once: each opens in its tab; two or more binaries also join one project (project_ui_add_files).
 void views_open_many(const wchar_t* const* paths, u32 n);
 void views_close_all();
+void views_flush_for_exit();                // fast app exit: persist dirty state without freeing memory
 bool views_poll();                          // between frames: adopt finished analyses; true when one was adopted
 bool views_busy();                          // some file is being analyzed
 bool views_take_open_dialog();              // true once after File > Open (the shell runs the OS dialog)

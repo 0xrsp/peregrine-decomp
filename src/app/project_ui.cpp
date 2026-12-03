@@ -97,6 +97,12 @@ void project_ui_doc_closing(Session* s) {
     s_pj.callers_valid = false;
 }
 
+void project_ui_save_dirty() {
+    if (!s_pj.open || g_ui.scripted) return;
+    char err[200];
+    ws_save_dirty(&s_pj.ws, err, sizeof(err));
+}
+
 void project_ui_close() {
     if (!s_pj.open) return;
     for (u32 i = 0; i < g_ui.doc_count; ++i) {

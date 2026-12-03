@@ -68,6 +68,7 @@ void session_destroy(Session* s);       // closes and frees synchronously (does 
 void session_destroy_async(Session* s, bool save_cache = false);
 void session_reaper_drain();            // waits until all queued background teardowns complete
 void session_reaper_shutdown();         // drains and stops the background reaper thread (app shutdown)
+void session_reaper_flush_saves();      // fast app exit: finishes pending .pgcache writes without waiting for frees
 // Opens `path` (a binary) and its database: `db_path` when given, else <path>.pgdb (a container member:
 // <path>#<member>.pgdb) when it exists. `opts` (may be null): format / arch / base / entry / member.
 bool session_open(Session* s, const wchar_t* path, const char* db_path, const LoadOptions* opts, char* err, u32 err_cap);

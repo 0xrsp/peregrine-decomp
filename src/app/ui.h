@@ -256,6 +256,7 @@ void project_ui_add_files(const char* const* paths8, u32 n);
 void project_ui_add_open_tabs();               // every open tab's program joins the project (a new one if none)
 void project_ui_sync();                        // once per frame: ws_attach / ws_install_hooks for the open tabs
 void project_ui_doc_closing(Session* s);       // before a tab's session is destroyed
+void project_ui_save_dirty();                  // fast app exit: persist dirty owned workspace databases only
 void project_ui_close();
 // Go to across programs: `target` (an import slot / thunk) or the instruction at `insn` (a call / jump through
 // one) -> the export in the other program's tab (opened when needed). False when nothing resolves.

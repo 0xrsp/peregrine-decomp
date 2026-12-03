@@ -150,8 +150,9 @@ void decomp_join(const DecompOut* o, Vec<char>* text) {
     u32 cap = text->cap;
     u32 pos = 0;
     for (u32 i = 0; i < nt; ++i) {
-        const char* s = pool + toks[i].text;
-        const u32 n = (u32)strlen(s);
+        const DcTok& tk = toks[i];
+        const char* s = pool + tk.text;
+        const u32 n = tk.len != 0xFFFFu ? (u32)tk.len : (u32)strlen(s);
         if (pos + n + 1 > cap) {
             text->count = pos;
             if (!vec_reserve(text, pos + n + 1)) return;
@@ -232,47 +233,42 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
         if (d->tr && d->tr_mode == DTM_RECORD) d->tr->bad = true;       // not traced
         return decomp_function_vm(d, func, flags, out);
     }
-    const f64 t0 = timer_now();
+    const bool want_stats = !d->root && !(flags & DF_TYPES_ONLY);
     arena_reset(&d->arena);
     if (!d->root) decomp_calls_begin(d);
     decomp_types_begin(d, func);
     if (d->tr)
         if (const int r = dc_trace_enter(d, func, flags, out)) return r > 0;
+    const f64 t0 = want_stats ? timer_now() : 0.0;
     PirFunc* f = &d->f;
     f64 t_lift = 0, t_ssa = 0, t_opt = 0;
     if (!d->tr || !dc_trace_pir_load(d, f)) {
         f->escapes.count = 0;
         for (u32 relift = 0;; ++relift) {
-            f64 t = timer_now();
+            f64 t = want_stats ? timer_now() : 0.0;
             if (!pir_lift(f, d, func)) return false;
-            t_lift += timer_now() - t;
+            if (want_stats) t_lift += timer_now() - t;
             if (flags & DF_IL_LIFTED) decomp_il_text(f, &out->il[0]);
-            t = timer_now();
+            if (want_stats) t = timer_now();
             pir_build_ssa(f);
-            t_ssa += timer_now() - t;
-            t = timer_now();
+            if (want_stats) { t_ssa += timer_now() - t; t = timer_now(); }
             pir_optimize(f);
-            pir_prune_calls(f);
-            pir_optimize(f);
-            if (!d->opt.no_idioms) {
-                pir_idioms(f);
-                pir_optimize(f);
-            }
-            t_opt += timer_now() - t;
+            if (pir_prune_calls(f)) pir_optimize(f);
+            if (!d->opt.no_idioms && pir_idioms(f)) pir_optimize(f);
+            if (want_stats) t_opt += timer_now() - t;
             out->stats.relifts = relift;
             if (relift < 2 && pir_find_escapes(f)) continue;
             break;
         }
-        const f64 t = timer_now();
-        DecompProto proto;
-        if (decomp_proto(d, a->funcs[func].start, &proto)) pir_fix_returns(f, proto.ret, proto.ret_size);
-        else pir_fix_returns(f, RET_UNKNOWN, 0);
-        pir_join_call_outputs(f);
-        pir_optimize(f);
+        const f64 t = want_stats ? timer_now() : 0.0;
+        const DecompProto* proto = decomp_proto_ref(d, a->funcs[func].start);
+        bool ret_chg = proto ? pir_fix_returns(f, proto->ret, proto->ret_size) : pir_fix_returns(f, RET_UNKNOWN, 0);
+        ret_chg |= pir_join_call_outputs(f);
+        if (ret_chg || f->ret_kind) pir_optimize(f);
         const u32 fold = DFO_ALL & ~d->opt.fold_off;
-        if (pir_fold_readable(f, (fold & DFO_CONST) != 0, (fold & DFO_BOOL) != 0)) pir_optimize(f);
+        if (pir_fold_readable(f, (fold & DFO_CONST) != 0, (fold & DFO_BOOL) != 0)) pir_optimize(f, false);
         pir_vsa(f);
-        t_opt += timer_now() - t;
+        if (want_stats) t_opt += timer_now() - t;
         if (d->tr) dc_trace_pir_save(d, f, flags);
     }
     for (u32 i = 0; i < f->indirect.count; ++i) {
@@ -286,15 +282,17 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
         for (u32 k = 0; k < r.count; ++k) vec_push(&out->targets, f->ind_targets.data[r.first + k]);
     }
     if (flags & DF_IL_SSA) decomp_il_text(f, &out->il[1]);
-    const f64 t = timer_now();
+    const f64 t = want_stats ? timer_now() : 0.0;
     if (flags & DF_IL_FINAL) emit_function(d, out, true, &out->il[2]);
     if (!(flags & DF_NO_C)) emit_function(d, out, false, nullptr, (flags & DF_TYPES_ONLY) != 0);
-    const f64 t_emit = timer_now() - t;
-    out->stats.ms_lift = t_lift * 1000.0;
-    out->stats.ms_ssa = t_ssa * 1000.0;
-    out->stats.ms_opt = t_opt * 1000.0;
-    out->stats.ms_emit = t_emit * 1000.0;
-    out->stats.ms_total = (timer_now() - t0) * 1000.0;
+    if (want_stats) {
+        const f64 t_emit = timer_now() - t;
+        out->stats.ms_lift = t_lift * 1000.0;
+        out->stats.ms_ssa = t_ssa * 1000.0;
+        out->stats.ms_opt = t_opt * 1000.0;
+        out->stats.ms_emit = t_emit * 1000.0;
+        out->stats.ms_total = (timer_now() - t0) * 1000.0;
+    }
     out->stats.insns = a->funcs[func].insn_count;
     out->stats.blocks = f->blocks.count;
     u32 live = 0;

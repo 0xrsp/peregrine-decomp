@@ -221,14 +221,18 @@ static bool arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, F
     const CallConvDesc* cc = abi_cc(dc->cc);
     const u32 n = c->nblocks;
     if (entry >= n) return true;
+    const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
+    const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
+    u64 arg_mask = 0;
+    for (u32 r = 0; r < nr && r < 6; ++r) arg_mask |= 1ull << (regs ? regs[r] : (r ? AR_DX : AR_CX));
     u64* held = arena_push_array<u64>(&dc->arena, n);
     if (!held) return false;
-    for (u32 b = 0; b < n; ++b) held[b] = 0;
-    held[entry] = ~0ull;
+    held[entry] = arg_mask;
     for (u32 iter = 0; iter < 64; ++iter) {
         bool changed = false;
         for (u32 b = 0; b < n; ++b) {
             const u64 out = held[b] & ~def[b];
+            if (!out) continue;
             const Block& blk = a->blocks[c->first_block + b];
             for (u32 e = 0; e < blk.edge_count; ++e) {
                 const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
@@ -237,42 +241,48 @@ static bool arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, F
         }
         if (!changed) break;
     }
-    const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
-    const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
     for (u32 b = 0; b < n; ++b) {
         u64 m = held[b];
         const u32 end = c->blk_insn[b + 1];
         for (u32 i = c->blk_insn[b]; i < end && m; ++i) {
             const DInsn& d = c->insns[i];
-            if (d.ok && d.in.mnemonic != ZYDIS_MNEMONIC_PUSH && !zero_idiom(d))
-                for (u32 k = 0; k < d.in.operand_count; ++k) {
-                    const XOp& o = d.op[k];
-                    u32 sz = 0, off = 0;
-                    int gs[2] = { -1, -1 };
-                    if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) {
-                        gs[0] = gpr_of(o.reg.value, &sz, &off);
-                    } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
-                        // a dereference needs the full pointer; lea only the destination's width
-                        gs[0] = gpr_of(o.mem.base, &sz, &off);
-                        gs[1] = gpr_of(o.mem.index, &sz, &off);
-                        sz = o.mem.type == ZYDIS_MEMOP_TYPE_AGEN ? d.op[0].size / 8 : cc->ptr_size;
-                    }
-                    for (u32 q = 0; q < 2; ++q) {
-                        if (gs[q] < 0 || !((m >> gs[q]) & 1)) continue;
-                        for (u32 r = 0; r < nr && r < 6; ++r)
-                            if ((regs ? regs[r] : (r ? AR_DX : AR_CX)) == (u8)gs[q] && s->int_width[r] < sz) s->int_width[r] = (u8)sz;
+            if (d.ok) {
+                if ((d.use & m) && d.in.mnemonic != ZYDIS_MNEMONIC_PUSH && !zero_idiom(d)) {
+                    for (u32 k = 0; k < d.in.operand_count; ++k) {
+                        const XOp& o = d.op[k];
+                        u32 sz = 0, off = 0;
+                        int gs[2] = { -1, -1 };
+                        if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) {
+                            gs[0] = gpr_of(o.reg.value, &sz, &off);
+                        } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                            // a dereference needs the full pointer; lea only the destination's width
+                            gs[0] = gpr_of(o.mem.base, &sz, &off);
+                            gs[1] = gpr_of(o.mem.index, &sz, &off);
+                            sz = o.mem.type == ZYDIS_MEMOP_TYPE_AGEN ? d.op[0].size / 8 : cc->ptr_size;
+                        }
+                        for (u32 q = 0; q < 2; ++q) {
+                            if (gs[q] < 0 || !((m >> gs[q]) & 1)) continue;
+                            for (u32 r = 0; r < nr && r < 6; ++r)
+                                if ((regs ? regs[r] : (r ? AR_DX : AR_CX)) == (u8)gs[q] && s->int_width[r] < sz) s->int_width[r] = (u8)sz;
+                        }
                     }
                 }
-            // a call / tail jump passing an argument on: the callee's width
-            u8 cw[6];
-            callee_widths(dc, d, cw);
-            for (u32 r = 0; r < nr && r < 6; ++r) {
-                const u8 reg = regs ? regs[r] : (r ? AR_DX : AR_CX);
-                if (cw[r] && ((m >> reg) & 1) && s->int_width[r] < cw[r]) s->int_width[r] = cw[r];
+                const u8 cat = d.in.meta.category;
+                if (cat == ZYDIS_CATEGORY_CALL || cat == ZYDIS_CATEGORY_UNCOND_BR || cat == ZYDIS_CATEGORY_COND_BR) {
+                    // a call / tail jump passing an argument on: the callee's width
+                    u8 cw[6];
+                    callee_widths(dc, d, cw);
+                    for (u32 r = 0; r < nr && r < 6; ++r) {
+                        const u8 reg = regs ? regs[r] : (r ? AR_DX : AR_CX);
+                        if (cw[r] && ((m >> reg) & 1) && s->int_width[r] < cw[r]) s->int_width[r] = cw[r];
+                    }
+                    u64 iu, id;
+                    use_def(dc, d, &iu, &id);
+                    m &= ~id;
+                } else {
+                    m &= ~d.def;
+                }
             }
-            u64 iu, id;
-            use_def(dc, d, &iu, &id);
-            m &= ~id;
         }
     }
     return true;

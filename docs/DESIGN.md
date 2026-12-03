@@ -3060,8 +3060,8 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     trigram Bloom filters to 1-hash-per-trigram with LUT canonicalization (halving build cost and cutting false positives
     on dense chunks); added sequential `fast_insn_at` and fast raw `listing_format` paths.
   - **Cached C search**: added `DcTextHdr::func`, lazy parallel-built per-chunk trigram Bloom filters (`DcTextChunk::bloom`),
-    and lock-free `dc_text_scan_chunk()` (Bloom skip -> single LZ4 decompress per chunk -> SIMD `find_has_anchor` per
-    function -> lazy line-only delta decode only for matching functions), replacing function-ID-ordered waves that
+    and lock-free `dc_text_scan_chunk()` (Bloom skip -> single decompress per chunk -> SIMD `find_has_anchor` per
+    chunk/function -> lazy line decode only for matching functions), replacing function-ID-ordered waves that
     repeatedly decompressed the same chunks across threads and performed cumulative O(N^2) hit merges.
 
 - 2026-12-03 — **C++ class support** (`db/db_decomp.cpp`, `analysis/rtti.cpp`, `analysis/depth.cpp`, `decomp/emit.cpp`,
@@ -3080,6 +3080,44 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   - Added `class_info` (`class`) and `rtti_types` (`synth-classes`) commands, and enriched the GUI Symbols panel
     Classes tree with RTTI vtables, typeinfo entries, and direct base-class headers (`Class : Base`).
 
+- 2026-12-03 — **Decompiler speed + columnar Deflate compact C-text storage** (`perf-decomp-speed-and-compression`):
+  - **Decompiler layout, decode & pass wins** (`core/vec.h`, `ir/pir.*`, `ir/opt.cpp`, `ir/ssa.cpp`, `ir/idioms.cpp`,
+    `ir/callargs.cpp`, `ir/x86_code.cpp`, `decomp/decomp.*`, `decomp/calls.cpp`, `decomp/ctree.cpp`, `decomp/emit.cpp`,
+    `decomp/par.cpp`, `decomp/trace.cpp`):
+    - Added an x86-64 fast-path decoder (`fast_decode64`) in `ir/x86_code.cpp` covering common non-prefixed/REX
+      instructions directly into `DInsn`/`XOp`, verified 100% bit-identical to Zydis across `combase.dll` and cutting
+      `Zydis.c` share in `export-pseudo-c` from ~3.0–3.7% to 0.58%.
+    - Shrunk `PirVal` from 24 → 16 bytes (power-of-2 stride, 4 per cache line) by unioning `V_SSA::uses` with
+      `V_CONST::var` and bit-packing `kind:2` + `vf:6`; packed 7 parallel `PirOptState` op arrays into two cache-local
+      AoS structs (`PirOpMeta` 16B, `PirOpDce` 8B); added an 84-byte `g_pir_kind_flags` lookup table; skipped final
+      `opt_end()` op snapshots when no further `pir_optimize()` calls follow.
+    - Added L1-resident `u16 val_loc[]` table and single-block leaf fast paths in `ir/ssa.cpp` and `decomp/emit.cpp`;
+      switched overwritten scratch buffers to `arena_push_array_raw`; eliminated per-call `Vec<u32>` heap churn in
+      `pir_apply_inserts` and `emit_function`; memoized `sign_extract` in `ir/idioms.cpp`; returned `bool changed` from
+      `pir_prune_calls`/`pir_idioms`/`pir_fix_returns`/`pir_join_call_outputs` to skip no-op `pir_optimize` passes.
+    - Stored `u16 len` in existing `DcTok` padding (still 16B) to eliminate `strlen()` in `decomp_join`/`dc_text_render`/
+      `ct_run_chars`, replaced token-copy loops with `memcpy`, eliminated $O(V \cdot N)$ signedness rescan in
+      `collect_escaped`, avoided running `web_widths` twice when no `P_TRUNC` coalesce exists, and skipped `local_roles`
+      under `DF_TYPES_ONLY`.
+    - Tuned parallel lookahead (`PAR_SLOTS_PER_WORKER = 12`, `PAR_MAX_REDO = 2`, redo-gating when workers have lead
+      ahead of `head`) and added fast-path `DEV_SUM` replay in `decomp/trace.cpp`.
+    - Fast-pathed `vec_push(v, x)` in `core/vec.h` with `if constexpr (!__has_unique_object_representations(T))` so
+      scalars and packed structs skip redundant zero-init while padded structs remain hash-deterministic.
+  - **Self-contained RFC 1951 Deflate + columnar `DcTextStore` + slim pool** (`core/deflate.*`, `core/inflate.cpp`,
+    `app/decomp_text.*`, `app/decomp_pool.*`, `app/find_text.*`, `app/find.cpp`):
+    - Added a zero-dependency RFC 1951 raw Deflate encoder (`core/deflate.h/.cpp`, 3-byte epoch-indexed hash chains +
+      lazy matching + Kraft-exact length-limited canonical Huffman) paired with `inflate_raw_fixed()` + 8-byte refill /
+      10-bit fast table in `core/inflate.cpp`.
+    - Upgraded `DcTextStore` to 128 KiB two-stream columnar Deflate chunks: Stream A holds `\n`-delimited line text
+      (with lossless fallback if any line contains literal `\n`), Stream B holds delta-encoded func IDs + varint counts +
+      zigzag-delta RVAs (`0 = RVA_NONE`) + sorted/deduped delta refs. Shrunk `DcTextSlot` 24 → 12 B and `DcPoolFunc`
+      48 → 16 B (moving hot-only `DecompOut` metadata into heap `DcPoolOut`) and made `stream_mark` lazy.
+    - Moved chunk Deflate compression completely off `ui_db_lock_bg()` (`dc_text_detach_open` → parallel off-lock
+      `dc_text_compress_raw` → O(1) `dc_text_commit_compressed`).
+    - Combined lazy per-chunk trigram Bloom filters (`DcTextChunk::bloom`) with two-stream Stream A inflation +
+      whole-chunk SIMD `find_has_anchor` in both `dc_text_scan_chunk()` and `dc_text_chunk_may_match()`, skipping Stream B
+      decompression and per-line decoding on non-matching chunks.
+
 ## 13. Open questions
 
 Open questions are in [PLAN.md](PLAN.md).
@@ -3092,6 +3130,32 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Decompiler speed + columnar Deflate compact C-text storage (`perf-decomp-speed-and-compression`, 2026-12-03)
+
+- **Compact C-text memory & Ctrl+F speed** (real `shell32.dll` all 32 695 funcs; Steam `libcef.dll` 220 MB, 631 950
+  funcs / 45.3M insns via stride-16 sample = 39 497 funcs extrapolated to full binary):
+
+| Binary | Metric | Before (`dev`, 64 KiB LZ4) | After (128 KiB columnar Deflate) | Delta |
+|---|---|---:|---:|---:|
+| `cpp_x64_o2.exe` (716 funcs) | Compressed text store | 537 KiB (2.89x) | **235 KiB (6.74x, 11.99x vs old)** | **2.29x smaller** |
+| `shell32.dll` (32 695 funcs, 40.0 MiB raw) | Compressed text + structs | 12.74 MiB + 2.25 MiB = 15.0 MiB | **5.58 MiB (7.17x) + 0.9 MiB = 6.5 MiB** | **2.31x smaller** |
+| `shell32.dll` (all 32 695 funcs) | 16T Ctrl+F scan (rare / common) | — | **9.7 ms (4.3 GB/s) / 20.1 ms (2.1 GB/s)** | 112.2 MB/s 1T ingest |
+| `libcef.dll` (631 950 funcs, 1.16 GiB raw) | Compressed text store | 442.1 MiB (2.63x) | **194.2 MiB (5.97x)** | **2.28x smaller (-248 MiB)** |
+| `libcef.dll` (631 950 funcs) | Fixed per-func arrays (`DcTextSlot` + `DcPoolFunc` + marks) | 48.8 MiB (24B + 48B + 5.4 MiB) | **19.8 MiB (12B + 16B + 3.0 MiB)** | **2.46x smaller (-29 MiB)** |
+| `libcef.dll` (all 631 950 funcs) | **Total in-memory C text + pool tables** | **~491 MiB** | **~214 MiB** (< binary on disk!) | **2.29x smaller (-277 MiB)** |
+| `libcef.dll` (all 631 950 funcs) | Est. 16T Ctrl+F scan (rare / common) | — | **~257 ms (4.7 GB/s) / ~493 ms (2.5 GB/s)** | 88.5 MB/s 1T ingest |
+
+- **Decompiler speed** (100% bit-identical hashes vs `dev` `c13d783`, 0 `OUTPUT CHANGED` across all 5 System32/SysWOW64
+  DLLs, x64 + x86):
+  - `libcef.dll` 16-thread decompile (39 497-func strided sample): **8.52 s → 6.91 s (1.23x faster, 4 636 → 5 718 funcs/s)**.
+  - Single-threaded `export-pseudo-c` on `ntdll.dll`: **1.15x wall / 1.26x CPU**; `Zydis.c` share dropped **~5.1x**
+    (2.96% → 0.58%).
+  - Parallel 5-DLL `export-pseudo-c` (`ntdll`, `shell32`, `windows.storage`, `combase`, SysWOW64 `ntdll`): CPU ms
+    **63 050 → 56 567 ms (1.115x)**, `par:refed` down ~10–23%, `ntdll.dll` wall **690.6 → 635.5 ms (1.09x)**.
+  - Verified with full release test suite including new `tests/test_deflate.cpp` (1 499 checks), updated
+    `tests/test_find.cpp` (covering `dc_text_scan_chunk`, whole-chunk pre-screen, and off-lock compress/commit),
+    `test_odr`, and warning-free `release` + `debug` builds.
 
 ### Ctrl+F search speed & RAM-limit streaming (`perf-search-speed`, 2026-12-03, release build)
 

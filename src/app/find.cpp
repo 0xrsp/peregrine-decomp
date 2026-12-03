@@ -539,6 +539,7 @@ struct CWave {
     const DcPoolStore* st;
     const Analysis* an;
     const FindQuery* q;
+    u64 qhash;
     const u32* funcs;
     u32 count;
     u32 step;
@@ -546,6 +547,15 @@ struct CWave {
     WorkerBuf* buf;
 };
 }  // namespace
+
+static u64 find_query_hash(const FindQuery* q) {
+    u64 h = 14695981039346656037ull ^ (q->match_case ? 1ull : 0ull);
+    for (u32 k = 0; k < 2; ++k) {
+        h = (h ^ q->len[k]) * 1099511628211ull;
+        for (u32 i = 0; i < q->len[k]; ++i) h = (h ^ (u8)q->pat[k][i]) * 1099511628211ull;
+    }
+    return h ? h : 1ull;
+}
 
 static void c_wave_worker(void* arg) {
     CWave* w = (CWave*)arg;
@@ -558,6 +568,7 @@ static void c_wave_worker(void* arg) {
         const u32 hi = w->count - lo < w->step ? w->count : lo + w->step;
         for (u32 idx = lo; idx < hi; ++idx) {
             const u32 f = w->funcs[idx];
+            if (!decomp_pool_store_chunk_may_match(w->st, f, w->q, w->qhash, &wb->text_cache)) continue;
             const DcPoolLine* ln = nullptr;
             const char* text = nullptr;
             u32 line_count = 0;
@@ -596,14 +607,16 @@ static u32 run_wave_c(const DcPoolStore* st, const Analysis* an, const FindQuery
         if (!uniq || sc->funcs.data[i] != sc->funcs.data[uniq - 1]) sc->funcs.data[uniq++] = sc->funcs.data[i];
     sc->funcs.count = uniq;
 
-    const u32 step = uniq >= 64 ? 8u : 1u;
+    // Larger steps keep whole 128 KiB compressed chunks on one worker, avoiding redundant chunk inflates.
+    const u32 step = uniq >= 512 ? 64u : uniq >= 128 ? 16u : uniq >= 64 ? 8u : 1u;
     const u32 units = (uniq + step - 1) / step;
     const u32 nw = search_worker_count(units);
 
+    const u64 qhash = find_query_hash(q);
     std::atomic<u32> next{ 0 };
     CWave waves[SCAN_MAX_THREADS];
     Job jobs[SCAN_MAX_THREADS];
-    for (u32 t = 0; t < nw; ++t) waves[t] = { st, an, q, sc->funcs.data, uniq, step, &next, &sc->workers[t] };
+    for (u32 t = 0; t < nw; ++t) waves[t] = { st, an, q, qhash, sc->funcs.data, uniq, step, &next, &sc->workers[t] };
     for (u32 t = 1; t < nw; ++t) job_start_raw(&jobs[t], c_wave_worker, &waves[t]);
     c_wave_worker(&waves[0]);
     for (u32 t = 1; t < nw; ++t) job_wait(&jobs[t]);

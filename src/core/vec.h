@@ -30,10 +30,19 @@ template <class T> inline T* vec_push(Vec<T>* v) {
     return p;
 }
 
-template <class T> inline bool vec_push(Vec<T>* v, const T& x) {
-    T* p = vec_push(v);
-    if (p) *p = x;
-    return p != nullptr;
+template <class T> FORCE_INLINE bool vec_push(Vec<T>* v, const T& x) {
+    if (v->count < v->cap) {
+        T* p = &v->data[v->count++];
+        if constexpr (!__has_unique_object_representations(T)) memset(p, 0, sizeof(T));
+        *p = x;
+        return true;
+    }
+    const T copy = x;
+    if (!vec_reserve(v, v->count + 1)) return false;
+    T* p = &v->data[v->count++];
+    if constexpr (!__has_unique_object_representations(T)) memset(p, 0, sizeof(T));
+    *p = copy;
+    return true;
 }
 
 template <class T> inline void vec_free(Vec<T>* v) {

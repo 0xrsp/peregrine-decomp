@@ -207,22 +207,22 @@ static u32 scalar_arg(PirFunc* f, u32 call, u32 v, bool flt) {
     return p;
 }
 
-void pir_prune_calls(PirFunc* f) {
+bool pir_prune_calls(PirFunc* f) {
     const u32 n = f->ops.count;
     bool has_call = false;
     for (u32 oi = 0; oi < n; ++oi) {
         const PirOp& op = f->ops.data[oi];
         if (op.kind == P_CALL && !(op.flags & OPF_DEAD) && op.aux != 0x80) { has_call = true; break; }
     }
-    if (!has_call) return;
+    if (!has_call) return false;
     Arena* A = f->dc ? &f->dc->arena : nullptr;
     const u64 mark = A ? A->used : 0;
-    u32* pos = A ? arena_push_array<u32>(A, n + 1) : (u32*)malloc(sizeof(u32) * (n + 1));
-    u32* prev_call = A ? arena_push_array<u32>(A, n + 1) : (u32*)malloc(sizeof(u32) * (n + 1));
+    u32* pos = A ? arena_push_array_raw<u32>(A, n + 1) : (u32*)malloc(sizeof(u32) * (n + 1));
+    u32* prev_call = A ? arena_push_array_raw<u32>(A, n + 1) : (u32*)malloc(sizeof(u32) * (n + 1));
     CallCtx x = { f, pos, prev_call, n };
     if (!x.pos || !x.prev_call) {
         if (A) A->used = mark; else { free(x.pos); free(x.prev_call); }
-        return;
+        return false;
     }
     for (u32 b = 0; b < f->blocks.count; ++b) {
         const PirBlock& B = f->blocks.data[b];
@@ -244,7 +244,7 @@ void pir_prune_calls(PirFunc* f) {
     u64* call_mask = A ? arena_push_array<u64>(A, n + 1) : (u64*)calloc(n + 1, sizeof(u64));
     if (!blk_in || !call_mask) {
         if (A) A->used = mark; else { free(blk_in); free(call_mask); free(x.pos); free(x.prev_call); }
-        return;
+        return false;
     }
     for (u32 k = 0; k + 1 < f->call_masks.count; k += 2)
         if (f->call_masks.data[k] < n) call_mask[f->call_masks.data[k]] = f->call_masks.data[k + 1];
@@ -387,6 +387,7 @@ void pir_prune_calls(PirFunc* f) {
         free(x.prev_call);
     }
     pir_apply_inserts(f);
+    return true;
 }
 
 // Does `v` hold a value computed by this function (not the return register's own input, not garbage after a call)?
@@ -543,7 +544,7 @@ static u32 partial_size(PirFunc* f, u32 v, u32 depth) {
     return m;
 }
 
-void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
+bool pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
     u8 kind = proto_ret;
     if (kind == RET_UNKNOWN) {
         bool ic = false, fc = false, xc = false, ic_frame = false, ic_all = true, fc_all = true;
@@ -577,6 +578,7 @@ void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
         }
     }
     u32 size = 0, partial = 0;
+    bool changed = false;
     for (u32 pass = 0; pass < 2; ++pass) {
         for (u32 i = 0; i < f->ops.count; ++i) {
             PirOp* op = &f->ops.data[i];
@@ -584,7 +586,7 @@ void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
             const u32 slot = kind == RET_INT ? 0 : kind == RET_FLOAT ? 1 : kind == RET_X87 ? 2 : NONE;
             u32 v = slot == NONE ? NONE : op->src[slot];
             if (v == NONE) {
-                if (pass == 1) { op->nsrc = 0; op->src[0] = op->src[1] = op->src[2] = NONE; }
+                if (pass == 1) { op->nsrc = 0; op->src[0] = op->src[1] = op->src[2] = NONE; changed = true; }
                 continue;
             }
             const u32 lim = kind == RET_INT ? f->ptr : 8u;
@@ -612,26 +614,37 @@ void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
             op->nsrc = 1;
             op->src[0] = v;
             op->src[1] = op->src[2] = NONE;
+            changed = true;
         }
     }
     f->ret_kind = kind;
     f->ret_size = (u8)size;
     pir_apply_inserts(f);
+    return changed;
 }
 
 // x86: a call whose edx output is read returns edx:eax (a 64-bit result). The call gets one 64-bit output and both
 // registers read its halves, so the output stays tied to its call statement (instead of a second, orphan output).
-void pir_join_call_outputs(PirFunc* f) {
-    if (f->ptr != 4) return;
-    pir_count_uses(f);
+bool pir_join_call_outputs(PirFunc* f) {
+    if (f->ptr != 4) return false;
     const u32 n = f->ops.count, nv = f->vals.count;
-    u32* lo_of = (u32*)malloc(sizeof(u32) * (nv + 1));         // call memory out -> its eax output op
-    if (!lo_of) return;
-    for (u32 v = 0; v < nv; ++v) lo_of[v] = NONE;
+    bool has_hi = false;
+    for (u32 i = 0; i < n; ++i) {
+        const PirOp& o = f->ops.data[i];
+        if (o.kind == P_CALLOUT && !(o.flags & OPF_DEAD) && o.aux == CO_INT_HI) { has_hi = true; break; }
+    }
+    if (!has_hi) return false;
+    if (f->opt.count_chg != f->opt.nchg || f->opt.count_kill != f->opt.nkill) pir_count_uses(f);
+    Arena* A = f->dc ? &f->dc->arena : nullptr;
+    const u64 mark = A ? A->used : 0;
+    u32* lo_of = A ? arena_push_array_raw<u32>(A, nv + 1) : (u32*)malloc(sizeof(u32) * (nv + 1));
+    if (!lo_of) { if (A) A->used = mark; return false; }
+    memset(lo_of, 0xFF, sizeof(u32) * nv);
     for (u32 i = 0; i < n; ++i) {
         const PirOp& o = f->ops.data[i];
         if (o.kind == P_CALLOUT && !(o.flags & OPF_DEAD) && o.aux == CO_INT && o.size <= 4 && o.src[0] < nv) lo_of[o.src[0]] = i;
     }
+    bool changed = false;
     for (u32 hi = 0; hi < n; ++hi) {
         const PirOp h = f->ops.data[hi];
         if (h.kind != P_CALLOUT || (h.flags & OPF_DEAD) || h.aux != CO_INT_HI || h.src[0] >= nv || !f->vals.data[h.dst].uses)
@@ -652,7 +665,10 @@ void pir_join_call_outputs(PirFunc* f) {
         };
         to_half(hi, 4);
         if (lo != NONE) to_half(lo, 0);
+        changed = true;
     }
-    free(lo_of);
+    if (A) A->used = mark;
+    else free(lo_of);
     pir_apply_inserts(f);
+    return changed;
 }

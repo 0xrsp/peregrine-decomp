@@ -64,14 +64,16 @@ struct PirVal {
             u32 def;                    // V_SSA: defining op, NONE = function input (version 0)
         };
     };
-    u32 uses;                           // live uses (recomputed by passes)
-    u32 var;                            // V_CONST from an immediate operand: its instruction (ver = operand index), else NONE
-    u16 ver;                            // SSA version per location (printing)
-    u8 kind;                            // ValKind
+    union {
+        u32 uses;                       // V_SSA: live uses (recomputed by passes)
+        u32 var;                        // V_CONST from an immediate operand: its instruction (ver = operand index), else NONE
+    };
+    u16 ver;                            // SSA version per location (printing) / operand index (V_CONST)
+    u8 kind : 2;                        // ValKind (0..2)
+    u8 vf : 6;                          // ValFlags (5 bits)
     u8 size;                            // bytes
-    u8 vf;                              // ValFlags
 };
-static_assert(sizeof(PirVal) == 24, "PirVal must stay 24 bytes");
+static_assert(sizeof(PirVal) == 16, "PirVal must stay 16 bytes");
 
 // ---- ops ----
 
@@ -255,6 +257,20 @@ enum VmInsnName : u8 {
 
 struct Decompiler;
 
+// Packed per-op optimizer metadata (16 bytes = 4 ops per cache line, accessed together in grow/mark/seq/cse).
+struct PirOpMeta {
+    u32 mark;                       // revisit in sweeps mark and mark + 1 (NONE: in every sweep)
+    u32 uhead;                      // newest node of the list of ops that read its value
+    u32 pos;                        // index in seq, NONE when not in it
+    u32 logep;                      // cse_ep when it was put in clog
+};
+
+// Packed per-op DCE state (8 bytes).
+struct PirOpDce {
+    u32 rcop;                       // sources of live ops it defines (the DCE edges)
+    u32 dvis;                       // DCE search stamp
+};
+
 // pir_optimize's incremental state (opt.cpp). A sweep revisits only the ops that changed, or whose sources' defining
 // ops changed, since it last looked: the others would find nothing to do again. A pass that found nothing is skipped
 // until something changes. Changes made between pir_optimize calls (other passes) are found by comparing the ops
@@ -262,24 +278,20 @@ struct Decompiler;
 struct PirOptState {
     Vec<PirOp> snap;                // ops as the last pir_optimize left them
     Vec<u32> snap_ext;
-    Vec<u32> mark;                  // per op: revisit it in sweeps mark and mark + 1 (NONE: in every sweep)
-    Vec<u32> uhead;                 // per op: newest node of the list of ops that read its value
+    Vec<PirOpMeta> meta;            // per op: mark, uhead, pos, logep (hot AoS)
     Vec<u32> unode;                 // (reader op, next node) pairs; stale readers only cost a revisit
     Vec<u32> seq;                   // live ops in sweep order (blocks in reverse post order)
     Vec<u32> seq_blk;               // per reachable block (rpo index): its first entry in seq; one more at the end
-    Vec<u32> pos;                   // per op: its index in seq, NONE when not in it
     Vec<u64> seq_key;               // per seq entry: the op's ckey
     Vec<u64> ckey;                  // per op: its CSE key, as of the last CSE run that saw it change
-    Vec<u32> logep;                 // per op: cse_ep when it was put in clog
     Vec<u32> clog;                  // ops changed since the last CSE run
     Vec<u64> kset;                  // scratch: keys of the changed ops
     // reference counts (valid when rc_ok; built by a full DCE): DCE and use counts follow the changes
-    Vec<u32> rcop;                  // per op: sources of live ops it defines (the DCE edges)
+    Vec<PirOpDce> dce;              // per op: rcop, dvis
     Vec<u32> rcval;                 // per value: sources of live ops naming it (PirVal.uses)
     Vec<u32> susp;                  // ops that lost a reader or stopped being a root since the last DCE
     Vec<u32> copies;                // ops that may be live copies (use counts look through them)
     Vec<u8> in_copies;              // per op: listed in copies
-    Vec<u32> dvis;                  // per op: DCE search stamp
     Vec<u32> dstack, dmet;          // DCE search scratch
     PirOp note;                     // note_op before its change (pir_opt_note)
     Vec<u32> note_srcs;             // its sources when more than 3
@@ -350,29 +362,29 @@ u32 pir_reg_loc(PirFunc* f, u16 reg);                               // location 
 u32 pir_name(PirFunc* f, const char* name);                         // intrinsic name id (static strings)
 // Appends an op (not yet placed in a block's order). Returns the op id. nsrc > 3 copies `srcs` into ext.
 u32 pir_op(PirFunc* f, u16 kind, u8 size, u32 dst, const u32* srcs, u32 nsrc);
-inline const u32* pir_srcs(const PirFunc* f, const PirOp* op) { return op->nsrc <= 3 ? op->src : f->ext.data + op->src[0]; }
-inline u32* pir_srcs_mut(PirFunc* f, PirOp* op) { return op->nsrc <= 3 ? op->src : f->ext.data + op->src[0]; }
+FORCE_INLINE const u32* pir_srcs(const PirFunc* f, const PirOp* op) { return op->nsrc <= 3 ? op->src : f->ext.data + op->src[0]; }
+FORCE_INLINE u32* pir_srcs_mut(PirFunc* f, PirOp* op) { return op->nsrc <= 3 ? op->src : f->ext.data + op->src[0]; }
 void pir_set_srcs(PirFunc* f, u32 op, const u32* srcs, u32 nsrc);
 void pir_warn(PirFunc* f, const char* fmt, ...);
 
-inline bool pir_is_const(const PirFunc* f, u32 v) { return v != NONE && f->vals.data[v].kind == V_CONST; }
+FORCE_INLINE bool pir_is_const(const PirFunc* f, u32 v) { return v != NONE && f->vals.data[v].kind == V_CONST; }
 // Integer constant (not a stack address).
-inline bool pir_is_int(const PirFunc* f, u32 v) {
+FORCE_INLINE bool pir_is_int(const PirFunc* f, u32 v) {
     return v != NONE && f->vals.data[v].kind == V_CONST && !(f->vals.data[v].vf & VF_STACK);
 }
-inline bool pir_is_stack_const(const PirFunc* f, u32 v) {
+FORCE_INLINE bool pir_is_stack_const(const PirFunc* f, u32 v) {
     return v != NONE && f->vals.data[v].kind == V_CONST && (f->vals.data[v].vf & VF_STACK);
 }
 u32 pir_stack_const(PirFunc* f, i64 off, u8 size);
-inline u64 pir_cval(const PirFunc* f, u32 v) { return f->vals.data[v].c; }
-inline u64 pir_mask(u32 size) { return size >= 8 ? ~0ull : (1ull << (size * 8)) - 1; }
-inline i64 pir_sext(u64 c, u32 size) {
+FORCE_INLINE u64 pir_cval(const PirFunc* f, u32 v) { return f->vals.data[v].c; }
+FORCE_INLINE u64 pir_mask(u32 size) { return size >= 8 ? ~0ull : (1ull << (size * 8)) - 1; }
+FORCE_INLINE i64 pir_sext(u64 c, u32 size) {
     if (size >= 8) return (i64)c;
     const u32 sh = 64 - size * 8;
     return (i64)(c << sh) >> sh;
 }
 // Defining op of an SSA value, or null (inputs, constants, dead ops).
-inline PirOp* pir_def(PirFunc* f, u32 v) {
+FORCE_INLINE PirOp* pir_def(PirFunc* f, u32 v) {
     if (v == NONE) return nullptr;
     const PirVal& x = f->vals.data[v];
     if (x.kind != V_SSA || x.def == NONE) return nullptr;
@@ -382,19 +394,21 @@ inline PirOp* pir_def(PirFunc* f, u32 v) {
 
 // ---- op properties ----
 
+enum PirKindFlags : u8 {
+    PKF_SIDE      = 1 << 0,         // always has side effects
+    PKF_SIDE_FLAG = 1 << 1,         // has side effects when OPF_SIDE is set (intrin, div, rem)
+    PKF_NO_CSE    = 1 << 2,         // never eligible for CSE (store, call, undef, phi, nop, terminators, box, ...)
+    PKF_ALWAYS    = 1 << 3,         // simplified in every sweep (load, cond, trunc, eq, ne)
+};
+extern const u8 g_pir_kind_flags[P_KIND_COUNT];
+
 const char* pir_kind_name(u16 kind);
-inline bool pir_is_compare(u16 k) { return (k >= P_EQ && k <= P_SGE) || (k >= P_FEQ && k <= P_FUNORD); }
-inline bool pir_is_float_op(u16 k) { return (k >= P_FADD && k <= P_FMAX) || k == P_I2F || k == P_F2F; }
-inline bool pir_is_terminator(u16 k) { return k >= P_BRANCH && k <= P_RET; }
-inline bool pir_has_side_effects(const PirOp* op) {
-    switch (op->kind) {
-        case P_STORE: case P_CALL: case P_BRANCH: case P_CBRANCH: case P_SWITCH: case P_JMPIND: case P_RET:
-        case P_MCALL: case P_NEW: case P_FSTORE: case P_ASTORE: case P_THROW: case P_MONITOR:
-            return true;
-        case P_INTRIN: case P_SDIV: case P_UDIV: case P_SREM: case P_UREM:
-            return (op->flags & OPF_SIDE) != 0;
-        default: return false;
-    }
+FORCE_INLINE bool pir_is_compare(u16 k) { return (k >= P_EQ && k <= P_SGE) || (k >= P_FEQ && k <= P_FUNORD); }
+FORCE_INLINE bool pir_is_float_op(u16 k) { return (k >= P_FADD && k <= P_FMAX) || k == P_I2F || k == P_F2F; }
+FORCE_INLINE bool pir_is_terminator(u16 k) { return k >= P_BRANCH && k <= P_RET; }
+FORCE_INLINE bool pir_has_side_effects(const PirOp* op) {
+    const u8 f = op->kind < P_KIND_COUNT ? g_pir_kind_flags[op->kind] : 0;
+    return (f & PKF_SIDE) || ((f & PKF_SIDE_FLAG) && (op->flags & OPF_SIDE));
 }
 const char* pir_cond_name(u8 cc);
 u8 pir_cond_negate(u8 cc);
@@ -406,7 +420,7 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func);       // lift.cpp: blocks +
 void pir_build_cfg_info(PirFunc* f);                         // ssa.cpp: preds, RPO, dominators
 bool pir_build_ssa(PirFunc* f);                              // ssa.cpp
 bool pir_dominates(const PirFunc* f, u32 a, u32 b);          // block a dominates block b
-bool pir_optimize(PirFunc* f);                               // opt.cpp: fixpoint of the data-flow passes; true: changed
+bool pir_optimize(PirFunc* f, bool keep_snap = true);          // opt.cpp: fixpoint of the data-flow passes; true: changed
 void pir_opt_reset(PirFunc* f);                              // opt.cpp: forget the incremental state (op tables rebuilt)
 void pir_opt_note(PirFunc* f, u32 op);                       // opt.cpp: a pass run by pir_optimize is about to change
 void pir_opt_touch(PirFunc* f, u32 op);                      //   `op` / has changed it
@@ -414,12 +428,12 @@ void pir_count_uses(PirFunc* f);
 void pir_dce(PirFunc* f);
 bool pir_demand_narrow(PirFunc* f);                          // demand.cpp: sub-register writes nobody fully reads
 bool pir_simplify_all(PirFunc* f);                           // one sweep: copy / constant propagation + rules
-void pir_idioms(PirFunc* f);                                 // idioms.cpp: magic division, cookie, abs / min / max
+bool pir_idioms(PirFunc* f);                                 // idioms.cpp: magic division, cookie, abs / min / max; true: changed
 void pir_vsa(PirFunc* f);                                    // vsa.cpp: resolves indirect jumps / calls
 u32 pir_find_escapes(PirFunc* f);                            // opt.cpp: new stack addresses that leave the frame
-void pir_prune_calls(PirFunc* f);                            // callargs.cpp: argument lists of unknown callees
-void pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size); // callargs.cpp: what the function returns
-void pir_join_call_outputs(PirFunc* f);                         // callargs.cpp: x86 edx:eax read -> one 64-bit output
+bool pir_prune_calls(PirFunc* f);                            // callargs.cpp: argument lists of unknown callees; true: changed
+bool pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size); // callargs.cpp: what the function returns; true: changed
+bool pir_join_call_outputs(PirFunc* f);                         // callargs.cpp: x86 edx:eax read -> one 64-bit output; true: changed
 // New op placed before `anchor` (same block) once pir_apply_inserts runs; its dst value is usable right away.
 u32 pir_new_op_before(PirFunc* f, u32 anchor, u16 kind, u8 size, const u32* srcs, u32 nsrc);
 void pir_apply_inserts(PirFunc* f);

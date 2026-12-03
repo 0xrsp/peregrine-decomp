@@ -70,7 +70,7 @@ u32 ct_text_n(CTree* t, const char* s, u32 n) {
 void ct_tok_n(CTree* t, u8 kind, const char* s, u32 n, u32 ref, Rva site) {
     const u32 text = ct_text_n(t, s, n);
     DcTok* k = vec_push(&t->toks);
-    if (k) { k->kind = kind; k->text = text; k->ref = ref; k->site = site; }
+    if (k) { k->kind = kind; k->len = n < 0xFFFFu ? (u16)n : 0xFFFFu; k->text = text; k->ref = ref; k->site = site; }
 }
 
 u32 ct_new(CTree* t, u8 kind) {
@@ -121,8 +121,10 @@ u32 ct_run_copy(CTree* t, u32 run) {
     if (run == NONE) return NONE;
     const u32 from = t->toks.count;
     const CRun r = t->runs.data[run];
-    if (!vec_reserve(&t->toks, t->toks.count + (r.t1 - r.t0) + 1)) return NONE;
-    for (u32 i = r.t0; i < r.t1; ++i) t->toks.data[t->toks.count++] = t->toks.data[i];
+    const u32 n = r.t1 - r.t0;
+    if (!vec_reserve(&t->toks, from + n + 1)) return NONE;
+    if (n) memcpy(t->toks.data + from, t->toks.data + r.t0, (size_t)n * sizeof(DcTok));
+    t->toks.count = from + n;
     return ct_run(t, from);
 }
 
@@ -263,7 +265,10 @@ u32 ct_run_chars(const CTree* t, u32 run) {
     if (run == NONE) return 0;
     u32 n = 0;
     const CRun& r = t->runs.data[run];
-    for (u32 i = r.t0; i < r.t1; ++i) n += (u32)strlen(tk_text(t, t->toks.data[i]));
+    const DcTok* toks = t->toks.data;
+    const char* pool = t->pool->data;
+    for (u32 i = r.t0; i < r.t1; ++i)
+        n += toks[i].len != 0xFFFFu ? (u32)toks[i].len : (u32)strlen(pool + toks[i].text);
     return n;
 }
 
@@ -612,18 +617,25 @@ struct Printer {
 };
 }  // namespace
 
-static void p_tok(Printer* p, u8 kind, u32 text, u32 ref = NONE, Rva site = RVA_NONE) {
+static void p_tok(Printer* p, u8 kind, u32 text, u16 len = 1, u32 ref = NONE, Rva site = RVA_NONE) {
     DcTok* k = vec_push(&p->out->toks);
-    if (k) { k->kind = kind; k->text = text; k->ref = ref; k->site = site; }
+    if (k) { k->kind = kind; k->len = len; k->text = text; k->ref = ref; k->site = site; }
 }
 
-static void p_str(Printer* p, u8 kind, const char* s) { p_tok(p, kind, ct_text(p->t, s)); }
+static void p_str(Printer* p, u8 kind, const char* s) {
+    const u32 n = (u32)strlen(s);
+    p_tok(p, kind, ct_text_n(p->t, s, n), n < 0xFFFFu ? (u16)n : 0xFFFFu);
+}
 
 static void p_run(Printer* p, u32 run) {
     if (run == NONE) return;
     const CRun& r = p->t->runs.data[run];
-    if (!vec_reserve(&p->out->toks, p->out->toks.count + (r.t1 - r.t0) + 1)) return;
-    for (u32 i = r.t0; i < r.t1; ++i) p->out->toks.data[p->out->toks.count++] = p->t->toks.data[i];
+    const u32 n = r.t1 - r.t0;
+    if (!n) return;
+    const u32 at = p->out->toks.count;
+    if (!vec_reserve(&p->out->toks, at + n + 1)) return;
+    memcpy(p->out->toks.data + at, p->t->toks.data + r.t0, (size_t)n * sizeof(DcTok));
+    p->out->toks.count = at + n;
 }
 
 static void p_range(Printer* p, Rva lo, Rva hi) {
@@ -634,7 +646,7 @@ static void p_range(Printer* p, Rva lo, Rva hi) {
 
 static void p_nl(Printer* p) {
     const u32 idx = p->out->lines.count;
-    p_tok(p, DTK_NEWLINE, p->s_nl, idx);
+    p_tok(p, DTK_NEWLINE, p->s_nl, 1, idx);
     DecompLine* ln = vec_push(&p->out->lines);
     if (ln) {
         ln->first_tok = p->line_start;
@@ -648,15 +660,15 @@ static void p_nl(Printer* p) {
 }
 
 static void p_ind(Printer* p, u32 depth) {
-    for (u32 i = 0; i < depth; ++i) p_tok(p, DTK_SPACE, p->s_ind);
+    for (u32 i = 0; i < depth; ++i) p_tok(p, DTK_SPACE, p->s_ind, 4);
 }
 
 static void p_il_addr(Printer* p, const CNode& c) {
     if (!p->t->il) return;
     char buf[24];
     if (c.il_addr == RVA_NONE) return;
-    snprintf(buf, sizeof(buf), "%08X  ", c.il_addr);
-    p_tok(p, DTK_COMMENT, ct_text(p->t, buf), c.il_addr);
+    const u32 n = (u32)snprintf(buf, sizeof(buf), "%08X  ", c.il_addr);
+    p_tok(p, DTK_COMMENT, ct_text_n(p->t, buf, n), (u16)n, c.il_addr);
 }
 
 static bool is_jump(const CNode& c) {

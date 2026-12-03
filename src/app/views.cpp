@@ -750,7 +750,7 @@ static void run_command(u8 cmd) {
         case CMD_EQUATE: types_ui_equate(); break;
         case CMD_INLINE_CALL: case CMD_INLINE_FUNC: {
             // the disassembly: a call / tail jump to a function at the cursor, as if its name token were selected
-            DcTok t = { DTK_FUNC, 0, NONE, RVA_NONE };
+            DcTok t = { DTK_FUNC, 0, 0xFFFFu, 0, NONE, RVA_NONE };
             const Nav* nv = ui_nav();
             if (s && s->an && nv) {
                 u32 first;

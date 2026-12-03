@@ -12,8 +12,8 @@
 
 namespace {
 constexpr u32 PAR_MIN_FUNCS = 64;           // fewer: not worth the threads
-constexpr u32 PAR_SLOTS_PER_WORKER = 16;    // functions in flight ahead of the main thread, per worker
-constexpr u32 PAR_MAX_REDO = 1;             // a function is speculated again at most this often (fast PIR-reuse redo)
+constexpr u32 PAR_SLOTS_PER_WORKER = 12;    // functions in flight ahead of the main thread, per worker
+constexpr u32 PAR_MAX_REDO = 2;             // a function is speculated again at most this often (fast PIR-reuse redo)
 constexpr u32 PAR_REDO_FROM = 2;            // ... when the main thread is still this far away
 constexpr u64 PAR_WORKER_CODE = 16ull << 20;    // loaded code kept per worker (the main thread keeps the default)
 
@@ -99,12 +99,14 @@ static void worker_main(void* arg) {
         u32 i = NONE;
             bool redo = false;
         while (!p->stop && i == NONE) {
-            for (u32 j = p->head + PAR_REDO_FROM; j < p->next && j < p->head + PAR_REDO_FROM + p->nw && i == NONE; ++j) {
-                const u32 s = j % p->window;
-                const DcTrace& t = p->slot[s];
-                if (p->state[s] == SLOT_DONE && !p->redoing[s] && !t.bad && t.redone < PAR_MAX_REDO &&
-                    decomp_types_view_stale(p->main->opt.types, t.reads.data, t.reads.count, t.since))
-                    i = j;
+            if (p->next >= p->head + p->nw * 2 || p->next >= p->count) {
+                for (u32 j = p->head + PAR_REDO_FROM; j < p->next && j < p->head + PAR_REDO_FROM + p->nw && i == NONE; ++j) {
+                    const u32 s = j % p->window;
+                    const DcTrace& t = p->slot[s];
+                    if (p->state[s] == SLOT_DONE && !p->redoing[s] && !t.bad && t.redone < PAR_MAX_REDO &&
+                        decomp_types_view_stale(p->main->opt.types, t.reads.data, t.reads.count, t.since))
+                        i = j;
+                }
             }
             redo = i != NONE;
             if (i == NONE && p->next < p->count && p->next < p->head + p->window && !p->redoing[p->next % p->window]) i = p->next++;

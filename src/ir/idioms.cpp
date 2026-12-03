@@ -265,22 +265,34 @@ static bool is_magic_mul(PirFunc* f, const PirOp& op) {
     return false;
 }
 
-static bool sign_extract(PirFunc* f, u32 v, u32 depth) {
+// Memoized check: does `v` have a sign-extracting shift within `depth` steps (<= 6)?
+// Memo table `se[oi]` stores min distance+1 (1 = op itself is a sign shift, 2..7 = via src, 0xFF = none within 6, 0 = unknown).
+static u8 sign_extract_memo(PirFunc* f, u32 v, u32 depth, u8* se, u32 no) {
     const PirOp* d = pir_def(f, v);
-    if (!d || depth > 6) return false;
-    if ((d->kind == P_SAR || d->kind == P_SHR) && pir_is_int(f, d->src[1]) && f->vals.data[d->src[1]].c == vsz(f, d->src[0]) * 8ull - 1)
-        return true;
-    if (d->kind == P_SAR && pir_is_int(f, d->src[1]) && f->vals.data[d->src[1]].c >= vsz(f, d->src[0]) * 8ull - 1) return true;
-    for (u32 i = 0; i < d->nsrc && i < 3; ++i)
-        if (sign_extract(f, d->src[i], depth + 1)) return true;
-    return false;
+    if (!d || depth > 6) return 0xFF;
+    const u32 oi = (u32)(d - f->ops.data);
+    if (oi < no && se[oi]) return se[oi] <= 7 && (u32)(se[oi] - 1) + depth <= 6 ? se[oi] : 0xFF;
+    if ((d->kind == P_SAR || d->kind == P_SHR) && pir_is_int(f, d->src[1]) &&
+        f->vals.data[d->src[1]].c >= vsz(f, d->src[0]) * 8ull - 1) {
+        if (oi < no) se[oi] = 1;
+        return 1;
+    }
+    u8 best = 0xFF;
+    if (depth < 6) {
+        for (u32 i = 0; i < d->nsrc && i < 3; ++i) {
+            const u8 sub = sign_extract_memo(f, d->src[i], depth + 1, se, no);
+            if (sub < 7 && sub + 1 < best) best = (u8)(sub + 1);
+        }
+    }
+    if (oi < no && depth == 0) se[oi] = best;
+    return best;
 }
 
 // Returns true when anything was rewritten.
 static bool fold_divisions(PirFunc* f) {
     const u32 nv = f->vals.count, no = f->ops.count;
     if (!no) return false;
-    // Quick check for sign-extracting shifts so we skip recursive sign_extract walks on the 95%+ of functions without one.
+    // Quick check for sign-extracting shifts so we skip sign_extract walks on functions without one.
     bool has_sign_shift = false;
     const PirOp* ops0 = f->ops.data;
     const PirVal* vals0 = f->vals.data;
@@ -295,29 +307,31 @@ static bool fold_divisions(PirFunc* f) {
     }
     Arena* A = f->dc ? &f->dc->arena : nullptr;
     const u64 mark = A ? A->used : 0;
-    u32* trig = A ? arena_push_array<u32>(A, no + 1) : (u32*)malloc(sizeof(u32) * (no + 1));
-    if (!trig) { if (A) A->used = mark; return false; }
+    u32* trig = A ? arena_push_array_raw<u32>(A, no + 1) : (u32*)malloc(sizeof(u32) * (no + 1));
+    u8* se = has_sign_shift ? (A ? arena_push_array<u8>(A, no + 1) : (u8*)calloc(no + 1, 1)) : nullptr;
+    if (!trig || (has_sign_shift && !se)) { if (A) A->used = mark; else { free(trig); free(se); } return false; }
     u32 nt = 0;
     for (u32 i = 0; i < no; ++i) {
         const PirOp& op = ops0[i];
         if (op.flags & OPF_DEAD) continue;
-        if (op.kind == P_SELECT || is_magic_mul(f, op) || ((op.kind == P_UDIV || op.kind == P_SDIV) && pir_is_int(f, op.src[1])) ||
+        if (op.kind == P_SELECT || is_magic_mul(f, op) ||
+            ((op.kind == P_UDIV || op.kind == P_SDIV) && pir_is_int(f, op.src[1])) ||
             (has_sign_shift && (op.kind == P_SAR || op.kind == P_SHR || op.kind == P_SUB || op.kind == P_AND || op.kind == P_XOR) &&
-             sign_extract(f, op.dst, 0)))
+             sign_extract_memo(f, op.dst, 0, se, no) <= 7))
             trig[nt++] = i;
     }
     if (!nt) {
-        if (A) A->used = mark; else free(trig);
+        if (A) A->used = mark; else { free(trig); free(se); }
         return false;
     }
     // users (CSR)
     u32* first = A ? arena_push_array<u32>(A, nv + 2) : (u32*)calloc(nv + 2, sizeof(u32));
     u8* seen = A ? arena_push_array<u8>(A, no + 1) : (u8*)calloc(no + 1, 1);
-    u32* work = A ? arena_push_array<u32>(A, 2 * no + 2) : (u32*)malloc(sizeof(u32) * (2 * no + 2));
-    u32* cand = A ? arena_push_array<u32>(A, no + 1) : (u32*)malloc(sizeof(u32) * (no + 1));
+    u32* work = A ? arena_push_array_raw<u32>(A, 2 * no + 2) : (u32*)malloc(sizeof(u32) * (2 * no + 2));
+    u32* cand = A ? arena_push_array_raw<u32>(A, no + 1) : (u32*)malloc(sizeof(u32) * (no + 1));
     if (!first || !seen || !work || !cand) {
         if (A) A->used = mark;
-        else { free(trig); free(first); free(seen); free(work); free(cand); }
+        else { free(trig); free(se); free(first); free(seen); free(work); free(cand); }
         return false;
     }
     for (u32 i = 0; i < no; ++i) {
@@ -328,11 +342,11 @@ static bool fold_divisions(PirFunc* f) {
             if (s[k] != NONE && s[k] < nv) ++first[s[k] + 1];
     }
     for (u32 v = 0; v < nv; ++v) first[v + 1] += first[v];
-    u32* list = A ? arena_push_array<u32>(A, first[nv] + 1) : (u32*)malloc(sizeof(u32) * (first[nv] + 1));
-    u32* fill = A ? arena_push_array<u32>(A, nv + 1) : (u32*)malloc(sizeof(u32) * (nv + 1));
+    u32* list = A ? arena_push_array_raw<u32>(A, first[nv] + 1) : (u32*)malloc(sizeof(u32) * (first[nv] + 1));
+    u32* fill = A ? arena_push_array_raw<u32>(A, nv + 1) : (u32*)malloc(sizeof(u32) * (nv + 1));
     if (!list || !fill) {
         if (A) A->used = mark;
-        else { free(trig); free(first); free(seen); free(work); free(cand); free(list); free(fill); }
+        else { free(trig); free(se); free(first); free(seen); free(work); free(cand); free(list); free(fill); }
         return false;
     }
     memcpy(fill, first, sizeof(u32) * nv);
@@ -380,13 +394,14 @@ static bool fold_divisions(PirFunc* f) {
         }
     }
     if (A) A->used = mark;
-    else { free(trig); free(first); free(list); free(fill); free(seen); free(work); free(cand); }
+    else { free(trig); free(se); free(first); free(list); free(fill); free(seen); free(work); free(cand); }
     pir_apply_inserts(f);
     return any;
 }
 
 // min / max from select, rotates from shift pairs
-static void fold_select_rot(PirFunc* f) {
+static bool fold_select_rot(PirFunc* f) {
+    bool changed = false;
     for (u32 i = 0; i < f->ops.count; ++i) {
         PirOp* op = &f->ops.data[i];
         if (op->flags & OPF_DEAD) continue;
@@ -407,6 +422,7 @@ static void fold_select_rot(PirFunc* f) {
             op->src[1] = b;
             op->src[2] = NONE;
             op->aux2 = (u16)pir_name(f, name);
+            changed = true;
             continue;
         }
         if (op->kind == P_OR || op->kind == P_ADD) {
@@ -422,14 +438,16 @@ static void fold_select_rot(PirFunc* f) {
             op->kind = P_ROL;
             op->src[0] = x;
             op->src[1] = n;
+            changed = true;
         }
     }
+    return changed;
 }
 
 // /GS: the cookie stored in the prologue (cookie ^ stack pointer) is never read once the check call is gone.
-static void drop_cookie(PirFunc* f) {
+static bool drop_cookie(PirFunc* f) {
     const Image* img = &f->prog->img;
-    if (img->security_cookie == RVA_NONE) return;
+    if (img->security_cookie == RVA_NONE) return false;
     const u64 cookie = img->base + img->security_cookie;
     // Fast-skip: cookie can only match when a V_CONST holds `cookie`.
     bool has_cookie = false;
@@ -437,7 +455,8 @@ static void drop_cookie(PirFunc* f) {
     const u32 nv = f->vals.count;
     for (u32 i = 0; i < nv; ++i)
         if (vals[i].kind == V_CONST && !vals[i].vf && vals[i].c == cookie) { has_cookie = true; break; }
-    if (!has_cookie) return;
+    if (!has_cookie) return false;
+    bool changed = false;
     for (u32 i = 0; i < f->ops.count; ++i) {
         PirOp* op = &f->ops.data[i];
         if (op->flags & OPF_DEAD || op->kind != P_STORE || !pir_is_stack_const(f, op->src[0])) continue;
@@ -455,6 +474,7 @@ static void drop_cookie(PirFunc* f) {
         op->src[1] = op->src[2] = NONE;
         op->nsrc = 1;
         op->size = 0;
+        changed = true;
     }
     // Inlined checks (clang): cookie == saved ^ sp always holds; the failure path becomes unreachable. Only a compare
     // of the cookie with an `x ^ stack pointer` value: the CRT also uses the cookie as its pointer-encoding key
@@ -478,14 +498,20 @@ static void drop_cookie(PirFunc* f) {
         op->nsrc = 1;
         op->src[0] = c;
         op->src[1] = NONE;
+        changed = true;
     }
+    return changed;
 }
 
-void pir_idioms(PirFunc* f) {
-    drop_cookie(f);
+bool pir_idioms(PirFunc* f) {
+    const bool dropped = drop_cookie(f);
     const bool folded = fold_divisions(f);
-    const bool optimized = pir_optimize(f);
-    // remainders of the divisions found above (nothing changed: it would find nothing again)
-    if (folded || optimized) fold_divisions(f);
-    fold_select_rot(f);
+    bool folded2 = false;
+    if (dropped || folded) {
+        const bool optimized = pir_optimize(f);
+        // remainders of the divisions found above
+        if (folded || optimized) folded2 = fold_divisions(f);
+    }
+    const bool rot = fold_select_rot(f);
+    return dropped || folded || folded2 || rot;
 }

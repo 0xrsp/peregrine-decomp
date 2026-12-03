@@ -144,6 +144,7 @@ static void free_builder(Builder* b) {
     vec_free(&b->sig_hits);
     vec_free(&b->sig_tries);
     vec_free(&b->overlaps);
+    hm_free(&b->overlap_seen);
     free(b->dc_index);
     for (u32 i = 0; i < ARRAY_COUNT(b->dc_parts); ++i) vec_free(&b->dc_parts[i]);
     depth_free(&b->d);

@@ -4,6 +4,7 @@
 #include "analysis/analysis.h"
 #include "analysis/depth_internal.h"
 #include "analysis/lowlevel.h"
+#include "core/hashmap.h"
 #include "core/vec.h"
 #include "sig/sig.h"
 
@@ -52,6 +53,7 @@ struct Builder {
     Vec<u32> xrefs_from;              // indices into xrefs sorted by (from, to)
     Vec<StrLit> strings;
     Vec<OverlapInsn> overlaps;        // overlapping instruction streams (overlaps.cpp), per round, unsorted
+    HashMap overlap_seen;             // rva -> 1 for starts already in `overlaps` (O(1) known_overlap)
     // Decode cache across discovery rounds (the bytes don't change, only what is reached): raw x86_decode results
     // by address over the executable span [dc_lo, dc_hi). dc_index holds (part << 27 | index) + 1 into
     // dc_parts[part], 0 = not decoded yet. Part 0 is filled by discovery, parts 1.. by predecode() jobs.

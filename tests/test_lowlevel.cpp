@@ -4,6 +4,7 @@
 #include "fmt/container.h"
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -106,4 +107,45 @@ TEST(test_macho_archive, "mach-o ar archive") {
         CHECK(p.img.member && !strcmp(p.img.member, "macho_basic_x64_o2.o"));
         program_close(&p);
     }
+}
+
+TEST(test_overlaps_scale, "overlaps scale (O(1) lookup)") {
+    // Each 5-byte gadget `EB FF C0 74 FC` jumps into its own second byte (`inc eax` overlap), then conditionally jumps
+    // back to that same overlap RVA, exercising both insertion and duplicate rejection across tens of thousands of sites.
+    constexpr u32 N = 20000;
+    const u32 sz = N * 5 + 1;
+    u8* code = (u8*)malloc(sz);
+    CHECK(code != nullptr);
+    if (!code) return;
+    for (u32 i = 0; i < N; ++i) {
+        u8* q = code + i * 5;
+        q[0] = 0xEB; q[1] = 0xFF; q[2] = 0xC0; q[3] = 0x74; q[4] = 0xFC;
+    }
+    code[N * 5] = 0xC3;
+    LoadOptions o = {};
+    o.format = FMT_RAW;
+    o.arch = ARCH_X64;
+    o.has_base = true;
+    o.base = 0x140000000ull;
+    o.no_debug_info = true;
+    Program p;
+    char err[256];
+    const bool opened = program_open_buffer(&p, code, sz, "overlaps_scale.bin", err, sizeof(err), &o);
+    CHECKF(opened, "open failed: %s", err);
+    if (opened) {
+        Analysis a;
+        const bool ok = analysis_run(&p, &a, nullptr);
+        CHECK(ok);
+        if (ok) {
+            CHECKF(a.overlap_count == N, "got %u overlaps, want %u", a.overlap_count, N);
+            bool order_ok = true;
+            for (u32 i = 0; i < a.overlap_count && order_ok; ++i)
+                if (a.overlaps[i].rva != i * 5 + 1 || a.overlaps[i].overlapped != i * 5) order_ok = false;
+            CHECK(order_ok);
+            CHECKF(a.stats.ms_discover < 2000.0, "discovery too slow: %.1f ms", a.stats.ms_discover);
+            analysis_free(&a);
+        }
+        program_close(&p);
+    }
+    free(code);
 }

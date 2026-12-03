@@ -19,9 +19,9 @@ Rva main_insn_covering(const Builder* b, Rva rva) {
 }
 
 bool known_overlap(const Builder* b, Rva rva) {
-    for (u32 i = 0; i < b->overlaps.count; ++i)
-        if (b->overlaps.data[i].rva == rva) return true;
-    return false;
+    if (!(b->bytes[rva] & BF_OVERLAP)) return false;
+    u32 dummy = 0;
+    return hm_get(&b->overlap_seen, rva, &dummy);
 }
 
 void decode_stream(Builder* b, Rva start, u32 depth) {
@@ -50,6 +50,7 @@ void decode_stream(Builder* b, Rva start, u32 depth) {
             return;
         }
         if (!vec_push(&b->overlaps, OverlapInsn{ p, (u8)len, in.flow, in.mnemonic, in.target, shared })) return;
+        if (!hm_put(&b->overlap_seen, p, 1)) { --b->overlaps.count; return; }
         for (u32 k = 0; k < len; ++k) bytes[p + k] |= BF_OVERLAP;
         const Rva t = in.target;
         const bool code_target = t != RVA_NONE && in_exec(img, &ex, t);

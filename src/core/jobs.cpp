@@ -49,12 +49,12 @@ static bool jobs_enabled() {
     return enabled;
 }
 
-void job_start(Job* j, void (*fn)(void* arg), void* arg) {
+static void job_start_impl(Job* j, void (*fn)(void* arg), void* arg, bool honor_budget) {
     j->fn = fn;
     j->arg = arg;
     j->thread = nullptr;
     if (!jobs_enabled()) { fn(arg); return; }
-    const u32 budget = ram_budget_analysis_threads();
+    const u32 budget = honor_budget ? ram_budget_analysis_threads() : 0u;
     if (budget == 1) { fn(arg); return; }
     if (budget > 1) {
         u32 cur = s_active_jobs.load(std::memory_order_relaxed);
@@ -81,12 +81,21 @@ void job_start(Job* j, void (*fn)(void* arg), void* arg) {
     SetEvent(w->go);
 }
 
-u32 job_threads(u32 cap) {
+void job_start(Job* j, void (*fn)(void* arg), void* arg) { job_start_impl(j, fn, arg, true); }
+void job_start_raw(Job* j, void (*fn)(void* arg), void* arg) { job_start_impl(j, fn, arg, false); }
+
+u32 job_threads_raw(u32 cap) {
     if (!jobs_enabled()) return 1;
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     u32 n = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
     if (cap < n) n = cap;
+    return n;
+}
+
+u32 job_threads(u32 cap) {
+    u32 n = job_threads_raw(cap);
+    if (n <= 1) return n;
     const u32 budget = ram_budget_analysis_threads();
     if (budget && budget < n) n = budget;
     return n;

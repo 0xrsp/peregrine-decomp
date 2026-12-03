@@ -76,10 +76,12 @@ void decomp_pool_hint_rva(const Session* s, Rva rva, u8 prio);
 // Requests IL (Lifted / SSA / Final) for `func` (IL panel open); priority 0.
 void decomp_pool_request_il(const Session* s, u32 func);
 
-// Ctrl+F find bar state: while open, the pool runs all functions of `s` at max speed starting near `near_rva`.
+// Ctrl+F find bar state: while C-mode find is open, the pool runs all functions of `s` at max speed starting near `near_rva`.
 void decomp_pool_set_find(Session* s, bool open, Rva near_rva);
 // Sets or clears the active C-mode search query for streaming search past the RAM/text budget.
 void decomp_pool_set_find_query(Session* s, const FindQuery* q);
+// Pauses or resumes background decompile sweep (used while non-C listing search is actively scanning).
+void decomp_pool_set_paused(bool paused);
 
 // ---- reading results (UI thread, valid for the current frame) ----
 // Interactive DecompOut for function `func`, or null if not cached (or failed). Updates LRU timestamp.
@@ -96,6 +98,8 @@ DcPoolStore* decomp_pool_store_of(const Analysis* an);
 u32 decomp_pool_store_count(const DcPoolStore* st);
 const u32* decomp_pool_store_order(const DcPoolStore* st, u32* count);
 void decomp_pool_store_reset_order(DcPoolStore* st);
+void decomp_pool_store_clear_order(DcPoolStore* st);
+const DcTextStore* decomp_pool_store_text_store(const DcPoolStore* st);
 // Checks up to `until` (timer_now() deadline) of functions whose user names/comments changed after a db edit.
 // Re-renders from cached DecompOut when present, else re-queues. Returns true while more remain.
 bool decomp_pool_store_sync(DcPoolStore* st, f64 until);

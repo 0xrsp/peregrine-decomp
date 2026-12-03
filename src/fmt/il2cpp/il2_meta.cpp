@@ -212,9 +212,13 @@ struct Counts { u32 types, methods, params, fields, images, assemblies; };
 // sizes (and matching the header's counts from 38 on), one assembly per image, image / type ranges inside their tables.
 bool validate(const u8* d, u64 size, Layout* l, Counts* c) {
     if (!read_header(d, size, l)) return false;
-    if (l->off[IL2S_STRLIT] != l->header) return false;     // data starts right after the header
-    for (u32 s = 0; s < IL2S_COUNT; ++s)
-        if (l->size[s] && ((u64)l->off[s] + l->size[s] > size || (i32)l->size[s] < 0)) return false;
+    bool any_sec = false;
+    for (u32 s = 0; s < IL2S_COUNT; ++s) {
+        if (!l->size[s]) continue;
+        any_sec = true;
+        if (l->off[s] < l->header || (u64)l->off[s] + l->size[s] > size || (i32)l->size[s] < 0) return false;
+    }
+    if (!any_sec) return false;
     struct Rec { u32 sec; u32 rs; u32* count; } recs[] = {
         { IL2S_TYPEDEFS, rec_size(k_typedef, ARRAY_COUNT(k_typedef), *l), &c->types },
         { IL2S_METHODS, rec_size(k_method, ARRAY_COUNT(k_method), *l), &c->methods },
@@ -329,11 +333,25 @@ bool il2_meta_parse(Il2Meta* m, Arena* arena, const u8* data, u64 size, char* er
     m->usage_pairs = table(m, arena, IL2S_USAGE_PAIRS, k_usage_pair, ARRAY_COUNT(k_usage_pair), l, &m->usage_pair_count, up_init);
     m->usage_lists = table(m, arena, IL2S_USAGE_LISTS, k_usage_list, ARRAY_COUNT(k_usage_list), l, &m->usage_list_count, ul_init);
     m->gparams = table(m, arena, IL2S_GENERIC_PARAMS, k_gparam, ARRAY_COUNT(k_gparam), l, &m->gparam_count, g_init);
-    m->nested_count = m->sec_size[IL2S_NESTED] / 4;
+    const u32 nsz = l.isz[1];
+    m->nested_count = nsz ? m->sec_size[IL2S_NESTED] / nsz : 0;
     if (m->nested_count) {
         m->nested = arena_push_array<i32>(arena, m->nested_count);
-        if (m->nested) memcpy(m->nested, data + m->sec_off[IL2S_NESTED], (size_t)m->nested_count * 4);
-        else m->nested_count = 0;
+        if (m->nested) {
+            const u8* np = data + m->sec_off[IL2S_NESTED];
+            if (nsz == 4) {
+                memcpy(m->nested, np, (size_t)m->nested_count * 4);
+            } else {
+                for (u32 k = 0; k < m->nested_count; ++k) {
+                    u32 v = 0;
+                    memcpy(&v, np + (u64)k * nsz, nsz);
+                    const u32 mask = nsz == 1 ? 0xFFu : 0xFFFFu;
+                    m->nested[k] = v == mask ? -1 : (i32)v;
+                }
+            }
+        } else {
+            m->nested_count = 0;
+        }
     }
     if ((m->type_count && !m->types) || (m->method_count && !m->methods)) {
         snprintf(err, err_cap, "out of memory reading the IL2CPP metadata");

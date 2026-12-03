@@ -237,9 +237,10 @@ u32 axml_value_text(const AxmlValue& v, const AxmlPool* pool, bool quote, char* 
 // ---- binary XML ----
 
 bool axml_detect(const u8* d, u64 n) {
-    if (n < 16) return false;
-    if (rd16(d) == AXC_XML && rd16(d + 2) == 8) return true;
-    return rd16(d) == AXC_XML && rd16(d + 8) == AXC_STRING_POOL;   // odd file header size, pool next
+    if (n < 16 || rd16(d) != AXC_XML) return false;
+    const u32 h = rd16(d + 2);
+    if (h >= 8 && h + 8 <= n) return true;
+    return rd16(d + 8) == AXC_STRING_POOL;   // odd file header size, pool next
 }
 
 const char* axml_android_attr(u32 res_id) {
@@ -275,7 +276,7 @@ bool axml_parse(const u8* d, u64 n64, Arena* arena, AxmlDoc* out) {
     u32 stack[AXML_MAX_DEPTH];
     u32 last_child[AXML_MAX_DEPTH + 1];
     u32 top_last = AXML_NONE;
-    u32 depth = 0;
+    u32 depth = 0, overflow_depth = 0;
     u32 pending_ns_first = 0;
     bool have_pool = false;
     for (u32 guard = 0; pos + 8 <= n && guard < (1u << 24); ++guard) {
@@ -356,10 +357,12 @@ bool axml_parse(const u8* d, u64 n64, Arena* arena, AxmlDoc* out) {
                         last_child[depth] = AXML_NONE;
                         ++depth;
                     } else {
+                        ++overflow_depth;
                         warn("elements nested too deeply", pos);
                     }
                 } else if (type == AXC_XML_END_ELEMENT) {
-                    if (depth) --depth;
+                    if (overflow_depth) --overflow_depth;
+                    else if (depth) --depth;
                     else warn("end element without start", pos);
                 } else if (type == AXC_XML_CDATA) {
                     if (elen < 4) break;

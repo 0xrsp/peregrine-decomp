@@ -48,9 +48,15 @@ void run_flags(const InnoScript* s, const InnoLayout* l, const InnoRec& r, char*
     inno_flags_text(s, l, r, "Options", out, cap);
     const u64 wait = inno_num(s, l, r, "Wait");
     u64 n = strlen(out);
-    if (wait == 1) n += snprintf(out + n, cap - n, "%snowait", n ? " " : "");
-    if (wait == 2 && n < cap) n += snprintf(out + n, cap - n, "%swaituntilidle", n ? " " : "");
-    if (inno_num(s, l, r, "ShowCmd") == 0 && n < cap) snprintf(out + n, cap - n, "%srunhidden", n ? " " : "");
+    if (wait == 1 && n + 1 < cap) {
+        const int k = snprintf(out + n, cap - n, "%snowait", n ? " " : "");
+        if (k > 0) n = (u64)k < cap - n ? n + (u64)k : cap - 1;
+    }
+    if (wait == 2 && n + 1 < cap) {
+        const int k = snprintf(out + n, cap - n, "%swaituntilidle", n ? " " : "");
+        if (k > 0) n = (u64)k < cap - n ? n + (u64)k : cap - 1;
+    }
+    if (inno_num(s, l, r, "ShowCmd") == 0 && n + 1 < cap) snprintf(out + n, cap - n, "%srunhidden", n ? " " : "");
 }
 
 bool inno_manifest(const MfSource* src, MfDoc* doc) {
@@ -76,8 +82,10 @@ bool inno_manifest(const MfSource* src, MfDoc* doc) {
         mf_kv(doc, sec, "privileges", priv_name(inno_num(s, H, s->header, "PrivilegesRequired")));
         mf_kv(doc, sec, "compression", compress_name(s->compress));
         inno_flags_text(s, H, s->header, "ArchitecturesAllowed", buf, sizeof(buf));
+        if (!buf[0]) snprintf(buf, sizeof(buf), "%s", inno_str(s, H, s->header, "ArchitecturesAllowed"));
         if (buf[0]) mf_kv(doc, sec, "architectures", buf);
         inno_flags_text(s, H, s->header, "ArchitecturesInstallIn64BitMode", buf, sizeof(buf));
+        if (!buf[0]) snprintf(buf, sizeof(buf), "%s", inno_str(s, H, s->header, "ArchitecturesInstallIn64BitMode"));
         if (buf[0]) mf_kv(doc, sec, "64-bit mode on", buf);
         mf_kv(doc, sec, "password", s->password ? "yes" : "no");
         mf_kv(doc, sec, "encryption", s->encrypted ? "yes" : "no");
@@ -213,8 +221,8 @@ void format_value(const InnoScript* s, const InnoLayout* l, const InnoRec& r, u3
     case IF_SET: out->str = inno_flags_text(s, l, r, f.name, buf, cap); break;
     case IF_BYTES: {
         u32 n = 0;
-        for (u64 i = 0; i < v.num && i < 32 && n + 3 < cap; ++i) n += (u32)snprintf(buf + n, cap - n, "%02x", (u8)v.str[i]);
-        if (!n) buf[0] = 0;
+        for (u64 i = 0; v.str && i < v.num && i < 32 && n + 3 < cap; ++i) n += (u32)snprintf(buf + n, cap - n, "%02x", (u8)v.str[i]);
+        if (!n && cap) buf[0] = 0;
         out->str = buf;
         break;
     }

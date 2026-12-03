@@ -70,6 +70,23 @@ const char* rd_str(OcraRd* r, bool wide_len, u32* len_out) {
     return s;
 }
 
+// Real classic OCRA 1.3 NUL-terminated string (Ruby pack "Z*").
+const char* rd_str_nul(OcraRd* r, u32* len_out) {
+    const u64 rem = r->n - r->at;
+    const u64 max_len = rem < 65536 ? rem : 65536;
+    const u8* z = (const u8*)memchr(r->p + r->at, 0, (size_t)max_len);
+    if (!z) { r->bad = true; return nullptr; }
+    const char* s = (const char*)r->p + r->at;
+    const u32 l = (u32)(z - (r->p + r->at));
+    r->at += (u64)l + 1;
+    *len_out = l;
+    return s;
+}
+
+const char* rd_classic_str(OcraRd* r, bool nul_term, u32* len_out) {
+    return nul_term ? rd_str_nul(r, len_out) : rd_str(r, false, len_out);
+}
+
 struct OcraParse {
     Arena* arena;
     NodeListBuf* out;
@@ -97,7 +114,7 @@ void set_launch(OcraParse* c, const char* image, u32 il, const char* cmd, u32 cl
     c->info->launch = dup(c->arena, buf, (u32)strlen(buf));
 }
 
-bool parse_classic(OcraParse* c, const u8* p, u64 n, u64 base, u32 depth);
+bool parse_classic(OcraParse* c, const u8* p, u64 n, u64 base, u32 depth, bool nul_term);
 
 // OCRAN op stream (u8 opcodes, u32 lengths).
 bool parse_ocran(OcraParse* c, const u8* p, u64 n, u64 base) {
@@ -131,11 +148,13 @@ bool parse_ocran(OcraParse* c, const u8* p, u64 n, u64 base) {
             char buf[2048];
             buf[0] = 0;
             u32 o = 0, argc = 0;
+            buf[0] = 0;
             for (u64 i = 0; i < len && o + 2 < sizeof(buf);) {
                 u64 e = i;
                 while (e < len && a[e]) ++e;
                 if (e == i) break;
-                if (argc == 1) c->info->script = dup(c->arena, a + i, (u32)(e - i));
+                const u32 al = (u32)((e - i) < 65536 ? (e - i) : 65536);
+                if (argc == 1) c->info->script = dup(c->arena, a + i, al);
                 const u64 alen = e - i < sizeof(buf) ? e - i : sizeof(buf);
                 const int w = snprintf(buf + o, sizeof(buf) - o, "%s%.*s", o ? " " : "", (int)alen, a + i);
                 if (w > 0) o = (u32)w < sizeof(buf) - o ? o + (u32)w : (u32)sizeof(buf) - 1;
@@ -151,7 +170,7 @@ bool parse_ocran(OcraParse* c, const u8* p, u64 n, u64 base) {
     return true;
 }
 
-bool parse_classic(OcraParse* c, const u8* p, u64 n, u64 base, u32 depth) {
+bool parse_classic(OcraParse* c, const u8* p, u64 n, u64 base, u32 depth, bool nul_term) {
     OcraRd r = { p, n, 0, false };
     while (c->info->ops < OCRA_MAX_OPS) {
         c->base = base;
@@ -162,14 +181,14 @@ bool parse_classic(OcraParse* c, const u8* p, u64 n, u64 base, u32 depth) {
         switch (op) {
             case 0: return true;
             case 1: {
-                const char* s = rd_str(&r, false, &l1);
+                const char* s = rd_classic_str(&r, nul_term, &l1);
                 if (r.bad) return false;
                 node_add(c->out, s, l1, 0, 0, 0, CE_DIR, nullptr, nullptr);
                 ++c->info->dirs;
                 break;
             }
             case 2: {
-                const char* s = rd_str(&r, false, &l1);
+                const char* s = rd_classic_str(&r, nul_term, &l1);
                 const u64 size = rd_u32(&r);
                 if (r.bad || size > n - r.at) return false;
                 add_file(c, &r, s, l1, size);
@@ -177,15 +196,16 @@ bool parse_classic(OcraParse* c, const u8* p, u64 n, u64 base, u32 depth) {
                 break;
             }
             case 3: case 6: {
-                const char* img = rd_str(&r, false, &l1);
-                const char* cmd = r.bad ? nullptr : rd_str(&r, false, &l2);
+                const char* img = rd_classic_str(&r, nul_term, &l1);
+                const char* cmd = r.bad ? nullptr : rd_classic_str(&r, nul_term, &l2);
                 if (r.bad) return false;
                 set_launch(c, img, l1, cmd, l2);
                 // The script is the first argument of the command line ending in .rb / .rbw.
                 for (u32 i = 0; i + 3 <= l2; ++i) {
-                    if (cmd[i] != '.' || (cmd[i + 1] != 'r' && cmd[i + 1] != 'R')) continue;
+                    if (cmd[i] != '.' || (cmd[i + 1] != 'r' && cmd[i + 1] != 'R') ||
+                        (cmd[i + 2] != 'b' && cmd[i + 2] != 'B')) continue;
                     u32 e = i + 3;
-                    if (e < l2 && cmd[e] == 'w') ++e;
+                    if (e < l2 && (cmd[e] == 'w' || cmd[e] == 'W')) ++e;
                     if (e < l2 && cmd[e] != ' ' && cmd[e] != '"') continue;
                     u32 b = i;
                     while (b && cmd[b - 1] != ' ' && cmd[b - 1] != '"') --b;
@@ -199,7 +219,7 @@ bool parse_classic(OcraParse* c, const u8* p, u64 n, u64 base, u32 depth) {
                 if (r.bad || size > n - r.at || depth >= OCRA_MAX_DEPTH) return false;
                 DecBuf b = {};
                 const u64 want = size >= 13 ? node_rd64(p + r.at + 5) : 0;
-                const u64 cap = ct_budget_cap(want && want != ~0ull ? want : 1 * GiB);
+                const u64 cap = ct_budget_cap(want && want != ~0ull && want < 256 * MiB ? want : 256 * MiB);
                 const u8 st = lzma_alone_decode(p + r.at, size, cap, &b);
                 c->info->compressed = true;
                 if ((st != DEC_OK && st != DEC_LIMIT) || !ct_budget_charge(b.size, size)) { dec_free(&b); return false; }
@@ -208,13 +228,13 @@ bool parse_classic(OcraParse* c, const u8* p, u64 n, u64 base, u32 depth) {
                 if (b.size) memcpy(copy, b.data, b.size);
                 const u64 bn = b.size;
                 dec_free(&b);
-                if (!parse_classic(c, copy, bn, ~0ull, depth + 1)) return false;
+                if (!parse_classic(c, copy, bn, ~0ull, depth + 1, nul_term)) return false;
                 r.at += size;
                 break;
             }
             case 5: {
-                const char* k = rd_str(&r, false, &l1);
-                const char* v = r.bad ? nullptr : rd_str(&r, false, &l2);
+                const char* k = rd_classic_str(&r, nul_term, &l1);
+                const char* v = r.bad ? nullptr : rd_classic_str(&r, nul_term, &l2);
                 if (r.bad) return false;
                 add_env(c, k, l1, v, l2);
                 break;
@@ -238,6 +258,12 @@ bool ocra_probe(CtProbeIn* in, CtSpan* out) {
     if (ocra_trailer(in->file, in->size, &ops)) {
         out->data = in->file + ops;
         out->size = in->size - ops;
+        return true;
+    }
+    const u64 se = ct_pe_signed_end(in->file, in->size);
+    if (se < in->size && ocra_trailer(in->file, se, &ops)) {
+        out->data = in->file + ops;
+        out->size = se - ops;
         return true;
     }
     // Ruby Packer / Tebako: memfs mount strings in the program (detect only).
@@ -283,10 +309,25 @@ bool ocra_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, 
     NodeListBuf l;
     node_list_init(&l, arena);
     OcraParse c = { arena, &l, info, 0 };
-    const u32 first = node_rd32(d);
+    const u32 first = end >= 4 ? node_rd32(d) : 0;
     bool ok;
-    if (first >= 1 && first <= 8) {
-        ok = parse_classic(&c, d, end, 0, 0);
+    if (end >= 4 && first >= 1 && first <= 8) {
+        ok = parse_classic(&c, d, end, 0, 0, false);
+        if (!ok) {
+            // Real classic OCRA 1.3 packs strings as NUL-terminated (Z*) rather than u16 length-prefixed.
+            NodeListBuf l2;
+            node_list_init(&l2, arena);
+            OcraInfo info2 = {};
+            OcraParse c2 = { arena, &l2, &info2, 0 };
+            if (parse_classic(&c2, d, end, 0, 0, true)) {
+                node_list_free(&l);
+                l = l2;
+                *info = info2;
+                ok = true;
+            } else {
+                node_list_free(&l2);
+            }
+        }
         snprintf(out->version, sizeof(out->version), "OCRA");
     } else {
         info->ocran = true;
@@ -295,7 +336,7 @@ bool ocra_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, 
             info->compressed = true;
             DecBuf b = {};
             const u64 want = end >= 14 ? node_rd64(d + 6) : 0;
-            const u64 cap = ct_budget_cap(want && want != ~0ull ? want : 1 * GiB);
+            const u64 cap = ct_budget_cap(want && want != ~0ull && want < 256 * MiB ? want : 256 * MiB);
             const u8 st = lzma_alone_decode(d + 1, end - 1, cap, &b);
             ok = (st == DEC_OK || st == DEC_LIMIT) && ct_budget_charge(b.size, end - 1);
             u8* copy = ok ? (u8*)arena_push(arena, b.size ? b.size : 1, 16) : nullptr;

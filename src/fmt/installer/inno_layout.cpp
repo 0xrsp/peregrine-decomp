@@ -294,6 +294,12 @@ const InnoField s_run_67[] = {
     F("Verb", IF_STR), F("Description", IF_STR), COND_STRINGS, VERS, F("ShowCmd", IF_U32), F("Wait", IF_U8),
     FS("Options", 12, s_run_opts_67),
 };
+const InnoField s_location_64[] = {
+    F("FirstSlice", IF_U32), F("LastSlice", IF_U32), F("StartOffset", IF_U32), F("ChunkSuboffset", IF_U64),
+    F("OriginalSize", IF_U64), F("ChunkCompressedSize", IF_U64), FA("SHA256Sum", IF_BYTES, 32),
+    F("SourceTimeStamp", IF_U64), F("FileVersionMS", IF_U32), F("FileVersionLS", IF_U32),
+    FS("Flags", 11, s_loc_flags),
+};
 const InnoField s_location_67[] = {
     F("FirstSlice", IF_U32), F("LastSlice", IF_U32), F("StartOffset", IF_U64), F("ChunkSuboffset", IF_U64),
     F("OriginalSize", IF_U64), F("ChunkCompressedSize", IF_U64), FA("SHA256Sum", IF_BYTES, 32),
@@ -311,18 +317,24 @@ const InnoLayout s_l_file67 = L("Files", s_file_67);
 const InnoLayout s_l_icon67 = L("Icons", s_icon_67);
 const InnoLayout s_l_run67 = L("Run", s_run_67);
 const InnoLayout s_l_urun67 = L("UninstallRun", s_run_67);
+const InnoLayout s_l_location64 = L("FileLocations", s_location_64);
 const InnoLayout s_l_location67 = L("FileLocations", s_location_67);
 
+#define LISTS_64_LOC { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,     \
+                       nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &s_l_location64 }
 #define LISTS_67 { &s_l_language67, &s_l_custommsg, &s_l_permission, &s_l_type67, &s_l_component67, &s_l_task67,     \
                    &s_l_dir, &s_l_issigkey67, &s_l_file67, &s_l_icon67, &s_l_ini, &s_l_registry, &s_l_delete,         \
                    &s_l_udelete, &s_l_run67, &s_l_urun67, &s_l_location67 }
 
 // Versions are the setup-data version in the setup-0 id (5.5.9 writes 5.5.7, 5.6.1 writes 5.5.7 too, 6.0.5 writes 6.0.0,
 // 6.7.4 writes 6.7.0). Columns: options bits of shPassword / shEncryptionUsed, location flag bits (call filter,
-// encrypted, compressed), encryption header.
+// encrypted, compressed), encryption header. Rows with header == nullptr provide exact FileLocations layouts for
+// versions whose full TSetupHeader layout is not modeled (6.4.x SHA-256 + 32-bit StartOffset, 6.5-6.6 64-bit StartOffset).
 const InnoVersionLayouts s_versions[] = {
     { INNO_VER(5, 5, 7), INNO_VER(6, 0, 0), "5.5.7 - 5.6.x", &s_l_hdr55, LISTS_55, 10, 37, 4, 6, 7, false },
     { INNO_VER(6, 0, 0), INNO_VER(6, 1, 0), "6.0.x", &s_l_hdr60, LISTS_55, 10, 36, 4, 6, 7, false },
+    { INNO_VER(6, 4, 0), INNO_VER(6, 5, 0), "6.4.x", nullptr, LISTS_64_LOC, -1, -1, 4, 6, 7, true },
+    { INNO_VER(6, 5, 0), INNO_VER(6, 7, 0), "6.5.x - 6.6.x", nullptr, LISTS_67, -1, -1, 2, 3, 4, true },
     { INNO_VER(6, 7, 0), INNO_VER(6, 8, 0), "6.7.x", &s_l_hdr67, LISTS_67, 6, -1, 2, 3, 4, true },
 };
 
@@ -335,7 +347,7 @@ const char* const s_list_names[IL_COUNT] = { "languages", "custom_messages", "pe
 
 const InnoVersionLayouts* inno_layouts_for(u32 v) {
     for (const InnoVersionLayouts& l : s_versions)
-        if (v >= l.min && v < l.max) return &l;
+        if (l.header && v >= l.min && v < l.max) return &l;
     return nullptr;
 }
 

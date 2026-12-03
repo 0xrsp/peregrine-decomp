@@ -66,8 +66,9 @@ u32 enum_base(Ctx* c, u32 td, u32 depth) {
     const Il2Meta& m = c->info->meta;
     const Il2TypeDef& d = m.types[td];
     for (u32 i = 0; i < d.field_count && depth < 8; ++i) {
+        if (d.field_start < 0 || (u64)(u32)d.field_start + i >= m.field_count) continue;
         const u32 fi = (u32)d.field_start + i;
-        if (fi >= m.field_count || m.fields[fi].type < 0) continue;
+        if (m.fields[fi].type < 0) continue;
         Il2Ty ft;
         if (il2_read_type(c->info, (u32)m.fields[fi].type, &ft) && !(ft.attrs & FIELD_STATIC)) return ctype_ty(c, &ft, depth + 1);
     }
@@ -163,8 +164,9 @@ void add_fields(Ctx* c, u32 td, bool statics, u32 bias, HashMap* names) {
     const Il2Meta& m = c->info->meta;
     const Il2TypeDef& d = m.types[td];
     for (u32 i = 0; i < d.field_count && c->members.count < MAX_MEMBERS; ++i) {
+        if (d.field_start < 0 || (u64)(u32)d.field_start + i >= m.field_count) continue;
         const u32 fi = (u32)d.field_start + i;
-        if (fi >= m.field_count || m.fields[fi].type < 0) continue;
+        if (m.fields[fi].type < 0) continue;
         Il2Ty ft;
         if (!il2_read_type(c->info, (u32)m.fields[fi].type, &ft)) continue;
         if (((ft.attrs & FIELD_STATIC) != 0) != statics || (ft.attrs & FIELD_LITERAL)) continue;

@@ -17,7 +17,7 @@ struct MagicRange {
 };
 // From CPython's importlib/_bootstrap_external.py magic-number history (3.5.3+ uses 3351, 3.14.0 3627).
 const MagicRange s_magics[] = {
-    { 62061, 62131, 62131, 2, 5 }, { 62151, 62161, 62161, 2, 6 }, { 62171, 62211, 62211, 2, 7 },
+    { 62041, 62061, 62061, 2, 4 }, { 62071, 62131, 62131, 2, 5 }, { 62151, 62161, 62161, 2, 6 }, { 62171, 62211, 62211, 2, 7 },
     { 3000, 3131, 3131, 3, 0 },    { 3141, 3151, 3151, 3, 1 },    { 3160, 3180, 3180, 3, 2 },
     { 3190, 3230, 3230, 3, 3 },    { 3250, 3310, 3310, 3, 4 },    { 3320, 3351, 3351, 3, 5 },
     { 3360, 3379, 3379, 3, 6 },    { 3390, 3394, 3394, 3, 7 },    { 3400, 3413, 3413, 3, 8 },
@@ -116,6 +116,7 @@ bool pyi_scan_libname(const u8* d, u64 n, PyiVer* v) {
         u64 k = q;
         while (k < n && k - q < 8 && (is_digit(d[k]) || d[k] == '.')) ++k;
         if (k > q && d[k - 1] == '.') --k;      // "312.dll": the run took the extension's dot
+        if (k < n && (lower(d[k]) == 'm' || lower(d[k]) == 't')) ++k;   // python313t.dll, libpython3.7m.so
         auto ext = [&](const char* e) { const u64 el = strlen(e); return n - k >= el && !_strnicmp((const char*)d + k, e, el); };
         if (!(ext(".dll") || ext("_d.dll") || ext(".so") || ext(".dylib"))) continue;
         const u32 c = ++counts[x.major & 3][x.minor & 31];
@@ -252,7 +253,8 @@ PyiObj* rd_obj(MshReader* r, u32 depth) {
     const u8 code = rd_u8(r);
     if (r->bad) return nullptr;
     const u8 t = code & 0x7F;
-    const bool flag = (code & FLAG_REF) != 0;
+    const bool is_singleton = t == '0' || t == 'N' || t == 'F' || t == 'T' || t == 'S' || t == '.' || t == 'r' || t == 'R';
+    const bool flag = (code & FLAG_REF) != 0 && !is_singleton;
     u32 slot = 0xFFFFFFFFu;
     if (flag) {                                 // reserve the ref index before the children (CPython order)
         slot = r->nrefs;
@@ -261,6 +263,7 @@ PyiObj* rd_obj(MshReader* r, u32 depth) {
     PyiObj* o = nullptr;
     auto set_ref = [&]() { if (flag && o) r->refs[slot] = o; };
     const bool py2 = r->v.major == 2;
+    const bool has_intern = py2 || (r->v.major == 3 && r->v.minor < 4);
     switch (t) {
         case '0': o = new_obj(r, PYO_NULL); break;
         case 'N': o = new_obj(r, PYO_NONE); break;
@@ -315,7 +318,7 @@ PyiObj* rd_obj(MshReader* r, u32 depth) {
             if ((o = new_obj(r, py2 ? PYO_STR : PYO_BYTES))) rd_bytes(r, o, false);
             break;
         case 't':
-            if ((o = new_obj(r, PYO_STR)) && rd_bytes(r, o, false) && py2 &&
+            if ((o = new_obj(r, PYO_STR)) && rd_bytes(r, o, false) && has_intern &&
                 !push_ptr(r->arena, &r->interned, &r->ninterned, &r->cap_interned, o))
                 r->bad = true;
             break;
@@ -373,8 +376,8 @@ PyiObj* rd_obj(MshReader* r, u32 depth) {
         }
         case 'c': {
             if (!(o = new_obj(r, PYO_CODE))) break;
+            if (!rd_code(r, o, depth)) return nullptr;
             set_ref();
-            rd_code(r, o, depth);
             return r->bad ? nullptr : o;
         }
         default: r->bad = true; break;

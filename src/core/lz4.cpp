@@ -178,7 +178,7 @@ emit_last:
 }
 
 bool lz4_decompress(const u8* src, u32 src_len, u8* dst, u32 dst_len) {
-    if (dst_len == 0) return src_len == 0;
+    if (dst_len == 0) return src_len == 0 || (src && src_len == 1 && src[0] == 0);
     if (!src || !src_len || !dst) return false;
 
     const u8* ip = src;

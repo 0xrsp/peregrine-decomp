@@ -21,7 +21,7 @@ bool asar_header(const u8* d, u64 n, AsarHeader* h) {
     const u32 hs = node_rd32(d + 4);
     if (hs < 10 || hs > n - 8) return false;
     const u32 payload = node_rd32(d + 8), jl = node_rd32(d + 12);
-    if (payload != hs - 4 || !jl || jl > hs - 8) return false;
+    if (payload < 4 || payload > hs - 4 || !jl || jl > payload - 4 || jl > hs - 8) return false;
     if (d[16] != '{') return false;
     h->data_off = 8ull + hs;
     h->json_off = 16;
@@ -32,10 +32,12 @@ bool asar_header(const u8* d, u64 n, AsarHeader* h) {
 bool asar_detect(const u8* d, u64 n) {
     AsarHeader h;
     if (!asar_header(d, n, &h)) return false;
-    // {"files": as the first key, allowing whitespace.
+    // Fast path: {"files": as the first key, allowing whitespace; fallback: "files" anywhere in first 4 KiB.
     u32 i = 17;
     while (i < 16 + h.json_len && (d[i] == ' ' || d[i] == '\n' || d[i] == '\r' || d[i] == '\t')) ++i;
-    return 16 + h.json_len - i >= 8 && !memcmp(d + i, "\"files\"", 7);
+    if (16 + h.json_len - i >= 8 && !memcmp(d + i, "\"files\"", 7)) return true;
+    const u32 scan = h.json_len < 4096 ? h.json_len : 4096;
+    return node_memmem(d + 16, scan, "\"files\"", 7) != nullptr;
 }
 
 struct AsarWalk {
@@ -43,7 +45,7 @@ struct AsarWalk {
     const u8* d; u64 n;
     u64 data_off;
     NodeListBuf* out;
-    char path[1024];
+    char path[4096];
     u32 unpacked, links, bad;
 };
 
@@ -83,7 +85,9 @@ void walk(AsarWalk* w, u32 files, u32 plen, u32 depth) {
             ++w->unpacked;
             continue;
         }
-        if (!json_u64(w->j, json_get(w->j, c, "offset"), &off) || off > w->n - w->data_off ||
+        const u32 off_node = json_get(w->j, c, "offset");
+        const bool has_off = json_u64(w->j, off_node, &off);
+        if ((!has_off && !(size == 0 && off_node == JSON_NONE)) || off > w->n - w->data_off ||
             size > w->n - w->data_off - off) {
             node_add(w->out, w->path, len, size, 0, 0, CE_UNSUPPORTED, nullptr, "data outside the archive");
             ++w->bad;

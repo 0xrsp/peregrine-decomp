@@ -93,6 +93,7 @@ static void parse_lines(PdbBuild* b, const PdbChk* chks, u32 nchk, Subsection s)
 static void parse_inlinee_lines(PdbBuild* b, const PdbChk* chks, u32 nchk, Subsection s) {
     Rd r = rd_make(s.p, s.size);
     const u32 sig = rd_u32(&r);
+    if (!r.ok || (sig != 0 && sig != 1)) return;
     while (r.ok && rd_left(&r) >= 12) {
         const u32 inlinee = rd_u32(&r), chk = rd_u32(&r), line = rd_u32(&r);
         if (sig == 1) rd_skip(&r, (u64)rd_u32(&r) * 4);        // extra files
@@ -123,7 +124,7 @@ bool pdb_line_at(const Pdb* pdb, Rva rva, PdbLineInfo* out) {
         if (pdb->lines[mid].rva <= rva) lo = mid + 1;
         else hi = mid;
     }
-    for (u32 k = 0; k < 4 && lo > 0; ++k, --lo) {
+    for (u32 k = 0; k < 16 && lo > 0; ++k, --lo) {
         const PdbLine& l = pdb->lines[lo - 1];
         if (rva != l.rva && rva - l.rva >= l.size) continue;
         out->rva = l.rva;

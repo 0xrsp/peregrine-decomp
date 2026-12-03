@@ -455,15 +455,18 @@ u32 jvm_cp_text_rec(const JvmClassFile* c, const u8* d, u32 idx, char* buf, u32 
             }
             break;
         }
-        case JCP_METHOD_HANDLE:
+        case JCP_METHOD_HANDLE: {
             jvm_cp_pair(c, d, idx, &p0, &p1);
-            if ((u32)p1 == idx || jvm_cp_tag(c, p1) == JCP_METHOD_HANDLE || depth + 1 >= 8) {
-                snprintf(buf, cap, "%s #%u", jvm_ref_kind_name((u8)p0), p1);
-            } else {
+            const u8 rt = jvm_cp_tag(c, p1);
+            if ((u32)p1 != idx && depth + 1 < 8 &&
+                (rt == JCP_FIELDREF || rt == JCP_METHODREF || rt == JCP_IMETHODREF)) {
                 jvm_cp_text_rec(c, d, p1, a, sizeof(a), depth + 1);
                 snprintf(buf, cap, "%s %s", jvm_ref_kind_name((u8)p0), a);
+            } else {
+                snprintf(buf, cap, "%s #%u", jvm_ref_kind_name((u8)p0), p1);
             }
             break;
+        }
         default: break;
     }
     return (u32)strlen(buf);

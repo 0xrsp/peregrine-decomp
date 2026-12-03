@@ -265,6 +265,7 @@ static bool br_read_code(BrBits* s, BrCode* h, u32 alpha) {
         }
         static const u8 L2[2] = { 1, 1 }, L3[3] = { 1, 2, 2 }, L4A[4] = { 2, 2, 2, 2 }, L4B[4] = { 1, 2, 3, 3 };
         const u8* lv = nsym == 2 ? L2 : nsym == 3 ? L3 : br_get(s, 1) ? L4B : L4A;
+        if (br_overrun(s)) return false;
         for (u32 i = 0; i < nsym; ++i) len[syms[i]] = lv[i];
         return br_build(h, len, alpha);
     }
@@ -481,7 +482,8 @@ static u8 br_emit(BrState* S, const u8* p, u32 n) {
 
 // Static dictionary reference: word `word_id` of length `len`, transformed. Writes at most `room` bytes.
 static u8 br_dict_word(BrState* S, u32 len, u32 word_id, u64 room) {
-    if (len < 4 || len > 24 || !S->dict) return DEC_BAD;
+    if (len < 4 || len > 24) return DEC_BAD;
+    if (!S->dict) return DEC_NOMEM;
     const u32 nbits = BR_NDBITS[len];
     const u32 idx = word_id & ((1u << nbits) - 1);
     const u32 tr = word_id >> nbits;
@@ -686,6 +688,7 @@ u8 brotli_decode(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {
                 skip |= (u64)b << (8 * i);
             }
             if (nbytes) ++skip;
+            if (st != DEC_OK || br_overrun(s)) { st = DEC_BAD; break; }
             const u64 at = br_align(s);
             if (st != DEC_OK || br_overrun(s) || at > n || skip > n - at) { st = DEC_BAD; break; }
             s->pos = at + skip;

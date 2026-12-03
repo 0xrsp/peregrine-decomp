@@ -6,6 +6,7 @@
 #include "analysis/gopclntab.h"
 #include "dbg/dwarf/cursor.h"
 #include "dbg/dwarf/elf_sections.h"
+#include "core/sort.h"
 #include "core/timer.h"
 #include "core/vec.h"
 #include <stdio.h>
@@ -110,6 +111,7 @@ static const char* table_str(const GoPcln* g, u64 off, u32* len, u32 max_len = 0
 static u64 file_off(const GoPcln* g, const GoFunc* f, i32 fileno) {
     if (fileno < 0) return ~0ull;
     if (g->version == GOPCLN_12) {
+        if (fileno <= 0) return ~0ull;   // filetab[0] is the entry count
         const u64 t = g->filetab_off;
         if (t + 4 > g->size) return ~0ull;
         const u32 n = (u32)rdN(g->data + t, 4);
@@ -203,8 +205,6 @@ bool gopcln_parse(GoPcln* g, const u8* data, u64 size, u64 va, u64 text_start) {
     if (g->version == GOPCLN_12) {
         functab = 8 + ps;
         entry_size = 2ull * ps;
-        const u64 ft = functab + nfunc * entry_size + ps;
-        g->filetab_off = rdN(data + ft, 4);
     } else {
         const u32 w = g->version == GOPCLN_116 ? 2 : 3;      // first offset word
         if (g->version >= GOPCLN_118) {
@@ -220,7 +220,18 @@ bool gopcln_parse(GoPcln* g, const u8* data, u64 size, u64 va, u64 text_start) {
     }
     g->functab_off = functab;
     const u32 esz = (u32)entry_size / 2;
-    if (functab > size || (size - functab) / entry_size < nfunc + 1) { snprintf(g->warnings, sizeof(g->warnings), "functab outside the table"); return false; }
+    if (functab > size || nfunc > (size - functab) / entry_size || size - functab - nfunc * entry_size < esz) {
+        snprintf(g->warnings, sizeof(g->warnings), "functab outside the table");
+        return false;
+    }
+    if (g->version == GOPCLN_12) {
+        const u64 ft = functab + nfunc * entry_size + ps;
+        if (ft + 4 > size) {
+            snprintf(g->warnings, sizeof(g->warnings), "filetab offset outside the table");
+            return false;
+        }
+        g->filetab_off = rdN(data + ft, 4);
+    }
     const u64 entry_base = g->version >= GOPCLN_118 ? g->text_start : 0;
     const u64 func_base = g->version == GOPCLN_12 ? 0 : functab;     // _func offsets are relative to this
     const u64 pc_base = g->version == GOPCLN_12 ? 0 : g->pctab_off;  // pc-value offsets are relative to this
@@ -247,6 +258,7 @@ bool gopcln_parse(GoPcln* g, const u8* data, u64 size, u64 va, u64 text_start) {
     Pool pool = {};
     vec_push(&pool.s, '\0');
     u32 n = 0, bad = 0;
+    bool unsorted = false;
     for (u64 i = 0; i < nfunc && funcs && !pool.oom; ++i) {
         const u8* e = data + functab + i * entry_size;
         GoFunc f = {};
@@ -280,10 +292,15 @@ bool gopcln_parse(GoPcln* g, const u8* data, u64 size, u64 va, u64 text_start) {
             const u64 fo2 = file_off(g, &f, v);
             if (fo2 != ~0ull) f.file = pool_add_cached(&pool, g, fo2, MAX_FUNC_NAME);
         }
-        if (n && f.entry < funcs[n - 1].entry) ++bad;         // must be sorted
+        if (n && f.entry < funcs[n - 1].entry) { ++bad; unsorted = true; }         // must be sorted
         funcs[n++] = f;
     }
     if (!funcs || pool.oom) { pool_free(&pool); arena_free(&g->arena); *g = {}; return false; }
+    if (unsorted && n > 1) {
+        GoFunc* tmp = (GoFunc*)malloc((size_t)n * sizeof(GoFunc));
+        if (tmp) radix_sort(funcs, tmp, n, [](const GoFunc& x) { return x.entry; });
+        free(tmp);
+    }
     g->funcs = funcs;
     g->func_count = n;
     g->strs_size = pool.s.count;
@@ -413,16 +430,22 @@ u32 go_type_names(GoPcln* g, const GoModuledata* md, const u8* file, u64 size) {
         const u8 tflag = hdr[2 * ps + 4];
         const i32 str = (i32)rdN(hdr + 4 * ps + 8, 4);
         const u64 na = md->types + (u64)(i64)str;
-        u8 nh[4];
-        if (!dwarf_file_read_va(file, size, na, nh, 3)) continue;
+        u8 nh[6] = {};
+        u32 nh_len = 6;
+        while (nh_len >= 2 && !dwarf_file_read_va(file, size, na, nh, nh_len)) --nh_len;
+        if (nh_len < 2) continue;
         // Go 1.17+: flags, uvarint length; 1.16: flags, big-endian u16 length (1.16 / 1.17 share the table
         // magic: a zero high byte means the old form).
-        u32 len, skip;
+        u32 len = 0, skip = 0;
         if (g->version >= GOPCLN_118 || nh[1] != 0) {
-            len = nh[1] & 0x7F;
-            skip = 2;
-            if (nh[1] & 0x80) { len |= (u32)(nh[2] & 0x7F) << 7; skip = 3; }
+            u32 j = 1;
+            for (u32 shift = 0; shift < 35 && j < nh_len; shift += 7, ++j) {
+                len |= (u32)(nh[j] & 0x7F) << shift;
+                if (!(nh[j] & 0x80)) { skip = j + 1; break; }
+            }
+            if (!skip) continue;
         } else {
+            if (nh_len < 3) continue;
             len = (u32)nh[1] << 8 | nh[2];
             skip = 3;
         }

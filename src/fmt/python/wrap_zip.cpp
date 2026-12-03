@@ -23,7 +23,7 @@ static bool zip_base(const u8* d, u64 n, u64* base) {
             *base = 0;
             return true;
         }
-        if (cd_size > p || cd_off > p - cd_size) return false;
+        if (cd_size > p || cd_off > p - cd_size) continue;
         *base = p - cd_size - cd_off;
         return true;
     }
@@ -100,11 +100,20 @@ static bool cxf_names(const ContainerList* l) {
 // A zip whose directory is in the overlay; offset 0 may be the file start (absolute offsets) or the zip's start.
 // cxf_list rejects zips without cx_Freeze's startup modules.
 static bool cxf_probe(CtProbeIn* in, CtSpan* out) {
-    u64 base;
-    if (in->overlay_off >= in->size || !zip_base(in->file, in->size, &base) || base >= in->size) return false;
-    out->data = in->file + base;
-    out->size = in->size - base;
-    return true;
+    if (in->overlay_off >= in->size) return false;
+    const u64 ends[2] = { ct_pe_signed_end(in->file, in->size), in->size };
+    for (u32 i = 0; i < 2; ++i) {
+        const u64 end = ends[i];
+        if (i && end == ends[0]) continue;
+        if (end <= in->overlay_off) continue;
+        u64 base;
+        if (zip_base(in->file, end, &base) && base < end) {
+            out->data = in->file + base;
+            out->size = end - base;
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool cxf_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {

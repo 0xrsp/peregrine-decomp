@@ -5,6 +5,7 @@
 // read from the image is bounds-checked; malformed tables end the parse of that table with a warning.
 #include "analysis/nativeaot.h"
 #include "core/arena.h"
+#include "core/hashmap.h"
 #include "core/sort.h"
 #include "core/vec.h"
 #include "fmt/image.h"
@@ -24,10 +25,10 @@ constexpr u32 MAX_TYPE_VISITS = 256;
 // Handle types of the native-format metadata (NativeFormatReaderCommonGen.cs, same values in .NET 8 / 9 / 10 for
 // the records read here).
 enum NaoHandleType : u32 {
-    NH_BYREF_SIG = 0x02, NH_ARRAY_SIG = 0x01, NH_CONST_STRING = 0x1A, NH_METHOD_TYPE_VAR = 0x2C,
-    NH_NAMESPACE_DEF = 0x2F, NH_NAMESPACE_REF = 0x30, NH_POINTER_SIG = 0x32, NH_SZARRAY_SIG = 0x37,
-    NH_SCOPE_DEF = 0x38, NH_SCOPE_REF = 0x39, NH_TYPE_DEF = 0x3A, NH_TYPE_INST = 0x3C, NH_TYPE_REF = 0x3D,
-    NH_TYPE_SPEC = 0x3E, NH_TYPE_VAR = 0x3F,
+    NH_ARRAY_SIG = 0x01, NH_BYREF_SIG = 0x02, NH_CONST_STRING = 0x1A, NH_FNPTR_SIG = 0x22,
+    NH_METHOD_TYPE_VAR = 0x2C, NH_MODIFIED_TYPE = 0x2E, NH_NAMESPACE_DEF = 0x2F, NH_NAMESPACE_REF = 0x30,
+    NH_POINTER_SIG = 0x32, NH_SZARRAY_SIG = 0x37, NH_SCOPE_DEF = 0x38, NH_SCOPE_REF = 0x39,
+    NH_TYPE_DEF = 0x3A, NH_TYPE_INST = 0x3C, NH_TYPE_REF = 0x3D, NH_TYPE_SPEC = 0x3E, NH_TYPE_VAR = 0x3F,
 };
 
 struct Mem {
@@ -211,6 +212,14 @@ void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth, u32* budget) {
             md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
             sb_put(s, "&", 1);
             return;
+        case NH_MODIFIED_TYPE:
+            md_u(m, &o);                            // isOptional
+            md_u(m, &o);                            // modifierType
+            md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
+            return;
+        case NH_FNPTR_SIG:
+            sb_str(s, "delegate*");
+            return;
         case NH_TYPE_VAR:
         case NH_METHOD_TYPE_VAR: {
             char t[16];
@@ -323,23 +332,34 @@ u8 dotnet_of(u16 rtr_major) {
 // 9) or NUL (.NET 10), in the read-only data.
 void find_version(Ctx* c) {
     NaoInfo* n = c->n;
-    if (!n->dotnet) return;
-    char want[8];
-    const int wl = snprintf(want, sizeof(want), "%u.", n->dotnet);
+    char want[8] = {};
+    const int wl = n->dotnet ? snprintf(want, sizeof(want), "%u.", n->dotnet) : 0;
     const Image* img = c->img;
     for (u32 s = 0; s < img->seg_count && !n->version[0]; ++s) {
         const Segment* seg = &img->segs[s];
         if (!seg_has_file_data(seg) || (seg->flags & SEG_WRITE)) continue;
         const u64 end64 = (u64)seg->rva + (seg->file_size < seg->vsize ? seg->file_size : seg->vsize);
         const Rva end = (Rva)(end64 < img->mem_size ? end64 : img->mem_size);
-        for (Rva r = seg->rva + 1; r + (u32)wl + 4 < end; ++r) {
+        for (Rva r = seg->rva + 1; r + 6 < end; ++r) {
             const u8* p = img->mem + r;
-            if (p[0] != (u8)want[0] || memcmp(p, want, (size_t)wl)) continue;
+            u32 k = 0, dots = 0;
+            if (wl) {
+                if (r + (u32)wl + 4 >= end || p[0] != (u8)want[0] || memcmp(p, want, (size_t)wl)) continue;
+                k = (u32)wl;
+                dots = 1;
+            } else {
+                if (p[0] < '1' || p[0] > '9') continue;
+                u32 maj = 0;
+                while (k < 2 && r + k < end && p[k] >= '0' && p[k] <= '9') maj = maj * 10 + (p[k++] - '0');
+                if (maj < 7 || maj > 30 || r + k >= end || p[k] != '.') continue;
+                ++k;
+                dots = 1;
+            }
             const u8 prev = p[-1];
             if ((prev >= '0' && prev <= '9') || prev == '.' || (prev >= 'A' && prev <= 'z')) continue;
-            u32 k = (u32)wl, dots = 1;
             while (r + k < end && k < 24 && ((p[k] >= '0' && p[k] <= '9') || p[k] == '.')) dots += p[k++] == '.';
-            if (dots != 2 || p[k - 1] == '.' || r + k >= end || (p[k] != '+' && p[k] != 0)) continue;
+            if (dots != 2 || p[k - 1] == '.' || r + k >= end) continue;
+            if (wl ? (p[k] != '+' && p[k] != 0) : (p[k] != '+')) continue;
             memcpy(n->version, p, k);
             n->version[k] = 0;
             break;
@@ -409,8 +429,9 @@ bool read_mt(const Ctx* c, Rva r, bool strict, NaoMethodTable* out) {
     if (end > m.size) return false;
     u64 rel = 0;
     memcpy(&rel, m.mem + r + 8, m.ptr);
-    const Rva related = rdptr(m, r + 8);
-    if (rel && related == RVA_NONE) return false;
+    const bool is_fnptr = (flags & NAO_MT_KIND_MASK) == 0x00010000u;
+    const Rva related = is_fnptr ? RVA_NONE : rdptr(m, r + 8);
+    if (!is_fnptr && rel && related == RVA_NONE) return false;
     if (strict && !slots) return false;
     // Vtable slots point at code; generic types also keep their dictionary pointer there (data).
     const Rva vt = r + mt_header(m);
@@ -457,14 +478,14 @@ void sort_mts(Vec<NaoMethodTable>* v) {
 }
 
 // Adds r (and, transitively, its related type and interfaces) when it reads as a MethodTable.
-void add_mt_closure(Ctx* c, Vec<NaoMethodTable>* known, Rva r) {
+void add_mt_closure(Ctx* c, Vec<NaoMethodTable>* known, HashMap* seen, Rva r) {
     Vec<Rva> work = {};
     vec_push(&work, r);
     for (u32 guard = 0; work.count && guard < 1u << 20; ++guard) {
         const Rva x = work.data[--work.count];
-        bool dup = false;
-        for (u32 i = 0; i < known->count && !dup; ++i) dup = known->data[i].rva == x;   // small sets; sorted later
-        if (dup) continue;
+        u32 dummy;
+        if (x == RVA_NONE || hm_get(seen, x, &dummy)) continue;
+        hm_put(seen, x, 1);
         NaoMethodTable mt;
         if (!read_mt(c, x, false, &mt)) continue;
         vec_push(known, mt);
@@ -565,7 +586,7 @@ void read_type_map(Ctx* c) {
             ++q;                                    // low byte of the hash code
             const u8* at = base + q;
             i32 delta;
-            const u32 n = q < e ? nao_read_signed(at, pend, &delta) : 0;
+            const u32 n = q < e ? nao_read_signed(at, base + e, &delta) : 0;
             if (!n) break;
             q += n;
             const i64 entry = (at - p) + (i64)delta;
@@ -584,6 +605,8 @@ void read_type_map(Ctx* c) {
 // Handle layout of the metadata: from the module-header version, confirmed on the type map's tokens.
 void setup_metadata(Ctx* c) {
     const NaoSection* s = nao_section(c->n, nao_blob_section(NAO_BLOB_METADATA));
+    if (!s || s->size < 8 || s->start + s->size > c->m.size)
+        s = nao_section(c->n, nao_blob_section(NAO_BLOB_STACKTRACE_METADATA));
     if (!s || s->size < 8 || s->start + s->size > c->m.size) return;
     u32 sig;
     rd32(c->m, s->start, &sig);
@@ -834,7 +857,8 @@ const char* nao_section_name(i32 id) {
 bool nao_open(NaoInfo* n, Arena* arena, Image* img) {
     *n = {};
     n->debug_header = n->rtr = n->hydrated = n->string_mt = RVA_NONE;
-    if (img->format != FMT_PE || (img->arch != ARCH_X64 && img->arch != ARCH_X86) || !img->mem) return false;
+    if ((img->format != FMT_PE && img->format != FMT_ELF && img->format != FMT_MACHO) ||
+        (img->arch != ARCH_X64 && img->arch != ARCH_X86) || !img->mem) return false;
     Ctx c = {};
     c.n = n;
     c.arena = arena;
@@ -864,8 +888,10 @@ bool nao_open(NaoInfo* n, Arena* arena, Image* img) {
     read_type_map(&c);
     setup_metadata(&c);
     // MethodTables: frozen objects' types, the type map, their bases / interfaces, then the strict scan.
-    if (n->string_mt != RVA_NONE) add_mt_closure(&c, &c.mts, n->string_mt);
-    for (u32 i = 0; i < c.map.count; ++i) add_mt_closure(&c, &c.mts, c.map.data[i].mt);
+    HashMap seen_mts = {};
+    if (n->string_mt != RVA_NONE) add_mt_closure(&c, &c.mts, &seen_mts, n->string_mt);
+    for (u32 i = 0; i < c.map.count; ++i) add_mt_closure(&c, &c.mts, &seen_mts, c.map.data[i].mt);
+    hm_free(&seen_mts);
     sort_mts(&c.mts);
     scan_mts(&c, &c.mts);
     name_types(&c, &c.mts);

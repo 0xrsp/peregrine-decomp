@@ -86,7 +86,7 @@ u32 dw_intern(DwBuild* b, const char* s, u32 len) {
 u32 dw_intern_sec(DwBuild* b, u8 sec, const DwarfSections* secs, u64 off) {
     const DwSection* s = &secs->sec[sec];
     if (!s->data || off >= s->size) return 0;
-    const u64 key = (u64)(sec + 1) << 56 | (u64)(b->dwo_index & 0xFF) << 48 | (off & 0xFFFFFFFFFFFFull);
+    const u64 key = dw_map_key((u64)(sec + 1) << 56, b->dwo_index, off);
     u32 v;
     if (dw_map_get(b, key, &v)) return v;
     const u8* p = s->data + off;
@@ -115,7 +115,7 @@ u32 dw_attr_str(DwBuild* b, const Unit* u, const Attr* a) {
     case AC_STRX: {
         const DwSection* so = &u->secs->sec[DWS_STR_OFFSETS];
         const u64 off = u->str_offsets_base + a->u * u->offset_size;
-        if (!so->data || a->u > so->size || off > so->size || so->size - off < u->offset_size) return 0;
+        if (!so->data || a->u > so->size || off < u->str_offsets_base || off > so->size || so->size - off < u->offset_size) return 0;
         Cur c = cur_make(so->data + off, u->offset_size);
         return dw_intern_sec(b, DWS_STR, u->secs, cur_uN(&c, u->offset_size));
     }
@@ -127,7 +127,7 @@ u32 dw_attr_str(DwBuild* b, const Unit* u, const Attr* a) {
 
 // Returns the AbbrevSet index for the table at `off`, parsing it on first use; DW_NONE if unreadable.
 static u32 abbrev_set(DwBuild* b, const DwarfSections* secs, u64 off) {
-    const u64 key = DW_MAP_ABBREV | (u64)(b->dwo_index & 0xFF) << 48 | (off & 0xFFFFFFFFFFFFull);
+    const u64 key = dw_map_key(DW_MAP_ABBREV, b->dwo_index, off);
     u32 cached;
     if (dw_map_get(b, key, &cached)) return cached;
     const DwSection* s = &secs->sec[DWS_ABBREV];
@@ -146,14 +146,14 @@ static u32 abbrev_set(DwBuild* b, const DwarfSections* secs, u64 off) {
         for (;;) {
             const u64 at = cur_uleb(&c), form = cur_uleb(&c);
             if (c.bad || (at == 0 && form == 0)) break;
+            if (ab.spec_count >= 4096) { dw_warn(b->d, "abbreviation with too many attributes"); return DW_NONE; }
             AttrSpec sp = {};
             sp.at = at > 0xFFFF ? 0 : (u16)at;
             sp.form = form > 0xFFFF ? 0 : (u16)form;
             if (form == DW_FORM_implicit_const) sp.implicit = cur_sleb(&c);
-            if (ab.spec_count < 0xFFFF && !vec_push(&b->specs, sp)) { b->oom = true; return DW_NONE; }
+            if (!vec_push(&b->specs, sp)) { b->oom = true; return DW_NONE; }
             ++ab.spec_count;
         }
-        if (ab.spec_count == 0xFFFF) { dw_warn(b->d, "abbreviation with too many attributes"); }
         if (!vec_push(&b->abbrevs, ab)) { b->oom = true; return DW_NONE; }
         if (ab.code != set.count + 1) set.dense = false;
         ++set.count;
@@ -898,7 +898,12 @@ static void walk_section(DwBuild* b, const DwarfSections* secs, u8 sec, u64 key_
         u.sec = sec;
         u.split = split;
         const u64 die = unit_header(s->data, s->size, off, sec, &u);
-        if (!die) { dw_warn(b->d, "bad unit header at 0x%llx in %s", (unsigned long long)off, dwarf_section_name(sec)); ++b->d->stats.bad_units; break; }
+        if (!die) {
+            dw_warn(b->d, "bad unit header at 0x%llx in %s", (unsigned long long)off, dwarf_section_name(sec));
+            ++b->d->stats.bad_units;
+            if (u.end > off && u.end <= s->size) { off = u.end; continue; }
+            break;
+        }
         ++n;
         u.abbrevs = abbrev_set(b, secs, u.abbrev_off);
         if (u.abbrevs == DW_NONE) { dw_warn(b->d, "bad abbreviation offset"); ++b->d->stats.bad_units; }

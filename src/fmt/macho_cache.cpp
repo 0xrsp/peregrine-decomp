@@ -237,23 +237,48 @@ static void slide_chain(DyldCache* c, const CacheMap& m, u64 page, u32 page_size
 }
 
 static void apply_slide(DyldCache* c, u64 va, u64 len, u8* dst) {
-    if (len > ~0ull - va) return;
+    if (!len || len > ~0ull - va) return;
     u32 chains = 0;
     u64 steps = 0;
     for (u32 mi = 0; mi < c->nmaps && chains < MAX_SLIDE_CHAINS && steps < MAX_SLIDE_STEPS; ++mi) {
         const CacheMap& m = c->maps[mi];
-        if (!m.slide_size || va >= m.addr + m.size || va + len <= m.addr) continue;
+        if (!m.slide_size || !m.size || m.size > ~0ull - m.addr || va >= m.addr + m.size || va + len <= m.addr) continue;
         const u8* si = c->files[m.file].d + m.slide_off;
         const u64 ss = m.slide_size;
-        if (ss < 40 || rd32(si) != 2) continue;                 // v1 (old) / v3+ (arm64e): not for x86
+        if (ss < 4) continue;
+        const u32 ver = rd32(si);
+        const u64 lo = (va > m.addr ? va : m.addr) - m.addr;
+        const u64 hi = (va + len < m.addr + m.size ? va + len : m.addr + m.size) - m.addr;
+        if (ver == 1) {                                         // v1 (older macOS x86 / x86_64): 4 KiB page bitmap
+            if (ss < 24) continue;
+            const u32 toc_off = rd32(si + 4), toc_n = rd32(si + 8);
+            const u32 ent_off = rd32(si + 12), ent_n = rd32(si + 16), ent_sz = rd32(si + 20);
+            if (ent_sz == 0 || ent_sz > 128 || (u64)toc_off + (u64)toc_n * 2 > ss ||
+                (u64)ent_off + (u64)ent_n * ent_sz > ss)
+                continue;
+            const u32 ps = 4096;
+            for (u64 page = lo / ps; page * ps < hi && page < toc_n; ++page) {
+                const u16 idx = rd16(si + toc_off + page * 2);
+                if (idx >= ent_n) continue;
+                const u8* bm = si + ent_off + (u64)idx * ent_sz;
+                for (u32 b = 0; b < ent_sz; ++b) {
+                    if (!bm[b]) continue;
+                    for (u32 bit = 0; bit < 8; ++bit) {
+                        if (!(bm[b] & (1u << bit))) continue;
+                        const u64 loc = m.addr + page * ps + (u64)(b * 8 + bit) * 4;
+                        if (loc >= va && loc - va + (c->is64 ? 8 : 4) <= len) vec_push(&c->sites, loc);
+                    }
+                }
+            }
+            continue;
+        }
+        if (ss < 40 || ver != 2) continue;                      // v3+ (arm64e): not for x86
         const u32 page_size = rd32(si + 4), starts_off = rd32(si + 8), starts_n = rd32(si + 12);
         const u32 extras_off = rd32(si + 16), extras_n = rd32(si + 20);
         const u64 delta_mask = rd64(si + 24), value_add = rd64(si + 32);
         if (page_size < 0x1000 || page_size > 0x10000 || (page_size & (page_size - 1)) || ctz64(delta_mask) < 2 ||
             ctz64(delta_mask) >= 64 || (u64)starts_off + (u64)starts_n * 2 > ss || (u64)extras_off + (u64)extras_n * 2 > ss)
             continue;
-        const u64 lo = (va > m.addr ? va : m.addr) - m.addr;
-        const u64 hi = (va + len < m.addr + m.size ? va + len : m.addr + m.size) - m.addr;
         for (u64 page = lo / page_size; page * page_size < hi && page < starts_n && chains < MAX_SLIDE_CHAINS && steps < MAX_SLIDE_STEPS; ++page) {
             const u16 st = rd16(si + starts_off + page * 2);
             if (st == 0x4000) continue;                              // DYLD_CACHE_SLIDE_PAGE_ATTR_NO_REBASE
@@ -317,7 +342,7 @@ static void collect_pieces(u8* cmd, u32 cmdid, u32 cs, bool is64, Piece* pieces,
     auto add = [&](u32 field, u64 size) {
         if (*np < MAX_PIECES) pieces[(*np)++] = { field, size, nullptr, 0 };
     };
-    auto zero = [&](u32 at) { memset(cmd + at, 0, 8); };
+    auto zero = [&](u32 at) { if (at + 8 <= cs) memset(cmd + at, 0, 8); };
     switch (cmdid) {
         case 0x2:                                  // LC_SYMTAB
             if (cs < 24) break;
@@ -417,21 +442,16 @@ DyldCache* macho_cache_extract(const u8* data, u64 size, const LoadOptions* opts
     }
     // Linkedit offsets are relative to __LINKEDIT's file offset: map them through its vmaddr.
     u64 total = 0;
+    bool overflow = false;
     for (u32 i = 0; i < ns; ++i) {
         if (segs[i].linkedit) continue;
-        if (segs[i].filesize > MAX_THIN) {
-            snprintf(err, err_cap, "%s is too large to extract", *path);
-            free(scratch); macho_cache_free(c); return nullptr;
-        }
+        if (segs[i].filesize > MAX_THIN) { overflow = true; break; }
         const u64 aligned = (segs[i].filesize + 15) & ~15ull;
-        if (aligned < segs[i].filesize || aligned > MAX_THIN - total) {
-            snprintf(err, err_cap, "%s is too large to extract", *path);
-            free(scratch); macho_cache_free(c); return nullptr;
-        }
+        if (aligned < segs[i].filesize || aligned > MAX_THIN - total) { overflow = true; break; }
         total += aligned;
     }
     u32 lost = 0;
-    for (u32 k = 0; k < np; ++k) {
+    for (u32 k = 0; k < np && !overflow; ++k) {
         Piece& pc = pieces[k];
         if (pc.off_field > sizeofcmds || sizeofcmds - pc.off_field < 4) { pc.size = 0; continue; }
         const u32 fo = rd32(scratch + pc.off_field);
@@ -443,18 +463,12 @@ DyldCache* macho_cache_extract(const u8* data, u64 size, const LoadOptions* opts
             pc.src = c->files[0].d + fo;   // no __LINKEDIT: main-file offsets
         }
         if (!pc.src) { ++lost; pc.size = 0; continue; }
-        if (pc.size > MAX_THIN) {
-            snprintf(err, err_cap, "%s is too large to extract", *path);
-            free(scratch); macho_cache_free(c); return nullptr;
-        }
+        if (pc.size > MAX_THIN) { overflow = true; break; }
         const u64 aligned = (pc.size + 7) & ~7ull;
-        if (aligned < pc.size || aligned > MAX_THIN - total) {
-            snprintf(err, err_cap, "%s is too large to extract", *path);
-            free(scratch); macho_cache_free(c); return nullptr;
-        }
+        if (aligned < pc.size || aligned > MAX_THIN - total) { overflow = true; break; }
         total += aligned;
     }
-    if (total > MAX_THIN) { snprintf(err, err_cap, "%s is too large to extract", *path); free(scratch); macho_cache_free(c); return nullptr; }
+    if (overflow || total > MAX_THIN) { snprintf(err, err_cap, "%s is too large to extract", *path); free(scratch); macho_cache_free(c); return nullptr; }
     u8* out = (u8*)arena_push(arena, total + 16, 16);
     if (!out) { snprintf(err, err_cap, "out of memory"); free(scratch); macho_cache_free(c); return nullptr; }
 
@@ -554,12 +568,13 @@ static void local_symbols(MachoLoader* L, DyldCache* c) {
     const u8* info = f.d + lso;
     const u32 nl_off = rd32(info), nl_n = rd32(info + 4), str_off = rd32(info + 8), str_size = rd32(info + 12);
     const u32 ent_off = rd32(info + 16), ent_n = rd32(info + 20);
-    const u32 esz = c->split ? 16 : 12, nlsz = L->is64 ? 16 : 12;
+    const bool wide = c->split || c->symbols >= 0;
+    const u32 esz = wide ? 16 : 12, nlsz = L->is64 ? 16 : 12;
     if ((u64)nl_off + (u64)nl_n * nlsz > lss || (u64)str_off + str_size > lss || (u64)ent_off + (u64)ent_n * esz > lss) return;
-    const u64 key = c->split ? c->image_addr - c->base : c->image_file_off;
+    const u64 key = wide ? c->image_addr - c->base : c->image_file_off;
     for (u32 i = 0; i < ent_n; ++i) {
         const u8* e = info + ent_off + (u64)i * esz;
-        const u64 dylib = c->split ? rd64(e) : rd32(e);
+        const u64 dylib = wide ? rd64(e) : rd32(e);
         if (dylib != key) continue;
         const u32 first = rd32(e + esz - 8), n = rd32(e + esz - 4);
         if (first > nl_n || n > nl_n - first) return;

@@ -198,10 +198,21 @@ bool read_block(const u8* d, u64 n, u64 off, u64 want_cap, Arena* a, const u8** 
     if (!compressed) { *out = raw; *out_n = rn; return true; }
     DecBuf b = {};          // stays empty when the block is too short to decode (was read uninitialized)
     const u64 cap = ct_budget_cap(want_cap);
-    u8 st = rn >= 5 ? lzma_raw_decode(raw, raw + 5, rn - 5, ~0ull, cap, &b) : (u8)DEC_BAD;
-    if ((st == DEC_BAD || st == DEC_NOMEM) && !b.size) {
-        dec_free(&b);
+    const bool looks_zlib = rn >= 2 && (raw[0] & 0x0F) == 8 && (raw[0] >> 4) <= 7 &&
+                            ((((u32)raw[0] << 8) | raw[1]) % 31) == 0;
+    u8 st = DEC_BAD;
+    if (looks_zlib) {
         st = zlib_decode(raw, rn, cap, &b);          // Inno < 4.1.6
+        if (st != DEC_OK && st != DEC_NOMEM && rn >= 5) {
+            dec_free(&b);
+            st = lzma_raw_decode(raw, raw + 5, rn - 5, ~0ull, cap, &b);
+        }
+    } else {
+        st = rn >= 5 ? lzma_raw_decode(raw, raw + 5, rn - 5, ~0ull, cap, &b) : (u8)DEC_BAD;
+        if ((st == DEC_BAD || st == DEC_NOMEM) && !b.size) {
+            dec_free(&b);
+            st = zlib_decode(raw, rn, cap, &b);
+        }
     }
     if (!ct_budget_charge(b.size, rn) || (st == DEC_NOMEM) || !b.size) {
         dec_free(&b);
@@ -218,7 +229,7 @@ bool read_block(const u8* d, u64 n, u64 off, u64 want_cap, Arena* a, const u8** 
 }
 
 bool find_table(const u8* d, u64 n, InnoScript* s) {
-    for (u64 i = 0; i + 64 <= n; ++i) {
+    for (u64 i = 0; i + 44 <= n; ++i) {
         if (d[i] != 'r' || memcmp(d + i, LDR_ID, 12)) continue;
         const u8* t = d + i + 12;
         const u32 ver = rd32(t);
@@ -281,15 +292,38 @@ void untransform_calls(u8* p, u64 n, u64 block) {
     }
 }
 
+u8 try_chunk_codec(u8 method, const u8* src, u64 n, u64 cap, DecBuf* b) {
+    *b = {};
+    switch (method) {
+    case 1: return zlib_decode(src, n, cap, b);
+    case 2: return bzip2_decode(src, n, cap, b);
+    case 3: return n >= 5 ? lzma_raw_decode(src, src + 5, n - 5, ~0ull, cap, b) : (u8)DEC_BAD;
+    case 4: return n >= 1 ? lzma2_decode(src[0], src + 1, n - 1, cap, b) : (u8)DEC_BAD;
+    default: return DEC_BAD;
+    }
+}
+
 bool decode_chunk(const InnoScript* s, const u8* src, u64 n, u64 cap, DecBuf* b) {
     *b = {};
     u8 st = DEC_BAD;
-    switch (s->compress) {
-    case 1: st = zlib_decode(src, n, cap, b); break;
-    case 2: st = bzip2_decode(src, n, cap, b); break;
-    case 3: st = n >= 5 ? lzma_raw_decode(src, src + 5, n - 5, ~0ull, cap, b) : (u8)DEC_BAD; break;
-    case 4: st = n >= 1 ? lzma2_decode(src[0], src + 1, n - 1, cap, b) : (u8)DEC_BAD; break;
-    default: break;
+    if (s->compress >= 1 && s->compress <= 4) {
+        st = try_chunk_codec(s->compress, src, n, cap, b);
+    } else if (s->compress == 0 && n >= 2) {
+        // Unknown setup-data version (header not parsed): auto-detect codec from chunk header bytes.
+        u8 order[4] = { 4, 3, 1, 2 };
+        if ((src[0] & 0x0F) == 8 && (src[0] >> 4) <= 7 && ((((u32)src[0] << 8) | src[1]) % 31) == 0) {
+            order[0] = 1; order[1] = 4; order[2] = 3; order[3] = 2;
+        } else if (n >= 4 && src[0] == 'B' && src[1] == 'Z' && src[2] == 'h' && src[3] >= '1' && src[3] <= '9') {
+            order[0] = 2; order[1] = 4; order[2] = 3; order[3] = 1;
+        } else if (n >= 5 && src[0] == 0x5D && src[1] == 0 && src[2] == 0) {
+            order[0] = 3; order[1] = 4; order[2] = 1; order[3] = 2;
+        }
+        for (u32 k = 0; k < 4; ++k) {
+            dec_free(b);
+            st = try_chunk_codec(order[k], src, n, cap, b);
+            if (st == DEC_OK || (st == DEC_LIMIT && b->size > 0)) break;
+            if (st == DEC_NOMEM) break;
+        }
     }
     if (!ct_budget_charge(b->size, n)) return false;
     return st != DEC_NOMEM && b->size > 0;
@@ -349,6 +383,8 @@ void parse_locations(InnoScript* s, const u8* b1, u64 n1, Arena* a) {
         InnoRec& rr = s->lists[IL_LOCATION][k];
         if (!read_record(&r, L, s->unicode, a, &rr)) break;
         InnoLocation& lo = s->locs[k];
+        lo.first_slice = (u32)inno_num(s, L, rr, "FirstSlice");
+        lo.last_slice = (u32)inno_num(s, L, rr, "LastSlice");
         lo.start = inno_num(s, L, rr, "StartOffset");
         lo.suboffset = inno_num(s, L, rr, "ChunkSuboffset");
         lo.size = inno_num(s, L, rr, "OriginalSize");
@@ -553,7 +589,8 @@ bool inno_file_bytes(const InnoScript* s, u32 i, Arena* a, u64 cap, const u8** o
     if (f.location == 0xFFFFFFFFu) {        // setup.e32
         const u8* b;
         u64 bn, next;
-        if (!read_block(s->file, s->file_size, s->off_exe, s->size_exe ? s->size_exe : MAX_BLOCK, a, &b, &bn, &next, err, err_cap))
+        const u64 exe_cap = (s->size_exe && s->size_exe < MAX_BLOCK) ? s->size_exe : MAX_BLOCK;
+        if (!read_block(s->file, s->file_size, s->off_exe, exe_cap, a, &b, &bn, &next, err, err_cap))
             return false;
         u8* o = (u8*)b;
         // CRCEXE covers the original program: check it with the call filter undone, else as stored.
@@ -571,9 +608,20 @@ bool inno_file_bytes(const InnoScript* s, u32 i, Arena* a, u64 cap, const u8** o
     }
     const InnoLocation& lo = s->locs[f.location];
     if (lo.flags & ILF_ENCRYPTED) { snprintf(err, err_cap, "encrypted (password needed)"); return false; }
+    if (s->off1 > s->file_size || lo.start > s->file_size - s->off1) {
+        snprintf(err, err_cap, (lo.first_slice || lo.last_slice) ? "multi-disk slice not embedded"
+                                                                 : "chunk offset outside the file");
+        return false;
+    }
     const u64 at = s->off1 + lo.start;
-    if (at > s->file_size || s->file_size - at < 4 || memcmp(s->file + at, "zlb\x1a", 4)) {
-        snprintf(err, err_cap, "chunk at 0x%llX: no zlb signature", (unsigned long long)at);
+    if (s->file_size - at < 4 || memcmp(s->file + at, "zlb\x1a", 4)) {
+        snprintf(err, err_cap, (lo.first_slice || lo.last_slice) ? "multi-disk slice not embedded"
+                                                                 : "chunk at 0x%llX: no zlb signature",
+                 (unsigned long long)at);
+        return false;
+    }
+    if (lo.first_slice != lo.last_slice) {
+        snprintf(err, err_cap, "multi-disk spanning chunk not supported");
         return false;
     }
     const u64 avail = s->file_size - at - 4;
@@ -587,27 +635,31 @@ bool inno_file_bytes(const InnoScript* s, u32 i, Arena* a, u64 cap, const u8** o
         // Solid chunks hold many files: decode the whole chunk (up to its last file) once and keep it in a one-entry
         // per-thread cache keyed by the compressed bytes (pointer, size, CRC), so extracting every file stays linear.
         struct ChunkCache {
-            const u8* src;
-            u64 packed;
-            u32 crc;
-            u8 method;
-            DecBuf buf;
+            const u8* src = nullptr;
+            u64 packed = 0;
+            u32 crc = 0;
+            u8 method = 0;
+            DecBuf buf = {};
+            ~ChunkCache() { dec_free(&buf); }
         };
         static thread_local ChunkCache t_cache;
         u64 need = lo.suboffset + want;
-        for (u32 k = 0; k < s->loc_count; ++k)
-            if (s->locs[k].start == lo.start && s->locs[k].suboffset <= (1ull << 40) && s->locs[k].size <= (1ull << 40) &&
-                s->locs[k].suboffset + s->locs[k].size > need)
-                need = s->locs[k].suboffset + s->locs[k].size;
+        if (cap > 64 * KiB) {
+            const u64 preload_cap = need > 256 * MiB ? need : 256 * MiB;
+            for (u32 k = 0; k < s->loc_count; ++k)
+                if (s->locs[k].start == lo.start && s->locs[k].suboffset <= (1ull << 40) && s->locs[k].size <= (1ull << 40)) {
+                    const u64 end_k = s->locs[k].suboffset + s->locs[k].size;
+                    if (end_k > need && end_k <= preload_cap) need = end_k;
+                }
+        }
         const u64 probe = packed < 65536 ? packed : 65536;     // head + tail identify the bytes cheaply
         const u32 crc = crc32_ieee(crc32_ieee(0, src, probe), src + packed - probe, probe);
         ChunkCache& c = t_cache;
         if (!(c.src == src && c.packed == packed && c.crc == crc && c.method == s->compress && c.buf.size >= lo.suboffset + want)) {
             dec_free(&c.buf);
-            c = {};
+            c.src = nullptr; c.packed = 0; c.crc = 0; c.method = 0;
             if (!decode_chunk(s, src, packed, ct_budget_cap(need), &c.buf)) {
                 dec_free(&c.buf);
-                c = {};
                 snprintf(err, err_cap, "chunk at 0x%llX could not be decompressed", (unsigned long long)at);
                 return false;
             }
@@ -702,10 +754,11 @@ bool in_list(const u8* d, u64 n, Arena* a, ContainerList* out, char* err, u32 er
         const InnoLocation& lo = s->locs[f.location];
         e->size = lo.size;
         e->packed = lo.packed;
-        e->offset = s->off1 + lo.start;
+        e->offset = (s->off1 <= n && lo.start <= n - s->off1) ? s->off1 + lo.start : n;
         e->flags = classify_ext(f.path);
         if (lo.flags & ILF_ENCRYPTED) e->flags = CE_ENCRYPTED;
-        if ((lo.flags & ILF_COMPRESSED) && s->compress > 4) e->flags |= CE_UNSUPPORTED;
+        if (((lo.flags & ILF_COMPRESSED) && s->compress > 4) || lo.first_slice != lo.last_slice)
+            e->flags |= CE_UNSUPPORTED;
     }
     return true;
 }

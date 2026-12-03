@@ -242,6 +242,16 @@ bool jvm_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* out) {
                     else if (r.kind == JR_FIELD && r.id < c->mod->field_count) out->ref = c->mod->fields[r.id].data;
                     else if (r.kind == JR_REF && r.id < c->mod->ref_count) out->ref = c->mod->refs[r.id].slot;
                     out->ref_kind = VACC_OFFSET;
+                } else if (cp.ci && jvm_cp_tag(&cp.ci->cf, idx) == JCP_DYNAMIC) {
+                    u16 bsm, nt, mh, na;
+                    u32 args;
+                    jvm_cp_pair(&cp.ci->cf, cp.d, idx, &bsm, &nt);
+                    if (jvm_bootstrap(&cp.ci->cf, cp.d, bsm, &mh, &na, &args)) {
+                        const JvmRes r = res_of(cp, mh);
+                        if (r.kind == JR_METHOD && r.id < c->mod->method_count) out->ref = c->mod->methods[r.id].code;
+                        else if (r.kind == JR_REF && r.id < c->mod->ref_count) out->ref = c->mod->refs[r.id].slot;
+                        out->ref_kind = VACC_OFFSET;
+                    }
                 }
             } else if (op >= OP_GETSTATIC && op <= OP_PUTFIELD) {
                 set_member_operand(c, cp, idx, out, false);
@@ -667,12 +677,14 @@ u32 jvm_format(const IsaCtx* c, const VmInsn* in, VmTokBuf* t) {
             else vt_put(t, VT_NUM, "%d", (i32)in->ops[0]);
             break;
         case JF_TABLE: case JF_LOOKUP: {
+            if (!c->img || in->rva >= c->img->mem_size || in->len > c->img->mem_size - in->rva) break;
             Rva tg[64];
             const u32 n = jvm_targets(c, in, tg, ARRAY_COUNT(tg));
             const u8* p = c->img->mem + in->rva;
             const u32 head = 1 + in->ops[3];
             vt_put(t, VT_TEXT, "{ ");
             for (u32 i = 0; i + 1 < n && i + 1 < ARRAY_COUNT(tg) && !t->full; ++i) {
+                if (form == JF_LOOKUP && (u64)head + 8 + (u64)i * 8 + 4 > in->len) break;
                 const i32 key = form == JF_TABLE ? (i32)in->ops[1] + (i32)i : s32(p + head + 8 + i * 8);
                 vt_put(t, VT_NUM, "%d", key);
                 vt_put(t, VT_TEXT, ": ");

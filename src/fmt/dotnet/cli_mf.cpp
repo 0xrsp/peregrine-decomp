@@ -390,7 +390,9 @@ bool generic_cell(const TabState* st, u8 table, u32 row, u32 col, MfCell* out, c
             return true;
         }
         case CK_BLOB: {
-            if (is_sig_col(table, c)) cli_sig_blob(&o, m, v, nullptr, nullptr);
+            if (table == CLT_TYPESPEC && c == 0) cli_type_sig_blob(&o, m, v, nullptr);
+            else if (table == CLT_LOCALCONSTANT && c == 1) cli_type_sig_blob(&o, m, v, nullptr);
+            else if (is_sig_col(table, c)) cli_sig_blob(&o, m, v, nullptr, nullptr);
             else if (table == CLT_CUSTOMATTRIBUTE) {
                 const u8* p;
                 u32 n;

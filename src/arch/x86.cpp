@@ -178,13 +178,17 @@ static u32 x86_decode_cs_zydis(Arch arch, const u8* code, u32 avail, u64 base, R
     } else if (in.raw.imm[0].is_relative) {
         target = next + (u64)in.raw.imm[0].value.s;
         has_target = true;
-    } else if ((in.attributes & ZYDIS_ATTRIB_HAS_MODRM) && in.raw.modrm.mod == 0 && in.raw.modrm.rm == 5) {
+    } else if ((in.attributes & ZYDIS_ATTRIB_HAS_MODRM) && in.raw.modrm.mod == 0 && in.raw.modrm.rm == 5 &&
+               in.mnemonic != ZYDIS_MNEMONIC_NOP && in.address_width != 16 &&
+               !(in.attributes & (ZYDIS_ATTRIB_HAS_SEGMENT_FS | ZYDIS_ATTRIB_HAS_SEGMENT_GS))) {
         target = x64 ? next + (u64)in.raw.disp.value : (u64)(u32)in.raw.disp.value;
+        if (x64 && in.address_width == 32) target &= 0xFFFFFFFFull;
         has_target = true;
     } else if (out->flow == FLOW_JMP_IND && (in.attributes & ZYDIS_ATTRIB_HAS_SIB) && in.raw.modrm.mod == 0 &&
-               in.raw.sib.base == 5 && in.raw.sib.index != 4 && (1u << in.raw.sib.scale) == (x64 ? 8u : 4u)) {
+               in.raw.sib.base == 5 && (in.raw.sib.index != 4 || (x64 && in.raw.rex.X)) &&
+               (1u << in.raw.sib.scale) == (x64 ? 8u : 4u)) {
         // jmp [index*4 + disp32]: absolute jump table (the classic x86 switch)
-        target = (u64)(u32)in.raw.disp.value;
+        target = x64 ? (u64)in.raw.disp.value : (u64)(u32)in.raw.disp.value;
         has_target = true;
         out->flow = FLOW_JMP_TABLE;
     }
@@ -360,7 +364,7 @@ static u8 gpr_index(ZydisMachineMode mode, ZydisRegister r) {
     if (r == ZYDIS_REGISTER_NONE) return 0xFF;
     const ZydisRegister e = ZydisRegisterGetLargestEnclosing(mode, r);
     const ZydisRegisterClass c = ZydisRegisterGetClass(e);
-    if (c != ZYDIS_REGCLASS_GPR64 && c != ZYDIS_REGCLASS_GPR32) return 0xFF;
+    if (c != ZYDIS_REGCLASS_GPR64 && c != ZYDIS_REGCLASS_GPR32 && c != ZYDIS_REGCLASS_GPR16) return 0xFF;
     const ZyanI8 id = ZydisRegisterGetId(e);
     return id >= 0 && id < 16 ? (u8)id : 0xFF;
 }

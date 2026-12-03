@@ -52,11 +52,25 @@ static bool entry_value(DwBuild* b, const Unit* u, Cur* c, u64 form, u32 osz, u3
         break;
     }
     case DW_FORM_udata: *num = cur_uleb(c); break;
-    case DW_FORM_data1: *num = cur_u8(c); break;
+    case DW_FORM_sdata: *num = (u64)cur_sleb(c); break;
+    case DW_FORM_data1: case DW_FORM_flag: *num = cur_u8(c); break;
+    case DW_FORM_flag_present: *num = 1; break;
     case DW_FORM_data2: *num = cur_u16(c); break;
     case DW_FORM_data4: *num = cur_u32(c); break;
     case DW_FORM_data8: *num = cur_u64(c); break;
     case DW_FORM_data16: cur_skip(c, 16); break;
+    case DW_FORM_sec_offset: *num = cur_uN(c, osz); break;
+    case DW_FORM_strp_sup: cur_uN(c, osz); break;
+    case DW_FORM_GNU_str_index: {
+        Attr a = {};
+        a.cls = AC_STRX;
+        a.u = cur_uleb(c);
+        *str = dw_attr_str(b, u, &a);
+        break;
+    }
+    case DW_FORM_block1: cur_skip(c, cur_u8(c)); break;
+    case DW_FORM_block2: cur_skip(c, cur_u16(c)); break;
+    case DW_FORM_block4: cur_skip(c, cur_u32(c)); break;
     case DW_FORM_block: cur_skip(c, cur_uleb(c)); break;
     default: c->bad = true; return false;
     }
@@ -73,7 +87,7 @@ static bool read_formats(Cur* c, Fmt* fmts, u32* n) {
 }
 
 static u64 cache_key(const DwBuild* b, u64 offset) {
-    return DW_MAP_LINE | (u64)(b->dwo_index & 0xFF) << 48 | (offset & 0xFFFFFFFFFFFFull);
+    return dw_map_key(DW_MAP_LINE, b->dwo_index, offset);
 }
 
 static u32 cached(DwBuild* b, Unit* u, u64 offset) {
@@ -108,6 +122,7 @@ void dw_line_table(DwBuild* b, Unit* u, u64 offset, u32 comp_dir) {
     if (version >= 5) {
         asz = cur_u8(&c);
         cur_u8(&c);                                     // segment selector size
+        if (asz != 2 && asz != 4 && asz != 8) { dw_warn(b->d, "bad line table addr_size %u", asz); return; }
     }
     const u64 hlen = cur_uN(&c, osz);
     if (c.bad || hlen > cur_left(&c)) return;

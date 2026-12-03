@@ -106,12 +106,13 @@ static bool next_entry(const DwSection* s, u64 off, bool eh, Entry* e) {
     u32 osz = 4;
     u64 len = l32;
     if (l32 == 0xFFFFFFFFu) { len = cur_u64(&c); osz = 8; }
-    if (c.bad || len > cur_left(&c) || len < osz) return false;
+    const u32 id_size = eh ? 4 : osz;                   // .eh_frame CIE_id / CIE_pointer is always 4 bytes (LSB)
+    if (c.bad || len > cur_left(&c) || len < id_size) return false;
     const u64 id_at = off + (osz == 8 ? 12 : 4);
     e->off = off;
     e->end = id_at + len;
-    const u64 id = cur_uN(&c, osz);
-    e->body = id_at + osz;
+    const u64 id = cur_uN(&c, id_size);
+    e->body = id_at + id_size;
     if (eh) {
         e->is_cie = id == 0;
         e->cie_off = id_at - id;                        // CIE pointer is relative to its own position
@@ -178,7 +179,7 @@ static void parse_cie(Build* b, u8 sec, const Entry* e) {
     cie.code_align = ca > 0xFFFFFFFFull ? 0xFFFFFFFFu : (u32)ca;
     const i64 da = cur_sleb(&c);
     cie.data_align = da < -0x7FFFFFFF || da > 0x7FFFFFFF ? 0 : (i32)da;
-    cie.ra_reg = cie.version == 1 ? cur_u8(&c) : (u32)cur_uleb(&c);
+    cie.ra_reg = (sec == DWS_EH_FRAME || cie.version >= 3) ? (u32)cur_uleb(&c) : cur_u8(&c);
     if (aug[0] == 'z') {
         cie.flags |= CIEF_AUG_Z;
         const u64 alen2 = cur_uleb(&c);

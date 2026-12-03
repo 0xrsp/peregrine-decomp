@@ -32,6 +32,7 @@ struct MsiCtCab {
 
 struct MsiCtState {             // ContainerList.user
     u32 magic;
+    Arena* list_arena;          // owning arena of ContainerList (cache cabinets only when extract uses same arena)
     MsiDb db;
     u8* kinds;                  // per container entry
     u32* refs;                  // CFB entry (streams / tables) or File row
@@ -42,7 +43,7 @@ struct MsiCtState {             // ContainerList.user
 
 thread_local const ContainerList* t_sort_list;
 int path_cmp(const void* a, const void* b) {
-    return strcmp(t_sort_list->entries[*(const u32*)a].path, t_sort_list->entries[*(const u32*)b].path);
+    return _stricmp(t_sort_list->entries[*(const u32*)a].path, t_sort_list->entries[*(const u32*)b].path);
 }
 
 MsiCtState* state_of(const ContainerList* l) {
@@ -81,7 +82,7 @@ bool compressed_by_default(const MsiDb* db, Arena* arena) {
     return !p || (p->num & 2) != 0;
 }
 
-const MsiCtCab* cab_of(MsiCtState* s, Arena* arena, const char* cabinet, char* err, u32 err_cap) {
+const MsiCtCab* cab_of(MsiCtState* s, Arena* arena, const char* cabinet, MsiCtCab* scratch, char* err, u32 err_cap) {
     if (!cabinet || cabinet[0] != '#') {
         snprintf(err, err_cap, cabinet ? "in the external cabinet %s" : "not compressed (source tree next to the package)",
                  cabinet);
@@ -92,9 +93,13 @@ const MsiCtCab* cab_of(MsiCtState* s, Arena* arena, const char* cabinet, char* e
     MsiCtCab* c = nullptr;
     for (u32 i = 0; i < s->cab_count && !c; ++i)
         if (s->cabs[i].stream == stream) c = &s->cabs[i];
+    const bool can_cache = arena == s->list_arena;
     if (!c) {
-        if (s->cab_count >= MAX_CABS) { snprintf(err, err_cap, "too many cabinets"); return nullptr; }
-        c = &s->cabs[s->cab_count++];
+        if (can_cache && s->cab_count < MAX_CABS) {
+            c = &s->cabs[s->cab_count++];
+        } else {
+            c = scratch;
+        }
         *c = {};
         c->stream = stream;
     }
@@ -144,6 +149,7 @@ static bool msi_ct_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
     if (!s) { snprintf(err, err_cap, "out of memory"); return false; }
     if (!msi_open(d, n, arena, &s->db, err, err_cap)) return false;
     s->magic = STATE_MAGIC;
+    s->list_arena = arena;
     const MsiDb& db = s->db;
     const CfbFile& f = db.cfb;
     const MsiTable* ft = msi_table(&db, "File");
@@ -276,13 +282,14 @@ static bool msi_ct_extract(const ContainerList* list, u32 index, Arena* arena, u
     const char* key = list->entries[index].label;
     const char* cab = cabinet_of(db, ref, s->compressed);
     char why[200];
-    const MsiCtCab* cc = cab_of(s, arena, cab, why, sizeof(why));
+    MsiCtCab scratch = {};
+    const MsiCtCab* cc = cab_of(s, arena, cab, &scratch, why, sizeof(why));
     if (!cc) { snprintf(err, err_cap, "%s: %s", list->entries[index].path, why); return false; }
     const ContainerList* cl = &cc->list;
     u32 lo = 0, hi = cc->by_name && key ? cl->count : 0;
-    while (lo < hi) {                       // binary search by File key
+    while (lo < hi) {                       // binary search by File key (case-insensitive)
         const u32 mid = lo + (hi - lo) / 2;
-        const int c = strcmp(cl->entries[cc->by_name[mid]].path, key);
+        const int c = _stricmp(cl->entries[cc->by_name[mid]].path, key);
         if (!c) return cab_extract(cl, cc->by_name[mid], arena, cap, out, out_size, err, err_cap);
         if (c < 0) lo = mid + 1;
         else hi = mid;

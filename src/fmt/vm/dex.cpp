@@ -462,7 +462,8 @@ void load_class(Loader* L, DexFile* f, u32 ci, u32 tid, const u32* outer_of) {
         u32 sv_left = static_values && static_values < v.n ? vr_uleb32(&sv) : 0;
         if (sv.bad) sv_left = 0;
         u32 idx = 0;
-        for (u32 i = 0; i < nsf + nif && !r.bad && i < 1u << 20; ++i) {
+        const u64 nf = (u64)nsf + nif;
+        for (u64 i = 0; i < nf && !r.bad && i < (1u << 20); ++i) {
             if (i == nsf) idx = 0;
             idx += vr_uleb32(&r);
             const u32 facc = vr_uleb32(&r);
@@ -493,7 +494,8 @@ void load_class(Loader* L, DexFile* f, u32 ci, u32 tid, const u32* outer_of) {
             ++t.field_count;
         }
         idx = 0;
-        for (u32 i = 0; i < ndm + nvm && !r.bad && i < 1u << 20; ++i) {
+        const u64 nm = (u64)ndm + nvm;
+        for (u64 i = 0; i < nm && !r.bad && i < (1u << 20); ++i) {
             if (i == ndm) idx = 0;
             idx += vr_uleb32(&r);
             const u32 macc = vr_uleb32(&r);
@@ -735,35 +737,66 @@ void find_producer(Loader* L, const DexFile* f) {
     }
 }
 
-// Entry of an apk bundle: onCreate of the launcher activity (else of the Application class) named by the
-// manifest of the container the bundle came from (Image.file = the apk bytes).
+// Entry of an apk bundle: onCreate of the launcher activity (resolving activity-alias targetActivity, else of the
+// Application class) named by the manifest of the container the bundle came from (Image.file = the apk bytes).
 void set_apk_entry(Loader* L) {
     Arena tmp;
     if (!L->img->file || !arena_init(&tmp, 1 * GiB)) return;
     ApkView v;
-    char cls[300] = "";
+    char cls[300] = "", app_cls[300] = "";
     if (apk_view_from_bytes(L->img->file, L->img->file_size, &tmp, &v)) {
         struct C { char* out; };
         C c = { cls };
         apk_components(&v, [](void* user, const ApkComponent* x) {
             C* c = (C*)user;
-            if (!c->out[0] && !strncmp(x->kind, "activity", 8) && strstr(x->filters, "MAIN/LAUNCHER")) snprintf(c->out, 300, "%s", x->name);
+            if (c->out[0] || strncmp(x->kind, "activity", 8) || !strstr(x->filters, "MAIN/LAUNCHER")) return;
+            const char* tgt = !strcmp(x->kind, "activity-alias") ? strstr(x->extra, "target=") : nullptr;
+            if (tgt) {
+                tgt += 7;
+                u32 n = 0;
+                while (tgt[n] && tgt[n] != ' ' && n + 1 < 300) { c->out[n] = tgt[n]; ++n; }
+                c->out[n] = 0;
+            } else {
+                snprintf(c->out, 300, "%s", x->name);
+            }
         }, &c);
+        if (v.have_manifest) {
+            char pkg[256] = "";
+            apk_package(&v, pkg, sizeof(pkg));
+            for (u32 i = 0; i < v.manifest.node_count && !app_cls[0]; ++i) {
+                char tag[32];
+                if (v.manifest.nodes[i].kind != AXN_ELEMENT) continue;
+                axml_pool_str(&v.manifest.pool, v.manifest.nodes[i].name, tag, sizeof(tag));
+                if (strcmp(tag, "application")) continue;
+                const AxmlAttr* nm = axml_find_attr(&v.manifest, i, "name");
+                if (!nm) break;
+                char raw[256] = "";
+                if (nm->value.type == AXV_STRING) axml_pool_str(&v.manifest.pool, nm->value.data, raw, sizeof(raw));
+                if (!raw[0]) break;
+                if (raw[0] == '.' && pkg[0]) snprintf(app_cls, sizeof(app_cls), "%s%s", pkg, raw);
+                else if (!strchr(raw, '.') && pkg[0]) snprintf(app_cls, sizeof(app_cls), "%s.%s", pkg, raw);
+                else snprintf(app_cls, sizeof(app_cls), "%s", raw);
+            }
+        }
     }
     arena_free(&tmp);
-    if (!cls[0]) return;
-    char desc[320];
-    u32 k = 0;
-    desc[k++] = 'L';
-    for (const char* p = cls; *p && k + 2 < sizeof(desc); ++p) desc[k++] = *p == '.' ? '/' : *p;
-    desc[k++] = ';';
-    desc[k] = 0;
-    const u32 sid = vm_intern(L->m, desc), name = vm_intern(L->m, "onCreate");
-    for (u32 i = 0; i < L->b->method_key_count; ++i)
-        if (L->b->method_keys[i].a == sid && L->b->method_keys[i].b == name && L->dm->methods[i].code_off) {
-            L->m->entry_method = i;
-            return;
-        }
+    const char* cands[2] = { cls, app_cls };
+    const u32 name = vm_intern(L->m, "onCreate");
+    for (const char* cand : cands) {
+        if (!cand[0]) continue;
+        char desc[320];
+        u32 k = 0;
+        desc[k++] = 'L';
+        for (const char* p = cand; *p && k + 2 < sizeof(desc); ++p) desc[k++] = *p == '.' ? '/' : *p;
+        desc[k++] = ';';
+        desc[k] = 0;
+        const u32 sid = vm_intern(L->m, desc);
+        for (u32 i = 0; i < L->b->method_key_count; ++i)
+            if (L->b->method_keys[i].a == sid && L->b->method_keys[i].b == name && L->dm->methods[i].code_off) {
+                L->m->entry_method = i;
+                return;
+            }
+    }
 }
 
 bool dex_prefinish(VmModule* m, Image* img, Arena* arena) {

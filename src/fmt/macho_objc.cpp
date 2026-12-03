@@ -118,12 +118,18 @@ static void method_list(ObjcCtx* c, Rva list, u32 cls, bool is_class) {
         const char* sel;
         const char* types;
         Rva imp;
-        if (relative) {              // offsets from each field: name -> selector reference, types, imp
+        if (relative) {              // offsets from each field: name -> selector (direct or ref), types, imp
             const i32 no = (i32)rd32(m), to = (i32)rd32(m + 4), io = (i32)rd32(m + 8);
-            sel = str_va(c, ptr_at(c, (Rva)(e + (i64)no)));
-            types = str_va(c, L->img->base + e + 4 + (i64)to);
-            imp = io ? (Rva)(e + 8 + (i64)io) : RVA_NONE;
-            if (imp != RVA_NONE && imp >= L->img->mem_size) imp = RVA_NONE;
+            const i64 n_target = (i64)e + no;
+            const bool direct_sel = (flags & 0x40000000u) != 0;      // METHOD_LIST_IS_DIRECT_SELECTOR (macOS 12+)
+            if (direct_sel)
+                sel = n_target >= 0 ? str_va(c, L->img->base + (u64)n_target) : nullptr;
+            else
+                sel = n_target >= 0 && (u64)n_target < L->img->mem_size ? str_va(c, ptr_at(c, (Rva)n_target)) : nullptr;
+            const i64 t_target = (i64)e + 4 + to;
+            types = t_target >= 0 ? str_va(c, L->img->base + (u64)t_target) : nullptr;
+            const i64 i_target = (i64)e + 8 + io;
+            imp = io && i_target >= 0 && (u64)i_target < L->img->mem_size ? (Rva)i_target : RVA_NONE;
         } else {
             sel = str_va(c, L->is64 ? rd64(m) : rd32(m));
             types = str_va(c, L->is64 ? rd64(m + p) : rd32(m + p));
@@ -367,17 +373,35 @@ static void cfstrings(ObjcCtx* c) {
         if (s->rva == RVA_NONE || strcmp(s->sectname, "__cfstring") || !in_mem(L->img, s->rva, s->size)) continue;
         for (u64 k = 0; k + esz <= s->size; k += esz) {
             const Rva e = s->rva + (Rva)k;
-            const char* text = str_va(c, ptr_at(c, e + 2 * p));
-            if (!text) continue;
+            const u64 flg = ptr_at(c, e + p);
+            const u64 data_va = ptr_at(c, e + 2 * p);
+            const u64 slen = ptr_at(c, e + 3 * p);
             char buf[48] = "cfstr_";
             u32 n = 6;
             bool up = true;
-            for (const char* t = text; *t && n < 46; ++t) {
-                const char ch = *t;
-                const bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-                if (!alnum) { up = true; continue; }
-                buf[n++] = up && ch >= 'a' && ch <= 'z' ? (char)(ch - 32) : ch;
-                up = false;
+            if (flg & 0x0010) {                         // UTF-16 CFString
+                const Rva dr = va_rva(L, data_va);
+                if (dr == RVA_NONE) continue;
+                const u64 max_u = (L->img->mem_size - dr) / 2;
+                const u64 cnt = slen < max_u ? slen : max_u;
+                for (u64 j = 0; j < cnt && n < 46; ++j) {
+                    const u16 w = rd16(L->img->mem + dr + j * 2);
+                    if (!w) break;
+                    const bool alnum = (w >= '0' && w <= '9') || (w >= 'a' && w <= 'z') || (w >= 'A' && w <= 'Z');
+                    if (!alnum) { up = true; continue; }
+                    buf[n++] = up && w >= 'a' && w <= 'z' ? (char)(w - 32) : (char)w;
+                    up = false;
+                }
+            } else {
+                const char* text = str_va(c, data_va);
+                if (!text) continue;
+                for (const char* t = text; *t && n < 46; ++t) {
+                    const char ch = *t;
+                    const bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+                    if (!alnum) { up = true; continue; }
+                    buf[n++] = up && ch >= 'a' && ch <= 'z' ? (char)(ch - 32) : ch;
+                    up = false;
+                }
             }
             buf[n] = 0;
             add_sym(L, e, arena_strdup(L->arena, buf, n), ISYM_DATA, 0, false);
@@ -447,6 +471,10 @@ void macho_objc(MachoLoader* L) {
         if (cls != RVA_NONE) parse_class(&c, cls); else ++c.bad;
     });
     each_slot(&c, "__objc_catlist", [&](Rva slot) {
+        const Rva cat = rva_at(&c, slot);
+        if (cat != RVA_NONE) parse_category(&c, cat); else ++c.bad;
+    });
+    each_slot(&c, "__objc_catlist2", [&](Rva slot) {
         const Rva cat = rva_at(&c, slot);
         if (cat != RVA_NONE) parse_category(&c, cat); else ++c.bad;
     });

@@ -5,6 +5,7 @@
 #include "fmt/uefi.h"
 #include "fmt/ct.h"
 #include "core/arena.h"
+#include "core/brotli.h"
 #include "core/decompress.h"
 #include "core/vec.h"
 #include <stdarg.h>
@@ -31,6 +32,7 @@ static const UefiGuid FFS3 = mkguid(0x5473C07A, 0x3DCB, 0x4DCA, 0xBD, 0x6F, 0x1E
 static const UefiGuid LZMA_GUID = mkguid(0xEE4E5898, 0x3914, 0x4259, 0x9D, 0x6E, 0xDC, 0x7B, 0xD7, 0x94, 0x03, 0xCF);
 static const UefiGuid LZMA_F86_GUID = mkguid(0xD42AE6BD, 0x1352, 0x4BFB, 0x90, 0x9A, 0xCA, 0x72, 0xA6, 0xEA, 0xE8, 0x89);
 static const UefiGuid TIANO_GUID = mkguid(0xA31280AD, 0x481E, 0x41B6, 0x95, 0xE8, 0x12, 0x7F, 0x4C, 0x98, 0x47, 0x79);
+static const UefiGuid BROTLI_GUID = mkguid(0x3D532050, 0x5CDA, 0x4FD0, 0x87, 0x9E, 0x0F, 0x7F, 0x63, 0x0D, 0x5A, 0xFB);
 static const UefiGuid CRC32_GUID = mkguid(0xFC1BCDB0, 0x7D31, 0x49AA, 0x93, 0x6A, 0xA4, 0x60, 0x0D, 0x9D, 0xD0, 0x83);
 static const UefiGuid CAPSULE_GUIDS[] = {
     mkguid(0x3B6686BD, 0x0D76, 0x4030, 0xB7, 0x0E, 0xB5, 0x51, 0x9E, 0x2F, 0xC5, 0xA0),    // EFI_CAPSULE_GUID
@@ -226,7 +228,7 @@ static bool charge_budget(Parser* P, u64 bytes, u64 packed) {
     return true;
 }
 
-enum Codec { CODEC_EFI_OR_TIANO, CODEC_TIANO_OR_EFI, CODEC_LZMA, CODEC_LZMA_F86 };
+enum Codec { CODEC_EFI_OR_TIANO, CODEC_TIANO_OR_EFI, CODEC_LZMA, CODEC_LZMA_F86, CODEC_BROTLI };
 
 static const u8* decode(Parser* P, Codec codec, const u8* src, u64 n, u64 expect, u64* out_size) {
     if (!P->budget || !ct_budget_cap(P->budget)) {
@@ -245,6 +247,21 @@ static const u8* decode(Parser* P, Codec codec, const u8* src, u64 n, u64 expect
             return nullptr;
         }
         if (st == DEC_OK && codec == CODEC_LZMA_F86) bcj_x86_decode(b.data, b.size);
+    } else if (codec == CODEC_BROTLI) {
+        // EDK2 Brotli sections prepend a 16-byte header (u64 UncompressedSize, u64 ScratchSize).
+        const u64 cap = ct_budget_cap(P->budget);
+        if (n > 16) {
+            const u64 hdr_unpacked = rd64(src);
+            st = brotli_decode(src + 16, n - 16, cap, &b, nullptr);
+            if (!charge_budget(P, b.size ? b.size : b.cap, n - 16)) { dec_free(&b); return nullptr; }
+            if (st == DEC_OK && hdr_unpacked && b.size != hdr_unpacked) st = DEC_BAD;
+        }
+        if (st != DEC_OK) {
+            dec_free(&b);
+            const u64 cap2 = ct_budget_cap(P->budget);
+            st = cap2 ? brotli_decode(src, n, cap2, &b, nullptr) : DEC_LIMIT;
+            if (!charge_budget(P, b.size ? b.size : b.cap, n)) { dec_free(&b); return nullptr; }
+        }
     } else {
         // EFI 1.1 and Tiano share the format; which one a "standard compression" section uses isn't recorded, so
         // try the likely one first and accept the result whose size matches.
@@ -264,7 +281,7 @@ static const u8* decode(Parser* P, Codec codec, const u8* src, u64 n, u64 expect
                 st = DEC_LIMIT;
                 break;
             }
-            if (st == DEC_OK && (expect == ~0ull || b.size == expect)) break;
+            if (st == DEC_OK && (expect == ~0ull || expect == 0 || b.size == expect)) break;
             if (st == DEC_OK) st = DEC_BAD;
         }
     }
@@ -293,14 +310,14 @@ static void parse_sections(Parser* P, const u8* d, u64 n, u32 parent, u8 depth) 
         const u8 type = s[3];
         u32 hdr = 4;
         bool large = false;
+        if (size == 0 && type == 0) break;                              // zero padding
+        if (size == 0xFFFFFF && type == 0xFF) break;                    // erased flash
         if (size == 0xFFFFFF) {
             if (pos + 8 > n) break;
             size = rd32(s + 4);
             hdr = 8;
             large = true;
         }
-        if (size == 0 && type == 0) break;                              // zero padding
-        if (size == 0xFFFFFF && type == 0xFF) break;                    // erased flash
         if (size < hdr) { pwarn(P, "section of %llu bytes at 0x%llX", (unsigned long long)size, (unsigned long long)pos); break; }
         u16 flags = large ? UF_LARGE : 0;
         if (size > n - pos) { size = n - pos; flags |= UF_TRUNCATED; }
@@ -345,6 +362,7 @@ static void parse_sections(Parser* P, const u8* d, u64 n, u32 parent, u8 depth) 
                 if (guid_eq(g.b, LZMA_GUID)) codec = CODEC_LZMA;
                 else if (guid_eq(g.b, LZMA_F86_GUID)) codec = CODEC_LZMA_F86;
                 else if (guid_eq(g.b, TIANO_GUID)) codec = CODEC_TIANO_OR_EFI;
+                else if (guid_eq(g.b, BROTLI_GUID)) codec = CODEC_BROTLI;
                 else known = false;
                 if (known) {
                     u64 out = 0;
@@ -436,8 +454,11 @@ static void parse_files(Parser* P, const u8* fv, u64 fv_len, u64 start, bool pol
             for (u64 k = hdr; k < size; ++k) ds = (u8)(ds + f[k]);
             if (ds) n->flags |= UF_BAD_DATA_CHECKSUM;
         }
-        if (type != 0x01 && type != 0xF0 && type < 0xC0)               // raw and pad files have no sections
+        if (type == 0x01) {                                             // raw file: may contain nested firmware volumes
+            scan(P, f + hdr, size - hdr, id, (u8)(depth + 1));
+        } else if (type != 0xF0 && type < 0xC0) {                       // pad / OEM / debug files have no sections
             parse_sections(P, f + hdr, size - hdr, id, (u8)(depth + 1));
+        }
         pos = align_up(pos + size, 8);
     }
     if (deleted) pwarn(P, "%u deleted / invalid files skipped", deleted);
@@ -470,14 +491,15 @@ static u64 parse_volume(Parser* P, const u8* d, u64 n, u64 offset, u32 parent, u
     const u16 ext_off = rd16(d + 0x34);
     const u8 rev = d[0x37];
     u64 start = hlen;
-    if (ext_off && rev >= 2 && (u64)ext_off + 20 <= len) {
+    if (ext_off >= hlen && rev >= 2 && (u64)ext_off + 20 <= len) {
         const u32 ext_size = rd32(d + ext_off + 16);
         UefiGuid name;
         memcpy(name.b, d + ext_off, 16);
         char text[37];
         uefi_guid_format(&name, text);
         node(P, id)->name = arena_strdup(P->arena, text, 36);
-        if (ext_size >= 20 && ext_off + (u64)ext_size <= len) start = ext_off + (u64)ext_size;
+        if (ext_size >= 20 && ext_off + (u64)ext_size <= len && ext_off + (u64)ext_size > start)
+            start = ext_off + (u64)ext_size;
     }
     const UefiGuid& fs = node(P, id)->guid;
     const bool ffs3 = guid_eq(fs.b, FFS3);
@@ -501,8 +523,11 @@ static void scan(Parser* P, const u8* d, u64 n, u32 parent, u8 depth) {
     u64 pos = 0;
     while (pos + 0x48 <= n && !P->oom) {
         if (d[pos + 40] == '_' && uefi_is_volume(d + pos, n - pos)) {
+            const u32 before = P->nodes.count;
             const u64 len = parse_volume(P, d + pos, n - pos, pos, parent, depth);
-            pos += len > 8 ? align_up(len, 8) : 8;
+            // If a false-positive "_FVH" had a bad checksum and yielded no files, keep scanning instead of skipping to EOF.
+            const bool suspect = P->nodes.count == before + 1 && (P->nodes.data[before].flags & UF_BAD_HEADER_CHECKSUM);
+            pos += (!suspect && len > 8) ? align_up(len, 8) : 8;
         } else {
             pos += 8;
         }

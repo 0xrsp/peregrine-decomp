@@ -290,9 +290,27 @@ bool apk_manifest(const MfSource* s, MfDoc* d) {
                 else mf_item(d, perms, t);
             } else if (is_named(&v, c, "permission")) {
                 const AxmlAttr* pl = axml_find_attr(&v.manifest, c, "protectionLevel");
-                static const char* const levels[] = { "normal", "dangerous", "signature", "signatureOrSystem" };
-                if (pl && pl->value.type != AXV_STRING) mf_itemf(d, decl, "%s (%s)", t, levels[pl->value.data & 3]);
-                else mf_item(d, decl, t);
+                static const char* const levels[] = { "normal", "dangerous", "signature", "signatureOrSystem", "internal" };
+                static const struct { u32 bit; const char* name; } pflags[] = {
+                    { 0x10, "privileged" }, { 0x20, "development" }, { 0x40, "appop" }, { 0x80, "pre23" },
+                    { 0x100, "installer" }, { 0x200, "verifier" }, { 0x400, "preinstalled" }, { 0x800, "setup" },
+                    { 0x1000, "instant" }, { 0x2000, "runtime" }, { 0x4000, "oem" }, { 0x8000, "vendorPrivileged" },
+                    { 0x10000, "textClassifier" }, { 0x40000, "configurator" }, { 0x80000, "incidentReportApprover" },
+                    { 0x100000, "appPredictor" }, { 0x800000, "companion" }, { 0x1000000, "retailDemo" },
+                    { 0x2000000, "recents" }, { 0x4000000, "role" }, { 0x8000000, "knownSigner" },
+                };
+                if (pl && pl->value.type != AXV_STRING) {
+                    const u32 lv = pl->value.data;
+                    const u32 base = lv & 0x0F;
+                    char pbuf[256];
+                    int k = snprintf(pbuf, sizeof(pbuf), "%s", base < ARRAY_COUNT(levels) ? levels[base] : "unknown");
+                    for (const auto& f : pflags)
+                        if ((lv & f.bit) && k > 0 && (u32)k + 4 < sizeof(pbuf))
+                            k += snprintf(pbuf + k, sizeof(pbuf) - (u32)k, "|%s", f.name);
+                    mf_itemf(d, decl, "%s (%s)", t, pbuf);
+                } else {
+                    mf_item(d, decl, t);
+                }
             } else if (is_named(&v, c, "uses-feature")) {
                 bool req = true;
                 attr_bool(&v, c, "required", &req);
@@ -338,7 +356,15 @@ bool apk_manifest(const MfSource* s, MfDoc* d) {
         if (!e || e == p + 4 || (u32)(e - p - 4) > 40) continue;
         char abi[48];
         snprintf(abi, sizeof(abi), "%.*s", (int)(e - p - 4), p + 4);
-        if (!strstr(abis, abi)) { if (ao.n) ao.str(", "); ao.str(abi); }
+        bool have = false;
+        for (const char* q = abis; *q;) {
+            const char* comma = strstr(q, ", ");
+            const size_t tlen = comma ? (size_t)(comma - q) : strlen(q);
+            if (tlen == strlen(abi) && !memcmp(q, abi, tlen)) { have = true; break; }
+            if (!comma) break;
+            q = comma + 2;
+        }
+        if (!have) { if (ao.n) ao.str(", "); ao.str(abi); }
     }
     if (abis[0]) mf_kv(d, sec, "native code", abis);
     dex_summary(&v, d, sec);
@@ -415,6 +441,7 @@ void* tab_open(const MfSource* s) {
 
 u32 comp_rows(const MfSource*, void* st) { return st ? ((TabState*)st)->comp_count : 0; }
 bool comp_cell(const MfSource*, void* st, u32 row, u32 col, MfCell* out, char*, u32) {
+    if (!st || row >= ((TabState*)st)->comp_count) return false;
     const ApkComponent& c = ((TabState*)st)->comps[row];
     switch (col) {
         case 0: out->str = c.kind; return true;
@@ -429,6 +456,7 @@ bool comp_cell(const MfSource*, void* st, u32 row, u32 col, MfCell* out, char*, 
 
 u32 arsc_rows(const MfSource*, void* st) { return st && ((TabState*)st)->v.have_arsc ? ((TabState*)st)->v.arsc.entry_count : 0; }
 bool arsc_cell(const MfSource*, void* st, u32 row, u32 col, MfCell* out, char* buf, u32 cap) {
+    if (!st || !((TabState*)st)->v.have_arsc || row >= ((TabState*)st)->v.arsc.entry_count) return false;
     const ArscTable* t = &((TabState*)st)->v.arsc;
     const ArscEntry& e = t->entries[row];
     switch (col) {

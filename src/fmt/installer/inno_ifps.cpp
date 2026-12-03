@@ -61,7 +61,16 @@ bool read_attributes(IfRd* r, const u8* bt, u32 types, char* event, u32 event_ca
             case BT_DOUBLE: case BT_S64: case BT_CURRENCY: if_skip(r, 8); break;
             case BT_EXTENDED: if_skip(r, 10); break;
             case BT_STRING: case BT_PCHAR:
-                if (if_u32(r, &len)) if_skip(r, len);
+                if (!if_u32(r, &len) || len > r->n - r->pos) return false;
+                if (is_event && event && event_cap) {
+                    u32 k = 0;
+                    for (; k < len && k + 1 < event_cap; ++k) {
+                        const u8 c = r->p[r->pos + k];
+                        event[k] = c >= 32 && c < 127 ? (char)c : '?';
+                    }
+                    event[k] = 0;
+                }
+                r->pos += len;
                 break;
             case BT_WIDESTRING: case BT_UNICODESTRING:
                 if (!if_u32(r, &len) || (u64)len * 2 > r->n - r->pos) return false;
@@ -117,7 +126,7 @@ u32 inno_ifps_procs(const u8* p, u64 n, Arena* a, const char*** out) {
         default: break;
         }
         if (named && if_u32(&r, &k)) if_skip(&r, k);
-        if (build >= 21 && !read_attributes(&r, bt, t, nullptr, 0)) r.bad = true;
+        if (build >= 21 && !read_attributes(&r, bt, t + 1, nullptr, 0)) r.bad = true;
     }
     if (r.bad) return 0;
     const char** names = arena_push_array<const char*>(a, procs ? procs : 1);

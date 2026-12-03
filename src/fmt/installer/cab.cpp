@@ -18,6 +18,7 @@ u32 rd32(const u8* p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u
 
 struct CabState {                               // ContainerList.user
     u32 magic;
+    Arena* list_arena;                          // owning arena of ContainerList (cache only when extract uses same arena)
     CabInfo info;
     const u8* src; u64 n;
     u8** cache; u64* cached;                    // per folder: decoded prefix
@@ -69,7 +70,7 @@ const char* cab_method_text(u16 type, char* buf, u32 cap) {
     switch (type & 0xF) {
         case LZX_CAB_NONE: snprintf(buf, cap, "none"); break;
         case LZX_CAB_MSZIP: snprintf(buf, cap, "MSZIP"); break;
-        case LZX_CAB_QUANTUM: snprintf(buf, cap, "Quantum:%u", (type >> 4) & 0xF); break;
+        case LZX_CAB_QUANTUM: snprintf(buf, cap, "Quantum:%u", (type >> 8) & 0x1F); break;
         case LZX_CAB_LZX: snprintf(buf, cap, "LZX:%u", (type >> 8) & 0x1F); break;
         default: snprintf(buf, cap, "method %u", type & 0xF); break;
     }
@@ -100,11 +101,11 @@ bool cab_parse(const u8* d, u64 n, Arena* arena, CabInfo* c, char* err, u32 err_
     }
     if (c->flags & 1) {
         c->prev_cab = cstr(d, n, &p, arena, false);
-        cstr(d, n, &p, arena, false);
+        if (!c->prev_cab || !cstr(d, n, &p, arena, false)) warn(c, "truncated prev cabinet name");
     }
     if (c->flags & 2) {
         c->next_cab = cstr(d, n, &p, arena, false);
-        cstr(d, n, &p, arena, false);
+        if (!c->next_cab || !cstr(d, n, &p, arena, false)) warn(c, "truncated next cabinet name");
     }
     const u32 nf = rd16(d + 26), nfiles = rd16(d + 28);
     c->folders = arena_push_array<CabFolder>(arena, nf);
@@ -155,6 +156,7 @@ bool cab_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
     if (!s) { snprintf(err, err_cap, "out of memory"); return false; }
     if (!cab_parse(d, n, arena, &s->info, err, err_cap)) return false;
     s->magic = STATE_MAGIC;
+    s->list_arena = arena;
     s->src = d;
     s->n = n;
     const CabInfo& c = s->info;
@@ -225,7 +227,9 @@ bool cab_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
     const CabFolder& fo = s->info.folders[f.folder];
     const u64 want_len = f.size < cap ? f.size : cap;
     const u64 need = (u64)f.offset + want_len;
-    if (s->cached[f.folder] < need) {
+    const u8* folder_data = s->cache[f.folder];
+    u64 folder_len = s->cached[f.folder];
+    if (folder_len < need) {
         if (s->failed[f.folder]) {
             snprintf(err, err_cap, "%s: folder %u decode failed", e.path, f.folder);
             return false;
@@ -235,7 +239,7 @@ bool cab_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
         u32 nb = folder_blocks(s, fo, blocks, fo.blocks);
         // Decode at least twice what is cached (and 16 MiB): extracting a big folder file by file re-decodes O(size)
         // in total instead of O(size^2) (folders restart at their first block; the decoder state is not kept).
-        u64 target = s->cached[f.folder] * 2;
+        u64 target = folder_len * 2;
         if (target < need) target = need;
         if (target < 16 * MiB) target = 16 * MiB;
         u64 sum = 0, packed = 0;
@@ -245,7 +249,8 @@ bool cab_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
         if (allowed < need) { snprintf(err, err_cap, "decompression budget exceeded"); return false; }
         DecBuf b = {};
         const u8 st = cab_folder_decode(fo.type, blocks, use, allowed, &b);
-        const bool within_budget = ct_budget_charge(b.size, packed);
+        const u64 new_bytes = b.size > folder_len ? b.size - folder_len : 0;
+        const bool within_budget = !new_bytes || ct_budget_charge(new_bytes, packed);
         if (st != DEC_OK && st != DEC_LIMIT) {
             s->failed[f.folder] = 1;
             dec_free(&b);
@@ -255,17 +260,18 @@ bool cab_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
         if (!within_budget) { dec_free(&b); snprintf(err, err_cap, "decompression budget exceeded"); return false; }
         u8* keep = (u8*)arena_push(arena, b.size ? b.size : 1, 16);
         if (!keep) { dec_free(&b); snprintf(err, err_cap, "out of memory"); return false; }
-        memcpy(keep, b.data, (size_t)b.size);
-        s->cache[f.folder] = keep;
-        s->cached[f.folder] = b.size;
+        if (b.size) memcpy(keep, b.data, (size_t)b.size);
+        folder_data = keep;
+        folder_len = b.size;
+        if (arena == s->list_arena) { s->cache[f.folder] = keep; s->cached[f.folder] = b.size; }
         dec_free(&b);
-        if (s->cached[f.folder] < need) {
+        if (folder_len < need) {
             s->failed[f.folder] = 1;
             snprintf(err, err_cap, "%s: folder %u ends early", e.path, f.folder);
             return false;
         }
     }
-    *out = s->cache[f.folder] + f.offset;
+    *out = folder_data + f.offset;
     *out_size = want_len;
     return true;
 }
@@ -284,8 +290,8 @@ static bool cab_probe(CtProbeIn* in, CtSpan* out) {
         return true;
     }
     if (!ct_overlay(in, &d, &n)) return false;
-    // The overlay may start with section padding or a signature block: look for the header in its first 64 KiB.
-    const u64 lim = n < 65536 ? n : 65536;
+    // The overlay may start with section padding or a signature block: look for the header in its first 1 MiB.
+    const u64 lim = n < (1u << 20) ? n : (1u << 20);
     for (u64 i = 0; i + 36 <= lim; ++i) {
         if (d[i] != 'M' || !cab_detect(d + i, n - i)) continue;
         const u32 size = rd32(d + i + 8);

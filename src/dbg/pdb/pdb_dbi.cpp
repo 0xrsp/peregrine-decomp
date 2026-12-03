@@ -43,7 +43,7 @@ bool pdb_parse_info(Pdb* pdb, char* err, u32 err_cap) {
     pdb->version = rd_u32(&r);
     pdb->signature = rd_u32(&r);
     pdb->age = rd_u32(&r);
-    if (rd_has(&r, 16)) { memcpy(pdb->guid, r.p, 16); r.p += 16; }
+    if (pdb->version >= 20000404u && rd_has(&r, 16)) { memcpy(pdb->guid, r.p, 16); r.p += 16; }
     if (!r.ok) { snprintf(err, err_cap, "PDB info stream missing or truncated"); return false; }
 
     // Named stream map: string buffer, then a hash table (size, capacity, present / deleted bit vectors, pairs).
@@ -69,8 +69,11 @@ bool pdb_parse_info(Pdb* pdb, char* err, u32 err_cap) {
     }
     pdb_finish(&pdb->arena, &named, &pdb->named, &pdb->named_count);
     if (!r.ok) pdb_warn(pdb, "named stream map truncated");
-    while (r.ok && rd_left(&r) >= 4)
-        if (rd_u32(&r) == PDB_FEATURE_VC140) pdb->has_ipi = true;
+    while (r.ok && rd_left(&r) >= 4) {
+        const u32 feat = rd_u32(&r);
+        if (feat == PDB_FEATURE_VC140) pdb->has_ipi = true;
+        else if (feat == 0x494E494Du) pdb_warn(pdb, "/DEBUG:FASTLINK (minimal) PDB: symbols live in the .obj files");
+    }
     return true;
 }
 
@@ -334,9 +337,9 @@ static void gsi_records(Pdb* pdb, const u8* p, u32 size, Vec<u32>* out) {
     }
     const u32 n = (u32)((hr_size < rd_left(&r) ? hr_size : rd_left(&r)) / 8);
     for (u32 i = 0; i < n; ++i) {
-        const i32 off = rd_i32(&r);
+        const u32 off = rd_u32(&r);
         rd_u32(&r);
-        if (off > 0) vec_push(out, (u32)(off - 1));
+        if (off > 0) vec_push(out, off - 1);
     }
 }
 

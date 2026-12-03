@@ -69,19 +69,21 @@ bool sea_parse_rest(const u8* d, u64 n, u64 p, SeaBlob* b) {
             if (!sea_str(d, n, &p, &k) || !sea_str(d, n, &p, &v)) return false;
         }
     }
-    if (b->flags & SEA_EXEC_ARGV && n - p >= 8) {
+    if (b->flags & SEA_EXEC_ARGV) {
+        if (n - p < 8) return false;
         const u64 c = node_rd64(d + p);
-        if (c <= SEA_MAX_ITEMS) {
-            u64 q = p + 8;
-            bool ok = true;
-            for (u64 i = 0; i < c && ok; ++i) {
-                SeaView v;
-                ok = sea_str(d, n, &q, &v);
-            }
-            if (ok) { b->argv_count = c; b->argv_off = p + 8; }
+        if (c > SEA_MAX_ITEMS) return false;
+        u64 q = p + 8;
+        for (u64 i = 0; i < c; ++i) {
+            SeaView v;
+            if (!sea_str(d, n, &q, &v)) return false;
         }
+        b->argv_count = c;
+        b->argv_off = p + 8;
+        p = q;
     }
-    return true;
+    while (p < n && d[p] == 0) ++p;
+    return p == n;
 }
 
 bool sea_parse(const u8* d, u64 n, SeaBlob* b) {

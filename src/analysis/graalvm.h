@@ -35,7 +35,7 @@ struct GvmInfo {
     u8 header_size;                     // object header bytes (8 with an identity-hash field, else 4)
     u8 array_length_off;                // array length field (the elements follow it)
     u8 str_value_off, str_hash_off, str_coder_off;
-    u8 hub_name_off;                    // DynamicHub.name
+    u16 hub_name_off;                   // DynamicHub.name
     u32 class_hub, string_hub, bytes_hub;   // encoded header values
     GvmHub* hubs; u32 hub_count;        // sorted by rva
     GvmString* strs; u32 str_count;     // sorted by obj

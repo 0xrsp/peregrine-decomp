@@ -40,6 +40,7 @@ bool records_ok(const u8* g, u64 bc, u32 mo, u32 ml, u32 r) {
         for (u32 k = 0; k + 8 <= r - 4; k += 8)
             if (!sp_ok(rec + k, bc, &o, &l)) return false;
         sp_ok(rec, bc, &o, &l);
+        while (l && g[o + l - 1] == 0) --l;
         if (!l || l > 4096) return false;
         for (u32 c = 0; c < l; ++c)
             if (g[o + c] < 0x20) return false;
@@ -50,8 +51,8 @@ bool records_ok(const u8* g, u64 bc, u32 mo, u32 ml, u32 r) {
 // Graph ending at d + n (n includes the trailer); `fixed_start` = the graph must start at d (section form).
 bool parse_graph(const u8* d, u64 n, bool fixed_start, BunGraph* out) {
     if (n < TRAILER_LEN + 24 || memcmp(d + n - TRAILER_LEN, TRAILER, TRAILER_LEN)) return false;
-    static const u32 osizes[] = { 32, 24 };
-    static const u32 rsizes[] = { 52, 44, 36, 60, 68 };
+    static const u32 osizes[] = { 32, 24, 40, 48 };
+    static const u32 rsizes[] = { 52, 44, 36, 60, 68, 76, 84 };
     for (u32 os : osizes) {
         if (n < TRAILER_LEN + os) continue;
         const u64 opos = n - TRAILER_LEN - os;
@@ -62,13 +63,23 @@ bool parse_graph(const u8* d, u64 n, bool fixed_start, BunGraph* out) {
         const u8* g = d + start;
         u32 mo, ml;
         if (!sp_ok(o + 8, bc, &mo, &ml)) continue;
+        const u32 entry = node_rd32(o + 16);
         for (u32 rs : rsizes) {
             if (!records_ok(g, bc, mo, ml, rs)) continue;
-            *out = { start, bc, mo, ml, node_rd32(o + 16), os, rs };
+            if (entry >= ml / rs) continue;
+            *out = { start, bc, mo, ml, entry, os, rs };
             return true;
         }
     }
     return false;
+}
+
+bool bun_probe_tail(const u8* f, u64 size, BunGraph* g, u64* end_out) {
+    u64 end = size;
+    if (end >= 24 && !memcmp(f + end - 24, TRAILER, TRAILER_LEN)) end -= 8;
+    if (!parse_graph(f, end, false, g)) return false;
+    *end_out = end;
+    return true;
 }
 
 bool bun_probe(CtProbeIn* in, CtSpan* out) {
@@ -83,11 +94,15 @@ bool bun_probe(CtProbeIn* in, CtSpan* out) {
         out->data = s + 8;
         out->size = size;
     } else {
-        // Appended: trailer at the end, or followed by a u64 size.
+        // Appended: trailer at the end (or before Authenticode cert table), optionally followed by a u64 size.
         const u8* f = in->file;
-        u64 end = in->size;
-        if (end >= 24 && !memcmp(f + end - 24, TRAILER, TRAILER_LEN)) end -= 8;
-        if (!parse_graph(f, end, false, &g)) return false;
+        u64 end = 0;
+        bool ok = bun_probe_tail(f, in->size, &g, &end);
+        if (!ok) {
+            const u64 se = ct_pe_signed_end(f, in->size);
+            if (se < in->size) ok = bun_probe_tail(f, se, &g, &end);
+        }
+        if (!ok) return false;
         out->data = f + g.start;
         out->size = end - g.start;
     }
@@ -129,6 +144,7 @@ bool bun_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
         sp_ok(rec + 16, g.byte_count, &so, &sl);
         if (g.rsize >= 36) sp_ok(rec + 24, g.byte_count, &bo, &bl);
         u32 pl = nl;
+        while (pl && base[no + pl - 1] == 0) --pl;
         const char* p = strip_root((const char*)base + no, &pl);
         const bool entry = i == g.entry;
         const u32 k = node_add(&l, p, pl, cl, cl, g.start + co, node_classify(base + co, cl), base + co,

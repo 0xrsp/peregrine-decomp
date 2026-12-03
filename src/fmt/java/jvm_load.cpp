@@ -316,19 +316,34 @@ u32 find_member(Resolver* r, bool method, u32 type, u32 name, u32 sig) {
                                          m->fields[id].sig == sig;
             if (ok) return id;
         }
-        // Direct interfaces of this class (default methods / interface constants), one level.
+        // Interfaces of this class (default methods / interface constants), BFS up to 64 super-interfaces.
         if (r->s->class_of_type[type] >= r->s->class_count) break;
-        const JvmClassInfo* ci = &r->s->classes[r->s->class_of_type[type]];
-        const u8* d = r->c->img->mem + ci->base;
-        for (u32 k = 0; k < ci->cf.iface_count; ++k) {
-            const u16 ic = jvm_be16(d + ci->cf.iface_off + k * 2);
-            u32 len;
-            const u8* nm = jvm_cp_utf8(&ci->cf, d, jvm_cp_name_index(&ci->cf, d, ic), &len);
-            if (!nm) continue;
-            const u32 it = type_named(r, vm_intern_mutf8(m, nm, len));
-            if (it != VM_NONE && hm_get(map, key3(it, name, sig), &id)) {
-                const bool ok = method ? id < m->method_count && m->methods[id].type == it : id < m->field_count && m->fields[id].type == it;
-                if (ok) return id;
+        u32 iq[64];
+        u32 ih = 0, itail = 0;
+        iq[itail++] = type;
+        while (ih < itail) {
+            const u32 cur = iq[ih++];
+            if (r->s->class_of_type[cur] >= r->s->class_count) continue;
+            const JvmClassInfo* ci = &r->s->classes[r->s->class_of_type[cur]];
+            const u8* d = r->c->img->mem + ci->base;
+            for (u32 k = 0; k < ci->cf.iface_count; ++k) {
+                const u16 ic = jvm_be16(d + ci->cf.iface_off + k * 2);
+                u32 len;
+                const u8* nm = jvm_cp_utf8(&ci->cf, d, jvm_cp_name_index(&ci->cf, d, ic), &len);
+                if (!nm) continue;
+                const u32 it = type_named(r, vm_intern_mutf8(m, nm, len));
+                if (it == VM_NONE) continue;
+                if (hm_get(map, key3(it, name, sig), &id)) {
+                    const bool ok = method
+                        ? id < m->method_count && m->methods[id].type == it && m->methods[id].name == name && m->methods[id].sig == sig
+                        : id < m->field_count && m->fields[id].type == it && m->fields[id].name == name && m->fields[id].sig == sig;
+                    if (ok) return id;
+                }
+                if (itail < ARRAY_COUNT(iq)) {
+                    bool seen = false;
+                    for (u32 s = 0; s < itail && !seen; ++s) seen = iq[s] == it;
+                    if (!seen) iq[itail++] = it;
+                }
             }
         }
         type = type_named(r, m->types[type].base);
@@ -452,21 +467,25 @@ void pick_entry(VmLoadCtx* c, JvmModState* s) {
     const u32 main_name = vm_intern(m, "main");
     const u32 main_sig = vm_intern(m, "([Ljava/lang/String;)V");
     const u32 void_sig = vm_intern(m, "()V");
-    u32 found[3] = { VM_NONE, VM_NONE, VM_NONE }, count = 0;
+    u32 found[4] = { VM_NONE, VM_NONE, VM_NONE, VM_NONE }, count = 0, void_count = 0;
     for (u32 i = 0; i < m->method_count; ++i) {
         const VmMethod& x = m->methods[i];
         if (x.name != main_name || x.code == RVA_NONE || (x.sig != main_sig && x.sig != void_sig)) continue;
         const u32 tn = x.type < m->type_count ? m->types[x.type].name : 0;
         for (u32 k = 0; k < nwant; ++k)
-            if (tn == want[k] && found[k] == VM_NONE) found[k] = i;
+            if (tn == want[k] && (found[k] == VM_NONE || x.sig == main_sig)) found[k] = i;
         if ((x.flags & JACC_STATIC) && x.sig == main_sig) {
             if (found[2] == VM_NONE) found[2] = i;
             ++count;
+        } else if (x.sig == void_sig) {
+            if (found[3] == VM_NONE) found[3] = i;
+            ++void_count;
         }
     }
     for (u32 k = 0; k < nwant; ++k)
         if (found[k] != VM_NONE) { m->entry_method = found[k]; return; }
     if (!nwant && count == 1) m->entry_method = found[2];
+    else if (!nwant && !count && void_count == 1) m->entry_method = found[3];
 }
 
 // Data symbols for classes (their first byte) and fields (their field_info record), so xrefs to them have names.

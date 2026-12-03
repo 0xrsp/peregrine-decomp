@@ -76,6 +76,7 @@ bool find_metadata(const char* bin_path, char* out, u32 cap) {
     static const char* const rel[] = {
         "global-metadata.dat",
         "Data/Managed/Metadata/global-metadata.dat",
+        "../Resources/Data/Managed/Metadata/global-metadata.dat",           // macOS .app bundle
         "../../assets/bin/Data/Managed/Metadata/global-metadata.dat",       // Android: lib/<abi>/libil2cpp.so
     };
     for (const char* r : rel) {
@@ -151,7 +152,8 @@ void detect_unity_version(Il2Info* info, const char* bin_path) {
 // Does the image look like an IL2CPP runtime binary (worth searching for a metadata file)?
 bool looks_like_il2cpp(const Program* p) {
     const Image* img = &p->img;
-    if ((img->format != FMT_PE && img->format != FMT_ELF) || (img->arch != ARCH_X64 && img->arch != ARCH_X86)) return false;
+    if ((img->format != FMT_PE && img->format != FMT_ELF && img->format != FMT_MACHO) ||
+        (img->arch != ARCH_X64 && img->arch != ARCH_X86)) return false;
     for (u32 i = 0; i < img->export_count; ++i)
         if (img->exports[i].name && !strncmp(img->exports[i].name, "il2cpp_", 7)) return true;
     for (u32 i = 0; i < img->sym_count; ++i)
@@ -160,7 +162,8 @@ bool looks_like_il2cpp(const Program* p) {
     const char* f = strrchr(p->path, '/');
     if (!base || (f && f > base)) base = f;
     base = base ? base + 1 : p->path;
-    return !_stricmp(base, "GameAssembly.dll") || !_stricmp(base, "GameAssembly.so") || !_stricmp(base, "libil2cpp.so");
+    return !_stricmp(base, "GameAssembly.dll") || !_stricmp(base, "GameAssembly.so") ||
+           !_stricmp(base, "GameAssembly.dylib") || !_stricmp(base, "libil2cpp.so");
 }
 
 // Adds the names (first per address) as SYM_DEBUG symbols; repeated names at other addresses get _2, _3, ...

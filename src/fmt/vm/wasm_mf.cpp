@@ -260,7 +260,10 @@ bool elem_cell(CELL_ARGS) {
         case 0: return NUM(row);
         case 1: return STR(mode_name(e.mode));
         case 2: return NUM(e.table);
-        case 3: return e.mode == WSEG_ACTIVE ? STR(init_text(s, e.off_kind, e.offset, 0x7F, buf, cap)) : false;
+        case 3: {
+            const u8 vt = e.table < w->table_count && (w->tables[e.table].lim.flags & 4) ? 0x7E : 0x7F;
+            return e.mode == WSEG_ACTIVE ? STR(init_text(s, e.off_kind, e.offset, vt, buf, cap)) : false;
+        }
         case 4: return NUM(e.count);
         case 5: return STR(wasm_val_name(e.type, buf, cap));
         case 6: {

@@ -50,16 +50,25 @@ bool find_prelude(const u8* d, u64 n, u64* start) {
     return true;
 }
 
-bool pkg_probe(CtProbeIn* in, CtSpan* out) {
-    const u8* ov;
-    u64 n;
-    if (!ct_overlay(in, &ov, &n) || n < 256) return false;
-    // Cheap gate: the file ends with the prelude's closing ");" or ");\n})" (whitespace allowed).
+bool pkg_probe_span(const u8* ov, u64 n) {
+    if (n < 256) return false;
     u64 e = n;
     while (e && (ov[e - 1] == '\n' || ov[e - 1] == '\r' || ov[e - 1] == ' ' || ov[e - 1] == 0)) --e;
     if (e < 2 || !((ov[e - 2] == ')' && ov[e - 1] == ';') || (ov[e - 2] == '}' && ov[e - 1] == ')'))) return false;
     u64 close, start;
-    if (!prelude_tail(ov, n, &close) || !find_prelude(ov, n, &start) || start >= close) return false;
+    return prelude_tail(ov, n, &close) && find_prelude(ov, n, &start) && start < close;
+}
+
+bool pkg_probe(CtProbeIn* in, CtSpan* out) {
+    const u8* ov;
+    u64 n;
+    if (!ct_overlay(in, &ov, &n) || n < 256) return false;
+    if (!pkg_probe_span(ov, n)) {
+        const u64 se = ct_pe_signed_end(in->file, in->size);
+        if (se >= in->size || se <= in->overlay_off) return false;
+        n = se - in->overlay_off;
+        if (!pkg_probe_span(ov, n)) return false;
+    }
     out->data = ov;
     out->size = n;
     char v[32];
@@ -86,6 +95,8 @@ bool decode_key(const PkgCtx* c, const char* key, char* out, u32 cap) {
     if (c->dict_count) {
         const char* p = key;
         while (*p) {
+            while (*p == '/' || *p == '\\') ++p;
+            if (!*p) break;
             const char* q = p;
             while (*q && *q != '/' && *q != '\\') ++q;
             char id[32];
@@ -280,13 +291,32 @@ bool pkg_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
     // The payload ends where the prelude starts: its start is the prelude minus the furthest chunk end (the
     // overlay start computed from the section table can be off by the alignment padding pkg does not reproduce).
     u64 max_end = 0;
+    u64 probe_off = 0, probe_len = 0;
+    bool probe_stat = false;
     static const char* const stores[] = { "0", "1", "2", "3" };
     for (u32 k = json_node(&vfs, 0)->first; k != JSON_NONE; k = json_node(&vfs, k)->next)
         for (const char* st : stores) {
             u64 off, len;
-            if (json_kind(&vfs, k) == JSON_OBJECT && chunk(&vfs, k, st, start, &off, &len) && off + len > max_end) max_end = off + len;
+            if (json_kind(&vfs, k) == JSON_OBJECT && chunk(&vfs, k, st, start, &off, &len)) {
+                if (off + len > max_end) max_end = off + len;
+                if (!probe_len && len && (!strcmp(st, "3") || c.compress == PKG_GZIP)) {
+                    probe_off = off; probe_len = len; probe_stat = !strcmp(st, "3");
+                }
+            }
         }
-    const u64 base = start - max_end;
+    u64 base = start - max_end;
+    // If pkg inserted a few bytes of padding between payload and prelude, scan backward up to 64 bytes for valid chunk magic.
+    auto base_ok = [&](u64 cand) -> bool {
+        if (!probe_len || cand + probe_off + probe_len > start) return true;
+        const u8* p = d + cand + probe_off;
+        if (c.compress == PKG_GZIP) return probe_len >= 2 && p[0] == 0x1F && p[1] == 0x8B;
+        if (!c.compress && probe_stat) return probe_len >= 2 && p[0] == '{' && p[probe_len - 1] == '}';
+        return true;
+    };
+    if (probe_len && !base_ok(base)) {
+        for (u64 delta = 1; delta <= 64 && delta <= base; ++delta)
+            if (base_ok(base - delta)) { base -= delta; break; }
+    }
     info->payload_off = base;
     info->payload_size = max_end;
     c.d = d + base;
@@ -355,7 +385,12 @@ bool pkg_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
         return true;
     }
     DecBuf b = {};
-    const u8 st = pkg_decode((u8)e.method, p, e.packed, cap, &b);
+    const u8 st = pkg_decode((u8)e.method, p, e.packed, ct_budget_cap(cap), &b);
+    if (!ct_budget_charge(b.size, e.packed)) {
+        dec_free(&b);
+        snprintf(err, err_cap, "%s: decompression budget exceeded", e.path);
+        return false;
+    }
     if (st != DEC_OK && st != DEC_LIMIT) {
         ct_budget_charge(b.size, e.packed);
         dec_free(&b);

@@ -62,24 +62,29 @@ const char* c_type(const CliMeta* m, const u8** p, const u8* end, u32 depth = 0)
             ++*p;
             u32 v, n;
             if (!cli_uncompress(p, end, &v) || !cli_uncompress(p, end, &n)) return "void*";
-            for (u32 i = 0; i < n && i < 64; ++i) c_type(m, p, end, depth + 1);
+            if (n > 256) { *p = end; return "void*"; }
+            for (u32 i = 0; i < n && *p < end; ++i) c_type(m, p, end, depth + 1);
             return "void*";
         }
         case 0x14: {                                          // general array
             c_type(m, p, end, depth + 1);
             u32 rank, ns, nl, x;
-            if (!cli_uncompress(p, end, &rank) || !cli_uncompress(p, end, &ns)) return "void*";
-            for (u32 i = 0; i < ns && i < 32; ++i) cli_uncompress(p, end, &x);
-            if (!cli_uncompress(p, end, &nl)) return "void*";
-            for (u32 i = 0; i < nl && i < 32; ++i) cli_uncompress(p, end, &x);
+            if (!cli_uncompress(p, end, &rank) || !cli_uncompress(p, end, &ns) || ns > 64) { *p = end; return "void*"; }
+            for (u32 i = 0; i < ns && *p < end; ++i) cli_uncompress(p, end, &x);
+            if (!cli_uncompress(p, end, &nl) || nl > 64) { *p = end; return "void*"; }
+            for (u32 i = 0; i < nl && *p < end; ++i) cli_uncompress(p, end, &x);
             return "void*";
         }
         case 0x1B: {                                          // function pointer: skip its signature
             CliMethodSig s;
             if (!cli_method_sig(*p, (u32)(end - *p), &s)) return "void*";
             const u8* q = s.ret;
-            for (u32 i = 0; i <= s.param_count && i < 64 && q < end; ++i) c_type(m, &q, end, depth + 1);
-            *p = q;
+            c_type(m, &q, end, depth + 1);
+            for (u32 i = 0; i < s.param_count && i < 256 && q < end; ++i) {
+                if (*q == 0x41) ++q;                           // ET_SENTINEL
+                c_type(m, &q, end, depth + 1);
+            }
+            *p = s.param_count > 256 ? end : q;
             return "void*";
         }
         default: return "void*";

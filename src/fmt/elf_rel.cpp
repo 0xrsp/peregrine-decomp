@@ -321,7 +321,8 @@ static void apply_relocs(ElfCtx* c, RelLayout* L) {
             u64 v = S + (u64)A;
             if (pc) v -= img->base + P;
             write_sized(img, P, v, width);
-            if (ptr_site && L->sym_mapped[rel.sym]) vec_push(&c->relocs, P);
+            if (ptr_site && (L->sym_mapped[rel.sym] || (L->sym_va[rel.sym] >= img->base && L->sym_va[rel.sym] - img->base < img->mem_size)))
+                vec_push(&c->relocs, P);
             const u64 T = L->sym_va[rel.sym];
             vec_push(&fixups, ObjFixup{ P, what == 0 && L->sym_mapped[rel.sym] && T >= img->base && T - img->base < img->mem_size
                                                ? (Rva)(T - img->base) : RVA_NONE, (u8)width, (u8)pc });
@@ -368,8 +369,9 @@ bool elf_load_rel(ElfCtx* c, char* err, u32 err_cap) {
         if (!strcmp(elf_sec_name(c, i), ".eh_frame")) elf_eh_frame_starts(c, L.sec_rva[i], s.size);
         if (s.type == SHT_INIT_ARRAY || s.type == SHT_FINI_ARRAY || s.type == SHT_PREINIT_ARRAY) {
             for (u64 off = 0; off + c->ptr <= s.size && off < (1u << 20) && c->starts.count < MAX_RELOCS; off += c->ptr) {
+                if (L.sec_rva[i] + off + c->ptr > img->mem_size) break;
                 u64 va = 0;
-                if (!image_read_ptr(img, (Rva)(L.sec_rva[i] + off), &va)) break;
+                memcpy(&va, img->mem + L.sec_rva[i] + off, c->ptr);
                 const Rva r = image_rva(img, va);
                 if (r != RVA_NONE && image_is_exec(img, r)) vec_push(&c->starts, r);
             }

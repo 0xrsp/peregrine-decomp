@@ -79,14 +79,15 @@ bool archive_list(const u8* data, u64 size, Arena* arena, Archive* out, char* er
             break;
         }
         u64 doff = off + 60;
-        if (msize > size - doff) {
+        const u8* nm = h;
+        const bool special = nm[0] == '/' && (nm[1] == ' ' || nm[1] == '/' || !memcmp(nm, "/SYM64/", 7) || nm[1] == '<');
+        const bool inline_data = !out->thin || special;
+        if (inline_data && msize > size - doff) {
             snprintf(err, err_cap, "member at offset 0x%llX runs past the end of the file", (unsigned long long)off);
             msize = size - doff;
         }
         ArMember m = {};
         u64 dsize = msize;
-        const u8* nm = h;
-        const bool special = nm[0] == '/' && (nm[1] == ' ' || nm[1] == '/' || !memcmp(nm, "/SYM64/", 7) || nm[1] == '<');
         if (nm[0] == '/' && nm[1] == ' ') {
             m.kind = ARM_SYMTAB;
             m.name = "/";
@@ -99,21 +100,30 @@ bool archive_list(const u8* data, u64 size, Arena* arena, Archive* out, char* er
         } else if (special) {
             m.kind = ARM_SYMTAB;
             m.name = dup_name(arena, nm, 16);
+            if (!memcmp(nm, "/SYM64/", 7) && !out->symbol_count && msize >= 8) {
+                u64 cnt = 0;
+                for (u32 k = 0; k < 8; ++k) cnt = (cnt << 8) | data[doff + k];
+                out->symbol_count = cnt > 0xFFFFFFFFull ? 0xFFFFFFFFu : (u32)cnt;
+            }
         } else if (nm[0] == '/' && nm[1] >= '0' && nm[1] <= '9') {
             u64 at = 0;
-            parse_dec(nm + 1, 15, &at);
-            const char* s = names.p && at < names.n ? (const char*)names.p + at : nullptr;
+            const bool ok = parse_dec(nm + 1, 15, &at);
+            const char* s = ok && names.p && at < names.n ? (const char*)names.p + at : nullptr;
             u64 len = 0;
             while (s && len < 4096 && at + len < names.n && s[len] && s[len] != '\n' && !(s[len] == '/' && (at + len + 1 >= names.n || s[len + 1] == '\n')))
                 ++len;
             m.name = s ? dup_name(arena, (const u8*)s, len) : dup_name(arena, nm, 16);
         } else if (!memcmp(nm, "#1/", 3)) {                    // BSD: name stored in front of the data
             u64 len = 0;
-            parse_dec(nm + 3, 13, &len);
-            if (len > dsize) len = dsize;
-            m.name = dup_name(arena, data + doff, len);
-            doff += len;
-            dsize -= len;
+            if (parse_dec(nm + 3, 13, &len)) {
+                if (len > dsize) len = dsize;
+                if (inline_data && len <= size - doff) {
+                    m.name = dup_name(arena, data + doff, len);
+                    doff += len;
+                    dsize -= len;
+                }
+            }
+            if (!m.name) m.name = dup_name(arena, nm, 16);
         } else {
             u64 len = 16;
             while (len && (nm[len - 1] == ' ')) --len;

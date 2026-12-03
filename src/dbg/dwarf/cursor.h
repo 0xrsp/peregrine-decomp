@@ -55,7 +55,7 @@ inline u64 cur_uN(Cur* c, u32 n) {
 inline u64 cur_uleb(Cur* c) {
     u64 v = 0;
     u32 shift = 0;
-    while (c->p < c->end) {
+    for (u32 n = 0; n < 10 && c->p < c->end; ++n) {
         const u8 b = *c->p++;
         if (shift < 64) v |= (u64)(b & 0x7F) << shift;
         shift += 7;
@@ -68,7 +68,7 @@ inline u64 cur_uleb(Cur* c) {
 inline i64 cur_sleb(Cur* c) {
     u64 v = 0;
     u32 shift = 0;
-    while (c->p < c->end) {
+    for (u32 n = 0; n < 10 && c->p < c->end; ++n) {
         const u8 b = *c->p++;
         if (shift < 64) v |= (u64)(b & 0x7F) << shift;
         shift += 7;

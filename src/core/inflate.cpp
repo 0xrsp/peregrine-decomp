@@ -467,7 +467,7 @@ static u8 codes(BitIn* s, Out* o, const Huff* lens, const Huff* dists) {
             if (overrun(s)) return DEC_BAD;
             if (dist > b->size) return DEC_BAD;             // before the start of the output
             if (b->size >= o->cap) { o->limited = true; return DEC_LIMIT; }
-            const u64 room = o->cap - b->size;
+            const u64 room = b->size < o->cap ? o->cap - b->size : 0;
             const u32 n = len <= room ? len : (u32)room;
             if (b->size + n > b->cap && !dec_reserve(b, b->size + n, o->cap)) return DEC_NOMEM;
             u8* d = b->data + b->size;
@@ -627,7 +627,13 @@ u8 gzip_decode(const u8* src, u64 n, u64 cap, DecBuf* out) {
             while (p < n && src[p]) ++p;
             ++p;
         }
-        if (flags & 2) p += 2;                          // FHCRC
+        if (flags & 2) {                                // FHCRC (RFC 1952 §2.3.1.2)
+            if (p + 2 > n) return DEC_BAD;
+            const u16 want = (u16)(src[p] | (src[p + 1] << 8));
+            const u16 got = (u16)(crc32_ieee(0, src + pos, p - pos) & 0xFFFFu);
+            if (got != want) return DEC_BAD;
+            p += 2;
+        }
         if (p >= n) return DEC_BAD;
         const u64 start = out->size;
         u64 used = 0;
@@ -641,5 +647,5 @@ u8 gzip_decode(const u8* src, u64 n, u64 cap, DecBuf* out) {
         pos = p + 8;
         ++members;
     }
-    return DEC_OK;
+    return members ? DEC_OK : DEC_BAD;
 }

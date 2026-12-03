@@ -128,7 +128,8 @@ bool walk(SplitCtx* c, u64 pos, u64* end, u32 depth) {
             c->refmap[g] = c->nlocal++;
         }
     }
-    if (t == 't' && py2) {
+    const bool has_intern = py2 || (c->ver.major == 3 && c->ver.minor < 4);
+    if (t == 't' && has_intern) {
         if (!c->copy) {
             if (!vpush(c->arena, &c->interned, pos)) { c->bad = true; return false; }
         } else {

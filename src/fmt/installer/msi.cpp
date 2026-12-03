@@ -67,9 +67,8 @@ void load_strings(MsiDb* db, Arena* arena) {
     u64 pn = 0, dn = 0;
     if (ps == CFB_NONE || !read_stream(db, ps, arena, &pool, &pn) || pn < 4) return;
     if (ds != CFB_NONE) read_stream(db, ds, arena, &data, &dn);
-    const u32 cp = rd32(pool);
-    if (cp & 0x80000000u) db->ref_size = 3;
-    db->codepage = cp & 0x7FFFFFFFu;
+    db->codepage = rd16(pool);
+    if (rd16(pool + 2) & 0x8000u) db->ref_size = 3;
     const u64 count = (pn - 4) / 4;
     const u32 cap = count > 0xFFFFFF ? 0xFFFFFF : (u32)count;        // 3-byte references
     db->strings = arena_push_array<const char*>(arena, (u64)cap + 1);
@@ -79,11 +78,11 @@ void load_strings(MsiDb* db, Arena* arena) {
     u64 off = 0;
     u32 id = 1;
     bool short_data = false;
-    for (u64 i = 0; i < count && id <= cap;) {
+    for (u64 i = 0; i < count && id <= cap; ++id) {
         u64 len = rd16(e + i * 4);
         const u16 refs = rd16(e + i * 4 + 2);
-        if (!len && !refs) { ++i; ++id; continue; }        // unused id
-        if (!len) {                                         // long string: the next entry holds the 32-bit length
+        if (!len && !refs) { ++i; continue; }               // unused id (still consumes one string id)
+        if (!len) {                                         // long string: next pool slot holds 32-bit length (same id)
             if (i + 1 >= count) break;
             len = rd16(e + (i + 1) * 4) | (u64)rd16(e + (i + 1) * 4 + 2) << 16;
             i += 2;
@@ -98,7 +97,6 @@ void load_strings(MsiDb* db, Arena* arena) {
         db->strings[id] = inst_to_utf8(data + off, (u32)len, db->codepage, arena, &ul);
         db->string_lens[id] = ul;
         off += len;
-        ++id;
     }
     db->string_count = id;
     if (short_data) warn(db, "string pool runs past _StringData");
@@ -124,7 +122,11 @@ struct ColRow {
 int col_cmp(const void* a, const void* b) {
     const ColRow* x = (const ColRow*)a;
     const ColRow* y = (const ColRow*)b;
-    return x->number < y->number ? -1 : x->number > y->number;
+    const char* tx = x->table ? x->table : "";
+    const char* ty = y->table ? y->table : "";
+    const int c = strcmp(tx, ty);
+    if (c) return c;
+    return x->number < y->number ? -1 : x->number > y->number ? 1 : 0;
 }
 
 void load_tables(MsiDb* db, Arena* arena) {
@@ -150,10 +152,10 @@ void load_tables(MsiDb* db, Arena* arena) {
         cols[i].number = num ? (i32)num - 0x8000 : 0;
         cols[i].type = ty ? (u16)(ty - 0x8000) : 0;
     }
+    if (ncol > 1) qsort(cols, (size_t)ncol, sizeof(ColRow), col_cmp);
     if (db->kind == MSIK_TRANSFORM) warn(db, "transform: tables are row deltas, rows not decoded");
     db->tables = arena_push_array<MsiTable>(arena, ntab + 1);
-    ColRow* mine = arena_push_array<ColRow>(arena, ncol + 1);
-    if (!db->tables || !mine) return;
+    if (!db->tables) return;
     for (u64 t = 0; t < ntab; ++t) {
         const char* name = str_ref(db, tp + t * r);
         if (!name || msi_table(db, name)) continue;
@@ -162,17 +164,23 @@ void load_tables(MsiDb* db, Arena* arena) {
         tb->name = name;
         tb->stream = find_table_stream(db, name);
         if (db->kind != MSIK_TRANSFORM) {
+            u64 lo = 0, hi = ncol;
+            while (lo < hi) {
+                const u64 mid = lo + (hi - lo) / 2;
+                const char* tn2 = cols[mid].table ? cols[mid].table : "";
+                if (strcmp(tn2, name) < 0) lo = mid + 1;
+                else hi = mid;
+            }
             u32 n = 0;
-            for (u64 i = 0; i < ncol && n < MAX_COLS; ++i)
-                if (cols[i].table && !strcmp(cols[i].table, name)) mine[n++] = cols[i];
-            qsort(mine, n, sizeof(ColRow), col_cmp);
+            while (lo + n < ncol && n < MAX_COLS && cols[lo + n].table && !strcmp(cols[lo + n].table, name)) ++n;
             tb->cols = arena_push_array<MsiColumn>(arena, (u64)n + 1);
             if (!tb->cols) return;
             bool keys = true;
             for (u32 i = 0; i < n; ++i) {
+                const ColRow& cr = cols[lo + i];
                 MsiColumn* c = &tb->cols[i];
-                c->name = mine[i].name ? mine[i].name : "?";
-                c->type = mine[i].type;
+                c->name = cr.name ? cr.name : "?";
+                c->type = cr.type;
                 c->kind = col_kind(c->type);
                 c->width = (u8)(c->kind == MSIC_STRING ? r : c->kind == MSIC_I4 ? 4 : 2);
                 c->prefix = tb->row_size;
@@ -227,8 +235,9 @@ thread_local const MsiDb* t_sort_db;
 thread_local const MsiTable* t_sort_table;
 
 int key_cmp(const void* a, const void* b) {
-    const u32 x = key_id(t_sort_db, t_sort_table, *(const u32*)a), y = key_id(t_sort_db, t_sort_table, *(const u32*)b);
-    return x < y ? -1 : x > y ? 1 : (*(const u32*)a < *(const u32*)b ? -1 : 1);
+    const u32 ia = *(const u32*)a, ib = *(const u32*)b;
+    const u32 x = key_id(t_sort_db, t_sort_table, ia), y = key_id(t_sort_db, t_sort_table, ib);
+    return x < y ? -1 : x > y ? 1 : (ia < ib ? -1 : ia > ib ? 1 : 0);
 }
 
 int stream_cmp(const void* a, const void* b) { return strcmp(t_sort_db->names[*(const u32*)a], t_sort_db->names[*(const u32*)b]); }

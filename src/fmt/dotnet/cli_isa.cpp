@@ -199,8 +199,17 @@ bool cil_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* out) {
         case O_I1: out->ops[0] = (u32)(i32)(i8)q[0]; out->nops = 1; break;
         case O_VAR: case O_ARG: out->ops[0] = (u32)q[0] | (u32)q[1] << 8; out->nops = 1; break;
         case O_I8: case O_R8: out->ops[0] = rd32(q); out->ops[1] = rd32(q + 4); out->nops = 2; break;
-        case O_BR1: out->ops[0] = (u32)(i32)(i8)q[0]; out->nops = 1; out->target = rva + out->len + (i32)(i8)q[0]; break;
-        case O_BR4: out->ops[0] = rd32(q); out->nops = 1; out->target = rva + out->len + (i32)rd32(q); break;
+        case O_BR1: case O_BR4: {
+            const i32 delta = op->operand == O_BR1 ? (i32)(i8)q[0] : (i32)rd32(q);
+            out->ops[0] = (u32)delta;
+            out->nops = 1;
+            const i64 tgt = (i64)rva + out->len + delta;
+            const bool in_bounds = c->func != RVA_NONE && c->func_size
+                ? (tgt >= (i64)c->func && tgt < (i64)c->func + c->func_size)
+                : (c->img && tgt >= 0 && tgt < (i64)c->img->mem_size);
+            out->target = in_bounds ? (Rva)tgt : RVA_NONE;
+            break;
+        }
         case O_SWITCH: {
             const u32 count = rd32(q);
             if (count > (avail - n - 4) / 4) return false;
@@ -250,9 +259,23 @@ u32 cil_targets(const IsaCtx* c, const VmInsn* in, Rva* out, u32 cap) {
     const u32 count = in->ops[0];
     if ((u64)in->len < 5 + (u64)count * 4 || in->len > c->img->mem_size - in->rva) return 0;
     const Rva base = in->rva + in->len;
-    for (u32 k = 0; k < count && k < cap; ++k) out[k] = base + (i32)rd32(p + 5 + k * 4);
-    if (count < cap) out[count] = base;             // fall-through = default
-    return count + 1;
+    u32 n = 0;
+    auto valid_tgt = [&](i64 t) {
+        return c->func != RVA_NONE && c->func_size
+            ? (t >= (i64)c->func && t < (i64)c->func + c->func_size)
+            : (t >= 0 && t < (i64)c->img->mem_size);
+    };
+    for (u32 k = 0; k < count; ++k) {
+        const i64 t = (i64)base + (i32)rd32(p + 5 + k * 4);
+        if (!valid_tgt(t)) continue;
+        if (n < cap) out[n] = (Rva)t;
+        ++n;
+    }
+    if (valid_tgt(base)) {
+        if (n < cap) out[n] = base;                 // fall-through = default
+        ++n;
+    }
+    return n;
 }
 
 const char* cil_op_name(u16 op) {

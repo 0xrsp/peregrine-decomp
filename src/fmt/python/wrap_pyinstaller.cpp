@@ -318,7 +318,7 @@ static bool pyi_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char*
         if (strcmp(e.path, r.name)) e.label = r.name;
         if (r.typecode == 'z' || r.typecode == 'Z') e.flags |= CE_CONTAINER;
         else if (got && !(is_code(r.typecode) && !st->have_magic)) e.flags |= pyi_classify(peek, h + got);
-        if (is_code(r.typecode) && marshal_code && st->have_magic) e.size = r.ulen + h;
+        if (is_code(r.typecode) && marshal_code && st->have_magic) e.size = (u64)r.ulen + h;
         for (const char* p = e.path; *p; ++p) e.depth += *p == '/' && p[1];
         ++out->count;
     }
@@ -358,11 +358,13 @@ static bool pyi_extract(const ContainerList* l, u32 index, Arena* arena, u64 cap
             snprintf(err, err_cap, "%s: corrupt zlib data", e.path);
             return false;
         }
-    } else if (n > cap) {
-        n = cap;
+    } else {
+        const u64 lim = code ? (cap > h ? cap - h : 0) : cap;
+        if (n > lim) n = lim;
     }
     if (code && is_marshal_code(data, (u32)(n < 4 ? n : 4))) {
         if (!pyi_make_pyc(arena, st->magic4, st->info.py, data, n, out, out_size)) { snprintf(err, err_cap, "out of memory"); return false; }
+        if (*out_size > cap) *out_size = cap;
         return true;
     }
     *out = data;

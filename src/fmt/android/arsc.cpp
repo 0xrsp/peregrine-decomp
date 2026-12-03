@@ -84,6 +84,7 @@ void read_entry(Parse* P, const u8* c, u32 size, u32 at, u32 id, u32 cfg, u32 pk
                 ++x.map_count;
             }
         } else {
+            if (esize < 8) { P->warn("bad entry size", at); return; }
             const u64 v = (u64)at + esize;
             if (v + 8 > size) { P->warn("value past its chunk", at); return; }
             x.value.type = c[v + 3];
@@ -128,6 +129,7 @@ void read_package(Parse* P, const u8* c, u32 size) {
         pk.name[n++] = ch < 0x80 ? (char)ch : '?';
     }
     const u32 type_strings = rd32(c + 268), key_strings = rd32(c + 276);
+    pk.type_id_offset = hsize >= 288 ? rd32(c + 284) : 0;
     if (type_strings && type_strings < size) axml_pool_init(c + type_strings, size - type_strings, &pk.types);
     if (key_strings && key_strings < size) axml_pool_init(c + key_strings, size - key_strings, &pk.keys);
     if (!apush(P->arena, &P->t->pkgs, &P->t->pkg_count, &P->pkg_cap, pk)) return;
@@ -151,7 +153,7 @@ int cmp_entry(const void* a, const void* b) {
 
 }  // namespace
 
-bool arsc_detect(const u8* d, u64 n) { return n >= 12 && rd16(d) == AXC_TABLE && rd16(d + 2) == 12; }
+bool arsc_detect(const u8* d, u64 n) { return n >= 12 && rd16(d) == AXC_TABLE && rd16(d + 2) >= 12 && rd16(d + 2) <= n; }
 
 bool arsc_parse(const u8* d, u64 n64, Arena* arena, ArscTable* out) {
     *out = {};
@@ -196,7 +198,8 @@ u32 arsc_type_name(const ArscTable* t, const ArscEntry* e, char* buf, u32 cap) {
     buf[0] = 0;
     if (e->pkg >= t->pkg_count) return 0;
     const u32 type = (e->id >> 16) & 0xFF;
-    return type ? axml_pool_str(&t->pkgs[e->pkg].types, type - 1, buf, cap) : 0;
+    const u32 off = t->pkgs[e->pkg].type_id_offset;
+    return type > off ? axml_pool_str(&t->pkgs[e->pkg].types, type - 1 - off, buf, cap) : 0;
 }
 
 u32 arsc_name(const ArscTable* t, u32 id, char* buf, u32 cap) {
@@ -271,9 +274,20 @@ u32 arsc_config_text(const u8* c, u32 size, char* buf, u32 cap) {
     char lang[4], region[4];
     unpack(cfg + 8, 'a', lang);
     unpack(cfg + 10, '0', region);
-    if (lang[0] && region[0]) add("%s-r%s", lang, region);
-    else if (lang[0]) add("%s", lang);
-    const u8 layout = cfg[28], ui = cfg[29], layout2 = cfg[48];
+    char script[5] = {}, variant[9] = {};
+    for (u32 i = 0; i < 4 && cfg[36 + i]; ++i) script[i] = (char)cfg[36 + i];
+    for (u32 i = 0; i < 8 && cfg[40 + i]; ++i) variant[i] = (char)cfg[40 + i];
+    if (script[0] || variant[0]) {
+        if (lang[0] && script[0] && region[0]) add("b+%s+%s+%s", lang, script, region);
+        else if (lang[0] && script[0]) add("b+%s+%s", lang, script);
+        else if (lang[0] && variant[0]) add("b+%s+%s", lang, variant);
+        else if (lang[0]) add("%s", lang);
+    } else if (lang[0] && region[0]) {
+        add("%s-r%s", lang, region);
+    } else if (lang[0]) {
+        add("%s", lang);
+    }
+    const u8 layout = cfg[28], ui = cfg[29], layout2 = cfg[48], color = cfg[49];
     if ((layout & 0xC0) == 0x40) add("%s", "ldltr");
     else if ((layout & 0xC0) == 0x80) add("%s", "ldrtl");
     if (rd16(cfg + 30)) add("sw%udp", rd16(cfg + 30));
@@ -285,6 +299,10 @@ u32 arsc_config_text(const u8* c, u32 size, char* buf, u32 cap) {
     else if ((layout & 0x30) == 0x20) add("%s", "long");
     if ((layout2 & 3) == 1) add("%s", "notround");
     else if ((layout2 & 3) == 2) add("%s", "round");
+    if ((color & 3) == 1) add("%s", "nowidecg");
+    else if ((color & 3) == 2) add("%s", "widecg");
+    if ((color & 0x0C) == 0x04) add("%s", "lowdr");
+    else if ((color & 0x0C) == 0x08) add("%s", "highdr");
     static const char* const orient[] = { nullptr, "port", "land", "square" };
     if (cfg[12] && cfg[12] <= 3) add("%s", orient[cfg[12]]);
     static const char* const modes[] = { nullptr, nullptr, "desk", "car", "television", "appliance", "watch", "vrheadset" };
@@ -307,11 +325,19 @@ u32 arsc_config_text(const u8* c, u32 size, char* buf, u32 cap) {
     }
     static const char* const touch[] = { nullptr, "notouch", "stylus", "finger" };
     if (cfg[13] && cfg[13] <= 3) add("%s", touch[cfg[13]]);
+    const u8 input = cfg[18];
+    if ((input & 3) == 1) add("%s", "keysexposed");
+    else if ((input & 3) == 2) add("%s", "keyshidden");
+    else if ((input & 3) == 3) add("%s", "keyssoft");
     static const char* const keys[] = { nullptr, "nokeys", "qwerty", "12key" };
     if (cfg[16] && cfg[16] <= 3) add("%s", keys[cfg[16]]);
+    if ((input & 0x0C) == 0x04) add("%s", "navexposed");
+    else if ((input & 0x0C) == 0x08) add("%s", "navhidden");
     static const char* const nav[] = { nullptr, "nonav", "dpad", "trackball", "wheel" };
     if (cfg[17] && cfg[17] <= 4) add("%s", nav[cfg[17]]);
     if (rd16(cfg + 20) && rd16(cfg + 22)) add("%ux%u", rd16(cfg + 20), rd16(cfg + 22));
     if (rd16(cfg + 24)) add("v%u", rd16(cfg + 24));
+    if (rd16(cfg + 26)) add("minor%u", rd16(cfg + 26));
+    if (cfg[52] & 3) add("gram%u", cfg[52] & 3);
     return len;
 }

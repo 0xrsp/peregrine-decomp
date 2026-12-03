@@ -39,15 +39,30 @@ bool par_trailer(const u8* d, u64 n, ParTrailer* t) {
     return true;
 }
 
-// Locates the zip ending before `end`: EOCD, then where its offset 0 is (absolute offsets: the file start).
+// Locates the zip ending before `end`: EOCD (and ZIP64 EOCD), then where its offset 0 is (absolute offsets: file start).
 bool find_zip(const u8* d, u64 end, u64* base, u64* zip_end) {
     const u64 lo = end > 65557 + 64 ? end - 65557 - 64 : 0;
     for (u64 p = end >= 22 ? end - 22 + 1 : 0; p-- > lo;) {
         if (d[p] != 'P' || d[p + 1] != 'K' || d[p + 2] != 5 || d[p + 3] != 6) continue;
-        const u64 cd_size = node_rd32(d + p + 12), cd_off = node_rd32(d + p + 16);
+        u64 cd_size = node_rd32(d + p + 12), cd_off = node_rd32(d + p + 16);
         const u64 comment = (u64)d[p + 20] | (u64)d[p + 21] << 8;
-        if (cd_size > p || cd_off > p - cd_size) continue;
-        *base = p - cd_size - cd_off;
+        u64 cd_end = p;
+        // ZIP64 EOCD locator sits 20 bytes before EOCD when fields saturate to 0xFFFFFFFF.
+        if ((cd_size == 0xFFFFFFFFu || cd_off == 0xFFFFFFFFu) && p >= 20 &&
+            d[p - 20] == 'P' && d[p - 19] == 'K' && d[p - 18] == 6 && d[p - 17] == 7) {
+            const u64 z64_off = node_rd64(d + p - 12);
+            if (z64_off <= p - 20 && p - 20 - z64_off >= 56 &&
+                d[z64_off] == 'P' && d[z64_off + 1] == 'K' && d[z64_off + 2] == 6 && d[z64_off + 3] == 6) {
+                cd_size = node_rd64(d + z64_off + 40);
+                cd_off = node_rd64(d + z64_off + 48);
+                cd_end = z64_off;
+            }
+        }
+        if (cd_size > cd_end || cd_off > cd_end - cd_size) continue;
+        const u64 cd_pos = cd_end - cd_size;
+        if (cd_size >= 4 && (d[cd_pos] != 'P' || d[cd_pos + 1] != 'K' || d[cd_pos + 2] != 1 || d[cd_pos + 3] != 2))
+            continue;
+        *base = cd_pos - cd_off;
         *zip_end = p + 22 + comment <= end ? p + 22 + comment : end;
         return true;
     }
@@ -62,12 +77,18 @@ constexpr u64 PERL_SCAN = 16 * MiB;         // stub strings are searched in the 
 
 bool par_probe(CtProbeIn* in, CtSpan* out) {
     ParTrailer t;
-    if (par_trailer(in->file, in->size, &t)) {
+    u64 end = in->size;
+    bool hit = par_trailer(in->file, end, &t);
+    if (!hit) {
+        end = ct_pe_signed_end(in->file, in->size);
+        hit = end < in->size && par_trailer(in->file, end, &t);
+    }
+    if (hit) {
         u64 base = t.files_off, zend;
         u64 zb;
         if (find_zip(in->file, t.payload_end, &zb, &zend) && zb < base) base = zb;
         out->data = in->file + base;
-        out->size = in->size - base;
+        out->size = end - base;
         // Perl version from the embedded / imported perl5xx.dll name.
         const u8* f = in->file;
         const u64 lim = t.files_off;
@@ -151,7 +172,7 @@ bool par_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u
     u64 zb, zend;
     if (find_zip(d, t.payload_end, &zb, &zend)) {
         ContainerList* z = arena_push_array<ContainerList>(arena, 1);
-        char zerr[128];
+        char zerr[128] = "out of memory";
         if (z && zip_list(d + zb, zend - zb, arena, z, zerr, sizeof(zerr))) {
             info->zip = z;
             info->zip_first = l.e.count;

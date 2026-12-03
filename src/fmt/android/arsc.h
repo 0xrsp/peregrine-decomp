@@ -6,6 +6,7 @@
 
 struct ArscPackage {
     u32 id;                     // 0x7f for the app
+    u32 type_id_offset;         // ResTable_package::typeIdOffset (0 when hsize < 288)
     char name[128];             // UTF-8
     AxmlPool types, keys;       // type names ("string") / entry names ("app_name")
 };

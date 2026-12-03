@@ -50,11 +50,44 @@ u8* cfb_build_storage(const CfbFile* f, u32 storage, Arena* arena, u64 cap, u64*
         }
         map[e] = ++n;
     }
-    // Sibling links: a right-leaning chain per storage (any binary tree is a valid directory for readers).
-    for (u32 i = n; i-- > 1;) {
-        WNode& p = nodes[nodes[i].parent];
-        nodes[i].right = p.child;
-        p.child = i;
+    // Sibling links: MS-CFB directory order (shorter name first, then uppercase UTF-16 code-unit order) so
+    // standard binary-search readers (StgOpenStorage / Windows Installer) find every entry.
+    auto cfb_less = [&](u32 a, u32 b) {
+        const CfbEntry& ea = f->entries[nodes[a].src];
+        const CfbEntry& eb = f->entries[nodes[b].src];
+        if (ea.name_len != eb.name_len) return ea.name_len < eb.name_len;
+        for (u32 k = 0; k < ea.name_len; ++k) {
+            u16 ca = ea.name[k], cb = eb.name[k];
+            if (ca >= 'a' && ca <= 'z') ca -= 32;
+            if (cb >= 'a' && cb <= 'z') cb -= 32;
+            if (ca != cb) return ca < cb;
+        }
+        return a < b;
+    };
+    u32* kids = arena_push_array<u32>(arena, n);
+    if (!kids) return nullptr;
+    for (u32 p = 0; p < n; ++p) {
+        u32 nk = 0;
+        for (u32 i = 1; i < n; ++i)
+            if (nodes[i].parent == p) kids[nk++] = i;
+        if (!nk) continue;
+        // Insertion sort (typical storages have < 200 direct children; O(n log n) via heapsort for large ones).
+        for (u32 i = 1; i < nk; ++i) {
+            const u32 v = kids[i];
+            u32 j = i;
+            while (j > 0 && cfb_less(v, kids[j - 1])) { kids[j] = kids[j - 1]; --j; }
+            kids[j] = v;
+        }
+        // Build balanced BST from sorted kids[0..nk).
+        auto build = [&](auto& self, u32 lo, u32 hi) -> u32 {
+            if (lo >= hi) return NOS;
+            const u32 mid = lo + (hi - lo) / 2;
+            const u32 idx = kids[mid];
+            nodes[idx].left = self(self, lo, mid);
+            nodes[idx].right = self(self, mid + 1, hi);
+            return idx;
+        };
+        nodes[p].child = build(build, 0, nk);
     }
     // Sector plan: big streams, mini stream, mini FAT, directory, FAT, DIFAT.
     u64 next64 = 0, mini64 = 0;

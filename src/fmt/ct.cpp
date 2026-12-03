@@ -164,6 +164,27 @@ static u16 rd16(const u8* p) { u16 v; memcpy(&v, p, 2); return v; }
 static u32 rd32(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 static u64 rd64(const u8* p) { u64 v; memcpy(&v, p, 8); return v; }
 
+u64 ct_pe_signed_end(const u8* file, u64 size) {
+    if (!file || size < 0x40 || file[0] != 'M' || file[1] != 'Z') return size;
+    const u64 nt = rd32(file + 0x3C);
+    if (nt > size || size - nt < 24 || memcmp(file + nt, "PE\0\0", 4)) return size;
+    const u32 opt_size = rd16(file + nt + 20);
+    const u64 opt = nt + 24;
+    if (opt + 2 > size) return size;
+    const u16 magic = rd16(file + opt);
+    if (magic != 0x10B && magic != 0x20B) return size;
+    const u64 nd_off = opt + (magic == 0x20B ? 108 : 92);
+    if (nd_off + 4 > size || nd_off + 4 > opt + opt_size) return size;
+    const u32 ndirs = rd32(file + nd_off);
+    const u64 sec_dir = nd_off + 4 + 4 * 8;                     // IMAGE_DIRECTORY_ENTRY_SECURITY (4)
+    if (ndirs <= 4 || sec_dir + 8 > size || sec_dir + 8 > opt + opt_size) return size;
+    const u64 cert_off = rd32(file + sec_dir), cert_size = rd32(file + sec_dir + 4);
+    if (cert_off && cert_size && cert_off < size && cert_size <= size - cert_off &&
+        cert_off + cert_size + 8 >= size)
+        return cert_off;
+    return size;
+}
+
 // End of the file data a native image accounts for (sections / segments / ELF section headers / PE certificates).
 static u64 image_file_end(const Image* img, const u8* file, u64 size) {
     u64 end = 0;
@@ -174,13 +195,18 @@ static u64 image_file_end(const Image* img, const u8* file, u64 size) {
     if (img->elf) {
         for (u32 i = 0; i < img->elf->section_count; ++i) {
             const ElfSection& s = img->elf->sections[i];
-            if (s.type != 8 && s.offset + s.size > end && s.offset + s.size <= size) end = s.offset + s.size;
+            if (s.type != 8 && s.offset <= size && s.size <= size - s.offset && s.offset + s.size > end)
+                end = s.offset + s.size;
         }
         if (size >= 64 && file[4] == 2) {                       // ELF64 section header table
-            const u64 sh = rd64(file + 0x28), n = (u64)rd16(file + 0x3C) * rd16(file + 0x3A);
+            const u64 sh = rd64(file + 0x28);
+            const u64 shnum = img->elf->section_count ? img->elf->section_count : rd16(file + 0x3C);
+            const u64 n = shnum * rd16(file + 0x3A);
             if (sh < size && n <= size - sh && sh + n > end) end = sh + n;
         } else if (size >= 52 && file[4] == 1) {
-            const u64 sh = rd32(file + 0x20), n = (u64)rd16(file + 0x30) * rd16(file + 0x2E);
+            const u64 sh = rd32(file + 0x20);
+            const u64 shnum = img->elf->section_count ? img->elf->section_count : rd16(file + 0x30);
+            const u64 n = shnum * rd16(file + 0x2E);
             if (sh < size && n <= size - sh && sh + n > end) end = sh + n;
         }
     }
@@ -258,7 +284,7 @@ u32 ct_probe_payloads(const u8* file, u64 size, const Image* img, Arena* arena, 
         for (u32 k = 0; k < n; ++k) {
             if (out[k].src >= file && out[k].src < file + size) continue;
             u8* copy = (u8*)arena_push(arena, out[k].src_size ? out[k].src_size : 1);
-            if (!copy) { out[k].count = 0; continue; }
+            if (!copy) { out[k].count = 0; out[k].src = nullptr; out[k].src_size = 0; continue; }
             memcpy(copy, out[k].src, out[k].src_size);
             const u8* old = out[k].src;
             for (u32 e = 0; e < out[k].count; ++e)

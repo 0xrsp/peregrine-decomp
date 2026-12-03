@@ -24,6 +24,7 @@ namespace {
 struct Tiano {
     const u8* src;
     u64 in_pos, in_end;
+    u64 bits_consumed;              // exact bits consumed after initial 32-bit lookahead fill
     DecBuf* out;
     u32 out_pos, out_size;
     u32 bit_buf, sub_bit_buf;
@@ -42,6 +43,7 @@ struct Tiano {
 }  // namespace
 
 static void fill_buf(Tiano* t, u32 n) {
+    t->bits_consumed += n;
     t->bit_buf = n >= 32 ? 0 : t->bit_buf << n;
     while (n > t->bit_count) {
         n -= t->bit_count;
@@ -69,10 +71,7 @@ static bool make_table(Tiano* t, u32 nchar, const u8* bit_len, u32 table_bits, u
         count[bit_len[i]]++;
     }
     start[0] = start[1] = 0;
-    if (count[0] == nchar) {                       // no codes at all: nothing decodes to a valid symbol
-        for (u32 k = 0; k < (1u << table_bits); ++k) table[k] = 0;
-        return true;
-    }
+    if (count[0] == nchar) return false;            // empty table (valid single-symbol sets use number == 0)
     for (u32 i = 1; i <= 16; ++i) start[i + 1] = start[i] + (count[i] << (16 - i));
     if (start[17] != 0x10000) return false;       // not a complete prefix code
     const u32 ju = 16 - table_bits;
@@ -138,6 +137,7 @@ static u32 decode_p(Tiano* t) {
 
 static bool read_pt_len(Tiano* t, u32 nn, u32 nbit, u32 special) {
     const u32 number = get_bits(t, nbit);
+    if (number > nn) return false;
     if (number == 0) {
         const u32 c = get_bits(t, nbit);
         for (u32 k = 0; k < 256; ++k) t->pt_table[k] = (u16)c;
@@ -145,7 +145,7 @@ static bool read_pt_len(Tiano* t, u32 nn, u32 nbit, u32 special) {
         return c < nn;
     }
     u32 i = 0;
-    while (i < number && i < NPT) {
+    while (i < number) {
         u32 c = t->bit_buf >> (BITBUFSIZ - 3);
         if (c == 7) {
             u32 mask = 1u << (BITBUFSIZ - 1 - 3);
@@ -159,15 +159,16 @@ static bool read_pt_len(Tiano* t, u32 nn, u32 nbit, u32 special) {
         t->pt_len[i++] = (u8)c;
         if (i == special) {
             u32 zeros = get_bits(t, 2);
-            while (zeros-- && i < NPT) t->pt_len[i++] = 0;
+            while (zeros-- && i < nn) t->pt_len[i++] = 0;
         }
     }
-    while (i < nn && i < NPT) t->pt_len[i++] = 0;
+    while (i < nn) t->pt_len[i++] = 0;
     return make_table(t, nn, t->pt_len, 8, t->pt_table);
 }
 
 static bool read_c_len(Tiano* t) {
     const u32 number = get_bits(t, CBIT);
+    if (number > NC) return false;
     if (number == 0) {
         const u32 c = get_bits(t, CBIT);
         memset(t->c_len, 0, NC);
@@ -175,7 +176,7 @@ static bool read_c_len(Tiano* t) {
         return c < NC;
     }
     u32 i = 0;
-    while (i < number && i < NC) {
+    while (i < number) {
         u32 c = t->pt_table[t->bit_buf >> (BITBUFSIZ - 8)];
         if (c >= NT) c = walk(t, c, NT, 8);
         if (t->bad) return false;
@@ -208,14 +209,14 @@ static u32 decode_c(Tiano* t) {
 }
 
 static void decode(Tiano* t) {
+    const u64 in_bits = t->in_end * 8;
     while (t->out_pos < t->out_size) {
-        // A valid stream never looks more than the 32-bit buffer past its end: this one is truncated.
-        if (t->pad_bytes > 8) {
+        if (t->bits_consumed > in_bits) {
             t->bad = true;
             return;
         }
         const u32 c = decode_c(t);
-        if (t->bad) return;
+        if (t->bad || t->bits_consumed > in_bits) { t->bad = true; return; }
         if (c < 256) {
             if (t->out_pos >= t->out->cap && !dec_reserve(t->out, (u64)t->out_pos + 1, t->out_size)) {
                 t->nomem = true;
@@ -226,7 +227,7 @@ static void decode(Tiano* t) {
         }
         const u32 len = c - (256 - THRESHOLD);
         const u32 dist = decode_p(t) + 1;
-        if (t->bad) return;
+        if (t->bad || t->bits_consumed > in_bits) { t->bad = true; return; }
         if (dist > t->out_pos) { t->bad = true; return; }
         const u32 rem = t->out_size - t->out_pos;
         const u32 take = len < rem ? len : rem;
@@ -266,6 +267,7 @@ u8 efi_decompress(const u8* src, u64 n, bool tiano, u64 cap, DecBuf* out) {
     t->out_size = (u32)want;
     t->pbit = tiano ? 5 : 4;
     fill_buf(t, BITBUFSIZ);
+    t->bits_consumed = 0;
     decode(t);
     out->size = t->out_pos;
     const bool bad = t->bad;

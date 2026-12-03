@@ -477,6 +477,7 @@ bool deflate_raw(const u8* src, u32 src_len, Vec<u8>* dst, u32 level, DeflateSta
     DeflateState* st = ext_st ? ext_st : deflate_state_new();
     if (!st) return false;
 
+    if (src_len >= 0xFFFFFF00u) return false;
     // Bump monotonic epoch so stale hash entries are ignored without memset.
     if (st->epoch > 0xFFFFFF00u - src_len) {
         memset(st->head, 0, sizeof(st->head));

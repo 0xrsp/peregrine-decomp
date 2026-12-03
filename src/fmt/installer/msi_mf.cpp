@@ -354,7 +354,8 @@ bool man_msi(const MfSource* src, MfDoc* doc) {
             const char* text = script_text(db, t, r, arena, &len);
             if (!text) continue;
             if (ss == MF_NONE) ss = mf_section_get(doc, MF_ROOT, "Scripts");
-            const u32 l = mf_list(doc, ss, msi_str(db, t, r, 0));
+            const char* aname = msi_str(db, t, r, 0);
+            const u32 l = mf_list(doc, ss, aname ? aname : "?");
             const char* p = text;
             const char* end = text + (len < SCRIPT_CAP ? len : SCRIPT_CAP);
             for (u32 lines = 0; p < end && lines < SCRIPT_LINES; ++lines) {

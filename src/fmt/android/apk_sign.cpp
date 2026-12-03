@@ -8,6 +8,7 @@
 
 namespace {
 
+u16 rd16(const u8* p) { u16 v; memcpy(&v, p, 2); return v; }
 u32 rd32(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 u64 rd64(const u8* p) { u64 v; memcpy(&v, p, 8); return v; }
 
@@ -25,11 +26,29 @@ struct Der {
     bool bad;
 };
 
-// Next TLV: tag, contents [*body, *len); advances past it.
-bool der_next(Der* d, u8* tag, const u8** body, u64* len) {
-    if (d->bad || d->pos + 2 > d->n) { d->bad = true; return false; }
+// Next TLV: tag, contents [*body, *len); advances past it. Supports BER indefinite length (0x80) on constructed tags.
+bool der_next_d(Der* d, u8* tag, const u8** body, u64* len, u32 depth) {
+    if (d->bad || depth > 32 || d->pos + 2 > d->n) { d->bad = true; return false; }
     *tag = d->p[d->pos++];
     u64 l = d->p[d->pos++];
+    if (l == 0x80) {
+        if (!(*tag & 0x20)) { d->bad = true; return false; }    // indefinite length only valid for constructed tags
+        const u64 start = d->pos;
+        for (u32 guard = 0; guard < 1024; ++guard) {
+            if (d->pos + 2 <= d->n && d->p[d->pos] == 0 && d->p[d->pos + 1] == 0) {
+                *body = d->p + start;
+                *len = d->pos - start;
+                d->pos += 2;
+                return true;
+            }
+            u8 ct;
+            const u8* cb;
+            u64 cl;
+            if (!der_next_d(d, &ct, &cb, &cl, depth + 1)) return false;
+        }
+        d->bad = true;
+        return false;
+    }
     if (l & 0x80) {
         const u32 k = (u32)(l & 0x7F);
         if (!k || k > 4 || d->pos + k > d->n) { d->bad = true; return false; }
@@ -42,6 +61,7 @@ bool der_next(Der* d, u8* tag, const u8** body, u64* len) {
     d->pos += l;
     return true;
 }
+bool der_next(Der* d, u8* tag, const u8** body, u64* len) { return der_next_d(d, tag, body, len, 0); }
 Der der_in(const u8* p, u64 n) { return Der{ p, n, 0, false }; }
 
 // Dotted OID text.
@@ -309,13 +329,22 @@ bool apk_cert_parse(const u8* der, u64 n, ApkCert* out) {
 
 bool apk_sig_parse(const u8* apk, u64 n, const ContainerList* zip, Arena* arena, ApkSigInfo* out) {
     *out = {};
-    // End of central directory -> central directory offset -> the 24 bytes before it.
+    // End of central directory -> central directory offset -> the 24 bytes before it (incl. ZIP64).
     u64 eocd = n;
     const u64 lowest = n > 65557 ? n - 65557 : 0;
-    for (u64 p = n >= 22 ? n - 22 + 1 : 0; p-- > lowest;)
-        if (apk[p] == 'P' && apk[p + 1] == 'K' && apk[p + 2] == 5 && apk[p + 3] == 6) { eocd = p; break; }
+    for (u64 p = n >= 22 ? n - 22 + 1 : 0; p-- > lowest;) {
+        if (apk[p] == 'P' && apk[p + 1] == 'K' && apk[p + 2] == 5 && apk[p + 3] == 6 &&
+            p + 22 + rd16(apk + p + 20) == n) {
+            eocd = p;
+            break;
+        }
+    }
     if (eocd != n) {
-        const u64 cd = rd32(apk + eocd + 16);
+        u64 cd = rd32(apk + eocd + 16);
+        if (cd == 0xFFFFFFFFu && eocd >= 20 && rd32(apk + eocd - 20) == 0x07064B50u) {
+            const u64 z64 = rd64(apk + eocd - 12);
+            if (z64 + 56 <= eocd - 20 && rd32(apk + z64) == 0x06064B50u) cd = rd64(apk + z64 + 48);
+        }
         if (cd >= 32 && cd <= eocd && !memcmp(apk + cd - 16, "APK Sig Block 42", 16)) {
             const u64 size = rd64(apk + cd - 24);
             if (size >= 24 && size <= cd - 8 && rd64(apk + cd - size - 8) == size) {

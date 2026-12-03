@@ -100,7 +100,8 @@ bool value_text(const u8* mem, const DexFile* f, VmReader* r, Out* o, u32 depth)
         case 0x04: o->fmt("%d", (i32)sign_extend(read_le(r, n), n)); break;              // int
         case 0x06: o->fmt("%lldL", (long long)sign_extend(read_le(r, n), n)); break;     // long
         case 0x10: {                                                                      // float: zero-extended right
-            const u32 bits = (u32)(read_le(r, n) << (8 * (4 - (n > 4 ? 4 : n))));
+            if (arg > 3) return false;
+            const u32 bits = (u32)(read_le(r, n) << (8 * (4 - n)));
             float x;
             memcpy(&x, &bits, 4);
             o->fmt("%gf", (double)x);

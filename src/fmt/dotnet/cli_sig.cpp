@@ -55,8 +55,16 @@ const char* gp_name(const CliMeta* m, u32 owner_tok, u32 number) {
     const u32 coded = cli_coded_value(CLC_TYPEORMETHODDEF, owner_tok);
     if (coded == 0xFFFFFFFFu || !cli_tok_rid(owner_tok)) return nullptr;
     const u32 rows = cli_rows(m, CLT_GENERICPARAM);
-    for (u32 r = cli_find_first(m, CLT_GENERICPARAM, 2, coded); r && r <= rows && cli_cell(m, CLT_GENERICPARAM, r, 2) == coded; ++r)
-        if (cli_cell(m, CLT_GENERICPARAM, r, 0) == number) {
+    if ((m->sorted >> CLT_GENERICPARAM) & 1) {
+        for (u32 r = cli_find_first(m, CLT_GENERICPARAM, 2, coded); r && r <= rows && cli_cell(m, CLT_GENERICPARAM, r, 2) == coded; ++r)
+            if (cli_cell(m, CLT_GENERICPARAM, r, 0) == number) {
+                const char* s = cli_string(m, cli_cell(m, CLT_GENERICPARAM, r, 3));
+                return s[0] ? s : nullptr;
+            }
+        return nullptr;
+    }
+    for (u32 r = 1; r <= rows; ++r)
+        if (cli_cell(m, CLT_GENERICPARAM, r, 2) == coded && cli_cell(m, CLT_GENERICPARAM, r, 0) == number) {
             const char* s = cli_string(m, cli_cell(m, CLT_GENERICPARAM, r, 3));
             return s[0] ? s : nullptr;
         }
@@ -200,7 +208,7 @@ bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const Cl
             cli_put(o, "[");
             for (u32 i = 0; i < rank; ++i) {
                 if (i) cli_put(o, ",");
-                if (i < nlo && i < nsizes) cli_putf(o, "%d...%d", lo[i], lo[i] + (i32)sizes[i] - 1);
+                if (i < nlo && i < nsizes) cli_putf(o, "%d...%lld", lo[i], (long long)((i64)lo[i] + (i64)sizes[i] - 1));
                 else if (i < nlo) cli_putf(o, "%d...", lo[i]);
                 else if (i < nsizes) cli_putf(o, "%u", sizes[i]);
             }
@@ -403,6 +411,15 @@ bool cli_sig_blob(CliOut* o, const CliMeta* m, u32 blob, const char* name, const
     return cli_sig_text(o, m, p, n, name, ctx);
 }
 
+bool cli_type_sig_blob(CliOut* o, const CliMeta* m, u32 blob, const CliGenCtx* ctx) {
+    const u8* p;
+    u32 n;
+    if (!cli_blob(m, blob, &p, &n) || !n) return false;
+    const u8* end = p + n;
+    u32 budget = MAX_SIG_STEPS;
+    return sig_type(o, m, &p, end, ctx, 0, &budget);
+}
+
 u8 cli_field_elem(const CliMeta* m, u32 blob) {
     const u8* p;
     u32 n;
@@ -547,9 +564,11 @@ u32 typedef_by_fullname(const CliMeta* m, const char* name, u32 len) {
 }
 
 bool is_system_type(const CliMeta* m, u32 tok) {
-    if (cli_tok_table(tok) != CLT_TYPEREF || !cli_tok_valid(m, tok)) return false;
-    return !strcmp(cli_string(m, cli_cell(m, CLT_TYPEREF, cli_tok_rid(tok), 1)), "Type") &&
-           !strcmp(cli_string(m, cli_cell(m, CLT_TYPEREF, cli_tok_rid(tok), 2)), "System");
+    if (!cli_tok_valid(m, tok)) return false;
+    const u8 tbl = cli_tok_table(tok);
+    if (tbl != CLT_TYPEREF && tbl != CLT_TYPEDEF) return false;
+    return !strcmp(cli_string(m, cli_cell(m, tbl, cli_tok_rid(tok), 1)), "Type") &&
+           !strcmp(cli_string(m, cli_cell(m, tbl, cli_tok_rid(tok), 2)), "System");
 }
 
 // From a constructor parameter type (signature syntax).

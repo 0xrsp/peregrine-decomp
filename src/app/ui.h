@@ -136,7 +136,7 @@ void ui_quote(const char* in, char* out, u32 cap);     // "..." with \" and \\ e
 void edit_ui_command(u8 cmd);           // rename / comments / bookmark / undo / redo / define / create function / palette
 void edit_ui_draw();                    // their popups, the palette and the command output window
 const char* edit_ui_state();            // dev: open popup ("rename", "comment", "palette", ...) or "-"
-enum EditPopup : u8 { EP_RENAME, EP_COMMENT_EOL, EP_COMMENT_PRE, EP_COMMENT_DECOMP, EP_PROTO, EP_DATA_TYPE, EP_ARRAY, EP_VAR, EP_COUNT };
+enum EditPopup : u8 { EP_RENAME, EP_COMMENT_EOL, EP_COMMENT_PRE, EP_COMMENT_DECOMP, EP_BOOKMARK, EP_PROTO, EP_DATA_TYPE, EP_ARRAY, EP_VAR, EP_COUNT };
 // EditPopup at `target`; EP_ARRAY: `prefill` = element count, `aux` = element type; EP_VAR: target = function
 // start, `aux` = the decompiler variable key (DecompOut.var_keys; applied with decomp_rename_var_key).
 void edit_ui_open_popup(u8 which, Rva target, const char* prefill = nullptr, const char* aux = nullptr);

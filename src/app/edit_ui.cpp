@@ -110,9 +110,9 @@ bool ui_run(const char* fmt, ...) {
 // ---- popups ----------------------------------------------------------------------------------------
 
 namespace {
-enum Popup : u8 { POP_NONE, POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_PALETTE, POP_COMMENT_DECOMP, POP_PROTO, POP_DATA_TYPE,
+enum Popup : u8 { POP_NONE, POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_BOOKMARK, POP_PALETTE, POP_COMMENT_DECOMP, POP_PROTO, POP_DATA_TYPE,
                   POP_ARRAY, POP_VAR, POP_COUNT };
-const char* const POPUP_TITLES[POP_COUNT] = { "", "Rename", "Comment", "Comment above", "Command palette", "Comment (decompiler)",
+const char* const POPUP_TITLES[POP_COUNT] = { "", "Rename", "Comment", "Comment above", "Bookmark", "Command palette", "Comment (decompiler)",
                                               "Function type", "Data type", "Array", "Rename variable" };
 }  // namespace
 namespace {
@@ -161,6 +161,9 @@ static void open_text_popup(u8 kind, Rva target, const char* prefill = nullptr, 
     } else if (kind == POP_RENAME) {
         const char* n = db_name_at(&s->db, s->an, target, name, sizeof(name));
         if (n) strncpy_s(s_e.buf, n, _TRUNCATE);
+    } else if (kind == POP_BOOKMARK) {
+        if (const UserRec* r = db_find(&s->db, UT_BOOKMARK, target))
+            if (r->v0) strncpy_s(s_e.buf, db_str(&s->db, r->v0), _TRUNCATE);
     } else if (kind == POP_PROTO) {
         if (const UserRec* r = db_find(&s->db, UT_PROTO, target)) strncpy_s(s_e.buf, db_str(&s->db, r->v0), _TRUNCATE);
     } else {
@@ -170,7 +173,7 @@ static void open_text_popup(u8 kind, Rva target, const char* prefill = nullptr, 
 }
 
 void edit_ui_open_popup(u8 which, Rva target, const char* prefill, const char* aux) {
-    static const u8 map[EP_COUNT] = { POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_COMMENT_DECOMP, POP_PROTO, POP_DATA_TYPE, POP_ARRAY, POP_VAR };
+    static const u8 map[EP_COUNT] = { POP_RENAME, POP_COMMENT, POP_COMMENT_PRE, POP_COMMENT_DECOMP, POP_BOOKMARK, POP_PROTO, POP_DATA_TYPE, POP_ARRAY, POP_VAR };
     if (which < EP_COUNT) open_text_popup(map[which], target, prefill, aux);
 }
 
@@ -187,7 +190,6 @@ void edit_ui_command(u8 cmd) {
     }
     if (!s || !s->an) { ui_status("Wait for the analysis to finish."); return; }
     const Rva item = cursor_item();
-    char q[1200];
     switch (cmd) {
         case CMD_RENAME: {
             const Rva t = listing_view_token_target();
@@ -196,15 +198,7 @@ void edit_ui_command(u8 cmd) {
         }
         case CMD_COMMENT: open_text_popup(POP_COMMENT, item); break;
         case CMD_COMMENT_PRE: open_text_popup(POP_COMMENT_PRE, item); break;
-        case CMD_BOOKMARK:
-            if (db_find(&s->db, UT_BOOKMARK, item)) ui_run("bookmark 0x%llX --remove", va_of(item));
-            else {
-                char name[256];
-                const char* n = db_name_at(&s->db, s->an, item, name, sizeof(name));
-                ui_quote(n ? n : "", q, sizeof(q));
-                ui_run("bookmark 0x%llX %s", va_of(item), q);
-            }
-            break;
+        case CMD_BOOKMARK: open_text_popup(POP_BOOKMARK, item); break;
         case CMD_UNDO: ui_run("undo"); break;
         case CMD_REDO: ui_run("redo"); break;
         case CMD_DEFINE_CODE: ui_run("define 0x%llX code", va_of(item)); break;
@@ -227,7 +221,7 @@ void edit_ui_command(u8 cmd) {
 }
 
 const char* edit_ui_state() {
-    static const char* const names[] = { "-", "rename", "comment", "comment_pre", "palette", "comment_decomp", "proto", "data_type", "array", "var" };
+    static const char* const names[] = { "-", "rename", "comment", "comment_pre", "bookmark", "palette", "comment_decomp", "proto", "data_type", "array", "var" };
     return names[s_e.open < ARRAY_COUNT(names) ? s_e.open : 0];
 }
 
@@ -241,25 +235,44 @@ static void draw_text_popup() {
     Session* s = ui_ses();
     if (s_e.open == POP_ARRAY) ImGui::TextDisabled("%llX  %s[count]", (unsigned long long)va_of(s_e.target), s_e.aux);
     else if (s_e.open == POP_VAR) ImGui::TextDisabled("variable of %llX", (unsigned long long)va_of(s_e.target));
-    else ImGui::TextDisabled("%llX", (unsigned long long)va_of(s_e.target));
+    else if (s_e.open == POP_BOOKMARK) {
+        char name[256];
+        const char* n = s && s->an ? db_name_at(&s->db, s->an, s_e.target, name, sizeof(name)) : nullptr;
+        if (n && n[0]) ImGui::TextDisabled("%llX  %s", (unsigned long long)va_of(s_e.target), n);
+        else ImGui::TextDisabled("%llX", (unsigned long long)va_of(s_e.target));
+    } else ImGui::TextDisabled("%llX", (unsigned long long)va_of(s_e.target));
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::PushFont(ui_mono(), 0.0f);
-    const bool enter = ImGui::InputText("##text", s_e.buf, sizeof(s_e.buf), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+    const ImGuiInputTextFlags in_flags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll;
+    const bool enter = s_e.open == POP_BOOKMARK
+        ? ImGui::InputTextWithHint("##text", "Optional note", s_e.buf, sizeof(s_e.buf), in_flags)
+        : ImGui::InputText("##text", s_e.buf, sizeof(s_e.buf), in_flags);
     ImGui::PopFont();
     ImGui::TextDisabled(s_e.open == POP_RENAME ? "Enter: rename (empty: back to the automatic name)  Esc: cancel"
+                        : s_e.open == POP_BOOKMARK ? "Note (optional)  Enter: save  Esc: cancel"
                         : s_e.open == POP_PROTO ? "C prototype, e.g. int __fastcall f(char* s)  Enter: set (empty: remove)"
                         : s_e.open == POP_DATA_TYPE ? "C type, e.g. GUID, struct _IMAGE_DOS_HEADER, DWORD[4]  Enter: apply (empty: remove)"
                         : s_e.open == POP_ARRAY ? "Number of elements  Enter: apply  Esc: cancel"
                         : s_e.open == POP_VAR ? "Variable name (stack slots also show in the listing and Stack frame)  Enter: rename (empty: automatic)"
                                                 : "Enter: set (empty: remove)  Esc: cancel");
+    const bool has_bookmark = s_e.open == POP_BOOKMARK && s && db_find(&s->db, UT_BOOKMARK, s_e.target) != nullptr;
     bool apply = enter || theme_button_primary("OK");
+    bool remove = false;
+    if (has_bookmark) {
+        ImGui::SameLine();
+        remove = theme_button("Remove");
+    }
     ImGui::SameLine();
     bool close = theme_button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape);
-    if (apply && s) {
+    if (remove && s) {
+        ui_run("bookmark 0x%llX --remove", va_of(s_e.target));
+        close = true;
+    } else if (apply && s) {
         char q[1200];
         ui_quote(s_e.buf, q, sizeof(q));
         if (s_e.open == POP_RENAME) ui_run("rename 0x%llX %s", va_of(s_e.target), q);
+        else if (s_e.open == POP_BOOKMARK) ui_run("bookmark 0x%llX %s", va_of(s_e.target), q);
         else if (s_e.open == POP_PROTO) ui_run("set_proto 0x%llX %s", va_of(s_e.target), q);
         else if (s_e.open == POP_DATA_TYPE) ui_run("apply_type 0x%llX %s", va_of(s_e.target), s_e.buf);
         else if (s_e.open == POP_VAR) {

@@ -72,7 +72,7 @@ const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Rename the name under the token cursor, else the cursor's item", GROUP_EDIT },
     { "Comment at the end of the line", GROUP_EDIT },
     { "Comment line above the item", GROUP_EDIT },
-    { "Add / remove a bookmark at the cursor", GROUP_EDIT },
+    { "Add, edit or remove a bookmark at the cursor", GROUP_EDIT },
     { "Undo (any source: GUI, CLI, agent)", GROUP_EDIT },
     { "Redo", GROUP_EDIT },
     { "Define code at the cursor", GROUP_EDIT },

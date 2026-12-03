@@ -90,7 +90,7 @@ CMD_REGISTER(s_comment);
 
 static const ArgDesc s_bookmark_args[] = {
     { "address", ARG_ADDR, ARGF_REQUIRED | ARGF_POSITIONAL, "Address (VA) or name" },
-    { "text", ARG_STRING, ARGF_POSITIONAL, "Description" },
+    { "text", ARG_STRING, ARGF_POSITIONAL, "Note" },
     { "remove", ARG_BOOL, 0, "Remove the bookmark instead" },
 };
 

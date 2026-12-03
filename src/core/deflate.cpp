@@ -84,17 +84,22 @@ static void bit_align_byte(BitOut* b) {
     }
 }
 
-FORCE_INLINE u32 len_code(u32 len) {
-    if (len <= 10) return len - 3;
-    if (len == 258) return 28;
-    // binary/linear scan over small 29-entry table
-    u32 lo = 8, hi = 27;
-    while (lo < hi) {
-        const u32 m = (lo + hi + 1) >> 1;
-        if (LBASE[m] <= len) lo = m;
-        else hi = m - 1;
+struct LenCodeLut {
+    u8 code[259];
+    constexpr LenCodeLut() : code() {
+        for (u32 c = 0; c < 28; ++c) {
+            for (u32 l = LBASE[c]; l < LBASE[c + 1]; ++l) code[l] = (u8)c;
+        }
+        code[258] = 28;
     }
-    return lo;
+};
+constexpr LenCodeLut LEN_CODE_LUT;
+static_assert(LEN_CODE_LUT.code[3] == 0 && LEN_CODE_LUT.code[10] == 7 && LEN_CODE_LUT.code[11] == 8 &&
+              LEN_CODE_LUT.code[257] == 27 && LEN_CODE_LUT.code[258] == 28,
+              "LEN_CODE_LUT matches RFC 1951 length codes");
+
+FORCE_INLINE u32 len_code(u32 len) {
+    return LEN_CODE_LUT.code[len];
 }
 
 FORCE_INLINE u32 dist_code(u32 dist) {
@@ -470,10 +475,11 @@ bool deflate_raw(const u8* src, u32 src_len, Vec<u8>* dst, u32 level, DeflateSta
     const u32 base = st->epoch;
     st->epoch += src_len + 1;
 
-    // Level parameters: chain length, lazy match threshold, good match skip.
+    // Level parameters: chain length, lazy match threshold, good match skip, max intermediate insert length.
     const u32 max_chain = level <= 1 ? 4u : level == 2 ? 8u : level == 3 ? 16u : level == 4 ? 28u : level == 5 ? 48u : 96u;
     const u32 nice_len = level <= 1 ? 16u : level <= 3 ? 32u : level == 4 ? 48u : 128u;
     const u32 lazy_max = level <= 2 ? 0u : level == 3 ? 16u : level == 4 ? 24u : 48u;
+    const u32 max_ins = level <= 2 ? 32u : level == 3 ? 48u : level == 4 ? 64u : MAX_MATCH;
 
     u32* head = st->head;
     u32* prev = st->prev;
@@ -483,26 +489,53 @@ bool deflate_raw(const u8* src, u32 src_len, Vec<u8>* dst, u32 level, DeflateSta
 
     auto find_match = [&](u32 pos, u32 prev_best, u32* best_dist) -> u32 {
         const u32 max_len = src_len - pos < MAX_MATCH ? src_len - pos : MAX_MATCH;
-        if (max_len < MIN_MATCH) return 0;
+        u32 best_len = prev_best < MIN_MATCH - 1 ? MIN_MATCH - 1 : prev_best;
+        if (best_len >= max_len) {
+            *best_dist = 0;
+            return 0;
+        }
         const u32 h = hash3(src + pos);
         u32 cur = head[h];
         const u32 min_ep = pos > WIN_SIZE ? base + pos - WIN_SIZE : base;
-        u32 best_len = prev_best < MIN_MATCH - 1 ? MIN_MATCH - 1 : prev_best;
         u32 bd = 0;
         const u8* cur_p = src + pos;
         u32 chain = max_chain;
-        while (cur >= min_ep && chain--) {
-            const u32 mpos = cur - base;
-            const u8* mp = src + mpos;
-            if (mp[best_len] == cur_p[best_len] && mp[0] == cur_p[0] && mp[1] == cur_p[1] && mp[2] == cur_p[2]) {
-                const u32 len = 3u + match_len(mp + 3, cur_p + 3, max_len - 3);
-                if (len > best_len) {
-                    best_len = len;
-                    bd = pos - mpos;
-                    if (len >= nice_len || len == max_len) break;
+        if (max_len >= 4) {
+            u32 cur4;
+            memcpy(&cur4, cur_p, 4);
+            u32 mask = best_len >= 3 ? 0xFFFFFFFFu : 0x00FFFFFFu;
+            u8 end_b = cur_p[best_len];
+            while (cur >= min_ep && chain--) {
+                const u32 mpos = cur - base;
+                const u8* mp = src + mpos;
+                if (mp[best_len] == end_b) {
+                    u32 mp4;
+                    memcpy(&mp4, mp, 4);
+                    if (((mp4 ^ cur4) & mask) == 0) {
+                        const u32 start = mask == 0xFFFFFFFFu ? 4u : 3u;
+                        const u32 len = start + match_len(mp + start, cur_p + start, max_len - start);
+                        if (len > best_len) {
+                            best_len = len;
+                            bd = pos - mpos;
+                            if (len >= nice_len || len == max_len) break;
+                            mask = 0xFFFFFFFFu;
+                            end_b = cur_p[best_len];
+                        }
+                    }
                 }
+                cur = prev[mpos & WIN_MASK];
             }
-            cur = prev[mpos & WIN_MASK];
+        } else {
+            while (cur >= min_ep && chain--) {
+                const u32 mpos = cur - base;
+                const u8* mp = src + mpos;
+                if (mp[0] == cur_p[0] && mp[1] == cur_p[1] && mp[2] == cur_p[2]) {
+                    best_len = 3;
+                    bd = pos - mpos;
+                    break;
+                }
+                cur = prev[mpos & WIN_MASK];
+            }
         }
         *best_dist = bd;
         return bd ? best_len : 0;
@@ -542,9 +575,10 @@ bool deflate_raw(const u8* src, u32 src_len, Vec<u8>* dst, u32 level, DeflateSta
 
         if (len >= MIN_MATCH) {
             toks[ntoks++] = Tok{ (u16)len, (u16)dist };
-            // Insert intermediate positions for better future matches (capped for long matches on lower levels).
-            const u32 step_ins = level <= 2 && len > 32 ? 0u : len - 1u;
-            for (u32 k = 1; k <= step_ins; ++k) insert_hash(pos + k);
+            // Insert intermediate positions for better future matches (capped for long matches on levels <= 4).
+            if (len <= max_ins) {
+                for (u32 k = 1; k < len; ++k) insert_hash(pos + k);
+            }
             pos += len;
         } else {
             toks[ntoks++] = Tok{ src[pos], 0 };

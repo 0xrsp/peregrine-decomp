@@ -3139,6 +3139,26 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     stdio, destroys the window if still open, and calls `TerminateProcess(GetCurrentProcess(), 0)` so the OS reclaims all
     memory, handles, named pipes, GPU resources, and threads in bulk. Set `PEREGRINE_CLEAN_EXIT=1` to run the full
     user-mode teardown path instead (e.g. for leak checking).
+- 2026-12-03 — **Compression pass (`perf-compression`)**:
+  - **Zstd for `DcTextStore` + reusable scratch** (`third_party/zstd/zstd.c`, `core/zstd_block.*`, `app/decomp_text.*`,
+    `app/decomp_pool.cpp`, `app/find.cpp`): upgraded vendored zstd 1.5.7 from decoder-only `zstddeclib.c` to full
+    single-file `zstd.c`; switched `DcTextStore` Stream A (line text) to Zstd level 6 and Stream B (varint metadata) to
+    Zstd level 3 with zero-checksum in-memory frames and per-worker reusable `DcTextCompScratch` / `ZstdBlockD` contexts
+    (eliminating per-chunk heap scratch churn and unlocking the full 128 KiB window).
+  - **Parallel chunked LZ4 for `.pgcache` + LZ4 hot-loop polish** (`db/an_cache.cpp`, `core/lz4.cpp`): bumped
+    `CACHE_VERSION` to 7 with `CACHE_FLAG_LZ4`, compressing `.pgcache` payloads >= 16 KiB in 1 MiB chunks in parallel
+    via `job_for` (`payload_hash` verified on stored compressed bytes before allocation; strict header/ratio bounds on
+    read); added 8/16-byte fast paths to `core/lz4.cpp`.
+  - **Fast `inflate.cpp` + `deflate.cpp` + `brotli.cpp`** (`core/inflate.cpp`, `core/deflate.cpp`, `core/brotli.cpp`):
+    two-level Huffman tables (`FAST_BITS = 10` + inline subtables), compile-time `FIXED_HUFFS`, register-resident
+    single-refill `codes()` fast loop with 8-byte / doubling match copies, bulk `memcpy` for `stored()` blocks,
+    `constexpr LEN_CODE_LUT` in `deflate.cpp`, and zero-alloc `inflate_raw_fixed()` + 9-bit table in `brotli.cpp`.
+  - **Single-shot `zstd_decode()` + exact-sized embedded data + Zstd GUI fonts** (`core/decompress.*`, `core/embedded.*`,
+    `cmake/embedded_data.cmake`, `cmake/scripts/pack_data.cmake`, `app/gui.rc`, `app/theme.cpp`): bomb-safe single-shot
+    `ZSTD_decompressDCtx()` fast path in `zstd_decode()` plus `zstd_decode_exact()` fed by build-time `embedded_sizes.inc`
+    (eliminating 7 `realloc`s and streaming copies on embedded sigs/typelibs); packed `Inter-Regular.ttf` and
+    `Inter-Medium.ttf` into GUI-only `PG_EMBEDDED_GUI_RC` (`829 KB -> 344 KB`), keeping `peregrine.exe` size virtually
+    flat (+10.5 KiB net) despite adding the Zstd encoder.
 
 ## 13. Open questions
 
@@ -3152,6 +3172,22 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Compression pass (`perf-compression`, 2026-12-03, release)
+
+Head-to-head vs `dev` (`c6a3cf0`):
+
+| Benchmark / Metric | Before (`dev`) | After (`perf-compression`) | Delta |
+|---|---:|---:|---|
+| `inflate_raw_fixed` (16 MiB word-salad, 1T) | 774.4 MB/s | **1 601–1 687 MB/s** | **2.1x faster** |
+| `lz4_decompress` (16 MiB, 1 MiB chunks, 1T) | 1 103.0 MB/s | **1 986–2 089 MB/s** | **1.8–1.9x faster** |
+| `embedded_data_load` (`win32-x64.pgtypes`, 4.15 MB) | 805.9 MB/s (5.15 ms) | **906–962 MB/s (4.32–4.58 ms)** | **1.15–1.19x faster**, 0 reallocs |
+| `DcTextStore` 4k `shell32.dll` funcs (8.67 MB raw) — stored RAM | 1 276 750 B (6.79x) | **1 222 174 B (7.09x)** | **4.3% smaller** (Zstd L6/L3) |
+| `DcTextStore` 4k `shell32.dll` funcs — 1T ingest | 115.0 MB/s (75.4 ms) | **159.5 MB/s (54.3 ms)** | **1.39x faster** |
+| `DcTextStore` 4k `shell32.dll` funcs — 1T cold / common Ctrl+F scan | 334.3 / 510.9 MB/s | **388.3 / 712.8 MB/s** | **1.16x / 1.40x faster** (30 547/30 547 hits) |
+| `.pgcache` `ntdll.dll` size | 13.59 MiB | **7.04 MiB** | **1.93x smaller** |
+| `.pgcache` `shell32.dll` size / analyze+save / reopen | 50.64 MiB / 244.6 ms / 64.3 ms | **26.52 MiB / 234.9 ms / 61.3 ms** | **1.91x smaller**, faster save & reopen |
+| `peregrine.exe` size (incl. Zstd encoder + Zstd-19 Inter fonts) | 11 185 664 B | **11 196 416 B** | **+10.5 KiB net** (fonts 829 -> 344 KB) |
 
 ### Fast GUI shutdown (`fast-shutdown`, 2026-12-03, release)
 

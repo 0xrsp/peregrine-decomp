@@ -1,7 +1,6 @@
 #include "app/decomp_pool.h"
 #include "app/find.h"
 #include "app/ui.h"
-#include "core/deflate.h"
 #include "core/ram_budget.h"
 #include "core/timer.h"
 #include <windows.h>
@@ -58,7 +57,7 @@ struct DcPoolOut {
 
 struct DcPoolFunc {
     // Full interactive DecompOut for C listing, Decompiler panel, hover preview (null for >99% of functions).
-    // Compact rendered C text for Ctrl+F search lives in DcPoolStore::text (128 KiB columnar Deflate chunks).
+    // Compact rendered C text for Ctrl+F search lives in DcPoolStore::text (128 KiB columnar Zstd chunks).
     DcPoolOut* out;
     u8 state;                                   // DcPoolState (for compact C text cache)
     u8 refreshing;                              // already DPS_DONE, currently being refreshed for `out` or `il`
@@ -163,7 +162,7 @@ struct DcPoolStore {
     u32 db_version;
     u32 sync;                                   // next function to check for user name / comment changes
     DcPoolFunc* funcs;
-    DcTextStore text;                           // chunked LZ4 compact C text for Ctrl+F search
+    DcTextStore text;                           // chunked Zstd compact C text for Ctrl+F search
     u32 count, done, failed, todo, running;
     u32 pick;                                   // background / Ctrl+F sweep cursor
     u64 active_stamp;                           // LRU timestamp for inactive-tab eviction
@@ -237,7 +236,8 @@ static bool s_find_has_q;
 static FindQuery s_find_q;
 static bool s_max_speed;
 static DcTextCache s_text_cache;                // exclusive/UI-thread LRU decompression cache
-static Vec<u8> s_comp_scratch;                  // reusable scratch for chunk delta + LZ4 compression
+static Vec<u8> s_comp_scratch;                  // reusable wire buffer for synchronous chunk compression
+static DcTextCompScratch s_comp_state;          // reusable Zstd compression scratch for synchronous seals
 
 // Dynamic RAM budget state (updated via ram_budget_compute).
 static u64 s_text_budget;
@@ -373,7 +373,7 @@ static void account_text_delta(const DcPoolStore* st, u64 prev_stored, u64 prev_
 static void seal_store_open_buf(DcPoolStore* st) {
     if (!st || !st->text.open_buf.count) return;
     const u64 ps = st->text.stored_bytes, pr = st->text.raw_bytes;
-    dc_text_seal(&st->text, &s_comp_scratch);
+    dc_text_seal(&st->text, &s_comp_scratch, &s_comp_state);
     account_text_delta(st, ps, pr);
 }
 
@@ -1330,7 +1330,7 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
         if (!r->ok && fn.out) drop_out(st, r->func, true, tr);
     }
 
-    // Compact C text for Ctrl+F search (128 KiB columnar Deflate chunks; sealing deferred off-lock by worker).
+    // Compact C text for Ctrl+F search (128 KiB columnar Zstd chunks; sealing deferred off-lock by worker).
     const Database* db = &st->ses->db;
     if (r->ok && r->entry_size) {
         const bool db_clean = (!batch.has_db_text && !db->tables[UT_NAME].count && !db->tables[UT_COMMENT].count) ||
@@ -1339,7 +1339,8 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
         if (ensure_text_budget(st, tr)) {
             const u64 ps = st->text.stored_bytes, pr = st->text.raw_bytes;
             const bool installed = dc_text_install_entry(&st->text, r->func, entries.data + r->entry_off, r->entry_size,
-                                                         sig, &s_text_cache, &s_comp_scratch, ++s_lru_clock, true);
+                                                         sig, &s_text_cache, &s_comp_scratch, ++s_lru_clock, true,
+                                                         &s_comp_state);
             account_text_delta(st, ps, pr);
             if (!db_clean) st->sync = 0;
             if (installed) {
@@ -1383,7 +1384,8 @@ static DWORD WINAPI pool_worker_main(void* param) {
     Vec<StreamMatch> smatches = {};
     Vec<char> stext = {};
     Vec<u8> comp_buf = {};
-    DeflateState* deflate_st = deflate_state_new();
+    DcTextCompScratch comp_scratch = {};
+    dc_text_comp_scratch_init(&comp_scratch);
     DcPoolDone done[POOL_STREAM_BATCH_MAX];
     DcPoolTrash trash = {};
 
@@ -1547,7 +1549,7 @@ static DWORD WINAPI pool_worker_main(void* param) {
         const u32 sh_before = live_st ? batch.st->stream_hits.count : 0;
         const u32 sm_before = live_st ? batch.st->stream_more : 0;
         for (u32 i = 0; i < batch.count; ++i) publish_one(batch, &done[i], batch_entries, smatches, stext, &trash);
-        // Detach full (or final) staging buffer under lock (~5 us), then Deflate-compress off-lock in parallel.
+        // Detach full (or final) staging buffer under lock (~5 us), then Zstd-compress off-lock in parallel.
         if (!batch.is_stream) {
             DcTextPendingChunk pending = {};
             if (DcPoolStore* pst = store_find(batch.an)) {
@@ -1560,7 +1562,7 @@ static DWORD WINAPI pool_worker_main(void* param) {
             }
             if (pending.raw_copy) {
                 ui_db_unlock_bg();
-                const bool comp_ok = dc_text_compress_raw(pending.raw_copy, pending.raw_size, &comp_buf, deflate_st);
+                const bool comp_ok = dc_text_compress_raw(pending.raw_copy, pending.raw_size, &comp_buf, &comp_scratch);
                 free(pending.raw_copy);
                 pending.raw_copy = nullptr;
                 ui_db_lock_bg();
@@ -1625,7 +1627,7 @@ static DWORD WINAPI pool_worker_main(void* param) {
     vec_free(&trash.outs);
     vec_free(&trash.raw_bufs);
     vec_free(&comp_buf);
-    deflate_state_free(deflate_st);
+    dc_text_comp_scratch_free(&comp_scratch);
     run_pending_heapmin();
 
     free_worker_scratch(&scratch, &lines, &refs, &text, &batch_entries, &line_hits, &smatches, &stext);
@@ -1944,7 +1946,7 @@ bool decomp_pool_store_sync(DcPoolStore* st, f64 until) {
                 dc_text_render(&t.out->out, db, st->an->funcs[f].start, &s_sync_lines, &s_sync_refs, &s_sync_text);
                 const u64 ps = st->text.stored_bytes, pr = st->text.raw_bytes;
                 dc_text_install(&st->text, f, s_sync_lines, s_sync_refs, s_sync_text, sig, &s_text_cache, &s_comp_scratch,
-                                ++s_lru_clock);
+                                ++s_lru_clock, &s_comp_state);
                 account_text_delta(st, ps, pr);
                 vec_push(&st->order, f);
             } else {
@@ -2190,6 +2192,7 @@ void decomp_pool_shutdown() {
     s_active_workers = 0;
     for (DcPoolStore& st : s_stores) store_free(&st);
     dc_text_cache_free(&s_text_cache);
+    dc_text_comp_scratch_free(&s_comp_state);
     vec_free(&s_comp_scratch);
     vec_free(&s_sync_lines);
     vec_free(&s_sync_refs);

@@ -167,11 +167,62 @@ u8 lzma2_decode(u8 prop, const u8* src, u64 n, u64 cap, DecBuf* out) {
 
 // ---- zstd ----
 
+u8 zstd_decode_exact(const u8* src, u64 n, u64 exact_size, DecBuf* out) {
+    *out = {};
+    if (!src || !n) return DEC_BAD;
+    const u64 alloc_sz = exact_size ? exact_size : 1;
+    if (!dec_reserve(out, alloc_sz, alloc_sz)) return DEC_NOMEM;
+    ZSTD_DCtx* z = ZSTD_createDCtx();
+    if (!z) {
+        dec_free(out);
+        return DEC_NOMEM;
+    }
+    ZSTD_DCtx_setParameter(z, ZSTD_d_windowLogMax, 27);
+    const size_t r = ZSTD_decompressDCtx(z, out->data, (size_t)exact_size, src, (size_t)n);
+    ZSTD_freeDCtx(z);
+    if (ZSTD_isError(r)) {
+        const u8 st = ZSTD_getErrorCode(r) == ZSTD_error_memory_allocation ? DEC_NOMEM : DEC_BAD;
+        dec_free(out);
+        return st;
+    }
+    if ((u64)r != exact_size) {
+        dec_free(out);
+        return DEC_BAD;
+    }
+    out->size = exact_size;
+    return DEC_OK;
+}
+
 u8 zstd_decode(const u8* src, u64 n, u64 cap, DecBuf* out) {
     *out = {};
     ZSTD_DCtx* z = ZSTD_createDCtx();
     if (!z) return DEC_NOMEM;
     ZSTD_DCtx_setParameter(z, ZSTD_d_windowLogMax, 27);
+    if (src && n > 0) {
+        const unsigned long long fcs = ZSTD_getFrameContentSize(src, (size_t)n);
+        if (fcs != ZSTD_CONTENTSIZE_UNKNOWN && fcs != ZSTD_CONTENTSIZE_ERROR && fcs <= cap) {
+            const u64 bomb_limit = n > (1ull << 50) ? cap : (n * 32ull > 4 * MiB ? n * 32ull : 4 * MiB);
+            if (fcs <= bomb_limit) {
+                const size_t frame_n = ZSTD_findFrameCompressedSize(src, (size_t)n);
+                if (!ZSTD_isError(frame_n) && frame_n == (size_t)n) {
+                    const u64 alloc_sz = fcs ? (u64)fcs : 1;
+                    const u64 alloc_cap = alloc_sz > cap ? alloc_sz : cap;
+                    if (!dec_reserve(out, alloc_sz, alloc_cap)) {
+                        ZSTD_freeDCtx(z);
+                        return DEC_NOMEM;
+                    }
+                    const size_t r = ZSTD_decompressDCtx(z, out->data, (size_t)fcs, src, (size_t)n);
+                    ZSTD_freeDCtx(z);
+                    if (!ZSTD_isError(r) && r == (size_t)fcs) {
+                        out->size = (u64)fcs;
+                        return DEC_OK;
+                    }
+                    dec_free(out);
+                    return ZSTD_isError(r) && ZSTD_getErrorCode(r) == ZSTD_error_memory_allocation ? DEC_NOMEM : DEC_BAD;
+                }
+            }
+        }
+    }
     ZSTD_inBuffer in = { src, (size_t)n, 0 };
     u8 st = DEC_OK;
     size_t ret = 1;

@@ -17,7 +17,7 @@
 #include "core/brotli_dict.inc"
 
 static constexpr u32 BR_MAX_BITS = 15;
-static constexpr u32 BR_FAST_BITS = 8;
+static constexpr u32 BR_FAST_BITS = 9;
 static constexpr u32 BR_NUM_LIT = 256;
 static constexpr u32 BR_NUM_CMD = 704;
 static constexpr u32 BR_NUM_BLOCK_COUNT = 26;
@@ -33,11 +33,9 @@ static INIT_ONCE g_br_dict_once = INIT_ONCE_STATIC_INIT;
 static bool g_br_dict_ok;
 
 static BOOL CALLBACK br_dict_init(PINIT_ONCE, PVOID, PVOID*) {
-    DecBuf b = {};
-    const u8 st = inflate_raw(BR_DICT_Z, BR_DICT_ZSIZE, BR_DICT_SIZE, &b, nullptr);
-    g_br_dict_ok = st == DEC_OK && b.size == BR_DICT_SIZE;
-    if (g_br_dict_ok) memcpy(g_br_dict, b.data, BR_DICT_SIZE);
-    dec_free(&b);
+    u64 out_n = 0;
+    const u8 st = inflate_raw_fixed(BR_DICT_Z, BR_DICT_ZSIZE, g_br_dict, BR_DICT_SIZE, &out_n);
+    g_br_dict_ok = st == DEC_OK && out_n == BR_DICT_SIZE;
     return TRUE;
 }
 
@@ -125,25 +123,34 @@ struct BrBits {
 };
 }  // namespace
 
-static void br_refill(BrBits* s) {
-    while (s->cnt <= 56) {
+FORCE_INLINE void br_refill(BrBits* s) {
+    if (s->n - s->pos >= 8) {
+        u64 w;
+        memcpy(&w, s->src + s->pos, 8);
+        s->buf |= w << s->cnt;
+        const u32 add = (63u - s->cnt) & ~7u;
+        s->pos += add >> 3;
+        s->cnt += add;
+        return;
+    }
+    while (s->cnt < 56) {
         if (s->pos < s->n) s->buf |= (u64)s->src[s->pos++] << s->cnt;
         else s->over += 8;
         s->cnt += 8;
     }
 }
 
-static u32 br_peek(BrBits* s, u32 k) {             // k <= 32
+FORCE_INLINE u32 br_peek(BrBits* s, u32 k) {       // k <= 32
     if (s->cnt < k) br_refill(s);
     return (u32)(s->buf & ((1ull << k) - 1));
 }
 
-static void br_drop(BrBits* s, u32 k) {
+FORCE_INLINE void br_drop(BrBits* s, u32 k) {
     s->buf >>= k;
     s->cnt -= k;
 }
 
-static u32 br_get(BrBits* s, u32 k) {
+FORCE_INLINE u32 br_get(BrBits* s, u32 k) {
     if (!k) return 0;
     const u32 v = br_peek(s, k);
     br_drop(s, k);
@@ -198,7 +205,7 @@ static bool br_build(BrCode* h, const u8* len, u32 n) {
     return true;
 }
 
-static int br_decode(BrBits* s, const BrCode* h) {
+FORCE_INLINE int br_decode(BrBits* s, const BrCode* h) {
     if (h->single >= 0) return h->single;
     if (s->cnt < BR_MAX_BITS) br_refill(s);
     const u16 e = h->fast[s->buf & ((1u << BR_FAST_BITS) - 1)];
@@ -609,11 +616,15 @@ static u8 br_compressed(BrState* S, u64 mlen) {
             ++S->dist_idx;
         }
         if (clen > end - o->size) return DEC_BAD;
-        for (u32 k = 0; k < clen; ++k) {
-            if (o->size >= S->cap) return DEC_LIMIT;
-            o->data[o->size] = o->data[o->size - distance];
-            ++o->size;
-        }
+        const u64 room = S->cap - o->size;
+        const u32 ncopy = clen <= room ? clen : (u32)room;
+        u8* d = o->data + o->size;
+        const u8* from = d - distance;
+        if (distance >= ncopy) memcpy(d, from, ncopy);
+        else if (distance == 1) memset(d, from[0], ncopy);
+        else for (u32 k = 0; k < ncopy; ++k) d[k] = from[k];
+        o->size += ncopy;
+        if (ncopy < clen) return DEC_LIMIT;
     }
     return o->size == end ? DEC_OK : DEC_BAD;
 }

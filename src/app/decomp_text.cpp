@@ -1,7 +1,6 @@
 #include "app/decomp_text.h"
 #include "app/find_text.h"
-#include "core/decompress.h"
-#include "core/deflate.h"
+#include "core/zstd_block.h"
 #include <atomic>
 #include <stdlib.h>
 #include <string.h>
@@ -11,9 +10,10 @@ namespace {
 std::atomic<u64> s_next_store_id{ 1 };
 
 constexpr u8 DCF_NL_DELIM  = 1u << 0;   // Stream A is '\n'-delimited lines (no explicit line lengths in Stream B)
-constexpr u8 DCF_TEXT_COMP = 1u << 1;   // Stream A is raw Deflate compressed
-constexpr u8 DCF_META_COMP = 1u << 2;   // Stream B is raw Deflate compressed
-constexpr u32 DC_DEFLATE_LEVEL = 4;
+constexpr u8 DCF_TEXT_COMP = 1u << 1;   // Stream A is Zstd compressed
+constexpr u8 DCF_META_COMP = 1u << 2;   // Stream B is Zstd compressed
+constexpr int DC_ZSTD_TEXT_LEVEL = 6;   // Stream A (line text): lazy2 over full 128 KiB window (~7x ratio, ~1.9 GB/s decode)
+constexpr int DC_ZSTD_META_LEVEL = 3;   // Stream B (small varint metadata): fast encode + high ratio
 
 struct DcTextHdr {
     u32 func;
@@ -176,8 +176,13 @@ u8* compact_open_live(DcTextStore* ts, u32 chunk_id, u32* live_out, u32* buf_siz
     return buf;
 }
 
-// Inflates Stream A (text) of a compressed columnar chunk into `dst`.
-bool inflate_chunk_text(const DcTextChunk& ch, Vec<u8>* dst) {
+ZstdBlockD* cache_zstd_d(DcTextCache* cache) {
+    if (!cache->zd) cache->zd = zstd_block_d_new();
+    return cache->zd;
+}
+
+// Decompresses Stream A (text) of a compressed columnar chunk into `dst`.
+bool decompress_chunk_text(const DcTextChunk& ch, Vec<u8>* dst, ZstdBlockD* zd) {
     if (!ch.data || ch.stored_size < sizeof(DcChunkWireHdr)) return false;
     DcChunkWireHdr wh;
     memcpy(&wh, ch.data, sizeof(wh));
@@ -187,8 +192,8 @@ bool inflate_chunk_text(const DcTextChunk& ch, Vec<u8>* dst) {
     dst->count = 0;
     if (!vec_reserve(dst, wh.text_raw_size ? wh.text_raw_size : 1u)) return false;
     if (wh.flags & DCF_TEXT_COMP) {
-        u64 out_n = 0;
-        if (inflate_raw_fixed(text_src, wh.text_comp_size, dst->data, wh.text_raw_size, &out_n) != DEC_OK ||
+        u32 out_n = 0;
+        if (!zstd_block_decompress_fixed(text_src, wh.text_comp_size, dst->data, wh.text_raw_size, &out_n, zd) ||
             out_n != wh.text_raw_size)
             return false;
     } else if (wh.text_raw_size) {
@@ -200,28 +205,27 @@ bool inflate_chunk_text(const DcTextChunk& ch, Vec<u8>* dst) {
 }
 
 // Decompresses a sealed columnar chunk into `slot->raw` + `slot->entry_off`.
-// If `text_already_inflated` is true, reuses `cache->text_tmp` instead of inflating Stream A again.
+// If `text_already_decompressed` is true, reuses `cache->text_tmp` instead of decompressing Stream A again.
 bool decompress_chunk_into_slot(const DcTextChunk& ch, DcTextCache* cache, DcTextCacheSlot* slot,
-                                bool text_already_inflated) {
+                                bool text_already_decompressed) {
     if (!ch.data || ch.stored_size < sizeof(DcChunkWireHdr)) return false;
     DcChunkWireHdr wh;
     memcpy(&wh, ch.data, sizeof(wh));
     const u64 wire_need = sizeof(DcChunkWireHdr) + (u64)wh.text_comp_size + (u64)wh.meta_comp_size;
     if (wire_need > ch.stored_size || !wh.n_entries) return false;
 
-    if (!text_already_inflated) {
-        if (!inflate_chunk_text(ch, &cache->text_tmp)) return false;
-    } else if (cache->text_tmp.count != wh.text_raw_size) {
-        if (!inflate_chunk_text(ch, &cache->text_tmp)) return false;
+    ZstdBlockD* zd = cache_zstd_d(cache);
+    if (!text_already_decompressed || cache->text_tmp.count != wh.text_raw_size) {
+        if (!decompress_chunk_text(ch, &cache->text_tmp, zd)) return false;
     }
 
-    // Inflate Stream B (columnar metadata).
+    // Decompress Stream B (columnar metadata).
     const u8* meta_src = ch.data + sizeof(DcChunkWireHdr) + wh.text_comp_size;
     cache->meta_tmp.count = 0;
     if (!vec_reserve(&cache->meta_tmp, wh.meta_raw_size ? wh.meta_raw_size : 1u)) return false;
     if (wh.flags & DCF_META_COMP) {
-        u64 out_n = 0;
-        if (inflate_raw_fixed(meta_src, wh.meta_comp_size, cache->meta_tmp.data, wh.meta_raw_size, &out_n) != DEC_OK ||
+        u32 out_n = 0;
+        if (!zstd_block_decompress_fixed(meta_src, wh.meta_comp_size, cache->meta_tmp.data, wh.meta_raw_size, &out_n, zd) ||
             out_n != wh.meta_raw_size)
             return false;
     } else if (wh.meta_raw_size) {
@@ -444,6 +448,8 @@ void dc_text_cache_free(DcTextCache* cache) {
         vec_free(&s.entry_off);
         s = {};
     }
+    zstd_block_d_free(cache->zd);
+    cache->zd = nullptr;
     vec_free(&cache->text_tmp);
     vec_free(&cache->meta_tmp);
     cache->clock = 0;
@@ -453,6 +459,22 @@ void dc_text_cache_free(DcTextCache* cache) {
     cache->skip_qhash = 0;
     cache->skip_matched = false;
     cache->skip_has_text = false;
+}
+
+void dc_text_comp_scratch_init(DcTextCompScratch* sc) {
+    if (!sc) return;
+    *sc = {};
+    sc->zc = zstd_block_c_new();
+}
+
+void dc_text_comp_scratch_free(DcTextCompScratch* sc) {
+    if (!sc) return;
+    zstd_block_c_free(sc->zc);
+    vec_free(&sc->text_raw);
+    vec_free(&sc->meta_raw);
+    vec_free(&sc->text_comp);
+    vec_free(&sc->meta_comp);
+    *sc = {};
 }
 
 u32 dc_text_sig(const Database* db, const Rva* refs, u32 nrefs, const DcPoolLine* lines, u32 nlines) {
@@ -535,7 +557,7 @@ u32 dc_text_pack_entry(u32 func, const Vec<DcPoolLine>& lines, const Vec<Rva>& r
     return (u32)need;
 }
 
-bool dc_text_compress_raw(const u8* raw, u32 raw_size, Vec<u8>* comp_out, DeflateState* dst) {
+bool dc_text_compress_raw(const u8* raw, u32 raw_size, Vec<u8>* comp_out, DcTextCompScratch* ext_sc) {
     comp_out->count = 0;
     if (!raw || raw_size < sizeof(u32)) return false;
     u32 N = 0;
@@ -558,7 +580,18 @@ bool dc_text_compress_raw(const u8* raw, u32 raw_size, Vec<u8>* comp_out, Deflat
         est_text += h->text_len + (nl_delim ? h->line_count : 0u);
     }
 
-    Vec<u8> text_raw = {}, meta_raw = {}, text_comp = {}, meta_comp = {};
+    DcTextCompScratch local_sc = {};
+    DcTextCompScratch* sc = ext_sc ? ext_sc : &local_sc;
+    if (!sc->zc) sc->zc = zstd_block_c_new();
+    Vec<u8>& text_raw = sc->text_raw;
+    Vec<u8>& meta_raw = sc->meta_raw;
+    Vec<u8>& text_comp = sc->text_comp;
+    Vec<u8>& meta_comp = sc->meta_comp;
+    text_raw.count = 0;
+    meta_raw.count = 0;
+    text_comp.count = 0;
+    meta_comp.count = 0;
+
     bool ok = vec_reserve(&text_raw, (u32)(est_text + 16)) && vec_reserve(&meta_raw, raw_size / 4 + 64);
 
     // Build Stream A (text) + Stream B Column 1 (delta func + counts).
@@ -638,7 +671,8 @@ bool dc_text_compress_raw(const u8* raw, u32 raw_size, Vec<u8>* comp_out, Deflat
         u8 flags = nl_delim ? DCF_NL_DELIM : 0u;
         const u8* text_bytes = text_raw.data;
         u32 text_len = text_raw.count;
-        if (text_raw.count > 16 && deflate_raw(text_raw.data, text_raw.count, &text_comp, DC_DEFLATE_LEVEL, dst) &&
+        if (text_raw.count > 16 &&
+            zstd_block_compress(text_raw.data, text_raw.count, &text_comp, DC_ZSTD_TEXT_LEVEL, sc->zc) &&
             text_comp.count < text_raw.count) {
             flags |= DCF_TEXT_COMP;
             text_bytes = text_comp.data;
@@ -646,7 +680,8 @@ bool dc_text_compress_raw(const u8* raw, u32 raw_size, Vec<u8>* comp_out, Deflat
         }
         const u8* meta_bytes = meta_raw.data;
         u32 meta_len = meta_raw.count;
-        if (meta_raw.count > 16 && deflate_raw(meta_raw.data, meta_raw.count, &meta_comp, DC_DEFLATE_LEVEL, dst) &&
+        if (meta_raw.count > 16 &&
+            zstd_block_compress(meta_raw.data, meta_raw.count, &meta_comp, DC_ZSTD_META_LEVEL, sc->zc) &&
             meta_comp.count < meta_raw.count) {
             flags |= DCF_META_COMP;
             meta_bytes = meta_comp.data;
@@ -666,10 +701,7 @@ bool dc_text_compress_raw(const u8* raw, u32 raw_size, Vec<u8>* comp_out, Deflat
         }
     }
 
-    vec_free(&text_raw);
-    vec_free(&meta_raw);
-    vec_free(&text_comp);
-    vec_free(&meta_comp);
+    if (!ext_sc) dc_text_comp_scratch_free(&local_sc);
     return ok && comp_out->count > 0;
 }
 
@@ -756,7 +788,7 @@ bool dc_text_commit_compressed(DcTextStore* ts, const DcTextPendingChunk& p, con
     return true;
 }
 
-void dc_text_seal(DcTextStore* ts, Vec<u8>* comp_scratch, DeflateState* dst) {
+void dc_text_seal(DcTextStore* ts, Vec<u8>* comp_scratch, DcTextCompScratch* comp) {
     if (!ts || !ts->open_buf.count) return;
     if (!ts->open_live) {
         reset_open_buf(ts);
@@ -781,7 +813,7 @@ void dc_text_seal(DcTextStore* ts, Vec<u8>* comp_scratch, DeflateState* dst) {
 
     Vec<u8> local_scratch = {};
     Vec<u8>* cs = comp_scratch ? comp_scratch : &local_scratch;
-    const bool use_comp = dc_text_compress_raw(raw_buf, raw_size, cs, dst) && cs->count < raw_size;
+    const bool use_comp = dc_text_compress_raw(raw_buf, raw_size, cs, comp) && cs->count < raw_size;
 
     u8* stored_buf = raw_buf;
     u32 stored_size = raw_size;
@@ -845,12 +877,12 @@ void dc_text_drop(DcTextStore* ts, u32 func, DcTextCache* cache) {
 
 bool dc_text_install_entry(DcTextStore* ts, u32 func, const u8* entry, u32 entry_size, u32 sig,
                            DcTextCache* cache, Vec<u8>* comp_scratch, u64 stamp, bool defer_seal,
-                           DeflateState* dst) {
+                           DcTextCompScratch* comp) {
     if (!ts || !ts->slots || func >= ts->count || !entry || !entry_size) return false;
     dc_text_drop(ts, func, cache);
 
     if (!defer_seal && ts->open_buf.count > 0 && (u64)ts->open_buf.count + entry_size > DC_TEXT_CHUNK_RAW) {
-        dc_text_seal(ts, comp_scratch, dst);
+        dc_text_seal(ts, comp_scratch, comp);
     }
 
     const u32 off = ts->open_buf.count;
@@ -867,14 +899,14 @@ bool dc_text_install_entry(DcTextStore* ts, u32 func, const u8* entry, u32 entry
     ts->slots[func] = DcTextSlot{ DC_TEXT_CHUNK_OPEN, off, sig };
 
     if (!defer_seal && ts->open_buf.count >= DC_TEXT_CHUNK_RAW) {
-        dc_text_seal(ts, comp_scratch, dst);
+        dc_text_seal(ts, comp_scratch, comp);
     }
     return true;
 }
 
 bool dc_text_install(DcTextStore* ts, u32 func, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs,
                      const Vec<char>& text, u32 sig, DcTextCache* cache, Vec<u8>* comp_scratch, u64 stamp,
-                     DeflateState* dst) {
+                     DcTextCompScratch* comp) {
     if (!ts || !ts->slots || func >= ts->count) return false;
     dc_text_drop(ts, func, cache);
     if (!lines.count) return false;
@@ -884,7 +916,7 @@ bool dc_text_install(DcTextStore* ts, u32 func, const Vec<DcPoolLine>& lines, co
     if (need >= 0x7FFFFFFFull) return false;
 
     if (ts->open_buf.count > 0 && (u64)ts->open_buf.count + need > DC_TEXT_CHUNK_RAW) {
-        dc_text_seal(ts, comp_scratch, dst);
+        dc_text_seal(ts, comp_scratch, comp);
     }
 
     const u32 off = ts->open_buf.count;
@@ -911,7 +943,7 @@ bool dc_text_install(DcTextStore* ts, u32 func, const Vec<DcPoolLine>& lines, co
     ts->slots[func] = DcTextSlot{ DC_TEXT_CHUNK_OPEN, off, sig };
 
     if (ts->open_buf.count >= DC_TEXT_CHUNK_RAW) {
-        dc_text_seal(ts, comp_scratch, dst);
+        dc_text_seal(ts, comp_scratch, comp);
     }
     return true;
 }
@@ -951,8 +983,8 @@ bool dc_text_chunk_may_match(const DcTextStore* ts, u32 func, DcTextCache* cache
     const u64* existing_bloom = std::atomic_ref<u64*>(ch.bloom).load(std::memory_order_acquire);
     if (existing_bloom && q->bloom_count && !find_bloom_may_match(q, existing_bloom)) return false;
 
-    // Inflate ONLY Stream A (text) and run whole-chunk SIMD anchor search.
-    if (!inflate_chunk_text(ch, &cache->text_tmp)) return true;
+    // Decompress ONLY Stream A (text) and run whole-chunk SIMD anchor search.
+    if (!decompress_chunk_text(ch, &cache->text_tmp, cache_zstd_d(cache))) return true;
     const bool hit = find_has_anchor(q, (const char*)cache->text_tmp.data, cache->text_tmp.count);
     cache->skip_store_id = ts->store_id;
     cache->skip_chunk_id = sl.chunk_id;
@@ -1032,7 +1064,7 @@ bool dc_text_get(const DcTextStore* ts, u32 func, DcTextCache* cache, const DcPo
 }
 
 void dc_text_scan_chunk(const DcTextStore* ts, u32 cid, const FindQuery* q, Vec<u8>* raw_buf, Vec<u32>* line_hits,
-                        Vec<DcTextScanHit>* out, u32 cap, u32* more) {
+                        Vec<DcTextScanHit>* out, u32 cap, u32* more, ZstdBlockD* zd) {
     if (!ts || !ts->slots || !q || !raw_buf || !line_hits || !out) return;
 
     auto publish_bloom = [](const DcTextChunk& ch, u64* bloom) {
@@ -1115,15 +1147,15 @@ void dc_text_scan_chunk(const DcTextStore* ts, u32 cid, const FindQuery* q, Vec<
         return;
     }
 
-    // Case 3: sealed two-stream columnar Deflate chunk.
+    // Case 3: sealed two-stream columnar Zstd chunk.
     if (ch.stored_size < sizeof(DcChunkWireHdr)) { free(build_bloom); return; }
     DcChunkWireHdr wh;
     memcpy(&wh, ch.data, sizeof(wh));
     const u64 wire_need = sizeof(DcChunkWireHdr) + (u64)wh.text_comp_size + (u64)wh.meta_comp_size;
     if (wire_need > ch.stored_size || !wh.n_entries) { free(build_bloom); return; }
 
-    // Inflate ONLY Stream A (text) into raw_buf[0 .. text_raw_size).
-    if (!inflate_chunk_text(ch, raw_buf)) { free(build_bloom); return; }
+    // Decompress ONLY Stream A (text) into raw_buf[0 .. text_raw_size).
+    if (!decompress_chunk_text(ch, raw_buf, zd)) { free(build_bloom); return; }
     if (build_bloom) {
         if (wh.text_raw_size) find_bloom_add_text(build_bloom, (const char*)raw_buf->data, wh.text_raw_size);
         publish_bloom(ch, build_bloom);
@@ -1132,14 +1164,14 @@ void dc_text_scan_chunk(const DcTextStore* ts, u32 cid, const FindQuery* q, Vec<
     // Whole-chunk SIMD pre-filter: skip Stream B decompression and all metadata decoding on negative chunks.
     if (!wh.text_raw_size || !find_has_anchor(q, (const char*)raw_buf->data, wh.text_raw_size)) return;
 
-    // Inflate Stream B (metadata) into raw_buf[text_raw_size .. text_raw_size + meta_raw_size).
+    // Decompress Stream B (metadata) into raw_buf[text_raw_size .. text_raw_size + meta_raw_size).
     const u64 total_buf = (u64)wh.text_raw_size + (wh.meta_raw_size ? wh.meta_raw_size : 1u);
     if (total_buf >= 0x7FFFFFFFull || !vec_reserve(raw_buf, (u32)total_buf)) return;
     u8* meta_dst = raw_buf->data + wh.text_raw_size;
     const u8* meta_src = ch.data + sizeof(DcChunkWireHdr) + wh.text_comp_size;
     if (wh.flags & DCF_META_COMP) {
-        u64 out_n = 0;
-        if (inflate_raw_fixed(meta_src, wh.meta_comp_size, meta_dst, wh.meta_raw_size, &out_n) != DEC_OK ||
+        u32 out_n = 0;
+        if (!zstd_block_decompress_fixed(meta_src, wh.meta_comp_size, meta_dst, wh.meta_raw_size, &out_n, zd) ||
             out_n != wh.meta_raw_size)
             return;
     } else if (wh.meta_raw_size) {

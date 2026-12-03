@@ -70,15 +70,14 @@ foreach(f ${PG_EXTRA_CMAKE})
     include(${f})
 endforeach()
 
-# .rc files aren't dependency-scanned: rebuild when the embedded fonts or the icon change.
-set_source_files_properties(src/app/gui.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf;${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Medium.ttf;${CMAKE_SOURCE_DIR}/src/app/peregrine.ico")
+# .rc files aren't dependency-scanned: rebuild when the icon changes (fonts are in PG_EMBEDDED_GUI_RC).
+set_source_files_properties(src/app/gui.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/app/peregrine.ico")
 set_source_files_properties(src/app/app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/app/peregrine.ico")
 
 # GUI: every src/app/*.cpp except the CLI entry point.
 file(GLOB PG_GUI_SRC CONFIGURE_DEPENDS src/app/*.cpp)
 list(REMOVE_ITEM PG_GUI_SRC ${CMAKE_SOURCE_DIR}/src/app/main_cli.cpp)
-add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc ${PG_EMBEDDED_RC})
+add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc ${PG_EMBEDDED_RC} ${PG_EMBEDDED_GUI_RC})
 add_dependencies(peregrine pg_embedded_data)
 target_link_libraries(peregrine PRIVATE peregrine_core imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO)

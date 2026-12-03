@@ -1,4 +1,5 @@
 #include "app/theme.h"
+#include "core/embedded.h"
 #include "imgui_internal.h"
 #include <windows.h>
 #include <math.h>
@@ -266,22 +267,26 @@ f32 theme_swatch(ImDrawList* dl, ImVec2 pos, f32 h, ThemeMode t) {
 // Sharp text: rasterize at the exact pixel size, no horizontal oversampling, glyphs snapped to pixels.
 static ImFontConfig sharp_config() {
     ImFontConfig cfg;
-    cfg.FontDataOwnedByAtlas = false;   // resource memory, not ours to free
+    cfg.FontDataOwnedByAtlas = false;   // caller-owned font buffer, not ImGui's to free
     cfg.OversampleH = 1;
     cfg.OversampleV = 1;
     cfg.PixelSnapH = true;
     return cfg;
 }
 
-static ImFont* load_resource_font(int id) {
-    HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));     // 10 = RT_RCDATA
-    if (!res) return nullptr;
-    HGLOBAL mem = LoadResource(nullptr, res);
-    void* data = mem ? LockResource(mem) : nullptr;
-    const DWORD size = SizeofResource(nullptr, res);
-    if (!data || !size) return nullptr;
+static DecBuf s_font_regular = {};
+static DecBuf s_font_medium = {};
+
+static ImFont* load_embedded_font(const char* res_name, DecBuf* buf) {
+    dec_free(buf);
+    if (!embedded_data_load(res_name, buf) || !buf->data || !buf->size) {
+        dec_free(buf);
+        return nullptr;
+    }
     ImFontConfig cfg = sharp_config();
-    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data, (int)size, 0.0f, &cfg);
+    ImFont* font = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(buf->data, (int)buf->size, 0.0f, &cfg);
+    if (!font) dec_free(buf);
+    return font;
 }
 
 static ImFont* load_system_font(const wchar_t* file) {
@@ -298,8 +303,8 @@ static ImFont* load_system_font(const wchar_t* file) {
 }
 
 void theme_load_fonts() {
-    g_fonts.regular = load_resource_font(101);     // gui.rc: Inter-Regular.ttf
-    g_fonts.medium = load_resource_font(102);      // gui.rc: Inter-Medium.ttf
+    g_fonts.regular = load_embedded_font("PGDATA_FONT_INTER_REGULAR", &s_font_regular);
+    g_fonts.medium = load_embedded_font("PGDATA_FONT_INTER_MEDIUM", &s_font_medium);
     if (!g_fonts.regular) g_fonts.regular = load_system_font(L"segoeui.ttf");
     if (!g_fonts.medium) g_fonts.medium = load_system_font(L"seguisb.ttf");
     if (!g_fonts.medium) g_fonts.medium = g_fonts.regular;

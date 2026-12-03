@@ -1324,6 +1324,33 @@ dependency (Icicle): discuss then.
   hash for every non-inline `Analysis` table (timings omitted, padding zeroed), for identical-output checks via
   `bench <files> --ops analysis-digest`.
 
+### 6.21 Debug crash reports (core/crash.*)
+
+- **Automatic in Debug builds** (`PG_CRASH_REPORT=1` via CMake `$<CONFIG:Debug>`, also opt-in via `-DPG_CRASH_REPORT=ON`;
+  Release builds compile `crash_breadcrumb` / `crash_context_set` to no-ops and do not install handlers).
+- **Hooks**: `SetUnhandledExceptionFilter` (SEH segfaults, stack overflow, illegal insn, divide by zero, ...),
+  `SIGABRT`, `_set_invalid_parameter_handler`, `_set_purecall_handler`, and in `_DEBUG` both `_CrtSetReportHook2` and
+  `_CrtSetReportHookW2` plus `_set_error_mode(_OUT_TO_STDERR)` when no debugger is attached so assertions write a
+  crash report instead of hanging on a CRT modal. Under a debugger, SEH returns `EXCEPTION_CONTINUE_SEARCH` and CRT
+  hooks defer to the debugger.
+- **Reliability**: `crash_init()` preloads `dbghelp.dll`, reserves 32 KiB stack guarantee (`SetThreadStackGuarantee`),
+  and starts a dormant writer thread with a 256 KiB stack (`crash-writer`). On a crash, the faulting thread signals
+  the writer thread and waits; all text formatting uses a static 16 KiB `WriteFile` buffer (no heap allocation),
+  `.pdata` + `RtlVirtualUnwind` walks stacks lock-free (recovering callers even on `RIP=0` null-call faults and
+  summarizing deep stack-overflow recursion with top + bottom frames), and `DbgHelp` symbolization + Zydis disassembly
+  at `RIP` + `MiniDumpWriteDump` run inside SEH guards.
+- **Contents**: timestamp, app/PID/uptime/command line/memory + RAM budget, exception code + fault access + `VirtualQuery`
+  page info + MSVC/Win32 debug sentinel annotations (`0xCC`/`0xCD`/`0xDD`/`0xFD`/`0xFEEE`), lock-free runtime context
+  slots and 64-entry breadcrumb ring buffer, symbolized crashing-thread stack (with inlines and repo-relative `file:line`),
+  Zydis disassembly at `RIP`, registers, top 16 stack qwords, symbolized stacks of all other threads (with `SetThreadDescription`
+  names for `ui-main`, `analysis-worker`, `session-reaper`, `decomp-worker-*`, `find-scanner`, `job-worker`, etc.),
+  loaded modules, and an accompanying `.dmp` minidump.
+- **Output location**: `PEREGRINE_CRASH_DIR` if set, else `<exe_dir>\crashes\` (e.g. `build\debug\crashes\`), else
+  `%LOCALAPPDATA%\peregrine\crashes\`, else `%TEMP%\peregrine-crashes\`. Writes timestamped
+  `crash-YYYYMMDD-HHMMSS-<app>-pid<pid>.txt` (+ `.dmp`) and updates `latest.txt` in the same folder. Interactive GUI
+  crashes show a `MessageBoxW` with the saved path (suppressed for `--keys` scripted runs, debuggers, and
+  `PEREGRINE_NO_CRASH_DIALOG=1`).
+
 ## 7. Performance targets (dev laptop: Ryzen 7 250, 8C/16T, NVMe)
 
 | Item | Target |
@@ -3165,6 +3192,11 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   Added a lazy `HashMap overlap_seen` on `Builder` (cleared each round in `discover()`, freed in `free_builder()`),
   short-circuited by `BF_OVERLAP` before probing (`Overwatch_loader.dll` total analysis: hang -> 2.1 s across 4 rounds;
   regression test: `test_overlaps_scale`).
+- 2026-12-03 — Debug crash reporter (`core/crash.*`, §6.21): enabled automatically in Debug builds (`PG_CRASH_REPORT=1`,
+  opt-in in Release via `-DPG_CRASH_REPORT=ON`). Pre-created clean-stack writer thread captures unhandled SEH exceptions,
+  `SIGABRT`, invalid-parameter / purecall, and Debug CRT assertions into `<exe_dir>\crashes\crash-*.txt`, `latest.txt`,
+  and `.dmp` with symbolized stacks for all named threads, Zydis disassembly at `RIP`, sentinel-annotated registers/fault
+  address, and a lock-free breadcrumb ring buffer (`tests/test_crash.cpp`).
 
 ## 13. Open questions
 

@@ -9,6 +9,7 @@
 #include "app/ui.h"
 #include "app/views.h"
 #include "arch/x86.h"
+#include "core/crash.h"
 #include "core/file.h"
 #include "core/ram_budget.h"
 #include "db/store.h"
@@ -351,6 +352,16 @@ static bool initial_rect(RECT* r, bool* maximized) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+#ifdef PG_CRASH_REPORT
+    {
+        CrashConfig ccfg = {};
+        ccfg.app_name = "peregrine";
+        ccfg.show_dialog = true;
+        ccfg.write_minidump = true;
+        crash_init(&ccfg);
+        crash_thread_init(L"ui-main");
+    }
+#endif
     ImGui_ImplWin32_EnableDpiAwareness();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     x86_init();
@@ -414,6 +425,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     // A scripted run doesn't take the focus from the user (and ignores the real input, see wnd_proc).
     s_scripted = script_keys[0] != 0;
+#ifdef PG_CRASH_REPORT
+    crash_set_show_dialog(!s_scripted);
+#endif
     if (use_placement) {
         // Apply the saved workspace rect and show in one call: an earlier SetWindowPlacement(..., SW_HIDE) enters
         // win32k's first-ShowWindow path and consumes STARTF_USESHOWWINDOW / startup foreground activation, causing
@@ -544,5 +558,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     DestroyWindow(s_hwnd);
     UnregisterClassW(wc.lpszClassName, inst);
     CoUninitialize();
+#ifdef PG_CRASH_REPORT
+    crash_shutdown();
+#endif
     return 0;
 }

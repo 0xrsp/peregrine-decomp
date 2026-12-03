@@ -2,6 +2,7 @@
 #include "app/emu_ui.h"
 #include "db/an_cache.h"
 #include "db/store.h"
+#include "core/crash.h"
 #include "core/timer.h"
 #include <windows.h>
 #include <stdio.h>
@@ -69,7 +70,11 @@ static f64 preview_delay_s() {
 }
 
 static DWORD WINAPI analysis_thread(void* param) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"analysis-worker");
+#endif
     Session* s = (Session*)param;
+    crash_breadcrumb("analysis", "start %s", s->prog.path);
     Generation* g = (Generation*)calloc(1, sizeof(Generation));
     bool ok = false;
     if (g) {
@@ -93,6 +98,7 @@ static DWORD WINAPI analysis_thread(void* param) {
         free_unadopted(s->ready.exchange(nullptr, std::memory_order_acq_rel));
         s->progress.phase.store(AP_IDLE, std::memory_order_relaxed);
     }
+    crash_breadcrumb("analysis", "done ok=%d %s", ok ? 1 : 0, s->prog.path);
     session_notify();
     return 0;
 }
@@ -203,6 +209,9 @@ static void reap_item(ReapNode* n, bool signal_save_done) {
 }
 
 static DWORD WINAPI reaper_thread(void*) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"session-reaper");
+#endif
     AcquireSRWLockExclusive(&s_reap_lock);
     for (;;) {
         if (s_reap_fast_exit.load(std::memory_order_acquire)) {
@@ -566,6 +575,8 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, const Lo
         }
     }
     apply_image_edits(s);   // memory map edits and patches are part of the image the analysis sees
+    crash_context_set("open_file", s->prog.path);
+    crash_breadcrumb("session", "open %s", s->prog.path);
     start_worker(s);
     return true;
 }
@@ -847,6 +858,7 @@ void session_destroy(Session* s) {
 
 void session_destroy_async(Session* s, bool save_cache) {
     if (!s) return;
+    crash_breadcrumb("session", "destroy_async %s", s->prog.path);
     s->progress.cancel.store(true, std::memory_order_relaxed);
     const Analysis* a = s->gen ? &s->gen->an : nullptr;
     SessionDetached det = detach_for(a, s);
@@ -871,6 +883,7 @@ bool session_poll(Session* s) {
     s->ctx.names_ok = false;
     s->analysis_ms = (timer_now() - s->started) * 1000.0;
     s->generation = s_next_generation++;
+    crash_breadcrumb("session", "adopt gen=%u preview=%u %s", s->generation, g->preview_stage, s->prog.path);
     return true;
 }
 

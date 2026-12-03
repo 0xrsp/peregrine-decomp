@@ -1,6 +1,7 @@
 // Named-pipe MCP host (one thread per client, messages executed through the front end's with_ctx) and the
 // stdio <-> pipe bridge used by `peregrine-cli mcp --attach`.
 #include "mcp/host.h"
+#include "core/crash.h"
 #include <windows.h>
 #include <aclapi.h>
 #include <bcrypt.h>
@@ -107,6 +108,9 @@ static void client_line(void* user, const char* line, u32 len) {
 }
 
 static DWORD WINAPI client_thread(void* arg) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"mcp-client");
+#endif
     HostClient* c = (HostClient*)arg;
     ClientState st = {};
     mcp_init(&st.server, nullptr);
@@ -134,6 +138,9 @@ static HANDLE new_instance(bool first) {
 
 // `first` is the instance mcp_host_start created, so the pipe exists as soon as start returns.
 static DWORD WINAPI listener_thread(void* first) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"mcp-listener");
+#endif
     HANDLE p = (HANDLE)first;
     while (!s_stop) {
         if (!p) p = new_instance(false);

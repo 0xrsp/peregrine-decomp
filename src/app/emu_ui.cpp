@@ -4,6 +4,7 @@
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/views.h"
+#include "core/crash.h"
 #include "core/file.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -61,6 +62,9 @@ void migrate_layout() {
 }
 
 DWORD WINAPI worker_main(void*) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"emu-worker");
+#endif
     EmuUiState& u = g_emu_ui;
     // keep_busy = true: s->busy stays true until the UI thread joins u.worker (emu_ui_poll / wait_worker), so no
     // command can free u.run_sess while this thread is still alive.

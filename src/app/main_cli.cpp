@@ -1,6 +1,7 @@
 // Console front end over the command table (src/api/, DESIGN.md §9): every registered row is a subcommand,
 // plus `mcp` (MCP server on stdio, or --attach to a running GUI) and `help`.
 #include "api/api.h"
+#include "core/crash.h"
 #include "core/profile.h"
 #include "db/store.h"
 #include "mcp/host.h"
@@ -135,6 +136,16 @@ static int run_mcp(int argc, char** argv, const Globals& g) {
 }
 
 int wmain(int argc, wchar_t** wargv) {
+#ifdef PG_CRASH_REPORT
+    {
+        CrashConfig ccfg = {};
+        ccfg.app_name = "peregrine-cli";
+        ccfg.show_dialog = false;
+        ccfg.write_minidump = true;
+        crash_init(&ccfg);
+        crash_thread_init(L"cli-main");
+    }
+#endif
     SetConsoleOutputCP(CP_UTF8);
     x86_init();
     // Arguments as UTF-8 (names may be non-ASCII); they live until exit.
@@ -168,6 +179,8 @@ int wmain(int argc, wchar_t** wargv) {
         print_usage(stderr);
         return 1;
     }
+    crash_context_set("command", c->name);
+    crash_breadcrumb("cli", "cmd=%s", c->name);
     CmdCtx ctx;
     ctx_init(&ctx, SRC_CLI);
     char** args = argv + 2;
@@ -188,6 +201,8 @@ int wmain(int argc, wchar_t** wargv) {
             return 1;
         }
         char err[512];
+        crash_context_set("open_file", args[0]);
+        crash_breadcrumb("cli", "open %s", args[0]);
         if (!ctx_open(&ctx, args[0], g.program, !g.no_db, err, sizeof(err)) ||
             (g.project && !ctx_attach_project(&ctx, g.project, err, sizeof(err)))) {
             fprintf(stderr, "error: %s\n", err);

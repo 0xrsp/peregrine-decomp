@@ -119,6 +119,8 @@ u32 fuzz_replay(const char* target, const char* file);
 // `--corpus [dir]`: loads + analyses every file below %PEREGRINE_CORPUS% (or `dir`) and prints one line per file
 // (tests/test_hd_corpus.cpp). Returns the number of crashes / hangs.
 u32 run_corpus(const char* dir, const char* only, const char* tsv_out);
+// Child entry point for tests/test_crash.cpp (`--crash-self-test <kind> <dir>`).
+int run_crash_self_test(const char* kind, const char* dir);
 
 // ---- lld /MAP files (tests/mapfile.cpp) ----
 

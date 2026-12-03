@@ -4,6 +4,7 @@
 #include "app/diff_view.h"
 #include "diff/port_db.h"
 #include "app/ui.h"
+#include "core/crash.h"
 #include "core/file.h"
 #include "db/store.h"
 #include "imgui.h"
@@ -35,6 +36,9 @@ struct DiffJob {
 static DiffJob* s_job;
 
 static DWORD WINAPI diff_thread(void* p) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"diff-worker");
+#endif
     DiffJob* j = (DiffJob*)p;
     bool ok = (j->has_pa = program_open(&j->pa, j->path_a, j->err, sizeof(j->err))) &&
               (j->has_pb = program_open(&j->pb, j->path_b, j->err, sizeof(j->err)));

@@ -19,14 +19,14 @@ struct Expect {
 
 const Expect EXPECT[] = {
     { "java/classes/jdk17/com/peregrine/fx/Flow.class", "com.peregrine.fx.Flow.resources(byte[])",
-      { "int com.peregrine.fx.Flow.resources(signed char[] a1)", "new ByteArrayInputStream(a1)", "try {", "} catch (Throwable ",
+      { "int com.peregrine.fx.Flow.resources(byte[] data)", "new ByteArrayInputStream(data)", "try {", "} catch (Throwable ",
         ".addSuppressed(", ".close();", "throw " } },
     { "java/classes/jdk17/com/peregrine/fx/Flow.class", "com.peregrine.fx.Flow.tryFinally(int)",
-      { "100 / a1", "catch (ArithmeticException | IllegalStateException)", "Flow.sharedCounter", "return " } },
+      { "100 / x", "catch (ArithmeticException | IllegalStateException)", "Flow.sharedCounter", "return " } },
     { "java/classes/jdk17/com/peregrine/fx/Flow.class", "com.peregrine.fx.Flow.arrays(int)",
-      { "new Object[a1]", "new __int64[3]", "instanceof int[][]", "grid[i][j] = i ^ j;", ".Length" } },
+      { "new Object[n]", "new long[3]", "instanceof int[][]", "grid[i][j] = i ^ j;", ".length" } },
     { "java/classes/jdk17/com/peregrine/fx/Strings.class", "com.peregrine.fx.Strings.concat(java.lang.String, int, double, char, boolean, java.lang.Object)",
-      { "String com.peregrine.fx.Strings.concat(String a1, int a2, double a3, wchar_t a4, bool a5, Object a6)", "__concat(" } },
+      { "String com.peregrine.fx.Strings.concat(String s, int i, double d, char c, boolean b, Object o)", "__concat(" } },
     { "java/classes/jdk17/com/peregrine/fx/Lambdas.class", "com.peregrine.fx.Lambdas.run(java.lang.String[])",
       { "__lambda(", "Comparator.comparing(", "Arrays.asList(", "Collectors.joining(\"-\")", "new Lambdas()" } },
 };

@@ -10,6 +10,7 @@
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/ui.h"
+#include "decomp/class_fmt.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <stdio.h>
@@ -280,11 +281,14 @@ void find_ui_draw(Nav* nv, u32 inst) {
     Session* s = ui_ses();
     if (!s || !s->an || !s->lix) return;
     const ImGuiStyle& st = ImGui::GetStyle();
+    const ViewLangInfo* li = view_lang_info(view_lang_program(&s->prog));
+    const bool find_c = li->has_decomp && g_settings.find_c;
     ImGui::PushID("find");
-    const f32 bw = ImGui::CalcTextSize("Aa").x + st.FramePadding.x * 2.0f + st.ItemSpacing.x;
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw * 2.0f - (ImGui::GetFrameHeight() + st.ItemSpacing.x) * 3.0f);
+    const f32 bw_case = ImGui::CalcTextSize("Aa").x + st.FramePadding.x * 2.0f + st.ItemSpacing.x;
+    const f32 bw_lang = li->has_decomp ? ImGui::CalcTextSize(li->decomp_name).x + st.FramePadding.x * 2.0f + st.ItemSpacing.x : 0.0f;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw_case - bw_lang - (ImGui::GetFrameHeight() + st.ItemSpacing.x) * 3.0f);
     if (s_f.focus) ImGui::SetKeyboardFocusHere();
-    const bool enter = ImGui::InputTextWithHint("##q", g_settings.find_c ? "Find in the C code" : "Find: address, bytes, name, instruction, string, comment...",
+    const bool enter = ImGui::InputTextWithHint("##q", find_c ? li->find_hint : "Find: address, bytes, name, instruction, string, comment...",
                                                 s_f.query, sizeof(s_f.query), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
     const bool active = ImGui::IsItemActive(), esc = s_f.typing && key_down(ImGuiKey_Escape);
     s_f.typing = active;
@@ -303,8 +307,11 @@ void find_ui_draw(Nav* nv, u32 inst) {
     if (active && key_down(ImGuiKey_F3)) dir = ImGui::GetIO().KeyCtrl ? -1 : 1;
     ImGui::SameLine();
     toggle("Aa", &g_settings.find_case, "Match case");
-    ImGui::SameLine();
-    const bool mode = toggle("C", &g_settings.find_c, "Search the C code: every function is decompiled in the background, results appear as it goes");
+    bool mode = false;
+    if (li->has_decomp) {
+        ImGui::SameLine();
+        mode = toggle(li->decomp_name, &g_settings.find_c, li->find_tip);
+    }
     ImGui::SameLine();
     if (ImGui::ArrowButton("##prev", ImGuiDir_Up)) dir = -1;
     ImGui::SameLine();
@@ -319,7 +326,7 @@ void find_ui_draw(Nav* nv, u32 inst) {
         s_f.has_cur = s_f.jumped = false;
         s_f.pending = 0;
     }
-    find_update(s, s_f.query, g_settings.find_case, g_settings.find_c, nv->cursor);
+    find_update(s, s_f.query, g_settings.find_case, li->has_decomp && g_settings.find_c, nv->cursor);
     update_pin(s);
 
     // Status: "3 of 120" and how far the search / the decompiling is.

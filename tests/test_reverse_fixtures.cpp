@@ -213,7 +213,7 @@ TEST(test_reverse_r2r_bundle, "reverse: ReadyToRun bodies and .NET bundle member
     }
     ctx_free(&ctx);
     static const RvCase il[] = {
-        { "Peregrine.Hello.Program::Sum", nullptr, { "__int64 Peregrine.Hello.Program::Sum(int n)", "< n", " * " } },
+        { "Peregrine.Hello.Program::Sum", nullptr, { "long Peregrine.Hello.Program::Sum(int n)", "< n", " * " } },
         { "Peregrine.Hello.Greeter::Greet", nullptr, { "string.Concat(this._prefix, \", \", name, \"!\")" } },
         { "Peregrine.Hello.Program::Divide", nullptr, { "return a / b;" } },
     };

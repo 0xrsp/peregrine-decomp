@@ -1,9 +1,10 @@
 // Symbols panel, bytecode modules (docs/MANAGED.md §2.7): "Types" groups the module's types by namespace / package and
-// lists each type's methods (display names from fmt/vm/module.h; a click goes to the method's code). Rebuilt when the
-// program changes; the filter matches namespaces, type names and method names.
+// lists each type's fields and methods with language-native signatures; clicking a type, field, or method navigates.
 #include "app/mg_ui.h"
+#include "app/theme.h"
 #include "app/ui.h"
 #include "core/vec.h"
+#include "decomp/class_fmt.h"
 #include "fmt/vm/module.h"
 #include "imgui.h"
 #include <stdio.h>
@@ -15,6 +16,7 @@ struct MgSymType {
     u32 type;                   // VmType id
     u32 ns;                     // pool offset of the namespace ("" = none)
     u32 name;                   // pool offset of the name inside the namespace
+    u32 first_field, field_count;       // range of MgSymTypes.fields
     u32 first_method, method_count;     // range of MgSymTypes.methods
 };
 
@@ -23,8 +25,9 @@ struct MgSymTypes {
     const void* ses;
     Vec<char> pool;
     Vec<MgSymType> types;       // sorted by (namespace, name)
+    Vec<u32> fields;            // field ids grouped by type
     Vec<u32> methods;           // method ids grouped by type
-    Vec<u8> type_shown, method_shown;
+    Vec<u8> type_shown, field_shown, method_shown;
     char shown_filter[128];
     bool shown_valid;
 };
@@ -61,7 +64,7 @@ static u32 ns_split(const char* full) {
 }
 
 static void rebuild(const Session* s, const VmModule* m) {
-    s_ty.pool.count = s_ty.types.count = s_ty.methods.count = 0;
+    s_ty.pool.count = s_ty.types.count = s_ty.fields.count = s_ty.methods.count = 0;
     vec_push(&s_ty.pool, '\0');
     char full[512], ns[512];
     for (u32 i = 0; i < m->type_count; ++i) {
@@ -79,14 +82,30 @@ static void rebuild(const Session* s, const VmModule* m) {
             const char* rest = cut ? full + cut + 1 : full;
             name_off = add_str(rest[0] ? rest : full, (u32)strlen(rest[0] ? rest : full));
         }
-        vec_push(&s_ty.types, MgSymType{ i, ns_off, name_off, 0, 0 });
+        vec_push(&s_ty.types, MgSymType{ i, ns_off, name_off, 0, 0, 0, 0 });
     }
     if (s_ty.types.count > 1) qsort(s_ty.types.data, s_ty.types.count, sizeof(MgSymType), cmp_types);
-    // Methods grouped by type (counting sort over the sorted types).
+    // Fields and methods grouped by type (counting sort over the sorted types).
     Vec<u32> pos = {};
     if (vec_reserve(&pos, m->type_count + 1)) {
         pos.count = m->type_count;
         for (u32 i = 0; i < s_ty.types.count; ++i) pos.data[s_ty.types.data[i].type] = i;
+        for (u32 k = 0; k < m->field_count; ++k)
+            if (m->fields[k].type < m->type_count) ++s_ty.types.data[pos.data[m->fields[k].type]].field_count;
+        u32 fat = 0;
+        for (u32 i = 0; i < s_ty.types.count; ++i) {
+            s_ty.types.data[i].first_field = fat;
+            fat += s_ty.types.data[i].field_count;
+            s_ty.types.data[i].field_count = 0;
+        }
+        if (vec_reserve(&s_ty.fields, fat + 1)) {
+            s_ty.fields.count = fat;
+            for (u32 k = 0; k < m->field_count; ++k) {
+                if (m->fields[k].type >= m->type_count) continue;
+                MgSymType& t = s_ty.types.data[pos.data[m->fields[k].type]];
+                s_ty.fields.data[t.first_field + t.field_count++] = k;
+            }
+        }
         for (u32 k = 0; k < m->method_count; ++k)
             if (m->methods[k].type < m->type_count) ++s_ty.types.data[pos.data[m->methods[k].type]].method_count;
         u32 at = 0;
@@ -110,14 +129,22 @@ static void rebuild(const Session* s, const VmModule* m) {
 }
 
 static void refilter(const VmModule* m, const char* filter) {
-    s_ty.type_shown.count = s_ty.method_shown.count = 0;
-    if (!vec_reserve(&s_ty.type_shown, s_ty.types.count + 1) || !vec_reserve(&s_ty.method_shown, s_ty.methods.count + 1)) return;
+    s_ty.type_shown.count = s_ty.field_shown.count = s_ty.method_shown.count = 0;
+    if (!vec_reserve(&s_ty.type_shown, s_ty.types.count + 1) ||
+        !vec_reserve(&s_ty.field_shown, s_ty.fields.count + 1) ||
+        !vec_reserve(&s_ty.method_shown, s_ty.methods.count + 1)) return;
     s_ty.type_shown.count = s_ty.types.count;
+    s_ty.field_shown.count = s_ty.fields.count;
     s_ty.method_shown.count = s_ty.methods.count;
     for (u32 i = 0; i < s_ty.types.count; ++i) {
         const MgSymType& t = s_ty.types.data[i];
         const bool all = !filter[0] || text_matches(str_at(t.ns), filter) || text_matches(str_at(t.name), filter);
         bool any = all;
+        for (u32 k = 0; k < t.field_count; ++k) {
+            const bool hit = all || text_matches(vm_str(m, m->fields[s_ty.fields.data[t.first_field + k]].name), filter);
+            s_ty.field_shown.data[t.first_field + k] = hit;
+            any |= hit;
+        }
         for (u32 k = 0; k < t.method_count; ++k) {
             const bool hit = all || text_matches(vm_str(m, m->methods[s_ty.methods.data[t.first_method + k]].name), filter);
             s_ty.method_shown.data[t.first_method + k] = hit;
@@ -129,24 +156,41 @@ static void refilter(const VmModule* m, const char* filter) {
     s_ty.shown_valid = true;
 }
 
-// A signature as written, when it is text (descriptors); blobs are not shown.
-static bool printable(const char* s) {
-    if (!s[0]) return false;
-    for (const u8* p = (const u8*)s; *p; ++p)
-        if (*p < 0x20 || *p > 0x7E) return false;
-    return true;
+static void field_leaf(const Session* s, const VmModule* m, u32 id) {
+    const VmField& f = m->fields[id];
+    ImGui::PushID((int)(id | 0x40000000u));
+    char label[400];
+    cf_field_tree_label(m, id, label, sizeof(label));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(g_syn.name));
+    if (ImGui::Selectable(label)) {
+        Rva target = s && s->an ? cf_field_rva(s->an, id) : RVA_NONE;
+        if (target == RVA_NONE && s && s->an && f.type < m->type_count) target = cf_type_rva(s->an, f.type);
+        if (target != RVA_NONE) ui_navigate(target);
+    }
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+        char tname[256];
+        if (f.type < m->type_count) vm_type_display(m, f.type, tname, sizeof(tname));
+        else tname[0] = 0;
+        ImGui::SetTooltip("field %s%s%s\nflags 0x%X", tname, tname[0] ? "." : "", label, f.flags);
+    }
+    ImGui::PopID();
 }
 
-static void method_leaf(const VmModule* m, u32 id) {
+static void method_leaf(const Session* s, const VmModule* m, u32 id) {
     const VmMethod& x = m->methods[id];
     ImGui::PushID((int)id);
-    const char* sig = vm_str(m, x.sig);
     char label[400];
-    if (printable(sig)) snprintf(label, sizeof(label), "%s %.80s", vm_str(m, x.name), sig);
-    else snprintf(label, sizeof(label), "%s", vm_str(m, x.name));
+    cf_method_tree_label(m, id, label, sizeof(label));
     const bool code = x.code != RVA_NONE;
     if (!code) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    if (ImGui::Selectable(label) && code) ui_navigate(x.code);
+    if (ImGui::Selectable(label)) {
+        if (code) ui_navigate(x.code);
+        else if (s && s->an && x.type < m->type_count) {
+            const Rva tr = cf_type_rva(s->an, x.type);
+            if (tr != RVA_NONE) ui_navigate(tr);
+        }
+    }
     if (!code) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
         if (code) listing_preview_tooltip(x.code);
@@ -188,20 +232,27 @@ void mg_symtree_types_draw(const Session* s, const char* filter) {
             for (u32 k = 0; k < n; ++k) {
                 if (!s_ty.type_shown.data[i + k]) continue;
                 const MgSymType& t = s_ty.types.data[i + k];
-                snprintf(label, sizeof(label), "%s (%u)###t%u", str_at(t.name), t.method_count, t.type);
+                const u32 members = t.field_count + t.method_count;
+                snprintf(label, sizeof(label), "%s (%u)###t%u", str_at(t.name), members, t.type);
                 if (filtering && shown < 30) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-                const ImGuiTreeNodeFlags fl = t.method_count ? 0 : ImGuiTreeNodeFlags_Leaf;
+                const ImGuiTreeNodeFlags fl = (members ? 0 : ImGuiTreeNodeFlags_Leaf) | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick;
                 const bool open = ImGui::TreeNodeEx(label, fl);
+                if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() && s && s->an) {
+                    const Rva tr = cf_type_rva(s->an, t.type);
+                    if (tr != RVA_NONE) ui_navigate(tr);
+                }
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
                     char full[512], base[512];
                     vm_type_display(m, t.type, full, sizeof(full));
                     vm_name_display(m, vm_str(m, m->types[t.type].base), base, sizeof(base));
-                    ImGui::SetTooltip("%s%s%s\nflags 0x%X, %u methods, %u fields", full, base[0] ? " : " : "", base, m->types[t.type].flags,
-                                      m->types[t.type].method_count, m->types[t.type].field_count);
+                    ImGui::SetTooltip("%s%s%s\nflags 0x%X, %u fields, %u methods", full, base[0] ? " : " : "", base, m->types[t.type].flags,
+                                      m->types[t.type].field_count, m->types[t.type].method_count);
                 }
                 if (open) {
+                    for (u32 j = 0; j < t.field_count; ++j)
+                        if (s_ty.field_shown.data[t.first_field + j]) field_leaf(s, m, s_ty.fields.data[t.first_field + j]);
                     for (u32 j = 0; j < t.method_count; ++j)
-                        if (s_ty.method_shown.data[t.first_method + j]) method_leaf(m, s_ty.methods.data[t.first_method + j]);
+                        if (s_ty.method_shown.data[t.first_method + j]) method_leaf(s, m, s_ty.methods.data[t.first_method + j]);
                     ImGui::TreePop();
                 }
             }

@@ -112,18 +112,18 @@ u32 parse_proto(const char* d, u8* kinds, u32 cap, u8* ret) {
     return n < cap ? n : cap;
 }
 
-// Display text of a descriptor: C spellings for primitives, the simple class name, arrays as T[].
+// Display text of a descriptor: Java primitives, the simple class name, arrays as T[].
 void desc_text(const char* d, char* buf, u32 cap) {
     u32 dims = 0;
     while (*d == '[') { ++dims; ++d; }
     const char* prim = nullptr;
     switch (*d) {
-        case 'Z': prim = "bool"; break;
-        case 'B': prim = "signed char"; break;
+        case 'Z': prim = "boolean"; break;
+        case 'B': prim = "byte"; break;
         case 'S': prim = "short"; break;
-        case 'C': prim = "wchar_t"; break;
+        case 'C': prim = "char"; break;
         case 'I': prim = "int"; break;
-        case 'J': prim = "__int64"; break;
+        case 'J': prim = "long"; break;
         case 'F': prim = "float"; break;
         case 'D': prim = "double"; break;
         case 'V': prim = "void"; break;
@@ -1031,7 +1031,7 @@ static u32 vl_dex_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
         }
         case DI_TYPE: {
             if (what == VIN_VTYPE && in.op == 0x1C) return (u32)snprintf(buf, cap, "Class");     // const-class
-            if (what == VIN_VTYPE && in.op == 0x20) return (u32)snprintf(buf, cap, "bool");      // instance-of
+            if (what == VIN_VTYPE && in.op == 0x20) return (u32)snprintf(buf, cap, "boolean");   // instance-of
             if (!dex_type_text(mem, df, in.index, t, sizeof(t))) return 0;
             const bool arr = in.op == 0x23 || in.op == 0x24 || in.op == 0x25;
             if (arr && t[0] == '[') desc_text(t + 1, buf, cap);     // new-array / filled-new-array: the element type

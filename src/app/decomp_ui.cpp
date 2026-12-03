@@ -20,7 +20,9 @@
 #include "core/json.h"
 #include "db/db_types.h"
 #include "db/lib_tables.h"
+#include "decomp/class_fmt.h"
 #include "decomp/decomp.h"
+#include "fmt/vm/module.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <windows.h>
@@ -283,6 +285,73 @@ static DcResult s_res;                  // indexed view of the currently shown p
 static DcView s_v = { -1, -1 };
 static Vec<char> s_line;                // line_text's buffer
 
+// ---- first-class language view state (class view, method signature, wasm export prefix, python summary) ----
+namespace {
+enum DcClsMode : u8 {
+    DCC_NONE,
+    DCC_CLASS,          // Java / Dalvik / C# full class view (body indented 4 spaces)
+    DCC_METHOD,         // Java / Dalvik / C# single-method view with cf_method_signature (unindented)
+    DCC_WASM,           // WebAssembly function with export prefix (unindented)
+    DCC_PYTHON,         // Python code-object summary (disassembly-only)
+};
+
+enum DcClassRowKind : u8 {
+    DCR_HEAD,           // line `sub` of DcClassDoc.head
+    DCR_BLANK,          // blank line separating methods
+    DCR_SIG,            // line `sub` of DcClassDoc.sigs[idx]
+    DCR_BODY,           // DecompOut line `sub` of method DcClassDoc.funcs[idx]
+    DCR_PENDING,        // placeholder while method DcClassDoc.funcs[idx] is decompiling (sub=0) or failed (sub=1)
+    DCR_FOOT,           // line `sub` of DcClassDoc.foot
+};
+
+struct DcClassRow {
+    u8 kind;
+    u32 idx;            // method index in DcClassDoc.funcs (for DCR_SIG / DCR_BODY / DCR_PENDING)
+    u32 sub;            // line index in CfDoc or DecompOut
+};
+
+struct DcClassDoc {
+    const Analysis* an;
+    u8 mode;            // DcClsMode
+    u32 target_id;      // VmType id for DCC_CLASS, func id for DCC_METHOD / DCC_WASM / DCC_PYTHON
+    u32 decomp_key;
+    u32 pool_gen;
+    u32 active_func;    // last active func (for decomp_ui_state)
+    CfDoc head;
+    CfDoc foot;
+    Vec<u32> funcs;
+    Vec<CfDoc> sigs;
+    Vec<DcClassRow> rows;
+};
+}  // namespace
+
+static bool s_class_mode = true;        // Java / Dalvik / C# Decompiler panel: Class view vs single-Method view
+static DcClassDoc s_cls;
+
+static void cls_doc_clear(DcClassDoc* c) {
+    c->an = nullptr;
+    c->mode = DCC_NONE;
+    c->target_id = NONE;
+    c->decomp_key = 0;
+    c->pool_gen = 0;
+    c->active_func = NONE;
+    cf_doc_reset(&c->head);
+    cf_doc_reset(&c->foot);
+    c->funcs.count = 0;
+    for (u32 i = 0; i < c->sigs.count; ++i) cf_doc_free(&c->sigs.data[i]);
+    c->sigs.count = 0;
+    c->rows.count = 0;
+}
+
+static void cls_doc_free(DcClassDoc* c) {
+    cls_doc_clear(c);
+    cf_doc_free(&c->head);
+    cf_doc_free(&c->foot);
+    vec_free(&c->funcs);
+    vec_free(&c->sigs);
+    vec_free(&c->rows);
+}
+
 static void result_clear(DcResult* r) {
     r->an = nullptr;
     r->func = NONE;
@@ -341,6 +410,7 @@ static void detach_analysis(const Analysis* a, const Session* closing, SessionDe
             s_v.shown = nullptr;
             s_v.shown_out = nullptr;
         }
+        if (s_cls.an == a) cls_doc_clear(&s_cls);
     }
 }
 
@@ -379,6 +449,7 @@ void decomp_ui_shutdown() {
     g_ui_db_unlock_if_held = nullptr;
     g_ui_db_relock = nullptr;
     vec_free(&s_line);
+    cls_doc_free(&s_cls);
 }
 
 static Rva line_rva(const DcResult* r, u32 line);
@@ -469,6 +540,13 @@ static u32 current_func(Session** out) {
 
 const char* decomp_ui_state() {
     static char buf[200];
+    const Session* s = ui_ses();
+    if (s && s->an && s_cls.an == s->an && s_cls.mode != DCC_NONE && s_cls.rows.count) {
+        snprintf(buf, sizeof(buf), "decomp: func=%d tokens=%u lines=%u ok=1 line=%d tok=%d inlined=0 hl=\"%s\"",
+                 s_cls.active_func != NONE ? (int)s_cls.active_func : -1, s_cls.head.toks.count, s_cls.rows.count,
+                 s_v.line, s_v.tok, s_v.hl_text);
+        return buf;
+    }
     const DcResult* r = shown_result();
     snprintf(buf, sizeof(buf), "decomp: func=%d tokens=%u lines=%u ok=%d line=%d tok=%d inlined=%u hl=\"%s\"", r ? (int)r->func : -1,
              r && r->out ? r->out->toks.count : 0, r && r->line_first.count ? r->line_first.count - 1 : 0, r ? r->ok : 0, s_v.line, s_v.tok,
@@ -695,6 +773,561 @@ bool decomp_inline_token(const Session* s, const DcTok* t, bool func) {
     return true;
 }
 
+// ---- first-class class / method / wasm / python panel helpers -------------------------------------------
+
+static const char* cf_tok_str(const Session* s, const CfDoc* cf, const DcTok& t) {
+    if (s && names_address(t))
+        if (const char* n = db_user_name(&s->db, t.ref)) return n;
+    return t.text < cf->pool.count ? cf->pool.data + t.text : "";
+}
+
+static const char* var_key_out(const DecompOut* o, u32 var) {
+    if (!o || (u64)var * 2 + 1 >= o->var_keys.count) return nullptr;
+    const u32 k = o->var_keys.data[var * 2];
+    return k != NONE && k < o->pool.count ? o->pool.data + k : nullptr;
+}
+
+static bool cls_hl_match(const DcTok& t, const char* text) {
+    if (!s_v.hl_text[0]) return false;
+    if (names_address(t)) return s_v.hl_kind == 2 && t.ref == s_v.hl_ref;
+    if (t.kind == DTK_VAR || t.kind == DTK_PARAM)
+        return (s_v.hl_kind == 1 || s_v.hl_kind == 0) && !strcmp(text, s_v.hl_text);
+    return s_v.hl_kind == 0 && t.kind != DTK_PUNCT && t.kind != DTK_SPACE && !strcmp(text, s_v.hl_text);
+}
+
+static void cls_rebuild_rows(Session* s, DcClassDoc* c) {
+    c->rows.count = 0;
+    const Analysis* a = s->an;
+    const u32 nf = c->funcs.count;
+    while (c->sigs.count < nf) {
+        CfDoc empty = {};
+        if (!vec_push(&c->sigs, empty)) break;
+    }
+    for (u32 i = 0; i < c->head.lines.count; ++i)
+        vec_push(&c->rows, DcClassRow{ DCR_HEAD, 0, i });
+    for (u32 mi = 0; mi < nf; ++mi) {
+        if (mi > 0 && c->mode == DCC_CLASS) vec_push(&c->rows, DcClassRow{ DCR_BLANK, mi, 0 });
+        const u32 fn = c->funcs.data[mi];
+        const DecompOut* o = decomp_pool_peek_out(s, fn);
+        u32 sig_n = 0;
+        if (c->mode == DCC_CLASS || c->mode == DCC_METHOD) {
+            cf_doc_reset(&c->sigs.data[mi]);
+            if (cf_method_signature(a, fn, o, &c->sigs.data[mi])) {
+                sig_n = c->sigs.data[mi].lines.count;
+                if (c->mode == DCC_METHOD) {
+                    for (u32 k = 0; k < sig_n; ++k) c->sigs.data[mi].lines.data[k].indent = 0;
+                }
+                for (u32 k = 0; k < sig_n; ++k) vec_push(&c->rows, DcClassRow{ DCR_SIG, mi, k });
+            }
+        }
+        if (o) {
+            const u32 start_oi = (sig_n && (c->mode == DCC_CLASS || c->mode == DCC_METHOD)) ? 1u : 0u;
+            for (u32 oi = start_oi; oi < o->lines.count; ++oi)
+                vec_push(&c->rows, DcClassRow{ DCR_BODY, mi, oi });
+        } else {
+            const u32 failed = decomp_pool_func_state(s, fn) == DPS_FAILED ? 1u : 0u;
+            vec_push(&c->rows, DcClassRow{ DCR_PENDING, mi, failed });
+        }
+    }
+    for (u32 i = 0; i < c->foot.lines.count; ++i)
+        vec_push(&c->rows, DcClassRow{ DCR_FOOT, 0, i });
+}
+
+static bool cls_sync(Session* s, u8 mode, u32 target_id, u32 active_func) {
+    const Analysis* a = s->an;
+    const u32 key = stackvar_key(&s->db);
+    const u32 pgen = decomp_pool_out_gen(s);
+    const bool same_target = s_cls.an == a && s_cls.mode == mode && s_cls.target_id == target_id;
+    if (!same_target) {
+        cls_doc_clear(&s_cls);
+        s_cls.an = a;
+        s_cls.mode = mode;
+        s_cls.target_id = target_id;
+        s_v.line = -1;
+        s_v.tok = -1;
+        s_v.sel = {};
+        if (mode == DCC_CLASS) {
+            const VmModule* m = a->prog->img.vm;
+            if (!m || target_id >= m->type_count) return false;
+            for (u32 f = 0; f < a->func_count; ++f) {
+                const u32 mid = vm_method_at(m, a->funcs[f].start);
+                if (mid != VM_NONE && m->methods[mid].type == target_id) vec_push(&s_cls.funcs, f);
+            }
+            cf_class_header(a, target_id, s_cls.funcs.count > 0, &s_cls.head);
+            cf_class_footer(a, target_id, &s_cls.foot);
+        } else if (mode == DCC_METHOD) {
+            vec_push(&s_cls.funcs, target_id);
+        } else if (mode == DCC_WASM) {
+            cf_wasm_func_prefix(a, target_id, &s_cls.head);
+            vec_push(&s_cls.funcs, target_id);
+        } else if (mode == DCC_PYTHON) {
+            cf_python_summary(a, target_id, &s_cls.head);
+        }
+    }
+    s_cls.active_func = active_func;
+    for (u32 mi = 0; mi < s_cls.funcs.count; ++mi) {
+        const u32 fn = s_cls.funcs.data[mi];
+        decomp_pool_hint(s, fn, fn == active_func ? DCPRIO_IMMEDIATE : DCPRIO_VISIBLE);
+    }
+    if (!same_target || s_cls.decomp_key != key || s_cls.pool_gen != pgen) {
+        s_cls.decomp_key = key;
+        s_cls.pool_gen = pgen;
+        cls_rebuild_rows(s, &s_cls);
+        if (s_v.line >= (i32)s_cls.rows.count) s_v.line = (i32)s_cls.rows.count - 1;
+        s_v.tok = -1;
+    }
+    return s_cls.rows.count > 0;
+}
+
+static Rva cls_row_rva(const Session* s, const DcClassDoc* c, u32 row, bool code_only) {
+    if (row >= c->rows.count) return RVA_NONE;
+    const DcClassRow& r = c->rows.data[row];
+    switch (r.kind) {
+        case DCR_HEAD: {
+            const Rva ar = r.sub < c->head.lines.count ? c->head.lines.data[r.sub].rva : RVA_NONE;
+            if (ar != RVA_NONE) return ar;
+            return !code_only && c->mode == DCC_CLASS ? cf_type_rva(s->an, c->target_id) : RVA_NONE;
+        }
+        case DCR_FOOT:
+            return r.sub < c->foot.lines.count ? c->foot.lines.data[r.sub].rva : RVA_NONE;
+        case DCR_SIG: {
+            const u32 fn = c->funcs.data[r.idx];
+            if (r.idx < c->sigs.count && r.sub < c->sigs.data[r.idx].lines.count &&
+                c->sigs.data[r.idx].lines.data[r.sub].rva != RVA_NONE)
+                return c->sigs.data[r.idx].lines.data[r.sub].rva;
+            return s->an->funcs[fn].start;
+        }
+        case DCR_BODY: {
+            const u32 fn = c->funcs.data[r.idx];
+            const DecompOut* o = decomp_pool_peek_out(s, fn);
+            if (o && r.sub < o->lines.count && o->lines.data[r.sub].lo != RVA_NONE) return o->lines.data[r.sub].lo;
+            return code_only ? RVA_NONE : s->an->funcs[fn].start;
+        }
+        case DCR_PENDING:
+            return s->an->funcs[c->funcs.data[r.idx]].start;
+        default:
+            return RVA_NONE;
+    }
+}
+
+static const char* cls_row_comment(const Session* s, const DcClassDoc* c, u32 row) {
+    if (row >= c->rows.count) return nullptr;
+    const DcClassRow& r = c->rows.data[row];
+    if (r.kind != DCR_BODY && r.kind != DCR_SIG) return nullptr;
+    const u32 fn = c->funcs.data[r.idx];
+    const Rva fstart = s->an->funcs[fn].start;
+    if (r.kind == DCR_SIG) {
+        const u32 last_sig = r.idx < c->sigs.count && c->sigs.data[r.idx].lines.count ? c->sigs.data[r.idx].lines.count - 1 : 0;
+        return r.sub == last_sig ? db_comment_at(&s->db, fstart, CMT_DECOMP) : nullptr;
+    }
+    const Rva lo = cls_row_rva(s, c, row, true);
+    if (lo == RVA_NONE || lo == fstart) return nullptr;
+    for (u32 k = row > 256 ? row - 256 : 0; k < row; ++k)
+        if (c->rows.data[k].kind == DCR_BODY && c->rows.data[k].idx == r.idx && cls_row_rva(s, c, k, true) == lo) return nullptr;
+    return db_comment_at(&s->db, lo, CMT_DECOMP);
+}
+
+static const char* cls_row_text(const Session* s, const DcClassDoc* c, u32 row, u32* len) {
+    s_line.count = 0;
+    if (row < c->rows.count) {
+        const DcClassRow& r = c->rows.data[row];
+        const CfDoc* cf = nullptr;
+        u32 cfl = 0;
+        if (r.kind == DCR_HEAD) { cf = &c->head; cfl = r.sub; }
+        else if (r.kind == DCR_FOOT) { cf = &c->foot; cfl = r.sub; }
+        else if (r.kind == DCR_SIG && r.idx < c->sigs.count) { cf = &c->sigs.data[r.idx]; cfl = r.sub; }
+        if (cf && cfl < cf->lines.count) {
+            const CfLine& ln = cf->lines.data[cfl];
+            for (u32 i = 0; i < ln.indent; ++i) vec_push(&s_line, ' ');
+            for (u32 k = ln.first_tok; k < ln.first_tok + ln.tok_count && k < cf->toks.count; ++k) {
+                const char* t = cf_tok_str(s, cf, cf->toks.data[k]);
+                buf_append(&s_line, t, (u32)strlen(t));
+            }
+        } else if (r.kind == DCR_BODY) {
+            const DecompOut* o = decomp_pool_peek_out(s, c->funcs.data[r.idx]);
+            if (o && r.sub < o->lines.count) {
+                if (c->mode == DCC_CLASS) buf_append(&s_line, "    ", 4);
+                const DecompLine& ln = o->lines.data[r.sub];
+                for (u32 k = ln.first_tok; k < ln.first_tok + ln.tok_count && k < o->toks.count; ++k) {
+                    const DcTok& tk = o->toks.data[k];
+                    if (tk.kind == DTK_NEWLINE) break;
+                    const char* t = decomp_ui_token_text(s, o, tk);
+                    buf_append(&s_line, t, (u32)strlen(t));
+                }
+            }
+        } else if (r.kind == DCR_PENDING) {
+            const char* msg = r.sub ? (c->mode == DCC_CLASS ? "    { /* decompilation failed */ }" : "{ /* decompilation failed */ }")
+                                    : (c->mode == DCC_CLASS ? "    { /* decompiling... */ }" : "{ /* decompiling... */ }");
+            buf_append(&s_line, msg, (u32)strlen(msg));
+        }
+        if (const char* cmt = cls_row_comment(s, c, row)) {
+            buf_append(&s_line, "  // ", 5);
+            buf_append(&s_line, cmt, (u32)strlen(cmt));
+        }
+    }
+    *len = s_line.count;
+    return vec_push(&s_line, '\0') ? s_line.data : "";
+}
+
+static i32 cls_row_of_rva(const Session* s, const DcClassDoc* c, Rva rva) {
+    const u32 fn = an_func_containing(s->an, rva);
+    if (fn != NONE) {
+        u32 mi = NONE;
+        for (u32 i = 0; i < c->funcs.count; ++i)
+            if (c->funcs.data[i] == fn) { mi = i; break; }
+        if (mi != NONE) {
+            const DecompOut* o = decomp_pool_peek_out(s, fn);
+            const u32 oi = (o && rva != s->an->funcs[fn].start) ? decomp_line_for_rva(s->an, fn, o, rva) : 0;
+            if (oi != NONE && oi > 0) {
+                for (u32 row = 0; row < c->rows.count; ++row)
+                    if (c->rows.data[row].kind == DCR_BODY && c->rows.data[row].idx == mi && c->rows.data[row].sub == oi)
+                        return (i32)row;
+            }
+            i32 last_sig = -1;
+            for (u32 row = 0; row < c->rows.count; ++row) {
+                const DcClassRow& r = c->rows.data[row];
+                if (r.idx != mi) continue;
+                if (r.kind == DCR_SIG) last_sig = (i32)row;
+                else if (r.kind == DCR_BODY && r.sub == 0) return (i32)row;
+                else if (r.kind == DCR_PENDING && last_sig < 0) return (i32)row;
+            }
+            if (last_sig >= 0) return last_sig;
+        }
+    }
+    for (u32 row = 0; row < c->rows.count; ++row) {
+        const DcClassRow& r = c->rows.data[row];
+        if (r.kind == DCR_HEAD && r.sub < c->head.lines.count && c->head.lines.data[r.sub].rva == rva) return (i32)row;
+    }
+    return -1;
+}
+
+static const DcTok* cls_cursor_tok(const Session* s, const DcClassDoc* c, const DecompOut** out_o, const CfDoc** out_cf, u32* out_func) {
+    *out_o = nullptr;
+    *out_cf = nullptr;
+    if (out_func) *out_func = NONE;
+    if (s_v.line < 0 || (u32)s_v.line >= c->rows.count || s_v.tok < 0) return nullptr;
+    const DcClassRow& r = c->rows.data[s_v.line];
+    const CfDoc* cf = nullptr;
+    u32 cfl = 0;
+    if (r.kind == DCR_HEAD) { cf = &c->head; cfl = r.sub; }
+    else if (r.kind == DCR_FOOT) { cf = &c->foot; cfl = r.sub; }
+    else if (r.kind == DCR_SIG && r.idx < c->sigs.count) {
+        cf = &c->sigs.data[r.idx]; cfl = r.sub;
+        const u32 fn = c->funcs.data[r.idx];
+        if (out_func) *out_func = fn;
+        *out_o = decomp_pool_peek_out(s, fn);
+    }
+    if (cf && cfl < cf->lines.count) {
+        const CfLine& ln = cf->lines.data[cfl];
+        if ((u32)s_v.tok >= ln.tok_count || ln.first_tok + (u32)s_v.tok >= cf->toks.count) return nullptr;
+        *out_cf = cf;
+        return &cf->toks.data[ln.first_tok + (u32)s_v.tok];
+    }
+    if (r.kind == DCR_BODY) {
+        const u32 fn = c->funcs.data[r.idx];
+        if (out_func) *out_func = fn;
+        const DecompOut* o = decomp_pool_peek_out(s, fn);
+        if (!o || r.sub >= o->lines.count) return nullptr;
+        const DecompLine& ln = o->lines.data[r.sub];
+        if ((u32)s_v.tok >= ln.tok_count) return nullptr;
+        *out_o = o;
+        return &o->toks.data[ln.first_tok + (u32)s_v.tok];
+    }
+    return nullptr;
+}
+
+static void draw_class_doc(Session* s, const ViewLangInfo* li) {
+    const DcClassDoc* c = &s_cls;
+    const Nav* nv = ui_nav();
+    if (li->has_classes) {
+        static const char* const scopes[2] = { "Class", "Method" };
+        u32 sc = s_class_mode ? 0 : 1;
+        if (theme_segmented("##dcscope", scopes, 2, &sc)) s_class_mode = (sc == 0);
+        ImGui::SameLine();
+    }
+    if (li->has_decomp) {
+        decomp_options_button();
+        ImGui::SameLine();
+    }
+    if (c->mode == DCC_CLASS && s->prog.img.vm && c->target_id < s->prog.img.vm->type_count) {
+        char tname[256];
+        vm_type_display(s->prog.img.vm, c->target_id, tname, sizeof(tname));
+        ImGui::TextDisabled("%s  (%u methods, %u fields)%s", tname, s->prog.img.vm->types[c->target_id].method_count,
+                            s->prog.img.vm->types[c->target_id].field_count, session_is_preview(s) ? "  [preview]" : "");
+    } else if (c->mode == DCC_PYTHON) {
+        char name[256];
+        ImGui::TextDisabled("%s  (Python bytecode — disassembly only)",
+                            c->target_id < s->an->func_count ? db_func_name(&s->db, s->an, c->target_id, name, sizeof(name)) : "module");
+    } else if (c->funcs.count) {
+        const u32 fn = c->funcs.data[0];
+        const DecompOut* o = decomp_pool_peek_out(s, fn);
+        char name[256];
+        if (o)
+            ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s%s", db_func_name(&s->db, s->an, fn, name, sizeof(name)),
+                                o->stats.ms_total, o->stats.insns, o->stats.vars, session_is_preview(s) ? "  [preview]" : "",
+                                o->warn[0] ? "  " : "", o->warn);
+        else
+            ImGui::TextDisabled("%s  (decompiling...)", db_func_name(&s->db, s->an, fn, name, sizeof(name)));
+    }
+
+    ImGui::PushFont(ui_mono(), 0.0f);
+    const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
+    const i32 cur_line = nv ? cls_row_of_rva(s, c, nv->cursor) : -1;
+    if (nv) {
+        if (g_ui.focus == PANEL_DECOMP) s_v.synced = nv->cursor;
+        else if (nv->cursor != s_v.synced) {
+            s_v.synced = nv->cursor;
+            s_v.sel = {};
+            if (cur_line >= 0) { s_v.line = cur_line; s_v.tok = -1; s_v.scroll = true; }
+        }
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+    const bool child = ImGui::BeginChild("##c", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PopStyleVar();
+    if (child) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        const u32 lines = c->rows.count;
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        ImGuiWindow* win = ImGui::GetCurrentWindow();
+        const ImRect area = win->InnerRect;
+        const ImGuiID area_id = win->GetID("##text");
+        bool hovered = false, held = false;
+        ImGui::ItemAdd(area, area_id);
+        ImGui::ButtonBehavior(area, area_id, &hovered, &held, ImGuiButtonFlags_MouseButtonLeft);
+        const bool pressed = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        const bool rclicked = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        const bool extend = pressed && ImGui::GetIO().KeyShift;
+        if (const i32 by = sel_autoscroll(&s_v.sel, area.Min.y, area.Max.y, lh)) ImGui::SetScrollY(ImGui::GetScrollY() + (f32)by * lh);
+        if (lines) {
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            const f32 my = mouse.y < area.Min.y ? area.Min.y : mouse.y > area.Max.y - 1.0f ? area.Max.y - 1.0f : mouse.y;
+            const f32 row = (my - origin.y) / lh;
+            SelPos at = { 0, row <= 0.0f ? 0 : row >= (f32)(lines - 1) ? lines - 1 : (u32)row, 0 };
+            if (pressed || held) {
+                u32 len;
+                cls_row_text(s, c, at.line, &len);
+                const f32 col = (mouse.x - origin.x) / cw;
+                at.col = col <= 0.0f ? 0 : col >= (f32)len ? len : (u32)(col + 0.5f);
+            }
+            sel_mouse(&s_v.sel, pressed, held, at, { 0, s_v.line < 0 ? at.line : (u32)s_v.line, 0 });
+            if (rclicked && !sel_has_line(&s_v.sel, 0, at.line)) s_v.sel = {};
+        }
+        ImGuiListClipper clip;
+        clip.Begin((int)lines, lh);
+        if (s_v.scroll && s_v.line >= 0) clip.IncludeItemByIndex(s_v.line);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        char buf[256];
+        while (clip.Step()) {
+            for (int ln = clip.DisplayStart; ln < clip.DisplayEnd; ++ln) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const DcClassRow& row = c->rows.data[ln];
+                const bool at_cursor = ln == s_v.line || ln == cur_line;
+                const f32 w = ImGui::GetContentRegionAvail().x;
+                if (at_cursor) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + lh), g_syn.cursor_bg);
+                if (sel_has_line(&s_v.sel, 0, (u32)ln)) {
+                    u32 len;
+                    cls_row_text(s, c, (u32)ln, &len);
+                    sel_draw_line(dl, &s_v.sel, 0, (u32)ln, len, p.x, p.y, cw, lh);
+                }
+                f32 x = p.x;
+                i32 hit = -1;
+                DcTok hit_tk = {};
+                char hit_str[64] = "";
+                const CfDoc* cf = nullptr;
+                u32 cfl = 0;
+                if (row.kind == DCR_HEAD) { cf = &c->head; cfl = row.sub; }
+                else if (row.kind == DCR_FOOT) { cf = &c->foot; cfl = row.sub; }
+                else if (row.kind == DCR_SIG && row.idx < c->sigs.count) { cf = &c->sigs.data[row.idx]; cfl = row.sub; }
+                if (cf && cfl < cf->lines.count) {
+                    const CfLine& cln = cf->lines.data[cfl];
+                    x += (f32)cln.indent * cw;
+                    u32 k = 0;
+                    for (u32 i = cln.first_tok; i < cln.first_tok + cln.tok_count && i < cf->toks.count; ++i, ++k) {
+                        const DcTok& t = cf->toks.data[i];
+                        if (t.kind == DTK_NEWLINE) break;
+                        if (names_address(t)) decomp_pool_hint_rva(s, t.ref, DCPRIO_CLICKABLE);
+                        const char* text = cf_tok_str(s, cf, t);
+                        const f32 tw = (f32)strlen(text) * cw;
+                        if (selectable(t) && mouse.y >= p.y && mouse.y < p.y + lh && mouse.x >= x && mouse.x < x + tw && hovered) {
+                            hit = (i32)k; hit_tk = t; strncpy_s(hit_str, text, _TRUNCATE);
+                        }
+                        if (ln == s_v.line && (i32)k == s_v.tok) dl->AddRectFilled(ImVec2(x - 1, p.y), ImVec2(x + tw + 1, p.y + lh), g_syn.token_bg, 2.0f);
+                        else if (cls_hl_match(t, text)) dl->AddRectFilled(ImVec2(x - 1, p.y), ImVec2(x + tw + 1, p.y + lh), g_syn.highlight_bg, 2.0f);
+                        dl->AddText(ImVec2(x, p.y + 1), color_of(t.kind), text);
+                        x += tw;
+                    }
+                } else if (row.kind == DCR_BODY) {
+                    const DecompOut* o = decomp_pool_peek_out(s, c->funcs.data[row.idx]);
+                    if (o && row.sub < o->lines.count) {
+                        if (c->mode == DCC_CLASS) x += 4.0f * cw;
+                        const DecompLine& dln = o->lines.data[row.sub];
+                        u32 k = 0;
+                        for (u32 i = dln.first_tok; i < dln.first_tok + dln.tok_count && i < o->toks.count; ++i, ++k) {
+                            const DcTok& t = o->toks.data[i];
+                            if (t.kind == DTK_NEWLINE) break;
+                            if (names_address(t)) decomp_pool_hint_rva(s, t.ref, DCPRIO_CLICKABLE);
+                            const char* text = decomp_ui_token_text(s, o, t);
+                            const f32 tw = (f32)strlen(text) * cw;
+                            if (selectable(t) && mouse.y >= p.y && mouse.y < p.y + lh && mouse.x >= x && mouse.x < x + tw && hovered) {
+                                hit = (i32)k; hit_tk = t; strncpy_s(hit_str, text, _TRUNCATE);
+                            }
+                            if (ln == s_v.line && (i32)k == s_v.tok) dl->AddRectFilled(ImVec2(x - 1, p.y), ImVec2(x + tw + 1, p.y + lh), g_syn.token_bg, 2.0f);
+                            else if (cls_hl_match(t, text)) dl->AddRectFilled(ImVec2(x - 1, p.y), ImVec2(x + tw + 1, p.y + lh), g_syn.highlight_bg, 2.0f);
+                            dl->AddText(ImVec2(x, p.y + 1), color_of(t.kind), text);
+                            x += tw;
+                        }
+                    }
+                } else if (row.kind == DCR_PENDING) {
+                    const char* msg = row.sub ? (c->mode == DCC_CLASS ? "    { /* decompilation failed */ }" : "{ /* decompilation failed */ }")
+                                              : (c->mode == DCC_CLASS ? "    { /* decompiling... */ }" : "{ /* decompiling... */ }");
+                    dl->AddText(ImVec2(x, p.y + 1), g_syn.comment, msg);
+                    x += (f32)strlen(msg) * cw;
+                }
+                if (const char* cmt = cls_row_comment(s, c, (u32)ln)) {
+                    snprintf(buf, sizeof(buf), "  // %s", cmt);
+                    dl->AddText(ImVec2(x, p.y + 1), g_syn.comment, buf);
+                    x += (f32)strlen(buf) * cw;
+                }
+                ImGui::Dummy(ImVec2(x - p.x + cw, lh));
+                if (s_v.scroll && ln == s_v.line) { ImGui::SetScrollHereY(0.3f); s_v.scroll = false; }
+                const bool line_hovered = hovered && mouse.y >= p.y && mouse.y < p.y + lh;
+                if (line_hovered && ((pressed && !extend) || rclicked)) {
+                    s_v.line = ln;
+                    s_v.tok = hit;
+                    if (hit >= 0) set_highlight(nullptr, hit_tk, hit_str);
+                    const Rva code = cls_row_rva(s, c, (u32)ln, false);
+                    if (code != RVA_NONE) { ui_select(code); s_v.synced = code; }
+                }
+                if (hit >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && names_address(hit_tk))
+                    ui_navigate(hit_tk.ref);
+                if (hit >= 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && names_address(hit_tk))
+                    listing_preview_tooltip(hit_tk.ref);
+            }
+        }
+        s_v.scroll = false;
+        ImGui::PopStyleVar();
+        if (rclicked) ImGui::OpenPopup("##decomp_menu");
+        if (ImGui::BeginPopup("##decomp_menu")) {
+            char keys[64];
+            if (ImGui::MenuItem("Copy", cmd_keys(CMD_COPY, keys, sizeof(keys)))) decomp_ui_command(CMD_COPY);
+            if (ImGui::MenuItem(c->mode == DCC_CLASS ? "Select class" : "Select function", cmd_keys(CMD_SELECT_FUNC, keys, sizeof(keys))))
+                decomp_ui_command(CMD_SELECT_FUNC);
+            ImGui::EndPopup();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopFont();
+}
+
+static bool cls_ui_command(Session* s, u8 cmd) {
+    const DcClassDoc* c = &s_cls;
+    const i32 lines = (i32)c->rows.count;
+    if (lines <= 0) return false;
+    auto move_line = [&](i32 to) {
+        s_v.line = to < 0 ? 0 : to >= lines ? lines - 1 : to;
+        s_v.tok = -1;
+        s_v.sel = {};
+        s_v.scroll = true;
+        const Rva code = cls_row_rva(s, c, (u32)s_v.line, false);
+        if (code != RVA_NONE) { ui_select(code); s_v.synced = code; }
+    };
+    switch (cmd) {
+        case CMD_UP: move_line(s_v.line - 1); return true;
+        case CMD_DOWN: move_line(s_v.line + 1); return true;
+        case CMD_PAGE_UP: move_line(s_v.line - 20); return true;
+        case CMD_PAGE_DOWN: move_line(s_v.line + 20); return true;
+        case CMD_HOME: case CMD_FIRST: move_line(0); return true;
+        case CMD_END: case CMD_LAST: move_line(lines - 1); return true;
+        case CMD_LEFT: case CMD_RIGHT: {
+            if (s_v.line < 0) move_line(0);
+            const i32 dir = cmd == CMD_RIGHT ? 1 : -1;
+            const DcClassRow& r = c->rows.data[s_v.line];
+            const CfDoc* cf = nullptr;
+            u32 cfl = 0;
+            if (r.kind == DCR_HEAD) { cf = &c->head; cfl = r.sub; }
+            else if (r.kind == DCR_FOOT) { cf = &c->foot; cfl = r.sub; }
+            else if (r.kind == DCR_SIG && r.idx < c->sigs.count) { cf = &c->sigs.data[r.idx]; cfl = r.sub; }
+            if (cf && cfl < cf->lines.count) {
+                const CfLine& ln = cf->lines.data[cfl];
+                for (i32 k = s_v.tok + dir; k >= 0 && k < (i32)ln.tok_count; k += dir) {
+                    const DcTok& t = cf->toks.data[ln.first_tok + k];
+                    if (!selectable(t)) continue;
+                    s_v.tok = k;
+                    set_highlight(nullptr, t, cf_tok_str(s, cf, t));
+                    break;
+                }
+            } else if (r.kind == DCR_BODY) {
+                const DecompOut* o = decomp_pool_peek_out(s, c->funcs.data[r.idx]);
+                if (o && r.sub < o->lines.count) {
+                    const DecompLine& ln = o->lines.data[r.sub];
+                    for (i32 k = s_v.tok + dir; k >= 0 && k < (i32)ln.tok_count; k += dir) {
+                        const DcTok& t = o->toks.data[ln.first_tok + k];
+                        if (!selectable(t)) continue;
+                        s_v.tok = k;
+                        set_highlight(nullptr, t, decomp_ui_token_text(s, o, t));
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+        case CMD_FOLLOW: {
+            const DecompOut* o = nullptr;
+            const CfDoc* cf = nullptr;
+            const DcTok* t = cls_cursor_tok(s, c, &o, &cf, nullptr);
+            if (t && names_address(*t)) ui_navigate(t->ref);
+            return true;
+        }
+        case CMD_RENAME: {
+            const DecompOut* o = nullptr;
+            const CfDoc* cf = nullptr;
+            u32 fn = NONE;
+            const DcTok* t = cls_cursor_tok(s, c, &o, &cf, &fn);
+            if (t && (t->kind == DTK_FUNC || t->kind == DTK_GLOBAL) && t->ref != NONE) edit_ui_open_popup(EP_RENAME, t->ref);
+            else if (t && (t->kind == DTK_VAR || t->kind == DTK_PARAM) && o && fn != NONE) {
+                const char* text = cf ? cf_tok_str(s, cf, *t) : decomp_ui_token_text(s, o, *t);
+                const char* key = var_key_out(o, t->ref);
+                if (!key) { ui_status("This variable has no key (temporary): it can't be renamed."); return true; }
+                edit_ui_open_popup(EP_VAR, s->an->funcs[fn].start, text, key);
+            } else {
+                const Rva r = s_v.line >= 0 ? cls_row_rva(s, c, (u32)s_v.line, false) : RVA_NONE;
+                if (r != RVA_NONE) edit_ui_open_popup(EP_RENAME, r);
+            }
+            return true;
+        }
+        case CMD_COMMENT: case CMD_COMMENT_PRE: {
+            const Rva r = s_v.line >= 0 ? cls_row_rva(s, c, (u32)s_v.line, false) : RVA_NONE;
+            if (r != RVA_NONE) edit_ui_open_popup(EP_COMMENT_DECOMP, r);
+            return true;
+        }
+        case CMD_INLINE_CALL: case CMD_INLINE_FUNC: {
+            const DecompOut* o = nullptr;
+            const CfDoc* cf = nullptr;
+            return decomp_inline_token(s, cls_cursor_tok(s, c, &o, &cf, nullptr), cmd == CMD_INLINE_FUNC);
+        }
+        case CMD_COPY: {
+            u32 len;
+            if (!sel_empty(&s_v.sel)) {
+                SelPos first, last;
+                sel_ends(&s_v.sel, &first, &last);
+                Vec<char> out = {};
+                for (u32 l = first.line; l <= last.line && (i32)l < lines; ++l) {
+                    const char* text = cls_row_text(s, c, l, &len);
+                    if (!sel_append(&s_v.sel, 0, l, text, len, &out)) break;
+                }
+                sel_copy(&out);
+            } else if (s_v.line >= 0) {
+                ui_copy_text(cls_row_text(s, c, (u32)s_v.line, &len));
+            }
+            return true;
+        }
+        case CMD_SELECT_FUNC:
+            s_v.sel = { { 0, 0, 0 }, { 0, (u32)lines - 1, NONE }, true, false, 0, 0 };
+            return true;
+        default: return false;
+    }
+}
+
 // ---- panels ----
 
 void decomp_view_draw() {
@@ -702,6 +1335,54 @@ void decomp_view_draw() {
     Session* s;
     const u32 f = current_func(&s);
     if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
+    const ViewLangInfo* li = view_lang_info(view_lang_program(&s->prog));
+    const Nav* nv = ui_nav();
+
+    // Disassembly-only format (Python): show code-object summary instead of failing decompilation.
+    if (!li->has_decomp) {
+        const u32 pyf = f != NONE ? f : (s->an->func_count ? 0 : NONE);
+        if (pyf != NONE && cls_sync(s, DCC_PYTHON, pyf, pyf)) draw_class_doc(s, li);
+        else ImGui::TextDisabled("%s is disassembly-only.", li->disasm_name);
+        ImGui::End();
+        return;
+    }
+
+    // Class-structured languages (Java, Dalvik, .NET C#): Class view (default) or Method view with language-native signature.
+    if (li->has_classes) {
+        u32 tid = nv ? cf_type_of_rva(s->an, nv->cursor) : VM_NONE;
+        if (tid == VM_NONE && f != NONE && s->prog.img.vm) {
+            const u32 mid = vm_method_at(s->prog.img.vm, s->an->funcs[f].start);
+            if (mid != VM_NONE) tid = s->prog.img.vm->methods[mid].type;
+        }
+        if (s_class_mode && tid != VM_NONE && !cf_skip_type(s->an, tid) && cls_sync(s, DCC_CLASS, tid, f)) {
+            draw_class_doc(s, li);
+            ImGui::End();
+            return;
+        }
+        if (!s_class_mode && f != NONE && view_lang_info(view_lang_func(s->an, f))->has_classes && cls_sync(s, DCC_METHOD, f, f)) {
+            draw_class_doc(s, li);
+            ImGui::End();
+            return;
+        }
+    }
+
+    // WebAssembly exported functions: show "// export ..." prefix above the decompiled C.
+    if (li->has_module_header && f != NONE) {
+        bool has_pfx = (s_cls.an == s->an && s_cls.mode == DCC_WASM && s_cls.target_id == f);
+        if (!has_pfx) {
+            static CfDoc s_wasm_probe;
+            cf_doc_reset(&s_wasm_probe);
+            has_pfx = cf_wasm_func_prefix(s->an, f, &s_wasm_probe) && s_wasm_probe.lines.count > 0;
+        }
+        if (has_pfx && cls_sync(s, DCC_WASM, f, f)) {
+            draw_class_doc(s, li);
+            ImGui::End();
+            return;
+        }
+    }
+
+    // Native C (and unexported Wasm / mixed-mode native functions): standard single-function view.
+    if (s_cls.mode != DCC_NONE) cls_doc_clear(&s_cls);
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
     const DcResult* r = result_for(s, f, false);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
@@ -719,7 +1400,7 @@ void decomp_view_draw() {
         s_v.shown_an = r->an;
         s_v.shown_func = r->func;
     }
-    if (!r->ok || !r->out) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
+    if (!r->ok || !r->out) { ImGui::TextColored(g_pal.error, "Decompilation failed for this function."); ImGui::End(); return; }
     char name[256];
     decomp_options_button();
     ImGui::SameLine();
@@ -730,7 +1411,6 @@ void decomp_view_draw() {
                         session_is_preview(s) ? "  [preview]" : "", r->out->warn[0] ? "  " : "", r->out->warn);
     ImGui::PushFont(ui_mono(), 0.0f);
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
-    const Nav* nv = ui_nav();
     // The statement at the listing's cursor: marked, and scrolled to when the listing moved (not while the
     // decompiler itself drives the cursor).
     const i32 cur_line = line_of_rva(r, nv->cursor);
@@ -855,7 +1535,6 @@ void decomp_view_draw() {
 }
 
 bool decomp_ui_command(u8 cmd) {
-    const DcResult* r = shown_result();
     Session* s = ui_ses();
     switch (cmd) {
         case CMD_TOGGLE_DECOMP: {
@@ -866,6 +1545,9 @@ bool decomp_ui_command(u8 cmd) {
         }
         default: break;
     }
+    if (s && s->an && s_cls.an == s->an && s_cls.mode != DCC_NONE && s_cls.rows.count)
+        return cls_ui_command(s, cmd);
+    const DcResult* r = shown_result();
     if (!r || !r->ok || !r->out || !s || s->an != r->an) return false;
     const i32 lines = (i32)r->line_first.count - 1;
     auto line_len = [&](i32 l) { return (i32)(r->line_first.data[l + 1] - r->line_first.data[l]); };
@@ -962,10 +1644,16 @@ void il_view_draw() {
     Session* s;
     const u32 f = current_func(&s);
     if (!s || !s->an) { ui_waiting_text(); ImGui::End(); return; }
+    const ViewLangInfo* li = view_lang_info(view_lang_program(&s->prog));
+    if (!li->has_decomp) {
+        ImGui::TextDisabled("IL is not available for %s (disassembly only).", li->disasm_name);
+        ImGui::End();
+        return;
+    }
     if (f == NONE) { ImGui::TextDisabled("The cursor is not in a function."); ImGui::End(); return; }
     const DcResult* r = result_for(s, f, true);
     if (!r) { ImGui::TextDisabled("Decompiling..."); ImGui::End(); return; }
-    if (!r->ok || !r->out) { ImGui::TextColored(g_pal.error, "Decompilation failed (out of memory?)"); ImGui::End(); return; }
+    if (!r->ok || !r->out) { ImGui::TextColored(g_pal.error, "Decompilation failed for this function."); ImGui::End(); return; }
     static const char* const levels[3] = { "Lifted", "SSA + optimized", "Final" };
     u32 level = s_v.il_level;
     if (theme_segmented("##il_level", levels, 3, &level)) s_v.il_level = (u8)level;

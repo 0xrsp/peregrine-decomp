@@ -19,13 +19,13 @@ const Expect EXPECT[] = {
     { "com.peregrine.apk.MainActivity.onCreate",
       { "super.onCreate(", "this.setContentView(0x7F090000);", "(TextView)this.findViewById(", "new StringBuilder().append(",
         "Log.i(\"peregrine\", ", "new MainActivity$0().run();" } },
-    { "com.peregrine.apk.Payloads.sparse", { "switch (a1)", "case 0x11170:", "case 10:", "return 4;" } },
-    { "com.peregrine.apk.Payloads.packed", { "switch (a1 - 1)", "return 500;", "return 0;" } },
+    { "com.peregrine.apk.Payloads.sparse", { "switch (x)", "case 0x11170:", "case 10:", "return 4;" } },
+    { "com.peregrine.apk.Payloads.packed", { "switch (x - 1)", "return 500;", "return 0;" } },
     { "com.peregrine.fx.Flow.resources",
-      { "new ByteArrayInputStream(a1)", "try {", "} catch (Throwable ", ".addSuppressed(", ".close();", "throw " } },
-    { "com.peregrine.fx.Flow.sync", { "__monitor_enter(a1);", "a1.add(\"synced\");", "__monitor_exit(" } },
+      { "new ByteArrayInputStream(data)", "try {", "} catch (Throwable ", ".addSuppressed(", ".close();", "throw " } },
+    { "com.peregrine.fx.Flow.sync", { "__monitor_enter(out);", "out.add(\"synced\");", "__monitor_exit(" } },
     { "com.peregrine.fx.Flow.arrays", { "new int[2]", "Array.newInstance(", "instanceof int[][]", "grid[i][j] = i ^ j;" } },
-    { "com.peregrine.fx.Flow.tryFinally", { "try {", "100 / a1", "catch (RuntimeException ", "Flow.sharedCounter" } },
+    { "com.peregrine.fx.Flow.tryFinally", { "try {", "100 / x", "catch (RuntimeException ", "Flow.sharedCounter" } },
 };
 
 bool has(const char* t, const char* s) { return t && strstr(t, s) != nullptr; }

@@ -100,7 +100,7 @@ u32 parse_desc(const char* d, u8* kinds, u32 cap, u8* ret) {
     return n < cap ? n : cap;
 }
 
-// Display text of a descriptor or an internal class name: C spellings for primitives, simple class names, T[].
+// Display text of a descriptor or an internal class name: Java primitives, simple class names, T[].
 void type_text(const char* d, char* buf, u32 cap, bool internal_name) {
     if (internal_name && d[0] != '[') {             // "java/lang/String" (Class entries)
         const char* last = d;
@@ -113,12 +113,12 @@ void type_text(const char* d, char* buf, u32 cap, bool internal_name) {
     while (*d == '[') { ++dims; ++d; }
     const char* prim = nullptr;
     switch (*d) {
-        case 'Z': prim = "bool"; break;
-        case 'B': prim = "signed char"; break;
+        case 'Z': prim = "boolean"; break;
+        case 'B': prim = "byte"; break;
         case 'S': prim = "short"; break;
-        case 'C': prim = "wchar_t"; break;
+        case 'C': prim = "char"; break;
         case 'I': prim = "int"; break;
-        case 'J': prim = "__int64"; break;
+        case 'J': prim = "long"; break;
         case 'F': prim = "float"; break;
         case 'D': prim = "double"; break;
         case 'V': prim = "void"; break;
@@ -877,6 +877,20 @@ bool jvm_lift(PirFunc* f, Decompiler* dc, u32 func) {
             }
         }
     }
+    if (const JvmAttr* mp = jvm_attr_find(&L.ci->cf, L.jm->attr_first, L.jm->attr_count, JATTR_METHOD_PARAMETERS)) {
+        if (mp->len >= 1 && mp->off + mp->len <= L.ci->cf.size) {
+            const u32 n = L.d[mp->off];
+            const u32 base = L.is_static ? 0u : 1u;
+            for (u32 i = 0; i < n && 1 + (i + 1) * 4 <= mp->len && base + i < L.nparams; ++i) {
+                if (names[base + i]) continue;
+                const u16 ni = jvm_be16(L.d + mp->off + 1 + i * 4);
+                if (!ni) continue;
+                char nb[96];
+                jvm_cp_str(&L.ci->cf, L.d, ni, nb, sizeof(nb));
+                if (nb[0]) names[base + i] = arena_strdup(ar, nb, (u32)strlen(nb));
+            }
+        }
+    }
     {                                               // parameter types from the descriptor (no LocalVariableTable)
         const char* dd = desc + 1;
         for (u32 p = L.is_static ? 0 : 1; p < L.nparams && *dd && *dd != ')'; ++p) {
@@ -1173,8 +1187,8 @@ static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     const JvmClassFile* cf = &ci->cf;
     char t[256];
     if (in.op == 0xBC) {                                    // newarray: primitive element type
-        static const char* const prim[12] = { nullptr, nullptr, nullptr, nullptr, "bool", "wchar_t", "float", "double",
-                                              "signed char", "short", "int", "__int64" };
+        static const char* const prim[12] = { nullptr, nullptr, nullptr, nullptr, "boolean", "char", "float", "double",
+                                              "byte", "short", "int", "long" };
         const char* e = in.imm >= 4 && in.imm < 12 ? prim[in.imm] : "?";
         return (u32)snprintf(buf, cap, what == VIN_VTYPE ? "%s[]" : "%s", e) < cap ? (u32)strlen(buf) : 0;
     }
@@ -1183,7 +1197,7 @@ static u32 vl_jvm_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
         if (tag == JCP_STRING) return (u32)snprintf(buf, cap, "String");
         return tag == JCP_CLASS ? (u32)snprintf(buf, cap, "Class") : 0;
     }
-    if (what == VIN_VTYPE && in.op == 0xC1) return (u32)snprintf(buf, cap, "bool");     // instanceof
+    if (what == VIN_VTYPE && in.op == 0xC1) return (u32)snprintf(buf, cap, "boolean");     // instanceof
     if (what == VIN_PARAMS && tag != JCP_METHODREF && tag != JCP_IMETHODREF) return 0;
     if (tag == JCP_CLASS) {                                 // new / anewarray / checkcast / instanceof / multianewarray
         jvm_cp_str(cf, d, jvm_cp_name_index(cf, d, in.idx), t, sizeof(t));

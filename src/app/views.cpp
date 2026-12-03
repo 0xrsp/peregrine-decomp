@@ -18,7 +18,9 @@
 #include "core/timer.h"
 #include "db/an_cache.h"
 #include "db/store.h"
+#include "decomp/class_fmt.h"
 #include "decomp/decomp.h"
+#include "fmt/vm/module.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <windows.h>
@@ -208,7 +210,12 @@ bool ui_begin_panel(u8 panel) {
     if (!ui_panel_prepare(panel)) return false;
     ImGuiWindowFlags flags = 0;
     if (panel_is_listing(panel) || panel == PANEL_HEX) flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    const bool visible = ImGui::Begin(panel_name(panel), ui_panel_open(panel), flags);
+    const char* title = panel_name(panel);
+    if (panel == PANEL_DECOMP) {
+        const Session* s = ui_ses();
+        if (s && s->loaded) title = view_lang_info(view_lang_program(&s->prog))->panel_title;
+    }
+    const bool visible = ImGui::Begin(title, ui_panel_open(panel), flags);
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy)) {
         g_ui.focus_next = panel;
         Doc* d = ui_doc();
@@ -227,21 +234,26 @@ void ui_waiting_text() {
 // ---- documents -------------------------------------------------------------------------------------
 
 static void doc_reset_navs(Doc* d, Rva at) {
+    const bool allow_c = !d->ses || !d->ses->loaded || view_lang_info(view_lang_program(&d->ses->prog))->has_decomp;
     for (u32 i = 0; i < MAX_LISTINGS; ++i) {
         d->nav[i] = {};
         d->nav[i].cursor = at;
         d->nav[i].scroll = SCROLL_CENTER;
         d->nav[i].token = -1;
-        d->nav[i].c_mode = g_settings.listing_c;       // the C view looks the cursor up (not in sync)
+        d->nav[i].c_mode = g_settings.listing_c && allow_c; // the decompiled view looks the cursor up (not in sync)
         d->nav[i].c_synced = at + 1;
     }
     d->synced_func = NONE;
     d->hex_seen = RVA_NONE;
 }
 
-// Where a new document's cursor starts: the entry point, else the first executable segment, else the first one.
+// Where a new document's cursor starts: the entry point, else the first VM method with code, else the first executable segment.
 static Rva start_address(const Image* img) {
     if (img->entry != RVA_NONE) return img->entry;
+    if (img->vm && img->vm->by_code_count) {
+        const Rva r = img->vm->methods[img->vm->by_code[0]].code;
+        if (r != RVA_NONE) return r;
+    }
     for (u32 i = 0; i < img->seg_count; ++i)
         if (img->segs[i].flags & (SEG_EXEC | SEG_CODE)) return img->segs[i].rva;
     return img->seg_count ? img->segs[0].rva : 0;
@@ -724,7 +736,8 @@ static void new_listing() {
         d->nav[inst].scroll = SCROLL_CENTER;
         d->nav[inst].token = -1;
         d->nav[inst].hl = from.hl;
-        d->nav[inst].c_mode = g_settings.listing_c;
+        const bool allow_c = !d->ses || !d->ses->loaded || view_lang_info(view_lang_program(&d->ses->prog))->has_decomp;
+        d->nav[inst].c_mode = g_settings.listing_c && allow_c;
         d->nav[inst].c_synced = from.cursor + 1;
     }
     // Dock it next to the main listing (split right) the first time it appears.
@@ -1011,7 +1024,16 @@ static void draw_menu(bool* quit) {
             { PANEL_MEMBERS, CMD_SHOW_MEMBERS }, { PANEL_MANIFEST, CMD_SHOW_MANIFEST }, { PANEL_METADATA, CMD_SHOW_METADATA },
             { PANEL_CHANGES, CMD_SHOW_CHANGES },
         };
-        for (const auto& pc : panel_cmds) menu_item(panel_name(pc[0]), pc[1], true, *ui_panel_open(pc[0]));     // ✓ = open
+        const ViewLangInfo* li = s && s->loaded ? view_lang_info(view_lang_program(&s->prog)) : view_lang_info(VLANG_NATIVE);
+        for (const auto& pc : panel_cmds) {
+            if (pc[0] == PANEL_DECOMP && s && s->loaded) {
+                char dlabel[48];
+                snprintf(dlabel, sizeof(dlabel), "Decompiler (%s)", li->decomp_name ? li->decomp_name : "Python");
+                menu_item(dlabel, pc[1], true, *ui_panel_open(pc[0]));
+            } else {
+                menu_item(panel_name(pc[0]), pc[1], true, *ui_panel_open(pc[0]));     // ✓ = open
+            }
+        }
         static const u8 extra[] = { PANEL_SEARCH, PANEL_MEMMAP };
         for (u8 p : extra)
             if (ImGui::MenuItem(panel_name(p), nullptr, *ui_panel_open(p))) ui_focus_panel(p);
@@ -1020,7 +1042,11 @@ static void draw_menu(bool* quit) {
         ImGui::Separator();
         menu_item("Opcode bytes", CMD_TOGGLE_BYTES, true, g_ui.show_bytes);
         menu_item("Region backgrounds", CMD_TOGGLE_REGIONS, true, g_ui.region_colors);
-        menu_item("Listing as C", CMD_LISTING_C, ui_nav() != nullptr, ui_nav() && ui_nav()->c_mode);
+        {
+            char clabel[48];
+            snprintf(clabel, sizeof(clabel), "Listing as %s", li->decomp_name ? li->decomp_name : "C");
+            menu_item(clabel, CMD_LISTING_C, ui_nav() != nullptr && li->has_decomp, ui_nav() && ui_nav()->c_mode && li->has_decomp);
+        }
         menu_item("Zoom in", CMD_ZOOM_IN);
         menu_item("Zoom out", CMD_ZOOM_OUT);
         menu_item("Reset zoom", CMD_ZOOM_RESET);

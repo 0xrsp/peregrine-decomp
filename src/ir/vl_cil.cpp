@@ -297,18 +297,18 @@ const char* generic_name(const CliMeta* m, u32 owner_tok, u32 number) {
     return nullptr;
 }
 
-// Display text of the type at *p (advanced): C spellings for primitives, short managed names otherwise.
+// Display text of the type at *p (advanced): C# spellings for primitives, short managed names otherwise.
 bool type_text(const CliMeta* m, const u8** p, const u8* end, CliOut* o, u32 depth) {
     if (depth > MAX_SIG_DEPTH || *p >= end) return false;
     const u8 e = *(*p)++;
-    static const char* const prim[] = { nullptr, "void", "bool", "wchar_t", "signed char", "unsigned char", "short",
-                                         "unsigned short", "int", "unsigned int", "__int64", "unsigned __int64", "float",
+    static const char* const prim[] = { nullptr, "void", "bool", "char", "sbyte", "byte", "short",
+                                         "ushort", "int", "uint", "long", "ulong", "float",
                                          "double", "string" };
     if (e >= 0x01 && e <= 0x0E) { cli_put(o, prim[e]); return true; }
     u32 x;
     switch (e) {
-        case 0x18: cli_put(o, "intptr_t"); return true;
-        case 0x19: cli_put(o, "uintptr_t"); return true;
+        case 0x18: cli_put(o, "nint"); return true;
+        case 0x19: cli_put(o, "nuint"); return true;
         case 0x1C: cli_put(o, "object"); return true;
         case 0x16: cli_put(o, "TypedReference"); return true;
         case 0x0F: if (!type_text(m, p, end, o, depth + 1)) return false; cli_put(o, " *"); return true;
@@ -382,14 +382,14 @@ bool type_text(const CliMeta* m, const u8** p, const u8* end, CliOut* o, u32 dep
 }
 
 // Short name of a TypeDef / TypeRef / TypeSpec token.
-// C spelling of a System primitive type name ("Int32" -> "int"), null for others.
+// C# spelling of a System primitive type name ("Int32" -> "int"), null for others.
 const char* system_prim(const char* ns, const char* name) {
     if (strcmp(ns, "System")) return nullptr;
     static const struct { const char* n; const char* c; } k[] = {
-        { "Boolean", "bool" }, { "Char", "wchar_t" }, { "SByte", "signed char" }, { "Byte", "unsigned char" },
-        { "Int16", "short" }, { "UInt16", "unsigned short" }, { "Int32", "int" }, { "UInt32", "unsigned int" },
-        { "Int64", "__int64" }, { "UInt64", "unsigned __int64" }, { "Single", "float" }, { "Double", "double" },
-        { "String", "string" }, { "Object", "object" }, { "IntPtr", "intptr_t" }, { "UIntPtr", "uintptr_t" }, { "Void", "void" },
+        { "Boolean", "bool" }, { "Char", "char" }, { "SByte", "sbyte" }, { "Byte", "byte" },
+        { "Int16", "short" }, { "UInt16", "ushort" }, { "Int32", "int" }, { "UInt32", "uint" },
+        { "Int64", "long" }, { "UInt64", "ulong" }, { "Single", "float" }, { "Double", "double" },
+        { "String", "string" }, { "Object", "object" }, { "IntPtr", "nint" }, { "UIntPtr", "nuint" }, { "Void", "void" },
     };
     for (const auto& x : k)
         if (!strcmp(name, x.n)) return x.c;
@@ -1154,12 +1154,12 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
             char tn[96];
             type_tok_name(L->m, in.tok, tn, sizeof(tn), 0);
             static const struct { const char* n; u8 s; } PRIM[] = {
-                { "bool", 1 }, { "wchar_t", 2 }, { "signed char", 1 }, { "unsigned char", 1 }, { "short", 2 }, { "unsigned short", 2 },
-                { "int", 4 }, { "unsigned int", 4 }, { "__int64", 8 }, { "unsigned __int64", 8 }, { "float", 4 }, { "double", 8 },
+                { "bool", 1 }, { "char", 2 }, { "sbyte", 1 }, { "byte", 1 }, { "short", 2 }, { "ushort", 2 },
+                { "int", 4 }, { "uint", 4 }, { "long", 8 }, { "ulong", 8 }, { "float", 4 }, { "double", 8 },
             };
             u8 ps = 0;
             for (const auto& x : PRIM) if (!strcmp(tn, x.n)) ps = x.s;
-            if (!strcmp(tn, "intptr_t") || !strcmp(tn, "uintptr_t")) ps = L->ptr;
+            if (!strcmp(tn, "nint") || !strcmp(tn, "nuint")) ps = L->ptr;
             if (ps) { push(L, vb_const(&L->b, ps, 4), CK4); break; }
             const u32 a[1] = { tok_const(L, in.tok) };
             push(L, vb_intrin(&L->b, "sizeof", 4, a, 1, false), CK4);

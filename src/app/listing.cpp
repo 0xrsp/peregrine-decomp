@@ -1312,6 +1312,22 @@ static void put_type(LsLineText* t, const char* s) {
 }
 
 static void put_addr(LsLineText* t, const ListingIndex* ix, Rva rva, bool patched = false, bool raw = false) {
+    if (raw) {
+        const u64 v = ix->an->prog->img.base + rva;
+        const u32 digits = ix->addr_digits;
+        char buf[20];
+        u32 n = 0;
+        u64 x = v;
+        do { buf[n++] = HEX_UPPER[x & 15]; x >>= 4; } while (x && n < 16);
+        while (n < digits && n < 16) buf[n++] = '0';
+        if (t->len + n < LINE_TEXT_MAX) {
+            char* dst = t->text + t->len;
+            for (u32 i = 0; i < n; ++i) dst[i] = buf[n - 1 - i];
+            t->len += n;
+            t->text[t->len] = 0;
+            return;
+        }
+    }
     put_hex_padded(t, ix->an->prog->img.base + rva, ix->addr_digits, raw ? RAW : (patched ? LT_PATCH : LT_ADDR));
 }
 
@@ -1326,7 +1342,34 @@ static void put_bytes(LsLineText* t, const Image* img, Rva rva, u32 size, bool p
         buf[n++] = HEX_UPPER[b & 15];
     }
     if (size > BYTES_SHOWN && n < sizeof(buf) - 1) buf[n++] = '+';
-    if (n) put(t, buf, n, raw ? RAW : (patched ? LT_PATCH : LT_BYTES));
+    if (raw) {
+        if (n && t->len + n < LINE_TEXT_MAX) {
+            memcpy(t->text + t->len, buf, n);
+            t->len += n;
+            t->text[t->len] = 0;
+        }
+        return;
+    }
+    if (n) put(t, buf, n, patched ? LT_PATCH : LT_BYTES);
+}
+
+// Fast sequential lookup for an_insn_at (hits in O(1) during linear listing / search scans).
+static u32 fast_insn_at(const Analysis* a, Rva r) {
+    static thread_local const Analysis* t_an;
+    static thread_local const Insn* t_ptr;
+    static thread_local u32 t_cnt;
+    static thread_local u32 t_idx;
+    if (t_an == a && t_ptr == a->insns && t_cnt == a->insn_count) {
+        if (t_idx < t_cnt && a->insns[t_idx].rva == r) return t_idx;
+        if (t_idx + 1 < t_cnt && a->insns[t_idx + 1].rva == r) return ++t_idx;
+        if (t_idx + 2 < t_cnt && a->insns[t_idx + 2].rva == r) { t_idx += 2; return t_idx; }
+    }
+    const u32 i = an_insn_at(a, r);
+    t_an = a;
+    t_ptr = a->insns;
+    t_cnt = a->insn_count;
+    if (i != NONE) t_idx = i;
+    return i;
 }
 
 static const char* xref_word(u8 kind) {
@@ -1534,19 +1577,20 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
     const char* dx = ix->ptr_size == 8 ? "dq" : ix->ptr_size == 2 ? "dw" : "dd";
     switch (line->kind) {
         case LK_INSN: {
-            const u32 i = an_insn_at(a, r);
+            const u32 i = fast_insn_at(a, r);
             const u8 flow = i != NONE ? a->insns[i].flow : FLOW_NONE;
             Captured cap;
             cap.ix = ix;
             cap.a = a;
             cap.n = 0;
             const u32 left = img->mem_size - r;
-            if (an_is_vm_code(a, r)) {          // bytecode: the ISA table (fmt/vm/isa.h)
+            if (img->isa_range_count && an_is_vm_code(a, r)) {          // bytecode: the ISA table (fmt/vm/isa.h)
                 IsaCtx ic;
                 const u8 isa = isa_ctx_at(img, r, &ic);
                 isa_format_text(&ic, isa, r, buf, sizeof(buf), capture_symbolize, &cap);
             } else {
-                x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, an_cs_base(a, r), buf, sizeof(buf),
+                const u64 cs = a->seg_run_count ? an_cs_base(a, r) : X86_CS_UNKNOWN;
+                x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, cs, buf, sizeof(buf),
                               capture_symbolize, &cap);
             }
             const Database* db = ix->db;
@@ -1557,7 +1601,7 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             if (need_tok) put_insn_text(t, ix, r, fmt, buf, &cap, flow);
             else put(t, buf, (u32)strlen(buf), RAW);
             const Rva target = i != NONE ? a->insns[i].target : RVA_NONE;
-            if (target != RVA_NONE) {
+            if (target != RVA_NONE && target < img->mem_size && (a->bytes[target] & BF_STRING)) {
                 const u32 s = an_string_at(a, target);
                 if (s != NONE) {
                     an_string_text(a, s, buf, 100);
@@ -1614,6 +1658,28 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             break;
         }
         case LK_BYTES: {
+            if (raw) {
+                char outb[96];
+                u32 on = 0;
+                outb[on++] = 'd'; outb[on++] = 'b'; outb[on++] = ' ';
+                char ascii[16];
+                u32 na = 0;
+                for (u32 i = 0; i < line->size && r + i < img->mem_size && on + 8 < sizeof(outb); ++i) {
+                    const u8 b = img->mem[r + i];
+                    if (i) { outb[on++] = ','; outb[on++] = ' '; }
+                    outb[on++] = '0'; outb[on++] = 'x';
+                    outb[on++] = HEX_UPPER[b >> 4];
+                    outb[on++] = HEX_UPPER[b & 15];
+                    if (na < sizeof(ascii) - 1) ascii[na++] = b >= 0x20 && b < 0x7F ? (char)b : '.';
+                }
+                if (on + 3 + na < sizeof(outb)) {
+                    outb[on++] = ' '; outb[on++] = ';'; outb[on++] = ' ';
+                    memcpy(outb + on, ascii, na);
+                    on += na;
+                }
+                put(t, outb, on, RAW);
+                break;
+            }
             put(t, "db", 2, tok(LT_KEYWORD));
             put(t, " ", 1, RAW);
             char ascii[16];
@@ -1694,13 +1760,14 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
         default: break;
     }
     // The user's end-of-line comment, else the analysis' automatic one (syscall name / number, overlap note).
-    if (const char* c = ix->db ? db_comment_at(ix->db, r, CMT_EOL) : nullptr) {
+    if (const char* c = ix->db && ix->db->tables[UT_COMMENT].count ? db_comment_at(ix->db, r, CMT_EOL) : nullptr) {
         pad(t->len < comment_col ? comment_col : t->len + 2);
         put(t, "; ", 2, tok(LT_COMMENT));
         u32 len = (u32)strlen(c);
         if (const char* e = strchr(c, '\n')) len = (u32)(e - c);
         put(t, c, len, tok(LT_COMMENT));
-    } else if (line->kind == LK_INSN) {
+    } else if (line->kind == LK_INSN &&
+               (a->syscall_count || a->dynimport_count || (r < img->mem_size && (a->bytes[r] & BF_OVERLAP)))) {
         char ab[160];
         if (const char* ac = an_auto_comment(a, r, ab, sizeof(ab))) {
             pad(t->len < comment_col ? comment_col : t->len + 2);

@@ -1,4 +1,5 @@
 #include "app/decomp_text.h"
+#include "app/find_text.h"
 #include "core/lz4.h"
 #include <atomic>
 #include <stdlib.h>
@@ -9,6 +10,7 @@ namespace {
 std::atomic<u64> s_next_store_id{ 1 };
 
 struct DcTextHdr {
+    u32 func;
     u32 line_count;
     u32 ref_count;
     u32 text_len;
@@ -80,6 +82,25 @@ void delta_encode_chunk(u8* raw, u32 raw_size) {
     }
 }
 
+inline void delta_decode_lines(DcPoolLine* ln, u32 line_count) {
+    u32 acc_off = 0;
+    Rva prev_lo = 0;
+    for (u32 i = 0; i < line_count; ++i) {
+        const bool no_rva = (ln[i].off & 0x80000000u) != 0;
+        const u32 len = ln[i].off & 0x7FFFFFFFu;
+        ln[i].off = acc_off;
+        acc_off += len;
+        if (no_rva) {
+            ln[i].lo = RVA_NONE;
+        } else {
+            prev_lo += ln[i].lo;
+            ln[i].lo = prev_lo;
+        }
+    }
+    ln[line_count].off = acc_off;
+    ln[line_count].lo = RVA_NONE;
+}
+
 void delta_decode_chunk(u8* raw, u32 raw_size) {
     u32 pos = 0;
     while (pos + sizeof(DcTextHdr) <= raw_size) {
@@ -88,22 +109,7 @@ void delta_decode_chunk(u8* raw, u32 raw_size) {
         if (pos + esz > raw_size) break;
         DcPoolLine* ln = (DcPoolLine*)(raw + pos + sizeof(DcTextHdr));
         Rva* rf = (Rva*)(ln + h->line_count + 1);
-        u32 acc_off = 0;
-        Rva prev_lo = 0;
-        for (u32 i = 0; i < h->line_count; ++i) {
-            const bool no_rva = (ln[i].off & 0x80000000u) != 0;
-            const u32 len = ln[i].off & 0x7FFFFFFFu;
-            ln[i].off = acc_off;
-            acc_off += len;
-            if (no_rva) {
-                ln[i].lo = RVA_NONE;
-            } else {
-                prev_lo += ln[i].lo;
-                ln[i].lo = prev_lo;
-            }
-        }
-        ln[h->line_count].off = acc_off;
-        ln[h->line_count].lo = RVA_NONE;
+        delta_decode_lines(ln, h->line_count);
         Rva prev_ref = 0;
         for (u32 i = 0; i < h->ref_count; ++i) {
             prev_ref += rf[i];
@@ -132,7 +138,9 @@ void dc_text_store_clear(DcTextStore* ts, DcTextCache* cache) {
     dc_text_cache_invalidate_store(cache, ts);
     for (u32 i = 0; i < ts->chunks.count; ++i) {
         free(ts->chunks.data[i].data);
+        free(ts->chunks.data[i].bloom);
         ts->chunks.data[i].data = nullptr;
+        ts->chunks.data[i].bloom = nullptr;
     }
     ts->chunks.count = 0;
     vec_free(&ts->open_buf);
@@ -224,7 +232,7 @@ void dc_text_render(const DecompOut* o, const Database* db, Rva start,
     vec_push(lines, DcPoolLine{ text->count, RVA_NONE });
 }
 
-u32 dc_text_pack_entry(const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
+u32 dc_text_pack_entry(u32 func, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
                        Vec<u8>* dst, u32* off_out) {
     if (off_out) *off_out = 0;
     if (!lines.count || !dst) return 0;
@@ -234,7 +242,7 @@ u32 dc_text_pack_entry(const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const
     const u32 off = dst->count;
     if (!vec_reserve(dst, off + (u32)need)) return 0;
     u8* p = dst->data + off;
-    const DcTextHdr hdr = { line_count, refs.count, text.count };
+    const DcTextHdr hdr = { func, line_count, refs.count, text.count };
     const size_t lbytes = (size_t)lines.count * sizeof(DcPoolLine);
     const size_t rbytes = (size_t)refs.count * sizeof(Rva);
     memcpy(p, &hdr, sizeof(hdr));
@@ -302,6 +310,7 @@ void dc_text_seal(DcTextStore* ts, Vec<u8>* comp_scratch) {
 
     DcTextChunk& ch = ts->chunks.data[chunk_id];
     ch.data = buf;
+    ch.bloom = nullptr;                         // built lazily in parallel on the first C search
     ch.stored_size = stored_size;
     ch.raw_size = raw_size;
     ch.live_count = live;
@@ -335,7 +344,9 @@ void dc_text_drop(DcTextStore* ts, u32 func, DcTextCache* cache) {
     if (!ch.live_count && ch.data) {
         cache_invalidate_chunk(cache, ts->store_id, cid, ch.gen);
         free(ch.data);
+        free(ch.bloom);
         ch.data = nullptr;
+        ch.bloom = nullptr;
         ts->stored_bytes -= ch.stored_size;
         ts->raw_bytes -= ch.raw_size;
         ch.stored_size = ch.raw_size = 0;
@@ -390,7 +401,7 @@ bool dc_text_install(DcTextStore* ts, u32 func, const Vec<DcPoolLine>& lines, co
     if (!vec_reserve(&ts->open_buf, off + (u32)need)) return false;
 
     u8* dst = ts->open_buf.data + off;
-    const DcTextHdr hdr = { line_count, refs.count, text.count };
+    const DcTextHdr hdr = { func, line_count, refs.count, text.count };
     const size_t lbytes = (size_t)lines.count * sizeof(DcPoolLine);
     const size_t rbytes = (size_t)refs.count * sizeof(Rva);
     memcpy(dst, &hdr, sizeof(hdr));
@@ -483,4 +494,82 @@ bool dc_text_get(const DcTextStore* ts, u32 func, DcTextCache* cache, const DcPo
     if (ref_count) *ref_count = sl.ref_count;
     if (text) *text = tx;
     return true;
+}
+
+void dc_text_scan_chunk(const DcTextStore* ts, u32 cid, const FindQuery* q, Vec<u8>* raw_buf, Vec<u32>* line_hits,
+                        Vec<DcTextScanHit>* out, u32 cap, u32* more) {
+    if (!ts || !ts->slots || !q || !raw_buf || !line_hits || !out) return;
+
+    const u8* raw = nullptr;
+    u8* raw_mut = nullptr;
+    u32 raw_size = 0;
+    bool delta_encoded = false;
+    u64* build_bloom = nullptr;
+    const DcTextChunk* sealed_ch = nullptr;
+
+    if (cid == DC_TEXT_CHUNK_OPEN) {
+        if (!ts->open_live || !ts->open_buf.count) return;
+        raw = ts->open_buf.data;
+        raw_size = ts->open_buf.count;
+    } else {
+        if (cid >= ts->chunks.count) return;
+        const DcTextChunk& ch = ts->chunks.data[cid];
+        if (!ch.data || !ch.live_count || !ch.raw_size) return;
+        const u64* existing_bloom = std::atomic_ref<u64*>(ch.bloom).load(std::memory_order_acquire);
+        if (existing_bloom) {
+            if (q->bloom_count && !find_bloom_may_match(q, existing_bloom)) return;
+        } else {
+            build_bloom = (u64*)calloc(FIND_BLOOM_WORDS, sizeof(u64));
+            sealed_ch = &ch;
+        }
+        raw_size = ch.raw_size;
+        if (ch.compressed) {
+            if (!vec_reserve(raw_buf, raw_size)) { free(build_bloom); return; }
+            if (!lz4_decompress(ch.data, ch.stored_size, raw_buf->data, raw_size)) { free(build_bloom); return; }
+            raw = raw_mut = raw_buf->data;
+            delta_encoded = true;
+        } else {
+            raw = ch.data;
+        }
+    }
+
+    u32 pos = 0;
+    while (pos + sizeof(DcTextHdr) <= raw_size) {
+        const DcTextHdr* h = (const DcTextHdr*)(raw + pos);
+        const u64 esz = entry_raw_size(h->line_count, h->ref_count, h->text_len);
+        if (pos + esz > raw_size) break;
+        const u32 f = h->func;
+        if (f < ts->count && ts->slots[f].chunk_id == cid && ts->slots[f].chunk_off == pos && h->line_count && h->text_len) {
+            const size_t lbytes = (size_t)(h->line_count + 1) * sizeof(DcPoolLine);
+            const size_t rbytes = (size_t)h->ref_count * sizeof(Rva);
+            const char* tx = (const char*)(raw + pos + sizeof(DcTextHdr) + lbytes + rbytes);
+            if (build_bloom) find_bloom_add_text(build_bloom, tx, h->text_len);
+            if (find_has_anchor(q, tx, h->text_len)) {
+                const DcPoolLine* ln = (const DcPoolLine*)(raw + pos + sizeof(DcTextHdr));
+                if (delta_encoded) {
+                    DcPoolLine* ln_mut = (DcPoolLine*)(raw_mut + pos + sizeof(DcTextHdr));
+                    delta_decode_lines(ln_mut, h->line_count);
+                    ln = ln_mut;
+                }
+                if (vec_reserve(line_hits, h->line_count)) {
+                    const u32 nh = find_in_lines(q, tx, h->text_len, ln, sizeof(DcPoolLine), h->line_count,
+                                                 line_hits->data, h->line_count);
+                    for (u32 k = 0; k < nh; ++k) {
+                        const u32 li = line_hits->data[k];
+                        if (out->count < cap) vec_push(out, DcTextScanHit{ f, li, ln[li].lo });
+                        else if (more) ++(*more);
+                    }
+                }
+            }
+        }
+        pos += (u32)esz;
+    }
+
+    if (build_bloom && sealed_ch) {
+        u64* expected = nullptr;
+        if (!std::atomic_ref<u64*>(sealed_ch->bloom).compare_exchange_strong(expected, build_bloom, std::memory_order_release,
+                                                                             std::memory_order_relaxed)) {
+            free(build_bloom);
+        }
+    }
 }

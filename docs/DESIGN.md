@@ -3045,6 +3045,24 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     `loop`, `switch`, `tail`, `ret`, `trap`, `catch`), clicked-token highlighting, call/reference ancestor+descendant
     chain highlighting, delayed `listing_preview_tooltip` hover previews, node dragging in all 3 modes, inline `Ctrl+F`
     search, and full right-click context menus.
+- 2026-12-03 — **Ctrl+F search speed & RAM-limit streaming fixes** (`core/jobs.*`, `app/decomp_pool.*`, `app/decomp_text.*`, `app/find_text.*`, `app/find.cpp`, `app/listing.cpp`):
+  - **Streaming under RAM limit**: fixed the `DCPRIO_CLICKABLE` livelock under tight pressure (when `out_budget == 0`,
+    `evict_outs` evicted clickable-ref `DecompOut`s immediately after hot-picking them) by skipping `DCPRIO_CLICKABLE`
+    hot work under tight pressure; tracked `s_out_pinned_floor` so `request_budget_enforce` stops triggering 60 Hz
+    exclusive-lock `evict_outs` scans over 100k+ functions when only hard-pinned entries remain; latched streaming mode
+    with hysteresis, scaled streaming workers stably (`4..16` with 8 MiB code budget, `2` under `sys_low_ram`), raised
+    streaming batching (`32` funcs / `2048` insns), made `pick_stream` O(1) when exhausted, throttled periodic
+    `_heapmin()` / `enforce_budget()` off streaming batches, and replaced O(N^2) `drain_stream_hits` `memmove`s with
+    an O(old + new) radix-sort + linear merge.
+  - **Disassembly (non-C) search**: stopped engaging max-speed decompiler sweep when `c == false` and paused background
+    decompilation while a non-C scan is active; added unthrottled `job_start_raw` / `job_threads_raw` for near-zero-RAM
+    search waves; raised `SLICE` to 25 ms (still yielding immediately on `ui_db_wanted()`) and wave batch sizes; switched
+    trigram Bloom filters to 1-hash-per-trigram with LUT canonicalization (halving build cost and cutting false positives
+    on dense chunks); added sequential `fast_insn_at` and fast raw `listing_format` paths.
+  - **Cached C search**: added `DcTextHdr::func`, lazy parallel-built per-chunk trigram Bloom filters (`DcTextChunk::bloom`),
+    and lock-free `dc_text_scan_chunk()` (Bloom skip -> single LZ4 decompress per chunk -> SIMD `find_has_anchor` per
+    function -> lazy line-only delta decode only for matching functions), replacing function-ID-ordered waves that
+    repeatedly decompressed the same chunks across threads and performed cumulative O(N^2) hit merges.
 
 ## 13. Open questions
 
@@ -3058,6 +3076,18 @@ DbgHelp / DIA (done in M4, §6.11); analysis cache size (separate `.pgcache`, §
 
 Newest first. Older sections keep the numbers of their time; later passes (e.g. the analysis performance pass)
 supersede earlier timings of the same thing.
+
+### Ctrl+F search speed & RAM-limit streaming (`perf-search-speed`, 2026-12-03, release build)
+
+GUI scripted benchmarks (1 ms `Process.WaitForExit` wall timing) on `C:\Windows\System32\amd_comgr_2.dll` (120 334 funcs,
+28.5 M listing lines) and `C:\Windows\System32\edgehtml.dll` (100 960 funcs, 114 MiB raw C text):
+
+| Scenario | Before | After | Improvement |
+|---|---:|---:|---|
+| C streaming under 1 GiB RAM limit (`amd_comgr_2.dll`, 4 s sample) | 985 funcs (stalled) | 13 614 funcs | **13.8x** throughput, zero livelock/stalling |
+| Disassembly (non-C) search, 1 GiB RAM limit (`amd_comgr_2.dll`, 2 queries) | 13 946 ms | 967 ms | **14.4x** faster |
+| Disassembly (non-C) search, 16 GiB RAM limit (`amd_comgr_2.dll`, 4 queries) | 2 916–8 229 ms | 1 691–2 272 ms | **1.3x–4.9x** faster (cold Bloom 3.26 -> 1.83 ms) |
+| Cached C search after full decompile (`edgehtml.dll`, 12 queries) | 2 127 ms | 315 ms | **6.75x** faster total wall (0 ms decompile regression) |
 
 ### Decompile pool compact C-text budget (`decomp-pool-text-budget`, 2026-12-02, release build)
 

@@ -2342,7 +2342,7 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
         const VmModule* vm = O->f->vm ? O->f->prog->img.vm : nullptr;
         const u32 si = vm ? vm_string_at(vm, rva) : VM_NONE;
         if (si != VM_NONE && si < vm->string_count && !vm->strings[si].len) { tok(O, DTK_STRING, "\"\"", rva); return; }
-        char buf[128];
+        char buf[512];
         u8 kind;
         Rva r;
         if (global_name(O, xva, buf, sizeof(buf), &kind, &r)) {
@@ -2577,7 +2577,7 @@ static bool index_expr(OutState* O, u32 addr, u32 size) {
         if (!const_va(O, g, &va)) continue;                // bytecode: only flagged constants are tables
         if (va < f->prog->img.base || va - f->prog->img.base >= f->prog->img.mem_size) continue;
         if (an_string_at(f->an, (Rva)(va - f->prog->img.base)) != NONE) continue;
-        char buf[128];
+        char buf[512];
         u8 kind;
         Rva r;
         if (!global_name(O, va, buf, sizeof(buf), &kind, &r) || kind == DTK_FUNC || auto_data_name(buf, va)) {
@@ -2775,7 +2775,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
     }
     u64 cva;
     if (pir_is_int(f, addr) && const_va(O, addr, &cva)) {
-        char buf[128];
+        char buf[512];
         u8 kind;
         Rva r;
         if (global_name(O, cva, buf, sizeof(buf), &kind, &r) && kind != DTK_FUNC && !auto_data_name(buf, cva)) {
@@ -2935,6 +2935,77 @@ static bool objc_expr(OutState* O, const PirOp& op) {
     return true;
 }
 
+// Run-time import name for an indirect call target: direct an_dynimport_use hit, repeated call through the result
+// of a DI_PROC call (register/local), or reload from a field/slot `(base + off)` uniquely assigned a DI_PROC result.
+static const char* dyn_call_target_name(OutState* O, u32 call_idx, const PirOp& op, u32 t) {
+    PirFunc* f = O->f;
+    if (!f->an->dynimport_count) return nullptr;
+    if (op.addr != RVA_NONE)
+        if (const DynImport* di = an_dynimport_use(f->an, op.addr)) return di->name;
+    auto peel = [&](u32 v) {
+        for (u32 k = 0; k < 6 && v != NONE; ++k) {
+            const PirOp* d = pir_def(f, v);
+            if (!d || (d->kind != P_COPY && d->kind != P_ZEXT)) break;
+            v = d->src[0];
+        }
+        return v;
+    };
+    auto callout_dyn = [&](u32 v) -> const char* {
+        v = peel(v);
+        const PirOp* d = pir_def(f, v);
+        if (!d || d->kind != P_CALLOUT || d->aux != CO_INT) return nullptr;
+        const PirOp* c = pir_def(f, d->src[0]);
+        if (!c || c->kind != P_CALL || c->addr == RVA_NONE) return nullptr;
+        const DynImport* di = an_dynimport_at(f->an, c->addr);
+        return di && di->kind == DI_PROC && di->name ? di->name : nullptr;
+    };
+    if (const char* n = callout_dyn(t)) return n;
+    const PirOp* ld = pir_def(f, peel(t));
+    if (!ld || ld->kind != P_LOAD || ld->aux) return nullptr;
+    auto split_addr = [&](u32 addr, u32* base, u64* off) {
+        addr = peel(addr);
+        *base = addr;
+        *off = 0;
+        if (const PirOp* a = pir_def(f, addr); a && a->kind == P_ADD && pir_is_int(f, a->src[1])) {
+            *base = peel(a->src[0]);
+            *off = f->vals.data[a->src[1]].c;
+        }
+    };
+    auto before_in_block = [&](u32 blk, u32 a_op, u32 b_op) {
+        const PirBlock& B = f->blocks.data[blk];
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 idx = f->order.data[B.first + k];
+            if (idx == a_op) return true;
+            if (idx == b_op) return false;
+        }
+        return false;
+    };
+    u32 lbase;
+    u64 loff;
+    split_addr(ld->src[0], &lbase, &loff);
+    const u32 lvar = var_of(O, lbase);
+    const bool lstack = pir_is_stack_const(f, lbase);
+    const char* found = nullptr;
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        const PirOp& st = f->ops.data[i];
+        if (st.kind != P_STORE || st.aux || (st.flags & OPF_DEAD)) continue;
+        u32 sbase;
+        u64 soff;
+        split_addr(st.src[0], &sbase, &soff);
+        if (soff != loff) continue;
+        const bool same_base = sbase == lbase || (lvar != NONE && var_of(O, sbase) == lvar) ||
+                               (lstack && pir_is_stack_const(f, sbase) && f->vals.data[sbase].c == f->vals.data[lbase].c);
+        if (!same_base) continue;
+        const bool dom = st.block == op.block ? before_in_block(op.block, i, call_idx)
+                                              : pir_dominates(f, st.block, op.block);
+        if (!dom) return nullptr;
+        const char* dn = callout_dyn(st.src[1]);
+        if (!dn || (found && strcmp(found, dn))) return nullptr;
+        found = dn;
+    }
+    return found;
+}
+
 static void vm_call_expr(OutState* O, u32 call, int ctx);
 
 static void call_expr(OutState* O, u32 call, int ctx = 0) {
@@ -2969,14 +3040,14 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
             named = true;
         }
     }
-    if (!named && op.addr != RVA_NONE && f->an->dynimport_count)
-        if (const DynImport* di = an_dynimport_use(f->an, op.addr)) {   // call rax right after GetProcAddress
-            tok(O, DTK_FUNC, di->name);
+    if (!named && f->an->dynimport_count)
+        if (const char* dn = dyn_call_target_name(O, call, op, t)) {    // call right after GetProcAddress, or via field
+            tok(O, DTK_FUNC, dn);
             named = true;
         }
     if (named) {
     } else if (u64 tva; pir_is_int(f, t) && const_va(O, t, &tva)) {
-        char buf[128];
+        char buf[512];
         u8 kind;
         Rva r;
         if (global_name(O, tva, buf, sizeof(buf), &kind, &r)) { tok(O, DTK_FUNC, buf, r, op.addr); named = true; }

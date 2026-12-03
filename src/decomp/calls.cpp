@@ -472,6 +472,19 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
             }
             bu |= iu & ~bd;
             bd |= id;
+            // An indirect tail jump (no CFG edges; e.g. CFG `jmp r8` after `xor edx, edx`) forwards any earlier
+            // argument registers that weren't written before it (`rcx` when `edx` was prepared for the callee).
+            if (d.ok && !ab.edge_count && i + 1 == end && d.in.meta.category == ZYDIS_CATEGORY_UNCOND_BR &&
+                d.in.operand_count_visible >= 1 && d.op[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE && cc->int_arg_count) {
+                u32 sz = 0, off = 0;
+                const int target_reg = d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER ? gpr_of(d.op[0].reg.value, &sz, &off) : -1;
+                u32 hi = 0;
+                for (u32 k = 0; k < cc->int_arg_count; ++k) {
+                    const u8 reg = cc->int_args[k];
+                    if ((int)reg != target_reg && ((bd >> reg) & 1)) hi = k;
+                }
+                for (u32 k = 0; k < hi; ++k) bu |= (1ull << cc->int_args[k]) & ~bd;
+            }
             if (!d.ok) {
                 written = ~0ull;
                 continue;

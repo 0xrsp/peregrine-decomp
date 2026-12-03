@@ -5,6 +5,7 @@
 // "??_7Name@@6B@" (or "6BBase@@@" for secondary vftables), COLs "??_R4", type descriptors "??_R0", hierarchies
 // "??_R3", base class arrays "??_R2"; labels and `display` fields hold the demangled form ("Name::`vftable'").
 #include "analysis/internal.h"
+#include "arch/x86.h"
 #include "core/sort.h"
 #include "demangle/demangle.h"
 #include <stdio.h>
@@ -231,6 +232,12 @@ bool rtti_scan(Builder* b) {
             const RttiBase& rb = d->bases.data[k.first_base + j];
             if ((u32)rb.mdisp == v->offset && rb.pdisp == -1) { base = d->classes.data[rb.cls].name; break; }
         }
+        if (!base && v->offset) {
+            for (u32 j = 1; j < k.base_count; ++j) {
+                const RttiBase& rb = d->bases.data[k.first_base + j];
+                if (rb.pdisp != -1) { base = d->classes.data[rb.cls].name; break; }
+            }
+        }
         char tmp[MAX_NAME + 64];
         int len = base ? snprintf(tmp, sizeof(tmp), "??_7%s6B%s@", bare(k.name), bare(base)) : snprintf(tmp, sizeof(tmp), "??_7%s6B@", bare(k.name));
         if (len <= 0 || len >= (int)sizeof(tmp)) continue;
@@ -301,4 +308,144 @@ u32 rtti_seed(Builder* b) {
         if (!(b->bytes[t] & BF_CODE)) { push_work(b, t); ++added; }
     }
     return added;
+}
+
+// Non-RTTI vtables (binaries compiled with /GR- / -fno-rtti, e.g. Chromium): read-only data addresses holding
+// relocated function pointers that code stores into an object's vptr slot (`lea reg, [vft]; mov [obj], reg`).
+// Accepted when a slot of the table itself writes the table back into `[obj]` (deleting destructor), or when
+// it is written to `[obj]` (offset 0) in multiple functions or has multiple consecutive function slots.
+void rtti_scan_no_rtti(Builder* b) {
+    const Image* img = b->img;
+    if (!image_is_pe(img) || (img->arch != ARCH_X64 && img->arch != ARCH_X86)) return;
+    if (!b->xrefs.count || !b->insns.count) return;
+    const RttiCtx c = { b, img, img->arch == ARCH_X64, img->arch == ARCH_X64 ? 8u : 4u };
+    DepthState* d = &b->d;
+    const u32 orig_vtables = d->vtables.count;
+
+    auto covered_by_rtti = [&](Rva rva) {
+        if (!orig_vtables) return false;
+        u32 lo = 0, hi = orig_vtables;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (d->vtables.data[mid].rva <= rva) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo > 0) {
+            const Vtable& prev = d->vtables.data[lo - 1];
+            const u64 end = (u64)prev.rva + (u64)prev.slot_count * c.ptr;
+            if (rva >= prev.rva && rva < end) return true;
+        }
+        if (lo < orig_vtables && d->vtables.data[lo].rva >= c.ptr && rva == d->vtables.data[lo].rva - c.ptr) return true;
+        return false;
+    };
+
+    auto in_rodata = [&](Rva rva) {
+        const Segment* s = image_segment_at(img, rva);
+        return s && !(s->flags & (SEG_EXEC | SEG_CODE | SEG_WRITE)) && (u64)rva + c.ptr <= (u64)s->rva + s->vsize;
+    };
+
+    auto slot_func = [&](Rva site, Rva* target) {
+        return vslot_ok(&c, site, target) && *target < img->mem_size && (b->bytes[*target] & BF_FUNC_START) != 0;
+    };
+
+    const u32 nx = b->xrefs.count;
+    const Xref* xrs = b->xrefs.data;
+    bool added = false;
+    for (u32 xi = 0; xi < nx;) {
+        const Rva rva = xrs[xi].to;
+        u32 xend = xi + 1;
+        while (xend < nx && xrs[xend].to == rva) ++xend;
+        const u32 xstart = xi;
+        xi = xend;
+
+        if ((rva & (c.ptr - 1)) != 0 || rva >= img->mem_size) continue;
+        if (b->bytes[rva] & (BF_CODE | BF_STRING)) continue;
+        if (!in_rodata(rva) || program_symbol_at(b->prog, rva) || covered_by_rtti(rva)) continue;
+        bool has_offset = false;
+        for (u32 k = xstart; k < xend; ++k)
+            if (xrs[k].kind == XREF_OFFSET) { has_offset = true; break; }
+        if (!has_offset) continue;
+
+        Rva first_slot = RVA_NONE;
+        if (!slot_func(rva, &first_slot)) continue;
+
+        Rva slots[64];
+        u32 n = 0;
+        for (; n < MAX_SLOTS; ++n) {
+            const Rva site = rva + n * c.ptr;
+            Rva t;
+            if (n && (covered_by_rtti(site) || (site < img->mem_size && (b->bytes[site] & BF_XREF_TO)))) break;
+            if (!slot_func(site, &t)) break;
+            if (n < ARRAY_COUNT(slots)) slots[n] = t;
+        }
+        if (!n) continue;
+
+        bool stored_zero = false, self_store = false;
+        u32 store_funcs[8];
+        u32 nfuncs = 0;
+        auto record_store = [&](u32 fn, i64 disp) {
+            if (disp == 0) stored_zero = true;
+            if (fn < b->funcs.count) {
+                const Rva fstart = b->funcs.data[fn].start;
+                for (u32 s = 0; s < n && s < ARRAY_COUNT(slots); ++s)
+                    if (slots[s] == fstart) { self_store = true; break; }
+                bool dup = false;
+                for (u32 k = 0; k < nfuncs; ++k) dup |= store_funcs[k] == fn;
+                if (!dup && nfuncs < ARRAY_COUNT(store_funcs)) store_funcs[nfuncs++] = fn;
+            }
+        };
+
+        u32 checked = 0;
+        for (u32 k = xstart; k < xend && checked < 32; ++k) {
+            if (xrs[k].kind != XREF_OFFSET) continue;
+            ++checked;
+            const u32 ii = insn_index_of(b, xrs[k].from);
+            if (ii >= b->insns.count) continue;
+            const Insn& in0 = b->insns.data[ii];
+            if (in0.block >= b->blocks.count) continue;
+            const Block& blk = b->blocks.data[in0.block];
+            const u32 avail0 = img->mem_size - in0.rva < 15 ? img->mem_size - in0.rva : 15;
+            X86RegOps ops0;
+            if (!x86_reg_ops(img->arch, img->mem + in0.rva, avail0, &ops0)) continue;
+            // x86 direct immediate store `mov dword ptr [obj + disp], imm32`
+            if (!c.x64 && ops0.mem_base < 16 && ops0.mem_base != 4 && ops0.mem_base != 5 &&
+                ops0.mem_index == 0xFF && ops0.dst == 0xFF && ops0.mem_disp >= 0 && ops0.mem_disp <= 0x200) {
+                record_store(blk.func, ops0.mem_disp);
+                continue;
+            }
+            if (ops0.dst == 0xFF || ops0.store_src != 0xFF) continue;
+            const u8 vreg = ops0.dst;
+            const u32 lim = blk.first_insn + blk.insn_count;
+            for (u32 j = ii + 1, steps = 0; j < lim && steps < 6; ++j, ++steps) {
+                const Insn& in = b->insns.data[j];
+                if (in.flow != FLOW_NONE) break;
+                const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
+                X86RegOps ops;
+                if (!x86_reg_ops(img->arch, img->mem + in.rva, avail, &ops)) break;
+                if (ops.store_src == vreg && ops.mem_base < 16 && ops.mem_base != 4 && ops.mem_base != 5 &&
+                    ops.mem_index == 0xFF && ops.mem_disp >= 0 && ops.mem_disp <= 0x200) {
+                    record_store(blk.func, ops.mem_disp);
+                    break;
+                }
+                if (ops.written & (1u << vreg)) break;
+            }
+        }
+        if (!self_store && !(stored_zero && (n >= 2 || nfuncs >= 2))) continue;
+
+        char tmp[48];
+        snprintf(tmp, sizeof(tmp), "vftable_%llX", (unsigned long long)(img->base + rva));
+        const char* label = keep(b, tmp);
+        if (!label) continue;
+        Vtable* v = vec_push(&d->vtables);
+        if (!v) break;
+        *v = Vtable{ rva, RVA_NONE, NONE, 0, n, label, label };
+        vec_push(&d->labels, MetaLabel{ rva, label });
+        added = true;
+    }
+
+    if (added && d->vtables.count > 1) {
+        Vtable* tmp = (Vtable*)malloc((size_t)d->vtables.count * sizeof(Vtable));
+        if (tmp) radix_sort(d->vtables.data, tmp, d->vtables.count, [](const Vtable& v) { return v.rva; });
+        free(tmp);
+    }
 }

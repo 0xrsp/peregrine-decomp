@@ -178,6 +178,26 @@ TEST(test_dynimport_sites, "dynimports: sites") {
             CHECKF(g && g->lib && !_stricmp(g->lib, "vulkan-1.dll"), "%s: %s library %s", exe, fn,
                    g && g->lib ? g->lib : "-");
         }
+        // use_vulkan_cmov_chain(): cmov DLL selection -> FilePath -> 2 forwarding wrappers -> LoadNativeLibrary ->
+        // fx_bind_vk_table(tbl, HMODULE) reloading tbl->get_proc across calls (x64 caller_arg_lib + decomp field call).
+        if (is_x64) {
+            const char* cmov_fns[] = { "vkEnumerateInstanceExtensionProperties", "vkEnumerateInstanceLayerProperties" };
+            for (const char* fn : cmov_fns) {
+                const DynImport* g = find_dyn(a, DI_PROC, fn);
+                CHECKF(g && g->lib && !_stricmp(g->lib, "vulkan-1.dll"), "%s: %s library %s", exe, fn,
+                       g && g->lib ? g->lib : "-");
+            }
+            const DynImport* ext = find_dyn(a, DI_PROC, "vkEnumerateInstanceExtensionProperties");
+            const Rva bf = ext && ext->func != NONE ? a->funcs[ext->func].start : RVA_NONE;
+            CmdOut bo;
+            char bline[128];
+            snprintf(bline, sizeof(bline), "decompile 0x%llX", (unsigned long long)ctx_va(&ctx, bf));
+            CHECKF(bf != RVA_NONE && run_line(&ctx, bline, &bo) &&
+                       strstr(bo.buf.data, "vkGetInstanceProcAddr(0, \"vkEnumerateInstanceExtensionProperties\")") &&
+                       strstr(bo.buf.data, "vkGetInstanceProcAddr(0, \"vkEnumerateInstanceLayerProperties\")"),
+                   "%s: decompiled repeated struct-field getter calls\n%s", exe, bo.buf.data ? bo.buf.data : "");
+            out_free(&bo);
+        }
 
         // Names: the pointer global is dyn_<name>, the handle global hmod_<lib>; comments at sites and uses.
         char buf[256];

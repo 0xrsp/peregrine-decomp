@@ -116,7 +116,11 @@ static bool same_value(PirFunc* f, u32 a, u32 b) {
 }
 
 static Rva target_rva(PirFunc* f, u32 target) {
-    return f->dc && pir_is_int(f, target) ? image_rva(&f->prog->img, pir_cval(f, target)) : RVA_NONE;
+    if (!f->dc) return RVA_NONE;
+    if (pir_is_int(f, target)) return image_rva(&f->prog->img, pir_cval(f, target));
+    if (const PirOp* ld = pir_def(f, target); ld && ld->kind == P_LOAD && !ld->aux && pir_is_int(f, ld->src[0]))
+        return image_rva(&f->prog->img, pir_cval(f, ld->src[0]));
+    return RVA_NONE;
 }
 
 static const FuncSummary* target_summary(PirFunc* f, u32 target) {
@@ -400,14 +404,13 @@ static bool computed(PirFunc* f, u32 v, u32 depth, u32 self_loc) {
     if (d->kind == P_CALLOUT) {
         const PirOp* call = pir_def(f, d->src[0]);
         if (!call || call->kind != P_CALL || !(call->nsrc)) return false;
-        const u32 t = pir_srcs(f, call)[0];
-        if (!pir_is_int(f, t) || !f->dc) return false;
-        const Rva rva = image_rva(&f->prog->img, f->vals.data[t].c);
+        const Rva rva = target_rva(f, pir_srcs(f, call)[0]);
+        if (rva == RVA_NONE) return false;
         DecompProto p;
         // the output of the register the prototype returns in (an int result leaves xmm0 clobbered)
         if (decomp_proto(f->dc, rva, &p) && p.ret != RET_UNKNOWN)
             return d->aux == CO_FLOAT ? p.ret == RET_FLOAT : d->aux == CO_X87 ? p.ret == RET_X87 : p.ret == RET_INT;
-        const u32 fn = rva != RVA_NONE ? an_func_at(f->an, rva) : NONE;
+        const u32 fn = an_func_at(f->an, rva);
         if (fn == NONE) return false;
         const FuncSummary* s = decomp_summary(f->dc, fn);
         return s && s->ret == RET_INT && d->aux == CO_INT;

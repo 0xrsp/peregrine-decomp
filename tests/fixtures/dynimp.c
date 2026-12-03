@@ -209,6 +209,52 @@ __declspec(noinline) static int use_vulkan_device(void* dev) {
     return g_vk_cmd_draw != NULL;
 }
 
+// Multi-hop Chromium VulkanInstance pattern: cmov DLL choice (vulkan-1.dll vs vk_swiftshader.dll) -> FilePath ->
+// 2 forwarding wrappers -> LoadNativeLibrary -> BindUnownedFunctionPointers(tbl, HMODULE) reloading tbl->get_proc.
+struct fx_vk_tbl {
+    void* pad[3];
+    vk_get_fn get_proc;
+    FARPROC enum_ext;
+    FARPROC enum_layer;
+    HMODULE mod;
+};
+static struct fx_vk_tbl g_vk_tbl;
+
+__declspec(noinline) int fx_bind_vk_table(struct fx_vk_tbl* tbl, HMODULE mod) {
+    tbl->mod = mod;
+    vk_get_fn gp = (vk_get_fn)GetProcAddress(mod, "vkGetInstanceProcAddr");
+    tbl->get_proc = gp;
+    if (!gp) return 0;
+    FARPROC f1 = gp(NULL, "vkEnumerateInstanceExtensionProperties");
+    tbl->enum_ext = f1;
+    if (!f1) return 0;
+    FARPROC f2 = tbl->get_proc(NULL, "vkEnumerateInstanceLayerProperties");
+    tbl->enum_layer = f2;
+    return f2 != NULL;
+}
+
+__declspec(noinline) int fx_vk_load_wrap(struct fx_vk_tbl* tbl, const struct fx_fpath* path) {
+    DWORD err = 0;
+    HMODULE h = fx_load_native(path, &err);
+    if (!h) return 0;
+    return fx_bind_vk_table(tbl, h);
+}
+
+__declspec(noinline) int fx_vk_init_wrap(struct fx_vk_tbl* tbl, const struct fx_fpath* path) {
+    return fx_vk_load_wrap(tbl, path);
+}
+
+__declspec(noinline) int use_vulkan_cmov_chain(int use_sw) {
+    struct fx_wview sv;
+    sv.data = use_sw ? L"vk_swiftshader.dll" : L"vulkan-1.dll";
+    sv.len = use_sw ? 18 : 12;
+    struct fx_fpath fp;
+    fx_fpath_init(&fp, &sv);
+    int ok = fx_vk_init_wrap(&g_vk_tbl, &fp);
+    fx_fpath_dtor(&fp);
+    return ok;
+}
+
 // ---- lazy_importer style ----
 
 struct li_ustr { unsigned short len, max; wchar_t* buf; };
@@ -327,6 +373,7 @@ int main(int argc, char** argv) {
             use_caller_field(&mh) + use_env_path() + use_colon_wrapper();
     unsigned int vk_ver = 0;
     if (use_vulkan_loader(&g_vk_mod, &g_vk_get, &g_vk_create, &vk_ver)) argc += use_vulkan_device(argv);
+    argc += use_vulkan_cmov_chain(argc > 99);
     if (load_via()) argc += g_via1(argc, 3) + g_via2(argc, 4) + g_gl(argc, 5);
     return g_add(argc, 2) + use_direct(argc) + use_ordinal(argc) + use_wrapper(argc) + (int)use_system() + use_lazy(argc) +
            (int)use_lazy_system();

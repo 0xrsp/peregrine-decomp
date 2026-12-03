@@ -174,9 +174,9 @@ static bool cmd_vtables(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     out_list_begin(o, "vftables");
     for (u32 i = 0; i < r.vtable_count; ++i) {
         const Vtable& v = r.vtables[i];
-        const RttiClass& k = r.classes[v.cls];
+        const RttiClass* k = v.cls < r.class_count ? &r.classes[v.cls] : nullptr;
         const char* name = v.display ? v.display : v.name ? v.name : "";
-        if (!text_matches(name, filter) && !text_matches(k.display, filter)) continue;
+        if (!text_matches(name, filter) && (!k || !text_matches(k->display, filter))) continue;
         if (!pager_take(&pg, o)) continue;
         out_obj_begin(o, nullptr);
         out_hex(o, "address", ctx_va(ctx, v.rva));
@@ -187,7 +187,7 @@ static bool cmd_vtables(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
         out_text(o, "  ");
         out_str(o, "name", name);
         out_json_str(o, "decorated", v.name ? v.name : "");
-        out_json_str(o, "class", k.display ? k.display : k.name);
+        out_json_str(o, "class", k ? (k->display ? k->display : k->name) : "");
         out_text(o, "\n");
         if (slots) {
             out_list_begin(o, "functions");

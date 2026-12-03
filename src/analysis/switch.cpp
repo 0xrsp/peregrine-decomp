@@ -507,6 +507,79 @@ static bool live_in_from_entries(const Builder* b, const RefView& refs, Rva from
     return true;
 }
 
+static bool is_volatile_gpr(const Image* img, u8 reg) {
+    if (img->arch == ARCH_X64) {
+        if (reg == GPR_AX || reg == GPR_CX || reg == GPR_DX || reg == 8 || reg == 9 || reg == 10 || reg == 11) return true;
+        return img->format != FMT_PE && img->format != FMT_TE && (reg == GPR_SI || reg == GPR_DI);
+    }
+    return reg == GPR_AX || reg == GPR_CX || reg == GPR_DX;
+}
+
+// Constant loaded into `reg` (lea reg, [rip+X] / mov reg, imm) along every reaching path into `from` within a small
+// predecessor window (e.g. a jump-table base hoisted above a loop header or control-flow-flattening dispatcher).
+static bool const_reaching(const Builder* b, const RefView& refs, const RtFunc* jrt, Rva from, u8 reg, u64* out) {
+    const Image* img = b->img;
+    Rva stack[64], seen[128];
+    u32 sp = 0, ns = 0;
+    bool have = false;
+    u64 val = 0;
+    stack[sp++] = from;
+    while (sp) {
+        const Rva cur = stack[--sp];
+        bool dup = false;
+        for (u32 i = 0; i < ns; ++i) dup |= seen[i] == cur;
+        if (dup) continue;
+        if (ns == ARRAY_COUNT(seen)) return false;
+        seen[ns++] = cur;
+        if (cur != from) {
+            X86Ins in;
+            if (!x86_decode_at(img, cur, &in)) return false;
+            if (x86_writes_gpr(&in, reg)) {
+                u64 c = 0;
+                bool is_c = false;
+                if (in.kind == X86K_LEA && in.visible >= 2 && in.ops[0].type == XOP_REG && in.ops[0].reg == reg &&
+                    in.ops[1].type == XOP_MEM &&
+                    (in.ops[1].base == GPR_IP || (in.ops[1].base == GPR_NONE && in.ops[1].index == GPR_NONE))) {
+                    c = (u64)in.ops[1].disp;
+                    is_c = true;
+                } else if (in.kind == X86K_MOV && in.visible >= 2 && in.ops[0].type == XOP_REG && in.ops[0].reg == reg &&
+                           in.ops[1].type == XOP_IMM) {
+                    c = in.ops[1].imm;
+                    is_c = true;
+                }
+                if (!is_c) return false;
+                if (have && val != c) return false;
+                have = true;
+                val = c;
+                continue;
+            }
+            if (in.kind == X86K_CALL && is_volatile_gpr(img, reg)) return false;
+        }
+        u32 pushed = 0;
+        Rva p;
+        if (fall_pred(b, cur, &p)) {
+            if (sp == ARRAY_COUNT(stack)) return false;
+            stack[sp++] = p;
+            ++pushed;
+        }
+        RefRun run = refs_to(refs, cur);
+        for (Rva f; run.next(&f);) {
+            if (sp == ARRAY_COUNT(stack)) return false;
+            stack[sp++] = f;
+            ++pushed;
+        }
+        if (!pushed) {
+            // Reached a real entry (function start or forward entry before the merge) without defining `reg`: not constant.
+            // Unlinked blocks strictly after `from` inside the same .pdata function (e.g. a switch case whose jump is
+            // being resolved right now) don't contradict a constant defined on the forward entry path.
+            if (!jrt || cur == jrt->begin || cur <= from) return false;
+        }
+    }
+    if (!have) return false;
+    *out = val;
+    return true;
+}
+
 static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
     const Image* img = b->img;
     const Rva jmp = b->insns.data[ii].rva;
@@ -531,21 +604,56 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
         path[n++] = p;
     }
 
-    Slice s = {};
-    s.b = b;
-    for (u32 r = 0; r < GPR_COUNT; ++r) s.regs[r] = fresh(&s, ORG_INIT);
-    X86Ins in;
-    for (u32 i = n; i-- > 1;) {
-        if (!x86_decode_at(img, path[i], &in)) return RES_NONE;
-        bool taken = false;
-        if (in.kind == X86K_JCC && in.visible >= 1 && in.ops[0].type == XOP_IMM)
-            taken = image_rva(img, in.ops[0].imm) == path[i - 1] && path[i] + in.len != path[i - 1];
-        step(&s, in, taken);
-    }
-    if (!x86_decode_at(img, jmp, &in) || in.kind != X86K_JMP || !in.visible) return RES_NONE;
     const u32 ptr = img->arch == ARCH_X64 ? 8 : 4;
+    const RtFunc* jrt = img->arch == ARCH_X64 ? image_rtfunc_at(img, jmp) : nullptr;
+    Slice s = {};
+    X86Ins in;
+    Val v = {};
+    u32 init_const_mask = 0;
+    u64 init_const_val[GPR_COUNT] = {};
+    auto eval_path = [&]() -> bool {
+        s = {};
+        s.b = b;
+        for (u32 r = 0; r < GPR_COUNT; ++r)
+            s.regs[r] = (init_const_mask & (1u << r)) ? constant(init_const_val[r]) : fresh(&s, ORG_INIT);
+        for (u32 i = n; i-- > 1;) {
+            if (!x86_decode_at(img, path[i], &in)) return false;
+            bool taken = false;
+            if (in.kind == X86K_JCC && in.visible >= 1 && in.ops[0].type == XOP_IMM)
+                taken = image_rva(img, in.ops[0].imm) == path[i - 1] && path[i] + in.len != path[i - 1];
+            step(&s, in, taken);
+        }
+        if (!x86_decode_at(img, jmp, &in) || in.kind != X86K_JMP || !in.visible) return false;
+        const X86Op& op = in.ops[0];
+        v = op.type == XOP_REG && op.reg < GPR_COUNT ? s.regs[op.reg] : op.type == XOP_MEM ? load(&s, op, ptr, false) : fresh(&s);
+        return true;
+    };
+    if (!eval_path()) return RES_NONE;
+    // Loop-hoisted table base (e.g. `lea rbx, [table]` before a loop header / dispatcher): resolve constant base
+    // registers reaching the merge point and re-evaluate the short slice.
+    if (!entry && v.kind == VK_SYM) {
+        u32 cand_mask = 0;
+        for (u32 i = 0; i < n; ++i) {
+            X86Ins pi;
+            if (!x86_decode_at(img, path[i], &pi)) continue;
+            for (u32 k = 0; k < pi.visible; ++k) {
+                const X86Op& o = pi.ops[k];
+                if (o.type != XOP_MEM || o.index == GPR_NONE) continue;
+                if (o.base < GPR_COUNT && o.base != GPR_SP && o.base != GPR_BP) cand_mask |= 1u << o.base;
+                if (o.scale == 1 && o.index < GPR_COUNT && o.index != GPR_SP && o.index != GPR_BP) cand_mask |= 1u << o.index;
+            }
+        }
+        for (u32 r = 0; r < GPR_COUNT; ++r) {
+            if (!(cand_mask & (1u << r))) continue;
+            u64 cv = 0;
+            if (const_reaching(b, refs, jrt, path[n - 1], (u8)r, &cv)) {
+                init_const_mask |= 1u << r;
+                init_const_val[r] = cv;
+            }
+        }
+        if (init_const_mask && !eval_path()) return RES_NONE;
+    }
     const X86Op& op = in.ops[0];
-    Val v = op.type == XOP_REG && op.reg < GPR_COUNT ? s.regs[op.reg] : op.type == XOP_MEM ? load(&s, op, ptr, false) : fresh(&s);
     Insn& ji = b->insns.data[ii];
     ExecRange ex = {};
     u8 kind;
@@ -590,7 +698,6 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
     const u64 table_va = v.table;
     if (table_va < img->base || table_va - img->base >= img->mem_size) return RES_NONE;
     const Rva table = (Rva)(table_va - img->base);
-    const RtFunc* jrt = img->arch == ARCH_X64 ? image_rtfunc_at(img, jmp) : nullptr;
     const u32 first_case = b->cases.count;
     u32 count = 0;
     for (; count < max; ++count) {

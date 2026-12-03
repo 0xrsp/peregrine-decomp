@@ -247,6 +247,7 @@ const Import* import_at(Decompiler* dc, Rva slot) {
 
 bool import_overlaps(Decompiler* dc, Rva rva, u32 size) {
     const Image* img = &dc->an->prog->img;
+    if (img->iat_size && rva < (u64)img->iat_rva + img->iat_size && img->iat_rva < (u64)rva + size) return true;
     if (!img->import_count) return false;
     DcCodeCache* cc = dc ? code_cache(dc) : nullptr;
     if (cc && !cc->imports_ok) init_imports(cc, img);

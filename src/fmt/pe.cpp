@@ -628,6 +628,12 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
         if (oh.entry < img->mem_size) img->entry = oh.entry;
         else warn(img, "entry point 0x%X outside the image", oh.entry);
     }
+    if (oh.dirs[IMAGE_DIRECTORY_ENTRY_IAT].VirtualAddress && oh.dirs[IMAGE_DIRECTORY_ENTRY_IAT].Size &&
+        oh.dirs[IMAGE_DIRECTORY_ENTRY_IAT].VirtualAddress < img->mem_size) {
+        img->iat_rva = oh.dirs[IMAGE_DIRECTORY_ENTRY_IAT].VirtualAddress;
+        const u32 avail = img->mem_size - img->iat_rva;
+        img->iat_size = oh.dirs[IMAGE_DIRECTORY_ENTRY_IAT].Size < avail ? oh.dirs[IMAGE_DIRECTORY_ENTRY_IAT].Size : avail;
+    }
     load_imports(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_IMPORT], oh.dirs[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT], pe64);
     load_exports(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_EXPORT]);
     load_relocs(img, arena, oh.dirs[IMAGE_DIRECTORY_ENTRY_BASERELOC]);

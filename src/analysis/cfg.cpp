@@ -333,12 +333,23 @@ static bool split_blocks(Builder* b) {
     return true;
 }
 
-// Claims every block reachable from `entry` that no function owns yet, without entering other functions' starts.
-static void claim(Builder* b, u32* owner, Vec<u32>* stack, u32 func, u32 entry) {
+// Claims every block reachable from `entry` that no function owns yet, without entering other functions' starts
+// or crossing into a different .pdata function's range.
+static void claim(Builder* b, u32* owner, Vec<u32>* stack, u32 func, u32 entry, Rva func_root) {
     if (owner[entry] != NONE) return;
+    const Image* img = b->img;
+    const bool has_pdata = img->rtfunc_count != 0;
     const Block* blocks = b->blocks.data;
     const Edge* edges = b->edges.data;
     const u8* bytes = b->bytes;
+    Rva rt_lo = 0, rt_hi = 0, rt_root = RVA_NONE;
+    if (has_pdata) {
+        if (const RtFunc* rt = image_rtfunc_at(img, blocks[entry].start)) {
+            rt_lo = rt->begin;
+            rt_hi = rt->end;
+            rt_root = rt->root;
+        }
+    }
     owner[entry] = func;
     stack->count = 0;
     if (stack->count < stack->cap) stack->data[stack->count++] = entry;
@@ -349,7 +360,25 @@ static void claim(Builder* b, u32* owner, Vec<u32>* stack, u32 func, u32 entry) 
         const u32 fe = blk.first_edge, ec = blk.edge_count;
         for (u32 e = 0; e < ec; ++e) {
             const u32 to = edges[fe + e].to;
-            if (owner[to] != NONE || (bytes[blocks[to].start] & BF_FUNC_START)) continue;
+            const Rva tstart = blocks[to].start;
+            if (owner[to] != NONE || (bytes[tstart] & BF_FUNC_START)) continue;
+            if (has_pdata) {
+                Rva troot;
+                if (tstart >= rt_lo && tstart < rt_hi) {
+                    troot = rt_root;
+                } else {
+                    const RtFunc* trt = image_rtfunc_at(img, tstart);
+                    if (trt) {
+                        rt_lo = trt->begin;
+                        rt_hi = trt->end;
+                        rt_root = trt->root;
+                        troot = trt->root;
+                    } else {
+                        troot = RVA_NONE;
+                    }
+                }
+                if (troot != func_root && (troot != RVA_NONE || func_root != RVA_NONE)) continue;
+            }
             owner[to] = func;
             if (stack->count < stack->cap) stack->data[stack->count++] = to;
             else vec_push(stack, to);
@@ -414,9 +443,15 @@ static u32* assign_blocks(Builder* b) {
         b->bytes[s.rva] |= BF_FUNC_START;
     }
 
+    auto pdata_root = [&](Rva rva) -> Rva {
+        if (!b->img->rtfunc_count) return RVA_NONE;
+        const RtFunc* rt = image_rtfunc_at(b->img, rva);
+        return rt ? rt->root : RVA_NONE;
+    };
     Vec<u32> stack = {};
     const u32 nseeded = b->funcs.count;
-    for (u32 fi = 0; fi < nseeded; ++fi) claim(b, owner, &stack, fi, b->funcs.data[fi].entry_block);
+    for (u32 fi = 0; fi < nseeded; ++fi)
+        claim(b, owner, &stack, fi, b->funcs.data[fi].entry_block, pdata_root(b->funcs.data[fi].start));
     // Code reached only through EH metadata belongs to the function holding the anchor instruction (eh.cpp).
     for (u32 i = 0; i < b->d.links.count * 2; ++i) {      // twice: a link may be anchored in another linked chunk
         const ChunkLink& l = b->d.links.data[i % b->d.links.count];
@@ -424,7 +459,7 @@ static u32* assign_blocks(Builder* b) {
         const u32 ab = block_containing(b, l.anchor);
         if (bi == NONE || ab == NONE || owner[bi] != NONE) continue;
         const u32 parent = owner[ab];
-        if (parent != NONE) claim(b, owner, &stack, parent, bi);
+        if (parent != NONE) claim(b, owner, &stack, parent, bi, pdata_root(b->funcs.data[parent].start));
     }
     for (u32 bi = 0; bi < nb; ++bi) {
         if (owner[bi] != NONE) continue;
@@ -434,7 +469,7 @@ static u32* assign_blocks(Builder* b) {
         u32 root = rt ? func_at(b->funcs.data, nseeded, rt->root) : NONE;
         if (root == NONE) root = user_owner(b, owner, bi, nseeded);
         if (root != NONE) {
-            claim(b, owner, &stack, root, bi);
+            claim(b, owner, &stack, root, bi, pdata_root(b->funcs.data[root].start));
             continue;
         }
         Func* f = vec_push(&b->funcs);
@@ -443,7 +478,7 @@ static u32* assign_blocks(Builder* b) {
         f->flags = FN_ORPHAN;
         f->entry_block = bi;
         b->bytes[f->start] |= BF_FUNC_START;
-        claim(b, owner, &stack, b->funcs.count - 1, bi);
+        claim(b, owner, &stack, b->funcs.count - 1, bi, pdata_root(f->start));
     }
     vec_free(&stack);
     return owner;

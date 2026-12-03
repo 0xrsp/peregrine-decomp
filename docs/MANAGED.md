@@ -172,11 +172,17 @@ Caps: 2^24 rows per table, 65 536 bundle members, image ≤ 2 GiB − 64 KiB. Sh
   `runtime` (`runtime_metadata`); `classes` lists module types for bytecode; `info` prints isa / module /
   contains / il2cpp / nativeaot / graalvm lines; `cfg` prints EH edges and regions. Load options `--member`,
   `--metadata <global-metadata.dat>`.
-- GUI: listing / hex / xrefs / graph / decompiler work on bytecode through the generic code; Members panel (one
-  nested tree, open / extract / extract all through the `extract` row), Manifest panel (`MfDoc` tree), Metadata
-  panel (every applying table incl. dynamic ones: sort, filter, hide / reorder columns, `MFC_RVA` cells navigate),
-  Symbols "Types" tree (namespace / package → type → methods), clickable Summary "Contains" lines, "Unity IL2CPP" and
-  "Runtime" Summary rows. Keys Ctrl+Alt+M / F / T (Members / Manifest / Metadata).
+- GUI: listing / hex / xrefs / graph / decompiler work on bytecode through the generic code, with first-class
+  per-language presentation (`decomp/class_fmt.h`): dynamic view/panel/menu/find labels (`JVM Bytecode | Java`,
+  `Dalvik | Java`, `CIL | C#`, `Wasm | C`, `Python Bytecode` disassembly-only), class-structured listing and
+  Decompiler panel (`[Class | Method]`) for Java / Dalvik / C# (package/namespace, annotations/attributes, records,
+  sealed/permits, fields with constant initializers, .NET properties/events/enums/P-Invoke, abstract/native methods,
+  indented methods with language-native signatures), WebAssembly module header + export comments, Python code-object
+  summary, Members panel (one nested tree, open / extract / extract all through the `extract` row), Manifest panel
+  (`MfDoc` tree), Metadata panel (every applying table incl. dynamic ones: sort, filter, hide / reorder columns,
+  `MFC_RVA` cells navigate), Symbols "Types" tree (namespace / package → type → fields + methods with readable
+  signatures), clickable Summary "Contains" lines, "Unity IL2CPP" and "Runtime" Summary rows. Keys Ctrl+Alt+M / F / T
+  (Members / Manifest / Metadata).
 
 ### 2.8 Lifting to PIR (T4, group A; `ir/vl*.cpp`, `decomp/vl_decomp.cpp`)
 
@@ -194,8 +200,12 @@ Caps: 2^24 rows per table, 65 536 bundle members, image ≤ 2 GiB − 64 KiB. Sh
   catch when / finally / fault`); **Dalvik** (registers per width, light kind tracking, `new-instance` + `<init>` →
   `new T(…)`, sparse-switch → compare chain printed as `switch`); **JVM** (category-2 stack handling, local slots,
   `invokedynamic` → `__concat` / `__lambda(impl, …)` / `__type_switch`).
-- Emitter: C-like with managed member syntax (§6, Q1): `obj.M(a)`, `Type.M(a)`, `super.M(a)`, `new T[n]`,
-  properties / indexers / events, `obj.f`, `a[i]`, `a.Length`, `(T)x`, `x as T`, `x instanceof T`, `throw`.
+- Emitter: single emitter with language-native syntax per VM ISA (§6, Q1): Java / Dalvik primitives (`boolean`,
+  `byte`, `short`, `char`, `int`, `long`, `float`, `double`), `.length`, `>>>`, `!(x instanceof T)`, `super(...)` /
+  `this(...)`, `return true/false`; C# primitives (`bool`, `byte`, `sbyte`, `char`, `short`, `ushort`, `int`, `uint`,
+  `long`, `ulong`, `string`, `object`, `nint`, `nuint`), `.Length`, `base(...)` / `this(...)`, properties / indexers /
+  events; implicit `this` omitted from managed method headers, `()` instead of `(void)`, debug / `MethodParameters`
+  names preserved; `decomp/class_fmt.*` wraps decompiled methods in class / module / summary structure.
 - CFG for every bytecode ISA (incl. pyc): `EDGE_EH` edges (only in `FlowGraph`, never in `Analysis.edges`) +
   `FlowEh` regions; `cfg` text / JSON / DOT, gray edges in the graph view.
 
@@ -553,9 +563,14 @@ Per format: **Built** (files), **Tests**, **Measured**, **Left** (also in PLAN.m
 
 Answers to the plan's open questions:
 
-- **Q1 — decompiler output for group A**: C-like pseudocode with managed member syntax (`obj.M(a)`, `new T(a)`,
-  properties, `try / catch (T e) / finally`); no C# / Java printers. Keeps DESIGN.md "C output only" and one
-  emitter; primitives in C spelling, classes by short managed name, `this` as the first parameter.
+- **Q1 — decompiler output for group A** *(updated for first-class language views)*: one shared PIR/emitter
+  pipeline (`decomp/emit.cpp`) with language-native types and syntax per ISA (Java/Dalvik: `boolean`/`byte`/`char`/
+  `long`, `.length`, `>>>`, `super(...)`; C#: `bool`/`byte`/`sbyte`/`uint`/`ulong`/`string`/`object`, `.Length`,
+  `base(...)`; implicit `this`, `()` instead of `(void)`), paired with `decomp/class_fmt.*` for class-structured
+  Java / Dalvik / C# views (package/namespace, annotations/attributes, fields, properties/events, abstract/native/
+  extern declarations, indented methods), WebAssembly module headers + export comments, Python code-object summaries,
+  and language-accurate disassembly/decompiler labels (`JVM Bytecode | Java`, `Dalvik | Java`, `CIL | C#`,
+  `Wasm | C`, `Python Bytecode`).
 - **Q2 — Brotli**: implemented (own RFC 7932 decoder, ~700 lines). The static dictionary is data, taken from a
   local binary embedding it (node / bun / .NET) and checked by SHA-256; transforms from RFC Appendix B checked by the
   RFC's CRC-32; stored raw-deflated in `brotli_dict.inc`. No brotli source copied.

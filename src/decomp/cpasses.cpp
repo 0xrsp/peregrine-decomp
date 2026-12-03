@@ -1227,7 +1227,21 @@ static void put_operand(CTree* t, u32 run, int max) {
     if (p) ct_tok(t, DTK_PUNCT, ")");
 }
 
+static bool run_is_word(const CTree* t, u32 r, const char* w) {
+    if (r == NONE) return false;
+    const CRun& x = t->runs.data[r];
+    return x.t1 == x.t0 + 1 && !strcmp(t->pool->data + t->toks.data[x.t0].text, w);
+}
+
+static bool cond_is_bool(const CTree* t, u32 r) {
+    if (r == NONE) return false;
+    const int p = ct_run_prec(t, r);
+    if (p == 5 || p == 6 || p == 10 || p == 11) return true;
+    return p == 1 && !strcmp(t->pool->data + t->toks.data[t->runs.data[r].t0].text, "!");
+}
+
 static u32 ternary_run(CTree* t, u32 cond, u32 a, u32 b) {
+    if (run_is_word(t, a, "true") && run_is_word(t, b, "false") && cond_is_bool(t, cond)) return cond;
     const u32 from = ct_mark(t);
     put_operand(t, cond, 12);
     ct_tok(t, DTK_SPACE, " ");

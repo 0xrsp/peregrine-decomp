@@ -150,6 +150,7 @@ struct OutState {
     u32 ret_bytes;                  // integer return type printed in the header: width (0 = not a plain integer)
     u8 ret_uns;                     // ... and signedness
     u8 ret_ref;                     // managed code returning a reference (a constant 0 is null)
+    u8 ret_bool;                    // managed code returning boolean / bool (0/1 -> false/true)
     const char* deref_ty;           // next deref() falling back to `*(T *)p` loads this pointer type instead (pointer
     char deref_buf[64];             // variable assigned from memory: `v = *(struct struct_1 **)p`), nullptr = by size
     char ret_ty[sizeof(DecompProto::ret_type)];    // value_type_text: a prototype's return type
@@ -369,12 +370,15 @@ static void prepare(OutState* O) {
             case P_SLT: case P_SLE: case P_SGT: case P_SGE: case P_SDIV: case P_SREM: vote(s[0], 1); vote(s[1], 1); break;
             case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_UDIV: case P_UREM: vote(s[0], -1); vote(s[1], -1); break;
             case P_SAR: case P_SEXT: vote(s[0], 1); break;
-            case P_SHR: case P_ZEXT: vote(s[0], -1); break;
+            case P_SHR: if (!(f->vm && (f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK))) vote(s[0], -1); break;
+            case P_ZEXT: vote(s[0], -1); break;
             case P_I2F: if (op.aux & PIR_CVT_UNSIGNED) vote(s[0], -1); break;
             default: break;
         }
         if (op.dst != NONE && op.dst < nv) {
-            if (op.kind == P_SHR || op.kind == P_UDIV || op.kind == P_UREM || op.kind == P_ZEXT) O->sign.data[op.dst] -= 1;
+            if ((op.kind == P_SHR && !(f->vm && (f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK))) ||
+                op.kind == P_UDIV || op.kind == P_UREM || op.kind == P_ZEXT)
+                O->sign.data[op.dst] -= 1;
             if (op.kind == P_F2I && (op.aux & PIR_CVT_UNSIGNED)) O->sign.data[op.dst] -= 1;
             if (op.kind == P_SAR || op.kind == P_SDIV || op.kind == P_SREM || op.kind == P_SEXT) O->sign.data[op.dst] += 1;
         }
@@ -1399,6 +1403,8 @@ static void assign_vars(OutState* O) {
     for (u32 i = 0; i < O->nparams; ++i) {
         if (O->no_names) buf[0] = 0;
         else if (has_proto && i < 16 && proto->arg_names[i]) sfmt(buf, sizeof(buf), "%s", proto->arg_names[i]);
+        else if (f->vm && f->vm->names && i < f->vm->nparams && f->vm->names[i] && f->vm->names[i][0])
+            sfmt(buf, sizeof(buf), "%s", f->vm->names[i]);
         else if (i < ndv_params && dv[i].name[0]) sfmt(buf, sizeof(buf), "%s", dv[i].name);
         else sfmt(buf, sizeof(buf), "a%u", i + 1);
         const u32 size = pv[i] != NONE                                 ? psize[i]
@@ -1603,7 +1609,30 @@ template <class F> static void run_of(OutState* O, u32 n, u32 k, F fn) {
     if (n != NONE) O->T.nodes.data[n].e[k] = r;
 }
 
-static const char* int_type(u32 size, bool uns) {
+static bool is_java_vm(const PirFunc* f) { return f->vm && (f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK); }
+static bool is_cil_vm(const PirFunc* f) { return f->vm && f->vm->isa == ISA_CIL; }
+// 1-byte type for byte-offset pointer casts and raw byte arrays (`char` is 16-bit UTF-16 in Java / C#).
+static const char* byte_type_for(const PirFunc* f) { return (is_cil_vm(f) || is_java_vm(f)) ? "byte" : "char"; }
+
+static const char* int_type_for(const PirFunc* f, u32 size, bool uns) {
+    if (is_java_vm(f)) {
+        switch (size) {
+            case 1: return "byte";
+            case 2: return uns ? "char" : "short";
+            case 4: return "int";
+            case 8: return "long";
+            default: return "_UNKNOWN";
+        }
+    }
+    if (is_cil_vm(f)) {
+        switch (size) {
+            case 1: return uns ? "byte" : "sbyte";
+            case 2: return uns ? "ushort" : "short";
+            case 4: return uns ? "uint" : "int";
+            case 8: return uns ? "ulong" : "long";
+            default: return "_UNKNOWN";
+        }
+    }
     switch (size) {
         case 1: return uns ? "unsigned __int8" : "char";
         case 2: return uns ? "unsigned __int16" : "__int16";
@@ -1615,7 +1644,31 @@ static const char* int_type(u32 size, bool uns) {
 }
 
 // A plain integer type text: its width, negative for unsigned types; 0 for anything else (pointers, handles, floats).
-static int int_type_text(const char* t) {
+static int int_type_text(const PirFunc* f, const char* t) {
+    if (is_java_vm(f)) {
+        if (!strcmp(t, "boolean")) return -1;
+        if (!strcmp(t, "byte")) return 1;
+        if (!strcmp(t, "short")) return 2;
+        if (!strcmp(t, "char")) return -2;
+        if (!strcmp(t, "int")) return 4;
+        if (!strcmp(t, "long")) return 8;
+        return 0;
+    }
+    if (is_cil_vm(f)) {
+        if (!strcmp(t, "bool")) return -1;
+        if (!strcmp(t, "sbyte")) return 1;
+        if (!strcmp(t, "byte")) return -1;
+        if (!strcmp(t, "short")) return 2;
+        if (!strcmp(t, "ushort")) return -2;
+        if (!strcmp(t, "char")) return -2;
+        if (!strcmp(t, "int")) return 4;
+        if (!strcmp(t, "uint")) return -4;
+        if (!strcmp(t, "long")) return 8;
+        if (!strcmp(t, "ulong")) return -8;
+        if (!strcmp(t, "nint")) return (int)f->ptr;
+        if (!strcmp(t, "nuint")) return -(int)f->ptr;
+        return 0;
+    }
     static const struct { const char* name; i8 size; } k[] = {
         { "char", 1 }, { "signed char", 1 }, { "__int8", 1 }, { "unsigned char", -1 }, { "unsigned __int8", -1 }, { "BYTE", -1 },
         { "UCHAR", -1 }, { "bool", -1 }, { "BOOLEAN", -1 }, { "short", 2 }, { "__int16", 2 }, { "SHORT", 2 },
@@ -1631,7 +1684,7 @@ static int int_type_text(const char* t) {
     return 0;
 }
 
-static const char* type_name(u32 size, bool isf, bool uns) {
+static const char* type_name(const PirFunc* f, u32 size, bool isf, bool uns) {
     if (isf) {
         if (size == 4) return "float";
         if (size == 8) return "double";
@@ -1640,11 +1693,11 @@ static const char* type_name(u32 size, bool isf, bool uns) {
     if (size == 16 && isf) return "__m128";
     if (size == 32) return "__m256";
     if (size == 64) return "__m512";
-    return int_type(size, uns);
+    return int_type_for(f, size, uns);
 }
 
 static void type_tok(OutState* O, u32 size, bool isf, bool uns) {
-    const char* t = type_name(size, isf, uns);
+    const char* t = type_name(O->f, size, isf, uns);
     if (!strcmp(t, "_UNKNOWN")) tokf(O, DTK_TYPE, NONE, "_BYTE[%u]", size);
     else tok(O, DTK_TYPE, t);
 }
@@ -1713,7 +1766,7 @@ static void proto_types(OutState* O) {
             }
             char tb[64];
             if (!f->vm->insn_name(f, f->ops.data[src_op].addr, VIN_VTYPE, tb, sizeof(tb))) continue;
-            if (!strcmp(tb, "bool")) {                          // a register reused for a number afterwards: not bool
+            if (!strcmp(tb, "bool") || !strcmp(tb, "boolean")) {        // a register reused for a number afterwards: not bool
                 bool number = false;
                 for (u32 oj = 0; oj < f->ops.count && !number; ++oj) {
                     const PirOp& o2 = f->ops.data[oj];
@@ -2150,7 +2203,7 @@ static void struct_defs(OutState* O) {
                     tokf(O, DTK_PUNCT, NONE, "[%u];", fl.off - at);
                 });
             }
-            const char* ty = type_name(fl.size, fl.isf, fl.uns);
+            const char* ty = type_name(O->f, fl.size, fl.isf, fl.uns);
             char nb[32];
             sfmt(buf, sizeof(buf), "    %s %s;\n", ty, field_name(O, fl, nb, sizeof(nb)));
             line(buf);
@@ -2301,7 +2354,7 @@ static int printed_uns(OutState* O, u32 v, u32 depth) {
             return 0;                                           // int
         case P_UDIV: case P_UREM: return 1;                     // operands cast to unsigned as needed
         case P_SDIV: case P_SREM: case P_SAR: return 0;
-        case P_SHR: return 1;
+        case P_SHR: return is_java_vm(O->f) ? 0 : 1;
         case P_SHL: {
             if (d.size < 4) return 0;
             const int l = printed_uns(O, s[0], depth + 1);
@@ -2328,7 +2381,7 @@ static int printed_uns(OutState* O, u32 v, u32 depth) {
             snprintf(t, sizeof(t), "%s", O->names.data + O->vars.data[pv].tytext);
             size_t n = strlen(t);
             while (n && (t[n - 1] == '*' || t[n - 1] == ' ')) t[--n] = 0;
-            const int k = int_type_text(t);
+            const int k = int_type_text(O->f, t);
             return k == (int)d.size ? 0 : k == -(int)d.size ? 1 : -1;
         }
         case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: {
@@ -2436,7 +2489,7 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
                 tok(O, DTK_PUNCT, "]");
             } else {
                 tok(O, DTK_PUNCT, "((");
-                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_TYPE, byte_type_for(O->f));
                 tok(O, DTK_PUNCT, " *)&");
                 tok(O, DTK_VAR, var_name(O, enc), enc);
                 sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
@@ -2445,14 +2498,14 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
             }
             return;
         }
-        // inside a bytecode variable whose address is taken (collect_escaped): ((char *)&x + n)
+        // inside a bytecode variable whose address is taken (collect_escaped): ((byte *)&x + n)
         const auto* vmi = O->f->vm;
         if (vmi && vmi->esc_stride && off < 0)
             for (u32 i = 0; i < O->vars.count; ++i) {
                 const OutVar& ev = O->vars.data[i];
                 if (ev.kind != VK_ESC || off <= ev.off || off >= ev.off + (i64)vmi->esc_stride) continue;
                 tok(O, DTK_PUNCT, "((");
-                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_TYPE, byte_type_for(O->f));
                 tok(O, DTK_PUNCT, " *)&");
                 tok(O, DTK_VAR, var_name(O, i), i);
                 sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
@@ -2842,7 +2895,7 @@ static void elem_types(OutState* O) {
     for (u32 i = 0; i < O->vars.count; ++i) {
         if (bad.data[i] || !size.data[i]) continue;
         const u32 z = size.data[i];
-        const char* t = isf.data[i] ? (z == 4 ? "float" : z == 8 ? "double" : nullptr) : (z <= 8 ? int_type(z, uns.data[i]) : nullptr);
+        const char* t = isf.data[i] ? (z == 4 ? "float" : z == 8 ? "double" : nullptr) : (z <= 8 ? int_type_for(O->f, z, uns.data[i]) : nullptr);
         if (!t) continue;
         char buf[40];
         sfmt(buf, sizeof(buf), "%s *", t);
@@ -2949,7 +3002,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
             }
             if (!ev.arr && size == 1 && !isf && !uns && !as_ty) {
                 tok(O, DTK_PUNCT, "*((");
-                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_TYPE, int_type_for(O->f, 1, false));
                 tok(O, DTK_PUNCT, " *)&");
                 tok(O, DTK_VAR, var_name(O, enc), enc);
                 sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
@@ -2970,7 +3023,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
                 tok(O, DTK_PUNCT, ")");
             } else {
                 tok(O, DTK_PUNCT, ptr_ty ? "*)((" : " *)((");
-                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_TYPE, byte_type_for(O->f));
                 tok(O, DTK_PUNCT, " *)&");
                 tok(O, DTK_VAR, var_name(O, enc), enc);
                 sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
@@ -2995,7 +3048,7 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
             return;
         }
     }
-    const char* ty = as_ty ? as_ty : type_name(size, isf, uns);
+    const char* ty = as_ty ? as_ty : type_name(O->f, size, isf, uns);
     // *(T *)*(__int64 *)p: the inner load is a pointer to T, `**(T **)p`
     if (fold_on(O, DFO_INDEX) && strcmp(ty, "_UNKNOWN") && is_ssa(O, addr) && O->inl.data[addr] && !O->isf.data[addr] &&
         !has_call(O, addr)) {
@@ -3050,7 +3103,7 @@ static void addr_arg(OutState* O, u32 addr, u32 size) {
     ex(O, addr, PR_UNARY);
 }
 
-static const char* bin_op(u16 k, int* prec) {
+static const char* bin_op(const OutState* O, u16 k, int* prec) {
     switch (k) {
         case P_ADD: case P_FADD: *prec = PR_ADD; return "+";
         case P_SUB: case P_FSUB: *prec = PR_ADD; return "-";
@@ -3061,7 +3114,8 @@ static const char* bin_op(u16 k, int* prec) {
         case P_OR: *prec = PR_BOR; return "|";
         case P_XOR: *prec = PR_BXOR; return "^";
         case P_SHL: *prec = PR_SHIFT; return "<<";
-        case P_SHR: case P_SAR: *prec = PR_SHIFT; return ">>";
+        case P_SHR: *prec = PR_SHIFT; return is_java_vm(O->f) ? ">>>" : ">>";
+        case P_SAR: *prec = PR_SHIFT; return ">>";
         case P_EQ: case P_FEQ: *prec = PR_EQ; return "==";
         case P_NE: case P_FNE: *prec = PR_EQ; return "!=";
         case P_ULT: case P_SLT: case P_FLT: *prec = PR_REL; return "<";
@@ -3074,11 +3128,11 @@ static const char* bin_op(u16 k, int* prec) {
     }
 }
 
-static u8 want_of(u16 k, bool left) {
+static u8 want_of(const OutState* O, u16 k, bool left) {
     switch (k) {
         case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_UDIV: case P_UREM: return W_UNSIGNED;
         case P_SLT: case P_SLE: case P_SGT: case P_SGE: case P_SDIV: case P_SREM: return W_SIGNED;
-        case P_SHR: return left ? W_UNSIGNED : W_ANY;
+        case P_SHR: return left && !is_java_vm(O->f) ? W_UNSIGNED : W_ANY;
         case P_SAR: return left ? W_SIGNED : W_ANY;
         default: return W_ANY;
     }
@@ -3087,7 +3141,7 @@ static u8 want_of(u16 k, bool left) {
 // want_of for the constant operand b of `a op b`: a mask on a flag word (local_roles) prints as bits.
 static u8 want_right(OutState* O, const PirOp& op, u32 a, u32 b) {
     if ((op.kind != P_AND && op.kind != P_OR && op.kind != P_XOR) || !pir_is_int(O->f, b) || !fold_on(O, DFO_NAMES))
-        return want_of(op.kind, false);
+        return want_of(O, op.kind, false);
     return flag_mask(op.kind, O->f->vals.data[b].c, op.size) && flagish(O, a, 2) ? W_BITS : W_ANY;
 }
 
@@ -3467,7 +3521,8 @@ static void typed_vm_arg(OutState* O, u32 v, char letter) {
     if (letter != 'C') { ex(O, v, PR_ASSIGN); return; }
     if (char_lit(O, v)) return;
     const u32 var = var_of(O, v);
-    if (var != NONE && O->vars.data[var].tytext != NONE && !strcmp(O->names.data + O->vars.data[var].tytext, "wchar_t")) {
+    const char* char_ty = is_java_vm(f) || is_cil_vm(f) ? "char" : "wchar_t";
+    if (var != NONE && O->vars.data[var].tytext != NONE && !strcmp(O->names.data + O->vars.data[var].tytext, char_ty)) {
         ex(O, v, PR_ASSIGN);
         return;
     }
@@ -3475,13 +3530,13 @@ static void typed_vm_arg(OutState* O, u32 v, char letter) {
         const PirOp* d = pir_def(f, v);
         char t[16];
         if (d && d->kind == P_CALLOUT && f->vm->insn_name(f, f->ops.data[f->vals.data[d->src[0]].def].addr, VIN_VTYPE, t, sizeof(t)) &&
-            !strcmp(t, "wchar_t")) {
+            !strcmp(t, char_ty)) {
             ex(O, v, PR_ASSIGN);
             return;
         }
     }
     tok(O, DTK_PUNCT, "(");
-    tok(O, DTK_TYPE, "wchar_t");
+    tok(O, DTK_TYPE, char_ty);
     tok(O, DTK_PUNCT, ")");
     ex(O, v, PR_UNARY);
 }
@@ -3561,6 +3616,30 @@ static void vm_call_expr(OutState* O, u32 call, int ctx) {
     for (u32 i = first; i < op.nsrc; ++i) nargs += s[i] != NONE && !is_mem(O, s[i]);
     char mn[160];
     const bool named = vm_name(O, op, VIN_MEMBER, mn, sizeof(mn));
+    // constructor chain call on `this` (`this.init(...)` / `this.ctor(...)`) -> `super(...)` / `base(...)` / `this(...)`
+    if (inst && named && (!strcmp(mn, "init") || !strcmp(mn, "ctor")) && O->f->vm && O->f->vm->managed) {
+        const u32 rv = plain_var(O, s[2]);
+        if (rv != NONE && !strcmp(var_name(O, rv), "this")) {
+            char owner[160] = "", self[160] = "";
+            vm_name(O, op, VIN_OWNER, owner, sizeof(owner));
+            const VmModule* mod = O->f->prog->img.vm;
+            const u32 vmm = mod ? vm_method_starting(mod, O->f->an->funcs[O->f->func].start) : VM_NONE;
+            if (vmm != VM_NONE && mod->methods[vmm].type < mod->type_count) {
+                char full[256];
+                vm_type_display(mod, mod->methods[vmm].type, full, sizeof(full));
+                const char* last = strrchr(full, '.');
+                const char* sn = last ? last + 1 : full;
+                const char* bt = is_cil_vm(O->f) ? strchr(sn, '`') : nullptr;
+                sfmt(self, sizeof(self), "%.*s", bt ? (int)(bt - sn) : (int)strlen(sn), sn);
+            }
+            const bool same = owner[0] && self[0] && !strcmp(owner, self);
+            u64 va = 0;
+            const Rva rva = pir_is_int(O->f, s[0]) && const_va(O, s[0], &va) ? image_rva(&O->f->prog->img, va) : RVA_NONE;
+            tok(O, DTK_KEYWORD, same ? "this" : is_cil_vm(O->f) ? "base" : "super", rva, op.addr);
+            vm_args(O, op, first);
+            return;
+        }
+    }
     // accessor kind: 1 get, 2 set, 3 add, 4 remove; indexer when the property is Item
     u8 acc = 0;
     if (named && fold_on(O, DFO_COMPOUND)) {
@@ -3645,7 +3724,7 @@ static void vm_obj_expr(OutState* O, u32 oi, int ctx) {
         case P_ALEN:
             ex(O, s[0], PR_PRIMARY);
             tok(O, DTK_PUNCT, ".");
-            tok(O, DTK_VAR, "Length");
+            tok(O, DTK_VAR, is_java_vm(O->f) ? "length" : "Length");
             return;
         case P_CAST: case P_UNBOX: case P_BOX: {
             const bool p = ctx < PR_UNARY;
@@ -3886,7 +3965,7 @@ static int plain_int_sign(OutState* O, u32 a) {
     const OutVar& v = O->vars.data[var];
     if (v.isf || v.strct != NONE || v.arr || v.size != vsz(O, a) || v.size > 8 || (var < O->elem.count && O->elem.data[var])) return -1;
     if (v.tytext != NONE) {
-        const int k = int_type_text(O->names.data + v.tytext);
+        const int k = int_type_text(O->f, O->names.data + v.tytext);
         return k && (u32)(k < 0 ? -k : k) == v.size ? k < 0 : -1;
     }
     return v.uns != 0;
@@ -3942,7 +4021,7 @@ static const char* ptr_type_text(OutState* O, u32 var) {
 static bool widening_assign(OutState* O, u32 var, u32 a, bool zext) {
     const OutVar& v = O->vars.data[var];
     if (!fold_on(O, DFO_CONST) || v.isf || v.strct != NONE || v.size > 8 || (var < O->elem.count && O->elem.data[var])) return false;
-    if (v.tytext != NONE && !int_type_text(O->names.data + v.tytext)) return false;
+    if (v.tytext != NONE && !int_type_text(O->f, O->names.data + v.tytext)) return false;
     if (plain_int_sign(O, a) < 0) return false;
     ex(O, a, PR_ASSIGN, zext ? W_UNSIGNED : W_SIGNED);         // (unsigned int)n when n is an int
     return true;
@@ -4141,7 +4220,7 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
     const u32 a = op.nsrc > 0 ? s[0] : NONE, b = op.nsrc > 1 ? s[1] : NONE;
     const bool isf = op.dst != NONE && op.dst < O->nvals && O->isf.data[op.dst];
     int prec;
-    if (const char* o = bin_op(op.kind, &prec)) {
+    if (const char* o = bin_op(O, op.kind, &prec)) {
         if (excluded_values(O, op, ctx)) return;
         if ((op.kind == P_ADD || op.kind == P_SUB) && ptr_offset(O, op, ctx)) return;
         // x + -c -> x - c
@@ -4152,7 +4231,7 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             const u32 av = var_of(O, a);
             if ((av != NONE && (O->vars.data[av].strct != NONE || elem_of(O, av) > 1)) || wide_stack_addr(O, a)) {
                 tok(O, DTK_PUNCT, "(");                     // byte offset from a typed pointer
-                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_TYPE, byte_type_for(O->f));
                 tok(O, DTK_PUNCT, " *)");
             }
             ex(O, a, prec);
@@ -4160,6 +4239,21 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             tokf(O, DTK_NUMBER, NONE, "%lld", (long long)-pir_sext(f->vals.data[b].c, f->vals.data[b].size));
             close(O, p);
             return;
+        }
+        // Java `a instanceof T == 0` -> `!(a instanceof T)`, `a instanceof T != 0` -> `a instanceof T`
+        if (fold_on(O, DFO_BOOL) && (op.kind == P_EQ || op.kind == P_NE) && pir_is_int(f, b) && !f->vals.data[b].c) {
+            const PirOp* ad = is_ssa(O, a) && O->inl.data[a] ? pir_def(f, a) : nullptr;
+            if (ad && ad->kind == P_INSTOF && ad->aux == 1) {
+                if (op.kind == P_NE) { ex(O, a, ctx); return; }
+                const bool p = PR_UNARY > ctx;
+                open(O, p);
+                tok(O, DTK_PUNCT, "!");
+                tok(O, DTK_PUNCT, "(");
+                ex(O, a, PR_ASSIGN);
+                tok(O, DTK_PUNCT, ")");
+                close(O, p);
+                return;
+            }
         }
         // b != 0 of something that is already a truth value (a comparison, && / ||, !): itself
         if (fold_on(O, DFO_BOOL) && op.kind == P_NE && pir_is_int(f, b) && !f->vals.data[b].c) {
@@ -4181,10 +4275,10 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             ((var_of(O, a) != NONE && (O->vars.data[var_of(O, a)].strct != NONE || elem_of(O, var_of(O, a)) > 1)) ||
              wide_stack_addr(O, a))) {
             tok(O, DTK_PUNCT, "(");
-            tok(O, DTK_TYPE, "char");
+            tok(O, DTK_TYPE, byte_type_for(O->f));
             tok(O, DTK_PUNCT, " *)");
         }
-        if (!float_bits_operand(O, op, a, want_of(op.kind, true))) ex(O, a, prec, want_of(op.kind, true));
+        if (!float_bits_operand(O, op, a, want_of(O, op.kind, true))) ex(O, a, prec, want_of(O, op.kind, true));
         sp(O);
         tok(O, DTK_PUNCT, o);
         sp(O);
@@ -4417,8 +4511,9 @@ static bool has_call(OutState* O, u32 v) {
 static bool ref_type_text(const OutState* O, u32 tytext) {
     if (!O->f->vm || !O->f->vm->managed || tytext == NONE) return false;
     const char* t = O->names.data + tytext;
-    if (!t[0] || int_type_text(t)) return false;
-    static const char* const PRIM[] = { "float", "double", "bool", "wchar_t", "__int64", "void" };
+    if (!t[0] || int_type_text(O->f, t)) return false;
+    static const char* const PRIM[] = { "float", "double", "bool", "boolean", "char", "wchar_t", "byte", "sbyte",
+                                        "short", "ushort", "int", "uint", "long", "ulong", "__int64", "nint", "nuint", "void" };
     for (const char* p : PRIM) if (!strcmp(t, p)) return false;
     return true;
 }
@@ -4507,7 +4602,7 @@ static bool compound(OutState* O, u32 n, u32 var, const PirOp& d) {
     PirFunc* f = O->f;
     if (!fold_on(O, DFO_COMPOUND) || d.nsrc < 2) return false;
     int prec;
-    const char* o = bin_op(d.kind, &prec);
+    const char* o = bin_op(O, d.kind, &prec);
     if (!o || prec >= PR_REL) return false;
     const OutVar& ov = O->vars.data[var];
     const u32* s = pir_srcs(f, &d);
@@ -4536,7 +4631,7 @@ static bool compound(OutState* O, u32 n, u32 var, const PirOp& d) {
     else if (comm && plain_var(O, s[1]) == var) other = s[0];
     else return false;
     if (other == NONE) return false;
-    const u8 wl = want_of(d.kind, true);
+    const u8 wl = want_of(O, d.kind, true);
     if (wl != W_ANY && (wl == W_UNSIGNED) != (ov.uns != 0)) return false;
     CNode* c = &O->T.nodes.data[n];
     run_of(O, n, 0, [&] { var_tok(O, var); });
@@ -4559,7 +4654,7 @@ static bool compound(OutState* O, u32 n, u32 var, const PirOp& d) {
     char buf[8];
     sfmt(buf, sizeof(buf), "%s=", o);
     run_of(O, n, 1, [&] { sp(O); tok(O, DTK_PUNCT, buf); sp(O); });
-    run_of(O, n, 2, [&] { ex(O, other, PR_ASSIGN, other == s[1] ? want_right(O, d, s[0], other) : want_of(d.kind, false)); });
+    run_of(O, n, 2, [&] { ex(O, other, PR_ASSIGN, other == s[1] ? want_right(O, d, s[0], other) : want_of(O, d.kind, false)); });
     return true;
 }
 
@@ -4580,7 +4675,7 @@ static bool store_compound(OutState* O, u32 n, const PirOp& st) {
     if (!fold_on(O, DFO_COMPOUND) || st.aux || !is_ssa(O, s[1]) || !O->inl.data[s[1]]) return false;
     const PirOp* d = pir_def(f, s[1]);
     int prec;
-    const char* o = d ? bin_op(d->kind, &prec) : nullptr;
+    const char* o = d ? bin_op(O, d->kind, &prec) : nullptr;
     if (!o || prec >= PR_REL || d->nsrc < 2 || pir_is_float_op(d->kind) || d->size != st.size) return false;
     const u32* ds = pir_srcs(f, d);
     auto same_load = [&](u32 v) {
@@ -4595,7 +4690,7 @@ static bool store_compound(OutState* O, u32 n, const PirOp& st) {
     if (same_load(ds[0])) other = ds[1];
     else if (comm && same_load(ds[1])) other = ds[0];
     else return false;
-    const u8 wl = want_of(d->kind, true);
+    const u8 wl = want_of(O, d->kind, true);
     if (wl != W_ANY && (wl == W_UNSIGNED) != (O->sign.data[s[1]] < 0)) return false;
     // ++ / -- unless the lvalue is a dereference (`*p++` would increment p)
     const u32 lhs = O->T.nodes.data[n].e[0];
@@ -4611,7 +4706,7 @@ static bool store_compound(OutState* O, u32 n, const PirOp& st) {
     char buf[8];
     sfmt(buf, sizeof(buf), "%s=", o);
     run_of(O, n, 1, [&] { sp(O); tok(O, DTK_PUNCT, buf); sp(O); });
-    run_of(O, n, 2, [&] { ex(O, other, PR_ASSIGN, want_of(d->kind, false)); });
+    run_of(O, n, 2, [&] { ex(O, other, PR_ASSIGN, want_of(O, d->kind, false)); });
     return true;
 }
 
@@ -4871,6 +4966,10 @@ static int const_branch(const OutState* O, u32 b) { return O->cbranch.data[b]; }
 // The returned value; a constant at the width and signedness of the declared return type.
 static void ret_value(OutState* O, u32 v) {
     if (O->ret_ref && pir_is_int(O->f, v) && !O->f->vals.data[v].c) { tok(O, DTK_KEYWORD, "null"); return; }   // (Dalvik 0)
+    if (O->ret_bool && pir_is_int(O->f, v) && O->f->vals.data[v].c <= 1) {
+        tok(O, DTK_KEYWORD, O->f->vals.data[v].c ? "true" : "false");
+        return;
+    }
     if (O->ret_bytes && pir_is_int(O->f, v) && !(v < O->nvals && O->isf.data[v])) {
         const_tok(O, v, O->ret_uns ? W_UNSIGNED : W_ANY, false, O->ret_bytes);
         return;
@@ -5331,6 +5430,7 @@ static void header_toks(OutState* O) {
     const u8 rk = f->ret_kind;
     O->ret_bytes = 0;
     O->ret_ref = 0;
+    O->ret_bool = 0;
     if (rk == RET_VOID || rk == RET_UNKNOWN) tok(O, DTK_TYPE, "void");
     else if (rk == RET_FLOAT || rk == RET_X87) type_tok(O, f->ret_size ? f->ret_size : 8, true, false);
     else {
@@ -5349,10 +5449,12 @@ static void header_toks(OutState* O) {
         if (f->vm && decomp_proto(O->dc, f->an->funcs[f->func].start, &own) && own.ret_type[0]) rt = own.ret_type;
         if (rt[0] && (!strchr(rt, '*') || rs == f->ptr)) {
             tok(O, DTK_TYPE, rt);
-            const int k = int_type_text(rt);
+            const int k = int_type_text(f, rt);
             if (k) { O->ret_bytes = (u32)(k < 0 ? -k : k); O->ret_uns = k < 0; }
+            O->ret_bool = f->vm && f->vm->managed && (!strcmp(rt, "boolean") || !strcmp(rt, "bool"));
             O->ret_ref = !k && f->vm && f->vm->managed && strcmp(rt, "float") && strcmp(rt, "double") && strcmp(rt, "bool") &&
-                         strcmp(rt, "wchar_t") && strcmp(rt, "__int64");
+                         strcmp(rt, "boolean") && strcmp(rt, "char") && strcmp(rt, "wchar_t") && strcmp(rt, "__int64") &&
+                         strcmp(rt, "long") && strcmp(rt, "ulong") && strcmp(rt, "nint") && strcmp(rt, "nuint");
         } else {
             type_tok(O, rs, false, votes < 0);
             if (rs <= 8) { O->ret_bytes = rs; O->ret_uns = votes < 0; }
@@ -5362,13 +5464,15 @@ static void header_toks(OutState* O) {
     if (f->cc->name[0]) { tok(O, DTK_KEYWORD, f->cc->name); sp(O); }
     tok(O, DTK_FUNC, name, f->an->funcs[f->func].start);
     tok(O, DTK_PUNCT, "(");
-    for (u32 i = 0; i < O->nparams; ++i) {
-        if (i) { tok(O, DTK_PUNCT, ","); sp(O); }
+    const bool managed = f->vm && f->vm->managed;
+    const u32 p0 = managed && O->nparams && !strcmp(var_name(O, O->param_var[0]), "this") ? 1u : 0u;
+    for (u32 i = p0; i < O->nparams; ++i) {
+        if (i > p0) { tok(O, DTK_PUNCT, ","); sp(O); }
         var_type_tok(O, O->param_var[i]);
         sp(O);
         tok(O, DTK_PARAM, var_name(O, O->param_var[i]), O->param_var[i]);
     }
-    if (!O->nparams) tok(O, DTK_TYPE, "void");
+    if (!O->nparams && !managed) tok(O, DTK_TYPE, "void");
     tok(O, DTK_PUNCT, ")");
 }
 
@@ -5424,7 +5528,7 @@ static void tree_vars(OutState* O) {
         cv->flags = v.kind == VK_PARAM ? CVF_PARAM : (v.kind == VK_ESC || v.arr) ? CVF_TOP : 0;
         if (v.predecl) cv->flags |= CVF_PREDECL;
         u32 m = ct_mark(T);
-        if (v.arr) tok(O, DTK_TYPE, "char");
+        if (v.arr) tok(O, DTK_TYPE, byte_type_for(O->f));
         else var_type_tok(O, i);
         T->vars.data[i].type = ct_run(T, m);
         m = ct_mark(T);
@@ -7567,7 +7671,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
     // a variable declared with an integer type text (prototype) has that type's signedness for casts and constants
     for (u32 i = 0; i < O->vars.count; ++i) {
         OutVar& v = O->vars.data[i];
-        const int k = v.tytext != NONE ? int_type_text(O->names.data + v.tytext) : 0;
+        const int k = v.tytext != NONE ? int_type_text(O->f, O->names.data + v.tytext) : 0;
         if (k && (u32)(k < 0 ? -k : k) == v.size) v.uns = k < 0;
     }
     // emission order: blocks by index (address order), stubs last

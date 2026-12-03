@@ -144,7 +144,7 @@ struct VeNode {
     f64 fnum;
 };
 
-enum VeOp : u8 { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_SHL, OP_SHR, OP_AND, OP_OR, OP_XOR, OP_EQ, OP_NE, OP_LT,
+enum VeOp : u8 { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_SHL, OP_SHR, OP_USHR, OP_AND, OP_OR, OP_XOR, OP_EQ, OP_NE, OP_LT,
                  OP_LE, OP_GT, OP_GE, OP_SET };
 
 struct VeTok {
@@ -304,6 +304,26 @@ u32 type_parse(VeCtx* X, const char* text) {
         return type_add(X, t);
     }
     if (p[0] == 'c' && !strncmp(p, "const ", 6)) return type_parse(X, p + 6);
+    if (java_vm(X) || X->isa == ISA_CIL) {
+        static const VePrim JPRIMS[] = {
+            { "boolean", TY_INT, 8, 1 }, { "byte", TY_INT, 8, 0 }, { "char", TY_INT, 16, 1 }, { "long", TY_INT, 64, 0 },
+        };
+        static const VePrim CPRIMS[] = {
+            { "sbyte", TY_INT, 8, 0 }, { "byte", TY_INT, 8, 1 }, { "char", TY_INT, 16, 1 }, { "ushort", TY_INT, 16, 1 },
+            { "uint", TY_INT, 32, 1 }, { "long", TY_INT, 64, 0 }, { "ulong", TY_INT, 64, 1 }, { "nint", TY_INT, 64, 0 },
+            { "nuint", TY_INT, 64, 1 },
+        };
+        const VePrim* tab = java_vm(X) ? JPRIMS : CPRIMS;
+        const u32 tn = java_vm(X) ? ARRAY_COUNT(JPRIMS) : ARRAY_COUNT(CPRIMS);
+        for (u32 i = 0; i < tn; ++i)
+            if (!strcmp(tab[i].name, p)) {
+                t.k = tab[i].k;
+                t.bits = tab[i].bits;
+                t.uns = tab[i].uns;
+                t.size = tab[i].bits / 8;
+                return type_add(X, t);
+            }
+    }
     for (const VePrim& pr : PRIMS)
         if (!strcmp(pr.name, p)) {
             t.k = pr.k;
@@ -660,11 +680,11 @@ struct VeBinOp {
 const VeBinOp BINOPS[] = {
     { "||", 1, 0xFE }, { "&&", 2, 0xFD }, { "|", 3, OP_OR }, { "^", 4, OP_XOR }, { "&", 5, OP_AND }, { "==", 6, OP_EQ },
     { "!=", 6, OP_NE }, { "<", 7, OP_LT }, { "<=", 7, OP_LE }, { ">", 7, OP_GT }, { ">=", 7, OP_GE }, { "<<", 8, OP_SHL },
-    { ">>", 8, OP_SHR }, { "+", 9, OP_ADD }, { "-", 9, OP_SUB }, { "*", 10, OP_MUL }, { "/", 10, OP_DIV }, { "%", 10, OP_REM },
+    { ">>", 8, OP_SHR }, { ">>>", 8, OP_USHR }, { "+", 9, OP_ADD }, { "-", 9, OP_SUB }, { "*", 10, OP_MUL }, { "/", 10, OP_DIV }, { "%", 10, OP_REM },
 };
 const VeBinOp ASSIGNOPS[] = {
     { "=", 0, OP_SET }, { "+=", 0, OP_ADD }, { "-=", 0, OP_SUB }, { "*=", 0, OP_MUL }, { "/=", 0, OP_DIV },
-    { "%=", 0, OP_REM }, { "<<=", 0, OP_SHL }, { ">>=", 0, OP_SHR }, { "&=", 0, OP_AND }, { "|=", 0, OP_OR }, { "^=", 0, OP_XOR },
+    { "%=", 0, OP_REM }, { "<<=", 0, OP_SHL }, { ">>=", 0, OP_SHR }, { ">>>=", 0, OP_USHR }, { "&=", 0, OP_AND }, { "|=", 0, OP_OR }, { "^=", 0, OP_XOR },
 };
 
 u32 parse_args(VeParser* P) {          // after '(' ... ')': first argument node (linked by next)
@@ -782,8 +802,33 @@ u32 parse_primary(VeParser* P) {
     if (t->kind == DTK_KEYWORD) {
         if (is(t, "null")) { ++P->pos; return node(P, E_NULL); }
         if (is(t, "true") || is(t, "false")) { const u32 n = node(P, E_NUM); N(X, n).num = is(t, "true"); N(X, n).op = 3; ++P->pos; return n; }
-        if (is(t, "super") || is(t, "base")) { ++P->pos; return node(P, E_SUPER); }
-        if (is(t, "this")) { const u32 n = node(P, E_VAR); N(X, n).num = local_get(P->fn, "this", 0); ++P->pos; return n; }
+        if (is(t, "super") || is(t, "base")) {
+            const u32 tok = P->pos++;
+            const u32 sn = node(P, E_SUPER);
+            if (at(P, "(")) {
+                ++P->pos;
+                const u32 n = node(P, E_CALL);
+                N(X, n).tok = tok;
+                N(X, n).a = sn;
+                N(X, n).first = parse_args(P);
+                return n;
+            }
+            return sn;
+        }
+        if (is(t, "this")) {
+            const u32 tok = P->pos++;
+            const u32 tn = node(P, E_VAR);
+            N(X, tn).num = local_get(P->fn, "this", 0);
+            if (at(P, "(")) {
+                ++P->pos;
+                const u32 n = node(P, E_CALL);
+                N(X, n).tok = tok;
+                N(X, n).a = tn;
+                N(X, n).first = parse_args(P);
+                return n;
+            }
+            return tn;
+        }
         if (is(t, "new")) {
             ++P->pos;
             const u32 n = node(P, E_NEW);
@@ -1289,7 +1334,7 @@ VeFunc* get_func(VeCtx* X, u32 f) {
             continue;
         }
         // punctuation tokens may hold several C tokens (" *)", ");", "[64];", ";;"): split them
-        static const char* const PUNCTS[] = { ">>=", "<<=", "...", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
+        static const char* const PUNCTS[] = { ">>>=", ">>>", ">>=", "<<=", "...", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
                                               "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=" };
         for (const char* p = X->out.pool.data + t.text; *p;) {
             if (*p == ' ') { ++p; continue; }
@@ -1322,6 +1367,24 @@ VeFunc* get_func(VeCtx* X, u32 f) {
     while (!P.bad && pk(&P)->kind != DTK_FUNC && P.pos < fn->toks.count) ++P.pos;   // calling convention words
     ++P.pos;
     expect(&P, "(");
+    // managed instance methods omit `this` from the printed parameter list; restore it as param 0 for evaluation
+    if (X->m && (java_vm(X) || X->isa == ISA_CIL)) {
+        const u32 vmm = vm_method_starting(X->m, X->l->a.funcs[f].start);
+        if (vmm != VM_NONE) {
+            const u32 fl = X->m->methods[vmm].flags;
+            const bool is_static = X->isa == ISA_CIL ? (fl & 0x0010u) != 0 : (fl & 0x0008u) != 0;
+            if (!is_static && !(pk(&P)->kind == DTK_TYPE && is(pk(&P, 1), "this"))) {
+                u32 tty = 0;
+                if (X->m->methods[vmm].type < X->m->type_count) {
+                    char tb[128];
+                    vm_type_display(X->m, X->m->methods[vmm].type, tb, sizeof(tb));
+                    tty = type_parse(X, short_name(tb));
+                }
+                local_get(fn, "this", tty);
+                ++fn->nparams;
+            }
+        }
+    }
     if (at(&P, "void") && at(&P, ")", 1)) P.pos += 2;
     else if (!at(&P, ")")) {
         for (;;) {
@@ -1802,13 +1865,14 @@ VeVal arith(VeCtx* X, u8 op, VeVal a, VeVal b) {
         r.ptr = p.ptr;
         return r;
     }
-    const bool shift = op == OP_SHL || op == OP_SHR;
+    const bool shift = op == OP_SHL || op == OP_SHR || op == OP_USHR;
     if (shift) {                                                  // the left operand's type; count masked (PIR semantics)
         VeVal l = a;
         if (!l.bits) l = vint(l.i, b.bits > 32 ? 64 : 32);
         if (l.bits < 32) l = vint(l.i, 32);
         const u32 c = (u32)b.i & (l.bits == 64 ? 63 : 31);
         if (op == OP_SHL) return vint((i64)((u64)l.i << c), l.bits, l.uns);
+        if (op == OP_USHR) return vint((i64)((l.bits == 64 ? (u64)l.i : (u64)(u32)l.i) >> c), l.bits, false);
         if (l.uns) return vint((i64)((l.bits == 64 ? (u64)l.i : (u64)(u32)l.i) >> c), l.bits, true);
         return vint(l.i >> c, l.bits, false);
     }
@@ -4297,7 +4361,10 @@ VeVal do_call(VeCtx* X, u32 n) {
     VeArgs c = {};
     c.owner = "";
     const VeTok* nt = &fn->toks.data[e.tok];
-    c.name = nt->kind == DTK_FUNC ? nt->text : "";
+    c.name = nt->kind == DTK_FUNC ? nt->text
+           : nt->kind == DTK_KEYWORD && (is(nt, "super") || is(nt, "base") || is(nt, "this"))
+                 ? (X->isa == ISA_CIL ? "ctor" : "init")
+                 : "";
     // receiver / owner
     bool is_static = true;
     bool is_super = false;
@@ -4620,7 +4687,7 @@ VeVal eval(VeCtx* X, u32 n) {
                     if (ov.k == VK_ADDR && ov.uns == VA_CELL) ov = X->cells.data[ov.i];
                     VeObj* ob = obj(X, ov);
                     if (ov.k == VK_REF && !ob) return throw_new(X, "NullPointerException"), VeVal{};
-                    if (ob && !strcmp(mt.text, "Length") && ob->kind == OB_ARR) return vint(ob->items.count, 32);
+                    if (ob && (!strcmp(mt.text, "Length") || !strcmp(mt.text, "length")) && ob->kind == OB_ARR) return vint(ob->items.count, 32);
                     if (mt.kind == DTK_FUNC) return accessor(X, ov, "", "get_", mt.text, mt.ref, nullptr, 0);
                     if (ob && ob->kind != OB_OBJ) {
                         VeArgs c = {};

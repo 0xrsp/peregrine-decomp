@@ -11,6 +11,7 @@
 #include "app/ui.h"
 #include "app/views.h"
 #include "core/timer.h"
+#include "decomp/class_fmt.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <math.h>
@@ -341,14 +342,24 @@ void listing_view_draw(u32 inst) {
     ListingIndex* ix = s->lix;
     Nav* nv = &d->nav[inst];
     const ListingFormat fmt = format_opts();
-    // Toolbar: disassembly / C.
+    // Toolbar: language-aware disassembly / decompiler mode switch.
+    const ViewLangInfo* li = view_lang_info(view_lang_program(&s->prog));
+    if (!li->has_decomp && nv->c_mode) nv->c_mode = false;
     {
-        static const char* const views[2] = { "Disassembly", "C" };
-        u32 view = nv->c_mode ? 1 : 0;
-        if (theme_segmented("##view", views, 2, &view)) user_toggle_c(nv);
-        char keys[48], tip[96];
-        snprintf(tip, sizeof(tip), "Disassembly or decompiled C (%s)", cmd_keys(CMD_LISTING_C, keys, sizeof(keys)));
-        theme_help(tip);
+        char keys[48], tip[128];
+        if (li->has_decomp) {
+            const char* const views[2] = { li->disasm_name, li->decomp_name };
+            u32 view = nv->c_mode ? 1 : 0;
+            if (theme_segmented("##view", views, 2, &view)) user_toggle_c(nv);
+            snprintf(tip, sizeof(tip), "%s or decompiled %s (%s)", li->disasm_name, li->decomp_name, cmd_keys(CMD_LISTING_C, keys, sizeof(keys)));
+            theme_help(tip);
+        } else {
+            const char* const views[1] = { li->disasm_name };
+            u32 view = 0;
+            theme_segmented("##view", views, 1, &view);
+            snprintf(tip, sizeof(tip), "%s (disassembly only; no decompiler for this format)", li->disasm_name);
+            theme_help(tip);
+        }
         if (session_is_preview(s)) {
             ImGui::SameLine(0.0f, ImGui::GetFontSize());
             const char* note = s->gen->preview_stage == APV_ROUND1 ? "round 1, xrefs/strings pending" : "finishing late passes";
@@ -649,12 +660,19 @@ static void toggle_c(Nav* nv) {
 // The user's choice (toolbar, Ctrl+F5): what listings open as from now on. Switches made for them (a find match in C)
 // don't change it.
 static void user_toggle_c(Nav* nv) {
+    const Session* s = ui_ses();
+    if (s && s->loaded && !nv->c_mode && !view_lang_info(view_lang_program(&s->prog))->has_decomp) {
+        ui_status("Decompiler view is not available for %s.", view_lang_info(view_lang_program(&s->prog))->disasm_name);
+        return;
+    }
     toggle_c(nv);
     g_settings.listing_c = nv->c_mode;
     settings_dirty();
 }
 
 void listing_view_set_c(Nav* nv, bool c) {
+    const Session* s = ui_ses();
+    if (c && s && s->loaded && !view_lang_info(view_lang_program(&s->prog))->has_decomp) return;
     if (nv && nv->c_mode != c) toggle_c(nv);
 }
 

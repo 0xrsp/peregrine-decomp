@@ -1202,15 +1202,22 @@ static u8 name_kind(const Analysis* a, Rva rva) {
     return LT_NAME;
 }
 
-// Tokenizes the formatter's Intel-syntax text into `t`, padding the mnemonic to 8 columns.
+static bool is_vm_reg(const char* s, u32 len) {
+    if (len < 2 || len > 4 || (s[0] != 'v' && s[0] != 'p')) return false;
+    for (u32 i = 1; i < len; ++i)
+        if (s[i] < '0' || s[i] > '9') return false;
+    return true;
+}
+
+// Tokenizes an instruction's formatted text into `t`, padding the mnemonic to 8 columns (16 for bytecode).
 static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const ListingFormat* fmt, const char* s, const Captured* cap,
-                          u8 flow) {
+                          u8 flow, bool is_vm) {
     const Analysis* a = ix->an;
     Database* db = (Database*)ix->db;
-    const bool equates = db && !fmt->no_equates && db->tables[UT_EQUATE].count &&
+    const bool equates = !is_vm && db && !fmt->no_equates && db->tables[UT_EQUATE].count &&
                          db_lower_bound(db, UT_EQUATE, insn) < db->tables[UT_EQUATE].count &&
                          db->tables[UT_EQUATE].data[db_lower_bound(db, UT_EQUATE, insn)].rva == insn;
-    const bool stack_vars = db && !fmt->no_equates && (db->tables[UT_STACKVAR].count || db->tables[UT_VARNAME].count);
+    const bool stack_vars = !is_vm && db && !fmt->no_equates && (db->tables[UT_STACKVAR].count || db->tables[UT_VARNAME].count);
     u8 operand = 0;
     int depth = 0;
     const Image* img = &a->prog->img;
@@ -1219,7 +1226,7 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
     // Mnemonic, with prefixes ("rep stosb", "lock xadd").
     while (i < n && s[i] != ' ') ++i;
     u32 m = i;
-    if (is_prefix_word(s, m) && m < n) {
+    if (!is_vm && is_prefix_word(s, m) && m < n) {
         u32 j = m + 1;
         while (j < n && s[j] != ' ') ++j;
         m = j;
@@ -1228,7 +1235,7 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
     put(t, s, m, flow_token(flow));
     i = m;
     while (i < n && s[i] == ' ') ++i;
-    if (i < n) pad_to(t, col + 8);
+    if (i < n) pad_to(t, col + (is_vm ? 16u : 8u));
     while (i < n) {
         const char c = s[i];
         if (c == ' ') { put(t, " ", 1, RAW); ++i; continue; }
@@ -1236,6 +1243,23 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
         else if (c == ']') --depth;
         else if (c == ',' && depth == 0) ++operand;
         const u32 tok_before = t->tok_count;
+        // Inline comments in bytecode disassembly (`// localName` in JVM, `# line N` in Python).
+        if (is_vm && ((c == '/' && i + 1 < n && s[i + 1] == '/') || (c == '#' && i > 0 && s[i - 1] == ' '))) {
+            put(t, s + i, n - i, LT_COMMENT, RVA_NONE);
+            break;
+        }
+        // Quoted string literal inside bytecode operands (ldc "...", ldstr "...", LOAD_CONST ('...')).
+        if (is_vm && (c == '"' || c == '\'')) {
+            u32 j = i + 1;
+            while (j < n && s[j] != c) {
+                if (s[j] == '\\' && j + 1 < n) ++j;
+                ++j;
+            }
+            if (j < n) ++j;
+            put(t, s + i, j - i, LT_STRING, RVA_NONE);
+            i = j;
+            continue;
+        }
         // A name the formatter printed for an address (may contain any characters).
         bool named = false;
         for (u32 k = 0; k < cap->n && !named; ++k) {
@@ -1255,7 +1279,7 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
             memcpy(tmp, s + i, len);
             tmp[len] = 0;
             const u64 v = _strtoui64(tmp, nullptr, 0);
-            Rva ref = image_rva(img, v);
+            Rva ref = is_vm ? RVA_NONE : image_rva(img, v);
             if (ref != RVA_NONE && img->base == 0 && v < 0x100) ref = RVA_NONE;     // small constants in raw images
             char eq[128];
             const char* name = equates ? db_equate_for(db, insn, operand, v, v > 0xFFFFFFFFull ? 8 : 4, eq, sizeof(eq)) : nullptr;
@@ -1276,8 +1300,10 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
         if (ident_char(c)) {
             u32 j = i;
             while (j < n && ident_char(s[j])) ++j;
-            const u8 fam = listing_reg_family(s + i, j - i);
-            put(t, s + i, j - i, fam ? LT_REG : is_keyword(s + i, j - i) ? LT_KEYWORD : LT_NAME, RVA_NONE, fam);
+            const u8 fam = is_vm ? 0 : listing_reg_family(s + i, j - i);
+            const u8 kind = is_vm ? (is_vm_reg(s + i, j - i) ? LT_REG : LT_NAME)
+                                  : (fam ? LT_REG : is_keyword(s + i, j - i) ? LT_KEYWORD : LT_NAME);
+            put(t, s + i, j - i, kind, RVA_NONE, fam);
             if (t->tok_count > tok_before) t->toks[t->tok_count - 1].operand = operand;
             i = j;
             continue;
@@ -1584,7 +1610,8 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             cap.a = a;
             cap.n = 0;
             const u32 left = img->mem_size - r;
-            if (img->isa_range_count && an_is_vm_code(a, r)) {          // bytecode: the ISA table (fmt/vm/isa.h)
+            const bool is_vm = an_is_vm_code(a, r);
+            if (is_vm) {          // bytecode: the ISA table (fmt/vm/isa.h)
                 IsaCtx ic;
                 const u8 isa = isa_ctx_at(img, r, &ic);
                 isa_format_text(&ic, isa, r, buf, sizeof(buf), capture_symbolize, &cap);
@@ -1598,7 +1625,7 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
                 (db->tables[UT_EQUATE].count && db_lower_bound(db, UT_EQUATE, r) < db->tables[UT_EQUATE].count &&
                  db->tables[UT_EQUATE].data[db_lower_bound(db, UT_EQUATE, r)].rva == r) ||
                 db->tables[UT_STACKVAR].count || db->tables[UT_VARNAME].count));
-            if (need_tok) put_insn_text(t, ix, r, fmt, buf, &cap, flow);
+            if (need_tok) put_insn_text(t, ix, r, fmt, buf, &cap, flow, is_vm);
             else put(t, buf, (u32)strlen(buf), RAW);
             const Rva target = i != NONE ? a->insns[i].target : RVA_NONE;
             if (target != RVA_NONE && target < img->mem_size && (a->bytes[target] & BF_STRING)) {

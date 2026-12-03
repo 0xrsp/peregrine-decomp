@@ -118,7 +118,7 @@ bool read_limits(VmReader* r, WasmLimits* out) {
 bool read_const(Ld* l, VmReader* r, ConstVal* out) {
     *out = {};
     u64 st[8];
-    u32 sp = 0;
+    u32 sp = 0, ops = 0;
     bool constant = true, v128 = false;
     u8 kind = WINIT_NONE;
     for (u32 guard = 0; guard < 4096; ++guard) {
@@ -126,13 +126,14 @@ bool read_const(Ld* l, VmReader* r, ConstVal* out) {
         if (!vr_has(r, 1)) return vr_fail(r);
         if (!wasm_decode_op(r->p + r->pos, (u32)(vr_left(r) < 0xFFFFFFFF ? vr_left(r) : 0xFFFFFFFF), &op)) return vr_fail(r);
         r->pos += op.len;
+        if (op.op == 0x0B) {
+            if (constant && sp == 1 && kind == WINIT_CONST) { out->kind = WINIT_CONST; if (!v128) out->v = st[0]; }
+            else if (ops == 1 && (kind == WINIT_GLOBAL || kind == WINIT_REF_NULL || kind == WINIT_REF_FUNC)) out->kind = kind;
+            else out->kind = ops ? (u8)WINIT_EXPR : (u8)WINIT_NONE;
+            return true;
+        }
+        ++ops;
         switch (op.op) {
-            case 0x0B:
-                if (constant && sp == 1 && kind == WINIT_CONST) { out->kind = WINIT_CONST; if (!v128) out->v = st[0]; }
-                else if (kind == WINIT_CONST && !constant) out->kind = WINIT_EXPR;
-                else if (kind != WINIT_CONST && sp <= 1) out->kind = kind;
-                else out->kind = WINIT_EXPR;
-                return true;
             case 0x41: case 0x42: case 0x43: case 0x44:
                 if (sp < 8) st[sp++] = op.op == 0x41 ? (u64)(u32)op.a : op.a;
                 else constant = false;
@@ -167,8 +168,8 @@ bool read_const(Ld* l, VmReader* r, ConstVal* out) {
                 }
                 break;
             }
-            case 0xD0: kind = WINIT_REF_NULL; out->v = op.a; break;
-            case 0xD2: kind = WINIT_REF_FUNC; out->v = op.a; break;
+            case 0xD0: constant = false; if (kind == WINIT_NONE) { kind = WINIT_REF_NULL; out->v = op.a; } break;
+            case 0xD2: constant = false; if (kind == WINIT_NONE) { kind = WINIT_REF_FUNC; out->v = op.a; } break;
             default: constant = false; kind = WINIT_EXPR; break;
         }
     }
@@ -181,6 +182,11 @@ void sec_type(Ld* l, VmReader* r) {
     const u32 n = vec_count(r);
     Vec<WasmType> types = {};
     auto comp = [&](u8 final_) -> bool {
+        // Custom-descriptors proposal: optional 0x4C (describes) / 0x4D (descriptor) prefixes before composite type.
+        while (vr_has(r, 1) && (r->p[r->pos] == 0x4C || r->p[r->pos] == 0x4D)) {
+            ++r->pos;
+            vr_uleb32(r);
+        }
         const u8 form = vr_u8(r);
         WasmType t = {};
         t.form = form;
@@ -263,10 +269,9 @@ void sec_import(Ld* l, VmReader* r) {
     u32 done = 0;
     for (u32 guard = 0; vr_left(r) && !r->bad && guard < MAX_ITEMS; ++guard) {
         const u32 module = intern_name(l, r);
-        const u32 field_len_pos = (u32)r->pos;
         const u32 field = intern_name(l, r);
         if (r->bad) break;
-        const bool empty = r->pos == field_len_pos + 1;
+        const bool empty = field == 0;
         if (empty && vr_has(r, 1) && (r->p[r->pos] == 0x7F || r->p[r->pos] == 0x7E)) {
             const u8 form = vr_u8(r);
             if (form == 0x7F) {
@@ -983,16 +988,26 @@ void add_ehs(Ld* l, const WasmInfo* w, const WasmFunc& f, VmMethod* x) {
         const u8* mem = l->d();
         if (!wasm_decode_op(mem + b.start, b.end - b.start, &op)) continue;
         if (b.op == 0x06 && b.mid != RVA_NONE) {
-            WasmOp c;
-            if (!wasm_decode_op(mem + b.mid, b.end - b.mid + 1, &c)) continue;
-            VmEh e = { b.start + op.len, b.mid, b.mid + c.len, RVA_NONE, 0, c.op == 0x19 ? (u8)VEH_FAULT : (u8)VEH_CATCH };
-            if (c.op == 0x07) {
-                char tag[32];
-                snprintf(tag, sizeof(tag), "tag %llu", (unsigned long long)c.a);
-                e.catch_type = vm_intern(l->m, tag);
+            u32 nest = 0;
+            for (Rva r = b.mid; r < b.end && count < 0xFFFF;) {
+                WasmOp c;
+                if (!wasm_decode_op(mem + r, b.end - r + 1, &c)) break;
+                if (!nest && (c.op == 0x07 || c.op == 0x19)) {
+                    VmEh e = { b.start + op.len, b.mid, r + c.len, RVA_NONE, 0, c.op == 0x19 ? (u8)VEH_FAULT : (u8)VEH_CATCH };
+                    if (c.op == 0x07) {
+                        char tag[32];
+                        snprintf(tag, sizeof(tag), "tag %llu", (unsigned long long)c.a);
+                        e.catch_type = vm_intern(l->m, tag);
+                    }
+                    vm_add_eh(l->m, e);
+                    ++count;
+                } else if (c.op == 0x02 || c.op == 0x03 || c.op == 0x04 || c.op == 0x06 || c.op == 0x1F) {
+                    ++nest;
+                } else if ((c.op == 0x0B || c.op == 0x18) && nest) {
+                    --nest;
+                }
+                r += c.len;
             }
-            vm_add_eh(l->m, e);
-            ++count;
         } else if (b.op == 0x1F) {
             VmReader r = vr_make(mem + b.start, op.len, op.vec_off);
             for (u32 i = 0; i < op.vec_count && count < 0xFFFF; ++i) {
@@ -1037,6 +1052,7 @@ bool load_component(Ld* l, const u8* d, u32 n) {
         if (s.id == 0) {
             VmReader c = vr_make(d, s.off + size, s.off);
             s.name = intern_name(l, &c);
+            if (!c.bad) { s.off = (u32)c.pos; s.size = (u32)(c.size - c.pos); }
         }
         vec_push(&l->secs, s);
         r.pos += size;

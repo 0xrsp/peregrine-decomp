@@ -42,7 +42,7 @@ void put_class_name(JdOut* o, const char* s, u32 len) {
 bool field_type(JdIn* in, JdOut* o);
 bool ref_type_sig(JdIn* in, JdOut* o);
 
-// Plain descriptor (no generics): B C D F I J S Z V, L<name>;, [<desc>.
+// Plain descriptor (no generics): B C D F I J S Z, L<name>;, [<desc>.
 bool field_type(JdIn* in, JdOut* o) {
     u32 dims = 0;
     while (in->peek() == '[') {
@@ -50,7 +50,7 @@ bool field_type(JdIn* in, JdOut* o) {
         if (++dims > 255) return false;
     }
     const char c = in->next();
-    if (in->bad) return false;
+    if (in->bad || c == 'V') return false;
     if (const char* p = jd_primitive_name(c)) {
         o->str(p);
     } else if (c == 'L') {
@@ -113,7 +113,7 @@ bool java_type_sig(JdIn* in, JdOut* o) {
     if (++in->depth > MAX_DEPTH) return false;
     const char c = in->peek();
     bool ok;
-    if (const char* p = jd_primitive_name(c)) { ++in->pos; o->str(p); ok = true; }
+    if (c != 'V' && jd_primitive_name(c)) { ++in->pos; o->str(jd_primitive_name(c)); ok = true; }
     else ok = ref_type_sig(in, o);
     --in->depth;
     return ok;
@@ -129,9 +129,15 @@ bool ref_type_sig(JdIn* in, JdOut* o) {
         ++in->pos;
         ok = ident(in, o) && in->eat(';');
     } else if (c == '[') {
-        ++in->pos;
-        ok = java_type_sig(in, o);
-        if (ok) o->str("[]");
+        u32 dims = 0;
+        while (in->peek() == '[') {
+            ++in->pos;
+            if (++dims > 255) { --in->depth; return false; }
+        }
+        const char ec = in->peek();
+        if (ec != 'V' && jd_primitive_name(ec)) { ++in->pos; o->str(jd_primitive_name(ec)); ok = true; }
+        else ok = ref_type_sig(in, o);
+        if (ok) for (u32 i = 0; i < dims; ++i) o->str("[]");
     }
     --in->depth;
     return ok;
@@ -197,6 +203,7 @@ u32 jd_type_display(const char* s, u32 len, char* out, u32 cap) {
     if (!cap) return 0;
     out[0] = 0;
     JdOut o = { out, cap, 0 };
+    if (len == 1 && s[0] == 'V') { o.str("void"); return o.n; }
     bool desc = len && (s[0] == '[' || (s[0] == 'L' && s[len - 1] == ';') || (len == 1 && jd_primitive_name(s[0])));
     if (desc) {
         JdIn in = { s, len, 0, 0, false };
@@ -261,7 +268,12 @@ u32 jd_method_params(const char* desc, u32 len, u32* slots, char* ret) {
     }
     ++in.pos;
     if (in.pos >= len) return 0xFFFFFFFFu;
-    if (ret) *ret = desc[in.pos];
+    const char rc = desc[in.pos];
+    JdOut ro = { scratch, sizeof(scratch), 0 };
+    if (rc == 'V') ++in.pos;
+    else if (!field_type(&in, &ro)) return 0xFFFFFFFFu;
+    if (in.pos != len) return 0xFFFFFFFFu;
+    if (ret) *ret = rc;
     if (slots) *slots = nslots;
     return count;
 }

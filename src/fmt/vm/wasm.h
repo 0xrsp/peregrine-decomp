@@ -184,8 +184,8 @@ enum WasmImm : u8 {
 };
 
 // Opcode ids (VmInsn.op / Insn.mnemonic): one byte ops as themselves; prefixed ops at a base + the sub-opcode.
-constexpr u16 WOP_FC = 0x100, WOP_FD = 0x200, WOP_FE = 0x400, WOP_FB = 0x500, WOP_END_ID = 0x520;
-constexpr u32 WOP_FD_MAX = 0x114, WOP_FC_MAX = 0x14, WOP_FE_MAX = 0x4F, WOP_FB_MAX = 0x1F;
+constexpr u16 WOP_FC = 0x100, WOP_FD = 0x200, WOP_FE = 0x400, WOP_FB = 0x500, WOP_END_ID = 0x530;
+constexpr u32 WOP_FD_MAX = 0x114, WOP_FC_MAX = 0x17, WOP_FE_MAX = 0x4F, WOP_FB_MAX = 0x26;
 
 // One decoded instruction with its immediates (re-decoded on demand; nothing stored).
 struct WasmOp {
@@ -241,8 +241,8 @@ Rva wasm_dwarf_rva(const Image* img, u64 addr);
 
 // ---- JS embedding (wasm_js.cpp) ----
 
-// Finds wasm modules embedded in text (base64 "AGFzbQ..." strings, Uint8Array / array literals starting 0,97,115,109).
-struct WasmJsHit { u64 off, len; u8 kind; /* 0 base64, 1 decimal array, 2 hex array */ };
+// Finds wasm modules embedded in text (base64 "AGFzbQ..." strings, Uint8Array / array literals, hex strings, escaped strings).
+struct WasmJsHit { u64 off, len; u8 kind; /* 0 base64, 1 decimal array, 2 hex array, 3 hex string, 4 escaped string */ };
 u32 wasm_js_scan(const u8* d, u64 n, WasmJsHit* out, u32 cap);
 // Decodes one hit into `out` (at most cap bytes). Returns the decoded size, 0 on failure.
 u64 wasm_js_decode(const u8* d, u64 n, const WasmJsHit* h, u8* out, u64 cap);

@@ -72,7 +72,7 @@ const CliTableDesc TABLES[CLT_COUNT] = {
     /*08*/ { "Param", 3, { U16("Flags"), U16("Sequence"), STR("Name") } },
     /*09*/ { "InterfaceImpl", 2, { TAB("Class", CLT_TYPEDEF), COD("Interface", CLC_TYPEDEFORREF) } },
     /*0A*/ { "MemberRef", 3, { COD("Class", CLC_MEMBERREFPARENT), STR("Name"), BLOB("Signature") } },
-    /*0B*/ { "Constant", 3, { U16("Type"), COD("Parent", CLC_HASCONSTANT), BLOB("Value") } },
+    /*0B*/ { "Constant", 3, { U8_("Type"), COD("Parent", CLC_HASCONSTANT), BLOB("Value") } },
     /*0C*/ { "CustomAttribute", 3, { COD("Parent", CLC_HASCUSTOMATTRIBUTE), COD("Type", CLC_CUSTOMATTRIBUTETYPE), BLOB("Value") } },
     /*0D*/ { "FieldMarshal", 2, { COD("Parent", CLC_HASFIELDMARSHAL), BLOB("NativeType") } },
     /*0E*/ { "DeclSecurity", 3, { U16("Action"), COD("Parent", CLC_HASDECLSECURITY), BLOB("PermissionSet") } },
@@ -128,7 +128,16 @@ const CliTableDesc TABLES[CLT_COUNT] = {
 // Rows that count for index widths: own rows, else (portable PDB) the type-system rows from #Pdb.
 u32 width_rows(const CliMeta* m, u8 t) { return m->t[t].rows ? m->t[t].rows : m->ext_rows[t]; }
 
-u8 col_size(const CliMeta* m, const CliColDesc& c) {
+u8 ptr_table_for_list(u8 owner_table, u8 col_idx) {
+    if (owner_table == CLT_TYPEDEF && col_idx == 4) return CLT_FIELDPTR;
+    if (owner_table == CLT_TYPEDEF && col_idx == 5) return CLT_METHODPTR;
+    if (owner_table == CLT_METHODDEF && col_idx == 5) return CLT_PARAMPTR;
+    if (owner_table == CLT_EVENTMAP && col_idx == 1) return CLT_EVENTPTR;
+    if (owner_table == CLT_PROPERTYMAP && col_idx == 1) return CLT_PROPERTYPTR;
+    return NO_TABLE;
+}
+
+u8 col_size(const CliMeta* m, u8 table, u8 col_idx, const CliColDesc& c) {
     if (m->jtd && c.kind >= CK_STR) return 4;
     switch (c.kind) {
         case CK_U8: return 2;                           // Constant.Type: 1 byte + 1 padding byte
@@ -137,7 +146,11 @@ u8 col_size(const CliMeta* m, const CliColDesc& c) {
         case CK_STR: return m->heap_sizes & 1 ? 4 : 2;
         case CK_GUID: return m->heap_sizes & 2 ? 4 : 2;
         case CK_BLOB: return m->heap_sizes & 4 ? 4 : 2;
-        case CK_TAB: return width_rows(m, c.arg) >= 0x10000 ? 4 : 2;
+        case CK_TAB: {
+            const u8 pt = ptr_table_for_list(table, col_idx);
+            const u32 rows = pt != NO_TABLE && m->t[pt].rows ? m->t[pt].rows : width_rows(m, c.arg);
+            return rows >= 0x10000 ? 4 : 2;
+        }
         case CK_CODED: {
             const CodedDesc& d = CODED[c.arg];
             u32 mx = 0;
@@ -178,7 +191,7 @@ bool cli_meta_parse(const u8* p, u32 n, CliMeta* m, char* err, u32 err_cap) {
     const u32 nstreams = rd16(p + at + 2);
     at += 4;
     bool have_tables = false;
-    for (u32 s = 0; s < nstreams && s < 64; ++s) {
+    for (u32 s = 0; s < nstreams && s < 256; ++s) {
         if (at + 8 > n) { warn(m, "truncated stream headers"); break; }
         const u32 off = rd32(p + at), size = rd32(p + at + 4);
         at += 8;
@@ -260,7 +273,7 @@ bool cli_meta_parse(const u8* p, u32 n, CliMeta* m, char* err, u32 err_cap) {
         u32 off = 0;
         for (u32 c = 0; c < d->col_count; ++c) {
             ti.col_off[c] = (u8)off;
-            ti.col_size[c] = col_size(m, d->cols[c]);
+            ti.col_size[c] = col_size(m, (u8)i, (u8)c, d->cols[c]);
             off += ti.col_size[c];
         }
         ti.row_size = off;

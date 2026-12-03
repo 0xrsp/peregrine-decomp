@@ -86,6 +86,9 @@ const OpRow FC_ROWS[WOP_FC_MAX] = {
     { "data.drop", WI_DATA, 0 }, { "memory.copy", WI_MEM_COPY, 0 }, { "memory.fill", WI_MEM, 0 },
     { "table.init", WI_TABLE_INIT, 0 }, { "elem.drop", WI_ELEM, 0 }, { "table.copy", WI_TABLE_COPY, 0 },
     { "table.grow", WI_TABLE, 0 }, { "table.size", WI_TABLE, 0 }, { "table.fill", WI_TABLE, 0 },
+    { nullptr, 0, 0 },
+    { "i64.add128", WI_NONE, 0 }, { "i64.sub128", WI_NONE, 0 },
+    { "i64.mul_wide_s", WI_NONE, 0 }, { "i64.mul_wide_u", WI_NONE, 0 },
 };
 
 // ---- 0xFD (SIMD + relaxed SIMD), names indexed by sub-opcode; null = reserved ----
@@ -160,6 +163,9 @@ const OpRow FB_ROWS[WOP_FB_MAX] = {
     { "ref.cast", WI_HEAP, 0 }, { "ref.cast", WI_HEAP, 0 }, { "br_on_cast", WI_BR_CAST, 0 },
     { "br_on_cast_fail", WI_BR_CAST, 0 }, { "any.convert_extern", WI_NONE, 0 }, { "extern.convert_any", WI_NONE, 0 },
     { "ref.i31", WI_NONE, 0 }, { "i31.get_s", WI_NONE, 0 }, { "i31.get_u", WI_NONE, 0 },
+    { "struct.new_desc", WI_TYPE, 0 }, { "struct.new_default_desc", WI_TYPE, 0 }, { "ref.get_desc", WI_TYPE, 0 },
+    { "ref.cast_desc_eq", WI_HEAP, 0 }, { "ref.cast_desc_eq_null", WI_HEAP, 0 },
+    { "br_on_cast_desc_eq", WI_BR_CAST, 0 }, { "br_on_cast_desc_eq_fail", WI_BR_CAST, 0 },
 };
 
 struct Tables {
@@ -233,10 +239,10 @@ const Tables& tables() {
 const OpRow* row_of(u16 op) {
     const Tables& t = tables();
     if (op < 0x100) return t.main[op].name ? &t.main[op] : nullptr;
-    if (op >= WOP_FC && op < WOP_FC + WOP_FC_MAX) return &FC_ROWS[op - WOP_FC];
+    if (op >= WOP_FC && op < WOP_FC + WOP_FC_MAX) return FC_ROWS[op - WOP_FC].name ? &FC_ROWS[op - WOP_FC] : nullptr;
     if (op >= WOP_FD && op < WOP_FD + WOP_FD_MAX) return t.fd[op - WOP_FD].name ? &t.fd[op - WOP_FD] : nullptr;
     if (op >= WOP_FE && op < WOP_FE + WOP_FE_MAX) return t.fe[op - WOP_FE].name ? &t.fe[op - WOP_FE] : nullptr;
-    if (op >= WOP_FB && op < WOP_FB + WOP_FB_MAX) return &FB_ROWS[op - WOP_FB];
+    if (op >= WOP_FB && op < WOP_FB + WOP_FB_MAX) return FB_ROWS[op - WOP_FB].name ? &FB_ROWS[op - WOP_FB] : nullptr;
     return nullptr;
 }
 
@@ -257,10 +263,9 @@ const char* wasm_op_name(u16 op) {
 
 bool wasm_read_heap(VmReader* r, i32* out) {
     const i64 v = vr_sleb(r, 33);
-    if (r->bad) return false;
-    if (v < 0 && v < -0x40) return false;          // abstract heap types are single-byte negative codes
+    if (r->bad || v < -0x40 || v >= 0x7FFFFFFF) return false;          // abstract heap types are single-byte negative codes
     *out = v < 0 ? (i32)(u8)(v & 0x7F) | (i32)0x80000000 : (i32)v;
-    return v < 0x7FFFFFFF;
+    return true;
 }
 
 bool wasm_read_val(VmReader* r, WasmVal* out) {
@@ -273,7 +278,7 @@ bool wasm_read_val(VmReader* r, WasmVal* out) {
         return true;
     }
     // numeric / vector / abstract reference shorthands
-    if ((b >= 0x7B && b <= 0x7F) || (b >= 0x69 && b <= 0x74) || b == 0x78 || b == 0x77) {
+    if ((b >= 0x7B && b <= 0x7F) || (b >= 0x68 && b <= 0x75) || b == 0x78 || b == 0x77) {
         *out = b;
         return true;
     }
@@ -326,6 +331,7 @@ const char* wasm_val_name(WasmVal v, char* buf, u32 cap) {
         case 0x6D: n = "eqref"; break; case 0x6C: n = "i31ref"; break; case 0x6B: n = "structref"; break;
         case 0x6A: n = "arrayref"; break; case 0x71: n = "nullref"; break; case 0x72: n = "nullexternref"; break;
         case 0x73: n = "nullfuncref"; break; case 0x74: n = "nullexnref"; break; case 0x69: n = "exnref"; break;
+        case 0x68: n = "contref"; break; case 0x75: n = "nullcontref"; break;
         default: break;
     }
     if (n) { snprintf(buf, cap, "%s", n); return buf; }
@@ -718,9 +724,14 @@ bool wasm_isa_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* o
 u32 wasm_isa_targets(const IsaCtx* c, const VmInsn* in, Rva* out, u32 cap) {
     const WasmInfo* w = wasm_info(c->mod);
     const WasmFunc* f = w ? func_of(c, w) : nullptr;
+    if (!f || !c->img || in->rva >= c->img->mem_size) return 0;
+    u32 avail = c->img->mem_size - in->rva;
+    if (c->func != RVA_NONE && in->rva >= c->func && in->rva - c->func < c->func_size) {
+        const u32 func_avail = c->func_size - (in->rva - c->func);
+        if (func_avail < avail) avail = func_avail;
+    }
     WasmOp op;
-    const u32 avail = c->func != RVA_NONE && in->rva >= c->func ? c->func + c->func_size - in->rva : c->img->mem_size - in->rva;
-    if (!f || in->rva >= c->img->mem_size || !wasm_decode_op(c->img->mem + in->rva, avail, &op) || op.op != 0x0E) return 0;
+    if (!wasm_decode_op(c->img->mem + in->rva, avail, &op) || op.op != 0x0E) return 0;
     VmReader r = vr_make(c->img->mem + in->rva, op.len, op.vec_off);
     const u32 total = op.vec_count + 1;
     for (u32 i = 0; i <= op.vec_count; ++i) {

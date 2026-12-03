@@ -225,13 +225,22 @@ bool native_array_get(NativeReader* r, u32 base, u32 count, u32 entry_size, u32 
     if (index >= count) return false;
     const u32 bs = 16;
     const u32 width = entry_size == 0 ? 1 : entry_size == 1 ? 2 : 4;
-    u32 off = base + r->read(base + width * (index / bs), width);
+    const u64 slot = (u64)base + (u64)width * (index / bs);
+    if (slot > r->img->mem_size) return false;
+    const u64 off0 = (u64)base + r->read((u32)slot, width);
+    if (r->bad || off0 > r->img->mem_size) return false;
+    u32 off = (u32)off0;
     for (u32 bit = bs >> 1; bit > 0; bit >>= 1) {
         u32 val;
         const u32 off2 = r->decode(off, &val);
         if (r->bad) return false;
         if (index & bit) {
-            if (val & 2) { off = off + (val >> 2); continue; }
+            if (val & 2) {
+                const u64 next = (u64)off + (val >> 2);
+                if (next > r->img->mem_size) return false;
+                off = (u32)next;
+                continue;
+            }
         } else if (val & 1) {
             off = off2;
             continue;
@@ -636,7 +645,7 @@ bool clr_load(VmLoadCtx* c) {
                 v.code = bd.code;
                 v.code_size = bd.code_size;
                 v.max_stack = bd.max_stack;
-                if (bd.locals_tok) {
+                if (bd.locals_tok && cli_tok_table(bd.locals_tok) == CLT_STANDALONESIG) {
                     const u8* lp;
                     u32 ln;
                     if (cli_blob(md, cli_cell(md, CLT_STANDALONESIG, cli_tok_rid(bd.locals_tok), 0), &lp, &ln) && ln > 1 && lp[0] == 7) {
@@ -648,6 +657,8 @@ bool clr_load(VmLoadCtx* c) {
                 v.first_eh = mod->eh_count;
                 for (u32 e = 0; e < bd.eh_count; ++e) {
                     const CliEhClause& k = clauses.data[bd.first_eh + e];
+                    if (k.try_off > bd.code_size || k.try_len > bd.code_size - k.try_off || k.handler_off >= bd.code_size) continue;
+                    if ((k.flags & 1) && k.class_or_filter >= bd.code_size) continue;
                     VmEh h = {};
                     h.try_start = bd.code + k.try_off;
                     h.try_end = bd.code + k.try_off + k.try_len;
@@ -720,12 +731,16 @@ bool clr_load(VmLoadCtx* c) {
     // Manifest resources embedded in this file.
     const u32 nres = cli_rows(md, CLT_MANIFESTRESOURCE);
     for (u32 r = 1; r <= nres; ++r) {
-        if (cli_cell(md, CLT_MANIFESTRESOURCE, r, 3)) continue;        // in another file / assembly
+        const u32 impl = cli_coded_token(CLC_IMPLEMENTATION, cli_cell(md, CLT_MANIFESTRESOURCE, r, 3));
+        if (cli_tok_rid(impl)) continue;        // in another file / assembly
         const u32 off = cli_cell(md, CLT_MANIFESTRESOURCE, r, 0);
         const u8* q = m->hdr.res_size >= 4 && off <= m->hdr.res_size - 4 ? at(img, m->hdr.res_rva + off, 4) : nullptr;
         if (!q) continue;
         const u32 size = rd32(q);
-        if (size > m->hdr.res_size - off - 4) { vm_warn(c, ".NET: resource %u truncated", r); continue; }
+        if (size > m->hdr.res_size - off - 4 || !at(img, m->hdr.res_rva + off + 4, size)) {
+            vm_warn(c, ".NET: resource %u truncated", r);
+            continue;
+        }
         VmRes x = {};
         x.name = vm_intern(mod, cli_string(md, cli_cell(md, CLT_MANIFESTRESOURCE, r, 2)));
         x.rva = m->hdr.res_rva + off + 4;
@@ -755,9 +770,12 @@ bool clr_load(VmLoadCtx* c) {
     for (u32 k = 0; k < m->r2r_count; ++k) r2r_funcs += m->r2r_methods[k].funcs;
     CliR2rCell* cells = nullptr;
     const u32 ncells = cli_r2r_cells(m, arena, &cells);       // calls through import cells read as named calls
-    u32 nsyms = slots + r2r_funcs + m->native_methods + cli_rows(md, CLT_FIELDRVA) + ncells;
+    const u64 nsyms64 = (u64)slots + r2r_funcs + m->native_methods + cli_rows(md, CLT_FIELDRVA) + ncells;
+    const u64 nstarts64 = (u64)img->func_start_count + r2r_funcs + m->native_methods;
+    if ((u64)img->sym_count + nsyms64 > (1u << 26) || nstarts64 > (1u << 26)) return false;
+    const u32 nsyms = (u32)nsyms64;
     ImgSym* syms = arr<ImgSym>(arena, img->sym_count + nsyms);
-    Rva* starts = arr<Rva>(arena, img->func_start_count + r2r_funcs + m->native_methods);
+    Rva* starts = arr<Rva>(arena, (u32)nstarts64);
     if (!syms || !starts) return false;
     if (img->sym_count) memcpy(syms, img->syms, (size_t)img->sym_count * sizeof(ImgSym));
     if (img->func_start_count) memcpy(starts, img->func_starts, (size_t)img->func_start_count * sizeof(Rva));
@@ -788,7 +806,7 @@ bool clr_load(VmLoadCtx* c) {
             const u8* rf = at(img, m->r2r_rf + (x.rf_index + f) * 12, 12);
             if (!rf || rd32(rf) >= img->mem_size) break;
             char fn[1100];
-            snprintf(fn, sizeof(fn), "%s$funclet%u", n, f);
+            snprintf(fn, sizeof(fn), "%s$funclet%u", n ? n : "", f);
             const char* fname = arena_strdup(arena, fn, strlen(fn));
             syms[ns++] = ImgSym{ rd32(rf), rd32(rf + 4) > rd32(rf) ? rd32(rf + 4) - rd32(rf) : 0, fname, ISYM_FUNC, 1, fname };
             starts[nst++] = rd32(rf);
@@ -886,7 +904,13 @@ const char* cli_local_name(const CliModule* c, u32 rid, u32 slot, u32 off) {
     const CliMeta* p = &c->pdb;
     const u32 rows = cli_rows(p, CLT_LOCALSCOPE);
     const char* best = nullptr;
-    for (u32 r = cli_find_first(p, CLT_LOCALSCOPE, 0, rid); r && r <= rows && cli_cell(p, CLT_LOCALSCOPE, r, 0) == rid; ++r) {
+    const bool sorted = ((p->sorted >> CLT_LOCALSCOPE) & 1) != 0;
+    const u32 first = sorted ? cli_find_first(p, CLT_LOCALSCOPE, 0, rid) : 1;
+    for (u32 r = first; r && r <= rows; ++r) {
+        if (cli_cell(p, CLT_LOCALSCOPE, r, 0) != rid) {
+            if (sorted) break;
+            continue;
+        }
         const u32 start = cli_cell(p, CLT_LOCALSCOPE, r, 4), len = cli_cell(p, CLT_LOCALSCOPE, r, 5);
         if (off != 0xFFFFFFFFu && (off < start || off - start >= len)) continue;
         u32 a, b;

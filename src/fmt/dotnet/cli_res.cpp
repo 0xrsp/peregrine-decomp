@@ -46,13 +46,14 @@ const char* const CODE_NAMES[] = { "Null", "String", "Boolean", "Char", "Byte", 
                                    "Int64", "UInt64", "Single", "Double", "Decimal", "DateTime", "TimeSpan" };
 
 // Version-1 type table entries ("System.String, mscorlib, ...") -> primitive codes.
+// In .resources v1 (ResourceReader._LoadObjectV1), Boolean / Char / Byte[] are BinaryFormatter user objects.
 u32 code_of_type(const u8* s, u32 n) {
     static const struct { const char* name; u32 code; } T[] = {
-        { "System.String", CRC_STRING }, { "System.Boolean", CRC_BOOL }, { "System.Char", CRC_CHAR }, { "System.Byte", CRC_BYTE },
-        { "System.SByte", CRC_SBYTE }, { "System.Int16", CRC_INT16 }, { "System.UInt16", CRC_UINT16 }, { "System.Int32", CRC_INT32 },
-        { "System.UInt32", CRC_UINT32 }, { "System.Int64", CRC_INT64 }, { "System.UInt64", CRC_UINT64 }, { "System.Single", CRC_SINGLE },
-        { "System.Double", CRC_DOUBLE }, { "System.Decimal", CRC_DECIMAL }, { "System.DateTime", CRC_DATETIME },
-        { "System.TimeSpan", CRC_TIMESPAN }, { "System.Byte[]", CRC_BYTES },
+        { "System.String", CRC_STRING }, { "System.Byte", CRC_BYTE }, { "System.SByte", CRC_SBYTE },
+        { "System.Int16", CRC_INT16 }, { "System.UInt16", CRC_UINT16 }, { "System.Int32", CRC_INT32 },
+        { "System.UInt32", CRC_UINT32 }, { "System.Int64", CRC_INT64 }, { "System.UInt64", CRC_UINT64 },
+        { "System.Single", CRC_SINGLE }, { "System.Double", CRC_DOUBLE }, { "System.Decimal", CRC_DECIMAL },
+        { "System.DateTime", CRC_DATETIME }, { "System.TimeSpan", CRC_TIMESPAN },
     };
     u32 len = 0;
     while (len < n && s[len] != ',') ++len;
@@ -72,8 +73,8 @@ u32 fixed_size(u32 code) {
     }
 }
 
-int cmp_u32(const void* a, const void* b) {
-    const u32 x = *(const u32*)a, y = *(const u32*)b;
+int cmp_u64(const void* a, const void* b) {
+    const u64 x = *(const u64*)a, y = *(const u64*)b;
     return x < y ? -1 : x > y;
 }
 
@@ -126,31 +127,31 @@ bool cli_res_parse(const u8* p, u64 n, Arena* arena, CliResFile* out, char* err,
     const u64 names_at = r.pos;
     if (data_off > n) { snprintf(err, err_cap, "data section outside the file"); return false; }
     out->entries = arena_push_array<CliResEntry>(arena, count ? count : 1);
-    u32* starts = (u32*)malloc(((size_t)count + 1) * sizeof(u32));
-    if (!out->entries || !starts) { free(starts); snprintf(err, err_cap, "out of memory"); return false; }
+    u64* starts = (u64*)malloc(((size_t)count + 1) * sizeof(u64));
+    u64* vpos = arena_push_array<u64>(arena, count ? count : 1);
+    if (!out->entries || !starts || !vpos) { free(starts); snprintf(err, err_cap, "out of memory"); return false; }
     // Value positions first (sorted) so user-type values get their extent.
     u32 nstarts = 0;
-    u32* vpos = arena_push_array<u32>(arena, count ? count : 1);
-    for (u32 i = 0; i < count && vpos; ++i) {
+    for (u32 i = 0; i < count; ++i) {
         u32 np;
         memcpy(&np, p + name_pos_at + i * 4ull, 4);
         Rd q = { p, n, names_at + np, names_at + np > n };
         u32 nlen = q.u7();
-        if (!q.has(nlen)) { vpos[i] = 0xFFFFFFFFu; continue; }
+        if (!q.has(nlen)) { vpos[i] = ~0ull; continue; }
         q.pos += nlen;
         const u32 dp = q.u32_();
-        vpos[i] = q.bad || (u64)data_off + dp >= n ? 0xFFFFFFFFu : data_off + dp;
-        if (vpos[i] != 0xFFFFFFFFu) starts[nstarts++] = vpos[i];
+        vpos[i] = q.bad || (u64)data_off + dp >= n ? ~0ull : (u64)data_off + dp;
+        if (vpos[i] != ~0ull) starts[nstarts++] = vpos[i];
     }
-    starts[nstarts++] = (u32)(n < 0xFFFFFFFFu ? n : 0xFFFFFFFFu);
-    qsort(starts, nstarts, sizeof(u32), cmp_u32);
+    starts[nstarts++] = n;
+    qsort(starts, nstarts, sizeof(u64), cmp_u64);
     u32 bad = 0;
-    for (u32 i = 0; i < count && vpos; ++i) {
+    for (u32 i = 0; i < count; ++i) {
         u32 np;
         memcpy(&np, p + name_pos_at + i * 4ull, 4);
         Rd q = { p, n, names_at + np, names_at + np > n };
         const u32 nlen = q.u7();
-        if (!q.has(nlen) || vpos[i] == 0xFFFFFFFFu) { ++bad; continue; }
+        if (!q.has(nlen) || vpos[i] == ~0ull) { ++bad; continue; }
         // Name: UTF-16 -> UTF-8.
         char* name = (char*)arena_push(arena, (u64)nlen / 2 * 3 + 1, 1);
         if (!name) break;
@@ -390,12 +391,18 @@ bool pe_file_dir(const u8* d, u64 n, u32 index, u32* rva, u32* size) {
     u32 nt;
     memcpy(&nt, d + 0x3C, 4);
     if ((u64)nt + 26 > n || memcmp(d + nt, "PE\0\0", 4)) return false;
-    u16 magic;
+    u16 opt_size, magic;
+    memcpy(&opt_size, d + nt + 20, 2);
     memcpy(&magic, d + nt + 24, 2);
-    const u64 dirs = (u64)nt + 24 + (magic == 0x20B ? 112 : 96);
-    if (dirs + (index + 1) * 8ull > n) return false;
-    memcpy(rva, d + dirs + index * 8, 4);
-    memcpy(size, d + dirs + index * 8 + 4, 4);
+    if (magic != 0x10B && magic != 0x20B) return false;
+    const u32 dir_off = magic == 0x20B ? 112u : 96u;
+    if (opt_size < dir_off || (u64)nt + 24 + opt_size > n) return false;
+    u32 ndirs;
+    memcpy(&ndirs, d + nt + 24 + dir_off - 4, 4);
+    if (index >= ndirs || dir_off + (index + 1) * 8u > opt_size) return false;
+    const u64 dirs = (u64)nt + 24 + dir_off;
+    memcpy(rva, d + dirs + index * 8ull, 4);
+    memcpy(size, d + dirs + index * 8ull + 4, 4);
     return *rva && *size;
 }
 
@@ -432,7 +439,7 @@ bool list_assembly(const u8* d, u64 n, Arena* arena, ContainerList* out, char* e
             continue;
         }
         u32 size;
-        if (!have_res || off > res_size - 4 || (memcpy(&size, d + roff + off, 4), size > res_size - off - 4)) {
+        if (!have_res || res_size < 4 || off > res_size - 4 || (memcpy(&size, d + roff + off, 4), size > res_size - off - 4)) {
             c.flags = CE_UNSUPPORTED;
             c.label = "outside the resources directory";
             ++out->count;

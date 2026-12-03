@@ -62,6 +62,9 @@ inline i64 vr_sleb(VmReader* r, u32 max_bits = 64) {
         const u8* q = vr_bytes(r, 1);
         if (!q) return 0;
         b = q[0];
+        if (max_bits == 64 && shift == 63) {
+            if ((b & 0x80) || ((b & 0x7F) != 0 && (b & 0x7F) != 0x7F)) { vr_fail(r); return 0; }
+        }
         v |= (u64)(b & 0x7F) << shift;
         shift += 7;
     } while (b & 0x80);

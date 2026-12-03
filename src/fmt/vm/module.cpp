@@ -67,10 +67,12 @@ u32 vm_intern(VmModule* m, const char* s, u32 len) {
 }
 
 u32 vm_intern_mutf8(VmModule* m, const u8* s, u32 len) {
+    if (len > 0x7FFFFFFEu) return 0;
+    const u64 need = (u64)len * 2 + 1;
     char stack[512];
-    char* buf = len * 2 + 1 <= sizeof(stack) ? stack : (char*)malloc((size_t)len * 2 + 1);
+    char* buf = need <= sizeof(stack) ? stack : (char*)malloc((size_t)need);
     if (!buf) return 0;
-    const u32 n = mutf8_to_utf8(s, len, buf, len * 2 + 1, nullptr);
+    const u32 n = mutf8_to_utf8(s, len, buf, (u32)need, nullptr);
     const u32 id = vm_intern(m, buf, n);
     if (buf != stack) free(buf);
     return id;
@@ -192,10 +194,22 @@ u32 vm_type_display(const VmModule* m, u32 type, char* buf, u32 cap) {
     if (m->style == VNS_JAVA) return vm_name_display(m, vm_str(m, t.name), buf, cap);
     Out o = { buf, cap, 0 };
     if (m->style == VNS_DOTNET && t.outer < m->type_count && t.outer != type) {
-        char outer[256];
-        vm_type_display(m, t.outer, outer, sizeof(outer));   // nesting depth is bounded by the buffer
-        o.str(outer);
-        o.str("/");
+        u32 chain[32];
+        u32 depth = 0;
+        u32 cur = t.outer;
+        while (cur < m->type_count && cur != type && depth < ARRAY_COUNT(chain)) {
+            bool cyc = false;
+            for (u32 k = 0; k < depth && !cyc; ++k) cyc = chain[k] == cur;
+            if (cyc) break;
+            chain[depth++] = cur;
+            cur = m->types[cur].outer;
+        }
+        for (u32 i = depth; i-- > 0;) {
+            const VmType& ot = m->types[chain[i]];
+            if (i == depth - 1 && ot.ns) { o.str(vm_str(m, ot.ns)); o.str("."); }
+            o.str(vm_str(m, ot.name));
+            o.str("/");
+        }
     } else if (t.ns) {
         o.str(vm_str(m, t.ns));
         o.str(".");
@@ -364,9 +378,10 @@ bool vm_module_finish(VmModule* m, Image* img, Arena* arena, char* err, u32 err_
 
     // Import slots: one 4-byte slot per ref in an .extern segment after the image.
     if (m->ref_count) {
-        const u32 start = (img->mem_size + 15) & ~15u;
-        const u64 end = (u64)start + (u64)m->ref_count * 4;
+        const u64 start64 = ((u64)img->mem_size + 15) & ~15ull;
+        const u64 end = start64 + (u64)m->ref_count * 4;
         if (end > 0x7FFFFFFFull || !grow_mem(img, (u32)end)) { snprintf(err, err_cap, "import slots don't fit"); return false; }
+        const u32 start = (u32)start64;
         m->extern_rva = start;
         m->extern_size = (u32)(end - start);
         Segment* segs = arena_push_array<Segment>(arena, (u64)img->seg_count + 1);

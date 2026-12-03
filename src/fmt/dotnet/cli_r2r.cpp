@@ -43,16 +43,19 @@ const char* helper_name(u32 id) {
         case 0x32: return "ByRefWriteBarrier";
         case 0x38: return "Stelem_Ref";
         case 0x39: return "Ldelema_Ref";
-        case 0x40: return "MemSet";
+        case 0x3E: return "MemZero";
+        case 0x3F: return "MemSet";
+        case 0x40: return "NativeMemSet";
         case 0x41: return "MemCpy";
         case 0x42: return "PInvokeBegin";
         case 0x43: return "PInvokeEnd";
         case 0x44: return "GCPoll";
         case 0x45: return "ReversePInvokeEnter";
         case 0x46: return "ReversePInvokeExit";
-        case 0x50: return "GetRuntimeTypeHandle";
-        case 0x51: return "GetRuntimeMethodHandle";
-        case 0x52: return "GetRuntimeFieldHandle";
+        case 0x50: return "GetString";
+        case 0x54: return "GetRuntimeTypeHandle";
+        case 0x55: return "GetRuntimeMethodHandle";
+        case 0x56: return "GetRuntimeFieldHandle";
         case 0x58: return "Box";
         case 0x59: return "Box_Nullable";
         case 0x5A: return "Unbox";
@@ -182,7 +185,9 @@ u32 tidy(char* s) {
         if (!strncmp(r, "valuetype ", 10)) { r += 10; continue; }
         if (*r == '[') {
             const char* e = strchr(r, ']');
-            if (e) { r = e + 1; continue; }
+            const char c = r[1];
+            const bool is_scope = e && e > r + 1 && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_');
+            if (is_scope) { r = e + 1; continue; }
         }
         *w++ = *r++;
     }
@@ -273,14 +278,14 @@ u32 cli_r2r_cells(const CliModule* c, Arena* arena, CliR2rCell** out) {
     const Image* img = c->img;
     if (!c->r2r || !c->r2r_imports || !img) return 0;
     const u32 nsec = c->r2r_imports_size / 20;
-    u32 total = 0;
+    u64 total = 0;
     for (u32 s = 0; s < nsec && s < 256; ++s) {
         const u8* h = r2_at(img, c->r2r_imports + s * 20, 20);
         if (!h || !h[11] || !r2_rd32(h + 12)) continue;
         total += r2_rd32(h + 4) / h[11];
     }
     if (!total || total > R2R_MAX_CELLS) return 0;
-    CliR2rCell* cells = arena_push_array<CliR2rCell>(arena, total);
+    CliR2rCell* cells = arena_push_array<CliR2rCell>(arena, (u32)total);
     if (!cells) return 0;
     u32 n = 0;
     char buf[1024];
@@ -291,11 +296,14 @@ u32 cli_r2r_cells(const CliModule* c, Arena* arena, CliR2rCell** out) {
         const u8 esize = h[11];
         if (!esize || !sigs) continue;
         for (u32 i = 0; i < size / esize && n < total; ++i) {
-            const u8* sp = r2_at(img, sigs + i * 4, 4);
+            const u64 sp_off = (u64)sigs + (u64)i * 4;
+            const u64 cell_off = (u64)cell0 + (u64)i * esize;
+            if (sp_off > img->mem_size || cell_off > img->mem_size) break;
+            const u8* sp = r2_at(img, (Rva)sp_off, 4);
             if (!sp) break;
             const Rva sig = r2_rd32(sp);
             const u8* p = r2_at(img, sig, 1);
-            if (!p || !r2_at(img, cell0 + i * esize, esize)) continue;
+            if (!p || !r2_at(img, (Rva)cell_off, esize)) continue;
             const u8* end = img->mem + img->mem_size;
             if ((u64)(end - p) > 4096) end = p + 4096;
             CliOut o = cli_out(buf, sizeof(buf));
@@ -303,7 +311,7 @@ u32 cli_r2r_cells(const CliModule* c, Arena* arena, CliR2rCell** out) {
             cell_name(&o, c, p, end, &call);
             if (!o.n) continue;
             CliR2rCell& x = cells[n++];
-            x.rva = cell0 + i * esize;
+            x.rva = (Rva)cell_off;
             x.call = call;
             const u32 len = tidy(buf);
             x.name = arena_strdup(arena, buf, len);

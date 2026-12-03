@@ -57,6 +57,8 @@ bool cli_sig_params(CliOut* o, const CliMeta* m, const CliMethodSig* s, const Cl
 bool cli_sig_text(CliOut* o, const CliMeta* m, const u8* p, u32 n, const char* name, const CliGenCtx* ctx);
 // Same for a blob heap index.
 bool cli_sig_blob(CliOut* o, const CliMeta* m, u32 blob, const char* name, const CliGenCtx* ctx);
+// TypeSpec / bare type signature blob (parses directly as a Type without calling-convention guessing).
+bool cli_type_sig_blob(CliOut* o, const CliMeta* m, u32 blob, const CliGenCtx* ctx);
 // Element type of a field signature (first non-modifier byte), 0 when malformed.
 u8 cli_field_elem(const CliMeta* m, u32 blob);
 

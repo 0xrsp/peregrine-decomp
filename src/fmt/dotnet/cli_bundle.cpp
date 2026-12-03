@@ -51,14 +51,19 @@ u64 find_header(const u8* d, u64 n) {
     while (at + 32 <= n && pattern_scan(&pat, d, n, at, &hit, 1)) {
         u64 off;
         memcpy(&off, d + hit - 8, 8);
-        if (off && off < n) return off;
+        if (off && off + 12 <= n) {
+            u32 major;
+            memcpy(&major, d + off, 4);
+            if (major >= 1 && major <= 64) return off;
+        }
         at = hit + 1;
     }
     return 0;
 }
 
 bool bundle_probe(CtProbeIn* in, CtSpan* out) {
-    if (!in->img || in->img->format != FMT_PE || in->overlay_off >= in->size) return false;   // bundles are appended
+    if (!in->img || (in->img->format != FMT_PE && in->img->format != FMT_ELF && in->img->format != FMT_MACHO) ||
+        in->overlay_off >= in->size) return false;   // bundles are appended
     const u64 h = find_header(in->file, in->size);
     if (!h || h + 12 > in->size) return false;
     u32 major, minor;
@@ -81,15 +86,19 @@ bool bundle_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err
     const u32 major = (u32)r.u(4), minor = (u32)r.u(4), count = (u32)r.u(4);
     const char* id = r.str(arena);
     if (r.bad || count > MAX_FILES) { snprintf(err, err_cap, "bad bundle header"); return false; }
-    if (major >= 2 && r.has(8 * 4 + 8)) r.pos += 8 * 4 + 8;   // deps.json + runtimeconfig.json (offset, size), flags
+    if (major >= 2) {
+        if (!r.has(8 * 4 + 8)) { snprintf(err, err_cap, "truncated bundle v%u header", major); return false; }
+        r.pos += 8 * 4 + 8;   // deps.json + runtimeconfig.json (offset, size), flags
+    }
     out->entries = arena_push_array<ContainerEntry>(arena, count ? count : 1);
     if (!out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
     u32 bad = 0;
+    bool truncated = false;
     for (u32 i = 0; i < count; ++i) {
         const u64 off = r.u(8), size = r.u(8), packed = major >= 6 ? r.u(8) : 0;
         const u8 type = (u8)r.u(1);
         const char* path = r.str(arena);
-        if (r.bad) { snprintf(err, err_cap, "bundle manifest truncated at entry %u", i); break; }
+        if (r.bad) { snprintf(err, err_cap, "bundle manifest truncated at entry %u", i); truncated = true; break; }
         const u64 stored = packed ? packed : size;
         ContainerEntry& e = out->entries[out->count];
         e = {};
@@ -110,7 +119,9 @@ bool bundle_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err
         ++out->count;
     }
     snprintf(out->version, sizeof(out->version), "v%u.%u%s%.20s", major, minor, id ? ", id " : "", id ? id : "");
-    if (bad) snprintf(out->warnings, sizeof(out->warnings), "%u entries outside the file", bad);
+    if (truncated && bad) snprintf(out->warnings, sizeof(out->warnings), "manifest truncated; %u entries outside the file", bad);
+    else if (truncated) snprintf(out->warnings, sizeof(out->warnings), "manifest truncated at entry %u", out->count);
+    else if (bad) snprintf(out->warnings, sizeof(out->warnings), "%u entries outside the file", bad);
     return out->count > 0 || !count;
 }
 

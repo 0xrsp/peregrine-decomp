@@ -11,6 +11,10 @@ bytecode and packaged formats (M13–M18) are built too: [docs/MANAGED.md](docs/
 sandbox. What is left (scripting, debugger backends, open items): [docs/PLAN.md](docs/PLAN.md). Design and measurements:
 [docs/DESIGN.md](docs/DESIGN.md).
 
+## Demo
+
+[![peregrine libcef.dll](https://img.youtube.com/vi/xqpmWHAEXV4/maxresdefault.jpg)](https://www.youtube.com/watch?v=xqpmWHAEXV4)
+
 ## What it does
 
 - **Formats**: PE / PE32+ (incl. resources, Rich, Authenticode, CFG), TE, ELF (executables, shared objects, `.o`,

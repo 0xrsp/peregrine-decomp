@@ -117,7 +117,7 @@ static void rebuild(const Session* s) {
     }
     for (u32 i = 0; i < a->dynimport_count; ++i) {      // GetProcAddress & co.: one group after the DLLs
         const DynImport& di = a->dynimports[i];
-        char text[400];
+        char text[1024];
         if (dynimport_is_function(di))
             vec_push(&s_t.items[SC_IMPORTS], SymItem{ dynimport_addr(di), add_str(dynimport_text(&di, text, sizeof(text))), add_str("(run time)"), false });
     }

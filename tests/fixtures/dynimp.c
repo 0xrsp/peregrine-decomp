@@ -416,6 +416,20 @@ __declspec(noinline) int use_nss_loader(NssTable* t, const wchar_t* dir) {
     return fx_nss_init(t, dir, plds, nspr);
 }
 
+// 5-way versioned DLL fallback chain (Dear ImGui XInput pattern).
+static FARPROC g_xinput_caps, g_xinput_state;
+__declspec(noinline) static int use_xinput_fallback(void) {
+    HMODULE h = LoadLibraryA("xinput1_4.dll");
+    if (!h) h = LoadLibraryA("xinput1_3.dll");
+    if (!h) h = LoadLibraryA("xinput9_1_0.dll");
+    if (!h) h = LoadLibraryA("xinput1_2.dll");
+    if (!h) h = LoadLibraryA("xinput1_1.dll");
+    if (!h) return 0;
+    g_xinput_caps = GetProcAddress(h, "XInputGetCapabilities");
+    g_xinput_state = GetProcAddress(h, "XInputGetState");
+    return g_xinput_caps != NULL && g_xinput_state != NULL;
+}
+
 int main(int argc, char** argv) {
     (void)argv;
     ModHolder mh = { 0 };
@@ -424,7 +438,7 @@ int main(int argc, char** argv) {
     argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_process_module() + use_process_ex() +
             use_unknown_path() + use_joined_handle() + use_struct_handle(&mh, argc) + use_mod_wrapper() +
             use_caller_field(&mh) + use_env_path() + use_colon_wrapper() + use_pyd_fallback(argc) +
-            use_nss_loader(&nss, L"C:");
+            use_nss_loader(&nss, L"C:") + use_xinput_fallback();
     unsigned int vk_ver = 0;
     if (use_vulkan_loader(&g_vk_mod, &g_vk_get, &g_vk_create, &vk_ver)) argc += use_vulkan_device(argv);
     argc += use_vulkan_cmov_chain(argc > 99);

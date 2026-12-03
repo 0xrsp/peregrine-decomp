@@ -290,11 +290,14 @@ static void draw_imports(Doc* d) {
                 char addr[24];
                 snprintf(addr, sizeof(addr), "%0*llX", addr_digits(s), (unsigned long long)ui_va(at));
                 const u32 ev = list_row(l, row++, addr);
-                if (di.name) mangled_tooltip(raw, disp);
+                if (di.lib && strstr(di.lib, " | ") && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+                    if (di.name && disp != raw && strcmp(raw, disp)) ImGui::SetTooltip("%s\n%s", di.lib, raw);
+                    else ImGui::SetTooltip("%s", di.lib);
+                } else if (di.name) mangled_tooltip(raw, disp);
                 if (ev & RF_SELECTED) ui_select(at);
                 if (ev & RF_OPEN) { ui_select(at); if (di.slot != RVA_NONE) ui_focus_panel(PANEL_XREFS); }
                 if (ev & RF_COPY) {
-                    char text[600];
+                    char text[1024];
                     ui_copy_text(dynimport_text(&di, text, sizeof(text)));
                 }
                 ImGui::TableNextColumn();

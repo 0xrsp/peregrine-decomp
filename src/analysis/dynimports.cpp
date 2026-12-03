@@ -127,6 +127,7 @@ struct Scan {
     Vec<ModGlobal> mods;                // handle globals (sorted once filled)
     Vec<ModWrapper> mod_wrappers;       // library-loader wrappers (sorted linearly, few entries)
     Vec<Resolver> resolvers;
+    Vec<Rva> null_handle_sites;         // GetProcAddress(NULL, ...) probes
     Vec<DynImport> out;
 };
 
@@ -1054,7 +1055,7 @@ bool any_str(const Scan* S, const Val& v, char* out, u32 cap, bool deref = false
 bool joined_slot_str(const Scan* S, u32 ci, u8 base, i64 disp, char* out, u32 cap);
 
 bool has_lib_ext(const char* buf) {
-    static const char* const ext[] = { ".dll", ".exe", ".so", ".dylib", ".ocx", ".drv", ".asi" };
+    static const char* const ext[] = { ".dll", ".exe", ".so", ".dylib", ".ocx", ".drv", ".asi", ".pyd", ".cpl", ".scr" };
     const char* dot = strrchr(buf, '.');
     if (strstr(buf, ".so.") != nullptr) return true;
     for (const char* e : ext)
@@ -1541,7 +1542,7 @@ void add_mod_wrapper_site(Scan* S, u32 i, const ModWrapper* mw) {
 const char* joined_module(Scan* S, u32 ii, u8 reg, u32* marg_out = nullptr, u8* mmode_out = nullptr);
 Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2 = nullptr);
 const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off);
-const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 expected_mode, u32 depth = 0);
+const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 mmode, u32 depth = 0);
 
 // A GetProcAddress / dlsym call (or a wrapper's): a record, and a new wrapper when the name is an argument or the
 // function hands the result to its callers (`return GetProcAddress(h, "X")`, also as a tail jump).
@@ -1561,6 +1562,7 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
     u32 marg = NONE;
     u8 mmode = MOD_NONE;
     const char* lib = nullptr;
+    bool null_mod = false;
     if (w) {
         if (w->mod_mode == MOD_FIXED) lib = w->lib;
         else if (w->mod_mode == MOD_ARG) {
@@ -1578,7 +1580,11 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
     } else if (kind != RK_GETTER1) {
         ArgReg from;
         const Val m = call_arg(S, i, 0, 0, &from);
-        lib = module_lib(S, m, &marg, &mmode);
+        if (m.kind == V_CONST && !m.c) {
+            if (kind == RK_DLSYM) lib = SELF_MOD;                       // dlsym(RTLD_DEFAULT, name)
+            else if (kind == RK_GETPROC) null_mod = true;
+        }
+        if (!lib) lib = module_lib(S, m, &marg, &mmode);
         if (!lib && mmode == MOD_NONE && (m.kind == V_UNK || m.kind == V_ARG_FIELD) && from.at != NONE)
             lib = joined_module(S, from.at, from.reg, &marg, &mmode);            // over a join
         if (!lib && mmode == MOD_NONE) {
@@ -1608,8 +1614,7 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
         vec_push(&S->resolvers, r);
         return;
     }
-    if (!lib && mmode != MOD_NONE && marg != NONE)
-        lib = caller_arg_lib(S, f, marg, mmode);
+    if (!lib && mmode != MOD_NONE && marg != NONE) lib = caller_arg_lib(S, f, marg, mmode);
     DynImport d = {};
     d.site = in.rva;
     d.func = f;
@@ -1637,6 +1642,7 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
         r.ordinal = d.ordinal;
         vec_push(&S->resolvers, r);
     }
+    if (null_mod && !d.lib && !(d.flags & DIF_PROCESS)) vec_push(&S->null_handle_sites, d.site);
     vec_push(&S->out, d);
 }
 
@@ -1873,12 +1879,12 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
                 continue;
             }
             const bool cmov = d.in.meta.category == ZYDIS_CATEGORY_CMOV;
+            const bool mov_or_cmov = cmov || d.in.mnemonic == ZYDIS_MNEMONIC_MOV;
             const bool from_reg = d.in.operand_count_visible == 2 && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER;
             if (cmov && from_reg && moves_null(S, j, d, gpr_of(S, d.op[1].reg.value))) continue;
             if (cmov && d.in.mnemonic == ZYDIS_MNEMONIC_CMOVZ) r->prefer_first = true;
-            if (from_reg && (cmov || d.in.mnemonic == ZYDIS_MNEMONIC_MOV)) sources(S, j, gpr_of(S, d.op[1].reg.value), depth + 1, r);
-            else if (cmov) r->bad = true;
-            else if (r->vals && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.in.operand_count_visible >= 2 &&
+            if (from_reg && mov_or_cmov) sources(S, j, gpr_of(S, d.op[1].reg.value), depth + 1, r);
+            else if (r->vals && mov_or_cmov && d.in.operand_count_visible >= 2 &&
                      d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[1].mem.index == ZYDIS_REGISTER_NONE &&
                      d.op[1].mem.base != ZYDIS_REGISTER_NONE && d.op[1].mem.base != ZYDIS_REGISTER_RIP) {
                 const u8 mb = gpr_of(S, d.op[1].mem.base);
@@ -1891,8 +1897,12 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
                 } else if (mb != 0xFF) {
                     slot_sources(S, j, mb, d.op[1].mem.disp.value, depth + 1, r);
                 } else {
-                    add_source(S, r, written_value(S, j, reg, depth));
+                    add_source(S, r, cmov ? mem_value(S, in, d.op[1], depth) : written_value(S, j, reg, depth));
                 }
+            } else if (cmov && d.in.operand_count_visible >= 2 && d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                add_source(S, r, mem_value(S, in, d.op[1], depth));
+            } else if (cmov) {
+                r->bad = true;
             } else add_source(S, r, written_value(S, j, reg, depth));
             found = !cmov;                  // a conditional move may also leave the value there was
         }
@@ -1984,13 +1994,87 @@ Val call_arg_joined(const Scan* S, u32 ci, u32 k, bool* saw_add2) {
     return UNK;
 }
 
-// Merge module-loader results across paths: either one concrete library, or one parameter-driven mode (merging
-// MOD_MOD_W + MOD_LIB_W -> MOD_LIB_W).
+constexpr u32 MAX_JOIN_LIBS = 4;        // distinct fallback libraries merged across a join / callers
+
+struct LibPart { const char* s; u32 len; };
+struct LibSet {
+    LibPart parts[MAX_JOIN_LIBS];
+    u32 count;
+    bool has_self;
+    bool bad;
+};
+
+bool libset_add(LibSet* ls, const char* lib) {
+    if (!lib) { ls->bad = true; return false; }
+    if (lib == SELF_MOD) { ls->has_self = true; return true; }
+    for (const char* p = lib;;) {
+        const char* sep = strstr(p, " | ");
+        const u32 len = sep ? (u32)(sep - p) : (u32)strlen(p);
+        if (len == 9 && !memcmp(p, "(process)", 9)) {
+            ls->has_self = true;
+        } else if (len > 0) {
+            bool dup = false;
+            for (u32 i = 0; i < ls->count && !dup; ++i)
+                dup = ls->parts[i].len == len && !_strnicmp(ls->parts[i].s, p, len);
+            if (!dup) {
+                if (ls->count >= MAX_JOIN_LIBS) { ls->bad = true; return false; }
+                ls->parts[ls->count++] = LibPart{ p, len };
+            }
+        }
+        if (!sep) break;
+        p = sep + 3;
+    }
+    return true;
+}
+
+const char* libset_finish(Scan* S, LibSet* ls) {
+    if (ls->bad) return nullptr;
+    if (!ls->count) return ls->has_self ? SELF_MOD : nullptr;
+    if (ls->count == 1 && !ls->has_self) {
+        if (!ls->parts[0].s[ls->parts[0].len]) return ls->parts[0].s;
+        return arena_strdup(&S->a->arena, ls->parts[0].s, ls->parts[0].len);
+    }
+    for (u32 i = 1; i < ls->count; ++i) {
+        const LibPart cur = ls->parts[i];
+        u32 j = i;
+        while (j > 0) {
+            const LibPart& prev = ls->parts[j - 1];
+            const u32 m = prev.len < cur.len ? prev.len : cur.len;
+            const int cmp = _strnicmp(prev.s, cur.s, m);
+            if (cmp < 0 || (cmp == 0 && prev.len <= cur.len)) break;
+            ls->parts[j] = prev;
+            --j;
+        }
+        ls->parts[j] = cur;
+    }
+    char buf[MAX_NAME * 2];
+    u32 pos = 0;
+    for (u32 i = 0; i < ls->count; ++i) {
+        if (i) {
+            if (pos + 3 >= sizeof(buf)) return nullptr;
+            memcpy(buf + pos, " | ", 3);
+            pos += 3;
+        }
+        if (pos + ls->parts[i].len >= sizeof(buf)) return nullptr;
+        memcpy(buf + pos, ls->parts[i].s, ls->parts[i].len);
+        pos += ls->parts[i].len;
+    }
+    if (ls->has_self) {
+        if (pos + 12 >= sizeof(buf)) return nullptr;
+        memcpy(buf + pos, " | (process)", 12);
+        pos += 12;
+    }
+    buf[pos] = 0;
+    return arena_strdup(&S->a->arena, buf, pos);
+}
+
+// Merge module-loader results across paths: one concrete library (or a fallback set "a | b" of up to MAX_JOIN_LIBS),
+// or one parameter-driven mode (merging MOD_MOD_W + MOD_LIB_W -> MOD_LIB_W).
 const char* vals_module(Scan* S, const Val* vals, u32 nvals, u32* marg_out, u8* mmode_out) {
     if (marg_out) *marg_out = NONE;
     if (mmode_out) *mmode_out = MOD_NONE;
     if (!nvals) return nullptr;
-    const char* lib = nullptr;
+    LibSet ls = {};
     u32 marg = NONE;
     u8 mmode = MOD_NONE;
     for (u32 i = 0; i < nvals; ++i) {
@@ -1998,11 +2082,9 @@ const char* vals_module(Scan* S, const Val* vals, u32 nvals, u32* marg_out, u8* 
         u8 m = MOD_NONE;
         const char* l = module_lib(S, vals[i], &a, &m);
         if (l) {
-            if (mmode != MOD_NONE) return nullptr;
-            if (lib && (lib == SELF_MOD || l == SELF_MOD ? lib != l : _stricmp(l, lib) != 0)) return nullptr;
-            lib = l;
+            if (mmode != MOD_NONE || !libset_add(&ls, l)) return nullptr;
         } else if (m != MOD_NONE && marg_out && mmode_out) {
-            if (lib) return nullptr;
+            if (ls.count || ls.has_self) return nullptr;
             if (mmode == MOD_NONE) { marg = a; mmode = m; }
             else {
                 if (marg != a) return nullptr;
@@ -2016,13 +2098,13 @@ const char* vals_module(Scan* S, const Val* vals, u32 nvals, u32* marg_out, u8* 
             return nullptr;
         }
     }
-    if (lib) return lib;
+    if (ls.count || ls.has_self) return libset_finish(S, &ls);
     if (marg_out && mmode_out) { *marg_out = marg; *mmode_out = mmode; }
     return nullptr;
 }
 
 // Library of a handle that reaches instruction `ii` in `reg` from several definitions (`h = GetModuleHandle("x");
-// if (!h) h = LoadLibrary("x");`): the one library (or parameter mode) they all name. Null paths don't count.
+// if (!h) h = LoadLibrary("x");`): the library (or fallback set / parameter mode) they name. Null paths don't count.
 const char* joined_module(Scan* S, u32 ii, u8 reg, u32* marg_out, u8* mmode_out) {
     Val vals[16];
     Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
@@ -2032,7 +2114,7 @@ const char* joined_module(Scan* S, u32 ii, u8 reg, u32* marg_out, u8* mmode_out)
 }
 
 // When a function loads its module handle from `[arg_k + off]` (a struct field filled by its callers before calling
-// it), inspect its direct callers (1..8) and return the library if every caller stores the same one into that field.
+// it), inspect its direct callers (1..8) and merge the libraries they store into that field.
 const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off) {
     const Analysis* a = S->a;
     if (f >= a->func_count || !S->x64) return nullptr;
@@ -2049,7 +2131,7 @@ const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off) {
         callers[nc++] = ci;
     }
     if (!nc) return nullptr;
-    const char* lib = nullptr;
+    LibSet ls = {};
     for (u32 c = 0; c < nc; ++c) {
         const u32 ci = callers[c];
         ArgReg from;
@@ -2061,18 +2143,16 @@ const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off) {
         else return nullptr;
         if (r.bad || !r.nvals) return nullptr;
         const char* cl = vals_module(S, vals, r.nvals, nullptr, nullptr);
-        if (!cl || (lib && (lib == SELF_MOD || cl == SELF_MOD ? lib != cl : _stricmp(cl, lib) != 0))) return nullptr;
-        lib = cl;
+        if (!cl || !libset_add(&ls, cl)) return nullptr;
     }
-    return lib;
+    return libset_finish(S, &ls);
 }
 
 // When a function takes a module handle (MOD_ARG) or library path (MOD_LIB_* / MOD_MOD_*) as argument `arg_k`,
-// inspect its direct callers (1..8) and follow through wrapper layers (up to depth 4) if every caller agrees on
-// the same library.
-const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 expected_mode, u32 depth) {
+// inspect its direct callers (1..8), follow through wrapper layers (up to depth 4), and merge the libraries they pass.
+const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 mmode, u32 depth) {
     const Analysis* a = S->a;
-    if (depth >= 4 || f >= a->func_count || !S->x64 || expected_mode == MOD_NONE || expected_mode == MOD_FIXED) return nullptr;
+    if (depth >= 4 || f >= a->func_count || mmode == MOD_NONE || mmode == MOD_FIXED) return nullptr;
     u32 first;
     const u32 nx = an_xrefs_to(a, a->funcs[f].start, &first);
     u32 callers[8];
@@ -2086,12 +2166,12 @@ const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 expected_mode, u32 dept
         callers[nc++] = ci;
     }
     if (!nc) return nullptr;
-    const char* lib = nullptr;
+    LibSet ls = {};
     for (u32 c = 0; c < nc; ++c) {
         const u32 ci = callers[c];
         const u32 cf = func_of(a, ci);
         const char* cl = nullptr;
-        if (expected_mode == MOD_ARG) {
+        if (mmode == MOD_ARG) {
             ArgReg mfrom;
             const Val mv = call_arg(S, ci, arg_k, 0, &mfrom);
             u32 cmarg = NONE;
@@ -2109,9 +2189,10 @@ const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 expected_mode, u32 dept
             ArgReg from;
             Val v = call_arg(S, ci, arg_k, 0, &from);
             if (v.kind == V_UNK && from.at != NONE) v = joined_val(S, from.at, from.reg);
-            if (v.kind == V_ARG) cl = caller_arg_lib(S, cf, v.x, expected_mode, depth + 1);
+            if (v.kind == V_ARG) cl = caller_arg_lib(S, cf, v.x, mmode, depth + 1);
+            else if ((mmode == MOD_MOD_A || mmode == MOD_MOD_W) && v.kind == V_CONST && !v.c) cl = SELF_MOD;
             else {
-                const u8 lk = kind_of_mod_mode(expected_mode);
+                const u8 lk = kind_of_mod_mode(mmode);
                 cl = lib_name(S, ci, v, lk);
                 if (!cl && v.kind == V_UNK && from.at != NONE) {
                     char buf[MAX_NAME];
@@ -2119,14 +2200,13 @@ const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 expected_mode, u32 dept
                 }
                 if (!cl && v.kind == V_FRAME) {
                     const Val ba = built_arg(S, ci, v, 0);
-                    if (ba.kind == V_ARG) cl = caller_arg_lib(S, cf, ba.x, expected_mode, depth + 1);
+                    if (ba.kind == V_ARG) cl = caller_arg_lib(S, cf, ba.x, mmode, depth + 1);
                 }
             }
         }
-        if (!cl || (lib && (lib == SELF_MOD || cl == SELF_MOD ? lib != cl : _stricmp(cl, lib) != 0))) return nullptr;
-        lib = cl;
+        if (!cl || !libset_add(&ls, cl)) return nullptr;
     }
-    return lib;
+    return libset_finish(S, &ls);
 }
 
 // Parameter index k when callee-saved `reg` is initialized from arg k in `fn`'s entry block and never overwritten
@@ -3701,7 +3781,41 @@ bool dynimport_scan(Analysis* a) {
         for (u32 i = 0; i < S.out.count; ++i)
             if (!n || S.out.data[n - 1].site != S.out.data[i].site || (S.out.data[i].flags & DIF_TABLE)) S.out.data[n++] = S.out.data[i];
         S.out.count = n;
+        // Drop an unresolved probe (`GetProcAddress(NULL, "X")`, or unknown-handle probe sharing the same use/slot)
+        // when another DI_PROC in the same function resolves the same symbol with a known library.
+        auto is_null_site = [&](Rva site) {
+            for (u32 k = 0; k < S.null_handle_sites.count; ++k)
+                if (S.null_handle_sites.data[k] == site) return true;
+            return false;
+        };
+        auto same_sym = [](const DynImport& p, const DynImport& q) {
+            if (p.name && q.name) return !strcmp(p.name, q.name);
+            return (p.flags & DIF_ORDINAL) && (q.flags & DIF_ORDINAL) && p.ordinal == q.ordinal;
+        };
+        for (u32 i = 0; i < S.out.count; ++i) {
+            DynImport& d = S.out.data[i];
+            if (d.kind != DI_PROC || (d.flags & DIF_TABLE) || d.lib || (d.flags & DIF_PROCESS) || d.func == NONE) continue;
+            const bool null_probe = is_null_site(d.site);
+            for (u32 j = 0; j < S.out.count; ++j) {
+                if (j == i) continue;
+                DynImport& o = S.out.data[j];
+                if (o.site == RVA_NONE || o.kind != DI_PROC || (o.flags & DIF_TABLE) || o.func != d.func) continue;
+                if (!o.lib && !(o.flags & DIF_PROCESS)) continue;
+                if (!same_sym(d, o)) continue;
+                const bool same_target = (d.use != RVA_NONE && d.use == o.use) || (d.slot != RVA_NONE && d.slot == o.slot);
+                if (!same_target && !null_probe) continue;
+                if (o.use == RVA_NONE && d.use != RVA_NONE) o.use = d.use;
+                if (o.slot == RVA_NONE && d.slot != RVA_NONE) o.slot = d.slot;
+                d.site = RVA_NONE;
+                break;
+            }
+        }
+        u32 kept = 0;
+        for (u32 i = 0; i < S.out.count; ++i)
+            if (S.out.data[i].site != RVA_NONE) S.out.data[kept++] = S.out.data[i];
+        S.out.count = kept;
     }
+    vec_free(&S.null_handle_sites);
     if (S.out.count) {
         a->dynimports = arena_push_array<DynImport>(&a->arena, S.out.count);
         if (!a->dynimports) { vec_free(&S.out); return false; }
@@ -3735,9 +3849,14 @@ const DynImport* an_dynimport_slot(const Analysis* a, Rva slot) {
 
 const DynImport* an_dynimport_use(const Analysis* a, Rva use) {
     if (use == RVA_NONE) return nullptr;
-    for (u32 i = 0; i < a->dynimport_count; ++i)
-        if (a->dynimports[i].use == use && a->dynimports[i].name) return &a->dynimports[i];
-    return nullptr;
+    const DynImport* best = nullptr;
+    for (u32 i = 0; i < a->dynimport_count; ++i) {
+        const DynImport& d = a->dynimports[i];
+        if (d.use != use || !d.name) continue;
+        if (d.lib || (d.flags & DIF_PROCESS)) return &d;
+        if (!best) best = &d;
+    }
+    return best;
 }
 
 const DynImport* an_table_member(const Analysis* a, Rva func, u32 off) {

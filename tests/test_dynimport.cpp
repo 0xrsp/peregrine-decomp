@@ -167,6 +167,32 @@ TEST(test_dynimport_sites, "dynimports: sites") {
             CHECKF(g && g->lib && !_stricmp(g->lib, t.lib), "%s: %s library %s", exe, t.fn, g && g->lib ? g->lib : "-");
         }
 
+        // use_pyd_fallback(): NULL-handle probe deduplicated away, fallback .pyd LoadLibraryW pair merged.
+        u32 tf_count = 0;
+        const DynImport* tf = nullptr;
+        for (u32 i = 0; i < a->dynimport_count; ++i)
+            if (a->dynimports[i].kind == DI_PROC && a->dynimports[i].name && !strcmp(a->dynimports[i].name, "TF_AcquireFlexDelegate")) {
+                tf = &a->dynimports[i];
+                ++tf_count;
+            }
+        CHECKF(tf_count == 1 && tf && tf->lib &&
+                   !_stricmp(tf->lib, "_pywrap_tensorflow_internal.pyd | _pywrap_tensorflow_interpreter_wrapper.pyd") &&
+                   tf->use != RVA_NONE,
+               "%s: TF_AcquireFlexDelegate count=%u lib=%s", exe, tf_count, tf && tf->lib ? tf->lib : "-");
+
+        // use_nss_loader() -> fx_nss_init(): caller struct field (nss3.dll) + caller fallback HMODULE arguments.
+        if (is_x64) {
+            const DynImport* nss_init = find_dyn(a, DI_PROC, "NSS_Init");
+            CHECKF(nss_init && nss_init->lib && !_stricmp(nss_init->lib, "nss3.dll"), "%s: NSS_Init library %s", exe,
+                   nss_init && nss_init->lib ? nss_init->lib : "-");
+        }
+        const DynImport* pl_arena = find_dyn(a, DI_PROC, "PL_ArenaFinish");
+        CHECKF(pl_arena && pl_arena->lib && !_stricmp(pl_arena->lib, "nss3.dll | plds4.dll"),
+               "%s: PL_ArenaFinish library %s", exe, pl_arena && pl_arena->lib ? pl_arena->lib : "-");
+        const DynImport* pr_cleanup = find_dyn(a, DI_PROC, "PR_Cleanup");
+        CHECKF(pr_cleanup && pr_cleanup->lib && !_stricmp(pr_cleanup->lib, "nspr4.dll | nss3.dll"),
+               "%s: PR_Cleanup library %s", exe, pr_cleanup && pr_cleanup->lib ? pr_cleanup->lib : "-");
+
         // use_vulkan_loader() + use_vulkan_device(): string_view -> FilePath -> 2-level LoadLibraryExW wrapper ->
         // out-param *a1 reload across destructor -> GetProcAddress("vkGetInstanceProcAddr") -> *a2 calls & globals.
         const char* vk_fns[] = {

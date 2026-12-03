@@ -608,6 +608,92 @@ TEST(test_decomp_all_fixtures, "decomp all fixtures") {
     }
 }
 
+TEST(test_decomp_line_for_rva, "decomp line for rva (xref offset / folded ops)") {
+    char path[512];
+    fixture_path("basic_x64_o2.exe", path, sizeof(path));
+    DcFile f;
+    CHECK(dc_open(&f, path, nullptr));
+    Decompiler d;
+    decomp_init(&d, &f.a, nullptr);
+    DecompOut out = {};
+    u32 offset_xrefs = 0, folded_misses_fixed = 0, token_matched = 0;
+    for (u32 fi = 0; fi < f.a.func_count; ++fi) {
+        const Func& fn = f.a.funcs[fi];
+        // Collect XREF_OFFSET instructions strictly inside this function.
+        Rva sites[32], targets[32];
+        u32 nsites = 0;
+        for (u32 bi = 0; bi < fn.block_count && nsites < 32; ++bi) {
+            const Block& b = f.a.blocks[fn.first_block + bi];
+            for (u32 k = 0; k < b.insn_count && nsites < 32; ++k) {
+                const Rva rva = f.a.insns[b.first_insn + k].rva;
+                if (rva == fn.start) continue;
+                u32 first = 0;
+                const u32 nx = an_xrefs_from(&f.a, rva, &first);
+                for (u32 j = 0; j < nx; ++j) {
+                    const Xref& x = f.a.xrefs[f.a.xrefs_by_from[first + j]];
+                    if (x.kind == XREF_OFFSET && x.to != RVA_NONE) {
+                        sites[nsites] = rva;
+                        targets[nsites] = x.to;
+                        ++nsites;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!nsites) continue;
+        if (!decomp_function(&d, fi, 0, &out) || !out.lines.count) continue;
+        bool has_body_addr = false;
+        for (u32 i = 0; i < out.lines.count; ++i) has_body_addr |= out.lines.data[i].lo != RVA_NONE;
+        if (!has_body_addr) continue;
+
+        for (u32 s = 0; s < nsites; ++s) {
+            ++offset_xrefs;
+            const Rva rva = sites[s], to = targets[s];
+            // Check whether pure [lo, hi) containment missed this folded `lea`.
+            bool exact_hit = false;
+            for (u32 i = 0; i < out.lines.count; ++i) {
+                const DecompLine& ln = out.lines.data[i];
+                if (ln.lo != RVA_NONE && rva >= ln.lo && rva < ln.hi) { exact_hit = true; break; }
+            }
+            // Check whether `to` appears on any body line in the decompiled function.
+            bool target_in_c = false;
+            for (u32 i = 1; i < out.lines.count && !target_in_c; ++i) {
+                const DecompLine& ln = out.lines.data[i];
+                for (u32 k = ln.first_tok; k < ln.first_tok + ln.tok_count && k < out.toks.count; ++k) {
+                    const DcTok& tk = out.toks.data[k];
+                    if ((tk.kind == DTK_GLOBAL || tk.kind == DTK_STRING || tk.kind == DTK_FUNC || tk.kind == DTK_LABEL) && tk.ref == to) {
+                        target_in_c = true;
+                        break;
+                    }
+                }
+            }
+            const u32 got = decomp_line_for_rva(&f.a, fi, &out, rva);
+            CHECKF(got != NONE && got < out.lines.count, "func %u rva %X returned NONE", fi, rva);
+            CHECKF(got > 0, "func %u rva %X fell back to signature line 0", fi, rva);
+            if (!exact_hit) ++folded_misses_fixed;
+            if (target_in_c) {
+                bool got_has_target = false;
+                const DecompLine& ln = out.lines.data[got];
+                for (u32 k = ln.first_tok; k < ln.first_tok + ln.tok_count && k < out.toks.count; ++k) {
+                    const DcTok& tk = out.toks.data[k];
+                    if ((tk.kind == DTK_GLOBAL || tk.kind == DTK_STRING || tk.kind == DTK_FUNC || tk.kind == DTK_LABEL) && tk.ref == to) {
+                        got_has_target = true;
+                        break;
+                    }
+                }
+                CHECKF(got_has_target, "func %u rva %X -> line %u missing target %X", fi, rva, got, to);
+                ++token_matched;
+            }
+        }
+    }
+    CHECKF(offset_xrefs >= 10, "expected >=10 XREF_OFFSET sites in basic_x64_o2, got %u", offset_xrefs);
+    CHECKF(folded_misses_fixed >= 5, "expected folded lea misses fixed, got %u", folded_misses_fixed);
+    CHECKF(token_matched >= 5, "expected token-matched xref lines, got %u", token_matched);
+    decomp_out_free(&out);
+    decomp_free(&d);
+    dc_close(&f);
+}
+
 TEST(test_decomp_system, "decomp system dlls") {
     static const char* const files[] = { "C:\\Windows\\System32\\ntdll.dll", "C:\\Windows\\System32\\kernel32.dll",
                                          "C:\\Windows\\SysWOW64\\ntdll.dll", "C:\\Windows\\SysWOW64\\kernel32.dll" };

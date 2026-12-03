@@ -579,16 +579,12 @@ static Rva line_rva(const DcResult* r, u32 line) {
     return c != RVA_NONE ? c : r->an->funcs[r->func].start;
 }
 
-// The line whose code range holds `rva` (the narrowest), or -1.
+// The best line in `r` for `rva` inside the decompiled function, or -1.
 static i32 line_of_rva(const DcResult* r, Rva rva) {
-    i32 best = -1;
-    u32 best_size = 0xFFFFFFFFu;
-    for (u32 i = 0; i < r->out->lines.count; ++i) {
-        const DecompLine& l = r->out->lines.data[i];
-        if (l.lo == RVA_NONE || rva < l.lo || rva >= l.hi) continue;
-        if (l.hi - l.lo < best_size) { best = (i32)i; best_size = l.hi - l.lo; }
-    }
-    return best;
+    if (!r || !r->out || !r->an || r->func >= r->an->func_count) return -1;
+    if (rva == r->an->funcs[r->func].start) return 0;
+    const u32 i = decomp_line_for_rva(r->an, r->func, r->out, rva);
+    return i != NONE ? (i32)i : -1;
 }
 
 // A line as shown (with its comment); valid until the next call.

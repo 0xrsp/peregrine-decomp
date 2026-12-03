@@ -250,6 +250,8 @@ inline const char* decomp_tok_text(const DecompOut* o, const DcTok* t) { return 
 FORCE_INLINE u32 decomp_tok_len(const DecompOut* o, const DcTok* t) {
     return t->len != 0xFFFFu ? (u32)t->len : (u32)strlen(o->pool.data + t->text);
 }
+// Best line index in `o->lines` for an instruction address `rva` inside `func`, or NONE if `o` has no lines.
+u32 decomp_line_for_rva(const Analysis* an, u32 func, const DecompOut* o, Rva rva);
 
 // Callee information used at call sites (calls.cpp). `target` is a function start or an import slot.
 const FuncSummary* decomp_summary(Decompiler* d, u32 func);

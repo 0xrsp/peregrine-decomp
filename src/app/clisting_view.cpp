@@ -284,24 +284,12 @@ static Rva line_rva(const CDoc* d, u32 b, u32 l) {
     return start;
 }
 
-// The C line holding `rva` (the narrowest statement range), NONE if there is none.
-static u32 stmt_line(const DecompOut* o, Rva rva) {
-    u32 best = NONE, best_size = 0xFFFFFFFFu;
-    for (u32 i = 0; i < o->lines.count; ++i) {
-        const DecompLine& ln = o->lines.data[i];
-        if (ln.lo == RVA_NONE || rva < ln.lo || rva >= ln.hi || ln.hi - ln.lo >= best_size) continue;
-        best = i;
-        best_size = ln.hi - ln.lo;
-    }
-    return best;
-}
-
 // The line of C block b holding `rva`, else its signature line.
 static u32 line_in_c(const CDoc* d, u32 b, Rva rva) {
     const u32 f = d->blocks[b].func;
     const DecompOut* o = out_of(d, f);
     if (!o || rva == d->an->funcs[f].start) return CL_HEAD;
-    const u32 i = stmt_line(o, rva);
+    const u32 i = decomp_line_for_rva(d->an, f, o, rva);
     return i != NONE ? CL_HEAD + i : CL_HEAD;
 }
 
@@ -506,7 +494,7 @@ bool clisting_preview(Rva rva) {
     }
     constexpr u32 PREVIEW_LINES = 20, PREVIEW_COLS = 110, LEAD = 4;
     const u32 total = o->lines.count;
-    const u32 at = rva != start ? stmt_line(o, rva) : NONE;
+    const u32 at = rva != start ? decomp_line_for_rva(s->an, f, o, rva) : NONE;
     const u32 first = at != NONE && at > LEAD ? at - LEAD : 0;
     const u32 rows = total - first < PREVIEW_LINES ? total - first : PREVIEW_LINES;
     const bool more = first + rows < total;

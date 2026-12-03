@@ -303,3 +303,126 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     if (d->tr) dc_trace_leave(d, out);
     return true;
 }
+
+u32 decomp_line_for_rva(const Analysis* an, u32 func, const DecompOut* o, Rva rva) {
+    if (!o || !o->lines.count || rva == RVA_NONE) return NONE;
+    const u32 nlines = o->lines.count;
+    const u32 ntoks = o->toks.count;
+
+    // Basic block containing `rva` (blocks of a function are contiguous and sorted by start).
+    Rva bb_lo = RVA_NONE, bb_hi = 0;
+    if (an && func < an->func_count) {
+        const Func& fn = an->funcs[func];
+        u32 lo = 0, hi = fn.block_count;
+        while (lo < hi) {
+            const u32 mid = lo + (hi - lo) / 2;
+            const Block& b = an->blocks[fn.first_block + mid];
+            if (rva < b.start) hi = mid;
+            else if (rva >= b.start + b.size) lo = mid + 1;
+            else { bb_lo = b.start; bb_hi = b.start + b.size; break; }
+        }
+    }
+
+    // 1. Exact token provenance: call/inlined-call site (`tk.site == rva`) or immediate operand (`DTK_NUMBER` `tk.ref == rva`).
+    for (u32 i = 0; i < nlines; ++i) {
+        const DecompLine& ln = o->lines.data[i];
+        const u32 end = ln.first_tok + ln.tok_count < ntoks ? ln.first_tok + ln.tok_count : ntoks;
+        for (u32 k = ln.first_tok; k < end; ++k) {
+            const DcTok& tk = o->toks.data[k];
+            if (tk.site == rva || (tk.kind == DTK_NUMBER && tk.ref == rva)) return i;
+        }
+    }
+
+    // Outgoing non-jump xrefs from `rva` (e.g. `lea reg, [rip+data]` folded into V_CONST in a later statement).
+    Rva xto[8];
+    u32 nxto = 0;
+    if (an) {
+        u32 first = 0;
+        const u32 n = an_xrefs_from(an, rva, &first);
+        for (u32 i = 0; i < n && nxto < ARRAY_COUNT(xto); ++i) {
+            const Xref& x = an->xrefs[an->xrefs_by_from[first + i]];
+            if (x.kind == XREF_JUMP || x.to == RVA_NONE) continue;
+            xto[nxto++] = x.to;
+        }
+    }
+
+    auto line_mentions_xto = [&](u32 i) -> bool {
+        if (!nxto) return false;
+        const DecompLine& ln = o->lines.data[i];
+        if (i == 0 && ln.lo == RVA_NONE) return false;      // skip function signature
+        const u32 end = ln.first_tok + ln.tok_count < ntoks ? ln.first_tok + ln.tok_count : ntoks;
+        for (u32 k = ln.first_tok; k < end; ++k) {
+            const DcTok& tk = o->toks.data[k];
+            if (tk.kind != DTK_GLOBAL && tk.kind != DTK_STRING && tk.kind != DTK_FUNC && tk.kind != DTK_LABEL) continue;
+            for (u32 j = 0; j < nxto; ++j)
+                if (tk.ref == xto[j]) return true;
+        }
+        return false;
+    };
+
+    // 2. Exact narrowest `[lo, hi)` containment.
+    u32 exact = NONE, exact_sz = 0xFFFFFFFFu;
+    for (u32 i = 0; i < nlines; ++i) {
+        const DecompLine& ln = o->lines.data[i];
+        if (ln.lo == RVA_NONE || rva < ln.lo || rva >= ln.hi || ln.hi - ln.lo >= exact_sz) continue;
+        exact = i;
+        exact_sz = ln.hi - ln.lo;
+    }
+    if (exact != NONE && (!nxto || line_mentions_xto(exact))) return exact;
+
+    // 3. Outgoing xref target match (resolves folded `lea`/`mov` xrefs, phi copies with lo == RVA_NONE, and
+    // interleaved or compound statements whose [lo, hi) span covers `rva` without mentioning `x.to`).
+    if (nxto) {
+        const bool exact_is_own_stmt = exact != NONE && o->lines.data[exact].lo == rva && exact_sz <= 15;
+        u32 best = NONE;
+        bool best_in = false, best_bb = false, best_fwd = false;
+        u32 best_dist = 0xFFFFFFFFu, best_sz = 0xFFFFFFFFu;
+        for (u32 i = 0; i < nlines; ++i) {
+            if (!line_mentions_xto(i)) continue;
+            const DecompLine& ln = o->lines.data[i];
+            const bool has_addr = ln.lo != RVA_NONE;
+            const bool contains = has_addr && rva >= ln.lo && rva < ln.hi;
+            // If `rva` is the exact start of a single-instruction statement, only override it with another
+            // line that also contains `rva` and mentions the xref target.
+            if (exact_is_own_stmt && !contains) continue;
+            const u32 sz = has_addr && ln.hi > ln.lo ? ln.hi - ln.lo : 0xFFFFFFFFu;
+            const bool in_bb = has_addr && bb_lo != RVA_NONE && ln.lo >= bb_lo && ln.lo < bb_hi;
+            u32 dist = 0x7FFFFFFFu;
+            bool fwd = false;
+            if (has_addr) {
+                if (contains) { dist = 0; fwd = true; }
+                else if (ln.lo >= rva) { dist = ln.lo - rva; fwd = true; }
+                else { dist = rva - ln.hi + 1; fwd = false; }
+            }
+            bool better = best == NONE;
+            if (!better && contains != best_in) better = contains;
+            else if (!better && in_bb != best_bb) better = in_bb;
+            else if (!better && dist != best_dist) better = dist < best_dist;
+            else if (!better && fwd != best_fwd) better = fwd;
+            else if (!better && sz < best_sz) better = true;
+            if (better) { best = i; best_in = contains; best_bb = in_bb; best_dist = dist; best_fwd = fwd; best_sz = sz; }
+        }
+        if (best != NONE) return best;
+    }
+
+    if (exact != NONE) return exact;
+
+    // 4. Nearest statement line by address: prefer same basic block, and lines at/after `rva` (setup precedes use).
+    u32 best = NONE;
+    bool best_bb = false, best_fwd = false;
+    u32 best_dist = 0xFFFFFFFFu;
+    for (u32 i = 0; i < nlines; ++i) {
+        const DecompLine& ln = o->lines.data[i];
+        if (ln.lo == RVA_NONE) continue;
+        const bool in_bb = bb_lo != RVA_NONE && ln.lo >= bb_lo && ln.lo < bb_hi;
+        const bool fwd = ln.lo >= rva;
+        const u32 dist = fwd ? ln.lo - rva : (rva >= ln.hi ? rva - ln.hi + 1 : 0);
+        bool better = best == NONE;
+        if (!better && in_bb != best_bb) better = in_bb;
+        else if (!better && in_bb && fwd != best_fwd) better = fwd;
+        else if (!better && dist != best_dist) better = dist < best_dist;
+        else if (!better && fwd != best_fwd) better = fwd;
+        if (better) { best = i; best_bb = in_bb; best_fwd = fwd; best_dist = dist; }
+    }
+    return best;
+}

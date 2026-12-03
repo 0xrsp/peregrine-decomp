@@ -3046,6 +3046,22 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     chain highlighting, delayed `listing_preview_tooltip` hover previews, node dragging in all 3 modes, inline `Ctrl+F`
     search, and full right-click context menus.
 
+- 2026-12-03 — **C++ class support** (`db/db_decomp.cpp`, `analysis/rtti.cpp`, `analysis/depth.cpp`, `decomp/emit.cpp`,
+  `api/cmds_depth.cpp`, `app/symtree_view.cpp`):
+  - Enabled complete named record pointer types (`struct T *`, `const struct ns::T *`, struct typedef pointers) in
+    `db_decomp_proto` for all programs (PDB, DWARF, user types, IL2CPP); `db_decomp_field` resolves C++ qualified /
+    templated names directly via `types_find_tag` / `types_find` before falling back to `db_parse_type`, and drills
+    into single-member base wrapper structs (`__base_FxShape.__vfptr`).
+  - Added `rtti_name_functions` (MSVC + Itanium) to assign `<Class>::vfunc_<slot>` names to unnamed vtable slot
+    functions in stripped binaries using `RttiBase` hierarchy ownership (skipping unrelated COMDAT-folded shares).
+  - Added RTTI hierarchy / vcall helpers (`an_rtti_is_base`, `an_rtti_class_by_name`, `an_rtti_vtable_of`,
+    `an_vtable_slot`, `an_rtti_method_name`, `an_rtti_vcall_resolve`) and decompiler vptr-store tracking
+    (`infer_vptr_types`, dominator-aware base→derived ctor upgrade vs branch join to common RTTI base for factory
+    return inference), resolving virtual calls as `obj->__vftable->method(obj, ...)` with devirtualized links when
+    unique.
+  - Added `class_info` (`class`) and `rtti_types` (`synth-classes`) commands, and enriched the GUI Symbols panel
+    Classes tree with RTTI vtables, typeinfo entries, and direct base-class headers (`Class : Base`).
+
 ## 13. Open questions
 
 Open questions are in [PLAN.md](PLAN.md).

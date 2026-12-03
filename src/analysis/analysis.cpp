@@ -456,6 +456,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         }, &frames_arg);
     if (ok) {
         name_functions(&b);
+        rtti_name_functions(&b);
         set_phase(&b, AP_XREFS);
         const f64 t3 = timer_now();
         {

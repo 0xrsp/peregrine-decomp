@@ -449,3 +449,103 @@ void rtti_scan_no_rtti(Builder* b) {
         free(tmp);
     }
 }
+
+namespace {
+struct RttiSlotOwner {
+    u32 cls;
+    u32 voff;
+    u32 slot;
+    u8 state;           // 0 = none, 1 = owned, 2 = ambiguous (shared across unrelated classes)
+};
+}  // namespace
+
+// True when `base` is a direct or transitive base of `derived` in the builder's RTTI tables.
+static bool rtti_is_base_builder(const DepthState* d, u32 derived, u32 base, u32 depth = 0) {
+    if (derived == base || depth > 16 || derived >= d->classes.count || base >= d->classes.count) return false;
+    const RttiClass& k = d->classes.data[derived];
+    for (u32 i = 1; i < k.base_count && k.first_base + i < d->bases.count; ++i) {
+        const u32 bc = d->bases.data[k.first_base + i].cls;
+        if (bc == base || rtti_is_base_builder(d, bc, base, depth + 1)) return true;
+    }
+    return false;
+}
+
+// Nearest shared base of `a` and `b` at subobject offset `voff` (e.g., abstract FxShape shared by FxCircle and FxRect),
+// or NONE when no unique base matches.
+static u32 rtti_common_base_builder(const DepthState* d, u32 a, u32 b, u32 voff) {
+    if (a >= d->classes.count || b >= d->classes.count) return NONE;
+    const RttiClass& ka = d->classes.data[a];
+    for (u32 i = 1; i < ka.base_count && ka.first_base + i < d->bases.count; ++i) {
+        const RttiBase& rb = d->bases.data[ka.first_base + i];
+        if (rb.pdisp != -1 || (u32)rb.mdisp != voff) continue;
+        if (rtti_is_base_builder(d, b, rb.cls)) return rb.cls;
+    }
+    return NONE;
+}
+
+static u32 builder_func_at(const Builder* b, Rva rva) {
+    u32 lo = 0, hi = b->funcs.count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (b->funcs.data[mid].start < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < b->funcs.count && b->funcs.data[lo].start == rva ? lo : NONE;
+}
+
+// Automatic names for unnamed vtable slot functions in stripped binaries (both MSVC and Itanium RTTI):
+// attributes shared slots to the defining base class via RttiBase and skips unrelated COMDAT-folded shares.
+void rtti_name_functions(Builder* b) {
+    const Image* img = b->img;
+    const DepthState* d = &b->d;
+    if (!d->vtables.count || !d->classes.count || !b->funcs.count) return;
+    const u32 ptr = img->arch == ARCH_X64 ? 8u : 4u;
+    RttiSlotOwner* owners = (RttiSlotOwner*)calloc(b->funcs.count, sizeof(RttiSlotOwner));
+    if (!owners) return;
+
+    for (u32 vi = 0; vi < d->vtables.count; ++vi) {
+        const Vtable& v = d->vtables.data[vi];
+        if (v.cls == NONE || v.cls >= d->classes.count) continue;
+        for (u32 s = 0; s < v.slot_count; ++s) {
+            u64 va = 0;
+            if (!image_read_ptr(img, v.rva + s * ptr, &va)) break;
+            const Rva t = image_rva(img, va);
+            if (t == RVA_NONE) continue;
+            const u32 fn = builder_func_at(b, t);
+            if (fn == NONE || b->funcs.data[fn].name || (b->funcs.data[fn].flags & FN_THUNK)) continue;
+            RttiSlotOwner& o = owners[fn];
+            if (o.state == 2) continue;
+            if (o.state == 0) {
+                o = { v.cls, v.offset, s, 1 };
+                continue;
+            }
+            if (o.cls == v.cls) {
+                if (v.offset < o.voff || (v.offset == o.voff && s < o.slot)) { o.voff = v.offset; o.slot = s; }
+                continue;
+            }
+            if (rtti_is_base_builder(d, v.cls, o.cls)) continue;
+            if (rtti_is_base_builder(d, o.cls, v.cls)) {
+                o = { v.cls, v.offset, s, 1 };
+                continue;
+            }
+            if (o.voff == v.offset && o.slot == s) {
+                const u32 cb = rtti_common_base_builder(d, o.cls, v.cls, v.offset);
+                if (cb != NONE) { o.cls = cb; continue; }
+            }
+            o.state = 2;
+        }
+    }
+
+    for (u32 fn = 0; fn < b->funcs.count; ++fn) {
+        const RttiSlotOwner& o = owners[fn];
+        if (o.state != 1 || b->funcs.data[fn].name) continue;
+        const RttiClass& k = d->classes.data[o.cls];
+        const char* cname = k.display && k.display[0] ? k.display : k.name;
+        if (!cname || !cname[0]) continue;
+        char tmp[320];
+        const int len = o.voff ? snprintf(tmp, sizeof(tmp), "%s::vfunc_%X_%u", cname, o.voff, o.slot)
+                               : snprintf(tmp, sizeof(tmp), "%s::vfunc_%u", cname, o.slot);
+        if (len > 0 && len < (int)sizeof(tmp)) b->funcs.data[fn].name = keep(b, tmp);
+    }
+    free(owners);
+}

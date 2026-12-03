@@ -65,11 +65,18 @@ struct LzxBits {
 
 static void lzx_refill(LzxBits* s) {
     while (s->cnt <= 48) {
+        const u32 rem = s->pos < s->n ? s->n - s->pos : 0;
         u32 w = 0;
-        if (s->pos + 1 < s->n) w = (u32)s->src[s->pos] | (u32)s->src[s->pos + 1] << 8;
-        else if (s->pos < s->n) w = s->src[s->pos];             // odd trailing byte: low half of a word
-        if (s->pos + 1 >= s->n) s->over += s->pos < s->n ? 8 : 16;
-        s->pos = s->pos + 2 < s->n ? s->pos + 2 : s->n;
+        if (rem >= 2) {
+            w = (u32)s->src[s->pos] | (u32)s->src[s->pos + 1] << 8;
+            s->pos += 2;
+        } else if (rem == 1) {
+            w = s->src[s->pos];                                 // odd trailing byte: low half of a word
+            s->pos = s->n;
+            s->over += 8;
+        } else {
+            s->over += 16;
+        }
         s->buf = (s->buf << 16) | w;
         s->cnt += 16;
     }
@@ -254,7 +261,8 @@ static bool lzx_read_lengths(LzxBits* s, u8* lens, u32 first, u32 last) {
 
 static bool lzx_read_block_header(LzxDec* d, LzxBits* s) {
     if (d->pad_pending) {                                       // after an odd-length uncompressed block
-        lzx_reset_bits(s, s->src, s->n, lzx_byte_pos(s) + 1);
+        const u32 bp = lzx_byte_pos(s);
+        lzx_reset_bits(s, s->src, s->n, bp < s->n ? bp + 1 : s->n);
         d->pad_pending = false;
     }
     if (!d->header_read) {
@@ -288,7 +296,7 @@ static bool lzx_read_block_header(LzxDec* d, LzxBits* s) {
             lzx_get(s, drop);
             if (lzx_overrun(s)) return false;
             const u32 at = lzx_byte_pos(s);
-            if (at + 12 > s->n) return false;
+            if (at > s->n || s->n - at < 12) return false;
             for (u32 k = 0; k < 3; ++k) {
                 const u8* p = s->src + at + 4 * k;
                 d->r[k] = (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
@@ -452,7 +460,7 @@ u8 cab_folder_decode(u16 type_compress, const LzxBlockRef* blocks, u32 count, u6
     for (u32 i = 0; i < count && st == DEC_OK; ++i) {
         const LzxBlockRef& b = blocks[i];
         if (b.out_size > LZX_FRAME || (method == LZX_CAB_NONE && b.size != b.out_size)) { st = DEC_BAD; break; }
-        if (out->size + b.out_size > cap) {
+        if (b.out_size > cap - out->size) {
             // Decode the block anyway (bounded) and return the part that fits.
             u8 tmp[LZX_FRAME];
             u8 r = method == LZX_CAB_LZX     ? lzx_decode_frame(lzx, b.data, b.size, tmp, b.out_size)
@@ -461,7 +469,7 @@ u8 cab_folder_decode(u16 type_compress, const LzxBlockRef* blocks, u32 count, u6
             if (r != DEC_OK) { st = r; break; }
             const u64 k = cap - out->size;
             if (k && !dec_reserve(out, cap, cap)) { st = DEC_NOMEM; break; }
-            memcpy(out->data + out->size, tmp, (size_t)k);
+            if (k) memcpy(out->data + out->size, tmp, (size_t)k);
             out->size = cap;
             st = DEC_LIMIT;
             break;
@@ -475,7 +483,7 @@ u8 cab_folder_decode(u16 type_compress, const LzxBlockRef* blocks, u32 count, u6
         u8* dst = out->data + out->size;
         if (method == LZX_CAB_LZX) st = lzx_decode_frame(lzx, b.data, b.size, dst, b.out_size);
         else if (method == LZX_CAB_MSZIP) st = mszip_decode_block(&mz, b.data, b.size, dst, b.out_size);
-        else memcpy(dst, b.data, b.out_size);
+        else if (b.out_size) memcpy(dst, b.data, b.out_size);
         if (st == DEC_OK) out->size += b.out_size;
     }
     lzx_destroy(lzx);

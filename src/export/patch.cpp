@@ -52,6 +52,7 @@ static void compact(PatchSet* ps) {
 }
 
 static bool insert_patch(PatchSet* ps, u32 at, Rva rva, const u8* old_bytes, const u8* new_bytes, u32 len) {
+    if ((u64)ps->bytes.count + (u64)len * 2 > 0xFFFFFFFFull || ps->patches.count == 0xFFFFFFFFu) return false;
     if (!vec_reserve(&ps->bytes, ps->bytes.count + len * 2) || !vec_reserve(&ps->patches, ps->patches.count + 1)) return false;
     const u32 off = ps->bytes.count;
     memcpy(ps->bytes.data + off, old_bytes, len);

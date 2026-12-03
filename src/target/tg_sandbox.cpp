@@ -19,6 +19,7 @@ namespace {
 constexpr u32 PID = 1;
 constexpr u32 TRACE_LIMIT = 20000;
 constexpr u32 MAX_INDIRECT = 100000;
+constexpr u32 MAX_CLS = 1u << 18;
 
 struct TgSandbox {
     Emu e;
@@ -301,6 +302,7 @@ u32 rec_hook(Emu*, u64 va, void* user) {
         Insn in = {};
         const u32 len = n ? x86_decode(ARCH_X64, code, n, 0, 0, &in) : 0;
         v = len ? (u32)in.flow | (len << 8) : FLOW_INVALID;
+        if (b->cls.count >= MAX_CLS) hm_clear(&b->cls);
         hm_put(&b->cls, va, v);
     }
     const u8 flow = (u8)v;

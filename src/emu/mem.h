@@ -116,6 +116,20 @@ struct EmuMemHook {
     u8 access;                  // EmuAccess mask
 };
 
+constexpr u32 EMU_PT_L1_COUNT = 8192;
+constexpr u32 EMU_PT_L2_COUNT = 2048;
+constexpr u32 EMU_PT_LEAF_COUNT = 2048;
+
+struct EmuPtLeaf {
+    EmuPte ptes[EMU_PT_LEAF_COUNT];
+    u32 live;                   // non-free PTEs in this leaf
+};
+
+struct EmuPtL2 {
+    EmuPtLeaf* leaves[EMU_PT_L2_COUNT];
+    u32 live;                   // non-null leaves in this L2 node
+};
+
 constexpr u32 EMU_TLB_SIZE = 256;
 struct EmuTlbEntry {
     u64 tag;                    // page number, ~0 = empty
@@ -124,12 +138,14 @@ struct EmuTlbEntry {
 
 struct EmuMem {
     EmuFramePool* pool;
-    EmuPte*** root;             // [8192] -> [2048] -> leaf EmuPte[2048] (pn bits 34..22 / 21..11 / 10..0)
+    EmuPtL2** root;             // [8192] -> EmuPtL2[2048] -> EmuPtLeaf[2048] (pn bits 34..22 / 21..11 / 10..0)
     Vec<EmuAlloc> allocs;
+    u32 alloc_free_head;        // free list of released EmuAlloc slots (index + 1; 0 = empty; next in EmuAlloc.tag)
     Vec<EmuMemHook> hooks;
     u32 next_hook_id;
     u64 committed_pages;
     u64 reserved_pages;         // pages of live allocations (capped: page-table memory)
+    u64 pt_bytes;               // allocated L2 + leaf page-table bytes
     EmuFault fault;             // last fault (set by failing accesses)
     // Called before a write lands on a page marked EMU_PTE_CODE (the flag is cleared first). The block cache drops
     // the page's decoded blocks.

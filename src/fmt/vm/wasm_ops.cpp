@@ -719,8 +719,12 @@ u32 wasm_isa_targets(const IsaCtx* c, const VmInsn* in, Rva* out, u32 cap) {
     const WasmInfo* w = wasm_info(c->mod);
     const WasmFunc* f = w ? func_of(c, w) : nullptr;
     WasmOp op;
-    const u32 avail = c->func != RVA_NONE && in->rva >= c->func ? c->func + c->func_size - in->rva : c->img->mem_size - in->rva;
-    if (!f || in->rva >= c->img->mem_size || !wasm_decode_op(c->img->mem + in->rva, avail, &op) || op.op != 0x0E) return 0;
+    if (!f || in->rva >= c->img->mem_size) return 0;
+    const u32 max_avail = c->img->mem_size - in->rva;
+    u32 avail = c->func != RVA_NONE && in->rva >= c->func && in->rva - c->func < c->func_size
+                    ? c->func + c->func_size - in->rva : max_avail;
+    if (avail > max_avail) avail = max_avail;
+    if (!wasm_decode_op(c->img->mem + in->rva, avail, &op) || op.op != 0x0E) return 0;
     VmReader r = vr_make(c->img->mem + in->rva, op.len, op.vec_off);
     const u32 total = op.vec_count + 1;
     for (u32 i = 0; i <= op.vec_count; ++i) {

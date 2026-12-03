@@ -124,6 +124,7 @@ u32 win_sys_map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size
     if (offset >= sec->size) return WIN_STATUS_INVALID_VIEW_SIZE;
     u64 n = *size ? *size : sec->size - offset;
     if (n > sec->size - offset && !(sec->attrs & SEC_RESERVE)) return WIN_STATUS_INVALID_VIEW_SIZE;
+    if (!n || n > USER_HI || emu_page_up(n) < n) return WIN_STATUS_INVALID_VIEW_SIZE;
     n = emu_page_up(n);
     bool ok;
     const u8 prot = win_prot_to_emu(win_prot ? win_prot : sec->prot, &ok);
@@ -132,7 +133,9 @@ u32 win_sys_map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size
     u64 probe;
     if (b) {
         b &= ~0xFFFFull;
-    } else if (sec->prefer_base && emu_mem_find_free(m, sec->prefer_base, sec->prefer_base + n, n, 0x10000, false, &probe) &&
+        if (b < USER_LO || b >= USER_HI || n > USER_HI - b) return WIN_STATUS_INVALID_PARAMETER;
+    } else if (sec->prefer_base && sec->prefer_base <= USER_HI && n <= USER_HI - sec->prefer_base &&
+               emu_mem_find_free(m, sec->prefer_base, sec->prefer_base + n, n, 0x10000, false, &probe) &&
                probe == sec->prefer_base) {
         b = sec->prefer_base;
     } else if (!emu_mem_find_free(m, USER_LO, USER_HI, n, 0x10000, (alloc_type & 0x100000) != 0, &b)) {
@@ -141,13 +144,17 @@ u32 win_sys_map_view(WinSyscall* sc, u32 index, u64* base, u64 offset, u64* size
     const u8 rc = emu_mem_reserve(m, b, n, prot, EMU_MEM_MAPPED);
     if (rc != EMU_MEM_OK) return rc == EMU_MEM_E_CONFLICT ? WIN_STATUS_CONFLICTING_ADDRESSES : WIN_STATUS_NO_MEMORY;
     if (!(sec->attrs & SEC_RESERVE) || sec->node) {
-        emu_mem_commit(m, b, n, EMU_PROT_RW);
+        const u8 crc = emu_mem_commit(m, b, n, EMU_PROT_RW);
+        if (crc != EMU_MEM_OK) {
+            emu_mem_release(m, b);
+            return crc == EMU_MEM_E_CONFLICT ? WIN_STATUS_CONFLICTING_ADDRESSES : WIN_STATUS_NO_MEMORY;
+        }
         if (sec->node) {
             u64 fsize;
             const u8* bytes = win_sys_node_bytes(p, sec->node, &fsize);
             if (bytes && offset < fsize) emu_mem_poke(m, b, bytes + offset, fsize - offset < n ? fsize - offset : n);
-        } else if (sec->init && offset < sec->size) {
-            emu_mem_poke(m, b, sec->init + offset, sec->size - offset < n ? sec->size - offset : n);
+        } else if (sec->init && offset < sec->init_size) {
+            emu_mem_poke(m, b, sec->init + offset, sec->init_size - offset < n ? sec->init_size - offset : n);
         }
         emu_mem_protect(m, b, n, prot, nullptr);
     }
@@ -312,6 +319,7 @@ WIN_SYSCALL(NtQuerySection) {
 WIN_SYSCALL(NtExtendSection) {
     WinSysSection* sec = win_sys_section(sc->proc, win_sys_arg(sc, 0), nullptr);
     if (!sec) return WIN_STATUS_INVALID_HANDLE;
+    if (sec->init) return WIN_STATUS_ACCESS_DENIED;
     u64 n;
     if (!win_sys_get_u64(sc, win_sys_arg(sc, 1), &n)) return WIN_STATUS_ACCESS_VIOLATION;
     if (n > sec->size && n <= (1ull << 36)) sec->size = n;

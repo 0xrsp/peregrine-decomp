@@ -41,9 +41,10 @@ struct ElfInfo {
 // Section by name, or null.
 const ElfSection* elf_find_section(const ElfInfo* elf, const char* name);
 
-// Decompressor hook for compressed sections (set by the inflate / zstd code once it exists). Writes exactly
-// `dst_size` bytes; returns false on corrupt input.
-typedef bool (*ElfDecompressFn)(u8 kind /* ElfCompress */, const u8* src, u64 src_size, u8* dst, u64 dst_size);
+// Decompressor hook for compressed sections (set by fmt/decompress_hooks.cpp). Decompresses into a bounded
+// temporary buffer, verifies `raw_size` and the decompression budget, and only then allocates from `arena` and
+// copies the bytes out. Returns null on corrupt input or budget exhaustion.
+typedef u8* (*ElfDecompressFn)(u8 kind /* ElfCompress */, const u8* src, u64 src_size, u64 raw_size, Arena* arena);
 extern ElfDecompressFn g_elf_decompress;
 
 // Contents of a section from the file (non-alloc sections such as .debug_* aren't in the image). Compressed

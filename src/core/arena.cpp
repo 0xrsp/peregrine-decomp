@@ -22,12 +22,13 @@ void arena_reset(Arena* a) {
 }
 
 void* arena_push_raw(Arena* a, u64 size, u64 align) {
+    if (!align || (align & (align - 1))) return nullptr;
     const u64 start = (a->used + align - 1) & ~(align - 1);
+    if (start < a->used || start > a->reserved || size > a->reserved - start) return nullptr;
     const u64 end = start + size;
-    if (end > a->reserved || end < start) return nullptr;
     if (end > a->committed) {
         u64 want = (end + COMMIT_GRANULE - 1) & ~(COMMIT_GRANULE - 1);
-        if (want > a->reserved) want = a->reserved;
+        if (want < end || want > a->reserved) want = a->reserved;
         if (!VirtualAlloc(a->base + a->committed, want - a->committed, MEM_COMMIT, PAGE_READWRITE)) return nullptr;
         a->committed = want;
     }
@@ -46,7 +47,8 @@ void* arena_push(Arena* a, u64 size, u64 align) {
 }
 
 char* arena_strdup(Arena* a, const char* s, u64 len) {
+    if (len == ~0ull) return nullptr;
     char* p = (char*)arena_push(a, len + 1, 1);
-    if (p) memcpy(p, s, len);
+    if (p && len) memcpy(p, s, len);
     return p;
 }

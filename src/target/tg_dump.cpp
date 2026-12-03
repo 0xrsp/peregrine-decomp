@@ -50,10 +50,13 @@ bool parse_pe(const u8* m, u64 n, PeHdr* h) {
     h->opt = h->nt + 0x18;
     if (get<u16>(m + h->opt) != 0x20B || opt_size < 0x70) return false;
     h->secs = h->opt + opt_size;
-    if (h->nsec == 0 || h->nsec > 96 || (u64)h->secs + 40ull * h->nsec > n) return false;
+    if (h->nsec == 0 || h->nsec > 96) return false;
+    const u64 min_hdr = (u64)h->secs + 40ull * h->nsec;
+    if ((u64)h->opt + 0x44 > min_hdr || min_hdr > n) return false;
     h->sect_align = get<u32>(m + h->opt + 0x20);
     h->size_of_image = get<u32>(m + h->opt + 0x38);
     h->size_of_headers = get<u32>(m + h->opt + 0x3C);
+    if (h->size_of_image && h->size_of_image < min_hdr) return false;
     if (h->sect_align < 0x200 || (h->sect_align & (h->sect_align - 1)) || h->sect_align > 0x100000) return false;
     return true;
 }
@@ -78,38 +81,41 @@ bool tg_dump_pe(TgTarget* t, u64 va, u64 size, u64 entry, Vec<u8>* out, TgDumpIn
     PeHdr h;
     if (!(va & 0xFFFF) && parse_pe(mem, size, &h)) {
         // A mapped image: memory layout as the file layout.
+        const u64 min_hdr = (u64)h.secs + 40ull * h.nsec;
         const u32 img_size = (u32)(h.size_of_image && h.size_of_image <= size ? h.size_of_image : size);
-        if (!vec_reserve(out, img_size)) {
+        if ((u64)h.opt + 0x44 <= min_hdr && img_size >= min_hdr) {
+            if (!vec_reserve(out, img_size)) {
+                free(mem);
+                return fail(err, err_cap, "out of memory");
+            }
+            memcpy(out->data, mem, img_size);
+            out->count = img_size;
+            u8* m = out->data;
+            put<u32>(m + h.opt + 0x24, h.sect_align);                  // FileAlignment = SectionAlignment
+            put<u64>(m + h.opt + 0x18, va);                            // ImageBase = where it was
+            put<u32>(m + h.opt + 0x38, img_size);
+            put<u32>(m + h.opt + 0x40, 0);                             // CheckSum
+            if (h.size_of_headers > img_size) put<u32>(m + h.opt + 0x3C, img_size);
+            if (entry && entry >= va && entry - va < img_size) put<u32>(m + h.opt + 0x10, (u32)(entry - va));
+            for (u32 i = 0; i < h.nsec; ++i) {
+                u8* s = m + h.secs + 40 * i;
+                const u32 vaddr = get<u32>(s + 12);
+                u32 vsize = get<u32>(s + 8);
+                if (!vsize) vsize = get<u32>(s + 16);
+                u64 raw = vaddr < img_size ? align_up(vsize, h.sect_align) : 0;
+                if (vaddr >= img_size) raw = 0;
+                else if (raw > img_size - vaddr) raw = img_size - vaddr;
+                put<u32>(s + 16, (u32)raw);                            // SizeOfRawData
+                put<u32>(s + 20, raw ? vaddr : 0);                     // PointerToRawData
+            }
+            info->kind = TG_DUMP_IMAGE;
+            info->image_base = va;
+            info->entry = va + get<u32>(m + h.opt + 0x10);
+            if (info->entry == va) info->entry = 0;
+            info->sections = h.nsec;
             free(mem);
-            return fail(err, err_cap, "out of memory");
+            return true;
         }
-        memcpy(out->data, mem, img_size);
-        out->count = img_size;
-        u8* m = out->data;
-        put<u32>(m + h.opt + 0x24, h.sect_align);                  // FileAlignment = SectionAlignment
-        put<u64>(m + h.opt + 0x18, va);                            // ImageBase = where it was
-        put<u32>(m + h.opt + 0x38, img_size);
-        put<u32>(m + h.opt + 0x40, 0);                             // CheckSum
-        if (h.size_of_headers > img_size) put<u32>(m + h.opt + 0x3C, img_size);
-        if (entry && entry >= va && entry - va < img_size) put<u32>(m + h.opt + 0x10, (u32)(entry - va));
-        for (u32 i = 0; i < h.nsec; ++i) {
-            u8* s = m + h.secs + 40 * i;
-            const u32 vaddr = get<u32>(s + 12);
-            u32 vsize = get<u32>(s + 8);
-            if (!vsize) vsize = get<u32>(s + 16);
-            u32 raw = vaddr < img_size ? (u32)align_up(vsize, h.sect_align) : 0;
-            if (vaddr >= img_size) raw = 0;
-            else if (raw > img_size - vaddr) raw = img_size - vaddr;
-            put<u32>(s + 16, raw);                                 // SizeOfRawData
-            put<u32>(s + 20, raw ? vaddr : 0);                     // PointerToRawData
-        }
-        info->kind = TG_DUMP_IMAGE;
-        info->image_base = va;
-        info->entry = va + get<u32>(m + h.opt + 0x10);
-        if (info->entry == va) info->entry = 0;
-        info->sections = h.nsec;
-        free(mem);
-        return true;
     }
 
     // Wrapped: one RWX section at the same VA.

@@ -459,14 +459,17 @@ static int br_ferment(u8* w, u32 pos, u32 len) {
     return 3;
 }
 
-// Appends n bytes; false when the cap is hit (out->size is then cap).
-static bool br_emit(BrState* S, const u8* p, u32 n) {
+// Appends n bytes; returns DEC_LIMIT when the cap is hit (out->size is then cap), DEC_NOMEM on OOM.
+static u8 br_emit(BrState* S, const u8* p, u32 n) {
     DecBuf* o = S->out;
     const u64 room = S->cap - o->size;
     const u32 k = n < room ? n : (u32)room;
-    memcpy(o->data + o->size, p, k);
-    o->size += k;
-    return k == n;
+    if (k) {
+        if (o->size + k > o->cap && !dec_reserve(o, o->size + k, S->cap)) return DEC_NOMEM;
+        memcpy(o->data + o->size, p, k);
+        o->size += k;
+    }
+    return k == n ? DEC_OK : DEC_LIMIT;
 }
 
 // Static dictionary reference: word `word_id` of length `len`, transformed. Writes at most `room` bytes.
@@ -496,9 +499,11 @@ static u8 br_dict_word(BrState* S, u32 len, u32 word_id, u64 room) {
     const char* suf = BR_TRANSFORM_SUFFIX[tr];
     const u32 np = (u32)strlen(pre), ns = (u32)strlen(suf);
     if ((u64)np + wlen + ns > room) return DEC_BAD;
-    if (!br_emit(S, (const u8*)pre, np) || !br_emit(S, w + start, wlen) || !br_emit(S, (const u8*)suf, ns))
-        return DEC_LIMIT;
-    return DEC_OK;
+    u8 st = br_emit(S, (const u8*)pre, np);
+    if (st != DEC_OK) return st;
+    st = br_emit(S, w + start, wlen);
+    if (st != DEC_OK) return st;
+    return br_emit(S, (const u8*)suf, ns);
 }
 
 static u8 br_compressed(BrState* S, u64 mlen) {
@@ -541,8 +546,11 @@ static u8 br_compressed(BrState* S, u64 mlen) {
 
     DecBuf* o = S->out;
     const u64 end = o->size + mlen;
-    const u64 want = end < S->cap ? end : S->cap;
-    if (want > o->cap && !dec_reserve(o, want, S->cap)) return DEC_NOMEM;
+    if (o->size < S->cap) {
+        const u64 init_add = mlen < 64 * KiB ? mlen : 64 * KiB;
+        const u64 want = init_add < S->cap - o->size ? o->size + init_add : S->cap;
+        if (want > o->cap && !dec_reserve(o, want, S->cap)) return DEC_NOMEM;
+    }
     const u32 postfix_mask = (1u << npostfix) - 1;
     while (o->size < end) {
         if (I->left == 0 && !br_switch(s, I)) return DEC_BAD;
@@ -564,6 +572,7 @@ static u8 br_compressed(BrState* S, u64 mlen) {
             const int b = br_decode(s, &lit[S->cmap_l[L->type * 64 + ctx]]);
             if (b < 0 || br_overrun(s)) return DEC_BAD;
             if (o->size >= S->cap) return DEC_LIMIT;
+            if (o->size >= o->cap && !dec_reserve(o, o->size + 1, S->cap)) return DEC_NOMEM;
             o->data[o->size++] = (u8)b;
         }
         if (o->size >= end) break;                              // the copy part of the last command is ignored
@@ -609,11 +618,14 @@ static u8 br_compressed(BrState* S, u64 mlen) {
             ++S->dist_idx;
         }
         if (clen > end - o->size) return DEC_BAD;
-        for (u32 k = 0; k < clen; ++k) {
-            if (o->size >= S->cap) return DEC_LIMIT;
+        const u64 room = S->cap - o->size;
+        const u32 take = clen < room ? clen : (u32)room;
+        if (take && o->size + take > o->cap && !dec_reserve(o, o->size + take, S->cap)) return DEC_NOMEM;
+        for (u32 k = 0; k < take; ++k) {
             o->data[o->size] = o->data[o->size - distance];
             ++o->size;
         }
+        if (take < clen) return DEC_LIMIT;
     }
     return o->size == end ? DEC_OK : DEC_BAD;
 }
@@ -664,7 +676,7 @@ u8 brotli_decode(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {
             }
             if (nbytes) ++skip;
             const u64 at = br_align(s);
-            if (st != DEC_OK || br_overrun(s) || at + skip > n) { st = DEC_BAD; break; }
+            if (st != DEC_OK || br_overrun(s) || at > n || skip > n - at) { st = DEC_BAD; break; }
             s->pos = at + skip;
             if (last) break;
             continue;
@@ -682,11 +694,11 @@ u8 brotli_decode(const u8* src, u64 n, u64 cap, DecBuf* out, u64* consumed) {
         if (br_overrun(s)) { st = DEC_BAD; break; }
         if (raw) {
             const u64 at = br_align(s);
-            if (at + mlen > n) { st = DEC_BAD; break; }
+            if (at > n || mlen > n - at) { st = DEC_BAD; break; }
             const u64 room = cap - out->size;
             const u64 k = mlen < room ? mlen : room;
             if (k && !dec_reserve(out, out->size + k, cap)) { st = DEC_NOMEM; break; }
-            memcpy(out->data + out->size, src + at, (size_t)k);
+            if (k) memcpy(out->data + out->size, src + at, (size_t)k);
             out->size += k;
             if (k < mlen) { st = DEC_LIMIT; break; }
             s->pos = at + mlen;

@@ -768,6 +768,8 @@ static Node* unqualified_identifier(const Node* qn) {
 static Node* demangle_template_parameter_list(Parser* d);
 
 static Node* demangle_template_instantiation_name(Parser* d, bool is_template) {
+    Depth dg(d);
+    if (!dg.ok) return nullptr;
     consume(d, "?$");
     Backrefs outer = d->br;
     d->br = {};

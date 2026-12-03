@@ -157,6 +157,7 @@ static u32 narrow(PirFunc* f, u32 anchor, u32 v, u32 size) {
 }
 
 static bool fold_bin(u16 k, u64 x, u64 y, u32 size, u64* r) {
+    if (!size || size > 8) return false;
     const u64 m = pir_mask(size);
     const u32 bits = size * 8;
     x &= m;
@@ -450,6 +451,7 @@ static bool fold_cond(PirFunc* f, u32 oi) {
         }
         case FK_ADD: {
             const u32 s = vsz(f, a);
+            if (!s || s > 8) return false;
             if (cc == CC_E || cc == CC_NE || cc == CC_S || cc == CC_NS || cc == CC_B || cc == CC_AE) {
                 const u32 r = mk(f, oi, P_ADD, (u8)s, a, b);
                 switch (cc) {
@@ -718,7 +720,7 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
         case P_ROL: case P_ROR: case P_UDIV: case P_SDIV: case P_UREM: case P_SREM: {
             if (a == NONE || b == NONE) return changed;
             u64 r;
-            if (is_c(f, a) && is_c(f, b) && sz <= 8 && fold_bin(k, cv(f, a), cv(f, b), sz, &r)) return to_const(f, oi, r);
+            if (is_c(f, a) && is_c(f, b) && sz > 0 && sz <= 8 && fold_bin(k, cv(f, a), cv(f, b), sz, &r)) return to_const(f, oi, r);
             if (is_commutative(k) && is_c(f, a) && !is_c(f, b)) { set2(f, oi, k, b, a); return true; }
             // stack address arithmetic
             if ((k == P_ADD || k == P_SUB) && pir_is_stack_const(f, a) && is_c(f, b)) {
@@ -941,7 +943,7 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
         case P_INSERT: {
             const u32 off = op->aux2;
             if (!off && vsz(f, b) == sz) return to_copy(f, oi, b);
-            if (is_c(f, a) && is_c(f, b) && sz <= 8 && off + vsz(f, b) <= 8) {
+            if (is_c(f, a) && is_c(f, b) && sz <= 8 && off < 8 && vsz(f, b) > 0 && off + vsz(f, b) <= 8) {
                 const u64 m = pir_mask(vsz(f, b)) << (off * 8);
                 return to_const(f, oi, (cv(f, a) & ~m) | ((cv(f, b) << (off * 8)) & m));
             }
@@ -959,9 +961,9 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
             const u32 L = vsz(f, b);
             if (is_c(f, a) && cv(f, a) == 0) return set2(f, oi, P_ZEXT, b, NONE);
             const PirOp* da = pir_def(f, a);
-            if (da && da->kind == P_SAR && da->src[0] == b && is_c(f, da->src[1]) && cv(f, da->src[1]) == L * 8 - 1)
+            if (L > 0 && da && da->kind == P_SAR && da->src[0] == b && is_c(f, da->src[1]) && cv(f, da->src[1]) == L * 8 - 1)
                 return set2(f, oi, P_SEXT, b, NONE);
-            if (is_c(f, a) && is_c(f, b) && sz <= 8) return to_const(f, oi, (cv(f, a) << (L * 8)) | cv(f, b));
+            if (is_c(f, a) && is_c(f, b) && sz <= 8 && L < 8) return to_const(f, oi, (cv(f, a) << (L * 8)) | cv(f, b));
             return changed;
         }
         case P_EQ: case P_NE: case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_SLT: case P_SLE: case P_SGT: case P_SGE: {

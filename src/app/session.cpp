@@ -1,4 +1,5 @@
 #include "app/session.h"
+#include "app/emu_ui.h"
 #include "db/an_cache.h"
 #include "db/store.h"
 #include "core/timer.h"
@@ -388,6 +389,7 @@ bool session_sync_image(Session* s) {
     if (mm.count == s->memmap_applied.count && (!mm.count || !memcmp(mm.data, s->memmap_applied.data, mm.count * sizeof(UserRec))))
         return session_sync_patches(s);
     // The memory map changed (an edit, its undo / redo): reload the image and replay everything.
+    emu_ui_doc_closing(s);
     session_stop_analysis(s);
     wchar_t path[1024];
     wide_from_utf8(path, 1024, s->prog.path);
@@ -409,7 +411,7 @@ bool session_sync_patches(Session* s) {
     const Vec<UserRec>& want = s->db.tables[UT_PATCH];
     if (want.count == s->applied.count && (!want.count || !memcmp(want.data, s->applied.data, want.count * sizeof(UserRec))))
         return false;
-    stop_worker(s);         // the worker reads the image bytes
+    session_stop_analysis(s);   // drain analysis worker, decomp_pool / find readers and reaper before mutating prog.img.mem
     write_patches(s);
     start_worker(s);
     return true;
@@ -428,6 +430,7 @@ void session_stop_analysis(Session* s) {
 
 void session_image_changed(Session* s) {
     if (!s->loaded) return;
+    emu_ui_doc_closing(s);
     stop_worker(s);
     free_generation(s->gen);
     session_reaper_drain();
@@ -455,6 +458,7 @@ bool session_save(Session* s, char* err, u32 err_cap) {
 }
 
 void session_close(Session* s) {
+    emu_ui_doc_closing(s);
     stop_worker(s);
     free_generation(s->gen);
     session_reaper_drain();

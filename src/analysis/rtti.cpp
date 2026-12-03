@@ -460,14 +460,27 @@ struct RttiSlotOwner {
 }  // namespace
 
 // True when `base` is a direct or transitive base of `derived` in the builder's RTTI tables.
-static bool rtti_is_base_builder(const DepthState* d, u32 derived, u32 base, u32 depth = 0) {
+static bool rtti_is_base_rec_builder(const DepthState* d, u32 derived, u32 base, u32 depth, u32* budget, u32* visited, u32* nvisited) {
     if (derived == base || depth > 16 || derived >= d->classes.count || base >= d->classes.count) return false;
+    if (!*budget) return false;
+    for (u32 v = 0; v < *nvisited; ++v)
+        if (visited[v] == derived) return false;
+    --(*budget);
+    if (*nvisited < 512) visited[(*nvisited)++] = derived;
     const RttiClass& k = d->classes.data[derived];
-    for (u32 i = 1; i < k.base_count && k.first_base + i < d->bases.count; ++i) {
+    for (u32 i = 1; i < k.base_count && (u64)k.first_base + i < d->bases.count && *budget; ++i) {
         const u32 bc = d->bases.data[k.first_base + i].cls;
-        if (bc == base || rtti_is_base_builder(d, bc, base, depth + 1)) return true;
+        if (bc == base) return true;
+        if (bc == derived) continue;
+        if (rtti_is_base_rec_builder(d, bc, base, depth + 1, budget, visited, nvisited)) return true;
     }
     return false;
+}
+
+static bool rtti_is_base_builder(const DepthState* d, u32 derived, u32 base) {
+    u32 budget = 512, nvisited = 0;
+    u32 visited[512];
+    return rtti_is_base_rec_builder(d, derived, base, 0, &budget, visited, &nvisited);
 }
 
 // Nearest shared base of `a` and `b` at subobject offset `voff` (e.g., abstract FxShape shared by FxCircle and FxRect),

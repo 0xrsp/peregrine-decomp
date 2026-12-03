@@ -8,6 +8,7 @@
 #include "fmt/mf.h"
 #include "fmt/ct.h"
 #include "core/arena.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +17,18 @@ namespace {
 constexpr u32 NO_ROW = 0xFFFFFFFFu;
 constexpr u32 SCRIPT_CAP = 64 * 1024;           // script text shown per custom action
 constexpr u32 SCRIPT_LINES = 400;
+constexpr u64 STREAM_CUM_CAP = 512 * MiB;       // cumulative cap on full-stream reads in Media / res_list
+
+void appendf(char* buf, u32 cap, u32* o, const char* fmt, ...) {
+    if (!cap || *o + 1 >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf + *o, cap - *o, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    const u32 left = cap - 1 - *o;
+    *o += (u32)n < left ? (u32)n : left;
+}
 
 const char* const SEQUENCE_TABLES[] = { "InstallExecuteSequence", "InstallUISequence", "AdminExecuteSequence",
                                         "AdminUISequence", "AdvtExecuteSequence", "ModuleInstallExecuteSequence",
@@ -87,6 +100,7 @@ const char* content_kind(const u8* d, u64 n, char* buf, u32 cap) {
 
 // Where an action is scheduled: "InstallExecuteSequence 4001 if NOT Installed; ...".
 void sequences_of(const MsiDb* db, const char* action, char* buf, u32 cap) {
+    if (!cap) return;
     u32 o = 0;
     buf[0] = 0;
     for (const char* name : SEQUENCE_TABLES) {
@@ -102,13 +116,12 @@ void sequences_of(const MsiDb* db, const char* action, char* buf, u32 cap) {
             cell(db, t, r, "BaseAction", base, sizeof(base));
             i32 after = 0;
             const bool has_after = cell_int(db, t, r, "After", &after);
-            o += (u32)snprintf(buf + o, cap - o, "%s%s", o ? "; " : "", name);
-            if (seq[0]) o += (u32)snprintf(buf + o, cap - o, " %s", seq);
-            if (base[0] && o < cap) o += (u32)snprintf(buf + o, cap - o, " %s %s", has_after && after ? "after" : "before", base);
-            if (cond[0] && o < cap) o += (u32)snprintf(buf + o, cap - o, " if %s", cond);
+            appendf(buf, cap, &o, "%s%s", o ? "; " : "", name);
+            if (seq[0]) appendf(buf, cap, &o, " %s", seq);
+            if (base[0]) appendf(buf, cap, &o, " %s %s", has_after && after ? "after" : "before", base);
+            if (cond[0]) appendf(buf, cap, &o, " if %s", cond);
         }
     }
-    if (o >= cap) buf[cap - 1] = 0;
 }
 
 // One line for a custom action: what it runs, from where, flags, scheduling.
@@ -265,6 +278,7 @@ bool man_msi(const MfSource* src, MfDoc* doc) {
             if (db->strings[i]) mf_item(doc, l, db->strings[i]);
     }
     u32 lt = MF_NONE, ls = MF_NONE;
+    u32* kid_count = nullptr;
     for (u32 i = 0; i < db->cfb.order_count; ++i) {
         const u32 e = db->cfb.order[i];
         const CfbEntry& ce = db->cfb.entries[e];
@@ -273,9 +287,17 @@ bool man_msi(const MfSource* src, MfDoc* doc) {
             if (lt == MF_NONE) lt = mf_list(doc, s, "changed tables");
             mf_itemf(doc, lt, "%s (%llu bytes of row changes)", db->names[e], (unsigned long long)ce.size);
         } else if (ce.type == CFB_STORAGE) {
-            if (ls == MF_NONE) ls = mf_list(doc, s, "storages");
-            u32 kids = 0;
-            for (u32 k = 0; k < db->cfb.order_count; ++k) kids += db->cfb.entries[db->cfb.order[k]].parent == e;
+            if (ls == MF_NONE) {
+                ls = mf_list(doc, s, "storages");
+                kid_count = arena_push_array<u32>(arena, (u64)db->cfb.entry_count + 1);
+                if (kid_count) {
+                    for (u32 k = 0; k < db->cfb.order_count; ++k) {
+                        const u32 p = db->cfb.entries[db->cfb.order[k]].parent;
+                        if (p < db->cfb.entry_count) ++kid_count[p];
+                    }
+                }
+            }
+            const u32 kids = kid_count ? kid_count[e] : 0;
             mf_itemf(doc, ls, "%s (%u streams%s)", db->names[e], kids, kind_of_storage(db, e));
         }
     }
@@ -361,22 +383,61 @@ bool man_msi(const MfSource* src, MfDoc* doc) {
         if (f->rows > 5000) mf_itemf(doc, l, "... %u more", f->rows - 5000);
     }
     if (const MsiTable* m = msi_table(db, "Media"); m && m->rows) {
+        struct MediaCabCache {
+            u32 stream;         // CFB entry + 1 (0 = empty)
+            u64 size;
+            u32 file_count;
+            char meth[24];
+            bool ok;
+        };
         const u32 sm = mf_section_get(doc, MF_ROOT, "Media");
-        for (u32 r = 0; r < m->rows; ++r) {
+        const u32 max_rows = m->rows < 5000 ? m->rows : 5000;
+        const u32 want_cap = max_rows < db->stream_count ? max_rows : db->stream_count;
+        u32 cache_cap = 16;
+        while (cache_cap < want_cap * 2 && cache_cap < (1u << 16)) cache_cap <<= 1;
+        MediaCabCache* cache = arena_push_array<MediaCabCache>(arena, cache_cap);
+        const u32 cache_mask = cache_cap - 1;
+        u64 media_used = 0;
+        const u64 media_cap = ct_budget_cap(STREAM_CUM_CAP);
+        for (u32 r = 0; r < max_rows; ++r) {
             cell(db, m, r, "Cabinet", b2, sizeof(b2));
             cell(db, m, r, "LastSequence", b3, sizeof(b3));
             char key[40];
             snprintf(key, sizeof(key), "disk %s", cell(db, m, r, "DiskId", buf, sizeof(buf)));
             if (b2[0] == '#') {
                 const u32 e = msi_find_stream(db, b2 + 1);
-                CabInfo ci;
-                const u8* d = nullptr;
-                u64 n = 0;
-                char err[80], meth[24] = "?";
-                if (e != CFB_NONE && cfb_stream(&db->cfb, e, arena, ~0ull, &d, &n, nullptr) && cab_parse(d, n, arena, &ci, err, sizeof(err))) {
-                    if (ci.folder_count) cab_method_text(ci.folders[0].type, meth, sizeof(meth));
+                MediaCabCache local = {};
+                MediaCabCache* entry = &local;
+                bool cached = false;
+                if (e != CFB_NONE && cache) {
+                    u32 h = (e * 2654435761u) & cache_mask;
+                    for (u32 p = 0; p <= cache_mask; ++p, h = (h + 1) & cache_mask) {
+                        if (cache[h].stream == e + 1) { entry = &cache[h]; cached = true; break; }
+                        if (!cache[h].stream) { entry = &cache[h]; break; }
+                    }
+                }
+                if (e != CFB_NONE && !cached) {
+                    entry->stream = e + 1;
+                    snprintf(entry->meth, sizeof(entry->meth), "?");
+                    const u64 rem = media_used < media_cap ? media_cap - media_used : 0;
+                    const u8* d = nullptr;
+                    u64 n = 0;
+                    CabInfo ci;
+                    char err[80];
+                    if (db->cfb.entries[e].size <= rem &&
+                        cfb_stream(&db->cfb, e, arena, rem, &d, &n, nullptr)) {
+                        media_used += n;
+                        if (cab_parse(d, n, arena, &ci, err, sizeof(err))) {
+                            if (ci.folder_count) cab_method_text(ci.folders[0].type, entry->meth, sizeof(entry->meth));
+                            entry->size = n;
+                            entry->file_count = ci.file_count;
+                            entry->ok = true;
+                        }
+                    }
+                }
+                if (e != CFB_NONE && entry->ok) {
                     mf_kvf(doc, sm, key, "embedded cabinet %s (%llu bytes, %s, %u files), last sequence %s", b2 + 1,
-                           (unsigned long long)n, meth, ci.file_count, b3);
+                           (unsigned long long)entry->size, entry->meth, entry->file_count, b3);
                 } else {
                     mf_kvf(doc, sm, key, "embedded cabinet %s (%s), last sequence %s", b2 + 1, e == CFB_NONE ? "missing" : "unreadable", b3);
                 }
@@ -386,6 +447,7 @@ bool man_msi(const MfSource* src, MfDoc* doc) {
                 mf_kvf(doc, sm, key, "uncompressed source, last sequence %s", b3);
             }
         }
+        if (m->rows > max_rows) mf_kvf(doc, sm, "...", "%u more", m->rows - max_rows);
     }
     if (const MsiTable* g = msi_table(db, "Registry"); g && g->rows) {
         const u32 sr = mf_section_get(doc, MF_ROOT, "Registry");
@@ -557,8 +619,9 @@ bool stream_cell(const MfSource* src, void* st, u32 row, u32 col, MfCell* out, c
             u32 np = 0;
             for (u32 x = e; x != CFB_NONE && x != 0 && np <= CFB_MAX_DEPTH; x = m->db->cfb.entries[x].parent) parts[np++] = m->db->names[x];
             u32 o = 0;
+            if (!cap) { out->str = ""; break; }
             buf[0] = 0;
-            while (np && o + 1 < cap) o += (u32)snprintf(buf + o, cap - o, "%s%s", o ? "/" : "", parts[--np]);
+            while (np && o + 1 < cap) appendf(buf, cap, &o, "%s%s", o ? "/" : "", parts[--np]);
             out->str = buf;
         }
     }
@@ -644,14 +707,14 @@ bool tab_cell(const MfSource*, void* st, u32 row, u32 col, MfCell* out, char* bu
     if (col == 0) out->str = t.name;
     else if (col == 1) out->num = t.rows;
     else {
+        if (!cap) { out->str = ""; return true; }
         u32 o = 0;
         buf[0] = 0;
         for (u32 c = 0; c < t.col_count && o + 1 < cap; ++c) {
             char ty[16];
-            o += (u32)snprintf(buf + o, cap - o, "%s%s%s %s", o ? ", " : "", (t.cols[c].type & MSICOL_KEY) ? "*" : "", t.cols[c].name,
-                               msi_type_text(t.cols[c].type, ty, sizeof(ty)));
+            appendf(buf, cap, &o, "%s%s%s %s", o ? ", " : "", (t.cols[c].type & MSICOL_KEY) ? "*" : "", t.cols[c].name,
+                    msi_type_text(t.cols[c].type, ty, sizeof(ty)));
         }
-        if (o >= cap) buf[cap - 1] = 0;
         out->str = buf;
     }
     return true;
@@ -670,17 +733,51 @@ const MfTableDesc s_tables[] = {
 bool res_list(const MfSource* src, MfResList* out) {
     const MsiDb* db = db_of(src);
     if (!db) return false;
+    struct ResSeen {
+        u32 start;
+        u64 size;
+        u8 mini;
+        u8 used;
+    };
+    u32 seen_cap = 16;
+    while (seen_cap < db->stream_count * 2 && seen_cap < (1u << 18)) seen_cap <<= 1;
+    ResSeen* seen = arena_push_array<ResSeen>(src->arena, seen_cap);
+    const u32 seen_mask = seen_cap - 1;
+    u64 res_used = 0;
+    const u64 res_cap = ct_budget_cap(STREAM_CUM_CAP);
     for (u32 i = 0; i < db->cfb.order_count; ++i) {
         const u32 e = db->cfb.order[i];
         const CfbEntry& ce = db->cfb.entries[e];
         if (ce.parent != 0 || ce.type != CFB_STREAM || db->is_table[e]) continue;
         const char* name = db->names[e];
+        const bool is_bin = !strncmp(name, "Binary.", 7);
+        const bool is_icon = !strncmp(name, "Icon.", 5);
+        if (!is_bin && !is_icon) {
+            if (ce.size < 4) continue;
+            const u8* peek = nullptr;
+            u64 pn = 0;
+            if (!cfb_stream(&db->cfb, e, src->arena, 4, &peek, &pn, nullptr) || pn < 4 || memcmp(peek, "MSCF", 4)) continue;
+        }
+        // Deduplicate aliased non-empty CFB chains so duplicate directory entries cannot amplify allocations.
+        if (ce.size && seen) {
+            const u8 mini = ce.size < db->cfb.mini_cutoff ? 1 : 0;
+            u32 h = (ce.start * 2654435761u ^ (u32)ce.size ^ (u32)(ce.size >> 32) ^ (mini ? 0x9E3779B9u : 0u)) & seen_mask;
+            bool dup = false;
+            for (u32 p = 0; p <= seen_mask; ++p, h = (h + 1) & seen_mask) {
+                if (!seen[h].used) { seen[h] = { ce.start, ce.size, mini, 1 }; break; }
+                if (seen[h].start == ce.start && seen[h].size == ce.size && seen[h].mini == mini) { dup = true; break; }
+            }
+            if (dup) continue;
+        }
+        const u64 rem = res_used < res_cap ? res_cap - res_used : 0;
+        if (ce.size > rem) continue;
         const u8* d = nullptr;
         u64 n = 0;
-        if (!cfb_stream(&db->cfb, e, src->arena, ~0ull, &d, &n, nullptr)) continue;
+        if (!cfb_stream(&db->cfb, e, src->arena, rem, &d, &n, nullptr)) continue;
+        res_used += n;
         char kind[40];
         content_kind(d, n, kind, sizeof(kind));
-        const char* type = !strncmp(name, "Binary.", 7) ? "MSI Binary" : !strncmp(name, "Icon.", 5) ? "MSI Icon"
+        const char* type = is_bin ? "MSI Binary" : is_icon ? "MSI Icon"
                          : !strcmp(kind, "cabinet") ? "MSI cabinet" : nullptr;
         if (!type) continue;
         MfResource r = {};

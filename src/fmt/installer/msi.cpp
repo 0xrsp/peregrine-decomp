@@ -1,6 +1,7 @@
 // Windows Installer database reader, see msi.h.
 #include "fmt/installer/msi.h"
 #include "fmt/installer/installer_util.h"
+#include "fmt/ct.h"
 #include "core/arena.h"
 #include <windows.h>
 #include <stdarg.h>
@@ -47,8 +48,13 @@ u32 find_table_stream(const MsiDb* db, const char* name) {
 }
 
 bool read_stream(MsiDb* db, u32 e, Arena* arena, const u8** p, u64* n) {
+    const CtBudget* b = ct_budget_current();
+    if (b && b->exceeded) return false;
     bool trunc = false;
-    if (!cfb_stream(&db->cfb, e, arena, ~0ull, p, n, &trunc)) return false;
+    if (!cfb_stream(&db->cfb, e, arena, ~0ull, p, n, &trunc)) {
+        warn(db, "stream '%s' could not be read", db->names[e]);
+        return false;
+    }
     if (trunc) warn(db, "stream '%s' is truncated", db->names[e]);
     return true;
 }
@@ -150,7 +156,7 @@ void load_tables(MsiDb* db, Arena* arena) {
     if (!db->tables || !mine) return;
     for (u64 t = 0; t < ntab; ++t) {
         const char* name = str_ref(db, tp + t * r);
-        if (!name) continue;
+        if (!name || msi_table(db, name)) continue;
         MsiTable* tb = &db->tables[db->table_count];
         *tb = {};
         tb->name = name;
@@ -177,8 +183,7 @@ void load_tables(MsiDb* db, Arena* arena) {
             tb->col_count = n;
         }
         if (tb->stream != CFB_NONE) {
-            read_stream(db, tb->stream, arena, &tb->data, &tb->data_size);
-            if (tb->row_size && db->kind != MSIK_TRANSFORM) {
+            if (read_stream(db, tb->stream, arena, &tb->data, &tb->data_size) && tb->row_size && db->kind != MSIK_TRANSFORM) {
                 const u64 rows = tb->data_size / tb->row_size;
                 tb->rows = rows > 0xFFFFFF ? 0xFFFFFF : (u32)rows;
                 if (tb->data_size % tb->row_size) warn(db, "table %s: stream size is not a multiple of the row size", name);
@@ -393,14 +398,18 @@ const char* msi_str(const MsiDb* db, const MsiTable* t, u32 row, u32 col) {
 u32 msi_cell_stream(const MsiDb* db, const MsiTable* t, u32 row) {
     if (!t || row >= t->rows) return CFB_NONE;
     char name[512];
-    u32 o = (u32)snprintf(name, sizeof(name), "%s", t->name);
+    const int w0 = snprintf(name, sizeof(name), "%s", t->name);
+    if (w0 < 0 || (u32)w0 >= sizeof(name)) return CFB_NONE;
+    u32 o = (u32)w0;
     const u32 keys = t->key_count ? t->key_count : 1;
-    for (u32 k = 0; k < keys && k < t->col_count && o < sizeof(name); ++k) {
+    for (u32 k = 0; k < keys && k < t->col_count; ++k) {
         char buf[300];
         const char* v = t->cols[k].kind == MSIC_BINARY ? "" : msi_cell_text(db, t, row, k, buf, sizeof(buf));
-        o += (u32)snprintf(name + o, sizeof(name) - o, ".%s", v);
+        const int w = snprintf(name + o, sizeof(name) - o, ".%s", v);
+        if (w < 0 || (u32)w >= sizeof(name) - o) return CFB_NONE;
+        o += (u32)w;
     }
-    return o < sizeof(name) ? msi_find_stream(db, name) : CFB_NONE;
+    return msi_find_stream(db, name);
 }
 
 const char* msi_cell_text(const MsiDb* db, const MsiTable* t, u32 row, u32 col, char* buf, u32 cap) {
@@ -598,7 +607,11 @@ void msi_ca_decode(u32 type, MsiCaInfo* o, char* flags, u32 cap) {
     if (!flags || !cap) return;
     u32 n = 0;
     auto add = [&](const char* s) {
-        if (n < cap) n += (u32)snprintf(flags + n, cap - n, "%s%s", n ? ", " : "", s);
+        if (n + 1 >= cap) return;
+        const int w = snprintf(flags + n, cap - n, "%s%s", n ? ", " : "", s);
+        if (w <= 0) return;
+        const u32 left = cap - 1 - n;
+        n += (u32)w < left ? (u32)w : left;
     };
     flags[0] = 0;
     if (o->deferred) {

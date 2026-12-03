@@ -170,16 +170,19 @@ struct BzState {
 
 static bool bz_put(BzOut* o, const u8* p, u64 n) {
     DecBuf* b = o->b;
-    u64 room = o->cap - b->size;
+    if (b->size >= o->cap) { if (n) o->limited = true; return n == 0; }
+    const u64 room = o->cap - b->size;
     const u64 k = n < room ? n : room;
-    if (b->size + k > b->cap) {
-        u64 want = b->cap * 2 > b->size + k ? b->cap * 2 : b->size + k;
-        if (want < 64 * KiB) want = 64 * KiB;
-        if (want > o->cap) want = o->cap;
-        if (!dec_reserve(b, want, o->cap)) return false;
+    if (k) {
+        if (b->size + k > b->cap) {
+            u64 want = b->cap * 2 > b->size + k ? b->cap * 2 : b->size + k;
+            if (want < 64 * KiB) want = 64 * KiB;
+            if (want > o->cap) want = o->cap;
+            if (!dec_reserve(b, want, o->cap)) return false;
+        }
+        memcpy(b->data + b->size, p, (size_t)k);
+        b->size += k;
     }
-    memcpy(b->data + b->size, p, (size_t)k);
-    b->size += k;
     if (k < n) { o->limited = true; return false; }
     return true;
 }

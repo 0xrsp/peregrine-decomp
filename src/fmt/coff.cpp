@@ -15,6 +15,7 @@ static constexpr u64 DEFAULT_BASE = 0x10000;
 static constexpr u64 MAX_OBJ_SIZE = 1 * GiB;
 static constexpr u32 MAX_SECTIONS = 1u << 20;
 static constexpr u32 MAX_SYMS = 1u << 24;
+static constexpr u32 MAX_RELOCS = 1u << 22;
 
 static const u8 BIGOBJ_CLASSID[16] = { 0xC7, 0xA1, 0xBA, 0xD1, 0xEE, 0xBA, 0xA9, 0x4B,
                                        0xAF, 0x20, 0xFA, 0xF6, 0x6A, 0xA4, 0xDC, 0xB8 };
@@ -207,17 +208,26 @@ static u32 relocs_count(const CoffCtx* c, const CoffSec& s, u64* first) {
     return n;
 }
 
+static int cmp_rtfunc(const void* a, const void* b) {
+    const RtFunc* x = (const RtFunc*)a;
+    const RtFunc* y = (const RtFunc*)b;
+    return x->begin < y->begin ? -1 : x->begin > y->begin;
+}
+
 static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
     Image* img = c->img;
     Vec<ObjFixup> fixups = {};
     const bool x64 = img->arch == ARCH_X64;
-    u32 bad = 0, unsupported = 0;
-    for (u32 si = 0; si < c->nsec; ++si) {
+    u32 bad = 0, unsupported = 0, total = 0;
+    bool truncated = false;
+    for (u32 si = 0; si < c->nsec && !truncated; ++si) {
         const CoffSec& s = c->secs[si];
         if (s.rva == RVA_NONE || !s.nrelocs) continue;
         u64 at;
         const u32 n = relocs_count(c, s, &at);
-        for (u32 k = 0; k < n && k < (1u << 24); ++k) {
+        for (u32 k = 0; k < n; ++k) {
+            if (total >= MAX_RELOCS) { truncated = true; break; }
+            ++total;
             const View r = view_sub(c->file, at + (u64)k * 10, 10);
             if (!r.p) { ++bad; break; }
             const u32 off = rd_u32(r, 0) - s.vaddr, sym = rd_u32(r, 4);
@@ -267,6 +277,7 @@ static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
         }
     }
     ld_set_fixups(img, c->arena, &fixups);
+    if (truncated) img_warn(img, "relocations truncated at %u", MAX_RELOCS);
     if (bad) img_warn(img, "%u malformed relocations", bad);
     if (unsupported) img_warn(img, "%u relocations of unsupported types", unsupported);
 }
@@ -276,10 +287,10 @@ static void load_pdata(CoffCtx* c) {
     Image* img = c->img;
     if (img->arch != ARCH_X64) return;
     Vec<RtFunc> fns = {};
-    for (u32 si = 0; si < c->nsec; ++si) {
+    for (u32 si = 0; si < c->nsec && fns.count < MAX_RELOCS; ++si) {
         const CoffSec& s = c->secs[si];
         if (s.rva == RVA_NONE || strcmp(s.name, ".pdata")) continue;
-        for (u64 off = 0; off + 12 <= s.raw_size; off += 12) {
+        for (u64 off = 0; off + 12 <= s.raw_size && fns.count < MAX_RELOCS; off += 12) {
             u32 e[3];
             memcpy(e, img->mem + s.rva + off, 12);
             if (e[0] >= e[1] || e[1] > img->mem_size) continue;
@@ -287,9 +298,10 @@ static void load_pdata(CoffCtx* c) {
         }
     }
     if (!fns.count) return;
-    for (u32 i = 1; i < fns.count; ++i)              // insertion sort: objects have few entries, mostly in order
-        for (u32 j = i; j > 0 && fns.data[j].begin < fns.data[j - 1].begin; --j) {
-            const RtFunc t = fns.data[j]; fns.data[j] = fns.data[j - 1]; fns.data[j - 1] = t;
+    for (u32 i = 1; i < fns.count; ++i)
+        if (fns.data[i].begin < fns.data[i - 1].begin) {
+            qsort(fns.data, fns.count, sizeof(RtFunc), cmp_rtfunc);
+            break;
         }
     img->rtfuncs = arena_push_array<RtFunc>(c->arena, fns.count);
     if (img->rtfuncs) {

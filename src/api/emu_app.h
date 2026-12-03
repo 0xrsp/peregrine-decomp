@@ -88,6 +88,8 @@ struct EmuAppSess {
 
 // The session of `ctx` (null when none, or when the program it was started on is no longer open there).
 EmuAppSess* emu_app_get(CmdCtx* ctx);
+// True when `ctx` has a session (even a stale one) whose run is still in progress.
+bool emu_app_busy(CmdCtx* ctx);
 // Starts a function-mode session (replacing ctx's session). Null with the error in `o`.
 EmuAppSess* emu_app_start(CmdCtx* ctx, const EmuAppStart* st, CmdOut* o);
 // Starts a sandbox session: the open program (a PE executable) as a Windows process, stopped at its first instruction
@@ -97,8 +99,9 @@ void emu_app_close(CmdCtx* ctx);
 void emu_app_close_all();
 
 // Runs one operation; blocks until the next event (sets busy meanwhile). max_insns / time_ms 0: the session's
-// defaults. False on a backend error (ev->msg).
-bool emu_app_exec(EmuAppSess* s, u8 op, u64 arg, u64 max_insns, u32 time_ms, TgEvent* ev);
+// defaults. With `keep_busy`, leaves `s->busy` true on return so the caller can join a worker thread before clearing
+// it. False on a backend error (ev->msg).
+bool emu_app_exec(EmuAppSess* s, u8 op, u64 arg, u64 max_insns, u32 time_ms, TgEvent* ev, bool keep_busy = false);
 void emu_app_interrupt(EmuAppSess* s);       // any thread
 const char* emu_app_op_name(u8 op);
 

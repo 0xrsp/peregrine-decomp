@@ -184,6 +184,7 @@ u32 op_syscall(Emu* e, const EmuInsn* in) {
     e->cpu.rip = next;
     if (e->syscall_hook) {
         const u32 r = e->syscall_hook(e, e->syscall_user);
+        e->check_time = 1;
         if (r == EMU_HOOK_CONTINUE && !e->stop_pending) return EMU_EX_JUMP;
         if (!e->stop_pending) emu_stop_set(e, EMU_STOP_HOOK, "syscall hook stopped (rax=0x%llX)", (unsigned long long)e->cpu.gpr[EMU_RAX]);
         return EMU_EX_STOP;

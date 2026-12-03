@@ -8,6 +8,7 @@
 namespace {
 
 constexpr u32 MAX_DEPTH = 48;
+constexpr u32 MAX_SIG_STEPS = 2048;
 
 enum : u8 {
     ET_END = 0x00, ET_VOID = 0x01, ET_BOOLEAN = 0x02, ET_CHAR = 0x03, ET_I1 = 0x04, ET_U1 = 0x05, ET_I2 = 0x06,
@@ -62,8 +63,8 @@ const char* gp_name(const CliMeta* m, u32 owner_tok, u32 number) {
     return nullptr;
 }
 
-void type_tok(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx, u32 depth);
-bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx, u32 depth);
+bool type_tok(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx, u32 depth, u32* budget);
+bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx, u32 depth, u32* budget);
 
 void typedef_name(CliOut* o, const CliMeta* m, u32 rid, u32 depth) {
     if (depth > MAX_DEPTH) { cli_put(o, "..."); return; }
@@ -96,26 +97,27 @@ void typeref_name(CliOut* o, const CliMeta* m, u32 rid, u32 depth, bool scope) {
     cli_put(o, name);
 }
 
-void type_tok(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx, u32 depth) {
+bool type_tok(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx, u32 depth, u32* budget) {
+    if (!*budget) { cli_put(o, "..."); return false; }
+    --*budget;
     const u32 rid = cli_tok_rid(tok);
-    if (!cli_tok_valid(m, tok)) { cli_putf(o, "<token 0x%08X>", tok); return; }
+    if (!cli_tok_valid(m, tok)) { cli_putf(o, "<token 0x%08X>", tok); return true; }
     switch (cli_tok_table(tok)) {
-        case CLT_TYPEDEF: typedef_name(o, m, rid, depth); return;
-        case CLT_TYPEREF: typeref_name(o, m, rid, depth, true); return;
+        case CLT_TYPEDEF: typedef_name(o, m, rid, depth); return true;
+        case CLT_TYPEREF: typeref_name(o, m, rid, depth, true); return true;
         case CLT_TYPESPEC: {
             const u8* p;
             u32 n;
-            if (depth > MAX_DEPTH || !cli_blob(m, cli_cell(m, CLT_TYPESPEC, rid, 0), &p, &n)) { cli_put(o, "<bad typespec>"); return; }
-            sig_type(o, m, &p, p + n, ctx, depth + 1);
-            return;
+            if (depth > MAX_DEPTH || !cli_blob(m, cli_cell(m, CLT_TYPESPEC, rid, 0), &p, &n)) { cli_put(o, "<bad typespec>"); return true; }
+            return sig_type(o, m, &p, p + n, ctx, depth + 1, budget) || *budget != 0;
         }
         case CLT_EXPORTEDTYPE: {
             const char* ns = cli_string(m, cli_cell(m, CLT_EXPORTEDTYPE, rid, 3));
             if (ns[0]) { cli_put(o, ns); cli_put(o, "."); }
             cli_put(o, cli_string(m, cli_cell(m, CLT_EXPORTEDTYPE, rid, 2)));
-            return;
+            return true;
         }
-        default: cli_putf(o, "<token 0x%08X>", tok);
+        default: cli_putf(o, "<token 0x%08X>", tok); return true;
     }
 }
 
@@ -129,28 +131,30 @@ void put_gvar(CliOut* o, const CliMeta* m, bool method, u32 n, const CliGenCtx* 
     else cli_putf(o, "%s%u", method ? "!!" : "!", n);
 }
 
-bool method_sig_rest(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx, u32 depth, bool fnptr);
+bool method_sig_rest(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx, u32 depth, bool fnptr, u32* budget);
 
-bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx, u32 depth) {
+bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx, u32 depth, u32* budget) {
+    if (!*budget) { cli_put(o, "..."); return false; }
+    --*budget;
     if (depth > MAX_DEPTH || *p >= end) { cli_put(o, "<bad>"); return false; }
     const u8 et = *(*p)++;
     if (const char* s = prim_name(et)) { cli_put(o, s); return true; }
     switch (et) {
         case ET_PTR: case ET_BYREF: case ET_PINNED: {
-            if (!sig_type(o, m, p, end, ctx, depth + 1)) return false;
+            if (!sig_type(o, m, p, end, ctx, depth + 1, budget)) return false;
             cli_put(o, et == ET_PTR ? "*" : et == ET_BYREF ? "&" : " pinned");
             return true;
         }
         case ET_SZARRAY:
-            if (!sig_type(o, m, p, end, ctx, depth + 1)) return false;
+            if (!sig_type(o, m, p, end, ctx, depth + 1, budget)) return false;
             cli_put(o, "[]");
             return true;
         case ET_CMOD_REQD: case ET_CMOD_OPT: {
             u32 tok;
             if (!read_tdor(p, end, &tok)) return false;
-            if (!sig_type(o, m, p, end, ctx, depth + 1)) return false;
+            if (!sig_type(o, m, p, end, ctx, depth + 1, budget)) return false;
             cli_put(o, et == ET_CMOD_REQD ? " modreq(" : " modopt(");
-            type_tok(o, m, tok, ctx, depth + 1);
+            if (!type_tok(o, m, tok, ctx, depth + 1, budget)) return false;
             cli_put(o, ")");
             return true;
         }
@@ -158,8 +162,7 @@ bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const Cl
             u32 tok;
             if (!read_tdor(p, end, &tok)) return false;
             cli_put(o, et == ET_CLASS ? "class " : "valuetype ");
-            type_tok(o, m, tok, ctx, depth + 1);
-            return true;
+            return type_tok(o, m, tok, ctx, depth + 1, budget);
         }
         case ET_VAR: case ET_MVAR: {
             u32 n;
@@ -174,17 +177,17 @@ bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const Cl
             if ((kind != ET_CLASS && kind != ET_VALUETYPE) || !read_tdor(p, end, &tok) || !cli_uncompress(p, end, &count))
                 return false;
             cli_put(o, kind == ET_CLASS ? "class " : "valuetype ");
-            type_tok(o, m, tok, ctx, depth + 1);
+            if (!type_tok(o, m, tok, ctx, depth + 1, budget)) return false;
             cli_put(o, "<");
             for (u32 i = 0; i < count; ++i) {
                 if (i) cli_put(o, ", ");
-                if (!sig_type(o, m, p, end, ctx, depth + 1)) return false;
+                if (!sig_type(o, m, p, end, ctx, depth + 1, budget)) return false;
             }
             cli_put(o, ">");
             return true;
         }
         case ET_ARRAY: {
-            if (!sig_type(o, m, p, end, ctx, depth + 1)) return false;
+            if (!sig_type(o, m, p, end, ctx, depth + 1, budget)) return false;
             u32 rank, nsizes, nlo;
             if (!cli_uncompress(p, end, &rank) || !cli_uncompress(p, end, &nsizes) || rank > 32 || nsizes > rank) return false;
             u32 sizes[32] = {};
@@ -206,7 +209,7 @@ bool sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const Cl
         }
         case ET_FNPTR:
             cli_put(o, "method ");
-            return method_sig_rest(o, m, p, end, ctx, depth + 1, true);
+            return method_sig_rest(o, m, p, end, ctx, depth + 1, true, budget);
         case ET_SENTINEL:
             cli_put(o, "...");
             return true;
@@ -232,7 +235,7 @@ const char* conv_text(u8 conv) {
 }
 
 // Function pointer: "ret *(params)" after the calling-convention byte.
-bool method_sig_rest(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx, u32 depth, bool fnptr) {
+bool method_sig_rest(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx, u32 depth, bool fnptr, u32* budget) {
     if (*p >= end) return false;
     CliMethodSig s;
     if (!cli_method_sig(*p, (u32)(end - *p), &s)) return false;
@@ -240,12 +243,12 @@ bool method_sig_rest(CliOut* o, const CliMeta* m, const u8** p, const u8* end, c
     if (s.conv & CLI_CC_EXPLICITTHIS) cli_put(o, "explicit ");
     cli_put(o, conv_text(s.conv));
     const u8* q = s.ret;
-    if (!sig_type(o, m, &q, end, ctx, depth + 1)) return false;
+    if (!sig_type(o, m, &q, end, ctx, depth + 1, budget)) return false;
     cli_put(o, fnptr ? " *(" : "(");
     for (u32 i = 0; i < s.param_count; ++i) {
         if (i) cli_put(o, ", ");
         if (q < end && *q == ET_SENTINEL) { ++q; cli_put(o, "..., "); }
-        if (!sig_type(o, m, &q, end, ctx, depth + 1)) return false;
+        if (!sig_type(o, m, &q, end, ctx, depth + 1, budget)) return false;
     }
     cli_put(o, ")");
     *p = q;
@@ -283,7 +286,10 @@ u32 cli_enclosing(const CliMeta* m, u32 rid) {
     return r ? cli_cell(m, CLT_NESTEDCLASS, r, 1) : 0;
 }
 
-void cli_type_tok(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx) { type_tok(o, m, tok, ctx, 0); }
+void cli_type_tok(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx) {
+    u32 budget = MAX_SIG_STEPS;
+    type_tok(o, m, tok, ctx, 0, &budget);
+}
 
 void cli_type_fullname(CliOut* o, const CliMeta* m, u32 tok) {
     const u32 rid = cli_tok_rid(tok);
@@ -312,7 +318,8 @@ void cli_type_fullname(CliOut* o, const CliMeta* m, u32 tok) {
 }
 
 bool cli_sig_type(CliOut* o, const CliMeta* m, const u8** p, const u8* end, const CliGenCtx* ctx) {
-    return sig_type(o, m, p, end, ctx, 0);
+    u32 budget = MAX_SIG_STEPS;
+    return sig_type(o, m, p, end, ctx, 0, &budget);
 }
 
 bool cli_method_sig(const u8* p, u32 n, CliMethodSig* s) {
@@ -334,7 +341,8 @@ bool cli_sig_prefix(CliOut* o, const CliMeta* m, const CliMethodSig* s, const Cl
     if (s->conv & CLI_CC_EXPLICITTHIS) cli_put(o, "explicit ");
     cli_put(o, conv_text(s->conv));
     const u8* q = s->ret;
-    const bool ok = sig_type(o, m, &q, s->end, ctx, 0);
+    u32 budget = MAX_SIG_STEPS;
+    const bool ok = sig_type(o, m, &q, s->end, ctx, 0, &budget);
     cli_put(o, " ");
     return ok;
 }
@@ -342,12 +350,13 @@ bool cli_sig_prefix(CliOut* o, const CliMeta* m, const CliMethodSig* s, const Cl
 bool cli_sig_params(CliOut* o, const CliMeta* m, const CliMethodSig* s, const CliGenCtx* ctx) {
     const u8* q = s->ret;
     CliOut sink = cli_out(nullptr, 0);
-    if (!sig_type(&sink, m, &q, s->end, ctx, 0)) { cli_put(o, "(?)"); return false; }
+    u32 budget = MAX_SIG_STEPS;
+    if (!sig_type(&sink, m, &q, s->end, ctx, 0, &budget)) { cli_put(o, "(?)"); return false; }
     cli_put(o, "(");
     for (u32 i = 0; i < s->param_count; ++i) {
         if (i) cli_put(o, ", ");
         if (q < s->end && *q == ET_SENTINEL) { ++q; cli_put(o, "..., "); }
-        if (!sig_type(o, m, &q, s->end, ctx, 0)) { cli_put(o, ")"); return false; }
+        if (!sig_type(o, m, &q, s->end, ctx, 0, &budget)) { cli_put(o, ")"); return false; }
     }
     cli_put(o, ")");
     return true;
@@ -357,9 +366,10 @@ bool cli_sig_text(CliOut* o, const CliMeta* m, const u8* p, u32 n, const char* n
     if (!n) return false;
     const u8* end = p + n;
     const u8 kind = p[0] & 0x0F;
+    u32 budget = MAX_SIG_STEPS;
     if (p[0] == CLI_CC_FIELD) {
         ++p;
-        const bool ok = sig_type(o, m, &p, end, ctx, 0);
+        const bool ok = sig_type(o, m, &p, end, ctx, 0, &budget);
         if (name) { cli_put(o, " "); cli_put(o, name); }
         return ok;
     }
@@ -371,7 +381,7 @@ bool cli_sig_text(CliOut* o, const CliMeta* m, const u8* p, u32 n, const char* n
         cli_put(o, locals ? "(" : "<");
         for (u32 i = 0; i < count; ++i) {
             if (i) cli_put(o, ", ");
-            if (!sig_type(o, m, &p, end, ctx, 0)) return false;
+            if (!sig_type(o, m, &p, end, ctx, 0, &budget)) return false;
         }
         cli_put(o, locals ? ")" : ">");
         return true;
@@ -383,7 +393,7 @@ bool cli_sig_text(CliOut* o, const CliMeta* m, const u8* p, u32 n, const char* n
         if (name) cli_put(o, name);
         return cli_sig_params(o, m, &s, ctx) && ok;
     }
-    return sig_type(o, m, &p, end, ctx, 0);     // TypeSpec
+    return sig_type(o, m, &p, end, ctx, 0, &budget);     // TypeSpec
 }
 
 bool cli_sig_blob(CliOut* o, const CliMeta* m, u32 blob, const char* name, const CliGenCtx* ctx) {
@@ -428,7 +438,7 @@ void cli_member_text(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx)
             if (cli_tok_table(parent) == CLT_METHODDEF) {       // vararg call site: the definition's owner
                 if (const u32 owner = cli_owner_type(m, parent)) { typedef_name(&name, m, owner, 0); cli_put(&name, "::"); }
             } else if (cli_tok_table(parent) == CLT_MODULEREF) cli_putf(&name, "[.module %s]::", cli_string(m, cli_cell(m, CLT_MODULEREF, cli_tok_rid(parent), 0)));
-            else if (parent) { type_tok(&name, m, parent, ctx, 0); cli_put(&name, "::"); }
+            else if (parent) { u32 budget = MAX_SIG_STEPS; type_tok(&name, m, parent, ctx, 0, &budget); cli_put(&name, "::"); }
             cli_put(&name, cli_string(m, cli_cell(m, CLT_MEMBERREF, rid, 1)));
             cli_sig_blob(o, m, cli_cell(m, CLT_MEMBERREF, rid, 2), nb, ctx);
             return;
@@ -458,7 +468,7 @@ void cli_member_text(CliOut* o, const CliMeta* m, u32 tok, const CliGenCtx* ctx)
             }
             return;
         }
-        default: type_tok(o, m, tok, ctx, 0);
+        default: { u32 budget = MAX_SIG_STEPS; type_tok(o, m, tok, ctx, 0, &budget); }
     }
 }
 

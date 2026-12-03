@@ -367,9 +367,50 @@ u32 types_tag(TypeTable* t, u8 kind, const char* name) {
     return types_new_record(t, kind, types_intern(t, name, (u32)strlen(name)));
 }
 
+static bool contains_record_by_value(const TypeTable* t, u32 target, const Member* ms, u32 count) {
+    static constexpr u32 VIS_CAP = 512;
+    u32 vis[VIS_CAP] = {};
+    u32 vis_n = 0;
+    Vec<u32> stack = {};
+    auto push_ty = [&](u32 id) {
+        for (u32 guard = 0; guard < 64 && valid_id(t, id); ++guard) {
+            const Type& ty = t->types.data[id];
+            if (ty.kind == TK_TYPEDEF || ty.kind == TK_QUAL || ty.kind == TK_ARRAY) { id = ty.base; continue; }
+            if (ty.kind == TK_STRUCT || ty.kind == TK_UNION) vec_push(&stack, id);
+            return;
+        }
+    };
+    for (u32 i = 0; i < count; ++i) push_ty(ms[i].type);
+    bool cyclic = false;
+    u32 steps = 0;
+    while (stack.count && !cyclic && steps < 4096) {
+        const u32 cur = stack.data[--stack.count];
+        ++steps;
+        if (cur == target) { cyclic = true; break; }
+        if (vis_n < VIS_CAP * 3 / 4) {
+            u32 h = tt_hash_u32(cur) & (VIS_CAP - 1);
+            bool seen = false;
+            while (vis[h]) {
+                if (vis[h] == cur) { seen = true; break; }
+                h = (h + 1) & (VIS_CAP - 1);
+            }
+            if (seen) continue;
+            vis[h] = cur;
+            ++vis_n;
+        }
+        const Type& ty = t->types.data[cur];
+        if ((ty.flags & TF_FORWARD) || ty.first + ty.count > t->members.count) continue;
+        const Member* cm = t->members.data + ty.first;
+        for (u32 i = 0; i < ty.count; ++i) push_ty(cm[i].type);
+    }
+    vec_free(&stack);
+    return cyclic;
+}
+
 bool types_define_record(TypeTable* t, u32 id, const Member* m, u32 count, u32 pack, u32 align, u8 flags) {
     if (!valid_id(t, id) || !types_make_writable(t)) return false;
     if (t->types.data[id].kind != TK_STRUCT && t->types.data[id].kind != TK_UNION) return false;
+    if (contains_record_by_value(t, id, m, count)) return false;
     if (!vec_reserve(&t->members, t->members.count + count)) return false;
     const u32 first = t->members.count;
     if (count) memcpy(t->members.data + first, m, (size_t)count * sizeof(Member));
@@ -417,7 +458,21 @@ static void enum_underlying(const TypeTable* t, const Const* c, u32 count, u32* 
 bool types_define_enum(TypeTable* t, u32 id, const Const* c, u32 count, u32 underlying) {
     if (!valid_id(t, id) || id > CONST_MAX_OWNER || !types_make_writable(t) || t->types.data[id].kind != TK_ENUM) return false;
     const bool fixed = underlying != 0;
-    if (!underlying) enum_underlying(t, c, count, &underlying);
+    if (!underlying) {
+        enum_underlying(t, c, count, &underlying);
+    } else {
+        u32 cur = underlying;
+        bool ok = false;
+        for (u32 guard = 0; guard < 64 && valid_id(t, cur); ++guard) {
+            cur = types_resolve(t, cur);
+            if (!cur || cur == id) break;
+            const u8 k = t->types.data[cur].kind;
+            if (k == TK_ENUM) { cur = t->types.data[cur].base; continue; }
+            ok = (k == TK_INT || k == TK_CHAR || k == TK_BOOL);
+            break;
+        }
+        if (!ok) return false;
+    }
     const u32 size = type_size(t, underlying);
     const bool sgn = type_is_signed(t, underlying);
     if (!vec_reserve(&t->consts, t->consts.count + count)) return false;
@@ -645,9 +700,14 @@ bool type_is_integer(const TypeTable* t, u32 id) {
 }
 
 bool type_is_signed(const TypeTable* t, u32 id) {
-    const Type& ty = t->types.data[types_resolve(t, id)];
-    if (ty.kind == TK_ENUM) return type_is_signed(t, ty.base);
-    return (ty.flags & TF_SIGNED) != 0 || ty.kind == TK_FLOAT;
+    for (u32 guard = 0; guard < 64; ++guard) {
+        const u32 r = types_resolve(t, id);
+        if (!r) return false;
+        const Type& ty = t->types.data[r];
+        if (ty.kind == TK_ENUM) { id = ty.base; continue; }
+        return (ty.flags & TF_SIGNED) != 0 || ty.kind == TK_FLOAT;
+    }
+    return false;
 }
 
 u8 types_effective_cc(const TypeTable* t, u32 func) {

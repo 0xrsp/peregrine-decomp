@@ -45,7 +45,8 @@ Emu* sess_emu(EmuAppSess* s) {
 EmuAppSess* sess_new(CmdCtx* ctx, CmdOut* o, u32* slot_out) {
     if (!ctx->prog || !ctx->an) return out_error(o, "no program open"), nullptr;
     const u32 old = slot_of(ctx);
-    if (old != MAX_SESSIONS && s_sess[old]->busy) return out_error(o, "the emulator is running (break it first)"), nullptr;
+    if (old != MAX_SESSIONS && s_sess[old]->busy.load(std::memory_order_acquire))
+        return out_error(o, "the emulator is running (break it first)"), nullptr;
     const Image* img = &ctx->prog->img;
     if (img->arch != ARCH_X64) return out_error(o, "the emulator runs x64 code only (this image is %s)", arch_name(img->arch)), nullptr;
     emu_app_close(ctx);
@@ -133,7 +134,7 @@ EmuAppSess* emu_app_get(CmdCtx* ctx) {
     const u32 i = slot_of(ctx);
     if (i == MAX_SESSIONS) return nullptr;
     if (s_sess[i]->prog != ctx->prog || !ctx->prog || ctx->prog->img.mem != s_sess[i]->img_mem) {   // the program changed: stale
-        if (s_sess[i]->busy) return nullptr;
+        if (s_sess[i]->busy.load(std::memory_order_acquire)) return nullptr;
         sess_free(s_sess[i]);
         s_sess[i] = nullptr;
         return nullptr;
@@ -141,9 +142,15 @@ EmuAppSess* emu_app_get(CmdCtx* ctx) {
     return s_sess[i];
 }
 
+bool emu_app_busy(CmdCtx* ctx) {
+    const u32 i = slot_of(ctx);
+    return i != MAX_SESSIONS && s_sess[i]->busy.load(std::memory_order_acquire);
+}
+
 void emu_app_close(CmdCtx* ctx) {
     const u32 i = slot_of(ctx);
     if (i == MAX_SESSIONS) return;
+    if (s_sess[i]->busy.load(std::memory_order_acquire)) return;
     sess_free(s_sess[i]);
     s_sess[i] = nullptr;
 }
@@ -271,7 +278,7 @@ const char* emu_app_op_name(u8 op) {
     return op < EMU_OP_COUNT ? names[op] : "?";
 }
 
-bool emu_app_exec(EmuAppSess* s, u8 op, u64 arg, u64 max_insns, u32 time_ms, TgEvent* ev) {
+bool emu_app_exec(EmuAppSess* s, u8 op, u64 arg, u64 max_insns, u32 time_ms, TgEvent* ev, bool keep_busy) {
     memset(ev, 0, sizeof(*ev));
     if (!s || !s->open) {
         ev->kind = TG_EV_ERROR;
@@ -286,8 +293,8 @@ bool emu_app_exec(EmuAppSess* s, u8 op, u64 arg, u64 max_insns, u32 time_ms, TgE
         return false;
     }
     if (time_ms > MAX_TIME_MS) time_ms = MAX_TIME_MS;
-    s->busy = true;
-    s->stop_req = false;
+    s->busy.store(true, std::memory_order_release);
+    s->stop_req.store(false, std::memory_order_release);
     bool ok = true;
     switch (op) {
         case EMU_OP_RUN: ok = tg_run(&s->t, max_insns, time_ms, ev); break;
@@ -316,7 +323,7 @@ bool emu_app_exec(EmuAppSess* s, u8 op, u64 arg, u64 max_insns, u32 time_ms, TgE
     s->insns_total += ev->insns;
     ++s->runs;
     ++s->version;
-    s->busy = false;
+    if (!keep_busy) s->busy.store(false, std::memory_order_release);
     return ok;
 }
 
@@ -616,15 +623,17 @@ bool emu_app_apply_targets(EmuAppSess* s, EmuAppApplied* out, char* err, u32 cap
         if (db_comment_at(db, site, CMT_EOL)) {
             ++out->skipped_comments;
         } else {
-            char text[512];
-            u32 n = (u32)snprintf(text, sizeof(text), "emu: -> ");
+            char text[512] = {};
+            int w = snprintf(text, sizeof(text), "emu: -> ");
+            u32 n = w < 0 ? 0 : (u32)w >= sizeof(text) ? (u32)sizeof(text) - 1 : (u32)w;
             for (u32 k = i; k < j && n < sizeof(text) - 80; ++k) {
                 char name[256];
                 const char* nm = emu_app_where(s, st.data[k].target, name, sizeof(name));
-                if (nm[0] && !strchr(nm, ' ')) n += (u32)snprintf(text + n, sizeof(text) - n, "%s%s", k > i ? ", " : "", nm);
-                else n += (u32)snprintf(text + n, sizeof(text) - n, "%s0x%llX", k > i ? ", " : "", (unsigned long long)st.data[k].target);
+                if (nm[0] && !strchr(nm, ' ')) w = snprintf(text + n, sizeof(text) - n, "%s%s", k > i ? ", " : "", nm);
+                else w = snprintf(text + n, sizeof(text) - n, "%s0x%llX", k > i ? ", " : "", (unsigned long long)st.data[k].target);
+                if (w > 0) n = (u32)w >= sizeof(text) - n ? (u32)sizeof(text) - 1 : n + (u32)w;
             }
-            if (j - i > 1) snprintf(text + n, sizeof(text) - n, " (%u targets)", j - i);
+            if (j - i > 1 && n < sizeof(text)) snprintf(text + n, sizeof(text) - n, " (%u targets)", j - i);
             const u32 off = strpool_intern(&db->pool, text);
             ok = off && db_record(db, group, UT_COMMENT, site, CMT_EOL, true, off, 0, src);
             out->comments += ok;

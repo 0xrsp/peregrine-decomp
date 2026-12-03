@@ -10,6 +10,7 @@
 static constexpr u64 DEFAULT_BASE = 0x10000;
 static constexpr u64 MAX_OBJ_SIZE = 1 * GiB;
 static constexpr u32 MAX_SYMS = 1u << 24;
+static constexpr u32 MAX_RELOCS = 1u << 22;
 
 namespace {
 struct RelLayout {
@@ -72,10 +73,12 @@ static bool layout(ElfCtx* c, RelLayout* L, char* err, u32 err_cap) {
 
     // Symbols: undefined -> extern slots, COMMON -> common area, GOT relocations -> GOT slots.
     bool got_base = false;
+    u32 rel_scanned = 0;
     for_rel_sections(c, L, [&](u32 r, u32, bool rela) {
+        if (rel_scanned >= MAX_RELOCS) return;
         const View tab = elf_section_view(c, r);
         const u64 n = tab.n / elf_rel_size(c, rela);
-        for (u64 k = 0; k < n; ++k) {
+        for (u64 k = 0; k < n && rel_scanned < MAX_RELOCS; ++k, ++rel_scanned) {
             ElfRel rel;
             if (!elf_read_rel(c, tab, k, rela, &rel)) break;
             if (needs_got_base(img->arch, rel.type)) got_base = true;
@@ -232,13 +235,17 @@ static void apply_relocs(ElfCtx* c, RelLayout* L) {
     Image* img = c->img;
     const bool x64 = img->arch == ARCH_X64;
     const u64 GOT = img->base + L->got;
-    u32 bad = 0;
+    u32 bad = 0, total = 0;
+    bool truncated = false;
     Vec<ObjFixup> fixups = {};
     for_rel_sections(c, L, [&](u32 r, u32 t, bool rela) {
+        if (total >= MAX_RELOCS) { truncated = true; return; }
         const View tab = elf_section_view(c, r);
         const u64 n = tab.n / elf_rel_size(c, rela);
         const ElfSh& ts = c->sh[t];
         for (u64 k = 0; k < n; ++k) {
+            if (total >= MAX_RELOCS) { truncated = true; break; }
+            ++total;
             ElfRel rel;
             if (!elf_read_rel(c, tab, k, rela, &rel)) break;
             ++c->info->reloc_count;
@@ -321,6 +328,7 @@ static void apply_relocs(ElfCtx* c, RelLayout* L) {
         }
     });
     ld_set_fixups(img, c->arena, &fixups);
+    if (truncated) img_warn(img, "relocations truncated at %u", MAX_RELOCS);
     if (bad) img_warn(img, "%u malformed relocations", bad);
     if (c->info->reloc_unsupported) img_warn(img, "%u relocations of unsupported types", c->info->reloc_unsupported);
 }
@@ -359,7 +367,7 @@ bool elf_load_rel(ElfCtx* c, char* err, u32 err_cap) {
         const ElfSh& s = c->sh[i];
         if (!strcmp(elf_sec_name(c, i), ".eh_frame")) elf_eh_frame_starts(c, L.sec_rva[i], s.size);
         if (s.type == SHT_INIT_ARRAY || s.type == SHT_FINI_ARRAY || s.type == SHT_PREINIT_ARRAY) {
-            for (u64 off = 0; off + c->ptr <= s.size && off < (1u << 20); off += c->ptr) {
+            for (u64 off = 0; off + c->ptr <= s.size && off < (1u << 20) && c->starts.count < MAX_RELOCS; off += c->ptr) {
                 u64 va = 0;
                 if (!image_read_ptr(img, (Rva)(L.sec_rva[i] + off), &va)) break;
                 const Rva r = image_rva(img, va);

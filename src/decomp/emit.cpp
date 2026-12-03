@@ -20,6 +20,9 @@
 enum VarKind : u8 { VK_LOCAL, VK_PARAM, VK_STACK, VK_INPUT, VK_TEMP, VK_ESC };
 
 namespace {
+constexpr u32 EX_MAX_DEPTH = 96;
+constexpr u32 EMIT_MAX_DEPTH = 128;
+
 struct OutVar {
     u32 name;                       // offset into OutState.names
     u32 size;
@@ -141,6 +144,7 @@ struct OutState {
     Rva inl_note;                   // call site inlined into the statement being built (comment), RVA_NONE
     u32 inl_callee;
     u32 cmp_work;                   // compare-tree analysis steps so far (bounded per function)
+    u32 ex_depth;                   // expression-printing recursion depth (capped at EX_MAX_DEPTH)
     Vec<u8> swroot;                 // per block: roots a compare tree that prints as a switch (emit_cmp_switch)
     u32 ret_bytes;                  // integer return type printed in the header: width (0 = not a plain integer)
     u8 ret_uns;                     // ... and signedness
@@ -853,7 +857,8 @@ static bool vm_has_eh(const PirFunc* f) {
 
 static void decide_inline(OutState* O) {
     PirFunc* f = O->f;
-    for (u32 b = 0; b < f->blocks.count; ++b) {
+    for (u32 ri = 0; ri < f->rpo.count; ++ri) {
+        const u32 b = f->rpo.data[ri];
         const PirBlock& B = f->blocks.data[b];
         if (B.rpo == NONE) continue;
         for (u32 k = 0; k < B.count; ++k) {
@@ -3724,7 +3729,7 @@ static bool expr_uns(OutState* O, u32 v, u32 depth) {
     return value_uns(O, v);
 }
 
-static void ex(OutState* O, u32 v, int ctx, u8 want) {
+static void ex_impl(OutState* O, u32 v, int ctx, u8 want) {
     PirFunc* f = O->f;
     if (v == NONE) { tok(O, DTK_PUNCT, "?"); return; }
     const PirVal& x = f->vals.data[v];
@@ -3785,6 +3790,13 @@ static void ex(OutState* O, u32 v, int ctx, u8 want) {
         return;
     }
     tok(O, ov.kind == VK_PARAM ? DTK_PARAM : DTK_VAR, var_name(O, var), var);
+}
+
+static void ex(OutState* O, u32 v, int ctx, u8 want) {
+    if (O->ex_depth >= EX_MAX_DEPTH) { tok(O, DTK_PUNCT, "..."); return; }
+    ++O->ex_depth;
+    ex_impl(O, v, ctx, want);
+    --O->ex_depth;
 }
 
 // ---- casts C makes implicitly ----
@@ -4045,7 +4057,7 @@ static bool float_bits_operand(OutState* O, const PirOp& op, u32 v, u8 want) {
     return true;
 }
 
-static void op_expr(OutState* O, u32 oi, int ctx) {
+static void op_expr_impl(OutState* O, u32 oi, int ctx) {
     PirFunc* f = O->f;
     note_addr(O, f->ops.data[oi].addr);
     const PirOp& op = f->ops.data[oi];
@@ -4315,6 +4327,13 @@ static void op_expr(OutState* O, u32 oi, int ctx) {
             tok(O, DTK_PUNCT, ")");
             return;
     }
+}
+
+static void op_expr(OutState* O, u32 oi, int ctx) {
+    if (O->ex_depth >= EX_MAX_DEPTH) { tok(O, DTK_PUNCT, "..."); return; }
+    ++O->ex_depth;
+    op_expr_impl(O, oi, ctx);
+    --O->ex_depth;
 }
 
 // `v` is an inlined expression holding a call: printing only another part of its user would drop the call.
@@ -5616,7 +5635,7 @@ static void handler_ref(OutState* O, Rva h) {
     nend(O, n);
 }
 
-static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo);
+static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo, u32 depth);
 
 static void handler_again(OutState* O) {
     const u32 n = nbegin(O, CS_COMMENT);
@@ -5870,7 +5889,7 @@ static bool vm_gather_handler(OutState* O, u32 at, u32 hi, u32 entry) {
     return true;
 }
 
-static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 follow) {
+static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 follow, u32 depth) {
     const TryReg t = O->tries.data[r];
     // the handlers follow the guarded blocks in this order (gathered there when laid out apart), each one contiguous
     u32 at = best_end + 1;
@@ -5906,7 +5925,7 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
     run_of(O, tn, 0, [&] { tok(O, DTK_KEYWORD, "try"); });
     nend(O, tn);
     ct_push(T, tn);
-    emit_range(O, i, best_end + 1, exit, false);
+    emit_range(O, i, best_end + 1, exit, false, depth + 1);
     ct_pop(T);
     for (u32 k = 0; k < nh; ++k) {
         const VmHandler& h = O->vmh.data[t.vm_first + k];
@@ -5947,7 +5966,7 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
         if (hstart[k] == NONE) {                                 // shared with ordinary code: jump there
             if (h.block != exit) gotoblk(O, h.block);
         } else {
-            emit_range(O, fcond != NONE ? hstart[k] + 1 : hstart[k], hend[k], exit, false);
+            emit_range(O, fcond != NONE ? hstart[k] + 1 : hstart[k], hend[k], exit, false, depth + 1);
         }
         ct_pop(T);
     }
@@ -5959,7 +5978,7 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
 // try / __try block for a region starting at order[i]. Returns the index after it, or NONE. A region that is not one
 // single-entry run of blocks here (entered in the middle, or code of it laid out apart) prints as one try per run of
 // its blocks, the later ones with a note instead of the handler again: labels inside take the jumps from outside.
-static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
+static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow, u32 depth) {
     if (O->il) return NONE;
     const Analysis* a = O->f->an;
     // single-entry runs first, then the outermost (largest) region so nested ones open inside it
@@ -5984,7 +6003,7 @@ static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
         }
     }
     if (best == NONE) return NONE;
-    if (O->tries.data[best].kind == TRY_VM) return emit_vm_try(O, best, i, best_end, hi, follow);
+    if (O->tries.data[best].kind == TRY_VM) return emit_vm_try(O, best, i, best_end, hi, follow, depth);
     O->tries.data[best].open = 1;
     const TryReg t = O->tries.data[best];
     const bool again = t.done != 0;                 // the handler printed with an earlier piece
@@ -5993,7 +6012,7 @@ static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
     run_of(O, tn, 0, [&] { tok(O, DTK_KEYWORD, t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY ? "__try" : "try"); });
     nend(O, tn);
     ct_push(T, tn);
-    emit_range(O, i, best_end + 1, best_end + 1 < hi ? O->order.data[best_end + 1] : follow, false);
+    emit_range(O, i, best_end + 1, best_end + 1 < hi ? O->order.data[best_end + 1] : follow, false, depth + 1);
     ct_pop(T);
     if (t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY) {
         const u32 hn = nbegin(O, CS_HANDLER);
@@ -6203,20 +6222,20 @@ static bool switch_region_ok(OutState* O, u32 lo, u32 hi, u32 sw, u32 exit) {
     return true;
 }
 
-static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo);
+static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo, u32 depth);
 
 // Emits order[lo, hi) with `brk` / `cont` as the break / continue targets.
-static void emit_scoped(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop, u32 brk, u32 cont) {
+static void emit_scoped(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop, u32 brk, u32 cont, u32 depth) {
     const u32 ob = O->brk, oc = O->cont;
     O->brk = brk;
     O->cont = cont;
-    emit_range(O, lo, hi, follow, no_loop);
+    emit_range(O, lo, hi, follow, no_loop, depth);
     O->brk = ob;
     O->cont = oc;
 }
 
 // Loop headed by order[i]: do-while, while or for (;;) with break / continue. Returns the index after the loop or NONE.
-static u32 emit_loop(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
+static u32 emit_loop(OutState* O, u32 lo, u32 i, u32 hi, u32 follow, u32 depth) {
     PirFunc* f = O->f;
     const u32 b = O->order.data[i];
     u32 j = NONE;
@@ -6260,7 +6279,7 @@ static u32 emit_loop(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
         nend(O, n);
         ct_push(T, n);
         if (j > i) {
-            emit_scoped(O, i, j, latch, true, exit, NONE);
+            emit_scoped(O, i, j, latch, true, exit, NONE, depth + 1);
             label_line(O, latch);
         } else {
             label_line(O, b);
@@ -6284,12 +6303,12 @@ static u32 emit_loop(OutState* O, u32 lo, u32 i, u32 hi, u32 follow) {
         run_of(O, n, 1, [&] { cond_tok(O, ht, f->succs.data[H.succ] != exit); });
         nend(O, n);
         ct_push(T, n);
-        emit_scoped(O, i + 1, j + 1, b, false, exit, b);
+        emit_scoped(O, i + 1, j + 1, b, false, exit, b, depth + 1);
         ct_pop(T);
     } else {
         nend(O, n);
         ct_push(T, n);
-        emit_scoped(O, i, j + 1, b, true, exit, b);
+        emit_scoped(O, i, j + 1, b, true, exit, b, depth + 1);
         ct_pop(T);
     }
     return j + 1;
@@ -6393,7 +6412,7 @@ static void eh_copies(OutState* O, u32 b) {
 }
 
 // switch with its case bodies inline. Returns the index after the switch or NONE.
-static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
+static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
     PirFunc* f = O->f;
     const u32 b = O->order.data[i];
     const u32 t = term_of(O, b);
@@ -6484,7 +6503,7 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow) {
             nend(O, last);
         }
         ct_push(T, last);
-        emit_scoped(O, p, q, q < end ? O->order.data[q] : exit, false, exit, O->cont);
+        emit_scoped(O, p, q, q < end ? O->order.data[q] : exit, false, exit, O->cont, depth + 1);
         ct_pop(T);
         p = q;
     }
@@ -6715,7 +6734,7 @@ static bool cmp_tree(OutState* O, u32 root, CmpTree* t) {
 
 // switch over the compare tree rooted at order[i]: the tree's blocks follow each other (the block order keeps them
 // together), the case bodies come right after it. Returns the index after the switch or NONE.
-static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow) {
+static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
     if (O->il || !(O->fold & DFO_GOTO)) return NONE;
     const u32 root = O->order.data[i];
     if (root >= O->swroot.count || !O->swroot.data[root]) return NONE;
@@ -6794,7 +6813,7 @@ static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow) {
         }
         const u32 cn = labels_for(O->order.data[p]);
         ct_push(T, cn);
-        emit_scoped(O, p, q, q < end ? O->order.data[q] : exit, false, exit, O->cont);
+        emit_scoped(O, p, q, q < end ? O->order.data[q] : exit, false, exit, O->cont, depth + 1);
         ct_pop(T);
         p = q;
     }
@@ -6820,7 +6839,7 @@ static bool chain_region_ok(OutState* O, u32 lo, u32 hi, u32 ci, u32 consumed) {
 }
 
 // if / else over a condition chain. Returns the index after the construct or NONE.
-static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow) {
+static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
     PirFunc* f = O->f;
     const u32 b = O->order.data[i];
     const u32 t = term_of(O, b);
@@ -6897,14 +6916,14 @@ static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow) {
         }
         ct_push(T, n);
         edge_copies(O, from, fb);
-        emit_range(O, start, pt, J != NONE ? J : tb, false);
+        emit_range(O, start, pt, J != NONE ? J : tb, false, depth + 1);
         ct_pop(T);
         if (J != NONE || has_copies(O, from, tb)) {
             const u32 e = nbegin(O, CS_ELSE);
             nend(O, e);
             ct_push(T, e);
             edge_copies(O, from, tb);
-            if (J != NONE) emit_range(O, pt, pJ, J, false);
+            if (J != NONE) emit_range(O, pt, pJ, J, false, depth + 1);
             ct_pop(T);
         }
         return J != NONE ? pJ : pt;
@@ -6912,25 +6931,28 @@ static u32 emit_if(OutState* O, u32 i, u32 hi, u32 follow) {
     return NONE;
 }
 
-static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo) {
+static void emit_range(OutState* O, u32 lo, u32 hi, u32 follow, bool no_loop_at_lo, u32 depth) {
+    const bool flat = depth >= EMIT_MAX_DEPTH;
     for (u32 i = lo; i < hi;) {
         const u32 b = O->order.data[i];
         const u32 next = i + 1 < hi ? O->order.data[i + 1] : follow;
-        {
-            const u32 after = emit_try(O, lo, i, hi, follow);
+        if (!flat) {
+            const u32 after = emit_try(O, lo, i, hi, follow, depth);
             if (after != NONE) { i = after; continue; }
         }
-        if (!(no_loop_at_lo && i == lo)) {
-            const u32 after = emit_loop(O, lo, i, hi, follow);
+        if (!flat && !(no_loop_at_lo && i == lo)) {
+            const u32 after = emit_loop(O, lo, i, hi, follow, depth);
             if (after != NONE) { i = after; continue; }
         }
         label_line(O, b);
         eh_marker(O, b);
         block_statements(O, b);
-        u32 after = emit_switch(O, i, hi, follow);
-        if (after == NONE) after = emit_cmp_switch(O, i, hi, follow);
-        if (after == NONE) after = emit_if(O, i, hi, follow);
-        if (after != NONE) { i = after; continue; }
+        if (!flat) {
+            u32 after = emit_switch(O, i, hi, follow, depth);
+            if (after == NONE) after = emit_cmp_switch(O, i, hi, follow, depth);
+            if (after == NONE) after = emit_if(O, i, hi, follow, depth);
+            if (after != NONE) { i = after; continue; }
+        }
         terminator(O, b, next);
         ++i;
     }
@@ -7317,6 +7339,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
     O->fold = DFO_ALL & ~d->opt.fold_off;
     O->brk = O->cont = NONE;
     O->cmp_work = 0;
+    O->ex_depth = 0;
     O->ret_bytes = 0;
     O->deref_ty = nullptr;
     O->line_lo = RVA_NONE;
@@ -7453,7 +7476,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
         header(O);
         ct_push(&O->T, O->T.body);
         for (u32 r = 0; r < O->tries.count; ++r) O->tries.data[r].open = O->tries.data[r].done = 0;
-        emit_range(O, 0, O->order.count, NONE, false);
+        emit_range(O, 0, O->order.count, NONE, false, 0);
         ct_pop(&O->T);
         if (types_only) {                   // the handler funclets are decompiled
             record_types(O);

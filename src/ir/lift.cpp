@@ -2025,7 +2025,7 @@ static void group_slots(Lift* L) {
     // sort slots by offset (insertion sort on a copy: slot counts are small)
     SlotKey* s = arena_push_array<SlotKey>(&L->dc->arena, n);
     u32* group_of = arena_push_array<u32>(&L->dc->arena, n);
-    Group* g = arena_push_array<Group>(&L->dc->arena, n);
+    Group* g = arena_push_array<Group>(&L->dc->arena, 2 * n);
     Group* g0 = arena_push_array<Group>(&L->dc->arena, n);
     i32* pts = arena_push_array<i32>(&L->dc->arena, 2 * n);
     const u32 nprov = f->locs.count;
@@ -2076,12 +2076,12 @@ static void group_slots(Lift* L) {
         i32 lo = g0[i].lo;
         for (u32 q = 0; q <= np; ++q) {
             const i32 hi = q < np ? pts[q] : g0[i].hi;
-            g[ng++] = Group{ lo, hi, NONE, esc };
+            if (ng < 2 * n) g[ng++] = Group{ lo, hi, NONE, esc };
             lo = hi;
         }
         for (u32 j = first; j < last; ++j) {          // the group holding each slot's start
             u32 k = ng - 1;
-            while (g[k].lo > s[j].off) --k;
+            while (k > 0 && g[k].lo > s[j].off) --k;
             group_of[j] = k;
         }
         first = last;

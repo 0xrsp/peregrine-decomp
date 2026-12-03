@@ -9,10 +9,12 @@
 namespace {
 
 constexpr u32 MAX_DEPTH = 8;
+constexpr u32 MAX_NODES = 512;
 
 struct Out {
     char* buf;
     u32 cap, n;
+    u32 budget;
 };
 
 void put(Out* o, const char* s) {
@@ -61,12 +63,13 @@ const char* prim_name(u8 type) {
 void put_ty(const Il2Info* info, Out* o, const Il2Ty* t, u32 depth);
 
 void put_inst(const Il2Info* info, Out* o, u32 inst, u32 depth) {
+    if (!o->budget || o->n + 1 >= o->cap) return;
     u64 argv;
     u32 argc;
     if (!il2_generic_inst(info, inst, &argv, &argc)) return;
     const u32 ps = image_ptr_size(info->img);
     put(o, "<");
-    for (u32 i = 0; i < argc; ++i) {
+    for (u32 i = 0; i < argc && o->budget && o->n + 1 < o->cap; ++i) {
         if (i) put(o, ",");
         u64 tp = 0;
         const Rva r = image_rva(info->img, argv + (u64)i * ps);
@@ -80,6 +83,8 @@ void put_inst(const Il2Info* info, Out* o, u32 inst, u32 depth) {
 
 void put_inst_va(const Il2Info* info, Out* o, u64 inst_va, u32 depth) {
     // An Il2CppGenericInst* (argc, argv) directly.
+    if (!o->budget || o->n + 1 >= o->cap) return;
+    --o->budget;
     const u32 ps = image_ptr_size(info->img);
     const Rva r = image_rva(info->img, inst_va);
     if (r == RVA_NONE || r + 2ull * ps > info->img->mem_size) return;
@@ -88,7 +93,7 @@ void put_inst_va(const Il2Info* info, Out* o, u64 inst_va, u32 depth) {
     memcpy(&argv, info->img->mem + r + ps, ps);
     if (argc > 64) return;
     put(o, "<");
-    for (u32 i = 0; i < (u32)argc; ++i) {
+    for (u32 i = 0; i < (u32)argc && o->budget && o->n + 1 < o->cap; ++i) {
         if (i) put(o, ",");
         u64 tp = 0;
         const Rva ar = image_rva(info->img, argv + (u64)i * ps);
@@ -101,6 +106,8 @@ void put_inst_va(const Il2Info* info, Out* o, u64 inst_va, u32 depth) {
 }
 
 void put_ty(const Il2Info* info, Out* o, const Il2Ty* t, u32 depth) {
+    if (!o->budget || o->n + 1 >= o->cap) return;
+    --o->budget;
     if (depth > MAX_DEPTH) { put(o, "..."); return; }
     if (const char* p = prim_name(t->type)) {
         put(o, p);
@@ -141,21 +148,21 @@ void put_ty(const Il2Info* info, Out* o, const Il2Ty* t, u32 depth) {
 }  // namespace
 
 const char* il2_type_name(const Il2Info* info, u32 td, char* buf, u32 cap) {
-    Out o = { buf, cap, 0 };
+    Out o = { buf, cap, 0, MAX_NODES };
     if (cap) buf[0] = 0;
     put_type(info, &o, td, 0);
     return buf;
 }
 
 const char* il2_ty_text(const Il2Info* info, const Il2Ty* t, char* buf, u32 cap, u32 depth) {
-    Out o = { buf, cap, 0 };
+    Out o = { buf, cap, 0, MAX_NODES };
     if (cap) buf[0] = 0;
     put_ty(info, &o, t, depth);
     return buf;
 }
 
 const char* il2_method_name(const Il2Info* info, u32 method, char* buf, u32 cap) {
-    Out o = { buf, cap, 0 };
+    Out o = { buf, cap, 0, MAX_NODES };
     if (cap) buf[0] = 0;
     if (method >= info->meta.method_count) return buf;
     const Il2Method& md = info->meta.methods[method];
@@ -166,7 +173,7 @@ const char* il2_method_name(const Il2Info* info, u32 method, char* buf, u32 cap)
 }
 
 const char* il2_generic_name(const Il2Info* info, const Il2GenericFn* g, char* buf, u32 cap) {
-    Out o = { buf, cap, 0 };
+    Out o = { buf, cap, 0, MAX_NODES };
     if (cap) buf[0] = 0;
     if (g->method >= info->meta.method_count) return buf;
     const Il2Method& md = info->meta.methods[g->method];
@@ -179,7 +186,7 @@ const char* il2_generic_name(const Il2Info* info, const Il2GenericFn* g, char* b
 }
 
 const char* il2_usage_name(const Il2Info* info, const Il2Usage* u, char* buf, u32 cap) {
-    Out o = { buf, cap, 0 };
+    Out o = { buf, cap, 0, MAX_NODES };
     if (cap) buf[0] = 0;
     const Il2Meta& m = info->meta;
     char tmp[16];

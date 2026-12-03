@@ -27,8 +27,23 @@ struct Search {
 };
 }
 
+static bool is_unsafe_path(const char* p) {
+    if (!p || !p[0]) return true;
+    const bool s0 = p[0] == '\\' || p[0] == '/';
+    const bool s1 = p[1] == '\\' || p[1] == '/';
+    if (s0 && (s1 || p[1] == '?')) return true;        // UNC (\\host\share, //host/share) and device/NT paths (\\.\, \\?\, \??\)
+    for (const char* c = p; *c; ++c) {
+        if (*c != ':') continue;
+        if (c != p + 1) return true;                    // reject alternate data streams / embedded colons
+        const bool alpha = (p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z');
+        if (!alpha || (p[2] != '\\' && p[2] != '/')) return true;
+    }
+    return false;
+}
+
 // Candidate path (UTF-8): exists and matches GUID + age (info stream age, or the DBI age some linkers bump).
 static bool try_path(Search* s, const char* path) {
+    if (is_unsafe_path(path)) return false;
     wchar_t w[MAX_PATH * 4];
     if (!wide_from_utf8(w, ARRAY_COUNT(w), path)) return false;
     const DWORD attr = GetFileAttributesW(w);
@@ -96,7 +111,7 @@ bool pdb_find_in(const DebugInfo* dbg, const char* image_path, const char* symbo
     for (const char* c = dbg->pdb_path; *c; ++c)
         if (*c == '\\' || *c == '/') slash = c + 1;
     s.name = slash;
-    if (!s.name[0]) return false;
+    if (!s.name[0] || !strcmp(s.name, ".") || strstr(s.name, "..") || strchr(s.name, ':')) return false;
     pdb_guid_age_string(dbg->guid, dbg->age, s.guid_age, sizeof(s.guid_age));
 
     if (image_path && image_path[0]) {                   // next to the image

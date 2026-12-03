@@ -1,6 +1,7 @@
 // PE32 / PE32+ loader. Every offset and size comes from an untrusted file: all reads are bounds-checked against
 // the file (headers) or the laid-out image (directories). Malformed fields add a warning instead of failing.
 #include "fmt/image.h"
+#include "fmt/ldutil.h"
 #include "core/arena.h"
 #include <windows.h>
 #include <stdio.h>
@@ -518,7 +519,9 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
     {
         // SizeOfImage far past the last section maps nothing but zeros: clamp it (a corrupt / hostile header would
         // otherwise commit up to 2 GiB here and as much again in the analysis byte map).
+        const u64 limit = ld_span_limit(size);
         u64 need = oh.size_of_headers ? oh.size_of_headers : 4096;
+        if (need > size) need = size;
         const u32 align = 4096;         // pages (a garbage SectionAlignment must not inflate the bound)
         const u32 nsec_scan = fh.NumberOfSections < MAX_SECTIONS ? fh.NumberOfSections : MAX_SECTIONS;
         for (u32 i = 0; i < nsec_scan; ++i) {
@@ -529,10 +532,15 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
             if (sh.VirtualAddress < img->mem_size && end > need) need = end;
         }
         need = (need + 4095) & ~4095ull;
+        if (need > limit) need = limit;
         if (need + 16 * MiB < img->mem_size) {
             warn(img, "SizeOfImage 0x%X far past the last section (0x%llX): clamped", oh.size_of_image,
                  (unsigned long long)need);
             img->mem_size = (u32)need;
+        } else if (img->mem_size > limit) {
+            warn(img, "SizeOfImage 0x%X exceeds span limit (0x%llX): clamped", oh.size_of_image,
+                 (unsigned long long)limit);
+            img->mem_size = (u32)limit;
         }
     }
     img->mem = (u8*)VirtualAlloc(nullptr, img->mem_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);

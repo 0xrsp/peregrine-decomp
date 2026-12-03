@@ -281,6 +281,7 @@ struct Emu {
     // run state
     u8 attention;           // same-thread: leave the current block (code written, a hook asked to stop)
     u8 stop_pending;        // a hook called emu_stop_set mid-instruction
+    u8 check_time;          // a syscall / hook ran: check wall-clock deadline at the next block boundary
     u64 resume_va;          // skip the hook / until check once when resuming at this address
     u64 run_limit;          // icount at which the current run stops (handlers that retire several steps: rep ops)
     const struct EmuCpuidModel* cpuid;     // what cpuid reports (emu/cpuid.h); null = the default model

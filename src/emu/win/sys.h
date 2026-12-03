@@ -135,7 +135,8 @@ struct WinSysSection {
     WinImageInfo img;       // SEC_IMAGE: parsed headers (win_image_parse)
     u32 views;              // mapped views (keeps the record alive)
     u32 obj_refs;           // section objects referring to it (0 + no views: free)
-    u8* init;               // pagefile-backed: initial contents (heap, `size` bytes; the CSR shared section), or null
+    u8* init;               // pagefile-backed: initial contents (heap, `init_size` bytes; the CSR shared section), or null
+    u64 init_size;          // allocated byte size of `init`
     u64 prefer_base;        // map views here when free (0 = anywhere)
 };
 
@@ -156,6 +157,7 @@ struct WinSysWorker {       // worker factory (WIN_OBJ_OTHER / WIN_OTHER_WORKER_
     u64 start, param;       // worker thread routine and argument
     u32 max_threads, threads;
     u64 stack_reserve, stack_commit;
+    u32 live;
 };
 
 struct WinSysWaitPacket {   // NtAssociateWaitCompletionPacket on an object not yet signalled (objects.cpp)

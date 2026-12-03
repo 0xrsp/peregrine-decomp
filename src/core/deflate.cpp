@@ -46,12 +46,15 @@ struct BitOut {
 };
 
 FORCE_INLINE void bit_put(BitOut* b, u32 val, u32 nbits) {
+    if (!b->ok) return;
     b->buf |= (u64)val << b->cnt;
     b->cnt += nbits;
     if (b->cnt >= 32) {
-        if (b->dst->count + 4 > b->dst->cap && !vec_reserve(b->dst, b->dst->count + 4096)) {
-            b->ok = false;
-            return;
+        if (b->dst->cap - b->dst->count < 4) {
+            if (b->dst->count > 0xFFFFFFFFu - 4096u || !vec_reserve(b->dst, b->dst->count + 4096u)) {
+                b->ok = false;
+                return;
+            }
         }
         const u32 w = (u32)b->buf;
         memcpy(b->dst->data + b->dst->count, &w, 4);
@@ -62,6 +65,7 @@ FORCE_INLINE void bit_put(BitOut* b, u32 val, u32 nbits) {
 }
 
 static void bit_flush_byte(BitOut* b) {
+    if (!b->ok) return;
     while (b->cnt >= 8) {
         if (!vec_push(b->dst, (u8)(b->buf & 0xFFu))) { b->ok = false; return; }
         b->buf >>= 8;
@@ -75,8 +79,10 @@ static void bit_flush_byte(BitOut* b) {
 }
 
 static void bit_align_byte(BitOut* b) {
+    if (!b->ok) return;
     const u32 rem = b->cnt & 7u;
     if (rem) bit_put(b, 0, 8u - rem);
+    if (!b->ok) return;
     while (b->cnt >= 8) {
         if (!vec_push(b->dst, (u8)(b->buf & 0xFFu))) { b->ok = false; return; }
         b->buf >>= 8;
@@ -316,7 +322,10 @@ static void emit_stored(BitOut* bo, const u8* raw, u32 raw_len, bool is_final) {
         bit_put(bo, 0u, 2);     // BTYPE = 00 (stored)
         bit_align_byte(bo);
         if (!bo->ok) return;
-        if (!vec_reserve(bo->dst, bo->dst->count + 4 + take)) { bo->ok = false; return; }
+        if (bo->dst->count > 0xFFFFFFFFu - 4u - take || !vec_reserve(bo->dst, bo->dst->count + 4u + take)) {
+            bo->ok = false;
+            return;
+        }
         const u16 len16 = (u16)take;
         const u16 nlen16 = (u16)~len16;
         u8* p = bo->dst->data + bo->dst->count;
@@ -451,6 +460,7 @@ static void emit_dynamic_block(BitOut* bo, const Tok* toks, u32 ntoks, const u8*
 
 bool deflate_raw(const u8* src, u32 src_len, Vec<u8>* dst, u32 level, DeflateState* ext_st) {
     dst->count = 0;
+    if (src_len > 0xFFFFFF00u) return false;
     if (!vec_reserve(dst, src_len < 64 ? 64 : (src_len / 2 + 64))) return false;
     BitOut bo = { dst, 0, 0, true };
     if (src_len == 0) {

@@ -409,7 +409,7 @@ bool list_assembly(const u8* d, u64 n, Arena* arena, ContainerList* out, char* e
     if (!pe_file_off(d, n, md, md_size, &moff)) { snprintf(err, err_cap, "metadata outside the file"); return false; }
     CliMeta m;
     if (!cli_meta_parse(d + moff, md_size, &m, err, err_cap)) return false;
-    const bool have_res = res && res_size && pe_file_off(d, n, res, res_size, &roff);
+    const bool have_res = res && res_size >= 4 && pe_file_off(d, n, res, res_size, &roff);
     const u32 rows = cli_rows(&m, CLT_MANIFESTRESOURCE);
     out->entries = arena_push_array<ContainerEntry>(arena, rows ? rows : 1);
     if (!out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
@@ -432,7 +432,7 @@ bool list_assembly(const u8* d, u64 n, Arena* arena, ContainerList* out, char* e
             continue;
         }
         u32 size;
-        if (!have_res || off > res_size - 4 || (memcpy(&size, d + roff + off, 4), size > res_size - off - 4)) {
+        if (!have_res || res_size < 4 || off > res_size - 4 || (memcpy(&size, d + roff + off, 4), size > res_size - off - 4)) {
             c.flags = CE_UNSUPPORTED;
             c.label = "outside the resources directory";
             ++out->count;

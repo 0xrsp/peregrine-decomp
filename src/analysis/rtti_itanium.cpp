@@ -51,7 +51,7 @@ Rva word_rva(const Image* img, Rva site) {
 
 bool in_data(const Image* img, Rva rva, u32 size) {
     const Segment* s = rva == RVA_NONE ? nullptr : image_segment_at(img, rva);
-    return s && !(s->flags & (SEG_EXEC | SEG_CODE)) && (u64)rva + size <= (u64)s->rva + s->vsize;
+    return s && !(s->flags & (SEG_EXEC | SEG_CODE)) && (u64)rva + size <= (u64)s->rva + s->vsize && (u64)rva + size <= img->mem_size;
 }
 
 // Name of the import (or extern slot) at `rva`, null if it isn't one.
@@ -162,7 +162,7 @@ void classify_unknown(ItaniumRtti* c) {
             for (u32 k = 0; k < v->count && shared < 2; ++k) shared += v->data[k].vptr == t.vptr;
             const Rva base = word_rva(img, t.ti + 2 * c->ptr);
             u32 flags = 0, count = 0;
-            if (t.ti + 2 * c->ptr + 8 <= img->mem_size) {
+            if ((u64)t.ti + 2 * c->ptr + 8 <= img->mem_size) {
                 memcpy(&flags, img->mem + t.ti + 2 * c->ptr, 4);
                 memcpy(&count, img->mem + t.ti + 2 * c->ptr + 4, 4);
             }
@@ -188,12 +188,17 @@ void add_external_bases(ItaniumRtti* c) {
     };
     for (u32 i = 0; i < n; ++i) {
         const TypeInfoCand t = c->cands.data[i];
+        if ((u64)t.ti + 2 * c->ptr > img->mem_size) continue;
         const Rva p = t.ti + 2 * c->ptr;
         if (t.kind == TIK_SI) ext(p);
         if (t.kind != TIK_VMI) continue;
         u32 count = 0;
-        if (p + 8 <= img->mem_size) memcpy(&count, img->mem + p + 4, 4);
-        for (u32 k = 0; k < count && k < MAX_VMI_BASES; ++k) ext(p + 8 + k * 2 * c->ptr);
+        if ((u64)p + 8 <= img->mem_size) memcpy(&count, img->mem + p + 4, 4);
+        for (u32 k = 0; k < count && k < MAX_VMI_BASES; ++k) {
+            const u64 e64 = (u64)p + 8 + (u64)k * 2 * c->ptr;
+            if (e64 >= img->mem_size) break;
+            ext((Rva)e64);
+        }
     }
     sort_cands(c);
 }
@@ -243,7 +248,9 @@ void build_classes(ItaniumRtti* c) {
         const TypeInfoCand& t = c->cands.data[i];
         RttiClass* k = &d->classes.data[i];
         if (t.kind != TIK_SI && t.kind != TIK_VMI) continue;
+        if ((u64)t.ti + 2 * c->ptr > img->mem_size) continue;
         const Rva p = t.ti + 2 * c->ptr;
+        if (t.kind == TIK_VMI && (u64)p + 8 > img->mem_size) continue;
         k->hierarchy = t.ti;
         k->first_base = d->bases.count;
         vec_push(&d->bases, RttiBase{ i, 0, 0, -1, 0, 0 });
@@ -256,7 +263,9 @@ void build_classes(ItaniumRtti* c) {
             memcpy(&count, img->mem + p + 4, 4);
             k->attributes = flags;
             for (u32 n = 0; n < count && n < MAX_VMI_BASES; ++n) {
-                const Rva e = p + 8 + n * 2 * c->ptr;
+                const u64 e64 = (u64)p + 8 + (u64)n * 2 * c->ptr;
+                if (e64 + 2 * c->ptr > img->mem_size) break;
+                const Rva e = (Rva)e64;
                 const Rva target = word_rva(img, e);
                 const u32 bc = cand_index(c, target != RVA_NONE ? target : e);
                 u64 of = 0;

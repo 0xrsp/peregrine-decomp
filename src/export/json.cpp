@@ -117,7 +117,8 @@ bool export_json(const Analysis* a, const JsonExportOpts* o, OutBuf* out) {
         Vec<ExportCallEdge> edges = {};
         export_call_edges(a, &edges);
         Vec<u32> callers = {}, callees = {};
-        if (vec_reserve(&callers, a->func_count) && vec_reserve(&callees, a->func_count)) {
+        const bool have_counts = a->func_count && vec_reserve(&callers, a->func_count) && vec_reserve(&callees, a->func_count);
+        if (have_counts) {
             memset(callers.data, 0, (size_t)a->func_count * 4);
             memset(callees.data, 0, (size_t)a->func_count * 4);
             for (u32 i = 0; i < edges.count; ++i) {
@@ -136,7 +137,7 @@ bool export_json(const Analysis* a, const JsonExportOpts* o, OutBuf* out) {
             js_str(&w, "flags", func_flag_letters(fn.flags, buf, sizeof(buf)));
             js_u64(&w, "blocks", fn.block_count);
             js_u64(&w, "instructions", fn.insn_count);
-            if (callers.data) {
+            if (have_counts) {
                 js_u64(&w, "callers", callers.data[f]);
                 js_u64(&w, "callees", callees.data[f]);
             }

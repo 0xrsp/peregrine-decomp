@@ -129,13 +129,16 @@ bool parse_ocran(OcraParse* c, const u8* p, u64 n, u64 base) {
             // NUL-separated argv, empty string last.
             const char* a = (const char*)p + r.at;
             char buf[2048];
+            buf[0] = 0;
             u32 o = 0, argc = 0;
             for (u64 i = 0; i < len && o + 2 < sizeof(buf);) {
                 u64 e = i;
                 while (e < len && a[e]) ++e;
                 if (e == i) break;
                 if (argc == 1) c->info->script = dup(c->arena, a + i, (u32)(e - i));
-                o += snprintf(buf + o, sizeof(buf) - o, "%s%.*s", o ? " " : "", (int)(e - i), a + i);
+                const u64 alen = e - i < sizeof(buf) ? e - i : sizeof(buf);
+                const int w = snprintf(buf + o, sizeof(buf) - o, "%s%.*s", o ? " " : "", (int)alen, a + i);
+                if (w > 0) o = (u32)w < sizeof(buf) - o ? o + (u32)w : (u32)sizeof(buf) - 1;
                 ++argc;
                 i = e + 1;
             }

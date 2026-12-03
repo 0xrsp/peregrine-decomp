@@ -47,6 +47,7 @@ const char* fault_kind_name(u8 k) {
 bool deliver(Emu* e) {
     if (e->exc_hook) {
         const u32 r = e->exc_hook(e, &e->exc, e->exc_user);
+        e->check_time = 1;
         if (e->stop_pending) return false;
         if (r == EMU_HOOK_CONTINUE) return true;
     }
@@ -71,6 +72,7 @@ u32 run_code_hooks(Emu* e, u64 va) {
         const EmuCodeHook h = e->code_hooks.data[i];        // copy: hooks may add / remove hooks
         if (va < h.lo || va >= h.hi) continue;
         const u32 r = h.fn(e, va, h.user);
+        e->check_time = 1;
         if (r != EMU_HOOK_CONTINUE) return r;
         if (e->stop_pending) return EMU_HOOK_STOP;
     }
@@ -87,6 +89,7 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
     e->resume_va = EMU_NO_ADDR;
     e->stop = {};
     e->stop_pending = 0;
+    e->check_time = 0;
     e->run_limit = limit;
     u32 blocks = 0;
     u64 branch_sp = 0, branch_cx = 0;
@@ -95,10 +98,13 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
         if (e->stop_pending) return finish(e, e->stop.reason);
         if (e->stop_request.load(std::memory_order_relaxed) && e->stop_request.exchange(0, std::memory_order_relaxed))
             return finish(e, EMU_STOP_REQUESTED);           // (a plain load first: no locked exchange per block)
-        if ((++blocks & 255) == 0 && GetTickCount64() >= deadline) return finish(e, EMU_STOP_TIME_LIMIT);
         // the limit reached at the end of a block: stop before fetching the next one (its fetch fault belongs to the
         // next run; a step must not report it after retiring a branch or the last instruction of a page)
         if (e->icount >= limit) return finish(e, EMU_STOP_INSN_LIMIT);
+        if ((++blocks & 255) == 0 || e->check_time) {
+            e->check_time = 0;
+            if (GetTickCount64() >= deadline) return finish(e, EMU_STOP_TIME_LIMIT);
+        }
         e->resume_va = EMU_NO_ADDR;
         const EmuBlock* b = emu_block_get(e, e->cpu.rip);
         if (!b) {
@@ -175,6 +181,7 @@ u8 interp_run(Emu* e, const EmuRunOpts* o) {
                 ++e->icount;
                 stepped = true;
                 skip = in->va;
+                e->check_time = 1;
                 if (e->icount >= limit) {
                     e->resume_va = in->va;
                     return finish(e, EMU_STOP_INSN_LIMIT);

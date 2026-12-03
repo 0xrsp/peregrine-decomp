@@ -16,6 +16,7 @@ struct Msf {
     u32* stream_sizes;          // bytes per stream (nil streams: 0)
     u32* stream_first;          // index into `blocks` of each stream's first block
     u32* blocks;                // all stream block lists, concatenated
+    mutable u64 copied_bytes;   // cumulative reassembled stream bytes (budget against aliased-block bombs)
 };
 
 // Parses the superblock and the stream directory (allocated in `arena`). False with a message for anything that is

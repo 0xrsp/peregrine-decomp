@@ -42,6 +42,14 @@ static void split_args(const char* spec, Args* a) {
 
 static u64 hex(const char* s) { return s ? _strtoui64(s, nullptr, 16) : 0; }
 
+// Reject UNC (\\server\share, //server/share) and Windows device / extended (\??\, \\?\, \\.\) paths.
+static bool is_unsafe_path(const char* p) {
+    if (!p || !p[0]) return true;
+    if ((p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/')) return true;
+    if ((p[0] == '\\' || p[0] == '/') && p[1] == '?' && p[2] == '?' && (p[3] == '\\' || p[3] == '/')) return true;
+    return false;
+}
+
 bool db_apply_memmap_edit(Image* img, Arena* arena, const char* spec, char* err, u32 err_cap) {
     Args a;
     split_args(spec, &a);
@@ -51,8 +59,15 @@ bool db_apply_memmap_edit(Image* img, Arena* arena, const char* spec, char* err,
     if (!strcmp(op, "add") && a.n >= 5)
         return memmap_add_block(img, arena, hex(arg(1)), (u32)hex(arg(2)), nullptr, 0, (u32)hex(arg(3)), arg(4), err, err_cap);
     if (!strcmp(op, "file") && a.n >= 5) {
+        if (is_unsafe_path(a.rest)) {
+            snprintf(err, err_cap, "unsafe file path in memory map edit");
+            return false;
+        }
         wchar_t path[1024];
-        wide_from_utf8(path, 1024, a.rest);
+        if (!wide_from_utf8(path, 1024, a.rest)) {
+            snprintf(err, err_cap, "invalid file path in memory map edit");
+            return false;
+        }
         return memmap_add_file(img, arena, hex(arg(1)), path, 0, 0, (u32)hex(arg(2)), arg(3), err, err_cap);
     }
     if (!strcmp(op, "split") && a.n >= 2) return memmap_split(img, arena, hex(arg(1)), a.n >= 3 && strcmp(arg(2), "-") ? arg(2) : nullptr, err, err_cap);

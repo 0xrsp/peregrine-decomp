@@ -224,6 +224,7 @@ enum ParseFlags : u32 {
     PARSE_REPLACE = 2,          // redefinitions replace existing types (user edits) instead of keeping the first
     PARSE_NO_PREDEFINES = 4,    // no ABI macros (_WIN32, __x86_64__, ...)
     PARSE_NO_EQUATES = 8,       // don't turn #define constants into consts
+    PARSE_NO_INCLUDES = 16,     // reject #include and make __has_include return false without touching the filesystem
 };
 
 struct ParseOptions {

@@ -104,7 +104,7 @@ bool archive_list(const u8* data, u64 size, Arena* arena, Archive* out, char* er
             parse_dec(nm + 1, 15, &at);
             const char* s = names.p && at < names.n ? (const char*)names.p + at : nullptr;
             u64 len = 0;
-            while (s && at + len < names.n && s[len] && s[len] != '\n' && !(s[len] == '/' && (at + len + 1 >= names.n || s[len + 1] == '\n')))
+            while (s && len < 4096 && at + len < names.n && s[len] && s[len] != '\n' && !(s[len] == '/' && (at + len + 1 >= names.n || s[len + 1] == '\n')))
                 ++len;
             m.name = s ? dup_name(arena, (const u8*)s, len) : dup_name(arena, nm, 16);
         } else if (!memcmp(nm, "#1/", 3)) {                    // BSD: name stored in front of the data

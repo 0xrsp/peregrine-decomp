@@ -1776,6 +1776,8 @@ static Node* parse_function_type(Parser* p) {
 }
 
 static Node* parse_qualified_type(Parser* p) {
+    Depth dg(p);
+    if (!dg.ok) return nullptr;
     if (consume_if(p, 'U')) {
         Str q = parse_bare_source_name(p);
         if (!q.n) return nullptr;

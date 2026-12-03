@@ -12,6 +12,8 @@ namespace {
 constexpr u64 MAX_STACK = 256 * MiB;
 constexpr u64 INITIAL_RSP_OFFSET = 0x158;       // context rsp = StackBase - 0x158 (observed on 26300)
 constexpr u32 MAX_THREADS = 1024;
+constexpr u64 MAX_CLOCK = ~0ull / 2;
+constexpr u32 MAX_UNIMPLEMENTED_STATS = 512;
 
 void put_ksystem_time(WinProcess* p, u32 off, u64 v) {
     // Writer order of KSYSTEM_TIME: High2Time, LowPart, High1Time (readers retry until High1 == High2).
@@ -79,6 +81,7 @@ void stat_unimplemented(WinBoot* b, const char* name, u32 nr) {
             ++b->unimplemented.data[i].calls;
             return;
         }
+    if (b->unimplemented.count >= MAX_UNIMPLEMENTED_STATS) return;
     vec_push(&b->unimplemented, WinSysStat{ name, nr, 1 });
 }
 
@@ -128,7 +131,7 @@ u64 win_deadline(const WinProcess* p, i64 t) {
         const u64 st = win_system_time(p);
         ticks = (u64)t > st ? (u64)t - st : 0;
     }
-    const u64 d = ticks > (~0ull - now) / WIN_INSNS_PER_TICK ? ~0ull : now + ticks * WIN_INSNS_PER_TICK;
+    const u64 d = now >= MAX_CLOCK || ticks > (MAX_CLOCK - now) / WIN_INSNS_PER_TICK ? MAX_CLOCK : now + ticks * WIN_INSNS_PER_TICK;
     return d ? d : 1;
 }
 
@@ -150,8 +153,10 @@ u32 win_thread_create(WinProcess* p, u64 start, u64 arg, u64 reserve, u64 commit
     reserve = (reserve ? reserve : 1 * MiB);
     if (reserve > MAX_STACK) reserve = MAX_STACK;
     reserve = (reserve + WIN_GRAN - 1) & ~(WIN_GRAN - 1);
-    commit = emu_page_up(commit ? commit : EMU_PAGE);
-    if (commit + 5 * EMU_PAGE > reserve) commit = reserve - 5 * EMU_PAGE;
+    const u64 max_commit = reserve - 5 * EMU_PAGE;
+    if (!commit) commit = EMU_PAGE;
+    if (commit > max_commit) commit = max_commit;
+    commit = emu_page_up(commit);
     u64 lo;
     if (!emu_mem_find_free(m, WIN_LOW, WIN_KUSD_VA, reserve, WIN_GRAN, false, &lo) &&
         !emu_mem_find_free(m, 0x80000000ull, EMU_VA_LIMIT, reserve, WIN_GRAN, false, &lo))
@@ -227,7 +232,7 @@ void win_wait_begin(WinSyscall* sc, u64 deadline, WinWaitFn fn, const u64* data,
     WinThreadBoot* tb = win_thread_boot(p, p->cur);
     if (!t || !tb) return;
     t->state = WIN_THREAD_WAITING;
-    t->wake_at = deadline;
+    t->wake_at = deadline > MAX_CLOCK ? MAX_CLOCK : deadline;
     tb->wait_fn = fn;
     tb->timeout_status = timeout_status;
     memset(tb->wait_data, 0, sizeof(tb->wait_data));
@@ -281,7 +286,17 @@ u8 win_process_run(WinProcess* p, const WinRunOpts* o) {
                 return EMU_STOP_HOOK;
             }
             const u64 now = win_now(p);
-            if (next_deadline > now) b->idle_insns += next_deadline - now;
+            if (next_deadline > now) {
+                const u64 skip = next_deadline - now;
+                const u64 room = MAX_CLOCK > b->idle_insns ? MAX_CLOCK - b->idle_insns : 0;
+                if (skip > room) {
+                    b->idle_insns = MAX_CLOCK;
+                    snprintf(b->stop_msg, sizeof(b->stop_msg), "clock limit reached");
+                    emu_stop_set(e, EMU_STOP_HOOK, "%s", b->stop_msg);
+                    return EMU_STOP_HOOK;
+                }
+                b->idle_insns += skip;
+            }
             continue;
         }
         if (e->icount >= end) {

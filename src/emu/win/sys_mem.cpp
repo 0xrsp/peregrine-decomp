@@ -111,8 +111,8 @@ bool alloc_extent(const EmuMem* m, u64 va, u64* base, u64* end) {
 u32 release_part(EmuMem* m, u64 alloc_base, u64 alloc_end, u64 start, u64 end) {
     struct Run { u64 va, size; u8 state, prot; u8* data; };
     Vec<Run> runs = {};
-    EmuMemInfo first;
-    emu_mem_query(m, alloc_base, &first);
+    EmuMemInfo first = {};
+    if (!emu_mem_query(m, alloc_base, &first)) return WIN_STATUS_UNABLE_TO_FREE_VM;
     const u8 alloc_prot = first.alloc_prot;
     const u32 tag = first.alloc_tag;
     u64 saved = 0;
@@ -146,12 +146,14 @@ u32 release_part(EmuMem* m, u64 alloc_base, u64 alloc_end, u64 start, u64 end) {
     } else if (emu_mem_release(m, alloc_base) != EMU_MEM_OK) {
         st = WIN_STATUS_UNABLE_TO_FREE_VM;
     } else {
-        for (u32 k = 0; k < 2; ++k)
-            if (keep[k][1] > keep[k][0]) emu_mem_reserve(m, keep[k][0], keep[k][1] - keep[k][0], alloc_prot, EMU_MEM_PRIVATE, tag);
-        for (u32 i = 0; i < runs.count; ++i) {
+        for (u32 k = 0; k < 2 && !st; ++k)
+            if (keep[k][1] > keep[k][0])
+                st = mem_status(emu_mem_reserve(m, keep[k][0], keep[k][1] - keep[k][0], alloc_prot, EMU_MEM_PRIVATE, tag));
+        for (u32 i = 0; i < runs.count && !st; ++i) {
             const Run& r = runs.data[i];
             if (r.state != EMU_PAGE_COMMITTED) continue;
-            emu_mem_commit(m, r.va, r.size, EMU_PROT_RW);
+            st = mem_status(emu_mem_commit(m, r.va, r.size, EMU_PROT_RW));
+            if (st) break;
             // all-zero pages stay demand-zero
             for (u64 off = 0; off < r.size; off += EMU_PAGE) {
                 const u8* pg = r.data + off;
@@ -228,6 +230,7 @@ WIN_SYSCALL(NtFreeVirtualMemory) {
         return WIN_STATUS_INVALID_PARAMETER;
     EmuMemInfo mi;
     if (base >= USER_HI || !emu_mem_query(m, base, &mi) || mi.state == EMU_PAGE_FREE) return WIN_STATUS_MEMORY_NOT_ALLOCATED;
+    if (size > USER_HI - base) return WIN_STATUS_INVALID_PARAMETER;
     u64 alloc_base, alloc_end;
     if (!alloc_extent(m, base, &alloc_base, &alloc_end)) return WIN_STATUS_MEMORY_NOT_ALLOCATED;
     if (type & MEM_RELEASE) {
@@ -235,7 +238,7 @@ WIN_SYSCALL(NtFreeVirtualMemory) {
         const u64 start = emu_page_down(base);
         if (!size && start != alloc_base) return WIN_STATUS_FREE_VM_NOT_AT_BASE;
         const u64 end = size ? emu_page_up(base + size) : alloc_end;
-        if (end > alloc_end) return WIN_STATUS_UNABLE_TO_FREE_VM;
+        if (end <= start || end > alloc_end) return WIN_STATUS_UNABLE_TO_FREE_VM;
         if (start == alloc_base && end == alloc_end) {
             if (const u32 st = mem_status(emu_mem_release(m, alloc_base))) return st;
         } else if (const u32 st = release_part(m, alloc_base, alloc_end, start, end)) {
@@ -246,7 +249,7 @@ WIN_SYSCALL(NtFreeVirtualMemory) {
     } else {
         const u64 start = emu_page_down(base);
         const u64 end = size ? emu_page_up(base + size) : alloc_end;
-        if (end > alloc_end) return WIN_STATUS_UNABLE_TO_FREE_VM;
+        if (end <= start || end > alloc_end) return WIN_STATUS_UNABLE_TO_FREE_VM;
         if (const u32 st = mem_status(emu_mem_decommit(m, start, end - start))) return st;
         base = start;
         size = end - start;

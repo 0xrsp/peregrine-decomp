@@ -383,12 +383,12 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
     if (op >= 0xB0 && op <= 0xCF && arith_23x((u16)(op - 0x20), &i, &k)) { binop(L, arith_kind(i, k), A, A, B, k); return; }
     switch (op) {
         case 0x00: return;                                              // nop (payloads never get here)
-        case 0x01: case 0x02: case 0x03: wr(L, A, rd(L, B), L->kinds[B] == RK_FLOAT ? RK_FLOAT : RK_INT); return;
-        case 0x04: case 0x05: case 0x06: wr(L, A, rd(L, B, true), L->kinds[B] == RK_DOUBLE ? RK_DOUBLE : RK_WIDE); return;
+        case 0x01: case 0x02: case 0x03: wr(L, A, rd(L, B), B < L->nregs && L->kinds[B] == RK_FLOAT ? RK_FLOAT : RK_INT); return;
+        case 0x04: case 0x05: case 0x06: wr(L, A, rd(L, B, true), B < L->nregs && L->kinds[B] == RK_DOUBLE ? RK_DOUBLE : RK_WIDE); return;
         case 0x07: case 0x08: case 0x09: {
-            const u32 alloc = L->alloc_reg_val[B];
+            const u32 alloc = B < L->nregs ? L->alloc_reg_val[B] : NONE;
             wr(L, A, rd(L, B), RK_REF);
-            L->alloc_reg_val[A] = alloc;
+            if (A < L->nregs) L->alloc_reg_val[A] = alloc;
             return;
         }
         case 0x0A: case 0x0B: case 0x0C: {                              // move-result(-wide / -object)
@@ -442,7 +442,7 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
             const u32 a[2] = { type_const(L, in.index), vb_const(&L->b, L->b.at, 4) };
             const u32 v = vb_intrin(&L->b, "__alloc", 4, a, 2, false);
             wr(L, A, v, RK_REF);
-            L->alloc_reg_val[A] = v;
+            if (A < L->nregs) L->alloc_reg_val[A] = v;
             return;
         }
         case 0x23: {                                                    // new-array vA, vB, type
@@ -570,12 +570,12 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
         case 0x84: wr(L, A, vb_tmp(&L->b, P_TRUNC, 4, 1, rd(L, B, true)), RK_INT); return;
         case 0x85: wr(L, A, vb_tmp(&L->b, P_I2F, 4, 1, rd(L, B, true)), RK_FLOAT); return;
         case 0x86: wr(L, A, vb_tmp(&L->b, P_I2F, 8, 1, rd(L, B, true)), RK_DOUBLE); return;
-        case 0x87: { L->kinds[B] = RK_FLOAT; wr(L, A, vb_tmp(&L->b, P_F2I, 4, 1, rd(L, B)), RK_INT); return; }
-        case 0x88: { L->kinds[B] = RK_FLOAT; wr(L, A, vb_tmp(&L->b, P_F2I, 8, 1, rd(L, B)), RK_WIDE); return; }
-        case 0x89: { L->kinds[B] = RK_FLOAT; wr(L, A, vb_tmp(&L->b, P_F2F, 8, 1, rd(L, B)), RK_DOUBLE); return; }
-        case 0x8A: { L->kinds[B] = RK_DOUBLE; wr(L, A, vb_tmp(&L->b, P_F2I, 4, 1, rd(L, B, true)), RK_INT); return; }
-        case 0x8B: { L->kinds[B] = RK_DOUBLE; wr(L, A, vb_tmp(&L->b, P_F2I, 8, 1, rd(L, B, true)), RK_WIDE); return; }
-        case 0x8C: { L->kinds[B] = RK_DOUBLE; wr(L, A, vb_tmp(&L->b, P_F2F, 4, 1, rd(L, B, true)), RK_FLOAT); return; }
+        case 0x87: { if (B < L->nregs) L->kinds[B] = RK_FLOAT; wr(L, A, vb_tmp(&L->b, P_F2I, 4, 1, rd(L, B)), RK_INT); return; }
+        case 0x88: { if (B < L->nregs) L->kinds[B] = RK_FLOAT; wr(L, A, vb_tmp(&L->b, P_F2I, 8, 1, rd(L, B)), RK_WIDE); return; }
+        case 0x89: { if (B < L->nregs) L->kinds[B] = RK_FLOAT; wr(L, A, vb_tmp(&L->b, P_F2F, 8, 1, rd(L, B)), RK_DOUBLE); return; }
+        case 0x8A: { if (B < L->nregs) L->kinds[B] = RK_DOUBLE; wr(L, A, vb_tmp(&L->b, P_F2I, 4, 1, rd(L, B, true)), RK_INT); return; }
+        case 0x8B: { if (B < L->nregs) L->kinds[B] = RK_DOUBLE; wr(L, A, vb_tmp(&L->b, P_F2I, 8, 1, rd(L, B, true)), RK_WIDE); return; }
+        case 0x8C: { if (B < L->nregs) L->kinds[B] = RK_DOUBLE; wr(L, A, vb_tmp(&L->b, P_F2F, 4, 1, rd(L, B, true)), RK_FLOAT); return; }
         case 0x8D: wr(L, A, vb_tmp(&L->b, P_SEXT, 4, 1, vb_tmp(&L->b, P_TRUNC, 1, 1, rd(L, B))), RK_INT); return;
         case 0x8E: wr(L, A, vb_tmp(&L->b, P_ZEXT, 4, 1, vb_tmp(&L->b, P_TRUNC, 2, 1, rd(L, B))), RK_INT); return;
         case 0x8F: wr(L, A, vb_tmp(&L->b, P_SEXT, 4, 1, vb_tmp(&L->b, P_TRUNC, 2, 1, rd(L, B))), RK_INT); return;
@@ -662,7 +662,7 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             for (u32 i = 0; i < nl; ++i) {
                 const DexLocal& lo = locs[i];
                 if (lo.reg >= L.nregs) continue;
-                char nb[96], tb[64];
+                char nb[96], tb[64] = {};
                 const char* nm = nullptr;
                 if (lo.name_idx == DEX_LOCAL_THIS) nm = "this";
                 else if (lo.name_idx != DEX_NONE && dex_string_text(L.img->mem, L.df, lo.name_idx, nb, sizeof(nb))) nm = arena_strdup(ar, nb, (u32)strlen(nb));
@@ -682,7 +682,7 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
                     }
                 }
                 // a register holds different variables over the method: each local is a scope of its own
-                const bool wide = lo.type_idx != DEX_NONE && (tb[0] == 'J' || tb[0] == 'D') && !tb[1];
+                const bool wide = ty && lo.type_idx != DEX_NONE && (tb[0] == 'J' || tb[0] == 'D') && !tb[1];
                 if (lo.end > lo.start)
                     vec_push(&scopes, PirVmScope{ L.nparams + lo.reg * 2 + (wide ? 1u : 0u), L.fn->start + lo.start * 2, L.fn->start + lo.end * 2, nm, ty });
             }

@@ -367,6 +367,28 @@ void parse_locations(InnoScript* s, const u8* b1, u64 n1, Arena* a) {
     s->list_count[IL_LOCATION] = k;
 }
 
+u32 fnv1a_ci(const char* s) {
+    u32 h = 2166136261u;
+    for (const u8* p = (const u8*)s; *p; ++p) {
+        u8 c = *p;
+        if (c >= 'A' && c <= 'Z') c = (u8)(c + ('a' - 'A'));
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+
+struct PathSlot {
+    const char* key;
+    u32 count;
+};
+
+PathSlot* path_slot(PathSlot* ht, u32 mask, const char* key) {
+    u32 h = fnv1a_ci(key) & mask;
+    for (u32 probe = 0; probe <= mask; ++probe, h = (h + 1) & mask)
+        if (!ht[h].key || !_stricmp(ht[h].key, key)) return &ht[h];
+    return nullptr;
+}
+
 void collect_files(InnoScript* s, Arena* a) {
     const u32 nf = s->list_count[IL_FILE];
     s->files = arena_push_array<InnoFile>(a, (u64)nf + s->loc_count + 1);
@@ -375,6 +397,16 @@ void collect_files(InnoScript* s, Arena* a) {
     if (s->off_exe && s->size_exe) s->files[n++] = { "setup.e32", 0xFFFFFFFFu, 0xFFFFFFFFu };
     if (s->layouts) {
         const InnoLayout* L = s->layouts->lists[IL_FILE];
+        u32 ht_cap = 16;
+        const u64 need_cap = ((u64)nf + 1) * 4;
+        while (ht_cap < need_cap && ht_cap < (1u << 23)) ht_cap <<= 1;
+        PathSlot* ht = arena_push_array<PathSlot>(a, ht_cap);
+        if (!ht) { s->file_count = n; return; }
+        const u32 ht_mask = ht_cap - 1;
+        if (n) {
+            PathSlot* sl = path_slot(ht, ht_mask, s->files[0].path);
+            if (sl) { sl->key = s->files[0].path; sl->count = 1; }
+        }
         for (u32 i = 0; i < nf; ++i) {
             const InnoRec& r = s->lists[IL_FILE][i];
             const u32 loc = (u32)inno_num(s, L, r, "LocationEntry");
@@ -384,20 +416,37 @@ void collect_files(InnoScript* s, Arena* a) {
             // Same destination twice (different languages / components): suffix the later ones.
             char path[1024];
             snprintf(path, sizeof(path), "%s", dest);
-            u32 same = 0;
-            for (u32 k = 0; k < n; ++k) same += !_stricmp(s->files[k].path, dest) || (!_strnicmp(s->files[k].path, dest, strlen(dest)) && s->files[k].path[strlen(dest)] == '~');
-            if (same) {
-                const u64 l = strlen(path);
-                snprintf(path + l, sizeof(path) - l, "~%u", same + 1);
+            PathSlot* sl = path_slot(ht, ht_mask, path);
+            if (sl && sl->key) {
+                const u64 plen = strlen(path);
+                const u64 base_len = plen < sizeof(path) - 16 ? plen : sizeof(path) - 16;
+                u32 suffix = ++sl->count;
+                for (;;) {
+                    snprintf(path + base_len, sizeof(path) - base_len, "~%u", suffix);
+                    PathSlot* su = path_slot(ht, ht_mask, path);
+                    if (!su || !su->key) break;
+                    suffix = ++sl->count;
+                }
+                char* dup = arena_strdup(a, path, strlen(path));
+                if (!dup) break;
+                PathSlot* su = path_slot(ht, ht_mask, dup);
+                if (su && !su->key) { su->key = dup; su->count = 1; }
+                s->files[n++] = { dup, i, loc };
+            } else {
+                char* dup = arena_strdup(a, path, strlen(path));
+                if (!dup) break;
+                if (sl) { sl->key = dup; sl->count = 1; }
+                s->files[n++] = { dup, i, loc };
             }
-            s->files[n++] = { arena_strdup(a, path, strlen(path)), i, loc };
         }
     } else {
         // Unknown version: one member per file location.
         for (u32 k = 0; k < s->loc_count; ++k) {
             char path[32];
             snprintf(path, sizeof(path), "location_%04u.bin", k);
-            s->files[n++] = { arena_strdup(a, path, strlen(path)), 0xFFFFFFFFu, k };
+            char* dup = arena_strdup(a, path, strlen(path));
+            if (!dup) break;
+            s->files[n++] = { dup, 0xFFFFFFFFu, k };
         }
     }
     s->file_count = n;

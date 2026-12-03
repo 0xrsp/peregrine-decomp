@@ -3,6 +3,7 @@
 // MAX_SPAN, malformed records become warnings.
 #include "fmt/raw.h"
 #include "fmt/container.h"
+#include "fmt/ldutil.h"
 #include "fmt/uefi.h"
 #include "core/arena.h"
 #include "core/decompress.h"
@@ -354,16 +355,26 @@ static bool load_flat(Image* img, Arena* arena, const u8* data, u64 map, u64 bas
 
 static bool load_blocks(Image* img, Arena* arena, const RawBlocks* rb, const char* prefix, const LoadOptions* opts,
                         char* err, u32 err_cap) {
+    const u64 limit = ld_span_limit(img->file_size);
+    const u64 max_span = limit < MAX_SPAN ? limit : MAX_SPAN;
     const u64 base = rb->blocks[0].addr;
     u32 keep = 0;
     u64 end = base;
-    while (keep < rb->count && rb->blocks[keep].addr + rb->blocks[keep].size - base <= MAX_SPAN) {
-        end = rb->blocks[keep].addr + rb->blocks[keep].size;
+    while (keep < rb->count) {
+        const RawBlock& b = rb->blocks[keep];
+        if (b.addr < base || b.size > ~0ull - b.addr) break;
+        const u64 off = b.addr - base;
+        if (off > max_span || b.size > max_span - off) break;
+        if (b.addr + b.size > end) end = b.addr + b.size;
         ++keep;
+    }
+    if (!keep) {
+        snprintf(err, err_cap, "%s image exceeds mapped span limit", prefix);
+        return false;
     }
     if (keep < rb->count)
         img_warn(img, "%u blocks above 0x%llX dropped (mapped span limited to %llu MiB)", rb->count - keep,
-                 (unsigned long long)(base + MAX_SPAN), (unsigned long long)(MAX_SPAN / MiB));
+                 (unsigned long long)(base + max_span), (unsigned long long)(max_span / MiB));
     if (opts->has_base) img_warn(img, "%s addresses are absolute: --base ignored", prefix);
     if (!alloc_mem(img, end - base, err, err_cap)) return false;
     img->base = base;

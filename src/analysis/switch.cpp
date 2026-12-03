@@ -113,7 +113,7 @@ static IndexBound* set_bound(Slice* s, u32 id, u32 count) {
 static bool read_entry(const Image* img, u64 va, u32 size, u64* out) {
     if (va < img->base) return false;
     const u64 rva = va - img->base;
-    if (rva + size > img->mem_size) return false;
+    if (rva >= img->mem_size || size > img->mem_size - rva) return false;
     const u8* p = img->mem + rva;
     switch (size) {
         case 1: *out = p[0]; return true;
@@ -180,10 +180,14 @@ static Val load(Slice* s, const X86Op& m, u32 size, bool sext) {
         // Two-level switch: the loaded byte / word is the index into the real table. Its bound is the largest entry.
         IndexBound* ib = bound_of(s, index.id);
         if (!ib || !ib->count || ib->count > MAX_BOUND) return fresh(s);
+        const Image* img = s->b->img;
+        if (table < img->base || table - img->base >= img->mem_size ||
+            (u64)ib->count * size > img->mem_size - (table - img->base))
+            return fresh(s);
         u64 max = 0;
         for (u32 i = 0; i < ib->count; ++i) {
             u64 e = 0;
-            if (!read_entry(s->b->img, table + (u64)i * size, size, &e)) return fresh(s);
+            if (!read_entry(img, table + (u64)i * size, size, &e)) return fresh(s);
             if (e > max) max = e;
         }
         const Val v = fresh(s);
@@ -455,7 +459,7 @@ static bool valid_target(const Builder* b, ExecRange* ex, const RtFunc* jrt, Rva
 }
 
 static bool table_site_free(const Builder* b, u64 rva, u32 size) {
-    if (rva + size > b->img->mem_size) return false;
+    if (rva >= b->img->mem_size || size > b->img->mem_size - rva) return false;
     for (u32 k = 0; k < size; ++k)
         if (b->bytes[rva + k] & (BF_CODE | BF_CODE_TAIL)) return false;
     return true;

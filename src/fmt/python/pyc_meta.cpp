@@ -123,33 +123,41 @@ void* open_state(const MfSource* s) {
     const PyModuleInfo* mi = info(s);
     State* st = arena_push_array<State>(s->arena, 1);
     if (!mi || !st) return st;
-    u32 nc = 0, nk = 0, ne = 0;
+    constexpr u32 MAX_META_ROWS = 1u << 22;
+    u64 nc64 = 0, nk64 = 0, ne64 = 0;
+    u32 max_per_code = 0;
     for (u32 i = 0; i < mi->file_count; ++i) {
         const PyMarshal pm = py_file_marshal(mi->files[i], s->img);
         for (u32 c = 0; c < pm.code_count; ++c) {
             if (pm.codes[c].obj == PY_NO_OBJ) continue;
-            ++nc;
-            nk += py_len(&pm, pm.codes[c].consts);
-            if (mi->files[i]->ver >= 0x030B) ne += py_exc_table(&pm, &pm.codes[c], nullptr, 0);
+            ++nc64;
+            nk64 += py_len(&pm, pm.codes[c].consts);
+            if (mi->files[i]->ver >= 0x030B) {
+                const u32 n = py_exc_table(&pm, &pm.codes[c], nullptr, 0);
+                ne64 += n;
+                if (n <= MAX_META_ROWS && n > max_per_code) max_per_code = n;
+            }
         }
     }
+    const u32 nc = nc64 > MAX_META_ROWS ? MAX_META_ROWS : (u32)nc64;
+    const u32 nk = nk64 > MAX_META_ROWS ? MAX_META_ROWS : (u32)nk64;
+    const u32 ne = ne64 > MAX_META_ROWS ? MAX_META_ROWS : (u32)ne64;
     st->codes = arena_push_array<CodeRef>(s->arena, nc ? nc : 1);
     st->consts = arena_push_array<ConstRef>(s->arena, nk ? nk : 1);
     st->excs = arena_push_array<ExcRef>(s->arena, ne ? ne : 1);
+    PyExcEntry* tmp = max_per_code ? arena_push_array<PyExcEntry>(s->arena, max_per_code) : nullptr;
     if (!st->codes || !st->consts || !st->excs) return st;
     for (u32 i = 0; i < mi->file_count; ++i) {
         const PyMarshal pm = py_file_marshal(mi->files[i], s->img);
         for (u32 c = 0; c < pm.code_count; ++c) {
             const PyCode* pc = &pm.codes[c];
             if (pc->obj == PY_NO_OBJ) continue;
-            st->codes[st->code_count++] = CodeRef{ i, c };
+            if (st->code_count < nc) st->codes[st->code_count++] = CodeRef{ i, c };
             const u32 k = py_len(&pm, pc->consts);
             for (u32 j = 0; j < k && st->const_count < nk; ++j) st->consts[st->const_count++] = ConstRef{ i, c, j };
-            if (mi->files[i]->ver < 0x030B) continue;
+            if (mi->files[i]->ver < 0x030B || !tmp) continue;
             const u32 n = py_exc_table(&pm, pc, nullptr, 0);
-            if (!n || st->exc_count + n > ne) continue;
-            PyExcEntry* tmp = arena_push_array<PyExcEntry>(s->arena, n);
-            if (!tmp) continue;
+            if (!n || n > max_per_code || n > ne - st->exc_count) continue;
             py_exc_table(&pm, pc, tmp, n);
             for (u32 j = 0; j < n; ++j) st->excs[st->exc_count++] = ExcRef{ i, c, tmp[j] };
         }
@@ -263,15 +271,16 @@ void build_dis(const MfSource* s, State* st) {
     constexpr u32 CAP = 4u << 20;
     char* text = (char*)arena_push(s->arena, CAP, 1);
     if (!text) return;
+    text[CAP - 1] = 0;
     // Pass 1: texts (each code object's dis, then a NUL); pass 2: line pointers.
     u32 used = 0;
     u32* starts = arena_push_array<u32>(s->arena, st->code_count ? st->code_count : 1);
     for (u32 i = 0; i < st->code_count && starts; ++i) {
+        if (used + 1 >= CAP) { starts[i] = CAP - 1; continue; }
         const CodeRef& r = st->codes[i];
         const PyFile* f = mi->files[r.file];
         const PyMarshal pm = py_file_marshal(f, s->img);
         starts[i] = used;
-        if (used + 1 >= CAP) { text[used] = 0; continue; }
         PyOut o = py_out(text + used, CAP - used);
         py_dis_code(&o, &pm, r.code, f->ver);
         used += o.len + 1;

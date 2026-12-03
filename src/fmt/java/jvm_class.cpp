@@ -408,9 +408,12 @@ void jvm_double_text(u64 bits, char* buf, u32 cap) {
     shortest(v, 17, buf, cap, false);
 }
 
-u32 jvm_cp_text(const JvmClassFile* c, const u8* d, u32 idx, char* buf, u32 cap) {
+namespace {
+
+u32 jvm_cp_text_rec(const JvmClassFile* c, const u8* d, u32 idx, char* buf, u32 cap, u32 depth) {
     if (!cap) return 0;
     buf[0] = 0;
+    if (depth >= 8) return 0;
     const u8 tag = jvm_cp_tag(c, idx);
     char a[512], b[512], x[512];
     u16 p0 = 0, p1 = 0;
@@ -454,12 +457,22 @@ u32 jvm_cp_text(const JvmClassFile* c, const u8* d, u32 idx, char* buf, u32 cap)
         }
         case JCP_METHOD_HANDLE:
             jvm_cp_pair(c, d, idx, &p0, &p1);
-            jvm_cp_text(c, d, p1, a, sizeof(a));
-            snprintf(buf, cap, "%s %s", jvm_ref_kind_name((u8)p0), a);
+            if ((u32)p1 == idx || jvm_cp_tag(c, p1) == JCP_METHOD_HANDLE || depth + 1 >= 8) {
+                snprintf(buf, cap, "%s #%u", jvm_ref_kind_name((u8)p0), p1);
+            } else {
+                jvm_cp_text_rec(c, d, p1, a, sizeof(a), depth + 1);
+                snprintf(buf, cap, "%s %s", jvm_ref_kind_name((u8)p0), a);
+            }
             break;
         default: break;
     }
     return (u32)strlen(buf);
+}
+
+}  // namespace
+
+u32 jvm_cp_text(const JvmClassFile* c, const u8* d, u32 idx, char* buf, u32 cap) {
+    return jvm_cp_text_rec(c, d, idx, buf, cap, 0);
 }
 
 // ---- attributes ----

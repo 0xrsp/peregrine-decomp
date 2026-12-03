@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 // ---- diagnostics ----
 
@@ -247,6 +248,7 @@ static bool push_src(PP* pp, const char* text, u32 len, u32 file) {
     s->p = text;
     s->end = text + len;
     s->file = file;
+    s->real_file = file;
     s->line = 1;
     s->bol = true;
     s->cond_base = pp->conds.count;
@@ -259,25 +261,90 @@ bool pp_push_text(PP* pp, const char* text, u32 len, const char* name) {
     return push_src(pp, copy, len, add_file(pp, name, (u32)strlen(name)));
 }
 
-static bool path_exists(const char* path) {
-    wchar_t w[1024];
+static bool is_slash(char c) { return c == '\\' || c == '/'; }
+static bool is_slash_w(wchar_t c) { return c == L'\\' || c == L'/'; }
+
+// Reject UNC (\\server\share, //server/share), device (\\.\...), and extended (\\?\...) paths.
+static bool is_unsafe_path(const char* path) {
+    return !path || !path[0] || (is_slash(path[0]) && is_slash(path[1]));
+}
+
+static bool is_unsafe_path_w(const wchar_t* path) {
+    return !path || !path[0] || (is_slash_w(path[0]) && is_slash_w(path[1]));
+}
+
+static bool path_exists(const char* path, char* out = nullptr, u32 out_cap = 0) {
+    if (is_unsafe_path(path)) return false;
+    wchar_t w[1024], full[1024];
     if (!wide_from_utf8(w, 1024, path)) return false;
-    const DWORD a = GetFileAttributesW(w);
-    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+    const DWORD n = GetFullPathNameW(w, 1024, full, nullptr);
+    if (!n || n >= 1024 || is_unsafe_path_w(full)) return false;
+    const DWORD a = GetFileAttributesW(full);
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    return !out || utf8_from_wide(out, out_cap, full) != 0;
+}
+
+static bool real_dir_of(const PP* pp, char* out, u32 cap) {
+    if (!pp->srcs.count) return false;
+    const char* cur = pp_file_name(pp, pp->srcs.data[pp->srcs.count - 1].real_file);
+    if (!cur || !cur[0] || is_unsafe_path(cur)) return false;
+    const char* slash = strrchr(cur, '\\');
+    const char* slash2 = strrchr(cur, '/');
+    if (slash2 > slash) slash = slash2;
+    if (!slash) return false;
+    u32 len = (u32)(slash - cur);
+    if (len == 2 && cur[1] == ':') ++len;       // keep drive root backslash ("C:\")
+    if (!len || len >= cap) return false;
+    memcpy(out, cur, len);
+    out[len] = 0;
+    return true;
+}
+
+// Canonicalizes `base_dir\rel` and verifies it stays strictly inside `base_dir` and names an existing file.
+static bool resolve_under_dir(const char* base_dir, const char* rel, char* out, u32 out_cap) {
+    if (is_unsafe_path(base_dir) || is_unsafe_path(rel)) return false;
+    if (is_slash(rel[0]) || (rel[0] && rel[1] == ':')) return false;
+    wchar_t wbase[1024], base_full[1024];
+    if (!wide_from_utf8(wbase, 1024, base_dir)) return false;
+    DWORD base_len = GetFullPathNameW(wbase, 1024, base_full, nullptr);
+    if (!base_len || base_len >= 1024 || is_unsafe_path_w(base_full)) return false;
+    while (base_len > 1 && is_slash_w(base_full[base_len - 1]) && !(base_len == 3 && base_full[1] == L':'))
+        base_full[--base_len] = 0;
+    char joined[1024];
+    const int jn = snprintf(joined, sizeof(joined), "%s\\%s", base_dir, rel);
+    if (jn < 0 || (u32)jn >= sizeof(joined)) return false;
+    wchar_t wcand[1024], cand_full[1024];
+    if (!wide_from_utf8(wcand, 1024, joined)) return false;
+    const DWORD cand_len = GetFullPathNameW(wcand, 1024, cand_full, nullptr);
+    if (!cand_len || cand_len >= 1024 || is_unsafe_path_w(cand_full)) return false;
+    if (is_slash_w(base_full[base_len - 1])) {
+        if (cand_len <= base_len || _wcsnicmp(cand_full, base_full, base_len) != 0) return false;
+    } else {
+        if (cand_len <= base_len || !is_slash_w(cand_full[base_len]) || _wcsnicmp(cand_full, base_full, base_len) != 0)
+            return false;
+    }
+    const DWORD a = GetFileAttributesW(cand_full);
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    return !out || utf8_from_wide(out, out_cap, cand_full) != 0;
 }
 
 static char* read_file(Arena* arena, const char* path, u32* len) {
-    wchar_t w[1024];
+    if (is_unsafe_path(path)) return nullptr;
+    wchar_t w[1024], full[1024];
     if (!wide_from_utf8(w, 1024, path)) return nullptr;
-    HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const DWORD n = GetFullPathNameW(w, 1024, full, nullptr);
+    if (!n || n >= 1024 || is_unsafe_path_w(full)) return nullptr;
+    HANDLE h = CreateFileW(full, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return nullptr;
-    LARGE_INTEGER size;
     char* buf = nullptr;
-    if (GetFileSizeEx(h, &size) && size.QuadPart < 1024 * (i64)MiB) {
-        buf = (char*)arena_push(arena, (u64)size.QuadPart + 1, 16);
-        DWORD got = 0;
-        if (buf && (!ReadFile(h, buf, (DWORD)size.QuadPart, &got, nullptr) || got != (DWORD)size.QuadPart)) buf = nullptr;
-        if (buf) *len = (u32)size.QuadPart;
+    if (GetFileType(h) == FILE_TYPE_DISK) {
+        LARGE_INTEGER size;
+        if (GetFileSizeEx(h, &size) && size.QuadPart >= 0 && size.QuadPart < 1024 * (i64)MiB) {
+            buf = (char*)arena_push(arena, (u64)size.QuadPart + 1, 16);
+            DWORD got = 0;
+            if (buf && (!ReadFile(h, buf, (DWORD)size.QuadPart, &got, nullptr) || got != (DWORD)size.QuadPart)) buf = nullptr;
+            if (buf) *len = (u32)size.QuadPart;
+        }
     }
     CloseHandle(h);
     return buf;
@@ -385,7 +452,40 @@ static void next_unexpanded(PP* pp, PpTok* t) {
     }
 }
 
-static void push_back(PP* pp, const PpTok& t) { vec_push(&pp->pend, t); }
+static constexpr u32 PP_MAX_EXPAND_DEPTH = 128;
+static constexpr u64 PP_MAX_EXPANDED_TOKENS = 8000000ull;
+static constexpr u32 PP_MAX_PEND_TOKENS = 4000000u;
+static constexpr u32 PP_MAX_OUT_TOKENS = 4000000u;
+static constexpr u32 PP_MAX_STRINGIZE_BYTES = 1u << 20;
+
+namespace {
+struct PpDepthGuard {
+    u32* depth;
+    explicit PpDepthGuard(u32* d) : depth(d) { ++*depth; }
+    ~PpDepthGuard() { --*depth; }
+};
+}   // namespace
+
+static bool pp_over_budget(PP* pp, u32 file, u32 line) {
+    if (pp->expanded == ~0ull) return true;
+    if (pp->expanded > PP_MAX_EXPANDED_TOKENS) {
+        diag(pp, true, file, line, "macro expansion limit reached%s", "");
+        pp->expanded = ~0ull;
+        return true;
+    }
+    return false;
+}
+
+static bool push_back(PP* pp, const PpTok& t) {
+    if (t.kind != TOK_END_MACRO && t.kind != TOK_END_ARG && pp->pend.count >= PP_MAX_PEND_TOKENS) {
+        if (pp->expanded != ~0ull) {
+            diag(pp, true, t.file, t.line, "macro expansion limit reached%s", "");
+            pp->expanded = ~0ull;
+        }
+        return false;
+    }
+    return vec_push(&pp->pend, t);
+}
 
 static PpTok make_tok(PP* pp, u8 kind, const char* text, u32 len, const PpTok& at) {
     PpTok t = {};
@@ -399,25 +499,32 @@ static PpTok make_tok(PP* pp, u8 kind, const char* text, u32 len, const PpTok& a
     return t;
 }
 
-// Lexes `text` as exactly one token (token pasting); falls back to an identifier.
-static PpTok relex_one(PP* pp, const char* text, u32 len, const PpTok& at) {
-    char* copy = arena_strdup(&pp->arena, text, len);
-    PpTok t = {};
-    if (!copy) return make_tok(pp, TOK_IDENT, "", 0, at);
+// Concatenates and re-lexes two tokens directly in the arena (no stack buffer in substitute()).
+static bool paste_tokens(PP* pp, const PpTok& lhs, const PpTok& rhs, PpTok* out) {
+    if (lhs.len >= 1024 || rhs.len >= 1024 || lhs.len + rhs.len >= 1024) return false;
+    const u32 total = lhs.len + rhs.len;
+    char* copy = (char*)arena_push(&pp->arena, (u64)total + 1, 1);
+    if (!copy) return false;
+    if (lhs.len) memcpy(copy, lhs.p, lhs.len);
+    if (rhs.len) memcpy(copy + lhs.len, rhs.p, rhs.len);
+    copy[total] = 0;
     PPSrc s = {};
     s.p = copy;
-    s.end = copy + len;
-    lex(&s, &t);
-    if (t.kind == TOK_EOF || t.kind == TOK_NEWLINE || t.len != len) {
-        t = {};
-        t.kind = TOK_IDENT;
-        t.p = copy;
-        t.len = len;
+    s.end = copy + total;
+    PpTok r = {};
+    lex(&s, &r);
+    if (r.kind == TOK_EOF || r.kind == TOK_NEWLINE || r.len != total) {
+        r = {};
+        r.kind = TOK_IDENT;
+        r.p = copy;
+        r.len = total;
     }
-    t.flags = at.flags & (TOKF_SPACE | TOKF_BOL);
-    t.file = at.file;
-    t.line = at.line;
-    return t;
+    r.flags = lhs.flags & (TOKF_SPACE | TOKF_BOL);
+    r.file = lhs.file;
+    r.line = lhs.line;
+    if (r.kind == TOK_IDENT && !ident_start((u8)copy[0])) return false;
+    *out = r;
+    return true;
 }
 
 // ---- macro expansion ----
@@ -425,6 +532,23 @@ static PpTok relex_one(PP* pp, const char* text, u32 len, const PpTok& at) {
 static void pp_get(PP* pp, PpTok* t);
 
 void pp_expand_list(PP* pp, const PpTok* toks, u32 n, Vec<PpTok>* out) {
+    const u32 file = n ? toks[0].file : 0;
+    const u32 line = n ? toks[0].line : 0;
+    if (pp->expand_depth >= PP_MAX_EXPAND_DEPTH) {
+        diag(pp, true, file, line, "macro expansion nested too deeply%s", "");
+        for (u32 i = 0; i < n && out->count < PP_MAX_OUT_TOKENS; ++i) vec_push(out, toks[i]);
+        return;
+    }
+    if (pp_over_budget(pp, file, line) || pp->pend.count >= PP_MAX_PEND_TOKENS ||
+        n > PP_MAX_PEND_TOKENS - pp->pend.count) {
+        if (pp->expanded != ~0ull) {
+            diag(pp, true, file, line, "macro expansion limit reached%s", "");
+            pp->expanded = ~0ull;
+        }
+        for (u32 i = 0; i < n && out->count < PP_MAX_OUT_TOKENS; ++i) vec_push(out, toks[i]);
+        return;
+    }
+    PpDepthGuard guard(&pp->expand_depth);
     const bool old = pp->expand;
     pp->expand = true;
     PpTok end = {};
@@ -435,6 +559,18 @@ void pp_expand_list(PP* pp, const PpTok* toks, u32 n, Vec<PpTok>* out) {
         PpTok t;
         pp_get(pp, &t);
         if (t.kind == TOK_END_ARG || t.kind == TOK_EOF) break;
+        if (out->count >= PP_MAX_OUT_TOKENS) {
+            if (pp->expanded != ~0ull) {
+                diag(pp, true, t.file, t.line, "macro expansion limit reached%s", "");
+                pp->expanded = ~0ull;
+            }
+            while (t.kind != TOK_END_ARG && t.kind != TOK_EOF) {
+                next_unexpanded(pp, &t);
+                if (t.kind == TOK_END_MACRO && t.line < pp->macros.count)
+                    pp->macros.data[t.line].disabled = 0;
+            }
+            break;
+        }
         vec_push(out, t);
     }
     pp->expand = old;
@@ -456,10 +592,10 @@ static i32 param_index(const PP* pp, const PpMacro& m, const PpTok& t) {
 static PpTok stringize(PP* pp, const PpTok* a, u32 n, const PpTok& at) {
     Vec<char> s = {};
     vec_push(&s, '"');
-    for (u32 i = 0; i < n; ++i) {
+    for (u32 i = 0; i < n && s.count < PP_MAX_STRINGIZE_BYTES; ++i) {
         if (i && (a[i].flags & TOKF_SPACE)) vec_push(&s, ' ');
         const bool esc = a[i].kind == TOK_STRING || a[i].kind == TOK_CHAR;
-        for (u32 k = 0; k < a[i].len; ++k) {
+        for (u32 k = 0; k < a[i].len && s.count < PP_MAX_STRINGIZE_BYTES; ++k) {
             const char c = a[i].p[k];
             if (esc && (c == '"' || c == '\\')) vec_push(&s, '\\');
             vec_push(&s, c);
@@ -471,11 +607,22 @@ static PpTok stringize(PP* pp, const PpTok* a, u32 n, const PpTok& at) {
     return t;
 }
 
+static bool sub_limit_hit(PP* pp, u32 res_count, const PpTok& at) {
+    if (pp->expanded == ~0ull) return true;
+    if (res_count >= PP_MAX_PEND_TOKENS || pp->expanded + res_count > PP_MAX_EXPANDED_TOKENS) {
+        diag(pp, true, at.file, at.line, "macro expansion limit reached%s", "");
+        pp->expanded = ~0ull;
+        return true;
+    }
+    return false;
+}
+
 static void substitute(PP* pp, const PpMacro& m, const PpTok* args, const ArgRange* ranges, Vec<PpTok>* res, const PpTok& at) {
     const PpTok* body = pp->mtoks.data + m.body_first;
     const u32 n = m.body_count;
     Vec<PpTok> expanded = {};
     for (u32 i = 0; i < n; ++i) {
+        if (sub_limit_hit(pp, res->count, at)) break;
         const PpTok& b = body[i];
         if (m.func && tok_is(&b, '#') && i + 1 < n) {
             const i32 pi = param_index(pp, m, body[i + 1]);
@@ -505,17 +652,14 @@ static void substitute(PP* pp, const PpMacro& m, const PpTok* args, const ArgRan
             } else if (m.variadic && pi == (i32)m.param_count - 1 && tok_is(&lhs, ',')) {
                 k = 0;                                  // GNU `, ## __VA_ARGS__` with arguments: keep the comma
             } else {
-                char buf[1024];
-                bool pasted = false;
-                if (lhs.len + rhs[0].len < sizeof(buf)) {
-                    memcpy(buf, lhs.p, lhs.len);
-                    memcpy(buf + lhs.len, rhs[0].p, rhs[0].len);
-                    PpTok r = relex_one(pp, buf, lhs.len + rhs[0].len, lhs);
-                    if (r.kind != TOK_IDENT || ident_start((u8)buf[0])) { lhs = r; pasted = true; }
-                }
-                if (!pasted) k = 0;                     // invalid paste: keep both tokens
+                PpTok pasted = {};
+                if (paste_tokens(pp, lhs, rhs[0], &pasted)) lhs = pasted;
+                else k = 0;                             // invalid paste: keep both tokens
             }
-            for (; k < rn; ++k) vec_push(res, rhs[k]);
+            for (; k < rn; ++k) {
+                if (sub_limit_hit(pp, res->count, at)) break;
+                vec_push(res, rhs[k]);
+            }
             continue;
         }
         const i32 pi = param_index(pp, m, b);
@@ -529,11 +673,17 @@ static void substitute(PP* pp, const PpMacro& m, const PpTok* args, const ArgRan
                     pm.kind = TOK_PLACEMARKER;
                     vec_push(res, pm);
                 }
-                for (u32 k = 0; k < r.count; ++k) vec_push(res, args[r.first + k]);
+                for (u32 k = 0; k < r.count; ++k) {
+                    if (sub_limit_hit(pp, res->count, at)) break;
+                    vec_push(res, args[r.first + k]);
+                }
             } else {
                 expanded.count = 0;
                 pp_expand_list(pp, args + r.first, r.count, &expanded);
-                for (u32 k = 0; k < expanded.count; ++k) vec_push(res, expanded.data[k]);
+                for (u32 k = 0; k < expanded.count; ++k) {
+                    if (sub_limit_hit(pp, res->count, at)) break;
+                    vec_push(res, expanded.data[k]);
+                }
             }
             if (res->count > start) res->data[start].flags = (u8)((res->data[start].flags & ~TOKF_SPACE) | (b.flags & TOKF_SPACE));
             continue;
@@ -545,6 +695,12 @@ static void substitute(PP* pp, const PpMacro& m, const PpTok* args, const ArgRan
 
 // Expands macro `mi` named by `name`. False (nothing consumed) when a function-like macro isn't followed by `(`.
 static bool expand_macro(PP* pp, u32 mi, const PpTok& name) {
+    if (pp->expand_depth >= PP_MAX_EXPAND_DEPTH) {
+        diag(pp, true, name.file, name.line, "macro expansion nested too deeply%s", "");
+        return false;
+    }
+    if (pp_over_budget(pp, name.file, name.line)) return false;
+    PpDepthGuard guard(&pp->expand_depth);
     const PpMacro m = pp->macros.data[mi];
     Vec<PpTok> args = {};
     Vec<ArgRange> ranges = {};
@@ -569,6 +725,17 @@ static bool expand_macro(PP* pp, u32 mi, const PpTok& name) {
             if (t.kind == TOK_END_MACRO) {
                 if (t.line < pp->macros.count) pp->macros.data[t.line].disabled = 0;
                 continue;
+            }
+            if (consumed.count >= PP_MAX_PEND_TOKENS) {
+                if (pp->expanded != ~0ull) {
+                    diag(pp, true, name.file, name.line, "macro expansion limit reached%s", "");
+                    pp->expanded = ~0ull;
+                }
+                if (t.kind == TOK_EOF || t.kind == TOK_END_ARG) push_back(pp, t);
+                vec_free(&consumed);
+                vec_free(&args);
+                vec_free(&ranges);
+                return false;
             }
             if (t.kind == TOK_EOF || t.kind == TOK_END_ARG) {
                 // Unbalanced: give everything back and leave the name unexpanded.
@@ -600,6 +767,17 @@ static bool expand_macro(PP* pp, u32 mi, const PpTok& name) {
     }
     substitute(pp, m, args.data, ranges.data, &res, name);
     if (pp->expanded != ~0ull) pp->expanded += res.count + 1;
+    if (pp_over_budget(pp, name.file, name.line) || pp->pend.count >= PP_MAX_PEND_TOKENS ||
+        res.count > PP_MAX_PEND_TOKENS - pp->pend.count) {
+        if (pp->expanded != ~0ull) {
+            diag(pp, true, name.file, name.line, "macro expansion limit reached%s", "");
+            pp->expanded = ~0ull;
+        }
+        vec_free(&args);
+        vec_free(&ranges);
+        vec_free(&res);
+        return false;
+    }
     PpTok end = {};
     end.kind = TOK_END_MACRO;
     end.line = mi;
@@ -643,7 +821,7 @@ static u32 tok_number(const PpTok& t) {
 static void pragma_tokens(PP* pp, const PpTok* t, u32 n) {
     if (!n || t[0].kind != TOK_IDENT) return;
     if (tok_text(&t[0], "once")) {
-        if (pp->srcs.count) pp->files.data[pp->srcs.data[pp->srcs.count - 1].file].once = 1;
+        if (pp->srcs.count) pp->files.data[pp->srcs.data[pp->srcs.count - 1].real_file].once = 1;
         return;
     }
     if (tok_text(&t[0], "pack")) {
@@ -770,19 +948,28 @@ static bool eval_if(PP* pp, Vec<PpTok>* line) {
             const bool inc = tok_text(&t, "__has_include") || tok_text(&t, "__has_include_next");
             Vec<char> name = {};
             u32 depth = 0;
+            bool quoted = false;
             for (; j < line->count; ++j) {
                 const PpTok& a = line->data[j];
                 if (tok_is(&a, '(')) ++depth;
                 if (tok_is(&a, ')') && depth-- == 0) break;
-                if (inc && a.kind == TOK_STRING && a.len >= 2) for (u32 k = 1; k + 1 < a.len; ++k) vec_push(&name, a.p[k]);
-                else if (inc && !tok_is(&a, '<') && !tok_is(&a, '>')) for (u32 k = 0; k < a.len; ++k) vec_push(&name, a.p[k]);
+                if (inc && a.kind == TOK_STRING && a.len >= 2) {
+                    quoted = true;
+                    for (u32 k = 1; k + 1 < a.len; ++k) vec_push(&name, a.p[k]);
+                } else if (inc && !tok_is(&a, '<') && !tok_is(&a, '>')) {
+                    for (u32 k = 0; k < a.len; ++k) vec_push(&name, a.p[k]);
+                }
             }
-            if (inc && name.count) {
+            if (inc && name.count && !(pp->flags & PARSE_NO_INCLUDES) && !memchr(name.data, 0, name.count)) {
                 vec_push(&name, '\0');
-                char path[1024];
-                for (u32 d = 0; d < pp->include_dir_count && !v; ++d) {
-                    snprintf(path, sizeof(path), "%s\\%s", pp->include_dirs[d], name.data);
-                    v = path_exists(path);
+                if (!is_unsafe_path(name.data)) {
+                    if (quoted) {
+                        char base[1024];
+                        if (real_dir_of(pp, base, sizeof(base)))
+                            v = resolve_under_dir(base, name.data, nullptr, 0);
+                    }
+                    for (u32 d = 0; d < pp->include_dir_count && !v; ++d)
+                        v = resolve_under_dir(pp->include_dirs[d], name.data, nullptr, 0);
                 }
             }
             vec_free(&name);
@@ -921,6 +1108,10 @@ static void do_define(PP* pp, PPSrc* s, const PpTok& at) {
 }
 
 static void do_include(PP* pp, Vec<PpTok>* line, const PpTok& at) {
+    if (pp->flags & PARSE_NO_INCLUDES) {
+        diag(pp, true, at.file, at.line, "#include is disabled%s", "");
+        return;
+    }
     char name[512];
     u32 n = 0;
     bool quoted = false;
@@ -946,26 +1137,27 @@ static void do_include(PP* pp, Vec<PpTok>* line, const PpTok& at) {
         diag(pp, false, at.file, at.line, "bad #include%s", "");
         return;
     }
+    if (!n || memchr(name, 0, n)) {
+        diag(pp, true, at.file, at.line, "invalid #include path%s", "");
+        return;
+    }
     name[n] = 0;
+    if (is_unsafe_path(name)) {
+        diag(pp, true, at.file, at.line, "invalid include path: %s", name);
+        return;
+    }
     char path[1024];
     bool found = false;
-    if (name[0] == '\\' || name[0] == '/' || (name[0] && name[1] == ':')) {
-        snprintf(path, sizeof(path), "%s", name);
-        found = path_exists(path);
-    }
-    if (!found && quoted) {
-        const char* cur = pp_file_name(pp, pp->srcs.count ? pp->srcs.data[pp->srcs.count - 1].file : 0);
-        const char* slash = strrchr(cur, '\\');
-        const char* slash2 = strrchr(cur, '/');
-        if (slash2 > slash) slash = slash2;
-        if (slash) {
-            snprintf(path, sizeof(path), "%.*s\\%s", (int)(slash - cur), cur, name);
-            found = path_exists(path);
+    if (is_slash(name[0]) || (name[0] && name[1] == ':')) {
+        found = path_exists(name, path, sizeof(path));
+    } else {
+        if (quoted) {
+            char base[1024];
+            if (real_dir_of(pp, base, sizeof(base)))
+                found = resolve_under_dir(base, name, path, sizeof(path));
         }
-    }
-    for (u32 d = 0; d < pp->include_dir_count && !found; ++d) {
-        snprintf(path, sizeof(path), "%s\\%s", pp->include_dirs[d], name);
-        found = path_exists(path);
+        for (u32 d = 0; d < pp->include_dir_count && !found; ++d)
+            found = resolve_under_dir(pp->include_dirs[d], name, path, sizeof(path));
     }
     if (!found) {
         diag(pp, false, at.file, at.line, "include file not found: %s", name);
@@ -1070,11 +1262,7 @@ static void pp_get(PP* pp, PpTok* t) {
             t->flags |= TOKF_NOEXPAND;
             return;
         }
-        if (pp->expanded > 200000000ull) {                  // runaway expansion: stop expanding, keep going
-            if (pp->expanded != ~0ull) diag(pp, true, t->file, t->line, "macro expansion limit reached%s", "");
-            pp->expanded = ~0ull;
-            return;
-        }
+        if (pp_over_budget(pp, t->file, t->line)) return;
         if (expand_macro(pp, mi, *t)) continue;
         return;
     }
@@ -1118,6 +1306,15 @@ void pp_run(PP* pp, Vec<PpTok>* out, Vec<PackMark>* packs) {
         PpTok t;
         pp_get(pp, &t);
         if (t.kind == TOK_END_ARG) continue;
+        if (t.kind != TOK_EOF && out->count >= PP_MAX_OUT_TOKENS) {
+            diag(pp, true, t.file, t.line, "token limit reached%s", "");
+            PpTok eof = {};
+            eof.kind = TOK_EOF;
+            eof.file = t.file;
+            eof.line = t.line;
+            vec_push(out, eof);
+            break;
+        }
         vec_push(out, t);
         if (t.kind == TOK_EOF) break;
         ++pp->out_count;

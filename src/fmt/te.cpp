@@ -3,6 +3,7 @@
 // Only the base relocation and debug directories survive the conversion.
 #include "fmt/uefi.h"
 #include "fmt/raw.h"
+#include "fmt/ldutil.h"
 #include "core/arena.h"
 #include <windows.h>
 #include <stdio.h>
@@ -120,15 +121,22 @@ bool te_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptio
         snprintf(err, err_cap, "TE section table runs past the end of the file");
         return false;
     }
+    const u64 span_limit = ld_span_limit(size);
+    const u64 max_te = span_limit < MAX_TE_IMAGE ? span_limit : MAX_TE_IMAGE;
     const u32 shift = stripped - TE_HDR;            // image rva = TE file offset + shift
-    u64 image_size = shift + hdr_end;
+    u64 image_size = (u64)shift + hdr_end;
+    if (image_size > max_te) {
+        snprintf(err, err_cap, "TE image header exceeds span limit");
+        return false;
+    }
     for (u32 i = 0; i < nsec; ++i) {
         const u8* sh = data + sec_table + (u64)i * 40;
         const u32 va = rd32(sh + 12), vsize = rd32(sh + 8), raw = rd32(sh + 16);
         const u64 end = (u64)va + (vsize ? vsize : raw);
-        if (end > image_size && end <= MAX_TE_IMAGE) image_size = end;
+        if (end > image_size && end <= max_te) image_size = end;
     }
     img->mem_size = (u32)((image_size + 0xFFF) & ~0xFFFull);
+    if (img->mem_size > max_te) img->mem_size = (u32)max_te;
     img->mem = (u8*)VirtualAlloc(nullptr, img->mem_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!img->mem) {
         snprintf(err, err_cap, "out of memory for a 0x%X byte image", img->mem_size);

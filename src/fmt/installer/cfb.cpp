@@ -1,5 +1,6 @@
 // Compound File Binary reader (MS-CFB), see cfb.h.
 #include "fmt/installer/cfb.h"
+#include "fmt/ct.h"
 #include "core/arena.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -38,6 +39,12 @@ const u8* sector_ptr(const CfbFile* f, u32 s, u32* avail) {
 u32 fat_next(const CfbFile* f, u32 s) { return s < f->fat_count ? f->fat[s] : FREESECT; }
 u32 minifat_next(const CfbFile* f, u32 s) { return s < f->minifat_count ? f->minifat[s] : FREESECT; }
 
+// Cumulative cap on non-contiguous / mini-stream copies per compound file (prevents cyclic / aliased FAT amplification).
+u64 copy_limit(const CfbFile* f) {
+    const u64 cap = f->size <= CT_BUDGET_DEFAULT / 8 ? f->size * 8 : CT_BUDGET_DEFAULT;
+    return cap < 16 * MiB ? 16 * MiB : cap;
+}
+
 // Bytes of a regular-sector chain (at most `want`). Contiguous chains point into the file.
 bool read_chain(const CfbFile* f, u32 start, u64 want, Arena* arena, const u8** out, u64* got, bool* truncated) {
     *out = nullptr;
@@ -65,16 +72,47 @@ bool read_chain(const CfbFile* f, u32 start, u64 want, Arena* arena, const u8** 
         return true;
     }
     const u64 cap_bytes = (u64)f->sector_count << f->sector_shift;
-    const u64 alloc = want < cap_bytes ? want : cap_bytes;
-    u8* buf = (u8*)arena_push(arena, alloc ? alloc : 1, 8);
+    const u64 target = want < cap_bytes ? want : cap_bytes;
+    const u64 file_cap = copy_limit(f);
+    const u64 file_left = f->copy_used < file_cap ? file_cap - f->copy_used : 0;
+    const u64 budget_left = ct_budget_cap(target);
+    u64 lim = target;
+    if (lim > file_left) lim = file_left;
+    if (lim > budget_left) lim = budget_left;
+    const u64 probe_lim = lim < target ? lim + 1 : target;
+    u64 actual = 0;
+    s = start;
+    for (u32 n = 0; actual < probe_lim; ++n) {
+        u32 avail = 0;
+        if (s > MAXREGSECT || !sector_ptr(f, s, &avail) || n > f->sector_count) break;
+        const u64 take = probe_lim - actual < avail ? probe_lim - actual : avail;
+        actual += take;
+        if (avail < f->sector_size) break;
+        s = fat_next(f, s);
+    }
+    if (actual > lim) {
+        f->copy_used += lim;
+        ct_budget_charge(actual, f->size);
+        return false;
+    }
+    if (!actual) {
+        static const u8 empty[1] = { 0 };
+        *out = empty;
+        *got = 0;
+        *truncated = true;
+        return true;
+    }
+    f->copy_used += actual;
+    if (!ct_budget_charge(actual, f->size)) return false;
+    u8* buf = (u8*)arena_push(arena, actual, 8);
     if (!buf) return false;
     u64 pos = 0;
     s = start;
-    for (u32 n = 0; pos < alloc; ++n) {
+    for (u32 n = 0; pos < actual; ++n) {
         u32 avail = 0;
         const u8* p = s <= MAXREGSECT ? sector_ptr(f, s, &avail) : nullptr;
         if (!p || n > f->sector_count) break;
-        const u64 take = alloc - pos < avail ? alloc - pos : avail;
+        const u64 take = actual - pos < avail ? actual - pos : avail;
         memcpy(buf + pos, p, (size_t)take);
         pos += take;
         if (avail < f->sector_size) break;
@@ -93,13 +131,42 @@ bool read_mini_chain(const CfbFile* f, u32 start, u64 want, Arena* arena, const 
     *truncated = false;
     if (!want) return true;
     const u64 mini_count = f->ministream_size >> MINI_SHIFT;
-    const u64 alloc = want < (mini_count << MINI_SHIFT) ? want : (mini_count << MINI_SHIFT);
-    u8* buf = (u8*)arena_push(arena, alloc ? alloc : 1, 8);
+    const u64 cap_bytes = mini_count << MINI_SHIFT;
+    const u64 target = want < cap_bytes ? want : cap_bytes;
+    const u64 file_cap = copy_limit(f);
+    const u64 file_left = f->copy_used < file_cap ? file_cap - f->copy_used : 0;
+    const u64 budget_left = ct_budget_cap(target);
+    u64 lim = target;
+    if (lim > file_left) lim = file_left;
+    if (lim > budget_left) lim = budget_left;
+    const u64 probe_lim = lim < target ? lim + 1 : target;
+    u64 actual = 0;
+    u32 s = start;
+    for (u64 n = 0; actual < probe_lim && s < mini_count && n <= mini_count; ++n) {
+        const u64 take = probe_lim - actual < 64 ? probe_lim - actual : 64;
+        actual += take;
+        s = minifat_next(f, s);
+    }
+    if (actual > lim) {
+        f->copy_used += lim;
+        ct_budget_charge(actual, f->size);
+        return false;
+    }
+    if (!actual) {
+        static const u8 empty[1] = { 0 };
+        *out = empty;
+        *got = 0;
+        *truncated = true;
+        return true;
+    }
+    f->copy_used += actual;
+    if (!ct_budget_charge(actual, f->size)) return false;
+    u8* buf = (u8*)arena_push(arena, actual, 8);
     if (!buf) return false;
     u64 pos = 0;
-    u32 s = start;
-    for (u64 n = 0; pos < alloc && s < mini_count && n <= mini_count; ++n) {
-        const u64 take = alloc - pos < 64 ? alloc - pos : 64;
+    s = start;
+    for (u64 n = 0; pos < actual && s < mini_count && n <= mini_count; ++n) {
+        const u64 take = actual - pos < 64 ? actual - pos : 64;
         memcpy(buf + pos, f->ministream + ((u64)s << MINI_SHIFT), (size_t)take);
         pos += take;
         s = minifat_next(f, s);

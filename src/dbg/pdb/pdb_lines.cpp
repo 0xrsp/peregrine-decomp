@@ -51,14 +51,16 @@ static bool next_subsection(const u8* data, u32 size, u32* pos, Subsection* s) {
 
 static void parse_checksums(PdbBuild* b, Subsection s) {
     u32 o = 0;
-    while (s.size - o >= 6) {
+    while (o < s.size && s.size - o >= 6) {
         u32 name_off;
         memcpy(&name_off, s.p + o, 4);
         const u8 cb = s.p[o + 4], kind = s.p[o + 5];
         if ((u64)o + 6 + cb > s.size) break;
         const u32 file = file_for_name(b, name_off, kind, cb, s.p + o + 6);
         vec_push(&b->chks, PdbChk{ o, file });
-        o = (u32)(((u64)o + 6 + cb + 3) & ~3ull);
+        const u64 next = ((u64)o + 6 + cb + 3) & ~3ull;
+        if (next >= s.size) break;
+        o = (u32)next;
     }
 }
 

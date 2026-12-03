@@ -1037,6 +1037,21 @@ static void draw_status_bar_progress(f32 frac, f32 bar_w, f32 bar_h, f32 row_h, 
 
 static f32 s_dc_tip_w;
 
+static void fmt_duration(f64 sec, char* buf, u32 cap) {
+    if (sec < 0.0) sec = 0.0;
+    if (sec < 0.00995) snprintf(buf, cap, "%.1f ms", sec * 1000.0);
+    else if (sec < 0.9995) snprintf(buf, cap, "%.0f ms", sec * 1000.0);
+    else if (sec < 9.995) snprintf(buf, cap, "%.2f s", sec);
+    else if (sec < 59.95) snprintf(buf, cap, "%.1f s", sec);
+    else if (sec < 3599.5) {
+        const u32 s = (u32)(sec + 0.5);
+        snprintf(buf, cap, "%um %us", s / 60u, s % 60u);
+    } else {
+        const u32 s = (u32)(sec + 0.5);
+        snprintf(buf, cap, "%uh %um %us", s / 3600u, (s / 60u) % 60u, s % 60u);
+    }
+}
+
 static void draw_status_bar() {
     const f32 h = ImGui::GetFrameHeight();
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
@@ -1054,10 +1069,12 @@ static void draw_status_bar() {
             const DcPoolStatus ds = s && s->an ? decomp_pool_status(s) : DcPoolStatus{};
             const u32 dc_done = ds.done + ds.failed;
             const bool show_dc = s && s->an && !session_is_preview(s) && ds.total > 0 && dc_done < ds.total && !ds.full;
+            const bool show_dc_done = !show_dc && s && s->an && !session_is_preview(s) && dc_done > 0;
             const bool show_zoom = g_ui.zoom != 1.0f;
             const f32 gap = fs * 1.5f;
             const f32 bar_w = floorf(fs * 7.5f), dc_bar_h = floorf(fs * 0.50f);
-            char dc_txt[96] = "", zoom_txt[32] = "";
+            char dc_txt[128] = "", zoom_txt[32] = "";
+            char dc_wall[32] = "", dc_cpu[32] = "";
             const f32 right_pad = st.WindowPadding.x > 8.0f * theme_scale() ? st.WindowPadding.x : 8.0f * theme_scale();
             f32 right_w = settings_ui_footer_ram_width();
             if (show_zoom) {
@@ -1067,6 +1084,16 @@ static void draw_status_bar() {
             if (show_dc) {
                 snprintf(dc_txt, sizeof(dc_txt), "Decompiling %u / %u", dc_done, ds.total);
                 right_w += ImGui::CalcTextSize(dc_txt).x + st.ItemSpacing.x + bar_w + gap;
+            } else if (show_dc_done) {
+                fmt_duration(ds.wall_sec, dc_wall, sizeof(dc_wall));
+                fmt_duration(ds.cpu_sec, dc_cpu, sizeof(dc_cpu));
+                if (ds.done == ds.total)
+                    snprintf(dc_txt, sizeof(dc_txt), "Decompiled %u function%s in %s (%s CPU)",
+                             ds.done, ds.done == 1 ? "" : "s", dc_wall, dc_cpu);
+                else
+                    snprintf(dc_txt, sizeof(dc_txt), "Decompiled %u / %u function%s in %s (%s CPU)",
+                             ds.done, ds.total, ds.total == 1 ? "" : "s", dc_wall, dc_cpu);
+                right_w += ImGui::CalcTextSize(dc_txt).x + gap;
             }
             const f32 right_x = win_w - right_pad - right_w;
             const f32 left_clip_x = win_pos.x + (right_x > fs ? right_x - fs : 0.0f);
@@ -1123,23 +1150,35 @@ static void draw_status_bar() {
                 ImGui::SameLine();
                 ImGui::SetCursorPosX(x);
                 bool dc_hov = false;
-                if (show_dc) {
+                if (show_dc || show_dc_done) {
                     ImGui::SetCursorPosY(base_y);
                     ImGui::TextDisabled("%s", dc_txt);
-                    const bool txt_hov = ImGui::IsItemHovered();
-                    ImGui::SameLine();
-                    ImGui::SetCursorPosY(base_y);
-                    draw_status_bar_progress((f32)dc_done / (f32)ds.total, bar_w, dc_bar_h, h, win_pos.y);
-                    const bool bar_hov = ImGui::IsItemHovered();
-                    dc_hov = txt_hov || bar_hov;
+                    dc_hov = ImGui::IsItemHovered();
+                    if (show_dc) {
+                        ImGui::SameLine();
+                        ImGui::SetCursorPosY(base_y);
+                        draw_status_bar_progress((f32)dc_done / (f32)ds.total, bar_w, dc_bar_h, h, win_pos.y);
+                        dc_hov = dc_hov || ImGui::IsItemHovered();
+                    }
                     if (dc_hov) {
                         ui_begin_footer_tooltip(floorf(fs * 28.0f), &s_dc_tip_w);
-                        char fail_note[48] = "";
-                        if (ds.failed) snprintf(fail_note, sizeof(fail_note), " (%u failed)", ds.failed);
-                        ImGui::Text("%u / %u functions decompiled%s", dc_done, ds.total, fail_note);
-                        ImGui::Text("Mode: %s (%u / %u worker%s)",
-                                    ds.max_speed ? "max speed" : "background (low priority)",
-                                    ds.active_workers, ds.worker_limit, ds.worker_limit == 1 ? "" : "s");
+                        char note[64] = "";
+                        if (ds.failed && ds.full) snprintf(note, sizeof(note), " (%u failed, RAM limit)", ds.failed);
+                        else if (ds.failed) snprintf(note, sizeof(note), " (%u failed)", ds.failed);
+                        else if (ds.full) snprintf(note, sizeof(note), " (RAM limit)");
+                        ImGui::Text("%u / %u functions decompiled%s", ds.done, ds.total, note);
+                        if (ds.wall_sec > 0.0 || ds.cpu_sec > 0.0) {
+                            if (!dc_wall[0]) {
+                                fmt_duration(ds.wall_sec, dc_wall, sizeof(dc_wall));
+                                fmt_duration(ds.cpu_sec, dc_cpu, sizeof(dc_cpu));
+                            }
+                            ImGui::Text("Time: %s total, %s CPU", dc_wall, dc_cpu);
+                        }
+                        if (show_dc || ds.active_workers > 0) {
+                            ImGui::Text("Mode: %s (%u / %u worker%s)",
+                                        ds.max_speed ? "max speed" : "background (low priority)",
+                                        ds.active_workers, ds.worker_limit, ds.worker_limit == 1 ? "" : "s");
+                        }
                         if (ds.text_raw_bytes > ds.text_bytes && ds.text_bytes > 0) {
                             ImGui::Text("Cache: %.1f / %.0f MB C (%.1f MB raw, %.1fx), %.1f / %.0f MB tokens",
                                         (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.text_budget / (1024.0 * 1024.0),

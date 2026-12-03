@@ -4,6 +4,7 @@
 #include "core/ram_budget.h"
 #include "core/timer.h"
 #include <windows.h>
+#include <intrin.h>
 #include <atomic>
 #include <malloc.h>
 #include <stdio.h>
@@ -92,6 +93,7 @@ struct DcPoolBatch {
     bool has_db_text;                           // UT_NAME or UT_COMMENT non-empty when claimed
     bool want_clone;                            // snapshot of whether to clone DecompOut
     u32 stream_gen;                             // st->stream_gen when claimed
+    u32 timing_gen;                             // st->timing_gen when claimed
     FindQuery stream_q;                         // snapshot of active query for unlocked worker scanning
 };
 
@@ -183,6 +185,15 @@ struct DcPoolStore {
     // Per-store byte / IL accounting (so detach updates globals in O(1)).
     u64 out_bytes;
     u32 il_count;
+
+    // Wall-clock (union of active worker intervals) and worker CPU time for the current (key, opts) generation.
+    u32 timing_gen;
+    u32 timing_workers;
+    f64 wall_active_since;
+    f64 wall_sec;
+    f64 worker_sec;
+    f64 cpu_fallback_sec;
+    u64 cpu_cycles;
 };
 
 static CONDITION_VARIABLE s_cv = CONDITION_VARIABLE_INIT;
@@ -233,6 +244,29 @@ static Rva s_frame_cursor;
 static u32 s_frame_hints[DCPRIO_COUNT][FRAME_HINT_CAP];
 static u32 s_frame_hint_count[DCPRIO_COUNT];
 static u32 s_frame_il_func = NONE;
+
+// TSC rate calibration for converting QueryThreadCycleTime deltas (which count at the TSC rate) to seconds.
+static u64 s_cal_ticks;
+static u64 s_cal_tsc;
+static f64 s_sec_per_cycle;
+
+static void calibrate_tsc_begin() {
+    if (s_cal_ticks) return;
+    s_cal_ticks = timer_ticks();
+    s_cal_tsc = __rdtsc();
+}
+
+static f64 tsc_sec_per_cycle() {
+    if (s_sec_per_cycle > 0.0) return s_sec_per_cycle;
+    if (!s_cal_ticks) return 0.0;
+    const u64 dt_ticks = timer_ticks() - s_cal_ticks;
+    const u64 dt_tsc = __rdtsc() - s_cal_tsc;
+    if (!dt_ticks || !dt_tsc) return 0.0;
+    const f64 dt_sec = (f64)dt_ticks * timer_tick_seconds();
+    const f64 rate = dt_sec / (f64)dt_tsc;
+    if (dt_sec >= 0.05) s_sec_per_cycle = rate;
+    return rate;
+}
 
 static void ensure_workers(u32 want);
 
@@ -829,6 +863,7 @@ static DcPoolStore* store_get_or_create(Session* s) {
     empty->is_preview = session_is_preview(s);
     empty->il_func = NONE;
     empty->out_gen = 1;
+    empty->timing_gen = 1;
     empty->active_stamp = ++s_lru_clock;
     return empty;
 }
@@ -841,6 +876,13 @@ static void store_key_reset(DcPoolStore* st, u32 key, u32 opts) {
     s_hot_epoch.fetch_add(1, std::memory_order_release);
     ++st->out_gen;
     st->out_events.count = 0;
+    ++st->timing_gen;
+    st->timing_workers = 0;
+    st->wall_active_since = 0.0;
+    st->wall_sec = 0.0;
+    st->worker_sec = 0.0;
+    st->cpu_fallback_sec = 0.0;
+    st->cpu_cycles = 0;
     for (u32 f = 0; f < st->count; ++f) {
         DcPoolFunc& fn = st->funcs[f];
         if (fn.state == DPS_DONE) {
@@ -1324,6 +1366,8 @@ static DWORD WINAPI pool_worker_main(void* param) {
         w->key = batch.key;
         w->opts = batch.opts;
         ++s_active_workers;
+        batch.timing_gen = batch.st->timing_gen;
+        if (batch.st->timing_workers++ == 0) batch.st->wall_active_since = timer_now();
         ui_db_unlock_bg();
 
         trash_free(&trash);
@@ -1333,10 +1377,15 @@ static DWORD WINAPI pool_worker_main(void* param) {
             w->prio_bg = batch.is_bg;
         }
 
-        const f64 t0 = timer_now();
         if (fresh) {
             worker_release(w);
             w->shared = next_shared;
+        }
+        const HANDLE cur_thread = GetCurrentThread();
+        u64 cyc0 = 0, cyc1 = 0;
+        bool got_cycles = QueryThreadCycleTime(cur_thread, &cyc0) != 0;
+        const f64 t0 = timer_now();
+        if (fresh) {
             w->ok = w->shared &&
                     decomp_ui_init(&w->dc, batch.an, batch.db, w->shared->types, w->shared->sums, batch.key, batch.opts);
             if (w->ok) w->dc.code_budget = code_budget;
@@ -1387,12 +1436,24 @@ static DWORD WINAPI pool_worker_main(void* param) {
         }
         const f64 now = timer_now();
         const f64 dt = now - t0;
+        if (got_cycles) got_cycles = QueryThreadCycleTime(cur_thread, &cyc1) != 0;
 
         ui_db_lock_bg();
         --s_active_workers;
         w->last_work = now;
         for (u32 i = 0; i < batch.count; ++i) publish_one(batch, &done[i], batch_entries, smatches, stext, &trash);
         enforce_budget(false, &trash);
+        bool became_idle = false;
+        if (batch.st->an == batch.an && batch.st->timing_gen == batch.timing_gen) {
+            batch.st->worker_sec += dt;
+            if (got_cycles) batch.st->cpu_cycles += cyc1 >= cyc0 ? cyc1 - cyc0 : 0;
+            else batch.st->cpu_fallback_sec += dt;
+            if (batch.st->timing_workers && --batch.st->timing_workers == 0) {
+                const f64 span = timer_now() - batch.st->wall_active_since;
+                if (span > 0.0) batch.st->wall_sec += span;
+                became_idle = batch.st == s_active && (!batch.st->todo || !can_cache_more(batch.st));
+            }
+        }
 
         if (batch.is_bg && s_bg_throttle) {
             w->bg_work_acc += dt;
@@ -1408,7 +1469,7 @@ static DWORD WINAPI pool_worker_main(void* param) {
         }
 
         if (s_waiters || (s_find_open && s_find_an == batch.an)) WakeAllConditionVariable(&s_cv);
-        if (batch.is_hot || batch.need_il) session_notify();
+        if (batch.is_hot || batch.need_il || became_idle) session_notify();
         if (ui_db_wanted()) {
             ui_db_unlock_bg();
             trash_free(&trash);
@@ -1446,6 +1507,7 @@ static void ensure_started() {
     if (s_started) return;
     s_started = true;
     s_quit = false;
+    calibrate_tsc_begin();
     s_stop_batch.store(false, std::memory_order_relaxed);
     decomp_ui_hook();
     SYSTEM_INFO si;
@@ -1462,6 +1524,7 @@ static void ensure_started() {
 // ---- UI thread API ---------------------------------------------------------------------------------------------
 
 void decomp_pool_frame_begin(Session* active, Rva cursor) {
+    calibrate_tsc_begin();
     s_frame_ses = active;
     s_frame_cursor = cursor;
     for (u32 p = 0; p < DCPRIO_COUNT; ++p) s_frame_hint_count[p] = 0;
@@ -1782,6 +1845,15 @@ DcPoolStatus decomp_pool_status(const Session* s) {
     r.full = !can_cache_more(st) && st->todo > 0;
     r.streaming = is_streaming_store(st) && r.full && (st->done + st->stream_done + st->failed < st->count || st->stream_running > 0);
     r.preview = st->is_preview;
+    f64 wall = st->wall_sec;
+    if (st->timing_workers > 0) {
+        const f64 cur = timer_now() - st->wall_active_since;
+        if (cur > 0.0) wall += cur;
+    }
+    r.wall_sec = wall;
+    const f64 rate = tsc_sec_per_cycle();
+    if (st->cpu_cycles && rate > 0.0) r.cpu_sec = (f64)st->cpu_cycles * rate + st->cpu_fallback_sec;
+    else r.cpu_sec = st->worker_sec;
     return r;
 }
 
@@ -1953,13 +2025,13 @@ void decomp_pool_shutdown() {
 }
 
 const char* decomp_pool_state() {
-    static char buf[280];
+    static char buf[320];
     const DcPoolStatus st = decomp_pool_status(ui_ses());
     snprintf(buf, sizeof(buf),
-             "pool: done=%u/%u streamed=%u failed=%u hot=%u workers=%u/%u max=%d full=%d stream=%d text=%llu/%llu raw=%llu out=%llu/%llu unloaded=%u",
+             "pool: done=%u/%u streamed=%u failed=%u hot=%u workers=%u/%u max=%d full=%d stream=%d text=%llu/%llu raw=%llu out=%llu/%llu unloaded=%u wall_ms=%.1f cpu_ms=%.1f",
              st.done, st.total, st.streamed, st.failed, st.hot_pending, st.active_workers, st.worker_limit, (int)st.max_speed,
              (int)st.full, (int)st.streaming, (unsigned long long)st.text_bytes, (unsigned long long)st.text_budget,
              (unsigned long long)st.text_raw_bytes, (unsigned long long)st.out_bytes, (unsigned long long)st.out_budget,
-             st.unloaded);
+             st.unloaded, st.wall_sec * 1000.0, st.cpu_sec * 1000.0);
     return buf;
 }

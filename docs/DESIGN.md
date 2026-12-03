@@ -3004,6 +3004,14 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     `FindQuery` directly on the worker threads with `find_in_lines`, deliver matching lines into `find.cpp`'s hit buffer
     for display and jump, and discard the full function text — letting Ctrl+F search 100% of functions regardless of
     binary size.
+- 2026-12-02 — **Standalone binaries: Zstd-compressed bundled data in `RT_RCDATA`** (`cmake/embedded_data.cmake`, `cmake/scripts/pack_data.cmake`, `core/embedded.*`, `sig/sig_match.cpp`, `analysis/aot_program.cpp`, `types/typelib.cpp`).
+  - `data/sigs/` (`msvc_x64`, `msvc_x86`, `runtime/nativeaot_x64`) and `data/typelibs/` (all 8 ABI libraries) total
+    18.57 MB raw and compress to 3.05 MB (16.4%) with CMake's built-in Zstd level 19 (`file(ARCHIVE_CREATE ... FORMAT raw COMPRESSION Zstd)`).
+  - Embedded as named `RT_RCDATA` resources (`PGDATA_SIG_*`, `PGDATA_TL_*`) in `peregrine.exe`, `peregrine-cli.exe`,
+    and `peregrine-tests.exe`, decompressed lazily per arch / ABI via the vendored `zstd_decode()` when no on-disk
+    directory (`PEREGRINE_SIGS`, `data/sigs`, `typelibs/`, or `data/typelibs`) is present. Local overrides and the
+    dev tree keep priority; GitHub releases can upload `peregrine.exe` and `peregrine-cli.exe` directly as standalone
+    downloads without a zip or `data/` folder.
 
 ## 13. Open questions
 

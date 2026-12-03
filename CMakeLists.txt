@@ -78,14 +78,17 @@ set_source_files_properties(src/app/app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SO
 # GUI: every src/app/*.cpp except the CLI entry point.
 file(GLOB PG_GUI_SRC CONFIGURE_DEPENDS src/app/*.cpp)
 list(REMOVE_ITEM PG_GUI_SRC ${CMAKE_SOURCE_DIR}/src/app/main_cli.cpp)
-add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc)
+add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc ${PG_EMBEDDED_RC})
+add_dependencies(peregrine pg_embedded_data)
 target_link_libraries(peregrine PRIVATE peregrine_core imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO)
 
 # CLI (+ MCP server, M3)
 add_executable(peregrine-cli
     src/app/main_cli.cpp
-    src/app/app.rc)
+    src/app/app.rc
+    ${PG_EMBEDDED_RC})
+add_dependencies(peregrine-cli pg_embedded_data)
 target_link_libraries(peregrine-cli PRIVATE peregrine_core pg_flags pg_warnings)
 target_link_options(peregrine-cli PRIVATE /MANIFEST:NO)
 
@@ -140,8 +143,8 @@ endforeach()
 add_custom_target(fixtures DEPENDS ${FIXTURE_OUTPUTS})
 
 file(GLOB PG_TEST_SRC CONFIGURE_DEPENDS tests/*.cpp)
-add_executable(peregrine-tests ${PG_TEST_SRC})
+add_executable(peregrine-tests ${PG_TEST_SRC} ${PG_EMBEDDED_RC})
 target_include_directories(peregrine-tests PRIVATE tests)
 target_link_libraries(peregrine-tests PRIVATE peregrine_core pg_flags pg_warnings)
 target_compile_definitions(peregrine-tests PRIVATE PG_FIXTURE_DIR="${FIXTURE_DIR}")
-add_dependencies(peregrine-tests fixtures)
+add_dependencies(peregrine-tests fixtures pg_embedded_data)

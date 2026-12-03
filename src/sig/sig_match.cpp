@@ -1,5 +1,6 @@
 // Signature matching (one function start at a time) and the process-wide cache of opened sets.
 #include "sig/internal.h"
+#include "core/embedded.h"
 #include "core/sort.h"
 #include <windows.h>
 #include <stdio.h>
@@ -246,6 +247,7 @@ namespace {
 struct SigCacheEntry {
     char path[520];
     SigSet set;
+    DecBuf owned;                       // decompressed buffer for embedded resources
     bool ok;
 };
 
@@ -285,6 +287,43 @@ const SigSet* sig_cache_open(const char* path, char* err, u32 err_cap) {
         }
     } else if (!found) {
         snprintf(err, err_cap, "%s: not a usable signature set", path);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    return found;
+}
+
+const SigSet* sig_cache_open_embedded(const char* res_name, char* err, u32 err_cap) {
+    if (!res_name || !res_name[0]) return nullptr;
+    char key[128];
+    snprintf(key, sizeof(key), "embedded:%s", res_name);
+    AcquireSRWLockExclusive(&g_lock);
+    const SigSet* found = nullptr;
+    bool known = false;
+    for (u32 i = 0; i < g_entry_count; ++i) {
+        if (!_stricmp(g_entries[i]->path, key)) {
+            known = true;
+            found = g_entries[i]->ok ? &g_entries[i]->set : nullptr;
+            break;
+        }
+    }
+    if (!known) {
+        SigCacheEntry* e = (SigCacheEntry*)calloc(1, sizeof(SigCacheEntry));
+        if (e && g_entry_count < MAX_CACHED) {
+            strncpy_s(e->path, key, _TRUNCATE);
+            if (embedded_data_load(res_name, &e->owned)) {
+                e->ok = sig_open_memory(&e->set, e->owned.data, e->owned.size, err, err_cap);
+                if (!e->ok) dec_free(&e->owned);
+            } else if (err && err_cap) {
+                snprintf(err, err_cap, "%s: embedded resource unavailable", res_name);
+            }
+            g_entries[g_entry_count++] = e;
+            found = e->ok ? &e->set : nullptr;
+        } else {
+            free(e);
+            if (err && err_cap) snprintf(err, err_cap, "too many signature sets");
+        }
+    } else if (!found && err && err_cap) {
+        snprintf(err, err_cap, "%s: embedded resource unavailable", res_name);
     }
     ReleaseSRWLockExclusive(&g_lock);
     return found;
@@ -344,6 +383,12 @@ u32 sig_default_sets(Arch arch, u8 family, const SigSet** out, u32 max) {
     u32 n = 0;
     for (u32 i = 0; i < g_default_count && n < max; ++i)
         if (g_defaults[i]->hdr->arch == arch && g_defaults[i]->hdr->family == family) out[n++] = g_defaults[i];
+    if (!n && !g_default_dir[0] && max && family == SIGF_COFF) {
+        const char* res = arch == ARCH_X64 ? "PGDATA_SIG_MSVC_X64" : arch == ARCH_X86 ? "PGDATA_SIG_MSVC_X86" : nullptr;
+        char err[200];
+        if (const SigSet* s = res ? sig_cache_open_embedded(res, err, sizeof(err)) : nullptr)
+            if (s->hdr->arch == arch && s->hdr->family == family) out[n++] = s;
+    }
     return n;
 }
 

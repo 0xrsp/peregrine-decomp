@@ -53,8 +53,9 @@ cmake --preset release
 cmake --build --preset release -- -j 6
 ```
 
-`build/release/` then holds `peregrine.exe` (GUI), `peregrine-cli.exe` and `peregrine-tests.exe`. Use the `debug`
-preset for a debug build.
+`build/release/` then holds standalone `peregrine.exe` (GUI) and `peregrine-cli.exe` (bundled signatures and type
+libraries are embedded as compressed resources; on-disk `data/sigs` / `data/typelibs` or `PEREGRINE_SIGS` still
+override them), plus `peregrine-tests.exe`. Use the `debug` preset for a debug build.
 
 ## Use
 

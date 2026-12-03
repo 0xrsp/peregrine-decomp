@@ -243,11 +243,15 @@ void program_detach_aot(Program* p) {
 // default sets (data/sigs/runtime/) so other x64 images don't pay for it.
 const SigSet* aot_signature_set(const Program* p) {
     if (!p->nao || p->img.arch != ARCH_X64) return nullptr;
+    const SigSet* s = nullptr;
+    char err[300];
     const char* dir = sig_default_dir();
-    if (!dir || !dir[0]) return nullptr;
-    char path[1100], err[300];
-    snprintf(path, sizeof(path), "%s/runtime/nativeaot_x64.pgsig", dir);
-    const SigSet* s = sig_cache_open(path, err, sizeof(err));
+    if (dir && dir[0]) {
+        char path[1100];
+        snprintf(path, sizeof(path), "%s/runtime/nativeaot_x64.pgsig", dir);
+        s = sig_cache_open(path, err, sizeof(err));
+    }
+    if (!s) s = sig_cache_open_embedded("PGDATA_SIG_NATIVEAOT_X64", err, sizeof(err));
     return s && s->hdr->arch == p->img.arch && s->hdr->family == sig_family_of(p->img.format) ? s : nullptr;
 }
 

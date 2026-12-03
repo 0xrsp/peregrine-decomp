@@ -166,7 +166,8 @@ bool sig_match(const SigSet* const* sets, u32 set_count, const Image* img, Rva r
 
 // Process-wide cache of opened sets (never unloaded, safe from any thread).
 const SigSet* sig_cache_open(const char* path, char* err, u32 err_cap);
-// The bundled sets (data/sigs/*.pgsig next to the executable, or the repository's data/sigs; PEREGRINE_SIGS
-// overrides the directory) for an arch and family. Returns the count written to `out`.
+const SigSet* sig_cache_open_embedded(const char* res_name, char* err, u32 err_cap);
+// The bundled sets (data/sigs/*.pgsig next to the executable, the repository's data/sigs, or embedded RT_RCDATA
+// resources when running standalone; PEREGRINE_SIGS overrides the directory) for an arch and family.
 u32 sig_default_sets(Arch arch, u8 family, const SigSet** out, u32 max);
 const char* sig_default_dir();          // the directory in use, "" when none was found

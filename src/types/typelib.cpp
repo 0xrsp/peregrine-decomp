@@ -1,12 +1,24 @@
 // Bundled type libraries (data/typelibs/*.pgtypes, generated offline by tools/mktypelib): located next to the exe
-// (typelibs/) or in the source tree (data/typelibs), chosen by ABI, opened by mapping.
+// (typelibs/), in the source tree (data/typelibs), or embedded in RT_RCDATA resources, chosen by ABI.
 #include "types/types.h"
+#include "core/embedded.h"
 #include "core/file.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
 static const char* const k_lib_names[] = { "win32-x64", "win32-x86", "ucrt-x64", "ucrt-x86", "posix-x64", "posix-x86", "uefi-x64", "darwin-x64" };
+
+static void typelib_res_name(const char* name, char* out, u32 cap) {
+    u32 n = (u32)snprintf(out, cap, "PGDATA_TL_");
+    for (const char* p = name; *p && n + 1 < cap; ++p) {
+        char c = *p;
+        if (c == '-') c = '_';
+        else if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        out[n++] = c;
+    }
+    if (n < cap) out[n] = 0;
+}
 
 // A directory holds the bundled libraries when one of the known archives is there.
 static bool dir_has_libs(const wchar_t* dir) {
@@ -42,8 +54,8 @@ bool typelib_dir(char* out, u32 cap) {
 
 u32 typelibs_open(TypeLibSet* s, Abi abi) {
     *s = {};
-    char dir[1024];
-    if (!typelib_dir(dir, sizeof(dir))) return 0;
+    char dir[1024] = {};
+    const bool has_dir = typelib_dir(dir, sizeof(dir));
     const char* names[4] = {};
     switch (abi) {
     case ABI_WIN64: names[0] = "win32-x64"; names[1] = "ucrt-x64"; break;
@@ -56,9 +68,22 @@ u32 typelibs_open(TypeLibSet* s, Abi abi) {
     }
     for (u32 i = 0; i < 4 && names[i] && s->count < 8; ++i) {
         if (abi == ABI_DARWIN64 && i == 1 && s->count) break;          // darwin-x64 found: no posix fallback
-        char path[1200];
-        snprintf(path, sizeof(path), "%s\\%s.pgtypes", dir, names[i]);
-        if (!types_load(&s->libs[s->count], path, nullptr, 0)) continue;
+        bool loaded = false;
+        if (has_dir) {
+            char path[1200];
+            snprintf(path, sizeof(path), "%s\\%s.pgtypes", dir, names[i]);
+            loaded = types_load(&s->libs[s->count], path, nullptr, 0);
+        }
+        if (!loaded) {
+            char res[64];
+            typelib_res_name(names[i], res, sizeof(res));
+            DecBuf raw = {};
+            if (embedded_data_load(res, &raw)) {
+                loaded = types_load_buffer(&s->libs[s->count], raw.data, raw.size, nullptr, 0);
+                dec_free(&raw);
+            }
+        }
+        if (!loaded) continue;
         u32 dummy;
         types_consts_by_value(&s->libs[s->count], 0, 4, &dummy, 0);     // build the lazy order now: read-only after
         ++s->count;

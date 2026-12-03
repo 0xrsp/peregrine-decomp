@@ -23,7 +23,9 @@ constexpr u32 MAX_DEPTH = 6;            // register copies followed backwards
 constexpr u32 MAX_FWD_BLOCKS = 8;
 constexpr u32 MAX_FWD_INSNS = 96;
 constexpr u32 WRAPPER_MAX_INSNS = 80;   // a resolver wrapper is a small function
+constexpr u32 MOD_WRAPPER_MAX_INSNS = 280;  // a library-loader wrapper (LoadNativeLibrary / PinSystemLibrary)
 constexpr u32 MAX_ROUNDS = 3;           // wrappers of wrappers
+constexpr u32 MAX_MOD_ROUNDS = 4;       // library-loader wrappers of wrappers
 constexpr u32 MAX_NAME = 256;
 
 constexpr u32 MAX_POINTERS = 64;        // looked-up pointers that are resolvers themselves
@@ -58,21 +60,34 @@ struct Resolver {                       // a wrapper whose calls resolve an expo
     u8 name_arg;
     u8 mod_mode;                        // ModMode
     u8 mod_arg;
+    bool strip_colons;                  // skips leading "::" on the name argument (Crashpad)
     u16 ordinal;
     u32 round;                          // discovery round (calls are processed the round after)
     const char* lib;                    // MOD_FIXED
     const char* name;                   // NAME_FIXED (a function returning GetProcAddress(h, "X"))
 };
 
+struct ModWrapper {                     // a wrapper whose calls load or return a module handle
+    Rva func;
+    u8 mod_mode;                        // ModMode: MOD_FIXED, MOD_LIB_A/W, MOD_MOD_A/W
+    u8 name_arg;                        // library-name argument (unless MOD_FIXED)
+    u8 out_arg;                         // when != 0xFF, writes the handle to [arg[out_arg] + out_off]
+    i32 out_off;
+    u32 round;
+    const char* lib;                    // MOD_FIXED
+};
+
 enum ValKind : u8 {
     V_UNK, V_CONST, V_ADDR, V_LOAD, V_RET, V_ARG,
     V_FRAME,                            // address of a stack slot: base register x, displacement c
-    V_OUT,                              // written by GetModuleHandleEx through its &handle argument
+    V_OUT,                              // written by GetModuleHandleEx / out-field ModWrapper through its out argument
+    V_DEREF_FRAME,                      // value loaded from [frame_base + off] (libc++ SSO heap path)
+    V_ARG_FIELD,                        // value loaded from [arg_k + disp] (caller struct-field / SSO param heap path)
 };
 struct Val {
     u8 kind;
-    u32 x;                              // V_ADDR / V_LOAD: rva; V_RET / V_OUT: call insn index; V_ARG: argument number
-    u64 c;                              // V_CONST; V_FRAME: displacement
+    u32 x;                              // V_ADDR / V_LOAD: rva; V_RET / V_OUT: call insn index; V_ARG / V_ARG_FIELD: arg number
+    u64 c;                              // V_CONST; V_FRAME / V_DEREF_FRAME / V_ARG_FIELD: displacement
 };
 constexpr Val UNK = { V_UNK, 0, 0 };
 
@@ -85,11 +100,13 @@ struct Target {                         // an address whose callers reach an imp
     Rva rva;
     u8 kind;                            // ResolverKind
     u8 args;                            // x86: stack arguments it pops itself (stdcall), 0 when unknown
+    const char* lib;                    // library a looked-up getter (e.g. vkGetInstanceProcAddr) came from
 };
 
 struct DynSite {                        // a call / jump reaching a resolver
     u32 insn;
     u8 kind;                            // ResolverKind
+    const char* lib;                    // Target.lib when the callee is a looked-up getter
 };
 
 struct Scan {
@@ -105,6 +122,7 @@ struct Scan {
     u32 path_calls;                     // calls examined for built paths (MAX_PATH_CALLS)
     u8* seen;                           // per instruction: recorded already (pointer passes only)
     Vec<ModGlobal> mods;                // handle globals (sorted once filled)
+    Vec<ModWrapper> mod_wrappers;       // library-loader wrappers (sorted linearly, few entries)
     Vec<Resolver> resolvers;
     Vec<DynImport> out;
 };
@@ -186,19 +204,20 @@ bool ebp_frame(const Scan* S, u32 func) {
     return p[0] == 0x55 && ((p[1] == 0x8B && p[2] == 0xEC) || (p[1] == 0x89 && p[2] == 0xE5));
 }
 
-Val stack_load(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, bool outgoing);
+Val slot_load(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, bool outgoing);
 
 // Registers a stack slot is compared by: ebp on x86 (esp moves with every push), rsp / rbp on x64.
 bool frame_base(const Scan* S, u8 base) { return base == 5 || (base == 4 && S->x64); }
 
 // ---- the stack pointer -----------------------------------------------------------------------------------
-// From the function entry along single predecessors: the stack pointer before each instruction relative to its value
-// at entry (return address at 0), so [esp+X] / [rsp+X] slots compare across pushes and the prologue. x86 calls
-// count as popping their own arguments only when the callee is known to (stdcall resolvers) or the caller pops them
-// right after (`add esp, n`); anything else makes the stack pointer unknown from there on.
+// From the function entry along single predecessors (or forward predecessors on x64, where rsp is fixed outside
+// prologue/epilogue): the stack pointer before each instruction relative to its value at entry (return address at 0),
+// so [esp+X] / [rsp+X] slots compare across pushes, the prologue, and x64 if-diamonds. x86 calls count as popping
+// their own arguments only when the callee is known to (stdcall resolvers) or the caller pops them right after
+// (`add esp, n`); anything else makes the stack pointer unknown from there on.
 constexpr i32 SP_UNKNOWN = 0x7FFFFFFF;
-constexpr u32 MAX_SP_CHAIN = 1024;
-constexpr u8 BASE_ENTRY_SP = 0x14;       // V_FRAME / stack_load base: offset from the stack pointer at entry
+constexpr u32 MAX_SP_CHAIN = 2048;
+constexpr u8 BASE_ENTRY_SP = 0x14;       // V_FRAME / slot_load base: offset from the stack pointer at entry
 
 struct SpChain {
     u32 n;
@@ -207,20 +226,62 @@ struct SpChain {
 };
 
 u8 target_args(const Scan* S, Rva rva);
+const ModWrapper* mod_wrapper_at(const Scan* S, Rva func);
+
+u32 fwd_pred(const Scan* S, u32 blk) {
+    const Analysis* a = S->a;
+    if (S->preds && blk < a->block_count && S->preds[blk] < a->block_count) return S->preds[blk];
+    if (!S->x64 || blk >= a->block_count) return NONE;
+    const u32 f = a->blocks[blk].func;
+    if (f >= a->func_count) return NONE;
+    const Func& fn = a->funcs[f];
+    const Rva start = a->blocks[blk].start;
+    for (u32 p = fn.first_block; p < fn.first_block + fn.block_count; ++p) {
+        if (a->blocks[p].start >= start) continue;
+        const Block& pb = a->blocks[p];
+        for (u32 e = 0; e < pb.edge_count; ++e)
+            if (a->edges[pb.first_edge + e].to == blk) return p;
+    }
+    return NONE;
+}
+
+i32 sp_step(const Scan* S, u32 j, i32 sp) {
+    if (sp == SP_UNKNOWN) return SP_UNKNOWN;
+    const Analysis* a = S->a;
+    const Insn& in = a->insns[j];
+    X86RegOps ops;
+    if (!reg_ops(S, in, &ops)) return SP_UNKNOWN;
+    const i32 ps = S->x64 ? 8 : 4;
+    if (is_call(in.flow)) {
+        if (S->x64) return sp;
+        const bool caller_pops = j + 1 < a->insn_count && a->insns[j + 1].rva == in.rva + in.len &&
+                                 a->insns[j + 1].mnemonic == ZYDIS_MNEMONIC_ADD;
+        const u8 args = in.target != RVA_NONE ? target_args(S, in.target) : 0;
+        return caller_pops ? sp : args ? sp + 4 * args : SP_UNKNOWN;
+    }
+    if (ops.push) return sp - ps;
+    if (!(ops.written & 0x10)) return sp;
+    Dec d;
+    if (decode(S, in.rva, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_POP) return sp + ps;
+    if (decode(S, in.rva, &d) && (d.in.mnemonic == ZYDIS_MNEMONIC_SUB || d.in.mnemonic == ZYDIS_MNEMONIC_ADD) &&
+        d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4 &&
+        d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+        return sp + (i32)(d.in.mnemonic == ZYDIS_MNEMONIC_SUB ? -d.op[1].imm.value.s : d.op[1].imm.value.s);
+    return SP_UNKNOWN;
+}
 
 bool sp_chain(const Scan* S, u32 ii, SpChain* c) {
     const Analysis* a = S->a;
     c->n = 0;
     const u32 f = a->blocks[a->insns[ii].block].func;
     if (f >= a->func_count || !S->preds) return false;
-    u32 blocks[32], nb = 0;
-    for (u32 blk = a->insns[ii].block;; blk = S->preds[blk]) {
+    u32 blocks[128], nb = 0;
+    for (u32 blk = a->insns[ii].block;; blk = fwd_pred(S, blk)) {
         if (blk >= a->block_count || nb == ARRAY_COUNT(blocks)) return false;
         blocks[nb++] = blk;
         if (a->blocks[blk].start == a->funcs[f].start) break;
     }
     i32 sp = 0;
-    const i32 ps = S->x64 ? 8 : 4;
     for (u32 k = nb; k-- > 0;) {
         const Block& b = a->blocks[blocks[k]];
         for (u32 j = b.first_insn; j < b.first_insn + b.insn_count; ++j) {
@@ -228,26 +289,7 @@ bool sp_chain(const Scan* S, u32 ii, SpChain* c) {
             c->insn[c->n] = j;
             c->sp[c->n++] = sp;
             if (j == ii) return true;
-            const Insn& in = a->insns[j];
-            X86RegOps ops;
-            if (sp == SP_UNKNOWN || !reg_ops(S, in, &ops)) { sp = SP_UNKNOWN; continue; }
-            if (is_call(in.flow)) {
-                if (S->x64) continue;
-                const bool caller_pops = j + 1 < a->insn_count && a->insns[j + 1].rva == in.rva + in.len &&
-                                         a->insns[j + 1].mnemonic == ZYDIS_MNEMONIC_ADD;
-                const u8 args = in.target != RVA_NONE ? target_args(S, in.target) : 0;
-                sp = caller_pops ? sp : args ? sp + 4 * args : SP_UNKNOWN;
-                continue;
-            }
-            if (ops.push) { sp -= ps; continue; }
-            if (!(ops.written & 0x10)) continue;
-            Dec d;
-            if (decode(S, in.rva, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_POP) sp += ps;
-            else if (decode(S, in.rva, &d) && (d.in.mnemonic == ZYDIS_MNEMONIC_SUB || d.in.mnemonic == ZYDIS_MNEMONIC_ADD) &&
-                     d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4 &&
-                     d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
-                sp += (i32)(d.in.mnemonic == ZYDIS_MNEMONIC_SUB ? -d.op[1].imm.value.s : d.op[1].imm.value.s);
-            else sp = SP_UNKNOWN;
+            sp = sp_step(S, j, sp);
         }
     }
     return false;
@@ -255,13 +297,29 @@ bool sp_chain(const Scan* S, u32 ii, SpChain* c) {
 
 // The stack pointer before instruction ii relative to the entry, SP_UNKNOWN.
 i32 sp_at(const Scan* S, u32 ii) {
-    SpChain* c = (SpChain*)malloc(sizeof(SpChain));
-    const i32 sp = c && sp_chain(S, ii, c) ? c->sp[c->n - 1] : SP_UNKNOWN;
-    free(c);
-    return sp;
+    const Analysis* a = S->a;
+    if (ii >= a->insn_count || !S->preds) return SP_UNKNOWN;
+    const u32 f = a->blocks[a->insns[ii].block].func;
+    if (f >= a->func_count) return SP_UNKNOWN;
+    u32 blocks[128], nb = 0;
+    for (u32 blk = a->insns[ii].block;; blk = fwd_pred(S, blk)) {
+        if (blk >= a->block_count || nb == ARRAY_COUNT(blocks)) return SP_UNKNOWN;
+        blocks[nb++] = blk;
+        if (a->blocks[blk].start == a->funcs[f].start) break;
+    }
+    i32 sp = 0;
+    for (u32 k = nb; k-- > 0;) {
+        const Block& b = a->blocks[blocks[k]];
+        for (u32 j = b.first_insn; j < b.first_insn + b.insn_count; ++j) {
+            if (j == ii) return sp;
+            sp = sp_step(S, j, sp);
+            if (sp == SP_UNKNOWN) return SP_UNKNOWN;
+        }
+    }
+    return SP_UNKNOWN;
 }
 
-// The value of a memory operand used as a source: a global (rva), an x86 frame argument or a stack slot.
+// The value of a memory operand used as a source: a global (rva), an x86 frame argument or a stack / struct slot.
 Val mem_value(const Scan* S, const Insn& in, const ZydisDecodedOperand& o, u32 depth) {
     if (o.type != ZYDIS_OPERAND_TYPE_MEMORY) return UNK;
     const u8 base = gpr_of(S, o.mem.base);
@@ -278,14 +336,14 @@ Val mem_value(const Scan* S, const Insn& in, const ZydisDecodedOperand& o, u32 d
         const i32 sp = sp_at(S, ii);
         if (sp != SP_UNKNOWN) {
             const i64 off = sp + o.mem.disp.value;
-            const Val v = stack_load(S, ii, BASE_ENTRY_SP, off, depth + 1, false);
+            const Val v = slot_load(S, ii, BASE_ENTRY_SP, off, depth + 1, false);
             const i64 ps = S->x64 ? 8 : 4;
             if (v.kind == V_UNK && off >= ps && !(off % ps) && !S->sysv) return Val{ V_ARG, (u32)(off / ps - 1), 0 };
             return v;
         }
     }
-    if (frame_base(S, base) && o.mem.index == ZYDIS_REGISTER_NONE)
-        return stack_load(S, ii, base, o.mem.disp.value, depth + 1, false);
+    if (base != 0xFF && base != 4 && o.mem.index == ZYDIS_REGISTER_NONE)
+        return slot_load(S, ii, base, o.mem.disp.value, depth + 1, false);
     return UNK;
 }
 
@@ -371,7 +429,7 @@ Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0, ArgReg* from = nullptr
         const u8 r = arg_reg(S, k);
         if (from && r != 0xFF) *from = ArgReg{ ci, r };
         if (r != 0xFF) return reg_value(S, ci, r, depth);
-        return S->sysv || k < 4 ? UNK : stack_load(S, ci, 4, 0x20 + 8 * (i64)(k - 4), depth + 1, true);   // past the home space
+        return S->sysv || k < 4 ? UNK : slot_load(S, ci, 4, 0x20 + 8 * (i64)(k - 4), depth + 1, true);   // past the home space
     }
     // x86 (cdecl / stdcall): the pushes in front of the call, nearest first; or `mov [esp + 4k], x`.
     const Analysis* a = S->a;
@@ -430,27 +488,165 @@ Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0, ArgReg* from = nullptr
     return UNK;
 }
 
-u8 target_kind(const Scan* S, Rva rva);
+u8 target_kind(const Scan* S, Rva rva, const char** lib = nullptr);
 
-// What the stack slot [base + disp] holds before instruction `ii`: the value last stored there, or the handle a
-// GetModuleHandleEx call wrote through `&slot`. `outgoing`: a stack argument of the call at ii, so stored after the
-// call before it.
-Val stack_load(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, bool outgoing) {
+bool is_xmm_move(u16 m) {
+    return m == ZYDIS_MNEMONIC_MOVAPS || m == ZYDIS_MNEMONIC_MOVUPS || m == ZYDIS_MNEMONIC_MOVDQA || m == ZYDIS_MNEMONIC_MOVDQU ||
+           m == ZYDIS_MNEMONIC_VMOVAPS || m == ZYDIS_MNEMONIC_VMOVUPS || m == ZYDIS_MNEMONIC_VMOVDQA || m == ZYDIS_MNEMONIC_VMOVDQU;
+}
+
+bool is_xmm_zero(const Dec& d, ZydisRegister xr) {
+    const u16 m = d.in.mnemonic;
+    if ((m == ZYDIS_MNEMONIC_XORPS || m == ZYDIS_MNEMONIC_XORPD || m == ZYDIS_MNEMONIC_PXOR) && d.in.operand_count_visible >= 2)
+        return d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+               d.op[0].reg.value == xr && d.op[1].reg.value == xr;
+    if ((m == ZYDIS_MNEMONIC_VXORPS || m == ZYDIS_MNEMONIC_VXORPD || m == ZYDIS_MNEMONIC_VPXOR) && d.in.operand_count_visible >= 3)
+        return d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+               d.op[2].type == ZYDIS_OPERAND_TYPE_REGISTER && d.op[0].reg.value == xr && d.op[1].reg.value == d.op[2].reg.value;
+    return false;
+}
+
+// Value written by an XMM store `[base + disp], xr` at instruction `j`: zero-init (xorps/pxor) or 16-byte copy
+// (at_offset_0: `movups xmm0, [rcx]; movaps [rsp+20h], xmm0` -> V_ARG(0) or chained stack slot).
+Val xmm_store_val(const Scan* S, u32 j, ZydisRegister xr, bool at_offset_0, u32 depth) {
+    if (depth + 1 >= MAX_DEPTH || ZydisRegisterGetClass(xr) != ZYDIS_REGCLASS_XMM) return UNK;
+    const Analysis* a = S->a;
+    const Block& b = a->blocks[a->insns[j].block];
+    const bool clobbered_by_call = !S->x64 || S->sysv || ZydisRegisterGetId(xr) < 6;
+    for (u32 k = j, n = 0; k > b.first_insn && n < 24; ++n) {
+        --k;
+        const Insn& in = a->insns[k];
+        if (is_call(in.flow)) {
+            if (clobbered_by_call) return UNK;
+            continue;
+        }
+        Dec d;
+        if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2) continue;
+        if (d.op[0].type != ZYDIS_OPERAND_TYPE_REGISTER || d.op[0].reg.value != xr) continue;
+        if (is_xmm_zero(d, xr)) return Val{ V_CONST, 0, 0 };
+        if (at_offset_0 && is_xmm_move(d.in.mnemonic) && d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+            d.op[1].mem.index == ZYDIS_REGISTER_NONE) {
+            const u8 sb = gpr_of(S, d.op[1].mem.base);
+            const i64 sdisp = d.op[1].mem.disp.value;
+            if (sb == 4) {
+                const i32 sp = sp_at(S, k);
+                return sp != SP_UNKNOWN ? slot_load(S, k, BASE_ENTRY_SP, sp + sdisp, depth + 1, false) : UNK;
+            }
+            if (sb != 0xFF && sdisp == 0) {
+                const Val sv = reg_value(S, k, sb, depth + 1);
+                if (sv.kind == V_ARG) return sv;
+                if (sv.kind == V_FRAME) return slot_load(S, k, (u8)sv.x, (i64)sv.c, depth + 1, false);
+            }
+            if (sb != 0xFF) return slot_load(S, k, sb, sdisp, depth + 1, false);
+        }
+        return UNK;
+    }
+    return UNK;
+}
+
+// Small constructor / setter (`<= 24` insns) that stores V_ARG(k) or 0 into `[arg0 + off]` and nothing else there.
+bool tiny_field_setter(const Scan* S, Rva callee, i64 off, Val* val_out) {
+    const Analysis* a = S->a;
+    const u32 f = an_func_at(a, callee);
+    if (f >= a->func_count || a->funcs[f].insn_count > 24 || a->funcs[f].block_count > 4) return false;
+    const Func& fn = a->funcs[f];
+    bool found = false;
+    Val res = UNK;
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 k = blk.first_insn; k < blk.first_insn + blk.insn_count; ++k) {
+            const Insn& in = a->insns[k];
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops) || ops.mem_base == 0xFF || ops.mem_index != 0xFF) continue;
+            const bool exact = ops.mem_disp == off;
+            const bool xmm_cover = ops.store_src == 0xFF && ops.mem_disp <= off && off < ops.mem_disp + 16;
+            if (!exact && !xmm_cover) continue;
+            Dec d;
+            if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2 || d.op[0].type != ZYDIS_OPERAND_TYPE_MEMORY ||
+                !(d.op[0].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
+                continue;
+            if (!exact && !(d.op[0].size == 128 && is_xmm_move(d.in.mnemonic))) continue;
+            const Val bv = reg_value(S, k, ops.mem_base, 0);
+            if (bv.kind != V_ARG || bv.x != 0) continue;
+            Val sv = UNK;
+            if (ops.store_src != 0xFF) sv = reg_value(S, k, ops.store_src, 0);
+            else if (d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                sv = Val{ V_CONST, 0, d.op[1].imm.value.u & (d.op[0].size >= 64 ? ~0ull : 0xFFFFFFFFull) };
+            else if (is_xmm_move(d.in.mnemonic) && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER)
+                sv = xmm_store_val(S, k, d.op[1].reg.value, exact, 0);
+            if (sv.kind != V_ARG && !(sv.kind == V_CONST && !sv.c)) return false;
+            if (found && (res.kind != sv.kind || res.x != sv.x || res.c != sv.c)) return false;
+            res = sv;
+            found = true;
+        }
+    }
+    if (found) *val_out = res;
+    return found;
+}
+
+bool direct_flow(const Analysis* a, const Insn& in);
+
+// Does the call at `j` write slot `[base + disp]`? 0 = no, 1 = writes *out_val, 2 = tiny setter writing arg *setter_arg.
+u8 slot_call_write(const Scan* S, u32 j, u8 base, i64 disp, Val* out_val, u32* setter_arg) {
+    const Insn& in = S->a->insns[j];
+    const u8 k = target_kind(S, in.target);
+    if (k == RK_MODEX_A || k == RK_MODEX_W) {
+        const Val out = call_arg(S, j, 2, MAX_DEPTH - 1);
+        if (out.kind == V_FRAME && out.x == base && (i64)out.c == disp) { *out_val = Val{ V_OUT, j, 0 }; return 1; }
+        return 0;
+    }
+    if (in.target != RVA_NONE && direct_flow(S->a, in)) {
+        if (const ModWrapper* mw = mod_wrapper_at(S, in.target); mw && mw->out_arg != 0xFF) {
+            const Val out = call_arg(S, j, mw->out_arg, MAX_DEPTH - 1);
+            if (out.kind == V_FRAME && out.x == base && (i64)out.c + mw->out_off == disp) { *out_val = Val{ V_OUT, j, 0 }; return 1; }
+            if (base < 16 && out.kind == V_ARG && mw->out_off == disp) {
+                const Val bv = reg_value(S, j, base, MAX_DEPTH - 1);
+                if (bv.kind == V_ARG && bv.x == out.x) { *out_val = Val{ V_OUT, j, 0 }; return 1; }
+            }
+            return 0;
+        }
+        if (S->x64 && (base == BASE_ENTRY_SP || frame_base(S, base))) {
+            const Val out = call_arg(S, j, 0, MAX_DEPTH - 1);
+            if (out.kind == V_FRAME && out.x == base) {
+                const i64 off = disp - (i64)out.c;
+                Val sv = UNK;
+                if (off >= 0 && off <= 32 && tiny_field_setter(S, in.target, off, &sv)) {
+                    if (sv.kind == V_CONST) { *out_val = sv; return 1; }
+                    if (sv.kind == V_ARG) { *setter_arg = sv.x; return 2; }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+bool same_base_alias(const Scan* S, u32 j, u8 b1, u8 b2) {
+    if (b1 >= 16 || b2 >= 16 || b1 == b2) return false;
+    const Val v1 = reg_value(S, j, b1, MAX_DEPTH - 1);
+    if (v1.kind != V_ARG && v1.kind != V_FRAME) return false;
+    const Val v2 = reg_value(S, j, b2, MAX_DEPTH - 1);
+    return v1.kind == v2.kind && v1.x == v2.x && v1.c == v2.c;
+}
+
+// What the stack or struct slot [base + disp] holds before instruction `ii`: the value last stored there, or the
+// handle a GetModuleHandleEx / out-field ModWrapper call wrote through `&slot`. `outgoing`: a stack argument of the
+// call at ii, so stored after the call before it.
+Val slot_load(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, bool outgoing) {
     const Analysis* a = S->a;
     if (depth + 1 >= MAX_DEPTH || ii >= a->insn_count) return UNK;
-    if (base == BASE_ENTRY_SP) {                // offset from the entry stack pointer: along the chain from the entry
+    if (!S->x64 && base == BASE_ENTRY_SP) {     // x86: esp moves with pushes, follow the single-pred chain
         SpChain* c = (SpChain*)malloc(sizeof(SpChain));
         Val r = UNK;
-        const i64 ps = S->x64 ? 8 : 4;
+        const i64 ps = 4;
         for (u32 k = c && sp_chain(S, ii, c) ? c->n - 1 : 0, n = 0; k-- > 0 && ++n <= MAX_STACK_INSNS;) {
             const u32 j = c->insn[k];
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
                 if (outgoing) break;
-                const u8 kd = target_kind(S, in.target);
-                if (kd != RK_MODEX_A && kd != RK_MODEX_W) continue;
-                const Val out = call_arg(S, j, 2, MAX_DEPTH - 1);
-                if (out.kind == V_FRAME && out.x == BASE_ENTRY_SP && (i64)out.c == disp) { r = Val{ V_OUT, j, 0 }; break; }
+                u32 sa = 0;
+                const u8 cw = slot_call_write(S, j, BASE_ENTRY_SP, disp, &r, &sa);
+                if (cw == 1) break;
+                if (cw == 2) { r = call_arg(S, j, sa, depth + 1); break; }
                 continue;
             }
             X86RegOps ops;
@@ -482,25 +678,61 @@ Val stack_load(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, bool outgoin
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
                 if (outgoing) return UNK;
-                const u8 k = target_kind(S, in.target);
-                if (k != RK_MODEX_A && k != RK_MODEX_W) continue;
-                const Val out = call_arg(S, j, 2, MAX_DEPTH - 1);       // the last level: no further slots from here
-                if (out.kind == V_FRAME && out.x == base && (i64)out.c == disp) return Val{ V_OUT, j, 0 };
+                Val r = UNK;
+                u32 sa = 0;
+                const u8 cw = slot_call_write(S, j, base, disp, &r, &sa);
+                if (cw == 1) return r;
+                if (cw == 2) return call_arg(S, j, sa, depth + 1);
+                if (base < 16 && (caller_saved(S) & (1u << base))) return UNK;
                 continue;
             }
             X86RegOps ops;
             if (!reg_ops(S, in, &ops)) return UNK;
-            if (ops.mem_base == base && ops.mem_index == 0xFF && ops.mem_disp == disp) {
-                if (ops.store_src != 0xFF) return reg_value(S, j, ops.store_src, depth + 1);
-                Dec d;
-                if (!decode(S, in.rva, &d)) return UNK;
-                if (d.in.operand_count_visible && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                    (d.op[0].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
-                    return UNK;                                         // and [slot], 0
+            if (ops.mem_index == 0xFF && ops.mem_base != 0xFF) {
+                i64 store_disp = 0;
+                bool base_match = false;
+                if (base == BASE_ENTRY_SP && ops.mem_base == 4) {
+                    const i32 sp = sp_at(S, j);
+                    if (sp != SP_UNKNOWN) { store_disp = sp + ops.mem_disp; base_match = true; }
+                } else if (base < 16 && (ops.mem_base == base ||
+                           ((ops.mem_disp == disp || (ops.store_src == 0xFF && ops.mem_disp <= disp && disp < ops.mem_disp + 16)) &&
+                            same_base_alias(S, j, base, ops.mem_base)))) {
+                    store_disp = ops.mem_disp;
+                    base_match = true;
+                }
+                if (base_match) {
+                    if (store_disp == disp && ops.store_src != 0xFF) return reg_value(S, j, ops.store_src, depth + 1);
+                    if (store_disp == disp || (ops.store_src == 0xFF && store_disp <= disp && disp < store_disp + 16)) {
+                        Dec d;
+                        if (decode(S, in.rva, &d) && d.in.operand_count_visible >= 2 &&
+                            d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY && (d.op[0].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) {
+                            if (store_disp == disp && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                                return Val{ V_CONST, 0, d.op[1].imm.value.u & (d.op[0].size >= 64 ? ~0ull : 0xFFFFFFFFull) };
+                            if (d.op[0].size == 128 && is_xmm_move(d.in.mnemonic) && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER)
+                                return xmm_store_val(S, j, d.op[1].reg.value, store_disp == disp, depth);
+                            if (store_disp == disp) return UNK;
+                        }
+                    }
+                } else if (base == BASE_ENTRY_SP && ops.store_src != 0xFF && ops.mem_base != 4) {
+                    const Val bv = reg_value(S, j, ops.mem_base, MAX_DEPTH - 1);
+                    if (bv.kind == V_FRAME && bv.x == BASE_ENTRY_SP && (i64)bv.c + ops.mem_disp == disp)
+                        return reg_value(S, j, ops.store_src, depth + 1);
+                }
             }
-            if (ops.written & (1u << base)) return UNK;
+            if (base < 16 && (ops.written & (1u << base))) {
+                const Val bv = written_value(S, j, base, depth + 1);
+                if (bv.kind == V_ARG) return Val{ V_ARG_FIELD, bv.x, (u64)disp };
+                if (bv.kind == V_FRAME) return slot_load(S, j, (u8)bv.x, (i64)bv.c + disp, depth + 1, false);
+                return UNK;
+            }
         }
-        if (b.func < a->func_count && b.start == a->funcs[b.func].start) return UNK;
+        if (b.func < a->func_count && b.start == a->funcs[b.func].start) {
+            if (S->x64 && base < 16) {
+                const u32 k = reg_arg_index(S, base);
+                if (k != NONE) return Val{ V_ARG_FIELD, k, (u64)disp };
+            }
+            return UNK;
+        }
         const u32 p = S->preds ? S->preds[blk] : NONE;
         if (p >= a->block_count) return UNK;
         blk = p;
@@ -620,6 +852,12 @@ const Resolver* wrapper_at(const Scan* S, Rva func) {
     return nullptr;
 }
 
+const ModWrapper* mod_wrapper_at(const Scan* S, Rva func) {
+    for (u32 i = 0; i < S->mod_wrappers.count; ++i)
+        if (S->mod_wrappers.data[i].func == func) return &S->mod_wrappers.data[i];
+    return nullptr;
+}
+
 // `call reg` / `jmp reg` (FF /2 or /4 with a register operand) by its bytes: the memory forms (`call [rax+8]`) skip
 // the full decode.
 bool reg_form(const Scan* S, const Insn& in) {
@@ -679,9 +917,12 @@ void build_targets(Scan* S) {
     }
 }
 
-u8 target_kind(const Scan* S, Rva rva) {
+u8 target_kind(const Scan* S, Rva rva, const char** lib) {
     for (u32 i = 0; rva != RVA_NONE && i < S->targets.count; ++i)
-        if (S->targets.data[i].rva == rva) return S->targets.data[i].kind;
+        if (S->targets.data[i].rva == rva) {
+            if (lib) *lib = S->targets.data[i].lib;
+            return S->targets.data[i].kind;
+        }
     return RK_NONE;
 }
 
@@ -692,36 +933,40 @@ u8 target_args(const Scan* S, Rva rva) {
     return 0;
 }
 
-u8 ptr_site_kind(const Scan* S, Rva site) {
+u8 ptr_site_kind(const Scan* S, Rva site, const char** lib = nullptr) {
     for (u32 i = 0; i < S->ptr_sites.count; ++i)
-        if (S->ptr_sites.data[i].rva == site) return S->ptr_sites.data[i].kind;
+        if (S->ptr_sites.data[i].rva == site) {
+            if (lib) *lib = S->ptr_sites.data[i].lib;
+            return S->ptr_sites.data[i].kind;
+        }
     return RK_NONE;
 }
 
 // A resolver in a register: loaded from its slot, or the result of the call that looked it up.
-u8 value_kind(const Scan* S, const Val& v) {
-    if (v.kind == V_LOAD) return target_kind(S, v.x);
-    if (v.kind == V_RET && S->ptr_sites.count) return ptr_site_kind(S, S->a->insns[v.x].rva);
+u8 value_kind(const Scan* S, const Val& v, const char** lib = nullptr) {
+    if (v.kind == V_LOAD) return target_kind(S, v.x, lib);
+    if (v.kind == V_RET && S->ptr_sites.count) return ptr_site_kind(S, S->a->insns[v.x].rva, lib);
     return RK_NONE;
 }
 
 // What the call / jump at insn `i` goes to: an import resolver or a wrapper (*w).
-u8 callee_kind(const Scan* S, u32 i, const Resolver** w) {
+u8 callee_kind(const Scan* S, u32 i, const Resolver** w, const char** glib = nullptr) {
     const Analysis* a = S->a;
     const Insn& in = a->insns[i];
     *w = nullptr;
+    if (glib) *glib = nullptr;
     if (S->ptr_sites.count && (in.flow == FLOW_CALL_IND || in.flow == FLOW_JMP_IND)) {
-        if (u8 k = ptr_site_kind(S, in.rva)) return k;
-        if (guard_dispatch(S, in)) return value_kind(S, reg_value(S, i, 0, 0));       // CFG: target in rax
+        if (u8 k = ptr_site_kind(S, in.rva, glib)) return k;
+        if (guard_dispatch(S, in)) return value_kind(S, reg_value(S, i, 0, 0), glib);  // CFG: target in rax
     }
     if (in.target != RVA_NONE) {
-        if (u8 k = target_kind(S, in.target)) return k;                        // call [slot] / thunk / stub
+        if (u8 k = target_kind(S, in.target, glib)) return k;                   // call [slot] / thunk / stub
         if (S->resolvers.count && direct_flow(a, in) && (*w = wrapper_at(S, in.target)) != nullptr) return (*w)->kind;
         return RK_NONE;
     }
     if ((in.flow == FLOW_CALL_IND || in.flow == FLOW_JMP_IND) && reg_form(S, in)) {   // mov rsi, [__imp_X]; call rsi
         X86RegOps ops;
-        if (reg_ops(S, in, &ops) && ops.call_reg != 0xFF) return value_kind(S, reg_value(S, i, ops.call_reg, 0));
+        if (reg_ops(S, in, &ops) && ops.call_reg != 0xFF) return value_kind(S, reg_value(S, i, ops.call_reg, 0), glib);
     }
     return RK_NONE;
 }
@@ -753,6 +998,16 @@ const char* base_name(const char* s) {
 bool any_str(const Scan* S, const Val& v, char* out, u32 cap) {
     const Rva r = val_ptr(S, v, false);
     return read_str(S, r, true, out, cap) || read_str(S, r, false, out, cap);
+}
+
+// Like any_str, also unwrapping a stack string_view (`{ptr, len}` stored at V_FRAME).
+bool any_str_at(const Scan* S, u32 ci, const Val& v, char* out, u32 cap) {
+    if (any_str(S, v, out, cap)) return true;
+    if (v.kind == V_FRAME) {
+        const Val sv = slot_load(S, ci, (u8)v.x, (i64)v.c, 0, false);
+        if (any_str(S, sv, out, cap)) return true;
+    }
+    return false;
 }
 
 bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level);
@@ -788,14 +1043,23 @@ bool format_name(Scan* S, u32 ci, const char* fmt, u32 f, const Val* arg, u32 n,
 
 // File-name part of the path a call before `ci` built in the stack buffer `buf`: a printf-like call whose format ends
 // in the name ("%s\\%s.dll" + "tier0"), or a copy / conversion / append of a constant (PathAppendW(buf, L"x.dll"),
-// MultiByteToWideChar(.., "tier0", -1, buf, ..)). Calls without a usable string (length, exists, logging) are skipped.
+// MultiByteToWideChar(.., "tier0", -1, buf, ..), std::wstring(&buf, &wstring_view)). Calls without a usable string
+// (length, exists, logging) are skipped. Walks predecessors via BFS so joins (e.g. libc++ SSO) don't block it.
 bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level) {
     const Analysis* a = S->a;
-    u32 blk = a->insns[ci].block;
-    u32 j = ci, insns = 0;
-    for (u32 hop = 0; hop < MAX_BACK_BLOCKS && blk < a->block_count; ++hop) {
-        const Block& b = a->blocks[blk];
-        while (j > b.first_insn) {
+    const u32 f = a->blocks[a->insns[ci].block].func;
+    if (f >= a->func_count) return false;
+    const Func& fn = a->funcs[f];
+    struct Item { u32 blk, end; };
+    Item work[32];
+    u32 seen[32];
+    u32 head = 0, tail = 0, nseen = 0, insns = 0;
+    work[tail++] = Item{ a->insns[ci].block, ci };
+    seen[nseen++] = a->insns[ci].block;
+    while (head < tail) {
+        const Item it = work[head++];
+        const Block& b = a->blocks[it.blk];
+        for (u32 j = it.end; j > b.first_insn;) {
             --j;
             if (++insns > MAX_STACK_INSNS) return false;
             if (!is_call(a->insns[j].flow)) continue;
@@ -807,14 +1071,18 @@ bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level) 
                 if (at == NONE && arg[k].kind == V_FRAME && arg[k].x == buf.x && arg[k].c == buf.c) at = k;
             }
             if (at == NONE) continue;
-            for (u32 f = 0; f < 6; ++f) {
+            for (u32 f2 = 0; f2 < 6; ++f2) {
                 char s[MAX_NAME];
-                if (f == at || !any_str(S, arg[f], s, sizeof(s))) continue;
-                if (strchr(s, '%')) {
-                    if (f < at) break;                                  // log("... %s", buf) only reads it
-                    return format_name(S, j, s, f, arg, ARRAY_COUNT(arg), out, cap, level);
-                }
+                if (f2 == at || !any_str_at(S, j, arg[f2], s, sizeof(s))) continue;
                 const char* n = base_name(s);
+                if (strchr(s, '%')) {
+                    if (strchr(n, '%')) {
+                        if (f2 < at) break;                             // log("... %s", buf) only reads it
+                        return format_name(S, j, s, f2, arg, ARRAY_COUNT(arg), out, cap, level);
+                    }
+                    // Environment variable prefix (`%SystemRoot%\system32\avrt.dll`): base_name has no '%'.
+                    if (f2 < at && !strstr(s, "%\\") && !strstr(s, "%/")) break;
+                }
                 u32 k = 0;
                 while (n[k] && file_char(n[k])) ++k;
                 if (!k || n[k] || n[0] == '.' || k >= cap) continue;
@@ -823,20 +1091,128 @@ bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level) 
                 return true;
             }
         }
-        if (b.func < a->func_count && b.start == a->funcs[b.func].start) return false;
-        const u32 p = S->preds ? S->preds[blk] : NONE;
-        if (p >= a->block_count) return false;
-        blk = p;
-        j = a->blocks[blk].first_insn + a->blocks[blk].insn_count;
+        if (b.start == fn.start) continue;
+        if (S->preds && S->preds[it.blk] < a->block_count) {
+            const u32 p = S->preds[it.blk];
+            bool dup = false;
+            for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
+            if (!dup && nseen < ARRAY_COUNT(seen) && tail < ARRAY_COUNT(work)) {
+                seen[nseen++] = p;
+                work[tail++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
+            }
+            continue;
+        }
+        for (u32 p = fn.first_block; p < fn.first_block + fn.block_count; ++p)
+            for (u32 e = 0; e < a->blocks[p].edge_count; ++e) {
+                if (a->edges[a->blocks[p].first_edge + e].to != it.blk) continue;
+                bool dup = false;
+                for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
+                if (dup || nseen == ARRAY_COUNT(seen) || tail == ARRAY_COUNT(work)) continue;
+                seen[nseen++] = p;
+                work[tail++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
+            }
     }
     return false;
 }
 
-// The library a load call names: a constant, NULL on GetModuleHandle* / dlopen (SELF_MOD), or a path built in a stack
-// buffer (that one only with a library extension: what the writing call does is inferred from its arguments).
+// True when `reg` was explicitly written in `ci`'s block after the preceding call (so it is a real argument of `ci`,
+// not an untouched caller register from function entry).
+bool arg_reg_written_before(const Scan* S, u32 ci, u8 reg) {
+    if (reg >= 16) return false;
+    const Analysis* a = S->a;
+    const Block& b = a->blocks[a->insns[ci].block];
+    for (u32 j = ci; j > b.first_insn;) {
+        --j;
+        const Insn& in = a->insns[j];
+        if (is_call(in.flow)) return false;
+        X86RegOps ops;
+        if (!reg_ops(S, in, &ops)) return false;
+        if (ops.written & (1u << reg)) return true;
+    }
+    return false;
+}
+
+// Function argument k that a call before `ci` copied / appended into the stack buffer `buf` (for ModWrapper
+// discovery, e.g. `FilePath::Append(sys_dir, arg0)` -> `LoadSystemLibraryHelper(&path)`).
+Val built_arg(Scan* S, u32 ci, const Val& buf, u32 level) {
+    if (level > 2 || buf.kind != V_FRAME) return UNK;
+    const Val direct = slot_load(S, ci, (u8)buf.x, (i64)buf.c, 0, false);
+    if (direct.kind == V_ARG) return direct;
+    const Analysis* a = S->a;
+    const u32 f = a->blocks[a->insns[ci].block].func;
+    if (f >= a->func_count) return UNK;
+    const Func& fn = a->funcs[f];
+    struct Item { u32 blk, end; };
+    Item work[32];
+    u32 seen[32];
+    u32 head = 0, tail = 0, nseen = 0, insns = 0;
+    work[tail++] = Item{ a->insns[ci].block, ci };
+    seen[nseen++] = a->insns[ci].block;
+    while (head < tail) {
+        const Item it = work[head++];
+        const Block& b = a->blocks[it.blk];
+        for (u32 j = it.end; j > b.first_insn;) {
+            --j;
+            if (++insns > MAX_STACK_INSNS) return UNK;
+            if (!is_call(a->insns[j].flow)) continue;
+            if (++S->path_calls > MAX_PATH_CALLS) return UNK;
+            Val arg[6];
+            u32 at = NONE;
+            for (u32 k = 0; k < ARRAY_COUNT(arg); ++k) {
+                arg[k] = call_arg(S, j, k);
+                if (at == NONE && arg[k].kind == V_FRAME && arg[k].x == buf.x && arg[k].c == buf.c) at = k;
+            }
+            if (at == NONE) continue;
+            for (u32 k = 0; k < ARRAY_COUNT(arg); ++k) {
+                if (k == at) continue;
+                if (arg[k].kind == V_ARG && (!S->x64 || k == 0 || arg_reg_written_before(S, j, arg_reg(S, k))))
+                    return arg[k];
+                if (arg[k].kind == V_FRAME) {
+                    const Val sv = slot_load(S, j, (u8)arg[k].x, (i64)arg[k].c, 0, false);
+                    if (sv.kind == V_ARG) return sv;
+                }
+            }
+            if (level < 2)
+                for (u32 k = 0; k < ARRAY_COUNT(arg); ++k) {
+                    if (k == at || arg[k].kind != V_FRAME) continue;
+                    if (arg[k].x == buf.x && arg[k].c == buf.c) continue;
+                    const Val sub = built_arg(S, j, arg[k], level + 1);
+                    if (sub.kind == V_ARG) return sub;
+                }
+        }
+        if (b.start == fn.start) continue;
+        if (S->preds && S->preds[it.blk] < a->block_count) {
+            const u32 p = S->preds[it.blk];
+            bool dup = false;
+            for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
+            if (!dup && nseen < ARRAY_COUNT(seen) && tail < ARRAY_COUNT(work)) {
+                seen[nseen++] = p;
+                work[tail++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
+            }
+            continue;
+        }
+        for (u32 p = fn.first_block; p < fn.first_block + fn.block_count; ++p)
+            for (u32 e = 0; e < a->blocks[p].edge_count; ++e) {
+                if (a->edges[a->blocks[p].first_edge + e].to != it.blk) continue;
+                bool dup = false;
+                for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
+                if (dup || nseen == ARRAY_COUNT(seen) || tail == ARRAY_COUNT(work)) continue;
+                seen[nseen++] = p;
+                work[tail++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
+            }
+    }
+    return UNK;
+}
+
+Val call_arg_joined(const Scan* S, u32 ci, u32 k, bool* saw_add2 = nullptr);
+
+// The library a load call names: a constant, NULL on GetModuleHandle* / dlopen (SELF_MOD), a stack string_view, or a
+// path built in a stack buffer (that one only with a library extension: what the writing call does is inferred).
 const char* lib_name(Scan* S, u32 ci, const Val& name, u8 kind) {
     if (name.kind == V_CONST && !name.c && is_null_self_kind(kind)) return SELF_MOD;
     if (name.kind != V_FRAME) return str_arg(S, name, is_wide_lib(kind));
+    const Val sv = slot_load(S, ci, (u8)name.x, (i64)name.c, 0, false);
+    if (const char* s = str_arg(S, sv, is_wide_lib(kind))) return s;
     char buf[MAX_NAME];
     if (!built_name(S, ci, name, buf, sizeof(buf), 0)) return nullptr;
     static const char* const ext[] = { ".dll", ".exe", ".so", ".dylib", ".ocx", ".drv", ".asi" };
@@ -846,11 +1222,49 @@ const char* lib_name(Scan* S, u32 ci, const Val& name, u8 kind) {
     return ok ? keep(S, buf) : nullptr;
 }
 
+u8 kind_of_mod_mode(u8 mode) {
+    if (mode == MOD_MOD_W) return RK_MOD_W;
+    if (mode == MOD_MOD_A) return RK_MOD_A;
+    if (mode == MOD_LIB_W) return RK_LOADLIB_W;
+    return RK_LOADLIB_A;
+}
+
 // GetModuleHandleEx: the name is the second argument (an address inside the module with ..._FLAG_FROM_ADDRESS).
-const char* modex_lib(Scan* S, u32 ci, u8 kind) {
+const char* modex_lib(Scan* S, u32 ci, u8 kind, u32* arg = nullptr, u8* lib_mode = nullptr) {
     const Val flags = call_arg(S, ci, 0);
     if (flags.kind == V_CONST && (flags.c & 4)) return nullptr;
-    return lib_name(S, ci, call_arg(S, ci, 1), kind);
+    const Val name = call_arg_joined(S, ci, 1);
+    if (const char* l = lib_name(S, ci, name, kind)) return l;
+    if (arg && lib_mode) {
+        if (name.kind == V_ARG) {
+            *arg = name.x;
+            *lib_mode = is_wide_lib(kind) ? (u8)MOD_MOD_W : (u8)MOD_MOD_A;
+            return nullptr;
+        }
+        if (name.kind == V_FRAME) {
+            const Val ba = built_arg(S, ci, name, 0);
+            if (ba.kind == V_ARG) {
+                *arg = ba.x;
+                *lib_mode = is_wide_lib(kind) ? (u8)MOD_MOD_W : (u8)MOD_MOD_A;
+                return nullptr;
+            }
+        }
+    }
+    return nullptr;
+}
+
+const char* mod_wrapper_lib(Scan* S, u32 ci, const ModWrapper* mw, u32* arg = nullptr, u8* lib_mode = nullptr) {
+    if (mw->mod_mode == MOD_FIXED) return mw->lib;
+    const Val name = call_arg_joined(S, ci, mw->name_arg);
+    if (const char* l = lib_name(S, ci, name, kind_of_mod_mode(mw->mod_mode))) return l;
+    if (arg && lib_mode) {
+        if (name.kind == V_ARG) { *arg = name.x; *lib_mode = mw->mod_mode; return nullptr; }
+        if (name.kind == V_FRAME) {
+            const Val ba = built_arg(S, ci, name, 0);
+            if (ba.kind == V_ARG) { *arg = ba.x; *lib_mode = mw->mod_mode; return nullptr; }
+        }
+    }
+    return nullptr;
 }
 
 // Library behind a module handle value; *arg = the function argument it comes from (wrappers), else NONE.
@@ -863,19 +1277,34 @@ const char* module_lib(Scan* S, const Val& v, u32* arg, u8* lib_mode) {
         *lib_mode = MOD_ARG;
         return nullptr;
     }
-    if (v.kind == V_OUT) return modex_lib(S, v.x, target_kind(S, S->a->insns[v.x].target));
-    if (v.kind != V_RET) return nullptr;
-    const Resolver* w;
-    const u8 k = callee_kind(S, v.x, &w);
-    if (w || !is_lib_kind(k)) return nullptr;
-    const Val name = call_arg(S, v.x, 0);
-    if (name.kind == V_ARG) {
-        *arg = name.x;
-        *lib_mode = is_null_self_kind(k) ? (is_wide_lib(k) ? (u8)MOD_MOD_W : (u8)MOD_MOD_A)
-                                         : (is_wide_lib(k) ? (u8)MOD_LIB_W : (u8)MOD_LIB_A);
+    if (v.kind == V_OUT) {
+        const Insn& in = S->a->insns[v.x];
+        const u8 k = target_kind(S, in.target);
+        if (is_modex_kind(k)) return modex_lib(S, v.x, k, arg, lib_mode);
+        if (in.target != RVA_NONE && direct_flow(S->a, in))
+            if (const ModWrapper* mw = mod_wrapper_at(S, in.target)) return mod_wrapper_lib(S, v.x, mw, arg, lib_mode);
         return nullptr;
     }
-    return lib_name(S, v.x, name, k);
+    if (v.kind != V_RET) return nullptr;
+    const Insn& in = S->a->insns[v.x];
+    const Resolver* w;
+    const u8 k = callee_kind(S, v.x, &w);
+    if (!w && is_lib_kind(k)) {
+        const Val name = call_arg_joined(S, v.x, 0);
+        if (const char* l = lib_name(S, v.x, name, k)) return l;
+        const u8 mm = is_null_self_kind(k) ? (is_wide_lib(k) ? (u8)MOD_MOD_W : (u8)MOD_MOD_A)
+                                           : (is_wide_lib(k) ? (u8)MOD_LIB_W : (u8)MOD_LIB_A);
+        if (name.kind == V_ARG) { *arg = name.x; *lib_mode = mm; return nullptr; }
+        if (name.kind == V_FRAME) {
+            const Val ba = built_arg(S, v.x, name, 0);
+            if (ba.kind == V_ARG) { *arg = ba.x; *lib_mode = mm; return nullptr; }
+        }
+        return nullptr;
+    }
+    if (in.target != RVA_NONE && direct_flow(S->a, in))
+        if (const ModWrapper* mw = mod_wrapper_at(S, in.target); mw && mw->out_arg == 0xFF)
+            return mod_wrapper_lib(S, v.x, mw, arg, lib_mode);
+    return nullptr;
 }
 
 // ---- forward tracking of a call's result -----------------------------------------------------------------
@@ -945,7 +1374,7 @@ bool take_site(Scan* S, u32 i) {
 void add_module_site(Scan* S, u32 i, u8 kind) {
     if (!take_site(S, i)) return;
     const bool modex = is_modex_kind(kind);
-    const char* lib = modex ? modex_lib(S, i, kind) : lib_name(S, i, call_arg(S, i, 0), kind);
+    const char* lib = modex ? modex_lib(S, i, kind) : lib_name(S, i, call_arg_joined(S, i, 0), kind);
     if (!lib) return;
     Rva slot = RVA_NONE, use = RVA_NONE;
     if (modex) {                                // the handle goes to &global
@@ -966,37 +1395,74 @@ void add_module_site(Scan* S, u32 i, u8 kind) {
     vec_push(&S->out, d);
 }
 
-const char* joined_module(Scan* S, u32 ii, u8 reg);
+void add_mod_wrapper_site(Scan* S, u32 i, const ModWrapper* mw) {
+    if (mw->out_arg != 0xFF) return;
+    const char* lib = mod_wrapper_lib(S, i, mw);
+    if (!lib) return;
+    Rva slot = RVA_NONE, use = RVA_NONE;
+    track_result(S, i, &slot, &use);
+    if (slot != RVA_NONE) vec_push(&S->mods, ModGlobal{ slot, lib });
+    if (lib == SELF_MOD || mw->mod_mode == MOD_FIXED || !take_site(S, i)) return;
+    DynImport d = {};
+    d.site = S->a->insns[i].rva;
+    d.slot = slot;
+    d.use = RVA_NONE;
+    d.func = func_of(S->a, i);
+    d.lib = lib;
+    d.kind = DI_MODULE;
+    vec_push(&S->out, d);
+}
+
+const char* joined_module(Scan* S, u32 ii, u8 reg, u32* marg_out = nullptr, u8* mmode_out = nullptr);
+Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2 = nullptr);
+const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off);
 
 // A GetProcAddress / dlsym call (or a wrapper's): a record, and a new wrapper when the name is an argument or the
 // function hands the result to its callers (`return GetProcAddress(h, "X")`, also as a tail jump).
-void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
+void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const char* glib = nullptr) {
     const Analysis* a = S->a;
     const Insn& in = a->insns[i];
     if (!take_site(S, i)) return;
     const bool getter = kind == RK_GETTER || kind == RK_GETTER1;
-    const Val name = w && w->name_mode != NAME_ARG ? UNK : call_arg(S, i, w ? w->name_arg : kind == RK_GETTER1 ? 0 : 1);
+    ArgReg name_from;
+    Val name = w && w->name_mode != NAME_ARG ? UNK : call_arg(S, i, w ? w->name_arg : kind == RK_GETTER1 ? 0 : 1, 0, &name_from);
+    bool name_joined = false, strip_colons = false;
+    if (name.kind == V_UNK && (!w || w->name_mode == NAME_ARG) && name_from.at != NONE) {
+        const Val jn = joined_val(S, name_from.at, name_from.reg, &strip_colons);
+        if (jn.kind != V_UNK) { name = jn; name_joined = true; }
+    }
+    const u32 f = func_of(a, i);
     u32 marg = NONE;
     u8 mmode = MOD_NONE;
     const char* lib = nullptr;
     if (w) {
         if (w->mod_mode == MOD_FIXED) lib = w->lib;
-        else if (w->mod_mode == MOD_ARG) lib = module_lib(S, call_arg(S, i, w->mod_arg), &marg, &mmode);
-        else if (w->mod_mode == MOD_LIB_A || w->mod_mode == MOD_LIB_W || w->mod_mode == MOD_MOD_A || w->mod_mode == MOD_MOD_W) {
-            const Val v = call_arg(S, i, w->mod_arg);
+        else if (w->mod_mode == MOD_ARG) {
+            ArgReg mfrom;
+            const Val mv = call_arg(S, i, w->mod_arg, 0, &mfrom);
+            lib = module_lib(S, mv, &marg, &mmode);
+            if (!lib && mmode == MOD_NONE && (mv.kind == V_UNK || mv.kind == V_ARG_FIELD) && mfrom.at != NONE)
+                lib = joined_module(S, mfrom.at, mfrom.reg, &marg, &mmode);
+        } else if (w->mod_mode == MOD_LIB_A || w->mod_mode == MOD_LIB_W || w->mod_mode == MOD_MOD_A || w->mod_mode == MOD_MOD_W) {
+            const Val v = call_arg_joined(S, i, w->mod_arg);
             if (v.kind == V_ARG) { marg = v.x; mmode = w->mod_mode; }
             else if ((w->mod_mode == MOD_MOD_A || w->mod_mode == MOD_MOD_W) && v.kind == V_CONST && !v.c) lib = SELF_MOD;
-            else lib = str_arg(S, v, w->mod_mode == MOD_LIB_W || w->mod_mode == MOD_MOD_W);
+            else lib = lib_name(S, i, v, kind_of_mod_mode(w->mod_mode));
         }
     } else if (kind != RK_GETTER1) {
         ArgReg from;
         const Val m = call_arg(S, i, 0, 0, &from);
         lib = module_lib(S, m, &marg, &mmode);
-        if (!lib && m.kind == V_UNK && from.at != NONE) lib = joined_module(S, from.at, from.reg);    // over a join
+        if (!lib && mmode == MOD_NONE && (m.kind == V_UNK || m.kind == V_ARG_FIELD) && from.at != NONE)
+            lib = joined_module(S, from.at, from.reg, &marg, &mmode);            // over a join
+        if (!lib && mmode == MOD_NONE) {
+            Val fv = m.kind == V_ARG_FIELD ? m : from.at != NONE ? joined_val(S, from.at, from.reg) : UNK;
+            if (fv.kind == V_ARG_FIELD) lib = caller_field_lib(S, f, fv.x, (i64)fv.c);
+        }
         if (!lib && kind == RK_GETTER && m.kind == V_ADDR) lib = str_arg(S, m, false);       // get("tier0.dll", "X")
         if (lib && kind == RK_GETTER && !symbol_like(lib)) lib = nullptr;
     }
-    const u32 f = func_of(a, i);
+    if (getter && !lib && glib) lib = glib;
     const bool small = f < a->func_count && a->funcs[f].insn_count <= WRAPPER_MAX_INSNS && round + 1 < MAX_ROUNDS &&
                        !wrapper_at(S, a->funcs[f].start);
     Resolver r = {};
@@ -1005,10 +1471,12 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
         r.kind = kind;
         r.mod_mode = lib ? (u8)MOD_FIXED : mmode;
         r.mod_arg = marg != NONE ? (u8)marg : 0;
+        r.strip_colons = strip_colons;
         r.lib = lib;
         r.round = round + 1;
     }
-    if (name.kind == V_ARG && small) {          // FARPROC get(const char* name): its callers name the export
+    // Only promote joined-name wrappers when the library is also known (avoids fanning out unknown-lib wrappers).
+    if (name.kind == V_ARG && small && (!name_joined || lib || mmode != MOD_NONE)) {
         r.name_mode = NAME_ARG;
         r.name_arg = (u8)name.x;
         vec_push(&S->resolvers, r);
@@ -1022,7 +1490,7 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round) {
     d.flags = (u8)((w ? DIF_WRAPPER : 0) | (lib == SELF_MOD ? DIF_PROCESS : 0));
     if (w && w->name_mode == NAME_FIXED) d.name = w->name;
     else if (w && w->name_mode == ORD_FIXED) { d.ordinal = w->ordinal; d.flags |= DIF_ORDINAL; }
-    else if (const char* s = str_arg(S, name, false)) d.name = s;
+    else if (const char* s = str_arg(S, name, false)) d.name = w && w->strip_colons && s[0] == ':' && s[1] == ':' ? s + 2 : s;
     else if (name.kind == V_CONST && name.c && name.c < 0x10000 && kind == RK_GETPROC) {
         d.ordinal = (u16)name.c;
         d.flags |= DIF_ORDINAL;
@@ -1050,6 +1518,7 @@ struct Sources {                        // what a register can hold: one address
     u32 left;                           // MAX_SOURCES budget
     Val* vals;                          // optional: the values themselves (null left out, call results included)
     u32 nvals, cap;
+    bool saw_add2;                      // saw `add reg, 2` along a path (e.g. Crashpad "::" prefix skip)
 };
 
 void add_source(const Scan* S, Sources* r, const Val& v) {
@@ -1085,6 +1554,154 @@ bool moves_null(const Scan* S, u32 j, const Dec& cmov, u8 reg) {
     return false;
 }
 
+// A block ending in int3 / ud2 (after a noreturn call or trap) cannot fall through to the next block.
+bool is_trap_block(const Analysis* a, u32 blk) {
+    const Block& b = a->blocks[blk];
+    if (!b.insn_count) return false;
+    const u16 m = a->insns[b.first_insn + b.insn_count - 1].mnemonic;
+    return m == ZYDIS_MNEMONIC_INT3 || m == ZYDIS_MNEMONIC_UD2;
+}
+
+void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r);
+
+// All definitions of the memory slot `[base + disp]` reaching instruction `ii`, across predecessors.
+void slot_sources(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, Sources* r) {
+    const Analysis* a = S->a;
+    const u32 f = func_of(a, ii);
+    if (depth > MAX_DEPTH || !r->vals || f >= a->func_count || (!S->x64 && base == BASE_ENTRY_SP)) {
+        if (base == BASE_ENTRY_SP) add_source(S, r, slot_load(S, ii, base, disp, depth, false));
+        else r->bad = true;
+        return;
+    }
+    const Func& fn = a->funcs[f];
+    const bool is_frame = base == BASE_ENTRY_SP || frame_base(S, base);
+    struct Item { u32 blk, end; };
+    Item work[96];
+    u32 seen[96];
+    u32 nwork = 0, nseen = 0;
+    work[nwork++] = Item{ a->insns[ii].block, ii };
+    while (nwork && !r->bad) {
+        const Item it = work[--nwork];
+        const Block& b = a->blocks[it.blk];
+        bool found = false;
+        for (u32 j = it.end; j > b.first_insn && !found && !r->bad;) {
+            --j;
+            if (!r->left--) { r->left = 0; r->bad = true; break; }
+            const Insn& in = a->insns[j];
+            if (is_call(in.flow)) {
+                Val out = UNK;
+                u32 sa = 0;
+                const u8 cw = slot_call_write(S, j, base, disp, &out, &sa);
+                if (cw == 1) { add_source(S, r, out); found = true; continue; }
+                if (cw == 2) {
+                    const u8 ar = S->x64 ? arg_reg(S, sa) : (u8)0xFF;
+                    if (ar != 0xFF) sources(S, j, ar, depth + 1, r);
+                    else add_source(S, r, call_arg(S, j, sa, depth + 1));
+                    found = true;
+                    continue;
+                }
+                if (base < 16 && (caller_saved(S) & (1u << base))) { r->bad = true; break; }
+                continue;
+            }
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops)) { r->bad = true; break; }
+            if (ops.mem_index == 0xFF && ops.mem_base != 0xFF) {
+                i64 store_disp = 0;
+                bool base_match = false;
+                if (base == BASE_ENTRY_SP && ops.mem_base == 4) {
+                    const i32 sp = sp_at(S, j);
+                    if (sp != SP_UNKNOWN) { store_disp = sp + ops.mem_disp; base_match = true; }
+                } else if (base < 16 && (ops.mem_base == base ||
+                           ((ops.mem_disp == disp || (ops.store_src == 0xFF && ops.mem_disp <= disp && disp < ops.mem_disp + 16)) &&
+                            same_base_alias(S, j, base, ops.mem_base)))) {
+                    store_disp = ops.mem_disp;
+                    base_match = true;
+                }
+                if (base_match) {
+                    if (store_disp == disp && ops.store_src != 0xFF) {
+                        sources(S, j, ops.store_src, depth + 1, r);
+                        found = true;
+                        continue;
+                    }
+                    if (store_disp == disp || (ops.store_src == 0xFF && store_disp <= disp && disp < store_disp + 16)) {
+                        Dec d;
+                        if (decode(S, in.rva, &d) && d.in.operand_count_visible >= 2 &&
+                            d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY && (d.op[0].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) {
+                            if (store_disp == disp && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                                add_source(S, r, Val{ V_CONST, 0, d.op[1].imm.value.u & (d.op[0].size >= 64 ? ~0ull : 0xFFFFFFFFull) });
+                                found = true;
+                                continue;
+                            }
+                            if (d.op[0].size == 128 && is_xmm_move(d.in.mnemonic) && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                                const Val xv = xmm_store_val(S, j, d.op[1].reg.value, store_disp == disp, depth);
+                                if (xv.kind != V_UNK) add_source(S, r, xv);
+                                else if (is_frame) add_source(S, r, Val{ V_DEREF_FRAME, base, (u64)disp });
+                                else r->bad = true;
+                                found = true;
+                                continue;
+                            }
+                            if (store_disp == disp) {
+                                if (is_frame) add_source(S, r, Val{ V_DEREF_FRAME, base, (u64)disp });
+                                else r->bad = true;
+                                found = true;
+                                continue;
+                            }
+                        }
+                    }
+                } else if (base == BASE_ENTRY_SP && ops.store_src != 0xFF && ops.mem_base != 4) {
+                    const Val bv = reg_value(S, j, ops.mem_base, MAX_DEPTH - 1);
+                    if (bv.kind == V_FRAME && bv.x == BASE_ENTRY_SP && (i64)bv.c + ops.mem_disp == disp) {
+                        sources(S, j, ops.store_src, depth + 1, r);
+                        found = true;
+                        continue;
+                    }
+                }
+            }
+            if (base < 16 && (ops.written & (1u << base))) {
+                Dec d;
+                if (decode(S, in.rva, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.in.operand_count_visible >= 2 &&
+                    d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                    const u8 src = gpr_of(S, d.op[1].reg.value);
+                    if (src != 0xFF && src != 4) slot_sources(S, j, src, disp, depth + 1, r);
+                    else r->bad = true;
+                } else {
+                    const Val bv = written_value(S, j, base, depth + 1);
+                    if (bv.kind == V_ARG) add_source(S, r, Val{ V_ARG_FIELD, bv.x, (u64)disp });
+                    else if (bv.kind == V_FRAME) slot_sources(S, j, (u8)bv.x, (i64)bv.c + disp, depth + 1, r);
+                    else r->bad = true;
+                }
+                found = true;
+            }
+        }
+        if (found || r->bad) continue;
+        if (b.start == fn.start) {
+            if (S->x64 && base < 16) {
+                const u32 k = reg_arg_index(S, base);
+                if (k != NONE) { add_source(S, r, Val{ V_ARG_FIELD, k, (u64)disp }); continue; }
+            }
+            if (is_frame) add_source(S, r, Val{ V_DEREF_FRAME, base, (u64)disp });
+            else r->bad = true;
+            continue;
+        }
+        bool any = false;
+        for (u32 p = fn.first_block; p < fn.first_block + fn.block_count; ++p)
+            for (u32 e = 0; e < a->blocks[p].edge_count; ++e) {
+                if (a->edges[a->blocks[p].first_edge + e].to != it.blk || is_trap_block(a, p)) continue;
+                any = true;
+                bool dup = false;
+                for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
+                if (dup) continue;
+                if (nseen == ARRAY_COUNT(seen) || nwork == ARRAY_COUNT(work)) { r->bad = true; continue; }
+                seen[nseen++] = p;
+                work[nwork++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
+            }
+        if (!any) {
+            if (is_frame) add_source(S, r, Val{ V_DEREF_FRAME, base, (u64)disp });
+            else r->bad = true;
+        }
+    }
+}
+
 // All definitions of `reg` reaching instruction `ii`, through every predecessor and conditional moves.
 void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
     const Analysis* a = S->a;
@@ -1092,8 +1709,8 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
     if (depth > MAX_DEPTH || reg >= 16 || f >= a->func_count) { r->bad = true; return; }
     const Func& fn = a->funcs[f];
     struct Item { u32 blk, end; };
-    Item work[64];
-    u32 seen[64];
+    Item work[128];
+    u32 seen[128];
     u32 nwork = 0, nseen = 0;
     work[nwork++] = Item{ a->insns[ii].block, ii };
     while (nwork && !r->bad) {
@@ -1118,19 +1735,48 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
             if (!(ops.written & (1u << reg))) continue;
             Dec d;
             if (!decode(S, in.rva, &d)) { r->bad = true; break; }
+            if (r->vals && d.in.mnemonic == ZYDIS_MNEMONIC_ADD && d.in.operand_count_visible >= 2 &&
+                d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == reg &&
+                d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && d.op[1].imm.value.u == 2) {
+                r->saw_add2 = true;             // e.g. Crashpad skips leading "::"
+                continue;
+            }
             const bool cmov = d.in.meta.category == ZYDIS_CATEGORY_CMOV;
             const bool from_reg = d.in.operand_count_visible == 2 && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER;
             if (cmov && from_reg && moves_null(S, j, d, gpr_of(S, d.op[1].reg.value))) continue;
             if (from_reg && (cmov || d.in.mnemonic == ZYDIS_MNEMONIC_MOV)) sources(S, j, gpr_of(S, d.op[1].reg.value), depth + 1, r);
             else if (cmov) r->bad = true;
-            else add_source(S, r, written_value(S, j, reg, depth));
+            else if (r->vals && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.in.operand_count_visible >= 2 &&
+                     d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[1].mem.index == ZYDIS_REGISTER_NONE &&
+                     d.op[1].mem.base != ZYDIS_REGISTER_NONE && d.op[1].mem.base != ZYDIS_REGISTER_RIP) {
+                const u8 mb = gpr_of(S, d.op[1].mem.base);
+                if (mb == 5 && d.op[1].mem.disp.value >= 8 && (d.op[1].mem.disp.value & 3) == 0 && ebp_frame(S, f))
+                    add_source(S, r, Val{ V_ARG, (u32)((d.op[1].mem.disp.value - 8) / 4), 0 });
+                else if (mb == 4) {
+                    const i32 sp = sp_at(S, j);
+                    if (sp != SP_UNKNOWN) slot_sources(S, j, BASE_ENTRY_SP, sp + d.op[1].mem.disp.value, depth + 1, r);
+                    else r->bad = true;
+                } else if (mb != 0xFF) {
+                    slot_sources(S, j, mb, d.op[1].mem.disp.value, depth + 1, r);
+                } else {
+                    add_source(S, r, written_value(S, j, reg, depth));
+                }
+            } else add_source(S, r, written_value(S, j, reg, depth));
             found = !cmov;                  // a conditional move may also leave the value there was
         }
         if (found || r->bad) continue;
+        if (b.start == fn.start) {
+            if (S->x64 && r->vals) {
+                const u32 k = reg_arg_index(S, reg);
+                if (k != NONE) { add_source(S, r, Val{ V_ARG, k, 0 }); continue; }
+            }
+            r->bad = true;
+            continue;
+        }
         bool any = false;
         for (u32 p = fn.first_block; p < fn.first_block + fn.block_count; ++p)
             for (u32 e = 0; e < a->blocks[p].edge_count; ++e) {
-                if (a->edges[a->blocks[p].first_edge + e].to != it.blk) continue;
+                if (a->edges[a->blocks[p].first_edge + e].to != it.blk || is_trap_block(a, p)) continue;
                 any = true;
                 bool dup = false;
                 for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
@@ -1139,26 +1785,194 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
                 seen[nseen++] = p;
                 work[nwork++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
             }
-        if (!any || b.start == fn.start) r->bad = true;        // an argument
+        if (!any) r->bad = true;
     }
 }
 
+// A single value reaching `ii` in `reg` across joins (ignoring null paths). Collapses libc++ SSO pairs
+// `{ V_FRAME(b, off), V_DEREF_FRAME(b, off) }` -> `V_FRAME(b, off)` and `{ V_ARG(k), V_ARG_FIELD(k, 0) }` -> `V_ARG(k)`.
+Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2) {
+    if (saw_add2) *saw_add2 = false;
+    Val vals[16];
+    Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
+    sources(S, ii, reg, 0, &r);
+    if (r.bad || !r.nvals) return UNK;
+    if (saw_add2) *saw_add2 = r.saw_add2;
+    if (r.nvals == 1) return vals[0].kind == V_DEREF_FRAME ? UNK : vals[0];
+    if (r.nvals == 2) {
+        const Val &a = vals[0], &b = vals[1];
+        if (a.kind == V_FRAME && b.kind == V_DEREF_FRAME && a.x == b.x && a.c == b.c) return a;
+        if (b.kind == V_FRAME && a.kind == V_DEREF_FRAME && a.x == b.x && a.c == b.c) return b;
+        if (a.kind == V_ARG && b.kind == V_ARG_FIELD && a.x == b.x && b.c == 0) return a;
+        if (b.kind == V_ARG && a.kind == V_ARG_FIELD && a.x == b.x && a.c == 0) return b;
+    }
+    return UNK;
+}
+
+Val call_arg_joined(const Scan* S, u32 ci, u32 k, bool* saw_add2) {
+    if (saw_add2) *saw_add2 = false;
+    ArgReg from;
+    const Val v = call_arg(S, ci, k, 0, &from);
+    if (v.kind != V_UNK) return v;
+    if (from.at != NONE) return joined_val(S, from.at, from.reg, saw_add2);
+    return UNK;
+}
+
+// Merge module-loader results across paths: either one concrete library, or one parameter-driven mode (merging
+// MOD_MOD_W + MOD_LIB_W -> MOD_LIB_W).
+const char* vals_module(Scan* S, const Val* vals, u32 nvals, u32* marg_out, u8* mmode_out) {
+    if (marg_out) *marg_out = NONE;
+    if (mmode_out) *mmode_out = MOD_NONE;
+    if (!nvals) return nullptr;
+    const char* lib = nullptr;
+    u32 marg = NONE;
+    u8 mmode = MOD_NONE;
+    for (u32 i = 0; i < nvals; ++i) {
+        u32 a = NONE;
+        u8 m = MOD_NONE;
+        const char* l = module_lib(S, vals[i], &a, &m);
+        if (l) {
+            if (mmode != MOD_NONE) return nullptr;
+            if (lib && (lib == SELF_MOD || l == SELF_MOD ? lib != l : _stricmp(l, lib) != 0)) return nullptr;
+            lib = l;
+        } else if (m != MOD_NONE && marg_out && mmode_out) {
+            if (lib) return nullptr;
+            if (mmode == MOD_NONE) { marg = a; mmode = m; }
+            else {
+                if (marg != a) return nullptr;
+                if (mmode != m) {
+                    if ((mmode == MOD_LIB_W && m == MOD_MOD_W) || (mmode == MOD_MOD_W && m == MOD_LIB_W)) mmode = MOD_LIB_W;
+                    else if ((mmode == MOD_LIB_A && m == MOD_MOD_A) || (mmode == MOD_MOD_A && m == MOD_LIB_A)) mmode = MOD_LIB_A;
+                    else return nullptr;
+                }
+            }
+        } else {
+            return nullptr;
+        }
+    }
+    if (lib) return lib;
+    if (marg_out && mmode_out) { *marg_out = marg; *mmode_out = mmode; }
+    return nullptr;
+}
+
 // Library of a handle that reaches instruction `ii` in `reg` from several definitions (`h = GetModuleHandle("x");
-// if (!h) h = LoadLibrary("x");`): the one library they all name. Null paths (a failed load) don't count.
-const char* joined_module(Scan* S, u32 ii, u8 reg) {
-    Val vals[8];
-    Sources r = { RVA_NONE, false, MAX_SOURCES, vals, 0, ARRAY_COUNT(vals) };
+// if (!h) h = LoadLibrary("x");`): the one library (or parameter mode) they all name. Null paths don't count.
+const char* joined_module(Scan* S, u32 ii, u8 reg, u32* marg_out, u8* mmode_out) {
+    Val vals[16];
+    Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
     sources(S, ii, reg, 0, &r);
     if (r.bad) return nullptr;
+    return vals_module(S, vals, r.nvals, marg_out, mmode_out);
+}
+
+// When a function loads its module handle from `[arg_k + off]` (a struct field filled by its callers before calling
+// it), inspect its direct callers (1..8) and return the library if every caller stores the same one into that field.
+const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off) {
+    const Analysis* a = S->a;
+    if (f >= a->func_count || !S->x64) return nullptr;
+    u32 first;
+    const u32 nx = an_xrefs_to(a, a->funcs[f].start, &first);
+    u32 callers[8];
+    u32 nc = 0;
+    for (u32 x = 0; x < nx; ++x) {
+        const Xref& xr = a->xrefs[first + x];
+        if (xr.kind != XREF_CALL && xr.kind != XREF_JUMP) continue;
+        const u32 ci = an_insn_at(a, xr.from);
+        if (ci >= a->insn_count || func_of(a, ci) == f) continue;
+        if (nc == ARRAY_COUNT(callers)) return nullptr;
+        callers[nc++] = ci;
+    }
+    if (!nc) return nullptr;
     const char* lib = nullptr;
-    for (u32 i = 0; i < r.nvals; ++i) {
-        u32 arg;
-        u8 mode;
-        const char* l = module_lib(S, vals[i], &arg, &mode);
-        if (!l || (lib && (lib == SELF_MOD || l == SELF_MOD ? lib != l : _stricmp(l, lib) != 0))) return nullptr;
-        lib = l;
+    for (u32 c = 0; c < nc; ++c) {
+        const u32 ci = callers[c];
+        ArgReg from;
+        const Val av = call_arg(S, ci, arg_k, 0, &from);
+        Val vals[16];
+        Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
+        if (av.kind == V_FRAME) slot_sources(S, ci, (u8)av.x, (i64)av.c + off, 0, &r);
+        else if (from.at != NONE) slot_sources(S, from.at, from.reg, off, 0, &r);
+        else return nullptr;
+        if (r.bad || !r.nvals) return nullptr;
+        const char* cl = vals_module(S, vals, r.nvals, nullptr, nullptr);
+        if (!cl || (lib && (lib == SELF_MOD || cl == SELF_MOD ? lib != cl : _stricmp(cl, lib) != 0))) return nullptr;
+        lib = cl;
     }
     return lib;
+}
+
+// Discover a library-loader wrapper (returning a module handle in rax across all ret blocks, or a small constructor
+// storing a module handle into `[arg[out_arg] + out_off]`).
+bool try_discover_mod_wrapper(Scan* S, u32 f, u32 round) {
+    const Analysis* a = S->a;
+    if (f >= a->func_count || a->funcs[f].insn_count > MOD_WRAPPER_MAX_INSNS || mod_wrapper_at(S, a->funcs[f].start))
+        return false;
+    const Func& fn = a->funcs[f];
+    // 1. Returning a handle in rax.
+    Val all[16];
+    u32 nall = 0;
+    bool ok = true;
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count && ok; ++b) {
+        const Block& blk = a->blocks[b];
+        if (!blk.insn_count || a->insns[blk.first_insn + blk.insn_count - 1].flow != FLOW_RET) continue;
+        Val vals[16];
+        Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
+        sources(S, blk.first_insn + blk.insn_count - 1, 0, 0, &r);
+        if (r.bad) { ok = false; break; }
+        for (u32 k = 0; k < r.nvals; ++k) {
+            bool dup = false;
+            for (u32 m = 0; m < nall; ++m)
+                dup |= all[m].kind == vals[k].kind && all[m].x == vals[k].x && all[m].c == vals[k].c;
+            if (!dup) {
+                if (nall == ARRAY_COUNT(all)) { ok = false; break; }
+                all[nall++] = vals[k];
+            }
+        }
+    }
+    if (ok && nall) {
+        u32 marg = NONE;
+        u8 mmode = MOD_NONE;
+        const char* lib = vals_module(S, all, nall, &marg, &mmode);
+        if (lib || (mmode != MOD_NONE && mmode != MOD_ARG)) {
+            vec_push(&S->mod_wrappers, ModWrapper{ fn.start, lib ? (u8)MOD_FIXED : mmode, marg != NONE ? (u8)marg : (u8)0, 0xFF, 0, round + 1, lib });
+            return true;
+        }
+    }
+    // 2. Small constructor storing a loaded handle into `[arg[out_arg] + out_off]` (e.g. ScopedNativeLibrary).
+    if (!S->x64 || fn.insn_count > WRAPPER_MAX_INSNS) return false;
+    bool found = false;
+    ModWrapper mw = {};
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 j = blk.first_insn; j < blk.first_insn + blk.insn_count; ++j) {
+            const Insn& in = a->insns[j];
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops) || ops.store_src == 0xFF || ops.mem_base == 0xFF || ops.mem_index != 0xFF) continue;
+            if (ops.mem_disp < 0 || ops.mem_disp > 64) continue;
+            Val bv = reg_value(S, j, ops.mem_base, 0);
+            if (bv.kind == V_UNK) bv = joined_val(S, j, ops.mem_base);
+            if (bv.kind != V_ARG) continue;
+            u32 marg = NONE;
+            u8 mmode = MOD_NONE;
+            const char* lib = joined_module(S, j, ops.store_src, &marg, &mmode);
+            if (!lib && (mmode == MOD_NONE || mmode == MOD_ARG)) continue;
+            const u8 mode = lib ? (u8)MOD_FIXED : mmode;
+            const u8 narg = marg != NONE ? (u8)marg : (u8)0;
+            if (found) {
+                if (mw.out_arg != (u8)bv.x || mw.out_off != (i32)ops.mem_disp || mw.mod_mode != mode || mw.name_arg != narg ||
+                    (lib != mw.lib && (!lib || !mw.lib || _stricmp(lib, mw.lib) != 0)))
+                    return false;
+            } else {
+                mw = ModWrapper{ fn.start, mode, narg, (u8)bv.x, (i32)ops.mem_disp, round + 1, lib };
+                found = true;
+            }
+        }
+    }
+    if (found) {
+        vec_push(&S->mod_wrappers, mw);
+        return true;
+    }
+    return false;
 }
 
 // Address argument k of the call at insn i, RVA_NONE when it isn't one.
@@ -2211,27 +3025,60 @@ void sweep_calls(const Scan* S, Vec<DynSite>* sites, Vec<u32>* direct) {
         if (!is_call(in.flow) && in.flow != FLOW_JMP && in.flow != FLOW_JMP_IND) continue;
         if (S->vm && an_is_vm_code(a, in.rva)) continue;
         const Resolver* w;
-        const u8 k = callee_kind(S, i, &w);
-        if (k) vec_push(sites, DynSite{ i, k });
+        const char* glib = nullptr;
+        const u8 k = callee_kind(S, i, &w, &glib);
+        if (k) vec_push(sites, DynSite{ i, k, glib });
         else if (in.target != RVA_NONE && direct_flow(a, in) && func_start(a, in.target)) vec_push(direct, i);
     }
 }
 
-// 1. library loads (and the globals their handles go to), 2. lookups, then the lookups through wrappers.
-void process_sites(Scan* S, const Vec<DynSite>& sites, const Vec<u32>& direct) {
-    const Analysis* a = S->a;
-    for (u32 s = 0; s < sites.count; ++s)
-        if ((is_lib_kind(sites.data[s].kind) || is_modex_kind(sites.data[s].kind)) && is_call(a->insns[sites.data[s].insn].flow))
-            add_module_site(S, sites.data[s].insn, sites.data[s].kind);
+void sort_mods(Scan* S) {
     if (S->mods.count > 1) {
         ModGlobal* tmp = (ModGlobal*)malloc((size_t)S->mods.count * sizeof(ModGlobal));
         if (tmp) radix_sort(S->mods.data, tmp, S->mods.count, [](const ModGlobal& m) { return m.rva; });
         free(tmp);
     }
+}
+
+// 1. library loads (and the globals their handles go to, plus library-loader wrappers), 2. lookups, then wrappers.
+void process_sites(Scan* S, const Vec<DynSite>& sites, const Vec<u32>& direct) {
+    const Analysis* a = S->a;
+    Vec<u32> mod_cands = {};
+    auto add_mod_cand = [&](u32 f) {
+        if (f >= a->func_count || a->funcs[f].insn_count > MOD_WRAPPER_MAX_INSNS) return;
+        for (u32 k = 0; k < mod_cands.count; ++k)
+            if (mod_cands.data[k] == f) return;
+        vec_push(&mod_cands, f);
+    };
+    for (u32 s = 0; s < sites.count; ++s)
+        if ((is_lib_kind(sites.data[s].kind) || is_modex_kind(sites.data[s].kind)) && is_call(a->insns[sites.data[s].insn].flow)) {
+            add_module_site(S, sites.data[s].insn, sites.data[s].kind);
+            add_mod_cand(func_of(a, sites.data[s].insn));
+        }
+    sort_mods(S);
+    for (u32 k = 0; k < mod_cands.count; ++k) try_discover_mod_wrapper(S, mod_cands.data[k], 0);
+    for (u32 mround = 1; mround < MAX_MOD_ROUNDS && S->mod_wrappers.count; ++mround) {
+        bool any = false;
+        for (u32 r = 0; r < S->mod_wrappers.count && !any; ++r) any = S->mod_wrappers.data[r].round == mround;
+        if (!any) break;
+        mod_cands.count = 0;
+        for (u32 d = 0; d < direct.count; ++d) {
+            const u32 i = direct.data[d];
+            if (!is_call(a->insns[i].flow)) continue;
+            const ModWrapper* mw = mod_wrapper_at(S, a->insns[i].target);
+            if (!mw || mw->round != mround) continue;
+            const ModWrapper mwc = *mw;
+            add_mod_wrapper_site(S, i, &mwc);
+            add_mod_cand(func_of(a, i));
+        }
+        sort_mods(S);
+        for (u32 k = 0; k < mod_cands.count; ++k) try_discover_mod_wrapper(S, mod_cands.data[k], mround);
+    }
+    vec_free(&mod_cands);
     for (u32 s = 0; s < sites.count; ++s)
         if (sites.data[s].kind == RK_TABLE) add_table_site(S, sites.data[s].insn);
     for (u32 s = 0; s < sites.count; ++s)
-        if (is_proc_kind(sites.data[s].kind)) add_proc_site(S, sites.data[s].insn, sites.data[s].kind, nullptr, 0);
+        if (is_proc_kind(sites.data[s].kind)) add_proc_site(S, sites.data[s].insn, sites.data[s].kind, nullptr, 0, sites.data[s].lib);
     for (u32 round = 1; round < MAX_ROUNDS && S->resolvers.count; ++round) {
         bool any = false;
         for (u32 r = 0; r < S->resolvers.count && !any; ++r) any = S->resolvers.data[r].round == round;
@@ -2255,9 +3102,9 @@ bool add_pointer_resolvers(Scan* S, u32 from) {
         if (d.kind == DI_MODULE || !d.name) continue;
         const u8 k = kind_of_name(d.name);
         if (!k) continue;
-        if (d.slot != RVA_NONE && !target_kind(S, d.slot)) vec_push(&S->targets, Target{ d.slot, k });
-        if (d.kind == DI_PROC && !(d.flags & DIF_TABLE)) vec_push(&S->ptr_sites, Target{ d.site, k });       // `site` returns the pointer
-        if (d.use != RVA_NONE) vec_push(&S->ptr_sites, Target{ d.use, k });
+        if (d.slot != RVA_NONE && !target_kind(S, d.slot)) vec_push(&S->targets, Target{ d.slot, k, 0, d.lib });
+        if (d.kind == DI_PROC && !(d.flags & DIF_TABLE)) vec_push(&S->ptr_sites, Target{ d.site, k, 0, d.lib });       // `site` returns the pointer
+        if (d.use != RVA_NONE) vec_push(&S->ptr_sites, Target{ d.use, k, 0, d.lib });
         any = true;
     }
     return any;
@@ -2317,6 +3164,7 @@ bool dynimport_scan(Analysis* a) {
     vec_free(&S.ptr_sites);
     free(S.preds);
     vec_free(&S.mods);
+    vec_free(&S.mod_wrappers);
     vec_free(&S.resolvers);
     vec_free(&S.targets);
     if (S.out.count > 1) {

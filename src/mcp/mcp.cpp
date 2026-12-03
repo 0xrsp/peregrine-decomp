@@ -7,6 +7,9 @@
 const char* const MCP_PROTOCOL_VERSIONS[] = { "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
 const u32 MCP_PROTOCOL_VERSION_COUNT = (u32)ARRAY_COUNT(MCP_PROTOCOL_VERSIONS);
 
+static constexpr u32 MAX_LINE_BYTES = 16u << 20;
+static constexpr u32 MAX_BATCH_ITEMS = 128;
+
 static const char* SERVER_NAME = "peregrine";
 static const char* SERVER_VERSION = "0.3.0";
 static const char* INSTRUCTIONS =
@@ -136,7 +139,7 @@ void mcp_tools_json(Vec<char>* out) {
         jw_key(&w, "readOnlyHint");
         jw_bool(&w, !(c->flags & (CMD_MUTATES | CMD_WRITES)));
         jw_key(&w, "destructiveHint");
-        jw_bool(&w, false);
+        jw_bool(&w, (c->flags & CMD_WRITES) != 0);
         jw_key(&w, "idempotentHint");
         jw_bool(&w, !(c->flags & CMD_MUTATES));
         jw_key(&w, "openWorldHint");
@@ -316,25 +319,30 @@ void mcp_handle(McpServer* s, const char* msg, u32 len, Vec<char>* out) {
         return;
     }
     if (json_kind(&d, 0) == JSON_ARRAY) {       // batch (2025-03-26)
-        const u32 start = out->count;
-        buf_append(out, "[", 1);
-        bool any = false;
-        for (u32 c = d.nodes.data[0].first; c != JSON_NONE; c = d.nodes.data[c].next) {
-            const u32 mark = out->count;
-            if (any) buf_append(out, ",", 1);
-            if (handle_one(s, &d, c, out)) any = true;
-            else out->count = mark;
-        }
-        if (!d.nodes.data[0].count) {
-            out->count = start;
-            error_reply(out, &d, JSON_NONE, RPC_INVALID_REQUEST, "Invalid Request: empty batch");
-            any = true;
-        } else if (any) {
-            buf_append(out, "]", 1);
+        if (d.nodes.data[0].count > MAX_BATCH_ITEMS) {
+            error_reply(out, &d, JSON_NONE, RPC_INVALID_REQUEST, "Invalid Request: batch too large");
+            buf_append(out, "\n", 1);
         } else {
-            out->count = start;
+            const u32 start = out->count;
+            buf_append(out, "[", 1);
+            bool any = false;
+            for (u32 c = d.nodes.data[0].first; c != JSON_NONE; c = d.nodes.data[c].next) {
+                const u32 mark = out->count;
+                if (any) buf_append(out, ",", 1);
+                if (handle_one(s, &d, c, out)) any = true;
+                else out->count = mark;
+            }
+            if (!d.nodes.data[0].count) {
+                out->count = start;
+                error_reply(out, &d, JSON_NONE, RPC_INVALID_REQUEST, "Invalid Request: empty batch");
+                any = true;
+            } else if (any) {
+                buf_append(out, "]", 1);
+            } else {
+                out->count = start;
+            }
+            if (any) buf_append(out, "\n", 1);
         }
-        if (any) buf_append(out, "\n", 1);
     } else if (handle_one(s, &d, 0, out)) {
         buf_append(out, "\n", 1);
     }
@@ -362,7 +370,7 @@ void read_lines(void* handle, LineFn fn, void* user) {
         if (!ReadFile((HANDLE)handle, buf, sizeof(buf), &n, nullptr) || !n) break;
         for (DWORD i = 0; i < n; ++i) {
             if (buf[i] != '\n') {
-                if (line.count < (256u << 20)) vec_push(&line, buf[i]);     // drop absurdly long lines' tails
+                if (line.count < MAX_LINE_BYTES) vec_push(&line, buf[i]);     // drop absurdly long lines' tails
                 continue;
             }
             u32 len = line.count;

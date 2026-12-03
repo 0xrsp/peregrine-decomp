@@ -104,6 +104,7 @@ u32 win_sys_csr_open_section(WinSyscall* sc, const WinObjAttr* oa, u32 access, u
         sec.live = 1;
         sec.prefer_base = base;
         sec.init = csr_build(p, base);
+        sec.init_size = CSR_SECTION_SIZE;
         if (!sec.init || !vec_push(&s->sections, sec)) {
             free(sec.init);
             return WIN_STATUS_NO_MEMORY;

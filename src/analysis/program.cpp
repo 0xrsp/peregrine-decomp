@@ -129,19 +129,40 @@ void program_demangle_symbols(Program* p) {
     demangle_thread_release();      // program loads run on short-lived worker threads
 }
 
+static bool valid_cache_suffix(const char* s, u32 cap) {
+    if (!s || s[0] != '.' || !s[1]) return false;
+    bool nul = false;
+    for (u32 i = 0; i < cap; ++i) {
+        const unsigned char c = (unsigned char)s[i];
+        if (!c) { nul = true; break; }
+        if (c < 0x20 || c == '/' || c == '\\' || c == ':') return false;
+        if (c == '.' && i + 1 < cap && s[i + 1] == '.') return false;
+    }
+    return nul;
+}
+
 // Split dyld shared cache: maps the sub-caches / .symbols file next to the main file and hands them to the loader.
 static bool map_cache_subfiles(Program* p, const wchar_t* path, const LoadOptions* opts, LoadOptions* out) {
     char suffix[64][32];
-    const u32 n = macho_cache_subfile_suffixes(p->file.data, p->file.size, suffix, 64);
+    u32 n = macho_cache_subfile_suffixes(p->file.data, p->file.size, suffix, 64);
     if (!n) return false;
+    if (n > ARRAY_COUNT(suffix)) n = ARRAY_COUNT(suffix);
     p->subfiles = arena_push_array<MappedFile>(&p->arena, n);
     const u8** data = arena_push_array<const u8*>(&p->arena, n);
     u64* sizes = arena_push_array<u64>(&p->arena, n);
     if (!p->subfiles || !data || !sizes) return false;
+    u32 seen[64];
+    u32 nseen = 0;
     for (u32 i = 0; i < n; ++i) {
+        if (!valid_cache_suffix(suffix[i], (u32)sizeof(suffix[i]))) continue;
+        bool dup = false;
+        for (u32 j = 0; j < nseen; ++j)
+            if (!strcmp(suffix[i], suffix[seen[j]])) { dup = true; break; }
+        if (dup) continue;
+        seen[nseen++] = i;
         wchar_t w[1100], ws[64];
-        wide_from_utf8(ws, ARRAY_COUNT(ws), suffix[i]);
-        swprintf(w, ARRAY_COUNT(w), L"%ls%ls", path, ws);
+        if (!wide_from_utf8(ws, ARRAY_COUNT(ws), suffix[i])) continue;
+        if (swprintf(w, ARRAY_COUNT(w), L"%ls%ls", path, ws) < 0) continue;
         if (!file_map(&p->subfiles[p->subfile_count], w)) continue;
         data[p->subfile_count] = p->subfiles[p->subfile_count].data;
         sizes[p->subfile_count] = p->subfiles[p->subfile_count].size;

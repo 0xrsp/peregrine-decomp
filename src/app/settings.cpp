@@ -3,6 +3,7 @@
 #include "core/ram_budget.h"
 #include "db/store.h"
 #include "decomp/decomp.h"
+#include "export/crecompile.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <windows.h>
@@ -28,6 +29,8 @@ static void reset_prefs() {
     g_settings.find_case = false;
     g_settings.ram_limit_gb = ram_budget_default_gb();
     g_settings.unload_distant = true;
+    g_settings.compiler_backend = RECOMP_AUTO;
+    g_settings.compiler_path[0] = 0;
 }
 
 static void defaults() {
@@ -106,6 +109,10 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
             g_settings.ram_limit_gb = u;
         }
     } else if (key("UnloadDistant")) g_settings.unload_distant = atoi(v) != 0;
+    else if (key("CompilerBackend")) {
+        const int cb = atoi(v);
+        g_settings.compiler_backend = cb >= 0 && cb < (int)RECOMP_BACKEND_COUNT ? (u8)cb : (u8)RECOMP_AUTO;
+    } else if (key("CompilerPath")) strncpy_s(g_settings.compiler_path, v, _TRUNCATE);
 }
 
 static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
@@ -125,6 +132,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     out->appendf("DecompFoldOff=%u\nDecompDecls=%u\nDecompInline=%u\n", g_settings.dc_fold_off, g_settings.dc_decls, g_settings.dc_inline);
     out->appendf("FindC=%d\nFindCase=%d\n", g_settings.find_c ? 1 : 0, g_settings.find_case ? 1 : 0);
     out->appendf("RamLimitGB=%u\nUnloadDistant=%d\n", g_settings.ram_limit_gb, g_settings.unload_distant ? 1 : 0);
+    out->appendf("CompilerBackend=%u\nCompilerPath=%s\n", g_settings.compiler_backend, g_settings.compiler_path);
     out->append("\n");
     out->appendf("[%s][Recent]\n", h->TypeName);
     for (u32 i = 0; i < g_settings.recent_count; ++i) out->appendf("File=%s\n", g_settings.recent[i]);

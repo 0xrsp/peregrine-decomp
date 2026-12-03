@@ -83,6 +83,17 @@ struct WL {
     u32 handlers_skipped;
 };
 
+struct WlGuard {
+    WL* L;
+    ~WlGuard() {
+        vec_free(&L->stk);
+        vec_free(&L->ctrl);
+        vec_free(&L->types);
+        vec_free(&L->saved);
+        vec_free(&L->slots);
+    }
+};
+
 void fail(WL* L, const char* fmt, const char* what, Rva at) {
     if (!L->ok) return;
     L->ok = false;
@@ -1067,12 +1078,12 @@ bool read_locals(WL* L, const WasmType& ty) {
         WasmVal v;
         if (!wasm_read_val(&r, &v) || r.bad) return false;
         rs[i].t = wty(v);
+        if (rs[i].n > MAX_LOCALS - declared) return false;
         declared += rs[i].n;
-        if (declared > MAX_LOCALS) return false;
     }
+    if (ty.params > MAX_LOCALS || declared > MAX_LOCALS - ty.params) return false;
     L->nparams = ty.params;
     L->nlocals = ty.params + declared;
-    if (L->nlocals > MAX_LOCALS) return false;
     L->local_loc = arena_push_array<u32>(&L->f->dc->arena, L->nlocals + 1);
     L->local_ty = arena_push_array<u8>(&L->f->dc->arena, L->nlocals + 1);
     if (!L->local_loc || !L->local_ty) return false;
@@ -1110,6 +1121,7 @@ void frame_slots_to_locations(PirFunc* f);
 bool wasm_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const Analysis* a = dc->an;
     WL L = {};
+    const WlGuard guard = { &L };
     L.f = f;
     L.a = a;
     L.img = &a->prog->img;

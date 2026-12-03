@@ -22,9 +22,13 @@ constexpr u32 MAX_READ = 64 * 1024;
 // ---- helpers ----
 
 EmuAppSess* need_sess(CmdCtx* ctx, CmdOut* o) {
+    if (emu_app_busy(ctx)) {
+        out_error(o, "the emulator is running (wait or break it)");
+        return nullptr;
+    }
     EmuAppSess* s = emu_app_get(ctx);
     if (!s) out_error(o, "no emulator session: start one with emu_start <function>");
-    else if (s->busy) {
+    else if (s->busy.load(std::memory_order_acquire)) {
         out_error(o, "the emulator is running (wait or break it)");
         return nullptr;
     }
@@ -706,8 +710,8 @@ bool cmd_emu_console(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
 }
 
 bool cmd_emu_close(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
+    if (emu_app_busy(ctx)) return out_error(o, "the emulator is running (break it first)");
     EmuAppSess* s = emu_app_get(ctx);
-    if (s && s->busy) return out_error(o, "the emulator is running (break it first)");
     emu_app_close(ctx);
     out_text(o, s ? "emulator session closed\n" : "no emulator session\n");
     return true;

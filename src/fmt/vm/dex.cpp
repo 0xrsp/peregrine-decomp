@@ -887,7 +887,7 @@ bool dex_load(VmLoadCtx* c, Rva base, u32 size) {
         if (!apush(c->arena, &dm->files, &dm->file_count, &dm->file_cap, f)) return false;
         if (!m->version) m->version = h.version;
         ++loaded;
-        if (h.version < 41 || h.header_size < 0x78 || !h.file_size) break;
+        if (h.version < 41 || h.header_size < 0x78 || !h.file_size || h.file_size > size - off) break;
         off += h.file_size;                             // 041: the next logical file of the container
     }
     return loaded > 0;

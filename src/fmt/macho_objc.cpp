@@ -86,9 +86,13 @@ static const char* class_name_at_slot(const ObjcCtx* c, Rva slot) {
     return class_from_symbol(import_at(c, slot));
 }
 
+static u64 total_records(const ObjcCtx* c) {
+    return (u64)c->methods.count + c->ivars.count + c->props.count;
+}
+
 static bool list_header(ObjcCtx* c, Rva list, u32 min_entsize, u32* entsize, u32* count, u32* flags) {
     if (list == RVA_NONE || !in_mem(c->L->img, list, 8)) return false;
-    if (c->methods.count + c->ivars.count + c->props.count >= MAX_RECORDS) { ++c->bad; return false; }
+    if (total_records(c) >= MAX_RECORDS) { ++c->bad; return false; }
     const u32 ef = rd32(c->L->img->mem + list);
     *flags = ef & 0xFFFF0003u;
     *entsize = ef & 0xFFFC;
@@ -108,6 +112,7 @@ static void method_list(ObjcCtx* c, Rva list, u32 cls, bool is_class) {
     if (!list_header(c, list, relative ? 12 : 3 * p, &entsize, &count, &flags)) return;
     const char* cname = c->classes.data[cls].name;
     for (u32 k = 0; k < count; ++k) {
+        if (total_records(c) >= MAX_RECORDS) { ++c->bad; break; }
         const Rva e = list + 8 + k * entsize;
         const u8* m = L->img->mem + e;
         const char* sel;
@@ -144,6 +149,7 @@ static void ivar_list(ObjcCtx* c, Rva list, u32 cls) {
     u32 entsize, count, flags;
     if (list == RVA_NONE || !list_header(c, list, 3 * p + 8, &entsize, &count, &flags)) return;
     for (u32 k = 0; k < count; ++k) {
+        if (total_records(c) >= MAX_RECORDS) { ++c->bad; break; }
         const Rva e = list + 8 + k * entsize;
         ObjcIvar* iv = vec_push(&c->ivars);
         if (!iv) return;
@@ -161,6 +167,7 @@ static void prop_list(ObjcCtx* c, Rva list, u32 cls) {
     u32 entsize, count, flags;
     if (list == RVA_NONE || !list_header(c, list, 2 * p, &entsize, &count, &flags)) return;
     for (u32 k = 0; k < count; ++k) {
+        if (total_records(c) >= MAX_RECORDS) { ++c->bad; break; }
         const Rva e = list + 8 + k * entsize;
         ObjcProp* pr = vec_push(&c->props);
         if (!pr) return;
@@ -171,6 +178,7 @@ static void prop_list(ObjcCtx* c, Rva list, u32 cls) {
 }
 
 static u32 new_class(ObjcCtx* c, const char* name, Rva rva, u8 flags) {
+    if (c->classes.count >= MAX_RECORDS) { ++c->bad; return NONE_U32; }
     ObjcClass* k = vec_push(&c->classes);
     if (!k) return NONE_U32;
     k->name = name ? name : "?";
@@ -236,11 +244,12 @@ static void parse_category(ObjcCtx* c, Rva cat) {
 static void method_list1(ObjcCtx* c, Rva list, u32 cls, bool is_class) {
     MachoLoader* L = c->L;
     if (list == RVA_NONE || !in_mem(L->img, list, 8)) return;
-    if (c->methods.count + c->ivars.count + c->props.count >= MAX_RECORDS) { ++c->bad; return; }
+    if (total_records(c) >= MAX_RECORDS) { ++c->bad; return; }
     const u32 count = rd32(L->img->mem + list + 4);
     if (count > MAX_LIST || !in_mem(L->img, list + 8, (u64)count * 12)) { ++c->bad; return; }
     const char* cname = c->classes.data[cls].name;
     for (u32 k = 0; k < count; ++k) {
+        if (total_records(c) >= MAX_RECORDS) { ++c->bad; break; }
         const u8* e = L->img->mem + list + 8 + k * 12;
         const char* sel = str_va(c, rd32(e));
         if (!sel) { ++c->bad; continue; }
@@ -260,9 +269,11 @@ static void method_list1(ObjcCtx* c, Rva list, u32 cls, bool is_class) {
 static void ivar_list1(ObjcCtx* c, Rva list, u32 cls) {
     MachoLoader* L = c->L;
     if (list == RVA_NONE || !in_mem(L->img, list, 4)) return;
+    if (total_records(c) >= MAX_RECORDS) { ++c->bad; return; }
     const u32 count = rd32(L->img->mem + list);
     if (count > MAX_LIST || !in_mem(L->img, list + 4, (u64)count * 12)) { ++c->bad; return; }
     for (u32 k = 0; k < count; ++k) {
+        if (total_records(c) >= MAX_RECORDS) { ++c->bad; break; }
         const u8* e = L->img->mem + list + 4 + k * 12;
         ObjcIvar* iv = vec_push(&c->ivars);
         if (!iv) return;
@@ -309,15 +320,16 @@ static void parse_category1(ObjcCtx* c, Rva cat) {
 static void objc1(ObjcCtx* c) {
     MachoLoader* L = c->L;
     const MachoInfo* mi = L->mi;
-    for (u32 i = 0; i < mi->sect_count; ++i) {
+    u64 seen = 0;
+    for (u32 i = 0; i < mi->sect_count && c->classes.count < MAX_RECORDS && seen < MAX_RECORDS; ++i) {
         const MachoSection* s = &mi->sects[i];
         if (s->rva == RVA_NONE || strcmp(s->sectname, "__module_info") || strcmp(s->segname, "__OBJC")) continue;
-        for (u64 k = 0; k + 16 <= s->size; k += 16) {
+        for (u64 k = 0; k + 16 <= s->size && c->classes.count < MAX_RECORDS && seen < MAX_RECORDS; k += 16) {
             const Rva st = rva_at(c, s->rva + (Rva)k + 12);
             if (st == RVA_NONE || !in_mem(L->img, st, 12)) continue;
             const u32 ncls = rd16(L->img->mem + st + 8), ncat = rd16(L->img->mem + st + 10);
             if (!in_mem(L->img, st + 12, (u64)(ncls + ncat) * 4)) { ++c->bad; continue; }
-            for (u32 d = 0; d < ncls + ncat; ++d) {
+            for (u32 d = 0; d < ncls + ncat && c->classes.count < MAX_RECORDS && seen < MAX_RECORDS; ++d, ++seen) {
                 const Rva def = rva_at(c, st + 12 + d * 4);
                 if (def == RVA_NONE) { ++c->bad; continue; }
                 if (d < ncls) parse_class1(c, def);
@@ -330,15 +342,17 @@ static void objc1(ObjcCtx* c) {
 template <class F> static void each_slot(ObjcCtx* c, const char* sect, F fn) {
     const MachoInfo* mi = c->L->mi;
     const u32 p = c->L->ptr;
-    for (u32 i = 0; i < mi->sect_count; ++i) {
+    u32 visited = 0;
+    for (u32 i = 0; i < mi->sect_count && visited < MAX_RECORDS; ++i) {
         const MachoSection* s = &mi->sects[i];
         if (s->rva == RVA_NONE || strcmp(s->sectname, sect) || !in_mem(c->L->img, s->rva, s->size)) continue;
-        for (u64 k = 0; k + p <= s->size; k += p) fn(s->rva + (Rva)k);
+        for (u64 k = 0; k + p <= s->size && visited < MAX_RECORDS; k += p, ++visited) fn(s->rva + (Rva)k);
     }
 }
 
 static void add_ref(ObjcCtx* c, Rva slot, const char* name, u8 kind, const char* prefix) {
     if (!name) return;
+    if (c->refs.count >= MAX_RECORDS) { ++c->bad; return; }
     vec_push(&c->refs, ObjcRef{ slot, name, kind });
     add_sym(c->L, slot, fmt_name(c, "%s%s", prefix, name), ISYM_DATA, 0, false);
 }

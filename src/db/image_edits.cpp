@@ -1,7 +1,9 @@
-// Edits of the image itself kept in the database: memory map edits (UT_MEMMAP, replayed in order) and byte patches
-// (UT_PATCH). Front ends call db_apply_image_edits right after opening the program and before the analysis.
+// Edits of the image itself kept in the database: memory map edits (UT_MEMMAP, replayed in order), byte patches
+// (UT_PATCH), and structured patch VCS edits (Database.vcs, including grown `.pgpatch` sections). Front ends call
+// db_apply_image_edits right after opening the program and before the analysis.
 #include "db/db.h"
 #include "core/file.h"
+#include "export/grow.h"
 #include "fmt/memmap.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +44,14 @@ static void split_args(const char* spec, Args* a) {
 
 static u64 hex(const char* s) { return s ? _strtoui64(s, nullptr, 16) : 0; }
 
+// Reject UNC (\\server\share, //server/share) and Windows device / extended (\??\, \\?\, \\.\) paths.
+static bool is_unsafe_path(const char* p) {
+    if (!p || !p[0]) return true;
+    if ((p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/')) return true;
+    if ((p[0] == '\\' || p[0] == '/') && p[1] == '?' && p[2] == '?' && (p[3] == '\\' || p[3] == '/')) return true;
+    return false;
+}
+
 bool db_apply_memmap_edit(Image* img, Arena* arena, const char* spec, char* err, u32 err_cap) {
     Args a;
     split_args(spec, &a);
@@ -51,8 +61,15 @@ bool db_apply_memmap_edit(Image* img, Arena* arena, const char* spec, char* err,
     if (!strcmp(op, "add") && a.n >= 5)
         return memmap_add_block(img, arena, hex(arg(1)), (u32)hex(arg(2)), nullptr, 0, (u32)hex(arg(3)), arg(4), err, err_cap);
     if (!strcmp(op, "file") && a.n >= 5) {
+        if (is_unsafe_path(a.rest)) {
+            snprintf(err, err_cap, "unsafe file path in memory map edit");
+            return false;
+        }
         wchar_t path[1024];
-        wide_from_utf8(path, 1024, a.rest);
+        if (!wide_from_utf8(path, 1024, a.rest)) {
+            snprintf(err, err_cap, "invalid file path in memory map edit");
+            return false;
+        }
         return memmap_add_file(img, arena, hex(arg(1)), path, 0, 0, (u32)hex(arg(2)), arg(3), err, err_cap);
     }
     if (!strcmp(op, "split") && a.n >= 2) return memmap_split(img, arena, hex(arg(1)), a.n >= 3 && strcmp(arg(2), "-") ? arg(2) : nullptr, err, err_cap);
@@ -78,5 +95,31 @@ u32 db_apply_image_edits(const Database* db, Program* p, char* warn, u32 warn_ca
     const Vec<UserRec>& pt = db->tables[UT_PATCH];
     for (u32 i = 0; i < pt.count; ++i)
         if (pt.data[i].rva < p->img.mem_size) p->img.mem[pt.data[i].rva] = (u8)pt.data[i].v0;
+    if (db->vcs.changes.count > 0) {
+        PatchSet ps = {};
+        Rva grow_rva = RVA_NONE;
+        Vec<u8> grow_sec = {};
+        Vec<GrowReloc> relocs = {};
+        char err[200] = {};
+        if (!vcs_build_effective(&db->vcs, &p->img, &ps, &grow_rva, &grow_sec, &relocs, err, sizeof(err))) {
+            if (!failed && warn && warn_cap) snprintf(warn, warn_cap, "patch history: %s", err);
+            ++failed;
+        } else {
+            if (grow_sec.count > 0 && grow_rva != RVA_NONE) {
+                if (!grow_apply_to_image(&p->img, &p->arena, grow_rva, grow_sec.data, grow_sec.count, err, sizeof(err))) {
+                    if (!failed && warn && warn_cap) snprintf(warn, warn_cap, "patch section: %s", err);
+                    ++failed;
+                }
+            }
+            for (u32 i = 0; i < ps.patches.count; ++i) {
+                const Patch& patch = ps.patches.data[i];
+                if (patch.rva < p->img.mem_size && patch.len <= p->img.mem_size - patch.rva)
+                    memcpy(p->img.mem + patch.rva, patch_new(&ps, patch), patch.len);
+            }
+        }
+        patch_free(&ps);
+        vec_free(&grow_sec);
+        vec_free(&relocs);
+    }
     return failed;
 }

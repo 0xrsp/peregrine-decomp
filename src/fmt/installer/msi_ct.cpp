@@ -152,10 +152,25 @@ static bool msi_ct_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
     s->kinds = arena_push_array<u8>(arena, cap);
     s->refs = arena_push_array<u32>(arena, cap);
     const char** paths = arena_push_array<const char*>(arena, (u64)f.entry_count + 1);
-    if (!out->entries || !s->kinds || !s->refs || !paths) { snprintf(err, err_cap, "out of memory"); return false; }
+    u64* storage_size = arena_push_array<u64>(arena, (u64)f.entry_count + 1);
+    if (!out->entries || !s->kinds || !s->refs || !paths || !storage_size) { snprintf(err, err_cap, "out of memory"); return false; }
     out->src = d;
     out->src_size = n;
     out->user = s;
+
+    // Root storage subtree sizes in one O(N * depth) pass.
+    for (u32 k = 0; k < f.order_count; ++k) {
+        const u32 ce = f.order[k];
+        const CfbEntry& e = f.entries[ce];
+        if (e.type != CFB_STREAM || e.depth <= 1) continue;
+        u32 up = e.parent;
+        for (u32 g = 0; g < CFB_MAX_DEPTH && up < f.entry_count && f.entries[up].parent != 0; ++g)
+            up = f.entries[up].parent;
+        if (up < f.entry_count && f.entries[up].parent == 0 && f.entries[up].type == CFB_STORAGE) {
+            if (storage_size[up] <= ~0ull - e.size) storage_size[up] += e.size;
+            else storage_size[up] = ~0ull;
+        }
+    }
 
     // Streams and storages (tables after everything else).
     for (u32 pass = 0; pass < 2; ++pass) {
@@ -177,12 +192,7 @@ static bool msi_ct_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
             if (e.type == CFB_STORAGE) {
                 // A storage (embedded transform / database) extracts as a compound file of its own.
                 x->flags = CE_CONTAINER;
-                for (u32 k = 0; k < f.order_count; ++k)
-                    if (f.entries[f.order[k]].depth > e.depth && f.entries[f.order[k]].type == CFB_STREAM) {
-                        u32 up = f.order[k];
-                        for (u32 g = 0; g < CFB_MAX_DEPTH && up != ce && up < f.entry_count; ++g) up = f.entries[up].parent;
-                        if (up == ce) x->size += f.entries[f.order[k]].size;
-                    }
+                x->size = storage_size[ce];
                 s->kinds[out->count] = MCE_STORAGE;
             } else {
                 x->size = x->packed = e.size;

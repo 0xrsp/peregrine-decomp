@@ -42,9 +42,11 @@ u8* cfb_build_storage(const CfbFile* f, u32 storage, Arena* arena, u64 cap, u64*
         WNode& w = nodes[n];
         w = { e, map[ce.parent] - 1, nullptr, 0, 0, NOS, NOS, NOS };
         if (ce.type == CFB_STREAM) {
-            if (!cfb_stream(f, e, arena, cap, &w.data, &w.size, nullptr)) return nullptr;
+            const u64 rem = cap - total;
+            const u64 ask = rem < ~0ull ? rem + 1 : ~0ull;
+            if (!cfb_stream(f, e, arena, ask, &w.data, &w.size, nullptr)) return nullptr;
+            if (w.size > rem || w.size > 0x7FFFFFFF) return nullptr;
             total += w.size;
-            if (total > cap || w.size > 0x7FFFFFFF) return nullptr;
         }
         map[e] = ++n;
     }
@@ -55,28 +57,46 @@ u8* cfb_build_storage(const CfbFile* f, u32 storage, Arena* arena, u64 cap, u64*
         p.child = i;
     }
     // Sector plan: big streams, mini stream, mini FAT, directory, FAT, DIFAT.
-    u32 next = 0, mini = 0;
+    u64 next64 = 0, mini64 = 0;
     for (u32 i = 1; i < n; ++i) {
         if (f->entries[nodes[i].src].type != CFB_STREAM || !nodes[i].size) continue;
-        if (nodes[i].size >= 4096) { nodes[i].start = next; next += (u32)((nodes[i].size + SSZ - 1) / SSZ); }
-        else { nodes[i].start = mini; mini += (u32)((nodes[i].size + 63) / 64); }
+        if (nodes[i].size >= 4096) {
+            if (next64 > 0xFFFFFFF0ull) return nullptr;
+            nodes[i].start = (u32)next64;
+            next64 += (nodes[i].size + SSZ - 1) / SSZ;
+        } else {
+            if (mini64 > 0x3FFFFFFu) return nullptr;
+            nodes[i].start = (u32)mini64;
+            mini64 += (nodes[i].size + 63) / 64;
+        }
     }
-    const u32 ms_start = next, ms_secs = (u32)(((u64)mini * 64 + SSZ - 1) / SSZ);
-    next += ms_secs;
-    const u32 mf_start = next, mf_secs = (u32)(((u64)mini * 4 + SSZ - 1) / SSZ);
-    next += mf_secs;
-    const u32 dir_start = next, dir_secs = (u32)(((u64)n * 128 + SSZ - 1) / SSZ);
-    next += dir_secs;
+    if (mini64 > 0x3FFFFFFu) return nullptr;
+    const u32 mini = (u32)mini64;
+    const u64 ms_secs64 = (mini64 * 64 + SSZ - 1) / SSZ;
+    const u64 mf_secs64 = (mini64 * 4 + SSZ - 1) / SSZ;
+    const u64 dir_secs64 = ((u64)n * 128 + SSZ - 1) / SSZ;
+    if (next64 + ms_secs64 + mf_secs64 + dir_secs64 > 0xFFFFFFF0ull) return nullptr;
+    const u32 ms_start = (u32)next64, ms_secs = (u32)ms_secs64;
+    next64 += ms_secs64;
+    const u32 mf_start = (u32)next64, mf_secs = (u32)mf_secs64;
+    next64 += mf_secs64;
+    const u32 dir_start = (u32)next64, dir_secs = (u32)dir_secs64;
+    next64 += dir_secs64;
+    const u32 next = (u32)next64;
     u32 F = 0, D = 0;
     for (u32 it = 0; it < 8; ++it) {
-        const u32 t = next + F + D;
-        const u32 nf = (t + PER - 1) / PER, nd = nf > 109 ? (nf - 109 + PER - 2) / (PER - 1) : 0;
+        const u64 t = (u64)next + F + D;
+        if (t > 0xFFFFFFF0ull) return nullptr;
+        const u32 nf = (u32)((t + PER - 1) / PER);
+        const u32 nd = nf > 109 ? (nf - 109 + PER - 2) / (PER - 1) : 0;
         if (nf == F && nd == D) break;
         F = nf;
         D = nd;
     }
+    if ((u64)next + F + D >= 0xFFFFFFFAu) return nullptr;
     const u32 fat_start = next, dif_start = next + F, sectors = next + F + D;
     const u64 size = ((u64)sectors + 1) * SSZ;
+    if (size > cap) return nullptr;
     u8* o = (u8*)arena_push(arena, size, 16);
     u32* fat = arena_push_array<u32>(arena, (u64)F * PER + 1);
     u32* mfat = arena_push_array<u32>(arena, (u64)mf_secs * PER + 1);

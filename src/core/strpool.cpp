@@ -55,8 +55,8 @@ u32 strpool_intern(StrPool* p, const char* s, u32 len) {
     const u64 h = hash64(s, len);
     u32 off;
     if (hm_get(&p->interned, h, &off)) {
-        const char* t = strpool_get(p, off);
-        if (!strncmp(t, s, len) && t[len] == 0) return off;
+        if (off < p->size && len < p->size - off && !memcmp(p->data + off, s, len) && p->data[off + len] == 0)
+            return off;
         return strpool_add(p, s, len);      // 64-bit hash collision: keep the first one interned
     }
     off = strpool_add(p, s, len);

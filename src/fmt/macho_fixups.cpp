@@ -9,6 +9,7 @@
 // Per stream: bounds the work (and the tables) on hostile opcode loops; far above real binaries.
 static constexpr u64 MAX_REBASES = 1u << 22;
 static constexpr u64 MAX_BINDS = 1u << 20;
+static constexpr u32 MAX_CHAINED_SEGS = 1024;
 
 // Rva of `seg_index` (in load-command order, __PAGEZERO included) + offset, or RVA_NONE.
 static Rva seg_offset_rva(const MachoLoader* L, u64 seg_index, u64 offset) {
@@ -140,7 +141,7 @@ static u32 chained_one(MachoLoader* L, Rva r, u16 fmt, u32 max_valid, const Chai
         const u32 next = (u32)(v >> 51) & 0xFFF;
         if (v >> 63) {
             const u32 ord = (u32)(v & 0xFFFFFF);
-            if (ord < nimp) add_import(L, r, imps[ord].name, dylib_name(L, imps[ord].ordinal));
+            if (ord < nimp && L->imports.count < MAX_BINDS) add_import(L, r, imps[ord].name, dylib_name(L, imps[ord].ordinal));
             else *bad = true;
             put_ptr(L, r, 0);
         } else {
@@ -161,7 +162,7 @@ static u32 chained_one(MachoLoader* L, Rva r, u16 fmt, u32 max_valid, const Chai
         const u32 next = (v >> 26) & 0x1F;
         if (v >> 31) {
             const u32 ord = v & 0xFFFFF;
-            if (ord < nimp) add_import(L, r, imps[ord].name, dylib_name(L, imps[ord].ordinal));
+            if (ord < nimp && L->imports.count < MAX_BINDS) add_import(L, r, imps[ord].name, dylib_name(L, imps[ord].ordinal));
             else *bad = true;
             put_ptr(L, r, 0);
         } else {
@@ -192,10 +193,12 @@ static bool chained_format_ok(u16 fmt, bool is64) {
 }
 
 static void walk_chain(MachoLoader* L, u64 vmoff, u16 fmt, u32 max_valid, u32 limit, const ChainedImport* imps,
-                       u32 nimp, bool* bad) {
+                       u32 nimp, bool* bad, u64* steps) {
     const u32 stride = chain_stride(fmt);
     const u32 psize = L->is64 && fmt != PTR_32 && fmt != PTR_32_FIRMWARE ? 8 : 4;
     for (u32 n = 0; n < limit; ++n) {
+        if (*steps >= MAX_REBASES) { *bad = true; return; }
+        ++*steps;
         const Rva r = hdr_rva(L, vmoff);
         if (r == RVA_NONE || !in_mem(L->img, r, psize)) { *bad = true; return; }
         const u32 next = chained_one(L, r, fmt, max_valid, imps, nimp, bad);
@@ -244,9 +247,17 @@ void macho_chained_fixups(MachoLoader* L) {
     const u8* si = f + starts_off;
     u32 seg_count = rd32(si);
     if (seg_count > (size - starts_off - 4) / 4) { bad = true; seg_count = (size - starts_off - 4) / 4; }
-    for (u32 s = 0; s < seg_count; ++s) {
+    if (seg_count > MAX_CHAINED_SEGS) { bad = true; seg_count = MAX_CHAINED_SEGS; }
+    u32 seen_so[MAX_CHAINED_SEGS];
+    u32 seen_count = 0;
+    u64 steps = 0, page_scans = 0;
+    for (u32 s = 0; s < seg_count && steps < MAX_REBASES && page_scans < MAX_REBASES; ++s) {
         const u32 so = rd32(si + 4 + s * 4);
         if (!so) continue;
+        bool dup = false;
+        for (u32 k = 0; k < seen_count; ++k) if (seen_so[k] == so) { dup = true; break; }
+        if (dup) { bad = true; continue; }
+        seen_so[seen_count++] = so;
         const u64 at = (u64)starts_off + so;
         if (at + 22 > size) { bad = true; continue; }
         const u8* ss = f + at;
@@ -259,23 +270,24 @@ void macho_chained_fixups(MachoLoader* L) {
         if (!page_size) { bad = true; continue; }
         if (page_count > (size - at - 22) / 2) { bad = true; page_count = (u32)((size - at - 22) / 2); }
         const u32 limit = page_size / chain_stride(fmt) + 1;
-        for (u32 pg = 0; pg < page_count; ++pg) {
+        for (u32 pg = 0; pg < page_count && steps < MAX_REBASES && page_scans < MAX_REBASES; ++pg, ++page_scans) {
             const u16 start = rd16(ss + 22 + pg * 2);
             if (start == 0xFFFF) continue;                          // DYLD_CHAINED_PTR_START_NONE
             const u64 page_base = seg_off + (u64)pg * page_size;
             if (start & 0x8000) {                                    // START_MULTI (32-bit formats): list of chain starts
                 u32 idx = start & 0x7FFF;
-                for (u32 guard = 0; guard < 256; ++guard, ++idx) {
+                for (u32 guard = 0; guard < 256 && steps < MAX_REBASES; ++guard, ++idx) {
                     if (at + 22 + (u64)idx * 2 + 2 > size) { bad = true; break; }
                     const u16 cs = rd16(ss + 22 + idx * 2);
-                    walk_chain(L, page_base + (cs & 0x7FFF), fmt, max_valid, limit, imps, imports_count, &bad);
+                    walk_chain(L, page_base + (cs & 0x7FFF), fmt, max_valid, limit, imps, imports_count, &bad, &steps);
                     if (cs & 0x8000) break;                          // START_LAST
                 }
             } else {
-                walk_chain(L, page_base + start, fmt, max_valid, limit, imps, imports_count, &bad);
+                walk_chain(L, page_base + start, fmt, max_valid, limit, imps, imports_count, &bad, &steps);
             }
         }
     }
+    if (steps >= MAX_REBASES || page_scans >= MAX_REBASES) bad = true;
     if (bad) mwarn(L->img, "bad chained fixups");
     free(imps);
 }
@@ -307,7 +319,8 @@ void macho_indirect(MachoLoader* L) {
     if (!bound) return;
     for (u32 i = 0; i < nb; ++i) bound[i] = L->imports.data[i].iat;
     qsort(bound, nb, sizeof(Rva), cmp_rva);
-    for (u32 si = 0; si < mi->sect_count; ++si) {
+    u64 total = 0;
+    for (u32 si = 0; si < mi->sect_count && total < MAX_REBASES; ++si) {
         const MachoSection* s = &mi->sects[si];
         if (s->rva == RVA_NONE) continue;
         const u32 type = s->flags & S_TYPE_MASK;
@@ -318,7 +331,7 @@ void macho_indirect(MachoLoader* L) {
         else continue;
         if (!stride) { mwarn(L->img, "symbol stubs %s without a stub size", s->sectname); continue; }
         const u64 n = s->size / stride;
-        for (u64 k = 0; k < n; ++k) {
+        for (u64 k = 0; k < n && total < MAX_REBASES; ++k, ++total) {
             const u64 idx = (u64)s->reserved1 + k;
             if (idx >= L->nindirect) { mwarn(L->img, "%s: indirect symbol index past the table", s->sectname); break; }
             const u32 symi = rd32(L->d + L->indirectoff + idx * 4);
@@ -341,6 +354,7 @@ void macho_indirect(MachoLoader* L) {
             }
         }
     }
+    if (total >= MAX_REBASES) mwarn(L->img, "indirect symbols truncated at %llu", (unsigned long long)MAX_REBASES);
     free(bound);
 }
 
@@ -353,7 +367,8 @@ void macho_classic_relocs(MachoLoader* L) {
     for (u32 i = 0; i < mi->seg_count && L->is64; ++i)
         if (mi->segs[i].initprot & 2) { base = mi->segs[i].vmaddr; break; }
     if (L->nlocrel && in_slice(L, L->locreloff, (u64)L->nlocrel * 8)) {
-        for (u32 i = 0; i < L->nlocrel; ++i) {
+        const u32 lim = L->nlocrel < MAX_REBASES ? L->nlocrel : (u32)MAX_REBASES;
+        for (u32 i = 0; i < lim; ++i) {
             const u8* r = L->d + L->locreloff + (u64)i * 8;
             u32 addr = rd32(r);
             const u32 info = rd32(r + 4);
@@ -364,7 +379,8 @@ void macho_classic_relocs(MachoLoader* L) {
         }
     }
     if (L->nextrel && in_slice(L, L->extreloff, (u64)L->nextrel * 8)) {
-        for (u32 i = 0; i < L->nextrel; ++i) {
+        const u32 lim = L->nextrel < MAX_BINDS ? L->nextrel : (u32)MAX_BINDS;
+        for (u32 i = 0; i < lim; ++i) {
             const u8* r = L->d + L->extreloff + (u64)i * 8;
             const u32 info = rd32(r + 4);
             NList nl;
@@ -422,10 +438,11 @@ u32 macho_object_slots(MachoLoader* L) {
     if (!L->sym_slot) return 0;
     memset(L->sym_slot, 0xFF, (size_t)L->nsyms * sizeof(u32));
     u32 count = 0;
-    for (u32 si = 0; si < mi->sect_count; ++si) {
+    u64 scanned = 0;
+    for (u32 si = 0; si < mi->sect_count && scanned < MAX_REBASES; ++si) {
         const MachoSection* s = &mi->sects[si];
         if (!s->nreloc || (s->flags & S_ATTR_DEBUG) || !in_slice(L, s->reloff, (u64)s->nreloc * 8)) continue;
-        for (u32 i = 0; i < s->nreloc; ++i) {
+        for (u32 i = 0; i < s->nreloc && scanned < MAX_REBASES; ++i, ++scanned) {
             Reloc r;
             read_reloc(L, s, i, &r);
             if (r.scattered || !r.ext || r.symnum >= L->nsyms || L->sym_slot[r.symnum] != RVA_NONE) continue;
@@ -482,10 +499,11 @@ void macho_object_relocs(MachoLoader* L) {
         const Rva t = target >= img->base && target - img->base < img->mem_size ? (Rva)(target - img->base) : RVA_NONE;
         vec_push(&fixups, ObjFixup{ site, t, (u8)(1u << length), (u8)pcrel });
     };
-    for (u32 si = 0; si < mi->sect_count; ++si) {
+    u64 total = 0;
+    for (u32 si = 0; si < mi->sect_count && total < MAX_REBASES; ++si) {
         const MachoSection* s = &mi->sects[si];
         if (!sect_relocs_ok(L, s)) continue;
-        for (u32 i = 0; i < s->nreloc; ++i) {
+        for (u32 i = 0; i < s->nreloc && total < MAX_REBASES; ++i, ++total) {
             Reloc r;
             read_reloc(L, s, i, &r);
             if (r.addr >= s->size) { ++bad; continue; }
@@ -548,6 +566,7 @@ void macho_object_relocs(MachoLoader* L) {
             }
         }
     }
+    if (total >= MAX_REBASES) mwarn(img, "object relocations truncated at %llu", (unsigned long long)MAX_REBASES);
     if (bad) mwarn(img, "%u bad relocations", bad);
     ld_set_fixups(img, L->arena, &fixups);
 }

@@ -80,9 +80,12 @@ static int slot_for_name(const char* name, u32 len, bool* dwo, bool* zdebug) {
     return -1;
 }
 
+static constexpr u64 MAX_DECOMP_SECTION = 256 * MiB;
+static constexpr u64 MAX_DECOMP_TOTAL = 512 * MiB;
+
 // Stores a section, decompressing it through the hook when needed. `src` / `src_size` are the stored bytes.
 static void set_section(DwarfSections* out, int slot, const u8* src, u64 src_size, u64 file_off, u64 addr,
-                        u32 ztype, u64 zsize, bool compressed, Arena* arena) {
+                        u32 ztype, u64 zsize, bool compressed, Arena* arena, u64* decomp_used) {
     DwSection* s = &out->sec[slot];
     if (s->data || (s->flags & DSF_UNAVAILABLE)) return;    // first one wins
     s->addr = addr;
@@ -95,7 +98,14 @@ static void set_section(DwarfSections* out, int slot, const u8* src, u64 src_siz
     s->flags = DSF_COMPRESSED;
     s->size = zsize;
     u8* dst = nullptr;
-    if (s_decompress && arena && zsize && zsize < 4 * GiB) dst = (u8*)arena_push(arena, zsize, 16);
+    const u64 ratio_cap = src_size <= (MAX_DECOMP_SECTION / 100) ? src_size * 100 + 1 * MiB : MAX_DECOMP_SECTION;
+    const u64 sec_cap = ratio_cap < MAX_DECOMP_SECTION ? ratio_cap : MAX_DECOMP_SECTION;
+    const u64 used = decomp_used ? *decomp_used : 0;
+    const bool within_budget = zsize > 0 && zsize <= sec_cap && used <= MAX_DECOMP_TOTAL && zsize <= MAX_DECOMP_TOTAL - used;
+    if (s_decompress && arena && within_budget) {
+        dst = (u8*)arena_push(arena, zsize, 16);
+        if (dst && decomp_used) *decomp_used += zsize;
+    }
     if (dst && s_decompress(ztype, src, src_size, dst, zsize)) {
         s->data = dst;
         return;
@@ -221,6 +231,7 @@ static bool sections_elf(DwarfSections* out, const u8* f, u64 size, Arena* arena
                             elf_shdr(f, size, e.is64, e.shoff, e.shentsize, e.shstrndx, &strtab) &&
                             strtab.type != 8 && in_file(size, strtab.offset, strtab.size);
     if (e.shnum && !have_names) warn(out, "ELF section names unreadable");
+    u64 decomp_used = 0;
     for (u32 i = 1; have_names && i < e.shnum; ++i) {
         ElfShdr sh;
         if (!elf_shdr(f, size, e.is64, e.shoff, e.shentsize, i, &sh)) { warn(out, "ELF section table truncated"); break; }
@@ -239,15 +250,15 @@ static bool sections_elf(DwarfSections* out, const u8* f, u64 size, Arena* arena
             if (src_size < hdr) { warn(out, "bad compression header"); continue; }
             const u32 type = rd32(src);
             const u64 zsize = e.is64 ? rd64(src + 8) : rd32(src + 4);
-            set_section(out, slot, src + hdr, src_size - hdr, sh.offset, sh.addr, type, zsize, true, arena);
+            set_section(out, slot, src + hdr, src_size - hdr, sh.offset, sh.addr, type, zsize, true, arena, &decomp_used);
         } else if (zdebug) {                            // "ZLIB" + big-endian u64 size
             if (src_size < 12 || memcmp(src, "ZLIB", 4) != 0) {
-                set_section(out, slot, src, src_size, sh.offset, sh.addr, 0, 0, false, arena);
+                set_section(out, slot, src, src_size, sh.offset, sh.addr, 0, 0, false, arena, &decomp_used);
                 continue;
             }
-            set_section(out, slot, src + 12, src_size - 12, sh.offset, sh.addr, DWZ_ZLIB, rd64be(src + 4), true, arena);
+            set_section(out, slot, src + 12, src_size - 12, sh.offset, sh.addr, DWZ_ZLIB, rd64be(src + 4), true, arena, &decomp_used);
         } else {
-            set_section(out, slot, src, src_size, sh.offset, sh.addr, 0, 0, false, arena);
+            set_section(out, slot, src, src_size, sh.offset, sh.addr, 0, 0, false, arena, &decomp_used);
         }
     }
 
@@ -373,7 +384,7 @@ static bool sections_macho(DwarfSections* out, const u8* file, u64 fsize, Arena*
                 if (!s.macho || strncmp(sect, s.macho, 16) != 0) continue;
                 if (s.id == DWS_TEXT && strncmp(seg, "__TEXT", 16) != 0) continue;
                 if (!in_file(size, off, sz)) { warn(out, "Mach-O section outside the file"); return; }
-                set_section(out, s.id, f + off, sz, (u64)(f - file) + off, addr, 0, 0, false, arena);
+                set_section(out, s.id, f + off, sz, (u64)(f - file) + off, addr, 0, 0, false, arena, nullptr);
                 return;
             }
         });
@@ -436,7 +447,7 @@ static bool sections_pe(DwarfSections* out, const u8* f, u64 size, Arena* arena)
         const int slot = slot_for_name(name, len, &dwo, &zdebug);
         if (slot < 0 || sz == 0) return;
         if (!in_file(size, off, sz)) { warn(out, "PE section outside the file"); return; }
-        set_section(out, slot, f + off, sz, off, addr, 0, 0, false, arena);
+        set_section(out, slot, f + off, sz, off, addr, 0, 0, false, arena, nullptr);
     });
     if (!ok) return false;
     out->container = DWC_PE;

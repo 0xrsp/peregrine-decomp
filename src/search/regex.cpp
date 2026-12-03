@@ -261,6 +261,7 @@ static u32 parse_repeat(Parser* p) {
         }
         const u8 k = p->nodes.data[atom].kind;
         if (k == N_BOL || k == N_EOL || k == N_WORDB || k == N_NWORDB) { fail(p, "can't repeat an anchor"); return 0; }
+        if (k == N_REPEAT) { fail(p, "can't repeat a quantifier"); return 0; }
         const u32 r = node_new(p, N_REPEAT);
         if (p->failed) return 0;
         p->nodes.data[r].min = mn;
@@ -299,6 +300,7 @@ namespace {
 struct Gen {
     Regex* re;
     const Node* nodes;
+    u32 steps;
     bool failed;
 };
 }  // namespace
@@ -315,8 +317,9 @@ static u32 emit(Gen* g, u8 op, u32 x = 0, u32 y = 0) {
 
 static inline u32 pc(Gen* g) { return g->re->prog.count; }
 
-static void gen(Gen* g, u32 id) {
+static void gen(Gen* g, u32 id, u32 depth) {
     if (g->failed) return;
+    if (depth > RE_MAX_DEPTH * 2 || ++g->steps > RE_MAX_PROG * 4) { g->failed = true; return; }
     const Node& n = g->nodes[id];
     switch (n.kind) {
         case N_EMPTY: break;
@@ -328,18 +331,18 @@ static void gen(Gen* g, u32 id) {
         case N_WORDB: emit(g, OP_WORDB); break;
         case N_NWORDB: emit(g, OP_NWORDB); break;
         case N_CAT:
-            for (u32 c = n.first; c != RE_INF && !g->failed; c = g->nodes[c].next) gen(g, c);
+            for (u32 c = n.first; c != RE_INF && !g->failed; c = g->nodes[c].next) gen(g, c, depth + 1);
             break;
         case N_ALT: {
             // split L1, next; L1: a; jmp end; next: split L2, next2; ... last. The jumps to `end` are chained
             // through their x field until `end` is known (no per-level arrays: the recursion can be deep).
             u32 chain = RE_INF;
             for (u32 c = n.first; c != RE_INF && !g->failed; c = g->nodes[c].next) {
-                if (g->nodes[c].next == RE_INF) { gen(g, c); break; }
+                if (g->nodes[c].next == RE_INF) { gen(g, c, depth + 1); break; }
                 const u32 sp = emit(g, OP_SPLIT);
                 if (g->failed) return;
                 g->re->prog.data[sp].x = pc(g);
-                gen(g, c);
+                gen(g, c, depth + 1);
                 const u32 j = emit(g, OP_JMP, chain);
                 if (g->failed) return;
                 chain = j;
@@ -355,11 +358,15 @@ static void gen(Gen* g, u32 id) {
         }
         case N_REPEAT: {
             const u32 child = n.first;
-            for (u32 i = 0; i < n.min && !g->failed; ++i) gen(g, child);
+            for (u32 i = 0; i < n.min && !g->failed; ++i) {
+                const u32 start_pc = pc(g);
+                gen(g, child, depth + 1);
+                if (pc(g) == start_pc) break;
+            }
             if (n.max == RE_INF) {
                 // L: split body, end; body; jmp L
                 const u32 sp = emit(g, OP_SPLIT);
-                gen(g, child);
+                gen(g, child, depth + 1);
                 emit(g, OP_JMP, sp);
                 if (g->failed) return;
                 ReInst& s = g->re->prog.data[sp];
@@ -372,7 +379,9 @@ static void gen(Gen* g, u32 id) {
                 for (u32 i = n.min; i < n.max && !g->failed; ++i) {
                     const u32 sp = emit(g, OP_SPLIT, 0, chain);
                     chain = sp;
-                    gen(g, child);
+                    const u32 start_pc = pc(g);
+                    gen(g, child, depth + 1);
+                    if (pc(g) == start_pc) break;
                 }
                 if (g->failed) return;
                 while (chain != RE_INF) {
@@ -484,8 +493,8 @@ bool regex_compile(Regex* re, const char* pattern, u8 flags, char* err, u32 err_
     if (!p.failed && *p.s) fail(&p, "unbalanced ')'");
     bool ok = !p.failed;
     if (ok) {
-        Gen g = { re, p.nodes.data, false };
-        gen(&g, root);
+        Gen g = { re, p.nodes.data, 0, false };
+        gen(&g, root, 0);
         emit(&g, OP_MATCH);
         if (g.failed) {
             snprintf(err, err_cap, "expression too large");

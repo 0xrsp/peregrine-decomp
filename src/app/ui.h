@@ -19,6 +19,7 @@ enum Panel : u8 {
     PANEL_GRAPH, PANEL_CALLS,                       // M5: graph_view.cpp (CFG / Calls / Refs), calltree_view.cpp (Calls tree)
     PANEL_SEARCH, PANEL_SYMBOLS, PANEL_MEMBERS, PANEL_MEMMAP, PANEL_DECOMP, PANEL_IL, PANEL_TYPES, PANEL_FRAME, PANEL_PROJECT,
     PANEL_MANIFEST, PANEL_METADATA,                 // managed formats: mg_ui.h (Members is PANEL_MEMBERS)
+    PANEL_CHANGES,                                  // patch history mini-VCS (changes_view.h)
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF
@@ -167,11 +168,16 @@ void patch_ui_revert();                 // revert patches of the cursor's item
 bool patch_ui_write_byte(Rva rva, u8 value);       // hex editing
 bool patch_ui_assemble_text(Rva rva, const char* text);     // assemble + patch (dev scripts too)
 void patch_ui_draw();                   // the assemble popup
-void listing_context_menu(Rva item);    // right-click menu of a listing line (patches, edits)
+bool patch_ui_request_edit_func(u32 func_idx);
+void patch_ui_output_chosen(const wchar_t* path);
+void patch_ui_output_cancelled();
+bool ui_save_patched_binary();
+void listing_context_menu(Rva item, bool c_view = false);    // right-click menu of a listing line (patches, edits)
 // ---- import / export (export_ui.cpp) and loading (load_ui.cpp) ----
 enum FileDialogKind : u8 {
     FD_NONE, FD_DIFF, FD_OPEN_AS, FD_EXPORT_LISTING, FD_EXPORT_JSON, FD_EXPORT_BINEXPORT, FD_EXPORT_PATCHED,
-    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_SAVE_PROJECT, FD_EXTRACT_MEMBER, FD_EXTRACT_ALL /* a folder */, FD_COUNT
+    FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_SAVE_PROJECT, FD_EXTRACT_MEMBER, FD_EXTRACT_ALL /* a folder */,
+    FD_CHOOSE_PATCH_OUTPUT, FD_COUNT
 };
 void ui_request_file_dialog(u8 kind);   // the shell runs the OS dialog between frames, then views_file_chosen
 bool export_ui_save(u8 kind, const wchar_t* path);      // FD_EXPORT_* / FD_IMPORT_SYMBOLS
@@ -193,6 +199,7 @@ void decomp_view_draw();
 void il_view_draw();
 bool decomp_ui_command(u8 cmd);         // keys with the Decompiler focused; false = not handled there
 void decomp_ui_shutdown();
+bool decomp_ui_function_text(Session* s, u32 func, Vec<char>* out);
 struct DecompOut;
 struct DcTok;
 u32 decomp_ui_key(const Session* s);           // results are current while this stays the same (types, renames)
@@ -298,6 +305,7 @@ void listing_view_set_c(Nav* nv, bool c);       // C / disassembly mode, keeping
 void listing_view_draw(u32 instance);
 void listing_view_command(u8 cmd);      // movement / follow / copy in the focused listing
 void listing_view_toggle_c();           // the active listing: disassembly <-> C, same function and statement
+void listing_view_shutdown();
 // Hover preview of a target: its first listing lines, or its C while the listing is in C mode (nv: the listing hovered,
 // null: the active one decides).
 void listing_preview_tooltip(Rva rva, const Nav* nv = nullptr);
@@ -310,6 +318,9 @@ const LsLineText* listing_draw_asm_line(ListingIndex* ix, u32 line, f32 x, f32 y
 // on screen (RVA_NONE: no thumb). Clicks jump and drags move the cursor; true while the thumb is dragged, with
 // *thumb_rva the address under its top edge for the caller to scroll to.
 bool listing_overview(Nav* nv, ListingIndex* ix, f32 x0, f32 y0, f32 x1, f32 y1, Rva view_lo, Rva view_hi, Rva* thumb_rva);
+// Horizontal scrollbar of a listing (either mode) in x0,y0 - x1,y1. Clamps *scroll_x to [0, content_w - view_w]
+// (in integer pixels) and draws the scrollbar when `draw` is true and content overflows.
+void listing_hscrollbar(f32 x0, f32 y0, f32 x1, f32 y1, f32 view_w, f32 content_w, f32* scroll_x, bool draw);
 // Library of a signature match ("C:\...\libcmt.lib(obj)" -> "libcmt.lib"): start and length in `lib`.
 inline const char* sig_lib_name(const char* lib, u32* len) {
     if (!lib || !lib[0]) { *len = 1; return "?"; }

@@ -16,6 +16,7 @@ namespace {
 constexpr u32 MAX_CALLS = 100000;
 constexpr u32 MAX_INDIRECT = 100000;
 constexpr u32 MAX_BLOCKS = 1000000;
+constexpr u32 MAX_CLS = 1u << 18;
 
 u64 pair_key(u64 site, u64 target) {
     const u64 k[2] = { site, target };
@@ -59,6 +60,7 @@ void classify(TgEmu* b, u64 va, u8* flow, u8* len, u8* bytes, u32* nbytes) {
     Insn in = {};
     *len = n ? (u8)x86_decode(ARCH_X64, c, n, 0, 0, &in) : 0;
     *flow = *len ? in.flow : FLOW_INVALID;
+    if (b->cls.count >= MAX_CLS) hm_clear(&b->cls);
     hm_put(&b->cls, va, (u32)*flow | ((u32)*len << 8));
 }
 

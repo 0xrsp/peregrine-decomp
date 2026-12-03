@@ -68,7 +68,7 @@ __declspec(noinline) bool host_guarded(CvtFn fn, EmuXmm* x, const EmuXmm* y, u32
 
 // x = fn(y) under the guest's MXCSR, flags ORed in. EMU_EX_NEXT or the #XM fault.
 u32 host_run(Emu* e, CvtFn fn, EmuXmm* x, const EmuXmm* y) {
-    u32 csr = e->cpu.mxcsr & ~(u32)EMU_MXCSR_FLAGS;
+    u32 csr = e->cpu.mxcsr & EMU_MXCSR_WRITABLE & ~(u32)EMU_MXCSR_FLAGS;
     if ((csr & EMU_MXCSR_MASKS) == EMU_MXCSR_MASKS) {
         fn(x, y, &csr);
     } else if (!host_guarded(fn, x, y, &csr)) {

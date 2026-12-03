@@ -8,6 +8,8 @@
 #include "analysis/lowlevel.h"
 #include "analysis/objc.h"
 #include "analysis_build_id.h"
+#include "core/jobs.h"
+#include "core/lz4.h"
 #include "core/timer.h"
 #include "db/db.h"
 #include "db/store.h"
@@ -15,6 +17,7 @@
 #include "sig/sig.h"
 #include "analysis/aot.h"
 #include <windows.h>
+#include <atomic>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,7 +58,12 @@ static_assert(sizeof(AnalysisStats) == 232, "AnalysisStats changed: update the t
 
 namespace {
 
-constexpr u32 CACHE_VERSION = 6;          // 2: Func.isa (docs/MANAGED.md); 3-6: more run-time imports / libraries
+constexpr u32 CACHE_VERSION = 7;          // 2: Func.isa (docs/MANAGED.md); 3-6: more run-time imports / libraries; 7: chunked LZ4
+constexpr u32 CACHE_FLAG_LZ4 = 1u << 0;
+constexpr u32 CACHE_LZ4_MIN = (u32)(16 * KiB);
+constexpr u32 CACHE_LZ4_CHUNK = (u32)(1 * MiB);
+constexpr u32 CACHE_LZ4_MIN_CHUNK = 4096;
+constexpr u32 CACHE_LZ4_MAX_CHUNK = (u32)(16 * MiB);
 constexpr u64 ARENA_RESERVE = 64 * GiB;
 const char CACHE_MAGIC[8] = { 'P', 'G', 'A', 'N', 'C', '\r', '\n', 0x1A };
 
@@ -123,14 +131,22 @@ struct CacheHeader {            // 128 bytes
     u8 key[32];
     u64 schema;                 // hash of the table rows + record sizes
     u32 table_count;
-    u32 reserved0;
-    u64 dir_off;                // CacheTable[table_count]
+    u32 flags;                  // CACHE_FLAG_*
+    u64 dir_off;                // CacheTable[table_count] (offset in uncompressed layout)
     u64 str_off, str_size;      // string pool (starts with a NUL: offset 0 = empty)
-    u64 total_size;
-    u64 payload_hash;           // fast_hash of bytes [header_size, total_size)
+    u64 total_size;             // exact stored blob size (compressed when CACHE_FLAG_LZ4)
+    u64 payload_hash;           // fast_hash of stored bytes [header_size, total_size)
     u8 reserved[24];
 };
 static_assert(sizeof(CacheHeader) == 128, "file format");
+
+struct Lz4PayloadHdr {          // 24 bytes, followed by u32 comp_sizes[chunk_count] and chunk bytes
+    u32 chunk_size;
+    u32 chunk_count;
+    u64 raw_size;               // exact uncompressed payload size (bytes after CacheHeader in raw layout)
+    u64 reserved;               // 0
+};
+static_assert(sizeof(Lz4PayloadHdr) == 24, "file format");
 
 struct CacheTable {             // 32 bytes
     u32 id;
@@ -264,6 +280,7 @@ bool validate(const Analysis* a, u32 mem) {
         if ((u64)f.first_block + f.block_count > a->block_count || f.start >= mem || f.end > mem || f.isa >= ISA_COUNT) return false;
         if (f.block_count && f.entry_block >= a->block_count) return false;
     }
+    if (a->xref_count && !a->xrefs_by_from) return false;
     for (u32 i = 0; i < a->xref_count; ++i)
         if (a->xrefs_by_from[i] >= a->xref_count || a->xrefs[i].from >= mem || a->xrefs[i].to >= mem) return false;
     for (u32 i = 0; i < a->string_count; ++i) {
@@ -471,7 +488,64 @@ bool an_cache_write(const Analysis* a, Vec<u8>* out) {
     memcpy(hdr.key, a->input_key, 32);
     hdr.schema = schema_hash();
     hdr.table_count = ARRAY_COUNT(ROWS);
+    hdr.flags = 0;
     hdr.dir_off = dir - start;
+
+    // Parallel chunked LZ4 compression when the payload is >= CACHE_LZ4_MIN and compresses smaller.
+    const u64 raw_size = (u64)(out->count - start) - sizeof(hdr);
+    if (raw_size >= CACHE_LZ4_MIN) {
+        const u32 chunk_size = CACHE_LZ4_CHUNK;
+        const u32 chunk_count = (u32)((raw_size + chunk_size - 1) / chunk_size);
+        const u32 stride = chunk_count == 1 ? (u32)raw_size : chunk_size;
+        const u64 comp_buf_bytes = (u64)chunk_count * stride;
+        u32* comp_sizes = (u32*)malloc((size_t)chunk_count * sizeof(u32));
+        u8* comp_buf = comp_sizes ? (u8*)malloc((size_t)comp_buf_bytes) : nullptr;
+        if (comp_sizes && comp_buf) {
+            const u8* raw_payload = out->data + start + sizeof(hdr);
+            auto compress_chunk = [&](u32 i) {
+                const u64 off = (u64)i * chunk_size;
+                const u32 rlen = (u32)(raw_size - off < chunk_size ? raw_size - off : chunk_size);
+                u8* dst = comp_buf + (u64)i * stride;
+                const u32 cn = rlen > 1 ? lz4_compress(raw_payload + off, rlen, dst, rlen - 1) : 0;
+                if (cn) {
+                    comp_sizes[i] = cn;
+                } else {
+                    memcpy(dst, raw_payload + off, rlen);
+                    comp_sizes[i] = rlen;
+                }
+            };
+            if (chunk_count > 1) {
+                job_for(chunk_count, 1, 16, [&](u32 lo, u32 hi) {
+                    for (u32 i = lo; i < hi; ++i) compress_chunk(i);
+                });
+            } else {
+                compress_chunk(0);
+            }
+            u64 comp_payload = sizeof(Lz4PayloadHdr) + (u64)chunk_count * sizeof(u32);
+            for (u32 i = 0; i < chunk_count; ++i) comp_payload += comp_sizes[i];
+            if (comp_payload < raw_size) {
+                u8* wp = out->data + start + sizeof(hdr);
+                Lz4PayloadHdr lhdr = {};
+                lhdr.chunk_size = chunk_size;
+                lhdr.chunk_count = chunk_count;
+                lhdr.raw_size = raw_size;
+                lhdr.reserved = 0;
+                memcpy(wp, &lhdr, sizeof(lhdr));
+                wp += sizeof(lhdr);
+                memcpy(wp, comp_sizes, (size_t)chunk_count * sizeof(u32));
+                wp += (size_t)chunk_count * sizeof(u32);
+                for (u32 i = 0; i < chunk_count; ++i) {
+                    memcpy(wp, comp_buf + (u64)i * stride, comp_sizes[i]);
+                    wp += comp_sizes[i];
+                }
+                out->count = start + (u32)sizeof(hdr) + (u32)comp_payload;
+                hdr.flags = CACHE_FLAG_LZ4;
+            }
+        }
+        free(comp_buf);
+        free(comp_sizes);
+    }
+
     hdr.total_size = out->count - start;
     hdr.payload_hash = fast_hash(out->data + start + sizeof(hdr), hdr.total_size - sizeof(hdr), hdr.schema);
     memcpy(out->data + start, &hdr, sizeof(hdr));
@@ -480,7 +554,10 @@ bool an_cache_write(const Analysis* a, Vec<u8>* out) {
 
 bool an_cache_read(const Program* p, const u8* data, u64 size, const u8 key[32], Analysis* out, char* err, u32 err_cap) {
     *out = {};
+    u8* raw_buf = nullptr;
     auto fail = [&](const char* why) {
+        free(raw_buf);
+        raw_buf = nullptr;
         snprintf(err, err_cap, "%s", why);
         analysis_free(out);
         return false;
@@ -492,37 +569,137 @@ bool an_cache_read(const Program* p, const u8* data, u64 size, const u8 key[32],
         return fail("cached analysis from another version");
     if (hdr.schema != schema_hash()) return fail("cached analysis has another layout");
     if (memcmp(hdr.key, key, 32)) return fail("cached analysis is for other inputs");
-    if (hdr.total_size != size || hdr.table_count != ARRAY_COUNT(ROWS) || hdr.dir_off > size ||
-        (size - hdr.dir_off) / sizeof(CacheTable) < hdr.table_count || hdr.str_off > size || hdr.str_size > size - hdr.str_off ||
-        !hdr.str_size || data[hdr.str_off + hdr.str_size - 1] != 0)
+    if (hdr.total_size != size || hdr.table_count != ARRAY_COUNT(ROWS) || (hdr.flags & ~CACHE_FLAG_LZ4))
         return fail("corrupt cached analysis");
-    if (fast_hash(data + sizeof(hdr), size - sizeof(hdr), hdr.schema) != hdr.payload_hash) return fail("cached analysis hash mismatch");
+    if (fast_hash(data + sizeof(hdr), size - sizeof(hdr), hdr.schema) != hdr.payload_hash)
+        return fail("cached analysis hash mismatch");
+
+    const u8* raw = data;
+    u64 raw_total = size;
+    if (hdr.flags & CACHE_FLAG_LZ4) {
+        const u8* payload = data + sizeof(hdr);
+        const u64 payload_size = size - sizeof(hdr);
+        if (payload_size < sizeof(Lz4PayloadHdr)) return fail("corrupt cached analysis");
+        Lz4PayloadHdr lhdr;
+        memcpy(&lhdr, payload, sizeof(lhdr));
+        const u64 max_raw_by_img = (u64)p->img.mem_size * 64 + 64 * MiB;
+        const u64 max_raw = max_raw_by_img < 4 * GiB - sizeof(hdr) ? max_raw_by_img : 4 * GiB - sizeof(hdr);
+        if (lhdr.reserved != 0 || lhdr.chunk_size < CACHE_LZ4_MIN_CHUNK || lhdr.chunk_size > CACHE_LZ4_MAX_CHUNK ||
+            lhdr.raw_size == 0 || lhdr.raw_size > max_raw)
+            return fail("corrupt cached analysis");
+        const u64 expected_chunks = (lhdr.raw_size + lhdr.chunk_size - 1) / lhdr.chunk_size;
+        if (expected_chunks == 0 || expected_chunks > 0xFFFFFFFFull || lhdr.chunk_count != (u32)expected_chunks)
+            return fail("corrupt cached analysis");
+        const u64 meta_bytes = sizeof(Lz4PayloadHdr) + (u64)lhdr.chunk_count * sizeof(u32);
+        if (meta_bytes > payload_size) return fail("corrupt cached analysis");
+
+        raw_total = sizeof(hdr) + lhdr.raw_size;
+        if (hdr.dir_off < sizeof(hdr) || hdr.dir_off > raw_total ||
+            (raw_total - hdr.dir_off) / sizeof(CacheTable) < hdr.table_count ||
+            hdr.str_off < sizeof(hdr) || hdr.str_off > raw_total ||
+            hdr.str_size > raw_total - hdr.str_off || !hdr.str_size)
+            return fail("corrupt cached analysis");
+
+        u64 stack_off[64];
+        u64* chunk_off = lhdr.chunk_count <= ARRAY_COUNT(stack_off)
+                             ? stack_off
+                             : (u64*)malloc((size_t)lhdr.chunk_count * sizeof(u64));
+        if (!chunk_off) return fail("out of memory");
+
+        const u8* sizes_ptr = payload + sizeof(Lz4PayloadHdr);
+        u64 cur_off = meta_bytes;
+        bool meta_ok = true;
+        for (u32 i = 0; i < lhdr.chunk_count; ++i) {
+            u32 csz;
+            memcpy(&csz, sizes_ptr + (u64)i * sizeof(u32), sizeof(u32));
+            const u64 raw_off = (u64)i * lhdr.chunk_size;
+            const u32 rlen = (u32)(lhdr.raw_size - raw_off < lhdr.chunk_size ? lhdr.raw_size - raw_off : lhdr.chunk_size);
+            if (csz == 0 || csz > rlen || csz > payload_size - cur_off) {
+                meta_ok = false;
+                break;
+            }
+            chunk_off[i] = cur_off;
+            cur_off += csz;
+        }
+        if (!meta_ok || cur_off != payload_size) {
+            if (chunk_off != stack_off) free(chunk_off);
+            return fail("corrupt cached analysis");
+        }
+
+        raw_buf = (u8*)malloc((size_t)raw_total);
+        if (!raw_buf) {
+            if (chunk_off != stack_off) free(chunk_off);
+            return fail("out of memory");
+        }
+        memcpy(raw_buf, &hdr, sizeof(hdr));
+        u8* raw_dst = raw_buf + sizeof(hdr);
+
+        std::atomic<bool> decomp_ok{true};
+        auto decompress_chunk = [&](u32 i) {
+            if (!decomp_ok.load(std::memory_order_relaxed)) return;
+            u32 csz;
+            memcpy(&csz, sizes_ptr + (u64)i * sizeof(u32), sizeof(u32));
+            const u64 raw_off = (u64)i * lhdr.chunk_size;
+            const u32 rlen = (u32)(lhdr.raw_size - raw_off < lhdr.chunk_size ? lhdr.raw_size - raw_off : lhdr.chunk_size);
+            const u8* src_chunk = payload + chunk_off[i];
+            u8* dst_chunk = raw_dst + raw_off;
+            if (csz == rlen) {
+                memcpy(dst_chunk, src_chunk, rlen);
+            } else if (!lz4_decompress(src_chunk, csz, dst_chunk, rlen)) {
+                decomp_ok.store(false, std::memory_order_relaxed);
+            }
+        };
+        if (lhdr.chunk_count > 1) {
+            job_for(lhdr.chunk_count, 1, 16, [&](u32 lo, u32 hi) {
+                for (u32 i = lo; i < hi; ++i) decompress_chunk(i);
+            });
+        } else {
+            decompress_chunk(0);
+        }
+        if (chunk_off != stack_off) free(chunk_off);
+        if (!decomp_ok.load(std::memory_order_relaxed)) return fail("corrupt cached analysis");
+        raw = raw_buf;
+    } else {
+        if (hdr.dir_off < sizeof(hdr) || hdr.dir_off > raw_total ||
+            (raw_total - hdr.dir_off) / sizeof(CacheTable) < hdr.table_count ||
+            hdr.str_off < sizeof(hdr) || hdr.str_off > raw_total ||
+            hdr.str_size > raw_total - hdr.str_off || !hdr.str_size)
+            return fail("corrupt cached analysis");
+    }
+
+    if (raw[hdr.str_off + hdr.str_size - 1] != 0) return fail("corrupt cached analysis");
 
     out->prog = p;
     if (!arena_init(&out->arena, ARENA_RESERVE)) return fail("out of address space");
     char* pool = (char*)arena_push(&out->arena, hdr.str_size, 8);
     if (!pool) return fail("out of memory");
-    memcpy(pool, data + hdr.str_off, (size_t)hdr.str_size);
-    const CacheTable* dir = (const CacheTable*)(data + hdr.dir_off);
+    memcpy(pool, raw + hdr.str_off, (size_t)hdr.str_size);
+    const u8* dir = raw + hdr.dir_off;
     for (u32 t = 0; t < ARRAY_COUNT(ROWS); ++t) {
         const TableRow& r = ROWS[t];
         CacheTable d;
-        memcpy(&d, &dir[t], sizeof(d));
-        if (d.id != r.id || d.elem != r.elem || d.offset > size || d.count > (size - d.offset) / r.elem || d.count > 0xFFFFFFFFull)
+        memcpy(&d, dir + (u64)t * sizeof(CacheTable), sizeof(d));
+        if (d.id != r.id || d.elem != r.elem || d.offset < sizeof(hdr) || d.offset > raw_total ||
+            d.count > (raw_total - d.offset) / r.elem || d.count > 0xFFFFFFFFull)
             return fail("corrupt cached analysis table");
         const u32 n = (u32)d.count;
         if (r.count_kind == CNT_INLINE) {
             if (n != 1) return fail("corrupt cached analysis table");
-            memcpy((u8*)out + r.arr_off, data + d.offset, r.elem);
+            memcpy((u8*)out + r.arr_off, raw + d.offset, r.elem);
             continue;
         }
-        if (r.count_kind == CNT_MEM && d.present && n != p->img.mem_size) return fail("cached analysis is for another image size");
-        if (r.count_kind == CNT_SHARED && d.present && n != field<u32>(out, r.count_off)) return fail("corrupt cached analysis counts");
+        if (!d.present) {
+            if (n != 0) return fail("corrupt cached analysis table");
+            if (r.count_kind == CNT_SHARED && r.id == 7 && field<u32>(out, r.count_off) != 0)
+                return fail("corrupt cached analysis counts");
+            continue;
+        }
+        if (r.count_kind == CNT_MEM && n != p->img.mem_size) return fail("cached analysis is for another image size");
+        if (r.count_kind == CNT_SHARED && n != field<u32>(out, r.count_off)) return fail("corrupt cached analysis counts");
         if (r.count_kind == CNT_FIELD) field<u32>(out, r.count_off) = n;
-        if (!d.present) continue;
         u8* dst = (u8*)arena_push(&out->arena, (u64)(n ? n : 1) * r.elem, 16);
         if (!dst) return fail("out of memory");
-        memcpy(dst, data + d.offset, (size_t)n * r.elem);
+        memcpy(dst, raw + d.offset, (size_t)n * r.elem);
         for (u32 s = 0; s < r.nstr; ++s)
             for (u32 i = 0; i < n; ++i) {
                 u8* f = dst + (u64)i * r.elem + r.str_off[s];
@@ -533,6 +710,8 @@ bool an_cache_read(const Program* p, const u8* data, u64 size, const u8 key[32],
             }
         field<void*>(out, r.arr_off) = dst;
     }
+    free(raw_buf);
+    raw_buf = nullptr;
     if (!out->bytes || !validate(out, p->img.mem_size)) return fail("cached analysis failed validation");
     an_build_lookup(out);
     memcpy(out->input_key, key, 32);

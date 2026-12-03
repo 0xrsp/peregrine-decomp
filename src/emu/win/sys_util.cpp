@@ -104,6 +104,7 @@ bool win_sys_init(WinProcess* p, const WinSysConfig* cfg) {
     if (cfg) s->cfg = *cfg;
     if (!s->cfg.cookie) s->cfg.cookie = 0x5EED0C00;
     s->next_luid = 0x10000;
+    const bool default_sysdir = !s->cfg.dll_dir;
     if (s->cfg.dll_dir)
         wcsncpy_s(s->dll_dir, ARRAY_COUNT(s->dll_dir), s->cfg.dll_dir, _TRUNCATE);
     else if (!GetSystemDirectoryW(s->dll_dir, ARRAY_COUNT(s->dll_dir)))
@@ -143,7 +144,7 @@ bool win_sys_init(WinProcess* p, const WinSysConfig* cfg) {
     win_vfs_set_now(v, now);
     win_reg_set_now(r, now);
     mkdirs(v);
-    win_vfs_add_host_dir(v, L"C:\\Windows\\System32", s->dll_dir);
+    win_vfs_add_host_dir(v, L"C:\\Windows\\System32", s->dll_dir, default_sysdir);
     // the sample's folder (writable) and the sample itself
     wchar_t dir[260];
     wcscpy_s(dir, ARRAY_COUNT(dir), s->image_path);
@@ -387,6 +388,15 @@ void last_close(WinProcess* p, u32 obj) {
         vec_free(&q->q);
         q->head = 0;
         q->live = 0;
+    } else if (o->type == WIN_OBJ_OTHER && o->flags == WIN_OTHER_WORKER_FACTORY &&
+               o->data && o->data <= s->workers.count) {
+        WinSysWorker* w = &s->workers.data[o->data - 1];
+        const u32 iocp_obj = w->iocp_obj;
+        *w = {};
+        if (iocp_obj && iocp_obj <= p->objects.count && p->objects.data[iocp_obj - 1].refs) {
+            if (p->objects.data[iocp_obj - 1].refs == 1) last_close(p, iocp_obj);
+            --p->objects.data[iocp_obj - 1].refs;
+        }
     }
 }
 

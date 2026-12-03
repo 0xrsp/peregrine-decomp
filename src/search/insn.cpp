@@ -185,7 +185,17 @@ bool insn_pattern_compile(InsnPattern* p, const char* text, char* err, u32 err_c
         char* end = strchr(s, ';');
         if (end) *end = 0;
         if (p->seq_len >= INSN_PAT_MAX_SEQ) { snprintf(err, err_cap, "at most %u instructions", INSN_PAT_MAX_SEQ); return false; }
-        const u32 cnt = tokenize(s, (u32)(s - p->text), p->tok_off + tok, p->tok_len + tok, INSN_PAT_MAX_TOKENS - tok);
+        u32 cnt = tokenize(s, (u32)(s - p->text), p->tok_off + tok, p->tok_len + tok, INSN_PAT_MAX_TOKENS - tok);
+        u32 w = 0;
+        for (u32 i = 0; i < cnt; ++i) {
+            const bool is_star = p->tok_len[tok + i] == 1 && p->text[p->tok_off[tok + i]] == '*';
+            const bool prev_star = w > 0 && p->tok_len[tok + w - 1] == 1 && p->text[p->tok_off[tok + w - 1]] == '*';
+            if (is_star && prev_star) continue;
+            p->tok_off[tok + w] = p->tok_off[tok + i];
+            p->tok_len[tok + w] = p->tok_len[tok + i];
+            ++w;
+        }
+        cnt = w;
         if (cnt) {
             p->seq_first[p->seq_len] = (u8)tok;
             p->seq_count[p->seq_len] = (u8)cnt;
@@ -227,38 +237,43 @@ static inline bool tok_is(const TokSeq& t, u32 i, const char* s) {
     return t.len[i] == n && !memcmp(t.base + t.off[i], s, n);
 }
 
-static bool match_from(const TokSeq& p, u32 pi, const TokSeq& t, u32 ti, u32 depth) {
+static bool match_from(const TokSeq& p, u32 pi, const TokSeq& t, u32 ti, u32 depth, u64 visited[65]) {
     if (depth > 64) return false;
     if (pi == p.count) return ti == t.count;
+    if (ti < 65 && pi < 64 && (visited[ti] & (1ull << pi))) return false;
+    bool res = false;
     if (tok_is(p, pi, "*")) {
         for (u32 k = ti; k <= t.count; ++k)
-            if (match_from(p, pi + 1, t, k, depth + 1)) return true;
-        return false;
-    }
-    if (ti >= t.count) return false;
-    if (tok_is(p, pi, "?")) {
-        u32 end = ti;
-        if (tok_is(t, ti, "[")) {
-            while (end < t.count && !tok_is(t, end, "]")) ++end;
-            if (end == t.count) return false;
-            ++end;
-        } else if (!is_punct(t.base[t.off[ti]])) {
-            end = ti + 1;
-            // segment-prefixed memory: fs:[...]
-            if (end + 1 < t.count && tok_is(t, end, ":") && tok_is(t, end + 1, "[")) {
-                end += 1;
+            if (match_from(p, pi + 1, t, k, depth + 1, visited)) return true;
+    } else if (ti < t.count) {
+        if (tok_is(p, pi, "?")) {
+            u32 end = ti;
+            bool ok = true;
+            if (tok_is(t, ti, "[")) {
                 while (end < t.count && !tok_is(t, end, "]")) ++end;
-                if (end < t.count) ++end;
+                if (end == t.count) ok = false;
+                else ++end;
+            } else if (!is_punct(t.base[t.off[ti]])) {
+                end = ti + 1;
+                // segment-prefixed memory: fs:[...]
+                if (end + 1 < t.count && tok_is(t, end, ":") && tok_is(t, end + 1, "[")) {
+                    end += 1;
+                    while (end < t.count && !tok_is(t, end, "]")) ++end;
+                    if (end < t.count) ++end;
+                }
+            } else {
+                ok = false;
             }
+            if (ok) res = match_from(p, pi + 1, t, end, depth + 1, visited);
         } else {
-            return false;
+            const char* ps = p.base + p.off[pi];
+            const char* ts = t.base + t.off[ti];
+            const bool ok = is_punct(ps[0]) ? (t.len[ti] == 1 && ts[0] == ps[0]) : !is_punct(ts[0]) && glob(ps, p.len[pi], ts, t.len[ti]);
+            if (ok) res = match_from(p, pi + 1, t, ti + 1, depth + 1, visited);
         }
-        return match_from(p, pi + 1, t, end, depth + 1);
     }
-    const char* ps = p.base + p.off[pi];
-    const char* ts = t.base + t.off[ti];
-    const bool ok = is_punct(ps[0]) ? (t.len[ti] == 1 && ts[0] == ps[0]) : !is_punct(ts[0]) && glob(ps, p.len[pi], ts, t.len[ti]);
-    return ok && match_from(p, pi + 1, t, ti + 1, depth + 1);
+    if (!res && ti < 65 && pi < 64) visited[ti] |= 1ull << pi;
+    return res;
 }
 
 bool insn_pattern_match(const InsnPattern* p, u32 idx, const char* insn_text) {
@@ -285,7 +300,8 @@ bool insn_pattern_match(const InsnPattern* p, u32 idx, const char* insn_text) {
     }
     const TokSeq t = { low, off, len, cnt };
     const TokSeq pat = { p->text, p->tok_off + p->seq_first[idx], p->tok_len + p->seq_first[idx], p->seq_count[idx] };
-    return match_from(pat, 0, t, 0, 0);
+    u64 visited[65] = {};
+    return match_from(pat, 0, t, 0, 0, visited);
 }
 
 // Private formatter: rip-relative memory stays relative ([rip+0x10]), branch targets print as analysis names.
@@ -468,7 +484,9 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
 
 bool search_names(NameIndex* x, const char* query, const SearchOpts* o, SearchResult* r) {
     HitSink sink = sink_begin(r, o);
-    const u32 want = o->cursor + sink.max;
+    if (o->cursor >= x->entries.count) return true;
+    const u64 want64 = (u64)o->cursor + (u64)sink.max;
+    const u32 want = want64 > x->entries.count ? x->entries.count : (u32)want64;
     u32* idx = (u32*)malloc((size_t)want * sizeof(u32));
     if (!idx) return false;
     const u32 total = names_match(x, query, idx, want);

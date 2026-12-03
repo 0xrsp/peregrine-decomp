@@ -113,18 +113,20 @@ static u32 func_type(PdbConv* c, const PdbType* x, const char* const* names, u32
     return f;
 }
 
-static void add_method_decl(PdbConv* c, const char* cls, const char* name, u32 mtype) {
-    if (!cls || !name || !name[0]) return;
+static void add_method_decl(PdbConv* c, const char* cls, const char* name, u32 mtype, u32 depth) {
+    if (depth > 200 || !cls || !name || !name[0]) return;
+    const PdbType* mt = pdb_type(c->tpi, mtype);
+    if (!mt || (mt->leaf != LF_PROCEDURE && mt->leaf != LF_MFUNCTION)) return;
     char full[512];
     snprintf(full, sizeof(full), "%s::%s", cls, name);
     if (types_find_decl(c->t, full)) return;
-    const u32 f = conv(c, mtype, false, 1);
+    const u32 f = conv(c, mtype, false, depth + 1);
     if (type_get(c->t, f)->kind == TK_FUNC) types_add_decl(c->t, full, f, DECL_FUNC, 0);
 }
 
 static void fill_record(PdbConv* c, u32 ti, u32 depth) {
     const u32 idx = ti - c->tpi->begin;
-    if (c->filled[idx]) return;
+    if (depth > 200 || c->filled[idx]) return;
     c->filled[idx] = 1;
     const PdbType* x = pdb_type(c->tpi, ti);
     const u32 id = c->map[idx];
@@ -190,12 +192,12 @@ static void fill_record(PdbConv* c, u32 ti, u32 depth) {
             mm.offset = 0;
             break;
         case LF_ONEMETHOD:
-            add_method_decl(c, x->name, m->name, m->type);
+            add_method_decl(c, x->name, m->name, m->type, depth + 1);
             continue;
         case LF_METHOD: {
             const PdbType* ml = pdb_type(c->tpi, m->type);
             if (ml && ml->leaf == LF_METHODLIST && ml->count && ml->first < c->tpi->member_count)
-                add_method_decl(c, x->name, m->name, c->tpi->members[ml->first].type);
+                add_method_decl(c, x->name, m->name, c->tpi->members[ml->first].type, depth + 1);
             continue;
         }
         default:

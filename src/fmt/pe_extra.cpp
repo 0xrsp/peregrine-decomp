@@ -16,6 +16,9 @@ static constexpr u32 MAX_RES_VISITS = 1u << 20;
 // String-table entries + icon entries + dialog controls of all leaves together (a hostile tree repeats one large leaf
 // 64K times: tens of GiB of rows without this).
 static constexpr u32 MAX_RES_ITEMS = 1u << 18;
+static constexpr u64 MAX_DLG_CHARS = 4096;
+static constexpr u64 MAX_RES_SCAN = 64 * MiB;
+static constexpr u64 MAX_ICO_SIZE = 64 * MiB;
 
 static void xwarn(PeExtra* x, const char* fmt, ...) {
     const size_t len = strlen(x->warnings);
@@ -537,26 +540,34 @@ static void parse_version(const Image* img, const PeResource* r, Arena* arena, P
     vec_free(&strs);
 }
 
-static void parse_strings(const Image* img, const PeResource* r, Arena* arena, Vec<PeStringEntry>* out) {
+static void charge_scan(u64* budget, u64 bytes) {
+    if (!budget) return;
+    *budget = *budget > bytes ? *budget - bytes : 0;
+}
+
+static void parse_strings(const Image* img, const PeResource* r, Arena* arena, Vec<PeStringEntry>* out, u64* budget) {
     const u8* d = img->mem + r->rva;
     u64 p = 0;
-    for (u32 i = 0; i < 16 && p + 2 <= r->size; ++i) {
+    for (u32 i = 0; i < 16 && p + 2 <= r->size && out->count < MAX_RES_ITEMS && *budget; ++i) {
         u64 len = rd16(d + p);
         p += 2;
         if (len * 2 > r->size - p) len = (r->size - p) / 2;
+        if (len * 2 > *budget) { *budget = 0; break; }
+        charge_scan(budget, 2 + len * 2);
         if (len && r->name_id) vec_push(out, PeStringEntry{ (r->name_id - 1) * 16 + i, r->lang, utf16_arena(arena, d + p, len) });
         p += len * 2;
     }
 }
 
 // sz_Or_Ord inside a dialog template: 0 = none, FFFF + ordinal, or a NUL-terminated UTF-16 string.
-static const char* sz_or_ord(const u8* d, u64 size, u64* p, Arena* arena, bool is_class) {
+static const char* sz_or_ord(const u8* d, u64 size, u64* p, Arena* arena, bool is_class, u64* budget) {
     if (*p + 2 > size) { *p = size; return nullptr; }
     const u16 first = rd16(d + *p);
-    if (first == 0) { *p += 2; return nullptr; }
+    if (first == 0) { *p += 2; charge_scan(budget, 2); return nullptr; }
     if (first == 0xFFFF) {
         const u16 ord = *p + 4 <= size ? rd16(d + *p + 2) : 0;
         *p += 4;
+        charge_scan(budget, 4);
         static const char* const CLASSES[] = { "Button", "Edit", "Static", "ListBox", "ScrollBar", "ComboBox" };
         if (is_class && ord >= 0x80 && ord <= 0x85) return CLASSES[ord - 0x80];
         char tmp[16];
@@ -564,16 +575,22 @@ static const char* sz_or_ord(const u8* d, u64 size, u64* p, Arena* arena, bool i
         return arena_strdup(arena, tmp, strlen(tmp));
     }
     u64 chars = 0;
-    while (*p + chars * 2 + 2 <= size && rd16(d + *p + chars * 2)) ++chars;
+    while (chars < MAX_DLG_CHARS && *p + chars * 2 + 2 <= size && rd16(d + *p + chars * 2)) ++chars;
+    charge_scan(budget, chars * 2 + 2);
     const char* s = utf16_arena(arena, d + *p, chars);
+    if (chars == MAX_DLG_CHARS) {
+        *p = size;
+        return s;
+    }
     *p += chars * 2 + 2;
     return s;
 }
 
-static void parse_dialog(const Image* img, const PeResource* r, Arena* arena, Vec<PeDialog>* dlgs, Vec<PeDlgControl>* ctls) {
+static void parse_dialog(const Image* img, const PeResource* r, Arena* arena, Vec<PeDialog>* dlgs, Vec<PeDlgControl>* ctls,
+                         u64* budget) {
     const u8* d = img->mem + r->rva;
     const u64 size = r->size;
-    if (size < 18) return;
+    if (size < 18 || !*budget) return;
     PeDialog g = {};
     g.id = r->name_id;
     g.name = r->name;
@@ -593,16 +610,17 @@ static void parse_dialog(const Image* img, const PeResource* r, Arena* arena, Ve
         g.x = (i16)rd16(d + 10); g.y = (i16)rd16(d + 12); g.cx = (i16)rd16(d + 14); g.cy = (i16)rd16(d + 16);
         p = 18;
     }
-    sz_or_ord(d, size, &p, arena, false);                       // menu
-    sz_or_ord(d, size, &p, arena, true);                        // window class
-    g.title = sz_or_ord(d, size, &p, arena, false);
+    charge_scan(budget, p);
+    sz_or_ord(d, size, &p, arena, false, budget);               // menu
+    sz_or_ord(d, size, &p, arena, true, budget);                // window class
+    g.title = sz_or_ord(d, size, &p, arena, false, budget);
     if (g.style & 0x48) {                                       // DS_SETFONT / DS_SHELLFONT
         if (p + 2 <= size) g.font_size = rd16(d + p);
         p += g.extended ? 6 : 2;
-        g.font = sz_or_ord(d, size, &p, arena, false);
+        g.font = sz_or_ord(d, size, &p, arena, false, budget);
     }
     g.first = ctls->count;
-    for (u32 i = 0; i < items && i < 4096 && ctls->count < MAX_RES_ITEMS; ++i) {
+    for (u32 i = 0; i < items && i < 4096 && ctls->count < MAX_RES_ITEMS && *budget; ++i) {
         p = (p + 3) & ~3ull;
         PeDlgControl c = {};
         if (g.extended) {
@@ -611,17 +629,21 @@ static void parse_dialog(const Image* img, const PeResource* r, Arena* arena, Ve
             c.x = (i16)rd16(d + p + 12); c.y = (i16)rd16(d + p + 14); c.cx = (i16)rd16(d + p + 16); c.cy = (i16)rd16(d + p + 18);
             c.id = rd32(d + p + 20);
             p += 24;
+            charge_scan(budget, 24);
         } else {
             if (p + 18 > size) break;
             c.style = rd32(d + p);
             c.x = (i16)rd16(d + p + 8); c.y = (i16)rd16(d + p + 10); c.cx = (i16)rd16(d + p + 12); c.cy = (i16)rd16(d + p + 14);
             c.id = rd16(d + p + 16);
             p += 18;
+            charge_scan(budget, 18);
         }
-        c.cls = sz_or_ord(d, size, &p, arena, true);
-        c.text = sz_or_ord(d, size, &p, arena, false);
+        c.cls = sz_or_ord(d, size, &p, arena, true, budget);
+        c.text = sz_or_ord(d, size, &p, arena, false, budget);
         if (p + 2 > size) { vec_push(ctls, c); break; }
-        p += 2 + rd16(d + p);                                   // creation data
+        const u64 extra = 2 + (u64)rd16(d + p);
+        p += extra;                                             // creation data
+        charge_scan(budget, extra);
         vec_push(ctls, c);
     }
     g.count = ctls->count - g.first;
@@ -656,16 +678,24 @@ static void parse_resources(const Image* img, const PeHeaders* h, Arena* arena, 
     Vec<PeIconEntry> icons = {};
     Vec<PeDialog> dlgs = {};
     Vec<PeDlgControl> ctls = {};
+    u64 scan_budget = MAX_RES_SCAN;
     for (u32 i = 0; i < x->res_count; ++i) {
         const PeResource* r = &x->res[i];
         if (r->type_name || !r->size) continue;
+        if (!scan_budget) {
+            xwarn(x, "resource scan budget exhausted");
+            break;
+        }
         if ((u64)strs.count + icons.count + ctls.count + groups.count + dlgs.count >= MAX_RES_ITEMS) {
             xwarn(x, "resource items past %u not parsed", MAX_RES_ITEMS);
             break;
         }
         switch (r->type_id) {
             case PRES_VERSION:
-                if (!x->version.present) parse_version(img, r, arena, x);
+                if (!x->version.present) {
+                    parse_version(img, r, arena, x);
+                    charge_scan(&scan_budget, r->size);
+                }
                 break;
             case PRES_MANIFEST:
                 if (!x->manifest) {
@@ -673,18 +703,21 @@ static void parse_resources(const Image* img, const PeHeaders* h, Arena* arena, 
                     u32 n = r->size < 65536 ? r->size : 65536;
                     if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { p += 3; n -= 3; }
                     x->manifest = arena_strdup(arena, (const char*)p, n);
+                    charge_scan(&scan_budget, n);
                 }
                 break;
             case PRES_STRING:
-                parse_strings(img, r, arena, &strs);
+                parse_strings(img, r, arena, &strs, &scan_budget);
                 break;
             case PRES_GROUP_ICON: {
                 const u8* p = img->mem + r->rva;
                 if (r->size < 6) break;
+                charge_scan(&scan_budget, 6);
                 const u32 n = rd16(p + 4);
                 PeIconGroup g = { r->name_id, r->name, r->lang, icons.count, 0 };
-                for (u32 k = 0; k < n && 6 + (u64)k * 14 + 14 <= r->size && icons.count < MAX_RES_ITEMS; ++k) {
+                for (u32 k = 0; k < n && 6 + (u64)k * 14 + 14 <= r->size && icons.count < MAX_RES_ITEMS && scan_budget; ++k) {
                     const u8* e = p + 6 + k * 14;
+                    charge_scan(&scan_budget, 14);
                     vec_push(&icons, PeIconEntry{ e[0], e[1], e[2], rd16(e + 4), rd16(e + 6), rd32(e + 8), rd16(e + 12) });
                 }
                 g.count = icons.count - g.first;
@@ -692,7 +725,7 @@ static void parse_resources(const Image* img, const PeHeaders* h, Arena* arena, 
                 break;
             }
             case PRES_DIALOG:
-                parse_dialog(img, r, arena, &dlgs, &ctls);
+                parse_dialog(img, r, arena, &dlgs, &ctls, &scan_budget);
                 break;
             default:
                 break;
@@ -725,6 +758,7 @@ bool pe_extra_parse(const Image* img, Arena* arena, PeExtra* out) {
 bool pe_icon_file(const Image* img, const PeExtra* x, u32 group, Arena* arena, const u8** data, u64* size) {
     if (group >= x->icon_group_count) return false;
     const PeIconGroup* g = &x->icon_groups[group];
+    if (g->first > x->icon_count || g->count > x->icon_count - g->first) return false;
     // Images by RT_ICON id (same language preferred).
     const PeResource* imgs[256];
     u32 n = g->count < 256 ? g->count : 256;
@@ -737,24 +771,31 @@ bool pe_icon_file(const Image* img, const PeExtra* x, u32 group, Arena* arena, c
             if (r->type_name || r->type_id != PRES_ICON || r->name || r->name_id != e->icon_id) continue;
             if (!imgs[k] || r->lang == g->lang) imgs[k] = r;
         }
-        if (imgs[k]) total += imgs[k]->size;
+        if (imgs[k]) {
+            if (imgs[k]->rva > img->mem_size || imgs[k]->size > img->mem_size - imgs[k]->rva) return false;
+            if (imgs[k]->size > MAX_ICO_SIZE - total) return false;
+            total += imgs[k]->size;
+        }
     }
+    if (total > MAX_ICO_SIZE) return false;
     u8* f = (u8*)arena_push(arena, total, 16);
     if (!f) return false;
     memset(f, 0, 6);
     f[2] = 1;
     f[4] = (u8)n;
     f[5] = (u8)(n >> 8);
-    u32 at = 6 + n * 16;
+    u64 at = 6 + (u64)n * 16;
     for (u32 k = 0; k < n; ++k) {
         const PeIconEntry* e = &x->icons[g->first + k];
-        u8* d = f + 6 + k * 16;
+        u8* d = f + 6 + (u64)k * 16;
         const u32 bytes = imgs[k] ? imgs[k]->size : 0;
+        if (at > 0xFFFFFFFFull || bytes > total - at) return false;
+        const u32 off32 = (u32)at;
         d[0] = e->width; d[1] = e->height; d[2] = e->colors; d[3] = 0;
         memcpy(d + 4, &e->planes, 2);
         memcpy(d + 6, &e->bpp, 2);
         memcpy(d + 8, &bytes, 4);
-        memcpy(d + 12, &at, 4);
+        memcpy(d + 12, &off32, 4);
         if (bytes) memcpy(f + at, img->mem + imgs[k]->rva, bytes);
         at += bytes;
     }

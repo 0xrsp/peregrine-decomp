@@ -459,10 +459,33 @@ bool parse_header(NsisScript* s, Arena* arena, char* err, u32 err_cap) {
         for (u32 k = 0; k < 6; ++k) s->entries[i].p[k] = rdi32(p + 4 + k * 4);
         s->entry_section[i] = NSIS_NONE;
     }
-    for (u32 k = 0; k < s->block_num[NB_SECTIONS]; ++k) {
-        const u8* p = h + s->block_off[NB_SECTIONS] + (u64)k * s->section_size;
-        const u32 code = rd32(p + 12), size = rd32(p + 16);
-        for (u32 i = code; i < en && i - code < size; ++i) s->entry_section[i] = k;
+    const u32 nsec = s->block_num[NB_SECTIONS];
+    if (en && nsec) {
+        u32* next = arena_push_array_raw<u32>(arena, (u64)en + 1);
+        if (!next) { snprintf(err, err_cap, "out of memory"); return false; }
+        for (u32 i = 0; i <= en; ++i) next[i] = i;
+        auto find_next = [&](u32 x) {
+            u32 r = x;
+            while (r < en && next[r] != r) r = next[r];
+            while (x != r) {
+                const u32 nx = next[x];
+                next[x] = r;
+                x = nx;
+            }
+            return r;
+        };
+        for (u32 k = nsec; k-- > 0;) {
+            const u8* p = h + s->block_off[NB_SECTIONS] + (u64)k * s->section_size;
+            const u32 code = rd32(p + 12), size = rd32(p + 16);
+            if (code >= en || !size) continue;
+            const u32 end = size < en - code ? code + size : en;
+            for (u32 i = find_next(code); i < end;) {
+                s->entry_section[i] = k;
+                const u32 nx = find_next(i + 1);
+                next[i] = nx;
+                i = nx;
+            }
+        }
     }
     detect_str_style(s);
     pick_variant(s);
@@ -475,9 +498,52 @@ bool is_abs_path(const char* p) {
     return p[0] == '$' || (p[0] && p[1] == ':') || (p[0] == '\\' && p[1] == '\\');
 }
 
+u32 fnv1a_ci(const char* s) {
+    u32 h = 2166136261u;
+    for (const u8* p = (const u8*)s; *p; ++p) {
+        u8 c = *p;
+        if (c >= 'A' && c <= 'Z') c = (u8)(c + ('a' - 'A'));
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+
+struct NsisDupSlot {
+    const char* path;
+    u32 data_off;
+    bool uninstaller;
+};
+
+struct NsisPathSlot {
+    const char* key;
+    u32 count;
+};
+
+NsisPathSlot* nsis_path_slot(NsisPathSlot* ht, u32 mask, const char* key) {
+    u32 h = fnv1a_ci(key) & mask;
+    for (u32 probe = 0; probe <= mask; ++probe, h = (h + 1) & mask)
+        if (!ht[h].key || !_stricmp(ht[h].key, key)) return &ht[h];
+    return nullptr;
+}
+
 void collect_files(NsisScript* s, Arena* arena) {
-    NsisFile* f = arena_push_array<NsisFile>(arena, s->entry_count + 1);
-    if (!f) return;
+    u32 max_files = 0;
+    for (u32 i = 0; i < s->entry_count; ++i)
+        if (s->entries[i].op == NSO_EXTRACTFILE || s->entries[i].op == NSO_WRITEUNINSTALLER) ++max_files;
+    NsisFile* f = arena_push_array<NsisFile>(arena, (u64)max_files + 1);
+    if (!f || !max_files) { s->files = f; s->file_count = 0; return; }
+    u32 dup_cap = 16;
+    const u64 need_dup = (u64)max_files * 2;
+    while (dup_cap < need_dup && dup_cap < (1u << 23)) dup_cap <<= 1;
+    u32 path_cap = 16;
+    const u64 need_path = (u64)max_files * 4;
+    while (path_cap < need_path && path_cap < (1u << 24)) path_cap <<= 1;
+    NsisDupSlot* dup_ht = arena_push_array<NsisDupSlot>(arena, dup_cap);
+    NsisPathSlot* path_ht = arena_push_array<NsisPathSlot>(arena, path_cap);
+    if (!dup_ht || !path_ht) { s->files = f; s->file_count = 0; return; }
+    const u32 dup_mask = dup_cap - 1;
+    const u32 path_mask = path_cap - 1;
+
     u32 n = 0;
     char outdir[1024] = "$OUTDIR";
     char name[1024], path[2100];
@@ -494,18 +560,46 @@ void collect_files(NsisScript* s, Arena* arena) {
         if (is_abs_path(name)) snprintf(path, sizeof(path), "%s", name);
         else snprintf(path, sizeof(path), "%s\\%s", outdir, name);
         const u32 off = (u32)(un ? e.p[1] : e.p[2]);
+        const u32 ph = fnv1a_ci(path);
+        u32 dh = (ph ^ (off * 2654435761u) ^ (un ? 0x9E3779B9u : 0u)) & dup_mask;
         bool dup = false;
-        for (u32 k = 0; k < n && !dup; ++k) dup = f[k].data_off == off && f[k].uninstaller == un && !_stricmp(f[k].path, path);
+        NsisDupSlot* dslot = nullptr;
+        for (u32 probe = 0; probe <= dup_mask; ++probe, dh = (dh + 1) & dup_mask) {
+            if (!dup_ht[dh].path) { dslot = &dup_ht[dh]; break; }
+            if (dup_ht[dh].data_off == off && dup_ht[dh].uninstaller == un && !_stricmp(dup_ht[dh].path, path)) {
+                dup = true;
+                break;
+            }
+        }
         if (dup) continue;
         // Same path, different data (a file replaced later): keep both, the later one with a "~N" suffix.
-        u32 same = 0;
-        for (u32 k = 0; k < n; ++k) same += !_strnicmp(f[k].path, path, strlen(path)) && (f[k].path[strlen(path)] == 0 || f[k].path[strlen(path)] == '~');
-        if (same) {
-            const u64 l = strlen(path);
-            snprintf(path + l, sizeof(path) - l, "~%u", same + 1);
+        NsisPathSlot* sl = nsis_path_slot(path_ht, path_mask, path);
+        const char* base_key = nullptr;
+        char* stored = nullptr;
+        if (sl && sl->key) {
+            base_key = sl->key;
+            const u64 plen = strlen(path);
+            const u64 base_len = plen < sizeof(path) - 16 ? plen : sizeof(path) - 16;
+            u32 suffix = ++sl->count;
+            for (;;) {
+                snprintf(path + base_len, sizeof(path) - base_len, "~%u", suffix);
+                NsisPathSlot* su = nsis_path_slot(path_ht, path_mask, path);
+                if (!su || !su->key) break;
+                suffix = ++sl->count;
+            }
+            stored = arena_strdup(arena, path, strlen(path));
+            if (!stored) break;
+            NsisPathSlot* su = nsis_path_slot(path_ht, path_mask, stored);
+            if (su && !su->key) { su->key = stored; su->count = 1; }
+        } else {
+            stored = arena_strdup(arena, path, strlen(path));
+            if (!stored) break;
+            base_key = stored;
+            if (sl) { sl->key = stored; sl->count = 1; }
         }
+        if (dslot) *dslot = { base_key, off, un };
         NsisFile& o = f[n++];
-        o.path = arena_strdup(arena, path, strlen(path));
+        o.path = stored;
         o.entry = i;
         o.data_off = off;
         o.section = s->entry_section[i];

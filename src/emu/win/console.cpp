@@ -139,8 +139,10 @@ u32 win_console_ioctl(WinSyscall* sc, WinSysFile* f, u32 code, u64 in, u32 in_le
     }
     struct { u64 client; u32 nin, nout; } hdr;
     if (in_len < 16 || !win_read(p, in, &hdr, sizeof(hdr))) return WIN_STATUS_INVALID_PARAMETER;
+    if (!hdr.nin || hdr.nin > MAX_IO_BUFFERS || hdr.nout > MAX_IO_BUFFERS || hdr.nin + hdr.nout > MAX_IO_BUFFERS ||
+        in_len < 16 + 16 * (hdr.nin + hdr.nout))
+        return WIN_STATUS_INVALID_PARAMETER;
     const u32 n = hdr.nin + hdr.nout;
-    if (!hdr.nin || n > MAX_IO_BUFFERS || in_len < 16 + 16 * n) return WIN_STATUS_INVALID_PARAMETER;
     struct { u64 size, buf; } b[MAX_IO_BUFFERS];
     if (!win_read(p, in + 16, b, 16 * n)) return WIN_STATUS_ACCESS_VIOLATION;
     // the target object: Client, else the handle the request was sent on
@@ -151,7 +153,7 @@ u32 win_console_ioctl(WinSyscall* sc, WinSysFile* f, u32 code, u64 in, u32 in_le
         dev = p->sys->files.data[o->data2 - 1].device;
     }
     if (b[0].size < 8 || b[0].size > 4096) return WIN_STATUS_INVALID_PARAMETER;
-    u8 msg[4096];
+    u8 msg[4096] = {};
     if (!win_read(p, b[0].buf, msg, (u32)b[0].size)) return WIN_STATUS_ACCESS_VIOLATION;
     u32 api, desc_size;
     memcpy(&api, msg, 4);
@@ -164,7 +166,7 @@ u32 win_console_ioctl(WinSyscall* sc, WinSysFile* f, u32 code, u64 in, u32 in_le
         if (off + 4 <= desc_size) memcpy(d + off, &v, 4);
     };
     switch (api) {
-        case API_GET_CP: put32(0, d[4] ? c->out_cp : c->cp); break;
+        case API_GET_CP: put32(0, (desc_size >= 5 && d[4]) ? c->out_cp : c->cp); break;
         case API_GET_MODE: put32(0, dev == WIN_DEV_CON_IN ? c->in_mode : c->out_mode); break;
         case API_SET_MODE: {
             u32 m = 0;

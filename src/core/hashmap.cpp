@@ -31,7 +31,7 @@ static bool grow(HashMap* m) {
 
 bool hm_put(HashMap* m, u64 key, u32 val) {
     if (key == HM_EMPTY) return false;
-    if ((m->count + 1) * 4 > m->cap * 3 && !grow(m)) return false;     // load factor <= 0.75
+    if (((u64)m->count + 1) * 4 > (u64)m->cap * 3 && !grow(m)) return false;     // load factor <= 0.75
     u32 s = slot_of(key, m->cap);
     while (m->keys[s] != HM_EMPTY && m->keys[s] != key) s = (s + 1) & (m->cap - 1);
     if (m->keys[s] == HM_EMPTY) ++m->count;

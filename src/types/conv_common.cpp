@@ -7,7 +7,7 @@
 
 void tt_define_checked(TypeTable* t, u32 id, const Member* given, u32 n, u32 size, TypeConvStats* st) {
     ++st->records;
-    types_define_record(t, id, given, n, 0, 0, 0);
+    if (!types_define_record(t, id, given, n, 0, 0, 0)) return;
     const Type* ty = type_get(t, id);
     bool same = ty->size == size;
     const Member* cm = type_members(t, ty);

@@ -92,7 +92,8 @@ static void print_value(u64 v, u8 size, u8 flags, Vec<char>* out) {
     else tt_printf(out, "%llu%s", (unsigned long long)(v & m), suffix);
 }
 
-static void record_body(Printer* pr, const Type* x, Vec<char>* out) {
+static void record_body(Printer* pr, const Type* x, Vec<char>* out, u32 depth) {
+    if (depth > 64) { tt_puts(out, "{ }"); return; }
     const TypeTable* t = pr->t;
     tt_puts(out, "{\n");
     ++pr->indent;
@@ -104,7 +105,7 @@ static void record_body(Printer* pr, const Type* x, Vec<char>* out) {
         const char* name = types_str(t, m.name);
         const u32 saved = pr->defining;
         if (!m.name && (m.flags & MF_ANON)) pr->defining = m.type;
-        decl_rec(pr, m.type, name, (u32)strlen(name), false, out, 0);
+        decl_rec(pr, m.type, name, (u32)strlen(name), false, out, depth + 1);
         pr->defining = saved;
         if (m.flags & MF_BITFIELD) tt_printf(out, " : %u", m.bit_width);
         tt_puts(out, ";\n");
@@ -139,7 +140,8 @@ static void record_attrs_before(const Type* x, Vec<char>* out) {
     if (x->base) tt_printf(out, "__declspec(align(%u)) ", x->base);
 }
 
-static void spec_text(Printer* pr, u32 id, Vec<char>* out) {
+static void spec_text(Printer* pr, u32 id, Vec<char>* out, u32 depth) {
+    if (depth > 64) { tt_puts(out, "void"); return; }
     const TypeTable* t = pr->t;
     const Type* x = type_get(t, id);
     switch (x->kind) {
@@ -157,13 +159,13 @@ static void spec_text(Printer* pr, u32 id, Vec<char>* out) {
         if (x->kind == TK_ENUM) {
             if (x->flags & TF_FIXED) {
                 tt_puts(out, ": ");
-                decl_rec(pr, x->base, "", 0, false, out, 1);
+                decl_rec(pr, x->base, "", 0, false, out, depth + 1);
                 tt_puts(out, " ");
             }
             enum_body(pr, x, out);
         } else {
             record_attrs_before(x, out);
-            record_body(pr, x, out);
+            record_body(pr, x, out, depth + 1);
             if (x->flags & TF_PACKED) tt_puts(out, " __attribute__((packed))");
         }
         return;
@@ -226,7 +228,7 @@ static void decl_rec(Printer* pr, u32 id, const char* inner, u32 inner_len, bool
         break;
     }
     default:
-        spec_text(pr, id, out);
+        spec_text(pr, id, out, depth);
         if (inner_len) {
             if (inner[0] != '[') tt_puts(out, " ");
             tt_putn(out, inner, inner_len);
@@ -255,7 +257,7 @@ static void print_def(Printer* pr, u32 id, Vec<char>* out) {
         tt_printf(out, "%s ", x->kind == TK_STRUCT ? "struct" : "union");
         record_attrs_before(x, out);
         if (x->name) tt_printf(out, "%s ", types_str(t, x->name));
-        record_body(pr, x, out);
+        record_body(pr, x, out, 0);
         if (x->flags & TF_PACKED) tt_puts(out, " __attribute__((packed))");
         tt_puts(out, ";\n");
         if (pack) tt_puts(out, "#pragma pack(pop)\n");
@@ -368,7 +370,7 @@ static void need(Exporter* e, u32 id, bool complete, u32 depth) {
 
 static void emit(Exporter* e, u32 id, u32 depth) {
     const TypeTable* t = e->pr.t;
-    if (e->state[id]) return;
+    if (depth > 200 || !id || id >= t->types.count || e->state[id]) return;
     const Type* x = &t->types.data[id];
     if (x->flags & TF_DELETED) { e->state[id] = 2; return; }
     e->state[id] = 1;

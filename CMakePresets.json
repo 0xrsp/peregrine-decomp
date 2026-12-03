@@ -15,11 +15,13 @@
     },
     { "name": "debug",   "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" } },
     { "name": "release", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } },
-    { "name": "profile", "inherits": "release", "cacheVariables": { "PG_PROFILE": "ON" } }
+    { "name": "profile", "inherits": "release", "cacheVariables": { "PG_PROFILE": "ON" } },
+    { "name": "fuzz",    "inherits": "base",    "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "PG_FUZZ": "ON" } }
   ],
   "buildPresets": [
     { "name": "debug",   "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
-    { "name": "profile", "configurePreset": "profile" }
+    { "name": "profile", "configurePreset": "profile" },
+    { "name": "fuzz",    "configurePreset": "fuzz" }
   ]
 }

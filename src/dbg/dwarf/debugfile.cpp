@@ -20,6 +20,14 @@ u32 gnu_debuglink_crc32(const u8* data, u64 size, u32 crc) {
     return ~crc;
 }
 
+static bool valid_debuglink_name(const char* name) {
+    if (!name || !name[0]) return false;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return false;
+    for (const char* p = name; *p; ++p)
+        if (*p == '/' || *p == '\\' || *p == ':') return false;
+    return true;
+}
+
 bool gnu_debuglink(const DwarfSections* secs, char* name, u32 cap, u32* crc) {
     const DwSection* s = &secs->sec[DWS_DEBUGLINK];
     if (!s->data || s->size < 6 || !cap) return false;
@@ -28,6 +36,7 @@ bool gnu_debuglink(const DwarfSections* secs, char* name, u32 cap, u32* crc) {
     const u64 len = (u64)(nul - s->data);
     const u64 crc_at = (len + 4) & ~3ull;               // name, NUL, padding to 4
     if (crc_at + 4 > s->size || len + 1 > cap) return false;
+    if (!valid_debuglink_name((const char*)s->data)) return false;
     memcpy(name, s->data, len + 1);
     memcpy(crc, s->data + crc_at, 4);
     return true;
@@ -113,7 +122,7 @@ bool debug_file_find(const char* binary_path, const u8* file, u64 size, const ch
     }
     char link[256];
     u32 crc;
-    if (gnu_debuglink(&secs, link, sizeof(link), &crc)) {
+    if (gnu_debuglink(&secs, link, sizeof(link), &crc) && valid_debuglink_name(link)) {
         char dir[1024];
         snprintf(dir, sizeof(dir), "%s", binary_path);
         const u64 dl = (u64)(base_name(dir) - dir);

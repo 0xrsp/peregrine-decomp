@@ -14,6 +14,7 @@
 namespace {
 
 constexpr u32 MAX_NODES = 1u << 20;
+constexpr u32 MAX_NAMES = 16u << 20;            // 32 MiB of UTF-16 node names
 constexpr u32 MAX_HOST_CHILDREN = 20000;
 constexpr u64 MAX_FILE = 1ull << 31;            // 2 GiB per file
 constexpr u32 MAX_DEPTH = 64;
@@ -29,7 +30,7 @@ struct VfsNode {
     u8 host_listed;                 // host folder already listed
     u8 loaded;                      // host file contents read
     u8 in_log;
-    u8 pad;
+    u8 host_filter;                 // System32 exposure filter (allowlisted extensions / subdirectories)
     u32 attributes;
     u64 ctime, atime, mtime, chtime;
     u8* data;
@@ -55,7 +56,7 @@ bool prefix_ci(const wchar_t* s, u32 len, const wchar_t* pre) {
 }
 
 u64 child_key(u32 parent, const wchar_t* name, u32 len) {
-    wchar_t buf[256];
+    wchar_t buf[257];
     u32 n = len < 255 ? len : 255;
     buf[0] = (wchar_t)parent;
     buf[1] = (wchar_t)(parent >> 16);
@@ -90,15 +91,26 @@ void mark(WinVfs* v, u32 id, u8 change) {
     }
 }
 
+bool add_name(WinVfs* v, const wchar_t* name, u32 len, u32* off_out) {
+    if (len > 255 || v->names.count >= MAX_NAMES || len + 1 > MAX_NAMES - v->names.count) return false;
+    const u32 off = v->names.count;
+    if (!vec_reserve(&v->names, off + len + 1)) return false;
+    if (len) memcpy(v->names.data + off, name, len * sizeof(wchar_t));
+    v->names.data[off + len] = 0;
+    v->names.count = off + len + 1;
+    *off_out = off;
+    return true;
+}
+
 u32 new_node(WinVfs* v, u32 parent, const wchar_t* name, u32 len, bool dir) {
     if (v->nodes.count >= MAX_NODES || len > 255) return 0;
-    const u32 off = v->names.count;
-    if (!vec_reserve(&v->names, v->names.count + len + 1)) return 0;
-    memcpy(v->names.data + off, name, len * sizeof(wchar_t));
-    v->names.data[off + len] = 0;
-    v->names.count += len + 1;
+    u32 off;
+    if (!add_name(v, name, len, &off)) return 0;
     VfsNode* n = vec_push(&v->nodes);
-    if (!n) return 0;
+    if (!n) {
+        v->names.count = off;
+        return 0;
+    }
     const u32 id = v->nodes.count - 1;
     n->parent = parent;
     n->name_off = off;
@@ -162,8 +174,64 @@ wchar_t* wdup(const wchar_t* s) {
     return d;
 }
 
+bool is_ascii_alpha(wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z'); }
+
+bool allow_sys_dir(const wchar_t* name, u32 len) {
+    static const wchar_t* const dirs[] = { L"downlevel", L"wbem", L"en" };
+    for (const wchar_t* d : dirs)
+        if (name_eq(name, len, d, (u32)wcslen(d))) return true;
+    // Locale resource subdirectories (e.g. en-US, de-DE, ja-JP)
+    if (len == 5 && is_ascii_alpha(name[0]) && is_ascii_alpha(name[1]) && name[2] == L'-' &&
+        is_ascii_alpha(name[3]) && is_ascii_alpha(name[4]))
+        return true;
+    return false;
+}
+
+bool allow_sys_file(const wchar_t* name, u32 len) {
+    u32 dot = len;
+    for (u32 i = len; i-- > 0;)
+        if (name[i] == L'.') {
+            dot = i;
+            break;
+        }
+    if (dot >= len) return false;
+    const wchar_t* ext = name + dot;
+    const u32 elen = len - dot;
+    static const wchar_t* const exts[] = {
+        L".dll", L".nls", L".mui", L".mun", L".drv", L".ocx", L".cpl",
+        L".tlb", L".exe", L".ax",  L".tsp", L".acm", L".ime", L".msc",
+    };
+    for (const wchar_t* e : exts)
+        if (name_eq(ext, elen, e, (u32)wcslen(e))) return true;
+    return false;
+}
+
+bool paths_eq_ci(const wchar_t* a, const wchar_t* b) {
+    u32 al = (u32)wcslen(a), bl = (u32)wcslen(b);
+    while (al && (a[al - 1] == L'\\' || a[al - 1] == L'/')) --al;
+    while (bl && (b[bl - 1] == L'\\' || b[bl - 1] == L'/')) --bl;
+    if (al != bl) return false;
+    for (u32 i = 0; i < al; ++i) {
+        const wchar_t x = a[i] == L'/' ? L'\\' : upcase(a[i]);
+        const wchar_t y = b[i] == L'/' ? L'\\' : upcase(b[i]);
+        if (x != y) return false;
+    }
+    return true;
+}
+
+bool is_host_system_dir(const wchar_t* host_path) {
+    wchar_t full[MAX_PATH * 2], sysdir[MAX_PATH];
+    const wchar_t* cmp = host_path;
+    const DWORD n = GetFullPathNameW(host_path, ARRAY_COUNT(full), full, nullptr);
+    if (n && n < ARRAY_COUNT(full)) cmp = full;
+    if (GetSystemDirectoryW(sysdir, ARRAY_COUNT(sysdir)) && paths_eq_ci(cmp, sysdir)) return true;
+    if (GetSystemWow64DirectoryW(sysdir, ARRAY_COUNT(sysdir)) && paths_eq_ci(cmp, sysdir)) return true;
+    return false;
+}
+
 void list_host_dir(WinVfs* v, u32 dir) {
     v->nodes.data[dir].host_listed = 1;
+    const u8 filter = v->nodes.data[dir].host_filter;
     wchar_t pat[MAX_PATH + 4];
     if (_snwprintf_s(pat, ARRAY_COUNT(pat), _TRUNCATE, L"%s\\*", v->nodes.data[dir].host) < 0) return;
     WIN32_FIND_DATAW fd;
@@ -174,15 +242,17 @@ void list_host_dir(WinVfs* v, u32 dir) {
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;      // junctions: stay inside the folder
         const u32 len = (u32)wcslen(fd.cFileName);
+        const bool is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (filter && (is_dir ? !allow_sys_dir(fd.cFileName, len) : !allow_sys_file(fd.cFileName, len))) continue;
         wchar_t host[MAX_PATH * 2];
         if (_snwprintf_s(host, ARRAY_COUNT(host), _TRUNCATE, L"%s\\%s", v->nodes.data[dir].host, fd.cFileName) < 0)
             continue;
-        const bool is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         // no hash lookup through find_child here (it would recurse into listing); setup names never collide
         const u32 id = new_node(v, dir, fd.cFileName, len, is_dir);
         if (!id) break;
         VfsNode* n = &v->nodes.data[id];
         n->read_only = 1;
+        n->host_filter = filter;
         n->host = wdup(host);
         n->size = is_dir ? 0 : ((u64)fd.nFileSizeHigh << 32 | fd.nFileSizeLow);
         // fixed times: host timestamps would make runs differ between machines
@@ -456,7 +526,7 @@ u32 win_vfs_add_host_file(WinVfs* v, const wchar_t* path, const wchar_t* host_pa
     return n->host ? id : 0;
 }
 
-u32 win_vfs_add_host_dir(WinVfs* v, const wchar_t* path, const wchar_t* host_path) {
+u32 win_vfs_add_host_dir(WinVfs* v, const wchar_t* path, const wchar_t* host_path, bool system_filter) {
     if (!v || !path || !host_path) return 0;
     const DWORD a = GetFileAttributesW(host_path);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return 0;
@@ -466,6 +536,7 @@ u32 win_vfs_add_host_dir(WinVfs* v, const wchar_t* path, const wchar_t* host_pat
     free(n->host);
     n->host = wdup(host_path);
     n->host_listed = 0;
+    n->host_filter = (system_filter || is_host_system_dir(host_path)) ? 1 : 0;
     n->read_only = 1;
     return n->host ? id : 0;
 }
@@ -679,11 +750,8 @@ u32 win_vfs_rename(WinVfs* v, u32 node, const wchar_t* new_path, u32 len, bool r
     if (v->nodes.data[parent].read_only) return WIN_STATUS_ACCESS_DENIED;
     for (u32 a = parent; a; a = v->nodes.data[a].parent)
         if (a == node) return WIN_STATUS_INVALID_PARAMETER;    // into itself
-    const u32 off = v->names.count;
-    if (ll > 255 || !vec_reserve(&v->names, v->names.count + ll + 1)) return WIN_STATUS_NO_MEMORY;
-    memcpy(v->names.data + off, last, ll * 2);
-    v->names.data[off + ll] = 0;
-    v->names.count += ll + 1;
+    u32 off;
+    if (!add_name(v, last, ll, &off)) return WIN_STATUS_NO_MEMORY;
     unlink_node(v, node);
     n = &v->nodes.data[node];
     n->name_off = off;

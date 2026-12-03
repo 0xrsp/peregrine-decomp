@@ -3,6 +3,7 @@
 // recursively. Every size field is untrusted: nodes are clipped to their parent, depth and node counts are bounded,
 // and the total decompressed size is limited by the caller's budget.
 #include "fmt/uefi.h"
+#include "fmt/ct.h"
 #include "core/arena.h"
 #include "core/decompress.h"
 #include "core/vec.h"
@@ -210,31 +211,59 @@ static const u8* keep(Parser* P, DecBuf* b, u64* size) {
     if (p) memcpy(p, b->data, b->size);
     else P->oom = true;
     *size = b->size;
-    if (P->budget >= b->size) P->budget -= b->size;
-    else P->budget = 0;
     dec_free(b);
     return p;
+}
+
+static bool charge_budget(Parser* P, u64 bytes, u64 packed) {
+    if (P->budget >= bytes) P->budget -= bytes;
+    else P->budget = 0;
+    if (!ct_budget_charge(bytes, packed)) {
+        P->budget = 0;
+        pwarn(P, "decompression budget exhausted");
+        return false;
+    }
+    return true;
 }
 
 enum Codec { CODEC_EFI_OR_TIANO, CODEC_TIANO_OR_EFI, CODEC_LZMA, CODEC_LZMA_F86 };
 
 static const u8* decode(Parser* P, Codec codec, const u8* src, u64 n, u64 expect, u64* out_size) {
-    if (!P->budget) {
+    if (!P->budget || !ct_budget_cap(P->budget)) {
+        P->budget = 0;
         pwarn(P, "decompression budget exhausted");
         return nullptr;
     }
     DecBuf b = {};
     u8 st = DEC_BAD;
     if (codec == CODEC_LZMA || codec == CODEC_LZMA_F86) {
-        st = lzma_alone_decode(src, n, P->budget, &b);
+        const u64 cap = ct_budget_cap(P->budget);
+        st = lzma_alone_decode(src, n, cap, &b);
+        const u64 charged = b.size ? b.size : b.cap;
+        if (!charge_budget(P, charged, n)) {
+            dec_free(&b);
+            return nullptr;
+        }
         if (st == DEC_OK && codec == CODEC_LZMA_F86) bcj_x86_decode(b.data, b.size);
     } else {
         // EFI 1.1 and Tiano share the format; which one a "standard compression" section uses isn't recorded, so
         // try the likely one first and accept the result whose size matches.
         const bool tiano_first = codec == CODEC_TIANO_OR_EFI;
         for (u32 attempt = 0; attempt < 2; ++attempt) {
+            const u64 cap = ct_budget_cap(P->budget);
+            if (!cap) {
+                P->budget = 0;
+                pwarn(P, "decompression budget exhausted");
+                st = DEC_LIMIT;
+                break;
+            }
             dec_free(&b);
-            st = efi_decompress(src, n, attempt == 0 ? tiano_first : !tiano_first, P->budget, &b);
+            st = efi_decompress(src, n, attempt == 0 ? tiano_first : !tiano_first, cap, &b);
+            const u64 charged = b.size ? b.size : b.cap;
+            if (!charge_budget(P, charged, n)) {
+                st = DEC_LIMIT;
+                break;
+            }
             if (st == DEC_OK && (expect == ~0ull || b.size == expect)) break;
             if (st == DEC_OK) st = DEC_BAD;
         }
@@ -492,7 +521,7 @@ bool uefi_parse(const u8* data, u64 size, Arena* arena, UefiTree* out, u64 cap) 
     *out = {};
     Parser P = {};
     P.arena = arena;
-    P.budget = cap;
+    P.budget = ct_budget_cap(cap);
     P.warn = out->warnings;
     P.warn_cap = sizeof(out->warnings);
     if (uefi_is_capsule(data, size)) {

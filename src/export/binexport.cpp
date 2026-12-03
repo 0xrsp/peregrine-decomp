@@ -18,7 +18,7 @@ struct Pb {
 
 static void pb_raw(Pb* p, const void* d, u32 n) {
     if (!n || p->failed) return;
-    if (!vec_reserve(&p->b, p->b.count + n)) { p->failed = true; return; }
+    if (n > 0xFFFFFFFFu - p->b.count || !vec_reserve(&p->b, p->b.count + n)) { p->failed = true; return; }
     memcpy(p->b.data + p->b.count, d, n);
     p->b.count += n;
 }
@@ -98,6 +98,7 @@ static u64 opnd_hash(const u32* ids, u32 n) {
 
 // Grows a hash table (indices + 1) to `cap` slots and re-inserts every entry with `hash_of(index)`.
 template <class HashOf> static bool rehash(Vec<u32>* table, u32 count, HashOf hash_of) {
+    if (count >= 0x40000000u || table->count >= 0x80000000u) return false;
     u32 cap = table->count ? table->count * 2 : 1024;
     while (cap < count * 2) cap *= 2;
     vec_free(table);
@@ -282,8 +283,8 @@ bool export_binexport(const Analysis* a, OutBuf* out, char* err, u32 err_cap) {
         if (mn_index.data[mn]) pb_i32(&m, 3, mn_index.data[mn]);
         if (decoded)
             for (u32 k = 0; k < in.operand_count_visible; ++k) pb_i32(&m, 4, operand_exprs(&st, in, ops[k], va));
-        const u32 len = ins.len && ins.rva + ins.len <= img->mem_size ? ins.len : 0;
-        pb_bytes(&m, 5, img->mem + ins.rva, len);
+        const u32 len = ins.len && ins.rva <= img->mem_size && ins.len <= img->mem_size - ins.rva ? ins.len : 0;
+        pb_bytes(&m, 5, len ? img->mem + ins.rva : nullptr, len);
         pb_msg(&insns, 5, &m);
         next_va = va + len;
     }

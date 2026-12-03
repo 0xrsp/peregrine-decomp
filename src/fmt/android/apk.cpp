@@ -136,7 +136,10 @@ void filters_text(const ApkView* v, u32 comp, char* buf, u32 cap) {
             attr(v, c, "scheme", scheme, sizeof(scheme));
             attr(v, c, "host", host, sizeof(host));
             attr(v, c, "port", port, sizeof(port));
-            if (!attr(v, c, "path", path, sizeof(path)) && attr(v, c, "pathPrefix", path, sizeof(path))) strcat_s(path, "*");
+            if (!attr(v, c, "path", path, sizeof(path)) && attr(v, c, "pathPrefix", path, sizeof(path))) {
+                const size_t pl = strlen(path);
+                if (pl + 1 < sizeof(path)) { path[pl] = '*'; path[pl + 1] = 0; }
+            }
             else if (!path[0]) attr(v, c, "pathPattern", path, sizeof(path));
             o.str(" ");
             if (scheme[0]) { o.str(scheme); o.str("://"); }
@@ -327,6 +330,7 @@ bool apk_manifest(const MfSource* s, MfDoc* d) {
     }
     // Native code: lib/<abi>/ (x86 / x86_64 libraries open as ELF members; ARM ones are listed only).
     char abis[256] = "";
+    Out ao = { abis, (u32)sizeof(abis), 0 };
     for (u32 i = 0; i < v.list->count; ++i) {
         const char* p = v.list->entries[i].path;
         if (!p || strncmp(p, "lib/", 4)) continue;
@@ -334,7 +338,7 @@ bool apk_manifest(const MfSource* s, MfDoc* d) {
         if (!e || e == p + 4 || (u32)(e - p - 4) > 40) continue;
         char abi[48];
         snprintf(abi, sizeof(abi), "%.*s", (int)(e - p - 4), p + 4);
-        if (!strstr(abis, abi)) { if (abis[0]) strcat_s(abis, ", "); strcat_s(abis, abi); }
+        if (!strstr(abis, abi)) { if (ao.n) ao.str(", "); ao.str(abi); }
     }
     if (abis[0]) mf_kv(d, sec, "native code", abis);
     dex_summary(&v, d, sec);

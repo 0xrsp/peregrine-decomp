@@ -9,8 +9,9 @@ static constexpr u32 MAX_DEPTH = 64;
 // ---- buffers ----
 
 void buf_append(Vec<char>* b, const char* s, u32 len) {
+    if (len >= 0xFFFFFFFFu - b->count) return;
     if (!vec_reserve(b, b->count + len + 1)) return;
-    memcpy(b->data + b->count, s, len);
+    if (len) memcpy(b->data + b->count, s, len);
     b->count += len;
     b->data[b->count] = 0;
 }
@@ -24,7 +25,7 @@ void buf_printf(Vec<char>* b, const char* fmt, ...) {
     const int n = vsnprintf(small, sizeof(small), fmt, ap);
     if (n > 0 && n < (int)sizeof(small)) {
         buf_append(b, small, (u32)n);
-    } else if (n > 0 && vec_reserve(b, b->count + (u32)n + 1)) {
+    } else if (n > 0 && (u32)n < 0xFFFFFFFFu - b->count && vec_reserve(b, b->count + (u32)n + 1)) {
         vsnprintf(b->data + b->count, (size_t)n + 1, fmt, ap2);
         b->count += (u32)n;
     }
@@ -62,14 +63,16 @@ static u32 new_node(Parser* ps, u8 kind) {
     return ps->d->nodes.count - 1;
 }
 
-static void put_utf8(Vec<char>* s, u32 c) {
+static bool put_utf8(Vec<char>* s, u32 c) {
     char b[4];
     u32 n;
     if (c < 0x80) { b[0] = (char)c; n = 1; }
     else if (c < 0x800) { b[0] = (char)(0xC0 | (c >> 6)); b[1] = (char)(0x80 | (c & 0x3F)); n = 2; }
     else if (c < 0x10000) { b[0] = (char)(0xE0 | (c >> 12)); b[1] = (char)(0x80 | ((c >> 6) & 0x3F)); b[2] = (char)(0x80 | (c & 0x3F)); n = 3; }
     else { b[0] = (char)(0xF0 | (c >> 18)); b[1] = (char)(0x80 | ((c >> 12) & 0x3F)); b[2] = (char)(0x80 | ((c >> 6) & 0x3F)); b[3] = (char)(0x80 | (c & 0x3F)); n = 4; }
-    for (u32 i = 0; i < n; ++i) vec_push(s, b[i]);
+    for (u32 i = 0; i < n; ++i)
+        if (!vec_push(s, b[i])) return false;
+    return true;
 }
 
 static bool hex4(Parser* ps, u32* out) {
@@ -96,18 +99,22 @@ static bool parse_string(Parser* ps, u32* off, u32* len) {
     while (ps->p < ps->end && *ps->p != '"') {
         const u8 c = (u8)*ps->p;
         if (c < 0x20) return fail(ps, "control character in string");
-        if (c != '\\') { vec_push(s, (char)c); ++ps->p; continue; }
+        if (c != '\\') {
+            if (!vec_push(s, (char)c)) return fail(ps, "out of memory");
+            ++ps->p;
+            continue;
+        }
         if (++ps->p >= ps->end) return fail(ps, "unterminated escape");
         const char e = *ps->p++;
         switch (e) {
-            case '"': vec_push(s, '"'); break;
-            case '\\': vec_push(s, '\\'); break;
-            case '/': vec_push(s, '/'); break;
-            case 'b': vec_push(s, '\b'); break;
-            case 'f': vec_push(s, '\f'); break;
-            case 'n': vec_push(s, '\n'); break;
-            case 'r': vec_push(s, '\r'); break;
-            case 't': vec_push(s, '\t'); break;
+            case '"': if (!vec_push(s, '"')) return fail(ps, "out of memory"); break;
+            case '\\': if (!vec_push(s, '\\')) return fail(ps, "out of memory"); break;
+            case '/': if (!vec_push(s, '/')) return fail(ps, "out of memory"); break;
+            case 'b': if (!vec_push(s, '\b')) return fail(ps, "out of memory"); break;
+            case 'f': if (!vec_push(s, '\f')) return fail(ps, "out of memory"); break;
+            case 'n': if (!vec_push(s, '\n')) return fail(ps, "out of memory"); break;
+            case 'r': if (!vec_push(s, '\r')) return fail(ps, "out of memory"); break;
+            case 't': if (!vec_push(s, '\t')) return fail(ps, "out of memory"); break;
             case 'u': {
                 u32 cp;
                 if (!hex4(ps, &cp)) return fail(ps, "bad \\u escape");
@@ -124,7 +131,7 @@ static bool parse_string(Parser* ps, u32* off, u32* len) {
                 } else if (cp >= 0xDC00 && cp < 0xE000) {
                     cp = 0xFFFD;
                 }
-                put_utf8(s, cp);
+                if (!put_utf8(s, cp)) return fail(ps, "out of memory");
                 break;
             }
             default: return fail(ps, "bad escape");
@@ -133,7 +140,7 @@ static bool parse_string(Parser* ps, u32* off, u32* len) {
     if (ps->p >= ps->end) return fail(ps, "unterminated string");
     ++ps->p;
     *len = s->count - start;
-    vec_push(s, (char)0);
+    if (!vec_push(s, (char)0)) return fail(ps, "out of memory");
     *off = start;
     return true;
 }
@@ -204,8 +211,9 @@ static u32 parse_number(Parser* ps) {
     if (node == JSON_NONE) return JSON_NONE;
     Vec<char>* s = &ps->d->strs;
     const u32 off = s->count;
-    for (u32 i = 0; i < len; ++i) vec_push(s, start[i]);
-    vec_push(s, (char)0);
+    for (u32 i = 0; i < len; ++i)
+        if (!vec_push(s, start[i])) { fail(ps, "out of memory"); return JSON_NONE; }
+    if (!vec_push(s, (char)0)) { fail(ps, "out of memory"); return JSON_NONE; }
     JsonNode* n = &ps->d->nodes.data[node];
     n->str = off;
     n->len = len;

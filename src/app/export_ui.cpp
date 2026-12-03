@@ -3,7 +3,6 @@
 #include "app/ui.h"
 #include "core/file.h"
 #include "export/export.h"
-#include "export/patch.h"
 #include "export/symmap.h"
 #include <stdio.h>
 #include <string.h>
@@ -25,24 +24,6 @@ static const char* ex_db_func(void* user, u32 f, char* buf, u32 cap) {
 static u32 ex_db_insn(void* user, Rva rva, char* buf, u32 cap) {
     const Session* s = (const Session*)user;
     return db_format_insn(&s->db, s->an, rva, buf, cap);
-}
-
-// The database's patch records as a PatchSet (runs of consecutive bytes), for patch_write_file.
-static bool patches_of(const Database* db, PatchSet* ps) {
-    const Vec<UserRec>& t = db->tables[UT_PATCH];
-    for (u32 i = 0; i < t.count;) {
-        u32 n = 1;
-        while (i + n < t.count && t.data[i + n].rva == t.data[i].rva + n) ++n;
-        Patch* p = vec_push(&ps->patches);
-        if (!p || !vec_reserve(&ps->bytes, ps->bytes.count + 2 * n)) return false;
-        p->rva = t.data[i].rva;
-        p->len = n;
-        p->off = ps->bytes.count;
-        for (u32 k = 0; k < n; ++k) ps->bytes.data[ps->bytes.count++] = (u8)t.data[i + k].v1;      // original
-        for (u32 k = 0; k < n; ++k) ps->bytes.data[ps->bytes.count++] = (u8)t.data[i + k].v0;      // new
-        i += n;
-    }
-    return true;
 }
 
 static bool import_symbols(Session* s, const wchar_t* path) {
@@ -78,12 +59,20 @@ bool export_ui_save(u8 kind, const wchar_t* path) {
     char err[300] = {}, warn[300] = {};
     bool ok = false;
     if (kind == FD_EXPORT_PATCHED) {
-        PatchSet ps = {};
-        ok = patches_of(&s->db, &ps) && patch_write_file(&ps, &s->prog.img, s->prog.file.data, s->prog.file.size, path, err,
-                                                          sizeof(err), warn, sizeof(warn));
-        if (ok) ui_status("Patched file written (%u patch%s)%s%s", ps.patches.count, ps.patches.count == 1 ? "" : "es", warn[0] ? ": " : "", warn);
-        else ui_status("Export failed: %s", err[0] ? err : "out of memory");
-        patch_free(&ps);
+        ok = session_export_patched_binary(s, path, err, sizeof(err), warn, sizeof(warn));
+        if (ok) {
+            u32 active = 0, inplace_bytes = 0, grow_bytes = 0;
+            vcs_stats(&s->db.vcs, &active, &inplace_bytes, &grow_bytes);
+            const u32 total = active + (s->db.tables[UT_PATCH].count ? 1u : 0u);
+            if (grow_bytes > 0)
+                ui_status("Patched file written (%u change%s, +%u bytes in .pgpatch)%s%s",
+                          total, total == 1 ? "" : "s", grow_bytes, warn[0] ? ": " : "", warn);
+            else
+                ui_status("Patched file written (%u change%s)%s%s",
+                          total, total == 1 ? "" : "s", warn[0] ? ": " : "", warn);
+        } else {
+            ui_status("Export failed: %s", err[0] ? err : "out of memory");
+        }
         return ok;
     }
     OutBuf out = {};

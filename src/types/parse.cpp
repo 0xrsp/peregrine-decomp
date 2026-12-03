@@ -69,6 +69,7 @@ struct Parser {
     bool cexpr_bad;
     bool semicolon_optional;    // types_parse_decl: the declaration may end at the end of the input
     u32 extern_c;
+    u32 depth;
     Vec<Member> ms;
     Vec<Param> ps;
     Vec<Const> cs;
@@ -112,6 +113,19 @@ static void error(Parser* p, const char* fmt, ...) {
     if (t->kind == TOK_EOF) tt_diag(p->res, true, file, t->line, "%s (at the end)", buf);
     else tt_diag(p->res, true, file, t->line, "%s (at '%.*s')", buf, (int)(t->len < 40 ? t->len : 40), t->p);
 }
+
+namespace {
+struct ParseDepth {
+    static constexpr u32 MAX_DEPTH = 128;
+    Parser* p;
+    bool ok;
+    explicit ParseDepth(Parser* parser) : p(parser), ok(parser->depth < MAX_DEPTH) {
+        ++p->depth;
+        if (!ok) error(p, "nesting too deep");
+    }
+    ~ParseDepth() { --p->depth; }
+};
+}   // namespace
 
 static void warn(Parser* p, const PpTok* t, const char* fmt, ...) {
     char buf[256];
@@ -523,6 +537,8 @@ static bool builtin_offsetof(Parser* p, CVal* out) {
 }
 
 static bool unary_expr(Parser* p, CVal* out) {
+    ParseDepth dg(p);
+    if (!dg.ok) return false;
     const PpTok* t = peek(p);
     if (t->kind == TOK_PUNCT) {
         if (t->id == '&' && !p->pp_mode) {
@@ -674,6 +690,8 @@ static int bin_prec(const PpTok* t) {
 }
 
 static bool binary_expr(Parser* p, int min_prec, CVal* out) {
+    ParseDepth dg(p);
+    if (!dg.ok) return false;
     if (!unary_expr(p, out)) return false;
     for (;;) {
         const PpTok* op = peek(p);
@@ -704,6 +722,7 @@ static bool binary_expr(Parser* p, int min_prec, CVal* out) {
         case '*': a.v *= r.v; break;
         case '/': case '%':
             if (!r.v) { p->cexpr_bad = true; a.v = 0; break; }
+            if (s && (i64)a.v == (-9223372036854775807LL - 1) && (i64)r.v == -1) { p->cexpr_bad = true; a.v = 0; break; }
             if (s) a.v = op->id == '/' ? (u64)((i64)a.v / (i64)r.v) : (u64)((i64)a.v % (i64)r.v);
             else a.v = op->id == '/' ? a.v / r.v : a.v % r.v;
             break;
@@ -725,6 +744,8 @@ static bool binary_expr(Parser* p, int min_prec, CVal* out) {
 }
 
 static bool cond_expr(Parser* p, CVal* out) {
+    ParseDepth dg(p);
+    if (!dg.ok) return false;
     if (!binary_expr(p, 1, out)) return false;
     if (!accept(p, '?')) return true;
     CVal a, b;
@@ -737,7 +758,7 @@ static bool cond_expr(Parser* p, CVal* out) {
 static bool const_expr(Parser* p, CVal* out) {
     p->cexpr_bad = false;
     if (!cond_expr(p, out)) return false;
-    if (p->cexpr_bad) { error(p, "division by zero in constant expression"); return false; }
+    if (p->cexpr_bad) { error(p, "division by zero or overflow in constant expression"); return false; }
     return true;
 }
 
@@ -1008,6 +1029,8 @@ static void parse_members(Parser* p) {
 }
 
 static u32 parse_record(Parser* p, u8 kind, const Attr* outer) {
+    ParseDepth dg(p);
+    if (!dg.ok) return 0;
     ++p->pos;                                           // struct / union
     Attr a = {};
     if (outer) { a.align = outer->align; a.packed = outer->packed; }
@@ -1054,7 +1077,11 @@ static u32 parse_record(Parser* p, u8 kind, const Attr* outer) {
         if (old->count != count || !same_members(p->t, type_members(p->t, old), p->ms.data + start, count, 0))
             warn(p, peek(p), "conflicting redefinition of %.*s (the first one is kept)", (int)tag->len, tag->p);
     } else {
-        types_define_record(p->t, id, p->ms.data + start, count, pack, a.align, flags);
+        if (!types_define_record(p->t, id, p->ms.data + start, count, pack, a.align, flags)) {
+            error(p, "invalid or recursive record definition");
+            p->ms.count = start;
+            return 0;
+        }
         if (p->res) ++p->res->records;
     }
     p->ms.count = start;
@@ -1062,6 +1089,8 @@ static u32 parse_record(Parser* p, u8 kind, const Attr* outer) {
 }
 
 static u32 parse_enum(Parser* p) {
+    ParseDepth dg(p);
+    if (!dg.ok) return 0;
     ++p->pos;                                           // enum
     Attr a = {};
     while (parse_attr(p, &a)) {}
@@ -1123,7 +1152,11 @@ static u32 parse_enum(Parser* p) {
     if (p->err || !expect(p, '}', "'}'")) { p->cs.count = start; return 0; }
     const u32 count = p->cs.count - start;
     if (!redefine || (p->flags & PARSE_REPLACE)) {
-        types_define_enum(p->t, id, p->cs.data + start, count, underlying);
+        if (!types_define_enum(p->t, id, p->cs.data + start, count, underlying)) {
+            error(p, "invalid enum definition");
+            p->cs.count = start;
+            return 0;
+        }
         if (p->res) ++p->res->enums;
     }
     p->cs.count = start;
@@ -1155,6 +1188,8 @@ static bool spec_has_type(const Spec* s) {
 
 static bool parse_spec(Parser* p, Spec* s) {
     *s = {};
+    ParseDepth dg(p);
+    if (!dg.ok) return false;
     for (;;) {
         const PpTok* t = peek(p);
         if (t->kind == TOK_PUNCT) {
@@ -1301,6 +1336,8 @@ static bool parse_spec(Parser* p, Spec* s) {
 // ---- declarators ----
 
 static u32 parse_params(Parser* p, u32 ret) {
+    ParseDepth dg(p);
+    if (!dg.ok) return 0;
     ++p->pos;                                           // (
     const u32 start = p->ps.count;
     u8 flags = 0;
@@ -1332,6 +1369,8 @@ static u32 parse_params(Parser* p, u32 ret) {
 }
 
 static u32 suffixes(Parser* p, u32 ty, Dtor* d) {
+    ParseDepth dg(p);
+    if (!dg.ok) return 0;
     if (at(p, '[')) {
         ++p->pos;
         while (peek(p)->kind == TOK_IDENT && (qual_of(peek(p)->id) || peek(p)->id == KW_STATIC)) ++p->pos;
@@ -1367,6 +1406,8 @@ static bool nested_declarator(Parser* p) {
 }
 
 static u32 declarator(Parser* p, u32 ty, Dtor* d) {
+    ParseDepth dg(p);
+    if (!dg.ok) return 0;
     for (;;) {
         const PpTok* t = peek(p);
         if (is_p(t, '*') || is_p(t, '^') || is_p(t, '&') || is_p(t, P_ANDAND)) {
@@ -1682,14 +1723,21 @@ static void harvest_macros(Parser* p, PP* pp) {
 }
 
 static bool parse_run(TypeTable* t, const char* text, u32 len, const ParseOptions* opts, ParseResult* res, u32 mode,
-                      u32* out_type, char* out_name, u32 name_cap) {
+                      u32* out_type, char* out_name, u32 name_cap, const char* file_path = nullptr) {
     ParseOptions o = opts ? *opts : ParseOptions{};
     if (res) *res = {};
     if (!types_make_writable(t)) return false;
     PP pp;
     if (!pp_init(&pp, t->abi, &o, res)) return false;
-    const char* fname = o.filename ? o.filename : "<input>";
-    pp_push_text(&pp, text, len, fname);
+    if (file_path) {
+        if (!pp_push_file(&pp, file_path)) {
+            pp_free(&pp);
+            return false;
+        }
+    } else {
+        const char* fname = o.filename ? o.filename : "<input>";
+        pp_push_text(&pp, text, len, fname);
+    }
     Vec<char> pre = {};
     if (!(o.flags & PARSE_NO_PREDEFINES) && !(o.flags & PARSE_PREPROCESSED)) predefines(t->abi, &pre);
     for (u32 i = 0; i < o.define_count; ++i) {
@@ -1757,17 +1805,23 @@ bool types_parse(TypeTable* t, const char* text, u32 len, const ParseOptions* op
 
 bool types_parse_file(TypeTable* t, const char* path, const ParseOptions* opts, ParseResult* res) {
     ParseOptions o = opts ? *opts : ParseOptions{};
-    o.filename = "<file>";
-    // The preprocessor reads the file (and resolves its relative includes) through an #include of its full path.
     wchar_t w[1024], full[1024];
     char abs[1024];
-    if (!wide_from_utf8(w, 1024, path) || !GetFullPathNameW(w, 1024, full, nullptr) || !utf8_from_wide(abs, sizeof(abs), full)) {
+    if (!path || !path[0] || ((path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/')) ||
+        !wide_from_utf8(w, 1024, path)) {
+        if (res) { *res = {}; tt_diag(res, true, path ? path : "?", 0, "bad path"); }
+        return false;
+    }
+    const DWORD fn = GetFullPathNameW(w, 1024, full, nullptr);
+    if (!fn || fn >= 1024 || ((full[0] == L'\\' || full[0] == L'/') && (full[1] == L'\\' || full[1] == L'/')) ||
+        !utf8_from_wide(abs, sizeof(abs), full)) {
         if (res) { *res = {}; tt_diag(res, true, path, 0, "bad path"); }
         return false;
     }
-    char inc[1100];
-    snprintf(inc, sizeof(inc), "#include \"%s\"\n", abs);
-    return types_parse(t, inc, (u32)strlen(inc), &o, res);
+    ParseResult local;
+    ParseResult* r = res ? res : &local;
+    parse_run(t, nullptr, 0, &o, r, 0, nullptr, nullptr, 0, abs);
+    return r->errors == 0;
 }
 
 u32 types_parse_type(TypeTable* t, const char* text, char* err, u32 err_cap, const ParseOptions* opts) {

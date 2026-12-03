@@ -10,6 +10,7 @@
 // the listing to its lo, and the line whose range holds the listing's cursor is marked (and scrolled to). Decompiler
 // comments are CMT_DECOMP at the line's lo (the function start for lines without code); `M` on a constant opens the
 // equate picker for the instruction operand it came from.
+#include "app/crecompile_ui.h"
 #include "app/decomp_pool.h"
 #include "app/find.h"
 #include "app/settings.h"
@@ -1403,6 +1404,8 @@ void decomp_view_draw() {
     char name[256];
     decomp_options_button();
     ImGui::SameLine();
+    if (theme_tool_button("Edit function")) crecompile_ui_open(f);
+    ImGui::SameLine();
     ImGui::TextDisabled("%s  %.1f ms  %u insns, %u vars%s%s%s%s", db_func_name(&s->db, s->an, f, name, sizeof(name)), r->out->stats.ms_total,
                         r->out->stats.insns, r->out->stats.vars, r->out->stats.inlined ? ", calls inlined" : "",
                         session_is_preview(s) ? "  [preview]" : "", r->out->warn[0] ? "  " : "", r->out->warn);
@@ -1521,6 +1524,8 @@ void decomp_view_draw() {
             char keys[64];
             if (ImGui::MenuItem("Copy", cmd_keys(CMD_COPY, keys, sizeof(keys)))) decomp_ui_command(CMD_COPY);
             if (ImGui::MenuItem("Select function", cmd_keys(CMD_SELECT_FUNC, keys, sizeof(keys)))) decomp_ui_command(CMD_SELECT_FUNC);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Edit function...", cmd_keys(CMD_EDIT_FUNC, keys, sizeof(keys)))) crecompile_ui_open(f);
             ImGui::EndPopup();
         }
     }
@@ -1681,3 +1686,118 @@ const char* decomp_ui_token_text(const Session* s, const DecompOut* o, const DcT
 
 u32 decomp_ui_token_color(u8 kind) { return color_of(kind); }
 bool decomp_ui_token_names_address(const DcTok& t) { return names_address(t); }
+
+// ---- full C function text (C function editor) --------------------------------------------------------------
+
+static bool sync_table(void* db, Rva target, u32 off, char* name, u32 cap) {
+    return db_decomp_table(db, target, off, name, cap) || lib_table_member(s_vars_prog, target, off, name, cap);
+}
+
+static const char* sync_var_name(void* user, Rva func, const char* key) {
+    return db_var_name((const Database*)user, func, key);
+}
+
+static u32 sync_vars(void* user, Rva func, DebugVar* out, u32 cap) {
+    u32 n = s_vars_prog ? program_debug_vars(s_vars_prog, func, out, cap) : 0;
+    if (n > cap) n = cap;
+    const Database* db = (const Database*)user;
+    u32 used = 0;
+    const Vec<UserRec>& t = db->tables[UT_STACKVAR];
+    for (u32 i = db_lower_bound(db, UT_STACKVAR, func); i < t.count && t.data[i].rva == func; ++i) {
+        if (!t.data[i].v0) continue;
+        const char* name = db_str(db, t.data[i].v0);
+        const u32 len = (u32)strlen(name);
+        if (used + len + 1 > sizeof(s_var_names)) break;
+        char* copy = s_var_names + used;
+        memcpy(copy, name, len + 1);
+        used += len + 1;
+        const i32 off = (i32)t.data[i].sub;
+        u32 k = 0;
+        while (k < n && !((out[k].flags & DV_STACK) && out[k].frame_off == off)) ++k;
+        if (k == n) {
+            if (n == cap) continue;
+            out[n++] = DebugVar{};
+            out[k].frame_off = off;
+            out[k].flags = DV_STACK;
+        }
+        out[k].name = copy;
+    }
+    return n;
+}
+
+static bool append_decomp_out(const Session* s, u32 func, const DecompOut* o, Vec<char>* out) {
+    if (!o) return false;
+    const Rva func_start = s->an->funcs[func].start;
+    Vec<Rva> seen_cmt = {};
+    u32 pos = 0, ln = 0;
+    while (pos < o->toks.count) {
+        u32 end = pos;
+        while (end < o->toks.count && o->toks.data[end].kind != DTK_NEWLINE) ++end;
+        Rva code = ln < o->lines.count ? o->lines.data[ln].lo : RVA_NONE;
+        for (u32 i = pos; i < end; ++i) {
+            const DcTok& t = o->toks.data[i];
+            if (code == RVA_NONE && t.kind == DTK_LABEL && t.ref != NONE) code = t.ref;
+            const char* text = decomp_ui_token_text(s, o, t);
+            buf_append(out, text, (u32)strlen(text));
+        }
+        const Rva cmt_rva = code != RVA_NONE ? code : func_start;
+        bool first_cmt = true;
+        for (u32 i = 0; i < seen_cmt.count; ++i)
+            if (seen_cmt.data[i] == cmt_rva) { first_cmt = false; break; }
+        if (first_cmt) {
+            vec_push(&seen_cmt, cmt_rva);
+            if (const char* c = db_comment_at(&s->db, cmt_rva, CMT_DECOMP)) {
+                buf_append(out, "  // ", 5);
+                buf_append(out, c, (u32)strlen(c));
+            }
+        }
+        if (!vec_push(out, '\n')) { vec_free(&seen_cmt); return false; }
+        pos = end < o->toks.count ? end + 1 : end;
+        ++ln;
+    }
+    vec_free(&seen_cmt);
+    if (!vec_push(out, '\0')) return false;
+    --out->count;
+    return true;
+}
+
+bool decomp_ui_function_text(Session* s, u32 func, Vec<char>* out) {
+    if (!out) return false;
+    out->count = 0;
+    if (!s || !s->an || func >= s->an->func_count) return false;
+    const u32 tv = stackvar_key(&s->db);
+    u32 out_key = 0;
+    const DecompOut* cached = decomp_pool_get_out(s, func, &out_key, nullptr, nullptr);
+    if (cached && out_key == tv) return append_decomp_out(s, func, cached, out);
+
+    // Synchronous fallback on the UI thread (ui_db_lock is already held, so use direct non-locking db callbacks).
+    DecompOptions opt = {};
+    unpack_opts(pack_opts(), &opt);
+    opt.stamp = tv;
+    opt.frozen = true;
+    Database* db = &s->db;
+    const bool has_stackvars = db->tables[UT_STACKVAR].count != 0;
+    const bool has_varnames = db->tables[UT_VARNAME].count != 0;
+    const bool has_equates = db->tables[UT_EQUATE].count != 0;
+    const bool has_inlines = db->tables[UT_INLINE].count != 0;
+    const bool has_xtable = db->xtable != nullptr;
+    const bool has_fields = (s->an->prog && s->an->prog->il2 != nullptr) || db->tables[UT_TYPE].count != 0 ||
+                            db->tables[UT_PROTO].count != 0;
+    opt.proto = db_decomp_proto;
+    opt.vars = has_stackvars ? sync_vars : nullptr;
+    opt.var_name = has_varnames ? sync_var_name : nullptr;
+    opt.const_name = has_equates ? db_decomp_const_name : nullptr;
+    opt.const_user = has_equates ? db : nullptr;
+    opt.inline_choice = has_inlines ? db_decomp_inline : nullptr;
+    opt.field = has_fields ? db_decomp_field : nullptr;
+    opt.table = has_xtable ? sync_table : worker_table_local;
+    opt.user = db;
+    s_vars_prog = s->an->prog;
+    Decompiler dc;
+    if (!decomp_init(&dc, s->an, &opt)) return false;
+    DecompOut dout = {};
+    const bool ok = decomp_function(&dc, func, 0, &dout) && append_decomp_out(s, func, &dout, out);
+    decomp_out_free(&dout);
+    decomp_free(&dc);
+    return ok;
+}

@@ -5,6 +5,7 @@
 #include "core/ram_budget.h"
 #include "core/sort.h"
 #include "core/timer.h"
+#include "core/zstd_block.h"
 #include "db/db_types.h"
 #include "search/search.h"
 #include <windows.h>
@@ -63,9 +64,10 @@ struct Scan {
 struct WorkerBuf {
     Vec<FindHit> hits;
     Vec<u32> line_hits;
-    Vec<u8> raw_buf;                            // thread-private LZ4 decompression buffer for chunk-direct C scan
+    Vec<u8> raw_buf;                            // thread-private Zstd decompression buffer for chunk-direct C scan
     Vec<DcTextScanHit> chunk_hits;              // per-chunk C matches before RVA resolution
     char* str_buf;                              // STR_TEXT scratch for long strings
+    ZstdBlockD* zd;                             // reusable Zstd DCtx for chunk-direct C scan
     DcTextCache text_cache;                     // thread-private LRU decompression cache for incremental C waves
     u32 more;
 };
@@ -156,6 +158,8 @@ static void wave_scratch_free(WaveScratch* sc) {
         vec_free(&sc->workers[t].chunk_hits);
         free(sc->workers[t].str_buf);
         sc->workers[t].str_buf = nullptr;
+        zstd_block_d_free(sc->workers[t].zd);
+        sc->workers[t].zd = nullptr;
         dc_text_cache_free(&sc->workers[t].text_cache);
     }
     vec_free(&sc->hits);
@@ -487,6 +491,7 @@ static void c_chunk_wave_worker(void* arg) {
     WorkerBuf* wb = w->buf;
     wb->hits.count = 0;
     wb->more = 0;
+    if (!wb->zd) wb->zd = zstd_block_d_new();
     for (;;) {
         if (ui_db_wanted() || timer_now() > w->deadline) break;
         const u32 lo = w->next->fetch_add(w->step, std::memory_order_relaxed);
@@ -497,7 +502,7 @@ static void c_chunk_wave_worker(void* arg) {
             const u32 cid = idx < w->chunk_count ? idx : DC_TEXT_CHUNK_OPEN;
             wb->chunk_hits.count = 0;
             const u32 room = wb->hits.count < FIND_HITS_MAX ? FIND_HITS_MAX - wb->hits.count : 0;
-            dc_text_scan_chunk(w->ts, cid, w->q, &wb->raw_buf, &wb->line_hits, &wb->chunk_hits, room, &wb->more);
+            dc_text_scan_chunk(w->ts, cid, w->q, &wb->raw_buf, &wb->line_hits, &wb->chunk_hits, room, &wb->more, wb->zd);
             for (u32 k = 0; k < wb->chunk_hits.count; ++k) {
                 const DcTextScanHit& h = wb->chunk_hits.data[k];
                 const Rva rva = h.lo != RVA_NONE ? h.lo : w->an->funcs[h.func].start;
@@ -608,7 +613,7 @@ static u32 run_wave_c(const DcPoolStore* st, const Analysis* an, const FindQuery
         if (!uniq || sc->funcs.data[i] != sc->funcs.data[uniq - 1]) sc->funcs.data[uniq++] = sc->funcs.data[i];
     sc->funcs.count = uniq;
 
-    // Larger steps keep whole 128 KiB compressed chunks on one worker, avoiding redundant chunk inflates.
+    // Larger steps keep whole 128 KiB compressed chunks on one worker, avoiding redundant chunk decompressions.
     const u32 step = uniq >= 512 ? 64u : uniq >= 128 ? 16u : uniq >= 64 ? 8u : 1u;
     const u32 units = (uniq + step - 1) / step;
     const u32 nw = search_worker_count(units);
@@ -946,7 +951,7 @@ void find_update(Session* s, const char* query, bool match_case, bool c, Rva nea
         j.refine = refine;
         j.from = from;
         if (st && any) {
-            // Phase A scans all cached LZ4 chunks directly (with per-chunk Bloom); Phase B (`order`) catches new funcs.
+            // Phase A scans all cached Zstd chunks directly (with per-chunk Bloom); Phase B (`order`) catches new funcs.
             decomp_pool_store_clear_order(st);
             const DcTextStore* ts = decomp_pool_store_text_store(st);
             j.c_chunk_pos = 0;

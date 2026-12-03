@@ -385,6 +385,7 @@ u32 pir_stack_const(PirFunc* f, i64 off, u8 size);
 FORCE_INLINE u64 pir_cval(const PirFunc* f, u32 v) { return f->vals.data[v].c; }
 FORCE_INLINE u64 pir_mask(u32 size) { return size >= 8 ? ~0ull : (1ull << (size * 8)) - 1; }
 FORCE_INLINE i64 pir_sext(u64 c, u32 size) {
+    if (!size) return 0;
     if (size >= 8) return (i64)c;
     const u32 sh = 64 - size * 8;
     return (i64)(c << sh) >> sh;

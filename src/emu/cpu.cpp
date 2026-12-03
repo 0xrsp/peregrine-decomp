@@ -102,4 +102,5 @@ void emu_reg_set(EmuCpu* c, const EmuRegDesc* d, const void* in) {
     }
     memcpy(p, in, d->size);
     if (d->kind == EMU_REGK_FLAGS) c->rflags = (c->rflags | EMU_FLAGS_FIXED) & ~(u64)0x8028;   // reserved bits 3 5 15 read 0
+    else if (d->offset == offsetof(EmuCpu, mxcsr)) c->mxcsr &= 0xFFFF;
 }

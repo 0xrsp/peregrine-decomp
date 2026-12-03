@@ -39,17 +39,56 @@ static const char* base_name(const char* path) {
     return path + dir_len(path);
 }
 
+static bool is_unsafe_path(const char* p) {
+    if (!p) return false;
+    if ((p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/')) return true;
+    if ((p[0] == '\\' || p[0] == '/') && p[1] == '?' && p[2] == '?' && (p[3] == '\\' || p[3] == '/')) return true;
+    return false;
+}
+
+static bool is_pgdb_path(const char* path) {
+    const size_t n = strlen(path);
+    return n > 5 && !_stricmp(path + n - 5, ".pgdb");
+}
+
 static bool is_absolute(const char* p) {
     return (p[0] && p[1] == ':') || p[0] == '\\' || p[0] == '/';
 }
 
 // Absolute form of `rel`, relative to the project directory.
 static void resolve(const Project* pr, const char* rel, char* out, u32 cap) {
+    if (!cap) return;
+    if (is_unsafe_path(rel)) {
+        out[0] = 0;
+        return;
+    }
     if (is_absolute(rel)) {
         strncpy_s(out, cap, rel, _TRUNCATE);
         return;
     }
     snprintf(out, cap, "%.*s%s", (int)dir_len(pr->path), pr->path, rel);
+}
+
+// True when `rel` canonicalizes (via GetFullPathNameW) strictly inside the project file's directory.
+static bool resolves_in_project_dir(const Project* pr, const char* rel) {
+    if (!rel || !rel[0] || is_unsafe_path(rel)) return false;
+    wchar_t wproj[1024], wproj_full[1024];
+    if (!wide_from_utf8(wproj, ARRAY_COUNT(wproj), pr->path)) return false;
+    const DWORD pn = GetFullPathNameW(wproj, ARRAY_COUNT(wproj_full), wproj_full, nullptr);
+    if (!pn || pn >= ARRAY_COUNT(wproj_full)) return false;
+    u32 dlen = 0;
+    for (u32 i = 0; wproj_full[i]; ++i)
+        if (wproj_full[i] == L'\\' || wproj_full[i] == L'/') dlen = i + 1;
+    if (!dlen) return false;
+    char resolved[1024];
+    resolve(pr, rel, resolved, sizeof(resolved));
+    if (!resolved[0]) return false;
+    wchar_t wrel[1024], wrel_full[1024];
+    if (!wide_from_utf8(wrel, ARRAY_COUNT(wrel), resolved)) return false;
+    const DWORD rn = GetFullPathNameW(wrel, ARRAY_COUNT(wrel_full), wrel_full, nullptr);
+    if (!rn || rn >= ARRAY_COUNT(wrel_full)) return false;
+    if ((wrel_full[0] == L'\\' || wrel_full[0] == L'/') && (wrel_full[1] == L'\\' || wrel_full[1] == L'/')) return false;
+    return rn > dlen && !_wcsnicmp(wrel_full, wproj_full, dlen);
 }
 
 static void full_path(const char* in, char* out, u32 cap) {
@@ -80,13 +119,23 @@ void project_program_path(const Project* pr, u32 index, char* out, u32 cap) {
 void project_db_path(const Project* pr, u32 index, char* out, u32 cap) {
     const ProjectProgram& p = pr->programs.data[index];
     char def[1100], bin[1024];
-    db_member_path(strpool_get(&pr->pool, p.path), project_member(pr, index), def, sizeof(def));
-    if (!_stricmp(def, strpool_get(&pr->pool, p.db))) {
+    const char* ppath = strpool_get(&pr->pool, p.path);
+    const char* pdb = strpool_get(&pr->pool, p.db);
+    db_member_path(ppath, project_member(pr, index), def, sizeof(def));
+    if (!_stricmp(def, pdb)) {
         project_program_path(pr, index, bin, sizeof(bin));
+        if (!bin[0]) {
+            if (cap) out[0] = 0;
+            return;
+        }
         store_db_path(bin, project_member(pr, index), out, cap);
         return;
     }
-    resolve(pr, strpool_get(&pr->pool, pr->programs.data[index].db), out, cap);
+    if (is_unsafe_path(pdb) || !is_pgdb_path(pdb) || !resolves_in_project_dir(pr, pdb)) {
+        if (cap) out[0] = 0;
+        return;
+    }
+    resolve(pr, pdb, out, cap);
 }
 
 u32 project_find(const Project* pr, const char* key) {
@@ -286,11 +335,24 @@ bool project_load(Project* pr, const char* path, char* err, u32 err_cap) {
     for (u32 c = ok ? d.nodes.data[progs].first : JSON_NONE; c != JSON_NONE; c = d.nodes.data[c].next) {
         const char* ppath = json_str(&d, json_get(&d, c, "path"));
         if (!ppath[0]) continue;
+        if (is_unsafe_path(ppath)) {
+            snprintf(err, err_cap, "%s: unsafe program path", path);
+            ok = false;
+            break;
+        }
         const char* name = json_str(&d, json_get(&d, c, "name"));
         const char* db = json_str(&d, json_get(&d, c, "db"));
         const char* member = json_str(&d, json_get(&d, c, "member"));
         char dbbuf[1100];
-        if (!db[0]) { db_member_path(ppath, member, dbbuf, sizeof(dbbuf)); db = dbbuf; }
+        db_member_path(ppath, member, dbbuf, sizeof(dbbuf));
+        if (!db[0]) {
+            db = dbbuf;
+        } else if (is_unsafe_path(db) || !is_pgdb_path(db) ||
+                   (_stricmp(db, dbbuf) != 0 && !resolves_in_project_dir(pr, db))) {
+            snprintf(err, err_cap, "%s: unsafe database path", path);
+            ok = false;
+            break;
+        }
         ProjectProgram* p = vec_push(&pr->programs);
         if (!p) break;
         p->name = strpool_add(&pr->pool, name[0] ? name : base_name(ppath));

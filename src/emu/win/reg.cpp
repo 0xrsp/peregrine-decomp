@@ -71,6 +71,7 @@ struct WinReg {
     Vec<RegKey> keys;           // [0] unused, [1] = \REGISTRY
     Vec<RegVal> vals;
     Vec<RegLog> log;
+    u32 free_val;               // head of deleted RegVal free list (index + 1, 0 = none)
     u64 now;
     u64 bytes;
     bool seeding;               // load_text: not logged
@@ -84,11 +85,20 @@ RegKey* key_at(WinReg* r, u32 id) {
 
 void log_op(WinReg* r, u8 op, u32 key, const wchar_t* value, u32 vlen, u32 type, const void* data, u32 size) {
     if (r->seeding || r->log.count >= MAX_LOG) return;
+    const u32 lv = value ? (vlen < 255 ? vlen : 255) : 0;
+    const u64 nbytes = (u64)(lv + 1) * sizeof(wchar_t);
+    if (nbytes > MAX_TOTAL || r->bytes > MAX_TOTAL - nbytes) return;
+    wchar_t* copy = wdupn(value ? value : L"", lv);
+    if (!copy) return;
     RegLog* l = vec_push(&r->log);
-    if (!l) return;
+    if (!l) {
+        free(copy);
+        return;
+    }
+    r->bytes += nbytes;
     l->op = op;
     l->key = key;
-    l->value = wdupn(value ? value : L"", value ? vlen : 0);
+    l->value = copy;
     l->type = type;
     l->size = size;
     if (data && size) memcpy(l->head, data, size < sizeof(l->head) ? size : sizeof(l->head));
@@ -105,6 +115,8 @@ u32 find_sub(WinReg* r, u32 parent, const wchar_t* name, u32 len) {
 
 u32 add_sub(WinReg* r, u32 parent, const wchar_t* name, u32 len) {
     if (r->keys.count >= MAX_KEYS) return 0;
+    const u64 nbytes = (u64)(len + 1) * sizeof(wchar_t);
+    if (nbytes > MAX_TOTAL || r->bytes > MAX_TOTAL - nbytes) return 0;
     wchar_t* nm = wdupn(name, len);
     if (!nm) return 0;
     RegKey* k = vec_push(&r->keys);
@@ -112,6 +124,7 @@ u32 add_sub(WinReg* r, u32 parent, const wchar_t* name, u32 len) {
         free(nm);
         return 0;
     }
+    r->bytes += nbytes;
     const u32 id = r->keys.count - 1;
     k->parent = parent;
     k->name = nm;
@@ -238,8 +251,10 @@ u32 win_reg_set_value(WinReg* r, u32 key, const wchar_t* name, u32 len, u32 type
     if (!k) return WIN_STATUS_KEY_DELETED;
     if (len > MAX_VALUE_NAME || size > MAX_DATA) return WIN_STATUS_INVALID_PARAMETER;
     RegVal* v = find_val(r, key, name, len, nullptr);
-    u64 old = v ? v->size : 0;
-    if (r->bytes - old + size > MAX_TOTAL) return WIN_STATUS_NO_MEMORY;
+    const u64 old = v ? (u64)v->size : 0;
+    const u64 name_bytes = v ? 0 : (u64)(len + 1) * sizeof(wchar_t);
+    const u64 add = (u64)size + name_bytes;
+    if (r->bytes - old > MAX_TOTAL || add > MAX_TOTAL - (r->bytes - old)) return WIN_STATUS_NO_MEMORY;
     u8* copy = nullptr;
     if (size) {
         copy = (u8*)malloc(size);
@@ -247,23 +262,36 @@ u32 win_reg_set_value(WinReg* r, u32 key, const wchar_t* name, u32 len, u32 type
         memcpy(copy, data, size);
     }
     if (!v) {
-        if (r->vals.count >= MAX_VALUES) {
+        if (!r->free_val && r->vals.count >= MAX_VALUES) {
             free(copy);
             return WIN_STATUS_NO_MEMORY;
         }
         wchar_t* nm = wdupn(name, len);
-        RegVal* nv = nm ? vec_push(&r->vals) : nullptr;
-        if (!nv) {
-            free(nm);
+        if (!nm) {
             free(copy);
             return WIN_STATUS_NO_MEMORY;
+        }
+        u32 id;
+        RegVal* nv;
+        if (r->free_val) {
+            id = r->free_val;
+            nv = &r->vals.data[id - 1];
+            r->free_val = nv->next;
+            *nv = {};
+        } else {
+            nv = vec_push(&r->vals);
+            if (!nv) {
+                free(nm);
+                free(copy);
+                return WIN_STATUS_NO_MEMORY;
+            }
+            id = r->vals.count;
         }
         nv->key = key;
         nv->name = nm;
         nv->name_len = len;
         nv->live = 1;
         // append (enumeration order = insertion order)
-        const u32 id = r->vals.count;
         u32* link = &r->keys.data[key].first_value;
         while (*link) link = &r->vals.data[*link - 1].next;
         *link = id;
@@ -274,7 +302,7 @@ u32 win_reg_set_value(WinReg* r, u32 key, const wchar_t* name, u32 len, u32 type
     v->type = type;
     v->data = copy;
     v->size = size;
-    r->bytes = r->bytes - old + size;
+    r->bytes = r->bytes - old + add;
     r->keys.data[key].last_write = r->now;
     log_op(r, WIN_REG_OP_SET_VALUE, key, name, len, type, data, size);
     return WIN_STATUS_SUCCESS;
@@ -285,17 +313,19 @@ u32 win_reg_delete_value(WinReg* r, u32 key, const wchar_t* name, u32 len) {
     u32 prev = 0;
     RegVal* v = find_val(r, key, name, len, &prev);
     if (!v) return WIN_STATUS_OBJECT_NAME_NOT_FOUND;
+    const u32 id = (u32)(v - r->vals.data) + 1;
     if (prev)
         r->vals.data[prev - 1].next = v->next;
     else
         r->keys.data[key].first_value = v->next;
+    const u64 used = (u64)v->size + (u64)(v->name_len + 1) * sizeof(wchar_t);
+    r->bytes = r->bytes >= used ? r->bytes - used : 0;
     log_op(r, WIN_REG_OP_DELETE_VALUE, key, name, len, 0, nullptr, 0);
-    r->bytes -= v->size;
+    free(v->name);
     free(v->data);
-    v->data = nullptr;
-    v->size = 0;
-    v->live = 0;
-    v->next = 0;
+    *v = {};
+    v->next = r->free_val;
+    r->free_val = id;
     r->keys.data[key].last_write = r->now;
     return WIN_STATUS_SUCCESS;
 }
@@ -305,6 +335,19 @@ u32 win_reg_delete_key(WinReg* r, u32 key) {
     RegKey* k = key_at(r, key);
     if (!k) return WIN_STATUS_KEY_DELETED;
     if (k->child) return WIN_STATUS_CANNOT_DELETE;
+    for (u32 vid = k->first_value; vid;) {
+        RegVal* v = &r->vals.data[vid - 1];
+        const u32 next = v->next;
+        const u64 used = (u64)v->size + (u64)(v->name_len + 1) * sizeof(wchar_t);
+        r->bytes = r->bytes >= used ? r->bytes - used : 0;
+        free(v->name);
+        free(v->data);
+        *v = {};
+        v->next = r->free_val;
+        r->free_val = vid;
+        vid = next;
+    }
+    k->first_value = 0;
     log_op(r, WIN_REG_OP_DELETE_KEY, key, nullptr, 0, 0, nullptr, 0);
     const u32 parent = k->parent;
     u32* link = &r->keys.data[parent].child;

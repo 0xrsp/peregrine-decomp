@@ -35,6 +35,7 @@ static bool veval(VEval* e, u32 v, u64* out, u32 depth) {
     PirFunc* f = e->f;
     if (v == NONE) return false;
     const u32 size = f->vals.data[v].size;
+    if (!size) return false;
     const u64 m = pir_mask(size);
     if (v == e->y) { *out = e->yv & m; return true; }
     if (pir_is_int(f, v)) { *out = f->vals.data[v].c; return true; }

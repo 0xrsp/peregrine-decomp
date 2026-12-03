@@ -6,7 +6,8 @@
 | Dear ImGui (MIT) | v1.93.1-docking (`144727f`) | https://github.com/ocornut/imgui | core sources + headers (no `imgui_demo.cpp`), `backends/imgui_impl_win32.*`, `backends/imgui_impl_dx11.*`, LICENSE.txt |
 | Inter (font, SIL OFL 1.1) | 4.1 | https://github.com/rsms/inter/releases/tag/v4.1 | `Inter-Regular.ttf`, `Inter-Medium.ttf`, LICENSE.txt — embedded in the GUI exe via `src/app/gui.rc` |
 | LZMA SDK decoder (public domain) | 26.06 (tag `26.06`, `d3296e3`) | https://github.com/ip7z/7zip (official 7-Zip mirror), `C/` | `lzma/`: `LzmaDec.c/.h`, `Lzma2Dec.c/.h`, `7zTypes.h`, `Precomp.h`, `Compiler.h`; `lzma.txt` (SDK doc with the license statement) — built by `cmake/lzma.cmake` |
-| zstd decoder (BSD) | 1.5.7 | https://github.com/facebook/zstd/releases/tag/v1.5.7 (`zstd-1.5.7.tar.gz`, sha256 `eb33e51f…6fa3`) | `zstd/`: `zstddeclib.c` (generated), `zstd.h`, `zstd_errors.h`, LICENSE — built by `cmake/zstd.cmake` |
+| zstd (BSD) | 1.5.7 | https://github.com/facebook/zstd/releases/tag/v1.5.7 (`zstd-1.5.7.tar.gz`, sha256 `eb33e51f…6fa3`) | `zstd/`: `zstd.c` (generated), `zstd.h`, `zstd_errors.h`, LICENSE — built by `cmake/zstd.cmake` |
+| TinyCC / libtcc (LGPL-2.1) | 0.9.28rc (`mob`, `79ba9908`) | https://github.com/TinyCC/tinycc (mirror of https://repo.or.cz/tinycc.git) | `tcc/`: `libtcc.{c,h}`, `tcc.h`, `tcc{pp,gen,dbg,asm,elf,run,pe}.c`, `i386-{gen,link,asm}.c`, `i386-{asm,tok}.h`, `x86_64-{gen,link}.c`, `x86_64-asm.h`, `elf.h`, `stab.{h,def}`, `dwarf.h`, `tcctok.h`, `COPYING`, plus generated `config.h` and `tccdefs_.h` — built as 4 target DLLs by `cmake/tcc.cmake` |
 
 Not vendored, but generated from upstream data: `src/fmt/uefi_guids.inc` (UEFI GUID names) from the `.dec` files of
 EDK2 tag `edk2-stable202608` (https://github.com/tianocore/edk2, BSD-2-Clause-Patent): `MdePkg`, `MdeModulePkg`,
@@ -20,9 +21,13 @@ Update:
 - LZMA SDK: copy the files listed above from `C/` of a newer tag of https://github.com/ip7z/7zip (or the
   `lzma*.7z` SDK from https://www.7-zip.org/sdk.html) plus `DOC/lzma.txt`; check `#include`s for new dependencies.
 - zstd: download `zstd-X.Y.Z.tar.gz` from the release page, verify its `.sha256`, then in
-  `build/single_file_libs/` run `python combine.py -r ../../lib -x legacy/zstd_legacy.h -o zstddeclib.c
-  zstddeclib-in.c` (what `create_single_file_decoder.sh` does); copy `zstddeclib.c`, `lib/zstd.h`,
+  `build/single_file_libs/` run `python combine.py -r ../../lib -x legacy/zstd_legacy.h -o zstd.c
+  zstd-in.c` (what `create_single_file_library.sh` does); copy `zstd.c`, `lib/zstd.h`,
   `lib/zstd_errors.h`, LICENSE.
+- TinyCC: shallow-clone `https://github.com/TinyCC/tinycc` (branch `mob`), copy the files listed above into
+  `third_party/tcc/`, compile `clang-cl -DC2STR conftest.c -Fe:c2str.exe` and run
+  `c2str.exe include/tccdefs.h third_party/tcc/tccdefs_.h`, and update `TCC_VERSION` in `third_party/tcc/config.h`
+  from upstream `VERSION` (keeping `CONFIG_TCC_PREDEFS 1`, `CONFIG_TCC_BACKTRACE 0`, `CONFIG_TCC_BCHECK 0`).
 - UEFI GUIDs: download the five `.dec` files of a newer EDK2 stable tag and run
   `python -I tools/gen_uefi_guids.py src/fmt/uefi_guids.inc MdePkg.dec MdeModulePkg.dec UefiCpuPkg.dec SecurityPkg.dec NetworkPkg.dec`.
 - Bump the table, rebuild both presets warning-free.

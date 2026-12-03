@@ -124,6 +124,7 @@ static void free_build(PdbBuild* b) {
 
 static void parse_modules_symbols(PdbBuild* b) {
     Pdb* pdb = b->pdb;
+    u8 seen[8192] = {};                                 // bitset over all u16 sym_stream indices (0..65534)
     for (u32 m = 0; m < pdb->module_count; ++m) {
         PdbModule* mod = &pdb->modules[m];
         mod->first_proc = b->procs.count;
@@ -134,17 +135,23 @@ static void parse_modules_symbols(PdbBuild* b) {
         mod->first_chk = b->chks.count;
         mod->first_inlinee = b->inlinees.count;
         if (mod->sym_stream != 0xFFFF) {
-            u32 size;
-            const u8* d = msf_stream(&pdb->msf, mod->sym_stream, &pdb->arena, &size);
-            if (d) {
-                u32 sig = 0;
-                if (size >= 4) memcpy(&sig, d, 4);
-                const u64 sym_end = mod->sym_bytes < size ? mod->sym_bytes : size;
-                if (sig == 4 && sym_end > 4) pdb_parse_module_symbols(b, m, d + 4, (u32)(sym_end - 4));
-                else if (sym_end > 4) pdb_warn(pdb, "module symbols with signature %u skipped", sig);
-                const u64 c13 = (u64)mod->sym_bytes + mod->c11_bytes;
-                if (mod->c13_bytes && c13 < size)
-                    pdb_parse_module_lines(b, m, d + c13, (u32)(size - c13 < mod->c13_bytes ? size - c13 : mod->c13_bytes));
+            const u32 st = mod->sym_stream;
+            if (seen[st >> 3] & (1u << (st & 7))) {
+                pdb_warn(pdb, "duplicate module symbol stream skipped");
+            } else {
+                seen[st >> 3] |= (u8)(1u << (st & 7));
+                u32 size;
+                const u8* d = msf_stream(&pdb->msf, st, &pdb->arena, &size);
+                if (d) {
+                    u32 sig = 0;
+                    if (size >= 4) memcpy(&sig, d, 4);
+                    const u64 sym_end = mod->sym_bytes < size ? mod->sym_bytes : size;
+                    if (sig == 4 && sym_end > 4) pdb_parse_module_symbols(b, m, d + 4, (u32)(sym_end - 4));
+                    else if (sym_end > 4) pdb_warn(pdb, "module symbols with signature %u skipped", sig);
+                    const u64 c13 = (u64)mod->sym_bytes + mod->c11_bytes;
+                    if (mod->c13_bytes && c13 < size)
+                        pdb_parse_module_lines(b, m, d + c13, (u32)(size - c13 < mod->c13_bytes ? size - c13 : mod->c13_bytes));
+                }
             }
         }
         mod->proc_count = b->procs.count - mod->first_proc;

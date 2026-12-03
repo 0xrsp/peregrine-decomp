@@ -28,6 +28,7 @@ static bool eval(Eval* e, u32 v, u128* out, u32 depth) {
     PirFunc* f = e->f;
     if (v == NONE) return false;
     const u32 size = vsz(f, v);
+    if (size == 0 || size > 16) return false;
     if (v == e->x) { *out = e->xv & mask128(size); return true; }
     if (pir_is_int(f, v)) { *out = f->vals.data[v].c; return true; }
     const PirOp* d = pir_def(f, v);
@@ -39,6 +40,7 @@ static bool eval(Eval* e, u32 v, u128* out, u32 depth) {
         return false;
     const u128 m = mask128(size);
     auto sx = [&](u128 x, u32 s) -> __int128 {
+        if (s == 0) return 0;
         if (s >= 16) return (__int128)x;
         const u32 sh = 128 - s * 8;
         return (__int128)(x << sh) >> sh;
@@ -47,7 +49,7 @@ static bool eval(Eval* e, u32 v, u128* out, u32 depth) {
         case P_COPY: return eval(e, d->src[0], out, depth + 1);
         case P_ZEXT: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = a & m; return true;
         case P_SEXT: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = (u128)sx(a, vsz(f, d->src[0])) & m; return true;
-        case P_TRUNC: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = (a >> (d->aux2 * 8)) & m; return true;
+        case P_TRUNC: if (d->aux2 >= 16 || !eval(e, d->src[0], &a, depth + 1)) return false; *out = (a >> (d->aux2 * 8)) & m; return true;
         case P_NEG: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = (0 - a) & m; return true;
         case P_NOT: if (!eval(e, d->src[0], &a, depth + 1)) return false; *out = ~a & m; return true;
         case P_LNOT: *out = (a & mask128(vsz(f, d->src[0]))) == 0; return true;
@@ -89,7 +91,12 @@ static bool eval(Eval* e, u32 v, u128* out, u32 depth) {
         case P_SHL: *out = b >= bits ? 0 : (a << (u32)b) & m; return true;
         case P_SHR: *out = b >= bits ? 0 : (a & m) >> (u32)b; return true;
         case P_SAR: { const u32 n = b >= bits ? bits - 1 : (u32)b; *out = (u128)(sx(a, size) >> n) & m; return true; }
-        case P_CONCAT: *out = ((a << (vsz(f, d->src[1]) * 8)) | b) & m; return true;
+        case P_CONCAT: {
+            const u32 lo_sz = vsz(f, d->src[1]);
+            if (lo_sz >= 16) return false;
+            *out = ((a << (lo_sz * 8)) | b) & m;
+            return true;
+        }
         case P_UDIV: case P_UREM: {          // 64-bit at most (no 128-bit division helpers in the MSVC runtime)
             if (size > 8) return false;
             const u64 p = (u64)(a & m), q = (u64)(b & m);
@@ -120,7 +127,7 @@ static u64 rng_next(u64* s) {
 // Does root(x) equal the hypothesis for every test input? x has size xs, the root has size rs.
 static bool check(PirFunc* f, u32 root, u32 x, u8 h, u64 d) {
     const u32 xs = vsz(f, x), rs = vsz(f, root);
-    if (xs > 8 || rs > 8) return false;
+    if (!xs || !rs || xs > 8 || rs > 8) return false;
     const u64 xm = pir_mask(xs), rm = pir_mask(rs);
     u64 tests[96];
     u32 n = 0;
@@ -135,11 +142,11 @@ static bool check(PirFunc* f, u32 root, u32 x, u8 h, u64 d) {
         u64 want;
         const i64 sxv = pir_sext(xv, xs), sd = (i64)d;
         switch (h) {
-            case H_UDIV: want = xv / d; break;
-            case H_UREM: want = xv % d; break;
-            case H_SDIV: if (sxv == pir_sext(top, xs) && sd == -1) return false; want = (u64)(sxv / sd); break;
-            case H_SREM: want = (u64)(sxv % sd); break;
-            default: want = (u64)(sxv < 0 ? -sxv : sxv); break;
+            case H_UDIV: if (!d) return false; want = xv / d; break;
+            case H_UREM: if (!d) return false; want = xv % d; break;
+            case H_SDIV: if (!sd || (sxv == pir_sext(top, xs) && sd == -1)) return false; want = (u64)(sxv / sd); break;
+            case H_SREM: if (!sd || (sxv == pir_sext(top, xs) && sd == -1)) return false; want = (u64)(sxv % sd); break;
+            default: want = sxv < 0 ? 0ull - (u64)sxv : (u64)sxv; break;
         }
         Eval e = { f, x, xv, 0 };
         u128 got;
@@ -192,7 +199,7 @@ static bool try_fold(PirFunc* f, u32 oi) {
     for (u32 i = 1; i < n; ++i) {
         const u32 x = vals[i];
         const u32 xs = vsz(f, x);
-        if (xs > 8 || xs > op->size) continue;
+        if (!xs || xs > 8 || xs > op->size) continue;
         // x >> k, x & m themselves are not worth rewriting
         if (x == op->src[0] && (op->kind == P_SHR || op->kind == P_SAR || op->kind == P_AND)) continue;
         Eval e = { f, x, 0, 0 };
@@ -215,7 +222,7 @@ static bool try_fold(PirFunc* f, u32 oi) {
         }
         for (u32 k = 0; k < nd && !kind; ++k) {
             if (divs[k] < 2) continue;
-            if (check(f, root, x, H_SREM, divs[k])) { kind = P_SREM; dv = divs[k]; }
+            if (divs[k] <= (u64)0x7FFFFFFFFFFFFFFFull && check(f, root, x, H_SREM, divs[k])) { kind = P_SREM; dv = divs[k]; }
             else if (check(f, root, x, H_UREM, divs[k])) { kind = P_UREM; dv = divs[k]; }
         }
         bool is_abs = false;

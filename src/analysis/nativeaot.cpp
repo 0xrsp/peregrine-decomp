@@ -19,6 +19,7 @@ constexpr u32 MAX_VTABLE_SLOTS = 4096;
 constexpr u32 MAX_INTERFACES = 1024;
 constexpr u32 MAX_NAME = 512;
 constexpr u32 MAX_NAME_DEPTH = 12;
+constexpr u32 MAX_TYPE_VISITS = 256;
 
 // Handle types of the native-format metadata (NativeFormatReaderCommonGen.cs, same values in .NET 8 / 9 / 10 for
 // the records read here).
@@ -128,16 +129,18 @@ void md_namespace(const Md* m, u32 off, Sb* s) {
     }
 }
 
-void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth);
+void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth, u32* budget);
 
-void md_raw_type(const Md* m, u32 raw, Sb* s, u32 depth) {
+void md_raw_type(const Md* m, u32 raw, Sb* s, u32 depth, u32* budget) {
     u32 t, o;
     md_raw(m, raw, &t, &o);
-    md_type(m, t, o, s, depth);
+    md_type(m, t, o, s, depth, budget);
 }
 
 // Type name in C# reflection notation without assembly: Namespace.Outer+Inner, Name`1<System.String>, T[].
-void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth) {
+void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth, u32* budget) {
+    if (!*budget || s->n + 1 >= sizeof(s->buf)) return;
+    --(*budget);
     if (depth > MAX_NAME_DEPTH || !off || off >= m->size) { sb_str(s, "?"); return; }
     u32 o = off;
     switch (type) {
@@ -150,7 +153,7 @@ void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth) {
             md_u(m, &o);                            // packing size
             const u32 enclosing = md_u(m, &o);
             if (enclosing && enclosing != off) {
-                md_type(m, NH_TYPE_DEF, enclosing, s, depth + 1);
+                md_type(m, NH_TYPE_DEF, enclosing, s, depth + 1, budget);
                 sb_put(s, "+", 1);
             } else {
                 md_namespace(m, ns, s);
@@ -164,7 +167,7 @@ void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth) {
             u32 pt, po;
             md_raw(m, parent, &pt, &po);
             if (pt == NH_TYPE_REF && po != off) {
-                md_type(m, NH_TYPE_REF, po, s, depth + 1);
+                md_type(m, NH_TYPE_REF, po, s, depth + 1, budget);
                 sb_put(s, "+", 1);
             } else if (pt == NH_NAMESPACE_REF) {
                 md_namespace(m, po, s);
@@ -173,26 +176,26 @@ void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth) {
             return;
         }
         case NH_TYPE_SPEC:
-            md_raw_type(m, md_u(m, &o), s, depth + 1);
+            md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
             return;
         case NH_TYPE_INST: {
-            md_raw_type(m, md_u(m, &o), s, depth + 1);
+            md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
             u32 count = md_u(m, &o);
             if (count > 64) count = 64;
             sb_put(s, "<", 1);
-            for (u32 i = 0; i < count && o < m->size; ++i) {
+            for (u32 i = 0; i < count && o < m->size && *budget && s->n + 1 < sizeof(s->buf); ++i) {
                 if (i) sb_put(s, ",", 1);
-                md_raw_type(m, md_u(m, &o), s, depth + 1);
+                md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
             }
             sb_put(s, ">", 1);
             return;
         }
         case NH_SZARRAY_SIG:
-            md_raw_type(m, md_u(m, &o), s, depth + 1);
+            md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
             sb_str(s, "[]");
             return;
         case NH_ARRAY_SIG: {
-            md_raw_type(m, md_u(m, &o), s, depth + 1);
+            md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
             u32 rank = md_u(m, &o);
             if (rank > 32) rank = 32;
             sb_put(s, "[", 1);
@@ -201,11 +204,11 @@ void md_type(const Md* m, u32 type, u32 off, Sb* s, u32 depth) {
             return;
         }
         case NH_POINTER_SIG:
-            md_raw_type(m, md_u(m, &o), s, depth + 1);
+            md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
             sb_put(s, "*", 1);
             return;
         case NH_BYREF_SIG:
-            md_raw_type(m, md_u(m, &o), s, depth + 1);
+            md_raw_type(m, md_u(m, &o), s, depth + 1, budget);
             sb_put(s, "&", 1);
             return;
         case NH_TYPE_VAR:
@@ -537,7 +540,7 @@ void read_type_map(Ctx* c) {
     const NaoSection* x = nao_section(c->n, nao_blob_section(NAO_BLOB_COMMON_FIXUPS));
     if (!t || !x || t->size < 2 || !x->size) return;
     const Mem& m = c->m;
-    if (t->start + t->size > m.size || x->start + x->size > m.size) return;
+    if ((u64)t->start + t->size > m.size || (u64)x->start + x->size > m.size) return;
     const u8* p = m.mem + t->start;
     const u8* pend = p + t->size;
     const u32 header = p[0];
@@ -545,17 +548,20 @@ void read_type_map(Ctx* c) {
     if (shift > 24 || esize > 2) { warn(c->n, "malformed type map"); return; }
     const u32 buckets = 1u << shift, isz = 1u << esize;
     const u8* base = p + 1;
-    if ((u64)(buckets + 1) * isz > (u64)(pend - base)) { warn(c->n, "malformed type map"); return; }
+    const u64 limit = (u64)(pend - base);
+    if ((u64)(buckets + 1) * isz > limit) { warn(c->n, "malformed type map"); return; }
     auto bucket = [&](u32 i) -> u32 {
         u32 v = 0;
         memcpy(&v, base + (u64)i * isz, isz);
         return v;
     };
-    for (u32 b = 0; b < buckets; ++b) {
+    u64 prev_e = 0;
+    for (u32 b = 0; b < buckets && c->map.count < t->size; ++b) {
         u64 q = bucket(b);
         const u64 e = bucket(b + 1);
-        if (e > (u64)(pend - base)) break;
-        while (q < e) {
+        if (q < prev_e || e < q || e > limit) break;
+        prev_e = e;
+        while (q < e && c->map.count < t->size) {
             ++q;                                    // low byte of the hash code
             const u8* at = base + q;
             i32 delta;
@@ -603,7 +609,8 @@ void name_types(Ctx* c, Vec<NaoMethodTable>* mts) {
         u32 type, off;
         md_token(&c->md, c->map.data[i].tok, &type, &off);
         Sb s = {};
-        md_type(&c->md, type, off, &s, 0);
+        u32 budget = MAX_TYPE_VISITS;
+        md_type(&c->md, type, off, &s, 0, &budget);
         if (s.n && !strchr(s.buf, '?')) mts->data[k].name = keep(c, s.buf);
     }
     // Arrays: the element type's name + "[]" (two rounds cover arrays of arrays).
@@ -656,7 +663,8 @@ void read_stack_trace_map(Ctx* c, Vec<NaoMethod>* out) {
         if (method == RVA_NONE || !off || !name) continue;      // hidden entries carry no names
         if (owner != last_owner) {
             owner_name = {};
-            md_type(&c->md, type, off, &owner_name, 0);
+            u32 budget = MAX_TYPE_VISITS;
+            md_type(&c->md, type, off, &owner_name, 0, &budget);
             last_owner = owner;
         }
         Sb full = owner_name;

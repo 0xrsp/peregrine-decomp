@@ -9,6 +9,7 @@
 #include "core/sort.h"
 #include "core/timer.h"
 #include "core/vec.h"
+#include "core/zstd_block.h"
 #include "db/db.h"
 #include "decomp/decomp.h"
 #include <atomic>
@@ -348,7 +349,7 @@ TEST(test_find_bloom_parallel, "find: bloom filter and parallel listing scan") {
     free(a);
 }
 
-TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming search parity") {
+TEST(test_decomp_text_store, "decomp_text: chunked Zstd, eviction, and streaming search parity") {
     char path8[512], err[256];
     wchar_t path[512];
     wide_from_utf8(path, 512, fixture_path("cpp_x64_o2.exe", path8, sizeof(path8)));
@@ -368,6 +369,8 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
     DcTextStore store = {}, tab2 = {};
     DcTextCache cache = {};
     Vec<u8> comp_scratch = {};
+    DcTextCompScratch comp_state = {};
+    dc_text_comp_scratch_init(&comp_state);
     CHECK(dc_text_store_init(&store, a->func_count));
     CHECK(dc_text_store_init(&tab2, a->func_count));
 
@@ -404,7 +407,7 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
         old_uncompressed_bytes += (u64)lines.count * sizeof(DcPoolLine) + (u64)refs.count * sizeof(Rva) + (u64)text.count * 2ull;
 
         const u32 sig = dc_text_sig(&db, refs.data, refs.count, lines.data, lines.count - 1);
-        CHECK(dc_text_install(&store, f, lines, refs, text, sig, &cache, &comp_scratch));
+        CHECK(dc_text_install(&store, f, lines, refs, text, sig, &cache, &comp_scratch, 0, &comp_state));
 
         if (first_with_ref == NONE && refs.count > 0) {
             first_with_ref = f;
@@ -444,15 +447,15 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
         }
     }
 
-    // Seal trailing open staging buffer so everything is LZ4-compressed.
-    dc_text_seal(&store, &comp_scratch);
+    // Seal trailing open staging buffer so everything is Zstd-compressed.
+    dc_text_seal(&store, &comp_scratch, &comp_state);
     const u64 sealed_raw = store.raw_bytes, sealed_stored = store.stored_bytes;
     CHECK(ok_count > 50);
     CHECK(store.chunks.count >= 1);
     CHECK(sealed_stored > 0 && sealed_raw > sealed_stored);
     const f64 ratio = (f64)sealed_raw / (f64)sealed_stored;
     const f64 vs_old = (f64)old_uncompressed_bytes / (f64)sealed_stored;
-    CHECKF(ratio > 2.0, "expected >2x LZ4 ratio on fixture C chunks, got %.2fx (%llu -> %llu)", ratio,
+    CHECKF(ratio > 2.0, "expected >2x Zstd ratio on fixture C chunks, got %.2fx (%llu -> %llu)", ratio,
            (unsigned long long)sealed_raw, (unsigned long long)sealed_stored);
     CHECKF(vs_old > 3.5, "expected >3.5x reduction vs old text+kinds, got %.2fx (%llu -> %llu)", vs_old,
            (unsigned long long)old_uncompressed_bytes, (unsigned long long)sealed_stored);
@@ -514,13 +517,14 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
             CHECK(memcmp(full_text.data + x.off, tiny_all_text.data + y.off, x.len) == 0);
     }
 
-    // Verify dc_text_scan_chunk (per-chunk Bloom + single-LZ4 + lazy-line-decode) matches dc_text_get 100% across
+    // Verify dc_text_scan_chunk (per-chunk Bloom + Zstd Stream A + lazy-line-decode) matches dc_text_get 100% across
     // sealed chunks AND open_buf (`tiny` still has an unsealed open_buf).
     {
         const char* cqs[] = { "return", "RETURN", "if (", "0x1400", "nothing_like_this_xyz", ";", "a1", "sub_" };
         Vec<u8> raw_buf = {};
         Vec<u32> line_hits = {};
         Vec<DcTextScanHit> chunk_hits = {}, ref_chunk = {};
+        ZstdBlockD* zd = zstd_block_d_new();
         for (const char* qs : cqs) {
             for (int mc = 0; mc < 2; ++mc) {
                 FindQuery cq = {};
@@ -528,9 +532,10 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
                 chunk_hits.count = 0;
                 ref_chunk.count = 0;
                 u32 more = 0;
+                ZstdBlockD* use_zd = mc == 0 ? zd : nullptr;
                 for (u32 cid = 0; cid < store.chunks.count; ++cid)
-                    dc_text_scan_chunk(&store, cid, &cq, &raw_buf, &line_hits, &chunk_hits, 100000, &more);
-                dc_text_scan_chunk(&store, DC_TEXT_CHUNK_OPEN, &cq, &raw_buf, &line_hits, &chunk_hits, 100000, &more);
+                    dc_text_scan_chunk(&store, cid, &cq, &raw_buf, &line_hits, &chunk_hits, 100000, &more, use_zd);
+                dc_text_scan_chunk(&store, DC_TEXT_CHUNK_OPEN, &cq, &raw_buf, &line_hits, &chunk_hits, 100000, &more, use_zd);
                 for (u32 f = 0; f < a->func_count; ++f) {
                     const DcPoolLine* gln = nullptr;
                     const char* gtx = nullptr;
@@ -552,6 +557,7 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
                 }
             }
         }
+        zstd_block_d_free(zd);
         vec_free(&raw_buf);
         vec_free(&line_hits);
         vec_free(&chunk_hits);
@@ -684,7 +690,7 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
     for (u32 f = 0; f < a->func_count; ++f) CHECK(!dc_text_has(&tiny, f));
 
     if (g_verbose) {
-        printf("  cpp_x64_o2: %u funcs, old=%llu B, raw=%llu B, deflate=%llu B (%.2fx, %.2fx vs old), tiny cached=%u streamed=%u, hits=%u\n",
+        printf("  cpp_x64_o2: %u funcs, old=%llu B, raw=%llu B, zstd=%llu B (%.2fx, %.2fx vs old), tiny cached=%u streamed=%u, hits=%u\n",
                ok_count, (unsigned long long)old_uncompressed_bytes, (unsigned long long)sealed_raw,
                (unsigned long long)sealed_stored, ratio, vs_old, cached_tiny, streamed_tiny, full_hits.count);
     }
@@ -699,6 +705,7 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
     vec_free(&refs);
     vec_free(&text);
     vec_free(&comp_scratch);
+    dc_text_comp_scratch_free(&comp_state);
     decomp_out_free(&out);
     dc_text_store_free(&store, &cache);
     dc_text_store_free(&tab2, &cache);

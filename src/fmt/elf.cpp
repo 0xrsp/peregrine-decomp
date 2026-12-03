@@ -3,6 +3,7 @@
 // table and the final copy into the arena. Every offset and size is untrusted: reads go through bounds-checked
 // views, malformed parts are skipped with a warning.
 #include "fmt/elf_internal.h"
+#include "fmt/ct.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -215,8 +216,9 @@ const u8* elf_section_data(const Image* img, const ElfSection* s, Arena* arena, 
     if (s->compress == ELF_RAW) { *size = s->size; return src; }
     const u64 hdr = s->compress == ELF_ZDEBUG ? 12 : (img->elf && img->elf->elf_class == 2 ? 24 : 12);
     if (!g_elf_decompress || !arena || s->size < hdr || s->raw_size > 1 * GiB) return nullptr;
-    u8* dst = (u8*)arena_push(arena, s->raw_size ? s->raw_size : 1, 16);
-    if (!dst || !g_elf_decompress(s->compress, src + hdr, s->size - hdr, dst, s->raw_size)) return nullptr;
+    if (ct_budget_cap(s->raw_size) < s->raw_size) return nullptr;
+    u8* dst = g_elf_decompress(s->compress, src + hdr, s->size - hdr, s->raw_size, arena);
+    if (!dst) return nullptr;
     *size = s->raw_size;
     return dst;
 }

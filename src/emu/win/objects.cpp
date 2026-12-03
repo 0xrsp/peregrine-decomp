@@ -79,7 +79,9 @@ void timer_update(WinProcess* p, WinObject* o) {
     o->signaled = 1;
     if (o->data2) {
         const u64 period = (u64)o->data2 * INSNS_PER_MS;
-        while (o->value <= now) o->value += period;
+        const u64 steps = (now - o->value) / period + 1;
+        constexpr u64 MAX_CLOCK = ~0ull / 2;
+        o->value = o->value >= MAX_CLOCK || steps > (MAX_CLOCK - o->value) / period ? 0 : o->value + steps * period;
     } else {
         o->value = 0;
     }
@@ -1163,11 +1165,19 @@ WIN_SYSCALL(NtCancelWaitCompletionPacket) {
 // NtCreateWorkerFactory(*Handle, Access, ObjectAttributes, IoCompletionHandle, WorkerProcessHandle, StartRoutine,
 //                       StartParameter, MaxThreadCount, StackReserve, StackCommit)
 WIN_SYSCALL(NtCreateWorkerFactory) {
+    constexpr u32 MAX_WORKERS = 4096;
     WinProcess* p = sc->proc;
+    WinSys* s = p->sys;
     const u32 iocp = win_handle_obj(p, win_sys_arg(sc, 3));
-    if (!iocp || win_sys_obj(p, iocp)->type != WIN_OBJ_IOCP) return WIN_STATUS_INVALID_HANDLE;
-    WinSysWorker* w = vec_push(&p->sys->workers);
-    if (!w) return WIN_STATUS_NO_MEMORY;
+    if (!iocp || !win_sys_obj(p, iocp) || win_sys_obj(p, iocp)->type != WIN_OBJ_IOCP) return WIN_STATUS_INVALID_HANDLE;
+    u32 slot = 0;
+    while (slot < s->workers.count && s->workers.data[slot].live) ++slot;
+    if (slot == s->workers.count) {
+        if (s->workers.count >= MAX_WORKERS || !vec_push(&s->workers)) return WIN_STATUS_NO_MEMORY;
+    }
+    WinSysWorker* w = &s->workers.data[slot];
+    *w = {};
+    w->live = 1;
     w->iocp_obj = iocp;
     ++p->objects.data[iocp - 1].refs;           // the factory keeps its port alive
     w->start = win_sys_arg(sc, 5);
@@ -1175,12 +1185,15 @@ WIN_SYSCALL(NtCreateWorkerFactory) {
     w->max_threads = (u32)win_sys_arg(sc, 7);
     w->stack_reserve = win_sys_arg(sc, 8);
     w->stack_commit = win_sys_arg(sc, 9);
-    const u32 index = p->sys->workers.count;
     WinObject* o;
     const u32 st = create_obj(sc, win_sys_arg(sc, 0), win_sys_arg(sc, 2), WIN_OBJ_OTHER, WIN_OTHER_WORKER_FACTORY,
                               (u32)win_sys_arg(sc, 1), &o);
-    if (st || !o) return st;
-    o->data = index;
+    if (st || !o) {
+        if (p->objects.data[iocp - 1].refs) --p->objects.data[iocp - 1].refs;
+        s->workers.data[slot] = {};
+        return st;
+    }
+    o->data = slot + 1;
     return WIN_STATUS_SUCCESS;
 }
 
@@ -1189,7 +1202,8 @@ WinSysWorker* worker_of(WinSyscall* sc, u64 h) {
     WinProcess* p = sc->proc;
     WinObject* o = win_handle_get(p, h, WIN_OBJ_OTHER);
     if (!o || o->flags != WIN_OTHER_WORKER_FACTORY || !o->data || o->data > p->sys->workers.count) return nullptr;
-    return &p->sys->workers.data[o->data - 1];
+    WinSysWorker* w = &p->sys->workers.data[o->data - 1];
+    return w->live ? w : nullptr;
 }
 
 // Starts one worker thread when allowed (cfg.worker_threads and a create_thread hook): what the kernel does when work

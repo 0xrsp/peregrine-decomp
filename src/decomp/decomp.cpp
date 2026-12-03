@@ -244,6 +244,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     f64 t_lift = 0, t_ssa = 0, t_opt = 0;
     if (!d->tr || !dc_trace_pir_load(d, f)) {
         f->escapes.count = 0;
+        f->esc_objs.count = 0;
         for (u32 relift = 0;; ++relift) {
             f64 t = want_stats ? timer_now() : 0.0;
             if (!pir_lift(f, d, func)) return false;

@@ -6,6 +6,7 @@
 #include "analysis/dynimport.h"
 #include "analysis/lowlevel.h"
 #include "api/api.h"
+#include "arch/asm.h"
 #include "db/lib_tables.h"
 #include "db/workspace.h"
 #include <windows.h>
@@ -53,6 +54,43 @@ void temp_dir(const char* name, char* out, u32 cap) {
     utf8_from_wide(dir, sizeof(dir), w);
     snprintf(out, cap, "%speregrine-dyn-%lu-%s", dir, GetCurrentProcessId(), name);
     CreateDirectoryA(out, nullptr);
+}
+
+struct SynthSym {
+    const char* name;
+    u64 va;
+};
+
+struct SynthResolveCtx {
+    const SynthSym* syms;
+    u32 count;
+};
+
+bool synth_resolve(void* user, const char* name, u64* va) {
+    const SynthResolveCtx* ctx = (const SynthResolveCtx*)user;
+    for (u32 i = 0; i < ctx->count; ++i)
+        if (!strcmp(ctx->syms[i].name, name)) { *va = ctx->syms[i].va; return true; }
+    return false;
+}
+
+Rva put_ascii(u8* buf, u32* off, const char* s) {
+    const Rva r = *off;
+    const u32 n = (u32)strlen(s) + 1;
+    memcpy(buf + r, s, n);
+    *off = (r + n + 3u) & ~3u;
+    return r;
+}
+
+Rva put_wide(u8* buf, u32* off, const char* s) {
+    const Rva r = *off;
+    u32 pos = r;
+    for (const char* p = s;; ++p) {
+        buf[pos++] = (u8)*p;
+        buf[pos++] = 0;
+        if (!*p) break;
+    }
+    *off = (pos + 3u) & ~3u;
+    return r;
 }
 
 }  // namespace
@@ -441,4 +479,266 @@ TEST(test_dynimport_projects, "dynimports: projects of unrelated binaries") {
         out_free(&o);
     }
     ctx_free(&ctx);
+}
+
+// Synthetic x64 Win64 tests for libc++ stack SSO paths (std::optional<std::wstring>, uninitialized std::wstring,
+// narrow std::string, stale pre-call slot reuse, callee-saved alias, and HMODULE preservation across nearby-stack calls).
+TEST(test_dynimport_libcxx_sso, "dynimports: libc++ stack SSO") {
+    constexpr u64 BASE = 0x140000000ull;
+    constexpr Rva TEXT_RVA = 0x1000, TEXT_SIZE = 0x1000;
+    constexpr Rva RDATA_RVA = 0x2000, RDATA_SIZE = 0x1000;
+    constexpr Rva IAT_LOADLIB_EX_W = 0x2000;
+    constexpr Rva IAT_LOADLIB_W = 0x2008;
+    constexpr Rva IAT_LOADLIB_A = 0x2010;
+    constexpr Rva IAT_GETPROC = 0x2018;
+
+    u8 img_buf[0x3000] = {};
+    u32 roff = 0x2100;
+    const Rva r_wstr_wlanapi = put_wide(img_buf, &roff, "%WINDIR%\\system32\\wlanapi.dll");
+    const Rva r_str_open = put_ascii(img_buf, &roff, "WlanOpenHandle");
+    const Rva r_str_enum = put_ascii(img_buf, &roff, "WlanEnumInterfaces");
+    const Rva r_str_query = put_ascii(img_buf, &roff, "WlanQueryInterface");
+    const Rva r_str_close = put_ascii(img_buf, &roff, "WlanCloseHandle");
+    const Rva r_str_narrow_path = put_ascii(img_buf, &roff, "%WINDIR%\\system32\\custom_narrow.dll");
+    const Rva r_str_narrow_proc = put_ascii(img_buf, &roff, "NarrowSsoProc");
+    const Rva r_wstr_keep = put_wide(img_buf, &roff, "keep_handle.dll");
+    const Rva r_str_keep_proc = put_ascii(img_buf, &roff, "KeepHandleProc");
+
+    const SynthSym ssyms[] = {
+        { "__imp_LoadLibraryExW", BASE + IAT_LOADLIB_EX_W },
+        { "__imp_LoadLibraryW", BASE + IAT_LOADLIB_W },
+        { "__imp_LoadLibraryA", BASE + IAT_LOADLIB_A },
+        { "__imp_GetProcAddress", BASE + IAT_GETPROC },
+        { "wstr_wlanapi", BASE + r_wstr_wlanapi },
+        { "str_WlanOpenHandle", BASE + r_str_open },
+        { "str_WlanEnumInterfaces", BASE + r_str_enum },
+        { "str_WlanQueryInterface", BASE + r_str_query },
+        { "str_WlanCloseHandle", BASE + r_str_close },
+        { "str_narrow_path", BASE + r_str_narrow_path },
+        { "str_NarrowSsoProc", BASE + r_str_narrow_proc },
+        { "wstr_keep_handle", BASE + r_wstr_keep },
+        { "str_KeepHandleProc", BASE + r_str_keep_proc },
+    };
+    SynthResolveCtx rctx = { ssyms, ARRAY_COUNT(ssyms) };
+
+    const char* code =
+        "entry:\n"
+        "  sub rsp, 0x28\n"
+        "  call fn_prezero_opt_wstring\n"
+        "  call fn_uninit_wstring\n"
+        "  call fn_narrow_string\n"
+        "  call fn_stale_slot_wstring\n"
+        "  call fn_rbx_alias_wstring\n"
+        "  call fn_keep_hmodule_across_call\n"
+        "  add rsp, 0x28\n"
+        "  ret\n"
+        "sub_expand:\n"
+        "  mov eax, 1\n"
+        "  ret\n"
+        // Case 1: pre-zeroed libc++ std::optional<std::wstring> + movaps + cmovnz
+        "fn_prezero_opt_wstring:\n"
+        "  sub rsp, 0x88\n"
+        "  xorps xmm0, xmm0\n"
+        "  movaps xmmword ptr [rsp+0x40], xmm0\n"
+        "  movaps xmmword ptr [rsp+0x30], xmm0\n"
+        "  lea rax, [wstr_wlanapi]\n"
+        "  mov qword ptr [rsp+0x20], rax\n"
+        "  mov qword ptr [rsp+0x28], 29\n"
+        "  lea rcx, [rsp+0x30]\n"
+        "  lea rdx, [rsp+0x20]\n"
+        "  call sub_expand\n"
+        "  cmp byte ptr [rsp+0x48], 1\n"
+        "  jnz c1_done\n"
+        "  lea rcx, [rsp+0x32]\n"
+        "  test byte ptr [rsp+0x30], 1\n"
+        "  cmovnz rcx, qword ptr [rsp+0x40]\n"
+        "  xor edx, edx\n"
+        "  mov r8d, 8\n"
+        "  call qword ptr [__imp_LoadLibraryExW]\n"
+        "  test rax, rax\n"
+        "  jz c1_done\n"
+        "  mov rcx, rax\n"
+        "  lea rdx, [str_WlanOpenHandle]\n"
+        "  call qword ptr [__imp_GetProcAddress]\n"
+        "c1_done:\n"
+        "  add rsp, 0x88\n"
+        "  ret\n"
+        // Case 2: uninitialized libc++ std::wstring + diamond branch (V_DEREF_FRAME + diff 14)
+        "fn_uninit_wstring:\n"
+        "  sub rsp, 0x88\n"
+        "  lea rax, [wstr_wlanapi]\n"
+        "  mov qword ptr [rsp+0x20], rax\n"
+        "  mov qword ptr [rsp+0x28], 29\n"
+        "  lea rcx, [rsp+0x30]\n"
+        "  lea rdx, [rsp+0x20]\n"
+        "  call sub_expand\n"
+        "  test byte ptr [rsp+0x30], 1\n"
+        "  jz c2_short\n"
+        "  mov rcx, qword ptr [rsp+0x40]\n"
+        "  jmp c2_load\n"
+        "c2_short:\n"
+        "  lea rcx, [rsp+0x32]\n"
+        "c2_load:\n"
+        "  xor edx, edx\n"
+        "  mov r8d, 8\n"
+        "  call qword ptr [__imp_LoadLibraryExW]\n"
+        "  test rax, rax\n"
+        "  jz c2_done\n"
+        "  mov rcx, rax\n"
+        "  lea rdx, [str_WlanEnumInterfaces]\n"
+        "  call qword ptr [__imp_GetProcAddress]\n"
+        "c2_done:\n"
+        "  add rsp, 0x88\n"
+        "  ret\n"
+        // Case 3: libc++ narrow std::string SSO (+1 vs +16, diff 15) -> LoadLibraryA
+        "fn_narrow_string:\n"
+        "  sub rsp, 0x88\n"
+        "  lea rax, [str_narrow_path]\n"
+        "  mov qword ptr [rsp+0x20], rax\n"
+        "  mov qword ptr [rsp+0x28], 35\n"
+        "  lea rcx, [rsp+0x30]\n"
+        "  lea rdx, [rsp+0x20]\n"
+        "  call sub_expand\n"
+        "  lea rcx, [rsp+0x31]\n"
+        "  test byte ptr [rsp+0x30], 1\n"
+        "  cmovnz rcx, qword ptr [rsp+0x40]\n"
+        "  call qword ptr [__imp_LoadLibraryA]\n"
+        "  test rax, rax\n"
+        "  jz c3_done\n"
+        "  mov rcx, rax\n"
+        "  lea rdx, [str_NarrowSsoProc]\n"
+        "  call qword ptr [__imp_GetProcAddress]\n"
+        "c3_done:\n"
+        "  add rsp, 0x88\n"
+        "  ret\n"
+        // Case 4: stale non-zero store before sub_expand(&var_48, &var_58)
+        "fn_stale_slot_wstring:\n"
+        "  sub rsp, 0x88\n"
+        "  mov qword ptr [rsp+0x40], 1\n"
+        "  lea rax, [wstr_wlanapi]\n"
+        "  mov qword ptr [rsp+0x20], rax\n"
+        "  mov qword ptr [rsp+0x28], 29\n"
+        "  lea rcx, [rsp+0x30]\n"
+        "  lea rdx, [rsp+0x20]\n"
+        "  call sub_expand\n"
+        "  lea rcx, [rsp+0x32]\n"
+        "  test byte ptr [rsp+0x30], 1\n"
+        "  cmovnz rcx, qword ptr [rsp+0x40]\n"
+        "  xor edx, edx\n"
+        "  mov r8d, 8\n"
+        "  call qword ptr [__imp_LoadLibraryExW]\n"
+        "  test rax, rax\n"
+        "  jz c4_done\n"
+        "  mov rcx, rax\n"
+        "  lea rdx, [str_WlanQueryInterface]\n"
+        "  call qword ptr [__imp_GetProcAddress]\n"
+        "c4_done:\n"
+        "  add rsp, 0x88\n"
+        "  ret\n"
+        // Case 5: stack object address held in callee-saved rbx across sub_expand
+        "fn_rbx_alias_wstring:\n"
+        "  push rbx\n"
+        "  sub rsp, 0x80\n"
+        "  lea rbx, [rsp+0x30]\n"
+        "  lea rax, [wstr_wlanapi]\n"
+        "  mov qword ptr [rsp+0x20], rax\n"
+        "  mov qword ptr [rsp+0x28], 29\n"
+        "  mov rcx, rbx\n"
+        "  lea rdx, [rsp+0x20]\n"
+        "  call sub_expand\n"
+        "  lea rcx, [rbx+2]\n"
+        "  test byte ptr [rbx], 1\n"
+        "  cmovnz rcx, qword ptr [rbx+0x10]\n"
+        "  xor edx, edx\n"
+        "  mov r8d, 8\n"
+        "  call qword ptr [__imp_LoadLibraryExW]\n"
+        "  test rax, rax\n"
+        "  jz c5_done\n"
+        "  mov rcx, rax\n"
+        "  lea rdx, [str_WlanCloseHandle]\n"
+        "  call qword ptr [__imp_GetProcAddress]\n"
+        "c5_done:\n"
+        "  add rsp, 0x80\n"
+        "  pop rbx\n"
+        "  ret\n"
+        // Case 6: HMODULE at [rsp+0x40] across a call taking an unrelated local at [rsp+0x30]
+        "fn_keep_hmodule_across_call:\n"
+        "  sub rsp, 0x88\n"
+        "  test ecx, ecx\n"
+        "  jz c6_alt\n"
+        "  lea rcx, [wstr_keep_handle]\n"
+        "  call qword ptr [__imp_LoadLibraryW]\n"
+        "  mov qword ptr [rsp+0x40], rax\n"
+        "  jmp c6_join\n"
+        "c6_alt:\n"
+        "  xor eax, eax\n"
+        "  mov qword ptr [rsp+0x40], rax\n"
+        "c6_join:\n"
+        "  lea rcx, [rsp+0x30]\n"
+        "  call sub_expand\n"
+        "  mov rcx, qword ptr [rsp+0x40]\n"
+        "  lea rdx, [str_KeepHandleProc]\n"
+        "  call qword ptr [__imp_GetProcAddress]\n"
+        "  add rsp, 0x88\n"
+        "  ret\n";
+
+    AsmOpts aopts = {};
+    aopts.arch = ARCH_X64;
+    aopts.va = BASE + TEXT_RVA;
+    aopts.resolve = synth_resolve;
+    aopts.user = &rctx;
+    AsmResult ares = {};
+    CHECKF(asm_assemble(&aopts, code, img_buf + TEXT_RVA, TEXT_SIZE, &ares), "asm line %u: %s", ares.err_line, ares.err);
+    if (!ares.size) return;
+
+    LoadOptions lopts = {};
+    lopts.format = FMT_RAW;
+    lopts.arch = ARCH_X64;
+    lopts.has_base = true;
+    lopts.base = BASE;
+    lopts.has_entry = true;
+    lopts.entry = BASE + TEXT_RVA;
+    lopts.no_debug_info = true;
+    Program p = {};
+    char err[256];
+    CHECKF(program_open_buffer(&p, img_buf, sizeof(img_buf), "synth_sso.exe", err, sizeof(err), &lopts), "open: %s", err);
+    if (!p.img.mem) return;
+    p.img.format = FMT_PE;
+    p.img.abi = ABI_WIN64;
+    Segment* segs = arena_push_array<Segment>(&p.arena, 2);
+    CHECK(segs != nullptr);
+    if (segs) {
+        segs[0] = Segment{ TEXT_RVA, TEXT_SIZE, TEXT_RVA, TEXT_SIZE, SEG_READ | SEG_EXEC | SEG_CODE, ".text", nullptr };
+        segs[1] = Segment{ RDATA_RVA, RDATA_SIZE, RDATA_RVA, RDATA_SIZE, SEG_READ | SEG_IDATA, ".rdata", nullptr };
+        p.img.segs = segs;
+        p.img.seg_count = 2;
+    }
+    Symbol* syms = arena_push_array<Symbol>(&p.arena, 5);
+    CHECK(syms != nullptr);
+    if (syms) {
+        syms[0] = Symbol{ TEXT_RVA, SYM_ENTRY, "entry", "entry" };
+        syms[1] = Symbol{ IAT_LOADLIB_EX_W, SYM_IMPORT, "LoadLibraryExW", "LoadLibraryExW" };
+        syms[2] = Symbol{ IAT_LOADLIB_W, SYM_IMPORT, "LoadLibraryW", "LoadLibraryW" };
+        syms[3] = Symbol{ IAT_LOADLIB_A, SYM_IMPORT, "LoadLibraryA", "LoadLibraryA" };
+        syms[4] = Symbol{ IAT_GETPROC, SYM_IMPORT, "GetProcAddress", "GetProcAddress" };
+        p.syms = syms;
+        p.sym_count = 5;
+    }
+    Analysis a = {};
+    CHECK(analysis_run(&p, &a, nullptr));
+    const struct { const char* proc; const char* lib; } want[] = {
+        { "WlanOpenHandle", "wlanapi.dll" },
+        { "WlanEnumInterfaces", "wlanapi.dll" },
+        { "NarrowSsoProc", "custom_narrow.dll" },
+        { "WlanQueryInterface", "wlanapi.dll" },
+        { "WlanCloseHandle", "wlanapi.dll" },
+        { "KeepHandleProc", "keep_handle.dll" },
+    };
+    for (const auto& w : want) {
+        const DynImport* d = find_dyn(&a, DI_PROC, w.proc);
+        CHECKF(d && d->lib && !_stricmp(d->lib, w.lib), "sso %s: lib=%s (want %s)",
+               w.proc, d && d->lib ? d->lib : "-", w.lib);
+    }
+    analysis_free(&a);
+    program_close(&p);
 }

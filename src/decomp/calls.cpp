@@ -288,6 +288,379 @@ static bool arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, F
     return true;
 }
 
+namespace {
+constexpr u8 ARG_EXT_TOP = 0xFE;        // uninitialized / not reached yet
+constexpr u8 ARG_EXT_UNK = 0xFF;        // unknown / clobbered / conflicting
+constexpr i32 ARG_EXT_MAX = 4096;
+constexpr u32 ARG_EXT_SPILLS = 8;
+
+struct ArgPtrState {
+    u8 arg;                             // 0..5 = entry int arg k, ARG_EXT_TOP, ARG_EXT_UNK
+    i32 off;                            // constant byte offset from entry arg k
+};
+
+struct ArgBlkState {
+    ArgPtrState r[16];                  // GPRs
+    ArgPtrState sp[ARG_EXT_SPILLS];     // tracked stack spill slots (entry SP-relative offsets)
+};
+}  // namespace
+
+static bool arg_state_meet(ArgPtrState* dst, const ArgPtrState& src) {
+    if (src.arg == ARG_EXT_TOP) return false;
+    if (dst->arg == ARG_EXT_TOP) { *dst = src; return true; }
+    if (dst->arg == ARG_EXT_UNK) return false;
+    if (src.arg == ARG_EXT_UNK || dst->arg != src.arg || dst->off != src.off) {
+        dst->arg = ARG_EXT_UNK;
+        dst->off = 0;
+        return true;
+    }
+    return false;
+}
+
+static void record_extent(u16 ext[6], u8 arg, i64 total, u32 sz) {
+    if (arg >= 6 || !sz) return;
+    if (total < 0 || total >= ARG_EXT_MAX) return;
+    const i64 end = total + (i64)sz;
+    if (end <= 0 || end > ARG_EXT_MAX) return;
+    if ((u16)end > ext[arg]) ext[arg] = (u16)end;
+}
+
+// Common memory copy / fill / zero routines whose constant byte count gives the accessed extent:
+// 1 = (dst, src, size), 2 = (dst, val, size), 3 = (dst, size).
+static u8 mem_intrinsic_kind(const char* name) {
+    if (!name) return 0;
+    if (name[0] == 'j' && name[1] == '_') name += 2;
+    while (*name == '_') ++name;
+    if (!strcmp(name, "memcpy") || !strcmp(name, "memmove") || !strcmp(name, "memcmp") ||
+        !strcmp(name, "RtlCopyMemory") || !strcmp(name, "RtlMoveMemory"))
+        return 1;
+    if (!strcmp(name, "memset") || !strcmp(name, "RtlFillMemory")) return 2;
+    if (!strcmp(name, "RtlZeroMemory") || !strcmp(name, "ZeroMemory") || !strcmp(name, "RtlSecureZeroMemory")) return 3;
+    return 0;
+}
+
+static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 entry,
+                               ArgBlkState* cur, ArgBlkState* in, u8* dirty,
+                               i32 spill_off[ARG_EXT_SPILLS], u32* nspills, bool* changed,
+                               u16* ext) {
+    const Analysis* a = dc->an;
+    const CallConvDesc* cc = abi_cc(dc->cc);
+    const u8 ptr_size = cc->ptr_size;
+    const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
+    const u32 nr = cc->int_arg_count ? (cc->int_arg_count < 6 ? (u32)cc->int_arg_count : 6u) : 2u;
+    Track t = c->entry[b];
+    const u32 end = c->blk_insn[b + 1];
+    for (u32 i = c->blk_insn[b]; i < end; ++i) {
+        const DInsn& d = c->insns[i];
+        const DInsn* next = i + 1 < end ? &c->insns[i + 1] : nullptr;
+        if (!d.ok) {
+            for (u32 g = 0; g < 16; ++g) cur->r[g] = { ARG_EXT_UNK, 0 };
+            continue;
+        }
+        const ZydisInstructionCategory cat = d.in.meta.category;
+        // Recording pass: inspect accesses and calls / tail jumps before mutating destination registers.
+        if (ext) {
+            if (cat != ZYDIS_CATEGORY_NOP) {
+                if (cat == ZYDIS_CATEGORY_STRINGOP && (d.in.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE)) &&
+                    t.valid && t.r[AR_CX].kind == AV_CONST && t.r[AR_CX].v > 0 && t.r[AR_CX].v <= ARG_EXT_MAX) {
+                    u32 esz = 0;
+                    bool is_movs = false;
+                    switch (d.in.mnemonic) {
+                        case ZYDIS_MNEMONIC_MOVSB: esz = 1; is_movs = true; break;
+                        case ZYDIS_MNEMONIC_MOVSW: esz = 2; is_movs = true; break;
+                        case ZYDIS_MNEMONIC_MOVSD: esz = 4; is_movs = true; break;
+                        case ZYDIS_MNEMONIC_MOVSQ: esz = 8; is_movs = true; break;
+                        case ZYDIS_MNEMONIC_STOSB: esz = 1; break;
+                        case ZYDIS_MNEMONIC_STOSW: esz = 2; break;
+                        case ZYDIS_MNEMONIC_STOSD: esz = 4; break;
+                        case ZYDIS_MNEMONIC_STOSQ: esz = 8; break;
+                        default: break;
+                    }
+                    if (esz) {
+                        const i64 bytes = t.r[AR_CX].v * (i64)esz;
+                        if (bytes > 0 && bytes <= ARG_EXT_MAX) {
+                            if (cur->r[AR_DI].arg < 6) record_extent(ext, cur->r[AR_DI].arg, cur->r[AR_DI].off, (u32)bytes);
+                            if (is_movs && cur->r[AR_SI].arg < 6)
+                                record_extent(ext, cur->r[AR_SI].arg, cur->r[AR_SI].off, (u32)bytes);
+                        }
+                    }
+                }
+                for (u32 k = 0; k < d.in.operand_count; ++k) {
+                    const XOp& o = d.op[k];
+                    if (o.type != ZYDIS_OPERAND_TYPE_MEMORY) continue;
+                    if (o.mem.type == ZYDIS_MEMOP_TYPE_AGEN || o.mem.type == ZYDIS_MEMOP_TYPE_MIB) continue;
+                    if (!(o.actions & (ZYDIS_OPERAND_ACTION_MASK_READ | ZYDIS_OPERAND_ACTION_MASK_WRITE))) continue;
+                    if (o.mem.index != ZYDIS_REGISTER_NONE) continue;
+                    if (o.mem.segment == ZYDIS_REGISTER_FS || o.mem.segment == ZYDIS_REGISTER_GS) continue;
+                    u32 bsz = 0, boff = 0;
+                    const int gb = gpr_of(o.mem.base, &bsz, &boff);
+                    if (gb >= 0 && gb < 16 && cur->r[gb].arg < 6) {
+                        const i64 total = (i64)cur->r[gb].off + o.mem.disp.value;
+                        const u32 sz = o.size / 8 ? (u32)(o.size / 8) : 1u;
+                        record_extent(ext, cur->r[gb].arg, total, sz);
+                    }
+                }
+            }
+            if (cat == ZYDIS_CATEGORY_CALL || cat == ZYDIS_CATEGORY_UNCOND_BR || cat == ZYDIS_CATEGORY_COND_BR) {
+                u32 fn;
+                const Import* imp;
+                const u8 kind = callee_of(dc, &d, &fn, &imp);
+                if (kind == CALLEE_FUNC && fn != c->func) {
+                    const FuncSummary* cs = decomp_summary(dc, fn);
+                    if (cs && cs->state == 2) {
+                        for (u32 m = 0; m < nr; ++m) {
+                            const u8 reg = regs ? regs[m] : (m ? AR_DX : AR_CX);
+                            if (cur->r[reg].arg < 6 && cs->arg_extent[m] > 0)
+                                record_extent(ext, cur->r[reg].arg, cur->r[reg].off, cs->arg_extent[m]);
+                        }
+                    }
+                }
+                if (cc->int_arg_count >= 2 && t.valid &&
+                    ((kind == CALLEE_FUNC && fn != c->func) || kind == CALLEE_IMPORT)) {
+                    const char* cname = nullptr;
+                    if (kind == CALLEE_IMPORT && imp) {
+                        cname = imp->name;
+                    } else if (kind == CALLEE_FUNC) {
+                        cname = a->funcs[fn].name;
+                        if (!cname)
+                            if (const Symbol* sym = program_symbol_at(a->prog, a->funcs[fn].start)) cname = sym->name;
+                    }
+                    const u8 mik = mem_intrinsic_kind(cname);
+                    if (mik == 1 || mik == 2) {
+                        if (cc->int_arg_count >= 3 && t.r[cc->int_args[2]].kind == AV_CONST &&
+                            t.r[cc->int_args[2]].v > 0 && t.r[cc->int_args[2]].v <= ARG_EXT_MAX) {
+                            const u32 sz = (u32)t.r[cc->int_args[2]].v;
+                            const u8 r0 = cc->int_args[0], r1 = cc->int_args[1];
+                            if (cur->r[r0].arg < 6) record_extent(ext, cur->r[r0].arg, cur->r[r0].off, sz);
+                            if (mik == 1 && cur->r[r1].arg < 6) record_extent(ext, cur->r[r1].arg, cur->r[r1].off, sz);
+                        }
+                    } else if (mik == 3) {
+                        if (t.r[cc->int_args[1]].kind == AV_CONST &&
+                            t.r[cc->int_args[1]].v > 0 && t.r[cc->int_args[1]].v <= ARG_EXT_MAX) {
+                            const u8 r0 = cc->int_args[0];
+                            if (cur->r[r0].arg < 6)
+                                record_extent(ext, cur->r[r0].arg, cur->r[r0].off, (u32)t.r[cc->int_args[1]].v);
+                        }
+                    }
+                }
+            }
+        }
+        // State transition.
+        if (cat == ZYDIS_CATEGORY_CALL) {
+            u32 fn;
+            const Import* imp;
+            const u8 kind = callee_of(dc, &d, &fn, &imp);
+            const u64 clob = callee_writes(dc, kind, fn) & cc->volatile_mask;
+            for (u32 g = 0; g < 16; ++g)
+                if ((clob >> g) & 1) cur->r[g] = { ARG_EXT_UNK, 0 };
+            if (t.valid) track_step(dc, c, &t, &d, next);
+            continue;
+        }
+        if (cat == ZYDIS_CATEGORY_UNCOND_BR || cat == ZYDIS_CATEGORY_COND_BR) {
+            if (t.valid) track_step(dc, c, &t, &d, next);
+            continue;
+        }
+        // Tracked stack spill stores and invalidations (Win64 home slots and local spills).
+        bool spill_store = false;
+        if (t.valid) {
+            if (d.in.mnemonic == ZYDIS_MNEMONIC_LEA && d.in.operand_count_visible >= 2 &&
+                d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[1].mem.index == ZYDIS_REGISTER_NONE) {
+                u32 bsz = 0, boff = 0;
+                const int gb = gpr_of(d.op[1].mem.base, &bsz, &boff);
+                if (gb >= 0 && t.r[gb].kind == AV_SP) {
+                    const i64 so = t.r[gb].v + d.op[1].mem.disp.value;
+                    for (u32 si = 0; si < *nspills; ++si)
+                        if (spill_off[si] == so) cur->sp[si] = { ARG_EXT_UNK, 0 };
+                }
+            } else if (d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.in.operand_count_visible >= 2 &&
+                       d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[0].mem.index == ZYDIS_REGISTER_NONE &&
+                       d.op[0].mem.segment != ZYDIS_REGISTER_FS && d.op[0].mem.segment != ZYDIS_REGISTER_GS &&
+                       d.op[0].size == (u16)(ptr_size * 8) && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                u32 bsz = 0, boff = 0, ssz = 0, soff = 0;
+                const int gb = gpr_of(d.op[0].mem.base, &bsz, &boff);
+                const int gs = gpr_of(d.op[1].reg.value, &ssz, &soff);
+                if (gb >= 0 && t.r[gb].kind == AV_SP && gs >= 0 && !soff && ssz == ptr_size) {
+                    spill_store = true;
+                    const i64 so = t.r[gb].v + d.op[0].mem.disp.value;
+                    u32 match = ARG_EXT_SPILLS;
+                    for (u32 si = 0; si < *nspills; ++si) {
+                        if (spill_off[si] == so) {
+                            match = si;
+                        } else if (so < (i64)spill_off[si] + (i64)ptr_size &&
+                                   (i64)spill_off[si] < so + (i64)ptr_size) {
+                            cur->sp[si] = { ARG_EXT_UNK, 0 };
+                        }
+                    }
+                    const ArgPtrState sv = cur->r[gs].arg < 6 ? cur->r[gs] : ArgPtrState{ ARG_EXT_UNK, 0 };
+                    if (match < *nspills) {
+                        cur->sp[match] = sv;
+                    } else if (!ext && sv.arg < 6 && *nspills < ARG_EXT_SPILLS &&
+                               so >= -0x100000 && so <= 0x100000) {
+                        const u32 si = (*nspills)++;
+                        spill_off[si] = (i32)so;
+                        in[entry].sp[si] = { ARG_EXT_UNK, 0 };
+                        if (b != entry) { dirty[entry] = 1; *changed = true; }
+                        cur->sp[si] = sv;
+                    }
+                }
+            }
+            if (!spill_store && *nspills) {
+                for (u32 k = 0; k < d.in.operand_count; ++k) {
+                    const XOp& o = d.op[k];
+                    if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type == ZYDIS_MEMOP_TYPE_AGEN) continue;
+                    if (!(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) || o.mem.index != ZYDIS_REGISTER_NONE) continue;
+                    if (o.mem.segment == ZYDIS_REGISTER_FS || o.mem.segment == ZYDIS_REGISTER_GS) continue;
+                    u32 bsz = 0, boff = 0;
+                    const int gb = gpr_of(o.mem.base, &bsz, &boff);
+                    if (gb < 0 || t.r[gb].kind != AV_SP) continue;
+                    const i64 so = t.r[gb].v + o.mem.disp.value -
+                                   (d.in.mnemonic == ZYDIS_MNEMONIC_PUSH ? (i64)ptr_size : 0);
+                    const u32 wsz = o.size / 8 ? (u32)(o.size / 8) : 1u;
+                    for (u32 si = 0; si < *nspills; ++si)
+                        if (so < (i64)spill_off[si] + (i64)ptr_size && (i64)spill_off[si] < so + (i64)wsz)
+                            cur->sp[si] = { ARG_EXT_UNK, 0 };
+                }
+            }
+        }
+        // GPR transfers.
+        bool handled = false;
+        if (d.in.operand_count_visible >= 1 && d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            u32 dsz = 0, doff = 0;
+            const int gd = gpr_of(d.op[0].reg.value, &dsz, &doff);
+            if (gd >= 0 && !doff && dsz == ptr_size) {
+                if (d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.in.operand_count_visible >= 2) {
+                    if (d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                        u32 ssz = 0, soff = 0;
+                        const int gs = gpr_of(d.op[1].reg.value, &ssz, &soff);
+                        if (gs >= 0 && !soff && ssz == ptr_size) {
+                            cur->r[gd] = cur->r[gs];
+                            handled = true;
+                        }
+                    } else if (t.valid && *nspills && d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                               d.op[1].mem.index == ZYDIS_REGISTER_NONE &&
+                               d.op[1].mem.segment != ZYDIS_REGISTER_FS && d.op[1].mem.segment != ZYDIS_REGISTER_GS &&
+                               d.op[1].size == (u16)(ptr_size * 8)) {
+                        u32 bsz = 0, boff = 0;
+                        const int gb = gpr_of(d.op[1].mem.base, &bsz, &boff);
+                        if (gb >= 0 && t.r[gb].kind == AV_SP) {
+                            const i64 so = t.r[gb].v + d.op[1].mem.disp.value;
+                            for (u32 si = 0; si < *nspills; ++si) {
+                                if (spill_off[si] == so) {
+                                    cur->r[gd] = cur->sp[si].arg < 6 ? cur->sp[si] : ArgPtrState{ ARG_EXT_UNK, 0 };
+                                    handled = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else if (d.in.mnemonic == ZYDIS_MNEMONIC_LEA && d.in.operand_count_visible >= 2 &&
+                           d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[1].mem.index == ZYDIS_REGISTER_NONE) {
+                    u32 bsz = 0, boff = 0;
+                    const int gb = gpr_of(d.op[1].mem.base, &bsz, &boff);
+                    if (gb >= 0 && cur->r[gb].arg < 6) {
+                        const i64 noff = (i64)cur->r[gb].off + d.op[1].mem.disp.value;
+                        if (noff >= -ARG_EXT_MAX && noff <= ARG_EXT_MAX)
+                            cur->r[gd] = { cur->r[gb].arg, (i32)noff };
+                        else
+                            cur->r[gd] = { ARG_EXT_UNK, 0 };
+                    } else {
+                        cur->r[gd] = { ARG_EXT_UNK, 0 };
+                    }
+                    handled = true;
+                } else if ((d.in.mnemonic == ZYDIS_MNEMONIC_ADD || d.in.mnemonic == ZYDIS_MNEMONIC_SUB) &&
+                           d.in.operand_count_visible >= 2 && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                    const i64 iv = d.op[1].imm.is_signed ? d.op[1].imm.value.s : (i64)d.op[1].imm.value.u;
+                    if (cur->r[gd].arg < 6 && iv >= -ARG_EXT_MAX * 2 && iv <= ARG_EXT_MAX * 2) {
+                        const i64 noff = d.in.mnemonic == ZYDIS_MNEMONIC_ADD ? (i64)cur->r[gd].off + iv : (i64)cur->r[gd].off - iv;
+                        if (noff >= -ARG_EXT_MAX && noff <= ARG_EXT_MAX) cur->r[gd].off = (i32)noff;
+                        else cur->r[gd] = { ARG_EXT_UNK, 0 };
+                    } else {
+                        cur->r[gd] = { ARG_EXT_UNK, 0 };
+                    }
+                    handled = true;
+                } else if (d.in.mnemonic == ZYDIS_MNEMONIC_INC || d.in.mnemonic == ZYDIS_MNEMONIC_DEC) {
+                    if (cur->r[gd].arg < 6) {
+                        const i64 noff = (i64)cur->r[gd].off + (d.in.mnemonic == ZYDIS_MNEMONIC_INC ? 1 : -1);
+                        if (noff >= -ARG_EXT_MAX && noff <= ARG_EXT_MAX) cur->r[gd].off = (i32)noff;
+                        else cur->r[gd] = { ARG_EXT_UNK, 0 };
+                    } else {
+                        cur->r[gd] = { ARG_EXT_UNK, 0 };
+                    }
+                    handled = true;
+                }
+            }
+        }
+        if (!handled) {
+            for (u32 m = (u32)(d.wr & 0xFFFFu); m; m &= m - 1)
+                cur->r[__builtin_ctz(m)] = { ARG_EXT_UNK, 0 };
+        }
+        if (t.valid) track_step(dc, c, &t, &d, next);
+    }
+}
+
+// Max byte extent accessed through each integer argument register (0..5), tracking copies, LEA/ADD/SUB constant
+// offsets, stack spills (home slots and local slots), and transitive direct calls / tail jumps. False when out of memory.
+static bool arg_extents(Decompiler* dc, FuncCode* c, u32 entry, FuncSummary* s) {
+    const Analysis* a = dc->an;
+    const CallConvDesc* cc = abi_cc(dc->cc);
+    const u32 n = c->nblocks;
+    if (!n || entry >= n || !s->int_args) return true;
+    const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
+    const u32 nr = cc->int_arg_count ? (cc->int_arg_count < 6 ? (u32)cc->int_arg_count : 6u) : 2u;
+    const u64 mark = dc->arena.used;
+    ArgBlkState* in = arena_push_array_raw<ArgBlkState>(&dc->arena, n);
+    u8* dirty = arena_push_array<u8>(&dc->arena, n);
+    u8* reached = arena_push_array<u8>(&dc->arena, n);
+    if (!in || !dirty || !reached) {
+        dc->arena.used = mark;
+        return false;
+    }
+    for (u32 b = 0; b < n; ++b) {
+        for (u32 g = 0; g < 16; ++g) in[b].r[g] = { ARG_EXT_TOP, 0 };
+        for (u32 si = 0; si < ARG_EXT_SPILLS; ++si) in[b].sp[si] = { ARG_EXT_TOP, 0 };
+    }
+    for (u32 g = 0; g < 16; ++g) in[entry].r[g] = { ARG_EXT_UNK, 0 };
+    for (u32 k = 0; k < nr && k < s->int_args; ++k) {
+        const u8 reg = regs ? regs[k] : (k ? AR_DX : AR_CX);
+        in[entry].r[reg] = { (u8)k, 0 };
+    }
+    reached[entry] = 1;
+    dirty[entry] = 1;
+    i32 spill_off[ARG_EXT_SPILLS] = {};
+    u32 nspills = 0;
+    for (u32 iter = 0; iter < 32; ++iter) {
+        bool changed = false;
+        for (u32 b = 0; b < n; ++b) {
+            if (!reached[b] || !dirty[b]) continue;
+            dirty[b] = 0;
+            ArgBlkState cur = in[b];
+            arg_ext_step_block(dc, c, b, entry, &cur, in, dirty, spill_off, &nspills, &changed, nullptr);
+            const Block& blk = a->blocks[c->first_block + b];
+            for (u32 e = 0; e < blk.edge_count; ++e) {
+                const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
+                if (to >= n) continue;
+                bool edge_ch = false;
+                if (!reached[to]) { reached[to] = 1; edge_ch = true; }
+                for (u32 g = 0; g < 16; ++g)
+                    if (arg_state_meet(&in[to].r[g], cur.r[g])) edge_ch = true;
+                for (u32 si = 0; si < nspills; ++si)
+                    if (arg_state_meet(&in[to].sp[si], cur.sp[si])) edge_ch = true;
+                if (edge_ch) { dirty[to] = 1; changed = true; }
+            }
+        }
+        if (!changed) break;
+    }
+    u16 ext[6] = {};
+    for (u32 b = 0; b < n; ++b) {
+        if (!reached[b]) continue;
+        ArgBlkState cur = in[b];
+        arg_ext_step_block(dc, c, b, entry, &cur, in, dirty, spill_off, &nspills, nullptr, ext);
+    }
+    for (u32 k = 0; k < 6; ++k) s->arg_extent[k] = k < s->int_args ? ext[k] : 0;
+    dc->arena.used = mark;
+    return true;
+}
+
 // A tail jump (also a conditional one) passes the stack arguments on in place: returns the slots its target reads
 // (prototype, else its summary; 0 = no tail jump to another function / an import). With `widths` (Win64, the frame
 // gone) the target's widths are this function's too, so `int` arguments of an import wrapper stay 4 bytes.
@@ -625,6 +998,7 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
         for (u32 i = 0; i < 4; ++i)
             if ((s->float_mask >> i) & 1 && s->int_args < i + 1) s->int_args = (u8)(i + 1);
     }
+    if (!arg_extents(dc, c, entry, s)) return false;
     // va_start points past a named argument, and Win64 variadic functions store every register from there on to its
     // home slot and use it nowhere else: the address of the first argument is `&a1`, a home slot without its register
     // a local buffer (MSVC keeps small ones there), one of a register also used directly `&a3` of a named parameter

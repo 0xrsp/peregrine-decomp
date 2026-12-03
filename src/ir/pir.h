@@ -314,6 +314,11 @@ struct PirOptState {
     bool has_trunc;                 // seq may have a TRUNC (simplify needs use counts)
 };
 
+struct PirEscObj {
+    i32 off;                        // start frame offset of escaped stack object
+    u32 size;                       // known byte extent (from callee arg_extent / prototype)
+};
+
 struct PirFunc {
     const Analysis* an;
     const Program* prog;
@@ -333,6 +338,7 @@ struct PirFunc {
     Vec<PirIndirect> indirect;
     Vec<Rva> ind_targets;
     Vec<i32> escapes;               // stack offsets whose address is taken (input to the next lift)
+    Vec<PirEscObj> esc_objs;        // known escaped stack objects [off, off + size) from callee pointer-arg extents
     Vec<i32> esc_ranges;            // [lo, hi) pairs of stack bytes the lifter treats as memory
     Vec<i32> end_addrs;             // escaped stack offsets at register save slots: one past the object below
     Vec<u32> pending;               // (anchor op, new op) pairs inserted by passes, applied by pir_apply_inserts

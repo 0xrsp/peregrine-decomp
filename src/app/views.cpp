@@ -988,18 +988,88 @@ static void draw_file_tabs() {
     ImGui::PopStyleColor();
 }
 
+void ui_begin_footer_tooltip(f32 min_w, f32* latched_w) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const f32 pad = 8.0f * theme_scale();
+    const f32 bar_top = ImGui::GetWindowPos().y;
+    const f32 w = (latched_w && *latched_w > min_w) ? *latched_w : min_w;
+    const f32 max_w = vp->WorkSize.x > pad * 2.0f ? vp->WorkSize.x - pad * 2.0f : min_w;
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - pad, bar_top - 4.0f),
+                            ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(w < max_w ? w : max_w, 0.0f), ImVec2(max_w, FLT_MAX));
+    ImGui::BeginTooltip();
+}
+
+void ui_end_footer_tooltip(f32* latched_w) {
+    if (latched_w) {
+        const f32 cur_w = ImGui::GetWindowSize().x;
+        if (cur_w > *latched_w) *latched_w = cur_w;
+    }
+    ImGui::EndTooltip();
+}
+
+// Progress bar drawn centered in the status bar without shifting ImGui's line baseline (which would push
+// subsequent SameLine() text downward).
+static void draw_status_bar_progress(f32 frac, f32 bar_w, f32 bar_h, f32 row_h, f32 win_top_y) {
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(bar_w, ImGui::GetTextLineHeight()));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const f32 y0 = win_top_y + floorf((row_h - bar_h) * 0.5f);
+    const f32 r = 2.0f * theme_scale();
+    dl->AddRectFilled(ImVec2(pos.x, y0), ImVec2(pos.x + bar_w, y0 + bar_h),
+                      ImGui::GetColorU32(g_pal.container_highest), r);
+    if (frac > 0.0f) {
+        const f32 fw = floorf(bar_w * frac);
+        if (fw >= 1.0f)
+            dl->AddRectFilled(ImVec2(pos.x, y0), ImVec2(pos.x + fw, y0 + bar_h),
+                              ImGui::GetColorU32(g_pal.primary), r);
+    }
+}
+
+static f32 s_dc_tip_w;
+
 static void draw_status_bar() {
     const f32 h = ImGui::GetFrameHeight();
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
     if (ImGui::BeginViewportSideBar("##status", ImGui::GetMainViewport(), ImGuiDir_Down, h, flags)) {
         if (ImGui::BeginMenuBar()) {
+            const ImGuiStyle& st = ImGui::GetStyle();
+            const f32 fs = ImGui::GetFontSize();
             const f32 base_y = ImGui::GetCursorPosY();
+            const ImVec2 win_pos = ImGui::GetWindowPos();
+            const f32 win_w = ImGui::GetWindowWidth();
             const Session* s = ui_ses();
+
+            // Precompute right-hand group width so left-hand text clips cleanly before it and the RAM slider
+            // always keeps comfortable padding from the right edge of the window.
+            const DcPoolStatus ds = s && s->an ? decomp_pool_status(s) : DcPoolStatus{};
+            const u32 dc_done = ds.done + ds.failed;
+            const bool show_dc = s && s->an && !session_is_preview(s) && ds.total > 0 && dc_done < ds.total && !ds.full;
+            const bool show_zoom = g_ui.zoom != 1.0f;
+            const f32 gap = fs * 1.5f;
+            const f32 bar_w = floorf(fs * 7.5f), dc_bar_h = floorf(fs * 0.50f);
+            char dc_txt[96] = "", zoom_txt[32] = "";
+            const f32 right_pad = st.WindowPadding.x > 8.0f * theme_scale() ? st.WindowPadding.x : 8.0f * theme_scale();
+            f32 right_w = settings_ui_footer_ram_width();
+            if (show_zoom) {
+                snprintf(zoom_txt, sizeof(zoom_txt), "Zoom %d%%", (int)(g_ui.zoom * 100.0f + 0.5f));
+                right_w += ImGui::CalcTextSize(zoom_txt).x + gap;
+            }
+            if (show_dc) {
+                snprintf(dc_txt, sizeof(dc_txt), "Decompiling %u / %u", dc_done, ds.total);
+                right_w += ImGui::CalcTextSize(dc_txt).x + st.ItemSpacing.x + bar_w + gap;
+            }
+            const f32 right_x = win_w - right_pad - right_w;
+            const f32 left_clip_x = win_pos.x + (right_x > fs ? right_x - fs : 0.0f);
+
+            ImGui::PushClipRect(win_pos, ImVec2(left_clip_x, win_pos.y + h), true);
             if (s && session_busy(s)) {
                 const AnalysisProgress& pr = s->progress;
-                const f32 bar_h = floorf(ImGui::GetFontSize() * 0.45f);
-                ImGui::SetCursorPosY(base_y + floorf((h - bar_h) * 0.5f));
-                theme_progress(session_progress(s), bar_h, ImGui::GetFontSize() * 8.0f);
+                const f32 bar_h = floorf(fs * 0.45f);
+                ImGui::SetCursorPosY(base_y);
+                draw_status_bar_progress(session_progress(s), fs * 8.0f, bar_h, h, win_pos.y);
                 ImGui::SameLine();
                 ImGui::SetCursorPosY(base_y);
                 ImGui::Text("%s: %s (round %u, %u instructions)  %.1f s",
@@ -1010,86 +1080,80 @@ static void draw_status_bar() {
                 const Nav* nv = ui_nav();
                 const Segment* seg = image_segment_at(&s->prog.img, nv->cursor);
                 const u32 f = s->an ? an_func_containing(s->an, nv->cursor) : NONE;
+                ImGui::SetCursorPosY(base_y);
                 ImGui::Text("%0*llX  %s  %s", s->lix ? (int)s->lix->addr_digits : 16, (unsigned long long)ui_va(nv->cursor), seg ? seg_display_name(seg) : "",
                             f != NONE ? db_func_name(&s->db, s->an, f, name, sizeof(name)) : "");
                 if (s->an) {
-                    ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
+                    ImGui::SameLine(0.0f, fs * 2.0f);
+                    ImGui::SetCursorPosY(base_y);
                     ImGui::TextDisabled("%u functions, analysed in %.0f ms", s->an->func_count, s->analysis_ms);
                 }
             } else {
+                ImGui::SetCursorPosY(base_y);
                 ImGui::TextDisabled("Ready");
             }
             if (const char* msg = ui_status_text(); msg[0]) {
-                ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
+                ImGui::SameLine(0.0f, fs * 2.0f);
+                ImGui::SetCursorPosY(base_y);
                 ImGui::TextColored(g_pal.primary, "%s", msg);
             }
             if (mcp_host_clients()) {
-                ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
+                ImGui::SameLine(0.0f, fs * 2.0f);
+                ImGui::SetCursorPosY(base_y);
                 ImGui::TextDisabled("MCP: %u agent%s", mcp_host_clients(), mcp_host_clients() == 1 ? "" : "s");
             }
             u32 others = 0;
             for (u32 i = 0; i < g_ui.doc_count; ++i) others += i != g_ui.cur && session_busy(g_ui.docs[i]->ses);
             if (others) {
-                ImGui::SameLine(0.0f, ImGui::GetFontSize() * 2.0f);
+                ImGui::SameLine(0.0f, fs * 2.0f);
+                ImGui::SetCursorPosY(base_y);
                 ImGui::TextDisabled("(%u more file%s analysing)", others, others == 1 ? "" : "s");
             }
-            const DcPoolStatus ds = s && s->an ? decomp_pool_status(s) : DcPoolStatus{};
-            const u32 dc_done = ds.done + ds.failed;
-            const bool show_dc = s && s->an && !session_is_preview(s) && ds.total > 0 && dc_done < ds.total && !ds.full;
-            const bool show_zoom = g_ui.zoom != 1.0f;
+            ImGui::PopClipRect();
+
             {
-                const ImGuiStyle& st = ImGui::GetStyle();
-                const f32 fs = ImGui::GetFontSize();
-                const f32 gap = fs * 1.5f;
-                char dc_txt[96] = "", zoom_txt[32] = "";
-                const f32 bar_w = floorf(fs * 7.5f), bar_h = floorf(fs * 0.55f);
-                f32 right_w = st.WindowPadding.x + settings_ui_footer_ram_width();
-                if (show_zoom) {
-                    snprintf(zoom_txt, sizeof(zoom_txt), "Zoom %d%%", (int)(g_ui.zoom * 100.0f + 0.5f));
-                    right_w += ImGui::CalcTextSize(zoom_txt).x + gap;
-                }
-                if (show_dc) {
-                    snprintf(dc_txt, sizeof(dc_txt), "Decompiling %u / %u", dc_done, ds.total);
-                    right_w += ImGui::CalcTextSize(dc_txt).x + st.ItemSpacing.x + bar_w + gap;
-                }
-                f32 x = ImGui::GetWindowWidth() - right_w;
-                const f32 min_x = ImGui::GetCursorPosX() + fs;
-                if (x < min_x) x = min_x;
-                ImGui::SameLine(x);
+                const f32 x = right_x > 0.0f ? right_x : 0.0f;
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(x);
+                bool dc_hov = false;
                 if (show_dc) {
                     ImGui::SetCursorPosY(base_y);
                     ImGui::TextDisabled("%s", dc_txt);
                     const bool txt_hov = ImGui::IsItemHovered();
                     ImGui::SameLine();
-                    ImGui::SetCursorPosY(base_y + floorf((h - bar_h) * 0.5f));
-                    theme_progress((f32)dc_done / (f32)ds.total, bar_h, bar_w);
+                    ImGui::SetCursorPosY(base_y);
+                    draw_status_bar_progress((f32)dc_done / (f32)ds.total, bar_w, dc_bar_h, h, win_pos.y);
                     const bool bar_hov = ImGui::IsItemHovered();
-                    if (txt_hov || bar_hov) {
+                    dc_hov = txt_hov || bar_hov;
+                    if (dc_hov) {
+                        ui_begin_footer_tooltip(floorf(fs * 28.0f), &s_dc_tip_w);
                         char fail_note[48] = "";
                         if (ds.failed) snprintf(fail_note, sizeof(fail_note), " (%u failed)", ds.failed);
+                        ImGui::Text("%u / %u functions decompiled%s", dc_done, ds.total, fail_note);
+                        ImGui::Text("Mode: %s (%u / %u worker%s)",
+                                    ds.max_speed ? "max speed" : "background (low priority)",
+                                    ds.active_workers, ds.worker_limit, ds.worker_limit == 1 ? "" : "s");
                         if (ds.text_raw_bytes > ds.text_bytes && ds.text_bytes > 0) {
-                            ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u / %u worker%s)\nCache: %.1f / %.0f MB C (%.1f MB raw, %.1fx), %.1f / %.0f MB tokens",
-                                              dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low priority)",
-                                              ds.active_workers, ds.worker_limit, ds.worker_limit == 1 ? "" : "s",
-                                              (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.text_budget / (1024.0 * 1024.0),
-                                              (f64)ds.text_raw_bytes / (1024.0 * 1024.0), (f64)ds.text_raw_bytes / (f64)ds.text_bytes,
-                                              (f64)ds.out_bytes / (1024.0 * 1024.0), (f64)ds.out_budget / (1024.0 * 1024.0));
+                            ImGui::Text("Cache: %.1f / %.0f MB C (%.1f MB raw, %.1fx), %.1f / %.0f MB tokens",
+                                        (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.text_budget / (1024.0 * 1024.0),
+                                        (f64)ds.text_raw_bytes / (1024.0 * 1024.0), (f64)ds.text_raw_bytes / (f64)ds.text_bytes,
+                                        (f64)ds.out_bytes / (1024.0 * 1024.0), (f64)ds.out_budget / (1024.0 * 1024.0));
                         } else {
-                            ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u / %u worker%s)\nCache: %.1f / %.0f MB C, %.1f / %.0f MB tokens",
-                                              dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low priority)",
-                                              ds.active_workers, ds.worker_limit, ds.worker_limit == 1 ? "" : "s",
-                                              (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.text_budget / (1024.0 * 1024.0),
-                                              (f64)ds.out_bytes / (1024.0 * 1024.0), (f64)ds.out_budget / (1024.0 * 1024.0));
+                            ImGui::Text("Cache: %.1f / %.0f MB C, %.1f / %.0f MB tokens",
+                                        (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.text_budget / (1024.0 * 1024.0),
+                                        (f64)ds.out_bytes / (1024.0 * 1024.0), (f64)ds.out_budget / (1024.0 * 1024.0));
                         }
+                        ui_end_footer_tooltip(&s_dc_tip_w);
                     }
                     ImGui::SameLine(0.0f, gap);
                 }
+                if (!dc_hov) s_dc_tip_w = 0.0f;
                 if (show_zoom) {
                     ImGui::SetCursorPosY(base_y);
                     ImGui::TextDisabled("%s", zoom_txt);
                     ImGui::SameLine(0.0f, gap);
                 }
-                settings_ui_draw_footer_ram(base_y);
+                settings_ui_draw_footer_ram(base_y, h);
             }
             ImGui::EndMenuBar();
         }

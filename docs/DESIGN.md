@@ -3012,6 +3012,21 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     directory (`PEREGRINE_SIGS`, `data/sigs`, `typelibs/`, or `data/typelibs`) is present. Local overrides and the
     dev tree keep priority; GitHub releases can upload `peregrine.exe` and `peregrine-cli.exe` directly as standalone
     downloads without a zip or `data/` folder.
+- 2026-12-02 — **Non-blocking RAM eviction, system low-RAM guard (`LOW RAM` pill), and status bar polish** (`core/ram_budget.*`, `app/decomp_pool.cpp`, `app/views.cpp`, `app/settings_ui.cpp`).
+  - `decomp_pool_on_budget_changed()`, `decomp_pool_frame_end()`, and `decomp_pool_set_find()` no longer run
+    `evict_outs()` / `evict_texts()` / `_heapmin()` synchronously on the UI thread; they refresh derived limits and
+    signal a worker thread to detach evicted `DecompOut*` into an unbounded `DcPoolTrash` and run `trash_free()` +
+    `_heapmin()` completely off-lock.
+  - `ram_budget_compute_for()` monitors `GlobalMemoryStatusEx.ullAvailPhys` against a hysteresis reserve floor
+    (`clamp(total / 10, 1.5 GiB, 4 GiB)` engage, `+ clamp(total / 20, 512 MiB, 1.5 GiB)` clear). When system free RAM
+    dips below the floor, it applies an invisible `effective_limit_bytes` below the user's configured limit without
+    modifying the saved slider, caps background workers, triggers eviction, and shows a red `LOW RAM` pill in the
+    status bar (and warning in Settings).
+  - Status bar progress bars render inside `Dummy` rects so they never shift ImGui's line baseline for subsequent
+    `SameLine()` status messages; left status text clips before the right-hand group; right-hand positioning uses
+    `SetCursorPosX` (fixing `SameLine(x)` double-counting `WindowPadding.x`) and vertically centers the compact RAM
+    slider; Decompiling and RAM tooltips anchor above the status bar with a high-water latched minimum width to prevent
+    horizontal clamping jitter while numbers update.
 
 ## 13. Open questions
 

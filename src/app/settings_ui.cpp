@@ -43,6 +43,7 @@ static u8 s_tab;
 static RamSliderState s_footer_slider;
 static RamSliderState s_panel_slider;
 static FooterRamCache s_footer_cache = { -1 };
+static f32 s_ram_tip_w;
 
 static u32 current_ram_gb() {
     u32 gb = g_settings.ram_limit_gb;
@@ -222,11 +223,19 @@ static void draw_ram_tooltip(const FooterRamCache& c, bool dragging, u32 preview
     fmt_bytes(c.ru.private_bytes, priv_s, sizeof(priv_s));
     fmt_bytes(c.ru.avail_phys, avail_s, sizeof(avail_s));
     fmt_bytes(c.ru.total_phys, tot_s, sizeof(tot_s));
-    ImGui::BeginTooltip();
+    const f32 fs = ImGui::GetFontSize();
+    ui_begin_footer_tooltip(floorf(fs * 28.0f), &s_ram_tip_w);
     if (dragging)
         ImGui::TextColored(g_pal.primary, "Global RAM limit: %u GB (release to apply)", preview_gb);
     else
         ImGui::Text("Global RAM limit: %u GB (1-64 GB, log scale)", c.rb.limit_gb);
+    if (c.rb.sys_low_ram) {
+        char eff_s[32], res_s[32];
+        fmt_bytes(c.rb.effective_limit_bytes, eff_s, sizeof(eff_s));
+        fmt_bytes(c.rb.sys_reserve_bytes, res_s, sizeof(res_s));
+        ImGui::TextColored(g_pal.error, "LOW RAM: system free %s (< %s reserve) — temporary cap %s",
+                           avail_s, res_s, eff_s);
+    }
     ImGui::Separator();
     ImGui::Text("Process: %s (working set %s, private %s)", proc_s, ws_s, priv_s);
     ImGui::TextDisabled("System RAM: %s available / %s total", avail_s, tot_s);
@@ -242,24 +251,56 @@ static void draw_ram_tooltip(const FooterRamCache& c, bool dragging, u32 preview
                 c.rb.analysis_threads, c.rb.search_threads, c.rb.decomp_workers);
     ImGui::Spacing();
     ImGui::TextDisabled("Click RAM readout to open Settings (Ctrl+,)");
-    ImGui::EndTooltip();
+    ui_end_footer_tooltip(&s_ram_tip_w);
+}
+
+static f32 low_ram_pill_width(f32 fs) {
+    const f32 pad_x = floorf(fs * 0.42f);
+    return ceilf(ImGui::CalcTextSize("LOW RAM").x + pad_x * 2.0f);
 }
 
 f32 settings_ui_footer_ram_width() {
     refresh_footer_cache();
     const ImGuiStyle& st = ImGui::GetStyle();
     const f32 fs = ImGui::GetFontSize();
-    return ImGui::CalcTextSize(s_footer_cache.label).x + st.ItemSpacing.x + floorf(fs * 5.8f);
+    f32 w = ImGui::CalcTextSize(s_footer_cache.label).x + st.ItemSpacing.x + floorf(fs * 5.8f);
+    if (s_footer_cache.rb.sys_low_ram) w += low_ram_pill_width(fs) + st.ItemSpacing.x;
+    return w;
 }
 
-void settings_ui_draw_footer_ram(f32 text_y) {
+void settings_ui_draw_footer_ram(f32 text_y, f32 bar_h) {
     refresh_footer_cache();
     const ImGuiStyle& st = ImGui::GetStyle();
     const f32 fs = ImGui::GetFontSize();
     const f32 slider_w = floorf(fs * 5.8f);
+    const f32 win_top_y = ImGui::GetWindowPos().y;
+
+    bool pill_hov = false;
+    if (s_footer_cache.rb.sys_low_ram) {
+        const f32 pill_w = low_ram_pill_width(fs);
+        const f32 pill_h = floorf(fs * 1.05f) < bar_h - 2.0f ? floorf(fs * 1.05f) : bar_h - 2.0f;
+        ImGui::SetCursorPosY(text_y);
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(pill_w, ImGui::GetTextLineHeight()));
+        pill_hov = ImGui::IsItemHovered();
+        if (pill_hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) settings_ui_open(STAB_MEMORY);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const f32 py0 = win_top_y + floorf((bar_h - pill_h) * 0.5f);
+        const f32 rounding = floorf(pill_h * 0.5f);
+        dl->AddRectFilled(ImVec2(pos.x, py0), ImVec2(pos.x + pill_w, py0 + pill_h),
+                          ImGui::GetColorU32(g_pal.error), rounding);
+        const ImVec2 tsz = ImGui::CalcTextSize("LOW RAM");
+        const f32 tx = pos.x + floorf((pill_w - tsz.x) * 0.5f);
+        const f32 ty = py0 + floorf((pill_h - tsz.y) * 0.5f);
+        dl->AddText(ImVec2(tx, ty), ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f)), "LOW RAM");
+        ImGui::SameLine(0.0f, st.ItemSpacing.x);
+    }
 
     const bool near_limit = s_footer_cache.rb.target_bytes > 0 && s_footer_cache.rb.proc_bytes >= s_footer_cache.rb.target_bytes;
-    const ImVec4 col = s_footer_slider.dragging ? g_pal.primary : (near_limit ? g_pal.warn : g_pal.on_surface_variant);
+    const ImVec4 col = s_footer_slider.dragging ? g_pal.primary
+                       : (s_footer_cache.rb.sys_low_ram ? g_pal.error
+                          : (near_limit ? g_pal.warn : g_pal.on_surface_variant));
 
     ImGui::SetCursorPosY(text_y);
     ImGui::TextColored(col, "%s", s_footer_cache.label);
@@ -272,13 +313,18 @@ void settings_ui_draw_footer_ram(f32 text_y) {
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) settings_ui_open(STAB_MEMORY);
 
     ImGui::SameLine(0.0f, st.ItemSpacing.x);
-    ImGui::SetCursorPosY(text_y);
+    // Compact slider uses FramePadding.y = 0 (height == FontSize): center it vertically in the status bar.
+    const f32 slider_h = fs;
+    const f32 slider_y = floorf((bar_h - slider_h) * 0.5f);
+    ImGui::SetCursorPosY(slider_y > 1.0f ? slider_y : 1.0f);
     u32 shown_gb = s_footer_cache.display_gb;
     bool slider_hov = false;
     draw_ram_slider("##footer_ram", &s_footer_slider, slider_w, true, &shown_gb, &slider_hov);
 
-    if (lbl_hov || slider_hov || s_footer_slider.dragging)
+    if (pill_hov || lbl_hov || slider_hov || s_footer_slider.dragging)
         draw_ram_tooltip(s_footer_cache, s_footer_slider.dragging, shown_gb);
+    else
+        s_ram_tip_w = 0.0f;
 }
 
 // ---- Settings tabs ---------------------------------------------------------------------------------
@@ -354,6 +400,13 @@ static void draw_tab_memory() {
         if (over_limit || over_target) ImGui::PopStyleColor();
 
         ImGui::Text("Process: %s / %u GB (soft ceiling %s)", proc_s, rb.limit_gb, tgt_s);
+        if (rb.sys_low_ram) {
+            char eff_s[32], res_s[32];
+            fmt_bytes(rb.effective_limit_bytes, eff_s, sizeof(eff_s));
+            fmt_bytes(rb.sys_reserve_bytes, res_s, sizeof(res_s));
+            ImGui::TextColored(g_pal.error, "LOW RAM guard active: system free %s (< %s reserve) — temporary cap %s",
+                               avail_s, res_s, eff_s);
+        }
         ImGui::TextDisabled("Working set: %s   Private commit: %s   Peak: %s", ws_s, priv_s, peak_s);
         ImGui::TextDisabled("System RAM: %s available / %s total", avail_s, tot_s);
     }

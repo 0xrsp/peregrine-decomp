@@ -344,7 +344,11 @@ void settings_ui_open(u8 tab = 0);
 void settings_ui_toggle();
 void settings_ui_draw();
 f32 settings_ui_footer_ram_width();
-void settings_ui_draw_footer_ram(f32 text_y);
+void settings_ui_draw_footer_ram(f32 text_y, f32 bar_h);
 void settings_ui_apply_ram(u32 gb);
 void settings_ui_apply_all();
 const char* settings_ui_state();
+
+// Right-anchored, width-latched tooltip above the status bar (no horizontal jitter as live values change).
+void ui_begin_footer_tooltip(f32 min_w, f32* latched_w);
+void ui_end_footer_tooltip(f32* latched_w);

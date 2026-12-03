@@ -292,3 +292,44 @@ TEST(test_ram_budget_live_and_jobs, "ram budget: live sample and job concurrency
     CHECK(ram_budget_get_gb() == 0);
     CHECK(ram_budget_analysis_threads() == 0);
 }
+
+TEST(test_ram_budget_sys_low_ram, "ram budget: system low-RAM invisible cap and hysteresis") {
+    const u64 total_32 = 32 * GiB;          // 10% floor = 3.2 GiB, clear = 3.2 + 1.5 = 4.7 GiB
+    const u32 cpus = 16;
+
+    // Plenty of system RAM: guard stays inactive, effective cap == configured limit.
+    const RamBudgets ok = ram_budget_compute_for(16, cpus, 8 * GiB, 2 * GiB, 256 * MiB, total_32, 10 * GiB, false);
+    CHECK(!ok.sys_low_ram);
+    CHECK(ok.effective_limit_bytes == 16 * GiB);
+    CHECK(ok.limit_gb == 16);
+    CHECK(ok.decomp_workers > 1);
+
+    // System free RAM drops below 3.2 GiB floor (2.0 GiB free, process holds 10 GiB):
+    // invisible cap engages below configured 16 GiB (10 + 2 - 3.2 = 8.8 GiB), user limit_gb stays 16.
+    const RamBudgets low = ram_budget_compute_for(16, cpus, 10 * GiB, 3 * GiB, 512 * MiB, total_32, 2 * GiB, false);
+    CHECK(low.sys_low_ram);
+    CHECK(low.limit_gb == 16);
+    CHECK(low.limit_bytes == 16 * GiB);
+    CHECK(low.effective_limit_bytes < low.limit_bytes);
+    CHECK(low.effective_limit_bytes < 10 * GiB);
+    CHECK(low.target_bytes < low.proc_bytes);
+    CHECK(low.decomp_workers == 1);
+    CHECK(low.analysis_threads == 1);
+
+    // Hysteresis: while prev_low_ram is true, 3.8 GiB free (< 4.7 GiB clear) stays in LOW RAM state.
+    const RamBudgets hyst = ram_budget_compute_for(16, cpus, 6 * GiB, 1 * GiB, 128 * MiB, total_32, 3900 * MiB, true);
+    CHECK(hyst.sys_low_ram);
+    CHECK(hyst.effective_limit_bytes < hyst.limit_bytes);
+    CHECK(hyst.decomp_workers == 1);
+
+    // Recovery: >= 4.7 GiB free clears LOW RAM and restores the full configured limit.
+    const RamBudgets rec = ram_budget_compute_for(16, cpus, 6 * GiB, 1 * GiB, 128 * MiB, total_32, 6 * GiB, true);
+    CHECK(!rec.sys_low_ram);
+    CHECK(rec.effective_limit_bytes == 16 * GiB);
+    CHECK(rec.decomp_workers > 1);
+
+    // Invisible cap never raises above user's configured limit even if safe_cap > limit_bytes.
+    const RamBudgets small_lim = ram_budget_compute_for(2, cpus, 4 * GiB, 512 * MiB, 64 * MiB, total_32, 2 * GiB, false);
+    CHECK(small_lim.sys_low_ram);
+    CHECK(small_lim.effective_limit_bytes <= 2 * GiB);
+}

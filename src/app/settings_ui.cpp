@@ -5,6 +5,7 @@
 #include "app/ui.h"
 #include "core/ram_budget.h"
 #include "db/store.h"
+#include "export/crecompile.h"
 #include "imgui.h"
 #include <math.h>
 #include <stdio.h>
@@ -40,6 +41,12 @@ struct FooterRamCache {
     DcPoolStatus ds;
 };
 
+struct CompilerDetectCache {
+    bool valid;
+    char last_path[512];
+    char summary[512];
+};
+
 }  // namespace
 
 static bool s_open;
@@ -49,6 +56,7 @@ static RamSliderState s_footer_slider;
 static RamSliderState s_panel_slider;
 static ZoomSliderState s_zoom_slider;
 static FooterRamCache s_footer_cache = { -1 };
+static CompilerDetectCache s_compiler_detect;
 static f32 s_ram_tip_w;
 
 static u32 current_ram_gb() {
@@ -79,11 +87,15 @@ void settings_ui_open(u8 tab) {
     if (tab < STAB_COUNT) s_tab = tab;
     s_open = true;
     s_focus_window = true;
+    s_compiler_detect.valid = false;
 }
 
 void settings_ui_toggle() {
     s_open = !s_open;
-    if (s_open) s_focus_window = true;
+    if (s_open) {
+        s_focus_window = true;
+        s_compiler_detect.valid = false;
+    }
 }
 
 void settings_ui_apply_ram(u32 gb) {
@@ -107,6 +119,7 @@ void settings_ui_apply_all() {
     ram_budget_set_gb(g_settings.ram_limit_gb);
     ram_budget_set_unload_distant(g_settings.unload_distant);
     decomp_pool_on_budget_changed();
+    s_compiler_detect.valid = false;
     settings_dirty();
 }
 
@@ -588,6 +601,54 @@ static void draw_tab_listing() {
 static void draw_tab_decompiler() {
     theme_group_begin("Output options");
     decomp_draw_options_body();
+    theme_group_end();
+
+    theme_group_begin("C Recompiler");
+    {
+        const f32 fs = ImGui::GetFontSize();
+        static const char* const BACKENDS[RECOMP_BACKEND_COUNT] = {
+            "Auto (External + TinyCC)",
+            "Clang",
+            "MSVC (cl / clang-cl)",
+            "GCC",
+            "TinyCC (Built-in)",
+        };
+        int cur = g_settings.compiler_backend < RECOMP_BACKEND_COUNT ? (int)g_settings.compiler_backend : (int)RECOMP_AUTO;
+        ImGui::SetNextItemWidth(fs * 18.0f);
+        if (ImGui::Combo("Compiler backend", &cur, BACKENDS, (int)RECOMP_BACKEND_COUNT)) {
+            g_settings.compiler_backend = (u8)cur;
+            settings_dirty();
+        }
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Custom compiler path (optional)");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::PushFont(ui_mono(), 0.0f);
+        const bool path_changed = ImGui::InputTextWithHint(
+            "##compiler_path", "e.g. C:\\Program Files\\LLVM\\bin\\clang.exe",
+            g_settings.compiler_path, sizeof(g_settings.compiler_path));
+        ImGui::PopFont();
+        if (path_changed) {
+            settings_dirty();
+            s_compiler_detect.valid = false;
+        }
+
+        ImGui::Spacing();
+        if (!s_compiler_detect.valid || strcmp(s_compiler_detect.last_path, g_settings.compiler_path) != 0) {
+            strncpy_s(s_compiler_detect.last_path, g_settings.compiler_path, _TRUNCATE);
+            recompile_detect_summary(g_settings.compiler_path, s_compiler_detect.summary, sizeof(s_compiler_detect.summary));
+            s_compiler_detect.valid = true;
+        }
+        ImGui::TextDisabled("Detected compilers:");
+        ImGui::SameLine();
+        if (theme_tool_button("Refresh##detect_compilers")) {
+            recompile_detect_summary(g_settings.compiler_path, s_compiler_detect.summary, sizeof(s_compiler_detect.summary));
+            s_compiler_detect.valid = true;
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, g_pal.on_surface_variant);
+        ImGui::TextWrapped("%s", s_compiler_detect.summary);
+        ImGui::PopStyleColor();
+    }
     theme_group_end();
 }
 

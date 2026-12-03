@@ -29,6 +29,7 @@ const FileDialogSpec* views_file_dialog_spec(u8 kind);
 // Initial file name / folder for a dialog (empty = the system's choice).
 void views_file_dialog_initial(u8 kind, wchar_t* path, u32 cap);
 void views_file_chosen(u8 kind, const wchar_t* path);
+void views_file_cancelled(u8 kind);
 bool views_take_title_dirty();              // true once after the current file changed (the shell sets the title)
 const char* views_title();                  // current file name (UTF-8), or null
 void views_zoom(int dir);                   // +1 / -1 step, 0 = reset (also Ctrl+Wheel from the shell)

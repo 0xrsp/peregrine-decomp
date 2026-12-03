@@ -9,7 +9,9 @@
 
 bool db_init(Database* db) {
     *db = {};
-    return strpool_init(&db->pool);
+    if (!strpool_init(&db->pool)) return false;
+    vcs_init(&db->vcs);
+    return true;
 }
 
 void db_free(Database* db) {
@@ -18,6 +20,7 @@ void db_free(Database* db) {
     vec_free(&db->ops);
     hm_free(&db->name_map);
     db_types_free(db);
+    vcs_free(&db->vcs);
     *db = {};
 }
 

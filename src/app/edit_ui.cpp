@@ -1,7 +1,7 @@
-// Edits from the GUI (M3): rename / comment popups, bookmark, undo / redo, define code / data / string, undefine,
-// create function, and the command palette over the api/ command table. Everything runs as command lines through
-// the current session's CmdCtx (cmd_run_line), so the GUI, the CLI and MCP agents share validation, undo groups
-// and re-analysis; the listing picks the change up from the database version (listing_recount).
+// Edits from the GUI (M3): rename / comment popups, bookmark, undo / redo, and the command palette over the
+// api/ command table. Everything runs as command lines through the current session's CmdCtx (cmd_run_line), so the
+// GUI, the CLI and MCP agents share validation, undo groups and re-analysis; the listing picks the change up from
+// the database version (listing_recount).
 #include "app/listing.h"
 #include "app/theme.h"
 #include "app/ui.h"
@@ -203,21 +203,6 @@ void edit_ui_command(u8 cmd) {
         case CMD_BOOKMARK: open_text_popup(POP_BOOKMARK, item); break;
         case CMD_UNDO: ui_run("undo"); break;
         case CMD_REDO: ui_run("redo"); break;
-        case CMD_DEFINE_CODE: ui_run("define 0x%llX code", va_of(item)); break;
-        case CMD_DEFINE_DATA: {
-            // Again on data: the next element size (byte, word, dword, qword).
-            u32 elem = 1;
-            const UserRec* d = db_find(&s->db, UT_DEFINE, item);
-            if (d && (d->v0 & 0xFF) == DEF_DATA) {
-                const u32 e = (d->v0 >> 8) & 0xFF;
-                elem = e == 1 ? 2 : e == 2 ? 4 : e == 4 ? 8 : 1;
-            }
-            ui_run("define 0x%llX data --elem %u --size %u", va_of(item), elem, elem);
-            break;
-        }
-        case CMD_DEFINE_STRING: ui_run("define 0x%llX string", va_of(item)); break;
-        case CMD_UNDEFINE: ui_run("define 0x%llX undefine", va_of(item)); break;
-        case CMD_CREATE_FUNCTION: ui_run("create_function 0x%llX", va_of(ui_nav()->cursor)); break;
         default: break;
     }
 }
